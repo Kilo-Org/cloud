@@ -3881,6 +3881,39 @@
       "permissionDenied": "Naanị onye nwe òtù, onye nchịkwa ma ọ bụ onye njikwa ịgba ụgwọ nwere ike ijikwa òtù ụmụ.",
       "roleInChildTeam": "{{role}} n'òtù ụmụ",
       "title": "Òtù ụmụ"
+    },
+    "browserControl": {
+      "title": "Njikwa ihe nchọgharị",
+      "description": "Ihe onye ahịa Kilo nke onye otu ọ bụla na-etinye n'ọrụ mgbe onye nnọchite anya na-edu ihe nchọgharị. A na-enye mmalite ndị edepụtara ebe a ikike ịgụ, ime ihe, na ịgagharị na-enweghị ịjụ onye otu.",
+      "accessLabel": "Amụma ịnweta ihe nchọgharị",
+      "optionAllowDescription": "Ndị otu na-ahọrọ n'etiti ihe nchọgharị agbakwunyere na nke ha site na mgbakwunye ihe nchọgharị Kilo.",
+      "optionPlaywrightOnly": "Naanị ihe nchọgharị agbakwunyere",
+      "optionPlaywrightOnlyDescription": "Ndị otu nwere ike ịdu ihe nchọgharị agbakwunyere, mana a na-ajụ ihe nchọgharị nke ha site na mgbakwunye ihe nchọgharị Kilo.",
+      "optionOffDescription": "A na-ewepu ngwaọrụ ihe nchọgharị site n'onye ahịa Kilo nke onye otu ọ bụla.",
+      "originsLabel": "Mmalite enyere ikike",
+      "originsHelp": "Otu mmalite n'otu ahịrị, na-enweghị ụzọ ma ọ bụ ajụjụ. Chekwaa iji tinye ndepụta ahụ na onye otu ọ bụla.",
+      "invalidOrigins": "Ọ bụghị mmalite http ma ọ bụ https: {{origins}}",
+      "tooManyOrigins": "Enwere ike ikwe mmalite kachasị {{max}}.",
+      "saveButton": "Chekwaa njikwa ihe nchọgharị",
+      "readonly": "Naanị ndị nwe òtù na ndị nchịkwa nwere ike ịgbanwe njikwa ihe nchọgharị.",
+      "loadError": "Enweghị ike ibudata njikwa ihe nchọgharị",
+      "unreadableTitle": "Ntọala ịnweta ihe nchọgharị echekwara adịghị mma",
+      "unreadableRepairable": "Onye ahịa Kilo ọ bụla na-etinye ịnweta ihe nchọgharị nke òtù a dị ka Mgbanyụọ ruo mgbe echekwara uru ziri ezi. Họrọ ntọala n'okpuru ma chekwaa iji mezie ya.",
+      "unreadableReadonly": "Onye ahịa Kilo ọ bụla na-etinye ịnweta ihe nchọgharị nke òtù a dị ka Mgbanyụọ ruo mgbe onye nwe òtù ma ọ bụ onye nchịkwa chekwaara ntọala ziri ezi.",
+      "unreadableTrial": "Onye ahịa Kilo ọ bụla na-etinye ịnweta ihe nchọgharị nke òtù a dị ka Mgbanyụọ ruo mgbe echekwara uru ziri ezi. Achọrọ nnwale ma ọ bụ ndebanye aha na-arụ ọrụ iji mezie ya."
+    },
+    "localSessionSync": {
+      "title": "Ndakọrịta nnọkọ mpaghara",
+      "switchTitle": "Kwe ka ndị otu dakọrịta nnọkọ v2 mpaghara na Kilo Cloud",
+      "help": "Mgbe ọ dị Mgbanyụọ, nnọkọ v2 mpaghara ọhụrụ na mmelite sitere na ngwaọrụ ndị otu agaghị adakọrịta na Kilo Cloud maka òtù a. A na-edebe nnọkọ ndị adakọrịtara na mbụ. N'oge mwepụta mbụ, nbugo nwere ike ịga n'ihu ruo mgbe mmelite ọrụ ndakọrịta dị ndụ. Mgbe nke ahụ gasịrị, mgbanwe na-ewe ihe ruru nkeji 5 iji tinye n'ọrụ na ndị ahịa na-arụ ọrụ. Enweghị mmetụta na nnọkọ Cloud Agent a kwadoro, na òtù ndị nọ n'okpuru na-ejikwa ntọala a iche.",
+      "keepOff": "Debe ndakọrịta mpaghara ka ọ dị Mgbanyụọ",
+      "allow": "Kwe ka ndakọrịta mpaghara",
+      "readonly": "Naanị ndị nwe òtù na ndị nchịkwa nwere ike ịgbanwe ndakọrịta nnọkọ mpaghara.",
+      "loadError": "Enweghị ike ibudata ndakọrịta nnọkọ mpaghara",
+      "unreadableTitle": "Ntọala ndakọrịta nnọkọ mpaghara echekwara adịghị mma",
+      "unreadableRepairable": "Nbugo nnọkọ mpaghara maka òtù a na-ada site na njehie a na-agbalịzịlị ruo mgbe echekwara ntọala ziri ezi. Họrọ amụma n'okpuru iji mezie ya.",
+      "unreadableReadonly": "Nbugo nnọkọ mpaghara maka òtù a na-ada site na njehie a na-agbalịzịlị ruo mgbe onye nwe òtù ma ọ bụ onye nchịkwa chekwaara ntọala ziri ezi.",
+      "unreadableTrial": "Nbugo nnọkọ mpaghara maka òtù a na-ada site na njehie a na-agbalịzịlị ruo mgbe echekwara ntọala ziri ezi. Achọrọ nnwale ma ọ bụ ndebanye aha na-arụ ọrụ iji mezie ya."
     }
   },
   "authErrors": {

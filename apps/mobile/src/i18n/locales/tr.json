@@ -3933,6 +3933,39 @@
       "permissionDenied": "Alt ekipleri yalnızca bir kuruluş sahibi, yöneticisi veya faturalandırma yöneticisi yönetebilir.",
       "roleInChildTeam": "Alt ekipte {{role}}",
       "title": "Alt ekipler"
+    },
+    "browserControl": {
+      "title": "Tarayıcı denetimi",
+      "description": "Bir ajan tarayıcıyı yönlendirdiğinde her üyenin Kilo istemcisinin uyguladığı ayarlar. Burada listelenen kaynaklara üyeye sormadan okuma, işlem yapma ve gezinme izni verilir.",
+      "accessLabel": "Tarayıcı erişim politikası",
+      "optionAllowDescription": "Üyeler paketlenmiş tarayıcı ile Kilo tarayıcı uzantısı üzerinden kendi tarayıcıları arasında seçim yapabilir.",
+      "optionPlaywrightOnly": "Yalnızca paketlenmiş tarayıcı",
+      "optionPlaywrightOnlyDescription": "Üyeler paketlenmiş tarayıcıyı kullanabilir, ancak Kilo tarayıcı uzantısı üzerinden kendi tarayıcıları reddedilir.",
+      "optionOffDescription": "Tarayıcı araçları her üyenin Kilo istemcisinden kaldırılır.",
+      "originsLabel": "İzin verilen kaynaklar",
+      "originsHelp": "Her satıra bir kaynak, yol veya sorgu olmadan. Listeyi her üyeye uygulamak için kaydedin.",
+      "invalidOrigins": "http veya https kaynağı değil: {{origins}}",
+      "tooManyOrigins": "En fazla {{max}} kaynağa izin verilebilir.",
+      "saveButton": "Tarayıcı denetimini kaydet",
+      "readonly": "Tarayıcı denetimini yalnızca kuruluş sahipleri ve yöneticileri değiştirebilir.",
+      "loadError": "Tarayıcı denetimi yüklenemedi",
+      "unreadableTitle": "Kayıtlı tarayıcı erişim ayarı geçersiz",
+      "unreadableRepairable": "Geçerli bir değer kaydedilene kadar her Kilo istemcisi bu kuruluşun tarayıcı erişimini Kapalı olarak uygular. Onarmak için aşağıdan bir ayar seçip kaydedin.",
+      "unreadableReadonly": "Bir kuruluş sahibi veya yöneticisi geçerli bir ayar kaydedene kadar her Kilo istemcisi bu kuruluşun tarayıcı erişimini Kapalı olarak uygular.",
+      "unreadableTrial": "Geçerli bir değer kaydedilene kadar her Kilo istemcisi bu kuruluşun tarayıcı erişimini Kapalı olarak uygular. Onarmak için etkin bir deneme veya abonelik gerekir."
+    },
+    "localSessionSync": {
+      "title": "Yerel oturum eşitleme",
+      "switchTitle": "Üyelerin yerel v2 oturumlarını Kilo Cloud ile eşitlemesine izin ver",
+      "help": "Kapalı olduğunda, üyelerin cihazlarından gelen yeni yerel v2 oturumlar ve güncellemeler bu kuruluş için Kilo Cloud ile eşitlenmez. Daha önce eşitlenen oturumlar korunur. İlk kullanıma sunma sırasında, eşitleme hizmeti güncellemesi yayına alınana kadar yüklemeler devam edebilir. Sonrasında değişikliklerin etkin istemcilere uygulanması 5 dakikaya kadar sürebilir. Barındırılan Cloud Agent oturumları etkilenmez ve alt kuruluşlar bu ayarı ayrı olarak yönetir.",
+      "keepOff": "Yerel eşitlemeyi kapalı tut",
+      "allow": "Yerel eşitlemeye izin ver",
+      "readonly": "Yerel oturum eşitlemeyi yalnızca kuruluş sahipleri ve yöneticileri değiştirebilir.",
+      "loadError": "Yerel oturum eşitleme yüklenemedi",
+      "unreadableTitle": "Kayıtlı yerel oturum eşitleme ayarı geçersiz",
+      "unreadableRepairable": "Geçerli bir ayar kaydedilene kadar bu kuruluş için yerel oturum yüklemeleri yeniden denenebilir bir hatayla başarısız oluyor. Onarmak için aşağıdan bir politika seçin.",
+      "unreadableReadonly": "Bir kuruluş sahibi veya yöneticisi geçerli bir ayar kaydedene kadar bu kuruluş için yerel oturum yüklemeleri yeniden denenebilir bir hatayla başarısız oluyor.",
+      "unreadableTrial": "Geçerli bir ayar kaydedilene kadar bu kuruluş için yerel oturum yüklemeleri yeniden denenebilir bir hatayla başarısız oluyor. Onarmak için etkin bir deneme veya abonelik gerekir."
     }
   },
   "feedback": {

@@ -3941,6 +3941,39 @@
       "permissionDenied": "Aðeins eigandi, stjórnandi eða innheimtustjóri félags getur stýrt undirteymum.",
       "roleInChildTeam": "{{role}} í undirteymi",
       "title": "Undirteymi"
+    },
+    "browserControl": {
+      "title": "Vafrastýring",
+      "description": "Það sem Kilo-biðlari hvers meðlims notar þegar umboðsmaður stýrir vafra. Upprunar sem taldir eru hér fá leyfi til að lesa, framkvæma aðgerðir og vafra án þess að spyrja meðliminn.",
+      "accessLabel": "Stefna um vafraaðgang",
+      "optionAllowDescription": "Meðlimir velja á milli innbyggða vafrans og eigin vafra í gegnum vafraviðbót Kilo.",
+      "optionPlaywrightOnly": "Aðeins innbyggði vafrinn",
+      "optionPlaywrightOnlyDescription": "Meðlimir geta stýrt innbyggða vafranum, en beiðnum um eigin vafra í gegnum vafraviðbót Kilo er hafnað.",
+      "optionOffDescription": "Vafraverkfæri eru fjarlægð úr Kilo-biðlara hvers meðlims.",
+      "originsLabel": "Leyfðir upprunar",
+      "originsHelp": "Einn uppruni í hverri línu, án slóðar eða fyrirspurnar. Vistaðu til að beita listanum á alla meðlimi.",
+      "invalidOrigins": "Ekki http- eða https-uppruni: {{origins}}",
+      "tooManyOrigins": "Að hámarki má leyfa {{max}} uppruna.",
+      "saveButton": "Vista vafrastýringu",
+      "readonly": "Aðeins eigendur og stjórnendur félagsins geta breytt vafrastýringu.",
+      "loadError": "Ekki tókst að hlaða vafrastýringu",
+      "unreadableTitle": "Vistuð stilling fyrir vafraaðgang er ógild",
+      "unreadableRepairable": "Allir Kilo-biðlarar framfylgja vafraaðgangi þessa félags sem Slökkt þar til gilt gildi er vistað. Veldu stillingu hér að neðan og vistaðu til að laga það.",
+      "unreadableReadonly": "Allir Kilo-biðlarar framfylgja vafraaðgangi þessa félags sem Slökkt þar til eigandi eða stjórnandi félagsins vistar gilt gildi.",
+      "unreadableTrial": "Allir Kilo-biðlarar framfylgja vafraaðgangi þessa félags sem Slökkt þar til gilt gildi er vistað. Virk prufa eða áskrift er nauðsynleg til að laga það."
+    },
+    "localSessionSync": {
+      "title": "Samstilling staðbundinna lota",
+      "switchTitle": "Leyfa meðlimum að samstilla staðbundnar v2-lotur við Kilo Cloud",
+      "help": "Þegar slökkt er á þessu samstillast nýjar staðbundnar v2-lotur og uppfærslur frá tækjum meðlima ekki við Kilo Cloud fyrir þetta félag. Lotur sem áður voru samstilltar eru geymdar. Í upphaflegu útgáfunni geta upphleðslur haldið áfram þar til uppfærsla samstillingarþjónustunnar er virk. Eftir það tekur allt að 5 mínútur að beita breytingum fyrir virka biðlara. Hýstar Cloud Agent-lotur verða ekki fyrir áhrifum, og undirfélög stjórna þessari stillingu sérstaklega.",
+      "keepOff": "Halda staðbundinni samstillingu slökktri",
+      "allow": "Leyfa staðbundna samstillingu",
+      "readonly": "Aðeins eigendur og stjórnendur félagsins geta breytt samstillingu staðbundinna lota.",
+      "loadError": "Ekki tókst að hlaða samstillingu staðbundinna lota",
+      "unreadableTitle": "Vistuð stilling fyrir samstillingu staðbundinna lota er ógild",
+      "unreadableRepairable": "Upphleðsla staðbundinna lota fyrir þetta félag mistekst með endurtakanlegri villu þar til gilt gildi er vistað. Veldu stefnu hér að neðan til að laga það.",
+      "unreadableReadonly": "Upphleðsla staðbundinna lota fyrir þetta félag mistekst með endurtakanlegri villu þar til eigandi eða stjórnandi félagsins vistar gilt gildi.",
+      "unreadableTrial": "Upphleðsla staðbundinna lota fyrir þetta félag mistekst með endurtakanlegri villu þar til gilt gildi er vistað. Virk prufa eða áskrift er nauðsynleg til að laga það."
     }
   },
   "authErrors": {

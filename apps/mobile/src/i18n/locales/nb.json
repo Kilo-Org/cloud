@@ -3941,6 +3941,39 @@
       "permissionDenied": "Bare en eier, administrator eller faktureringsansvarlig i en organisasjon kan administrere underteam.",
       "roleInChildTeam": "{{role}} i underteam",
       "title": "Underteam"
+    },
+    "browserControl": {
+      "title": "Nettleserkontroll",
+      "description": "Det hvert medlems Kilo-klient bruker når en agent styrer en nettleser. Opprinnelser som er oppført her, får tillatelse til å lese, handle og navigere uten å spørre medlemmet.",
+      "accessLabel": "Retningslinje for nettlesertilgang",
+      "optionAllowDescription": "Medlemmer velger mellom den innebygde nettleseren og sin egen nettleser via Kilo-nettleserutvidelsen.",
+      "optionPlaywrightOnly": "Kun innebygd nettleser",
+      "optionPlaywrightOnlyDescription": "Medlemmer kan styre den innebygde nettleseren, men egne nettlesere via Kilo-nettleserutvidelsen avvises.",
+      "optionOffDescription": "Nettleserverktøy fjernes fra hvert medlems Kilo-klient.",
+      "originsLabel": "Tillatte opprinnelser",
+      "originsHelp": "Én opprinnelse per linje, uten sti eller spørring. Lagre for å bruke listen for alle medlemmer.",
+      "invalidOrigins": "Ikke en http- eller https-opprinnelse: {{origins}}",
+      "tooManyOrigins": "Maksimalt {{max}} opprinnelser kan tillates.",
+      "saveButton": "Lagre nettleserkontroll",
+      "readonly": "Bare eiere og administratorer i organisasjonen kan endre nettleserkontroll.",
+      "loadError": "Nettleserkontroll kunne ikke lastes",
+      "unreadableTitle": "Lagret innstilling for nettlesertilgang er ugyldig",
+      "unreadableRepairable": "Hver Kilo-klient håndhever denne organisasjonens nettlesertilgang som Av til en gyldig verdi lagres. Velg en innstilling nedenfor og lagre for å reparere den.",
+      "unreadableReadonly": "Hver Kilo-klient håndhever denne organisasjonens nettlesertilgang som Av til en eier eller administrator i organisasjonen lagrer en gyldig innstilling.",
+      "unreadableTrial": "Hver Kilo-klient håndhever denne organisasjonens nettlesertilgang som Av til en gyldig verdi lagres. En aktiv prøveperiode eller et aktivt abonnement kreves for å reparere den."
+    },
+    "localSessionSync": {
+      "title": "Synkronisering av lokale økter",
+      "switchTitle": "Tillat medlemmer å synkronisere lokale v2-økter til Kilo Cloud",
+      "help": "Når den er av, synkroniseres ikke nye lokale v2-økter og oppdateringer fra medlemmenes enheter til Kilo Cloud for denne organisasjonen. Tidligere synkroniserte økter beholdes. Under den første utrullingen kan opplastinger fortsette til synkroniseringstjenesten er oppdatert. Etter det kan endringer ta opptil 5 minutter før de gjelder for aktive klienter. Vertede Cloud Agent-økter påvirkes ikke, og underorganisasjoner administrerer denne innstillingen separat.",
+      "keepOff": "Hold lokal synkronisering av",
+      "allow": "Tillat lokal synkronisering",
+      "readonly": "Bare eiere og administratorer i organisasjonen kan endre synkronisering av lokale økter.",
+      "loadError": "Synkronisering av lokale økter kunne ikke lastes",
+      "unreadableTitle": "Lagret innstilling for synkronisering av lokale økter er ugyldig",
+      "unreadableRepairable": "Opplastinger av lokale økter for denne organisasjonen mislykkes med en feil som kan prøves på nytt, til en gyldig innstilling lagres. Velg en retningslinje nedenfor for å reparere den.",
+      "unreadableReadonly": "Opplastinger av lokale økter for denne organisasjonen mislykkes med en feil som kan prøves på nytt, til en eier eller administrator i organisasjonen lagrer en gyldig innstilling.",
+      "unreadableTrial": "Opplastinger av lokale økter for denne organisasjonen mislykkes med en feil som kan prøves på nytt, til en gyldig innstilling lagres. En aktiv prøveperiode eller et aktivt abonnement kreves for å reparere den."
     }
   },
   "authErrors": {

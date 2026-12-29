@@ -3941,6 +3941,39 @@
       "permissionDenied": "Ny tompon'ny fikambanana, ny mpitantana na ny mpitantana ny faktiora ihany no afaka mitantana vondrona zana.",
       "roleInChildTeam": "{{role}} ao amin'ny vondrona zana",
       "title": "Vondrona zana"
+    },
+    "browserControl": {
+      "title": "Fanaraha-maso ny mpitety",
+      "description": "Izay ampiharin'ny mpanjifa Kilo an'ny mpikambana tsirairay rehefa mitondra mpitety ny agent. Ireo origin voatanisa eto dia omena alalana hamaky, hiasa ary hivezivezy tsy mangataka amin'ny mpikambana.",
+      "accessLabel": "Fitsipiky ny fidirana amin'ny mpitety",
+      "optionAllowDescription": "Misafidy eo amin'ny mpitety ampidirina ao anatin'ny Kilo sy ny mpitety azy manokana amin'ny alalan'ny fanitarana mpitety Kilo ny mpikambana.",
+      "optionPlaywrightOnly": "Mpitety ampidirina ao anatin'ny Kilo ihany",
+      "optionPlaywrightOnlyDescription": "Afaka mitondra ny mpitety ampidirina ao anatin'ny Kilo ny mpikambana, fa lavina kosa ny mpitety azy manokana amin'ny alalan'ny fanitarana mpitety Kilo.",
+      "optionOffDescription": "Esorina amin'ny mpanjifa Kilo an'ny mpikambana tsirairay ny fitaovana mpitety.",
+      "originsLabel": "Ireo origin avela",
+      "originsHelp": "Origin iray isaky ny andalana, tsy misy lalana na fangatahana. Tehirizo mba hampiharina amin'ny mpikambana tsirairay ny lisitra.",
+      "invalidOrigins": "Tsy origin http na https: {{origins}}",
+      "tooManyOrigins": "Origin {{max}} fara-fahabetsany no azo avela.",
+      "saveButton": "Tehirizo ny fanaraha-maso ny mpitety",
+      "readonly": "Ny tompon'ny fikambanana sy ny mpitantana ihany no afaka manova ny fanaraha-maso ny mpitety.",
+      "loadError": "Tsy afaka naka ny fanaraha-maso ny mpitety",
+      "unreadableTitle": "Tsy manankery ny safidy fidirana amin'ny mpitety voatahiry",
+      "unreadableRepairable": "Ampiharin'ny mpanjifa Kilo tsirairay ho Off ny fidirana amin'ny mpitety an'ity fikambanana ity mandra-pitehirizana sanda manankery. Safidio ny safidy etsy ambany ary tehirizo mba hanamboarana izany.",
+      "unreadableReadonly": "Ampiharin'ny mpanjifa Kilo tsirairay ho Off ny fidirana amin'ny mpitety an'ity fikambanana ity mandra-pitehirizan'ny tompon'ny fikambanana na mpitantana sanda manankery.",
+      "unreadableTrial": "Ampiharin'ny mpanjifa Kilo tsirairay ho Off ny fidirana amin'ny mpitety an'ity fikambanana ity mandra-pitehirizana sanda manankery. Ilaina ny andrana mavitrika na famandrihana mba hanamboarana izany."
+    },
+    "localSessionSync": {
+      "title": "Fampifanarahan'ny sesiona eo an-toerana",
+      "switchTitle": "Avela hampifanaraka ny sesiona v2 eo an-toerana amin'ny Kilo Cloud ny mpikambana",
+      "help": "Rehefa tsy mandeha izy io, dia tsy hampifanaraka amin'ny Kilo Cloud ho an'ity fikambanana ity ny sesiona v2 vaovao eo an-toerana sy ny fanavaozana avy amin'ny fitaovan'ny mpikambana. Voatahiry ny sesiona efa nifanaraka. Mandritra ny fampidirana voalohany, dia afaka mitohy ny fampidinana mandra-pahatongan'ny fanavaozana ny serivisy fampifanarahana. Aorian'izay, maharitra hatramin'ny 5 minitra ny fiandrasana mba hampiharina amin'ny mpanjifa mavitrika ny fanovana. Tsy voakasika ny sesiona Cloud Agent voampanga, ary hitantana ity safidy ity misaraka ny fikambanana zana.",
+      "keepOff": "Tazomy tsy mandeha ny fampifanarahana eo an-toerana",
+      "allow": "Avela ny fampifanarahana eo an-toerana",
+      "readonly": "Ny tompon'ny fikambanana sy ny mpitantana ihany no afaka manova ny fampifanarahan'ny sesiona eo an-toerana.",
+      "loadError": "Tsy afaka naka ny fampifanarahan'ny sesiona eo an-toerana",
+      "unreadableTitle": "Tsy manankery ny safidy fampifanarahan'ny sesiona eo an-toerana voatahiry",
+      "unreadableRepairable": "Misy fahadisoana azo averina ny fandefasana sesiona eo an-toerana ho an'ity fikambanana ity mandra-pitehirizana safidy manankery. Safidio ny fitsipika etsy ambany mba hanamboarana izany.",
+      "unreadableReadonly": "Misy fahadisoana azo averina ny fandefasana sesiona eo an-toerana ho an'ity fikambanana ity mandra-pitehirizan'ny tompon'ny fikambanana na mpitantana safidy manankery.",
+      "unreadableTrial": "Misy fahadisoana azo averina ny fandefasana sesiona eo an-toerana ho an'ity fikambanana ity mandra-pitehirizana safidy manankery. Ilaina ny andrana mavitrika na famandrihana mba hanamboarana izany."
     }
   },
   "authErrors": {

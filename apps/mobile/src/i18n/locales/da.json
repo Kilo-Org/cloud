@@ -3941,6 +3941,39 @@
       "permissionDenied": "Kun en ejer, administrator eller faktureringsansvarlig i en organisation kan administrere underteams.",
       "roleInChildTeam": "{{role}} i underteam",
       "title": "Underteams"
+    },
+    "browserControl": {
+      "title": "Browserstyring",
+      "description": "Det, hvert medlems Kilo-klient anvender, når en agent styrer en browser. Oprindelser, der er angivet her, gives tilladelse til at læse, handle og navigere uden at spørge medlemmet.",
+      "accessLabel": "Browseradgangspolitik",
+      "optionAllowDescription": "Medlemmer vælger mellem den indbyggede browser og deres egen browser via Kilo-browserudvidelsen.",
+      "optionPlaywrightOnly": "Kun indbygget browser",
+      "optionPlaywrightOnlyDescription": "Medlemmer kan styre den indbyggede browser, men deres egne browsere via Kilo-browserudvidelsen afvises.",
+      "optionOffDescription": "Browserværktøjer fjernes fra hvert medlems Kilo-klient.",
+      "originsLabel": "Tilladte oprindelser",
+      "originsHelp": "Én oprindelse pr. linje uden sti eller forespørgselsstreng. Gem for at anvende listen for hvert medlem.",
+      "invalidOrigins": "Ikke en http- eller https-oprindelse: {{origins}}",
+      "tooManyOrigins": "Der kan højst tillades {{max}} oprindelser.",
+      "saveButton": "Gem browserstyring",
+      "readonly": "Kun ejere og administratorer af organisationer kan ændre browserstyring.",
+      "loadError": "Browserstyring kunne ikke indlæses",
+      "unreadableTitle": "Den gemte indstilling for browseradgang er ugyldig",
+      "unreadableRepairable": "Hver Kilo-klient håndhæver denne organisations browseradgang som Fra, indtil en gyldig værdi gemmes. Vælg en indstilling nedenfor, og gem for at reparere den.",
+      "unreadableReadonly": "Hver Kilo-klient håndhæver denne organisations browseradgang som Fra, indtil en ejer eller administrator i organisationen gemmer en gyldig indstilling.",
+      "unreadableTrial": "Hver Kilo-klient håndhæver denne organisations browseradgang som Fra, indtil en gyldig værdi gemmes. Der kræves en aktiv prøveperiode eller et abonnement for at reparere den."
+    },
+    "localSessionSync": {
+      "title": "Lokal sessionssynkronisering",
+      "switchTitle": "Tillad, at medlemmer synkroniserer lokale v2-sessioner til Kilo Cloud",
+      "help": "Når den er slået fra, synkroniseres nye lokale v2-sessioner og opdateringer fra medlemmernes enheder ikke til Kilo Cloud for denne organisation. Tidligere synkroniserede sessioner bevares. I den første udrulningsperiode kan uploads fortsætte, indtil opdateringen af synkroniseringstjenesten er live. Derefter tager det op til 5 minutter, før ændringer anvendes for aktive klienter. Hostede Cloud Agent-sessioner påvirkes ikke, og underorganisationer administrerer denne indstilling separat.",
+      "keepOff": "Hold lokal synkronisering slået fra",
+      "allow": "Tillad lokal synkronisering",
+      "readonly": "Kun ejere og administratorer af organisationer kan ændre lokal sessionssynkronisering.",
+      "loadError": "Lokal sessionssynkronisering kunne ikke indlæses",
+      "unreadableTitle": "Den gemte indstilling for lokal sessionssynkronisering er ugyldig",
+      "unreadableRepairable": "Uploads af lokale sessioner for denne organisation mislykkes med en fejl, der kan forsøges igen, indtil en gyldig indstilling gemmes. Vælg en politik nedenfor for at reparere den.",
+      "unreadableReadonly": "Uploads af lokale sessioner for denne organisation mislykkes med en fejl, der kan forsøges igen, indtil en ejer eller administrator i organisationen gemmer en gyldig indstilling.",
+      "unreadableTrial": "Uploads af lokale sessioner for denne organisation mislykkes med en fejl, der kan forsøges igen, indtil en gyldig indstilling gemmes. Der kræves en aktiv prøveperiode eller et abonnement for at reparere den."
     }
   },
   "authErrors": {

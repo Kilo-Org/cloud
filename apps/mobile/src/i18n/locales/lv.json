@@ -4012,6 +4012,39 @@
       "permissionDenied": "Apakškomandas var pārvaldīt tikai organizācijas īpašnieks, administrators vai norēķinu pārvaldnieks.",
       "roleInChildTeam": "{{role}} apakškomandā",
       "title": "Apakškomandas"
+    },
+    "browserControl": {
+      "title": "Pārlūka vadība",
+      "description": "To, ko piemēro katra dalībnieka Kilo klients, kad aģents vada pārlūku. Šeit uzskaitītās izcelsmes tiek atļautas lasīšanai, darbību veikšanai un navigācijai, nejautājot dalībniekam.",
+      "accessLabel": "Pārlūka piekļuves politika",
+      "optionAllowDescription": "Dalībnieki izvēlas starp iebūvēto pārlūku un savu pārlūku, izmantojot Kilo pārlūka paplašinājumu.",
+      "optionPlaywrightOnly": "Tikai iebūvētais pārlūks",
+      "optionPlaywrightOnlyDescription": "Dalībnieki var vadīt iebūvēto pārlūku, bet viņu pašu pārlūki, izmantojot Kilo pārlūka paplašinājumu, tiek noraidīti.",
+      "optionOffDescription": "Pārlūka rīki tiek noņemti no katra dalībnieka Kilo klienta.",
+      "originsLabel": "Atļautās izcelsmes",
+      "originsHelp": "Viena izcelsme katrā rindā, bez ceļa vai vaicājuma. Saglabājiet, lai sarakstu piemērotu visiem dalībniekiem.",
+      "invalidOrigins": "Nav http vai https izcelsme: {{origins}}",
+      "tooManyOrigins": "Var atļaut ne vairāk kā {{max}} izcelsmes.",
+      "saveButton": "Saglabāt pārlūka vadību",
+      "readonly": "Tikai organizācijas īpašnieki un administratori var mainīt pārlūka vadību.",
+      "loadError": "Neizdevās ielādēt pārlūka vadību",
+      "unreadableTitle": "Saglabātais pārlūka piekļuves iestatījums nav derīgs",
+      "unreadableRepairable": "Katrs Kilo klients šīs organizācijas pārlūka piekļuvi piemēro kā Izslēgtu, līdz tiek saglabāta derīga vērtība. Izvēlieties tālāk iestatījumu un saglabājiet, lai to salabotu.",
+      "unreadableReadonly": "Katrs Kilo klients šīs organizācijas pārlūka piekļuvi piemēro kā Izslēgtu, līdz organizācijas īpašnieks vai administrators saglabā derīgu iestatījumu.",
+      "unreadableTrial": "Katrs Kilo klients šīs organizācijas pārlūka piekļuvi piemēro kā Izslēgtu, līdz tiek saglabāta derīga vērtība. Lai to salabotu, nepieciešams aktīvs izmēģinājums vai abonements."
+    },
+    "localSessionSync": {
+      "title": "Vietējo sesiju sinhronizācija",
+      "switchTitle": "Atļaut dalībniekiem sinhronizēt vietējās v2 sesijas ar Kilo Cloud",
+      "help": "Kad izslēgts, jaunas vietējās v2 sesijas un atjauninājumi no dalībnieku ierīcēm netiks sinhronizēti ar Kilo Cloud šai organizācijai. Iepriekš sinhronizētās sesijas tiek paturētas. Sākotnējās ieviešanas laikā augšupielādes var turpināties, līdz sinhronizācijas pakalpojuma atjauninājums būs aktīvs. Pēc tam izmaiņas aktīvajiem klientiem tiek piemērotas līdz 5 minūtēm. Mitinātās Cloud Agent sesijas netiek ietekmētas, un apakšorganizācijas šo iestatījumu pārvalda atsevišķi.",
+      "keepOff": "Saglabāt vietējo sinhronizāciju izslēgtu",
+      "allow": "Atļaut vietējo sinhronizāciju",
+      "readonly": "Tikai organizācijas īpašnieki un administratori var mainīt vietējo sesiju sinhronizāciju.",
+      "loadError": "Neizdevās ielādēt vietējo sesiju sinhronizāciju",
+      "unreadableTitle": "Saglabātais vietējo sesiju sinhronizācijas iestatījums nav derīgs",
+      "unreadableRepairable": "Šīs organizācijas vietējo sesiju augšupielādes neizdodas ar atkārtojamu kļūdu, līdz tiek saglabāts derīgs iestatījums. Izvēlieties politiku tālāk, lai to salabotu.",
+      "unreadableReadonly": "Šīs organizācijas vietējo sesiju augšupielādes neizdodas ar atkārtojamu kļūdu, līdz organizācijas īpašnieks vai administrators saglabā derīgu iestatījumu.",
+      "unreadableTrial": "Šīs organizācijas vietējo sesiju augšupielādes neizdodas ar atkārtojamu kļūdu, līdz tiek saglabāts derīgs iestatījums. Lai to salabotu, nepieciešams aktīvs izmēģinājums vai abonements."
     }
   },
   "authErrors": {

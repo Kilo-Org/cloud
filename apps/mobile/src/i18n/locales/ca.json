@@ -4012,6 +4012,39 @@
       "permissionDenied": "Només un propietari, administrador o gestor de facturació d'una organització pot gestionar els equips filials.",
       "roleInChildTeam": "{{role}} a l'equip filial",
       "title": "Equips filials"
+    },
+    "browserControl": {
+      "title": "Control del navegador",
+      "description": "El que aplica el client de Kilo de cada membre quan un agent controla un navegador. Els orígens que s'indiquen aquí es concedeixen per llegir, actuar i navegar sense preguntar al membre.",
+      "accessLabel": "Política d'accés al navegador",
+      "optionAllowDescription": "Els membres trien entre el navegador integrat i el seu propi navegador mitjançant l'extensió de navegador de Kilo.",
+      "optionPlaywrightOnly": "Només el navegador integrat",
+      "optionPlaywrightOnlyDescription": "Els membres poden controlar el navegador integrat, però es rebutgen els seus propis navegadors a través de l'extensió de navegador de Kilo.",
+      "optionOffDescription": "Les eines del navegador s'eliminen del client de Kilo de cada membre.",
+      "originsLabel": "Orígens permesos",
+      "originsHelp": "Un origen per línia, sense camí ni consulta. Desa per aplicar la llista a cada membre.",
+      "invalidOrigins": "No és un origen http o https: {{origins}}",
+      "tooManyOrigins": "Es poden permetre com a màxim {{max}} orígens.",
+      "saveButton": "Desa el control del navegador",
+      "readonly": "Només els propietaris i administradors de l'organització poden canviar el control del navegador.",
+      "loadError": "No s'ha pogut carregar el control del navegador",
+      "unreadableTitle": "La configuració desada d'accés al navegador no és vàlida",
+      "unreadableRepairable": "Tots els clients de Kilo apliquen l'accés al navegador d'aquesta organització com a Desactivat fins que es desi un valor vàlid. Tria una configuració a continuació i desa-la per reparar-ho.",
+      "unreadableReadonly": "Tots els clients de Kilo apliquen l'accés al navegador d'aquesta organització com a Desactivat fins que un propietari o administrador de l'organització desa una configuració vàlida.",
+      "unreadableTrial": "Tots els clients de Kilo apliquen l'accés al navegador d'aquesta organització com a Desactivat fins que es desi un valor vàlid. Cal una prova o subscripció activa per reparar-ho."
+    },
+    "localSessionSync": {
+      "title": "Sincronització de sessions locals",
+      "switchTitle": "Permet als membres sincronitzar les sessions locals v2 amb Kilo Cloud",
+      "help": "Quan està desactivat, les noves sessions locals v2 i les actualitzacions dels dispositius dels membres no se sincronitzaran amb Kilo Cloud per a aquesta organització. Les sessions sincronitzades anteriorment es conserven. Durant el desplegament inicial, les pujades poden continuar fins que l'actualització del servei de sincronització estigui activa. Després, els canvis triguen fins a 5 minuts a aplicar-se als clients actius. Les sessions allotjades de Cloud Agent no es veuen afectades, i les organitzacions filles gestionen aquesta configuració per separat.",
+      "keepOff": "Mantén la sincronització local desactivada",
+      "allow": "Permet la sincronització local",
+      "readonly": "Només els propietaris i administradors de l'organització poden canviar la sincronització de sessions locals.",
+      "loadError": "No s'ha pogut carregar la sincronització de sessions locals",
+      "unreadableTitle": "La configuració desada de sincronització de sessions locals no és vàlida",
+      "unreadableRepairable": "Les pujades de sessions locals d'aquesta organització fallen amb un error reintentable fins que es desi una configuració vàlida. Tria una política a continuació per reparar-ho.",
+      "unreadableReadonly": "Les pujades de sessions locals d'aquesta organització fallen amb un error reintentable fins que un propietari o administrador de l'organització desa una configuració vàlida.",
+      "unreadableTrial": "Les pujades de sessions locals d'aquesta organització fallen amb un error reintentable fins que es desi una configuració vàlida. Cal una prova o subscripció activa per reparar-ho."
     }
   },
   "authErrors": {

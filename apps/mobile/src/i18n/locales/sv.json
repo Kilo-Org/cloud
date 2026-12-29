@@ -3941,6 +3941,39 @@
       "permissionDenied": "Endast en ägare, administratör eller faktureringsansvarig i en organisation kan hantera barnteam.",
       "roleInChildTeam": "{{role}} i barnteam",
       "title": "Barnteam"
+    },
+    "browserControl": {
+      "title": "Webbläsarkontroll",
+      "description": "Det som varje medlems Kilo-klient tillämpar när en agent styr en webbläsare. Ursprung som anges här beviljas för att läsa, agera och navigera utan att fråga medlemmen.",
+      "accessLabel": "Policy för webbläsaråtkomst",
+      "optionAllowDescription": "Medlemmar väljer mellan den medföljande webbläsaren och sin egen webbläsare via Kilo-tillägget för webbläsare.",
+      "optionPlaywrightOnly": "Endast medföljande webbläsare",
+      "optionPlaywrightOnlyDescription": "Medlemmar kan styra den medföljande webbläsaren, men deras egna webbläsare via Kilo-tillägget för webbläsare avvisas.",
+      "optionOffDescription": "Webbläsarverktyg tas bort från varje medlems Kilo-klient.",
+      "originsLabel": "Tillåtna ursprung",
+      "originsHelp": "Ett ursprung per rad, utan sökväg eller frågesträng. Spara för att tillämpa listan på alla medlemmar.",
+      "invalidOrigins": "Inte ett http- eller https-ursprung: {{origins}}",
+      "tooManyOrigins": "Högst {{max}} ursprung kan tillåtas.",
+      "saveButton": "Spara webbläsarkontroll",
+      "readonly": "Endast organisationsägare och administratörer kan ändra webbläsarkontroll.",
+      "loadError": "Webbläsarkontrollen kunde inte läsas in",
+      "unreadableTitle": "Den sparade inställningen för webbläsaråtkomst är ogiltig",
+      "unreadableRepairable": "Varje Kilo-klient tillämpar den här organisationens webbläsaråtkomst som Av tills ett giltigt värde har sparats. Välj en inställning nedan och spara för att åtgärda det.",
+      "unreadableReadonly": "Varje Kilo-klient tillämpar den här organisationens webbläsaråtkomst som Av tills en organisationsägare eller administratör sparar en giltig inställning.",
+      "unreadableTrial": "Varje Kilo-klient tillämpar den här organisationens webbläsaråtkomst som Av tills ett giltigt värde har sparats. En aktiv provperiod eller prenumeration krävs för att åtgärda det."
+    },
+    "localSessionSync": {
+      "title": "Lokal sessionssynkronisering",
+      "switchTitle": "Tillåt medlemmar att synkronisera lokala v2-sessioner till Kilo Cloud",
+      "help": "När inställningen är av synkroniseras inte nya lokala v2-sessioner och uppdateringar från medlemmarnas enheter till Kilo Cloud för den här organisationen. Tidigare synkroniserade sessioner behålls. Under den inledande utrullningen kan uppladdningar fortsätta tills uppdateringen av synkroniseringstjänsten är aktiv. Därefter kan ändringar ta upp till 5 minuter att tillämpa för aktiva klienter. Sessioner i Hosted Cloud Agent påverkas inte, och underorganisationer hanterar den här inställningen separat.",
+      "keepOff": "Håll lokal synkronisering av",
+      "allow": "Tillåt lokal synkronisering",
+      "readonly": "Endast organisationsägare och administratörer kan ändra lokal sessionssynkronisering.",
+      "loadError": "Lokal sessionssynkronisering kunde inte läsas in",
+      "unreadableTitle": "Den sparade inställningen för lokal sessionssynkronisering är ogiltig",
+      "unreadableRepairable": "Uppladdningar av lokala sessioner för den här organisationen misslyckas med ett återförsöksbart fel tills en giltig inställning har sparats. Välj en policy nedan för att åtgärda det.",
+      "unreadableReadonly": "Uppladdningar av lokala sessioner för den här organisationen misslyckas med ett återförsöksbart fel tills en organisationsägare eller administratör sparar en giltig inställning.",
+      "unreadableTrial": "Uppladdningar av lokala sessioner för den här organisationen misslyckas med ett återförsöksbart fel tills en giltig inställning har sparats. En aktiv provperiod eller prenumeration krävs för att åtgärda det."
     }
   },
   "authErrors": {

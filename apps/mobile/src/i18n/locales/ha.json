@@ -3941,6 +3941,39 @@
       "permissionDenied": "Mai ƙungiya, mai gudanarwa ko manajan biyan kuɗi ne kaɗai zai iya sarrafa tawagogin yara.",
       "roleInChildTeam": "{{role}} a cikin tawagar yara",
       "title": "Tawagogin yara"
+    },
+    "browserControl": {
+      "title": "Sarrafawar burauza",
+      "description": "Abin da kowane abokin ciniki na Kilo na kowane memba ke aiwatarwa lokacin da wakili ke tafiyar da burauza. Asalin da aka jera a nan ana ba su izini don karantawa, yin aiki, da kewayawa ba tare da tambayar memba ba.",
+      "accessLabel": "Manufar samun damar burauza",
+      "optionAllowDescription": "Membobi suna zaɓar tsakanin burauzar da aka haɗa da burauzar nasu ta hanyar tsawo na burauza na Kilo.",
+      "optionPlaywrightOnly": "Burauzar da aka haɗa kawai",
+      "optionPlaywrightOnlyDescription": "Membobi za su iya tafiyar da burauzar da aka haɗa, amma ana ƙin burauzar nasu ta hanyar tsawo na burauza na Kilo.",
+      "optionOffDescription": "Ana cire kayan aikin burauza daga kowane abokin ciniki na Kilo na kowane memba.",
+      "originsLabel": "Asalin da aka ba izini",
+      "originsHelp": "Asali ɗaya a kowane layi, ba tare da hanya ko tambaya ba. Ajiye don aiwatar da jerin ga kowane memba.",
+      "invalidOrigins": "Ba asalin http ko https ba: {{origins}}",
+      "tooManyOrigins": "Ana iya ba da izini ga asali {{max}} a mafi yawa.",
+      "saveButton": "Ajiye sarrafawar burauza",
+      "readonly": "Masu ƙungiya da masu gudanarwa ne kaɗai za su iya canza sarrafawar burauza.",
+      "loadError": "Ba a iya loda sarrafawar burauza ba",
+      "unreadableTitle": "Saitin samun damar burauza da aka ajiye ba shi da inganci",
+      "unreadableRepairable": "Kowane abokin ciniki na Kilo yana aiwatar da samun damar burauza na wannan ƙungiya a matsayin Kashe har sai an ajiye ingantaccen ƙima. Zaɓi saiti a ƙasa kuma ajiye don gyara shi.",
+      "unreadableReadonly": "Kowane abokin ciniki na Kilo yana aiwatar da samun damar burauza na wannan ƙungiya a matsayin Kashe har sai mai ƙungiya ko mai gudanarwa ya ajiye ingantaccen saiti.",
+      "unreadableTrial": "Kowane abokin ciniki na Kilo yana aiwatar da samun damar burauza na wannan ƙungiya a matsayin Kashe har sai an ajiye ingantaccen ƙima. Ana buƙatar gwaji mai aiki ko biyan kuɗi don gyara shi."
+    },
+    "localSessionSync": {
+      "title": "Daidaitawar zaman gida",
+      "switchTitle": "Ba da izinin membobi su daidaita zaman v2 na gida zuwa Kilo Cloud",
+      "help": "Lokacin da aka kashe, sababbin zaman v2 na gida da sabuntawa daga na'urorin membobi ba za su daidaita zuwa Kilo Cloud ba don wannan ƙungiya. Ana riƙe zaman da aka riga aka daidaita. A lokacin farkon turawa, ana iya ci gaba da ɗorawa har sai sabuntawar sabis ɗin daidaitawa ta fara aiki. Bayan haka, canje-canje suna ɗaukar har zuwa mintuna 5 don aiwatarwa ga abokan ciniki masu aiki. Zaman Wakilin Cloud da aka shirya ba a shafe su ba, kuma ƙananan ƙungiyoyi suna sarrafa wannan saitin daban.",
+      "keepOff": "Ci gaba da kashe daidaitawar gida",
+      "allow": "Ba da izinin daidaitawar gida",
+      "readonly": "Masu ƙungiya da masu gudanarwa ne kaɗai za su iya canza daidaitawar zaman gida.",
+      "loadError": "Ba a iya loda daidaitawar zaman gida ba",
+      "unreadableTitle": "Saitin daidaitawar zaman gida da aka ajiye ba shi da inganci",
+      "unreadableRepairable": "Ana samun gazawar ɗorawa na zaman gida na wannan ƙungiya tare da kuskuren da za a iya sake gwadawa har sai an ajiye ingantaccen saiti. Zaɓi manufa a ƙasa don gyara shi.",
+      "unreadableReadonly": "Ana samun gazawar ɗorawa na zaman gida na wannan ƙungiya tare da kuskuren da za a iya sake gwadawa har sai mai ƙungiya ko mai gudanarwa ya ajiye ingantaccen saiti.",
+      "unreadableTrial": "Ana samun gazawar ɗorawa na zaman gida na wannan ƙungiya tare da kuskuren da za a iya sake gwadawa har sai an ajiye ingantaccen saiti. Ana buƙatar gwaji mai aiki ko biyan kuɗi don gyara shi."
     }
   },
   "authErrors": {

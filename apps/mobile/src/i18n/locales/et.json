@@ -3941,6 +3941,39 @@
       "permissionDenied": "Alammeeskondi saavad hallata ainult organisatsiooni omanik, administraator või arveldushaldur.",
       "roleInChildTeam": "{{role}} alammeeskonnas",
       "title": "Alammeeskonnad"
+    },
+    "browserControl": {
+      "title": "Brauseri juhtimine",
+      "description": "Mida iga liikme Kilo klient rakendab, kui agent juhib brauserit. Siin loetletud päritolud on lubatud lugemiseks, tegutsemiseks ja navigeerimiseks ilma liikmelt küsimata.",
+      "accessLabel": "Brauseri juurdepääsupoliitika",
+      "optionAllowDescription": "Liikmed valivad kaasasoleva brauseri ja oma brauseri vahel Kilo brauserilaienduse kaudu.",
+      "optionPlaywrightOnly": "Ainult kaasasolev brauser",
+      "optionPlaywrightOnlyDescription": "Liikmed saavad juhtida kaasasolevat brauserit, kuid nende enda brausereid Kilo brauserilaienduse kaudu ei lubata.",
+      "optionOffDescription": "Brauseritööriistad eemaldatakse iga liikme Kilo kliendist.",
+      "originsLabel": "Lubatud päritolud",
+      "originsHelp": "Üks päritolu rea kohta, ilma tee ja päringuosata. Salvesta, et rakendada loend kõigile liikmetele.",
+      "invalidOrigins": "Ei ole http või https päritolu: {{origins}}",
+      "tooManyOrigins": "Lubada saab kuni {{max}} päritolu.",
+      "saveButton": "Salvesta brauseri juhtimine",
+      "readonly": "Brauseri juhtimist saavad muuta ainult organisatsiooni omanikud ja administraatorid.",
+      "loadError": "Brauseri juhtimist ei saanud laadida",
+      "unreadableTitle": "Salvestatud brauseri juurdepääsu säte on kehtetu",
+      "unreadableRepairable": "Iga Kilo klient rakendab selle organisatsiooni brauseri juurdepääsu väljalülitatuna, kuni salvestatakse kehtiv väärtus. Vali allpool olev säte ja salvesta see parandamiseks.",
+      "unreadableReadonly": "Iga Kilo klient rakendab selle organisatsiooni brauseri juurdepääsu väljalülitatuna, kuni organisatsiooni omanik või administraator salvestab kehtiva sätte.",
+      "unreadableTrial": "Iga Kilo klient rakendab selle organisatsiooni brauseri juurdepääsu väljalülitatuna, kuni salvestatakse kehtiv väärtus. Selle parandamiseks on vaja aktiivset prooviperioodi või tellimust."
+    },
+    "localSessionSync": {
+      "title": "Kohalike seansside sünkroonimine",
+      "switchTitle": "Luba liikmetel sünkroonida kohalikud v2 seansid Kilo Cloudi",
+      "help": "Kui see on väljas, ei sünkroonita selle organisatsiooni jaoks uusi kohalikke v2 seansse ega liikmete seadmetest pärit uuendusi Kilo Cloudi. Varem sünkroonitud seansid säilitatakse. Esialgse kasutuselevõtu ajal võivad üleslaadimised jätkuda, kuni sünkroonimisteenuse uuendus on aktiivne. Pärast seda võib muudatuste rakendumine aktiivsetes klientides võtta kuni 5 minutit. Majutatud Cloud Agent seansid ei ole mõjutatud ning tütarorganisatsioonid haldavad seda sätet eraldi.",
+      "keepOff": "Hoia kohalik sünkroonimine väljas",
+      "allow": "Luba kohalik sünkroonimine",
+      "readonly": "Kohalike seansside sünkroonimist saavad muuta ainult organisatsiooni omanikud ja administraatorid.",
+      "loadError": "Kohalike seansside sünkroonimist ei saanud laadida",
+      "unreadableTitle": "Salvestatud kohalike seansside sünkroonimise säte on kehtetu",
+      "unreadableRepairable": "Selle organisatsiooni kohalike seansside üleslaadimised nurjuvad uuesti proovitava veaga, kuni salvestatakse kehtiv säte. Vali parandamiseks allpool poliitika.",
+      "unreadableReadonly": "Selle organisatsiooni kohalike seansside üleslaadimised nurjuvad uuesti proovitava veaga, kuni organisatsiooni omanik või administraator salvestab kehtiva sätte.",
+      "unreadableTrial": "Selle organisatsiooni kohalike seansside üleslaadimised nurjuvad uuesti proovitava veaga, kuni salvestatakse kehtiv säte. Selle parandamiseks on vaja aktiivset prooviperioodi või tellimust."
     }
   },
   "authErrors": {

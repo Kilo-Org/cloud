@@ -3,6 +3,7 @@ import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobil
 import { toast } from 'sonner-native';
 
 import { orgAuditLogQueryKey } from '@/lib/hooks/use-org-billing-queries';
+import { type OrgWithMembers } from '@/lib/hooks/use-organization-queries';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { organizationErrorMessage } from '@/lib/server-error-copy';
@@ -159,6 +160,81 @@ export function useSaveOrgGatewaySettings(organizationId: string | null, canMana
           });
           await reconcileFirstPage(queryClient, orgAuditLogQueryKey(organizationId));
         }
+      },
+      onError: error => {
+        toast.error(organizationErrorMessage(error, canManageBilling, 'absent'));
+      },
+    })
+  );
+}
+
+/** Saves the organization's browser access policy and refreshes its settings reads. */
+export function useSaveOrgBrowserControl(organizationId: string | null, canManageBilling = false) {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  return useMutation(
+    trpc.organizations.settings.updateBrowserControl.mutationOptions({
+      networkMode: 'always',
+      onSuccess: async (result, input) => {
+        if (organizationId == null) {
+          return;
+        }
+        const key = trpc.organizations.withMembers.queryKey({
+          organizationId: input.organizationId,
+        });
+        queryClient.setQueryData<OrgWithMembers>(key, org => {
+          if (!org) {
+            return org;
+          }
+          const updated: OrgWithMembers = {
+            ...org,
+            settings: {
+              ...org.settings,
+              browserControl: result.browserControl,
+              browserAllowedOrigins: result.browserAllowedOrigins,
+            },
+          };
+          return updated;
+        });
+        await queryClient.invalidateQueries({ queryKey: key });
+        await reconcileFirstPage(queryClient, orgAuditLogQueryKey(organizationId));
+      },
+      onError: error => {
+        toast.error(organizationErrorMessage(error, canManageBilling, 'absent'));
+      },
+    })
+  );
+}
+
+/** Saves the organization's local session sync policy and refreshes its settings reads. */
+export function useSaveOrgLocalSessionSync(
+  organizationId: string | null,
+  canManageBilling = false
+) {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  return useMutation(
+    trpc.organizations.settings.updateLocalSessionSync.mutationOptions({
+      networkMode: 'always',
+      onSuccess: async (result, input) => {
+        if (organizationId == null) {
+          return;
+        }
+        const key = trpc.organizations.withMembers.queryKey({
+          organizationId: input.organizationId,
+        });
+        queryClient.setQueryData<OrgWithMembers>(key, org => {
+          if (!org) {
+            return org;
+          }
+          const updated: OrgWithMembers = {
+            ...org,
+            settings: { ...org.settings, localSessionSync: result.localSessionSync },
+          };
+          return updated;
+        });
+        await queryClient.invalidateQueries({ queryKey: key });
+        await reconcileFirstPage(queryClient, orgAuditLogQueryKey(organizationId));
       },
       onError: error => {
         toast.error(organizationErrorMessage(error, canManageBilling, 'absent'));

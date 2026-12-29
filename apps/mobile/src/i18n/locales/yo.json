@@ -3883,6 +3883,39 @@
       "permissionDenied": "Ẹni tó ni àjọ, alákòóso tàbí olùṣàkóso ìsanwó nìkan ló lè ṣàkóso àwọn ẹgbẹ́ ọmọ.",
       "roleInChildTeam": "{{role}} nínú ẹgbẹ́ ọmọ",
       "title": "Àwọn ẹgbẹ́ ọmọ"
+    },
+    "browserControl": {
+      "title": "Ìṣàkóso aṣàwákiri",
+      "description": "Ohun tí ẹ̀dà Kilo kọ̀ọ̀kan ọmọ ẹgbẹ́ ń lò nígbà tí aṣojú ń darí aṣàwákiri kan. Àwọn orísun tí a kọ síbí ni a fún ní àṣẹ fún kíkà, ṣíṣe, àti rírìn kiri láì béèrè lọ́wọ́ ọmọ ẹgbẹ́.",
+      "accessLabel": "Ìlànà ààyè aṣàwákiri",
+      "optionAllowDescription": "Àwọn ọmọ ẹgbẹ́ ń yan láàrin aṣàwákiri tí ó wà pẹ̀lú ẹ̀dà àti tiwọn fúnra wọn nípasẹ̀ ìmúgbòòrò aṣàwákiri Kilo.",
+      "optionPlaywrightOnly": "Aṣàwákiri tí ó wà pẹ̀lú nìkan",
+      "optionPlaywrightOnlyDescription": "Àwọn ọmọ ẹgbẹ́ lè darí aṣàwákiri tí ó wà pẹ̀lú, ṣùgbọ́n a kọ̀ láti gbà àwọn aṣàwákiri tiwọn nípasẹ̀ ìmúgbòòrò aṣàwákiri Kilo.",
+      "optionOffDescription": "A yọ àwọn irinṣẹ́ aṣàwákiri kúrò nínú ẹ̀dà Kilo kọ̀ọ̀kan ọmọ ẹgbẹ́.",
+      "originsLabel": "Àwọn orísun tí a gbà láàyè",
+      "originsHelp": "Orísun kan fún ìlà kọ̀ọ̀kan, láìsí ọ̀nà tàbí ìbéèrè. Tẹ̀sípẹ̀ láti lo àkọsílẹ̀ náà fún gbogbo ọmọ ẹgbẹ́.",
+      "invalidOrigins": "Kì í ṣe orísun http tàbí https: {{origins}}",
+      "tooManyOrigins": "A lè gbà láàyè orísun {{max}} lápapọ̀ jùlọ.",
+      "saveButton": "Tẹ̀sípẹ̀ ìṣàkóso aṣàwákiri",
+      "readonly": "Àwọn ẹni tó ni àjọ àti àwọn alákòóso nìkan ló lè yí ìṣàkóso aṣàwákiri padà.",
+      "loadError": "Ìṣàkóso aṣàwákiri kò lè gbé wọlé",
+      "unreadableTitle": "Ìṣètò ààyè aṣàwákiri tí a fi pamọ́ kò tọ́",
+      "unreadableRepairable": "Ẹ̀dà Kilo kọ̀ọ̀kan ń fi ààyè aṣàwákiri àjọ yìí ṣiṣẹ́ bí Pààrẹ́ títí di ìgbà tí a bá tẹ̀sípẹ̀ iye tí ó tọ́. Yan ìṣètò kan ní ìsàlẹ̀ kí ó sì tẹ̀sípẹ̀ láti tún un ṣe.",
+      "unreadableReadonly": "Ẹ̀dà Kilo kọ̀ọ̀kan ń fi ààyè aṣàwákiri àjọ yìí ṣiṣẹ́ bí Pààrẹ́ títí di ìgbà tí ẹni tó ni àjọ tàbí alákòóso bá tẹ̀sípẹ̀ ìṣètò tí ó tọ́.",
+      "unreadableTrial": "Ẹ̀dà Kilo kọ̀ọ̀kan ń fi ààyè aṣàwákiri àjọ yìí ṣiṣẹ́ bí Pààrẹ́ títí di ìgbà tí a bá tẹ̀sípẹ̀ iye tí ó tọ́. Ìdánwò tàbí ìforúkọsílẹ̀ tí ó ń ṣiṣẹ́ ni a nílò láti tún un ṣe."
+    },
+    "localSessionSync": {
+      "title": "Ìmúṣiṣẹ́pọ̀ ìpàdé àdúgbò",
+      "switchTitle": "Gbà láàyè fún àwọn ọmọ ẹgbẹ́ láti ṣàmúṣiṣẹ́pọ̀ àwọn ìpàdé v2 àdúgbò sí Kilo Cloud",
+      "help": "Nígbà tí ó bá wà ní Pààrẹ́, àwọn ìpàdé v2 àdúgbò tuntun àti àwọn ìmúdójúú tí ó wá láti àwọn ẹ̀rọ ọmọ ẹgbẹ́ kò ní ṣàmúṣiṣẹ́pọ̀ sí Kilo Cloud fún àjọ yìí. A máa pa àwọn ìpàdé tí a ti ṣàmúṣiṣẹ́pọ̀ tẹ́lẹ̀ mọ́. Nígbà ìbẹ̀rẹ̀ ìgbésẹ̀ àkọ́kọ́, àwọn ìpòsí lè tẹ̀síwájú títí di ìgbà tí ìmúdójúú iṣẹ́ ìmúṣiṣẹ́pọ̀ bá wà ní ìmúlò. Lẹ́yìn náà, ó máa gbà tó 5 ìṣẹ́jú fún àwọn ìyípadà láti wà ní ìmúlò fún àwọn ẹ̀dà tí ó ń ṣiṣẹ́. Àwọn ìpàdé Aṣojú Cloud tí a gbèrú kò ní ìpa, àwọn àjọ ọmọ ń ṣàkóso ìṣètò yìí lọ́tọ̀.",
+      "keepOff": "Jẹ́ kí ìmúṣiṣẹ́pọ̀ àdúgbò wà ní Pààrẹ́",
+      "allow": "Gbà láàyè ìmúṣiṣẹ́pọ̀ àdúgbò",
+      "readonly": "Àwọn ẹni tó ni àjọ àti àwọn alákòóso nìkan ló lè yí ìmúṣiṣẹ́pọ̀ ìpàdé àdúgbò padà.",
+      "loadError": "Ìmúṣiṣẹ́pọ̀ ìpàdé àdúgbò kò lè gbé wọlé",
+      "unreadableTitle": "Ìṣètò ìmúṣiṣẹ́pọ̀ ìpàdé àdúgbò tí a fi pamọ́ kò tọ́",
+      "unreadableRepairable": "Àwọn ìpòsí ìpàdé àdúgbò fún àjọ yìí ń kùnà pẹ̀lú àṣìṣe tí a lè tún gbìyànjú títí di ìgbà tí a bá tẹ̀sípẹ̀ ìṣètò tí ó tọ́. Yan ìlànà kan ní ìsàlẹ̀ láti tún un ṣe.",
+      "unreadableReadonly": "Àwọn ìpòsí ìpàdé àdúgbò fún àjọ yìí ń kùnà pẹ̀lú àṣìṣe tí a lè tún gbìyànjú títí di ìgbà tí ẹni tó ni àjọ tàbí alákòóso bá tẹ̀sípẹ̀ ìṣètò tí ó tọ́.",
+      "unreadableTrial": "Àwọn ìpòsí ìpàdé àdúgbò fún àjọ yìí ń kùnà pẹ̀lú àṣìṣe tí a lè tún gbìyànjú títí di ìgbà tí a bá tẹ̀sípẹ̀ ìṣètò tí ó tọ́. Ìdánwò tàbí ìforúkọsílẹ̀ tí ó ń ṣiṣẹ́ ni a nílò láti tún un ṣe."
     }
   },
   "authErrors": {

@@ -3941,6 +3941,39 @@
       "permissionDenied": "Kaliya milkiilaha ururka, maamulaha ama maareeyaha biilasha ayaa maareyn kara kooxaha hoose.",
       "roleInChildTeam": "{{role}} gudaha kooxda hoose",
       "title": "Kooxaha hoose"
+    },
+    "browserControl": {
+      "title": "Xakamaynta biraawsarka",
+      "description": "Waxa uu macmiilka Kilo ee xubin kastaa ku dabaqo marka wakiilku biraawsar ku wado. Asalada halkan lagu taxay waxaa loo ogolaadaa akhrinta, wax-qabadka, iyo socodka iyada oo aan xubinta la weydiisan.",
+      "accessLabel": "Siyaasadda gelitaanka biraawsarka",
+      "optionAllowDescription": "Xubnaha waxay ka dooran karaan biraawsarka la socda iyo biraawsarkooda gaarka ah iyagoo adeegsanaya dhejinta biraawsarka ee Kilo.",
+      "optionPlaywrightOnly": "Kaliya biraawsarka la socda",
+      "optionPlaywrightOnlyDescription": "Xubnaha waxay wadi karaan biraawsarka la socda, laakiin biraawsarrada gaarka ah ee xubnaha oo loo isticmaalo dhejinta biraawsarka ee Kilo waa la diidayaa.",
+      "optionOffDescription": "Qalabka biraawsarka waxaa laga saaray macmiilka Kilo ee xubin kasta.",
+      "originsLabel": "Asalada la oggolaaday",
+      "originsHelp": "Hal asal khadkiiba, oo aan lahayn waddo ama weydiin. Kaydi si liiska loogu dabaqo xubin kasta.",
+      "invalidOrigins": "Ma aha asal http ama https: {{origins}}",
+      "tooManyOrigins": "Ugu badnaan {{max}} asal ayaa la oggolaan karaa.",
+      "saveButton": "Kaydi xakamaynta biraawsarka",
+      "readonly": "Kaliya milkiilayaasha ururka iyo maamulayaasha ayaa beddeli kara xakamaynta biraawsarka.",
+      "loadError": "Xakamaynta biraawsarka lama soo rari karin",
+      "unreadableTitle": "Dejinta gelitaanka biraawsarka ee la kaydiyay waa mid aan ansax ahayn",
+      "unreadableRepairable": "Macmiil kasta oo Kilo wuxuu ku dabaqaa gelitaanka biraawsarka ee ururkan sida Off ilaa qiime ansax ah la kaydiyo. Dooro dejinta hoose oo kaydi si aad u saxdo.",
+      "unreadableReadonly": "Macmiil kasta oo Kilo wuxuu ku dabaqaa gelitaanka biraawsarka ee ururkan sida Off ilaa milkiilaha ama maamulaha ururku kaydiyo dejinta ansax ah.",
+      "unreadableTrial": "Macmiil kasta oo Kilo wuxuu ku dabaqaa gelitaanka biraawsarka ee ururkan sida Off ilaa qiime ansax ah la kaydiyo. Si loo saxdo waxaa loo baahan yahay tijaabo ama isku-qoritaan firfircoon."
+    },
+    "localSessionSync": {
+      "title": "Isku-dubbaridka kulanada maxalliga ah",
+      "switchTitle": "U oggolow xubnaha inay kulanada v2 maxalliga ah u isku-dubbaridaan Kilo Cloud",
+      "help": "Marka uu dami yahay, kulanada v2 maxalliga ah ee cusub iyo cusboonaysiinta ka imanaysa qalabka xubnaha uma isku-dubbaridi doonaan Kilo Cloud ee ururkan. Kulanadii hore loo isku-dubbariday waa la hayaa. Inta lagu guda jiro hirgelinta bilowga, soo-gelinta way sii socon kartaa ilaa cusboonaysiinta adeegga isku-dubbaridka ay shaqeynayso. Taas ka dib, isbeddeladu waxay u qaadan karaan ilaa 5 daqiiqadood si ay ugu dabaqaan macaamiisha firfircoon. Kulanada Hosted Cloud Agent lagama saameyn, ururbada hoosena waxay dejintan si gooni ah u maareeyaan.",
+      "keepOff": "Sii hay isku-dubbaridka maxalliga ah isagoo dami ah",
+      "allow": "Oggolow isku-dubbaridka maxalliga ah",
+      "readonly": "Kaliya milkiilayaasha ururka iyo maamulayaasha ayaa beddeli kara isku-dubbaridka kulanada maxalliga ah.",
+      "loadError": "Isku-dubbaridka kulanada maxalliga ah lama soo rari karin",
+      "unreadableTitle": "Dejinta isku-dubbaridka kulanada maxalliga ah ee la kaydiyay waa mid aan ansax ahayn",
+      "unreadableRepairable": "Soo-gelinta kulanada maxalliga ah ee ururkan waxay ku guuldareysanaysaa khalad dib loo isku dayi karo ilaa dejinta ansax ah la kaydiyo. Dooro siyaasad hoose si aad u saxdo.",
+      "unreadableReadonly": "Soo-gelinta kulanada maxalliga ah ee ururkan waxay ku guuldareysanaysaa khalad dib loo isku dayi karo ilaa milkiilaha ama maamulaha ururku kaydiyo dejinta ansax ah.",
+      "unreadableTrial": "Soo-gelinta kulanada maxalliga ah ee ururkan waxay ku guuldareysanaysaa khalad dib loo isku dayi karo ilaa dejinta ansax ah la kaydiyo. Si loo saxdo waxaa loo baahan yahay tijaabo ama isku-qoritaan firfircoon."
     }
   },
   "authErrors": {

@@ -4154,6 +4154,39 @@
       "permissionDenied": "Sid tal-organizzazzjoni, amministratur jew maniġer tal-ħlasijiet biss jistgħu jamministraw timijiet sekondarji.",
       "roleInChildTeam": "{{role}} f'tim sekondarju",
       "title": "Timijiet sekondarji"
+    },
+    "browserControl": {
+      "title": "Kontroll tal-browser",
+      "description": "X'japplika kull klijent Kilo ta' membru meta aġent iħaddem browser. L-oriġini elenkati hawn jingħataw permess għall-qari, għall-agir u għan-navigazzjoni mingħajr ma jistaqsu lill-membru.",
+      "accessLabel": "Politika ta' aċċess għall-browser",
+      "optionAllowDescription": "Il-membri jagħżlu bejn il-browser inkluż u l-browser tagħhom permezz tal-estensjoni tal-browser Kilo.",
+      "optionPlaywrightOnly": "Browser inkluż biss",
+      "optionPlaywrightOnlyDescription": "Il-membri jistgħu jħaddmu l-browser inkluż, iżda l-browsers tagħhom permezz tal-estensjoni tal-browser Kilo jiġu rrifjutati.",
+      "optionOffDescription": "L-għodod tal-browser jitneħħew mill-klijent Kilo ta' kull membru.",
+      "originsLabel": "Oriġini permessi",
+      "originsHelp": "Oriġini waħda f'kull linja, mingħajr path jew query. Issejvja biex tapplika l-lista lil kull membru.",
+      "invalidOrigins": "Mhux oriġini http jew https: {{origins}}",
+      "tooManyOrigins": "Sa {{max}} oriġini jistgħu jiġu permessi.",
+      "saveButton": "Issejvja l-kontroll tal-browser",
+      "readonly": "Sidien u amministraturi tal-organizzazzjoni biss jistgħu jibdlu l-kontroll tal-browser.",
+      "loadError": "Il-kontroll tal-browser ma setax jitgħabba",
+      "unreadableTitle": "Is-setting tal-aċċess għall-browser maħżun mhux validu",
+      "unreadableRepairable": "Kull klijent Kilo japplika l-aċċess għall-browser ta' din l-organizzazzjoni bħala Mitfi sakemm jiġi ssejvjat valur validu. Agħżel setting hawn taħt u ssejvja biex tirranġah.",
+      "unreadableReadonly": "Kull klijent Kilo japplika l-aċċess għall-browser ta' din l-organizzazzjoni bħala Mitfi sakemm sid jew amministratur tal-organizzazzjoni jsejvja setting validu.",
+      "unreadableTrial": "Kull klijent Kilo japplika l-aċċess għall-browser ta' din l-organizzazzjoni bħala Mitfi sakemm jiġi ssejvjat valur validu. Jeħtieġ prova attiva jew abbonament biex tirranġah."
+    },
+    "localSessionSync": {
+      "title": "Sinkronizzazzjoni tas-sessjonijiet lokali",
+      "switchTitle": "Ħalli l-membri jissinkronizzaw sessjonijiet v2 lokali ma' Kilo Cloud",
+      "help": "Meta mitfi, sessjonijiet v2 lokali ġodda u aġġornamenti mid-dispożittivi tal-membri mhux se jissinkronizzaw ma' Kilo Cloud għal din l-organizzazzjoni. Sessjonijiet li diġà ġew sinkronizzati jinżammu. Matul il-ħruġ inizjali, l-uploads jistgħu jkomplu sakemm l-aġġornament tas-servizz tas-sinkronizzazzjoni jkun attiv. Wara dan, il-bidliet jieħdu sa 5 minuti biex japplikaw għall-klijenti attivi. Sessjonijiet Hosted Cloud Agent mhumiex affettwati, u organizzazzjonijiet tat-tfal jimmaniġġjaw dan is-setting separatament.",
+      "keepOff": "Żomm is-sinkronizzazzjoni lokali mitfija",
+      "allow": "Ħalli s-sinkronizzazzjoni lokali",
+      "readonly": "Sidien u amministraturi tal-organizzazzjoni biss jistgħu jibdlu s-sinkronizzazzjoni tas-sessjonijiet lokali.",
+      "loadError": "Is-sinkronizzazzjoni tas-sessjonijiet lokali ma setgħetx titgħabba",
+      "unreadableTitle": "Is-setting tas-sinkronizzazzjoni tas-sessjonijiet lokali maħżun mhux validu",
+      "unreadableRepairable": "L-uploads tas-sessjonijiet lokali għal din l-organizzazzjoni qed ifallu bi żball li jista' jerġa' jiġi ppruvat sakemm jiġi ssejvjat setting validu. Agħżel politika hawn taħt biex tirranġah.",
+      "unreadableReadonly": "L-uploads tas-sessjonijiet lokali għal din l-organizzazzjoni qed ifallu bi żball li jista' jerġa' jiġi ppruvat sakemm sid jew amministratur tal-organizzazzjoni jsejvja setting validu.",
+      "unreadableTrial": "L-uploads tas-sessjonijiet lokali għal din l-organizzazzjoni qed ifallu bi żball li jista' jerġa' jiġi ppruvat sakemm jiġi ssejvjat setting validu. Jeħtieġ prova attiva jew abbonament biex tirranġah."
     }
   },
   "authErrors": {

@@ -3872,6 +3872,39 @@
       "permissionDenied": "Hanya pemilik, admin, atau manajer penagihan organisasi yang dapat mengelola tim anak.",
       "roleInChildTeam": "{{role}} di tim anak",
       "title": "Tim anak"
+    },
+    "browserControl": {
+      "title": "Kontrol browser",
+      "description": "Apa yang diterapkan oleh klien Kilo setiap anggota saat agen mengendalikan browser. Origin yang tercantum di sini diizinkan untuk membaca, bertindak, dan bernavigasi tanpa bertanya kepada anggota.",
+      "accessLabel": "Kebijakan akses browser",
+      "optionAllowDescription": "Anggota memilih antara browser bawaan dan browser mereka sendiri melalui ekstensi browser Kilo.",
+      "optionPlaywrightOnly": "Hanya browser bawaan",
+      "optionPlaywrightOnlyDescription": "Anggota dapat mengendalikan browser bawaan, tetapi browser mereka sendiri melalui ekstensi browser Kilo ditolak.",
+      "optionOffDescription": "Alat browser dihapus dari klien Kilo setiap anggota.",
+      "originsLabel": "Origin yang diizinkan",
+      "originsHelp": "Satu origin per baris, tanpa path atau query. Simpan untuk menerapkan daftar ke setiap anggota.",
+      "invalidOrigins": "Bukan origin http atau https: {{origins}}",
+      "tooManyOrigins": "Maksimal {{max}} origin dapat diizinkan.",
+      "saveButton": "Simpan kontrol browser",
+      "readonly": "Hanya pemilik dan admin organisasi yang dapat mengubah kontrol browser.",
+      "loadError": "Kontrol browser tidak dapat dimuat",
+      "unreadableTitle": "Pengaturan akses browser yang tersimpan tidak valid",
+      "unreadableRepairable": "Setiap klien Kilo memberlakukan akses browser organisasi ini sebagai Nonaktif hingga nilai yang valid disimpan. Pilih pengaturan di bawah dan simpan untuk memperbaikinya.",
+      "unreadableReadonly": "Setiap klien Kilo memberlakukan akses browser organisasi ini sebagai Nonaktif hingga pemilik atau admin organisasi menyimpan pengaturan yang valid.",
+      "unreadableTrial": "Setiap klien Kilo memberlakukan akses browser organisasi ini sebagai Nonaktif hingga nilai yang valid disimpan. Uji coba atau langganan aktif diperlukan untuk memperbaikinya."
+    },
+    "localSessionSync": {
+      "title": "Sinkronisasi sesi lokal",
+      "switchTitle": "Izinkan anggota menyinkronkan sesi v2 lokal ke Kilo Cloud",
+      "help": "Saat nonaktif, sesi v2 lokal baru dan pembaruan dari perangkat anggota tidak akan disinkronkan ke Kilo Cloud untuk organisasi ini. Sesi yang sebelumnya disinkronkan tetap disimpan. Selama peluncuran awal, unggahan dapat berlanjut hingga pembaruan layanan sinkronisasi aktif. Setelah itu, perubahan memerlukan waktu hingga 5 menit untuk diterapkan pada klien aktif. Sesi Cloud Agent yang dihosting tidak terpengaruh, dan organisasi anak mengelola pengaturan ini secara terpisah.",
+      "keepOff": "Biarkan sinkronisasi lokal nonaktif",
+      "allow": "Izinkan sinkronisasi lokal",
+      "readonly": "Hanya pemilik dan admin organisasi yang dapat mengubah sinkronisasi sesi lokal.",
+      "loadError": "Sinkronisasi sesi lokal tidak dapat dimuat",
+      "unreadableTitle": "Pengaturan sinkronisasi sesi lokal yang tersimpan tidak valid",
+      "unreadableRepairable": "Unggahan sesi lokal untuk organisasi ini gagal dengan kesalahan yang dapat dicoba ulang hingga pengaturan yang valid disimpan. Pilih kebijakan di bawah untuk memperbaikinya.",
+      "unreadableReadonly": "Unggahan sesi lokal untuk organisasi ini gagal dengan kesalahan yang dapat dicoba ulang hingga pemilik atau admin organisasi menyimpan pengaturan yang valid.",
+      "unreadableTrial": "Unggahan sesi lokal untuk organisasi ini gagal dengan kesalahan yang dapat dicoba ulang hingga pengaturan yang valid disimpan. Uji coba atau langganan aktif diperlukan untuk memperbaikinya."
     }
   },
   "feedback": {

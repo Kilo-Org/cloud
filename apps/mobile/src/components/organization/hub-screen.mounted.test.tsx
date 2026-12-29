@@ -233,7 +233,9 @@ vi.mock('@/components/ui/directional-icons', () => ({
 vi.mock('@/components/ui/icons', () => ({
   Bell: 'Bell',
   Building2: 'Building2',
+  Cloud: 'Cloud',
   Cpu: 'Cpu',
+  Globe: 'Globe',
   CreditCard: 'CreditCard',
   FileText: 'FileText',
   KeyRound: 'KeyRound',

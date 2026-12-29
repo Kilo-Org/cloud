@@ -3813,6 +3813,26 @@
       "unavailableDescription": "This organization is no longer available. Choose another account from the account picker to continue.",
       "unavailableSessionsDescription": "This organization is no longer available. Sessions for it cannot be loaded."
     },
+    "browserControl": {
+      "title": "Browser control",
+      "description": "What every member's Kilo client applies when an agent drives a browser. Origins listed here are granted for reading, acting, and navigating without asking the member.",
+      "accessLabel": "Browser access policy",
+      "optionAllowDescription": "Members choose between the bundled browser and their own browser through the Kilo browser extension.",
+      "optionPlaywrightOnly": "Bundled browser only",
+      "optionPlaywrightOnlyDescription": "Members can drive the bundled browser, but their own browsers through the Kilo browser extension are refused.",
+      "optionOffDescription": "Browser tools are removed from every member's Kilo client.",
+      "originsLabel": "Allowed origins",
+      "originsHelp": "One origin per line, with no path or query. Save to apply the list to every member.",
+      "invalidOrigins": "Not an http or https origin: {{origins}}",
+      "tooManyOrigins": "At most {{max}} origins can be allowed.",
+      "saveButton": "Save browser control",
+      "readonly": "Only organization owners and admins can change browser control.",
+      "loadError": "Browser control couldn't load",
+      "unreadableTitle": "Stored browser access setting is invalid",
+      "unreadableRepairable": "Every Kilo client enforces this organization's browser access as Off until a valid value is saved. Choose a setting below and save to repair it.",
+      "unreadableReadonly": "Every Kilo client enforces this organization's browser access as Off until an organization owner or admin saves a valid setting.",
+      "unreadableTrial": "Every Kilo client enforces this organization's browser access as Off until a valid value is saved. An active trial or subscription is required to repair it."
+    },
     "create": {
       "title": "Create organization",
       "description": "An organization shares credits, agents and settings with your team.",
@@ -3873,6 +3893,19 @@
         "void": "Void",
         "uncollectible": "Uncollectible"
       }
+    },
+    "localSessionSync": {
+      "title": "Local session sync",
+      "switchTitle": "Allow members to sync local v2 sessions to Kilo Cloud",
+      "help": "When off, new local v2 sessions and updates from members’ devices won’t sync to Kilo Cloud for this organization. Previously synced sessions are kept. During the initial rollout, uploads can continue until the sync service update is live. After that, changes take up to 5 minutes to apply for active clients. Hosted Cloud Agent sessions are not affected, and child organizations manage this setting separately.",
+      "keepOff": "Keep local sync off",
+      "allow": "Allow local sync",
+      "readonly": "Only organization owners and admins can change local session sync.",
+      "loadError": "Local session sync couldn't load",
+      "unreadableTitle": "Stored local session sync setting is invalid",
+      "unreadableRepairable": "Local session uploads for this organization are failing with a retryable error until a valid setting is saved. Choose a policy below to repair it.",
+      "unreadableReadonly": "Local session uploads for this organization are failing with a retryable error until an organization owner or admin saves a valid setting.",
+      "unreadableTrial": "Local session uploads for this organization are failing with a retryable error until a valid setting is saved. An active trial or subscription is required to repair it."
     },
     "lowBalanceAlert": {
       "emailsInvalid": "One or more email addresses are not valid.",

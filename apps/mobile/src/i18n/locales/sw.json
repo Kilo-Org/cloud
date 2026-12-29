@@ -3941,6 +3941,39 @@
       "permissionDenied": "Ni mmiliki, msimamizi, au msimamizi wa bili wa shirika pekee anayeweza kusimamia timu ndogo.",
       "roleInChildTeam": "{{role}} katika timu ndogo",
       "title": "Timu ndogo"
+    },
+    "browserControl": {
+      "title": "Udhibiti wa kivinjari",
+      "description": "Kinachotumika kwa mteja wa Kilo wa kila mwanachama wakati wakala anaendesha kivinjari. Vyanzo vilivyoorodheshwa hapa vinaruhusiwa kwa kusoma, kutenda, na kuvinjari bila kumuuliza mwanachama.",
+      "accessLabel": "Sera ya ufikiaji wa kivinjari",
+      "optionAllowDescription": "Wanachama huchagua kati ya kivinjari kilichojumuishwa na kivinjari chao wenyewe kupitia kiendelezi cha kivinjari cha Kilo.",
+      "optionPlaywrightOnly": "Kivinjari kilichojumuishwa pekee",
+      "optionPlaywrightOnlyDescription": "Wanachama wanaweza kuendesha kivinjari kilichojumuishwa, lakini vivinjari vyao wenyewe kupitia kiendelezi cha kivinjari cha Kilo vinakataliwa.",
+      "optionOffDescription": "Zana za kivinjari huondolewa kwenye mteja wa Kilo wa kila mwanachama.",
+      "originsLabel": "Vyanzo vinavyoruhusiwa",
+      "originsHelp": "Chanzo kimoja kwa kila mstari, bila njia au hoja. Hifadhi ili kutumia orodha kwa kila mwanachama.",
+      "invalidOrigins": "Si chanzo cha http au https: {{origins}}",
+      "tooManyOrigins": "Vyanzo visivyozidi {{max}} vinaweza kuruhusiwa.",
+      "saveButton": "Hifadhi udhibiti wa kivinjari",
+      "readonly": "Ni wamiliki na wasimamizi wa shirika pekee wanaoweza kubadilisha udhibiti wa kivinjari.",
+      "loadError": "Udhibiti wa kivinjari haukuweza kupakiwa",
+      "unreadableTitle": "Mipangilio iliyohifadhiwa ya ufikiaji wa kivinjari si sahihi",
+      "unreadableRepairable": "Kila mteja wa Kilo hutekeleza ufikiaji wa kivinjari wa shirika hili kama Zima hadi thamani sahihi ihifadhiwe. Chagua mpangilio hapa chini na uhifadhi ili kurekebisha.",
+      "unreadableReadonly": "Kila mteja wa Kilo hutekeleza ufikiaji wa kivinjari wa shirika hili kama Zima hadi mmiliki au msimamizi wa shirika ahifadhi mpangilio sahihi.",
+      "unreadableTrial": "Kila mteja wa Kilo hutekeleza ufikiaji wa kivinjari wa shirika hili kama Zima hadi thamani sahihi ihifadhiwe. Majaribio au usajili unaotumika unahitajika ili kurekebisha."
+    },
+    "localSessionSync": {
+      "title": "Usawazishaji wa vipindi vya ndani",
+      "switchTitle": "Ruhusu wanachama kusawazisha vipindi vya ndani vya v2 hadi Kilo Cloud",
+      "help": "Ikiwa imezimwa, vipindi vipya vya ndani vya v2 na masasisho kutoka kwa vifaa vya wanachama havisawazishwi hadi Kilo Cloud kwa shirika hili. Vipindi vilivyosawazishwa hapo awali vinahifadhiwa. Wakati wa uzinduzi wa awali, upakiaji unaweza kuendelea hadi sasisho la huduma ya usawazishaji liwe hewani. Baada ya hapo, mabadiliko huchukua hadi dakika 5 kutumika kwa wateja amilifu. Vipindi vya Wakala wa Cloud vilivyopangishwa haviathiriwi, na mashirika watoto husimamia mpangilio huu kivyake.",
+      "keepOff": "Weka usawazishaji wa ndani umezimwa",
+      "allow": "Ruhusu usawazishaji wa ndani",
+      "readonly": "Ni wamiliki na wasimamizi wa shirika pekee wanaoweza kubadilisha usawazishaji wa vipindi vya ndani.",
+      "loadError": "Usawazishaji wa vipindi vya ndani haukuweza kupakiwa",
+      "unreadableTitle": "Mipangilio iliyohifadhiwa ya usawazishaji wa vipindi vya ndani si sahihi",
+      "unreadableRepairable": "Upakiaji wa vipindi vya ndani kwa shirika hili unashindikana kwa hitilafu inayoweza kujaribiwa tena hadi mpangilio sahihi uhifadhiwe. Chagua sera hapa chini ili kurekebisha.",
+      "unreadableReadonly": "Upakiaji wa vipindi vya ndani kwa shirika hili unashindikana kwa hitilafu inayoweza kujaribiwa tena hadi mmiliki au msimamizi wa shirika ahifadhi mpangilio sahihi.",
+      "unreadableTrial": "Upakiaji wa vipindi vya ndani kwa shirika hili unashindikana kwa hitilafu inayoweza kujaribiwa tena hadi mpangilio sahihi uhifadhiwe. Majaribio au usajili unaotumika unahitajika ili kurekebisha."
     }
   },
   "authErrors": {

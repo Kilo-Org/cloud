@@ -4154,6 +4154,39 @@
       "permissionDenied": "Ní féidir ach le húinéir, riarthóir nó bainisteoir billeála eagraíochta foirne linbh a bhainistiú.",
       "roleInChildTeam": "{{role}} i bhfoireann linbh",
       "title": "Foirne linbh"
+    },
+    "browserControl": {
+      "title": "Rialú brabhsálaí",
+      "description": "An rud a chuireann cliant Kilo gach ball i bhfeidhm nuair a thiomáineann gníomhaire brabhsálaí. Tugtar cead do na bunúis atá liostaithe anseo le haghaidh léitheoireachta, gnímh agus nascleanúna gan ceist a chur ar an mball.",
+      "accessLabel": "Beartas rochtana brabhsálaí",
+      "optionAllowDescription": "Roghnaíonn baill idir an brabhsálaí pacáistithe agus a mbrabhsálaí féin trí shíneadh brabhsálaí Kilo.",
+      "optionPlaywrightOnly": "Brabhsálaí pacáistithe amháin",
+      "optionPlaywrightOnlyDescription": "Is féidir le baill an brabhsálaí pacáistithe a thiomáint, ach diúltaítear dá mbrabhsálaithe féin trí shíneadh brabhsálaí Kilo.",
+      "optionOffDescription": "Baintear uirlisí brabhsálaí de chliant Kilo gach baill.",
+      "originsLabel": "Bunúis cheadaithe",
+      "originsHelp": "Bunús amháin in aghaidh na líne, gan chonair ná ceist. Sábháil chun an liosta a chur i bhfeidhm ar gach ball.",
+      "invalidOrigins": "Ní bunús http ná https é: {{origins}}",
+      "tooManyOrigins": "Ní féidir níos mó ná {{max}} bunús a cheadú.",
+      "saveButton": "Sábháil rialú brabhsálaí",
+      "readonly": "Ní féidir ach le húinéirí agus riarthóirí eagraíochta rialú brabhsálaí a athrú.",
+      "loadError": "Níorbh fhéidir rialú brabhsálaí a lódáil",
+      "unreadableTitle": "Tá an socrú rochtana brabhsálaí stóráilte neamhbhailí",
+      "unreadableRepairable": "Forchuireann gach cliant Kilo rochtain brabhsálaí na heagraíochta seo mar Mhúchta go dtí go sábháltar luach bailí. Roghnaigh socrú thíos agus sábháil chun é a dheisiú.",
+      "unreadableReadonly": "Forchuireann gach cliant Kilo rochtain brabhsálaí na heagraíochta seo mar Mhúchta go dtí go sábhálann úinéir nó riarthóir eagraíochta socrú bailí.",
+      "unreadableTrial": "Forchuireann gach cliant Kilo rochtain brabhsálaí na heagraíochta seo mar Mhúchta go dtí go sábháltar luach bailí. Teastaíonn triail ghníomhach nó síntiús chun é a dheisiú."
+    },
+    "localSessionSync": {
+      "title": "Sioncrónú seisiúin áitiúil",
+      "switchTitle": "Ceadaigh do bhaill seisiúin áitiúla v2 a shioncrónú chuig Kilo Cloud",
+      "help": "Nuair atá sé múchta, ní shioncrónófar seisiúin áitiúla nua v2 ná nuashonruithe ó ghléasanna na mball chuig Kilo Cloud don eagraíocht seo. Coimeádtar seisiúin a sioncrónaíodh roimhe seo. Le linn an rolladh amach tosaigh, is féidir le huaslódálacha leanúint ar aghaidh go dtí go mbeidh nuashonrú na seirbhíse sioncrónaithe beo. Ina dhiaidh sin, tógann athruithe suas le 5 nóiméad le cur i bhfeidhm do chliaint ghníomhacha. Ní bhíonn tionchar ar sheisiúin Gníomhaire Cloud Óstáilte, agus bainistíonn eagraíochtaí leanaí an socrú seo ar leithligh.",
+      "keepOff": "Coinnigh sioncrónú áitiúil múchta",
+      "allow": "Ceadaigh sioncrónú áitiúil",
+      "readonly": "Ní féidir ach le húinéirí agus riarthóirí eagraíochta sioncrónú seisiún áitiúil a athrú.",
+      "loadError": "Níorbh fhéidir sioncrónú seisiún áitiúil a lódáil",
+      "unreadableTitle": "Tá an socrú sioncrónaithe seisiúin áitiúil stóráilte neamhbhailí",
+      "unreadableRepairable": "Tá uaslódálacha seisiúin áitiúil don eagraíocht seo ag teip le hearráid is féidir a athiarracht go dtí go sábháltar socrú bailí. Roghnaigh beartas thíos chun é a dheisiú.",
+      "unreadableReadonly": "Tá uaslódálacha seisiúin áitiúil don eagraíocht seo ag teip le hearráid is féidir a athiarracht go dtí go sábhálann úinéir nó riarthóir eagraíochta socrú bailí.",
+      "unreadableTrial": "Tá uaslódálacha seisiúin áitiúil don eagraíocht seo ag teip le hearráid is féidir a athiarracht go dtí go sábháltar socrú bailí. Teastaíonn triail ghníomhach nó síntiús chun é a dheisiú."
     }
   },
   "authErrors": {

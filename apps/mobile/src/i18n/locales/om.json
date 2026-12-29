@@ -3941,6 +3941,39 @@
       "permissionDenied": "Gareewwan ijoollee kan bulchuu danda'an abbaa dhaabbataa, bulchaa ykn bulchaa kaffaltii qofa.",
       "roleInChildTeam": "{{role}} garee ijoollee keessatti",
       "title": "Gareewwan ijoollee"
+    },
+    "browserControl": {
+      "title": "To'annoo biraawsarii",
+      "description": "Wanti kilaantii Kilo miseensa hunda raawwatu yeroo wakiliin biraawsarii oofu. Asalootni asitti tarreeffaman miseensa gaafachuu malee dubbisuuf, gochuu fi ce'uuf hayyamamu.",
+      "accessLabel": "Imaammata argannaa biraawsarii",
+      "optionAllowDescription": "Miseensonni biraawsarii waliin dhufuu fi biraawsarii isaanii karaa dabalata biraawsarii Kilo filatu.",
+      "optionPlaywrightOnly": "Biraawsarii waliin dhufu qofa",
+      "optionPlaywrightOnlyDescription": "Miseensonni biraawsarii waliin dhufu oofuu danda'u, garuu biraawsarii isaanii karaa dabalata biraawsarii Kilo oofuun didatama.",
+      "optionOffDescription": "Meeshaaleen biraawsarii kilaantii Kilo miseensa hunda irraa haqamu.",
+      "originsLabel": "Asaloota hayyamaman",
+      "originsHelp": "Asalli tokko sarara tokkoon, daandii ykn gaaffii malee. Tarree miseensa hunda irratti hojiirra oolchuuf olkaa'i.",
+      "invalidOrigins": "Asalli http ykn https miti: {{origins}}",
+      "tooManyOrigins": "Asalootni hanga {{max}} qofa hayyamamuu danda'u.",
+      "saveButton": "To'annoo biraawsarii olkaa'i",
+      "readonly": "Abbootii dhaabbataa fi bulchoonni qofa to'annoo biraawsarii jijjiiruu danda'u.",
+      "loadError": "To'annoon biraawsarii fe'amuu hin dandeenye",
+      "unreadableTitle": "Qindaa'inni argannaa biraawsarii kuufame sirrii miti",
+      "unreadableRepairable": "Kilaantii Kilo hundi argannaa biraawsarii dhaabbata kanaa akka Off ta'een hojiirra oolcha hanga gatii sirriin olkaa'amuttu. Qindaa'ina armaan gadii filadhuutii sirreessuuf olkaa'i.",
+      "unreadableReadonly": "Kilaantii Kilo hundi argannaa biraawsarii dhaabbata kanaa akka Off ta'een hojiirra oolcha hanga abbaan dhaabbataa ykn bulchaan qindaa'ina sirrii olkaa'u.",
+      "unreadableTrial": "Kilaantii Kilo hundi argannaa biraawsarii dhaabbata kanaa akka Off ta'een hojiirra oolcha hanga gatii sirriin olkaa'amuttu. Isaa sirreessuuf tiraayiliin ykn galmeen kaffaltii hojiirra jiru barbaachisa."
+    },
+    "localSessionSync": {
+      "title": "Walsimannaa sessinii naannoo",
+      "switchTitle": "Miseensonni sessiniiwwan v2 naannoo gara Kilo Cloud walsimsuu akka danda'an hayyami",
+      "help": "Yeroo cufaa ta'u, sessiniiwwan v2 naannoo haaraa fi haaromsawwan meeshaalee miseensotaa dhaabbata kanaaf gara Kilo Cloud hin walsimaman. Sessiniiwwan duraan walsimaniin turan ni turu. Yeroo jalqabaatti hojiirra ooluu, olfe'umsi hanga haaromsi tajaajila walsimannaa hojiirra oolutti itti fufuu danda'a. Sana booda, jijjiiramoonni kilaantiiwwan hojii irra jiranif hanga daqiiqaa 5 fudhatu. Sessiniiwwan Cloud Agent keessatti kennaman hin miidhaman, dhaabbattoonni ijoollee immoo qindaa'ina kana addaatti bulchu.",
+      "keepOff": "Walsimannaa naannoo cufaa qabi",
+      "allow": "Walsimannaa naannoo hayyami",
+      "readonly": "Abbootii dhaabbataa fi bulchoonni qofa walsimannaa sessinii naannoo jijjiiruu danda'u.",
+      "loadError": "Walsimannaan sessinii naannoo fe'amuu hin dandeenye",
+      "unreadableTitle": "Qindaa'inni walsimannaa sessinii naannoo kuufame sirrii miti",
+      "unreadableRepairable": "Olfe'umsi sessinii naannoo dhaabbata kanaaf dogoggora irra deebi'amee yaalamuu danda'uun kufaa jira hanga qindaa'inni sirriin olkaa'amuttu. Isaa sirreessuuf imaammata armaan gadii filadhu.",
+      "unreadableReadonly": "Olfe'umsi sessinii naannoo dhaabbata kanaaf dogoggora irra deebi'amee yaalamuu danda'uun kufaa jira hanga abbaan dhaabbataa ykn bulchaan qindaa'ina sirrii olkaa'u.",
+      "unreadableTrial": "Olfe'umsi sessinii naannoo dhaabbata kanaaf dogoggora irra deebi'amee yaalamuu danda'uun kufaa jira hanga qindaa'inni sirriin olkaa'amuttu. Isaa sirreessuuf tiraayiliin ykn galmeen kaffaltii hojiirra jiru barbaachisa."
     }
   },
   "authErrors": {

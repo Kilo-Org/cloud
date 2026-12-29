@@ -3941,6 +3941,39 @@
       "permissionDenied": "Az alcsapatokat csak a szervezet tulajdonosa, adminisztrátora vagy számlázási felelőse kezelheti.",
       "roleInChildTeam": "{{role}} alcsapatban",
       "title": "Alcsapatok"
+    },
+    "browserControl": {
+      "title": "Böngészővezérlés",
+      "description": "Amit minden tag Kilo-kliense alkalmaz, amikor egy ügynök böngészőt vezérel. Az itt felsorolt eredetek olvasásra, műveletvégzésre és navigálásra engedélyezettek a tag megkérdezése nélkül.",
+      "accessLabel": "Böngészőhozzáférési házirend",
+      "optionAllowDescription": "A tagok a beépített böngésző és a Kilo böngészőbővítményen keresztül elérhető saját böngészőjük között választhatnak.",
+      "optionPlaywrightOnly": "Csak beépített böngésző",
+      "optionPlaywrightOnlyDescription": "A tagok vezérelhetik a beépített böngészőt, de a Kilo böngészőbővítményen keresztüli saját böngészőjüket a rendszer elutasítja.",
+      "optionOffDescription": "A böngészőeszközök minden tag Kilo-klienséből eltávolításra kerülnek.",
+      "originsLabel": "Engedélyezett eredetek",
+      "originsHelp": "Soronként egy eredet, útvonal és lekérdezés nélkül. Mentse el, hogy a lista minden tagra érvényes legyen.",
+      "invalidOrigins": "Nem http vagy https eredet: {{origins}}",
+      "tooManyOrigins": "Legfeljebb {{max}} eredet engedélyezhető.",
+      "saveButton": "Böngészővezérlés mentése",
+      "readonly": "A böngészővezérlést csak a szervezet tulajdonosai és adminisztrátorai módosíthatják.",
+      "loadError": "A böngészővezérlés nem tölthető be",
+      "unreadableTitle": "A tárolt böngészőhozzáférési beállítás érvénytelen",
+      "unreadableRepairable": "Minden Kilo-kliens kikapcsoltként érvényesíti a szervezet böngészőhozzáférését, amíg érvényes értéket nem mentenek. Válasszon alább egy beállítást, és mentse el a javításhoz.",
+      "unreadableReadonly": "Minden Kilo-kliens kikapcsoltként érvényesíti a szervezet böngészőhozzáférését, amíg a szervezet egy tulajdonosa vagy adminisztrátora nem ment érvényes beállítást.",
+      "unreadableTrial": "Minden Kilo-kliens kikapcsoltként érvényesíti a szervezet böngészőhozzáférését, amíg érvényes értéket nem mentenek. A javításhoz aktív próbaidőszak vagy előfizetés szükséges."
+    },
+    "localSessionSync": {
+      "title": "Helyi munkamenet-szinkronizálás",
+      "switchTitle": "Helyi v2 munkamenetek Kilo Cloudba szinkronizálásának engedélyezése a tagoknak",
+      "help": "Kikapcsolt állapotban ebben a szervezetben a tagok eszközeiről származó új helyi v2 munkamenetek és frissítések nem szinkronizálódnak a Kilo Cloudba. A korábban szinkronizált munkamenetek megmaradnak. A kezdeti bevezetés során a feltöltések folytatódhatnak, amíg a szinkronizálási szolgáltatás frissítése éles nem lesz. Ezután a módosítások alkalmazása akár 5 percet is igénybe vehet az aktív klienseknél. A hosztolt Cloud Agent-munkamenetek nem érintettek, a gyermekszervezetek pedig ezt a beállítást külön kezelik.",
+      "keepOff": "Helyi szinkronizálás kikapcsolva tartása",
+      "allow": "Helyi szinkronizálás engedélyezése",
+      "readonly": "A helyi munkamenet-szinkronizálást csak a szervezet tulajdonosai és adminisztrátorai módosíthatják.",
+      "loadError": "A helyi munkamenet-szinkronizálás nem tölthető be",
+      "unreadableTitle": "A tárolt helyi munkamenet-szinkronizálási beállítás érvénytelen",
+      "unreadableRepairable": "A szervezet helyi munkameneteinek feltöltése újrapróbálható hibával meghiúsul, amíg érvényes beállítás nem lesz mentve. Válasszon alább egy házirendet a javításhoz.",
+      "unreadableReadonly": "A szervezet helyi munkameneteinek feltöltése újrapróbálható hibával meghiúsul, amíg a szervezet egy tulajdonosa vagy adminisztrátora nem ment érvényes beállítást.",
+      "unreadableTrial": "A szervezet helyi munkameneteinek feltöltése újrapróbálható hibával meghiúsul, amíg érvényes beállítást nem mentenek. A javításhoz aktív próbaidőszak vagy előfizetés szükséges."
     }
   },
   "authErrors": {

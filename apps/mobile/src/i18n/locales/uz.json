@@ -3941,6 +3941,39 @@
       "permissionDenied": "Quyi jamoalarni faqat tashkilot egasi, administratori yoki to'lov menejeri boshqara oladi.",
       "roleInChildTeam": "{{role}} quyi jamoada",
       "title": "Quyi jamoalar"
+    },
+    "browserControl": {
+      "title": "Brauzer boshqaruvi",
+      "description": "Har bir a'zoning Kilo mijozi agent brauzerni boshqarganda qo'llaydigan qoidalar. Bu yerda keltirilgan originlar a'zodan so'ramasdan o'qish, harakat qilish va navigatsiya qilish uchun ruxsat etiladi.",
+      "accessLabel": "Brauzerga kirish qoidasi",
+      "optionAllowDescription": "A'zolar o'rnatilgan brauzer va Kilo brauzer kengaytmasi orqali o'z brauzerlari o'rtasida tanlay oladi.",
+      "optionPlaywrightOnly": "Faqat o'rnatilgan brauzer",
+      "optionPlaywrightOnlyDescription": "A'zolar o'rnatilgan brauzerni boshqara oladi, lekin Kilo brauzer kengaytmasi orqali o'z brauzerlari rad etiladi.",
+      "optionOffDescription": "Brauzer vositalari har bir a'zoning Kilo mijozidan olib tashlanadi.",
+      "originsLabel": "Ruxsat etilgan originlar",
+      "originsHelp": "Har bir satrda bitta origin, yo'l yoki so'rov qismisiz. Ro'yxatni barcha a'zolarga qo'llash uchun saqlang.",
+      "invalidOrigins": "http yoki https origin emas: {{origins}}",
+      "tooManyOrigins": "Ko'pi bilan {{max}} ta originaga ruxsat berish mumkin.",
+      "saveButton": "Brauzer boshqaruvini saqlash",
+      "readonly": "Brauzer boshqaruvini faqat tashkilot egalari va administratorlari o'zgartira oladi.",
+      "loadError": "Brauzer boshqaruvi yuklanmadi",
+      "unreadableTitle": "Saqlangan brauzerga kirish sozlamasi noto'g'ri",
+      "unreadableRepairable": "Har bir Kilo mijozi ushbu tashkilotning brauzerga kirishini to'g'ri qiymat saqlanmaguncha O'chirilgan deb qo'llaydi. Uni tuzatish uchun quyidan sozlamani tanlang va saqlang.",
+      "unreadableReadonly": "Har bir Kilo mijozi ushbu tashkilotning brauzerga kirishini tashkilot egasi yoki administratori to'g'ri sozlamani saqlamaguncha O'chirilgan deb qo'llaydi.",
+      "unreadableTrial": "Har bir Kilo mijozi ushbu tashkilotning brauzerga kirishini to'g'ri qiymat saqlanmaguncha O'chirilgan deb qo'llaydi. Uni tuzatish uchun faol sinov yoki obuna talab qilinadi."
+    },
+    "localSessionSync": {
+      "title": "Mahalliy sessiyalar sinxronizatsiyasi",
+      "switchTitle": "A'zolarga mahalliy v2 sessiyalarini Kilo Cloud'ga sinxronlashga ruxsat berish",
+      "help": "O'chirilganda, a'zolarning qurilmalaridan yangi mahalliy v2 sessiyalar va yangilanishlar ushbu tashkilot uchun Kilo Cloud'ga sinxronlanmaydi. Ilgari sinxronlangan sessiyalar saqlanadi. Dastlabki joriy etish davrida yuklashlar sinxronizatsiya xizmati yangilanishi ishga tushguncha davom etishi mumkin. Shundan so'ng, o'zgarishlar faol mijozlarga qo'llanishi 5 daqiqagacha vaqt oladi. Hosted Cloud Agent sessiyalariga ta'sir qilmaydi va quyi tashkilotlar bu sozlamani alohida boshqaradi.",
+      "keepOff": "Mahalliy sinxronizatsiyani o'chirilgan holda saqlash",
+      "allow": "Mahalliy sinxronizatsiyaga ruxsat berish",
+      "readonly": "Mahalliy sessiyalar sinxronizatsiyasini faqat tashkilot egalari va administratorlari o'zgartira oladi.",
+      "loadError": "Mahalliy sessiyalar sinxronizatsiyasi yuklanmadi",
+      "unreadableTitle": "Saqlangan mahalliy sessiyalar sinxronizatsiyasi sozlamasi noto'g'ri",
+      "unreadableRepairable": "Ushbu tashkilot uchun mahalliy sessiyalarni yuklash to'g'ri sozlama saqlanmaguncha qayta uriniladigan xato bilan muvaffaqiyatsiz bo'lmoqda. Uni tuzatish uchun quyida siyosatni tanlang.",
+      "unreadableReadonly": "Ushbu tashkilot uchun mahalliy sessiyalarni yuklash tashkilot egasi yoki administratori to'g'ri sozlamani saqlamaguncha qayta uriniladigan xato bilan muvaffaqiyatsiz bo'lmoqda.",
+      "unreadableTrial": "Ushbu tashkilot uchun mahalliy sessiyalarni yuklash to'g'ri sozlama saqlanmaguncha qayta uriniladigan xato bilan muvaffaqiyatsiz bo'lmoqda. Uni tuzatish uchun faol sinov yoki obuna talab qilinadi."
     }
   },
   "authErrors": {

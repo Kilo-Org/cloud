@@ -4012,6 +4012,39 @@
       "permissionDenied": "Doar proprietarul, un administrator sau un manager de facturare al organizației poate gestiona echipele subordonate.",
       "roleInChildTeam": "{{role}} în echipa subordonată",
       "title": "Echipe subordonate"
+    },
+    "browserControl": {
+      "title": "Control browser",
+      "description": "Ce aplică clientul Kilo al fiecărui membru atunci când un agent controlează un browser. Originile listate aici sunt permise pentru citire, acțiuni și navigare fără a întreba membrul.",
+      "accessLabel": "Politică de acces la browser",
+      "optionAllowDescription": "Membrii aleg între browserul inclus și propriul browser prin extensia Kilo pentru browser.",
+      "optionPlaywrightOnly": "Doar browserul inclus",
+      "optionPlaywrightOnlyDescription": "Membrii pot controla browserul inclus, dar propriile browsere prin extensia Kilo pentru browser sunt refuzate.",
+      "optionOffDescription": "Instrumentele de browser sunt eliminate din clientul Kilo al fiecărui membru.",
+      "originsLabel": "Origini permise",
+      "originsHelp": "O origine pe linie, fără cale sau interogare. Salvează pentru a aplica lista fiecărui membru.",
+      "invalidOrigins": "Nu este o origine http sau https: {{origins}}",
+      "tooManyOrigins": "Se pot permite cel mult {{max}} origini.",
+      "saveButton": "Salvează controlul browserului",
+      "readonly": "Doar proprietarii și administratorii organizației pot modifica controlul browserului.",
+      "loadError": "Controlul browserului nu a putut fi încărcat",
+      "unreadableTitle": "Setarea stocată de acces la browser este invalidă",
+      "unreadableRepairable": "Fiecare client Kilo aplică accesul la browser al acestei organizații ca Dezactivat până când se salvează o valoare validă. Alege o setare de mai jos și salvează pentru a o repara.",
+      "unreadableReadonly": "Fiecare client Kilo aplică accesul la browser al acestei organizații ca Dezactivat până când un proprietar sau administrator al organizației salvează o setare validă.",
+      "unreadableTrial": "Fiecare client Kilo aplică accesul la browser al acestei organizații ca Dezactivat până când se salvează o valoare validă. Este necesară o perioadă de probă activă sau un abonament pentru a o repara."
+    },
+    "localSessionSync": {
+      "title": "Sincronizare sesiuni locale",
+      "switchTitle": "Permite membrilor să sincronizeze sesiunile locale v2 cu Kilo Cloud",
+      "help": "Când este dezactivat, sesiunile locale v2 noi și actualizările de pe dispozitivele membrilor nu se vor sincroniza cu Kilo Cloud pentru această organizație. Sesiunile sincronizate anterior sunt păstrate. În timpul implementării inițiale, încărcările pot continua până când actualizarea serviciului de sincronizare este activă. După aceea, modificările pot dura până la 5 minute pentru a se aplica clienților activi. Sesiunile găzduite Cloud Agent nu sunt afectate, iar organizațiile copil gestionează separat această setare.",
+      "keepOff": "Păstrează sincronizarea locală dezactivată",
+      "allow": "Permite sincronizarea locală",
+      "readonly": "Doar proprietarii și administratorii organizației pot modifica sincronizarea sesiunilor locale.",
+      "loadError": "Sincronizarea sesiunilor locale nu a putut fi încărcată",
+      "unreadableTitle": "Setarea stocată de sincronizare a sesiunilor locale este invalidă",
+      "unreadableRepairable": "Încărcările sesiunilor locale pentru această organizație eșuează cu o eroare reîncercabilă până când se salvează o setare validă. Alege o politică de mai jos pentru a o repara.",
+      "unreadableReadonly": "Încărcările sesiunilor locale pentru această organizație eșuează cu o eroare reîncercabilă până când un proprietar sau administrator al organizației salvează o setare validă.",
+      "unreadableTrial": "Încărcările sesiunilor locale pentru această organizație eșuează cu o eroare reîncercabilă până când se salvează o setare validă. Este necesară o perioadă de probă activă sau un abonament pentru a o repara."
     }
   },
   "authErrors": {

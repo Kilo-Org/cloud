@@ -3933,6 +3933,39 @@
       "permissionDenied": "Nur Inhaber, Admins oder Abrechnungsmanager einer Organisation können Unterteams verwalten.",
       "roleInChildTeam": "{{role}} im Unterteam",
       "title": "Unterteams"
+    },
+    "browserControl": {
+      "title": "Browsersteuerung",
+      "description": "Was der Kilo-Client jedes Mitglieds anwendet, wenn ein Agent einen Browser steuert. Hier aufgeführte Origins werden für Lesen, Handeln und Navigieren ohne Rückfrage beim Mitglied gewährt.",
+      "accessLabel": "Browserzugriffsrichtlinie",
+      "optionAllowDescription": "Mitglieder wählen zwischen dem mitgelieferten Browser und ihrem eigenen Browser über die Kilo-Browsererweiterung.",
+      "optionPlaywrightOnly": "Nur mitgelieferter Browser",
+      "optionPlaywrightOnlyDescription": "Mitglieder können den mitgelieferten Browser steuern, die Nutzung ihrer eigenen Browser über die Kilo-Browsererweiterung wird jedoch abgelehnt.",
+      "optionOffDescription": "Browser-Tools werden aus dem Kilo-Client jedes Mitglieds entfernt.",
+      "originsLabel": "Erlaubte Origins",
+      "originsHelp": "Ein Origin pro Zeile, ohne Pfad oder Query. Speichern, um die Liste für jedes Mitglied anzuwenden.",
+      "invalidOrigins": "Kein http- oder https-Origin: {{origins}}",
+      "tooManyOrigins": "Es können höchstens {{max}} Origins erlaubt werden.",
+      "saveButton": "Browsersteuerung speichern",
+      "readonly": "Nur Inhaber und Admins einer Organisation können die Browsersteuerung ändern.",
+      "loadError": "Browsersteuerung konnte nicht geladen werden",
+      "unreadableTitle": "Gespeicherte Browserzugriffseinstellung ist ungültig",
+      "unreadableRepairable": "Jeder Kilo-Client setzt den Browserzugriff dieser Organisation auf Aus, bis ein gültiger Wert gespeichert wird. Wählen Sie unten eine Einstellung und speichern Sie, um dies zu beheben.",
+      "unreadableReadonly": "Jeder Kilo-Client setzt den Browserzugriff dieser Organisation auf Aus, bis ein Inhaber oder Admin der Organisation eine gültige Einstellung speichert.",
+      "unreadableTrial": "Jeder Kilo-Client setzt den Browserzugriff dieser Organisation auf Aus, bis ein gültiger Wert gespeichert wird. Eine aktive Testphase oder ein aktives Abonnement ist erforderlich, um dies zu beheben."
+    },
+    "localSessionSync": {
+      "title": "Lokale Sitzungssynchronisierung",
+      "switchTitle": "Mitgliedern erlauben, lokale v2-Sitzungen mit Kilo Cloud zu synchronisieren",
+      "help": "Wenn deaktiviert, werden neue lokale v2-Sitzungen und Updates von den Geräten der Mitglieder für diese Organisation nicht mit Kilo Cloud synchronisiert. Bereits synchronisierte Sitzungen bleiben erhalten. Während der anfänglichen Einführung können Uploads weiterhin erfolgen, bis das Update des Synchronisierungsdienstes live ist. Danach dauert es bis zu 5 Minuten, bis Änderungen für aktive Clients wirksam werden. Gehostete Cloud-Agent-Sitzungen sind nicht betroffen, und untergeordnete Organisationen verwalten diese Einstellung separat.",
+      "keepOff": "Lokale Synchronisierung ausgeschaltet lassen",
+      "allow": "Lokale Synchronisierung erlauben",
+      "readonly": "Nur Inhaber und Admins einer Organisation können die lokale Sitzungssynchronisierung ändern.",
+      "loadError": "Lokale Sitzungssynchronisierung konnte nicht geladen werden",
+      "unreadableTitle": "Gespeicherte Einstellung für lokale Sitzungssynchronisierung ist ungültig",
+      "unreadableRepairable": "Lokale Sitzungs-Uploads für diese Organisation schlagen mit einem wiederholbaren Fehler fehl, bis eine gültige Einstellung gespeichert wird. Wählen Sie unten eine Richtlinie aus, um dies zu beheben.",
+      "unreadableReadonly": "Lokale Sitzungs-Uploads für diese Organisation schlagen mit einem wiederholbaren Fehler fehl, bis ein Inhaber oder Admin der Organisation eine gültige Einstellung speichert.",
+      "unreadableTrial": "Lokale Sitzungs-Uploads für diese Organisation schlagen mit einem wiederholbaren Fehler fehl, bis eine gültige Einstellung gespeichert wird. Eine aktive Testphase oder ein aktives Abonnement ist erforderlich, um dies zu beheben."
     }
   },
   "feedback": {

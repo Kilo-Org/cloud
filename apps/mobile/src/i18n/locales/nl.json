@@ -3933,6 +3933,39 @@
       "permissionDenied": "Alleen een eigenaar, beheerder of factuurbeheerder van een organisatie kan subteams beheren.",
       "roleInChildTeam": "{{role}} in subteam",
       "title": "Subteams"
+    },
+    "browserControl": {
+      "title": "Browserbeheer",
+      "description": "Wat de Kilo-client van elk lid toepast wanneer een agent een browser aanstuurt. Oorsprongen die hier worden vermeld, worden toegestaan voor lezen, handelen en navigeren zonder toestemming van het lid.",
+      "accessLabel": "Browsertoegangsbeleid",
+      "optionAllowDescription": "Leden kiezen tussen de meegeleverde browser en hun eigen browser via de Kilo-browserextensie.",
+      "optionPlaywrightOnly": "Alleen de meegeleverde browser",
+      "optionPlaywrightOnlyDescription": "Leden kunnen de meegeleverde browser aansturen, maar hun eigen browsers via de Kilo-browserextensie worden geweigerd.",
+      "optionOffDescription": "Browsertools worden verwijderd uit de Kilo-client van elk lid.",
+      "originsLabel": "Toegestane oorsprongen",
+      "originsHelp": "Eén oorsprong per regel, zonder pad of query. Sla op om de lijst op elk lid toe te passen.",
+      "invalidOrigins": "Geen http- of https-oorsprong: {{origins}}",
+      "tooManyOrigins": "Er kunnen maximaal {{max}} oorsprongen worden toegestaan.",
+      "saveButton": "Browserbeheer opslaan",
+      "readonly": "Alleen eigenaren en beheerders van de organisatie kunnen browserbeheer wijzigen.",
+      "loadError": "Browserbeheer kon niet worden geladen",
+      "unreadableTitle": "Opgeslagen instelling voor browsertoegang is ongeldig",
+      "unreadableRepairable": "Elke Kilo-client dwingt de browsertoegang van deze organisatie af als Uit totdat een geldige waarde wordt opgeslagen. Kies hieronder een instelling en sla op om dit te herstellen.",
+      "unreadableReadonly": "Elke Kilo-client dwingt de browsertoegang van deze organisatie af als Uit totdat een eigenaar of beheerder van de organisatie een geldige instelling opslaat.",
+      "unreadableTrial": "Elke Kilo-client dwingt de browsertoegang van deze organisatie af als Uit totdat een geldige waarde wordt opgeslagen. Een actieve proefperiode of abonnement is vereist om dit te herstellen."
+    },
+    "localSessionSync": {
+      "title": "Lokale sessiesynchronisatie",
+      "switchTitle": "Leden toestaan lokale v2-sessies naar Kilo Cloud te synchroniseren",
+      "help": "Als dit uit staat, worden nieuwe lokale v2-sessies en updates van apparaten van leden niet naar Kilo Cloud gesynchroniseerd voor deze organisatie. Eerder gesynchroniseerde sessies blijven behouden. Tijdens de eerste uitrol kunnen uploads doorgaan totdat de update van de synchronisatieservice live is. Daarna duurt het tot 5 minuten voordat wijzigingen worden toegepast voor actieve clients. Gehoste Cloud Agent-sessies worden niet beïnvloed en suborganisaties beheren deze instelling afzonderlijk.",
+      "keepOff": "Lokale synchronisatie uit houden",
+      "allow": "Lokale synchronisatie toestaan",
+      "readonly": "Alleen eigenaren en beheerders van de organisatie kunnen lokale sessiesynchronisatie wijzigen.",
+      "loadError": "Lokale sessiesynchronisatie kon niet worden geladen",
+      "unreadableTitle": "Opgeslagen instelling voor lokale sessiesynchronisatie is ongeldig",
+      "unreadableRepairable": "Lokale sessie-uploads voor deze organisatie mislukken met een herhaalbare fout totdat een geldige instelling wordt opgeslagen. Kies hieronder een beleid om dit te herstellen.",
+      "unreadableReadonly": "Lokale sessie-uploads voor deze organisatie mislukken met een herhaalbare fout totdat een eigenaar of beheerder van de organisatie een geldige instelling opslaat.",
+      "unreadableTrial": "Lokale sessie-uploads voor deze organisatie mislukken met een herhaalbare fout totdat een geldige instelling wordt opgeslagen. Een actieve proefperiode of abonnement is vereist om dit te herstellen."
     }
   },
   "feedback": {

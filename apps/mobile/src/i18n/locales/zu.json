@@ -3941,6 +3941,39 @@
       "permissionDenied": "Ngumnikazi wenhlangano, umlawuli noma umphathi wokukhokha kuphela ongaphatha amathimba angaphansi.",
       "roleInChildTeam": "{{role}} ethimbeni elingaphansi",
       "title": "Amathimba angaphansi"
+    },
+    "browserControl": {
+      "title": "Ukulawulwa kwesiphequluli",
+      "description": "Lokho okusetshenziswa yiklayenti le-Kilo yelungu ngalinye lapho i-ejenti ishayela isiphequluli. Ama-origin afakwe lapha anikezwa ukufunda, ukwenza izinto, nokuzulazula ngaphandle kokubuza ilungu.",
+      "accessLabel": "Inqubomgomo yokufinyelela kwesiphequluli",
+      "optionAllowDescription": "Amalungu akhetha phakathi kwesiphequluli esifakiwe nesiphequluli sawo esisebenza ngesandiso sesiphequluli se-Kilo.",
+      "optionPlaywrightOnly": "Isiphequluli esifakiwe kuphela",
+      "optionPlaywrightOnlyDescription": "Amalungu angashayela isiphequluli esifakiwe, kodwa iziphequluli zawo ngesandiso sesiphequluli se-Kilo ziyenqatshwa.",
+      "optionOffDescription": "Amathuluzi esiphequluli asuswa kuklayenti le-Kilo yelungu ngalinye.",
+      "originsLabel": "Ama-origin avunyelwe",
+      "originsHelp": "I-origin eyodwa ngomugqa ngamunye, ngaphandle kwendlela noma i-query. Gcina ukuze usetshenziswe kumalungu wonke.",
+      "invalidOrigins": "Akuyona i-origin ye-http noma ye-https: {{origins}}",
+      "tooManyOrigins": "Kungavunyelwa ama-origin angaphezu kwe-{{max}}.",
+      "saveButton": "Gcina ukulawulwa kwesiphequluli",
+      "readonly": "Kuphela abanikazi benhlangano namalawuli abangashintsha ukulawulwa kwesiphequluli.",
+      "loadError": "Ukulawulwa kwesiphequluli akukwazanga ukulayisha",
+      "unreadableTitle": "Isilungiselelo esigciniwe sokufinyelela kwesiphequluli asivumelekile",
+      "unreadableRepairable": "Iklayenti ngalinye le-Kilo liphoqelela ukufinyelela kwesiphequluli sale nhlangano kube 'Kuvaliwe' kuze kugcinwe inani elivumelekile. Khetha isilungiselelo esingezansi bese ugcina ukuze usilungise.",
+      "unreadableReadonly": "Iklayenti ngalinye le-Kilo liphoqelela ukufinyelela kwesiphequluli sale nhlangano kube 'Kuvaliwe' kuze kube umnikazi wenhlangano noma umlawuli ogcina isilungiselelo esivumelekile.",
+      "unreadableTrial": "Iklayenti ngalinye le-Kilo liphoqelela ukufinyelela kwesiphequluli sale nhlangano kube 'Kuvaliwe' kuze kugcinwe inani elivumelekile. Kudingeka isivivinyo esisebenzayo noma ukubhalisa ukuze kulungiswe."
+    },
+    "localSessionSync": {
+      "title": "Ukuvumelanisa kweseshini yasendaweni",
+      "switchTitle": "Vumela amalungu avumelanise amaseshini asendaweni e-v2 eku-Kilo Cloud",
+      "help": "Uma kuvaliwe, amaseshini amasha asendaweni e-v2 kanye nezibuyekezo ezivela kumadivayisi amalungu ngeke kuvumelaniswe ne-Kilo Cloud kule nhlangano. Amaseshini avumelaniswe ngaphambilini ayagcinwa. Ngesikhathi sokuqala kokusatshalaliswa, ukulayisha kungaqhubeka kuze kube ukubuyekezwa kwesevisi yokuvumelanisa kuyasebenza. Ngemva kwalokho, izinguquko zithatha kuze kufike imizuzu emi-5 ukusebenza kumaklayenti asebenzayo. Amaseshini e-Hosted Cloud Agent awathinteki, futhi izinhlangano ezingaphansi zilawula lesi silungiselelo ngokuhlukile.",
+      "keepOff": "Gcina ukuvumelanisa kwasendaweni kuvaliwe",
+      "allow": "Vumela ukuvumelanisa kwasendaweni",
+      "readonly": "Kuphela abanikazi benhlangano namalawuli abangashintsha ukuvumelanisa kweseshini yasendaweni.",
+      "loadError": "Ukuvumelanisa kweseshini yasendaweni akukwazanga ukulayisha",
+      "unreadableTitle": "Isilungiselelo esigciniwe sokuvumelanisa kweseshini yasendaweni asivumelekile",
+      "unreadableRepairable": "Ukulayishwa kweseshini yasendaweni kule nhlangano kuyahluleka ngephutha eliphindaphindwayo kuze kugcinwe isilungiselelo esivumelekile. Khetha inqubomgomo engezansi ukuze uyilungise.",
+      "unreadableReadonly": "Ukulayishwa kweseshini yasendaweni kule nhlangano kuyahluleka ngephutha eliphindaphindwayo kuze kube umnikazi wenhlangano noma umlawuli ogcina isilungiselelo esivumelekile.",
+      "unreadableTrial": "Ukulayishwa kweseshini yasendaweni kule nhlangano kuyahluleka ngephutha eliphindaphindwayo kuze kugcinwe isilungiselelo esivumelekile. Kudingeka isivivinyo esisebenzayo noma ukubhalisa ukuze kulungiswe."
     }
   },
   "authErrors": {

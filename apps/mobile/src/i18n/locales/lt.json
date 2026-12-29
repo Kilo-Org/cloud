@@ -4083,6 +4083,39 @@
       "permissionDenied": "Dukterines komandas gali valdyti tik organizacijos savininkas, administratorius arba atsiskaitymų administratorius.",
       "roleInChildTeam": "{{role}} dukterinėje komandoje",
       "title": "Dukterinės komandos"
+    },
+    "browserControl": {
+      "title": "Naršyklės valdymas",
+      "description": "Ką taiko kiekvieno nario Kilo klientas, kai agentas valdo naršyklę. Čia nurodytos kilmės leidžiamos skaitymui, veiksmams ir naršymui neklausiant nario.",
+      "accessLabel": "Naršyklės prieigos politika",
+      "optionAllowDescription": "Nariai gali rinktis iš įtrauktos naršyklės ir savo naršyklės per Kilo naršyklės plėtinį.",
+      "optionPlaywrightOnly": "Tik įtraukta naršyklė",
+      "optionPlaywrightOnlyDescription": "Nariai gali valdyti įtrauktą naršyklę, bet jų pačių naršyklės per Kilo naršyklės plėtinį atmetamos.",
+      "optionOffDescription": "Naršyklės įrankiai pašalinami iš kiekvieno nario Kilo kliento.",
+      "originsLabel": "Leidžiamos kilmės",
+      "originsHelp": "Po vieną kilmę eilutėje, be kelio ar užklausos. Išsaugokite, kad sąrašas būtų taikomas kiekvienam nariui.",
+      "invalidOrigins": "Ne http arba https kilmė: {{origins}}",
+      "tooManyOrigins": "Galima leisti ne daugiau kaip {{max}} kilmių.",
+      "saveButton": "Išsaugoti naršyklės valdymą",
+      "readonly": "Naršyklės valdymą gali keisti tik organizacijos savininkai ir administratoriai.",
+      "loadError": "Nepavyko įkelti naršyklės valdymo",
+      "unreadableTitle": "Išsaugotas naršyklės prieigos nustatymas neteisingas",
+      "unreadableRepairable": "Kiekvienas Kilo klientas šios organizacijos naršyklės prieigą taiko kaip išjungtą, kol bus išsaugota galiojanti reikšmė. Pasirinkite toliau nustatymą ir išsaugokite, kad pataisytumėte.",
+      "unreadableReadonly": "Kiekvienas Kilo klientas šios organizacijos naršyklės prieigą taiko kaip išjungtą, kol organizacijos savininkas arba administratorius išsaugos galiojantį nustatymą.",
+      "unreadableTrial": "Kiekvienas Kilo klientas šios organizacijos naršyklės prieigą taiko kaip išjungtą, kol bus išsaugota galiojanti reikšmė. Norint ją pataisyti reikia aktyvaus bandomojo laikotarpio arba prenumeratos."
+    },
+    "localSessionSync": {
+      "title": "Vietinių sesijų sinchronizavimas",
+      "switchTitle": "Leisti nariams sinchronizuoti vietines v2 sesijas su Kilo Cloud",
+      "help": "Kai išjungta, naujos vietinės v2 sesijos ir naujinimai iš narių įrenginių nebus sinchronizuojami su Kilo Cloud šiai organizacijai. Anksčiau sinchronizuotos sesijos išsaugomos. Pradinio diegimo metu įkėlimai gali tęstis, kol sinchronizavimo paslaugos naujinimas bus aktyvus. Po to pakeitimai aktyviems klientams įsigalios per 5 minutes. Talpinamos Cloud Agent sesijos neveikiamos, o dukterinės organizacijos šį nustatymą valdo atskirai.",
+      "keepOff": "Palikti vietinį sinchronizavimą išjungtą",
+      "allow": "Leisti vietinį sinchronizavimą",
+      "readonly": "Vietinių sesijų sinchronizavimą gali keisti tik organizacijos savininkai ir administratoriai.",
+      "loadError": "Nepavyko įkelti vietinių sesijų sinchronizavimo",
+      "unreadableTitle": "Išsaugotas vietinių sesijų sinchronizavimo nustatymas neteisingas",
+      "unreadableRepairable": "Šios organizacijos vietinių sesijų įkėlimai nepavyksta su klaida, kurią galima bandyti iš naujo, kol bus išsaugotas galiojantis nustatymas. Pasirinkite toliau politiką, kad ją pataisytumėte.",
+      "unreadableReadonly": "Šios organizacijos vietinių sesijų įkėlimai nepavyksta su klaida, kurią galima bandyti iš naujo, kol organizacijos savininkas arba administratorius išsaugos galiojantį nustatymą.",
+      "unreadableTrial": "Šios organizacijos vietinių sesijų įkėlimai nepavyksta su klaida, kurią galima bandyti iš naujo, kol bus išsaugotas galiojantis nustatymas. Norint ją pataisyti reikia aktyvaus bandomojo laikotarpio arba prenumeratos."
     }
   },
   "authErrors": {

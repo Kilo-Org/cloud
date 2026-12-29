@@ -440,6 +440,12 @@ export function redirectSystemPath({
     if (newSessionEligibilityFixture) {
       return `/(auth)/new-session-eligibility-fixture?state=${newSessionEligibilityFixture[1]}`;
     }
+    // Dev-only organization browser-control and local-session-sync policy
+    // fixture states (`kiloapp:///dev/org-policies-fixture/<state>`).
+    const orgPoliciesFixture = /(?:^|\/)dev\/org-policies-fixture\/([^/?#]+)\/?$/.exec(path);
+    if (orgPoliciesFixture) {
+      return `/(auth)/org-policies-fixture?state=${orgPoliciesFixture[1]}`;
+    }
     // Dev-only design-gate fixture states (`dev/usage-scope-fixture/<state>`,
     // `dev/org-auto-routing-fixture/<state>`,
     // `dev/byok-kilo-credits-fallback-fixture/<state>` and

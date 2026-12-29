@@ -4075,6 +4075,39 @@
       "permissionDenied": "Somente proprietários, administradores ou gerentes de cobrança de uma organização podem gerenciar equipes filhas.",
       "roleInChildTeam": "{{role}} na equipe filha",
       "title": "Equipes filhas"
+    },
+    "browserControl": {
+      "title": "Controle do navegador",
+      "description": "O que o cliente Kilo de cada membro aplica quando um agente controla um navegador. As origens listadas aqui recebem permissão para leitura, ação e navegação sem perguntar ao membro.",
+      "accessLabel": "Política de acesso ao navegador",
+      "optionAllowDescription": "Os membros escolhem entre o navegador integrado e o próprio navegador por meio da extensão de navegador do Kilo.",
+      "optionPlaywrightOnly": "Somente navegador integrado",
+      "optionPlaywrightOnlyDescription": "Os membros podem controlar o navegador integrado, mas seus próprios navegadores por meio da extensão de navegador do Kilo são recusados.",
+      "optionOffDescription": "As ferramentas de navegador são removidas do cliente Kilo de cada membro.",
+      "originsLabel": "Origens permitidas",
+      "originsHelp": "Uma origem por linha, sem caminho nem consulta. Salve para aplicar a lista a todos os membros.",
+      "invalidOrigins": "Não é uma origem http ou https: {{origins}}",
+      "tooManyOrigins": "No máximo {{max}} origens podem ser permitidas.",
+      "saveButton": "Salvar controle do navegador",
+      "readonly": "Somente proprietários e administradores da organização podem alterar o controle do navegador.",
+      "loadError": "Não foi possível carregar o controle do navegador",
+      "unreadableTitle": "A configuração de acesso ao navegador armazenada é inválida",
+      "unreadableRepairable": "Cada cliente Kilo aplica o acesso ao navegador desta organização como Desativado até que um valor válido seja salvo. Escolha uma configuração abaixo e salve para corrigi-la.",
+      "unreadableReadonly": "Cada cliente Kilo aplica o acesso ao navegador desta organização como Desativado até que um proprietário ou administrador da organização salve uma configuração válida.",
+      "unreadableTrial": "Cada cliente Kilo aplica o acesso ao navegador desta organização como Desativado até que um valor válido seja salvo. É necessário um teste ou uma assinatura ativa para corrigi-la."
+    },
+    "localSessionSync": {
+      "title": "Sincronização de sessões locais",
+      "switchTitle": "Permitir que os membros sincronizem sessões locais v2 com o Kilo Cloud",
+      "help": "Quando desativado, novas sessões locais v2 e atualizações dos dispositivos dos membros não serão sincronizadas com o Kilo Cloud para esta organização. As sessões sincronizadas anteriormente são mantidas. Durante a implantação inicial, os uploads podem continuar até que a atualização do serviço de sincronização esteja ativa. Depois disso, as alterações levam até 5 minutos para serem aplicadas nos clientes ativos. As sessões do Cloud Agent hospedado não são afetadas, e as organizações filhas gerenciam esta configuração separadamente.",
+      "keepOff": "Manter sincronização local desativada",
+      "allow": "Permitir sincronização local",
+      "readonly": "Somente proprietários e administradores da organização podem alterar a sincronização de sessões locais.",
+      "loadError": "Não foi possível carregar a sincronização de sessões locais",
+      "unreadableTitle": "A configuração de sincronização de sessões locais armazenada é inválida",
+      "unreadableRepairable": "Os uploads de sessões locais desta organização estão falhando com um erro que permite nova tentativa até que uma configuração válida seja salva. Escolha uma política abaixo para corrigi-la.",
+      "unreadableReadonly": "Os uploads de sessões locais desta organização estão falhando com um erro que permite nova tentativa até que um proprietário ou administrador da organização salve uma configuração válida.",
+      "unreadableTrial": "Os uploads de sessões locais desta organização estão falhando com um erro que permite nova tentativa até que uma configuração válida seja salva. É necessário um teste ou uma assinatura ativa para corrigi-la."
     }
   },
   "feedback": {

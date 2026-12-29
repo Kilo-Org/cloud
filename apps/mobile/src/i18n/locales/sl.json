@@ -4083,6 +4083,39 @@
       "permissionDenied": "Podrejene ekipe lahko upravlja samo lastnik organizacije, skrbnik ali skrbnik obračunavanja.",
       "roleInChildTeam": "{{role}} v podrejeni ekipi",
       "title": "Podrejene ekipe"
+    },
+    "browserControl": {
+      "title": "Nadzor brskalnika",
+      "description": "Kaj vsak član v odjemalcu Kilo uveljavi, ko agent upravlja brskalnik. Izvori, navedeni tukaj, so dovoljeni za branje, izvajanje dejanj in krmarjenje, ne da bi vprašali člana.",
+      "accessLabel": "Pravilnik dostopa do brskalnika",
+      "optionAllowDescription": "Člani izberejo med priloženim brskalnikom in lastnim brskalnikom prek razširitve Kilo za brskalnik.",
+      "optionPlaywrightOnly": "Samo priloženi brskalnik",
+      "optionPlaywrightOnlyDescription": "Člani lahko upravljajo priloženi brskalnik, vendar so njihovi lastni brskalniki prek razširitve Kilo za brskalnik zavrnjeni.",
+      "optionOffDescription": "Orodja za brskalnik so odstranjena iz odjemalca Kilo vsakega člana.",
+      "originsLabel": "Dovoljeni izvori",
+      "originsHelp": "En izvor na vrstico, brez poti ali poizvedbe. Shranite, da seznam uveljavite za vse člane.",
+      "invalidOrigins": "Ni izvor http ali https: {{origins}}",
+      "tooManyOrigins": "Dovoljenih je lahko največ {{max}} izvorov.",
+      "saveButton": "Shrani nadzor brskalnika",
+      "readonly": "Nadzor brskalnika lahko spremenijo samo lastniki in skrbniki organizacije.",
+      "loadError": "Nadzora brskalnika ni bilo mogoče naložiti",
+      "unreadableTitle": "Shranjena nastavitev dostopa do brskalnika ni veljavna",
+      "unreadableRepairable": "Vsak odjemalec Kilo uveljavlja dostop do brskalnika te organizacije kot Izklopljeno, dokler ni shranjena veljavna vrednost. Spodaj izberite nastavitev in jo shranite, da jo popravite.",
+      "unreadableReadonly": "Vsak odjemalec Kilo uveljavlja dostop do brskalnika te organizacije kot Izklopljeno, dokler lastnik ali skrbnik organizacije ne shrani veljavne nastavitve.",
+      "unreadableTrial": "Vsak odjemalec Kilo uveljavlja dostop do brskalnika te organizacije kot Izklopljeno, dokler ni shranjena veljavna vrednost. Za popravilo je potreben aktivni preizkus ali naročnina."
+    },
+    "localSessionSync": {
+      "title": "Sinhronizacija lokalnih sej",
+      "switchTitle": "Dovoli članom sinhronizacijo lokalnih sej v2 v Kilo Cloud",
+      "help": "Ko je izklopljeno, se nove lokalne seje v2 in posodobitve z naprav članov ne bodo sinhronizirale v Kilo Cloud za to organizacijo. Predhodno sinhronizirane seje se ohranijo. Med začetno uvedbo se lahko nalaganja nadaljujejo, dokler posodobitev storitve sinhronizacije ni aktivna. Po tem spremembe za aktivne odjemalce začnejo veljati v največ 5 minutah. Gostovane seje agenta v oblaku niso prizadete, podrejene organizacije pa to nastavitev upravljajo ločeno.",
+      "keepOff": "Ohrani lokalno sinhronizacijo izklopljeno",
+      "allow": "Dovoli lokalno sinhronizacijo",
+      "readonly": "Sinhronizacijo lokalnih sej lahko spremenijo samo lastniki in skrbniki organizacije.",
+      "loadError": "Sinhronizacije lokalnih sej ni bilo mogoče naložiti",
+      "unreadableTitle": "Shranjena nastavitev sinhronizacije lokalnih sej ni veljavna",
+      "unreadableRepairable": "Nalaganja lokalnih sej za to organizacijo ne uspejo s ponovljivo napako, dokler ni shranjena veljavna nastavitev. Spodaj izberite pravilnik, da jo popravite.",
+      "unreadableReadonly": "Nalaganja lokalnih sej za to organizacijo ne uspejo s ponovljivo napako, dokler lastnik ali skrbnik organizacije ne shrani veljavne nastavitve.",
+      "unreadableTrial": "Nalaganja lokalnih sej za to organizacijo ne uspejo s ponovljivo napako, dokler ni shranjena veljavna vrednost. Za popravilo je potreben aktivni preizkus ali naročnina."
     }
   },
   "authErrors": {

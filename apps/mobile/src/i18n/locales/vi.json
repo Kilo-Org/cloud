@@ -3933,6 +3933,39 @@
       "permissionDenied": "Chỉ chủ sở hữu tổ chức, quản trị viên hoặc người quản lý thanh toán mới có thể quản lý nhóm con.",
       "roleInChildTeam": "{{role}} trong nhóm con",
       "title": "Nhóm con"
+    },
+    "browserControl": {
+      "title": "Kiểm soát trình duyệt",
+      "description": "Điều mà ứng dụng khách Kilo của mọi thành viên áp dụng khi tác nhân điều khiển trình duyệt. Các origin được liệt kê ở đây được cấp quyền đọc, thao tác và điều hướng mà không cần hỏi thành viên.",
+      "accessLabel": "Chính sách truy cập trình duyệt",
+      "optionAllowDescription": "Thành viên chọn giữa trình duyệt đi kèm và trình duyệt của riêng họ thông qua tiện ích mở rộng trình duyệt Kilo.",
+      "optionPlaywrightOnly": "Chỉ trình duyệt đi kèm",
+      "optionPlaywrightOnlyDescription": "Thành viên có thể điều khiển trình duyệt đi kèm, nhưng trình duyệt của riêng họ thông qua tiện ích mở rộng trình duyệt Kilo sẽ bị từ chối.",
+      "optionOffDescription": "Các công cụ trình duyệt bị xóa khỏi ứng dụng khách Kilo của mọi thành viên.",
+      "originsLabel": "Các origin được phép",
+      "originsHelp": "Mỗi dòng một origin, không có đường dẫn hoặc truy vấn. Lưu để áp dụng danh sách cho mọi thành viên.",
+      "invalidOrigins": "Không phải là origin http hoặc https: {{origins}}",
+      "tooManyOrigins": "Tối đa {{max}} origin được phép.",
+      "saveButton": "Lưu kiểm soát trình duyệt",
+      "readonly": "Chỉ chủ sở hữu và quản trị viên tổ chức mới có thể thay đổi kiểm soát trình duyệt.",
+      "loadError": "Không thể tải kiểm soát trình duyệt",
+      "unreadableTitle": "Cài đặt truy cập trình duyệt đã lưu không hợp lệ",
+      "unreadableRepairable": "Mọi ứng dụng khách Kilo sẽ thực thi quyền truy cập trình duyệt của tổ chức này ở trạng thái Tắt cho đến khi một giá trị hợp lệ được lưu. Chọn cài đặt bên dưới và lưu để sửa.",
+      "unreadableReadonly": "Mọi ứng dụng khách Kilo sẽ thực thi quyền truy cập trình duyệt của tổ chức này ở trạng thái Tắt cho đến khi chủ sở hữu hoặc quản trị viên tổ chức lưu một cài đặt hợp lệ.",
+      "unreadableTrial": "Mọi ứng dụng khách Kilo sẽ thực thi quyền truy cập trình duyệt của tổ chức này ở trạng thái Tắt cho đến khi một giá trị hợp lệ được lưu. Cần có bản dùng thử hoặc gói đăng ký đang hoạt động để sửa."
+    },
+    "localSessionSync": {
+      "title": "Đồng bộ phiên cục bộ",
+      "switchTitle": "Cho phép thành viên đồng bộ phiên v2 cục bộ lên Kilo Cloud",
+      "help": "Khi tắt, các phiên v2 cục bộ mới và cập nhật từ thiết bị của thành viên sẽ không đồng bộ lên Kilo Cloud cho tổ chức này. Các phiên đã đồng bộ trước đó được giữ lại. Trong đợt triển khai ban đầu, quá trình tải lên có thể tiếp tục cho đến khi bản cập nhật dịch vụ đồng bộ đi vào hoạt động. Sau đó, các thay đổi mất tối đa 5 phút để áp dụng cho các ứng dụng khách đang hoạt động. Các phiên Cloud Agent được lưu trữ không bị ảnh hưởng và các tổ chức con quản lý cài đặt này riêng.",
+      "keepOff": "Giữ đồng bộ cục bộ ở trạng thái tắt",
+      "allow": "Cho phép đồng bộ cục bộ",
+      "readonly": "Chỉ chủ sở hữu và quản trị viên tổ chức mới có thể thay đổi đồng bộ phiên cục bộ.",
+      "loadError": "Không thể tải đồng bộ phiên cục bộ",
+      "unreadableTitle": "Cài đặt đồng bộ phiên cục bộ đã lưu không hợp lệ",
+      "unreadableRepairable": "Các lần tải lên phiên cục bộ cho tổ chức này đang thất bại với lỗi có thể thử lại cho đến khi một cài đặt hợp lệ được lưu. Chọn chính sách bên dưới để sửa.",
+      "unreadableReadonly": "Các lần tải lên phiên cục bộ cho tổ chức này đang thất bại với lỗi có thể thử lại cho đến khi chủ sở hữu hoặc quản trị viên tổ chức lưu một cài đặt hợp lệ.",
+      "unreadableTrial": "Các lần tải lên phiên cục bộ cho tổ chức này đang thất bại với lỗi có thể thử lại cho đến khi một cài đặt hợp lệ được lưu. Cần có bản dùng thử hoặc gói đăng ký đang hoạt động để sửa."
     }
   },
   "feedback": {

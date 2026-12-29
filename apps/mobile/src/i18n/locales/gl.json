@@ -3941,6 +3941,39 @@
       "permissionDenied": "Só un propietario, administrador ou xestor de facturación dunha organización pode xestionar equipos fillos.",
       "roleInChildTeam": "{{role}} no equipo fillo",
       "title": "Equipos fillos"
+    },
+    "browserControl": {
+      "title": "Control do navegador",
+      "description": "O que aplica o cliente de Kilo de cada membro cando un axente controla un navegador. As orixes indicadas aquí concédense para ler, actuar e navegar sen preguntarlle ao membro.",
+      "accessLabel": "Política de acceso ao navegador",
+      "optionAllowDescription": "Os membros elixen entre o navegador incluído e o seu propio navegador mediante a extensión do navegador de Kilo.",
+      "optionPlaywrightOnly": "Só o navegador incluído",
+      "optionPlaywrightOnlyDescription": "Os membros poden controlar o navegador incluído, pero rexéitase o uso dos seus propios navegadores a través da extensión do navegador de Kilo.",
+      "optionOffDescription": "As ferramentas do navegador elimínanse do cliente de Kilo de cada membro.",
+      "originsLabel": "Orixes permitidas",
+      "originsHelp": "Unha orixe por liña, sen ruta nin consulta. Garda para aplicar a lista a cada membro.",
+      "invalidOrigins": "Non é unha orixe http ou https: {{origins}}",
+      "tooManyOrigins": "Pódense permitir como máximo {{max}} orixes.",
+      "saveButton": "Gardar control do navegador",
+      "readonly": "Só os propietarios e administradores da organización poden cambiar o control do navegador.",
+      "loadError": "Non se puido cargar o control do navegador",
+      "unreadableTitle": "A configuración de acceso ao navegador almacenada non é válida",
+      "unreadableRepairable": "Cada cliente de Kilo aplica o acceso ao navegador desta organización como Desactivado ata que se garde un valor válido. Escolle unha configuración de abaixo e garda para reparala.",
+      "unreadableReadonly": "Cada cliente de Kilo aplica o acceso ao navegador desta organización como Desactivado ata que un propietario ou administrador da organización garde unha configuración válida.",
+      "unreadableTrial": "Cada cliente de Kilo aplica o acceso ao navegador desta organización como Desactivado ata que se garde un valor válido. Requírese unha proba activa ou unha subscrición para reparalo."
+    },
+    "localSessionSync": {
+      "title": "Sincronización de sesións locais",
+      "switchTitle": "Permitir que os membros sincronicen as sesións locais v2 con Kilo Cloud",
+      "help": "Cando está desactivado, as novas sesións locais v2 e as actualizacións dos dispositivos dos membros non se sincronizarán con Kilo Cloud para esta organización. As sesións sincronizadas anteriormente consérvanse. Durante a implantación inicial, as subidas poden continuar ata que a actualización do servizo de sincronización estea en funcionamento. Despois diso, os cambios poden tardar ata 5 minutos en aplicarse nos clientes activos. As sesións aloxadas do Cloud Agent non se ven afectadas, e as organizacións fillas xestionan esta configuración por separado.",
+      "keepOff": "Manter a sincronización local desactivada",
+      "allow": "Permitir a sincronización local",
+      "readonly": "Só os propietarios e administradores da organización poden cambiar a sincronización de sesións locais.",
+      "loadError": "Non se puido cargar a sincronización de sesións locais",
+      "unreadableTitle": "A configuración de sincronización de sesións locais almacenada non é válida",
+      "unreadableRepairable": "As subidas de sesións locais desta organización están fallando cun erro que se pode reintentar ata que se garde unha configuración válida. Escolle unha política de abaixo para reparala.",
+      "unreadableReadonly": "As subidas de sesións locais desta organización están fallando cun erro que se pode reintentar ata que un propietario ou administrador da organización garde unha configuración válida.",
+      "unreadableTrial": "As subidas de sesións locais desta organización están fallando cun erro que se pode reintentar ata que se garde unha configuración válida. Requírese unha proba activa ou unha subscrición para reparala."
     }
   },
   "authErrors": {

@@ -3867,6 +3867,39 @@
       "permissionDenied": "조직의 소유자, 관리자 또는 결제 관리자만 하위 팀을 관리할 수 있습니다.",
       "roleInChildTeam": "하위 팀의 {{role}}",
       "title": "하위 팀"
+    },
+    "browserControl": {
+      "title": "브라우저 제어",
+      "description": "에이전트가 브라우저를 조작할 때 모든 멤버의 Kilo 클라이언트에 적용되는 설정입니다. 여기에 나열된 출처는 멤버에게 묻지 않고 읽기, 작업, 탐색이 허용됩니다.",
+      "accessLabel": "브라우저 액세스 정책",
+      "optionAllowDescription": "멤버는 번들 브라우저와 Kilo 브라우저 확장을 통한 자체 브라우저 중에서 선택할 수 있습니다.",
+      "optionPlaywrightOnly": "번들 브라우저만",
+      "optionPlaywrightOnlyDescription": "멤버는 번들 브라우저를 조작할 수 있지만, Kilo 브라우저 확장을 통한 자체 브라우저는 거부됩니다.",
+      "optionOffDescription": "모든 멤버의 Kilo 클라이언트에서 브라우저 도구가 제거됩니다.",
+      "originsLabel": "허용된 출처",
+      "originsHelp": "한 줄에 하나의 출처를 입력하며 경로나 쿼리는 포함하지 않습니다. 저장하면 모든 멤버에게 목록이 적용됩니다.",
+      "invalidOrigins": "http 또는 https 출처가 아닙니다: {{origins}}",
+      "tooManyOrigins": "최대 {{max}}개의 출처만 허용할 수 있습니다.",
+      "saveButton": "브라우저 제어 저장",
+      "readonly": "조직 소유자와 관리자만 브라우저 제어를 변경할 수 있습니다.",
+      "loadError": "브라우저 제어를 불러올 수 없습니다",
+      "unreadableTitle": "저장된 브라우저 액세스 설정이 유효하지 않습니다",
+      "unreadableRepairable": "유효한 값을 저장할 때까지 모든 Kilo 클라이언트가 이 조직의 브라우저 액세스를 끔으로 적용합니다. 아래에서 설정을 선택하고 저장하여 복구하세요.",
+      "unreadableReadonly": "조직 소유자 또는 관리자가 유효한 설정을 저장할 때까지 모든 Kilo 클라이언트가 이 조직의 브라우저 액세스를 끔으로 적용합니다.",
+      "unreadableTrial": "유효한 값을 저장할 때까지 모든 Kilo 클라이언트가 이 조직의 브라우저 액세스를 끔으로 적용합니다. 복구하려면 활성 체험 또는 구독이 필요합니다."
+    },
+    "localSessionSync": {
+      "title": "로컬 세션 동기화",
+      "switchTitle": "멤버가 로컬 v2 세션을 Kilo Cloud에 동기화하도록 허용",
+      "help": "끄면 이 조직에서 멤버 기기의 새로운 로컬 v2 세션과 업데이트가 Kilo Cloud에 동기화되지 않습니다. 이전에 동기화된 세션은 유지됩니다. 초기 배포 중에는 동기화 서비스 업데이트가 적용될 때까지 업로드가 계속될 수 있습니다. 이후 변경 사항은 활성 클라이언트에 최대 5분 이내에 적용됩니다. 호스팅된 Cloud Agent 세션은 영향을 받지 않으며, 하위 조직은 이 설정을 별도로 관리합니다.",
+      "keepOff": "로컬 동기화 끔 유지",
+      "allow": "로컬 동기화 허용",
+      "readonly": "조직 소유자와 관리자만 로컬 세션 동기화를 변경할 수 있습니다.",
+      "loadError": "로컬 세션 동기화를 불러올 수 없습니다",
+      "unreadableTitle": "저장된 로컬 세션 동기화 설정이 유효하지 않습니다",
+      "unreadableRepairable": "유효한 설정을 저장할 때까지 이 조직의 로컬 세션 업로드가 재시도 가능한 오류로 실패합니다. 아래에서 정책을 선택하여 복구하세요.",
+      "unreadableReadonly": "조직 소유자 또는 관리자가 유효한 설정을 저장할 때까지 이 조직의 로컬 세션 업로드가 재시도 가능한 오류로 실패합니다.",
+      "unreadableTrial": "유효한 설정을 저장할 때까지 이 조직의 로컬 세션 업로드가 재시도 가능한 오류로 실패합니다. 복구하려면 활성 체험 또는 구독이 필요합니다."
     }
   },
   "feedback": {

@@ -12,7 +12,9 @@ import { i18n } from '@/i18n';
 // The row table carries icon components; the pure node project cannot load the
 // native icon package, and the icons are not what this suite asserts.
 vi.mock('@/components/ui/icons', () => ({
+  Cloud: 'Cloud',
   Cpu: 'Cpu',
+  Globe: 'Globe',
   KeyRound: 'KeyRound',
   LineChart: 'LineChart',
   Lock: 'Lock',
@@ -98,6 +100,8 @@ describe('visibleInAppSettingsRows', () => {
       'providersAndModels',
       'guardrails',
       'byok',
+      'browserControl',
+      'localSessionSync',
     ]);
     expect(inAppAreas({ role: 'admin' })).toEqual([
       'customModes',
@@ -107,6 +111,8 @@ describe('visibleInAppSettingsRows', () => {
       'providersAndModels',
       'guardrails',
       'byok',
+      'browserControl',
+      'localSessionSync',
     ]);
     // A billing manager reaches Model Access, but audit logs stay owner-only
     // and guardrails stays with the roles that manage the organization.
@@ -117,6 +123,8 @@ describe('visibleInAppSettingsRows', () => {
       'requestLogs',
       'providersAndModels',
       'byok',
+      'browserControl',
+      'localSessionSync',
     ]);
   });
 
@@ -126,8 +134,20 @@ describe('visibleInAppSettingsRows', () => {
   });
 
   it('keeps custom modes, groups and usage for a member of an enterprise organization', () => {
-    expect(inAppAreas({ role: 'member' })).toEqual(['customModes', 'groups', 'usageDetails']);
-    expect(inAppAreas({ role: undefined })).toEqual(['customModes', 'groups', 'usageDetails']);
+    expect(inAppAreas({ role: 'member' })).toEqual([
+      'customModes',
+      'groups',
+      'usageDetails',
+      'browserControl',
+      'localSessionSync',
+    ]);
+    expect(inAppAreas({ role: undefined })).toEqual([
+      'customModes',
+      'groups',
+      'usageDetails',
+      'browserControl',
+      'localSessionSync',
+    ]);
   });
 
   it('opens Auto routing to every member of a non-enterprise organization', () => {
@@ -135,11 +155,15 @@ describe('visibleInAppSettingsRows', () => {
       'customModes',
       'usageDetails',
       'providersAndModels',
+      'browserControl',
+      'localSessionSync',
     ]);
     expect(inAppAreas({ plan: 'teams', role: undefined })).toEqual([
       'customModes',
       'usageDetails',
       'providersAndModels',
+      'browserControl',
+      'localSessionSync',
     ]);
   });
 
@@ -150,6 +174,8 @@ describe('visibleInAppSettingsRows', () => {
       'requestLogs',
       'providersAndModels',
       'byok',
+      'browserControl',
+      'localSessionSync',
     ]);
   });
 
@@ -184,6 +210,14 @@ describe('visibleInAppSettingsRows', () => {
       pathname: '/(app)/(tabs)/(3_profile)/provider-keys',
       params: { org: 'org_1' },
     });
+    expect(byArea.get('browserControl')?.href).toBe(
+      '/(app)/(tabs)/(3_profile)/organization/browser-control'
+    );
+    expect(byArea.get('browserControl')?.icon).toBe('Globe');
+    expect(byArea.get('localSessionSync')?.href).toBe(
+      '/(app)/(tabs)/(3_profile)/organization/local-session-sync'
+    );
+    expect(byArea.get('localSessionSync')?.icon).toBe('Cloud');
   });
 
   it('names the providers and models row for the plan page it opens', () => {
@@ -209,6 +243,19 @@ describe('visibleInAppSettingsRows', () => {
       'org_1'
     ).find(entry => entry.area === 'guardrails');
     expect(row?.title).toBe(i18n.t('organizationGuardrails.title'));
+  });
+
+  it('names the organization policy rows with their screen titles', () => {
+    const rows = visibleInAppSettingsRows(
+      { role: 'owner', plan: 'enterprise', guardrailsEnabled: true },
+      'org_1'
+    );
+    expect(rows.find(entry => entry.area === 'browserControl')?.title).toBe(
+      i18n.t('organization.browserControl.title')
+    );
+    expect(rows.find(entry => entry.area === 'localSessionSync')?.title).toBe(
+      i18n.t('organization.localSessionSync.title')
+    );
   });
 
   it('names the usage row for the organization a billing role reads', () => {

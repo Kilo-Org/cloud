@@ -3941,6 +3941,39 @@
       "permissionDenied": "Alt komandaları yalnız təşkilatın sahibi, inzibatçısı və ya ödəniş meneceri idarə edə bilər.",
       "roleInChildTeam": "alt komandada {{role}}",
       "title": "Alt komandalar"
+    },
+    "browserControl": {
+      "title": "Brauzer nəzarəti",
+      "description": "Agent brauzeri idarə etdikdə hər üzvün Kilo klientinin tətbiq etdiyi qaydalar. Burada sadalanan mənbələrə oxumaq, hərəkət etmək və üzvün icazəsini almadan naviqasiya etmək icazəsi verilir.",
+      "accessLabel": "Brauzer giriş siyasəti",
+      "optionAllowDescription": "Üzvlər daxili brauzer ilə Kilo brauzer genişlənməsi vasitəsilə öz brauzerləri arasında seçim edir.",
+      "optionPlaywrightOnly": "Yalnız daxili brauzer",
+      "optionPlaywrightOnlyDescription": "Üzvlər daxili brauzeri idarə edə bilər, lakin Kilo brauzer genişlənməsi vasitəsilə öz brauzerlərinə icazə verilmir.",
+      "optionOffDescription": "Brauzer alətləri hər üzvün Kilo klientindən çıxarılır.",
+      "originsLabel": "İcazə verilən mənbələr",
+      "originsHelp": "Hər sətirdə bir mənbə, yol və sorğu olmadan. Siyahını bütün üzvlərə tətbiq etmək üçün yadda saxlayın.",
+      "invalidOrigins": "http və ya https mənbəyi deyil: {{origins}}",
+      "tooManyOrigins": "Ən çox {{max}} mənbəyə icazə vermək olar.",
+      "saveButton": "Brauzer nəzarətini yadda saxla",
+      "readonly": "Brauzer nəzarətini yalnız təşkilat sahibləri və inzibatçılar dəyişə bilər.",
+      "loadError": "Brauzer nəzarəti yüklənə bilmədi",
+      "unreadableTitle": "Saxlanılan brauzer giriş ayarı etibarsızdır",
+      "unreadableRepairable": "Etibarlı dəyər yadda saxlanılana qədər hər Kilo klienti bu təşkilatın brauzer girişini Bağlı olaraq tətbiq edir. Onu düzəltmək üçün aşağıda ayar seçin və yadda saxlayın.",
+      "unreadableReadonly": "Təşkilat sahibi və ya inzibatçı etibarlı ayar yadda saxlayana qədər hər Kilo klienti bu təşkilatın brauzer girişini Bağlı olaraq tətbiq edir.",
+      "unreadableTrial": "Etibarlı dəyər yadda saxlanılana qədər hər Kilo klienti bu təşkilatın brauzer girişini Bağlı olaraq tətbiq edir. Onu düzəltmək üçün aktiv sınaq və ya abunəlik tələb olunur."
+    },
+    "localSessionSync": {
+      "title": "Yerli sessiya sinxronizasiyası",
+      "switchTitle": "Üzvlərə yerli v2 sessiyalarını Kilo Cloud-a sinxronlaşdırmağa icazə ver",
+      "help": "Bağlı olduqda, yeni yerli v2 sessiyalar və üzvlərin cihazlarından gələn yeniləmələr bu təşkilat üçün Kilo Cloud-a sinxronlaşdırılmayacaq. Əvvəllər sinxronlaşdırılmış sessiyalar saxlanılır. İlkin tətbiq dövründə yükləmələr sinxronizasiya xidməti yeniləməsi işə düşənədək davam edə bilər. Bundan sonra dəyişikliklərin aktiv klientlərə tətbiqi 5 dəqiqəyə qədər çəkə bilər. Hosted Cloud Agent sessiyaları təsirlənmir və alt təşkilatlar bu ayarı ayrıca idarə edir.",
+      "keepOff": "Yerli sinxronizasiyanı bağlı saxla",
+      "allow": "Yerli sinxronizasiyaya icazə ver",
+      "readonly": "Yerli sessiya sinxronizasiyasını yalnız təşkilat sahibləri və inzibatçılar dəyişə bilər.",
+      "loadError": "Yerli sessiya sinxronizasiyası yüklənə bilmədi",
+      "unreadableTitle": "Saxlanılan yerli sessiya sinxronizasiyası ayarı etibarsızdır",
+      "unreadableRepairable": "Etibarlı ayar yadda saxlanılana qədər bu təşkilat üçün yerli sessiya yükləmələri təkrar cəhd edilə bilən xəta ilə uğursuz olur. Onu düzəltmək üçün aşağıda siyasət seçin.",
+      "unreadableReadonly": "Təşkilat sahibi və ya inzibatçı etibarlı ayar yadda saxlayana qədər bu təşkilat üçün yerli sessiya yükləmələri təkrar cəhd edilə bilən xəta ilə uğursuz olur.",
+      "unreadableTrial": "Etibarlı ayar yadda saxlanılana qədər bu təşkilat üçün yerli sessiya yükləmələri təkrar cəhd edilə bilən xəta ilə uğursuz olur. Onu düzəltmək üçün aktiv sınaq və ya abunəlik tələb olunur."
     }
   },
   "authErrors": {

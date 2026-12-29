@@ -4083,6 +4083,39 @@
       "permissionDenied": "Podriadené tímy môže spravovať iba vlastník, správca alebo správca fakturácie organizácie.",
       "roleInChildTeam": "{{role}} v podriadenom tíme",
       "title": "Podriadené tímy"
+    },
+    "browserControl": {
+      "title": "Ovládanie prehliadača",
+      "description": "Čo klient Kilo každého člena uplatňuje, keď agent riadi prehliadač. Pôvody uvedené tu sú povolené na čítanie, vykonávanie akcií a navigáciu bez opýtania člena.",
+      "accessLabel": "Zásada prístupu k prehliadaču",
+      "optionAllowDescription": "Členovia si vyberú medzi zabudovaným prehliadačom a vlastným prehliadačom prostredníctvom rozšírenia Kilo pre prehliadač.",
+      "optionPlaywrightOnly": "Iba zabudovaný prehliadač",
+      "optionPlaywrightOnlyDescription": "Členovia môžu ovládať zabudovaný prehliadač, ale ich vlastné prehliadače prostredníctvom rozšírenia Kilo pre prehliadač sú odmietnuté.",
+      "optionOffDescription": "Nástroje prehliadača sú odstránené z klienta Kilo každého člena.",
+      "originsLabel": "Povolené pôvody",
+      "originsHelp": "Jeden pôvod na riadok, bez cesty alebo dotazu. Uložením sa zoznam použije pre každého člena.",
+      "invalidOrigins": "Nie je pôvodom http alebo https: {{origins}}",
+      "tooManyOrigins": "Možno povoliť najviac {{max}} pôvodov.",
+      "saveButton": "Uložiť ovládanie prehliadača",
+      "readonly": "Ovládanie prehliadača môžu meniť iba vlastníci a správcovia organizácie.",
+      "loadError": "Ovládanie prehliadača sa nepodarilo načítať",
+      "unreadableTitle": "Uložené nastavenie prístupu k prehliadaču je neplatné",
+      "unreadableRepairable": "Každý klient Kilo uplatňuje prístup k prehliadaču tejto organizácie ako Vypnutý, kým sa neuloží platná hodnota. Vyberte nastavenie nižšie a uložením ho opravte.",
+      "unreadableReadonly": "Každý klient Kilo uplatňuje prístup k prehliadaču tejto organizácie ako Vypnutý, kým vlastník alebo správca organizácie neuloží platné nastavenie.",
+      "unreadableTrial": "Každý klient Kilo uplatňuje prístup k prehliadaču tejto organizácie ako Vypnutý, kým sa neuloží platná hodnota. Na opravu je potrebná aktívna skúšobná verzia alebo predplatné."
+    },
+    "localSessionSync": {
+      "title": "Synchronizácia lokálnych relácií",
+      "switchTitle": "Povoliť členom synchronizovať lokálne relácie v2 do Kilo Cloud",
+      "help": "Keď je vypnutá, nové lokálne relácie v2 a aktualizácie zo zariadení členov sa pre túto organizáciu nebudú synchronizovať do Kilo Cloud. Predtým synchronizované relácie zostanú zachované. Počas počiatočného zavádzania môžu nahrávania pokračovať, kým nebude aktualizácia služby synchronizácie spustená. Potom zmeny u aktívnych klientov prejavia do 5 minút. Hostované relácie Cloud Agent nie sú ovplyvnené a podriadené organizácie spravujú toto nastavenie samostatne.",
+      "keepOff": "Ponechať lokálnu synchronizáciu vypnutú",
+      "allow": "Povoliť lokálnu synchronizáciu",
+      "readonly": "Synchronizáciu lokálnych relácií môžu meniť iba vlastníci a správcovia organizácie.",
+      "loadError": "Synchronizáciu lokálnych relácií sa nepodarilo načítať",
+      "unreadableTitle": "Uložené nastavenie synchronizácie lokálnych relácií je neplatné",
+      "unreadableRepairable": "Nahrávania lokálnych relácií pre túto organizáciu zlyhávajú s chybou, ktorú možno znova opakovať, kým sa neuloží platné nastavenie. Výberom pravidla nižšie ho opravte.",
+      "unreadableReadonly": "Nahrávania lokálnych relácií pre túto organizáciu zlyhávajú s chybou, ktorú možno znova opakovať, kým vlastník alebo správca organizácie neuloží platné nastavenie.",
+      "unreadableTrial": "Nahrávania lokálnych relácií pre túto organizáciu zlyhávajú s chybou, ktorú možno znova opakovať, kým sa neuloží platné nastavenie. Na opravu je potrebná aktívna skúšobná verzia alebo predplatné."
     }
   },
   "authErrors": {

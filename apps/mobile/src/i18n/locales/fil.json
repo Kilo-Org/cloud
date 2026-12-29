@@ -3941,6 +3941,39 @@
       "permissionDenied": "Ang may-ari, admin o tagapamahala ng pagsingil lang ng organisasyon ang puwedeng pamahalaan ang mga child team.",
       "roleInChildTeam": "{{role}} sa child team",
       "title": "Mga child team"
+    },
+    "browserControl": {
+      "title": "Kontrol ng browser",
+      "description": "Ang inilalapat ng Kilo client ng bawat miyembro kapag pinapatakbo ng isang agent ang browser. Ang mga origin na nakalista dito ay pinapayagan para sa pagbabasa, pagkilos, at pag-navigate nang hindi nagtatanong sa miyembro.",
+      "accessLabel": "Patakaran sa access ng browser",
+      "optionAllowDescription": "Pipili ang mga miyembro sa pagitan ng bundled na browser at ng sarili nilang browser sa pamamagitan ng Kilo browser extension.",
+      "optionPlaywrightOnly": "Bundled na browser lang",
+      "optionPlaywrightOnlyDescription": "Maaaring gamitin ng mga miyembro ang bundled na browser, ngunit hindi papayagan ang sarili nilang mga browser sa pamamagitan ng Kilo browser extension.",
+      "optionOffDescription": "Aalisin ang mga tool sa browser mula sa Kilo client ng bawat miyembro.",
+      "originsLabel": "Mga pinapayagang origin",
+      "originsHelp": "Isang origin bawat linya, walang path o query. I-save para ilapat ang listahan sa bawat miyembro.",
+      "invalidOrigins": "Hindi http o https origin: {{origins}}",
+      "tooManyOrigins": "Hanggang {{max}} origin lang ang puwedeng payagan.",
+      "saveButton": "I-save ang kontrol ng browser",
+      "readonly": "Ang may-ari at admin lang ng organisasyon ang puwedeng magbago ng kontrol ng browser.",
+      "loadError": "Hindi ma-load ang kontrol ng browser",
+      "unreadableTitle": "Hindi valid ang naka-store na setting ng access ng browser",
+      "unreadableRepairable": "Ipinapatupad ng bawat Kilo client ang access ng browser ng organisasyong ito bilang Off hanggang sa ma-save ang valid na value. Pumili ng setting sa ibaba at i-save para ayusin ito.",
+      "unreadableReadonly": "Ipinapatupad ng bawat Kilo client ang access ng browser ng organisasyong ito bilang Off hanggang sa mag-save ang may-ari o admin ng organisasyon ng valid na setting.",
+      "unreadableTrial": "Ipinapatupad ng bawat Kilo client ang access ng browser ng organisasyong ito bilang Off hanggang sa ma-save ang valid na value. Kailangan ng aktibong trial o subscription para ayusin ito."
+    },
+    "localSessionSync": {
+      "title": "Local na session sync",
+      "switchTitle": "Payagan ang mga miyembro na i-sync ang mga local na v2 session sa Kilo Cloud",
+      "help": "Kapag naka-off, hindi mag-si-sync sa Kilo Cloud ang mga bagong local na v2 session at update mula sa mga device ng mga miyembro para sa organisasyong ito. Mananatili ang mga dating na-sync na session. Sa panahon ng initial rollout, maaaring magpatuloy ang mga upload hanggang sa maging live ang update ng sync service. Pagkatapos nito, aabutin ng hanggang 5 minuto bago ma-apply ang mga pagbabago para sa mga aktibong client. Hindi apektado ang mga Hosted Cloud Agent session, at hiwalay na pinamamahalaan ng mga child na organisasyon ang setting na ito.",
+      "keepOff": "Panatilihing off ang local sync",
+      "allow": "Payagan ang local sync",
+      "readonly": "Ang may-ari at admin lang ng organisasyon ang puwedeng magbago ng local na session sync.",
+      "loadError": "Hindi ma-load ang local na session sync",
+      "unreadableTitle": "Hindi valid ang naka-store na setting ng local na session sync",
+      "unreadableRepairable": "Nabibigo ang mga upload ng local na session para sa organisasyong ito nang may retryable na error hanggang sa ma-save ang valid na setting. Pumili ng patakaran sa ibaba para ayusin ito.",
+      "unreadableReadonly": "Nabibigo ang mga upload ng local na session para sa organisasyong ito nang may retryable na error hanggang sa mag-save ang may-ari o admin ng organisasyon ng valid na setting.",
+      "unreadableTrial": "Nabibigo ang mga upload ng local na session para sa organisasyong ito nang may retryable na error hanggang sa ma-save ang valid na setting. Kailangan ng aktibong trial o subscription para ayusin ito."
     }
   },
   "authErrors": {

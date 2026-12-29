@@ -3941,6 +3941,39 @@
       "permissionDenied": "Sèlman yon pwopriyetè òganizasyon, yon administratè oswa yon responsab faktirasyon ki ka jere ekip pitit yo.",
       "roleInChildTeam": "{{role}} nan ekip pitit",
       "title": "Ekip pitit"
+    },
+    "browserControl": {
+      "title": "Kontwòl navigatè",
+      "description": "Sa chak kliyan Kilo yon manm aplike lè yon ajan dirije yon navigatè. Orijin ki nan lis la gen otorizasyon pou lekti, aksyon, ak navigasyon san mande manm nan.",
+      "accessLabel": "Politik aksè navigatè",
+      "optionAllowDescription": "Manm yo chwazi ant navigatè ki enkli a ak pwòp navigatè yo atravè ekstansyon navigatè Kilo a.",
+      "optionPlaywrightOnly": "Sèlman navigatè ki enkli a",
+      "optionPlaywrightOnlyDescription": "Manm yo ka dirije navigatè ki enkli a, men yo refize pwòp navigatè yo atravè ekstansyon navigatè Kilo a.",
+      "optionOffDescription": "Zouti navigatè yo retire nan kliyan Kilo chak manm.",
+      "originsLabel": "Orijin otorize yo",
+      "originsHelp": "Yon orijin sou chak liy, san chemen ni rechèch. Anrejistre pou aplike lis la pou chak manm.",
+      "invalidOrigins": "Se pa yon orijin http oswa https: {{origins}}",
+      "tooManyOrigins": "Omaksimòm {{max}} orijin ka otorize.",
+      "saveButton": "Anrejistre kontwòl navigatè",
+      "readonly": "Se sèlman pwopriyetè ak administratè òganizasyon yo ki ka chanje kontwòl navigatè.",
+      "loadError": "Kontwòl navigatè a pa t ka chaje",
+      "unreadableTitle": "Paramèt aksè navigatè ki anrejistre a pa valab",
+      "unreadableRepairable": "Chak kliyan Kilo aplike aksè navigatè òganizasyon sa a kòm Fèmen jiskaske yon valè valab anrejistre. Chwazi yon paramèt anba a epi anrejistre pou repare l.",
+      "unreadableReadonly": "Chak kliyan Kilo aplike aksè navigatè òganizasyon sa a kòm Fèmen jiskaske yon pwopriyetè oswa yon administratè òganizasyon anrejistre yon paramèt valab.",
+      "unreadableTrial": "Chak kliyan Kilo aplike aksè navigatè òganizasyon sa a kòm Fèmen jiskaske yon valè valab anrejistre. Yon esè aktif oswa yon abònman nesesè pou repare l."
+    },
+    "localSessionSync": {
+      "title": "Senkronizasyon sesyon lokal",
+      "switchTitle": "Pèmèt manm yo senkronize sesyon lokal v2 yo nan Kilo Cloud",
+      "help": "Lè li fèmen, nouvo sesyon v2 lokal yo ak mizajou ki soti nan aparèy manm yo p ap senkronize ak Kilo Cloud pou òganizasyon sa a. Sesyon ki te deja senkronize yo kenbe. Pandan premye deplwaman an, telechajman yo ka kontinye jiskaske mizajou sèvis senkronizasyon an disponib. Apre sa, chanjman yo ka pran jiska 5 minit pou aplike pou kliyan aktif yo. Sesyon Cloud Agent ki akomode yo pa afekte, epi òganizasyon pitit yo jere paramèt sa a separeman.",
+      "keepOff": "Kenbe senkronizasyon lokal fèmen",
+      "allow": "Pèmèt senkronizasyon lokal",
+      "readonly": "Se sèlman pwopriyetè ak administratè òganizasyon yo ki ka chanje senkronizasyon sesyon lokal.",
+      "loadError": "Senkronizasyon sesyon lokal pa t ka chaje",
+      "unreadableTitle": "Paramèt senkronizasyon sesyon lokal ki anrejistre a pa valab",
+      "unreadableRepairable": "Telechajman sesyon lokal yo pou òganizasyon sa a ap echwe ak yon erè ki ka eseye ankò jiskaske yon paramèt valab anrejistre. Chwazi yon politik anba a pou repare l.",
+      "unreadableReadonly": "Telechajman sesyon lokal yo pou òganizasyon sa a ap echwe ak yon erè ki ka eseye ankò jiskaske yon pwopriyetè oswa yon administratè òganizasyon anrejistre yon paramèt valab.",
+      "unreadableTrial": "Telechajman sesyon lokal yo pou òganizasyon sa a ap echwe ak yon erè ki ka eseye ankò jiskaske yon paramèt valab anrejistre. Yon esè aktif oswa yon abònman nesesè pou repare l."
     }
   },
   "authErrors": {

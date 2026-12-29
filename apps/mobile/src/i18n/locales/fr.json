@@ -4004,6 +4004,39 @@
       "permissionDenied": "Seuls un propriétaire, un administrateur ou un responsable de la facturation d'une organisation peuvent gérer les équipes enfants.",
       "roleInChildTeam": "{{role}} dans l'équipe enfant",
       "title": "Équipes enfants"
+    },
+    "browserControl": {
+      "title": "Contrôle du navigateur",
+      "description": "Ce que le client Kilo de chaque membre applique lorsqu'un agent pilote un navigateur. Les origines listées ici sont autorisées pour la lecture, les actions et la navigation sans demander au membre.",
+      "accessLabel": "Politique d'accès au navigateur",
+      "optionAllowDescription": "Les membres choisissent entre le navigateur intégré et leur propre navigateur via l'extension de navigateur Kilo.",
+      "optionPlaywrightOnly": "Navigateur intégré uniquement",
+      "optionPlaywrightOnlyDescription": "Les membres peuvent piloter le navigateur intégré, mais leurs propres navigateurs via l'extension de navigateur Kilo sont refusés.",
+      "optionOffDescription": "Les outils de navigateur sont supprimés du client Kilo de chaque membre.",
+      "originsLabel": "Origines autorisées",
+      "originsHelp": "Une origine par ligne, sans chemin ni requête. Enregistrez pour appliquer la liste à chaque membre.",
+      "invalidOrigins": "Origine http ou https non valide : {{origins}}",
+      "tooManyOrigins": "Au maximum {{max}} origines peuvent être autorisées.",
+      "saveButton": "Enregistrer le contrôle du navigateur",
+      "readonly": "Seuls les propriétaires et administrateurs de l'organisation peuvent modifier le contrôle du navigateur.",
+      "loadError": "Impossible de charger le contrôle du navigateur",
+      "unreadableTitle": "Le paramètre d'accès au navigateur enregistré n'est pas valide",
+      "unreadableRepairable": "Chaque client Kilo applique l'accès au navigateur de cette organisation comme désactivé tant qu'une valeur valide n'est pas enregistrée. Choisissez un paramètre ci-dessous et enregistrez pour le réparer.",
+      "unreadableReadonly": "Chaque client Kilo applique l'accès au navigateur de cette organisation comme désactivé jusqu'à ce qu'un propriétaire ou un administrateur de l'organisation enregistre un paramètre valide.",
+      "unreadableTrial": "Chaque client Kilo applique l'accès au navigateur de cette organisation comme désactivé jusqu'à ce qu'une valeur valide soit enregistrée. Un essai ou un abonnement actif est requis pour le réparer."
+    },
+    "localSessionSync": {
+      "title": "Synchronisation des sessions locales",
+      "switchTitle": "Autoriser les membres à synchroniser les sessions locales v2 avec Kilo Cloud",
+      "help": "Lorsqu'il est désactivé, les nouvelles sessions locales v2 et les mises à jour provenant des appareils des membres ne seront pas synchronisées avec Kilo Cloud pour cette organisation. Les sessions précédemment synchronisées sont conservées. Pendant le déploiement initial, les téléversements peuvent se poursuivre jusqu'à ce que la mise à jour du service de synchronisation soit active. Ensuite, les modifications prennent jusqu'à 5 minutes pour s'appliquer aux clients actifs. Les sessions Cloud Agent hébergées ne sont pas concernées, et les organisations enfants gèrent ce paramètre séparément.",
+      "keepOff": "Maintenir la synchronisation locale désactivée",
+      "allow": "Autoriser la synchronisation locale",
+      "readonly": "Seuls les propriétaires et administrateurs de l'organisation peuvent modifier la synchronisation des sessions locales.",
+      "loadError": "Impossible de charger la synchronisation des sessions locales",
+      "unreadableTitle": "Le paramètre de synchronisation des sessions locales enregistré n'est pas valide",
+      "unreadableRepairable": "Les téléversements de sessions locales pour cette organisation échouent avec une erreur réessayable tant qu'un paramètre valide n'est pas enregistré. Choisissez une politique ci-dessous pour le réparer.",
+      "unreadableReadonly": "Les téléversements de sessions locales pour cette organisation échouent avec une erreur réessayable jusqu'à ce qu'un propriétaire ou un administrateur de l'organisation enregistre un paramètre valide.",
+      "unreadableTrial": "Les téléversements de sessions locales pour cette organisation échouent avec une erreur réessayable tant qu'un paramètre valide n'est pas enregistré. Un essai ou un abonnement actif est requis pour le réparer."
     }
   },
   "feedback": {

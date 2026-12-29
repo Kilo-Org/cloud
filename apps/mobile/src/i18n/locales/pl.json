@@ -4075,6 +4075,39 @@
       "permissionDenied": "Zespołami podrzędnymi może zarządzać tylko właściciel, administrator lub osoba zarządzająca rozliczeniami organizacji.",
       "roleInChildTeam": "{{role}} w zespole podrzędnym",
       "title": "Zespoły podrzędne"
+    },
+    "browserControl": {
+      "title": "Kontrola przeglądarki",
+      "description": "To, co stosuje klient Kilo każdego członka, gdy agent steruje przeglądarką. Wymienione tutaj źródła są przyznawane do odczytu, działań i nawigacji bez pytania członka o zgodę.",
+      "accessLabel": "Zasady dostępu do przeglądarki",
+      "optionAllowDescription": "Członkowie wybierają między wbudowaną przeglądarką a własną przeglądarką za pośrednictwem rozszerzenia przeglądarki Kilo.",
+      "optionPlaywrightOnly": "Tylko wbudowana przeglądarka",
+      "optionPlaywrightOnlyDescription": "Członkowie mogą sterować wbudowaną przeglądarką, ale dostęp do ich własnych przeglądarek przez rozszerzenie przeglądarki Kilo jest blokowany.",
+      "optionOffDescription": "Narzędzia przeglądarki są usuwane z klienta Kilo każdego członka.",
+      "originsLabel": "Dozwolone źródła",
+      "originsHelp": "Jedno źródło w wierszu, bez ścieżki ani zapytania. Zapisz, aby zastosować listę do każdego członka.",
+      "invalidOrigins": "To nie jest źródło http ani https: {{origins}}",
+      "tooManyOrigins": "Można zezwolić na co najwyżej {{max}} źródeł.",
+      "saveButton": "Zapisz kontrolę przeglądarki",
+      "readonly": "Tylko właściciele i administratorzy organizacji mogą zmieniać kontrolę przeglądarki.",
+      "loadError": "Nie udało się załadować kontroli przeglądarki",
+      "unreadableTitle": "Zapisane ustawienie dostępu do przeglądarki jest nieprawidłowe",
+      "unreadableRepairable": "Każdy klient Kilo wymusza dostęp do przeglądarki tej organizacji jako Wyłączony, dopóki nie zostanie zapisana prawidłowa wartość. Wybierz ustawienie poniżej i zapisz, aby je naprawić.",
+      "unreadableReadonly": "Każdy klient Kilo wymusza dostęp do przeglądarki tej organizacji jako Wyłączony, dopóki właściciel lub administrator organizacji nie zapisze prawidłowego ustawienia.",
+      "unreadableTrial": "Każdy klient Kilo wymusza dostęp do przeglądarki tej organizacji jako Wyłączony, dopóki nie zostanie zapisana prawidłowa wartość. Naprawienie tego wymaga aktywnego okresu próbnego lub subskrypcji."
+    },
+    "localSessionSync": {
+      "title": "Synchronizacja sesji lokalnych",
+      "switchTitle": "Zezwól członkom na synchronizację lokalnych sesji v2 z Kilo Cloud",
+      "help": "Gdy opcja jest wyłączona, nowe lokalne sesje v2 i aktualizacje z urządzeń członków nie będą synchronizowane z Kilo Cloud dla tej organizacji. Wcześniej zsynchronizowane sesje są zachowywane. Podczas początkowego wdrażania przesyłanie może być kontynuowane do czasu uruchomienia aktualizacji usługi synchronizacji. Następnie zmiany mogą zacząć obowiązywać w aktywnych klientach w ciągu maksymalnie 5 minut. Hostowane sesje Cloud Agent nie są objęte zmianą, a organizacje podrzędne zarządzają tym ustawieniem osobno.",
+      "keepOff": "Pozostaw synchronizację lokalną wyłączoną",
+      "allow": "Zezwól na synchronizację lokalną",
+      "readonly": "Tylko właściciele i administratorzy organizacji mogą zmieniać synchronizację sesji lokalnych.",
+      "loadError": "Nie udało się załadować synchronizacji sesji lokalnych",
+      "unreadableTitle": "Zapisane ustawienie synchronizacji sesji lokalnych jest nieprawidłowe",
+      "unreadableRepairable": "Przesyłanie sesji lokalnych dla tej organizacji kończy się błędem możliwym do ponowienia, dopóki nie zostanie zapisane prawidłowe ustawienie. Wybierz zasady poniżej, aby to naprawić.",
+      "unreadableReadonly": "Przesyłanie sesji lokalnych dla tej organizacji kończy się błędem możliwym do ponowienia, dopóki właściciel lub administrator organizacji nie zapisze prawidłowego ustawienia.",
+      "unreadableTrial": "Przesyłanie sesji lokalnych dla tej organizacji kończy się błędem możliwym do ponowienia, dopóki nie zostanie zapisane prawidłowe ustawienie. Naprawienie tego wymaga aktywnego okresu próbnego lub subskrypcji."
     }
   },
   "feedback": {

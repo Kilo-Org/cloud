@@ -3878,6 +3878,39 @@
       "permissionDenied": "Hanya pemilik, pentadbir atau pengurus pengebilan organisasi boleh mengurus pasukan anak.",
       "roleInChildTeam": "{{role}} dalam pasukan anak",
       "title": "Pasukan anak"
+    },
+    "browserControl": {
+      "title": "Kawalan pelayar",
+      "description": "Apa yang digunakan oleh klien Kilo setiap ahli apabila ejen mengendalikan pelayar. Asal yang disenaraikan di sini diberikan untuk membaca, bertindak dan menavigasi tanpa bertanya kepada ahli.",
+      "accessLabel": "Dasar akses pelayar",
+      "optionAllowDescription": "Ahli boleh memilih antara pelayar terbundel dan pelayar mereka sendiri melalui sambungan pelayar Kilo.",
+      "optionPlaywrightOnly": "Pelayar terbundel sahaja",
+      "optionPlaywrightOnlyDescription": "Ahli boleh mengendalikan pelayar terbundel, tetapi pelayar mereka sendiri melalui sambungan pelayar Kilo ditolak.",
+      "optionOffDescription": "Alat pelayar dialih keluar daripada klien Kilo setiap ahli.",
+      "originsLabel": "Asal yang dibenarkan",
+      "originsHelp": "Satu asal setiap baris, tanpa laluan atau pertanyaan. Simpan untuk menggunakan senarai ini pada setiap ahli.",
+      "invalidOrigins": "Bukan asal http atau https: {{origins}}",
+      "tooManyOrigins": "Paling banyak {{max}} asal boleh dibenarkan.",
+      "saveButton": "Simpan kawalan pelayar",
+      "readonly": "Hanya pemilik dan pentadbir organisasi boleh mengubah kawalan pelayar.",
+      "loadError": "Kawalan pelayar tidak dapat dimuatkan",
+      "unreadableTitle": "Tetapan akses pelayar yang disimpan tidak sah",
+      "unreadableRepairable": "Setiap klien Kilo menguatkuasakan akses pelayar organisasi ini sebagai Mati sehingga nilai yang sah disimpan. Pilih tetapan di bawah dan simpan untuk membaikinya.",
+      "unreadableReadonly": "Setiap klien Kilo menguatkuasakan akses pelayar organisasi ini sebagai Mati sehingga pemilik atau pentadbir organisasi menyimpan tetapan yang sah.",
+      "unreadableTrial": "Setiap klien Kilo menguatkuasakan akses pelayar organisasi ini sebagai Mati sehingga nilai yang sah disimpan. Percubaan atau langganan aktif diperlukan untuk membaikinya."
+    },
+    "localSessionSync": {
+      "title": "Penyegerakan sesi tempatan",
+      "switchTitle": "Benarkan ahli menyegerakkan sesi v2 tempatan ke Kilo Cloud",
+      "help": "Apabila dimatikan, sesi v2 tempatan baharu dan kemas kini daripada peranti ahli tidak akan disegerakkan ke Kilo Cloud untuk organisasi ini. Sesi yang disegerakkan sebelum ini dikekalkan. Semasa pelancaran awal, muat naik boleh diteruskan sehingga kemas kini perkhidmatan penyegerakan aktif. Selepas itu, perubahan mengambil masa sehingga 5 minit untuk digunakan pada klien aktif. Sesi Ejen Cloud yang dihoskan tidak terjejas, dan organisasi anak menguruskan tetapan ini secara berasingan.",
+      "keepOff": "Kekalkan penyegerakan tempatan dimatikan",
+      "allow": "Benarkan penyegerakan tempatan",
+      "readonly": "Hanya pemilik dan pentadbir organisasi boleh mengubah penyegerakan sesi tempatan.",
+      "loadError": "Penyegerakan sesi tempatan tidak dapat dimuatkan",
+      "unreadableTitle": "Tetapan penyegerakan sesi tempatan yang disimpan tidak sah",
+      "unreadableRepairable": "Muat naik sesi tempatan untuk organisasi ini gagal dengan ralat yang boleh dicuba semula sehingga tetapan yang sah disimpan. Pilih dasar di bawah untuk membaikinya.",
+      "unreadableReadonly": "Muat naik sesi tempatan untuk organisasi ini gagal dengan ralat yang boleh dicuba semula sehingga pemilik atau pentadbir organisasi menyimpan tetapan yang sah.",
+      "unreadableTrial": "Muat naik sesi tempatan untuk organisasi ini gagal dengan ralat yang boleh dicuba semula sehingga tetapan yang sah disimpan. Percubaan atau langganan aktif diperlukan untuk membaikinya."
     }
   },
   "authErrors": {

@@ -3941,6 +3941,39 @@
       "permissionDenied": "Erakunde baten jabeak, administratzaileak edo fakturazio-kudeatzaileak soilik kudea ditzake azpitaldeak.",
       "roleInChildTeam": "{{role}} azpitaldean",
       "title": "Azpitaldeak"
+    },
+    "browserControl": {
+      "title": "Nabigatzailearen kontrola",
+      "description": "Kide bakoitzaren Kilo bezeroak aplikatzen duena agente batek nabigatzailea gidatzen duenean. Hemen zerrendatutako jatorriei irakurtzeko, jarduteko eta nabigatzeko baimena ematen zaie kideari galdetu gabe.",
+      "accessLabel": "Nabigatzaile-sarbidearen politika",
+      "optionAllowDescription": "Kideek txertatutako nabigatzailearen eta beren nabigatzailearen artean aukeratzen dute Kilo nabigatzaile-luzapenaren bidez.",
+      "optionPlaywrightOnly": "Txertatutako nabigatzailea soilik",
+      "optionPlaywrightOnlyDescription": "Kideek txertatutako nabigatzailea gida dezakete, baina Kilo nabigatzaile-luzapenaren bidez beren nabigatzaileak ukatzen dira.",
+      "optionOffDescription": "Nabigatzaile-tresnak kide bakoitzaren Kilo bezerotik kentzen dira.",
+      "originsLabel": "Baimendutako jatorriak",
+      "originsHelp": "Jatorri bat lerro bakoitzeko, biderik eta kontsultarik gabe. Gorde zerrenda kide guztiei aplikatzeko.",
+      "invalidOrigins": "Ez da http edo https jatorria: {{origins}}",
+      "tooManyOrigins": "Gehienez {{max}} jatorri baimen daitezke.",
+      "saveButton": "Gorde nabigatzailearen kontrola",
+      "readonly": "Erakundeko jabeek eta administratzaileek soilik alda dezakete nabigatzailearen kontrola.",
+      "loadError": "Ezin izan da nabigatzailearen kontrola kargatu",
+      "unreadableTitle": "Gordetako nabigatzaile-sarbidearen ezarpena baliogabea da",
+      "unreadableRepairable": "Kilo bezero guztiek erakunde honen nabigatzaile-sarbidea Itzalita gisa ezartzen dute balio baliozko bat gorde arte. Aukeratu beheko ezarpen bat eta gorde konpontzeko.",
+      "unreadableReadonly": "Kilo bezero guztiek erakunde honen nabigatzaile-sarbidea Itzalita gisa ezartzen dute erakundeko jabe edo administratzaile batek baliozko ezarpen bat gorde arte.",
+      "unreadableTrial": "Kilo bezero guztiek erakunde honen nabigatzaile-sarbidea Itzalita gisa ezartzen dute balio baliozko bat gorde arte. Probako aldi edo harpidetza aktibo bat behar da konpontzeko."
+    },
+    "localSessionSync": {
+      "title": "Saio lokalen sinkronizazioa",
+      "switchTitle": "Utzi kideei tokiko v2 saioak Kilo Cloud-era sinkronizatzen",
+      "help": "Itzalita dagoenean, tokiko v2 saio berriak eta kideen gailuetako eguneraketak ez dira Kilo Cloud-era sinkronizatuko erakunde honetan. Lehenago sinkronizatutako saioak gordetzen dira. Hasierako zabalkundean, igoerek jarraitu dezakete sinkronizazio-zerbitzuaren eguneraketa aktibo egon arte. Horren ondoren, aldaketek 5 minutu arte behar dute aplikatzeko bezero aktiboetan. Hosted Cloud Agent saioak ez dira kaltetuta, eta azpierakundeek ezarpen hau bereiz kudeatzen dute.",
+      "keepOff": "Mantendu tokiko sinkronizazioa itzalita",
+      "allow": "Baimendu tokiko sinkronizazioa",
+      "readonly": "Erakundeko jabeek eta administratzaileek soilik alda dezakete saio lokalen sinkronizazioa.",
+      "loadError": "Ezin izan da saio lokalen sinkronizazioa kargatu",
+      "unreadableTitle": "Gordetako saio lokalen sinkronizazio-ezarpena baliogabea da",
+      "unreadableRepairable": "Erakunde honetako saio lokalen igoerek huts egiten dute berriro saia daitekeen errore batekin baliozko ezarpen bat gorde arte. Aukeratu politika bat behean konpontzeko.",
+      "unreadableReadonly": "Erakunde honetako saio lokalen igoerek huts egiten dute berriro saia daitekeen errore batekin erakundeko jabe edo administratzaile batek baliozko ezarpen bat gorde arte.",
+      "unreadableTrial": "Erakunde honetako saio lokalen igoerek huts egiten dute berriro saia daitekeen errore batekin baliozko ezarpen bat gorde arte. Probako aldi edo harpidetza aktibo bat behar da konpontzeko."
     }
   },
   "authErrors": {

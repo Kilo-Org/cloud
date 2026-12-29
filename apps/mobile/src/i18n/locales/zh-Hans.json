@@ -3868,6 +3868,39 @@
       "permissionDenied": "只有组织所有者、管理员或账单管理员才能管理子团队。",
       "roleInChildTeam": "子团队中的{{role}}",
       "title": "子团队"
+    },
+    "browserControl": {
+      "title": "浏览器控制",
+      "description": "当智能体驱动浏览器时，每位成员的 Kilo 客户端都会应用此设置。此处列出的源无需询问成员即可读取、操作和导航。",
+      "accessLabel": "浏览器访问策略",
+      "optionAllowDescription": "成员可在内置浏览器和通过 Kilo 浏览器扩展使用的自有浏览器之间选择。",
+      "optionPlaywrightOnly": "仅内置浏览器",
+      "optionPlaywrightOnlyDescription": "成员可以驱动内置浏览器，但通过 Kilo 浏览器扩展驱动自有浏览器会被拒绝。",
+      "optionOffDescription": "每位成员的 Kilo 客户端中的浏览器工具都会被移除。",
+      "originsLabel": "允许的源",
+      "originsHelp": "每行一个源，不要包含路径或查询参数。保存后将把列表应用到每位成员。",
+      "invalidOrigins": "不是 http 或 https 源：{{origins}}",
+      "tooManyOrigins": "最多允许 {{max}} 个源。",
+      "saveButton": "保存浏览器控制",
+      "readonly": "只有组织所有者和管理员才能更改浏览器控制。",
+      "loadError": "浏览器控制无法加载",
+      "unreadableTitle": "存储的浏览器访问设置无效",
+      "unreadableRepairable": "在保存有效值之前，每个 Kilo 客户端都会将此组织的浏览器访问强制设为关闭。请在下方选择设置并保存以修复。",
+      "unreadableReadonly": "在组织所有者或管理员保存有效设置之前，每个 Kilo 客户端都会将此组织的浏览器访问强制设为关闭。",
+      "unreadableTrial": "在保存有效值之前，每个 Kilo 客户端都会将此组织的浏览器访问强制设为关闭。需要有效的试用或订阅才能修复。"
+    },
+    "localSessionSync": {
+      "title": "本地会话同步",
+      "switchTitle": "允许成员将本地 v2 会话同步到 Kilo Cloud",
+      "help": "关闭时，成员设备上的新本地 v2 会话和更新不会同步到此组织的 Kilo Cloud。之前已同步的会话会保留。在初始推出期间，上传可以继续，直到同步服务更新上线。之后，更改最多需要 5 分钟才能应用到活跃客户端。托管的 Cloud Agent 会话不受影响，子组织会单独管理此设置。",
+      "keepOff": "保持本地同步关闭",
+      "allow": "允许本地同步",
+      "readonly": "只有组织所有者和管理员才能更改本地会话同步。",
+      "loadError": "本地会话同步无法加载",
+      "unreadableTitle": "存储的本地会话同步设置无效",
+      "unreadableRepairable": "在保存有效设置之前，此组织的本地会话上传会因可重试错误而失败。请在下方选择策略以修复。",
+      "unreadableReadonly": "在组织所有者或管理员保存有效设置之前，此组织的本地会话上传会因可重试错误而失败。",
+      "unreadableTrial": "在保存有效设置之前，此组织的本地会话上传会因可重试错误而失败。需要有效的试用或订阅才能修复。"
     }
   },
   "feedback": {

@@ -4225,6 +4225,39 @@
       "permissionDenied": "Dim ond perchennog, gweinyddwr neu reolwr bilio sefydliad all reoli timau plant.",
       "roleInChildTeam": "{{role}} mewn tîm plant",
       "title": "Timau plant"
+    },
+    "browserControl": {
+      "title": "Rheoli porwr",
+      "description": "Yr hyn y mae cleient Kilo pob aelod yn ei gymhwyso pan fydd asiant yn gyrru porwr. Mae tarddiadau a restrir yma yn cael eu caniatáu i ddarllen, gweithredu, a llywio heb ofyn i'r aelod.",
+      "accessLabel": "Polisi mynediad porwr",
+      "optionAllowDescription": "Mae aelodau yn dewis rhwng y porwr sydd wedi'i gynnwys a'u porwr eu hunain drwy estyniad porwr Kilo.",
+      "optionPlaywrightOnly": "Porwr wedi'i gynnwys yn unig",
+      "optionPlaywrightOnlyDescription": "Gall aelodau yrru'r porwr sydd wedi'i gynnwys, ond mae eu porwyr eu hunain drwy estyniad porwr Kilo yn cael eu gwrthod.",
+      "optionOffDescription": "Mae offer porwr yn cael eu tynnu o gleient Kilo pob aelod.",
+      "originsLabel": "Tarddiadau a ganiateir",
+      "originsHelp": "Un tarddiad fesul llinell, heb lwybr nac ymholiad. Cadw i gymhwyso'r rhestr i bob aelod.",
+      "invalidOrigins": "Nid yw'n darddiad http neu https: {{origins}}",
+      "tooManyOrigins": "Gellir caniatáu hyd at {{max}} o darddiadau.",
+      "saveButton": "Cadw rheoli porwr",
+      "readonly": "Dim ond perchnogion a gweinyddwyr sefydliad all newid rheoli porwr.",
+      "loadError": "Ni ellid llwytho rheoli porwr",
+      "unreadableTitle": "Mae'r gosodiad mynediad porwr a storiwyd yn annilys",
+      "unreadableRepairable": "Mae pob cleient Kilo yn gorfodi mynediad porwr y sefydliad hwn fel Diffodd nes bod gwerth dilys yn cael ei gadw. Dewiswch osodiad isod a'i gadw i'w atgyweirio.",
+      "unreadableReadonly": "Mae pob cleient Kilo yn gorfodi mynediad porwr y sefydliad hwn fel Diffodd nes bod perchennog neu weinyddwr sefydliad yn cadw gosodiad dilys.",
+      "unreadableTrial": "Mae pob cleient Kilo yn gorfodi mynediad porwr y sefydliad hwn fel Diffodd nes bod gwerth dilys yn cael ei gadw. Mae angen treial neu danysgrifiad gweithredol i'w atgyweirio."
+    },
+    "localSessionSync": {
+      "title": "Cysoni sesiynau lleol",
+      "switchTitle": "Caniatáu i aelodau gysoni sesiynau v2 lleol i Kilo Cloud",
+      "help": "Pan fydd i ffwrdd, ni fydd sesiynau v2 lleol newydd a diweddariadau o ddyfeisiau aelodau yn cysoni i Kilo Cloud ar gyfer y sefydliad hwn. Cedwir sesiynau a gysonwyd yn flaenorol. Yn ystod y rholio allan cychwynnol, gall uwchlwytho barhau nes bod diweddariad y gwasanaeth cysoni yn weithredol. Ar ôl hynny, mae newidiadau yn cymryd hyd at 5 munud i'w cymhwyso ar gyfer cleientiaid gweithredol. Nid yw sesiynau Asiant Cwmwl a Gynhelir yn cael eu heffeithio, ac mae is-sefydliadau yn rheoli'r gosodiad hwn ar wahân.",
+      "keepOff": "Cadw cysoni lleol i ffwrdd",
+      "allow": "Caniatáu cysoni lleol",
+      "readonly": "Dim ond perchnogion a gweinyddwyr sefydliad all newid cysoni sesiynau lleol.",
+      "loadError": "Ni ellid llwytho cysoni sesiynau lleol",
+      "unreadableTitle": "Mae'r gosodiad cysoni sesiynau lleol a storiwyd yn annilys",
+      "unreadableRepairable": "Mae uwchlwytho sesiynau lleol ar gyfer y sefydliad hwn yn methu â gwall y gellir ei ailgeisio nes bod gosodiad dilys yn cael ei gadw. Dewiswch bolisi isod i'w atgyweirio.",
+      "unreadableReadonly": "Mae uwchlwytho sesiynau lleol ar gyfer y sefydliad hwn yn methu â gwall y gellir ei ailgeisio nes bod perchennog neu weinyddwr sefydliad yn cadw gosodiad dilys.",
+      "unreadableTrial": "Mae uwchlwytho sesiynau lleol ar gyfer y sefydliad hwn yn methu â gwall y gellir ei ailgeisio nes bod gwerth dilys yn cael ei gadw. Mae angen treial neu danysgrifiad gweithredol i'w atgyweirio."
     }
   },
   "authErrors": {

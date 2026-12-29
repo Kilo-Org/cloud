@@ -3941,6 +3941,39 @@
       "permissionDenied": "Vain organisaation omistaja, ylläpitäjä tai laskutusvastaava voi hallita alatiimejä.",
       "roleInChildTeam": "{{role}} alatiimissä",
       "title": "Alatiimit"
+    },
+    "browserControl": {
+      "title": "Selaimen hallinta",
+      "description": "Mitä jokaisen jäsenen Kilo-asiakas soveltaa, kun agentti ohjaa selainta. Tässä luetellut originit sallitaan lukemiseen, toimimiseen ja navigointiin ilman, että jäseneltä kysytään.",
+      "accessLabel": "Selaimen käyttökäytäntö",
+      "optionAllowDescription": "Jäsenet valitsevat joko mukana tulevan selaimen tai oman selaimensa Kilo-selainlaajennuksen kautta.",
+      "optionPlaywrightOnly": "Vain mukana tuleva selain",
+      "optionPlaywrightOnlyDescription": "Jäsenet voivat ohjata mukana tulevaa selainta, mutta heidän omat selaimesensa Kilo-selainlaajennuksen kautta evätään.",
+      "optionOffDescription": "Selaintyökalut poistetaan jokaisen jäsenen Kilo-asiakkaasta.",
+      "originsLabel": "Sallitut originit",
+      "originsHelp": "Yksi origin per rivi, ilman polkua tai kyselyä. Tallenna, niin luettelo otetaan käyttöön jokaiselle jäsenelle.",
+      "invalidOrigins": "Ei http- tai https-origin: {{origins}}",
+      "tooManyOrigins": "Enintään {{max}} originia voidaan sallia.",
+      "saveButton": "Tallenna selaimen hallinta",
+      "readonly": "Vain organisaation omistajat ja ylläpitäjät voivat muuttaa selaimen hallintaa.",
+      "loadError": "Selaimen hallintaa ei voitu ladata",
+      "unreadableTitle": "Tallennettu selaimen käyttöasetus on virheellinen",
+      "unreadableRepairable": "Jokainen Kilo-asiakas pakottaa tämän organisaation selaimen käytön pois päältä, kunnes kelvollinen arvo tallennetaan. Valitse alla oleva asetus ja tallenna korjataksesi sen.",
+      "unreadableReadonly": "Jokainen Kilo-asiakas pakottaa tämän organisaation selaimen käytön pois päältä, kunnes organisaation omistaja tai ylläpitäjä tallentaa kelvollisen asetuksen.",
+      "unreadableTrial": "Jokainen Kilo-asiakas pakottaa tämän organisaation selaimen käytön pois päältä, kunnes kelvollinen arvo tallennetaan. Korjaaminen edellyttää aktiivista kokeilujaksoa tai tilausta."
+    },
+    "localSessionSync": {
+      "title": "Paikallisten istuntojen synkronointi",
+      "switchTitle": "Salli jäsenten synkronoida paikalliset v2-istunnot Kilo Cloudiin",
+      "help": "Kun tämä on pois päältä, uudet paikalliset v2-istunnot ja jäsenten laitteiden päivitykset eivät synkronoidu Kilo Cloudiin tässä organisaatiossa. Aiemmin synkronoidut istunnot säilytetään. Käyttöönoton alkuvaiheessa lataukset voivat jatkua, kunnes synkronointipalvelun päivitys otetaan käyttöön. Sen jälkeen muutosten käyttöönotto aktiivisissa asiakkaissa voi kestää jopa 5 minuuttia. Isännöidyt Cloud Agent -istunnot eivät ole muutoksen kohteena, ja aliorganisaatiot hallinnoivat tätä asetusta erikseen.",
+      "keepOff": "Pidä paikallinen synkronointi pois päältä",
+      "allow": "Salli paikallinen synkronointi",
+      "readonly": "Vain organisaation omistajat ja ylläpitäjät voivat muuttaa paikallisten istuntojen synkronointia.",
+      "loadError": "Paikallisten istuntojen synkronointia ei voitu ladata",
+      "unreadableTitle": "Tallennettu paikallisten istuntojen synkronointiasetus on virheellinen",
+      "unreadableRepairable": "Tämän organisaation paikallisten istuntojen lataukset epäonnistuvat uudelleen yritettävällä virheellä, kunnes kelvollinen asetus tallennetaan. Valitse alla oleva käytäntö korjataksesi sen.",
+      "unreadableReadonly": "Tämän organisaation paikallisten istuntojen lataukset epäonnistuvat uudelleen yritettävällä virheellä, kunnes organisaation omistaja tai ylläpitäjä tallentaa kelvollisen asetuksen.",
+      "unreadableTrial": "Tämän organisaation paikallisten istuntojen lataukset epäonnistuvat uudelleen yritettävällä virheellä, kunnes kelvollinen asetus tallennetaan. Korjaaminen edellyttää aktiivista kokeilujaksoa tai tilausta."
     }
   },
   "authErrors": {

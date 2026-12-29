@@ -9,7 +9,9 @@ import { type Href } from 'expo-router';
 
 import { DirectionalLogs } from '@/components/ui/directional-icons';
 import {
+  Cloud,
   Cpu,
+  Globe,
   KeyRound,
   LineChart,
   Lock,
@@ -96,7 +98,9 @@ type OrgInAppSettingsArea =
   | 'requestLogs'
   | 'providersAndModels'
   | 'guardrails'
-  | 'byok';
+  | 'byok'
+  | 'browserControl'
+  | 'localSessionSync';
 
 export type OrgInAppSettingsRow = Readonly<{
   area: OrgInAppSettingsArea;
@@ -257,6 +261,20 @@ const IN_APP_ROW_SPECS: readonly OrgInAppSettingsRowSpec[] = [
     href: organizationId => providerKeysHref({ kind: 'organization', organizationId }),
     visible: gate => canManageOrganizationBilling(gate.role),
   },
+  // Browser control and local session sync are organization policies every
+  // member can read; the screens decide editability from the reader's role.
+  {
+    area: 'browserControl',
+    icon: Globe,
+    href: () => '/(app)/(tabs)/(3_profile)/organization/browser-control',
+    visible: () => true,
+  },
+  {
+    area: 'localSessionSync',
+    icon: Cloud,
+    href: () => '/(app)/(tabs)/(3_profile)/organization/local-session-sync',
+    visible: () => true,
+  },
 ];
 
 const IN_APP_TITLE_KEYS = {
@@ -272,6 +290,8 @@ const IN_APP_TITLE_KEYS = {
   // that screen's title: the hub and the screen one tap away name it alike.
   guardrails: 'organizationGuardrails.title',
   byok: 'organization.settingsOnWeb.byok',
+  browserControl: 'organization.browserControl.title',
+  localSessionSync: 'organization.localSessionSync.title',
 } satisfies Record<OrgInAppSettingsArea, string>;
 
 /**

@@ -4012,6 +4012,39 @@
       "permissionDenied": "Samo vlasnik organizacije, administrator ili menadžer za naplatu mogu upravljati podređenim timovima.",
       "roleInChildTeam": "{{role}} u podređenom timu",
       "title": "Podređeni timovi"
+    },
+    "browserControl": {
+      "title": "Kontrola preglednika",
+      "description": "Ono što Kilo klijent svakog člana primjenjuje kada agent upravlja preglednikom. Izvori navedeni ovdje odobreni su za čitanje, djelovanje i navigaciju bez pitanja člana.",
+      "accessLabel": "Politika pristupa pregledniku",
+      "optionAllowDescription": "Članovi biraju između ugrađenog preglednika i vlastitog preglednika putem Kilo ekstenzije za preglednik.",
+      "optionPlaywrightOnly": "Samo ugrađeni preglednik",
+      "optionPlaywrightOnlyDescription": "Članovi mogu upravljati ugrađenim preglednikom, ali njihovi vlastiti preglednici putem Kilo ekstenzije za preglednik se odbijaju.",
+      "optionOffDescription": "Alati za preglednik uklanjaju se iz Kilo klijenta svakog člana.",
+      "originsLabel": "Dozvoljeni izvori",
+      "originsHelp": "Jedan izvor po liniji, bez putanje ili upita. Sačuvajte da biste primijenili listu na svakog člana.",
+      "invalidOrigins": "Nije http ili https izvor: {{origins}}",
+      "tooManyOrigins": "Dozvoljeno je najviše {{max}} izvora.",
+      "saveButton": "Sačuvaj kontrolu preglednika",
+      "readonly": "Samo vlasnici i administratori organizacije mogu mijenjati kontrolu preglednika.",
+      "loadError": "Kontrola preglednika se nije mogla učitati",
+      "unreadableTitle": "Sačuvana postavka pristupa pregledniku je nevažeća",
+      "unreadableRepairable": "Svaki Kilo klijent primjenjuje pristup pregledniku ove organizacije kao Isključeno dok se ne sačuva važeća vrijednost. Odaberite postavku ispod i sačuvajte da biste je popravili.",
+      "unreadableReadonly": "Svaki Kilo klijent primjenjuje pristup pregledniku ove organizacije kao Isključeno dok vlasnik ili administrator organizacije ne sačuva važeću postavku.",
+      "unreadableTrial": "Svaki Kilo klijent primjenjuje pristup pregledniku ove organizacije kao Isključeno dok se ne sačuva važeća vrijednost. Za popravak je potrebna aktivna probna verzija ili pretplata."
+    },
+    "localSessionSync": {
+      "title": "Lokalna sinhronizacija sesija",
+      "switchTitle": "Dozvoli članovima sinhronizaciju lokalnih v2 sesija s Kilo Cloud",
+      "help": "Kada je isključeno, nove lokalne v2 sesije i ažuriranja s uređaja članova neće se sinhronizirati s Kilo Cloud za ovu organizaciju. Prethodno sinhronizirane sesije se zadržavaju. Tokom početnog uvođenja, prijenosi se mogu nastaviti dok ažuriranje servisa za sinhronizaciju ne postane aktivno. Nakon toga, promjene mogu trajati do 5 minuta da se primijene na aktivne klijente. Hostovane sesije Cloud Agenta nisu pogođene, a podređene organizacije ovom postavkom upravljaju odvojeno.",
+      "keepOff": "Zadrži lokalnu sinhronizaciju isključenom",
+      "allow": "Dozvoli lokalnu sinhronizaciju",
+      "readonly": "Samo vlasnici i administratori organizacije mogu mijenjati lokalnu sinhronizaciju sesija.",
+      "loadError": "Lokalna sinhronizacija sesija se nije mogla učitati",
+      "unreadableTitle": "Sačuvana postavka lokalne sinhronizacije sesija je nevažeća",
+      "unreadableRepairable": "Prijenosi lokalnih sesija za ovu organizaciju ne uspijevaju s greškom koja se može ponoviti dok se ne sačuva važeća postavka. Odaberite politiku ispod da biste je popravili.",
+      "unreadableReadonly": "Prijenosi lokalnih sesija za ovu organizaciju ne uspijevaju s greškom koja se može ponoviti dok vlasnik ili administrator organizacije ne sačuva važeću postavku.",
+      "unreadableTrial": "Prijenosi lokalnih sesija za ovu organizaciju ne uspijevaju s greškom koja se može ponoviti dok se ne sačuva važeća postavka. Za popravak je potrebna aktivna probna verzija ili pretplata."
     }
   },
   "authErrors": {

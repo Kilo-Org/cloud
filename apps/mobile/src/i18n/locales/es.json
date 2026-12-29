@@ -4004,6 +4004,39 @@
       "permissionDenied": "Solo un propietario, administrador o gestor de facturación de una organización puede gestionar los equipos hijos.",
       "roleInChildTeam": "{{role}} en el equipo hijo",
       "title": "Equipos hijos"
+    },
+    "browserControl": {
+      "title": "Control del navegador",
+      "description": "Lo que aplica el cliente de Kilo de cada miembro cuando un agente controla un navegador. Los orígenes indicados aquí se conceden para leer, actuar y navegar sin preguntar al miembro.",
+      "accessLabel": "Política de acceso al navegador",
+      "optionAllowDescription": "Los miembros eligen entre el navegador integrado y su propio navegador mediante la extensión del navegador de Kilo.",
+      "optionPlaywrightOnly": "Solo navegador integrado",
+      "optionPlaywrightOnlyDescription": "Los miembros pueden controlar el navegador integrado, pero se rechazan sus propios navegadores mediante la extensión del navegador de Kilo.",
+      "optionOffDescription": "Las herramientas de navegador se eliminan del cliente de Kilo de cada miembro.",
+      "originsLabel": "Orígenes permitidos",
+      "originsHelp": "Un origen por línea, sin ruta ni consulta. Guarda para aplicar la lista a todos los miembros.",
+      "invalidOrigins": "No es un origen http o https: {{origins}}",
+      "tooManyOrigins": "Se pueden permitir como máximo {{max}} orígenes.",
+      "saveButton": "Guardar control del navegador",
+      "readonly": "Solo los propietarios y administradores de la organización pueden cambiar el control del navegador.",
+      "loadError": "No se pudo cargar el control del navegador",
+      "unreadableTitle": "El ajuste de acceso al navegador guardado no es válido",
+      "unreadableRepairable": "Todos los clientes de Kilo aplican el acceso al navegador de esta organización como Desactivado hasta que se guarde un valor válido. Elige un ajuste a continuación y guarda para repararlo.",
+      "unreadableReadonly": "Todos los clientes de Kilo aplican el acceso al navegador de esta organización como Desactivado hasta que un propietario o administrador de la organización guarde un ajuste válido.",
+      "unreadableTrial": "Todos los clientes de Kilo aplican el acceso al navegador de esta organización como Desactivado hasta que se guarde un valor válido. Se requiere una prueba o suscripción activa para repararlo."
+    },
+    "localSessionSync": {
+      "title": "Sincronización de sesiones locales",
+      "switchTitle": "Permitir que los miembros sincronicen sesiones locales v2 con Kilo Cloud",
+      "help": "Cuando está desactivado, las nuevas sesiones locales v2 y las actualizaciones de los dispositivos de los miembros no se sincronizarán con Kilo Cloud para esta organización. Las sesiones sincronizadas previamente se conservan. Durante el despliegue inicial, las cargas pueden continuar hasta que la actualización del servicio de sincronización esté activa. Después de eso, los cambios tardan hasta 5 minutos en aplicarse a los clientes activos. Las sesiones alojadas de Cloud Agent no se ven afectadas, y las organizaciones hijas gestionan este ajuste por separado.",
+      "keepOff": "Mantener la sincronización local desactivada",
+      "allow": "Permitir la sincronización local",
+      "readonly": "Solo los propietarios y administradores de la organización pueden cambiar la sincronización de sesiones locales.",
+      "loadError": "No se pudo cargar la sincronización de sesiones locales",
+      "unreadableTitle": "El ajuste de sincronización de sesiones locales guardado no es válido",
+      "unreadableRepairable": "Las cargas de sesiones locales de esta organización están fallando con un error reintentable hasta que se guarde un ajuste válido. Elige una política a continuación para repararlo.",
+      "unreadableReadonly": "Las cargas de sesiones locales de esta organización están fallando con un error reintentable hasta que un propietario o administrador de la organización guarde un ajuste válido.",
+      "unreadableTrial": "Las cargas de sesiones locales de esta organización están fallando con un error reintentable hasta que se guarde un ajuste válido. Se requiere una prueba o suscripción activa para repararlo."
     }
   },
   "feedback": {

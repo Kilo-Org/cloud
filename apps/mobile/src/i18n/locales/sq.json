@@ -3941,6 +3941,39 @@
       "permissionDenied": "Vetëm pronari, administratori ose menaxheri i faturimit i një organizate mund të menaxhojë ekipet fëmijë.",
       "roleInChildTeam": "{{role}} në ekipin fëmijë",
       "title": "Ekipet fëmijë"
+    },
+    "browserControl": {
+      "title": "Kontrolli i shfletuesit",
+      "description": "Çfarë zbaton klienti Kilo i çdo anëtari kur një agjent drejton një shfletues. Origjinat e listuara këtu lejohen për lexim, veprim dhe navigim pa e pyetur anëtarin.",
+      "accessLabel": "Politika e aksesit në shfletues",
+      "optionAllowDescription": "Anëtarët zgjedhin midis shfletuesit të integruar dhe shfletuesit të tyre përmes shtesës së shfletuesit Kilo.",
+      "optionPlaywrightOnly": "Vetëm shfletuesi i integruar",
+      "optionPlaywrightOnlyDescription": "Anëtarët mund të drejtojnë shfletuesin e integruar, por shfletuesit e tyre përmes shtesës së shfletuesit Kilo refuzohen.",
+      "optionOffDescription": "Mjetet e shfletuesit hiqen nga klienti Kilo i çdo anëtari.",
+      "originsLabel": "Origjinat e lejuara",
+      "originsHelp": "Një origjinë për rresht, pa shteg ose parametra query. Ruani për ta zbatuar listën për çdo anëtar.",
+      "invalidOrigins": "Nuk është origjinë http ose https: {{origins}}",
+      "tooManyOrigins": "Mund të lejohen më së shumti {{max}} origjina.",
+      "saveButton": "Ruaj kontrollin e shfletuesit",
+      "readonly": "Vetëm pronarët dhe administratorët e organizatës mund të ndryshojnë kontrollin e shfletuesit.",
+      "loadError": "Kontrolli i shfletuesit nuk u ngarkua",
+      "unreadableTitle": "Cilësimi i ruajtur i aksesit në shfletues është i pavlefshëm",
+      "unreadableRepairable": "Klienti Kilo i çdo anëtari e zbaton aksesin në shfletues të kësaj organizate si të fikur derisa të ruhet një vlerë e vlefshme. Zgjidhni një cilësim më poshtë dhe ruajeni për ta rregulluar.",
+      "unreadableReadonly": "Klienti Kilo i çdo anëtari e zbaton aksesin në shfletues të kësaj organizate si të fikur derisa një pronar ose administrator i organizatës të ruajë një cilësim të vlefshëm.",
+      "unreadableTrial": "Klienti Kilo i çdo anëtari e zbaton aksesin në shfletues të kësaj organizate si të fikur derisa të ruhet një vlerë e vlefshme. Kërkohet një provë aktive ose abonim për ta rregulluar."
+    },
+    "localSessionSync": {
+      "title": "Sinkronizimi i sesioneve lokale",
+      "switchTitle": "Lejo anëtarët të sinkronizojnë sesionet lokale v2 me Kilo Cloud",
+      "help": "Kur është i fikur, sesionet e reja lokale v2 dhe përditësimet nga pajisjet e anëtarëve nuk do të sinkronizohen me Kilo Cloud për këtë organizatë. Sesionet e sinkronizuara më parë ruhen. Gjatë lançimit fillestar, ngarkimet mund të vazhdojnë derisa përditësimi i shërbimit të sinkronizimit të jetë aktiv. Pas kësaj, ndryshimet kërkojnë deri në 5 minuta për t'u zbatuar për klientët aktivë. Sesionet e Cloud Agent të hostuara nuk ndikohen, dhe organizatat e fëmijëve e menaxhojnë veçmas këtë cilësim.",
+      "keepOff": "Mbaj sinkronizimin lokal të fikur",
+      "allow": "Lejo sinkronizimin lokal",
+      "readonly": "Vetëm pronarët dhe administratorët e organizatës mund të ndryshojnë sinkronizimin e sesioneve lokale.",
+      "loadError": "Sinkronizimi i sesioneve lokale nuk u ngarkua",
+      "unreadableTitle": "Cilësimi i ruajtur i sinkronizimit të sesioneve lokale është i pavlefshëm",
+      "unreadableRepairable": "Ngarkimet e sesioneve lokale për këtë organizatë po dështojnë me një gabim të riprovueshëm derisa të ruhet një cilësim i vlefshëm. Zgjidhni një politikë më poshtë për ta rregulluar.",
+      "unreadableReadonly": "Ngarkimet e sesioneve lokale për këtë organizatë po dështojnë me një gabim të riprovueshëm derisa një pronar ose administrator i organizatës të ruajë një cilësim të vlefshëm.",
+      "unreadableTrial": "Ngarkimet e sesioneve lokale për këtë organizatë po dështojnë me një gabim të riprovueshëm derisa të ruhet një cilësim i vlefshëm. Kërkohet një provë aktive ose abonim për ta rregulluar."
     }
   },
   "authErrors": {

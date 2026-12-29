@@ -4952,7 +4952,6 @@
     "rangePicker": "期間",
     "range90d": "90日間",
     "metricPicker": "グラフの指標",
-    "chartA11y": "1日あたりの{{metric}}",
     "avgCostPerRequest": "平均コスト/リクエスト",
     "topModels": "上位のモデル",
     "topFeatures": "上位の機能",
@@ -5031,7 +5030,33 @@
     "unattributed": "未帰属",
     "activeUsers": "アクティブユーザー",
     "activeBots": "アクティブボット",
-    "activeBotsCount_other": "+ {{displayCount}}ボット"
+    "activeBotsCount_other": "+ {{displayCount}}ボット",
+    "periodPicker": "期間",
+    "period1y": "過去1年",
+    "granularityPicker": "粒度",
+    "granularity": {
+      "day": "日"
+    },
+    "costBasisPicker": "コスト基準",
+    "costBasis": {
+      "cost": "請求コスト",
+      "market": "市場推定"
+    },
+    "metrics": {
+      "marketCost": "推定市場コスト",
+      "costPerRequest": "コスト/リクエスト",
+      "marketCostPerRequest": "推定市場コスト/リクエスト",
+      "tokensPerRequest": "トークン/リクエスト",
+      "errorRate": "エラー率",
+      "avgLatencyMs": "平均レイテンシ",
+      "avgGenerationTimeMs": "平均生成時間",
+      "cacheHitRatio": "キャッシュヒット率",
+      "outputInputRatio": "出力/入力比率"
+    },
+    "legendA11y": "グラフの系列",
+    "seriesOther": "その他 ({{count}})",
+    "chartA11yPeriod": "{{granularity}}あたりの{{metric}}",
+    "seriesOther_other": "その他 ({{count}})"
   },
   "integrations": {
     "title": "連携",

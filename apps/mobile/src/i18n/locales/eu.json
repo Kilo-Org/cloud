@@ -5040,7 +5040,6 @@
     "rangePicker": "Denbora-tartea",
     "range90d": "90 egun",
     "metricPicker": "Grafikoaren metrika",
-    "chartA11y": "{{metric}} eguneko",
     "avgCostPerRequest": "Kostu ertaina / eskaera",
     "topModels": "Eredu erabilienak",
     "topFeatures": "Funtzio erabilienak",
@@ -5120,7 +5119,34 @@
     "activeUsers": "Erabiltzaile aktiboak",
     "activeBots": "Bot aktiboak",
     "activeBotsCount_one": "+ {{displayCount}} bot bat",
-    "activeBotsCount_other": "+ {{displayCount}} botak"
+    "activeBotsCount_other": "+ {{displayCount}} botak",
+    "periodPicker": "Aldia",
+    "period1y": "Azken urtea",
+    "granularityPicker": "Granularitatea",
+    "granularity": {
+      "day": "Eguna"
+    },
+    "costBasisPicker": "Kostu-oinarria",
+    "costBasis": {
+      "cost": "Fakturatutako kostua",
+      "market": "Merkatuko estimazioa"
+    },
+    "metrics": {
+      "marketCost": "Merkatuko kostu estimatua",
+      "costPerRequest": "Kostua / eskaera",
+      "marketCostPerRequest": "Merkatuko kostu estimatua / eskaera",
+      "tokensPerRequest": "Tokenak / eskaera",
+      "errorRate": "Errore-tasa",
+      "avgLatencyMs": "Batez besteko latentzia",
+      "avgGenerationTimeMs": "Batez besteko sorkuntza-denbora",
+      "cacheHitRatio": "Cache-hitzen ratioa",
+      "outputInputRatio": "Irteera / sarrera erlazioa"
+    },
+    "legendA11y": "Grafikoaren serieak",
+    "seriesOther": "Besteak ({{count}})",
+    "chartA11yPeriod": "{{metric}} / {{granularity}}",
+    "seriesOther_one": "Beste bat ({{count}})",
+    "seriesOther_other": "Besteak ({{count}})"
   },
   "integrations": {
     "title": "Integrazioak",

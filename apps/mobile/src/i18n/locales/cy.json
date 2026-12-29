@@ -5420,7 +5420,6 @@
     "rangePicker": "Cyfnod amser",
     "range90d": "90 diwrnod",
     "metricPicker": "Mesur y siart",
-    "chartA11y": "{{metric}} y dydd",
     "avgCostPerRequest": "Cost gyfartalog / cais",
     "topModels": "Prif fodelau",
     "topFeatures": "Prif nodweddion",
@@ -5504,7 +5503,38 @@
     "activeBotsCount_two": "+ {{displayCount}} botiau gweithgar",
     "activeBotsCount_few": "+ {{displayCount}} botiau gweithgar",
     "activeBotsCount_many": "+ {{displayCount}} botiau gweithgar",
-    "activeBotsCount_other": "+ {{displayCount}} botiau gweithgar"
+    "activeBotsCount_other": "+ {{displayCount}} botiau gweithgar",
+    "periodPicker": "Cyfnod",
+    "period1y": "Y flwyddyn ddiwethaf",
+    "granularityPicker": "Gronynedd",
+    "granularity": {
+      "day": "Diwrnod"
+    },
+    "costBasisPicker": "Sail y gost",
+    "costBasis": {
+      "cost": "Cost wedi'i bilio",
+      "market": "Amcangyfrif y farchnad"
+    },
+    "metrics": {
+      "marketCost": "Amcangyfrif o gost y farchnad",
+      "costPerRequest": "Cost / cais",
+      "marketCostPerRequest": "Amcangyfrif o gost y farchnad / cais",
+      "tokensPerRequest": "Tocynnau / cais",
+      "errorRate": "Cyfradd gwallau",
+      "avgLatencyMs": "Oedi cyfartalog",
+      "avgGenerationTimeMs": "Amser cynhyrchu cyfartalog",
+      "cacheHitRatio": "Cymhareb taro'r storfa",
+      "outputInputRatio": "Cymhareb allbwn / mewnbwn"
+    },
+    "legendA11y": "Cyfres y siart",
+    "seriesOther": "Eraill ({{count}})",
+    "chartA11yPeriod": "{{metric}} y {{granularity}}",
+    "seriesOther_zero": "Eraill ({{count}})",
+    "seriesOther_one": "Eraill ({{count}})",
+    "seriesOther_two": "Eraill ({{count}})",
+    "seriesOther_few": "Eraill ({{count}})",
+    "seriesOther_many": "Eraill ({{count}})",
+    "seriesOther_other": "Eraill ({{count}})"
   },
   "integrations": {
     "title": "Integreiddiadau",

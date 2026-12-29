@@ -215,6 +215,9 @@ describe('usage breakdown query params', () => {
     for (const option of USAGE_RANGE_OPTIONS) {
       expect(parseSerialized(`range=${option.value}`).range).toBe(option.value);
     }
+    for (const value of ['today', 'yesterday', '7d', '30d', '90d', '1y'] as const) {
+      expect(parseSerialized(`range=${value}`).range).toBe(value);
+    }
     const href = buildUsageBreakdownHref({ kind: 'personal' }, providerParams);
     expect(href).toContain('dimension=inferenceProvider');
   });

@@ -5135,7 +5135,6 @@
     "rangePicker": "Laika periods",
     "range90d": "90 dienas",
     "metricPicker": "Diagrammas rādītājs",
-    "chartA11y": "{{metric}} dienā",
     "avgCostPerRequest": "Vid. izmaksas / piepr.",
     "topModels": "Populārākie modeļi",
     "topFeatures": "Populārākās funkcijas",
@@ -5216,7 +5215,35 @@
     "activeBots": "Aktīvie boti",
     "activeBotsCount_zero": "+ {{displayCount}} botu",
     "activeBotsCount_one": "+ {{displayCount}} bots",
-    "activeBotsCount_other": "+ {{displayCount}} boti"
+    "activeBotsCount_other": "+ {{displayCount}} boti",
+    "periodPicker": "Laika periods",
+    "period1y": "Pēdējais gads",
+    "granularityPicker": "Granularitāte",
+    "granularity": {
+      "day": "Diena"
+    },
+    "costBasisPicker": "Izmaksu pamats",
+    "costBasis": {
+      "cost": "Fakturētās izmaksas",
+      "market": "Tirgus aplēse"
+    },
+    "metrics": {
+      "marketCost": "Aplēstās tirgus izmaksas",
+      "costPerRequest": "Izmaksas / pieprasījumu",
+      "marketCostPerRequest": "Aplēstās tirgus izmaksas / pieprasījumu",
+      "tokensPerRequest": "Tokeni / pieprasījumu",
+      "errorRate": "Kļūdu līmenis",
+      "avgLatencyMs": "Vid. latentums",
+      "avgGenerationTimeMs": "Vid. ģenerēšanas laiks",
+      "cacheHitRatio": "Kešatmiņas trāpījumu īpatsvars",
+      "outputInputRatio": "Izvades / ievades attiecība"
+    },
+    "legendA11y": "Diagrammas sērija",
+    "seriesOther": "Citi ({{count}})",
+    "chartA11yPeriod": "{{metric}} par {{granularity}}",
+    "seriesOther_zero": "Citi ({{count}})",
+    "seriesOther_one": "Citi ({{count}})",
+    "seriesOther_other": "Citi ({{count}})"
   },
   "integrations": {
     "title": "Integrācijas",

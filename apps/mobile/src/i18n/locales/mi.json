@@ -5040,7 +5040,6 @@
     "rangePicker": "Awhe wā",
     "range90d": "90 rā",
     "metricPicker": "Ine o te kauwhata",
-    "chartA11y": "{{metric}} ia rā",
     "avgCostPerRequest": "Utu toharite / tono",
     "topModels": "Ngā tauira matua",
     "topFeatures": "Ngā āhuatanga matua",
@@ -5120,7 +5119,34 @@
     "activeUsers": "Ngā kaiwhakamahi hohe",
     "activeBots": "Ngā karetao hohe",
     "activeBotsCount_one": "+ {{displayCount}} karetao",
-    "activeBotsCount_other": "+ {{displayCount}} karetao"
+    "activeBotsCount_other": "+ {{displayCount}} karetao",
+    "periodPicker": "Wā",
+    "period1y": "Tau kua hipa",
+    "granularityPicker": "Mokowā",
+    "granularity": {
+      "day": "Rā"
+    },
+    "costBasisPicker": "Tūāpapa utu",
+    "costBasis": {
+      "cost": "Utu nama",
+      "market": "Whakatau tata mākete"
+    },
+    "metrics": {
+      "marketCost": "Utu mākete whakatau tata",
+      "costPerRequest": "Utu / tono",
+      "marketCostPerRequest": "Utu mākete whakatau tata / tono",
+      "tokensPerRequest": "Tōkena / tono",
+      "errorRate": "Reiti hapa",
+      "avgLatencyMs": "Toharite tōroa",
+      "avgGenerationTimeMs": "Toharite wā whakaputa",
+      "cacheHitRatio": "Ōwehenga taunga pūmahara",
+      "outputInputRatio": "Ōwehenga putanga / whakauru"
+    },
+    "legendA11y": "Raupapa kauwhata",
+    "seriesOther": "Ētahi atu ({{count}})",
+    "chartA11yPeriod": "{{metric}} ia {{granularity}}",
+    "seriesOther_one": "Ētahi atu ({{count}})",
+    "seriesOther_other": "Ētahi atu ({{count}})"
   },
   "integrations": {
     "title": "Ngā Tūhononga",

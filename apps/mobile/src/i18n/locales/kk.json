@@ -5040,7 +5040,6 @@
     "rangePicker": "Уақыт аралығы",
     "range90d": "90 күн",
     "metricPicker": "Диаграмма көрсеткіші",
-    "chartA11y": "Күніне {{metric}}",
     "avgCostPerRequest": "Орт. құн / сұрау",
     "topModels": "Жиі қолданылатын модельдер",
     "topFeatures": "Жиі қолданылатын функциялар",
@@ -5120,7 +5119,34 @@
     "activeUsers": "Белсенді пайдаланушылар",
     "activeBots": "Белсенді боттар",
     "activeBotsCount_one": "+ {{displayCount}} бот",
-    "activeBotsCount_other": "+ {{displayCount}} бот"
+    "activeBotsCount_other": "+ {{displayCount}} бот",
+    "periodPicker": "Кезең",
+    "period1y": "Соңғы жыл",
+    "granularityPicker": "Бөлшектеу",
+    "granularity": {
+      "day": "Күн"
+    },
+    "costBasisPicker": "Шығын негізі",
+    "costBasis": {
+      "cost": "Есептелген шығын",
+      "market": "Нарықтық бағалау"
+    },
+    "metrics": {
+      "marketCost": "Болжалды нарықтық шығын",
+      "costPerRequest": "Құн / сұрау",
+      "marketCostPerRequest": "Болжалды нарықтық құн / сұрау",
+      "tokensPerRequest": "Токендер / сұрау",
+      "errorRate": "Қате жиілігі",
+      "avgLatencyMs": "Орт. кідіріс",
+      "avgGenerationTimeMs": "Орт. генерация уақыты",
+      "cacheHitRatio": "Кэш соққы үлесі",
+      "outputInputRatio": "Шығыс / кіріс қатынасы"
+    },
+    "legendA11y": "Диаграмма қатары",
+    "seriesOther": "Басқа ({{count}})",
+    "chartA11yPeriod": "{{granularity}} сайын {{metric}}",
+    "seriesOther_one": "Басқа ({{count}})",
+    "seriesOther_other": "Басқа ({{count}})"
   },
   "integrations": {
     "title": "Интеграциялар",

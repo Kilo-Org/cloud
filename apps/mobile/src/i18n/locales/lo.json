@@ -4956,7 +4956,6 @@
     "rangePicker": "ຊ່ວງເວລາ",
     "range90d": "90 ວັນ",
     "metricPicker": "ຕົວຊີ້ວັດແຜນພູມ",
-    "chartA11y": "{{metric}} ຕໍ່ວັນ",
     "avgCostPerRequest": "ຄ່າໃຊ້ຈ່າຍສະເລ່ຍ / ຄຳຂໍ",
     "topModels": "ໂມເດວທີ່ໃຊ້ຫຼາຍສຸດ",
     "topFeatures": "ຄຸນສົມບັດທີ່ໃຊ້ຫຼາຍສຸດ",
@@ -5035,7 +5034,33 @@
     "unattributed": "ບໍ່ໄດ້ລະບຸ",
     "activeUsers": "ຜູ້ໃຊ້ທີ່ເຄື່ອນໄຫວ",
     "activeBots": "ບອດທີ່ເຄື່ອນໄຫວ",
-    "activeBotsCount_other": "+ {{displayCount}} ບອດ"
+    "activeBotsCount_other": "+ {{displayCount}} ບອດ",
+    "periodPicker": "ໄລຍະເວລາ",
+    "period1y": "ປີທີ່ຜ່ານມາ",
+    "granularityPicker": "ຄວາມລະອຽດ",
+    "granularity": {
+      "day": "ວັນ"
+    },
+    "costBasisPicker": "ພື້ນຖານຄ່າໃຊ້ຈ່າຍ",
+    "costBasis": {
+      "cost": "ຄ່າໃຊ້ຈ່າຍທີ່ວາງບິນ",
+      "market": "ການຄາດຄະເນຕະຫຼາດ"
+    },
+    "metrics": {
+      "marketCost": "ຄ່າໃຊ້ຈ່າຍຕະຫຼາດທີ່ຄາດຄະເນ",
+      "costPerRequest": "ຄ່າໃຊ້ຈ່າຍ / ຄຳຂໍ",
+      "marketCostPerRequest": "ຄ່າໃຊ້ຈ່າຍຕະຫຼາດທີ່ຄາດຄະເນ / ຄຳຂໍ",
+      "tokensPerRequest": "ໂທເຄັນ / ຄຳຂໍ",
+      "errorRate": "ອັດຕາຄວາມຜິດພາດ",
+      "avgLatencyMs": "ເວລາໜ່ວງຊ້າສະເລ່ຍ",
+      "avgGenerationTimeMs": "ເວລາການສ້າງສະເລ່ຍ",
+      "cacheHitRatio": "ອັດຕາແຄຊທີ່ຖືກພົບ",
+      "outputInputRatio": "ອັດຕາສ່ວນຜົນອອກ / ຂາເຂົ້າ"
+    },
+    "legendA11y": "ຊຸດຂໍ້ມູນແຜນພູມ",
+    "seriesOther": "ອື່ນໆ ({{count}})",
+    "chartA11yPeriod": "{{metric}} ຕໍ່ {{granularity}}",
+    "seriesOther_other": "ອື່ນໆ ({{count}})"
   },
   "integrations": {
     "title": "ການເຊື່ອມໂຍງ",

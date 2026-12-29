@@ -5040,7 +5040,6 @@
     "rangePicker": "Zaman aralığı",
     "range90d": "90 gün",
     "metricPicker": "Qrafik göstəricisi",
-    "chartA11y": "Gün üzrə {{metric}}",
     "avgCostPerRequest": "Orta xərc / sorğu",
     "topModels": "Əsas modellər",
     "topFeatures": "Əsas funksiyalar",
@@ -5120,7 +5119,34 @@
     "activeUsers": "Aktiv istifadəçilər",
     "activeBots": "Aktiv botlar",
     "activeBotsCount_one": "+ {{displayCount}} ədəd bot",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "periodPicker": "Dövr",
+    "period1y": "Son bir il",
+    "granularityPicker": "Dəqiqlik",
+    "granularity": {
+      "day": "Gün"
+    },
+    "costBasisPicker": "Xərc əsası",
+    "costBasis": {
+      "cost": "Fakturalanan xərc",
+      "market": "Bazar təxmini"
+    },
+    "metrics": {
+      "marketCost": "Təxmini bazar xərci",
+      "costPerRequest": "Xərc / sorğu",
+      "marketCostPerRequest": "Təxmini bazar xərci / sorğu",
+      "tokensPerRequest": "Tokenlər / sorğu",
+      "errorRate": "Xəta dərəcəsi",
+      "avgLatencyMs": "Orta gecikmə",
+      "avgGenerationTimeMs": "Orta yaratma vaxtı",
+      "cacheHitRatio": "Keş hit nisbəti",
+      "outputInputRatio": "Çıxış / giriş nisbəti"
+    },
+    "legendA11y": "Qrafik seriyaları",
+    "seriesOther": "Digər ({{count}})",
+    "chartA11yPeriod": "{{granularity}} üzrə {{metric}}",
+    "seriesOther_one": "Digər ({{count}})",
+    "seriesOther_other": "Digər ({{count}})}}"
   },
   "integrations": {
     "title": "İnteqrasiyalar",

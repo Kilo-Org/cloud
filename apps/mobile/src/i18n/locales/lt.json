@@ -5230,7 +5230,6 @@
     "rangePicker": "Laikotarpis",
     "range90d": "90 dienų",
     "metricPicker": "Diagramos metrika",
-    "chartA11y": "{{metric}} per dieną",
     "avgCostPerRequest": "Vid. kaina / užkl.",
     "topModels": "Populiariausi modeliai",
     "topFeatures": "Populiariausios funkcijos",
@@ -5312,7 +5311,36 @@
     "activeBotsCount_one": "+ {{displayCount}} botas",
     "activeBotsCount_few": "+ {{displayCount}} botai",
     "activeBotsCount_many": "+ {{displayCount}} botų",
-    "activeBotsCount_other": "+ {{displayCount}} botų"
+    "activeBotsCount_other": "+ {{displayCount}} botų",
+    "periodPicker": "Laikotarpis",
+    "period1y": "Pastarieji metai",
+    "granularityPicker": "Detalumas",
+    "granularity": {
+      "day": "Diena"
+    },
+    "costBasisPicker": "Išlaidų pagrindas",
+    "costBasis": {
+      "cost": "Apmokestintos išlaidos",
+      "market": "Rinkos įvertis"
+    },
+    "metrics": {
+      "marketCost": "Numatomos rinkos išlaidos",
+      "costPerRequest": "Kaina / užklausa",
+      "marketCostPerRequest": "Numatoma rinkos kaina / užklausa",
+      "tokensPerRequest": "Žetonai / užklausa",
+      "errorRate": "Klaidų dažnis",
+      "avgLatencyMs": "Vid. delsa",
+      "avgGenerationTimeMs": "Vid. generavimo laikas",
+      "cacheHitRatio": "Talpyklos pataikymų santykis",
+      "outputInputRatio": "Išvesties / įvesties santykis"
+    },
+    "legendA11y": "Diagramos serijos",
+    "seriesOther": "Kita ({{count}})",
+    "chartA11yPeriod": "{{metric}} pagal detalumą: {{granularity}}",
+    "seriesOther_one": "Kita ({{count}})",
+    "seriesOther_few": "Kita ({{count}})",
+    "seriesOther_many": "Kita ({{count}})",
+    "seriesOther_other": "Kita ({{count}})"
   },
   "integrations": {
     "title": "Integracijos",

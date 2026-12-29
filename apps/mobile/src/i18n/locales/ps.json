@@ -5040,7 +5040,6 @@
     "rangePicker": "د وخت موده",
     "range90d": "۹۰ ورځې",
     "metricPicker": "د چارټ شاخص",
-    "chartA11y": "{{metric}} په ورځ",
     "avgCostPerRequest": "اوسط لګښت / غوښتنه",
     "topModels": "مخکښ ماډلونه",
     "topFeatures": "مخکښې ځانګړنې",
@@ -5120,7 +5119,34 @@
     "activeUsers": "فعال کاروونکي",
     "activeBots": "فعال بوټان",
     "activeBotsCount_one": "+ {{displayCount}} بوټ",
-    "activeBotsCount_other": "+ {{displayCount}} بوټان"
+    "activeBotsCount_other": "+ {{displayCount}} بوټان",
+    "periodPicker": "موده",
+    "period1y": "تېر کال",
+    "granularityPicker": "د وخت کچه",
+    "granularity": {
+      "day": "ورځ"
+    },
+    "costBasisPicker": "د لګښت بنسټ",
+    "costBasis": {
+      "cost": "بل شوی لګښت",
+      "market": "د بازار اټکل"
+    },
+    "metrics": {
+      "marketCost": "د بازار اټکل شوی لګښت",
+      "costPerRequest": "لګښت / غوښتنه",
+      "marketCostPerRequest": "د بازار اټکل شوی لګښت / غوښتنه",
+      "tokensPerRequest": "ټوکنونه / غوښتنه",
+      "errorRate": "د خطا کچه",
+      "avgLatencyMs": "اوسط ځنډ",
+      "avgGenerationTimeMs": "د جوړېدو اوسط وخت",
+      "cacheHitRatio": "د کیش د بریالیتوب نسبت",
+      "outputInputRatio": "د وتنې / ننوتنې نسبت"
+    },
+    "legendA11y": "د چارټ لړۍ",
+    "seriesOther": "نور ({{count}})",
+    "chartA11yPeriod": "{{metric}} په {{granularity}}",
+    "seriesOther_one": "نور ({{count}})",
+    "seriesOther_other": "نور ({{count}})"
   },
   "integrations": {
     "title": "ادغامونه",

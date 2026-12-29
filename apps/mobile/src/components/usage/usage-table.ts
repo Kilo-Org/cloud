@@ -9,11 +9,7 @@ import { type Href } from 'expo-router';
 import { z } from 'zod';
 
 import { type UsageTableRow } from '@/lib/hooks/use-usage-analytics';
-import {
-  DEFAULT_USAGE_RANGE,
-  USAGE_RANGE_OPTIONS,
-  type UsageRange,
-} from '@/lib/hooks/usage-window';
+import { DEFAULT_USAGE_RANGE, isUsageRange, type UsageRange } from '@/lib/hooks/usage-window';
 import { collator } from '@/lib/intl-cache';
 
 import {
@@ -76,9 +72,7 @@ function firstQueryValue(value: string | string[] | undefined): string | undefin
 }
 
 function parseRange(value: string | undefined): UsageRange {
-  return (
-    USAGE_RANGE_OPTIONS.find(candidate => candidate.value === value)?.value ?? DEFAULT_USAGE_RANGE
-  );
+  return isUsageRange(value) ? value : DEFAULT_USAGE_RANGE;
 }
 
 function parseDimension(value: string | undefined): UsageBreakdownDimension {

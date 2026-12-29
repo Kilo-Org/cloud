@@ -5040,7 +5040,6 @@
     "rangePicker": "Tímabil",
     "range90d": "90 dagar",
     "metricPicker": "Mæligildi grafs",
-    "chartA11y": "{{metric}} á dag",
     "avgCostPerRequest": "Meðalkostn. / beiðni",
     "topModels": "Mest notuðu líkön",
     "topFeatures": "Mest notaðir eiginleikar",
@@ -5120,7 +5119,34 @@
     "activeUsers": "Virkir notendur",
     "activeBots": "Virkir bótar",
     "activeBotsCount_one": "+ {{displayCount}} bót",
-    "activeBotsCount_other": "+ {{displayCount}} bótar"
+    "activeBotsCount_other": "+ {{displayCount}} bótar",
+    "periodPicker": "Tímabil",
+    "period1y": "Síðasta ár",
+    "granularityPicker": "Tímaupplausn",
+    "granularity": {
+      "day": "Dagur"
+    },
+    "costBasisPicker": "Kostnaðargrundvöllur",
+    "costBasis": {
+      "cost": "Reikningsfærður kostnaður",
+      "market": "Markaðsmat"
+    },
+    "metrics": {
+      "marketCost": "Áætlaður markaðskostnaður",
+      "costPerRequest": "Kostnaður / beiðni",
+      "marketCostPerRequest": "Áætlaður markaðskostnaður / beiðni",
+      "tokensPerRequest": "Tókar / beiðni",
+      "errorRate": "Villuhlutfall",
+      "avgLatencyMs": "Meðalbiðtími",
+      "avgGenerationTimeMs": "Meðalmyndunartími",
+      "cacheHitRatio": "Hlutfall skyndiminnishita",
+      "outputInputRatio": "Hlutfall úttaks / inntaks"
+    },
+    "legendA11y": "Grafröð",
+    "seriesOther": "Annað ({{count}})",
+    "chartA11yPeriod": "{{metric}} á {{granularity}}",
+    "seriesOther_one": "Annað ({{count}})",
+    "seriesOther_other": "Önnur ({{count}})"
   },
   "integrations": {
     "title": "Samþættingar",

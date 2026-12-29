@@ -5040,7 +5040,6 @@
     "rangePicker": "დროის დიაპაზონი",
     "range90d": "90 დღე",
     "metricPicker": "გრაფიკის მეტრიკა",
-    "chartA11y": "{{metric}} დღეში",
     "avgCostPerRequest": "საშ. ღირებულება / მოთხ.",
     "topModels": "ტოპ მოდელები",
     "topFeatures": "ტოპ ფუნქციები",
@@ -5120,7 +5119,34 @@
     "activeUsers": "აქტიური მომხმარებლები",
     "activeBots": "აქტიური ბოტები",
     "activeBotsCount_one": "+ {{displayCount}} ბოტი",
-    "activeBotsCount_other": "+ {{displayCount}} ბოტი"
+    "activeBotsCount_other": "+ {{displayCount}} ბოტი",
+    "periodPicker": "პერიოდი",
+    "period1y": "ბოლო წელი",
+    "granularityPicker": "დეტალურობა",
+    "granularity": {
+      "day": "დღე"
+    },
+    "costBasisPicker": "ხარჯის საფუძველი",
+    "costBasis": {
+      "cost": "დარიცხული ხარჯი",
+      "market": "საბაზრო შეფასება"
+    },
+    "metrics": {
+      "marketCost": "საბაზრო ხარჯის შეფასება",
+      "costPerRequest": "ხარჯი / მოთხოვნა",
+      "marketCostPerRequest": "საბაზრო ხარჯის შეფასება / მოთხოვნა",
+      "tokensPerRequest": "ტოკენები / მოთხოვნა",
+      "errorRate": "შეცდომების მაჩვენებელი",
+      "avgLatencyMs": "საშ. დაყოვნება",
+      "avgGenerationTimeMs": "საშ. გენერაციის დრო",
+      "cacheHitRatio": "ქეშის მოხვედრის კოეფიციენტი",
+      "outputInputRatio": "გამოსავლის / შესავლის თანაფარდობა"
+    },
+    "legendA11y": "გრაფიკის სერიები",
+    "seriesOther": "სხვა ({{count}})",
+    "chartA11yPeriod": "{{metric}} / {{granularity}}",
+    "seriesOther_one": "სხვა ({{count}})",
+    "seriesOther_other": "სხვა ({{count}})"
   },
   "integrations": {
     "title": "ინტეგრაციები",

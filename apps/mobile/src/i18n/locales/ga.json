@@ -5325,7 +5325,6 @@
     "rangePicker": "Raon ama",
     "range90d": "90 lá",
     "metricPicker": "Méadrach na cairte",
-    "chartA11y": "{{metric}} in aghaidh an lae",
     "avgCostPerRequest": "Meánchostas / iarratas",
     "topModels": "Samhlacha is mó úsáid",
     "topFeatures": "Gnéithe is mó úsáid",
@@ -5408,7 +5407,37 @@
     "activeBotsCount_two": "+ {{displayCount}} bhot",
     "activeBotsCount_few": "+ {{displayCount}} bhot",
     "activeBotsCount_many": "+ {{displayCount}} mbot",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "periodPicker": "Tréimhse",
+    "period1y": "Le bliain anuas",
+    "granularityPicker": "Míneacht",
+    "granularity": {
+      "day": "Lá"
+    },
+    "costBasisPicker": "Bunús costais",
+    "costBasis": {
+      "cost": "Costas billeáilte",
+      "market": "Meastachán margaidh"
+    },
+    "metrics": {
+      "marketCost": "Costas margaidh measta",
+      "costPerRequest": "Costas / iarratas",
+      "marketCostPerRequest": "Costas margaidh measta / iarratas",
+      "tokensPerRequest": "Comharthaí / iarratas",
+      "errorRate": "Ráta earráidí",
+      "avgLatencyMs": "Meánmhoill",
+      "avgGenerationTimeMs": "Meán-am giniúna",
+      "cacheHitRatio": "Cóimheas buailte taisce",
+      "outputInputRatio": "Cóimheas aschuir / ionchuir"
+    },
+    "legendA11y": "Sraith cairte",
+    "seriesOther": "Eile ({{count}})",
+    "chartA11yPeriod": "{{metric}} in aghaidh {{granularity}}",
+    "seriesOther_one": "Eile ({{count}})",
+    "seriesOther_two": "Eile ({{count}})",
+    "seriesOther_few": "Eile ({{count}})",
+    "seriesOther_many": "Eile ({{count}})",
+    "seriesOther_other": "Eile ({{count}})"
   },
   "integrations": {
     "title": "Comhtháthuithe",

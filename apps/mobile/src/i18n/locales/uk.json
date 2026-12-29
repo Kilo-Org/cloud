@@ -5230,7 +5230,6 @@
     "rangePicker": "Період",
     "range90d": "90 днів",
     "metricPicker": "Показник графіка",
-    "chartA11y": "{{metric}} за днями",
     "avgCostPerRequest": "Сер. вартість / запит",
     "topModels": "Популярні моделі",
     "topFeatures": "Популярні функції",
@@ -5312,7 +5311,36 @@
     "activeBotsCount_one": "+ {{displayCount}} бот",
     "activeBotsCount_few": "+ {{displayCount}} боти",
     "activeBotsCount_many": "+ {{displayCount}} ботів",
-    "activeBotsCount_other": "+ {{displayCount}} бота"
+    "activeBotsCount_other": "+ {{displayCount}} бота",
+    "periodPicker": "Період",
+    "period1y": "Останній рік",
+    "granularityPicker": "Гранулярність",
+    "granularity": {
+      "day": "День"
+    },
+    "costBasisPicker": "База вартості",
+    "costBasis": {
+      "cost": "Нарахована вартість",
+      "market": "Ринкова оцінка"
+    },
+    "metrics": {
+      "marketCost": "Оціночна ринкова вартість",
+      "costPerRequest": "Вартість / запит",
+      "marketCostPerRequest": "Оціночна ринкова вартість / запит",
+      "tokensPerRequest": "Токени / запит",
+      "errorRate": "Частка помилок",
+      "avgLatencyMs": "Середня затримка",
+      "avgGenerationTimeMs": "Середній час генерації",
+      "cacheHitRatio": "Частка влучань у кеш",
+      "outputInputRatio": "Співвідношення вихідних / вхідних"
+    },
+    "legendA11y": "Ряди графіка",
+    "seriesOther": "Інше ({{count}})",
+    "chartA11yPeriod": "{{metric}} за {{granularity}}",
+    "seriesOther_one": "Інше ({{count}})",
+    "seriesOther_few": "Інші ({{count}})",
+    "seriesOther_many": "Інші ({{count}})",
+    "seriesOther_other": "Інші ({{count}})"
   },
   "integrations": {
     "title": "Інтеграції",

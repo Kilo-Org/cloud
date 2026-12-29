@@ -4955,7 +4955,6 @@
     "rangePicker": "Rentang waktu",
     "range90d": "90 hari",
     "metricPicker": "Metrik grafik",
-    "chartA11y": "{{metric}} per hari",
     "avgCostPerRequest": "Biaya rata-rata / permintaan",
     "topModels": "Model teratas",
     "topFeatures": "Fitur teratas",
@@ -5034,7 +5033,33 @@
     "unattributed": "Belum ditetapkan",
     "activeUsers": "Pengguna aktif",
     "activeBots": "Bot aktif",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "periodPicker": "Periode",
+    "period1y": "Tahun lalu",
+    "granularityPicker": "Granularitas",
+    "granularity": {
+      "day": "Hari"
+    },
+    "costBasisPicker": "Dasar biaya",
+    "costBasis": {
+      "cost": "Biaya yang ditagihkan",
+      "market": "Estimasi pasar"
+    },
+    "metrics": {
+      "marketCost": "Estimasi biaya pasar",
+      "costPerRequest": "Biaya / permintaan",
+      "marketCostPerRequest": "Estimasi biaya pasar / permintaan",
+      "tokensPerRequest": "Token / permintaan",
+      "errorRate": "Tingkat kesalahan",
+      "avgLatencyMs": "Latensi rata-rata",
+      "avgGenerationTimeMs": "Waktu generasi rata-rata",
+      "cacheHitRatio": "Rasio cache hit",
+      "outputInputRatio": "Rasio output / input"
+    },
+    "legendA11y": "Seri grafik",
+    "seriesOther": "Lainnya ({{count}})",
+    "chartA11yPeriod": "{{metric}} tiap {{granularity}}",
+    "seriesOther_other": "Lainnya ({{count}})"
   },
   "integrations": {
     "title": "Integrasi",

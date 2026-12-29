@@ -1,35 +1,128 @@
-// The date window behind the usage screen's 7/30/90 day picker. Pure on
-// purpose: the screen's hook imports the app runtime, while the window rule is
+// The date window behind the usage screen's period picker. Pure on purpose:
+// the screen's hook imports the app runtime, while the window rule is
 // arithmetic and is tested on its own.
 
-/** The sole registry of usage date ranges: value, day count and picker label key. */
+import { COMPUTE_CHARGES_MAX_RANGE_MS } from '@kilocode/app-shared/cloud-agent';
+
+/** The breakdown screen's 7/30/90-day picker options. */
 export const USAGE_RANGE_OPTIONS = [
   { value: '7d', days: 7, labelKey: 'spendAlerts.window7d' },
   { value: '30d', days: 30, labelKey: 'spendAlerts.window30d' },
   { value: '90d', days: 90, labelKey: 'usage.range90d' },
 ] as const;
 
-export type UsageRange = (typeof USAGE_RANGE_OPTIONS)[number]['value'];
+/** The usage dashboard's period picker options, matching web's periods. */
+export const USAGE_PERIOD_OPTIONS = [
+  { value: 'today', labelKey: 'chat.conversationList.today' },
+  { value: 'yesterday', labelKey: 'chat.conversationList.yesterday' },
+  { value: '7d', labelKey: 'spendAlerts.window7d' },
+  { value: '30d', labelKey: 'spendAlerts.window30d' },
+  { value: '1y', labelKey: 'usage.period1y' },
+] as const;
+
+export type UsageRange =
+  | (typeof USAGE_PERIOD_OPTIONS)[number]['value']
+  | (typeof USAGE_RANGE_OPTIONS)[number]['value'];
+
+/** Every range value accepted by windows, routes and query parsing. */
+const USAGE_RANGE_VALUES = [
+  'today',
+  'yesterday',
+  '7d',
+  '30d',
+  '90d',
+  '1y',
+] as const satisfies readonly UsageRange[];
+
+export type UsageGranularity = 'hour' | 'day' | 'week' | 'month';
 
 export const DEFAULT_USAGE_RANGE: UsageRange = '30d';
 
 /** A half-open window of UTC-day-aligned boundaries, as ISO strings. */
 export type UsageWindow = { startDate: string; endDate: string };
 
+/** Whether a route value names a supported usage range. */
+export function isUsageRange(value: string | undefined): value is UsageRange {
+  return value !== undefined && USAGE_RANGE_VALUES.some(range => range === value);
+}
+
+function utcDayStart(date: Date): Date {
+  const start = new Date(date);
+  start.setUTCHours(0, 0, 0, 0);
+  return start;
+}
+
 /**
  * The window a range stands for: whole UTC days up to today, which is the day
  * bucketing the server uses. The last day stays partial, so a spend made a
  * minute ago is on the chart.
+ *
+ * Yesterday is the one closed window: its end is today's UTC midnight so it
+ * contains only yesterday. A one-year window is clamped to the longest range
+ * compute charges accepts, including across a leap day.
  */
 export function usageRangeWindow(range: UsageRange, now: Date = new Date()): UsageWindow {
-  const option =
-    USAGE_RANGE_OPTIONS.find(candidate => candidate.value === range) ??
-    USAGE_RANGE_OPTIONS.find(candidate => candidate.value === DEFAULT_USAGE_RANGE) ??
-    USAGE_RANGE_OPTIONS[0];
-  const start = new Date(now);
-  start.setUTCDate(start.getUTCDate() - (option.days - 1));
-  start.setUTCHours(0, 0, 0, 0);
-  return { startDate: start.toISOString(), endDate: now.toISOString() };
+  if (range === 'yesterday') {
+    const end = utcDayStart(now);
+    const start = new Date(end);
+    start.setUTCDate(start.getUTCDate() - 1);
+    return { startDate: start.toISOString(), endDate: end.toISOString() };
+  }
+
+  const end = new Date(now);
+  if (range === 'today') {
+    return { startDate: utcDayStart(now).toISOString(), endDate: end.toISOString() };
+  }
+
+  if (range === '1y') {
+    const start = new Date(now);
+    start.setUTCFullYear(start.getUTCFullYear() - 1);
+    const earliest = new Date(end.getTime() - COMPUTE_CHARGES_MAX_RANGE_MS);
+    if (start.getTime() < earliest.getTime()) {
+      start.setTime(earliest.getTime());
+    }
+    return { startDate: start.toISOString(), endDate: end.toISOString() };
+  }
+
+  let days = 30;
+  if (range === '7d') {
+    days = 7;
+  }
+  if (range === '90d') {
+    days = 90;
+  }
+  const start = utcDayStart(now);
+  start.setUTCDate(start.getUTCDate() - (days - 1));
+  return { startDate: start.toISOString(), endDate: end.toISOString() };
+}
+
+/** Granularity choices the server accepts for a period. */
+export function granularityOptionsForRange(range: UsageRange): readonly UsageGranularity[] {
+  if (range === 'today' || range === 'yesterday' || range === '7d') {
+    return ['hour', 'day'];
+  }
+  return ['day', 'week', 'month'];
+}
+
+/** The granularity a period starts on, matching web's defaults. */
+export function defaultGranularityForRange(range: UsageRange): UsageGranularity {
+  if (range === 'today' || range === 'yesterday' || range === '7d') {
+    return 'hour';
+  }
+  if (range === '1y') {
+    return 'month';
+  }
+  return 'day';
+}
+
+/** Keeps a requested granularity inside the period's concrete choices. */
+export function clampGranularityToRange(
+  range: UsageRange,
+  granularity: UsageGranularity
+): UsageGranularity {
+  return granularityOptionsForRange(range).includes(granularity)
+    ? granularity
+    : defaultGranularityForRange(range);
 }
 
 /**

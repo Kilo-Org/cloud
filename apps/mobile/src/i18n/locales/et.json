@@ -5040,7 +5040,6 @@
     "rangePicker": "Ajavahemik",
     "range90d": "90 päeva",
     "metricPicker": "Graafiku näitaja",
-    "chartA11y": "{{metric}} päevas",
     "avgCostPerRequest": "Keskm. kulu / päring",
     "topModels": "Enimkasutatud mudelid",
     "topFeatures": "Enimkasutatud funktsioonid",
@@ -5120,7 +5119,34 @@
     "activeUsers": "Aktiivsed kasutajad",
     "activeBots": "Aktiivsed robotid",
     "activeBotsCount_one": "+ {{displayCount}} robot",
-    "activeBotsCount_other": "+ {{displayCount}} robotit"
+    "activeBotsCount_other": "+ {{displayCount}} robotit",
+    "periodPicker": "Periood",
+    "period1y": "Viimane aasta",
+    "granularityPicker": "Detailsus",
+    "granularity": {
+      "day": "Päev"
+    },
+    "costBasisPicker": "Kulubaas",
+    "costBasis": {
+      "cost": "Arveldatud kulu",
+      "market": "Turuhinnang"
+    },
+    "metrics": {
+      "marketCost": "Hinnanguline turukulu",
+      "costPerRequest": "Kulu / päring",
+      "marketCostPerRequest": "Hinnanguline turukulu / päring",
+      "tokensPerRequest": "Tokenid / päring",
+      "errorRate": "Vigade määr",
+      "avgLatencyMs": "Keskm. latentsus",
+      "avgGenerationTimeMs": "Keskm. genereerimisaeg",
+      "cacheHitRatio": "Vahemälu tabamuste osakaal",
+      "outputInputRatio": "Väljundi / sisendi suhe"
+    },
+    "legendA11y": "Graafiku seeriad",
+    "seriesOther": "Muud ({{count}})",
+    "chartA11yPeriod": "{{metric}} / {{granularity}}",
+    "seriesOther_one": "Muu ({{count}})",
+    "seriesOther_other": "Muud ({{count}})}}"
   },
   "integrations": {
     "title": "Integratsioonid",

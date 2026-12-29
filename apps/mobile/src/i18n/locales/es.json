@@ -5135,7 +5135,6 @@
     "rangePicker": "Periodo",
     "range90d": "90 días",
     "metricPicker": "Métrica del gráfico",
-    "chartA11y": "{{metric}} por día",
     "avgCostPerRequest": "Coste medio / solicitud",
     "topModels": "Modelos más usados",
     "topFeatures": "Funciones más usadas",
@@ -5216,7 +5215,35 @@
     "activeBots": "Bots activos",
     "activeBotsCount_one": "+ {{displayCount}} bot activo",
     "activeBotsCount_many": "+ {{displayCount}} bots activos",
-    "activeBotsCount_other": "+ {{displayCount}} bots activos"
+    "activeBotsCount_other": "+ {{displayCount}} bots activos",
+    "periodPicker": "Periodo",
+    "period1y": "Último año",
+    "granularityPicker": "Granularidad",
+    "granularity": {
+      "day": "Día"
+    },
+    "costBasisPicker": "Base de coste",
+    "costBasis": {
+      "cost": "Coste facturado",
+      "market": "Estimación de mercado"
+    },
+    "metrics": {
+      "marketCost": "Coste de mercado estimado",
+      "costPerRequest": "Coste / solicitud",
+      "marketCostPerRequest": "Coste de mercado estimado / solicitud",
+      "tokensPerRequest": "Tokens / solicitud",
+      "errorRate": "Tasa de errores",
+      "avgLatencyMs": "Latencia media",
+      "avgGenerationTimeMs": "Tiempo de generación medio",
+      "cacheHitRatio": "Tasa de aciertos de caché",
+      "outputInputRatio": "Relación salida / entrada"
+    },
+    "legendA11y": "Series del gráfico",
+    "seriesOther": "Otros ({{count}})",
+    "chartA11yPeriod": "{{metric}} por {{granularity}}",
+    "seriesOther_one": "Otro ({{count}})",
+    "seriesOther_many": "Otros ({{count}})",
+    "seriesOther_other": "Otros ({{count}})"
   },
   "integrations": {
     "title": "Integraciones",

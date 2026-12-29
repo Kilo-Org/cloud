@@ -4953,7 +4953,6 @@
     "rangePicker": "ช่วงเวลา",
     "range90d": "90 วัน",
     "metricPicker": "ตัวชี้วัดของแผนภูมิ",
-    "chartA11y": "{{metric}} ต่อวัน",
     "avgCostPerRequest": "ค่าใช้จ่ายเฉลี่ย/คำขอ",
     "topModels": "โมเดลที่ใช้มากที่สุด",
     "topFeatures": "ฟีเจอร์ที่ใช้มากที่สุด",
@@ -5032,7 +5031,33 @@
     "unattributed": "ไม่ได้ระบุ",
     "activeUsers": "ผู้ใช้ที่ใช้งานอยู่",
     "activeBots": "บอทที่ใช้งานอยู่",
-    "activeBotsCount_other": "+ {{displayCount}} บอท"
+    "activeBotsCount_other": "+ {{displayCount}} บอท",
+    "periodPicker": "ช่วงเวลา",
+    "period1y": "ย้อนหลัง 1 ปี",
+    "granularityPicker": "ความละเอียด",
+    "granularity": {
+      "day": "วัน"
+    },
+    "costBasisPicker": "เกณฑ์ค่าใช้จ่าย",
+    "costBasis": {
+      "cost": "ค่าใช้จ่ายที่เรียกเก็บ",
+      "market": "ประมาณการตามราคาตลาด"
+    },
+    "metrics": {
+      "marketCost": "ค่าใช้จ่ายตามราคาตลาดโดยประมาณ",
+      "costPerRequest": "ค่าใช้จ่าย/คำขอ",
+      "marketCostPerRequest": "ค่าใช้จ่ายตามราคาตลาดโดยประมาณ/คำขอ",
+      "tokensPerRequest": "โทเคน/คำขอ",
+      "errorRate": "อัตราข้อผิดพลาด",
+      "avgLatencyMs": "ความหน่วงเฉลี่ย",
+      "avgGenerationTimeMs": "เวลาในการสร้างเฉลี่ย",
+      "cacheHitRatio": "อัตราแคชฮิต",
+      "outputInputRatio": "อัตราส่วนเอาต์พุต/อินพุต"
+    },
+    "legendA11y": "ชุดข้อมูลของแผนภูมิ",
+    "seriesOther": "อื่นๆ ({{count}})",
+    "chartA11yPeriod": "{{metric}} ต่อ{{granularity}}",
+    "seriesOther_other": "อื่นๆ ({{count}})"
   },
   "integrations": {
     "title": "การเชื่อมต่อ",

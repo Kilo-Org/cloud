@@ -5040,7 +5040,6 @@
     "rangePicker": "Periudha kohore",
     "range90d": "90 ditë",
     "metricPicker": "Metrika e grafikut",
-    "chartA11y": "{{metric}} në ditë",
     "avgCostPerRequest": "Kosto mesatare / kërkesë",
     "topModels": "Modelet kryesore",
     "topFeatures": "Veçoritë kryesore",
@@ -5120,7 +5119,34 @@
     "activeUsers": "Përdorues aktivë",
     "activeBots": "Botë aktivë",
     "activeBotsCount_one": "+ {{displayCount}} botë",
-    "activeBotsCount_other": "+ {{displayCount}} botë"
+    "activeBotsCount_other": "+ {{displayCount}} botë",
+    "periodPicker": "Periudha",
+    "period1y": "Viti i fundit",
+    "granularityPicker": "Granulariteti",
+    "granularity": {
+      "day": "Dita"
+    },
+    "costBasisPicker": "Baza e kostos",
+    "costBasis": {
+      "cost": "Kosto e faturuar",
+      "market": "Vlerësimi i tregut"
+    },
+    "metrics": {
+      "marketCost": "Kosto e vlerësuar e tregut",
+      "costPerRequest": "Kosto / kërkesë",
+      "marketCostPerRequest": "Kosto e vlerësuar e tregut / kërkesë",
+      "tokensPerRequest": "Tokenë / kërkesë",
+      "errorRate": "Shkalla e gabimeve",
+      "avgLatencyMs": "Vonesa mesatare",
+      "avgGenerationTimeMs": "Koha mesatare e gjenerimit",
+      "cacheHitRatio": "Raporti i goditjeve në cache",
+      "outputInputRatio": "Raporti dalje / hyrje"
+    },
+    "legendA11y": "Seritë e grafikut",
+    "seriesOther": "Të tjera ({{count}})",
+    "chartA11yPeriod": "{{metric}} për {{granularity}}",
+    "seriesOther_one": "Tjetër ({{count}})",
+    "seriesOther_other": "Të tjera ({{count}})"
   },
   "integrations": {
     "title": "Integrimet",

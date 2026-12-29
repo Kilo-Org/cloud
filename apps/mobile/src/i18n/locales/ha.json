@@ -5040,7 +5040,6 @@
     "rangePicker": "Tsawon lokaci",
     "range90d": "Kwanaki 90",
     "metricPicker": "Ma'aunin jadawali",
-    "chartA11y": "{{metric}} a kowace rana",
     "avgCostPerRequest": "Matsakaicin farashi / buƙata",
     "topModels": "Manyan samfura",
     "topFeatures": "Manyan fasaloli",
@@ -5120,7 +5119,34 @@
     "activeUsers": "Masu amfani masu aiki",
     "activeBots": "Robots masu aiki",
     "activeBotsCount_one": "+ {{displayCount}} robot",
-    "activeBotsCount_other": "+ {{displayCount}} robots"
+    "activeBotsCount_other": "+ {{displayCount}} robots",
+    "periodPicker": "Lokaci",
+    "period1y": "Shekarar da ta gabata",
+    "granularityPicker": "Matakin lokaci",
+    "granularity": {
+      "day": "Rana"
+    },
+    "costBasisPicker": "Tushen farashi",
+    "costBasis": {
+      "cost": "Farashin da aka biya",
+      "market": "Ƙiyasin kasuwa"
+    },
+    "metrics": {
+      "marketCost": "Ƙiyasin farashin kasuwa",
+      "costPerRequest": "Farashi / buƙata",
+      "marketCostPerRequest": "Ƙiyasin farashin kasuwa / buƙata",
+      "tokensPerRequest": "Guntayen rubutu / buƙata",
+      "errorRate": "Yawan kuskure",
+      "avgLatencyMs": "Matsakaicin jinkiri",
+      "avgGenerationTimeMs": "Matsakaicin lokacin samarwa",
+      "cacheHitRatio": "Rabon bugun cache",
+      "outputInputRatio": "Rabon fitarwa / shigarwa"
+    },
+    "legendA11y": "Jerin jadawali",
+    "seriesOther": "Sauran ({{count}})",
+    "chartA11yPeriod": "{{metric}} a kowace {{granularity}}",
+    "seriesOther_one": "Sauran ({{count}})",
+    "seriesOther_other": "Sauran ({{count}})"
   },
   "integrations": {
     "title": "Haɗe-haɗe",

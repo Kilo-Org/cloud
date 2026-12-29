@@ -5040,7 +5040,6 @@
     "rangePicker": "સમય શ્રેણી",
     "range90d": "90 દિવસ",
     "metricPicker": "ચાર્ટ મેટ્રિક",
-    "chartA11y": "દિવસ દીઠ {{metric}}",
     "avgCostPerRequest": "સરેરાશ ખર્ચ / વિનંતી",
     "topModels": "ટોચના મોડેલ",
     "topFeatures": "ટોચની સુવિધાઓ",
@@ -5120,7 +5119,34 @@
     "activeUsers": "સક્રિય વપરાશકર્તાઓ",
     "activeBots": "સક્રિય બોટ્સ",
     "activeBotsCount_one": "+ {{displayCount}} બોટ",
-    "activeBotsCount_other": "+ {{displayCount}} બોટ્સ"
+    "activeBotsCount_other": "+ {{displayCount}} બોટ્સ",
+    "periodPicker": "સમયગાળો",
+    "period1y": "છેલ્લું વર્ષ",
+    "granularityPicker": "ગ્રેન્યુલેરિટી",
+    "granularity": {
+      "day": "દિવસ"
+    },
+    "costBasisPicker": "ખર્ચનો આધાર",
+    "costBasis": {
+      "cost": "બિલ કરેલો ખર્ચ",
+      "market": "બજાર અંદાજ"
+    },
+    "metrics": {
+      "marketCost": "અંદાજિત બજાર ખર્ચ",
+      "costPerRequest": "ખર્ચ / વિનંતી",
+      "marketCostPerRequest": "અંદાજિત બજાર ખર્ચ / વિનંતી",
+      "tokensPerRequest": "ટોકન / વિનંતી",
+      "errorRate": "ભૂલ દર",
+      "avgLatencyMs": "સરેરાશ લેટન્સી",
+      "avgGenerationTimeMs": "સરેરાશ જનરેશન સમય",
+      "cacheHitRatio": "કેશ હિટ ગુણોત્તર",
+      "outputInputRatio": "આઉટપુટ / ઇનપુટ ગુણોત્તર"
+    },
+    "legendA11y": "ચાર્ટ શ્રેણી",
+    "seriesOther": "અન્ય ({{count}})",
+    "chartA11yPeriod": "{{granularity}} દીઠ {{metric}}",
+    "seriesOther_one": "અન્ય ({{count}})",
+    "seriesOther_other": "અન્ય ({{count}})"
   },
   "integrations": {
     "title": "ઇન્ટિગ્રેશન્સ",

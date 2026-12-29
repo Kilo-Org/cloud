@@ -5040,7 +5040,6 @@
     "rangePicker": "කාල පරාසය",
     "range90d": "දින 90",
     "metricPicker": "ප්‍රස්ථාර මිනුම",
-    "chartA11y": "දිනකට {{metric}}",
     "avgCostPerRequest": "සාමාන්‍ය පිරිවැය / ඉල්ලීම",
     "topModels": "ප්‍රමුඛ ආකෘති",
     "topFeatures": "ප්‍රමුඛ විශේෂාංග",
@@ -5120,7 +5119,34 @@
     "activeUsers": "ක්‍රියාකාරී පරිශීලකයින්",
     "activeBots": "ක්‍රියාකාරී බොට්ස්",
     "activeBotsCount_one": "+ {{displayCount}} බොට්",
-    "activeBotsCount_other": "+ {{displayCount}} බොට්ස්"
+    "activeBotsCount_other": "+ {{displayCount}} බොට්ස්",
+    "periodPicker": "කාල පරාසය",
+    "period1y": "පසුගිය වසර",
+    "granularityPicker": "කාල ඒකකය",
+    "granularity": {
+      "day": "දිනය"
+    },
+    "costBasisPicker": "පිරිවැය පදනම",
+    "costBasis": {
+      "cost": "බිල් කළ පිරිවැය",
+      "market": "වෙළඳපල ඇස්තමේන්තුව"
+    },
+    "metrics": {
+      "marketCost": "ඇස්තමේන්තුගත වෙළඳපල පිරිවැය",
+      "costPerRequest": "පිරිවැය / ඉල්ලීම",
+      "marketCostPerRequest": "ඇස්තමේන්තුගත වෙළඳපල පිරිවැය / ඉල්ලීම",
+      "tokensPerRequest": "ටෝකන / ඉල්ලීම",
+      "errorRate": "දෝෂ අනුපාතය",
+      "avgLatencyMs": "සාමාන්‍ය ප්‍රමාදය",
+      "avgGenerationTimeMs": "සාමාන්‍ය ජනන කාලය",
+      "cacheHitRatio": "කෑෂ් හිට් අනුපාතය",
+      "outputInputRatio": "ප්‍රතිදාන / ආදාන අනුපාතය"
+    },
+    "legendA11y": "ප්‍රස්ථාර ශ්‍රේණිය",
+    "seriesOther": "වෙනත් ({{count}})",
+    "chartA11yPeriod": "{{granularity}}කට {{metric}}",
+    "seriesOther_one": "වෙනත් ({{count}})",
+    "seriesOther_other": "වෙනත් ({{count}})"
   },
   "integrations": {
     "title": "ඒකාබද්ධ කිරීම්",

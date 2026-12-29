@@ -5040,7 +5040,6 @@
     "rangePicker": "Tidsperiode",
     "range90d": "90 dage",
     "metricPicker": "Diagrammets nøgletal",
-    "chartA11y": "{{metric}} pr. dag",
     "avgCostPerRequest": "Gns. pris pr. anmodning",
     "topModels": "Mest brugte modeller",
     "topFeatures": "Mest brugte funktioner",
@@ -5120,7 +5119,34 @@
     "activeUsers": "Aktive brugere",
     "activeBots": "Aktive bots",
     "activeBotsCount_one": "+ {{displayCount}} aktiv bot",
-    "activeBotsCount_other": "+ {{displayCount}} aktive bots"
+    "activeBotsCount_other": "+ {{displayCount}} aktive bots",
+    "periodPicker": "Periode",
+    "period1y": "Seneste år",
+    "granularityPicker": "Granularitet",
+    "granularity": {
+      "day": "Dag"
+    },
+    "costBasisPicker": "Udgiftsgrundlag",
+    "costBasis": {
+      "cost": "Faktureret udgift",
+      "market": "Markedsestimat"
+    },
+    "metrics": {
+      "marketCost": "Estimeret markedsudgift",
+      "costPerRequest": "Udgift pr. anmodning",
+      "marketCostPerRequest": "Estimeret markedsudgift pr. anmodning",
+      "tokensPerRequest": "Tokens pr. anmodning",
+      "errorRate": "Fejlrate",
+      "avgLatencyMs": "Gns. latenstid",
+      "avgGenerationTimeMs": "Gns. genereringstid",
+      "cacheHitRatio": "Cache-hit-forhold",
+      "outputInputRatio": "Output/input-forhold"
+    },
+    "legendA11y": "Diagramserier",
+    "seriesOther": "Andre ({{count}})",
+    "chartA11yPeriod": "{{metric}} pr. {{granularity}}",
+    "seriesOther_one": "Andet ({{count}})",
+    "seriesOther_other": "Andre ({{count}})"
   },
   "integrations": {
     "title": "Integrationer",

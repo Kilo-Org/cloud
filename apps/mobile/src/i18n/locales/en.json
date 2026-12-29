@@ -5058,6 +5058,33 @@
     "entrySubtitle": "Spend, requests, and tokens",
     "rangePicker": "Time range",
     "range90d": "90 days",
+    "periodPicker": "Period",
+    "period1y": "Past year",
+    "granularityPicker": "Granularity",
+    "granularity": {
+      "day": "Day"
+    },
+    "costBasisPicker": "Cost basis",
+    "costBasis": {
+      "cost": "Billed cost",
+      "market": "Market estimate"
+    },
+    "metrics": {
+      "marketCost": "Estimated market cost",
+      "costPerRequest": "Cost / request",
+      "marketCostPerRequest": "Estimated market cost / request",
+      "tokensPerRequest": "Tokens / request",
+      "errorRate": "Error rate",
+      "avgLatencyMs": "Avg latency",
+      "avgGenerationTimeMs": "Avg generation time",
+      "cacheHitRatio": "Cache hit ratio",
+      "outputInputRatio": "Output / input ratio"
+    },
+    "legendA11y": "Chart series",
+    "seriesOther": "Other ({{count}})",
+    "seriesOther_one": "Other ({{count}})",
+    "seriesOther_other": "Other ({{count}})",
+    "chartA11yPeriod": "{{metric}} per {{granularity}}",
     "viewPicker": "Usage view",
     "scope": {
       "title": "Scope",
@@ -5069,7 +5096,6 @@
       "viewOrgWide": "View organization-wide usage"
     },
     "metricPicker": "Chart metric",
-    "chartA11y": "{{metric}} per day",
     "avgCostPerRequest": "Avg cost / req",
     "activeUsers": "Active users",
     "activeBots": "Active bots",

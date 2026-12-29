@@ -5040,7 +5040,6 @@
     "rangePicker": "Kipindi cha muda",
     "range90d": "Siku 90",
     "metricPicker": "Kipimo cha chati",
-    "chartA11y": "{{metric}} kwa siku",
     "avgCostPerRequest": "Wastani wa gharama / ombi",
     "topModels": "Modeli zinazoongoza",
     "topFeatures": "Vipengele vinavyoongoza",
@@ -5120,7 +5119,34 @@
     "activeUsers": "Watumiaji amilifu",
     "activeBots": "Boti amilifu",
     "activeBotsCount_one": "+ {{displayCount}} boti",
-    "activeBotsCount_other": "+ {{displayCount}} boti"
+    "activeBotsCount_other": "+ {{displayCount}} boti",
+    "periodPicker": "Kipindi",
+    "period1y": "Mwaka uliopita",
+    "granularityPicker": "Kiwango cha muda",
+    "granularity": {
+      "day": "Siku"
+    },
+    "costBasisPicker": "Msingi wa gharama",
+    "costBasis": {
+      "cost": "Gharama zilizotozwa",
+      "market": "Makadirio ya soko"
+    },
+    "metrics": {
+      "marketCost": "Gharama ya soko inayokadiriwa",
+      "costPerRequest": "Gharama / ombi",
+      "marketCostPerRequest": "Gharama ya soko inayokadiriwa / ombi",
+      "tokensPerRequest": "Tokeni / ombi",
+      "errorRate": "Kiwango cha makosa",
+      "avgLatencyMs": "Wastani wa ucheleweshaji",
+      "avgGenerationTimeMs": "Wastani wa muda wa uzalishaji",
+      "cacheHitRatio": "Uwiano wa kufikia hifadhi ya muda",
+      "outputInputRatio": "Uwiano wa matokeo / pembejeo"
+    },
+    "legendA11y": "Mfululizo wa chati",
+    "seriesOther": "Nyingine ({{count}})",
+    "chartA11yPeriod": "{{metric}} kwa {{granularity}}",
+    "seriesOther_one": "Nyingine ({{count}})",
+    "seriesOther_other": "Nyingine ({{count}})"
   },
   "integrations": {
     "title": "Miunganisho",

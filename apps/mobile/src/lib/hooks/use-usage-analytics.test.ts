@@ -1,10 +1,15 @@
+import { COMPUTE_CHARGES_MAX_RANGE_MS } from '@kilocode/app-shared/cloud-agent';
 import { describe, expect, test } from 'vitest';
 
 import {
+  clampGranularityToRange,
   clampWindowToCoverage,
+  defaultGranularityForRange,
   endOfUtcDay,
   fillDailySeries,
+  granularityOptionsForRange,
   isSameUtcDay,
+  isUsageRange,
   USAGE_RANGE_OPTIONS,
   usageRangeWindow,
 } from './usage-window';
@@ -48,6 +53,62 @@ describe('usageRangeWindow', () => {
           (24 * 60 * 60 * 1000)
       ) + 1;
     expect(days).toBe(90);
+  });
+
+  test('today starts at UTC midnight and ends at the measured moment', () => {
+    expect(usageRangeWindow('today', NOW)).toEqual({
+      startDate: '2026-11-12T00:00:00.000Z',
+      endDate: NOW.toISOString(),
+    });
+  });
+
+  test('yesterday is a half-open UTC day from yesterday to today midnight', () => {
+    expect(usageRangeWindow('yesterday', NOW)).toEqual({
+      startDate: '2026-11-11T00:00:00.000Z',
+      endDate: '2026-11-12T00:00:00.000Z',
+    });
+  });
+
+  test('one year stays within the compute charges range limit across a leap day', () => {
+    const leap = new Date('2028-03-01T00:00:00.000Z');
+    const window = usageRangeWindow('1y', leap);
+    expect(
+      new Date(window.endDate).getTime() - new Date(window.startDate).getTime()
+    ).toBeLessThanOrEqual(COMPUTE_CHARGES_MAX_RANGE_MS);
+    expect(window.startDate).toBe('2027-03-01T00:00:00.000Z');
+  });
+
+  test('recognizes every registered range and rejects unknown values', () => {
+    for (const value of ['today', 'yesterday', '7d', '30d', '90d', '1y']) {
+      expect(isUsageRange(value)).toBe(true);
+    }
+    expect(isUsageRange('2y')).toBe(false);
+    expect(isUsageRange(undefined)).toBe(false);
+  });
+});
+
+describe('usage granularity rules', () => {
+  test('short periods offer hour and day with hour by default', () => {
+    for (const range of ['today', 'yesterday', '7d'] as const) {
+      expect(granularityOptionsForRange(range)).toEqual(['hour', 'day']);
+      expect(defaultGranularityForRange(range)).toBe('hour');
+    }
+  });
+
+  test('month and year periods offer day, week and month with matching defaults', () => {
+    for (const range of ['30d', '90d'] as const) {
+      expect(granularityOptionsForRange(range)).toEqual(['day', 'week', 'month']);
+      expect(defaultGranularityForRange(range)).toBe('day');
+    }
+    expect(granularityOptionsForRange('1y')).toEqual(['day', 'week', 'month']);
+    expect(defaultGranularityForRange('1y')).toBe('month');
+  });
+
+  test('clamps a granularity to the period default when it is not offered', () => {
+    expect(clampGranularityToRange('today', 'month')).toBe('hour');
+    expect(clampGranularityToRange('30d', 'hour')).toBe('day');
+    expect(clampGranularityToRange('30d', 'week')).toBe('week');
+    expect(clampGranularityToRange('1y', 'month')).toBe('month');
   });
 });
 

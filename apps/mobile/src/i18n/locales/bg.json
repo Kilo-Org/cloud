@@ -5040,7 +5040,6 @@
     "rangePicker": "Период",
     "range90d": "90 дни",
     "metricPicker": "Показател на графиката",
-    "chartA11y": "{{metric}} на ден",
     "avgCostPerRequest": "Ср. разход / заявка",
     "topModels": "Най-използвани модели",
     "topFeatures": "Най-използвани функции",
@@ -5120,7 +5119,34 @@
     "activeUsers": "Активни потребители",
     "activeBots": "Активни ботове",
     "activeBotsCount_one": "+ {{displayCount}} бот",
-    "activeBotsCount_other": "+ {{displayCount}} ботове"
+    "activeBotsCount_other": "+ {{displayCount}} ботове",
+    "periodPicker": "Период",
+    "period1y": "Последната година",
+    "granularityPicker": "Гранулярност",
+    "granularity": {
+      "day": "Ден"
+    },
+    "costBasisPicker": "База на разходите",
+    "costBasis": {
+      "cost": "Таксуван разход",
+      "market": "Пазарна оценка"
+    },
+    "metrics": {
+      "marketCost": "Оценен пазарен разход",
+      "costPerRequest": "Разход / заявка",
+      "marketCostPerRequest": "Оценен пазарен разход / заявка",
+      "tokensPerRequest": "Токени / заявка",
+      "errorRate": "Процент на грешки",
+      "avgLatencyMs": "Ср. латентност",
+      "avgGenerationTimeMs": "Ср. време за генериране",
+      "cacheHitRatio": "Дял на попаденията в кеша",
+      "outputInputRatio": "Съотношение изход / вход"
+    },
+    "legendA11y": "Серии на графиката",
+    "seriesOther": "Други ({{count}})",
+    "chartA11yPeriod": "{{metric}} на {{granularity}}",
+    "seriesOther_one": "Друго ({{count}})",
+    "seriesOther_other": "Други ({{count}})"
   },
   "integrations": {
     "title": "Интеграции",

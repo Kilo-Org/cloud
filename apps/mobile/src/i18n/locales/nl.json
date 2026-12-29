@@ -5040,7 +5040,6 @@
     "rangePicker": "Periode",
     "range90d": "90 dagen",
     "metricPicker": "Grafiekwaarde",
-    "chartA11y": "{{metric}} per dag",
     "avgCostPerRequest": "Gem. kosten / verzoek",
     "topModels": "Topmodellen",
     "topFeatures": "Topfuncties",
@@ -5120,7 +5119,34 @@
     "activeUsers": "Actieve gebruikers",
     "activeBots": "Actieve bots",
     "activeBotsCount_one": "+ {{displayCount}} actieve bot",
-    "activeBotsCount_other": "+ {{displayCount}} actieve bots"
+    "activeBotsCount_other": "+ {{displayCount}} actieve bots",
+    "periodPicker": "Periode",
+    "period1y": "Afgelopen jaar",
+    "granularityPicker": "Granulariteit",
+    "granularity": {
+      "day": "Dag"
+    },
+    "costBasisPicker": "Kostenbasis",
+    "costBasis": {
+      "cost": "Gefactureerde kosten",
+      "market": "Marktschatting"
+    },
+    "metrics": {
+      "marketCost": "Geschatte marktkosten",
+      "costPerRequest": "Kosten / verzoek",
+      "marketCostPerRequest": "Geschatte marktkosten / verzoek",
+      "tokensPerRequest": "Tokens / verzoek",
+      "errorRate": "Foutenpercentage",
+      "avgLatencyMs": "Gem. latentie",
+      "avgGenerationTimeMs": "Gem. generatietijd",
+      "cacheHitRatio": "Cache-hitverhouding",
+      "outputInputRatio": "Output / input-verhouding"
+    },
+    "legendA11y": "Grafiekreeksen",
+    "seriesOther": "Overig ({{count}})",
+    "chartA11yPeriod": "{{metric}} uitgesplitst per {{granularity}}",
+    "seriesOther_one": "Overig ({{count}})",
+    "seriesOther_other": "Overig ({{count}})"
   },
   "integrations": {
     "title": "Integraties",

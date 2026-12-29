@@ -5040,7 +5040,6 @@
     "rangePicker": "সময়সীমা",
     "range90d": "৯০ দিন",
     "metricPicker": "চার্টের মেট্রিক",
-    "chartA11y": "প্রতিদিন {{metric}}",
     "avgCostPerRequest": "গড় খরচ / অনুরোধ",
     "topModels": "শীর্ষ মডেল",
     "topFeatures": "শীর্ষ ফিচার",
@@ -5120,7 +5119,34 @@
     "activeUsers": "সক্রিয় ব্যবহারকারী",
     "activeBots": "সক্রিয় বট",
     "activeBotsCount_one": "+ {{displayCount}} বট",
-    "activeBotsCount_other": "+ {{displayCount}} বট"
+    "activeBotsCount_other": "+ {{displayCount}} বট",
+    "periodPicker": "সময়কাল",
+    "period1y": "গত বছর",
+    "granularityPicker": "গ্রানুলারিটি",
+    "granularity": {
+      "day": "দিন"
+    },
+    "costBasisPicker": "খরচের ভিত্তি",
+    "costBasis": {
+      "cost": "বিল করা খরচ",
+      "market": "বাজার অনুমান"
+    },
+    "metrics": {
+      "marketCost": "আনুমানিক বাজারের খরচ",
+      "costPerRequest": "খরচ / অনুরোধ",
+      "marketCostPerRequest": "আনুমানিক বাজারের খরচ / অনুরোধ",
+      "tokensPerRequest": "টোকেন / অনুরোধ",
+      "errorRate": "ত্রুটির হার",
+      "avgLatencyMs": "গড় লেটেন্সি",
+      "avgGenerationTimeMs": "গড় জেনারেশন সময়",
+      "cacheHitRatio": "ক্যাশ হিট অনুপাত",
+      "outputInputRatio": "আউটপুট / ইনপুট অনুপাত"
+    },
+    "legendA11y": "চার্টের সিরিজ",
+    "seriesOther": "অন্যান্য ({{count}})",
+    "chartA11yPeriod": "প্রতি {{granularity}} {{metric}}",
+    "seriesOther_one": "অন্যান্য ({{count}})",
+    "seriesOther_other": "অন্যান্য ({{count}})"
   },
   "integrations": {
     "title": "ইন্টিগ্রেশন",

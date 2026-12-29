@@ -1,7 +1,13 @@
+/* eslint-disable max-lines -- the dashboard query, coverage and trend contracts share the usage hooks */
 import { useQuery } from '@tanstack/react-query';
-import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
+import {
+  type inferRouterInputs,
+  type inferRouterOutputs,
+  type MobileRouter,
+} from '@kilocode/trpc/mobile';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
+import { buildUsageTrendData } from '@/components/usage/usage-trend';
 import {
   toUsageAnalyticsFilterInput,
   type UsageDimension,
@@ -32,8 +38,19 @@ import {
 export type UsageTable = inferRouterOutputs<MobileRouter>['usageAnalytics']['getTable'];
 export type UsageTableRow = UsageTable['rows'][number];
 
-/** The three metrics the screen charts; the summary covers the rest. */
-export type UsageMetric = 'cost' | 'requests' | 'tokens';
+type UsageDashboardInput = inferRouterInputs<MobileRouter>['usageAnalytics']['getDashboard'];
+
+/** Every trend metric the dashboard accepts. */
+export type UsageMetric = NonNullable<UsageDashboardInput['metric']>;
+export type UsageGranularity = UsageDashboardInput['granularity'];
+export type UsageCostSource = NonNullable<UsageDashboardInput['costSource']>;
+type UsageSplitBy = NonNullable<UsageDashboardInput['splitBy']>;
+
+type UsageAnalyticsOptions = Readonly<{
+  granularity?: UsageGranularity;
+  costSource?: UsageCostSource;
+  splitBy?: UsageSplitBy;
+}>;
 
 const COVERAGE_STALE_MS = 5 * 60 * 1000;
 
@@ -60,11 +77,19 @@ function usageTableGrouping(
   return groupBy as UsageDimension;
 }
 
-function scopeFilters(scope: UsageScope, window: UsageWindow) {
+type ScopeFilterOptions = Readonly<{
+  granularity?: UsageGranularity;
+  costSource?: UsageCostSource;
+}>;
+
+function scopeFilters(scope: UsageScope, window: UsageWindow, options?: ScopeFilterOptions) {
+  const granularity = options?.granularity ?? 'day';
+  const costSource = options?.costSource;
   // The screen flags missing history itself (`historyPartial`).
   return {
     ...window,
-    granularity: 'day' as const,
+    granularity,
+    ...(costSource === undefined ? {} : { costSource }),
     allowPartialHistory: true,
     ...usageScopeQueryInput(scope),
   };
@@ -147,11 +172,20 @@ export function useUsageNow(): Date {
   return now;
 }
 
+type UsageFiltersContextOptions = Readonly<{
+  activeFilters?: UsageFilters;
+  granularity?: UsageGranularity;
+  costSource?: UsageCostSource;
+}>;
+
 function useUsageFiltersContext(
   scope: UsageScope,
   range: UsageRange,
-  activeFilters?: UsageFilters
+  options?: UsageFiltersContextOptions
 ) {
+  const activeFilters = options?.activeFilters;
+  const granularity = options?.granularity ?? 'day';
+  const costSource = options?.costSource;
   const now = useUsageNow();
   // The window is memoized on the range and the moment it was measured: a
   // window rebuilt on every render would change the query key and refetch
@@ -160,8 +194,14 @@ function useUsageFiltersContext(
   const filters = useMemo(() => {
     const filterInput =
       activeFilters === undefined ? EMPTY_FILTER_INPUT : toUsageAnalyticsFilterInput(activeFilters);
-    return { ...scopeFilters(scope, window), ...filterInput };
-  }, [scope, window, activeFilters]);
+    return {
+      ...scopeFilters(scope, window, {
+        granularity,
+        ...(costSource === undefined ? {} : { costSource }),
+      }),
+      ...filterInput,
+    };
+  }, [scope, window, activeFilters, granularity, costSource]);
   return { window, filters };
 }
 
@@ -178,8 +218,10 @@ function useUsageCoverage(scope: UsageScope, window: UsageWindow, enabled = true
   // A coverage read that has not answered, or failed, is unknown: the series
   // keeps the whole window and no notice shows, as before coverage existed.
   const coverageStart = coverage.data?.startDate ?? null;
-  const coveredWindow =
-    coverage.data === undefined ? window : clampWindowToCoverage(window, coverageStart);
+  const coveredWindow = useMemo(
+    () => (coverage.data === undefined ? window : clampWindowToCoverage(window, coverageStart)),
+    [coverage.data, coverageStart, window]
+  );
   const historyPartial = coverageHistoryPartial(window, coverage.data);
   return { coverage, coverageStart, coveredWindow, historyPartial };
 }
@@ -194,22 +236,29 @@ function useUsageCoverage(scope: UsageScope, window: UsageWindow, enabled = true
  * is built yet) is likely missing from the totals; the daily series then leaves
  * the uncovered days out instead of filling them with zero.
  */
-// eslint-disable-next-line max-params -- the optional activeFilters and enabled arguments preserve the existing call contract
+// eslint-disable-next-line max-params -- the optional activeFilters, enabled and trend options preserve the existing call contract
 export function useUsageAnalytics(
   scope: UsageScope,
   range: UsageRange,
   metric: UsageMetric,
   activeFilters?: UsageFilters,
-  enabled = true
+  enabled = true,
+  options: UsageAnalyticsOptions = {}
 ) {
   const trpc = useTRPC();
-  const { window, filters } = useUsageFiltersContext(scope, range, activeFilters);
+  const granularity = options.granularity ?? 'day';
+  const { window, filters } = useUsageFiltersContext(scope, range, {
+    activeFilters,
+    granularity,
+    ...(options.costSource === undefined ? {} : { costSource: options.costSource }),
+  });
 
   const includesUsers = scopeIncludesUserDimension(scope);
   const dashboard = useQuery({
     ...trpc.usageAnalytics.getDashboard.queryOptions({
       ...filters,
       metric,
+      ...(options.splitBy === undefined ? {} : { splitBy: options.splitBy }),
       modelLimit: 10,
       featureLimit: 20,
       projectLimit: 10,
@@ -243,6 +292,23 @@ export function useUsageAnalytics(
     includesUsers && errors?.userBreakdown === undefined
       ? data?.userBreakdown?.breakdown
       : undefined;
+  const userLabels = useMemo(() => {
+    const labels = new Map<string, string>();
+    for (const user of data?.users ?? []) {
+      const name = user.name;
+      const email = user.email;
+      const display = name !== null && name.length > 0 ? name : email;
+      labels.set(user.id, display !== null && display.length > 0 ? display : user.id);
+    }
+    return labels;
+  }, [data?.users]);
+  const trend = useMemo(
+    () =>
+      timeseries === undefined
+        ? undefined
+        : buildUsageTrendData(timeseries, metric, coveredWindow, timeseries.effectiveGranularity),
+    [timeseries, metric, coveredWindow]
+  );
 
   return {
     summary,
@@ -252,6 +318,8 @@ export function useUsageAnalytics(
     points:
       timeseries &&
       (coveredWindow === null ? [] : fillDailySeries(coveredWindow, timeseries.timeseries)),
+    trend,
+    userLabels,
     coverageStart,
     historyPartial,
     models,
@@ -289,7 +357,7 @@ export function useUsageTable(
   activeFilters?: UsageFilters
 ) {
   const trpc = useTRPC();
-  const { window, filters } = useUsageFiltersContext(scope, range, activeFilters);
+  const { window, filters } = useUsageFiltersContext(scope, range, { activeFilters });
   const dimension = usageTableGrouping(groupBy);
   const grouping = useMemo(() => (dimension === null ? [] : [dimension]), [dimension]);
   const query = useQuery({

@@ -5040,7 +5040,6 @@
     "rangePicker": "Időtartomány",
     "range90d": "90 nap",
     "metricPicker": "Diagram mutatója",
-    "chartA11y": "{{metric}} naponta",
     "avgCostPerRequest": "Átl. költség / kérés",
     "topModels": "Leggyakoribb modellek",
     "topFeatures": "Leggyakoribb funkciók",
@@ -5120,7 +5119,34 @@
     "activeUsers": "Aktív felhasználók",
     "activeBots": "Aktív botok",
     "activeBotsCount_one": "+ {{displayCount}} db bot",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "periodPicker": "Időszak",
+    "period1y": "Elmúlt év",
+    "granularityPicker": "Részletesség",
+    "granularity": {
+      "day": "Nap"
+    },
+    "costBasisPicker": "Költségalap",
+    "costBasis": {
+      "cost": "Számlázott költség",
+      "market": "Piaci becslés"
+    },
+    "metrics": {
+      "marketCost": "Becsült piaci költség",
+      "costPerRequest": "Költség / kérés",
+      "marketCostPerRequest": "Becsült piaci költség / kérés",
+      "tokensPerRequest": "Tokenek / kérés",
+      "errorRate": "Hibaarány",
+      "avgLatencyMs": "Átl. késleltetés",
+      "avgGenerationTimeMs": "Átl. generálási idő",
+      "cacheHitRatio": "Gyorsítótár-találati arány",
+      "outputInputRatio": "Kimenet / bemenet arány"
+    },
+    "legendA11y": "Diagram sorozatai",
+    "seriesOther": "Egyéb ({{count}})",
+    "chartA11yPeriod": "{{metric}} / {{granularity}}",
+    "seriesOther_one": "Egyéb ({{count}})",
+    "seriesOther_other": "Egyéb ({{count}})"
   },
   "integrations": {
     "title": "Integrációk",

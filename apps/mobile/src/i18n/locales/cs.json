@@ -5230,7 +5230,6 @@
     "rangePicker": "Časové období",
     "range90d": "90 dní",
     "metricPicker": "Metrika grafu",
-    "chartA11y": "{{metric}} za den",
     "avgCostPerRequest": "Prům. náklady / pož.",
     "topModels": "Nejpoužívanější modely",
     "topFeatures": "Nejpoužívanější funkce",
@@ -5312,7 +5311,36 @@
     "activeBotsCount_one": "+ {{displayCount}} robot",
     "activeBotsCount_few": "+ {{displayCount}} boti",
     "activeBotsCount_many": "+ {{displayCount}} bota",
-    "activeBotsCount_other": "+ {{displayCount}} botů"
+    "activeBotsCount_other": "+ {{displayCount}} botů",
+    "periodPicker": "Období",
+    "period1y": "Poslední rok",
+    "granularityPicker": "Granularita",
+    "granularity": {
+      "day": "Den"
+    },
+    "costBasisPicker": "Základ nákladů",
+    "costBasis": {
+      "cost": "Účtované náklady",
+      "market": "Tržní odhad"
+    },
+    "metrics": {
+      "marketCost": "Odhadované tržní náklady",
+      "costPerRequest": "Náklady / požadavek",
+      "marketCostPerRequest": "Odhadované tržní náklady / požadavek",
+      "tokensPerRequest": "Tokeny / požadavek",
+      "errorRate": "Míra chyb",
+      "avgLatencyMs": "Prům. latence",
+      "avgGenerationTimeMs": "Prům. doba generování",
+      "cacheHitRatio": "Míra zásahů mezipaměti",
+      "outputInputRatio": "Poměr výstupu / vstupu"
+    },
+    "legendA11y": "Řada grafu",
+    "seriesOther": "Ostatní ({{count}})",
+    "chartA11yPeriod": "{{metric}} za {{granularity}}",
+    "seriesOther_one": "Ostatní ({{count}})",
+    "seriesOther_few": "Ostatní ({{count}})",
+    "seriesOther_many": "Ostatní ({{count}})",
+    "seriesOther_other": "Ostatní ({{count}})"
   },
   "integrations": {
     "title": "Integrace",

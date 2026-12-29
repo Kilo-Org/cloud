@@ -5040,7 +5040,6 @@
     "rangePicker": "የጊዜ ክልል",
     "range90d": "90 ቀናት",
     "metricPicker": "የገበታ መለኪያ",
-    "chartA11y": "{{metric}} በቀን",
     "avgCostPerRequest": "አማካይ ወጪ / ጥያቄ",
     "topModels": "ዋና ሞዴሎች",
     "topFeatures": "ዋና ባህሪያት",
@@ -5120,7 +5119,34 @@
     "activeUsers": "ንቁ ተጠቃሚዎች",
     "activeBots": "ንቁ ቦቶች",
     "activeBotsCount_one": "+ {{displayCount}} ቦት",
-    "activeBotsCount_other": "+ {{displayCount}} ቦቶች"
+    "activeBotsCount_other": "+ {{displayCount}} ቦቶች",
+    "periodPicker": "ጊዜ",
+    "period1y": "ያለፈው ዓመት",
+    "granularityPicker": "የጊዜ ክፍፍል",
+    "granularity": {
+      "day": "ቀን"
+    },
+    "costBasisPicker": "የወጪ መሠረት",
+    "costBasis": {
+      "cost": "የተከፈለ ወጪ",
+      "market": "የገበያ ግምት"
+    },
+    "metrics": {
+      "marketCost": "የተገመተ የገበያ ወጪ",
+      "costPerRequest": "ወጪ / ጥያቄ",
+      "marketCostPerRequest": "የተገመተ የገበያ ወጪ / ጥያቄ",
+      "tokensPerRequest": "ቶከኖች / ጥያቄ",
+      "errorRate": "የስህተት መጠን",
+      "avgLatencyMs": "አማካይ መዘግየት",
+      "avgGenerationTimeMs": "አማካይ የመፍጠር ጊዜ",
+      "cacheHitRatio": "የመሸጎጫ ምት መጠን",
+      "outputInputRatio": "የውጤት / ግብዓት መጠን"
+    },
+    "legendA11y": "የገበታ ተከታታይ",
+    "seriesOther": "ሌሎች ({{count}})",
+    "chartA11yPeriod": "{{metric}} በ{{granularity}}",
+    "seriesOther_one": "ሌላ ({{count}})",
+    "seriesOther_other": "ሌሎች ({{count}})"
   },
   "integrations": {
     "title": "ውህደቶች",

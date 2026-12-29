@@ -4957,7 +4957,6 @@
     "rangePicker": "Oke oge",
     "range90d": "Ụbọchị 90",
     "metricPicker": "Ihe eserese na-egosi",
-    "chartA11y": "{{metric}} kwa ụbọchị",
     "avgCostPerRequest": "Ọnụ ahịa nkezi / arịrịọ",
     "topModels": "Ụdị a kacha eji",
     "topFeatures": "Njirimara a kacha eji",
@@ -5036,7 +5035,33 @@
     "unattributed": "Ekenyeghị",
     "activeUsers": "Ndị ọrụ na-arụ ọrụ",
     "activeBots": "Bọt ndị na-arụ ọrụ",
-    "activeBotsCount_other": "+ {{displayCount}} bọt"
+    "activeBotsCount_other": "+ {{displayCount}} bọt",
+    "periodPicker": "Oge",
+    "period1y": "Afọ gara aga",
+    "granularityPicker": "Nkewa oge",
+    "granularity": {
+      "day": "Ụbọchị"
+    },
+    "costBasisPicker": "Ntọala ọnụ ahịa",
+    "costBasis": {
+      "cost": "Ọnụ ahịa e gbara ụgwọ",
+      "market": "Atụmatụ ahịa"
+    },
+    "metrics": {
+      "marketCost": "Ọnụ ahịa ahịa a tụrụ atụ",
+      "costPerRequest": "Ọnụ ahịa / arịrịọ",
+      "marketCostPerRequest": "Ọnụ ahịa ahịa a tụrụ atụ / arịrịọ",
+      "tokensPerRequest": "Tokin / arịrịọ",
+      "errorRate": "Ọnụego njehie",
+      "avgLatencyMs": "Nkezi oge igbu",
+      "avgGenerationTimeMs": "Nkezi oge mmepụta",
+      "cacheHitRatio": "Oke ịkụ cache",
+      "outputInputRatio": "Oke mmepụta / ntinye"
+    },
+    "legendA11y": "Usoro eserese",
+    "seriesOther": "Ndị ọzọ ({{count}})",
+    "chartA11yPeriod": "{{metric}} kwa {{granularity}}",
+    "seriesOther_other": "Ndị ọzọ ({{count}})"
   },
   "integrations": {
     "title": "Njikọ",

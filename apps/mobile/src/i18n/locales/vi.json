@@ -5040,7 +5040,6 @@
     "rangePicker": "Khoảng thời gian",
     "range90d": "90 ngày",
     "metricPicker": "Chỉ số biểu đồ",
-    "chartA11y": "{{metric}} mỗi ngày",
     "avgCostPerRequest": "Chi phí TB / yêu cầu",
     "topModels": "Mô hình hàng đầu",
     "topFeatures": "Tính năng hàng đầu",
@@ -5120,7 +5119,34 @@
     "activeUsers": "Người dùng đang hoạt động",
     "activeBots": "Bot đang hoạt động",
     "activeBotsCount_other": "+ {{displayCount}} bot đang hoạt động",
-    "activeBotsCount_one": "+ {{displayCount}} bot đang hoạt động"
+    "activeBotsCount_one": "+ {{displayCount}} bot đang hoạt động",
+    "periodPicker": "Kỳ",
+    "period1y": "Năm qua",
+    "granularityPicker": "Độ chi tiết",
+    "granularity": {
+      "day": "Ngày"
+    },
+    "costBasisPicker": "Cơ sở chi phí",
+    "costBasis": {
+      "cost": "Chi phí hóa đơn",
+      "market": "Ước tính thị trường"
+    },
+    "metrics": {
+      "marketCost": "Chi phí thị trường ước tính",
+      "costPerRequest": "Chi phí / yêu cầu",
+      "marketCostPerRequest": "Chi phí thị trường ước tính / yêu cầu",
+      "tokensPerRequest": "Token / yêu cầu",
+      "errorRate": "Tỷ lệ lỗi",
+      "avgLatencyMs": "Độ trễ TB",
+      "avgGenerationTimeMs": "Thời gian tạo TB",
+      "cacheHitRatio": "Tỷ lệ trúng bộ nhớ đệm",
+      "outputInputRatio": "Tỷ lệ đầu ra / đầu vào"
+    },
+    "legendA11y": "Chuỗi biểu đồ",
+    "seriesOther": "Khác ({{count}})",
+    "chartA11yPeriod": "{{metric}} theo {{granularity}}",
+    "seriesOther_other": "Khác ({{count}})",
+    "seriesOther_one": "Khác ({{count}})"
   },
   "integrations": {
     "title": "Tích hợp",

@@ -5040,7 +5040,6 @@
     "rangePicker": "कालावधी",
     "range90d": "90 दिवस",
     "metricPicker": "चार्ट मेट्रिक",
-    "chartA11y": "प्रतिदिन {{metric}}",
     "avgCostPerRequest": "सरासरी खर्च / विनंती",
     "topModels": "आघाडीची मॉडेल",
     "topFeatures": "आघाडीची वैशिष्ट्ये",
@@ -5120,7 +5119,34 @@
     "activeUsers": "सक्रिय वापरकर्ते",
     "activeBots": "सक्रिय बॉट",
     "activeBotsCount_one": "+ {{displayCount}} बॉट",
-    "activeBotsCount_other": "+ {{displayCount}} बॉट्स"
+    "activeBotsCount_other": "+ {{displayCount}} बॉट्स",
+    "periodPicker": "कालावधी",
+    "period1y": "मागील वर्ष",
+    "granularityPicker": "ग्रॅन्युलॅरिटी",
+    "granularity": {
+      "day": "दिवस"
+    },
+    "costBasisPicker": "खर्चाचा आधार",
+    "costBasis": {
+      "cost": "बिल केलेला खर्च",
+      "market": "बाजार अंदाज"
+    },
+    "metrics": {
+      "marketCost": "अंदाजित बाजार खर्च",
+      "costPerRequest": "खर्च / विनंती",
+      "marketCostPerRequest": "अंदाजित बाजार खर्च / विनंती",
+      "tokensPerRequest": "टोकन / विनंती",
+      "errorRate": "त्रुटी दर",
+      "avgLatencyMs": "सरासरी लेटन्सी",
+      "avgGenerationTimeMs": "सरासरी निर्मिती वेळ",
+      "cacheHitRatio": "कॅश हिट प्रमाण",
+      "outputInputRatio": "आउटपुट / इनपुट गुणोत्तर"
+    },
+    "legendA11y": "चार्ट मालिका",
+    "seriesOther": "इतर ({{count}})",
+    "chartA11yPeriod": "प्रति {{granularity}} {{metric}}",
+    "seriesOther_one": "इतर ({{count}})",
+    "seriesOther_other": "इतर ({{count}})"
   },
   "integrations": {
     "title": "इंटिग्रेशन्स",

@@ -4951,7 +4951,6 @@
     "rangePicker": "时间范围",
     "range90d": "90 天",
     "metricPicker": "图表指标",
-    "chartA11y": "每日{{metric}}",
     "avgCostPerRequest": "平均每次请求费用",
     "topModels": "常用模型",
     "topFeatures": "常用功能",
@@ -5030,7 +5029,33 @@
     "unattributed": "未归属",
     "activeUsers": "活跃用户",
     "activeBots": "活跃机器人",
-    "activeBotsCount_other": "+ {{displayCount}} 个机器人"
+    "activeBotsCount_other": "+ {{displayCount}} 个机器人",
+    "periodPicker": "周期",
+    "period1y": "过去一年",
+    "granularityPicker": "粒度",
+    "granularity": {
+      "day": "天"
+    },
+    "costBasisPicker": "费用基准",
+    "costBasis": {
+      "cost": "账单费用",
+      "market": "市场估价"
+    },
+    "metrics": {
+      "marketCost": "估算市场费用",
+      "costPerRequest": "费用 / 请求",
+      "marketCostPerRequest": "估算市场费用 / 请求",
+      "tokensPerRequest": "词元 / 请求",
+      "errorRate": "错误率",
+      "avgLatencyMs": "平均延迟",
+      "avgGenerationTimeMs": "平均生成时间",
+      "cacheHitRatio": "缓存命中率",
+      "outputInputRatio": "输出 / 输入比率"
+    },
+    "legendA11y": "图表系列",
+    "seriesOther": "其他（{{count}}）",
+    "chartA11yPeriod": "每{{granularity}}的{{metric}}",
+    "seriesOther_other": "其他（{{count}}）"
   },
   "integrations": {
     "title": "集成",

@@ -5040,7 +5040,6 @@
     "rangePicker": "بازه زمانی",
     "range90d": "۹۰ روز",
     "metricPicker": "معیار نمودار",
-    "chartA11y": "{{metric}} در روز",
     "avgCostPerRequest": "میانگین هزینه / درخواست",
     "topModels": "مدل‌های پرکاربرد",
     "topFeatures": "قابلیت‌های پرکاربرد",
@@ -5120,7 +5119,34 @@
     "activeUsers": "کاربران فعال",
     "activeBots": "ربات‌های فعال",
     "activeBotsCount_one": "+ {{displayCount}} ربات",
-    "activeBotsCount_other": "+ {{displayCount}} ربات"
+    "activeBotsCount_other": "+ {{displayCount}} ربات",
+    "periodPicker": "بازه",
+    "period1y": "سال گذشته",
+    "granularityPicker": "دانه‌بندی",
+    "granularity": {
+      "day": "روز"
+    },
+    "costBasisPicker": "مبنای هزینه",
+    "costBasis": {
+      "cost": "هزینه صورت‌حساب‌شده",
+      "market": "برآورد بازار"
+    },
+    "metrics": {
+      "marketCost": "هزینه تخمینی بازار",
+      "costPerRequest": "هزینه / درخواست",
+      "marketCostPerRequest": "هزینه تخمینی بازار / درخواست",
+      "tokensPerRequest": "توکن / درخواست",
+      "errorRate": "نرخ خطا",
+      "avgLatencyMs": "میانگین تأخیر",
+      "avgGenerationTimeMs": "میانگین زمان تولید",
+      "cacheHitRatio": "نسبت برخورد کش",
+      "outputInputRatio": "نسبت خروجی / ورودی"
+    },
+    "legendA11y": "سری‌های نمودار",
+    "seriesOther": "سایر ({{count}})",
+    "chartA11yPeriod": "{{metric}} در هر {{granularity}}",
+    "seriesOther_one": "سایر ({{count}})",
+    "seriesOther_other": "سایر ({{count}})"
   },
   "integrations": {
     "title": "یکپارچه‌سازی‌ها",

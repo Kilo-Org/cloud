@@ -5230,7 +5230,6 @@
     "rangePicker": "Перыяд",
     "range90d": "90 дзён",
     "metricPicker": "Паказчык графіка",
-    "chartA11y": "{{metric}} за дзень",
     "avgCostPerRequest": "Сяр. кошт / запыт",
     "topModels": "Топ мадэляў",
     "topFeatures": "Топ функцый",
@@ -5312,7 +5311,36 @@
     "activeBotsCount_one": "+ {{displayCount}} бот",
     "activeBotsCount_few": "+ {{displayCount}} боты",
     "activeBotsCount_many": "+ {{displayCount}} ботаў",
-    "activeBotsCount_other": "+ {{displayCount}} бота"
+    "activeBotsCount_other": "+ {{displayCount}} бота",
+    "periodPicker": "Перыяд",
+    "period1y": "За апошні год",
+    "granularityPicker": "Дэталёвасць",
+    "granularity": {
+      "day": "Дзень"
+    },
+    "costBasisPicker": "База кошту",
+    "costBasis": {
+      "cost": "Выстаўлены кошт",
+      "market": "Рынкавая ацэнка"
+    },
+    "metrics": {
+      "marketCost": "Ацэначны рынкавы кошт",
+      "costPerRequest": "Кошт / запыт",
+      "marketCostPerRequest": "Ацэначны рынкавы кошт / запыт",
+      "tokensPerRequest": "Токенаў / запыт",
+      "errorRate": "Частасць памылак",
+      "avgLatencyMs": "Сяр. затрымка",
+      "avgGenerationTimeMs": "Сяр. час генерацыі",
+      "cacheHitRatio": "Доля трапленняў у кэш",
+      "outputInputRatio": "Суадносіны выхаду / уваходу"
+    },
+    "legendA11y": "Серыі графіка",
+    "seriesOther": "Іншыя ({{count}})",
+    "chartA11yPeriod": "{{metric}} з дэталёвасцю {{granularity}}",
+    "seriesOther_one": "Іншае ({{count}})",
+    "seriesOther_few": "Іншыя ({{count}})",
+    "seriesOther_many": "Іншыя ({{count}})",
+    "seriesOther_other": "Іншыя ({{count}})"
   },
   "integrations": {
     "title": "Інтэграцыі",

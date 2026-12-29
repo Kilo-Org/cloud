@@ -5135,7 +5135,6 @@
     "rangePicker": "Interval de timp",
     "range90d": "90 de zile",
     "metricPicker": "Metrica graficului",
-    "chartA11y": "{{metric}} pe zi",
     "avgCostPerRequest": "Cost mediu / cerere",
     "topModels": "Modele principale",
     "topFeatures": "Funcții principale",
@@ -5216,7 +5215,35 @@
     "activeBots": "Roboți activi",
     "activeBotsCount_one": "+ {{displayCount}} robot",
     "activeBotsCount_few": "+ {{displayCount}} roboți",
-    "activeBotsCount_other": "+ {{displayCount}} roboți"
+    "activeBotsCount_other": "+ {{displayCount}} roboți",
+    "periodPicker": "Perioadă",
+    "period1y": "Ultimul an",
+    "granularityPicker": "Granularitate",
+    "granularity": {
+      "day": "Zi"
+    },
+    "costBasisPicker": "Bază de cost",
+    "costBasis": {
+      "cost": "Cost facturat",
+      "market": "Estimare de piață"
+    },
+    "metrics": {
+      "marketCost": "Cost estimat de piață",
+      "costPerRequest": "Cost / cerere",
+      "marketCostPerRequest": "Cost estimat de piață / cerere",
+      "tokensPerRequest": "Tokenuri / cerere",
+      "errorRate": "Rată de eroare",
+      "avgLatencyMs": "Latență medie",
+      "avgGenerationTimeMs": "Timp mediu de generare",
+      "cacheHitRatio": "Rată de cache hit",
+      "outputInputRatio": "Raport ieșire / intrare"
+    },
+    "legendA11y": "Serii de grafic",
+    "seriesOther": "Altele ({{count}})",
+    "chartA11yPeriod": "{{metric}} pe {{granularity}}",
+    "seriesOther_one": "Altele ({{count}})",
+    "seriesOther_few": "Altele ({{count}})",
+    "seriesOther_other": "Altele ({{count}})"
   },
   "integrations": {
     "title": "Integrări",

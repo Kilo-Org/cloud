@@ -5040,7 +5040,6 @@
     "rangePicker": "Tidsperiod",
     "range90d": "90 dagar",
     "metricPicker": "Mätvärde i diagram",
-    "chartA11y": "{{metric}} per dag",
     "avgCostPerRequest": "Snittkostnad / begäran",
     "topModels": "Mest använda modeller",
     "topFeatures": "Mest använda funktioner",
@@ -5120,7 +5119,34 @@
     "activeUsers": "Aktiva användare",
     "activeBots": "Aktiva botar",
     "activeBotsCount_one": "+{{displayCount}} bot",
-    "activeBotsCount_other": "+ {{displayCount}} botar"
+    "activeBotsCount_other": "+ {{displayCount}} botar",
+    "periodPicker": "Tidsperiod",
+    "period1y": "Senaste året",
+    "granularityPicker": "Granularitet",
+    "granularity": {
+      "day": "Dag"
+    },
+    "costBasisPicker": "Kostnadsbas",
+    "costBasis": {
+      "cost": "Fakturerad kostnad",
+      "market": "Marknadsuppskattning"
+    },
+    "metrics": {
+      "marketCost": "Uppskattad marknadskostnad",
+      "costPerRequest": "Kostnad / begäran",
+      "marketCostPerRequest": "Uppskattad marknadskostnad / begäran",
+      "tokensPerRequest": "Token / begäran",
+      "errorRate": "Felandel",
+      "avgLatencyMs": "Snittlatens",
+      "avgGenerationTimeMs": "Snittgenereringstid",
+      "cacheHitRatio": "Cacheträffkvot",
+      "outputInputRatio": "Utdata / indata-kvot"
+    },
+    "legendA11y": "Diagramserier",
+    "seriesOther": "Övrigt ({{count}})",
+    "chartA11yPeriod": "{{metric}} för varje {{granularity}}",
+    "seriesOther_one": "Övrigt ({{count}})",
+    "seriesOther_other": "Övrigt ({{count}})"
   },
   "integrations": {
     "title": "Integrationer",

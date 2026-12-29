@@ -5040,7 +5040,6 @@
     "rangePicker": "وقت کی مدت",
     "range90d": "90 دن",
     "metricPicker": "چارٹ میٹرک",
-    "chartA11y": "{{metric}} فی دن",
     "avgCostPerRequest": "اوسط لاگت / درخواست",
     "topModels": "سرفہرست ماڈلز",
     "topFeatures": "سرفہرست فیچرز",
@@ -5120,7 +5119,34 @@
     "activeUsers": "فعال صارفین",
     "activeBots": "فعال بوٹس",
     "activeBotsCount_one": "+ {{displayCount}} بوٹ",
-    "activeBotsCount_other": "+ {{displayCount}} بوٹس"
+    "activeBotsCount_other": "+ {{displayCount}} بوٹس",
+    "periodPicker": "مدت",
+    "period1y": "پچھلے ایک سال",
+    "granularityPicker": "تفصیل کی سطح",
+    "granularity": {
+      "day": "دن"
+    },
+    "costBasisPicker": "لاگت کی بنیاد",
+    "costBasis": {
+      "cost": "بل کی گئی لاگت",
+      "market": "مارکیٹ کا تخمینہ"
+    },
+    "metrics": {
+      "marketCost": "تخمینی مارکیٹ لاگت",
+      "costPerRequest": "لاگت / درخواست",
+      "marketCostPerRequest": "تخمینی مارکیٹ لاگت / درخواست",
+      "tokensPerRequest": "ٹوکن / درخواست",
+      "errorRate": "خرابی کی شرح",
+      "avgLatencyMs": "اوسط تاخیر",
+      "avgGenerationTimeMs": "اوسط جنریشن وقت",
+      "cacheHitRatio": "کیش ہٹ کا تناسب",
+      "outputInputRatio": "آؤٹ پٹ / ان پٹ کا تناسب"
+    },
+    "legendA11y": "چارٹ سیریز",
+    "seriesOther": "دیگر ({{count}})",
+    "chartA11yPeriod": "{{metric}} فی {{granularity}}",
+    "seriesOther_one": "دیگر ({{count}})",
+    "seriesOther_other": "دیگر ({{count}})"
   },
   "integrations": {
     "title": "انٹیگریشنز",

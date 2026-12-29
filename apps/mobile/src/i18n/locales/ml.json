@@ -5040,7 +5040,6 @@
     "rangePicker": "സമയപരിധി",
     "range90d": "90 ദിവസം",
     "metricPicker": "ചാർട്ട് മെട്രിക്",
-    "chartA11y": "പ്രതിദിന {{metric}}",
     "avgCostPerRequest": "ശരാശരി ചെലവ് / അഭ്യർത്ഥന",
     "topModels": "മുൻനിര മോഡലുകൾ",
     "topFeatures": "മുൻനിര ഫീച്ചറുകൾ",
@@ -5120,7 +5119,34 @@
     "activeUsers": "സജീവ ഉപയോക്താക്കൾ",
     "activeBots": "സജീവ ബോട്ടുകൾ",
     "activeBotsCount_one": "+ {{displayCount}} ബോട്ട്",
-    "activeBotsCount_other": "+ {{displayCount}} ബോട്ടുകൾ"
+    "activeBotsCount_other": "+ {{displayCount}} ബോട്ടുകൾ",
+    "periodPicker": "കാലയളവ്",
+    "period1y": "കഴിഞ്ഞ വർഷം",
+    "granularityPicker": "ഗ്രാനുലാരിറ്റി",
+    "granularity": {
+      "day": "ദിവസം"
+    },
+    "costBasisPicker": "ചെലവ് അടിസ്ഥാനം",
+    "costBasis": {
+      "cost": "ബിൽ ചെയ്ത ചെലവ്",
+      "market": "മാർക്കറ്റ് ഏകദേശം"
+    },
+    "metrics": {
+      "marketCost": "ഏകദേശ മാർക്കറ്റ് ചെലവ്",
+      "costPerRequest": "ചെലവ് / അഭ്യർത്ഥന",
+      "marketCostPerRequest": "ഏകദേശ മാർക്കറ്റ് ചെലവ് / അഭ്യർത്ഥന",
+      "tokensPerRequest": "ടോക്കണുകൾ / അഭ്യർത്ഥന",
+      "errorRate": "പിശക് നിരക്ക്",
+      "avgLatencyMs": "ശരാശരി ലാറ്റൻസി",
+      "avgGenerationTimeMs": "ശരാശരി ജനറേഷൻ സമയം",
+      "cacheHitRatio": "കാഷെ ഹിറ്റ് അനുപാതം",
+      "outputInputRatio": "ഔട്ട്പുട്ട് / ഇൻപുട്ട് അനുപാതം"
+    },
+    "legendA11y": "ചാർട്ട് സീരീസ്",
+    "seriesOther": "മറ്റുള്ളവ ({{count}})",
+    "chartA11yPeriod": "{{granularity}} അനുസരിച്ചുള്ള {{metric}}",
+    "seriesOther_one": "മറ്റുള്ളവ ({{count}})",
+    "seriesOther_other": "മറ്റുള്ളവ ({{count}})"
   },
   "integrations": {
     "title": "ഇന്റഗ്രേഷനുകൾ",

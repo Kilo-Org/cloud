@@ -5040,7 +5040,6 @@
     "rangePicker": "Muddada waqtiga",
     "range90d": "90 maalmood",
     "metricPicker": "Cabbirka shaxda",
-    "chartA11y": "{{metric}} maalintii",
     "avgCostPerRequest": "Celceliska kharashka / codsi",
     "topModels": "Moodeellada ugu badan",
     "topFeatures": "Astaamaha ugu badan",
@@ -5120,7 +5119,34 @@
     "activeUsers": "Isticmaalayaasha firfircoon",
     "activeBots": "Botyada firfircoon",
     "activeBotsCount_one": "+ {{displayCount}} botka",
-    "activeBotsCount_other": "+ {{displayCount}} botyo"
+    "activeBotsCount_other": "+ {{displayCount}} botyo",
+    "periodPicker": "Muddada",
+    "period1y": "Sannadkii la soo dhaafay",
+    "granularityPicker": "Heerka faahfaahinta",
+    "granularity": {
+      "day": "Maalin"
+    },
+    "costBasisPicker": "Saldhigga kharashka",
+    "costBasis": {
+      "cost": "Kharashka la biilay",
+      "market": "Qiyaasta suuqa"
+    },
+    "metrics": {
+      "marketCost": "Kharashka suuqa ee la qiyaasay",
+      "costPerRequest": "Kharash / codsi",
+      "marketCostPerRequest": "Kharashka suuqa ee la qiyaasay / codsi",
+      "tokensPerRequest": "Tookanno / codsi",
+      "errorRate": "Heerka khaladaadka",
+      "avgLatencyMs": "Celceliska daahitaanka",
+      "avgGenerationTimeMs": "Celceliska waqtiga soo saarista",
+      "cacheHitRatio": "Saamiga ku dhaca kaydka",
+      "outputInputRatio": "Saamiga soo saarista / gelinta"
+    },
+    "legendA11y": "Taxanaha shaxda",
+    "seriesOther": "Kale ({{count}})",
+    "chartA11yPeriod": "{{metric}} {{granularity}} kasta",
+    "seriesOther_one": "Kale ({{count}})",
+    "seriesOther_other": "Kale ({{count}})"
   },
   "integrations": {
     "title": "Isku-xidhka",

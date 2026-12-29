@@ -5040,7 +5040,6 @@
     "rangePicker": "Isikhawu sesikhathi",
     "range90d": "Izinsuku ezingu-90",
     "metricPicker": "Isilinganiso seshadi",
-    "chartA11y": "{{metric}} ngosuku",
     "avgCostPerRequest": "Izindleko ezimaphakathi / isicelo",
     "topModels": "Amamodeli aphezulu",
     "topFeatures": "Izici eziphezulu",
@@ -5120,7 +5119,34 @@
     "activeUsers": "Abasebenzisi abakhuthele",
     "activeBots": "Amabhothi akhuthele",
     "activeBotsCount_one": "+ {{displayCount}} ibhothi",
-    "activeBotsCount_other": "+ {{displayCount}} amabhothi"
+    "activeBotsCount_other": "+ {{displayCount}} amabhothi",
+    "periodPicker": "Isikhawu",
+    "period1y": "Unyaka odlule",
+    "granularityPicker": "Izinga lesikhathi",
+    "granularity": {
+      "day": "Usuku"
+    },
+    "costBasisPicker": "Isisekelo sezindleko",
+    "costBasis": {
+      "cost": "Izindleko ezikhokhwayo",
+      "market": "Isilinganiso semakethe"
+    },
+    "metrics": {
+      "marketCost": "Izindleko zemakethe ezilinganiselwe",
+      "costPerRequest": "Izindleko / isicelo",
+      "marketCostPerRequest": "Izindleko zemakethe ezilinganiselwe / isicelo",
+      "tokensPerRequest": "Amathokheni / isicelo",
+      "errorRate": "Izinga lamaphutha",
+      "avgLatencyMs": "Isikhathi sokulinda esimaphakathi",
+      "avgGenerationTimeMs": "Isikhathi sokukhiqiza esimaphakathi",
+      "cacheHitRatio": "Isilinganiso sokutholakala ku-cache",
+      "outputInputRatio": "Isilinganiso sokukhipha / sokufaka"
+    },
+    "legendA11y": "Uchungechunge lweshadi",
+    "seriesOther": "Okunye ({{count}})",
+    "chartA11yPeriod": "{{metric}} nge-{{granularity}}",
+    "seriesOther_one": "Okunye ({{count}})",
+    "seriesOther_other": "Okunye ({{count}})"
   },
   "integrations": {
     "title": "Ukuhlanganiswa",

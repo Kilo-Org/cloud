@@ -5420,7 +5420,6 @@
     "rangePicker": "النطاق الزمني",
     "range90d": "90 يومًا",
     "metricPicker": "مقياس المخطط",
-    "chartA11y": "{{metric}} يوميًا",
     "avgCostPerRequest": "متوسط تكلفة الطلب",
     "topModels": "أكثر النماذج استخدامًا",
     "topFeatures": "أكثر الميزات استخدامًا",
@@ -5504,7 +5503,38 @@
     "activeBotsCount_two": "+ {{displayCount}} بوتان",
     "activeBotsCount_few": "+ {{displayCount}} بوتات",
     "activeBotsCount_many": "+ {{displayCount}} بوتًا",
-    "activeBotsCount_other": "+ {{displayCount}} بوت"
+    "activeBotsCount_other": "+ {{displayCount}} بوت",
+    "periodPicker": "الفترة",
+    "period1y": "السنة الماضية",
+    "granularityPicker": "التدرج الزمني",
+    "granularity": {
+      "day": "اليوم"
+    },
+    "costBasisPicker": "أساس التكلفة",
+    "costBasis": {
+      "cost": "التكلفة المفوترة",
+      "market": "تقدير السوق"
+    },
+    "metrics": {
+      "marketCost": "التكلفة السوقية المقدّرة",
+      "costPerRequest": "التكلفة / الطلب",
+      "marketCostPerRequest": "التكلفة السوقية المقدّرة / الطلب",
+      "tokensPerRequest": "الرموز / الطلب",
+      "errorRate": "معدل الأخطاء",
+      "avgLatencyMs": "متوسط زمن الاستجابة",
+      "avgGenerationTimeMs": "متوسط زمن التوليد",
+      "cacheHitRatio": "نسبة إصابة التخزين المؤقت",
+      "outputInputRatio": "نسبة المخرجات / المدخلات"
+    },
+    "legendA11y": "سلاسل المخطط",
+    "seriesOther": "أخرى ({{count}})",
+    "chartA11yPeriod": "{{metric}} حسب {{granularity}}",
+    "seriesOther_zero": "أخرى ({{count}})",
+    "seriesOther_one": "أخرى ({{count}})",
+    "seriesOther_two": "أخرى ({{count}})",
+    "seriesOther_few": "أخرى ({{count}})",
+    "seriesOther_many": "أخرى ({{count}})",
+    "seriesOther_other": "أخرى ({{count}})"
   },
   "integrations": {
     "title": "التكاملات",

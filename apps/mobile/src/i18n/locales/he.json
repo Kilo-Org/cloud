@@ -5135,7 +5135,6 @@
     "rangePicker": "טווח זמן",
     "range90d": "90 ימים",
     "metricPicker": "מדד התרשים",
-    "chartA11y": "{{metric}} ליום",
     "avgCostPerRequest": "עלות ממוצעת לבקשה",
     "topModels": "מודלים מובילים",
     "topFeatures": "תכונות מובילות",
@@ -5216,7 +5215,35 @@
     "activeBots": "בוטים פעילים",
     "activeBotsCount_one": "+ {{displayCount}} בוט",
     "activeBotsCount_two": "+ {{displayCount}} בוטים",
-    "activeBotsCount_other": "+ {{displayCount}} בוטים"
+    "activeBotsCount_other": "+ {{displayCount}} בוטים",
+    "periodPicker": "תקופה",
+    "period1y": "השנה האחרונה",
+    "granularityPicker": "רמת פירוט",
+    "granularity": {
+      "day": "יום"
+    },
+    "costBasisPicker": "בסיס עלות",
+    "costBasis": {
+      "cost": "עלות מחויבת",
+      "market": "הערכת שוק"
+    },
+    "metrics": {
+      "marketCost": "עלות שוק משוערת",
+      "costPerRequest": "עלות / בקשה",
+      "marketCostPerRequest": "עלות שוק משוערת / בקשה",
+      "tokensPerRequest": "טוקנים / בקשה",
+      "errorRate": "שיעור שגיאות",
+      "avgLatencyMs": "השהיה ממוצעת",
+      "avgGenerationTimeMs": "זמן יצירה ממוצע",
+      "cacheHitRatio": "יחס פגיעות במטמון",
+      "outputInputRatio": "יחס פלט / קלט"
+    },
+    "legendA11y": "סדרות התרשים",
+    "seriesOther": "אחר ({{count}})",
+    "chartA11yPeriod": "{{metric}} לכל {{granularity}}",
+    "seriesOther_one": "אחר ({{count}})",
+    "seriesOther_two": "אחרים ({{count}})",
+    "seriesOther_other": "אחרים ({{count}})"
   },
   "integrations": {
     "title": "אינטגרציות",

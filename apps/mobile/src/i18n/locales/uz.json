@@ -5040,7 +5040,6 @@
     "rangePicker": "Vaqt oralig'i",
     "range90d": "90 kun",
     "metricPicker": "Grafik ko'rsatkichi",
-    "chartA11y": "Kunlik {{metric}}",
     "avgCostPerRequest": "O'rt. xarajat / so'rov",
     "topModels": "Yetakchi modellar",
     "topFeatures": "Yetakchi funksiyalar",
@@ -5120,7 +5119,34 @@
     "activeUsers": "Faol foydalanuvchilar",
     "activeBots": "Faol botlar",
     "activeBotsCount_one": "+ {{displayCount}} ta bot",
-    "activeBotsCount_other": "+ {{displayCount}} ta bot"
+    "activeBotsCount_other": "+ {{displayCount}} ta bot",
+    "periodPicker": "Davr",
+    "period1y": "So'nggi yil",
+    "granularityPicker": "Batafsillik",
+    "granularity": {
+      "day": "Kun"
+    },
+    "costBasisPicker": "Xarajat asosi",
+    "costBasis": {
+      "cost": "Hisob-faktura xarajati",
+      "market": "Bozor taxmini"
+    },
+    "metrics": {
+      "marketCost": "Taxminiy bozor xarajati",
+      "costPerRequest": "Xarajat / so'rov",
+      "marketCostPerRequest": "Taxminiy bozor xarajati / so'rov",
+      "tokensPerRequest": "Tokenlar / so'rov",
+      "errorRate": "Xatolik darajasi",
+      "avgLatencyMs": "O'rt. kechikish",
+      "avgGenerationTimeMs": "O'rt. generatsiya vaqti",
+      "cacheHitRatio": "Kesh hit nisbati",
+      "outputInputRatio": "Chiqish / kirish nisbati"
+    },
+    "legendA11y": "Grafik seriyalari",
+    "seriesOther": "Boshqa ({{count}})",
+    "chartA11yPeriod": "{{granularity}} bo'yicha {{metric}}",
+    "seriesOther_one": "Boshqa ({{count}})",
+    "seriesOther_other": "Boshqa ({{count}})"
   },
   "integrations": {
     "title": "Integratsiyalar",

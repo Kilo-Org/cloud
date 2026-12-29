@@ -5040,7 +5040,6 @@
     "rangePicker": "ସମୟ ପରିସର",
     "range90d": "90 ଦିନ",
     "metricPicker": "ଚାର୍ଟ ମେଟ୍ରିକ୍",
-    "chartA11y": "ପ୍ରତି ଦିନ {{metric}}",
     "avgCostPerRequest": "ହାରାହାରି ଖର୍ଚ୍ଚ / ଅନୁରୋଧ",
     "topModels": "ଶୀର୍ଷ ମଡେଲ୍",
     "topFeatures": "ଶୀର୍ଷ ଫିଚର୍",
@@ -5120,7 +5119,34 @@
     "activeUsers": "ସକ୍ରିୟ ବ୍ୟବହାରକାରୀ",
     "activeBots": "ସକ୍ରିୟ ବଟ୍",
     "activeBotsCount_one": "+ {{displayCount}} ବଟ୍",
-    "activeBotsCount_other": "+ {{displayCount}} ବଟ୍"
+    "activeBotsCount_other": "+ {{displayCount}} ବଟ୍",
+    "periodPicker": "ଅବଧି",
+    "period1y": "ଗତ ବର୍ଷ",
+    "granularityPicker": "ବିଭାଜନ",
+    "granularity": {
+      "day": "ଦିନ"
+    },
+    "costBasisPicker": "ଖର୍ଚ୍ଚ ଆଧାର",
+    "costBasis": {
+      "cost": "ବିଲ୍ କରାଯାଇଥିବା ଖର୍ଚ୍ଚ",
+      "market": "ବଜାର ଅନୁମାନ"
+    },
+    "metrics": {
+      "marketCost": "ଅନୁମାନିତ ବଜାର ଖର୍ଚ୍ଚ",
+      "costPerRequest": "ଖର୍ଚ୍ଚ / ଅନୁରୋଧ",
+      "marketCostPerRequest": "ଅନୁମାନିତ ବଜାର ଖର୍ଚ୍ଚ / ଅନୁରୋଧ",
+      "tokensPerRequest": "ଟୋକନ୍ / ଅନୁରୋଧ",
+      "errorRate": "ତ୍ରୁଟି ହାର",
+      "avgLatencyMs": "ହାରାହାରି ଲାଟେନ୍ସି",
+      "avgGenerationTimeMs": "ହାରାହାରି ଜେନେରେସନ୍ ସମୟ",
+      "cacheHitRatio": "କ୍ୟାସ୍ ହିଟ୍ ଅନୁପାତ",
+      "outputInputRatio": "ଆଉଟପୁଟ୍ / ଇନପୁଟ୍ ଅନୁପାତ"
+    },
+    "legendA11y": "ଚାର୍ଟ ସିରିଜ୍",
+    "seriesOther": "ଅନ୍ୟ ({{count}})",
+    "chartA11yPeriod": "ପ୍ରତି {{granularity}} {{metric}}",
+    "seriesOther_one": "ଅନ୍ୟ ({{count}})",
+    "seriesOther_other": "ଅନ୍ୟ ({{count}})"
   },
   "integrations": {
     "title": "ଇଣ୍ଟିଗ୍ରେସନ୍",

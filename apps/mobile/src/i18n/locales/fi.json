@@ -5040,7 +5040,6 @@
     "rangePicker": "Aikaväli",
     "range90d": "90 päivää",
     "metricPicker": "Kaavion mittari",
-    "chartA11y": "{{metric}} päivittäin",
     "avgCostPerRequest": "Keskikustannus / pyyntö",
     "topModels": "Käytetyimmät mallit",
     "topFeatures": "Käytetyimmät ominaisuudet",
@@ -5120,7 +5119,34 @@
     "activeUsers": "Aktiiviset käyttäjät",
     "activeBots": "Aktiiviset botit",
     "activeBotsCount_one": "+ {{displayCount}} botti",
-    "activeBotsCount_other": "+ {{displayCount}} bottia"
+    "activeBotsCount_other": "+ {{displayCount}} bottia",
+    "periodPicker": "Jakso",
+    "period1y": "Viimeiset 12 kuukautta",
+    "granularityPicker": "Tarkkuus",
+    "granularity": {
+      "day": "Päivä"
+    },
+    "costBasisPicker": "Kustannusperuste",
+    "costBasis": {
+      "cost": "Laskutettu kustannus",
+      "market": "Markkina-arvio"
+    },
+    "metrics": {
+      "marketCost": "Arvioitu markkinakustannus",
+      "costPerRequest": "Kustannus / pyyntö",
+      "marketCostPerRequest": "Arvioitu markkinakustannus / pyyntö",
+      "tokensPerRequest": "Tokenit / pyyntö",
+      "errorRate": "Virheprosentti",
+      "avgLatencyMs": "Keskimääräinen latenssi",
+      "avgGenerationTimeMs": "Keskimääräinen generointiaika",
+      "cacheHitRatio": "Välimuistin osumasuhde",
+      "outputInputRatio": "Tuotos / syöte -suhde"
+    },
+    "legendA11y": "Kaavion sarjat",
+    "seriesOther": "Muut ({{count}})",
+    "chartA11yPeriod": "{{metric}} / {{granularity}}",
+    "seriesOther_one": "Muut ({{count}})",
+    "seriesOther_other": "Muut ({{count}})"
   },
   "integrations": {
     "title": "Integraatiot",

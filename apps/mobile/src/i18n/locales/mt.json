@@ -5325,7 +5325,6 @@
     "rangePicker": "Medda ta' żmien",
     "range90d": "90 jum",
     "metricPicker": "Metrika tal-grafika",
-    "chartA11y": "{{metric}} kuljum",
     "avgCostPerRequest": "Spiża medja / talba",
     "topModels": "Il-mudelli l-aktar użati",
     "topFeatures": "Il-funzjonijiet l-aktar użati",
@@ -5408,7 +5407,37 @@
     "activeBotsCount_two": "+ {{displayCount}} botijiet",
     "activeBotsCount_few": "+ {{displayCount}} botijiet",
     "activeBotsCount_many": "+ {{displayCount}} bot",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "periodPicker": "Perjodu",
+    "period1y": "Sena li għaddiet",
+    "granularityPicker": "Granularità",
+    "granularity": {
+      "day": "Jum"
+    },
+    "costBasisPicker": "Bażi tal-ispiża",
+    "costBasis": {
+      "cost": "Spiża fatturata",
+      "market": "Stima tas-suq"
+    },
+    "metrics": {
+      "marketCost": "Spiża stmata tas-suq",
+      "costPerRequest": "Spiża / talba",
+      "marketCostPerRequest": "Spiża stmata tas-suq / talba",
+      "tokensPerRequest": "Unitajiet tat-test / talba",
+      "errorRate": "Rata tal-iżbalji",
+      "avgLatencyMs": "Latenza medja",
+      "avgGenerationTimeMs": "Ħin medju tal-ġenerazzjoni",
+      "cacheHitRatio": "Proporzjon tal-laqbiet tal-cache",
+      "outputInputRatio": "Proporzjon ħruġ / dħul"
+    },
+    "legendA11y": "Serje tal-grafika",
+    "seriesOther": "Oħrajn ({{count}})",
+    "chartA11yPeriod": "{{metric}} kull {{granularity}}",
+    "seriesOther_one": "Oħrajn ({{count}})",
+    "seriesOther_two": "Oħrajn ({{count}})",
+    "seriesOther_few": "Oħrajn ({{count}})",
+    "seriesOther_many": "Oħrajn ({{count}})",
+    "seriesOther_other": "Oħrajn ({{count}})"
   },
   "integrations": {
     "title": "Integrazzjonijiet",

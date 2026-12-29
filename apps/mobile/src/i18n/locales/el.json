@@ -5040,7 +5040,6 @@
     "rangePicker": "Χρονικό διάστημα",
     "range90d": "90 ημέρες",
     "metricPicker": "Μετρική γραφήματος",
-    "chartA11y": "{{metric}} ανά ημέρα",
     "avgCostPerRequest": "Μέσο κόστος / αίτημα",
     "topModels": "Κορυφαία μοντέλα",
     "topFeatures": "Κορυφαίες λειτουργίες",
@@ -5120,7 +5119,34 @@
     "activeUsers": "Ενεργοί χρήστες",
     "activeBots": "Ενεργά μποτ",
     "activeBotsCount_one": "+ {{displayCount}} μποτ",
-    "activeBotsCount_other": "+ {{displayCount}} μποτ"
+    "activeBotsCount_other": "+ {{displayCount}} μποτ",
+    "periodPicker": "Περίοδος",
+    "period1y": "Το τελευταίο έτος",
+    "granularityPicker": "Κοκκιμότητα",
+    "granularity": {
+      "day": "Ημέρα"
+    },
+    "costBasisPicker": "Βάση κόστους",
+    "costBasis": {
+      "cost": "Κόστος χρέωσης",
+      "market": "Εκτίμηση αγοράς"
+    },
+    "metrics": {
+      "marketCost": "Εκτιμώμενο κόστος αγοράς",
+      "costPerRequest": "Κόστος / αίτημα",
+      "marketCostPerRequest": "Εκτιμώμενο κόστος αγοράς / αίτημα",
+      "tokensPerRequest": "Διακριτικά / αίτημα",
+      "errorRate": "Ποσοστό σφαλμάτων",
+      "avgLatencyMs": "Μέση καθυστέρηση",
+      "avgGenerationTimeMs": "Μέσος χρόνος δημιουργίας",
+      "cacheHitRatio": "Ποσοστό επιτυχίας προσωρινής μνήμης",
+      "outputInputRatio": "Αναλογία εξόδου / εισόδου"
+    },
+    "legendA11y": "Σειρές γραφήματος",
+    "seriesOther": "Άλλα ({{count}})",
+    "chartA11yPeriod": "{{metric}} ανά {{granularity}}",
+    "seriesOther_one": "Άλλα ({{count}})",
+    "seriesOther_other": "Άλλα ({{count}})"
   },
   "integrations": {
     "title": "Ενσωματώσεις",

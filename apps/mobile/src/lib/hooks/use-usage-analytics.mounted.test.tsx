@@ -60,6 +60,7 @@ const state = vi.hoisted(() => {
     projectBreakdownRows: [] as BreakdownRow[],
     userBreakdownRows: [] as BreakdownRow[],
     users: [] as { id: string; name: string | null; email: string | null }[],
+    timeseries: [] as { datetime: string; value: number; label?: string }[],
   };
 });
 
@@ -86,7 +87,10 @@ vi.mock('@/lib/trpc', () => {
       outputTokens: 0,
       costPerRequest: 0,
     },
-    timeseries: { timeseries: [] },
+    timeseries: {
+      timeseries: state.timeseries,
+      effectiveGranularity: input.granularity,
+    },
     modelBreakdown: {
       breakdown: state.breakdownRows,
       totalValue: 0,
@@ -198,6 +202,9 @@ type ProbeState = {
   days: string[] | undefined;
   historyPartial: boolean;
   coverageStart: string | null;
+  trendSeries: readonly string[] | undefined;
+  trendRows: number | undefined;
+  userLabel: string | undefined;
 };
 
 const probeScope = vi.hoisted((): { current: ProbeScope } => ({
@@ -242,6 +249,36 @@ function SuggestionProbe({
   return null;
 }
 
+function OptionsProbe({ holder }: { holder: { current: ProbeState | undefined } }) {
+  const usage = useUsageAnalytics(probeScope.current, '7d', 'errorRate', undefined, true, {
+    granularity: 'hour',
+    costSource: 'market',
+    splitBy: 'model',
+  });
+  holder.current = {
+    summary: usage.summary,
+    summaryError: usage.summaryError,
+    seriesError: usage.seriesError,
+    models: usage.models,
+    features: usage.features,
+    projects: usage.projects,
+    users: usage.users,
+    modelsError: usage.modelsError,
+    featuresError: usage.featuresError,
+    projectsError: usage.projectsError,
+    usersError: usage.usersError,
+    isLoading: usage.isLoading,
+    isFetching: usage.isFetching,
+    days: usage.points?.map(point => point.datetime),
+    historyPartial: usage.historyPartial,
+    coverageStart: usage.coverageStart,
+    trendSeries: usage.trend?.seriesKeys,
+    trendRows: usage.trend?.rows.length,
+    userLabel: usage.userLabels.get('user-1'),
+  };
+  return null;
+}
+
 function Probe({
   holder,
   range = '7d',
@@ -269,6 +306,9 @@ function Probe({
     days: usage.points?.map(point => point.datetime),
     historyPartial: usage.historyPartial,
     coverageStart: usage.coverageStart,
+    trendSeries: usage.trend?.seriesKeys,
+    trendRows: usage.trend?.rows.length,
+    userLabel: usage.userLabels.get('user-1'),
   };
   return null;
 }
@@ -330,6 +370,7 @@ beforeEach(() => {
   state.projectBreakdownRows = [];
   state.userBreakdownRows = [];
   state.users = [];
+  state.timeseries = [];
 });
 
 afterEach(() => {
@@ -425,6 +466,44 @@ describe('useUsageAnalytics window across a foreground resume', () => {
 
     expect(state.inputs.dashboard[1]?.startDate).toBe('2026-11-07T00:00:00.000Z');
     expect(state.inputs.dashboard[1]?.endDate).toBe('2026-11-13T23:59:59.999Z');
+  });
+});
+
+describe('useUsageAnalytics trend options', () => {
+  it('forwards granularity, cost source and split dimension to the dashboard', async () => {
+    const holder: { current: ProbeState | undefined } = { current: undefined };
+    const { unmount } = await renderWithProviders(createElement(OptionsProbe, { holder }));
+    mountedRenderers.push({ unmount });
+    await settle();
+
+    expect(state.inputs.dashboard[0]).toMatchObject({
+      metric: 'errorRate',
+      granularity: 'hour',
+      costSource: 'market',
+      splitBy: 'model',
+    });
+  });
+
+  it('builds a multi-series trend with resolved user labels', async () => {
+    probeScope.current = { kind: 'organization', organizationId: 'org-1', orgWide: true };
+    state.users = [{ id: 'user-1', name: 'Ada Lovelace', email: 'ada@example.com' }];
+    state.coverage.value = {
+      startDate: '2026-10-01T00:00:00.000Z',
+      endDate: '2026-11-12T15:00:00.000Z',
+      historyIncomplete: true,
+    };
+    state.timeseries = [
+      { datetime: '2026-11-11', value: 0.25, label: 'user-1' },
+      { datetime: '2026-11-12', value: 0.5, label: 'user-1' },
+    ];
+    const holder: { current: ProbeState | undefined } = { current: undefined };
+    const { unmount } = await renderWithProviders(createElement(Probe, { holder }));
+    mountedRenderers.push({ unmount });
+    await settle();
+
+    expect(holder.current?.trendSeries).toEqual(['user-1']);
+    expect(holder.current?.trendRows).toBe(7);
+    expect(holder.current?.userLabel).toBe('Ada Lovelace');
   });
 });
 

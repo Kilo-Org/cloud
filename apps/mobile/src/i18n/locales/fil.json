@@ -5040,7 +5040,6 @@
     "rangePicker": "Saklaw ng panahon",
     "range90d": "90 araw",
     "metricPicker": "Sukatan ng chart",
-    "chartA11y": "{{metric}} bawat araw",
     "avgCostPerRequest": "Avg na gastos / kahilingan",
     "topModels": "Nangungunang mga model",
     "topFeatures": "Nangungunang mga feature",
@@ -5120,7 +5119,34 @@
     "activeUsers": "Mga aktibong user",
     "activeBots": "Mga aktibong bot",
     "activeBotsCount_one": "+ {{displayCount}} na bot",
-    "activeBotsCount_other": "+ {{displayCount}} mga bot"
+    "activeBotsCount_other": "+ {{displayCount}} mga bot",
+    "periodPicker": "Panahon",
+    "period1y": "Nakaraang taon",
+    "granularityPicker": "Antas ng detalye",
+    "granularity": {
+      "day": "Araw"
+    },
+    "costBasisPicker": "Batayan ng gastos",
+    "costBasis": {
+      "cost": "Gastos na sinisingil",
+      "market": "Pagtatantya sa market"
+    },
+    "metrics": {
+      "marketCost": "Tinatayang gastos sa market",
+      "costPerRequest": "Gastos / kahilingan",
+      "marketCostPerRequest": "Tinatayang gastos sa market / kahilingan",
+      "tokensPerRequest": "Mga token / kahilingan",
+      "errorRate": "Rate ng error",
+      "avgLatencyMs": "Avg na latency",
+      "avgGenerationTimeMs": "Avg na tagal ng pagbuo",
+      "cacheHitRatio": "Ratio ng cache hit",
+      "outputInputRatio": "Ratio ng output / input"
+    },
+    "legendA11y": "Serye ng chart",
+    "seriesOther": "Iba pa ({{count}})",
+    "chartA11yPeriod": "{{metric}} bawat {{granularity}}",
+    "seriesOther_one": "Iba pa ({{count}})",
+    "seriesOther_other": "Iba pa ({{count}})}}"
   },
   "integrations": {
     "title": "Mga Integration",

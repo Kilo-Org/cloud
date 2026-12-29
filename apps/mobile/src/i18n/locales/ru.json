@@ -5230,7 +5230,6 @@
     "rangePicker": "Период",
     "range90d": "90 дней",
     "metricPicker": "Показатель графика",
-    "chartA11y": "{{metric}} по дням",
     "avgCostPerRequest": "Ср. стоимость запроса",
     "topModels": "Топ моделей",
     "topFeatures": "Топ функций",
@@ -5312,7 +5311,36 @@
     "activeBotsCount_one": "+ {{displayCount}} бот",
     "activeBotsCount_few": "+ {{displayCount}} бота",
     "activeBotsCount_many": "+ {{displayCount}} ботов",
-    "activeBotsCount_other": "+ {{displayCount}} ботов"
+    "activeBotsCount_other": "+ {{displayCount}} ботов",
+    "periodPicker": "Период",
+    "period1y": "Последний год",
+    "granularityPicker": "Детализация",
+    "granularity": {
+      "day": "День"
+    },
+    "costBasisPicker": "Основа расчёта стоимости",
+    "costBasis": {
+      "cost": "Начисленная стоимость",
+      "market": "Рыночная оценка"
+    },
+    "metrics": {
+      "marketCost": "Расчётная рыночная стоимость",
+      "costPerRequest": "Стоимость / запрос",
+      "marketCostPerRequest": "Расчётная рыночная стоимость / запрос",
+      "tokensPerRequest": "Токены / запрос",
+      "errorRate": "Доля ошибок",
+      "avgLatencyMs": "Ср. задержка",
+      "avgGenerationTimeMs": "Ср. время генерации",
+      "cacheHitRatio": "Доля попаданий в кэш",
+      "outputInputRatio": "Отношение вывода ко вводу"
+    },
+    "legendA11y": "Серии графика",
+    "seriesOther": "Прочее ({{count}})",
+    "chartA11yPeriod": "{{metric}} за интервал «{{granularity}}»",
+    "seriesOther_one": "Прочее ({{count}})",
+    "seriesOther_few": "Прочее ({{count}})",
+    "seriesOther_many": "Прочее ({{count}})",
+    "seriesOther_other": "Прочее ({{count}})"
   },
   "integrations": {
     "title": "Интеграции",

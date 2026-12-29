@@ -95,6 +95,11 @@ vi.mock('@/components/usage/usage-breakdown-list', () => ({
 vi.mock('@/components/usage/usage-filters-bar', () => ({ UsageFiltersBar: 'UsageFiltersBar' }));
 vi.mock('@/components/usage/usage-filter-sheet', () => ({ UsageFilterSheet: 'UsageFilterSheet' }));
 vi.mock('@/components/ui/configure-row', () => ({ ConfigureRow: 'ConfigureRow' }));
+vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
+vi.mock('@/lib/hooks/use-theme-colors', () => ({
+  useThemeColors: () => ({ mutedForeground: '#6F6A61' }),
+}));
+vi.mock('@/components/ui/menu-sheet', () => ({ MenuSheet: 'MenuSheet' }));
 vi.mock('@/components/ui/row-group', () => ({ RowGroup: 'RowGroup' }));
 vi.mock('react-native', () => ({ View: 'View' }));
 
@@ -681,6 +686,31 @@ describe('UsageContent breakdown sections', () => {
   });
 });
 
+function pickerButton(
+  renderer: Awaited<ReturnType<typeof renderWithProviders>>['renderer'],
+  label: string,
+  value: string
+) {
+  const expected = i18n.t('ssh.field.value', { label, value });
+  return renderer.root.find(
+    node => Object.is(node.type, 'Button') && node.props.accessibilityLabel === expected
+  );
+}
+
+function choosePickerOption(
+  renderer: Awaited<ReturnType<typeof renderWithProviders>>['renderer'],
+  { label, value, index }: { label: string; value: string; index: number }
+) {
+  const button = pickerButton(renderer, label, value);
+  act(() => {
+    (button.props.onPress as () => void)();
+  });
+  const menu = renderer.root.findByType('MenuSheet');
+  act(() => {
+    (menu.props.onSelect as (selectedIndex: number) => void)(index);
+  });
+}
+
 describe('UsageContent detailed breakdown entry', () => {
   it('hands off the selected range and active dimension filters', async () => {
     usage.calls = [];
@@ -688,13 +718,10 @@ describe('UsageContent detailed breakdown entry', () => {
     const { renderer, unmount } = await renderWithProviders(
       createElement(UsageContent, { scope: { kind: 'personal' }, onOpenBreakdown })
     );
-    const rangePicker = renderer.root.find(
-      node =>
-        Object.is(node.type, 'SegmentedControl') &&
-        node.props.accessibilityLabel === i18n.t('usage.rangePicker')
-    );
-    act(() => {
-      (rangePicker.props.onChange as (value: string) => void)('7d');
+    choosePickerOption(renderer, {
+      label: i18n.t('usage.periodPicker'),
+      value: i18n.t('spendAlerts.window30d'),
+      index: 2,
     });
     const sheet = renderer.root.findByType('UsageFilterSheet');
     act(() => {
@@ -772,13 +799,10 @@ describe('UsageContent view switcher', () => {
     ).toHaveLength(1);
     expect(usage.calls.at(-1)?.[4]).toBe(false);
 
-    const rangePicker = renderer.root.find(
-      node =>
-        Object.is(node.type, 'SegmentedControl') &&
-        node.props.accessibilityLabel === i18n.t('usage.rangePicker')
-    );
-    act(() => {
-      (rangePicker.props.onChange as (value: string) => void)('30d');
+    choosePickerOption(renderer, {
+      label: i18n.t('usage.periodPicker'),
+      value: i18n.t('spendAlerts.window30d'),
+      index: 3,
     });
     expect(usage.calls.at(-1)?.[1]).toBe('30d');
     expect(usage.calls.at(-1)?.[4]).toBe(false);
@@ -787,6 +811,136 @@ describe('UsageContent view switcher', () => {
       (viewTabs.props.onChange as (value: string) => void)('usage');
     });
     expect(usage.calls.at(-1)?.[4]).toBe(true);
+    unmount();
+  });
+});
+
+describe('UsageContent trend controls', () => {
+  it('offers every period, metric and cost basis and forwards the selected options', async () => {
+    usage.calls = [];
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+    const periodButton = pickerButton(
+      renderer,
+      i18n.t('usage.periodPicker'),
+      i18n.t('spendAlerts.window30d')
+    );
+    act(() => {
+      (periodButton.props.onPress as () => void)();
+    });
+    const periodMenu = renderer.root.findByType('MenuSheet');
+    expect((periodMenu.props.options as { label: string }[]).map(option => option.label)).toEqual([
+      i18n.t('chat.conversationList.today'),
+      i18n.t('chat.conversationList.yesterday'),
+      i18n.t('spendAlerts.window7d'),
+      i18n.t('spendAlerts.window30d'),
+      i18n.t('usage.period1y'),
+    ]);
+    act(() => {
+      (periodMenu.props.onSelect as (index: number) => void)(0);
+    });
+    expect(usage.calls.at(-1)?.[1]).toBe('today');
+    expect(usage.calls.at(-1)?.[5]).toMatchObject({ granularity: 'hour', costSource: 'cost' });
+    expect(
+      pickerButton(
+        renderer,
+        i18n.t('usage.granularityPicker'),
+        i18n.t('usage.breakdown.columnHour')
+      )
+    ).toBeDefined();
+
+    choosePickerOption(renderer, {
+      label: i18n.t('usage.costBasisPicker'),
+      value: i18n.t('usage.costBasis.cost'),
+      index: 1,
+    });
+    expect(usage.calls.at(-1)?.[5]).toMatchObject({ costSource: 'market' });
+    expect(
+      pickerButton(renderer, i18n.t('usage.metricPicker'), i18n.t('usage.metrics.marketCost'))
+    ).toBeDefined();
+
+    choosePickerOption(renderer, {
+      label: i18n.t('usage.metricPicker'),
+      value: i18n.t('usage.metrics.marketCost'),
+      index: 7,
+    });
+    expect(usage.calls.at(-1)?.[2]).toBe('errorRate');
+    unmount();
+  });
+
+  it('offers Group by dimensions and resets user grouping when the scope loses it', async () => {
+    usage.calls = [];
+    const orgWide = {
+      kind: 'organization' as const,
+      organizationId: 'org-1',
+      orgWide: true,
+    };
+    const { renderer, queryClient, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: orgWide })
+    );
+    const groupButton = pickerButton(
+      renderer,
+      i18n.t('usage.breakdown.groupBy'),
+      i18n.t('usage.breakdown.columnDate')
+    );
+    act(() => {
+      (groupButton.props.onPress as () => void)();
+    });
+    const menu = renderer.root.findByType('MenuSheet');
+    expect((menu.props.options as { label: string }[]).map(option => option.label)).toEqual([
+      i18n.t('usage.breakdown.columnDate'),
+      i18n.t('usage.filters.dimensions.feature'),
+      i18n.t('common.model'),
+      i18n.t('todos.listSettings.mode'),
+      i18n.t('agentChat.contextUsage.provider'),
+      i18n.t('agentChat.sessionFilter.project'),
+      i18n.t('agentChat.messageDetails.roleUser'),
+    ]);
+    act(() => {
+      (menu.props.onSelect as (index: number) => void)(6);
+    });
+    expect(usage.calls.at(-1)?.[5]).toMatchObject({ splitBy: 'user' });
+
+    act(() => {
+      renderer.update(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(UsageContent, {
+            scope: { kind: 'organization', organizationId: 'org-1', orgWide: false },
+          })
+        )
+      );
+    });
+    expect((usage.calls.at(-1)?.[5] as { splitBy?: string } | undefined)?.splitBy).toBeUndefined();
+    expect(
+      pickerButton(
+        renderer,
+        i18n.t('usage.breakdown.groupBy'),
+        i18n.t('usage.breakdown.columnDate')
+      )
+    ).toBeDefined();
+    unmount();
+  });
+
+  it('omits User from Group by when the scope has no user dimension', async () => {
+    usage.calls = [];
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+    const groupButton = pickerButton(
+      renderer,
+      i18n.t('usage.breakdown.groupBy'),
+      i18n.t('usage.breakdown.columnDate')
+    );
+    act(() => {
+      (groupButton.props.onPress as () => void)();
+    });
+    const menu = renderer.root.findByType('MenuSheet');
+    expect((menu.props.options as { label: string }[]).map(option => option.label)).not.toContain(
+      i18n.t('agentChat.messageDetails.roleUser')
+    );
     unmount();
   });
 });

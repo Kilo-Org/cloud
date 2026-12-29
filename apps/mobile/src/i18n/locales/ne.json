@@ -5040,7 +5040,6 @@
     "rangePicker": "समय अवधि",
     "range90d": "९० दिन",
     "metricPicker": "चार्ट मेट्रिक",
-    "chartA11y": "प्रति दिन {{metric}}",
     "avgCostPerRequest": "औसत लागत / अनुरोध",
     "topModels": "शीर्ष मोडेलहरू",
     "topFeatures": "शीर्ष सुविधाहरू",
@@ -5120,7 +5119,34 @@
     "activeUsers": "सक्रिय प्रयोगकर्ताहरू",
     "activeBots": "सक्रिय बोटहरू",
     "activeBotsCount_one": "+ {{displayCount}} बोट",
-    "activeBotsCount_other": "+ {{displayCount}} बोटहरू"
+    "activeBotsCount_other": "+ {{displayCount}} बोटहरू",
+    "periodPicker": "अवधि",
+    "period1y": "विगत वर्ष",
+    "granularityPicker": "ग्रान्युलारिटी",
+    "granularity": {
+      "day": "दिन"
+    },
+    "costBasisPicker": "लागत आधार",
+    "costBasis": {
+      "cost": "बिल गरिएको लागत",
+      "market": "बजार अनुमान"
+    },
+    "metrics": {
+      "marketCost": "अनुमानित बजार लागत",
+      "costPerRequest": "लागत / अनुरोध",
+      "marketCostPerRequest": "अनुमानित बजार लागत / अनुरोध",
+      "tokensPerRequest": "टोकनहरू / अनुरोध",
+      "errorRate": "त्रुटि दर",
+      "avgLatencyMs": "औसत विलम्बता",
+      "avgGenerationTimeMs": "औसत उत्पादन समय",
+      "cacheHitRatio": "क्यास हिट अनुपात",
+      "outputInputRatio": "आउटपुट / इनपुट अनुपात"
+    },
+    "legendA11y": "चार्ट श्रृंखला",
+    "seriesOther": "अन्य ({{count}})",
+    "chartA11yPeriod": "प्रति {{granularity}} {{metric}}",
+    "seriesOther_one": "अन्य ({{count}})",
+    "seriesOther_other": "अन्य ({{count}})"
   },
   "integrations": {
     "title": "एकीकरणहरू",

@@ -5230,7 +5230,6 @@
     "rangePicker": "Časovno obdobje",
     "range90d": "90 dni",
     "metricPicker": "Metrika grafa",
-    "chartA11y": "{{metric}} na dan",
     "avgCostPerRequest": "Povp. strošek / zahtevo",
     "topModels": "Najpogostejši modeli",
     "topFeatures": "Najpogostejše funkcije",
@@ -5312,7 +5311,36 @@
     "activeBotsCount_one": "+ {{displayCount}} robot",
     "activeBotsCount_two": "+ {{displayCount}} robota",
     "activeBotsCount_few": "+ {{displayCount}} roboti",
-    "activeBotsCount_other": "+ {{displayCount}} robotov"
+    "activeBotsCount_other": "+ {{displayCount}} robotov",
+    "periodPicker": "Obdobje",
+    "period1y": "Zadnje leto",
+    "granularityPicker": "Časovna enota",
+    "granularity": {
+      "day": "Dan"
+    },
+    "costBasisPicker": "Osnova stroškov",
+    "costBasis": {
+      "cost": "Zaračunani stroški",
+      "market": "Tržna ocena"
+    },
+    "metrics": {
+      "marketCost": "Ocenjeni tržni stroški",
+      "costPerRequest": "Strošek / zahtevo",
+      "marketCostPerRequest": "Ocenjeni tržni strošek / zahtevo",
+      "tokensPerRequest": "Žetoni / zahtevo",
+      "errorRate": "Stopnja napak",
+      "avgLatencyMs": "Povp. zakasnitev",
+      "avgGenerationTimeMs": "Povp. čas generiranja",
+      "cacheHitRatio": "Delež zadetkov v predpomnilniku",
+      "outputInputRatio": "Razmerje izhoda / vhoda"
+    },
+    "legendA11y": "Serije grafa",
+    "seriesOther": "Drugo ({{count}})",
+    "chartA11yPeriod": "{{metric}} / {{granularity}}",
+    "seriesOther_one": "Drugo ({{count}})",
+    "seriesOther_two": "Drugo ({{count}})",
+    "seriesOther_few": "Drugo ({{count}})",
+    "seriesOther_other": "Drugo ({{count}})"
   },
   "integrations": {
     "title": "Integracije",

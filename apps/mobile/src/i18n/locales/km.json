@@ -4952,7 +4952,6 @@
     "rangePicker": "រយៈពេល",
     "range90d": "90 ថ្ងៃ",
     "metricPicker": "រង្វាស់គំនូសតាង",
-    "chartA11y": "{{metric}} ក្នុងមួយថ្ងៃ",
     "avgCostPerRequest": "ចំណាយមធ្យម / សំណើ",
     "topModels": "ម៉ូដែលកំពូល",
     "topFeatures": "មុខងារកំពូល",
@@ -5031,7 +5030,33 @@
     "unattributed": "មិនបានកំណត់ប្រភព",
     "activeUsers": "អ្នកប្រើប្រាស់សកម្ម",
     "activeBots": "បុតសកម្ម",
-    "activeBotsCount_other": "+ {{displayCount}} បុត"
+    "activeBotsCount_other": "+ {{displayCount}} បុត",
+    "periodPicker": "រយៈពេល",
+    "period1y": "ឆ្នាំកន្លងទៅ",
+    "granularityPicker": "កម្រិតលម្អិត",
+    "granularity": {
+      "day": "ថ្ងៃ"
+    },
+    "costBasisPicker": "មូលដ្ឋានចំណាយ",
+    "costBasis": {
+      "cost": "ចំណាយដែលបានចេញវិក័យប័ត្រ",
+      "market": "ការប៉ាន់ស្មានទីផ្សារ"
+    },
+    "metrics": {
+      "marketCost": "ចំណាយទីផ្សារប៉ាន់ស្មាន",
+      "costPerRequest": "ចំណាយ / សំណើ",
+      "marketCostPerRequest": "ចំណាយទីផ្សារប៉ាន់ស្មាន / សំណើ",
+      "tokensPerRequest": "តូខេន / សំណើ",
+      "errorRate": "អត្រាកំហុស",
+      "avgLatencyMs": "ភាពយឺតមធ្យម",
+      "avgGenerationTimeMs": "ពេលវេលាបង្កើតមធ្យម",
+      "cacheHitRatio": "សមាមាត្រប៉ះឃ្លាំងសម្ងាត់",
+      "outputInputRatio": "សមាមាត្រលទ្ធផល / បញ្ចូល"
+    },
+    "legendA11y": "ស៊េរីគំនូសតាង",
+    "seriesOther": "ផ្សេងទៀត ({{count}})",
+    "chartA11yPeriod": "{{metric}} ក្នុងមួយ{{granularity}}",
+    "seriesOther_other": "ផ្សេងទៀត ({{count}})"
   },
   "integrations": {
     "title": "ការរួមបញ្ចូល",

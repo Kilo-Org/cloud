@@ -521,15 +521,15 @@ describe('createExtensionAgentSessionManager', () => {
         cloud_agent_session_id: null,
         session_id: SESSION_ID,
       });
-      const listQuery = vi.fn(async ({ sessionId }: { sessionId: KiloSessionId }) => ({
-        sessions:
-          sessionId === SESSION_ID
-            ? [
-                { capabilities: { attachments: true }, id: SESSION_ID },
-                { capabilities: { attachments: false }, id: otherId },
-              ]
-            : [{ id: otherId }, { id: SESSION_ID }],
-      }));
+      const listQuery = vi
+        .fn()
+        .mockResolvedValueOnce({
+          sessions: [
+            { capabilities: { attachments: true }, id: SESSION_ID },
+            { capabilities: { attachments: false }, id: otherId },
+          ],
+        })
+        .mockResolvedValueOnce({ sessions: [{ id: otherId }, { id: SESSION_ID }] });
       trpc.activeSessions.list.query = listQuery as never;
       createExtensionAgentSessionManager({ ...makeDefaultOptions(), trpcClient: trpc as never });
 

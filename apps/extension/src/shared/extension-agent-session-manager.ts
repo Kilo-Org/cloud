@@ -621,7 +621,13 @@ class ExtensionSessionLookup {
     const trackInFlight = !forceRefresh && signal === undefined;
     const { epoch } = this;
     const token = Symbol('active-sessions-request');
-    const request = this.trackActiveSessionsRequest(query, epoch, token, cacheKey, sessionId);
+    const request = this.trackActiveSessionsRequest({
+      cacheKey,
+      epoch,
+      query,
+      sessionId,
+      token,
+    });
     if (trackInFlight) {
       (this.activeInFlight ??= new Map<string, InFlightRequest<ActiveSessionsResult>>()).set(
         cacheKey,
@@ -656,13 +662,19 @@ class ExtensionSessionLookup {
     });
   }
 
-  private async trackActiveSessionsRequest(
-    query: Promise<ActiveSessionsResult>,
-    epoch: number,
-    token: symbol,
-    cacheKey: string,
-    sessionId: KiloSessionId
-  ): Promise<ActiveSessionsResult> {
+  private async trackActiveSessionsRequest({
+    cacheKey,
+    epoch,
+    query,
+    sessionId,
+    token,
+  }: {
+    cacheKey: string;
+    epoch: number;
+    query: Promise<ActiveSessionsResult>;
+    sessionId: KiloSessionId;
+    token: symbol;
+  }): Promise<ActiveSessionsResult> {
     try {
       const result = filterActiveSessionsForSession(await query, sessionId);
       if (epoch === this.epoch) {

@@ -5,6 +5,7 @@ import {
   CANONICAL_REPOSITORY,
   CANONICAL_WORKFLOW_PATH,
   collectEvidence,
+  collectSuiteNodes,
   decideAdmission,
   decideLatestAdmitted,
   firstParentChainFromGit,
@@ -503,6 +504,27 @@ export async function closure(http, shas, found, paged) {
         /^c\d+$/.test(key)
       ).length;
       check(call.returnedPositions === page.length, 'incomplete-page');
+      const post = async (text, variables) => {
+        const record = {};
+        const follow = await http.graph(text, variables, record);
+        call.cost = (call.cost ?? 0) + (record.cost ?? 0);
+        const tipOid = follow?.repository?.ref?.target?.oid;
+        check(isSha(tipOid), 'inaccessible-main-ref');
+        call.tipMoved ||= tipOid !== shas[0];
+        row.tipMoved ||= call.tipMoved;
+        return follow;
+      };
+      for (const [index, sha] of page.entries()) {
+        const commit = data.repository['c' + index];
+        if (commit?.checkSuites?.pageInfo?.hasNextPage) {
+          const nodes = await collectSuiteNodes(post, sha, commit, shas[0]);
+          commit.checkSuites = {
+            nodes,
+            totalCount: nodes.length,
+            pageInfo: { hasNextPage: false, endCursor: null },
+          };
+        }
+      }
       const counts = compare(data, page, found.workflow, found.runs, false);
       for (const field of Object.keys(counts)) row[field] += counts[field];
     });

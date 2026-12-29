@@ -1471,7 +1471,32 @@ test('a commit with 290 suites is paged through and compared in full', async () 
   assert.equal(evidence.counts.graphqlRequests, 4);
 });
 
-test('a disagreeing second suite page fails closed', async () => {
+test('a suite total that changes between pages restarts and converges', async () => {
+  const green = run(C, 'success');
+  const rows = [run(D, null, { status: 'queued' }), green];
+  let drifted = false;
+  const api = adapter(
+    rows,
+    path => {
+      assert.ok(path.endsWith(`/runs/${green.id}/attempts/1/jobs`));
+      return { total_count: 2, jobs: green.jobs };
+    },
+    {
+      noiseSuites: { [D]: 100 },
+      onGraphql(data, query) {
+        if (!drifted && query.includes('after:$cursor')) {
+          drifted = true;
+          data.repository.c0.checkSuites.totalCount += 1;
+        }
+      },
+    }
+  );
+  const evidence = await api.collect({ sha: C });
+  assert.equal(admit(C, [], { evidence }).kind, 'admitted');
+  assert.equal(evidence.counts.restarts, 1);
+});
+
+test('an invalid suite total on a follow-up page is a hard evidence error', async () => {
   const green = run(C, 'success');
   const rows = [run(D, null, { status: 'queued' }), green];
   const api = adapter(
@@ -1483,7 +1508,7 @@ test('a disagreeing second suite page fails closed', async () => {
     {
       noiseSuites: { [D]: 100 },
       onGraphql(data, query) {
-        if (query.includes('after:$cursor')) data.repository.c0.checkSuites.totalCount += 1;
+        if (query.includes('after:$cursor')) data.repository.c0.checkSuites.totalCount = 'many';
       },
     }
   );
@@ -1693,6 +1718,127 @@ test('full discovery pages stop at a baseline at 250 with nothing green before i
   assert.equal(decision.kind, 'held');
   assert.equal(decision.reason, 'no-admitted-sha-on-main-first-parent-chain');
   assert.equal(evidence.counts.restRequests, 4);
+});
+
+test('a repeated suite id across pages fails closed even when the count matches', async () => {
+  const green = run(C, 'success');
+  const rows = [run(D, null, { status: 'queued' }), green];
+  const api = adapter(
+    rows,
+    path => {
+      assert.ok(path.endsWith(`/runs/${green.id}/attempts/1/jobs`));
+      return { total_count: 2, jobs: green.jobs };
+    },
+    {
+      noiseSuites: { [D]: 100 },
+      onGraphql(data, query) {
+        if (query.includes('after:$cursor')) {
+          const nodes = data.repository.c0.checkSuites.nodes;
+          nodes[0] = { ...nodes[0], id: `N${D.slice(0, 6)}x0` };
+        }
+      },
+    }
+  );
+  await assert.rejects(api.collect({ sha: C }), /suites-incomplete/);
+});
+
+test('a canonical red suite on the second suite page restarts and never admits', async () => {
+  const green = run(C, 'success');
+  const rows = [run(D, null, { status: 'queued' }), green];
+  const api = adapter(
+    rows,
+    path => {
+      assert.ok(path.endsWith(`/runs/${green.id}/attempts/1/jobs`));
+      return { total_count: 2, jobs: green.jobs };
+    },
+    {
+      noiseSuites: { [D]: 100 },
+      onGraphql(data, query) {
+        if (query.includes('after:$cursor')) {
+          data.repository.c0.checkSuites.nodes = [
+            {
+              id: 'SZ9',
+              branch: { name: 'main' },
+              status: 'COMPLETED',
+              conclusion: 'FAILURE',
+              workflowRun: {
+                id: 'RZ9',
+                event: 'push',
+                runAttempt: 1,
+                workflow: { id: 'W4242' },
+              },
+            },
+          ];
+        }
+      },
+    }
+  );
+  await assert.rejects(api.collect({ sha: C }), /run-window-changed/);
+});
+
+test('a short suite node list with hasNextPage false is an evidence error', async () => {
+  const green = run(D, 'success');
+  const api = adapter(
+    [green],
+    path => {
+      assert.ok(path.endsWith('/jobs'));
+      return { total_count: 2, jobs: green.jobs };
+    },
+    {
+      onGraphql(data, query) {
+        if (query.includes('checkSuites')) data.repository.c0.checkSuites.totalCount = 5;
+      },
+    }
+  );
+  await assert.rejects(api.collect({ sha: D }), /suites-incomplete/);
+});
+
+test('a pending hold with post-cut drift runs the closure and restarts', async () => {
+  const rows = [run(D, null, { status: 'queued' }), run(C, null, { status: 'queued' })];
+  let closings = 0;
+  const api = adapter(rows, () => assert.fail('no jobs are needed'), {
+    onGraphql(data, query) {
+      if (!query.includes('checkSuites') || query.includes('after:$cursor')) return;
+      closings++;
+      if (closings === 1) {
+        const suite = data.repository.c0.checkSuites.nodes[0];
+        suite.status = 'COMPLETED';
+        suite.conclusion = 'FAILURE';
+      }
+    },
+  });
+  const evidence = await api.collect({ sha: C });
+  const decision = admit(C, [], { evidence });
+  assert.equal(decision.kind, 'held');
+  assert.equal(decision.reason, 'main-run-pending');
+  assert.equal(evidence.counts.restarts, 1);
+});
+
+test('a red tip settles without a GraphQL zero-check query for older cancelled runs', async () => {
+  const cancelled = run(C, 'cancelled', { jobs: [] });
+  const rows = [run(D, 'failure'), cancelled, run(B, 'success')];
+  const api = adapter(rows, () => assert.fail('no jobs are needed'), {
+    beforeGraphql(body) {
+      if (body.query.includes('checkRuns')) throw new Error('graphql down');
+    },
+  });
+  const evidence = await api.collect();
+  const decision = decideLatestAdmitted({ mode: 'enforce', evidence });
+  assert.equal(decision.kind, 'held');
+  assert.equal(decision.reason, 'newer-or-equal-main-run-is-red');
+  assert.equal(evidence.counts.graphqlRequests, 0);
+  assert.equal(evidence.counts.restRequests, 2);
+});
+
+test('a chain of exactly 301 commits without a target is covered, not exhausted', async () => {
+  const chain = deepChain(301);
+  const rows = chain.map(sha => run(sha, null, { status: 'queued' }));
+  const api = adapter(rows, () => assert.fail('no jobs are needed'), { total: 2500 });
+  const evidence = await api.collect({ firstParentChain: chain });
+  const decision = decideLatestAdmitted({ mode: 'enforce', evidence });
+  assert.equal(decision.kind, 'held');
+  assert.equal(decision.reason, 'no-admitted-sha-on-main-first-parent-chain');
+  assert.equal(evidence.counts.coveredPositions, 301);
 });
 
 test('the adapter fails closed on incomplete pages, foreign hosts and non-200 responses', async () => {

@@ -492,7 +492,9 @@ async function discoverRuns(get, workflow, positions, bound) {
 async function zeroCheckRunIds(post, groups, chain, bound) {
   const candidates = [];
   for (let i = 0; i <= bound; i++) {
-    for (const run of groups.get(chain[i]) ?? []) {
+    const group = groups.get(chain[i]) ?? [];
+    if (group.some(run => BLOCKING_CONCLUSIONS.has(run.conclusion))) break;
+    for (const run of group) {
       if (run.conclusion === 'cancelled' && run.run_attempt === 1) candidates.push(run);
     }
   }
@@ -594,43 +596,54 @@ function suitePageQuery(sha) {
   }}`;
 }
 
+export async function collectSuiteNodes(post, sha, commit, chainTip) {
+  const suites = commit?.checkSuites;
+  if (!Array.isArray(suites?.nodes) || typeof suites?.pageInfo?.hasNextPage !== 'boolean') {
+    throw new Error('github-graphql-suites-incomplete');
+  }
+  const nodes = [...suites.nodes];
+  const total = suites.totalCount;
+  if (!Number.isSafeInteger(total) || total < nodes.length) {
+    throw new Error('github-graphql-suites-incomplete');
+  }
+  let hasNextPage = suites.pageInfo.hasNextPage;
+  let cursor = suites.pageInfo.endCursor;
+  while (hasNextPage) {
+    if (typeof cursor !== 'string' || !cursor) {
+      throw new Error('github-graphql-suites-incomplete');
+    }
+    const next = await post(suitePageQuery(sha), { cursor });
+    checkRef(next?.repository, chainTip);
+    const follow = next?.repository?.c0;
+    if (follow?.oid !== sha) throw new Error('github-graphql-commit-invalid');
+    const followSuites = follow?.checkSuites;
+    if (
+      !Array.isArray(followSuites?.nodes) ||
+      typeof followSuites?.pageInfo?.hasNextPage !== 'boolean'
+    ) {
+      throw new Error('github-graphql-suites-incomplete');
+    }
+    if (!Number.isSafeInteger(followSuites.totalCount)) {
+      throw new Error('github-graphql-suites-incomplete');
+    }
+    if (followSuites.totalCount !== total) throw new WindowChanged('github-api-run-window-changed');
+    nodes.push(...followSuites.nodes);
+    hasNextPage = followSuites.pageInfo.hasNextPage;
+    cursor = followSuites.pageInfo.endCursor;
+  }
+  if (nodes.length !== total) throw new Error('github-graphql-suites-incomplete');
+  if (new Set(nodes.map(node => node?.id)).size !== total) {
+    throw new Error('github-graphql-suites-incomplete');
+  }
+  return nodes;
+}
+
 async function comparePage(post, data, page, chainTip, workflow, groupedWindow) {
   checkRef(data?.repository, chainTip);
   for (const [index, sha] of page.entries()) {
     const commit = data.repository['c' + index];
     if (commit?.oid !== sha) throw new Error('github-graphql-commit-invalid');
-    const suites = commit?.checkSuites;
-    if (!Array.isArray(suites?.nodes) || typeof suites?.pageInfo?.hasNextPage !== 'boolean') {
-      throw new Error('github-graphql-suites-incomplete');
-    }
-    const nodes = [...suites.nodes];
-    const total = suites.totalCount;
-    if (!Number.isSafeInteger(total) || total < nodes.length) {
-      throw new Error('github-graphql-suites-incomplete');
-    }
-    let hasNextPage = suites.pageInfo.hasNextPage;
-    let cursor = suites.pageInfo.endCursor;
-    while (hasNextPage) {
-      if (typeof cursor !== 'string' || !cursor) {
-        throw new Error('github-graphql-suites-incomplete');
-      }
-      const next = await post(suitePageQuery(sha), { cursor });
-      checkRef(next?.repository, chainTip);
-      const follow = next?.repository?.c0;
-      if (follow?.oid !== sha) throw new Error('github-graphql-commit-invalid');
-      const followSuites = follow?.checkSuites;
-      if (
-        !Array.isArray(followSuites?.nodes) ||
-        typeof followSuites?.pageInfo?.hasNextPage !== 'boolean' ||
-        followSuites.totalCount !== total
-      ) {
-        throw new Error('github-graphql-suites-incomplete');
-      }
-      nodes.push(...followSuites.nodes);
-      hasNextPage = followSuites.pageInfo.hasNextPage;
-      cursor = followSuites.pageInfo.endCursor;
-    }
-    if (nodes.length !== total) throw new Error('github-graphql-suites-incomplete');
+    const nodes = await collectSuiteNodes(post, sha, commit, chainTip);
     compareSuites(sha, nodes, workflow, groupedWindow);
   }
 }
@@ -663,7 +676,7 @@ async function readWindow(get, post, workflow, chain, sha, baselineSha) {
       decision = decidePosition(group, candidate);
     }
   }
-  if (!decision && bound === MAX_POSITIONS - 1 && wanted > bound) {
+  if (!decision && bound === MAX_POSITIONS - 1 && wanted > bound && chain.length > MAX_POSITIONS) {
     throw new Error('deploy-window-exhausted');
   }
   if (decision?.reason === 'newer-or-equal-main-run-is-red') {

@@ -167,8 +167,67 @@ test('single-query timeouts do not hide other failures or invalidate complete pa
   assert.deepEqual(failed.diagnostics, result.diagnostics);
 });
 
+test('a throwing second page stays incomplete even when the final tip read succeeds', async () => {
+  const shas = positions.slice(0, 51);
+  shas[50] = 'invalid';
+  const http = client('fixture', {}, false, async (_, options) => {
+    const { query } = JSON.parse(options.body);
+    const repository = { ref: { target: { oid: shas[0] } } };
+    for (const [index, oid] of shas.slice(0, 50).entries()) {
+      if (query.includes(oid))
+        repository['c' + index] = { oid, checkSuites: fixture().repository.c1.checkSuites };
+    }
+    return response('graphql', { data: { repository, rateLimit: { cost: 1 } } });
+  });
+  const result = await closure(http, shas, { workflow, runs: [] }, true);
+  assert.equal(result.complete, false);
+  assert.equal(result.calls[0].complete, true);
+  assert.equal(result.calls[1].error, 'invalid-commit-window');
+  assert.equal(result.calls[1].complete, false);
+  assert.equal(result.calls.at(-1).refetch, true);
+  assert.equal(result.calls.at(-1).complete, true);
+  assert.equal(result.requests, 2);
+});
+
+test('an empty window cannot claim complete coverage', async () => {
+  const http = client('fixture', {}, false, async () =>
+    response('graphql', { data: { repository: fixture().repository, rateLimit: { cost: 1 } } })
+  );
+  for (const paged of [true, false]) {
+    const result = await closure(http, [], { workflow, runs: [] }, paged);
+    assert.equal(result.complete, false);
+    assert.equal(result.error, 'invalid-commit-window');
+  }
+});
+
+test('invalid single windows and cross-page duplicates cannot produce evidence', async () => {
+  const http = client('fixture', {}, false, async (_, options) => {
+    const repository = { ref: { target: { oid: positions[0] } } };
+    if (JSON.parse(options.body).query.includes('checkSuites')) {
+      for (const [i, oid] of positions.slice(0, 50).entries()) {
+        repository['c' + i] = { oid, checkSuites: fixture().repository.c1.checkSuites };
+      }
+    }
+    return response('graphql', { data: { repository, rateLimit: { cost: 1 } } });
+  });
+  const found = { workflow, runs: [] };
+  const invalid = await closure(http, ['invalid'], found, false);
+  assert.equal(invalid.complete, false);
+  assert.equal(invalid.requests, 0);
+  assert.equal(invalid.calls[0].error, 'invalid-commit-window');
+  const repeated = await closure(http, [...positions.slice(0, 50), positions[0]], found, true);
+  assert.equal(repeated.complete, false);
+  assert.equal(repeated.calls[1].error, 'invalid-commit-window');
+  const excess = await closure(http, [positions[0]], found, false);
+  assert.equal(excess.complete, false);
+  assert.equal(excess.calls[0].error, 'incomplete-page');
+  assert.throws(() => compare(fixture(), [], workflow, [], false), /invalid-commit-window/);
+  assert.throws(() => checkCounts({ nodes: [] }, []), /incomplete-check-counts/);
+});
+
 test('a 54-suite commit includes the last CI receipt and tolerates in-flight movement', async () => {
   const data = fixture();
+  delete data.repository.c1;
   const foreign = Array.from({ length: 53 }, (_, index) => ({
     id: 's' + index,
     workflowRun: { id: 'r' + index, event: 'push', workflow: { id: 'foreign' } },
@@ -304,6 +363,22 @@ test('the 100th cancelled suite can provide the only zero-job sample', async () 
     { jobs: 0, checks: 0, started: false },
     { jobs: 1, checks: 1, started: true },
   ]);
+});
+
+test('a failed attempt lookup preserves the cancellation sample without claiming zero jobs', async () => {
+  const report = { cancellations: {} };
+  const http = {
+    rest: async path => {
+      if (path.includes('status=cancelled')) return { total_count: 1, workflow_runs: [mainRun] };
+      throw new Error('lookup failed');
+    },
+    graph: async () => ({ nodes: [fixture().suite] }),
+  };
+  await assert.rejects(
+    cancellations(http, report, { path: 'runs?', workflow: ci }),
+    /lookup failed/
+  );
+  assert.deepEqual(report.cancellations.samples, [{ jobs: null, checks: 0, started: null }]);
 });
 
 test('the 15-second per-request deadline aborts a hung fetch', async t => {

@@ -331,14 +331,17 @@ async function discovery(http, chain) {
 // https://api.github.com/apps/github-actions
 const githubActionsAppId = 15368;
 
-export function closingQuery(shas) {
+function commitWindow(shas) {
+  const positions = new Set(shas);
   check(
-    shas.length > 0 &&
-      shas.length <= 301 &&
-      new Set(shas).size === shas.length &&
-      shas.every(isSha),
+    shas.length > 0 && shas.length <= 301 && positions.size === shas.length && shas.every(isSha),
     'invalid-commit-window'
   );
+  return positions;
+}
+
+export function closingQuery(shas) {
+  commitWindow(shas);
   return `query { rateLimit { cost } repository(owner:"Kilo-Org",name:"cloud") {
     ref(qualifiedName:"refs/heads/main"){target{oid}}
     ${shas.map((sha, i) => `c${i}:object(oid:"${sha}"){... on Commit {...Evidence}}`).join('\n')}
@@ -353,7 +356,7 @@ export function compare(data, shas, workflow, runs, requireTip = true) {
   const repository = data?.repository;
   check(isSha(repository?.ref?.target?.oid), 'inaccessible-main-ref');
   if (requireTip) check(repository.ref.target.oid === shas[0], 'main-tip-changed');
-  const positions = new Set(shas);
+  const positions = commitWindow(shas);
   const expected = new Map(
     runs.filter(run => positions.has(run.head_sha)).map(run => [run.node_id, run])
   );
@@ -425,7 +428,7 @@ const checkQuery = `query($ids:[ID!]!){rateLimit{cost} nodes(ids:$ids){... on Ch
 
 export function checkCounts(data, sample) {
   check(
-    Array.isArray(data?.nodes) && data.nodes.length === sample.length,
+    sample.length > 0 && Array.isArray(data?.nodes) && data.nodes.length === sample.length,
     'incomplete-check-counts'
   );
   return sample.map((run, i) => {
@@ -469,9 +472,22 @@ export async function closure(http, shas, found, paged) {
     activeChanges: 0,
     tipMoved: false,
   };
-  const pageSize = paged ? 50 : shas.length;
+  if (shas.length === 0 || shas.length > 301) {
+    return {
+      ...row,
+      calls,
+      complete: false,
+      error: 'invalid-commit-window',
+      requests: 0,
+      cost: null,
+      seconds: elapsed(start),
+    };
+  }
+  const pageSize = paged ? 50 : 301;
+  const requiredPages = Math.ceil(shas.length / pageSize);
+  const seen = new Set();
+  let completedPages = 0;
   const query = async (text, call) => {
-    calls.push(call);
     const data = await http.graph(text, {}, call);
     const tip = data?.repository?.ref?.target?.oid;
     check(isSha(tip), 'inaccessible-main-ref');
@@ -482,15 +498,26 @@ export async function closure(http, shas, found, paged) {
   for (let offset = 0; offset < shas.length; offset += pageSize) {
     const page = shas.slice(offset, offset + pageSize);
     const call = { offset, positions: page.length };
+    calls.push(call);
     await measure(call, async () => {
+      for (const sha of page) {
+        check(!seen.has(sha), 'invalid-commit-window');
+        seen.add(sha);
+      }
       const data = await query(closingQuery(page), call);
+      call.returnedPositions = Object.keys(data.repository).filter(key =>
+        /^c\d+$/.test(key)
+      ).length;
+      check(call.returnedPositions === page.length, 'incomplete-page');
       const counts = compare(data, page, found.workflow, found.runs, false);
       for (const field of Object.keys(counts)) row[field] += counts[field];
     });
     if (!call.complete) break;
+    completedPages++;
   }
+  const tip = { refetch: true };
   if (paged) {
-    const tip = { refetch: true };
+    calls.push(tip);
     await measure(tip, async () => {
       await query(tipQuery, tip);
     });
@@ -500,7 +527,7 @@ export async function closure(http, shas, found, paged) {
   row.cost = calls.every(c => c.cost !== undefined)
     ? calls.reduce((sum, c) => sum + c.cost, 0)
     : null;
-  row.complete = calls.every(c => c.complete);
+  row.complete = completedPages === requiredPages && (!paged || tip.complete);
   row.calls = calls;
   return row;
 }
@@ -557,6 +584,8 @@ export async function cancellations(http, report, discovery) {
   for (const i of selected) {
     if (i < 0) continue;
     const run = candidates[i];
+    const sample = { jobs: null, checks: counts[i], started: null };
+    samples.push(sample);
     const path = `/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=30&page=`;
     const ids = new Set();
     let started = false,
@@ -593,12 +622,13 @@ export async function cancellations(http, report, discovery) {
       }
       if (ids.size === total) break;
     }
-    samples.push({ jobs: total, checks: counts[i], started });
+    sample.jobs = total;
+    sample.started = started;
     if (samples.length === 12 || (samples.some(s => s.started) && samples.some(s => !s.started)))
       break;
   }
   check(
-    samples.every(s => s.jobs === s.checks),
+    samples.length > 0 && samples.every(s => s.jobs === s.checks),
     'cancelled-job-count-mismatch'
   );
   check(
@@ -643,7 +673,7 @@ async function runMain(http, report) {
   }
   check(sample.length === 3, 'too-few-control-samples');
   report.access = await permissions(http, sample);
-  const access = Object.values(report.access).every(r => r.complete);
+  const access = report.access.suites.complete && report.access.checks.complete;
   appendFileSync(process.env.GITHUB_OUTPUT, `sample=${JSON.stringify({ sample, access })}\n`);
   report.closures = [];
   for (const size of sizes) {
@@ -673,7 +703,7 @@ export function assess(report) {
     const paged = row.form === 'paged';
     if (!row.complete) {
       const failures = row.calls.filter(call => !call.complete).map(call => call.error);
-      const codes = [...new Set(failures)].join(', ');
+      const codes = row.error ?? ([...new Set(failures)].join(', ') || 'incomplete-coverage');
       const target = paged ? required : diagnostics;
       target.push(`${row.form} ${row.size}: ${codes}`);
     }

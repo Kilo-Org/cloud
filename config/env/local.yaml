@@ -58,6 +58,16 @@ vars:
           kind: url
           service: auto-routing
 
+  LOCAL_WEB_MANUAL_REQUEST_CLASSIFICATION_ENABLED:
+    description: Enable manual request classification against local fixtures.
+    dev: 'false'
+    targets:
+      - target: local:web
+        as: MANUAL_REQUEST_CLASSIFICATION_ENABLED
+        only: [dev]
+        localDerivation:
+          kind: override
+
   LOCAL_WEB_AUTO_ROUTING_BENCHMARK_WORKER_URL:
     description: Local Auto-Routing Benchmark Worker URL for Next.js dev server.
     dev: http://localhost:8814

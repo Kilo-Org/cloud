@@ -10,6 +10,7 @@ import {
   STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE,
   STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
   STS_AUTO_ROUTING_DECIDE,
+  STS_AUTO_ROUTING_CLASSIFY,
 } from '@kilocode/sts-contracts';
 
 /**
@@ -18,6 +19,7 @@ import {
  */
 export type AutoRoutingSenderRoute =
   | 'decide'
+  | 'classify'
   | 'adminRead'
   | 'adminWrite'
   | 'benchmarkRoutingTablesRead'
@@ -64,6 +66,7 @@ function routeEntry<R extends AutoRoutingReceiver, S extends ServiceTokenRequest
  */
 export const AUTO_ROUTING_SENDER_ROUTES = {
   decide: routeEntry('auto-routing', STS_AUTO_ROUTING_DECIDE),
+  classify: routeEntry('auto-routing', STS_AUTO_ROUTING_CLASSIFY),
   adminRead: routeEntry('auto-routing', STS_AUTO_ROUTING_ADMIN_READ),
   adminWrite: routeEntry('auto-routing', STS_AUTO_ROUTING_ADMIN_WRITE),
   benchmarkRoutingTablesRead: routeEntry(

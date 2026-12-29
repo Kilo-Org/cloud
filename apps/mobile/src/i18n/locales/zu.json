@@ -3879,6 +3879,12 @@
       "permissionDenied": "Ngumnikazi wenhlangano, umlawuli noma umphathi wokukhokha kuphela ongaphatha amathimba angaphansi.",
       "roleInChildTeam": "{{role}} ethimbeni elingaphansi",
       "title": "Amathimba angaphansi"
+    },
+    "companyDomain": {
+      "label": "Isizinda senkampani",
+      "placeholder": "isb. acme.com",
+      "invalidDomain": "Sicela ufake isizinda esivumelekile (isb. acme.com)",
+      "clear": "Sula isizinda"
     }
   },
   "authErrors": {

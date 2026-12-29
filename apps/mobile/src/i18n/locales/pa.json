@@ -3879,6 +3879,12 @@
       "permissionDenied": "ਸਿਰਫ਼ ਸੰਸਥਾ ਦਾ ਮਾਲਕ, ਐਡਮਿਨ ਜਾਂ ਬਿਲਿੰਗ ਮੈਨੇਜਰ ਹੀ ਚਾਈਲਡ ਟੀਮਾਂ ਦਾ ਪ੍ਰਬੰਧਨ ਕਰ ਸਕਦਾ ਹੈ।",
       "roleInChildTeam": "ਚਾਈਲਡ ਟੀਮ ਵਿੱਚ {{role}}",
       "title": "ਚਾਈਲਡ ਟੀਮਾਂ"
+    },
+    "companyDomain": {
+      "label": "ਕੰਪਨੀ ਡੋਮੇਨ",
+      "placeholder": "ਉਦਾਹਰਨ ਲਈ acme.com",
+      "invalidDomain": "ਕਿਰਪਾ ਕਰਕੇ ਇੱਕ ਵੈਧ ਡੋਮੇਨ ਦਾਖਲ ਕਰੋ (ਉਦਾਹਰਨ ਲਈ acme.com)",
+      "clear": "ਡੋਮੇਨ ਸਾਫ਼ ਕਰੋ"
     }
   },
   "authErrors": {

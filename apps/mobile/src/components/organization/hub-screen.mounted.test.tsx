@@ -10,7 +10,7 @@
 import { readFileSync } from 'node:fs';
 
 import { ORGANIZATION_NAME_MAX_LENGTH } from '@kilocode/app-shared/organizations';
-import { createElement, isValidElement } from 'react';
+import { createElement, isValidElement, type ReactNode } from 'react';
 import { act, type TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -49,11 +49,22 @@ const openAppShellHandoffMock = vi.hoisted(() => vi.fn());
 const kiloPassQuery = vi.hoisted(() => ({ enabled: [] as boolean[] }));
 const membersQuery = vi.hoisted(() => ({
   data: undefined as
-    | { parent_organization_id: string | null; settings: { minimum_balance?: number } }
+    | {
+        parent_organization_id: string | null;
+        settings: { minimum_balance?: number };
+        company_domain?: string | null;
+      }
     | undefined,
   isLoading: false,
   isError: false,
   refetch: vi.fn(),
+}));
+const companyDomainMutation = vi.hoisted(() => ({
+  mutate: vi.fn(),
+  reset: vi.fn(),
+  isPending: false,
+  isError: false,
+  error: null as unknown,
 }));
 // The membership read settles offline (`SETTLE_WHILE_OFFLINE`), so the screen's
 // offline wording reads the committed connectivity state; the harness carries it.
@@ -105,7 +116,10 @@ vi.mock('@/lib/hooks/use-organization-queries', () => ({
 }));
 
 vi.mock('@/lib/hooks/use-organization-mutations', () => ({
-  useOrganizationMutations: () => ({ rename: { mutateAsync: vi.fn() } }),
+  useOrganizationMutations: () => ({
+    rename: { mutateAsync: vi.fn() },
+    updateCompanyDomain: companyDomainMutation,
+  }),
 }));
 
 // The hub obeys the Profile tab's hide-balance preference; this suite pins both
@@ -194,6 +208,10 @@ vi.mock('@/components/organization/org-usage-stats', () => ({ OrgUsageStats: 'Or
 // test; this suite asserts which plan state the hub hands it.
 vi.mock('@/components/organization/plan-refusal', () => ({
   OrganizationPlanRefusal: 'OrganizationPlanRefusal',
+}));
+
+vi.mock('@/components/organization/company-domain-sheet', () => ({
+  CompanyDomainSheet: 'CompanyDomainSheet',
 }));
 
 vi.mock('@/components/organization/organization-boundary', () => ({
@@ -346,10 +364,15 @@ beforeEach(() => {
   openExternalUrlMock.mockClear();
   openAppShellHandoffMock.mockClear();
   kiloPassQuery.enabled = [];
-  membersQuery.data = { parent_organization_id: null, settings: {} };
+  membersQuery.data = { parent_organization_id: null, settings: {}, company_domain: null };
   membersQuery.isError = false;
   connectivity.value = 'online';
   membersQuery.refetch.mockClear();
+  companyDomainMutation.mutate.mockReset();
+  companyDomainMutation.reset.mockReset();
+  companyDomainMutation.isPending = false;
+  companyDomainMutation.isError = false;
+  companyDomainMutation.error = null;
 });
 
 describe('Organization hub card', () => {
@@ -1437,6 +1460,185 @@ describe('Organization hub Kilo Pass icon tile', () => {
     const tokens = tileClass(renderer.root).split(/\s+/).filter(Boolean);
     expect(tokens).toContain('bg-warn-tile-bg');
     expect(tokens).toContain('border-warn-tile-border');
+    unmount();
+  });
+});
+
+describe('Organization hub company domain', () => {
+  function companyDomainRow(renderer: TestRenderer.ReactTestRenderer) {
+    const row = renderer.root
+      .findAllByType('KvRow')
+      .find(node => node.props.label === i18n.t('organization.companyDomain.label'));
+    if (!row) {
+      throw new Error('company domain row not rendered');
+    }
+    return row;
+  }
+
+  function companyDomainSheet(renderer: TestRenderer.ReactTestRenderer) {
+    const sheet = renderer.root.findAllByType('CompanyDomainSheet')[0];
+    if (!sheet) {
+      throw new Error('company domain sheet not rendered');
+    }
+    return sheet;
+  }
+
+  it('shows the stored domain to every member with no edit affordance for a member', async () => {
+    boundary.role = 'member';
+    membersQuery.data = {
+      parent_organization_id: null,
+      settings: {},
+      company_domain: 'acme.com',
+    };
+
+    const { renderer, unmount } = await renderHub();
+
+    const row = companyDomainRow(renderer);
+    expect(row.props.value).toBe('acme.com');
+    expect(row.props.onPress).toBeUndefined();
+    expect(row.props.trailing).toBeUndefined();
+    expect(row.props.disabled).toBeUndefined();
+    expect(companyDomainSheet(renderer).props.visible).toBe(false);
+    unmount();
+  });
+
+  it('shows Not set when the organization stores no domain', async () => {
+    const { renderer, unmount } = await renderHub();
+
+    const row = companyDomainRow(renderer);
+    expect(row.props.value).toBe(i18n.t('codeReviewer.overview.notSet'));
+    expect(row.props.valueTone).toBe('muted');
+    unmount();
+  });
+
+  it('reserves a Skeleton in the value slot while the membership payload loads', async () => {
+    membersQuery.data = undefined;
+    membersQuery.isError = false;
+
+    const { renderer, unmount } = await renderHub();
+
+    const row = companyDomainRow(renderer);
+    expect(isValidElement(row.props.valueContent as ReactNode)).toBe(true);
+    expect((row.props.valueContent as { type?: string }).type).toBe('Skeleton');
+    expect(row.props.onPress).toBeUndefined();
+    unmount();
+  });
+
+  it('shows the offline-aware error and retries the membership read', async () => {
+    membersQuery.data = undefined;
+    membersQuery.isError = true;
+    connectivity.value = 'offline';
+
+    const { renderer, unmount } = await renderHub();
+
+    const row = companyDomainRow(renderer);
+    expect(row.props.value).toBe(i18n.t('queryError.offlineTitle'));
+    expect(typeof row.props.onPress).toBe('function');
+    act(() => {
+      (row.props.onPress as () => void)();
+    });
+    expect(membersQuery.refetch).toHaveBeenCalledOnce();
+    unmount();
+  });
+
+  it('shows the generic membership failure when the device is online', async () => {
+    membersQuery.data = undefined;
+    membersQuery.isError = true;
+    connectivity.value = 'online';
+
+    const { renderer, unmount } = await renderHub();
+
+    expect(companyDomainRow(renderer).props.value).toBe(i18n.t('common.somethingWentWrong'));
+    unmount();
+  });
+
+  it('opens the edit sheet for a billing role and submits the cleared or changed value', async () => {
+    membersQuery.data = {
+      parent_organization_id: null,
+      settings: {},
+      company_domain: 'acme.com',
+    };
+
+    const { renderer, unmount } = await renderHub();
+    const row = companyDomainRow(renderer);
+    expect(typeof row.props.onPress).toBe('function');
+    expect(row.props.trailing).toBeDefined();
+    act(() => {
+      (row.props.onPress as () => void)();
+    });
+
+    const sheet = companyDomainSheet(renderer);
+    expect(sheet.props).toMatchObject({
+      visible: true,
+      storedDomain: 'acme.com',
+      planEnded: false,
+      pending: false,
+      errorMessage: null,
+    });
+
+    act(() => {
+      (sheet.props.onSubmit as (value: string | null) => void)('new.example');
+    });
+    expect(companyDomainMutation.mutate).toHaveBeenCalledWith(
+      { company_domain: 'new.example' },
+      expect.objectContaining({ onSuccess: expect.any(Function) })
+    );
+    const options = companyDomainMutation.mutate.mock.calls[0]?.[1] as
+      | { onSuccess?: () => void }
+      | undefined;
+    act(() => {
+      options?.onSuccess?.();
+    });
+    expect(companyDomainSheet(renderer).props.visible).toBe(false);
+    unmount();
+  });
+
+  it('passes the mutation error into the sheet and clears it when closing', async () => {
+    membersQuery.data = {
+      parent_organization_id: null,
+      settings: {},
+      company_domain: 'acme.com',
+    };
+    companyDomainMutation.isError = true;
+    companyDomainMutation.error = new Error('boom');
+    companyDomainMutation.isPending = true;
+
+    const { renderer, unmount } = await renderHub();
+    const row = companyDomainRow(renderer);
+    act(() => {
+      (row.props.onPress as () => void)();
+    });
+    const sheet = companyDomainSheet(renderer);
+    expect(sheet.props.errorMessage).toBe(i18n.t('common.somethingWentWrong'));
+    expect(sheet.props.pending).toBe(true);
+    act(() => {
+      (sheet.props.onDraftChange as () => void)();
+    });
+    expect(companyDomainMutation.reset).toHaveBeenCalledOnce();
+    act(() => {
+      (sheet.props.onClose as () => void)();
+    });
+    expect(companyDomainMutation.reset).toHaveBeenCalledTimes(2);
+    expect(companyDomainSheet(renderer).props.visible).toBe(false);
+    unmount();
+  });
+
+  it('keeps the row disabled and the sheet closed when the plan has ended', async () => {
+    boundary.role = 'owner';
+    boundary.isTrialExpiredForEnforcement = true;
+    membersQuery.data = {
+      parent_organization_id: null,
+      settings: {},
+      company_domain: 'acme.com',
+    };
+
+    const { renderer, unmount } = await renderHub();
+
+    const row = companyDomainRow(renderer);
+    expect(row.props.disabled).toBe(true);
+    expect(row.props.onPress).toBeUndefined();
+    expect(row.props.trailing).toBeUndefined();
+    expect(companyDomainSheet(renderer).props.visible).toBe(false);
     unmount();
   });
 });

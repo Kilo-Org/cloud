@@ -3879,6 +3879,12 @@
       "permissionDenied": "یوازې د سازمان مالک، مدیر یا د بلونو مدیر کولی شي فرعي ډلې مدیریت کړي.",
       "roleInChildTeam": "{{role}} په فرعي ډله کې",
       "title": "فرعي ډلې"
+    },
+    "companyDomain": {
+      "label": "د شرکت ډومېن",
+      "placeholder": "لکه acme.com",
+      "invalidDomain": "مهرباني وکړئ یو سم ډومېن ولیکئ (لکه acme.com)",
+      "clear": "ډومېن پاک کړئ"
     }
   },
   "authErrors": {

@@ -4019,6 +4019,12 @@
       "permissionDenied": "Podrejene ekipe lahko upravlja samo lastnik organizacije, skrbnik ali skrbnik obračunavanja.",
       "roleInChildTeam": "{{role}} v podrejeni ekipi",
       "title": "Podrejene ekipe"
+    },
+    "companyDomain": {
+      "label": "Domena podjetja",
+      "placeholder": "npr. acme.com",
+      "invalidDomain": "Vnesite veljavno domeno (npr. acme.com)",
+      "clear": "Počisti domeno"
     }
   },
   "authErrors": {

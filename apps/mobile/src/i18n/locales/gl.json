@@ -3879,6 +3879,12 @@
       "permissionDenied": "Só un propietario, administrador ou xestor de facturación dunha organización pode xestionar equipos fillos.",
       "roleInChildTeam": "{{role}} no equipo fillo",
       "title": "Equipos fillos"
+    },
+    "companyDomain": {
+      "label": "Dominio da empresa",
+      "placeholder": "p. ex. acme.com",
+      "invalidDomain": "Introduce un dominio válido (p. ex. acme.com)",
+      "clear": "Limpar dominio"
     }
   },
   "authErrors": {

@@ -3806,6 +3806,12 @@
       "permissionDenied": "조직의 소유자, 관리자 또는 결제 관리자만 하위 팀을 관리할 수 있습니다.",
       "roleInChildTeam": "하위 팀의 {{role}}",
       "title": "하위 팀"
+    },
+    "companyDomain": {
+      "label": "회사 도메인",
+      "placeholder": "예: acme.com",
+      "invalidDomain": "유효한 도메인을 입력하세요 (예: acme.com)",
+      "clear": "도메인 지우기"
     }
   },
   "feedback": {

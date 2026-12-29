@@ -19,8 +19,10 @@ type MutationOptions = {
 };
 
 // useOrganizationMutations registers its mutations in this order:
-// rename, invite, updateMember, removeMember, deleteInvite, updateMinimumBalanceAlert.
+// rename, invite, updateMember, removeMember, deleteInvite, updateMinimumBalanceAlert,
+// setChildMemberships, updateCompanyDomain.
 const capturedMutations: (MutationOptions | null)[] = [];
+const updateCompanyDomainMutate = vi.hoisted(() => vi.fn());
 const invalidateQueriesMock = vi.fn();
 const getQueryDataMock = vi.fn();
 const getQueryStateMock = vi.fn();
@@ -107,6 +109,7 @@ vi.mock('@/lib/trpc', () => ({
       settings: {
         updateMinimumBalanceAlert: { mutate: vi.fn() },
       },
+      updateCompanyDomain: { mutate: updateCompanyDomainMutate },
     },
   },
 }));
@@ -125,13 +128,14 @@ describe('useOrganizationMutations (generation guard + scope)', () => {
     reconcileFirstPageMock.mockReset();
     role.canManageBilling = false;
     role.action = undefined;
+    updateCompanyDomainMutate.mockReset();
   });
 
   afterEach(() => {
     vi.clearAllMocks();
   });
 
-  it('scopes all five optimistic mutations and leaves invite unscoped', () => {
+  it('scopes all optimistic mutations and leaves invite unscoped', () => {
     useOrganizationMutations(ORG_ID);
     const expectedScope = { id: `organization:${ORG_ID}` };
     // rename
@@ -146,6 +150,10 @@ describe('useOrganizationMutations (generation guard + scope)', () => {
     expect(capturedMutations[4]?.scope).toEqual(expectedScope);
     // updateMinimumBalanceAlert
     expect(capturedMutations[5]?.scope).toEqual(expectedScope);
+    // setChildMemberships
+    expect(capturedMutations[6]?.scope).toEqual(expectedScope);
+    // updateCompanyDomain
+    expect(capturedMutations[7]?.scope).toEqual(expectedScope);
   });
 
   it('a failing older updateMember does not roll back while a newer one owns the cache', async () => {
@@ -259,6 +267,80 @@ describe('useOrganizationMutations (generation guard + scope)', () => {
     expect(setQueryDataMock).toHaveBeenCalledTimes(2);
     // rename renders inline (no toast).
     expect(toastErrorMock).not.toHaveBeenCalled();
+  });
+
+  it('updateCompanyDomain calls the dedicated procedure with the organization and value', async () => {
+    useOrganizationMutations(ORG_ID);
+    const updateCompanyDomain = capturedMutations[7];
+
+    await updateCompanyDomain?.mutationFn?.({ company_domain: 'new.example' });
+
+    expect(updateCompanyDomainMutate).toHaveBeenCalledWith({
+      organizationId: ORG_ID,
+      company_domain: 'new.example',
+    });
+  });
+
+  it('updateCompanyDomain optimistically writes and rolls back the latest snapshot silently', async () => {
+    const before = { company_domain: 'acme.com', members: [] };
+    getQueryDataMock.mockReturnValue(before);
+    getQueryStateMock.mockReturnValue({ dataUpdatedAt: 3_000 });
+    useOrganizationMutations(ORG_ID);
+    const updateCompanyDomain = capturedMutations[7];
+
+    const context = await updateCompanyDomain?.onMutate?.({ company_domain: 'new.example' });
+    expect(setQueryDataMock).toHaveBeenCalledWith(
+      ['organizations', 'withMembers', { organizationId: ORG_ID }],
+      expect.any(Function),
+      { updatedAt: 3_000 }
+    );
+    const optimisticUpdate = setQueryDataMock.mock.calls[0]?.[1] as
+      | ((old: typeof before) => unknown)
+      | undefined;
+    expect(optimisticUpdate?.(before)).toEqual({
+      company_domain: 'new.example',
+      members: [],
+    });
+
+    setQueryDataMock.mockClear();
+    updateCompanyDomain?.onError?.(new Error('boom'), { company_domain: 'new.example' }, context);
+    expect(setQueryDataMock).toHaveBeenCalledTimes(1);
+    const rollback = setQueryDataMock.mock.calls[0]?.[1] as
+      | ((old: typeof before | undefined) => unknown)
+      | undefined;
+    expect(rollback?.(undefined)).toBe(before);
+    expect(toastErrorMock).not.toHaveBeenCalled();
+  });
+
+  it('updateCompanyDomain: a failing older write does not roll back while a newer write owns the cache', async () => {
+    getQueryDataMock.mockReturnValue({ company_domain: 'acme.com', members: [] });
+    useOrganizationMutations(ORG_ID);
+    const updateCompanyDomain = capturedMutations[7];
+    const older = await updateCompanyDomain?.onMutate?.({ company_domain: 'older.example' });
+    const newer = await updateCompanyDomain?.onMutate?.({ company_domain: 'newer.example' });
+
+    setQueryDataMock.mockClear();
+    updateCompanyDomain?.onError?.(new Error('boom'), { company_domain: 'older.example' }, older);
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+
+    updateCompanyDomain?.onError?.(new Error('boom'), { company_domain: 'newer.example' }, newer);
+    expect(setQueryDataMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('updateCompanyDomain settles through the shared organization invalidation', async () => {
+    useOrganizationMutations(ORG_ID);
+    await capturedMutations[7]?.onSettled?.();
+
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['organizations', 'withMembers', { organizationId: ORG_ID }],
+    });
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['organizations', 'list'],
+    });
+    expect(reconcileFirstPageMock).toHaveBeenCalledWith(queryClientMock, [
+      'organizations.auditLogs.list',
+      ORG_ID,
+    ]);
   });
 
   it('updateMinimumBalanceAlert renders inline (no toast) and rolls back the latest snapshot', async () => {

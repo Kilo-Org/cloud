@@ -3879,6 +3879,12 @@
       "permissionDenied": "ഓർഗനൈസേഷന്റെ ഉടമയ്ക്കോ അഡ്മിനോ ബില്ലിംഗ് മാനേജർക്കോ മാത്രമേ ചൈൽഡ് ടീമുകൾ നിയന്ത്രിക്കാനാകൂ.",
       "roleInChildTeam": "ചൈൽഡ് ടീമിൽ {{role}}",
       "title": "ചൈൽഡ് ടീമുകൾ"
+    },
+    "companyDomain": {
+      "label": "കമ്പനി ഡൊമെയിൻ",
+      "placeholder": "ഉദാ. acme.com",
+      "invalidDomain": "സാധുവായ ഒരു ഡൊമെയിൻ നൽകുക (ഉദാ. acme.com)",
+      "clear": "ഡൊമെയിൻ മായ്ക്കുക"
     }
   },
   "authErrors": {

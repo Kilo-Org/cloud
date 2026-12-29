@@ -3879,6 +3879,12 @@
       "permissionDenied": "فقط مالک سازمان، مدیر یا مدیر صورتحساب می‌تواند تیم‌های فرزند را مدیریت کند.",
       "roleInChildTeam": "{{role}} در تیم فرزند",
       "title": "تیم‌های فرزند"
+    },
+    "companyDomain": {
+      "label": "دامنه شرکت",
+      "placeholder": "مثال: acme.com",
+      "invalidDomain": "لطفاً یک دامنه معتبر وارد کنید (مثال: acme.com)",
+      "clear": "پاک کردن دامنه"
     }
   },
   "authErrors": {

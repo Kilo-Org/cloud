@@ -26,6 +26,11 @@ import Animated, { FadeIn } from 'react-native-reanimated';
 import { AddCreditsRow } from '@/components/add-credits-row';
 import { KiloPassIcon } from '@/components/kilo-pass/kilo-pass-icon';
 import { getOrgTrialHubCaption, seatCountReadout } from '@/components/organization/billing-model';
+import {
+  type CompanyDomainRowState,
+  getCompanyDomainRowState,
+} from '@/components/organization/company-domain-model';
+import { CompanyDomainSheet } from '@/components/organization/company-domain-sheet';
 import { OrganizationBoundary } from '@/components/organization/organization-boundary';
 import {
   getOrgKiloPassRowState,
@@ -157,6 +162,8 @@ export function OrganizationHubScreen({ organizationIdOverride }: OrganizationHu
   const canLinkBilling = useCanLinkExternalPurchase();
   const mutations = useOrganizationMutations(organizationId ?? '');
   const [renameVisible, setRenameVisible] = useState(false);
+  const [companyDomainVisible, setCompanyDomainVisible] = useState(false);
+  const [companyDomainSheetKey, setCompanyDomainSheetKey] = useState(0);
   const { t } = useTranslation();
   // The same preference the Profile credits card obeys. Until the disk read
   // settles the choice is unknown, so the amount stays masked: the hub must
@@ -236,6 +243,16 @@ export function OrganizationHubScreen({ organizationIdOverride }: OrganizationHu
   // exactly as it does for the new-session composer. Only the server's boolean
   // is read; nothing re-derives the plan state from seats or balance.
   const planEnded = org.isTrialExpiredForEnforcement;
+  const canEditCompanyDomain = showMoney && !planEnded;
+  const companyDomainRowState = getCompanyDomainRowState({
+    data: orgWithMembers.data,
+    unavailable: membershipUnavailable,
+    offline: committedConnectivity === 'offline',
+  });
+  const companyDomain = orgWithMembers.data?.company_domain ?? null;
+  const companyDomainError = mutations.updateCompanyDomain.isError
+    ? organizationErrorMessage(mutations.updateCompanyDomain.error, showMoney)
+    : null;
   // The caption speaks the trial's own words on its own line below the plan
   // row — the hub readout, from the boundary row the server already classified
   // — and is absent whenever the trial is not what governs the organization.
@@ -412,6 +429,18 @@ export function OrganizationHubScreen({ organizationIdOverride }: OrganizationHu
               }
               valueFace="text"
             />
+            <CompanyDomainRow
+              state={companyDomainRowState}
+              canEdit={showMoney}
+              planEnded={planEnded}
+              onEdit={() => {
+                setCompanyDomainSheetKey(key => key + 1);
+                setCompanyDomainVisible(true);
+              }}
+              onRetry={() => {
+                void orgWithMembers.refetch();
+              }}
+            />
           </RowGroup>
         </Animated.View>
 
@@ -564,6 +593,37 @@ export function OrganizationHubScreen({ organizationIdOverride }: OrganizationHu
         )}
       </TabScreenScrollView>
 
+      <CompanyDomainSheet
+        key={companyDomainSheetKey}
+        visible={companyDomainVisible && canEditCompanyDomain}
+        storedDomain={companyDomain}
+        planEnded={planEnded}
+        pending={mutations.updateCompanyDomain.isPending}
+        errorMessage={companyDomainError}
+        onDraftChange={() => {
+          if (mutations.updateCompanyDomain.isError) {
+            mutations.updateCompanyDomain.reset();
+          }
+        }}
+        onSubmit={value => {
+          mutations.updateCompanyDomain.mutate(
+            { company_domain: value },
+            {
+              onSuccess: () => {
+                notificationHaptic(Haptics.NotificationFeedbackType.Success);
+                setCompanyDomainVisible(false);
+              },
+            }
+          );
+        }}
+        onClose={() => {
+          if (mutations.updateCompanyDomain.isError) {
+            mutations.updateCompanyDomain.reset();
+          }
+          setCompanyDomainVisible(false);
+        }}
+      />
+
       {renameVisible && (
         <RenameModal
           title={t('organization.hub.renameTitle')}
@@ -588,6 +648,76 @@ export function OrganizationHubScreen({ organizationIdOverride }: OrganizationHu
         />
       )}
     </View>
+  );
+}
+
+type CompanyDomainRowProps = Readonly<{
+  state: CompanyDomainRowState;
+  canEdit: boolean;
+  planEnded: boolean;
+  onEdit: () => void;
+  onRetry: () => void;
+}>;
+
+/** The organization hub's company-domain row, in its loading, error and settled states. */
+export function CompanyDomainRow({
+  state,
+  canEdit,
+  planEnded,
+  onEdit,
+  onRetry,
+}: CompanyDomainRowProps) {
+  const { t } = useTranslation();
+  const label = t('organization.companyDomain.label');
+  if (state.kind === 'loading') {
+    return (
+      <KvRow
+        label={label}
+        value=""
+        valueContent={<Skeleton className="h-4 w-24 rounded bg-muted-soft" />}
+        testID="organization-company-domain-row"
+      />
+    );
+  }
+  if (state.kind === 'error') {
+    const message = state.offline ? t('queryError.offlineTitle') : t('common.somethingWentWrong');
+    const retry = t('common.retry');
+    const errorAccessibilityLabel = [label, message, retry].join('. ');
+    return (
+      <KvRow
+        label={label}
+        value={message}
+        valueFace="text"
+        valueTone="muted"
+        trailing={<Text className="text-xs font-medium text-primary">{retry}</Text>}
+        onPress={onRetry}
+        accessibilityRole="button"
+        accessibilityLabel={errorAccessibilityLabel}
+        testID="organization-company-domain-row"
+      />
+    );
+  }
+  const editable = canEdit && !planEnded;
+  const value = state.domain ?? t('codeReviewer.overview.notSet');
+  const valueAccessibilityLabel = [label, value].join('. ');
+  return (
+    <KvRow
+      label={label}
+      value={value}
+      valueFace="text"
+      valueTone={state.domain === null || planEnded ? 'muted' : 'default'}
+      valueEllipsizeMode="tail"
+      trailing={
+        editable ? (
+          <View className="shrink-0">{renderRowTrailing({ kind: 'chevron' })}</View>
+        ) : undefined
+      }
+      onPress={editable ? onEdit : undefined}
+      disabled={planEnded ? true : undefined}
+      accessibilityRole={editable ? 'button' : undefined}
+      accessibilityLabel={editable ? valueAccessibilityLabel : undefined}
+      testID="organization-company-domain-row"
+    />
   );
 }
 

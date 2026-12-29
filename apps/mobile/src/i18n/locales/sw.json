@@ -3879,6 +3879,12 @@
       "permissionDenied": "Ni mmiliki, msimamizi, au msimamizi wa bili wa shirika pekee anayeweza kusimamia timu ndogo.",
       "roleInChildTeam": "{{role}} katika timu ndogo",
       "title": "Timu ndogo"
+    },
+    "companyDomain": {
+      "label": "Kikoa cha kampuni",
+      "placeholder": "mf. acme.com",
+      "invalidDomain": "Tafadhali ingiza kikoa sahihi (mf. acme.com)",
+      "clear": "Futa kikoa"
     }
   },
   "authErrors": {

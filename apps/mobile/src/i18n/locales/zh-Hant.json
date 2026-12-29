@@ -3808,6 +3808,12 @@
       "permissionDenied": "只有組織擁有者、管理員或帳單管理員可以管理子團隊。",
       "roleInChildTeam": "子團隊中的{{role}}",
       "title": "子團隊"
+    },
+    "companyDomain": {
+      "label": "公司網域",
+      "placeholder": "例如 acme.com",
+      "invalidDomain": "請輸入有效的網域（例如 acme.com）",
+      "clear": "清除網域"
     }
   },
   "feedback": {

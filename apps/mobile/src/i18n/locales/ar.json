@@ -4151,6 +4151,12 @@
       "permissionDenied": "يمكن فقط لمالك المؤسسة أو مشرفها أو مدير الفوترة فيها إدارة الفرق التابعة.",
       "roleInChildTeam": "{{role}} في الفريق التابع",
       "title": "الفرق التابعة"
+    },
+    "companyDomain": {
+      "label": "نطاق الشركة",
+      "placeholder": "مثال: acme.com",
+      "invalidDomain": "يرجى إدخال نطاق صالح (مثال: acme.com)",
+      "clear": "مسح النطاق"
     }
   },
   "feedback": {

@@ -4011,6 +4011,12 @@
       "permissionDenied": "Zespołami podrzędnymi może zarządzać tylko właściciel, administrator lub osoba zarządzająca rozliczeniami organizacji.",
       "roleInChildTeam": "{{role}} w zespole podrzędnym",
       "title": "Zespoły podrzędne"
+    },
+    "companyDomain": {
+      "label": "Domena firmy",
+      "placeholder": "np. acme.com",
+      "invalidDomain": "Wprowadź prawidłową domenę (np. acme.com)",
+      "clear": "Wyczyść domenę"
     }
   },
   "feedback": {

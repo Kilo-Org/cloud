@@ -3808,6 +3808,12 @@
       "permissionDenied": "子チームを管理できるのは、組織のオーナー、管理者、または請求管理者のみです。",
       "roleInChildTeam": "子チームでの{{role}}",
       "title": "子チーム"
+    },
+    "companyDomain": {
+      "label": "会社のドメイン",
+      "placeholder": "例: acme.com",
+      "invalidDomain": "有効なドメインを入力してください（例: acme.com）",
+      "clear": "ドメインをクリア"
     }
   },
   "feedback": {

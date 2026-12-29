@@ -3807,6 +3807,12 @@
       "permissionDenied": "只有组织所有者、管理员或账单管理员才能管理子团队。",
       "roleInChildTeam": "子团队中的{{role}}",
       "title": "子团队"
+    },
+    "companyDomain": {
+      "label": "公司域名",
+      "placeholder": "例如 acme.com",
+      "invalidDomain": "请输入有效的域名（例如 acme.com）",
+      "clear": "清除域名"
     }
   },
   "feedback": {

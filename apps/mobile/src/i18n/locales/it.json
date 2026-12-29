@@ -3941,6 +3941,12 @@
       "permissionDenied": "Solo un proprietario, un amministratore o un responsabile della fatturazione dell'organizzazione può gestire i team figli.",
       "roleInChildTeam": "{{role}} nel team figlio",
       "title": "Team figli"
+    },
+    "companyDomain": {
+      "label": "Dominio aziendale",
+      "placeholder": "es. acme.com",
+      "invalidDomain": "Inserisci un dominio valido (es. acme.com)",
+      "clear": "Cancella dominio"
     }
   },
   "feedback": {

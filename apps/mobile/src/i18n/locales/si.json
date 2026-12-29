@@ -3879,6 +3879,12 @@
       "permissionDenied": "අනු කණ්ඩායම් කළමනාකරණය කළ හැක්කේ සංවිධානයේ හිමිකරුට, පරිපාලකට හෝ බිල්පත් කළමනාකරුට පමණි.",
       "roleInChildTeam": "අනු කණ්ඩායමේ {{role}}",
       "title": "අනු කණ්ඩායම්"
+    },
+    "companyDomain": {
+      "label": "සමාගම් වසම",
+      "placeholder": "උදා. acme.com",
+      "invalidDomain": "කරුණාකර වලංගු වසමක් ඇතුළත් කරන්න (උදා. acme.com)",
+      "clear": "වසම ඉවත් කරන්න"
     }
   },
   "authErrors": {

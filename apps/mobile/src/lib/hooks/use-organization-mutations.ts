@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one hook owns the organization mutation contracts, including company domain updates */
 import {
   hashKey,
   type QueryClient,
@@ -369,6 +370,22 @@ export function useOrganizationMutations(
         onMutationError(error, canManageBilling, billingAction);
       },
       onSettled: invalidateAll,
+      scope: { id: `organization:${organizationId}` },
+    }),
+
+    // onError policy: roll back the onMutate snapshot (latest generation only);
+    // company-domain-sheet renders the error inline while it stays open.
+    updateCompanyDomain: useMutation({
+      // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
+      mutationFn: (input: { company_domain: string | null }) =>
+        trpcClient.organizations.updateCompanyDomain.mutate({
+          organizationId,
+          company_domain: input.company_domain,
+        }),
+      ...optimistic<{ company_domain: string | null }>(
+        (old, input) => ({ ...old, company_domain: input.company_domain }),
+        { silent: true }
+      ),
       scope: { id: `organization:${organizationId}` },
     }),
   };

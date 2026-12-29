@@ -3949,6 +3949,12 @@
       "permissionDenied": "Doar proprietarul, un administrator sau un manager de facturare al organizației poate gestiona echipele subordonate.",
       "roleInChildTeam": "{{role}} în echipa subordonată",
       "title": "Echipe subordonate"
+    },
+    "companyDomain": {
+      "label": "Domeniu companie",
+      "placeholder": "ex. acme.com",
+      "invalidDomain": "Introdu un domeniu valid (ex. acme.com)",
+      "clear": "Șterge domeniul"
     }
   },
   "authErrors": {

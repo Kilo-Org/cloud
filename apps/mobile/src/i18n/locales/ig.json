@@ -3820,6 +3820,12 @@
       "permissionDenied": "Naanị onye nwe òtù, onye nchịkwa ma ọ bụ onye njikwa ịgba ụgwọ nwere ike ijikwa òtù ụmụ.",
       "roleInChildTeam": "{{role}} n'òtù ụmụ",
       "title": "Òtù ụmụ"
+    },
+    "companyDomain": {
+      "label": "Ngalaba ụlọ ọrụ",
+      "placeholder": "dịka acme.com",
+      "invalidDomain": "Biko tinye ngalaba ziri ezi (dịka acme.com)",
+      "clear": "Hichapụ ngalaba"
     }
   },
   "authErrors": {

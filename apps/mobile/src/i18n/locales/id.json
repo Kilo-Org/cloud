@@ -3811,6 +3811,12 @@
       "permissionDenied": "Hanya pemilik, admin, atau manajer penagihan organisasi yang dapat mengelola tim anak.",
       "roleInChildTeam": "{{role}} di tim anak",
       "title": "Tim anak"
+    },
+    "companyDomain": {
+      "label": "Domain perusahaan",
+      "placeholder": "mis. acme.com",
+      "invalidDomain": "Masukkan domain yang valid (mis. acme.com)",
+      "clear": "Hapus domain"
     }
   },
   "feedback": {

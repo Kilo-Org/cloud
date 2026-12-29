@@ -3879,6 +3879,12 @@
       "permissionDenied": "Gareewwan ijoollee kan bulchuu danda'an abbaa dhaabbataa, bulchaa ykn bulchaa kaffaltii qofa.",
       "roleInChildTeam": "{{role}} garee ijoollee keessatti",
       "title": "Gareewwan ijoollee"
+    },
+    "companyDomain": {
+      "label": "Doomeenii dhaabbataa",
+      "placeholder": "fkn. acme.com",
+      "invalidDomain": "Maaloo doomeenii sirrii galchi (fkn. acme.com)",
+      "clear": "Doomeenii haqi"
     }
   },
   "authErrors": {

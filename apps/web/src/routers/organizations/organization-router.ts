@@ -393,6 +393,7 @@ export const organizationsRouter = createTRPCRouter({
     }),
 
   updateCompanyDomain: organizationBillingMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
     .input(
       OrganizationIdInputSchema.extend({
         company_domain: CompanyDomainSchema.nullable(),

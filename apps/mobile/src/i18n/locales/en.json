@@ -3521,6 +3521,12 @@
     "sendFeedback": "Send feedback"
   },
   "organization": {
+    "companyDomain": {
+      "label": "Company domain",
+      "placeholder": "e.g. acme.com",
+      "invalidDomain": "Please enter a valid domain (e.g. acme.com)",
+      "clear": "Clear domain"
+    },
     "auditLog": {
       "title": "Audit log",
       "permissionDenied": "Only an organization owner, admin or billing manager on the Enterprise plan can read its audit log. $t(organization.boundary.accessDeniedDescription)",

@@ -3941,6 +3941,12 @@
       "permissionDenied": "Solo un propietario, administrador o gestor de facturación de una organización puede gestionar los equipos hijos.",
       "roleInChildTeam": "{{role}} en el equipo hijo",
       "title": "Equipos hijos"
+    },
+    "companyDomain": {
+      "label": "Dominio de la empresa",
+      "placeholder": "p. ej., acme.com",
+      "invalidDomain": "Introduce un dominio válido (p. ej., acme.com)",
+      "clear": "Borrar dominio"
     }
   },
   "feedback": {

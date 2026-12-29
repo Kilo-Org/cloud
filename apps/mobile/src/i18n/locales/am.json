@@ -3879,6 +3879,12 @@
       "permissionDenied": "የልጅ ቡድኖችን ማስተዳደር የሚችሉት የድርጅቱ ባለቤት፣ አስተዳዳሪ ወይም የክፍያ አስተዳዳሪ ብቻ ናቸው።",
       "roleInChildTeam": "{{role}} በልጅ ቡድን ውስጥ",
       "title": "የልጅ ቡድኖች"
+    },
+    "companyDomain": {
+      "label": "የኩባንያ ጎራ",
+      "placeholder": "ለምሳሌ acme.com",
+      "invalidDomain": "እባክዎ ትክክለኛ ጎራ ያስገቡ (ለምሳሌ acme.com)",
+      "clear": "ጎራ አጽዳ"
     }
   },
   "authErrors": {

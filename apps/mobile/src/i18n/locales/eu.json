@@ -3879,6 +3879,12 @@
       "permissionDenied": "Erakunde baten jabeak, administratzaileak edo fakturazio-kudeatzaileak soilik kudea ditzake azpitaldeak.",
       "roleInChildTeam": "{{role}} azpitaldean",
       "title": "Azpitaldeak"
+    },
+    "companyDomain": {
+      "label": "Enpresaren domeinua",
+      "placeholder": "adib. acme.com",
+      "invalidDomain": "Sartu baliozko domeinu bat (adib. acme.com)",
+      "clear": "Garbitu domeinua"
     }
   },
   "authErrors": {

@@ -3879,6 +3879,12 @@
       "permissionDenied": "Kaliya milkiilaha ururka, maamulaha ama maareeyaha biilasha ayaa maareyn kara kooxaha hoose.",
       "roleInChildTeam": "{{role}} gudaha kooxda hoose",
       "title": "Kooxaha hoose"
+    },
+    "companyDomain": {
+      "label": "Domainka shirkadda",
+      "placeholder": "tusaale ahaan acme.com",
+      "invalidDomain": "Fadlan geli domain saxan (tusaale ahaan acme.com)",
+      "clear": "Nadiifi domainka"
     }
   },
   "authErrors": {

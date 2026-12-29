@@ -3879,6 +3879,12 @@
       "permissionDenied": "Slegs 'n organisasie-eienaar, -administrateur of -faktureringsbestuurder kan kinderspanne bestuur.",
       "roleInChildTeam": "{{role}} in kinderspan",
       "title": "Kinderspanne"
+    },
+    "companyDomain": {
+      "label": "Maatskappydomein",
+      "placeholder": "bv. acme.com",
+      "invalidDomain": "Voer asseblief 'n geldige domein in (bv. acme.com)",
+      "clear": "Maak domein skoon"
     }
   },
   "authErrors": {

@@ -3879,6 +3879,12 @@
       "permissionDenied": "Ny tompon'ny fikambanana, ny mpitantana na ny mpitantana ny faktiora ihany no afaka mitantana vondrona zana.",
       "roleInChildTeam": "{{role}} ao amin'ny vondrona zana",
       "title": "Vondrona zana"
+    },
+    "companyDomain": {
+      "label": "Sehatry ny orinasa",
+      "placeholder": "ohatra: acme.com",
+      "invalidDomain": "Ampidiro azafady ny sehatra manan-kery (ohatra: acme.com)",
+      "clear": "Fafao ny sehatra"
     }
   },
   "authErrors": {

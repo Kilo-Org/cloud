@@ -3871,6 +3871,12 @@
       "permissionDenied": "Nur Inhaber, Admins oder Abrechnungsmanager einer Organisation können Unterteams verwalten.",
       "roleInChildTeam": "{{role}} im Unterteam",
       "title": "Unterteams"
+    },
+    "companyDomain": {
+      "label": "Unternehmensdomain",
+      "placeholder": "z. B. acme.com",
+      "invalidDomain": "Bitte eine gültige Domain eingeben (z. B. acme.com)",
+      "clear": "Domain entfernen"
     }
   },
   "feedback": {

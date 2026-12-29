@@ -3879,6 +3879,12 @@
       "permissionDenied": "Vetëm pronari, administratori ose menaxheri i faturimit i një organizate mund të menaxhojë ekipet fëmijë.",
       "roleInChildTeam": "{{role}} në ekipin fëmijë",
       "title": "Ekipet fëmijë"
+    },
+    "companyDomain": {
+      "label": "Domeni i kompanisë",
+      "placeholder": "p.sh. acme.com",
+      "invalidDomain": "Ju lutemi shkruani një domen të vlefshëm (p.sh. acme.com)",
+      "clear": "Pastro domenin"
     }
   },
   "authErrors": {

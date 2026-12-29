@@ -4089,6 +4089,12 @@
       "permissionDenied": "Ní féidir ach le húinéir, riarthóir nó bainisteoir billeála eagraíochta foirne linbh a bhainistiú.",
       "roleInChildTeam": "{{role}} i bhfoireann linbh",
       "title": "Foirne linbh"
+    },
+    "companyDomain": {
+      "label": "Fearann na cuideachta",
+      "placeholder": "m.sh. acme.com",
+      "invalidDomain": "Cuir isteach fearann bailí (m.sh. acme.com)",
+      "clear": "Glan an fearann"
     }
   },
   "authErrors": {

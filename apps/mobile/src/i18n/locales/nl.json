@@ -3871,6 +3871,12 @@
       "permissionDenied": "Alleen een eigenaar, beheerder of factuurbeheerder van een organisatie kan subteams beheren.",
       "roleInChildTeam": "{{role}} in subteam",
       "title": "Subteams"
+    },
+    "companyDomain": {
+      "label": "Domein van het bedrijf",
+      "placeholder": "bijv. acme.com",
+      "invalidDomain": "Voer een geldig domein in (bijv. acme.com)",
+      "clear": "Domein wissen"
     }
   },
   "feedback": {

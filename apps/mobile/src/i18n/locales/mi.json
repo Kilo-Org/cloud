@@ -3879,6 +3879,12 @@
       "permissionDenied": "Mā te rangatira, te kaiwhakahaere, te kaiwhakahaere utu rānei o tētahi rōpū anake e taea te whakahaere i ngā kapa tamariki.",
       "roleInChildTeam": "{{role}} i roto i te kapa tamariki",
       "title": "Ngā kapa tamariki"
+    },
+    "companyDomain": {
+      "label": "Rohe kamupene",
+      "placeholder": "hei tauira, acme.com",
+      "invalidDomain": "Tēnā koa, whakaurua he rohe whaimana (hei tauira, acme.com)",
+      "clear": "Ūkui rohe"
     }
   },
   "authErrors": {

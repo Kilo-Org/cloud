@@ -3817,6 +3817,12 @@
       "permissionDenied": "เฉพาะเจ้าขององค์กร ผู้ดูแลระบบ หรือผู้ดูแลการเรียกเก็บเงินเท่านั้นที่จัดการทีมย่อยได้",
       "roleInChildTeam": "{{role}} ในทีมย่อย",
       "title": "ทีมย่อย"
+    },
+    "companyDomain": {
+      "label": "โดเมนของบริษัท",
+      "placeholder": "เช่น acme.com",
+      "invalidDomain": "โปรดป้อนโดเมนที่ถูกต้อง (เช่น acme.com)",
+      "clear": "ล้างโดเมน"
     }
   },
   "authErrors": {

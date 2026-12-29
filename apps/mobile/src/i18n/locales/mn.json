@@ -3879,6 +3879,12 @@
       "permissionDenied": "Охин багуудыг зөвхөн байгууллагын эзэмшигч, админ эсвэл төлбөрийн менежер удирдах боломжтой.",
       "roleInChildTeam": "Охин баг дахь {{role}}",
       "title": "Охин багууд"
+    },
+    "companyDomain": {
+      "label": "Компанийн домэйн",
+      "placeholder": "ж: acme.com",
+      "invalidDomain": "Зөв домэйн оруулна уу (ж: acme.com)",
+      "clear": "Домэйнийг цэвэрлэх"
     }
   },
   "authErrors": {

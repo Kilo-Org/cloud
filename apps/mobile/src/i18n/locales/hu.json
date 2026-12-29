@@ -3879,6 +3879,12 @@
       "permissionDenied": "Az alcsapatokat csak a szervezet tulajdonosa, adminisztrátora vagy számlázási felelőse kezelheti.",
       "roleInChildTeam": "{{role}} alcsapatban",
       "title": "Alcsapatok"
+    },
+    "companyDomain": {
+      "label": "Vállalati domain",
+      "placeholder": "pl. acme.com",
+      "invalidDomain": "Adjon meg egy érvényes domaint (pl. acme.com)",
+      "clear": "Domain törlése"
     }
   },
   "authErrors": {

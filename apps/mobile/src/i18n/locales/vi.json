@@ -3871,6 +3871,12 @@
       "permissionDenied": "Chỉ chủ sở hữu tổ chức, quản trị viên hoặc người quản lý thanh toán mới có thể quản lý nhóm con.",
       "roleInChildTeam": "{{role}} trong nhóm con",
       "title": "Nhóm con"
+    },
+    "companyDomain": {
+      "label": "Tên miền công ty",
+      "placeholder": "vd: acme.com",
+      "invalidDomain": "Vui lòng nhập tên miền hợp lệ (vd: acme.com)",
+      "clear": "Xóa tên miền"
     }
   },
   "feedback": {

@@ -3879,6 +3879,12 @@
       "permissionDenied": "صرف تنظیم کا مالک، منتظم یا بلنگ مینیجر ہی ذیلی ٹیموں کا انتظام کر سکتا ہے۔",
       "roleInChildTeam": "ذیلی ٹیم میں {{role}}",
       "title": "ذیلی ٹیمیں"
+    },
+    "companyDomain": {
+      "label": "کمپنی ڈومین",
+      "placeholder": "مثلاً acme.com",
+      "invalidDomain": "براہ کرم ایک درست ڈومین درج کریں (مثلاً acme.com)",
+      "clear": "ڈومین صاف کریں"
     }
   },
   "authErrors": {

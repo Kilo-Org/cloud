@@ -3871,6 +3871,12 @@
       "permissionDenied": "Alt ekipleri yalnızca bir kuruluş sahibi, yöneticisi veya faturalandırma yöneticisi yönetebilir.",
       "roleInChildTeam": "Alt ekipte {{role}}",
       "title": "Alt ekipler"
+    },
+    "companyDomain": {
+      "label": "Şirket alan adı",
+      "placeholder": "örn. acme.com",
+      "invalidDomain": "Lütfen geçerli bir alan adı girin (örn. acme.com)",
+      "clear": "Alan adını temizle"
     }
   },
   "feedback": {

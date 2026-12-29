@@ -4019,6 +4019,12 @@
       "permissionDenied": "Dukterines komandas gali valdyti tik organizacijos savininkas, administratorius arba atsiskaitymų administratorius.",
       "roleInChildTeam": "{{role}} dukterinėje komandoje",
       "title": "Dukterinės komandos"
+    },
+    "companyDomain": {
+      "label": "Įmonės domenas",
+      "placeholder": "pvz., acme.com",
+      "invalidDomain": "Įveskite galiojantį domeną (pvz., acme.com)",
+      "clear": "Išvalyti domeną"
     }
   },
   "authErrors": {

@@ -4019,6 +4019,12 @@
       "permissionDenied": "Podřízené týmy může spravovat jen vlastník organizace, správce nebo správce fakturace.",
       "roleInChildTeam": "{{role}} v podřízeném týmu",
       "title": "Podřízené týmy"
+    },
+    "companyDomain": {
+      "label": "Doména společnosti",
+      "placeholder": "např. acme.com",
+      "invalidDomain": "Zadejte platnou doménu (např. acme.com)",
+      "clear": "Vymazat doménu"
     }
   },
   "authErrors": {

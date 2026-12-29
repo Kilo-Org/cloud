@@ -60,7 +60,7 @@ export const UTS_ID_TOKEN_JWT_TYPE = 'JWT';
 
 /**
  * Maximum scopes a registered public first-party client can authorize in one grant.
- * Matches the `uts.is_scope_set` PostgreSQL domain upper bound (64).
+ * Matches the `uts.scope_set` PostgreSQL domain upper bound (64, checked by `uts.is_scope_set`).
  */
 export const UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES = 64;
 

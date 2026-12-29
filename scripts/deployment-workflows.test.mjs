@@ -6619,6 +6619,36 @@ test('queued scheduled tick resolves the current origin/main tip and skips alrea
         `::notice::Candidate ${pipeline} changes deploy pipeline files beyond this workflow revision; capping this tick at HEAD so a newer tick deploys it\\.`
       )
     );
+
+    // The frozen workflow also executes cloud-agent-next's deploy scripts, so a
+    // newer candidate touching those scripts (or their shared workspace deps)
+    // must be capped at HEAD the same way.
+    git(repo, 'checkout', '-q', '--detach', second);
+    git(repo, 'push', '-q', '--force', 'origin', `${second}:refs/heads/main`);
+    mkdirSync(join(repo, 'services/cloud-agent-next/scripts'), { recursive: true });
+    writeFileSync(
+      join(repo, 'services/cloud-agent-next/scripts/runtime-base.ts'),
+      'export const base = 1;\n'
+    );
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'cloud-agent-next runtime script change');
+    const runtimeScript = git(repo, 'rev-parse', 'HEAD');
+    git(repo, 'push', '-q', 'origin', 'HEAD:refs/heads/main');
+    git(repo, 'checkout', '-q', '--detach', second);
+    git(repo, 'update-ref', 'refs/remotes/origin/main', second);
+    const cappedRuntime = runGate('schedule', first, runs(runtimeScript, second, first));
+    assert.equal(
+      cappedRuntime.outputs.target_sha,
+      second,
+      'capped at HEAD for a cloud-agent-next deploy script change'
+    );
+    assert.equal(cappedRuntime.outputs.should_deploy, 'true');
+    assert.match(
+      cappedRuntime.stdout,
+      new RegExp(
+        `::notice::Candidate ${runtimeScript} changes deploy pipeline files beyond this workflow revision; capping this tick at HEAD so a newer tick deploys it\\.`
+      )
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

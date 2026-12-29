@@ -180,7 +180,18 @@ jobs:
             # a newer tick (with the new pipeline) deploys the candidate.
             if [ -n "$target_sha" ] && [ "${GITHUB_EVENT_NAME:-}" = schedule ] &&
               [ "$target_sha" != "$(git rev-parse HEAD)" ] &&
-              ! git diff --no-renames --quiet HEAD "$target_sha" -- .github services/github-egress/deploy/aws scripts/ci; then
+              ! git diff --no-renames --quiet HEAD "$target_sha" -- \
+                .github \
+                services/github-egress/deploy/aws \
+                scripts \
+                services/cloud-agent-next/scripts \
+                services/cloud-agent-next/src/shared \
+                services/cloud-agent-next/src/sandbox-control \
+                services/cloud-agent-next/src/kilo/utils.ts \
+                services/cloud-agent-next/package.json \
+                pnpm-lock.yaml \
+                pnpm-workspace.yaml \
+                patches; then
               echo "::notice::Candidate $target_sha changes deploy pipeline files beyond this workflow revision; capping this tick at HEAD so a newer tick deploys it."
               if ! target_sha=$(find_latest_successful_main_push ci.yml HEAD); then
                 exit 1

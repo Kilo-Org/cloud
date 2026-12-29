@@ -4348,6 +4348,13 @@
       "when": 1798473464954,
       "tag": "0620_impact_advocate_registration_attempts_claim_index",
       "breakpoints": true
+    },
+    {
+      "idx": 621,
+      "version": "7",
+      "when": 1798474464954,
+      "tag": "0621_external_side_effect_outbox_pending_claim_index",
+      "breakpoints": true
     }
   ]
 }

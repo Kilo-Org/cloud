@@ -15075,6 +15075,12 @@ export const external_side_effect_outbox = pgTable(
       table.status,
       table.next_attempt_at
     ),
+    // Due claims drain pending rows oldest-first without scanning terminal or
+    // in-flight rows or sorting the pending backlog.
+    index('IDX_external_side_effect_outbox_pending_claim')
+      .on(table.operation, table.created_at, table.id)
+      .where(sql`${table.status} = 'pending'`)
+      .concurrently(),
   ]
 );
 

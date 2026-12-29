@@ -5066,7 +5066,11 @@
     },
     "topProjects": "Enimkasutatud projektid",
     "topUsers": "Enimkasutatud kasutajad",
-    "unattributed": "Omistamata"
+    "unattributed": "Omistamata",
+    "activeUsers": "Aktiivsed kasutajad",
+    "activeBots": "Aktiivsed robotid",
+    "activeBotsCount_one": "+ {{displayCount}} robot",
+    "activeBotsCount_other": "+ {{displayCount}} robotit"
   },
   "integrations": {
     "title": "Integratsioonid",

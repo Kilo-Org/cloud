@@ -4977,7 +4977,10 @@
     },
     "topProjects": "상위 프로젝트",
     "topUsers": "상위 사용자",
-    "unattributed": "귀속되지 않음"
+    "unattributed": "귀속되지 않음",
+    "activeUsers": "활성 사용자",
+    "activeBots": "활성 봇",
+    "activeBotsCount_other": "+ {{displayCount}}개 봇"
   },
   "integrations": {
     "title": "연동",

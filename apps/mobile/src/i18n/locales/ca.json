@@ -5160,7 +5160,12 @@
     },
     "topProjects": "Projectes més usats",
     "topUsers": "Usuaris més actius",
-    "unattributed": "No atribuït"
+    "unattributed": "No atribuït",
+    "activeUsers": "Usuaris actius",
+    "activeBots": "Bots actius",
+    "activeBotsCount_one": "+ {{displayCount}} robot",
+    "activeBotsCount_many": "+ {{displayCount}} robots",
+    "activeBotsCount_other": "+ {{displayCount}} robots"
   },
   "integrations": {
     "title": "Integracions",

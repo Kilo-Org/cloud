@@ -5066,7 +5066,11 @@
     },
     "topProjects": "سرفہرست پروجیکٹس",
     "topUsers": "سرفہرست صارفین",
-    "unattributed": "غیر منسوب"
+    "unattributed": "غیر منسوب",
+    "activeUsers": "فعال صارفین",
+    "activeBots": "فعال بوٹس",
+    "activeBotsCount_one": "+ {{displayCount}} بوٹ",
+    "activeBotsCount_other": "+ {{displayCount}} بوٹس"
   },
   "integrations": {
     "title": "انٹیگریشنز",

@@ -5254,7 +5254,13 @@
     },
     "topProjects": "Nejpoužívanější projekty",
     "topUsers": "Nejpoužívanější uživatelé",
-    "unattributed": "Nepřiřazeno"
+    "unattributed": "Nepřiřazeno",
+    "activeUsers": "Aktivní uživatelé",
+    "activeBots": "Aktivní boti",
+    "activeBotsCount_one": "+ {{displayCount}} robot",
+    "activeBotsCount_few": "+ {{displayCount}} boti",
+    "activeBotsCount_many": "+ {{displayCount}} bota",
+    "activeBotsCount_other": "+ {{displayCount}} botů"
   },
   "integrations": {
     "title": "Integrace",

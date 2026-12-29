@@ -5066,7 +5066,11 @@
     },
     "topProjects": "Yetakchi loyihalar",
     "topUsers": "Yetakchi foydalanuvchilar",
-    "unattributed": "Tayinlanmagan"
+    "unattributed": "Tayinlanmagan",
+    "activeUsers": "Faol foydalanuvchilar",
+    "activeBots": "Faol botlar",
+    "activeBotsCount_one": "+ {{displayCount}} ta bot",
+    "activeBotsCount_other": "+ {{displayCount}} ta bot"
   },
   "integrations": {
     "title": "Integratsiyalar",

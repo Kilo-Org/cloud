@@ -5066,7 +5066,11 @@
     },
     "topProjects": "Amaphrojekthi aphezulu",
     "topUsers": "Abasebenzisi abaphezulu",
-    "unattributed": "Okungabelwe"
+    "unattributed": "Okungabelwe",
+    "activeUsers": "Abasebenzisi abakhuthele",
+    "activeBots": "Amabhothi akhuthele",
+    "activeBotsCount_one": "+ {{displayCount}} ibhothi",
+    "activeBotsCount_other": "+ {{displayCount}} amabhothi"
   },
   "integrations": {
     "title": "Ukuhlanganiswa",

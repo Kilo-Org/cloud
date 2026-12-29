@@ -5066,7 +5066,11 @@
     },
     "topProjects": "ප්‍රමුඛ ව්‍යාපෘති",
     "topUsers": "ප්‍රමුඛ පරිශීලකයින්",
-    "unattributed": "ආරෝපණය නොකළ"
+    "unattributed": "ආරෝපණය නොකළ",
+    "activeUsers": "ක්‍රියාකාරී පරිශීලකයින්",
+    "activeBots": "ක්‍රියාකාරී බොට්ස්",
+    "activeBotsCount_one": "+ {{displayCount}} බොට්",
+    "activeBotsCount_other": "+ {{displayCount}} බොට්ස්"
   },
   "integrations": {
     "title": "ඒකාබද්ධ කිරීම්",

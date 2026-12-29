@@ -5254,7 +5254,13 @@
     },
     "topProjects": "Популярні проєкти",
     "topUsers": "Популярні користувачі",
-    "unattributed": "Без прив’язки"
+    "unattributed": "Без прив’язки",
+    "activeUsers": "Активні користувачі",
+    "activeBots": "Активні боти",
+    "activeBotsCount_one": "+ {{displayCount}} бот",
+    "activeBotsCount_few": "+ {{displayCount}} боти",
+    "activeBotsCount_many": "+ {{displayCount}} ботів",
+    "activeBotsCount_other": "+ {{displayCount}} бота"
   },
   "integrations": {
     "title": "Інтеграції",

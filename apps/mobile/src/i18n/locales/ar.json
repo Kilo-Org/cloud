@@ -5442,7 +5442,15 @@
     },
     "topProjects": "أكثر المشاريع استخدامًا",
     "topUsers": "أكثر المستخدمين استخدامًا",
-    "unattributed": "غير منسوب"
+    "unattributed": "غير منسوب",
+    "activeUsers": "المستخدمون النشطون",
+    "activeBots": "البوتات النشطة",
+    "activeBotsCount_zero": "+ {{displayCount}} بوت",
+    "activeBotsCount_one": "+ {{displayCount}} بوت",
+    "activeBotsCount_two": "+ {{displayCount}} بوتان",
+    "activeBotsCount_few": "+ {{displayCount}} بوتات",
+    "activeBotsCount_many": "+ {{displayCount}} بوتًا",
+    "activeBotsCount_other": "+ {{displayCount}} بوت"
   },
   "integrations": {
     "title": "التكاملات",

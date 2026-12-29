@@ -5066,7 +5066,11 @@
     },
     "topProjects": "ಪ್ರಮುಖ ಯೋಜನೆಗಳು",
     "topUsers": "ಪ್ರಮುಖ ಬಳಕೆದಾರರು",
-    "unattributed": "ನಿಯೋಜಿಸದ"
+    "unattributed": "ನಿಯೋಜಿಸದ",
+    "activeUsers": "ಸಕ್ರಿಯ ಬಳಕೆದಾರರು",
+    "activeBots": "ಸಕ್ರಿಯ ಬಾಟ್‌ಗಳು",
+    "activeBotsCount_one": "+ {{displayCount}} ಬಾಟ್",
+    "activeBotsCount_other": "+ {{displayCount}} ಬಾಟ್‌ಗಳು"
   },
   "integrations": {
     "title": "ಏಕೀಕರಣಗಳು",

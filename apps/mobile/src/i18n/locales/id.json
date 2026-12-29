@@ -4982,7 +4982,10 @@
     },
     "topProjects": "Proyek teratas",
     "topUsers": "Pengguna teratas",
-    "unattributed": "Belum ditetapkan"
+    "unattributed": "Belum ditetapkan",
+    "activeUsers": "Pengguna aktif",
+    "activeBots": "Bot aktif",
+    "activeBotsCount_other": "+ {{displayCount}} bot"
   },
   "integrations": {
     "title": "Integrasi",

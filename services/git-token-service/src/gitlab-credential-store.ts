@@ -18,7 +18,11 @@ import {
   DEFAULT_GITLAB_INSTANCE_URL,
   normalizeGitLabInstanceUrl,
 } from '@kilocode/worker-utils/gitlab-url';
-import { GitLabLookupService, type GitLabLookupParams } from './gitlab-lookup-service.js';
+import {
+  GitLabLookupService,
+  type AuthorizedGitLabIntegration,
+  type GitLabLookupParams,
+} from './gitlab-lookup-service.js';
 import { availableAccountCondition } from './account-availability';
 import type {
   GitLabCredentialActor,
@@ -349,15 +353,24 @@ export class DrizzleGitLabCredentialStore implements GitLabCredentialStore {
   }
 
   async findCredential(input: Parameters<GitLabCredentialStore['findCredential']>[0]) {
-    const integration = await this.lookupService.findGitLabIntegration(
-      input.actor,
-      input.selector.integrationId
-    );
-    if (!integration.success) {
-      if (integration.reason === 'database_not_configured') {
-        throw new Error('GitLab credential database is unavailable');
+    let integration: AuthorizedGitLabIntegration;
+    if (
+      input.authorizedIntegration &&
+      input.authorizedIntegration.integrationId === input.selector.integrationId
+    ) {
+      integration = input.authorizedIntegration;
+    } else {
+      const lookedUp = await this.lookupService.findGitLabIntegration(
+        input.actor,
+        input.selector.integrationId
+      );
+      if (!lookedUp.success) {
+        if (lookedUp.reason === 'database_not_configured') {
+          throw new Error('GitLab credential database is unavailable');
+        }
+        return null;
       }
-      return null;
+      integration = lookedUp;
     }
 
     const providerBaseUrl = normalizeGitLabInstanceUrl(
@@ -514,16 +527,26 @@ export class DrizzleGitLabCredentialStore implements GitLabCredentialStore {
   async hasProjectCredentialCandidates(input: {
     actor: GitLabLookupParams;
     integrationId: string;
+    authorizedIntegration?: AuthorizedGitLabIntegration;
   }): Promise<boolean> {
-    const integration = await this.lookupService.findGitLabIntegration(
-      input.actor,
-      input.integrationId
-    );
-    if (!integration.success) {
-      if (integration.reason === 'database_not_configured') {
-        throw new Error('GitLab credential database is unavailable');
+    let integration: AuthorizedGitLabIntegration;
+    if (
+      input.authorizedIntegration &&
+      input.authorizedIntegration.integrationId === input.integrationId
+    ) {
+      integration = input.authorizedIntegration;
+    } else {
+      const lookedUp = await this.lookupService.findGitLabIntegration(
+        input.actor,
+        input.integrationId
+      );
+      if (!lookedUp.success) {
+        if (lookedUp.reason === 'database_not_configured') {
+          throw new Error('GitLab credential database is unavailable');
+        }
+        return false;
       }
-      return false;
+      integration = lookedUp;
     }
     const rows = await this.getDb()
       .select({ id: platform_access_token_credentials.id })

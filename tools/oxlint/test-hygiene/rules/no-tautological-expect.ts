@@ -77,11 +77,17 @@ export const noTautologicalExpectRule = defineRule({
           context.report({ node, messageId: 'tautology' });
           return;
         }
-        if (!negated && matcher === 'toBeTruthy' && staticLiteralKey(actual) === 'boolean:true') {
+        if (
+          (!negated && matcher === 'toBeTruthy' && staticLiteralKey(actual) === 'boolean:true') ||
+          (negated && matcher === 'toBeFalsy' && staticLiteralKey(actual) === 'boolean:true')
+        ) {
           context.report({ node, messageId: 'tautology' });
           return;
         }
-        if (!negated && matcher === 'toBeFalsy' && staticLiteralKey(actual) === 'boolean:false') {
+        if (
+          (!negated && matcher === 'toBeFalsy' && staticLiteralKey(actual) === 'boolean:false') ||
+          (negated && matcher === 'toBeTruthy' && staticLiteralKey(actual) === 'boolean:false')
+        ) {
           context.report({ node, messageId: 'tautology' });
           return;
         }

@@ -2,6 +2,11 @@ declare const it: ((name: string, fn?: () => void) => void) & {
   skip(name: string, fn?: () => void): void;
   todo(name: string): void;
   fixme(name: string, fn?: () => void): void;
+  each(cases: unknown[]): (name: string, fn: () => void) => void;
+};
+declare const test: {
+  describe(name: string, fn: () => void): void;
+  step(name: string, fn: () => void): void;
 };
 declare function expect(value: unknown): {
   toBe(expected: unknown): void;
@@ -23,3 +28,8 @@ it('asserts real computed output', () => {
 it.skip('skipped placeholder is allowed', () => {});
 it.todo('todo placeholder is allowed');
 it.fixme('fixme placeholder is allowed', () => {});
+test.describe('non-test member call is ignored', () => {});
+test.step('playwright step is ignored', () => {});
+it.each([1])('parameterized with body is allowed', () => {
+  expect(compute(1)).toBe(2);
+});

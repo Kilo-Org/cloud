@@ -3,17 +3,27 @@ import { defineRule } from '@oxlint/plugins';
 import type { ESTree } from '@oxlint/plugins';
 
 const TEST_CALLEES = new Set(['it', 'test']);
-const SKIPPED_MODIFIERS = new Set(['skip', 'todo', 'fixme']);
+const ACTIVE_MODIFIERS = new Set(['only', 'concurrent', 'sequential', 'fails']);
+const PARAMETERIZED_MODIFIERS = new Set(['each', 'for']);
 
-function isActiveTestCall(callee: ESTree.Expression): boolean {
+function isActiveTestCallee(callee: ESTree.Expression): boolean {
   if (callee.type === 'Identifier') return TEST_CALLEES.has(callee.name);
   if (
     callee.type === 'MemberExpression' &&
     !callee.computed &&
     callee.property.type === 'Identifier'
   ) {
-    if (SKIPPED_MODIFIERS.has(callee.property.name)) return false;
-    return isActiveTestCall(callee.object);
+    if (!ACTIVE_MODIFIERS.has(callee.property.name)) return false;
+    return isActiveTestCallee(callee.object);
+  }
+  if (
+    callee.type === 'CallExpression' &&
+    callee.callee.type === 'MemberExpression' &&
+    !callee.callee.computed &&
+    callee.callee.property.type === 'Identifier' &&
+    PARAMETERIZED_MODIFIERS.has(callee.callee.property.name)
+  ) {
+    return isActiveTestCallee(callee.callee.object);
   }
   return false;
 }
@@ -34,14 +44,12 @@ export const noEmptyTestRule = defineRule({
     return {
       CallExpression(node) {
         if (node.callee.type === 'Super' || node.callee.type === 'V8IntrinsicExpression') return;
-        if (!isActiveTestCall(node.callee)) return;
-        const callback = node.arguments[1];
+        if (!isActiveTestCallee(node.callee)) return;
+        const callback = node.arguments.find(
+          arg => arg.type === 'ArrowFunctionExpression' || arg.type === 'FunctionExpression'
+        );
         if (!callback) return;
-        if (
-          (callback.type === 'ArrowFunctionExpression' || callback.type === 'FunctionExpression') &&
-          callback.body.type === 'BlockStatement' &&
-          callback.body.body.length === 0
-        ) {
+        if (callback.body.type === 'BlockStatement' && callback.body.body.length === 0) {
           context.report({ node: callback.body, messageId: 'emptyTest' });
         }
       },

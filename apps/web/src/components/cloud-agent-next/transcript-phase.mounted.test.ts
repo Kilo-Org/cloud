@@ -376,6 +376,23 @@ function anchorMessage(
   };
 }
 
+async function collectUntilReleased(ref: WeakRef<object>): Promise<boolean> {
+  const { setFlagsFromString } = await import('node:v8');
+  const { runInNewContext } = await import('node:vm');
+  setFlagsFromString('--expose_gc');
+  const gc = runInNewContext('gc') as () => void;
+  for (let batch = 0; batch < 4; batch += 1) {
+    // Dereferencing between collections can keep the target alive for the next
+    // GC pass, so collect several times before checking reachability.
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      gc();
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    if (ref.deref() === undefined) return true;
+  }
+  return false;
+}
+
 describe('CloudChatPage route-aware transcript phase', () => {
   let CloudChatPage: typeof CloudChatPageComponent;
   let dom: ReturnType<typeof installDom>;
@@ -1194,13 +1211,18 @@ describe('CloudChatPage route-aware transcript phase', () => {
     Object.defineProperty(window.HTMLElement.prototype, 'offsetTop', {
       configurable: true,
       get(this: HTMLElement) {
+        if (this.dataset.messageId === 'msg_decoy') return 150;
         return this.dataset.messageId === 'msg_target' ? 420 : 300;
       },
     });
     try {
       mockAtParam = 'msg_target';
       mockAtomValues.fetchedSessionData = { kiloSessionId: 'ses_b', organizationId: null };
-      mockAtomValues.staticMessages = [anchorMessage('msg_near'), anchorMessage('msg_target')];
+      mockAtomValues.staticMessages = [
+        anchorMessage('msg_decoy'),
+        anchorMessage('msg_target'),
+        anchorMessage('msg_near'),
+      ];
       mockAtomValues.isLoading = false;
       mockResumeAnchorForTranscript.mockReturnValue({
         groupIndex: 0,
@@ -1216,6 +1238,9 @@ describe('CloudChatPage route-aware transcript phase', () => {
       render();
 
       expect(scan).toHaveBeenCalledTimes(1);
+      // `msg_decoy` is rendered first but absent from `selectorIds`, and
+      // `msg_target` precedes `msg_near` in DOM order while the selector list
+      // prefers `msg_near`; only probing selector order lands on 300.
       expect(scroller.scrollTop).toBe(300);
     } finally {
       if (offsetDescriptor) {
@@ -1288,6 +1313,105 @@ describe('CloudChatPage route-aware transcript phase', () => {
     expect(mockResumeAnchorForTranscript).toHaveBeenCalledTimes(5);
     expect(mockResumeAnchorForTranscript.mock.calls[4][0]).not.toBe(thirdCombined);
   });
+
+  it.each(['scroll', 'follow-tail'] as const)(
+    'releases the cached resume transcript after %s completes',
+    async completionStep => {
+      const { useCloudThreadScroll } = await import('./assistant-ui/use-cloud-thread-scroll');
+      const emptyPreparations = new Map();
+      const emptyCommits = new Map();
+      const dynamicMessages: StoredMessage[] = [];
+
+      function ResumeScrollHarness({
+        staticMessages,
+        hasOlderMessages,
+        transcriptVisible,
+      }: {
+        staticMessages: StoredMessage[];
+        hasOlderMessages: boolean;
+        transcriptVisible: boolean;
+      }) {
+        const scroll = useCloudThreadScroll({
+          manager: mockManager as unknown as Parameters<typeof useCloudThreadScroll>[0]['manager'],
+          sessionIdFromParams: 'ses_b',
+          anchorMessageIdFromParams: 'msg_1',
+          chatTabActive: true,
+          transcriptVisible,
+          transcriptReady: true,
+          staticMessages,
+          dynamicMessages,
+          hasOlderMessages,
+          isLoadingOlderMessages: false,
+          olderMessagesError: null,
+          isLoading: false,
+          preparationByMessageId: emptyPreparations,
+          commitsAfterMessage: emptyCommits,
+        });
+        return createElement(
+          'div',
+          { ref: scroll.scrollContainerRef, 'data-resume-scroller': true },
+          ...staticMessages.map(message =>
+            createElement('div', { key: message.info.id, 'data-message-id': message.info.id })
+          )
+        );
+      }
+
+      const renderHarness = (
+        staticMessages: StoredMessage[],
+        hasOlderMessages: boolean,
+        transcriptVisible = true
+      ) => {
+        act(() =>
+          root.render(
+            createElement(ResumeScrollHarness, {
+              staticMessages,
+              hasOlderMessages,
+              transcriptVisible,
+            })
+          )
+        );
+      };
+
+      mockPlanResumeAttempt.mockReturnValue('wait');
+      mockResumeAnchorForTranscript.mockReturnValue({
+        groupIndex: 0,
+        selectorIds: ['msg_1'],
+      });
+
+      // Mount before the transcript arrives so callbacks created on the first
+      // render do not pin the cached message through their closure context.
+      renderHarness([], false);
+
+      let message: StoredMessage | null = anchorMessage('msg_1') as unknown as StoredMessage;
+      let staticMessages: StoredMessage[] | null = [message];
+      const weakMessage = new WeakRef(message);
+      renderHarness(staticMessages, false);
+      expect(mockResumeAnchorForTranscript).toHaveBeenCalledTimes(1);
+
+      mockPlanResumeAttempt.mockReturnValue(completionStep);
+      renderHarness(staticMessages, true);
+      expect(mockResumeAnchorForTranscript).toHaveBeenCalledTimes(2);
+
+      // The resume is done: fresh transcript arrays must not keep the previous
+      // combined transcript (and rows trimmed from storage) reachable.
+      staticMessages = null;
+      message = null;
+      mockResumeAnchorForTranscript.mockReset().mockReturnValue(null);
+      mockPlanResumeAttempt.mockReset().mockReturnValue('wait');
+      // Hide the transcript while replacing its rows so the completed branch
+      // cannot do the cleanup that belongs to this render's completion path.
+      for (let index = 0; index < 5; index += 1) {
+        renderHarness(
+          [anchorMessage(`msg_next_${index}`) as unknown as StoredMessage],
+          true,
+          false
+        );
+        dom.flushFrame();
+      }
+
+      expect(await collectUntilReleased(weakMessage)).toBe(true);
+    }
+  );
 
   it('does not re-run the URL reset when a cached ?at= open finishes refreshing', () => {
     mockAtParam = 'msg_1';

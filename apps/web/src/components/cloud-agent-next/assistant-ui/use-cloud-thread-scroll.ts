@@ -126,6 +126,7 @@ export function useCloudThreadScroll({
     const resumeState = resumeStateRef.current;
     if (resumeState && !resumeState.done) {
       resumeState.done = true;
+      combinedResumeMessagesRef.current = null;
     }
   }, []);
   const {
@@ -313,7 +314,10 @@ export function useCloudThreadScroll({
     const state: ResumeState =
       previous && previous.key === key ? previous : { key, attempts: 0, done: false };
     resumeStateRef.current = state;
-    if (state.done) return;
+    if (state.done) {
+      combinedResumeMessagesRef.current = null;
+      return;
+    }
 
     // The resume owns the scroll for this view: pause auto-scroll now, and
     // cancel anything already scheduled, so neither an in-flight frame nor the
@@ -372,6 +376,7 @@ export function useCloudThreadScroll({
 
     if (step === 'scroll' && element && container) {
       state.done = true;
+      combinedResumeMessagesRef.current = null;
       scrollToProgrammaticPosition(element.offsetTop);
       return;
     }
@@ -386,6 +391,7 @@ export function useCloudThreadScroll({
       setFollow(true);
       scheduleScrollToBottom();
       state.done = true;
+      combinedResumeMessagesRef.current = null;
       return;
     }
 
@@ -419,6 +425,7 @@ export function useCloudThreadScroll({
     (previous: ResumeState | null) => {
       if (!sendTakesOverResume(previous, resumeStateRef.current)) return;
       if (previous) previous.done = true;
+      combinedResumeMessagesRef.current = null;
       setFollow(true);
       scheduleScrollToBottom();
     },

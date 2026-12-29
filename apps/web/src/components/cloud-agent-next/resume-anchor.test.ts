@@ -161,7 +161,7 @@ describe('resumeAnchorForTranscript', () => {
     expect(indexedReads).toBe(readsAfterFirst);
   });
 
-  it('invalidates cached grouping when preparation rows or commit anchors change', () => {
+  it('invalidates cached grouping when commit anchors change', () => {
     const first = assistantMessage('assistant-1');
     const second = assistantMessage('assistant-2');
     const messages = [first, second];
@@ -175,6 +175,20 @@ describe('resumeAnchorForTranscript', () => {
       pushStatus: 'unknown',
     } satisfies SessionCommit;
     const commitsAfterMessage = commitsByMessageAnchor(messages, [commit]);
+
+    expect(
+      resumeAnchorForTranscript(messages, noPreparations, emptyCommits, 'assistant-2')
+    ).toEqual({ groupIndex: 0, selectorIds: ['assistant-1'] });
+    expect(
+      resumeAnchorForTranscript(messages, noPreparations, commitsAfterMessage, 'assistant-2')
+    ).toEqual({ groupIndex: 1, selectorIds: ['assistant-2'] });
+  });
+
+  it('invalidates cached grouping when preparation rows change alone', () => {
+    const first = assistantMessage('assistant-1');
+    const second = assistantMessage('assistant-2');
+    const messages = [first, second];
+    const emptyCommits = new Map<string, readonly SessionCommit[]>();
     const preparation: PreparationAttempt = {
       id: 'prep-1',
       triggerMessageId: 'assistant-1',
@@ -190,10 +204,32 @@ describe('resumeAnchorForTranscript', () => {
       resumeAnchorForTranscript(messages, noPreparations, emptyCommits, 'assistant-2')
     ).toEqual({ groupIndex: 0, selectorIds: ['assistant-1'] });
     expect(
+      resumeAnchorForTranscript(messages, preparationByMessageId, emptyCommits, 'assistant-2')
+    ).toEqual({ groupIndex: 1, selectorIds: ['assistant-2'] });
+  });
+
+  it('invalidates cached anchor when the anchor id changes', () => {
+    const first = assistantMessage('assistant-1');
+    const second = assistantMessage('assistant-2');
+    const messages = [first, second];
+    const commit = {
+      commitHash: 'a'.repeat(40),
+      commitMessage: 'Actual commit',
+      messageId: 'assistant-1',
+      userMessageId: 'user-1',
+      committedAt: '2026-09-01T10:00:00Z',
+      pushStatus: 'unknown',
+    } satisfies SessionCommit;
+    const commitsAfterMessage = commitsByMessageAnchor(messages, [commit]);
+
+    expect(
       resumeAnchorForTranscript(messages, noPreparations, commitsAfterMessage, 'assistant-2')
     ).toEqual({ groupIndex: 1, selectorIds: ['assistant-2'] });
     expect(
-      resumeAnchorForTranscript(messages, preparationByMessageId, emptyCommits, 'assistant-2')
+      resumeAnchorForTranscript(messages, noPreparations, commitsAfterMessage, 'assistant-1')
+    ).toEqual({ groupIndex: 0, selectorIds: ['assistant-1', 'assistant-2'] });
+    expect(
+      resumeAnchorForTranscript(messages, noPreparations, commitsAfterMessage, 'assistant-2')
     ).toEqual({ groupIndex: 1, selectorIds: ['assistant-2'] });
   });
 

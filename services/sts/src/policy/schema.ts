@@ -15,11 +15,15 @@ import {
   ScopeSchema,
   SecretNameSchema,
   STS_ENVIRONMENTS,
+  STS_POLICY_ENV_GRANT_SECRET_FIELDS,
+  STS_POLICY_SECRET_FIELDS,
   StsEnvironmentSchema,
   VERCEL_ISSUER_PREFIX,
   WorkloadNameSchema,
   isDbOperatorLeaseTarget,
   isValidDbOperatorStatementTimeoutForTarget,
+  type GithubAppPermissionLevel,
+  type GithubAppPermissionName,
   type StsEnvironment,
   isRegisteredStsScope,
   scopeAudience,
@@ -418,7 +422,7 @@ export const GITHUB_APP_TOKEN_GRANT = 'github-app-token';
 type PinnedGithubAppGrant = {
   installation: GithubAppInstallationName;
   repositories: readonly string[];
-  permissions: Readonly<Record<string, 'read' | 'write'>>;
+  permissions: Readonly<Partial<Record<GithubAppPermissionName, GithubAppPermissionLevel>>>;
   maxPerHour: number;
   /** Absent: the grant must set no per-run limit. */
   maxPerRun?: number;
@@ -443,8 +447,11 @@ function matchesGithubAppGrant(
   const actualKeys = Object.keys(entry.permissions).sort();
   const expectedKeys = Object.keys(expected.permissions).sort();
   if (!sameList(actualKeys, expectedKeys)) return false;
-  const permissions: Readonly<Record<string, 'read' | 'write'>> = entry.permissions;
-  return expectedKeys.every(key => permissions[key] === expected.permissions[key]);
+  return expectedKeys.every(
+    key =>
+      entry.permissions[key as GithubAppPermissionName] ===
+      expected.permissions[key as GithubAppPermissionName]
+  );
 }
 
 const BOUNCER_INFRA_GITHUB_GRANT = {
@@ -917,10 +924,7 @@ export const CloudflareDeployGrantSchema = z.strictObject({
     .array(CloudflareZoneSchema)
     .max(CLOUDFLARE_DEPLOY_PINS.allowedZones.production.length)
     .default([]),
-  intendedScripts: z
-    .array(z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/))
-    .max(64)
-    .default([]),
+  intendedScripts: z.array(CloudflareDeployScriptSchema).max(64).default([]),
   scriptTags: z.record(CloudflareDeployScriptSchema, CloudflareIdSchema).optional(),
   /**
    * Per-script narrowing of `permissionGroups`: `script -> group ids`. A mint naming a script
@@ -948,10 +952,7 @@ export const CloudflareDeployGrantSchema = z.strictObject({
    * scripts so the window check expects only the exact `(zone, pattern, script)` tuple.
    */
   intendedRoutesByScript: z
-    .record(
-      z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/),
-      z.array(CloudflareRoutePatternSchema).max(16)
-    )
+    .record(CloudflareDeployScriptSchema, z.array(CloudflareRoutePatternSchema).max(16))
     .optional(),
   ttlSeconds: z
     .number()
@@ -1057,7 +1058,9 @@ export function isPinnedKwfPublisherIdentity(
     identity.subject === KWF_PUBLISHER_GCP_SUBJECT
   );
 }
-export const KWF_PUBLISHER_PERMISSION_CAPS: Readonly<Record<string, 'read' | 'write'>> = {
+export const KWF_PUBLISHER_PERMISSION_CAPS: Readonly<
+  Partial<Record<GithubAppPermissionName, GithubAppPermissionLevel>>
+> = {
   contents: 'write',
   pull_requests: 'write',
   issues: 'write',
@@ -1065,8 +1068,8 @@ export const KWF_PUBLISHER_PERMISSION_CAPS: Readonly<Record<string, 'read' | 'wr
   checks: 'read',
   statuses: 'read',
 };
-export const KWF_PUBLISHER_WRITE_PERMISSIONS: readonly string[] = Object.keys(
-  KWF_PUBLISHER_PERMISSION_CAPS
+export const KWF_PUBLISHER_WRITE_PERMISSIONS: readonly GithubAppPermissionName[] = (
+  Object.keys(KWF_PUBLISHER_PERMISSION_CAPS) as GithubAppPermissionName[]
 ).filter(name => KWF_PUBLISHER_PERMISSION_CAPS[name] === 'write');
 export const KWF_PUBLISHER_WORKFLOWS_WRITE_REPOS: readonly string[] = [
   'Kilo-Org/cloud',
@@ -1223,7 +1226,7 @@ export const KWF_GH_RUNNER_SERVICE_ACCOUNT_EMAIL = 'kwf-webhook@kilocode.iam.gse
 export const KWF_GH_RUNNER_GCP_SUBJECT = '106228513654147855689';
 export const KWF_GH_RUNNER_REPOSITORY = 'Kilo-Org/cloud';
 export const KWF_GH_RUNNER_MAX_PER_HOUR_CEILING = 120;
-export const KWF_GH_RUNNER_ALLOWED_PERMISSIONS: readonly string[] = [
+export const KWF_GH_RUNNER_ALLOWED_PERMISSIONS: readonly GithubAppPermissionName[] = [
   'actions',
   'organization_self_hosted_runners',
 ];
@@ -1245,7 +1248,7 @@ export function isPinnedKwfGhRunnerIdentity(
  * one-hour token (API-token and secret stores, member and role administration, account keys), so
  * no grant may ask for it. Reads of these names are allowed.
  */
-export const FORBIDDEN_GITHUB_APP_WRITE_PERMISSIONS: readonly string[] = [
+export const FORBIDDEN_GITHUB_APP_WRITE_PERMISSIONS: readonly GithubAppPermissionName[] = [
   'administration',
   'dependabot_secrets',
   'environments',
@@ -1409,66 +1412,66 @@ function mergeEnvironmentSecrets(
 }
 
 /** Grants for one STS environment. */
-const EnvironmentGrantsSchema = z
-  .strictObject({
-    scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
-    secrets: z.array(SecretNameSchema).max(256).default([]),
-    localOnlySecrets: z.array(SecretNameSchema).max(256).optional(),
-    /**
-     * Dynamic grants for this exact environment. Only an installation-token grant may sit here:
-     * the deploy-token capacity check reads the base policy.
-     */
-    dynamic: z
-      .array(GithubAppTokenGrantSchema)
-      .max(GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY)
-      .default([]),
-    aliases: z.record(SecretNameSchema, SecretNameSchema).optional(),
-  })
-  .transform(grants => ({
-    audiences: audiencesOf(grants.scopes),
-    scopes: grants.scopes,
-    secrets: unionSecrets(grants.secrets, grants.localOnlySecrets),
-    // Keep the explicit grants so effectivePolicy can tell an explicit repeat from a local-only
-    // restriction of an already-granted base secret when checking for duplicates.
-    declaredSecrets: grants.secrets,
-    localOnlySecrets: grants.localOnlySecrets,
-    dynamic: grants.dynamic,
-    aliases: grants.aliases,
-  }));
+export const EnvironmentGrantsInputSchema = z.strictObject({
+  scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
+  [STS_POLICY_ENV_GRANT_SECRET_FIELDS[0]]: z.array(SecretNameSchema).max(256).default([]),
+  [STS_POLICY_ENV_GRANT_SECRET_FIELDS[1]]: z.array(SecretNameSchema).max(256).optional(),
+  /**
+   * Dynamic grants for this exact environment. Only an installation-token grant may sit here:
+   * the deploy-token capacity check reads the base policy.
+   */
+  dynamic: z
+    .array(GithubAppTokenGrantSchema)
+    .max(GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY)
+    .default([]),
+  [STS_POLICY_ENV_GRANT_SECRET_FIELDS[2]]: z.record(SecretNameSchema, SecretNameSchema).optional(),
+});
 
-export const PolicySchema = z
-  .strictObject({
-    workload: WorkloadNameSchema,
-    environments: z.array(StsEnvironmentSchema).min(1).max(2),
-    identity: PolicyIdentitySchema,
-    secrets: z.array(SecretNameSchema).max(256).default([]),
-    localOnlySecrets: z.array(SecretNameSchema).max(256).optional(),
-    sharedFolder: z.literal(SHARED_FOLDER_PATH).optional(),
-    /** Scopes it may hold, each from `STS_SCOPE_REGISTRY`; `audiences` derives from them. */
-    scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
-    /**
-     * CI deploy, migration-lease, and GitHub App token grants it may request: up to
-     * `GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY` disjoint `github-app-token` entries plus at most
-     * one `cloudflare-deploy` and one `db-migration-lease`; empty requests none.
-     */
-    dynamic: z
-      .array(DynamicGrantSchema)
-      .max(GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY + 2)
-      .default([]),
-    environmentGrants: z.partialRecord(StsEnvironmentSchema, EnvironmentGrantsSchema).default({}),
-  })
-  .transform(policy => ({
-    workload: policy.workload,
-    environments: policy.environments,
-    identity: policy.identity,
-    secrets: unionSecrets(policy.secrets, policy.localOnlySecrets),
-    localOnlySecrets: policy.localOnlySecrets,
-    audiences: audiencesOf(policy.scopes),
-    scopes: policy.scopes,
-    dynamic: policy.dynamic,
-    sharedFolder: policy.sharedFolder,
-    environmentGrants: policy.environmentGrants,
-  }));
+const EnvironmentGrantsSchema = EnvironmentGrantsInputSchema.transform(grants => ({
+  audiences: audiencesOf(grants.scopes),
+  scopes: grants.scopes,
+  secrets: unionSecrets(grants.secrets, grants.localOnlySecrets),
+  // Keep the explicit grants so effectivePolicy can tell an explicit repeat from a local-only
+  // restriction of an already-granted base secret when checking for duplicates.
+  declaredSecrets: grants.secrets,
+  localOnlySecrets: grants.localOnlySecrets,
+  dynamic: grants.dynamic,
+  aliases: grants.aliases,
+}));
+
+export const PolicyInputSchema = z.strictObject({
+  workload: WorkloadNameSchema,
+  environments: z.array(StsEnvironmentSchema).min(1).max(2),
+  identity: PolicyIdentitySchema,
+  [STS_POLICY_SECRET_FIELDS[0]]: z.array(SecretNameSchema).max(256).default([]),
+  [STS_POLICY_SECRET_FIELDS[1]]: z.array(SecretNameSchema).max(256).optional(),
+  sharedFolder: z.literal(SHARED_FOLDER_PATH).optional(),
+  /** Scopes it may hold, each from `STS_SCOPE_REGISTRY`; `audiences` derives from them. */
+  scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
+  /**
+   * CI deploy, migration-lease, and GitHub App token grants it may request: up to
+   * `GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY` disjoint `github-app-token` entries plus at most
+   * one `cloudflare-deploy` and one `db-migration-lease`; empty requests none.
+   */
+  dynamic: z
+    .array(DynamicGrantSchema)
+    .max(GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY + 2)
+    .default([]),
+  environmentGrants: z.partialRecord(StsEnvironmentSchema, EnvironmentGrantsSchema).default({}),
+});
+
+export const PolicySchema = PolicyInputSchema.transform(policy => ({
+  workload: policy.workload,
+  environments: policy.environments,
+  identity: policy.identity,
+  secrets: unionSecrets(policy.secrets, policy.localOnlySecrets),
+  localOnlySecrets: policy.localOnlySecrets,
+  audiences: audiencesOf(policy.scopes),
+  scopes: policy.scopes,
+  dynamic: policy.dynamic,
+  sharedFolder: policy.sharedFolder,
+  environmentGrants: policy.environmentGrants,
+}));
 
 export type Policy = z.infer<typeof PolicySchema> & { aliases?: SecretAliases };
 export type PolicyIdentity = z.infer<typeof PolicyIdentitySchema>;
@@ -1836,7 +1839,7 @@ export function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGran
       );
     }
     for (const [name, level] of Object.entries(entry.permissions)) {
-      if (!KWF_GH_RUNNER_ALLOWED_PERMISSIONS.includes(name)) {
+      if (!KWF_GH_RUNNER_ALLOWED_PERMISSIONS.includes(name as GithubAppPermissionName)) {
         problems.push(
           `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-kwf-gh-runner holds ${name} at no access only`
         );
@@ -1849,7 +1852,7 @@ export function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGran
   }
   if (entry.installation === 'kwf-publisher') {
     for (const [name, level] of Object.entries(entry.permissions)) {
-      const cap = KWF_PUBLISHER_PERMISSION_CAPS[name];
+      const cap = KWF_PUBLISHER_PERMISSION_CAPS[name as GithubAppPermissionName];
       if (cap === undefined || (level === 'write' && cap !== 'write')) {
         problems.push(
           `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher holds ${name} at ${cap ?? 'no access'} only`
@@ -1928,8 +1931,14 @@ export function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGran
     for (const [name, level] of Object.entries(entry.permissions)) {
       if (
         level === 'write' &&
-        !(isKwfPublisherGrant && KWF_PUBLISHER_WRITE_PERMISSIONS.includes(name)) &&
-        !(isKwfGhRunnerGrant && KWF_GH_RUNNER_ALLOWED_PERMISSIONS.includes(name))
+        !(
+          isKwfPublisherGrant &&
+          KWF_PUBLISHER_WRITE_PERMISSIONS.includes(name as GithubAppPermissionName)
+        ) &&
+        !(
+          isKwfGhRunnerGrant &&
+          KWF_GH_RUNNER_ALLOWED_PERMISSIONS.includes(name as GithubAppPermissionName)
+        )
       ) {
         problems.push(
           `dynamic ${GITHUB_APP_TOKEN_GRANT}: a ${identity.kind} policy holds ${name} at read only`
@@ -1986,9 +1995,12 @@ export function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGran
     );
   }
   if ((identity.kind !== 'vercel-oidc' && identity.kind !== 'gcp-oidc') || isKwfPublisherGrant) {
-    const permissions: Readonly<Record<string, 'read' | 'write'>> = entry.permissions;
+    const permissions = entry.permissions;
     for (const [name, level] of Object.entries(permissions)) {
-      if (level === 'write' && FORBIDDEN_GITHUB_APP_WRITE_PERMISSIONS.includes(name)) {
+      if (
+        level === 'write' &&
+        FORBIDDEN_GITHUB_APP_WRITE_PERMISSIONS.includes(name as GithubAppPermissionName)
+      ) {
         problems.push(
           `dynamic ${GITHUB_APP_TOKEN_GRANT}: permission ${name} at write can outlive the token`
         );

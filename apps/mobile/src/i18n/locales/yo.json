@@ -369,7 +369,9 @@
       "linkAnother": "So olùpèsè mìíràn pọ̀",
       "linkAnotherSubtitle": "Ó ń ṣí ojú-ìwé àwọn àkọọ́lẹ̀ tí a sopọ̀ lórí kilo.ai",
       "emptyTitle": "Kò sí ọ̀nà ìwọlé",
-      "emptyDescription": "So olùpèsè kan pọ̀ láti wọlé pẹ̀lú rẹ̀."
+      "emptyDescription": "So olùpèsè kan pọ̀ láti wọlé pẹ̀lú rẹ̀.",
+      "manageConnectedApps": "Ṣàkóso àwọn ohun èlò tí a sopọ̀",
+      "manageConnectedAppsSubtitle": "Ṣe àyẹ̀wò àwọn ohun èlò ẹlẹ́kẹta tí a sopọ̀ mọ́ àkọọ́lẹ̀ rẹ"
     },
     "providerKeys": {
       "title": "Àwọn kọ́kọ́rọ́ olùpèsè",
@@ -450,7 +452,23 @@
         "loadFailed": "A kò lè gbé ètò yìí wọlé.",
         "personalDescriptionEnabled": "Àwọn ìbéèrè tí àwọn kọ́kọ́rọ́ BYOK rẹ, ìsopọ̀ ChatGPT tàbí ọ̀nà Claude kò lè ṣiṣẹ́ fún (a ti dín ìwọ̀n kù, ipín ti tán, tàbí wọ́n ń kùnà) máa ń tẹ̀síwájú lórí àwọn olùpèsè ti Kilo fúnrarẹ̀, a sì máa ń gbà wọ́n lówó lórí kirẹ́dítì Kilo rẹ.",
         "personalDescriptionDisabled": "Àwọn ìbéèrè tí àwọn kọ́kọ́rọ́ BYOK rẹ, ìsopọ̀ ChatGPT tàbí ọ̀nà Claude kò lè ṣiṣẹ́ fún (a ti dín ìwọ̀n kù, ipín ti tán, tàbí wọ́n ń kùnà) yóò kùnà pẹ̀lú àṣìṣe dípò bẹ́ẹ̀. A kì í lo kirẹ́dítì Kilo rẹ fún wọn láé."
-      }
+      },
+      "catalogMode": {
+        "title": "Lo àwọn ID awoṣe kátálọ́gì Kilo",
+        "enableTitle": "Ṣé kí a lo àwọn ID awoṣe kátálọ́gì Kilo fún kọ́kọ́rọ́ {{provider}}?",
+        "enableMessage": "Kọ́kọ́rọ́ yóò máa ṣiṣẹ́ fún àwọn awoṣe kátálọ́gì Kilo bíi moonshotai/kimi-k2.6, àwọn ID awoṣe tó bẹ̀rẹ̀ pẹ̀lú {{prefix}} yóò sì má ṣiṣẹ́ pẹ̀lú rẹ̀ mọ́. Àwọn awoṣe tí kò ní ID kátálọ́gì kò sí lárọ̀ọ́wọ́tó mọ́ nípasẹ̀ kọ́kọ́rọ́ yìí.",
+        "enableConfirm": "Lo àwọn ID awoṣe kátálọ́gì",
+        "disableTitle": "Ṣé kí a lo àwọn ID awoṣe olùpèsè fún kọ́kọ́rọ́ {{provider}}?",
+        "disableMessage": "Kọ́kọ́rọ́ yóò má ṣiṣẹ́ fún àwọn awoṣe kátálọ́gì Kilo mọ́, yóò sì máa ṣiṣẹ́ fún àwọn ID awoṣe tó bẹ̀rẹ̀ pẹ̀lú {{prefix}} ní àyè rẹ̀.",
+        "disableOrgMessage": "Kọ́kọ́rọ́ yóò má ṣiṣẹ́ fún àwọn awoṣe kátálọ́gì Kilo mọ́, yóò sì máa ṣiṣẹ́ fún àwọn ID awoṣe tó bẹ̀rẹ̀ pẹ̀lú {{prefix}} ní àyè rẹ̀. Àwọn ìhámọ̀ràn awoṣe àti olùpèsè àjọ kò ní lò mọ́ fún àwọn ìbéèrè nípasẹ̀ kọ́kọ́rọ́ yìí.",
+        "disableConfirm": "Lo àwọn ID awoṣe olùpèsè",
+        "enabled": "Kọ́kọ́rọ́ ń ṣiṣẹ́ fún àwọn ID awoṣe kátálọ́gì Kilo ní báyìí",
+        "disabled": "Kọ́kọ́rọ́ ń ṣiṣẹ́ fún àwọn ID awoṣe olùpèsè ní báyìí"
+      },
+      "priority": "Ìpò pàtàkì {{position}}",
+      "moveUp": "Gbe {{provider}} sókè",
+      "moveDown": "Gbe {{provider}} sílẹ̀",
+      "reordered": "A ti gbe {{provider}} sí ìpò pàtàkì {{position}} nínú {{total}}."
     },
     "dataExport": {
       "title": "Dátà rẹ",
@@ -1609,6 +1627,19 @@
       "title": "Yí àwọn ẹ̀ka àtúnyẹ̀wò tí a ti ṣàtúnṣe yanjú",
       "githubSubtitle": "Nígbà tí àtúnyẹ̀wò tó tẹ̀lé bá jẹ́rìí pé a ti ṣàtúnṣe àbùkù Kilo kan tẹ́lẹ̀, yí ẹ̀ka àtúnyẹ̀wò yẹn yanjú. Èyí ní àtúnyẹ̀wò afọwọ́ṣe tí ń gbé jáde sí PR. Àwọn ẹ̀ka tí ó ní àwọn ìdáhùn, àwọn ẹ̀ka láti ọ̀dọ̀ àwọn olùkọ̀wé mìíràn, àti àwọn àbùkù láìsí ẹ̀rí tó dánilójú wà ní ṣíṣí.",
       "gitlabSubtitle": "Nígbà tí àtúnyẹ̀wò tó tẹ̀lé bá jẹ́rìí pé a ti ṣàtúnṣe àbùkù Kilo kan tẹ́lẹ̀, yí ẹ̀ka àtúnyẹ̀wò yẹn yanjú. Àwọn àtúnyẹ̀wò aládàáṣiṣẹ́ nìkan ló máa ń yí àwọn ẹ̀ka yanjú; àtúnyẹ̀wò afọwọ́ṣe ń fi wọ́n sílẹ̀ ní ṣíṣí. Àwọn ẹ̀ka tí ó ní àwọn ìdáhùn, àwọn ẹ̀ka láti ọ̀dọ̀ àwọn olùkọ̀wé mìíràn, àti àwọn àbùkù láìsí ẹ̀rí tó dánilójú wà ní ṣíṣí."
+    },
+    "excludedBranches": {
+      "title": "Àwọn ẹ̀ka ìpìlẹ̀ tí a fò",
+      "hint": "Olùṣàyẹ̀wò Kóòdù kò ní ṣe àtúnyẹ̀wò àwọn ìbéèrè ìfàwọlé láti inú àwọn ẹ̀ka wọ̀nyí ní ibi ìpamọ́ kóòdù kankan lọ́nà aládàáṣiṣẹ́. Àwọn orúkọ gbọdọ̀ bára mu ní déédé, a sì máa ń fi ìyàtọ̀ láàrin lẹ́tà ńlá àti kékeré ṣe.",
+      "fieldLabel": "Orúkọ ẹ̀ka",
+      "placeholder": "orúkọ-ẹ̀ka",
+      "listLabel": "Àwọn ẹ̀ka tí a fò",
+      "add": "Fi kún",
+      "remove": "Yọ {{branch}} kúrò",
+      "emptyTitle": "Kò sí ẹ̀ka tí a fò",
+      "invalid": "Lo orúkọ ẹ̀ka tó ní àwọn àmì 1-255 láìsí àlàfo tàbí àwọn àmì ìṣàkóso.",
+      "limit": "O lè fò tó {{max}} ẹ̀ka ní gbogbo àwọn ibi ìpamọ́.",
+      "count_other": "{{displayCount}} ẹ̀ka"
     }
   },
   "securityAgent": {
@@ -2355,7 +2386,11 @@
       "manualOverrides": "Afowoyi danu",
       "openSettingsToReview": "Ṣii Eto lati ṣe ayẹwo",
       "profileSelection": "Aṣayan profaili",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Àwọn àwòṣe ọ̀fẹ́ wà",
+      "eligibilityLimitedDescription": "Ìdínlẹ́ rẹ jẹ́ {{balance}}. Cloud Agent nílò ó kéré tán {{minimum}} láti lo gbogbo àwọn àwòṣe; àwọn àwòṣe ọ̀fẹ́ àti BYOK máa wà ní àárín.",
+      "limitedAccessModelBlocked": "Àwòṣe tí a yàn nílò kirẹ́dítì. Yan àwòṣe ọ̀fẹ́ tàbí BYOK láti bẹ̀rẹ̀.",
+      "limitedAccessPinnedModelBlocked": "Agent yìí ń lo àwòṣe tí a ń sanwó fún. Yan àwòṣe ọ̀fẹ́ tàbí BYOK tàbí agent mìíràn láti bẹ̀rẹ̀."
     },
     "environment": {
       "loadingEnvironments": "Ń gbé àwọn àyíká iṣẹ́ wọlé",
@@ -2442,7 +2477,9 @@
     },
     "partRenderer": {
       "updatedFileCount": "A ti ṣe ìmúdójúìwọ̀n fáìlì {{displayCount}}.",
-      "updatedFileCount_other": "A ti ṣe ìmúdójúìwọ̀n fáìlì {{displayCount}}."
+      "updatedFileCount_other": "A ti ṣe ìmúdójúìwọ̀n fáìlì {{displayCount}}.",
+      "subtask": "Ìpín iṣẹ́",
+      "subtaskPrompt": "Ọ̀rọ̀ ìtọ́ni: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Ohun èlò {{label}}, {{status}}",
@@ -2586,7 +2623,9 @@
         "header": "Àkọlé",
         "question": "Ìbéèrè",
         "options": "Àwọn àṣàyàn"
-      }
+      },
+      "fileDiagnostics": "Ìwádìí fáìlì",
+      "diagnosticError": "Àṣìṣe"
     },
     "messageErrorBoundary": {
       "failedToRender": "A kò lè fi àkóónú hàn."
@@ -4974,7 +5013,10 @@
     },
     "topProjects": "Àwọn iṣẹ́ àkànṣe tó ga jù",
     "topUsers": "Àwọn olùlò tó ga jù",
-    "unattributed": "A kò fi mọ́"
+    "unattributed": "A kò fi mọ́",
+    "activeUsers": "Àwọn olùlò tí ń ṣiṣẹ́",
+    "activeBots": "Àwọn bọ́ọ̀tì tí ń ṣiṣẹ́",
+    "activeBotsCount_other": "+ {{displayCount}} bọ́ọ̀tì"
   },
   "integrations": {
     "title": "Àwọn Ìsopọ̀",

@@ -370,7 +370,9 @@
       "linkAnother": "Tengja aðra þjónustuveitu",
       "linkAnotherSubtitle": "Opnar síðu tengdra reikninga á kilo.ai",
       "emptyTitle": "Engar innskráningarleiðir",
-      "emptyDescription": "Tengdu þjónustuveitu til að skrá þig inn með henni."
+      "emptyDescription": "Tengdu þjónustuveitu til að skrá þig inn með henni.",
+      "manageConnectedApps": "Stjórna tengdum forritum",
+      "manageConnectedAppsSubtitle": "Skoðaðu forrit frá þriðja aðila sem tengd eru reikningnum þínum"
     },
     "providerKeys": {
       "title": "Lyklar þjónustuveitna",
@@ -451,7 +453,23 @@
         "loadFailed": "Ekki tókst að hlaða þessari stillingu.",
         "personalDescriptionEnabled": "Beiðnir sem BYOK-lyklarnir þínir, ChatGPT-tengingin eða Claude-tengillinn geta ekki þjónað (þegar hraði er takmarkaður, kvóti uppurinn eða þjónustan bilar) halda áfram á eigin veitum Kilo og eru gjaldfærðar á Kilo-inneignina þína.",
         "personalDescriptionDisabled": "Beiðnir sem BYOK-lyklarnir þínir, ChatGPT-tengingin eða Claude-tengillinn geta ekki þjónað (þegar hraði er takmarkaður, kvóti uppurinn eða þjónustan bilar) mistakast með villu í staðinn. Kilo-inneignin þín er aldrei notuð fyrir þær."
-      }
+      },
+      "catalogMode": {
+        "title": "Nota auðkenni líkana úr skrá Kilo",
+        "enableTitle": "Nota auðkenni líkana úr skrá Kilo fyrir {{provider}} lykilinn?",
+        "enableMessage": "Lykillinn mun þjóna líkönum úr skrá Kilo, svo sem moonshotai/kimi-k2.6, og líkanaauðkenni sem byrja á {{prefix}} hætta að virka með honum. Líkön án auðkennis úr skrá eru ekki lengur tiltæk í gegnum þennan lykil.",
+        "enableConfirm": "Nota auðkenni líkana úr skrá",
+        "disableTitle": "Nota líkanaauðkenni þjónustuveitanda fyrir {{provider}} lykilinn?",
+        "disableMessage": "Lykillinn hættir að þjóna líkönum úr skrá Kilo og þjónar í staðinn líkanaauðkennum sem byrja á {{prefix}}.",
+        "disableOrgMessage": "Lykillinn hættir að þjóna líkönum úr skrá Kilo og þjónar í staðinn líkanaauðkennum sem byrja á {{prefix}}. Takmarkanir félagsins á líkönum og þjónustuveitendum gilda ekki lengur fyrir beiðnir í gegnum þennan lykil.",
+        "disableConfirm": "Nota líkanaauðkenni þjónustuveitanda",
+        "enabled": "Lykillinn þjónar nú auðkennum líkana úr skrá Kilo",
+        "disabled": "Lykillinn þjónar nú líkanaauðkennum þjónustuveitanda"
+      },
+      "priority": "Forgangur {{position}}",
+      "moveUp": "Færa {{provider}} upp",
+      "moveDown": "Færa {{provider}} niður",
+      "reordered": "{{provider}} færðist í forgang {{position}} af {{total}}."
     },
     "dataExport": {
       "title": "Gögnin þín",
@@ -1633,6 +1651,20 @@
       "title": "Leysa yfirferðarþræði vegna lagfærðra frávika",
       "githubSubtitle": "Þegar síðari yfirferð staðfestir að fyrra frávik frá Kilo sé lagað er sá yfirferðarþráður leystur. Þetta á einnig við um handvirka yfirferð sem birtist í pull requestinu. Þræðir með svörum, þræðir frá öðrum höfundum og frávik án vissra sönnunargagna haldast opnir.",
       "gitlabSubtitle": "Þegar síðari yfirferð staðfestir að fyrra frávik frá Kilo sé lagað er sá yfirferðarþráður leystur. Aðeins sjálfvirkar yfirferðir leysa þræði; handvirk yfirferð lætur þá vera opna. Þræðir með svörum, þræðir frá öðrum höfundum og frávik án vissra sönnunargagna haldast opnir."
+    },
+    "excludedBranches": {
+      "title": "Grunngreinar sem sleppt er",
+      "hint": "Kóðarýni yfirfer ekki sjálfkrafa pull-beiðnir frá þessum greinum í neinni geymslu. Nöfnin verða að vera nákvæm og greina háð stafstærð.",
+      "fieldLabel": "Heiti greinar",
+      "placeholder": "heiti-greinar",
+      "listLabel": "Greinar sem sleppt er",
+      "add": "Bæta við",
+      "remove": "Fjarlægja {{branch}}",
+      "emptyTitle": "Engar greinar eru sleppt",
+      "invalid": "Notaðu heiti greinar með 1-255 stöfum án bilstafa eða stýristafna.",
+      "limit": "Þú getur sleppt allt að {{max}} greinum í öllum geymslum.",
+      "count_one": "{{displayCount}} grein",
+      "count_other": "{{displayCount}} greinar"
     }
   },
   "securityAgent": {
@@ -2394,7 +2426,11 @@
       "manualOverrides": "Handvirkar yfirfærslur",
       "openSettingsToReview": "Opnaðu Stillingar til að skoða",
       "profileSelection": "Prófílval",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Ókeypis líkön tiltæk",
+      "eligibilityLimitedDescription": "Inneignin þín er {{balance}}. Cloud Agent þarf að minnsta kosti {{minimum}} til að nota öll líkön; ókeypis líkön og BYOK-líkön (með eigin lykli) eru áfram tiltæk.",
+      "limitedAccessModelBlocked": "Valda líkanið þarf inneign. Veldu ókeypis líkan eða BYOK-líkan til að byrja.",
+      "limitedAccessPinnedModelBlocked": "Þessi umboðsmaður notar greitt líkan. Veldu ókeypis líkan eða BYOK-líkan eða annan umboðsmann til að byrja."
     },
     "environment": {
       "loadingEnvironments": "Hleður umhverfum",
@@ -2482,7 +2518,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} skrá var uppfærð.",
       "updatedFileCount": "{{displayCount}} skrár voru uppfærðar.",
-      "updatedFileCount_other": "{{displayCount}} skrár voru uppfærðar."
+      "updatedFileCount_other": "{{displayCount}} skrár voru uppfærðar.",
+      "subtask": "Undirverkefni",
+      "subtaskPrompt": "Beiðni: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "tól: {{label}}, {{status}}",
@@ -2629,7 +2667,9 @@
         "header": "Fyrirsögn",
         "question": "Spurning",
         "options": "Valkostir"
-      }
+      },
+      "fileDiagnostics": "Villugreining skráar",
+      "diagnosticError": "Villa"
     },
     "messageErrorBoundary": {
       "failedToRender": "Ekki tókst að birta efnið."
@@ -5054,7 +5094,11 @@
     },
     "topProjects": "Mest notuðu verkefni",
     "topUsers": "Mest notuðu notendur",
-    "unattributed": "Óúthlutað"
+    "unattributed": "Óúthlutað",
+    "activeUsers": "Virkir notendur",
+    "activeBots": "Virkir bótar",
+    "activeBotsCount_one": "+ {{displayCount}} bót",
+    "activeBotsCount_other": "+ {{displayCount}} bótar"
   },
   "integrations": {
     "title": "Samþættingar",

@@ -369,7 +369,9 @@
       "linkAnother": "关联其他登录方式",
       "linkAnotherSubtitle": "打开 kilo.ai 上的已关联账户页面",
       "emptyTitle": "暂无登录方式",
-      "emptyDescription": "关联一个账户后即可用它登录。"
+      "emptyDescription": "关联一个账户后即可用它登录。",
+      "manageConnectedApps": "管理已连接的应用",
+      "manageConnectedAppsSubtitle": "查看连接到你的账户的第三方应用"
     },
     "providerKeys": {
       "title": "提供商密钥",
@@ -450,7 +452,23 @@
         "loadFailed": "无法加载此设置。",
         "personalDescriptionEnabled": "你的 BYOK 密钥、ChatGPT 连接或 Claude 关联无法处理的请求（受到速率限制、配额用尽或发生故障）将继续由 Kilo 自有提供商处理，并从你的 Kilo 额度中扣费。",
         "personalDescriptionDisabled": "你的 BYOK 密钥、ChatGPT 连接或 Claude 关联无法处理的请求（受到速率限制、配额用尽或发生故障）则会报错失败。这些请求绝不会使用你的 Kilo 额度。"
-      }
+      },
+      "catalogMode": {
+        "title": "使用 Kilo 目录模型 ID",
+        "enableTitle": "为 {{provider}} 密钥使用 Kilo 目录模型 ID？",
+        "enableMessage": "该密钥将用于提供 Kilo 目录模型（如 moonshotai/kimi-k2.6），以 {{prefix}} 开头的模型 ID 将无法再用它。没有目录 ID 的模型也无法再通过此密钥使用。",
+        "enableConfirm": "使用目录模型 ID",
+        "disableTitle": "为 {{provider}} 密钥使用提供商模型 ID？",
+        "disableMessage": "该密钥将不再提供 Kilo 目录模型，改为提供以 {{prefix}} 开头的模型 ID。",
+        "disableOrgMessage": "该密钥将不再提供 Kilo 目录模型，改为提供以 {{prefix}} 开头的模型 ID。组织模型和提供商限制将不再适用于通过此密钥发出的请求。",
+        "disableConfirm": "使用提供商模型 ID",
+        "enabled": "密钥现使用 Kilo 目录模型 ID",
+        "disabled": "密钥现使用提供商模型 ID"
+      },
+      "priority": "优先级 {{position}}",
+      "moveUp": "将 {{provider}} 上移",
+      "moveDown": "将 {{provider}} 下移",
+      "reordered": "{{provider}} 已移至优先级第 {{position}} 位（共 {{total}} 位）。"
     },
     "dataExport": {
       "title": "你的数据",
@@ -1067,6 +1085,19 @@
       "title": "解决已修复的审查线程",
       "githubSubtitle": "当后续审查确认 Kilo 早先发现的问题已修复时，解决该审查线程。这也包括发布到 PR 的手动审查。带有回复的线程、其他作者发起的线程以及缺乏确切证据的问题将保持未解决。",
       "gitlabSubtitle": "当后续审查确认 Kilo 早先发现的问题已修复时，解决该审查线程。只有自动审查会解决线程；手动审查会让线程保持未解决。带有回复的线程、其他作者发起的线程以及缺乏确切证据的问题将保持未解决。"
+    },
+    "excludedBranches": {
+      "title": "跳过的基分支",
+      "hint": "Code Reviewer 不会自动审查任何仓库中来自这些分支的 PR。名称必须完全匹配且区分大小写。",
+      "fieldLabel": "分支名称",
+      "placeholder": "分支名称",
+      "listLabel": "跳过的分支",
+      "add": "添加",
+      "remove": "移除 {{branch}}",
+      "emptyTitle": "没有跳过的分支",
+      "invalid": "请使用 1-255 个字符的分支名称，不得包含空白字符或控制字符。",
+      "limit": "你最多可以跳过所有仓库中的 {{max}} 个分支。",
+      "count_other": "{{displayCount}} 个分支"
     }
   },
   "securityAgent": {
@@ -1810,7 +1841,11 @@
       "manualOverrides": "手动覆盖",
       "openSettingsToReview": "打开设置进行查看",
       "profileSelection": "配置文件选择",
-      "profileLayerAccessibility": "{{label}}：{{detail}}"
+      "profileLayerAccessibility": "{{label}}：{{detail}}",
+      "eligibilityLimitedTitle": "免费模型可用",
+      "eligibilityLimitedDescription": "您的余额为 {{balance}}。Cloud Agent 至少需要 {{minimum}} 才能使用所有模型；免费模型和自带密钥（BYOK）模型仍可使用。",
+      "limitedAccessModelBlocked": "所选模型需要额度。请选择免费模型或 BYOK 模型以开始。",
+      "limitedAccessPinnedModelBlocked": "此代理使用付费模型。请选择免费模型或 BYOK 模型，或选择其他代理以开始。"
     },
     "environment": {
       "loadingEnvironments": "正在加载环境",
@@ -1897,7 +1932,9 @@
     },
     "partRenderer": {
       "updatedFileCount": "已更新 {{displayCount}} 个文件。",
-      "updatedFileCount_other": "已更新 {{displayCount}} 个文件。"
+      "updatedFileCount_other": "已更新 {{displayCount}} 个文件。",
+      "subtask": "子任务",
+      "subtaskPrompt": "提示词：{{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} 工具，{{status}}",
@@ -2041,7 +2078,9 @@
         "header": "标题",
         "question": "问题",
         "options": "选项"
-      }
+      },
+      "fileDiagnostics": "文件诊断",
+      "diagnosticError": "错误"
     },
     "messageErrorBoundary": {
       "failedToRender": "无法显示内容。"
@@ -4966,7 +5005,10 @@
     },
     "topProjects": "常用项目",
     "topUsers": "常用用户",
-    "unattributed": "未归属"
+    "unattributed": "未归属",
+    "activeUsers": "活跃用户",
+    "activeBots": "活跃机器人",
+    "activeBotsCount_other": "+ {{displayCount}} 个机器人"
   },
   "integrations": {
     "title": "集成",

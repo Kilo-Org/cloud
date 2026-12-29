@@ -1,7 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { inspect } from 'util';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { security_findings } from '@kilocode/db/schema';
+import { security_findings, security_analysis_owner_state } from '@kilocode/db/schema';
 import { SecurityAuditLogAction } from '@kilocode/db/schema-types';
 import type * as analysisDbModule from './security-analysis';
 
@@ -39,6 +39,12 @@ const mockAuditValues: jest.Mock = jest.fn(() => ({
 }));
 const mockAuditInsert: jest.Mock = jest.fn(() => ({ values: mockAuditValues }));
 
+const mockOwnerOnConflictDoUpdate = jest.fn(async (_config: unknown) => undefined);
+const mockOwnerValues: jest.Mock = jest.fn(() => ({
+  onConflictDoUpdate: mockOwnerOnConflictDoUpdate,
+}));
+const mockOwnerInsert: jest.Mock = jest.fn(() => ({ values: mockOwnerValues }));
+
 const mockTx = {
   select: mockTxSelect,
   update: mockTxUpdate,
@@ -63,6 +69,7 @@ let enqueueBacklogFindings: typeof analysisDbModule.enqueueBacklogFindings;
 let tryReserveAnalysisRestartSlot: typeof analysisDbModule.tryReserveAnalysisRestartSlot;
 let tryReserveAnalysisStartSlot: typeof analysisDbModule.tryReserveAnalysisStartSlot;
 let updateAnalysisStatus: typeof analysisDbModule.updateAnalysisStatus;
+let upsertOwnerAutoAnalysisEnabledAt: typeof analysisDbModule.upsertOwnerAutoAnalysisEnabledAt;
 
 beforeAll(async () => {
   ({
@@ -71,6 +78,7 @@ beforeAll(async () => {
     tryReserveAnalysisRestartSlot,
     tryReserveAnalysisStartSlot,
     updateAnalysisStatus,
+    upsertOwnerAutoAnalysisEnabledAt,
   } = await import('./security-analysis'));
 });
 
@@ -340,6 +348,55 @@ describe('updateAnalysisStatus terminal projections and audit events', () => {
     mockTxUpdateReturning.mockResolvedValueOnce([]);
     await expect(updateAnalysisStatus(findingId, 'failed')).resolves.toBe(false);
     expect(mockAuditInsert).not.toHaveBeenCalled();
+  });
+});
+
+describe('upsertOwnerAutoAnalysisEnabledAt', () => {
+  const ownerTx = () => ({ insert: mockOwnerInsert }) as never;
+  const lastConflictConfig = () =>
+    mockOwnerOnConflictDoUpdate.mock.calls.at(-1)?.[0] as {
+      target: unknown;
+      targetWhere: unknown;
+      set: Record<string, unknown>;
+      setWhere?: unknown;
+    };
+
+  it('targets org partial unique index and preserves boundary by default', async () => {
+    const orgId = '00000000-0000-4000-8000-000000000001';
+    await upsertOwnerAutoAnalysisEnabledAt({ organizationId: orgId }, ownerTx());
+
+    expect(mockOwnerValues).toHaveBeenCalledTimes(1);
+    expect(mockOwnerValues.mock.calls[0]?.[0]).toMatchObject({
+      owned_by_organization_id: orgId,
+      owned_by_user_id: null,
+    });
+
+    const config = lastConflictConfig();
+    expect(config.target).toBe(security_analysis_owner_state.owned_by_organization_id);
+    expect(new PgDialect().sqlToQuery(config.targetWhere as never).sql).toContain(
+      '"security_analysis_owner_state"."owned_by_organization_id" is not null'
+    );
+    expect(config.set.auto_analysis_enabled_at).toBeDefined();
+    expect(config.set.updated_at).toBeDefined();
+    expect(new PgDialect().sqlToQuery(config.setWhere as never).sql).toContain(
+      '"security_analysis_owner_state"."auto_analysis_enabled_at" is null'
+    );
+  });
+
+  it('targets user partial unique index and resets unconditionally on overwrite', async () => {
+    await upsertOwnerAutoAnalysisEnabledAt({ userId: 'user-1' }, ownerTx(), { overwrite: true });
+
+    expect(mockOwnerValues.mock.calls[0]?.[0]).toMatchObject({
+      owned_by_organization_id: null,
+      owned_by_user_id: 'user-1',
+    });
+
+    const config = lastConflictConfig();
+    expect(config.target).toBe(security_analysis_owner_state.owned_by_user_id);
+    expect(new PgDialect().sqlToQuery(config.targetWhere as never).sql).toContain(
+      '"security_analysis_owner_state"."owned_by_user_id" is not null'
+    );
+    expect(config.setWhere).toBeUndefined();
   });
 });
 

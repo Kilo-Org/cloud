@@ -36,6 +36,7 @@ import {
 import type { Env } from '../env';
 import { NOTIFICATION_SOCKET_CONTRACT } from '../notifications/protocol';
 import { principalSchema, sessionIDSchema, tenantSchema, userIDSchema } from '../protocol';
+import { requestMetrics } from '../metrics';
 import { rateLimit } from '../rate-limit';
 import { requireWebSocketUpgrade, socketTicket } from './protocol';
 
@@ -484,6 +485,8 @@ export async function authorizeSocketTicket(
         : invalid();
     }
     const ticket = redeemed.ticket;
+    const metrics = requestMetrics(request);
+    if (metrics) metrics.tenant = ticket.tenant.type;
     const denied =
       (await rateLimit(env.USER_REQUEST_LIMITER, ticket.userID)) ??
       (await authorizeUtsAccount(env, ticket)) ??
@@ -496,6 +499,8 @@ export async function authorizeSocketTicket(
   }
   const ticket = await verifyTicket(token, env, options.audience, options.ctx);
   if (!ticket) return invalid();
+  const metrics = requestMetrics(request);
+  if (metrics) metrics.tenant = ticket.tenant.type;
   if (options.legacySessionID !== undefined && ticket.sessionID !== options.legacySessionID) {
     return invalid();
   }

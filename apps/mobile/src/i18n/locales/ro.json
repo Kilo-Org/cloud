@@ -371,7 +371,9 @@
       "linkAnother": "Asociază alt furnizor",
       "linkAnotherSubtitle": "Deschide pagina conturilor conectate pe kilo.ai",
       "emptyTitle": "Nicio metodă de autentificare",
-      "emptyDescription": "Asociază un furnizor pentru a te autentifica prin el."
+      "emptyDescription": "Asociază un furnizor pentru a te autentifica prin el.",
+      "manageConnectedApps": "Gestionează aplicațiile conectate",
+      "manageConnectedAppsSubtitle": "Verifică aplicațiile terțe conectate la contul tău"
     },
     "providerKeys": {
       "title": "Chei de furnizor",
@@ -452,7 +454,23 @@
         "loadFailed": "Această setare nu a putut fi încărcată.",
         "personalDescriptionEnabled": "Cererile pe care cheile tale BYOK, conexiunea ChatGPT sau legătura Claude nu le pot deservi (limitate de rată, cotă epuizată sau eșuate) continuă pe furnizorii proprii ai Kilo și sunt debitate din creditele tale Kilo.",
         "personalDescriptionDisabled": "Cererile pe care cheile tale BYOK, conexiunea ChatGPT sau legătura Claude nu le pot deservi (limitate de rată, cotă epuizată sau eșuate) eșuează în schimb cu o eroare. Creditele tale Kilo nu sunt niciodată folosite pentru ele."
-      }
+      },
+      "catalogMode": {
+        "title": "Folosește ID-uri de modele din catalogul Kilo",
+        "enableTitle": "Folosești ID-uri de modele din catalogul Kilo pentru cheia {{provider}}?",
+        "enableMessage": "Cheia va servi modele din catalogul Kilo precum moonshotai/kimi-k2.6, iar ID-urile de modele care încep cu {{prefix}} nu vor mai funcționa cu ea. Modelele fără un ID de catalog nu mai sunt disponibile prin această cheie.",
+        "enableConfirm": "Folosește ID-uri de modele din catalog",
+        "disableTitle": "Folosești ID-uri de modele ale furnizorului pentru cheia {{provider}}?",
+        "disableMessage": "Cheia nu va mai servi modele din catalogul Kilo și va servi în schimb ID-uri de modele care încep cu {{prefix}}.",
+        "disableOrgMessage": "Cheia nu va mai servi modele din catalogul Kilo și va servi în schimb ID-uri de modele care încep cu {{prefix}}. Restricțiile de modele și furnizori ale organizației nu se mai aplică cererilor prin această cheie.",
+        "disableConfirm": "Folosește ID-uri de modele ale furnizorului",
+        "enabled": "Cheia servește acum ID-uri de modele din catalogul Kilo",
+        "disabled": "Cheia servește acum ID-uri de modele ale furnizorului"
+      },
+      "priority": "Prioritate {{position}}",
+      "moveUp": "Mută {{provider}} mai sus",
+      "moveDown": "Mută {{provider}} mai jos",
+      "reordered": "{{provider}} a fost mutat la prioritatea {{position}} din {{total}}."
     },
     "dataExport": {
       "title": "Datele tale",
@@ -1663,6 +1681,21 @@
       "title": "Rezolvă firele de discuție ale revizuirilor remediate",
       "githubSubtitle": "Când o revizuire ulterioară confirmă că o constatare anterioară Kilo a fost remediată, rezolvă firul de discuție al revizuirii respective. Aceasta include o revizuire manuală care publică pe pull request. Firele de discuție cu răspunsuri, firele de discuție ale altor autori și constatările fără dovezi certe rămân deschise.",
       "gitlabSubtitle": "Când o revizuire ulterioară confirmă că o constatare anterioară Kilo a fost remediată, rezolvă firul de discuție al revizuirii respective. Doar revizuirile automate rezolvă firele de discuție; o revizuire manuală le lasă deschise. Firele de discuție cu răspunsuri, firele de discuție ale altor autori și constatările fără dovezi certe rămân deschise."
+    },
+    "excludedBranches": {
+      "title": "Ramuri de bază omise",
+      "hint": "Recenzorul de cod nu va revizui automat PR-urile din aceste ramuri în niciun depozit. Numele sunt exacte și sensibile la majuscule.",
+      "fieldLabel": "Numele ramurii",
+      "placeholder": "nume-ramură",
+      "listLabel": "Ramuri omise",
+      "add": "Adaugă",
+      "remove": "Elimină {{branch}}",
+      "emptyTitle": "Nicio ramură omisă",
+      "invalid": "Folosește un nume de ramură de 1-255 de caractere, fără spații sau caractere de control.",
+      "limit": "Poți omite până la {{max}} ramuri în toate depozitele.",
+      "count_one": "{{displayCount}} ramură",
+      "count_few": "{{displayCount}} ramuri",
+      "count_other": "{{displayCount}} de ramuri"
     }
   },
   "securityAgent": {
@@ -2443,7 +2476,11 @@
       "manualOverrides": "Anulări manuale",
       "openSettingsToReview": "Deschide Setări pentru a revizui",
       "profileSelection": "Selectarea profilului",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Modele gratuite disponibile",
+      "eligibilityLimitedDescription": "Soldul tău este {{balance}}. Cloud Agent necesită minimum {{minimum}} pentru a folosi toate modelele; modelele gratuite și cele cu propria cheie (BYOK) rămân disponibile.",
+      "limitedAccessModelBlocked": "Modelul selectat necesită credite. Alege un model gratuit sau BYOK pentru a începe.",
+      "limitedAccessPinnedModelBlocked": "Acest agent folosește un model plătit. Alege un model gratuit sau BYOK sau alt agent pentru a începe."
     },
     "environment": {
       "loadingEnvironments": "Se încarcă mediile",
@@ -2532,7 +2569,9 @@
       "updatedFileCount_one": "S-a actualizat {{displayCount}} fișier.",
       "updatedFileCount": "Au fost actualizate {{displayCount}} de fișiere.",
       "updatedFileCount_other": "Au fost actualizate {{displayCount}} de fișiere.",
-      "updatedFileCount_few": "S-au actualizat {{displayCount}} fișiere."
+      "updatedFileCount_few": "S-au actualizat {{displayCount}} fișiere.",
+      "subtask": "Subsarcină",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Instrumentul {{label}}, {{status}}",
@@ -2682,7 +2721,9 @@
         "header": "Titlu",
         "question": "Întrebare",
         "options": "Opțiuni"
-      }
+      },
+      "fileDiagnostics": "Diagnostice fișiere",
+      "diagnosticError": "Eroare"
     },
     "messageErrorBoundary": {
       "failedToRender": "Nu s-a putut afișa conținutul."
@@ -5148,7 +5189,12 @@
     },
     "topProjects": "Proiecte principale",
     "topUsers": "Utilizatori principali",
-    "unattributed": "Neatribuit"
+    "unattributed": "Neatribuit",
+    "activeUsers": "Utilizatori activi",
+    "activeBots": "Roboți activi",
+    "activeBotsCount_one": "+ {{displayCount}} robot",
+    "activeBotsCount_few": "+ {{displayCount}} roboți",
+    "activeBotsCount_other": "+ {{displayCount}} roboți"
   },
   "integrations": {
     "title": "Integrări",

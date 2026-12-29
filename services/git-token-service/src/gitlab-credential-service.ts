@@ -181,16 +181,14 @@ export class GitLabCredentialService {
     fence: GitLabCredentialFence,
     lastUsedAt: string | null
   ): Promise<'ok' | 'reconnect_required' | 'temporarily_unavailable'> {
-    let verified: boolean;
-    try {
-      verified = await this.store.verifyFence(fence);
-    } catch {
-      return 'temporarily_unavailable';
-    }
-    if (!verified) return 'reconnect_required';
-
     const now = Date.now();
-    if (isLastUsedAtFresh(lastUsedAt, now)) return 'ok';
+    if (isLastUsedAtFresh(lastUsedAt, now)) {
+      try {
+        return (await this.store.verifyFence(fence)) ? 'ok' : 'reconnect_required';
+      } catch {
+        return 'temporarily_unavailable';
+      }
+    }
 
     try {
       const marked = await this.store.markUsed(
@@ -199,9 +197,8 @@ export class GitLabCredentialService {
         lastUsedAtStaleBefore(now)
       );
       if (marked) return 'ok';
-      // A zero-row update can also mean a fence predicate changed after verifyFence, so
-      // re-check the fence before releasing the credential instead of assuming a concurrent
-      // timestamp refresh.
+      // A zero-row update can mean a concurrent timestamp refresh or that a fence predicate
+      // changed after the credential was loaded, so re-check the fence before releasing it.
       const stillVerified = await this.store.verifyFence(fence);
       return stillVerified ? 'ok' : 'reconnect_required';
     } catch {

@@ -370,7 +370,9 @@
       "linkAnother": "ਕੋਈ ਹੋਰ ਪ੍ਰਦਾਤਾ ਲਿੰਕ ਕਰੋ",
       "linkAnotherSubtitle": "kilo.ai 'ਤੇ ਕਨੈਕਟ ਕੀਤੇ ਖਾਤਿਆਂ ਵਾਲਾ ਪੰਨਾ ਖੋਲ੍ਹਦਾ ਹੈ",
       "emptyTitle": "ਸਾਈਨ ਇਨ ਦਾ ਕੋਈ ਤਰੀਕਾ ਨਹੀਂ",
-      "emptyDescription": "ਕਿਸੇ ਪ੍ਰਦਾਤਾ ਨਾਲ ਸਾਈਨ ਇਨ ਕਰਨ ਲਈ ਉਸਨੂੰ ਲਿੰਕ ਕਰੋ।"
+      "emptyDescription": "ਕਿਸੇ ਪ੍ਰਦਾਤਾ ਨਾਲ ਸਾਈਨ ਇਨ ਕਰਨ ਲਈ ਉਸਨੂੰ ਲਿੰਕ ਕਰੋ।",
+      "manageConnectedApps": "ਕਨੈਕਟ ਕੀਤੀਆਂ ਐਪਾਂ ਦਾ ਪ੍ਰਬੰਧ ਕਰੋ",
+      "manageConnectedAppsSubtitle": "ਆਪਣੇ ਖਾਤੇ ਨਾਲ ਕਨੈਕਟ ਕੀਤੀਆਂ ਤੀਜੀ ਧਿਰ ਦੀਆਂ ਐਪਾਂ ਦੀ ਸਮੀਖਿਆ ਕਰੋ"
     },
     "providerKeys": {
       "title": "ਪ੍ਰਦਾਤਾ ਕੁੰਜੀਆਂ",
@@ -451,7 +453,23 @@
         "loadFailed": "ਇਹ ਸੈਟਿੰਗ ਲੋਡ ਨਹੀਂ ਕੀਤੀ ਜਾ ਸਕੀ।",
         "personalDescriptionEnabled": "ਉਹ ਬੇਨਤੀਆਂ ਜੋ ਤੁਹਾਡੀਆਂ BYOK ਕੁੰਜੀਆਂ, ChatGPT ਕਨੈਕਸ਼ਨ ਜਾਂ Claude ਲਿੰਕ ਪੂਰੀਆਂ ਨਹੀਂ ਕਰ ਸਕਦੇ (ਰੇਟ ਸੀਮਤ, ਕੋਟਾ ਖਤਮ, ਜਾਂ ਅਸਫਲ) Kilo ਦੇ ਆਪਣੇ ਪ੍ਰਦਾਤਾਵਾਂ ਰਾਹੀਂ ਜਾਰੀ ਰਹਿੰਦੀਆਂ ਹਨ ਅਤੇ ਤੁਹਾਡੇ Kilo ਕ੍ਰੈਡਿਟ 'ਤੇ ਚਾਰਜ ਹੁੰਦੀਆਂ ਹਨ।",
         "personalDescriptionDisabled": "ਉਹ ਬੇਨਤੀਆਂ ਜੋ ਤੁਹਾਡੀਆਂ BYOK ਕੁੰਜੀਆਂ, ChatGPT ਕਨੈਕਸ਼ਨ ਜਾਂ Claude ਲਿੰਕ ਪੂਰੀਆਂ ਨਹੀਂ ਕਰ ਸਕਦੇ (ਰੇਟ ਸੀਮਤ, ਕੋਟਾ ਖਤਮ, ਜਾਂ ਅਸਫਲ) ਇਸ ਦੀ ਬਜਾਇ ਇੱਕ ਗਲਤੀ ਨਾਲ ਅਸਫਲ ਹੋ ਜਾਂਦੀਆਂ ਹਨ। ਉਨ੍ਹਾਂ ਲਈ ਤੁਹਾਡੇ Kilo ਕ੍ਰੈਡਿਟ ਕਦੇ ਵੀ ਵਰਤੇ ਨਹੀਂ ਜਾਂਦੇ।"
-      }
+      },
+      "catalogMode": {
+        "title": "Kilo ਕੈਟਾਲਾਗ ਮਾਡਲ ID ਵਰਤੋ",
+        "enableTitle": "{{provider}} ਕੁੰਜੀ ਲਈ Kilo ਕੈਟਾਲਾਗ ਮਾਡਲ ID ਵਰਤੋ?",
+        "enableMessage": "ਇਹ ਕੁੰਜੀ moonshotai/kimi-k2.6 ਵਰਗੇ Kilo ਕੈਟਾਲਾਗ ਮਾਡਲ ਸੇਵਾ ਕਰੇਗੀ, ਅਤੇ {{prefix}} ਨਾਲ ਸ਼ੁਰੂ ਹੋਣ ਵਾਲੇ ਮਾਡਲ ID ਇਸ ਨਾਲ ਕੰਮ ਕਰਨਾ ਬੰਦ ਕਰ ਦੇਣਗੇ। ਕੈਟਾਲਾਗ ID ਤੋਂ ਬਿਨਾਂ ਮਾਡਲ ਇਸ ਕੁੰਜੀ ਰਾਹੀਂ ਹੁਣ ਉਪਲਬਧ ਨਹੀਂ ਹਨ।",
+        "enableConfirm": "ਕੈਟਾਲਾਗ ਮਾਡਲ ID ਵਰਤੋ",
+        "disableTitle": "{{provider}} ਕੁੰਜੀ ਲਈ ਪ੍ਰਦਾਤਾ ਮਾਡਲ ID ਵਰਤੋ?",
+        "disableMessage": "ਇਹ ਕੁੰਜੀ Kilo ਕੈਟਾਲਾਗ ਮਾਡਲ ਸੇਵਾ ਕਰਨਾ ਬੰਦ ਕਰ ਦੇਵੇਗੀ ਅਤੇ ਇਸਦੀ ਥਾਂ {{prefix}} ਨਾਲ ਸ਼ੁਰੂ ਹੋਣ ਵਾਲੇ ਮਾਡਲ ID ਸੇਵਾ ਕਰੇਗੀ।",
+        "disableOrgMessage": "ਇਹ ਕੁੰਜੀ Kilo ਕੈਟਾਲਾਗ ਮਾਡਲ ਸੇਵਾ ਕਰਨਾ ਬੰਦ ਕਰ ਦੇਵੇਗੀ ਅਤੇ ਇਸਦੀ ਥਾਂ {{prefix}} ਨਾਲ ਸ਼ੁਰੂ ਹੋਣ ਵਾਲੇ ਮਾਡਲ ID ਸੇਵਾ ਕਰੇਗੀ। ਸੰਸਥਾ ਦੇ ਮਾਡਲ ਅਤੇ ਪ੍ਰਦਾਤਾ ਪਾਬੰਦੀਆਂ ਹੁਣ ਇਸ ਕੁੰਜੀ ਰਾਹੀਂ ਬੇਨਤੀਆਂ 'ਤੇ ਲਾਗੂ ਨਹੀਂ ਹੁੰਦੀਆਂ।",
+        "disableConfirm": "ਪ੍ਰਦਾਤਾ ਮਾਡਲ ID ਵਰਤੋ",
+        "enabled": "ਕੁੰਜੀ ਹੁਣ Kilo ਕੈਟਾਲਾਗ ਮਾਡਲ ID ਸੇਵਾ ਕਰਦੀ ਹੈ",
+        "disabled": "ਕੁੰਜੀ ਹੁਣ ਪ੍ਰਦਾਤਾ ਮਾਡਲ ID ਸੇਵਾ ਕਰਦੀ ਹੈ"
+      },
+      "priority": "ਤਰਜੀਹ {{position}}",
+      "moveUp": "{{provider}} ਨੂੰ ਉੱਪਰ ਲਿਜਾਓ",
+      "moveDown": "{{provider}} ਨੂੰ ਹੇਠਾਂ ਲਿਜਾਓ",
+      "reordered": "{{provider}} ਨੂੰ {{total}} ਵਿੱਚੋਂ ਤਰਜੀਹ {{position}} 'ਤੇ ਲਿਜਾਇਆ ਗਿਆ।"
     },
     "dataExport": {
       "title": "ਤੁਹਾਡਾ ਡਾਟਾ",
@@ -1633,6 +1651,20 @@
       "title": "ਠੀਕ ਕੀਤੇ ਗਏ ਸਮੀਖਿਆ ਥਰਿੱਡ ਹੱਲ ਕਰੋ",
       "githubSubtitle": "ਜਦੋਂ ਕੋਈ ਬਾਅਦ ਵਾਲੀ ਸਮੀਖਿਆ ਪੁਸ਼ਟੀ ਕਰਦੀ ਹੈ ਕਿ Kilo ਦੀ ਪਹਿਲਾਂ ਵਾਲੀ ਕੋਈ ਸਮੱਸਿਆ ਠੀਕ ਹੋ ਗਈ ਹੈ, ਤਾਂ ਉਸ ਸਮੀਖਿਆ ਥਰਿੱਡ ਨੂੰ ਹੱਲ ਕਰੋ। ਇਸ ਵਿੱਚ ਉਹ ਮੈਨੁਅਲ ਸਮੀਖਿਆ ਵੀ ਸ਼ਾਮਲ ਹੈ ਜੋ PR 'ਤੇ ਪ੍ਰਕਾਸ਼ਿਤ ਕਰਦੀ ਹੈ। ਜਵਾਬ ਵਾਲੇ ਥਰਿੱਡ, ਦੂਜੇ ਲੇਖਕਾਂ ਦੇ ਥਰਿੱਡ, ਅਤੇ ਪੱਕੇ ਸਬੂਤ ਤੋਂ ਬਿਨਾਂ ਸਮੱਸਿਆਵਾਂ ਖੁੱਲ੍ਹੇ ਰਹਿੰਦੇ ਹਨ।",
       "gitlabSubtitle": "ਜਦੋਂ ਕੋਈ ਬਾਅਦ ਵਾਲੀ ਸਮੀਖਿਆ ਪੁਸ਼ਟੀ ਕਰਦੀ ਹੈ ਕਿ Kilo ਦੀ ਪਹਿਲਾਂ ਵਾਲੀ ਕੋਈ ਸਮੱਸਿਆ ਠੀਕ ਹੋ ਗਈ ਹੈ, ਤਾਂ ਉਸ ਸਮੀਖਿਆ ਥਰਿੱਡ ਨੂੰ ਹੱਲ ਕਰੋ। ਸਿਰਫ਼ ਸਵੈਚਾਲਿਤ ਸਮੀਖਿਆਵਾਂ ਥਰਿੱਡ ਹੱਲ ਕਰਦੀਆਂ ਹਨ; ਮੈਨੁਅਲ ਸਮੀਖਿਆ ਉਨ੍ਹਾਂ ਨੂੰ ਖੁੱਲ੍ਹੇ ਛੱਡ ਦਿੰਦੀ ਹੈ। ਜਵਾਬ ਵਾਲੇ ਥਰਿੱਡ, ਦੂਜੇ ਲੇਖਕਾਂ ਦੇ ਥਰਿੱਡ, ਅਤੇ ਪੱਕੇ ਸਬੂਤ ਤੋਂ ਬਿਨਾਂ ਸਮੱਸਿਆਵਾਂ ਖੁੱਲ੍ਹੇ ਰਹਿੰਦੇ ਹਨ।"
+    },
+    "excludedBranches": {
+      "title": "ਛੱਡੀਆਂ ਗਈਆਂ ਬੇਸ ਬ੍ਰਾਂਚਾਂ",
+      "hint": "ਕੋਡ ਸਮੀਖਿਅਕ ਕਿਸੇ ਵੀ ਰਿਪੋਜ਼ਟਰੀ ਵਿੱਚ ਇਹਨਾਂ ਬ੍ਰਾਂਚਾਂ ਤੋਂ ਆਉਣ ਵਾਲੀਆਂ ਪੁੱਲ ਰਿਕੁਐਸਟਾਂ ਦੀ ਸਵੈਚਾਲਿਤ ਸਮੀਖਿਆ ਨਹੀਂ ਕਰੇਗਾ। ਨਾਮ ਹੂਬਹੂ ਹਨ ਅਤੇ ਕੇਸ-ਸੰਵੇਦਨਸ਼ੀਲ ਹਨ।",
+      "fieldLabel": "ਬ੍ਰਾਂਚ ਦਾ ਨਾਮ",
+      "placeholder": "ਬ੍ਰਾਂਚ-ਨਾਮ",
+      "listLabel": "ਛੱਡੀਆਂ ਗਈਆਂ ਬ੍ਰਾਂਚਾਂ",
+      "add": "ਜੋੜੋ",
+      "remove": "{{branch}} ਹਟਾਓ",
+      "emptyTitle": "ਕੋਈ ਛੱਡੀ ਗਈ ਬ੍ਰਾਂਚ ਨਹੀਂ",
+      "invalid": "ਬਿਨਾਂ ਖਾਲੀ ਥਾਂ ਜਾਂ ਨਿਯੰਤਰਣ ਅੱਖਰਾਂ ਵਾਲਾ, 1-255 ਅੱਖਰਾਂ ਦਾ ਬ੍ਰਾਂਚ ਨਾਮ ਵਰਤੋ।",
+      "limit": "ਤੁਸੀਂ ਸਾਰੀਆਂ ਰਿਪੋਜ਼ਟਰੀਆਂ ਵਿੱਚ ਕੁੱਲ {{max}} ਤੱਕ ਬ੍ਰਾਂਚਾਂ ਛੱਡ ਸਕਦੇ ਹੋ।",
+      "count_one": "{{displayCount}} ਬ੍ਰਾਂਚ",
+      "count_other": "{{displayCount}} ਬ੍ਰਾਂਚਾਂ"
     }
   },
   "securityAgent": {
@@ -2394,7 +2426,11 @@
       "manualOverrides": "ਮੈਨੁਅਲ ਓਵਰਰਾਈਡ",
       "openSettingsToReview": "ਸਮੀਖਿਆ ਕਰਨ ਲਈ ਸੈਟਿੰਗਾਂ ਖੋਲ੍ਹੋ",
       "profileSelection": "ਪ੍ਰੋਫਾਈਲ ਦੀ ਚੋਣ",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "ਮੁਫ਼ਤ ਮਾਡਲ ਉਪਲਬਧ ਹਨ",
+      "eligibilityLimitedDescription": "ਤੁਹਾਡਾ ਬੈਲੰਸ {{balance}} ਹੈ। ਸਾਰੇ ਮਾਡਲ ਵਰਤਣ ਲਈ Cloud Agent ਨੂੰ ਘੱਟੋ-ਘੱਟ {{minimum}} ਦੀ ਲੋੜ ਹੈ; ਮੁਫ਼ਤ ਅਤੇ BYOK ਮਾਡਲ ਉਪਲਬਧ ਰਹਿੰਦੇ ਹਨ।",
+      "limitedAccessModelBlocked": "ਚੁਣੇ ਗਏ ਮਾਡਲ ਲਈ ਕ੍ਰੈਡਿਟ ਦੀ ਲੋੜ ਹੈ। ਸ਼ੁਰੂ ਕਰਨ ਲਈ ਮੁਫ਼ਤ ਜਾਂ BYOK ਮਾਡਲ ਚੁਣੋ।",
+      "limitedAccessPinnedModelBlocked": "ਇਹ ਏਜੰਟ ਇੱਕ ਭੁਗਤਾਨ ਵਾਲਾ ਮਾਡਲ ਵਰਤਦਾ ਹੈ। ਸ਼ੁਰੂ ਕਰਨ ਲਈ ਮੁਫ਼ਤ ਜਾਂ BYOK ਮਾਡਲ ਜਾਂ ਕੋਈ ਹੋਰ ਏਜੰਟ ਚੁਣੋ।"
     },
     "environment": {
       "loadingEnvironments": "ਵਾਤਾਵਰਣ ਲੋਡ ਹੋ ਰਹੇ ਹਨ",
@@ -2482,7 +2518,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ਫਾਈਲ ਅੱਪਡੇਟ ਕੀਤੀ ਗਈ ਹੈ।",
       "updatedFileCount": "{{displayCount}} ਫਾਈਲਾਂ ਅੱਪਡੇਟ ਕੀਤੀਆਂ ਗਈਆਂ ਹਨ।",
-      "updatedFileCount_other": "{{displayCount}} ਫਾਈਲਾਂ ਅੱਪਡੇਟ ਕੀਤੀਆਂ ਗਈਆਂ ਹਨ।"
+      "updatedFileCount_other": "{{displayCount}} ਫਾਈਲਾਂ ਅੱਪਡੇਟ ਕੀਤੀਆਂ ਗਈਆਂ ਹਨ।",
+      "subtask": "ਉਪ-ਕੰਮ",
+      "subtaskPrompt": "ਪ੍ਰੌਂਪਟ: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} ਟੂਲ, {{status}}",
@@ -2629,7 +2667,9 @@
         "header": "ਸਿਰਲੇਖ",
         "question": "ਸਵਾਲ",
         "options": "ਵਿਕਲਪ"
-      }
+      },
+      "fileDiagnostics": "ਫ਼ਾਈਲ ਡਾਇਗਨੋਸਟਿਕਸ",
+      "diagnosticError": "ਗਲਤੀ"
     },
     "messageErrorBoundary": {
       "failedToRender": "ਸਮੱਗਰੀ ਨਹੀਂ ਦਿਖਾਈ ਜਾ ਸਕੀ।"
@@ -5054,7 +5094,11 @@
     },
     "topProjects": "ਪ੍ਰਮੁੱਖ ਪ੍ਰੋਜੈਕਟ",
     "topUsers": "ਪ੍ਰਮੁੱਖ ਉਪਭੋਗਤਾ",
-    "unattributed": "ਬਿਨਾਂ ਨਿਰਧਾਰਤ"
+    "unattributed": "ਬਿਨਾਂ ਨਿਰਧਾਰਤ",
+    "activeUsers": "ਸਰਗਰਮ ਵਰਤੋਂਕਾਰ",
+    "activeBots": "ਸਰਗਰਮ ਬੋਟ",
+    "activeBotsCount_one": "+ {{displayCount}} ਬੋਟ",
+    "activeBotsCount_other": "+ {{displayCount}} ਬੋਟ"
   },
   "integrations": {
     "title": "ਇੰਟੀਗ੍ਰੇਸ਼ਨ",

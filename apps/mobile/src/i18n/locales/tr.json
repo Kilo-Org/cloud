@@ -370,7 +370,9 @@
       "linkAnother": "Başka bir sağlayıcı bağla",
       "linkAnotherSubtitle": "kilo.ai üzerindeki bağlı hesaplar sayfasını açar",
       "emptyTitle": "Oturum açma yöntemi yok",
-      "emptyDescription": "Oturum açmak için bir sağlayıcı bağla."
+      "emptyDescription": "Oturum açmak için bir sağlayıcı bağla.",
+      "manageConnectedApps": "Bağlı uygulamaları yönet",
+      "manageConnectedAppsSubtitle": "Hesabınıza bağlı üçüncü taraf uygulamaları inceleyin"
     },
     "providerKeys": {
       "title": "Sağlayıcı anahtarları",
@@ -451,7 +453,23 @@
         "loadFailed": "Bu ayar yüklenemedi.",
         "personalDescriptionEnabled": "BYOK anahtarlarınızın, ChatGPT bağlantınızın veya Claude bağlantınızın hizmet veremediği istekler (hız sınırı, kota aşımı veya hata durumunda) Kilo'nun kendi sağlayıcılarında devam eder ve Kilo kredilerinizden ücretlendirilir.",
         "personalDescriptionDisabled": "BYOK anahtarlarınızın, ChatGPT bağlantınızın veya Claude bağlantınızın hizmet veremediği istekler (hız sınırı, kota aşımı veya hata durumunda) bunun yerine hatayla sonuçlanır. Bu istekler için Kilo kredileriniz hiçbir zaman kullanılmaz."
-      }
+      },
+      "catalogMode": {
+        "title": "Kilo katalog model kimliklerini kullan",
+        "enableTitle": "{{provider}} anahtarı için Kilo katalog model kimlikleri kullanılsın mı?",
+        "enableMessage": "Anahtar, moonshotai/kimi-k2.6 gibi Kilo katalog modellerine hizmet verecek ve {{prefix}} ile başlayan model kimlikleri artık bu anahtarla çalışmayacak. Katalog kimliği olmayan modeller artık bu anahtar üzerinden kullanılamayacak.",
+        "enableConfirm": "Katalog model kimliklerini kullan",
+        "disableTitle": "{{provider}} anahtarı için sağlayıcı model kimlikleri kullanılsın mı?",
+        "disableMessage": "Anahtar, Kilo katalog modellerine hizmet vermeyi durduracak ve bunun yerine {{prefix}} ile başlayan model kimliklerine hizmet verecek.",
+        "disableOrgMessage": "Anahtar, Kilo katalog modellerine hizmet vermeyi durduracak ve bunun yerine {{prefix}} ile başlayan model kimliklerine hizmet verecek. Kuruluş model ve sağlayıcı kısıtlamaları artık bu anahtar üzerinden yapılan isteklere uygulanmayacak.",
+        "disableConfirm": "Sağlayıcı model kimliklerini kullan",
+        "enabled": "Anahtar artık Kilo katalog model kimliklerine hizmet veriyor",
+        "disabled": "Anahtar artık sağlayıcı model kimliklerine hizmet veriyor"
+      },
+      "priority": "Öncelik {{position}}",
+      "moveUp": "{{provider}} öğesini yukarı taşı",
+      "moveDown": "{{provider}} öğesini aşağı taşı",
+      "reordered": "{{provider}}, {{position}}/{{total}} önceliğine taşındı."
     },
     "dataExport": {
       "title": "Verilerin",
@@ -1071,6 +1089,20 @@
       "title": "Düzeltilen inceleme dizilerini çöz",
       "githubSubtitle": "Sonraki bir inceleme, önceki bir Kilo bulgusunun düzeltildiğini doğruladığında o inceleme dizisini çöz. Buna PR'a yayımlanan manuel incelemeler de dahildir. Yanıt içeren diziler, diğer yazarlardan gelen diziler ve kesin kanıtı olmayan bulgular açık kalır.",
       "gitlabSubtitle": "Sonraki bir inceleme, önceki bir Kilo bulgusunun düzeltildiğini doğruladığında o inceleme dizisini çöz. Dizileri yalnızca otomatik incelemeler çözer; manuel bir inceleme bunları açık bırakır. Yanıt içeren diziler, diğer yazarlardan gelen diziler ve kesin kanıtı olmayan bulgular açık kalır."
+    },
+    "excludedBranches": {
+      "title": "Atlanan temel dallar",
+      "hint": "Code Reviewer, herhangi bir depoda bu dallardan gelen pull request'leri otomatik olarak incelemez. Adlar tam ve büyük/küçük harfe duyarlıdır.",
+      "fieldLabel": "Dal adı",
+      "placeholder": "dal-adı",
+      "listLabel": "Atlanan dallar",
+      "add": "Ekle",
+      "remove": "{{branch}} dalını kaldır",
+      "emptyTitle": "Atlanan dal yok",
+      "invalid": "Boşluk veya kontrol karakteri içermeyen 1-255 karakterlik bir dal adı kullan.",
+      "limit": "Tüm depolar genelinde en fazla {{max}} dal atlayabilirsin.",
+      "count_one": "{{displayCount}} dal",
+      "count_other": "{{displayCount}} dal"
     }
   },
   "securityAgent": {
@@ -1832,7 +1864,11 @@
       "manualOverrides": "Manuel geçersiz kılmalar",
       "openSettingsToReview": "İncelemek için Ayarları açın",
       "profileSelection": "Profil seçimi",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Ücretsiz modeller kullanılabilir",
+      "eligibilityLimitedDescription": "Bakiyeniz {{balance}}. Tüm modelleri kullanmak için Cloud Agent en az {{minimum}} gerektirir; ücretsiz ve kendi anahtarınızı getirdiğiniz modeller kullanılabilir olmaya devam eder.",
+      "limitedAccessModelBlocked": "Seçilen model kredi gerektiriyor. Başlamak için ücretsiz veya BYOK model seçin.",
+      "limitedAccessPinnedModelBlocked": "Bu agent ücretli bir model kullanıyor. Başlamak için ücretsiz veya BYOK bir model ya da başka bir agent seçin."
     },
     "environment": {
       "loadingEnvironments": "Ortamlar yükleniyor",
@@ -1920,7 +1956,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} dosya güncellendi.",
       "updatedFileCount": "{{displayCount}} dosya güncellendi.",
-      "updatedFileCount_other": "{{displayCount}} dosya güncellendi."
+      "updatedFileCount_other": "{{displayCount}} dosya güncellendi.",
+      "subtask": "Alt görev",
+      "subtaskPrompt": "İstem: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} aracı, {{status}}",
@@ -2067,7 +2105,9 @@
         "header": "Başlık",
         "question": "Soru",
         "options": "Seçenekler"
-      }
+      },
+      "fileDiagnostics": "Dosya tanılamaları",
+      "diagnosticError": "Hata"
     },
     "messageErrorBoundary": {
       "failedToRender": "İçerik görüntülenemedi."
@@ -5054,7 +5094,11 @@
     },
     "topProjects": "En çok kullanılan projeler",
     "topUsers": "En çok kullanılan kullanıcılar",
-    "unattributed": "Atfedilmemiş"
+    "unattributed": "Atfedilmemiş",
+    "activeUsers": "Aktif kullanıcılar",
+    "activeBots": "Aktif botlar",
+    "activeBotsCount_one": "+ {{displayCount}} adet bot",
+    "activeBotsCount_other": "+ {{displayCount}} bot"
   },
   "integrations": {
     "title": "Entegrasyonlar",

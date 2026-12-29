@@ -3,6 +3,8 @@ import {
   CLOUD_AGENT_STREAM_TICKET_PATH,
   parseStreamTicketResponse,
   readStreamTicketRefusalMessage,
+  requestCloudAgentStreamTicket,
+  StreamTicketHttpError,
   streamTicketRequestSchema,
 } from './stream-ticket';
 
@@ -57,5 +59,80 @@ describe('stream-ticket contract', () => {
     await expect(
       readStreamTicketRefusalMessage(new Response('<html>bad</html>', { status: 502 }))
     ).resolves.toBeUndefined();
+  });
+});
+
+describe('requestCloudAgentStreamTicket', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('POSTs the canonical route with token, organization, and signal', async () => {
+    const fetchMock = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(Response.json({ ticket: 'ticket-1', expiresAt: 123 }));
+    const controller = new AbortController();
+
+    await expect(
+      requestCloudAgentStreamTicket('session-1', {
+        baseUrl: 'https://api.test',
+        organizationId: 'org-1',
+        token: 'token-1',
+        signal: controller.signal,
+      })
+    ).resolves.toEqual({ ticket: 'ticket-1', expiresAt: 123 });
+    expect(fetchMock).toHaveBeenCalledWith(`https://api.test${CLOUD_AGENT_STREAM_TICKET_PATH}`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer token-1',
+      },
+      body: JSON.stringify({ cloudAgentSessionId: 'session-1', organizationId: 'org-1' }),
+      signal: controller.signal,
+    });
+  });
+
+  it('omits absent or empty tokens and organizationId', async () => {
+    const fetchMock = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(Response.json({ ticket: 'ticket-1', expiresAt: 123 }));
+
+    await requestCloudAgentStreamTicket('session-1', { baseUrl: 'https://api.test', token: '' });
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.test/api/cloud-agent-next/sessions/stream-ticket',
+      {
+        method: 'POST',
+        redirect: 'manual',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cloudAgentSessionId: 'session-1' }),
+      }
+    );
+  });
+
+  it('throws StreamTicketHttpError carrying status and refusal message', async () => {
+    jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(Response.json({ error: 'Forbidden' }, { status: 403 }));
+
+    await expect(
+      requestCloudAgentStreamTicket('session-1', { baseUrl: 'https://api.test' })
+    ).rejects.toMatchObject({ name: 'StreamTicketHttpError', status: 403, message: 'Forbidden' });
+  });
+
+  it('falls back to the generic refusal message and rejects malformed ok payloads', async () => {
+    jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(null, { status: 500 }));
+    const fallback = await requestCloudAgentStreamTicket('session-1', {
+      baseUrl: 'https://api.test',
+    }).catch((error: unknown) => error);
+    expect(fallback).toBeInstanceOf(StreamTicketHttpError);
+    expect((fallback as StreamTicketHttpError).status).toBe(500);
+    expect((fallback as Error).message).toBe('Failed to get stream ticket');
+
+    jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ expiresAt: 123 }));
+    await expect(
+      requestCloudAgentStreamTicket('session-1', { baseUrl: 'https://api.test' })
+    ).rejects.toThrow('Missing ticket in stream-ticket response');
   });
 });

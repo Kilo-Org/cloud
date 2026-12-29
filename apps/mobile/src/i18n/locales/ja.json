@@ -3734,7 +3734,55 @@
       "loadError": "リクエストログを読み込めませんでした。",
       "permissionDenied": "リクエストログを閲覧できるのは、組織のオーナー、管理者、または請求管理者のみです。 $t(organization.boundary.accessDeniedDescription)",
       "tokens": "入力 {{input}} · 出力 {{output}}",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "一致するリクエストはありません",
+      "filteredEmptyDescription": "この時間帯には、適用中のフィルターに一致するリクエストがありません。",
+      "filters": {
+        "title": "リクエストログをフィルター",
+        "open": "フィルター",
+        "openWithCount": "フィルター ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "モデルプレフィックス",
+          "projectId": "プロジェクトID",
+          "autoModel": "自動モデル",
+          "taskType": "タスクタイプ",
+          "subtask": "サブタスク"
+        },
+        "allTaskTypes": "すべてのタスクタイプ",
+        "allSubtasks": "すべてのサブタスク",
+        "modelPrefixPlaceholder": "例: anthropic/",
+        "searchSubtasks": "サブタスクを検索",
+        "memberEmptyTitle": "アクティブなメンバーはいません",
+        "memberEmptyDescription": "メンバーを招待すると、メンバーごとにリクエストをフィルターできます。",
+        "taskTypes": {
+          "implementation": "実装",
+          "debugging": "デバッグ",
+          "refactoring": "リファクタリング",
+          "planning_design": "計画設計",
+          "investigation": "調査",
+          "agentic_execution": "エージェント実行"
+        },
+        "subtasks": {
+          "feature_development": "機能開発",
+          "code_generation": "コード生成",
+          "test_creation": "テスト作成",
+          "bug_fixing": "バグ修正",
+          "test_repair": "テスト修復",
+          "root_cause_analysis": "根本原因分析",
+          "code_cleanup": "コードクリーンアップ",
+          "architecture_improvement": "アーキテクチャ改善",
+          "migration": "マイグレーション",
+          "architecture_design": "アーキテクチャ設計",
+          "technical_planning": "技術計画",
+          "system_design": "システム設計",
+          "repo_exploration": "リポジトリ探索",
+          "codebase_understanding": "コードベース理解",
+          "external_research": "外部調査",
+          "tool_usage": "ツール使用",
+          "terminal_operations": "ターミナル操作",
+          "multi_step_execution": "マルチステップ実行"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "入力トークン",

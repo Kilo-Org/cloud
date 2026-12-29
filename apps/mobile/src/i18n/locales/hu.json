@@ -3791,7 +3791,55 @@
       "loadError": "Nem sikerült betölteni a kérésnaplókat.",
       "permissionDenied": "A kérésnaplókat csak a szervezet tulajdonosa, adminisztrátora vagy számlázási felelőse olvashatja. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} be · {{output}} ki",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Nincs egyező kérés",
+      "filteredEmptyDescription": "Ebben az órában nincs olyan kérés, amely megfelelne az aktív szűrőknek.",
+      "filters": {
+        "title": "Kérésnaplók szűrése",
+        "open": "Szűrők",
+        "openWithCount": "Szűrők ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Modell-előtag",
+          "projectId": "Projektazonosító",
+          "autoModel": "Automatikus modell",
+          "taskType": "Feladattípus",
+          "subtask": "Alfeladat"
+        },
+        "allTaskTypes": "Minden feladattípus",
+        "allSubtasks": "Minden alfeladat",
+        "modelPrefixPlaceholder": "pl. anthropic/",
+        "searchSubtasks": "Alfeladatok keresése",
+        "memberEmptyTitle": "Nincsenek aktív tagok",
+        "memberEmptyDescription": "A kérések személy szerinti szűréséhez hívjon meg tagokat.",
+        "taskTypes": {
+          "implementation": "Megvalósítás",
+          "debugging": "Hibakeresés",
+          "refactoring": "Refaktorálás",
+          "planning_design": "Tervezés és kialakítás",
+          "investigation": "Vizsgálat",
+          "agentic_execution": "Ügynöki végrehajtás"
+        },
+        "subtasks": {
+          "feature_development": "Funkciófejlesztés",
+          "code_generation": "Kódgenerálás",
+          "test_creation": "Tesztkészítés",
+          "bug_fixing": "Hibajavítás",
+          "test_repair": "Tesztjavítás",
+          "root_cause_analysis": "Gyökérok-elemzés",
+          "code_cleanup": "Kódtisztítás",
+          "architecture_improvement": "Architektúra javítása",
+          "migration": "Migráció",
+          "architecture_design": "Architektúra tervezése",
+          "technical_planning": "Technikai tervezés",
+          "system_design": "Rendszertervezés",
+          "repo_exploration": "Repó felderítése",
+          "codebase_understanding": "Kódbázis megértése",
+          "external_research": "Külső kutatás",
+          "tool_usage": "Eszközhasználat",
+          "terminal_operations": "Terminálműveletek",
+          "multi_step_execution": "Többlépéses végrehajtás"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Bemeneti tokenek",

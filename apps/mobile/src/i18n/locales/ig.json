@@ -3734,7 +3734,55 @@
       "loadError": "Enweghị ike ibudata ndekọ arịrịọ.",
       "permissionDenied": "Naanị onye nwe òtù, onye nchịkwa ma ọ bụ onye njikwa ịgba ụgwọ nwere ike ịgụ ndekọ arịrịọ ya. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} batara · {{output}} pụtara",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Enweghị arịrịọ kwekọrọ",
+      "filteredEmptyDescription": "Enweghị arịrịọ n'ime awa a kwekọrọ na nzacha ndị na-arụ ọrụ.",
+      "filters": {
+        "title": "Nzacha ndekọ arịrịọ",
+        "open": "Nzacha",
+        "openWithCount": "Nzacha ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Prefix ụdị",
+          "projectId": "ID ọrụ",
+          "autoModel": "Ụdị akpaghị aka",
+          "taskType": "Ụdị ọrụ",
+          "subtask": "Obere ọrụ"
+        },
+        "allTaskTypes": "Ụdị ọrụ niile",
+        "allSubtasks": "Obere ọrụ niile",
+        "modelPrefixPlaceholder": "dịka anthropic/",
+        "searchSubtasks": "Chọọ obere ọrụ",
+        "memberEmptyTitle": "Enweghị ndị otu na-arụ ọrụ",
+        "memberEmptyDescription": "Kpọọ ndị otu iji nzacha arịrịọ site n'otu onye.",
+        "taskTypes": {
+          "implementation": "Mmejuputa",
+          "debugging": "Nchọpụta nsogbu",
+          "refactoring": "Nhazigharị koodu",
+          "planning_design": "Atụmatụ na nhazi",
+          "investigation": "Nyocha",
+          "agentic_execution": "Mmejuputa onye nnọchi anya"
+        },
+        "subtasks": {
+          "feature_development": "Mmepe njirimara",
+          "code_generation": "Imepụta koodu",
+          "test_creation": "Ime ule",
+          "bug_fixing": "Idozi nsogbu",
+          "test_repair": "Idozi ule",
+          "root_cause_analysis": "Nyocha isi ihe kpatara ya",
+          "code_cleanup": "Nhicha koodu",
+          "architecture_improvement": "Mmelite nhazi",
+          "migration": "Mbugharị",
+          "architecture_design": "Nhazi ụkpụrụ",
+          "technical_planning": "Atụmatụ nka",
+          "system_design": "Nhazi usoro",
+          "repo_exploration": "Nyocha ebe nchekwa koodu",
+          "codebase_understanding": "Nghọta koodu",
+          "external_research": "Nyocha mpụga",
+          "tool_usage": "Iji ngwá ọrụ",
+          "terminal_operations": "Arụmọrụ terminal",
+          "multi_step_execution": "Mmejuputa ọtụtụ nzọụkwụ"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Tokin ntinye",

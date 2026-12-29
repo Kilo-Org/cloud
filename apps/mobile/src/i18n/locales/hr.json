@@ -3859,7 +3859,55 @@
       "loadError": "Učitavanje zapisnika zahtjeva nije uspjelo.",
       "permissionDenied": "Zapisnike zahtjeva organizacije mogu čitati samo vlasnik, administrator ili upravitelj naplate. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "ulaz: {{input}} · izlaz: {{output}}",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Nema odgovarajućih zahtjeva",
+      "filteredEmptyDescription": "Nijedan zahtjev u ovom satu ne odgovara aktivnim filtrima.",
+      "filters": {
+        "title": "Filtriraj zapisnik zahtjeva",
+        "open": "Filtri",
+        "openWithCount": "Filtri ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Prefiks modela",
+          "projectId": "ID projekta",
+          "autoModel": "Automatski model",
+          "taskType": "Vrsta zadatka",
+          "subtask": "Podzadatak"
+        },
+        "allTaskTypes": "Sve vrste zadataka",
+        "allSubtasks": "Svi podzadaci",
+        "modelPrefixPlaceholder": "npr. anthropic/",
+        "searchSubtasks": "Pretraži podzadatke",
+        "memberEmptyTitle": "Nema aktivnih članova",
+        "memberEmptyDescription": "Pozovite članove za filtriranje zahtjeva po osobi.",
+        "taskTypes": {
+          "implementation": "Implementacija",
+          "debugging": "Otklanjanje pogrešaka",
+          "refactoring": "Refaktoriranje",
+          "planning_design": "Planiranje dizajna",
+          "investigation": "Istraživanje",
+          "agentic_execution": "Agentsko izvršavanje"
+        },
+        "subtasks": {
+          "feature_development": "Razvoj funkcionalnosti",
+          "code_generation": "Generiranje koda",
+          "test_creation": "Stvaranje testova",
+          "bug_fixing": "Ispravljanje pogrešaka",
+          "test_repair": "Popravak testova",
+          "root_cause_analysis": "Analiza temeljnog uzroka",
+          "code_cleanup": "Čišćenje koda",
+          "architecture_improvement": "Poboljšanje arhitekture",
+          "migration": "Migracija",
+          "architecture_design": "Dizajn arhitekture",
+          "technical_planning": "Tehničko planiranje",
+          "system_design": "Dizajn sustava",
+          "repo_exploration": "Istraživanje repozitorija",
+          "codebase_understanding": "Razumijevanje baze koda",
+          "external_research": "Vanjsko istraživanje",
+          "tool_usage": "Korištenje alata",
+          "terminal_operations": "Terminalne operacije",
+          "multi_step_execution": "Izvršavanje u više koraka"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Ulazni tokeni",

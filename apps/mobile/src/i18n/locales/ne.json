@@ -3791,7 +3791,55 @@
       "loadError": "अनुरोध लगहरू लोड गर्न सकिएन।",
       "permissionDenied": "संस्थाको मालिक, प्रशासक वा बिलिङ व्यवस्थापकले मात्र यसको अनुरोध लगहरू पढ्न सक्नुहुन्छ। $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} इनपुट · {{output}} आउटपुट",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "मिल्ने कुनै अनुरोध छैन",
+      "filteredEmptyDescription": "यस घण्टामा सक्रिय फिल्टरहरूसँग मिल्ने कुनै अनुरोध छैन।",
+      "filters": {
+        "title": "अनुरोध लगहरू फिल्टर गर्नुहोस्",
+        "open": "फिल्टरहरू",
+        "openWithCount": "फिल्टरहरू ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "मोडेल प्रिफिक्स",
+          "projectId": "प्रोजेक्ट ID",
+          "autoModel": "स्वतः मोडेल",
+          "taskType": "कार्य प्रकार",
+          "subtask": "उपकार्य"
+        },
+        "allTaskTypes": "सबै कार्य प्रकारहरू",
+        "allSubtasks": "सबै उपकार्यहरू",
+        "modelPrefixPlaceholder": "जस्तै anthropic/",
+        "searchSubtasks": "उपकार्यहरू खोज्नुहोस्",
+        "memberEmptyTitle": "सक्रिय सदस्यहरू छैनन्",
+        "memberEmptyDescription": "व्यक्ति अनुसार अनुरोध फिल्टर गर्न सदस्यहरूलाई निमन्त्रणा गर्नुहोस्।",
+        "taskTypes": {
+          "implementation": "कार्यान्वयन",
+          "debugging": "डिबगिङ",
+          "refactoring": "पुनर्संरचना",
+          "planning_design": "योजना डिजाइन",
+          "investigation": "अनुसन्धान",
+          "agentic_execution": "एजेन्टिक निष्पादन"
+        },
+        "subtasks": {
+          "feature_development": "सुविधा विकास",
+          "code_generation": "कोड उत्पादन",
+          "test_creation": "परीक्षण सिर्जना",
+          "bug_fixing": "बग समाधान",
+          "test_repair": "परीक्षण मर्मत",
+          "root_cause_analysis": "मूल कारण विश्लेषण",
+          "code_cleanup": "कोड सफाइ",
+          "architecture_improvement": "आर्किटेक्चर सुधार",
+          "migration": "माइग्रेसन",
+          "architecture_design": "आर्किटेक्चर डिजाइन",
+          "technical_planning": "प्राविधिक योजना",
+          "system_design": "प्रणाली डिजाइन",
+          "repo_exploration": "रेपो अन्वेषण",
+          "codebase_understanding": "कोडबेस बुझाइ",
+          "external_research": "बाह्य अनुसन्धान",
+          "tool_usage": "उपकरण प्रयोग",
+          "terminal_operations": "टर्मिनल सञ्चालन",
+          "multi_step_execution": "बहु-चरणीय निष्पादन"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "इनपुट टोकनहरू",

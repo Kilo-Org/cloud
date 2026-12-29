@@ -3927,7 +3927,55 @@
       "loadError": "Не ўдалося загрузіць журналы запытаў.",
       "permissionDenied": "Чытаць журналы запытаў арганізацыі могуць толькі яе ўладальнік, адміністратар або кіраўнік плацяжоў. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} уваход · {{output}} выхад",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Няма адпаведных запытаў",
+      "filteredEmptyDescription": "У гэтую гадзіну няма запытаў, якія адпавядаюць актыўным фільтрам.",
+      "filters": {
+        "title": "Фільтраваць журнал запытаў",
+        "open": "Фільтры",
+        "openWithCount": "Фільтры ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Прэфікс мадэлі",
+          "projectId": "ID праекта",
+          "autoModel": "Аўтаматычная мадэль",
+          "taskType": "Тып задачы",
+          "subtask": "Падзадача"
+        },
+        "allTaskTypes": "Усе тыпы задач",
+        "allSubtasks": "Усе падзадачы",
+        "modelPrefixPlaceholder": "напр. anthropic/",
+        "searchSubtasks": "Пошук падзадач",
+        "memberEmptyTitle": "Няма актыўных удзельнікаў",
+        "memberEmptyDescription": "Запрасіце ўдзельнікаў, каб фільтраваць запыты па чалавеку.",
+        "taskTypes": {
+          "implementation": "Рэалізацыя",
+          "debugging": "Адладка",
+          "refactoring": "Рэфакторынг",
+          "planning_design": "Планаванне дызайну",
+          "investigation": "Даследаванне",
+          "agentic_execution": "Агентнае выкананне"
+        },
+        "subtasks": {
+          "feature_development": "Распрацоўка функцый",
+          "code_generation": "Генерацыя кода",
+          "test_creation": "Стварэнне тэстаў",
+          "bug_fixing": "Выпраўленне памылак",
+          "test_repair": "Аднаўленне тэстаў",
+          "root_cause_analysis": "Аналіз першапрычыны",
+          "code_cleanup": "Ачыстка кода",
+          "architecture_improvement": "Паліпшэнне архітэктуры",
+          "migration": "Міграцыя",
+          "architecture_design": "Праектаванне архітэктуры",
+          "technical_planning": "Тэхнічнае планаванне",
+          "system_design": "Праектаванне сістэмы",
+          "repo_exploration": "Агляд рэпазіторыя",
+          "codebase_understanding": "Разуменне кодавай базы",
+          "external_research": "Знешняе даследаванне",
+          "tool_usage": "Выкарыстанне інструментаў",
+          "terminal_operations": "Аперацыі ў тэрмінале",
+          "multi_step_execution": "Выкананне ў некалькі крокаў"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Уваходныя токены",

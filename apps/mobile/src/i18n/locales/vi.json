@@ -3795,7 +3795,55 @@
       "loadError": "Không thể tải nhật ký yêu cầu.",
       "permissionDenied": "Chỉ chủ sở hữu, quản trị viên hoặc người quản lý thanh toán của tổ chức mới có thể xem nhật ký yêu cầu của tổ chức. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} vào · {{output}} ra",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Không có yêu cầu nào phù hợp",
+      "filteredEmptyDescription": "Không có yêu cầu nào trong giờ này khớp với bộ lọc đang áp dụng.",
+      "filters": {
+        "title": "Lọc nhật ký yêu cầu",
+        "open": "Bộ lọc",
+        "openWithCount": "Bộ lọc ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Tiền tố mô hình",
+          "projectId": "ID dự án",
+          "autoModel": "Mô hình tự động",
+          "taskType": "Loại tác vụ",
+          "subtask": "Tác vụ con"
+        },
+        "allTaskTypes": "Tất cả loại tác vụ",
+        "allSubtasks": "Tất cả tác vụ con",
+        "modelPrefixPlaceholder": "vd: anthropic/",
+        "searchSubtasks": "Tìm kiếm tác vụ con",
+        "memberEmptyTitle": "Không có thành viên đang hoạt động",
+        "memberEmptyDescription": "Mời thành viên để lọc yêu cầu theo từng người.",
+        "taskTypes": {
+          "implementation": "Triển khai",
+          "debugging": "Gỡ lỗi",
+          "refactoring": "Tái cấu trúc",
+          "planning_design": "Lập kế hoạch thiết kế",
+          "investigation": "Điều tra",
+          "agentic_execution": "Thực thi agentic"
+        },
+        "subtasks": {
+          "feature_development": "Phát triển tính năng",
+          "code_generation": "Sinh mã",
+          "test_creation": "Tạo kiểm thử",
+          "bug_fixing": "Sửa lỗi",
+          "test_repair": "Sửa kiểm thử",
+          "root_cause_analysis": "Phân tích nguyên nhân gốc",
+          "code_cleanup": "Dọn dẹp mã",
+          "architecture_improvement": "Cải thiện kiến trúc",
+          "migration": "Di trú",
+          "architecture_design": "Thiết kế kiến trúc",
+          "technical_planning": "Lập kế hoạch kỹ thuật",
+          "system_design": "Thiết kế hệ thống",
+          "repo_exploration": "Khám phá kho mã",
+          "codebase_understanding": "Hiểu cơ sở mã",
+          "external_research": "Nghiên cứu bên ngoài",
+          "tool_usage": "Sử dụng công cụ",
+          "terminal_operations": "Thao tác terminal",
+          "multi_step_execution": "Thực thi nhiều bước"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Token đầu vào",

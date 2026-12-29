@@ -3791,7 +3791,55 @@
       "loadError": "Ekki tókst að sækja beiðnaskrár.",
       "permissionDenied": "Aðeins eigandi, stjórnandi eða innheimtustjóri félags getur lesið beiðnaskrár þess. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} inn · {{output}} út",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Engar samsvarandi beiðnir",
+      "filteredEmptyDescription": "Engar beiðnir á þessari klukkustund passa við virku síurnar.",
+      "filters": {
+        "title": "Sía beiðnaskráningar",
+        "open": "Síur",
+        "openWithCount": "Síur ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Líkanaforskeyti",
+          "projectId": "Verkefnaauðkenni",
+          "autoModel": "Sjálfvirkt líkan",
+          "taskType": "Verktegund",
+          "subtask": "Undirverkefni"
+        },
+        "allTaskTypes": "Allar verktegundir",
+        "allSubtasks": "Öll undirverkefni",
+        "modelPrefixPlaceholder": "t.d. anthropic/",
+        "searchSubtasks": "Leita í undirverkefnum",
+        "memberEmptyTitle": "Engir virkir meðlimir",
+        "memberEmptyDescription": "Bjóddu meðlimi til að sía beiðnir eftir einstaklingi.",
+        "taskTypes": {
+          "implementation": "Framkvæmd",
+          "debugging": "Villuleit",
+          "refactoring": "Endurskipulagning",
+          "planning_design": "Áætlun og hönnun",
+          "investigation": "Rannsókn",
+          "agentic_execution": "Agentísk framkvæmd"
+        },
+        "subtasks": {
+          "feature_development": "Þróun eiginleika",
+          "code_generation": "Kóðaframleiðsla",
+          "test_creation": "Gerð prófana",
+          "bug_fixing": "Villuleiðrétting",
+          "test_repair": "Viðgerð prófana",
+          "root_cause_analysis": "Rótargreining",
+          "code_cleanup": "Kóðahreinsun",
+          "architecture_improvement": "Arkitektúrbætur",
+          "migration": "Tilfærsla",
+          "architecture_design": "Arkitektúrhönnun",
+          "technical_planning": "Tæknileg áætlunargerð",
+          "system_design": "Kerfishönnun",
+          "repo_exploration": "Könnun á kóðasafni",
+          "codebase_understanding": "Skilningur á kóðagrunni",
+          "external_research": "Ytri rannsókn",
+          "tool_usage": "Notkun á tólum",
+          "terminal_operations": "Aðgerðir í skjaldborði",
+          "multi_step_execution": "Framkvæmd í mörgum skrefum"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Inntakstókar",

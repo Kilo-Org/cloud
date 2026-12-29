@@ -3995,7 +3995,55 @@
       "loadError": "Níorbh fhéidir logaí iarratas a lódáil.",
       "permissionDenied": "Ní féidir ach le húinéir, riarthóir nó bainisteoir billeála eagraíochta a logaí iarratas a léamh. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} isteach · {{output}} amach",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Níl aon iarratais mheaitseálacha",
+      "filteredEmptyDescription": "Níl aon iarratais san uair seo a mheaitseálann na scagairí gníomhacha.",
+      "filters": {
+        "title": "Scag logaí iarratas",
+        "open": "Scagairí",
+        "openWithCount": "Scagairí ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Réimír an mhúnla",
+          "projectId": "ID an tionscadail",
+          "autoModel": "Múnla uathoibríoch",
+          "taskType": "Cineál taisc",
+          "subtask": "Fotasc"
+        },
+        "allTaskTypes": "Gach cineál taisc",
+        "allSubtasks": "Gach fotasc",
+        "modelPrefixPlaceholder": "m.sh. anthropic/",
+        "searchSubtasks": "Cuardaigh fothascanna",
+        "memberEmptyTitle": "Níl aon bhaill ghníomhacha",
+        "memberEmptyDescription": "Tabhair cuireadh do bhaill chun iarratais a scagadh de réir duine.",
+        "taskTypes": {
+          "implementation": "Cur i bhfeidhm",
+          "debugging": "Dífhabhtú",
+          "refactoring": "Athfhachtóiriú",
+          "planning_design": "Pleanáil dearaidh",
+          "investigation": "Imscrúdú",
+          "agentic_execution": "Forghníomhú gníomhaireach"
+        },
+        "subtasks": {
+          "feature_development": "Forbairt gné",
+          "code_generation": "Giniúint cóid",
+          "test_creation": "Cruthú tástálacha",
+          "bug_fixing": "Deisiú fabhtanna",
+          "test_repair": "Deisiú tástálacha",
+          "root_cause_analysis": "Anailís ar an bhfréamhchúis",
+          "code_cleanup": "Glanadh cóid",
+          "architecture_improvement": "Feabhsú ailtireachta",
+          "migration": "Imirce",
+          "architecture_design": "Dearadh ailtireachta",
+          "technical_planning": "Pleanáil theicniúil",
+          "system_design": "Dearadh córais",
+          "repo_exploration": "Taiscéaladh stóir",
+          "codebase_understanding": "Tuiscint ar an mbunachar cóid",
+          "external_research": "Taighde seachtrach",
+          "tool_usage": "Úsáid uirlisí",
+          "terminal_operations": "Oibríochtaí teirminéil",
+          "multi_step_execution": "Forghníomhú ilchéime"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Comharthaí ionchuir",

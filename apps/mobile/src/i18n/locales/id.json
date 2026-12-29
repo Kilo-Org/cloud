@@ -3736,7 +3736,55 @@
       "loadError": "Tidak dapat memuat log permintaan.",
       "permissionDenied": "Hanya pemilik, admin, atau manajer penagihan organisasi yang dapat membaca log permintaannya. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} masuk · {{output}} keluar",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Tidak ada permintaan yang cocok",
+      "filteredEmptyDescription": "Tidak ada permintaan pada jam ini yang cocok dengan filter aktif.",
+      "filters": {
+        "title": "Filter log permintaan",
+        "open": "Filter",
+        "openWithCount": "Filter ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Prefiks model",
+          "projectId": "ID proyek",
+          "autoModel": "Model otomatis",
+          "taskType": "Jenis tugas",
+          "subtask": "Subtugas"
+        },
+        "allTaskTypes": "Semua jenis tugas",
+        "allSubtasks": "Semua subtugas",
+        "modelPrefixPlaceholder": "mis. anthropic/",
+        "searchSubtasks": "Cari subtugas",
+        "memberEmptyTitle": "Tidak ada anggota aktif",
+        "memberEmptyDescription": "Undang anggota untuk memfilter permintaan berdasarkan orang.",
+        "taskTypes": {
+          "implementation": "Implementasi",
+          "debugging": "Debugging",
+          "refactoring": "Refactoring",
+          "planning_design": "Perencanaan desain",
+          "investigation": "Investigasi",
+          "agentic_execution": "Eksekusi agentik"
+        },
+        "subtasks": {
+          "feature_development": "Pengembangan fitur",
+          "code_generation": "Pembuatan kode",
+          "test_creation": "Pembuatan tes",
+          "bug_fixing": "Perbaikan bug",
+          "test_repair": "Perbaikan tes",
+          "root_cause_analysis": "Analisis akar masalah",
+          "code_cleanup": "Pembersihan kode",
+          "architecture_improvement": "Peningkatan arsitektur",
+          "migration": "Migrasi",
+          "architecture_design": "Desain arsitektur",
+          "technical_planning": "Perencanaan teknis",
+          "system_design": "Desain sistem",
+          "repo_exploration": "Eksplorasi repo",
+          "codebase_understanding": "Pemahaman basis kode",
+          "external_research": "Riset eksternal",
+          "tool_usage": "Penggunaan alat",
+          "terminal_operations": "Operasi terminal",
+          "multi_step_execution": "Eksekusi bertahap"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Token masukan",

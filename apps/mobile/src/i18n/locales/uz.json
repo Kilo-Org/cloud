@@ -3791,7 +3791,55 @@
       "loadError": "So'rovlar jurnallarini yuklab bo'lmadi.",
       "permissionDenied": "So'rovlar jurnallarini faqat tashkilot egasi, administratori yoki to'lov menejeri ko'ra oladi. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} kirish · {{output}} chiqish",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Mos keladigan so'rovlar yo'q",
+      "filteredEmptyDescription": "Bu soatda faol filtrlarga mos keladigan so'rovlar yo'q.",
+      "filters": {
+        "title": "So'rov jurnallarini filtrlash",
+        "open": "Filtrlar",
+        "openWithCount": "Filtrlar ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Model prefiksi",
+          "projectId": "Loyiha IDsi",
+          "autoModel": "Avtomatik model",
+          "taskType": "Vazifa turi",
+          "subtask": "Kichik vazifa"
+        },
+        "allTaskTypes": "Barcha vazifa turlari",
+        "allSubtasks": "Barcha kichik vazifalar",
+        "modelPrefixPlaceholder": "masalan, anthropic/",
+        "searchSubtasks": "Kichik vazifalarni qidirish",
+        "memberEmptyTitle": "Faol a'zolar yo'q",
+        "memberEmptyDescription": "So'rovlarni shaxs bo'yicha filtrlash uchun a'zolarni taklif qiling.",
+        "taskTypes": {
+          "implementation": "Amalga oshirish",
+          "debugging": "Nosozliklarni tuzatish",
+          "refactoring": "Refaktoring",
+          "planning_design": "Rejalashtirish va dizayn",
+          "investigation": "Tekshiruv",
+          "agentic_execution": "Agent yordamida bajarish"
+        },
+        "subtasks": {
+          "feature_development": "Funksiya ishlab chiqish",
+          "code_generation": "Kod yaratish",
+          "test_creation": "Test yaratish",
+          "bug_fixing": "Xatolarni tuzatish",
+          "test_repair": "Testlarni tuzatish",
+          "root_cause_analysis": "Asosiy sabab tahlili",
+          "code_cleanup": "Kodni tozalash",
+          "architecture_improvement": "Arxitekturani yaxshilash",
+          "migration": "Migratsiya",
+          "architecture_design": "Arxitektura dizayni",
+          "technical_planning": "Texnik rejalashtirish",
+          "system_design": "Tizim dizayni",
+          "repo_exploration": "Repozitoriyani o'rganish",
+          "codebase_understanding": "Kod bazasini tushunish",
+          "external_research": "Tashqi tadqiqot",
+          "tool_usage": "Vositalardan foydalanish",
+          "terminal_operations": "Terminal amallari",
+          "multi_step_execution": "Ko'p bosqichli bajarish"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Kirish tokenlari",

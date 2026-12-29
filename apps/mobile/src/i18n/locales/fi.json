@@ -3791,7 +3791,55 @@
       "loadError": "Pyyntölokien lataaminen epäonnistui.",
       "permissionDenied": "Vain organisaation omistaja, ylläpitäjä tai laskutusvastaava voi lukea organisaation pyyntölokeja. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} sisään · {{output}} ulos",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Ei vastaavia pyyntöjä",
+      "filteredEmptyDescription": "Tällä tunnilla ei ole pyyntöjä, jotka vastaisivat aktiivisia suodattimia.",
+      "filters": {
+        "title": "Suodata pyyntölokeja",
+        "open": "Suodattimet",
+        "openWithCount": "Suodattimet ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Mallin etuliite",
+          "projectId": "Projektin tunnus",
+          "autoModel": "Automaattinen malli",
+          "taskType": "Tehtävätyyppi",
+          "subtask": "Alitehtävä"
+        },
+        "allTaskTypes": "Kaikki tehtävätyypit",
+        "allSubtasks": "Kaikki alitehtävät",
+        "modelPrefixPlaceholder": "esim. anthropic/",
+        "searchSubtasks": "Hae alitehtäviä",
+        "memberEmptyTitle": "Ei aktiivisia jäseniä",
+        "memberEmptyDescription": "Kutsu jäseniä suodattaaksesi pyyntöjä henkilön mukaan.",
+        "taskTypes": {
+          "implementation": "Toteutus",
+          "debugging": "Vianetsintä",
+          "refactoring": "Refaktorointi",
+          "planning_design": "Suunnittelu ja muotoilu",
+          "investigation": "Tutkimus",
+          "agentic_execution": "Agenttinen suoritus"
+        },
+        "subtasks": {
+          "feature_development": "Ominaisuuden kehitys",
+          "code_generation": "Koodin generointi",
+          "test_creation": "Testien luonti",
+          "bug_fixing": "Virheiden korjaus",
+          "test_repair": "Testien korjaus",
+          "root_cause_analysis": "Juurisyyanalyysi",
+          "code_cleanup": "Koodin siivous",
+          "architecture_improvement": "Arkkitehtuurin parantaminen",
+          "migration": "Migraatio",
+          "architecture_design": "Arkkitehtuurisuunnittelu",
+          "technical_planning": "Tekninen suunnittelu",
+          "system_design": "Järjestelmäsuunnittelu",
+          "repo_exploration": "Repon tutkiminen",
+          "codebase_understanding": "Koodikannan ymmärtäminen",
+          "external_research": "Ulkoinen tutkimus",
+          "tool_usage": "Työkalujen käyttö",
+          "terminal_operations": "Pääteoperaatiot",
+          "multi_step_execution": "Monivaiheinen suoritus"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Syötetokenit",

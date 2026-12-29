@@ -3791,7 +3791,55 @@
       "loadError": "Ezin izan dira eskaeren erregistroak kargatu.",
       "permissionDenied": "Erakunde baten jabeak, administratzaileak edo fakturazio-kudeatzaileak soilik irakur ditzake haren eskaeren erregistroak. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} sarrera · {{output}} irteera",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Ez dago bat egiten duen eskaerarik",
+      "filteredEmptyDescription": "Ordu honetan ez dago aktibo dauden iragazkiekin bat egiten duen eskaerarik.",
+      "filters": {
+        "title": "Iragazi eskaera-erregistroak",
+        "open": "Iragazkiak",
+        "openWithCount": "Iragazkiak ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Modelo-aurrizkia",
+          "projectId": "Proiektuaren IDa",
+          "autoModel": "Modelo automatikoa",
+          "taskType": "Zeregin mota",
+          "subtask": "Azpizeregina"
+        },
+        "allTaskTypes": "Zeregin mota guztiak",
+        "allSubtasks": "Azpizeregin guztiak",
+        "modelPrefixPlaceholder": "adib. anthropic/",
+        "searchSubtasks": "Bilatu azpizereginak",
+        "memberEmptyTitle": "Ez dago kide aktiborik",
+        "memberEmptyDescription": "Eskaerak pertsonaren arabera iragazteko, gonbidatu kideak.",
+        "taskTypes": {
+          "implementation": "Inplementazioa",
+          "debugging": "Arazketa",
+          "refactoring": "Birmoldaketa",
+          "planning_design": "Plangintza-diseinua",
+          "investigation": "Ikerketa",
+          "agentic_execution": "Agente bidezko exekuzioa"
+        },
+        "subtasks": {
+          "feature_development": "Funtzionalitateen garapena",
+          "code_generation": "Kode-sorkuntza",
+          "test_creation": "Testen sorrera",
+          "bug_fixing": "Akatsen konponketa",
+          "test_repair": "Testen konponketa",
+          "root_cause_analysis": "Erro-kausaren analisia",
+          "code_cleanup": "Kode-garbiketa",
+          "architecture_improvement": "Arkitekturaren hobekuntza",
+          "migration": "Migrazioa",
+          "architecture_design": "Arkitektura-diseinua",
+          "technical_planning": "Plangintza teknikoa",
+          "system_design": "Sistema-diseinua",
+          "repo_exploration": "Biltegiaren esplorazioa",
+          "codebase_understanding": "Kode-basearen ulermena",
+          "external_research": "Kanpo-ikerketa",
+          "tool_usage": "Tresnen erabilera",
+          "terminal_operations": "Terminal-eragiketak",
+          "multi_step_execution": "Urrats anitzeko exekuzioa"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Sarrerako tokenak",

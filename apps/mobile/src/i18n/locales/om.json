@@ -3791,7 +3791,55 @@
       "loadError": "Galmeewwan gaaffii fe'uun hin danda'amne.",
       "permissionDenied": "Galmeewwan gaaffii dhaabbataa kan dubbisuu danda'an abbaa dhaabbataa, bulchaa ykn bulchaa kaffaltii qofa. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} seene · {{output}} ba'e",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Gaaffiin wal simu hin jiru",
+      "filteredEmptyDescription": "Sa'aatii kana keessatti gaaffiin filtariiwwan hojiirra jiran wal simu hin jiru.",
+      "filters": {
+        "title": "Galmee gaaffii filtaru",
+        "open": "Filtarii",
+        "openWithCount": "Filtarii ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Durtii moodeelaa",
+          "projectId": "ID Pirojektii",
+          "autoModel": "Moodeela ofumaa",
+          "taskType": "Gosa hojii",
+          "subtask": "Hojii xiqqaa"
+        },
+        "allTaskTypes": "Gosa hojii hunda",
+        "allSubtasks": "Hojii xiqqaa hunda",
+        "modelPrefixPlaceholder": "fkn. anthropic/",
+        "searchSubtasks": "Hojiiwwan xiqqaa barbaadi",
+        "memberEmptyTitle": "Miseensonni socho'an hin jiru",
+        "memberEmptyDescription": "Miseensota affeeri gaaffiiwwan nama irratti filtaruuf.",
+        "taskTypes": {
+          "implementation": "Raawwii",
+          "debugging": "Dogoggora qoruu",
+          "refactoring": "Deebisanii qopheessuu",
+          "planning_design": "Karoora fi dizaayinii",
+          "investigation": "Qorannoo",
+          "agentic_execution": "Raawwii agentii"
+        },
+        "subtasks": {
+          "feature_development": "Misooma amalootaa",
+          "code_generation": "Uumuu koodii",
+          "test_creation": "Qorannoo uumuu",
+          "bug_fixing": "Dogoggora sirreessuu",
+          "test_repair": "Qorannoo sirreessuu",
+          "root_cause_analysis": "Xiinxala sababaa bu'uuraa",
+          "code_cleanup": "Qulqulleessuu koodii",
+          "architecture_improvement": "Fooyyessuu caasaa",
+          "migration": "Mijuu",
+          "architecture_design": "Dizaayinii caasaa",
+          "technical_planning": "Karoora teekniikaa",
+          "system_design": "Dizaayinii sirnaa",
+          "repo_exploration": "Qorachuu kuusaa",
+          "codebase_understanding": "Hubachuu kuusaa koodii",
+          "external_research": "Qorannoo alaa",
+          "tool_usage": "Fayyadama meeshaa",
+          "terminal_operations": "Raawwii terminalii",
+          "multi_step_execution": "Raawwii tarkaanfii hedduu"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Tookanoota galtee",

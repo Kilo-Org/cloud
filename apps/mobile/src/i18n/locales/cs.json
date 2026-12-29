@@ -3927,7 +3927,55 @@
       "loadError": "Protokoly požadavků se nepodařilo načíst.",
       "permissionDenied": "Protokoly požadavků organizace si může prohlížet jen její vlastník, správce nebo správce fakturace. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} vstup · {{output}} výstup",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Žádné odpovídající požadavky",
+      "filteredEmptyDescription": "V této hodině neodpovídá aktivním filtrům žádný požadavek.",
+      "filters": {
+        "title": "Filtrovat protokol požadavků",
+        "open": "Filtry",
+        "openWithCount": "Filtry ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Předpona modelu",
+          "projectId": "ID projektu",
+          "autoModel": "Automatický model",
+          "taskType": "Typ úkolu",
+          "subtask": "Podúkol"
+        },
+        "allTaskTypes": "Všechny typy úkolů",
+        "allSubtasks": "Všechny podúkoly",
+        "modelPrefixPlaceholder": "např. anthropic/",
+        "searchSubtasks": "Hledat podúkoly",
+        "memberEmptyTitle": "Žádní aktivní členové",
+        "memberEmptyDescription": "Pozvěte členy, abyste mohli filtrovat požadavky podle osoby.",
+        "taskTypes": {
+          "implementation": "Implementace",
+          "debugging": "Ladění",
+          "refactoring": "Refaktoring",
+          "planning_design": "Plánování a návrh",
+          "investigation": "Zkoumání",
+          "agentic_execution": "Agentní provádění"
+        },
+        "subtasks": {
+          "feature_development": "Vývoj funkcí",
+          "code_generation": "Generování kódu",
+          "test_creation": "Vytváření testů",
+          "bug_fixing": "Oprava chyb",
+          "test_repair": "Oprava testů",
+          "root_cause_analysis": "Analýza kořenové příčiny",
+          "code_cleanup": "Čištění kódu",
+          "architecture_improvement": "Vylepšení architektury",
+          "migration": "Migrace",
+          "architecture_design": "Návrh architektury",
+          "technical_planning": "Technické plánování",
+          "system_design": "Návrh systému",
+          "repo_exploration": "Průzkum repozitáře",
+          "codebase_understanding": "Porozumění kódové základně",
+          "external_research": "Externí výzkum",
+          "tool_usage": "Používání nástrojů",
+          "terminal_operations": "Operace v terminálu",
+          "multi_step_execution": "Provádění ve více krocích"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Vstupní tokeny",

@@ -3733,7 +3733,55 @@
       "loadError": "ບໍ່ສາມາດໂຫຼດບັນທຶກຄຳຮ້ອງຂໍໄດ້.",
       "permissionDenied": "ມີແຕ່ເຈົ້າຂອງອົງກອນ, ຜູ້ດູແລລະບົບ ຫຼື ຜູ້ຈັດການການຮຽກເກັບເງິນເທົ່ານັ້ນທີ່ສາມາດອ່ານບັນທຶກຄຳຮ້ອງຂໍຂອງອົງກອນໄດ້. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "ເຂົ້າ {{input}} · ອອກ {{output}}",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "ບໍ່ມີຄຳຮ້ອງຂໍທີ່ກົງກັນ",
+      "filteredEmptyDescription": "ບໍ່ມີຄຳຮ້ອງຂໍໃນຊົ່ວໂມງນີ້ທີ່ກົງກັບຕົວກອງທີ່ເປີດໃຊ້ຢູ່.",
+      "filters": {
+        "title": "ກອງບັນທຶກຄຳຮ້ອງຂໍ",
+        "open": "ຕົວກອງ",
+        "openWithCount": "ຕົວກອງ ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "ຄຳນຳໜ້າໂມເດວ",
+          "projectId": "ID ໂຄງການ",
+          "autoModel": "ໂມເດວອັດຕະໂນມັດ",
+          "taskType": "ປະເພດວຽກ",
+          "subtask": "ວຽກຍ່ອຍ"
+        },
+        "allTaskTypes": "ປະເພດວຽກທັງໝົດ",
+        "allSubtasks": "ວຽກຍ່ອຍທັງໝົດ",
+        "modelPrefixPlaceholder": "ເຊັ່ນ: anthropic/",
+        "searchSubtasks": "ຄົ້ນຫາວຽກຍ່ອຍ",
+        "memberEmptyTitle": "ບໍ່ມີສະມາຊິກທີ່ເຄື່ອນໄຫວ",
+        "memberEmptyDescription": "ເຊີນສະມາຊິກເພື່ອກອງຄຳຮ້ອງຂໍຕາມບຸກຄົນ.",
+        "taskTypes": {
+          "implementation": "ການຈັດຕັ້ງປະຕິບັດ",
+          "debugging": "ການດີບັກ",
+          "refactoring": "ການປັບປຸງໂຄງສ້າງໂຄດ",
+          "planning_design": "ການວາງແຜນ ແລະ ການອອກແບບ",
+          "investigation": "ການສືບສວນ",
+          "agentic_execution": "ການປະຕິບັດແບບຕົວແທນ"
+        },
+        "subtasks": {
+          "feature_development": "ການພັດທະນາຄຸນສົມບັດ",
+          "code_generation": "ການສ້າງໂຄດ",
+          "test_creation": "ການສ້າງການທົດສອບ",
+          "bug_fixing": "ການແກ້ໄຂບັກ",
+          "test_repair": "ການສ້ອມແປງການທົດສອບ",
+          "root_cause_analysis": "ການວິເຄາະສາເຫດຕົ້ນຕໍ",
+          "code_cleanup": "ການທຳຄວາມສະອາດໂຄດ",
+          "architecture_improvement": "ການປັບປຸງສະຖາປັດຕະຍະກຳ",
+          "migration": "ການເຄື່ອນຍ້າຍ",
+          "architecture_design": "ການອອກແບບສະຖາປັດຕະຍະກຳ",
+          "technical_planning": "ການວາງແຜນດ້ານເຕັກນິກ",
+          "system_design": "ການອອກແບບລະບົບ",
+          "repo_exploration": "ການສຳຫຼວດບ່ອນເກັບໂຄດ",
+          "codebase_understanding": "ການເຂົ້າໃຈຖານໂຄດ",
+          "external_research": "ການຄົ້ນຄວ້າພາຍນອກ",
+          "tool_usage": "ການນຳໃຊ້ເຄື່ອງມື",
+          "terminal_operations": "ການດຳເນີນການ terminal",
+          "multi_step_execution": "ການປະຕິບັດຫຼາຍຂັ້ນຕອນ"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "ໂທເຄັນຂາເຂົ້າ",

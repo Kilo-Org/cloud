@@ -3931,7 +3931,55 @@
       "loadError": "Nie udało się wczytać dzienników żądań.",
       "permissionDenied": "Dzienniki żądań może przeglądać tylko właściciel, administrator lub osoba zarządzająca rozliczeniami organizacji. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} wej. · {{output}} wyj.",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Brak pasujących żądań",
+      "filteredEmptyDescription": "W tej godzinie żadne żądania nie pasują do aktywnych filtrów.",
+      "filters": {
+        "title": "Filtruj dziennik żądań",
+        "open": "Filtry",
+        "openWithCount": "Filtry ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Prefiks modelu",
+          "projectId": "ID projektu",
+          "autoModel": "Model automatyczny",
+          "taskType": "Typ zadania",
+          "subtask": "Podzadanie"
+        },
+        "allTaskTypes": "Wszystkie typy zadań",
+        "allSubtasks": "Wszystkie podzadania",
+        "modelPrefixPlaceholder": "np. anthropic/",
+        "searchSubtasks": "Szukaj podzadań",
+        "memberEmptyTitle": "Brak aktywnych członków",
+        "memberEmptyDescription": "Zaproś członków, aby filtrować żądania według osoby.",
+        "taskTypes": {
+          "implementation": "Implementacja",
+          "debugging": "Debugowanie",
+          "refactoring": "Refaktoryzacja",
+          "planning_design": "Planowanie i projektowanie",
+          "investigation": "Analiza",
+          "agentic_execution": "Wykonywanie agentowe"
+        },
+        "subtasks": {
+          "feature_development": "Rozwój funkcji",
+          "code_generation": "Generowanie kodu",
+          "test_creation": "Tworzenie testów",
+          "bug_fixing": "Naprawianie błędów",
+          "test_repair": "Naprawa testów",
+          "root_cause_analysis": "Analiza przyczyn źródłowych",
+          "code_cleanup": "Czyszczenie kodu",
+          "architecture_improvement": "Ulepszanie architektury",
+          "migration": "Migracja",
+          "architecture_design": "Projektowanie architektury",
+          "technical_planning": "Planowanie techniczne",
+          "system_design": "Projektowanie systemu",
+          "repo_exploration": "Przeglądanie repozytorium",
+          "codebase_understanding": "Zrozumienie bazy kodu",
+          "external_research": "Badania zewnętrzne",
+          "tool_usage": "Korzystanie z narzędzi",
+          "terminal_operations": "Operacje terminalowe",
+          "multi_step_execution": "Wykonywanie wieloetapowe"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Tokeny wejściowe",

@@ -3791,7 +3791,55 @@
       "loadError": "கோரிக்கைப் பதிவுகளை ஏற்ற முடியவில்லை.",
       "permissionDenied": "நிறுவனத்தின் உரிமையாளர், நிர்வாகி அல்லது கட்டண மேலாளர் மட்டுமே அதன் கோரிக்கைப் பதிவுகளைப் படிக்க முடியும். $t(organization.boundary.accessDeniedDescription)",
       "tokens": "உள்ளீடு {{input}} · வெளியீடு {{output}}",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "பொருந்தும் கோரிக்கைகள் இல்லை",
+      "filteredEmptyDescription": "இந்த மணிநேரத்தில் செயலில் உள்ள வடிகட்டிகளுடன் பொருந்தும் கோரிக்கைகள் இல்லை.",
+      "filters": {
+        "title": "கோரிக்கைப் பதிவுகளை வடிகட்டு",
+        "open": "வடிகட்டிகள்",
+        "openWithCount": "வடிகட்டிகள் ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "மாதிரி முன்னொட்டு",
+          "projectId": "Project ID",
+          "autoModel": "தானியங்கு மாதிரி",
+          "taskType": "பணி வகை",
+          "subtask": "துணைப் பணி"
+        },
+        "allTaskTypes": "அனைத்து பணி வகைகள்",
+        "allSubtasks": "அனைத்து துணைப் பணிகள்",
+        "modelPrefixPlaceholder": "எ.கா. anthropic/",
+        "searchSubtasks": "துணைப் பணிகளைத் தேடு",
+        "memberEmptyTitle": "செயலில் உள்ள உறுப்பினர்கள் இல்லை",
+        "memberEmptyDescription": "நபர் வாரியாகக் கோரிக்கைகளை வடிகட்ட உறுப்பினர்களை அழைக்கவும்.",
+        "taskTypes": {
+          "implementation": "செயலாக்கம்",
+          "debugging": "பிழைத்திருத்தம்",
+          "refactoring": "மறுசீரமைப்பு",
+          "planning_design": "திட்டமிடல் வடிவமைப்பு",
+          "investigation": "விசாரணை",
+          "agentic_execution": "ஏஜென்டிக் செயலாக்கம்"
+        },
+        "subtasks": {
+          "feature_development": "அம்ச மேம்பாடு",
+          "code_generation": "குறியீடு உருவாக்கம்",
+          "test_creation": "சோதனை உருவாக்கம்",
+          "bug_fixing": "பிழை சரிசெய்தல்",
+          "test_repair": "சோதனை சரிசெய்தல்",
+          "root_cause_analysis": "மூலக் காரண பகுப்பாய்வு",
+          "code_cleanup": "குறியீடு சுத்திகரிப்பு",
+          "architecture_improvement": "கட்டமைப்பு மேம்பாடு",
+          "migration": "இடமாற்றம்",
+          "architecture_design": "கட்டமைப்பு வடிவமைப்பு",
+          "technical_planning": "தொழில்நுட்ப திட்டமிடல்",
+          "system_design": "அமைப்பு வடிவமைப்பு",
+          "repo_exploration": "களஞ்சிய ஆய்வு",
+          "codebase_understanding": "குறியீட்டுத் தளப் புரிதல்",
+          "external_research": "வெளிப்புற ஆராய்ச்சி",
+          "tool_usage": "கருவி பயன்பாடு",
+          "terminal_operations": "டெர்மினல் செயல்பாடுகள்",
+          "multi_step_execution": "பல படி செயலாக்கம்"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "உள்ளீட்டு டோக்கன்கள்",

@@ -3791,7 +3791,55 @@
       "loadError": "نەتوانرا تۆمارەکانی داواکاری بار بکرێن.",
       "permissionDenied": "تەنها خاوەن، بەڕێوەبەر یان بەڕێوەبەری پارەدانی ڕێکخراوەیەک دەتوانێت تۆمارەکانی داواکارییەکەی بخوێنێتەوە. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} داخڵ · {{output}} دەرچوو",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "هیچ داواکارییەکی گونجاو نییە",
+      "filteredEmptyDescription": "هیچ داواکارییەک لەم کاتژمێرەدا لەگەڵ فلتەرە چالاکەکان ناگونجێت.",
+      "filters": {
+        "title": "فلتەرکردنی تۆماری داواکارییەکان",
+        "open": "فلتەرەکان",
+        "openWithCount": "فلتەرەکان ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "پێشگری مۆدێل",
+          "projectId": "ناسنامەی پڕۆژە",
+          "autoModel": "مۆدێلی خۆکار",
+          "taskType": "جۆری ئەرک",
+          "subtask": "ژێرئەرک"
+        },
+        "allTaskTypes": "هەموو جۆرەکانی ئەرک",
+        "allSubtasks": "هەموو ژێرئەرکەکان",
+        "modelPrefixPlaceholder": "بۆ نموونە anthropic/",
+        "searchSubtasks": "گەڕان بەدوای ژێرئەرکەکان",
+        "memberEmptyTitle": "هیچ ئەندامێکی چالاک نییە",
+        "memberEmptyDescription": "ئەندامان بانگهێشت بکە بۆ فلتەرکردنی داواکارییەکان بەپێی کەس.",
+        "taskTypes": {
+          "implementation": "جێبەجێکردن",
+          "debugging": "دیباگکردن",
+          "refactoring": "ڕیفاکتۆرکردن",
+          "planning_design": "پلاندانان و دیزاین",
+          "investigation": "لێکۆڵینەوە",
+          "agentic_execution": "جێبەجێکردنی ئەجێنتی"
+        },
+        "subtasks": {
+          "feature_development": "گەشەپێدانی تایبەتمەندی",
+          "code_generation": "دروستکردنی کۆد",
+          "test_creation": "دروستکردنی تاقیکردنەوە",
+          "bug_fixing": "چاککردنی هەڵە",
+          "test_repair": "چاککردنی تاقیکردنەوە",
+          "root_cause_analysis": "شیکاری هۆکاری ڕەگ",
+          "code_cleanup": "پاککردنەوەی کۆد",
+          "architecture_improvement": "باشترکردنی ئارکیتێکتور",
+          "migration": "کۆچکردن",
+          "architecture_design": "دیزاینی ئارکیتێکتور",
+          "technical_planning": "پلاندانانی تەکنیکی",
+          "system_design": "دیزاینی سیستەم",
+          "repo_exploration": "گەڕان لە ڕیپۆ",
+          "codebase_understanding": "تێگەیشتن لە کۆدبەیس",
+          "external_research": "لێکۆڵینەوەی دەرەکی",
+          "tool_usage": "بەکارهێنانی ئامراز",
+          "terminal_operations": "کردارەکانی تێرمیناڵ",
+          "multi_step_execution": "جێبەجێکردنی فرەهەنگاو"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "تۆکنەکانی تێدراو",

@@ -3791,7 +3791,55 @@
       "loadError": "بارگذاری گزارش‌های درخواست ناموفق بود.",
       "permissionDenied": "فقط مالک، مدیر یا مدیر صورتحساب سازمان می‌تواند گزارش‌های درخواست آن را ببیند. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ورودی · {{output}} خروجی",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "هیچ درخواست مطابقی وجود ندارد",
+      "filteredEmptyDescription": "هیچ درخواستی در این ساعت با فیلترهای فعال مطابقت ندارد.",
+      "filters": {
+        "title": "فیلتر گزارش‌های درخواست",
+        "open": "فیلترها",
+        "openWithCount": "فیلترها ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "پیشوند مدل",
+          "projectId": "شناسه پروژه",
+          "autoModel": "مدل خودکار",
+          "taskType": "نوع وظیفه",
+          "subtask": "زیروظیفه"
+        },
+        "allTaskTypes": "همه انواع وظیفه",
+        "allSubtasks": "همه زیروظیفه‌ها",
+        "modelPrefixPlaceholder": "مثلاً anthropic/",
+        "searchSubtasks": "جستجوی زیروظیفه‌ها",
+        "memberEmptyTitle": "هیچ عضو فعالی وجود ندارد",
+        "memberEmptyDescription": "برای فیلتر درخواست‌ها بر اساس شخص، اعضا را دعوت کنید.",
+        "taskTypes": {
+          "implementation": "پیاده‌سازی",
+          "debugging": "اشکال‌زدایی",
+          "refactoring": "بازسازی کد",
+          "planning_design": "برنامه‌ریزی و طراحی",
+          "investigation": "بررسی",
+          "agentic_execution": "اجرای عامل‌محور"
+        },
+        "subtasks": {
+          "feature_development": "توسعه قابلیت",
+          "code_generation": "تولید کد",
+          "test_creation": "ایجاد تست",
+          "bug_fixing": "رفع اشکال",
+          "test_repair": "تعمیر تست",
+          "root_cause_analysis": "تحلیل علت ریشه‌ای",
+          "code_cleanup": "پاک‌سازی کد",
+          "architecture_improvement": "بهبود معماری",
+          "migration": "مهاجرت",
+          "architecture_design": "طراحی معماری",
+          "technical_planning": "برنامه‌ریزی فنی",
+          "system_design": "طراحی سیستم",
+          "repo_exploration": "کاوش مخزن",
+          "codebase_understanding": "درک پایگاه کد",
+          "external_research": "پژوهش خارجی",
+          "tool_usage": "استفاده از ابزار",
+          "terminal_operations": "عملیات ترمینال",
+          "multi_step_execution": "اجرای چندمرحله‌ای"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "توکن‌های ورودی",

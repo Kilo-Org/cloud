@@ -3795,7 +3795,55 @@
       "loadError": "İstek günlükleri yüklenemedi.",
       "permissionDenied": "İstek günlüklerini yalnızca kuruluşun sahibi, yöneticisi veya faturalandırma yöneticisi görüntüleyebilir. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} giriş · {{output}} çıkış",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Eşleşen istek yok",
+      "filteredEmptyDescription": "Bu saatte etkin filtrelerle eşleşen istek yok.",
+      "filters": {
+        "title": "İstek günlüklerini filtrele",
+        "open": "Filtreler",
+        "openWithCount": "Filtreler ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Model öneki",
+          "projectId": "Proje kimliği",
+          "autoModel": "Otomatik model",
+          "taskType": "Görev türü",
+          "subtask": "Alt görev"
+        },
+        "allTaskTypes": "Tüm görev türleri",
+        "allSubtasks": "Tüm alt görevler",
+        "modelPrefixPlaceholder": "örn. anthropic/",
+        "searchSubtasks": "Alt görevlerde ara",
+        "memberEmptyTitle": "Etkin üye yok",
+        "memberEmptyDescription": "İstekleri kişiye göre filtrelemek için üye davet edin.",
+        "taskTypes": {
+          "implementation": "Uygulama",
+          "debugging": "Hata ayıklama",
+          "refactoring": "Yeniden düzenleme",
+          "planning_design": "Planlama tasarımı",
+          "investigation": "İnceleme",
+          "agentic_execution": "Ajan yürütme"
+        },
+        "subtasks": {
+          "feature_development": "Özellik geliştirme",
+          "code_generation": "Kod oluşturma",
+          "test_creation": "Test oluşturma",
+          "bug_fixing": "Hata düzeltme",
+          "test_repair": "Test onarımı",
+          "root_cause_analysis": "Kök neden analizi",
+          "code_cleanup": "Kod temizleme",
+          "architecture_improvement": "Mimari iyileştirme",
+          "migration": "Geçiş",
+          "architecture_design": "Mimari tasarım",
+          "technical_planning": "Teknik planlama",
+          "system_design": "Sistem tasarımı",
+          "repo_exploration": "Depo keşfi",
+          "codebase_understanding": "Kod tabanını anlama",
+          "external_research": "Harici araştırma",
+          "tool_usage": "Araç kullanımı",
+          "terminal_operations": "Terminal işlemleri",
+          "multi_step_execution": "Çok adımlı yürütme"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Girdi tokenları",

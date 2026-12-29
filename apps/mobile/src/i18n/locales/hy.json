@@ -3791,7 +3791,55 @@
       "loadError": "Չհաջողվեց բեռնել հարցումների մատյանները։",
       "permissionDenied": "Կազմակերպության հարցումների մատյանները կարող են դիտել միայն նրա սեփականատերը, ադմինիստրատորը կամ վճարումների կառավարիչը։ $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} մուտք · {{output}} ելք",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Համապատասխան հարցումներ չկան",
+      "filteredEmptyDescription": "Այս ժամում ակտիվ զտիչներին համապատասխանող հարցումներ չկան։",
+      "filters": {
+        "title": "Զտել հարցումների մատյանը",
+        "open": "Զտիչներ",
+        "openWithCount": "Զտիչներ ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Մոդելի նախածանց",
+          "projectId": "Նախագծի ID",
+          "autoModel": "Ավտոմատ մոդել",
+          "taskType": "Առաջադրանքի տեսակ",
+          "subtask": "Ենթաառաջադրանք"
+        },
+        "allTaskTypes": "Բոլոր առաջադրանքների տեսակները",
+        "allSubtasks": "Բոլոր ենթաառաջադրանքները",
+        "modelPrefixPlaceholder": "օր.՝ anthropic/",
+        "searchSubtasks": "Որոնել ենթաառաջադրանքները",
+        "memberEmptyTitle": "Ակտիվ անդամներ չկան",
+        "memberEmptyDescription": "Հրավիրեք անդամներ՝ հարցումները ըստ անձի զտելու համար։",
+        "taskTypes": {
+          "implementation": "Իրականացում",
+          "debugging": "Վրիպազերծում",
+          "refactoring": "Վերակառուցում",
+          "planning_design": "Պլանավորում և նախագծում",
+          "investigation": "Ուսումնասիրություն",
+          "agentic_execution": "Գործակալային կատարում"
+        },
+        "subtasks": {
+          "feature_development": "Ֆունկցիոնալության մշակում",
+          "code_generation": "Կոդի գեներացում",
+          "test_creation": "Թեստերի ստեղծում",
+          "bug_fixing": "Սխալների ուղղում",
+          "test_repair": "Թեստերի վերանորոգում",
+          "root_cause_analysis": "Հիմնական պատճառի վերլուծություն",
+          "code_cleanup": "Կոդի մաքրում",
+          "architecture_improvement": "Ճարտարապետության բարելավում",
+          "migration": "Միգրացիա",
+          "architecture_design": "Ճարտարապետության նախագծում",
+          "technical_planning": "Տեխնիկական պլանավորում",
+          "system_design": "Համակարգի նախագծում",
+          "repo_exploration": "Պահոցի ուսումնասիրում",
+          "codebase_understanding": "Կոդի բազայի ըմբռնում",
+          "external_research": "Արտաքին հետազոտություն",
+          "tool_usage": "Գործիքների օգտագործում",
+          "terminal_operations": "Տերմինալային գործողություններ",
+          "multi_step_execution": "Բազմաքայլ կատարում"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Մուտքային տոկեններ",

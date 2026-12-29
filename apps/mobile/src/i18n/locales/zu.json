@@ -3791,7 +3791,55 @@
       "loadError": "Akukwazekanga ukulayisha amarekhodi ezicelo.",
       "permissionDenied": "Ngumnikazi wenhlangano, umlawuli noma umphathi wokukhokha kuphela ongafunda amarekhodi ayo ezicelo. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} okungenayo · {{output}} okuphumayo",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Azikho izicelo ezihambisanayo",
+      "filteredEmptyDescription": "Azikho izicelo kuleli hora ezihambelana nezihlungi ezisebenzayo.",
+      "filters": {
+        "title": "Hlunga amarekhodi ezicelo",
+        "open": "Izihlungi",
+        "openWithCount": "Izihlungi ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Isiqalo semodeli",
+          "projectId": "I-ID yephrojekthi",
+          "autoModel": "Imodeli ezenzakalelayo",
+          "taskType": "Uhlobo lomsebenzi",
+          "subtask": "Umsebenzi omncane"
+        },
+        "allTaskTypes": "Zonke izinhlobo zemisebenzi",
+        "allSubtasks": "Yonke imisebenzi emincane",
+        "modelPrefixPlaceholder": "isb. anthropic/",
+        "searchSubtasks": "Sesha imisebenzi emincane",
+        "memberEmptyTitle": "Awekho amalungu asebenzayo",
+        "memberEmptyDescription": "Mema amalungu ukuze ahlunge izicelo ngomuntu.",
+        "taskTypes": {
+          "implementation": "Ukuqaliswa",
+          "debugging": "Ukulungisa amaphutha",
+          "refactoring": "Ukuhlela kabusha",
+          "planning_design": "Ukuhlela nokuklama",
+          "investigation": "Uphenyo",
+          "agentic_execution": "Ukuqaliswa kwe-agentic"
+        },
+        "subtasks": {
+          "feature_development": "Ukuthuthukiswa kwesici",
+          "code_generation": "Ukukhiqizwa kwekhodi",
+          "test_creation": "Ukudalwa kokuhlolwa",
+          "bug_fixing": "Ukulungisa amaphutha",
+          "test_repair": "Ukulungisa ukuhlolwa",
+          "root_cause_analysis": "Ukuhlaziya imbangela eyinhloko",
+          "code_cleanup": "Ukuhlanza ikhodi",
+          "architecture_improvement": "Ukuthuthukiswa kwesakhiwo",
+          "migration": "Ukufuduka",
+          "architecture_design": "Ukuklama isakhiwo",
+          "technical_planning": "Ukuhlela kwezobuchwepheshe",
+          "system_design": "Ukuklama uhlelo",
+          "repo_exploration": "Ukuhlola irepo",
+          "codebase_understanding": "Ukuqonda isisekelo sekhodi",
+          "external_research": "Ucwaningo lwangaphandle",
+          "tool_usage": "Ukusetshenziswa kwethuluzi",
+          "terminal_operations": "Imisebenzi yethemineli",
+          "multi_step_execution": "Ukuqaliswa kwezinyathelo eziningi"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Amathokheni okufakiwe",

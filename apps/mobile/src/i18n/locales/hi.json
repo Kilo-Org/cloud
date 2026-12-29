@@ -3795,7 +3795,55 @@
       "loadError": "रिक्वेस्ट लॉग लोड नहीं हो सके।",
       "permissionDenied": "सिर्फ़ संगठन के मालिक, एडमिन या बिलिंग प्रबंधक ही इसके रिक्वेस्ट लॉग देख सकते हैं। $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} इनपुट · {{output}} आउटपुट",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "कोई मेल खाते अनुरोध नहीं",
+      "filteredEmptyDescription": "इस घंटे में सक्रिय फ़िल्टर से मेल खाते कोई अनुरोध नहीं हैं।",
+      "filters": {
+        "title": "अनुरोध लॉग फ़िल्टर करें",
+        "open": "फ़िल्टर",
+        "openWithCount": "फ़िल्टर ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "मॉडल प्रीफ़िक्स",
+          "projectId": "प्रोजेक्ट ID",
+          "autoModel": "ऑटो मॉडल",
+          "taskType": "कार्य प्रकार",
+          "subtask": "उपकार्य"
+        },
+        "allTaskTypes": "सभी कार्य प्रकार",
+        "allSubtasks": "सभी उपकार्य",
+        "modelPrefixPlaceholder": "उदा. anthropic/",
+        "searchSubtasks": "उपकार्य खोजें",
+        "memberEmptyTitle": "कोई सक्रिय सदस्य नहीं",
+        "memberEmptyDescription": "व्यक्ति के अनुसार अनुरोध फ़िल्टर करने के लिए सदस्यों को आमंत्रित करें।",
+        "taskTypes": {
+          "implementation": "कार्यान्वयन",
+          "debugging": "डीबगिंग",
+          "refactoring": "रीफ़ैक्टरिंग",
+          "planning_design": "योजना और डिज़ाइन",
+          "investigation": "जाँच",
+          "agentic_execution": "एजेंटिक निष्पादन"
+        },
+        "subtasks": {
+          "feature_development": "फ़ीचर विकास",
+          "code_generation": "कोड निर्माण",
+          "test_creation": "टेस्ट निर्माण",
+          "bug_fixing": "बग फ़िक्सिंग",
+          "test_repair": "टेस्ट रिपेयर",
+          "root_cause_analysis": "मूल कारण विश्लेषण",
+          "code_cleanup": "कोड क्लीनअप",
+          "architecture_improvement": "आर्किटेक्चर सुधार",
+          "migration": "माइग्रेशन",
+          "architecture_design": "आर्किटेक्चर डिज़ाइन",
+          "technical_planning": "तकनीकी योजना",
+          "system_design": "सिस्टम डिज़ाइन",
+          "repo_exploration": "रेपो अन्वेषण",
+          "codebase_understanding": "कोडबेस की समझ",
+          "external_research": "बाहरी शोध",
+          "tool_usage": "टूल उपयोग",
+          "terminal_operations": "टर्मिनल संचालन",
+          "multi_step_execution": "बहु-चरणीय निष्पादन"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "इनपुट टोकन",

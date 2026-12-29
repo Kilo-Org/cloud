@@ -3791,7 +3791,55 @@
       "loadError": "მოთხოვნების ჟურნალების ჩატვირთვა ვერ მოხერხდა.",
       "permissionDenied": "მოთხოვნების ჟურნალების ნახვა შეუძლიათ მხოლოდ ორგანიზაციის მფლობელს, ადმინისტრატორს ან ანგარიშსწორების მენეჯერს. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} შემავალი · {{output}} გამავალი",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "შესატყვისი მოთხოვნები არ არის",
+      "filteredEmptyDescription": "ამ საათში არცერთი მოთხოვნა არ შეესაბამება აქტიურ ფილტრებს.",
+      "filters": {
+        "title": "მოთხოვნების ჟურნალის გაფილტვრა",
+        "open": "ფილტრები",
+        "openWithCount": "ფილტრები ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "მოდელის პრეფიქსი",
+          "projectId": "პროექტის ID",
+          "autoModel": "ავტომატური მოდელი",
+          "taskType": "დავალების ტიპი",
+          "subtask": "ქვედავალება"
+        },
+        "allTaskTypes": "ყველა დავალების ტიპი",
+        "allSubtasks": "ყველა ქვედავალება",
+        "modelPrefixPlaceholder": "მაგ. anthropic/",
+        "searchSubtasks": "ქვედავალებების ძიება",
+        "memberEmptyTitle": "აქტიური წევრები არ არის",
+        "memberEmptyDescription": "მოიწვიეთ წევრები, რომ მოთხოვნები პიროვნების მიხედვით გაფილტროთ.",
+        "taskTypes": {
+          "implementation": "იმპლემენტაცია",
+          "debugging": "დებაგინგი",
+          "refactoring": "რეფაქტორინგი",
+          "planning_design": "დაგეგმვა და დიზაინი",
+          "investigation": "გამოკვლევა",
+          "agentic_execution": "აგენტური შესრულება"
+        },
+        "subtasks": {
+          "feature_development": "ფუნქციონალის შემუშავება",
+          "code_generation": "კოდის გენერაცია",
+          "test_creation": "ტესტების შექმნა",
+          "bug_fixing": "ბაგების გამოსწორება",
+          "test_repair": "ტესტების გამოსწორება",
+          "root_cause_analysis": "ძირეული მიზეზის ანალიზი",
+          "code_cleanup": "კოდის გასუფთავება",
+          "architecture_improvement": "არქიტექტურის გაუმჯობესება",
+          "migration": "მიგრაცია",
+          "architecture_design": "არქიტექტურის დიზაინი",
+          "technical_planning": "ტექნიკური დაგეგმვა",
+          "system_design": "სისტემის დიზაინი",
+          "repo_exploration": "რეპოზიტორიის შესწავლა",
+          "codebase_understanding": "კოდის ბაზის გაგება",
+          "external_research": "გარე კვლევა",
+          "tool_usage": "ხელსაწყოების გამოყენება",
+          "terminal_operations": "ტერმინალის ოპერაციები",
+          "multi_step_execution": "მრავალსაფეხურიანი შესრულება"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "შემავალი ტოკენები",

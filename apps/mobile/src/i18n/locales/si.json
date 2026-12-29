@@ -3791,7 +3791,55 @@
       "loadError": "ඉල්ලීම් ලොග පූරණය කළ නොහැකි විය.",
       "permissionDenied": "සංවිධානයක ඉල්ලීම් ලොග කියවිය හැක්කේ එහි හිමිකරුට, පරිපාලකට හෝ බිල්පත් කළමනාකරුට පමණි. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "ආදාන {{input}} · ප්‍රතිදාන {{output}}",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "ගැලපෙන ඉල්ලීම් නැත",
+      "filteredEmptyDescription": "මෙම පැයේ සක්‍රීය පෙරහන් වලට ගැලපෙන ඉල්ලීම් නැත.",
+      "filters": {
+        "title": "ඉල්ලීම් ලොග පෙරහන් කරන්න",
+        "open": "පෙරහන්",
+        "openWithCount": "පෙරහන් ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "ආකෘති උපසර්ගය",
+          "projectId": "ව්‍යාපෘති ID",
+          "autoModel": "ස්වයංක්‍රීය ආකෘතිය",
+          "taskType": "කාර්ය වර්ගය",
+          "subtask": "උප කාර්යය"
+        },
+        "allTaskTypes": "සියලුම කාර්ය වර්ග",
+        "allSubtasks": "සියලුම උප කාර්යයන්",
+        "modelPrefixPlaceholder": "උදා. anthropic/",
+        "searchSubtasks": "උප කාර්යයන් සොයන්න",
+        "memberEmptyTitle": "සක්‍රීය සාමාජිකයන් නැත",
+        "memberEmptyDescription": "පුද්ගලයා අනුව ඉල්ලීම් පෙරහන් කිරීමට සාමාජිකයන්ට ආරාධනා කරන්න.",
+        "taskTypes": {
+          "implementation": "ක්‍රියාත්මක කිරීම",
+          "debugging": "දෝෂ නිරාකරණය",
+          "refactoring": "නැවත සකස් කිරීම",
+          "planning_design": "සැලසුම් නිර්මාණය",
+          "investigation": "විමර්ශනය",
+          "agentic_execution": "ඒජන්ටික් ක්‍රියාත්මක කිරීම"
+        },
+        "subtasks": {
+          "feature_development": "විශේෂාංග සංවර්ධනය",
+          "code_generation": "කේත ජනනය",
+          "test_creation": "පරීක්ෂණ නිර්මාණය",
+          "bug_fixing": "දෝෂ නිවැරදි කිරීම",
+          "test_repair": "පරීක්ෂණ නිවැරදි කිරීම",
+          "root_cause_analysis": "මූල හේතු විශ්ලේෂණය",
+          "code_cleanup": "කේත පිරිසිදු කිරීම",
+          "architecture_improvement": "නිර්මාණ වැඩිදියුණු කිරීම",
+          "migration": "සංක්‍රමණය",
+          "architecture_design": "නිර්මාණ සැලසුම",
+          "technical_planning": "තාක්ෂණික සැලසුම්කරණය",
+          "system_design": "පද්ධති සැලසුම",
+          "repo_exploration": "රෙපෝ ගවේෂණය",
+          "codebase_understanding": "කේත පදනම තේරුම් ගැනීම",
+          "external_research": "බාහිර පර්යේෂණ",
+          "tool_usage": "මෙවලම් භාවිතය",
+          "terminal_operations": "ටර්මිනල් ක්‍රියාකාරකම්",
+          "multi_step_execution": "බහු-පියවර ක්‍රියාත්මක කිරීම"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "ආදාන ටෝකන",

@@ -3791,7 +3791,55 @@
       "loadError": "Lama soo rari karin diiwaannada codsiyada.",
       "permissionDenied": "Kaliya milkiilaha ururka, maamulaha ama maareeyaha biilasha ayaa akhrin kara diiwaannada codsiyada ururka. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} gal · {{output}} bax",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Ma jiraan codsiyo u dhigma",
+      "filteredEmptyDescription": "Ma jiraan codsiyo saacaddan u dhigma shaandhayada firfircoon.",
+      "filters": {
+        "title": "Shaandhee diiwaannada codsiyada",
+        "open": "Shaandhayada",
+        "openWithCount": "Shaandhayada ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Horgalaha moodelka",
+          "projectId": "Aqoonsiga mashruuca",
+          "autoModel": "Moodelka otomaatiga",
+          "taskType": "Nooca hawsha",
+          "subtask": "Hawsha hoose"
+        },
+        "allTaskTypes": "Dhammaan noocyada hawsha",
+        "allSubtasks": "Dhammaan hawlo-hoose",
+        "modelPrefixPlaceholder": "tusaale ahaan anthropic/",
+        "searchSubtasks": "Raadi hawlo-hoose",
+        "memberEmptyTitle": "Ma jiraan xubno firfircoon",
+        "memberEmptyDescription": "Martiqaad xubnaha si aad codsiyada ugu shaandhayso qof ahaan.",
+        "taskTypes": {
+          "implementation": "Dhaqangelin",
+          "debugging": "Cilad-baadhis",
+          "refactoring": "Dib-u-habayn",
+          "planning_design": "Qorshaynta naqshadeynta",
+          "investigation": "Baaritaan",
+          "agentic_execution": "Fulinta wakiil"
+        },
+        "subtasks": {
+          "feature_development": "Horumarinta sifada",
+          "code_generation": "Soosaarista koodka",
+          "test_creation": "Abuurista imtixaanka",
+          "bug_fixing": "Hagaajinta ciladaha",
+          "test_repair": "Hagaajinta imtixaanka",
+          "root_cause_analysis": "Falanqaynta sababta asaasiga ah",
+          "code_cleanup": "Nadiifinta koodka",
+          "architecture_improvement": "Horumarinta qaabdhismeedka",
+          "migration": "U guurid",
+          "architecture_design": "Naqshadeynta qaabdhismeedka",
+          "technical_planning": "Qorshaynta farsamada",
+          "system_design": "Naqshadeynta nidaamka",
+          "repo_exploration": "Sahminta kaydka",
+          "codebase_understanding": "Fahamka kaydka koodka",
+          "external_research": "Baaritaan dibadeed",
+          "tool_usage": "Isticmaalka qalabka",
+          "terminal_operations": "Hawlgallada terminalka",
+          "multi_step_execution": "Fulinta tallaabooyin badan"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Halbeegyada qoraalka la geliyay",

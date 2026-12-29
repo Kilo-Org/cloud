@@ -3791,7 +3791,55 @@
       "loadError": "Журналите на заявките не можаха да се заредят.",
       "permissionDenied": "Само собственик, администратор или отговорник за плащанията на организацията може да преглежда журналите на заявките ѝ. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} вх. · {{output}} изх.",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Няма съвпадащи заявки",
+      "filteredEmptyDescription": "Няма заявки в този час, които да отговарят на активните филтри.",
+      "filters": {
+        "title": "Филтриране на журнала на заявките",
+        "open": "Филтри",
+        "openWithCount": "Филтри ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Префикс на модел",
+          "projectId": "ID на проекта",
+          "autoModel": "Автоматичен модел",
+          "taskType": "Тип задача",
+          "subtask": "Подзадача"
+        },
+        "allTaskTypes": "Всички типове задачи",
+        "allSubtasks": "Всички подзадачи",
+        "modelPrefixPlaceholder": "напр. anthropic/",
+        "searchSubtasks": "Търсене на подзадачи",
+        "memberEmptyTitle": "Няма активни членове",
+        "memberEmptyDescription": "Поканете членове, за да филтрирате заявките по човек.",
+        "taskTypes": {
+          "implementation": "Реализация",
+          "debugging": "Отстраняване на грешки",
+          "refactoring": "Рефакторинг",
+          "planning_design": "Планиране и дизайн",
+          "investigation": "Разследване",
+          "agentic_execution": "Агентно изпълнение"
+        },
+        "subtasks": {
+          "feature_development": "Разработка на функционалности",
+          "code_generation": "Генериране на код",
+          "test_creation": "Създаване на тестове",
+          "bug_fixing": "Отстраняване на грешки",
+          "test_repair": "Поправяне на тестове",
+          "root_cause_analysis": "Анализ на основната причина",
+          "code_cleanup": "Почистване на код",
+          "architecture_improvement": "Подобряване на архитектурата",
+          "migration": "Миграция",
+          "architecture_design": "Дизайн на архитектурата",
+          "technical_planning": "Техническо планиране",
+          "system_design": "Дизайн на системата",
+          "repo_exploration": "Изследване на хранилището",
+          "codebase_understanding": "Разбиране на кодовата база",
+          "external_research": "Външно проучване",
+          "tool_usage": "Използване на инструменти",
+          "terminal_operations": "Терминални операции",
+          "multi_step_execution": "Изпълнение в няколко стъпки"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Входни токени",

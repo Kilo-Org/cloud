@@ -3791,7 +3791,55 @@
       "loadError": "Не може да се вчитаат дневниците на барања.",
       "permissionDenied": "Само сопственик, администратор или одговорен за наплата на организацијата може да ги чита нејзините дневници на барања. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} влез · {{output}} излез",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Нема барања што се совпаѓаат",
+      "filteredEmptyDescription": "Нема барања во овој час што се совпаѓаат со активните филтри.",
+      "filters": {
+        "title": "Филтрирај дневник на барања",
+        "open": "Филтри",
+        "openWithCount": "Филтри ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Префикс на модел",
+          "projectId": "ID на проект",
+          "autoModel": "Автоматски модел",
+          "taskType": "Тип на задача",
+          "subtask": "Подзадача"
+        },
+        "allTaskTypes": "Сите типови задачи",
+        "allSubtasks": "Сите подзадачи",
+        "modelPrefixPlaceholder": "на пр. anthropic/",
+        "searchSubtasks": "Пребарај подзадачи",
+        "memberEmptyTitle": "Нема активни членови",
+        "memberEmptyDescription": "Поканете членови за да филтрирате барања по лице.",
+        "taskTypes": {
+          "implementation": "Имплементација",
+          "debugging": "Дебагирање",
+          "refactoring": "Рефакторирање",
+          "planning_design": "Планирање и дизајн",
+          "investigation": "Истражување",
+          "agentic_execution": "Агентско извршување"
+        },
+        "subtasks": {
+          "feature_development": "Развој на функции",
+          "code_generation": "Генерирање код",
+          "test_creation": "Создавање тестови",
+          "bug_fixing": "Поправање грешки",
+          "test_repair": "Поправање тестови",
+          "root_cause_analysis": "Анализа на основна причина",
+          "code_cleanup": "Чистење на код",
+          "architecture_improvement": "Подобрување на архитектура",
+          "migration": "Миграција",
+          "architecture_design": "Дизајн на архитектура",
+          "technical_planning": "Техничко планирање",
+          "system_design": "Дизајн на систем",
+          "repo_exploration": "Истражување на репозиториум",
+          "codebase_understanding": "Разбирање на кодна база",
+          "external_research": "Надворешно истражување",
+          "tool_usage": "Користење алатки",
+          "terminal_operations": "Терминални операции",
+          "multi_step_execution": "Извршување во повеќе чекори"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Влезни токени",

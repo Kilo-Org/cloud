@@ -10,6 +10,7 @@ import {
 } from 'react-native';
 
 import { useSheetToastHeader } from '@/components/sheet-toast-host';
+import { DirectionalChevronLeft } from '@/components/ui/directional-icons';
 import { Share, X } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
 import {
@@ -57,6 +58,8 @@ export function SheetHeader({
   onCancel,
   doneLabel,
   cancelLabel,
+  backChevron = false,
+  doneHidden = false,
   onShare,
   sharing = false,
   disabled = false,
@@ -94,6 +97,16 @@ export function SheetHeader({
    * an in-sheet Back is announced as Back, not Cancel.
    */
   cancelLabel?: string;
+  /**
+   * Draws a directional back chevron before the leading label when that
+   * control navigates to a parent view instead of cancelling the sheet.
+   */
+  backChevron?: boolean;
+  /**
+   * Omits the trailing commit control, for a drill-in sub-view where choosing
+   * a row commits the choice and returns to the parent view.
+   */
+  doneHidden?: boolean;
   onShare?: () => void;
   sharing?: boolean;
   /** Disables both controls. Use `doneDisabled` when only the commit waits. */
@@ -275,8 +288,12 @@ export function SheetHeader({
               hitSlop={8}
               accessibilityRole="button"
               accessibilityLabel={resolvedCancelLabel}
-              className="min-h-[48px] min-w-[48px] shrink-0 items-start justify-center rounded-md pe-2 py-2 active:opacity-70 disabled:opacity-50"
+              className={cn(
+                'min-h-[48px] min-w-[48px] shrink-0 justify-center rounded-md pe-2 py-2 active:opacity-70 disabled:opacity-50',
+                backChevron ? 'flex-row items-center gap-1' : 'items-start'
+              )}
             >
+              {backChevron ? <DirectionalChevronLeft size={20} color={colors.foreground} /> : null}
               <Text
                 className="text-center text-base font-medium text-foreground"
                 numberOfLines={1}
@@ -295,7 +312,7 @@ export function SheetHeader({
               ref={titleRef}
               className={cn(
                 'text-lg font-semibold text-foreground',
-                onCancel && !closeOnly && 'text-center'
+                onCancel && !closeOnly && !doneHidden && 'text-center'
               )}
               numberOfLines={2}
               ellipsizeMode={titleEllipsis}
@@ -307,7 +324,7 @@ export function SheetHeader({
             {eyebrow === undefined ? null : (
               <Text
                 variant="caption"
-                className={cn('mt-0.5', onCancel && !closeOnly && 'text-center')}
+                className={cn('mt-0.5', onCancel && !closeOnly && !doneHidden && 'text-center')}
                 numberOfLines={1}
                 ellipsizeMode="tail"
               >
@@ -318,17 +335,19 @@ export function SheetHeader({
           {/* The trailing control commits what the sheet holds, so it carries
               the accent weight and colour while the leading Cancel stays a
               neutral label. Both keep the same hit box. */}
-          <Pressable
-            onPress={onDone}
-            disabled={doneUnavailable}
-            hitSlop={8}
-            accessibilityRole="button"
-            accessibilityLabel={resolvedDoneLabel}
-            accessibilityState={{ disabled: doneUnavailable, busy: doneBusy }}
-            className="ms-auto min-h-[48px] min-w-[48px] shrink-0 items-end justify-center rounded-md ps-2 py-2 active:opacity-70 disabled:opacity-50 will-change-pressable"
-          >
-            {doneMark}
-          </Pressable>
+          {doneHidden ? null : (
+            <Pressable
+              onPress={onDone}
+              disabled={doneUnavailable}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={resolvedDoneLabel}
+              accessibilityState={{ disabled: doneUnavailable, busy: doneBusy }}
+              className="ms-auto min-h-[48px] min-w-[48px] shrink-0 items-end justify-center rounded-md ps-2 py-2 active:opacity-70 disabled:opacity-50 will-change-pressable"
+            >
+              {doneMark}
+            </Pressable>
+          )}
         </View>
       </View>
     </View>

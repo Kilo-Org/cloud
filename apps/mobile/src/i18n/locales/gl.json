@@ -3791,7 +3791,55 @@
       "loadError": "Non se puideron cargar os rexistros de solicitudes.",
       "permissionDenied": "Só un propietario, administrador ou xestor de facturación da organización pode ler os seus rexistros de solicitudes. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} de entrada · {{output}} de saída",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Non hai solicitudes coincidentes",
+      "filteredEmptyDescription": "Non hai solicitudes nesta hora que coincidan cos filtros activos.",
+      "filters": {
+        "title": "Filtrar rexistros de solicitudes",
+        "open": "Filtros",
+        "openWithCount": "Filtros ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Prefixo do modelo",
+          "projectId": "ID do proxecto",
+          "autoModel": "Modelo automático",
+          "taskType": "Tipo de tarefa",
+          "subtask": "Subtarefa"
+        },
+        "allTaskTypes": "Todos os tipos de tarefa",
+        "allSubtasks": "Todas as subtarefas",
+        "modelPrefixPlaceholder": "p. ex. anthropic/",
+        "searchSubtasks": "Buscar subtarefas",
+        "memberEmptyTitle": "Non hai membros activos",
+        "memberEmptyDescription": "Convidar membros para filtrar solicitudes por persoa.",
+        "taskTypes": {
+          "implementation": "Implementación",
+          "debugging": "Depuración",
+          "refactoring": "Refactorización",
+          "planning_design": "Planificación e deseño",
+          "investigation": "Investigación",
+          "agentic_execution": "Execución axéntica"
+        },
+        "subtasks": {
+          "feature_development": "Desenvolvemento de funcionalidades",
+          "code_generation": "Xeración de código",
+          "test_creation": "Creación de probas",
+          "bug_fixing": "Corrección de erros",
+          "test_repair": "Reparación de probas",
+          "root_cause_analysis": "Análise da causa raíz",
+          "code_cleanup": "Limpeza de código",
+          "architecture_improvement": "Mellora da arquitectura",
+          "migration": "Migración",
+          "architecture_design": "Deseño da arquitectura",
+          "technical_planning": "Planificación técnica",
+          "system_design": "Deseño do sistema",
+          "repo_exploration": "Exploración do repositorio",
+          "codebase_understanding": "Comprensión da base de código",
+          "external_research": "Investigación externa",
+          "tool_usage": "Uso de ferramentas",
+          "terminal_operations": "Operacións de terminal",
+          "multi_step_execution": "Execución en varios pasos"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Tokens de entrada",

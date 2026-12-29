@@ -3791,7 +3791,55 @@
       "loadError": "Tsy afaka nampiditra ny rakitry ny fangatahana.",
       "permissionDenied": "Ny tompon'ny fikambanana, ny mpitantana na ny mpitantana ny faktiora ihany no afaka mamaky ny rakitry ny fangatahana. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} miditra · {{output}} mivoaka",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Tsy misy fangatahana mifanaraka",
+      "filteredEmptyDescription": "Tsy misy fangatahana amin'ity ora ity mifanaraka amin'ny sivana mavitrika.",
+      "filters": {
+        "title": "Sivana ny rakitry ny fangatahana",
+        "open": "Sivana",
+        "openWithCount": "Sivana ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Tombony modely",
+          "projectId": "ID tetikasa",
+          "autoModel": "Modely mandeha ho azy",
+          "taskType": "Karazana asa",
+          "subtask": "Zana-asa"
+        },
+        "allTaskTypes": "Karazana asa rehetra",
+        "allSubtasks": "Zana-asa rehetra",
+        "modelPrefixPlaceholder": "ohatra: anthropic/",
+        "searchSubtasks": "Hikaroka zana-asa",
+        "memberEmptyTitle": "Tsy misy mpikambana mavitrika",
+        "memberEmptyDescription": "Asao ny mpikambana mba hanivana fangatahana araka ny olona.",
+        "taskTypes": {
+          "implementation": "Fampiharana",
+          "debugging": "Fanamboarana lesoka",
+          "refactoring": "Fanavaozana ny kaody",
+          "planning_design": "Fandrafetana sy famolavolana",
+          "investigation": "Fanadihadiana",
+          "agentic_execution": "Fanatanterahana agentika"
+        },
+        "subtasks": {
+          "feature_development": "Fampandrosoana endri-javatra",
+          "code_generation": "Famoronana kaody",
+          "test_creation": "Famoronana andrana",
+          "bug_fixing": "Fanamboarana lesoka",
+          "test_repair": "Fanamboarana andrana",
+          "root_cause_analysis": "Fanadihadiana ny fototry ny olana",
+          "code_cleanup": "Fanadiovana kaody",
+          "architecture_improvement": "Fanatsarana ny arkitektiora",
+          "migration": "Fifindrana",
+          "architecture_design": "Famolavolana ny arkitektiora",
+          "technical_planning": "Fandrafetana ara-teknika",
+          "system_design": "Famolavolana ny rafitra",
+          "repo_exploration": "Fizahana ny repositera",
+          "codebase_understanding": "Fahatakarana ny tahirin-kaody",
+          "external_research": "Fikarohana ivelany",
+          "tool_usage": "Fampiasana fitaovana",
+          "terminal_operations": "Asa amin'ny terminal",
+          "multi_step_execution": "Fanatanterahana dingana maro"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Sombin-tsoratra miditra",

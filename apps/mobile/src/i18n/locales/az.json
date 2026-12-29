@@ -3791,7 +3791,55 @@
       "loadError": "Sorğu jurnallarını yükləmək mümkün olmadı.",
       "permissionDenied": "Sorğu jurnallarını yalnız təşkilatın sahibi, inzibatçısı və ya ödəniş meneceri oxuya bilər. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} giriş · {{output}} çıxış",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Uyğun sorğu yoxdur",
+      "filteredEmptyDescription": "Bu saatda aktiv filtrlərə uyğun gələn sorğu yoxdur.",
+      "filters": {
+        "title": "Sorğu jurnallarını filtrlə",
+        "open": "Filtrlər",
+        "openWithCount": "Filtrlər ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Model prefiksi",
+          "projectId": "Layihə ID",
+          "autoModel": "Avtomatik model",
+          "taskType": "Tapşırıq növü",
+          "subtask": "Alt tapşırıq"
+        },
+        "allTaskTypes": "Bütün tapşırıq növləri",
+        "allSubtasks": "Bütün alt tapşırıqlar",
+        "modelPrefixPlaceholder": "məs. anthropic/",
+        "searchSubtasks": "Alt tapşırıqları axtar",
+        "memberEmptyTitle": "Aktiv üzv yoxdur",
+        "memberEmptyDescription": "Sorğuları şəxsə görə filtrləmək üçün üzvləri dəvət edin.",
+        "taskTypes": {
+          "implementation": "Həyata keçirmə",
+          "debugging": "Sazlama",
+          "refactoring": "Refaktorinq",
+          "planning_design": "Planlaşdırma dizaynı",
+          "investigation": "Araşdırma",
+          "agentic_execution": "Agentik icra"
+        },
+        "subtasks": {
+          "feature_development": "Funksiya işlənməsi",
+          "code_generation": "Kod yaratma",
+          "test_creation": "Test yaratma",
+          "bug_fixing": "Xəta düzəltmə",
+          "test_repair": "Test bərpası",
+          "root_cause_analysis": "Kök səbəb təhlili",
+          "code_cleanup": "Kod təmizlənməsi",
+          "architecture_improvement": "Arxitektura təkmilləşdirməsi",
+          "migration": "Miqrasiya",
+          "architecture_design": "Arxitektura dizaynı",
+          "technical_planning": "Texniki planlaşdırma",
+          "system_design": "Sistem dizaynı",
+          "repo_exploration": "Repo araşdırması",
+          "codebase_understanding": "Kod bazasının anlaşılması",
+          "external_research": "Xarici araşdırma",
+          "tool_usage": "Alət istifadəsi",
+          "terminal_operations": "Terminal əməliyyatları",
+          "multi_step_execution": "Çoxaddımlı icra"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Giriş tokenləri",

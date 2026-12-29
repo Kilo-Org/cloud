@@ -375,6 +375,16 @@ export function redirectSystemPath({
     if (usageFiltersFixture) {
       return `/(auth)/usage-filters-fixture?state=${usageFiltersFixture[1]}`;
     }
+    // Dev-only organization request-log filter states
+    // (`kiloapp:///dev/org-request-logs-filters-fixture/<state>`): each link opens
+    // the filtered chip bar or one filter-sheet state.
+    const orgRequestLogsFiltersFixture =
+      /(?:^|\/)dev\/org-request-logs-filters-fixture\/(filtered|sheet-main|sheet-member-loading|sheet-member-happy|sheet-member-empty|sheet-member-error|sheet-subtask)\/?$/.exec(
+        path
+      );
+    if (orgRequestLogsFiltersFixture) {
+      return `/(auth)/org-request-logs-filters-fixture?state=${orgRequestLogsFiltersFixture[1]}`;
+    }
     // Dev-only usage breakdown states (`kiloapp:///dev/usage-breakdown-fixture/<state>`):
     // each link opens one fixed table state without a backend.
     const usageBreakdown =

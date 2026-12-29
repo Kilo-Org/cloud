@@ -3995,7 +3995,55 @@
       "loadError": "Ma setgħux jitgħabbew ir-reġistri tat-talbiet.",
       "permissionDenied": "Ir-reġistri tat-talbiet jista' jaqrahom biss sid, amministratur jew maniġer tal-ħlasijiet tal-organizzazzjoni. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} dħul · {{output}} ħruġ",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "L-ebda talba li taqbel",
+      "filteredEmptyDescription": "L-ebda talba f'din is-siegħa ma taqbel mal-filtri attivi.",
+      "filters": {
+        "title": "Iffiltra r-reġistri tat-talbiet",
+        "open": "Filtri",
+        "openWithCount": "Filtri ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Prefiss tal-mudell",
+          "projectId": "ID tal-proġett",
+          "autoModel": "Mudell awtomatiku",
+          "taskType": "Tip ta' kompitu",
+          "subtask": "Sottokompitu"
+        },
+        "allTaskTypes": "It-tipi kollha ta' kompiti",
+        "allSubtasks": "Is-sottokompiti kollha",
+        "modelPrefixPlaceholder": "eż. anthropic/",
+        "searchSubtasks": "Fittex sottokompiti",
+        "memberEmptyTitle": "L-ebda membru attiv",
+        "memberEmptyDescription": "Stieden membri biex tiffiltra t-talbiet skont il-persuna.",
+        "taskTypes": {
+          "implementation": "Implimentazzjoni",
+          "debugging": "Debugging",
+          "refactoring": "Rifatturizzazzjoni",
+          "planning_design": "Ippjanar tad-disinn",
+          "investigation": "Investigazzjoni",
+          "agentic_execution": "Esekuzzjoni aġentika"
+        },
+        "subtasks": {
+          "feature_development": "Żvilupp ta' karatteristiċi",
+          "code_generation": "Ġenerazzjoni tal-kodiċi",
+          "test_creation": "Ħolqien ta' testijiet",
+          "bug_fixing": "Tiswija ta' bugs",
+          "test_repair": "Tiswija ta' testijiet",
+          "root_cause_analysis": "Analiżi tal-għerq tal-kawża",
+          "code_cleanup": "Tindif tal-kodiċi",
+          "architecture_improvement": "Titjib tal-arkitettura",
+          "migration": "Migrazzjoni",
+          "architecture_design": "Disinn tal-arkitettura",
+          "technical_planning": "Ippjanar tekniku",
+          "system_design": "Disinn tas-sistema",
+          "repo_exploration": "Esplorazzjoni tar-repo",
+          "codebase_understanding": "Fehim tal-bażi tal-kodiċi",
+          "external_research": "Riċerka esterna",
+          "tool_usage": "Użu tal-għodod",
+          "terminal_operations": "Operazzjonijiet tat-terminal",
+          "multi_step_execution": "Esekuzzjoni b'passi multipli"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Unitajiet tat-test tad-dħul",

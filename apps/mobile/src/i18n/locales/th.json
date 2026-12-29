@@ -3730,7 +3730,55 @@
       "loadError": "โหลดบันทึกคำขอไม่สำเร็จ",
       "permissionDenied": "เฉพาะเจ้าของ ผู้ดูแลระบบ หรือผู้ดูแลการเรียกเก็บเงินขององค์กรเท่านั้นที่ดูบันทึกคำขอได้ $t(organization.boundary.accessDeniedDescription)",
       "tokens": "อินพุต {{input}} · เอาต์พุต {{output}}",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "ไม่มีคำขอที่ตรงกัน",
+      "filteredEmptyDescription": "ไม่มีคำขอในชั่วโมงนี้ที่ตรงกับตัวกรองที่ใช้งานอยู่",
+      "filters": {
+        "title": "กรองบันทึกคำขอ",
+        "open": "ตัวกรอง",
+        "openWithCount": "ตัวกรอง ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "คำนำหน้าโมเดล",
+          "projectId": "ID โปรเจกต์",
+          "autoModel": "โมเดลอัตโนมัติ",
+          "taskType": "ประเภทงาน",
+          "subtask": "งานย่อย"
+        },
+        "allTaskTypes": "ประเภทงานทั้งหมด",
+        "allSubtasks": "งานย่อยทั้งหมด",
+        "modelPrefixPlaceholder": "เช่น anthropic/",
+        "searchSubtasks": "ค้นหางานย่อย",
+        "memberEmptyTitle": "ไม่มีสมาชิกที่ใช้งานอยู่",
+        "memberEmptyDescription": "เชิญสมาชิกเพื่อกรองคำขอตามบุคคล",
+        "taskTypes": {
+          "implementation": "การนำไปใช้งาน",
+          "debugging": "การดีบัก",
+          "refactoring": "การรีแฟกเตอร์",
+          "planning_design": "การวางแผนออกแบบ",
+          "investigation": "การตรวจสอบ",
+          "agentic_execution": "การดำเนินการแบบเอเจนต์"
+        },
+        "subtasks": {
+          "feature_development": "การพัฒนาฟีเจอร์",
+          "code_generation": "การสร้างโค้ด",
+          "test_creation": "การสร้างการทดสอบ",
+          "bug_fixing": "การแก้ไขบั๊ก",
+          "test_repair": "การซ่อมแซมการทดสอบ",
+          "root_cause_analysis": "การวิเคราะห์สาเหตุราก",
+          "code_cleanup": "การทำความสะอาดโค้ด",
+          "architecture_improvement": "การปรับปรุงสถาปัตยกรรม",
+          "migration": "การย้ายข้อมูล",
+          "architecture_design": "การออกแบบสถาปัตยกรรม",
+          "technical_planning": "การวางแผนทางเทคนิค",
+          "system_design": "การออกแบบระบบ",
+          "repo_exploration": "การสำรวจรีโป",
+          "codebase_understanding": "การทำความเข้าใจโค้ดเบส",
+          "external_research": "การค้นคว้าภายนอก",
+          "tool_usage": "การใช้งานเครื่องมือ",
+          "terminal_operations": "การดำเนินการเทอร์มินัล",
+          "multi_step_execution": "การดำเนินการหลายขั้นตอน"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "โทเคนขาเข้า",

@@ -3791,7 +3791,55 @@
       "loadError": "Сұраныс журналдарын жүктеу мүмкін болмады.",
       "permissionDenied": "Сұраныс журналдарын тек ұйымның иесі, әкімшісі немесе төлем менеджері оқи алады. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} кіріс · {{output}} шығыс",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Сәйкес сұраулар жоқ",
+      "filteredEmptyDescription": "Осы сағатта белсенді сүзгілерге сәйкес келетін сұраулар жоқ.",
+      "filters": {
+        "title": "Сұрау журналдарын сүзу",
+        "open": "Сүзгілер",
+        "openWithCount": "Сүзгілер ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Модель префиксі",
+          "projectId": "Жоба ID",
+          "autoModel": "Автоматты модель",
+          "taskType": "Тапсырма түрі",
+          "subtask": "Ішкі тапсырма"
+        },
+        "allTaskTypes": "Барлық тапсырма түрлері",
+        "allSubtasks": "Барлық ішкі тапсырмалар",
+        "modelPrefixPlaceholder": "мыс. anthropic/",
+        "searchSubtasks": "Ішкі тапсырмаларды іздеу",
+        "memberEmptyTitle": "Белсенді мүшелер жоқ",
+        "memberEmptyDescription": "Сұрауларды адам бойынша сүзу үшін мүшелерді шақырыңыз.",
+        "taskTypes": {
+          "implementation": "Іске асыру",
+          "debugging": "Жөндеу",
+          "refactoring": "Рефакторинг",
+          "planning_design": "Жоспарлау және дизайн",
+          "investigation": "Зерттеу",
+          "agentic_execution": "Агенттік орындау"
+        },
+        "subtasks": {
+          "feature_development": "Мүмкіндік әзірлеу",
+          "code_generation": "Код генерациясы",
+          "test_creation": "Тест жасау",
+          "bug_fixing": "Қателерді түзету",
+          "test_repair": "Тесттерді жөндеу",
+          "root_cause_analysis": "Түпкі себепті талдау",
+          "code_cleanup": "Кодты тазалау",
+          "architecture_improvement": "Архитектураны жақсарту",
+          "migration": "Көшіру",
+          "architecture_design": "Архитектуралық дизайн",
+          "technical_planning": "Техникалық жоспарлау",
+          "system_design": "Жүйе дизайны",
+          "repo_exploration": "Репозиторийді зерттеу",
+          "codebase_understanding": "Код базасын түсіну",
+          "external_research": "Сыртқы зерттеу",
+          "tool_usage": "Құралдарды пайдалану",
+          "terminal_operations": "Терминал операциялары",
+          "multi_step_execution": "Көп қадамды орындау"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Кіріс токендері",

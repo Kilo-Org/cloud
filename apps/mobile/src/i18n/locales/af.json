@@ -3791,7 +3791,55 @@
       "loadError": "Kon nie versoeklogs laai nie.",
       "permissionDenied": "Slegs 'n organisasie-eienaar, -administrateur of -faktureringsbestuurder kan die organisasie se versoeklogs lees. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} in · {{output}} uit",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Geen ooreenstemmende versoeke nie",
+      "filteredEmptyDescription": "Geen versoeke in hierdie uur stem ooreen met die aktiewe filters nie.",
+      "filters": {
+        "title": "Filtreer versoeklogboeke",
+        "open": "Filters",
+        "openWithCount": "Filters ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Modelvoorvoegsel",
+          "projectId": "Projek-ID",
+          "autoModel": "Outomatiese model",
+          "taskType": "Taaktipe",
+          "subtask": "Subtaak"
+        },
+        "allTaskTypes": "Alle taaktipes",
+        "allSubtasks": "Alle subtake",
+        "modelPrefixPlaceholder": "bv. anthropic/",
+        "searchSubtasks": "Soek subtake",
+        "memberEmptyTitle": "Geen aktiewe lede nie",
+        "memberEmptyDescription": "Nooi lede uit om versoeke per persoon te filtreer.",
+        "taskTypes": {
+          "implementation": "Implementering",
+          "debugging": "Foutopsporing",
+          "refactoring": "Refaktorering",
+          "planning_design": "Beplanning en ontwerp",
+          "investigation": "Ondersoek",
+          "agentic_execution": "Agentiese uitvoering"
+        },
+        "subtasks": {
+          "feature_development": "Funksie-ontwikkeling",
+          "code_generation": "Kodegenerering",
+          "test_creation": "Toetsskepping",
+          "bug_fixing": "Foutregstelling",
+          "test_repair": "Toetsherstel",
+          "root_cause_analysis": "Worteloorsaak-ontleding",
+          "code_cleanup": "Kodeopruiming",
+          "architecture_improvement": "Argitektuurverbetering",
+          "migration": "Migrasie",
+          "architecture_design": "Argitektuurontwerp",
+          "technical_planning": "Tegniese beplanning",
+          "system_design": "Stelselontwerp",
+          "repo_exploration": "Repo-verkenning",
+          "codebase_understanding": "Kodebasisbegrip",
+          "external_research": "Eksterne navorsing",
+          "tool_usage": "Gebruik van gereedskap",
+          "terminal_operations": "Terminaalbedrywighede",
+          "multi_step_execution": "Meerstap-uitvoering"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Invoertekens",

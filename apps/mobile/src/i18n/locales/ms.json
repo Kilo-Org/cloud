@@ -3730,7 +3730,55 @@
       "loadError": "Tidak dapat memuatkan log permintaan.",
       "permissionDenied": "Hanya pemilik, pentadbir atau pengurus pengebilan organisasi boleh membaca log permintaannya. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} masuk · {{output}} keluar",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Tiada permintaan sepadan",
+      "filteredEmptyDescription": "Tiada permintaan dalam jam ini sepadan dengan penapis aktif.",
+      "filters": {
+        "title": "Tapis log permintaan",
+        "open": "Penapis",
+        "openWithCount": "Penapis ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Awalan model",
+          "projectId": "ID projek",
+          "autoModel": "Model auto",
+          "taskType": "Jenis tugas",
+          "subtask": "Subtugas"
+        },
+        "allTaskTypes": "Semua jenis tugas",
+        "allSubtasks": "Semua subtugas",
+        "modelPrefixPlaceholder": "cth. anthropic/",
+        "searchSubtasks": "Cari subtugas",
+        "memberEmptyTitle": "Tiada ahli aktif",
+        "memberEmptyDescription": "Jemput ahli untuk menapis permintaan mengikut orang.",
+        "taskTypes": {
+          "implementation": "Pelaksanaan",
+          "debugging": "Penyahpepijatan",
+          "refactoring": "Penyusunan semula",
+          "planning_design": "Perancangan reka bentuk",
+          "investigation": "Penyiasatan",
+          "agentic_execution": "Pelaksanaan agen"
+        },
+        "subtasks": {
+          "feature_development": "Pembangunan ciri",
+          "code_generation": "Penjanaan kod",
+          "test_creation": "Penciptaan ujian",
+          "bug_fixing": "Pembaikan pepijat",
+          "test_repair": "Pembaikan ujian",
+          "root_cause_analysis": "Analisis punca akar",
+          "code_cleanup": "Pembersihan kod",
+          "architecture_improvement": "Penambahbaikan seni bina",
+          "migration": "Migrasi",
+          "architecture_design": "Reka bentuk seni bina",
+          "technical_planning": "Perancangan teknikal",
+          "system_design": "Reka bentuk sistem",
+          "repo_exploration": "Penerokaan repo",
+          "codebase_understanding": "Pemahaman pangkalan kod",
+          "external_research": "Penyelidikan luaran",
+          "tool_usage": "Penggunaan alat",
+          "terminal_operations": "Operasi terminal",
+          "multi_step_execution": "Pelaksanaan berbilang langkah"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Token masukan",

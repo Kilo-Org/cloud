@@ -3791,7 +3791,55 @@
       "loadError": "Imeshindwa kupakia kumbukumbu za maombi.",
       "permissionDenied": "Ni mmiliki, msimamizi au msimamizi wa bili wa shirika pekee anayeweza kusoma kumbukumbu zake za maombi. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ndani · {{output}} nje",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Hakuna maombi yanayolingana",
+      "filteredEmptyDescription": "Hakuna maombi katika saa hii yanayolingana na vichujio vinavyotumika.",
+      "filters": {
+        "title": "Chuja kumbukumbu za maombi",
+        "open": "Vichujio",
+        "openWithCount": "Vichujio ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Kiambishi awali cha modeli",
+          "projectId": "Kitambulisho cha mradi",
+          "autoModel": "Modeli otomatiki",
+          "taskType": "Aina ya kazi",
+          "subtask": "Kazi ndogo"
+        },
+        "allTaskTypes": "Aina zote za kazi",
+        "allSubtasks": "Kazi ndogo zote",
+        "modelPrefixPlaceholder": "mf. anthropic/",
+        "searchSubtasks": "Tafuta kazi ndogo",
+        "memberEmptyTitle": "Hakuna wanachama hai",
+        "memberEmptyDescription": "Alika wanachama ili kuchuja maombi kwa mtu.",
+        "taskTypes": {
+          "implementation": "Utekelezaji",
+          "debugging": "Utatuzi wa hitilafu",
+          "refactoring": "Urekebishaji upya",
+          "planning_design": "Upangaji na usanifu",
+          "investigation": "Uchunguzi",
+          "agentic_execution": "Utekelezaji wa wakala"
+        },
+        "subtasks": {
+          "feature_development": "Uendelezaji wa vipengele",
+          "code_generation": "Uzalishaji wa msimbo",
+          "test_creation": "Uundaji wa majaribio",
+          "bug_fixing": "Kurekebisha hitilafu",
+          "test_repair": "Kurekebisha majaribio",
+          "root_cause_analysis": "Uchanganuzi wa chanzo kikuu",
+          "code_cleanup": "Usafishaji wa msimbo",
+          "architecture_improvement": "Uboreshaji wa usanifu",
+          "migration": "Uhamishaji",
+          "architecture_design": "Usanifu wa muundo",
+          "technical_planning": "Upangaji wa kiufundi",
+          "system_design": "Usanifu wa mfumo",
+          "repo_exploration": "Uchunguzi wa hazina ya msimbo",
+          "codebase_understanding": "Uelewa wa msingi wa msimbo",
+          "external_research": "Utafiti wa nje",
+          "tool_usage": "Matumizi ya zana",
+          "terminal_operations": "Shughuli za terminali",
+          "multi_step_execution": "Utekelezaji wa hatua nyingi"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Tokeni za ingizo",

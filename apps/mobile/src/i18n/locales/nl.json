@@ -3795,7 +3795,55 @@
       "loadError": "Kan verzoeklogboeken niet laden.",
       "permissionDenied": "Alleen een eigenaar, beheerder of factuurbeheerder van de organisatie kan de verzoeklogboeken bekijken. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} in · {{output}} uit",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Geen overeenkomende verzoeken",
+      "filteredEmptyDescription": "Er zijn in dit uur geen verzoeken die overeenkomen met de actieve filters.",
+      "filters": {
+        "title": "Verzoeklogboeken filteren",
+        "open": "Filters",
+        "openWithCount": "Filters ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Modelprefix",
+          "projectId": "Project-ID",
+          "autoModel": "Automatisch model",
+          "taskType": "Taaktype",
+          "subtask": "Subtaak"
+        },
+        "allTaskTypes": "Alle taaktypen",
+        "allSubtasks": "Alle subtaken",
+        "modelPrefixPlaceholder": "bijv. anthropic/",
+        "searchSubtasks": "Subtaken zoeken",
+        "memberEmptyTitle": "Geen actieve leden",
+        "memberEmptyDescription": "Nodig leden uit om verzoeken op persoon te filteren.",
+        "taskTypes": {
+          "implementation": "Implementatie",
+          "debugging": "Foutopsporing",
+          "refactoring": "Refactoring",
+          "planning_design": "Planning en ontwerp",
+          "investigation": "Onderzoek",
+          "agentic_execution": "Agentische uitvoering"
+        },
+        "subtasks": {
+          "feature_development": "Functieontwikkeling",
+          "code_generation": "Codegeneratie",
+          "test_creation": "Testcreatie",
+          "bug_fixing": "Foutoplossing",
+          "test_repair": "Testreparatie",
+          "root_cause_analysis": "Oorzaakanalyse",
+          "code_cleanup": "Codeopschoning",
+          "architecture_improvement": "Architectuurverbetering",
+          "migration": "Migratie",
+          "architecture_design": "Architectuurontwerp",
+          "technical_planning": "Technische planning",
+          "system_design": "Systeemontwerp",
+          "repo_exploration": "Repository-verkenning",
+          "codebase_understanding": "Codebase-begrip",
+          "external_research": "Extern onderzoek",
+          "tool_usage": "Toolgebruik",
+          "terminal_operations": "Terminalbewerkingen",
+          "multi_step_execution": "Uitvoering in meerdere stappen"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Invoertokens",

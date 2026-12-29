@@ -24,6 +24,8 @@ import { i18n } from '@/i18n';
 // above; the screen reaches this adapter through `use-manual-refresh`, and
 // importing the mocked module here is how the test reads its spy.
 import { announcingToast } from '@/lib/a11y/announcing-toast';
+import { isolateLtrBidiText } from '@/lib/bidi';
+import { AUTO_MODEL_OPTIONS, type OrgRequestLogFilters } from './request-log-filters';
 import { canStepOlderTo, HOUR_MS, WINDOW_MS } from './request-log-window';
 import { OrganizationRequestLogsScreen } from './request-logs-screen';
 
@@ -34,10 +36,24 @@ const STEPS_TO_HISTORY_BOUND = Math.ceil(
 const logsQuery = vi.hoisted(() => ({
   startTimes: [] as string[],
   enabled: [] as boolean[],
+  filters: [] as unknown[],
   data: undefined as unknown,
   error: null as unknown,
   isFetching: false,
   refetch: vi.fn(),
+}));
+
+const membersQuery = vi.hoisted(() => ({
+  data: undefined as
+    | {
+        members: {
+          id: string;
+          status: string;
+          name?: string | null;
+          email?: string | null;
+        }[];
+      }
+    | undefined,
 }));
 
 const boundary = {
@@ -60,12 +76,17 @@ vi.mock('@/lib/hooks/use-organization-queries', () => ({
           },
     isResolving: boundary.isResolving,
   }),
+  useOrgWithMembers: () => ({ data: membersQuery.data }),
 }));
 
 vi.mock('@/lib/hooks/use-org-billing-queries', () => ({
-  useOrgRequestLogs: (_organizationId: string | null, startTime: string, enabled: boolean) => {
+  useOrgRequestLogs: (
+    ...args: [organizationId: string | null, startTime: string, enabled: boolean, filters?: unknown]
+  ) => {
+    const [, startTime, enabled, filters] = args;
     logsQuery.startTimes.push(startTime);
     logsQuery.enabled.push(enabled);
+    logsQuery.filters.push(filters);
     return {
       data: logsQuery.data,
       error: logsQuery.error,
@@ -74,6 +95,13 @@ vi.mock('@/lib/hooks/use-org-billing-queries', () => ({
     };
   },
 }));
+
+vi.mock('@/components/organization/request-log-filters-sheet', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    RequestLogFiltersSheet: (props: Record<string, unknown>) => h('RequestLogFiltersSheet', props),
+  };
+});
 
 // `vi.mock` factories are hoisted above this file's imports, so they import
 // `createElement` themselves rather than closing over the top-level import.
@@ -113,11 +141,11 @@ vi.mock('@/components/tab-screen', async () => {
 });
 
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
-  useThemeColors: () => ({ foreground: 'black' }),
+  useThemeColors: () => ({ foreground: 'black', secondaryForeground: 'white' }),
   useMutedDisabledInk: () => '#999999',
 }));
 
-vi.mock('@/components/ui/icons', () => ({ Logs: 'Logs' }));
+vi.mock('@/components/ui/icons', () => ({ Logs: 'Logs', X: 'X' }));
 
 vi.mock('@/components/ui/directional-icons', () => ({
   DirectionalArrowLeft: 'DirectionalArrowLeft',
@@ -237,6 +265,16 @@ function handlerOf(node: ReactTestInstance, name: 'onPress' | 'onRetry'): Handle
   return typeof handler === 'function' ? (handler as Handler) : undefined;
 }
 
+type TestCallback = (...args: unknown[]) => unknown;
+
+function callbackOf(node: ReactTestInstance, name: string): TestCallback {
+  const handler: unknown = node.props[name];
+  if (typeof handler !== 'function') {
+    throw new TypeError(`missing ${name} handler`);
+  }
+  return handler as TestCallback;
+}
+
 function texts(renderer: { root: ReactTestInstance }): string[] {
   return renderer.root
     .findAllByType('Text')
@@ -247,6 +285,7 @@ function texts(renderer: { root: ReactTestInstance }): string[] {
 beforeEach(() => {
   logsQuery.startTimes = [];
   logsQuery.enabled = [];
+  logsQuery.filters = [];
   logsQuery.data = undefined;
   logsQuery.error = null;
   logsQuery.isFetching = false;
@@ -257,6 +296,7 @@ beforeEach(() => {
   boundary.organizationId = 'org-1';
   boundary.role = 'owner';
   boundary.isResolving = false;
+  membersQuery.data = undefined;
 });
 
 describe('OrganizationRequestLogsScreen', () => {
@@ -585,6 +625,137 @@ describe('OrganizationRequestLogsScreen pull to refresh', () => {
       await Promise.resolve();
     });
     expect(logsQuery.refetch).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+});
+
+describe('OrganizationRequestLogsScreen filters', () => {
+  const filters: OrgRequestLogFilters = {
+    userId: 'user-1',
+    modelPrefix: '  anthropic/  ',
+    projectId: 'proj-1',
+    autoModel: AUTO_MODEL_OPTIONS[0].value,
+    taskType: 'implementation',
+    subtask: 'feature_development',
+  };
+
+  function findButton(renderer: { root: ReactTestInstance }, testID: string) {
+    const button = renderer.root
+      .findAllByType('Button')
+      .find(candidate => candidate.props.testID === testID);
+    if (!button) {
+      throw new Error(`missing button ${testID}`);
+    }
+    return button;
+  }
+
+  it('keeps the unfiltered query input empty and opens the sheet from the Filters button', async () => {
+    const { renderer, unmount } = await mount();
+
+    expect(logsQuery.filters.at(-1)).toEqual({});
+    const open = findButton(renderer, 'org-request-logs-open-filters');
+    expect(open.props.accessibilityLabel).toBe('Filters');
+    await act(() => {
+      handlerOf(open, 'onPress')?.();
+    });
+    const sheet = renderer.root.findAllByType('RequestLogFiltersSheet')[0];
+    expect(sheet?.props.visible).toBe(true);
+    unmount();
+  });
+
+  it('sends every applied filter to the hourly read and removes them from active chips', async () => {
+    membersQuery.data = {
+      members: [{ id: 'user-1', status: 'active', name: 'Ada', email: 'ada@example.com' }],
+    };
+    const { renderer, unmount } = await mount();
+
+    const open = findButton(renderer, 'org-request-logs-open-filters');
+    await act(() => {
+      handlerOf(open, 'onPress')?.();
+    });
+    const sheet = renderer.root.findAllByType('RequestLogFiltersSheet')[0];
+    if (!sheet) {
+      throw new Error('missing RequestLogFiltersSheet');
+    }
+    await act(() => {
+      callbackOf(sheet, 'onApply')(filters);
+    });
+    expect(logsQuery.filters.at(-1)).toEqual({
+      userId: 'user-1',
+      modelPrefix: 'anthropic/',
+      projectId: 'proj-1',
+      autoModel: AUTO_MODEL_OPTIONS[0].value,
+      taskType: 'implementation',
+      subtask: 'feature_development',
+    });
+    expect(texts(renderer)).toContain('Filters (6)');
+    expect(texts(renderer)).toContain('Member: Ada');
+    const chips = renderer.root
+      .findAllByType('Button')
+      .filter(
+        node =>
+          typeof node.props.testID === 'string' &&
+          node.props.testID.startsWith('org-request-logs-filter-chip-')
+      );
+    expect(chips).toHaveLength(6);
+    expect(texts(renderer).some(text => text.includes(isolateLtrBidiText('anthropic/')))).toBe(
+      true
+    );
+    const projectChip = findButton(renderer, 'org-request-logs-filter-chip-projectId');
+    await act(() => {
+      handlerOf(projectChip, 'onPress')?.();
+    });
+    expect(logsQuery.filters.at(-1)).toEqual({
+      userId: 'user-1',
+      modelPrefix: 'anthropic/',
+      autoModel: AUTO_MODEL_OPTIONS[0].value,
+      taskType: 'implementation',
+      subtask: 'feature_development',
+    });
+
+    const clear = findButton(renderer, 'org-request-logs-clear-filters');
+    await act(() => {
+      handlerOf(clear, 'onPress')?.();
+    });
+    expect(logsQuery.filters.at(-1)).toEqual({});
+    expect(texts(renderer)).toContain('Filters');
+    unmount();
+  });
+
+  it('shows filtered copy and a clear action when active filters return no rows', async () => {
+    logsQuery.data = [];
+    const { renderer, unmount } = await mount();
+    const open = findButton(renderer, 'org-request-logs-open-filters');
+    await act(() => {
+      handlerOf(open, 'onPress')?.();
+    });
+    const sheet = renderer.root.findAllByType('RequestLogFiltersSheet')[0];
+    if (!sheet) {
+      throw new Error('missing RequestLogFiltersSheet');
+    }
+    await act(() => {
+      callbackOf(
+        sheet,
+        'onApply'
+      )({
+        ...filters,
+        userId: null,
+      });
+    });
+
+    const [empty] = renderer.root.findAllByType('EmptyState');
+    expect(empty?.props.title).toBe(i18n.t('organization.requestLogs.filteredEmptyTitle'));
+    expect(empty?.props.description).toBe(
+      i18n.t('organization.requestLogs.filteredEmptyDescription')
+    );
+    expect(empty?.props.description).not.toContain('Older hour');
+    const action = empty?.props.action as ReactElement<{ onPress: () => void }>;
+    await act(() => {
+      action.props.onPress();
+    });
+    const [cleared] = renderer.root.findAllByType('EmptyState');
+    expect(cleared?.props.title).toBe(i18n.t('organization.requestLogs.emptyTitle'));
+    expect(logsQuery.filters.at(-1)).toEqual({});
     unmount();
   });
 });

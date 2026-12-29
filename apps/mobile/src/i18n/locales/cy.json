@@ -4063,7 +4063,55 @@
       "loadError": "Methu llwytho logiau ceisiadau.",
       "permissionDenied": "Dim ond perchennog, gweinyddwr neu reolwr bilio sefydliad all ddarllen ei logiau ceisiadau. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} i mewn · {{output}} allan",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Dim ceisiadau sy'n cyfateb",
+      "filteredEmptyDescription": "Nid oes unrhyw geisiadau yn yr awr hon yn cyfateb i'r hidlwyr gweithredol.",
+      "filters": {
+        "title": "Hidlo logiau ceisiadau",
+        "open": "Hidlwyr",
+        "openWithCount": "Hidlwyr ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Rhagddodiad model",
+          "projectId": "ID prosiect",
+          "autoModel": "Model awtomatig",
+          "taskType": "Math o dasg",
+          "subtask": "Is-dasg"
+        },
+        "allTaskTypes": "Pob math o dasg",
+        "allSubtasks": "Pob is-dasg",
+        "modelPrefixPlaceholder": "e.e. anthropic/",
+        "searchSubtasks": "Chwilio is-dasgau",
+        "memberEmptyTitle": "Dim aelodau gweithredol",
+        "memberEmptyDescription": "Gwahoddwch aelodau i hidlo ceisiadau yn ôl person.",
+        "taskTypes": {
+          "implementation": "Gweithredu",
+          "debugging": "Dadfygio",
+          "refactoring": "Ailstrwythuro",
+          "planning_design": "Cynllunio dylunio",
+          "investigation": "Ymchwilio",
+          "agentic_execution": "Gweithredu asiantig"
+        },
+        "subtasks": {
+          "feature_development": "Datblygu nodwedd",
+          "code_generation": "Cynhyrchu cod",
+          "test_creation": "Creu profion",
+          "bug_fixing": "Trwsio bygiau",
+          "test_repair": "Trwsio profion",
+          "root_cause_analysis": "Dadansoddi achos gwreiddiol",
+          "code_cleanup": "Glanhau cod",
+          "architecture_improvement": "Gwella pensaernïaeth",
+          "migration": "Mudo",
+          "architecture_design": "Dylunio pensaernïaeth",
+          "technical_planning": "Cynllunio technegol",
+          "system_design": "Dylunio system",
+          "repo_exploration": "Archwilio repo",
+          "codebase_understanding": "Deall y sylfaen cod",
+          "external_research": "Ymchwil allanol",
+          "tool_usage": "Defnyddio offer",
+          "terminal_operations": "Gweithrediadau terfynell",
+          "multi_step_execution": "Gweithredu aml-gam"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Tocynnau mewnbwn",

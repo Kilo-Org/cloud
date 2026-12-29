@@ -3791,7 +3791,55 @@
       "loadError": "Хүсэлтийн бүртгэлийг ачаалж чадсангүй.",
       "permissionDenied": "Хүсэлтийн бүртгэлийг зөвхөн байгууллагын эзэмшигч, админ эсвэл төлбөрийн менежер харах боломжтой. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} оролт · {{output}} гаралт",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Тохирох хүсэлт алга",
+      "filteredEmptyDescription": "Энэ цагт идэвхтэй шүүлтүүрт тохирох хүсэлт алга.",
+      "filters": {
+        "title": "Хүсэлтийн бүртгэлийг шүүх",
+        "open": "Шүүлтүүр",
+        "openWithCount": "Шүүлтүүр ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Моделийн угтвар",
+          "projectId": "Төслийн ID",
+          "autoModel": "Авто модель",
+          "taskType": "Даалгаврын төрөл",
+          "subtask": "Дэд даалгавар"
+        },
+        "allTaskTypes": "Бүх даалгаврын төрөл",
+        "allSubtasks": "Бүх дэд даалгавар",
+        "modelPrefixPlaceholder": "жишээ нь anthropic/",
+        "searchSubtasks": "Дэд даалгавар хайх",
+        "memberEmptyTitle": "Идэвхтэй гишүүн алга",
+        "memberEmptyDescription": "Хүмүүсээр хүсэлт шүүхэд гишүүдийг урих.",
+        "taskTypes": {
+          "implementation": "Хэрэгжүүлэлт",
+          "debugging": "Дибаг хийх",
+          "refactoring": "Рефакторинг",
+          "planning_design": "Төлөвлөлт дизайн",
+          "investigation": "Судлал",
+          "agentic_execution": "Агент гүйцэтгэл"
+        },
+        "subtasks": {
+          "feature_development": "Функц хөгжүүлэлт",
+          "code_generation": "Код үүсгэлт",
+          "test_creation": "Тест үүсгэлт",
+          "bug_fixing": "Алдаа засах",
+          "test_repair": "Тест засвар",
+          "root_cause_analysis": "Үндсэн шалтгааны шинжилгээ",
+          "code_cleanup": "Код цэвэрлэгээ",
+          "architecture_improvement": "Архитектурын сайжруулалт",
+          "migration": "Миграци",
+          "architecture_design": "Архитектурын дизайн",
+          "technical_planning": "Техникийн төлөвлөлт",
+          "system_design": "Системийн дизайн",
+          "repo_exploration": "Репозитор судлах",
+          "codebase_understanding": "Кодын санг ойлгох",
+          "external_research": "Гадаад судалгаа",
+          "tool_usage": "Хэрэгслийн хэрэглээ",
+          "terminal_operations": "Терминалын үйлдэл",
+          "multi_step_execution": "Олон шатлалт гүйцэтгэл"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Оролтын токенууд",

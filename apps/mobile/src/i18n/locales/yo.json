@@ -3735,7 +3735,55 @@
       "loadError": "A kò lè gbé àwọn àkọsílẹ̀ ìbéèrè wọlé.",
       "permissionDenied": "Ẹni tó ni àjọ, alákòóso tàbí olùṣàkóso ìsanwó nìkan ló lè ka àkọsílẹ̀ ìbéèrè rẹ̀. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} wọlé · {{output}} jáde",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Kò sí ìbéèrè tó bá mu",
+      "filteredEmptyDescription": "Kò sí ìbéèrè ní wákàtí yìí tó bá àwọn àlẹ̀mọ́ tó ń ṣiṣẹ́ mu.",
+      "filters": {
+        "title": "Àlẹ̀mọ́ àkọsílẹ̀ ìbéèrè",
+        "open": "Àlẹ̀mọ́",
+        "openWithCount": "Àlẹ̀mọ́ ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Ìbẹ̀rẹ̀ model",
+          "projectId": "ID projekiti",
+          "autoModel": "Model aifọwọyi",
+          "taskType": "Irú iṣẹ́",
+          "subtask": "Ìṣẹ́ abẹ́lẹ̀"
+        },
+        "allTaskTypes": "Gbogbo irú iṣẹ́",
+        "allSubtasks": "Gbogbo ìṣẹ́ abẹ́lẹ̀",
+        "modelPrefixPlaceholder": "bí àpẹẹrẹ anthropic/",
+        "searchSubtasks": "Wá àwọn ìṣẹ́ abẹ́lẹ̀",
+        "memberEmptyTitle": "Kò sí ọmọ ẹgbẹ́ tó ń ṣiṣẹ́",
+        "memberEmptyDescription": "Késíni àwọn ọmọ ẹgbẹ́ láti ṣàlẹ̀mọ́ àwọn ìbéèrè nípasẹ̀ ẹni.",
+        "taskTypes": {
+          "implementation": "Ìmúṣe",
+          "debugging": "Àtúnṣe àṣìṣe",
+          "refactoring": "Àtúnṣe kóòdù",
+          "planning_design": "Ìṣètò àpẹẹrẹ",
+          "investigation": "Ìwádìí",
+          "agentic_execution": "Ìmúṣe aṣojú"
+        },
+        "subtasks": {
+          "feature_development": "Ìdàgbàsókè ẹ̀yà",
+          "code_generation": "Ìṣẹ̀dá kóòdù",
+          "test_creation": "Ìṣẹ̀dá àdánwò",
+          "bug_fixing": "Àtúnṣe àṣìṣe",
+          "test_repair": "Àtúnṣe àdánwò",
+          "root_cause_analysis": "Ìtúpalẹ̀ ìdí gbòǹgbò",
+          "code_cleanup": "Ìmọ́tótó kóòdù",
+          "architecture_improvement": "Ìlọsíwájú ìgbékalẹ̀",
+          "migration": "Ìṣíkiri",
+          "architecture_design": "Àpẹẹrẹ ìgbékalẹ̀",
+          "technical_planning": "Ìṣètò ìmọ̀-ẹ̀rọ",
+          "system_design": "Àpẹẹrẹ ètò",
+          "repo_exploration": "Ìwádìí repo",
+          "codebase_understanding": "Ìlóye àkójọpọ̀ kóòdù",
+          "external_research": "Ìwádìí ita",
+          "tool_usage": "Ìlò irinṣẹ́",
+          "terminal_operations": "Àwọn iṣẹ́ terminal",
+          "multi_step_execution": "Ìmúṣe ní àwọn ìgbésẹ̀ púpọ̀"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Àwọn ìpín ọ̀rọ̀ ìgbéwọlé",

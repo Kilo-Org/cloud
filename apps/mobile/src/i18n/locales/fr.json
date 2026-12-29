@@ -3863,7 +3863,55 @@
       "loadError": "Impossible de charger les journaux des requêtes.",
       "permissionDenied": "Seuls un propriétaire, un administrateur ou un responsable de la facturation d'une organisation peuvent consulter ses journaux des requêtes. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} en entrée · {{output}} en sortie",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Aucune requête correspondante",
+      "filteredEmptyDescription": "Aucune requête pour cette heure ne correspond aux filtres actifs.",
+      "filters": {
+        "title": "Filtrer les journaux de requêtes",
+        "open": "Filtres",
+        "openWithCount": "Filtres ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Préfixe de modèle",
+          "projectId": "ID de projet",
+          "autoModel": "Modèle auto",
+          "taskType": "Type de tâche",
+          "subtask": "Sous-tâche"
+        },
+        "allTaskTypes": "Tous les types de tâches",
+        "allSubtasks": "Toutes les sous-tâches",
+        "modelPrefixPlaceholder": "ex. anthropic/",
+        "searchSubtasks": "Rechercher des sous-tâches",
+        "memberEmptyTitle": "Aucun membre actif",
+        "memberEmptyDescription": "Invitez des membres pour filtrer les requêtes par personne.",
+        "taskTypes": {
+          "implementation": "Implémentation",
+          "debugging": "Débogage",
+          "refactoring": "Refactorisation",
+          "planning_design": "Planification et conception",
+          "investigation": "Investigation",
+          "agentic_execution": "Exécution agentique"
+        },
+        "subtasks": {
+          "feature_development": "Développement de fonctionnalités",
+          "code_generation": "Génération de code",
+          "test_creation": "Création de tests",
+          "bug_fixing": "Correction de bugs",
+          "test_repair": "Réparation de tests",
+          "root_cause_analysis": "Analyse des causes racines",
+          "code_cleanup": "Nettoyage du code",
+          "architecture_improvement": "Amélioration de l'architecture",
+          "migration": "Migration",
+          "architecture_design": "Conception d'architecture",
+          "technical_planning": "Planification technique",
+          "system_design": "Conception de système",
+          "repo_exploration": "Exploration du dépôt",
+          "codebase_understanding": "Compréhension du code",
+          "external_research": "Recherche externe",
+          "tool_usage": "Utilisation d'outils",
+          "terminal_operations": "Opérations de terminal",
+          "multi_step_execution": "Exécution multi-étapes"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Jetons d'entrée",

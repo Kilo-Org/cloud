@@ -1,4 +1,8 @@
-import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
+import {
+  type inferRouterInputs,
+  type inferRouterOutputs,
+  type MobileRouter,
+} from '@kilocode/trpc/mobile';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
 
@@ -7,6 +11,7 @@ import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 
 type RouterOutputs = inferRouterOutputs<MobileRouter>;
+type RouterInputs = inferRouterInputs<MobileRouter>;
 
 /**
  * The organization's seat subscription. `enabled` must be the billing role's
@@ -103,6 +108,14 @@ export function useOrgAuditLogPage(organizationId: string | null, enabled: boole
 
 export type OrgRequestLogEntry = RouterOutputs['organizations']['requestLogs']['list'][number];
 
+/** The optional filters the request-log procedure accepts besides the hour window. */
+export type OrgRequestLogQueryFilters = Partial<
+  Pick<
+    RouterInputs['organizations']['requestLogs']['list'],
+    'userId' | 'modelPrefix' | 'projectId' | 'autoModel' | 'taskType' | 'subtask'
+  >
+>;
+
 /**
  * One hour of the organization's gateway requests, newest first.
  *
@@ -113,15 +126,17 @@ export type OrgRequestLogEntry = RouterOutputs['organizations']['requestLogs']['
  * the app already holds. `enabled` must be the billing role's own verdict,
  * because the procedure refuses every other role rather than answering emptily.
  */
+// eslint-disable-next-line max-params -- the optional filters argument preserves the existing call contract
 export function useOrgRequestLogs(
   organizationId: string | null,
   startTime: string,
-  enabled: boolean
+  enabled: boolean,
+  filters: OrgRequestLogQueryFilters = {}
 ) {
   const trpc = useTRPC();
   return useQuery(
     trpc.organizations.requestLogs.list.queryOptions(
-      { organizationId: organizationId ?? '', startTime },
+      { organizationId: organizationId ?? '', startTime, ...filters },
       // A paused first read leaves the window skeleton with no retry: the read
       // neither answers nor fails while the online manager holds the device
       // offline. It settles instead, and the reconnect refetch comes with it.

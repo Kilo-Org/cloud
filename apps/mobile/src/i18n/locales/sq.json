@@ -3791,7 +3791,55 @@
       "loadError": "Regjistrat e kërkesave nuk u ngarkuan.",
       "permissionDenied": "Vetëm pronari, administratori ose menaxheri i faturimit i një organizate mund t'i lexojë regjistrat e saj të kërkesave. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} hyrëse · {{output}} dalëse",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Nuk ka kërkesa që përputhen",
+      "filteredEmptyDescription": "Nuk ka kërkesa në këtë orë që përputhen me filtrat aktivë.",
+      "filters": {
+        "title": "Filtro regjistrat e kërkesave",
+        "open": "Filtra",
+        "openWithCount": "Filtra ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Parashtesa e modelit",
+          "projectId": "ID e projektit",
+          "autoModel": "Model automatik",
+          "taskType": "Lloji i detyrës",
+          "subtask": "Nëndetyrë"
+        },
+        "allTaskTypes": "Të gjitha llojet e detyrave",
+        "allSubtasks": "Të gjitha nëndetyrat",
+        "modelPrefixPlaceholder": "p.sh. anthropic/",
+        "searchSubtasks": "Kërko nëndetyra",
+        "memberEmptyTitle": "Nuk ka anëtarë aktivë",
+        "memberEmptyDescription": "Fto anëtarë për të filtruar kërkesat sipas personit.",
+        "taskTypes": {
+          "implementation": "Implementim",
+          "debugging": "Debugim",
+          "refactoring": "Ristrukturim",
+          "planning_design": "Planifikim dhe dizajn",
+          "investigation": "Hetim",
+          "agentic_execution": "Ekzekutim agentik"
+        },
+        "subtasks": {
+          "feature_development": "Zhvillim veçorish",
+          "code_generation": "Gjenerim kodi",
+          "test_creation": "Krijim testesh",
+          "bug_fixing": "Korrigjim gabimesh",
+          "test_repair": "Riparim testesh",
+          "root_cause_analysis": "Analizë e shkakut rrënjësor",
+          "code_cleanup": "Pastrim kodi",
+          "architecture_improvement": "Përmirësim arkitekture",
+          "migration": "Migrim",
+          "architecture_design": "Dizajn arkitekture",
+          "technical_planning": "Planifikim teknik",
+          "system_design": "Dizajn sistemi",
+          "repo_exploration": "Eksplorim repoje",
+          "codebase_understanding": "Kuptim i bazës së kodit",
+          "external_research": "Kërkim i jashtëm",
+          "tool_usage": "Përdorim mjetesh",
+          "terminal_operations": "Operacione terminali",
+          "multi_step_execution": "Ekzekutim me shumë hapa"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Tokenët hyrës",

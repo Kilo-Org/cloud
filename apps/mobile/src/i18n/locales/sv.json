@@ -3791,7 +3791,55 @@
       "loadError": "Det gick inte att läsa in förfrågningsloggarna.",
       "permissionDenied": "Endast en ägare, administratör eller faktureringsansvarig i organisationen kan läsa dess förfrågningsloggar. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} in · {{output}} ut",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Inga matchande förfrågningar",
+      "filteredEmptyDescription": "Inga förfrågningar under denna timme matchar de aktiva filtren.",
+      "filters": {
+        "title": "Filtrera förfrågningsloggar",
+        "open": "Filter",
+        "openWithCount": "Filter ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Modellprefix",
+          "projectId": "Projekt-ID",
+          "autoModel": "Automatisk modell",
+          "taskType": "Uppgiftstyp",
+          "subtask": "Deluppgift"
+        },
+        "allTaskTypes": "Alla uppgiftstyper",
+        "allSubtasks": "Alla deluppgifter",
+        "modelPrefixPlaceholder": "t.ex. anthropic/",
+        "searchSubtasks": "Sök deluppgifter",
+        "memberEmptyTitle": "Inga aktiva medlemmar",
+        "memberEmptyDescription": "Bjud in medlemmar för att filtrera förfrågningar efter person.",
+        "taskTypes": {
+          "implementation": "Implementering",
+          "debugging": "Felsökning",
+          "refactoring": "Refaktorering",
+          "planning_design": "Planering och design",
+          "investigation": "Undersökning",
+          "agentic_execution": "Agentisk exekvering"
+        },
+        "subtasks": {
+          "feature_development": "Funktionsutveckling",
+          "code_generation": "Kodgenerering",
+          "test_creation": "Testskapande",
+          "bug_fixing": "Buggfixning",
+          "test_repair": "Testreparation",
+          "root_cause_analysis": "Rotorsaksanalys",
+          "code_cleanup": "Kodstädning",
+          "architecture_improvement": "Arkitekturförbättring",
+          "migration": "Migrering",
+          "architecture_design": "Arkitekturdesign",
+          "technical_planning": "Teknisk planering",
+          "system_design": "Systemdesign",
+          "repo_exploration": "Repoutforskning",
+          "codebase_understanding": "Kodbasförståelse",
+          "external_research": "Extern forskning",
+          "tool_usage": "Verktygsanvändning",
+          "terminal_operations": "Terminaloperationer",
+          "multi_step_execution": "Utförande i flera steg"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Inmatade token",

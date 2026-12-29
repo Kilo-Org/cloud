@@ -3791,7 +3791,55 @@
       "loadError": "የጥያቄ መዝገቦችን መጫን አልተቻለም።",
       "permissionDenied": "የጥያቄ መዝገቦቹን ማንበብ የሚችሉት የድርጅቱ ባለቤት፣ አስተዳዳሪ ወይም የክፍያ አስተዳዳሪ ብቻ ናቸው። $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ግብዓት · {{output}} ውጤት",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "ተዛማጅ ጥያቄዎች የሉም",
+      "filteredEmptyDescription": "በዚህ ሰዓት ውስጥ ከንቁ ማጣሪያዎች ጋር የሚዛመድ ጥያቄ የለም።",
+      "filters": {
+        "title": "የጥያቄ መዝገቦችን አጣራ",
+        "open": "ማጣሪያዎች",
+        "openWithCount": "ማጣሪያዎች ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "የሞዴል ቅድመ ቅጥያ",
+          "projectId": "የፕሮጀክት መለያ",
+          "autoModel": "ራስ-ሰር ሞዴል",
+          "taskType": "የተግባር ዓይነት",
+          "subtask": "ንዑስ ተግባር"
+        },
+        "allTaskTypes": "ሁሉም የተግባር ዓይነቶች",
+        "allSubtasks": "ሁሉም ንዑስ ተግባራት",
+        "modelPrefixPlaceholder": "ለምሳሌ anthropic/",
+        "searchSubtasks": "ንዑስ ተግባራትን ፈልግ",
+        "memberEmptyTitle": "ንቁ አባላት የሉም",
+        "memberEmptyDescription": "ጥያቄዎችን በሰው ለማጣራት አባላትን ይጋብዙ።",
+        "taskTypes": {
+          "implementation": "ትግበራ",
+          "debugging": "ማስረገጥ",
+          "refactoring": "ዳግም ማዋቀር",
+          "planning_design": "ማቀድና ዲዛይን",
+          "investigation": "ምርመራ",
+          "agentic_execution": "የኤጀንት አፈጻጸም"
+        },
+        "subtasks": {
+          "feature_development": "ባህሪ ልማት",
+          "code_generation": "ኮድ ማመንጨት",
+          "test_creation": "ፈተና መፍጠር",
+          "bug_fixing": "ስህተት ማስተካከል",
+          "test_repair": "ፈተና ማስተካከል",
+          "root_cause_analysis": "የስር መንስኤ ትንተና",
+          "code_cleanup": "ኮድ ማጽዳት",
+          "architecture_improvement": "አርክቴክቸር ማሻሻል",
+          "migration": "ማዛወር",
+          "architecture_design": "አርክቴክቸር ዲዛይን",
+          "technical_planning": "ቴክኒካዊ እቅድ",
+          "system_design": "የስርዓት ዲዛይን",
+          "repo_exploration": "ሪፖዚተሪ ማሰስ",
+          "codebase_understanding": "የኮድ መሰረትን መረዳት",
+          "external_research": "ውጫዊ ምርምር",
+          "tool_usage": "የመሳሪያ አጠቃቀም",
+          "terminal_operations": "የተርሚናል ስራዎች",
+          "multi_step_execution": "ብዙ ደረጃ አፈጻጸም"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "የግብዓት ቶከኖች",

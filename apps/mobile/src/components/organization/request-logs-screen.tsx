@@ -1,18 +1,31 @@
+/* eslint-disable max-lines -- the screen owns the hourly pager, active filter chips and four body states */
 import {
   canManageOrganizationBilling,
   REQUEST_LOGS_LIMIT,
 } from '@kilocode/app-shared/organizations';
 import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
-import { type ReactNode, useCallback, useState } from 'react';
+import { type ReactNode, useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View, type ViewStyle } from 'react-native';
 
-import { EmptyState } from '@/components/empty-state';
+import { EmptyState, StateAction } from '@/components/empty-state';
 import { canStepOlderTo, WINDOW_MS } from '@/components/organization/request-log-window';
 import { OrganizationBoundary } from '@/components/organization/organization-boundary';
 import { PermissionDenied } from '@/components/organization/permission-denied';
 import { RequestLogRow } from '@/components/organization/request-log-row';
 import { RequestLogsSkeleton } from '@/components/organization/request-logs-skeleton';
+import {
+  type ActiveOrgRequestLogFilter,
+  activeOrgRequestLogFilters,
+  buildOrgRequestLogMemberOptions,
+  EMPTY_ORG_REQUEST_LOG_FILTERS,
+  ORG_REQUEST_LOG_FILTER_FIELD_LABEL_KEYS,
+  orgRequestLogFilterOptionLabelKey,
+  type OrgRequestLogFilters,
+  removeOrgRequestLogFilter,
+  toOrgRequestLogQueryFilters,
+} from '@/components/organization/request-log-filters';
+import { RequestLogFiltersSheet } from '@/components/organization/request-log-filters-sheet';
 import { QueryError } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
 import { TabScreenScrollView, useTabBarBottomPadding } from '@/components/tab-screen';
@@ -22,14 +35,15 @@ import {
   DirectionalArrowRight,
   DirectionalLogs,
 } from '@/components/ui/directional-icons';
+import { X } from '@/components/ui/icons';
 import { RefreshControl } from '@/components/ui/refresh-control';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
-import { isolateBidiText } from '@/lib/bidi';
+import { isolateBidiText, isolateLtrBidiText } from '@/lib/bidi';
 import { formatClockTime, formatDate } from '@/lib/format';
 import { useManualRefresh } from '@/lib/hooks/use-manual-refresh';
 import { type OrgRequestLogEntry, useOrgRequestLogs } from '@/lib/hooks/use-org-billing-queries';
-import { useOrgBoundary } from '@/lib/hooks/use-organization-queries';
+import { useOrgBoundary, useOrgWithMembers } from '@/lib/hooks/use-organization-queries';
 import { useMutedDisabledInk, useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { ORGANIZATION_HUB_PATH } from '@/lib/organization-navigation';
 import {
@@ -115,15 +129,53 @@ export function OrganizationRequestLogsScreen() {
   // fixed edge to return to instead of sliding with the clock.
   const [anchorMs] = useState(() => Date.now());
   const [windowEndMs, setWindowEndMs] = useState(anchorMs);
+  const [filters, setFilters] = useState<OrgRequestLogFilters>(EMPTY_ORG_REQUEST_LOG_FILTERS);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const colors = useThemeColors();
   const mutedDisabledInk = useMutedDisabledInk();
   const allowed = canManageOrganizationBilling(role);
-  const logs = useOrgRequestLogs(organizationId, new Date(windowEndMs).toISOString(), allowed);
+  const queryFilters = useMemo(() => toOrgRequestLogQueryFilters(filters), [filters]);
+  const activeFilters = useMemo(() => activeOrgRequestLogFilters(filters), [filters]);
+  const hasActiveFilters = activeFilters.length > 0;
+  const selectedUserId = activeFilters.find(filter => filter.field === 'userId')?.value ?? null;
+  const logs = useOrgRequestLogs(
+    organizationId,
+    new Date(windowEndMs).toISOString(),
+    allowed,
+    queryFilters
+  );
+  const memberQuery = useOrgWithMembers(organizationId, allowed && selectedUserId !== null);
+  const memberOptions = buildOrgRequestLogMemberOptions(memberQuery.data?.members, selectedUserId);
   const paddingBottom = useTabBarBottomPadding();
   const body = requestLogsBody(logs.data, logs.error);
   // The screen's own read can be pulled in place, and a failed pull is
   // announced: the inert reduced-motion indicator cannot say it.
   const [refreshing, onRefresh] = useManualRefresh(logs.refetch, t('common.couldNotRefresh'));
+  const clearFilters = useCallback(() => {
+    setFilters(EMPTY_ORG_REQUEST_LOG_FILTERS);
+  }, []);
+  const applyFilters = useCallback((next: OrgRequestLogFilters) => {
+    setFilters(next);
+  }, []);
+  const removeFilter = useCallback((field: ActiveOrgRequestLogFilter['field']) => {
+    setFilters(current => removeOrgRequestLogFilter(current, field));
+  }, []);
+  const filterChipLabel = (filter: ActiveOrgRequestLogFilter): string => {
+    const fieldLabel = t(ORG_REQUEST_LOG_FILTER_FIELD_LABEL_KEYS[filter.field]);
+    let valueLabel = filter.value;
+    if (filter.field === 'userId') {
+      valueLabel =
+        memberOptions.find(option => option.value === filter.value)?.label ?? filter.value;
+    } else {
+      const labelKey = orgRequestLogFilterOptionLabelKey(filter.field, filter.value);
+      if (labelKey !== null) {
+        valueLabel = t(labelKey);
+      } else if (filter.field === 'modelPrefix' || filter.field === 'projectId') {
+        valueLabel = isolateLtrBidiText(filter.value);
+      }
+    }
+    return `${fieldLabel}: ${valueLabel}`;
+  };
 
   // `RequestLogRow` is memoized at module scope, so one identity across data
   // updates keeps every unchanged row from re-rendering.
@@ -192,6 +244,25 @@ export function OrganizationRequestLogsScreen() {
         );
       }
       case 'empty': {
+        if (hasActiveFilters) {
+          return (
+            <EmptyState
+              placement="top"
+              inset="gutter"
+              icon={DirectionalLogs}
+              title={t('organization.requestLogs.filteredEmptyTitle')}
+              description={t('organization.requestLogs.filteredEmptyDescription')}
+              action={
+                <StateAction
+                  label={t('common.clearFilters')}
+                  icon={X}
+                  onPress={clearFilters}
+                  testID="org-request-logs-empty-clear-filters"
+                />
+              }
+            />
+          );
+        }
         return (
           <EmptyState
             placement="top"
@@ -278,6 +349,66 @@ export function OrganizationRequestLogsScreen() {
               })}
             </Text>
           </View>
+          <View className="flex-row items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              testID="org-request-logs-open-filters"
+              accessibilityLabel={
+                hasActiveFilters
+                  ? t('organization.requestLogs.filters.openWithCount', {
+                      filterCount: activeFilters.length,
+                    })
+                  : t('organization.requestLogs.filters.open')
+              }
+              onPress={() => {
+                setFiltersOpen(true);
+              }}
+            >
+              <Text>
+                {hasActiveFilters
+                  ? t('organization.requestLogs.filters.openWithCount', {
+                      filterCount: activeFilters.length,
+                    })
+                  : t('organization.requestLogs.filters.open')}
+              </Text>
+            </Button>
+            {hasActiveFilters ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                testID="org-request-logs-clear-filters"
+                onPress={clearFilters}
+              >
+                <Text>{t('common.clearFilters')}</Text>
+              </Button>
+            ) : null}
+          </View>
+          {activeFilters.length > 0 ? (
+            <View
+              className="flex-row flex-wrap items-center gap-2"
+              accessibilityLabel={t('usage.filters.activeFilters')}
+            >
+              {activeFilters.map(filter => {
+                const label = filterChipLabel(filter);
+                return (
+                  <Button
+                    key={filter.field}
+                    variant="secondary"
+                    size="sm"
+                    testID={`org-request-logs-filter-chip-${filter.field}`}
+                    accessibilityLabel={t('usage.filters.removeFilter', { filter: label })}
+                    onPress={() => {
+                      removeFilter(filter.field);
+                    }}
+                  >
+                    <Text numberOfLines={1}>{label}</Text>
+                    <X size={14} color={colors.secondaryForeground} />
+                  </Button>
+                );
+              })}
+            </View>
+          ) : null}
           {/* A step with no further hour is still readable: it takes the muted
               fill and ink at full strength, where the outline variant would halve
               both into the page. */}
@@ -339,6 +470,15 @@ export function OrganizationRequestLogsScreen() {
           {bodyContent}
         </View>
       )}
+      <RequestLogFiltersSheet
+        visible={filtersOpen}
+        onClose={() => {
+          setFiltersOpen(false);
+        }}
+        organizationId={organizationId}
+        filters={filters}
+        onApply={applyFilters}
+      />
     </View>
   );
 }

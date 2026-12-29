@@ -3795,7 +3795,55 @@
       "loadError": "Anfrage-Logs konnten nicht geladen werden.",
       "permissionDenied": "Nur Inhaber, Admins oder Abrechnungsmanager einer Organisation können deren Anfrage-Logs einsehen. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ein · {{output}} aus",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Keine passenden Anfragen",
+      "filteredEmptyDescription": "In dieser Stunde entsprechen keine Anfragen den aktiven Filtern.",
+      "filters": {
+        "title": "Anfrageprotokolle filtern",
+        "open": "Filter",
+        "openWithCount": "Filter ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Modellpräfix",
+          "projectId": "Projekt-ID",
+          "autoModel": "Automatisches Modell",
+          "taskType": "Aufgabentyp",
+          "subtask": "Unteraufgabe"
+        },
+        "allTaskTypes": "Alle Aufgabentypen",
+        "allSubtasks": "Alle Unteraufgaben",
+        "modelPrefixPlaceholder": "z. B. anthropic/",
+        "searchSubtasks": "Unteraufgaben suchen",
+        "memberEmptyTitle": "Keine aktiven Mitglieder",
+        "memberEmptyDescription": "Lade Mitglieder ein, um Anfragen nach Person zu filtern.",
+        "taskTypes": {
+          "implementation": "Implementierung",
+          "debugging": "Debugging",
+          "refactoring": "Refactoring",
+          "planning_design": "Planung und Design",
+          "investigation": "Untersuchung",
+          "agentic_execution": "Agentische Ausführung"
+        },
+        "subtasks": {
+          "feature_development": "Funktionsentwicklung",
+          "code_generation": "Codegenerierung",
+          "test_creation": "Testerstellung",
+          "bug_fixing": "Fehlerbehebung",
+          "test_repair": "Testreparatur",
+          "root_cause_analysis": "Ursachenanalyse",
+          "code_cleanup": "Codebereinigung",
+          "architecture_improvement": "Architekturverbesserung",
+          "migration": "Migration",
+          "architecture_design": "Architekturdesign",
+          "technical_planning": "Technische Planung",
+          "system_design": "Systemdesign",
+          "repo_exploration": "Repository-Erkundung",
+          "codebase_understanding": "Verständnis der Codebasis",
+          "external_research": "Externe Recherche",
+          "tool_usage": "Tool-Nutzung",
+          "terminal_operations": "Terminalvorgänge",
+          "multi_step_execution": "Mehrstufige Ausführung"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Eingabe-Tokens",

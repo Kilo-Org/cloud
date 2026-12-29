@@ -3859,7 +3859,55 @@
       "loadError": "No s'han pogut carregar els registres de sol·licituds.",
       "permissionDenied": "Només un propietari, administrador o gestor de facturació d'una organització pot consultar-ne els registres de sol·licituds. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} d'entrada · {{output}} de sortida",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "No hi ha sol·licituds coincidents",
+      "filteredEmptyDescription": "Cap sol·licitud d'aquesta hora coincideix amb els filtres actius.",
+      "filters": {
+        "title": "Filtra els registres de sol·licituds",
+        "open": "Filtres",
+        "openWithCount": "Filtres ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Prefix del model",
+          "projectId": "ID del projecte",
+          "autoModel": "Model automàtic",
+          "taskType": "Tipus de tasca",
+          "subtask": "Subtasca"
+        },
+        "allTaskTypes": "Tots els tipus de tasca",
+        "allSubtasks": "Totes les subtasques",
+        "modelPrefixPlaceholder": "p. ex. anthropic/",
+        "searchSubtasks": "Cerca subtasques",
+        "memberEmptyTitle": "No hi ha membres actius",
+        "memberEmptyDescription": "Convida membres per filtrar sol·licituds per persona.",
+        "taskTypes": {
+          "implementation": "Implementació",
+          "debugging": "Depuració",
+          "refactoring": "Refactorització",
+          "planning_design": "Planificació i disseny",
+          "investigation": "Investigació",
+          "agentic_execution": "Execució agèntica"
+        },
+        "subtasks": {
+          "feature_development": "Desenvolupament de funcionalitats",
+          "code_generation": "Generació de codi",
+          "test_creation": "Creació de proves",
+          "bug_fixing": "Correcció d'errors",
+          "test_repair": "Reparació de proves",
+          "root_cause_analysis": "Anàlisi de la causa arrel",
+          "code_cleanup": "Neteja de codi",
+          "architecture_improvement": "Millora de l'arquitectura",
+          "migration": "Migració",
+          "architecture_design": "Disseny de l'arquitectura",
+          "technical_planning": "Planificació tècnica",
+          "system_design": "Disseny del sistema",
+          "repo_exploration": "Exploració del repositori",
+          "codebase_understanding": "Comprensió de la base de codi",
+          "external_research": "Recerca externa",
+          "tool_usage": "Ús d'eines",
+          "terminal_operations": "Operacions de terminal",
+          "multi_step_execution": "Execució en diversos passos"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Tòkens d'entrada",

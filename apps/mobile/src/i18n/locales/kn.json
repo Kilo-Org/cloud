@@ -3791,7 +3791,55 @@
       "loadError": "ವಿನಂತಿ ಲಾಗ್‌ಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.",
       "permissionDenied": "ಸಂಸ್ಥೆಯ ಮಾಲೀಕರು, ನಿರ್ವಾಹಕರು ಅಥವಾ ಬಿಲ್ಲಿಂಗ್ ವ್ಯವಸ್ಥಾಪಕರು ಮಾತ್ರ ಅದರ ವಿನಂತಿ ಲಾಗ್‌ಗಳನ್ನು ಓದಬಹುದು. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ಇನ್‌ಪುಟ್ · {{output}} ಔಟ್‌ಪುಟ್",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "ಹೊಂದಿಕೆಯಾಗುವ ವಿನಂತಿಗಳಿಲ್ಲ",
+      "filteredEmptyDescription": "ಈ ಗಂಟೆಯಲ್ಲಿ ಸಕ್ರಿಯ ಫಿಲ್ಟರ್‌ಗಳಿಗೆ ಹೊಂದಿಕೆಯಾಗುವ ವಿನಂತಿಗಳಿಲ್ಲ.",
+      "filters": {
+        "title": "ವಿನಂತಿ ಲಾಗ್‌ಗಳನ್ನು ಫಿಲ್ಟರ್ ಮಾಡಿ",
+        "open": "ಫಿಲ್ಟರ್‌ಗಳು",
+        "openWithCount": "ಫಿಲ್ಟರ್‌ಗಳು ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "ಮಾಡೆಲ್ ಪೂರ್ವಪ್ರತ್ಯಯ",
+          "projectId": "ಪ್ರಾಜೆಕ್ಟ್ ID",
+          "autoModel": "ಸ್ವಯಂ ಮಾಡೆಲ್",
+          "taskType": "ಕಾರ್ಯ ಪ್ರಕಾರ",
+          "subtask": "ಉಪಕಾರ್ಯ"
+        },
+        "allTaskTypes": "ಎಲ್ಲಾ ಕಾರ್ಯ ಪ್ರಕಾರಗಳು",
+        "allSubtasks": "ಎಲ್ಲಾ ಉಪಕಾರ್ಯಗಳು",
+        "modelPrefixPlaceholder": "ಉದಾ. anthropic/",
+        "searchSubtasks": "ಉಪಕಾರ್ಯಗಳನ್ನು ಹುಡುಕಿ",
+        "memberEmptyTitle": "ಸಕ್ರಿಯ ಸದಸ್ಯರಿಲ್ಲ",
+        "memberEmptyDescription": "ವ್ಯಕ್ತಿಯ ಪ್ರಕಾರ ವಿನಂತಿಗಳನ್ನು ಫಿಲ್ಟರ್ ಮಾಡಲು ಸದಸ್ಯರನ್ನು ಆಹ್ವಾನಿಸಿ.",
+        "taskTypes": {
+          "implementation": "ಅನುಷ್ಠಾನ",
+          "debugging": "ಡೀಬಗಿಂಗ್",
+          "refactoring": "ರಿಫ್ಯಾಕ್ಟರಿಂಗ್",
+          "planning_design": "ಯೋಜನೆ ವಿನ್ಯಾಸ",
+          "investigation": "ತನಿಖೆ",
+          "agentic_execution": "ಏಜೆಂಟಿಕ್ ಕಾರ್ಯಗತಗೊಳಿಸುವಿಕೆ"
+        },
+        "subtasks": {
+          "feature_development": "ವೈಶಿಷ್ಟ್ಯ ಅಭಿವೃದ್ಧಿ",
+          "code_generation": "ಕೋಡ್ ಉತ್ಪಾದನೆ",
+          "test_creation": "ಪರೀಕ್ಷೆ ರಚನೆ",
+          "bug_fixing": "ಬಗ್ ಸರಿಪಡಿಸುವಿಕೆ",
+          "test_repair": "ಪರೀಕ್ಷೆ ದುರಸ್ತಿ",
+          "root_cause_analysis": "ಮೂಲ ಕಾರಣ ವಿಶ್ಲೇಷಣೆ",
+          "code_cleanup": "ಕೋಡ್ ಸ್ವಚ್ಛಗೊಳಿಸುವಿಕೆ",
+          "architecture_improvement": "ಆರ್ಕಿಟೆಕ್ಚರ್ ಸುಧಾರಣೆ",
+          "migration": "ಸ್ಥಳಾಂತರ",
+          "architecture_design": "ಆರ್ಕಿಟೆಕ್ಚರ್ ವಿನ್ಯಾಸ",
+          "technical_planning": "ತಾಂತ್ರಿಕ ಯೋಜನೆ",
+          "system_design": "ವ್ಯವಸ್ಥೆ ವಿನ್ಯಾಸ",
+          "repo_exploration": "ರೆಪೊ ಅನ್ವೇಷಣೆ",
+          "codebase_understanding": "ಕೋಡ್‌ಬೇಸ್ ಗ್ರಹಿಕೆ",
+          "external_research": "ಬಾಹ್ಯ ಸಂಶೋಧನೆ",
+          "tool_usage": "ಸಾಧನ ಬಳಕೆ",
+          "terminal_operations": "ಟರ್ಮಿನಲ್ ಕಾರ್ಯಾಚರಣೆಗಳು",
+          "multi_step_execution": "ಬಹು ಹಂತದ ಕಾರ್ಯಗತಗೊಳಿಸುವಿಕೆ"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "ಇನ್‌ಪುಟ್ ಟೋಕನ್‌ಗಳು",

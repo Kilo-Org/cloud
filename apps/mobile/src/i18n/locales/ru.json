@@ -3931,7 +3931,55 @@
       "loadError": "Не удалось загрузить журналы запросов.",
       "permissionDenied": "Журналы запросов организации доступны только владельцу, администратору или ответственному за оплату. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} вх. · {{output}} исх.",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Нет подходящих запросов",
+      "filteredEmptyDescription": "В этот час нет запросов, соответствующих активным фильтрам.",
+      "filters": {
+        "title": "Фильтр журнала запросов",
+        "open": "Фильтры",
+        "openWithCount": "Фильтры ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Префикс модели",
+          "projectId": "ID проекта",
+          "autoModel": "Автомодель",
+          "taskType": "Тип задачи",
+          "subtask": "Подзадача"
+        },
+        "allTaskTypes": "Все типы задач",
+        "allSubtasks": "Все подзадачи",
+        "modelPrefixPlaceholder": "напр. anthropic/",
+        "searchSubtasks": "Поиск подзадач",
+        "memberEmptyTitle": "Нет активных участников",
+        "memberEmptyDescription": "Пригласите участников, чтобы фильтровать запросы по человеку.",
+        "taskTypes": {
+          "implementation": "Реализация",
+          "debugging": "Отладка",
+          "refactoring": "Рефакторинг",
+          "planning_design": "Планирование и проектирование",
+          "investigation": "Исследование",
+          "agentic_execution": "Агентное выполнение"
+        },
+        "subtasks": {
+          "feature_development": "Разработка функций",
+          "code_generation": "Генерация кода",
+          "test_creation": "Создание тестов",
+          "bug_fixing": "Исправление ошибок",
+          "test_repair": "Исправление тестов",
+          "root_cause_analysis": "Анализ первопричин",
+          "code_cleanup": "Очистка кода",
+          "architecture_improvement": "Улучшение архитектуры",
+          "migration": "Миграция",
+          "architecture_design": "Проектирование архитектуры",
+          "technical_planning": "Техническое планирование",
+          "system_design": "Проектирование системы",
+          "repo_exploration": "Изучение репозитория",
+          "codebase_understanding": "Понимание кодовой базы",
+          "external_research": "Внешнее исследование",
+          "tool_usage": "Использование инструментов",
+          "terminal_operations": "Операции в терминале",
+          "multi_step_execution": "Многошаговое выполнение"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Входные токены",

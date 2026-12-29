@@ -3791,7 +3791,55 @@
       "loadError": "ਬੇਨਤੀ ਲੌਗ ਲੋਡ ਨਹੀਂ ਹੋ ਸਕੇ।",
       "permissionDenied": "ਸੰਸਥਾ ਦੇ ਬੇਨਤੀ ਲੌਗ ਸਿਰਫ਼ ਉਸਦਾ ਮਾਲਕ, ਐਡਮਿਨ ਜਾਂ ਬਿਲਿੰਗ ਮੈਨੇਜਰ ਹੀ ਪੜ੍ਹ ਸਕਦਾ ਹੈ। $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ਇਨਪੁੱਟ · {{output}} ਆਉਟਪੁੱਟ",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "ਕੋਈ ਮੇਲ ਖਾਂਦੀ ਰਿਕੁਏਸਟ ਨਹੀਂ",
+      "filteredEmptyDescription": "ਇਸ ਘੰਟੇ ਵਿੱਚ ਕੋਈ ਵੀ ਰਿਕੁਏਸਟ ਸਰਗਰਮ ਫਿਲਟਰਾਂ ਨਾਲ ਮੇਲ ਨਹੀਂ ਖਾਂਦੀ।",
+      "filters": {
+        "title": "ਰਿਕੁਏਸਟ ਲੌਗ ਫਿਲਟਰ ਕਰੋ",
+        "open": "ਫਿਲਟਰ",
+        "openWithCount": "ਫਿਲਟਰ ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "ਮਾਡਲ ਪ੍ਰੀਫਿਕਸ",
+          "projectId": "ਪ੍ਰੋਜੈਕਟ ID",
+          "autoModel": "ਆਟੋ ਮਾਡਲ",
+          "taskType": "ਟਾਸਕ ਕਿਸਮ",
+          "subtask": "ਸਬਟਾਸਕ"
+        },
+        "allTaskTypes": "ਸਾਰੀਆਂ ਟਾਸਕ ਕਿਸਮਾਂ",
+        "allSubtasks": "ਸਾਰੇ ਸਬਟਾਸਕ",
+        "modelPrefixPlaceholder": "ਜਿਵੇਂ anthropic/",
+        "searchSubtasks": "ਸਬਟਾਸਕ ਖੋਜੋ",
+        "memberEmptyTitle": "ਕੋਈ ਸਰਗਰਮ ਮੈਂਬਰ ਨਹੀਂ",
+        "memberEmptyDescription": "ਵਿਅਕਤੀ ਅਨੁਸਾਰ ਰਿਕੁਏਸਟ ਫਿਲਟਰ ਕਰਨ ਲਈ ਮੈਂਬਰਾਂ ਨੂੰ ਸੱਦਾ ਦਿਓ।",
+        "taskTypes": {
+          "implementation": "ਇੰਪਲੀਮੈਂਟੇਸ਼ਨ",
+          "debugging": "ਡੀਬੱਗਿੰਗ",
+          "refactoring": "ਰੀਫੈਕਟਰਿੰਗ",
+          "planning_design": "ਯੋਜਨਾ ਡਿਜ਼ਾਈਨ",
+          "investigation": "ਛਾਣਬੀਨ",
+          "agentic_execution": "ਏਜੰਟਿਕ ਐਗਜ਼ਿਕਿਊਸ਼ਨ"
+        },
+        "subtasks": {
+          "feature_development": "ਫੀਚਰ ਵਿਕਾਸ",
+          "code_generation": "ਕੋਡ ਜਨਰੇਸ਼ਨ",
+          "test_creation": "ਟੈਸਟ ਬਣਾਉਣਾ",
+          "bug_fixing": "ਬੱਗ ਫਿਕਸਿੰਗ",
+          "test_repair": "ਟੈਸਟ ਰਿਪੇਅਰ",
+          "root_cause_analysis": "ਮੂਲ ਕਾਰਨ ਵਿਸ਼ਲੇਸ਼ਣ",
+          "code_cleanup": "ਕੋਡ ਸਫਾਈ",
+          "architecture_improvement": "ਆਰਕੀਟੈਕਚਰ ਸੁਧਾਰ",
+          "migration": "ਮਾਈਗ੍ਰੇਸ਼ਨ",
+          "architecture_design": "ਆਰਕੀਟੈਕਚਰ ਡਿਜ਼ਾਈਨ",
+          "technical_planning": "ਤਕਨੀਕੀ ਯੋਜਨਾ",
+          "system_design": "ਸਿਸਟਮ ਡਿਜ਼ਾਈਨ",
+          "repo_exploration": "ਰੈਪੋ ਖੋਜ",
+          "codebase_understanding": "ਕੋਡਬੇਸ ਦੀ ਸਮਝ",
+          "external_research": "ਬਾਹਰੀ ਖੋਜ",
+          "tool_usage": "ਟੂਲ ਵਰਤੋਂ",
+          "terminal_operations": "ਟਰਮੀਨਲ ਕਾਰਵਾਈਆਂ",
+          "multi_step_execution": "ਕਈ ਕਦਮਾਂ ਵਾਲੀ ਐਗਜ਼ਿਕਿਊਸ਼ਨ"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "ਇਨਪੁੱਟ ਟੋਕਨ",

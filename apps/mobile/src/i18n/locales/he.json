@@ -3863,7 +3863,55 @@
       "loadError": "לא ניתן לטעון את יומני הבקשות.",
       "permissionDenied": "רק בעלים, מנהל או מנהל חיובים של הארגון יכולים לצפות ביומני הבקשות שלו. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "קלט {{input}} · פלט {{output}}",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "אין בקשות תואמות",
+      "filteredEmptyDescription": "אין בקשות בשעה הזו שתואמות את המסננים הפעילים.",
+      "filters": {
+        "title": "סינון יומן הבקשות",
+        "open": "מסננים",
+        "openWithCount": "מסננים ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "קידומת מודל",
+          "projectId": "מזהה פרויקט",
+          "autoModel": "מודל אוטומטי",
+          "taskType": "סוג משימה",
+          "subtask": "תת-משימה"
+        },
+        "allTaskTypes": "כל סוגי המשימות",
+        "allSubtasks": "כל תתי-המשימות",
+        "modelPrefixPlaceholder": "לדוגמה anthropic/",
+        "searchSubtasks": "חיפוש תתי-משימות",
+        "memberEmptyTitle": "אין חברים פעילים",
+        "memberEmptyDescription": "הזמן חברים כדי לסנן בקשות לפי אדם.",
+        "taskTypes": {
+          "implementation": "מימוש",
+          "debugging": "איתור באגים",
+          "refactoring": "ריפקטורינג",
+          "planning_design": "תכנון ועיצוב",
+          "investigation": "חקירה",
+          "agentic_execution": "ביצוע סוכני"
+        },
+        "subtasks": {
+          "feature_development": "פיתוח תכונה",
+          "code_generation": "יצירת קוד",
+          "test_creation": "יצירת בדיקות",
+          "bug_fixing": "תיקון באגים",
+          "test_repair": "תיקון בדיקות",
+          "root_cause_analysis": "ניתוח סיבת שורש",
+          "code_cleanup": "ניקוי קוד",
+          "architecture_improvement": "שיפור ארכיטקטורה",
+          "migration": "הגירה",
+          "architecture_design": "עיצוב ארכיטקטורה",
+          "technical_planning": "תכנון טכני",
+          "system_design": "עיצוב מערכת",
+          "repo_exploration": "חקירת מאגר",
+          "codebase_understanding": "הבנת בסיס הקוד",
+          "external_research": "מחקר חיצוני",
+          "tool_usage": "שימוש בכלים",
+          "terminal_operations": "פעולות בטרמינל",
+          "multi_step_execution": "ביצוע רב-שלבי"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "טוקני קלט",

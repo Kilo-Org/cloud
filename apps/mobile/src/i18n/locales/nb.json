@@ -3791,7 +3791,55 @@
       "loadError": "Kunne ikke laste inn forespørselslogger.",
       "permissionDenied": "Bare en eier, administrator eller faktureringsansvarlig i organisasjonen kan lese forespørselsloggene. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} inn · {{output}} ut",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Ingen samsvarende forespørsler",
+      "filteredEmptyDescription": "Ingen forespørsler i denne timen samsvarer med de aktive filtrene.",
+      "filters": {
+        "title": "Filtrer forespørselslogger",
+        "open": "Filtre",
+        "openWithCount": "Filtre ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Modellprefiks",
+          "projectId": "Prosjekt-ID",
+          "autoModel": "Automatisk modell",
+          "taskType": "Oppgavetype",
+          "subtask": "Deloppgave"
+        },
+        "allTaskTypes": "Alle oppgavetyper",
+        "allSubtasks": "Alle deloppgaver",
+        "modelPrefixPlaceholder": "f.eks. anthropic/",
+        "searchSubtasks": "Søk i deloppgaver",
+        "memberEmptyTitle": "Ingen aktive medlemmer",
+        "memberEmptyDescription": "Inviter medlemmer for å filtrere forespørsler etter person.",
+        "taskTypes": {
+          "implementation": "Implementering",
+          "debugging": "Feilsøking",
+          "refactoring": "Refaktorering",
+          "planning_design": "Planlegging og design",
+          "investigation": "Undersøkelse",
+          "agentic_execution": "Agentisk utførelse"
+        },
+        "subtasks": {
+          "feature_development": "Funksjonsutvikling",
+          "code_generation": "Kodegenerering",
+          "test_creation": "Testoppretting",
+          "bug_fixing": "Feilretting",
+          "test_repair": "Testreparasjon",
+          "root_cause_analysis": "Rotårsaksanalyse",
+          "code_cleanup": "Kodeopprydding",
+          "architecture_improvement": "Arkitekturforbedring",
+          "migration": "Migrering",
+          "architecture_design": "Arkitekturdesign",
+          "technical_planning": "Teknisk planlegging",
+          "system_design": "Systemdesign",
+          "repo_exploration": "Utforskning av kodelager",
+          "codebase_understanding": "Forståelse av kodebase",
+          "external_research": "Ekstern undersøkelse",
+          "tool_usage": "Verktøybruk",
+          "terminal_operations": "Terminaloperasjoner",
+          "multi_step_execution": "Flerstegsutførelse"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Inndatatokener",

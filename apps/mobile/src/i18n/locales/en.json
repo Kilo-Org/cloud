@@ -3910,10 +3910,58 @@
       "emptyTitle": "No requests in this hour",
       "emptyDescription": "Use Older hour to see earlier requests.",
       "emptyBoundDescription": "This is as far back as request logs go.",
+      "filteredEmptyTitle": "No matching requests",
+      "filteredEmptyDescription": "No requests in this hour match the active filters.",
       "loadError": "Couldn't load request logs.",
       "permissionDenied": "Only an organization owner, admin or billing manager can read its request logs. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} in · {{output}} out",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filters": {
+        "title": "Filter request logs",
+        "open": "Filters",
+        "openWithCount": "Filters ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Model prefix",
+          "projectId": "Project ID",
+          "autoModel": "Auto model",
+          "taskType": "Task type",
+          "subtask": "Subtask"
+        },
+        "allTaskTypes": "All task types",
+        "allSubtasks": "All subtasks",
+        "modelPrefixPlaceholder": "e.g. anthropic/",
+        "searchSubtasks": "Search subtasks",
+        "memberEmptyTitle": "No active members",
+        "memberEmptyDescription": "Invite members to filter requests by person.",
+        "taskTypes": {
+          "implementation": "Implementation",
+          "debugging": "Debugging",
+          "refactoring": "Refactoring",
+          "planning_design": "Planning design",
+          "investigation": "Investigation",
+          "agentic_execution": "Agentic execution"
+        },
+        "subtasks": {
+          "feature_development": "Feature development",
+          "code_generation": "Code generation",
+          "test_creation": "Test creation",
+          "bug_fixing": "Bug fixing",
+          "test_repair": "Test repair",
+          "root_cause_analysis": "Root cause analysis",
+          "code_cleanup": "Code cleanup",
+          "architecture_improvement": "Architecture improvement",
+          "migration": "Migration",
+          "architecture_design": "Architecture design",
+          "technical_planning": "Technical planning",
+          "system_design": "System design",
+          "repo_exploration": "Repo exploration",
+          "codebase_understanding": "Codebase understanding",
+          "external_research": "External research",
+          "tool_usage": "Tool usage",
+          "terminal_operations": "Terminal operations",
+          "multi_step_execution": "Multi step execution"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Input tokens",

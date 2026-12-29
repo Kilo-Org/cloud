@@ -3859,7 +3859,55 @@
       "loadError": "Jurnalele de cereri nu au putut fi încărcate.",
       "permissionDenied": "Jurnalele de cereri pot fi citite doar de proprietarul, un administrator sau un manager de facturare al organizației. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} intrare · {{output}} ieșire",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Nicio cerere corespunzătoare",
+      "filteredEmptyDescription": "Nicio cerere din această oră nu corespunde filtrelor active.",
+      "filters": {
+        "title": "Filtrează jurnalele de cereri",
+        "open": "Filtre",
+        "openWithCount": "Filtre ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Prefix model",
+          "projectId": "ID proiect",
+          "autoModel": "Model automat",
+          "taskType": "Tip sarcină",
+          "subtask": "Subsarcină"
+        },
+        "allTaskTypes": "Toate tipurile de sarcini",
+        "allSubtasks": "Toate subsarcinile",
+        "modelPrefixPlaceholder": "ex. anthropic/",
+        "searchSubtasks": "Caută subsarcini",
+        "memberEmptyTitle": "Niciun membru activ",
+        "memberEmptyDescription": "Invită membri pentru a filtra cererile după persoană.",
+        "taskTypes": {
+          "implementation": "Implementare",
+          "debugging": "Depanare",
+          "refactoring": "Refactorizare",
+          "planning_design": "Planificare și proiectare",
+          "investigation": "Investigație",
+          "agentic_execution": "Execuție agentică"
+        },
+        "subtasks": {
+          "feature_development": "Dezvoltare funcționalități",
+          "code_generation": "Generare cod",
+          "test_creation": "Creare teste",
+          "bug_fixing": "Remediere erori",
+          "test_repair": "Reparare teste",
+          "root_cause_analysis": "Analiza cauzei rădăcină",
+          "code_cleanup": "Curățare cod",
+          "architecture_improvement": "Îmbunătățire arhitectură",
+          "migration": "Migrare",
+          "architecture_design": "Proiectare arhitectură",
+          "technical_planning": "Planificare tehnică",
+          "system_design": "Proiectare sistem",
+          "repo_exploration": "Explorare depozit",
+          "codebase_understanding": "Înțelegerea bazei de cod",
+          "external_research": "Cercetare externă",
+          "tool_usage": "Utilizare unelte",
+          "terminal_operations": "Operațiuni terminal",
+          "multi_step_execution": "Execuție în mai mulți pași"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Tokenuri de intrare",

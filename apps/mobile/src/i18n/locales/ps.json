@@ -3791,7 +3791,55 @@
       "loadError": "د غوښتنو لاګونه بار نه شول.",
       "permissionDenied": "یوازې د سازمان مالک، مدیر یا د بلونو مدیر کولی شي د هغه د غوښتنو لاګونه ولولي. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ننوتي · {{output}} وتلي",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "د مطابقت لرونکې غوښتنې نشته",
+      "filteredEmptyDescription": "په دې ساعت کې هېڅ غوښتنه له فعالو فلټرونو سره مطابقت نه لري.",
+      "filters": {
+        "title": "د غوښتنو لاګونه فلټر کړئ",
+        "open": "فلټرونه",
+        "openWithCount": "فلټرونه ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "د ماډل مخکښ",
+          "projectId": "د پروژې ID",
+          "autoModel": "اتومات ماډل",
+          "taskType": "د دندې ډول",
+          "subtask": "فرعي دنده"
+        },
+        "allTaskTypes": "ټول د دندې ډولونه",
+        "allSubtasks": "ټولې فرعي دندې",
+        "modelPrefixPlaceholder": "د بېلګې په توګه anthropic/",
+        "searchSubtasks": "فرعي دندې ولټوئ",
+        "memberEmptyTitle": "فعال غړي نشته",
+        "memberEmptyDescription": "د شخص له مخې د غوښتنو د فلټر کولو لپاره غړي بلنه ورکړئ.",
+        "taskTypes": {
+          "implementation": "پلي کول",
+          "debugging": "ډیبګ کول",
+          "refactoring": "ریفکټر کول",
+          "planning_design": "پلان او ډیزاین",
+          "investigation": "څېړنه",
+          "agentic_execution": "اجنټي اجرا"
+        },
+        "subtasks": {
+          "feature_development": "ځانګړتیا پراختیا",
+          "code_generation": "کوډ جوړونه",
+          "test_creation": "ټیسټ جوړونه",
+          "bug_fixing": "بګ سمول",
+          "test_repair": "ټیسټ ترمیم",
+          "root_cause_analysis": "د ریښې لامل تحلیل",
+          "code_cleanup": "کوډ پاکول",
+          "architecture_improvement": "معماري ښه کول",
+          "migration": "مهاجرت",
+          "architecture_design": "معماري ډیزاین",
+          "technical_planning": "تخنیکي پلان جوړونه",
+          "system_design": "سیسټم ډیزاین",
+          "repo_exploration": "د ریپو سپړنه",
+          "codebase_understanding": "د کوډبیس پوهاوی",
+          "external_research": "باندنۍ څېړنه",
+          "tool_usage": "د وسیلې کارول",
+          "terminal_operations": "د ټرمینل عملیات",
+          "multi_step_execution": "څو مرحلې اجرا"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "د ننوتنې ټوکنونه",

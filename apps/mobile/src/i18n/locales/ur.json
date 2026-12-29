@@ -3791,7 +3791,55 @@
       "loadError": "درخواست لاگز لوڈ نہیں ہو سکے۔",
       "permissionDenied": "صرف تنظیم کا مالک، منتظم یا بلنگ مینیجر ہی اس کے درخواست لاگز دیکھ سکتا ہے۔ $t(organization.boundary.accessDeniedDescription)",
       "tokens": "ان پٹ {{input}} · آؤٹ پٹ {{output}}",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "کوئی مماثل درخواست نہیں",
+      "filteredEmptyDescription": "اس گھنٹے میں کوئی درخواست فعال فلٹرز سے مماثل نہیں ہے۔",
+      "filters": {
+        "title": "درخواست لاگز فلٹر کریں",
+        "open": "فلٹرز",
+        "openWithCount": "فلٹرز ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "ماڈل پریفکس",
+          "projectId": "پروجیکٹ ID",
+          "autoModel": "خودکار ماڈل",
+          "taskType": "ٹاسک کی قسم",
+          "subtask": "ذیلی ٹاسک"
+        },
+        "allTaskTypes": "تمام ٹاسک اقسام",
+        "allSubtasks": "تمام ذیلی ٹاسک",
+        "modelPrefixPlaceholder": "مثلاً anthropic/",
+        "searchSubtasks": "ذیلی ٹاسک تلاش کریں",
+        "memberEmptyTitle": "کوئی فعال رکن نہیں",
+        "memberEmptyDescription": "شخص کے لحاظ سے درخواستیں فلٹر کرنے کے لیے اراکین کو مدعو کریں۔",
+        "taskTypes": {
+          "implementation": "نفاذ",
+          "debugging": "ڈی بگنگ",
+          "refactoring": "ری فیکٹرنگ",
+          "planning_design": "منصوبہ بندی اور ڈیزائن",
+          "investigation": "تحقیق",
+          "agentic_execution": "ایجنٹک عمل درآمد"
+        },
+        "subtasks": {
+          "feature_development": "فیچر ڈیولپمنٹ",
+          "code_generation": "کوڈ جنریشن",
+          "test_creation": "ٹیسٹ تخلیق",
+          "bug_fixing": "بگ فکسنگ",
+          "test_repair": "ٹیسٹ کی مرمت",
+          "root_cause_analysis": "بنیادی وجہ کا تجزیہ",
+          "code_cleanup": "کوڈ صفائی",
+          "architecture_improvement": "آرکیٹیکچر بہتری",
+          "migration": "مائیگریشن",
+          "architecture_design": "آرکیٹیکچر ڈیزائن",
+          "technical_planning": "تکنیکی منصوبہ بندی",
+          "system_design": "سسٹم ڈیزائن",
+          "repo_exploration": "ریپو کی کھوج",
+          "codebase_understanding": "کوڈ بیس کی سمجھ",
+          "external_research": "بیرونی تحقیق",
+          "tool_usage": "ٹول کا استعمال",
+          "terminal_operations": "ٹرمینل آپریشنز",
+          "multi_step_execution": "کثیر مرحلہ عمل درآمد"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "ان پٹ ٹوکن",

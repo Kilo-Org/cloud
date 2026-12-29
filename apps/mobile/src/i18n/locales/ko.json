@@ -3731,7 +3731,55 @@
       "loadError": "요청 로그를 불러오지 못했습니다.",
       "permissionDenied": "조직의 소유자, 관리자 또는 결제 관리자만 요청 로그를 볼 수 있습니다. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "입력 {{input}} · 출력 {{output}}",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "일치하는 요청 없음",
+      "filteredEmptyDescription": "이 시간대에 활성 필터와 일치하는 요청이 없습니다.",
+      "filters": {
+        "title": "요청 로그 필터",
+        "open": "필터",
+        "openWithCount": "필터 ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "모델 접두사",
+          "projectId": "프로젝트 ID",
+          "autoModel": "자동 모델",
+          "taskType": "작업 유형",
+          "subtask": "하위 작업"
+        },
+        "allTaskTypes": "모든 작업 유형",
+        "allSubtasks": "모든 하위 작업",
+        "modelPrefixPlaceholder": "예: anthropic/",
+        "searchSubtasks": "하위 작업 검색",
+        "memberEmptyTitle": "활성 멤버 없음",
+        "memberEmptyDescription": "요청을 사용자별로 필터링하려면 멤버를 초대하세요.",
+        "taskTypes": {
+          "implementation": "구현",
+          "debugging": "디버깅",
+          "refactoring": "리팩터링",
+          "planning_design": "계획 설계",
+          "investigation": "조사",
+          "agentic_execution": "에이전트 실행"
+        },
+        "subtasks": {
+          "feature_development": "기능 개발",
+          "code_generation": "코드 생성",
+          "test_creation": "테스트 작성",
+          "bug_fixing": "버그 수정",
+          "test_repair": "테스트 복구",
+          "root_cause_analysis": "근본 원인 분석",
+          "code_cleanup": "코드 정리",
+          "architecture_improvement": "아키텍처 개선",
+          "migration": "마이그레이션",
+          "architecture_design": "아키텍처 설계",
+          "technical_planning": "기술 계획",
+          "system_design": "시스템 설계",
+          "repo_exploration": "저장소 탐색",
+          "codebase_understanding": "코드베이스 이해",
+          "external_research": "외부 조사",
+          "tool_usage": "도구 사용",
+          "terminal_operations": "터미널 작업",
+          "multi_step_execution": "다단계 실행"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "입력 토큰",

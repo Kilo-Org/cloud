@@ -3791,7 +3791,55 @@
       "loadError": "Nou pa t ka chaje jounal demann yo.",
       "permissionDenied": "Se sèlman yon pwopriyetè, yon administratè oswa yon responsab faktirasyon nan òganizasyon an ki ka li jounal demann li. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} antre · {{output}} soti",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Pa gen demann ki koresponn",
+      "filteredEmptyDescription": "Pa gen demann nan è sa a ki koresponn ak filtè aktif yo.",
+      "filters": {
+        "title": "Filtre jounal demann yo",
+        "open": "Filtè",
+        "openWithCount": "Filtè ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Prefiks modèl",
+          "projectId": "ID pwojè",
+          "autoModel": "Modèl otomatik",
+          "taskType": "Kalite tach",
+          "subtask": "Soutach"
+        },
+        "allTaskTypes": "Tout kalite tach yo",
+        "allSubtasks": "Tout soutach yo",
+        "modelPrefixPlaceholder": "pa egzanp anthropic/",
+        "searchSubtasks": "Chèche soutach yo",
+        "memberEmptyTitle": "Pa gen manm aktif",
+        "memberEmptyDescription": "Envite manm yo pou filtre demann yo pa moun.",
+        "taskTypes": {
+          "implementation": "Implementasyon",
+          "debugging": "Debogaj",
+          "refactoring": "Refaktoraj",
+          "planning_design": "Planifikasyon konsepsyon",
+          "investigation": "Envestigasyon",
+          "agentic_execution": "Egzekisyon ajan"
+        },
+        "subtasks": {
+          "feature_development": "Devlopman fonksyonalite",
+          "code_generation": "Jenerasyon kòd",
+          "test_creation": "Kreyasyon tès",
+          "bug_fixing": "Koreksyon bug",
+          "test_repair": "Reparasyon tès",
+          "root_cause_analysis": "Analiz kòz rasin",
+          "code_cleanup": "Netwayaj kòd",
+          "architecture_improvement": "Amelyorasyon achitekti",
+          "migration": "Migrasyon",
+          "architecture_design": "Konsepsyon achitekti",
+          "technical_planning": "Planifikasyon teknik",
+          "system_design": "Konsepsyon sistèm",
+          "repo_exploration": "Eksplorasyon depo",
+          "codebase_understanding": "Konpreyansyon baz kòd",
+          "external_research": "Rechèch ekstèn",
+          "tool_usage": "Itilizasyon zouti",
+          "terminal_operations": "Operasyon tèminal",
+          "multi_step_execution": "Egzekisyon miltip etap"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Jeton antre",

@@ -3791,7 +3791,55 @@
       "loadError": "An kasa loda rajistun buƙatu.",
       "permissionDenied": "Mai ƙungiya, mai gudanarwa ko manajan biyan kuɗi ne kaɗai zai iya karanta rajistun buƙatun ƙungiyar. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} shigarwa · {{output}} fitarwa",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Babu buƙatun da suka dace",
+      "filteredEmptyDescription": "Babu buƙatun da suka dace da matattara masu aiki a cikin wannan sa'a.",
+      "filters": {
+        "title": "Tace rajistar buƙatu",
+        "open": "Matattara",
+        "openWithCount": "Matattara ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Prefix ɗin model",
+          "projectId": "ID na aikin",
+          "autoModel": "Model na atomatik",
+          "taskType": "Nau'in ɗawainiya",
+          "subtask": "Ƙaramin ɗawainiya"
+        },
+        "allTaskTypes": "Dukan nau'ikan ɗawainiya",
+        "allSubtasks": "Dukan ƙananan ɗawainiya",
+        "modelPrefixPlaceholder": "misali anthropic/",
+        "searchSubtasks": "Nemo ƙananan ɗawainiya",
+        "memberEmptyTitle": "Babu membobi masu aiki",
+        "memberEmptyDescription": "Gayyaci membobi don tace buƙatu ta mutum.",
+        "taskTypes": {
+          "implementation": "Aiwatarwa",
+          "debugging": "Gyara kuskure",
+          "refactoring": "Sake tsarawa",
+          "planning_design": "Tsara zane",
+          "investigation": "Bincike",
+          "agentic_execution": "Aiwatarwar wakili"
+        },
+        "subtasks": {
+          "feature_development": "Haɓaka fasali",
+          "code_generation": "Ƙirƙirar code",
+          "test_creation": "Ƙirƙirar gwaji",
+          "bug_fixing": "Gyara kuskure",
+          "test_repair": "Gyara gwaji",
+          "root_cause_analysis": "Binciken tushen dalili",
+          "code_cleanup": "Tsaftace code",
+          "architecture_improvement": "Inganta tsarin gine-gine",
+          "migration": "Ƙaura",
+          "architecture_design": "Zane na gine-gine",
+          "technical_planning": "Tsara fasaha",
+          "system_design": "Zane na tsarin",
+          "repo_exploration": "Binciken repo",
+          "codebase_understanding": "Fahimtar codebase",
+          "external_research": "Bincike na waje",
+          "tool_usage": "Amfani da kayan aiki",
+          "terminal_operations": "Ayyukan terminal",
+          "multi_step_execution": "Aiwatar da matakai da yawa"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Guntayen rubutun shigarwa",

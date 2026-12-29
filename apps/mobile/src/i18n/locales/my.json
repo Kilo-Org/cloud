@@ -3734,7 +3734,55 @@
       "loadError": "တောင်းဆိုမှုမှတ်တမ်းများကို ရယူ၍ မရပါ။",
       "permissionDenied": "အဖွဲ့အစည်း၏ ပိုင်ရှင်၊ စီမံခန့်ခွဲသူ သို့မဟုတ် ငွေတောင်းခံမှု မန်နေဂျာသာ ၎င်း၏ တောင်းဆိုမှုမှတ်တမ်းများကို ဖတ်နိုင်သည်။ $t(organization.boundary.accessDeniedDescription)",
       "tokens": "ဝင် {{input}} · ထွက် {{output}}",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "ကိုက်ညီသော တောင်းဆိုမှုများ မရှိပါ",
+      "filteredEmptyDescription": "ဤနာရီအတွင်း လက်ရှိ စစ်ထုတ်ချက်များနှင့် ကိုက်ညီသော တောင်းဆိုမှုများ မရှိပါ။",
+      "filters": {
+        "title": "တောင်းဆိုမှု မှတ်တမ်းများကို စစ်ထုတ်ရန်",
+        "open": "စစ်ထုတ်ချက်များ",
+        "openWithCount": "စစ်ထုတ်ချက်များ ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "မော်ဒယ် ရှေ့ဆက်",
+          "projectId": "ပရောဂျက် ID",
+          "autoModel": "အလိုအလျောက် မော်ဒယ်",
+          "taskType": "အလုပ်အမျိုးအစား",
+          "subtask": "အလုပ်ခွဲ"
+        },
+        "allTaskTypes": "အလုပ်အမျိုးအစားအားလုံး",
+        "allSubtasks": "အလုပ်ခွဲအားလုံး",
+        "modelPrefixPlaceholder": "ဥပမာ anthropic/",
+        "searchSubtasks": "အလုပ်ခွဲများကို ရှာရန်",
+        "memberEmptyTitle": "လက်ရှိ အဖွဲ့ဝင် မရှိပါ",
+        "memberEmptyDescription": "လူအလိုက် တောင်းဆိုမှုများကို စစ်ထုတ်ရန် အဖွဲ့ဝင်များကို ဖိတ်ကြားပါ။",
+        "taskTypes": {
+          "implementation": "အကောင်အထည်ဖော်ခြင်း",
+          "debugging": "အမှားရှာဖွေခြင်း",
+          "refactoring": "ပြန်လည်ဖွဲ့စည်းခြင်း",
+          "planning_design": "အစီအစဉ်နှင့် ဒီဇိုင်း",
+          "investigation": "စုံစမ်းစစ်ဆေးခြင်း",
+          "agentic_execution": "အေးဂျင့်ဖြင့် ဆောင်ရွက်ခြင်း"
+        },
+        "subtasks": {
+          "feature_development": "အင်္ဂါရပ် ဖော်ဆောင်ခြင်း",
+          "code_generation": "ကုဒ် ထုတ်လုပ်ခြင်း",
+          "test_creation": "စမ်းသပ်မှု ဖန်တီးခြင်း",
+          "bug_fixing": "ဘဂ် ပြုပြင်ခြင်း",
+          "test_repair": "စမ်းသပ်မှု ပြုပြင်ခြင်း",
+          "root_cause_analysis": "အရင်းခံအကြောင်းရင်း ခွဲခြမ်းစိတ်ဖြာခြင်း",
+          "code_cleanup": "ကုဒ် ရှင်းလင်းခြင်း",
+          "architecture_improvement": "ဗိသုကာ တိုးတက်အောင် ပြုပြင်ခြင်း",
+          "migration": "ရွှေ့ပြောင်းခြင်း",
+          "architecture_design": "ဗိသုကာ ဒီဇိုင်း",
+          "technical_planning": "နည်းပညာ အစီအစဉ်ရေးဆွဲခြင်း",
+          "system_design": "စနစ် ဒီဇိုင်း",
+          "repo_exploration": "ရီပို စူးစမ်းခြင်း",
+          "codebase_understanding": "ကုဒ်ဘေ့စ် နားလည်ခြင်း",
+          "external_research": "ပြင်ပ သုတေသန",
+          "tool_usage": "ကိရိယာ အသုံးပြုခြင်း",
+          "terminal_operations": "တာမီနယ် လုပ်ဆောင်ချက်များ",
+          "multi_step_execution": "အဆင့်များစွာ ဆောင်ရွက်ခြင်း"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "အဝင်တိုကင်များ",

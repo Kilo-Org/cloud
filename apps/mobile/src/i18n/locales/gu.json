@@ -3791,7 +3791,55 @@
       "loadError": "રિક્વેસ્ટ લૉગ લોડ કરી શકાયા નહીં.",
       "permissionDenied": "સંસ્થાના રિક્વેસ્ટ લૉગ ફક્ત તેના માલિક, એડમિન અથવા બિલિંગ મેનેજર જ જોઈ શકે છે. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ઇનપુટ · {{output}} આઉટપુટ",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "કોઈ મેળ ખાતી રિક્વેસ્ટ નથી",
+      "filteredEmptyDescription": "આ કલાકમાં સક્રિય ફિલ્ટર્સને મેળ ખાતી કોઈ રિક્વેસ્ટ નથી.",
+      "filters": {
+        "title": "રિક્વેસ્ટ લૉગ્સ ફિલ્ટર કરો",
+        "open": "ફિલ્ટર્સ",
+        "openWithCount": "ફિલ્ટર્સ ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "મોડલ પ્રિફિક્સ",
+          "projectId": "પ્રોજેક્ટ ID",
+          "autoModel": "ઓટો મોડલ",
+          "taskType": "કાર્ય પ્રકાર",
+          "subtask": "સબટાસ્ક"
+        },
+        "allTaskTypes": "બધા કાર્ય પ્રકારો",
+        "allSubtasks": "બધા સબટાસ્ક",
+        "modelPrefixPlaceholder": "દા.ત. anthropic/",
+        "searchSubtasks": "સબટાસ્ક શોધો",
+        "memberEmptyTitle": "કોઈ સક્રિય સભ્ય નથી",
+        "memberEmptyDescription": "વ્યક્તિ દ્વારા રિક્વેસ્ટ ફિલ્ટર કરવા સભ્યોને આમંત્રિત કરો.",
+        "taskTypes": {
+          "implementation": "અમલીકરણ",
+          "debugging": "ડિબગિંગ",
+          "refactoring": "રિફેક્ટરિંગ",
+          "planning_design": "પ્લાનિંગ ડિઝાઇન",
+          "investigation": "તપાસ",
+          "agentic_execution": "એજન્ટિક એક્ઝિક્યુશન"
+        },
+        "subtasks": {
+          "feature_development": "ફીચર ડેવલપમેન્ટ",
+          "code_generation": "કોડ જનરેશન",
+          "test_creation": "ટેસ્ટ ક્રિએશન",
+          "bug_fixing": "બગ ફિક્સિંગ",
+          "test_repair": "ટેસ્ટ રિપેર",
+          "root_cause_analysis": "મૂળ કારણ વિશ્લેષણ",
+          "code_cleanup": "કોડ સફાઈ",
+          "architecture_improvement": "આર્કિટેક્ચર સુધારો",
+          "migration": "માઇગ્રેશન",
+          "architecture_design": "આર્કિટેક્ચર ડિઝાઇન",
+          "technical_planning": "ટેકનિકલ પ્લાનિંગ",
+          "system_design": "સિસ્ટમ ડિઝાઇન",
+          "repo_exploration": "રેપો એક્સપ્લોરેશન",
+          "codebase_understanding": "કોડબેઝ સમજ",
+          "external_research": "બાહ્ય સંશોધન",
+          "tool_usage": "ટૂલ વપરાશ",
+          "terminal_operations": "ટર્મિનલ ઑપરેશન્સ",
+          "multi_step_execution": "મલ્ટી સ્ટેપ એક્ઝિક્યુશન"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "ઇનપુટ ટોકન",

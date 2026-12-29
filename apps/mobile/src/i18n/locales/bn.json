@@ -3791,7 +3791,55 @@
       "loadError": "রিকোয়েস্ট লগ লোড করা যায়নি।",
       "permissionDenied": "শুধুমাত্র সংস্থার মালিক, অ্যাডমিন বা বিলিং ম্যানেজার এর রিকোয়েস্ট লগ দেখতে পারেন। $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ইনপুট · {{output}} আউটপুট",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "মিলে যাওয়া কোনো অনুরোধ নেই",
+      "filteredEmptyDescription": "এই ঘণ্টায় সক্রিয় ফিল্টারগুলোর সাথে মিলে যাওয়া কোনো অনুরোধ নেই।",
+      "filters": {
+        "title": "অনুরোধ লগ ফিল্টার করুন",
+        "open": "ফিল্টার",
+        "openWithCount": "ফিল্টার ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "মডেল প্রিফিক্স",
+          "projectId": "প্রজেক্ট আইডি",
+          "autoModel": "অটো মডেল",
+          "taskType": "টাস্কের ধরন",
+          "subtask": "সাবটাস্ক"
+        },
+        "allTaskTypes": "সব টাস্কের ধরন",
+        "allSubtasks": "সব সাবটাস্ক",
+        "modelPrefixPlaceholder": "যেমন anthropic/",
+        "searchSubtasks": "সাবটাস্ক খুঁজুন",
+        "memberEmptyTitle": "কোনো সক্রিয় সদস্য নেই",
+        "memberEmptyDescription": "ব্যক্তি অনুযায়ী অনুরোধ ফিল্টার করতে সদস্যদের আমন্ত্রণ জানান।",
+        "taskTypes": {
+          "implementation": "ইমপ্লিমেন্টেশন",
+          "debugging": "ডিবাগিং",
+          "refactoring": "রিফ্যাক্টরিং",
+          "planning_design": "পরিকল্পনা ডিজাইন",
+          "investigation": "তদন্ত",
+          "agentic_execution": "এজেন্টিক এক্সিকিউশন"
+        },
+        "subtasks": {
+          "feature_development": "ফিচার ডেভেলপমেন্ট",
+          "code_generation": "কোড জেনারেশন",
+          "test_creation": "টেস্ট তৈরি",
+          "bug_fixing": "বাগ ফিক্সিং",
+          "test_repair": "টেস্ট মেরামত",
+          "root_cause_analysis": "মূল কারণ বিশ্লেষণ",
+          "code_cleanup": "কোড ক্লিনআপ",
+          "architecture_improvement": "আর্কিটেকচার উন্নতি",
+          "migration": "মাইগ্রেশন",
+          "architecture_design": "আর্কিটেকচার ডিজাইন",
+          "technical_planning": "টেকনিক্যাল পরিকল্পনা",
+          "system_design": "সিস্টেম ডিজাইন",
+          "repo_exploration": "রেপো এক্সপ্লোরেশন",
+          "codebase_understanding": "কোডবেস বোঝাপড়া",
+          "external_research": "বাহ্যিক গবেষণা",
+          "tool_usage": "টুল ব্যবহার",
+          "terminal_operations": "টার্মিনাল অপারেশন",
+          "multi_step_execution": "মাল্টি স্টেপ এক্সিকিউশন"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "ইনপুট টোকেন",

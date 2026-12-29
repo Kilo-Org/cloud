@@ -3730,7 +3730,55 @@
       "loadError": "មិនអាចផ្ទុកកំណត់ហេតុសំណើបានទេ។",
       "permissionDenied": "មានតែម្ចាស់អង្គការ អ្នកគ្រប់គ្រង ឬអ្នកគ្រប់គ្រងការគិតប្រាក់ប៉ុណ្ណោះ ដែលអាចអានកំណត់ហេតុសំណើរបស់អង្គការបាន។ $t(organization.boundary.accessDeniedDescription)",
       "tokens": "ចូល {{input}} · ចេញ {{output}}",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "គ្មានសំណើដែលត្រូវគ្នា",
+      "filteredEmptyDescription": "គ្មានសំណើក្នុងម៉ោងនេះដែលត្រូវនឹងតម្រងសកម្មទេ។",
+      "filters": {
+        "title": "តម្រងកំណត់ហេតុសំណើ",
+        "open": "តម្រង",
+        "openWithCount": "តម្រង ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "បុព្វបទម៉ូដែល",
+          "projectId": "ID គម្រោង",
+          "autoModel": "ម៉ូដែលស្វ័យប្រវត្តិ",
+          "taskType": "ប្រភេទភារកិច្ច",
+          "subtask": "ភារកិច្ចរង"
+        },
+        "allTaskTypes": "ប្រភេទភារកិច្ចទាំងអស់",
+        "allSubtasks": "ភារកិច្ចរងទាំងអស់",
+        "modelPrefixPlaceholder": "ឧទាហរណ៍ anthropic/",
+        "searchSubtasks": "ស្វែងរកភារកិច្ចរង",
+        "memberEmptyTitle": "គ្មានសមាជិកសកម្ម",
+        "memberEmptyDescription": "អញ្ជើញសមាជិក ដើម្បីចម្រាញ់សំណើតាមបុគ្គល។",
+        "taskTypes": {
+          "implementation": "ការអនុវត្ត",
+          "debugging": "ការបំបាត់កំហុស",
+          "refactoring": "ការកែសម្រួលកូដ",
+          "planning_design": "ការរៀបចំផែនការរចនា",
+          "investigation": "ការស៊ើបអង្កេត",
+          "agentic_execution": "ការអនុវត្តដោយភ្នាក់ងារ"
+        },
+        "subtasks": {
+          "feature_development": "ការអភិវឌ្ឍលក្ខណៈពិសេស",
+          "code_generation": "ការបង្កើតកូដ",
+          "test_creation": "ការបង្កើតតេស្ត",
+          "bug_fixing": "ការជួសជុលកំហុស",
+          "test_repair": "ការជួសជុលតេស្ត",
+          "root_cause_analysis": "ការវិភាគមូលហេតុឫស",
+          "code_cleanup": "ការសម្អាតកូដ",
+          "architecture_improvement": "ការធ្វើឱ្យស្ថាបត្យកម្មប្រសើរឡើង",
+          "migration": "ការធ្វើចំណាកស្រុក",
+          "architecture_design": "ការរចនាស្ថាបត្យកម្ម",
+          "technical_planning": "ការរៀបចំផែនការបច្ចេកទេស",
+          "system_design": "ការរចនាប្រព័ន្ធ",
+          "repo_exploration": "ការរុករកឃ្លាំងកូដ",
+          "codebase_understanding": "ការយល់ដឹងអំពីមូលដ្ឋានកូដ",
+          "external_research": "ការស្រាវជ្រាវខាងក្រៅ",
+          "tool_usage": "ការប្រើប្រាស់ឧបករណ៍",
+          "terminal_operations": "ប្រតិបត្តិការស្ថានីយ",
+          "multi_step_execution": "ការអនុវត្តជាច្រើនជំហាន"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "តូខេនទិន្នន័យបញ្ចូល",

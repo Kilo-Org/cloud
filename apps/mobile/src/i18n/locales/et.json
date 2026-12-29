@@ -3791,7 +3791,55 @@
       "loadError": "Päringulogide laadimine ebaõnnestus.",
       "permissionDenied": "Päringulogisid saavad lugeda ainult organisatsiooni omanik, administraator või arveldushaldur. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} sisse · {{output}} välja",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Sobivaid päringuid pole",
+      "filteredEmptyDescription": "Selles tunnis ei vasta ükski päring aktiivsetele filtritele.",
+      "filters": {
+        "title": "Filtreeri päringuloge",
+        "open": "Filtrid",
+        "openWithCount": "Filtrid ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Mudeli eesliide",
+          "projectId": "Projekti ID",
+          "autoModel": "Automaatne mudel",
+          "taskType": "Ülesande tüüp",
+          "subtask": "Alamülesanne"
+        },
+        "allTaskTypes": "Kõik ülesande tüübid",
+        "allSubtasks": "Kõik alamülesanded",
+        "modelPrefixPlaceholder": "nt anthropic/",
+        "searchSubtasks": "Otsi alamülesandeid",
+        "memberEmptyTitle": "Aktiivseid liikmeid pole",
+        "memberEmptyDescription": "Kutsu liikmeid, et filtreerida päringuid isiku järgi.",
+        "taskTypes": {
+          "implementation": "Rakendamine",
+          "debugging": "Silumine",
+          "refactoring": "Refaktoreerimine",
+          "planning_design": "Planeerimine ja disain",
+          "investigation": "Uurimine",
+          "agentic_execution": "Agendipõhine täitmine"
+        },
+        "subtasks": {
+          "feature_development": "Funktsiooni arendamine",
+          "code_generation": "Koodi genereerimine",
+          "test_creation": "Testide loomine",
+          "bug_fixing": "Vigade parandamine",
+          "test_repair": "Testide parandamine",
+          "root_cause_analysis": "Juurpõhjuse analüüs",
+          "code_cleanup": "Koodi korrastamine",
+          "architecture_improvement": "Arhitektuuri parendamine",
+          "migration": "Migreerimine",
+          "architecture_design": "Arhitektuuri disain",
+          "technical_planning": "Tehniline planeerimine",
+          "system_design": "Süsteemi disain",
+          "repo_exploration": "Repositooriumi uurimine",
+          "codebase_understanding": "Koodibaasi mõistmine",
+          "external_research": "Väline uurimistöö",
+          "tool_usage": "Tööriistade kasutamine",
+          "terminal_operations": "Terminali toimingud",
+          "multi_step_execution": "Mitmeetapiline täitmine"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Sisendtokenid",

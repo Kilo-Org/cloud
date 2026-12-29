@@ -3791,7 +3791,55 @@
       "loadError": "Kāore i taea te uta i ngā pūkete tono.",
       "permissionDenied": "Mā te rangatira, te kaiwhakahaere, te kaiwhakahaere utu rānei o tētahi rōpū anake e pānui ōna pūkete tono. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ki roto · {{output}} ki waho",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Kāore he tono e hāngai ana",
+      "filteredEmptyDescription": "Kāore he tono i tēnei hāora e hāngai ana ki ngā tātari e hohe ana.",
+      "filters": {
+        "title": "Tātari pūkete tono",
+        "open": "Tātari",
+        "openWithCount": "Tātari ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Kuhimua tauira",
+          "projectId": "ID Kaupapa",
+          "autoModel": "Tauira aunoa",
+          "taskType": "Momo mahi",
+          "subtask": "Mahi iti"
+        },
+        "allTaskTypes": "Ngā momo mahi katoa",
+        "allSubtasks": "Ngā mahi iti katoa",
+        "modelPrefixPlaceholder": "hei tauira, anthropic/",
+        "searchSubtasks": "Rapua ngā mahi iti",
+        "memberEmptyTitle": "Kāore he mema e hohe ana",
+        "memberEmptyDescription": "Pōwhiritia ngā mema ki te tātari tono mā te tangata.",
+        "taskTypes": {
+          "implementation": "Whakatinanatanga",
+          "debugging": "Whakatika hapa",
+          "refactoring": "Whakahouanga",
+          "planning_design": "Whakamahere hoahoa",
+          "investigation": "Tūhuratanga",
+          "agentic_execution": "Whakahaerenga māngai"
+        },
+        "subtasks": {
+          "feature_development": "Whakawhanaketanga āhuatanga",
+          "code_generation": "Whakaputanga waehere",
+          "test_creation": "Waihanga whakamātautau",
+          "bug_fixing": "Whakatika hapa",
+          "test_repair": "Whakatika whakamātautau",
+          "root_cause_analysis": "Tātaritanga take pū",
+          "code_cleanup": "Horoi waehere",
+          "architecture_improvement": "Whakapaipai hoahoanga",
+          "migration": "Whakawhitinga",
+          "architecture_design": "Hoahoa hanganga",
+          "technical_planning": "Whakamahere hangarau",
+          "system_design": "Hoahoa pūnaha",
+          "repo_exploration": "Tūhura pātaka",
+          "codebase_understanding": "Māramatanga ki te putunga waehere",
+          "external_research": "Rangahau ā-waho",
+          "tool_usage": "Whakamahinga taputapu",
+          "terminal_operations": "Whakahaerenga taupaepae",
+          "multi_step_execution": "Whakahaerenga hikoi maha"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Ngā tōkena tāuru",

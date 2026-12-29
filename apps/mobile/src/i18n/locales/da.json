@@ -3791,7 +3791,55 @@
       "loadError": "Anmodningslogs kunne ikke indlæses.",
       "permissionDenied": "Kun en ejer, administrator eller faktureringsansvarlig i organisationen kan se dens anmodningslogs. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ind · {{output}} ud",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Ingen matchende anmodninger",
+      "filteredEmptyDescription": "Ingen anmodninger i denne time matcher de aktive filtre.",
+      "filters": {
+        "title": "Filtrer anmodningslogge",
+        "open": "Filtre",
+        "openWithCount": "Filtre ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Modelpræfiks",
+          "projectId": "Projekt-ID",
+          "autoModel": "Automatisk model",
+          "taskType": "Opgavetype",
+          "subtask": "Delopgave"
+        },
+        "allTaskTypes": "Alle opgavetyper",
+        "allSubtasks": "Alle delopgaver",
+        "modelPrefixPlaceholder": "f.eks. anthropic/",
+        "searchSubtasks": "Søg delopgaver",
+        "memberEmptyTitle": "Ingen aktive medlemmer",
+        "memberEmptyDescription": "Inviter medlemmer for at filtrere anmodninger efter person.",
+        "taskTypes": {
+          "implementation": "Implementering",
+          "debugging": "Fejlfinding",
+          "refactoring": "Refaktorering",
+          "planning_design": "Planlægning og design",
+          "investigation": "Undersøgelse",
+          "agentic_execution": "Agentisk udførelse"
+        },
+        "subtasks": {
+          "feature_development": "Funktionsudvikling",
+          "code_generation": "Kodegenerering",
+          "test_creation": "Testoprettelse",
+          "bug_fixing": "Fejlrettelse",
+          "test_repair": "Testreparation",
+          "root_cause_analysis": "Rodårsagsanalyse",
+          "code_cleanup": "Kodeoprydning",
+          "architecture_improvement": "Arkitekturforbedring",
+          "migration": "Migrering",
+          "architecture_design": "Arkitekturdesign",
+          "technical_planning": "Teknisk planlægning",
+          "system_design": "Systemdesign",
+          "repo_exploration": "Repoudforskning",
+          "codebase_understanding": "Forståelse af kodebase",
+          "external_research": "Ekstern research",
+          "tool_usage": "Værktøjsbrug",
+          "terminal_operations": "Terminaloperationer",
+          "multi_step_execution": "Udførelse i flere trin"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Tokens i inddata",

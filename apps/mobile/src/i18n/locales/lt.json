@@ -3927,7 +3927,55 @@
       "loadError": "Nepavyko įkelti užklausų žurnalų.",
       "permissionDenied": "Organizacijos užklausų žurnalus gali skaityti tik jos savininkas, administratorius arba atsiskaitymų administratorius. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "Įvestis {{input}} · išvestis {{output}}",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "filteredEmptyTitle": "Nėra atitinkančių užklausų",
+      "filteredEmptyDescription": "Šią valandą nėra užklausų, atitinkančių aktyvius filtrus.",
+      "filters": {
+        "title": "Filtruoti užklausų žurnalus",
+        "open": "Filtrai",
+        "openWithCount": "Filtrai ({{filterCount}})",
+        "fields": {
+          "modelPrefix": "Modelio priešdėlis",
+          "projectId": "Projekto ID",
+          "autoModel": "Automatinis modelis",
+          "taskType": "Užduoties tipas",
+          "subtask": "Subužduotis"
+        },
+        "allTaskTypes": "Visi užduočių tipai",
+        "allSubtasks": "Visos subužduotys",
+        "modelPrefixPlaceholder": "pvz. anthropic/",
+        "searchSubtasks": "Ieškoti subužduočių",
+        "memberEmptyTitle": "Nėra aktyvių narių",
+        "memberEmptyDescription": "Pakvieskite narius, kad galėtumėte filtruoti užklausas pagal asmenį.",
+        "taskTypes": {
+          "implementation": "Įgyvendinimas",
+          "debugging": "Derinimas",
+          "refactoring": "Refaktorinimas",
+          "planning_design": "Planavimas ir projektavimas",
+          "investigation": "Tyrimas",
+          "agentic_execution": "Agentinis vykdymas"
+        },
+        "subtasks": {
+          "feature_development": "Funkcijų kūrimas",
+          "code_generation": "Kodo generavimas",
+          "test_creation": "Testų kūrimas",
+          "bug_fixing": "Klaidų taisymas",
+          "test_repair": "Testų taisymas",
+          "root_cause_analysis": "Šakninių priežasčių analizė",
+          "code_cleanup": "Kodo valymas",
+          "architecture_improvement": "Architektūros tobulinimas",
+          "migration": "Migracija",
+          "architecture_design": "Architektūros projektavimas",
+          "technical_planning": "Techninis planavimas",
+          "system_design": "Sistemos projektavimas",
+          "repo_exploration": "Repozitorijos nagrinėjimas",
+          "codebase_understanding": "Kodo bazės supratimas",
+          "external_research": "Išoriniai tyrimai",
+          "tool_usage": "Įrankių naudojimas",
+          "terminal_operations": "Terminalo operacijos",
+          "multi_step_execution": "Kelių žingsnių vykdymas"
+        }
+      }
     },
     "usageStats": {
       "inputTokens": "Įvesties žetonai",

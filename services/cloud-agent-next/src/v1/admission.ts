@@ -242,7 +242,13 @@ async function byocEntitlement(
     return credentialId === null ? null : { credentialId, owner };
   } catch (error) {
     entitlementCache.delete(key);
-    if (byocLookupUnknown(error)) throw byocUnknownFailure();
+    const retryable = byocLookupUnknown(error);
+    logControlDiagnostic(
+      'cloud_agent_byoc_entitlement_lookup_failed',
+      { provider: 'aws-ec2', retryable, ...errorDetails(error) },
+      'warn'
+    );
+    if (retryable) throw byocUnknownFailure();
     return null;
   }
 }

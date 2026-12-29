@@ -3162,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultati u shkurtua."
+    },
+    "runtimeContinuation": {
+      "title": "Vazhdoi automatikisht",
+      "interrupted": "Përgjigja e mëparshme u ndërpre.",
+      "restarted": "Serveri u rinis ndërsa agjenti ishte duke punuar.",
+      "output-limit": "Përgjigja arriti kufirin e tokenëve të daljes."
     }
   },
   "bootstrap": {

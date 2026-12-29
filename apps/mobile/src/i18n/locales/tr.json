@@ -2600,6 +2600,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Sonuç kısaltıldı."
+    },
+    "runtimeContinuation": {
+      "title": "Otomatik olarak devam ettirildi",
+      "interrupted": "Önceki yanıt kesintiye uğradı.",
+      "restarted": "Aracı çalışırken sunucu yeniden başlatıldı.",
+      "output-limit": "Yanıt, çıktı token sınırına ulaştı."
     }
   },
   "bootstrap": {

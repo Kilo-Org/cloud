@@ -3224,6 +3224,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat trunchiat."
+    },
+    "runtimeContinuation": {
+      "title": "Continuat automat",
+      "interrupted": "Răspunsul anterior a fost întrerupt.",
+      "restarted": "Serverul a repornit în timp ce agentul lucra.",
+      "output-limit": "Răspunsul a atins limita de tokeni de ieșire."
     }
   },
   "bootstrap": {

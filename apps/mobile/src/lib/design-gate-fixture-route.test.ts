@@ -39,6 +39,15 @@ describe('designGateFixtureRoute', () => {
     }
   );
 
+  it.each(['interrupted', 'restarted', 'output-limit'])(
+    'routes the runtime continuation fixture state %s',
+    state => {
+      expect(designGateFixtureRoute(`/dev/runtime-continuation-fixture/${state}`)).toBe(
+        `/(auth)/runtime-continuation-fixture?state=${state}`
+      );
+    }
+  );
+
   it.each(['webhook-off', 'webhook-on', 'scheduled-on', 'edit-on'])(
     'routes the trigger skip-if-running fixture state %s',
     state => {

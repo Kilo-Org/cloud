@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one list module owns both the provider list and its lazy provider-details sheet plus the model list over the shared draft helpers. */
 import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
 import { type ReactNode, useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -5,13 +6,20 @@ import { View, type ViewStyle } from 'react-native';
 
 import { EmptyState } from '@/components/empty-state';
 import { StateSurface } from '@/components/centered-state-surface';
+import {
+  AccessSwitch,
+  ProviderDetailsSheet,
+} from '@/components/organization/provider-details-sheet';
 import { Button } from '@/components/ui/button';
 import { FilterChip } from '@/components/ui/filter-chip';
-import { SearchX } from '@/components/ui/icons';
+import { Info, SearchX } from '@/components/ui/icons';
 import { PreferenceRow } from '@/components/ui/preference-row';
+import { RowFrame } from '@/components/ui/row-frame';
 import { RowGroupItem, rowGroupPosition } from '@/components/ui/row-group';
+import { RowIconAction } from '@/components/ui/row-trailing';
 import { SearchField } from '@/components/ui/search-field';
 import { Text } from '@/components/ui/text';
+import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { TAB_SCREEN_TRAILING_GAP, useTabScreenFrame } from '@/components/tab-screen';
 import {
   matchesPreparedSearch,
@@ -107,15 +115,24 @@ export function ProviderAllowList({
   draft,
   onChange,
   disabled,
+  canEdit = !disabled,
+  showGatewayAvailability = false,
 }: Readonly<{
   providers: readonly string[];
   names: Readonly<Record<string, string>>;
   draft: ModelAccessDraft;
   onChange: (next: ModelAccessDraft) => void;
+  /** Whether the provider switch is unavailable (catalog incomplete or saving). */
   disabled: boolean;
+  /** Whether the reader may edit model access inside provider details. */
+  canEdit?: boolean;
+  /** Whether gateway-backed regions and OpenRouter requirements are shown. */
+  showGatewayAvailability?: boolean;
 }>) {
   const { t } = useTranslation();
+  const colors = useThemeColors();
   const [search, setSearch] = useState('');
+  const [detailsProvider, setDetailsProvider] = useState<string | null>(null);
   const { frameStyle, measureFrame } = useTabScreenFrame();
   // A row is searchable by its slug and by the name it shows, so a query typed
   // from either answer finds it.
@@ -141,28 +158,64 @@ export function ProviderAllowList({
   // still be undone.
   const showControls = providers.length > 0 || search.trim() !== '';
 
+  const displayNameOf = useCallback(
+    (provider: string): string => {
+      const answer = names[provider];
+      return answer === undefined || answer.trim() === '' ? provider : answer;
+    },
+    [names]
+  );
+
   const renderItem = useCallback(
     ({ item, index }: ListRenderItemInfo<string>) => {
-      const answer = names[item];
-      // An empty or blank answer is no answer: a row titled with it would read
-      // as a blank row rather than as the provider.
-      const name = answer === undefined || answer.trim() === '' ? undefined : answer;
+      const title = displayNameOf(item);
+      const openLabel = t('organizationModelAccess.providerDetails.open', { provider: title });
       return (
         <RowGroupItem
           position={rowGroupPosition({ first: index === 0, last: index === shown.length - 1 })}
         >
-          <PreferenceRow
-            title={name ?? item}
-            value={draft.providerAllowList.includes(item)}
-            disabled={disabled}
-            onValueChange={next => {
-              onChange(toggleProvider(draft, item, next));
+          <RowFrame
+            title={title}
+            pressTarget="content"
+            onPress={() => {
+              setDetailsProvider(item);
+            }}
+            contentAccessibilityLabel={openLabel}
+            trailing={{
+              kind: 'nodes',
+              nodes: [
+                <RowIconAction
+                  key="info"
+                  label={openLabel}
+                  onPress={() => {
+                    setDetailsProvider(item);
+                  }}
+                >
+                  <Info size={18} color={colors.mutedForeground} />
+                </RowIconAction>,
+                <AccessSwitch
+                  key="switch"
+                  value={draft.providerAllowList.includes(item)}
+                  disabled={disabled}
+                  accessibilityLabel={title}
+                  accessibilityState={{
+                    disabled,
+                    checked: draft.providerAllowList.includes(item),
+                  }}
+                  onValueChange={next => {
+                    if (disabled) {
+                      return;
+                    }
+                    onChange(toggleProvider(draft, item, next));
+                  }}
+                />,
+              ],
             }}
           />
         </RowGroupItem>
       );
     },
-    [draft, disabled, names, onChange, shown.length]
+    [colors.mutedForeground, disabled, displayNameOf, draft, onChange, shown.length, t]
   );
 
   // Two causes leave the list empty: a query filtered every provider out, or
@@ -219,6 +272,38 @@ export function ProviderAllowList({
         }
         ListEmptyComponent={<NoMatch label={emptyLabel} />}
       />
+      {detailsProvider === null ? null : (
+        <ProviderDetailsSheet
+          visible
+          providerSlug={detailsProvider}
+          fallbackName={displayNameOf(detailsProvider)}
+          showGatewayAvailability={showGatewayAvailability}
+          canEdit={canEdit}
+          providerToggleDisabled={disabled}
+          draft={draft}
+          onToggleProviderEnabled={(providerSlug, nextEnabled) => {
+            if (disabled) {
+              return;
+            }
+            onChange(toggleProvider(draft, providerSlug, nextEnabled));
+          }}
+          onToggleModelAllowed={(modelId, nextAllowed) => {
+            if (!canEdit) {
+              return;
+            }
+            onChange(toggleModel(draft, modelId, nextAllowed));
+          }}
+          onSetModelsAllowed={(modelIds, nextAllowed) => {
+            if (!canEdit) {
+              return;
+            }
+            onChange(setModelsAllowed(draft, modelIds, nextAllowed));
+          }}
+          onClose={() => {
+            setDetailsProvider(null);
+          }}
+        />
+      )}
     </View>
   );
 }

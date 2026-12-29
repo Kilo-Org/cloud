@@ -5328,7 +5328,32 @@
     "autoRoutingModeDescription": "Vali parim täpsus dollari kohta, parim täpsus või soodsaim, või päranda iga liikme režiim.",
     "customRoutersTitle": "Kohandatud marsruutijad",
     "customRoutersDescription": "Suuna päringud sinu valitud mudelite kogumile, koos kirje oleku ja võrdlustesti edenemisega.",
-    "openAutoRouting": "Ava automaatne marsruutimine"
+    "openAutoRouting": "Ava automaatne marsruutimine",
+    "providerDetails": {
+      "title": "Teenusepakkuja üksikasjad",
+      "open": "Vaata {{provider}} üksikasju",
+      "loadError": "Teenusepakkuja üksikasju ei õnnestunud laadida",
+      "emptyProviderTitle": "Teenusepakkuja pole saadaval",
+      "emptyProviderDescription": "See teenusepakkuja pole mudelikataloogis.",
+      "emptyModelsDescription": "Sellel teenusepakkujal pole kataloogis mudeleid.",
+      "viewOnly": "Teenusepakkujate ja mudelite juurdepääsu saavad muuta ainult organisatsiooni omanikud ja administraatorid.",
+      "providerAccess": "Luba teenusepakkuja",
+      "editNote": "Siin mudeli lubamine või keelamine mõjutab kõiki teenusepakkujaid, kes seda pakuvad. Rakendamiseks salvesta.",
+      "selectAll": "Vali kõik",
+      "deselectAll": "Tühista kõik valikud",
+      "noTraining": "Ei treenita",
+      "zdr": "Andmeid ei säilitata",
+      "safetyOnly": "Ainult turvalisuse tagamiseks",
+      "byokOnlyDescription": "Vajab sinu organisatsiooni enda API-võtit selle teenusepakkuja jaoks. Sinu kokkulepe teenusepakkujaga määrab, kuidas see sinu andmeid käsitleb.",
+      "headquarters": "Peakontor: {{country}}",
+      "byokRequired": "BYOK on nõutav",
+      "openRouterRequired": "OpenRouter on nõutav",
+      "billedByProvider": "Arveldab teenusepakkuja",
+      "priceLine": "Sisend {{prompt}} · Väljund {{completion}}",
+      "regions": "Järeldusepiirkonnad: {{regions}}",
+      "descriptionStealth": "Varajase juurdepääsu mudelid teenusepakkujatelt, kes pole oma identiteeti avaldanud.",
+      "descriptionRouter": "Marsruutijad, mis valivad iga päringu jaoks mudeli ja teenusepakkuja. Need kasutavad ainult sinu teisi lubatud teenusepakkujaid."
+    }
   },
   "settingsSearch": {
     "placeholder": "Eelistuste otsing",

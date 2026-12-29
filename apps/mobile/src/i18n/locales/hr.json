@@ -5422,7 +5422,32 @@
     "autoRoutingModeDescription": "Odaberite Najbolju točnost po dolaru, Najbolju točnost ili Najjeftinije, ili naslijedite način svakog člana.",
     "customRoutersTitle": "Prilagođeni usmjerivači",
     "customRoutersDescription": "Usmjerite zahtjeve kroz skup modela koji odaberete, uz status unosa i napredak benchmarka.",
-    "openAutoRouting": "Otvori automatsko usmjeravanje"
+    "openAutoRouting": "Otvori automatsko usmjeravanje",
+    "providerDetails": {
+      "title": "Detalji pružatelja",
+      "open": "Prikaži detalje za {{provider}}",
+      "loadError": "Detalji pružatelja nisu se mogli učitati",
+      "emptyProviderTitle": "Pružatelj nije dostupan",
+      "emptyProviderDescription": "Ovaj pružatelj nije u katalogu modela.",
+      "emptyModelsDescription": "Ovaj pružatelj nema modela u katalogu.",
+      "viewOnly": "Samo vlasnici i administratori organizacije mogu mijenjati pristup pružateljima i modelima.",
+      "providerAccess": "Dopusti pružatelja",
+      "editNote": "Omogućavanje ili onemogućavanje modela ovdje primjenjuje se na svakog pružatelja koji ga nudi. Spremite za primjenu.",
+      "selectAll": "Odaberi sve",
+      "deselectAll": "Odznači sve",
+      "noTraining": "Bez treniranja",
+      "zdr": "Bez zadržavanja podataka",
+      "safetyOnly": "Samo sigurnost",
+      "byokOnlyDescription": "Potreban je vlastiti API ključ vaše organizacije za pružatelja. Vaš ugovor s pružateljem određuje kako postupa s vašim podacima.",
+      "headquarters": "Sjedište: {{country}}",
+      "byokRequired": "Potreban BYOK",
+      "openRouterRequired": "Potreban OpenRouter",
+      "billedByProvider": "Naplaćuje pružatelj",
+      "priceLine": "Ulaz {{prompt}} · Izlaz {{completion}}",
+      "regions": "Regije zaključivanja: {{regions}}",
+      "descriptionStealth": "Modeli s ranim pristupom pružatelja koji nisu otkrili svoj identitet.",
+      "descriptionRouter": "Usmjerivači koji odabiru model i pružatelja za svaki zahtjev. Koriste samo vaše druge omogućene pružatelje."
+    }
   },
   "settingsSearch": {
     "placeholder": "Pretraga postavki",

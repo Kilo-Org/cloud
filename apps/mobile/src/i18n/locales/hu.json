@@ -5328,7 +5328,32 @@
     "autoRoutingModeDescription": "Válassza a Legjobb pontosság dolláronként, a Legjobb pontosság vagy a Legolcsóbb lehetőséget, illetve örökölje az egyes tagok módját.",
     "customRoutersTitle": "Egyéni útválasztók",
     "customRoutersDescription": "Irányítsa a kéréseket az Ön által választott modellek készletén keresztül, belépési állapottal és benchmark-előrehaladással.",
-    "openAutoRouting": "Automatikus útvonalválasztás megnyitása"
+    "openAutoRouting": "Automatikus útvonalválasztás megnyitása",
+    "providerDetails": {
+      "title": "Szolgáltató részletei",
+      "open": "{{provider}} részleteinek megtekintése",
+      "loadError": "A szolgáltató részleteit nem sikerült betölteni",
+      "emptyProviderTitle": "A szolgáltató nem érhető el",
+      "emptyProviderDescription": "Ez a szolgáltató nem szerepel a modellkatalógusban.",
+      "emptyModelsDescription": "Ennek a szolgáltatónak nincsenek modelljei a katalógusban.",
+      "viewOnly": "Csak a szervezet tulajdonosai és adminisztrátorai módosíthatják a szolgáltatókhoz és modellekhez való hozzáférést.",
+      "providerAccess": "Szolgáltató engedélyezése",
+      "editNote": "Egy modell itt történő engedélyezése vagy letiltása minden olyan szolgáltatóra érvényes, amely kínálja. Az alkalmazáshoz mentse el.",
+      "selectAll": "Összes kijelölése",
+      "deselectAll": "Összes kijelölés törlése",
+      "noTraining": "Nincs betanítás",
+      "zdr": "Nulla adatmegőrzés",
+      "safetyOnly": "Csak biztonsági cél",
+      "byokOnlyDescription": "A szervezet saját API-kulcsa szükséges ehhez a szolgáltatóhoz. Az adatkezelés módjáról a szolgáltatóval kötött megállapodás rendelkezik.",
+      "headquarters": "Székhely: {{country}}",
+      "byokRequired": "BYOK kötelező",
+      "openRouterRequired": "OpenRouter kötelező",
+      "billedByProvider": "A szolgáltató számlázza",
+      "priceLine": "Bemenet {{prompt}} · Kimenet {{completion}}",
+      "regions": "Következtetési régiók: {{regions}}",
+      "descriptionStealth": "Korai hozzáférésű modellek olyan szolgáltatóktól, amelyek nem árulták el kilétüket.",
+      "descriptionRouter": "Útválasztók, amelyek minden kéréshez kiválasztanak egy modellt és egy szolgáltatót. Csak az Ön által engedélyezett többi szolgáltatót használják."
+    }
   },
   "settingsSearch": {
     "placeholder": "Beállítások keresése",

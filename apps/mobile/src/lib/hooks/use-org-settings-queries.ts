@@ -97,6 +97,27 @@ export function useProviderDisplayNames(enabled: boolean) {
   );
 }
 
+/** The models-by-provider snapshot both detail surfaces read. */
+export type ModelsByProvider = RouterOutputs['models']['byProvider'];
+
+/** One provider entry of the models-by-provider snapshot. */
+export type ModelProviderDetails = ModelsByProvider['providers'][number];
+
+/** One offering of a provider in the models-by-provider snapshot. */
+export type ModelProviderOffering = ModelProviderDetails['models'][number];
+
+/**
+ * The gateway catalog grouped by provider, with each offering's pricing and
+ * policy details. Loaded only once an admin opens provider details, so the
+ * Providers and models screen's first paint never waits for it.
+ */
+export function useModelsByProvider(enabled: boolean) {
+  const trpc = useTRPC();
+  return useQuery(
+    trpc.models.byProvider.queryOptions(undefined, { enabled, ...SETTLE_WHILE_OFFLINE })
+  );
+}
+
 /** The gateway's own two settings; `available` says whether the organization may change them. */
 export function useOrgGatewaySettings(organizationId: string | null, enabled: boolean) {
   const trpc = useTRPC();

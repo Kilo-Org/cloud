@@ -5516,7 +5516,32 @@
     "autoRoutingModeDescription": "Vyberte Najlepšia presnosť za dolár, Najlepšia presnosť alebo Najlacnejšie, prípadne zdediť režim každého člena.",
     "customRoutersTitle": "Vlastné smerovače",
     "customRoutersDescription": "Smerujte požiadavky naprieč súborom modelov, ktorý si vyberiete, so stavom položiek a priebehom benchmarku.",
-    "openAutoRouting": "Otvoriť Automatické smerovanie"
+    "openAutoRouting": "Otvoriť Automatické smerovanie",
+    "providerDetails": {
+      "title": "Podrobnosti poskytovateľa",
+      "open": "Zobraziť podrobnosti pre {{provider}}",
+      "loadError": "Podrobnosti poskytovateľa sa nepodarilo načítať",
+      "emptyProviderTitle": "Poskytovateľ nie je k dispozícii",
+      "emptyProviderDescription": "Tento poskytovateľ nie je v katalógu modelov.",
+      "emptyModelsDescription": "Tento poskytovateľ nemá v katalógu žiadne modely.",
+      "viewOnly": "Iba vlastníci organizácie a správcovia môžu meniť prístup k poskytovateľom a modelom.",
+      "providerAccess": "Povoliť poskytovateľa",
+      "editNote": "Zapnutie alebo vypnutie modelu tu platí pre všetkých poskytovateľov, ktorí ho ponúkajú. Zmeny uplatníte uložením.",
+      "selectAll": "Vybrať všetko",
+      "deselectAll": "Zrušiť výber všetkého",
+      "noTraining": "Bez trénovania",
+      "zdr": "Žiadne uchovávanie údajov",
+      "safetyOnly": "Iba na bezpečnosť",
+      "byokOnlyDescription": "Vyžaduje vlastný kľúč API vašej organizácie pre tohto poskytovateľa. Spôsob nakladania s vašimi údajmi určuje vaša dohoda s poskytovateľom.",
+      "headquarters": "Sídlo: {{country}}",
+      "byokRequired": "Vyžaduje sa BYOK",
+      "openRouterRequired": "Vyžaduje sa OpenRouter",
+      "billedByProvider": "Fakturuje poskytovateľ",
+      "priceLine": "Vstup {{prompt}} · Výstup {{completion}}",
+      "regions": "Regióny inferencie: {{regions}}",
+      "descriptionStealth": "Modely s predbežným prístupom od poskytovateľov, ktorí nezverejnili svoju identitu.",
+      "descriptionRouter": "Smerovače, ktoré pre každú požiadavku vyberú model a poskytovateľa. Používajú iba vašich ostatných povolených poskytovateľov."
+    }
   },
   "settingsSearch": {
     "placeholder": "Hľadať predvoľby",

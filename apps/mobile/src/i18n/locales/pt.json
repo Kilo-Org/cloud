@@ -5516,7 +5516,32 @@
     "autoRoutingModeDescription": "Escolha Melhor precisão por dólar, Melhor precisão ou Mais económico, ou herde o modo de cada membro.",
     "customRoutersTitle": "Encaminhadores personalizados",
     "customRoutersDescription": "Encaminhe pedidos através de um conjunto de modelos que escolher, com o estado das entradas e o progresso do benchmark.",
-    "openAutoRouting": "Abrir encaminhamento automático"
+    "openAutoRouting": "Abrir encaminhamento automático",
+    "providerDetails": {
+      "title": "Detalhes do fornecedor",
+      "open": "Ver detalhes de {{provider}}",
+      "loadError": "Não foi possível carregar os detalhes do fornecedor",
+      "emptyProviderTitle": "Fornecedor indisponível",
+      "emptyProviderDescription": "Este fornecedor não está no catálogo de modelos.",
+      "emptyModelsDescription": "Este fornecedor não tem modelos no catálogo.",
+      "viewOnly": "Apenas os proprietários e administradores da organização podem alterar o acesso aos fornecedores e modelos.",
+      "providerAccess": "Permitir fornecedor",
+      "editNote": "Ativar ou desativar um modelo aqui aplica-se a todos os fornecedores que o oferecem. Guarde para aplicar.",
+      "selectAll": "Selecionar tudo",
+      "deselectAll": "Desmarcar tudo",
+      "noTraining": "Sem treino",
+      "zdr": "Retenção zero de dados",
+      "safetyOnly": "Apenas segurança",
+      "byokOnlyDescription": "Requer a chave API da própria organização para o fornecedor. O seu acordo com o fornecedor determina como este trata os seus dados.",
+      "headquarters": "Sede: {{country}}",
+      "byokRequired": "BYOK necessário",
+      "openRouterRequired": "OpenRouter necessário",
+      "billedByProvider": "Faturado pelo fornecedor",
+      "priceLine": "Entrada {{prompt}} · Saída {{completion}}",
+      "regions": "Regiões de inferência: {{regions}}",
+      "descriptionStealth": "Modelos de acesso antecipado de fornecedores que não revelaram a sua identidade.",
+      "descriptionRouter": "Encaminhadores que escolhem um modelo e um fornecedor para cada pedido. Utilizam apenas os outros fornecedores ativados."
+    }
   },
   "settingsSearch": {
     "placeholder": "Pesquisar nas preferências",

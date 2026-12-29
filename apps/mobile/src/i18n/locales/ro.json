@@ -5422,7 +5422,32 @@
     "autoRoutingModeDescription": "Alegeți Cea mai bună precizie pe dolar, Cea mai bună precizie sau Cea mai ieftină, ori moșteniți modul fiecărui membru.",
     "customRoutersTitle": "Rutere personalizate",
     "customRoutersDescription": "Direcționați cererile printr-un grup de modele pe care le alegeți, cu starea intrării și progresul benchmark-ului.",
-    "openAutoRouting": "Deschide rutarea automată"
+    "openAutoRouting": "Deschide rutarea automată",
+    "providerDetails": {
+      "title": "Detalii furnizor",
+      "open": "Vedeți detaliile pentru {{provider}}",
+      "loadError": "Detaliile furnizorului nu s-au putut încărca",
+      "emptyProviderTitle": "Furnizor indisponibil",
+      "emptyProviderDescription": "Acest furnizor nu este în catalogul de modele.",
+      "emptyModelsDescription": "Acest furnizor nu are modele în catalog.",
+      "viewOnly": "Doar proprietarii și administratorii organizației pot modifica accesul la furnizori și modele.",
+      "providerAccess": "Permite furnizorul",
+      "editNote": "Activarea sau dezactivarea unui model aici se aplică fiecărui furnizor care îl oferă. Salvați pentru a aplica.",
+      "selectAll": "Selectează tot",
+      "deselectAll": "Deselectează tot",
+      "noTraining": "Fără antrenare",
+      "zdr": "Retenție zero a datelor",
+      "safetyOnly": "Doar siguranță",
+      "byokOnlyDescription": "Necesită cheia API proprie a organizației dvs. pentru furnizor. Acordul dvs. cu furnizorul decide modul în care sunt gestionate datele dvs.",
+      "headquarters": "Sediul central: {{country}}",
+      "byokRequired": "BYOK necesar",
+      "openRouterRequired": "OpenRouter necesar",
+      "billedByProvider": "Facturat de furnizor",
+      "priceLine": "Intrare {{prompt}} · Ieșire {{completion}}",
+      "regions": "Regiuni de inferență: {{regions}}",
+      "descriptionStealth": "Modele cu acces timpuriu de la furnizori care nu și-au dezvăluit identitatea.",
+      "descriptionRouter": "Ruterele care aleg un model și un furnizor pentru fiecare cerere. Folosesc doar ceilalți furnizori activați ai dvs."
+    }
   },
   "settingsSearch": {
     "placeholder": "Căutare preferințe",

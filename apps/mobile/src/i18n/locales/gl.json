@@ -5328,7 +5328,32 @@
     "autoRoutingModeDescription": "Escolle Mellor precisión por dólar, Mellor precisión ou Máis barato, ou herda o modo de cada membro.",
     "customRoutersTitle": "Encamiñadores personalizados",
     "customRoutersDescription": "Encamiña solicitudes entre un conxunto de modelos que escollas, con estado da entrada e progreso do benchmark.",
-    "openAutoRouting": "Abrir encamiñamento automático"
+    "openAutoRouting": "Abrir encamiñamento automático",
+    "providerDetails": {
+      "title": "Detalles do provedor",
+      "open": "Ver detalles de {{provider}}",
+      "loadError": "Non se puideron cargar os detalles do provedor",
+      "emptyProviderTitle": "Provedor non dispoñible",
+      "emptyProviderDescription": "Este provedor non está no catálogo de modelos.",
+      "emptyModelsDescription": "Este provedor non ten modelos no catálogo.",
+      "viewOnly": "Só os propietarios e administradores da organización poden cambiar o acceso a provedores e modelos.",
+      "providerAccess": "Permitir provedor",
+      "editNote": "Activar ou desactivar un modelo aquí aplícase a todos os provedores que o ofrecen. Garda para aplicar.",
+      "selectAll": "Seleccionar todo",
+      "deselectAll": "Deseleccionar todo",
+      "noTraining": "Sen adestramento",
+      "zdr": "Sen retención de datos",
+      "safetyOnly": "Só para seguridade",
+      "byokOnlyDescription": "Precisa a chave API propia da túa organización para o provedor. O teu acordo co provedor decide como xestiona os teus datos.",
+      "headquarters": "Sede: {{country}}",
+      "byokRequired": "BYOK obrigatorio",
+      "openRouterRequired": "OpenRouter obrigatorio",
+      "billedByProvider": "Facturado polo provedor",
+      "priceLine": "Entrada {{prompt}} · Saída {{completion}}",
+      "regions": "Rexións de inferencia: {{regions}}",
+      "descriptionStealth": "Modelos de acceso anticipado de provedores que non revelaron a súa identidade.",
+      "descriptionRouter": "Encamiñadores que escollen un modelo e un provedor para cada solicitude. Só usan os teus outros provedores activados."
+    }
   },
   "settingsSearch": {
     "placeholder": "Buscar preferencias",

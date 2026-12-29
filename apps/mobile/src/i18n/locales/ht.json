@@ -5328,7 +5328,32 @@
     "autoRoutingModeDescription": "Chwazi Pi bon presizyon pou chak dola, Pi bon presizyon, oswa Pi bon mache, oswa eritye mòd chak manm.",
     "customRoutersTitle": "Woutè pèsonalize",
     "customRoutersDescription": "Dirije demann yo atravè yon gwoup modèl ou chwazi, ak estati antre ak pwogrè benchmark.",
-    "openAutoRouting": "Louvri woutaj otomatik"
+    "openAutoRouting": "Louvri woutaj otomatik",
+    "providerDetails": {
+      "title": "Detay founisè",
+      "open": "Gade detay pou {{provider}}",
+      "loadError": "Detay founisè yo pa t kapab chaje",
+      "emptyProviderTitle": "Founisè pa disponib",
+      "emptyProviderDescription": "Founisè sa a pa nan katalòg modèl yo.",
+      "emptyModelsDescription": "Founisè sa a pa gen okenn modèl nan katalòg la.",
+      "viewOnly": "Sèlman pwopriyetè ak administratè òganizasyon an ka chanje aksè founisè ak modèl yo.",
+      "providerAccess": "Pèmèt founisè",
+      "editNote": "Aktive oswa dezaktive yon modèl isit la aplik pou chak founisè ki ofri l. Anrejistre pou aplik.",
+      "selectAll": "Chwazi tout",
+      "deselectAll": "Retire tout chwa yo",
+      "noTraining": "Pa gen antrenman",
+      "zdr": "Zewo retansyon done",
+      "safetyOnly": "Sekirite sèlman",
+      "byokOnlyDescription": "Bezwen pwòp kle API òganizasyon w la pou founisè a. Akò ou ak founisè a deside kijan li jere done w yo.",
+      "headquarters": "Syèj: {{country}}",
+      "byokRequired": "BYOK obligatwa",
+      "openRouterRequired": "OpenRouter obligatwa",
+      "billedByProvider": "Faktire pa founisè a",
+      "priceLine": "Antre {{prompt}} · Soti {{completion}}",
+      "regions": "Rejyon enferans: {{regions}}",
+      "descriptionStealth": "Modèl aksè bonè ki soti nan founisè ki poko devwale idantite yo.",
+      "descriptionRouter": "Woutè ki chwazi yon modèl ak yon founisè pou chak demann. Yo sèvi sèlman ak lòt founisè ou aktive yo."
+    }
   },
   "settingsSearch": {
     "placeholder": "Non preferans lan",

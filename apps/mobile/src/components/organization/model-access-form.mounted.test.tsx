@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, type ReactTestInstance, TestRenderer } from '@/test/renderer';
 
 import { i18n } from '@/i18n';
+import { type OrgGatewaySettings } from '@/lib/hooks/use-org-settings-queries';
 import { ModelAccessForm } from './model-access-form';
 import {
   type AvailableModel,
@@ -143,6 +144,7 @@ function element(
     disableNewModels?: boolean;
     catalog?: readonly CatalogModel[];
     models?: readonly AvailableModel[];
+    gateway?: OrgGatewaySettings;
   } = {}
 ) {
   return createElement(ModelAccessForm, {
@@ -160,7 +162,7 @@ function element(
     modelDenyList: overrides.modelDenyList ?? [],
     disableNewModels: overrides.disableNewModels,
     providerNames: {},
-    gateway: undefined,
+    gateway: overrides.gateway,
     gatewayIsError: false,
     gatewayIsFetching: false,
     onRetryGateway: () => undefined,
@@ -648,6 +650,38 @@ describe('ModelAccessForm save', () => {
       await Promise.resolve();
     });
     expect(root.findByType('SegmentedControl' as never).props.disabled).toBe(false);
+  });
+});
+
+describe('ModelAccessForm provider details availability', () => {
+  it('passes gateway availability and editability to the provider list', () => {
+    const root = render(['anthropic'], {
+      gateway: {
+        available: true,
+        disable_openrouter: false,
+        data_region: null,
+        disable_new_models: false,
+      },
+    });
+
+    selectTab(root, 'providers');
+    const providers = list(root, 'ProviderAllowList');
+    expect(providers.props.showGatewayAvailability).toBe(true);
+    expect(providers.props.canEdit).toBe(true);
+  });
+
+  it('keeps gateway-gated details hidden when the gateway is unavailable', () => {
+    const root = render(['anthropic'], {
+      gateway: {
+        available: false,
+        disable_openrouter: false,
+        data_region: null,
+        disable_new_models: false,
+      },
+    });
+
+    selectTab(root, 'providers');
+    expect(list(root, 'ProviderAllowList').props.showGatewayAvailability).toBe(false);
   });
 });
 

@@ -1,11 +1,18 @@
-import { createElement, Fragment } from 'react';
+/* eslint-disable max-lines -- one mounted suite pins both list contracts: provider details, search, bulk actions, and model switches share the list harness. */
+import { createElement, Fragment, type ReactNode } from 'react';
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { act, type ReactTestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 import { i18n } from '@/i18n';
 import { TAB_SCREEN_TRAILING_GAP } from '@/components/tab-screen';
-import { type ModelRow, modelRowNote } from '@/lib/organization/model-access';
+import {
+  type ModelRow,
+  modelRowNote,
+  setModelsAllowed,
+  toggleModel,
+  toggleProvider,
+} from '@/lib/organization/model-access';
 
 import { ModelAllowList, ProviderAllowList } from './model-access-lists';
 
@@ -83,11 +90,36 @@ vi.mock('@/components/ui/search-field', () => ({ SearchField: 'SearchField' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/filter-chip', () => ({ FilterChip: 'FilterChip' }));
-vi.mock('@/components/ui/icons', () => ({ SearchX: 'SearchX' }));
+vi.mock('@/components/ui/icons', () => ({ Info: 'Info', SearchX: 'SearchX' }));
 vi.mock('@/components/ui/preference-row', () => ({ PreferenceRow: 'PreferenceRow' }));
+vi.mock('@/components/ui/row-frame', async () => {
+  const React = await import('react');
+  return {
+    RowFrame: (props: Record<string, unknown>) => {
+      const trailing = props.trailing as { nodes?: ReactNode } | undefined;
+      return React.createElement('RowFrame', props, trailing?.nodes ?? null);
+    },
+  };
+});
+vi.mock('@/components/ui/row-trailing', async () => {
+  const React = await import('react');
+  return {
+    RowIconAction: (props: Record<string, unknown> & { children?: unknown }) =>
+      React.createElement('RowIconAction', props, props.children as never),
+    renderRowTrailing: (spec: { kind?: string } | undefined) =>
+      spec?.kind === 'switch' ? React.createElement('SwitchControl', spec) : null,
+  };
+});
 vi.mock('@/components/ui/row-group', () => ({
   RowGroupItem: 'RowGroupItem',
   rowGroupPosition: () => 'only',
+}));
+vi.mock('@/components/organization/provider-details-sheet', () => ({
+  AccessSwitch: 'SwitchControl',
+  ProviderDetailsSheet: 'ProviderDetailsSheet',
+}));
+vi.mock('@/lib/hooks/use-theme-colors', () => ({
+  useThemeColors: () => ({ mutedForeground: '#6f6a61' }),
 }));
 vi.mock('@/components/empty-state', () => ({ EmptyState: 'EmptyState' }));
 // The no-match state nests a surface so it can drop the reserve the screen's
@@ -192,6 +224,13 @@ function rows(root: ReactTestRenderer['root']) {
     }));
 }
 
+/** Each rendered provider row's title, in order. */
+function providerRows(root: ReactTestRenderer['root']) {
+  return root
+    .findAll(node => Object.is(node.type, 'RowFrame'))
+    .map(node => ({ title: node.props.title as unknown }));
+}
+
 beforeEach(() => {
   onChange.mockClear();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -225,7 +264,7 @@ describe('ProviderAllowList empty state', () => {
     typeQuery(root, '   ');
 
     expect(emptyLabel(root)).toBeUndefined();
-    expect(rows(root)).toHaveLength(2);
+    expect(providerRows(root)).toHaveLength(2);
   });
 
   it('says the search matched nothing while keeping the search field and both bulk actions', async () => {
@@ -253,14 +292,14 @@ describe('ProviderAllowList empty state', () => {
 
     typeQuery(root, '');
     expect(emptyLabel(root)).toBeUndefined();
-    expect(rows(root)).toHaveLength(2);
+    expect(providerRows(root)).toHaveLength(2);
   });
 
   it('renders the provider rows, not an empty state, when providers are available', async () => {
     const root = await mount(['anthropic']);
 
     expect(emptyLabel(root)).toBeUndefined();
-    expect(rows(root)).toEqual([{ title: 'anthropic', subtitle: undefined }]);
+    expect(providerRows(root)).toEqual([{ title: 'anthropic' }]);
   });
 });
 
@@ -268,10 +307,7 @@ describe('ProviderAllowList rows', () => {
   it('titles a named row with its display name and draws no second line', async () => {
     const root = await mount(['anthropic', 'openrouter'], { openrouter: 'OpenRouter Gateway' });
 
-    expect(rows(root)).toEqual([
-      { title: 'anthropic', subtitle: undefined },
-      { title: 'OpenRouter Gateway', subtitle: undefined },
-    ]);
+    expect(providerRows(root)).toEqual([{ title: 'anthropic' }, { title: 'OpenRouter Gateway' }]);
   });
 
   it('keeps the slug as the title when the answer carries an empty name', async () => {
@@ -279,7 +315,7 @@ describe('ProviderAllowList rows', () => {
 
     // A blank title reads as a broken row, so an empty name is treated like a
     // missing one.
-    expect(rows(root)).toEqual([{ title: 'anthropic', subtitle: undefined }]);
+    expect(providerRows(root)).toEqual([{ title: 'anthropic' }]);
   });
 
   it('finds a row by its display name', async () => {
@@ -287,7 +323,7 @@ describe('ProviderAllowList rows', () => {
 
     typeQuery(root, 'aggreg');
 
-    expect(rows(root)).toEqual([{ title: 'Aggregator', subtitle: undefined }]);
+    expect(providerRows(root)).toEqual([{ title: 'Aggregator' }]);
   });
 
   it('still finds a row by its slug', async () => {
@@ -295,7 +331,101 @@ describe('ProviderAllowList rows', () => {
 
     typeQuery(root, 'router');
 
-    expect(rows(root)).toEqual([{ title: 'Aggregator', subtitle: undefined }]);
+    expect(providerRows(root)).toEqual([{ title: 'Aggregator' }]);
+  });
+
+  it('opens provider details from the info action and routes edits through the draft helpers', async () => {
+    const root = await mount(['anthropic', 'openrouter'], { openrouter: 'OpenRouter Gateway' });
+    const row = root.findAll(node => Object.is(node.type, 'RowFrame'))[1];
+    if (!row) {
+      throw new Error('expected provider row');
+    }
+    const info = row.findByType('RowIconAction' as never);
+    act(() => {
+      (info.props.onPress as () => void)();
+    });
+
+    const sheet = root.findByType('ProviderDetailsSheet' as never);
+    expect(sheet.props).toMatchObject({
+      visible: true,
+      providerSlug: 'openrouter',
+      fallbackName: 'OpenRouter Gateway',
+      showGatewayAvailability: false,
+      canEdit: true,
+      providerToggleDisabled: false,
+    });
+    act(() => {
+      (sheet.props.onToggleProviderEnabled as (slug: string, next: boolean) => void)(
+        'openrouter',
+        false
+      );
+    });
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(toggleProvider(DRAFT, 'openrouter', false));
+    onChange.mockClear();
+    act(() => {
+      (sheet.props.onToggleModelAllowed as (id: string, next: boolean) => void)(
+        'anthropic/claude',
+        true
+      );
+    });
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(toggleModel(DRAFT, 'anthropic/claude', true));
+    onChange.mockClear();
+    act(() => {
+      (sheet.props.onSetModelsAllowed as (ids: readonly string[], next: boolean) => void)(
+        ['anthropic/claude'],
+        false
+      );
+    });
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(
+      setModelsAllowed(DRAFT, ['anthropic/claude'], false)
+    );
+    act(() => {
+      (sheet.props.onClose as () => void)();
+    });
+    expect(root.findAll(node => Object.is(node.type, 'ProviderDetailsSheet'))).toHaveLength(0);
+  });
+
+  it('opens provider details when the row content is pressed', async () => {
+    const root = await mount(['anthropic']);
+
+    const row = root.findByType('RowFrame' as never);
+    expect(row.props.pressTarget).toBe('content');
+    act(() => {
+      (row.props.onPress as () => void)();
+    });
+    expect(root.findByType('ProviderDetailsSheet' as never).props.providerSlug).toBe('anthropic');
+  });
+
+  it('routes the switch through toggleProvider and blocks it while disabled', async () => {
+    const view = await renderWithProviders(
+      createElement(ProviderAllowList, { ...LIST_PROPS, providers: ['anthropic'], names: {} })
+    );
+    renderer = view.renderer;
+    const row = view.renderer.root.findByType('RowFrame' as never);
+    const switchControl = row.findByType('SwitchControl' as never);
+    act(() => {
+      (switchControl.props.onValueChange as (next: boolean) => void)(true);
+    });
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(toggleProvider(DRAFT, 'anthropic', true));
+
+    onChange.mockClear();
+    act(() => renderer?.unmount());
+    renderer = undefined;
+    const disabledView = await renderWithProviders(
+      createElement(ProviderAllowList, {
+        ...LIST_PROPS,
+        disabled: true,
+        providers: ['anthropic'],
+        names: {},
+      })
+    );
+    renderer = disabledView.renderer;
+    const disabledRow = disabledView.renderer.root.findByType('RowFrame' as never);
+    const disabledSwitch = disabledRow.findByType('SwitchControl' as never);
+    act(() => {
+      (disabledSwitch.props.onValueChange as (next: boolean) => void)(true);
+    });
+    expect(onChange).not.toHaveBeenCalled();
   });
 });
 

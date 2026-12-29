@@ -5347,6 +5347,31 @@
       "eu": "European Union",
       "au": "Australia",
       "jp": "Japan"
+    },
+    "providerDetails": {
+      "title": "Provider details",
+      "open": "View details for {{provider}}",
+      "loadError": "Provider details couldn't load",
+      "emptyProviderTitle": "Provider unavailable",
+      "emptyProviderDescription": "This provider is not in the model catalog.",
+      "emptyModelsDescription": "This provider has no models in the catalog.",
+      "viewOnly": "Only organization owners and admins can change provider and model access.",
+      "providerAccess": "Allow provider",
+      "editNote": "Enabling or disabling a model here applies to every provider that offers it. Save to apply.",
+      "selectAll": "Select all",
+      "deselectAll": "Deselect all",
+      "noTraining": "No training",
+      "zdr": "Zero data retention",
+      "safetyOnly": "Safety only",
+      "byokOnlyDescription": "Needs your organization’s own API key for the provider. Your agreement with the provider decides how it handles your data.",
+      "headquarters": "Headquarters: {{country}}",
+      "byokRequired": "BYOK required",
+      "openRouterRequired": "OpenRouter required",
+      "billedByProvider": "Billed by provider",
+      "priceLine": "In {{prompt}} · Out {{completion}}",
+      "regions": "Inference regions: {{regions}}",
+      "descriptionStealth": "Early-access models from providers that have not revealed their identity.",
+      "descriptionRouter": "Routers that pick a model and provider for each request. They only use your other enabled providers."
     }
   },
   "settingsSearch": {

@@ -5328,7 +5328,32 @@
     "autoRoutingModeDescription": "Khetha Ukunemba okuhle kakhulu ngokwedola, Ukunemba okuhle kakhulu, noma Okushibhile kakhulu, noma uthole imodi yelungu ngalinye njengefa.",
     "customRoutersTitle": "Amaroutha angokwezifiso",
     "customRoutersDescription": "Dlulisa izicelo kuqoqo lamamodeli owakhethayo, nesimo sokungena nenqubekela phambili ye-benchmark.",
-    "openAutoRouting": "Vula ukuhlela okuzenzakalelayo"
+    "openAutoRouting": "Vula ukuhlela okuzenzakalelayo",
+    "providerDetails": {
+      "title": "Imininingwane yomhlinzeki",
+      "open": "Bona imininingwane ye-{{provider}}",
+      "loadError": "Imininingwane yomhlinzeki ayikwazanga ukulayishwa",
+      "emptyProviderTitle": "Umhlinzeki akatholakali",
+      "emptyProviderDescription": "Lo mhlinzeki akekho kukhathalogi yamamodeli.",
+      "emptyModelsDescription": "Lo mhlinzeki akanamamodeli kukhathalogi.",
+      "viewOnly": "Abanikazi benhlangano nabalawuli kuphela abangashintsha ukufinyelela komhlinzeki namamodeli.",
+      "providerAccess": "Vumela umhlinzeki",
+      "editNote": "Ukuvula noma ukucisha imodeli lapha kusebenza kuwo wonke umhlinzeki oyinikezayo. Londoloza ukuze kusebenze.",
+      "selectAll": "Khetha konke",
+      "deselectAll": "Susa ukukhetha konke",
+      "noTraining": "Akukho ukuqeqeshwa",
+      "zdr": "Ukungagcinwa kwedatha",
+      "safetyOnly": "Ukuphepha kuphela",
+      "byokOnlyDescription": "Idinga ukhiye we-API wenhlangano yakho womhlinzeki. Isivumelwano sakho nomhlinzeki sinquma ukuthi usiphatha kanjani idatha yakho.",
+      "headquarters": "Indlunkhulu: {{country}}",
+      "byokRequired": "Kudingeka i-BYOK",
+      "openRouterRequired": "Kudingeka i-OpenRouter",
+      "billedByProvider": "Kukhokhiswa umhlinzeki",
+      "priceLine": "Okokufaka {{prompt}} · Okokuphuma {{completion}}",
+      "regions": "Izifunda zokucabanga: {{regions}}",
+      "descriptionStealth": "Amamodeli okufinyelela kusenesikhathi avela kubahlinzeki abangakadaluli ubunikazi babo.",
+      "descriptionRouter": "Amaroutha akhetha imodeli nomhlinzeki weso sicelo ngasinye. Asebenzisa kuphela abanye abahlinzeki bakho abavunyelwe."
+    }
   },
   "settingsSearch": {
     "placeholder": "Sesha okuncamelayo",

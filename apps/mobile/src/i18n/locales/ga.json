@@ -5610,7 +5610,32 @@
     "autoRoutingModeDescription": "Roghnaigh An cruinneas is fearr in aghaidh an dollar, An cruinneas is fearr, nó Is saoire, nó glac le mód gach comhalta mar oidhreacht.",
     "customRoutersTitle": "Ródóirí saincheaptha",
     "customRoutersDescription": "Ródáil iarratais ar fud comhthiomsaithe samhlacha a roghnaíonn tú, le stádas iontrála agus dul chun cinn tagarmharcála.",
-    "openAutoRouting": "Oscail Ródú uathoibríoch"
+    "openAutoRouting": "Oscail Ródú uathoibríoch",
+    "providerDetails": {
+      "title": "Sonraí soláthraí",
+      "open": "Féach ar shonraí do {{provider}}",
+      "loadError": "Níorbh fhéidir sonraí an tsoláthraí a lódáil",
+      "emptyProviderTitle": "Níl an soláthraí ar fáil",
+      "emptyProviderDescription": "Níl an soláthraí seo i gcatalóg na samhlacha.",
+      "emptyModelsDescription": "Níl aon samhail ag an soláthraí seo sa chatalóg.",
+      "viewOnly": "Ní féidir ach le húinéirí agus riarthóirí eagraíochta rochtain ar sholáthraithe agus ar shamhlacha a athrú.",
+      "providerAccess": "Ceadaigh soláthraí",
+      "editNote": "Baineann cumasú nó múchadh samhla anseo le gach soláthraí a thairgeann í. Sábháil chun é a chur i bhfeidhm.",
+      "selectAll": "Roghnaigh gach rud",
+      "deselectAll": "Díroghnaigh gach rud",
+      "noTraining": "Gan oiliúint",
+      "zdr": "Gan aon choinneáil sonraí",
+      "safetyOnly": "Sábháilteacht amháin",
+      "byokOnlyDescription": "Teastaíonn eochair API de chuid d'eagraíochta féin don soláthraí. Cinneann do chomhaontú leis an soláthraí conas a láimhseálann sé do shonraí.",
+      "headquarters": "Ceanncheathrú: {{country}}",
+      "byokRequired": "Teastaíonn BYOK",
+      "openRouterRequired": "Teastaíonn OpenRouter",
+      "billedByProvider": "Billeáilte ag an soláthraí",
+      "priceLine": "Ionchur {{prompt}} · Aschur {{completion}}",
+      "regions": "Réigiúin tátail: {{regions}}",
+      "descriptionStealth": "Samhlacha luathrochtana ó sholáthraithe nár nocht a bhféiniúlacht.",
+      "descriptionRouter": "Ródóirí a roghnaíonn samhail agus soláthraí do gach iarratas. Ní úsáideann siad ach do sholáthraithe cumasaithe eile."
+    }
   },
   "settingsSearch": {
     "placeholder": "Cuardach roghanna",

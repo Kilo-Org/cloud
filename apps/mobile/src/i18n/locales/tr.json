@@ -5328,7 +5328,32 @@
     "autoRoutingModeDescription": "Dolar başına en iyi doğruluk, En iyi doğruluk veya En ucuz seçeneğini belirleyin ya da her üyenin modunu devralın.",
     "customRoutersTitle": "Özel yönlendiriciler",
     "customRoutersDescription": "Seçtiğiniz model havuzu genelinde istekleri yönlendirin; giriş durumu ve kıyaslama ilerlemesi ile birlikte.",
-    "openAutoRouting": "Otomatik yönlendirmeyi aç"
+    "openAutoRouting": "Otomatik yönlendirmeyi aç",
+    "providerDetails": {
+      "title": "Sağlayıcı ayrıntıları",
+      "open": "{{provider}} için ayrıntıları görüntüle",
+      "loadError": "Sağlayıcı ayrıntıları yüklenemedi",
+      "emptyProviderTitle": "Sağlayıcı kullanılamıyor",
+      "emptyProviderDescription": "Bu sağlayıcı model kataloğunda yok.",
+      "emptyModelsDescription": "Bu sağlayıcının katalogda modeli yok.",
+      "viewOnly": "Sağlayıcı ve model erişimini yalnızca kuruluş sahipleri ve yöneticileri değiştirebilir.",
+      "providerAccess": "Sağlayıcıya izin ver",
+      "editNote": "Burada bir modeli etkinleştirmek veya devre dışı bırakmak, onu sunan her sağlayıcı için geçerlidir. Uygulamak için kaydedin.",
+      "selectAll": "Tümünü seç",
+      "deselectAll": "Tümünün seçimini kaldır",
+      "noTraining": "Eğitim yok",
+      "zdr": "Sıfır veri saklama",
+      "safetyOnly": "Yalnızca güvenlik",
+      "byokOnlyDescription": "Sağlayıcı için kuruluşunuzun kendi API anahtarı gerekir. Verilerinizin nasıl işleneceğini sağlayıcıyla yaptığınız anlaşma belirler.",
+      "headquarters": "Merkez: {{country}}",
+      "byokRequired": "BYOK gerekli",
+      "openRouterRequired": "OpenRouter gerekli",
+      "billedByProvider": "Sağlayıcı tarafından faturalandırılır",
+      "priceLine": "Giriş {{prompt}} · Çıkış {{completion}}",
+      "regions": "Çıkarım bölgeleri: {{regions}}",
+      "descriptionStealth": "Kimliğini açıklamayan sağlayıcılardan erken erişimli modeller.",
+      "descriptionRouter": "Her istek için bir model ve sağlayıcı seçen yönlendiriciler. Yalnızca etkin olan diğer sağlayıcılarınızı kullanırlar."
+    }
   },
   "settingsSearch": {
     "placeholder": "Tercih ara",

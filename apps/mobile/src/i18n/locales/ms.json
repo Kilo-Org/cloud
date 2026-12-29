@@ -5242,7 +5242,32 @@
     "autoRoutingModeDescription": "Pilih Ketepatan terbaik bagi setiap dolar, Ketepatan terbaik atau Paling murah, atau warisi mod setiap ahli.",
     "customRoutersTitle": "Penghala tersuai",
     "customRoutersDescription": "Halakan permintaan merentas kumpulan model pilihan anda, dengan status entri dan kemajuan penanda aras.",
-    "openAutoRouting": "Buka penghalaan automatik"
+    "openAutoRouting": "Buka penghalaan automatik",
+    "providerDetails": {
+      "title": "Butiran pembekal",
+      "open": "Lihat butiran untuk {{provider}}",
+      "loadError": "Butiran pembekal tidak dapat dimuatkan",
+      "emptyProviderTitle": "Pembekal tidak tersedia",
+      "emptyProviderDescription": "Pembekal ini tiada dalam katalog model.",
+      "emptyModelsDescription": "Pembekal ini tiada model dalam katalog.",
+      "viewOnly": "Hanya pemilik dan pentadbir organisasi boleh mengubah akses pembekal dan model.",
+      "providerAccess": "Benarkan pembekal",
+      "editNote": "Menghidupkan atau mematikan model di sini terpakai kepada setiap pembekal yang menawarkannya. Simpan untuk menerapkannya.",
+      "selectAll": "Pilih semua",
+      "deselectAll": "Nyahpilih semua",
+      "noTraining": "Tiada latihan",
+      "zdr": "Tiada pengekalan data",
+      "safetyOnly": "Keselamatan sahaja",
+      "byokOnlyDescription": "Memerlukan kunci API organisasi anda sendiri untuk pembekal ini. Perjanjian anda dengan pembekal menentukan cara data anda dikendalikan.",
+      "headquarters": "Ibu pejabat: {{country}}",
+      "byokRequired": "BYOK diperlukan",
+      "openRouterRequired": "OpenRouter diperlukan",
+      "billedByProvider": "Dibilkan oleh pembekal",
+      "priceLine": "Masuk {{prompt}} · Keluar {{completion}}",
+      "regions": "Wilayah inferens: {{regions}}",
+      "descriptionStealth": "Model akses awal daripada pembekal yang belum mendedahkan identiti mereka.",
+      "descriptionRouter": "Penghala yang memilih model dan pembekal untuk setiap permintaan. Ia hanya menggunakan pembekal lain anda yang dihidupkan."
+    }
   },
   "settingsSearch": {
     "placeholder": "Cari keutamaan",

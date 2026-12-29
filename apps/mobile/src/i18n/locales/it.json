@@ -5422,7 +5422,32 @@
     "autoRoutingModeDescription": "Scegli Precisione migliore per costo, Precisione migliore o Più economico, oppure eredita la modalità di ogni membro.",
     "customRoutersTitle": "Router personalizzati",
     "customRoutersDescription": "Instrada le richieste tra un pool di modelli che scegli tu, con lo stato di ogni voce e l'avanzamento del benchmark.",
-    "openAutoRouting": "Apri Instradamento automatico"
+    "openAutoRouting": "Apri Instradamento automatico",
+    "providerDetails": {
+      "title": "Dettagli del fornitore",
+      "open": "Visualizza i dettagli per {{provider}}",
+      "loadError": "Impossibile caricare i dettagli del fornitore",
+      "emptyProviderTitle": "Fornitore non disponibile",
+      "emptyProviderDescription": "Questo fornitore non è nel catalogo dei modelli.",
+      "emptyModelsDescription": "Questo fornitore non ha modelli nel catalogo.",
+      "viewOnly": "Solo i proprietari e gli amministratori dell'organizzazione possono modificare l'accesso a fornitori e modelli.",
+      "providerAccess": "Consenti fornitore",
+      "editNote": "Attivare o disattivare un modello qui si applica a ogni fornitore che lo offre. Salva per applicare.",
+      "selectAll": "Seleziona tutto",
+      "deselectAll": "Deseleziona tutto",
+      "noTraining": "Nessun addestramento",
+      "zdr": "Conservazione dei dati pari a zero",
+      "safetyOnly": "Solo sicurezza",
+      "byokOnlyDescription": "Richiede la chiave API della tua organizzazione per il fornitore. Il tuo accordo con il fornitore decide come gestisce i tuoi dati.",
+      "headquarters": "Sede centrale: {{country}}",
+      "byokRequired": "BYOK obbligatorio",
+      "openRouterRequired": "OpenRouter obbligatorio",
+      "billedByProvider": "Fatturato dal fornitore",
+      "priceLine": "Ingresso {{prompt}} · Uscita {{completion}}",
+      "regions": "Regioni di inferenza: {{regions}}",
+      "descriptionStealth": "Modelli ad accesso anticipato da fornitori che non hanno rivelato la propria identità.",
+      "descriptionRouter": "Router che scelgono un modello e un fornitore per ogni richiesta. Usano solo gli altri tuoi fornitori attivati."
+    }
   },
   "settingsSearch": {
     "placeholder": "Cerca nelle preferenze",

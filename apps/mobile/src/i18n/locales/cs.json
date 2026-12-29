@@ -5516,7 +5516,32 @@
     "autoRoutingModeDescription": "Zvolte Nejlepší přesnost za cenu, Nejvyšší přesnost nebo Nejlevnější, anebo převezměte režim každého člena.",
     "customRoutersTitle": "Vlastní směrovače",
     "customRoutersDescription": "Směrujte požadavky přes fond modelů, který si zvolíte, se stavem jednotlivých položek a průběhem benchmarků.",
-    "openAutoRouting": "Otevřít automatické směrování"
+    "openAutoRouting": "Otevřít automatické směrování",
+    "providerDetails": {
+      "title": "Podrobnosti poskytovatele",
+      "open": "Zobrazit podrobnosti pro {{provider}}",
+      "loadError": "Podrobnosti poskytovatele se nepodařilo načíst",
+      "emptyProviderTitle": "Poskytovatel není k dispozici",
+      "emptyProviderDescription": "Tento poskytovatel není v katalogu modelů.",
+      "emptyModelsDescription": "Tento poskytovatel nemá v katalogu žádné modely.",
+      "viewOnly": "Přístup k poskytovatelům a modelům mohou měnit jen vlastníci a správci organizace.",
+      "providerAccess": "Povolit poskytovatele",
+      "editNote": "Zapnutí nebo vypnutí modelu zde platí pro všechny poskytovatele, kteří ho nabízejí. Uložte změny.",
+      "selectAll": "Vybrat vše",
+      "deselectAll": "Odznačit vše",
+      "noTraining": "Bez trénování",
+      "zdr": "Nulové uchovávání dat",
+      "safetyOnly": "Pouze pro bezpečnost",
+      "byokOnlyDescription": "Vyžaduje vlastní klíč API vaší organizace pro tohoto poskytovatele. O nakládání s vašimi daty rozhoduje smlouva s poskytovatelem.",
+      "headquarters": "Sídlo: {{country}}",
+      "byokRequired": "Vyžaduje se BYOK",
+      "openRouterRequired": "Vyžaduje se OpenRouter",
+      "billedByProvider": "Fakturuje poskytovatel",
+      "priceLine": "Vstup {{prompt}} · Výstup {{completion}}",
+      "regions": "Regiony inference: {{regions}}",
+      "descriptionStealth": "Modely s předběžným přístupem od poskytovatelů, kteří nezveřejnili svou identitu.",
+      "descriptionRouter": "Směrovače, které pro každý požadavek vyberou model a poskytovatele. Používají jen vaše další povolené poskytovatele."
+    }
   },
   "settingsSearch": {
     "placeholder": "Hledat předvolby",

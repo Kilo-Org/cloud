@@ -5328,7 +5328,32 @@
     "autoRoutingModeDescription": "Chọn Độ chính xác tốt nhất trên mỗi đô la, Độ chính xác tốt nhất hoặc Rẻ nhất, hoặc kế thừa chế độ của từng thành viên.",
     "customRoutersTitle": "Bộ định tuyến tùy chỉnh",
     "customRoutersDescription": "Định tuyến yêu cầu qua một nhóm mô hình bạn chọn, kèm trạng thái từng mục và tiến độ benchmark.",
-    "openAutoRouting": "Mở Định tuyến tự động"
+    "openAutoRouting": "Mở Định tuyến tự động",
+    "providerDetails": {
+      "title": "Chi tiết nhà cung cấp",
+      "open": "Xem chi tiết cho {{provider}}",
+      "loadError": "Không thể tải chi tiết nhà cung cấp",
+      "emptyProviderTitle": "Nhà cung cấp không khả dụng",
+      "emptyProviderDescription": "Nhà cung cấp này không có trong danh mục mô hình.",
+      "emptyModelsDescription": "Nhà cung cấp này không có mô hình nào trong danh mục.",
+      "viewOnly": "Chỉ chủ sở hữu và quản trị viên tổ chức mới có thể thay đổi quyền truy cập nhà cung cấp và mô hình.",
+      "providerAccess": "Cho phép nhà cung cấp",
+      "editNote": "Bật hoặc tắt một mô hình ở đây áp dụng cho mọi nhà cung cấp cung cấp mô hình đó. Lưu để áp dụng.",
+      "selectAll": "Chọn tất cả",
+      "deselectAll": "Bỏ chọn tất cả",
+      "noTraining": "Không huấn luyện",
+      "zdr": "Không lưu trữ dữ liệu",
+      "safetyOnly": "Chỉ an toàn",
+      "byokOnlyDescription": "Cần khóa API riêng của tổ chức bạn cho nhà cung cấp. Thỏa thuận của bạn với nhà cung cấp quyết định cách họ xử lý dữ liệu của bạn.",
+      "headquarters": "Trụ sở chính: {{country}}",
+      "byokRequired": "Yêu cầu BYOK",
+      "openRouterRequired": "Yêu cầu OpenRouter",
+      "billedByProvider": "Nhà cung cấp tính phí",
+      "priceLine": "Vào {{prompt}} · Ra {{completion}}",
+      "regions": "Khu vực suy luận: {{regions}}",
+      "descriptionStealth": "Mô hình truy cập sớm từ các nhà cung cấp chưa tiết lộ danh tính.",
+      "descriptionRouter": "Bộ định tuyến chọn một mô hình và nhà cung cấp cho mỗi yêu cầu. Chúng chỉ sử dụng các nhà cung cấp khác đã được bật của bạn."
+    }
   },
   "settingsSearch": {
     "placeholder": "Tìm tùy chọn",

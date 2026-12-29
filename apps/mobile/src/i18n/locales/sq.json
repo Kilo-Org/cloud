@@ -5328,7 +5328,32 @@
     "autoRoutingModeDescription": "Zgjidhni Saktësia më e mirë për dollar, Saktësia më e mirë ose Më e lira, ose trashëgoni mënyrën e secilit anëtar.",
     "customRoutersTitle": "Rrugëzues të personalizuar",
     "customRoutersDescription": "Rrugëzoni kërkesat nëpër një grup modelesh që zgjidhni, me statusin e hyrjes dhe progresin e benchmark-ut.",
-    "openAutoRouting": "Hap Rrugëzimin automatik"
+    "openAutoRouting": "Hap Rrugëzimin automatik",
+    "providerDetails": {
+      "title": "Detajet e ofruesit",
+      "open": "Shiko detajet për {{provider}}",
+      "loadError": "Detajet e ofruesit nuk u ngarkuan dot",
+      "emptyProviderTitle": "Ofruesi nuk është i disponueshëm",
+      "emptyProviderDescription": "Ky ofrues nuk është në katalogun e modeleve.",
+      "emptyModelsDescription": "Ky ofrues nuk ka modele në katalog.",
+      "viewOnly": "Vetëm pronarët dhe administratorët e organizatës mund të ndryshojnë aksesin e ofruesve dhe modeleve.",
+      "providerAccess": "Lejo ofruesin",
+      "editNote": "Aktivizimi ose çaktivizimi i një modeli këtu zbatohet për çdo ofrues që e ofron atë. Ruani për ta zbatuar.",
+      "selectAll": "Zgjidh të gjitha",
+      "deselectAll": "Shqizo të gjitha",
+      "noTraining": "Pa trajnim",
+      "zdr": "Ruajtje zero e të dhënave",
+      "safetyOnly": "Vetëm siguri",
+      "byokOnlyDescription": "Kërkon çelësin tuaj API të organizatës për ofruesin. Marrëveshja juaj me ofruesin përcakton si i trajton të dhënat tuaja.",
+      "headquarters": "Selia: {{country}}",
+      "byokRequired": "Kërkohet BYOK",
+      "openRouterRequired": "Kërkohet OpenRouter",
+      "billedByProvider": "Faturuar nga ofruesi",
+      "priceLine": "Hyrje {{prompt}} · Dalje {{completion}}",
+      "regions": "Rajonet e inferencës: {{regions}}",
+      "descriptionStealth": "Modele me akses të hershëm nga ofrues që nuk e kanë zbuluar identitetin e tyre.",
+      "descriptionRouter": "Rrugëzues që zgjedhin një model dhe ofrues për çdo kërkesë. Përdorin vetëm ofruesit tuaj të tjerë të aktivizuar."
+    }
   },
   "settingsSearch": {
     "placeholder": "Kërkim preferencash",

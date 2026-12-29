@@ -5422,7 +5422,32 @@
     "autoRoutingModeDescription": "Izaberite Najbolja tačnost po ceni, Najbolja tačnost ili Najjeftinije, ili nasledite način svakog člana.",
     "customRoutersTitle": "Prilagođeni ruteri",
     "customRoutersDescription": "Usmeravajte zahteve kroz grupu modela koju izaberete, uz status ulaza i napredak benčmarka.",
-    "openAutoRouting": "Otvori automatsko usmeravanje"
+    "openAutoRouting": "Otvori automatsko usmeravanje",
+    "providerDetails": {
+      "title": "Detalji pružaoca",
+      "open": "Prikaži detalje za {{provider}}",
+      "loadError": "Detalji pružaoca nisu mogli da se učitaju",
+      "emptyProviderTitle": "Pružalac nije dostupan",
+      "emptyProviderDescription": "Ovaj pružalac nije u katalogu modela.",
+      "emptyModelsDescription": "Ovaj pružalac nema nijedan model u katalogu.",
+      "viewOnly": "Samo vlasnici i administratori organizacije mogu da menjaju pristup pružaocima i modelima.",
+      "providerAccess": "Dozvoli pružaoca",
+      "editNote": "Uključivanje ili isključivanje modela ovde primenjuje se na svakog pružaoca koji ga nudi. Sačuvajte da biste primenili.",
+      "selectAll": "Izaberi sve",
+      "deselectAll": "Poništi sve",
+      "noTraining": "Bez obuke",
+      "zdr": "Bez zadržavanja podataka",
+      "safetyOnly": "Samo bezbednost",
+      "byokOnlyDescription": "Potreban je sopstveni API ključ vaše organizacije za ovog pružaoca. Vaš ugovor sa pružaocem određuje kako postupa sa vašim podacima.",
+      "headquarters": "Sedište: {{country}}",
+      "byokRequired": "Potreban BYOK",
+      "openRouterRequired": "Potreban OpenRouter",
+      "billedByProvider": "Naplaćuje pružalac",
+      "priceLine": "Ulaz {{prompt}} · Izlaz {{completion}}",
+      "regions": "Regioni izvršavanja: {{regions}}",
+      "descriptionStealth": "Modeli sa ranim pristupom od pružalaca koji nisu otkrili svoj identitet.",
+      "descriptionRouter": "Ruteri koji biraju model i pružaoca za svaki zahtev. Koriste samo vaše druge uključene pružaoce."
+    }
   },
   "settingsSearch": {
     "placeholder": "Pretraga podešavanja",

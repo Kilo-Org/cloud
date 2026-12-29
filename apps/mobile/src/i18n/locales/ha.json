@@ -5328,7 +5328,32 @@
     "autoRoutingModeDescription": "Zaɓi Mafi kyawun daidaito kowane dala, Mafi kyawun daidaito, ko Mafi arha, ko kuma karɓi yanayin kowane memba.",
     "customRoutersTitle": "Masu tura na musamman",
     "customRoutersDescription": "Tura buƙatu a cikin tarin samfuran da ka zaɓa, tare da matsayin shigarwa da ci gaban ma'auni.",
-    "openAutoRouting": "Buɗe Tura ta atomatik"
+    "openAutoRouting": "Buɗe Tura ta atomatik",
+    "providerDetails": {
+      "title": "Bayanin mai bayarwa",
+      "open": "Duba bayanin {{provider}}",
+      "loadError": "Ba a iya loda bayanin mai bayarwa ba",
+      "emptyProviderTitle": "Babu mai bayarwa",
+      "emptyProviderDescription": "Wannan mai bayarwa ba ya cikin kundin samfura.",
+      "emptyModelsDescription": "Wannan mai bayarwa ba shi da samfuri a cikin kundin samfura.",
+      "viewOnly": "Masu ƙungiya da masu gudanarwa ne kawai za su iya canza damar mai bayarwa da samfuri.",
+      "providerAccess": "Ba da izini ga mai bayarwa",
+      "editNote": "Kunna ko kashe samfuri a nan yana shafar kowane mai bayarwa da ke bayar da shi. Ajiye don aiwatarwa.",
+      "selectAll": "Zaɓi duka",
+      "deselectAll": "Cire zaɓin duka",
+      "noTraining": "Babu horo",
+      "zdr": "Babu riƙe bayanai",
+      "safetyOnly": "Tsaro kawai",
+      "byokOnlyDescription": "Yana buƙatar maɓallin API na ƙungiyarka ga mai bayarwa. Yarjejeniyarka da mai bayarwa ce ke ƙayyade yadda yake sarrafa bayananka.",
+      "headquarters": "Hedkwata: {{country}}",
+      "byokRequired": "Ana buƙatar BYOK",
+      "openRouterRequired": "Ana buƙatar OpenRouter",
+      "billedByProvider": "Mai bayarwa ne ke yin lissafin kuɗi",
+      "priceLine": "Shiga {{prompt}} · Fita {{completion}}",
+      "regions": "Yankunan yin hasashe: {{regions}}",
+      "descriptionStealth": "Samfuran farkon shiga daga masu bayarwa waɗanda ba su bayyana ainihinsu ba.",
+      "descriptionRouter": "Masu tura waɗanda ke zaɓar samfuri da mai bayarwa ga kowace buƙata. Suna amfani da sauran masu bayarwa da aka kunna kawai."
+    }
   },
   "settingsSearch": {
     "placeholder": "Nemo zaɓuɓɓuka",

@@ -5328,7 +5328,32 @@
     "autoRoutingModeDescription": "Safidio ny Fahitsiana tsara indrindra isaky ny dolara, Fahitsiana tsara indrindra, na Mora indrindra, na mandova ny fomba an'ny mpikambana tsirairay.",
     "customRoutersTitle": "Lalana namboarina",
     "customRoutersDescription": "Ampandehano ny fangatahana amin'ny vondron'ny modely nofidinao, miaraka amin'ny satahidin'ny fidirana sy ny fandrosoan'ny benchmark.",
-    "openAutoRouting": "Sokafy ny fandefasana mandeha ho azy"
+    "openAutoRouting": "Sokafy ny fandefasana mandeha ho azy",
+    "providerDetails": {
+      "title": "Antsipiriany momba ny mpamatsy",
+      "open": "Jereo ny antsipirian'ny {{provider}}",
+      "loadError": "Tsy afaka nampiditra ny antsipirian'ny mpamatsy",
+      "emptyProviderTitle": "Tsy misy mpamatsy",
+      "emptyProviderDescription": "Tsy ao anatin'ny katalaogin'ny modely ity mpamatsy ity.",
+      "emptyModelsDescription": "Tsy manana modely ao amin'ny katalaogy ity mpamatsy ity.",
+      "viewOnly": "Ny tompon'ny fikambanana sy ny mpitantana ihany no afaka manova ny fahazoan-dàlana amin'ny mpamatsy sy ny modely.",
+      "providerAccess": "Avelao ny mpamatsy",
+      "editNote": "Ny fampandehanana na famonoana modely eto dia mihatra amin'ny mpamatsy rehetra manolotra azy. Tehirizo mba hampiharina.",
+      "selectAll": "Safidio daholo",
+      "deselectAll": "Esory ny safidy rehetra",
+      "noTraining": "Tsy misy fanofanana",
+      "zdr": "Tsy fitahirizana angona",
+      "safetyOnly": "Fiarovana ihany",
+      "byokOnlyDescription": "Mila ny fanalahidin'ny API an'ny fikambananao ho an'ny mpamatsy. Ny fifanarahana amin'ny mpamatsy no mamaritra ny fomba itantanany ny angonanao.",
+      "headquarters": "Foibe: {{country}}",
+      "byokRequired": "Ilaina ny BYOK",
+      "openRouterRequired": "Ilaina ny OpenRouter",
+      "billedByProvider": "Ny mpamatsy no manao faktiora",
+      "priceLine": "Mpiditra {{prompt}} · Mivoaka {{completion}}",
+      "regions": "Faritra fanodinana: {{regions}}",
+      "descriptionStealth": "Modely fidirana aloha avy amin'ny mpamatsy tsy mbola nanambara ny maha-izy azy.",
+      "descriptionRouter": "Mpandefa izay mifidy modely sy mpamatsy isaky ny fangatahana. Tsy mampiasa afa-tsy ireo mpamatsy hafa efa avelanao hiasa izy ireo."
+    }
   },
   "settingsSearch": {
     "placeholder": "Karohy ny safidy",

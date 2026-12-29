@@ -5328,7 +5328,32 @@
     "autoRoutingModeDescription": "Kies Beste akkuraatheid per dollar, Beste akkuraatheid of Goedkoopste, of erf elke lid se modus.",
     "customRoutersTitle": "Pasgemaakte roeters",
     "customRoutersDescription": "Roeteer versoeke oor 'n poel modelle wat jy kies, met inskrywingsstatus en maatstafvordering.",
-    "openAutoRouting": "Maak Outomatiese roetering oop"
+    "openAutoRouting": "Maak Outomatiese roetering oop",
+    "providerDetails": {
+      "title": "Verskafferbesonderhede",
+      "open": "Bekyk besonderhede vir {{provider}}",
+      "loadError": "Verskafferbesonderhede kon nie laai nie",
+      "emptyProviderTitle": "Verskaffer nie beskikbaar nie",
+      "emptyProviderDescription": "Hierdie verskaffer is nie in die modelkatalogus nie.",
+      "emptyModelsDescription": "Hierdie verskaffer het geen modelle in die katalogus nie.",
+      "viewOnly": "Slegs organisasie-eienaars en -administrateurs kan verskaffer- en modeltoegang verander.",
+      "providerAccess": "Laat verskaffer toe",
+      "editNote": "As jy 'n model hier aanskakel of afskakel, geld dit vir elke verskaffer wat dit bied. Stoor om toe te pas.",
+      "selectAll": "Kies alles",
+      "deselectAll": "Ontkies alles",
+      "noTraining": "Geen opleiding",
+      "zdr": "Nul databewaring",
+      "safetyOnly": "Slegs veiligheid",
+      "byokOnlyDescription": "Benodig jou organisasie se eie API-sleutel vir die verskaffer. Jou ooreenkoms met die verskaffer bepaal hoe dit jou data hanteer.",
+      "headquarters": "Hoofkantoor: {{country}}",
+      "byokRequired": "BYOK vereis",
+      "openRouterRequired": "OpenRouter vereis",
+      "billedByProvider": "Gefaktureer deur verskaffer",
+      "priceLine": "In {{prompt}} · Uit {{completion}}",
+      "regions": "Inferensiestreke: {{regions}}",
+      "descriptionStealth": "Vroeëtoegang-modelle van verskaffers wat nie hul identiteit bekend gemaak het nie.",
+      "descriptionRouter": "Roeters wat vir elke versoek 'n model en verskaffer kies. Hulle gebruik slegs jou ander aangeskakelde verskaffers."
+    }
   },
   "settingsSearch": {
     "placeholder": "Soek voorkeure",

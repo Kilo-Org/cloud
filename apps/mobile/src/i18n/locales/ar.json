@@ -5704,7 +5704,32 @@
     "autoRoutingModeDescription": "اختر Best accuracy per dollar أو Best accuracy أو Cheapest، أو ورّث وضع كل عضو.",
     "customRoutersTitle": "الموجّهات المخصصة",
     "customRoutersDescription": "وجّه الطلبات عبر مجموعة من النماذج تختارها، مع حالة الإدخال وتقدّم القياس المرجعي.",
-    "openAutoRouting": "فتح التوجيه التلقائي"
+    "openAutoRouting": "فتح التوجيه التلقائي",
+    "providerDetails": {
+      "title": "تفاصيل المزوّد",
+      "open": "عرض تفاصيل {{provider}}",
+      "loadError": "تعذّر تحميل تفاصيل المزوّد",
+      "emptyProviderTitle": "المزوّد غير متاح",
+      "emptyProviderDescription": "هذا المزوّد ليس في كتالوج النماذج.",
+      "emptyModelsDescription": "لا توجد نماذج لهذا المزوّد في الكتالوج.",
+      "viewOnly": "يمكن لمالكي المؤسسة ومشرفيها فقط تغيير الوصول إلى المزوّدين والنماذج.",
+      "providerAccess": "السماح بالمزوّد",
+      "editNote": "تفعيل نموذج أو تعطيله هنا يُطبَّق على كل مزوّد يقدّمه. احفظ لتطبيق التغييرات.",
+      "selectAll": "تحديد الكل",
+      "deselectAll": "إلغاء تحديد الكل",
+      "noTraining": "بلا تدريب",
+      "zdr": "عدم الاحتفاظ بالبيانات",
+      "safetyOnly": "الأمان فقط",
+      "byokOnlyDescription": "يتطلب مفتاح API الخاص بمؤسستك لهذا المزوّد. تحدد اتفاقيتك مع المزوّد كيفية تعامله مع بياناتك.",
+      "headquarters": "المقر الرئيسي: {{country}}",
+      "byokRequired": "يتطلب BYOK",
+      "openRouterRequired": "يتطلب OpenRouter",
+      "billedByProvider": "الفوترة من المزوّد",
+      "priceLine": "إدخال {{prompt}} · إخراج {{completion}}",
+      "regions": "مناطق الاستدلال: {{regions}}",
+      "descriptionStealth": "نماذج وصول مبكر من مزوّدين لم يكشفوا عن هويتهم.",
+      "descriptionRouter": "موجّهات تختار نموذجًا ومزوّدًا لكل طلب. لا تستخدم إلا مزوّديك الآخرين المفعّلين."
+    }
   },
   "settingsSearch": {
     "placeholder": "البحث في الإعدادات",

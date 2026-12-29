@@ -5422,7 +5422,32 @@
     "autoRoutingModeDescription": "Tria Millor precisió per dòlar, Millor precisió o El més barat, o hereta el mode de cada membre.",
     "customRoutersTitle": "Encaminadors personalitzats",
     "customRoutersDescription": "Encamina les sol·licituds a través d'un conjunt de models que triïs, amb l'estat de l'entrada i el progrés del benchmark.",
-    "openAutoRouting": "Obre l'encaminament automàtic"
+    "openAutoRouting": "Obre l'encaminament automàtic",
+    "providerDetails": {
+      "title": "Detalls del proveïdor",
+      "open": "Mostra els detalls de {{provider}}",
+      "loadError": "No s'han pogut carregar els detalls del proveïdor",
+      "emptyProviderTitle": "Proveïdor no disponible",
+      "emptyProviderDescription": "Aquest proveïdor no és al catàleg de models.",
+      "emptyModelsDescription": "Aquest proveïdor no té cap model al catàleg.",
+      "viewOnly": "Només els propietaris i els administradors de l'organització poden canviar l'accés als proveïdors i als models.",
+      "providerAccess": "Permet el proveïdor",
+      "editNote": "Activar o desactivar un model aquí s'aplica a tots els proveïdors que l'ofereixen. Desa per aplicar-ho.",
+      "selectAll": "Selecciona-ho tot",
+      "deselectAll": "Desselecciona-ho tot",
+      "noTraining": "Sense entrenament",
+      "zdr": "Retenció de dades zero",
+      "safetyOnly": "Només seguretat",
+      "byokOnlyDescription": "Cal la clau API pròpia de la teva organització per al proveïdor. El teu acord amb el proveïdor decideix com gestiona les teves dades.",
+      "headquarters": "Seu: {{country}}",
+      "byokRequired": "Cal BYOK",
+      "openRouterRequired": "Cal OpenRouter",
+      "billedByProvider": "Facturat pel proveïdor",
+      "priceLine": "Entrada {{prompt}} · Sortida {{completion}}",
+      "regions": "Regions d'inferència: {{regions}}",
+      "descriptionStealth": "Models d'accés anticipat de proveïdors que no han revelat la seva identitat.",
+      "descriptionRouter": "Encaminadors que trien un model i un proveïdor per a cada sol·licitud. Només fan servir els altres proveïdors que tens activats."
+    }
   },
   "settingsSearch": {
     "placeholder": "Cerca a les preferències",

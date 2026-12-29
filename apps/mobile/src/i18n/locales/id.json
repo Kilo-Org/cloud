@@ -5244,7 +5244,32 @@
     "autoRoutingModeDescription": "Pilih Akurasi terbaik per dolar, Akurasi terbaik, atau Termurah, atau warisi mode setiap anggota.",
     "customRoutersTitle": "Perute kustom",
     "customRoutersDescription": "Rutekan permintaan melalui kumpulan model yang Anda pilih, dengan status entri dan kemajuan benchmark.",
-    "openAutoRouting": "Buka Perutean otomatis"
+    "openAutoRouting": "Buka Perutean otomatis",
+    "providerDetails": {
+      "title": "Detail penyedia",
+      "open": "Lihat detail untuk {{provider}}",
+      "loadError": "Detail penyedia tidak dapat dimuat",
+      "emptyProviderTitle": "Penyedia tidak tersedia",
+      "emptyProviderDescription": "Penyedia ini tidak ada di katalog model.",
+      "emptyModelsDescription": "Penyedia ini tidak memiliki model di katalog.",
+      "viewOnly": "Hanya pemilik dan admin organisasi yang dapat mengubah akses penyedia dan model.",
+      "providerAccess": "Izinkan penyedia",
+      "editNote": "Mengaktifkan atau menonaktifkan model di sini berlaku untuk setiap penyedia yang menawarkannya. Simpan untuk menerapkan.",
+      "selectAll": "Pilih semua",
+      "deselectAll": "Batalkan pilihan semua",
+      "noTraining": "Tanpa pelatihan",
+      "zdr": "Retensi data nol",
+      "safetyOnly": "Hanya keamanan",
+      "byokOnlyDescription": "Memerlukan kunci API milik organisasi Anda untuk penyedia tersebut. Perjanjian Anda dengan penyedia menentukan cara penyedia menangani data Anda.",
+      "headquarters": "Kantor pusat: {{country}}",
+      "byokRequired": "BYOK diperlukan",
+      "openRouterRequired": "OpenRouter diperlukan",
+      "billedByProvider": "Ditagih oleh penyedia",
+      "priceLine": "Masuk {{prompt}} · Keluar {{completion}}",
+      "regions": "Wilayah inferensi: {{regions}}",
+      "descriptionStealth": "Model akses awal dari penyedia yang belum mengungkapkan identitasnya.",
+      "descriptionRouter": "Perute yang memilih model dan penyedia untuk setiap permintaan. Mereka hanya menggunakan penyedia lain yang Anda aktifkan."
+    }
   },
   "settingsSearch": {
     "placeholder": "Cari preferensi",

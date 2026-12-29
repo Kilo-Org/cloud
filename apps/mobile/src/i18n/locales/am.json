@@ -5328,7 +5328,32 @@
     "autoRoutingModeDescription": "በዶላር ምርጥ ትክክለኛነትን፣ ምርጥ ትክክለኛነትን ወይም በጣም ርካሽን ይምረጡ፣ ወይም የእያንዳንዱን አባል ሁነታ ይውረሱ።",
     "customRoutersTitle": "ብጁ ራውተሮች",
     "customRoutersDescription": "ጥያቄዎችን በመረጡት የሞዴሎች ስብስብ ላይ ያዘዋውሩ፣ ከመግቢያ ሁኔታ እና ከቤንችማርክ ሂደት ጋር።",
-    "openAutoRouting": "ራስ-ሰር ማዘዋወርን ክፈት"
+    "openAutoRouting": "ራስ-ሰር ማዘዋወርን ክፈት",
+    "providerDetails": {
+      "title": "የአቅራቢ ዝርዝሮች",
+      "open": "የ{{provider}} ዝርዝሮችን ይመልከቱ",
+      "loadError": "የአቅራቢ ዝርዝሮችን መጫን አልተቻለም",
+      "emptyProviderTitle": "አቅራቢው አይገኝም",
+      "emptyProviderDescription": "ይህ አቅራቢ በሞዴል ካታሎግ ውስጥ የለም።",
+      "emptyModelsDescription": "ይህ አቅራቢ በካታሎግ ውስጥ ሞዴሎች የሉትም።",
+      "viewOnly": "የአቅራቢ እና የሞዴል መዳረሻን መቀየር የሚችሉት የድርጅቱ ባለቤቶች እና አስተዳዳሪዎች ብቻ ናቸው።",
+      "providerAccess": "አቅራቢውን ፍቀድ",
+      "editNote": "እዚህ ሞዴልን ማብራት ወይም ማጥፋት ለሚያቀርቡት አቅራቢዎች ሁሉ ይተገበራል። ለመተግበር ያስቀምጡ።",
+      "selectAll": "ሁሉንም ምረጥ",
+      "deselectAll": "ሁሉንም ምርጫ አንሳ",
+      "noTraining": "ስልጠና የለም",
+      "zdr": "ዜሮ የውሂብ ማቆየት",
+      "safetyOnly": "ለደህንነት ብቻ",
+      "byokOnlyDescription": "ለአቅራቢው የድርጅትዎ የራሱ የAPI ቁልፍ ያስፈልጋል። ከአቅራቢው ጋር ያለዎት ስምምነት ውሂብዎን እንዴት እንደሚይዝ ይወስናል።",
+      "headquarters": "ዋና መሥሪያ ቤት፦ {{country}}",
+      "byokRequired": "BYOK ያስፈልጋል",
+      "openRouterRequired": "OpenRouter ያስፈልጋል",
+      "billedByProvider": "በአቅራቢው ይከፈላል",
+      "priceLine": "ግብዓት {{prompt}} · ውጤት {{completion}}",
+      "regions": "የኢንፈረንስ ክልሎች፦ {{regions}}",
+      "descriptionStealth": "ማንነታቸውን ያልገለጡ አቅራቢዎች የሚያቀርቡት ቅድመ መዳረሻ ሞዴሎች።",
+      "descriptionRouter": "ለእያንዳንዱ ጥያቄ ሞዴል እና አቅራቢ የሚመርጡ ራውተሮች። እነሱ የእርስዎን ሌሎች የነቁ አቅራቢዎች ብቻ ይጠቀማሉ።"
+    }
   },
   "settingsSearch": {
     "placeholder": "የምርጫዎች ፍለጋ",

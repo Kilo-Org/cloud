@@ -5328,7 +5328,32 @@
     "autoRoutingModeDescription": "Wähle Beste Genauigkeit pro Dollar, Beste Genauigkeit oder Günstigste, oder übernimm den Modus jedes Mitglieds.",
     "customRoutersTitle": "Benutzerdefinierte Router",
     "customRoutersDescription": "Leite Anfragen über einen Pool selbst gewählter Modelle weiter, mit Eintragsstatus und Benchmark-Fortschritt.",
-    "openAutoRouting": "Auto-Routing öffnen"
+    "openAutoRouting": "Auto-Routing öffnen",
+    "providerDetails": {
+      "title": "Anbieterdetails",
+      "open": "Details für {{provider}} anzeigen",
+      "loadError": "Anbieterdetails konnten nicht geladen werden",
+      "emptyProviderTitle": "Anbieter nicht verfügbar",
+      "emptyProviderDescription": "Dieser Anbieter ist nicht im Modellkatalog enthalten.",
+      "emptyModelsDescription": "Dieser Anbieter hat keine Modelle im Katalog.",
+      "viewOnly": "Nur Inhaber und Admins der Organisation können den Anbieter- und Modellzugriff ändern.",
+      "providerAccess": "Anbieter zulassen",
+      "editNote": "Das Aktivieren oder Deaktivieren eines Modells hier gilt für jeden Anbieter, der es anbietet. Zum Übernehmen speichern.",
+      "selectAll": "Alle auswählen",
+      "deselectAll": "Alle abwählen",
+      "noTraining": "Kein Training",
+      "zdr": "Keine Datenaufbewahrung",
+      "safetyOnly": "Nur Sicherheit",
+      "byokOnlyDescription": "Erfordert einen eigenen API-Schlüssel deiner Organisation für den Anbieter. Deine Vereinbarung mit dem Anbieter bestimmt, wie er mit deinen Daten umgeht.",
+      "headquarters": "Hauptsitz: {{country}}",
+      "byokRequired": "BYOK erforderlich",
+      "openRouterRequired": "OpenRouter erforderlich",
+      "billedByProvider": "Abrechnung durch den Anbieter",
+      "priceLine": "Eingabe {{prompt}} · Ausgabe {{completion}}",
+      "regions": "Inferenzregionen: {{regions}}",
+      "descriptionStealth": "Early-Access-Modelle von Anbietern, die ihre Identität nicht offengelegt haben.",
+      "descriptionRouter": "Router, die für jede Anfrage ein Modell und einen Anbieter auswählen. Sie verwenden nur deine anderen aktivierten Anbieter."
+    }
   },
   "settingsSearch": {
     "placeholder": "Einstellungen suchen",

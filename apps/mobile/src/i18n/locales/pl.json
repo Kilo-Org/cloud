@@ -5516,7 +5516,32 @@
     "autoRoutingModeDescription": "Wybierz opcję Najlepsza dokładność na dolara, Najlepsza dokładność lub Najtaniej, albo dziedzicz tryb każdego członka.",
     "customRoutersTitle": "Niestandardowe routery",
     "customRoutersDescription": "Kieruj żądania przez wybraną pulę modeli, ze statusem wpisów i postępem benchmarku.",
-    "openAutoRouting": "Otwórz automatyczne kierowanie"
+    "openAutoRouting": "Otwórz automatyczne kierowanie",
+    "providerDetails": {
+      "title": "Szczegóły dostawcy",
+      "open": "Wyświetl szczegóły dla {{provider}}",
+      "loadError": "Nie udało się załadować szczegółów dostawcy",
+      "emptyProviderTitle": "Dostawca niedostępny",
+      "emptyProviderDescription": "Tego dostawcy nie ma w katalogu modeli.",
+      "emptyModelsDescription": "Ten dostawca nie ma modeli w katalogu.",
+      "viewOnly": "Tylko właściciele i administratorzy organizacji mogą zmieniać dostęp do dostawców i modeli.",
+      "providerAccess": "Zezwól na dostawcę",
+      "editNote": "Włączenie lub wyłączenie modelu tutaj dotyczy każdego dostawcy, który go oferuje. Zapisz, aby zastosować.",
+      "selectAll": "Zaznacz wszystko",
+      "deselectAll": "Odznacz wszystko",
+      "noTraining": "Bez trenowania",
+      "zdr": "Zero retencji danych",
+      "safetyOnly": "Tylko bezpieczeństwo",
+      "byokOnlyDescription": "Wymaga własnego klucza API Twojej organizacji dla dostawcy. Umowa z dostawcą określa, jak przetwarza Twoje dane.",
+      "headquarters": "Siedziba: {{country}}",
+      "byokRequired": "Wymagany BYOK",
+      "openRouterRequired": "Wymagany OpenRouter",
+      "billedByProvider": "Rozliczane przez dostawcę",
+      "priceLine": "Wejście {{prompt}} · Wyjście {{completion}}",
+      "regions": "Regiony wnioskowania: {{regions}}",
+      "descriptionStealth": "Modele z wczesnego dostępu od dostawców, którzy nie ujawnili swojej tożsamości.",
+      "descriptionRouter": "Routery, które wybierają model i dostawcę dla każdego żądania. Korzystają tylko z Twoich innych włączonych dostawców."
+    }
   },
   "settingsSearch": {
     "placeholder": "Szukaj w preferencjach",

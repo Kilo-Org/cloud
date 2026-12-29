@@ -5241,7 +5241,32 @@
     "autoRoutingModeDescription": "選擇「每美元最佳準確度」、「最佳準確度」或「最便宜」，或沿用各成員的模式。",
     "customRoutersTitle": "自訂路由器",
     "customRoutersDescription": "將請求路由至您選擇的模型池，並顯示項目狀態與基準測試進度。",
-    "openAutoRouting": "開啟自動路由"
+    "openAutoRouting": "開啟自動路由",
+    "providerDetails": {
+      "title": "供應商詳細資訊",
+      "open": "檢視 {{provider}} 的詳細資訊",
+      "loadError": "無法載入供應商詳細資訊",
+      "emptyProviderTitle": "供應商無法使用",
+      "emptyProviderDescription": "此供應商不在模型目錄中。",
+      "emptyModelsDescription": "此供應商在目錄中沒有模型。",
+      "viewOnly": "只有組織擁有者與管理員可以變更供應商與模型的存取權。",
+      "providerAccess": "允許供應商",
+      "editNote": "在此啟用或停用模型會套用至提供該模型的每個供應商。儲存以套用。",
+      "selectAll": "全選",
+      "deselectAll": "取消全選",
+      "noTraining": "不用於訓練",
+      "zdr": "零資料保留",
+      "safetyOnly": "僅限安全",
+      "byokOnlyDescription": "需要您組織自己的供應商 API 金鑰。您與供應商的協議決定對方如何處理您的資料。",
+      "headquarters": "總部：{{country}}",
+      "byokRequired": "需要 BYOK",
+      "openRouterRequired": "需要 OpenRouter",
+      "billedByProvider": "由供應商計費",
+      "priceLine": "輸入 {{prompt}} · 輸出 {{completion}}",
+      "regions": "推論區域：{{regions}}",
+      "descriptionStealth": "來自尚未揭露身分的供應商之搶先體驗模型。",
+      "descriptionRouter": "路由器會為每項請求挑選模型與供應商。它們只會使用您其他已啟用的供應商。"
+    }
   },
   "settingsSearch": {
     "placeholder": "搜尋偏好設定",

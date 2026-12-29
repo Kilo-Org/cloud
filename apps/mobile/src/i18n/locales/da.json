@@ -5328,7 +5328,32 @@
     "autoRoutingModeDescription": "Vælg Bedste nøjagtighed pr. dollar, Bedste nøjagtighed eller Billigste, eller nedarv hvert medlems tilstand.",
     "customRoutersTitle": "Brugerdefinerede routere",
     "customRoutersDescription": "Diriger anmodninger på tværs af en pulje af modeller, du vælger, med status for indgange og benchmark-fremskridt.",
-    "openAutoRouting": "Åbn Auto-routing"
+    "openAutoRouting": "Åbn Auto-routing",
+    "providerDetails": {
+      "title": "Udbyderdetaljer",
+      "open": "Se detaljer for {{provider}}",
+      "loadError": "Udbyderdetaljerne kunne ikke indlæses",
+      "emptyProviderTitle": "Udbyderen er ikke tilgængelig",
+      "emptyProviderDescription": "Denne udbyder findes ikke i modelkataloget.",
+      "emptyModelsDescription": "Denne udbyder har ingen modeller i kataloget.",
+      "viewOnly": "Kun organisationens ejere og administratorer kan ændre adgangen til udbydere og modeller.",
+      "providerAccess": "Tillad udbyder",
+      "editNote": "Når du slår en model til eller fra her, gælder det for alle udbydere, der tilbyder den. Gem for at anvende ændringerne.",
+      "selectAll": "Vælg alle",
+      "deselectAll": "Fravælg alle",
+      "noTraining": "Ingen træning",
+      "zdr": "Nul datalagring",
+      "safetyOnly": "Kun sikkerhed",
+      "byokOnlyDescription": "Kræver din organisations egen API-nøgle til udbyderen. Din aftale med udbyderen afgør, hvordan den håndterer dine data.",
+      "headquarters": "Hovedkvarter: {{country}}",
+      "byokRequired": "BYOK påkrævet",
+      "openRouterRequired": "OpenRouter påkrævet",
+      "billedByProvider": "Faktureres af udbyderen",
+      "priceLine": "Ind {{prompt}} · Ud {{completion}}",
+      "regions": "Inferensregioner: {{regions}}",
+      "descriptionStealth": "Tidligt tilgængelige modeller fra udbydere, der ikke har afsløret deres identitet.",
+      "descriptionRouter": "Routere, der vælger en model og udbyder for hver anmodning. De bruger kun dine andre aktiverede udbydere."
+    }
   },
   "settingsSearch": {
     "placeholder": "Søg efter indstillinger",

@@ -5246,7 +5246,32 @@
     "autoRoutingModeDescription": "Họrọ Nkenke kachasị mma kwa dollar, Nkenke kachasị mma, ma ọ bụ Kachasị ọnụ ala, ma ọ bụ keta ụdị onye otu ọ bụla.",
     "customRoutersTitle": "Rọta ahaziri ahazi",
     "customRoutersDescription": "Na-ebuga arịrịọ n'ofe otu ihe nlere ị họọrọ, yana ọnọdụ ntinye na ọganihu benchmark.",
-    "openAutoRouting": "Mepee Ntụgharị ụzọ akpaaka"
+    "openAutoRouting": "Mepee Ntụgharị ụzọ akpaaka",
+    "providerDetails": {
+      "title": "Nkọwa onye na-enye ọrụ",
+      "open": "Lee nkọwa maka {{provider}}",
+      "loadError": "Enweghị ike ibudata nkọwa onye na-enye ọrụ",
+      "emptyProviderTitle": "Onye na-enye ọrụ adịghị",
+      "emptyProviderDescription": "Onye na-enye ọrụ a anọghị na katalọgụ ihe nlere.",
+      "emptyModelsDescription": "Onye na-enye ọrụ a enweghị ihe nlere na katalọgụ.",
+      "viewOnly": "Naanị ndị nwe nzukọ na ndị nchịkwa nwere ike ịgbanwe ohere onye na-enye ọrụ na ihe nlere.",
+      "providerAccess": "Kwe ka onye na-enye ọrụ",
+      "editNote": "Ịgbanye ma ọ bụ ịgbanyụ ihe nlere ebe a na-emetụta onye na-enye ọrụ ọ bụla nke na-enye ya. Chekwaa iji tinye n'ọrụ.",
+      "selectAll": "Họrọ ihe niile",
+      "deselectAll": "Wepụ ihe niile ahọpụtara",
+      "noTraining": "Enweghị ọzụzụ",
+      "zdr": "Enweghị ndebe data",
+      "safetyOnly": "Naanị nchekwa",
+      "byokOnlyDescription": "Ọ chọrọ igodo API nke nzukọ gị maka onye na-enye ọrụ ahụ. Nkwekọrịta gị na onye na-enye ọrụ na-ekpebi otú ọ na-ejizi data gị.",
+      "headquarters": "Isi ụlọ ọrụ: {{country}}",
+      "byokRequired": "A chọrọ BYOK",
+      "openRouterRequired": "A chọrọ OpenRouter",
+      "billedByProvider": "A na-akwụ ụgwọ site n'onye na-enye ọrụ",
+      "priceLine": "Ntinye {{prompt}} · Mmepụta {{completion}}",
+      "regions": "Mpaghara ntule: {{regions}}",
+      "descriptionStealth": "Ihe nlere nnweta mbụ sitere na ndị na-enye ọrụ na-ekpughebeghị onwe ha.",
+      "descriptionRouter": "Ndị na-eduzi ụzọ na-ahọpụta ihe nlere na onye na-enye ọrụ maka arịrịọ ọ bụla. Ha na-eji naanị ndị na-enye ọrụ gị ndị ọzọ agbanyere."
+    }
   },
   "settingsSearch": {
     "placeholder": "Chọọ Mmasị",

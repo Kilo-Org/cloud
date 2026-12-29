@@ -5422,7 +5422,32 @@
     "autoRoutingModeDescription": "Izvēlieties Labākā precizitāte par dolāru, Labākā precizitāte vai Lētākais, vai pārmantojiet katra dalībnieka režīmu.",
     "customRoutersTitle": "Pielāgotie maršrutētāji",
     "customRoutersDescription": "Maršrutējiet pieprasījumus pa jūsu izvēlētu modeļu kopu, redzot ieraksta statusu un etalonēšanas progresu.",
-    "openAutoRouting": "Atvērt automātisko maršrutēšanu"
+    "openAutoRouting": "Atvērt automātisko maršrutēšanu",
+    "providerDetails": {
+      "title": "Nodrošinātāja informācija",
+      "open": "Skatīt informāciju par {{provider}}",
+      "loadError": "Neizdevās ielādēt nodrošinātāja informāciju",
+      "emptyProviderTitle": "Nodrošinātājs nav pieejams",
+      "emptyProviderDescription": "Šis nodrošinātājs nav modeļu katalogā.",
+      "emptyModelsDescription": "Šim nodrošinātājam katalogā nav modeļu.",
+      "viewOnly": "Tikai organizācijas īpašnieki un administratori var mainīt nodrošinātāju un modeļu piekļuvi.",
+      "providerAccess": "Atļaut nodrošinātāju",
+      "editNote": "Modeļa iespējošana vai atspējošana šeit attiecas uz visiem nodrošinātājiem, kas to piedāvā. Saglabājiet, lai piemērotu.",
+      "selectAll": "Atlasīt visus",
+      "deselectAll": "Noņemt atlasi visiem",
+      "noTraining": "Bez apmācības",
+      "zdr": "Nulles datu uzglabāšana",
+      "safetyOnly": "Tikai drošības nolūkos",
+      "byokOnlyDescription": "Nepieciešama jūsu organizācijas API atslēga šim nodrošinātājam. Jūsu vienošanās ar nodrošinātāju nosaka, kā tas apstrādā jūsu datus.",
+      "headquarters": "Galvenā mītne: {{country}}",
+      "byokRequired": "Nepieciešams BYOK",
+      "openRouterRequired": "Nepieciešams OpenRouter",
+      "billedByProvider": "Rēķinu izraksta nodrošinātājs",
+      "priceLine": "Ievade {{prompt}} · Izvade {{completion}}",
+      "regions": "Secināšanas reģioni: {{regions}}",
+      "descriptionStealth": "Agrīnas piekļuves modeļi no nodrošinātājiem, kas nav atklājuši savu identitāti.",
+      "descriptionRouter": "Maršrutētāji, kas katram pieprasījumam izvēlas modeli un nodrošinātāju. Tie izmanto tikai citus jūsu iespējotos nodrošinātājus."
+    }
   },
   "settingsSearch": {
     "placeholder": "Iestatījumu meklēšana",

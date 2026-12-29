@@ -5328,7 +5328,32 @@
     "autoRoutingModeDescription": "Kōwhiria te Tika Pai mō ia Tāra, te Tika Pai, te Utu Iti Rawa rānei, ka whakamahi rānei i te aratau a ia mema.",
     "customRoutersTitle": "Ngā arataki ritenga",
     "customRoutersDescription": "Aratakina ngā tono puta noa i tētahi kohinga tauira e kōwhiria ana e koe, me te tūnga o te urunga me te ahunga whakamua o te inenga tohu.",
-    "openAutoRouting": "Whakatuwhera i te Arataki aunoa"
+    "openAutoRouting": "Whakatuwhera i te Arataki aunoa",
+    "providerDetails": {
+      "title": "Ngā taipitopito kaiwhakarato",
+      "open": "Tirohia ngā taipitopito mō {{provider}}",
+      "loadError": "Kāore i taea te uta i ngā taipitopito kaiwhakarato",
+      "emptyProviderTitle": "Kāore te kaiwhakarato e wātea ana",
+      "emptyProviderDescription": "Kāore tēnei kaiwhakarato i roto i te putumōhio tauira.",
+      "emptyModelsDescription": "Kāore he tauira a tēnei kaiwhakarato i roto i te putumōhio.",
+      "viewOnly": "Ka taea e ngā rangatira me ngā kaiwhakahaere o te whakahaere anake te huri i te uru atu ki ngā kaiwhakarato me ngā tauira.",
+      "providerAccess": "Whakaaetia te kaiwhakarato",
+      "editNote": "Ko te whakakā, te whakaweto rānei i tētahi tauira i konei, ka pā ki ngā kaiwhakarato katoa e tuku ana i taua tauira. Tiakina kia whai mana.",
+      "selectAll": "Kōwhiria katoa",
+      "deselectAll": "Whakakoretia katoa",
+      "noTraining": "Kāore he whakangungu",
+      "zdr": "Kore tiaki raraunga",
+      "safetyOnly": "Mō te haumaru anake",
+      "byokOnlyDescription": "Me whai kī API ake a tō whakahaere mō te kaiwhakarato. Mā tō whakaaetanga me te kaiwhakarato e whakatau me pēhea tana whakahaere i ō raraunga.",
+      "headquarters": "Te tari matua: {{country}}",
+      "byokRequired": "E hiahiatia ana a BYOK",
+      "openRouterRequired": "E hiahiatia ana a OpenRouter",
+      "billedByProvider": "Ka pirea e te kaiwhakarato",
+      "priceLine": "Whakauru {{prompt}} · Whakaputa {{completion}}",
+      "regions": "Ngā rohe whakatau: {{regions}}",
+      "descriptionStealth": "Ngā tauira uru wawe mai i ngā kaiwhakarato kāore anō kia whakaatu i tō rātou tuakiri.",
+      "descriptionRouter": "Ngā kaiarataki e kōwhiri i tētahi tauira me tētahi kaiwhakarato mō ia tono. Ka whakamahi noa rātou i ō kaiwhakarato kē atu kua whakaaetia."
+    }
   },
   "settingsSearch": {
     "placeholder": "Rapua ngā manakohanga",

@@ -5704,7 +5704,32 @@
     "autoRoutingModeDescription": "Dewiswch Y cywirdeb gorau fesul doler, Y cywirdeb gorau, neu Y rhataf, neu etifeddwch fodd pob aelod.",
     "customRoutersTitle": "Llwywyr personol",
     "customRoutersDescription": "Llwybrwch geisiadau ar draws cronfa o fodelau rydych yn eu dewis, gyda statws y cofnod a chynnydd meincnod.",
-    "openAutoRouting": "Agor Llwybro awtomatig"
+    "openAutoRouting": "Agor Llwybro awtomatig",
+    "providerDetails": {
+      "title": "Manylion darparwr",
+      "open": "Gweld manylion ar gyfer {{provider}}",
+      "loadError": "Methu llwytho manylion darparwr",
+      "emptyProviderTitle": "Nid yw darparwr ar gael",
+      "emptyProviderDescription": "Nid yw'r darparwr hwn yn y catalog modelau.",
+      "emptyModelsDescription": "Nid oes gan y darparwr hwn unrhyw fodelau yn y catalog.",
+      "viewOnly": "Dim ond perchnogion a gweinyddwyr y sefydliad sy'n gallu newid mynediad darparwyr a modelau.",
+      "providerAccess": "Caniatáu darparwr",
+      "editNote": "Mae galluogi neu analluogi model yma'n effeithio ar bob darparwr sy'n ei gynnig. Cadwch i'w roi ar waith.",
+      "selectAll": "Dewis pob un",
+      "deselectAll": "Dad-ddewis pob un",
+      "noTraining": "Dim hyfforddi",
+      "zdr": "Cadw data sero",
+      "safetyOnly": "Diogelwch yn unig",
+      "byokOnlyDescription": "Mae angen allwedd API eich sefydliad eich hun ar gyfer y darparwr. Mae eich cytundeb â'r darparwr yn penderfynu sut mae'n trin eich data.",
+      "headquarters": "Pencadlys: {{country}}",
+      "byokRequired": "Angen BYOK",
+      "openRouterRequired": "Angen OpenRouter",
+      "billedByProvider": "Bilir gan y darparwr",
+      "priceLine": "I mewn {{prompt}} · Allan {{completion}}",
+      "regions": "Rhanbarthau casgliad: {{regions}}",
+      "descriptionStealth": "Modelau mynediad cynnar gan ddarparwyr nad ydynt wedi datgelu eu hunaniaeth.",
+      "descriptionRouter": "Llwywyr sy'n dewis model a darparwr ar gyfer pob cais. Dim ond eich darparwyr eraill sy'n galluogi y maent yn eu defnyddio."
+    }
   },
   "settingsSearch": {
     "placeholder": "Chwilio am ddewisiadau",

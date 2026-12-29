@@ -5328,7 +5328,32 @@
     "autoRoutingModeDescription": "Har bir dollar uchun eng yuqori aniqlik, Eng yuqori aniqlik yoki Eng arzonni tanlang yoki har bir a'zoning rejimini meros qilib oling.",
     "customRoutersTitle": "Maxsus yo'naltiruvchilar",
     "customRoutersDescription": "Siz tanlagan modellar to'plami bo'ylab so'rovlarni yo'naltiring, kirish holati va benchmark jarayoni bilan.",
-    "openAutoRouting": "Avtomatik yo'naltirishni ochish"
+    "openAutoRouting": "Avtomatik yo'naltirishni ochish",
+    "providerDetails": {
+      "title": "Provayder tafsilotlari",
+      "open": "{{provider}} uchun tafsilotlarni ko'rish",
+      "loadError": "Provayder tafsilotlarini yuklab bo'lmadi",
+      "emptyProviderTitle": "Provayder mavjud emas",
+      "emptyProviderDescription": "Bu provayder modellar katalogida yo'q.",
+      "emptyModelsDescription": "Bu provayderning katalogda modellari yo'q.",
+      "viewOnly": "Faqat tashkilot egalari va administratorlari provayder va modellarga ruxsatni o'zgartira oladi.",
+      "providerAccess": "Provayderga ruxsat berish",
+      "editNote": "Bu yerda modelni yoqish yoki o'chirish uni taklif qiladigan har bir provayderga qo'llaniladi. Qo'llash uchun saqlang.",
+      "selectAll": "Barchasini tanlash",
+      "deselectAll": "Barchasini tanlashni bekor qilish",
+      "noTraining": "O'qitish yo'q",
+      "zdr": "Nol ma'lumot saqlash",
+      "safetyOnly": "Faqat xavfsizlik",
+      "byokOnlyDescription": "Bu provayder uchun tashkilotingizning shaxsiy API kaliti kerak. Provayder bilan kelishuvingiz uning ma'lumotlaringizni qanday boshqarishini belgilaydi.",
+      "headquarters": "Bosh ofis: {{country}}",
+      "byokRequired": "BYOK talab qilinadi",
+      "openRouterRequired": "OpenRouter talab qilinadi",
+      "billedByProvider": "Provayder tomonidan hisoblanadi",
+      "priceLine": "Kirish {{prompt}} · Chiqish {{completion}}",
+      "regions": "Xulosa chiqarish hududlari: {{regions}}",
+      "descriptionStealth": "Shaxsini oshkor qilmagan provayderlardan erta foydalanish modellari.",
+      "descriptionRouter": "Har bir so'rov uchun model va provayderni tanlaydigan routerlar. Ular faqat boshqa yoqilgan provayderlaringizdan foydalanadi."
+    }
   },
   "settingsSearch": {
     "placeholder": "Sozlamalarni qidirish",

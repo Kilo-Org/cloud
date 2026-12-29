@@ -5422,7 +5422,32 @@
     "autoRoutingModeDescription": "Elige Mejor precisión por dólar, Mejor precisión o Más económico, o hereda el modo de cada miembro.",
     "customRoutersTitle": "Enrutadores personalizados",
     "customRoutersDescription": "Enruta solicitudes a través de un grupo de modelos que elijas, con el estado de las entradas y el progreso de los benchmarks.",
-    "openAutoRouting": "Abrir enrutamiento automático"
+    "openAutoRouting": "Abrir enrutamiento automático",
+    "providerDetails": {
+      "title": "Detalles del proveedor",
+      "open": "Ver detalles de {{provider}}",
+      "loadError": "No se pudieron cargar los detalles del proveedor",
+      "emptyProviderTitle": "Proveedor no disponible",
+      "emptyProviderDescription": "Este proveedor no está en el catálogo de modelos.",
+      "emptyModelsDescription": "Este proveedor no tiene modelos en el catálogo.",
+      "viewOnly": "Solo los propietarios y administradores de la organización pueden cambiar el acceso a proveedores y modelos.",
+      "providerAccess": "Permitir proveedor",
+      "editNote": "Activar o desactivar un modelo aquí se aplica a todos los proveedores que lo ofrecen. Guarda para aplicar.",
+      "selectAll": "Seleccionar todo",
+      "deselectAll": "Deseleccionar todo",
+      "noTraining": "Sin entrenamiento",
+      "zdr": "Retención de datos cero",
+      "safetyOnly": "Solo seguridad",
+      "byokOnlyDescription": "Requiere la propia clave de API de tu organización para el proveedor. Tu acuerdo con el proveedor decide cómo gestiona tus datos.",
+      "headquarters": "Sede: {{country}}",
+      "byokRequired": "BYOK obligatorio",
+      "openRouterRequired": "OpenRouter obligatorio",
+      "billedByProvider": "Facturado por el proveedor",
+      "priceLine": "Entrada {{prompt}} · Salida {{completion}}",
+      "regions": "Regiones de inferencia: {{regions}}",
+      "descriptionStealth": "Modelos de acceso anticipado de proveedores que no han revelado su identidad.",
+      "descriptionRouter": "Enrutadores que eligen un modelo y un proveedor para cada solicitud. Solo usan tus otros proveedores habilitados."
+    }
   },
   "settingsSearch": {
     "placeholder": "Buscar preferencias",

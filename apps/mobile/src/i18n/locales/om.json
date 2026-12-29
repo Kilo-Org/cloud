@@ -5328,7 +5328,32 @@
     "autoRoutingModeDescription": "Qulqullina dollarii tokkoof caalaa, Qulqullina caalaa, yookaan Kan caalaa rakatu filadhu, yookaan haala miseensa hunda dhaali.",
     "customRoutersTitle": "Kallattiiwwan addaa",
     "customRoutersDescription": "Gaaffiiwwan moodeloota filatte tuuta keessa kallatti, haala seensaa fi adeemsa benchmark waliin.",
-    "openAutoRouting": "Kallattii ofumaa bani"
+    "openAutoRouting": "Kallattii ofumaa bani",
+    "providerDetails": {
+      "title": "Bal'ina dhiyeessaa",
+      "open": "Bal'ina {{provider}} ilaali",
+      "loadError": "Bal'inni dhiyeessaa fe'uu hin dandeenye",
+      "emptyProviderTitle": "Dhiyeessaan hin argamu",
+      "emptyProviderDescription": "Dhiyeessaan kun kaataalogii moodelaa keessa hin jiru.",
+      "emptyModelsDescription": "Dhiyeessaan kun kaataalogii keessa moodela hin qabu.",
+      "viewOnly": "Abbootii fi bulchitoonni dhaabbataa qofti hayyama dhiyeessaa fi moodelaa jijjiiruu danda'u.",
+      "providerAccess": "Dhiyeessaa hayyami",
+      "editNote": "Moodela asitti banuu yookaan cufuun dhiyeessaa isa dhiyeessu hunda irratti raawwata. Hojiirra oolchuuf olkaa'i.",
+      "selectAll": "Hunda filadhu",
+      "deselectAll": "Hunda filachuu dhiisi",
+      "noTraining": "Leenjii hin jiru",
+      "zdr": "Qusannaa deetaa zeeroo",
+      "safetyOnly": "Nageenya qofa",
+      "byokOnlyDescription": "Furtuu API kan dhaabbata kee mataa isaa dhiyeessaa kanaaf barbaachisa. Waliigalteen kee dhiyeessaa wajjin deetaa kee akkamitti akka bulchu murteessa.",
+      "headquarters": "Waajjira muummee: {{country}}",
+      "byokRequired": "BYOK barbaachisa",
+      "openRouterRequired": "OpenRouter barbaachisa",
+      "billedByProvider": "Dhiyeessaa irraa kaffalama",
+      "priceLine": "Seensa {{prompt}} · Ba'umsa {{completion}}",
+      "regions": "Naannoo raawwii: {{regions}}",
+      "descriptionStealth": "Moodeloonni seensa duraa dhiyeessitoota eenyummaa isaanii hin ibsine irraa.",
+      "descriptionRouter": "Kallattiiwwan gaaffii tokkoon tokkoon isaaniif moodela fi dhiyeessaa filatan. Dhiyeessitoota kee kan biroo banaman qofa fayyadamu."
+    }
   },
   "settingsSearch": {
     "placeholder": "Barbaacha filannoowwanii",

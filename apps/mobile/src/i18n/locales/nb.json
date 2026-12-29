@@ -5328,7 +5328,32 @@
     "autoRoutingModeDescription": "Velg Beste nøyaktighet per dollar, Beste nøyaktighet eller Billigst, eller arv hvert medlems modus.",
     "customRoutersTitle": "Egendefinerte rutere",
     "customRoutersDescription": "Rut forespørsler på tvers av en pool med modeller du velger, med status for oppføringer og fremdrift for benchmark.",
-    "openAutoRouting": "Åpne Automatisk ruting"
+    "openAutoRouting": "Åpne Automatisk ruting",
+    "providerDetails": {
+      "title": "Leverandørdetaljer",
+      "open": "Vis detaljer for {{provider}}",
+      "loadError": "Leverandørdetaljene kunne ikke lastes inn",
+      "emptyProviderTitle": "Leverandør utilgjengelig",
+      "emptyProviderDescription": "Denne leverandøren finnes ikke i modellkatalogen.",
+      "emptyModelsDescription": "Denne leverandøren har ingen modeller i katalogen.",
+      "viewOnly": "Bare organisasjonseiere og administratorer kan endre tilgang til leverandører og modeller.",
+      "providerAccess": "Tillat leverandør",
+      "editNote": "Å slå på eller av en modell her gjelder for alle leverandører som tilbyr den. Lagre for å bruke endringene.",
+      "selectAll": "Velg alle",
+      "deselectAll": "Fjern alle valg",
+      "noTraining": "Ingen trening",
+      "zdr": "Ingen datalagring",
+      "safetyOnly": "Kun sikkerhet",
+      "byokOnlyDescription": "Krever organisasjonens egen API-nøkkel for leverandøren. Avtalen din med leverandøren avgjør hvordan den håndterer dataene dine.",
+      "headquarters": "Hovedkontor: {{country}}",
+      "byokRequired": "BYOK kreves",
+      "openRouterRequired": "OpenRouter kreves",
+      "billedByProvider": "Faktureres av leverandøren",
+      "priceLine": "Inn {{prompt}} · Ut {{completion}}",
+      "regions": "Inferensregioner: {{regions}}",
+      "descriptionStealth": "Modeller med tidlig tilgang fra leverandører som ikke har oppgitt identiteten sin.",
+      "descriptionRouter": "Rutere som velger en modell og leverandør for hver forespørsel. De bruker bare de andre aktiverte leverandørene dine."
+    }
   },
   "settingsSearch": {
     "placeholder": "Søk etter innstillinger…",

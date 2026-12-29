@@ -5422,7 +5422,32 @@
     "autoRoutingModeDescription": "Choisissez Meilleure précision par dollar, Meilleure précision ou Le moins cher, ou héritez du mode de chaque membre.",
     "customRoutersTitle": "Routeurs personnalisés",
     "customRoutersDescription": "Acheminez les requêtes sur un ensemble de modèles que vous choisissez, avec l'état des entrées et la progression des benchmarks.",
-    "openAutoRouting": "Ouvrir le routage automatique"
+    "openAutoRouting": "Ouvrir le routage automatique",
+    "providerDetails": {
+      "title": "Détails du fournisseur",
+      "open": "Afficher les détails de {{provider}}",
+      "loadError": "Impossible de charger les détails du fournisseur",
+      "emptyProviderTitle": "Fournisseur indisponible",
+      "emptyProviderDescription": "Ce fournisseur ne figure pas dans le catalogue de modèles.",
+      "emptyModelsDescription": "Ce fournisseur n'a aucun modèle dans le catalogue.",
+      "viewOnly": "Seuls les propriétaires et administrateurs de l'organisation peuvent modifier l'accès aux fournisseurs et aux modèles.",
+      "providerAccess": "Autoriser le fournisseur",
+      "editNote": "Activer ou désactiver un modèle ici s'applique à tous les fournisseurs qui le proposent. Enregistrez pour appliquer.",
+      "selectAll": "Tout sélectionner",
+      "deselectAll": "Tout désélectionner",
+      "noTraining": "Aucun entraînement",
+      "zdr": "Aucune rétention des données",
+      "safetyOnly": "Sécurité uniquement",
+      "byokOnlyDescription": "Nécessite la propre clé API de votre organisation pour le fournisseur. Votre accord avec le fournisseur détermine comment il traite vos données.",
+      "headquarters": "Siège : {{country}}",
+      "byokRequired": "BYOK requis",
+      "openRouterRequired": "OpenRouter requis",
+      "billedByProvider": "Facturé par le fournisseur",
+      "priceLine": "Entrée {{prompt}} · Sortie {{completion}}",
+      "regions": "Régions d'inférence : {{regions}}",
+      "descriptionStealth": "Modèles en accès anticipé de fournisseurs qui n'ont pas révélé leur identité.",
+      "descriptionRouter": "Routeurs qui choisissent un modèle et un fournisseur pour chaque requête. Ils n'utilisent que vos autres fournisseurs activés."
+    }
   },
   "settingsSearch": {
     "placeholder": "Rechercher une préférence",

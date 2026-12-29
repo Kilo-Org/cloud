@@ -5328,7 +5328,32 @@
     "autoRoutingModeDescription": "Dooro Saxnaanta ugu wanaagsan dollarka, Saxnaanta ugu wanaagsan, ama Ugu jaban, ama qaado habka xubin kasta.",
     "customRoutersTitle": "Jiheeyayaal gaar ah",
     "customRoutersDescription": "U jihee codsiyada koox moodeello ah oo aad dooratay, oo leh xaaladda gelitaanka iyo horumarka benchmark-ga.",
-    "openAutoRouting": "Fur jiheynta otomaatigga ah"
+    "openAutoRouting": "Fur jiheynta otomaatigga ah",
+    "providerDetails": {
+      "title": "Faahfaahinta bixiyaha",
+      "open": "Arag faahfaahinta {{provider}}",
+      "loadError": "Faahfaahinta bixiyaha lama soo rari karin",
+      "emptyProviderTitle": "Bixiyaha lama heli karo",
+      "emptyProviderDescription": "Bixiyahan kuma jiro kataloogga moodeellada.",
+      "emptyModelsDescription": "Bixiyahan ma laha moodeello kataloogga ku jira.",
+      "viewOnly": "Kaliya milkiilayaasha iyo maamulayaasha ururka ayaa beddeli kara gelitaanka bixiyeyaasha iyo moodeellada.",
+      "providerAccess": "Oggolow bixiyaha",
+      "editNote": "Shid ama dami moodeel halkan wuxuu saameeyaa bixiye kasta oo bixiya. Kaydi si uu u dhaqan galo.",
+      "selectAll": "Dooro dhammaan",
+      "deselectAll": "Ka saar dhammaan",
+      "noTraining": "Tababar la'aan",
+      "zdr": "Xog kayd la'aan",
+      "safetyOnly": "Kaliya badbaado",
+      "byokOnlyDescription": "Waxay u baahan tahay furaha API-ga u gaar ah ururkaaga ee bixiyaha. Heshiiskaaga bixiyaha wuxuu go'aamiyaa sida uu xogtaada u maareeyo.",
+      "headquarters": "Xarunta: {{country}}",
+      "byokRequired": "BYOK waa loo baahan yahay",
+      "openRouterRequired": "OpenRouter waa loo baahan yahay",
+      "billedByProvider": "Waxaa biilaya bixiyaha",
+      "priceLine": "Gelinta {{prompt}} · Soo saarista {{completion}}",
+      "regions": "Gobollada falanqaynta: {{regions}}",
+      "descriptionStealth": "Moodeellada gelitaanka hore ee bixiyeyaasha aan aqoonsigooda shaacin.",
+      "descriptionRouter": "Jiheeyayaal dooranaya moodeel iyo bixiye codsi kasta. Waxay kaliya isticmaalaan bixiyeyaashaada kale ee shidan."
+    }
   },
   "settingsSearch": {
     "placeholder": "Raadinta dookhyada",

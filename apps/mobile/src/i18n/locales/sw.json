@@ -5328,7 +5328,32 @@
     "autoRoutingModeDescription": "Chagua Usahihi bora kwa dola, Usahihi bora, au Nafuu zaidi, au urithi hali ya kila mwanachama.",
     "customRoutersTitle": "Vipanga njia maalum",
     "customRoutersDescription": "Elekeza maombi kwenye kundi la modeli unazochagua, pamoja na hali ya kuingia na maendeleo ya kipimo.",
-    "openAutoRouting": "Fungua Uelekezaji otomatiki"
+    "openAutoRouting": "Fungua Uelekezaji otomatiki",
+    "providerDetails": {
+      "title": "Maelezo ya mtoa huduma",
+      "open": "Tazama maelezo ya {{provider}}",
+      "loadError": "Maelezo ya mtoa huduma hayakuweza kupakiwa",
+      "emptyProviderTitle": "Mtoa huduma hapatikani",
+      "emptyProviderDescription": "Mtoa huduma huyu hayupo kwenye katalogi ya modeli.",
+      "emptyModelsDescription": "Mtoa huduma huyu hana modeli kwenye katalogi.",
+      "viewOnly": "Wamiliki na wasimamizi wa shirika pekee wanaweza kubadilisha ufikiaji wa watoa huduma na modeli.",
+      "providerAccess": "Ruhusu mtoa huduma",
+      "editNote": "Kuwasha au kuzima modeli hapa kunahusu kila mtoa huduma anayeitoa. Hifadhi ili kutumia.",
+      "selectAll": "Chagua zote",
+      "deselectAll": "Ondoa uteuzi wote",
+      "noTraining": "Hakuna mafunzo",
+      "zdr": "Uhifadhi wa data sifuri",
+      "safetyOnly": "Usalama pekee",
+      "byokOnlyDescription": "Inahitaji ufunguo wako wa API wa shirika lako kwa mtoa huduma. Makubaliano yako na mtoa huduma yanaamua jinsi anavyoshughulikia data yako.",
+      "headquarters": "Makao makuu: {{country}}",
+      "byokRequired": "BYOK inahitajika",
+      "openRouterRequired": "OpenRouter inahitajika",
+      "billedByProvider": "Unatozwa na mtoa huduma",
+      "priceLine": "Ingizo {{prompt}} · Pato {{completion}}",
+      "regions": "Maeneo ya utambuzi: {{regions}}",
+      "descriptionStealth": "Modeli za ufikiaji wa mapema kutoka kwa watoa huduma ambao hawajafichua utambulisho wao.",
+      "descriptionRouter": "Vipanga njia vinavyochagua modeli na mtoa huduma kwa kila ombi. Vinatumia tu watoa huduma wako wengine waliozimwashwa."
+    }
   },
   "settingsSearch": {
     "placeholder": "Utafutaji wa mapendeleo",

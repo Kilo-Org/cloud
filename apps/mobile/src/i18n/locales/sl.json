@@ -5516,7 +5516,32 @@
     "autoRoutingModeDescription": "Izberite med možnostmi Najboljša natančnost na dolar, Najboljša natančnost in Najcenejše ali podedujte način posameznega člana.",
     "customRoutersTitle": "Usmerjevalniki po meri",
     "customRoutersDescription": "Usmerjajte zahteve prek nabora modelov, ki ga izberete, s statusom vnosa in napredkom primerjalnega testiranja.",
-    "openAutoRouting": "Odpri samodejno usmerjanje"
+    "openAutoRouting": "Odpri samodejno usmerjanje",
+    "providerDetails": {
+      "title": "Podrobnosti ponudnika",
+      "open": "Prikaži podrobnosti za {{provider}}",
+      "loadError": "Podrobnosti ponudnika se niso mogle naložiti",
+      "emptyProviderTitle": "Ponudnik ni na voljo",
+      "emptyProviderDescription": "Tega ponudnika ni v katalogu modelov.",
+      "emptyModelsDescription": "Ta ponudnik nima modelov v katalogu.",
+      "viewOnly": "Samo lastniki in skrbniki organizacije lahko spremenijo dostop do ponudnikov in modelov.",
+      "providerAccess": "Dovoli ponudnika",
+      "editNote": "Omogočanje ali onemogočanje modela tukaj velja za vse ponudnike, ki ga ponujajo. Za uveljavitev shranite.",
+      "selectAll": "Izberi vse",
+      "deselectAll": "Odznači vse",
+      "noTraining": "Brez usposabljanja",
+      "zdr": "Brez hrambe podatkov",
+      "safetyOnly": "Samo varnost",
+      "byokOnlyDescription": "Potrebuje lasten ključ API vaše organizacije za ponudnika. Vaša pogodba s ponudnikom določa, kako ravna z vašimi podatki.",
+      "headquarters": "Sedež: {{country}}",
+      "byokRequired": "Potreben je BYOK",
+      "openRouterRequired": "Potreben je OpenRouter",
+      "billedByProvider": "Obračuna ponudnik",
+      "priceLine": "Vhod {{prompt}} · Izhod {{completion}}",
+      "regions": "Regije sklepanja: {{regions}}",
+      "descriptionStealth": "Modeli z zgodnjim dostopom ponudnikov, ki niso razkrili svoje identitete.",
+      "descriptionRouter": "Usmerjevalniki, ki za vsako zahtevo izberejo model in ponudnika. Uporabljajo samo vaše druge omogočene ponudnike."
+    }
   },
   "settingsSearch": {
     "placeholder": "Iskanje nastavitev",

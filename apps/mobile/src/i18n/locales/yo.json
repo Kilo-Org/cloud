@@ -5248,7 +5248,32 @@
     "autoRoutingModeDescription": "Yan Dára jùlọ ní ìtẹ́lọ́rùn fún dọ́là kan, Ìtẹ́lọ́rùn tó dára jùlọ, tàbí Tó kéré jùlọ ní owó, tàbí jogún ipò ọmọ ẹgbẹ́ kọ̀ọ̀kan.",
     "customRoutersTitle": "Àwọn olùtọ́sọ́nà aṣa",
     "customRoutersDescription": "Tọ́ àwọn ìbéèrè kọjá àkójọ àwọn àwòṣe tí o yan, pẹ̀lú ipò ìwọlé àti ìtẹ̀síwájú benchmark.",
-    "openAutoRouting": "Ṣí ìtọ́sọ́nà aládàáṣe"
+    "openAutoRouting": "Ṣí ìtọ́sọ́nà aládàáṣe",
+    "providerDetails": {
+      "title": "Àwọn àlàyé olùpèsè",
+      "open": "Wo àwọn àlàyé fún {{provider}}",
+      "loadError": "Àwọn àlàyé olùpèsè kò lè gbé wọlé",
+      "emptyProviderTitle": "Olùpèsè kò sí",
+      "emptyProviderDescription": "Olùpèsè yìí kò sí nínú àkójọ àwòṣe.",
+      "emptyModelsDescription": "Olùpèsè yìí kò ní àwòṣe kankan nínú àkójọ.",
+      "viewOnly": "Àwọn ẹni tó ni àjọ àti àwọn alákòóso nìkan lè yí ààyè olùpèsè àti àwòṣe padà.",
+      "providerAccess": "Gbà olùpèsè láàyè",
+      "editNote": "Mímú àwòṣe ṣiṣẹ́ tàbí dínà rẹ̀ níbí yóò kan gbogbo olùpèsè tí ó ń pèsè rẹ̀. Fipamọ́ láti lo.",
+      "selectAll": "Yan gbogbo wọn",
+      "deselectAll": "Yọ gbogbo wọn kúrò nínú yíyan",
+      "noTraining": "Kò sí ìkẹ́kọ̀ọ́",
+      "zdr": "Ìtọ́jú dátà kò sí",
+      "safetyOnly": "Ààbò nìkan",
+      "byokOnlyDescription": "Ó nílò kọ́kọ́rọ́ API ti àjọ rẹ fún olùpèsè yìí. Àdéhùn rẹ pẹ̀lú olùpèsè ló ń pinnu bí yóò ṣe tọ́jú dátà rẹ.",
+      "headquarters": "Olú-ilé-iṣẹ́: {{country}}",
+      "byokRequired": "A nílò BYOK",
+      "openRouterRequired": "A nílò OpenRouter",
+      "billedByProvider": "Olùpèsè ló ń gbà owó",
+      "priceLine": "Ìwọlé {{prompt}} · Ìjáde {{completion}}",
+      "regions": "Àwọn ẹkùn ìṣàyẹ̀wẹ̀: {{regions}}",
+      "descriptionStealth": "Àwọn àwòṣe ìwọlé àkọ́kọ́ láti àwọn olùpèsè tí wọn kò tíì fi ìdánimọ̀ wọn hàn.",
+      "descriptionRouter": "Àwọn olùtọ́sọ́nà tí ń yan àwòṣe àti olùpèsè fún ìbéèrè kọ̀ọ̀kan. Wọ́n ń lo àwọn olùpèsè rẹ mìíràn tí a gbà láàyè nìkan."
+    }
   },
   "settingsSearch": {
     "placeholder": "Ṣàwárí àwọn ààyò",

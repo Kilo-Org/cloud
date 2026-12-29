@@ -5516,7 +5516,32 @@
     "autoRoutingModeDescription": "Pasirinkite „Geriausias tikslumas už dolerį“, „Geriausias tikslumas“ arba „Pigiausias“, arba paveldėkite kiekvieno nario režimą.",
     "customRoutersTitle": "Pasirinktiniai maršrutizatoriai",
     "customRoutersDescription": "Nukreipkite užklausas per jūsų pasirinktą modelių telkinį, matydami įrašų būseną ir našumo testų eigą.",
-    "openAutoRouting": "Atidaryti automatinį maršrutizavimą"
+    "openAutoRouting": "Atidaryti automatinį maršrutizavimą",
+    "providerDetails": {
+      "title": "Teikėjo informacija",
+      "open": "Peržiūrėti {{provider}} informaciją",
+      "loadError": "Nepavyko įkelti teikėjo informacijos",
+      "emptyProviderTitle": "Teikėjas nepasiekiamas",
+      "emptyProviderDescription": "Šio teikėjo nėra modelių kataloge.",
+      "emptyModelsDescription": "Šis teikėjas neturi modelių kataloge.",
+      "viewOnly": "Tik organizacijos savininkai ir administratoriai gali keisti teikėjų ir modelių prieigą.",
+      "providerAccess": "Leisti teikėją",
+      "editNote": "Čia įjungus ar išjungus modelį, tai taikoma kiekvienam jį siūlančiam teikėjui. Išsaugokite, kad būtų pritaikyta.",
+      "selectAll": "Pažymėti visus",
+      "deselectAll": "Atžymėti visus",
+      "noTraining": "Be mokymo",
+      "zdr": "Nėra duomenų saugojimo",
+      "safetyOnly": "Tik saugumui",
+      "byokOnlyDescription": "Reikia jūsų organizacijos nuosavo API rakto šiam teikėjui. Jūsų susitarimas su teikėju lemia, kaip jis tvarko jūsų duomenis.",
+      "headquarters": "Būstinė: {{country}}",
+      "byokRequired": "Reikia BYOK",
+      "openRouterRequired": "Reikia OpenRouter",
+      "billedByProvider": "Sąskaitą išrašo teikėjas",
+      "priceLine": "Įvestis {{prompt}} · Išvestis {{completion}}",
+      "regions": "Inferencijos regionai: {{regions}}",
+      "descriptionStealth": "Ankstyvosios prieigos modeliai iš teikėjų, kurie neatskleidė savo tapatybės.",
+      "descriptionRouter": "Maršrutizatoriai, kurie kiekvienai užklausai parenka modelį ir teikėją. Jie naudoja tik kitus jūsų įjungtus teikėjus."
+    }
   },
   "settingsSearch": {
     "placeholder": "Nuostatų paieška",

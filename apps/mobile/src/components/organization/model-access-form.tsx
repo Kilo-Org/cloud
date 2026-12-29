@@ -499,6 +499,8 @@ export function ModelAccessForm({
             draft={draft}
             onChange={onDraftChange}
             disabled={!canEdit || saving || providerRowsIncomplete}
+            canEdit={canEdit && !saving}
+            showGatewayAvailability={gateway?.available === true}
           />
         </View>
       ) : null}

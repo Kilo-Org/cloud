@@ -5328,7 +5328,32 @@
     "autoRoutingModeDescription": "Piliin ang pinakamahusay na katumpakan bawat dolyar, pinakamahusay na katumpakan, o pinakamura, o manahin ang mode ng bawat miyembro.",
     "customRoutersTitle": "Mga custom na router",
     "customRoutersDescription": "I-route ang mga request sa isang pool ng mga modelong pipiliin mo, kasama ang status ng entry at progreso ng benchmark.",
-    "openAutoRouting": "Buksan ang Awtomatikong pag-route"
+    "openAutoRouting": "Buksan ang Awtomatikong pag-route",
+    "providerDetails": {
+      "title": "Mga detalye ng provider",
+      "open": "Tingnan ang mga detalye para sa {{provider}}",
+      "loadError": "Hindi ma-load ang mga detalye ng provider",
+      "emptyProviderTitle": "Hindi available ang provider",
+      "emptyProviderDescription": "Wala ang provider na ito sa catalog ng modelo.",
+      "emptyModelsDescription": "Walang mga modelo ang provider na ito sa catalog.",
+      "viewOnly": "Ang mga may-ari at admin lang ng organisasyon ang puwedeng magbago ng access sa provider at modelo.",
+      "providerAccess": "Payagan ang provider",
+      "editNote": "Ang pag-on o pag-off ng isang modelo dito ay nalalapat sa bawat provider na nag-aalok nito. I-save para ma-apply.",
+      "selectAll": "Piliin lahat",
+      "deselectAll": "Alisin ang pagpili sa lahat",
+      "noTraining": "Walang training",
+      "zdr": "Walang retention ng data",
+      "safetyOnly": "Kaligtasan lang",
+      "byokOnlyDescription": "Kailangan ang sarili mong API key ng organisasyon para sa provider. Ang kasunduan mo sa provider ang nagpapasya kung paano nito hinahawakan ang data mo.",
+      "headquarters": "Punong-tanggapan: {{country}}",
+      "byokRequired": "Kinakailangan ang BYOK",
+      "openRouterRequired": "Kinakailangan ang OpenRouter",
+      "billedByProvider": "Sinisingil ng provider",
+      "priceLine": "Input {{prompt}} · Output {{completion}}",
+      "regions": "Mga rehiyon ng inference: {{regions}}",
+      "descriptionStealth": "Mga modelong early-access mula sa mga provider na hindi pa nagpapakilala ng kanilang pagkakakilanlan.",
+      "descriptionRouter": "Mga router na pumipili ng modelo at provider para sa bawat request. Sila lang ang gumagamit ng iba mong naka-enable na mga provider."
+    }
   },
   "settingsSearch": {
     "placeholder": "Maghanap sa mga kagustuhan",

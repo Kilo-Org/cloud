@@ -5328,7 +5328,32 @@
     "autoRoutingModeDescription": "Dollar başına ən yaxşı dəqiqlik, Ən yaxşı dəqiqlik və ya Ən ucuz variantını seçin və ya hər bir üzvün rejimini miras alın.",
     "customRoutersTitle": "Fərdi marşrutlaşdırıcılar",
     "customRoutersDescription": "Giriş statusu və benchmark irəliləyişi ilə birlikdə sorğuları seçdiyiniz model hovuzu üzrə yönləndirin.",
-    "openAutoRouting": "Avtomatik yönləndirməni aç"
+    "openAutoRouting": "Avtomatik yönləndirməni aç",
+    "providerDetails": {
+      "title": "Provayder təfərrüatları",
+      "open": "{{provider}} üçün təfərrüatlara bax",
+      "loadError": "Provayder təfərrüatları yüklənmədi",
+      "emptyProviderTitle": "Provayder əlçatan deyil",
+      "emptyProviderDescription": "Bu provayder model kataloqunda yoxdur.",
+      "emptyModelsDescription": "Bu provayderin kataloqda modeli yoxdur.",
+      "viewOnly": "Provayder və model icazəsini yalnız təşkilat sahibləri və inzibatçılar dəyişə bilər.",
+      "providerAccess": "Provayderə icazə ver",
+      "editNote": "Burada modeli aktivləşdirmək və ya deaktiv etmək onu təklif edən bütün provayderlərə tətbiq olunur. Tətbiq etmək üçün yadda saxlayın.",
+      "selectAll": "Hamısını seç",
+      "deselectAll": "Hamısının seçimini ləğv et",
+      "noTraining": "Təlim yoxdur",
+      "zdr": "Sıfır məlumat saxlanması",
+      "safetyOnly": "Yalnız təhlükəsizlik",
+      "byokOnlyDescription": "Provayder üçün təşkilatınızın öz API açarı lazımdır. Məlumatlarınızın necə idarə olunacağını provayderlə müqaviləniz müəyyən edir.",
+      "headquarters": "Baş qərargah: {{country}}",
+      "byokRequired": "BYOK tələb olunur",
+      "openRouterRequired": "OpenRouter tələb olunur",
+      "billedByProvider": "Provayder tərəfindən hesablanır",
+      "priceLine": "Giriş {{prompt}} · Çıxış {{completion}}",
+      "regions": "İnferens regionları: {{regions}}",
+      "descriptionStealth": "Kimliyini açıqlamamış provayderlərdən erkən çıxış modelləri.",
+      "descriptionRouter": "Hər sorğu üçün model və provayder seçən marşrutlaşdırıcılar. Onlar yalnız digər aktiv provayderlərinizdən istifadə edir."
+    }
   },
   "settingsSearch": {
     "placeholder": "Seçim axtarışı",

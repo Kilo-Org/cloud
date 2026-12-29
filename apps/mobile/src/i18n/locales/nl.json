@@ -5328,7 +5328,32 @@
     "autoRoutingModeDescription": "Kies Beste nauwkeurigheid per dollar, Beste nauwkeurigheid of Goedkoopste, of neem de modus van elk lid over.",
     "customRoutersTitle": "Aangepaste routers",
     "customRoutersDescription": "Routeer verzoeken over een pool van modellen die je kiest, met de status van vermeldingen en de voortgang van benchmarks.",
-    "openAutoRouting": "Automatische routering openen"
+    "openAutoRouting": "Automatische routering openen",
+    "providerDetails": {
+      "title": "Aanbiederdetails",
+      "open": "Bekijk details voor {{provider}}",
+      "loadError": "Aanbiederdetails konden niet worden geladen",
+      "emptyProviderTitle": "Aanbieder niet beschikbaar",
+      "emptyProviderDescription": "Deze aanbieder staat niet in de modelcatalogus.",
+      "emptyModelsDescription": "Deze aanbieder heeft geen modellen in de catalogus.",
+      "viewOnly": "Alleen eigenaren en beheerders van de organisatie kunnen de toegang tot aanbieders en modellen wijzigen.",
+      "providerAccess": "Aanbieder toestaan",
+      "editNote": "Een model hier in- of uitschakelen geldt voor elke aanbieder die het aanbiedt. Sla op om toe te passen.",
+      "selectAll": "Alles selecteren",
+      "deselectAll": "Alles deselecteren",
+      "noTraining": "Geen training",
+      "zdr": "Geen gegevensretentie",
+      "safetyOnly": "Alleen veiligheid",
+      "byokOnlyDescription": "Vereist de eigen API-sleutel van uw organisatie voor de aanbieder. Uw overeenkomst met de aanbieder bepaalt hoe deze met uw gegevens omgaat.",
+      "headquarters": "Hoofdkantoor: {{country}}",
+      "byokRequired": "BYOK vereist",
+      "openRouterRequired": "OpenRouter vereist",
+      "billedByProvider": "Gefactureerd door aanbieder",
+      "priceLine": "In {{prompt}} · Uit {{completion}}",
+      "regions": "Inferentieregio's: {{regions}}",
+      "descriptionStealth": "Vroegtijdig toegankelijke modellen van aanbieders die hun identiteit niet hebben onthuld.",
+      "descriptionRouter": "Routers die per verzoek een model en aanbieder kiezen. Ze gebruiken alleen je andere ingeschakelde aanbieders."
+    }
   },
   "settingsSearch": {
     "placeholder": "Voorkeuren zoeken",

@@ -5328,7 +5328,32 @@
     "autoRoutingModeDescription": "Välj Bästa noggrannhet per dollar, Bästa noggrannhet eller Billigast, eller ärv varje medlems läge.",
     "customRoutersTitle": "Anpassade routrar",
     "customRoutersDescription": "Dirigera begäranden över en pool med modeller som du väljer, med status för poster och benchmark-framsteg.",
-    "openAutoRouting": "Öppna Autorouting"
+    "openAutoRouting": "Öppna Autorouting",
+    "providerDetails": {
+      "title": "Leverantörsinformation",
+      "open": "Visa information för {{provider}}",
+      "loadError": "Leverantörsinformationen kunde inte läsas in",
+      "emptyProviderTitle": "Leverantören är inte tillgänglig",
+      "emptyProviderDescription": "Den här leverantören finns inte i modellkatalogen.",
+      "emptyModelsDescription": "Den här leverantören har inga modeller i katalogen.",
+      "viewOnly": "Endast organisationsägare och administratörer kan ändra åtkomst till leverantörer och modeller.",
+      "providerAccess": "Tillåt leverantör",
+      "editNote": "Om du aktiverar eller inaktiverar en modell här påverkas alla leverantörer som erbjuder den. Spara för att tillämpa.",
+      "selectAll": "Välj alla",
+      "deselectAll": "Avmarkera alla",
+      "noTraining": "Ingen träning",
+      "zdr": "Ingen datalagring",
+      "safetyOnly": "Endast säkerhet",
+      "byokOnlyDescription": "Kräver organisationens egen API-nyckel för leverantören. Ditt avtal med leverantören avgör hur den hanterar dina data.",
+      "headquarters": "Huvudkontor: {{country}}",
+      "byokRequired": "BYOK krävs",
+      "openRouterRequired": "OpenRouter krävs",
+      "billedByProvider": "Faktureras av leverantören",
+      "priceLine": "In {{prompt}} · Ut {{completion}}",
+      "regions": "Inferensregioner: {{regions}}",
+      "descriptionStealth": "Modeller med tidig åtkomst från leverantörer som inte har avslöjat sin identitet.",
+      "descriptionRouter": "Routrar som väljer en modell och leverantör för varje begäran. De använder bara dina andra aktiverade leverantörer."
+    }
   },
   "settingsSearch": {
     "placeholder": "Sök inställningar",

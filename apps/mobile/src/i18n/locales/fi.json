@@ -5328,7 +5328,32 @@
     "autoRoutingModeDescription": "Valitse Paras tarkkuus euroa kohden, Paras tarkkuus tai Halvin, tai peri jokaisen jäsenen tila.",
     "customRoutersTitle": "Mukautetut reitittimet",
     "customRoutersDescription": "Reititä pyynnöt valitsemaasi mallijoukkoon, ja näet merkintöjen tilan ja benchmarkin edistymisen.",
-    "openAutoRouting": "Avaa automaattinen reititys"
+    "openAutoRouting": "Avaa automaattinen reititys",
+    "providerDetails": {
+      "title": "Palveluntarjoajan tiedot",
+      "open": "Näytä palveluntarjoajan {{provider}} tiedot",
+      "loadError": "Palveluntarjoajan tietoja ei voitu ladata",
+      "emptyProviderTitle": "Palveluntarjoaja ei ole saatavilla",
+      "emptyProviderDescription": "Tätä palveluntarjoajaa ei ole malliluettelossa.",
+      "emptyModelsDescription": "Tällä palveluntarjoajalla ei ole malleja luettelossa.",
+      "viewOnly": "Vain organisaation omistajat ja ylläpitäjät voivat muuttaa palveluntarjoajien ja mallien käyttöoikeuksia.",
+      "providerAccess": "Salli palveluntarjoaja",
+      "editNote": "Mallin käyttöön ottaminen tai käytöstä poistaminen tässä koskee kaikkia sitä tarjoavia palveluntarjoajia. Tallenna, niin muutos tulee voimaan.",
+      "selectAll": "Valitse kaikki",
+      "deselectAll": "Poista kaikki valinnat",
+      "noTraining": "Ei koulutusta",
+      "zdr": "Ei tietojen säilytystä",
+      "safetyOnly": "Vain turvallisuuskäyttö",
+      "byokOnlyDescription": "Vaatii organisaatiosi oman API-avaimen palveluntarjoajalle. Sopimuksesi palveluntarjoajan kanssa määrittää, miten se käsittelee tietojasi.",
+      "headquarters": "Päätoimipaikka: {{country}}",
+      "byokRequired": "BYOK vaaditaan",
+      "openRouterRequired": "OpenRouter vaaditaan",
+      "billedByProvider": "Palveluntarjoaja laskuttaa",
+      "priceLine": "Sisään {{prompt}} · Ulos {{completion}}",
+      "regions": "Päättelyalueet: {{regions}}",
+      "descriptionStealth": "Ennakkokäyttöön tarkoitettuja malleja palveluntarjoajilta, jotka eivät ole paljastaneet identiteettiään.",
+      "descriptionRouter": "Reitittimet, jotka valitsevat mallin ja palveluntarjoajan jokaiselle pyynnölle. Ne käyttävät vain muita käytössä olevia palveluntarjoajiasi."
+    }
   },
   "settingsSearch": {
     "placeholder": "Hae asetuksia",

@@ -5610,7 +5610,32 @@
     "autoRoutingModeDescription": "Agħżel L-aħjar preċiżjoni għal kull dollaru, L-aħjar preċiżjoni, jew L-irħas, jew iret il-modalità ta' kull membru.",
     "customRoutersTitle": "Routers personalizzati",
     "customRoutersDescription": "Idderieġi t-talbiet fost grupp ta' mudelli li tagħżel, b'status tad-dħul u progress tal-benchmark.",
-    "openAutoRouting": "Iftaħ l-Instradament awtomatiku"
+    "openAutoRouting": "Iftaħ l-Instradament awtomatiku",
+    "providerDetails": {
+      "title": "Dettalji tal-fornitur",
+      "open": "Ara d-dettalji għal {{provider}}",
+      "loadError": "Id-dettalji tal-fornitur ma setgħux jitgħabbew",
+      "emptyProviderTitle": "Fornitur mhux disponibbli",
+      "emptyProviderDescription": "Dan il-fornitur mhuwiex fil-katalgu tal-mudelli.",
+      "emptyModelsDescription": "Dan il-fornitur m'għandux mudelli fil-katalgu.",
+      "viewOnly": "Sidien u amministraturi tal-organizzazzjoni biss jistgħu jbiddlu l-aċċess għall-fornituri u l-mudelli.",
+      "providerAccess": "Ippermetti l-fornitur",
+      "editNote": "L-attivazzjoni jew id-diżattivazzjoni ta' mudell hawn tapplika għal kull fornitur li joffrih. Issejvja biex tapplika.",
+      "selectAll": "Agħżel kollha",
+      "deselectAll": "Neħħi l-għażla kollha",
+      "noTraining": "Ebda taħriġ",
+      "zdr": "Żamma ta' data żero",
+      "safetyOnly": "Sikurezza biss",
+      "byokOnlyDescription": "Jeħtieġ iċ-ċavetta API tal-organizzazzjoni tiegħek stess għall-fornitur. Il-ftehim tiegħek mal-fornitur jiddetermina kif jimmaniġġja d-data tiegħek.",
+      "headquarters": "Kwartieri ġenerali: {{country}}",
+      "byokRequired": "BYOK meħtieġ",
+      "openRouterRequired": "OpenRouter meħtieġ",
+      "billedByProvider": "Ifatturat mill-fornitur",
+      "priceLine": "Dħul {{prompt}} · Ħruġ {{completion}}",
+      "regions": "Reġjuni tal-inferenza: {{regions}}",
+      "descriptionStealth": "Mudelli ta' aċċess bikri minn fornituri li ma żvelawx l-identità tagħhom.",
+      "descriptionRouter": "Routers li jagħżlu mudell u fornitur għal kull talba. Jużaw biss il-fornituri l-oħra attivati tiegħek."
+    }
   },
   "settingsSearch": {
     "placeholder": "Tfittxija tal-preferenzi",

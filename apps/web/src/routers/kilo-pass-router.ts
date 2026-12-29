@@ -1830,6 +1830,7 @@ export const kiloPassRouter = createTRPCRouter({
     }),
 
   getReferralRewardSummary: personalKiloPassProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .output(KiloPassReferralRewardSummaryOutputSchema)
     .query(async ({ ctx }) => {
       const [rewardRows, capRows, subscription] = await Promise.all([

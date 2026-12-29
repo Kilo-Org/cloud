@@ -191,7 +191,13 @@ export function SessionTraceViewer() {
   const validationError =
     submitError ?? (parsedSessionId.kind === 'invalid' ? INVALID_SESSION_ID_MESSAGE : null);
 
-  const sessionQuery = useAdminSessionTrace(searchedSessionId, canViewSessions);
+  const resolvedSessionId =
+    resolvedFromAgent && resolvedFromAgent.agentId === pendingAgentId
+      ? resolvedFromAgent.sessionId
+      : null;
+  const effectiveSessionId = searchedSessionId ?? resolvedSessionId;
+
+  const sessionQuery = useAdminSessionTrace(effectiveSessionId, canViewSessions);
   const cloudAgentSessionIdentity = sessionQuery.data
     ? (sessionQuery.data.cloud_agent_session_id ??
       ('cloud_agent_session_scope_id' in sessionQuery.data
@@ -199,11 +205,11 @@ export function SessionTraceViewer() {
         : null))
     : null;
   const containerTelemetryQuery = useAdminSessionContainerTelemetry(
-    searchedSessionId,
+    effectiveSessionId,
     canViewSessions && !!cloudAgentSessionIdentity
   );
-  const messagesQuery = useAdminSessionMessages(searchedSessionId, canViewSessions);
-  const apiHistoryQuery = useAdminApiConversationHistory(searchedSessionId, canViewSessions);
+  const messagesQuery = useAdminSessionMessages(effectiveSessionId, canViewSessions);
+  const apiHistoryQuery = useAdminApiConversationHistory(effectiveSessionId, canViewSessions);
 
   const handleSearch = () => {
     const trimmed = inputValue.trim();
@@ -237,13 +243,13 @@ export function SessionTraceViewer() {
 
   const handleDownloadSessionTrace = () => {
     if (sessionQuery.data) {
-      downloadJson(sessionQuery.data, `session-trace-${searchedSessionId}.json`);
+      downloadJson(sessionQuery.data, `session-trace-${effectiveSessionId}.json`);
     }
   };
 
   const handleDownloadMessages = () => {
     if (messagesQuery.data?.messages) {
-      downloadJson(messagesQuery.data.messages, `session-messages-${searchedSessionId}.json`);
+      downloadJson(messagesQuery.data.messages, `session-messages-${effectiveSessionId}.json`);
     }
   };
 
@@ -251,12 +257,12 @@ export function SessionTraceViewer() {
     if (apiHistoryQuery.data?.history) {
       downloadJson(
         apiHistoryQuery.data.history,
-        `api-conversation-history-${searchedSessionId}.json`
+        `api-conversation-history-${effectiveSessionId}.json`
       );
     }
   };
 
-  const isV2 = searchedSessionId ? isNewSession(searchedSessionId) : false;
+  const isV2 = effectiveSessionId ? isNewSession(effectiveSessionId) : false;
 
   const v1Messages = useMemo(() => {
     if (!messagesQuery.data?.messages || messagesQuery.data.format === 'v2') return [];
@@ -372,18 +378,16 @@ export function SessionTraceViewer() {
           </Alert>
         )}
 
-        {resolvedFromAgent &&
-          parsedSessionId.kind === 'direct' &&
-          resolvedFromAgent.sessionId === parsedSessionId.value && (
-            <Alert>
-              <AlertDescription>
-                Resolved from cloud agent session{' '}
-                <code className="bg-muted rounded px-1 py-0.5 font-mono text-sm">
-                  {resolvedFromAgent.agentId}
-                </code>
-              </AlertDescription>
-            </Alert>
-          )}
+        {resolvedFromAgent && resolvedFromAgent.sessionId === effectiveSessionId && (
+          <Alert>
+            <AlertDescription>
+              Resolved from cloud agent session{' '}
+              <code className="bg-muted rounded px-1 py-0.5 font-mono text-sm">
+                {resolvedFromAgent.agentId}
+              </code>
+            </AlertDescription>
+          </Alert>
+        )}
 
         {sessionQuery.isError && (
           <Alert variant="destructive">

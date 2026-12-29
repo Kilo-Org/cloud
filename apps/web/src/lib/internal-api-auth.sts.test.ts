@@ -438,9 +438,11 @@ describe('code review callbacks', () => {
       `${ORIGIN}/api/internal/code-review-status/${reviewId}?attemptId=${attemptId}`,
       { method: 'POST', headers: { 'X-Callback-Token': token }, body: '{}' }
     );
+    jest.mocked(readServerSecret).mockClear();
     const response = await reviewStatus(req, { params: Promise.resolve({ reviewId }) });
     expect(response.status).toBe(401);
     expect(req.bodyUsed).toBe(false);
+    expect(readServerSecret).not.toHaveBeenCalled();
   });
 
   it('admits a scoped callback body only for its persisted review attempt', async () => {

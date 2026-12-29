@@ -2406,7 +2406,11 @@
       "manualOverrides": "Ubatilishaji wa mikono",
       "openSettingsToReview": "Fungua Mipangilio ili kukagua",
       "profileSelection": "Uteuzi wa wasifu",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Modeli za bure zinapatikana",
+      "eligibilityLimitedDescription": "Salio lako ni {{balance}}. Cloud Agent inahitaji angalau {{minimum}} ili kutumia modeli zote; modeli za bure na za kutumia ufunguo wako mwenyewe zinaendelea kupatikana.",
+      "limitedAccessModelBlocked": "Modeli iliyochaguliwa inahitaji salio. Chagua modeli ya bure au ya BYOK ili uanze.",
+      "limitedAccessPinnedModelBlocked": "Wakala huyu anatumia modeli ya kulipia. Chagua modeli ya bure au ya BYOK au wakala mwingine ili uanze."
     },
     "environment": {
       "loadingEnvironments": "Inapakia mazingira",

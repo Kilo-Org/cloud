@@ -2365,7 +2365,11 @@
       "manualOverrides": "Mgbanwe aka",
       "openSettingsToReview": "Mepee Ntọala ka ịlele",
       "profileSelection": "Nhọrọ profaịlụ",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Ihe nlereanya n'efu dị",
+      "eligibilityLimitedDescription": "Ego fọdụrụ gị bụ {{balance}}. Cloud Agent chọrọ opeaka mpe {{minimum}} iji ihe nlereanya niile; ihe nlereanya n'efu na nke ị na-eweta igodo gị ka ga-adị.",
+      "limitedAccessModelBlocked": "Ihe nlereanya ahọpụtara chọrọ ego ojiji. Họrọ ihe nlereanya n'efu ma ọ bụ BYOK iji bido.",
+      "limitedAccessPinnedModelBlocked": "Agent a na-eji ihe nlereanya a na-akwụ ụgwọ. Họrọ ihe nlereanya n'efu ma ọ bụ BYOK ma ọ bụ agent ọzọ iji bido."
     },
     "environment": {
       "loadingEnvironments": "Na-ebuli ebe ọrụ",

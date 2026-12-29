@@ -2406,7 +2406,11 @@
       "manualOverrides": "Harkaan irra darbuu",
       "openSettingsToReview": "Irra deebi'uuf Sajoo banaa",
       "profileSelection": "Filannoo piroofaayilii",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Moodelawwan bilisaa argamu",
+      "eligibilityLimitedDescription": "Baalansii keessan {{balance}} dha. Moodelawwan hunda fayyadamuuf Cloud Agent yoo xiqqaate {{minimum}} barbaachisa; moodelawwan bilisaa fi BYOK argamuu itti fufu.",
+      "limitedAccessModelBlocked": "Moodelli filatame kiriiditii barbaachisa. Jalqabuuf moodela bilisaa yookaan BYOK filadhu.",
+      "limitedAccessPinnedModelBlocked": "Ageentii kun moodela kaffaltii qabu fayyadama. Jalqabuuf moodela bilisaa yookaan BYOK yookaan ageentii biraa filadhu."
     },
     "environment": {
       "loadingEnvironments": "Naannolee fe'aa jira",

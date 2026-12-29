@@ -2406,7 +2406,11 @@
       "manualOverrides": "Manuelle tilsidesættelser",
       "openSettingsToReview": "Åbn Indstillinger for at gennemgå",
       "profileSelection": "Valg af profil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Gratis modeller tilgængelige",
+      "eligibilityLimitedDescription": "Din saldo er {{balance}}. Cloud Agent kræver mindst {{minimum}} for at bruge alle modeller; gratis og BYOK-modeller er fortsat tilgængelige.",
+      "limitedAccessModelBlocked": "Den valgte model kræver kreditter. Vælg en gratis eller BYOK-model for at starte.",
+      "limitedAccessPinnedModelBlocked": "Denne agent bruger en betalt model. Vælg en gratis eller BYOK-model eller en anden agent for at starte."
     },
     "environment": {
       "loadingEnvironments": "Indlæser miljøer",

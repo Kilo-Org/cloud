@@ -2406,7 +2406,11 @@
       "manualOverrides": "Handmatige oorheersing",
       "openSettingsToReview": "Maak Instellings oop om na te gaan",
       "profileSelection": "Profielkeuse",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Gratis modelle beskikbaar",
+      "eligibilityLimitedDescription": "Jou saldo is {{balance}}. Cloud Agent benodig 'n minimum van {{minimum}} om alle modelle te gebruik; gratis en bring-jou-eie-sleutelmodelle bly beskikbaar.",
+      "limitedAccessModelBlocked": "Die gekose model benodig krediete. Kies 'n gratis of BYOK-model om te begin.",
+      "limitedAccessPinnedModelBlocked": "Hierdie agent gebruik 'n betaalde model. Kies 'n gratis of BYOK-model of 'n ander agent om te begin."
     },
     "environment": {
       "loadingEnvironments": "Laai tans omgewings",

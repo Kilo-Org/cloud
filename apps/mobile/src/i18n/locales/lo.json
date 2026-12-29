@@ -2365,7 +2365,11 @@
       "manualOverrides": "ການລົບລ້າງດ້ວຍມື",
       "openSettingsToReview": "ເປີດການຕັ້ງຄ່າເພື່ອກວດສອບ",
       "profileSelection": "ການເລືອກໂປຣໄຟລ໌",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "ມີໂມເດວຟຣີໃຫ້ໃຊ້",
+      "eligibilityLimitedDescription": "ຍອດເງິນຂອງທ່ານແມ່ນ {{balance}}. Cloud Agent ຕ້ອງການຢ່າງໜ້ອຍ {{minimum}} ເພື່ອໃຊ້ໂມເດວທັງໝົດ; ໂມເດວຟຣີ ແລະ ໂມເດວ BYOK ຍັງໃຊ້ໄດ້ຢູ່.",
+      "limitedAccessModelBlocked": "ໂມເດວທີ່ເລືອກຕ້ອງໃຊ້ເຄຣດິດ. ເລືອກໂມເດວຟຣີ ຫຼື BYOK ເພື່ອເລີ່ມຕົ້ນ.",
+      "limitedAccessPinnedModelBlocked": "ຕົວແທນນີ້ໃຊ້ໂມເດວແບບເສຍເງິນ. ເລືອກໂມເດວຟຣີ ຫຼື BYOK ຫຼືຕົວແທນອື່ນເພື່ອເລີ່ມຕົ້ນ."
     },
     "environment": {
       "loadingEnvironments": "ກຳລັງໂຫຼດສະພາບແວດລ້ອມ",

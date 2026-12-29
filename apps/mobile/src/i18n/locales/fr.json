@@ -1759,7 +1759,11 @@
       "manualOverrides": "Remplacements manuels",
       "openSettingsToReview": "Ouvrez les paramètres pour vérifier",
       "profileSelection": "Sélection de profil",
-      "profileLayerAccessibility": "{{label}} : {{detail}}"
+      "profileLayerAccessibility": "{{label}} : {{detail}}",
+      "eligibilityLimitedTitle": "Modèles gratuits disponibles",
+      "eligibilityLimitedDescription": "Votre solde est de {{balance}}. Cloud Agent nécessite au moins {{minimum}} pour utiliser tous les modèles. Les modèles gratuits et BYOK restent disponibles.",
+      "limitedAccessModelBlocked": "Le modèle sélectionné nécessite des crédits. Choisissez un modèle gratuit ou BYOK pour commencer.",
+      "limitedAccessPinnedModelBlocked": "Cet agent utilise un modèle payant. Choisissez un modèle gratuit, un modèle BYOK ou un autre agent pour commencer."
     },
     "environment": {
       "loadingEnvironments": "Chargement des environnements",

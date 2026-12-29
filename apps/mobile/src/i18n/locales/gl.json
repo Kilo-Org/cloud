@@ -2406,7 +2406,11 @@
       "manualOverrides": "Anulacións manuais",
       "openSettingsToReview": "Abre Configuración para revisar",
       "profileSelection": "Selección de perfil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Modelos gratuítos dispoñibles",
+      "eligibilityLimitedDescription": "O teu saldo é {{balance}}. Cloud Agent necesita un mínimo de {{minimum}} para usar todos os modelos; os modelos gratuítos e os modelos BYOK seguen dispoñibles.",
+      "limitedAccessModelBlocked": "O modelo seleccionado necesita créditos. Escolle un modelo gratuíto ou BYOK para comezar.",
+      "limitedAccessPinnedModelBlocked": "Este axente usa un modelo de pago. Escolle un modelo gratuíto ou BYOK, ou outro axente, para comezar."
     },
     "environment": {
       "loadingEnvironments": "Cargando contornos",

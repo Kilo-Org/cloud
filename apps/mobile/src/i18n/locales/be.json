@@ -2504,7 +2504,11 @@
       "manualOverrides": "Ручныя перавызначэнні",
       "openSettingsToReview": "Адкрыйце налады для прагляду",
       "profileSelection": "Выбар профілю",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Даступныя бясплатныя мадэлі",
+      "eligibilityLimitedDescription": "Ваш баланс — {{balance}}. Cloud Agent патрабуе мінімум {{minimum}}, каб выкарыстоўваць усе мадэлі; бясплатныя мадэлі і мадэлі BYOK застаюцца даступнымі.",
+      "limitedAccessModelBlocked": "Выбраная мадэль патрабуе крэдытаў. Выберыце бясплатную мадэль або мадэль BYOK, каб пачаць.",
+      "limitedAccessPinnedModelBlocked": "Гэты агент выкарыстоўвае платную мадэль. Выберыце бясплатную мадэль або мадэль BYOK ці іншага агента, каб пачаць."
     },
     "environment": {
       "loadingEnvironments": "Загрузка асяроддзяў",

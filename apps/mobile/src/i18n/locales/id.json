@@ -1822,7 +1822,11 @@
       "manualOverrides": "Penggantian manual",
       "openSettingsToReview": "Buka Pengaturan untuk meninjau",
       "profileSelection": "Pemilihan profil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Model gratis tersedia",
+      "eligibilityLimitedDescription": "Saldo Anda {{balance}}. Cloud Agent memerlukan minimal {{minimum}} untuk menggunakan semua model; model gratis dan BYOK tetap tersedia.",
+      "limitedAccessModelBlocked": "Model yang dipilih memerlukan kredit. Pilih model gratis atau BYOK untuk memulai.",
+      "limitedAccessPinnedModelBlocked": "Agen ini menggunakan model berbayar. Pilih model gratis atau BYOK atau agen lain untuk memulai."
     },
     "environment": {
       "loadingEnvironments": "Memuat lingkungan",

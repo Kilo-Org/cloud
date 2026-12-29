@@ -1890,7 +1890,11 @@
       "manualOverrides": "Ручное переопределение",
       "openSettingsToReview": "Откройте настройки для просмотра",
       "profileSelection": "Выбор профиля",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Доступны бесплатные модели",
+      "eligibilityLimitedDescription": "Ваш баланс — {{balance}}. Для использования всех моделей Cloud Agent требуется минимум {{minimum}}; бесплатные модели и модели с собственным ключом остаются доступны.",
+      "limitedAccessModelBlocked": "Выбранная модель требует кредитов. Выберите бесплатную модель или модель BYOK, чтобы начать.",
+      "limitedAccessPinnedModelBlocked": "Этот агент использует платную модель. Выберите бесплатную модель, модель BYOK или другого агента, чтобы начать."
     },
     "environment": {
       "loadingEnvironments": "Загрузка окружений",

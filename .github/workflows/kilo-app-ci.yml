@@ -1229,10 +1229,16 @@ jobs:
           name: harness-sdk-dist
           path: packages/harness-sdk/dist
 
+      # The four invariant assertion scripts are identical across every shard;
+      # run them once on shard 1 instead of repeating them on all six shards.
+      - name: Run mobile invariant assertions
+        if: matrix.shard == 1
+        run: pnpm --filter kilo-app run assert:all
+
       - name: Test
         env:
           SHARD: ${{ matrix.shard }}
-        run: node scripts/ci/run-with-flake-telemetry.mjs --runner vitest --root apps/mobile -- pnpm --filter kilo-app run test --shard="$SHARD/6"
+        run: node scripts/ci/run-with-flake-telemetry.mjs --runner vitest --root apps/mobile -- pnpm --filter kilo-app run test:vitest --shard="$SHARD/6"
 
   # Skipped shards (no mobile change) pass; a failed or cancelled shard fails
   # this job. It needs both producers for the same reason: a producer that

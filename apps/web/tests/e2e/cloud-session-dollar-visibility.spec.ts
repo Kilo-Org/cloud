@@ -256,7 +256,17 @@ async function mountSessionPage(
         if (procedure === 'cliSessionsV2.recentRepositories') return success({ repositories: [] });
         if (procedure === 'kiloPass.getSidebarPromoEligibility')
           return success({ showPromoBanner: false });
-        if (procedure === 'activeSessions.list') return success({ sessions: [] });
+        if (procedure === 'activeSessions.list')
+          return success({
+            sessions: sessions
+              .filter(s => s.kind === 'remote')
+              .map(s => ({
+                id: s.id,
+                status: 'idle',
+                title: s.title,
+                connectionId: 'controlled-remote',
+              })),
+          });
         if (procedure === 'activeSessions.createWebTicket')
           return success({ token: 'controlled-web-ticket' });
         if (

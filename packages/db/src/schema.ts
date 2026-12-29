@@ -3656,6 +3656,20 @@ function codeList(codes: Record<string, number>) {
   return sql.raw(Object.values(codes).join(', '));
 }
 
+// Retain expired keys until account erasure. A retry must never reset the original 35-day window.
+export const manual_request_origins = pgTable(
+  'manual_request_origins',
+  {
+    request_claim: requestClaim().primaryKey(),
+    user_numeric_id: integer().notNull(),
+    first_usage_id: uuid().notNull(),
+  },
+  table => [
+    index('IDX_manual_request_origins_user_numeric_id').on(table.user_numeric_id),
+    check('manual_request_origins_claim_check', sql`octet_length(${table.request_claim}) = 32`),
+  ]
+);
+
 // Monthly UTC ranges bootstrapped by the migration and extended by usage-partition-maintenance.
 // The key only prevents duplicate claims at the same instant. Across timestamps the writer must
 // serialize on the claim and look up an existing label before inserting, including failed claims.

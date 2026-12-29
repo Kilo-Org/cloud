@@ -22,7 +22,7 @@ import { AUTO_ROUTING_SENDER_ROUTES, type AutoRoutingReceiver } from './auto-rou
  * The AI Gateway's auto-routing sender (`auto-routing-sender.ts`), installed by
  * `apps/ai-gateway/src/instrumentation.ts`. Both receivers admit only the scoped STS token in
  * every environment, so its two edges always send one:
- * - `POST /decide` on auto-routing, scope `auto-routing:decide`;
+ * - `POST /decide` and `POST /classify` on auto-routing, with separate scopes;
  * - the benchmark routing-table reads, scope `auto-routing-benchmark:routing-tables.read`.
  * Each token is minted with the deployment's Vercel identity and goes only to the receiver's own
  * origin; the shared secret is never read, and a missing token never falls back to it. Both
@@ -38,7 +38,11 @@ import { AUTO_ROUTING_SENDER_ROUTES, type AutoRoutingReceiver } from './auto-rou
  */
 type GatewayEdgeName = AutoRoutingReceiver;
 
-const GATEWAY_ROUTES = new Set<AutoRoutingSenderRoute>(['decide', 'benchmarkRoutingTablesRead']);
+const GATEWAY_ROUTES = new Set<AutoRoutingSenderRoute>([
+  'decide',
+  'classify',
+  'benchmarkRoutingTablesRead',
+]);
 
 export type GatewaySenderFailure =
   /** The switch value, the deployment or the configured Worker URL refuses `sts`. */

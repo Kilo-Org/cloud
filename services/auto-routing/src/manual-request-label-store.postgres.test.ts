@@ -8,6 +8,7 @@ import {
   kilocode_users,
   manual_request_label_attempts,
   manual_request_labels,
+  manual_request_origins,
   microdollar_usage,
   usage_model,
   usage_session,
@@ -188,6 +189,9 @@ describe('manual request label store', () => {
         .delete(manual_request_label_attempts)
         .where(inArray(manual_request_label_attempts.user_numeric_id, userNumericIds));
       await client.db
+        .delete(manual_request_origins)
+        .where(inArray(manual_request_origins.user_numeric_id, userNumericIds));
+      await client.db
         .delete(manual_request_labels)
         .where(inArray(manual_request_labels.user_numeric_id, userNumericIds));
       await client.db
@@ -221,13 +225,29 @@ describe('manual request label store', () => {
 
   it('keeps one manual label for A1 and A2 and links both attempts exactly once', async () => {
     const user = await newUser();
+    const start = Date.now() - 1000;
+    const firstUsageId = usageAt(start);
     const first = {
       ...followUp(newClaim()),
       kiloUserId: user,
       stepKind: 'first_step',
+      firstUsageId,
+      usageId: firstUsageId,
       turnMessageId: 'msg-1',
     } as const;
-    const retry = { ...first, usageId: usageAt(after) };
+    const retry = { ...first, usageId: usageAt(start + 100) };
+    expect(await beginManualRequest(client.db, first)).toBe(false);
+    expect(await rowsOf(user)).toEqual([]);
+    const origin = {
+      request_claim: claimToBytes(first.requestClaim),
+      user_numeric_id: await numericIdOf(user),
+      first_usage_id: firstUsageId,
+    };
+    await client.db.insert(manual_request_origins).values(origin);
+    expect(
+      await beginManualRequest(client.db, { ...first, firstUsageId: usageAt(start - 10) })
+    ).toBe(false);
+    expect(await rowsOf(user)).toEqual([]);
     expect(await beginManualRequest(client.db, first)).toBe(true);
     expect(await beginManualRequest(client.db, retry)).toBe(false);
     expect(await beginManualRequest(client.db, retry)).toBe(false);
@@ -236,6 +256,19 @@ describe('manual request label store', () => {
       first.usageId,
       retry.usageId,
     ]);
+  });
+
+  it('rejects an old signed attempt even when its origin mapping still exists', async () => {
+    const user = await newUser();
+    const firstUsageId = usageAt(Date.now() - 2 * 60 * 60 * 1000);
+    const replay = { ...followUp(newClaim(), firstUsageId), kiloUserId: user };
+    await client.db.insert(manual_request_origins).values({
+      request_claim: claimToBytes(replay.requestClaim),
+      user_numeric_id: await numericIdOf(user),
+      first_usage_id: firstUsageId,
+    });
+    expect(await beginManualRequest(client.db, replay)).toBe(false);
+    expect(await rowsOf(user)).toEqual([]);
   });
 
   it('keeps two steps and three attempts across UTC months and ignores exact replays', async () => {
@@ -457,6 +490,18 @@ describe('manual request label store', () => {
     const rollback = new Error('roll back restricted role');
     await expect(
       client.db.transaction(async tx => {
+        const firstUsageId = usageAt(Date.now() - 1000);
+        const claim = {
+          ...followUp(newClaim(), firstUsageId),
+          requestedModel: `role-model-${randomUUID()}`,
+          sessionId: `role-session-${randomUUID()}`,
+        };
+        const origin = {
+          request_claim: claimToBytes(claim.requestClaim),
+          user_numeric_id: await numericIdOf(kiloUserId),
+          first_usage_id: firstUsageId,
+        };
+        await tx.insert(manual_request_origins).values(origin);
         await tx.execute(sql`
           CREATE ROLE label_store_fixture NOLOGIN;
           GRANT USAGE ON SCHEMA public TO label_store_fixture;
@@ -481,15 +526,14 @@ describe('manual request label store', () => {
             ON manual_request_labels TO label_store_fixture;
           GRANT INSERT, SELECT (usage_id, created_at)
             ON manual_request_label_attempts TO label_store_fixture;
+          GRANT SELECT (request_claim, user_numeric_id, first_usage_id)
+            ON manual_request_origins TO label_store_fixture;
           SET LOCAL ROLE label_store_fixture;
         `);
-        const claim = {
-          ...followUp(newClaim()),
-          requestedModel: `role-model-${randomUUID()}`,
-          sessionId: `role-session-${randomUUID()}`,
-        };
-        expect(await claimManualRequestLabel(tx, claim)).toBe(true);
-        expect(await recordManualRequestLabelAttempt(tx, claim)).toBe(true);
+        expect(await beginManualRequest(tx, claim)).toBe(true);
+        await expect(
+          tx.transaction(savepoint => savepoint.insert(manual_request_origins).values(origin))
+        ).rejects.toMatchObject({ cause: { code: '42501' } });
         expect(
           await writeManualRequestLabel(tx, { ...claim, classification, classifierModel: 'role' })
         ).toBe(true);

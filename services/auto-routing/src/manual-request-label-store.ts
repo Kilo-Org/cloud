@@ -5,10 +5,16 @@ import {
   kilocode_users,
   manual_request_label_attempts,
   manual_request_labels,
+  manual_request_origins,
   type WorkerDb,
 } from '@kilocode/db';
 import { ACCOUNT_ERASURE_LOCK_KEY } from '@kilocode/db/account-erasure-lock';
-import { claimToBytes, usageIdTime } from '@kilocode/db/manual-request-label-time';
+import {
+  claimToBytes,
+  usageIdTime,
+  MANUAL_REQUEST_LABEL_MINT_SKEW_MS,
+  MANUAL_REQUEST_LABEL_USAGE_LAG_MS,
+} from '@kilocode/db/manual-request-label-time';
 import {
   LOOKUP_VALUE_MAX_LENGTH,
   USAGE_SESSION_MAX_LENGTH,
@@ -37,8 +43,8 @@ type ManualRequestLabelTx = Pick<WorkerTx, 'execute' | 'insert' | 'select' | 'up
 export type ManualRequestKey = {
   kiloUserId: string;
   requestClaim: string;
-  /** Trusted original step, also on retries. Never inferred from a miss or a client message id.
-   * Only fixtures supply this evidence today. There is no production issuer or recovery path. */
+  /** The first eligible attempt durably registered by the gateway for this claim.
+   * The Worker verifies this mapping for every classify request, including retries. */
   firstUsageId: string;
 };
 
@@ -203,7 +209,7 @@ function validateClaim(claim: ManualRequestClaim) {
   return { bytes, times, session, model };
 }
 
-/** Only enter with a proven origin. A retry shares the original first_usage_id even if delivered first. */
+/** Only enter with a proven origin. Retries share the registered first_usage_id. */
 export async function claimManualRequestLabel(
   db: ManualRequestLabelDb,
   claim: ManualRequestClaim
@@ -365,10 +371,30 @@ export async function beginManualRequest(
 ): Promise<boolean> {
   const validated = validateClaim(claim);
   if (!validated) return false;
+  // The signed attempt time determines the 35-day eligibility boundary. Bound delivery
+  // separately so an old, valid proof cannot open a new write window when replayed.
+  const deliveryLag = Date.now() - usageIdTime(claim.usageId);
+  if (
+    deliveryLag < -MANUAL_REQUEST_LABEL_MINT_SKEW_MS ||
+    deliveryLag > MANUAL_REQUEST_LABEL_USAGE_LAG_MS
+  )
+    return false;
   try {
     return await db.transaction(async tx => {
       const userNumericId = await writableUserNumericId(tx, claim.kiloUserId);
       if (userNumericId === null) return false;
+      const origins = manual_request_origins;
+      const [origin] = await tx
+        .select({ id: origins.first_usage_id })
+        .from(origins)
+        .where(
+          and(
+            eq(origins.request_claim, validated.bytes),
+            eq(origins.user_numeric_id, userNumericId),
+            eq(origins.first_usage_id, claim.firstUsageId)
+          )
+        );
+      if (!origin) return false;
       const won = await claimValidatedRequestLabel(tx, claim, validated);
       const linked = await recordManualRequestLabelAttempt(tx, claim);
       if (won && !linked) return tx.rollback();

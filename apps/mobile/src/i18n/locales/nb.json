@@ -1689,12 +1689,12 @@
       "disconnectFailed": "Kunne ikke koble fra Bitbucket. Prøv igjen."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Du kan hoppe over grener for opptil {{max}} kodelagre.",
       "title": "Basisgrener som hoppes over per kodelager",
       "description": "Velg et kodelager for å hoppe over basisgrener kun for det.",
       "hint": "Kodegjennomgangen gjennomgår ikke automatisk pull requests fra disse grenene i dette kodelageret. Navnene må samsvare nøyaktig og skiller mellom store og små bokstaver.",
       "emptyTitle": "Ingen basisgrener hoppes over for dette kodelageret",
       "limit": "Du kan hoppe over opptil {{max}} grener per kodelager.",
+      "repositoryLimit": "Du kan hoppe over grener for opptil {{max}} kodelagre.",
       "open": "Rediger basisgrener som hoppes over for {{repository}}"
     }
   },
@@ -5279,7 +5279,10 @@
         "authHeaderRequired": "Skriv inn headernavnet.",
         "authSecretRequired": "Skriv inn den delte hemmeligheten.",
         "authSecretTooShort": "Bruk minst 16 tegn."
-      }
+      },
+      "skipIfRunning": "Hopp over hvis en tidligere kjøring fortsatt pågår",
+      "skipIfRunningDescriptionWebhook": "Webhook-forespørsler bekreftes og hoppes over mens en kjøring pågår.",
+      "skipIfRunningDescriptionScheduled": "Planlagte kjøringer hoppes over til den gjeldende kjøringen er fullført."
     }
   },
   "sessionShare": {

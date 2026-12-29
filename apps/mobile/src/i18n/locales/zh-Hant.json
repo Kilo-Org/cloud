@@ -1122,12 +1122,12 @@
       "disconnectFailed": "無法中斷 Bitbucket 連線。請再試一次。"
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "最多可略過 {{max}} 個存放庫的分支。",
       "title": "每個存放庫略過的基準分支",
       "description": "選擇存放庫，僅為該存放庫略過基準分支。",
       "hint": "Code Reviewer 不會自動審查此存放庫中來自這些分支的 PR。名稱必須完全相符且區分大小寫。",
       "emptyTitle": "此存放庫沒有略過的分支",
       "limit": "每個存放庫最多可略過 {{max}} 個分支。",
+      "repositoryLimit": "最多可略過 {{max}} 個存放庫的分支。",
       "open": "編輯 {{repository}} 的略過分支"
     }
   },
@@ -5190,7 +5190,10 @@
         "authHeaderRequired": "請輸入標頭名稱。",
         "authSecretRequired": "請輸入共用密鑰。",
         "authSecretTooShort": "請使用至少 16 個字元。"
-      }
+      },
+      "skipIfRunning": "若先前的執行仍在進行中，則跳過",
+      "skipIfRunningDescriptionWebhook": "執行進行期間，網路鉤子請求會收到確認回應並被跳過。",
+      "skipIfRunningDescriptionScheduled": "排程執行會被跳過，直到目前的執行完成。"
     }
   },
   "sessionShare": {

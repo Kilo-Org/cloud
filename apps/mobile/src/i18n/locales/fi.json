@@ -1689,12 +1689,12 @@
       "disconnectFailed": "Bitbucket-yhteyttä ei voitu katkaista. Yritä uudelleen."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Voit ohittaa haarat enintään {{max}} koodivarastossa.",
       "title": "Koodivarastokohtaisesti ohitetut perushaarat",
       "description": "Valitse koodivarasto, jotta voit ohittaa perushaarat vain kyseisessä koodivarastossa.",
       "hint": "Koodikatselmoija ei katselmoi automaattisesti näistä haaroista tulevia vetopyyntöjä tässä koodivarastossa. Nimet ovat tarkkoja ja kirjainkoko huomioidaan.",
       "emptyTitle": "Ei ohitettuja perushaaroja tälle koodivarastolle",
       "limit": "Voit ohittaa enintään {{max}} perushaaraa koodivarastoa kohden.",
+      "repositoryLimit": "Voit ohittaa haarat enintään {{max}} koodivarastossa.",
       "open": "Muokkaa koodivaraston {{repository}} ohitettuja perushaaroja"
     }
   },
@@ -5279,7 +5279,10 @@
         "authHeaderRequired": "Anna otsakkeen nimi.",
         "authSecretRequired": "Anna jaettu salaisuus.",
         "authSecretTooShort": "Käytä vähintään 16 merkkiä."
-      }
+      },
+      "skipIfRunning": "Ohita, jos edellinen ajo on vielä käynnissä",
+      "skipIfRunningDescriptionWebhook": "Verkkokoukkupyynnöt kuitataan ja ohitetaan, kun ajo on käynnissä.",
+      "skipIfRunningDescriptionScheduled": "Ajastetut ajot ohitetaan, kunnes nykyinen ajo päättyy."
     }
   },
   "sessionShare": {

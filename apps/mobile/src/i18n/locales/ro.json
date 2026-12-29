@@ -1720,12 +1720,12 @@
       "disconnectFailed": "Nu s-a putut deconecta Bitbucket. Încearcă din nou."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Poți exclude ramuri pentru până la {{max}} depozite.",
       "title": "Ramuri de bază ignorate pe depozit",
       "description": "Alege un depozit pentru a omite ramurile de bază doar pentru acesta.",
       "hint": "Recenzorul de cod nu va revizui automat PR-urile din aceste ramuri în acest depozit. Numele sunt exacte și țin cont de majuscule.",
       "emptyTitle": "Nicio ramură omisă pentru acest depozit",
       "limit": "Poți omite până la {{max}} ramuri pe depozit.",
+      "repositoryLimit": "Poți exclude ramuri pentru până la {{max}} depozite.",
       "open": "Editează ramurile omise pentru {{repository}}"
     }
   },
@@ -5375,7 +5375,10 @@
         "authHeaderRequired": "Introdu numele antetului.",
         "authSecretRequired": "Introdu secretul partajat.",
         "authSecretTooShort": "Folosește cel puțin 16 caractere."
-      }
+      },
+      "skipIfRunning": "Omite dacă o rulare anterioară este încă în desfășurare",
+      "skipIfRunningDescriptionWebhook": "Cererile webhook sunt confirmate și omise cât timp o rulare este în desfășurare.",
+      "skipIfRunningDescriptionScheduled": "Rulările programate sunt omise până când rularea curentă se încheie."
     }
   },
   "sessionShare": {

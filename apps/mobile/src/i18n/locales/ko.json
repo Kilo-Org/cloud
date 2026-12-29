@@ -1122,12 +1122,12 @@
       "disconnectFailed": "Bitbucket 연결을 해제하지 못했습니다. 다시 시도하세요."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "최대 {{max}}개의 저장소에서 브랜치를 건너뛸 수 있습니다.",
       "title": "저장소별 건너뛰는 기본 브랜치",
       "description": "저장소를 선택하여 해당 저장소에서만 기본 브랜치를 건너뛰도록 설정하세요.",
       "hint": "Code Reviewer는 이 저장소의 해당 브랜치에서 생성된 PR을 자동으로 리뷰하지 않습니다. 브랜치 이름은 정확히 일치해야 하며 대소문자를 구분합니다.",
       "emptyTitle": "이 저장소에 건너뛰는 브랜치가 없습니다",
       "limit": "저장소당 최대 {{max}}개의 브랜치를 건너뛸 수 있습니다.",
+      "repositoryLimit": "최대 {{max}}개의 저장소에서 브랜치를 건너뛸 수 있습니다.",
       "open": "{{repository}}의 건너뛰는 브랜치 편집"
     }
   },
@@ -5188,7 +5188,10 @@
         "authHeaderRequired": "헤더 이름을 입력하세요.",
         "authSecretRequired": "공유 시크릿을 입력하세요.",
         "authSecretTooShort": "16자 이상 사용하세요."
-      }
+      },
+      "skipIfRunning": "이전 실행이 진행 중이면 건너뛰기",
+      "skipIfRunningDescriptionWebhook": "실행이 진행 중인 동안 웹훅 요청은 접수된 후 건너뜁니다.",
+      "skipIfRunningDescriptionScheduled": "현재 실행이 끝날 때까지 예약 실행은 건너뜁니다."
     }
   },
   "sessionShare": {

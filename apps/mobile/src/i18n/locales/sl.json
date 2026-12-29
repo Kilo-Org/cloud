@@ -1751,12 +1751,12 @@
       "disconnectFailed": "Bitbucketa ni bilo mogoče odklopiti. Poskusi znova."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Veje lahko preskočiš za največ {{max}} skladišč.",
       "title": "Preskočene osnovne veje po skladišču",
       "description": "Izberi skladišče, za katero želiš preskočiti osnovne veje samo zanj.",
       "hint": "Pregledovalec kode ne bo samodejno pregledoval zahtevkov za združitev s teh vej v tem skladišču. Imena se morajo natančno ujemati in razlikujejo velike in male črke.",
       "emptyTitle": "Za to skladišče ni preskočenih vej",
       "limit": "Na skladišče lahko preskočiš do {{max}} vej.",
+      "repositoryLimit": "Veje lahko preskočiš za največ {{max}} skladišč.",
       "open": "Uredi preskočene veje za {{repository}}"
     }
   },
@@ -5471,7 +5471,10 @@
         "authHeaderRequired": "Vnesite ime zaglavja.",
         "authSecretRequired": "Vnesite skupno skrivnost.",
         "authSecretTooShort": "Uporabite vsaj 16 znakov."
-      }
+      },
+      "skipIfRunning": "Preskoči, če prejšnje izvajanje še poteka",
+      "skipIfRunningDescriptionWebhook": "Med potekom izvajanja se zahteve spletnega kavlja potrdijo in preskočijo.",
+      "skipIfRunningDescriptionScheduled": "Načrtovana izvajanja se preskočijo, dokler trenutno izvajanje ni končano."
     }
   },
   "sessionShare": {

@@ -1689,12 +1689,12 @@
       "disconnectFailed": "Imeshindikana kutenganisha Bitbucket. Jaribu tena."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Unaweza kuruka matawi kwa hadi {{max}} hazina.",
       "title": "Matawi ya msingi yaliyorukwa kwa kila hazina",
       "description": "Chagua hazina ili kuruka matawi ya msingi kwa ajili yake pekee.",
       "hint": "Kikaguzi cha Msimbo hakitaweza kukagua kiotomatiki maombi ya kuvuta kutoka kwenye matawi haya katika hazina hii. Majina ni kamili na yanatofautisha herufi kubwa na ndogo.",
       "emptyTitle": "Hakuna matawi yaliyorukwa kwa hazina hii",
       "limit": "Unaweza kuruka matawi yasiyozidi {{max}} kwa kila hazina.",
+      "repositoryLimit": "Unaweza kuruka matawi kwa hadi {{max}} hazina.",
       "open": "Hariri matawi yaliyorukwa kwa {{repository}}"
     }
   },
@@ -5279,7 +5279,10 @@
         "authHeaderRequired": "Weka jina la kichwa.",
         "authSecretRequired": "Weka siri inayoshirikiwa.",
         "authSecretTooShort": "Tumia angalau herufi 16."
-      }
+      },
+      "skipIfRunning": "Ruka ikiwa utekelezaji wa awali bado unaendelea",
+      "skipIfRunningDescriptionWebhook": "Maombi ya ndoano ya wavuti hupokelewa na kurukwa wakati utekelezaji unaendelea.",
+      "skipIfRunningDescriptionScheduled": "Utekelezaji ulioratibiwa hurukwa hadi utekelezaji wa sasa uishe."
     }
   },
   "sessionShare": {

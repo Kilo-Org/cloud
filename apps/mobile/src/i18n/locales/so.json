@@ -1689,12 +1689,12 @@
       "disconnectFailed": "Lama ka gooyn karin Bitbucket. Mar kale isku day."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Waxaad ka boodi kartaa laamaha ilaa {{max}} kaydad.",
       "title": "Laamaha aasaasiga ah ee la dhaafay kayd kasta",
       "description": "Dooro kayd si laamaha aasaasiga ah looga dhaafo kaydkaas oo keliya.",
       "hint": "Dib-u-eegaha koodhka si otomaatig ah uma dib-u-eegayo codsiyada PR ee ka yimaada laamahan kaydkan. Magacyadu waa sax oo xarfo yaryar iyo waaweyn way kala duwan yihiin.",
       "emptyTitle": "Kaydkan ma laha laamo la dhaafay",
       "limit": "Waxaad dhaafi kartaa ilaa {{max}} laamood kayd kasta.",
+      "repositoryLimit": "Waxaad ka boodi kartaa laamaha ilaa {{max}} kaydad.",
       "open": "Wax ka beddel laamaha la dhaafay ee {{repository}}"
     }
   },
@@ -5279,7 +5279,10 @@
         "authHeaderRequired": "Geli magaca madaxa.",
         "authSecretRequired": "Geli sirta la wadaago.",
         "authSecretTooShort": "Isticmaal ugu yaraan 16 xaraf."
-      }
+      },
+      "skipIfRunning": "Ka bood haddii socod hore uu weli socdo",
+      "skipIfRunningDescriptionWebhook": "Codsiyada wicitaanka web waa la xaqiijiyaa oo la boodaa inta socodku socdo.",
+      "skipIfRunningDescriptionScheduled": "Socodyada jadwalaysan waa la boodaa ilaa socodka hadda uu dhammaado."
     }
   },
   "sessionShare": {

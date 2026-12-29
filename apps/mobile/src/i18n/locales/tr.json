@@ -1127,12 +1127,12 @@
       "disconnectFailed": "Bitbucket bağlantısı kesilemedi. Tekrar dene."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "En fazla {{max}} depo için dalları atlayabilirsin.",
       "title": "Depo başına atlanan temel dallar",
       "description": "Yalnızca o depo için temel dalları atlamak üzere bir depo seç.",
       "hint": "Code Reviewer bu depoda bu dallardan gelen PR'leri otomatik olarak incelemez. Adlar tam ve büyük/küçük harfe duyarlıdır.",
       "emptyTitle": "Bu depo için atlanan dal yok",
       "limit": "Depo başına en fazla {{max}} dal atlayabilirsin.",
+      "repositoryLimit": "En fazla {{max}} depo için dalları atlayabilirsin.",
       "open": "{{repository}} için atlanan dalları düzenle"
     }
   },
@@ -5279,7 +5279,10 @@
         "authHeaderRequired": "Başlık adını girin.",
         "authSecretRequired": "Paylaşılan gizli anahtarı girin.",
         "authSecretTooShort": "En az 16 karakter kullanın."
-      }
+      },
+      "skipIfRunning": "Önceki bir çalıştırma hâlâ sürüyorsa atla",
+      "skipIfRunningDescriptionWebhook": "Bir çalıştırma sürerken web kancası istekleri onaylanır ve atlanır.",
+      "skipIfRunningDescriptionScheduled": "Geçerli çalıştırma tamamlanana kadar zamanlanmış çalıştırmalar atlanır."
     }
   },
   "sessionShare": {

@@ -1720,12 +1720,12 @@
       "disconnectFailed": "No s'ha pogut desconnectar Bitbucket. Torna-ho a provar."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Pots ometre branques per a un màxim de {{max}} repositoris.",
       "title": "Branques base omeses per repositori",
       "description": "Tria un repositori per ometre només les seves branques base.",
       "hint": "El Revisor de codi no revisarà automàticament les PR d'aquestes branques en aquest repositori. Els noms són exactes i distingeixen majúscules i minúscules.",
       "emptyTitle": "No hi ha branques omeses per a aquest repositori",
       "limit": "Pots ometre fins a {{max}} branques per repositori.",
+      "repositoryLimit": "Pots ometre branques per a un màxim de {{max}} repositoris.",
       "open": "Edita les branques omeses per a {{repository}}"
     }
   },
@@ -5375,7 +5375,10 @@
         "authHeaderRequired": "Introdueix el nom de la capçalera.",
         "authSecretRequired": "Introdueix el secret compartit.",
         "authSecretTooShort": "Utilitza almenys 16 caràcters."
-      }
+      },
+      "skipIfRunning": "Omet si una execució anterior encara està en curs",
+      "skipIfRunningDescriptionWebhook": "Les sol·licituds de ganxo web es confirmen i s'ometen mentre una execució està en curs.",
+      "skipIfRunningDescriptionScheduled": "Les execucions programades s'ometen fins que finalitzi l'execució actual."
     }
   },
   "sessionShare": {

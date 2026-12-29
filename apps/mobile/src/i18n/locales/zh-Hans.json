@@ -1122,12 +1122,12 @@
       "disconnectFailed": "无法断开 Bitbucket。请重试。"
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "最多可为 {{max}} 个仓库跳过分支。",
       "title": "各仓库跳过的基准分支",
       "description": "选择一个仓库，仅为该仓库跳过基准分支。",
       "hint": "Code Reviewer 不会自动审查此仓库中来自这些分支的拉取请求。名称必须完全匹配且区分大小写。",
       "emptyTitle": "此仓库没有跳过的基准分支",
       "limit": "每个仓库最多可跳过 {{max}} 个分支。",
+      "repositoryLimit": "最多可为 {{max}} 个仓库跳过分支。",
       "open": "编辑 {{repository}} 的跳过分支"
     }
   },
@@ -5189,7 +5189,10 @@
         "authHeaderRequired": "请输入请求头名称。",
         "authSecretRequired": "请输入共享密钥。",
         "authSecretTooShort": "请使用至少 16 个字符。"
-      }
+      },
+      "skipIfRunning": "如果上一次运行仍在进行，则跳过",
+      "skipIfRunningDescriptionWebhook": "运行进行期间，Webhook 请求会被确认并跳过。",
+      "skipIfRunningDescriptionScheduled": "在当前运行完成之前，计划运行会被跳过。"
     }
   },
   "sessionShare": {

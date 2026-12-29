@@ -1663,12 +1663,12 @@
       "disconnectFailed": "Enweghị ike ịwepụ njikọ Bitbucket. Nwaa ọzọ."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Ị nwere ike ịhapụ alaka maka ebe nchekwa ruru {{max}}.",
       "title": "Alaka isi agafere n'ebe nchekwa nke ọ bụla",
       "description": "Họrọ ebe nchekwa iji gafee alaka isi naanị maka ya.",
       "hint": "Onye nyocha koodu agaghị enyocha akpaaka PR sitere na alaka ndị a n'ebe nchekwa a. Aha ndị ahụ dị kpọmkwem ma na-ele ọdịiche mkpụrụedemede anya.",
       "emptyTitle": "Enweghị alaka agafere maka ebe nchekwa a",
       "limit": "Ị nwere ike ịgafee ruo {{max}} alaka n'ebe nchekwa nke ọ bụla.",
+      "repositoryLimit": "Ị nwere ike ịhapụ alaka maka ebe nchekwa ruru {{max}}.",
       "open": "Dezie alaka agafere maka {{repository}}"
     }
   },
@@ -5195,7 +5195,10 @@
         "authHeaderRequired": "Tinye aha isi.",
         "authSecretRequired": "Tinye nzuzo nkekọrịta.",
         "authSecretTooShort": "Jiri opekata mpe mkpụrụedemede 16."
-      }
+      },
+      "skipIfRunning": "Wụpụ ma ọ bụrụ na ọsọ gara aga ka na-aga n'ihu",
+      "skipIfRunningDescriptionWebhook": "A na-anabata ma na-ewepụ arịrịọ webhook mgbe ọsọ na-aga n'ihu.",
+      "skipIfRunningDescriptionScheduled": "A na-ewepụ ọsọ ndị a haziri ruo mgbe ọsọ ugbu a gwụchara."
     }
   },
   "sessionShare": {

@@ -1127,12 +1127,12 @@
       "disconnectFailed": "Bitbucket konnte nicht getrennt werden. Versuche es erneut."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Du kannst Branches für bis zu {{max}} Repositories überspringen.",
       "title": "Übersprungene Basis-Branches pro Repository",
       "description": "Wähle ein Repository aus, um Basis-Branches nur für dieses zu überspringen.",
       "hint": "Code Reviewer prüft Pull Requests von diesen Branches in diesem Repository nicht automatisch. Namen müssen exakt sein, und die Groß-/Kleinschreibung wird unterschieden.",
       "emptyTitle": "Keine übersprungenen Branches für dieses Repository",
       "limit": "Du kannst bis zu {{max}} Branches pro Repository überspringen.",
+      "repositoryLimit": "Du kannst Branches für bis zu {{max}} Repositories überspringen.",
       "open": "Übersprungene Branches für {{repository}} bearbeiten"
     }
   },
@@ -5279,7 +5279,10 @@
         "authHeaderRequired": "Gib den Header-Namen ein.",
         "authSecretRequired": "Gib das gemeinsame Geheimnis ein.",
         "authSecretTooShort": "Verwende mindestens 16 Zeichen."
-      }
+      },
+      "skipIfRunning": "Überspringen, wenn ein vorheriger Lauf noch läuft",
+      "skipIfRunningDescriptionWebhook": "Webhook-Anfragen werden bestätigt und übersprungen, solange ein Lauf läuft.",
+      "skipIfRunningDescriptionScheduled": "Geplante Läufe werden übersprungen, bis der aktuelle Lauf abgeschlossen ist."
     }
   },
   "sessionShare": {

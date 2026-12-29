@@ -1689,12 +1689,12 @@
       "disconnectFailed": "Bitbucketi ühendust ei õnnestunud katkestada. Proovi uuesti."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Saad jätta harud vahele kuni {{max}} hoidla puhul.",
       "title": "Vahele jäetud baasharud iga hoidla kohta",
       "description": "Vali hoidla, mille baasharud ainult selle hoidla puhul vahele jäetakse.",
       "hint": "Koodiülevaataja ei vaata selles hoidlas nendest harudest automaatselt PR-e üle. Nimed peavad olema täpsed ja tõstutundlikud.",
       "emptyTitle": "Selle hoidla jaoks pole vahelejäetud harusid",
       "limit": "Saad iga hoidla kohta vahele jätta kuni {{max}} haru.",
+      "repositoryLimit": "Saad jätta harud vahele kuni {{max}} hoidla puhul.",
       "open": "Muuda hoidla {{repository}} vahelejäetud harusid"
     }
   },
@@ -5279,7 +5279,10 @@
         "authHeaderRequired": "Sisesta päise nimi.",
         "authSecretRequired": "Sisesta jagatud saladus.",
         "authSecretTooShort": "Kasuta vähemalt 16 tähemärki."
-      }
+      },
+      "skipIfRunning": "Jäta vahele, kui eelmine käivitus on veel pooleli",
+      "skipIfRunningDescriptionWebhook": "Veebihaagi taotlused kinnitatakse ja jäetakse vahele, kui käivitus on pooleli.",
+      "skipIfRunningDescriptionScheduled": "Ajakavalised käivitused jäetakse vahele, kuni praegune käivitus lõpeb."
     }
   },
   "sessionShare": {

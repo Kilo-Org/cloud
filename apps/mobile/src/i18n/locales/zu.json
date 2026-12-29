@@ -1689,12 +1689,12 @@
       "disconnectFailed": "Akukwazekanga ukuqhawula i-Bitbucket. Zama futhi."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Ungayeqa amagatsha ezinqolobaneni zekhodi ezifika ku-{{max}}.",
       "title": "Amagatsha ayisisekelo ayeqiwe enqolobaneni yekhodi ngayinye",
       "description": "Khetha inqolobane yekhodi ukuze weqe amagatsha ayisisekelo ayo kuphela.",
       "hint": "Umhloli wekhodi ngeke azihlole ngokuzenzakalelayo izicelo zokudonsa ezivela kula magatsha kule nqolobane yekhodi. Amagama anembile futhi ahlukanisa izinhlamvu ezinkulu nezincane.",
       "emptyTitle": "Awekho amagatsha ayeqiwe kule nqolobane yekhodi",
       "limit": "Ungaqa amagatsha angafika ku-{{max}} enqolobaneni yekhodi ngayinye.",
+      "repositoryLimit": "Ungayeqa amagatsha ezinqolobaneni zekhodi ezifika ku-{{max}}.",
       "open": "Hlela amagatsha ayeqiwe ku-{{repository}}"
     }
   },
@@ -5279,7 +5279,10 @@
         "authHeaderRequired": "Faka igama leheda.",
         "authSecretRequired": "Faka imfihlo eyabiwe.",
         "authSecretTooShort": "Sebenzisa okungenani izinhlamvu eziyi-16."
-      }
+      },
+      "skipIfRunning": "Yeqa uma ukusebenza kwangaphambilini kusaqhubeka",
+      "skipIfRunningDescriptionWebhook": "Izicelo ze-webhook ziyamukelwa futhi ziyeqwa uma ukusebenza kusaqhubeka.",
+      "skipIfRunningDescriptionScheduled": "Ukusebenza okuhleliwe kuyeqwa kuze kuphele ukusebenza kwamanje."
     }
   },
   "sessionShare": {

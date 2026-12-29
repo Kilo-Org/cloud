@@ -1132,12 +1132,12 @@
       "disconnectFailed": "לא ניתן היה לנתק את Bitbucket. נסה שוב."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "ניתן לדלג על ענפים בעד {{max}} מאגרים.",
       "title": "ענפי בסיס מדולגים לפי מאגר",
       "description": "בחר מאגר כדי לדלג על ענפי בסיס עבורו בלבד.",
       "hint": "סוקר הקוד לא יסקור אוטומטית בקשות משיכה מענפים אלה במאגר זה. השמות חייבים להתאים במדויק והם תלויים ברישיות.",
       "emptyTitle": "אין ענפים מדולגים במאגר זה",
       "limit": "אפשר לדלג על עד {{max}} ענפים לכל מאגר.",
+      "repositoryLimit": "ניתן לדלג על ענפים בעד {{max}} מאגרים.",
       "open": "ערוך ענפים מדולגים עבור {{repository}}"
     }
   },
@@ -5375,7 +5375,10 @@
         "authHeaderRequired": "הזינו את שם הכותרת.",
         "authSecretRequired": "הזינו את הסוד המשותף.",
         "authSecretTooShort": "השתמשו בלפחות 16 תווים."
-      }
+      },
+      "skipIfRunning": "דלג אם הרצה קודמת עדיין מתבצעת",
+      "skipIfRunningDescriptionWebhook": "בקשות וובהוק מאושרות ומדולגות בזמן שהרצה מתבצעת.",
+      "skipIfRunningDescriptionScheduled": "הרצות מתוזמנות מדולגות עד שההרצה הנוכחית מסתיימת."
     }
   },
   "sessionShare": {

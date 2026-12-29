@@ -1689,12 +1689,12 @@
       "disconnectFailed": "Hindi ma-idiskonekta ang Bitbucket. Subukan muli."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Maaari mong laktawan ang mga branch para sa hanggang {{max}} repository.",
       "title": "Mga nilaktawang base branch bawat repository",
       "description": "Pumili ng repository para laktawan ang mga base branch para dito lang.",
       "hint": "Hindi awtomatikong susuriin ng Tagasuri ng code ang mga pull request mula sa mga branch na ito sa repository na ito. Eksakto ang mga pangalan at case-sensitive.",
       "emptyTitle": "Walang nilaktawang branch para sa repository na ito",
       "limit": "Maaari kang maglaktaw ng hanggang {{max}} branch bawat repository.",
+      "repositoryLimit": "Maaari mong laktawan ang mga branch para sa hanggang {{max}} repository.",
       "open": "I-edit ang mga nilaktawang branch para sa {{repository}}"
     }
   },
@@ -5279,7 +5279,10 @@
         "authHeaderRequired": "Ilagay ang pangalan ng header.",
         "authSecretRequired": "Ilagay ang pinagsasaluhang sekreto.",
         "authSecretTooShort": "Gumamit ng hindi bababa sa 16 na karakter."
-      }
+      },
+      "skipIfRunning": "Laktawan kung may naunang pagtakbo pang isinasagawa",
+      "skipIfRunningDescriptionWebhook": "Kinikilala at nilalaktawan ang mga kahilingan ng webhook habang isinasagawa ang isang pagtakbo.",
+      "skipIfRunningDescriptionScheduled": "Nilalaktawan ang mga naka-iskedyul na pagtakbo hanggang matapos ang kasalukuyang pagtakbo."
     }
   },
   "sessionShare": {

@@ -1689,12 +1689,12 @@
       "disconnectFailed": "An kasa cire haɗin Bitbucket. Sake gwadawa."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Kana iya tsallake rassa a ma'ajiyoyi har zuwa {{max}}.",
       "title": "Rassan tushe da aka tsallake ga kowane ma'ajiya",
       "description": "Zaɓi ma'ajiya don tsallake rassan tushe a gare ta kawai.",
       "hint": "Mai bitar lambar shiri ba zai yi bitar buƙatun ja (PR) daga waɗannan rassa ba a wannan ma'ajiyar. Sunaye daidai ne kuma ana bambanta manyan da ƙananan baƙaƙe.",
       "emptyTitle": "Babu rassan da aka tsallake a wannan ma'ajiyar",
       "limit": "Za ka iya tsallake har zuwa rassa {{max}} a kowace ma'ajiya.",
+      "repositoryLimit": "Kana iya tsallake rassa a ma'ajiyoyi har zuwa {{max}}.",
       "open": "Gyara rassan da aka tsallake na {{repository}}"
     }
   },
@@ -5279,7 +5279,10 @@
         "authHeaderRequired": "Shigar da sunan kanun.",
         "authSecretRequired": "Shigar da sirrin da aka raba.",
         "authSecretTooShort": "Yi amfani da aƙalla haruffa 16."
-      }
+      },
+      "skipIfRunning": "Tsallake idan gudanarwar baya tana kan aiwatarwa",
+      "skipIfRunningDescriptionWebhook": "Ana karɓar buƙatun kiran yanar gizo kuma ana tsallake su yayin da gudanarwa take kan aiwatarwa.",
+      "skipIfRunningDescriptionScheduled": "Ana tsallake gudanarwar da aka jadawalta har sai gudanarwar yanzu ta ƙare."
     }
   },
   "sessionShare": {

@@ -1751,12 +1751,12 @@
       "disconnectFailed": "Nepodarilo sa odpojiť Bitbucket. Skúste to znova."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Vetvy môžete vynechať až pre {{max}} repozitárov.",
       "title": "Preskočené základné vetvy pre jednotlivé repozitáre",
       "description": "Vyberte repozitár, aby sa základné vetvy preskakovali iba v ňom.",
       "hint": "Recenzent kódu nebude automaticky kontrolovať pull requesty z týchto vetiev v tomto repozitári. Názvy sa musia presne zhodovať a rozlišujú veľké a malé písmená.",
       "emptyTitle": "Pre tento repozitár nie sú žiadne preskočené vetvy",
       "limit": "Na jeden repozitár môžete preskočiť až {{max}} vetiev.",
+      "repositoryLimit": "Vetvy môžete vynechať až pre {{max}} repozitárov.",
       "open": "Upraviť preskočené vetvy pre {{repository}}"
     }
   },
@@ -5471,7 +5471,10 @@
         "authHeaderRequired": "Zadajte názov hlavičky.",
         "authSecretRequired": "Zadajte zdieľané tajomstvo.",
         "authSecretTooShort": "Použite aspoň 16 znakov."
-      }
+      },
+      "skipIfRunning": "Preskočiť, ak predchádzajúce spustenie stále prebieha",
+      "skipIfRunningDescriptionWebhook": "Požiadavky webhooku sa potvrdia a preskočia, kým prebieha spustenie.",
+      "skipIfRunningDescriptionScheduled": "Plánované spustenia sa preskakujú, kým sa aktuálne spustenie neskončí."
     }
   },
   "sessionShare": {

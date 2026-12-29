@@ -1122,12 +1122,12 @@
       "disconnectFailed": "Tidak dapat memutuskan Bitbucket. Coba lagi."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Kamu dapat melewati cabang untuk maksimal {{max}} repositori.",
       "title": "Cabang dasar yang dilewati per repositori",
       "description": "Pilih repositori untuk melewati cabang dasar hanya bagi repositori itu.",
       "hint": "Code Reviewer tidak akan otomatis meninjau pull request dari cabang-cabang ini di repositori ini. Nama harus sama persis dan peka huruf besar-kecil.",
       "emptyTitle": "Tidak ada cabang yang dilewati untuk repositori ini",
       "limit": "Kamu dapat melewati hingga {{max}} cabang per repositori.",
+      "repositoryLimit": "Kamu dapat melewati cabang untuk maksimal {{max}} repositori.",
       "open": "Edit cabang yang dilewati untuk {{repository}}"
     }
   },
@@ -5193,7 +5193,10 @@
         "authHeaderRequired": "Masukkan nama header.",
         "authSecretRequired": "Masukkan rahasia bersama.",
         "authSecretTooShort": "Gunakan setidaknya 16 karakter."
-      }
+      },
+      "skipIfRunning": "Lewati jika eksekusi sebelumnya masih berlangsung",
+      "skipIfRunningDescriptionWebhook": "Permintaan webhook dikonfirmasi dan dilewati saat eksekusi sedang berlangsung.",
+      "skipIfRunningDescriptionScheduled": "Eksekusi terjadwal dilewati hingga eksekusi saat ini selesai."
     }
   },
   "sessionShare": {

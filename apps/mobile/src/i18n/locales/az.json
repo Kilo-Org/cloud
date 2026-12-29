@@ -1689,12 +1689,12 @@
       "disconnectFailed": "Bitbucket-u ayırmaq mümkün olmadı. Yenidən cəhd edin."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "{{max}} repozitoriyaya qədər budaqları ötürə bilərsən.",
       "title": "Repoizitoriya üzrə atlanan əsas budaqlar",
       "description": "Yalnız həmin repozitoriya üçün əsas budaqları atlamaq üçün repozitoriya seç.",
       "hint": "Kod yoxlayıcısı bu repozitoriyada bu budaqlardan gələn PR-ləri avtomatik yoxlamayacaq. Adlar dəqiq və böyük-kiçik hərfə həssasdır.",
       "emptyTitle": "Bu repozitoriya üçün atlanan budaq yoxdur",
       "limit": "Hər repozitoriya üçün {{max}} budağa qədər atlaya bilərsən.",
+      "repositoryLimit": "{{max}} repozitoriyaya qədər budaqları ötürə bilərsən.",
       "open": "{{repository}} üçün atlanan budaqları redaktə et"
     }
   },
@@ -5279,7 +5279,10 @@
         "authHeaderRequired": "Başlıq adını daxil edin.",
         "authSecretRequired": "Ortaq sirri daxil edin.",
         "authSecretTooShort": "Ən azı 16 simvol istifadə edin."
-      }
+      },
+      "skipIfRunning": "Əvvəlki icra hələ davam edirsə, atla",
+      "skipIfRunningDescriptionWebhook": "İcra davam edərkən vebhuk sorğuları təsdiqlənir və atlanır.",
+      "skipIfRunningDescriptionScheduled": "Cari icra bitənə qədər cədvəl üzrə icralar atlanır."
     }
   },
   "sessionShare": {

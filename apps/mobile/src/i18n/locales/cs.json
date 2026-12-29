@@ -1751,12 +1751,12 @@
       "disconnectFailed": "Bitbucket se nepodařilo odpojit. Zkuste to znovu."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Větve můžete vynechat až pro {{max}} repozitářů.",
       "title": "Přeskočené základní větve podle repozitáře",
       "description": "Vyberte repozitář, u kterého se mají základní větve přeskočit jen pro něj.",
       "hint": "Code Reviewer nebude v tomto repozitáři automaticky kontrolovat PR z těchto větví. Názvy musí přesně odpovídat a rozlišují se velká a malá písmena.",
       "emptyTitle": "Pro tento repozitář nejsou žádné přeskočené větve",
       "limit": "Pro každý repozitář můžete přeskočit až {{max}} větví.",
+      "repositoryLimit": "Větve můžete vynechat až pro {{max}} repozitářů.",
       "open": "Upravit přeskočené větve pro {{repository}}"
     }
   },
@@ -5471,7 +5471,10 @@
         "authHeaderRequired": "Zadejte název hlavičky.",
         "authSecretRequired": "Zadejte sdílené tajemství.",
         "authSecretTooShort": "Použijte alespoň 16 znaků."
-      }
+      },
+      "skipIfRunning": "Přeskočit, pokud předchozí spuštění stále probíhá",
+      "skipIfRunningDescriptionWebhook": "Požadavky webhooku jsou během probíhajícího spuštění potvrzeny a přeskočeny.",
+      "skipIfRunningDescriptionScheduled": "Plánovaná spuštění jsou přeskočena, dokud aktuální spuštění neskončí."
     }
   },
   "sessionShare": {

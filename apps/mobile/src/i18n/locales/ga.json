@@ -1782,12 +1782,12 @@
       "disconnectFailed": "Níorbh fhéidir Bitbucket a dhícheangal. Bain triail as arís."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Is féidir leat brainsí a scipeáil do suas le {{max}} stór.",
       "title": "Brainsí bonn scipeáilte de réir stóir",
       "description": "Roghnaigh stór chun brainsí bonn a scipeáil dó féin amháin.",
       "hint": "Ní dhéanfaidh an tAthbhreithneoir cóid athbhreithniú uathoibríoch ar iarratais tarraingthe ó na brainsí seo sa stór seo. Tá ainmneacha cruinn agus cásíogair.",
       "emptyTitle": "Níl aon brainsí scipeáilte don stór seo",
       "limit": "Is féidir leat suas le {{max}} brainsí a scipeáil in aghaidh an stóir.",
+      "repositoryLimit": "Is féidir leat brainsí a scipeáil do suas le {{max}} stór.",
       "open": "Cuir brainsí scipeáilte in eagar do {{repository}}"
     }
   },
@@ -5567,7 +5567,10 @@
         "authHeaderRequired": "Cuir isteach ainm an cheanntáisc.",
         "authSecretRequired": "Cuir isteach an rún comhroinnte.",
         "authSecretTooShort": "Úsáid 16 charachtar ar a laghad."
-      }
+      },
+      "skipIfRunning": "Scipeáil má tá rith roimhe seo fós ar siúl",
+      "skipIfRunningDescriptionWebhook": "Admhaítear iarratais chrúca gréasáin agus scipeáiltear iad fad is atá rith ar siúl.",
+      "skipIfRunningDescriptionScheduled": "Scipeáiltear ritheanna sceidealaithe go dtí go gcríochnóidh an rith reatha."
     }
   },
   "sessionShare": {

@@ -164,19 +164,35 @@ test('both queue settings count as one resource alongside two databases', t => {
   }
 });
 
-test('a missing pause status blocks only an update to that queue', t => {
+test('null delivery_paused in state accepts the real unknown-after shape, while other unknowns still block', t => {
   const check = guard(t);
-  const omit = c => {
-    c.before.settings.delivery_paused = null;
-    delete c.after.settings.delivery_paused;
-    c.after_unknown.settings = { delivery_paused: true };
-  };
-  const missing = check(queueChange(omit));
-  assert.equal(missing.status, 1);
-  assert.match(missing.stderr, /demo-pilot-queue.*missing.*delivery_paused/);
-  const other = check((_c, _r, data) => omit(data.resource_changes[1].change));
-  assert.equal(other.status, 0, other.stderr);
-  assert.equal(other.stdout, `${key} ${setting} disabled -> auto\n`);
+  const realNull = check(
+    queueChange(c => {
+      c.before.settings.delivery_paused = null;
+      delete c.after.settings.delivery_paused;
+      c.after_unknown.settings = { delivery_paused: true };
+    })
+  );
+  assert.equal(realNull.status, 0, realNull.stderr);
+  assert.match(realNull.stdout, /demo-pilot-queue settings\.delivery_delay/);
+  const otherUnknown = check(
+    queueChange(c => {
+      c.before.settings.delivery_paused = null;
+      delete c.after.settings.delivery_paused;
+      c.after_unknown.settings = { delivery_paused: true, delivery_delay: true };
+    })
+  );
+  assert.equal(otherUnknown.status, 1);
+  assert.match(otherUnknown.stderr, /demo-pilot-queue.*unknown or sensitive setting/);
+  const sensitivePause = check(
+    queueChange(c => {
+      c.before.settings.delivery_paused = null;
+      delete c.after.settings.delivery_paused;
+      c.after_sensitive.settings = { delivery_paused: true };
+    })
+  );
+  assert.equal(sensitivePause.status, 1);
+  assert.match(sensitivePause.stderr, /demo-pilot-queue.*unknown or sensitive setting/);
 });
 
 test('queue limits, identity and sibling settings are mandatory', t => {

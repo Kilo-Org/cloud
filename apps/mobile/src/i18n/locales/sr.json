@@ -1720,12 +1720,12 @@
       "disconnectFailed": "Nije moguće isključiti Bitbucket. Pokušaj ponovo."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Možeš da preskočiš grane za najviše {{max}} repozitorijuma.",
       "title": "Preskočene osnovne grane po repozitorijumu",
       "description": "Izaberi repozitorijum da preskočiš osnovne grane samo za njega.",
       "hint": "Recenzent koda neće automatski pregledati PR-ove sa ovih grana u ovom repozitorijumu. Nazivi se moraju poklapati tačno i razlikuju se po velikim i malim slovima.",
       "emptyTitle": "Nema preskočenih grana za ovaj repozitorijum",
       "limit": "Možeš preskočiti najviše {{max}} grana po repozitorijumu.",
+      "repositoryLimit": "Možeš da preskočiš grane za najviše {{max}} repozitorijuma.",
       "open": "Uredi preskočene grane za {{repository}}"
     }
   },
@@ -5375,7 +5375,10 @@
         "authHeaderRequired": "Unesite naziv zaglavlja.",
         "authSecretRequired": "Unesite zajedničku tajnu.",
         "authSecretTooShort": "Koristite najmanje 16 znakova."
-      }
+      },
+      "skipIfRunning": "Preskoči ako je prethodno pokretanje još u toku",
+      "skipIfRunningDescriptionWebhook": "Zahtevi vebhuka se potvrđuju i preskaču dok je pokretanje u toku.",
+      "skipIfRunningDescriptionScheduled": "Zakazana pokretanja se preskaču dok se trenutno pokretanje ne završi."
     }
   },
   "sessionShare": {

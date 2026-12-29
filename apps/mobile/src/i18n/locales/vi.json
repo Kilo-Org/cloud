@@ -1127,12 +1127,12 @@
       "disconnectFailed": "Không thể ngắt kết nối Bitbucket. Hãy thử lại."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Bạn có thể bỏ qua nhánh cho tối đa {{max}} kho lưu trữ.",
       "title": "Các nhánh cơ sở bị bỏ qua theo từng kho lưu trữ",
       "description": "Chọn một kho lưu trữ để chỉ bỏ qua nhánh cơ sở cho kho lưu trữ đó.",
       "hint": "Trình rà soát mã sẽ không tự động rà soát pull request từ các nhánh này trong kho lưu trữ này. Tên phải chính xác và phân biệt chữ hoa chữ thường.",
       "emptyTitle": "Không có nhánh bị bỏ qua cho kho lưu trữ này",
       "limit": "Bạn có thể bỏ qua tối đa {{max}} nhánh cho mỗi kho lưu trữ.",
+      "repositoryLimit": "Bạn có thể bỏ qua nhánh cho tối đa {{max}} kho lưu trữ.",
       "open": "Chỉnh sửa nhánh bị bỏ qua cho {{repository}}"
     }
   },
@@ -5279,7 +5279,10 @@
         "authHeaderRequired": "Nhập tên tiêu đề.",
         "authSecretRequired": "Nhập bí mật chia sẻ.",
         "authSecretTooShort": "Dùng ít nhất 16 ký tự."
-      }
+      },
+      "skipIfRunning": "Bỏ qua nếu lần chạy trước đó vẫn đang diễn ra",
+      "skipIfRunningDescriptionWebhook": "Các yêu cầu webhook được xác nhận và bỏ qua trong khi một lần chạy đang diễn ra.",
+      "skipIfRunningDescriptionScheduled": "Các lần chạy theo lịch sẽ bị bỏ qua cho đến khi lần chạy hiện tại kết thúc."
     }
   },
   "sessionShare": {

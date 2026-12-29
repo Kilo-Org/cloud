@@ -68,13 +68,13 @@ A settings run uses the same 15-minute token and the same approval as a creation
 
 Only databases in `infra/cloudflare_d1.tf` and queues in `infra/cloudflare_queues.tf` are covered. For changes to resources created through `infra/self-serve`, ask an infrastructure owner.
 
-1. Edit `infra/cloudflare_settings.auto.tfvars.json`. Set D1 replication to `auto` or `disabled`. For a queue, increase `message_retention_period` (60–1,209,600 seconds), change `delivery_delay` (0–43,200 seconds), or both. Use whole seconds. Queues starting with `kilo-audit` must keep a zero delay.
+1. Edit `infra/cloudflare_settings.auto.tfvars.json`. Set D1 replication to `auto` or `disabled` (`auto` affects reads only for Workers using the D1 Sessions API; switching off can take up to 24 hours in Cloudflare). For a queue, increase `message_retention_period` (60–1,209,600 seconds; retention cannot be shortened again through this path), change `delivery_delay` (0–43,200 seconds), or both. Use whole seconds. Queues starting with `kilo-audit` must keep a zero delay.
 2. Open a pull request changing only this file.
 3. Get a code owner to review the final values, then merge.
-4. On `main`, run `infra-self-serve-apply.yml` with **settings** (the default, **create**, still creates resources).
-5. A different reviewer checks the full list of pending changes and approves `production-infra-apply`. The list compares declarations with state; the workflow checks Cloudflare after approval.
+4. Directly after the merge, run `infra-self-serve-apply.yml` on `main` with **settings** (the default, **create**, still creates resources). Until the run succeeds, the daily check reports `infra` as drift; if more than three resources are waiting, no settings run can proceed until some changes are reverted.
+5. A member of `@Kilo-Org/cloud-codeowners` who did not start the run (the reviewer from step 3 can approve) checks the full list of pending changes and approves `production-infra-apply`. The list compares declarations with state; the workflow checks Cloudflare after approval.
 
-One run can update up to three databases and queues combined. It refuses changes to paused queues or queues with unknown pause status, shorter retention, other settings, newer infrastructure on `main`, retries and live settings that differ from state. Cancel or reject any settings run waiting for approval before starting a new one.
+One run can update up to three databases and queues combined. It refuses changes to paused queues (checked in state and live in Cloudflare before writing), shorter retention, other settings, newer infrastructure on `main`, retries and live settings that differ from state. Cancel or reject any settings run waiting for approval before starting a new one.
 
 If a write is unconfirmed or Cloudflare differs from state:
 

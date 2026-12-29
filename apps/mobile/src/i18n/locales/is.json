@@ -1689,12 +1689,12 @@
       "disconnectFailed": "Ekki tókst að aftengja Bitbucket. Reyndu aftur."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Þú getur sleppt greinum fyrir allt að {{max}} geymslur.",
       "title": "Sleppt grunngreinar fyrir hverja geymslu",
       "description": "Veldu geymslu til að sleppa grunngreinum eingöngu fyrir hana.",
       "hint": "Kóðarýni yfirfer ekki sjálfkrafa PR-beiðnir frá þessum greinum í þessari geymslu. Heitin eru nákvæm og háð há- og lágstöfum.",
       "emptyTitle": "Engar greinar er sleppt í þessari geymslu",
       "limit": "Þú getur sleppt allt að {{max}} greinum í hverri geymslu.",
+      "repositoryLimit": "Þú getur sleppt greinum fyrir allt að {{max}} geymslur.",
       "open": "Breyta slepptum greinum fyrir {{repository}}"
     }
   },
@@ -5279,7 +5279,10 @@
         "authHeaderRequired": "Sláðu inn heiti hauss.",
         "authSecretRequired": "Sláðu inn sameiginlega leyndarmálið.",
         "authSecretTooShort": "Notaðu að minnsta kosti 16 stafi."
-      }
+      },
+      "skipIfRunning": "Sleppa ef fyrri keyrsla er enn í gangi",
+      "skipIfRunningDescriptionWebhook": "Vefkrókarbéðnum er svarað og þeim sleppt á meðan keyrsla er í gangi.",
+      "skipIfRunningDescriptionScheduled": "Tímasettum keyrslum er sleppt þar til núverandi keyrslu lýkur."
     }
   },
   "sessionShare": {

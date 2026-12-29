@@ -1813,12 +1813,12 @@
       "disconnectFailed": "Ni ellid datgysylltu Bitbucket. Rhowch gynnig arall."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Gallwch hepgor canghennau ar gyfer hyd at {{max}} o ystorfeydd.",
       "title": "Canghennau sylfaen wedi'u hepgor fesul ystorfa",
       "description": "Dewiswch ystorfa i hepgor canghennau sylfaen ar ei chyfer yn unig.",
       "hint": "Ni fydd yr Adolygydd cod yn adolygu ceisiadau tynnu o'r canghennau hyn yn yr ystorfa hon yn awtomatig. Mae'r enwau'n union ac yn sensitif i lythrennau mawr a bach.",
       "emptyTitle": "Dim canghennau wedi'u hepgor ar gyfer yr ystorfa hon",
       "limit": "Gallwch hepgor hyd at {{max}} o ganghennau fesul ystorfa.",
+      "repositoryLimit": "Gallwch hepgor canghennau ar gyfer hyd at {{max}} o ystorfeydd.",
       "open": "Golygu canghennau wedi'u hepgor ar gyfer {{repository}}"
     }
   },
@@ -5663,7 +5663,10 @@
         "authHeaderRequired": "Rhowch enw’r pennawd.",
         "authSecretRequired": "Rhowch y gyfrinach a rennir.",
         "authSecretTooShort": "Defnyddiwch o leiaf 16 nod."
-      }
+      },
+      "skipIfRunning": "Hepgor os yw rhediad blaenorol yn dal i fynd rhagddo",
+      "skipIfRunningDescriptionWebhook": "Caiff ceisiadau bachyn gwe eu cydnabod a'u hepgor tra bod rhediad yn mynd rhagddo.",
+      "skipIfRunningDescriptionScheduled": "Caiff rhediadau ar atodlen eu hepgor hyd nes bod y rhediad cyfredol wedi gorffen."
     }
   },
   "sessionShare": {

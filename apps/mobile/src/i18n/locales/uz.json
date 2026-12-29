@@ -1689,12 +1689,12 @@
       "disconnectFailed": "Bitbucketni uzib bo‘lmadi. Qayta urinib ko‘ring."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "{{max}} tagacha repozitoriya uchun tarmoqlarni o'tkazib yuborishingiz mumkin.",
       "title": "Har bir repozitoriya uchun o‘tkazib yuboriladigan asosiy tarmoqlar",
       "description": "Asosiy tarmoqlarni faqat shu repozitoriya uchun o'tkazib yuborish uchun repozitoriyani tanlang.",
       "hint": "Kod tekshiruvchisi ushbu repozitoriyada bu tarmoqlardan kelgan PRlarni avtomatik ravishda ko'rib chiqmaydi. Nomlar aniq va katta-kichik harflarga sezgir.",
       "emptyTitle": "Ushbu repozitoriya uchun o'tkazib yuborilgan tarmoqlar yo'q",
       "limit": "Har bir repozitoriyada {{max}} tagacha tarmoqni o'tkazib yuborishingiz mumkin.",
+      "repositoryLimit": "{{max}} tagacha repozitoriya uchun tarmoqlarni o'tkazib yuborishingiz mumkin.",
       "open": "{{repository}} uchun o'tkazib yuborilgan tarmoqlarni tahrirlash"
     }
   },
@@ -5279,7 +5279,10 @@
         "authHeaderRequired": "Sarlavha nomini kiriting.",
         "authSecretRequired": "Umumiy sirni kiriting.",
         "authSecretTooShort": "Kamida 16 ta belgidan foydalaning."
-      }
+      },
+      "skipIfRunning": "Oldingi ishga tushirish hali davom etayotgan boʻlsa, oʻtkazib yuborish",
+      "skipIfRunningDescriptionWebhook": "Ishga tushirish davom etayotganda vebhook soʻrovlari qabul qilinadi va oʻtkazib yuboriladi.",
+      "skipIfRunningDescriptionScheduled": "Joriy ishga tushirish tugaguniga qadar jadval boʻyicha ishga tushirishlar oʻtkazib yuboriladi."
     }
   },
   "sessionShare": {

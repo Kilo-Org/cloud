@@ -1751,12 +1751,12 @@
       "disconnectFailed": "Não foi possível desligar o Bitbucket. Tenta novamente."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Podes ignorar ramos em até {{max}} repositórios.",
       "title": "Ramos base ignorados por repositório",
       "description": "Escolhe um repositório para ignorar ramos de base apenas nesse repositório.",
       "hint": "O Revisor de código não vai rever automaticamente pull requests destes ramos neste repositório. Os nomes são exatos e sensíveis a maiúsculas e minúsculas.",
       "emptyTitle": "Não há ramos ignorados neste repositório",
       "limit": "Podes ignorar até {{max}} ramos por repositório.",
+      "repositoryLimit": "Podes ignorar ramos em até {{max}} repositórios.",
       "open": "Editar ramos ignorados de {{repository}}"
     }
   },
@@ -5471,7 +5471,10 @@
         "authHeaderRequired": "Introduza o nome do cabeçalho.",
         "authSecretRequired": "Introduza o segredo partilhado.",
         "authSecretTooShort": "Utilize pelo menos 16 caracteres."
-      }
+      },
+      "skipIfRunning": "Ignorar se uma execução anterior ainda estiver em curso",
+      "skipIfRunningDescriptionWebhook": "Os pedidos de webhook são confirmados e ignorados enquanto uma execução estiver em curso.",
+      "skipIfRunningDescriptionScheduled": "As execuções agendadas são ignoradas até a execução atual terminar."
     }
   },
   "sessionShare": {

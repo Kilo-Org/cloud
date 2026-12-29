@@ -1782,12 +1782,12 @@
       "disconnectFailed": "Ma setgħetx tiġi skonnettjata Bitbucket. Erġa' pprova."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Tista' taqbeż il-fergħat għal sa {{max}} repożitorji.",
       "title": "Fergħat bażi maqbżin għal kull repożitorju",
       "description": "Agħżel repożitorju biex taqbeż fergħat bażi għalih biss.",
       "hint": "Ir-Reviżur tal-kodiċi mhux se jirrevedi awtomatikament talbiet pull minn dawn il-fergħat f'dan ir-repożitorju. L-ismijiet huma eżatti u sensittivi għall-każ.",
       "emptyTitle": "M'hemm l-ebda fergħat maqbżin għal dan ir-repożitorju",
       "limit": "Tista' taqbeż sa {{max}} fergħat għal kull repożitorju.",
+      "repositoryLimit": "Tista' taqbeż il-fergħat għal sa {{max}} repożitorji.",
       "open": "Editja l-fergħat maqbżin għal {{repository}}"
     }
   },
@@ -5567,7 +5567,10 @@
         "authHeaderRequired": "Daħħal isem l-intestatura.",
         "authSecretRequired": "Daħħal is-sigriet kondiviż.",
         "authSecretTooShort": "Uża mill-inqas 16-il karattru."
-      }
+      },
+      "skipIfRunning": "Aqbeż jekk eżekuzzjoni preċedenti għadha għaddejja",
+      "skipIfRunningDescriptionWebhook": "Talbiet tal-webhook jiġu kkonfermati u jinqabżu waqt li tkun għaddejja eżekuzzjoni.",
+      "skipIfRunningDescriptionScheduled": "Eżekuzzjonijiet skedati jinqabżu sakemm tintemm l-eżekuzzjoni attwali."
     }
   },
   "sessionShare": {

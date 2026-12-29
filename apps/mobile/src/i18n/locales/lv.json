@@ -1720,12 +1720,12 @@
       "disconnectFailed": "Neizdevās atvienot Bitbucket. Mēģini vēlreiz."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Vari izlaist zarus ne vairāk kā {{max}} repozitorijos.",
       "title": "Izlaistās bāzes filiāles katram repozitorijam",
       "description": "Izvēlies repozitoriju, lai izlaistu bāzes filiāles tikai tam.",
       "hint": "Koda pārskatītājs automātiski nepārskatīs izmaiņu pieprasījumus no šīm filiālēm šajā repozitorijā. Nosaukumi ir precīzi un reģistrjutīgi.",
       "emptyTitle": "Šim repozitorijam nav izlaistu filiāļu",
       "limit": "Katrā repozitorijā vari izlaist līdz {{max}} filiālēm.",
+      "repositoryLimit": "Vari izlaist zarus ne vairāk kā {{max}} repozitorijos.",
       "open": "Rediģēt izlaistās filiāles repozitorijam {{repository}}"
     }
   },
@@ -5375,7 +5375,10 @@
         "authHeaderRequired": "Ievadiet galvenes nosaukumu.",
         "authSecretRequired": "Ievadiet koplietoto noslēpumu.",
         "authSecretTooShort": "Izmantojiet vismaz 16 rakstzīmes."
-      }
+      },
+      "skipIfRunning": "Izlaist, ja iepriekšējā palaišana vēl notiek",
+      "skipIfRunningDescriptionWebhook": "Tīmekļa āķa pieprasījumi tiek apstiprināti un izlaisti, kamēr notiek palaišana.",
+      "skipIfRunningDescriptionScheduled": "Palaišanas pēc grafika tiek izlaistas, līdz pašreizējā palaišana beidzas."
     }
   },
   "sessionShare": {

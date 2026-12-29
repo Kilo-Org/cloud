@@ -1689,12 +1689,12 @@
       "disconnectFailed": "Ezin izan da Bitbucket deskonektatu. Saiatu berriro."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Gehienez {{max}} biltegitan adarrak saltatu ditzakezu.",
       "title": "Biltegi bakoitzeko saltatutako oinarrizko adarrak",
       "description": "Aukeratu biltegi bat bertako oinarrizko adarrak saltatzeko soilik.",
       "hint": "Kode-berrikusleak ez ditu automatikoki berrikusiko adar hauetatik datozen PRak biltegi honetan. Izenak zehatzak dira eta maiuskulak eta minuskulak bereizten dira.",
       "emptyTitle": "Biltegi honetarako ez dago adar saltaturik",
       "limit": "Biltegi bakoitzeko {{max}} adar saltatu ditzakezu gehienez.",
+      "repositoryLimit": "Gehienez {{max}} biltegitan adarrak saltatu ditzakezu.",
       "open": "Editatu {{repository}} biltegiko adar saltatuak"
     }
   },
@@ -5279,7 +5279,10 @@
         "authHeaderRequired": "Sartu goiburuaren izena.",
         "authSecretRequired": "Sartu sekretu partekatua.",
         "authSecretTooShort": "Erabili gutxienez 16 karaktere."
-      }
+      },
+      "skipIfRunning": "Saltatu aurreko exekuzio bat oraindik abian bada",
+      "skipIfRunningDescriptionWebhook": "Webhook eskaerak jasotzat ematen dira eta saltatzen dira exekuzio bat abian den bitartean.",
+      "skipIfRunningDescriptionScheduled": "Programatutako exekuzioak saltatzen dira uneko exekuzioa amaitu arte."
     }
   },
   "sessionShare": {

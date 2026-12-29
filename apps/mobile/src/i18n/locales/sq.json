@@ -1689,12 +1689,12 @@
       "disconnectFailed": "Nuk u shkëput Bitbucket. Provo përsëri."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Mund të anashkalosh degët për deri në {{max}} depo.",
       "title": "Degë bazë të përjashtuara për çdo depo",
       "description": "Zgjidh një depo për të përjashtuar degët bazë vetëm për të.",
       "hint": "Shqyrtuesi i kodit nuk do të shqyrtojë automatikisht kërkesat për tërheqje nga këto degë në këtë depo. Emrat janë të saktë dhe të ndjeshëm ndaj shkronjave të mëdha dhe të vogla.",
       "emptyTitle": "Nuk ka degë të përjashtuara për këtë depo",
       "limit": "Mund të përjashtosh deri në {{max}} degë për çdo depo.",
+      "repositoryLimit": "Mund të anashkalosh degët për deri në {{max}} depo.",
       "open": "Redakto degët e përjashtuara për {{repository}}"
     }
   },
@@ -5279,7 +5279,10 @@
         "authHeaderRequired": "Vendos emrin e kokës.",
         "authSecretRequired": "Vendos sekretin e përbashkët.",
         "authSecretTooShort": "Përdor të paktën 16 karaktere."
-      }
+      },
+      "skipIfRunning": "Kapërce nëse një ekzekutim i mëparshëm është ende në vazhdim",
+      "skipIfRunningDescriptionWebhook": "Kërkesat e webhook-ut konfirmohen dhe kapërcehen ndërsa një ekzekutim është në vazhdim.",
+      "skipIfRunningDescriptionScheduled": "Ekzekutimet e planifikuara kapërcehen derisa ekzekutimi aktual të përfundojë."
     }
   },
   "sessionShare": {

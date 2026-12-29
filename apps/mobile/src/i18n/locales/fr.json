@@ -1098,12 +1098,12 @@
       "disconnectFailed": "Impossible de déconnecter Bitbucket. Réessayez."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Vous pouvez ignorer des branches pour un maximum de {{max}} dépôts.",
       "title": "Branches de base ignorées par dépôt",
       "description": "Choisissez un dépôt afin d'ignorer uniquement ses branches de base.",
       "hint": "Code Reviewer n'examinera pas automatiquement les pull requests provenant de ces branches dans ce dépôt. Les noms sont exacts et sensibles à la casse.",
       "emptyTitle": "Aucune branche ignorée pour ce dépôt",
       "limit": "Vous pouvez ignorer jusqu'à {{max}} branches par dépôt.",
+      "repositoryLimit": "Vous pouvez ignorer des branches pour un maximum de {{max}} dépôts.",
       "open": "Modifier les branches ignorées pour {{repository}}"
     }
   },
@@ -5375,7 +5375,10 @@
         "authHeaderRequired": "Saisissez le nom de l’en-tête.",
         "authSecretRequired": "Saisissez le secret partagé.",
         "authSecretTooShort": "Utilisez au moins 16 caractères."
-      }
+      },
+      "skipIfRunning": "Ignorer si une exécution précédente est toujours en cours",
+      "skipIfRunningDescriptionWebhook": "Les requêtes webhook sont acquittées et ignorées pendant qu’une exécution est en cours.",
+      "skipIfRunningDescriptionScheduled": "Les exécutions planifiées sont ignorées jusqu’à ce que l’exécution en cours se termine."
     }
   },
   "sessionShare": {

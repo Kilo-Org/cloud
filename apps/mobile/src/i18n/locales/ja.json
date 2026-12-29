@@ -1122,12 +1122,12 @@
       "disconnectFailed": "Bitbucketの接続を解除できませんでした。もう一度お試しください。"
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "最大{{max}}件のリポジトリでブランチをスキップできます。",
       "title": "リポジトリごとのスキップ対象ベースブランチ",
       "description": "そのリポジトリのみでベースブランチをスキップするには、リポジトリを選択してください。",
       "hint": "Code Reviewerは、このリポジトリでこれらのブランチからのプルリクエストを自動的にレビューしません。ブランチ名は完全一致で、大文字と小文字が区別されます。",
       "emptyTitle": "このリポジトリにスキップ対象のブランチはありません",
       "limit": "リポジトリごとに最大{{max}}個のブランチをスキップできます。",
+      "repositoryLimit": "最大{{max}}件のリポジトリでブランチをスキップできます。",
       "open": "{{repository}}のスキップ対象ブランチを編集"
     }
   },
@@ -5190,7 +5190,10 @@
         "authHeaderRequired": "ヘッダー名を入力してください。",
         "authSecretRequired": "共有シークレットを入力してください。",
         "authSecretTooShort": "16文字以上使用してください。"
-      }
+      },
+      "skipIfRunning": "前の実行がまだ進行中の場合はスキップ",
+      "skipIfRunningDescriptionWebhook": "実行が進行中の間、ウェブフックリクエストは確認応答され、スキップされます。",
+      "skipIfRunningDescriptionScheduled": "スケジュール実行は、現在の実行が完了するまでスキップされます。"
     }
   },
   "sessionShare": {

@@ -1689,12 +1689,12 @@
       "disconnectFailed": "Kāore i taea te momotu i a Bitbucket. Whakamātau anō."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Ka taea e koe te waiho ngā peka mō ngā pūranga tae atu ki te {{max}}.",
       "title": "Ngā peka tumu kua pekehia mō ia pūranga",
       "description": "Kōwhiria tētahi pūranga hei peke i ngā peka tumu mōna anake.",
       "hint": "Kāore te Kaiarotake waehere e arotake aunoa i ngā tono tōpū mai i ēnei peka i tēnei pūranga. He ōrite tonu ngā ingoa, ā, e aro ana ki te pūmatua me te iti.",
       "emptyTitle": "Kāore he peka kua pekehia mō tēnei pūranga",
       "limit": "Ka taea e koe te peke tae atu ki te {{max}} peka mō ia pūranga.",
+      "repositoryLimit": "Ka taea e koe te waiho ngā peka mō ngā pūranga tae atu ki te {{max}}.",
       "open": "Whakatikahia ngā peka kua pekehia mō {{repository}}"
     }
   },
@@ -5279,7 +5279,10 @@
         "authHeaderRequired": "Whakaurua te ingoa pane.",
         "authSecretRequired": "Whakaurua te muna tiritahi.",
         "authSecretTooShort": "Whakamahia kia 16 ngā pūāhua neke atu."
-      }
+      },
+      "skipIfRunning": "Tīpoka mena kei te haere tonu tētahi rerenga o mua",
+      "skipIfRunningDescriptionWebhook": "Ka whakaaetia, ka tīpokahia ngā tono hononga tukutuku i te wā e haere tonu ana tētahi rerenga.",
+      "skipIfRunningDescriptionScheduled": "Ka tīpokahia ngā rerenga kua hōtaka kia mutu rā anō te rerenga o nāianei."
     }
   },
   "sessionShare": {

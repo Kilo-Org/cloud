@@ -1137,12 +1137,12 @@
       "disconnectFailed": "Nie udało się odłączyć Bitbucket. Spróbuj ponownie."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Możesz pomijać gałęzie dla maksymalnie {{max}} repozytoriów.",
       "title": "Pomijane gałęzie bazowe dla poszczególnych repozytoriów",
       "description": "Wybierz repozytorium, aby pominąć gałęzie bazowe tylko dla niego.",
       "hint": "Kodowy Recenzent nie będzie automatycznie przeglądać żądań ściągnięcia z tych gałęzi w tym repozytorium. Nazwy są dokładne i wielkość liter ma znaczenie.",
       "emptyTitle": "Brak pomijanych gałęzi dla tego repozytorium",
       "limit": "Możesz pominąć maksymalnie {{max}} gałęzi na repozytorium.",
+      "repositoryLimit": "Możesz pomijać gałęzie dla maksymalnie {{max}} repozytoriów.",
       "open": "Edytuj pomijane gałęzie dla {{repository}}"
     }
   },
@@ -5471,7 +5471,10 @@
         "authHeaderRequired": "Wprowadź nazwę nagłówka.",
         "authSecretRequired": "Wprowadź współdzielony sekret.",
         "authSecretTooShort": "Użyj co najmniej 16 znaków."
-      }
+      },
+      "skipIfRunning": "Pomiń, jeśli poprzednie uruchomienie jest wciąż w toku",
+      "skipIfRunningDescriptionWebhook": "Żądania webhooka są potwierdzane i pomijane, gdy uruchomienie jest w toku.",
+      "skipIfRunningDescriptionScheduled": "Uruchomienia według harmonogramu są pomijane do czasu zakończenia bieżącego uruchomienia."
     }
   },
   "sessionShare": {

@@ -1689,12 +1689,12 @@
       "disconnectFailed": "Bitbucket kon nie ontkoppel word nie. Probeer weer."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Jy kan takke vir tot {{max}} bewaarplekke oorslaan.",
       "title": "Oorgeslane basistakke per bewaarplek",
       "description": "Kies 'n bewaarplek om basistakke slegs vir daardie bewaarplek oor te slaan.",
       "hint": "Kodehersiener sal nie outomaties PR's van hierdie takke in hierdie bewaarplek hersien nie. Name is presies en hooflettergevoelig.",
       "emptyTitle": "Geen oorgeslane takke vir hierdie bewaarplek nie",
       "limit": "Jy kan tot {{max}} takke per bewaarplek oorslaan.",
+      "repositoryLimit": "Jy kan takke vir tot {{max}} bewaarplekke oorslaan.",
       "open": "Wysig oorgeslane takke vir {{repository}}"
     }
   },
@@ -5279,7 +5279,10 @@
         "authHeaderRequired": "Voer die opskrifnaam in.",
         "authSecretRequired": "Voer die gedeelde geheim in.",
         "authSecretTooShort": "Gebruik minstens 16 karakters."
-      }
+      },
+      "skipIfRunning": "Slaan oor as ’n vorige lopie nog aan die gang is",
+      "skipIfRunningDescriptionWebhook": "Webhaakversoeke word erken en oorgeslaan terwyl ’n lopie aan die gang is.",
+      "skipIfRunningDescriptionScheduled": "Geskeduleerde lopies word oorgeslaan totdat die huidige lopie klaar is."
     }
   },
   "sessionShare": {

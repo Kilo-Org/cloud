@@ -36,7 +36,7 @@ describe('admin.usageBackfill', () => {
       lastStartedAt: null,
       batchRows: 500,
       intervalMs: 5_000,
-      maxBatches: 10,
+      maxBatches: 12,
     });
     await caller.setEnabled({ enabled: false, expectedState: 'unconfigured' });
     expect(await db.select().from(checkpoint)).toEqual([]);
@@ -80,7 +80,7 @@ describe('admin.usageBackfill', () => {
     await caller.setPacing(pacingChange);
     await expect(caller.get()).resolves.toMatchObject({
       ...pacingChange.pacing,
-      maxBatches: 80,
+      maxBatches: 93,
       state: 'paused',
       enabled: false,
     });

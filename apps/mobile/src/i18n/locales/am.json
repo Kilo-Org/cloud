@@ -1689,12 +1689,12 @@
       "disconnectFailed": "Bitbucketን ማለያየት አልተቻለም። እንደገና ይሞክሩ።"
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "እስከ {{max}} ማከማቻዎች ድረስ ቅርንጫፎችን መዝለል ይችላሉ።",
       "title": "በእያንዳንዱ ማከማቻ የተዘለሉ የመሠረት ቅርንጫፎች",
       "description": "የመሠረት ቅርንጫፎችን ለዚያ ማከማቻ ብቻ ለመዝለል ማከማቻ ይምረጡ።",
       "hint": "ኮድ ገምጋሚ በዚህ ማከማቻ ውስጥ ከእነዚህ ቅርንጫፎች የሚመጡ PRዎችን በራስ-ሰር አይገመግምም። ስሞች በትክክል መገጣጠም አለባቸው፣ እና የፊደል ልዩነት (case) ይቆጠራል።",
       "emptyTitle": "ለዚህ ማከማቻ የተዘለሉ ቅርንጫፎች የሉም",
       "limit": "በአንድ ማከማቻ እስከ {{max}} ቅርንጫፎችን መዝለል ይችላሉ።",
+      "repositoryLimit": "እስከ {{max}} ማከማቻዎች ድረስ ቅርንጫፎችን መዝለል ይችላሉ።",
       "open": "ለ{{repository}} የተዘለሉ ቅርንጫፎችን ያርትዑ"
     }
   },
@@ -5279,7 +5279,10 @@
         "authHeaderRequired": "የራስጌ ስም ያስገቡ።",
         "authSecretRequired": "የተጋራውን ምስጢር ያስገቡ።",
         "authSecretTooShort": "ቢያንስ 16 ቁምፊዎችን ይጠቀሙ።"
-      }
+      },
+      "skipIfRunning": "ቀዳሚ ሩጫ አሁንም በሂደት ላይ ከሆነ ዝለል",
+      "skipIfRunningDescriptionWebhook": "ሩጫ በሂደት ላይ ሳለ የዌብሁክ ጥያቄዎች እውቅና ተሰጥቷቸው ይዘለላሉ።",
+      "skipIfRunningDescriptionScheduled": "በመርሐ ግብር የሚሠሩ ሩጫዎች የአሁኑ ሩጫ እስኪጠናቀቅ ድረስ ይዘለላሉ።"
     }
   },
   "sessionShare": {

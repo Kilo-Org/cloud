@@ -1689,12 +1689,12 @@
       "disconnectFailed": "Nou pa t ka dekonekte Bitbucket. Eseye ankò."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Ou ka sote branch yo pou jiska {{max}} depo.",
       "title": "Branch debaz ki sote pou chak depo",
       "description": "Chwazi yon depo pou sote branch baz yo pou li sèlman.",
       "hint": "Revizè kòd la pap revize otomatikman pull requests ki soti nan branch sa yo nan depo sa a. Non yo dwe egzak epi yo respekte majiskil/miniskil.",
       "emptyTitle": "Pa gen branch ki sote pou depo sa a",
       "limit": "Ou ka sote jiska {{max}} branch pou chak depo.",
+      "repositoryLimit": "Ou ka sote branch yo pou jiska {{max}} depo.",
       "open": "Modifye branch ki sote yo pou {{repository}}"
     }
   },
@@ -5279,7 +5279,10 @@
         "authHeaderRequired": "Antre non antèt la.",
         "authSecretRequired": "Antre sekrè pataje a.",
         "authSecretTooShort": "Sèvi ak omwen 16 karaktè."
-      }
+      },
+      "skipIfRunning": "Sote si yon egzekisyon anvan an toujou ap fèt",
+      "skipIfRunningDescriptionWebhook": "Yo konfime demann wèbhuk yo epi yo sote yo pandan yon egzekisyon ap fèt.",
+      "skipIfRunningDescriptionScheduled": "Egzekisyon pwograme yo sote jiskaske egzekisyon aktyèl la fini."
     }
   },
   "sessionShare": {

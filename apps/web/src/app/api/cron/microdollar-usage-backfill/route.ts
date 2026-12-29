@@ -5,11 +5,11 @@ import { withCronRunLock } from '@/lib/cron-run-lock';
 import { backfillEstimate, createBackfillTelemetry } from '@/lib/usage-backfill-telemetry';
 import { runUsageBackfill } from '@/lib/microdollar-usage-backfill';
 
-// Allow 20s for a previous tick to finish, 50s for starting batches, and
-// 20s for the final batch, health probes, ETA query and response.
-export const maxDuration = 90;
+// A late tick can be followed by an early one. Allow 40s for handoff before
+// the 58s work budget, leaving 22s for in-flight work, ETA and response.
+export const maxDuration = 120;
 const RUN_LOCK_TTL_MS = (maxDuration + 10) * 1000;
-const LOCK_WAIT_MS = 20_000;
+const LOCK_WAIT_MS = 40_000;
 
 export async function GET(request: Request) {
   const refusal = await cronAuthorizationRefusal(request);
@@ -29,7 +29,7 @@ export async function GET(request: Request) {
     const summary = run.locked ? { status: 'locked' } : run.value;
     const estimate =
       summary.status === 'budget' && 'scanned' in summary && typeof summary.scanned === 'number'
-        ? await backfillEstimate(db, telemetry, summary.scanned)
+        ? await backfillEstimate(db, telemetry, summary.scanned, lockWaitMs)
         : {};
     telemetry.log('summary', {
       ...summary,

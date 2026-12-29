@@ -1689,12 +1689,12 @@
       "disconnectFailed": "Tsy afaka nanapaka ny fifandraisana Bitbucket. Andramo indray."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Afaka mandingana sampana amin'ny tahirin-kaody hatramin'ny {{max}} ianao.",
       "title": "Sampana fototra tsy hohamarinina isaky ny tahirin-kaody",
       "description": "Misafidiana tahirin-kaody iray mba tsy hohamarinina ny sampana fototra ao aminy irery ihany.",
       "hint": "Tsy hamarina ho azy ny fangatahana fampiraisana avy amin'ireo sampana ireo ao amin'ity tahirin-kaody ity ny Mpandinika kaody. Tsy maintsy mifanaraka tsara ny anarana ary manavaka ny litera lehibe sy kely.",
       "emptyTitle": "Tsy misy sampana tsy hohamarinina ho an'ity tahirin-kaody ity",
       "limit": "Afaka manilika sampana hatramin'ny {{max}} isaky ny tahirin-kaody ianao.",
+      "repositoryLimit": "Afaka mandingana sampana amin'ny tahirin-kaody hatramin'ny {{max}} ianao.",
       "open": "Ovay ny sampana tsy hohamarinina ho an'ny {{repository}}"
     }
   },
@@ -5279,7 +5279,10 @@
         "authHeaderRequired": "Ampidiro ny anaran'ny lohateny.",
         "authSecretRequired": "Ampidiro ny tsiambaratelo zaraina.",
         "authSecretTooShort": "Mampiasà farafahakeliny 16 tarehintsoratra."
-      }
+      },
+      "skipIfRunning": "Tsy ataovy raha mbola mandeha ny fanatanterahana teo aloha",
+      "skipIfRunningDescriptionWebhook": "Ekena ary tsy tanterahina ny fangatahana Webhook raha mbola mandeha ny fanatanterahana.",
+      "skipIfRunningDescriptionScheduled": "Tsy tanterahina ny fanatanterahana voalahatra mandra-pahavitan'ny fanatanterahana ankehitriny."
     }
   },
   "sessionShare": {

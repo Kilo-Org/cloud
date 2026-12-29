@@ -1664,12 +1664,12 @@
       "disconnectFailed": "A kò lè ya Bitbucket kúrò. Tún gbìyànjú."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "O lè fò àwọn ẹ̀ka fún àwọn ibi ìpamọ́ tó tó {{max}}.",
       "title": "Àwọn ẹ̀ka ìpìlẹ̀ tí a fojú fo fún kọọkan ibi ìpamọ́",
       "description": "Yan ibi ìpamọ́ láti fò àwọn ẹ̀ka ìpìlẹ̀ fún un nìkan.",
       "hint": "Olùṣàyẹ̀wò Kóòdù kò ní ṣàtúnyẹ̀wò àwọn PR láti àwọn ẹ̀ka wọ̀nyí nínú ibi ìpamọ́ yìí lọ́nà aládàáṣiṣẹ́. Àwọn orúkọ jẹ́ pàtó, wọ́n sì ń gbára lé àwọn lẹ́tà ńlá àti kékeré.",
       "emptyTitle": "Kò sí àwọn ẹ̀ka tí a fò fún ibi ìpamọ́ yìí",
       "limit": "O lè fò tó {{max}} ẹ̀ka fún ibi ìpamọ́ kọ̀ọ̀kan.",
+      "repositoryLimit": "O lè fò àwọn ẹ̀ka fún àwọn ibi ìpamọ́ tó tó {{max}}.",
       "open": "Ṣàtúnṣe àwọn ẹ̀ka tí a fò fún {{repository}}"
     }
   },
@@ -5197,7 +5197,10 @@
         "authHeaderRequired": "Tẹ orúkọ àkọlé náà.",
         "authSecretRequired": "Tẹ àṣírí tí a pín náà.",
         "authSecretTooShort": "Lo ó kéré tó 16 lẹ́tà."
-      }
+      },
+      "skipIfRunning": "Fò ó kọjá bí ìṣiṣẹ́ ìṣáájú kan bá ṣì ń lọ",
+      "skipIfRunningDescriptionWebhook": "A ń gbà àwọn ìbéèrè wẹ́ẹ̀bùhóòkù tán, a sì ń fò wọ́n kọjá nígbà tí ìṣiṣẹ́ kan bá ń lọ.",
+      "skipIfRunningDescriptionScheduled": "A ń fò àwọn ìṣiṣẹ́ ìtòlẹ́sẹẹsẹ kọjá títí di ìgbà tí ìṣiṣẹ́ lọ́wọ́lọ́wọ́ bá parí."
     }
   },
   "sessionShare": {

@@ -1689,12 +1689,12 @@
       "disconnectFailed": "Kunne ikke afbryde Bitbucket. Prøv igen."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Du kan springe branches over for op til {{max}} kodelagre.",
       "title": "Oversprungne basisgrene pr. kodelager",
       "description": "Vælg et kodelager for kun at springe basisgrene over for det.",
       "hint": "Kodegennemgangen gennemgår ikke automatisk pull requests fra disse grene i dette kodelager. Navnene skal matche præcist og skelner mellem store og små bogstaver.",
       "emptyTitle": "Ingen oversprungne grene for dette kodelager",
       "limit": "Du kan springe op til {{max}} grene over pr. kodelager.",
+      "repositoryLimit": "Du kan springe branches over for op til {{max}} kodelagre.",
       "open": "Redigér oversprungne grene for {{repository}}"
     }
   },
@@ -5279,7 +5279,10 @@
         "authHeaderRequired": "Indtast headernavnet.",
         "authSecretRequired": "Indtast den delte hemmelighed.",
         "authSecretTooShort": "Brug mindst 16 tegn."
-      }
+      },
+      "skipIfRunning": "Spring over, hvis en tidligere kørsel stadig er i gang",
+      "skipIfRunningDescriptionWebhook": "Webhook-anmodninger kvitteres og springes over, mens en kørsel er i gang.",
+      "skipIfRunningDescriptionScheduled": "Planlagte kørsler springes over, indtil den aktuelle kørsel er færdig."
     }
   },
   "sessionShare": {

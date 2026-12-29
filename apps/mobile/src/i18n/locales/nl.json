@@ -1127,12 +1127,12 @@
       "disconnectFailed": "Bitbucket kon niet worden ontkoppeld. Probeer het opnieuw."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Je kunt branches overslaan voor maximaal {{max}} repositories.",
       "title": "Overgeslagen basisbranches per repository",
       "description": "Kies een repository om alleen voor die repository basisbranches over te slaan.",
       "hint": "Code Reviewer beoordeelt pull requests van deze branches in deze repository niet automatisch. Namen zijn exact en hoofdlettergevoelig.",
       "emptyTitle": "Geen overgeslagen branches voor deze repository",
       "limit": "Je kunt maximaal {{max}} branches per repository overslaan.",
+      "repositoryLimit": "Je kunt branches overslaan voor maximaal {{max}} repositories.",
       "open": "Overgeslagen branches bewerken voor {{repository}}"
     }
   },
@@ -5279,7 +5279,10 @@
         "authHeaderRequired": "Voer de headernaam in.",
         "authSecretRequired": "Voer het gedeelde geheim in.",
         "authSecretTooShort": "Gebruik minstens 16 tekens."
-      }
+      },
+      "skipIfRunning": "Overslaan als een vorige uitvoering nog bezig is",
+      "skipIfRunningDescriptionWebhook": "Webhookverzoeken worden bevestigd en overgeslagen terwijl een uitvoering bezig is.",
+      "skipIfRunningDescriptionScheduled": "Geplande uitvoeringen worden overgeslagen totdat de huidige uitvoering is afgerond."
     }
   },
   "sessionShare": {

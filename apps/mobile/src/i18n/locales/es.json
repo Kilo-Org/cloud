@@ -1132,12 +1132,12 @@
       "disconnectFailed": "No se pudo desconectar Bitbucket. Inténtalo de nuevo."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Puedes omitir ramas en hasta {{max}} repositorios.",
       "title": "Ramas base omitidas por repositorio",
       "description": "Elige un repositorio para omitir ramas base únicamente en él.",
       "hint": "Code Reviewer no revisará automáticamente las solicitudes de cambios de estas ramas en este repositorio. Los nombres deben coincidir exactamente y distinguen mayúsculas de minúsculas.",
       "emptyTitle": "No hay ramas omitidas para este repositorio",
       "limit": "Puedes omitir hasta {{max}} ramas por repositorio.",
+      "repositoryLimit": "Puedes omitir ramas en hasta {{max}} repositorios.",
       "open": "Editar las ramas omitidas de {{repository}}"
     }
   },
@@ -5375,7 +5375,10 @@
         "authHeaderRequired": "Introduce el nombre de la cabecera.",
         "authSecretRequired": "Introduce el secreto compartido.",
         "authSecretTooShort": "Usa al menos 16 caracteres."
-      }
+      },
+      "skipIfRunning": "Omitir si una ejecución anterior sigue en curso",
+      "skipIfRunningDescriptionWebhook": "Las solicitudes de webhook se confirman y se omiten mientras hay una ejecución en curso.",
+      "skipIfRunningDescriptionScheduled": "Las ejecuciones programadas se omiten hasta que finalice la ejecución actual."
     }
   },
   "sessionShare": {

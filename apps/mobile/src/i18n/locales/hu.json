@@ -1689,12 +1689,12 @@
       "disconnectFailed": "Nem sikerült leválasztani a Bitbucketet. Próbáld újra."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Legfeljebb {{max}} kódtár esetében hagyhatsz ki ágakat.",
       "title": "Kódtáranként kihagyott alapágak",
       "description": "Válassz egy kódtárat, hogy csak annál hagyd ki az alapágakat.",
       "hint": "A Kódellenőrző nem ellenőrzi automatikusan az ezekből az ágakból érkező pull requesteket ebben a kódtárban. A nevek pontosak és kis- és nagybetűérzékenyek.",
       "emptyTitle": "Ebben a kódtárban nincsenek kihagyott ágak",
       "limit": "Kódtáranként legfeljebb {{max}} ágat hagyhatsz ki.",
+      "repositoryLimit": "Legfeljebb {{max}} kódtár esetében hagyhatsz ki ágakat.",
       "open": "{{repository}} kódtár kihagyott ágainak szerkesztése"
     }
   },
@@ -5279,7 +5279,10 @@
         "authHeaderRequired": "Adja meg a fejléc nevét.",
         "authSecretRequired": "Adja meg a megosztott titkot.",
         "authSecretTooShort": "Használjon legalább 16 karaktert."
-      }
+      },
+      "skipIfRunning": "Kihagyás, ha egy korábbi futtatás még folyamatban van",
+      "skipIfRunningDescriptionWebhook": "Amíg egy futtatás folyamatban van, a webhookkérések nyugtázásra és kihagyásra kerülnek.",
+      "skipIfRunningDescriptionScheduled": "Az ütemezett futtatások kimaradnak, amíg az aktuális futtatás be nem fejeződik."
     }
   },
   "sessionShare": {

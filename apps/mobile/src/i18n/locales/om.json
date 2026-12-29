@@ -1689,12 +1689,12 @@
       "disconnectFailed": "Walqunnamtii Bitbucket cituun hin danda'amne. Irra deebi'ii yaali."
     },
     "repoExcludedBranches": {
-      "repositoryLimit": "Dameewwan kuusaawwan koodii hanga {{max}} irratti darbuu dandeessa.",
       "title": "Dameewwan bu'uuraa kuusaa koodii tokkoon tokkoon isaaf darbaman",
       "description": "Dameewwan bu'uuraa isaaf qofa darbuuf kuusaa koodii filadhu.",
       "hint": "Qorataan Koodii kuusaa koodii kana keessatti dameewwan kanneen irraa dhufan PR otomaatikiin hin sakatta'u. Maqaan isaanii sirrii ta'ee, qubee guddaa fi xiqqaa adda baasa.",
       "emptyTitle": "Kuusaa koodii kanaaf dameewwan darbaman hin jiru",
       "limit": "Kuusaa koodii tokkoof dameewwan hanga {{max}} darbuu dandeessa.",
+      "repositoryLimit": "Dameewwan kuusaawwan koodii hanga {{max}} irratti darbuu dandeessa.",
       "open": "Dameewwan darbaman kan {{repository}} gulaali"
     }
   },
@@ -5279,7 +5279,10 @@
         "authHeaderRequired": "Maqaa sararaa galchi.",
         "authSecretRequired": "Iccitii waliif qoodame galchi.",
         "authSecretTooShort": "Yoo xiqqaate mallattoo 16 fayyadami."
-      }
+      },
+      "skipIfRunning": "Yoo hojii duraanii ammallee adeemsa irra jira ta'e darbi",
+      "skipIfRunningDescriptionWebhook": "Gaaffiiwwan weebhuukii yeroo hojii adeemsa irra jiru fudhatamaniitii darbamu.",
+      "skipIfRunningDescriptionScheduled": "Hojiiwwan sagantaa hanga hojii ammaa xumuramuutti darbamu."
     }
   },
   "sessionShare": {

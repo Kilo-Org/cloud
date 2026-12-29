@@ -455,9 +455,10 @@ const REVIEWED_RULES = [
     },
   },
   {
-    rule: 'mobile types_changed is the prepare-trpc job output, supplied per case',
+    rule: 'mobile types_changed is the mobile-typecheck job declaration probe output',
     check: () => {
-      assert.ok(MOB_TEXT.includes('needs.prepare-trpc.outputs.types_changed'));
+      assert.ok(MOB_TEXT.includes('needs.mobile-typecheck.outputs.types_changed'));
+      assert.ok(MOB_TEXT.includes('types_changed: ${{ steps.trpc.outputs.types_changed }}'));
     },
   },
   {
@@ -598,8 +599,6 @@ test('every companion workflow job is covered by the oracle or explicitly exclud
     {
       text: MOB_TEXT,
       covered: new Set([
-        'prepare-harness-sdk',
-        'prepare-trpc',
         'mobile-typecheck',
         'mobile-lint',
         'i18n-leftover',
@@ -1209,7 +1208,6 @@ function runCase(fixture, scratchDir, caseDef) {
           catalogs: mobOutput('catalogs'),
         },
       },
-      'prepare-trpc': { outputs: { types_changed: String(opts.typesChanged) } },
     },
   };
   // GitHub booleans reach expressions as booleans for inputs.force_full;
@@ -1339,8 +1337,6 @@ function runCase(fixture, scratchDir, caseDef) {
   }
 
   const mobileJobRows = [
-    ['prepare-harness-sdk', 'prepare-harness-sdk'],
-    ['prepare-trpc', 'prepare-trpc'],
     ['mobile-typecheck', 'mobile-typecheck'],
     ['mobile-lint', 'mobile-lint'],
     ['i18n-leftover', 'i18n-leftover'],

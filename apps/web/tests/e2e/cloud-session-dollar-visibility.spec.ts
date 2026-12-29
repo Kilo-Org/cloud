@@ -835,8 +835,10 @@ test.describe('Cloud web session dollar visibility', () => {
   test('keeps raw authorized session payloads and member scope checks unchanged', async ({
     page,
     browser,
+    baseURL,
     permissionFixture,
   }) => {
+    if (!baseURL) throw new Error('Playwright baseURL is required.');
     const { managed, member } = permissionFixture;
     await permissionFixture.attachDefaultClientConfiguration(managed.id, {
       hide_session_dollar_values: true,
@@ -878,6 +880,7 @@ test.describe('Cloud web session dollar visibility', () => {
     expect(policyResponse.text).toContain('"max_age_seconds":300');
 
     const outsiderContext = await browser.newContext({
+      baseURL,
       storageState: { cookies: [], origins: [] },
     });
     try {

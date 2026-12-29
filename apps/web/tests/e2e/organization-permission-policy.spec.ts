@@ -313,13 +313,16 @@ async function createMemberPolicyClient(params: {
   email: string;
   pagePath: string;
   organization: { id: string };
+  expectGroupsPage?: boolean;
 }): Promise<MemberPolicyClient> {
   if (!params.baseURL) throw new Error('Playwright baseURL is required.');
   const baseURL = params.baseURL;
   const context = await params.browser.newContext({ baseURL });
   const contextPage = await context.newPage();
   await openAs(contextPage, params.email, params.pagePath);
-  await expect(contextPage.getByRole('heading', { name: 'Groups', exact: true })).toBeVisible();
+  if (params.expectGroupsPage !== false) {
+    await expect(contextPage.getByRole('heading', { name: 'Groups', exact: true })).toBeVisible();
+  }
 
   const organizationApi = new URL(`/api/organizations/${params.organization.id}/`, baseURL);
   // The Web app no longer mints a legacy organization bearer, and the permission-policy
@@ -1433,7 +1436,9 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
 
       await openAs(page, admin.email, groupsPath(managed));
       await expect(
-        page.getByRole('link', { name: 'Groups / Policies', exact: true })
+        page
+          .getByRole('navigation', { name: 'breadcrumb' })
+          .getByRole('link', { name: 'Groups / Policies', exact: true })
       ).toBeVisible();
 
       await createNamedPolicy(page, 'Agent permissions', 'agent_permissions', browserDocument);
@@ -2202,8 +2207,9 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
             browser,
             baseURL,
             email: member.email,
-            pagePath: groupsPath(unmanaged),
+            pagePath: `/organizations/${unmanaged.id}`,
             organization: unmanaged,
+            expectGroupsPage: false,
           });
           try {
             const response = await client.getPolicy('linux', { encoding: 'br' });
@@ -2393,33 +2399,18 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
       );
 
       await permissionPolicyTest.step(
-        'Leave the non-Enterprise tenant unmanaged on the existing Groups UI',
+        'Leave the non-Enterprise tenant without the permission-policy Groups UI',
         async () => {
           await page.goto(groupsPath(unmanaged));
-          await expect(
-            page.getByRole('heading', { name: 'Groups / Policies', exact: true })
-          ).toBeVisible();
-          await expect(page.getByRole('alert')).toContainText(
-            'Groups are available to Enterprise organizations.'
-          );
-          await expect(page.getByRole('heading', { name: 'Groups', exact: true })).toBeVisible();
-          await expect(button(page, 'Create group')).toBeVisible();
-          await expect(page.getByText(unmanagedGroup.name, { exact: true })).toHaveCount(0);
-          await expect(button(page, 'Group Defaults')).toHaveCount(0);
+          await expect(page).toHaveURL(new RegExp(`/organizations/${unmanaged.id}$`));
+          await expect(button(page, 'Inspect member policy')).toHaveCount(0);
           await expect(button(page, 'Policies')).toHaveCount(0);
           await expect(button(page, 'Create policy')).toHaveCount(0);
-          await expect(button(page, 'Inspect member policy')).toHaveCount(0);
-          await expect(supportNotice(page)).toHaveCount(0);
-
-          await button(page, 'Create group').click();
-          const drawer = activeDrawer(page);
           await expect(
-            drawer.getByRole('heading', { name: 'Create group', exact: true })
-          ).toBeVisible();
-          await expect(drawer.getByRole('combobox')).toHaveCount(1);
-          await expect(drawer.getByRole('alert')).toHaveCount(0);
-          await expect(supportNotice(drawer)).toHaveCount(0);
-          await closeDrawer(page);
+            page.getByRole('link', { name: 'Groups / Policies', exact: true })
+          ).toHaveCount(0);
+          await expect(page.getByText(unmanagedGroup.name, { exact: true })).toHaveCount(0);
+          await expect(supportNotice(page)).toHaveCount(0);
         }
       );
     }

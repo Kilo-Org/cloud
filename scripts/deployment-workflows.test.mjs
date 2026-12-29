@@ -2192,7 +2192,7 @@ async function withGateCheckout(replay) {
   const receipt = join(cwd, '.git/receipt');
   const sha = 'a'.repeat(40);
   const baseline = 'b'.repeat(40);
-  const init = (directory, file) => {
+  const init = (directory, file, files = []) => {
     const git = (...args) =>
       execFileSync('git', args, {
         cwd: directory,
@@ -2206,9 +2206,13 @@ async function withGateCheckout(replay) {
         },
       }).trim();
     git('init', '-q');
+    for (const name of files) {
+      mkdirSync(join(directory, name, '..'), { recursive: true });
+      writeFileSync(join(directory, name), file);
+    }
     if (file) {
       writeFileSync(join(directory, file), 'fixture');
-      git('add', file);
+      git('add', file, ...files);
     }
     git(
       '-c',
@@ -2243,12 +2247,13 @@ async function withGateCheckout(replay) {
       overrides = {},
       mode = 'enforce',
       path = action.inputs['checkout-path']?.default,
-      configure
+      configure,
+      { files, changed } = {}
     ) => {
       mkdirSync(actionPath, { recursive: true });
       mkdirSync(join(root, 'scripts/ci'), { recursive: true });
-      const parent = init(root, configure && 'same');
-      const head = configure ? init(root, 'changed') : parent;
+      const parent = init(root, configure && 'same', files);
+      const head = configure ? init(root, 'changed', changed) : parent;
       if (configure) {
         copyFileSync(
           new URL('../.github/actions/require-deploy-gate/validate-release.sh', import.meta.url),
@@ -2267,7 +2272,7 @@ async function withGateCheckout(replay) {
         appendFileSync(process.env.RECEIPT, JSON.stringify({
           args: process.argv.slice(2), mode: process.env.CI_DEPLOY_GATE, token: process.env.GITHUB_TOKEN,
         }) + '\\n');
-        process.stderr.write('reason-' + (index + 1) + '\\n');
+        process.stderr.write((process.env.READER_REASON ?? 'reason-' + (index + 1)) + '\\n');
         process.exitCode = Number(process.env.VERDICTS[index] ?? '9');
         if(process.exitCode===0) console.log(process.env.RETURN_SHA??'${sha}');
         if(process.argv[2]==='--entry' && process.exitCode===1) console.log(JSON.stringify({kind:'held',reason:process.env.HOLD_REASON??'deploy-gate-hold',sha:'${sha}'}));
@@ -2613,6 +2618,8 @@ const releaseOrigins = {
   'deploy-github-egress': 'build',
   'kilo-app-release': 'check-changes',
   'extension-store-release': 'build-artifacts',
+  'infra-apply': 'apply',
+  'infra-self-serve-apply': 'create',
 };
 
 test('release origin issuers exist and every selecting or issuing job can read Actions', () => {
@@ -2673,6 +2680,7 @@ function releaseReplay({ execute, cwd, action, root }) {
     workflow = 'redeploy-web',
     event = 'workflow_dispatch',
     job = releaseOrigins[workflow],
+    tree,
     verdicts = '0',
     inputs = {},
     env = {},
@@ -2701,7 +2709,8 @@ function releaseReplay({ execute, cwd, action, root }) {
         'no-baseline': String(select === 'latest' || select === 'latest-identical'),
         sha: dispatch,
         ...inputs,
-      })
+      }),
+      tree
     );
     assert.equal(existsSync(root), false);
     const raw = readFileSync(output, 'utf8').trim();
@@ -2809,8 +2818,6 @@ test('release admission validates the original attempt and binding without a rea
       })),
       ...[
         'byoc-image-release',
-        'infra-apply',
-        'infra-self-serve-apply',
         'uts-production-migrations',
         'cloud-agent-runtime-publish',
         'kilo-mcp-catalog-publish',
@@ -2928,6 +2935,126 @@ test('identical inputs gate admission on the trusted comparison before emitting 
   });
 });
 
+const infraInputs = [
+  'infra/',
+  'scripts/ci/',
+  '.nvmrc',
+  '.github/actions/require-deploy-gate/',
+  '.github/actions/vercel-oidc-token/',
+  '.github/workflows/infra-apply.yml',
+  'services/sts/policy/ci-infra-cloud-apply.yaml',
+];
+const selfServeInputs = readFileSync(
+  new URL('../infra/scripts/plan-self-serve.sh', import.meta.url),
+  'utf8'
+)
+  .match(/git diff --quiet "\$GITHUB_SHA" FETCH_HEAD -- ([^;]+);/)[1]
+  .split(/\s+(?:\\\s+)?/);
+
+function configurationCases(file, roots, prerequisite, inputs) {
+  const job = workflow(file).jobs[releaseOrigins[file]];
+  const [entry, continuation] = gatePairs(job);
+  const files = roots.map(root => (root.endsWith('/') ? `${root}fixture` : root));
+  const context = {
+    inputs,
+    github: { event_name: 'workflow_dispatch', run_attempt: '2' },
+    vars: { CI_DEPLOY_GATE: 'enforce' },
+    steps: { deploy_gate_mode: { outputs: { gate: 'on' } } },
+    needs: { [prerequisite]: { outputs: { attempt: '2' } } },
+  };
+  const enabled = step => evaluateExpression(step.if.slice(3, -2), context);
+  const run = async options => {
+    await withGateCheckout(fixture => {
+      const replay = releaseReplay(fixture);
+      assert.ok(enabled(entry.checkout) && enabled(entry.require));
+      const { select, paths, 'no-baseline': policy } = entry.require.with;
+      const result = replay({
+        workflow: file,
+        inputs: { select, paths, 'no-baseline': policy },
+        tree: { files, changed: options.changed },
+        verdicts: options.verdicts,
+        env: { READER_REASON: options.reason },
+      });
+      assert.deepEqual(result.calls, Array(options.verdicts?.length ?? 1).fill(['latest']));
+      if (options.reason) {
+        assert.notEqual(result.status, 0);
+        assert.ok(result.stderr.includes(options.reason));
+      } else if (options.changed) {
+        assert.equal(result.status, 1, result.stderr);
+        for (const text of [result.head, result.parent, ...options.changed])
+          assert.ok(result.stderr.includes(text), text);
+      } else {
+        assert.equal(result.status, 0, result.stderr);
+        assert.ok(result.summary.includes(result.head) && result.summary.includes(result.parent));
+        assert.deepEqual(paths.trim().split('\n'), roots);
+        if (!continuation) return;
+        const values = { steps: { [entry.require.id]: { outputs: result.outputs } } };
+        const args = { select: continuation.require.with.select };
+        for (const name of ['sha', 'bound-sha', 'admission'])
+          args[name] = evaluateExpression(continuation.require.with[name].slice(3, -2), values);
+        const next = replay({ workflow: file, inputs: args, tree: { files }, verdicts: '1' });
+        assert.equal(next.status, 0, next.stderr);
+        assert.deepEqual(next.calls, []);
+        const stale = replay({
+          workflow: file,
+          inputs: args,
+          tree: { files },
+          env: { GITHUB_RUN_ATTEMPT: '3' },
+        });
+        assert.notEqual(stale.status, 0);
+        assert.deepEqual(stale.calls, []);
+      }
+    });
+  };
+  test(`${file} identical inputs allow outside changes and report both commits`, () => run({}));
+  test(`${file} refuses changed inputs before credentials`, async () => {
+    const credential = job.steps.findIndex(
+      step => step.uses?.includes('/auth@') || step.uses?.endsWith('/sts-db-lease')
+    );
+    assert.ok(entry.requireIndex < credential);
+    for (const path of files) await run({ changed: [path] });
+  });
+  test(`${file} refuses an exhausted admission window`, () =>
+    run({ verdicts: '222', reason: 'deploy-window-exhausted' }));
+  test(`${file} refuses reader timeout`, () => run({ verdicts: '222', reason: 'reader-timeout' }));
+  if (!prerequisite) return;
+  test(`${file} refuses inherited attempts before reading`, () => {
+    const index = stepIndex(job, 'Require this apply attempt');
+    assert.ok(index >= 0 && index < entry.checkoutIndex);
+    const guard = job.steps[index];
+    assert.equal(enabled(guard), false);
+    for (const attempt of ['1', '']) {
+      const stale = { ...context, needs: { [prerequisite]: { outputs: { attempt } } } };
+      assert.equal(evaluateExpression(guard.if.slice(3, -2), stale), true);
+    }
+    assert.equal(spawnSync('bash', ['-c', guard.run]).status, 1);
+  });
+}
+
+test('infra-apply runs a plan without admission on an unadmitted dispatch', () => {
+  const { apply } = workflow('infra-apply').jobs;
+  const context = {
+    github: {
+      event_name: 'workflow_dispatch',
+      repository: 'Kilo-Org/cloud',
+      ref: 'refs/heads/main',
+    },
+    inputs: { mode: 'plan' },
+    vars: { CI_DEPLOY_GATE: 'enforce' },
+    steps: { deploy_gate_mode: { outputs: { gate: 'on' } } },
+    cancelled: false,
+  };
+  assert.equal(evaluateJobCondition(apply.if, context), true);
+  for (const pair of gatePairs(apply)) {
+    for (const step of [pair.checkout, pair.require])
+      assert.equal(evaluateExpression(step.if.slice(3, -2), context), false);
+  }
+  assert.equal(apply.steps[stepIndex(apply, 'Plan and report')].if, undefined);
+});
+
+configurationCases('infra-apply', infraInputs, null, { mode: 'apply' });
+configurationCases('infra-self-serve-apply', selfServeInputs, 'plan', { action: 'create' });
+
 // Remaining production consumers of the deploy gate. Each row pins one gate
 // pair (trusted side checkout + require) ahead of the first credential mint or
 // mutation in its job, admitting the same SHA expression the deploy then uses.
@@ -2983,7 +3110,11 @@ function assertGatePair(pair, { file, sha, extraIf = '' }) {
   assert.equal(pair.checkout.with['persist-credentials'], false);
   assert.equal(pair.require.uses, './.deploy-gate-trusted/.github/actions/require-deploy-gate');
   assert.equal(pair.require.with.sha, sha);
-  if (sha === '${{ needs.check-changes.outputs.target_sha }}') {
+  if (sha === '${{ steps.entry.outputs.source-sha }}') {
+    assert.equal(pair.require.with.select, 'validate');
+    assert.equal(pair.require.with.admission, '${{ steps.entry.outputs.admission }}');
+    assert.equal(pair.require.with['bound-sha'], sha);
+  } else if (sha === '${{ needs.check-changes.outputs.target_sha }}') {
     assert.equal(pair.require.with.admission, '${{ needs.check-changes.outputs.admission }}');
     assert.equal(pair.require.with['bound-sha'], sha);
   } else if (
@@ -3375,8 +3506,8 @@ test('every privileged workflow job admits its source or has a current exemption
             assert.equal(pair.require.with['scheduled-entry'], undefined, key);
           assertGatePair(
             pair,
-            key === 'infra-apply/apply' && index === 1
-              ? { ...row, extraIf: " && inputs.mode == 'apply'" }
+            ['infra-apply/apply', 'infra-self-serve-apply/create'].includes(key) && index === 1
+              ? { ...row, sha: '${{ steps.entry.outputs.source-sha }}' }
               : key === 'kilo-mcp-catalog/catalog-index-sts' && index === 1
                 ? { ...row, extraIf: " && steps.index_gate.outputs.needs_upsert == 'true'" }
                 : row
@@ -3398,6 +3529,7 @@ test('every privileged workflow job admits its source or has a current exemption
             assert.ok(
               [
                 'Classify deploy gate mode',
+                ...(key === 'infra-self-serve-apply/create' ? ['Require this apply attempt'] : []),
                 ...([
                   'deploy-production/db-gate',
                   'deploy-production/deploy-github-app-relay',
@@ -3600,7 +3732,7 @@ function admissionRows() {
     'apply',
     '${{ github.sha }}',
     'Exchange the GitHub OIDC token for a Vercel apply token',
-    '',
+    " && inputs.mode == 'apply'",
   ]);
 
   rows.push(
@@ -3864,7 +3996,7 @@ test('app release re-admits before submission; privileged plans require entry ad
   for (const job of [infra.jobs.apply, workflow('infra-self-serve-apply').jobs.create]) {
     const [initial, fresh] = gatePairs(job);
     assertGatePair(fresh, {
-      sha: initial.require.with.sha,
+      sha: '${{ steps.entry.outputs.source-sha }}',
       extraIf: job === infra.jobs.apply ? " && inputs.mode == 'apply'" : '',
     });
     assert.ok(fresh.checkoutIndex > initial.requireIndex);
@@ -3880,7 +4012,7 @@ test('app release re-admits before submission; privileged plans require entry ad
     steps: { deploy_gate_mode: { outputs: { gate } } },
     inputs: { mode: 'apply' },
   });
-  assert.equal(evaluateExpression(applyExpr, { ...ctx('on'), inputs: { mode: 'plan' } }), true);
+  assert.equal(evaluateExpression(applyExpr, { ...ctx('on'), inputs: { mode: 'plan' } }), false);
   assert.equal(evaluateExpression(applyExpr, ctx('on')), true);
   assert.equal(evaluateExpression(applyExpr, ctx('legacy')), false);
   assert.equal(gatePairs(workflow('infra-self-serve-apply').jobs.plan).length, 0);

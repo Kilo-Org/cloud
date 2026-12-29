@@ -10075,6 +10075,10 @@ export const byok_api_keys = pgTable(
     index('IDX_byok_api_keys_organization_id').on(table.organization_id),
     index('IDX_byok_api_keys_kilo_user_id').on(table.kilo_user_id),
     index('IDX_byok_api_keys_provider_id').on(table.provider_id),
+    index('IDX_byok_api_keys_user_provider_created_at')
+      .on(table.provider_id, table.created_at)
+      .concurrently()
+      .where(sql`${table.management_source} = 'user'`),
     enumCheck(
       'byok_api_keys_management_source_check',
       table.management_source,

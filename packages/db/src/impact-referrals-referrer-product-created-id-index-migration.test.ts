@@ -18,10 +18,10 @@ import {
   readSnapshot,
 } from './__tests__/migration-test-helpers';
 
-const MIGRATION_TAG = '0614_impact_referrals_referrer_product_created_id_index';
+const MIGRATION_TAG = '0615_impact_referrals_referrer_product_created_id_index';
 const TABLE_NAME = 'impact_referrals';
-const PREVIOUS_TAG = '0613_cli_sessions_user_ordering_indexes';
-const PREVIOUS_WHEN = 1798466464954;
+const PREVIOUS_TAG = '0614_byok_api_keys_user_provider_created_at_index';
+const PREVIOUS_WHEN = 1798467464954;
 const NEW_INDEX = 'IDX_impact_referrals_referrer_product_created_id';
 
 type ReferralRow = {
@@ -118,7 +118,7 @@ describe('impact_referrals referrer product created id index migration', () => {
     const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
     expect(entry).toBeDefined();
     if (!entry) throw new Error('missing journal entry');
-    expect(entry.idx).toBe(614);
+    expect(entry.idx).toBe(615);
     expect(entry.when).toBeGreaterThan(PREVIOUS_WHEN);
     const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
     if (!previous) throw new Error('missing previous journal entry');

@@ -7,6 +7,7 @@ import { env } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 import { fetchWebEligibility } from '../../src/auth';
 import type { Env, ProxyConfig } from '../../src/env';
+import { parseTraceContext, runWithTraceContext } from '../../src/trace';
 import {
   UPSTREAM_UNAVAILABLE,
   assignRedactedProperty,
@@ -1224,6 +1225,71 @@ describe('fetchWebEligibility', () => {
     expect(webFetch).toHaveBeenCalledTimes(2);
     const [, init] = webFetch.mock.calls[0] ?? [];
     expect(init?.headers).toMatchObject({ authorization: 'Bearer eligibility-token' });
+  });
+
+  it('forwards validated W3C trace context on the eligibility POST and drops malformed values', async () => {
+    const mintTokens = vi.fn(async (request: MintRequest): Promise<MintResult> => ({
+      status: 'ok',
+      tokens: request.tokens.map(({ audience, scope }) => ({
+        status: 'issued' as const,
+        audience,
+        scope,
+        token: 'eligibility-token',
+        jti: 'jti-eligibility',
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      })),
+    }));
+    const testEnv: Env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      ...env,
+      STS: {
+        mintTokens,
+        getBundle: vi.fn(async () => {
+          throw new Error('no bundle expected');
+        }),
+      },
+    };
+    const webFetch = vi.fn<typeof fetch>(async () =>
+      Response.json({ status: 'eligible', permissionGeneration: 1 })
+    );
+    const traceparent = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
+    const tracestate = 'vendor=value';
+    const expectedBase = {
+      authorization: 'Bearer eligibility-token',
+      'content-type': 'application/json',
+    };
+    const captureHeaders = async (inbound?: Record<string, string>) => {
+      const result = await runWithTraceContext(parseTraceContext(new Headers(inbound)), () =>
+        fetchWebEligibility(testEnv, config, 'subject-1', waitUntil, webFetch)
+      );
+      expect(result).toEqual({
+        ok: true,
+        response: { status: 'eligible', permissionGeneration: 1 },
+      });
+      const [, init] = webFetch.mock.calls.at(-1) ?? [];
+      return init?.headers;
+    };
+
+    expect(await captureHeaders({ traceparent, tracestate })).toEqual({
+      traceparent,
+      tracestate,
+      ...expectedBase,
+    });
+    expect(await captureHeaders({ traceparent })).toEqual({
+      traceparent,
+      ...expectedBase,
+    });
+    expect(await captureHeaders({ traceparent: 'not-valid', tracestate })).toEqual(expectedBase);
+    expect(await captureHeaders({ traceparent, tracestate: 'bad\u00e9value' })).toEqual({
+      traceparent,
+      ...expectedBase,
+    });
+    expect(await captureHeaders({ traceparent, tracestate: 'a'.repeat(513) })).toEqual({
+      traceparent,
+      ...expectedBase,
+    });
+    expect(await captureHeaders()).toEqual(expectedBase);
+    expect(mintTokens).toHaveBeenCalledTimes(1);
   });
 
   it('fails closed with retryAfterSeconds 30 when the STS binding or signal is missing', async () => {

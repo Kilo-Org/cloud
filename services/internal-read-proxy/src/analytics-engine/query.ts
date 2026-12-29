@@ -98,6 +98,41 @@ const GuardedRequestSchema = InternalReadProxyAeSqlRequestSchema.transform((body
 });
 type GuardedRequest = z.infer<typeof GuardedRequestSchema>;
 
+type QueryFailureReason =
+  | 'fetch_error'
+  | 'body_read_failed'
+  | 'invalid_utf8'
+  | 'invalid_json'
+  | 'schema_mismatch'
+  | 'duplicate_columns'
+  | 'invalid_catalog_shape'
+  | 'missing_row_column'
+  | 'processing_error';
+
+function boundedErrorName(error: unknown): string {
+  if (error instanceof Error && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(error.name)) {
+    return error.name;
+  }
+  return 'Error';
+}
+
+/** Structured, bounded attribution for a failed Analytics Engine query (no sensitive values). */
+function logQueryFailure(
+  queryKind: GuardedRequest['query']['kind'],
+  reason: QueryFailureReason,
+  error?: unknown
+): void {
+  const record: Record<string, unknown> = {
+    event: 'irp.analytics_engine.query_failed',
+    service: 'analytics-engine',
+    operation: 'sql',
+    queryKind,
+    reason,
+  };
+  if (error !== undefined) record.error = boundedErrorName(error);
+  console.error(JSON.stringify(record));
+}
+
 async function executeQuery(
   body: GuardedRequest,
   token: string,
@@ -122,18 +157,27 @@ async function executeQueryWithSignal(
 ): Promise<RouteExecutionOutput> {
   const maxRows = body.maxRows ?? INTERNAL_READ_PROXY_MAX_RESULT_ROWS;
   const redact = createMemoizedRedactor(redactSensitive);
+  const queryKind = body.query.kind;
+  const isTimedOut = () => signal.aborted || Date.now() >= deadlineMs;
   try {
-    const response = await fetchImpl(AE_SQL_URL, {
-      method: 'POST',
-      redirect: 'manual',
-      headers: {
-        authorization: `Bearer ${token}`,
-        'user-agent': 'kilo-internal-read-proxy/1.0',
-        'content-type': 'text/plain; charset=utf-8',
-      },
-      body: `${applyAeLimit(body.query, maxRows)} FORMAT JSON`,
-      signal,
-    });
+    let response: Response;
+    try {
+      response = await fetchImpl(AE_SQL_URL, {
+        method: 'POST',
+        redirect: 'manual',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'user-agent': 'kilo-internal-read-proxy/1.0',
+          'content-type': 'text/plain; charset=utf-8',
+        },
+        body: `${applyAeLimit(body.query, maxRows)} FORMAT JSON`,
+        signal,
+      });
+    } catch (error) {
+      if (isTimedOut()) return encodeRouteOutput({ status: 'timeout' });
+      logQueryFailure(queryKind, 'fetch_error', error);
+      return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
+    }
     if (!response.ok) {
       void response.body?.cancel().catch(() => undefined);
       return encodeRouteOutput(
@@ -141,20 +185,43 @@ async function executeQueryWithSignal(
       );
     }
     const bounded = await readBoundedResponse(response, MAX_RESPONSE_BYTES, deadlineMs);
-    if (signal.aborted || Date.now() >= deadlineMs) return encodeRouteOutput({ status: 'timeout' });
+    if (isTimedOut()) return encodeRouteOutput({ status: 'timeout' });
     if (!bounded.ok) {
-      return encodeRouteOutput(
-        bounded.kind === 'unavailable' ? UPSTREAM_UNAVAILABLE : { status: bounded.kind }
-      );
+      if (bounded.kind === 'unavailable') {
+        logQueryFailure(queryKind, 'body_read_failed');
+        return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
+      }
+      return encodeRouteOutput({ status: bounded.kind });
     }
-    const raw: unknown = JSON.parse(decoder.decode(bounded.bytes));
-    const parsed = UpstreamResultSchema.safeParse(raw);
-    if (!parsed.success) return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
-    const { meta, data } = parsed.data;
-    if (new Set(meta.map(column => column.name)).size !== meta.length)
+    let decoded: string;
+    try {
+      decoded = decoder.decode(bounded.bytes);
+    } catch (error) {
+      if (isTimedOut()) return encodeRouteOutput({ status: 'timeout' });
+      logQueryFailure(queryKind, 'invalid_utf8', error);
       return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
+    }
+    let raw: unknown;
+    try {
+      raw = JSON.parse(decoded);
+    } catch (error) {
+      if (isTimedOut()) return encodeRouteOutput({ status: 'timeout' });
+      logQueryFailure(queryKind, 'invalid_json', error);
+      return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
+    }
+    const parsed = UpstreamResultSchema.safeParse(raw);
+    if (!parsed.success) {
+      logQueryFailure(queryKind, 'schema_mismatch');
+      return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
+    }
+    const { meta, data } = parsed.data;
+    if (new Set(meta.map(column => column.name)).size !== meta.length) {
+      logQueryFailure(queryKind, 'duplicate_columns');
+      return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
+    }
     const catalogColumn = body.query.kind === 'catalog' ? meta[0] : undefined;
     if (body.query.kind === 'catalog' && (meta.length !== 1 || catalogColumn === undefined)) {
+      logQueryFailure(queryKind, 'invalid_catalog_shape');
       return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
     }
 
@@ -177,8 +244,10 @@ async function executeQueryWithSignal(
     for (const record of data) {
       if (catalogColumn !== undefined && !isAllowedAeDataset(record[catalogColumn.name])) continue;
       if (++visibleRows > maxRows) break;
-      if (!meta.every(column => Object.hasOwn(record, column.name)))
+      if (!meta.every(column => Object.hasOwn(record, column.name))) {
+        logQueryFailure(queryKind, 'missing_row_column');
         return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
+      }
       const row = meta.map((column, columnIndex) => {
         const value = record[column.name];
         return sensitiveCols[columnIndex] === true && value !== null && value !== undefined
@@ -205,10 +274,10 @@ async function executeQueryWithSignal(
     const suffix = `],"rowCount":${rowCount},"truncated":${result.truncated},"durationMs":${result.durationMs}}`;
     if (!writer.write(suffix)) return encodeRouteOutput({ status: 'response_too_large' });
     return compactRouteOutput(result, writer.finish());
-  } catch {
-    return encodeRouteOutput(
-      signal.aborted || Date.now() >= deadlineMs ? { status: 'timeout' } : UPSTREAM_UNAVAILABLE
-    );
+  } catch (error) {
+    if (isTimedOut()) return encodeRouteOutput({ status: 'timeout' });
+    logQueryFailure(queryKind, 'processing_error', error);
+    return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
   }
 }
 

@@ -77,41 +77,6 @@ function readSnapshot(idx: number): {
   );
 }
 
-type GrantRow = {
-  id: string;
-  platform_integration_id: string;
-  revoked_at: string | null;
-};
-
-function hasPlatformIntegrationIndex(indexes: Map<string, DeclaredIndex>): boolean {
-  const index = indexes.get(INDEX_NAME);
-  return (
-    index !== undefined &&
-    index.concurrently === true &&
-    index.unique === false &&
-    index.method === 'btree' &&
-    index.columns.length === 1 &&
-    index.columns[0] === 'platform_integration_id' &&
-    index.where === null
-  );
-}
-
-/**
- * Deterministic structural work model for an unfiltered grant lookup by
- * `platform_integration_id` and the equivalent FK cascade probe. A non-partial
- * B-tree index returns matching rows without visiting unrelated grants. Without
- * it (or if it were partial, which cannot serve unfiltered predicates) the whole
- * table is scanned.
- */
-function lookupWork(
-  indexes: Map<string, DeclaredIndex>,
-  rows: GrantRow[],
-  platformIntegrationId: string
-): number {
-  const matching = rows.filter(row => row.platform_integration_id === platformIntegrationId).length;
-  return hasPlatformIntegrationIndex(indexes) ? matching : rows.length + matching;
-}
-
 describe('bitbucket_code_review_grants platform_integration_id index migration', () => {
   it('declares the non-partial concurrent btree index', () => {
     const indexes = indexDefinitions(schema.bitbucket_code_review_grants);
@@ -256,29 +221,5 @@ describe('bitbucket_code_review_grants platform_integration_id index migration',
     expect(withoutConcurrent).not.toMatch(/DROP INDEX\b/);
     expect(withoutConcurrent).not.toMatch(/ALTER TABLE\b/);
     expect(sql).not.toMatch(/CREATE (?:UNIQUE )?INDEX CONCURRENTLY[^;]*IF NOT EXISTS/);
-  });
-
-  it('looks up grants by platform_integration_id without scanning unrelated rows', () => {
-    const rows: GrantRow[] = Array.from({ length: 50_000 }, (_, index) => ({
-      id: `grant-${index}`,
-      platform_integration_id: `integration-${index}`,
-      revoked_at: index % 3 === 0 ? '2026-01-01T00:00:00.000Z' : null,
-    }));
-    rows.push(
-      { id: 'target-live', platform_integration_id: 'target', revoked_at: null },
-      {
-        id: 'target-revoked',
-        platform_integration_id: 'target',
-        revoked_at: '2025-06-01T00:00:00.000Z',
-      }
-    );
-
-    const indexes = indexDefinitions(schema.bitbucket_code_review_grants);
-    const indexed = lookupWork(indexes, rows, 'target');
-    const unindexed = lookupWork(new Map(), rows, 'target');
-
-    expect(indexed).toBe(2);
-    expect(unindexed).toBe(rows.length + 2);
-    expect(indexed).toBeLessThan(unindexed / 1000);
   });
 });

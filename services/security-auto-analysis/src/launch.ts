@@ -53,6 +53,7 @@ import {
   interruptAnalysisCloudAgentSession,
 } from './session-interrupt.js';
 import { maybeAutoDismissCompletedAnalysis } from './auto-dismiss.js';
+import { traceHeaders, type TraceContext } from './trace.js';
 import type { AnalysisMode, AutoAnalysisFailureCode, SecurityFindingAnalysis } from './types.js';
 
 export class InsufficientCreditsError extends Error {
@@ -169,6 +170,8 @@ type StartSecurityAnalysisParams = {
   lifecycleClaim: AnalysisStartLifecycleClaim;
   /** Receives each guarded queue write immediately, before any downstream start work. */
   onAnalysisTransition?: (transition: AnalysisStartTransition) => void;
+  /** Validated inbound W3C trace context forwarded on internal downstream calls. */
+  trace?: TraceContext;
 };
 
 export async function buildSecurityAnalysisCallbackTarget(
@@ -305,6 +308,7 @@ export async function startSecurityAnalysis(
       env: params.env,
       authToken: controlToken,
       organizationId: finding.owned_by_organization_id ?? undefined,
+      trace: params.trace,
     });
     if (admission.outcome === 'insufficient_credits') {
       // The denial is raised before any paid work runs; the caller settles the
@@ -367,6 +371,7 @@ export async function startSecurityAnalysis(
         model: params.triageModel,
         backendBaseUrl: params.env.KILOCODE_BACKEND_BASE_URL,
         organizationId: finding.owned_by_organization_id ?? undefined,
+        trace: params.trace,
       }));
 
     const runSandbox =
@@ -472,9 +477,9 @@ export async function startSecurityAnalysis(
         : {}),
     };
 
-    let prepareHeaders: HeadersInit;
+    let prepareHeadersInit: HeadersInit;
     try {
-      prepareHeaders = await cloudAgentPrepareHeaders(params.env, controlToken, params.ctx);
+      prepareHeadersInit = await cloudAgentPrepareHeaders(params.env, controlToken, params.ctx);
     } catch (error) {
       if (!(error instanceof CloudAgentPrepareAuthError)) throw error;
       return {
@@ -483,6 +488,10 @@ export async function startSecurityAnalysis(
         failureNeedsLifecycleTransition: true,
         failureCode: error.failureCode,
       };
+    }
+    const prepareHeaders = new Headers(prepareHeadersInit);
+    for (const [name, value] of Object.entries(traceHeaders(params.trace))) {
+      prepareHeaders.set(name, value);
     }
     if (
       params.lifecycleClaim.source === 'scheduled' &&
@@ -557,6 +566,7 @@ export async function startSecurityAnalysis(
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${controlToken}`,
+          ...traceHeaders(params.trace),
         },
         redirect: 'manual',
         body: JSON.stringify({ cloudAgentSessionId }),
@@ -654,6 +664,7 @@ export async function startSecurityAnalysis(
         cloudAgentSessionId: preparedAttempt.cloudAgentSessionId,
         findingId: params.findingId,
         timeoutMs: SESSION_CLEANUP_TIMEOUT_MS,
+        trace: params.trace,
       });
     }
   }

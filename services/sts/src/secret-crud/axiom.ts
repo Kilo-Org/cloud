@@ -9,6 +9,7 @@ import {
 import { fetchWithTimeout, readBoundedBody } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { BUNDLE_DELIVERED_EVENT_TYPE, bundleAuditStreamPrefix, stsSource } from '../audit/events';
+import { currentTraceContext, withTraceRequestInit } from '../trace';
 import { formatSharedRefSource, NON_OWN_SECRET_SOURCES } from '../types';
 
 /**
@@ -294,14 +295,17 @@ async function aplQuery(
   const response = await fetchWithTimeout(
     fetcher,
     `${endpoint}?format=tabular`,
-    {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${token}`,
-        'content-type': 'application/json',
+    withTraceRequestInit(
+      {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ apl, startTime: window.start, endTime: window.end }),
       },
-      body: JSON.stringify({ apl, startTime: window.start, endTime: window.end }),
-    },
+      currentTraceContext()
+    ),
     Math.min(8_000, remainingMs)
   );
   if (!response.ok) {

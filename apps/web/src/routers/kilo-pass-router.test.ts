@@ -188,7 +188,7 @@ type KiloPassCaller = {
     webUrl: string | null;
     program: string | null;
   }>;
-  getState: (input?: { includeAverageMonthlyUsageLast3Months?: boolean }) => Promise<{
+  getState: (input?: { includeAverageMonthlyUsageLast3Months?: boolean } | null) => Promise<{
     subscription: {
       stripeSubscriptionId: string | null;
       paymentProvider: KiloPassPaymentProvider;
@@ -920,6 +920,20 @@ describe('kiloPassRouter', () => {
 
       const caller = await createCallerForUser(user.id);
       const result = await caller.kiloPass.getState();
+
+      expect(result).toEqual({
+        subscription: null,
+        isEligibleForFirstMonthPromo: true,
+      });
+    });
+
+    it('accepts explicit null input as equivalent to an omitted input', async () => {
+      const user = await insertTestUser({
+        google_user_email: 'kilo-pass-get-state-null@example.com',
+      });
+
+      const caller = await createCallerForUser(user.id);
+      const result = await caller.kiloPass.getState(null);
 
       expect(result).toEqual({
         subscription: null,
@@ -4662,6 +4676,11 @@ describe('kiloPassRouter', () => {
           message: 'Organization does not match the credential',
         });
       }
+
+      await expect(orgCaller.kiloPass.getState(null)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
 
       expectNoStripeManagementCalls(stripeMock);
       expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();

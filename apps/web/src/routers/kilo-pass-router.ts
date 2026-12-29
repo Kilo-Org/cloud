@@ -345,7 +345,7 @@ const GetStateInputSchema = z
   .object({
     includeAverageMonthlyUsageLast3Months: z.boolean().optional(),
   })
-  .optional();
+  .nullish();
 
 const GetStateOutputSchema = z.object({
   subscription: KiloPassSubscriptionStateSchema.nullable(),

@@ -1157,8 +1157,8 @@ function validate(workflow) {
   assert.equal(checkout.with.filter, 'blob:none', 'skip unrelated blobs, not history');
   assert.equal(
     indexJob['runs-on'],
-    "${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}",
-    `${stsIndexJobName} embeds the catalog on a larger runner`
+    prRunnerExpression,
+    `${stsIndexJobName} embeds the catalog on the warm pool with Blacksmith fallback`
   );
   assert.match(
     ids.run ?? '',

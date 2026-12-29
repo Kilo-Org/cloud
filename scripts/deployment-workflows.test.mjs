@@ -428,7 +428,7 @@ test('Cloud Agent source maps still upload when a sibling matrix deployment fail
   const dir = mkdtempSync(join(tmpdir(), 'sentry-matrix-'));
   try {
     const output = join(dir, 'output');
-    const check = artifacts => {
+    const check = (artifacts, admission = '') => {
       writeFileSync(output, '');
       const result = spawnSync(
         'bash',
@@ -437,6 +437,7 @@ test('Cloud Agent source maps still upload when a sibling matrix deployment fail
           env: {
             ...process.env,
             ARTIFACTS: JSON.stringify({ artifacts }),
+            ADMISSION: admission,
             GITHUB_RUN_ATTEMPT: '2',
             GITHUB_RUN_ID: '23',
             GITHUB_REPOSITORY: 'Kilo-Org/cloud',
@@ -445,7 +446,14 @@ test('Cloud Agent source maps still upload when a sibling matrix deployment fail
         }
       );
       assert.equal(result.status, 0, result.stderr.toString());
-      return readFileSync(output, 'utf8').match(/^artifact_id=(\d+)\n$/)?.[1] ?? '';
+      const id = readFileSync(output, 'utf8').match(/^artifact_id=(\d+)\n$/)?.[1] ?? '';
+      if (!id) {
+        assert.match(
+          result.stdout.toString(),
+          admission ? /re-run all jobs/ : /rerun the Cloud Agent deploy leg/
+        );
+      }
+      return id;
     };
     const earlier = { name: 'cloud-agent-sentry-1', id: 120, expired: false };
     const current = { name: 'cloud-agent-sentry-2', id: 127, expired: false };
@@ -453,6 +461,7 @@ test('Cloud Agent source maps still upload when a sibling matrix deployment fail
     assert.equal(selected, '127', 'the successful Cloud Agent leg can upload its own maps');
     const absent = check([earlier]);
     assert.equal(absent, '', 'an earlier run attempt is not a handoff for this one');
+    assert.equal(check([earlier], 'admitted'), '');
     for (const step of [checkout, bundle, consume]) {
       const stepRuns = artifact_id =>
         evaluateExpression(step.if, { steps: { handoff: { outputs: { artifact_id } } } });

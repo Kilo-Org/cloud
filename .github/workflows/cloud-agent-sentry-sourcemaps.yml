@@ -70,13 +70,18 @@ jobs:
         id: handoff
         env:
           GH_TOKEN: ${{ github.token }}
+          ADMISSION: ${{ inputs.admission }}
         run: |
           set -euo pipefail
           name="cloud-agent-sentry-$GITHUB_RUN_ATTEMPT"
           artifact_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$name" |
             jq -r --arg name "$name" '[.artifacts[] | select(.name == $name and (.expired | not))] | .[0].id // empty')
           if [[ -z $artifact_id ]]; then
-            echo "::notice::No $name handoff; rerun the Cloud Agent deploy leg to upload its maps"
+            if [[ -n "$ADMISSION" ]]; then
+              echo "::notice::No $name handoff; a new production attempt must re-run all jobs and select the Cloud Agent deploy again to produce maps"
+            else
+              echo "::notice::No $name handoff; rerun the Cloud Agent deploy leg to upload its maps"
+            fi
           elif [[ $artifact_id =~ ^[0-9]+$ ]]; then
             echo "artifact_id=$artifact_id" >> "$GITHUB_OUTPUT"
           else
@@ -149,7 +154,7 @@ jobs:
 
       # Upload only this run attempt's maps. The archive contains no executable
       # inputs: all CLI arguments are checked and the binary comes from the
-      # trusted workflow lockfile. Re-run the deploy leg if its artifact is absent.
+      # trusted workflow lockfile. Maps are specific to this run attempt.
       - name: Upload source maps
         if: steps.handoff.outputs.artifact_id != ''
         env:

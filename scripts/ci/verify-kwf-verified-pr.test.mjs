@@ -57,6 +57,11 @@ function makeFetch(commit, overrides = {}) {
           signer: { login: 'iscekic' },
         }
       : overrides.signature;
+  const compare = overrides.compare ?? {
+    status: 'ahead',
+    ahead_by: 1,
+    files: overrides.files ?? [{ filename: 'apps/web/src/components/foo.tsx' }],
+  };
   return async (url, init) => {
     overrides.urls?.push({ url, init });
     if (overrides.status) return jsonResponse({}, overrides.status);
@@ -66,6 +71,11 @@ function makeFetch(commit, overrides = {}) {
       return jsonResponse({ data: { repository: { object: { signature } } } });
     }
     if (url.endsWith(`/repos/Kilo-Org/cloud/commits/${HEAD_SHA}`)) return jsonResponse(commit);
+    if (url.endsWith(`/repos/Kilo-Org/cloud/compare/${BASE_SHA}...${HEAD_SHA}`)) {
+      if (overrides.compareThrow) throw new Error('compare down');
+      if (overrides.compareStatus) return jsonResponse({}, overrides.compareStatus);
+      return jsonResponse(compare);
+    }
     return jsonResponse({}, 404);
   };
 }
@@ -80,11 +90,96 @@ test('verifies a GPG-signed Kwf-Verified PR commit and returns its scopes', asyn
   assert.equal(result.baseSha, BASE_SHA);
   assert.equal(result.patchSha, '0123456789ab');
   assert.deepEqual(result.scopes, SCOPES);
-  assert.equal(urls.length, 2);
+  assert.equal(urls.length, 3);
   assert.equal(urls[0].url, `https://api.github.test/repos/Kilo-Org/cloud/commits/${HEAD_SHA}`);
   assert.equal(urls[0].init.headers.Authorization, 'Bearer test-token');
   assert.equal(urls[1].url, 'https://api.github.test/graphql');
   assert.equal(urls[1].init.method, 'POST');
+  assert.equal(
+    urls[2].url,
+    `https://api.github.test/repos/Kilo-Org/cloud/compare/${BASE_SHA}...${HEAD_SHA}`
+  );
+});
+
+test('fails closed on sensitive paths in PR files even with a valid signed trailer', async () => {
+  const files = [
+    ['apps/web/src/lib/auth/index.ts'],
+    ['apps/web/src/routers/billing/router.ts'],
+    ['apps/web/src/lib/payments/stripe.ts'],
+    ['packages/db/src/migrations/001.sql'],
+    ['services/sts/src/foo.ts'],
+    ['services/uts/src/foo.ts'],
+    ['.github/workflows/ci.yml'],
+    ['config/env/github.yaml'],
+    ['apps/web/src/components/safe.tsx', 'apps/web/src/lib/auth/index.ts'],
+  ];
+  for (const [filename, previousFilename] of files) {
+    const result = await verifyKwfVerifiedPr(baseEnv, {
+      fetchImpl: makeFetch(makeCommit(`feat: change\n\n${trailer()}\n`), {
+        files: [
+          {
+            filename,
+            ...(previousFilename ? { previous_filename: previousFilename } : {}),
+          },
+        ],
+      }),
+    });
+    assert.deepEqual(result, { verified: false, scopes: [], reason: 'sensitive-path' }, filename);
+  }
+});
+
+test('fails closed on compare API errors, malformed file entries, and the 300-file cap', async () => {
+  const commit = makeCommit(`feat: change\n\n${trailer()}\n`);
+  const cases = [
+    [{ compareStatus: 500 }, 'api-error'],
+    [{ compareThrow: true }, 'api-error'],
+    [{ compare: { status: 'identical', ahead_by: 0, files: [] } }, 'invalid-pr-compare-status'],
+    [{ compare: { status: 'ahead', ahead_by: 1 } }, 'api-error'],
+    [{ compare: { status: 'ahead', ahead_by: 1, files: [{ filename: '' }] } }, 'api-error'],
+    [
+      {
+        compare: {
+          status: 'ahead',
+          ahead_by: 1,
+          files: [{ filename: 'apps/web/src/a.ts', previous_filename: '' }],
+        },
+      },
+      'api-error',
+    ],
+    [
+      {
+        compare: {
+          status: 'ahead',
+          ahead_by: 1,
+          files: Array.from({ length: 300 }, (_, index) => ({
+            filename: `apps/web/src/f${index}.ts`,
+          })),
+        },
+      },
+      'too-many-files',
+    ],
+  ];
+  for (const [overrides, reason] of cases) {
+    const result = await verifyKwfVerifiedPr(baseEnv, {
+      fetchImpl: makeFetch(commit, overrides),
+    });
+    assert.deepEqual(
+      result,
+      { verified: false, scopes: [], reason },
+      JSON.stringify(overrides).slice(0, 80)
+    );
+  }
+
+  // A non-sensitive file list still verifies.
+  const ok = await verifyKwfVerifiedPr(baseEnv, {
+    fetchImpl: makeFetch(commit, {
+      files: [
+        { filename: 'apps/web/src/components/foo.tsx' },
+        { filename: 'apps/web/src/components/author.tsx' },
+      ],
+    }),
+  });
+  assert.equal(ok.verified, true);
 });
 
 test('accepts a trailer appended after a body paragraph', async () => {

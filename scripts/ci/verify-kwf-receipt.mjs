@@ -85,7 +85,7 @@ function pathTokens(file) {
     .filter(Boolean);
 }
 
-function isSensitivePath(file) {
+export function isSensitivePath(file) {
   const normalized = file.toLowerCase();
   if (SENSITIVE_PATH_PATTERNS.some(pattern => pattern.test(normalized))) return true;
   const tokens = pathTokens(file);

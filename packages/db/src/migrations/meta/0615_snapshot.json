@@ -740,22 +740,6 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
-        },
-        "agent_briefing_snapshots_generation_id": {
-          "name": "agent_briefing_snapshots_generation_id",
-          "columns": [
-            {
-              "expression": "generation_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"agent_briefing_snapshots\".\"generation_id\" is not null",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {
@@ -7744,6 +7728,34 @@
           ],
           "isUnique": false,
           "where": "\"cli_sessions_v2\".\"parent_session_id\" IS NULL AND \"cli_sessions_v2\".\"cloud_agent_session_id\" IS NOT NULL AND \"cli_sessions_v2\".\"git_url\" IS NOT NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_cli_sessions_v2_worktree_org_verified_pr_updated": {
+          "name": "IDX_cli_sessions_v2_worktree_org_verified_pr_updated",
+          "columns": [
+            {
+              "expression": "cloud_agent_worktree_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "updated_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "first"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"cli_sessions_v2\".\"cloud_agent_worktree_id\" IS NOT NULL AND \"cli_sessions_v2\".\"pr_url\" IS NOT NULL AND \"cli_sessions_v2\".\"pr_number\" IS NOT NULL AND \"cli_sessions_v2\".\"pr_link_verified_at\" IS NOT NULL",
           "concurrently": true,
           "method": "btree",
           "with": {}

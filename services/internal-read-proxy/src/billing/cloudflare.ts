@@ -10,6 +10,7 @@ import { CF_ACCOUNT_ID } from '../env';
 import { encodeRouteOutput, type RouteExecutionOutput } from '../routes';
 import {
   UPSTREAM_UNAVAILABLE,
+  createMemoizedRedactor,
   fetchBoundedUpstream,
   fetchBoundedUpstreamWithTimeout,
   redactSensitive,
@@ -267,14 +268,19 @@ function buildGraphqlRequest(
   }
 }
 
-function stringField(record: Record<string, unknown> | undefined, key: string): string {
+function stringField(
+  record: Record<string, unknown> | undefined,
+  key: string,
+  redact: (text: string) => string
+): string {
   const value = record?.[key];
-  return typeof value === 'string' && value.length > 0 ? redactSensitive(value) : 'unknown';
+  return typeof value === 'string' && value.length > 0 ? redact(value) : 'unknown';
 }
 
 function normalizeGraphqlRow(
   kind: Exclude<InternalReadProxyBillingCloudflareKind, 'billable'>,
-  raw: z.infer<typeof GraphqlRowSchema>
+  raw: z.infer<typeof GraphqlRowSchema>,
+  redact: (text: string) => string
 ): BillingCloudflareRow {
   const dim = raw.dimensions;
   const sum = raw.sum;
@@ -282,7 +288,7 @@ function normalizeGraphqlRow(
   switch (kind) {
     case 'workers':
       return {
-        resource: stringField(dim, 'scriptName'),
+        resource: stringField(dim, 'scriptName', redact),
         category: 'workers_invocations',
         unit: 'requests',
         quantity: toFiniteNumber(sum?.requests),
@@ -290,7 +296,7 @@ function normalizeGraphqlRow(
       };
     case 'durable_objects':
       return {
-        resource: stringField(dim, 'scriptName'),
+        resource: stringField(dim, 'scriptName', redact),
         category: 'durable_objects_invocations',
         unit: 'requests',
         quantity: toFiniteNumber(sum?.requests),
@@ -298,22 +304,22 @@ function normalizeGraphqlRow(
       };
     case 'kv':
       return {
-        resource: stringField(dim, 'namespaceId'),
-        category: `kv_${stringField(dim, 'actionType')}`,
+        resource: stringField(dim, 'namespaceId', redact),
+        category: `kv_${stringField(dim, 'actionType', redact)}`,
         unit: 'requests',
         quantity: toFiniteNumber(sum?.requests),
       };
     case 'r2':
       return {
-        resource: stringField(dim, 'bucketName'),
-        category: `r2_${stringField(dim, 'actionType')}`,
+        resource: stringField(dim, 'bucketName', redact),
+        category: `r2_${stringField(dim, 'actionType', redact)}`,
         unit: 'requests',
         quantity: toFiniteNumber(sum?.requests),
         secondaryQuantity: toFiniteNumber(sum?.responseObjectSize),
       };
     case 'd1':
       return {
-        resource: stringField(dim, 'databaseId'),
+        resource: stringField(dim, 'databaseId', redact),
         category: 'd1_rows',
         unit: 'rows_read',
         quantity: toFiniteNumber(sum?.rowsRead),
@@ -321,15 +327,15 @@ function normalizeGraphqlRow(
       };
     case 'queues':
       return {
-        resource: stringField(dim, 'queueId'),
-        category: `queues_${stringField(dim, 'actionType')}`,
+        resource: stringField(dim, 'queueId', redact),
+        category: `queues_${stringField(dim, 'actionType', redact)}`,
         unit: 'billable_operations',
         quantity: toFiniteNumber(sum?.billableOperations),
         secondaryQuantity: toFiniteNumber(sum?.bytes),
       };
     case 'containers':
       return {
-        resource: stringField(dim, 'applicationId'),
+        resource: stringField(dim, 'applicationId', redact),
         category: 'containers_usage',
         unit: 'cpu_seconds',
         quantity: toFiniteNumber(sum?.cpuTimeSec),
@@ -341,12 +347,13 @@ function normalizeGraphqlRow(
 function aggregateBillableRows(
   rawRows: readonly z.infer<typeof BillableRowUpstreamSchema>[]
 ): BillingCloudflareRow[] {
+  const redact = createMemoizedRedactor(redactSensitive);
   const byKey = new Map<string, BillingCloudflareRow>();
   for (const row of rawRows) {
-    const resource = redactSensitive(row.ServiceName ?? 'unknown');
-    const category = redactSensitive(row.ServiceFamilyName ?? 'cloudflare');
-    const unit = redactSensitive(row.ConsumedUnit ?? 'units');
-    const currency = redactSensitive(row.BillingCurrency ?? 'USD');
+    const resource = redact(row.ServiceName ?? 'unknown');
+    const category = redact(row.ServiceFamilyName ?? 'cloudflare');
+    const unit = redact(row.ConsumedUnit ?? 'units');
+    const currency = redact(row.BillingCurrency ?? 'USD');
     const key = `${category}\0${resource}\0${unit}\0${currency}`;
     const existing = byKey.get(key);
     const quantity = toFiniteNumber(row.ConsumedQuantity);
@@ -363,12 +370,9 @@ function aggregateBillableRows(
         currency,
       });
     } else {
-      byKey.set(key, {
-        ...existing,
-        quantity: existing.quantity + quantity,
-        billedCost: (existing.billedCost ?? 0) + billedCost,
-        effectiveCost: (existing.effectiveCost ?? 0) + effectiveCost,
-      });
+      existing.quantity += quantity;
+      existing.billedCost = (existing.billedCost ?? 0) + billedCost;
+      existing.effectiveCost = (existing.effectiveCost ?? 0) + effectiveCost;
     }
   }
   return [...byKey.values()].sort(
@@ -503,7 +507,8 @@ export async function executeCloudflareBilling(args: {
       if (rawRows === null) {
         return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
       }
-      const normalized = rawRows.map(item => normalizeGraphqlRow(kind, item));
+      const redact = createMemoizedRedactor(redactSensitive);
+      const normalized = rawRows.map(item => normalizeGraphqlRow(kind, item, redact));
       const truncated = normalized.length > INTERNAL_READ_PROXY_BILLING_MAX_ROWS;
       const rows = normalized.slice(0, INTERNAL_READ_PROXY_BILLING_MAX_ROWS);
       const result: InternalReadProxyBillingCloudflareUsageResult = {

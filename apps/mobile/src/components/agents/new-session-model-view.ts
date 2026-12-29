@@ -6,6 +6,7 @@ import {
 } from '@kilocode/cloud-agent-sdk/remote-model-catalog';
 
 import { type ModelOption } from '@/lib/hooks/use-available-models';
+import { isModelAllowedWithLimitedAccess } from '@/lib/new-session-eligibility';
 import {
   buildSessionModelOptions,
   type SessionModelOption,
@@ -103,6 +104,8 @@ export type ResolveNewSessionModelViewInput = {
   gatewayModel: string;
   gatewayVariant: string;
   remoteOverride: RemoteModelOverride | null;
+  /** Under limited access the Cloud Agent picker offers only free and BYOK models. */
+  limitedAccess?: boolean;
 };
 
 /**
@@ -124,7 +127,7 @@ export function resolveNewSessionModelView(
   input: ResolveNewSessionModelViewInput
 ): NewSessionModelView {
   if (!input.isRemoteTarget) {
-    const { options } = buildSessionModelOptions({
+    const { options: allOptions } = buildSessionModelOptions({
       activeSessionType: null,
       remoteModelState: {
         ownerConnectionId: null,
@@ -136,6 +139,10 @@ export function resolveNewSessionModelView(
       gatewayModels: input.gatewayModels,
       gatewayModelsLoading: input.gatewayModelsLoading,
     });
+    const options =
+      input.limitedAccess === true
+        ? allOptions.filter(option => isModelAllowedWithLimitedAccess(option))
+        : allOptions;
     return {
       options,
       selectedValue: input.gatewayModel,

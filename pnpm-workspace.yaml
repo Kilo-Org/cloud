@@ -296,11 +296,12 @@ overrides:
   '@modelcontextprotocol/sdk@1.29.0': 1.32.2
   # @simplewebauthn/server's ASN.1 parser must come from the same
   # @peculiar/asn1-schema copy its asn1-ecc/asn1-rsa decorators register their
-  # schemas into. apps/web pins asn1-schema/-x509 to 2.8.0 for its Apple App
-  # Attest code, and pnpm deduped the WebAuthn library's ^2.6.0 range onto that
-  # copy while asn1-ecc resolved 2.9.4, so `AsnParser.parse(DER, ECDSASigValue)`
-  # threw "Cannot get schema for 'ECDSASigValue' target" and every ES256
-  # assertion was refused. Scope the newer copy to this dependency only.
+  # schemas into. apps/web pins asn1-schema/-x509 to 3.1.0 for its Apple App
+  # Attest code, while @simplewebauthn/server's ^2.6.0 ranges stay on the 2.x
+  # line. Keep its asn1-schema/-x509 on 2.9.4 to match asn1-ecc/asn1-rsa;
+  # otherwise a mismatched copy makes `AsnParser.parse(DER, ECDSASigValue)`
+  # throw "Cannot get schema for 'ECDSASigValue' target" and every ES256
+  # assertion is refused. Scope the 2.x copy to this dependency only.
   '@simplewebauthn/server>@peculiar/asn1-schema': 2.9.4
   '@simplewebauthn/server>@peculiar/asn1-x509': 2.9.4
   undici@^6: 6.29.1

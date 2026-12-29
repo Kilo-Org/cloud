@@ -91,9 +91,11 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type * as UtsContracts from '@kilocode/uts-contracts';
 import { setAuthActionSinkForTest, type AuthActionEvent } from '@/lib/auth/auth-audit';
+import { CLIENT_USER_OMITTED_KEYS } from '@/lib/user/client-user';
 import { GET as start, POST as startSubmission } from './start/route';
 import { GET as callback } from './callback/route';
 import { GET as session } from './session/route';
+import { GET as sessionViewer } from './session/viewer/route';
 import { POST as end } from './end/route';
 import { POST as mintChatToken } from '../../kilo-chat/token/route';
 import { POST as mintOrganizationToken } from '../../organizations/[id]/user-tokens/route';
@@ -1102,10 +1104,10 @@ describe('UTS browser session routes', () => {
     const { completed, cookie, pending } = await signIn(user.id);
     expect(completed.headers.has('secure-session-registration')).toBe(false);
     if (!pending) throw new Error('Missing DBSC challenge');
-    const check = (cookies: string, site = 'same-origin') =>
+    const check = (cookies: string, site = 'same-origin', extra: Record<string, string> = {}) =>
       session(
         new Request(`${APP}/api/auth/uts/session`, {
-          headers: { cookie: cookies, 'sec-fetch-site': site },
+          headers: { cookie: cookies, 'sec-fetch-site': site, ...extra },
         })
       );
     const eligible = `${cookie}; ${pending}`;
@@ -1138,6 +1140,12 @@ describe('UTS browser session routes', () => {
     }
     const crossSite = await check(eligible, 'cross-site');
     expect(crossSite.headers.has('secure-session-registration')).toBe(false);
+    for (const origin of ['https://evil.example', 'null']) {
+      const mismatch = await check(eligible, 'same-origin', { origin });
+      expect(mismatch.status).toBe(200);
+      expect(mismatch.headers.getSetCookie()).toEqual([]);
+      expect(mismatch.headers.has('secure-session-registration')).toBe(false);
+    }
     expect((await check(cookie)).headers.has('secure-session-registration')).toBe(false);
     const replacement = await signIn(user.id);
     const swapped = await check(`${replacement.cookie}; ${pending}`);
@@ -1191,6 +1199,77 @@ describe('UTS browser session routes', () => {
     expect(serialized).not.toContain(user.google_user_email);
     expect(serialized).not.toContain(authority.split('=')[1]?.split('.')[0]);
     for (const value of uts.sessions.values()) expect(serialized).not.toContain(value.session_id);
+  });
+
+  test('the session viewer route returns the sanitized client user beside the status', async () => {
+    const user = await insertTestUser({
+      is_admin: true,
+      kiloclaw_early_access: true,
+      can_access_factory: true,
+    });
+    const { cookie } = await signIn(user.id);
+    mockHeaders.mockResolvedValue(new Headers({ cookie }));
+
+    const response = await sessionViewer();
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(response.headers.getSetCookie()).toEqual([]);
+    const body = (await response.json()) as {
+      status: string;
+      family: string;
+      expires: string;
+      isNewUser: boolean;
+      user: Record<string, unknown>;
+    };
+    expect(body).toMatchObject({
+      status: 'signed_in',
+      family: 'uts',
+      isNewUser: false,
+      user: {
+        id: user.id,
+        google_user_email: user.google_user_email,
+        is_admin: true,
+        kiloclaw_early_access: true,
+      },
+    });
+    for (const key of CLIENT_USER_OMITTED_KEYS) expect(body.user).not.toHaveProperty(key);
+  });
+
+  test('the session viewer route offers DBSC registration while writing no cookie', async () => {
+    const user = await insertTestUser();
+    const { cookie, pending } = await signIn(user.id);
+    if (!pending) throw new Error('Missing DBSC challenge');
+
+    const response = await sessionViewer(
+      new Request(`${APP}/api/auth/uts/session/viewer`, {
+        headers: {
+          cookie: `${cookie}; ${pending}`,
+          'sec-fetch-site': 'same-origin',
+        },
+      })
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(response.headers.get('secure-session-registration')).toBe(
+      `(ES256 RS256);path="/api/auth/uts/dbsc/register";challenge="${pending.split('=')[1]}"`
+    );
+    expect(await response.json()).toMatchObject({
+      status: 'signed_in',
+      user: { id: user.id, google_user_email: user.google_user_email },
+    });
+  });
+
+  test('the session viewer route returns no account data for an ended session', async () => {
+    const user = await insertTestUser();
+    const { cookie } = await signIn(user.id);
+    for (const value of uts.sessions.values()) value.ended = true;
+    mockHeaders.mockResolvedValue(new Headers({ cookie }));
+
+    const response = await sessionViewer();
+    expect(response.status).toBe(401);
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(await response.json()).toEqual({ status: 'ended' });
   });
 
   test('a session UTS reads as ended keeps every cookie for an explicit end; no account answers', async () => {

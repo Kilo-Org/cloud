@@ -2650,6 +2650,149 @@ describe('trace context propagation', () => {
   });
 });
 
+describe('tagged trace context propagation', () => {
+  const writerUrl = (path: string) => new URL(path, env.USAGE_WRITER_URL).toString();
+  const enkryptWriterUrl = writerUrl('/api/internal/enkrypt-usage/record');
+  const exaWriterUrl = writerUrl('/api/internal/exa-usage/record');
+
+  it('forwards a valid trace on Enkrypt and Exa writes without leaking trace_context', async () => {
+    for (const [kind, url, record, body, response] of [
+      [
+        'enkrypt_usage',
+        enkryptWriterUrl,
+        enkryptRecord,
+        {
+          ...enkryptMessage,
+          trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+        },
+        () => Response.json({ status: 'recorded', usageId: enkryptRecord.id }),
+      ],
+      [
+        'exa_usage',
+        exaWriterUrl,
+        exaRecord,
+        {
+          ...exaMessage,
+          trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+        },
+        () => Response.json({ status: 'recorded', usageId: exaRecord.id }),
+      ],
+    ] as const) {
+      const { fetch, processingLogs } = setup();
+      fetch.mockImplementation(async () => response());
+      const msg = message(body);
+      await worker.queue(batch([msg]), env);
+
+      expect(msg.ack).toHaveBeenCalledExactlyOnceWith();
+      const [calledUrl, init] = fetch.mock.calls[0];
+      expect(calledUrl).toBe(url);
+      expect(init?.headers).toMatchObject({
+        traceparent: TRACEPARENT,
+        tracestate: TRACESTATE,
+      });
+      expect(JSON.parse(init?.body as string)).toEqual(record);
+      expect(JSON.parse(init?.body as string)).not.toHaveProperty('trace_context');
+      const entry = processingLogs().find(
+        log => log.event === 'usage_ingest_handler_entry' && log.usage_kind === kind
+      );
+      expect(entry).toMatchObject({ usage_id: record.id, trace_id: TRACE_ID });
+      const processed = processingLogs().find(
+        log => log.event === 'usage_ingest_processing' && log.usage_kind === kind
+      );
+      expect(processed).toMatchObject({ usage_id: record.id, trace_id: TRACE_ID });
+    }
+  });
+
+  it('forwards trace context on Enkrypt batch writes and single fallbacks', async () => {
+    const { fetch, processingLogs } = setup();
+    const records = [
+      enkryptRecord,
+      {
+        ...enkryptRecord,
+        id: '00000000-0000-4000-8000-000000000002',
+        microdollarUsageId: '00000000-0000-4000-8000-000000000102',
+      },
+    ];
+    fetch.mockImplementation(async (_url, init) => {
+      const body = JSON.parse(init?.body as string) as { records?: unknown; id?: string };
+      if (body.records !== undefined) return new Response(null, { status: 400 });
+      return Response.json({ status: 'recorded', usageId: body.id });
+    });
+    const msg = message({
+      kind: 'enkrypt_usage_batch',
+      v: 1,
+      record: { records },
+      trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+    });
+    await worker.queue(batch([msg]), env);
+
+    expect(msg.ack).toHaveBeenCalledExactlyOnceWith();
+    expect(fetch).toHaveBeenCalledTimes(3);
+    for (const [, init] of fetch.mock.calls) {
+      expect(init?.headers).toMatchObject({
+        traceparent: TRACEPARENT,
+        tracestate: TRACESTATE,
+      });
+      expect(JSON.parse(init?.body as string)).not.toHaveProperty('trace_context');
+    }
+    const entry = processingLogs().find(log => log.event === 'usage_ingest_handler_entry');
+    expect(entry).toMatchObject({ usage_kind: 'enkrypt_usage_batch', trace_id: TRACE_ID });
+    const processed = processingLogs().find(log => log.event === 'usage_ingest_processing');
+    expect(processed).toMatchObject({
+      usage_kind: 'enkrypt_usage_batch',
+      trace_id: TRACE_ID,
+    });
+  });
+
+  it.each([
+    [
+      'a malformed traceparent drops the whole context without failing the tagged message',
+      { traceparent: `ff-${TRACE_ID}-${PARENT_ID}-01`, tracestate: TRACESTATE },
+      {},
+      false,
+    ],
+    [
+      'a malformed tracestate keeps the valid traceparent',
+      { traceparent: TRACEPARENT, tracestate: 'k'.repeat(513) },
+      { traceparent: TRACEPARENT },
+      true,
+    ],
+  ])('%s', async (_label, traceContext, expectedHeaders, hasTraceId) => {
+    const { fetch, processingLogs } = setup();
+    fetch.mockResolvedValue(Response.json({ status: 'recorded', usageId: enkryptRecord.id }));
+    const msg = message({ ...enkryptMessage, trace_context: traceContext });
+    await worker.queue(batch([msg]), env);
+
+    expect(msg.ack).toHaveBeenCalledExactlyOnceWith();
+    expect(msg.retry).not.toHaveBeenCalled();
+    const [, init] = fetch.mock.calls[0];
+    expect(init?.headers).toMatchObject(expectedHeaders);
+    if (hasTraceId) expect(init?.headers).not.toHaveProperty('tracestate');
+    else expect(init?.headers).not.toHaveProperty('traceparent');
+    for (const log of processingLogs()) {
+      if (hasTraceId) expect(log).toMatchObject({ trace_id: TRACE_ID });
+      else expect(log).not.toHaveProperty('trace_id');
+    }
+  });
+
+  it('still rejects other unknown envelope keys on a traced tagged message', async () => {
+    const { fetch, processingLogs } = setup();
+    const msg = message({
+      ...enkryptMessage,
+      trace_context: { traceparent: TRACEPARENT },
+      extra: true,
+    });
+    await worker.queue(batch([msg]), env);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(msg.ack).not.toHaveBeenCalled();
+    expect(msg.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 });
+    expect(processingLogs().find(log => log.event === 'usage_ingest_processing')).toMatchObject({
+      reason: 'invalid_event',
+      usage_kind: 'enkrypt_usage',
+    });
+  });
+});
+
 describe('writer destination pin', () => {
   it.each([
     ['a foreign origin', 'https://writer.test/api/internal/usage/record'],

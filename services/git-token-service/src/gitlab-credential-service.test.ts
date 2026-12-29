@@ -9,7 +9,7 @@ import {
   buildGitLabProjectAccessTokenAad,
   type GitLabForgeGrantBinding,
 } from '@kilocode/worker-utils/gitlab-credential';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { GitLabCredentialCrypto } from './gitlab-credential-crypto.js';
 import {
   GITLAB_ENROLLMENT_READ_COMPAT_UNTIL_MS,
@@ -17,6 +17,7 @@ import {
   type GitLabCredentialFence,
   type GitLabCredentialStore,
 } from './gitlab-credential-service.js';
+import type { AuthorizedGitLabIntegration } from './gitlab-lookup-service.js';
 
 const now = '2026-07-13T12:00:00.000Z';
 
@@ -443,6 +444,77 @@ describe('GitLabCredentialService', () => {
         { credential: 'project-exact', integrationId: 'integration-1', projectId: '42' }
       )
     ).resolves.toMatchObject({ status: 'available', token: 'glpat-project-secret' });
+  });
+});
+
+describe('GitLabCredentialService authorized integration forwarding', () => {
+  const authorizedIntegration: AuthorizedGitLabIntegration = {
+    integrationId: 'integration-1',
+    integrationType: 'oauth',
+    accountId: '42',
+    accountLogin: 'octocat',
+    metadata: {
+      gitlab_instance_url: 'https://gitlab.example.com',
+      uts_forge_grant: { grant_id: 'grant-1' },
+    } as AuthorizedGitLabIntegration['metadata'],
+  };
+
+  function serviceWithStore() {
+    const store: GitLabCredentialStore = {
+      findCredential: vi.fn().mockResolvedValue(null),
+      hasProjectCredentialCandidates: vi.fn().mockResolvedValue(false),
+      verifyFence: vi.fn().mockResolvedValue(false),
+      markUsed: vi.fn().mockResolvedValue(false),
+    };
+    return { store, service: new GitLabCredentialService(store, { decrypt: vi.fn() } as never) };
+  }
+
+  it('forwards the optional authorized integration to the store and omits it when absent', async () => {
+    const { store, service } = serviceWithStore();
+
+    await service.getCredential(
+      { userId: 'user-1' },
+      { credential: 'integration', integrationId: 'integration-1' },
+      undefined,
+      { authorizedIntegration }
+    );
+    expect(store.findCredential).toHaveBeenCalledWith({
+      actor: { userId: 'user-1' },
+      selector: { credential: 'integration', integrationId: 'integration-1' },
+      workflowGrantId: undefined,
+      authorizedIntegration,
+    });
+
+    await service.getCredential(
+      { userId: 'user-1' },
+      { credential: 'integration', integrationId: 'integration-1' }
+    );
+    expect(store.findCredential).toHaveBeenLastCalledWith({
+      actor: { userId: 'user-1' },
+      selector: { credential: 'integration', integrationId: 'integration-1' },
+      workflowGrantId: undefined,
+    });
+  });
+
+  it('forwards the optional authorized integration to candidate checks and omits it when absent', async () => {
+    const { store, service } = serviceWithStore();
+
+    await service.hasProjectCredentialCandidates(
+      { userId: 'user-1' },
+      'integration-1',
+      authorizedIntegration
+    );
+    expect(store.hasProjectCredentialCandidates).toHaveBeenCalledWith({
+      actor: { userId: 'user-1' },
+      integrationId: 'integration-1',
+      authorizedIntegration,
+    });
+
+    await service.hasProjectCredentialCandidates({ userId: 'user-1' }, 'integration-1');
+    expect(store.hasProjectCredentialCandidates).toHaveBeenLastCalledWith({
+      actor: { userId: 'user-1' },
+      integrationId: 'integration-1',
+    });
   });
 });
 
@@ -928,17 +1000,22 @@ describe('GitLabCredentialService workflow grant reads', () => {
   });
 
   it('refuses when an enrollment or deselection commits before the last-use fence', async () => {
+    let verifies = 0;
     const service = serviceFor(
       { forgeGrant: null, hasForgeGrantKey: false, projectSelected: true },
-      async () => true,
+      async () => false,
       '2027-07-13',
-      async () => false
+      async () => {
+        verifies += 1;
+        return false;
+      }
     );
     await expect(
       service.getCredential({ userId: 'user-1' }, project, undefined, {
         unenrolledFallback: true,
       })
     ).resolves.toEqual({ status: 'reconnect_required' });
+    expect(verifies).toBe(1);
   });
 
   it('refuses when the fence changes before the last-use update matches zero rows', async () => {
@@ -949,7 +1026,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
       '2027-07-13',
       async () => {
         verifies += 1;
-        return verifies === 1;
+        return false;
       }
     );
     await expect(
@@ -957,7 +1034,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
         unenrolledFallback: true,
       })
     ).resolves.toEqual({ status: 'reconnect_required' });
-    expect(verifies).toBe(2);
+    expect(verifies).toBe(1);
   });
 
   it('treats a zero-row last-use update as a concurrent timestamp win when the fence still holds', async () => {
@@ -976,7 +1053,47 @@ describe('GitLabCredentialService workflow grant reads', () => {
         unenrolledFallback: true,
       })
     ).resolves.toMatchObject({ status: 'available', token: 'glpat-project-secret' });
-    expect(verifies).toBe(2);
+    expect(verifies).toBe(1);
+  });
+
+  it('returns temporarily_unavailable when markUsed throws on a stale credential', async () => {
+    let verifies = 0;
+    const service = serviceFor(
+      { forgeGrant: null, hasForgeGrantKey: false, projectSelected: true },
+      async () => {
+        throw new Error('markUsed failed');
+      },
+      '2027-07-13',
+      async () => {
+        verifies += 1;
+        return true;
+      }
+    );
+    await expect(
+      service.getCredential({ userId: 'user-1' }, project, undefined, {
+        unenrolledFallback: true,
+      })
+    ).resolves.toEqual({ status: 'temporarily_unavailable' });
+    expect(verifies).toBe(0);
+  });
+
+  it('returns temporarily_unavailable when the zero-row fallback verifyFence throws', async () => {
+    let verifies = 0;
+    const service = serviceFor(
+      { forgeGrant: null, hasForgeGrantKey: false, projectSelected: true },
+      async () => false,
+      '2027-07-13',
+      async () => {
+        verifies += 1;
+        throw new Error('verifyFence failed');
+      }
+    );
+    await expect(
+      service.getCredential({ userId: 'user-1' }, project, undefined, {
+        unenrolledFallback: true,
+      })
+    ).resolves.toEqual({ status: 'temporarily_unavailable' });
+    expect(verifies).toBe(1);
   });
 
   it('skips markUsed and still validates the fence when last_used_at is fresh', async () => {
@@ -1035,6 +1152,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
 
   it('marks a stale credential with a freshness predicate', async () => {
     const marked: Array<[string, string | undefined]> = [];
+    let verifies = 0;
     const fixture = encryptedProjectTokenFixture();
     const store: GitLabCredentialStore = {
       findCredential: async () => ({
@@ -1067,7 +1185,10 @@ describe('GitLabCredentialService workflow grant reads', () => {
         },
       }),
       hasProjectCredentialCandidates: async () => true,
-      verifyFence: async () => true,
+      verifyFence: async () => {
+        verifies += 1;
+        return true;
+      },
       markUsed: async (_fence, at, staleBefore) => {
         marked.push([at, staleBefore]);
         return true;
@@ -1079,6 +1200,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
         unenrolledFallback: true,
       })
     ).resolves.toMatchObject({ status: 'available', token: 'glpat-project-secret' });
+    expect(verifies).toBe(0);
     expect(marked).toHaveLength(1);
     expect(marked[0]?.[0]).toEqual(expect.any(String));
     expect(marked[0]?.[1]).toEqual(expect.any(String));

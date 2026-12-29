@@ -25,6 +25,14 @@ Declarative infrastructure-as-code for Kilo-Org/cloud platform resources using [
 | Database schema & RLS | Drizzle migrations (`packages/db/src/migrations/`) | Never manage tables, schemas, or RLS in OpenTofu |
 | Worker deploys & bindings | `services/*/wrangler.jsonc` + `.github/workflows/deploy-workers.yml` | OpenTofu owns backing resources (D1, R2, KV, Queues, Hyperdrive), not Worker script uploads |
 
+## Envelope encryption (`infra/gcp`)
+
+`kms.tf` declares the `kilo-envelopes` ring and its five keys. `kms_iam.tf` declares
+individual grants, not whole policies. Daily drift checks cover these resources,
+but do not detect additional grants or inherited access. Use the
+[read-only permission check](../docs/security/gcp-cloud-kms-migration.md#3-verification)
+to test what each service account can actually do.
+
 ## Vercel root (`infra/vercel`)
 
 The root declares five projects with their crons, rolling releases, analytics and domains, plus the team settings. `infra-apply.yml` signs in without a stored key: it exchanges the job's GitHub OIDC token through one Vercel OIDC policy.
@@ -56,7 +64,7 @@ The schedule deliberately has no deduplication: while any root is not clean or t
 
 ## Change a Cloudflare setting
 
-**Off until the infrastructure owner approves using the creation token for settings.** Creation is unchanged.
+A settings run uses the same 15-minute token and the same approval as a creation run. To switch settings off, set `SETTINGS_ENABLED` to `'false'` in `.github/workflows/infra-self-serve-apply.yml`; creation is not affected.
 
 Only databases in `infra/cloudflare_d1.tf` and queues in `infra/cloudflare_queues.tf` are covered. For changes to resources created through `infra/self-serve`, ask an infrastructure owner.
 
@@ -144,27 +152,23 @@ These steps are done. Do them again, in this order, only after a switch-off. The
 
 To switch creation off, remove the `production-infra-apply` clause from the `github-actions` condition (step 4); keep the environment and existing resources.
 
-## Kilo-Org/cloud Infrastructure-to-OpenTofu Provider Map
+## Provider map: who manages what
 
-Cross-matched against `config/env/targets.yaml`, `config/env/*.yaml`, `ENVIRONMENT.md`, and `services/*/wrangler.jsonc`:
+Schema, tables and row-level security stay in Drizzle migrations, secret values in Infisical, and non-secret variables in `config/env/`.
 
-| Platform | Provider `source` | Tier | Manage in OpenTofu | Keep outside OpenTofu |
-|---|---|---|---|---|
-| **Cloudflare** (35+ Workers, D1, R2, KV, Queues, DO, Hyperdrive, Vectorize, Pipelines, Turnstile, Logpush) | `cloudflare/cloudflare` | Partner (v5) | D1, R2, KV, Queues, Hyperdrive, DNS/Zones, Logpush, Access, Turnstile, Pipelines | Worker scripts/bindings (`wrangler.jsonc`), secrets (Infisical/STS), vars (`workers.yaml`) |
-| **Vercel** (`kilocode-app`, `kilocode-ai-gateway`, `kilocode-ai-gateway-secure-proxy`, Firewall, Blob) | `vercel/vercel` | Partner | Projects, custom domains, team settings | Env vars (`config/env/vercel.yaml`), secrets (Infisical/STS), and the settings listed in "Vercel root" |
-| **GitHub** (`Kilo-Org/cloud`, BYOC environments, OIDC trust) | `integrations/github` | Partner | Repo settings, branch rulesets, environment protection rules, org/team membership, Actions permissions | Actions vars (`config/env/github.yaml`), secrets (Infisical), workflow YAML |
-| **GCP** (`kilocode` project `1000529458754`: WIF pools, SAs, GCS state, Pub/Sub RTDN) | `hashicorp/google` | Official | WIF pools/providers, service accounts + IAM bindings, GCS buckets, Pub/Sub topics/subscriptions | SA keys (use WIF only), ephemeral dev VMs |
-| **AWS (Kilo-owned)** (accounts `481448018896` BYOC release, `098250135336` egress CI bootstrap) | `hashicorp/aws` | Official | IAM roles/instance profiles, S3 release/staging buckets, KMS keys/grants, bake SG/subnet refs | Customer-delivered BYOC CloudFormation templates (shipped product) |
-| **Supabase** (primary Postgres + US/EU replicas) | `supabase/supabase` | Beta (official) | Import-only project settings, in the private `Kilo-Org/bouncer` root `infra/supabase` | Schema, tables, RLS, migrations (Drizzle), credentials (Infisical/STS), pooler and backups (the provider does not support them) |
-| **Infisical EU** (project `kilo`) | `Infisical/infisical` | Official | Optional structure only (projects, environments, machine identities) | Secret values (never in tfstate) |
-| **PostHog / Axiom / Sentry / Upstash / Stytch** | Official (`PostHog/posthog`, `axiomhq/axiom`, `upstash/upstash`, `stytchauth/stytch`) & Sentry-sponsored (`jianyuan/sentry`) | Official / Sponsored | Optional later: project/dataset/alert-rule/database settings | API keys/tokens (Infisical), product flags/insights, release uploads |
-| **Stripe** | `stripe/stripe` | Partner (young v0.4.x) | Optional later: webhook endpoints | Catalog/pricing (dashboard + `vercel.yaml`), keys (Infisical) |
-| **Expo/EAS, Mailgun, WorkOS** | Unofficial community only | Unofficial | None recommended (manage Mailgun DNS in Cloudflare) | EAS env (`eas.yaml`), keys (Infisical) |
-| **Customer.io, Iterable, Pylon, Churnkey, Blacksmith, Apple/Play Console, Slack, Discord, Milvus** | No official provider | — | None | Keys (Infisical), OAuth IDs (`config/env/`) |
-
-### Recommended Adoption Phases
-
-1. **Phase 1 (this setup):** Cloudflare (`cloudflare/cloudflare` v5) + Vercel (`vercel/vercel`) — start with `pages-auth`, `pages-usage`, `pages-assets` imported with `prevent_destroy = true`.
-2. **Phase 2:** GitHub governance (`integrations/github`) — rulesets, repo settings, environment protection rules.
-3. **Phase 3:** Identity/bootstrap plane (`hashicorp/google` + `hashicorp/aws`) — import GCP WIF pools/SAs and Kilo-owned AWS BYOC/egress bootstrap roles, S3 buckets, and KMS keys.
-4. **Phase 4:** Supabase project-level settings (`supabase/supabase`, import-only) — in the private `Kilo-Org/bouncer` repository (Drizzle keeps schema).
+| Provider | Managed in | Not managed there |
+|---|---|---|
+| Cloudflare: D1, R2, KV, Queues, Hyperdrive, zones, Access apps and the Bench Access policies | `infra/` | Worker code, bindings and custom domains (`services/*/wrangler.jsonc`); R2 lifecycle rules and CORS; Vectorize, Pipelines, Email Routing and Secrets Store |
+| Cloudflare: resources that an engineer requests | `infra/self-serve/` | Changes and deletes of existing resources |
+| Cloudflare: other zones, DNS records, zone settings, rulesets and other Access policies | `Kilo-Org/bouncer`, `infra/cloudflare-private/` and `infra/` | Turnstile widgets and account Logpush jobs: the provider would store their secrets in the state. DNS of `kilo.ai` and `kilocode.ai` is not hosted at Cloudflare. |
+| Vercel: projects, domains, crons, team settings | `infra/vercel/` | See [Vercel root](#vercel-root-infravercel) |
+| GitHub: settings, rulesets and environments of `cloud`, `bouncer`, `byok_lambda` and `kilo-workflow` | `Kilo-Org/bouncer`, `infra/github/` | Other repositories, organization settings, and fields that the read-only app cannot read |
+| GCP project `kilocode`: APIs, service accounts, Workload Identity pools, KMS, state buckets | `infra/gcp/` | Service account keys: never put one in the state; use Workload Identity for a new sign-in |
+| GCP project `kilocode`: project access, Workload Identity providers, network, virtual machines, schedulers, build buckets | `Kilo-Org/bouncer`, `infra/gcp-private/` | Google OAuth clients |
+| GCP projects `kilo-app-expo` (Play Console, Play notifications) and `kilo-app-integrity` | `Kilo-Org/bouncer`, `infra/gcp-private/` | - |
+| GCP: factory services, jobs and runners | Pulumi in `Kilo-Org/kilo-workflow` | - |
+| AWS: BYOK | `Kilo-Org/byok_lambda`, `infra/` | - |
+| AWS: release account for customer deployments, and GitHub egress CI account | CloudFormation: `services/cloud-agent-next/deploy/aws/template.release-account.json` and `services/github-egress/deploy/aws/template.ci-bootstrap.json` | - |
+| Supabase project settings, Axiom, Infisical structure, Stripe webhook endpoints | `Kilo-Org/bouncer`, `infra/{supabase,axiom,infisical,stripe}/` | Stripe catalog and prices; notifiers and API tokens |
+| PostHog, Sentry, Upstash, Stytch | Nothing, by decision of the owner | - |
+| Expo/EAS, Mailgun, WorkOS, app stores, chat and support tools, model providers | Nothing | - |

@@ -1,7 +1,9 @@
 # Cloudflare zones and non-Bouncer Zero Trust Access apps in account
 # e115e769bcdd4c3d66af59d3332cb394 (Bouncer Admin lives in Kilo-Org/bouncer/infra/).
-# Not declared yet: zones pinchbench.com and kilo-sts.dev, which the CI token cannot read,
-# the Turnstile widgets, and the dashboard "SSO App".
+# Kilo-Org/bouncer/infra/cloudflare-private/ declares the zones pinchbench.com and kilo-sts.dev,
+# the DNS records of all zones, zone settings, rulesets and the dashboard "SSO App".
+# Records of Worker custom domains stay with Wrangler.
+# Turnstile widgets stay out: the provider would store their secrets in the state.
 # Every resource MUST keep `lifecycle { prevent_destroy = true }`.
 
 locals {

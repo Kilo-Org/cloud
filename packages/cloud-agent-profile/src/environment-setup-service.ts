@@ -389,7 +389,7 @@ type EnvironmentConfiguration = {
   commands: string[];
   repositories: EnvironmentRepositoryEntry[];
   sandboxAllocation: string | null;
-  egressMode: 'unrestricted' | 'allowlist' | null;
+  egressMode: EgressMode | null;
   egressAllowlist: string[] | null;
   egressRequiredHosts: string[] | null;
 };

@@ -144,7 +144,11 @@ import {
 } from '../../secrets.js';
 import { sessionIngest, sessionIngestAuth } from '../../session-ingest-auth.js';
 import type { CallbackTarget } from '../../callbacks/index.js';
-import { CALLBACK_PROVENANCE_QUEUE } from '../../callbacks/types.js';
+import {
+  CALLBACK_PROVENANCE_QUEUE,
+  type CallbackQueueTraceContext,
+} from '../../callbacks/types.js';
+import { parseCallbackTraceContext, storeMessageCallbackTrace } from './message-callback-trace.js';
 import { doCapabilityArgs, signQueueMessage } from '../../do-capability.js';
 import { webhookCallbackSenderAuth } from '../../callbacks/callback-auth.js';
 import type { DurableAdmissionAck } from '../../execution/types.js';
@@ -1937,7 +1941,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   async createSessionWithInitialAdmission(
     input: ControlPlaneSessionCreateInput,
     utsPrepareBearer?: string,
-    sidebarAdmission?: string
+    sidebarAdmission?: string,
+    traceContext?: CallbackQueueTraceContext
   ): Promise<ControlPlaneSessionCreateResult> {
     await this.initialized;
     const parsed = controlPlaneSessionCreateInputSchema.safeParse(input);
@@ -1971,7 +1976,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (sidebarAdmission !== undefined) {
         await this.assertRegisteredSidebarParent(sidebarAdmission);
       }
-      const sent = await this.send(message);
+      const sent = await this.send(message, traceContext);
       // A replay carries the stored initial message id, so the queued bound
       // cannot refuse it; if it somehow did, fail as a transport error the
       // caller retries rather than inventing a create failure code.
@@ -2075,7 +2080,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     );
     if (registrationFailure !== null) return registrationFailure;
 
-    const sent = await this.send(message);
+    const sent = await this.send(message, traceContext);
     // A fresh session has an empty queue, so the bound cannot refuse its first
     // message; a refusal is a transport error the caller retries, not a create
     // failure code.
@@ -4233,10 +4238,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     );
   }
 
-  async send(intent: ControlPlanePromptPayload): Promise<ControlPlaneSendResult> {
+  async send(
+    intent: ControlPlanePromptPayload,
+    traceContext?: CallbackQueueTraceContext
+  ): Promise<ControlPlaneSendResult> {
     await this.initialized;
     if (this.registration === null) return { type: 'session-not-found' };
     const parsed = controlPlanePromptPayloadSchema.parse(intent);
+    const trace = parseCallbackTraceContext(traceContext);
     return this.enqueue('send', async () => {
       // A delete queued ahead of this task made the session not-found; do not
       // persist a queued row against wiped storage.
@@ -4244,7 +4253,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (await this.isBotStopped()) {
         return { type: 'bot-runtime-stopped' };
       }
-      const admitted = await this.admitMessage(await this.withSessionCallbackContext(parsed));
+      const admitted = await this.admitMessage(
+        await this.withSessionCallbackContext(parsed),
+        trace
+      );
       return admitted === 'queue-full' ? { type: 'queue-full' } : { type: 'ok' };
     });
   }
@@ -4290,7 +4302,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * reports `queueMessage`'s refusal of a new message over the queued bound; the
    * reducer owns the count and `admitMessage` does not re-derive it.
    */
-  private async admitMessage(parsed: ControlPlanePromptPayload): Promise<'ok' | 'queue-full'> {
+  private async admitMessage(
+    parsed: ControlPlanePromptPayload,
+    traceContext?: CallbackQueueTraceContext
+  ): Promise<'ok' | 'queue-full'> {
     const now = Date.now();
     let reduction = queueMessage(this.messages, parsed, now);
     if (reduction.rejected === 'queue-full') return 'queue-full';
@@ -4309,9 +4324,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (reduction.rejected === 'queue-full') return 'queue-full';
     }
     if (reduction.changed.length > 0) {
+      const admitted = reduction.changed.find(message => message.messageId === parsed.messageId);
       const { queuedEvents, clearedStatus } = await this.ctx.storage.transaction(async () => {
         await this.persistMessages(reduction.changed);
         this.ensureReportAnchor(reduction.changed[0]);
+        if (traceContext !== undefined && admitted !== undefined) {
+          storeMessageCallbackTrace(this.ctx.storage, admitted.messageId, traceContext);
+        }
         // A stored clear, not a deleted row, so a cursor reader also sees the failure end.
         const clearedStatus =
           this.readRetainedTransportFailure() === null
@@ -4889,11 +4908,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * once the session settles again.
    */
   async admitAnswerContinuation(
-    payload: ControlPlaneAdmitAnswerPayload
+    payload: ControlPlaneAdmitAnswerPayload,
+    traceContext?: CallbackQueueTraceContext
   ): Promise<ControlPlaneContinuationAdmissionResult> {
     await this.initialized;
     if (this.registration === null) return 'not_connected';
     const parsed = controlPlaneAdmitAnswerPayloadSchema.parse(payload);
+    const trace = parseCallbackTraceContext(traceContext);
     return this.enqueue('admitAnswerContinuation', async () => {
       if (await this.isBotStopped()) {
         return 'not_connected';
@@ -4935,7 +4956,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       // Same callback context `send` injects, so a subagent the continuation
       // spawns can route its completion back to this chat.
       const admitted = await this.admitMessage(
-        await this.withSessionCallbackContext(admittedPayload(parsed.intent))
+        await this.withSessionCallbackContext(admittedPayload(parsed.intent)),
+        trace
       );
       if (admitted === 'queue-full') return 'queue-full';
       await this.resolvePendingInteraction(parsed.reply);

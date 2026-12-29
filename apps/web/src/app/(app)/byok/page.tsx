@@ -78,10 +78,24 @@ async function PersonalBYOKPageContent({ auth }: { auth: ResolvedAuth }) {
       const personalInput = {};
       const scopedInput = { organizationId: undefined };
       const results = await Promise.allSettled([
-        queryClient.query(trpc.byok.list.queryOptions(personalInput)),
-        queryClient.query(trpc.openAiChatGpt.status.queryOptions(personalInput)),
-        queryClient.query(trpc.claudeBilling.status.queryOptions(scopedInput)),
-        queryClient.query(trpc.byok.getKiloCreditsFallback.queryOptions(scopedInput)),
+        queryClient.query(
+          trpc.byok.list.queryOptions(personalInput, { trpc: { abortOnUnmount: true } })
+        ),
+        queryClient.query(
+          trpc.openAiChatGpt.status.queryOptions(personalInput, {
+            trpc: { abortOnUnmount: true },
+          })
+        ),
+        queryClient.query(
+          trpc.claudeBilling.status.queryOptions(scopedInput, {
+            trpc: { abortOnUnmount: true },
+          })
+        ),
+        queryClient.query(
+          trpc.byok.getKiloCreditsFallback.queryOptions(scopedInput, {
+            trpc: { abortOnUnmount: true },
+          })
+        ),
       ]);
       for (const result of results) {
         if (result.status === 'rejected') reportPrefetchError(result.reason);

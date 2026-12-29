@@ -6477,6 +6477,33 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
     });
 
+    it('publishes GitLab clone-failure guidance on the GitLab commit status', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ platform: 'gitlab', platform_project_id: 42, check_run_id: null })
+      );
+      mockGitLabReviewIntegration();
+
+      await POST(
+        makeRequest({
+          status: 'failed',
+          errorMessage: 'Repository clone failed: 403 forbidden',
+          terminalReason: 'repository_clone_failed',
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(mockSetCommitStatus).toHaveBeenCalledWith(
+        'mock-token',
+        42,
+        'abc123',
+        'failed',
+        expect.objectContaining({
+          description: expect.stringContaining('GitLab integration has access'),
+        }),
+        'https://gitlab.com'
+      );
+    });
+
     it('publishes fixed failure copy on the GitLab commit status', async () => {
       const errorMessage =
         'Execution exceeded maximum runtime: upstream 502 from the assistant service; owner user:8f14e45f-ceea-467a-9f1a-2f3f4b8b7d21';
@@ -7501,6 +7528,38 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'standard',
         'int-1',
         'workflow'
+      );
+    });
+
+    it('replaces the GitLab note with the GitLab clone-failure notice', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ platform: 'gitlab', platform_project_id: 42, check_run_id: null })
+      );
+      mockGitLabReviewIntegration();
+      mockAppendPreviousReviewSummaryHistory.mockReturnValue('notice with history');
+
+      await POST(
+        makeRequest({
+          status: 'failed',
+          errorMessage: 'Repository clone failed: 403 forbidden',
+          terminalReason: 'repository_clone_failed',
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(mockAppendPreviousReviewSummaryHistory).toHaveBeenCalledWith(
+        expect.stringMatching(/GitLab\s+integration has access/),
+        null,
+        null,
+        { maxBodyCharacters: 65_536 }
+      );
+      expect(mockUpdateKiloReviewNote).toHaveBeenCalledWith(
+        'mock-token',
+        'owner/repo',
+        1,
+        88,
+        'notice with history',
+        'https://gitlab.com'
       );
     });
 

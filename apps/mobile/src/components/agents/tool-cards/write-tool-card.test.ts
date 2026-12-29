@@ -58,6 +58,7 @@ vi.mock('../open-part-detail-context', () => ({ useOpenPartDetail: () => openSpy
 function makeCompletedState(overrides: {
   filePath: string;
   content: string;
+  metadata?: Record<string, unknown>;
 }): Extract<ToolPart['state'], { status: 'completed' }> {
   return {
     status: 'completed',
@@ -67,7 +68,7 @@ function makeCompletedState(overrides: {
     },
     output: '',
     title: 'write',
-    metadata: {},
+    metadata: overrides.metadata ?? {},
     time: { start: 0, end: 1 },
   };
 }
@@ -93,11 +94,16 @@ function makeWritePart(overrides: {
   filePath?: string;
   status?: string;
   error?: string;
+  metadata?: Record<string, unknown>;
 }): ToolPart {
   const filePath = overrides.filePath ?? 'src/new.ts';
   const content = overrides.content ?? 'hello world';
 
-  let state: ToolPart['state'] = makeCompletedState({ filePath, content });
+  let state: ToolPart['state'] = makeCompletedState({
+    filePath,
+    content,
+    metadata: overrides.metadata,
+  });
   if (overrides.status === 'error') {
     state = makeErrorState({ filePath, content, error: overrides.error ?? 'failed' });
   } else if (overrides.status === 'running') {
@@ -147,6 +153,28 @@ function findAll(
 
 function findByType(root: React.ReactElement, type: string): React.ReactElement[] {
   return findAll(root, el => el.type === type);
+}
+
+function textContent(node: unknown): string {
+  if (typeof node === 'string' || typeof node === 'number') {
+    return String(node);
+  }
+  if (Array.isArray(node)) {
+    return node.map(child => textContent(child)).join('');
+  }
+  if (React.isValidElement(node)) {
+    return textContent((node.props as { children?: unknown }).children);
+  }
+  return '';
+}
+
+function findDiagnosticLines(root: React.ReactElement): React.ReactElement[] {
+  return findAll(
+    root,
+    el =>
+      el.type === 'Text' &&
+      (el.props as { className?: string }).className === 'text-xs text-muted-foreground'
+  );
 }
 
 function findErrorText(root: React.ReactElement, value: string): React.ReactElement[] {
@@ -371,6 +399,82 @@ describe('WriteToolCardBody — smart render routing', () => {
     }) as unknown as React.ReactElement;
     expect(findErrorText(root, 'write failed')).toHaveLength(1);
     expect(findByType(root, 'ReadMarkdownBody')).toHaveLength(1);
+  });
+});
+
+describe('WriteToolCardBody — file diagnostics', () => {
+  it('renders severity-1 diagnostics with 1-based coordinates and omits warnings', () => {
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = WriteToolCardBody({
+      part: makeWritePart({
+        metadata: {
+          filediff: { file: 'src/new.ts' },
+          diagnostics: {
+            'src/new.ts': [
+              {
+                severity: 1,
+                message: '  first error  ',
+                range: { start: { line: 1, character: 2 } },
+              },
+              { severity: 1, message: 'second error' },
+              { severity: 2, message: 'filtered warning' },
+            ],
+          },
+        },
+      }),
+    }) as unknown as React.ReactElement;
+
+    const lines = findDiagnosticLines(root);
+    expect(lines.map(line => textContent(line))).toEqual([
+      'Error [2:3] \u2068first error\u2069',
+      'Error \u2068second error\u2069',
+    ]);
+  });
+
+  it('caps diagnostics at three and truncates long messages', () => {
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = WriteToolCardBody({
+      part: makeWritePart({
+        metadata: {
+          filediff: { file: 'src/new.ts' },
+          diagnostics: {
+            'src/new.ts': [
+              { severity: 1, message: 'x'.repeat(401) },
+              { severity: 1, message: 'second' },
+              { severity: 1, message: 'third' },
+              { severity: 1, message: 'fourth' },
+            ],
+          },
+        },
+      }),
+    }) as unknown as React.ReactElement;
+
+    const lines = findDiagnosticLines(root);
+    expect(lines).toHaveLength(3);
+    expect(textContent(lines[0])).toBe(`Error \u2068${'x'.repeat(400)}…\u2069`);
+    expect(lines.map(line => textContent(line)).join(' ')).not.toContain('fourth');
+  });
+
+  it('ignores diagnostics inherited from Object.prototype', () => {
+    const filePath = 'inherited-diagnostics';
+    // oxlint-disable-next-line no-extend-native -- exercises prototype-safe lookup on a plain object
+    Object.defineProperty(Object.prototype, filePath, {
+      configurable: true,
+      value: [{ severity: 1, message: 'inherited' }],
+    });
+    try {
+      // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+      const root = WriteToolCardBody({
+        part: makeWritePart({
+          filePath,
+          metadata: { filediff: { file: filePath }, diagnostics: {} },
+        }),
+      }) as unknown as React.ReactElement;
+
+      expect(findDiagnosticLines(root)).toHaveLength(0);
+    } finally {
+      Reflect.deleteProperty(Object.prototype, filePath);
+    }
   });
 });
 

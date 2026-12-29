@@ -1606,7 +1606,7 @@ test('the local release admission helper requires every context field and the ex
   }
 });
 
-test('production admission replays ordered and direct Cloud Agent releases without downstream decisions', () => {
+function withReleaseReplay(replay) {
   const dir = mkdtempSync(join(tmpdir(), 'release-admission-'));
   const root = join(dir, '.deploy-gate-trusted');
   const output = join(dir, 'output');
@@ -1747,6 +1747,44 @@ test('production admission replays ordered and direct Cloud Agent releases witho
       assert.equal(existsSync(root), false);
       return result;
     }
+    return replay({
+      select,
+      validate,
+      vars,
+      github,
+      fields,
+      resolve,
+      defaults,
+      run,
+      data,
+      head,
+      target,
+      other,
+      calls,
+      runner,
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('production admission replays ordered and direct Cloud Agent releases without downstream decisions', () => {
+  withReleaseReplay(fixture => {
+    const {
+      select,
+      validate,
+      vars,
+      github,
+      fields,
+      resolve,
+      defaults,
+      run,
+      data,
+      head,
+      target,
+      other,
+      calls,
+    } = fixture;
     const release = ({ optional = false, afterSync = false, afterIngest = false }) => {
       const { result, selected } = select();
       assert.equal(result.status, 0, result.stderr);
@@ -1853,6 +1891,7 @@ test('production admission replays ordered and direct Cloud Agent releases witho
           assert.equal(resolve(pair.require.if, context), true, path);
           const localStep = path.startsWith('sync-vercel-env/') ? pair.require : undefined;
           const args = fields(localStep?.env ?? pair.require.with, context);
+          if (id === 'stage' || id === 'promote') assert.equal(args.select, 'require', path);
           assert.equal(localStep ? args.INPUT_SHA : args.sha, target, path);
           assert.equal(localStep ? args.BOUND_SHA : args['bound-sha'], target, path);
           const proof = validate(args, {}, localStep);
@@ -2061,9 +2100,7 @@ test('production admission replays ordered and direct Cloud Agent releases witho
       assert.notEqual(selected.should_deploy, 'true');
       assert.ok(!selected.admission);
     }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  });
 });
 
 test('production re-verifies admission from a trusted main checkout before the migration lease and the relay deploy', () => {
@@ -3766,22 +3803,149 @@ test('deployment conditions consume the exact gate classification', () => {
   }
 });
 
-test('production promotion binds the staged source to the selector and independent promotions re-admit', () => {
+test('manual web and secure proxy releases carry one admission through every credential job', () => {
+  withReleaseReplay(fixture => {
+    const { validate, fields, resolve, defaults, run, data, head, target, calls, runner } = fixture;
+    for (const [file, doc, app] of [
+      ['redeploy-web', redeploy, 'app'],
+      ['deploy-ai-gateway-secure-proxy', secureProxy, 'secure-proxy'],
+    ]) {
+      const ref = productionRef.replace('deploy-production', file);
+      const github = { ...fixture.github, event_name: 'workflow_dispatch', workflow_ref: ref };
+      const env = {
+        GITHUB_WORKFLOW_REF: ref,
+        GITHUB_EVENT_NAME: github.event_name,
+        GITHUB_JOB: 'verify-main',
+      };
+      for (const mode of ['', 'off', 'shadow', 'enforce']) {
+        const enforce = mode === 'enforce';
+        const expected = enforce ? target : head;
+        const vars = { ...fixture.vars, CI_DEPLOY_GATE: mode };
+        const steps = {};
+        const verify = doc.jobs['verify-main'];
+        const [entry] = gatePairs(verify);
+        const context = { github, vars, steps, needs: {}, cancelled: false };
+        const classify = (job, ctx, overrides = {}) => {
+          const classifier = job.steps.find(step => step.id === 'deploy_gate_mode');
+          return run('gh(){ echo identical; }\n' + classifier.run, {
+            ...fields(classifier.env, ctx),
+            ...env,
+            ...overrides,
+          });
+        };
+        writeFileSync(calls, '');
+        writeFileSync(runner.GITHUB_STEP_SUMMARY, '');
+        assert.equal(classify(verify, context).status, 0);
+        steps.deploy_gate_mode = { outputs: data() };
+        assert.equal(resolve(entry.require.if, context), enforce);
+        if (enforce) {
+          const result = validate(fields(entry.require.with, context), env);
+          assert.equal(result.status, 0, result.stderr);
+          steps[entry.require.id] = { outputs: data() };
+          const summary = readFileSync(runner.GITHUB_STEP_SUMMARY, 'utf8');
+          assert.ok(summary.includes(head) && summary.includes(target), file);
+        }
+        const outputs = fields(verify.outputs ?? {}, context);
+        const admission = enforce
+          ? `v1:${head}:${runner.GITHUB_RUN_ID}:${runner.GITHUB_RUN_ATTEMPT}:${target}`
+          : '';
+        assert.equal(outputs.source_sha, expected, file);
+        assert.equal(outputs.admission ?? '', admission, file);
+        const available = {
+          'verify-main': outputs,
+          'vercel-cli': { artifact: 'cli', sha256: 'digest' },
+          [`stage-${app}`]: { source_sha: expected, deployment_url: 'https://staged.example.com' },
+        };
+        for (const name of ['sync-vercel-env', `stage-${app}`, `promote-${app}`]) {
+          const call = doc.jobs[name];
+          if (!call && name === 'sync-vercel-env' && doc === redeploy) continue;
+          const needs = Object.fromEntries(
+            [call.needs].flat().map(key => [key, { result: 'success', outputs: available[key] }])
+          );
+          const caller = { ...context, needs };
+          assert.equal(evaluateJobCondition(call.if, caller), true, name);
+          const child = workflow(call.uses.split('/').at(-1).slice(0, -4));
+          const inputs = {
+            ...defaults(child.on.workflow_call.inputs),
+            ...fields(call.with, caller),
+          };
+          assert.equal(inputs.source_sha, expected, name);
+          assert.equal(inputs.admission ?? '', admission, name);
+          const direct = name === 'sync-vercel-env';
+          if (direct) assert.equal(inputs.engine_ref, expected, name);
+          if (name.startsWith('promote-')) assert.equal(inputs.staged_sha, expected);
+          for (const [jobId, job] of Object.entries(child.jobs)) {
+            const ctx = { ...caller, inputs, steps: {} };
+            const [pair] = gatePairs(job);
+            const classified = classify(job, ctx);
+            assert.equal(classified.status, 0, classified.stderr);
+            ctx.steps.deploy_gate_mode = { outputs: data() };
+            assert.equal(resolve(pair.require.if, ctx), enforce, jobId);
+            if (jobId === 'stage') {
+              assert.equal(
+                resolve(job.steps[stepIndex(job, 'Checkout code')].with.ref, ctx),
+                expected
+              );
+              assert.equal(
+                resolve(job.steps.find(step => step.id === 'deploy').env.SOURCE_SHA, ctx),
+                expected
+              );
+            }
+            if (direct) {
+              const path = jobId === 'prepare-engine' ? 'engine' : 'target-repo';
+              assert.equal(
+                resolve(job.steps.find(step => step.with?.path === path).with.ref, ctx),
+                expected
+              );
+            }
+            if (!enforce) continue;
+            const continuation = (changes = {}, override = {}) => {
+              const args = fields(direct ? pair.require.env : pair.require.with, {
+                ...ctx,
+                inputs: { ...inputs, ...changes },
+              });
+              return validate(
+                args,
+                { ...env, GITHUB_JOB: jobId, STATUS: '1', ...override },
+                direct ? pair.require : undefined
+              );
+            };
+            const continued = continuation();
+            assert.equal(continued.status, 0, `${file}/${jobId}: ${continued.stderr}`);
+            assert.notEqual(continuation({}, { GITHUB_RUN_ATTEMPT: '3' }).status, 0, jobId);
+            assert.notEqual(continuation({ admission: '' }).status, 0, jobId);
+            if (jobId === 'promote') {
+              const changed = { ...needs, [`stage-${app}`]: { outputs: { source_sha: head } } };
+              assert.notEqual(
+                continuation(fields(call.with, { ...caller, needs: changed })).status,
+                0,
+                'staged source differs'
+              );
+            }
+            if (direct) {
+              assert.notEqual(continuation({ engine_ref: head }).status, 0, jobId);
+              assert.notEqual(continuation({ source_sha: head }).status, 0, jobId);
+              const unrelated = {
+                GITHUB_WORKFLOW_REF: productionRef.replace('deploy-production', 'sync-env-vars'),
+              };
+              assert.notEqual(classify(job, ctx, unrelated).status, 0, jobId);
+              assert.equal(classify(job, ctx, { ...unrelated, ADMISSION: '' }).status, 0, jobId);
+              assert.ok(!data().gate);
+            }
+          }
+        }
+        assert.equal(readFileSync(calls, 'utf8'), enforce ? 'latest\n' : '', file);
+      }
+    }
+  });
+});
+
+test('production promotion binds the staged source to the selector', () => {
   const promote = workflow('promote-vercel-deployment');
   assert.equal(promote.on.workflow_call.inputs.source_sha.default, '');
   const job = promote.jobs.promote;
   const pair = gatePairs(job)[0];
   assert.ok(pair.requireIndex < stepIndex(job, 'Promote Vercel deployment'));
-  assert.equal(
-    redeploy.jobs['promote-app'].with.source_sha,
-    '${{ needs.stage-app.outputs.source_sha }}'
-  );
-  assert.equal(redeploy.jobs['stage-app'].with.source_sha, '${{ github.sha }}');
-  assert.equal(
-    secureProxy.jobs['promote-secure-proxy'].with.source_sha,
-    '${{ needs.stage-secure-proxy.outputs.source_sha }}'
-  );
-  assert.equal(secureProxy.jobs['stage-secure-proxy'].with.source_sha, '${{ github.sha }}');
   assert.equal(
     production.jobs['promote-app'].with.source_sha,
     '${{ needs.check-changes.outputs.target_sha }}'

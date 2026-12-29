@@ -17,6 +17,7 @@ import { plainRpcResult } from '@kilocode/uts-contracts';
 import { createLocalJWKSet, jwtVerify } from 'jose';
 import type { WaitUntil } from '../broker';
 import { mintDoCapability } from '../dos/capability-auth';
+import { errorName } from '../dos/common';
 import {
   bundleObjectName,
   getBundleStub,
@@ -251,7 +252,15 @@ export async function handleSecretCrudRequest(params: {
             )
           )
         );
-      } catch {
+      } catch (error) {
+        console.warn('sts: secret-crud delete gate dependency failed', {
+          dependency: 'bundle_do',
+          stage: 'delivery_tail',
+          outcome: 'rpc_failed',
+          workload,
+          reason: errorName(error),
+          stsEnvironment: config.environment,
+        });
         return null;
       }
     },
@@ -262,7 +271,14 @@ export async function handleSecretCrudRequest(params: {
             await mintDoCapability(env, 'RefresherDO', 'knownWorkloads', config.environment)
           )
         );
-      } catch {
+      } catch (error) {
+        console.warn('sts: secret-crud delete gate dependency failed', {
+          dependency: 'refresher_do',
+          stage: 'known_workloads',
+          outcome: 'rpc_failed',
+          reason: errorName(error),
+          stsEnvironment: config.environment,
+        });
         return null;
       }
     },

@@ -3,13 +3,17 @@ import {
   type CloudAgentSessionId,
   type CloudSessionMetadata,
   createSessionManager,
+  FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS,
   type FetchedSessionData,
   type JotaiStore,
   type KiloSessionId,
   normalizeCloudAgentPayload,
+  readFetchSessionErrorCode,
   type ResolvedSession,
   type SessionManager,
   type SessionSnapshotPageOutcome,
+  fetchSessionWithNotFoundRetry as sharedFetchSessionWithNotFoundRetry,
+  SPAWNED_NOT_FOUND_MAX_ATTEMPTS,
   type UserWebConnection,
 } from '@kilocode/cloud-agent-sdk';
 
@@ -28,11 +32,9 @@ import {
   fetchCloudAgentStreamTicket,
   StreamTicketResponseSchema,
 } from '@/lib/cloud-agent-stream-ticket';
-import { SPAWNED_NOT_FOUND_MAX_ATTEMPTS } from '@/lib/spawned-not-found-retry';
 import { trpcClient } from '@/lib/trpc';
 import { CREATION_IN_PROGRESS_MESSAGE } from '@/lib/operation-markers';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { readTrpcErrorField } from '@/lib/trpc-error';
 import { isRequestDeadlineError } from '@/lib/telemetry/abort-classification';
 import { createNativeUserWebConnectionLifecycleHooks } from '@/lib/user-web-connection-lifecycle';
 import { answerSessionPermission } from '@/lib/glanceable/approve-ask';
@@ -50,6 +52,7 @@ import {
 } from '@/lib/persist/resolved-delivery-failures';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
+export { readFetchSessionErrorCode };
 export { StreamTicketResponseSchema };
 
 function assertInteractionPending(result: { success: boolean } | undefined): void {
@@ -134,17 +137,6 @@ function toFetchedSessionData(
 
 const SESSION_METADATA_TTL_MS = 30_000;
 
-/** Flat 1s cadence — same budget as the session-detail route's spawned retry. */
-const FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS = 1000;
-
-/**
- * tRPC error code from a thrown client error. Walks the same shapes the
- * session-detail route and blocking-card classifier use.
- */
-export function readFetchSessionErrorCode(error: unknown): string | undefined {
-  return readTrpcErrorField(error, 'code');
-}
-
 /**
  * True when the failure is the client control-plane deadline firing — the
  * request never got an answer, so the open is stalled rather than failed.
@@ -219,7 +211,7 @@ async function defaultFetchSessionSleep(ms: number): Promise<void> {
  *
  * `query` and `sleep` are injectable for unit tests.
  */
-export async function fetchSessionWithNotFoundRetry(
+export function fetchSessionWithNotFoundRetry(
   kiloSessionId: KiloSessionId,
   options?: {
     query?: (sessionId: KiloSessionId) => Promise<SessionWithRuntimeState>;
@@ -228,26 +220,11 @@ export async function fetchSessionWithNotFoundRetry(
     delayMs?: number;
   }
 ): Promise<SessionWithRuntimeState> {
-  const query = options?.query ?? defaultFetchSessionQuery;
-  const sleep = options?.sleep ?? defaultFetchSessionSleep;
-  const maxAttempts = options?.maxAttempts ?? SPAWNED_NOT_FOUND_MAX_ATTEMPTS;
-  const delayMs = options?.delayMs ?? FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS;
-
-  let attempt = 0;
-  for (;;) {
-    try {
-      // Sequential backoff — each attempt waits for the previous failure.
-      // eslint-disable-next-line no-await-in-loop -- NOT_FOUND retry cadence
-      return await query(kiloSessionId);
-    } catch (error) {
-      if (readFetchSessionErrorCode(error) !== 'NOT_FOUND' || attempt >= maxAttempts) {
-        throw error;
-      }
-      attempt += 1;
-      // eslint-disable-next-line no-await-in-loop -- flat 1s delay between retries
-      await sleep(delayMs);
-    }
-  }
+  return sharedFetchSessionWithNotFoundRetry(kiloSessionId, {
+    ...options,
+    query: options?.query ?? defaultFetchSessionQuery,
+    sleep: options?.sleep ?? defaultFetchSessionSleep,
+  });
 }
 
 /**

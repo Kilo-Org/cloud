@@ -9,7 +9,7 @@ import {
   type EnkryptToolScanReport,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/report';
 import { Fragment, type ReactNode } from 'react';
-import { PII_GROUP_DETAILS } from '@/components/organizations/guardrails/EnkryptDetectorList';
+import { PII_GROUP_DETAILS } from '@/components/organizations/guardrails/enkrypt-detector-details';
 import { DetailGrid, DetailSection, ToneBadge, yesNo, type DetailItem } from './detail-primitives';
 import { detectorLabel } from './enkrypt-usage-labels';
 import { ABSENT, formatCount, formatDurationMs } from './format';

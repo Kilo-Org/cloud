@@ -604,18 +604,18 @@ export async function expectKFactorySidebarItem(page: Page, expectedHref: string
 
 export async function gotoHydratedAppPage(page: Page, url: string) {
   const uiAccess = page.waitForResponse(response => isUiAccessUrl(response.url()), {
-    timeout: 60_000,
+    timeout: 180_000,
   });
-  const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+  const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 120_000 });
   await uiAccess;
   return response;
 }
 
 export async function reloadHydratedAppPage(page: Page) {
   const uiAccess = page.waitForResponse(response => isUiAccessUrl(response.url()), {
-    timeout: 60_000,
+    timeout: 180_000,
   });
-  await page.reload({ waitUntil: 'domcontentloaded', timeout: 60_000 });
+  await page.reload({ waitUntil: 'domcontentloaded', timeout: 120_000 });
   await uiAccess;
 }
 

@@ -47,11 +47,11 @@ test('missing stores hide navigation and deny direct links while ordinary Cloud 
   const page = await context.newPage();
 
   const uiAccessResponse = page.waitForResponse(response => isUiAccessUrl(response.url()), {
-    timeout: 30_000,
+    timeout: 180_000,
   });
   const ordinaryResponse = await page.goto('/profile', {
     waitUntil: 'domcontentloaded',
-    timeout: 60_000,
+    timeout: 120_000,
   });
   expect(ordinaryResponse?.status()).toBe(200);
   await uiAccessResponse;

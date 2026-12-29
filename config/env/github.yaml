@@ -150,6 +150,11 @@ vars:
     production: projects/1000529458754/locations/global/workloadIdentityPools/github-relay-deploy/providers/github-actions
     targets:
       - github:repo
+  KWF_BAKED_TOOLS:
+    description: Use matching preinstalled pnpm and Bun versions on warm Linux CI runners ('on' enables; 'off' keeps vendor setup).
+    production: 'off'
+    targets:
+      - github:repo
   KWF_CI_SEED_PUBLISH:
     description: Publish the pnpm seed to the regional seed buckets ('0' skips both publish-ci-pnpm-seed jobs; '1' enables the first manual proof and the regular publication).
     production: '1'

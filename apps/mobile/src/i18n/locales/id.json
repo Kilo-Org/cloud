@@ -5257,7 +5257,12 @@
     "autoRoutingModeDescription": "Pilih Akurasi terbaik per dolar, Akurasi terbaik, atau Termurah, atau warisi mode setiap anggota.",
     "customRoutersTitle": "Perute kustom",
     "customRoutersDescription": "Rutekan permintaan melalui kumpulan model yang Anda pilih, dengan status entri dan kemajuan benchmark.",
-    "openAutoRouting": "Buka Perutean otomatis"
+    "openAutoRouting": "Buka Perutean otomatis",
+    "gatewaysLoadError": "Gerbang tidak dapat dimuat",
+    "newModelsByDefault": "Aktifkan model baru secara bawaan",
+    "newModelsByDefaultEnabled": "Anggota dapat menggunakan model baru segera setelah penyedia yang diaktifkan menyediakannya.",
+    "newModelsByDefaultDisabled": "Model baru tetap nonaktif hingga admin mengaktifkannya di tab Model. Setiap model baru dicantumkan dalam log audit.",
+    "newModelsPolicyAutoBlockerError": "Auto Organisasi menggunakan model tertentu sebagai rute atau cadangan. Ubah model tersebut sebelum menonaktifkan model baru secara bawaan."
   },
   "settingsSearch": {
     "placeholder": "Cari preferensi",

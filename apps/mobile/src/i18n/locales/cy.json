@@ -5722,7 +5722,12 @@
     "autoRoutingModeDescription": "Dewiswch Y cywirdeb gorau fesul doler, Y cywirdeb gorau, neu Y rhataf, neu etifeddwch fodd pob aelod.",
     "customRoutersTitle": "Llwywyr personol",
     "customRoutersDescription": "Llwybrwch geisiadau ar draws cronfa o fodelau rydych yn eu dewis, gyda statws y cofnod a chynnydd meincnod.",
-    "openAutoRouting": "Agor Llwybro awtomatig"
+    "openAutoRouting": "Agor Llwybro awtomatig",
+    "gatewaysLoadError": "Methu llwytho'r pyrth",
+    "newModelsByDefault": "Galluogi modelau newydd yn ddiofyn",
+    "newModelsByDefaultEnabled": "Gall aelodau ddefnyddio modelau newydd cyn gynted ag y bydd darparwr wedi'i alluogi yn eu cynnig.",
+    "newModelsByDefaultDisabled": "Mae modelau newydd yn aros yn analluog nes bydd gweinyddwr yn eu galluogi ar y tab Modelau. Mae pob model newydd yn cael ei restru yn y log archwilio.",
+    "newModelsPolicyAutoBlockerError": "Mae Auto'r Sefydliad yn defnyddio model penodol fel llwybr neu ffordd wrth gefn. Newidiwch ef cyn analluogi modelau newydd yn ddiofyn."
   },
   "settingsSearch": {
     "placeholder": "Chwilio am ddewisiadau",

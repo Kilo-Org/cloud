@@ -5722,7 +5722,12 @@
     "autoRoutingModeDescription": "اختر Best accuracy per dollar أو Best accuracy أو Cheapest، أو ورّث وضع كل عضو.",
     "customRoutersTitle": "الموجّهات المخصصة",
     "customRoutersDescription": "وجّه الطلبات عبر مجموعة من النماذج تختارها، مع حالة الإدخال وتقدّم القياس المرجعي.",
-    "openAutoRouting": "فتح التوجيه التلقائي"
+    "openAutoRouting": "فتح التوجيه التلقائي",
+    "gatewaysLoadError": "تعذّر تحميل البوابات",
+    "newModelsByDefault": "تفعيل النماذج الجديدة افتراضيًا",
+    "newModelsByDefaultEnabled": "يمكن للأعضاء استخدام النماذج الجديدة فور أن يتيحها مزوّد مفعّل.",
+    "newModelsByDefaultDisabled": "تبقى النماذج الجديدة معطّلة إلى أن يفعّلها أحد المشرفين في علامة تبويب النماذج. يُدرَج كل نموذج جديد في سجل التدقيق.",
+    "newModelsPolicyAutoBlockerError": "يستخدم \"تلقائي المؤسسة\" نموذجًا معيّنًا كمسار أو خيار احتياطي. غيّره قبل تعطيل النماذج الجديدة افتراضيًا."
   },
   "settingsSearch": {
     "placeholder": "البحث في الإعدادات",

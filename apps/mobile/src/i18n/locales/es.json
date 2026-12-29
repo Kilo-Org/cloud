@@ -5437,7 +5437,12 @@
     "autoRoutingModeDescription": "Elige Mejor precisión por dólar, Mejor precisión o Más económico, o hereda el modo de cada miembro.",
     "customRoutersTitle": "Enrutadores personalizados",
     "customRoutersDescription": "Enruta solicitudes a través de un grupo de modelos que elijas, con el estado de las entradas y el progreso de los benchmarks.",
-    "openAutoRouting": "Abrir enrutamiento automático"
+    "openAutoRouting": "Abrir enrutamiento automático",
+    "gatewaysLoadError": "No se pudieron cargar las pasarelas",
+    "newModelsByDefault": "Activar nuevos modelos de forma predeterminada",
+    "newModelsByDefaultEnabled": "Los miembros pueden usar los nuevos modelos en cuanto un proveedor activado los ofrezca.",
+    "newModelsByDefaultDisabled": "Los nuevos modelos permanecen desactivados hasta que un administrador los active en la pestaña Modelos. Cada nuevo modelo aparece en el registro de auditoría.",
+    "newModelsPolicyAutoBlockerError": "El enrutamiento automático de la organización usa un modelo específico como ruta o respaldo. Cámbialo antes de desactivar la opción de activar nuevos modelos de forma predeterminada."
   },
   "settingsSearch": {
     "placeholder": "Buscar preferencias",

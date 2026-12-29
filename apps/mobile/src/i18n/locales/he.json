@@ -5437,7 +5437,12 @@
     "autoRoutingModeDescription": "בחר את הדיוק הטוב ביותר לכל דולר, הדיוק הטוב ביותר או הזול ביותר, או ירש את המצב של כל חבר.",
     "customRoutersTitle": "נתבים מותאמים אישית",
     "customRoutersDescription": "נתב בקשות דרך מאגר מודלים שבחרת, עם סטטוס כניסה והתקדמות בנצ'מרק.",
-    "openAutoRouting": "פתח ניתוב אוטומטי"
+    "openAutoRouting": "פתח ניתוב אוטומטי",
+    "gatewaysLoadError": "לא ניתן היה לטעון את השערים",
+    "newModelsByDefault": "הפעל מודלים חדשים כברירת מחדל",
+    "newModelsByDefaultEnabled": "חברים יכולים להשתמש במודלים חדשים ברגע שספק מופעל מציע אותם.",
+    "newModelsByDefaultDisabled": "מודלים חדשים נשארים מושבתים עד שמנהל מפעיל אותם בלשונית מודלים. כל מודל חדש מופיע ביומן הביקורת.",
+    "newModelsPolicyAutoBlockerError": "Organization Auto משתמש במודל ספציפי כנתיב או כגיבוי. יש לשנות אותו לפני השבתת מודלים חדשים כברירת מחדל."
   },
   "settingsSearch": {
     "placeholder": "חיפוש העדפות",

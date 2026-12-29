@@ -5532,7 +5532,12 @@
     "autoRoutingModeDescription": "Escolha Melhor precisão por dólar, Melhor precisão ou Mais económico, ou herde o modo de cada membro.",
     "customRoutersTitle": "Encaminhadores personalizados",
     "customRoutersDescription": "Encaminhe pedidos através de um conjunto de modelos que escolher, com o estado das entradas e o progresso do benchmark.",
-    "openAutoRouting": "Abrir encaminhamento automático"
+    "openAutoRouting": "Abrir encaminhamento automático",
+    "gatewaysLoadError": "Não foi possível carregar as passarelas",
+    "newModelsByDefault": "Ativar novos modelos por predefinição",
+    "newModelsByDefaultEnabled": "Os membros podem utilizar novos modelos assim que um fornecedor ativado os disponibilizar.",
+    "newModelsByDefaultDisabled": "Os novos modelos permanecem desativados até um administrador os ativar no separador Modelos. Cada novo modelo é listado no registo de auditoria.",
+    "newModelsPolicyAutoBlockerError": "O modo Automático da organização utiliza um modelo específico como rota ou alternativa. Altere-o antes de desativar os novos modelos por predefinição."
   },
   "settingsSearch": {
     "placeholder": "Pesquisar nas preferências",

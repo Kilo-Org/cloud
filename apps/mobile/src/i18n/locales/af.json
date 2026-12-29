@@ -5342,7 +5342,12 @@
     "autoRoutingModeDescription": "Kies Beste akkuraatheid per dollar, Beste akkuraatheid of Goedkoopste, of erf elke lid se modus.",
     "customRoutersTitle": "Pasgemaakte roeters",
     "customRoutersDescription": "Roeteer versoeke oor 'n poel modelle wat jy kies, met inskrywingsstatus en maatstafvordering.",
-    "openAutoRouting": "Maak Outomatiese roetering oop"
+    "openAutoRouting": "Maak Outomatiese roetering oop",
+    "gatewaysLoadError": "Gateways kon nie laai nie",
+    "newModelsByDefault": "Skakel nuwe modelle by verstek aan",
+    "newModelsByDefaultEnabled": "Lede kan nuwe modelle gebruik sodra 'n aangeskakelde verskaffer hulle aanbied.",
+    "newModelsByDefaultDisabled": "Nuwe modelle bly afgeskakel totdat 'n administrateur hulle op die Modelle-oortjie aanskakel. Elke nuwe model word in die ouditlog gelys.",
+    "newModelsPolicyAutoBlockerError": "Organisasie Auto gebruik 'n spesifieke model as 'n roete of terugval. Verander dit voordat jy nuwe modelle by verstek afskakel."
   },
   "settingsSearch": {
     "placeholder": "Soek voorkeure",

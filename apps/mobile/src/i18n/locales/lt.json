@@ -5532,7 +5532,12 @@
     "autoRoutingModeDescription": "Pasirinkite „Geriausias tikslumas už dolerį“, „Geriausias tikslumas“ arba „Pigiausias“, arba paveldėkite kiekvieno nario režimą.",
     "customRoutersTitle": "Pasirinktiniai maršrutizatoriai",
     "customRoutersDescription": "Nukreipkite užklausas per jūsų pasirinktą modelių telkinį, matydami įrašų būseną ir našumo testų eigą.",
-    "openAutoRouting": "Atidaryti automatinį maršrutizavimą"
+    "openAutoRouting": "Atidaryti automatinį maršrutizavimą",
+    "gatewaysLoadError": "Nepavyko įkelti vartų",
+    "newModelsByDefault": "Įjungti naujus modelius pagal numatytuosius nustatymus",
+    "newModelsByDefaultEnabled": "Nariai gali naudoti naujus modelius iškart, kai juos pasiūlo įjungtas teikėjas.",
+    "newModelsByDefaultDisabled": "Nauji modeliai lieka išjungti, kol administratorius juos įjungia skirtuke „Modeliai“. Kiekvienas naujas modelis įrašomas audito žurnale.",
+    "newModelsPolicyAutoBlockerError": "Organizacijos „Auto“ naudoja konkretų modelį kaip maršrutą arba atsarginį modelį. Pakeiskite jį prieš išjungdami naujus modelius pagal numatytuosius nustatymus."
   },
   "settingsSearch": {
     "placeholder": "Nuostatų paieška",

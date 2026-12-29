@@ -5342,7 +5342,12 @@
     "autoRoutingModeDescription": "Piliin ang pinakamahusay na katumpakan bawat dolyar, pinakamahusay na katumpakan, o pinakamura, o manahin ang mode ng bawat miyembro.",
     "customRoutersTitle": "Mga custom na router",
     "customRoutersDescription": "I-route ang mga request sa isang pool ng mga modelong pipiliin mo, kasama ang status ng entry at progreso ng benchmark.",
-    "openAutoRouting": "Buksan ang Awtomatikong pag-route"
+    "openAutoRouting": "Buksan ang Awtomatikong pag-route",
+    "gatewaysLoadError": "Hindi ma-load ang mga gateway",
+    "newModelsByDefault": "I-enable ang mga bagong modelo bilang default",
+    "newModelsByDefaultEnabled": "Magagamit na ng mga miyembro ang mga bagong modelo sa sandaling mag-alok ang isang naka-enable na provider.",
+    "newModelsByDefaultDisabled": "Nananatiling naka-disable ang mga bagong modelo hanggang i-enable ng admin ang mga ito sa tab na Mga modelo. Nakatala ang bawat bagong modelo sa audit log.",
+    "newModelsPolicyAutoBlockerError": "Gumagamit ang Organization Auto ng partikular na modelo bilang ruta o fallback. Palitan ito bago i-disable ang mga bagong modelo bilang default."
   },
   "settingsSearch": {
     "placeholder": "Maghanap sa mga kagustuhan",

@@ -5437,7 +5437,12 @@
     "autoRoutingModeDescription": "Izaberite Najbolja tačnost po ceni, Najbolja tačnost ili Najjeftinije, ili nasledite način svakog člana.",
     "customRoutersTitle": "Prilagođeni ruteri",
     "customRoutersDescription": "Usmeravajte zahteve kroz grupu modela koju izaberete, uz status ulaza i napredak benčmarka.",
-    "openAutoRouting": "Otvori automatsko usmeravanje"
+    "openAutoRouting": "Otvori automatsko usmeravanje",
+    "gatewaysLoadError": "Prolazi nisu mogli da se učitaju",
+    "newModelsByDefault": "Podrazumevano omogući nove modele",
+    "newModelsByDefaultEnabled": "Članovi mogu da koriste nove modele čim ih ponudi omogućen pružalac.",
+    "newModelsByDefaultDisabled": "Novi modeli ostaju onemogućeni dok ih administrator ne omogući na kartici Modeli. Svaki novi model se navodi u revizijskom dnevniku.",
+    "newModelsPolicyAutoBlockerError": "Automatsko usmeravanje organizacije koristi određeni model kao rutu ili rezervu. Promenite ga pre nego što isključite podrazumevano omogućavanje novih modela."
   },
   "settingsSearch": {
     "placeholder": "Pretraga podešavanja",

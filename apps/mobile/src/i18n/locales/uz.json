@@ -5342,7 +5342,12 @@
     "autoRoutingModeDescription": "Har bir dollar uchun eng yuqori aniqlik, Eng yuqori aniqlik yoki Eng arzonni tanlang yoki har bir a'zoning rejimini meros qilib oling.",
     "customRoutersTitle": "Maxsus yo'naltiruvchilar",
     "customRoutersDescription": "Siz tanlagan modellar to'plami bo'ylab so'rovlarni yo'naltiring, kirish holati va benchmark jarayoni bilan.",
-    "openAutoRouting": "Avtomatik yo'naltirishni ochish"
+    "openAutoRouting": "Avtomatik yo'naltirishni ochish",
+    "gatewaysLoadError": "Shlyuzlarni yuklab bo'lmadi",
+    "newModelsByDefault": "Yangi modellarni sukut bo'yicha yoqish",
+    "newModelsByDefaultEnabled": "Yoqilgan provayder yangi modellarni taqdim etishi bilan a'zolar ulardan foydalanishi mumkin.",
+    "newModelsByDefaultDisabled": "Yangi modellar administrator ularni Modellar tabida yoqmaguncha o'chirilgan holda qoladi. Har bir yangi model audit jurnalida qayd etiladi.",
+    "newModelsPolicyAutoBlockerError": "Tashkilotning Avtomatik rejimi ma'lum bir modelni marshrut yoki zaxira sifatida ishlatadi. Yangi modellarni sukut bo'yicha o'chirishdan oldin uni o'zgartiring."
   },
   "settingsSearch": {
     "placeholder": "Sozlamalarni qidirish",

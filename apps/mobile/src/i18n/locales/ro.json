@@ -5437,7 +5437,12 @@
     "autoRoutingModeDescription": "Alegeți Cea mai bună precizie pe dolar, Cea mai bună precizie sau Cea mai ieftină, ori moșteniți modul fiecărui membru.",
     "customRoutersTitle": "Rutere personalizate",
     "customRoutersDescription": "Direcționați cererile printr-un grup de modele pe care le alegeți, cu starea intrării și progresul benchmark-ului.",
-    "openAutoRouting": "Deschide rutarea automată"
+    "openAutoRouting": "Deschide rutarea automată",
+    "gatewaysLoadError": "Porțile de acces nu s-au putut încărca",
+    "newModelsByDefault": "Activați modelele noi implicit",
+    "newModelsByDefaultEnabled": "Membrii pot folosi modelele noi imediat ce un furnizor activat le oferă.",
+    "newModelsByDefaultDisabled": "Modelele noi rămân dezactivate până când un administrator le activează în fila Modele. Fiecare model nou este înregistrat în jurnalul de audit.",
+    "newModelsPolicyAutoBlockerError": "Rutarea automată a organizației folosește un model specific ca rută sau alternativă. Schimbați-o înainte de a dezactiva modelele noi implicit."
   },
   "settingsSearch": {
     "placeholder": "Căutare preferințe",

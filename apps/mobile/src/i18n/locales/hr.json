@@ -5437,7 +5437,12 @@
     "autoRoutingModeDescription": "Odaberite Najbolju točnost po dolaru, Najbolju točnost ili Najjeftinije, ili naslijedite način svakog člana.",
     "customRoutersTitle": "Prilagođeni usmjerivači",
     "customRoutersDescription": "Usmjerite zahtjeve kroz skup modela koji odaberete, uz status unosa i napredak benchmarka.",
-    "openAutoRouting": "Otvori automatsko usmjeravanje"
+    "openAutoRouting": "Otvori automatsko usmjeravanje",
+    "gatewaysLoadError": "Nije moguće učitati pristupnike",
+    "newModelsByDefault": "Omogući nove modele prema zadanim postavkama",
+    "newModelsByDefaultEnabled": "Članovi mogu koristiti nove modele čim ih ponudi uključeni pružatelj.",
+    "newModelsByDefaultDisabled": "Novi modeli ostaju onemogućeni dok ih administrator ne omogući na kartici Modeli. Svaki se novi model bilježi u revizijskom dnevniku.",
+    "newModelsPolicyAutoBlockerError": "Automatski način organizacije koristi određeni model kao rutu ili rezervni model. Promijenite ga prije onemogućavanja novih modela prema zadanim postavkama."
   },
   "settingsSearch": {
     "placeholder": "Pretraga postavki",

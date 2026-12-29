@@ -5532,7 +5532,12 @@
     "autoRoutingModeDescription": "Izberite med možnostmi Najboljša natančnost na dolar, Najboljša natančnost in Najcenejše ali podedujte način posameznega člana.",
     "customRoutersTitle": "Usmerjevalniki po meri",
     "customRoutersDescription": "Usmerjajte zahteve prek nabora modelov, ki ga izberete, s statusom vnosa in napredkom primerjalnega testiranja.",
-    "openAutoRouting": "Odpri samodejno usmerjanje"
+    "openAutoRouting": "Odpri samodejno usmerjanje",
+    "gatewaysLoadError": "Prehodov ni bilo mogoče naložiti",
+    "newModelsByDefault": "Privzeto vklopi nove modele",
+    "newModelsByDefaultEnabled": "Člani lahko nove modele uporabljajo takoj, ko jih ponudi vklopljen ponudnik.",
+    "newModelsByDefaultDisabled": "Novi modeli ostanejo izklopljeni, dokler jih skrbnik ne vklopi na zavihku Modeli. Vsak nov model je naveden v revizijskem dnevniku.",
+    "newModelsPolicyAutoBlockerError": "Samodejno usmerjanje organizacije uporablja določen model kot pot ali nadomestilo. Spremenite ga, preden izklopite nastavitev Privzeto vklopi nove modele."
   },
   "settingsSearch": {
     "placeholder": "Iskanje nastavitev",

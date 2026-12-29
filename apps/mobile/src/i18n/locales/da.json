@@ -5342,7 +5342,12 @@
     "autoRoutingModeDescription": "Vælg Bedste nøjagtighed pr. dollar, Bedste nøjagtighed eller Billigste, eller nedarv hvert medlems tilstand.",
     "customRoutersTitle": "Brugerdefinerede routere",
     "customRoutersDescription": "Diriger anmodninger på tværs af en pulje af modeller, du vælger, med status for indgange og benchmark-fremskridt.",
-    "openAutoRouting": "Åbn Auto-routing"
+    "openAutoRouting": "Åbn Auto-routing",
+    "gatewaysLoadError": "Gateways kunne ikke indlæses",
+    "newModelsByDefault": "Aktivér nye modeller som standard",
+    "newModelsByDefaultEnabled": "Medlemmer kan bruge nye modeller, så snart en aktiveret udbyder tilbyder dem.",
+    "newModelsByDefaultDisabled": "Nye modeller forbliver deaktiveret, indtil en administrator aktiverer dem under fanen Modeller. Hver ny model vises i revisionsloggen.",
+    "newModelsPolicyAutoBlockerError": "Organisationens Auto bruger en bestemt model som rute eller fallback. Skift den, før du deaktiverer nye modeller som standard."
   },
   "settingsSearch": {
     "placeholder": "Søg efter indstillinger",

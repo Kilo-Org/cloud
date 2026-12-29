@@ -5532,7 +5532,12 @@
     "autoRoutingModeDescription": "Zvolte Nejlepší přesnost za cenu, Nejvyšší přesnost nebo Nejlevnější, anebo převezměte režim každého člena.",
     "customRoutersTitle": "Vlastní směrovače",
     "customRoutersDescription": "Směrujte požadavky přes fond modelů, který si zvolíte, se stavem jednotlivých položek a průběhem benchmarků.",
-    "openAutoRouting": "Otevřít automatické směrování"
+    "openAutoRouting": "Otevřít automatické směrování",
+    "gatewaysLoadError": "Brány se nepodařilo načíst",
+    "newModelsByDefault": "Ve výchozím nastavení zapínat nové modely",
+    "newModelsByDefaultEnabled": "Členové mohou nové modely používat, jakmile je nabídne povolený poskytovatel.",
+    "newModelsByDefaultDisabled": "Nové modely zůstanou zakázané, dokud je správce nezapne na kartě Modely. Každý nový model je uveden v protokolu auditu.",
+    "newModelsPolicyAutoBlockerError": "Automatické směrování organizace používá konkrétní model jako trasu nebo záložní možnost. Změňte ho, než zakážete ve výchozím nastavení zapínat nové modely."
   },
   "settingsSearch": {
     "placeholder": "Hledat předvolby",

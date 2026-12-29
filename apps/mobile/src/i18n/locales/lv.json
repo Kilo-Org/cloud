@@ -5437,7 +5437,12 @@
     "autoRoutingModeDescription": "Izvēlieties Labākā precizitāte par dolāru, Labākā precizitāte vai Lētākais, vai pārmantojiet katra dalībnieka režīmu.",
     "customRoutersTitle": "Pielāgotie maršrutētāji",
     "customRoutersDescription": "Maršrutējiet pieprasījumus pa jūsu izvēlētu modeļu kopu, redzot ieraksta statusu un etalonēšanas progresu.",
-    "openAutoRouting": "Atvērt automātisko maršrutēšanu"
+    "openAutoRouting": "Atvērt automātisko maršrutēšanu",
+    "gatewaysLoadError": "Neizdevās ielādēt vārtejas",
+    "newModelsByDefault": "Iespējot jaunus modeļus pēc noklusējuma",
+    "newModelsByDefaultEnabled": "Dalībnieki var izmantot jaunus modeļus, tiklīdz iespējots nodrošinātājs tos piedāvā.",
+    "newModelsByDefaultDisabled": "Jauni modeļi paliek atspējoti, līdz administrators tos iespējo cilnē Modeļi. Katrs jaunais modelis tiek iekļauts audita žurnālā.",
+    "newModelsPolicyAutoBlockerError": "Organizācijas automātiskā maršrutēšana izmanto konkrētu modeli kā maršrutu vai rezerves variantu. Mainiet to, pirms izslēdzat jaunu modeļu iespējošanu pēc noklusējuma."
   },
   "settingsSearch": {
     "placeholder": "Iestatījumu meklēšana",

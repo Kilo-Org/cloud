@@ -9,6 +9,9 @@ import { GatewaySettingsSection } from './providers-gateways-section';
 const canonical = vi.hoisted(() => ({ regions: ['eu', 'jp'] as readonly string[] }));
 const mocks = vi.hoisted(() => ({
   mutate: vi.fn(),
+  newModelsMutate: vi.fn(),
+  gatewayPending: false,
+  newModelsPending: false,
   menus: [] as Record<string, unknown>[],
 }));
 
@@ -35,11 +38,16 @@ vi.mock('@/components/ui/menu-sheet', () => ({
 }));
 vi.mock('@/components/ui/preference-row', () => ({ PreferenceRow: 'PreferenceRow' }));
 vi.mock('@/components/ui/row-group', () => ({ RowGroup: 'RowGroup' }));
+vi.mock('@/components/ui/row-skeleton', () => ({ RowSkeleton: 'RowSkeleton' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/lib/screen-insets', () => ({ useSideInsetStyle: () => ({}) }));
 vi.mock('@/lib/hooks/use-org-settings-queries', () => ({
-  useSaveOrgGatewaySettings: () => ({ mutate: mocks.mutate, isPending: false }),
+  useSaveOrgGatewaySettings: () => ({ mutate: mocks.mutate, isPending: mocks.gatewayPending }),
+  useSaveOrgNewModelsPolicy: () => ({
+    mutate: mocks.newModelsMutate,
+    isPending: mocks.newModelsPending,
+  }),
 }));
 
 type MenuProps = {
@@ -58,14 +66,30 @@ afterEach(() => {
     renderer = undefined;
   }
   mocks.mutate.mockReset();
+  mocks.newModelsMutate.mockReset();
+  mocks.gatewayPending = false;
+  mocks.newModelsPending = false;
   mocks.menus.length = 0;
 });
 
-function mount(dataRegion: 'eu' | 'jp' | null = null): ReactTestInstance {
+type MountOptions = Readonly<{
+  canEdit?: boolean;
+  disableNewModels?: boolean;
+  gatewayPending?: boolean;
+  newModelsPending?: boolean;
+}>;
+
+function mount(
+  dataRegion: 'eu' | 'jp' | null = null,
+  options: MountOptions = {}
+): ReactTestInstance {
+  mocks.gatewayPending = options.gatewayPending ?? false;
+  mocks.newModelsPending = options.newModelsPending ?? false;
   const settings = {
     available: true,
     disable_openrouter: false,
     data_region: dataRegion,
+    disable_new_models: options.disableNewModels ?? false,
   };
   act(() => {
     renderer = TestRenderer.create(
@@ -74,7 +98,7 @@ function mount(dataRegion: 'eu' | 'jp' | null = null): ReactTestInstance {
         settings: settings as Parameters<typeof GatewaySettingsSection>[0]['settings'],
         isError: false,
         isFetching: false,
-        canEdit: true,
+        canEdit: options.canEdit ?? true,
         onRetry: () => undefined,
       })
     );
@@ -83,6 +107,16 @@ function mount(dataRegion: 'eu' | 'jp' | null = null): ReactTestInstance {
     throw new Error('the gateway settings section did not render');
   }
   return renderer.root;
+}
+
+function preferenceRow(root: ReactTestInstance, title: string): ReactTestInstance {
+  const row = root
+    .findAll(node => Object.is(node.type, 'PreferenceRow'))
+    .find(node => node.props.title === title);
+  if (row === undefined) {
+    throw new Error(`the ${title} preference row did not render`);
+  }
+  return row;
 }
 
 function lastMenu(): MenuProps {
@@ -138,5 +172,69 @@ describe('GatewaySettingsSection inference region picker', () => {
       (row.props.onPress as () => void)();
     });
     expect(lastMenu().options.map(option => option.selected)).toEqual([true, false, false]);
+  });
+});
+
+describe('GatewaySettingsSection new models policy', () => {
+  const title = 'organizationModelAccess.newModelsByDefault';
+
+  it('renders the enabled policy copy and dispatches disable_new_models inverted', () => {
+    const root = mount(null);
+    const row = preferenceRow(root, title);
+    expect(row.props.value).toBe(true);
+    expect(row.props.subtitle).toBe('organizationModelAccess.newModelsByDefaultEnabled');
+    expect(row.props.inactiveSubtitle).toBe('organizationModelAccess.newModelsByDefaultDisabled');
+    expect(row.props.subtitleNumberOfLines).toBe('all');
+    expect(row.props.disabled).toBe(false);
+
+    act(() => {
+      (row.props.onValueChange as (next: boolean) => void)(false);
+    });
+    expect(mocks.newModelsMutate).toHaveBeenLastCalledWith({
+      organizationId: 'org-1',
+      disable_new_models: true,
+    });
+
+    act(() => {
+      (row.props.onValueChange as (next: boolean) => void)(true);
+    });
+    expect(mocks.newModelsMutate).toHaveBeenLastCalledWith({
+      organizationId: 'org-1',
+      disable_new_models: false,
+    });
+  });
+
+  it('shows the disabled policy copy when disable_new_models is saved', () => {
+    const root = mount(null, { disableNewModels: true });
+    const row = preferenceRow(root, title);
+    expect(row.props.value).toBe(false);
+    expect(row.props.subtitle).toBe('organizationModelAccess.newModelsByDefaultDisabled');
+    expect(row.props.inactiveSubtitle).toBe('organizationModelAccess.newModelsByDefaultEnabled');
+
+    act(() => {
+      (row.props.onValueChange as (next: boolean) => void)(true);
+    });
+    expect(mocks.newModelsMutate).toHaveBeenLastCalledWith({
+      organizationId: 'org-1',
+      disable_new_models: false,
+    });
+  });
+
+  it('disables only its own row while the new models save is pending', () => {
+    const root = mount(null, { newModelsPending: true });
+    expect(preferenceRow(root, title).props.disabled).toBe(true);
+    expect(preferenceRow(root, 'organizationModelAccess.openrouter').props.disabled).toBe(false);
+    expect(root.findByType('SettingsValueRow').props.disabled).toBe(false);
+  });
+
+  it('disables the controls and shows the read-only note when the reader cannot edit', () => {
+    const root = mount(null, { canEdit: false });
+    expect(preferenceRow(root, title).props.disabled).toBe(true);
+    expect(preferenceRow(root, 'organizationModelAccess.openrouter').props.disabled).toBe(true);
+    expect(root.findByType('SettingsValueRow').props.disabled).toBe(true);
+    const texts = root
+      .findAll(node => Object.is(node.type, 'Text'))
+      .map(node => node.props.children);
+    expect(texts).toContain('organizationModelAccess.readOnly');
   });
 });

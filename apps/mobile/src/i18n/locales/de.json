@@ -5342,7 +5342,12 @@
     "autoRoutingModeDescription": "Wähle Beste Genauigkeit pro Dollar, Beste Genauigkeit oder Günstigste, oder übernimm den Modus jedes Mitglieds.",
     "customRoutersTitle": "Benutzerdefinierte Router",
     "customRoutersDescription": "Leite Anfragen über einen Pool selbst gewählter Modelle weiter, mit Eintragsstatus und Benchmark-Fortschritt.",
-    "openAutoRouting": "Auto-Routing öffnen"
+    "openAutoRouting": "Auto-Routing öffnen",
+    "gatewaysLoadError": "Gateways konnten nicht geladen werden",
+    "newModelsByDefault": "Neue Modelle standardmäßig aktivieren",
+    "newModelsByDefaultEnabled": "Mitglieder können neue Modelle nutzen, sobald ein zugelassener Anbieter sie anbietet.",
+    "newModelsByDefaultDisabled": "Neue Modelle bleiben deaktiviert, bis ein Admin sie im Tab Modelle aktiviert. Jedes neue Modell wird im Audit-Log aufgeführt.",
+    "newModelsPolicyAutoBlockerError": "Das Organisations-Auto verwendet ein bestimmtes Modell als Route oder Fallback. Ändere es, bevor du neue Modelle standardmäßig deaktivierst."
   },
   "settingsSearch": {
     "placeholder": "Einstellungen suchen",

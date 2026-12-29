@@ -5342,7 +5342,12 @@
     "autoRoutingModeDescription": "Zgjidhni Saktësia më e mirë për dollar, Saktësia më e mirë ose Më e lira, ose trashëgoni mënyrën e secilit anëtar.",
     "customRoutersTitle": "Rrugëzues të personalizuar",
     "customRoutersDescription": "Rrugëzoni kërkesat nëpër një grup modelesh që zgjidhni, me statusin e hyrjes dhe progresin e benchmark-ut.",
-    "openAutoRouting": "Hap Rrugëzimin automatik"
+    "openAutoRouting": "Hap Rrugëzimin automatik",
+    "gatewaysLoadError": "Portat nuk u ngarkuan dot",
+    "newModelsByDefault": "Aktivizo modelet e reja si parazgjedhje",
+    "newModelsByDefaultEnabled": "Anëtarët mund t'i përdorin modelet e reja sapo një ofrues i aktivizuar t'i ofrojë ato.",
+    "newModelsByDefaultDisabled": "Modelet e reja mbeten të çaktivizuara derisa një administrator t'i aktivizojë në skedën Modelet. Çdo model i ri shënohet në regjistrin e auditimit.",
+    "newModelsPolicyAutoBlockerError": "Rrugëzimi automatik i organizatës përdor një model të caktuar si rrugë ose alternativë. Ndryshojeni atë përpara se të çaktivizoni modelet e reja si parazgjedhje."
   },
   "settingsSearch": {
     "placeholder": "Kërkim preferencash",

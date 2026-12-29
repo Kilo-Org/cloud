@@ -5342,7 +5342,12 @@
     "autoRoutingModeDescription": "Välj Bästa noggrannhet per dollar, Bästa noggrannhet eller Billigast, eller ärv varje medlems läge.",
     "customRoutersTitle": "Anpassade routrar",
     "customRoutersDescription": "Dirigera begäranden över en pool med modeller som du väljer, med status för poster och benchmark-framsteg.",
-    "openAutoRouting": "Öppna Autorouting"
+    "openAutoRouting": "Öppna Autorouting",
+    "gatewaysLoadError": "Nätbryggorna kunde inte läsas in",
+    "newModelsByDefault": "Aktivera nya modeller som standard",
+    "newModelsByDefaultEnabled": "Medlemmar kan använda nya modeller så snart en aktiverad leverantör erbjuder dem.",
+    "newModelsByDefaultDisabled": "Nya modeller förblir inaktiverade tills en administratör aktiverar dem på fliken Modeller. Varje ny modell registreras i granskningsloggen.",
+    "newModelsPolicyAutoBlockerError": "Organization Auto använder en specifik modell som rutt eller reserv. Ändra den innan du inaktiverar nya modeller som standard."
   },
   "settingsSearch": {
     "placeholder": "Sök inställningar",

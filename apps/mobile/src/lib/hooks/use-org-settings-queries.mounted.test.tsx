@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one mounted suite covers the organization settings mutation hooks' refusal copy, audit refresh, and optimistic ownership. */
 // The organization settings mutations' refusal copy. A raw server sentence
 // never reaches a toast: a known rejection becomes its localized explanation,
 // everything else the generic line.
@@ -20,6 +21,7 @@ import {
   useSaveOrgGatewaySettings,
   useSaveOrgGuardrails,
   useSaveOrgModelAccess,
+  useSaveOrgNewModelsPolicy,
 } from './use-org-settings-queries';
 
 const toastError = vi.hoisted(() => vi.fn());
@@ -45,6 +47,7 @@ const rpc = vi.hoisted(() => ({
   guardrailsUpdate: vi.fn<(input: unknown) => Promise<unknown>>(),
   updateAllowLists: vi.fn<(input: unknown) => Promise<unknown>>(),
   updateGatewaySettings: vi.fn<(input: unknown) => Promise<unknown>>(),
+  updateNewModelsPolicy: vi.fn<(input: unknown) => Promise<unknown>>(),
 }));
 
 vi.mock('@/lib/trpc', () => ({
@@ -71,6 +74,12 @@ vi.mock('@/lib/trpc', () => ({
           mutationOptions: (options: MutationOptions) => ({
             ...options,
             mutationFn: rpc.updateGatewaySettings,
+          }),
+        },
+        updateNewModelsPolicy: {
+          mutationOptions: (options: MutationOptions) => ({
+            ...options,
+            mutationFn: rpc.updateNewModelsPolicy,
           }),
         },
         listAvailableModels: {
@@ -123,6 +132,37 @@ function Probe<I>({ useMutation, input }: ProbeProps<I>) {
       void fire();
     },
   });
+}
+
+type NewModelsInput = Readonly<{ organizationId: string; disable_new_models: boolean }>;
+
+function DoubleProbe({
+  useMutation,
+  input,
+}: Readonly<{
+  useMutation: (organizationId: string | null) => SaveMutation<NewModelsInput>;
+  input: NewModelsInput;
+}>) {
+  const mutation = useMutation('org-1');
+  return createElement(
+    'View',
+    null,
+    [0, 1].map(index =>
+      createElement('Pressable', {
+        key: index,
+        onPress: () => {
+          const fire = async () => {
+            try {
+              await mutation.mutateAsync(input);
+            } catch {
+              // The observer's onError already reported; nothing to add here.
+            }
+          };
+          void fire();
+        },
+      })
+    )
+  );
 }
 
 function rejection(message: string, code: string): Error {
@@ -206,6 +246,25 @@ describe("organization settings refusal toasts — the localization hook's contr
     expect(toastError).toHaveBeenCalledWith(i18n.t('common.somethingWentWrong'));
     unmount();
   });
+
+  it('new models policy explains the Organization Auto blocker refusal', async () => {
+    rpc.updateNewModelsPolicy.mockRejectedValue(
+      rejection(
+        'Replace any Organization Auto tier used as a route or fallback before disabling new models by default.',
+        'BAD_REQUEST'
+      )
+    );
+    const { renderer, unmount } = await mountWith(() => useSaveOrgNewModelsPolicy('org-1', true), {
+      organizationId: 'org-1',
+      disable_new_models: true,
+    });
+    await pressFire(renderer);
+
+    expect(toastError).toHaveBeenCalledWith(
+      i18n.t('organizationModelAccess.newModelsPolicyAutoBlockerError')
+    );
+    unmount();
+  });
 });
 
 // Every save that lands writes an organization audit row, so its success path
@@ -280,6 +339,20 @@ describe('organization settings saves refresh the audit log', () => {
     unmount();
   });
 
+  it('new models policy save reconciles the audit log page one', async () => {
+    rpc.updateNewModelsPolicy.mockResolvedValue({ success: true });
+    const { queryClient, unmount } = await pressSave(
+      () => useSaveOrgNewModelsPolicy('org-1', true),
+      { organizationId: 'org-1', disable_new_models: true }
+    );
+
+    expect(reconcileFirstPageMock).toHaveBeenCalledExactlyOnceWith(queryClient, [
+      'organizations.auditLogs.list',
+      'org-1',
+    ]);
+    unmount();
+  });
+
   it('a save with no organization reconciles nothing', async () => {
     rpc.updateGatewaySettings.mockResolvedValue({ success: true });
     reconcileFirstPageMock.mockClear();
@@ -302,6 +375,170 @@ describe('organization settings saves refresh the audit log', () => {
 
     expect(rpc.updateGatewaySettings).toHaveBeenCalled();
     expect(reconcileFirstPageMock).not.toHaveBeenCalled();
+    unmount();
+  });
+});
+
+describe('useSaveOrgNewModelsPolicy optimistic gateway settings ownership', () => {
+  const gatewayKey = [
+    ['organizations', 'settings', 'getGatewaySettings'],
+    { organizationId: 'org-1' },
+  ];
+  const initialSettings = {
+    available: true,
+    disable_openrouter: false,
+    data_region: null,
+    disable_new_models: false,
+  };
+
+  it('patches the gateway settings cache, reconciles, and invalidates the dependent lists', async () => {
+    rpc.updateNewModelsPolicy.mockReset();
+    const pending = Promise.withResolvers<unknown>();
+    rpc.updateNewModelsPolicy.mockReturnValue(pending.promise);
+    reconcileFirstPageMock.mockClear();
+
+    const queryClient = createTestQueryClient();
+    queryClient.setQueryData(gatewayKey, initialSettings);
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
+
+    const { renderer, unmount } = await renderWithProviders(
+      createElement<ProbeProps<{ organizationId: string; disable_new_models: boolean }>>(Probe, {
+        useMutation: () => useSaveOrgNewModelsPolicy('org-1', true),
+        input: { organizationId: 'org-1', disable_new_models: true },
+      }),
+      { queryClient }
+    );
+
+    await pressFire(renderer);
+    await waitFor(
+      () =>
+        queryClient.getQueryData<typeof initialSettings>(gatewayKey)?.disable_new_models === true
+    );
+    expect(queryClient.getQueryData(gatewayKey)).toEqual({
+      ...initialSettings,
+      disable_new_models: true,
+    });
+
+    await act(async () => {
+      pending.resolve({ success: true });
+      await Promise.resolve();
+    });
+    await waitFor(() => reconcileFirstPageMock.mock.calls.length === 1);
+    await waitFor(() => invalidate.mock.calls.length >= 4);
+
+    expect(reconcileFirstPageMock).toHaveBeenCalledExactlyOnceWith(queryClient, [
+      'organizations.auditLogs.list',
+      'org-1',
+    ]);
+    const invalidatedKeys = invalidate.mock.calls.map(([filters]) => filters?.queryKey);
+    expect(invalidatedKeys).toEqual(
+      expect.arrayContaining([
+        gatewayKey,
+        [['organizations', 'withMembers']],
+        [['organizations', 'list']],
+        [
+          ['organizations', 'settings', 'listAvailableModels'],
+          { organizationId: 'org-1', audience: 'member' },
+        ],
+      ])
+    );
+    unmount();
+  });
+
+  it('rolls back its optimistic write when the save is refused', async () => {
+    rpc.updateNewModelsPolicy.mockReset();
+    const pending = Promise.withResolvers<unknown>();
+    rpc.updateNewModelsPolicy.mockReturnValue(pending.promise);
+    toastError.mockClear();
+
+    const queryClient = createTestQueryClient();
+    queryClient.setQueryData(gatewayKey, initialSettings);
+
+    const { renderer, unmount } = await renderWithProviders(
+      createElement<ProbeProps<{ organizationId: string; disable_new_models: boolean }>>(Probe, {
+        useMutation: () => useSaveOrgNewModelsPolicy('org-1', true),
+        input: { organizationId: 'org-1', disable_new_models: true },
+      }),
+      { queryClient }
+    );
+
+    await pressFire(renderer);
+    await waitFor(
+      () =>
+        queryClient.getQueryData<typeof initialSettings>(gatewayKey)?.disable_new_models === true
+    );
+
+    await act(async () => {
+      pending.reject(new Error('Refused'));
+      await Promise.resolve();
+    });
+    await waitFor(
+      () =>
+        queryClient.getQueryData<typeof initialSettings>(gatewayKey)?.disable_new_models === false
+    );
+    expect(queryClient.getQueryData(gatewayKey)).toEqual(initialSettings);
+    expect(toastError).toHaveBeenCalledWith(i18n.t('common.somethingWentWrong'));
+    unmount();
+  });
+
+  it('does not roll back a newer optimistic write when an older save fails', async () => {
+    rpc.updateNewModelsPolicy.mockReset();
+    const first = Promise.withResolvers<unknown>();
+    const second = Promise.withResolvers<unknown>();
+    rpc.updateNewModelsPolicy
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    toastError.mockClear();
+
+    const queryClient = createTestQueryClient();
+    queryClient.setQueryData(gatewayKey, initialSettings);
+
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(DoubleProbe, {
+        useMutation: () => useSaveOrgNewModelsPolicy('org-1', true),
+        input: { organizationId: 'org-1', disable_new_models: true },
+      }),
+      { queryClient }
+    );
+
+    const buttons = renderer.root.findAll(node => String(node.type) === 'Pressable');
+    expect(buttons).toHaveLength(2);
+    const firstButton = buttons[0];
+    const secondButton = buttons[1];
+    if (firstButton === undefined || secondButton === undefined) {
+      throw new Error('the double probe rendered fewer than two fire controls');
+    }
+    await act(async () => {
+      (firstButton.props.onPress as () => void)();
+      await Promise.resolve();
+    });
+    await waitFor(
+      () =>
+        queryClient.getQueryData<typeof initialSettings>(gatewayKey)?.disable_new_models === true
+    );
+    await act(async () => {
+      (secondButton.props.onPress as () => void)();
+      await Promise.resolve();
+    });
+    await waitFor(() => rpc.updateNewModelsPolicy.mock.calls.length === 2);
+
+    await act(async () => {
+      first.reject(new Error('Older save refused'));
+      await Promise.resolve();
+    });
+    await waitFor(() => toastError.mock.calls.length === 1);
+    expect(queryClient.getQueryData<typeof initialSettings>(gatewayKey)?.disable_new_models).toBe(
+      true
+    );
+
+    await act(async () => {
+      second.reject(new Error('Newer save refused'));
+      await Promise.resolve();
+    });
+    await waitFor(() => toastError.mock.calls.length === 2);
+    expect(queryClient.getQueryData<typeof initialSettings>(gatewayKey)?.disable_new_models).toBe(
+      true
+    );
     unmount();
   });
 });

@@ -3,6 +3,10 @@ import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobil
 import { toast } from 'sonner-native';
 
 import { orgAuditLogQueryKey } from '@/lib/hooks/use-org-billing-queries';
+import {
+  isLatestMutationGeneration,
+  nextMutationGeneration,
+} from '@/lib/hooks/mutation-generations';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { organizationErrorMessage } from '@/lib/server-error-copy';
@@ -162,6 +166,78 @@ export function useSaveOrgGatewaySettings(organizationId: string | null, canMana
       },
       onError: error => {
         toast.error(organizationErrorMessage(error, canManageBilling, 'absent'));
+      },
+    })
+  );
+}
+
+/**
+ * Saves the organization's "Enable new models by default" policy. The cache
+ * entry belongs to this mutation while it runs: a newer save takes ownership,
+ * an older failure only rolls back its own snapshot, and the settled save
+ * refreshes the gateway settings plus the organization and model lists the
+ * server rewrites alongside the policy.
+ */
+export function useSaveOrgNewModelsPolicy(organizationId: string | null, canManageBilling = false) {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  return useMutation(
+    trpc.organizations.settings.updateNewModelsPolicy.mutationOptions({
+      networkMode: 'always',
+      onMutate: async input => {
+        if (organizationId == null) {
+          return undefined;
+        }
+        const queryKey = trpc.organizations.settings.getGatewaySettings.queryKey({
+          organizationId,
+        });
+        await queryClient.cancelQueries({ queryKey });
+        const generationKey = JSON.stringify(queryKey);
+        const generation = nextMutationGeneration(generationKey);
+        const previous = queryClient.getQueryData<OrgGatewaySettings>(queryKey);
+        if (previous !== undefined) {
+          queryClient.setQueryData<OrgGatewaySettings>(queryKey, {
+            ...previous,
+            disable_new_models: input.disable_new_models,
+          });
+        }
+        return { queryKey, generationKey, generation, previous };
+      },
+      onSuccess: async () => {
+        if (organizationId != null) {
+          await reconcileFirstPage(queryClient, orgAuditLogQueryKey(organizationId));
+        }
+      },
+      onError: (error, _input, context) => {
+        if (
+          context?.previous !== undefined &&
+          isLatestMutationGeneration(context.generationKey, context.generation)
+        ) {
+          queryClient.setQueryData(context.queryKey, context.previous);
+        }
+        toast.error(organizationErrorMessage(error, canManageBilling, 'absent'));
+      },
+      onSettled: async () => {
+        if (organizationId == null) {
+          return;
+        }
+        await Promise.all([
+          queryClient.invalidateQueries({
+            queryKey: trpc.organizations.settings.getGatewaySettings.queryKey({ organizationId }),
+          }),
+          queryClient.invalidateQueries({
+            queryKey: trpc.organizations.withMembers.queryKey({ organizationId }),
+          }),
+          queryClient.invalidateQueries({
+            queryKey: trpc.organizations.list.queryKey(),
+          }),
+          queryClient.invalidateQueries({
+            queryKey: trpc.organizations.settings.listAvailableModels.queryKey({
+              organizationId,
+              audience: 'member',
+            }),
+          }),
+        ]);
       },
     })
   );

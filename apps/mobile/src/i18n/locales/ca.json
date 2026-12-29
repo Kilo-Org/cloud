@@ -5437,7 +5437,12 @@
     "autoRoutingModeDescription": "Tria Millor precisió per dòlar, Millor precisió o El més barat, o hereta el mode de cada membre.",
     "customRoutersTitle": "Encaminadors personalitzats",
     "customRoutersDescription": "Encamina les sol·licituds a través d'un conjunt de models que triïs, amb l'estat de l'entrada i el progrés del benchmark.",
-    "openAutoRouting": "Obre l'encaminament automàtic"
+    "openAutoRouting": "Obre l'encaminament automàtic",
+    "gatewaysLoadError": "No s'han pogut carregar les passarel·les",
+    "newModelsByDefault": "Activa els models nous per defecte",
+    "newModelsByDefaultEnabled": "Els membres poden utilitzar els models nous tan bon punt un proveïdor activat els ofereixi.",
+    "newModelsByDefaultDisabled": "Els models nous romanen desactivats fins que un administrador els activa a la pestanya Models. Cada model nou es registra al registre d'auditoria.",
+    "newModelsPolicyAutoBlockerError": "L'Auto de l'organització utilitza un model específic com a ruta o alternativa. Canvia'l abans de desactivar els models nous per defecte."
   },
   "settingsSearch": {
     "placeholder": "Cerca a les preferències",

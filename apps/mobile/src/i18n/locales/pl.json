@@ -5532,7 +5532,12 @@
     "autoRoutingModeDescription": "Wybierz opcję Najlepsza dokładność na dolara, Najlepsza dokładność lub Najtaniej, albo dziedzicz tryb każdego członka.",
     "customRoutersTitle": "Niestandardowe routery",
     "customRoutersDescription": "Kieruj żądania przez wybraną pulę modeli, ze statusem wpisów i postępem benchmarku.",
-    "openAutoRouting": "Otwórz automatyczne kierowanie"
+    "openAutoRouting": "Otwórz automatyczne kierowanie",
+    "gatewaysLoadError": "Nie udało się załadować bram",
+    "newModelsByDefault": "Domyślnie włączaj nowe modele",
+    "newModelsByDefaultEnabled": "Członkowie mogą korzystać z nowych modeli, gdy tylko udostępni je włączony dostawca.",
+    "newModelsByDefaultDisabled": "Nowe modele pozostają wyłączone, dopóki administrator nie włączy ich na karcie Modele. Każdy nowy model jest odnotowywany w dzienniku audytu.",
+    "newModelsPolicyAutoBlockerError": "Automatyczne kierowanie organizacji używa określonego modelu jako trasy lub modelu zapasowego. Zmień tę konfigurację przed wyłączeniem domyślnego włączania nowych modeli."
   },
   "settingsSearch": {
     "placeholder": "Szukaj w preferencjach",

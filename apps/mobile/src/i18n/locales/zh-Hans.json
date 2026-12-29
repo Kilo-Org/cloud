@@ -5253,7 +5253,12 @@
     "autoRoutingModeDescription": "选择每美元最佳准确度、最佳准确度或最便宜，或继承每个成员的模式。",
     "customRoutersTitle": "自定义路由器",
     "customRoutersDescription": "在你选择的模型池中路由请求，并显示条目状态和基准测试进度。",
-    "openAutoRouting": "打开自动路由"
+    "openAutoRouting": "打开自动路由",
+    "gatewaysLoadError": "网关加载失败",
+    "newModelsByDefault": "默认启用新模型",
+    "newModelsByDefaultEnabled": "一旦已启用的提供商提供新模型，成员即可立即使用。",
+    "newModelsByDefaultDisabled": "新模型会保持禁用，直到管理员在“模型”选项卡中启用它们。每个新模型都会记录在审计日志中。",
+    "newModelsPolicyAutoBlockerError": "组织自动路由将特定模型用作路由或回退。在默认禁用新模型之前，请先更改它。"
   },
   "settingsSearch": {
     "placeholder": "搜索偏好设置",

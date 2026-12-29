@@ -5342,7 +5342,12 @@
     "autoRoutingModeDescription": "Veldu Besta nákvæmni á dollar, Besta nákvæmni eða Ódýrasta, eða erfa ham hvers meðlims.",
     "customRoutersTitle": "Sérsniðnir beinar",
     "customRoutersDescription": "Beindu beiðnum yfir safn líkana sem þú velur, með stöðu atriða og framvindu viðmiðunarprófana.",
-    "openAutoRouting": "Opna sjálfvirka leiðslu"
+    "openAutoRouting": "Opna sjálfvirka leiðslu",
+    "gatewaysLoadError": "Ekki tókst að hlaða gáttum",
+    "newModelsByDefault": "Gera ný líkön virk sjálfgefið",
+    "newModelsByDefaultEnabled": "Meðlimir geta notað ný líkön um leið og virkur veitandi býður þau upp á.",
+    "newModelsByDefaultDisabled": "Ný líkön eru áfram óvirk þar til stjórnandi virkjar þau í flipanum Líkön. Hvert nýtt líkan er skráð í endurskoðunarskrána.",
+    "newModelsPolicyAutoBlockerError": "Sjálfvirk leiðsla samtakanna notar tiltekið líkan sem leið eða varaleið. Breyttu því áður en þú gerir ný líkön óvirk sjálfgefið."
   },
   "settingsSearch": {
     "placeholder": "Leita að kjörstillingum",

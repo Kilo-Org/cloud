@@ -5627,7 +5627,12 @@
     "autoRoutingModeDescription": "Roghnaigh An cruinneas is fearr in aghaidh an dollar, An cruinneas is fearr, nó Is saoire, nó glac le mód gach comhalta mar oidhreacht.",
     "customRoutersTitle": "Ródóirí saincheaptha",
     "customRoutersDescription": "Ródáil iarratais ar fud comhthiomsaithe samhlacha a roghnaíonn tú, le stádas iontrála agus dul chun cinn tagarmharcála.",
-    "openAutoRouting": "Oscail Ródú uathoibríoch"
+    "openAutoRouting": "Oscail Ródú uathoibríoch",
+    "gatewaysLoadError": "Níorbh fhéidir geataí a lódáil",
+    "newModelsByDefault": "Cuir samhlacha nua ar siúl de réir réamhshocraithe",
+    "newModelsByDefaultEnabled": "Is féidir le comhaltaí samhlacha nua a úsáid chomh luath agus a thairgeann soláthraí atá ar siúl iad.",
+    "newModelsByDefaultDisabled": "Fanann samhlacha nua múchta go dtí go gcuireann riarthóir ar siúl iad ar an gcluaisín Samhlacha. Liostáiltear gach samhail nua sa log iniúchta.",
+    "newModelsPolicyAutoBlockerError": "Úsáideann Uathoibríoch na heagraíochta samhail ar leith mar ród nó mar chúltaca. Athraigh í sula múchann tú samhlacha nua de réir réamhshocraithe."
   },
   "settingsSearch": {
     "placeholder": "Cuardach roghanna",

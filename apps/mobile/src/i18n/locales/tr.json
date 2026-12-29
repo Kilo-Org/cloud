@@ -5342,7 +5342,12 @@
     "autoRoutingModeDescription": "Dolar başına en iyi doğruluk, En iyi doğruluk veya En ucuz seçeneğini belirleyin ya da her üyenin modunu devralın.",
     "customRoutersTitle": "Özel yönlendiriciler",
     "customRoutersDescription": "Seçtiğiniz model havuzu genelinde istekleri yönlendirin; giriş durumu ve kıyaslama ilerlemesi ile birlikte.",
-    "openAutoRouting": "Otomatik yönlendirmeyi aç"
+    "openAutoRouting": "Otomatik yönlendirmeyi aç",
+    "gatewaysLoadError": "Ağ geçitleri yüklenemedi",
+    "newModelsByDefault": "Yeni modelleri varsayılan olarak etkinleştir",
+    "newModelsByDefaultEnabled": "Üyeler, etkin bir sağlayıcı bunları sunar sunmaz yeni modelleri kullanabilir.",
+    "newModelsByDefaultDisabled": "Yeni modeller, bir yönetici bunları Modeller sekmesinde etkinleştirene kadar devre dışı kalır. Her yeni model denetim günlüğünde listelenir.",
+    "newModelsPolicyAutoBlockerError": "Kuruluş Otomatik, belirli bir modeli rota veya yedek olarak kullanıyor. Yeni modelleri varsayılan olarak devre dışı bırakmadan önce bunu değiştirin."
   },
   "settingsSearch": {
     "placeholder": "Tercih ara",

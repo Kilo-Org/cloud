@@ -5342,7 +5342,12 @@
     "autoRoutingModeDescription": "Chọn Độ chính xác tốt nhất trên mỗi đô la, Độ chính xác tốt nhất hoặc Rẻ nhất, hoặc kế thừa chế độ của từng thành viên.",
     "customRoutersTitle": "Bộ định tuyến tùy chỉnh",
     "customRoutersDescription": "Định tuyến yêu cầu qua một nhóm mô hình bạn chọn, kèm trạng thái từng mục và tiến độ benchmark.",
-    "openAutoRouting": "Mở Định tuyến tự động"
+    "openAutoRouting": "Mở Định tuyến tự động",
+    "gatewaysLoadError": "Không thể tải cổng kết nối",
+    "newModelsByDefault": "Bật mô hình mới theo mặc định",
+    "newModelsByDefaultEnabled": "Thành viên có thể sử dụng mô hình mới ngay khi nhà cung cấp được bật cung cấp mô hình đó.",
+    "newModelsByDefaultDisabled": "Mô hình mới sẽ ở trạng thái tắt cho đến khi quản trị viên bật chúng trong tab Mô hình. Mỗi mô hình mới đều được ghi vào nhật ký kiểm toán.",
+    "newModelsPolicyAutoBlockerError": "Chế độ Tự động của tổ chức đang dùng một mô hình cụ thể làm tuyến hoặc dự phòng. Hãy thay đổi mô hình đó trước khi tắt tính năng bật mô hình mới theo mặc định."
   },
   "settingsSearch": {
     "placeholder": "Tìm tùy chọn",

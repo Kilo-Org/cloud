@@ -5437,7 +5437,12 @@
     "autoRoutingModeDescription": "Choisissez Meilleure précision par dollar, Meilleure précision ou Le moins cher, ou héritez du mode de chaque membre.",
     "customRoutersTitle": "Routeurs personnalisés",
     "customRoutersDescription": "Acheminez les requêtes sur un ensemble de modèles que vous choisissez, avec l'état des entrées et la progression des benchmarks.",
-    "openAutoRouting": "Ouvrir le routage automatique"
+    "openAutoRouting": "Ouvrir le routage automatique",
+    "gatewaysLoadError": "Impossible de charger les passerelles",
+    "newModelsByDefault": "Activer les nouveaux modèles par défaut",
+    "newModelsByDefaultEnabled": "Les membres peuvent utiliser les nouveaux modèles dès qu'un fournisseur activé les propose.",
+    "newModelsByDefaultDisabled": "Les nouveaux modèles restent désactivés jusqu'à ce qu'un administrateur les active dans l'onglet Modèles. Chaque nouveau modèle est répertorié dans le journal d'audit.",
+    "newModelsPolicyAutoBlockerError": "Auto de l'organisation utilise un modèle spécifique comme route ou solution de repli. Modifiez ce paramètre avant de désactiver l'activation des nouveaux modèles par défaut."
   },
   "settingsSearch": {
     "placeholder": "Rechercher une préférence",

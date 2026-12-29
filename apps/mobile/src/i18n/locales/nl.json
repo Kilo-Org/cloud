@@ -5342,7 +5342,12 @@
     "autoRoutingModeDescription": "Kies Beste nauwkeurigheid per dollar, Beste nauwkeurigheid of Goedkoopste, of neem de modus van elk lid over.",
     "customRoutersTitle": "Aangepaste routers",
     "customRoutersDescription": "Routeer verzoeken over een pool van modellen die je kiest, met de status van vermeldingen en de voortgang van benchmarks.",
-    "openAutoRouting": "Automatische routering openen"
+    "openAutoRouting": "Automatische routering openen",
+    "gatewaysLoadError": "Toegangspoorten konden niet worden geladen",
+    "newModelsByDefault": "Nieuwe modellen standaard inschakelen",
+    "newModelsByDefaultEnabled": "Leden kunnen nieuwe modellen gebruiken zodra een ingeschakelde aanbieder ze aanbiedt.",
+    "newModelsByDefaultDisabled": "Nieuwe modellen blijven uitgeschakeld tot een beheerder ze inschakelt op het tabblad Modellen. Elk nieuw model wordt in het auditlogboek vermeld.",
+    "newModelsPolicyAutoBlockerError": "Organisatie Auto gebruikt een specifiek model als route of terugval. Wijzig dit voordat je nieuwe modellen standaard uitschakelt."
   },
   "settingsSearch": {
     "placeholder": "Voorkeuren zoeken",

@@ -5532,7 +5532,12 @@
     "autoRoutingModeDescription": "Escolha Melhor precisão por dólar, Melhor precisão ou Mais econômico, ou herde o modo de cada membro.",
     "customRoutersTitle": "Roteadores personalizados",
     "customRoutersDescription": "Encaminhe solicitações por um conjunto de modelos que você escolhe, com status de entrada e progresso do benchmark.",
-    "openAutoRouting": "Abrir roteamento automático"
+    "openAutoRouting": "Abrir roteamento automático",
+    "gatewaysLoadError": "Não foi possível carregar os portais",
+    "newModelsByDefault": "Ativar novos modelos por padrão",
+    "newModelsByDefaultEnabled": "Os membros podem usar novos modelos assim que um provedor ativado os oferecer.",
+    "newModelsByDefaultDisabled": "Novos modelos permanecem desativados até que um administrador os ative na aba Modelos. Cada novo modelo é listado no registro de auditoria.",
+    "newModelsPolicyAutoBlockerError": "O Auto da organização usa um modelo específico como rota ou fallback. Altere-o antes de desativar novos modelos por padrão."
   },
   "settingsSearch": {
     "placeholder": "Pesquisar preferências",

@@ -5261,7 +5261,12 @@
     "autoRoutingModeDescription": "Yan Dára jùlọ ní ìtẹ́lọ́rùn fún dọ́là kan, Ìtẹ́lọ́rùn tó dára jùlọ, tàbí Tó kéré jùlọ ní owó, tàbí jogún ipò ọmọ ẹgbẹ́ kọ̀ọ̀kan.",
     "customRoutersTitle": "Àwọn olùtọ́sọ́nà aṣa",
     "customRoutersDescription": "Tọ́ àwọn ìbéèrè kọjá àkójọ àwọn àwòṣe tí o yan, pẹ̀lú ipò ìwọlé àti ìtẹ̀síwájú benchmark.",
-    "openAutoRouting": "Ṣí ìtọ́sọ́nà aládàáṣe"
+    "openAutoRouting": "Ṣí ìtọ́sọ́nà aládàáṣe",
+    "gatewaysLoadError": "Àwọn ẹnu-ọ̀nà kò lè gbé wọlé",
+    "newModelsByDefault": "Gbà àwọn àwòṣe tuntun láàyè ní ìpìlẹ̀",
+    "newModelsByDefaultEnabled": "Àwọn ọmọ ẹgbẹ́ lè lo àwọn àwòṣe tuntun ní kété tí olùpèsè tí a gbà láàyè bá pèsè wọn.",
+    "newModelsByDefaultDisabled": "Àwọn àwòṣe tuntun kò ní ṣiṣẹ́ títí alákòóso yóò fi gbà wọ́n láàyè ní ibi Àwọn àwòṣe. A ó kọ àwòṣe tuntun kọ̀ọ̀kan sínú àkọsílẹ̀ ìṣàyẹ̀wò.",
+    "newModelsPolicyAutoBlockerError": "Ìtọ́sọ́nà aládàáṣe àjọ ń lo àwòṣe kan pàtó gẹ́gẹ́ bí ọ̀nà tàbí àbọ̀. Yí i padà kí o tó dínà àwọn àwòṣe tuntun ní ìpìlẹ̀."
   },
   "settingsSearch": {
     "placeholder": "Ṣàwárí àwọn ààyò",

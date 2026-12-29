@@ -5259,7 +5259,12 @@
     "autoRoutingModeDescription": "Họrọ Nkenke kachasị mma kwa dollar, Nkenke kachasị mma, ma ọ bụ Kachasị ọnụ ala, ma ọ bụ keta ụdị onye otu ọ bụla.",
     "customRoutersTitle": "Rọta ahaziri ahazi",
     "customRoutersDescription": "Na-ebuga arịrịọ n'ofe otu ihe nlere ị họọrọ, yana ọnọdụ ntinye na ọganihu benchmark.",
-    "openAutoRouting": "Mepee Ntụgharị ụzọ akpaaka"
+    "openAutoRouting": "Mepee Ntụgharị ụzọ akpaaka",
+    "gatewaysLoadError": "Enweghị ike ibudata ọnụ ụzọ",
+    "newModelsByDefault": "Gbanye ihe nlere ọhụrụ na ndabara",
+    "newModelsByDefaultEnabled": "Ndị otu nwere ike iji ihe nlere ọhụrụ ozugbo onye na-enye ọrụ agbanyere nyere ha.",
+    "newModelsByDefaultDisabled": "Ihe nlere ọhụrụ na-anọgide agbanyụrụ ruo mgbe onye nchịkwa gbanyere ha na taabụ Ihe nlere. A na-edepụta ihe nlere ọhụrụ ọ bụla na ndekọ nyocha.",
+    "newModelsPolicyAutoBlockerError": "Akpaaka nke nzukọ na-eji otu ihe nlere dị ka ụzọ ma ọ bụ ndabere. Gbanwee ya tupu ị gbanyụọ ihe nlere ọhụrụ na ndabara."
   },
   "settingsSearch": {
     "placeholder": "Chọọ Mmasị",

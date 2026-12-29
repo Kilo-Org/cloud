@@ -5342,7 +5342,12 @@
     "autoRoutingModeDescription": "Dooro Saxnaanta ugu wanaagsan dollarka, Saxnaanta ugu wanaagsan, ama Ugu jaban, ama qaado habka xubin kasta.",
     "customRoutersTitle": "Jiheeyayaal gaar ah",
     "customRoutersDescription": "U jihee codsiyada koox moodeello ah oo aad dooratay, oo leh xaaladda gelitaanka iyo horumarka benchmark-ga.",
-    "openAutoRouting": "Fur jiheynta otomaatigga ah"
+    "openAutoRouting": "Fur jiheynta otomaatigga ah",
+    "gatewaysLoadError": "Albaabbada lama soo dejisan karin",
+    "newModelsByDefault": "Shid moodeellada cusub si caadi ah",
+    "newModelsByDefaultEnabled": "Xubnuhu waxay isticmaali karaan moodeellada cusub isla marka bixiye shidan uu soo bandhigo.",
+    "newModelsByDefaultDisabled": "Moodeellada cusub waxay ahaanayaan kuwo daman ilaa maamule uu ka shido tabka Moodeellada. Moodeel kasta oo cusub waxaa lagu liisaa diiwaanka kormeerka.",
+    "newModelsPolicyAutoBlockerError": "Otomaatigga Ururka wuxuu isticmaalaa moodeel gaar ah sida waddo ama beddelaad. Beddel ka hor intaadan damin moodeellada cusub si caadi ah."
   },
   "settingsSearch": {
     "placeholder": "Raadinta dookhyada",

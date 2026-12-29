@@ -5342,7 +5342,12 @@
     "autoRoutingModeDescription": "Velg Beste nøyaktighet per dollar, Beste nøyaktighet eller Billigst, eller arv hvert medlems modus.",
     "customRoutersTitle": "Egendefinerte rutere",
     "customRoutersDescription": "Rut forespørsler på tvers av en pool med modeller du velger, med status for oppføringer og fremdrift for benchmark.",
-    "openAutoRouting": "Åpne Automatisk ruting"
+    "openAutoRouting": "Åpne Automatisk ruting",
+    "gatewaysLoadError": "Inngangsportalene kunne ikke lastes inn",
+    "newModelsByDefault": "Aktiver nye modeller som standard",
+    "newModelsByDefaultEnabled": "Medlemmer kan bruke nye modeller så snart en aktivert leverandør tilbyr dem.",
+    "newModelsByDefaultDisabled": "Nye modeller forblir deaktivert til en administrator aktiverer dem i fanen Modeller. Hver ny modell føres i revisjonsloggen.",
+    "newModelsPolicyAutoBlockerError": "Organisasjonens automatiske ruting bruker en bestemt modell som rute eller reserve. Endre den før du slår av «Aktiver nye modeller som standard»."
   },
   "settingsSearch": {
     "placeholder": "Søk etter innstillinger…",

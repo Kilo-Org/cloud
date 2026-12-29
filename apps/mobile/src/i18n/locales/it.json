@@ -5437,7 +5437,12 @@
     "autoRoutingModeDescription": "Scegli Precisione migliore per costo, Precisione migliore o Più economico, oppure eredita la modalità di ogni membro.",
     "customRoutersTitle": "Router personalizzati",
     "customRoutersDescription": "Instrada le richieste tra un pool di modelli che scegli tu, con lo stato di ogni voce e l'avanzamento del benchmark.",
-    "openAutoRouting": "Apri Instradamento automatico"
+    "openAutoRouting": "Apri Instradamento automatico",
+    "gatewaysLoadError": "Impossibile caricare i canali di accesso",
+    "newModelsByDefault": "Attiva i nuovi modelli per impostazione predefinita",
+    "newModelsByDefaultEnabled": "I membri possono usare i nuovi modelli non appena un fornitore attivo li offre.",
+    "newModelsByDefaultDisabled": "I nuovi modelli restano disattivati finché un amministratore non li attiva nella scheda Modelli. Ogni nuovo modello viene aggiunto al registro di controllo.",
+    "newModelsPolicyAutoBlockerError": "L'Auto dell'organizzazione usa un modello specifico come route o fallback. Modificalo prima di disattivare l'opzione Attiva i nuovi modelli per impostazione predefinita."
   },
   "settingsSearch": {
     "placeholder": "Cerca nelle preferenze",

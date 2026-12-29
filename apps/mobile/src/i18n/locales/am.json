@@ -5342,7 +5342,12 @@
     "autoRoutingModeDescription": "በዶላር ምርጥ ትክክለኛነትን፣ ምርጥ ትክክለኛነትን ወይም በጣም ርካሽን ይምረጡ፣ ወይም የእያንዳንዱን አባል ሁነታ ይውረሱ።",
     "customRoutersTitle": "ብጁ ራውተሮች",
     "customRoutersDescription": "ጥያቄዎችን በመረጡት የሞዴሎች ስብስብ ላይ ያዘዋውሩ፣ ከመግቢያ ሁኔታ እና ከቤንችማርክ ሂደት ጋር።",
-    "openAutoRouting": "ራስ-ሰር ማዘዋወርን ክፈት"
+    "openAutoRouting": "ራስ-ሰር ማዘዋወርን ክፈት",
+    "gatewaysLoadError": "ጌትዌዮችን መጫን አልተቻለም",
+    "newModelsByDefault": "አዲስ ሞዴሎችን በነባሪ አንቃ",
+    "newModelsByDefaultEnabled": "የነቃ አቅራቢ እንደሚያቀርባቸው አባላት አዲስ ሞዴሎችን ወዲያውኑ መጠቀም ይችላሉ።",
+    "newModelsByDefaultDisabled": "አስተዳዳሪው በሞዴሎች ትር ላይ እስኪያነቃቸው ድረስ አዲስ ሞዴሎች ተሰናክለው ይቆያሉ። እያንዳንዱ አዲስ ሞዴል በኦዲት ሎግ ውስጥ ይዘረዘራል።",
+    "newModelsPolicyAutoBlockerError": "የድርጅት ራስ-ሰር አንድን የተወሰነ ሞዴል እንደ መንገድ ወይም የመመለሻ አማራጭ ይጠቀማል። አዲስ ሞዴሎችን በነባሪ ከማሰናከል በፊት ይለውጡት።"
   },
   "settingsSearch": {
     "placeholder": "የምርጫዎች ፍለጋ",

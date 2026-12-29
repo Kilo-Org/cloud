@@ -357,6 +357,64 @@ describe('SessionTraceV1Messages', () => {
     );
   });
 
+  it('re-measures mounted rows when cached heights expire', async () => {
+    const messages = makeMessages(1000);
+    const now = 1_000_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(now);
+
+    try {
+      await act(async () => {
+        root.render(createElement(SessionTraceV1Messages, { messages }));
+      });
+
+      const rowByText = (text: string) => {
+        const node = Array.from(
+          dom.container.querySelectorAll('[data-testid="v1-trace-row"]')
+        ).find(row => row.textContent === text) as HTMLElement | undefined;
+        if (!node) throw new Error(`Missing mounted row ${text}`);
+        return node;
+      };
+
+      const row0 = rowByText('message-0');
+      const row1 = rowByText('message-1');
+      const row2 = rowByText('message-2');
+      row0.getBoundingClientRect = () => ({ height: 500 }) as DOMRect;
+      row1.getBoundingClientRect = () => ({ height: 200 }) as DOMRect;
+      row2.getBoundingClientRect = () => ({ height: 180 }) as DOMRect;
+
+      await act(async () => {
+        triggerRowResize(dom.container, 'message-0', 500);
+      });
+      await act(async () => {
+        triggerRowResize(dom.container, 'message-1', 200);
+      });
+
+      nowSpy.mockReturnValue(now + 6 * 60 * 1000);
+
+      await act(async () => {
+        triggerRowResize(dom.container, 'message-2', 180);
+      });
+
+      const expectedOffsets = buildV1TraceRowOffsets(1000, index => {
+        if (index === 0) return 500;
+        if (index === 1) return 200;
+        if (index === 2) return 180;
+        return undefined;
+      });
+      const expectedLayout = computeV1TraceMessageWindowFromOffsets(
+        expectedOffsets,
+        0,
+        V1_TRACE_VIEWPORT_HEIGHT
+      );
+      const bottomSpacer = dom.container.querySelector(
+        '[data-testid="v1-trace-bottom-spacer"]'
+      ) as HTMLElement;
+      expect(parseFloat(bottomSpacer.style.height)).toBe(expectedLayout.bottomOffset);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
   it('preserves the visible anchor when an overscan row above it changes height', async () => {
     const messages = makeMessages(1000);
 

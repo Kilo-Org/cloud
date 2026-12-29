@@ -34,6 +34,12 @@ function getMessageKey(message: SessionTraceV1Message, index: number): string {
 
 type RegisterRow = (key: string, node: HTMLDivElement | null) => void;
 
+function measureMountedRowHeight(node: HTMLDivElement): number | undefined {
+  if (typeof node.getBoundingClientRect !== 'function') return undefined;
+  const rect = node.getBoundingClientRect();
+  return rect && Number.isFinite(rect.height) && rect.height > 0 ? rect.height : undefined;
+}
+
 const SessionTraceV1MessageRow = memo(function SessionTraceV1MessageRow({
   message,
   index,
@@ -99,14 +105,8 @@ export const SessionTraceV1Messages = memo(function SessionTraceV1Messages({
     if (typeof ResizeObserver !== 'undefined') return;
     let changed = false;
     for (const [key, node] of rowNodesRef.current) {
-      if (typeof node.getBoundingClientRect !== 'function') continue;
-      const rect = node.getBoundingClientRect();
-      if (
-        rect &&
-        Number.isFinite(rect.height) &&
-        rect.height > 0 &&
-        heightCache.set(key, rect.height)
-      ) {
+      const height = measureMountedRowHeight(node);
+      if (height !== undefined && heightCache.set(key, height)) {
         changed = true;
       }
     }
@@ -169,7 +169,19 @@ export const SessionTraceV1Messages = memo(function SessionTraceV1Messages({
     () =>
       buildV1TraceRowOffsets(messages.length, index => {
         const message = messages[index];
-        return message ? heightCache.get(getMessageKey(message, index)) : undefined;
+        if (!message) return undefined;
+        const key = getMessageKey(message, index);
+        const cached = heightCache.get(key);
+        if (cached !== undefined) return cached;
+        // An expired entry for a still-mounted row would otherwise fall back to
+        // the default stride while the row keeps rendering at its real height,
+        // desynchronizing the spacers and scroll height. Re-measure it in place.
+        const node = rowNodesRef.current.get(key);
+        if (!node) return undefined;
+        const measured = measureMountedRowHeight(node);
+        if (measured === undefined) return undefined;
+        heightCache.set(key, measured);
+        return measured;
       }),
     // heightVersion invalidates the offsets whenever a row measurement changes.
     [heightCache, heightVersion, messages]

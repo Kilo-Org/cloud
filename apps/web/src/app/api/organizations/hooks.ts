@@ -16,6 +16,7 @@ import {
   accountQueryRetryDelay,
   retryTransientAccountQuery,
 } from '@/components/profile/account-query-retry';
+import { useOrganizationTrialStatusHydrated } from '@/components/organizations/organization-trial-status-hydration';
 
 export function useOrganizationWithMembers(id: string, options?: { enabled?: boolean }) {
   const trpc = useTRPC();
@@ -859,11 +860,12 @@ export function useOrganizationAIAdoptionTimeseries(
 
 export function useOrganizationTrial(organizationId: string, options?: { enabled?: boolean }) {
   const trpc = useTRPC();
+  const trialStatusHydrated = useOrganizationTrialStatusHydrated();
   return useQuery(
     trpc.organizations.trialStatus.queryOptions(
       { organizationId },
       {
-        enabled: options?.enabled,
+        enabled: trialStatusHydrated && (options?.enabled ?? true),
         trpc: {
           context: {
             skipBatch: true,

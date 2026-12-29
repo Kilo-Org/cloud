@@ -826,9 +826,33 @@ describe('External OIDC JWT algorithms and issuer spelling', () => {
     const { token, jwks } = await signedWith(alg);
     expect((await verifyExternalOidcJwtDetailed(token, jwks, { issuer, audience })).ok).toBe(true);
     expect(legacyEvents(log)).toEqual([
-      { event: 'uts.oidc.legacy_alg_used', direction: 'inbound', alg, issuer },
+      { event: 'uts.oidc.legacy_alg_used', direction: 'inbound', alg },
     ]);
   });
+
+  it.each([
+    'https://tenant-a.example.com/oidc?tenant=alpha',
+    'https://tenant-b.example.com/nested/issuer?tenant=beta',
+  ])(
+    'logs identical bounded legacy events across distinct tenant issuer %s',
+    async configuredIssuer => {
+      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      const { token, jwks } = await signedWith('ES256', configuredIssuer);
+      const outcome = await verifyExternalOidcJwtDetailed(token, jwks, {
+        issuer: configuredIssuer,
+        audience,
+      });
+      expect(outcome.ok).toBe(true);
+      const events = legacyEvents(log);
+      expect(events).toEqual([
+        { event: 'uts.oidc.legacy_alg_used', direction: 'inbound', alg: 'ES256' },
+      ]);
+      expect(events).not.toContainEqual(expect.objectContaining({ issuer: configuredIssuer }));
+      expect(log.mock.calls.map(([line]) => String(line)).join('\n')).not.toContain(
+        configuredIssuer
+      );
+    }
+  );
 
   it.each(['ML-DSA-87', 'ES384', 'RS384'])('accepts a %s token without the event', async alg => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);

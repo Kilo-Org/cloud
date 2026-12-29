@@ -91,13 +91,17 @@ ensure_summary_header() {
     summary_header_done=1
   fi
 }
+row_display() {
+  local display="${CLOUD_AGENT_ROW_DISPLAY:-$row}"
+  printf '%s' "${display//|/\|}"
+}
 record_part_cancelled() {
   local logical="$1"
   local signal="$2"
   ensure_summary_header
   echo "Cloud Agent logical part ${logical}: cancelled (${signal})"
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-    printf '| cloud-agent-next (%s) | `%s` | cancelled (%s) |\n' "$row" "$logical" "$signal" >> "$GITHUB_STEP_SUMMARY"
+    printf '| cloud-agent-next (%s) | `%s` | cancelled (%s) |\n' "$(row_display)" "$logical" "$signal" >> "$GITHUB_STEP_SUMMARY"
   fi
 }
 record_part_result() {
@@ -107,12 +111,12 @@ record_part_result() {
   if [ "$status" -eq 0 ]; then
     echo "Cloud Agent logical part ${logical}: passed"
     if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-      printf '| cloud-agent-next (%s) | `%s` | passed |\n' "$row" "$logical" >> "$GITHUB_STEP_SUMMARY"
+      printf '| cloud-agent-next (%s) | `%s` | passed |\n' "$(row_display)" "$logical" >> "$GITHUB_STEP_SUMMARY"
     fi
   else
     echo "Cloud Agent logical part ${logical}: failed (exit ${status})"
     if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-      printf '| cloud-agent-next (%s) | `%s` | failed (exit %s) |\n' "$row" "$logical" "$status" >> "$GITHUB_STEP_SUMMARY"
+      printf '| cloud-agent-next (%s) | `%s` | failed (exit %s) |\n' "$(row_display)" "$logical" "$status" >> "$GITHUB_STEP_SUMMARY"
     fi
   fi
 }
@@ -267,7 +271,7 @@ if [ "${#lane_rows[@]}" -eq 2 ] && [ "${CLOUD_AGENT_LANES_ACTIVE:-false}" = "tru
     ensure_summary_header
     if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
       for lane_summary in "${lane_summaries[@]}"; do
-        grep -v '^| Physical job' "$lane_summary" >> "$GITHUB_STEP_SUMMARY" || true
+        grep '^| cloud-agent-next' "$lane_summary" >> "$GITHUB_STEP_SUMMARY" || true
       done
     fi
     recorded=$(sed -n 's/| cloud-agent-next ([^)]*) | .\(workers-[0-9][0-9]*\).*/\1/p' "${lane_summaries[@]}" 2>/dev/null | sort)
@@ -289,12 +293,12 @@ if [ "${#lane_rows[@]}" -eq 2 ] && [ "${CLOUD_AGENT_LANES_ACTIVE:-false}" = "tru
     lane_summaries+=("$lane_summary")
     if command -v setsid >/dev/null 2>&1; then
       ROW="$lane_row" CLOUD_AGENT_LANES_ACTIVE=false \
-        CLOUD_AGENT_VITE_CACHE_SUFFIX="-lane-${lane_index}" \
+        CLOUD_AGENT_VITE_CACHE_SUFFIX="-lane-${lane_index}" CLOUD_AGENT_ROW_DISPLAY="$row" \
         TMPDIR="$lane_tmp" GITHUB_STEP_SUMMARY="$lane_summary" \
         setsid bash "$repo_root/scripts/ci/run-cloud-agent-parts.sh" &
     else
       ROW="$lane_row" CLOUD_AGENT_LANES_ACTIVE=false \
-        CLOUD_AGENT_VITE_CACHE_SUFFIX="-lane-${lane_index}" \
+        CLOUD_AGENT_VITE_CACHE_SUFFIX="-lane-${lane_index}" CLOUD_AGENT_ROW_DISPLAY="$row" \
         TMPDIR="$lane_tmp" GITHUB_STEP_SUMMARY="$lane_summary" \
         bash "$repo_root/scripts/ci/run-cloud-agent-parts.sh" &
     fi
@@ -308,7 +312,7 @@ if [ "${#lane_rows[@]}" -eq 2 ] && [ "${CLOUD_AGENT_LANES_ACTIVE:-false}" = "tru
   ensure_summary_header
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     for lane_summary in "${lane_summaries[@]}"; do
-      grep -v '^| Physical job' "$lane_summary" >> "$GITHUB_STEP_SUMMARY" || true
+      grep '^| cloud-agent-next' "$lane_summary" >> "$GITHUB_STEP_SUMMARY" || true
     done
   fi
   for lane_summary in "${lane_summaries[@]}"; do cat "$lane_summary"; done

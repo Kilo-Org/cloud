@@ -1107,6 +1107,10 @@ test('full expansion is unchanged', () => {
   assert.ok(runner, 'one shared row runner step exists');
   assert.equal(runner.run, 'exec bash scripts/ci/run-cloud-agent-parts.sh');
   assert.equal(runner.env.ROW, '${{ matrix.part }}');
+  assert.equal(runner.env.CLOUD_AGENT_LANES_ACTIVE, "${{ startsWith(runner.name, 'kwf-spot-') }}");
+  const plannerStep = workflow.jobs.changes.steps.find(step => step.id === 'cloud_agent');
+  assert.ok(plannerStep, 'planner step exists');
+  assert.equal(plannerStep.env.CLOUD_AGENT_LANES, "${{ vars.CI_PACK_AGENT_LANES == 'on' }}");
   assert.equal(
     runner.env.TARGETED_FILES,
     '${{ needs.changes.outputs.cloud_agent_next_targeted_files }}'
@@ -1392,6 +1396,7 @@ function lanedRunnerFixture(t) {
       'echo $$ > "$STUB_DIR/pid-$shard"',
       'echo "start $(date +%s%N) suffix=$CLOUD_AGENT_VITE_CACHE_SUFFIX tmpdir=$TMPDIR" >> "$STUB_DIR/log-$shard"',
       'sleep "${STUB_SLEEP:-1}"',
+      'if [ "$shard" = "${STUB_VANISH_SHARD:-}" ]; then rm -f "$GITHUB_STEP_SUMMARY"; mkdir "$GITHUB_STEP_SUMMARY"; fi',
       'echo "end $(date +%s%N)" >> "$STUB_DIR/log-$shard"',
       '[ "$shard" = "${STUB_FAIL_SHARD:-}" ] && exit 3',
       'exit 0',
@@ -1454,6 +1459,18 @@ test('laned runner fails the job when one lane member fails', async t => {
   const summary = readFileSync(f.summary, 'utf8');
   assert.match(summary, /`workers-1` \| passed/);
   assert.match(summary, /`workers-2` \| failed \(exit 3\)/);
+});
+
+test('a lane that exits 0 without a result line fails the job', async t => {
+  const f = lanedRunnerFixture(t);
+  const result = spawnSync('bash', [f.script], {
+    cwd: f.repoRoot,
+    encoding: 'utf8',
+    env: f.env({ STUB_VANISH_SHARD: '2' }),
+    timeout: 60000,
+  });
+  assert.notEqual(result.status, 0, result.stderr);
+  assert.match(result.stderr, /missing terminal results/);
 });
 
 test('laned runner terminates both process groups on cancellation', async t => {

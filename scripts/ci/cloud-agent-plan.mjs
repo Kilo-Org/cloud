@@ -190,13 +190,6 @@ export function isValidCloudAgentRows(rows) {
   return true;
 }
 
-// Keep the selected logical parts as the source of truth and pack them only
-// for execution. Numeric shards of one family share the runner's per-row
-// setup and services, so packing stays inside a family. Longest first, each
-// part joins the fullest row that stays at or under the cap, which keeps the
-// longest row near the cap with as few rows as the cap allows. A single part
-// over the cap runs alone. Packing covers exactly the selected parts, so it
-// never widens a partial selection.
 // Worker rows only: two execution lanes in one physical job. Each lane is
 // capped like a sequential row, so a laned row's wall time is its longest
 // lane. Longest first into the fullest lane that stays under the cap; a
@@ -234,6 +227,13 @@ function packWorkerLanes(members) {
   );
 }
 
+// Keep the selected logical parts as the source of truth and pack them only
+// for execution. Numeric shards of one family share the runner's per-row
+// setup and services, so packing stays inside a family. Longest first, each
+// part joins the fullest row that stays at or under the cap, which keeps the
+// longest row near the cap with as few rows as the cap allows. A single part
+// over the cap runs alone. Packing covers exactly the selected parts, so it
+// never widens a partial selection.
 export function packCloudAgentParts(parts, { lanes = false } = {}) {
   if (!isValidCloudAgentParts(parts)) return [];
   const selected = new Set(parts);

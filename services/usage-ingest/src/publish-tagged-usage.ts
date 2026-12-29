@@ -9,6 +9,12 @@ import { logSafely, queueMetrics } from './diagnostics';
 import { authorizePublish, type PublishAuthFields } from './publish-auth';
 import { errorName, errorResponse, readBoundedJsonBody } from './publish-body';
 import type { Env } from './publish-usage';
+import {
+  parseTraceContext,
+  toQueueTraceCarrier,
+  type QueueTraceCarrier,
+  type TraceContext,
+} from './trace';
 
 type TaggedUsageQueueMessage =
   | EnkryptUsageQueueMessage
@@ -32,16 +38,19 @@ async function enqueueTaggedUsage(
   env: Env,
   message: TaggedUsageQueueMessage,
   entryAtMs: number,
-  auth: PublishAuthFields
+  auth: PublishAuthFields,
+  trace: TraceContext | undefined
 ): Promise<Response> {
   const usageId =
     message.kind === 'enkrypt_usage_batch' ? message.record.records[0].id : message.record.id;
   const kindFields = { usage_kind: message.kind };
+  const traceFields = trace === undefined ? {} : { trace_id: trace.traceId };
   const beforeSendAtMs = Date.now();
   logSafely('info', () => ({
     event: 'usage_ingest_enqueue_start',
     usage_id: usageId,
     ...kindFields,
+    ...traceFields,
     publisher_entry_at_ms: entryAtMs,
     before_send_at_ms: beforeSendAtMs,
     ...auth,
@@ -50,7 +59,11 @@ async function enqueueTaggedUsage(
   let response: unknown;
   try {
     const queue = env.USAGE_INGEST_ENKRYPT_QUEUE;
-    response = await queue.send(message, { contentType: 'json' });
+    const envelope = {
+      ...message,
+      ...toQueueTraceCarrier(trace),
+    } as TaggedUsageQueueMessage & QueueTraceCarrier;
+    response = await queue.send(envelope, { contentType: 'json' });
   } catch (error) {
     // The send may still have enqueued. The 503 lets the producer resend the same usage id,
     // which the writer for that kind deduplicates.
@@ -58,6 +71,7 @@ async function enqueueTaggedUsage(
       event: 'usage_ingest_enqueue',
       usage_id: usageId,
       ...kindFields,
+      ...traceFields,
       outcome: 'unavailable',
       error_name: errorName(error),
       after_send_at_ms: Date.now(),
@@ -69,6 +83,7 @@ async function enqueueTaggedUsage(
     event: 'usage_ingest_enqueue',
     usage_id: usageId,
     ...kindFields,
+    ...traceFields,
     outcome: 'accepted',
     publisher_entry_at_ms: entryAtMs,
     before_send_at_ms: beforeSendAtMs,
@@ -94,10 +109,13 @@ export async function handlePublishTaggedUsage<Message extends TaggedUsageQueueM
   const auth = await authorizePublish(request, env, ingress.path, ctx);
   if (auth instanceof Response) return auth;
 
+  const trace = parseTraceContext(request.headers);
+  const traceFields = trace === undefined ? {} : { trace_id: trace.traceId };
   const logRejected = (category: string, details: object = {}) =>
     logSafely('warn', () => ({
       event: 'usage_ingest_rejected',
       usage_kind: ingress.kind,
+      ...traceFields,
       category,
       ...details,
     }));
@@ -109,5 +127,5 @@ export async function handlePublishTaggedUsage<Message extends TaggedUsageQueueM
     return errorResponse('Invalid usage payload', 400);
   }
 
-  return enqueueTaggedUsage(env, parsed.message, entryAtMs, auth);
+  return enqueueTaggedUsage(env, parsed.message, entryAtMs, auth, trace);
 }

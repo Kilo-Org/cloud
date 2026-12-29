@@ -898,6 +898,27 @@ test('a complete seed bypasses the archive restore on fast slots and borrowed no
         false,
         `${runner} ${event}: valid seed must skip the archive restore`
       );
+      const driftContext = ciJobContext({
+        runner,
+        event,
+        github: context.github,
+        steps: {
+          warm_store: { outputs: { path: '/warm', populated: 'false' } },
+          pnpm_seed: {
+            outputs: {
+              source: 'seed',
+              reason: 'key-differs-overlay',
+              path: '/run/kwf-seed/store',
+              seed_key: 'k2',
+            },
+          },
+        },
+      });
+      assert.equal(
+        evaluateStepCondition(restore.if, driftContext),
+        false,
+        `${runner} ${event}: key-drift seed overlay must skip the archive restore`
+      );
       const legacyContext = ciJobContext({
         runner,
         event,

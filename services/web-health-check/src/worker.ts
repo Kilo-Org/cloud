@@ -58,6 +58,16 @@ function mintFailure(error: unknown): 'sts_denied' | 'sts_unavailable' | 'sts_er
   return error.reason === 'denied' ? 'sts_denied' : 'sts_unavailable';
 }
 
+/**
+ * Why a fetch failed, from a closed set. Never the error's message or cause.
+ */
+function fetchFailure(error: unknown): 'timeout' | 'network_error' | 'fetch_error' {
+  if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
+    return 'timeout';
+  }
+  return error instanceof TypeError ? 'network_error' : 'fetch_error';
+}
+
 /** Probes one endpoint and reports its own outcome; a failure never stops the other probes. */
 async function probe(
   env: Env,
@@ -86,7 +96,13 @@ async function probe(
             stage,
             reason: mintFailure(error),
           }
-        : { event: 'web_health_probe', probe: name, outcome: 'probe_error', stage };
+        : {
+            event: 'web_health_probe',
+            probe: name,
+            outcome: 'probe_error',
+            stage,
+            reason: fetchFailure(error),
+          };
     console.log(JSON.stringify(fields));
     return 'probe_error';
   }

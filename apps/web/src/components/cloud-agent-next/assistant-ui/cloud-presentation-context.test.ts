@@ -1,6 +1,8 @@
 import type { MessagePartState } from '@assistant-ui/react';
 import type { Part } from '../types';
+import { fixtureAssistant, fixtureText } from './__fixtures__/transcript';
 import { findCloudPartPresentation } from './cloud-presentation-context';
+import { createCloudMessageProjector } from './message-projection';
 import type { CloudMessagePresentation, CloudPartPresentation } from './presentation-types';
 
 function textLookup(id: string): MessagePartState {
@@ -108,5 +110,34 @@ describe('findCloudPartPresentation', () => {
       findCloudPartPresentation(presentation, toolLookup(`tool-${index}`));
     }
     expect(elementReads).toBe(readsAfterFirstPass);
+  });
+
+  it('updates replaced tail lookups without stale entries or mutating earlier snapshots', () => {
+    const project = createCloudMessageProjector();
+    const prefix = fixtureText('prefix', 'Prefix');
+    const firstTail = fixtureText('tail', 'First');
+    const first = project({
+      messages: [fixtureAssistant('assistant-1', [prefix, firstTail])],
+      isStreaming: true,
+    })[0];
+    const firstParts = first.presentation.parts;
+    expect(firstParts).toHaveLength(2);
+
+    const secondTail = fixtureText('tail', 'Second');
+    const second = project({
+      messages: [fixtureAssistant('assistant-1', [prefix, secondTail])],
+      isStreaming: true,
+    })[0];
+    const secondParts = second.presentation.parts;
+    expect(secondParts[0]).toBe(firstParts[0]);
+    expect(secondParts[1]).not.toBe(firstParts[1]);
+
+    expect(findCloudPartPresentation(second.presentation, textLookup('tail'))).toBe(secondParts[1]);
+    expect(findCloudPartPresentation(second.presentation, textLookup('prefix'))).toBe(
+      firstParts[0]
+    );
+    expect(findCloudPartPresentation(first.presentation, textLookup('tail'))).toBe(firstParts[1]);
+    expect(firstParts[1]?.source).toBe(firstTail);
+    expect(secondParts[1]?.source).toBe(secondTail);
   });
 });

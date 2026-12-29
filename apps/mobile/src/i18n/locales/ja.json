@@ -1122,6 +1122,7 @@
       "disconnectFailed": "Bitbucketの接続を解除できませんでした。もう一度お試しください。"
     },
     "repoExcludedBranches": {
+      "repositoryLimit": "最大{{max}}件のリポジトリでブランチをスキップできます。",
       "title": "リポジトリごとのスキップ対象ベースブランチ",
       "description": "そのリポジトリのみでベースブランチをスキップするには、リポジトリを選択してください。",
       "hint": "Code Reviewerは、このリポジトリでこれらのブランチからのプルリクエストを自動的にレビューしません。ブランチ名は完全一致で、大文字と小文字が区別されます。",
@@ -5039,7 +5040,24 @@
     "unattributed": "未帰属",
     "activeUsers": "アクティブユーザー",
     "activeBots": "アクティブボット",
-    "activeBotsCount_other": "+ {{displayCount}}ボット"
+    "activeBotsCount_other": "+ {{displayCount}}ボット",
+    "featureAdoption": {
+      "title": "機能の採用状況",
+      "description": "組織のどの機能が設定されているか、または使用されているかを確認します。",
+      "featuresAdopted": "採用済みの機能",
+      "progressA11y": "機能の{{percent}}%が採用済み",
+      "emptyTitle": "機能の採用データはまだありません",
+      "emptyDescription": "組織がEnterprise機能を設定または使用すると、採用の詳細が表示されます。",
+      "notEnabled": "有効になっていません",
+      "notUsed": "未使用",
+      "sourceControlTitle": "ソース管理",
+      "sourceControlDescription": "GitHubまたはGitLabを接続して、リポジトリと開発ワークフローをKiloに取り込みます。",
+      "codeReviewerDescription": "プルリクエストまたはマージリクエストでAI支援レビューを実行します。",
+      "securityAgentDescription": "リポジトリを監視して、Security Findingsと修復の機会を検出します。",
+      "teamWorkflowTitle": "チームワークフロー",
+      "teamWorkflowDescription": "Slack、Discord、またはLinearを接続して、Kiloをチームのワークフローに組み込みます。",
+      "cloudAgentDescription": "組織の開発作業のためにCloud Agentセッションを開始します。"
+    }
   },
   "integrations": {
     "title": "連携",

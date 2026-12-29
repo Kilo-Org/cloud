@@ -26,6 +26,7 @@ import {
   decideRepositoryExcludedBranchAdd,
   type ExcludedBranchAddError,
   MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY,
+  MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES,
 } from '@/lib/code-reviewer-excluded-branches';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
@@ -215,6 +216,7 @@ export function RepositoryExcludedBranchesSheet({
   onRetry,
   disabled = false,
   saving = false,
+  saveError = null,
   onSave,
   onClose,
 }: Readonly<{
@@ -226,6 +228,7 @@ export function RepositoryExcludedBranchesSheet({
   onRetry?: () => void;
   disabled?: boolean;
   saving?: boolean;
+  saveError?: 'limit' | null;
   onSave: (branches: string[]) => void;
   onClose: () => void;
 }>) {
@@ -255,6 +258,16 @@ export function RepositoryExcludedBranchesSheet({
         automaticallyAdjustKeyboardInsets
         keyboardShouldPersistTaps="handled"
       >
+        <AccessibleStatus
+          message={
+            saveError === 'limit'
+              ? t('codeReviewer.repoExcludedBranches.repositoryLimit', {
+                  max: MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES,
+                })
+              : null
+          }
+          className="mb-3 text-xs"
+        />
         <RepositoryExcludedBranchesBody
           branches={draft}
           loading={loading}

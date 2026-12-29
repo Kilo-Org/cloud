@@ -113,7 +113,8 @@ function addButton(renderer: TestRenderer.ReactTestRenderer) {
 }
 
 function statusMessage(renderer: TestRenderer.ReactTestRenderer) {
-  return nodes(renderer, 'AccessibleStatus')[0]?.props.message ?? null;
+  const statuses = nodes(renderer, 'AccessibleStatus');
+  return statuses.find(node => node.props.message != null)?.props.message ?? null;
 }
 
 function removeControl(renderer: TestRenderer.ReactTestRenderer, branch: string) {

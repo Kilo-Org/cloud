@@ -1689,6 +1689,7 @@
       "disconnectFailed": "An kasa cire haɗin Bitbucket. Sake gwadawa."
     },
     "repoExcludedBranches": {
+      "repositoryLimit": "Kana iya tsallake rassa a ma'ajiyoyi har zuwa {{max}}.",
       "title": "Rassan tushe da aka tsallake ga kowane ma'ajiya",
       "description": "Zaɓi ma'ajiya don tsallake rassan tushe a gare ta kawai.",
       "hint": "Mai bitar lambar shiri ba zai yi bitar buƙatun ja (PR) daga waɗannan rassa ba a wannan ma'ajiyar. Sunaye daidai ne kuma ana bambanta manyan da ƙananan baƙaƙe.",
@@ -5128,7 +5129,24 @@
     "activeUsers": "Masu amfani masu aiki",
     "activeBots": "Robots masu aiki",
     "activeBotsCount_one": "+ {{displayCount}} robot",
-    "activeBotsCount_other": "+ {{displayCount}} robots"
+    "activeBotsCount_other": "+ {{displayCount}} robots",
+    "featureAdoption": {
+      "title": "Karɓar fasaloli",
+      "description": "Duba waɗanne fasalolin ƙungiya aka saita ko aka yi amfani da su.",
+      "featuresAdopted": "fasalolin da aka karɓa",
+      "progressA11y": "{{percent}}% na fasalolin da aka karɓa",
+      "emptyTitle": "Babu bayanan karɓar fasali tukuna",
+      "emptyDescription": "Bayanan karɓuwa suna bayyana da zarar ƙungiyar ta saita ko ta yi amfani da fasalin Enterprise.",
+      "notEnabled": "Ba a kunna ba",
+      "notUsed": "Ba a yi amfani da shi ba",
+      "sourceControlTitle": "Sarrafa masomi",
+      "sourceControlDescription": "Haɗa GitHub ko GitLab don kawo wuraren ajiya da tsarin haɓakawa cikin Kilo.",
+      "codeReviewerDescription": "Gudanar da bita da AI ke taimakawa a kan buƙatun ja ko buƙatun haɗawa.",
+      "securityAgentDescription": "Saka idanu kan wuraren ajiya don Abubuwan Gano Tsaro da damar gyara.",
+      "teamWorkflowTitle": "Tsarin aikin ƙungiya",
+      "teamWorkflowDescription": "Haɗa Slack, Discord, ko Linear don kawo Kilo cikin tsarin aikin ƙungiyarku.",
+      "cloudAgentDescription": "Fara zaman Wakilin Girgije don aikin haɓakawa na ƙungiya."
+    }
   },
   "integrations": {
     "title": "Haɗe-haɗe",

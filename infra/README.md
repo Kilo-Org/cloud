@@ -25,6 +25,14 @@ Declarative infrastructure-as-code for Kilo-Org/cloud platform resources using [
 | Database schema & RLS | Drizzle migrations (`packages/db/src/migrations/`) | Never manage tables, schemas, or RLS in OpenTofu |
 | Worker deploys & bindings | `services/*/wrangler.jsonc` + `.github/workflows/deploy-workers.yml` | OpenTofu owns backing resources (D1, R2, KV, Queues, Hyperdrive), not Worker script uploads |
 
+## Envelope encryption (`infra/gcp`)
+
+`kms.tf` declares the `kilo-envelopes` ring and its five keys. `kms_iam.tf` declares
+individual grants, not whole policies. Daily drift checks cover these resources,
+but do not detect additional grants or inherited access. Use the
+[read-only permission check](../docs/security/gcp-cloud-kms-migration.md#3-verification)
+to test what each service account can actually do.
+
 ## Vercel root (`infra/vercel`)
 
 The root declares five projects with their crons, rolling releases, analytics and domains, plus the team settings. `infra-apply.yml` signs in without a stored key: it exchanges the job's GitHub OIDC token through one Vercel OIDC policy.
@@ -56,7 +64,7 @@ The schedule deliberately has no deduplication: while any root is not clean or t
 
 ## Change a Cloudflare setting
 
-**Off until the infrastructure owner approves using the creation token for settings.** Creation is unchanged.
+A settings run uses the same 15-minute token and the same approval as a creation run. To switch settings off, set `SETTINGS_ENABLED` to `'false'` in `.github/workflows/infra-self-serve-apply.yml`; creation is not affected.
 
 Only databases in `infra/cloudflare_d1.tf` and queues in `infra/cloudflare_queues.tf` are covered. For changes to resources created through `infra/self-serve`, ask an infrastructure owner.
 

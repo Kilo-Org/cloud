@@ -1689,6 +1689,7 @@
       "disconnectFailed": "Bitbucket-yhteyttä ei voitu katkaista. Yritä uudelleen."
     },
     "repoExcludedBranches": {
+      "repositoryLimit": "Voit ohittaa haarat enintään {{max}} koodivarastossa.",
       "title": "Koodivarastokohtaisesti ohitetut perushaarat",
       "description": "Valitse koodivarasto, jotta voit ohittaa perushaarat vain kyseisessä koodivarastossa.",
       "hint": "Koodikatselmoija ei katselmoi automaattisesti näistä haaroista tulevia vetopyyntöjä tässä koodivarastossa. Nimet ovat tarkkoja ja kirjainkoko huomioidaan.",
@@ -5128,7 +5129,24 @@
     "activeUsers": "Aktiiviset käyttäjät",
     "activeBots": "Aktiiviset botit",
     "activeBotsCount_one": "+ {{displayCount}} botti",
-    "activeBotsCount_other": "+ {{displayCount}} bottia"
+    "activeBotsCount_other": "+ {{displayCount}} bottia",
+    "featureAdoption": {
+      "title": "Ominaisuuksien käyttöönotto",
+      "description": "Katso, mitkä organisaation ominaisuudet on määritetty tai joita on käytetty.",
+      "featuresAdopted": "ominaisuutta käyttöönotettu",
+      "progressA11y": "{{percent}}% ominaisuuksista käyttöönotettu",
+      "emptyTitle": "Ei vielä ominaisuuksien käyttöönottotietoja",
+      "emptyDescription": "Käyttöönottotiedot näkyvät, kun organisaatio määrittää tai käyttää Enterprise-ominaisuutta.",
+      "notEnabled": "Ei otettu käyttöön",
+      "notUsed": "Ei käytetty",
+      "sourceControlTitle": "Lähdekoodin hallinta",
+      "sourceControlDescription": "Yhdistä GitHub tai GitLab tuodaksesi tietovarastot ja kehitystyönkulut Kiloon.",
+      "codeReviewerDescription": "Suorita tekoälyn avustamia katselmointeja pull- tai merge-pyyntöihin.",
+      "securityAgentDescription": "Seuraa tietovarastoja tietoturvalöydösten ja korjausmahdollisuuksien varalta.",
+      "teamWorkflowTitle": "Tiimin työnkulku",
+      "teamWorkflowDescription": "Yhdistä Slack, Discord tai Linear tuodaksesi Kilon tiimisi työnkulkuun.",
+      "cloudAgentDescription": "Aloita Cloud Agent -istunto organisaation kehitystyötä varten."
+    }
   },
   "integrations": {
     "title": "Integraatiot",

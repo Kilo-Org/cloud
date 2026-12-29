@@ -1689,6 +1689,7 @@
       "disconnectFailed": "Hindi ma-idiskonekta ang Bitbucket. Subukan muli."
     },
     "repoExcludedBranches": {
+      "repositoryLimit": "Maaari mong laktawan ang mga branch para sa hanggang {{max}} repository.",
       "title": "Mga nilaktawang base branch bawat repository",
       "description": "Pumili ng repository para laktawan ang mga base branch para dito lang.",
       "hint": "Hindi awtomatikong susuriin ng Tagasuri ng code ang mga pull request mula sa mga branch na ito sa repository na ito. Eksakto ang mga pangalan at case-sensitive.",
@@ -5128,7 +5129,24 @@
     "activeUsers": "Mga aktibong user",
     "activeBots": "Mga aktibong bot",
     "activeBotsCount_one": "+ {{displayCount}} na bot",
-    "activeBotsCount_other": "+ {{displayCount}} mga bot"
+    "activeBotsCount_other": "+ {{displayCount}} mga bot",
+    "featureAdoption": {
+      "title": "Pag-ampon ng feature",
+      "description": "Tingnan kung aling mga feature ng organisasyon ang na-configure o nagamit na.",
+      "featuresAdopted": "mga feature na inampon",
+      "progressA11y": "{{percent}}% ng mga feature na inampon",
+      "emptyTitle": "Wala pang data sa pag-ampon ng feature",
+      "emptyDescription": "Lalabas ang mga detalye ng pag-ampon kapag nag-configure o gumamit ang organisasyon ng isang Enterprise feature.",
+      "notEnabled": "Hindi pinagana",
+      "notUsed": "Hindi ginamit",
+      "sourceControlTitle": "Kontrol ng source",
+      "sourceControlDescription": "Ikonekta ang GitHub o GitLab upang dalhin ang mga repository at mga development workflow sa Kilo.",
+      "codeReviewerDescription": "Patakbuhin ang mga review na tinutulungan ng AI sa mga pull request o merge request.",
+      "securityAgentDescription": "Subaybayan ang mga repository para sa Security Findings at mga oportunidad sa remediation.",
+      "teamWorkflowTitle": "Daloy ng trabaho ng team",
+      "teamWorkflowDescription": "Ikonekta ang Slack, Discord, o Linear upang dalhin ang Kilo sa daloy ng trabaho ng team mo.",
+      "cloudAgentDescription": "Simulan ang isang session ng Cloud Agent para sa trabaho sa development ng organisasyon."
+    }
   },
   "integrations": {
     "title": "Mga Integration",

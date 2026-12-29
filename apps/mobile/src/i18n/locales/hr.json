@@ -1720,6 +1720,7 @@
       "disconnectFailed": "Nije moguće prekinuti vezu s Bitbucketom. Pokušaj ponovno."
     },
     "repoExcludedBranches": {
+      "repositoryLimit": "Možeš preskočiti grane za najviše {{max}} repozitorija.",
       "title": "Preskočene osnovne grane po repozitoriju",
       "description": "Odaberi repozitorij da bi se osnovne grane preskočile samo u njemu.",
       "hint": "Code Reviewer neće automatski pregledavati PR-ove s ovih grana u ovom repozitoriju. Nazivi moraju biti točno napisani i razlikuju velika i mala slova.",
@@ -5224,7 +5225,24 @@
     "activeBots": "Aktivni botovi",
     "activeBotsCount_one": "+{{displayCount}} bot",
     "activeBotsCount_few": "+{{displayCount}} bota",
-    "activeBotsCount_other": "+{{displayCount}} botova"
+    "activeBotsCount_other": "+{{displayCount}} botova",
+    "featureAdoption": {
+      "title": "Usvajanje značajki",
+      "description": "Pogledajte koje su značajke organizacije konfigurirane ili su korištene.",
+      "featuresAdopted": "usvojenih značajki",
+      "progressA11y": "{{percent}} % usvojenih značajki",
+      "emptyTitle": "Još nema podataka o usvajanju značajki",
+      "emptyDescription": "Detalji usvajanja pojavljuju se nakon što organizacija konfigurira ili upotrijebi Enterprise značajku.",
+      "notEnabled": "Nije omogućena",
+      "notUsed": "Nije korištena",
+      "sourceControlTitle": "Kontrola izvornog koda",
+      "sourceControlDescription": "Povežite GitHub ili GitLab kako biste repozitorije i razvojne radne tokove unijeli u Kilo.",
+      "codeReviewerDescription": "Pokrenite AI-potpomognute recenzije pull zahtjeva ili merge zahtjeva.",
+      "securityAgentDescription": "Nadzirite repozitorije za Security Findings i mogućnosti otklanjanja.",
+      "teamWorkflowTitle": "Timski radni tok",
+      "teamWorkflowDescription": "Povežite Slack, Discord ili Linear kako biste Kilo unijeli u svoj timski radni tok.",
+      "cloudAgentDescription": "Pokrenite sesiju Cloud Agent za razvojni rad organizacije."
+    }
   },
   "integrations": {
     "title": "Integracije",

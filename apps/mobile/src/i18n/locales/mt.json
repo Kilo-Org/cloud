@@ -1782,6 +1782,7 @@
       "disconnectFailed": "Ma setgħetx tiġi skonnettjata Bitbucket. Erġa' pprova."
     },
     "repoExcludedBranches": {
+      "repositoryLimit": "Tista' taqbeż il-fergħat għal sa {{max}} repożitorji.",
       "title": "Fergħat bażi maqbżin għal kull repożitorju",
       "description": "Agħżel repożitorju biex taqbeż fergħat bażi għalih biss.",
       "hint": "Ir-Reviżur tal-kodiċi mhux se jirrevedi awtomatikament talbiet pull minn dawn il-fergħat f'dan ir-repożitorju. L-ismijiet huma eżatti u sensittivi għall-każ.",
@@ -5416,7 +5417,24 @@
     "activeBotsCount_two": "+ {{displayCount}} botijiet",
     "activeBotsCount_few": "+ {{displayCount}} botijiet",
     "activeBotsCount_many": "+ {{displayCount}} bot",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "featureAdoption": {
+      "title": "Adozzjoni tal-funzjonijiet",
+      "description": "Ara liema funzjonijiet tal-organizzazzjoni huma kkonfigurati jew ġew użati.",
+      "featuresAdopted": "funzjonijiet adottati",
+      "progressA11y": "{{percent}}% tal-funzjonijiet adottati",
+      "emptyTitle": "Għad m'hemm l-ebda data dwar l-adozzjoni tal-funzjonijiet",
+      "emptyDescription": "Id-dettalji tal-adozzjoni jidhru ladarba l-organizzazzjoni tikkonfigura jew tuża funzjoni Enterprise.",
+      "notEnabled": "Mhux attivat",
+      "notUsed": "Mhux użat",
+      "sourceControlTitle": "Kontroll tas-sors",
+      "sourceControlDescription": "Qabbad GitHub jew GitLab biex iġġib repożitorji u flussi tax-xogħol tal-iżvilupp f'Kilo.",
+      "codeReviewerDescription": "Mexxi reviżjonijiet assistiti mill-AI fuq pull requests jew merge requests.",
+      "securityAgentDescription": "Monitera r-repożitorji għal Security Findings u opportunitajiet ta' rimedju.",
+      "teamWorkflowTitle": "Fluss tax-xogħol tat-tim",
+      "teamWorkflowDescription": "Qabbad Slack, Discord, jew Linear biex iġġib Kilo fil-fluss tax-xogħol tat-tim tiegħek.",
+      "cloudAgentDescription": "Ibda sessjoni ta' Cloud Agent għax-xogħol ta' żvilupp tal-organizzazzjoni."
+    }
   },
   "integrations": {
     "title": "Integrazzjonijiet",

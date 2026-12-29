@@ -1,5 +1,5 @@
 'use client';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
@@ -54,7 +54,7 @@ export function UsageTableBase({
   const [sort, setSort] = useState<{ key: string; direction: SortDirection } | null>(
     defaultSort ?? null
   );
-  const [scrollRegionElement, setScrollRegionElement] = useState<HTMLDivElement | null>(null);
+  const scrollRegionRef = useRef<HTMLDivElement | null>(null);
   const [hasHorizontalOverflow, setHasHorizontalOverflow] = useState(false);
 
   const getRowKey = (row: UsageTableRow, index: number) => {
@@ -98,7 +98,7 @@ export function UsageTableBase({
   }, [data, sortable, sort, columnByKey]);
 
   useEffect(() => {
-    const region = scrollRegionElement;
+    const region = scrollRegionRef.current;
     if (!region) return;
     let frame: number | null = null;
 
@@ -140,7 +140,7 @@ export function UsageTableBase({
       observer.disconnect();
       cancelPendingMeasure();
     };
-  }, [scrollRegionElement, columns, sortedData, loading]);
+  }, [columns, sortedData, loading]);
 
   const renderSortIcon = (columnKey: string, columnSortable: boolean) => {
     if (!sortable || !columnSortable) return null;
@@ -174,7 +174,7 @@ export function UsageTableBase({
           </p>
         )}
         <div
-          ref={setScrollRegionElement}
+          ref={scrollRegionRef}
           className="focus-visible:ring-brand-primary/60 overflow-x-auto rounded-b-lg focus-visible:ring-2 focus-visible:outline-none"
           role="region"
           aria-label={`${title} table`}

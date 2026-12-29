@@ -1751,6 +1751,7 @@
       "disconnectFailed": "Не ўдалося адключыць Bitbucket. Паспрабуйце яшчэ раз."
     },
     "repoExcludedBranches": {
+      "repositoryLimit": "Вы можаце прапусціць галіны не больш чым для {{max}} рэпазіторыяў.",
       "title": "Прапушчаныя базавыя галіны для кожнага рэпазіторыя",
       "description": "Выберыце рэпазіторый, каб прапусціць базавыя галіны толькі для яго.",
       "hint": "Праверка кода не будзе аўтаматычна правяраць PR з гэтых галін у гэтым рэпазіторыі. Назвы павінны супадаць дакладна, з улікам рэгістра.",
@@ -5320,7 +5321,24 @@
     "activeBotsCount_one": "+ {{displayCount}} бот",
     "activeBotsCount_few": "+ {{displayCount}} боты",
     "activeBotsCount_many": "+ {{displayCount}} ботаў",
-    "activeBotsCount_other": "+ {{displayCount}} бота"
+    "activeBotsCount_other": "+ {{displayCount}} бота",
+    "featureAdoption": {
+      "title": "Асваенне функцый",
+      "description": "Паглядзіце, якія функцыі арганізацыі настроены або ўжо выкарыстоўваліся.",
+      "featuresAdopted": "асвоена функцый",
+      "progressA11y": "{{percent}}% функцый асвоена",
+      "emptyTitle": "Даных пра асваенне функцый пакуль няма",
+      "emptyDescription": "Падрабязнасці асваення з'явяцца пасля таго, як арганізацыя настроіць або выкарыстае функцыю Enterprise.",
+      "notEnabled": "Не ўключана",
+      "notUsed": "Не выкарыстоўвалася",
+      "sourceControlTitle": "Кантроль версій",
+      "sourceControlDescription": "Падключыце GitHub або GitLab, каб дадаць рэпазіторыі і працэсы распрацоўкі ў Kilo.",
+      "codeReviewerDescription": "Запускайце рэцэнзіі з дапамогай AI для pull-запытаў або merge-запытаў.",
+      "securityAgentDescription": "Сачыце за рэпазіторыямі на прадмет Security Findings і магчымасцей іх выпраўлення.",
+      "teamWorkflowTitle": "Працэс каманды",
+      "teamWorkflowDescription": "Падключыце Slack, Discord або Linear, каб дадаць Kilo у працэс вашай каманды.",
+      "cloudAgentDescription": "Запусціце сесію Cloud Agent для працы над распрацоўкай арганізацыі."
+    }
   },
   "integrations": {
     "title": "Інтэграцыі",

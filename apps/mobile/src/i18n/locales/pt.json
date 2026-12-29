@@ -1751,6 +1751,7 @@
       "disconnectFailed": "Não foi possível desligar o Bitbucket. Tenta novamente."
     },
     "repoExcludedBranches": {
+      "repositoryLimit": "Podes ignorar ramos em até {{max}} repositórios.",
       "title": "Ramos base ignorados por repositório",
       "description": "Escolhe um repositório para ignorar ramos de base apenas nesse repositório.",
       "hint": "O Revisor de código não vai rever automaticamente pull requests destes ramos neste repositório. Os nomes são exatos e sensíveis a maiúsculas e minúsculas.",
@@ -5320,7 +5321,24 @@
     "activeBotsCount_one": "+ {{displayCount}} bot ativo",
     "activeBotsCount_many": "+ {{displayCount}} bots ativos",
     "activeBotsCount_other": "+ {{displayCount}} bots ativos",
-    "activeBotsCount_zero": "+ {{displayCount}} bots ativos"
+    "activeBotsCount_zero": "+ {{displayCount}} bots ativos",
+    "featureAdoption": {
+      "title": "Adoção de funcionalidades",
+      "description": "Veja quais funcionalidades da organização estão configuradas ou foram utilizadas.",
+      "featuresAdopted": "funcionalidades adotadas",
+      "progressA11y": "{{percent}}% das funcionalidades adotadas",
+      "emptyTitle": "Ainda não há dados de adoção de funcionalidades",
+      "emptyDescription": "Os detalhes de adoção aparecem quando a organização configura ou utiliza uma funcionalidade Enterprise.",
+      "notEnabled": "Não ativada",
+      "notUsed": "Não utilizada",
+      "sourceControlTitle": "Controlo de código-fonte",
+      "sourceControlDescription": "Ligue o GitHub ou o GitLab para trazer repositórios e fluxos de trabalho de desenvolvimento para o Kilo.",
+      "codeReviewerDescription": "Execute revisões assistidas por IA em pull requests ou merge requests.",
+      "securityAgentDescription": "Monitorize repositórios para detetar constatações de segurança e oportunidades de remediação.",
+      "teamWorkflowTitle": "Fluxo de trabalho da equipa",
+      "teamWorkflowDescription": "Ligue o Slack, o Discord ou o Linear para trazer o Kilo para o fluxo de trabalho da sua equipa.",
+      "cloudAgentDescription": "Inicie uma sessão do Cloud Agent para trabalho de desenvolvimento da organização."
+    }
   },
   "integrations": {
     "title": "Integrações",

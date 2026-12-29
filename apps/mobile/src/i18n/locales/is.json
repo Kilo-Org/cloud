@@ -1689,6 +1689,7 @@
       "disconnectFailed": "Ekki tókst að aftengja Bitbucket. Reyndu aftur."
     },
     "repoExcludedBranches": {
+      "repositoryLimit": "Þú getur sleppt greinum fyrir allt að {{max}} geymslur.",
       "title": "Sleppt grunngreinar fyrir hverja geymslu",
       "description": "Veldu geymslu til að sleppa grunngreinum eingöngu fyrir hana.",
       "hint": "Kóðarýni yfirfer ekki sjálfkrafa PR-beiðnir frá þessum greinum í þessari geymslu. Heitin eru nákvæm og háð há- og lágstöfum.",
@@ -5128,7 +5129,24 @@
     "activeUsers": "Virkir notendur",
     "activeBots": "Virkir bótar",
     "activeBotsCount_one": "+ {{displayCount}} bót",
-    "activeBotsCount_other": "+ {{displayCount}} bótar"
+    "activeBotsCount_other": "+ {{displayCount}} bótar",
+    "featureAdoption": {
+      "title": "Innleiðing eiginleika",
+      "description": "Sjáðu hvaða eiginleikar fyrirtækisins eru stilltir eða hafa verið notaðir.",
+      "featuresAdopted": "eiginleikar innleiddir",
+      "progressA11y": "{{percent}}% af eiginleikum innleiddir",
+      "emptyTitle": "Engin gögn um innleiðingu eiginleika enn",
+      "emptyDescription": "Upplýsingar um innleiðingu birtast þegar fyrirtækið stillir eða notar Enterprise-eiginleika.",
+      "notEnabled": "Ekki virkjaður",
+      "notUsed": "Ekki notaður",
+      "sourceControlTitle": "Stjórnun frumkóða",
+      "sourceControlDescription": "Tengdu GitHub eða GitLab til að færa geymslur og þróunarflæði inn í Kilo.",
+      "codeReviewerDescription": "Keyrðu kóðarýni með aðstoð gervigreindar á pull-beiðnum eða merge-beiðnum.",
+      "securityAgentDescription": "Fylgstu með geymslum fyrir öryggisvandamálum og tækifærum til úrbóta.",
+      "teamWorkflowTitle": "Teymisvinnuflæði",
+      "teamWorkflowDescription": "Tengdu Slack, Discord eða Linear til að færa Kilo inn í vinnuflæði teymisins þíns.",
+      "cloudAgentDescription": "Byrjaðu lotu Cloud Agent fyrir þróunarvinnu fyrirtækisins."
+    }
   },
   "integrations": {
     "title": "Samþættingar",

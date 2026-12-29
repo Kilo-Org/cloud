@@ -1127,6 +1127,7 @@
       "disconnectFailed": "Bitbucket konnte nicht getrennt werden. Versuche es erneut."
     },
     "repoExcludedBranches": {
+      "repositoryLimit": "Du kannst Branches für bis zu {{max}} Repositories überspringen.",
       "title": "Übersprungene Basis-Branches pro Repository",
       "description": "Wähle ein Repository aus, um Basis-Branches nur für dieses zu überspringen.",
       "hint": "Code Reviewer prüft Pull Requests von diesen Branches in diesem Repository nicht automatisch. Namen müssen exakt sein, und die Groß-/Kleinschreibung wird unterschieden.",
@@ -5128,7 +5129,24 @@
     "activeUsers": "Aktive Nutzer",
     "activeBots": "Aktive Bots",
     "activeBotsCount_one": "+ {{displayCount}} Bot",
-    "activeBotsCount_other": "+ {{displayCount}} Bots"
+    "activeBotsCount_other": "+ {{displayCount}} Bots",
+    "featureAdoption": {
+      "title": "Funktionsadoption",
+      "description": "Sieh dir an, welche Organisationsfunktionen konfiguriert sind oder verwendet wurden.",
+      "featuresAdopted": "übernommene Funktionen",
+      "progressA11y": "{{percent}} % der Funktionen übernommen",
+      "emptyTitle": "Noch keine Daten zur Funktionsadoption",
+      "emptyDescription": "Adoptionsdetails erscheinen, sobald die Organisation eine Enterprise-Funktion konfiguriert oder verwendet.",
+      "notEnabled": "Nicht aktiviert",
+      "notUsed": "Nicht verwendet",
+      "sourceControlTitle": "Quellcodeverwaltung",
+      "sourceControlDescription": "Verbinde GitHub oder GitLab, um Repositorys und Entwicklungsworkflows in Kilo zu integrieren.",
+      "codeReviewerDescription": "Führe KI-gestützte Reviews für Pull Requests oder Merge Requests durch.",
+      "securityAgentDescription": "Überwache Repositorys auf Sicherheitsbefunde und Behebungsmöglichkeiten.",
+      "teamWorkflowTitle": "Team-Workflow",
+      "teamWorkflowDescription": "Verbinde Slack, Discord oder Linear, um Kilo in deinen Team-Workflow einzubinden.",
+      "cloudAgentDescription": "Starte eine Cloud-Agent-Sitzung für Entwicklungsarbeiten in der Organisation."
+    }
   },
   "integrations": {
     "title": "Integrationen",

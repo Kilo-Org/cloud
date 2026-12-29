@@ -1689,6 +1689,7 @@
       "disconnectFailed": "Bitbucket منقطع نہیں ہو سکا۔ دوبارہ کوشش کریں۔"
     },
     "repoExcludedBranches": {
+      "repositoryLimit": "آپ {{max}} ریپوزٹریوں تک کی برانچز کو نظر انداز کر سکتے ہیں۔",
       "title": "فی ریپوزٹری چھوڑی گئی بیس برانچز",
       "description": "ایک ریپوزٹری منتخب کریں تاکہ صرف اسی کے لیے بیس برانچز چھوڑی جا سکیں۔",
       "hint": "کوڈ کا جائزہ کار اس ریپوزٹری میں ان برانچز سے آنے والی پل ریکویسٹس کا خودکار جائزہ نہیں لے گا۔ نام عین مطابق اور کیس حساس ہیں۔",
@@ -5128,7 +5129,24 @@
     "activeUsers": "فعال صارفین",
     "activeBots": "فعال بوٹس",
     "activeBotsCount_one": "+ {{displayCount}} بوٹ",
-    "activeBotsCount_other": "+ {{displayCount}} بوٹس"
+    "activeBotsCount_other": "+ {{displayCount}} بوٹس",
+    "featureAdoption": {
+      "title": "فیچر اپنائش",
+      "description": "دیکھیں کون سے تنظیمی فیچرز کنفیگر ہیں یا استعمال ہو چکے ہیں۔",
+      "featuresAdopted": "اپنائے گئے فیچرز",
+      "progressA11y": "{{percent}}% فیچرز اپنائے گئے",
+      "emptyTitle": "ابھی فیچر اپنائش کا کوئی ڈیٹا نہیں",
+      "emptyDescription": "تنظیم کے کسی انٹرپرائز فیچر کو کنفیگر کرنے یا استعمال کرنے کے بعد اپنائش کی تفصیلات ظاہر ہوں گی۔",
+      "notEnabled": "فعال نہیں",
+      "notUsed": "استعمال نہیں ہوا",
+      "sourceControlTitle": "سورس کنٹرول",
+      "sourceControlDescription": "ریپوزٹریز اور ڈیولپمنٹ ورک فلو کو Kilo میں لانے کے لیے GitHub یا GitLab کو جوڑیں۔",
+      "codeReviewerDescription": "پل ریکویسٹ یا مرج ریکویسٹ پر AI کی مدد سے ریویو چلائیں۔",
+      "securityAgentDescription": "سیکیورٹی فائنڈنگز اور تدارک کے مواقع کے لیے ریپوزٹریز کی نگرانی کریں۔",
+      "teamWorkflowTitle": "ٹیم ورک فلو",
+      "teamWorkflowDescription": "Kilo کو اپنی ٹیم کے ورک فلو میں لانے کے لیے Slack، Discord یا Linear کو جوڑیں۔",
+      "cloudAgentDescription": "تنظیم کے ڈیولپمنٹ کام کے لیے Cloud Agent سیشن شروع کریں۔"
+    }
   },
   "integrations": {
     "title": "انٹیگریشنز",

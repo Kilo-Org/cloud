@@ -1132,6 +1132,7 @@
       "disconnectFailed": "No se pudo desconectar Bitbucket. Inténtalo de nuevo."
     },
     "repoExcludedBranches": {
+      "repositoryLimit": "Puedes omitir ramas en hasta {{max}} repositorios.",
       "title": "Ramas base omitidas por repositorio",
       "description": "Elige un repositorio para omitir ramas base únicamente en él.",
       "hint": "Code Reviewer no revisará automáticamente las solicitudes de cambios de estas ramas en este repositorio. Los nombres deben coincidir exactamente y distinguen mayúsculas de minúsculas.",
@@ -5224,7 +5225,24 @@
     "activeBots": "Bots activos",
     "activeBotsCount_one": "+ {{displayCount}} bot activo",
     "activeBotsCount_many": "+ {{displayCount}} bots activos",
-    "activeBotsCount_other": "+ {{displayCount}} bots activos"
+    "activeBotsCount_other": "+ {{displayCount}} bots activos",
+    "featureAdoption": {
+      "title": "Adopción de funciones",
+      "description": "Consulta qué funciones de la organización están configuradas o se han usado.",
+      "featuresAdopted": "funciones adoptadas",
+      "progressA11y": "{{percent}} % de funciones adoptadas",
+      "emptyTitle": "Aún no hay datos de adopción de funciones",
+      "emptyDescription": "Los detalles de adopción aparecen cuando la organización configura o usa una función Enterprise.",
+      "notEnabled": "No habilitada",
+      "notUsed": "No usada",
+      "sourceControlTitle": "Control de código fuente",
+      "sourceControlDescription": "Conecta GitHub o GitLab para incorporar repositorios y flujos de trabajo de desarrollo a Kilo.",
+      "codeReviewerDescription": "Ejecuta revisiones asistidas por IA en solicitudes de extracción o de fusión.",
+      "securityAgentDescription": "Supervisa repositorios en busca de hallazgos de seguridad y oportunidades de remediación.",
+      "teamWorkflowTitle": "Flujo de trabajo del equipo",
+      "teamWorkflowDescription": "Conecta Slack, Discord o Linear para integrar Kilo en el flujo de trabajo de tu equipo.",
+      "cloudAgentDescription": "Inicia una sesión de Cloud Agent para tareas de desarrollo de la organización."
+    }
   },
   "integrations": {
     "title": "Integraciones",

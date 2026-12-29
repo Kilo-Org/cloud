@@ -1689,6 +1689,7 @@
       "disconnectFailed": "Bitbucket डिस्कनेक्ट करता आले नाही. पुन्हा प्रयत्न करा."
     },
     "repoExcludedBranches": {
+      "repositoryLimit": "तुम्ही जास्तीत जास्त {{max}} रिपॉझिटरींसाठी ब्रँच वगळू शकता.",
       "title": "प्रति-रिपॉझिटरी वगळलेल्या बेस शाखा",
       "description": "फक्त त्या रिपॉझिटरीसाठी बेस शाखा वगळण्यासाठी रिपॉझिटरी निवडा.",
       "hint": "कोड पुनरावलोकक या रिपॉझिटरीमधील या शाखांवरील पुल रिक्वेस्ट स्वयंचलितपणे पुनरावलोकन करणार नाही. नावे अचूक आणि केस-संवेदनशील आहेत.",
@@ -5128,7 +5129,24 @@
     "activeUsers": "सक्रिय वापरकर्ते",
     "activeBots": "सक्रिय बॉट",
     "activeBotsCount_one": "+ {{displayCount}} बॉट",
-    "activeBotsCount_other": "+ {{displayCount}} बॉट्स"
+    "activeBotsCount_other": "+ {{displayCount}} बॉट्स",
+    "featureAdoption": {
+      "title": "वैशिष्ट्य स्वीकृती",
+      "description": "संस्थेची कोणती वैशिष्ट्ये कॉन्फिगर केलेली आहेत किंवा वापरली गेली आहेत ते पहा.",
+      "featuresAdopted": "स्वीकारलेली वैशिष्ट्ये",
+      "progressA11y": "{{percent}}% वैशिष्ट्ये स्वीकारली",
+      "emptyTitle": "अद्याप वैशिष्ट्य स्वीकृतीचा डेटा नाही",
+      "emptyDescription": "संस्थेने एंटरप्राइझ वैशिष्ट्य कॉन्फिगर केले किंवा वापरले की स्वीकृतीचे तपशील दिसतात.",
+      "notEnabled": "सक्षम केलेले नाही",
+      "notUsed": "वापरलेले नाही",
+      "sourceControlTitle": "स्रोत नियंत्रण",
+      "sourceControlDescription": "रेपॉझिटरीज आणि विकास कार्यप्रवाह Kilo मध्ये आणण्यासाठी GitHub किंवा GitLab कनेक्ट करा.",
+      "codeReviewerDescription": "पुल रिक्वेस्ट किंवा मर्ज रिक्वेस्टवर AI-सहाय्यित रिव्ह्यू चालवा.",
+      "securityAgentDescription": "सुरक्षा निष्कर्ष आणि निवारण संधींसाठी रेपॉझिटरीजचे निरीक्षण करा.",
+      "teamWorkflowTitle": "टीम कार्यप्रवाह",
+      "teamWorkflowDescription": "Kilo तुमच्या टीम कार्यप्रवाहात आणण्यासाठी Slack, Discord, किंवा Linear कनेक्ट करा.",
+      "cloudAgentDescription": "संस्थेच्या विकास कामासाठी Cloud Agent सत्र सुरू करा."
+    }
   },
   "integrations": {
     "title": "इंटिग्रेशन्स",

@@ -630,23 +630,10 @@ export type BrowserSessionStateReadOptions = {
   requestHeaders?: Headers;
 };
 
-export async function getBrowserSessionState(
-  options?: BrowserSessionStateReadOptions
-): Promise<BrowserSessionState> {
-  return (await getBrowserSessionStateWithAuthority(options)).state;
-}
-
-/**
- * {@link getBrowserSessionState} beside the scoped authority read that decided it, when the
- * scoped path ran. A caller that must act on that same authority snapshot (the UTS start
- * route) reuses the row instead of reading it a second time; every downstream lock and CAS
- * still decides. Undefined on the unscoped UTS and legacy paths, which read no authority row.
- */
-export async function getBrowserSessionStateWithAuthority(
-  options: BrowserSessionStateReadOptions = {}
-): Promise<{
+async function resolveBrowserSessionState(options: BrowserSessionStateReadOptions): Promise<{
   state: BrowserSessionState;
   authorityRead?: BrowserAuthorityRead;
+  user?: User;
 }> {
   const requestHeaders = options.requestHeaders ?? (await headers());
   const result = await resolveBrowserSession({ adminOnly: false }, requestHeaders.get('cookie'), {
@@ -667,6 +654,7 @@ export async function getBrowserSessionStateWithAuthority(
           isNewUser: result.auth.isNewUser === true,
         },
         authorityRead,
+        user: result.auth.user,
       };
     case 'signed_out':
       return {
@@ -679,6 +667,42 @@ export async function getBrowserSessionStateWithAuthority(
     case 'refused':
       return { state: { status, httpStatus: result.httpStatus }, authorityRead };
   }
+}
+
+export async function getBrowserSessionState(
+  options?: BrowserSessionStateReadOptions
+): Promise<BrowserSessionState> {
+  return (await resolveBrowserSessionState(options ?? {})).state;
+}
+
+/**
+ * {@link getBrowserSessionState} beside the scoped authority read that decided it, when the
+ * scoped path ran. A caller that must act on that same authority snapshot (the UTS start
+ * route) reuses the row instead of reading it a second time; every downstream lock and CAS
+ * still decides. Undefined on the unscoped UTS and legacy paths, which read no authority row.
+ */
+export async function getBrowserSessionStateWithAuthority(
+  options: BrowserSessionStateReadOptions = {}
+): Promise<{
+  state: BrowserSessionState;
+  authorityRead?: BrowserAuthorityRead;
+}> {
+  const { state, authorityRead } = await resolveBrowserSessionState(options);
+  return { state, authorityRead };
+}
+
+/**
+ * {@link getBrowserSessionStateWithAuthority} with the account the browser session resolved,
+ * so a single session read can answer both the status-only check and the sanitized viewer.
+ */
+export async function getBrowserSessionStateWithViewerAndAuthority(
+  options: BrowserSessionStateReadOptions = {}
+): Promise<{
+  state: BrowserSessionState;
+  authorityRead?: BrowserAuthorityRead;
+  user?: User;
+}> {
+  return resolveBrowserSessionState(options);
 }
 
 /**

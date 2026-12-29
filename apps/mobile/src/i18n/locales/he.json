@@ -1132,6 +1132,7 @@
       "disconnectFailed": "לא ניתן היה לנתק את Bitbucket. נסה שוב."
     },
     "repoExcludedBranches": {
+      "repositoryLimit": "ניתן לדלג על ענפים בעד {{max}} מאגרים.",
       "title": "ענפי בסיס מדולגים לפי מאגר",
       "description": "בחר מאגר כדי לדלג על ענפי בסיס עבורו בלבד.",
       "hint": "סוקר הקוד לא יסקור אוטומטית בקשות משיכה מענפים אלה במאגר זה. השמות חייבים להתאים במדויק והם תלויים ברישיות.",
@@ -5224,7 +5225,24 @@
     "activeBots": "בוטים פעילים",
     "activeBotsCount_one": "+ {{displayCount}} בוט",
     "activeBotsCount_two": "+ {{displayCount}} בוטים",
-    "activeBotsCount_other": "+ {{displayCount}} בוטים"
+    "activeBotsCount_other": "+ {{displayCount}} בוטים",
+    "featureAdoption": {
+      "title": "אימוץ תכונות",
+      "description": "צפייה בתכונות ארגון שהוגדרו או היו בשימוש.",
+      "featuresAdopted": "תכונות שאומצו",
+      "progressA11y": "{{percent}}% מהתכונות אומצו",
+      "emptyTitle": "אין עדיין נתוני אימוץ תכונות",
+      "emptyDescription": "פרטי האימוץ יוצגו לאחר שהארגון יגדיר או ישתמש בתכונת Enterprise.",
+      "notEnabled": "לא מופעל",
+      "notUsed": "לא בשימוש",
+      "sourceControlTitle": "בקרת מקור",
+      "sourceControlDescription": "חיבור GitHub או GitLab כדי לשלב מאגרים ותהליכי פיתוח ב-Kilo.",
+      "codeReviewerDescription": "הפעלת ביקורות בעזרת AI על בקשות משיכה או בקשות מיזוג.",
+      "securityAgentDescription": "ניטור מאגרים לאיתור ממצאי אבטחה והזדמנויות תיקון.",
+      "teamWorkflowTitle": "תהליך עבודה של הצוות",
+      "teamWorkflowDescription": "חיבור Slack, Discord או Linear כדי לשלב את Kilo בתהליך העבודה של הצוות.",
+      "cloudAgentDescription": "התחלת סשן Cloud Agent לעבודת פיתוח של הארגון."
+    }
   },
   "integrations": {
     "title": "אינטגרציות",

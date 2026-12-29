@@ -1689,6 +1689,7 @@
       "disconnectFailed": "Lama ka gooyn karin Bitbucket. Mar kale isku day."
     },
     "repoExcludedBranches": {
+      "repositoryLimit": "Waxaad ka boodi kartaa laamaha ilaa {{max}} kaydad.",
       "title": "Laamaha aasaasiga ah ee la dhaafay kayd kasta",
       "description": "Dooro kayd si laamaha aasaasiga ah looga dhaafo kaydkaas oo keliya.",
       "hint": "Dib-u-eegaha koodhka si otomaatig ah uma dib-u-eegayo codsiyada PR ee ka yimaada laamahan kaydkan. Magacyadu waa sax oo xarfo yaryar iyo waaweyn way kala duwan yihiin.",
@@ -5128,7 +5129,24 @@
     "activeUsers": "Isticmaalayaasha firfircoon",
     "activeBots": "Botyada firfircoon",
     "activeBotsCount_one": "+ {{displayCount}} botka",
-    "activeBotsCount_other": "+ {{displayCount}} botyo"
+    "activeBotsCount_other": "+ {{displayCount}} botyo",
+    "featureAdoption": {
+      "title": "Qaadashada astaamaha",
+      "description": "Daawo astaamaha ururka ee la habeeyay ama la isticmaalay.",
+      "featuresAdopted": "astaamo la qaatay",
+      "progressA11y": "{{percent}}% astaamaha la qaatay",
+      "emptyTitle": "Weli ma jiro xog qaadashada astaamaha",
+      "emptyDescription": "Faahfaahinta qaadashada waxay soo muuqdaan marka ururku habeeyo ama isticmaalo astaan Enterprise ah.",
+      "notEnabled": "Lama hawlgelin",
+      "notUsed": "Lama isticmaalin",
+      "sourceControlTitle": "Kontoroolka isha",
+      "sourceControlDescription": "Ku xir GitHub ama GitLab si aad kaydka iyo socodka shaqada horumarinta u keento Kilo.",
+      "codeReviewerDescription": "Dib-u-eegis uu AI caawiyo ku samee codsiyada la jiidayo ama codsiyada la isku darayo.",
+      "securityAgentDescription": "La soco kaydka si aad u ogaato Natiijooyinka Amniga iyo fursadaha hagaajinta.",
+      "teamWorkflowTitle": "Socodka shaqada kooxda",
+      "teamWorkflowDescription": "Ku xir Slack, Discord, ama Linear si aad Kilo ugu keento socodka shaqada kooxdaada.",
+      "cloudAgentDescription": "Bilow fadhi Cloud Agent oo loogu talagalay shaqada horumarinta ururka."
+    }
   },
   "integrations": {
     "title": "Isku-xidhka",

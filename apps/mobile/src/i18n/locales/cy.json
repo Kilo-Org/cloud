@@ -1813,6 +1813,7 @@
       "disconnectFailed": "Ni ellid datgysylltu Bitbucket. Rhowch gynnig arall."
     },
     "repoExcludedBranches": {
+      "repositoryLimit": "Gallwch hepgor canghennau ar gyfer hyd at {{max}} o ystorfeydd.",
       "title": "Canghennau sylfaen wedi'u hepgor fesul ystorfa",
       "description": "Dewiswch ystorfa i hepgor canghennau sylfaen ar ei chyfer yn unig.",
       "hint": "Ni fydd yr Adolygydd cod yn adolygu ceisiadau tynnu o'r canghennau hyn yn yr ystorfa hon yn awtomatig. Mae'r enwau'n union ac yn sensitif i lythrennau mawr a bach.",
@@ -5512,7 +5513,24 @@
     "activeBotsCount_two": "+ {{displayCount}} botiau gweithgar",
     "activeBotsCount_few": "+ {{displayCount}} botiau gweithgar",
     "activeBotsCount_many": "+ {{displayCount}} botiau gweithgar",
-    "activeBotsCount_other": "+ {{displayCount}} botiau gweithgar"
+    "activeBotsCount_other": "+ {{displayCount}} botiau gweithgar",
+    "featureAdoption": {
+      "title": "Mabwysiadu nodweddion",
+      "description": "Gweld pa nodweddion sefydliad sydd wedi'u ffurfweddu neu wedi'u defnyddio.",
+      "featuresAdopted": "nodweddion wedi'u mabwysiadu",
+      "progressA11y": "{{percent}}% o nodweddion wedi'u mabwysiadu",
+      "emptyTitle": "Dim data mabwysiadu nodweddion eto",
+      "emptyDescription": "Bydd manylion mabwysiadu yn ymddangos unwaith y bydd y sefydliad yn ffurfweddu neu'n defnyddio nodwedd Enterprise.",
+      "notEnabled": "Heb ei alluogi",
+      "notUsed": "Heb ei defnyddio",
+      "sourceControlTitle": "Rheoli ffynonellau",
+      "sourceControlDescription": "Cysylltwch GitHub neu GitLab i ddod ag ystorfeydd a llifau gwaith datblygu i Kilo.",
+      "codeReviewerDescription": "Cynnal adolygiadau â chymorth AI ar geisiadau tynnu neu geisiadau uno.",
+      "securityAgentDescription": "Monitro ystorfeydd am Ganfyddiadau Diogelwch a chyfleoedd i unioni.",
+      "teamWorkflowTitle": "Llif gwaith tîm",
+      "teamWorkflowDescription": "Cysylltwch Slack, Discord, neu Linear i ddod â Kilo i mewn i'ch llif gwaith tîm.",
+      "cloudAgentDescription": "Dechreuwch sesiwn Asiant Cloud ar gyfer gwaith datblygu'r sefydliad."
+    }
   },
   "integrations": {
     "title": "Integreiddiadau",

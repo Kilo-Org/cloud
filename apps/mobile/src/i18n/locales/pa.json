@@ -1689,6 +1689,7 @@
       "disconnectFailed": "Bitbucket ਡਿਸਕਨੈਕਟ ਨਹੀਂ ਹੋ ਸਕਿਆ। ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।"
     },
     "repoExcludedBranches": {
+      "repositoryLimit": "ਤੁਸੀਂ ਵੱਧ ਤੋਂ ਵੱਧ {{max}} ਰਿਪੋਜ਼ਟਰੀਆਂ ਲਈ ਸ਼ਾਖਾਵਾਂ ਛੱਡ ਸਕਦੇ ਹੋ।",
       "title": "ਪ੍ਰਤੀ ਰਿਪੋਜ਼ਟਰੀ ਲਈ ਛੱਡੀਆਂ ਗਈਆਂ ਬੇਸ ਬ੍ਰਾਂਚਾਂ",
       "description": "ਇੱਕ ਰਿਪੋਜ਼ਟਰੀ ਚੁਣੋ ਤਾਂ ਜੋ ਸਿਰਫ਼ ਉਸ ਲਈ ਬੇਸ ਬ੍ਰਾਂਚਾਂ ਛੱਡੀਆਂ ਜਾ ਸਕਣ।",
       "hint": "ਕੋਡ ਸਮੀਖਿਅਕ ਇਸ ਰਿਪੋਜ਼ਟਰੀ ਵਿੱਚ ਇਨ੍ਹਾਂ ਬ੍ਰਾਂਚਾਂ ਤੋਂ ਪੁਲ ਰਿਕੁਐਸਟਾਂ ਦੀ ਸਵੈਚਾਲਿਤ ਸਮੀਖਿਆ ਨਹੀਂ ਕਰੇਗਾ। ਨਾਮ ਬਿਲਕੁਲ ਓਹੀ ਹੋਣੇ ਚਾਹੀਦੇ ਹਨ ਅਤੇ ਕੇਸ-ਸੰਵੇਦਨਸ਼ੀਲ ਹਨ।",
@@ -5128,7 +5129,24 @@
     "activeUsers": "ਸਰਗਰਮ ਵਰਤੋਂਕਾਰ",
     "activeBots": "ਸਰਗਰਮ ਬੋਟ",
     "activeBotsCount_one": "+ {{displayCount}} ਬੋਟ",
-    "activeBotsCount_other": "+ {{displayCount}} ਬੋਟ"
+    "activeBotsCount_other": "+ {{displayCount}} ਬੋਟ",
+    "featureAdoption": {
+      "title": "ਵਿਸ਼ੇਸ਼ਤਾ ਅਪਣਾਉਣ",
+      "description": "ਦੇਖੋ ਕਿ ਕਿਹੜੀਆਂ ਸੰਗਠਨ ਵਿਸ਼ੇਸ਼ਤਾਵਾਂ ਸੰਰਚਿਤ ਹਨ ਜਾਂ ਵਰਤੀਆਂ ਗਈਆਂ ਹਨ।",
+      "featuresAdopted": "ਵਿਸ਼ੇਸ਼ਤਾਵਾਂ ਅਪਣਾਈਆਂ ਗਈਆਂ",
+      "progressA11y": "ਵਿਸ਼ੇਸ਼ਤਾਵਾਂ ਦਾ {{percent}}% ਅਪਣਾਇਆ ਗਿਆ",
+      "emptyTitle": "ਹਾਲੇ ਕੋਈ ਵਿਸ਼ੇਸ਼ਤਾ ਅਪਣਾਉਣ ਡਾਟਾ ਨਹੀਂ",
+      "emptyDescription": "ਅਪਣਾਉਣ ਦੇ ਵੇਰਵੇ ਉਦੋਂ ਦਿਖਾਈ ਦਿੰਦੇ ਹਨ ਜਦੋਂ ਸੰਗਠਨ ਐਂਟਰਪ੍ਰਾਈਜ਼ ਵਿਸ਼ੇਸ਼ਤਾ ਸੰਰਚਿਤ ਕਰਦਾ ਹੈ ਜਾਂ ਵਰਤਦਾ ਹੈ।",
+      "notEnabled": "ਇਨੇਬਲ ਨਹੀਂ ਕੀਤਾ",
+      "notUsed": "ਵਰਤਿਆ ਨਹੀਂ ਗਿਆ",
+      "sourceControlTitle": "ਸਰੋਤ ਨਿਯੰਤਰਣ",
+      "sourceControlDescription": "ਰਿਪੋਜ਼ਟਰੀਆਂ ਅਤੇ ਵਿਕਾਸ ਵਰਕਫਲੋਜ਼ ਨੂੰ Kilo ਵਿੱਚ ਲਿਆਉਣ ਲਈ GitHub ਜਾਂ GitLab ਨਾਲ ਕਨੈਕਟ ਕਰੋ।",
+      "codeReviewerDescription": "ਪੁੱਲ ਰਿਕੁਐਸਟਾਂ ਜਾਂ ਮਰਜ ਰਿਕੁਐਸਟਾਂ 'ਤੇ AI ਸਹਾਇਤਾ ਵਾਲੀਆਂ ਸਮੀਖਿਆਵਾਂ ਚਲਾਓ।",
+      "securityAgentDescription": "ਸੁਰੱਖਿਆ ਖੋਜਾਂ ਅਤੇ ਸੁਧਾਰ ਦੇ ਮੌਕਿਆਂ ਲਈ ਰਿਪੋਜ਼ਟਰੀਆਂ ਦੀ ਨਿਗਰਾਨੀ ਕਰੋ।",
+      "teamWorkflowTitle": "ਟੀਮ ਵਰਕਫਲੋ",
+      "teamWorkflowDescription": "Kilo ਨੂੰ ਤੁਹਾਡੇ ਟੀਮ ਵਰਕਫਲੋ ਵਿੱਚ ਲਿਆਉਣ ਲਈ Slack, Discord, ਜਾਂ Linear ਨਾਲ ਕਨੈਕਟ ਕਰੋ।",
+      "cloudAgentDescription": "ਸੰਗਠਨ ਦੇ ਵਿਕਾਸ ਕਾਰਜ ਲਈ ਇੱਕ Cloud Agent ਸੈਸ਼ਨ ਸ਼ੁਰੂ ਕਰੋ।"
+    }
   },
   "integrations": {
     "title": "ਇੰਟੀਗ੍ਰੇਸ਼ਨ",

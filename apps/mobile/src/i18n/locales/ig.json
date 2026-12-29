@@ -1663,6 +1663,7 @@
       "disconnectFailed": "Enweghị ike ịwepụ njikọ Bitbucket. Nwaa ọzọ."
     },
     "repoExcludedBranches": {
+      "repositoryLimit": "Ị nwere ike ịhapụ alaka maka ebe nchekwa ruru {{max}}.",
       "title": "Alaka isi agafere n'ebe nchekwa nke ọ bụla",
       "description": "Họrọ ebe nchekwa iji gafee alaka isi naanị maka ya.",
       "hint": "Onye nyocha koodu agaghị enyocha akpaaka PR sitere na alaka ndị a n'ebe nchekwa a. Aha ndị ahụ dị kpọmkwem ma na-ele ọdịiche mkpụrụedemede anya.",
@@ -5044,7 +5045,24 @@
     "unattributed": "Ekenyeghị",
     "activeUsers": "Ndị ọrụ na-arụ ọrụ",
     "activeBots": "Bọt ndị na-arụ ọrụ",
-    "activeBotsCount_other": "+ {{displayCount}} bọt"
+    "activeBotsCount_other": "+ {{displayCount}} bọt",
+    "featureAdoption": {
+      "title": "Nnabata njirimara",
+      "description": "Lelee njirimara nzukọ ndị ahaziri ma ọ bụ ejirila mee ihe.",
+      "featuresAdopted": "njirimara enabatara",
+      "progressA11y": "{{percent}}% nke njirimara enabatara",
+      "emptyTitle": "Enweghị data nnabata njirimara ka",
+      "emptyDescription": "Nkọwa nnabata na-apụta ozugbo nzukọ ahụ haziri ma ọ bụ jiri njirimara Enterprise mee ihe.",
+      "notEnabled": "Agbanyebeghị",
+      "notUsed": "Ejiribeghị ya",
+      "sourceControlTitle": "Njikwa isi mmalite",
+      "sourceControlDescription": "Jikọọ GitHub ma ọ bụ GitLab iji webata ebe nchekwa na usoro ọrụ mmepe n'ime Kilo.",
+      "codeReviewerDescription": "Mee nyocha nke AI na-enyere aka na arịrịọ ndọpụta ma ọ bụ arịrịọ njikọta.",
+      "securityAgentDescription": "Nyochaa ebe nchekwa maka Nchọpụta Nchekwa na ohere ndozi.",
+      "teamWorkflowTitle": "Usoro ọrụ otu",
+      "teamWorkflowDescription": "Jikọọ Slack, Discord, ma ọ bụ Linear iji weta Kilo n'ime usoro ọrụ otu gị.",
+      "cloudAgentDescription": "Malite nnọkọ Cloud Agent maka ọrụ mmepe nke nzukọ."
+    }
   },
   "integrations": {
     "title": "Njikọ",

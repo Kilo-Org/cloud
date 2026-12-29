@@ -1663,6 +1663,7 @@
       "disconnectFailed": "ບໍ່ສາມາດຕັດການເຊື່ອມຕໍ່ Bitbucket ໄດ້. ລອງອີກຄັ້ງ."
     },
     "repoExcludedBranches": {
+      "repositoryLimit": "ເຈົ້າສາມາດຂ້າມສາຂາສຳລັບຄັງໂຄ້ດໄດ້ສູງສຸດ {{max}} ຄັງ.",
       "title": "ສາຂາພື້ນຖານທີ່ຂ້າມສຳລັບແຕ່ລະຄັງໂຄ້ດ",
       "description": "ເລືອກຄັງໂຄ້ດເພື່ອຂ້າມສາຂາພື້ນຖານສະເພາະຄັງນັ້ນ.",
       "hint": "ຜູ້ກວດສອບໂຄ້ດຈະບໍ່ກວດທານຄຳຂໍດຶງຈາກສາຂາເຫຼົ່ານີ້ໃນຄັງໂຄ້ດນີ້ໂດຍອັດຕະໂນມັດ. ຊື່ຕ້ອງກົງກັນແບບແທ້ ແລະ ຮັບຮູ້ຕົວພິມນ້ອຍ-ໃຫຍ່.",
@@ -5043,7 +5044,24 @@
     "unattributed": "ບໍ່ໄດ້ລະບຸ",
     "activeUsers": "ຜູ້ໃຊ້ທີ່ເຄື່ອນໄຫວ",
     "activeBots": "ບອດທີ່ເຄື່ອນໄຫວ",
-    "activeBotsCount_other": "+ {{displayCount}} ບອດ"
+    "activeBotsCount_other": "+ {{displayCount}} ບອດ",
+    "featureAdoption": {
+      "title": "ການຮັບເອົາຄຸນສົມບັດ",
+      "description": "ເບິ່ງວ່າຄຸນສົມບັດໃດຂອງອົງກອນຖືກຕັ້ງຄ່າ ຫຼື ນຳໃຊ້ແລ້ວ.",
+      "featuresAdopted": "ຄຸນສົມບັດທີ່ຮັບເອົາ",
+      "progressA11y": "ຮັບເອົາແລ້ວ {{percent}}% ຂອງຄຸນສົມບັດ",
+      "emptyTitle": "ຍັງບໍ່ມີຂໍ້ມູນການຮັບເອົາຄຸນສົມບັດ",
+      "emptyDescription": "ລາຍລະອຽດການຮັບເອົາຈະສະແດງເມື່ອອົງກອນຕັ້ງຄ່າ ຫຼື ນຳໃຊ້ຄຸນສົມບັດ Enterprise.",
+      "notEnabled": "ບໍ່ໄດ້ເປີດໃຊ້ງານ",
+      "notUsed": "ບໍ່ໄດ້ນຳໃຊ້",
+      "sourceControlTitle": "ການຄວບຄຸມແຫຼ່ງຂໍ້ມູນ",
+      "sourceControlDescription": "ເຊື່ອມຕໍ່ GitHub ຫຼື GitLab ເພື່ອນຳເອົາບ່ອນເກັບໂຄ້ດ ແລະ ຂະບວນວຽກການພັດທະນາເຂົ້າສູ່ Kilo.",
+      "codeReviewerDescription": "ດຳເນີນການກວດສອບທີ່ຊ່ວຍໂດຍ AI ໃນ pull request ຫຼື merge request.",
+      "securityAgentDescription": "ຕິດຕາມບ່ອນເກັບໂຄ້ດເພື່ອຊອກຫາ Security Findings ແລະ ໂອກາດໃນການແກ້ໄຂ.",
+      "teamWorkflowTitle": "ຂະບວນວຽກຂອງທີມ",
+      "teamWorkflowDescription": "ເຊື່ອມຕໍ່ Slack, Discord, ຫຼື Linear ເພື່ອນຳ Kilo ເຂົ້າສູ່ຂະບວນວຽກຂອງທີມທ່ານ.",
+      "cloudAgentDescription": "ເລີ່ມເຊສຊັນ Cloud Agent ສຳລັບວຽກການພັດທະນາຂອງອົງກອນ."
+    }
   },
   "integrations": {
     "title": "ການເຊື່ອມໂຍງ",

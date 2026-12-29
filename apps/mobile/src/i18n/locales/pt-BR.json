@@ -1103,6 +1103,7 @@
       "disconnectFailed": "Não foi possível desconectar o Bitbucket. Tente novamente."
     },
     "repoExcludedBranches": {
+      "repositoryLimit": "Você pode ignorar branches em até {{max}} repositórios.",
       "title": "Branches base ignoradas por repositório",
       "description": "Escolha um repositório para ignorar branches base somente nele.",
       "hint": "O Revisor de código não revisará automaticamente pull requests dessas branches neste repositório. Os nomes são exatos e diferenciam maiúsculas de minúsculas.",
@@ -5320,7 +5321,24 @@
     "activeBotsCount_one": "+ {{displayCount}} robô",
     "activeBotsCount_many": "+ {{displayCount}} robôs",
     "activeBotsCount_other": "+ {{displayCount}} robôs",
-    "activeBotsCount_zero": "+ {{displayCount}} robôs"
+    "activeBotsCount_zero": "+ {{displayCount}} robôs",
+    "featureAdoption": {
+      "title": "Adoção de recursos",
+      "description": "Veja quais recursos da organização estão configurados ou foram usados.",
+      "featuresAdopted": "recursos adotados",
+      "progressA11y": "{{percent}}% dos recursos adotados",
+      "emptyTitle": "Ainda não há dados de adoção de recursos",
+      "emptyDescription": "Os detalhes de adoção aparecem quando a organização configura ou usa um recurso Enterprise.",
+      "notEnabled": "Não ativado",
+      "notUsed": "Não usado",
+      "sourceControlTitle": "Controle de código-fonte",
+      "sourceControlDescription": "Conecte GitHub ou GitLab para trazer repositórios e fluxos de desenvolvimento para o Kilo.",
+      "codeReviewerDescription": "Execute revisões assistidas por IA em pull requests ou merge requests.",
+      "securityAgentDescription": "Monitore repositórios em busca de Achados de segurança e oportunidades de correção.",
+      "teamWorkflowTitle": "Fluxo de trabalho da equipe",
+      "teamWorkflowDescription": "Conecte Slack, Discord ou Linear para trazer o Kilo para o fluxo de trabalho da sua equipe.",
+      "cloudAgentDescription": "Inicie uma sessão do Cloud Agent para trabalho de desenvolvimento da organização."
+    }
   },
   "integrations": {
     "title": "Integrações",

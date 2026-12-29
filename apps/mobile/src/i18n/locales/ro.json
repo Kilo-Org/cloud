@@ -1720,6 +1720,7 @@
       "disconnectFailed": "Nu s-a putut deconecta Bitbucket. Încearcă din nou."
     },
     "repoExcludedBranches": {
+      "repositoryLimit": "Poți exclude ramuri pentru până la {{max}} depozite.",
       "title": "Ramuri de bază ignorate pe depozit",
       "description": "Alege un depozit pentru a omite ramurile de bază doar pentru acesta.",
       "hint": "Recenzorul de cod nu va revizui automat PR-urile din aceste ramuri în acest depozit. Numele sunt exacte și țin cont de majuscule.",
@@ -5224,7 +5225,24 @@
     "activeBots": "Roboți activi",
     "activeBotsCount_one": "+ {{displayCount}} robot",
     "activeBotsCount_few": "+ {{displayCount}} roboți",
-    "activeBotsCount_other": "+ {{displayCount}} roboți"
+    "activeBotsCount_other": "+ {{displayCount}} roboți",
+    "featureAdoption": {
+      "title": "Adoptarea funcțiilor",
+      "description": "Vezi ce funcții ale organizației sunt configurate sau au fost utilizate.",
+      "featuresAdopted": "funcții adoptate",
+      "progressA11y": "{{percent}}% din funcții adoptate",
+      "emptyTitle": "Încă nu există date despre adoptarea funcțiilor",
+      "emptyDescription": "Detaliile adopției apar odată ce organizația configurează sau utilizează o funcție Enterprise.",
+      "notEnabled": "Neactivată",
+      "notUsed": "Neutilizată",
+      "sourceControlTitle": "Controlul codului sursă",
+      "sourceControlDescription": "Conectează GitHub sau GitLab pentru a aduce depozitele și fluxurile de lucru de dezvoltare în Kilo.",
+      "codeReviewerDescription": "Rulează recenzii asistate de AI pe pull request-uri sau merge request-uri.",
+      "securityAgentDescription": "Monitorizează depozitele pentru Constatări de securitate și oportunități de remediere.",
+      "teamWorkflowTitle": "Fluxul de lucru al echipei",
+      "teamWorkflowDescription": "Conectează Slack, Discord sau Linear pentru a aduce Kilo în fluxul de lucru al echipei tale.",
+      "cloudAgentDescription": "Pornește o sesiune Cloud Agent pentru lucrul de dezvoltare al organizației."
+    }
   },
   "integrations": {
     "title": "Integrări",

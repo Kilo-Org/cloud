@@ -1127,6 +1127,7 @@
       "disconnectFailed": "Bitbucket डिस्कनेक्ट नहीं कर सके। फिर से कोशिश करें।"
     },
     "repoExcludedBranches": {
+      "repositoryLimit": "आप अधिकतम {{max}} रिपॉज़िटरी के लिए ब्रांच छोड़ सकते हैं।",
       "title": "प्रति रिपॉज़िटरी छोड़ी गई बेस ब्रांच",
       "description": "बेस ब्रांच केवल उसी रिपॉज़िटरी के लिए छोड़ने हेतु एक रिपॉज़िटरी चुनें।",
       "hint": "Code Reviewer इस रिपॉज़िटरी में इन ब्रांचों से आने वाले PR की स्वचालित समीक्षा नहीं करेगा। नाम बिल्कुल वही और केस-संवेदी होने चाहिए।",
@@ -5129,7 +5130,24 @@
     "activeUsers": "सक्रिय उपयोगकर्ता",
     "activeBots": "सक्रिय बॉट",
     "activeBotsCount_one": "+ {{displayCount}} बॉट",
-    "activeBotsCount_other": "+ {{displayCount}} बॉट"
+    "activeBotsCount_other": "+ {{displayCount}} बॉट",
+    "featureAdoption": {
+      "title": "सुविधा अपनाना",
+      "description": "देखें कि संगठन की कौन-सी सुविधाएँ कॉन्फ़िगर की गई हैं या उपयोग की गई हैं।",
+      "featuresAdopted": "सुविधाएँ अपनाई गईं",
+      "progressA11y": "{{percent}}% सुविधाएँ अपनाई गईं",
+      "emptyTitle": "अभी तक सुविधा अपनाने का कोई डेटा नहीं",
+      "emptyDescription": "संगठन द्वारा एंटरप्राइज़ सुविधा कॉन्फ़िगर करने या उपयोग करने पर अपनाने का विवरण दिखाई देगा।",
+      "notEnabled": "सक्षम नहीं",
+      "notUsed": "उपयोग नहीं",
+      "sourceControlTitle": "सोर्स कंट्रोल",
+      "sourceControlDescription": "रिपॉज़िटरी और डेवलपमेंट वर्कफ़्लो को Kilo में लाने के लिए GitHub या GitLab कनेक्ट करें।",
+      "codeReviewerDescription": "पुल रिक्वेस्ट या मर्ज रिक्वेस्ट पर AI-सहायित समीक्षाएँ चलाएँ।",
+      "securityAgentDescription": "सुरक्षा निष्कर्षों और सुधार के अवसरों के लिए रिपॉज़िटरी की निगरानी करें।",
+      "teamWorkflowTitle": "टीम वर्कफ़्लो",
+      "teamWorkflowDescription": "Kilo को अपने टीम वर्कफ़्लो में लाने के लिए Slack, Discord या Linear कनेक्ट करें।",
+      "cloudAgentDescription": "संगठन के डेवलपमेंट कार्य के लिए Cloud Agent सत्र शुरू करें।"
+    }
   },
   "integrations": {
     "title": "इंटीग्रेशन",

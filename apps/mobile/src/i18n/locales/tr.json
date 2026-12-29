@@ -1127,6 +1127,7 @@
       "disconnectFailed": "Bitbucket bağlantısı kesilemedi. Tekrar dene."
     },
     "repoExcludedBranches": {
+      "repositoryLimit": "En fazla {{max}} depo için dalları atlayabilirsin.",
       "title": "Depo başına atlanan temel dallar",
       "description": "Yalnızca o depo için temel dalları atlamak üzere bir depo seç.",
       "hint": "Code Reviewer bu depoda bu dallardan gelen PR'leri otomatik olarak incelemez. Adlar tam ve büyük/küçük harfe duyarlıdır.",
@@ -5128,7 +5129,24 @@
     "activeUsers": "Aktif kullanıcılar",
     "activeBots": "Aktif botlar",
     "activeBotsCount_one": "+ {{displayCount}} adet bot",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "featureAdoption": {
+      "title": "Özellik benimseme",
+      "description": "Hangi organizasyon özelliklerinin yapılandırıldığını veya kullanıldığını görün.",
+      "featuresAdopted": "benimsenen özellikler",
+      "progressA11y": "Özelliklerin %{{percent}}'i benimsendi",
+      "emptyTitle": "Henüz özellik benimseme verisi yok",
+      "emptyDescription": "Organizasyon bir Enterprise özelliğini yapılandırdığında veya kullandığında benimseme ayrıntıları görünür.",
+      "notEnabled": "Etkin değil",
+      "notUsed": "Kullanılmadı",
+      "sourceControlTitle": "Kaynak kontrolü",
+      "sourceControlDescription": "Depoları ve geliştirme iş akışlarını Kilo'ya getirmek için GitHub veya GitLab'ı bağlayın.",
+      "codeReviewerDescription": "Çekme istekleri veya birleştirme isteklerinde yapay zeka destekli incelemeler çalıştırın.",
+      "securityAgentDescription": "Depoları Güvenlik Bulguları ve düzeltme fırsatları açısından izleyin.",
+      "teamWorkflowTitle": "Ekip iş akışı",
+      "teamWorkflowDescription": "Kilo'yu ekip iş akışınıza getirmek için Slack, Discord veya Linear'ı bağlayın.",
+      "cloudAgentDescription": "Organizasyon geliştirme çalışmaları için bir Cloud Agent oturumu başlatın."
+    }
   },
   "integrations": {
     "title": "Entegrasyonlar",

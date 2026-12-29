@@ -1689,6 +1689,7 @@
       "disconnectFailed": "قطع اتصال Bitbucket ممکن نشد. دوباره تلاش کنید."
     },
     "repoExcludedBranches": {
+      "repositoryLimit": "می‌توانید شاخه‌ها را برای حداکثر {{max}} مخزن نادیده بگیرید.",
       "title": "شاخه‌های پایهٔ نادیده‌گرفته‌شده برای هر مخزن",
       "description": "یک مخزن انتخاب کنید تا شاخه‌های پایه فقط برای همان مخزن نادیده گرفته شوند.",
       "hint": "بازبین کد درخواست‌های ادغام از این شاخه‌ها را در این مخزن به‌طور خودکار بررسی نمی‌کند. نام‌ها دقیق و حساس به حروف بزرگ و کوچک هستند.",
@@ -5128,7 +5129,24 @@
     "activeUsers": "کاربران فعال",
     "activeBots": "ربات‌های فعال",
     "activeBotsCount_one": "+ {{displayCount}} ربات",
-    "activeBotsCount_other": "+ {{displayCount}} ربات"
+    "activeBotsCount_other": "+ {{displayCount}} ربات",
+    "featureAdoption": {
+      "title": "پذیرش قابلیت‌ها",
+      "description": "ببینید کدام قابلیت‌های سازمان پیکربندی شده یا استفاده شده‌اند.",
+      "featuresAdopted": "قابلیت‌های پذیرفته‌شده",
+      "progressA11y": "{{percent}}٪ از قابلیت‌ها پذیرفته شده‌اند",
+      "emptyTitle": "هنوز داده‌ای از پذیرش قابلیت‌ها وجود ندارد",
+      "emptyDescription": "جزئیات پذیرش زمانی نمایش داده می‌شود که سازمان یک قابلیت Enterprise را پیکربندی یا استفاده کند.",
+      "notEnabled": "فعال نشده",
+      "notUsed": "استفاده نشده",
+      "sourceControlTitle": "کنترل منبع",
+      "sourceControlDescription": "GitHub یا GitLab را متصل کنید تا مخازن و جریان‌های کاری توسعه را به Kilo بیاورید.",
+      "codeReviewerDescription": "بازبینی‌های کمک‌شده با هوش مصنوعی را روی pull requestها یا merge requestها اجرا کنید.",
+      "securityAgentDescription": "مخازن را برای یافته‌های امنیتی و فرصت‌های رفع مشکل پایش کنید.",
+      "teamWorkflowTitle": "جریان کاری تیم",
+      "teamWorkflowDescription": "Slack، Discord یا Linear را متصل کنید تا Kilo را به جریان کاری تیم خود بیاورید.",
+      "cloudAgentDescription": "یک نشست Cloud Agent را برای کارهای توسعه سازمان شروع کنید."
+    }
   },
   "integrations": {
     "title": "یکپارچه‌سازی‌ها",

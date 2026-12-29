@@ -49,7 +49,13 @@ import { environmentBuildClientFor } from '@/lib/cloud-agent-next/environment-bu
 import { requireManageOwner, requireReadOwner } from '@/lib/cloud-agent/environment-setup/access';
 import { safeErrorMessage } from '@/lib/cloud-agent/environment-setup/common';
 import { agentSecretEncryption } from '@/lib/cloud-agent/secret-encryption';
-import { setupRunListResponses, setupRunResponse } from '@/lib/cloud-agent/environment-setup/read';
+import {
+  setupRunBySessionCompact,
+  setupRunCompact,
+  setupRunListResponses,
+  setupRunResponse,
+  setupRunsForEnvironmentCompact,
+} from '@/lib/cloud-agent/environment-setup/read';
 import { buildSetupPrompt } from '@/lib/cloud-agent/environment-setup/prompt';
 import { ENVIRONMENT_SETUP_SKILL } from '@/lib/cloud-agent/environment-setup/skill';
 import {
@@ -295,12 +301,28 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
       const run = await getSetupRunBySession(db, input.cloudAgentSessionId, owner);
       return run ? setupRunResponse(run, owner, ctx, input.organizationId) : null;
     }),
+  getCompact: baseProcedure.input(runInput).query(async ({ ctx, input }) => {
+    const owner = await requireReadOwner(ctx, input.organizationId);
+    return setupRunCompact(input.runId, owner);
+  }),
+  getBySessionCompact: baseProcedure
+    .input(ownerInput.extend({ cloudAgentSessionId: z.string().min(1) }))
+    .query(async ({ ctx, input }) => {
+      const owner = await requireReadOwner(ctx, input.organizationId);
+      return setupRunBySessionCompact(input.cloudAgentSessionId, owner);
+    }),
   listForEnvironment: baseProcedure
     .input(ownerInput.extend({ environmentId: z.uuid() }))
     .query(async ({ ctx, input }) => {
       const owner = await requireReadOwner(ctx, input.organizationId);
       const runs = await listSetupRunsForEnvironment(db, input.environmentId, owner);
       return setupRunListResponses(runs, owner);
+    }),
+  listForEnvironmentCompact: baseProcedure
+    .input(ownerInput.extend({ environmentId: z.uuid() }))
+    .query(async ({ ctx, input }) => {
+      const owner = await requireReadOwner(ctx, input.organizationId);
+      return setupRunsForEnvironmentCompact(input.environmentId, owner);
     }),
   listOpen: baseProcedure.input(ownerInput).query(async ({ ctx, input }) => {
     const owner = await requireReadOwner(ctx, input.organizationId);

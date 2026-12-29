@@ -1689,6 +1689,7 @@
       "disconnectFailed": "Bitbucketi ühendust ei õnnestunud katkestada. Proovi uuesti."
     },
     "repoExcludedBranches": {
+      "repositoryLimit": "Saad jätta harud vahele kuni {{max}} hoidla puhul.",
       "title": "Vahele jäetud baasharud iga hoidla kohta",
       "description": "Vali hoidla, mille baasharud ainult selle hoidla puhul vahele jäetakse.",
       "hint": "Koodiülevaataja ei vaata selles hoidlas nendest harudest automaatselt PR-e üle. Nimed peavad olema täpsed ja tõstutundlikud.",
@@ -5128,7 +5129,24 @@
     "activeUsers": "Aktiivsed kasutajad",
     "activeBots": "Aktiivsed robotid",
     "activeBotsCount_one": "+ {{displayCount}} robot",
-    "activeBotsCount_other": "+ {{displayCount}} robotit"
+    "activeBotsCount_other": "+ {{displayCount}} robotit",
+    "featureAdoption": {
+      "title": "Funktsioonide kasutuselevõtt",
+      "description": "Vaata, millised organisatsiooni funktsioonid on seadistatud või kasutuses olnud.",
+      "featuresAdopted": "kasutusele võetud funktsioonid",
+      "progressA11y": "{{percent}}% funktsioonidest kasutusele võetud",
+      "emptyTitle": "Funktsioonide kasutuselevõtu andmeid veel pole",
+      "emptyDescription": "Kasutuselevõtu üksikasjad kuvatakse siis, kui organisatsioon seadistab või kasutab Enterprise-funktsiooni.",
+      "notEnabled": "Pole lubatud",
+      "notUsed": "Pole kasutatud",
+      "sourceControlTitle": "Lähtekoodi haldus",
+      "sourceControlDescription": "Ühenda GitHub või GitLab, et tuua hoidlad ja arendustöövood Kilosse.",
+      "codeReviewerDescription": "Käivita AI abiga ülevaatused tõmbepäringutel või liitmispäringutel.",
+      "securityAgentDescription": "Jälgi hoidlates turvaprobleeme ja parandusvõimalusi.",
+      "teamWorkflowTitle": "Meeskonna töövoog",
+      "teamWorkflowDescription": "Ühenda Slack, Discord või Linear, et tuua Kilo teie meeskonna töövoogu.",
+      "cloudAgentDescription": "Alusta Cloud Agent sessiooni organisatsiooni arendustöö jaoks."
+    }
   },
   "integrations": {
     "title": "Integratsioonid",

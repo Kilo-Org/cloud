@@ -600,6 +600,10 @@ export const credit_transactions = pgTable(
       .on(table.kilo_user_id, table.created_at, table.id)
       .where(sql`${table.organization_id} IS NULL`)
       .concurrently(),
+    index('IDX_credit_transactions_user_category')
+      .on(table.kilo_user_id, table.credit_category)
+      .where(sql`${table.credit_category} IS NOT NULL`)
+      .concurrently(),
   ]
 );
 
@@ -8126,6 +8130,13 @@ export const cloud_agent_code_reviews = pgTable(
       .where(
         sql`${table.status} NOT IN ('pending', 'queued') AND COALESCE(${table.terminal_reason}, '') <> 'abandoned'`
       ),
+    // The stale-review reaper filters non-terminal rows by the shared activity
+    // timestamp and orders by created_at, which the in-flight and effective
+    // indexes above cannot serve without scanning terminal or unrelated rows.
+    index('idx_cloud_agent_code_reviews_non_terminal_activity_at')
+      .on(sql`COALESCE(${table.started_at}, ${table.updated_at}, ${table.created_at})`)
+      .concurrently()
+      .where(sql`${table.status} IN ('pending', 'queued', 'running')`),
     index('idx_cloud_agent_code_reviews_terminal_missing_completed_at')
       .on(table.status)
       .concurrently()
@@ -10488,6 +10499,14 @@ export const security_findings = pgTable(
       .on(table.owned_by_user_id, table.status, table.repo_full_name)
       .concurrently()
       .where(sql`${table.status} = 'open' AND ${table.owned_by_user_id} IS NOT NULL`),
+    index('idx_security_findings_org_status')
+      .on(table.owned_by_organization_id, table.status)
+      .concurrently()
+      .where(sql`${table.owned_by_organization_id} IS NOT NULL`),
+    index('idx_security_findings_user_status')
+      .on(table.owned_by_user_id, table.status)
+      .concurrently()
+      .where(sql`${table.owned_by_user_id} IS NOT NULL`),
     index('idx_security_findings_org_open_sla_due_at')
       .on(table.owned_by_organization_id, table.sla_due_at, table.id)
       .concurrently()

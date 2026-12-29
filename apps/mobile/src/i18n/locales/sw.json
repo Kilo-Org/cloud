@@ -1689,6 +1689,7 @@
       "disconnectFailed": "Imeshindikana kutenganisha Bitbucket. Jaribu tena."
     },
     "repoExcludedBranches": {
+      "repositoryLimit": "Unaweza kuruka matawi kwa hadi {{max}} hazina.",
       "title": "Matawi ya msingi yaliyorukwa kwa kila hazina",
       "description": "Chagua hazina ili kuruka matawi ya msingi kwa ajili yake pekee.",
       "hint": "Kikaguzi cha Msimbo hakitaweza kukagua kiotomatiki maombi ya kuvuta kutoka kwenye matawi haya katika hazina hii. Majina ni kamili na yanatofautisha herufi kubwa na ndogo.",
@@ -5128,7 +5129,24 @@
     "activeUsers": "Watumiaji amilifu",
     "activeBots": "Boti amilifu",
     "activeBotsCount_one": "+ {{displayCount}} boti",
-    "activeBotsCount_other": "+ {{displayCount}} boti"
+    "activeBotsCount_other": "+ {{displayCount}} boti",
+    "featureAdoption": {
+      "title": "Kupitishwa kwa vipengele",
+      "description": "Tazama ni vipengele gani vya shirika vilivyowekwa au vilivyotumika.",
+      "featuresAdopted": "vipengele vilivyopitishwa",
+      "progressA11y": "{{percent}}% ya vipengele vimepitishwa",
+      "emptyTitle": "Hakuna data ya kupitishwa kwa vipengele bado",
+      "emptyDescription": "Maelezo ya kupitishwa yanaonekana mara shirika linapoweka au kutumia kipengele cha Enterprise.",
+      "notEnabled": "Hakijawashwa",
+      "notUsed": "Hakijatumika",
+      "sourceControlTitle": "Udhibiti wa vyanzo",
+      "sourceControlDescription": "Unganisha GitHub au GitLab ili kuleta repositori na mitiririko ya kazi ya uendelezaji ndani ya Kilo.",
+      "codeReviewerDescription": "Endesha ukaguzi unaosaidiwa na AI kwenye maombi ya kuvuta au maombi ya kuunganisha.",
+      "securityAgentDescription": "Fuatilia repositori kwa Ugunduzi wa Usalama na fursa za kurekebisha.",
+      "teamWorkflowTitle": "Mtiririko wa kazi wa timu",
+      "teamWorkflowDescription": "Unganisha Slack, Discord, au Linear ili kuleta Kilo katika mtiririko wa kazi wa timu yako.",
+      "cloudAgentDescription": "Anzisha kikao cha Wakala wa Wingu kwa kazi ya uendelezaji ya shirika."
+    }
   },
   "integrations": {
     "title": "Miunganisho",

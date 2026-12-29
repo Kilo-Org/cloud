@@ -1751,6 +1751,7 @@
       "disconnectFailed": "Nepavyko atjungti Bitbucket. Bandyk dar kartą."
     },
     "repoExcludedBranches": {
+      "repositoryLimit": "Galite praleisti šakas iki {{max}} saugyklų.",
       "title": "Pagal saugyklą praleistos bazinės šakos",
       "description": "Pasirink saugyklą, kad bazinės šakos būtų praleidžiamos tik joje.",
       "hint": "Code Reviewer automatiškai neperžiūrės PR iš šių šakų šioje saugykloje. Pavadinimai turi būti tikslūs ir skirtis didžiosiomis bei mažosiomis raidėmis.",
@@ -5320,7 +5321,24 @@
     "activeBotsCount_one": "+ {{displayCount}} botas",
     "activeBotsCount_few": "+ {{displayCount}} botai",
     "activeBotsCount_many": "+ {{displayCount}} botų",
-    "activeBotsCount_other": "+ {{displayCount}} botų"
+    "activeBotsCount_other": "+ {{displayCount}} botų",
+    "featureAdoption": {
+      "title": "Funkcijų įsisavinimas",
+      "description": "Peržiūrėkite, kurios organizacijos funkcijos sukonfigūruotos arba jau naudotos.",
+      "featuresAdopted": "įsisavintos funkcijos",
+      "progressA11y": "Įsisavinta {{percent}}% funkcijų",
+      "emptyTitle": "Dar nėra funkcijų įsisavinimo duomenų",
+      "emptyDescription": "Įsisavinimo informacija atsiras, kai organizacija sukonfigūruos arba naudos Enterprise funkciją.",
+      "notEnabled": "Neįjungta",
+      "notUsed": "Nenaudojama",
+      "sourceControlTitle": "Šaltinio valdymas",
+      "sourceControlDescription": "Prijunkite GitHub arba GitLab, kad saugyklos ir kūrimo darbo eigos būtų prieinamos Kilo.",
+      "codeReviewerDescription": "Atlikite AI palaikomas peržiūras ištraukimo arba suliejimo užklausoms.",
+      "securityAgentDescription": "Stebėkite saugyklas, kad nustatytumėte saugumo radinius ir taisymo galimybes.",
+      "teamWorkflowTitle": "Komandos darbo eiga",
+      "teamWorkflowDescription": "Prijunkite Slack, Discord arba Linear, kad Kilo taptų jūsų komandos darbo eigos dalimi.",
+      "cloudAgentDescription": "Pradėkite Cloud Agent sesiją organizacijos kūrimo darbams."
+    }
   },
   "integrations": {
     "title": "Integracijos",

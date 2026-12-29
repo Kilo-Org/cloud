@@ -104,6 +104,7 @@ export function RepositoryExcludedBranchesEditor({
   const [openRepository, setOpenRepository] = useState<RepositoryExcludedBranchesTarget | null>(
     null
   );
+  const [saveError, setSaveError] = useState<'limit' | null>(null);
   const readEntries = useReviewConfigCacheReader(scope, platform);
   const currentEntries = entries ?? EMPTY_REPOSITORY_EXCLUDED_BASE_BRANCHES;
 
@@ -113,7 +114,10 @@ export function RepositoryExcludedBranchesEditor({
         repositories={repositories}
         entries={currentEntries}
         disabled={save.isPending}
-        onOpen={setOpenRepository}
+        onOpen={repository => {
+          setSaveError(null);
+          setOpenRepository(repository);
+        }}
       />
       {openRepository !== null && (
         <RepositoryExcludedBranchesSheet
@@ -123,20 +127,28 @@ export function RepositoryExcludedBranchesEditor({
           branches={repositoryExcludedBranchesForRepository(currentEntries, openRepository.id)}
           disabled={save.isPending}
           saving={save.isPending}
+          saveError={saveError}
           onSave={branches => {
+            const result = upsertRepositoryExcludedBranches(
+              readEntries()?.repositoryExcludedBaseBranches ?? currentEntries,
+              {
+                repositoryId: openRepository.id,
+                repoFullName: openRepository.fullName,
+                branches,
+              }
+            );
+            if (result.limitReached) {
+              setSaveError('limit');
+              return;
+            }
+            setSaveError(null);
             save.mutate({
-              repositoryExcludedBaseBranches: upsertRepositoryExcludedBranches(
-                readEntries()?.repositoryExcludedBaseBranches ?? currentEntries,
-                {
-                  repositoryId: openRepository.id,
-                  repoFullName: openRepository.fullName,
-                  branches,
-                }
-              ),
+              repositoryExcludedBaseBranches: result.entries,
             });
             setOpenRepository(null);
           }}
           onClose={() => {
+            setSaveError(null);
             setOpenRepository(null);
           }}
         />

@@ -1689,6 +1689,7 @@
       "disconnectFailed": "Nem sikerült leválasztani a Bitbucketet. Próbáld újra."
     },
     "repoExcludedBranches": {
+      "repositoryLimit": "Legfeljebb {{max}} kódtár esetében hagyhatsz ki ágakat.",
       "title": "Kódtáranként kihagyott alapágak",
       "description": "Válassz egy kódtárat, hogy csak annál hagyd ki az alapágakat.",
       "hint": "A Kódellenőrző nem ellenőrzi automatikusan az ezekből az ágakból érkező pull requesteket ebben a kódtárban. A nevek pontosak és kis- és nagybetűérzékenyek.",
@@ -5128,7 +5129,24 @@
     "activeUsers": "Aktív felhasználók",
     "activeBots": "Aktív botok",
     "activeBotsCount_one": "+ {{displayCount}} db bot",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "featureAdoption": {
+      "title": "Funkciók bevezetése",
+      "description": "Nézd meg, mely szervezeti funkciók vannak konfigurálva, vagy melyeket használtak már.",
+      "featuresAdopted": "bevezetett funkció",
+      "progressA11y": "{{percent}}% funkció bevezetve",
+      "emptyTitle": "Még nincs adat a funkciók bevezetéséről",
+      "emptyDescription": "A bevezetési részletek akkor jelennek meg, ha a szervezet konfigurál vagy használ egy Enterprise-funkciót.",
+      "notEnabled": "Nincs engedélyezve",
+      "notUsed": "Nincs használatban",
+      "sourceControlTitle": "Verziókezelés",
+      "sourceControlDescription": "Kapcsold össze a GitHubot vagy a GitLabot, hogy a tárolókat és a fejlesztési munkafolyamatokat behozd a Kilo alkalmazásba.",
+      "codeReviewerDescription": "Futtass AI-támogatott átvizsgálásokat pull requesteken vagy merge requesteken.",
+      "securityAgentDescription": "Figyeld a tárolókat biztonsági találatok és javítási lehetőségek szempontjából.",
+      "teamWorkflowTitle": "Csapatmunkafolyamat",
+      "teamWorkflowDescription": "Kapcsold össze a Slacket, a Discordot vagy a Lineart, hogy a Kilo bekerüljön a csapatod munkafolyamatába.",
+      "cloudAgentDescription": "Indíts egy Cloud Agent-munkamenetet a szervezeti fejlesztési munkához."
+    }
   },
   "integrations": {
     "title": "Integrációk",

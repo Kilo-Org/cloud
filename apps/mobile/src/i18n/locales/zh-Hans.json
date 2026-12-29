@@ -1122,6 +1122,7 @@
       "disconnectFailed": "无法断开 Bitbucket。请重试。"
     },
     "repoExcludedBranches": {
+      "repositoryLimit": "最多可为 {{max}} 个仓库跳过分支。",
       "title": "各仓库跳过的基准分支",
       "description": "选择一个仓库，仅为该仓库跳过基准分支。",
       "hint": "Code Reviewer 不会自动审查此仓库中来自这些分支的拉取请求。名称必须完全匹配且区分大小写。",
@@ -5038,7 +5039,24 @@
     "unattributed": "未归属",
     "activeUsers": "活跃用户",
     "activeBots": "活跃机器人",
-    "activeBotsCount_other": "+ {{displayCount}} 个机器人"
+    "activeBotsCount_other": "+ {{displayCount}} 个机器人",
+    "featureAdoption": {
+      "title": "功能采用情况",
+      "description": "查看哪些组织功能已配置或已使用。",
+      "featuresAdopted": "项功能已采用",
+      "progressA11y": "已采用 {{percent}}% 的功能",
+      "emptyTitle": "尚无功能采用数据",
+      "emptyDescription": "组织配置或使用企业版功能后，将显示采用详情。",
+      "notEnabled": "未启用",
+      "notUsed": "未使用",
+      "sourceControlTitle": "源代码管理",
+      "sourceControlDescription": "连接 GitHub 或 GitLab，将仓库和开发工作流引入 Kilo。",
+      "codeReviewerDescription": "对拉取请求或合并请求运行 AI 辅助审查。",
+      "securityAgentDescription": "监控仓库中的安全发现和修复机会。",
+      "teamWorkflowTitle": "团队工作流",
+      "teamWorkflowDescription": "连接 Slack、Discord 或 Linear，将 Kilo 融入你的团队工作流。",
+      "cloudAgentDescription": "为组织开发工作启动 Cloud Agent 会话。"
+    }
   },
   "integrations": {
     "title": "集成",

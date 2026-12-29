@@ -1127,6 +1127,7 @@
       "disconnectFailed": "Bitbucket kon niet worden ontkoppeld. Probeer het opnieuw."
     },
     "repoExcludedBranches": {
+      "repositoryLimit": "Je kunt branches overslaan voor maximaal {{max}} repositories.",
       "title": "Overgeslagen basisbranches per repository",
       "description": "Kies een repository om alleen voor die repository basisbranches over te slaan.",
       "hint": "Code Reviewer beoordeelt pull requests van deze branches in deze repository niet automatisch. Namen zijn exact en hoofdlettergevoelig.",
@@ -5128,7 +5129,24 @@
     "activeUsers": "Actieve gebruikers",
     "activeBots": "Actieve bots",
     "activeBotsCount_one": "+ {{displayCount}} actieve bot",
-    "activeBotsCount_other": "+ {{displayCount}} actieve bots"
+    "activeBotsCount_other": "+ {{displayCount}} actieve bots",
+    "featureAdoption": {
+      "title": "Functieadoptie",
+      "description": "Bekijk welke organisatiefuncties zijn geconfigureerd of gebruikt.",
+      "featuresAdopted": "geadopteerde functies",
+      "progressA11y": "{{percent}}% van de functies geadopteerd",
+      "emptyTitle": "Nog geen functieadoptiegegevens",
+      "emptyDescription": "Adoptiedetails verschijnen zodra de organisatie een Enterprisefunctie configureert of gebruikt.",
+      "notEnabled": "Niet ingeschakeld",
+      "notUsed": "Niet gebruikt",
+      "sourceControlTitle": "Broncodebeheer",
+      "sourceControlDescription": "Verbind GitHub of GitLab om repositories en ontwikkelworkflows in Kilo te brengen.",
+      "codeReviewerDescription": "Voer AI-ondersteunde reviews uit op pull requests of merge requests.",
+      "securityAgentDescription": "Bewaak repositories op beveiligingsbevindingen en herstelmogelijkheden.",
+      "teamWorkflowTitle": "Teamworkflow",
+      "teamWorkflowDescription": "Verbind Slack, Discord of Linear om Kilo in je teamworkflow te brengen.",
+      "cloudAgentDescription": "Start een Cloud Agent-sessie voor ontwikkelingstaken van de organisatie."
+    }
   },
   "integrations": {
     "title": "Integraties",

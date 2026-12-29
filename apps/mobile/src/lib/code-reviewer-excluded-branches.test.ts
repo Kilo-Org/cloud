@@ -175,6 +175,16 @@ describe('repositoryExcludedBranchesForRepository', () => {
     expect(repositoryExcludedBranchesForRepository(entries, '17')).toEqual(['production']);
     expect(repositoryExcludedBranchesForRepository(entries, 99)).toEqual([]);
   });
+
+  it('unions branches from duplicate stored entries for the same repository', () => {
+    const entries = [
+      { repositoryId: 17, repoFullName: 'acme/numeric', branches: ['release'] },
+      { repositoryId: '17', repoFullName: 'acme/string', branches: ['production'] },
+      { repositoryId: 17, repoFullName: 'acme/numeric', branches: ['release', 'develop'] },
+    ];
+    expect(repositoryExcludedBranchesForRepository(entries, 17)).toEqual(['release', 'develop']);
+    expect(repositoryExcludedBranchesForRepository(entries, '17')).toEqual(['production']);
+  });
 });
 
 describe('upsertRepositoryExcludedBranches', () => {
@@ -189,10 +199,13 @@ describe('upsertRepositoryExcludedBranches', () => {
         repoFullName: 'acme/api',
         branches: ['release', 'develop'],
       })
-    ).toEqual([
-      { repositoryId: 1, repoFullName: 'acme/api', branches: ['release', 'develop'] },
-      { repositoryId: '2', repoFullName: 'acme/web', branches: ['release'] },
-    ]);
+    ).toEqual({
+      entries: [
+        { repositoryId: 1, repoFullName: 'acme/api', branches: ['release', 'develop'] },
+        { repositoryId: '2', repoFullName: 'acme/web', branches: ['release'] },
+      ],
+      limitReached: false,
+    });
   });
 
   it('keeps exact typed ids distinct when updating', () => {
@@ -206,10 +219,53 @@ describe('upsertRepositoryExcludedBranches', () => {
         repoFullName: 'acme/string',
         branches: ['production'],
       })
-    ).toEqual([
-      { repositoryId: 17, repoFullName: 'acme/numeric', branches: ['release'] },
-      { repositoryId: '17', repoFullName: 'acme/string', branches: ['production'] },
-    ]);
+    ).toEqual({
+      entries: [
+        { repositoryId: 17, repoFullName: 'acme/numeric', branches: ['release'] },
+        { repositoryId: '17', repoFullName: 'acme/string', branches: ['production'] },
+      ],
+      limitReached: false,
+    });
+  });
+
+  it('collapses duplicate stored entries and unions their branches before replacing', () => {
+    const entries = [
+      { repositoryId: 1, repoFullName: 'acme/api', branches: ['main'] },
+      { repositoryId: '2', repoFullName: 'acme/web', branches: ['release'] },
+      { repositoryId: 1, repoFullName: 'acme/api', branches: ['release', 'main'] },
+      { repositoryId: '2', repoFullName: 'acme/web', branches: ['develop'] },
+    ];
+    expect(
+      upsertRepositoryExcludedBranches(entries, {
+        repositoryId: 1,
+        repoFullName: 'acme/api',
+        branches: ['develop'],
+      })
+    ).toEqual({
+      entries: [
+        { repositoryId: 1, repoFullName: 'acme/api', branches: ['develop'] },
+        { repositoryId: '2', repoFullName: 'acme/web', branches: ['release', 'develop'] },
+      ],
+      limitReached: false,
+    });
+  });
+
+  it('removes every duplicate entry when the repository is cleared', () => {
+    const entries = [
+      { repositoryId: 1, repoFullName: 'acme/api', branches: ['main'] },
+      { repositoryId: '2', repoFullName: 'acme/web', branches: ['release'] },
+      { repositoryId: 1, repoFullName: 'acme/api', branches: ['develop'] },
+    ];
+    expect(
+      upsertRepositoryExcludedBranches(entries, {
+        repositoryId: 1,
+        repoFullName: 'acme/api',
+        branches: [],
+      })
+    ).toEqual({
+      entries: [{ repositoryId: '2', repoFullName: 'acme/web', branches: ['release'] }],
+      limitReached: false,
+    });
   });
 
   it('adds a new repository entry and removes an entry cleared to no branches', () => {
@@ -222,20 +278,23 @@ describe('upsertRepositoryExcludedBranches', () => {
       repoFullName: 'acme/docs',
       branches: ['main'],
     });
-    expect(added).toEqual([
-      ...entries,
-      { repositoryId: 3, repoFullName: 'acme/docs', branches: ['main'] },
-    ]);
+    expect(added).toEqual({
+      entries: [...entries, { repositoryId: 3, repoFullName: 'acme/docs', branches: ['main'] }],
+      limitReached: false,
+    });
     expect(
-      upsertRepositoryExcludedBranches(added, {
+      upsertRepositoryExcludedBranches(added.entries, {
         repositoryId: 1,
         repoFullName: 'acme/api',
         branches: [],
       })
-    ).toEqual([
-      { repositoryId: '2', repoFullName: 'acme/web', branches: ['release'] },
-      { repositoryId: 3, repoFullName: 'acme/docs', branches: ['main'] },
-    ]);
+    ).toEqual({
+      entries: [
+        { repositoryId: '2', repoFullName: 'acme/web', branches: ['release'] },
+        { repositoryId: 3, repoFullName: 'acme/docs', branches: ['main'] },
+      ],
+      limitReached: false,
+    });
   });
 
   it('does not grow past the per-owner repository entry cap', () => {
@@ -250,6 +309,6 @@ describe('upsertRepositoryExcludedBranches', () => {
         repoFullName: 'acme/new',
         branches: ['main'],
       })
-    ).toEqual(entries);
+    ).toEqual({ entries, limitReached: true });
   });
 });

@@ -1689,6 +1689,7 @@
       "disconnectFailed": "نەتوانرا پەیوەندی Bitbucket بپچڕێنرێت. دووبارە هەوڵبدە."
     },
     "repoExcludedBranches": {
+      "repositoryLimit": "دەتوانیت بۆ هەتا {{max}} کۆگا لقەکان پشتگوێ بخەیت",
       "title": "لقە بنەڕەتییە پەڕێنراوەکان بۆ هەر کۆگایەک",
       "description": "کۆگایەک هەڵبژێرە بۆ ئەوەی تەنها بۆ ئەو لقە بنەڕەتییەکان پەڕێنرێن.",
       "hint": "پێداچوونەوەکاری کۆد بە شێوەی خۆکار پێداچوونەوە بە داواکارییەکانی PR لەم لقانەدا لەم کۆگایەدا ناکات. ناوەکان تەواو وردن و هەستیارن بە گەورە و بچووک.",
@@ -5128,7 +5129,24 @@
     "activeUsers": "بەکارهێنەرانی چالاک",
     "activeBots": "بۆتەکانی چالاک",
     "activeBotsCount_one": "+ {{displayCount}} بۆت",
-    "activeBotsCount_other": "+ {{displayCount}} بۆت"
+    "activeBotsCount_other": "+ {{displayCount}} بۆت",
+    "featureAdoption": {
+      "title": "وەرگرتنی تایبەتمەندی",
+      "description": "ببینە کام لە تایبەتمەندییەکانی ڕێکخراو ڕێکخراون یان بەکارهاتوون.",
+      "featuresAdopted": "تایبەتمەندی وەرگیراو",
+      "progressA11y": "{{percent}}٪ لە تایبەتمەندییەکان وەرگیراون",
+      "emptyTitle": "هێشتا هیچ داتای وەرگرتنی تایبەتمەندی نییە",
+      "emptyDescription": "وردەکارییەکانی وەرگرتن دەردەکەون کاتێک ڕێکخراو تایبەتمەندییەکی Enterprise ڕێکدەخات یان بەکاری دەهێنێت.",
+      "notEnabled": "چالاک نەکراوە",
+      "notUsed": "بەکارنەهاتووە",
+      "sourceControlTitle": "کۆنترۆڵی سەرچاوە",
+      "sourceControlDescription": "GitHub یان GitLab ببەستە بۆ ئەوەی کۆگاکان و ڕەوتی کارەکانی گەشەپێدان بێنە ناو Kilo.",
+      "codeReviewerDescription": "پێداچوونەوەی یارمەتیدراو بە AI لەسەر داواکارییەکانی pull یان داواکارییەکانی merge ئەنجام بدە.",
+      "securityAgentDescription": "چاودێری کۆگاکان بکە بۆ دۆزینەوەکانی ئاسایش و هەلەکانی چارەسەرکردن.",
+      "teamWorkflowTitle": "ڕەوتی کاری تیم",
+      "teamWorkflowDescription": "Slack، Discord، یان Linear ببەستە بۆ ئەوەی Kilo بێنە ناو ڕەوتی کاری تیمەکەت.",
+      "cloudAgentDescription": "دانیشتنێکی Cloud Agent دەست پێبکە بۆ کاری گەشەپێدانی ڕێکخراو."
+    }
   },
   "integrations": {
     "title": "یەکخستنەکان",

@@ -1689,6 +1689,7 @@
       "disconnectFailed": "Bitbucket डिस्कनेक्ट गर्न सकिएन। फेरि प्रयास गर्नुहोस्।"
     },
     "repoExcludedBranches": {
+      "repositoryLimit": "तपाईंले बढीमा {{max}} रिपोजिटरीहरूका लागि ब्रान्चहरू छोड्न सक्नुहुन्छ।",
       "title": "रिपोजिटरीअनुसार छोडिएका आधार शाखाहरू",
       "description": "कुनै रिपोजिटरीका लागि मात्र आधार शाखाहरू छोड्न रिपोजिटरी छान्नुहोस्।",
       "hint": "कोड समीक्षकले यस रिपोजिटरीमा यी शाखाहरूबाट आउने पुल रिक्वेस्टहरू स्वचालित रूपमा समीक्षा गर्दैन। नामहरू ठ्याक्कै मिल्नुपर्छ र केस-संवेदनशील हुन्छन्।",
@@ -5128,7 +5129,24 @@
     "activeUsers": "सक्रिय प्रयोगकर्ताहरू",
     "activeBots": "सक्रिय बोटहरू",
     "activeBotsCount_one": "+ {{displayCount}} बोट",
-    "activeBotsCount_other": "+ {{displayCount}} बोटहरू"
+    "activeBotsCount_other": "+ {{displayCount}} बोटहरू",
+    "featureAdoption": {
+      "title": "सुविधा अवलम्बन",
+      "description": "संगठनका कुन सुविधाहरू कन्फिगर गरिएका छन् वा प्रयोग गरिएका छन् हेर्नुहोस्।",
+      "featuresAdopted": "अवलम्बन गरिएका सुविधाहरू",
+      "progressA11y": "सुविधाहरूको {{percent}}% अवलम्बन गरिएको",
+      "emptyTitle": "अहिलेसम्म सुविधा अवलम्बन डेटा छैन",
+      "emptyDescription": "संगठनले Enterprise सुविधा कन्फिगर गरेपछि वा प्रयोग गरेपछि अवलम्बन विवरणहरू देखा पर्नेछन्।",
+      "notEnabled": "सक्षम गरिएको छैन",
+      "notUsed": "प्रयोग गरिएको छैन",
+      "sourceControlTitle": "स्रोत नियन्त्रण",
+      "sourceControlDescription": "रेपोजिटरीहरू र विकास कार्यप्रवाहहरूलाई Kilo मा ल्याउन GitHub वा GitLab जडान गर्नुहोस्।",
+      "codeReviewerDescription": "पुल अनुरोध वा मर्ज अनुरोधहरूमा AI सहायता प्राप्त समीक्षाहरू सञ्चालन गर्नुहोस्।",
+      "securityAgentDescription": "सुरक्षा फाइन्डिङहरू र समाधानका अवसरहरूका लागि रेपोजिटरीहरूको निगरानी गर्नुहोस्।",
+      "teamWorkflowTitle": "टिम कार्यप्रवाह",
+      "teamWorkflowDescription": "Kilo लाई तपाईंको टिम कार्यप्रवाहमा ल्याउन Slack, Discord, वा Linear जडान गर्नुहोस्।",
+      "cloudAgentDescription": "संगठन विकास कार्यका लागि Cloud Agent सत्र सुरु गर्नुहोस्।"
+    }
   },
   "integrations": {
     "title": "एकीकरणहरू",

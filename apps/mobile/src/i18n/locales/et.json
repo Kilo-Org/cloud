@@ -5165,7 +5165,7 @@
       "profileDefaults": "Kasuta vaikeväärtusi",
       "profileHelp": "Profiili seaded rakenduvad päästiku käivitamisel. Selle saladused lahendatakse sel hetkel.",
       "customAgent": "Kohandatud agent",
-      "agentHelp": "Agent hoidla .kilo/agent kataloogis või üks sisseehitatud režiimidest.",
+      "agentHelp": "Agent repositooriumi ⁦.kilo/agent⁩ kataloogis või üks sisseehitatud režiimidest.",
       "fieldBodySchema": "Keha skeem",
       "bodySchemaHelp": "Valikuline JSON Schema. Päring, mille keha sellele ei vasta, lükatakse tagasi.",
       "authTitle": "Salajane päis",
@@ -5212,8 +5212,25 @@
         "bodySchemaInvalid": "Sisesta JSON-objekt või jäta see väli tühjaks.",
         "authHeaderRequired": "Sisesta päise nimi.",
         "authSecretRequired": "Sisesta jagatud saladus.",
-        "authSecretTooShort": "Kasuta vähemalt 16 tähemärki."
-      }
+        "authSecretTooShort": "Kasuta vähemalt 16 tähemärki.",
+        "chatIdRequired": "Sisesta Cloud Agent vestluse ID (workspace_…).",
+        "chatIdInvalid": "Vali vestlus või sisesta kehtiv Cloud Agent vestluse ID.",
+        "runAsCreatorRequired": "Organisatsiooni päästikud olemasoleva vestluse jaoks peavad käivituma nende loojana.",
+        "webhookAuthRequired": "Loojana käivitamisel on veebihaagi autentimine nõutav."
+      },
+      "fieldTarget": "Sihtmärk",
+      "targetNewWorkspace": "Uus tööruum",
+      "targetExistingChat": "Olemasolev vestlus",
+      "recentChats": "Tööruumi hiljutised vestlused",
+      "selectChat": "Vali vestlus",
+      "searchChats": "Otsi vestlusi",
+      "untitledChat": "Pealkirjata vestlus",
+      "couldNotLoadChats": "Vestlusi ei õnnestunud laadida",
+      "noRecentChats": "Hiljutisi tööruumi vestlusi pole",
+      "chatIdLabel": "Cloud Agent vestluse ID",
+      "chatIdHelp": "Vali vestlus või kleebi selle ⁦workspace_⁩ ID. Kui vestlus on hõivatud, ootavad sõnumid vestlusjärjekorras.",
+      "chatIdLocked": "Teise vestluse kasutamiseks loo uus päästik.",
+      "runAsCreatorExistingChatDescription": "Olemasolev vestlus peab käivituma oma omanikuna. Organisatsiooni krediit katab pöörded."
     }
   },
   "sessionShare": {

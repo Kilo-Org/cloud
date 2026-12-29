@@ -5165,7 +5165,7 @@
       "profileDefaults": "Mampiasà ny mahazatra",
       "profileHelp": "Ny fandrindrana ao amin'ny profil no mihatra rehefa mihazakazaka ny fanentanana. Amin'izay vahana ny tsiambaratelony.",
       "customAgent": "Mpandraharaha manokana",
-      "agentHelp": "Mpandraharaha ao amin'ny lahatahiry .kilo/agent ao amin'ny fitehirizana, na iray amin'ireo fomba efa namboarina.",
+      "agentHelp": "Mpanampy ao amin'ny lahatahiry ⁦.kilo/agent⁩ ao amin'ny toeram-pitehirizana, na iray amin'ireo maody efa tafiditra.",
       "fieldBodySchema": "Firafitry ny votoaty",
       "bodySchemaHelp": "JSON Schema tsy voatery. Ny fangatahana tsy mifanaraka amin'izany ny votoatiny dia holavina.",
       "authTitle": "Lohateny miafina",
@@ -5212,8 +5212,25 @@
         "bodySchemaInvalid": "Ampidiro ny zavatra JSON, na avelao foana.",
         "authHeaderRequired": "Ampidiro ny anaran'ny lohateny.",
         "authSecretRequired": "Ampidiro ny tsiambaratelo zaraina.",
-        "authSecretTooShort": "Mampiasà farafahakeliny 16 tarehintsoratra."
-      }
+        "authSecretTooShort": "Mampiasà farafahakeliny 16 tarehintsoratra.",
+        "chatIdRequired": "Ampidiro ny ID-n'ny resaka Cloud Agent (workspace_…).",
+        "chatIdInvalid": "Mifidiana resaka na ampidiro ID-n'ny resaka Cloud Agent manan-kery.",
+        "runAsCreatorRequired": "Tsy maintsy mihazakazaka amin'ny maha-mpamorona azy ireo ny fanentanana an'ny fikambanana ho an'ny resaka efa misy.",
+        "webhookAuthRequired": "Ilaina ny fanamarinana ny fiantsoana rehefa mihazakazaka amin'ny maha-mpamorona."
+      },
+      "fieldTarget": "Tanjona",
+      "targetNewWorkspace": "Toeram-piasana vaovao",
+      "targetExistingChat": "Resaka efa misy",
+      "recentChats": "Resaka farany ao amin'ny toeram-piasana",
+      "selectChat": "Mifidiana resaka",
+      "searchChats": "Hitady resaka",
+      "untitledChat": "Resaka tsy misy lohateny",
+      "couldNotLoadChats": "Tsy afaka nampiditra ny resaka",
+      "noRecentChats": "Mbola tsy misy resaka farany ao amin'ny toeram-piasana",
+      "chatIdLabel": "ID-n'ny resaka Cloud Agent",
+      "chatIdHelp": "Mifidiana resaka na apetraho ny ID-n'ny ⁦workspace_⁩. Miandry ao amin'ny filaharan'ny resaka ny hafatra rehefa sahirana ilay resaka.",
+      "chatIdLocked": "Mamoroa fanentanana vaovao raha te hampiasa resaka hafa.",
+      "runAsCreatorExistingChatDescription": "Tsy maintsy mihazakazaka amin'ny maha-tompony azy ny resaka efa misy. Ny kredita an'ny fikambanana no mandrakotra ny fihodinana."
     }
   },
   "sessionShare": {

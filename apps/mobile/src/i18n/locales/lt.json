@@ -5355,7 +5355,7 @@
       "profileDefaults": "Naudoti numatytuosius",
       "profileHelp": "Profilio nustatymai taikomi, kai trigeris paleidžiamas. Jo slaptosios reikšmės tuomet išsprendžiamos.",
       "customAgent": "Pasirinktinis agentas",
-      "agentHelp": "Agentas saugyklos .kilo/agent kataloge arba vienas iš įmontuotų režimų.",
+      "agentHelp": "Agentas, esantis saugyklos ⁦.kilo/agent⁩ kataloge, arba vienas iš įtaisytųjų režimų.",
       "fieldBodySchema": "Turinio schema",
       "bodySchemaHelp": "Pasirinktinai JSON Schema. Užklausa, kurios turinys neatitinka jos, atmetama.",
       "authTitle": "Slaptoji antraštė",
@@ -5402,8 +5402,25 @@
         "bodySchemaInvalid": "Įveskite JSON objektą arba palikite šį lauką tuščią.",
         "authHeaderRequired": "Įveskite antraštės pavadinimą.",
         "authSecretRequired": "Įveskite bendrąjį slaptąjį raktą.",
-        "authSecretTooShort": "Naudokite bent 16 simbolių."
-      }
+        "authSecretTooShort": "Naudokite bent 16 simbolių.",
+        "chatIdRequired": "Įveskite Cloud Agent pokalbio ID (workspace_…).",
+        "chatIdInvalid": "Pasirinkite pokalbį arba įveskite galiojantį Cloud Agent pokalbio ID.",
+        "runAsCreatorRequired": "Organizacijos trigeriai esamam pokalbiui turi būti vykdomi kaip jų kūrėjas.",
+        "webhookAuthRequired": "Kai vykdoma kaip kūrėjas, būtina žiniatinklio kabliuko autentifikacija."
+      },
+      "fieldTarget": "Tikslas",
+      "targetNewWorkspace": "Nauja darbo erdvė",
+      "targetExistingChat": "Esamas pokalbis",
+      "recentChats": "Naujausi darbo erdvės pokalbiai",
+      "selectChat": "Pasirinkite pokalbį",
+      "searchChats": "Ieškoti pokalbių",
+      "untitledChat": "Pokalbis be pavadinimo",
+      "couldNotLoadChats": "Nepavyko įkelti pokalbių",
+      "noRecentChats": "Nėra naujausių darbo erdvės pokalbių",
+      "chatIdLabel": "Cloud Agent pokalbio ID",
+      "chatIdHelp": "Pasirinkite pokalbį arba įklijuokite jo ⁦workspace_⁩ ID. Kai pokalbis užimtas, žinutės laukia pokalbių eilėje.",
+      "chatIdLocked": "Sukurkite naują trigerį, kad galėtumėte naudoti kitą pokalbį.",
+      "runAsCreatorExistingChatDescription": "Esamas pokalbis turi būti vykdomas kaip jo savininkas. Organizacijos kreditai padengia ėjimus."
     }
   },
   "sessionShare": {

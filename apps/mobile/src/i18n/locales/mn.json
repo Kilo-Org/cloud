@@ -5165,7 +5165,7 @@
       "profileDefaults": "Өгөгдмөл утгуудыг ашиглах",
       "profileHelp": "Триггер ажиллах үед профайлын тохиргоо хэрэгжинэ. Түүний нууцууд тэр үед тодорхойлогдоно.",
       "customAgent": "Захиалгат агент",
-      "agentHelp": "Репозиторийн .kilo/agent хавтас дахь агент эсвэл суурилагдсан горимуудын нэг.",
+      "agentHelp": "Репозиторийн ⁦.kilo/agent⁩ хавтас дахь агент, эсвэл суурилагдсан горимуудын нэг.",
       "fieldBodySchema": "Хүсэлтийн биеийн схем",
       "bodySchemaHelp": "Заавал бус JSON Schema. Бие нь үүнтэй тохирохгүй хүсэлт татгалзагдана.",
       "authTitle": "Нууц толгой",
@@ -5212,8 +5212,25 @@
         "bodySchemaInvalid": "JSON объект оруулах эсвэл хоосон орхино уу.",
         "authHeaderRequired": "Толгойн нэрийг оруулна уу.",
         "authSecretRequired": "Хуваалцсан нууцыг оруулна уу.",
-        "authSecretTooShort": "Дор хаяж 16 тэмдэгт ашиглана уу."
-      }
+        "authSecretTooShort": "Дор хаяж 16 тэмдэгт ашиглана уу.",
+        "chatIdRequired": "Cloud Agent чатын ID-г (workspace_…) оруулна уу.",
+        "chatIdInvalid": "Чат сонгох эсвэл хүчинтэй Cloud Agent чатын ID оруулна уу.",
+        "runAsCreatorRequired": "Одоо байгаа чатын байгууллагын триггерүүд үүсгэгчийнхээ нэрээр ажиллах ёстой.",
+        "webhookAuthRequired": "Үүсгэгчийн нэрээр ажиллуулах үед вебхукийн баталгаажуулалт шаардлагатай."
+      },
+      "fieldTarget": "Зорилт",
+      "targetNewWorkspace": "Шинэ ажлын орчин",
+      "targetExistingChat": "Одоо байгаа чат",
+      "recentChats": "Ажлын орчны сүүлийн чатууд",
+      "selectChat": "Чат сонгох",
+      "searchChats": "Чатууд хайх",
+      "untitledChat": "Гарчиггүй чат",
+      "couldNotLoadChats": "Чатуудыг ачаалж чадсангүй",
+      "noRecentChats": "Ажлын орчны сүүлийн чат байхгүй",
+      "chatIdLabel": "Cloud Agent чатын ID",
+      "chatIdHelp": "Чат сонгох эсвэл түүний ⁦workspace_⁩ ID-г буулгана уу. Чат завгүй үед мессежүүд чатын дараалалд хүлээнэ.",
+      "chatIdLocked": "Өөр чат ашиглахын тулд шинэ триггер үүсгэнэ үү.",
+      "runAsCreatorExistingChatDescription": "Одоо байгаа чат нь эзэмшигчээрээ ажиллах ёстой. Байгууллагын кредитүүд эдгээр ээлжийг хамарна."
     }
   },
   "sessionShare": {

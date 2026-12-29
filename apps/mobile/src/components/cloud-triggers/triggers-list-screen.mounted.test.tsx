@@ -41,7 +41,7 @@ const rows = [
   {
     id: 'row-b',
     triggerId: 'trigger-b',
-    targetType: 'cloud_agent' as const,
+    targetType: 'cloud_agent_chat' as const,
     githubRepo: null,
     kiloclawInstanceId: null,
     isActive: false,
@@ -154,6 +154,16 @@ afterEach(() => {
 });
 
 describe('TriggersListScreen rows', () => {
+  it('shows an existing-chat trigger alongside new-workspace triggers', async () => {
+    const root = await mount();
+    const presses = root.findAll(
+      node =>
+        Object.is(node.type, PRESSABLE) &&
+        /^trigger-[ab]$/.test(String(node.props.accessibilityLabel ?? ''))
+    );
+    expect(presses.map(node => node.props.accessibilityLabel)).toEqual(['trigger-a', 'trigger-b']);
+  });
+
   it('shows the inbound URL and its copy control for a webhook trigger only', async () => {
     const root = await mount();
     const texts = root.findAll(node => Object.is(node.type, TEXT));

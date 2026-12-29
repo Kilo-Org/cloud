@@ -5075,7 +5075,7 @@
       "profileDefaults": "기본값 사용",
       "profileHelp": "프로필 설정은 트리거가 실행될 때 적용됩니다. 시크릿은 그때 확인됩니다.",
       "customAgent": "사용자 지정 에이전트",
-      "agentHelp": "저장소의 .kilo/agent 디렉터리에 있는 에이전트 또는 기본 제공 모드 중 하나입니다.",
+      "agentHelp": "저장소의 ⁦.kilo/agent⁩ 디렉터리에 있는 에이전트 또는 기본 제공 모드 중 하나입니다.",
       "fieldBodySchema": "본문 스키마",
       "bodySchemaHelp": "선택 사항인 JSON Schema. 본문이 이와 일치하지 않는 요청은 거부됩니다.",
       "authTitle": "시크릿 헤더",
@@ -5122,8 +5122,25 @@
         "bodySchemaInvalid": "JSON 객체를 입력하거나 비워 두세요.",
         "authHeaderRequired": "헤더 이름을 입력하세요.",
         "authSecretRequired": "공유 시크릿을 입력하세요.",
-        "authSecretTooShort": "16자 이상 사용하세요."
-      }
+        "authSecretTooShort": "16자 이상 사용하세요.",
+        "chatIdRequired": "Cloud Agent 채팅 ID(workspace_…)를 입력하세요.",
+        "chatIdInvalid": "채팅을 선택하거나 유효한 Cloud Agent 채팅 ID를 입력하세요.",
+        "runAsCreatorRequired": "기존 채팅에 대한 조직 트리거는 만든 사람으로 실행되어야 합니다.",
+        "webhookAuthRequired": "만든 사람으로 실행할 때는 웹훅 인증이 필요합니다."
+      },
+      "fieldTarget": "대상",
+      "targetNewWorkspace": "새 워크스페이스",
+      "targetExistingChat": "기존 채팅",
+      "recentChats": "최근 워크스페이스 채팅",
+      "selectChat": "채팅 선택",
+      "searchChats": "채팅 검색",
+      "untitledChat": "제목 없는 채팅",
+      "couldNotLoadChats": "채팅을 불러올 수 없습니다",
+      "noRecentChats": "최근 워크스페이스 채팅이 없습니다",
+      "chatIdLabel": "Cloud Agent 채팅 ID",
+      "chatIdHelp": "채팅을 선택하거나 ⁦workspace_⁩ ID를 붙여넣으세요. 채팅이 바쁘면 메시지는 채팅 대기열에서 기다립니다.",
+      "chatIdLocked": "다른 채팅을 사용하려면 새 트리거를 만드세요.",
+      "runAsCreatorExistingChatDescription": "기존 채팅은 소유자로 실행되어야 합니다. 조직 크레딧이 턴을 충당합니다."
     }
   },
   "sessionShare": {

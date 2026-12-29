@@ -5084,7 +5084,7 @@
       "profileDefaults": "Lo àwọn ìpilẹ̀",
       "profileHelp": "Àwọn ètò profáìlì máa ń wúlò nígbà tí ìmúṣiṣẹ́ bá ń ṣiṣẹ́. Àwọn àṣírí rẹ̀ máa yanjú nígbà náà.",
       "customAgent": "Aṣojú àkànṣe",
-      "agentHelp": "Aṣojú kan nínú fódà .kilo/agent ti àkójọpọ̀ kóòdù, tàbí ọ̀kan nínú àwọn ipò àdáni.",
+      "agentHelp": "Aṣojú kan nínú fódà ⁦.kilo/agent⁩ inú àkójọpọ̀ náà, tàbí ọ̀kan nínú àwọn ipò tí a kọ́ sínú.",
       "fieldBodySchema": "Ètò àpèjúwe ara",
       "bodySchemaHelp": "JSON Schema àṣàyàn. Ìbéèrè tí ara rẹ̀ kò bá mu pẹ̀lú rẹ̀ ni a máa kọ̀.",
       "authTitle": "Àkọlé àṣírí",
@@ -5131,8 +5131,25 @@
         "bodySchemaInvalid": "Tẹ ohun JSON kan, tàbí fi èyí sílẹ̀ ní òfo.",
         "authHeaderRequired": "Tẹ orúkọ àkọlé náà.",
         "authSecretRequired": "Tẹ àṣírí tí a pín náà.",
-        "authSecretTooShort": "Lo ó kéré tó 16 lẹ́tà."
-      }
+        "authSecretTooShort": "Lo ó kéré tó 16 lẹ́tà.",
+        "chatIdRequired": "Tẹ ID ìjíròrò Cloud Agent (workspace_…) síi.",
+        "chatIdInvalid": "Yan ìjíròrò kan tàbí tẹ ID ìjíròrò Cloud Agent tó péye síi.",
+        "runAsCreatorRequired": "Àwọn ìmúṣiṣẹ́ àjọ fún ìjíròrò tó wà gbọ́dọ̀ ṣiṣẹ́ gẹ́gẹ́ bí ẹni tí ó ṣẹ̀dá wọn.",
+        "webhookAuthRequired": "Ìjẹ́rìí wẹ́ẹ̀bùhóòkù ni a nílò nígbà tí a bá ń ṣiṣẹ́ gẹ́gẹ́ bí ẹni tí ó ṣẹ̀dá."
+      },
+      "fieldTarget": "Àfojúsùn",
+      "targetNewWorkspace": "Workspace tuntun",
+      "targetExistingChat": "Ìjíròrò tó wà",
+      "recentChats": "Àwọn ìjíròrò workspace àìpẹ́",
+      "selectChat": "Yan ìjíròrò kan",
+      "searchChats": "Wá àwọn ìjíròrò",
+      "untitledChat": "Ìjíròrò tí kò ní orúkọ",
+      "couldNotLoadChats": "Kò ṣeé ṣe láti gbé àwọn ìjíròrò wọlé",
+      "noRecentChats": "Kò sí ìjíròrò workspace àìpẹ́ kankan",
+      "chatIdLabel": "ID ìjíròrò Cloud Agent",
+      "chatIdHelp": "Yan ìjíròrò kan tàbí fi ID ⁦workspace_⁩ rẹ̀ lẹ̀ mọ́. Àwọn ìfiránṣẹ́ ń dúró nínú ìtò ìjíròrò nígbà tí ó bá ń ṣiṣẹ́.",
+      "chatIdLocked": "Ṣẹ̀dá ìmúṣiṣẹ́ tuntun kan láti lo ìjíròrò mìíràn.",
+      "runAsCreatorExistingChatDescription": "Ìjíròrò tó wà gbọ́dọ̀ ṣiṣẹ́ gẹ́gẹ́ bí olúwa rẹ̀. Àwọn kírẹ́dítì àjọ ń san fún àwọn ìyí náà."
     }
   },
   "sessionShare": {

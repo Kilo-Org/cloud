@@ -5165,7 +5165,7 @@
       "profileDefaults": "ڈیفالٹس استعمال کریں",
       "profileHelp": "ٹرگر چلنے پر پروفائل کی ترتیبات لاگو ہوتی ہیں۔ اس کے سیکرٹس اسی وقت دستیاب ہوتے ہیں۔",
       "customAgent": "کسٹم ایجنٹ",
-      "agentHelp": "ریپوزٹری کی .kilo/agent ڈائریکٹری میں موجود ایجنٹ، یا بلٹ اِن موڈز میں سے ایک۔",
+      "agentHelp": "ریپوزٹری کی ⁦.kilo/agent⁩ ڈائریکٹری میں موجود ایجنٹ، یا بلٹ اِن موڈز میں سے ایک۔",
       "fieldBodySchema": "باڈی اسکیما",
       "bodySchemaHelp": "اختیاری JSON Schema۔ جس درخواست کا باڈی اس سے میل نہیں کھاتا وہ مسترد ہو جاتی ہے۔",
       "authTitle": "سیکرٹ ہیڈر",
@@ -5212,8 +5212,25 @@
         "bodySchemaInvalid": "جے سون آبجیکٹ درج کریں، یا اسے خالی چھوڑ دیں۔",
         "authHeaderRequired": "ہیڈر کا نام درج کریں۔",
         "authSecretRequired": "مشترکہ سیکرٹ درج کریں۔",
-        "authSecretTooShort": "کم از کم 16 حروف استعمال کریں۔"
-      }
+        "authSecretTooShort": "کم از کم 16 حروف استعمال کریں۔",
+        "chatIdRequired": "Cloud Agent چیٹ آئی ڈی درج کریں (workspace_…)۔",
+        "chatIdInvalid": "ایک چیٹ منتخب کریں یا درست Cloud Agent چیٹ آئی ڈی درج کریں۔",
+        "runAsCreatorRequired": "موجودہ چیٹ کے لیے تنظیمی ٹرگرز کو ان کے بنانے والے کے طور پر چلنا چاہیے۔",
+        "webhookAuthRequired": "جب بنانے والے کے طور پر چلایا جائے تو ویب ہک توثیق درکار ہے۔"
+      },
+      "fieldTarget": "ہدف",
+      "targetNewWorkspace": "نیا ورک اسپیس",
+      "targetExistingChat": "موجودہ چیٹ",
+      "recentChats": "حالیہ ورک اسپیس چیٹس",
+      "selectChat": "چیٹ منتخب کریں",
+      "searchChats": "چیٹس تلاش کریں",
+      "untitledChat": "بلا عنوان چیٹ",
+      "couldNotLoadChats": "چیٹس لوڈ نہیں ہو سکیں",
+      "noRecentChats": "کوئی حالیہ ورک اسپیس چیٹ نہیں",
+      "chatIdLabel": "Cloud Agent چیٹ آئی ڈی",
+      "chatIdHelp": "ایک چیٹ منتخب کریں یا اس کی ⁦workspace_⁩ آئی ڈی پیسٹ کریں۔ جب چیٹ مصروف ہو تو پیغامات چیٹ قطار میں انتظار کرتے ہیں۔",
+      "chatIdLocked": "مختلف چیٹ استعمال کرنے کے لیے نیا ٹرگر بنائیں۔",
+      "runAsCreatorExistingChatDescription": "موجودہ چیٹ کو اس کے مالک کے طور پر چلنا چاہیے۔ تنظیمی کریڈٹس ٹرنز کا احاطہ کرتے ہیں۔"
     }
   },
   "sessionShare": {

@@ -5355,7 +5355,7 @@
       "profileDefaults": "Použiť predvolené hodnoty",
       "profileHelp": "Nastavenia profilu sa použijú pri spustení spúšťača. Jeho tajomstvá sa vtedy vyhodnotia.",
       "customAgent": "Vlastný agent",
-      "agentHelp": "Agent v adresári .kilo/agent repozitára alebo jeden z vstavaných režimov.",
+      "agentHelp": "Agent v adresári ⁦.kilo/agent⁩ v repozitári alebo jeden z vstavaných režimov.",
       "fieldBodySchema": "Schéma tela",
       "bodySchemaHelp": "Voliteľná JSON Schema. Požiadavka, ktorej telo jej nezodpovedá, bude zamietnutá.",
       "authTitle": "Tajná hlavička",
@@ -5402,8 +5402,25 @@
         "bodySchemaInvalid": "Zadajte objekt JSON alebo nechajte prázdne.",
         "authHeaderRequired": "Zadajte názov hlavičky.",
         "authSecretRequired": "Zadajte zdieľané tajomstvo.",
-        "authSecretTooShort": "Použite aspoň 16 znakov."
-      }
+        "authSecretTooShort": "Použite aspoň 16 znakov.",
+        "chatIdRequired": "Zadajte ID chatu Cloud Agent (workspace_…).",
+        "chatIdInvalid": "Vyberte chat alebo zadajte platné ID chatu Cloud Agent.",
+        "runAsCreatorRequired": "Organizačné spúšťače pre existujúci chat sa musia spúšťať ako ich tvorca.",
+        "webhookAuthRequired": "Pri spúšťaní ako tvorca je vyžadované overenie webhooku."
+      },
+      "fieldTarget": "Cieľ",
+      "targetNewWorkspace": "Nový pracovný priestor",
+      "targetExistingChat": "Existujúci chat",
+      "recentChats": "Nedávne chaty v pracovnom priestore",
+      "selectChat": "Vyberte chat",
+      "searchChats": "Hľadať chaty",
+      "untitledChat": "Chat bez názvu",
+      "couldNotLoadChats": "Nepodarilo sa načítať chaty",
+      "noRecentChats": "Žiadne nedávne chaty v pracovnom priestore",
+      "chatIdLabel": "ID chatu Cloud Agent",
+      "chatIdHelp": "Vyberte chat alebo vložte jeho ⁦workspace_⁩ ID. Správy čakajú v rade chatu, keď je zaneprázdnený.",
+      "chatIdLocked": "Ak chcete použiť iný chat, vytvorte nový spúšťač.",
+      "runAsCreatorExistingChatDescription": "Existujúci chat sa musí spúšťať ako jeho vlastník. Kredity organizácie pokrývajú jednotlivé kolá."
     }
   },
   "sessionShare": {

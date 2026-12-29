@@ -5165,7 +5165,7 @@
       "profileDefaults": "Standart sozlamalardan foydalanish",
       "profileHelp": "Profil sozlamalari ishga tushirgich ishlaganda qoʻllanadi. Uning sirlari oʻsha paytda aniqlanadi.",
       "customAgent": "Maxsus agent",
-      "agentHelp": "Repozitoriyning .kilo/agent katalogidagi agent yoki ichki rejimlardan biri.",
+      "agentHelp": "Repozitoriyning ⁦.kilo/agent⁩ katalogidagi agent yoki oʻrnatilgan rejimlardan biri.",
       "fieldBodySchema": "Tana sxemasi",
       "bodySchemaHelp": "Ixtiyoriy JSON Schema. Tanasi unga mos kelmaydigan soʻrov rad etiladi.",
       "authTitle": "Maxfiy sarlavha",
@@ -5212,8 +5212,25 @@
         "bodySchemaInvalid": "JSON obyektini kiriting yoki bu maydonni boʻsh qoldiring.",
         "authHeaderRequired": "Sarlavha nomini kiriting.",
         "authSecretRequired": "Umumiy sirni kiriting.",
-        "authSecretTooShort": "Kamida 16 ta belgidan foydalaning."
-      }
+        "authSecretTooShort": "Kamida 16 ta belgidan foydalaning.",
+        "chatIdRequired": "Cloud Agent chat identifikatorini kiriting (workspace_…).",
+        "chatIdInvalid": "Chatni tanlang yoki yaroqli Cloud Agent chat identifikatorini kiriting.",
+        "runAsCreatorRequired": "Mavjud chat uchun tashkilot ishga tushirgichlari yaratuvchisi nomidan ishlashi kerak.",
+        "webhookAuthRequired": "Yaratuvchi nomidan ishga tushirilganda vebhook autentifikatsiyasi talab qilinadi."
+      },
+      "fieldTarget": "Mo‘ljal",
+      "targetNewWorkspace": "Yangi ish maydoni",
+      "targetExistingChat": "Mavjud chat",
+      "recentChats": "So‘nggi ish maydoni chatlari",
+      "selectChat": "Chatni tanlang",
+      "searchChats": "Chatlarni qidirish",
+      "untitledChat": "Nomsiz chat",
+      "couldNotLoadChats": "Chatlarni yuklab bo‘lmadi",
+      "noRecentChats": "So‘nggi ish maydoni chatlari yo‘q",
+      "chatIdLabel": "Cloud Agent chat identifikatori",
+      "chatIdHelp": "Chatni tanlang yoki uning ⁦workspace_⁩ identifikatorini joylashtiring. Chat band bo‘lganda xabarlar chat navbatida kutadi.",
+      "chatIdLocked": "Boshqa chatdan foydalanish uchun yangi ishga tushirgich yarating.",
+      "runAsCreatorExistingChatDescription": "Mavjud chat egasi nomidan ishlashi kerak. Tashkilot kreditlari turnlarni qoplaydi."
     }
   },
   "sessionShare": {

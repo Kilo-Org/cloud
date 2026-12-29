@@ -5165,7 +5165,7 @@
       "profileDefaults": "Erabili lehenetsiak",
       "profileHelp": "Profilaren ezarpenak abiarazlea exekutatzen denean aplikatzen dira. Bere sekretuak orduan ebazten dira.",
       "customAgent": "Agente pertsonalizatua",
-      "agentHelp": "Biltegiko .kilo/agent direktorioan dagoen agente bat, edo modu integratuetako bat.",
+      "agentHelp": "Biltegiaren ⁦.kilo/agent⁩ direktorioan dagoen agente bat, edo modu integratuetako bat.",
       "fieldBodySchema": "Gorputzaren eskema",
       "bodySchemaHelp": "JSON Schema aukerakoa. Gorputza harekin bat ez datorren eskaera baztertu egiten da.",
       "authTitle": "Goiburu sekretua",
@@ -5212,8 +5212,25 @@
         "bodySchemaInvalid": "Sartu JSON objektu bat, edo utzi hau hutsik.",
         "authHeaderRequired": "Sartu goiburuaren izena.",
         "authSecretRequired": "Sartu sekretu partekatua.",
-        "authSecretTooShort": "Erabili gutxienez 16 karaktere."
-      }
+        "authSecretTooShort": "Erabili gutxienez 16 karaktere.",
+        "chatIdRequired": "Sartu Cloud Agent txat IDa (workspace_…).",
+        "chatIdInvalid": "Hautatu txat bat edo sartu Cloud Agent txat ID baliozkoa.",
+        "runAsCreatorRequired": "Lehendik dagoen txat baterako erakunde-abiarazleek beren sortzaile gisa exekutatu behar dute.",
+        "webhookAuthRequired": "Webhook autentifikazioa beharrezkoa da sortzaile gisa exekutatzen denean."
+      },
+      "fieldTarget": "Helburua",
+      "targetNewWorkspace": "Lan-eremu berria",
+      "targetExistingChat": "Lehendik dagoen txata",
+      "recentChats": "Lan-eremuko azken txatak",
+      "selectChat": "Hautatu txat bat",
+      "searchChats": "Bilatu txatak",
+      "untitledChat": "Izenbururik gabeko txata",
+      "couldNotLoadChats": "Ezin izan dira txatak kargatu",
+      "noRecentChats": "Ez dago lan-eremuko azken txatik",
+      "chatIdLabel": "Cloud Agent txat IDa",
+      "chatIdHelp": "Hautatu txat bat edo itsatsi bere ⁦workspace_⁩ IDa. Mezuak txat-ilaran itxaroten dute txata lanpetuta dagoenean.",
+      "chatIdLocked": "Sortu abiarazle berri bat beste txat bat erabiltzeko.",
+      "runAsCreatorExistingChatDescription": "Lehendik dagoen txat bat bere jabe gisa exekutatu behar da. Erakundearen kredituak txandak estaltzen ditu."
     }
   },
   "sessionShare": {

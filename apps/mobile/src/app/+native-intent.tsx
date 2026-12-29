@@ -387,6 +387,13 @@ export function redirectSystemPath({
       /(?:^|\/)dev\/usage-breakdown-fixture\/(happy|org|empty|loading|error)\/?$/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (usageBreakdown) return `/(auth)/usage-breakdown-fixture?state=${usageBreakdown[1]}`;
+    // Dev-only existing-chat trigger target states
+    // (`kiloapp:///dev/trigger-chat-target-fixture/<create|edit|picker>`).
+    const triggerChatTargetFixture =
+      /(?:^|\/)dev\/trigger-chat-target-fixture\/(create|edit|picker)\/?$/.exec(path);
+    if (triggerChatTargetFixture) {
+      return `/(auth)/dev-trigger-chat-target-fixture?state=${triggerChatTargetFixture[1]}`;
+    }
     // Dev-only usage breakdown section states (`kiloapp:///dev/usage-breakdowns-fixture/<state>`):
     // each link opens one fixed ranked-breakdown state without a backend.
     const usageBreakdowns =

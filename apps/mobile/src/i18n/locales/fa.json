@@ -5165,7 +5165,7 @@
       "profileDefaults": "استفاده از پیش‌فرض‌ها",
       "profileHelp": "تنظیمات پروفایل هنگام اجرای تریگر اعمال می‌شود. رازهای آن در همان زمان تعیین می‌شوند.",
       "customAgent": "عامل سفارشی",
-      "agentHelp": "یک عامل در مسیر .kilo/agent مخزن، یا یکی از حالت‌های داخلی.",
+      "agentHelp": "یک عامل در پوشهٔ ⁦.kilo/agent⁩ مخزن، یا یکی از حالت‌های داخلی.",
       "fieldBodySchema": "طرح‌واره بدنه",
       "bodySchemaHelp": "JSON Schema اختیاری. درخواستی که بدنه‌اش با آن مطابقت نداشته باشد رد می‌شود.",
       "authTitle": "سرآیند محرمانه",
@@ -5212,8 +5212,25 @@
         "bodySchemaInvalid": "یک شیء JSON وارد کنید یا این فیلد را خالی بگذارید.",
         "authHeaderRequired": "نام سرآیند را وارد کنید.",
         "authSecretRequired": "راز مشترک را وارد کنید.",
-        "authSecretTooShort": "دست‌کم ۱۶ نویسه استفاده کنید."
-      }
+        "authSecretTooShort": "دست‌کم ۱۶ نویسه استفاده کنید.",
+        "chatIdRequired": "شناسه گفتگوی Cloud Agent (workspace_…) را وارد کنید.",
+        "chatIdInvalid": "یک گفتگو انتخاب کنید یا شناسه معتبر گفتگوی Cloud Agent وارد کنید.",
+        "runAsCreatorRequired": "تریگرهای سازمان برای یک گفتگوی موجود باید با هویت سازنده‌شان اجرا شوند.",
+        "webhookAuthRequired": "هنگام اجرا با هویت سازنده، احراز هویت وب‌هوک الزامی است."
+      },
+      "fieldTarget": "هدف",
+      "targetNewWorkspace": "فضای کاری جدید",
+      "targetExistingChat": "گفتگوی موجود",
+      "recentChats": "گفتگوهای اخیر فضای کاری",
+      "selectChat": "انتخاب یک گفتگو",
+      "searchChats": "جستجوی گفتگوها",
+      "untitledChat": "گفتگوی بدون عنوان",
+      "couldNotLoadChats": "بارگذاری گفتگوها ناموفق بود",
+      "noRecentChats": "هیچ گفتگوی اخیر فضای کاری وجود ندارد",
+      "chatIdLabel": "شناسه گفتگوی Cloud Agent",
+      "chatIdHelp": "یک گفتگو انتخاب کنید یا شناسه ⁦workspace_⁩ آن را جای‌گذاری کنید. وقتی گفتگو مشغول است، پیام‌ها در صف گفتگو منتظر می‌مانند.",
+      "chatIdLocked": "برای استفاده از گفتگوی دیگر، تریگر جدید بسازید.",
+      "runAsCreatorExistingChatDescription": "گفتگوی موجود باید با هویت مالکش اجرا شود. اعتبارهای سازمانی هزینه دورها را پوشش می‌دهند."
     }
   },
   "sessionShare": {

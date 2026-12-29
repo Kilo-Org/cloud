@@ -5080,7 +5080,7 @@
       "profileDefaults": "Gunakan nilai bawaan",
       "profileHelp": "Setelan profil berlaku saat pemicu berjalan. Rahasianya akan diselesaikan pada saat itu.",
       "customAgent": "Agen khusus",
-      "agentHelp": "Agen di direktori .kilo/agent repositori, atau salah satu mode bawaan.",
+      "agentHelp": "Agen di direktori ⁦.kilo/agent⁩ repositori, atau salah satu mode bawaan.",
       "fieldBodySchema": "Skema isi",
       "bodySchemaHelp": "JSON Schema opsional. Permintaan yang isinya tidak cocok akan ditolak.",
       "authTitle": "Header rahasia",
@@ -5127,8 +5127,25 @@
         "bodySchemaInvalid": "Masukkan objek JSON, atau biarkan kosong.",
         "authHeaderRequired": "Masukkan nama header.",
         "authSecretRequired": "Masukkan rahasia bersama.",
-        "authSecretTooShort": "Gunakan setidaknya 16 karakter."
-      }
+        "authSecretTooShort": "Gunakan setidaknya 16 karakter.",
+        "chatIdRequired": "Masukkan ID chat Cloud Agent (workspace_…).",
+        "chatIdInvalid": "Pilih chat atau masukkan ID chat Cloud Agent yang valid.",
+        "runAsCreatorRequired": "Pemicu organisasi untuk chat yang ada harus berjalan sebagai pembuatnya.",
+        "webhookAuthRequired": "Autentikasi webhook diperlukan saat berjalan sebagai pembuat."
+      },
+      "fieldTarget": "Target",
+      "targetNewWorkspace": "Workspace baru",
+      "targetExistingChat": "Chat yang ada",
+      "recentChats": "Chat workspace terbaru",
+      "selectChat": "Pilih chat",
+      "searchChats": "Cari chat",
+      "untitledChat": "Chat tanpa judul",
+      "couldNotLoadChats": "Tidak dapat memuat chat",
+      "noRecentChats": "Tidak ada chat workspace terbaru",
+      "chatIdLabel": "ID chat Cloud Agent",
+      "chatIdHelp": "Pilih chat atau tempel ID ⁦workspace_⁩. Pesan menunggu di antrean chat saat sibuk.",
+      "chatIdLocked": "Buat pemicu baru untuk menggunakan chat lain.",
+      "runAsCreatorExistingChatDescription": "Chat yang ada harus berjalan sebagai pemiliknya. Kredit organisasi menanggung giliran."
     }
   },
   "sessionShare": {

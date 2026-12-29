@@ -5260,7 +5260,7 @@
       "profileDefaults": "Izmantot noklusējumus",
       "profileHelp": "Profila iestatījumi tiek piemēroti, kad trigeris tiek palaists. Tad tiek atrisināti arī tā noslēpumi.",
       "customAgent": "Pielāgots aģents",
-      "agentHelp": "Aģents repozitorija direktorijā .kilo/agent vai kāds no iebūvētajiem režīmiem.",
+      "agentHelp": "Aģents repozitorija direktorijā ⁦.kilo/agent⁩ vai kāds no iebūvētajiem režīmiem.",
       "fieldBodySchema": "Pamatteksta shēma",
       "bodySchemaHelp": "Neobligāta JSON Schema. Pieprasījums, kura pamatteksts tai neatbilst, tiek noraidīts.",
       "authTitle": "Noslēpuma galvene",
@@ -5307,8 +5307,25 @@
         "bodySchemaInvalid": "Ievadiet JSON objektu vai atstājiet šo lauku tukšu.",
         "authHeaderRequired": "Ievadiet galvenes nosaukumu.",
         "authSecretRequired": "Ievadiet koplietoto noslēpumu.",
-        "authSecretTooShort": "Izmantojiet vismaz 16 rakstzīmes."
-      }
+        "authSecretTooShort": "Izmantojiet vismaz 16 rakstzīmes.",
+        "chatIdRequired": "Ievadiet Cloud Agent tērzēšanas ID (workspace_…).",
+        "chatIdInvalid": "Atlasiet tērzēšanu vai ievadiet derīgu Cloud Agent tērzēšanas ID.",
+        "runAsCreatorRequired": "Organizācijas trigeriem esošai tērzēšanai jādarbojas ar sava veidotāja tiesībām.",
+        "webhookAuthRequired": "Ir nepieciešama tīmekļa āķa autentifikācija, darbojoties kā veidotājam."
+      },
+      "fieldTarget": "Mērķis",
+      "targetNewWorkspace": "Jauna darbvieta",
+      "targetExistingChat": "Esoša tērzēšana",
+      "recentChats": "Nesenās darbvietas tērzēšanas",
+      "selectChat": "Atlasiet tērzēšanu",
+      "searchChats": "Meklēt tērzēšanas",
+      "untitledChat": "Tērzēšana bez nosaukuma",
+      "couldNotLoadChats": "Neizdevās ielādēt tērzēšanas",
+      "noRecentChats": "Nav nesenu darbvietas tērzēšanu",
+      "chatIdLabel": "Cloud Agent tērzēšanas ID",
+      "chatIdHelp": "Atlasiet tērzēšanu vai ielīmējiet tās ⁦workspace_⁩ ID. Kad tērzēšana ir aizņemta, ziņojumi gaida tērzēšanas rindā.",
+      "chatIdLocked": "Izveidojiet jaunu trigeri, lai izmantotu citu tērzēšanu.",
+      "runAsCreatorExistingChatDescription": "Esošai tērzēšanai jādarbojas kā tās īpašniekam. Organizācijas kredīti sedz gājienus."
     }
   },
   "sessionShare": {

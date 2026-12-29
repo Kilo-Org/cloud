@@ -9,6 +9,7 @@
 export const TRIGGER_FIELD_EXAMPLES = {
   cron: '0 9 * * 1-5',
   timeZone: 'UTC',
+  chatId: 'workspace_…',
   agent: 'foreman',
   authHeader: 'x-webhook-secret',
   bodySchema: '{\n  "type": "object"\n}',

@@ -14,6 +14,7 @@ import { useMemo } from 'react';
 
 import { mergeRepositoryOptions, type RepoOption } from '@/components/profiles/repo-bindings-model';
 import { type EnvironmentSummaryRow } from '@/lib/cloud-environments/environment-selection';
+import { type CloudTriggerChatTarget } from '@/lib/cloud-triggers/trigger-draft';
 import { useTRPC } from '@/lib/trpc';
 
 /** The GitHub repositories a trigger can run in, in the picker's option shape. */
@@ -84,6 +85,28 @@ export function useTriggerEnvironments(
 }
 
 export type TriggerProfileOption = Readonly<{ id: string; name: string }>;
+
+/** The scope's recent Cloud Agent chats, as the existing-chat picker lists them. */
+export function useTriggerChatTargets(organizationId: string | undefined, enabled: boolean) {
+  const trpc = useTRPC();
+  const query = useQuery(
+    trpc.webhookTriggers.listChatTargets.queryOptions(
+      organizationId === undefined ? {} : { organizationId },
+      { enabled }
+    )
+  );
+  const chats = useMemo<CloudTriggerChatTarget[]>(() => query.data ?? [], [query.data]);
+  return {
+    chats,
+    isLoading: enabled && query.isPending,
+    // A failed background refetch over cached chats must not replace the loaded
+    // list in the picker.
+    isError: enabled && query.data === undefined && query.isError,
+    refetch: () => {
+      void query.refetch();
+    },
+  };
+}
 
 /** The scope's agent profiles, as the form's profile picker names them. */
 export function useTriggerProfiles(organizationId: string | undefined, enabled: boolean) {

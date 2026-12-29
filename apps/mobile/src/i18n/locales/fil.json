@@ -5165,7 +5165,7 @@
       "profileDefaults": "Gamitin ang mga paunang halaga",
       "profileHelp": "Ang mga kaayusan ng propil ay nalalapat kapag tumakbo ang pampapagana. Malalaman ang mga sekreto nito sa oras na iyon.",
       "customAgent": "Pasadyang ahente",
-      "agentHelp": "Isang ahente sa direktoryong .kilo/agent ng repositoryo, o isa sa mga nakapaloob na mode.",
+      "agentHelp": "Isang agent sa ⁦.kilo/agent⁩ na direktoryo ng repository, o isa sa mga built-in na mode.",
       "fieldBodySchema": "Iskema ng katawan",
       "bodySchemaHelp": "Opsyonal na JSON Schema. Tatanggihan ang kahilingang hindi tumutugma ang katawan dito.",
       "authTitle": "Sekretong header",
@@ -5212,8 +5212,25 @@
         "bodySchemaInvalid": "Maglagay ng JSON object, o iwanang blangko ito.",
         "authHeaderRequired": "Ilagay ang pangalan ng header.",
         "authSecretRequired": "Ilagay ang pinagsasaluhang sekreto.",
-        "authSecretTooShort": "Gumamit ng hindi bababa sa 16 na karakter."
-      }
+        "authSecretTooShort": "Gumamit ng hindi bababa sa 16 na karakter.",
+        "chatIdRequired": "Ilagay ang ID ng chat ng Cloud Agent (workspace_…).",
+        "chatIdInvalid": "Pumili ng chat o maglagay ng wastong ID ng chat ng Cloud Agent.",
+        "runAsCreatorRequired": "Ang mga pampapagana ng organisasyon para sa mayroon nang chat ay dapat tumakbo bilang kanilang tagalikha.",
+        "webhookAuthRequired": "Kinakailangan ang pagpapatunay ng webhook kapag tumatakbo bilang tagalikha."
+      },
+      "fieldTarget": "Pupuntahan",
+      "targetNewWorkspace": "Bagong workspace",
+      "targetExistingChat": "Mayroon nang chat",
+      "recentChats": "Mga kamakailang chat sa workspace",
+      "selectChat": "Pumili ng chat",
+      "searchChats": "Maghanap ng mga chat",
+      "untitledChat": "Walang pamagat na chat",
+      "couldNotLoadChats": "Hindi ma-load ang mga chat",
+      "noRecentChats": "Walang kamakailang chat sa workspace",
+      "chatIdLabel": "ID ng chat ng Cloud Agent",
+      "chatIdHelp": "Pumili ng chat o i-paste ang ⁦workspace_⁩ ID nito. Naghihintay ang mga mensahe sa pila ng chat kapag abala ito.",
+      "chatIdLocked": "Gumawa ng bagong pampapagana para gumamit ng ibang chat.",
+      "runAsCreatorExistingChatDescription": "Dapat tumakbo ang mayroon nang chat bilang may-ari nito. Sinasaklaw ng mga credit ng organisasyon ang mga turn."
     }
   },
   "sessionShare": {

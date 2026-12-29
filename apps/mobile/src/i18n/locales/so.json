@@ -5165,7 +5165,7 @@
       "profileDefaults": "Isticmaal qiyamyada caadiga ah",
       "profileHelp": "Dejinta astaanta waxay khusaysaa marka kiciyahu socdo. Sirteeda markaas ayaa la xalliyaa.",
       "customAgent": "Wakiil gaar ah",
-      "agentHelp": "Wakiil ku jira galka .kilo/agent ee keydka, ama mid ka mid ah hababka asal ahaan ku jira.",
+      "agentHelp": "Wakiil ku jira galka ⁦.kilo/agent⁩ ee kaydka, ama mid ka mid ah hababka la dhisay.",
       "fieldBodySchema": "Qaabka jirka",
       "bodySchemaHelp": "JSON Schema ikhtiyaari ah. Codsiga jirkiisu aan la jaanqaadin waa la diidaa.",
       "authTitle": "Madaxa sirta",
@@ -5212,8 +5212,25 @@
         "bodySchemaInvalid": "Geli shay JSON, ama tan madhan u dhaaf.",
         "authHeaderRequired": "Geli magaca madaxa.",
         "authSecretRequired": "Geli sirta la wadaago.",
-        "authSecretTooShort": "Isticmaal ugu yaraan 16 xaraf."
-      }
+        "authSecretTooShort": "Isticmaal ugu yaraan 16 xaraf.",
+        "chatIdRequired": "Geli ID-ga wadahadalka Cloud Agent (workspace_…).",
+        "chatIdInvalid": "Dooro wadahadal ama geli ID-ga wadahadalka Cloud Agent oo sax ah.",
+        "runAsCreatorRequired": "Kiciyeyaal ururka oo loogu talagalay wadahadal jira waa inay ku socdaan abuurahooda.",
+        "webhookAuthRequired": "Xaqiijinta wicitaanka web waa loo baahan yahay marka lagu socdo abuuraha."
+      },
+      "fieldTarget": "Bartilmaameed",
+      "targetNewWorkspace": "Goobta shaqada cusub",
+      "targetExistingChat": "Wadahadal jira",
+      "recentChats": "Wadahadallada goobta shaqada ee dhawaan",
+      "selectChat": "Dooro wadahadal",
+      "searchChats": "Raadi wadahadallada",
+      "untitledChat": "Wadahadal aan cinwaan lahayn",
+      "couldNotLoadChats": "Wadahadallada lama soo shubi karin",
+      "noRecentChats": "Ma jiraan wadahadallo goobta shaqada oo dhawaan ah",
+      "chatIdLabel": "ID-ga wadahadalka Cloud Agent",
+      "chatIdHelp": "Dooro wadahadal ama ku dheji ID-ga ⁦workspace_⁩. Fariimaha waxay sugayaan safka wadahadalka marka uu mashquul yahay.",
+      "chatIdLocked": "Samee kiciye cusub si aad u isticmaasho wadahadal kale.",
+      "runAsCreatorExistingChatDescription": "Wadahadal jira waa inuu ku socdaa milkiilaha. Dhibcaha ururka ayaa daboolaya wareegyada."
     }
   },
   "sessionShare": {

@@ -5260,7 +5260,7 @@
       "profileDefaults": "Koristi podrazumevano",
       "profileHelp": "Podešavanja profila primenjuju se kada se okidač pokrene. Njegove tajne se tada razrešavaju.",
       "customAgent": "Prilagođeni agent",
-      "agentHelp": "Agent u direktorijumu .kilo/agent repozitorijuma ili jedan od ugrađenih režima.",
+      "agentHelp": "Agent u direktorijumu repozitorijuma ⁦.kilo/agent⁩, ili jedan od ugrađenih režima.",
       "fieldBodySchema": "Šema tela",
       "bodySchemaHelp": "Opciona JSON Schema. Zahtev čije telo se ne poklapa sa njom odbija se.",
       "authTitle": "Tajno zaglavlje",
@@ -5307,8 +5307,25 @@
         "bodySchemaInvalid": "Unesite JSON objekat ili ostavite ovo prazno.",
         "authHeaderRequired": "Unesite naziv zaglavlja.",
         "authSecretRequired": "Unesite zajedničku tajnu.",
-        "authSecretTooShort": "Koristite najmanje 16 znakova."
-      }
+        "authSecretTooShort": "Koristite najmanje 16 znakova.",
+        "chatIdRequired": "Unesite ID četa Cloud Agent-a (workspace_…).",
+        "chatIdInvalid": "Izaberite čet ili unesite važeći ID četa Cloud Agent-a.",
+        "runAsCreatorRequired": "Organizacioni okidači za postojeći čet moraju da se pokreću kao njihov kreator.",
+        "webhookAuthRequired": "Autentifikacija vebhuka je obavezna kada se pokreće kao kreator."
+      },
+      "fieldTarget": "Cilj",
+      "targetNewWorkspace": "Novi radni prostor",
+      "targetExistingChat": "Postojeći čet",
+      "recentChats": "Nedavni četovi u radnom prostoru",
+      "selectChat": "Izaberite čet",
+      "searchChats": "Pretražite četove",
+      "untitledChat": "Čet bez naslova",
+      "couldNotLoadChats": "Nije moguće učitati četove",
+      "noRecentChats": "Nema nedavnih četova u radnom prostoru",
+      "chatIdLabel": "ID četa Cloud Agent-a",
+      "chatIdHelp": "Izaberite čet ili nalepite njegov ID ⁦workspace_⁩. Poruke čekaju u redu četa kada je zauzet.",
+      "chatIdLocked": "Napravite novi okidač da biste koristili drugi čet.",
+      "runAsCreatorExistingChatDescription": "Postojeći čet mora da se pokreće kao njegov vlasnik. Organizacioni krediti pokrivaju turnuse."
     }
   },
   "sessionShare": {

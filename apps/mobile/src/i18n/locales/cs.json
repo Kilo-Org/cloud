@@ -5355,7 +5355,7 @@
       "profileDefaults": "Použít výchozí hodnoty",
       "profileHelp": "Nastavení profilu se použijí při spuštění spouštěče. Jeho tajné údaje se tehdy vyhodnotí.",
       "customAgent": "Vlastní agent",
-      "agentHelp": "Agent v adresáři .kilo/agent v repozitáři nebo jeden z vestavěných režimů.",
+      "agentHelp": "Agent v adresáři ⁦.kilo/agent⁩ v repozitáři nebo jeden z vestavěných režimů.",
       "fieldBodySchema": "Schéma těla",
       "bodySchemaHelp": "Volitelné JSON Schema. Požadavek, jehož tělo mu neodpovídá, je odmítnut.",
       "authTitle": "Tajná hlavička",
@@ -5402,8 +5402,25 @@
         "bodySchemaInvalid": "Zadejte objekt JSON, nebo toto pole ponechte prázdné.",
         "authHeaderRequired": "Zadejte název hlavičky.",
         "authSecretRequired": "Zadejte sdílené tajemství.",
-        "authSecretTooShort": "Použijte alespoň 16 znaků."
-      }
+        "authSecretTooShort": "Použijte alespoň 16 znaků.",
+        "chatIdRequired": "Zadejte ID chatu Cloud Agent (workspace_…).",
+        "chatIdInvalid": "Vyberte chat nebo zadejte platné ID chatu Cloud Agent.",
+        "runAsCreatorRequired": "Spouštěče organizace pro existující chat musí běžet jako jejich tvůrce.",
+        "webhookAuthRequired": "Při běhu jako tvůrce je vyžadováno ověření webhooku."
+      },
+      "fieldTarget": "Cíl",
+      "targetNewWorkspace": "Nový pracovní prostor",
+      "targetExistingChat": "Existující chat",
+      "recentChats": "Nedávné chaty v pracovním prostoru",
+      "selectChat": "Vyberte chat",
+      "searchChats": "Hledat chaty",
+      "untitledChat": "Chat bez názvu",
+      "couldNotLoadChats": "Chaty se nepodařilo načíst",
+      "noRecentChats": "Žádné nedávné chaty v pracovním prostoru",
+      "chatIdLabel": "ID chatu Cloud Agent",
+      "chatIdHelp": "Vyberte chat nebo vložte jeho ⁦workspace_⁩ ID. Zprávy čekají ve frontě chatu, když je zaneprázdněn.",
+      "chatIdLocked": "Chcete-li použít jiný chat, vytvořte nový spouštěč.",
+      "runAsCreatorExistingChatDescription": "Existující chat musí běžet jako jeho vlastník. Kredity organizace hradí jednotlivá kola."
     }
   },
   "sessionShare": {

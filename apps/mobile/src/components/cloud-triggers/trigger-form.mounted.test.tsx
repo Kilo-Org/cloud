@@ -78,6 +78,9 @@ vi.mock('./trigger-form-rows', () => ({
   TriggerSwitchRow: 'TriggerSwitchRow',
 }));
 vi.mock('@/components/profiles/repo-picker-sheet', () => ({ RepoPickerSheet: 'RepoPickerSheet' }));
+vi.mock('./trigger-chat-picker-sheet', () => ({
+  TriggerChatPickerSheet: 'TriggerChatPickerSheet',
+}));
 vi.mock('@/lib/cloud-triggers/use-trigger-options', () => ({
   useTriggerRepositories: () => ({
     repositories: [],
@@ -94,6 +97,12 @@ vi.mock('@/lib/cloud-triggers/use-trigger-options', () => ({
   }),
   useTriggerProfiles: () => ({
     profiles: [],
+    isLoading: false,
+    isError: false,
+    refetch: vi.fn(),
+  }),
+  useTriggerChatTargets: () => ({
+    chats: [],
     isLoading: false,
     isError: false,
     refetch: vi.fn(),

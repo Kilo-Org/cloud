@@ -65,7 +65,15 @@ function ReadOnlyTrigger({
   });
   return (
     <RowGroup>
-      <KvRow label={t('common.repository')} value={detail.githubRepo ?? t('common.unknown')} />
+      {detail.targetType === 'cloud_agent_chat' ? (
+        <KvRow
+          label={t('cloudAgent.triggers.chatIdLabel')}
+          value={detail.cloudAgentSessionId ?? t('common.unknown')}
+          valueDirection="ltr"
+        />
+      ) : (
+        <KvRow label={t('common.repository')} value={detail.githubRepo ?? t('common.unknown')} />
+      )}
       <KvRow
         label={t('cloudAgent.triggers.fieldActivation')}
         value={
@@ -109,12 +117,12 @@ export function TriggerDetailScreen({
   // the caller's own profiles rather than the organization's.
   useTriggerDeliveries(triggerId, organizationId, scopeResolved);
   useAvailableModels(organizationId, 'shared_services', { enabled: scopeResolved });
-  const editableCloudAgent =
+  const editableWorkspaceTrigger =
     query.data != null && query.data.canEdit && query.data.targetType === 'cloud_agent';
   const profileOrganizationId = query.data?.executionUserId != null ? undefined : organizationId;
   useTriggerProfiles(
-    editableCloudAgent ? profileOrganizationId : undefined,
-    scopeResolved && editableCloudAgent
+    editableWorkspaceTrigger ? profileOrganizationId : undefined,
+    scopeResolved && editableWorkspaceTrigger
   );
 
   if (!scopeResolved) {
@@ -144,7 +152,10 @@ export function TriggerDetailScreen({
         isRetrying={query.isFetching}
       />
     );
-  } else if (query.data.canEdit && query.data.targetType === 'cloud_agent') {
+  } else if (
+    query.data.canEdit &&
+    (query.data.targetType === 'cloud_agent' || query.data.targetType === 'cloud_agent_chat')
+  ) {
     body = <TriggerEditPanel detail={query.data} organizationId={organizationId} />;
   } else {
     const editableTarget = query.data.canEdit;

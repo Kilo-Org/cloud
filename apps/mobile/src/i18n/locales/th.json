@@ -5078,7 +5078,7 @@
       "profileDefaults": "ใช้ค่าเริ่มต้น",
       "profileHelp": "การตั้งค่าของโปรไฟล์จะมีผลเมื่อทริกเกอร์รัน และข้อมูลลับจะถูกนำมาใช้ในตอนนั้น",
       "customAgent": "เอเจนต์กำหนดเอง",
-      "agentHelp": "เอเจนต์ในไดเรกทอรี .kilo/agent ของรีโพซิทอรี หรือหนึ่งในโหมดที่มีมาให้",
+      "agentHelp": "เอเจนต์ในไดเรกทอรี ⁦.kilo/agent⁩ ของรีโพซิทอรี หรือหนึ่งในโหมดในตัว",
       "fieldBodySchema": "สคีมาบอดี้",
       "bodySchemaHelp": "JSON Schema ที่ไม่บังคับ คำขอที่บอดี้ไม่ตรงกับสคีมาจะถูกปฏิเสธ",
       "authTitle": "เฮดเดอร์ความลับ",
@@ -5125,8 +5125,25 @@
         "bodySchemaInvalid": "กรอกออบเจ็กต์ JSON หรือเว้นช่องนี้ว่างไว้",
         "authHeaderRequired": "กรอกชื่อเฮดเดอร์",
         "authSecretRequired": "กรอกความลับที่ใช้ร่วมกัน",
-        "authSecretTooShort": "ใช้อักขระอย่างน้อย 16 ตัว"
-      }
+        "authSecretTooShort": "ใช้อักขระอย่างน้อย 16 ตัว",
+        "chatIdRequired": "ป้อน ID แชต Cloud Agent (workspace_…).",
+        "chatIdInvalid": "เลือกแชตหรือป้อน ID แชต Cloud Agent ที่ถูกต้อง.",
+        "runAsCreatorRequired": "ทริกเกอร์ขององค์กรสำหรับแชตที่มีอยู่ต้องรันในนามผู้สร้าง.",
+        "webhookAuthRequired": "ต้องมีการยืนยันตัวตนของเว็บฮุคเมื่อรันในนามผู้สร้าง."
+      },
+      "fieldTarget": "เป้าหมาย",
+      "targetNewWorkspace": "เวิร์กสเปซใหม่",
+      "targetExistingChat": "แชตที่มีอยู่",
+      "recentChats": "แชตล่าสุดในเวิร์กสเปซ",
+      "selectChat": "เลือกแชต",
+      "searchChats": "ค้นหาแชต",
+      "untitledChat": "แชตไม่มีชื่อ",
+      "couldNotLoadChats": "โหลดแชตไม่ได้",
+      "noRecentChats": "ไม่มีแชตล่าสุดในเวิร์กสเปซ",
+      "chatIdLabel": "ID แชต Cloud Agent",
+      "chatIdHelp": "เลือกแชตหรือวาง ID ⁦workspace_⁩ ของแชต. ข้อความจะรอในคิวแชตเมื่อแชตไม่ว่าง.",
+      "chatIdLocked": "สร้างทริกเกอร์ใหม่เพื่อใช้แชตอื่น.",
+      "runAsCreatorExistingChatDescription": "แชตที่มีอยู่ต้องรันในนามเจ้าของ. เครดิตขององค์กรครอบคลุมรอบการสนทนา."
     }
   },
   "sessionShare": {

@@ -70,7 +70,7 @@ export function TriggerEditPanel({
   const { remove, invoke } = useTriggerMutations(detail.triggerId, organizationId);
   const scope = organizationId === undefined ? {} : { organizationId };
   const authConfigured = detail.webhookAuthConfigured;
-  const problems = triggerDraftProblems(draft, { mode: 'edit', authConfigured });
+  const problems = triggerDraftProblems(draft, { mode: 'edit', authConfigured, organizationId });
   const submitting = feedback.status === 'pending';
   const isScheduled = detail.activationMode === 'scheduled';
 

@@ -5077,7 +5077,7 @@
       "profileDefaults": "使用預設值",
       "profileHelp": "觸發器執行時會套用設定檔的設定，其密鑰會在此時解析。",
       "customAgent": "自訂代理程式",
-      "agentHelp": "儲存庫 .kilo/agent 目錄中的代理程式，或內建模式之一。",
+      "agentHelp": "位於儲存庫的 ⁦.kilo/agent⁩ 目錄中的代理，或其中一種內建模式。",
       "fieldBodySchema": "內文結構定義",
       "bodySchemaHelp": "選用的 JSON Schema。內文不符合的請求會遭到拒絕。",
       "authTitle": "密鑰標頭",
@@ -5124,8 +5124,25 @@
         "bodySchemaInvalid": "請輸入 JSON 物件，或將此欄位留空。",
         "authHeaderRequired": "請輸入標頭名稱。",
         "authSecretRequired": "請輸入共用密鑰。",
-        "authSecretTooShort": "請使用至少 16 個字元。"
-      }
+        "authSecretTooShort": "請使用至少 16 個字元。",
+        "chatIdRequired": "輸入 Cloud Agent 對話 ID（workspace_…）。",
+        "chatIdInvalid": "選取對話或輸入有效的 Cloud Agent 對話 ID。",
+        "runAsCreatorRequired": "現有對話的組織觸發器必須以其建立者身分執行。",
+        "webhookAuthRequired": "以建立者身分執行時，必須進行網路鉤子驗證。"
+      },
+      "fieldTarget": "目標",
+      "targetNewWorkspace": "新工作區",
+      "targetExistingChat": "現有對話",
+      "recentChats": "最近的工作區對話",
+      "selectChat": "選取對話",
+      "searchChats": "搜尋對話",
+      "untitledChat": "未命名對話",
+      "couldNotLoadChats": "無法載入對話",
+      "noRecentChats": "沒有最近的工作區對話",
+      "chatIdLabel": "Cloud Agent 對話 ID",
+      "chatIdHelp": "選取對話或貼上其 ⁦workspace_⁩ ID。對話忙碌時，訊息會在對話佇列中等待。",
+      "chatIdLocked": "建立新觸發器即可使用不同的對話。",
+      "runAsCreatorExistingChatDescription": "現有對話必須以其擁有者身分執行。組織點數會涵蓋這些回合。"
     }
   },
   "sessionShare": {

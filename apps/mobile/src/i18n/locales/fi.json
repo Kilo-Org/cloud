@@ -5165,7 +5165,7 @@
       "profileDefaults": "Käytä oletuksia",
       "profileHelp": "Profiilin asetukset ovat voimassa, kun liipaisin suoritetaan. Sen salaisuudet selvitetään silloin.",
       "customAgent": "Mukautettu agentti",
-      "agentHelp": "Agentti tietovaraston .kilo/agent-hakemistossa tai yksi sisäänrakennetuista agenttitiloista.",
+      "agentHelp": "Agentti tietovaraston ⁦.kilo/agent⁩-hakemistossa tai yksi sisäänrakennetuista tiloista.",
       "fieldBodySchema": "Rungon skeema",
       "bodySchemaHelp": "Valinnainen JSON Schema. Pyyntö, jonka runko ei vastaa sitä, hylätään.",
       "authTitle": "Salainen otsake",
@@ -5212,8 +5212,25 @@
         "bodySchemaInvalid": "Anna JSON-objekti tai jätä tämä tyhjäksi.",
         "authHeaderRequired": "Anna otsakkeen nimi.",
         "authSecretRequired": "Anna jaettu salaisuus.",
-        "authSecretTooShort": "Käytä vähintään 16 merkkiä."
-      }
+        "authSecretTooShort": "Käytä vähintään 16 merkkiä.",
+        "chatIdRequired": "Anna Cloud Agent -keskustelun tunnus (workspace_…).",
+        "chatIdInvalid": "Valitse keskustelu tai anna kelvollinen Cloud Agent -keskustelun tunnus.",
+        "runAsCreatorRequired": "Olemassa olevan keskustelun organisaatioliipaisimet on ajettava niiden luojan oikeuksilla.",
+        "webhookAuthRequired": "Verkkokoukun todennus vaaditaan, kun ajetaan luojan oikeuksilla."
+      },
+      "fieldTarget": "Kohde",
+      "targetNewWorkspace": "Uusi työtila",
+      "targetExistingChat": "Olemassa oleva keskustelu",
+      "recentChats": "Työtilan viimeaikaiset keskustelut",
+      "selectChat": "Valitse keskustelu",
+      "searchChats": "Hae keskusteluja",
+      "untitledChat": "Nimetön keskustelu",
+      "couldNotLoadChats": "Keskusteluja ei voitu ladata",
+      "noRecentChats": "Ei viimeaikaisia työtilan keskusteluja",
+      "chatIdLabel": "Cloud Agent -keskustelun tunnus",
+      "chatIdHelp": "Valitse keskustelu tai liitä sen ⁦workspace_⁩-tunnus. Viestit odottavat keskustelujonossa, kun se on varattu.",
+      "chatIdLocked": "Luo uusi liipaisin käyttääksesi eri keskustelua.",
+      "runAsCreatorExistingChatDescription": "Olemassa olevan keskustelun on ajettava sen omistajana. Organisaation krediitit kattavat vuorot."
     }
   },
   "sessionShare": {

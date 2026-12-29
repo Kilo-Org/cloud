@@ -477,6 +477,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   // kilo-api:webhooks.read
   'webhookTriggers.get': KILO_API_UTS_SCOPES.webhooksRead,
   'webhookTriggers.list': KILO_API_UTS_SCOPES.webhooksRead,
+  'webhookTriggers.listChatTargets': KILO_API_UTS_SCOPES.webhooksRead,
   'webhookTriggers.listRequests': KILO_API_UTS_SCOPES.webhooksRead,
   // kilo-api:webhooks.write
   'webhookTriggers.create': KILO_API_UTS_SCOPES.webhooksWrite,

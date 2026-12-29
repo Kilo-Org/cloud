@@ -5165,7 +5165,7 @@
       "profileDefaults": "بنەڕەتەکان بەکاربهێنە",
       "profileHelp": "ڕێکخستنەکانی پرۆفایل کاتێک جێبەجێ دەبن کە چالاککەرەکە ڕادەکات۔ نهێنییەکانی ئەو کاتە چارەسەر دەکرێن۔",
       "customAgent": "ئەجێنتی تایبەت",
-      "agentHelp": "ئەجێنتێک لە بەشەی .kilo/agent ی کۆگاکە، یان یەکێک لە شێوازە ناوخۆییەکان۔",
+      "agentHelp": "ئەجێنتێک لە بوخچەی ⁦.kilo/agent⁩ لە کۆگاکەدا، یان یەکێک لە شێوازە ناوخۆییەکان.",
       "fieldBodySchema": "شێمای ناوەڕۆک",
       "bodySchemaHelp": "JSON Schemaی ئارەزوومەندانە۔ داواکارییەک کە ناوەڕۆکەکەی لەگەڵی ناگونجێت ڕەت دەکرێتەوە۔",
       "authTitle": "هێدەری نهێنی",
@@ -5212,8 +5212,25 @@
         "bodySchemaInvalid": "ئۆبجێکتێکی JSON بنووسە، یان ئەمە بەتاڵ بهێڵەوە۔",
         "authHeaderRequired": "ناوی هێدەر بنووسە۔",
         "authSecretRequired": "نهێنیی هاوبەش بنووسە۔",
-        "authSecretTooShort": "کەمترین 16 پیت بەکاربهێنە۔"
-      }
+        "authSecretTooShort": "کەمترین 16 پیت بەکاربهێنە۔",
+        "chatIdRequired": "ناسنامەی چاتی Cloud Agent بنووسە (workspace_…).",
+        "chatIdInvalid": "چاتێک هەڵبژێرە یان ناسنامەیەکی دروستی چاتی Cloud Agent بنووسە.",
+        "runAsCreatorRequired": "چالاککەرەکانی ڕێکخراو بۆ چاتێکی هەبوو دەبێت وەک دروستکەرەکەیان ڕابکەن.",
+        "webhookAuthRequired": "کاتێک وەک دروستکەر ڕادەکات، پشتڕاستکردنەوەی وێبهووک پێویستە."
+      },
+      "fieldTarget": "ئامانج",
+      "targetNewWorkspace": "شوێنی کاری نوێ",
+      "targetExistingChat": "چاتی هەبوو",
+      "recentChats": "دوایین چاتەکانی شوێنی کار",
+      "selectChat": "چاتێک هەڵبژێرە",
+      "searchChats": "گەڕان لە چاتەکان",
+      "untitledChat": "چاتی بێ ناونیشان",
+      "couldNotLoadChats": "نەتوانرا چاتەکان باربکرێن",
+      "noRecentChats": "هیچ چاتێکی دوایین لە شوێنی کار نییە",
+      "chatIdLabel": "ناسنامەی چاتی Cloud Agent",
+      "chatIdHelp": "چاتێک هەڵبژێرە یان ناسنامەی ⁦workspace_⁩ لکێنە. نامەکان لە ڕیزبەندی چات چاوەڕوان دەبن کاتێک چاتەکە سەرقاڵە.",
+      "chatIdLocked": "چالاککەرێکی نوێ دروست بکە بۆ بەکارهێنانی چاتێکی جیاواز.",
+      "runAsCreatorExistingChatDescription": "چاتێکی هەبوو دەبێت وەک خاوەنەکەی ڕابکات. کرێدیتەکانی ڕێکخراو خولەکان دەگرنەوە."
     }
   },
   "sessionShare": {

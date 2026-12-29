@@ -5165,7 +5165,7 @@
       "profileDefaults": "Brug standardindstillinger",
       "profileHelp": "Profilens indstillinger anvendes, når udløseren kører. Dens hemmeligheder slås op på det tidspunkt.",
       "customAgent": "Tilpasset agent",
-      "agentHelp": "En agent i kodelagerets .kilo/agent-mappe eller en af de indbyggede tilstande.",
+      "agentHelp": "En agent i mappen ⁦.kilo/agent⁩ i repositoryet eller en af de indbyggede tilstande.",
       "fieldBodySchema": "Indholdsskema",
       "bodySchemaHelp": "Valgfrit JSON Schema. En anmodning, hvis indhold ikke svarer til det, afvises.",
       "authTitle": "Hemmeligt headerfelt",
@@ -5212,8 +5212,25 @@
         "bodySchemaInvalid": "Indtast et JSON-objekt, eller lad feltet være tomt.",
         "authHeaderRequired": "Indtast headernavnet.",
         "authSecretRequired": "Indtast den delte hemmelighed.",
-        "authSecretTooShort": "Brug mindst 16 tegn."
-      }
+        "authSecretTooShort": "Brug mindst 16 tegn.",
+        "chatIdRequired": "Indtast Cloud Agent-chat-id'et (workspace_…).",
+        "chatIdInvalid": "Vælg en chat, eller indtast et gyldigt Cloud Agent-chat-id.",
+        "runAsCreatorRequired": "Organisationsudløsere for en eksisterende chat skal køre som deres opretter.",
+        "webhookAuthRequired": "Webhook-godkendelse er påkrævet, når der køres som opretter."
+      },
+      "fieldTarget": "Mål",
+      "targetNewWorkspace": "Nyt arbejdsområde",
+      "targetExistingChat": "Eksisterende chat",
+      "recentChats": "Nylige chats i arbejdsområdet",
+      "selectChat": "Vælg en chat",
+      "searchChats": "Søg i chats",
+      "untitledChat": "Unavngiven chat",
+      "couldNotLoadChats": "Kunne ikke indlæse chats",
+      "noRecentChats": "Ingen nylige chats i arbejdsområdet",
+      "chatIdLabel": "Cloud Agent-chat-id",
+      "chatIdHelp": "Vælg en chat, eller indsæt dens ⁦workspace_⁩-id. Beskeder venter i chatkøen, når den er optaget.",
+      "chatIdLocked": "Opret en ny udløser for at bruge en anden chat.",
+      "runAsCreatorExistingChatDescription": "En eksisterende chat skal køre som sin ejer. Organisationskreditter dækker omgangene."
     }
   },
   "sessionShare": {

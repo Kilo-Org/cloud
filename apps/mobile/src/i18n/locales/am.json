@@ -5165,7 +5165,7 @@
       "profileDefaults": "ነባሪዎችን ይጠቀሙ",
       "profileHelp": "የመገለጫው ቅንብሮች ቀስቅሴው ሲሠራ ይተገበራሉ። ምስጢሮቹ በዚያን ጊዜ ይፈታሉ።",
       "customAgent": "ብጁ ወኪል",
-      "agentHelp": "በማከማቻው .kilo/agent ማውጫ ውስጥ ያለ ወኪል፣ ወይም ከአብሮ ከተካተቱት ሁነታዎች አንዱ።",
+      "agentHelp": "በማከማቻው የ⁦.kilo/agent⁩ አቃፊ ውስጥ ያለ ወኪል፣ ወይም ከአብሮ የመጡ ሁነታዎች አንዱ።",
       "fieldBodySchema": "የጥያቄ አካል ንድፍ",
       "bodySchemaHelp": "አማራጭ JSON Schema። አካሉ ከዚህ ጋር የማይመሳሰል ጥያቄ ውድቅ ይደረጋል።",
       "authTitle": "ምስጢራዊ ራስጌ",
@@ -5212,8 +5212,25 @@
         "bodySchemaInvalid": "የጄሰን ነገር ያስገቡ፣ ወይም ይህን ባዶ ይተዉት።",
         "authHeaderRequired": "የራስጌ ስም ያስገቡ።",
         "authSecretRequired": "የተጋራውን ምስጢር ያስገቡ።",
-        "authSecretTooShort": "ቢያንስ 16 ቁምፊዎችን ይጠቀሙ።"
-      }
+        "authSecretTooShort": "ቢያንስ 16 ቁምፊዎችን ይጠቀሙ።",
+        "chatIdRequired": "የCloud Agent ውይይት ID (workspace_…) ያስገቡ።",
+        "chatIdInvalid": "ውይይት ይምረጡ ወይም ትክክለኛ የCloud Agent ውይይት ID ያስገቡ።",
+        "runAsCreatorRequired": "ለነባር ውይይት ያሉ የድርጅት ቀስቅሴዎች በፈጣሪያቸው ስም መሥራት አለባቸው።",
+        "webhookAuthRequired": "በፈጣሪው ስም በሚሠራበት ጊዜ የዌብሁክ ማረጋገጫ ያስፈልጋል።"
+      },
+      "fieldTarget": "ዒላማ",
+      "targetNewWorkspace": "አዲስ የሥራ ቦታ",
+      "targetExistingChat": "ነባር ውይይት",
+      "recentChats": "የቅርብ ጊዜ የሥራ ቦታ ውይይቶች",
+      "selectChat": "ውይይት ይምረጡ",
+      "searchChats": "ውይይቶችን ይፈልጉ",
+      "untitledChat": "ርዕስ የሌለው ውይይት",
+      "couldNotLoadChats": "ውይይቶችን መጫን አልተቻለም",
+      "noRecentChats": "የቅርብ ጊዜ የሥራ ቦታ ውይይቶች የሉም",
+      "chatIdLabel": "የCloud Agent ውይይት ID",
+      "chatIdHelp": "ውይይት ይምረጡ ወይም የእሱን ⁦workspace_⁩ ID ይለጥፉ። ውይይቱ ሥራ ላይ ሲሆን መልዕክቶች በውይይት ሰልፍ ውስጥ ይጠብቃሉ።",
+      "chatIdLocked": "ሌላ ውይይት ለመጠቀም አዲስ ቀስቅሴ ይፍጠሩ።",
+      "runAsCreatorExistingChatDescription": "ነባር ውይይት በባለቤቱ ስም መሥራት አለበት። የድርጅት ክሬዲቶች የውይይት ዙሮችን ይሸፍናሉ።"
     }
   },
   "sessionShare": {

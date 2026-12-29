@@ -5165,7 +5165,7 @@
       "profileDefaults": "Standart dəyərlərdən istifadə et",
       "profileHelp": "Tətikləyici işləyərkən profilin parametrləri tətbiq olunur. Onun sirrləri də o zaman açılır.",
       "customAgent": "Fərdi agent",
-      "agentHelp": "Repozitoriyanın .kilo/agent qovluğundakı agent və ya daxili rejimlərdən biri.",
+      "agentHelp": "Repozitoriyanın ⁦.kilo/agent⁩ qovluğundakı agent və ya daxili rejimlərdən biri.",
       "fieldBodySchema": "Gövdə sxemi",
       "bodySchemaHelp": "İstəyə bağlı JSON Schema. Gövdəsi ona uyğun gəlməyən sorğu rədd edilir.",
       "authTitle": "Məxfi başlıq",
@@ -5212,8 +5212,25 @@
         "bodySchemaInvalid": "JSON obyekti daxil edin və ya bu sahəni boş buraxın.",
         "authHeaderRequired": "Başlıq adını daxil edin.",
         "authSecretRequired": "Ortaq sirri daxil edin.",
-        "authSecretTooShort": "Ən azı 16 simvol istifadə edin."
-      }
+        "authSecretTooShort": "Ən azı 16 simvol istifadə edin.",
+        "chatIdRequired": "Cloud Agent söhbət ID-sini daxil edin (workspace_…).",
+        "chatIdInvalid": "Söhbət seçin və ya etibarlı Cloud Agent söhbət ID-si daxil edin.",
+        "runAsCreatorRequired": "Mövcud söhbət üçün təşkilat tətikləyiciləri onların yaradıcısı kimi işləməlidir.",
+        "webhookAuthRequired": "Yaradıcı kimi işləyərkən vebhuk autentifikasiyası tələb olunur."
+      },
+      "fieldTarget": "Hədəf",
+      "targetNewWorkspace": "Yeni iş sahəsi",
+      "targetExistingChat": "Mövcud söhbət",
+      "recentChats": "Son iş sahəsi söhbətləri",
+      "selectChat": "Söhbət seçin",
+      "searchChats": "Söhbətləri axtarın",
+      "untitledChat": "Adsız söhbət",
+      "couldNotLoadChats": "Söhbətlər yüklənə bilmədi",
+      "noRecentChats": "Son iş sahəsi söhbəti yoxdur",
+      "chatIdLabel": "Cloud Agent söhbət ID-si",
+      "chatIdHelp": "Söhbət seçin və ya onun ⁦workspace_⁩ ID-sini yapışdırın. Söhbət məşğul olduqda mesajlar söhbət növbəsində gözləyir.",
+      "chatIdLocked": "Fərqli söhbətdən istifadə etmək üçün yeni tətikləyici yaradın.",
+      "runAsCreatorExistingChatDescription": "Mövcud söhbət onun sahibi kimi işləməlidir. Təşkilat kreditləri dövrləri əhatə edir."
     }
   },
   "sessionShare": {

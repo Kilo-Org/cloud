@@ -57,6 +57,9 @@ vi.mock('@/components/ui/form-field', async () => {
 });
 vi.mock('@/components/ui/segmented-control', () => ({ SegmentedControl: 'SegmentedControl' }));
 vi.mock('@/components/profiles/repo-picker-sheet', () => ({ RepoPickerSheet: 'RepoPickerSheet' }));
+vi.mock('./trigger-chat-picker-sheet', () => ({
+  TriggerChatPickerSheet: 'TriggerChatPickerSheet',
+}));
 vi.mock('./trigger-form-rows', () => ({
   TriggerSelectRow: 'TriggerSelectRow',
   TriggerSwitchRow: 'TriggerSwitchRow',
@@ -65,6 +68,7 @@ vi.mock('@/lib/cloud-triggers/use-trigger-options', () => ({
   useTriggerRepositories: () => emptyOptions(),
   useTriggerEnvironments: () => emptyOptions(),
   useTriggerProfiles: () => emptyOptions(),
+  useTriggerChatTargets: () => ({ ...emptyOptions(), chats: [] }),
 }));
 vi.mock('@/components/agents/model-selector', () => ({ ModelSelector: 'ModelSelector' }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));

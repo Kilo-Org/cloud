@@ -5260,7 +5260,7 @@
       "profileDefaults": "Utiliser les valeurs par défaut",
       "profileHelp": "Les paramètres du profil s’appliquent lorsque le déclencheur s’exécute. Ses secrets sont résolus à ce moment-là.",
       "customAgent": "Agent personnalisé",
-      "agentHelp": "Un agent dans le répertoire .kilo/agent du dépôt, ou l’un des modes intégrés.",
+      "agentHelp": "Un agent dans le répertoire ⁦.kilo/agent⁩ du dépôt, ou l’un des modes intégrés.",
       "fieldBodySchema": "Schéma du corps",
       "bodySchemaHelp": "JSON Schema facultatif. Une requête dont le corps ne correspond pas est rejetée.",
       "authTitle": "En-tête secret",
@@ -5307,8 +5307,25 @@
         "bodySchemaInvalid": "Saisissez un objet JSON, ou laissez ce champ vide.",
         "authHeaderRequired": "Saisissez le nom de l’en-tête.",
         "authSecretRequired": "Saisissez le secret partagé.",
-        "authSecretTooShort": "Utilisez au moins 16 caractères."
-      }
+        "authSecretTooShort": "Utilisez au moins 16 caractères.",
+        "chatIdRequired": "Saisissez l’ID de discussion Cloud Agent (workspace_…).",
+        "chatIdInvalid": "Sélectionnez une discussion ou saisissez un ID de discussion Cloud Agent valide.",
+        "runAsCreatorRequired": "Les déclencheurs de l’organisation pour une discussion existante doivent s’exécuter en tant que leur créateur.",
+        "webhookAuthRequired": "L’authentification webhook est requise lors de l’exécution en tant que créateur."
+      },
+      "fieldTarget": "Cible",
+      "targetNewWorkspace": "Nouvel espace de travail",
+      "targetExistingChat": "Discussion existante",
+      "recentChats": "Discussions récentes de l’espace de travail",
+      "selectChat": "Sélectionner une discussion",
+      "searchChats": "Rechercher des discussions",
+      "untitledChat": "Discussion sans titre",
+      "couldNotLoadChats": "Impossible de charger les discussions",
+      "noRecentChats": "Aucune discussion récente dans l’espace de travail",
+      "chatIdLabel": "ID de discussion Cloud Agent",
+      "chatIdHelp": "Sélectionnez une discussion ou collez son ID ⁦workspace_⁩. Les messages attendent dans la file de la discussion lorsqu’elle est occupée.",
+      "chatIdLocked": "Créez un nouveau déclencheur pour utiliser une autre discussion.",
+      "runAsCreatorExistingChatDescription": "Une discussion existante doit s’exécuter en tant que son propriétaire. Les crédits de l’organisation couvrent les tours."
     }
   },
   "sessionShare": {

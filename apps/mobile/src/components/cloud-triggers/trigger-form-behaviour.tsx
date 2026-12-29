@@ -11,6 +11,7 @@
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
+import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { FormField } from '@/components/ui/form-field';
 import { Text } from '@/components/ui/text';
 import { triggerProblemText } from '@/lib/cloud-triggers/trigger-problem-copy';
@@ -21,6 +22,7 @@ import {
   withRunAsCreator,
 } from '@/lib/cloud-triggers/trigger-draft';
 import { useTouchedProblems } from '@/lib/cloud-triggers/use-touched-problems';
+import { codeFieldTextStyle } from '@/lib/rtl-text';
 
 import { TriggerSwitchRow } from './trigger-form-rows';
 
@@ -67,8 +69,11 @@ export function TriggerFormBehaviour({
 }: TriggerFormBehaviourProps) {
   const { t } = useTranslation();
   const isScheduled = draft.activation === 'scheduled';
+  const isExistingChat = draft.targetType === 'cloud_agent_chat';
   const { markTouched, shownProblem } = useTouchedProblems(problems);
   const secretHelpKey = secretHelpKeyFor({ authConfigured, runAsCreator: draft.runAsCreator });
+  const runAsCreatorProblem = triggerProblemText(problems.runAsCreator);
+  const authProblem = triggerProblemText(problems.auth);
   return (
     <View className="gap-4">
       <FormField
@@ -88,6 +93,7 @@ export function TriggerFormBehaviour({
           markTouched('prompt');
         }}
         className="min-h-32"
+        style={codeFieldTextStyle()}
         textAlignVertical="top"
       />
 
@@ -109,6 +115,7 @@ export function TriggerFormBehaviour({
             autoCorrect={false}
             spellCheck={false}
             className="min-h-32 font-mono text-xs"
+            style={codeFieldTextStyle()}
             textAlignVertical="top"
           />
           <Text variant="caption">{t('cloudAgent.triggers.bodySchemaHelp')}</Text>
@@ -128,6 +135,9 @@ export function TriggerFormBehaviour({
               }}
               disabled={draft.runAsCreator}
             />
+            {authProblem === undefined ? null : (
+              <AccessibleStatus message={authProblem} className="text-sm" />
+            )}
             {draft.authEnabled && (
               <View className="gap-4">
                 <FormField
@@ -200,15 +210,25 @@ export function TriggerFormBehaviour({
             }}
           />
         )}
-        {mode === 'create' && organizationId !== undefined && !isScheduled && (
-          <TriggerSwitchRow
-            title={t('cloudAgent.triggers.runAsCreator')}
-            description={t('cloudAgent.triggers.runAsCreatorDescription')}
-            value={draft.runAsCreator}
-            onValueChange={runAsCreator => {
-              onDraftChange(withRunAsCreator(draft, runAsCreator));
-            }}
-          />
+        {mode === 'create' && organizationId !== undefined && (!isScheduled || isExistingChat) && (
+          <>
+            <TriggerSwitchRow
+              title={t('cloudAgent.triggers.runAsCreator')}
+              description={t(
+                isExistingChat
+                  ? 'cloudAgent.triggers.runAsCreatorExistingChatDescription'
+                  : 'cloudAgent.triggers.runAsCreatorDescription'
+              )}
+              value={draft.runAsCreator}
+              disabled={isExistingChat}
+              onValueChange={runAsCreator => {
+                onDraftChange(withRunAsCreator(draft, runAsCreator));
+              }}
+            />
+            {runAsCreatorProblem === undefined ? null : (
+              <AccessibleStatus message={runAsCreatorProblem} className="text-sm" />
+            )}
+          </>
         )}
       </View>
     </View>

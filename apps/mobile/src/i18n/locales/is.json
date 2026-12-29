@@ -5165,7 +5165,7 @@
       "profileDefaults": "Nota sjálfgefin gildi",
       "profileHelp": "Stillingar prófílsins gilda þegar kveikjan keyrir. Leyndarmál hans eru þá leyst.",
       "customAgent": "Sérsniðinn umboðsmaður",
-      "agentHelp": "Umboðsmaður í .kilo/agent möppu geymslunnar, eða einn af innbyggðu hömunum.",
+      "agentHelp": "Fulltrúi í ⁦.kilo/agent⁩ möppu geymslunnar, eða einn af innbyggðu hömunum.",
       "fieldBodySchema": "Skema meginmáls",
       "bodySchemaHelp": "Valfrjálst JSON Schema. Beiðni þar sem meginmálið passar ekki við skemað er hafnað.",
       "authTitle": "Leyndarhaus",
@@ -5212,8 +5212,25 @@
         "bodySchemaInvalid": "Sláðu inn JSON-hlut eða hafðu þetta autt.",
         "authHeaderRequired": "Sláðu inn heiti hauss.",
         "authSecretRequired": "Sláðu inn sameiginlega leyndarmálið.",
-        "authSecretTooShort": "Notaðu að minnsta kosti 16 stafi."
-      }
+        "authSecretTooShort": "Notaðu að minnsta kosti 16 stafi.",
+        "chatIdRequired": "Sláðu inn auðkenni Cloud Agent-spjalls (workspace_…).",
+        "chatIdInvalid": "Veldu spjall eða sláðu inn gilt auðkenni Cloud Agent-spjalls.",
+        "runAsCreatorRequired": "Kveikjur stofnunarinnar fyrir núverandi spjall verða að keyra sem höfundur þeirra.",
+        "webhookAuthRequired": "Auðkenning vefkróks er nauðsynleg þegar keyrt er sem höfundur."
+      },
+      "fieldTarget": "Mark",
+      "targetNewWorkspace": "Nýtt vinnusvæði",
+      "targetExistingChat": "Núverandi spjall",
+      "recentChats": "Nýleg spjöll á vinnusvæði",
+      "selectChat": "Veldu spjall",
+      "searchChats": "Leita í spjöllum",
+      "untitledChat": "Ónefnt spjall",
+      "couldNotLoadChats": "Ekki tókst að hlaða spjöllum",
+      "noRecentChats": "Engin nýleg spjöll á vinnusvæði",
+      "chatIdLabel": "Auðkenni Cloud Agent-spjalls",
+      "chatIdHelp": "Veldu spjall eða límdu ⁦workspace_⁩-auðkenni þess inn. Skilaboð bíða í spjallröðinni þegar hún er upptekin.",
+      "chatIdLocked": "Búðu til nýja kveikju til að nota annað spjall.",
+      "runAsCreatorExistingChatDescription": "Núverandi spjall verður að keyra sem eigandi þess. Inneign stofnunarinnar greiðir fyrir umferðirnar."
     }
   },
   "sessionShare": {

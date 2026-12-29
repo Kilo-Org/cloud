@@ -5078,7 +5078,7 @@
       "profileDefaults": "Gunakan lalai",
       "profileHelp": "Tetapan profil digunakan apabila pencetus berjalan. Rahasianya diselesaikan ketika itu.",
       "customAgent": "Ejen tersuai",
-      "agentHelp": "Ejen dalam direktori .kilo/agent repositori, atau salah satu mod terbina dalam.",
+      "agentHelp": "Ejen dalam direktori ⁦.kilo/agent⁩ repositori, atau salah satu mod terbina dalam.",
       "fieldBodySchema": "Skema badan",
       "bodySchemaHelp": "JSON Schema pilihan. Permintaan yang badannya tidak sepadan dengannya akan ditolak.",
       "authTitle": "Pengepala rahsia",
@@ -5125,8 +5125,25 @@
         "bodySchemaInvalid": "Masukkan objek JSON, atau biarkan kosong.",
         "authHeaderRequired": "Masukkan nama pengepala.",
         "authSecretRequired": "Masukkan rahsia dikongsi.",
-        "authSecretTooShort": "Gunakan sekurang-kurangnya 16 aksara."
-      }
+        "authSecretTooShort": "Gunakan sekurang-kurangnya 16 aksara.",
+        "chatIdRequired": "Masukkan ID sembang Cloud Agent (workspace_…).",
+        "chatIdInvalid": "Pilih sembang atau masukkan ID sembang Cloud Agent yang sah.",
+        "runAsCreatorRequired": "Pencetus organisasi untuk sembang sedia ada mesti berjalan sebagai penciptanya.",
+        "webhookAuthRequired": "Pengesahan webhook diperlukan semasa berjalan sebagai pencipta."
+      },
+      "fieldTarget": "Sasaran",
+      "targetNewWorkspace": "Ruang kerja baharu",
+      "targetExistingChat": "Sembang sedia ada",
+      "recentChats": "Sembang ruang kerja terkini",
+      "selectChat": "Pilih sembang",
+      "searchChats": "Cari sembang",
+      "untitledChat": "Sembang tanpa tajuk",
+      "couldNotLoadChats": "Tidak dapat memuatkan sembang",
+      "noRecentChats": "Tiada sembang ruang kerja terkini",
+      "chatIdLabel": "ID sembang Cloud Agent",
+      "chatIdHelp": "Pilih sembang atau tampal ID ⁦workspace_⁩ bagi sembang tersebut. Mesej menunggu dalam baris gilir sembang apabila ia sibuk.",
+      "chatIdLocked": "Cipta pencetus baharu untuk menggunakan sembang lain.",
+      "runAsCreatorExistingChatDescription": "Sembang sedia ada mesti berjalan sebagai pemiliknya. Kredit organisasi menanggung giliran."
     }
   },
   "sessionShare": {

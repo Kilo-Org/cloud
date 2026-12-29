@@ -5165,7 +5165,7 @@
       "profileDefaults": "Standaardwaarden gebruiken",
       "profileHelp": "De instellingen van het profiel gelden wanneer de trigger wordt uitgevoerd. De bijbehorende geheimen worden dan geladen.",
       "customAgent": "Aangepaste agent",
-      "agentHelp": "Een agent in de map .kilo/agent van de repository, of een van de ingebouwde modi.",
+      "agentHelp": "Een agent in de map ⁦.kilo/agent⁩ van de repository, of een van de ingebouwde modi.",
       "fieldBodySchema": "Inhoudsschema",
       "bodySchemaHelp": "Optioneel JSON Schema. Een verzoek waarvan de inhoud er niet mee overeenkomt, wordt geweigerd.",
       "authTitle": "Geheime header",
@@ -5212,8 +5212,25 @@
         "bodySchemaInvalid": "Voer een JSON-object in, of laat dit leeg.",
         "authHeaderRequired": "Voer de headernaam in.",
         "authSecretRequired": "Voer het gedeelde geheim in.",
-        "authSecretTooShort": "Gebruik minstens 16 tekens."
-      }
+        "authSecretTooShort": "Gebruik minstens 16 tekens.",
+        "chatIdRequired": "Voer de Cloud Agent-chat-ID in (workspace_…).",
+        "chatIdInvalid": "Selecteer een chat of voer een geldige Cloud Agent-chat-ID in.",
+        "runAsCreatorRequired": "Organisatietriggers voor een bestaande chat moeten worden uitgevoerd als hun maker.",
+        "webhookAuthRequired": "Webhookauthenticatie is vereist bij uitvoering als de maker."
+      },
+      "fieldTarget": "Doel",
+      "targetNewWorkspace": "Nieuwe workspace",
+      "targetExistingChat": "Bestaande chat",
+      "recentChats": "Recente workspace-chats",
+      "selectChat": "Selecteer een chat",
+      "searchChats": "Chats zoeken",
+      "untitledChat": "Naamloze chat",
+      "couldNotLoadChats": "Chats konden niet worden geladen",
+      "noRecentChats": "Geen recente workspace-chats",
+      "chatIdLabel": "Cloud Agent-chat-ID",
+      "chatIdHelp": "Selecteer een chat of plak de ⁦workspace_⁩ ID. Berichten wachten in de chatwachtrij wanneer deze bezet is.",
+      "chatIdLocked": "Maak een nieuwe trigger aan om een andere chat te gebruiken.",
+      "runAsCreatorExistingChatDescription": "Een bestaande chat moet worden uitgevoerd als de eigenaar. Organisatiecredits dekken de beurten."
     }
   },
   "sessionShare": {

@@ -5165,7 +5165,7 @@
       "profileDefaults": "Dùng mặc định",
       "profileHelp": "Cài đặt của hồ sơ sẽ áp dụng khi trình kích hoạt chạy. Các bí mật của hồ sơ sẽ được phân giải khi đó.",
       "customAgent": "Tác nhân tùy chỉnh",
-      "agentHelp": "Một tác nhân trong thư mục .kilo/agent của kho lưu trữ, hoặc một trong các chế độ tích hợp sẵn.",
+      "agentHelp": "Một tác nhân trong thư mục ⁦.kilo/agent⁩ của kho lưu trữ, hoặc một trong các chế độ tích hợp sẵn.",
       "fieldBodySchema": "Lược đồ nội dung",
       "bodySchemaHelp": "JSON Schema tùy chọn. Yêu cầu có nội dung không khớp sẽ bị từ chối.",
       "authTitle": "Tiêu đề bí mật",
@@ -5212,8 +5212,25 @@
         "bodySchemaInvalid": "Nhập một đối tượng JSON hoặc để trống.",
         "authHeaderRequired": "Nhập tên tiêu đề.",
         "authSecretRequired": "Nhập bí mật chia sẻ.",
-        "authSecretTooShort": "Dùng ít nhất 16 ký tự."
-      }
+        "authSecretTooShort": "Dùng ít nhất 16 ký tự.",
+        "chatIdRequired": "Nhập ID cuộc trò chuyện Cloud Agent (workspace_…).",
+        "chatIdInvalid": "Chọn một cuộc trò chuyện hoặc nhập ID cuộc trò chuyện Cloud Agent hợp lệ.",
+        "runAsCreatorRequired": "Trình kích hoạt của tổ chức dành cho cuộc trò chuyện hiện có phải chạy dưới danh nghĩa người tạo của chúng.",
+        "webhookAuthRequired": "Cần xác thực webhook khi chạy dưới danh nghĩa người tạo."
+      },
+      "fieldTarget": "Mục tiêu",
+      "targetNewWorkspace": "Không gian làm việc mới",
+      "targetExistingChat": "Cuộc trò chuyện hiện có",
+      "recentChats": "Cuộc trò chuyện gần đây trong không gian làm việc",
+      "selectChat": "Chọn một cuộc trò chuyện",
+      "searchChats": "Tìm kiếm cuộc trò chuyện",
+      "untitledChat": "Cuộc trò chuyện chưa đặt tên",
+      "couldNotLoadChats": "Không thể tải cuộc trò chuyện",
+      "noRecentChats": "Không có cuộc trò chuyện gần đây trong không gian làm việc",
+      "chatIdLabel": "ID cuộc trò chuyện Cloud Agent",
+      "chatIdHelp": "Chọn một cuộc trò chuyện hoặc dán ID ⁦workspace_⁩ của nó. Tin nhắn sẽ chờ trong hàng đợi trò chuyện khi cuộc trò chuyện đang bận.",
+      "chatIdLocked": "Tạo trình kích hoạt mới để sử dụng một cuộc trò chuyện khác.",
+      "runAsCreatorExistingChatDescription": "Cuộc trò chuyện hiện có phải chạy dưới danh nghĩa chủ sở hữu của nó. Tín dụng của tổ chức sẽ chi trả cho các lượt."
     }
   },
   "sessionShare": {

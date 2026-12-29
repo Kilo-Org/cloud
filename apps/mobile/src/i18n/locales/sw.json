@@ -5165,7 +5165,7 @@
       "profileDefaults": "Tumia chaguo-msingi",
       "profileHelp": "Mipangilio ya wasifu hutumika kichocheo kinapotekelezwa. Siri zake hutatuliwa wakati huo.",
       "customAgent": "Wakala maalum",
-      "agentHelp": "Wakala aliye katika saraka ya .kilo/agent ya hazina, au mmoja wa mbinu zilizojengewa ndani.",
+      "agentHelp": "Wakala aliye katika saraka ya ⁦.kilo/agent⁩ ya hifadhi, au mojawapo ya hali zilizojengwa ndani.",
       "fieldBodySchema": "Muundo wa mwili",
       "bodySchemaHelp": "JSON Schema ya hiari. Ombi ambalo mwili wake haulingani nayo hukataliwa.",
       "authTitle": "Kichwa cha siri",
@@ -5212,8 +5212,25 @@
         "bodySchemaInvalid": "Weka kitu cha JSON, au acha sehemu hii tupu.",
         "authHeaderRequired": "Weka jina la kichwa.",
         "authSecretRequired": "Weka siri inayoshirikiwa.",
-        "authSecretTooShort": "Tumia angalau herufi 16."
-      }
+        "authSecretTooShort": "Tumia angalau herufi 16.",
+        "chatIdRequired": "Weka ID ya gumzo ya Cloud Agent (workspace_…).",
+        "chatIdInvalid": "Chagua gumzo au weka ID sahihi ya gumzo ya Cloud Agent.",
+        "runAsCreatorRequired": "Vichocheo vya shirika vya gumzo lililopo lazima viendeshwe kama muundaji wake.",
+        "webhookAuthRequired": "Uthibitishaji wa ndoano ya wavuti unahitajika unapotekeleza kama muundaji."
+      },
+      "fieldTarget": "Lengo",
+      "targetNewWorkspace": "Eneo jipya la kazi",
+      "targetExistingChat": "Gumzo lililopo",
+      "recentChats": "Gumzo za hivi karibuni za eneo la kazi",
+      "selectChat": "Chagua gumzo",
+      "searchChats": "Tafuta gumzo",
+      "untitledChat": "Gumzo bila kichwa",
+      "couldNotLoadChats": "Imeshindwa kupakia gumzo",
+      "noRecentChats": "Hakuna gumzo za hivi karibuni za eneo la kazi",
+      "chatIdLabel": "ID ya gumzo ya Cloud Agent",
+      "chatIdHelp": "Chagua gumzo au ubandike ⁦workspace_⁩ ID yake. Ujumbe husubiri kwenye foleni ya gumzo wakati gumzo likiwa na shughuli nyingi.",
+      "chatIdLocked": "Unda kichocheo kipya ili kutumia gumzo tofauti.",
+      "runAsCreatorExistingChatDescription": "Gumzo lililopo lazima liendeshwe kama mmiliki wake. Krediti za shirika hugharamia zamu."
     }
   },
   "sessionShare": {

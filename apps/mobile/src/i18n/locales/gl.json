@@ -5165,7 +5165,7 @@
       "profileDefaults": "Usar valores predeterminados",
       "profileHelp": "A configuración do perfil aplícase cando se executa o disparador. Os seus segredos resólvense nese momento.",
       "customAgent": "Axente personalizado",
-      "agentHelp": "Un axente no directorio .kilo/agent do repositorio ou un dos modos integrados.",
+      "agentHelp": "Un axente no directorio ⁦.kilo/agent⁩ do repositorio, ou un dos modos integrados.",
       "fieldBodySchema": "Esquema do corpo",
       "bodySchemaHelp": "JSON Schema opcional. Recházase unha solicitude cuxo corpo non coincida con el.",
       "authTitle": "Cabeceira secreta",
@@ -5212,8 +5212,25 @@
         "bodySchemaInvalid": "Introduce un obxecto JSON ou deixa isto baleiro.",
         "authHeaderRequired": "Introduce o nome da cabeceira.",
         "authSecretRequired": "Introduce o segredo compartido.",
-        "authSecretTooShort": "Usa polo menos 16 caracteres."
-      }
+        "authSecretTooShort": "Usa polo menos 16 caracteres.",
+        "chatIdRequired": "Introduce o ID do chat de Cloud Agent (workspace_…).",
+        "chatIdInvalid": "Selecciona un chat ou introduce un ID de chat de Cloud Agent válido.",
+        "runAsCreatorRequired": "Os disparadores da organización para un chat existente deben executarse como o seu creador.",
+        "webhookAuthRequired": "A autenticación do webhook é obrigatoria cando se executa como o creador."
+      },
+      "fieldTarget": "Destino",
+      "targetNewWorkspace": "Novo espazo de traballo",
+      "targetExistingChat": "Chat existente",
+      "recentChats": "Chats recentes do espazo de traballo",
+      "selectChat": "Selecciona un chat",
+      "searchChats": "Buscar chats",
+      "untitledChat": "Chat sen título",
+      "couldNotLoadChats": "Non se puideron cargar os chats",
+      "noRecentChats": "Non hai chats recentes do espazo de traballo",
+      "chatIdLabel": "ID do chat de Cloud Agent",
+      "chatIdHelp": "Selecciona un chat ou pega o seu ID ⁦workspace_⁩. As mensaxes agardan na cola do chat cando está ocupado.",
+      "chatIdLocked": "Crea un novo disparador para usar outro chat.",
+      "runAsCreatorExistingChatDescription": "Un chat existente debe executarse como o seu propietario. Os créditos da organización cobren as quendas."
     }
   },
   "sessionShare": {

@@ -5165,7 +5165,7 @@
       "profileDefaults": "डीफॉल्ट वापरा",
       "profileHelp": "ट्रिगर चालतो तेव्हा प्रोफाइलची सेटिंग्ज लागू होतात. त्याचे सीक्रेट्स तेव्हा रिझोल्व्ह होतात.",
       "customAgent": "सानुकूल एजंट",
-      "agentHelp": "रिपॉझिटरीच्या .kilo/agent डिरेक्टरीमधील एजंट, किंवा अंगभूत मोड्सपैकी एक.",
+      "agentHelp": "रिपॉझिटरीच्या ⁦.kilo/agent⁩ डिरेक्टरीमधील एजंट, किंवा अंगभूत मोड्सपैकी एक.",
       "fieldBodySchema": "बॉडी स्कीमा",
       "bodySchemaHelp": "ऐच्छिक JSON Schema. ज्या विनंतीची बॉडी त्याला जुळत नाही ती नाकारली जाते.",
       "authTitle": "सीक्रेट हेडर",
@@ -5212,8 +5212,25 @@
         "bodySchemaInvalid": "JSON ऑब्जेक्ट प्रविष्ट करा, किंवा हे रिकामे सोडा.",
         "authHeaderRequired": "हेडर नाव प्रविष्ट करा.",
         "authSecretRequired": "सामायिक सीक्रेट प्रविष्ट करा.",
-        "authSecretTooShort": "कमीत कमी 16 अक्षरे वापरा."
-      }
+        "authSecretTooShort": "कमीत कमी 16 अक्षरे वापरा.",
+        "chatIdRequired": "Cloud Agent चॅट ID (workspace_…) प्रविष्ट करा.",
+        "chatIdInvalid": "चॅट निवडा किंवा वैध Cloud Agent चॅट ID प्रविष्ट करा.",
+        "runAsCreatorRequired": "विद्यमान चॅटसाठीचे संस्थेचे ट्रिगर त्यांच्या निर्मात्याच्या रूपातच चालले पाहिजेत.",
+        "webhookAuthRequired": "निर्मात्याच्या रूपात चालवताना वेबहूक प्रमाणीकरण आवश्यक आहे."
+      },
+      "fieldTarget": "लक्ष्य",
+      "targetNewWorkspace": "नवीन वर्कस्पेस",
+      "targetExistingChat": "विद्यमान चॅट",
+      "recentChats": "अलीकडील वर्कस्पेस चॅट्स",
+      "selectChat": "चॅट निवडा",
+      "searchChats": "चॅट्स शोधा",
+      "untitledChat": "शीर्षकविरहित चॅट",
+      "couldNotLoadChats": "चॅट्स लोड करता आल्या नाहीत",
+      "noRecentChats": "अलीकडील वर्कस्पेस चॅट्स नाहीत",
+      "chatIdLabel": "Cloud Agent चॅट ID",
+      "chatIdHelp": "चॅट निवडा किंवा त्याची ⁦workspace_⁩ ID पेस्ट करा. चॅट व्यस्त असताना संदेश चॅटच्या रांगेत थांबतात.",
+      "chatIdLocked": "दुसऱ्या चॅटचा वापर करण्यासाठी नवीन ट्रिगर तयार करा.",
+      "runAsCreatorExistingChatDescription": "विद्यमान चॅट मालकाच्या रूपातच चालणे आवश्यक आहे. संस्थेचे क्रेडिट्स टर्न्स कव्हर करतात."
     }
   },
   "sessionShare": {

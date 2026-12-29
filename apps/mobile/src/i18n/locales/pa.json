@@ -5165,7 +5165,7 @@
       "profileDefaults": "ਡਿਫ਼ਾਲਟ ਵਰਤੋ",
       "profileHelp": "ਟ੍ਰਿਗਰ ਚੱਲਣ ਵੇਲੇ ਪ੍ਰੋਫ਼ਾਈਲ ਦੀਆਂ ਸੈਟਿੰਗਾਂ ਲਾਗੂ ਹੁੰਦੀਆਂ ਹਨ। ਉਦੋਂ ਇਸ ਦੇ ਗੁਪਤ ਮੁੱਲ ਪ੍ਰਾਪਤ ਹੁੰਦੇ ਹਨ।",
       "customAgent": "ਅਨੁਕੂਲ ਏਜੰਟ",
-      "agentHelp": "ਰਿਪੋਜ਼ਟਰੀ ਦੀ .kilo/agent ਡਾਇਰੈਕਟਰੀ ਵਿੱਚ ਇੱਕ ਏਜੰਟ, ਜਾਂ ਅੰਦਰੂਨੀ ਮੋਡਾਂ ਵਿੱਚੋਂ ਇੱਕ।",
+      "agentHelp": "ਰਿਪੋਜ਼ਟਰੀ ਦੀ ⁦.kilo/agent⁩ ਡਾਇਰੈਕਟਰੀ ਵਿੱਚ ਇੱਕ ਏਜੰਟ, ਜਾਂ ਬਿਲਟ-ਇਨ ਮੋਡਾਂ ਵਿੱਚੋਂ ਇੱਕ।",
       "fieldBodySchema": "ਬਾਡੀ ਸਕੀਮਾ",
       "bodySchemaHelp": "ਵਿਕਲਪਿਕ JSON Schema। ਜਿਸ ਬੇਨਤੀ ਦਾ ਬਾਡੀ ਇਸ ਨਾਲ ਮੇਲ ਨਹੀਂ ਖਾਂਦਾ, ਉਹ ਰੱਦ ਕਰ ਦਿੱਤੀ ਜਾਂਦੀ ਹੈ।",
       "authTitle": "ਗੁਪਤ ਹੈਡਰ",
@@ -5212,8 +5212,25 @@
         "bodySchemaInvalid": "ਜੇਸਨ ਆਬਜੈਕਟ ਦਰਜ ਕਰੋ, ਜਾਂ ਇਸਨੂੰ ਖਾਲੀ ਛੱਡੋ।",
         "authHeaderRequired": "ਹੈਡਰ ਨਾਮ ਦਰਜ ਕਰੋ।",
         "authSecretRequired": "ਸਾਂਝਾ ਗੁਪਤ ਮੁੱਲ ਦਰਜ ਕਰੋ।",
-        "authSecretTooShort": "ਘੱਟੋ-ਘੱਟ 16 ਅੱਖਰ ਵਰਤੋ।"
-      }
+        "authSecretTooShort": "ਘੱਟੋ-ਘੱਟ 16 ਅੱਖਰ ਵਰਤੋ।",
+        "chatIdRequired": "Cloud Agent ਚੈਟ ID ਦਰਜ ਕਰੋ (workspace_…)।",
+        "chatIdInvalid": "ਇੱਕ ਚੈਟ ਚੁਣੋ ਜਾਂ ਵੈਧ Cloud Agent ਚੈਟ ID ਦਰਜ ਕਰੋ।",
+        "runAsCreatorRequired": "ਮੌਜੂਦਾ ਚੈਟ ਲਈ ਸੰਗਠਨ ਟ੍ਰਿਗਰਾਂ ਨੂੰ ਉਹਨਾਂ ਦੇ ਸਿਰਜਣਹਾਰ ਵਜੋਂ ਚੱਲਣਾ ਚਾਹੀਦਾ ਹੈ।",
+        "webhookAuthRequired": "ਸਿਰਜਣਹਾਰ ਵਜੋਂ ਚਲਾਉਣ ਵੇਲੇ ਵੈਬਹੁੱਕ ਪ੍ਰਮਾਣੀਕਰਣ ਲੋੜੀਂਦਾ ਹੈ।"
+      },
+      "fieldTarget": "ਟਾਰਗੇਟ",
+      "targetNewWorkspace": "ਨਵਾਂ ਵਰਕਸਪੇਸ",
+      "targetExistingChat": "ਮੌਜੂਦਾ ਚੈਟ",
+      "recentChats": "ਹਾਲੀਆ ਵਰਕਸਪੇਸ ਚੈਟਾਂ",
+      "selectChat": "ਇੱਕ ਚੈਟ ਚੁਣੋ",
+      "searchChats": "ਚੈਟਾਂ ਖੋਜੋ",
+      "untitledChat": "ਬਿਨਾਂ ਸਿਰਲੇਖ ਵਾਲੀ ਚੈਟ",
+      "couldNotLoadChats": "ਚੈਟਾਂ ਲੋਡ ਨਹੀਂ ਹੋ ਸਕੀਆਂ",
+      "noRecentChats": "ਕੋਈ ਹਾਲੀਆ ਵਰਕਸਪੇਸ ਚੈਟ ਨਹੀਂ",
+      "chatIdLabel": "Cloud Agent ਚੈਟ ID",
+      "chatIdHelp": "ਚੈਟ ਚੁਣੋ ਜਾਂ ਇਸਦੀ ⁦workspace_⁩ ID ਪੇਸਟ ਕਰੋ। ਜਦੋਂ ਇਹ ਵਿਅਸਤ ਹੁੰਦੀ ਹੈ ਤਾਂ ਸੁਨੇਹੇ ਚੈਟ ਕਤਾਰ ਵਿੱਚ ਉਡੀਕਦੇ ਹਨ।",
+      "chatIdLocked": "ਵੱਖਰੀ ਚੈਟ ਵਰਤਣ ਲਈ ਨਵਾਂ ਟ੍ਰਿਗਰ ਬਣਾਓ।",
+      "runAsCreatorExistingChatDescription": "ਮੌਜੂਦਾ ਚੈਟ ਨੂੰ ਇਸਦੇ ਮਾਲਕ ਵਜੋਂ ਚੱਲਣਾ ਚਾਹੀਦਾ ਹੈ। ਸੰਗਠਨ ਕ੍ਰੈਡਿਟ ਇਸਦੇ ਟਰਨ ਕਵਰ ਕਰਦੇ ਹਨ।"
     }
   },
   "sessionShare": {

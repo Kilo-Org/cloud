@@ -5165,7 +5165,7 @@
       "profileDefaults": "Gebruik verstekwaardes",
       "profileHelp": "Die profiel se instellings geld wanneer die sneller loop. Die geheime word dan bepaal.",
       "customAgent": "Pasgemaakte agent",
-      "agentHelp": "’n Agent in die bewaarplek se .kilo/agent-gids, of een van die ingeboude modusse.",
+      "agentHelp": "’n Agent in die bewaarplek se ⁦.kilo/agent⁩-gids, of een van die ingeboude modusse.",
       "fieldBodySchema": "Liggaamskema",
       "bodySchemaHelp": "Opsionele JSON Schema. ’n Versoek waarvan die liggaam nie daarmee ooreenstem nie, word verwerp.",
       "authTitle": "Geheime-opskrif",
@@ -5212,8 +5212,25 @@
         "bodySchemaInvalid": "Voer ’n JSON-voorwerp in, of laat dit leeg.",
         "authHeaderRequired": "Voer die opskrifnaam in.",
         "authSecretRequired": "Voer die gedeelde geheim in.",
-        "authSecretTooShort": "Gebruik minstens 16 karakters."
-      }
+        "authSecretTooShort": "Gebruik minstens 16 karakters.",
+        "chatIdRequired": "Voer die Cloud Agent-klets-ID in (workspace_…).",
+        "chatIdInvalid": "Kies ’n klets of voer ’n geldige Cloud Agent-klets-ID in.",
+        "runAsCreatorRequired": "Organisasiesnellers vir ’n bestaande klets moet as hul skepper loop.",
+        "webhookAuthRequired": "Webhaak-verifikasie word vereis wanneer as die skepper geloop word."
+      },
+      "fieldTarget": "Teiken",
+      "targetNewWorkspace": "Nuwe werkruimte",
+      "targetExistingChat": "Bestaande klets",
+      "recentChats": "Onlangse werkruimtekletse",
+      "selectChat": "Kies ’n klets",
+      "searchChats": "Soek kletse",
+      "untitledChat": "Klets sonder titel",
+      "couldNotLoadChats": "Kon nie kletse laai nie",
+      "noRecentChats": "Geen onlangse werkruimtekletse nie",
+      "chatIdLabel": "Cloud Agent-klets-ID",
+      "chatIdHelp": "Kies ’n klets of plak sy ⁦workspace_⁩ ID. Boodskappe wag in die kletstou wanneer dit besig is.",
+      "chatIdLocked": "Skep ’n nuwe sneller om ’n ander klets te gebruik.",
+      "runAsCreatorExistingChatDescription": "’n Bestaande klets moet as sy eienaar loop. Organisasiekrediete dek die beurte."
     }
   },
   "sessionShare": {

@@ -5165,7 +5165,7 @@
       "profileDefaults": "Sebenzisa okujwayelekile",
       "profileHelp": "Izilungiselelo zephrofayela zisebenza lapho isibangeli sisebenza. Izimfihlo zaso zixazululwa ngaleso sikhathi.",
       "customAgent": "I-ejenti yesiko",
-      "agentHelp": "I-ejenti esefoldeni ye-.kilo/agent yerejithori, noma enye yezimo ezakhelwe ngaphakathi.",
+      "agentHelp": "Umenzeli osekudayirekhuli ye-⁦.kilo/agent⁩ yesikhwama, noma enye yezindlela ezakhelwe ngaphakathi.",
       "fieldBodySchema": "Isikimu somzimba",
       "bodySchemaHelp": "JSON Schema yokuzikhethela. Isicelo esinomzimba ongayifanisi siyanqatshwa.",
       "authTitle": "Iheda eyimfihlo",
@@ -5212,8 +5212,25 @@
         "bodySchemaInvalid": "Faka into ye-JSON, noma shiya lokhu kungenalutho.",
         "authHeaderRequired": "Faka igama leheda.",
         "authSecretRequired": "Faka imfihlo eyabiwe.",
-        "authSecretTooShort": "Sebenzisa okungenani izinhlamvu eziyi-16."
-      }
+        "authSecretTooShort": "Sebenzisa okungenani izinhlamvu eziyi-16.",
+        "chatIdRequired": "Faka i-ID yengxoxo ye-Cloud Agent (workspace_…).",
+        "chatIdInvalid": "Khetha ingxoxo noma faka i-ID yengxoxo ye-Cloud Agent evumelekile.",
+        "runAsCreatorRequired": "Izibangeli zenhlangano zengxoxo ekhona kufanele zisebenze njengomdali wazo.",
+        "webhookAuthRequired": "Ukuqinisekiswa kwe-webhook kuyadingeka uma kusebenza njengomdali."
+      },
+      "fieldTarget": "Ithagethi",
+      "targetNewWorkspace": "Indawo yokusebenzela entsha",
+      "targetExistingChat": "Ingxoxo ekhona",
+      "recentChats": "Izingxoxo zendawo yokusebenzela zamuva",
+      "selectChat": "Khetha ingxoxo",
+      "searchChats": "Sesha izingxoxo",
+      "untitledChat": "Ingxoxo engenasihloko",
+      "couldNotLoadChats": "Akukwazekanga ukulayisha izingxoxo",
+      "noRecentChats": "Azikho izingxoxo zamuva zendawo yokusebenzela",
+      "chatIdLabel": "I-ID yengxoxo ye-Cloud Agent",
+      "chatIdHelp": "Khetha ingxoxo noma namathisela i-ID yayo ye-⁦workspace_⁩. Imilayezo ilinda kulayini wengxoxo uma imatasa.",
+      "chatIdLocked": "Dala isibangeli esisha ukuze usebenzise enye ingxoxo.",
+      "runAsCreatorExistingChatDescription": "Ingxoxo ekhona kufanele isebenze njengomnikazi wayo. Amakhredithi enhlangano akhokhela amajika."
     }
   },
   "sessionShare": {

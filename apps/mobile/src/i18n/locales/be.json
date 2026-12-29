@@ -5355,7 +5355,7 @@
       "profileDefaults": "Па змаўчанні",
       "profileHelp": "Налады профілю ўжываюцца падчас запуску трыгера. Яго сакрэты падцягваюцца ў гэты момант.",
       "customAgent": "Карыстальніцкі агент",
-      "agentHelp": "Агент у каталозе .kilo/agent рэпазітара або адзін з убудаваных рэжымаў.",
+      "agentHelp": "Агент у каталозе ⁦.kilo/agent⁩ рэпазіторыя або адзін з убудаваных рэжымаў.",
       "fieldBodySchema": "Схема цела",
       "bodySchemaHelp": "Неабавязковая JSON Schema. Запыт, цела якога ёй не адпавядае, адхіляецца.",
       "authTitle": "Сакрэтны загаловак",
@@ -5402,8 +5402,25 @@
         "bodySchemaInvalid": "Увядзіце аб'ект JSON або пакіньце поле пустым.",
         "authHeaderRequired": "Увядзіце назву загалоўка.",
         "authSecretRequired": "Увядзіце агульны сакрэт.",
-        "authSecretTooShort": "Не менш за 16 сімвалаў."
-      }
+        "authSecretTooShort": "Не менш за 16 сімвалаў.",
+        "chatIdRequired": "Увядзіце ID чата Cloud Agent (workspace_…).",
+        "chatIdInvalid": "Выберыце чат або ўвядзіце сапраўдны ID чата Cloud Agent.",
+        "runAsCreatorRequired": "Трыгеры арганізацыі для існуючага чата павінны запускацца ад імя іх стваральніка.",
+        "webhookAuthRequired": "Пры запуску ад імя стваральніка патрабуецца аўтэнтыфікацыя вэбхука."
+      },
+      "fieldTarget": "Мэта",
+      "targetNewWorkspace": "Новая працоўная прастора",
+      "targetExistingChat": "Існуючы чат",
+      "recentChats": "Нядаўнія чаты працоўнай прасторы",
+      "selectChat": "Выберыце чат",
+      "searchChats": "Пошук чатаў",
+      "untitledChat": "Чат без назвы",
+      "couldNotLoadChats": "Не ўдалося загрузіць чаты",
+      "noRecentChats": "Няма нядаўніх чатаў працоўнай прасторы",
+      "chatIdLabel": "ID чата Cloud Agent",
+      "chatIdHelp": "Выберыце чат або ўстаўце яго ⁦workspace_⁩ ID. Калі чат заняты, паведамленні чакаюць у чарзе чата.",
+      "chatIdLocked": "Стварыце новы трыгер, каб выкарыстаць іншы чат.",
+      "runAsCreatorExistingChatDescription": "Існуючы чат павінен запускацца ад імя свайго ўладальніка. Крэдыты арганізацыі пакрываюць гэтыя ходы."
     }
   },
   "sessionShare": {

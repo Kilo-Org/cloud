@@ -5165,7 +5165,7 @@
       "profileDefaults": "Använd standardvärden",
       "profileHelp": "Profilens inställningar gäller när utlösaren körs. Dess hemligheter hämtas då.",
       "customAgent": "Anpassad agent",
-      "agentHelp": "En agent i kodförrådets katalog .kilo/agent, eller ett av de inbyggda lägena.",
+      "agentHelp": "En agent i lagrets ⁦.kilo/agent⁩-katalog, eller ett av de inbyggda lägena.",
       "fieldBodySchema": "Innehållsschema",
       "bodySchemaHelp": "Valfritt JSON Schema. En begäran vars innehåll inte matchar det avvisas.",
       "authTitle": "Hemligt sidhuvud",
@@ -5212,8 +5212,25 @@
         "bodySchemaInvalid": "Ange ett JSON-objekt eller lämna detta tomt.",
         "authHeaderRequired": "Ange sidhuvudets namn.",
         "authSecretRequired": "Ange den delade hemligheten.",
-        "authSecretTooShort": "Använd minst 16 tecken."
-      }
+        "authSecretTooShort": "Använd minst 16 tecken.",
+        "chatIdRequired": "Ange chatt-ID:t för Cloud Agent (workspace_…).",
+        "chatIdInvalid": "Välj en chatt eller ange ett giltigt Cloud Agent-chatt-ID.",
+        "runAsCreatorRequired": "Organisationsutlösare för en befintlig chatt måste köras som sin skapare.",
+        "webhookAuthRequired": "Webhook-autentisering krävs när den körs som sin skapare."
+      },
+      "fieldTarget": "Mål",
+      "targetNewWorkspace": "Ny arbetsyta",
+      "targetExistingChat": "Befintlig chatt",
+      "recentChats": "Senaste chattar i arbetsytan",
+      "selectChat": "Välj en chatt",
+      "searchChats": "Sök chattar",
+      "untitledChat": "Namnlös chatt",
+      "couldNotLoadChats": "Det gick inte att läsa in chattar",
+      "noRecentChats": "Inga senaste chattar i arbetsytan",
+      "chatIdLabel": "Cloud Agent-chatt-ID",
+      "chatIdHelp": "Välj en chatt eller klistra in dess ⁦workspace_⁩-ID. Meddelanden väntar i chattkön när den är upptagen.",
+      "chatIdLocked": "Skapa en ny utlösare för att använda en annan chatt.",
+      "runAsCreatorExistingChatDescription": "En befintlig chatt måste köras som sin ägare. Organisationens krediter täcker turerna."
     }
   },
   "sessionShare": {

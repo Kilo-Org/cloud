@@ -5165,7 +5165,7 @@
       "profileDefaults": "Standardwerte verwenden",
       "profileHelp": "Die Einstellungen des Profils gelten, wenn der Auslöser ausgeführt wird. Seine Geheimnisse werden dann aufgelöst.",
       "customAgent": "Benutzerdefinierter Agent",
-      "agentHelp": "Ein Agent im .kilo/agent-Verzeichnis des Repositorys oder einer der integrierten Modi.",
+      "agentHelp": "Ein Agent im Verzeichnis ⁦.kilo/agent⁩ des Repositorys oder einer der integrierten Modi.",
       "fieldBodySchema": "Anfragekörper-Schema",
       "bodySchemaHelp": "Optionales JSON Schema. Eine Anfrage, deren Anfragekörper nicht dazu passt, wird abgelehnt.",
       "authTitle": "Geheimer Header",
@@ -5212,8 +5212,25 @@
         "bodySchemaInvalid": "Gib ein JSON-Objekt ein oder lasse dieses Feld leer.",
         "authHeaderRequired": "Gib den Header-Namen ein.",
         "authSecretRequired": "Gib das gemeinsame Geheimnis ein.",
-        "authSecretTooShort": "Verwende mindestens 16 Zeichen."
-      }
+        "authSecretTooShort": "Verwende mindestens 16 Zeichen.",
+        "chatIdRequired": "Gib die Cloud Agent Chat-ID ein (workspace_…).",
+        "chatIdInvalid": "Wähle einen Chat aus oder gib eine gültige Cloud Agent Chat-ID ein.",
+        "runAsCreatorRequired": "Organisationsauslöser für einen bestehenden Chat müssen als ihr Ersteller ausgeführt werden.",
+        "webhookAuthRequired": "Webhook-Authentifizierung ist erforderlich, wenn als Ersteller ausgeführt wird."
+      },
+      "fieldTarget": "Ziel",
+      "targetNewWorkspace": "Neuer Workspace",
+      "targetExistingChat": "Bestehender Chat",
+      "recentChats": "Letzte Workspace-Chats",
+      "selectChat": "Chat auswählen",
+      "searchChats": "Chats durchsuchen",
+      "untitledChat": "Unbenannter Chat",
+      "couldNotLoadChats": "Chats konnten nicht geladen werden",
+      "noRecentChats": "Keine letzten Workspace-Chats",
+      "chatIdLabel": "Cloud Agent Chat-ID",
+      "chatIdHelp": "Wähle einen Chat aus oder füge seine ⁦workspace_⁩ ID ein. Nachrichten warten in der Chat-Warteschlange, wenn er beschäftigt ist.",
+      "chatIdLocked": "Erstelle einen neuen Auslöser, um einen anderen Chat zu verwenden.",
+      "runAsCreatorExistingChatDescription": "Ein bestehender Chat muss als sein Eigentümer ausgeführt werden. Organisationsguthaben deckt die Züge ab."
     }
   },
   "sessionShare": {

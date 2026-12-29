@@ -5165,7 +5165,7 @@
       "profileDefaults": "Durtiiwwan fayyadami",
       "profileHelp": "Qindaa'inni piroofaayilii yeroo kakaawwaan hojjetu ni hojiirra oola. Iccitoonni isaa yeroo sana ni murtaa'an.",
       "customAgent": "Ajeentii dhuunfaa",
-      "agentHelp": "Ajeentii galmee .kilo/agent kuusaa keessa jiru, yookaan haalawwan keessatti ijaaraman keessaa tokko.",
+      "agentHelp": "Ergamaa kallattii ⁦.kilo/agent⁩ kuusaa keessaa, yookaan haaloota keessatti ijaaraman keessaa tokko.",
       "fieldBodySchema": "Ibsa qaamaa",
       "bodySchemaHelp": "JSON Schema filannoo. Gaaffiin qaamni isaa isa waliin hin walsiisu ni didama.",
       "authTitle": "Sarara iccitii",
@@ -5212,8 +5212,25 @@
         "bodySchemaInvalid": "Objektii JSON galchi, yookaan kana duwwaa dhiisi.",
         "authHeaderRequired": "Maqaa sararaa galchi.",
         "authSecretRequired": "Iccitii waliif qoodame galchi.",
-        "authSecretTooShort": "Yoo xiqqaate mallattoo 16 fayyadami."
-      }
+        "authSecretTooShort": "Yoo xiqqaate mallattoo 16 fayyadami.",
+        "chatIdRequired": "ID chaatii Cloud Agent (workspace_…) galchi.",
+        "chatIdInvalid": "Chaatii filadhu yookaan ID chaatii Cloud Agent sirrii galchi.",
+        "runAsCreatorRequired": "Kakaawwan dhaabbataa chaatii duraan jiruuf uumaa isaaniitti hojjetuu qabu.",
+        "webhookAuthRequired": "Yeroo akka uumaatti hojjetamu mirkaneessi weebhuukii barbaachisa."
+      },
+      "fieldTarget": "Kaayyoo",
+      "targetNewWorkspace": "Iddoo hojii haaraa",
+      "targetExistingChat": "Chaatii duraan jiru",
+      "recentChats": "Chaatiiwwan iddoo hojii dhiyeenyaa",
+      "selectChat": "Chaatii filadhu",
+      "searchChats": "Chaatiiwwan barbaadi",
+      "untitledChat": "Chaatii mata-duree malee",
+      "couldNotLoadChats": "Chaatiiwwan fe'amuu hin dandeenye",
+      "noRecentChats": "Chaatiiwwan iddoo hojii dhiyeenyaa hin jiran",
+      "chatIdLabel": "ID chaatii Cloud Agent",
+      "chatIdHelp": "Chaatii filadhu yookaan ID isaa ⁦workspace_⁩ maxxansi. Yeroo chaatiin sun hojii irra jiru, ergaawwan tarree chaatii keessa eegu.",
+      "chatIdLocked": "Chaatii biraa fayyadamuuf kakaawwaa haaraa uumi.",
+      "runAsCreatorExistingChatDescription": "Chaatii duraan jiru abbaa isaatti hojjetuu qaba. Krediiwtii dhaabbataa yeroowwan kana kaffala."
     }
   },
   "sessionShare": {

@@ -5166,7 +5166,7 @@
       "profileDefaults": "डिफ़ॉल्ट उपयोग करें",
       "profileHelp": "ट्रिगर चलते समय प्रोफ़ाइल की सेटिंग्स लागू होती हैं। इसके सीक्रेट तब उपलब्ध होते हैं।",
       "customAgent": "कस्टम एजेंट",
-      "agentHelp": "रिपॉज़िटरी की .kilo/agent निर्देशिका में मौजूद एजेंट, या कोई अंतर्निहित मोड।",
+      "agentHelp": "रेपॉज़िटरी की ⁦.kilo/agent⁩ डायरेक्टरी में एक एजेंट, या बिल्ट-इन मोड्स में से एक।",
       "fieldBodySchema": "बॉडी स्कीमा",
       "bodySchemaHelp": "वैकल्पिक JSON Schema। जिस अनुरोध की बॉडी इससे मेल नहीं खाती, वह अस्वीकार हो जाता है।",
       "authTitle": "सीक्रेट हेडर",
@@ -5213,8 +5213,25 @@
         "bodySchemaInvalid": "जेसन ऑब्जेक्ट दर्ज करें, या इसे खाली छोड़ें।",
         "authHeaderRequired": "हेडर का नाम दर्ज करें।",
         "authSecretRequired": "साझा सीक्रेट दर्ज करें।",
-        "authSecretTooShort": "कम से कम 16 अक्षर उपयोग करें।"
-      }
+        "authSecretTooShort": "कम से कम 16 अक्षर उपयोग करें।",
+        "chatIdRequired": "Cloud Agent चैट आईडी दर्ज करें (workspace_…)।",
+        "chatIdInvalid": "चैट चुनें या मान्य Cloud Agent चैट आईडी दर्ज करें।",
+        "runAsCreatorRequired": "मौजूदा चैट के लिए संगठन ट्रिगर अपने निर्माता के रूप में ही चलने चाहिए।",
+        "webhookAuthRequired": "निर्माता के रूप में चलाने पर वेबहुक प्रमाणीकरण आवश्यक है।"
+      },
+      "fieldTarget": "टारगेट",
+      "targetNewWorkspace": "नया वर्कस्पेस",
+      "targetExistingChat": "मौजूदा चैट",
+      "recentChats": "हाल की वर्कस्पेस चैट",
+      "selectChat": "चैट चुनें",
+      "searchChats": "चैट खोजें",
+      "untitledChat": "बिना शीर्षक वाली चैट",
+      "couldNotLoadChats": "चैट लोड नहीं हो सकीं",
+      "noRecentChats": "हाल की कोई वर्कस्पेस चैट नहीं",
+      "chatIdLabel": "Cloud Agent चैट आईडी",
+      "chatIdHelp": "चैट चुनें या उसकी ⁦workspace_⁩ आईडी पेस्ट करें। चैट व्यस्त होने पर संदेश चैट कतार में प्रतीक्षा करते हैं।",
+      "chatIdLocked": "अलग चैट इस्तेमाल करने के लिए नया ट्रिगर बनाएँ।",
+      "runAsCreatorExistingChatDescription": "मौजूदा चैट को उसके मालिक के रूप में चलना चाहिए। संगठन के क्रेडिट टर्न कवर करते हैं।"
     }
   },
   "sessionShare": {

@@ -5260,7 +5260,7 @@
       "profileDefaults": "Folosește valorile implicite",
       "profileHelp": "Setările profilului se aplică atunci când rulează declanșatorul. Secretele sale se rezolvă în acel moment.",
       "customAgent": "Agent personalizat",
-      "agentHelp": "Un agent din directorul .kilo/agent al repository-ului sau unul dintre modurile integrate.",
+      "agentHelp": "Un agent din directorul ⁦.kilo/agent⁩ al depozitului sau unul dintre modurile integrate.",
       "fieldBodySchema": "Schemă corp",
       "bodySchemaHelp": "JSON Schema opțională. O cerere al cărei corp nu corespunde este respinsă.",
       "authTitle": "Antet secret",
@@ -5307,8 +5307,25 @@
         "bodySchemaInvalid": "Introdu un obiect JSON sau lasă acest câmp gol.",
         "authHeaderRequired": "Introdu numele antetului.",
         "authSecretRequired": "Introdu secretul partajat.",
-        "authSecretTooShort": "Folosește cel puțin 16 caractere."
-      }
+        "authSecretTooShort": "Folosește cel puțin 16 caractere.",
+        "chatIdRequired": "Introdu ID-ul conversației Cloud Agent (workspace_…).",
+        "chatIdInvalid": "Selectează o conversație sau introdu un ID valid de conversație Cloud Agent.",
+        "runAsCreatorRequired": "Declanșatoarele organizației pentru o conversație existentă trebuie să ruleze ca creatorul lor.",
+        "webhookAuthRequired": "Autentificarea webhook este necesară atunci când rulează ca creator."
+      },
+      "fieldTarget": "Țintă",
+      "targetNewWorkspace": "Spațiu de lucru nou",
+      "targetExistingChat": "Conversație existentă",
+      "recentChats": "Conversații recente din spațiul de lucru",
+      "selectChat": "Selectează o conversație",
+      "searchChats": "Caută conversații",
+      "untitledChat": "Conversație fără titlu",
+      "couldNotLoadChats": "Conversațiile nu au putut fi încărcate",
+      "noRecentChats": "Nicio conversație recentă din spațiul de lucru",
+      "chatIdLabel": "ID-ul conversației Cloud Agent",
+      "chatIdHelp": "Selectează o conversație sau lipește ID-ul ei ⁦workspace_⁩. Mesajele așteaptă în coada conversației când aceasta este ocupată.",
+      "chatIdLocked": "Creează un declanșator nou pentru a folosi o altă conversație.",
+      "runAsCreatorExistingChatDescription": "O conversație existentă trebuie să ruleze ca proprietarul ei. Creditele organizației acoperă rundele."
     }
   },
   "sessionShare": {

@@ -5165,7 +5165,7 @@
       "profileDefaults": "Sèvi ak paramèt pa defo",
       "profileHelp": "Paramèt pwofil la aplike lè deklanchè a egzekite. Sekrè li yo rezoud lè sa a.",
       "customAgent": "Ajan pèsonalize",
-      "agentHelp": "Yon ajan nan dosye .kilo/agent depo a, oswa youn nan mòd entegre yo.",
+      "agentHelp": "Yon ajan nan dosye ⁦.kilo/agent⁩ depo a, oswa youn nan mòd ki entegre yo.",
       "fieldBodySchema": "Skema kò",
       "bodySchemaHelp": "JSON Schema opsyone. Yo rejete yon demann ki gen yon kò ki pa koresponn avè l.",
       "authTitle": "Antèt sekrè",
@@ -5212,8 +5212,25 @@
         "bodySchemaInvalid": "Antre yon objè JSON, oswa kite sa vid.",
         "authHeaderRequired": "Antre non antèt la.",
         "authSecretRequired": "Antre sekrè pataje a.",
-        "authSecretTooShort": "Sèvi ak omwen 16 karaktè."
-      }
+        "authSecretTooShort": "Sèvi ak omwen 16 karaktè.",
+        "chatIdRequired": "Antre ID chat Cloud Agent la (workspace_…).",
+        "chatIdInvalid": "Chwazi yon chat oswa antre yon ID chat Cloud Agent valab.",
+        "runAsCreatorRequired": "Deklanchè òganizasyon pou yon chat ki deja egziste dwe egzekite kòm kreyatè yo.",
+        "webhookAuthRequired": "Otantifikasyon wèbhuk obligatwa lè w ap egzekite kòm kreyatè a."
+      },
+      "fieldTarget": "Sib",
+      "targetNewWorkspace": "Nouvo espas travay",
+      "targetExistingChat": "Chat ki deja egziste",
+      "recentChats": "Chat resan nan espas travay la",
+      "selectChat": "Chwazi yon chat",
+      "searchChats": "Chèche chat yo",
+      "untitledChat": "Chat san tit",
+      "couldNotLoadChats": "Pa t ka chaje chat yo",
+      "noRecentChats": "Pa gen okenn chat resan nan espas travay la",
+      "chatIdLabel": "ID chat Cloud Agent",
+      "chatIdHelp": "Chwazi yon chat oswa kole ID ⁦workspace_⁩ li a. Mesaj yo tann nan keu chat la lè l okipe.",
+      "chatIdLocked": "Kreye yon nouvo deklanchè pou itilize yon lòt chat.",
+      "runAsCreatorExistingChatDescription": "Yon chat ki deja egziste dwe egzekite kòm pwopriyetè li. Kredi òganizasyon an kouvri tou yo."
     }
   },
   "sessionShare": {

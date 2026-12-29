@@ -5260,7 +5260,7 @@
       "profileDefaults": "Usa valori predefiniti",
       "profileHelp": "Le impostazioni del profilo si applicano quando l'attivatore viene eseguito. I relativi segreti vengono risolti in quel momento.",
       "customAgent": "Agente personalizzato",
-      "agentHelp": "Un agente nella directory .kilo/agent del repository, oppure una delle modalità integrate.",
+      "agentHelp": "Un agente nella directory ⁦.kilo/agent⁩ del repository, oppure una delle modalità integrate.",
       "fieldBodySchema": "Schema del corpo",
       "bodySchemaHelp": "JSON Schema facoltativo. Una richiesta il cui corpo non corrisponde viene rifiutata.",
       "authTitle": "Intestazione segreta",
@@ -5307,8 +5307,25 @@
         "bodySchemaInvalid": "Inserisci un oggetto JSON o lascia questo campo vuoto.",
         "authHeaderRequired": "Inserisci il nome dell'intestazione.",
         "authSecretRequired": "Inserisci il segreto condiviso.",
-        "authSecretTooShort": "Usa almeno 16 caratteri."
-      }
+        "authSecretTooShort": "Usa almeno 16 caratteri.",
+        "chatIdRequired": "Inserisci l'ID chat di Cloud Agent (workspace_…).",
+        "chatIdInvalid": "Seleziona una chat o inserisci un ID chat di Cloud Agent valido.",
+        "runAsCreatorRequired": "Gli attivatori dell'organizzazione per una chat esistente devono essere eseguiti come il loro creatore.",
+        "webhookAuthRequired": "L'autenticazione webhook è obbligatoria quando viene eseguito come il creatore."
+      },
+      "fieldTarget": "Destinazione",
+      "targetNewWorkspace": "Nuovo workspace",
+      "targetExistingChat": "Chat esistente",
+      "recentChats": "Chat recenti del workspace",
+      "selectChat": "Seleziona una chat",
+      "searchChats": "Cerca chat",
+      "untitledChat": "Chat senza titolo",
+      "couldNotLoadChats": "Impossibile caricare le chat",
+      "noRecentChats": "Nessuna chat recente del workspace",
+      "chatIdLabel": "ID chat di Cloud Agent",
+      "chatIdHelp": "Seleziona una chat o incolla il suo ID ⁦workspace_⁩. I messaggi restano in attesa nella coda della chat quando è occupata.",
+      "chatIdLocked": "Crea un nuovo attivatore per usare una chat diversa.",
+      "runAsCreatorExistingChatDescription": "Una chat esistente deve essere eseguita come il suo proprietario. I crediti dell'organizzazione coprono i turni."
     }
   },
   "sessionShare": {

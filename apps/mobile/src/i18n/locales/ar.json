@@ -5545,7 +5545,7 @@
       "profileDefaults": "استخدام الإعدادات الافتراضية",
       "profileHelp": "تُطبق إعدادات الملف الشخصي عند تشغيل المشغل، وتُستخرج أسراره عندئذ.",
       "customAgent": "وكيل مخصص",
-      "agentHelp": "وكيل في دليل .kilo/agent بالمستودع، أو أحد الأوضاع المدمجة.",
+      "agentHelp": "وكيل في دليل ⁦.kilo/agent⁩ الخاص بالمستودع، أو أحد الأوضاع المدمجة.",
       "fieldBodySchema": "مخطط الجسم",
       "bodySchemaHelp": "JSON Schema اختياري. يُرفض الطلب الذي لا يطابق جسمه هذا المخطط.",
       "authTitle": "ترويسة السر",
@@ -5592,8 +5592,25 @@
         "bodySchemaInvalid": "أدخل كائن JSON، أو اترك هذا فارغاً.",
         "authHeaderRequired": "أدخل اسم الترويسة.",
         "authSecretRequired": "أدخل السر المشترك.",
-        "authSecretTooShort": "استخدم 16 حرفاً على الأقل."
-      }
+        "authSecretTooShort": "استخدم 16 حرفاً على الأقل.",
+        "chatIdRequired": "أدخل معرّف محادثة Cloud Agent (workspace_…).",
+        "chatIdInvalid": "اختر محادثة أو أدخل معرّف محادثة Cloud Agent صالحًا.",
+        "runAsCreatorRequired": "يجب أن تعمل مشغلات المؤسسة للمحادثة الموجودة بصفة منشئها.",
+        "webhookAuthRequired": "مطلوب مصادقة ويب هوك عند التشغيل بصفة المنشئ."
+      },
+      "fieldTarget": "الهدف",
+      "targetNewWorkspace": "مساحة عمل جديدة",
+      "targetExistingChat": "محادثة موجودة",
+      "recentChats": "محادثات مساحة العمل الأخيرة",
+      "selectChat": "اختر محادثة",
+      "searchChats": "ابحث في المحادثات",
+      "untitledChat": "محادثة بلا عنوان",
+      "couldNotLoadChats": "تعذّر تحميل المحادثات",
+      "noRecentChats": "لا توجد محادثات حديثة في مساحة العمل",
+      "chatIdLabel": "معرّف محادثة Cloud Agent",
+      "chatIdHelp": "اختر محادثة أو الصق معرّفها ⁦workspace_⁩. تنتظر الرسائل في قائمة انتظار المحادثة عندما تكون مشغولة.",
+      "chatIdLocked": "أنشئ مشغلاً جديدًا لاستخدام محادثة مختلفة.",
+      "runAsCreatorExistingChatDescription": "يجب أن تعمل المحادثة الموجودة بصفة مالكها. تغطي أرصدة المؤسسة الجولات."
     }
   },
   "sessionShare": {

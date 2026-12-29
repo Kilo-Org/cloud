@@ -5082,7 +5082,7 @@
       "profileDefaults": "Jiri ndabara",
       "profileHelp": "Ntọala profaịlụ na-emetụta mgbe ihe mkpalite na-agba. Ihe nzuzo ya na-edozi n'oge ahụ.",
       "customAgent": "Onye nnọchite ahaziri iche",
-      "agentHelp": "Onye nnọchite nọ na ndekọ .kilo/agent nke ebe nchekwa koodu, ma ọ bụ otu n'ime ụdị arụnyere arụnye.",
+      "agentHelp": "Onye nnọchi anya nọ na folda ⁦.kilo/agent⁩ nke ebe nchekwa, ma ọ bụ otu n'ime ụdị arụnyere n'ime.",
       "fieldBodySchema": "Atụmatụ ahụ",
       "bodySchemaHelp": "JSON Schema nhọrọ. A na-ajụ arịrịọ ọ bụla nke ahụ ya adabaghị na ya.",
       "authTitle": "Isi nzuzo",
@@ -5129,8 +5129,25 @@
         "bodySchemaInvalid": "Tinye ihe JSON, ma ọ bụ hapụ nke a tọgbọrọ.",
         "authHeaderRequired": "Tinye aha isi.",
         "authSecretRequired": "Tinye nzuzo nkekọrịta.",
-        "authSecretTooShort": "Jiri opekata mpe mkpụrụedemede 16."
-      }
+        "authSecretTooShort": "Jiri opekata mpe mkpụrụedemede 16.",
+        "chatIdRequired": "Tinye ID nkata Cloud Agent (workspace_…).",
+        "chatIdInvalid": "Họrọ nkata ma ọ bụ tinye ID nkata Cloud Agent ziri ezi.",
+        "runAsCreatorRequired": "Ihe mkpalite nke nzukọ maka nkata dị adị ga-agba ọsọ dịka onye mepụtara ha.",
+        "webhookAuthRequired": "Achọrọ nkwenye webhook mgbe a na-agba ọsọ dịka onye mepụtara."
+      },
+      "fieldTarget": "Ebumnuche",
+      "targetNewWorkspace": "Ebe ọrụ ọhụrụ",
+      "targetExistingChat": "Nkata dị adị",
+      "recentChats": "Nkata ndị na-adịbeghị anya n'ebe ọrụ",
+      "selectChat": "Họrọ nkata",
+      "searchChats": "Chọọ nkata",
+      "untitledChat": "Nkata enweghị aha",
+      "couldNotLoadChats": "Enweghị ike ibudata nkata",
+      "noRecentChats": "Enwebeghị nkata na-adịbeghị anya n'ebe ọrụ",
+      "chatIdLabel": "ID nkata Cloud Agent",
+      "chatIdHelp": "Họrọ nkata ma ọ bụ mado ID ya ⁦workspace_⁩. Ozi na-echere n'ahịrị nkata mgbe ọ na-arụ ọrụ.",
+      "chatIdLocked": "Mepụta ihe mkpalite ọhụrụ iji jiri nkata ọzọ.",
+      "runAsCreatorExistingChatDescription": "Nkata dị adị ga-agba ọsọ dịka onye nwe ya. Kredit nzukọ na-ekpuchi oge ndị ahụ."
     }
   },
   "sessionShare": {

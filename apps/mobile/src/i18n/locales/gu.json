@@ -5165,7 +5165,7 @@
       "profileDefaults": "ડિફૉલ્ટ્સ વાપરો",
       "profileHelp": "ટ્રિગર ચાલે ત્યારે પ્રોફાઇલની સેટિંગ્સ લાગુ થાય છે. તેના સીક્રેટ્સ ત્યારે ઉકેલાય છે.",
       "customAgent": "કસ્ટમ એજન્ટ",
-      "agentHelp": "રિપોઝિટરીની .kilo/agent ડિરેક્ટરીમાંનો એજન્ટ, અથવા બિલ્ટ-ઇન મોડ્સમાંથી એક.",
+      "agentHelp": "રિપોઝિટરીની ⁦.kilo/agent⁩ ડિરેક્ટરીમાંનો એજન્ટ, અથવા બિલ્ટ-ઇન મોડ્સમાંનો એક.",
       "fieldBodySchema": "બોડી સ્કીમા",
       "bodySchemaHelp": "વૈકલ્પિક JSON Schema. જે વિનંતીની બોડી તેની સાથે મેળ ખાતી નથી તે નકારી કાઢવામાં આવે છે.",
       "authTitle": "સીક્રેટ હેડર",
@@ -5212,8 +5212,25 @@
         "bodySchemaInvalid": "JSON ઑબ્જેક્ટ દાખલ કરો, અથવા આને ખાલી છોડો.",
         "authHeaderRequired": "હેડરનું નામ દાખલ કરો.",
         "authSecretRequired": "શેર કરેલો સીક્રેટ દાખલ કરો.",
-        "authSecretTooShort": "ઓછામાં ઓછા 16 અક્ષરો વાપરો."
-      }
+        "authSecretTooShort": "ઓછામાં ઓછા 16 અક્ષરો વાપરો.",
+        "chatIdRequired": "Cloud Agent ચેટ ID દાખલ કરો (workspace_…).",
+        "chatIdInvalid": "ચેટ પસંદ કરો અથવા માન્ય Cloud Agent ચેટ ID દાખલ કરો.",
+        "runAsCreatorRequired": "હાલની ચેટ માટેનાં સંસ્થા ટ્રિગર્સ તેમના સર્જક તરીકે જ ચાલવાં જોઈએ.",
+        "webhookAuthRequired": "સર્જક તરીકે ચલાવતી વખતે વેબહૂક પ્રમાણીકરણ જરૂરી છે."
+      },
+      "fieldTarget": "લક્ષ્ય",
+      "targetNewWorkspace": "નવું વર્કસ્પેસ",
+      "targetExistingChat": "હાલની ચેટ",
+      "recentChats": "તાજેતરની વર્કસ્પેસ ચેટ્સ",
+      "selectChat": "ચેટ પસંદ કરો",
+      "searchChats": "ચેટ્સ શોધો",
+      "untitledChat": "શીર્ષક વિનાની ચેટ",
+      "couldNotLoadChats": "ચેટ્સ લોડ થઈ શકાઈ નથી",
+      "noRecentChats": "તાજેતરની કોઈ વર્કસ્પેસ ચેટ્સ નથી",
+      "chatIdLabel": "Cloud Agent ચેટ ID",
+      "chatIdHelp": "ચેટ પસંદ કરો અથવા તેની ⁦workspace_⁩ ID પેસ્ટ કરો. ચેટ વ્યસ્ત હોય ત્યારે સંદેશા ચેટ કતારમાં રાહ જુએ છે.",
+      "chatIdLocked": "અલગ ચેટનો ઉપયોગ કરવા માટે નવું ટ્રિગર બનાવો.",
+      "runAsCreatorExistingChatDescription": "હાલની ચેટ તેના માલિક તરીકે જ ચાલવી જોઈએ. સંસ્થાના ક્રેડિટ્સ ટર્ન્સ આવરી લે છે."
     }
   },
   "sessionShare": {

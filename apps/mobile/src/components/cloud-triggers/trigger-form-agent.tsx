@@ -25,7 +25,10 @@ import { QueryError } from '@/components/query-error';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { FormField } from '@/components/ui/form-field';
 import { Text } from '@/components/ui/text';
-import { triggerProblemText } from '@/lib/cloud-triggers/trigger-problem-copy';
+import {
+  isolateInlineLtrRuns,
+  triggerProblemText,
+} from '@/lib/cloud-triggers/trigger-problem-copy';
 import { type TriggerDraft, type TriggerDraftProblems } from '@/lib/cloud-triggers/trigger-draft';
 import { TRIGGER_FIELD_EXAMPLES } from '@/lib/cloud-triggers/trigger-field-examples';
 import { useTouchedProblems } from '@/lib/cloud-triggers/use-touched-problems';
@@ -60,18 +63,19 @@ export function TriggerFormAgent({
 }: TriggerFormAgentProps) {
   const { t } = useTranslation();
   const models = useAvailableModels(organizationId, 'shared_services');
+  const isExistingChat = draft.targetType === 'cloud_agent_chat';
   // Each list is only rendered inside its picker; the closed row needs it just
   // to resolve an already saved selection's name.
   const environments = useTriggerEnvironments(
     organizationId,
     draft.repository,
-    draft.environmentId !== null || openSheet === 'environment'
+    !isExistingChat && (draft.environmentId !== null || openSheet === 'environment')
   );
   // The server checks a profile against the run's owner: a trigger that runs as
   // its creator takes the caller's own profiles, never the organization's.
   const profiles = useTriggerProfiles(
     draft.runAsCreator ? undefined : organizationId,
-    draft.profileId !== null || openSheet === 'profile'
+    !isExistingChat && (draft.profileId !== null || openSheet === 'profile')
   );
   const normalizedAgent = normalizeLegacyAgentMode(draft.agent);
   const isCustomAgent = !isBuiltinAgentMode(normalizedAgent);
@@ -114,7 +118,9 @@ export function TriggerFormAgent({
           }}
           error={triggerProblemText(shownProblem('agent'))}
         />
-        <Text variant="caption">{t('cloudAgent.triggers.agentHelp')}</Text>
+        <Text variant="caption">
+          {isolateInlineLtrRuns(t('cloudAgent.triggers.agentHelp'), ['.kilo/agent'])}
+        </Text>
       </View>
       {isCustomAgent && (
         <FormField
@@ -163,24 +169,28 @@ export function TriggerFormAgent({
         )}
       </View>
 
-      <TriggerSelectRow
-        label={t('agentChat.newSession.environment')}
-        value={selectedEnvironment?.name ?? t('cloudAgent.triggers.environmentAutomatic')}
-        disabled={draft.repository.length === 0}
-        onPress={() => {
-          onOpenSheetChange('environment');
-        }}
-      />
-      <View className="gap-1">
-        <TriggerSelectRow
-          label={t('common.profile')}
-          value={selectedProfile?.name ?? t('cloudAgent.triggers.profileDefaults')}
-          onPress={() => {
-            onOpenSheetChange('profile');
-          }}
-        />
-        <Text variant="caption">{t('cloudAgent.triggers.profileHelp')}</Text>
-      </View>
+      {isExistingChat ? null : (
+        <>
+          <TriggerSelectRow
+            label={t('agentChat.newSession.environment')}
+            value={selectedEnvironment?.name ?? t('cloudAgent.triggers.environmentAutomatic')}
+            disabled={draft.repository.length === 0}
+            onPress={() => {
+              onOpenSheetChange('environment');
+            }}
+          />
+          <View className="gap-1">
+            <TriggerSelectRow
+              label={t('common.profile')}
+              value={selectedProfile?.name ?? t('cloudAgent.triggers.profileDefaults')}
+              onPress={() => {
+                onOpenSheetChange('profile');
+              }}
+            />
+            <Text variant="caption">{t('cloudAgent.triggers.profileHelp')}</Text>
+          </View>
+        </>
+      )}
 
       <TriggerChoiceSheet
         visible={openSheet === 'agent'}
@@ -194,52 +204,56 @@ export function TriggerFormAgent({
           onOpenSheetChange(null);
         }}
       />
-      <TriggerChoiceSheet
-        visible={openSheet === 'environment'}
-        title={t('agentChat.newSession.environment')}
-        options={[
-          { value: null, label: t('cloudAgent.triggers.environmentAutomatic') },
-          ...environments.environments.map(environment => ({
-            value: environment.id,
-            label: environment.name,
-          })),
-        ]}
-        selected={draft.environmentId}
-        onSelect={value => {
-          onDraftChange({ ...draft, environmentId: value });
-        }}
-        onClose={() => {
-          onOpenSheetChange(null);
-        }}
-        isLoading={environments.isLoading}
-        isError={environments.isError}
-        onRetry={() => {
-          environments.refetch();
-        }}
-      />
-      <TriggerChoiceSheet
-        visible={openSheet === 'profile'}
-        title={t('common.profile')}
-        options={[
-          { value: null, label: t('cloudAgent.triggers.profileDefaults') },
-          ...profiles.profiles.map(profile => ({
-            value: profile.id,
-            label: profile.name,
-          })),
-        ]}
-        selected={draft.profileId}
-        onSelect={value => {
-          onDraftChange({ ...draft, profileId: value });
-        }}
-        onClose={() => {
-          onOpenSheetChange(null);
-        }}
-        isLoading={profiles.isLoading}
-        isError={profiles.isError}
-        onRetry={() => {
-          profiles.refetch();
-        }}
-      />
+      {isExistingChat ? null : (
+        <>
+          <TriggerChoiceSheet
+            visible={openSheet === 'environment'}
+            title={t('agentChat.newSession.environment')}
+            options={[
+              { value: null, label: t('cloudAgent.triggers.environmentAutomatic') },
+              ...environments.environments.map(environment => ({
+                value: environment.id,
+                label: environment.name,
+              })),
+            ]}
+            selected={draft.environmentId}
+            onSelect={value => {
+              onDraftChange({ ...draft, environmentId: value });
+            }}
+            onClose={() => {
+              onOpenSheetChange(null);
+            }}
+            isLoading={environments.isLoading}
+            isError={environments.isError}
+            onRetry={() => {
+              environments.refetch();
+            }}
+          />
+          <TriggerChoiceSheet
+            visible={openSheet === 'profile'}
+            title={t('common.profile')}
+            options={[
+              { value: null, label: t('cloudAgent.triggers.profileDefaults') },
+              ...profiles.profiles.map(profile => ({
+                value: profile.id,
+                label: profile.name,
+              })),
+            ]}
+            selected={draft.profileId}
+            onSelect={value => {
+              onDraftChange({ ...draft, profileId: value });
+            }}
+            onClose={() => {
+              onOpenSheetChange(null);
+            }}
+            isLoading={profiles.isLoading}
+            isError={profiles.isError}
+            onRetry={() => {
+              profiles.refetch();
+            }}
+          />
+        </>
+      )}
     </View>
   );
 }

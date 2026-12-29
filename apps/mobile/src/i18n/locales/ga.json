@@ -5450,7 +5450,7 @@
       "profileDefaults": "Úsáid réamhshocruithe",
       "profileHelp": "Cuirtear socruithe na próifíle i bhfeidhm nuair a ritheann an truicear. Réitítear a rúin ansin.",
       "customAgent": "Gníomhaire saincheaptha",
-      "agentHelp": "Gníomhaire i bhfillteán .kilo/agent an stóir, nó ceann de na modhanna ionsuite.",
+      "agentHelp": "Gníomhaire i gcomhadlann ⁦.kilo/agent⁩ an stóir, nó ceann de na modhanna ionsuite.",
       "fieldBodySchema": "Scéimre comhlachta",
       "bodySchemaHelp": "JSON Schema roghnach. Diúltaítear d’iarratas nach n-oireann a chomhlacht dó.",
       "authTitle": "Ceanntásc rúnda",
@@ -5497,8 +5497,25 @@
         "bodySchemaInvalid": "Cuir isteach oibiacht JSON, nó fág seo folamh.",
         "authHeaderRequired": "Cuir isteach ainm an cheanntáisc.",
         "authSecretRequired": "Cuir isteach an rún comhroinnte.",
-        "authSecretTooShort": "Úsáid 16 charachtar ar a laghad."
-      }
+        "authSecretTooShort": "Úsáid 16 charachtar ar a laghad.",
+        "chatIdRequired": "Cuir isteach ID comhrá Cloud Agent (workspace_…).",
+        "chatIdInvalid": "Roghnaigh comhrá nó cuir isteach ID bailí comhrá Cloud Agent.",
+        "runAsCreatorRequired": "Caithfidh truicir eagraíochta do chomhrá atá ann cheana rith mar a gcruthaitheoir.",
+        "webhookAuthRequired": "Tá fíordheimhniú crúca gréasáin ag teastáil nuair a ritear mar an gcruthaitheoir."
+      },
+      "fieldTarget": "Sprioc",
+      "targetNewWorkspace": "Spás oibre nua",
+      "targetExistingChat": "Comhrá atá ann cheana",
+      "recentChats": "Comhráite spáis oibre le déanaí",
+      "selectChat": "Roghnaigh comhrá",
+      "searchChats": "Cuardaigh comhráite",
+      "untitledChat": "Comhrá gan teideal",
+      "couldNotLoadChats": "Níorbh fhéidir comhráite a lódáil",
+      "noRecentChats": "Níl aon chomhráite spáis oibre le déanaí",
+      "chatIdLabel": "ID comhrá Cloud Agent",
+      "chatIdHelp": "Roghnaigh comhrá nó greamaigh a ID ⁦workspace_⁩. Fanann teachtaireachtaí i scuaine an chomhrá nuair a bhíonn sé gnóthach.",
+      "chatIdLocked": "Cruthaigh truicear nua chun comhrá eile a úsáid.",
+      "runAsCreatorExistingChatDescription": "Caithfidh comhrá atá ann cheana rith mar a úinéir. Clúdaíonn creidmheasanna na heagraíochta na babhtaí."
     }
   },
   "sessionShare": {

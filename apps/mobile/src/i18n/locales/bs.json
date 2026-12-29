@@ -5260,7 +5260,7 @@
       "profileDefaults": "Koristi zadane vrijednosti",
       "profileHelp": "Postavke profila primjenjuju se kada se okidač pokrene. Njegove tajne se tada razrješavaju.",
       "customAgent": "Prilagođeni agent",
-      "agentHelp": "Agent u direktoriju .kilo/agent repozitorija ili jedan od ugrađenih načina rada.",
+      "agentHelp": "Agent u direktoriju ⁦.kilo/agent⁩ repozitorija ili jedan od ugrađenih režima.",
       "fieldBodySchema": "Šema tijela",
       "bodySchemaHelp": "Neobavezna JSON Schema. Zahtjev čije se tijelo ne podudara s njom odbija se.",
       "authTitle": "Zaglavlje s tajnom",
@@ -5307,8 +5307,25 @@
         "bodySchemaInvalid": "Unesite JSON objekat ili ostavite ovo prazno.",
         "authHeaderRequired": "Unesite naziv zaglavlja.",
         "authSecretRequired": "Unesite dijeljenu tajnu.",
-        "authSecretTooShort": "Koristite najmanje 16 znakova."
-      }
+        "authSecretTooShort": "Koristite najmanje 16 znakova.",
+        "chatIdRequired": "Unesite ID razgovora Cloud Agent-a (workspace_…).",
+        "chatIdInvalid": "Odaberite razgovor ili unesite važeći ID razgovora Cloud Agent-a.",
+        "runAsCreatorRequired": "Organizacijski okidači za postojeći razgovor moraju se izvršavati kao njihov kreator.",
+        "webhookAuthRequired": "Autentifikacija webhooka je obavezna kada se izvršava kao kreator."
+      },
+      "fieldTarget": "Cilj",
+      "targetNewWorkspace": "Novi radni prostor",
+      "targetExistingChat": "Postojeći razgovor",
+      "recentChats": "Nedavni razgovori u radnom prostoru",
+      "selectChat": "Odaberite razgovor",
+      "searchChats": "Pretraži razgovore",
+      "untitledChat": "Razgovor bez naslova",
+      "couldNotLoadChats": "Nije moguće učitati razgovore",
+      "noRecentChats": "Nema nedavnih razgovora u radnom prostoru",
+      "chatIdLabel": "ID razgovora Cloud Agent-a",
+      "chatIdHelp": "Odaberite razgovor ili zalijepite njegov ⁦workspace_⁩ ID. Poruke čekaju u redu razgovora kada je zauzet.",
+      "chatIdLocked": "Kreirajte novi okidač da biste koristili drugi razgovor.",
+      "runAsCreatorExistingChatDescription": "Postojeći razgovor mora se izvršavati kao njegov vlasnik. Krediti organizacije pokrivaju te krugove razgovora."
     }
   },
   "sessionShare": {

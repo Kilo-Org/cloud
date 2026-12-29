@@ -25,23 +25,30 @@ function triggerScope(organizationId: string | undefined): { organizationId?: st
 }
 
 /**
- * The list input. Every screen here manages the Cloud Agent target only, so a
- * legacy KiloClaw trigger is never listed as a row this form cannot save. The
- * rows also ask whether this viewer may write each one: the list paints a
- * switch per row, and a row the server would refuse must not offer it.
+ * The list input. The list procedure takes one target type at a time, so the
+ * read asks for every target and drops legacy KiloClaw rows client-side; the
+ * Cloud Agent and existing-chat targets both belong in this screen. The rows
+ * also ask whether this viewer may write each one: the list paints a switch per
+ * row, and a row the server would refuse must not offer it.
  */
 function triggerListInput(organizationId: string | undefined) {
   return {
     ...triggerScope(organizationId),
-    targetType: 'cloud_agent' as const,
     withEditability: true,
   };
+}
+
+function isCloudTriggerRow(row: CloudTriggerListRow): boolean {
+  return row.targetType !== 'kiloclaw_chat';
 }
 
 export function useCloudTriggers(organizationId: string | undefined, enabled: boolean) {
   const trpc = useTRPC();
   return useQuery(
-    trpc.webhookTriggers.list.queryOptions(triggerListInput(organizationId), { enabled })
+    trpc.webhookTriggers.list.queryOptions(triggerListInput(organizationId), {
+      enabled,
+      select: rows => rows.filter(row => isCloudTriggerRow(row)),
+    })
   );
 }
 

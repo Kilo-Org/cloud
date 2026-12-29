@@ -81,7 +81,11 @@ export function TriggerCreateScreen({ organizationId }: TriggerCreateScreenProps
   const [submittedDraft, setSubmittedDraft] = useState<TriggerDraft | null>(null);
   const { feedback, failure, begin, clearWhere } = useSurfaceFeedback<TriggerFormFailure>();
   const create = useMutation(trpc.webhookTriggers.create.mutationOptions());
-  const problems = triggerDraftProblems(draft, { mode: 'create', authConfigured: false });
+  const problems = triggerDraftProblems(draft, {
+    mode: 'create',
+    authConfigured: false,
+    organizationId,
+  });
   const submitting = feedback.status === 'pending';
   // A create that succeeded owns this screen's save until an edit starts a new
   // draft: the form the hand-off leaves mounted must not post a second copy.

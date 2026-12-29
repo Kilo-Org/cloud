@@ -5260,7 +5260,7 @@
       "profileDefaults": "השתמשו בברירות מחדל",
       "profileHelp": "הגדרות הפרופיל חלות כשהטריגר פועל. הסודות שלו יאותרו אז.",
       "customAgent": "סוכן מותאם אישית",
-      "agentHelp": "סוכן בתיקיית .kilo/agent של המאגר, או אחד מהמצבים המובנים.",
+      "agentHelp": "סוכן בספרייה ⁦.kilo/agent⁩ של המאגר, או אחד מהמצבים המובנים.",
       "fieldBodySchema": "סכימת גוף",
       "bodySchemaHelp": "JSON Schema אופציונלי. בקשה שהגוף שלה לא תואם לו תידחה.",
       "authTitle": "כותרת סודית",
@@ -5307,8 +5307,25 @@
         "bodySchemaInvalid": "הזינו אובייקט JSON, או השאירו ריק.",
         "authHeaderRequired": "הזינו את שם הכותרת.",
         "authSecretRequired": "הזינו את הסוד המשותף.",
-        "authSecretTooShort": "השתמשו בלפחות 16 תווים."
-      }
+        "authSecretTooShort": "השתמשו בלפחות 16 תווים.",
+        "chatIdRequired": "הזינו את מזהה הצ'אט של Cloud Agent (workspace_…).",
+        "chatIdInvalid": "בחרו צ'אט או הזינו מזהה צ'אט תקין של Cloud Agent.",
+        "runAsCreatorRequired": "טריגרים של ארגון עבור צ'אט קיים חייבים לפעול בזהות היוצר שלהם.",
+        "webhookAuthRequired": "נדרש אימות וובהוק כאשר פועלים בזהות היוצר."
+      },
+      "fieldTarget": "יעד",
+      "targetNewWorkspace": "סביבת עבודה חדשה",
+      "targetExistingChat": "צ'אט קיים",
+      "recentChats": "צ'אטי סביבת עבודה אחרונים",
+      "selectChat": "בחרו צ'אט",
+      "searchChats": "חיפוש צ'אטים",
+      "untitledChat": "צ'אט ללא שם",
+      "couldNotLoadChats": "לא ניתן היה לטעון צ'אטים",
+      "noRecentChats": "אין צ'אטי סביבת עבודה אחרונים",
+      "chatIdLabel": "מזהה צ'אט של Cloud Agent",
+      "chatIdHelp": "בחרו צ'אט או הדביקו את המזהה שלו ⁦workspace_⁩. ההודעות ממתינות בתור הצ'אט כשהוא עסוק.",
+      "chatIdLocked": "צרו טריגר חדש כדי להשתמש בצ'אט אחר.",
+      "runAsCreatorExistingChatDescription": "צ'אט קיים חייב לפעול בזהות הבעלים שלו. קרדיטים של הארגון מכסים את הסבבים."
     }
   },
   "sessionShare": {

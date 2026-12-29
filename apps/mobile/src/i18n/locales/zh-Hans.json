@@ -5076,7 +5076,7 @@
       "profileDefaults": "使用默认值",
       "profileHelp": "配置文件设置会在触发器运行时生效，其密钥届时解析。",
       "customAgent": "自定义智能体",
-      "agentHelp": "仓库 .kilo/agent 目录中的智能体，或某个内置模式。",
+      "agentHelp": "仓库的 ⁦.kilo/agent⁩ 目录中的智能体，或内置模式之一",
       "fieldBodySchema": "请求体架构",
       "bodySchemaHelp": "可选 JSON Schema。请求体不匹配时会被拒绝。",
       "authTitle": "密钥请求头",
@@ -5123,8 +5123,25 @@
         "bodySchemaInvalid": "请输入 JSON 对象，或留空。",
         "authHeaderRequired": "请输入请求头名称。",
         "authSecretRequired": "请输入共享密钥。",
-        "authSecretTooShort": "请使用至少 16 个字符。"
-      }
+        "authSecretTooShort": "请使用至少 16 个字符。",
+        "chatIdRequired": "请输入 Cloud Agent 聊天 ID（workspace_…）。",
+        "chatIdInvalid": "选择聊天或输入有效的 Cloud Agent 聊天 ID。",
+        "runAsCreatorRequired": "现有聊天的组织触发器必须以其创建者身份运行。",
+        "webhookAuthRequired": "以创建者身份运行时需要 Webhook 身份验证。"
+      },
+      "fieldTarget": "目标",
+      "targetNewWorkspace": "新建工作区",
+      "targetExistingChat": "现有聊天",
+      "recentChats": "最近的工作区聊天",
+      "selectChat": "选择聊天",
+      "searchChats": "搜索聊天",
+      "untitledChat": "未命名聊天",
+      "couldNotLoadChats": "无法加载聊天",
+      "noRecentChats": "没有最近的工作区聊天",
+      "chatIdLabel": "Cloud Agent 聊天 ID",
+      "chatIdHelp": "选择一个聊天或粘贴其 ⁦workspace_⁩ ID。当聊天繁忙时，消息会在聊天队列中等待。",
+      "chatIdLocked": "创建新触发器以使用其他聊天。",
+      "runAsCreatorExistingChatDescription": "现有聊天必须以其所有者身份运行。组织额度用于支付这些轮次。"
     }
   },
   "sessionShare": {

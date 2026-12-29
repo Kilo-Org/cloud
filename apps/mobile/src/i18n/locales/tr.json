@@ -5165,7 +5165,7 @@
       "profileDefaults": "Varsayılanları kullan",
       "profileHelp": "Profilin ayarları tetikleyici çalıştığında geçerli olur. Gizli değerleri o zaman çözümlenir.",
       "customAgent": "Özel ajan",
-      "agentHelp": "Deponun .kilo/agent dizinindeki bir ajan veya yerleşik modlardan biri.",
+      "agentHelp": "Deponun ⁦.kilo/agent⁩ dizinindeki bir ajan veya yerleşik modlardan biri.",
       "fieldBodySchema": "Gövde şeması",
       "bodySchemaHelp": "İsteğe bağlı JSON Schema. Gövdesi buna uymayan bir istek reddedilir.",
       "authTitle": "Gizli başlık",
@@ -5212,8 +5212,25 @@
         "bodySchemaInvalid": "Bir JSON nesnesi girin veya bu alanı boş bırakın.",
         "authHeaderRequired": "Başlık adını girin.",
         "authSecretRequired": "Paylaşılan gizli anahtarı girin.",
-        "authSecretTooShort": "En az 16 karakter kullanın."
-      }
+        "authSecretTooShort": "En az 16 karakter kullanın.",
+        "chatIdRequired": "Cloud Agent sohbet kimliğini girin (workspace_…).",
+        "chatIdInvalid": "Bir sohbet seçin veya geçerli bir Cloud Agent sohbet kimliği girin.",
+        "runAsCreatorRequired": "Mevcut bir sohbete yönelik kuruluş tetikleyicileri, oluşturucuları olarak çalışmalıdır.",
+        "webhookAuthRequired": "Oluşturucu olarak çalışırken web kancası kimlik doğrulaması gerekir."
+      },
+      "fieldTarget": "Hedef",
+      "targetNewWorkspace": "Yeni çalışma alanı",
+      "targetExistingChat": "Mevcut sohbet",
+      "recentChats": "Çalışma alanındaki son sohbetler",
+      "selectChat": "Bir sohbet seçin",
+      "searchChats": "Sohbet ara",
+      "untitledChat": "Başlıksız sohbet",
+      "couldNotLoadChats": "Sohbetler yüklenemedi",
+      "noRecentChats": "Çalışma alanında son sohbet yok",
+      "chatIdLabel": "Cloud Agent sohbet kimliği",
+      "chatIdHelp": "Bir sohbet seçin veya ⁦workspace_⁩ kimliğini yapıştırın. Sohbet meşgulken mesajlar sohbet kuyruğunda bekler.",
+      "chatIdLocked": "Farklı bir sohbet kullanmak için yeni bir tetikleyici oluşturun.",
+      "runAsCreatorExistingChatDescription": "Mevcut bir sohbet sahibi olarak çalışmalıdır. Kuruluş kredileri turları karşılar."
     }
   },
   "sessionShare": {

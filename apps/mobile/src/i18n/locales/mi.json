@@ -5165,7 +5165,7 @@
       "profileDefaults": "Whakamahia ngā taunoa",
       "profileHelp": "Ka whakamahia ngā tautuhinga o te kōtaha ina rere te kaiwhakaara. Ka whakatauria ngā muna o te kōtaha i taua wā.",
       "customAgent": "Māngai ritenga",
-      "agentHelp": "He māngai kei te whaiaronga .kilo/agent o te pātaka, he aratau tūturu rānei o roto.",
+      "agentHelp": "He māngai kei roto i te kōpaki ⁦.kilo/agent⁩ o te pūranga, he aratau rānei kua whakaurua.",
       "fieldBodySchema": "Anga tinana",
       "bodySchemaHelp": "JSON Schema kōwhiringa. Ka whakakorengia he tono kāore tōna tinana e ō ki tēnei.",
       "authTitle": "Pane muna",
@@ -5212,8 +5212,25 @@
         "bodySchemaInvalid": "Whakaurua he ahanoa JSON, waiho rānei kia wātea.",
         "authHeaderRequired": "Whakaurua te ingoa pane.",
         "authSecretRequired": "Whakaurua te muna tiritahi.",
-        "authSecretTooShort": "Whakamahia kia 16 ngā pūāhua neke atu."
-      }
+        "authSecretTooShort": "Whakamahia kia 16 ngā pūāhua neke atu.",
+        "chatIdRequired": "Whakaurua te ID kōrerorero Cloud Agent (workspace_…).",
+        "chatIdInvalid": "Kōwhiria he kōrerorero, ka whakauru rānei i tētahi ID kōrerorero Cloud Agent tika.",
+        "runAsCreatorRequired": "Me rere ngā kaiwhakaara o te whakahaere mō tētahi kōrerorero tīariari hei tō rātou kaihanga.",
+        "webhookAuthRequired": "Ka hiahiatia te whakamanatanga hononga tukutuku ina rere ana hei kaihanga."
+      },
+      "fieldTarget": "Whāinga",
+      "targetNewWorkspace": "Mokowā mahi hou",
+      "targetExistingChat": "Kōrerorero tīariari",
+      "recentChats": "Ngā kōrerorero mokowā mahi tata nei",
+      "selectChat": "Kōwhiria he kōrerorero",
+      "searchChats": "Rapua ngā kōrerorero",
+      "untitledChat": "Kōrerorero kore taitara",
+      "couldNotLoadChats": "Kāore i taea te uta i ngā kōrerorero",
+      "noRecentChats": "Kāore he kōrerorero mokowā mahi tata nei",
+      "chatIdLabel": "ID kōrerorero Cloud Agent",
+      "chatIdHelp": "Kōwhiria he kōrerorero, ka whakapiri rānei i tōna ID ⁦workspace_⁩. Ka tatari ngā karere ki te rārangi kōrerorero ina nui ana āna mahi.",
+      "chatIdLocked": "Waihangatia he kaiwhakaara hou hei whakamahi i tētahi atu kōrerorero.",
+      "runAsCreatorExistingChatDescription": "Me rere tētahi kōrerorero tīariari hei tōna rangatira. Ka utua ngā hurihanga e ngā whiwhinga o te whakahaere."
     }
   },
   "sessionShare": {

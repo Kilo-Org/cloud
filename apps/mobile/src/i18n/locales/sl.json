@@ -5355,7 +5355,7 @@
       "profileDefaults": "Uporabi privzete vrednosti",
       "profileHelp": "Nastavitve profila veljajo, ko se sprožilec izvede. Njegove skrivnosti se takrat razrešijo.",
       "customAgent": "Agent po meri",
-      "agentHelp": "Agent v imeniku .kilo/agent repozitorija ali eden od vgrajenih načinov.",
+      "agentHelp": "Agent v imeniku ⁦.kilo/agent⁩ repozitorija ali eden od vgrajenih načinov.",
       "fieldBodySchema": "Shema telesa",
       "bodySchemaHelp": "Izbirna JSON Schema. Zahteva, katere telo se z njo ne ujema, se zavrne.",
       "authTitle": "Skrivno zaglavje",
@@ -5402,8 +5402,25 @@
         "bodySchemaInvalid": "Vnesite objekt JSON ali pustite prazno.",
         "authHeaderRequired": "Vnesite ime zaglavja.",
         "authSecretRequired": "Vnesite skupno skrivnost.",
-        "authSecretTooShort": "Uporabite vsaj 16 znakov."
-      }
+        "authSecretTooShort": "Uporabite vsaj 16 znakov.",
+        "chatIdRequired": "Vnesite ID klepeta Cloud Agent (workspace_…).",
+        "chatIdInvalid": "Izberite klepet ali vnesite veljaven ID klepeta Cloud Agent.",
+        "runAsCreatorRequired": "Organizacijski sprožilci za obstoječi klepet se morajo izvajati kot njihov ustvarjalec.",
+        "webhookAuthRequired": "Ko se izvaja kot ustvarjalec, je obvezno overjanje spletnega kavlja."
+      },
+      "fieldTarget": "Cilj",
+      "targetNewWorkspace": "Nov delovni prostor",
+      "targetExistingChat": "Obstoječi klepet",
+      "recentChats": "Nedavni klepeti v delovnem prostoru",
+      "selectChat": "Izberite klepet",
+      "searchChats": "Poišči klepete",
+      "untitledChat": "Klepet brez naslova",
+      "couldNotLoadChats": "Klepetov ni bilo mogoče naložiti",
+      "noRecentChats": "Ni nedavnih klepetov v delovnem prostoru",
+      "chatIdLabel": "ID klepeta Cloud Agent",
+      "chatIdHelp": "Izberite klepet ali prilepite njegov ID ⁦workspace_⁩. Sporočila čakajo v čakalni vrsti klepeta, ko je ta zaseden.",
+      "chatIdLocked": "Ustvarite nov sprožilec, če želite uporabiti drug klepet.",
+      "runAsCreatorExistingChatDescription": "Obstoječi klepet se mora izvajati kot njegov lastnik. Organizacijski krediti krijejo izmenjave."
     }
   },
   "sessionShare": {

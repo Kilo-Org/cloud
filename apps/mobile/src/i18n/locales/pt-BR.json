@@ -5355,7 +5355,7 @@
       "profileDefaults": "Usar padrões",
       "profileHelp": "As configurações do perfil são aplicadas quando o gatilho é executado. Os segredos do perfil são resolvidos nesse momento.",
       "customAgent": "Agente personalizado",
-      "agentHelp": "Um agente no diretório .kilo/agent do repositório, ou um dos modos integrados.",
+      "agentHelp": "Um agente no diretório ⁦.kilo/agent⁩ do repositório, ou um dos modos integrados.",
       "fieldBodySchema": "Esquema do corpo",
       "bodySchemaHelp": "JSON Schema opcional. Uma requisição cujo corpo não corresponda a ele é rejeitada.",
       "authTitle": "Cabeçalho secreto",
@@ -5402,8 +5402,25 @@
         "bodySchemaInvalid": "Informe um objeto JSON, ou deixe isto vazio.",
         "authHeaderRequired": "Informe o nome do cabeçalho.",
         "authSecretRequired": "Informe o segredo compartilhado.",
-        "authSecretTooShort": "Use pelo menos 16 caracteres."
-      }
+        "authSecretTooShort": "Use pelo menos 16 caracteres.",
+        "chatIdRequired": "Informe o ID do chat do Cloud Agent (workspace_…).",
+        "chatIdInvalid": "Selecione um chat ou informe um ID de chat válido do Cloud Agent.",
+        "runAsCreatorRequired": "Gatilhos da organização para um chat existente devem ser executados como seu criador.",
+        "webhookAuthRequired": "A autenticação do webhook é necessária ao executar como o criador."
+      },
+      "fieldTarget": "Destino",
+      "targetNewWorkspace": "Novo espaço de trabalho",
+      "targetExistingChat": "Chat existente",
+      "recentChats": "Chats recentes do espaço de trabalho",
+      "selectChat": "Selecione um chat",
+      "searchChats": "Pesquisar chats",
+      "untitledChat": "Chat sem título",
+      "couldNotLoadChats": "Não foi possível carregar os chats",
+      "noRecentChats": "Nenhum chat recente do espaço de trabalho",
+      "chatIdLabel": "ID do chat do Cloud Agent",
+      "chatIdHelp": "Selecione um chat ou cole o ID ⁦workspace_⁩ dele. As mensagens aguardam na fila do chat quando ele está ocupado.",
+      "chatIdLocked": "Crie um novo gatilho para usar um chat diferente.",
+      "runAsCreatorExistingChatDescription": "Um chat existente deve ser executado como seu proprietário. Os créditos da organização cobrem os turnos."
     }
   },
   "sessionShare": {

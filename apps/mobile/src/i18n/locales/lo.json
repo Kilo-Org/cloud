@@ -5081,7 +5081,7 @@
       "profileDefaults": "ໃຊ້ຄ່າເລີ່ມຕົ້ນ",
       "profileHelp": "ການຕັ້ງຄ່າຂອງໂປຣໄຟລ໌ຈະນຳໃຊ້ເມື່ອຕົວກະຕຸ້ນຣັນ. ຄວາມລັບຂອງມັນຈະຖືກດຶງມາໃຊ້ໃນຕອນນັ້ນ.",
       "customAgent": "ເອເຈນກຳນົດເອງ",
-      "agentHelp": "ເອເຈນໃນໄດເຣັກທໍຣີ .kilo/agent ຂອງຄັງເກັບ ຫຼື ໜຶ່ງໃນໂໝດທີ່ມີໃນຕົວ.",
+      "agentHelp": "ຕົວແທນໃນໄດເຣັກທໍຣີ ⁦.kilo/agent⁩ ຂອງຣີໂພຊິທໍຣີ, ຫຼື ໜຶ່ງໃນໂໝດທີ່ມີມາໃນຕົວ.",
       "fieldBodySchema": "ສະຄີມາຂອງເນື້ອຄວາມ",
       "bodySchemaHelp": "JSON Schema ບໍ່ບັງຄັບ. ຄຳຮ້ອງທີ່ເນື້ອຄວາມບໍ່ກົງກັບມັນຈະຖືກປະຕິເສດ.",
       "authTitle": "ຫົວຂໍ້ຄວາມລັບ",
@@ -5128,8 +5128,25 @@
         "bodySchemaInvalid": "ປ້ອນອັອບເຈັກ JSON ຫຼື ປະໄວ້ຫວ່າງ.",
         "authHeaderRequired": "ປ້ອນຊື່ຫົວຂໍ້.",
         "authSecretRequired": "ປ້ອນຄວາມລັບທີ່ແບ່ງປັນ.",
-        "authSecretTooShort": "ໃຊ້ຢ່າງໜ້ອຍ 16 ຕົວອັກສອນ."
-      }
+        "authSecretTooShort": "ໃຊ້ຢ່າງໜ້ອຍ 16 ຕົວອັກສອນ.",
+        "chatIdRequired": "ປ້ອນ ID ການສົນທະນາຂອງ Cloud Agent (workspace_…).",
+        "chatIdInvalid": "ເລືອກການສົນທະນາ ຫຼື ປ້ອນ ID ການສົນທະນາຂອງ Cloud Agent ທີ່ຖືກຕ້ອງ.",
+        "runAsCreatorRequired": "ຕົວກະຕຸ້ນອົງກອນສຳລັບການສົນທະນາທີ່ມີຢູ່ຕ້ອງຣັນໃນນາມຜູ້ສ້າງ.",
+        "webhookAuthRequired": "ຕ້ອງມີການຢັ້ງຢືນເວັບຮຸກເມື່ອຣັນໃນນາມຜູ້ສ້າງ."
+      },
+      "fieldTarget": "ເປົ້າໝາຍ",
+      "targetNewWorkspace": "ພື້ນທີ່ເຮັດວຽກໃໝ່",
+      "targetExistingChat": "ການສົນທະນາທີ່ມີຢູ່",
+      "recentChats": "ການສົນທະນາໃນພື້ນທີ່ເຮັດວຽກຫຼ້າສຸດ",
+      "selectChat": "ເລືອກການສົນທະນາ",
+      "searchChats": "ຄົ້ນຫາການສົນທະນາ",
+      "untitledChat": "ການສົນທະນາບໍ່ມີຊື່",
+      "couldNotLoadChats": "ບໍ່ສາມາດໂຫຼດການສົນທະນາໄດ້",
+      "noRecentChats": "ບໍ່ມີການສົນທະນາໃນພື້ນທີ່ເຮັດວຽກຫຼ້າສຸດ",
+      "chatIdLabel": "ID ການສົນທະນາຂອງ Cloud Agent",
+      "chatIdHelp": "ເລືອກການສົນທະນາ ຫຼື ວາງ ID ⁦workspace_⁩ ຂອງມັນ. ຂໍ້ຄວາມຈະລໍຖ້າໃນຄິວການສົນທະນາເມື່ອມັນບໍ່ຫວ່າງ.",
+      "chatIdLocked": "ສ້າງຕົວກະຕຸ້ນໃໝ່ເພື່ອໃຊ້ການສົນທະນາອື່ນ.",
+      "runAsCreatorExistingChatDescription": "ການສົນທະນາທີ່ມີຢູ່ຕ້ອງຣັນໃນນາມເຈົ້າຂອງ. ເຄຣດິດອົງກອນຄຸມຄ່າການສົນທະນາ."
     }
   },
   "sessionShare": {

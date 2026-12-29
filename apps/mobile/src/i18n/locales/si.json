@@ -5165,7 +5165,7 @@
       "profileDefaults": "පෙරනිමි භාවිත කරන්න",
       "profileHelp": "ට්‍රිගර් ක්‍රියාත්මක වන විට පැතිකඩෙහි සැකසුම් අදාළ වේ෴ එවිට එහි රහස් විසඳේ෴",
       "customAgent": "අභිරුචි ඒජන්ත",
-      "agentHelp": "ගබඩාවේ .kilo/agent නාමාවලියේ ඇති ඒජන්තයෙක් හෝ ඇතුළත් කළ මාදිලියක්෴",
+      "agentHelp": "රෙපොසිටරියේ ⁦.kilo/agent⁩ නාමාවලියේ ඇති නියෝජිතයෙකු හෝ ආවේණික මාදිලිවලින් එකකි.",
       "fieldBodySchema": "බොඩි ක්‍රමාකෘතිය",
       "bodySchemaHelp": "විකල්ප JSON Schema෴ එයට නොගැළපෙන බොඩියක් ඇති ඉල්ලීම් ප්‍රතික්ෂේප වේ෴",
       "authTitle": "රහස් ශීර්ෂය",
@@ -5212,8 +5212,25 @@
         "bodySchemaInvalid": "JSON වස්තුවක් ඇතුළත් කරන්න, නැතහොත් මෙය හිස්ව තබන්න෴",
         "authHeaderRequired": "ශීර්ෂ නම ඇතුළත් කරන්න෴",
         "authSecretRequired": "හවුල් රහස ඇතුළත් කරන්න෴",
-        "authSecretTooShort": "අවම වශයෙන් අක්ෂර 16ක් භාවිත කරන්න෴"
-      }
+        "authSecretTooShort": "අවම වශයෙන් අක්ෂර 16ක් භාවිත කරන්න෴",
+        "chatIdRequired": "Cloud Agent කතාබස් ID (workspace_…) ඇතුළත් කරන්න.",
+        "chatIdInvalid": "කතාබසක් තෝරන්න හෝ වලංගු Cloud Agent කතාබස් ID එකක් ඇතුළත් කරන්න.",
+        "runAsCreatorRequired": "පවතින කතාබසක් සඳහා සංවිධාන ට්‍රිගර් ඒවායේ නිර්මාණකරු ලෙස ක්‍රියාත්මක විය යුතුය.",
+        "webhookAuthRequired": "නිර්මාණකරු ලෙස ක්‍රියාත්මක වන විට වෙබ්හුක් සත්‍යාපනය අවශ්‍ය වේ."
+      },
+      "fieldTarget": "ඉලක්කය",
+      "targetNewWorkspace": "නව වැඩබිම",
+      "targetExistingChat": "පවතින කතාබස",
+      "recentChats": "මෑත වැඩබිම් කතාබස්",
+      "selectChat": "කතාබසක් තෝරන්න",
+      "searchChats": "කතාබස් සොයන්න",
+      "untitledChat": "නමක් නැති කතාබස",
+      "couldNotLoadChats": "කතාබස් පූරණය කළ නොහැකි විය",
+      "noRecentChats": "මෑත වැඩබිම් කතාබස් නැත",
+      "chatIdLabel": "Cloud Agent කතාබස් ID",
+      "chatIdHelp": "කතාබසක් තෝරන්න හෝ එහි ⁦workspace_⁩ ID එක අලවන්න. එය කාර්යබහුල විට පණිවිඩ කතාබස් පෝලිමේ රැඳී සිටී.",
+      "chatIdLocked": "වෙනත් කතාබසක් භාවිත කිරීමට නව ට්‍රිගරයක් සාදන්න.",
+      "runAsCreatorExistingChatDescription": "පවතින කතාබසක් එහි හිමිකරු ලෙස ක්‍රියාත්මක විය යුතුය. සංවිධාන ක්‍රෙඩිට් මගින් එම වාර ආවරණය කරයි."
     }
   },
   "sessionShare": {

@@ -5355,7 +5355,7 @@
       "profileDefaults": "Użyj wartości domyślnych",
       "profileHelp": "Ustawienia profilu obowiązują, gdy wyzwalacz jest uruchamiany. Wtedy rozwiązywane są jego sekrety.",
       "customAgent": "Agent niestandardowy",
-      "agentHelp": "Agent w katalogu .kilo/agent repozytorium lub jeden z wbudowanych trybów.",
+      "agentHelp": "Agent w katalogu ⁦.kilo/agent⁩ repozytorium lub jeden z wbudowanych trybów.",
       "fieldBodySchema": "Schemat treści",
       "bodySchemaHelp": "Opcjonalny JSON Schema. Żądanie, którego treść nie jest z nim zgodna, jest odrzucane.",
       "authTitle": "Nagłówek z sekretem",
@@ -5402,8 +5402,25 @@
         "bodySchemaInvalid": "Wprowadź obiekt JSON lub pozostaw to pole puste.",
         "authHeaderRequired": "Wprowadź nazwę nagłówka.",
         "authSecretRequired": "Wprowadź współdzielony sekret.",
-        "authSecretTooShort": "Użyj co najmniej 16 znaków."
-      }
+        "authSecretTooShort": "Użyj co najmniej 16 znaków.",
+        "chatIdRequired": "Wprowadź identyfikator czatu Cloud Agent (workspace_…).",
+        "chatIdInvalid": "Wybierz czat lub wprowadź prawidłowy identyfikator czatu Cloud Agent.",
+        "runAsCreatorRequired": "Wyzwalacze organizacji dla istniejącego czatu muszą być uruchamiane jako ich twórca.",
+        "webhookAuthRequired": "Uwierzytelnianie webhooka jest wymagane przy uruchamianiu jako twórca."
+      },
+      "fieldTarget": "Cel",
+      "targetNewWorkspace": "Nowy obszar roboczy",
+      "targetExistingChat": "Istniejący czat",
+      "recentChats": "Ostatnie czaty w obszarze roboczym",
+      "selectChat": "Wybierz czat",
+      "searchChats": "Szukaj czatów",
+      "untitledChat": "Czat bez tytułu",
+      "couldNotLoadChats": "Nie udało się wczytać czatów",
+      "noRecentChats": "Brak ostatnich czatów w obszarze roboczym",
+      "chatIdLabel": "Identyfikator czatu Cloud Agent",
+      "chatIdHelp": "Wybierz czat lub wklej jego identyfikator ⁦workspace_⁩. Wiadomości czekają w kolejce czatu, gdy jest zajęty.",
+      "chatIdLocked": "Utwórz nowy wyzwalacz, aby użyć innego czatu.",
+      "runAsCreatorExistingChatDescription": "Istniejący czat musi być uruchamiany jako jego właściciel. Kredyty organizacji pokrywają koszt tur."
     }
   },
   "sessionShare": {

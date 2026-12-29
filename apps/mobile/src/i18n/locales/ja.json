@@ -5077,7 +5077,7 @@
       "profileDefaults": "デフォルトを使用",
       "profileHelp": "トリガーの実行時にプロファイルの設定が適用されます。シークレットはその時点で解決されます。",
       "customAgent": "カスタムエージェント",
-      "agentHelp": "リポジトリの.kilo/agentディレクトリ内のエージェント、または組み込みモードのいずれかです。",
+      "agentHelp": "リポジトリの⁦.kilo/agent⁩ディレクトリ内のエージェント、または組み込みモードのいずれかです。",
       "fieldBodySchema": "ボディスキーマ",
       "bodySchemaHelp": "任意のJSON Schema。本文がこれに一致しないリクエストは拒否されます。",
       "authTitle": "シークレットヘッダー",
@@ -5124,8 +5124,25 @@
         "bodySchemaInvalid": "JSONオブジェクトを入力するか、空のままにしてください。",
         "authHeaderRequired": "ヘッダー名を入力してください。",
         "authSecretRequired": "共有シークレットを入力してください。",
-        "authSecretTooShort": "16文字以上使用してください。"
-      }
+        "authSecretTooShort": "16文字以上使用してください。",
+        "chatIdRequired": "Cloud AgentチャットID（workspace_…）を入力してください。",
+        "chatIdInvalid": "チャットを選択するか、有効なCloud AgentチャットIDを入力してください。",
+        "runAsCreatorRequired": "既存のチャット用の組織トリガーは、その作成者として実行する必要があります。",
+        "webhookAuthRequired": "作成者として実行する場合、ウェブフック認証が必要です。"
+      },
+      "fieldTarget": "対象",
+      "targetNewWorkspace": "新しいワークスペース",
+      "targetExistingChat": "既存のチャット",
+      "recentChats": "ワークスペースの最近のチャット",
+      "selectChat": "チャットを選択",
+      "searchChats": "チャットを検索",
+      "untitledChat": "無題のチャット",
+      "couldNotLoadChats": "チャットを読み込めませんでした",
+      "noRecentChats": "最近のワークスペースチャットはありません",
+      "chatIdLabel": "Cloud AgentチャットID",
+      "chatIdHelp": "チャットを選択するか、その⁦workspace_⁩ IDを貼り付けてください。チャットがビジー状態のときは、メッセージがチャットキューで待機します。",
+      "chatIdLocked": "別のチャットを使用するには、新しいトリガーを作成してください。",
+      "runAsCreatorExistingChatDescription": "既存のチャットは所有者として実行する必要があります。組織のクレジットがターンを負担します。"
     }
   },
   "sessionShare": {

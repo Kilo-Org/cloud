@@ -5165,7 +5165,7 @@
       "profileDefaults": "Yi amfani da na asali",
       "profileHelp": "Saitunan bayanin martaba suna aiki lokacin da mai jawowa ya gudana. Asirainsa suna warwarewa a lokacin.",
       "customAgent": "Wakili na musamman",
-      "agentHelp": "Wakili a cikin babban fayil ɗin .kilo/agent na rumbun ajiya, ko ɗaya daga cikin yanayin da aka gina ciki.",
+      "agentHelp": "Wakili a cikin babban fayil ⁦.kilo/agent⁩ na ma'ajiyar, ko ɗaya daga cikin yanayin da aka gina ciki.",
       "fieldBodySchema": "Tsarin jikin buƙata",
       "bodySchemaHelp": "JSON Schema na zaɓi. Ana ƙin buƙatar da jikinta bai dace da shi ba.",
       "authTitle": "Kanun sirri",
@@ -5212,8 +5212,25 @@
         "bodySchemaInvalid": "Shigar da abin JSON, ko bar wannan fanko.",
         "authHeaderRequired": "Shigar da sunan kanun.",
         "authSecretRequired": "Shigar da sirrin da aka raba.",
-        "authSecretTooShort": "Yi amfani da aƙalla haruffa 16."
-      }
+        "authSecretTooShort": "Yi amfani da aƙalla haruffa 16.",
+        "chatIdRequired": "Shigar da ID ɗin tattaunawar Cloud Agent (workspace_…).",
+        "chatIdInvalid": "Zaɓi tattaunawa ko shigar da ingantaccen ID ɗin tattaunawar Cloud Agent.",
+        "runAsCreatorRequired": "Masu jawowa na ƙungiya don tattaunawa data kasance dole su gudana a matsayin wanda ya ƙirƙira su.",
+        "webhookAuthRequired": "Ana buƙatar tabbatarwar kiran yanar gizo idan ana gudana a matsayin wanda ya ƙirƙira."
+      },
+      "fieldTarget": "Manufa",
+      "targetNewWorkspace": "Sabon wurin aiki",
+      "targetExistingChat": "Tattaunawa data kasance",
+      "recentChats": "Tattaunawar wurin aiki na kwanan nan",
+      "selectChat": "Zaɓi tattaunawa",
+      "searchChats": "Nemo tattaunawa",
+      "untitledChat": "Tattaunawa marar take",
+      "couldNotLoadChats": "An kasa loda tattaunawa",
+      "noRecentChats": "Babu tattaunawar wurin aiki na kwanan nan",
+      "chatIdLabel": "ID ɗin tattaunawar Cloud Agent",
+      "chatIdHelp": "Zaɓi tattaunawa ko liƙa ID ɗinta na ⁦workspace_⁩. Saƙonni suna jira a jeren tattaunawa idan tana shagaltuwa.",
+      "chatIdLocked": "Ƙirƙiri sabon mai jawowa don amfani da wata tattaunawa daban.",
+      "runAsCreatorExistingChatDescription": "Dole tattaunawa data kasance ta gudana a matsayin mai ita. Kuɗin ƙungiya na rufe zagayen."
     }
   },
   "sessionShare": {

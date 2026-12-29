@@ -5450,7 +5450,7 @@
       "profileDefaults": "Uża l-valuri prestabbiliti",
       "profileHelp": "Is-settjar tal-profil japplika meta jiskatta l-iskattatur. Is-sigrieti tiegħu jiġu riżolti dak il-ħin.",
       "customAgent": "Aġent personalizzat",
-      "agentHelp": "Aġent fid-direttorju .kilo/agent tar-repożitorju, jew wieħed mill-modi integrati.",
+      "agentHelp": "Aġent fid-direttorju ⁦.kilo/agent⁩ tar-repożitorju, jew wieħed mill-modi integrati.",
       "fieldBodySchema": "Skema tal-korp",
       "bodySchemaHelp": "JSON Schema mhux obbligatorju. Talba li l-korp tagħha ma jaqbilx miegħu tiġi miċħuda.",
       "authTitle": "Intestatura sigrieta",
@@ -5497,8 +5497,25 @@
         "bodySchemaInvalid": "Daħħal oġġett JSON, jew ħalli dan vojt.",
         "authHeaderRequired": "Daħħal isem l-intestatura.",
         "authSecretRequired": "Daħħal is-sigriet kondiviż.",
-        "authSecretTooShort": "Uża mill-inqas 16-il karattru."
-      }
+        "authSecretTooShort": "Uża mill-inqas 16-il karattru.",
+        "chatIdRequired": "Daħħal l-ID taċ-chat tal-Cloud Agent (workspace_…).",
+        "chatIdInvalid": "Agħżel chat jew daħħal ID taċ-chat validu tal-Cloud Agent.",
+        "runAsCreatorRequired": "L-iskattaturi tal-organizzazzjoni għal chat eżistenti jridu jaħdmu bħala l-kreatur tagħhom.",
+        "webhookAuthRequired": "L-awtentikazzjoni tal-webhook hija meħtieġa meta jkun qed jaħdem bħala l-kreatur."
+      },
+      "fieldTarget": "Mira",
+      "targetNewWorkspace": "Workspace ġdid",
+      "targetExistingChat": "Chat eżistenti",
+      "recentChats": "Chats riċenti tal-workspace",
+      "selectChat": "Agħżel chat",
+      "searchChats": "Fittex chats",
+      "untitledChat": "Chat bla titlu",
+      "couldNotLoadChats": "Ma setgħux jitgħabbew chats",
+      "noRecentChats": "L-ebda chats riċenti tal-workspace",
+      "chatIdLabel": "ID taċ-chat tal-Cloud Agent",
+      "chatIdHelp": "Agħżel chat jew waħħal l-ID ⁦workspace_⁩ tiegħu. Il-messaġġi jistennew fil-kju taċ-chat meta jkun okkupat.",
+      "chatIdLocked": "Oħloq skattatur ġdid biex tuża chat differenti.",
+      "runAsCreatorExistingChatDescription": "Chat eżistenti jrid jaħdem bħala sidu. Il-krediti tal-organizzazzjoni jkopru d-dawriet."
     }
   },
   "sessionShare": {

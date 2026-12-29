@@ -5545,7 +5545,7 @@
       "profileDefaults": "Defnyddio rhagosodiadau",
       "profileHelp": "Mae gosodiadau’r proffil yn gymwys pan fydd y sbardun yn rhedeg. Bydd ei gyfrinachau’n cael eu datrys bryd hynny.",
       "customAgent": "Asiant cyfaddas",
-      "agentHelp": "Asiant yng nghyfeiriadur .kilo/agent y storfa, neu un o’r moddau adeiledig.",
+      "agentHelp": "Asiant yng nghyfeiriadur ⁦.kilo/agent⁩ y storfa, neu un o'r moddau adeiledig.",
       "fieldBodySchema": "Sgema corff",
       "bodySchemaHelp": "JSON Schema dewisol. Gwrthodir cais nad yw ei gorff yn cyd-fynd ag ef.",
       "authTitle": "Pennawd cyfrinachol",
@@ -5592,8 +5592,25 @@
         "bodySchemaInvalid": "Rhowch wrthrych JSON, neu gadewch hwn yn wag.",
         "authHeaderRequired": "Rhowch enw’r pennawd.",
         "authSecretRequired": "Rhowch y gyfrinach a rennir.",
-        "authSecretTooShort": "Defnyddiwch o leiaf 16 nod."
-      }
+        "authSecretTooShort": "Defnyddiwch o leiaf 16 nod.",
+        "chatIdRequired": "Rhowch ID sgwrs Cloud Agent (workspace_…).",
+        "chatIdInvalid": "Dewiswch sgwrs neu rhowch ID sgwrs Cloud Agent dilys.",
+        "runAsCreatorRequired": "Rhaid i sbardunau'r sefydliad ar gyfer sgwrs bresennol redeg fel eu crëwr.",
+        "webhookAuthRequired": "Mae angen dilysu bachyn gwe wrth redeg fel y crëwr."
+      },
+      "fieldTarget": "Targed",
+      "targetNewWorkspace": "Gweithle newydd",
+      "targetExistingChat": "Sgwrs bresennol",
+      "recentChats": "Sgyrsiau gweithle diweddar",
+      "selectChat": "Dewiswch sgwrs",
+      "searchChats": "Chwilio sgyrsiau",
+      "untitledChat": "Sgwrs heb deitl",
+      "couldNotLoadChats": "Nid oedd modd llwytho sgyrsiau",
+      "noRecentChats": "Dim sgyrsiau gweithle diweddar",
+      "chatIdLabel": "ID sgwrs Cloud Agent",
+      "chatIdHelp": "Dewiswch sgwrs neu gludwch ei ID ⁦workspace_⁩. Mae negeseuon yn aros yn y ciw sgwrs pan fydd yn brysur.",
+      "chatIdLocked": "Crëwch sbardun newydd i ddefnyddio sgwrs wahanol.",
+      "runAsCreatorExistingChatDescription": "Rhaid i sgwrs bresennol redeg fel ei pherchennog. Mae credydau'r sefydliad yn talu am y troeon."
     }
   },
   "sessionShare": {

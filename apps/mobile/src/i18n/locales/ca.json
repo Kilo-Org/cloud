@@ -5260,7 +5260,7 @@
       "profileDefaults": "Utilitza els valors predeterminats",
       "profileHelp": "La configuració del perfil s'aplica quan s'executa el disparador. Els seus secrets es resolen en aquell moment.",
       "customAgent": "Agent personalitzat",
-      "agentHelp": "Un agent del directori .kilo/agent del repositori, o un dels modes integrats.",
+      "agentHelp": "Un agent al directori ⁦.kilo/agent⁩ del repositori, o un dels modes integrats.",
       "fieldBodySchema": "Esquema del cos",
       "bodySchemaHelp": "JSON Schema opcional. Es rebutja una sol·licitud el cos de la qual no hi coincideixi.",
       "authTitle": "Capçalera secreta",
@@ -5307,8 +5307,25 @@
         "bodySchemaInvalid": "Introdueix un objecte JSON o deixa-ho buit.",
         "authHeaderRequired": "Introdueix el nom de la capçalera.",
         "authSecretRequired": "Introdueix el secret compartit.",
-        "authSecretTooShort": "Utilitza almenys 16 caràcters."
-      }
+        "authSecretTooShort": "Utilitza almenys 16 caràcters.",
+        "chatIdRequired": "Introdueix l'ID del xat del Cloud Agent (workspace_…).",
+        "chatIdInvalid": "Selecciona un xat o introdueix un ID de xat del Cloud Agent vàlid.",
+        "runAsCreatorRequired": "Els disparadors de l'organització per a un xat existent s'han d'executar com el seu creador.",
+        "webhookAuthRequired": "L'autenticació del ganxo web és necessària quan s'executa com a creador."
+      },
+      "fieldTarget": "Objectiu",
+      "targetNewWorkspace": "Espai de treball nou",
+      "targetExistingChat": "Xat existent",
+      "recentChats": "Xats recents de l'espai de treball",
+      "selectChat": "Selecciona un xat",
+      "searchChats": "Cerca xats",
+      "untitledChat": "Xat sense títol",
+      "couldNotLoadChats": "No s'han pogut carregar els xats",
+      "noRecentChats": "No hi ha xats recents de l'espai de treball",
+      "chatIdLabel": "ID del xat del Cloud Agent",
+      "chatIdHelp": "Selecciona un xat o enganxa el seu ID ⁦workspace_⁩. Els missatges esperen a la cua del xat quan està ocupat.",
+      "chatIdLocked": "Crea un disparador nou per utilitzar un xat diferent.",
+      "runAsCreatorExistingChatDescription": "Un xat existent s'ha d'executar com el seu propietari. Els crèdits de l'organització cobreixen els torns."
     }
   },
   "sessionShare": {

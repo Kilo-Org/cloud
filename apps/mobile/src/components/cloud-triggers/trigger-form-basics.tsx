@@ -24,15 +24,23 @@ import {
   type TriggerActivation,
   type TriggerDraft,
   type TriggerDraftProblems,
+  type TriggerTargetType,
+  withRunAsCreator,
 } from '@/lib/cloud-triggers/trigger-draft';
 import { useTouchedProblems } from '@/lib/cloud-triggers/use-touched-problems';
 import { useTriggerRepositories } from '@/lib/cloud-triggers/use-trigger-options';
 import { connectedServicesHref } from '@/lib/profile-navigation';
 import { ltrValueTextStyle } from '@/lib/rtl-text';
+import { TriggerChatTargetFields } from './trigger-chat-target-fields';
 
 const ACTIVATION_OPTIONS = [
   { value: 'webhook' as const, labelKey: 'cloudAgent.triggers.activationWebhook' },
   { value: 'scheduled' as const, labelKey: 'common.scheduled' },
+];
+
+const TARGET_OPTIONS = [
+  { value: 'cloud_agent' as const, labelKey: 'cloudAgent.triggers.targetNewWorkspace' },
+  { value: 'cloud_agent_chat' as const, labelKey: 'cloudAgent.triggers.targetExistingChat' },
 ];
 
 type TriggerFormBasicsProps = Readonly<{
@@ -43,7 +51,11 @@ type TriggerFormBasicsProps = Readonly<{
   onDraftChange: (next: TriggerDraft) => void;
   repositoryPickerOpen: boolean;
   onRepositoryPickerOpenChange: (open: boolean) => void;
+  chatPickerOpen?: boolean;
+  onChatPickerOpenChange?: (open: boolean) => void;
 }>;
+
+const noop = () => undefined;
 
 export function TriggerFormBasics({
   mode,
@@ -53,11 +65,28 @@ export function TriggerFormBasics({
   onDraftChange,
   repositoryPickerOpen,
   onRepositoryPickerOpenChange,
+  chatPickerOpen = false,
+  onChatPickerOpenChange = noop,
 }: TriggerFormBasicsProps) {
   const { t } = useTranslation();
   const repositories = useTriggerRepositories(organizationId, repositoryPickerOpen);
   const isScheduled = draft.activation === 'scheduled';
+  const isExistingChat = draft.targetType === 'cloud_agent_chat';
   const { markTouched, shownProblem } = useTouchedProblems(problems);
+  const selectTarget = (targetType: TriggerTargetType) => {
+    if (targetType === draft.targetType) {
+      return;
+    }
+    let next: TriggerDraft = {
+      ...draft,
+      targetType,
+      cloudAgentSessionId: targetType === 'cloud_agent_chat' ? draft.cloudAgentSessionId : '',
+    };
+    if (targetType === 'cloud_agent_chat' && organizationId !== undefined) {
+      next = withRunAsCreator(next, true);
+    }
+    onDraftChange(next);
+  };
   const repositoryError = triggerProblemText(shownProblem('repository'));
   const repositoryValue =
     draft.repository.length === 0 ? t('common.notSelected') : draft.repository;
@@ -120,6 +149,21 @@ export function TriggerFormBasics({
         </View>
       )}
 
+      {mode === 'create' ? (
+        <View className="gap-2">
+          <FormFieldLabel label={t('cloudAgent.triggers.fieldTarget')} />
+          <SegmentedControl
+            options={TARGET_OPTIONS.map(option => ({
+              value: option.value,
+              label: t(option.labelKey),
+            }))}
+            value={draft.targetType}
+            onChange={selectTarget}
+            accessibilityLabel={t('cloudAgent.triggers.fieldTarget')}
+          />
+        </View>
+      ) : null}
+
       {isScheduled && (
         <View className="gap-4">
           {/* A cron expression is a value that reads left to right, so the
@@ -157,52 +201,66 @@ export function TriggerFormBasics({
         </View>
       )}
 
-      <View className="gap-2">
-        {mode === 'create' ? (
-          <FieldSelect
-            label={t('common.repository')}
-            value={repositoryValue}
-            placeholder={draft.repository.length === 0}
-            onPress={() => {
-              markTouched('repository');
-              onRepositoryPickerOpenChange(true);
-            }}
-            error={repositoryError}
-            caption={t('cloudAgent.triggers.repositoryLocked')}
-          />
-        ) : (
-          <>
-            <FormFieldLabel label={t('common.repository')} />
-            <Text variant="mono">{draft.repository}</Text>
-            <Text variant="caption">{t('cloudAgent.triggers.repositoryLocked')}</Text>
-          </>
-        )}
-      </View>
-
-      {repositoryPickerOpen ? (
-        <RepoPickerSheet
-          repositories={repositories.repositories}
-          isLoading={repositories.isLoading}
-          isError={repositories.isError}
-          error={repositories.error}
-          onRetry={() => {
-            repositories.refetch();
-          }}
-          selectedKey={draft.repository.length === 0 ? null : `github:${draft.repository}`}
-          onSelect={repository => {
-            onRepositoryPickerOpenChange(false);
-            onDraftChange({
-              ...draft,
-              repository: repository.fullName,
-              environmentId: null,
-            });
-          }}
-          onClose={() => {
-            onRepositoryPickerOpenChange(false);
-          }}
-          connectedServicesHref={connectedServicesHref(organizationId)}
+      {isExistingChat ? (
+        <TriggerChatTargetFields
+          mode={mode}
+          organizationId={organizationId}
+          draft={draft}
+          problems={problems}
+          onDraftChange={onDraftChange}
+          chatPickerOpen={chatPickerOpen}
+          onChatPickerOpenChange={onChatPickerOpenChange}
         />
-      ) : null}
+      ) : (
+        <>
+          <View className="gap-2">
+            {mode === 'create' ? (
+              <FieldSelect
+                label={t('common.repository')}
+                value={repositoryValue}
+                placeholder={draft.repository.length === 0}
+                onPress={() => {
+                  markTouched('repository');
+                  onRepositoryPickerOpenChange(true);
+                }}
+                error={repositoryError}
+                caption={t('cloudAgent.triggers.repositoryLocked')}
+              />
+            ) : (
+              <>
+                <FormFieldLabel label={t('common.repository')} />
+                <Text variant="mono">{draft.repository}</Text>
+                <Text variant="caption">{t('cloudAgent.triggers.repositoryLocked')}</Text>
+              </>
+            )}
+          </View>
+
+          {repositoryPickerOpen ? (
+            <RepoPickerSheet
+              repositories={repositories.repositories}
+              isLoading={repositories.isLoading}
+              isError={repositories.isError}
+              error={repositories.error}
+              onRetry={() => {
+                repositories.refetch();
+              }}
+              selectedKey={draft.repository.length === 0 ? null : `github:${draft.repository}`}
+              onSelect={repository => {
+                onRepositoryPickerOpenChange(false);
+                onDraftChange({
+                  ...draft,
+                  repository: repository.fullName,
+                  environmentId: null,
+                });
+              }}
+              onClose={() => {
+                onRepositoryPickerOpenChange(false);
+              }}
+              connectedServicesHref={connectedServicesHref(organizationId)}
+            />
+          ) : null}
+        </>
+      )}
     </View>
   );
 }

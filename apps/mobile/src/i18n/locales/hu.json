@@ -5165,7 +5165,7 @@
       "profileDefaults": "Alapértelmezések használata",
       "profileHelp": "A profil beállításai a trigger futásakor érvényesek. A titkai ekkor oldódnak fel.",
       "customAgent": "Egyéni ügynök",
-      "agentHelp": "A tároló .kilo/agent könyvtárában lévő ügynök, vagy az egyik beépített mód.",
+      "agentHelp": "A tároló ⁦.kilo/agent⁩ könyvtárában található ügynök, vagy az egyik beépített mód.",
       "fieldBodySchema": "Kéréstörzs sémája",
       "bodySchemaHelp": "Opcionális JSON Schema. A rendszer elutasítja azokat a kéréseket, amelyek törzse nem felel meg neki.",
       "authTitle": "Titkos fejléc",
@@ -5212,8 +5212,25 @@
         "bodySchemaInvalid": "Adjon meg egy JSON-objektumot, vagy hagyja üresen.",
         "authHeaderRequired": "Adja meg a fejléc nevét.",
         "authSecretRequired": "Adja meg a megosztott titkot.",
-        "authSecretTooShort": "Használjon legalább 16 karaktert."
-      }
+        "authSecretTooShort": "Használjon legalább 16 karaktert.",
+        "chatIdRequired": "Adja meg a Cloud Agent csevegésazonosítót (workspace_…).",
+        "chatIdInvalid": "Válasszon egy csevegést, vagy adjon meg érvényes Cloud Agent csevegésazonosítót.",
+        "runAsCreatorRequired": "A meglévő csevegéshez tartozó szervezeti triggereknek a létrehozójukként kell futniuk.",
+        "webhookAuthRequired": "A létrehozóként való futtatáskor webhookhitelesítés szükséges."
+      },
+      "fieldTarget": "Cél",
+      "targetNewWorkspace": "Új munkaterület",
+      "targetExistingChat": "Meglévő csevegés",
+      "recentChats": "Legutóbbi munkaterületi csevegések",
+      "selectChat": "Válasszon egy csevegést",
+      "searchChats": "Csevegések keresése",
+      "untitledChat": "Névtelen csevegés",
+      "couldNotLoadChats": "Nem sikerült betölteni a csevegéseket",
+      "noRecentChats": "Nincsenek legutóbbi munkaterületi csevegések",
+      "chatIdLabel": "Cloud Agent csevegésazonosító",
+      "chatIdHelp": "Válasszon egy csevegést, vagy illessze be a ⁦workspace_⁩ azonosítóját. Ha a csevegés foglalt, az üzenetek a csevegés várólistájában várakoznak.",
+      "chatIdLocked": "Másik csevegés használatához hozzon létre egy új triggert.",
+      "runAsCreatorExistingChatDescription": "A meglévő csevegésnek a tulajdonosaként kell futnia. A szervezeti kreditek fedezik a köröket."
     }
   },
   "sessionShare": {

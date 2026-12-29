@@ -1,3 +1,4 @@
+/* oxlint-disable max-lines -- the draft contract suite keeps its payload, validation, and prompt cases together */
 import { describe, expect, expectTypeOf, it } from 'vitest';
 
 import { triggerNameProblem } from '@kilocode/app-shared/utils';
@@ -262,6 +263,160 @@ describe('buildUpdateInput', () => {
     });
     expect(input?.webhookAuth).toEqual({ header: 'x-secret' });
     expect(input?.organizationId).toBe('org-1');
+  });
+});
+
+const CHAT_ID = 'workspace_00000000-0000-4000-8000-000000000001';
+
+function existingChatDraft(overrides: Partial<TriggerDraft> = {}): TriggerDraft {
+  return webhookDraft({
+    targetType: 'cloud_agent_chat',
+    cloudAgentSessionId: CHAT_ID,
+    repository: '',
+    ...overrides,
+  });
+}
+
+describe('existing chat target', () => {
+  it('derives the target and chat id from the detail', () => {
+    const draft = triggerDraftFromDetail(
+      detail({
+        targetType: 'cloud_agent_chat',
+        cloudAgentSessionId: CHAT_ID,
+        githubRepo: null,
+      })
+    );
+    expect(draft).toMatchObject({
+      targetType: 'cloud_agent_chat',
+      cloudAgentSessionId: CHAT_ID,
+    });
+  });
+
+  it('requires a valid chat id instead of a repository', () => {
+    const empty = triggerDraftProblems(existingChatDraft({ cloudAgentSessionId: '' }), {
+      mode: 'create',
+      authConfigured: false,
+    });
+    expect(empty.chatId).toBe('chatIdRequired');
+    expect(empty.repository).toBeUndefined();
+
+    const invalid = triggerDraftProblems(
+      existingChatDraft({ cloudAgentSessionId: 'not-a-chat-id' }),
+      { mode: 'create', authConfigured: false }
+    );
+    expect(invalid.chatId).toBe('chatIdInvalid');
+
+    const valid = triggerDraftProblems(existingChatDraft(), {
+      mode: 'create',
+      authConfigured: false,
+    });
+    expect(valid.chatId).toBeUndefined();
+  });
+
+  it('requires creator execution and webhook auth for an organization existing-chat trigger', () => {
+    const problems = triggerDraftProblems(
+      existingChatDraft({ authEnabled: false, runAsCreator: false }),
+      { mode: 'create', authConfigured: false, organizationId: 'org-1' }
+    );
+    expect(problems).toMatchObject({
+      runAsCreator: 'runAsCreatorRequired',
+      auth: 'webhookAuthRequired',
+    });
+
+    const ready = triggerDraftProblems(
+      existingChatDraft({
+        authEnabled: true,
+        authHeader: 'x-secret',
+        authSecret: 'super-secret-value',
+        runAsCreator: true,
+      }),
+      { mode: 'create', authConfigured: false, organizationId: 'org-1' }
+    );
+    expect(ready).toEqual({});
+  });
+
+  it('builds existing-chat create input without workspace settings', () => {
+    const input = buildCreateInput(
+      existingChatDraft({
+        authEnabled: true,
+        authHeader: 'x-secret',
+        authSecret: 'super-secret-value',
+        environmentId: 'env-1',
+        profileId: 'profile-1',
+      }),
+      'org-1'
+    );
+    expect(input).toMatchObject({
+      triggerId: 'nightly-deps',
+      organizationId: 'org-1',
+      targetType: 'cloud_agent_chat',
+      cloudAgentSessionId: CHAT_ID,
+      activationMode: 'webhook',
+      mode: 'code',
+      model: 'anthropic/claude-sonnet-4',
+      webhookAuth: { header: 'x-secret', secret: 'super-secret-value' },
+    });
+    expect(input).not.toHaveProperty('githubRepo');
+    expect(input).not.toHaveProperty('environmentId');
+    expect(input).not.toHaveProperty('profileId');
+  });
+
+  it('refuses to build existing-chat create input from an invalid chat id', () => {
+    expect(
+      buildCreateInput(existingChatDraft({ cloudAgentSessionId: 'not-a-chat-id' }), undefined)
+    ).toBeNull();
+  });
+
+  it('keeps runAsCreator on an organization existing-chat create', () => {
+    const input = buildCreateInput(
+      existingChatDraft({
+        runAsCreator: true,
+        authEnabled: true,
+        authHeader: 'x-secret',
+        authSecret: 'super-secret-value',
+      }),
+      'org-1'
+    );
+    expect(input).toMatchObject({
+      runAsCreator: true,
+      targetType: 'cloud_agent_chat',
+      cloudAgentSessionId: CHAT_ID,
+    });
+  });
+
+  it('updates only mutable existing-chat fields and keeps the chat id locked', () => {
+    const draft = triggerDraftFromDetail(
+      detail({
+        targetType: 'cloud_agent_chat',
+        cloudAgentSessionId: CHAT_ID,
+        githubRepo: null,
+        environmentId: 'env-1',
+        profileId: 'profile-1',
+      })
+    );
+    const input = buildUpdateInput(
+      {
+        ...draft,
+        prompt: 'New prompt',
+        model: 'kilo/new-model',
+        variant: 'high',
+        autoCommit: true,
+        authEnabled: false,
+      },
+      { triggerId: 'nightly-deps', organizationId: 'org-1', authConfigured: true }
+    );
+    expect(input).toMatchObject({
+      triggerId: 'nightly-deps',
+      organizationId: 'org-1',
+      promptTemplate: 'New prompt',
+      model: 'kilo/new-model',
+      variant: 'high',
+      autoCommit: true,
+      webhookAuth: { header: null, secret: null },
+    });
+    expect(input).not.toHaveProperty('cloudAgentSessionId');
+    expect(input).not.toHaveProperty('environmentId');
+    expect(input).not.toHaveProperty('profileId');
   });
 });
 

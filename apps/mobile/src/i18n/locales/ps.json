@@ -5165,7 +5165,7 @@
       "profileDefaults": "ذاتي تنظیمات وکاروئ",
       "profileHelp": "د پروفایل تنظیمات هغه وخت پلي کېږي چې ټرېګر چلېږي. پټ رازونه یې هغه وخت حل کېږي.",
       "customAgent": "ځانګړی ایجنټ",
-      "agentHelp": "په مخزن کې د .kilo/agent په لارښود کې یو ایجنټ، یا د داخلي حالتونو څخه یو.",
+      "agentHelp": "د رېپوزیټري د ⁦.kilo/agent⁩ په ډايرکټري کې یو ایجنټ، یا د داخلي حالتونو څخه یو.",
       "fieldBodySchema": "د غوښتنې د بدن سکیم",
       "bodySchemaHelp": "اختیاري JSON Schema. هغه غوښتنه چې بدن یې ورسره سمون نه‌لري ردېږي.",
       "authTitle": "پټ سرلیک",
@@ -5212,8 +5212,25 @@
         "bodySchemaInvalid": "یو جی‌سون څیز ولیکئ، یا دا خالي پرېږدئ.",
         "authHeaderRequired": "د سرلیک نوم ولیکئ.",
         "authSecretRequired": "ګډ راز ولیکئ.",
-        "authSecretTooShort": "لږ تر لږه 16 توري وکاروئ."
-      }
+        "authSecretTooShort": "لږ تر لږه 16 توري وکاروئ.",
+        "chatIdRequired": "د Cloud Agent چټ ID دننه کړئ (workspace_…).",
+        "chatIdInvalid": "یو چټ وټاکئ یا د Cloud Agent معتبر چټ ID دننه کړئ.",
+        "runAsCreatorRequired": "د یو شته چټ لپاره د سازمان ټرېګرونه باید د خپل جوړوونکي په توګه چل شي.",
+        "webhookAuthRequired": "کله چې د جوړوونکي په توګه چلېږي، د ویب‌هوک تصدیق اړین دی."
+      },
+      "fieldTarget": "هدف",
+      "targetNewWorkspace": "نوی کاري ځای",
+      "targetExistingChat": "شته چټ",
+      "recentChats": "د کاري ځای وروستي چټونه",
+      "selectChat": "یو چټ وټاکئ",
+      "searchChats": "چټونه ولټوئ",
+      "untitledChat": "بې سرلیک چټ",
+      "couldNotLoadChats": "چټونه بار نشول",
+      "noRecentChats": "د کاري ځای وروستي چټونه نشته",
+      "chatIdLabel": "د Cloud Agent چټ ID",
+      "chatIdHelp": "یو چټ وټاکئ یا د هغه ⁦workspace_⁩ ID کاپي کړئ. کله چې چټ بوخت وي، پیغامونه د چټ په کتار کې انتظار کوي.",
+      "chatIdLocked": "د بل چټ کارولو لپاره نوی ټرېګر جوړ کړئ.",
+      "runAsCreatorExistingChatDescription": "شته چټ باید د خپل مالک په توګه چل شي. د سازمان کریډیټونه دغه نوبتونه پوښي."
     }
   },
   "sessionShare": {

@@ -2494,7 +2494,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ફાઇલ અપડેટ થઈ.",
       "updatedFileCount": "{{displayCount}} ફાઇલો અપડેટ થઈ.",
-      "updatedFileCount_other": "{{displayCount}} ફાઇલો અપડેટ થઈ."
+      "updatedFileCount_other": "{{displayCount}} ફાઇલો અપડેટ થઈ.",
+      "subtask": "પેટા કાર્ય",
+      "subtaskPrompt": "પ્રોમ્પ્ટ: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} ટૂલ, {{status}}",

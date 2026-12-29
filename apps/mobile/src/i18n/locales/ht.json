@@ -2494,7 +2494,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Nou mete {{displayCount}} fichye ajou.",
       "updatedFileCount": "Nou mete {{displayCount}} fichye ajou.",
-      "updatedFileCount_other": "Nou mete {{displayCount}} fichye ajou."
+      "updatedFileCount_other": "Nou mete {{displayCount}} fichye ajou.",
+      "subtask": "Soustach",
+      "subtaskPrompt": "Enstriksyon: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "zouti {{label}}, {{status}}",

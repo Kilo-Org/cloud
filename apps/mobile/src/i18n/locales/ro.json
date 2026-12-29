@@ -2544,7 +2544,9 @@
       "updatedFileCount_one": "S-a actualizat {{displayCount}} fișier.",
       "updatedFileCount": "Au fost actualizate {{displayCount}} de fișiere.",
       "updatedFileCount_other": "Au fost actualizate {{displayCount}} de fișiere.",
-      "updatedFileCount_few": "S-au actualizat {{displayCount}} fișiere."
+      "updatedFileCount_few": "S-au actualizat {{displayCount}} fișiere.",
+      "subtask": "Subsarcină",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Instrumentul {{label}}, {{status}}",

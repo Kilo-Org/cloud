@@ -1909,7 +1909,9 @@
     },
     "partRenderer": {
       "updatedFileCount": "파일 {{displayCount}}개를 업데이트했습니다.",
-      "updatedFileCount_other": "파일 {{displayCount}}개를 업데이트했습니다."
+      "updatedFileCount_other": "파일 {{displayCount}}개를 업데이트했습니다.",
+      "subtask": "하위 작업",
+      "subtaskPrompt": "프롬프트: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} 도구, {{status}}",

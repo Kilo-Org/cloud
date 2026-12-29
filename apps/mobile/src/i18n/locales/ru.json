@@ -1980,7 +1980,9 @@
       "updatedFileCount": "Обновлено {{displayCount}} файла.",
       "updatedFileCount_other": "Обновлено {{displayCount}} файла.",
       "updatedFileCount_few": "Обновлено {{displayCount}} файла.",
-      "updatedFileCount_many": "Обновлено {{displayCount}} файлов."
+      "updatedFileCount_many": "Обновлено {{displayCount}} файлов.",
+      "subtask": "Подзадача",
+      "subtaskPrompt": "Запрос: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Инструмент «{{label}}», {{status}}",

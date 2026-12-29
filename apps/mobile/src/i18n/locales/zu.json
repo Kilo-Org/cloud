@@ -2494,7 +2494,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Kubuyekezwe ifayela eli-{{displayCount}}.",
       "updatedFileCount": "Kubuyekezwe amafayela angu-{{displayCount}}.",
-      "updatedFileCount_other": "Kubuyekezwe amafayela angu-{{displayCount}}."
+      "updatedFileCount_other": "Kubuyekezwe amafayela angu-{{displayCount}}.",
+      "subtask": "Umsebenzi ongaphansi",
+      "subtaskPrompt": "Isikhuthazo: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Ithuluzi le-{{label}}, {{status}}",

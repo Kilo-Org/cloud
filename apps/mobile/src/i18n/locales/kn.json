@@ -2494,7 +2494,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ಫೈಲ್ ಅನ್ನು ನವೀಕರಿಸಲಾಗಿದೆ.",
       "updatedFileCount": "{{displayCount}} ಫೈಲ್‌ಗಳನ್ನು ನವೀಕರಿಸಲಾಗಿದೆ.",
-      "updatedFileCount_other": "{{displayCount}} ಫೈಲ್‌ಗಳನ್ನು ನವೀಕರಿಸಲಾಗಿದೆ."
+      "updatedFileCount_other": "{{displayCount}} ಫೈಲ್‌ಗಳನ್ನು ನವೀಕರಿಸಲಾಗಿದೆ.",
+      "subtask": "ಉಪಕಾರ್ಯ",
+      "subtaskPrompt": "ಪ್ರಾಂಪ್ಟ್: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} ಸಾಧನ, {{status}}",

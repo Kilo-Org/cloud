@@ -2452,7 +2452,9 @@
     },
     "partRenderer": {
       "updatedFileCount": "Emelitere faịlụ {{displayCount}}.",
-      "updatedFileCount_other": "Emelitere faịlụ {{displayCount}}."
+      "updatedFileCount_other": "Emelitere faịlụ {{displayCount}}.",
+      "subtask": "Obere ọrụ",
+      "subtaskPrompt": "Ntụnye: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Ngwá ọrụ {{label}}, {{status}}",

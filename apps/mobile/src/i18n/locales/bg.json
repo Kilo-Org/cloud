@@ -2494,7 +2494,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Актуализиран е {{displayCount}} файл.",
       "updatedFileCount": "{{displayCount}} файла са актуализирани.",
-      "updatedFileCount_other": "{{displayCount}} файла са актуализирани."
+      "updatedFileCount_other": "{{displayCount}} файла са актуализирани.",
+      "subtask": "Подзадача",
+      "subtaskPrompt": "Подкана: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Инструмент {{label}}, {{status}}",

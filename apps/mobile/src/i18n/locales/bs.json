@@ -2544,7 +2544,9 @@
       "updatedFileCount_one": "Ažurirana je {{displayCount}} datoteka.",
       "updatedFileCount": "Ažurirano je {{displayCount}} datoteka.",
       "updatedFileCount_other": "Ažurirano je {{displayCount}} datoteka.",
-      "updatedFileCount_few": "Ažurirane su {{displayCount}} datoteke."
+      "updatedFileCount_few": "Ažurirane su {{displayCount}} datoteke.",
+      "subtask": "Podzadatak",
+      "subtaskPrompt": "Upit: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Alat {{label}}, {{status}}",

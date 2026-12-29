@@ -2494,7 +2494,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Faili {{displayCount}} imesasishwa.",
       "updatedFileCount": "Faili {{displayCount}} zimesasishwa.",
-      "updatedFileCount_other": "Faili {{displayCount}} zimesasishwa."
+      "updatedFileCount_other": "Faili {{displayCount}} zimesasishwa.",
+      "subtask": "Kazi ndogo",
+      "subtaskPrompt": "Kidokezo: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Zana ya {{label}}, {{status}}",

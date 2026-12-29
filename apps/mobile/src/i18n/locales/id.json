@@ -1910,7 +1910,9 @@
     "partRenderer": {
       "updatedFileCount": "{{displayCount}} berkas diperbarui.",
       "updatedFileCount_other": "{{displayCount}} berkas diperbarui.",
-      "updatedFileCount_one": "{{displayCount}} berkas telah diperbarui."
+      "updatedFileCount_one": "{{displayCount}} berkas telah diperbarui.",
+      "subtask": "Subtugas",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Alat {{label}}, {{status}}",

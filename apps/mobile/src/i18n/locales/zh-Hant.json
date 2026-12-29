@@ -1910,7 +1910,9 @@
     },
     "partRenderer": {
       "updatedFileCount": "已更新 {{displayCount}} 個檔案。",
-      "updatedFileCount_other": "已更新 {{displayCount}} 個檔案。"
+      "updatedFileCount_other": "已更新 {{displayCount}} 個檔案。",
+      "subtask": "子任務",
+      "subtaskPrompt": "提示詞：{{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} 工具，{{status}}",

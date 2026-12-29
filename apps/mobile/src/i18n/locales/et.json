@@ -2494,7 +2494,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Uuendati {{displayCount}} fail.",
       "updatedFileCount": "Uuendati {{displayCount}} faili.",
-      "updatedFileCount_other": "Uuendati {{displayCount}} faili."
+      "updatedFileCount_other": "Uuendati {{displayCount}} faili.",
+      "subtask": "Alamülesanne",
+      "subtaskPrompt": "Viip: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Tööriist {{label}}, {{status}}",

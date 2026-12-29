@@ -2494,7 +2494,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Թարմացվել է {{displayCount}} ֆայլ։",
       "updatedFileCount": "Թարմացվել է {{displayCount}} ֆայլ։",
-      "updatedFileCount_other": "Թարմացվել է {{displayCount}} ֆայլ։"
+      "updatedFileCount_other": "Թարմացվել է {{displayCount}} ֆայլ։",
+      "subtask": "Ենթաառաջադրանք",
+      "subtaskPrompt": "Հուշում՝ {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} գործիք, {{status}}",

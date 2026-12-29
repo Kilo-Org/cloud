@@ -1932,7 +1932,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Er is {{displayCount}} bestand bijgewerkt.",
       "updatedFileCount": "{{displayCount}} bestanden zijn bijgewerkt.",
-      "updatedFileCount_other": "{{displayCount}} bestanden zijn bijgewerkt."
+      "updatedFileCount_other": "{{displayCount}} bestanden zijn bijgewerkt.",
+      "subtask": "Subtaak",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Tool {{label}}, {{status}}",

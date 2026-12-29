@@ -1932,7 +1932,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} फ़ाइल अपडेट की गई",
       "updatedFileCount": "{{displayCount}} फ़ाइलें अपडेट की गईं",
-      "updatedFileCount_other": "{{displayCount}} फ़ाइलें अपडेट की गईं"
+      "updatedFileCount_other": "{{displayCount}} फ़ाइलें अपडेट की गईं",
+      "subtask": "उप-कार्य",
+      "subtaskPrompt": "प्रॉम्प्ट: {{prompt}}"
     },
     "readToolMarkdown": {
       "linesTruncated": "पंक्तियाँ {{start}}–{{end}} (कुछ हिस्सा हटाया गया है)",

@@ -1922,7 +1922,9 @@
       "updatedFileCount_one": "È stato aggiornato {{displayCount}} file.",
       "updatedFileCount": "{{displayCount}} documenti aggiornati.",
       "updatedFileCount_other": "{{displayCount}} documenti aggiornati.",
-      "updatedFileCount_many": "Sono stati aggiornati {{displayCount}} file."
+      "updatedFileCount_many": "Sono stati aggiornati {{displayCount}} file.",
+      "subtask": "Sottotask",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Strumento {{label}}, {{status}}",

@@ -1932,7 +1932,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} dosya güncellendi.",
       "updatedFileCount": "{{displayCount}} dosya güncellendi.",
-      "updatedFileCount_other": "{{displayCount}} dosya güncellendi."
+      "updatedFileCount_other": "{{displayCount}} dosya güncellendi.",
+      "subtask": "Alt görev",
+      "subtaskPrompt": "İstem: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} aracı, {{status}}",

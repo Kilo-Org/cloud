@@ -2494,7 +2494,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ፋይል ተዘምኗል።",
       "updatedFileCount": "{{displayCount}} ፋይሎች ተዘምነዋል።",
-      "updatedFileCount_other": "{{displayCount}} ፋይሎች ተዘምነዋል።"
+      "updatedFileCount_other": "{{displayCount}} ፋይሎች ተዘምነዋል።",
+      "subtask": "ንዑስ ተግባር",
+      "subtaskPrompt": "ጥያቄ፦ {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} መሳሪያ፣ {{status}}",

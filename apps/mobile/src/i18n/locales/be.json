@@ -2594,7 +2594,9 @@
       "updatedFileCount": "Абноўлена {{displayCount}} файла.",
       "updatedFileCount_other": "Абноўлена {{displayCount}} файла.",
       "updatedFileCount_few": "Абноўлены {{displayCount}} файлы.",
-      "updatedFileCount_many": "Абноўлена {{displayCount}} файлаў."
+      "updatedFileCount_many": "Абноўлена {{displayCount}} файлаў.",
+      "subtask": "Падзадача",
+      "subtaskPrompt": "Запыт: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Інструмент {{label}}, {{status}}",

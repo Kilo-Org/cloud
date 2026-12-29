@@ -2494,7 +2494,9 @@
     "partRenderer": {
       "updatedFileCount_one": "An sabunta fayil {{displayCount}}.",
       "updatedFileCount": "An sabunta fayiloli {{displayCount}}.",
-      "updatedFileCount_other": "An sabunta fayiloli {{displayCount}}."
+      "updatedFileCount_other": "An sabunta fayiloli {{displayCount}}.",
+      "subtask": "Ƙaramin aiki",
+      "subtaskPrompt": "Umarni: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Kayan aiki na {{label}}, {{status}}",

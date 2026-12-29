@@ -2496,7 +2496,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ఫైల్‌ను నవీకరించారు",
       "updatedFileCount": "{{displayCount}} ఫైళ్లను నవీకరించారు",
-      "updatedFileCount_other": "{{displayCount}} ఫైళ్లను నవీకరించారు"
+      "updatedFileCount_other": "{{displayCount}} ఫైళ్లను నవీకరించారు",
+      "subtask": "ఉప పని",
+      "subtaskPrompt": "ప్రాంప్ట్: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} టూల్, {{status}}",

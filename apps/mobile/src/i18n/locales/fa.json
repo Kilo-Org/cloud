@@ -2494,7 +2494,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} فایل به‌روزرسانی شد.",
       "updatedFileCount": "{{displayCount}} فایل به‌روزرسانی شد.",
-      "updatedFileCount_other": "{{displayCount}} فایل به‌روزرسانی شد."
+      "updatedFileCount_other": "{{displayCount}} فایل به‌روزرسانی شد.",
+      "subtask": "زیرکار",
+      "subtaskPrompt": "پرامپت: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "ابزار {{label}}، {{status}}",

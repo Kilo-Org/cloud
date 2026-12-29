@@ -2494,7 +2494,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fayl ayaa la cusboonaysiiyay.",
       "updatedFileCount": "{{displayCount}} fayl ayaa la cusboonaysiiyay.",
-      "updatedFileCount_other": "{{displayCount}} fayl ayaa la cusboonaysiiyay."
+      "updatedFileCount_other": "{{displayCount}} fayl ayaa la cusboonaysiiyay.",
+      "subtask": "Hawl-hoosaad",
+      "subtaskPrompt": "Tilmaan: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "qalabka {{label}}, {{status}}",

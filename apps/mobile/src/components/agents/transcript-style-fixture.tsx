@@ -72,6 +72,40 @@ const turns = asMessages({
   turns: [...transcriptTurns],
 });
 
+/**
+ * The delegated subtask card the transcript now draws from its loaded part,
+ * the same way the web transcript renders it.
+ */
+const subtaskMessage: StoredMessage = {
+  info: {
+    id: 'subtask',
+    sessionID: SESSION,
+    role: 'assistant',
+    time: { created: 0, completed: 0 },
+    parentID: 'question',
+    modelID: 'fixture',
+    providerID: 'fixture',
+    mode: 'code',
+    agent: 'build',
+    path: { cwd: '/workspace', root: '/workspace' },
+    cost: 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+  },
+  parts: [
+    {
+      id: 'subtask-part',
+      sessionID: SESSION,
+      messageID: 'subtask',
+      type: 'subtask',
+      agent: 'explore',
+      description: 'Check how Tokyo time is represented',
+      prompt: 'Inspect the time zone database and report the current Tokyo offset.',
+    },
+  ],
+};
+
+const turnsWithSubtask = [...turns, subtaskMessage];
+
 /** The error payload of the failed turn the fixture draws. */
 type AssistantFailure = NonNullable<Extract<StoredMessage['info'], { role: 'assistant' }>['error']>;
 
@@ -114,8 +148,8 @@ function failedAnswerWith(error: AssistantFailure): StoredMessage {
   };
 }
 
-const retryableMessages = [...turns, failedAnswer(true)];
-const terminalMessages = [...turns, failedAnswer(false)];
+const retryableMessages = [...turnsWithSubtask, failedAnswer(true)];
+const terminalMessages = [...turnsWithSubtask, failedAnswer(false)];
 
 /**
  * The question whose answer failed, drawn the way the chat screen draws it: the
@@ -125,14 +159,17 @@ const terminalMessages = [...turns, failedAnswer(false)];
  * chat screen restores a failure as `null`, so this state cannot be opened by a
  * link afterwards; the fixture is how the design gate measures it in each cell.
  */
-const executionFailureMessages = asMessages({
-  sessionId: SESSION,
-  asked: 'And what time is it in Lisbon?',
-  askedImages: [],
-  answering: [],
-  waiting: [],
-  turns: [...transcriptTurns],
-});
+const executionFailureMessages = [
+  ...asMessages({
+    sessionId: SESSION,
+    asked: 'And what time is it in Lisbon?',
+    askedImages: [],
+    answering: [],
+    waiting: [],
+    turns: [...transcriptTurns],
+  }),
+  subtaskMessage,
+];
 
 const EXECUTION_FAILURE = { status: 'failed', error: '', reason: 'execution' } as const;
 
@@ -144,14 +181,17 @@ const EXECUTION_FAILURE = { status: 'failed', error: '', reason: 'execution' } a
  * chat from its stored records, so this state cannot be opened by a link
  * afterwards; the fixture is how the design gate measures it in each cell.
  */
-const creditsDeliveryMessages = asMessages({
-  sessionId: SESSION,
-  asked: 'And what time is it in Lisbon?',
-  askedImages: [],
-  answering: [],
-  waiting: [],
-  turns: [...transcriptTurns],
-});
+const creditsDeliveryMessages = [
+  ...asMessages({
+    sessionId: SESSION,
+    asked: 'And what time is it in Lisbon?',
+    askedImages: [],
+    answering: [],
+    waiting: [],
+    turns: [...transcriptTurns],
+  }),
+  subtaskMessage,
+];
 
 const CREDITS_DELIVERY_FAILURE = { status: 'failed', error: '', reason: 'credits' } as const;
 
@@ -164,14 +204,17 @@ const CREDITS_DELIVERY_FAILURE = { status: 'failed', error: '', reason: 'credits
  * cannot be re-opened by a link afterwards; the fixture is how the design gate
  * measures it in each cell.
  */
-const preparationFailureMessages = asMessages({
-  sessionId: SESSION,
-  asked: 'And what time is it in Lisbon?',
-  askedImages: [],
-  answering: [],
-  waiting: [],
-  turns: [...transcriptTurns],
-});
+const preparationFailureMessages = [
+  ...asMessages({
+    sessionId: SESSION,
+    asked: 'And what time is it in Lisbon?',
+    askedImages: [],
+    answering: [],
+    waiting: [],
+    turns: [...transcriptTurns],
+  }),
+  subtaskMessage,
+];
 
 const PREPARATION_FAILURE = { status: 'failed', error: '', reason: 'execution' } as const;
 
@@ -255,7 +298,7 @@ const MESSAGES_BY_FAILURE = {
   creditsDelivery: creditsDeliveryMessages,
   execution: executionFailureMessages,
   preparation: preparationFailureMessages,
-  undelivered: turns,
+  undelivered: turnsWithSubtask,
 } satisfies Record<FixtureFailure, readonly StoredMessage[]>;
 
 export function TranscriptStyleFixture({

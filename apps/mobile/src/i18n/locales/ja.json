@@ -1909,7 +1909,9 @@
     },
     "partRenderer": {
       "updatedFileCount": "{{displayCount}}件のファイルを更新しました。",
-      "updatedFileCount_other": "{{displayCount}}件のファイルを更新しました。"
+      "updatedFileCount_other": "{{displayCount}}件のファイルを更新しました。",
+      "subtask": "サブタスク",
+      "subtaskPrompt": "プロンプト: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}}、ツール、{{status}}",

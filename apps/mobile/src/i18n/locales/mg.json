@@ -2494,7 +2494,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Nohavaozina ny rakitra {{displayCount}}.",
       "updatedFileCount": "Nohavaozina ny rakitra {{displayCount}}.",
-      "updatedFileCount_other": "Nohavaozina ny rakitra {{displayCount}}."
+      "updatedFileCount_other": "Nohavaozina ny rakitra {{displayCount}}.",
+      "subtask": "Asa kely",
+      "subtaskPrompt": "Toromarika: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Fitaovana {{label}}, {{status}}",

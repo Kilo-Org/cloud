@@ -2644,7 +2644,9 @@
       "updatedFileCount_other": "Ġew aġġornati {{displayCount}} fajls.",
       "updatedFileCount_two": "Ġew aġġornati {{displayCount}} fajls.",
       "updatedFileCount_few": "Ġew aġġornati {{displayCount}} fajls.",
-      "updatedFileCount_many": "Ġie aġġornat {{displayCount}}-il fajl."
+      "updatedFileCount_many": "Ġie aġġornat {{displayCount}}-il fajl.",
+      "subtask": "Subkompitu",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Għodda {{label}}, {{status}}",

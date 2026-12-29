@@ -2494,7 +2494,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} skrá var uppfærð.",
       "updatedFileCount": "{{displayCount}} skrár voru uppfærðar.",
-      "updatedFileCount_other": "{{displayCount}} skrár voru uppfærðar."
+      "updatedFileCount_other": "{{displayCount}} skrár voru uppfærðar.",
+      "subtask": "Undirverkefni",
+      "subtaskPrompt": "Beiðni: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "tól: {{label}}, {{status}}",

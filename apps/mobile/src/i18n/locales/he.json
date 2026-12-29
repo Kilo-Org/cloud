@@ -1956,7 +1956,9 @@
       "updatedFileCount_one": "מספר הקבצים שעודכנו הוא {{displayCount}}.",
       "updatedFileCount": "עודכנו {{displayCount}} קבצים.",
       "updatedFileCount_other": "עודכנו {{displayCount}} קבצים.",
-      "updatedFileCount_two": "עודכנו {{displayCount}} קבצים."
+      "updatedFileCount_two": "עודכנו {{displayCount}} קבצים.",
+      "subtask": "תת-משימה",
+      "subtaskPrompt": "הנחיה: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "הכלי {{label}}, {{status}}",

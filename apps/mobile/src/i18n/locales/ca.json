@@ -2544,7 +2544,9 @@
       "updatedFileCount_one": "S'ha actualitzat {{displayCount}} fitxer.",
       "updatedFileCount": "S'han actualitzat {{displayCount}} fitxers.",
       "updatedFileCount_other": "S'han actualitzat {{displayCount}} fitxers.",
-      "updatedFileCount_many": "S'han actualitzat {{displayCount}} fitxers."
+      "updatedFileCount_many": "S'han actualitzat {{displayCount}} fitxers.",
+      "subtask": "Subtasca",
+      "subtaskPrompt": "Indicació: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Eina {{label}}, {{status}}",

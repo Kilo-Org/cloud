@@ -2494,7 +2494,9 @@
     "partRenderer": {
       "updatedFileCount_one": "განახლდა {{displayCount}} ფაილი.",
       "updatedFileCount": "განახლდა {{displayCount}} ფაილი.",
-      "updatedFileCount_other": "განახლდა {{displayCount}} ფაილი."
+      "updatedFileCount_other": "განახლდა {{displayCount}} ფაილი.",
+      "subtask": "ქვედავალება",
+      "subtaskPrompt": "მითითება: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "ინსტრუმენტი {{label}}, {{status}}",

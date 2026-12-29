@@ -2494,7 +2494,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} پەڕگە نوێ کرایەوە.",
       "updatedFileCount": "{{displayCount}} پەڕگە نوێکرانەوە.",
-      "updatedFileCount_other": "{{displayCount}} پەڕگە نوێکرانەوە."
+      "updatedFileCount_other": "{{displayCount}} پەڕگە نوێکرانەوە.",
+      "subtask": "ئەرکی لاوەکی",
+      "subtaskPrompt": "پرۆمپت: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "ئامرازی {{label}}، {{status}}",

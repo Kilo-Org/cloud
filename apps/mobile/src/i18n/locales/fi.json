@@ -2494,7 +2494,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} tiedosto päivitettiin.",
       "updatedFileCount": "{{displayCount}} tiedostoa päivitettiin.",
-      "updatedFileCount_other": "{{displayCount}} tiedostoa päivitettiin."
+      "updatedFileCount_other": "{{displayCount}} tiedostoa päivitettiin.",
+      "subtask": "Alitehtävä",
+      "subtaskPrompt": "Kehote: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Työkalu: {{label}}, {{status}}",

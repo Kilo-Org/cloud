@@ -2449,7 +2449,9 @@
     "partRenderer": {
       "updatedFileCount": "បានធ្វើបច្ចុប្បន្នភាពឯកសារ {{displayCount}}។",
       "updatedFileCount_other": "បានធ្វើបច្ចុប្បន្នភាពឯកសារ {{displayCount}}។",
-      "updatedFileCount_one": "បានធ្វើបច្ចុប្បន្នភាពឯកសារចំនួន {{displayCount}}។"
+      "updatedFileCount_one": "បានធ្វើបច្ចុប្បន្នភាពឯកសារចំនួន {{displayCount}}។",
+      "subtask": "កិច្ចការរង",
+      "subtaskPrompt": "សារណែនាំ៖ {{prompt}}"
     },
     "toolCard": {
       "accessibility": "ឧបករណ៍ {{label}}, {{status}}",

@@ -2494,7 +2494,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ta fayl yangilandi.",
       "updatedFileCount": "{{displayCount}} ta fayl yangilandi.",
-      "updatedFileCount_other": "{{displayCount}} ta fayl yangilandi."
+      "updatedFileCount_other": "{{displayCount}} ta fayl yangilandi.",
+      "subtask": "Kichik vazifa",
+      "subtaskPrompt": "So'rov: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} vositasi, {{status}}",

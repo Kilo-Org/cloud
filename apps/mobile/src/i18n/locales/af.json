@@ -2494,7 +2494,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} lêer is bygewerk.",
       "updatedFileCount": "{{displayCount}} lêers is bygewerk.",
-      "updatedFileCount_other": "{{displayCount}} lêers is bygewerk."
+      "updatedFileCount_other": "{{displayCount}} lêers is bygewerk.",
+      "subtask": "Subtaak",
+      "subtaskPrompt": "Opdrag: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Nutsmiddel {{label}}, {{status}}",

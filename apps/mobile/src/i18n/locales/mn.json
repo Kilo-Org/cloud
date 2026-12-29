@@ -2494,7 +2494,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} файлыг шинэчиллээ.",
       "updatedFileCount": "{{displayCount}} файлыг шинэчиллээ.",
-      "updatedFileCount_other": "{{displayCount}} файлыг шинэчиллээ."
+      "updatedFileCount_other": "{{displayCount}} файлыг шинэчиллээ.",
+      "subtask": "Дэд даалгавар",
+      "subtaskPrompt": "Заавар: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} хэрэгсэл, {{status}}",

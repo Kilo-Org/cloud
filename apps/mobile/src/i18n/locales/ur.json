@@ -2494,7 +2494,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} فائل اپ ڈیٹ ہو گئی ہے۔",
       "updatedFileCount": "{{displayCount}} فائلیں اپ ڈیٹ ہو گئیں۔",
-      "updatedFileCount_other": "{{displayCount}} فائلیں اپ ڈیٹ ہو گئیں۔"
+      "updatedFileCount_other": "{{displayCount}} فائلیں اپ ڈیٹ ہو گئیں۔",
+      "subtask": "ذیلی کام",
+      "subtaskPrompt": "پرامپٹ: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} ٹول، {{status}}",

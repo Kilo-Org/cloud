@@ -2494,7 +2494,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Te kōnae kua whakahoutia: {{displayCount}}",
       "updatedFileCount": "Ngā kōnae kua whakahoutia: {{displayCount}}",
-      "updatedFileCount_other": "Ngā kōnae kua whakahoutia: {{displayCount}}"
+      "updatedFileCount_other": "Ngā kōnae kua whakahoutia: {{displayCount}}",
+      "subtask": "Mahi iti",
+      "subtaskPrompt": "Tohutohu: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Te taputapu {{label}}, {{status}}",

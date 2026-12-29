@@ -2494,7 +2494,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Actualizouse {{displayCount}} ficheiro.",
       "updatedFileCount": "Actualizáronse {{displayCount}} ficheiros.",
-      "updatedFileCount_other": "Actualizáronse {{displayCount}} ficheiros."
+      "updatedFileCount_other": "Actualizáronse {{displayCount}} ficheiros.",
+      "subtask": "Subtarefa",
+      "subtaskPrompt": "Indicación: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Ferramenta {{label}}, {{status}}",

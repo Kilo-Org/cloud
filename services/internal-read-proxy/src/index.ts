@@ -753,12 +753,11 @@ async function handleRequestWithTrace(
       if (!workloadBodyRead.ok) {
         return invalidRequest(workloadBodyRead.message, workloadBodyRead.status);
       }
-      const workloadRouteRequest = route.parse(workloadBodyRead.value);
-      if (workloadRouteRequest === null) {
-        return invalidRequest(
-          route.describeInvalidBody?.(workloadBodyRead.value) ?? route.invalidBodyMessage
-        );
+      const workloadRouteParsed = route.parse(workloadBodyRead.value);
+      if (!workloadRouteParsed.ok) {
+        return invalidRequest(workloadRouteParsed.invalidBodyMessage);
       }
+      const workloadRouteRequest = workloadRouteParsed.request;
       const workloadAuth = await verifyQueryWorkloadToken(
         request,
         { scope: workloadRoute.scope, workloads: workloadRoute.workloads },
@@ -963,12 +962,11 @@ async function handleRequestWithTrace(
     if (!bodyRead.ok) {
       return invalidRequest(bodyRead.message, bodyRead.status);
     }
-    const routeRequest = route.parse(bodyRead.value);
-    if (routeRequest === null) {
-      return invalidRequest(
-        route.describeInvalidBody?.(bodyRead.value) ?? route.invalidBodyMessage
-      );
+    const routeParsed = route.parse(bodyRead.value);
+    if (!routeParsed.ok) {
+      return invalidRequest(routeParsed.invalidBodyMessage);
     }
+    const routeRequest = routeParsed.request;
 
     const tokenHash = await sha256Hex(rawToken);
     let ledger = tokenLedgerStub(env, config, service);

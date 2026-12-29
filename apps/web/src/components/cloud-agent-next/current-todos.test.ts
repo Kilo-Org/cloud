@@ -328,6 +328,108 @@ describe('getCurrentTodos', () => {
     expect(todoFieldAccesses).toBe(0);
   });
 
+  it('skips rows before a still-valid todo source when streaming appends rows', () => {
+    let prefixPartReads = 0;
+    const prefixMessages: StoredMessage[] = [];
+    for (let index = 0; index < 24; index++) {
+      const parts = [textPart(`prefix-${index}-a`), textPart(`prefix-${index}-b`)];
+      const trackedParts = new Proxy(parts, {
+        get(target, property, receiver) {
+          if (typeof property === 'string' && /^\d+$/.test(property)) prefixPartReads++;
+          return Reflect.get(target, property, receiver);
+        },
+      });
+      prefixMessages.push(message(`prefix-${index}`, trackedParts));
+    }
+    expect(getCurrentTodos(prefixMessages)).toBeNull();
+    prefixPartReads = 0;
+
+    const withSource = [
+      ...prefixMessages,
+      message('source-row', [completedPart('source-part', [pending])]),
+    ];
+    const first = getCurrentTodos(withSource);
+    expect(first).toMatchObject({ sourcePartId: 'source-part', shown: [pending] });
+    prefixPartReads = 0;
+
+    const appended = [...withSource, message('stream-row', [textPart('stream-text')])];
+    const next = getCurrentTodos(appended);
+    expect(next).toBe(first);
+    expect(prefixPartReads).toBe(0);
+  });
+
+  it('validates a cached todo source at most once per streaming delta', () => {
+    let sourceStateReads = 0;
+    const baseSource = completedPart('source-part', [pending]);
+    const sourcePart = new Proxy(baseSource, {
+      get(target, property, receiver) {
+        if (property === 'state') sourceStateReads++;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const messages = [
+      message('before', [textPart('before-text')]),
+      message('source', [sourcePart]),
+    ];
+    const first = getCurrentTodos(messages);
+    expect(first).toMatchObject({ sourcePartId: 'source-part', shown: [pending] });
+    sourceStateReads = 0;
+
+    const next = getCurrentTodos([...messages, message('after', [textPart('after-text')])]);
+    expect(next).toBe(first);
+    expect(sourceStateReads).toBe(1);
+  });
+
+  it('does not scan prefix parts before the source in a long streaming message', () => {
+    const prefixParts: Part[] = Array.from(
+      { length: CURRENT_TODOS_CACHE_MAX_ENTRIES + 32 },
+      (_, index) => textPart(`prefix-${index}`)
+    );
+    const todoPart = completedPart('p1', [pending, active]);
+    const sourceIndex = prefixParts.length;
+    const first = getCurrentTodos([
+      message('m1', [...prefixParts, todoPart, textPart('stream', 'first')]),
+    ]);
+    expect(first).toMatchObject({ sourcePartId: 'p1', shown: [pending, active] });
+    let prefixReads = 0;
+
+    for (let delta = 0; delta < 4; delta++) {
+      const parts: Part[] = [...prefixParts, todoPart, textPart('stream', `delta ${delta}`)];
+      const trackedParts = new Proxy(parts, {
+        get(target, property, receiver) {
+          if (typeof property === 'string' && /^\d+$/.test(property)) {
+            if (Number(property) < sourceIndex) prefixReads++;
+          }
+          return Reflect.get(target, property, receiver);
+        },
+      });
+      const next = getCurrentTodos([message('m1', trackedParts)]);
+      expect(next).toBe(first);
+    }
+
+    expect(prefixReads).toBe(0);
+  });
+
+  it('detects a todo added before the cached source when the source invalidates', () => {
+    const earlier = message('m1', [textPart('t1')]);
+    const source = completedPart('p2', [done]);
+    const later = message('m2', [source]);
+    const messages = [earlier, later];
+
+    expect(getCurrentTodos(messages)).toMatchObject({ sourcePartId: 'p2', shown: [done] });
+
+    earlier.parts[0] = completedPart('p1', [pending]);
+    expect(getCurrentTodos(messages)).toMatchObject({ sourcePartId: 'p2', shown: [done] });
+
+    source.state = {
+      status: 'error',
+      input: { todos: [done] },
+      error: 'boom',
+      time: { start: 1, end: 2 },
+    };
+    expect(getCurrentTodos(messages)).toMatchObject({ sourcePartId: 'p1', shown: [pending] });
+  });
+
   it('detects in-place interior part replacements and splices in a cached message', () => {
     const base = message('m1', [completedPart('p1', [pending])]);
     const parts: Part[] = [textPart('first'), textPart('middle'), textPart('last')];

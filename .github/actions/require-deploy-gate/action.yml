@@ -1,22 +1,28 @@
 name: 'Require deploy gate admission'
 description: >-
-  Fails unless the SHA is admitted by the deploy gate reader
-  (scripts/ci/deploy-candidate.mjs) when CI_DEPLOY_GATE is enforce or hold.
+  Validates the production release admission for this attempt, or runs the
+  deploy gate reader for an independent workflow. A hold always refuses.
   Callers skip this action in legacy modes. Trusted-checkout contract: the caller
   first checks out the calling workflow's own main revision (github.sha on
   refs/heads/main, fetch-depth 0) into .deploy-gate-trusted and invokes this action
   from that path (uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate), never
   from the candidate tree, so candidate code cannot alter its own admission
   check. This action verifies that checkout's HEAD equals github.sha before
-  running the reader from it, retries evidence errors only and removes the
+  deciding, retries reader errors only and removes the
   trusted checkout on exit. Each check needs its own fresh checkout.
   Callers must run on refs/heads/main of
-  Kilo-Org/cloud and grant at least contents: read and actions: read.
+  Kilo-Org/cloud. Only the full reader needs actions: read.
 outputs:
   admitted:
     description: 'Only true when the scheduled entry admitted this commit'
     value: ${{ steps.reader.outputs.admitted }}
 inputs:
+  admission:
+    description: 'Release admission from the production selector, never a build output'
+    default: ''
+  bound-sha:
+    description: 'Independent SHA that must match the admitted source in production'
+    default: ''
   scheduled-entry:
     description: 'Allow a scheduled mobile release to stop before checkout on an explicit hold'
     required: false
@@ -42,6 +48,8 @@ runs:
       id: reader
       shell: bash
       env:
+        ADMISSION: ${{ inputs.admission }}
+        BOUND_SHA: ${{ inputs.bound-sha }}
         SCHEDULED_ENTRY: ${{ inputs.scheduled-entry }}
         CHECKOUT_PATH: ${{ inputs.checkout-path }}
         INPUT_SHA: ${{ inputs.sha }}
@@ -85,6 +93,11 @@ runs:
         if [ "$head_sha" != "$GITHUB_SHA" ]; then
           echo "::error::Trusted deploy gate checkout does not match the calling workflow revision" >&2
           exit 1
+        fi
+        if [[ -n "$ADMISSION" || "${GITHUB_WORKFLOW_REF:-}" == Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main ]]; then
+          [[ "$SCHEDULED_ENTRY" == false && -z "$INPUT_BASELINE" ]]
+          bash "$trusted_root/.github/actions/require-deploy-gate/validate-release.sh"
+          exit 0
         fi
         args=(require --sha "$INPUT_SHA")
         if [ -n "$INPUT_BASELINE" ]; then

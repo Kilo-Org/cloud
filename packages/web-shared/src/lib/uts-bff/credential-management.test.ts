@@ -1460,4 +1460,24 @@ describe('manageDeviceGrants', () => {
     expect(ok.status).toBe(204);
     expect(mockRevokeDevice).toHaveBeenCalledWith(HANDLE, KEY);
   });
+
+  it('refuses personal PAT creation when personal_account_disabled is true', async () => {
+    mockAuth.mockResolvedValue({
+      ...fixtureAuth,
+      user: { ...fixtureAuth.user, personal_account_disabled: true },
+    });
+    const req = new Request(`${WEB}/api/account/pats`, {
+      method: 'POST',
+      headers: {
+        origin: WEB,
+        'sec-fetch-site': 'same-origin',
+        'content-type': 'application/json',
+        'x-kilo-credential-session': credentialSessionRef(fixtureAuth.utsBrowserSession.generation),
+      },
+      body: JSON.stringify({ name: 'Personal CI', expires_in_days: 90 }),
+    });
+    const res = await manage(req, { kind: 'pat' }, { action: 'create' });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: 'credential_access_denied' });
+  });
 });

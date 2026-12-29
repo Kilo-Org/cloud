@@ -1841,6 +1841,25 @@ test('a chain of exactly 301 commits without a target is covered, not exhausted'
   assert.equal(evidence.counts.coveredPositions, 301);
 });
 
+test('the reader still rejects a moved tip during suite follow-up', async () => {
+  const green = run(C, 'success');
+  const rows = [run(D, null, { status: 'queued' }), green];
+  const api = adapter(
+    rows,
+    path => {
+      assert.ok(path.endsWith(`/runs/${green.id}/attempts/1/jobs`));
+      return { total_count: 2, jobs: green.jobs };
+    },
+    {
+      noiseSuites: { [D]: 100 },
+      onGraphql(data, query) {
+        if (query.includes('after:$cursor')) data.repository.ref.target.oid = 'e'.repeat(40);
+      },
+    }
+  );
+  await assert.rejects(api.collect({ sha: C }), /main-tip-changed/);
+});
+
 test('the adapter fails closed on incomplete pages, foreign hosts and non-200 responses', async () => {
   const incomplete = async url => {
     if (url.endsWith('/actions/workflows/ci.yml')) return fakeResponse(WORKFLOW);

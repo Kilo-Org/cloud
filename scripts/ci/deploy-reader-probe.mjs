@@ -504,9 +504,11 @@ export async function closure(http, shas, found, paged) {
         /^c\d+$/.test(key)
       ).length;
       check(call.returnedPositions === page.length, 'incomplete-page');
+      call.requests = 1;
       const post = async (text, variables) => {
         const record = {};
         const follow = await http.graph(text, variables, record);
+        call.requests++;
         call.cost = (call.cost ?? 0) + (record.cost ?? 0);
         const tipOid = follow?.repository?.ref?.target?.oid;
         check(isSha(tipOid), 'inaccessible-main-ref');
@@ -514,16 +516,20 @@ export async function closure(http, shas, found, paged) {
         row.tipMoved ||= call.tipMoved;
         return follow;
       };
-      for (const [index, sha] of page.entries()) {
-        const commit = data.repository['c' + index];
-        if (commit?.checkSuites?.pageInfo?.hasNextPage) {
-          const nodes = await collectSuiteNodes(post, sha, commit, shas[0]);
-          commit.checkSuites = {
-            nodes,
-            totalCount: nodes.length,
-            pageInfo: { hasNextPage: false, endCursor: null },
-          };
+      try {
+        for (const [index, sha] of page.entries()) {
+          const commit = data.repository['c' + index];
+          if (commit?.checkSuites?.pageInfo?.hasNextPage) {
+            const nodes = await collectSuiteNodes(post, sha, commit, null);
+            commit.checkSuites = {
+              nodes,
+              totalCount: nodes.length,
+              pageInfo: { hasNextPage: false, endCursor: null },
+            };
+          }
         }
+      } catch (error) {
+        throw new ProbeError(readerFailureReason(error));
       }
       const counts = compare(data, page, found.workflow, found.runs, false);
       for (const field of Object.keys(counts)) row[field] += counts[field];
@@ -539,7 +545,10 @@ export async function closure(http, shas, found, paged) {
     });
   }
   row.seconds = elapsed(start);
-  row.requests = calls.filter(call => call.seconds !== undefined).length;
+  row.requests = calls.reduce(
+    (sum, call) => sum + (call.seconds !== undefined ? (call.requests ?? 1) : 0),
+    0
+  );
   row.cost = calls.every(c => c.cost !== undefined)
     ? calls.reduce((sum, c) => sum + c.cost, 0)
     : null;

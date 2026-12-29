@@ -613,7 +613,7 @@ export async function collectSuiteNodes(post, sha, commit, chainTip) {
       throw new Error('github-graphql-suites-incomplete');
     }
     const next = await post(suitePageQuery(sha), { cursor });
-    checkRef(next?.repository, chainTip);
+    if (chainTip !== null) checkRef(next?.repository, chainTip);
     const follow = next?.repository?.c0;
     if (follow?.oid !== sha) throw new Error('github-graphql-commit-invalid');
     const followSuites = follow?.checkSuites;

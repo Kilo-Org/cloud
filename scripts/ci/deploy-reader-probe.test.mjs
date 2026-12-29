@@ -236,6 +236,46 @@ test('paged closure follows suite pagination past 100 suites on one commit', asy
   assert.equal(result.matches, 0);
   assert.equal(result.gaps, 1);
   assert.equal(result.cost, 3);
+  assert.equal(result.requests, 3);
+});
+
+test('paged closure completes past 100 suites when the tip moved during follow-up', async () => {
+  const noise = i => ({
+    id: `N${i}`,
+    branch: { name: 'main' },
+    status: 'COMPLETED',
+    conclusion: 'SUCCESS',
+    workflowRun: { id: `NR${i}`, event: 'workflow_run', runAttempt: 1, workflow: { id: 'other' } },
+  });
+  const http = client('fixture', {}, false, async (_, options) => {
+    const { query } = JSON.parse(options.body);
+    const moved = query.includes('$cursor');
+    const repository = { ref: { target: { oid: moved ? gap : tip } } };
+    if (moved) {
+      repository.c0 = {
+        oid: tip,
+        checkSuites: {
+          nodes: [noise(100)],
+          totalCount: 101,
+          pageInfo: { hasNextPage: false, endCursor: null },
+        },
+      };
+    } else if (query.includes('checkSuites')) {
+      repository.c0 = {
+        oid: tip,
+        checkSuites: {
+          nodes: Array.from({ length: 100 }, (_, i) => noise(i)),
+          totalCount: 101,
+          pageInfo: { hasNextPage: true, endCursor: 'cursor:100' },
+        },
+      };
+    }
+    return response('graphql', { data: { repository, rateLimit: { cost: 1 } } });
+  });
+  const result = await closure(http, [tip], { workflow, runs: [] }, true);
+  assert.equal(result.complete, true);
+  assert.equal(result.tipMoved, true);
+  assert.equal(result.requests, 3);
 });
 
 test('a throwing second page stays incomplete even when the final tip read succeeds', async () => {

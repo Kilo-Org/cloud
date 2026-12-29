@@ -6,7 +6,13 @@ import type {
   AgentPermissionsEditor as AgentPermissionsEditorComponent,
   PermissionDraft,
 } from './AgentPermissionsEditor';
-import { parseAgentPermissionsV2, type AgentPermissionsV2Document } from './permission-policy-json';
+import {
+  parseAgentPermissionsV2,
+  type AgentPermissionsV2Document,
+  type PermissionScope,
+  type V2ShellRule,
+} from './permission-policy-json';
+import type { PermissionPatternRulesTable as PermissionPatternRulesTableComponent } from './PermissionPatternRulesTable';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -224,6 +230,36 @@ jest.mock('@/components/ui/tooltip', () => {
 
 jest.mock('lucide-react', () => new Proxy({}, { get: () => () => null }));
 
+type PatternTableCall = {
+  name: string;
+  rules: { rule: V2ShellRule; os: PermissionScope; index: number }[];
+  order: V2ShellRule[];
+  createRule: () => V2ShellRule;
+  matchesRule?: (rule: V2ShellRule) => boolean;
+  onEdit?: (rule: V2ShellRule | null) => void;
+  onOrderChange: (order: V2ShellRule[]) => void;
+  onChange: (scope: PermissionScope, rules: V2ShellRule[]) => void;
+  onMoveScope: (row: never, scope: PermissionScope, index: number) => void;
+  addDisabled?: boolean;
+  disabled: boolean;
+  filter: PermissionScope;
+};
+
+const mockPatternTableCalls: PatternTableCall[] = [];
+
+jest.mock('./PermissionPatternRulesTable', () => {
+  const actual = jest.requireActual<
+    {
+      PermissionPatternRulesTable: typeof PermissionPatternRulesTableComponent;
+    } & Record<string, unknown>
+  >('./PermissionPatternRulesTable');
+  function PermissionPatternRulesTable(props: PatternTableCall) {
+    mockPatternTableCalls.push(props);
+    return actual.PermissionPatternRulesTable(props as never);
+  }
+  return { ...actual, PermissionPatternRulesTable };
+});
+
 type LinkedomModule = {
   parseHTML: (html: string) => { window: typeof globalThis; document: Document };
 };
@@ -393,6 +429,7 @@ function editJson(container: HTMLElement, value: string) {
 afterEach(() => {
   mounted?.cleanup();
   mounted = undefined;
+  mockPatternTableCalls.length = 0;
   jest.clearAllMocks();
 });
 
@@ -647,5 +684,177 @@ describe('AgentPermissionsEditor', () => {
     });
     expect(clipboardWrite).toHaveBeenLastCalledWith(expect.stringContaining('"by_os"'));
     expect(dialog?.textContent).toContain('Copied');
+  });
+
+  function changeValue(element: Element, value: string) {
+    const props = reactProps<{ onChange: (event: { target: { value: string } }) => void }>(element);
+    act(() => props.onChange({ target: { value } }));
+  }
+
+  function patternCalls(name: string) {
+    return mockPatternTableCalls.filter(call => call.name === name);
+  }
+
+  function latestPatternCall(name: string) {
+    const calls = patternCalls(name);
+    const latest = calls.at(-1);
+    if (!latest) throw new Error(`Pattern table missing: ${name}`);
+    return latest;
+  }
+
+  it('preserves pattern rule ordering and stable table props across search and OS filter changes', async () => {
+    const patternDocument = {
+      tools: {
+        external_directory: { fallback: 'ask', rules: [{ pattern: '/tmp/**', action: 'allow' }] },
+        read: {
+          rules: [
+            { pattern: 'src/**', action: 'allow' },
+            { pattern: '*', action: 'deny' },
+          ],
+        },
+        edit: { fallback: 'deny', rules: [{ pattern: 'src/**', action: 'ask' }] },
+      },
+      by_os: {
+        linux: {
+          tools: {
+            read: { rules: [{ pattern: '/etc/**', action: 'deny' }] },
+          },
+        },
+        macos: {
+          tools: {
+            edit: { fallback: 'allow', rules: [{ pattern: '**/*.swift', action: 'ask' }] },
+          },
+        },
+      },
+    } satisfies AgentPermissionsV2Document;
+    const { container } = await mountEditor({
+      schemaVersion: 2,
+      view: 'rules',
+      document: patternDocument,
+    });
+
+    const initialRead = latestPatternCall('Read');
+    expect(initialRead.rules.map(({ os, rule }) => [os, rule.pattern, rule.action])).toEqual([
+      ['all', 'src/**', 'allow'],
+      ['all', '*', 'deny'],
+      ['linux', '/etc/**', 'deny'],
+    ]);
+    expect(initialRead.order).toEqual([]);
+    expect(initialRead.rules[0]?.index).toBe(0);
+    expect(initialRead.rules[1]?.index).toBe(1);
+    expect(initialRead.rules[2]?.index).toBe(0);
+
+    const initialEdit = latestPatternCall('Edit');
+    const initialExternal = latestPatternCall('External Directory');
+    expect(initialEdit.order).toBe(initialExternal.order);
+
+    const search = container.querySelector<HTMLInputElement>(
+      'input[placeholder="Search by tool, pattern, or action"]'
+    );
+    if (!search) throw new Error('Search input missing');
+    changeValue(search, 'files');
+
+    for (const [name, initial] of [
+      ['Read', initialRead],
+      ['Edit', initialEdit],
+      ['External Directory', initialExternal],
+    ] as const) {
+      const updated = latestPatternCall(name);
+      expect(updated.rules).toBe(initial.rules);
+      expect(updated.order).toBe(initial.order);
+      expect(updated.createRule).toBe(initial.createRule);
+      expect(updated.onEdit).toBe(initial.onEdit);
+      expect(updated.onOrderChange).toBe(initial.onOrderChange);
+      expect(updated.onChange).toBe(initial.onChange);
+      expect(updated.onMoveScope).toBe(initial.onMoveScope);
+      expect(updated.matchesRule).toBeUndefined();
+    }
+
+    changeValue(search, '');
+    const osSelect = container.querySelector<HTMLSelectElement>('select[id$="-os"]');
+    if (!osSelect) throw new Error('OS filter missing');
+    changeValue(osSelect, 'linux');
+
+    for (const [name, initial] of [
+      ['Read', initialRead],
+      ['Edit', initialEdit],
+      ['External Directory', initialExternal],
+    ] as const) {
+      const updated = latestPatternCall(name);
+      expect(updated.filter).toBe('linux');
+      expect(updated.rules).toBe(initial.rules);
+      expect(updated.order).toBe(initial.order);
+      expect(updated.createRule).toBe(initial.createRule);
+      expect(updated.onEdit).toBe(initial.onEdit);
+      expect(updated.onOrderChange).toBe(initial.onOrderChange);
+      expect(updated.onChange).toBe(initial.onChange);
+      expect(updated.onMoveScope).toBe(initial.onMoveScope);
+      expect(updated.matchesRule).toBeUndefined();
+    }
+
+    changeValue(search, 'missing-rule-query');
+    expect(container.querySelector('[role="status"]')?.textContent).toContain(
+      'No rules match your search in Linux.'
+    );
+  });
+
+  it('keeps untouched pattern tools stable while editing scalar defaults and another tool', async () => {
+    const patternDocument = {
+      tools: {
+        external_directory: { fallback: 'ask', rules: [{ pattern: '/tmp/**', action: 'allow' }] },
+        read: { fallback: 'ask', rules: [{ pattern: 'src/**', action: 'allow' }] },
+        edit: { fallback: 'deny', rules: [{ pattern: 'src/**', action: 'ask' }] },
+      },
+    } satisfies AgentPermissionsV2Document;
+    const { container } = await mountEditor({
+      schemaVersion: 2,
+      view: 'rules',
+      document: patternDocument,
+    });
+
+    const initialRead = latestPatternCall('Read');
+    const initialEdit = latestPatternCall('Edit');
+    const initialExternal = latestPatternCall('External Directory');
+    const initialCounts = {
+      read: patternCalls('Read').length,
+      edit: patternCalls('Edit').length,
+      external: patternCalls('External Directory').length,
+    };
+
+    const allowGlob = container.querySelector<HTMLElement>('[aria-label="Allow default for glob"]');
+    if (!allowGlob) throw new Error('Glob default action missing');
+    click(allowGlob);
+    expect(patternCalls('Read')).toHaveLength(initialCounts.read);
+    expect(patternCalls('Edit')).toHaveLength(initialCounts.edit);
+    expect(patternCalls('External Directory')).toHaveLength(initialCounts.external);
+
+    const readInput = container.querySelector<HTMLInputElement>(
+      '[aria-label="Pattern 1 for Read"]'
+    );
+    if (!readInput) throw new Error('Read pattern input missing');
+    changeValue(readInput, 'packages/**');
+    const updatedRead = latestPatternCall('Read');
+    expect(updatedRead.rules).not.toBe(initialRead.rules);
+    expect(updatedRead.rules[0]?.rule.pattern).toBe('packages/**');
+    expect(patternCalls('Read')).toHaveLength(initialCounts.read + 1);
+    expect(patternCalls('Edit')).toHaveLength(initialCounts.edit);
+    expect(patternCalls('External Directory')).toHaveLength(initialCounts.external);
+
+    const allowEdit = container.querySelector<HTMLElement>('[aria-label="Allow default for Edit"]');
+    if (!allowEdit) throw new Error('Edit default action missing');
+    click(allowEdit);
+    const updatedEdit = latestPatternCall('Edit');
+    expect(updatedEdit.rules).toBe(initialEdit.rules);
+    expect(updatedEdit.order).toBe(initialEdit.order);
+    expect(patternCalls('Read')).toHaveLength(initialCounts.read + 1);
+    expect(patternCalls('Edit')).toHaveLength(initialCounts.edit + 1);
+    expect(patternCalls('External Directory')).toHaveLength(initialCounts.external);
+    expect(
+      container.querySelector('[aria-label="Allow default for Edit"]')?.getAttribute('aria-pressed')
+    ).toBe('true');
+
+    const finalExternal = latestPatternCall('External Directory');
+    expect(finalExternal.rules).toBe(initialExternal.rules);
+    expect(finalExternal.order).toBe(initialExternal.order);
   });
 });

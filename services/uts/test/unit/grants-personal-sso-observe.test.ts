@@ -1,7 +1,15 @@
 import type { UtsSsoResolveResponse } from '@kilocode/uts-contracts';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { UtsDb, WaitUntil } from '../../src/db/client';
-import { personalGrantRefOf, type PersonalGrantSso } from '../../src/grants/personal-sso';
+import {
+  observePersonalDomainSso,
+  personalGrantRefOf,
+  personalGrantSsoAllows,
+  resetObservePersonalDomainSsoCache,
+  resolveObservePersonalDomainSso,
+  resolvePersonalGrantSso,
+  type PersonalGrantSso,
+} from '../../src/grants/personal-sso';
 import {
   identityStoreGrants,
   type DelegatedExchangeInput,
@@ -354,10 +362,16 @@ function ssoStub(order: string[]) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetObservePersonalDomainSsoCache();
   bindingConnection = CONNECTION;
   outcomeMode = 'success';
   capturedPersonal = undefined;
   installStatements();
+});
+
+afterEach(() => {
+  resetObservePersonalDomainSsoCache();
+  vi.useRealTimers();
 });
 
 describe('grant store observe-mode personal domain SSO deferral', () => {
@@ -529,4 +543,199 @@ describe('grant store observe-mode personal domain SSO deferral', () => {
       }
     }
   );
+});
+
+function observeInput(primaryEmail: string, timeoutMs = 500) {
+  return {
+    primaryEmail,
+    sessionSso: null,
+    proof: { connection: null, organization: null },
+    meta: { flow: 'browser_token' as const, clientKind: 'first_party' as const },
+    timeoutMs,
+  };
+}
+
+describe('observe-mode personal domain SSO probe caching', () => {
+  it('reuses a definitive domain answer across sequential probes until its TTL expires', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const sso = vi.fn<SsoAuthority>(async () => domainAuthority());
+    try {
+      await observePersonalDomainSso({ sso }, observeInput('alice@cache.example'));
+      await observePersonalDomainSso({ sso }, observeInput('bob@cache.example'));
+      expect(sso).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(60_001);
+      await observePersonalDomainSso({ sso }, observeInput('alice@cache.example'));
+      expect(sso).toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('coalesces concurrent probes for the same domain onto one upstream lookup', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<UtsSsoResolveResponse>();
+    const sso = vi.fn<SsoAuthority>(() => {
+      started.resolve();
+      return gate.promise;
+    });
+    try {
+      const first = observePersonalDomainSso({ sso }, observeInput('alice@coalesce.example'));
+      await started.promise;
+      const second = observePersonalDomainSso({ sso }, observeInput('bob@coalesce.example'));
+      await Promise.resolve();
+      expect(sso).toHaveBeenCalledTimes(1);
+
+      gate.resolve(domainAuthority());
+      await Promise.all([first, second]);
+      expect(sso).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('backs off a timed-out domain probe and recovers after the backoff expires', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const stalled = Promise.withResolvers<UtsSsoResolveResponse>();
+    const sso = vi.fn<SsoAuthority>(() => stalled.promise);
+    try {
+      const first = observePersonalDomainSso({ sso }, observeInput('alice@timeout.example', 10));
+      await vi.advanceTimersByTimeAsync(10);
+      await first;
+      expect(sso).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledTimes(1);
+
+      await observePersonalDomainSso({ sso }, observeInput('alice@timeout.example', 10));
+      expect(sso).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(10_001);
+      const recovery = observePersonalDomainSso({ sso }, observeInput('alice@timeout.example', 10));
+      await vi.advanceTimersByTimeAsync(10);
+      await recovery;
+      expect(sso).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
+      stalled.resolve(domainAuthority());
+      await Promise.resolve();
+    }
+  });
+
+  it('backs off an unavailable domain answer and recovers after the backoff expires', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    let response: UtsSsoResolveResponse = { outcome: 'retry' };
+    const sso = vi.fn<SsoAuthority>(async () => response);
+    try {
+      await observePersonalDomainSso({ sso }, observeInput('alice@unavailable.example'));
+      expect(sso).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'uts.grant.personal_domain_sso_unavailable',
+        flow: 'browser_token',
+        mode: 'observe',
+      });
+
+      await observePersonalDomainSso({ sso }, observeInput('alice@unavailable.example'));
+      expect(sso).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(10_001);
+      response = domainAuthority();
+      await observePersonalDomainSso({ sso }, observeInput('alice@unavailable.example'));
+      expect(sso).toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('does not poison shared backoff when one caller is aborted or out of budget', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const sso = vi.fn<SsoAuthority>(async () => domainAuthority());
+    try {
+      const aborted = new AbortController();
+      aborted.abort();
+      await expect(
+        resolveObservePersonalDomainSso(sso, 'caller-local.example', {
+          signal: aborted.signal,
+        })
+      ).resolves.toEqual({ kind: 'timeout', fromBackoff: false });
+      await expect(
+        resolveObservePersonalDomainSso(sso, 'caller-local.example', { timeoutMs: 0 })
+      ).resolves.toEqual({ kind: 'timeout', fromBackoff: false });
+      expect(sso).not.toHaveBeenCalled();
+
+      await observePersonalDomainSso({ sso }, observeInput('alice@caller-local.example'));
+      expect(sso).toHaveBeenCalledTimes(1);
+
+      await observePersonalDomainSso({ sso }, observeInput('alice@caller-local.example'));
+      expect(sso).toHaveBeenCalledTimes(1);
+      expect(warn).not.toHaveBeenCalledWith(
+        expect.stringContaining('uts.grant.personal_domain_sso_timeout')
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('does not poison shared backoff when a caller aborts mid-flight', async () => {
+    const started = Promise.withResolvers<void>();
+    const stalled = Promise.withResolvers<UtsSsoResolveResponse>();
+    const sso = vi.fn<SsoAuthority>(() => {
+      started.resolve();
+      return stalled.promise;
+    });
+    const controller = new AbortController();
+    const pending = resolveObservePersonalDomainSso(sso, 'midflight.example', {
+      signal: controller.signal,
+      timeoutMs: 5_000,
+    });
+    await started.promise;
+    expect(sso).toHaveBeenCalledTimes(1);
+    controller.abort();
+    await expect(pending).resolves.toEqual({ kind: 'timeout', fromBackoff: false });
+
+    const live = vi.fn<SsoAuthority>(async () => domainAuthority());
+    await expect(
+      resolveObservePersonalDomainSso(live, 'midflight.example', { timeoutMs: 5_000 })
+    ).resolves.toMatchObject({ kind: 'authority' });
+    expect(live).toHaveBeenCalledTimes(1);
+    stalled.resolve(domainAuthority());
+    await Promise.resolve();
+  });
+
+  it('keeps enforce-mode and original-connection checks live and refuses unauthorized grants', async () => {
+    const sso = vi.fn<SsoAuthority>(async () => domainAuthority());
+    await observePersonalDomainSso({ sso }, observeInput('alice@enforce.example'));
+    expect(sso).toHaveBeenCalledTimes(1);
+
+    const personal = await resolvePersonalGrantSso(
+      { sso },
+      {
+        accountId: ACCOUNT_ID,
+        orgId: null,
+        ssoConnectionId: null,
+        primaryEmail: 'alice@enforce.example',
+      },
+      'enforce'
+    );
+    expect(sso).toHaveBeenCalledTimes(2);
+    expect(personal).toMatchObject({ mode: 'enforce', sessionSso: null });
+    expect(
+      personalGrantSsoAllows(
+        personal,
+        { connection: null, organization: null },
+        { flow: 'authorization_code', clientKind: 'first_party' }
+      )
+    ).toBe(false);
+    expect(
+      personalGrantSsoAllows(
+        { mode: 'enforce', sessionSso: { kind: 'absent' }, domainSso: null },
+        { connection: CONNECTION, organization: WORKOS_ORG },
+        { flow: 'authorization_code', clientKind: 'first_party' }
+      )
+    ).toBe(false);
+  });
 });

@@ -9,6 +9,7 @@ import {
   ssoAuthorityForDomain,
   type AuthorityPorts,
   type OrgAuthority,
+  type SsoAuthority,
 } from '../sso-authority/ports';
 import { mailboxDomain } from '../subjects/credential-authority';
 import {
@@ -112,6 +113,245 @@ export const OBSERVE_PERSONAL_DOMAIN_SSO_TIMEOUT_MS = 500;
 
 const OBSERVE_TIMEOUT = Symbol('observe-personal-domain-sso-timeout');
 
+const OBSERVE_CACHE_MAX_ENTRIES = 1024;
+/** How long a definitive observe-mode domain authority answer is reused per isolate. */
+export const OBSERVE_PERSONAL_DOMAIN_SSO_CACHE_TTL_MS = 60_000;
+/** How long an unavailable, throwing, or timed-out observe-mode probe backs off upstream calls. */
+export const OBSERVE_PERSONAL_DOMAIN_SSO_FAILURE_BACKOFF_MS = 10_000;
+const OBSERVE_INFLIGHT_HEARTBEAT_MS = 200;
+const OBSERVE_INFLIGHT_ABANDONED_MS = 1_000;
+const OBSERVE_INFLIGHT_POLL_MIN_MS = 5;
+const OBSERVE_INFLIGHT_POLL_MAX_MS = 50;
+
+type ObserveDomainCacheEntry = { authority: OrgAuthority; expiresAt: number };
+type ObserveDomainFailure = { until: number; timedOut: boolean };
+type ObserveDomainInflight = {
+  startedAt: number;
+  aliveAt: number;
+  done: boolean;
+  timedOut: boolean;
+  authority: OrgAuthority | undefined;
+  ttlMs: number;
+};
+
+const observeDomainCache = new Map<string, ObserveDomainCacheEntry>();
+const observeDomainFailure = new Map<string, ObserveDomainFailure>();
+const observeDomainInflight = new Map<string, ObserveDomainInflight>();
+
+/** Clears the per-isolate observe-mode domain-SSO cache, backoff, and in-flight slots. */
+export function resetObservePersonalDomainSsoCache(): void {
+  observeDomainCache.clear();
+  observeDomainFailure.clear();
+  observeDomainInflight.clear();
+}
+
+function trimObserveMap(map: Map<string, unknown>): void {
+  while (map.size > OBSERVE_CACHE_MAX_ENTRIES) {
+    const oldest = map.keys().next();
+    if (oldest.done) return;
+    map.delete(oldest.value);
+  }
+}
+
+function isDefinitiveObserveAuthority(authority: OrgAuthority): boolean {
+  return (
+    authority.kind === 'ok' || authority.kind === 'absent' || authority.kind === 'misconfigured'
+  );
+}
+
+function recordObserveFailure(key: string, timedOut: boolean): void {
+  observeDomainFailure.delete(key);
+  observeDomainFailure.set(key, {
+    until: Date.now() + OBSERVE_PERSONAL_DOMAIN_SSO_FAILURE_BACKOFF_MS,
+    timedOut,
+  });
+  trimObserveMap(observeDomainFailure);
+}
+
+function observeTimeoutError(): Error {
+  const error = new Error('Observe-mode personal domain SSO probe timed out');
+  error.name = 'TimeoutError';
+  return error;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => {
+    setTimeout(resolve, ms);
+  });
+}
+
+export type ObservePersonalDomainSsoResolution =
+  | { kind: 'authority'; authority: OrgAuthority }
+  | { kind: 'timeout'; fromBackoff: boolean };
+
+function terminalObserveResolution(
+  key: string,
+  now: number
+): ObservePersonalDomainSsoResolution | undefined {
+  const cached = observeDomainCache.get(key);
+  if (cached !== undefined) {
+    if (now < cached.expiresAt) return { kind: 'authority', authority: cached.authority };
+    observeDomainCache.delete(key);
+  }
+  const failure = observeDomainFailure.get(key);
+  if (failure !== undefined) {
+    if (now < failure.until) {
+      return failure.timedOut
+        ? { kind: 'timeout', fromBackoff: true }
+        : { kind: 'authority', authority: { kind: 'unavailable' } };
+    }
+    observeDomainFailure.delete(key);
+  }
+  return undefined;
+}
+
+/**
+ * Observe-mode domain-SSO resolution shared by grant probes and PAT lookup: a bounded positive
+ * TTL cache for definitive answers, plain-data in-flight coalescing with owner heartbeats and
+ * abandonment recovery, and a short failure backoff for unavailable, throwing, or timed-out
+ * lookups. Never stores promises in module scope; cancelled requests cannot hang later probes.
+ */
+export async function resolveObservePersonalDomainSso(
+  sso: SsoAuthority,
+  domain: string,
+  options: { timeoutMs?: number; signal?: AbortSignal } = {}
+): Promise<ObservePersonalDomainSsoResolution> {
+  const timeoutMs = options.timeoutMs ?? OBSERVE_PERSONAL_DOMAIN_SSO_TIMEOUT_MS;
+  const key = domain.toLowerCase();
+  const callerDeadline = Date.now() + timeoutMs;
+  let delay = OBSERVE_INFLIGHT_POLL_MIN_MS;
+
+  while (true) {
+    const now = Date.now();
+    const terminal = terminalObserveResolution(key, now);
+    if (terminal !== undefined) return terminal;
+    if (options.signal?.aborted === true) {
+      return { kind: 'timeout', fromBackoff: false };
+    }
+    if (timeoutMs <= 0 || now >= callerDeadline) {
+      return { kind: 'timeout', fromBackoff: false };
+    }
+    const current = observeDomainInflight.get(key);
+    if (current === undefined) break;
+    if (current.done) {
+      if (observeDomainInflight.get(key) === current) observeDomainInflight.delete(key);
+      continue;
+    }
+    const currentNow = Date.now();
+    const abandoned =
+      currentNow - current.aliveAt >= OBSERVE_INFLIGHT_ABANDONED_MS ||
+      currentNow >= current.startedAt + current.ttlMs;
+    if (abandoned) {
+      if (observeDomainInflight.get(key) === current) observeDomainInflight.delete(key);
+      continue;
+    }
+    const wait = Math.min(delay, callerDeadline - currentNow);
+    if (wait <= 0) {
+      return { kind: 'timeout', fromBackoff: false };
+    }
+    await sleep(wait);
+    delay = Math.min(delay * 2, OBSERVE_INFLIGHT_POLL_MAX_MS);
+  }
+
+  const startedAt = Date.now();
+  const controller = new AbortController();
+  const slot: ObserveDomainInflight = {
+    startedAt,
+    aliveAt: startedAt,
+    done: false,
+    timedOut: false,
+    authority: undefined,
+    ttlMs: timeoutMs,
+  };
+  observeDomainInflight.set(key, slot);
+  trimObserveMap(observeDomainInflight);
+  const heartbeat = setInterval(() => {
+    if (
+      slot.done ||
+      observeDomainInflight.get(key) !== slot ||
+      Date.now() - slot.startedAt >= slot.ttlMs
+    ) {
+      clearInterval(heartbeat);
+      return;
+    }
+    slot.aliveAt = Date.now();
+  }, OBSERVE_INFLIGHT_HEARTBEAT_MS);
+  const timedOut = Promise.withResolvers<typeof OBSERVE_TIMEOUT>();
+  let didTimeOut = false;
+  let externallyAborted = false;
+  const triggerTimeout = () => {
+    if (didTimeOut) return;
+    didTimeOut = true;
+    if (!controller.signal.aborted) controller.abort(observeTimeoutError());
+    timedOut.resolve(OBSERVE_TIMEOUT);
+  };
+  const onExternalAbort = () => {
+    if (didTimeOut) return;
+    didTimeOut = true;
+    externallyAborted = true;
+    const reason: unknown = options.signal?.reason;
+    const error =
+      reason instanceof Error && reason.name === 'TimeoutError' ? reason : observeTimeoutError();
+    if (!controller.signal.aborted) controller.abort(error);
+    timedOut.resolve(OBSERVE_TIMEOUT);
+  };
+  if (options.signal !== undefined) {
+    if (options.signal.aborted) onExternalAbort();
+    else options.signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  const timer = setTimeout(triggerTimeout, timeoutMs);
+  const lookup = Promise.resolve()
+    .then(() =>
+      ssoAuthorityForDomain(sso, domain, {
+        allowCachedDomainMiss: true,
+        signal: controller.signal,
+        timeoutMs,
+      })
+    )
+    .catch((error: unknown): OrgAuthority | typeof OBSERVE_TIMEOUT => {
+      if (error instanceof Error && error.name === 'TimeoutError') {
+        triggerTimeout();
+        return OBSERVE_TIMEOUT;
+      }
+      return { kind: 'unavailable' };
+    });
+  let raced: OrgAuthority | typeof OBSERVE_TIMEOUT;
+  try {
+    raced = await Promise.race([lookup, timedOut.promise]);
+  } catch {
+    raced = { kind: 'unavailable' };
+  } finally {
+    clearTimeout(timer);
+    clearInterval(heartbeat);
+    options.signal?.removeEventListener('abort', onExternalAbort);
+  }
+
+  let resolution: ObservePersonalDomainSsoResolution;
+  if (externallyAborted) {
+    resolution = { kind: 'timeout', fromBackoff: false };
+  } else if (raced === OBSERVE_TIMEOUT || didTimeOut) {
+    recordObserveFailure(key, true);
+    resolution = { kind: 'timeout', fromBackoff: false };
+  } else if (isDefinitiveObserveAuthority(raced)) {
+    observeDomainFailure.delete(key);
+    observeDomainCache.delete(key);
+    observeDomainCache.set(key, {
+      authority: raced,
+      expiresAt: Date.now() + OBSERVE_PERSONAL_DOMAIN_SSO_CACHE_TTL_MS,
+    });
+    trimObserveMap(observeDomainCache);
+    resolution = { kind: 'authority', authority: raced };
+  } else {
+    recordObserveFailure(key, false);
+    resolution = { kind: 'authority', authority: raced };
+  }
+  slot.authority = resolution.kind === 'authority' ? resolution.authority : undefined;
+  slot.timedOut = resolution.kind === 'timeout';
+  slot.done = true;
+  if (observeDomainInflight.get(key) === slot) observeDomainInflight.delete(key);
+  return resolution;
+}
+
 /**
  * Observe-mode domain-SSO telemetry for a personal grant already issued: resolves the
  * primary-email domain's live authority under a short deadline and runs the mismatch check,
@@ -129,37 +369,18 @@ export async function observePersonalDomainSso(
   }
 ): Promise<void> {
   const timeoutMs = input.timeoutMs ?? OBSERVE_PERSONAL_DOMAIN_SSO_TIMEOUT_MS;
-  const controller = new AbortController();
-  let domainSso: OrgAuthority;
-  let didTimeOut = false;
-  const timedOut = Promise.withResolvers<typeof OBSERVE_TIMEOUT>();
-  const triggerTimeout = () => {
-    if (didTimeOut) return;
-    didTimeOut = true;
-    const error = new Error('Observe-mode personal domain SSO probe timed out');
-    error.name = 'TimeoutError';
-    controller.abort(error);
-    timedOut.resolve(OBSERVE_TIMEOUT);
-  };
-  const timer = setTimeout(triggerTimeout, timeoutMs);
+  let resolution: ObservePersonalDomainSsoResolution;
   try {
-    const lookup = Promise.resolve()
-      .then(() =>
-        ssoAuthorityForDomain(ports.sso, mailboxDomain(input.primaryEmail), {
-          allowCachedDomainMiss: true,
-          signal: controller.signal,
-          timeoutMs,
-        })
-      )
-      .catch((error: unknown): OrgAuthority | typeof OBSERVE_TIMEOUT => {
-        if (error instanceof Error && error.name === 'TimeoutError') {
-          triggerTimeout();
-          return OBSERVE_TIMEOUT;
-        }
-        return { kind: 'unavailable' };
-      });
-    const raced = await Promise.race([lookup, timedOut.promise]);
-    if (raced === OBSERVE_TIMEOUT || didTimeOut) {
+    resolution = await resolveObservePersonalDomainSso(
+      ports.sso,
+      mailboxDomain(input.primaryEmail),
+      { timeoutMs }
+    );
+  } catch {
+    resolution = { kind: 'authority', authority: { kind: 'unavailable' } };
+  }
+  if (resolution.kind === 'timeout') {
+    if (!resolution.fromBackoff) {
       console.warn(
         JSON.stringify({
           event: 'uts.grant.personal_domain_sso_timeout',
@@ -170,17 +391,12 @@ export async function observePersonalDomainSso(
           timeoutMs,
         })
       );
-      return;
     }
-    domainSso = raced;
-  } catch {
-    domainSso = { kind: 'unavailable' };
-  } finally {
-    clearTimeout(timer);
+    return;
   }
   try {
     personalGrantSsoAllows(
-      { mode: 'observe', sessionSso: input.sessionSso, domainSso },
+      { mode: 'observe', sessionSso: input.sessionSso, domainSso: resolution.authority },
       input.proof,
       input.meta
     );

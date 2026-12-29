@@ -15,7 +15,11 @@ import {
   webSessionAccess,
 } from '../../src/bff/store';
 import type { IdentityStore, UtsDb, WaitUntil } from '../../src/db/client';
-import { observePersonalDomainSso, personalGrantRefOf } from '../../src/grants/personal-sso';
+import {
+  observePersonalDomainSso,
+  personalGrantRefOf,
+  resetObservePersonalDomainSsoCache,
+} from '../../src/grants/personal-sso';
 import type { AuthorityPorts } from '../../src/sso-authority/ports';
 import type * as BrowserStoreModule from '../../src/token/browser-store';
 
@@ -449,7 +453,12 @@ describe('identityStoreWebSessions mint observe-mode domain SSO deferral', () =>
   const sessionId = 'sess-observe-1';
   const personalMint = { ...mintInput, orgId: null };
 
+  beforeEach(() => {
+    resetObservePersonalDomainSsoCache();
+  });
+
   afterEach(() => {
+    resetObservePersonalDomainSsoCache();
     vi.restoreAllMocks();
     browserToken.impl.mockImplementation((...args: never[]) => browserToken.actual?.(...args));
   });

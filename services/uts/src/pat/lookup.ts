@@ -17,7 +17,7 @@ import {
   resolvePersonalDomainSsoMode,
   type PersonalDomainSsoMode,
 } from '../grants/personal-domain-sso-mode';
-import { personalGrantSsoAllows } from '../grants/personal-sso';
+import { personalGrantSsoAllows, resolveObservePersonalDomainSso } from '../grants/personal-sso';
 import {
   type OrgAuthority,
   type SsoAuthority,
@@ -620,11 +620,14 @@ async function probeObserveDomainSso(
       triggerTimeout();
       return OBSERVE_DOMAIN_SSO_TIMEOUT;
     }
-    return await ssoAuthorityForDomain(ssoAuthority, domain, {
-      allowCachedDomainMiss: true,
-      signal: controller.signal,
+    const resolved = await resolveObservePersonalDomainSso(ssoAuthority, domain, {
       timeoutMs: remainingMs,
+      signal: controller.signal,
     });
+    if (resolved.kind === 'timeout') {
+      return resolved.fromBackoff ? undefined : OBSERVE_DOMAIN_SSO_TIMEOUT;
+    }
+    return resolved.authority;
   };
   let domainSso: OrgAuthority | null | undefined;
   const timer = setTimeout(triggerTimeout, timeoutMs);

@@ -9,6 +9,7 @@ import {
 import type * as PgModule from 'pg';
 import type * as DbClientModule from '../../src/db/client';
 import type { SsoAuthority } from '../../src/sso-authority/ports';
+import { resetObservePersonalDomainSsoCache } from '../../src/grants/personal-sso';
 import {
   MAX_LOOKUP_CHAINS,
   PAT_LOOKUP_DEADLINE_MS,
@@ -122,6 +123,7 @@ function waitUntilCollector(): {
 afterEach(() => {
   pgMock.reset();
   identityStoreMock.calls.length = 0;
+  resetObservePersonalDomainSsoCache();
 });
 
 function patRow(patId = crypto.randomUUID()): PatRow {
@@ -1227,6 +1229,7 @@ describe('the credential hash lookup', () => {
       expect(enforcedOnLookupFailure).toMatchObject({ status: 'unavailable' });
 
       // Throwing SSO authority in observe mode admits the personal PAT (never 503); enforce fails closed.
+      resetObservePersonalDomainSsoCache();
       warn.mockClear();
       const throwingSso: SsoAuthority = async () => {
         throw new Error('web sso outage');
@@ -1262,6 +1265,7 @@ describe('the credential hash lookup', () => {
 
       // Slow/hanging SSO authority in observe mode never hits the 5s lookup deadline:
       // 1) With waitUntil, lookupPatHash returns found immediately without waiting on SSO.
+      resetObservePersonalDomainSsoCache();
       warn.mockClear();
       const slowGate = Promise.withResolvers<UtsSsoResolveResponse>();
       const slowSso: SsoAuthority = () => slowGate.promise;
@@ -1289,6 +1293,7 @@ describe('the credential hash lookup', () => {
       });
 
       // 2) Without waitUntil, observe mode bounds the probe under observeTimeoutMs and still admits.
+      resetObservePersonalDomainSsoCache();
       warn.mockClear();
       const observedBounded = await lookupPatHash(
         HASH,
@@ -1361,6 +1366,7 @@ describe('the credential hash lookup', () => {
         timeoutMs: 20,
       });
 
+      resetObservePersonalDomainSsoCache();
       warn.mockClear();
       const lateEmail = Promise.withResolvers<string | null>();
       const lateSso = vi.fn(async () => liveSso());

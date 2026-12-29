@@ -187,13 +187,13 @@ function claimPendingRows(
     .returning();
 }
 
-/** Selects the drain's due `pending` rows: backoff elapsed, oldest-first, bounded by `limit`. */
+/** Selects the drain's due `pending` rows by coalesced due time, bounded by `limit`. */
 function duePendingClaimIds(limit: number): SQL {
   return sql`SELECT ${bouncer_credit_event_outbox.id}
     FROM ${bouncer_credit_event_outbox}
     WHERE ${bouncer_credit_event_outbox.status} = 'pending'
       AND coalesce(${bouncer_credit_event_outbox.next_attempt_at}, '-infinity'::timestamptz) <= now()
-    ORDER BY ${bouncer_credit_event_outbox.created_at} ASC, ${bouncer_credit_event_outbox.id} ASC
+    ORDER BY coalesce(${bouncer_credit_event_outbox.next_attempt_at}, '-infinity'::timestamptz) ASC, ${bouncer_credit_event_outbox.created_at} ASC, ${bouncer_credit_event_outbox.id} ASC
     LIMIT ${limit}
     FOR UPDATE SKIP LOCKED`;
 }
@@ -215,9 +215,10 @@ function pendingClaimIdsForEvent(eventId: string): SQL {
 
 /**
  * Claims due `pending` rows in a bounded batch: transitions them to `sending`
- * with `claimed_at`, ordered oldest-first, `FOR UPDATE SKIP LOCKED` so
- * concurrent drainers never double-claim. A row is due when `next_attempt_at`
- * is null or in the past.
+ * with `claimed_at`, `FOR UPDATE SKIP LOCKED` so concurrent drainers never
+ * double-claim. A row is due when `next_attempt_at` is null or in the past.
+ * First-attempt rows (`next_attempt_at` null) come first, then due retries
+ * ordered by `next_attempt_at`, with `created_at` and `id` as tie-breakers.
  */
 export async function claimDueBouncerCreditEvents(
   database: BouncerCreditEventOutboxDatabase,

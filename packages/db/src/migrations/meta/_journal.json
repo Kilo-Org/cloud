@@ -4334,6 +4334,13 @@
       "when": 1798471464954,
       "tag": "0618_credit_transactions_user_personal_created_id_index",
       "breakpoints": true
+    },
+    {
+      "idx": 619,
+      "version": "7",
+      "when": 1798472464954,
+      "tag": "0619_bouncer_credit_event_outbox_pending_due_index",
+      "breakpoints": true
     }
   ]
 }

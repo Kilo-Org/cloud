@@ -137,7 +137,12 @@ function targetNames(target: readonly AplToken[]): string[] {
 /** Tokens as expression names: identifiers, `['field']` indexes and `column_ifexists` fields. */
 function expressionTokens(tokens: readonly Token[]): AplToken[] {
   return tokens.map(({ kind, text }, i) => {
-    if (kind === 'syntax') return { kind: /^[a-zA-Z_$]/.test(text) ? 'name' : 'other', text };
+    if (kind === 'syntax') {
+      if (!/^[a-zA-Z_$]/.test(text)) return { kind: 'other', text };
+      const before = tokens[i - 1]?.text;
+      const dynamic = before === '[';
+      return { kind: 'name', text, dynamic };
+    }
     const before = tokens[i - 1]?.text;
     const isField =
       (before === '[' && tokens[i + 1]?.text === ']') ||
@@ -149,7 +154,8 @@ function expressionTokens(tokens: readonly Token[]): AplToken[] {
 /** `a`, `a.b` or `['a']['b']`: the path parts, or null for any computed expression. */
 function fieldPath(tokens: readonly ExpressionToken[]): string[] | null {
   const parts: string[] = [];
-  for (const { kind, text } of tokens) {
+  for (const { kind, text, dynamic } of tokens) {
+    if (dynamic === true) return null;
     if (kind === 'name') parts.push(text);
     else if (text !== '.' && text !== '[' && text !== ']') return null;
   }

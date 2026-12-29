@@ -1095,17 +1095,16 @@ describe('UsageAnalyticsDashboard error state', () => {
 
   it('uses inline timeseries and table user labels without a targeted fallback lookup', () => {
     mockDashboardGroupBy = 'user';
-    const inlineUsers = [
+    const timeseriesUsers = [
       { id: 'user-ts-inline', name: 'Ts Inline', email: 'ts-inline@example.test' },
+    ];
+    const tableUsers = [
       { id: 'user-table-inline', name: 'Table Inline', email: 'table-inline@example.test' },
     ];
     mockTimeseriesData = {
       effectiveGranularity: 'day',
-      timeseries: [
-        { datetime: '2026-12-01T00:00:00.000Z', value: 1, label: 'user-ts-inline' },
-        { datetime: '2026-12-01T00:00:00.000Z', value: 2, label: 'user-table-inline' },
-      ],
-      users: inlineUsers,
+      timeseries: [{ datetime: '2026-12-01T00:00:00.000Z', value: 1, label: 'user-ts-inline' }],
+      users: timeseriesUsers,
     };
     mockTableData = {
       rows: [
@@ -1121,7 +1120,7 @@ describe('UsageAnalyticsDashboard error state', () => {
           errorCount: 0,
         },
       ],
-      users: inlineUsers,
+      users: tableUsers,
     };
     mockResolveOrgUsers.mockImplementation(
       (_organizationIds: string[], userIds: string[] | undefined) =>

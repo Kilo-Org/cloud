@@ -1937,6 +1937,28 @@ describe('getTimeseries and getTable inline user labels', () => {
     expect(personal).not.toHaveProperty('users');
   });
 
+  test('getTimeseries and getTable skip inline labels when includeUserLabels is false', async () => {
+    const org = await setupOrgUsage();
+    const timeseries = await callerFor().getTimeseries({
+      ...baseInput,
+      organizationId: org.id,
+      viewAs: 'org-wide',
+      metric: 'requests',
+      splitBy: 'user',
+      includeUserLabels: false,
+    });
+    expect(timeseries).not.toHaveProperty('users');
+
+    const table = await callerFor().getTable({
+      ...baseInput,
+      organizationId: org.id,
+      viewAs: 'org-wide',
+      groupBy: ['user'],
+      includeUserLabels: false,
+    });
+    expect(table).not.toHaveProperty('users');
+  });
+
   test('non-owner callers only resolve their own user label inline', async () => {
     const org = await setupOrgUsage();
     const timeseries = await callerFor(other).getTimeseries({
@@ -1982,6 +2004,49 @@ describe('getTimeseries and getTable inline user labels', () => {
     );
     expect(dashboard.timeseries).not.toHaveProperty('users');
     expect(dashboard.table).not.toHaveProperty('users');
+  });
+
+  test.each([
+    {
+      name: 'the user breakdown',
+      input: { includeUserBreakdown: true },
+      widget: 'userBreakdown' as const,
+    },
+    {
+      name: 'the user-split timeseries',
+      input: { includeUserBreakdown: false, metric: 'requests' as const, splitBy: 'user' as const },
+      widget: 'timeseries' as const,
+    },
+    {
+      name: 'the user-grouped table',
+      input: { includeUserBreakdown: false, tableGroupBy: ['user' as const] },
+      widget: 'table' as const,
+    },
+  ])('getDashboard resolves labels when only $name supplies users', async ({ input, widget }) => {
+    const org = await setupOrgUsage();
+    const dashboard = await callerFor().getDashboard({
+      ...baseInput,
+      organizationId: org.id,
+      viewAs: 'org-wide',
+      ...input,
+    });
+
+    expect(dashboard.users).toHaveLength(2);
+    expect(dashboard.users).toEqual(
+      expect.arrayContaining([
+        { id: user.id, name: user.google_user_name, email: user.google_user_email },
+        { id: other.id, name: other.google_user_name, email: other.google_user_email },
+      ])
+    );
+    if (widget === 'userBreakdown') {
+      expect(dashboard.userBreakdown?.breakdown).toHaveLength(2);
+    } else if (widget === 'timeseries') {
+      expect(dashboard.timeseries).toBeDefined();
+      expect(dashboard.timeseries).not.toHaveProperty('users');
+    } else {
+      expect(dashboard.table).toBeDefined();
+      expect(dashboard.table).not.toHaveProperty('users');
+    }
   });
 });
 

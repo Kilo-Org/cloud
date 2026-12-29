@@ -9,10 +9,10 @@ import {
   CoverageOutputSchema,
   SummaryOutputSchema,
   TableInputSchema,
-  TableOutputSchema,
   TimeseriesInputSchema,
-  TimeseriesOutputSchema,
   UsageAnalyticsFiltersSchema,
+  UsageTableOutputSchema,
+  UsageTimeseriesOutputSchema,
 } from '@/routers/usage-analytics-schemas';
 
 const PARTIAL_HISTORY_ERROR_RESPONSES = {
@@ -81,7 +81,7 @@ export const publicTrpcOpenApiProcedures = [
       'Returns usage analytics grouped into time buckets. Use this for trend charts and optional split-by series views.',
     errorResponses: PARTIAL_HISTORY_ERROR_RESPONSES,
     input: TimeseriesInputSchema,
-    output: TimeseriesOutputSchema,
+    output: UsageTimeseriesOutputSchema,
   }),
   usageAnalyticsProcedure({
     procedurePath: 'usageAnalytics.getBreakdown',
@@ -103,7 +103,7 @@ export const publicTrpcOpenApiProcedures = [
       'Returns aggregated tabular usage rows grouped by time bucket and optional dimensions. Use this for the detailed breakdown table and CSV export view.',
     errorResponses: PARTIAL_HISTORY_ERROR_RESPONSES,
     input: TableInputSchema,
-    output: TableOutputSchema,
+    output: UsageTableOutputSchema,
   }),
   {
     procedurePath: 'organizations.members.listPublic',

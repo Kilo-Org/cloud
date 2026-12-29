@@ -57,10 +57,10 @@ import {
   MAX_SCOPE_ORGANIZATION_IDS,
   SummaryOutputSchema,
   TableInputSchema,
-  TableOutputSchema,
   TimeseriesInputSchema,
-  TimeseriesOutputSchema,
   UsageAnalyticsFiltersSchema,
+  UsageTableOutputSchema,
+  UsageTimeseriesOutputSchema,
   type BreakdownDimension,
   type CoverageOutput,
   type DashboardErrors,
@@ -68,6 +68,8 @@ import {
   type DashboardWidgetError,
   type Dimension,
   type SummaryOutput,
+  type TableOutputSchema,
+  type TimeseriesOutputSchema,
   type UsageAnalyticsFilters,
 } from '@/routers/usage-analytics-schemas';
 import { assertTimeseriesRowLimit, TIMESERIES_QUERY_LIMIT } from '@/routers/timeseries-limits';
@@ -100,6 +102,8 @@ export {
   TimeseriesInputSchema,
   TimeseriesOutputSchema,
   UsageAnalyticsFiltersSchema,
+  UsageTableOutputSchema,
+  UsageTimeseriesOutputSchema,
 } from '@/routers/usage-analytics-schemas';
 export type {
   BenchmarkChargesOutput,
@@ -183,6 +187,8 @@ type TableQueryInput = z.infer<typeof TableInputSchema>;
 type BreakdownOutput = z.infer<typeof BreakdownOutputSchema>;
 type TimeseriesOutput = z.infer<typeof TimeseriesOutputSchema>;
 type TableOutput = z.infer<typeof TableOutputSchema>;
+type UsageTimeseriesOutput = z.infer<typeof UsageTimeseriesOutputSchema>;
+type UsageTableOutput = z.infer<typeof UsageTableOutputSchema>;
 type BenchmarkChargesOutput = z.infer<typeof BenchmarkChargesOutputSchema>;
 type BreakdownValues = { values: { key: string; value: number }[]; totalValue: number };
 
@@ -270,7 +276,7 @@ async function computeTimeseries(
   plan: UsagePlan | null,
   route: string,
   resolveUsers = false
-): Promise<TimeseriesOutput> {
+): Promise<UsageTimeseriesOutput> {
   if (!plan) return { timeseries: [], effectiveGranularity: input.granularity };
 
   const { splitBy } = input;
@@ -392,7 +398,7 @@ async function computeTable(
   plan: UsagePlan | null,
   route: string,
   resolveUsers = false
-): Promise<TableOutput> {
+): Promise<UsageTableOutput> {
   if (!plan) return { rows: [], effectiveGranularity: input.granularity };
 
   const groupBy: Dimension[] = [...new Set(input.groupBy)];
@@ -724,11 +730,11 @@ export const usageAnalyticsRouter = createTRPCRouter({
   getTimeseries: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(TimeseriesInputSchema)
-    .output(TimeseriesOutputSchema)
-    .query(async ({ input, ctx }): Promise<TimeseriesOutput> => {
+    .output(UsageTimeseriesOutputSchema)
+    .query(async ({ input, ctx }): Promise<UsageTimeseriesOutput> => {
       const route = 'usageAnalytics.getTimeseries';
       const plan = await authorizeAndPlan(ctx, input, route);
-      return computeTimeseries(ctx, input, plan, route, true);
+      return computeTimeseries(ctx, input, plan, route, input.includeUserLabels);
     }),
 
   getBreakdown: baseProcedure
@@ -760,11 +766,11 @@ export const usageAnalyticsRouter = createTRPCRouter({
   getTable: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(TableInputSchema)
-    .output(TableOutputSchema)
-    .query(async ({ input, ctx }): Promise<TableOutput> => {
+    .output(UsageTableOutputSchema)
+    .query(async ({ input, ctx }): Promise<UsageTableOutput> => {
       const route = 'usageAnalytics.getTable';
       const plan = await authorizeAndPlan(ctx, input, route);
-      return computeTable(ctx, input, plan, route, true);
+      return computeTable(ctx, input, plan, route, input.includeUserLabels);
     }),
 
   /**

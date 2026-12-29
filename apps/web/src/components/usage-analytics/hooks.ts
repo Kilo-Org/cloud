@@ -184,6 +184,11 @@ export function useUsageTimeseries(
   args: CommonArgs & {
     metric: MetricKey;
     splitBy?: Dimension;
+    /**
+     * Resolve user labels on the server. The dashboard resolves labels from
+     * getDashboard and the member preload, so it opts out by default.
+     */
+    includeUserLabels?: boolean;
     enabled?: boolean;
   }
 ) {
@@ -194,6 +199,7 @@ export function useUsageTimeseries(
         ...commonFilters(args),
         metric: args.metric,
         splitBy: args.splitBy,
+        includeUserLabels: args.includeUserLabels ?? false,
       },
       USAGE_QUERY_TRPC_OPTIONS
     ),
@@ -255,6 +261,11 @@ export function useUsageTable(
   args: CommonArgs & {
     groupBy: Dimension[];
     limit?: number;
+    /**
+     * Resolve user labels on the server. The dashboard resolves labels from
+     * getDashboard and the member preload, so it opts out by default.
+     */
+    includeUserLabels?: boolean;
     enabled?: boolean;
   }
 ) {
@@ -265,6 +276,7 @@ export function useUsageTable(
         ...commonFilters(args),
         groupBy: args.groupBy,
         limit: args.limit ?? 1000,
+        includeUserLabels: args.includeUserLabels ?? false,
       },
       USAGE_QUERY_TRPC_OPTIONS
     ),

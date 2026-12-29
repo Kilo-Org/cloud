@@ -28,6 +28,8 @@ import { autoRoutingAnalyticsRouter } from './auto-routing-analytics-router';
 import {
   AutoRoutingBreakdownInputSchema,
   AutoRoutingTableInputSchema,
+  AutoRoutingTableOutputSchema,
+  AutoRoutingTimeseriesOutputSchema,
   DEFAULT_AUTO_ROUTING_BREAKDOWN_LIMIT,
   type AutoRoutingDimension,
 } from './auto-routing-analytics-schemas';
@@ -1463,6 +1465,11 @@ describe('scopes', () => {
 });
 
 describe('input validation', () => {
+  test('auto-routing outputs do not advertise the Usage-only inline user labels', () => {
+    expect(Object.keys(AutoRoutingTimeseriesOutputSchema.shape)).not.toContain('users');
+    expect(Object.keys(AutoRoutingTableOutputSchema.shape)).not.toContain('users');
+  });
+
   test('caps groupBy at three dimensions', () => {
     expect(
       AutoRoutingTableInputSchema.safeParse({

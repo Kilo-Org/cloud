@@ -150,7 +150,14 @@ export function personalUsageQueryInputs(args: PersonalUsageQueryInputArgs) {
       projectLimit: USAGE_BREAKDOWN_LIMITS.project,
       userLimit: USAGE_BREAKDOWN_LIMITS.user,
     },
-    timeseries: { ...common, metric: args.chartMetric, splitBy },
-    table: { ...common, groupBy: tableGroupBy, limit: USAGE_BREAKDOWN_LIMITS.table },
+    // The dashboard resolves user labels from getDashboard and the member
+    // preload, so its timeseries and table reads opt out of inline labels.
+    timeseries: { ...common, metric: args.chartMetric, splitBy, includeUserLabels: false },
+    table: {
+      ...common,
+      groupBy: tableGroupBy,
+      limit: USAGE_BREAKDOWN_LIMITS.table,
+      includeUserLabels: false,
+    },
   };
 }

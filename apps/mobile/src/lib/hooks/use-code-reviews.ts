@@ -12,7 +12,7 @@ import { type inferRouterInputs, type MobileRouter } from '@kilocode/trpc/mobile
 import { i18n } from '@/i18n';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { PERSONAL_SCOPE } from '@/lib/hooks/use-code-reviewer';
-import { withInfiniteRetention } from '@/lib/query/infinite-retention';
+import { reconcileFirstPage, withInfiniteRetention } from '@/lib/query/infinite-retention';
 import { TELEMETRY_DESCRIPTION_KEY, type TelemetryDescription } from '@/lib/telemetry/error-sink';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 
@@ -82,19 +82,36 @@ const REVIEW_FIRST_PAGE_KEY = 'firstPage';
 
 type ReviewListPage = Awaited<ReturnType<typeof trpcClient.codeReviews.listForUser.query>>;
 
+/** Keyset cursor `(created_at DESC, id ASC)` carried between review-list pages. */
+export type ReviewListCursor = { createdAt: string; id: string };
+
+type ReviewListQueryFnContext = { pageParam: ReviewListCursor | null };
+
 /** One recent-review row the list renders, as the successful page shape carries it. */
 export type ReviewListItem = Extract<ReviewListPage, { success: true }>['reviews'][number];
 
-export type ReviewListData = InfiniteData<ReviewListPage, number>;
+export type ReviewListData = InfiniteData<ReviewListPage, ReviewListCursor | null>;
 
-/** Fetch one page of the recent-reviews list at `offset` (personal or org scope). */
-export async function fetchReviewListPage(scope: string, offset: number): Promise<ReviewListPage> {
+/**
+ * Fetch one page of the recent-reviews list from `cursor` (personal or org
+ * scope). Page one passes `null`; every page opts out of the owner-wide count
+ * query and derives `hasMore`/`nextCursor` from the server's `limit + 1` read.
+ */
+export async function fetchReviewListPage(
+  scope: string,
+  cursor: ReviewListCursor | null
+): Promise<ReviewListPage> {
   const page = isPersonal(scope)
-    ? await trpcClient.codeReviews.listForUser.query({ limit: REVIEW_PAGE_SIZE, offset })
+    ? await trpcClient.codeReviews.listForUser.query({
+        limit: REVIEW_PAGE_SIZE,
+        includeTotal: false,
+        ...(cursor === null ? {} : { cursor }),
+      })
     : await trpcClient.codeReviews.listForOrganization.query({
         organizationId: scope,
         limit: REVIEW_PAGE_SIZE,
-        offset,
+        includeTotal: false,
+        ...(cursor === null ? {} : { cursor }),
       });
   return page;
 }
@@ -111,12 +128,9 @@ export function buildReviewListQueryKey(trpc: ReturnType<typeof useTRPC>, scope:
 
 /**
  * Build the review-list infinite-query options. Kept as a pure builder so the
- * offset paging is testable without mounting the hook. The query key is exactly
- * the key `useInvalidateReviews` invalidates, so cancel/retrigger/foreground
- * invalidation keeps matching (invalidation is prefix-based).
- *
- * Deliberately not tRPC's `infiniteQueryOptions`: it injects `{ cursor }`, which
- * this offset-based schema does not read.
+ * keyset cursor paging is testable without mounting the hook. The query key is
+ * exactly the key `useInvalidateReviews` reconciles and the key the list
+ * infinite query is stored under.
  *
  * The in-flight poll is deliberately NOT here: React Query's interval runs a
  * full `refetch`, which for an infinite query re-requests every retained page
@@ -126,8 +140,8 @@ export function buildReviewListQueryOptions(trpc: ReturnType<typeof useTRPC>, sc
   return withInfiniteRetention(
     {
       queryKey: buildReviewListQueryKey(trpc, scope),
-      initialPageParam: 0,
-      queryFn: async ({ pageParam }: { pageParam: number }): Promise<ReviewListPage> => {
+      initialPageParam: null as ReviewListCursor | null,
+      queryFn: async ({ pageParam }: ReviewListQueryFnContext): Promise<ReviewListPage> => {
         const page = await fetchReviewListPage(scope, pageParam);
         // The list endpoints resolve handler errors as `{ success: false, error }`
         // instead of throwing (no tRPC client link converts them). Reject here so
@@ -139,13 +153,9 @@ export function buildReviewListQueryOptions(trpc: ReturnType<typeof useTRPC>, sc
         }
         return page;
       },
-      getNextPageParam: (
-        lastPage: ReviewListPage,
-        pages: ReviewListPage[],
-        lastPageParam: number
-      ) =>
+      getNextPageParam: (lastPage: ReviewListPage, pages: ReviewListPage[]) =>
         lastPage.success && lastPage.hasMore && pages.length < REVIEW_LIST_MAX_PAGES
-          ? lastPageParam + lastPage.reviews.length
+          ? lastPage.nextCursor
           : undefined,
     },
     REVIEW_LIST_MAX_PAGES
@@ -153,13 +163,15 @@ export function buildReviewListQueryOptions(trpc: ReturnType<typeof useTRPC>, sc
 }
 
 /**
- * Build the page-one probe used while a review is in flight. It fetches offset 0
- * only, so one poll tick is one request instead of one per retained page; the
- * result is merged back into the list cache by `useReviewList`.
+ * Build the page-one probe used while a review is in flight. It fetches page
+ * one (no cursor) only, so one poll tick is one request without the owner-wide
+ * count query instead of one per retained page; the result is merged back into
+ * the list cache by `useReviewList`.
  *
- * The key is a child of the list key, so `useInvalidateReviews` and the
- * route-level `[['codeReviews']]` foreground invalidate still refresh the probe
- * along with the list.
+ * The key is a child of the list key, so the route-level `[['codeReviews']]`
+ * foreground invalidate still refreshes the probe along with the list. Review
+ * mutations reconcile only the exact list query, so they do not refetch the
+ * probe.
  *
  * @param probe.enabled Whether a running review on the cached page one makes the
  *   probe worth running at all.
@@ -176,7 +188,7 @@ export function buildReviewFirstPageQueryOptions(
   return {
     queryKey: [...buildReviewListQueryKey(trpc, scope), REVIEW_FIRST_PAGE_KEY],
     queryFn: async (): Promise<ReviewListPage> => {
-      const page = await fetchReviewListPage(scope, 0);
+      const page = await fetchReviewListPage(scope, null);
       // Same contract as the list builder: the endpoints resolve handler errors
       // as `{ success: false, error }`, and a resolved failure must not become
       // this query's `data`. Throwing keeps the last successful page (React
@@ -218,11 +230,11 @@ export function buildReviewFirstPageQueryOptions(
  * boundary.
  *
  * `listCodeReviews` orders `created_at desc`, so a review added or removed at
- * the top shifts every later page's offset by one. `mergeReviewFirstPage` keeps
+ * the top shifts every later page's boundary. `mergeReviewFirstPage` keeps
  * `pageParams` and the later pages, so a changed row set would skip the row that
  * moved across the boundary, and `dedupeById` cannot recover a gap (the row is
  * simply absent, not duplicated). When the row set changed the caller refetches
- * the retained pages instead, re-requesting every page at its offset.
+ * the retained pages instead.
  */
 function reviewFirstPageBoundaryMatches(
   existing: ReviewListData | undefined,
@@ -243,11 +255,11 @@ function reviewFirstPageBoundaryMatches(
  * unit-testable.
  *
  * `merge` swaps page one in place. `refetch` is for the shifted-boundary case:
- * with more than one retained page, a changed row set means every later page
- * starts at a stale offset, so the retained pages are refetched (each at its own
- * param) instead of skipping the row that moved across the boundary. A single
- * retained page has no boundary to desync — the next page param is recomputed
- * from the new page one — so it always merges.
+ * with more than one retained page, a changed row set leaves later pages
+ * anchored at stale cursors, so the retained pages are refetched instead of
+ * skipping the row that moved across the boundary. A single retained page has
+ * no boundary to desync — the next page param is recomputed from the new page
+ * one — so it always merges.
  */
 export function selectReviewFirstPageAction(
   existing: ReviewListData | undefined,
@@ -267,16 +279,21 @@ export function selectReviewFirstPageAction(
  * is unit-testable. Returns `existing` unchanged when there is no cache, no
  * page one, or the incoming page failed — pageParams and later pages are kept.
  *
- * The `pageParams[0] === 0` guard keeps the write on the first page. It is also
- * the guard that would no-op the merge if page one were ever evicted from the
- * front; `buildReviewListQueryOptions` caps forward paging at
+ * The `pageParams[0] === null` guard keeps the write on the first page. It is
+ * also the guard that would no-op the merge if page one were ever evicted from
+ * the front; `buildReviewListQueryOptions` caps forward paging at
  * `REVIEW_LIST_MAX_PAGES` so that cannot happen on this list.
  */
 export function mergeReviewFirstPage(
   existing: ReviewListData | undefined,
   page: ReviewListPage | undefined
 ): ReviewListData | undefined {
-  if (!existing || existing.pages.length === 0 || existing.pageParams[0] !== 0 || !page?.success) {
+  if (
+    !existing ||
+    existing.pages.length === 0 ||
+    existing.pageParams[0] !== null ||
+    !page?.success
+  ) {
     return existing;
   }
   return { ...existing, pages: [page, ...existing.pages.slice(1)] };
@@ -352,9 +369,9 @@ export function useReviewList(scope: string) {
     const existing = queryClient.getQueryData<ReviewListData>(listKey);
     if (selectReviewFirstPageAction(existing, page) === 'refetch') {
       // The probe's page one holds a different row set, so the retained later
-      // pages start at stale offsets. Re-request every retained page at its
-      // offset (`cancelRefetch: false` joins an in-flight refetch instead of
-      // cancelling and re-issuing it) so the list stays contiguous.
+      // pages start at stale cursors. Re-request the retained pages (the list's
+      // own refetch; `cancelRefetch: false` joins an in-flight refetch instead
+      // of cancelling and re-issuing it) so the list stays contiguous.
       void listRefetch({ cancelRefetch: false });
       return;
     }
@@ -438,9 +455,14 @@ function useInvalidateReviews(scope: string) {
   const queryClient = useQueryClient();
   const listQueryKey = buildReviewListQueryKey(trpc, scope);
   return (reviewId?: string) => {
-    void queryClient.invalidateQueries({ queryKey: listQueryKey });
+    // Reconcile only page one of the exact list query: prefix invalidation
+    // refetches every retained infinite page and the child page-one probe.
+    void reconcileFirstPage(queryClient, listQueryKey, { exact: true });
     if (reviewId) {
-      void queryClient.invalidateQueries({ queryKey: trpc.codeReviews.get.queryKey({ reviewId }) });
+      void queryClient.invalidateQueries({
+        queryKey: trpc.codeReviews.get.queryKey({ reviewId }),
+        exact: true,
+      });
     }
   };
 }

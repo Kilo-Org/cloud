@@ -29,6 +29,8 @@ import {
   sql,
   gte,
   lte,
+  lt,
+  gt,
   isNull,
   getTableColumns,
   type SQL,
@@ -2847,8 +2849,8 @@ export async function updateRepositoryReviewInstructionsMetadata(
  * Lists code reviews for an owner (org or user)
  * Supports filtering by status and repository
  * Returns reviews sorted by creation date (newest first), with the review id
- * as the tiebreaker so an offset page never repeats or drops a row that shares
- * a `created_at` value with another
+ * as the tiebreaker so an offset or cursor page never repeats or drops a row
+ * that shares a `created_at` value with another.
  */
 export type CodeReviewListRow = Omit<
   CloudAgentCodeReview,
@@ -2864,6 +2866,7 @@ export async function listCodeReviews(params: ListReviewsParams): Promise<CodeRe
       owner,
       limit = DEFAULT_LIST_LIMIT,
       offset = DEFAULT_LIST_OFFSET,
+      cursor,
       status,
       repoFullName,
       platform,
@@ -2886,6 +2889,22 @@ export async function listCodeReviews(params: ListReviewsParams): Promise<CodeRe
     if (platform) {
       conditions.push(eq(cloud_agent_code_reviews.platform, platform));
     }
+    if (cursor) {
+      // Seek bound for the composite `(owner, created_at DESC, id ASC)` index
+      // plus the exact tie-breaker predicate. Comparing the opaque timestamp
+      // string keeps microsecond precision, so rows sharing a created_at value
+      // split across pages without duplicates or gaps.
+      conditions.push(
+        lte(cloud_agent_code_reviews.created_at, cursor.createdAt),
+        or(
+          lt(cloud_agent_code_reviews.created_at, cursor.createdAt),
+          and(
+            eq(cloud_agent_code_reviews.created_at, cursor.createdAt),
+            gt(cloud_agent_code_reviews.id, cursor.id)
+          )
+        )
+      );
+    }
 
     // Select every column except the heavy JSONB/text fields no list UI reads
     // (council_result, manual_config, previous_summary_body,
@@ -2898,13 +2917,16 @@ export async function listCodeReviews(params: ListReviewsParams): Promise<CodeRe
       repository_review_instructions_imports: _repositoryReviewInstructionsImports,
       ...listColumns
     } = getTableColumns(cloud_agent_code_reviews);
-    const reviews = await db
+    const query = db
       .select(listColumns)
       .from(cloud_agent_code_reviews)
       .where(and(...conditions))
       .orderBy(desc(cloud_agent_code_reviews.created_at), asc(cloud_agent_code_reviews.id))
-      .limit(limit)
-      .offset(offset);
+      .limit(limit);
+
+    // Cursor pages are anchored by the seek predicate and must not apply the
+    // legacy offset; offset callers keep their existing paging behavior.
+    const reviews = cursor ? await query : await query.offset(offset);
 
     return reviews;
   } catch (error) {
@@ -2915,6 +2937,7 @@ export async function listCodeReviews(params: ListReviewsParams): Promise<CodeRe
         hasRepositoryFilter: Boolean(params.repoFullName),
         limit: params.limit ?? DEFAULT_LIST_LIMIT,
         offset: params.offset ?? DEFAULT_LIST_OFFSET,
+        hasCursor: params.cursor !== undefined,
       },
     });
     throw error;

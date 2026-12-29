@@ -139,9 +139,48 @@ describe('code review list pagination schemas', () => {
     const org = ListCodeReviewsInputSchema.parse({ organizationId });
     expect(org.limit).toBe(DEFAULT_LIST_LIMIT);
     expect(org.offset).toBe(DEFAULT_LIST_OFFSET);
+    expect(org.cursor).toBeUndefined();
+    expect(org.includeTotal).toBeUndefined();
 
     const user = ListCodeReviewsForUserInputSchema.parse({});
     expect(user.limit).toBe(DEFAULT_LIST_LIMIT);
     expect(user.offset).toBe(DEFAULT_LIST_OFFSET);
+    expect(user.cursor).toBeUndefined();
+    expect(user.includeTotal).toBeUndefined();
+  });
+
+  it.each(cases)(
+    '$name accepts a microsecond keyset cursor and includeTotal',
+    ({ schema, input }) => {
+      const cursor = {
+        createdAt: '2026-03-04T05:06:07.123456Z',
+        id: '00000000-0000-4000-8000-000000000002',
+      };
+      const parsed = schema.parse(input({ cursor, includeTotal: false }));
+      expect(parsed.cursor).toEqual(cursor);
+      expect(parsed.includeTotal).toBe(false);
+      expect(parsed.cursor?.createdAt).toBe('2026-03-04T05:06:07.123456Z');
+
+      const withTotal = schema.parse(input({ includeTotal: true }));
+      expect(withTotal.includeTotal).toBe(true);
+      expect(withTotal.cursor).toBeUndefined();
+    }
+  );
+
+  it.each(cases)('$name rejects invalid keyset cursors', ({ schema, input }) => {
+    expect(schema.safeParse(input({ cursor: { createdAt: '', id: organizationId } })).success).toBe(
+      false
+    );
+    expect(
+      schema.safeParse(input({ cursor: { createdAt: '2026-03-04T05:06:07Z', id: 'not-a-uuid' } }))
+        .success
+    ).toBe(false);
+    expect(schema.safeParse(input({ cursor: { id: organizationId } })).success).toBe(false);
+    expect(schema.safeParse(input({ cursor: '2026-03-04T05:06:07.123456Z' })).success).toBe(false);
+  });
+
+  it.each(cases)('$name rejects non-boolean includeTotal', ({ schema, input }) => {
+    expect(schema.safeParse(input({ includeTotal: 'false' })).success).toBe(false);
+    expect(schema.safeParse(input({ includeTotal: 0 })).success).toBe(false);
   });
 });

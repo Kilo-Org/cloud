@@ -669,6 +669,158 @@ describe('codeReviewRouter.listForUser organization scope enforcement', () => {
   });
 });
 
+describe('codeReviewRouter list keyset pagination', () => {
+  let testUser: User;
+  let organization: Organization;
+
+  beforeAll(async () => {
+    testUser = await insertTestUser({
+      google_user_email: 'list-paging@example.com',
+      google_user_name: 'List Paging User',
+      is_admin: false,
+    });
+    organization = await createTestOrganization('List Paging Org', testUser.id, 0, {}, false);
+  });
+
+  afterEach(async () => {
+    await db
+      .delete(cloud_agent_code_reviews)
+      .where(
+        or(
+          eq(cloud_agent_code_reviews.owned_by_user_id, testUser.id),
+          eq(cloud_agent_code_reviews.owned_by_organization_id, organization.id)
+        )
+      );
+  });
+
+  afterAll(async () => {
+    await db
+      .delete(organization_memberships)
+      .where(eq(organization_memberships.organization_id, organization.id));
+    await db.delete(organizations).where(eq(organizations.id, organization.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, testUser.id));
+  });
+
+  async function insertPersonalReview(prNumber: number, createdAt: string) {
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        reviewValues(testUser.id, 'completed', {
+          pr_number: prNumber,
+          created_at: createdAt,
+        })
+      )
+      .returning({
+        id: cloud_agent_code_reviews.id,
+        created_at: cloud_agent_code_reviews.created_at,
+      });
+    if (!review) throw new Error('expected inserted personal review');
+    return review;
+  }
+
+  async function insertOrganizationReview(prNumber: number, createdAt: string) {
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        reviewValues(testUser.id, 'completed', {
+          owned_by_user_id: null,
+          owned_by_organization_id: organization.id,
+          pr_number: prNumber,
+          created_at: createdAt,
+        })
+      )
+      .returning({
+        id: cloud_agent_code_reviews.id,
+        created_at: cloud_agent_code_reviews.created_at,
+      });
+    if (!review) throw new Error('expected inserted organization review');
+    return review;
+  }
+
+  it('keeps offset pagination and total counts for legacy callers', async () => {
+    const first = await insertPersonalReview(1, '2026-03-04T05:06:07.123457Z');
+    const second = await insertPersonalReview(2, '2026-03-04T05:06:07.123456Z');
+    const third = await insertPersonalReview(3, '2026-03-04T05:06:07.123455Z');
+
+    const caller = await createCallerForUser(testUser.id);
+    const page = await caller.codeReviews.listForUser({ limit: 2, offset: 0 });
+    expect(page.success).toBe(true);
+    if (!page.success) throw new Error('expected legacy page success');
+    expect(page.reviews.map(review => review.id)).toEqual([first.id, second.id]);
+    expect(page.total).toBe(3);
+    expect(page.hasMore).toBe(true);
+    expect(page).not.toHaveProperty('nextCursor');
+
+    const tail = await caller.codeReviews.listForUser({ limit: 2, offset: 2 });
+    expect(tail.success).toBe(true);
+    if (!tail.success) throw new Error('expected legacy tail success');
+    expect(tail.reviews.map(review => review.id)).toEqual([third.id]);
+    expect(tail.total).toBe(3);
+    expect(tail.hasMore).toBe(false);
+  });
+
+  it('skips the total and pages by microsecond cursor when includeTotal is false', async () => {
+    const first = await insertPersonalReview(1, '2026-03-04T05:06:07.123457Z');
+    const second = await insertPersonalReview(2, '2026-03-04T05:06:07.123456Z');
+    const third = await insertPersonalReview(3, '2026-03-04T05:06:07.123455Z');
+
+    const caller = await createCallerForUser(testUser.id);
+    const page = await caller.codeReviews.listForUser({ limit: 2, includeTotal: false });
+    expect(page.success).toBe(true);
+    if (!page.success) throw new Error('expected cursor page success');
+    expect(page).not.toHaveProperty('total');
+    expect(page.reviews.map(review => review.id)).toEqual([first.id, second.id]);
+    expect(page.hasMore).toBe(true);
+    expect(page.nextCursor).toEqual({
+      createdAt: second.created_at,
+      id: second.id,
+    });
+
+    const cursor = page.nextCursor;
+    if (!cursor) throw new Error('expected next cursor');
+    expect(cursor.createdAt).toContain('123456');
+
+    const next = await caller.codeReviews.listForUser({ limit: 2, cursor });
+    expect(next.success).toBe(true);
+    if (!next.success) throw new Error('expected cursor tail success');
+    expect(next).not.toHaveProperty('total');
+    expect(next.reviews.map(review => review.id)).toEqual([third.id]);
+    expect(next.hasMore).toBe(false);
+    expect(next).not.toHaveProperty('nextCursor');
+  });
+
+  it('skips the total and returns a cursor for organization lists', async () => {
+    const first = await insertOrganizationReview(1, '2026-03-04T05:06:07.123457Z');
+    const second = await insertOrganizationReview(2, '2026-03-04T05:06:07.123456Z');
+
+    const caller = await createCallerForUser(testUser.id);
+    const page = await caller.codeReviews.listForOrganization({
+      organizationId: organization.id,
+      limit: 1,
+      includeTotal: false,
+    });
+    expect(page.success).toBe(true);
+    if (!page.success) throw new Error('expected organization cursor page success');
+    expect(page).not.toHaveProperty('total');
+    expect(page.reviews.map(review => review.id)).toEqual([first.id]);
+    expect(page.hasMore).toBe(true);
+    expect(page.nextCursor).toEqual({ createdAt: first.created_at, id: first.id });
+
+    const cursor = page.nextCursor;
+    if (!cursor) throw new Error('expected organization next cursor');
+    const next = await caller.codeReviews.listForOrganization({
+      organizationId: organization.id,
+      limit: 1,
+      cursor,
+    });
+    expect(next.success).toBe(true);
+    if (!next.success) throw new Error('expected organization cursor tail success');
+    expect(next).not.toHaveProperty('total');
+    expect(next.reviews.map(review => review.id)).toEqual([second.id]);
+    expect(next.hasMore).toBe(false);
+  });
+});
+
 describe('codeReviewRouter.get role-gated ids', () => {
   let ownerUser: User;
   let memberUser: User;

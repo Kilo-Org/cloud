@@ -5358,4 +5358,97 @@ describe('review list paging', () => {
     expect(firstPage.map(row => row.id)).toEqual(expectedOrder.slice(0, 2));
     expect(secondPage.map(row => row.id)).toEqual(expectedOrder.slice(2));
   });
+
+  it('pages tied creation times by cursor without duplicates or gaps', async () => {
+    const createdAt = '2026-03-04T05:06:07.123456Z';
+    const inserted: string[] = [];
+    for (const prNumber of [1, 2, 3, 4]) {
+      const [review] = await db
+        .insert(cloud_agent_code_reviews)
+        .values({
+          owned_by_user_id: testUser.id,
+          repo_full_name: REPO,
+          pr_number: prNumber,
+          pr_url: `https://github.com/${REPO}/pull/${prNumber}`,
+          pr_title: 'Test PR',
+          pr_author: 'octocat',
+          base_ref: 'main',
+          head_ref: 'feature/test',
+          head_sha: `sha-${crypto.randomUUID()}`,
+          created_at: createdAt,
+        })
+        .returning({ id: cloud_agent_code_reviews.id });
+      reviewIds.push(review.id);
+      inserted.push(review.id);
+    }
+
+    const expectedOrder = [...inserted].sort();
+    const owner = { type: 'user' as const, id: testUser.id, userId: testUser.id };
+    const first = await listCodeReviews({ owner, limit: 2, offset: 0 });
+    expect(first.map(row => row.id)).toEqual(expectedOrder.slice(0, 2));
+    const cursorRow = first[1];
+    if (!cursorRow) throw new Error('expected first page cursor row');
+
+    const second = await listCodeReviews({
+      owner,
+      limit: 2,
+      offset: 0,
+      cursor: { createdAt: cursorRow.created_at, id: cursorRow.id },
+    });
+    expect(second.map(row => row.id)).toEqual(expectedOrder.slice(2));
+    expect([...first, ...second].map(row => row.id)).toEqual(expectedOrder);
+  });
+
+  it('keeps microsecond precision across keyset cursor pages', async () => {
+    const timestamps = [
+      '2026-03-04T05:06:07.123457Z',
+      '2026-03-04T05:06:07.123456Z',
+      '2026-03-04T05:06:07.123455Z',
+    ];
+    const inserted: string[] = [];
+    for (const [index, createdAt] of timestamps.entries()) {
+      const [review] = await db
+        .insert(cloud_agent_code_reviews)
+        .values({
+          owned_by_user_id: testUser.id,
+          repo_full_name: REPO,
+          pr_number: index + 1,
+          pr_url: `https://github.com/${REPO}/pull/${index + 1}`,
+          pr_title: 'Test PR',
+          pr_author: 'octocat',
+          base_ref: 'main',
+          head_ref: 'feature/test',
+          head_sha: `sha-${crypto.randomUUID()}`,
+          created_at: createdAt,
+        })
+        .returning({ id: cloud_agent_code_reviews.id });
+      reviewIds.push(review.id);
+      inserted.push(review.id);
+    }
+
+    const owner = { type: 'user' as const, id: testUser.id, userId: testUser.id };
+    const first = await listCodeReviews({ owner, limit: 1, offset: 0 });
+    expect(first.map(row => row.id)).toEqual([inserted[0]]);
+    const firstRow = first[0];
+    if (!firstRow) throw new Error('expected first cursor row');
+    expect(firstRow.created_at).toContain('123457');
+
+    const second = await listCodeReviews({
+      owner,
+      limit: 1,
+      offset: 0,
+      cursor: { createdAt: firstRow.created_at, id: firstRow.id },
+    });
+    expect(second.map(row => row.id)).toEqual([inserted[1]]);
+    const secondRow = second[0];
+    if (!secondRow) throw new Error('expected second cursor row');
+
+    const third = await listCodeReviews({
+      owner,
+      limit: 1,
+      offset: 0,
+      cursor: { createdAt: secondRow.created_at, id: secondRow.id },
+    });
+    expect(third.map(row => row.id)).toEqual([inserted[2]]);
+  });
 });

@@ -8049,6 +8049,18 @@ export const cloud_agent_code_reviews = pgTable(
       .on(table.owned_by_user_id, table.created_at.desc().nullsFirst())
       .concurrently()
       .where(sql`${table.owned_by_user_id} IS NOT NULL`),
+    // Composite owner created_at indexes including the id tie-breaker used by
+    // `listCodeReviews` (`ORDER BY created_at DESC NULLS FIRST, id ASC`) and
+    // keyset cursor seeks, so tied creation timestamps order deterministically
+    // and a cursor page never repeats or drops a row.
+    index('idx_cloud_agent_code_reviews_org_created_at_id')
+      .on(table.owned_by_organization_id, table.created_at.desc().nullsFirst(), table.id)
+      .concurrently()
+      .where(sql`${table.owned_by_organization_id} IS NOT NULL`),
+    index('idx_cloud_agent_code_reviews_user_created_at_id')
+      .on(table.owned_by_user_id, table.created_at.desc().nullsFirst(), table.id)
+      .concurrently()
+      .where(sql`${table.owned_by_user_id} IS NOT NULL`),
     // Indexes for session and status lookups
     index('idx_cloud_agent_code_reviews_session_id').on(table.session_id),
     index('idx_cloud_agent_code_reviews_cli_session_id').on(table.cli_session_id),

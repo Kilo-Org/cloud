@@ -1,6 +1,8 @@
 /* eslint-disable max-lines -- one file for the review-list pagination builder and the mutation wiring suites */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type * as InfiniteRetentionModule from '@/lib/query/infinite-retention';
+
 import { i18n } from '@/i18n';
 import { reportAppError } from '@/lib/telemetry/app-error-reporting';
 import { setTelemetrySink, type TelemetryEvent } from '@/lib/telemetry/error-sink';
@@ -47,8 +49,21 @@ const refetchQueriesMock = vi.fn();
 const queryMock = vi.fn();
 const findQueryMock = vi.fn();
 const setOptionsMock = vi.fn();
+const reconcileFirstPageMock = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 const onlineManagerMock = vi.hoisted(() => ({ isOnline: vi.fn(() => true) }));
 const toastErrorMock = vi.fn();
+
+// One object for every `useQueryClient` call, so mutation assertions can name
+// the client the hook handed the reconcile.
+const queryClientMock = {
+  cancelQueries: cancelQueriesMock,
+  getQueryData: getQueryDataMock,
+  setQueryData: setQueryDataMock,
+  invalidateQueries: invalidateQueriesMock,
+  refetchQueries: refetchQueriesMock,
+  query: queryMock,
+  getQueryCache: () => ({ find: findQueryMock }),
+};
 
 let lastCapturedOptions: MutationOptions | null = null;
 
@@ -60,16 +75,13 @@ vi.mock('@tanstack/react-query', () => ({
   },
   useQuery: () => ({ data: undefined }),
   useInfiniteQuery: () => ({ data: undefined }),
-  useQueryClient: () => ({
-    cancelQueries: cancelQueriesMock,
-    getQueryData: getQueryDataMock,
-    setQueryData: setQueryDataMock,
-    invalidateQueries: invalidateQueriesMock,
-    refetchQueries: refetchQueriesMock,
-    query: queryMock,
-    getQueryCache: () => ({ find: findQueryMock }),
-  }),
+  useQueryClient: () => queryClientMock,
 }));
+
+vi.mock('@/lib/query/infinite-retention', async importOriginal => {
+  const actual = await importOriginal<typeof InfiniteRetentionModule>();
+  return { ...actual, reconcileFirstPage: reconcileFirstPageMock };
+});
 
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
@@ -182,6 +194,7 @@ beforeEach(() => {
   queryMock.mockReset();
   findQueryMock.mockReset();
   setOptionsMock.mockReset();
+  reconcileFirstPageMock.mockClear();
   onlineManagerMock.isOnline.mockReset();
   onlineManagerMock.isOnline.mockReturnValue(true);
   toastErrorMock.mockReset();
@@ -230,33 +243,40 @@ describe('useCancelReview wiring', () => {
     expect(thrown).toBeInstanceOf(Error);
     expect((thrown as Error).message).toBe('Already completed');
     expect(toastErrorMock).toHaveBeenCalledWith('Already completed');
+    expect(reconcileFirstPageMock).not.toHaveBeenCalled();
     expect(invalidateQueriesMock).not.toHaveBeenCalled();
   });
 
-  it('invalidates the review list and detail keys on real success', () => {
+  it('reconciles only page one of the exact list and invalidates the exact detail on real success', () => {
     const opts = getOptions('cancel');
     opts.onSuccess?.({ success: true, review: { id: 'r1' } }, { reviewId: 'r1' });
 
-    expect(invalidateQueriesMock).toHaveBeenCalledTimes(2);
-    expect(invalidateQueriesMock).toHaveBeenNthCalledWith(1, {
-      queryKey: buildReviewListQueryKey(createReviewTrpcStub(), 'personal'),
-    });
-    expect(invalidateQueriesMock).toHaveBeenNthCalledWith(2, {
+    expect(reconcileFirstPageMock).toHaveBeenCalledExactlyOnceWith(
+      queryClientMock,
+      buildReviewListQueryKey(createReviewTrpcStub(), 'personal'),
+      { exact: true }
+    );
+    expect(invalidateQueriesMock).toHaveBeenCalledExactlyOnceWith({
       queryKey: ['codeReviews', 'get', { reviewId: 'r1' }],
+      exact: true,
     });
     expect(toastErrorMock).not.toHaveBeenCalled();
   });
 
-  it('invalidates the organization list key for an organization scope', () => {
+  it('reconciles the organization list key for an organization scope', () => {
     const opts = getOptions('cancel', 'org_42');
     opts.onSuccess?.({ success: true, review: { id: 'r1' } }, { reviewId: 'r1' });
 
-    expect(invalidateQueriesMock).toHaveBeenNthCalledWith(1, {
-      queryKey: buildReviewListQueryKey(createReviewTrpcStub(), 'org_42'),
-    });
-    expect(invalidateQueriesMock).toHaveBeenNthCalledWith(1, {
-      queryKey: ['codeReviews', 'listForOrganization', { organizationId: 'org_42' }],
-    });
+    expect(reconcileFirstPageMock).toHaveBeenCalledExactlyOnceWith(
+      queryClientMock,
+      buildReviewListQueryKey(createReviewTrpcStub(), 'org_42'),
+      { exact: true }
+    );
+    expect(reconcileFirstPageMock).toHaveBeenCalledWith(
+      queryClientMock,
+      ['codeReviews', 'listForOrganization', { organizationId: 'org_42' }],
+      { exact: true }
+    );
   });
 });
 
@@ -297,19 +317,29 @@ describe('useRetriggerReview wiring', () => {
     expect(toastErrorMock).toHaveBeenCalledWith(
       i18n.t('codeReviewer.reviewDetail.retryNotStarted')
     );
-    expect(invalidateQueriesMock).toHaveBeenCalledTimes(2);
+    expect(reconcileFirstPageMock).toHaveBeenCalledExactlyOnceWith(
+      queryClientMock,
+      buildReviewListQueryKey(createReviewTrpcStub(), 'personal'),
+      { exact: true }
+    );
+    expect(invalidateQueriesMock).toHaveBeenCalledExactlyOnceWith({
+      queryKey: ['codeReviews', 'get', { reviewId: 'r2' }],
+      exact: true,
+    });
   });
 
-  it('invalidates the review list and detail keys on real success', () => {
+  it('reconciles page one of the exact list and invalidates the exact detail on real success', () => {
     const opts = getOptions('retrigger');
     opts.onSuccess?.({ success: true }, { reviewId: 'r2' });
 
-    expect(invalidateQueriesMock).toHaveBeenCalledTimes(2);
-    expect(invalidateQueriesMock).toHaveBeenNthCalledWith(1, {
-      queryKey: buildReviewListQueryKey(createReviewTrpcStub(), 'personal'),
-    });
-    expect(invalidateQueriesMock).toHaveBeenNthCalledWith(2, {
+    expect(reconcileFirstPageMock).toHaveBeenCalledExactlyOnceWith(
+      queryClientMock,
+      buildReviewListQueryKey(createReviewTrpcStub(), 'personal'),
+      { exact: true }
+    );
+    expect(invalidateQueriesMock).toHaveBeenCalledExactlyOnceWith({
       queryKey: ['codeReviews', 'get', { reviewId: 'r2' }],
+      exact: true,
     });
     expect(toastErrorMock).not.toHaveBeenCalled();
   });
@@ -420,17 +450,20 @@ describe('useCreateManualReview wiring', () => {
 
     expect((thrown as Error).message).toBe('Insufficient balance');
     expect(toastErrorMock).toHaveBeenCalledWith('Insufficient balance');
+    expect(reconcileFirstPageMock).not.toHaveBeenCalled();
     expect(invalidateQueriesMock).not.toHaveBeenCalled();
   });
 
-  it('invalidates the list key (no detail) on real success', () => {
+  it('reconciles only page one of the exact list (no detail) on real success', () => {
     const opts = getOptions('create', 'personal');
     opts.onSuccess?.({ reviewId: 'rev_abc123', outputMode: 'provider' }, undefined);
 
-    expect(invalidateQueriesMock).toHaveBeenCalledTimes(1);
-    expect(invalidateQueriesMock).toHaveBeenNthCalledWith(1, {
-      queryKey: buildReviewListQueryKey(createReviewTrpcStub(), 'personal'),
-    });
+    expect(reconcileFirstPageMock).toHaveBeenCalledExactlyOnceWith(
+      queryClientMock,
+      buildReviewListQueryKey(createReviewTrpcStub(), 'personal'),
+      { exact: true }
+    );
+    expect(invalidateQueriesMock).not.toHaveBeenCalled();
     expect(toastErrorMock).not.toHaveBeenCalled();
   });
 
@@ -447,14 +480,17 @@ describe('useCreateManualReview wiring', () => {
 });
 
 // ---------------------------------------------------------------------------
-// buildReviewListQueryOptions: offset pagination behind useReviewList
+// buildReviewListQueryOptions: keyset cursor pagination behind useReviewList
 // ---------------------------------------------------------------------------
+
+type ReviewCursor = { createdAt: string; id: string };
 
 type ReviewPage = {
   success: boolean;
   reviews: { id: string; status: string }[];
   total?: number;
   hasMore?: boolean;
+  nextCursor?: ReviewCursor;
   error?: string;
 };
 
@@ -482,15 +518,22 @@ function createReviewTrpcStub() {
   return stub as never;
 }
 
+function makeCursor(id: string): ReviewCursor {
+  return { createdAt: '2026-03-04T05:06:07.123456Z', id };
+}
+
 function makePage(count: number, hasMore = false, status = 'completed'): ReviewPage {
+  const reviews = Array.from({ length: count }, (_, index) => ({
+    id: `review-${index}`,
+    status,
+  }));
+  const lastReview = reviews.at(-1);
   return {
     success: true,
-    reviews: Array.from({ length: count }, (_, index) => ({
-      id: `review-${index}`,
-      status,
-    })),
+    reviews,
     total: count,
     hasMore,
+    ...(hasMore && lastReview ? { nextCursor: makeCursor(lastReview.id) } : {}),
   };
 }
 
@@ -504,21 +547,28 @@ function makePageWithIds(ids: string[], hasMore = false): ReviewPage {
 }
 
 // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
-function callQueryFn(options: ReviewListOptions, pageParam: number): Promise<ReviewPage> {
+function callQueryFn(
+  options: ReviewListOptions,
+  pageParam: ReviewCursor | null
+): Promise<ReviewPage> {
   const queryFn = options.queryFn as unknown as (context: {
-    pageParam: number;
+    pageParam: ReviewCursor | null;
   }) => Promise<ReviewPage>;
   return queryFn({ pageParam });
 }
 
 function readGetNextPageParam(
   options: ReviewListOptions
-): (lastPage: ReviewPage, pages: ReviewPage[], lastPageParam: number) => number | undefined {
+): (
+  lastPage: ReviewPage,
+  pages: ReviewPage[],
+  lastPageParam: ReviewCursor | null
+) => ReviewCursor | undefined {
   return options.getNextPageParam as unknown as (
     lastPage: ReviewPage,
     pages: ReviewPage[],
-    lastPageParam: number
-  ) => number | undefined;
+    lastPageParam: ReviewCursor | null
+  ) => ReviewCursor | undefined;
 }
 
 type ReviewProbeOptions = ReturnType<typeof buildReviewFirstPageQueryOptions>;
@@ -531,23 +581,26 @@ function readProbeRefetchInterval(
   }) => number | false;
 }
 
-describe('buildReviewListQueryOptions (offset pagination)', () => {
-  it('uses the listForUser key, starts at offset 0, and requests the first page', async () => {
+describe('buildReviewListQueryOptions (keyset cursor pagination)', () => {
+  it('uses the listForUser key, starts at null cursor, and skips the count', async () => {
     const options = buildReviewListQueryOptions(createReviewTrpcStub(), 'personal');
     listForUserQueryMock.mockResolvedValueOnce(makePage(1));
 
     expect(options.queryKey).toEqual(['codeReviews', 'listForUser']);
-    expect(options.initialPageParam).toBe(0);
+    expect(options.initialPageParam).toBeNull();
     expect(REVIEW_PAGE_SIZE).toBe(50);
 
-    await callQueryFn(options, 0);
+    await callQueryFn(options, null);
 
-    expect(listForUserQueryMock).toHaveBeenCalledWith({ limit: 50, offset: 0 });
+    expect(listForUserQueryMock).toHaveBeenCalledWith({ limit: 50, includeTotal: false });
+    expect(listForUserQueryMock.mock.calls[0]?.[0]).not.toHaveProperty('offset');
+    expect(listForUserQueryMock.mock.calls[0]?.[0]).not.toHaveProperty('cursor');
   });
 
-  it('uses the listForOrganization key and passes the requested offset through', async () => {
+  it('uses the listForOrganization key and forwards the cursor without an offset', async () => {
     const options = buildReviewListQueryOptions(createReviewTrpcStub(), 'org_42');
     listForOrganizationQueryMock.mockResolvedValueOnce(makePage(50));
+    const cursor = makeCursor('review-49');
 
     expect(options.queryKey).toEqual([
       'codeReviews',
@@ -555,22 +608,26 @@ describe('buildReviewListQueryOptions (offset pagination)', () => {
       { organizationId: 'org_42' },
     ]);
 
-    await callQueryFn(options, 50);
+    await callQueryFn(options, cursor);
 
     expect(listForOrganizationQueryMock).toHaveBeenCalledWith({
       organizationId: 'org_42',
       limit: 50,
-      offset: 50,
+      includeTotal: false,
+      cursor,
     });
+    expect(listForOrganizationQueryMock.mock.calls[0]?.[0]).not.toHaveProperty('offset');
   });
 
-  it('advances the offset by the loaded row count while hasMore is true', () => {
+  it('advances to the returned nextCursor while hasMore is true', () => {
     const options = buildReviewListQueryOptions(createReviewTrpcStub(), 'personal');
     const getNextPageParam = readGetNextPageParam(options);
     const page = makePage(50, true);
+    const cursor = makeCursor('review-49');
 
-    expect(getNextPageParam(page, [page], 0)).toBe(50);
-    expect(getNextPageParam(page, [page], 50)).toBe(100);
+    expect(page.nextCursor).toEqual(cursor);
+    expect(getNextPageParam(page, [page], null)).toEqual(cursor);
+    expect(getNextPageParam(page, [page], cursor)).toEqual(cursor);
   });
 
   it('stops forward paging at the retention bound instead of evicting the newest page', () => {
@@ -583,77 +640,85 @@ describe('buildReviewListQueryOptions (offset pagination)', () => {
     // The list is newest-first, so React Query's `maxPages` trim would drop the
     // front (newest) page. Refusing the next page keeps the newest page retained
     // and makes `mergeReviewFirstPage`'s page-one guard reachable forever.
-    expect(
-      getNextPageParam(page, atBound, (REVIEW_LIST_MAX_PAGES - 1) * REVIEW_PAGE_SIZE)
-    ).toBeUndefined();
-    expect(getNextPageParam(page, belowBound, (REVIEW_LIST_MAX_PAGES - 2) * REVIEW_PAGE_SIZE)).toBe(
-      (REVIEW_LIST_MAX_PAGES - 1) * REVIEW_PAGE_SIZE
-    );
+    expect(getNextPageParam(page, atBound, makeCursor('review-49'))).toBeUndefined();
+    expect(getNextPageParam(page, belowBound, makeCursor('review-49'))).toEqual(page.nextCursor);
   });
 
   it('stops pagination when hasMore is false or the page failed', () => {
     const options = buildReviewListQueryOptions(createReviewTrpcStub(), 'personal');
     const getNextPageParam = readGetNextPageParam(options);
 
-    expect(getNextPageParam(makePage(50, false), [], 0)).toBeUndefined();
-    expect(getNextPageParam({ success: false, reviews: [], error: 'boom' }, [], 0)).toBeUndefined();
+    expect(getNextPageParam(makePage(50, false), [], null)).toBeUndefined();
+    expect(
+      getNextPageParam({ success: false, reviews: [], error: 'boom' }, [], null)
+    ).toBeUndefined();
   });
 
   it('rejects a resolved failure page instead of treating it as an ordinary page', async () => {
     const options = buildReviewListQueryOptions(createReviewTrpcStub(), 'personal');
     listForUserQueryMock.mockResolvedValueOnce({ success: false, reviews: [], error: 'boom' });
 
-    await expect(callQueryFn(options, 0)).rejects.toThrow('boom');
+    await expect(callQueryFn(options, null)).rejects.toThrow('boom');
   });
 
-  it('rejects a resolved failure next page and retries the same offset', async () => {
+  it('rejects a resolved failure next page and retries the same cursor', async () => {
     const options = buildReviewListQueryOptions(createReviewTrpcStub(), 'personal');
     const getNextPageParam = readGetNextPageParam(options);
+    const cursor = makeCursor('review-49');
 
     const page1 = makePage(50, true);
     listForUserQueryMock.mockResolvedValueOnce(page1);
-    const loaded = await callQueryFn(options, 0);
+    const loaded = await callQueryFn(options, null);
     expect(loaded.reviews).toHaveLength(50);
 
     // A resolved `{ success: false }` payload must reject like a thrown error
     // so `isFetchNextPageError` fires; the already-loaded rows stay held.
     listForUserQueryMock.mockResolvedValueOnce({ success: false, reviews: [], error: 'boom' });
-    await expect(callQueryFn(options, 50)).rejects.toThrow('boom');
+    await expect(callQueryFn(options, cursor)).rejects.toThrow('boom');
     expect(loaded.reviews).toHaveLength(50);
-    expect(getNextPageParam(page1, [page1], 0)).toBe(50);
+    expect(getNextPageParam(page1, [page1], null)).toEqual(cursor);
 
-    // No page was appended, so retrying asks for the same offset again.
+    // No page was appended, so retrying asks for the same cursor again.
     const page2 = makePage(10, false);
     listForUserQueryMock.mockResolvedValueOnce(page2);
-    await expect(callQueryFn(options, 50)).resolves.toEqual(page2);
-    expect(listForUserQueryMock).toHaveBeenLastCalledWith({ limit: 50, offset: 50 });
+    await expect(callQueryFn(options, cursor)).resolves.toEqual(page2);
+    expect(listForUserQueryMock).toHaveBeenLastCalledWith({
+      limit: 50,
+      includeTotal: false,
+      cursor,
+    });
   });
 
-  it('keeps the loaded rows and retries the same offset after a failed next page', async () => {
+  it('keeps the loaded rows and retries the same cursor after a failed next page', async () => {
     const options = buildReviewListQueryOptions(createReviewTrpcStub(), 'personal');
     const getNextPageParam = readGetNextPageParam(options);
+    const cursor = makeCursor('review-49');
 
     const page1 = makePage(50, true);
     listForUserQueryMock.mockResolvedValueOnce(page1);
-    const loaded = await callQueryFn(options, 0);
+    const loaded = await callQueryFn(options, null);
 
     expect(loaded.reviews).toHaveLength(50);
-    expect(getNextPageParam(page1, [page1], 0)).toBe(50);
+    expect(getNextPageParam(page1, [page1], null)).toEqual(cursor);
 
     // The next page fails: the rows already loaded stay held and the retry
-    // policy asks for the same offset again instead of dropping or skipping.
+    // policy asks for the same cursor again instead of dropping or skipping.
     listForUserQueryMock.mockRejectedValueOnce(new Error('network down'));
-    await expect(callQueryFn(options, 50)).rejects.toThrow('network down');
+    await expect(callQueryFn(options, cursor)).rejects.toThrow('network down');
     expect(loaded.reviews).toHaveLength(50);
-    expect(getNextPageParam(page1, [page1], 0)).toBe(50);
+    expect(getNextPageParam(page1, [page1], null)).toEqual(cursor);
 
-    // Retrying the same offset resolves, and the terminal page stops paging.
+    // Retrying the same cursor resolves, and the terminal page stops paging.
     const page2 = makePage(10, false);
     listForUserQueryMock.mockResolvedValueOnce(page2);
-    await callQueryFn(options, 50);
+    await callQueryFn(options, cursor);
 
-    expect(listForUserQueryMock).toHaveBeenLastCalledWith({ limit: 50, offset: 50 });
-    expect(getNextPageParam(page2, [page1, page2], 50)).toBeUndefined();
+    expect(listForUserQueryMock).toHaveBeenLastCalledWith({
+      limit: 50,
+      includeTotal: false,
+      cursor,
+    });
+    expect(getNextPageParam(page2, [page1, page2], cursor)).toBeUndefined();
   });
 
   it('bounds retention with maxPages and keeps the poll off the infinite query', () => {
@@ -672,7 +737,10 @@ describe('buildReviewListQueryOptions (offset pagination)', () => {
 type ReviewListCacheParam = Parameters<typeof mergeReviewFirstPage>[0];
 type ReviewListPageParam = Parameters<typeof mergeReviewFirstPage>[1];
 
-function asListCache(pages: ReviewPage[], pageParams: number[]): NonNullable<ReviewListCacheParam> {
+function asListCache(
+  pages: ReviewPage[],
+  pageParams: (ReviewCursor | null)[]
+): NonNullable<ReviewListCacheParam> {
   return { pages, pageParams } as unknown as NonNullable<ReviewListCacheParam>;
 }
 
@@ -701,7 +769,7 @@ describe('buildReviewFirstPageQueryOptions (page-one probe)', () => {
     expect(options.queryKey.length).toBeGreaterThan(listKey.length);
   });
 
-  it('fetches offset 0 only, with the caller enabled flag and a zero staleTime', async () => {
+  it('fetches page one without a cursor, with the caller enabled flag and a zero staleTime', async () => {
     const trpc = createReviewTrpcStub();
     const options = buildReviewFirstPageQueryOptions(trpc, 'personal', { enabled: true });
 
@@ -715,7 +783,9 @@ describe('buildReviewFirstPageQueryOptions (page-one probe)', () => {
     await options.queryFn();
 
     expect(listForUserQueryMock).toHaveBeenCalledTimes(1);
-    expect(listForUserQueryMock).toHaveBeenCalledWith({ limit: 50, offset: 0 });
+    expect(listForUserQueryMock).toHaveBeenCalledWith({ limit: 50, includeTotal: false });
+    expect(listForUserQueryMock.mock.calls[0]?.[0]).not.toHaveProperty('offset');
+    expect(listForUserQueryMock.mock.calls[0]?.[0]).not.toHaveProperty('cursor');
   });
 
   it('polls page one every 5s only while that page holds a running review', () => {
@@ -835,16 +905,18 @@ describe('useReviewDetail polling', () => {
 });
 
 describe('mergeReviewFirstPage', () => {
+  const CURSOR_B = makeCursor('b');
+
   it('replaces page one and leaves pageParams and later pages untouched', () => {
     const oldFirst = makePage(2, true);
     const oldSecond = makePage(2, false);
     const fresh = makePage(3, true);
-    const existing = asListCache([oldFirst, oldSecond], [0, 2]);
+    const existing = asListCache([oldFirst, oldSecond], [null, CURSOR_B]);
 
     const merged = mergeReviewFirstPage(existing, asReviewPage(fresh));
 
     expect(merged?.pages).toEqual([fresh, oldSecond]);
-    expect(merged?.pageParams).toEqual([0, 2]);
+    expect(merged?.pageParams).toEqual([null, CURSOR_B]);
   });
 
   it('returns the existing cache unchanged when it has no pages', () => {
@@ -853,19 +925,22 @@ describe('mergeReviewFirstPage', () => {
     expect(mergeReviewFirstPage(existing, asReviewPage(makePage(1)))).toBe(existing);
   });
 
-  it('leaves the list untouched when the cache does not start at offset 0', () => {
+  it('leaves the list untouched when the cache does not start at the initial cursor', () => {
     // `buildReviewListQueryOptions` caps forward paging so page one is never
     // evicted from the front; the guard is the defensive no-op for any cache
-    // whose head is not offset 0.
+    // whose head is not the initial page param.
     const retainedFirst = makePage(2, true, 'running');
     const retainedSecond = makePage(2, false);
-    const existing = asListCache([retainedFirst, retainedSecond], [50, 100]);
+    const existing = asListCache(
+      [retainedFirst, retainedSecond],
+      [makeCursor('a'), makeCursor('c')]
+    );
 
     expect(mergeReviewFirstPage(existing, asReviewPage(makePage(3, true)))).toBe(existing);
   });
 
   it('leaves the list untouched when the probe page is not successful', () => {
-    const existing = asListCache([makePage(1)], [0]);
+    const existing = asListCache([makePage(1)], [null]);
 
     expect(
       mergeReviewFirstPage(existing, asReviewPage({ success: false, reviews: [], error: 'boom' }))
@@ -879,10 +954,12 @@ describe('mergeReviewFirstPage', () => {
 });
 
 describe('selectReviewFirstPageAction', () => {
+  const CURSOR_B = makeCursor('b');
+
   it('merges when the fresh page one holds the same rows in the same order', () => {
     const existing = asListCache(
       [makePageWithIds(['a', 'b'], true), makePageWithIds(['c'])],
-      [0, 2]
+      [null, CURSOR_B]
     );
 
     expect(
@@ -891,13 +968,12 @@ describe('selectReviewFirstPageAction', () => {
   });
 
   it('refetches the retained pages when a review added at the top shifts the boundary', () => {
-    // `created_at desc`: page one is [a, b] and page two starts at offset 2. A
-    // new review at the top makes page one [new, a], so the retained page two
-    // (offset 2) now starts at the row that was page one's last entry — merging
-    // would skip the row that moved across the boundary.
+    // `created_at desc`: page one is [a, b] and page two carries the cursor
+    // anchored at b. A new review at the top makes page one [new, a], so
+    // merging would leave page two anchored at the old boundary and skip b.
     const existing = asListCache(
       [makePageWithIds(['a', 'b'], true), makePageWithIds(['c'])],
-      [0, 2]
+      [null, CURSOR_B]
     );
 
     expect(
@@ -908,7 +984,7 @@ describe('selectReviewFirstPageAction', () => {
   it('merges when only one page is retained, whatever the probe holds', () => {
     // No later page to desync: the next page param is recomputed from the new
     // page one.
-    const existing = asListCache([makePageWithIds(['a', 'b'], true)], [0]);
+    const existing = asListCache([makePageWithIds(['a', 'b'], true)], [null]);
 
     expect(
       selectReviewFirstPageAction(existing, asReviewPage(makePageWithIds(['new', 'a'], true)))
@@ -919,7 +995,7 @@ describe('selectReviewFirstPageAction', () => {
     expect(selectReviewFirstPageAction(undefined, asReviewPage(makePage(1)))).toBe('merge');
     expect(
       selectReviewFirstPageAction(
-        asListCache([makePage(1), makePage(1)], [0, 1]),
+        asListCache([makePage(1), makePage(1)], [null, CURSOR_B]),
         asReviewPage({ success: false, reviews: [], error: 'boom' })
       )
     ).toBe('merge');
@@ -928,6 +1004,8 @@ describe('selectReviewFirstPageAction', () => {
 
 describe('reconcileReviewListFirstPage', () => {
   const LIST_KEY = ['codeReviews', 'listForUser'];
+  const CURSOR_B = makeCursor('b');
+  const CURSOR_C = makeCursor('c');
   const fakeQuery = {
     options: { queryKey: LIST_KEY, marker: 'previous-options' },
     state: { fetchStatus: 'idle' },
@@ -947,10 +1025,10 @@ describe('reconcileReviewListFirstPage', () => {
     } as unknown as Parameters<typeof reconcileReviewListFirstPage>[0];
   }
 
-  it('fetches only offset 0 and merges page one when the boundary is unchanged', async () => {
+  it('fetches only page one and merges when the boundary is unchanged', async () => {
     const first = makePageWithIds(['a', 'b'], true);
     const second = makePageWithIds(['c']);
-    const existing = asListCache([first, second], [0, 2]);
+    const existing = asListCache([first, second], [null, CURSOR_B]);
     const fresh = asReviewPage({ ...makePageWithIds(['a', 'b'], true), total: 99 });
     getQueryDataMock.mockReturnValue(existing);
     listForUserQueryMock.mockResolvedValueOnce(fresh);
@@ -964,17 +1042,20 @@ describe('reconcileReviewListFirstPage', () => {
     await reconcileReviewListFirstPage(queryClientStub(), LIST_KEY, 'personal');
 
     expect(listForUserQueryMock).toHaveBeenCalledTimes(1);
-    expect(listForUserQueryMock).toHaveBeenCalledWith({ limit: REVIEW_PAGE_SIZE, offset: 0 });
+    expect(listForUserQueryMock).toHaveBeenCalledWith({
+      limit: REVIEW_PAGE_SIZE,
+      includeTotal: false,
+    });
     expect(refetchQueriesMock).not.toHaveBeenCalled();
     expect(captured.updated?.pages[0]).toBe(fresh);
     expect(captured.updated?.pages).toEqual([fresh, second]);
-    expect(captured.updated?.pageParams).toEqual([0, 2]);
+    expect(captured.updated?.pageParams).toEqual([null, CURSOR_B]);
   });
 
   it('refetches the exact active list query when the page-one boundary shifted', async () => {
     const existing = asListCache(
       [makePageWithIds(['a', 'b'], true), makePageWithIds(['c'])],
-      [0, 2]
+      [null, CURSOR_B]
     );
     getQueryDataMock.mockReturnValue(existing);
     listForUserQueryMock.mockResolvedValueOnce(makePageWithIds(['new', 'a'], true));
@@ -988,8 +1069,8 @@ describe('reconcileReviewListFirstPage', () => {
   it('refetches the exact active list query with zero or one retained page', async () => {
     const cases = [
       undefined,
-      asListCache([makePageWithIds(['a'])], [0]),
-      asListCache([makePageWithIds(['a', 'b']), makePageWithIds(['c'])], [50, 100]),
+      asListCache([makePageWithIds(['a'])], [null]),
+      asListCache([makePageWithIds(['a', 'b']), makePageWithIds(['c'])], [CURSOR_B, CURSOR_C]),
     ];
     for (const existing of cases) {
       refetchQueriesMock.mockReset();
@@ -1007,7 +1088,7 @@ describe('reconcileReviewListFirstPage', () => {
   it('publishes a network failure on the list query while keeping the cached pages', async () => {
     const existing = asListCache(
       [makePageWithIds(['a', 'b'], true), makePageWithIds(['c'])],
-      [0, 2]
+      [null, CURSOR_B]
     );
     getQueryDataMock.mockReturnValue(existing);
     listForUserQueryMock.mockRejectedValueOnce(new Error('network down'));
@@ -1035,7 +1116,7 @@ describe('reconcileReviewListFirstPage', () => {
   it('publishes a reported page failure on the list query while keeping the cached pages', async () => {
     const existing = asListCache(
       [makePageWithIds(['a', 'b'], true), makePageWithIds(['c'])],
-      [0, 2]
+      [null, CURSOR_B]
     );
     getQueryDataMock.mockReturnValue(existing);
     listForUserQueryMock.mockResolvedValueOnce({ success: false, reviews: [], error: 'boom' });
@@ -1054,7 +1135,7 @@ describe('reconcileReviewListFirstPage', () => {
   it('routes an offline refresh through the list query so React Query holds it paused', async () => {
     const existing = asListCache(
       [makePageWithIds(['a', 'b'], true), makePageWithIds(['c'])],
-      [0, 2]
+      [null, CURSOR_B]
     );
     getQueryDataMock.mockReturnValue(existing);
     onlineManagerMock.isOnline.mockReturnValueOnce(false);
@@ -1072,7 +1153,7 @@ describe('reconcileReviewListFirstPage', () => {
   it('ignores a superseded attempt when refreshes overlap', async () => {
     const existing = asListCache(
       [makePageWithIds(['a', 'b'], true), makePageWithIds(['c'])],
-      [0, 2]
+      [null, CURSOR_B]
     );
     const older = Promise.withResolvers<ReviewPage>();
     const newer = Promise.withResolvers<ReviewPage>();
@@ -1104,11 +1185,11 @@ describe('reconcileReviewListFirstPage', () => {
   it('does not overwrite a newer cache write such as a page-one probe merge', async () => {
     const existing = asListCache(
       [makePageWithIds(['a', 'b'], true), makePageWithIds(['c'])],
-      [0, 2]
+      [null, CURSOR_B]
     );
     const probeMerged = asListCache(
       [makePageWithIds(['a', 'b'], true), makePageWithIds(['c'])],
-      [0, 2]
+      [null, CURSOR_B]
     );
     const fresh = asReviewPage(makePageWithIds(['a', 'b'], true));
     getQueryDataMock.mockReturnValueOnce(existing).mockReturnValue(probeMerged);
@@ -1123,11 +1204,11 @@ describe('reconcileReviewListFirstPage', () => {
   it('publishes a network refusal even when a newer cache write landed during the fetch', async () => {
     const existing = asListCache(
       [makePageWithIds(['a', 'b'], true), makePageWithIds(['c'])],
-      [0, 2]
+      [null, CURSOR_B]
     );
     const probeMerged = asListCache(
       [makePageWithIds(['a', 'b'], true), makePageWithIds(['c'])],
-      [0, 2]
+      [null, CURSOR_B]
     );
     const refusal = new Error('UNAUTHORIZED');
     const pending = Promise.withResolvers<ReviewPage>();
@@ -1150,11 +1231,11 @@ describe('reconcileReviewListFirstPage', () => {
   it('publishes a reported page refusal even when a newer cache write landed during the fetch', async () => {
     const existing = asListCache(
       [makePageWithIds(['a', 'b'], true), makePageWithIds(['c'])],
-      [0, 2]
+      [null, CURSOR_B]
     );
     const probeMerged = asListCache(
       [makePageWithIds(['a', 'b'], true), makePageWithIds(['c'])],
-      [0, 2]
+      [null, CURSOR_B]
     );
     const pending = Promise.withResolvers<ReviewPage>();
     getQueryDataMock.mockReturnValueOnce(existing).mockReturnValue(probeMerged);

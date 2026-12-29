@@ -78,12 +78,26 @@ export const UpdateReviewStatusParamsSchema = z.object({
 });
 
 /**
+ * Keyset cursor for the owner-scoped review list. `createdAt` stays an opaque
+ * string so PostgreSQL microsecond timestamps round-trip without the
+ * millisecond truncation a JavaScript Date would impose; `id` is the
+ * tie-breaker for rows that share a creation time.
+ */
+export const CodeReviewListCursorSchema = z.object({
+  createdAt: z.string().min(1),
+  id: z.string().uuid(),
+});
+export type CodeReviewListCursor = z.infer<typeof CodeReviewListCursorSchema>;
+
+/**
  * List reviews params schema
  */
 export const ListReviewsParamsSchema = z.object({
   owner: OwnerSchema,
   limit: z.number().int().min(1).max(MAX_LIST_LIMIT).default(DEFAULT_LIST_LIMIT),
   offset: z.number().int().min(0).default(DEFAULT_LIST_OFFSET),
+  cursor: CodeReviewListCursorSchema.optional(),
+  includeTotal: z.boolean().optional(),
   status: CodeReviewStatusSchema.optional(),
   repoFullName: z.string().optional(),
   platform: CodeReviewPlatformSchema.optional(),
@@ -93,6 +107,8 @@ export const ListCodeReviewsInputSchema = z.object({
   organizationId: z.string().uuid(),
   limit: z.number().int().min(1).max(MAX_LIST_LIMIT).default(DEFAULT_LIST_LIMIT).optional(),
   offset: z.number().int().min(0).default(DEFAULT_LIST_OFFSET).optional(),
+  cursor: CodeReviewListCursorSchema.optional(),
+  includeTotal: z.boolean().optional(),
   status: CodeReviewStatusSchema.optional(),
   repoFullName: z.string().optional(),
   platform: CodeReviewPlatformSchema.optional(),
@@ -101,6 +117,8 @@ export const ListCodeReviewsInputSchema = z.object({
 export const ListCodeReviewsForUserInputSchema = z.object({
   limit: z.number().int().min(1).max(MAX_LIST_LIMIT).default(DEFAULT_LIST_LIMIT).optional(),
   offset: z.number().int().min(0).default(DEFAULT_LIST_OFFSET).optional(),
+  cursor: CodeReviewListCursorSchema.optional(),
+  includeTotal: z.boolean().optional(),
   status: CodeReviewStatusSchema.optional(),
   repoFullName: z.string().optional(),
   platform: CodeReviewPlatformSchema.optional(),

@@ -289,28 +289,53 @@ export const codeReviewRouter = createTRPCRouter({
 
         const limit = fullInput.limit ?? DEFAULT_LIST_LIMIT;
         const offset = fullInput.offset ?? DEFAULT_LIST_OFFSET;
+        const cursor = fullInput.cursor;
+        const includeTotal = fullInput.includeTotal ?? cursor === undefined;
+        const shouldCount = includeTotal && cursor === undefined;
 
-        const [reviews, total] = await withControlPlaneReadBudget({
+        const { rows, total } = await withControlPlaneReadBudget({
           clock: ctx,
           message: CODE_REVIEWS_UNAVAILABLE_MESSAGE,
-          read: () =>
-            Promise.all([
-              listCodeReviews({
-                owner,
-                limit,
-                offset,
-                status: fullInput.status,
-                repoFullName: fullInput.repoFullName,
-                platform: fullInput.platform,
-              }),
-              countCodeReviews({
-                owner,
-                status: fullInput.status,
-                repoFullName: fullInput.repoFullName,
-                platform: fullInput.platform,
-              }),
-            ]),
+          read: async () => {
+            if (shouldCount) {
+              const [rows, total] = await Promise.all([
+                listCodeReviews({
+                  owner,
+                  limit,
+                  offset,
+                  status: fullInput.status,
+                  repoFullName: fullInput.repoFullName,
+                  platform: fullInput.platform,
+                }),
+                countCodeReviews({
+                  owner,
+                  status: fullInput.status,
+                  repoFullName: fullInput.repoFullName,
+                  platform: fullInput.platform,
+                }),
+              ]);
+              return { rows, total };
+            }
+            const rows = await listCodeReviews({
+              owner,
+              limit: limit + 1,
+              offset,
+              cursor,
+              status: fullInput.status,
+              repoFullName: fullInput.repoFullName,
+              platform: fullInput.platform,
+            });
+            return { rows, total: undefined };
+          },
         });
+
+        const pageRows = shouldCount ? rows : rows.slice(0, limit);
+        const hasMore = shouldCount ? offset + pageRows.length < (total ?? 0) : rows.length > limit;
+        const lastReview = pageRows.at(-1);
+        const nextCursor =
+          !shouldCount && hasMore && lastReview
+            ? { createdAt: lastReview.created_at, id: lastReview.id }
+            : undefined;
 
         // Role-gated DTO: raw ledger/transaction identifiers are admin+ only.
         // Per-field decision:
@@ -325,8 +350,8 @@ export const codeReviewRouter = createTRPCRouter({
         const callerRole = await ensureOrganizationAccess(ctx, fullInput.organizationId);
         const canSeeRawIds = callerRole === 'owner' || callerRole === 'admin';
         const visibleReviews = canSeeRawIds
-          ? reviews
-          : reviews.map(review => ({
+          ? pageRows
+          : pageRows.map(review => ({
               ...review,
               session_id: null,
               cli_session_id: null,
@@ -334,10 +359,16 @@ export const codeReviewRouter = createTRPCRouter({
               check_run_id: null,
             }));
 
-        const response = {
+        const response: {
+          reviews: typeof visibleReviews;
+          total?: number;
+          hasMore: boolean;
+          nextCursor?: { createdAt: string; id: string };
+        } = {
           reviews: visibleReviews,
-          total,
-          hasMore: offset + reviews.length < total,
+          ...(total === undefined ? {} : { total }),
+          hasMore,
+          ...(nextCursor === undefined ? {} : { nextCursor }),
         };
 
         return successResult(response);
@@ -366,36 +397,68 @@ export const codeReviewRouter = createTRPCRouter({
 
       const limit = input.limit ?? DEFAULT_LIST_LIMIT;
       const offset = input.offset ?? DEFAULT_LIST_OFFSET;
+      const cursor = input.cursor;
+      const includeTotal = input.includeTotal ?? cursor === undefined;
+      const shouldCount = includeTotal && cursor === undefined;
 
       try {
-        // Both reads are unbounded lists/counts over one owner, so a slow
-        // database would hold the whole procedure open until its budget fired.
-        const [reviews, total] = await withControlPlaneReadBudget({
+        // Owner-wide list/count reads are bounded by the procedure budget.
+        // Keyset callers and no-total callers skip the count and request one
+        // extra row to derive `hasMore` and `nextCursor` from the page itself.
+        const { rows, total } = await withControlPlaneReadBudget({
           clock: ctx,
           message: CODE_REVIEWS_UNAVAILABLE_MESSAGE,
-          read: () =>
-            Promise.all([
-              listCodeReviews({
-                owner,
-                limit,
-                offset,
-                status: input.status,
-                repoFullName: input.repoFullName,
-                platform: input.platform,
-              }),
-              countCodeReviews({
-                owner,
-                status: input.status,
-                repoFullName: input.repoFullName,
-                platform: input.platform,
-              }),
-            ]),
+          read: async () => {
+            if (shouldCount) {
+              const [rows, total] = await Promise.all([
+                listCodeReviews({
+                  owner,
+                  limit,
+                  offset,
+                  status: input.status,
+                  repoFullName: input.repoFullName,
+                  platform: input.platform,
+                }),
+                countCodeReviews({
+                  owner,
+                  status: input.status,
+                  repoFullName: input.repoFullName,
+                  platform: input.platform,
+                }),
+              ]);
+              return { rows, total };
+            }
+            const rows = await listCodeReviews({
+              owner,
+              limit: limit + 1,
+              offset,
+              cursor,
+              status: input.status,
+              repoFullName: input.repoFullName,
+              platform: input.platform,
+            });
+            return { rows, total: undefined };
+          },
         });
 
-        const response = {
-          reviews,
-          total,
-          hasMore: offset + reviews.length < total,
+        const pageRows = shouldCount ? rows : rows.slice(0, limit);
+        const hasMore = shouldCount ? offset + pageRows.length < (total ?? 0) : rows.length > limit;
+        const lastReview = pageRows.at(-1);
+        const nextCursor =
+          !shouldCount && hasMore && lastReview
+            ? { createdAt: lastReview.created_at, id: lastReview.id }
+            : undefined;
+
+        const response: {
+          reviews: typeof pageRows;
+          total?: number;
+          hasMore: boolean;
+          nextCursor?: { createdAt: string; id: string };
+        } = {
+          reviews: pageRows,
+          ...(total === undefined ? {} : { total }),
+          hasMore,
+          ...(nextCursor === undefined ? {} : { nextCursor }),
         };
 
         return successResult(response);

@@ -72,17 +72,13 @@ describe('formatMicrodollars', () => {
   beforeEach(() => {
     formatCtorCount = 0;
     clearMicrodollarFormatterCache();
-    Intl.NumberFormat = function (
-      locale?: Intl.LocalesArgument,
-      options?: Intl.NumberFormatOptions
-    ) {
+    jest.spyOn(Intl, 'NumberFormat').mockImplementation((locale, options) => {
       formatCtorCount++;
       return new OriginalNumberFormat(locale, options);
-    } as unknown as typeof Intl.NumberFormat;
+    });
   });
 
   afterEach(() => {
-    Intl.NumberFormat = OriginalNumberFormat;
     jest.restoreAllMocks();
   });
 

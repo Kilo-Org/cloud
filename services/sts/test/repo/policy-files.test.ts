@@ -220,9 +220,30 @@ describe('policy files', () => {
     for (const name of reader.localOnlySecrets ?? []) {
       expect(secrets[name]).toMatchObject({ source: 'own', value: 'drift' });
       expect(checkProductionWriteTarget([reader], path, name).ok).toBe(false);
-      expect(checkProductionWriteTarget([reader, owner], path, name).ok).toBe(false);
+      expect(checkProductionWriteTarget([reader, owner], path, name).ok).toBe(true);
       expect(checkZeroPolicyRefs([reader], path, name).ok).toBe(false);
       expect(checkZeroPolicyRefs([reader, owner], path, name).ok).toBe(false);
+    }
+  });
+
+  it('keeps the bouncer provider keys rotatable through Secret CRUD after the owner stopped declaring them', () => {
+    const reader = policyIndex.get('production', 'ci-infra-private-drift');
+    const owner = policyIndex.get('production', 'ci-infra-bouncer-drift');
+    if (!reader || !owner) throw new Error('missing private drift policies');
+    const path = '/ci/ci-infra-bouncer-drift';
+    for (const name of [
+      'BOUNCER_INFRA_AXIOM_TOKEN',
+      'BOUNCER_INFRA_INFISICAL_TOKEN',
+      'BOUNCER_INFRA_STRIPE_KEY',
+      'BOUNCER_INFRA_SUPABASE_TOKEN',
+    ]) {
+      expect(reader.localOnlySecrets).toContain(name);
+      expect(owner.secrets).not.toContain(name);
+      expect(checkProductionWriteTarget([reader, owner], path, name)).toEqual({ ok: true });
+      expect(
+        checkProductionWriteTarget(policyIndex.forEnvironment('production'), path, name)
+      ).toEqual({ ok: true });
+      expect(checkProductionWriteTarget([reader], path, name).ok).toBe(false);
     }
   });
 

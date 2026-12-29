@@ -1050,7 +1050,6 @@ Infrastructure plan and daily drift jobs (STS environment `production` only, on 
 | `ci-infra-bouncer-apply` | `Kilo-Org/infra` | `infra-apply.yml` | `production-infra-apply` | `workflow_dispatch` | read-only | `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_INFISICAL_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY`, `BOUNCER_INFRA_SUPABASE_TOKEN` (own `/ci` folder only) |
 | `ci-infra-bouncer-drift` | `Kilo-Org/bouncer` | `watch-image-pins.yml` | `infra-drift` | `schedule` | none | `KWF_SLACK_ALERT_WEBHOOK_URL` |
 | `ci-infra-cloud-drift` | `Kilo-Org/infra` | `infra-drift.yml` | `production` | `schedule` | read-only | none |
-
 | `ci-infra-private-drift` | `Kilo-Org/infra` | `infra-drift.yml` | `infra-drift` | `schedule` | read-only | `KWF_SLACK_ALERT_WEBHOOK_URL`; `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_INFISICAL_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY`, `BOUNCER_INFRA_SUPABASE_TOKEN`. The four provider keys come only from `/ci/ci-infra-bouncer-drift`. |
 | `ci-kwf-infra-drift` | `Kilo-Org/kilo-workflow` | `infra-drift.yml` | `production` | `schedule`, `workflow_dispatch` | none | `KWF_SLACK_ALERT_WEBHOOK_URL` |
 

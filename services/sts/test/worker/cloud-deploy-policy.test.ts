@@ -1109,6 +1109,20 @@ describe('Bouncer deployment policy', () => {
       expect(() =>
         load({ permissionGroups: [...grant.permissionGroups, 'workersScriptsWrite'] })
       ).toThrow(/read-only Bouncer plan/);
+      const ownerExtra = {
+        ...owner,
+        dynamic: owner.dynamic.map((entry, index) => {
+          if (index !== 0 || entry.grant !== 'cloudflare-deploy') return entry;
+          return {
+            ...entry,
+            intendedScripts: [...entry.intendedScripts, 'extra'],
+            scriptTags: { ...entry.scriptTags, extra: 'a'.repeat(32) },
+          };
+        }),
+      };
+      expect(() =>
+        loadPolicyDocuments({ 'ci-deploy-bouncer.yaml': ownerExtra, [file]: plan }, { lazy })
+      ).toThrow(/must read ci-deploy-bouncer's extra tag/);
     }
   );
 

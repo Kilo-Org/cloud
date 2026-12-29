@@ -45,6 +45,9 @@ import { bindSignupJa4Cookie } from './signup/ja4';
 import { switchAccountFor } from './switch-account';
 import type { BrowserSession } from './store';
 
+export const CLI_ORG_INVALID_SSO_DESCRIPTION =
+  'organization SSO is misconfigured; ask an organization admin to verify the organization has one active SSO connection and a verified domain';
+
 /** The browser session the request's cookie names, or null. */
 export async function requestSession(
   request: Request,
@@ -292,7 +295,12 @@ async function cliOrgHandoffWork(
             })
           );
     if (preflight.kind === 'not_member') return refused;
-    if (preflight.kind === 'invalid_sso') return { status: 'refused', error: 'server_error' };
+    if (preflight.kind === 'invalid_sso')
+      return {
+        status: 'refused',
+        error: 'server_error',
+        description: CLI_ORG_INVALID_SSO_DESCRIPTION,
+      };
     if (resumed && (preflight.kind !== 'eligible' || !preflight.hasSelectedProof)) return refused;
     const requested = `${url.pathname}${url.search}`;
     if (preflight.kind === 'anonymous' || needsStepUp(pending, preflight.session)) {

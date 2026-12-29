@@ -430,6 +430,7 @@ export type HandoffResult =
   | {
       status: 'refused';
       error: 'access_denied' | 'temporarily_unavailable' | 'server_error' | PromptNoneError;
+      description?: string;
     }
   /** The hand-off needs the user: its response (a sign-in or consent page) goes back as is. */
   | { status: 'interaction'; response: Response };
@@ -1286,20 +1287,22 @@ async function authorize(
       | PromptNoneError
       | 'temporarily_unavailable'
       | 'server_error'
-      | 'unmet_authentication_requirements'
+      | 'unmet_authentication_requirements',
+    description?: string
   ): Response => {
-    const description =
-      error === 'temporarily_unavailable'
+    const resolved =
+      description ??
+      (error === 'temporarily_unavailable'
         ? 'the authorization service is temporarily unavailable'
         : error === 'server_error'
           ? 'the authorization could not be completed'
           : error === 'unmet_authentication_requirements'
             ? 'the sign-in does not reach the requested authentication level'
-            : 'the authorization needs the user';
+            : 'the authorization needs the user');
     if (client.kind !== 'third_party' || isPreregisteredThirdPartyClientId(client.clientId)) {
-      return fail(error, description);
+      return fail(error, resolved);
     }
-    return refuse(error, description);
+    return refuse(error, resolved);
   };
 
   // OIDC Core 3.1.2.1 `id_token_hint`: the ID Token this request issues must name the hinted user
@@ -1443,11 +1446,11 @@ async function authorize(
       oidc?.promptNone &&
       (decision.error === 'temporarily_unavailable' || decision.error === 'server_error')
     ) {
-      return promptNoneFail(decision.error);
+      return promptNoneFail(decision.error, decision.description);
     }
     return cliOrgPermissionPolicy && decision.error === 'access_denied'
       ? cannotAuthorize()
-      : refuse(decision.error, 'the authorization could not be completed');
+      : refuse(decision.error, decision.description ?? 'the authorization could not be completed');
   }
   const { approval } = decision;
   if (

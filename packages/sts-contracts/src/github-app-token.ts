@@ -513,17 +513,25 @@ export function hasSecurityReviewPermission(
  * on every installation token and rejects `metadata: write`, so the read level is the only one
  * that name may carry.
  */
-export const GithubAppPermissionMapSchema = z
+const GithubAppTokenPermissionMetadataBaseSchema = z
   .partialRecord(z.enum(GITHUB_APP_PERMISSION_NAMES), z.enum(GITHUB_APP_PERMISSION_LEVELS))
   .refine(permissions => Object.keys(permissions).length > 0, {
     message: 'at least one permission',
   })
-  .refine(permissions => Object.keys(permissions).length <= 32, {
-    message: 'at most 32 permissions',
-  })
   .refine(permissions => permissions.metadata !== 'write', {
     message: 'metadata is read-only',
   });
+
+export const GithubAppPermissionMapSchema = GithubAppTokenPermissionMetadataBaseSchema.refine(
+  permissions => Object.keys(permissions).length <= 32,
+  { message: 'at most 32 permissions' }
+);
+
+/**
+ * Permission metadata persisted or returned by GitHub for an installation token. Unlike a request
+ * map, it may carry GitHub's implicit `metadata: read` in addition to the 32 requested permissions.
+ */
+export const GithubAppTokenPermissionMetadataSchema = GithubAppTokenPermissionMetadataBaseSchema;
 
 /**
  * The mint body: nothing, so the policy's whole grant is used, or a subset of it. A repository or

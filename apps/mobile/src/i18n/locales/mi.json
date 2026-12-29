@@ -3607,6 +3607,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Tō ake kī API"
         }
+      },
+      "emptyFilteredTitle": "Kāore he takahanga e hāngai ana",
+      "emptyFilteredDescription": "Whakamātauria he rapu, he tātari rānei kē.",
+      "filters": {
+        "searchPlaceholder": "Rapua te pūkete arotake",
+        "button": "Tātari",
+        "buttonWithCount": "Tātari ({{value}})",
+        "title": "Tātari i te pūkete arotake",
+        "actionsLabel": "Ngā mahi",
+        "actorEmailLabel": "Īmēra o te kaiwhakaari",
+        "actorEmailChip": "Kaiwhakaari: {{email}}",
+        "invalidActorEmail": "Whakaurua he wāhitau īmēra whaimana hei tātari mā te kaiwhakaari.",
+        "dateRangeLabel": "Awhe rā",
+        "startDateLabel": "Rā tīmatanga",
+        "endDateLabel": "Rā mutunga",
+        "startDateChip": "Mai i {{date}}",
+        "endDateChip": "Tae atu ki {{date}}",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "He rā kē",
+        "clearDate": "Mukua {{field}}",
+        "clearDateLabel": "Mukua te rā",
+        "invalidDateRange": "Me noho te rā tīmatanga i mua i te rā mutunga, i taua rā rānei.",
+        "activeFilters": "Ngā tātari arotake e hohe ana",
+        "removeFilter": "Tangohia te tātari {{filter}}"
       }
     },
     "billing": {

@@ -3871,6 +3871,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "استخدام مفتاحك الخاص"
         }
+      },
+      "emptyFilteredTitle": "لا توجد أحداث مطابقة",
+      "emptyFilteredDescription": "جرّب بحثًا أو عامل تصفية مختلفًا.",
+      "filters": {
+        "searchPlaceholder": "البحث في سجل التدقيق",
+        "button": "عوامل التصفية",
+        "buttonWithCount": "عوامل التصفية ({{value}})",
+        "title": "تصفية سجل التدقيق",
+        "actionsLabel": "الإجراءات",
+        "actorEmailLabel": "البريد الإلكتروني للفاعل",
+        "actorEmailChip": "الفاعل: {{email}}",
+        "invalidActorEmail": "أدخل عنوان بريد إلكتروني صالحًا للتصفية حسب الفاعل.",
+        "dateRangeLabel": "نطاق التاريخ",
+        "startDateLabel": "تاريخ البدء",
+        "endDateLabel": "تاريخ الانتهاء",
+        "startDateChip": "من {{date}}",
+        "endDateChip": "حتى {{date}}",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "أي تاريخ",
+        "clearDate": "مسح {{field}}",
+        "clearDateLabel": "مسح التاريخ",
+        "invalidDateRange": "يجب أن يكون تاريخ البدء مساويًا لتاريخ الانتهاء أو قبله.",
+        "activeFilters": "عوامل تصفية التدقيق النشطة",
+        "removeFilter": "إزالة عامل التصفية {{filter}}"
       }
     },
     "billing": {

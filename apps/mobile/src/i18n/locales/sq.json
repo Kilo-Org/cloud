@@ -3607,6 +3607,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Çelësi yt API"
         }
+      },
+      "emptyFilteredTitle": "Nuk ka ngjarje që përputhen",
+      "emptyFilteredDescription": "Provoni një kërkim ose filtër tjetër.",
+      "filters": {
+        "searchPlaceholder": "Kërko në regjistrin e auditimit",
+        "button": "Filtra",
+        "buttonWithCount": "Filtra ({{value}})",
+        "title": "Filtro regjistrin e auditimit",
+        "actionsLabel": "Veprime",
+        "actorEmailLabel": "Emaili i aktorit",
+        "actorEmailChip": "Aktori: {{email}}",
+        "invalidActorEmail": "Jepni një adresë email të vlefshme për të filtruar sipas aktorit.",
+        "dateRangeLabel": "Intervali i datave",
+        "startDateLabel": "Data e fillimit",
+        "endDateLabel": "Data e përfundimit",
+        "startDateChip": "Nga {{date}}",
+        "endDateChip": "Deri më {{date}}",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "Çdo datë",
+        "clearDate": "Pastro {{field}}",
+        "clearDateLabel": "Pastro datën",
+        "invalidDateRange": "Data e fillimit duhet të jetë në ose para datës së përfundimit.",
+        "activeFilters": "Filtrat aktivë të auditimit",
+        "removeFilter": "Hiq filtrin {{filter}}"
       }
     },
     "billing": {

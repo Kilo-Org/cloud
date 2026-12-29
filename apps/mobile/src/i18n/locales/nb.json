@@ -3607,6 +3607,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Din egen API-nøkkel"
         }
+      },
+      "emptyFilteredTitle": "Ingen samsvarende hendelser",
+      "emptyFilteredDescription": "Prøv et annet søk eller filter.",
+      "filters": {
+        "searchPlaceholder": "Søk i revisjonsloggen",
+        "button": "Filtre",
+        "buttonWithCount": "Filtre ({{value}})",
+        "title": "Filtrer revisjonsloggen",
+        "actionsLabel": "Handlinger",
+        "actorEmailLabel": "Aktørens e-post",
+        "actorEmailChip": "Aktør: {{email}}",
+        "invalidActorEmail": "Skriv inn en gyldig e-postadresse for å filtrere etter aktør.",
+        "dateRangeLabel": "Datoperiode",
+        "startDateLabel": "Startdato",
+        "endDateLabel": "Sluttdato",
+        "startDateChip": "Fra {{date}}",
+        "endDateChip": "Til {{date}}",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "Alle datoer",
+        "clearDate": "Tøm {{field}}",
+        "clearDateLabel": "Tøm dato",
+        "invalidDateRange": "Startdatoen må være på eller før sluttdatoen.",
+        "activeFilters": "Aktive revisjonsfiltre",
+        "removeFilter": "Fjern filteret {{filter}}"
       }
     },
     "billing": {

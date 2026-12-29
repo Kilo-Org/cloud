@@ -3811,6 +3811,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "D'eochair féin"
         }
+      },
+      "emptyFilteredTitle": "Níl aon imeachtaí comhoiriúnaithe",
+      "emptyFilteredDescription": "Bain triail as cuardach nó scagaire éagsúil.",
+      "filters": {
+        "searchPlaceholder": "Cuardaigh loga iniúchta",
+        "button": "Scagairí",
+        "buttonWithCount": "Scagairí ({{value}})",
+        "title": "Scag loga iniúchta",
+        "actionsLabel": "Gníomhartha",
+        "actorEmailLabel": "Ríomhphost an ghníomhaí",
+        "actorEmailChip": "Gníomhaí: {{email}}",
+        "invalidActorEmail": "Cuir isteach seoladh ríomhphoist bailí chun scagadh de réir gníomhaí.",
+        "dateRangeLabel": "Raon dátaí",
+        "startDateLabel": "Dáta tosaithe",
+        "endDateLabel": "Dáta deireadh",
+        "startDateChip": "Ó {{date}}",
+        "endDateChip": "Go dtí {{date}}",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "Aon dáta",
+        "clearDate": "Glan {{field}}",
+        "clearDateLabel": "Glan dáta",
+        "invalidDateRange": "Caithfidh an dáta tosaithe a bheith ar an dáta deireadh nó roimhe.",
+        "activeFilters": "Scagairí iniúchta gníomhacha",
+        "removeFilter": "Bain scagaire {{filter}}"
       }
     },
     "billing": {

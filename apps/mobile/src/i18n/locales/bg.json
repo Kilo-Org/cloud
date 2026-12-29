@@ -3607,6 +3607,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Собствен API ключ"
         }
+      },
+      "emptyFilteredTitle": "Няма съвпадащи събития",
+      "emptyFilteredDescription": "Опитайте с различно търсене или филтър.",
+      "filters": {
+        "searchPlaceholder": "Търсене в одитния журнал",
+        "button": "Филтри",
+        "buttonWithCount": "Филтри ({{value}})",
+        "title": "Филтриране на одитния журнал",
+        "actionsLabel": "Действия",
+        "actorEmailLabel": "Имейл на извършителя",
+        "actorEmailChip": "Извършител: {{email}}",
+        "invalidActorEmail": "Въведете валиден имейл адрес, за да филтрирате по извършител.",
+        "dateRangeLabel": "Период",
+        "startDateLabel": "Начална дата",
+        "endDateLabel": "Крайна дата",
+        "startDateChip": "От {{date}}",
+        "endDateChip": "До {{date}}",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "Всяка дата",
+        "clearDate": "Изчистване на {{field}}",
+        "clearDateLabel": "Изчистване на датата",
+        "invalidDateRange": "Началната дата трябва да е на или преди крайната дата.",
+        "activeFilters": "Активни филтри за одитния журнал",
+        "removeFilter": "Премахване на филтъра {{filter}}"
       }
     },
     "billing": {

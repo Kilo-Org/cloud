@@ -3551,6 +3551,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Kọ́kọ́rọ́ API tìrẹ"
         }
+      },
+      "emptyFilteredTitle": "Kò sí ìṣẹ̀lẹ̀ tó bá mu",
+      "emptyFilteredDescription": "Gbiyànjú ìwá tàbí àlẹ̀mọ́ mìíràn.",
+      "filters": {
+        "searchPlaceholder": "Wá àkọsílẹ̀ àyẹ̀wò",
+        "button": "Àwọn àlẹ̀mọ́",
+        "buttonWithCount": "Àwọn àlẹ̀mọ́ ({{value}})",
+        "title": "Àlẹ̀mọ́ àkọsílẹ̀ àyẹ̀wò",
+        "actionsLabel": "Àwọn ìgbésẹ̀",
+        "actorEmailLabel": "Íméèlì olùṣe",
+        "actorEmailChip": "Olùṣe: {{email}}",
+        "invalidActorEmail": "Tẹ àdírẹ́sì íméèlì tó tọ́ láti ṣe àlẹ̀mọ́ nípasẹ̀ olùṣe.",
+        "dateRangeLabel": "Ìwọ̀n ọjọ́",
+        "startDateLabel": "Ọjọ́ ìbẹ̀rẹ̀",
+        "endDateLabel": "Ọjọ́ ìparí",
+        "startDateChip": "Láti {{date}}",
+        "endDateChip": "Títí dé {{date}}",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "Ọjọ́ èyíkéyìí",
+        "clearDate": "Nu {{field}} kúrò",
+        "clearDateLabel": "Nu ọjọ́ kúrò",
+        "invalidDateRange": "Ọjọ́ ìbẹ̀rẹ̀ gbọ́dọ̀ jẹ́ ọjọ́ ìparí tàbí ṣáájú rẹ̀.",
+        "activeFilters": "Àwọn àlẹ̀mọ́ àyẹ̀wò tó ń ṣiṣẹ́",
+        "removeFilter": "Yọ àlẹ̀mọ́ {{filter}} kúrò"
       }
     },
     "billing": {

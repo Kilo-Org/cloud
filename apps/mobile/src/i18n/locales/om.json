@@ -3607,6 +3607,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Furtuu API mataa keetii"
         }
+      },
+      "emptyFilteredTitle": "Taateewwan walsimu hin jiru",
+      "emptyFilteredDescription": "Barbaaduu ykn calaluu biraa yaali.",
+      "filters": {
+        "searchPlaceholder": "Galmee odiitii barbaadi",
+        "button": "Calalliiwwan",
+        "buttonWithCount": "Calalliiwwan ({{value}})",
+        "title": "Galmee odiitii calaluu",
+        "actionsLabel": "Tarkaanfiiwwan",
+        "actorEmailLabel": "Imeelii raawwataa",
+        "actorEmailChip": "Raawwataa: {{email}}",
+        "invalidActorEmail": "Raawwataadhaan calaluuf teessoo imeelii sirrii galchi.",
+        "dateRangeLabel": "Daangaa guyyaa",
+        "startDateLabel": "Guyyaa jalqabaa",
+        "endDateLabel": "Guyyaa xumuraa",
+        "startDateChip": "{{date}} irraa",
+        "endDateChip": "Hanga {{date}}",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "Guyyaa kamiyyuu",
+        "clearDate": "{{field}} haqi",
+        "clearDateLabel": "Guyyaa haqi",
+        "invalidDateRange": "Guyyaan jalqabaa guyyaa xumuraa irratti ykn dura ta'uu qaba.",
+        "activeFilters": "Calalliiwwan odiitii hojiirra jiran",
+        "removeFilter": "Calallii {{filter}} haqi"
       }
     },
     "billing": {

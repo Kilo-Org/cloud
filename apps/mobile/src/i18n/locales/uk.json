@@ -3735,6 +3735,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Власний ключ API"
         }
+      },
+      "emptyFilteredTitle": "Немає відповідних подій",
+      "emptyFilteredDescription": "Спробуйте інший пошук або фільтр.",
+      "filters": {
+        "searchPlaceholder": "Пошук у журналі аудиту",
+        "button": "Фільтри",
+        "buttonWithCount": "Фільтри ({{value}})",
+        "title": "Фільтрувати журнал аудиту",
+        "actionsLabel": "Дії",
+        "actorEmailLabel": "Електронна пошта виконавця",
+        "actorEmailChip": "Виконавець: {{email}}",
+        "invalidActorEmail": "Введіть дійсну адресу електронної пошти, щоб фільтрувати за виконавцем.",
+        "dateRangeLabel": "Діапазон дат",
+        "startDateLabel": "Дата початку",
+        "endDateLabel": "Дата завершення",
+        "startDateChip": "Від {{date}}",
+        "endDateChip": "До {{date}}",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "Будь-яка дата",
+        "clearDate": "Очистити {{field}}",
+        "clearDateLabel": "Очистити дату",
+        "invalidDateRange": "Дата початку має бути не пізніше дати завершення.",
+        "activeFilters": "Активні фільтри аудиту",
+        "removeFilter": "Видалити фільтр {{filter}}"
       }
     },
     "billing": {

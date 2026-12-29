@@ -3607,6 +3607,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "خپله API کیلي"
         }
+      },
+      "emptyFilteredTitle": "مطابقت لرونکې پېښې نشته",
+      "emptyFilteredDescription": "بل لټون یا فلټر هڅه وکړئ.",
+      "filters": {
+        "searchPlaceholder": "د پلټنې لاګ لټون",
+        "button": "فلټرونه",
+        "buttonWithCount": "فلټرونه ({{value}})",
+        "title": "د پلټنې لاګ فلټر",
+        "actionsLabel": "کړنې",
+        "actorEmailLabel": "د کړنې کوونکي ایمیل",
+        "actorEmailChip": "کړنې کوونکی: {{email}}",
+        "invalidActorEmail": "د کړنې کوونکي له مخې د فلټر کولو لپاره سم ایمیل پته ولیکئ.",
+        "dateRangeLabel": "د نېټې حد",
+        "startDateLabel": "پیل نېټه",
+        "endDateLabel": "پای نېټه",
+        "startDateChip": "له {{date}} څخه",
+        "endDateChip": "تر {{date}} پورې",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "هره نېټه",
+        "clearDate": "{{field}} پاک کړئ",
+        "clearDateLabel": "نېټه پاکه کړئ",
+        "invalidDateRange": "پیل نېټه باید د پای نېټې په ورځ یا تر هغې مخکې وي.",
+        "activeFilters": "د پلټنې لاګ فعال فلټرونه",
+        "removeFilter": "{{filter}} فلټر لرې کړئ"
       }
     },
     "billing": {

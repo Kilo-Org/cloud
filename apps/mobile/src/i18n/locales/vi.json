@@ -3599,6 +3599,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Khóa API riêng của bạn"
         }
+      },
+      "emptyFilteredTitle": "Không có sự kiện phù hợp",
+      "emptyFilteredDescription": "Hãy thử tìm kiếm hoặc bộ lọc khác.",
+      "filters": {
+        "searchPlaceholder": "Tìm kiếm nhật ký kiểm tra",
+        "button": "Bộ lọc",
+        "buttonWithCount": "Bộ lọc ({{value}})",
+        "title": "Lọc nhật ký kiểm tra",
+        "actionsLabel": "Hành động",
+        "actorEmailLabel": "Email người thực hiện",
+        "actorEmailChip": "Người thực hiện: {{email}}",
+        "invalidActorEmail": "Nhập địa chỉ email hợp lệ để lọc theo người thực hiện.",
+        "dateRangeLabel": "Khoảng ngày",
+        "startDateLabel": "Ngày bắt đầu",
+        "endDateLabel": "Ngày kết thúc",
+        "startDateChip": "Từ {{date}}",
+        "endDateChip": "Đến {{date}}",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "Mọi ngày",
+        "clearDate": "Xóa {{field}}",
+        "clearDateLabel": "Xóa ngày",
+        "invalidDateRange": "Ngày bắt đầu phải bằng hoặc trước ngày kết thúc.",
+        "activeFilters": "Bộ lọc nhật ký kiểm tra đang áp dụng",
+        "removeFilter": "Xóa bộ lọc {{filter}}"
       }
     },
     "billing": {

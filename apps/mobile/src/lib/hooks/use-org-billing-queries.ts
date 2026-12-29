@@ -2,6 +2,10 @@ import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobil
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
 
+import {
+  type OrgAuditLogFilters,
+  toAuditLogListFilterInput,
+} from '@/components/organization/audit-log-filters';
 import { hasRetentionBudget, withInfiniteRetention } from '@/lib/query/infinite-retention';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { trpcClient, useTRPC } from '@/lib/trpc';
@@ -61,6 +65,23 @@ export function orgAuditLogQueryKey(organizationId: string | null) {
 }
 
 /**
+ * The filtered view keeps the unfiltered key's two-element prefix, so the
+ * mutation reconciles that invalidate `orgAuditLogQueryKey` clear both the
+ * unfiltered and every filtered cache through TanStack Query's prefix match.
+ * With no active filters it is exactly the unfiltered key.
+ */
+export function orgAuditLogFilteredQueryKey(
+  organizationId: string | null,
+  filters: OrgAuditLogFilters
+) {
+  const filterInput = toAuditLogListFilterInput(filters);
+  if (Object.keys(filterInput).length === 0) {
+    return orgAuditLogQueryKey(organizationId);
+  }
+  return [...orgAuditLogQueryKey(organizationId), filterInput] as const;
+}
+
+/**
  * The audit log's cursor is `before` — a timestamp — and tRPC's
  * `infiniteQueryOptions` folds the page param into `cursor`, so this query
  * calls the procedure itself with its own key.
@@ -74,18 +95,26 @@ export function orgAuditLogQueryKey(organizationId: string | null) {
  * disconnect — so a reader who just made one of those changes sees it on the
  * next open instead of the rows cached before it.
  */
-export function useOrgAuditLogPage(organizationId: string | null, enabled: boolean) {
+export function useOrgAuditLogPage(
+  organizationId: string | null,
+  enabled: boolean,
+  filters: OrgAuditLogFilters = {}
+) {
   // Declared rather than cast: the first page carries no `before`, and the
   // generic must still admit a timestamp for every page after it.
   const initialPageParam: string | undefined = undefined;
+  const filterInput = toAuditLogListFilterInput(filters);
   const query = useInfiniteQuery(
     withInfiniteRetention({
-      queryKey: orgAuditLogQueryKey(organizationId),
+      // A filter change moves to its own key, so pagination starts at page one
+      // with `pageParam` undefined instead of reusing another filter's `before`.
+      queryKey: orgAuditLogFilteredQueryKey(organizationId, filters),
       enabled: enabled && organizationId != null,
       initialPageParam,
       queryFn: ({ pageParam }: { pageParam: string | undefined }) =>
         trpcClient.organizations.auditLogs.list.query({
           organizationId: organizationId ?? '',
+          ...filterInput,
           ...(pageParam === undefined ? {} : { before: pageParam }),
         }),
       getNextPageParam: (lastPage: OrgAuditLogPage, pages: OrgAuditLogPage[]) =>

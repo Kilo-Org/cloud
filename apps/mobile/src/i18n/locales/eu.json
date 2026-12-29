@@ -3607,6 +3607,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Zeure API gakoa"
         }
+      },
+      "emptyFilteredTitle": "Ez dago bat datorren gertaerarik",
+      "emptyFilteredDescription": "Saiatu beste bilaketa edo iragazki batekin.",
+      "filters": {
+        "searchPlaceholder": "Bilatu ikuskaritza-erregistroan",
+        "button": "Iragazkiak",
+        "buttonWithCount": "Iragazkiak ({{value}})",
+        "title": "Iragazi ikuskaritza-erregistroa",
+        "actionsLabel": "Ekintzak",
+        "actorEmailLabel": "Egilearen helbide elektronikoa",
+        "actorEmailChip": "Egilea: {{email}}",
+        "invalidActorEmail": "Sartu baliozko helbide elektroniko bat egilearen arabera iragazteko.",
+        "dateRangeLabel": "Data-tartea",
+        "startDateLabel": "Hasiera-data",
+        "endDateLabel": "Amaiera-data",
+        "startDateChip": "{{date}}etik",
+        "endDateChip": "{{date}} arte",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "Edozein data",
+        "clearDate": "Garbitu {{field}}",
+        "clearDateLabel": "Garbitu data",
+        "invalidDateRange": "Hasiera-data ezin da amaiera-data baino beranduago izan.",
+        "activeFilters": "Ikuskaritza-iragazki aktiboak",
+        "removeFilter": "Kendu {{filter}} iragazkia"
       }
     },
     "billing": {

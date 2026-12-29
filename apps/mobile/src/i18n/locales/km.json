@@ -3546,6 +3546,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "ប្រើសោផ្ទាល់ខ្លួន"
         }
+      },
+      "emptyFilteredTitle": "គ្មានព្រឹត្តិការណ៍ដែលត្រូវគ្នា",
+      "emptyFilteredDescription": "សូមសាកល្បងការស្វែងរក ឬតម្រងផ្សេង។",
+      "filters": {
+        "searchPlaceholder": "ស្វែងរកកំណត់ហេតុសវនកម្ម",
+        "button": "តម្រង",
+        "buttonWithCount": "តម្រង ({{value}})",
+        "title": "ត្រងកំណត់ហេតុសវនកម្ម",
+        "actionsLabel": "សកម្មភាព",
+        "actorEmailLabel": "អ៊ីមែលអ្នកធ្វើសកម្មភាព",
+        "actorEmailChip": "អ្នកធ្វើសកម្មភាព៖ {{email}}",
+        "invalidActorEmail": "សូមបញ្ចូលអាសយដ្ឋានអ៊ីមែលត្រឹមត្រូវ ដើម្បីត្រងតាមអ្នកធ្វើសកម្មភាព។",
+        "dateRangeLabel": "ចន្លោះកាលបរិច្ឆេទ",
+        "startDateLabel": "កាលបរិច្ឆេទចាប់ផ្ដើម",
+        "endDateLabel": "កាលបរិច្ឆេទបញ្ចប់",
+        "startDateChip": "ពី {{date}}",
+        "endDateChip": "ដល់ {{date}}",
+        "dateSelected": "{{label}}៖ {{date}}",
+        "anyDate": "កាលបរិច្ឆេទណាមួយ",
+        "clearDate": "សម្អាត {{field}}",
+        "clearDateLabel": "សម្អាតកាលបរិច្ឆេទ",
+        "invalidDateRange": "កាលបរិច្ឆេទចាប់ផ្ដើមត្រូវតែស្មើ ឬមុនកាលបរិច្ឆេទបញ្ចប់។",
+        "activeFilters": "តម្រងសវនកម្មសកម្ម",
+        "removeFilter": "ដកតម្រង {{filter}}"
       }
     },
     "billing": {

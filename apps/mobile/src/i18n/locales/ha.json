@@ -3607,6 +3607,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Maɓallin API ɗinka na kanka"
         }
+      },
+      "emptyFilteredTitle": "Babu abubuwan da suka dace",
+      "emptyFilteredDescription": "Gwada wani bincike ko tacewa daban.",
+      "filters": {
+        "searchPlaceholder": "Bincika rajistar bincike",
+        "button": "Tacewa",
+        "buttonWithCount": "Tacewa ({{value}})",
+        "title": "Tace rajistar bincike",
+        "actionsLabel": "Ayyuka",
+        "actorEmailLabel": "Imel ɗin mai aikatawa",
+        "actorEmailChip": "Mai aikatawa: {{email}}",
+        "invalidActorEmail": "Shigar da ingantaccen adireshin imel don tacewa ta mai aikatawa.",
+        "dateRangeLabel": "Kewayon kwanan wata",
+        "startDateLabel": "Kwanan farawa",
+        "endDateLabel": "Kwanan ƙarshe",
+        "startDateChip": "Daga {{date}}",
+        "endDateChip": "Har zuwa {{date}}",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "Kowace rana",
+        "clearDate": "Share {{field}}",
+        "clearDateLabel": "Share kwanan wata",
+        "invalidDateRange": "Kwanan farawa dole ya kasance a kan ko kafin kwanan ƙarshe.",
+        "activeFilters": "Tacewar rajistar bincike masu aiki",
+        "removeFilter": "Cire tacewar {{filter}}"
       }
     },
     "billing": {

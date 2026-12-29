@@ -1,4 +1,10 @@
+import { type inferRouterInputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { type TFunction } from 'i18next';
+
+type RouterInputs = inferRouterInputs<MobileRouter>;
+export type OrgAuditLogAction = NonNullable<
+  RouterInputs['organizations']['auditLogs']['list']['action']
+>[number];
 
 /**
  * The catalog key of every audit action this screen names. An action is the
@@ -61,7 +67,11 @@ const AUDIT_ACTION_KEYS = {
   'organization.guardrail.add': 'organization.auditLog.action.guardrailAdd',
   'organization.guardrail.update': 'organization.auditLog.action.guardrailUpdate',
   'organization.guardrail.remove': 'organization.auditLog.action.guardrailRemove',
-} satisfies Record<string, string>;
+} satisfies Partial<Record<OrgAuditLogAction, string>>;
+
+export const KNOWN_AUDIT_ACTIONS: readonly OrgAuditLogAction[] = Object.keys(
+  AUDIT_ACTION_KEYS
+) as OrgAuditLogAction[];
 
 type AuditAction = keyof typeof AUDIT_ACTION_KEYS;
 

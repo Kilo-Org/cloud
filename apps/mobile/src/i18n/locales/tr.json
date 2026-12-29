@@ -3599,6 +3599,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Kendi API anahtarınız"
         }
+      },
+      "emptyFilteredTitle": "Eşleşen olay yok",
+      "emptyFilteredDescription": "Farklı bir arama veya filtre deneyin.",
+      "filters": {
+        "searchPlaceholder": "Denetim günlüğünde ara",
+        "button": "Filtreler",
+        "buttonWithCount": "Filtreler ({{value}})",
+        "title": "Denetim günlüğünü filtrele",
+        "actionsLabel": "İşlemler",
+        "actorEmailLabel": "İşlemi yapanın e-postası",
+        "actorEmailChip": "İşlemi yapan: {{email}}",
+        "invalidActorEmail": "İşlemi yapana göre filtrelemek için geçerli bir e-posta adresi girin.",
+        "dateRangeLabel": "Tarih aralığı",
+        "startDateLabel": "Başlangıç tarihi",
+        "endDateLabel": "Bitiş tarihi",
+        "startDateChip": "Başlangıç: {{date}}",
+        "endDateChip": "Bitiş: {{date}}",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "Herhangi bir tarih",
+        "clearDate": "{{field}} alanını temizle",
+        "clearDateLabel": "Tarihi temizle",
+        "invalidDateRange": "Başlangıç tarihi, bitiş tarihinden önce veya aynı olmalıdır.",
+        "activeFilters": "Etkin denetim filtreleri",
+        "removeFilter": "{{filter}} filtresini kaldır"
       }
     },
     "billing": {

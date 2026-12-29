@@ -3607,6 +3607,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Furahaaga API"
         }
+      },
+      "emptyFilteredTitle": "Ma jiraan dhacdooyin u dhigma",
+      "emptyFilteredDescription": "Isku day raadin ama shaandhayn kale.",
+      "filters": {
+        "searchPlaceholder": "Raadi diiwaanka hubinta",
+        "button": "Shaandhayn",
+        "buttonWithCount": "Shaandhayn ({{value}})",
+        "title": "Shaandhee diiwaanka hubinta",
+        "actionsLabel": "Falalka",
+        "actorEmailLabel": "Iimaylka sameeyaha",
+        "actorEmailChip": "Sameeyaha: {{email}}",
+        "invalidActorEmail": "Geli ciwaan iimayl sax ah si aad u shaandhayso sameeyaha.",
+        "dateRangeLabel": "Xadka taariikhda",
+        "startDateLabel": "Taariikhda bilowga",
+        "endDateLabel": "Taariikhda dhammaadka",
+        "startDateChip": "Laga bilaabo {{date}}",
+        "endDateChip": "Ilaa {{date}}",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "Taariikh kasta",
+        "clearDate": "Nadiifi {{field}}",
+        "clearDateLabel": "Nadiifi taariikhda",
+        "invalidDateRange": "Taariikhda bilowga waa inay tahay taariikhda dhammaadka ama ka horreysa.",
+        "activeFilters": "Shaandhaynada hubinta ee firfircoon",
+        "removeFilter": "Ka saar shaandhaynta {{filter}}"
       }
     },
     "billing": {

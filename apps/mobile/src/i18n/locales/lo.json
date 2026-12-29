@@ -3549,6 +3549,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "ກະແຈ API ຂອງທ່ານເອງ"
         }
+      },
+      "emptyFilteredTitle": "ບໍ່ມີເຫດການທີ່ກົງກັນ",
+      "emptyFilteredDescription": "ລອງຄົ້ນຫາ ຫຼື ການກັ່ນຕອງອື່ນ.",
+      "filters": {
+        "searchPlaceholder": "ຄົ້ນຫາບັນທຶກການກວດສອບ",
+        "button": "ການກັ່ນຕອງ",
+        "buttonWithCount": "ການກັ່ນຕອງ ({{value}})",
+        "title": "ກັ່ນຕອງບັນທຶກການກວດສອບ",
+        "actionsLabel": "ການດຳເນີນການ",
+        "actorEmailLabel": "ອີເມວຜູ້ກະທຳ",
+        "actorEmailChip": "ຜູ້ກະທຳ: {{email}}",
+        "invalidActorEmail": "ປ້ອນອີເມວທີ່ຖືກຕ້ອງເພື່ອກັ່ນຕອງຕາມຜູ້ກະທຳ.",
+        "dateRangeLabel": "ຊ່ວງວັນທີ",
+        "startDateLabel": "ວັນທີເລີ່ມ",
+        "endDateLabel": "ວັນທີສິ້ນສຸດ",
+        "startDateChip": "ຈາກ {{date}}",
+        "endDateChip": "ຮອດ {{date}}",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "ວັນທີໃດກໍໄດ້",
+        "clearDate": "ລຶບ {{field}}",
+        "clearDateLabel": "ລຶບວັນທີ",
+        "invalidDateRange": "ວັນທີເລີ່ມຕ້ອງເທົ່າກັບ ຫຼື ກ່ອນວັນທີສິ້ນສຸດ.",
+        "activeFilters": "ການກັ່ນຕອງບັນທຶກການກວດສອບທີ່ເປີດໃຊ້ງານ",
+        "removeFilter": "ເອົາການກັ່ນຕອງ {{filter}} ອອກ"
       }
     },
     "billing": {

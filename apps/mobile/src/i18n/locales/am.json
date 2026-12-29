@@ -3607,6 +3607,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "የራስዎ API ቁልፍ"
         }
+      },
+      "emptyFilteredTitle": "ተዛማጅ ክስተቶች የሉም",
+      "emptyFilteredDescription": "የተለየ ፍለጋ ወይም ማጣሪያ ይሞክሩ።",
+      "filters": {
+        "searchPlaceholder": "የኦዲት መዝገብ ፈልግ",
+        "button": "ማጣሪያዎች",
+        "buttonWithCount": "ማጣሪያዎች ({{value}})",
+        "title": "የኦዲት መዝገብ ማጣራት",
+        "actionsLabel": "እርምጃዎች",
+        "actorEmailLabel": "የአክተር ኢሜይል",
+        "actorEmailChip": "አክተር፦ {{email}}",
+        "invalidActorEmail": "በአክተር ለማጣራት ትክክለኛ የኢሜይል አድራሻ ያስገቡ።",
+        "dateRangeLabel": "የቀን ክልል",
+        "startDateLabel": "የመጀመሪያ ቀን",
+        "endDateLabel": "የመጨረሻ ቀን",
+        "startDateChip": "ከ{{date}}",
+        "endDateChip": "እስከ {{date}}",
+        "dateSelected": "{{label}}፦ {{date}}",
+        "anyDate": "ማንኛውም ቀን",
+        "clearDate": "{{field}}ን አጽዳ",
+        "clearDateLabel": "ቀን አጽዳ",
+        "invalidDateRange": "የመጀመሪያ ቀን ከመጨረሻ ቀን በፊት ወይም በዚያ ቀን መሆን አለበት።",
+        "activeFilters": "ገባሪ የኦዲት ማጣሪያዎች",
+        "removeFilter": "የ{{filter}} ማጣሪያ አስወግድ"
       }
     },
     "billing": {

@@ -3535,6 +3535,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "자체 API 키"
         }
+      },
+      "emptyFilteredTitle": "일치하는 이벤트 없음",
+      "emptyFilteredDescription": "다른 검색어나 필터를 사용해 보세요.",
+      "filters": {
+        "searchPlaceholder": "감사 로그 검색",
+        "button": "필터",
+        "buttonWithCount": "필터 ({{value}})",
+        "title": "감사 로그 필터",
+        "actionsLabel": "작업",
+        "actorEmailLabel": "작업자 이메일",
+        "actorEmailChip": "작업자: {{email}}",
+        "invalidActorEmail": "작업자로 필터링하려면 유효한 이메일 주소를 입력하세요.",
+        "dateRangeLabel": "날짜 범위",
+        "startDateLabel": "시작 날짜",
+        "endDateLabel": "종료 날짜",
+        "startDateChip": "{{date}}부터",
+        "endDateChip": "{{date}}까지",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "모든 날짜",
+        "clearDate": "{{field}} 지우기",
+        "clearDateLabel": "날짜 지우기",
+        "invalidDateRange": "시작 날짜는 종료 날짜와 같거나 이전이어야 합니다.",
+        "activeFilters": "활성 감사 필터",
+        "removeFilter": "{{filter}} 필터 제거"
       }
     },
     "billing": {

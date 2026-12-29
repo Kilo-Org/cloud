@@ -3599,6 +3599,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Je eigen API-sleutel"
         }
+      },
+      "emptyFilteredTitle": "Geen overeenkomende gebeurtenissen",
+      "emptyFilteredDescription": "Probeer een andere zoekopdracht of filter.",
+      "filters": {
+        "searchPlaceholder": "Auditlogboek doorzoeken",
+        "button": "Filters",
+        "buttonWithCount": "Filters ({{value}})",
+        "title": "Auditlogboek filteren",
+        "actionsLabel": "Acties",
+        "actorEmailLabel": "E-mailadres van actor",
+        "actorEmailChip": "Actor: {{email}}",
+        "invalidActorEmail": "Voer een geldig e-mailadres in om op actor te filteren.",
+        "dateRangeLabel": "Datumbereik",
+        "startDateLabel": "Startdatum",
+        "endDateLabel": "Einddatum",
+        "startDateChip": "Van {{date}}",
+        "endDateChip": "Tot {{date}}",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "Elke datum",
+        "clearDate": "{{field}} wissen",
+        "clearDateLabel": "Datum wissen",
+        "invalidDateRange": "De startdatum moet op of vóór de einddatum liggen.",
+        "activeFilters": "Actieve auditfilters",
+        "removeFilter": "Filter {{filter}} verwijderen"
       }
     },
     "billing": {

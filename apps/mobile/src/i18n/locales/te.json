@@ -3609,6 +3609,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "మీ స్వంత API కీ"
         }
+      },
+      "emptyFilteredTitle": "సరిపోయే ఈవెంట్‌లు లేవు",
+      "emptyFilteredDescription": "వేరే శోధన లేదా ఫిల్టర్‌ను ప్రయత్నించండి.",
+      "filters": {
+        "searchPlaceholder": "ఆడిట్ లాగ్‌ను శోధించండి",
+        "button": "ఫిల్టర్‌లు",
+        "buttonWithCount": "ఫిల్టర్‌లు ({{value}})",
+        "title": "ఆడిట్ లాగ్‌ను ఫిల్టర్ చేయండి",
+        "actionsLabel": "చర్యలు",
+        "actorEmailLabel": "యాక్టర్ ఇమెయిల్",
+        "actorEmailChip": "యాక్టర్: {{email}}",
+        "invalidActorEmail": "యాక్టర్‌తో ఫిల్టర్ చేయడానికి చెల్లుబాటు అయ్యే ఇమెయిల్ చిరునామాను నమోదు చేయండి.",
+        "dateRangeLabel": "తేదీ శ్రేణి",
+        "startDateLabel": "ప్రారంభ తేదీ",
+        "endDateLabel": "ముగింపు తేదీ",
+        "startDateChip": "{{date}} నుండి",
+        "endDateChip": "{{date}} వరకు",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "ఏ తేదీ అయినా",
+        "clearDate": "{{field}} క్లియర్ చేయండి",
+        "clearDateLabel": "తేదీని క్లియర్ చేయండి",
+        "invalidDateRange": "ప్రారంభ తేదీ ముగింపు తేదీకి సమానంగా లేదా దానికి ముందు ఉండాలి.",
+        "activeFilters": "క్రియాశీల ఆడిట్ ఫిల్టర్‌లు",
+        "removeFilter": "{{filter}} ఫిల్టర్‌ను తొలగించండి"
       }
     },
     "billing": {

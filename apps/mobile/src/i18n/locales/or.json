@@ -3607,6 +3607,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "ନିଜର API କୀ"
         }
+      },
+      "emptyFilteredTitle": "କୌଣସି ମେଳ ଖାଉଥିବା ଇଭେଣ୍ଟ ନାହିଁ",
+      "emptyFilteredDescription": "ଅନ୍ୟ ଏକ ସନ୍ଧାନ କିମ୍ବା ଫିଲ୍ଟର ଚେଷ୍ଟା କରନ୍ତୁ।",
+      "filters": {
+        "searchPlaceholder": "ଅଡିଟ୍ ଲଗ୍ ଖୋଜନ୍ତୁ",
+        "button": "ଫିଲ୍ଟର",
+        "buttonWithCount": "ଫିଲ୍ଟର ({{value}})",
+        "title": "ଅଡିଟ୍ ଲଗ୍ ଫିଲ୍ଟର କରନ୍ତୁ",
+        "actionsLabel": "କାର୍ଯ୍ୟଗୁଡ଼ିକ",
+        "actorEmailLabel": "କର୍ତ୍ତା ଇମେଲ୍",
+        "actorEmailChip": "କର୍ତ୍ତା: {{email}}",
+        "invalidActorEmail": "କର୍ତ୍ତା ଅନୁସାରେ ଫିଲ୍ଟର କରିବାକୁ ଏକ ବୈଧ ଇମେଲ୍ ଠିକଣା ଦିଅନ୍ତୁ।",
+        "dateRangeLabel": "ତାରିଖ ପରିସର",
+        "startDateLabel": "ଆରମ୍ଭ ତାରିଖ",
+        "endDateLabel": "ଶେଷ ତାରିଖ",
+        "startDateChip": "{{date}} ଠାରୁ",
+        "endDateChip": "{{date}} ପର୍ଯ୍ୟନ୍ତ",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "ଯେକୌଣସି ତାରିଖ",
+        "clearDate": "{{field}} ସଫା କରନ୍ତୁ",
+        "clearDateLabel": "ତାରିଖ ସଫା କରନ୍ତୁ",
+        "invalidDateRange": "ଆରମ୍ଭ ତାରିଖ ଶେଷ ତାରିଖରେ କିମ୍ବା ତାହା ପୂର୍ବରୁ ହେବା ଉଚିତ।",
+        "activeFilters": "ସକ୍ରିୟ ଅଡିଟ୍ ଫିଲ୍ଟରଗୁଡ଼ିକ",
+        "removeFilter": "{{filter}} ଫିଲ୍ଟର ଅପସାରଣ କରନ୍ତୁ"
       }
     },
     "billing": {

@@ -3607,6 +3607,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Eigin API-lykill"
         }
+      },
+      "emptyFilteredTitle": "Engir samsvarandi atburðir",
+      "emptyFilteredDescription": "Prófaðu aðra leit eða síu.",
+      "filters": {
+        "searchPlaceholder": "Leita í endurskoðunarskrá",
+        "button": "Síur",
+        "buttonWithCount": "Síur ({{value}})",
+        "title": "Sía endurskoðunarskrá",
+        "actionsLabel": "Aðgerðir",
+        "actorEmailLabel": "Netfang aðila",
+        "actorEmailChip": "Aðili: {{email}}",
+        "invalidActorEmail": "Sláðu inn gilt netfang til að sía eftir aðila.",
+        "dateRangeLabel": "Dagsetningarbil",
+        "startDateLabel": "Upphafsdagur",
+        "endDateLabel": "Lokadagur",
+        "startDateChip": "Frá {{date}}",
+        "endDateChip": "Til {{date}}",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "Hvaða dagsetning sem er",
+        "clearDate": "Hreinsa {{field}}",
+        "clearDateLabel": "Hreinsa dagsetningu",
+        "invalidDateRange": "Upphafsdagur verður að vera á eða fyrir lokadag.",
+        "activeFilters": "Virkar síur í endurskoðunarskrá",
+        "removeFilter": "Fjarlægja síuna {{filter}}"
       }
     },
     "billing": {

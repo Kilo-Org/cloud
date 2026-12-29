@@ -3675,6 +3675,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Vlastiti API ključ"
         }
+      },
+      "emptyFilteredTitle": "Nema odgovarajućih događaja",
+      "emptyFilteredDescription": "Pokušajte s drugom pretragom ili filtrom.",
+      "filters": {
+        "searchPlaceholder": "Pretražite revizijski zapisnik",
+        "button": "Filteri",
+        "buttonWithCount": "Filteri ({{value}})",
+        "title": "Filtrirajte revizijski zapisnik",
+        "actionsLabel": "Radnje",
+        "actorEmailLabel": "Email izvršioca",
+        "actorEmailChip": "Izvršilac: {{email}}",
+        "invalidActorEmail": "Unesite valjanu email adresu za filtriranje po izvršiocu.",
+        "dateRangeLabel": "Raspon datuma",
+        "startDateLabel": "Datum početka",
+        "endDateLabel": "Datum završetka",
+        "startDateChip": "Od {{date}}",
+        "endDateChip": "Do {{date}}",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "Bilo koji datum",
+        "clearDate": "Očisti {{field}}",
+        "clearDateLabel": "Očisti datum",
+        "invalidDateRange": "Datum početka mora biti isti ili prije datuma završetka.",
+        "activeFilters": "Aktivni filteri revizijskog zapisnika",
+        "removeFilter": "Ukloni filter {{filter}}"
       }
     },
     "billing": {

@@ -3743,6 +3743,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Уласны ключ API"
         }
+      },
+      "emptyFilteredTitle": "Няма адпаведных падзей",
+      "emptyFilteredDescription": "Паспрабуйце іншы пошук або фільтр.",
+      "filters": {
+        "searchPlaceholder": "Пошук журнала аўдыту",
+        "button": "Фільтры",
+        "buttonWithCount": "Фільтры ({{value}})",
+        "title": "Фільтраваць журнал аўдыту",
+        "actionsLabel": "Дзеянні",
+        "actorEmailLabel": "Электронная пошта выканаўцы",
+        "actorEmailChip": "Выканаўца: {{email}}",
+        "invalidActorEmail": "Увядзіце сапраўдны адрас электроннай пошты, каб фільтраваць па выканаўцы.",
+        "dateRangeLabel": "Дыяпазон дат",
+        "startDateLabel": "Дата пачатку",
+        "endDateLabel": "Дата заканчэння",
+        "startDateChip": "З {{date}}",
+        "endDateChip": "Да {{date}}",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "Любая дата",
+        "clearDate": "Ачысціць {{field}}",
+        "clearDateLabel": "Ачысціць дату",
+        "invalidDateRange": "Дата пачатку павінна быць не пазней за дату заканчэння.",
+        "activeFilters": "Актыўныя фільтры аўдыту",
+        "removeFilter": "Выдаліць фільтр {{filter}}"
       }
     },
     "billing": {

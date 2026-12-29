@@ -3607,6 +3607,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Pwòp kle API ou"
         }
+      },
+      "emptyFilteredTitle": "Pa gen evènman ki matche",
+      "emptyFilteredDescription": "Eseye yon lòt rechèch oswa yon lòt filtè.",
+      "filters": {
+        "searchPlaceholder": "Rechèche nan jounal odit",
+        "button": "Filtè",
+        "buttonWithCount": "Filtè ({{value}})",
+        "title": "Filtre jounal odit",
+        "actionsLabel": "Aksyon",
+        "actorEmailLabel": "Imèl aktè",
+        "actorEmailChip": "Aktè: {{email}}",
+        "invalidActorEmail": "Antre yon adrès imèl ki valab pou filtre pa aktè.",
+        "dateRangeLabel": "Entèval dat",
+        "startDateLabel": "Dat kòmansman",
+        "endDateLabel": "Dat fen",
+        "startDateChip": "Depi {{date}}",
+        "endDateChip": "Jiska {{date}}",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "Nenpòt dat",
+        "clearDate": "Efase {{field}}",
+        "clearDateLabel": "Efase dat",
+        "invalidDateRange": "Dat kòmansman an dwe sou oswa anvan dat fen an.",
+        "activeFilters": "Filtè odit aktif",
+        "removeFilter": "Retire filtè {{filter}}"
       }
     },
     "billing": {

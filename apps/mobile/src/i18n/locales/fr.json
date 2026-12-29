@@ -3667,6 +3667,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Votre propre clé API"
         }
+      },
+      "emptyFilteredTitle": "Aucun événement correspondant",
+      "emptyFilteredDescription": "Essayez une autre recherche ou un autre filtre.",
+      "filters": {
+        "searchPlaceholder": "Rechercher dans le journal d'audit",
+        "button": "Filtres",
+        "buttonWithCount": "Filtres ({{value}})",
+        "title": "Filtrer le journal d'audit",
+        "actionsLabel": "Actions",
+        "actorEmailLabel": "E-mail de l'acteur",
+        "actorEmailChip": "Acteur : {{email}}",
+        "invalidActorEmail": "Saisissez une adresse e-mail valide pour filtrer par acteur.",
+        "dateRangeLabel": "Période",
+        "startDateLabel": "Date de début",
+        "endDateLabel": "Date de fin",
+        "startDateChip": "À partir du {{date}}",
+        "endDateChip": "Jusqu'au {{date}}",
+        "dateSelected": "{{label}} : {{date}}",
+        "anyDate": "Toutes les dates",
+        "clearDate": "Effacer {{field}}",
+        "clearDateLabel": "Effacer la date",
+        "invalidDateRange": "La date de début doit être antérieure ou égale à la date de fin.",
+        "activeFilters": "Filtres d'audit actifs",
+        "removeFilter": "Supprimer le filtre {{filter}}"
       }
     },
     "billing": {

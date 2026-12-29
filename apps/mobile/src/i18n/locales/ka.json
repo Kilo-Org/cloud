@@ -3607,6 +3607,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "საკუთარი API გასაღები"
         }
+      },
+      "emptyFilteredTitle": "შესატყვისი მოვლენები არ არის",
+      "emptyFilteredDescription": "სცადეთ სხვა ძიება ან ფილტრი.",
+      "filters": {
+        "searchPlaceholder": "აუდიტის ჟურნალის ძიება",
+        "button": "ფილტრები",
+        "buttonWithCount": "ფილტრები ({{value}})",
+        "title": "აუდიტის ჟურნალის ფილტრაცია",
+        "actionsLabel": "მოქმედებები",
+        "actorEmailLabel": "მოქმედი პირის ელფოსტა",
+        "actorEmailChip": "მოქმედი პირი: {{email}}",
+        "invalidActorEmail": "შეიყვანეთ სწორი ელფოსტის მისამართი მოქმედი პირის მიხედვით ფილტრაციისთვის.",
+        "dateRangeLabel": "თარიღების დიაპაზონი",
+        "startDateLabel": "დაწყების თარიღი",
+        "endDateLabel": "დასრულების თარიღი",
+        "startDateChip": "{{date}}-დან",
+        "endDateChip": "{{date}}-მდე",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "ნებისმიერი თარიღი",
+        "clearDate": "გაასუფთავეთ {{field}}",
+        "clearDateLabel": "თარიღის გასუფთავება",
+        "invalidDateRange": "დაწყების თარიღი უნდა იყოს დასრულების თარიღის ან მანამდე.",
+        "activeFilters": "აქტიური აუდიტის ფილტრები",
+        "removeFilter": "{{filter}} ფილტრის მოცილება"
       }
     },
     "billing": {

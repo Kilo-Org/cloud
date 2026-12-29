@@ -3538,6 +3538,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "独自のAPIキー"
         }
+      },
+      "emptyFilteredTitle": "一致するイベントはありません",
+      "emptyFilteredDescription": "検索条件またはフィルターを変更してください。",
+      "filters": {
+        "searchPlaceholder": "監査ログを検索",
+        "button": "フィルター",
+        "buttonWithCount": "フィルター（{{value}}）",
+        "title": "監査ログをフィルター",
+        "actionsLabel": "アクション",
+        "actorEmailLabel": "操作者のメールアドレス",
+        "actorEmailChip": "操作者：{{email}}",
+        "invalidActorEmail": "操作者で絞り込むには、有効なメールアドレスを入力してください。",
+        "dateRangeLabel": "日付範囲",
+        "startDateLabel": "開始日",
+        "endDateLabel": "終了日",
+        "startDateChip": "{{date}}から",
+        "endDateChip": "{{date}}まで",
+        "dateSelected": "{{label}}：{{date}}",
+        "anyDate": "日付指定なし",
+        "clearDate": "{{field}}をクリア",
+        "clearDateLabel": "日付をクリア",
+        "invalidDateRange": "開始日は終了日以前の日付にしてください。",
+        "activeFilters": "有効な監査フィルター",
+        "removeFilter": "{{filter}}フィルターを削除"
       }
     },
     "billing": {

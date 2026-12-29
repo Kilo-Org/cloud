@@ -3607,6 +3607,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Ufunguo wako mwenyewe wa API"
         }
+      },
+      "emptyFilteredTitle": "Hakuna matukio yanayolingana",
+      "emptyFilteredDescription": "Jaribu utafutaji au kichujio tofauti.",
+      "filters": {
+        "searchPlaceholder": "Tafuta kumbukumbu za ukaguzi",
+        "button": "Vichujio",
+        "buttonWithCount": "Vichujio ({{value}})",
+        "title": "Chuja kumbukumbu za ukaguzi",
+        "actionsLabel": "Vitendo",
+        "actorEmailLabel": "Barua pepe ya mhusika",
+        "actorEmailChip": "Mhusika: {{email}}",
+        "invalidActorEmail": "Weka anwani sahihi ya barua pepe ili kuchuja kwa mhusika.",
+        "dateRangeLabel": "Masafa ya tarehe",
+        "startDateLabel": "Tarehe ya kuanza",
+        "endDateLabel": "Tarehe ya kumalizika",
+        "startDateChip": "Kuanzia {{date}}",
+        "endDateChip": "Hadi {{date}}",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "Tarehe yoyote",
+        "clearDate": "Futa {{field}}",
+        "clearDateLabel": "Futa tarehe",
+        "invalidDateRange": "Tarehe ya kuanza lazima iwe kabla au sawa na tarehe ya kumalizika.",
+        "activeFilters": "Vichujio vinavyotumika vya ukaguzi",
+        "removeFilter": "Ondoa kichujio cha {{filter}}"
       }
     },
     "billing": {

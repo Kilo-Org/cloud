@@ -366,6 +366,15 @@ export function redirectSystemPath({
       }
       return `/(auth)/coding-plans-fixture${query ? `?${query}` : ''}`;
     }
+    // Dev-only audit-log search and filter states
+    // (`kiloapp:///dev/audit-log-filters-fixture/<state>`).
+    const auditLogFiltersFixture =
+      /(?:^|\/)dev\/audit-log-filters-fixture\/(happy|filtered|sheet|empty|loading|error)\/?$/.exec(
+        path
+      );
+    if (auditLogFiltersFixture) {
+      return `/(auth)/audit-log-filters-fixture?state=${auditLogFiltersFixture[1]}`;
+    }
     // Dev-only usage dimension filters (`kiloapp:///dev/usage-filters-fixture/<state>`):
     // each link opens the filtered bar or one filter-sheet data state.
     const usageFiltersFixture =

@@ -3743,6 +3743,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Vlastní klíč"
         }
+      },
+      "emptyFilteredTitle": "Žádné vyhovující události",
+      "emptyFilteredDescription": "Zkuste jiné hledání nebo filtr.",
+      "filters": {
+        "searchPlaceholder": "Hledat v auditním protokolu",
+        "button": "Filtry",
+        "buttonWithCount": "Filtry ({{value}})",
+        "title": "Filtrovat auditní protokol",
+        "actionsLabel": "Akce",
+        "actorEmailLabel": "E-mail aktéra",
+        "actorEmailChip": "Aktér: {{email}}",
+        "invalidActorEmail": "Pro filtrování podle aktéra zadejte platnou e-mailovou adresu.",
+        "dateRangeLabel": "Rozsah dat",
+        "startDateLabel": "Počáteční datum",
+        "endDateLabel": "Koncové datum",
+        "startDateChip": "Od {{date}}",
+        "endDateChip": "Do {{date}}",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "Libovolné datum",
+        "clearDate": "Vymazat {{field}}",
+        "clearDateLabel": "Vymazat datum",
+        "invalidDateRange": "Počáteční datum musí být stejné nebo dřívější než koncové datum.",
+        "activeFilters": "Aktivní filtry auditního protokolu",
+        "removeFilter": "Odebrat filtr {{filter}}"
       }
     },
     "billing": {

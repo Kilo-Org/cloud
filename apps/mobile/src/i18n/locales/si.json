@@ -3607,6 +3607,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "ඔබේම API යතුර"
         }
+      },
+      "emptyFilteredTitle": "ගැළපෙන සිදුවීම් නැත",
+      "emptyFilteredDescription": "වෙනත් සෙවුමක් හෝ පෙරහනක් උත්සාහ කරන්න.",
+      "filters": {
+        "searchPlaceholder": "විගණන ලොගය සොයන්න",
+        "button": "පෙරහන්",
+        "buttonWithCount": "පෙරහන් ({{value}})",
+        "title": "විගණන ලොගය පෙරහන් කරන්න",
+        "actionsLabel": "ක්‍රියා",
+        "actorEmailLabel": "ක්‍රියාකරු ඊමේල්",
+        "actorEmailChip": "ක්‍රියාකරු: {{email}}",
+        "invalidActorEmail": "ක්‍රියාකරු අනුව පෙරහන් කිරීමට වලංගු ඊමේල් ලිපිනයක් ඇතුළත් කරන්න.",
+        "dateRangeLabel": "දින පරාසය",
+        "startDateLabel": "ආරම්භක දිනය",
+        "endDateLabel": "අවසාන දිනය",
+        "startDateChip": "{{date}} සිට",
+        "endDateChip": "{{date}} දක්වා",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "ඕනෑම දිනයක්",
+        "clearDate": "{{field}} ඉවත් කරන්න",
+        "clearDateLabel": "දිනය ඉවත් කරන්න",
+        "invalidDateRange": "ආරම්භක දිනය අවසාන දිනයට සමාන හෝ ඊට පෙර විය යුතුය.",
+        "activeFilters": "සක්‍රීය විගණන පෙරහන්",
+        "removeFilter": "{{filter}} පෙරහන ඉවත් කරන්න"
       }
     },
     "billing": {

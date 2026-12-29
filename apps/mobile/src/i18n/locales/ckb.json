@@ -3607,6 +3607,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "کلیلی API ی خۆت"
         }
+      },
+      "emptyFilteredTitle": "هیچ ڕووداوێکی گونجاو نییە",
+      "emptyFilteredDescription": "گەڕان یان فلتەرێکی جیاواز تاقی بکەرەوە.",
+      "filters": {
+        "searchPlaceholder": "گەڕان لە تۆماری وردبینی",
+        "button": "فلتەرەکان",
+        "buttonWithCount": "فلتەرەکان ({{value}})",
+        "title": "فلتەرکردنی تۆماری وردبینی",
+        "actionsLabel": "کردارەکان",
+        "actorEmailLabel": "ئیمەیڵی ئەنجامدەر",
+        "actorEmailChip": "ئەنجامدەر: {{email}}",
+        "invalidActorEmail": "ئیمەیڵێکی دروست بنووسە بۆ فلتەرکردن بە ئەنجامدەر.",
+        "dateRangeLabel": "ماوەی بەروار",
+        "startDateLabel": "بەرواری دەستپێک",
+        "endDateLabel": "بەرواری کۆتایی",
+        "startDateChip": "لە {{date}}",
+        "endDateChip": "تا {{date}}",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "هەر بەروارێک",
+        "clearDate": "پاککردنەوەی {{field}}",
+        "clearDateLabel": "پاککردنەوەی بەروار",
+        "invalidDateRange": "بەرواری دەستپێک دەبێت لە بەرواری کۆتایی یان پێش ئەو بێت.",
+        "activeFilters": "فلتەرە چالاکەکانی تۆماری وردبینی",
+        "removeFilter": "لابردنی فلتەری {{filter}}"
       }
     },
     "billing": {

@@ -3550,6 +3550,30 @@
         },
         "groupMemberGroups_one": "Ndị otu {{displayCount}}",
         "groupMemberGroupsOf_one": "{{email}}: Ndị otu {{displayCount}}"
+      },
+      "emptyFilteredTitle": "Enweghị ihe omume dabara",
+      "emptyFilteredDescription": "Nwaa ọchụchọ ma ọ bụ nzacha dị iche.",
+      "filters": {
+        "searchPlaceholder": "Chọọ ndekọ nyocha",
+        "button": "Nzacha",
+        "buttonWithCount": "Nzacha ({{value}})",
+        "title": "Nzacha ndekọ nyocha",
+        "actionsLabel": "Omume",
+        "actorEmailLabel": "Email onye mere ihe",
+        "actorEmailChip": "Onye mere ihe: {{email}}",
+        "invalidActorEmail": "Tinye adreesị email ziri ezi iji nzacha site na onye mere ihe.",
+        "dateRangeLabel": "Oke ụbọchị",
+        "startDateLabel": "Ụbọchị mmalite",
+        "endDateLabel": "Ụbọchị ngwụcha",
+        "startDateChip": "Site na {{date}}",
+        "endDateChip": "Ruo {{date}}",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "Ụbọchị ọ bụla",
+        "clearDate": "Hichapụ {{field}}",
+        "clearDateLabel": "Hichapụ ụbọchị",
+        "invalidDateRange": "Ụbọchị mmalite ga-abụrịrị na ma ọ bụ tupu ụbọchị ngwụcha.",
+        "activeFilters": "Nzacha ndekọ nyocha na-arụ ọrụ",
+        "removeFilter": "Wepụ nzacha {{filter}}"
       }
     },
     "billing": {

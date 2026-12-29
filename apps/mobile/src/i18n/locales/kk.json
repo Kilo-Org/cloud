@@ -3607,6 +3607,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Өз кілтіңізді пайдалану"
         }
+      },
+      "emptyFilteredTitle": "Сәйкес оқиғалар жоқ",
+      "emptyFilteredDescription": "Басқа іздеуді немесе сүзгіні қолданып көріңіз.",
+      "filters": {
+        "searchPlaceholder": "Аудит журналын іздеу",
+        "button": "Сүзгілер",
+        "buttonWithCount": "Сүзгілер ({{value}})",
+        "title": "Аудит журналын сүзу",
+        "actionsLabel": "Әрекеттер",
+        "actorEmailLabel": "Әрекет жасаушының электрондық поштасы",
+        "actorEmailChip": "Әрекет жасаушы: {{email}}",
+        "invalidActorEmail": "Әрекет жасаушы бойынша сүзу үшін жарамды электрондық пошта мекенжайын енгізіңіз.",
+        "dateRangeLabel": "Күн аралығы",
+        "startDateLabel": "Басталу күні",
+        "endDateLabel": "Аяқталу күні",
+        "startDateChip": "{{date}} бастап",
+        "endDateChip": "{{date}} дейін",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "Кез келген күн",
+        "clearDate": "{{field}} тазарту",
+        "clearDateLabel": "Күнді тазарту",
+        "invalidDateRange": "Басталу күні аяқталу күнінен кеш болмауы керек.",
+        "activeFilters": "Белсенді аудит сүзгілері",
+        "removeFilter": "{{filter}} сүзгісін алып тастау"
       }
     },
     "billing": {

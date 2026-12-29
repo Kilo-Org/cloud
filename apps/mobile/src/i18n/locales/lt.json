@@ -3743,6 +3743,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Savas API raktas"
         }
+      },
+      "emptyFilteredTitle": "Nėra atitinkančių įvykių",
+      "emptyFilteredDescription": "Išbandykite kitą paiešką arba filtrą.",
+      "filters": {
+        "searchPlaceholder": "Ieškoti audito žurnale",
+        "button": "Filtrai",
+        "buttonWithCount": "Filtrai ({{value}})",
+        "title": "Filtruoti audito žurnalą",
+        "actionsLabel": "Veiksmai",
+        "actorEmailLabel": "Veikėjo el. pašto adresas",
+        "actorEmailChip": "Veikėjas: {{email}}",
+        "invalidActorEmail": "Įveskite tinkamą el. pašto adresą, kad filtruotumėte pagal veikėją.",
+        "dateRangeLabel": "Datų intervalas",
+        "startDateLabel": "Pradžios data",
+        "endDateLabel": "Pabaigos data",
+        "startDateChip": "Nuo {{date}}",
+        "endDateChip": "Iki {{date}}",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "Bet kokia data",
+        "clearDate": "Išvalyti {{field}}",
+        "clearDateLabel": "Išvalyti datą",
+        "invalidDateRange": "Pradžios data turi būti lygi pabaigos datai arba ankstesnė.",
+        "activeFilters": "Aktyvūs audito filtrai",
+        "removeFilter": "Pašalinti {{filter}} filtrą"
       }
     },
     "billing": {

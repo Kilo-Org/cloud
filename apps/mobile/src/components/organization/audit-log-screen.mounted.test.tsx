@@ -27,6 +27,7 @@ import { i18n } from '@/i18n';
 // above; the screen reaches this adapter through `use-manual-refresh`, and
 // importing the mocked module here is how the test reads its spy.
 import { announcingToast } from '@/lib/a11y/announcing-toast';
+import { endOfLocalDayIso, type OrgAuditLogFilters, startOfLocalDayIso } from './audit-log-filters';
 import { auditEntryDetail } from './audit-log-detail';
 import { OrganizationAuditLogScreen } from './audit-log-screen';
 
@@ -44,6 +45,7 @@ const pageQuery = {
 const pageHook = {
   entries: [] as unknown[],
   hasMore: false,
+  filters: undefined as OrgAuditLogFilters | undefined,
 };
 
 const boundary = {
@@ -70,11 +72,18 @@ vi.mock('@/lib/hooks/use-organization-queries', () => ({
 }));
 
 vi.mock('@/lib/hooks/use-org-billing-queries', () => ({
-  useOrgAuditLogPage: () => ({
-    query: pageQuery,
-    entries: pageHook.entries,
-    hasMore: pageHook.hasMore,
-  }),
+  useOrgAuditLogPage: (
+    _organizationId: unknown,
+    _enabled: unknown,
+    filters?: OrgAuditLogFilters
+  ) => {
+    pageHook.filters = filters;
+    return {
+      query: pageQuery,
+      entries: pageHook.entries,
+      hasMore: pageHook.hasMore,
+    };
+  },
 }));
 
 // The pull control reaches the reduced-motion policy, which loads expo-battery;
@@ -130,12 +139,14 @@ vi.mock('@/components/ui/icons', () => ({
   Mail: 'Mail',
   Plug: 'Plug',
   ScrollText: 'ScrollText',
+  SearchX: 'SearchX',
   Server: 'Server',
   Shield: 'Shield',
   SlidersHorizontal: 'SlidersHorizontal',
   Users: 'Users',
   UsersRound: 'UsersRound',
   Wallet: 'Wallet',
+  X: 'X',
 }));
 
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
@@ -190,6 +201,47 @@ vi.mock('@/components/ui/text', async () => {
   };
 });
 
+vi.mock('@/components/ui/search-field', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    SearchField: (props: Record<string, unknown>) => h('SearchField', props),
+  };
+});
+
+vi.mock('@/components/ui/sheet', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    Sheet: (props: { visible?: boolean; children?: unknown }) =>
+      props.visible ? h('Sheet', null, props.children as never) : null,
+  };
+});
+
+vi.mock('@/components/sheet-header', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    SheetHeader: (props: Record<string, unknown>) => h('SheetHeader', props),
+  };
+});
+
+vi.mock('@/components/ui/form-field', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    FormField: (props: Record<string, unknown>) => h('FormField', props),
+  };
+});
+
+vi.mock('@/components/ui/form-field-label', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    FormFieldLabel: (props: Record<string, unknown>) => h('FormFieldLabel', props),
+  };
+});
+
+vi.mock('@/components/ui/row-group', () => ({ RowGroup: 'RowGroup' }));
+vi.mock('@/components/ui/choice-row', () => ({ ChoiceRow: 'ChoiceRow' }));
+vi.mock('@/components/ui/accessible-status', () => ({ AccessibleStatus: 'AccessibleStatus' }));
+vi.mock('@expo/ui/community/datetime-picker', () => ({ DateTimePicker: 'DateTimePicker' }));
+
 // The interactive row paints its disclosure chevron with the palette's muted
 // ink; the real hook reads the color scheme off `react-native`, which the host
 // stub below does not carry.
@@ -197,7 +249,13 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ mutedForeground: '#71717a' }),
 }));
 
-vi.mock('react-native', () => ({ Pressable: 'Pressable', View: 'View' }));
+vi.mock('react-native', () => ({
+  Platform: { OS: 'ios' },
+  Pressable: 'Pressable',
+  ScrollView: 'ScrollView',
+  View: 'View',
+  useWindowDimensions: () => ({ width: 390, height: 844 }),
+}));
 
 const t = i18n.t.bind(i18n);
 
@@ -320,6 +378,7 @@ beforeEach(() => {
   pageQuery.fetchNextPage.mockClear();
   pageHook.entries = [];
   pageHook.hasMore = false;
+  pageHook.filters = undefined;
   boundary.organizationId = 'org-1';
   boundary.role = 'owner';
   boundary.plan = 'enterprise';
@@ -341,9 +400,43 @@ function pullControl(host: ReactTestInstance): PullControl {
 }
 
 /** The element's callback, narrowed out of the renderer's untyped props. */
-function handlerOf(node: ReactTestInstance, name: 'onPress' | 'onRetry'): Handler | undefined {
+function handlerOf(
+  node: ReactTestInstance,
+  name: 'onPress' | 'onRetry' | 'onDone' | 'onCancel'
+): Handler | undefined {
   const handler: unknown = node.props[name];
   return typeof handler === 'function' ? (handler as Handler) : undefined;
+}
+
+function textHandlerOf(node: ReactTestInstance): (text: string) => void {
+  const handler: unknown = node.props.onChangeText;
+  if (typeof handler !== 'function') {
+    throw new TypeError(`${String(node.type)} rendered no onChangeText`);
+  }
+  return handler as (text: string) => void;
+}
+
+function buttonByTestID(renderer: ReactTestRenderer, testID: string): ReactTestInstance {
+  const button = renderer.root.findAllByType('Button').find(node => node.props.testID === testID);
+  if (!button) {
+    throw new Error(`${testID} button not found`);
+  }
+  return button;
+}
+
+function searchField(renderer: ReactTestRenderer): ReactTestInstance {
+  const [field] = renderer.root.findAllByType('SearchField');
+  if (!field) {
+    throw new Error('search field not found');
+  }
+  return field;
+}
+
+async function openFilterSheet(renderer: ReactTestRenderer): Promise<void> {
+  const button = buttonByTestID(renderer, 'audit-log-open-filters');
+  await act(() => {
+    handlerOf(button, 'onPress')?.();
+  });
 }
 
 /** The row's detail line, found by the exact string the fixture payload renders. */
@@ -797,6 +890,261 @@ describe('OrganizationAuditLogScreen pull to refresh', () => {
 
     expect(renderer.root.findAllByType('QueryError')).toHaveLength(1);
     expect(renderer.root.findAllByType('RefreshControl')).toHaveLength(0);
+    unmount();
+  });
+});
+
+describe('OrganizationAuditLogScreen search and filters', () => {
+  it('keeps the search and filter controls in every data state', async () => {
+    const states = [
+      () => {
+        pageQuery.isPending = true;
+      },
+      () => {
+        pageQuery.isError = true;
+        pageQuery.data = { pages: [], pageParams: [] };
+      },
+      () => undefined,
+      () => {
+        pageHook.entries = entries(1);
+      },
+    ];
+    for (const arrange of states) {
+      arrange();
+      // Each state mutates the shared query mocks before its own render.
+      // eslint-disable-next-line no-await-in-loop -- sequential state setup and unmount
+      const { renderer, unmount } = await mount();
+      expect(renderer.root.findAllByType('SearchField')).toHaveLength(1);
+      expect(buttonByTestID(renderer, 'audit-log-open-filters')).toBeDefined();
+      unmount();
+      pageQuery.isPending = false;
+      pageQuery.isError = false;
+      pageQuery.data = { pages: [], pageParams: [] };
+      pageHook.entries = [];
+    }
+  });
+
+  it('debounces search, commits a clear immediately, and cancels a pending timer', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { renderer, unmount } = await mount();
+      const field = searchField(renderer);
+      act(() => {
+        textHandlerOf(field)('admin');
+      });
+      expect(searchField(renderer).props.hasText).toBe(true);
+      expect(pageHook.filters?.fuzzySearch).toBeUndefined();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(299);
+      });
+      expect(pageHook.filters?.fuzzySearch).toBeUndefined();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(pageHook.filters?.fuzzySearch).toBe('admin');
+
+      act(() => {
+        textHandlerOf(searchField(renderer))('member');
+      });
+      expect(pageHook.filters?.fuzzySearch).toBe('admin');
+      act(() => {
+        textHandlerOf(searchField(renderer))('');
+      });
+      expect(pageHook.filters?.fuzzySearch).toBeUndefined();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+      });
+      expect(pageHook.filters?.fuzzySearch).toBeUndefined();
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('applies sheet filters atomically and renders active chips and count', async () => {
+    pageHook.entries = entries(1);
+    const { renderer, unmount } = await mount();
+    await openFilterSheet(renderer);
+
+    const actionRow = renderer.root
+      .findAllByType('ChoiceRow')
+      .find(
+        node => node.props.testID === 'audit-log-filter-action-organization.member.change_role'
+      );
+    if (!actionRow) {
+      throw new Error('action choice row not found');
+    }
+    await act(() => {
+      handlerOf(actionRow, 'onPress')?.();
+    });
+    const emailField = renderer.root
+      .findAllByType('FormField')
+      .find(node => node.props.testID === 'audit-log-filter-actor-email');
+    if (!emailField) {
+      throw new Error('actor email field not found');
+    }
+    await act(() => {
+      textHandlerOf(emailField)(' owner@example.com ');
+    });
+    const [header] = renderer.root.findAllByType('SheetHeader');
+    if (!header) {
+      throw new Error('sheet header not found');
+    }
+    await act(() => {
+      handlerOf(header, 'onDone')?.();
+    });
+
+    expect(pageHook.filters).toEqual({
+      action: ['organization.member.change_role'],
+      actorEmail: 'owner@example.com',
+    });
+    const chip = buttonByTestID(
+      renderer,
+      'audit-log-filter-chip-action-organization.member.change_role'
+    );
+    expect(chip.props.accessibilityLabel).toBe('Remove Member role changed filter');
+    expect(chip.findAllByType('X')).toHaveLength(1);
+    expect(buttonByTestID(renderer, 'audit-log-open-filters').props.accessibilityLabel).toBe(
+      'Filters (2)'
+    );
+    expect(renderer.root.findAllByType('Sheet')).toHaveLength(0);
+    unmount();
+  });
+
+  it('discards uncommitted edits when the filter sheet is cancelled', async () => {
+    const { renderer, unmount } = await mount();
+    await openFilterSheet(renderer);
+    const actionRow = renderer.root
+      .findAllByType('ChoiceRow')
+      .find(node => node.props.testID === 'audit-log-filter-action-organization.user.login');
+    if (!actionRow) {
+      throw new Error('action choice row not found');
+    }
+    await act(() => {
+      handlerOf(actionRow, 'onPress')?.();
+    });
+    const [header] = renderer.root.findAllByType('SheetHeader');
+    if (!header) {
+      throw new Error('sheet header not found');
+    }
+    await act(() => {
+      handlerOf(header, 'onCancel')?.();
+    });
+    expect(pageHook.filters).toEqual({});
+
+    await openFilterSheet(renderer);
+    const reopened = renderer.root
+      .findAllByType('ChoiceRow')
+      .find(node => node.props.testID === 'audit-log-filter-action-organization.user.login');
+    expect(reopened?.props.selected).toBe(false);
+    unmount();
+  });
+
+  it('blocks an inverted date range and applies local day bounds', async () => {
+    const { renderer, unmount } = await mount();
+    await openFilterSheet(renderer);
+
+    await act(() => {
+      handlerOf(buttonByTestID(renderer, 'audit-log-filter-start-date'), 'onPress')?.();
+    });
+    let picker = renderer.root.findAllByType('DateTimePicker')[0];
+    expect(picker?.props.mode).toBe('date');
+    const startOnValueChange = picker?.props.onValueChange as
+      | ((event: unknown, date: Date) => void)
+      | undefined;
+    await act(() => {
+      startOnValueChange?.({}, new Date(2026, 0, 10, 12));
+    });
+
+    await act(() => {
+      handlerOf(buttonByTestID(renderer, 'audit-log-filter-end-date'), 'onPress')?.();
+    });
+    picker = renderer.root.findAllByType('DateTimePicker')[0];
+    const endOnValueChange = picker?.props.onValueChange as
+      | ((event: unknown, date: Date) => void)
+      | undefined;
+    await act(() => {
+      endOnValueChange?.({}, new Date(2026, 0, 5, 12));
+    });
+    let header = renderer.root.findAllByType('SheetHeader')[0];
+    await act(() => {
+      handlerOf(header as ReactTestInstance, 'onDone')?.();
+    });
+    expect(pageHook.filters).toEqual({});
+    expect(renderer.root.findAllByType('Sheet')).toHaveLength(1);
+
+    picker = renderer.root.findAllByType('DateTimePicker')[0];
+    const validEndOnValueChange = picker?.props.onValueChange as
+      | ((event: unknown, date: Date) => void)
+      | undefined;
+    await act(() => {
+      validEndOnValueChange?.({}, new Date(2026, 0, 20, 12));
+    });
+    header = renderer.root.findAllByType('SheetHeader')[0];
+    await act(() => {
+      handlerOf(header as ReactTestInstance, 'onDone')?.();
+    });
+    expect(pageHook.filters).toEqual({
+      startTime: startOfLocalDayIso(new Date(2026, 0, 10, 12)),
+      endTime: endOfLocalDayIso(new Date(2026, 0, 20, 12)),
+    });
+    unmount();
+  });
+
+  it('removes one active filter chip and clears every filter from the empty state', async () => {
+    pageHook.entries = [];
+    const { renderer, unmount } = await mount();
+    await openFilterSheet(renderer);
+    const emailField = renderer.root
+      .findAllByType('FormField')
+      .find(node => node.props.testID === 'audit-log-filter-actor-email');
+    if (!emailField) {
+      throw new Error('actor email field not found');
+    }
+    await act(() => {
+      textHandlerOf(emailField)('owner@example.com');
+    });
+    const [header] = renderer.root.findAllByType('SheetHeader');
+    if (!header) {
+      throw new Error('sheet header not found');
+    }
+    await act(() => {
+      handlerOf(header, 'onDone')?.();
+    });
+
+    const [empty] = renderer.root.findAllByType('EmptyState');
+    expect(empty?.props.title).toBe('No matching events');
+    const chip = buttonByTestID(renderer, 'audit-log-filter-chip-actor-email');
+    expect(chip.props.accessibilityLabel).toBe('Remove Actor: owner@example.com filter');
+    expect(chip.findAllByType('X')).toHaveLength(1);
+    await act(() => {
+      handlerOf(chip, 'onPress')?.();
+    });
+    expect(pageHook.filters).toEqual({});
+    expect(renderer.root.findAllByType('EmptyState')[0]?.props.title).toBe('No audit events');
+
+    await openFilterSheet(renderer);
+    const actionRow = renderer.root
+      .findAllByType('ChoiceRow')
+      .find(node => node.props.testID === 'audit-log-filter-action-organization.user.login');
+    if (!actionRow) {
+      throw new Error('action choice row not found');
+    }
+    await act(() => {
+      handlerOf(actionRow, 'onPress')?.();
+    });
+    const [reopenedHeader] = renderer.root.findAllByType('SheetHeader');
+    if (!reopenedHeader) {
+      throw new Error('sheet header not found');
+    }
+    await act(() => {
+      handlerOf(reopenedHeader, 'onDone')?.();
+    });
+    expect(pageHook.filters).toEqual({ action: ['organization.user.login'] });
+    await act(() => {
+      handlerOf(buttonByTestID(renderer, 'audit-log-clear-filters'), 'onPress')?.();
+    });
+    expect(pageHook.filters).toEqual({});
     unmount();
   });
 });

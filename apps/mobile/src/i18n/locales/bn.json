@@ -3607,6 +3607,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "নিজের API কী"
         }
+      },
+      "emptyFilteredTitle": "মিলে যাওয়া কোনো ইভেন্ট নেই",
+      "emptyFilteredDescription": "ভিন্ন একটি সার্চ বা ফিল্টার চেষ্টা করুন।",
+      "filters": {
+        "searchPlaceholder": "অডিট লগ খুঁজুন",
+        "button": "ফিল্টার",
+        "buttonWithCount": "ফিল্টার ({{value}})",
+        "title": "অডিট লগ ফিল্টার করুন",
+        "actionsLabel": "অ্যাকশন",
+        "actorEmailLabel": "অ্যাক্টর ইমেইল",
+        "actorEmailChip": "অ্যাক্টর: {{email}}",
+        "invalidActorEmail": "অ্যাক্টর অনুযায়ী ফিল্টার করতে একটি বৈধ ইমেইল ঠিকানা লিখুন।",
+        "dateRangeLabel": "তারিখ পরিসর",
+        "startDateLabel": "শুরুর তারিখ",
+        "endDateLabel": "শেষ তারিখ",
+        "startDateChip": "{{date}} থেকে",
+        "endDateChip": "{{date}} পর্যন্ত",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "যেকোনো তারিখ",
+        "clearDate": "{{field}} মুছুন",
+        "clearDateLabel": "তারিখ মুছুন",
+        "invalidDateRange": "শুরুর তারিখ শেষ তারিখের সমান বা তার আগে হতে হবে।",
+        "activeFilters": "সক্রিয় অডিট ফিল্টার",
+        "removeFilter": "{{filter}} ফিল্টার সরান"
       }
     },
     "billing": {

@@ -3607,6 +3607,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "உங்கள் சொந்த API விசை"
         }
+      },
+      "emptyFilteredTitle": "பொருந்தும் நிகழ்வுகள் இல்லை",
+      "emptyFilteredDescription": "வேறு தேடல் அல்லது வடிகட்டியை முயற்சிக்கவும்.",
+      "filters": {
+        "searchPlaceholder": "தணிக்கைப் பதிவைத் தேடு",
+        "button": "வடிகட்டிகள்",
+        "buttonWithCount": "வடிகட்டிகள் ({{value}})",
+        "title": "தணிக்கைப் பதிவை வடிகட்டு",
+        "actionsLabel": "செயல்கள்",
+        "actorEmailLabel": "செயல்பாட்டாளர் மின்னஞ்சல்",
+        "actorEmailChip": "செயல்பாட்டாளர்: {{email}}",
+        "invalidActorEmail": "செயல்பாட்டாளரின் அடிப்படையில் வடிகட்ட செல்லுபடியாகும் மின்னஞ்சல் முகவரியை உள்ளிடவும்.",
+        "dateRangeLabel": "தேதி வரம்பு",
+        "startDateLabel": "தொடக்கத் தேதி",
+        "endDateLabel": "முடிவுத் தேதி",
+        "startDateChip": "{{date}} முதல்",
+        "endDateChip": "{{date}} வரை",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "எந்தத் தேதியும்",
+        "clearDate": "{{field}} அழி",
+        "clearDateLabel": "தேதியை அழி",
+        "invalidDateRange": "தொடக்கத் தேதி முடிவுத் தேதியை விட முன்னதாக அல்லது சமமாக இருக்க வேண்டும்.",
+        "activeFilters": "செயலில் உள்ள தணிக்கை வடிகட்டிகள்",
+        "removeFilter": "{{filter}} வடிகட்டியை அகற்று"
       }
     },
     "billing": {

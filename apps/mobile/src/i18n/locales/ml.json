@@ -3607,6 +3607,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "സ്വന്തം API കീ"
         }
+      },
+      "emptyFilteredTitle": "പൊരുത്തപ്പെടുന്ന ഇവന്റുകളൊന്നുമില്ല",
+      "emptyFilteredDescription": "മറ്റൊരു തിരയൽ അല്ലെങ്കിൽ ഫിൽട്ടർ പരീക്ഷിക്കുക.",
+      "filters": {
+        "searchPlaceholder": "ഓഡിറ്റ് ലോഗ് തിരയുക",
+        "button": "ഫിൽട്ടറുകൾ",
+        "buttonWithCount": "ഫിൽട്ടറുകൾ ({{value}})",
+        "title": "ഓഡിറ്റ് ലോഗ് ഫിൽട്ടർ ചെയ്യുക",
+        "actionsLabel": "പ്രവർത്തനങ്ങൾ",
+        "actorEmailLabel": "ആക്ടർ ഇമെയിൽ",
+        "actorEmailChip": "ആക്ടർ: {{email}}",
+        "invalidActorEmail": "ആക്ടർ അനുസരിച്ച് ഫിൽട്ടർ ചെയ്യാൻ സാധുവായ ഇമെയിൽ വിലാസം നൽകുക.",
+        "dateRangeLabel": "തീയതി ശ്രേണി",
+        "startDateLabel": "ആരംഭ തീയതി",
+        "endDateLabel": "അവസാന തീയതി",
+        "startDateChip": "{{date}} മുതൽ",
+        "endDateChip": "{{date}} വരെ",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "ഏത് തീയതിയും",
+        "clearDate": "{{field}} മായ്ക്കുക",
+        "clearDateLabel": "തീയതി മായ്ക്കുക",
+        "invalidDateRange": "ആരംഭ തീയതി അവസാന തീയതിക്ക് തുല്യമോ അതിന് മുമ്പോ ആയിരിക്കണം.",
+        "activeFilters": "സജീവ ഓഡിറ്റ് ഫിൽട്ടറുകൾ",
+        "removeFilter": "{{filter}} ഫിൽട്ടർ നീക്കം ചെയ്യുക"
       }
     },
     "billing": {

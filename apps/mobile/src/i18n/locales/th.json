@@ -3546,6 +3546,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "คีย์ API ของคุณเอง"
         }
+      },
+      "emptyFilteredTitle": "ไม่มีเหตุการณ์ที่ตรงกัน",
+      "emptyFilteredDescription": "ลองใช้คำค้นหาหรือตัวกรองอื่น",
+      "filters": {
+        "searchPlaceholder": "ค้นหาบันทึกการตรวจสอบ",
+        "button": "ตัวกรอง",
+        "buttonWithCount": "ตัวกรอง ({{value}})",
+        "title": "กรองบันทึกการตรวจสอบ",
+        "actionsLabel": "การดำเนินการ",
+        "actorEmailLabel": "อีเมลผู้ดำเนินการ",
+        "actorEmailChip": "ผู้ดำเนินการ: {{email}}",
+        "invalidActorEmail": "ป้อนที่อยู่อีเมลที่ถูกต้องเพื่อกรองตามผู้ดำเนินการ",
+        "dateRangeLabel": "ช่วงวันที่",
+        "startDateLabel": "วันที่เริ่มต้น",
+        "endDateLabel": "วันที่สิ้นสุด",
+        "startDateChip": "ตั้งแต่ {{date}}",
+        "endDateChip": "จนถึง {{date}}",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "วันที่ใดก็ได้",
+        "clearDate": "ล้าง {{field}}",
+        "clearDateLabel": "ล้างวันที่",
+        "invalidDateRange": "วันที่เริ่มต้นต้องอยู่ในวันเดียวกับหรือก่อนวันที่สิ้นสุด",
+        "activeFilters": "ตัวกรองบันทึกการตรวจสอบที่ใช้งานอยู่",
+        "removeFilter": "ลบตัวกรอง {{filter}}"
       }
     },
     "billing": {

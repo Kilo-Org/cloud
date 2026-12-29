@@ -3607,6 +3607,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "तुमची स्वतःची API की"
         }
+      },
+      "emptyFilteredTitle": "जुळणाऱ्या घटना नाहीत",
+      "emptyFilteredDescription": "वेगळा शोध किंवा फिल्टर वापरून पाहा.",
+      "filters": {
+        "searchPlaceholder": "ऑडिट लॉग शोधा",
+        "button": "फिल्टर",
+        "buttonWithCount": "फिल्टर ({{value}})",
+        "title": "ऑडिट लॉग फिल्टर करा",
+        "actionsLabel": "कृती",
+        "actorEmailLabel": "कर्ता ईमेल",
+        "actorEmailChip": "कर्ता: {{email}}",
+        "invalidActorEmail": "कर्त्यानुसार फिल्टर करण्यासाठी वैध ईमेल पत्ता प्रविष्ट करा.",
+        "dateRangeLabel": "दिनांक श्रेणी",
+        "startDateLabel": "प्रारंभ दिनांक",
+        "endDateLabel": "समाप्ती दिनांक",
+        "startDateChip": "{{date}} पासून",
+        "endDateChip": "{{date}} पर्यंत",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "कोणताही दिनांक",
+        "clearDate": "{{field}} साफ करा",
+        "clearDateLabel": "दिनांक साफ करा",
+        "invalidDateRange": "प्रारंभ दिनांक समाप्ती दिनांकाच्या आधी किंवा त्याच दिवशी असावा.",
+        "activeFilters": "सक्रिय ऑडिट फिल्टर",
+        "removeFilter": "{{filter}} फिल्टर काढा"
       }
     },
     "billing": {

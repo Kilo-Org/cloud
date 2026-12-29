@@ -3607,6 +3607,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Sarili mong API key"
         }
+      },
+      "emptyFilteredTitle": "Walang tumutugmang event",
+      "emptyFilteredDescription": "Subukan ang ibang paghahanap o filter.",
+      "filters": {
+        "searchPlaceholder": "Maghanap sa audit log",
+        "button": "Mga filter",
+        "buttonWithCount": "Mga filter ({{value}})",
+        "title": "I-filter ang audit log",
+        "actionsLabel": "Mga aksyon",
+        "actorEmailLabel": "Email ng actor",
+        "actorEmailChip": "Actor: {{email}}",
+        "invalidActorEmail": "Maglagay ng valid na email address para i-filter ayon sa actor.",
+        "dateRangeLabel": "Hanay ng petsa",
+        "startDateLabel": "Petsa ng pagsisimula",
+        "endDateLabel": "Petsa ng pagtatapos",
+        "startDateChip": "Mula {{date}}",
+        "endDateChip": "Hanggang {{date}}",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "Kahit anong petsa",
+        "clearDate": "I-clear ang {{field}}",
+        "clearDateLabel": "I-clear ang petsa",
+        "invalidDateRange": "Dapat nasa o bago ang petsa ng pagtatapos ang petsa ng pagsisimula.",
+        "activeFilters": "Mga aktibong filter ng audit",
+        "removeFilter": "Alisin ang {{filter}} filter"
       }
     },
     "billing": {

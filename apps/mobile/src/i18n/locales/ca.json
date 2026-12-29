@@ -3675,6 +3675,30 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "La teva pròpia clau d'API"
         }
+      },
+      "emptyFilteredTitle": "No hi ha esdeveniments coincidents",
+      "emptyFilteredDescription": "Prova una cerca o un filtre diferent.",
+      "filters": {
+        "searchPlaceholder": "Cerca al registre d'auditoria",
+        "button": "Filtres",
+        "buttonWithCount": "Filtres ({{value}})",
+        "title": "Filtra el registre d'auditoria",
+        "actionsLabel": "Accions",
+        "actorEmailLabel": "Correu electrònic de l'actor",
+        "actorEmailChip": "Actor: {{email}}",
+        "invalidActorEmail": "Introdueix una adreça de correu electrònic vàlida per filtrar per actor.",
+        "dateRangeLabel": "Interval de dates",
+        "startDateLabel": "Data d'inici",
+        "endDateLabel": "Data de finalització",
+        "startDateChip": "Des de {{date}}",
+        "endDateChip": "Fins a {{date}}",
+        "dateSelected": "{{label}}: {{date}}",
+        "anyDate": "Qualsevol data",
+        "clearDate": "Esborra {{field}}",
+        "clearDateLabel": "Esborra la data",
+        "invalidDateRange": "La data d'inici ha de ser igual o anterior a la data de finalització.",
+        "activeFilters": "Filtres d'auditoria actius",
+        "removeFilter": "Elimina el filtre {{filter}}"
       }
     },
     "billing": {

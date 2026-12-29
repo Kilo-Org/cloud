@@ -23,13 +23,13 @@ jest.mock('@/hooks/useCloudAgentSettings', () => ({
   useSetModelContextLimitsMutation: () => ({ isPending: false, mutate: mockMutate }),
 }));
 
-const mockCatalog = {
-  data: [
-    { id: MODEL, name: 'Example', context_length: 32_000 },
-    { id: LARGE_MODEL, name: 'Large', context_length: 12_000_000 },
-    { id: SMALL_MODEL, name: 'Small', context_length: 512 },
-  ],
-};
+type CatalogResponse =
+  | { data: Array<{ id: string; name: string; context_length: number }> }
+  | undefined;
+let mockCatalog: CatalogResponse;
+let mockCatalogFetching: boolean;
+let mockCatalogError: Error | null;
+const mockCatalogRefetch = jest.fn<() => Promise<void>>();
 const mockModelSelectorListCalls: Array<{
   organizationId?: string;
   enabled?: boolean;
@@ -48,6 +48,9 @@ jest.mock('@/lib/hooks/use-openrouter-models', () => ({
     return {
       data: mockCatalog,
       isLoading: false,
+      isFetching: mockCatalogFetching,
+      error: mockCatalogError,
+      refetch: mockCatalogRefetch,
     };
   },
 }));
@@ -65,15 +68,24 @@ jest.mock('@/components/shared/ModelCombobox', () => ({
     onValueChange,
     onLoadModels,
     triggerAriaLabel,
+    isLoading,
+    error,
   }: {
     models: ModelOption[];
     onValueChange: (id: string) => void;
     onLoadModels?: () => void;
     triggerAriaLabel: string;
+    isLoading?: boolean;
+    error?: string;
   }) =>
     React.createElement(
       'div',
-      { role: 'group', 'aria-label': triggerAriaLabel },
+      {
+        role: 'group',
+        'aria-label': triggerAriaLabel,
+        'data-loading': String(isLoading === true),
+        'data-error': error ?? '',
+      },
       onLoadModels
         ? React.createElement(
             'button',
@@ -109,6 +121,15 @@ describe('ModelContextLimitsSection', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    mockCatalog = {
+      data: [
+        { id: MODEL, name: 'Example', context_length: 32_000 },
+        { id: LARGE_MODEL, name: 'Large', context_length: 12_000_000 },
+        { id: SMALL_MODEL, name: 'Small', context_length: 512 },
+      ],
+    };
+    mockCatalogFetching = false;
+    mockCatalogError = null;
     mockModelSelectorListCalls.length = 0;
     const { window, document } = parseHTML('<!doctype html><html><body></body></html>');
     document.oninput = null;
@@ -290,6 +311,82 @@ describe('ModelContextLimitsSection', () => {
     );
     expect(container.querySelectorAll('input')).toHaveLength(50);
     expect(container.querySelector('[aria-label="Add a model context limit"]')).toBeNull();
+  });
+
+  it('shows loading immediately after picker intent and ignores cached catalog errors', async () => {
+    const cachedError = new Error('cached catalog failure');
+    mockCatalog = undefined;
+    mockCatalogError = cachedError;
+    await render();
+
+    const picker = () => {
+      const element = container.querySelector('[aria-label="Add a model context limit"]');
+      if (!element) throw new Error('Picker missing');
+      return element;
+    };
+    expect(picker().getAttribute('data-loading')).toBe('false');
+    expect(picker().getAttribute('data-error')).toBe('');
+
+    click('[aria-label="Add a model context limit load"]');
+
+    expect(mockModelSelectorListCalls.at(-1)?.enabled).toBe(true);
+    expect(mockCatalogRefetch).not.toHaveBeenCalled();
+    expect(picker().getAttribute('data-loading')).toBe('true');
+    expect(picker().getAttribute('data-error')).toBe('');
+
+    mockCatalogError = new Error('catalog failed after intent');
+    await render();
+
+    expect(picker().getAttribute('data-loading')).toBe('false');
+    expect(picker().getAttribute('data-error')).toBe(
+      'Models could not be loaded. Reload the page to try again.'
+    );
+
+    click('[aria-label="Add a model context limit load"]');
+    await render();
+
+    expect(mockCatalogRefetch).toHaveBeenCalledTimes(1);
+    expect(picker().getAttribute('data-loading')).toBe('true');
+    expect(picker().getAttribute('data-error')).toBe('');
+
+    mockCatalogFetching = false;
+    mockCatalogError = new Error('catalog failed after retry');
+    await render();
+
+    expect(picker().getAttribute('data-loading')).toBe('false');
+    expect(picker().getAttribute('data-error')).toBe(
+      'Models could not be loaded. Reload the page to try again.'
+    );
+  });
+
+  it('retries a failed mount-time catalog for saved limits after picker intent', async () => {
+    mockCatalog = undefined;
+    mockCatalogError = new Error('mount catalog failure');
+    await render({ [MODEL]: 30_000 });
+
+    const picker = () => {
+      const element = container.querySelector('[aria-label="Add a model context limit"]');
+      if (!element) throw new Error('Picker missing');
+      return element;
+    };
+    expect(mockModelSelectorListCalls.at(-1)?.enabled).toBe(true);
+    expect(picker().getAttribute('data-loading')).toBe('false');
+    expect(picker().getAttribute('data-error')).toBe('');
+
+    click('[aria-label="Add a model context limit load"]');
+
+    expect(mockCatalogRefetch).toHaveBeenCalledTimes(1);
+    expect(picker().getAttribute('data-loading')).toBe('true');
+    expect(picker().getAttribute('data-error')).toBe('');
+
+    mockCatalogFetching = false;
+    mockCatalogError = new Error('mount catalog retry failure');
+    await render({ [MODEL]: 30_000 });
+
+    expect(picker().getAttribute('data-loading')).toBe('false');
+    expect(picker().getAttribute('data-error')).toBe(
+      'Models could not be loaded. Reload the page to try again.'
+    );
   });
 
   it('restores the saved limit and reports a rejected mutation', async () => {

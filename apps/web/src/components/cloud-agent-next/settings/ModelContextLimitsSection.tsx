@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { RotateCcw } from 'lucide-react';
 import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
@@ -56,18 +56,44 @@ export function ModelContextLimitsSection({
   const setModelContextLimits = useSetModelContextLimitsMutation(organizationId);
   const [limits, setLimits] = useState<ModelContextLimits>(settings.modelContextLimits);
   const [modelCatalogRequested, setModelCatalogRequested] = useState(false);
+  const cachedCatalogErrorRef = useRef<unknown>(undefined);
   const modelCatalogEnabled =
     modelCatalogRequested || Object.keys(settings.modelContextLimits).length > 0;
-  const { data: modelsData, isLoading: modelsLoading } = useModelSelectorList(
-    undefined,
+  const {
+    data: modelsData,
+    isLoading: modelsLoading,
+    isFetching: modelsFetching,
+    error: modelsError,
+    refetch: refetchModelCatalog,
+  } = useModelSelectorList(undefined, modelCatalogEnabled, 'member', MODEL_CATALOG_CACHE_OPTIONS);
+  const requestModelCatalog = useCallback(() => {
+    // The shared query entry can hold an error from another surface. Only show
+    // an error produced by an attempt made after picker intent.
+    cachedCatalogErrorRef.current = modelsError;
+    if (!modelCatalogRequested) setModelCatalogRequested(true);
+    // If the query was already enabled (saved limits) or failed on an earlier
+    // attempt, enabling it again does not start a fetch. Retry on intent so the
+    // error can surface and the user can recover.
+    if (modelCatalogEnabled && modelsError && !modelsFetching) {
+      void refetchModelCatalog();
+    }
+  }, [
     modelCatalogEnabled,
-    'member',
-    MODEL_CATALOG_CACHE_OPTIONS
-  );
+    modelCatalogRequested,
+    modelsError,
+    modelsFetching,
+    refetchModelCatalog,
+  ]);
 
   useEffect(() => {
     if (!setModelContextLimits.isPending) setLimits(settings.modelContextLimits);
   }, [settings.modelContextLimits, setModelContextLimits.isPending]);
+
+  useEffect(() => {
+    // Once a fetch starts, any previous error is stale. Whatever settles is
+    // produced by the attempt that followed picker intent.
+    if (modelsFetching) cachedCatalogErrorRef.current = undefined;
+  }, [modelsFetching]);
 
   const catalog = useMemo(() => modelsData?.data ?? [], [modelsData]);
   const modelById = useMemo(() => new Map(catalog.map(model => [model.id, model])), [catalog]);
@@ -95,6 +121,21 @@ export function ModelContextLimitsSection({
       }
     );
   };
+
+  const intentCatalogError =
+    modelCatalogRequested && modelsError !== cachedCatalogErrorRef.current ? modelsError : null;
+  const catalogError =
+    !modelsFetching && intentCatalogError
+      ? 'Models could not be loaded. Reload the page to try again.'
+      : undefined;
+  // On the commit that flips the query to enabled, React Query has not started
+  // fetching yet, so isLoading still reflects the disabled query. Clear loading
+  // once a fetch settles in an error state.
+  const catalogLoading = modelCatalogRequested
+    ? !catalogError && (!modelsData || modelsFetching)
+    : modelCatalogEnabled
+      ? modelsFetching || (!modelsError && !modelsData)
+      : modelsLoading;
 
   const entries = Object.entries(limits);
   const canAdd = entries.length < MAX_MODEL_CONTEXT_LIMITS;
@@ -176,7 +217,7 @@ export function ModelContextLimitsSection({
           <ModelCombobox
             models={addOptions}
             value={undefined}
-            onLoadModels={() => setModelCatalogRequested(true)}
+            onLoadModels={requestModelCatalog}
             onValueChange={model => {
               const initialLimit = Math.min(
                 MAX_MODEL_CONTEXT_TOKENS,
@@ -188,7 +229,8 @@ export function ModelContextLimitsSection({
                 [model]: initialLimit,
               });
             }}
-            isLoading={modelsLoading}
+            isLoading={catalogLoading}
+            error={catalogError}
             disabled={setModelContextLimits.isPending}
             variant="compact"
             placeholder="Add a model…"

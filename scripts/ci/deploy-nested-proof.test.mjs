@@ -11,21 +11,23 @@ const root = new URL('../../', import.meta.url);
 const workflow = suffix =>
   load(readFileSync(new URL(`.github/workflows/deploy-nested-proof${suffix}.yml`, root), 'utf8'));
 const caller = workflow('');
+const issuer = workflow('-issuer');
 const middle = workflow('-middle');
 const leaf = workflow('-leaf');
 const origin = 'Kilo-Org/cloud/.github/workflows/deploy-nested-proof.yml@refs/heads/main';
 
 test('only manual dispatch on canonical main can start the read-only local chain', () => {
   assert.deepEqual(Object.keys(caller.on), ['workflow_dispatch']);
-  assert.deepEqual(Object.keys(middle.on), ['workflow_call']);
-  assert.deepEqual(Object.keys(leaf.on), ['workflow_call']);
-  for (const doc of [caller, middle, leaf]) {
+  for (const reusable of [issuer, middle, leaf]) {
+    assert.deepEqual(Object.keys(reusable.on), ['workflow_call']);
+  }
+  for (const doc of [caller, issuer, middle, leaf]) {
     assert.deepEqual(doc.permissions, { contents: 'read' });
     for (const job of Object.values(doc.jobs)) {
       assert.equal(job.permissions, undefined);
       assert.equal(job.environment, undefined);
       assert.equal(job.secrets, undefined);
-      if (job.uses) continue;
+      if (job.uses && job !== caller.jobs.issue) continue;
       for (const [repository, ref, expected] of [
         ['Kilo-Org/cloud', 'refs/heads/main', true],
         ['fork/cloud', 'refs/heads/main', false],
@@ -33,12 +35,14 @@ test('only manual dispatch on canonical main can start the read-only local chain
       ]) {
         assert.equal(runInNewContext(job.if, { github: { repository, ref } }), expected);
       }
+      if (job.uses) continue;
       const [checkout] = job.steps;
       assert.equal(checkout.with.ref, '${{ github.sha }}');
       assert.equal(checkout.with['persist-credentials'], false);
       assert.ok(checkout.with['fetch-depth'] >= 2);
     }
   }
+  assert.equal(caller.jobs.issue.uses, './.github/workflows/deploy-nested-proof-issuer.yml');
   assert.equal(caller.jobs.middle.needs, 'issue');
   assert.equal(caller.jobs.middle.uses, './.github/workflows/deploy-nested-proof-middle.yml');
   assert.equal(middle.jobs.leaf.needs, 'compare');
@@ -71,10 +75,8 @@ test('nested proof accepts fresh attempts, fails once, and requires a genuine st
     git('config', 'user.email', 'test@example.com');
     git('commit', '-qm', 'fixture', '--allow-empty');
     const fixture = git('rev-parse', 'HEAD');
-    for (const file of [
-      'scripts/ci/deploy-nested-proof.sh',
-      '.github/actions/require-deploy-gate/validate-release.sh',
-    ]) {
+    const validator = '.github/actions/require-deploy-gate/validate-release.sh';
+    for (const file of ['scripts/ci/deploy-nested-proof.sh', validator]) {
       mkdirSync(dirname(join(cwd, file)), { recursive: true });
       copyFileSync(new URL(file, root), join(cwd, file));
     }
@@ -109,7 +111,7 @@ test('nested proof accepts fresh attempts, fails once, and requires a genuine st
     };
     function issue(attempt) {
       writeFileSync(output, '');
-      const job = caller.jobs.issue;
+      const job = issuer.jobs.issue;
       const step = job.steps[1];
       const result = execute(step, attempt);
       assert.equal(result.status, 0, result.stderr);
@@ -119,7 +121,14 @@ test('nested proof accepts fresh attempts, fails once, and requires a genuine st
           .split('\n')
           .map(line => line.split('='))
       );
-      const outputs = render(job.outputs, { steps: { [step.id]: { outputs: fields } } });
+      const issued = render(job.outputs, { steps: { [step.id]: { outputs: fields } } });
+      const exported = Object.entries(issuer.on.workflow_call.outputs).map(([name, output]) => [
+        name,
+        output.value,
+      ]);
+      const outputs = render(Object.fromEntries(exported), {
+        jobs: { issue: { outputs: issued } },
+      });
       const inputs = render(caller.jobs.middle.with, { needs: { issue: { outputs } } });
       assert.deepEqual(inputs, {
         caller_ref: origin,
@@ -172,6 +181,18 @@ test('nested proof accepts fresh attempts, fails once, and requires a genuine st
       ]) {
         assert.notEqual(check('1', first, change).status, 0);
       }
+      writeFileSync(join(cwd, validator), 'exit 0\n');
+      for (const attempt of ['1', '2']) {
+        const result = check(attempt, first);
+        assert.equal(
+          result.status,
+          1,
+          `${level} attempt ${attempt} accepted a permissive validator`
+        );
+        assert.match(result.stderr, /Expected an explicit refusal/);
+        assert.doesNotMatch(result.stdout, /PASS:/);
+      }
+      copyFileSync(new URL(validator, root), join(cwd, validator));
     }
     const trip = leaf.jobs.retry.steps[2];
     for (const attempt of ['1', '2', '3']) {

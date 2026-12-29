@@ -20,6 +20,7 @@ export const CLOUD_WORKFLOW_FILES = [
   'deploy-cloud-agent-next.yml',
   'deploy-github-egress.yml',
   'deploy-internal-read-proxy.yml',
+  'deploy-nested-proof-issuer.yml',
   'deploy-nested-proof-leaf.yml',
   'deploy-nested-proof-middle.yml',
   'deploy-nested-proof.yml',

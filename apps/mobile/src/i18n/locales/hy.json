@@ -3779,7 +3779,8 @@
       "ssoAndDomain": "SSO և դոմեն",
       "dataCollection": "Տվյալների հավաքում",
       "auditLogs": "Աուդիտի մատյաններ",
-      "requestLogs": "Հարցումների մատյաններ"
+      "requestLogs": "Հարցումների մատյաններ",
+      "serviceAccounts": "Ծառայողական հաշիվներ"
     },
     "requestLogs": {
       "older": "Նախորդ ժամ",

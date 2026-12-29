@@ -3720,7 +3720,8 @@
       "ssoAndDomain": "SSO 和域名",
       "dataCollection": "数据收集",
       "auditLogs": "审计日志",
-      "requestLogs": "请求日志"
+      "requestLogs": "请求日志",
+      "serviceAccounts": "服务账号"
     },
     "requestLogs": {
       "older": "上一小时",

@@ -3779,7 +3779,8 @@
       "ssoAndDomain": "SSO અને ડોમેન",
       "dataCollection": "ડેટા સંગ્રહ",
       "auditLogs": "ઑડિટ લૉગ",
-      "requestLogs": "રિક્વેસ્ટ લૉગ"
+      "requestLogs": "રિક્વેસ્ટ લૉગ",
+      "serviceAccounts": "સેવા એકાઉન્ટ્સ"
     },
     "requestLogs": {
       "older": "પહેલાંનો કલાક",

@@ -3779,7 +3779,8 @@
       "ssoAndDomain": "SSO ба домэйн",
       "dataCollection": "Өгөгдөл цуглуулалт",
       "auditLogs": "Аудитын бүртгэлүүд",
-      "requestLogs": "Хүсэлтийн бүртгэлүүд"
+      "requestLogs": "Хүсэлтийн бүртгэлүүд",
+      "serviceAccounts": "Үйлчилгээний данс"
     },
     "requestLogs": {
       "older": "Өмнөх цаг",

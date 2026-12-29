@@ -4055,7 +4055,8 @@
       "ssoAndDomain": "SSO والنطاق",
       "dataCollection": "جمع البيانات",
       "auditLogs": "سجلات التدقيق",
-      "requestLogs": "سجلات الطلبات"
+      "requestLogs": "سجلات الطلبات",
+      "serviceAccounts": "حسابات الخدمة"
     },
     "requestLogs": {
       "older": "الساعة الأقدم",

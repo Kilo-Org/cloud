@@ -3915,7 +3915,8 @@
       "ssoAndDomain": "SSO a doména",
       "dataCollection": "Shromažďování dat",
       "auditLogs": "Auditní protokoly",
-      "requestLogs": "Protokoly požadavků"
+      "requestLogs": "Protokoly požadavků",
+      "serviceAccounts": "Servisní účty"
     },
     "requestLogs": {
       "older": "Starší hodina",

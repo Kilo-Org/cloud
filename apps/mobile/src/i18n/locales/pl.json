@@ -3919,7 +3919,8 @@
       "ssoAndDomain": "SSO i domena",
       "dataCollection": "Zbieranie danych",
       "auditLogs": "Dzienniki audytu",
-      "requestLogs": "Dzienniki żądań"
+      "requestLogs": "Dzienniki żądań",
+      "serviceAccounts": "Konta usług"
     },
     "requestLogs": {
       "older": "Wcześniejsza godzina",

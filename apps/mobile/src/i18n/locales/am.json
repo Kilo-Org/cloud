@@ -3779,7 +3779,8 @@
       "ssoAndDomain": "SSO እና ጎራ",
       "dataCollection": "የውሂብ አሰባሰብ",
       "auditLogs": "የኦዲት መዝገቦች",
-      "requestLogs": "የጥያቄ መዝገቦች"
+      "requestLogs": "የጥያቄ መዝገቦች",
+      "serviceAccounts": "የአገልግሎት መለያዎች"
     },
     "requestLogs": {
       "older": "ቀዳሚ ሰዓት",

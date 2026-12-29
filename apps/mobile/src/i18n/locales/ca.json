@@ -3847,7 +3847,8 @@
       "ssoAndDomain": "SSO i domini",
       "dataCollection": "Recollida de dades",
       "auditLogs": "Registres d'auditoria",
-      "requestLogs": "Registres de sol·licituds"
+      "requestLogs": "Registres de sol·licituds",
+      "serviceAccounts": "Comptes de servei"
     },
     "requestLogs": {
       "older": "Hora anterior",

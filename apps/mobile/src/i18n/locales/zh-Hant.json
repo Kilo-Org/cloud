@@ -3722,7 +3722,8 @@
       "ssoAndDomain": "SSO 與網域",
       "dataCollection": "資料收集",
       "auditLogs": "稽核記錄",
-      "requestLogs": "請求記錄"
+      "requestLogs": "請求記錄",
+      "serviceAccounts": "服務帳戶"
     },
     "requestLogs": {
       "older": "較早一小時",

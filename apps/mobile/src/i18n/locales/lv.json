@@ -3847,7 +3847,8 @@
       "ssoAndDomain": "SSO un domēns",
       "dataCollection": "Datu vākšana",
       "auditLogs": "Audita žurnāli",
-      "requestLogs": "Pieprasījumu žurnāli"
+      "requestLogs": "Pieprasījumu žurnāli",
+      "serviceAccounts": "Pakalpojumu konti"
     },
     "requestLogs": {
       "older": "Iepriekšējā stunda",

@@ -352,6 +352,22 @@ export function redirectSystemPath({
       }
       return `/(auth)/child-session-callback-fixture${query ? `?${query}` : ''}`;
     }
+    // Dev-only organization service accounts hand-off states
+    // (`kiloapp:///dev/org-service-accounts-fixture?state=teams-owner` or
+    // `.../org-service-accounts-fixture/teams-member`): the fixture renders the
+    // hub settings rows for each role and plan gate.
+    const orgServiceAccountsFixture =
+      /(?:^|\/)dev\/org-service-accounts-fixture(?:\/(teams-owner|enterprise-admin|teams-member))?\/?(?:\?([^#]*))?(?:#.*)?$/.exec(
+        path
+      );
+    if (orgServiceAccountsFixture) {
+      const state = orgServiceAccountsFixture[1];
+      const query = orgServiceAccountsFixture[2];
+      if (state !== undefined) {
+        return `/(auth)/org-service-accounts-fixture?state=${state}`;
+      }
+      return `/(auth)/org-service-accounts-fixture${query ? `?${query}` : ''}`;
+    }
     // Dev-only Coding Plans list states (`kiloapp:///dev/coding-plans-fixture?state=happy`
     // or `.../coding-plans-fixture/<state>`): the fixture renders each fixed answer state.
     const codingPlansFixture =

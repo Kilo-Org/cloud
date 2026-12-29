@@ -232,6 +232,7 @@ vi.mock('@/components/ui/directional-icons', () => ({
 // row table resolves them at module scope, so a missing export fails collection.
 vi.mock('@/components/ui/icons', () => ({
   Bell: 'Bell',
+  Bot: 'Bot',
   Building2: 'Building2',
   Cpu: 'Cpu',
   CreditCard: 'CreditCard',
@@ -1383,6 +1384,40 @@ describe('Organization hub settings rows on the app shell', () => {
     );
     expect(openExternalUrlMock).not.toHaveBeenCalled();
     unmount();
+  });
+
+  it('hands the service accounts row off to its shell page for an owner', async () => {
+    const { renderer, unmount } = await renderHub();
+
+    const title = i18n.t('organization.settingsOnWeb.serviceAccounts');
+    act(() => {
+      (rowTitled(renderer, title).props.onPress as () => void)();
+    });
+
+    expect(openAppShellHandoffMock).toHaveBeenCalledWith(
+      { page: 'organization-service-accounts', organizationId: 'org-1' },
+      { label: title }
+    );
+    expect(openExternalUrlMock).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it('hides the service accounts row from members and billing managers', async () => {
+    boundary.role = 'member';
+    const member = await renderHub();
+    expect(
+      member.renderer.root.findAllByType('ConfigureRow').map(node => String(node.props.title))
+    ).not.toContain(i18n.t('organization.settingsOnWeb.serviceAccounts'));
+    member.unmount();
+
+    boundary.role = 'billing_manager';
+    const billingManager = await renderHub();
+    expect(
+      billingManager.renderer.root
+        .findAllByType('ConfigureRow')
+        .map(node => String(node.props.title))
+    ).not.toContain(i18n.t('organization.settingsOnWeb.serviceAccounts'));
+    billingManager.unmount();
   });
 });
 

@@ -3919,7 +3919,8 @@
       "ssoAndDomain": "SSO і домен",
       "dataCollection": "Збір даних",
       "auditLogs": "Журнали аудиту",
-      "requestLogs": "Журнали запитів"
+      "requestLogs": "Журнали запитів",
+      "serviceAccounts": "Сервісні облікові записи"
     },
     "requestLogs": {
       "older": "Попередня година",

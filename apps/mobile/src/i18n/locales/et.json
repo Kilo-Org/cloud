@@ -3779,7 +3779,8 @@
       "ssoAndDomain": "SSO ja domeen",
       "dataCollection": "Andmete kogumine",
       "auditLogs": "Auditilogid",
-      "requestLogs": "Päringulogid"
+      "requestLogs": "Päringulogid",
+      "serviceAccounts": "Teenusekontod"
     },
     "requestLogs": {
       "older": "Varasem tund",

@@ -4467,6 +4467,13 @@
       "when": 1798556614439,
       "tag": "0637_kilocode_users_active_non_admin_email_domain_index",
       "breakpoints": true
+    },
+    {
+      "idx": 638,
+      "version": "7",
+      "when": 1798557614439,
+      "tag": "0638_org_mcp_connect_events_user_aggregate_index",
+      "breakpoints": true
     }
   ]
 }

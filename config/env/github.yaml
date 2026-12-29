@@ -68,7 +68,7 @@ vars:
       - github:repo
   CI_PACK_TESTS:
     description: Pack workspace test matrix rows into bounded bins on pull requests and merge groups ('off' keeps one job per row).
-    production: 'off'
+    production: 'on'
     targets:
       - github:repo
   CI_EXECUTION_RECORDS:

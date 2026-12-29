@@ -19,6 +19,10 @@ import {
   type AutomationRuntimeSource,
 } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import {
+  parseTraceContext,
+  traceLogFields,
+} from '@kilocode/web-shared/lib/observability/trace-context';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { TRPCError } from '@trpc/server';
@@ -77,12 +81,18 @@ async function hasActiveOrganizationMembership(source: AutomationRuntimeSource) 
 }
 
 export async function POST(request: Request): Promise<Response> {
+  const traceContext = parseTraceContext(request.headers);
   let admissionPhase: AutomationRuntimeAdmission['phase'] | undefined;
   let admissionSourceScope: AutomationRuntimeSource['scope'] | undefined;
   try {
     const deployment = await webStsDeployment();
     if (deployment === null) {
-      console.error('[cloud-agent-automation-admission] STS deployment unavailable');
+      const traceFields = traceLogFields(traceContext);
+      if (Object.keys(traceFields).length > 0) {
+        console.error('[cloud-agent-automation-admission] STS deployment unavailable', traceFields);
+      } else {
+        console.error('[cloud-agent-automation-admission] STS deployment unavailable');
+      }
       return admissionOutcome(503);
     }
     const auth = await verifyServiceToken(
@@ -201,7 +211,11 @@ export async function POST(request: Request): Promise<Response> {
         workerTrigger.userId,
         workerTrigger.organizationId,
         workerTrigger.triggerId,
-        { budgetMs: WORKER_TRIGGER_ADMISSION_BUDGET_MS, signal: request.signal }
+        {
+          budgetMs: WORKER_TRIGGER_ADMISSION_BUDGET_MS,
+          signal: request.signal,
+          ...(traceContext !== undefined ? { traceContext } : {}),
+        }
       );
       if (worker.found === 'error') {
         console.error('[cloud-agent-automation-admission] worker trigger lookup failed', {
@@ -209,6 +223,7 @@ export async function POST(request: Request): Promise<Response> {
           sourceScope: admissionSourceScope,
           status: worker.status,
           error: worker.error,
+          ...traceLogFields(traceContext),
         });
         return admissionOutcome(503);
       }
@@ -269,6 +284,7 @@ export async function POST(request: Request): Promise<Response> {
       ...(admissionSourceScope !== undefined ? { sourceScope: admissionSourceScope } : {}),
       errorName: error instanceof Error ? error.name : typeof error,
       ...(errorCode !== null ? { errorCode } : {}),
+      ...traceLogFields(traceContext),
     });
     return admissionOutcome(503);
   }

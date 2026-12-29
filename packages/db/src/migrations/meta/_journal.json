@@ -4311,7 +4311,14 @@
       "idx": 615,
       "version": "7",
       "when": 1798468464954,
-      "tag": "0615_impact_referrals_referrer_product_created_id_index",
+      "tag": "0615_cli_sessions_v2_worktree_org_verified_pr_updated_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 616,
+      "version": "7",
+      "when": 1798469464954,
+      "tag": "0616_impact_referrals_referrer_product_created_id_index",
       "breakpoints": true
     }
   ]

@@ -59,8 +59,10 @@ import type { CrudEntry, ManagerEntry } from '../../src/infisical/client';
 import { signManagerAssertion } from '../../src/infisical/sign-manager-assertion';
 import { loadPolicies } from '../../src/policy/load';
 import { PublicTokenJwkSchema, type TokenJwk } from '../../src/tokens/key-ring';
-import type * as SecretCrudHttpModule from '../../src/secret-crud/http';
 import { handleSecretCrudRequest } from '../../src/secret-crud/http';
+import type * as SecretCrudHttpModule from '../../src/secret-crud/http';
+import type * as AxiomModule from '../../src/secret-crud/axiom';
+import type * as ConstantsModule from '../../src/constants';
 import {
   axiomMaxSeqApl,
   checkAxiomZeroReads,
@@ -979,6 +981,24 @@ describe('secret-crud approval state machine', () => {
 });
 
 describe('axiom delete gate', () => {
+  it('derives DELETE_EVIDENCE_WINDOW_HOURS from REVALIDATION_AUDIT_INTERVAL_MS', async () => {
+    const customIntervalMs = 48 * 60 * 60 * 1000;
+    const actual = await vi.importActual<typeof ConstantsModule>('../../src/constants');
+    vi.doMock('../../src/constants', () => ({
+      ...actual,
+      REVALIDATION_AUDIT_INTERVAL_MS: customIntervalMs,
+    }));
+    try {
+      const moduleSpecifier = '../../src/secret-crud/axiom?revalidation-interval-drift';
+      const mockedAxiom = (await import(/* @vite-ignore */ moduleSpecifier)) as typeof AxiomModule;
+      expect(mockedAxiom.DELETE_EVIDENCE_WINDOW_HOURS).toBe(768);
+      expect(mockedAxiom.deleteGateApl('/team', 'KEY', 'production')).toContain('ago(768h)');
+      expect(mockedAxiom.relaySignalsApl('production')).toContain('ago(768h)');
+    } finally {
+      vi.doUnmock('../../src/constants');
+    }
+  });
+
   it('counts terminal relay signals across 744h and custody registration failures across 3h', () => {
     expect(relaySignalsApl('production')).toBe(
       [
@@ -1556,9 +1576,9 @@ describe('UTS staff token verification', () => {
       client_id: 'kilo-web',
       iat: now,
       exp: now + 300,
-      jti: 'jti-1',
+      jti: '00000000-0000-4000-8000-000000000001',
       scope: STS_SECRET_CRUD.scope,
-      sid: 'session-1',
+      sid: '00000000-0000-4000-8000-000000000002',
       env: 'production',
       auth_time: now - 60,
       amr: ['passkey'],
@@ -1583,8 +1603,8 @@ describe('UTS staff token verification', () => {
     const verified = await verify(token, sources);
     if (!verified.ok) throw new Error('staff token refused');
     expect(verified.staff.sub).toBe('admin-1');
-    expect(verified.staff.jti).toBe('jti-1');
-    expect(verified.staff.sid).toBe('session-1');
+    expect(verified.staff.jti).toBe('00000000-0000-4000-8000-000000000001');
+    expect(verified.staff.sid).toBe('00000000-0000-4000-8000-000000000002');
     expect(approverRefusal(verified.staff, ['admin-1', 'admin-2'], nowSeconds)).toBeNull();
     expect(approverRefusal(verified.staff, ['admin-2'], nowSeconds)).toBe('not_super_admin');
     const stale: StaffIdentity = { ...verified.staff, authTimeSeconds: nowSeconds - 11 * 60 };
@@ -1673,6 +1693,14 @@ describe('UTS staff token verification', () => {
       kind: 'rejected',
     });
 
+    for (const malformed of [{ jti: 'jti-1' }, { sid: 'session-1' }]) {
+      const token = await signToken(sources.tokenSigner, staffClaims(malformed));
+      await expect(verify(token, sources)).resolves.toEqual({
+        ok: false,
+        kind: 'rejected',
+      });
+    }
+
     for (const decision_binding of [
       { action: 'secret_crud_approve', request_id: 'not-a-uuid', nonce: 'n'.repeat(43) },
       { action: 'secret_crud_approve', request_id: requestId, nonce: 'n'.repeat(31) },
@@ -1721,7 +1749,10 @@ describe('UTS staff token verification', () => {
   });
 
   it.each<[string, (sources: Sources, iat: number) => void]>([
-    ['a revoked session', sources => sources.feed.list.revokedSids.add('session-1')],
+    [
+      'a revoked session',
+      sources => sources.feed.list.revokedSids.add('00000000-0000-4000-8000-000000000002'),
+    ],
     [
       'a subject revoked at the token issue time',
       (sources, iat) => sources.feed.list.revokedBefore.set('admin-1', iat),
@@ -4225,6 +4256,9 @@ describe('secret-crud serve flow', () => {
       ['bearer\tworkload-token', 'Bearer staff-token'],
       ['Bearer workload-token', 'Bearer\tstaff-token'],
       ['Bearer \tworkload-token', 'Bearer staff-token'],
+      ['Bearer workload!token', 'Bearer staff-token'],
+      ['Bearer workload-token', 'Bearer staff:token'],
+      ['Bearer =', 'Bearer staff-token'],
     ];
     for (const [authorization, staffAuthorization] of malformed) {
       let loads = 0;
@@ -4371,8 +4405,8 @@ describe('secret-crud serve flow', () => {
       sub: 'requester-serve',
       client_id: 'kilo-web',
       scope: STS_SECRET_CRUD.scope,
-      sid: 'http-session-1',
-      jti: 'http-staff-1',
+      sid: '00000000-0000-4000-8000-000000000003',
+      jti: '00000000-0000-4000-8000-000000000004',
       iat: nowSeconds,
       exp: nowSeconds + 300,
       env: config.environment,
@@ -4450,8 +4484,8 @@ describe('secret-crud serve flow', () => {
       sub: 'admin-1',
       client_id: 'kilo-web',
       scope: 'sts:secret-crud.approve',
-      sid: 'http-session-stale',
-      jti: 'http-staff-stale',
+      sid: '00000000-0000-4000-8000-000000000005',
+      jti: '00000000-0000-4000-8000-000000000006',
       iat: nowSeconds,
       exp: nowSeconds + 300,
       env: config.environment,

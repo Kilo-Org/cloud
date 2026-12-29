@@ -84,7 +84,9 @@ import {
 import { isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
 import { matchesUsageIdTimeSql } from './manual-request-label-time';
 import * as z from 'zod';
+import { EGRESS_MODES } from '@kilocode/session-ingest-contracts';
 import type {
+  EgressMode,
   RuntimeHarness,
   SessionLiveSummary,
   WorktreeSessionManifestEntry,
@@ -8993,6 +8995,22 @@ export const cli_sessions_v2 = pgTable(
         sql`${table.parent_session_id} IS NULL AND ${table.cloud_agent_session_id} IS NOT NULL AND ${table.git_url} IS NOT NULL`
       )
       .concurrently(),
+    // Supports verified PR stack-linking lookups by worktree
+    // (`readVerifiedSessionsByWorktrees`), which filter by worktree and tenant
+    // and order by `updated_at DESC`. Leading with `cloud_agent_worktree_id`
+    // serves organization and personal tenants, while the partial predicate
+    // keeps PR-less and unverified sessions out of the B-tree. Built
+    // concurrently — `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_worktree_org_verified_pr_updated')
+      .on(
+        table.cloud_agent_worktree_id,
+        table.organization_id,
+        table.updated_at.desc().nullsFirst()
+      )
+      .where(
+        sql`${table.cloud_agent_worktree_id} IS NOT NULL AND ${table.pr_url} IS NOT NULL AND ${table.pr_number} IS NOT NULL AND ${table.pr_link_verified_at} IS NOT NULL`
+      )
+      .concurrently(),
   ]
 );
 
@@ -11394,6 +11412,8 @@ export type AgentEnvironmentProfileCommand = typeof agent_environment_profile_co
 // lowercased repo path, GitLab the canonical credential-free clone URL, and
 // Bitbucket the workspace/repository UUID pair.
 
+const EGRESS_MODE_SQL = sql.raw(EGRESS_MODES.map(mode => `'${mode}'`).join(', '));
+
 export const cloud_agent_environments = pgTable(
   'cloud_agent_environments',
   {
@@ -11435,7 +11455,7 @@ export const cloud_agent_environments = pgTable(
     // Saved network egress policy. Both null keeps the legacy unrestricted
     // behavior. `unrestricted` also has no list. `allowlist` always has a list,
     // where an empty list permits only the server-owned Kilo/Git baseline.
-    egress_mode: text({ enum: ['unrestricted', 'allowlist'] }),
+    egress_mode: text().$type<EgressMode>(),
     egress_allowlist: text().array(),
     // Draft rows are written by an environment setup run and are invisible to
     // session matching, lists and builds until they are published.
@@ -11542,7 +11562,7 @@ export const cloud_agent_environments = pgTable(
       sql`(
         (
           (${table.egress_mode} IS NULL AND ${table.egress_allowlist} IS NULL) OR
-          (${table.egress_mode} IS NOT NULL AND ${table.egress_mode} IN ('unrestricted', 'allowlist'))
+          (${table.egress_mode} IS NOT NULL AND ${table.egress_mode} IN (${EGRESS_MODE_SQL}))
         ) AND
         (${table.egress_mode} IS DISTINCT FROM 'unrestricted' OR ${table.egress_allowlist} IS NULL) AND
         (${table.egress_mode} IS DISTINCT FROM 'allowlist' OR ${table.egress_allowlist} IS NOT NULL)

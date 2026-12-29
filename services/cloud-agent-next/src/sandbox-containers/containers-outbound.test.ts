@@ -103,6 +103,75 @@ describe('isolated repository egress boundary', () => {
   const wrapperAuthorization = ['Bearer', 'wrapper-grant'].join(' ');
   const runtimeAuthorization = ['Bearer', runtimeHandle].join(' ');
 
+  async function forwardedTraceHeaders(input: Record<string, string>): Promise<Headers[]> {
+    const managed = outbound(props, { WORKER_URL: workerUrl });
+    await managed.fetch(
+      new Request('https://github.com/owner/repo.git/info/refs?service=git-upload-pack', {
+        headers: { Authorization: gitCredential, ...input },
+      })
+    );
+    const managedCalls = vi.mocked(handleManagedScmOutbound).mock.calls;
+    const managedHeaders = managedCalls[managedCalls.length - 1]?.[0].headers;
+    expect(managedHeaders).toBeDefined();
+
+    const sessionSync = vi.fn(async (_request: Request) => new Response('synced'));
+    const worker = outbound(props, {
+      WORKER_URL: workerUrl,
+      NEXTAUTH_SECRET: 'origin-test-secret',
+      SESSION_SYNC: { fetch: sessionSync },
+    } as unknown as Partial<ContainersOutboundEnv>);
+    await worker.fetch(
+      new Request('https://session-sync.kiloapps.io/v1/sessions/ses_synthetic/batches', {
+        method: 'POST',
+        headers: { Authorization: runtimeAuthorization, ...input },
+      })
+    );
+    const sessionSyncHeaders = (sessionSync.mock.calls[0]?.[0] as Request | undefined)?.headers;
+    expect(sessionSyncHeaders).toBeDefined();
+    return [managedHeaders as Headers, sessionSyncHeaders as Headers];
+  }
+
+  it('propagates validated W3C trace context through managed GitHub and Session Sync forwarding', async () => {
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const headers = await forwardedTraceHeaders({
+      traceparent,
+      tracestate: 'vendor=value',
+      'X-Forwarded-Host': 'unapproved.test',
+    });
+    for (const forwarded of headers) {
+      expect(forwarded.get('traceparent')).toBe(traceparent);
+      expect(forwarded.get('tracestate')).toBe('vendor=value');
+      expect(forwarded.has('X-Forwarded-Host')).toBe(false);
+    }
+    expect(headers[1]?.has(RUNTIME_PROXY_ORIGIN_HEADER)).toBe(true);
+  });
+
+  it('drops both trace headers when traceparent is malformed', async () => {
+    const headers = await forwardedTraceHeaders({
+      traceparent: '00-not-a-trace-parent',
+      tracestate: 'vendor=value',
+    });
+    for (const forwarded of headers) {
+      expect(forwarded.has('traceparent')).toBe(false);
+      expect(forwarded.has('tracestate')).toBe(false);
+    }
+  });
+
+  it.each([
+    ['empty', ''],
+    ['oversized', 'a'.repeat(513)],
+  ])(
+    'drops only %s tracestate while preserving a valid traceparent',
+    async (_label, tracestate) => {
+      const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+      const headers = await forwardedTraceHeaders({ traceparent, tracestate });
+      for (const forwarded of headers) {
+        expect(forwarded.get('traceparent')).toBe(traceparent);
+        expect(forwarded.has('tracestate')).toBe(false);
+      }
+    }
+  );
+
   it('challenges the exact repository locally without any anonymous upstream', async () => {
     const upstream = vi.fn();
     vi.stubGlobal('fetch', upstream);

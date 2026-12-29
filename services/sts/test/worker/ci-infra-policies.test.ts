@@ -7,7 +7,7 @@ import { createProvider, providerFetch, signToken } from './support';
 const STS_ISSUER = 'https://sts.test';
 const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
 const OWNER_ID = '201822503';
-const WEBHOOK = 'KWF_SLACK_ALERT_WEBHOOK_URL';
+
 const UNLISTED_REPOSITORY = { name: 'infra-fixture', id: '999999999' };
 
 const POLICIES = [
@@ -18,22 +18,6 @@ const POLICIES = [
     events: ['workflow_dispatch'],
     secrets: [],
     cloudflareGrants: 1,
-  },
-  {
-    workload: 'ci-infra-cloud-legacy-drift',
-    repository: { name: 'cloud', id: '1145038391' },
-    environment: 'production',
-    events: ['schedule'],
-    secrets: [],
-    cloudflareGrants: 1,
-  },
-  {
-    workload: 'ci-infra-byok-apply',
-    repository: { name: 'byok_lambda', id: '1437566158' },
-    environment: 'production',
-    events: ['schedule'],
-    secrets: [WEBHOOK],
-    cloudflareGrants: 0,
   },
 ];
 

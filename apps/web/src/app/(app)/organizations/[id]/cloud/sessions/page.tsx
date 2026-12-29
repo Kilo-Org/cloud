@@ -1,63 +1,62 @@
 import { Suspense } from 'react';
-import * as Sentry from '@sentry/nextjs';
+import { headers } from 'next/headers';
 import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
-import { TRPCError } from '@trpc/server';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import { getServerComponentAuth } from '@/lib/auth/server-component-auth';
 import { rootRouter } from '@/routers/root-router';
+import {
+  DEFAULT_SERVER_PREFETCH_TIMEOUT_MS,
+  reportServerPrefetchError,
+  runBoundedServerPrefetch,
+} from '@/lib/trpc/server-prefetch';
 import { SessionsPageContent } from '@/app/(app)/cloud/sessions/SessionsPageContent';
 import { OrganizationByPageLayout } from '@/components/organizations/OrganizationByPageLayout';
-
-/** A slow backend must not hold the page; the client loads what the server did not. */
-const SESSIONS_PAGE_PREFETCH_TIMEOUT_MS = 1500;
-
-function reportPrefetchError(error: unknown) {
-  // Auth refusals are expected for signed-out requests; the client handles its
-  // own sign-in redirect.
-  if (error instanceof TRPCError && (error.code === 'UNAUTHORIZED' || error.code === 'FORBIDDEN')) {
-    return;
-  }
-  Sentry.captureException(error);
-}
 
 async function OrganizationSessionsPageContent({ organizationId }: { organizationId: string }) {
   // Seed the sessions list so the page paints sessions on first render instead
   // of flashing loading. A failed or slow prefetch is non-fatal: the client
   // query still fetches and retries.
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const deadlineAt = Date.now() + SESSIONS_PAGE_PREFETCH_TIMEOUT_MS;
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const prefetch = (async () => {
-      const ctx = await createTRPCContext();
-      if (Date.now() >= deadlineAt) return;
-      const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
-      const results = await Promise.allSettled([
-        queryClient.query(
-          trpc.cliSessionsV2.list.queryOptions({
-            limit: 50,
-            orderBy: 'updated_at',
-            organizationId,
-            createdOnPlatform: undefined,
-            includeChildren: false,
-            sharedOnly: false,
-          })
-        ),
-      ]);
-      for (const result of results) {
-        if (result.status === 'rejected') reportPrefetchError(result.reason);
-      }
-    })();
-    await Promise.race([
-      prefetch,
-      new Promise(resolve => {
-        timeout = setTimeout(resolve, SESSIONS_PAGE_PREFETCH_TIMEOUT_MS);
-      }),
-    ]);
-  } catch (error) {
-    reportPrefetchError(error);
-  } finally {
-    clearTimeout(timeout);
+
+  // Client-side navigations (such as an RSC refresh) re-render the page while
+  // the mounted client already holds the list, so only prefetch on initial
+  // document loads.
+  const isRscRequest = (await headers()).get('rsc') === '1';
+  if (!isRscRequest) {
+    await runBoundedServerPrefetch({
+      queryClient,
+      timeoutMs: DEFAULT_SERVER_PREFETCH_TIMEOUT_MS,
+      prefetch: async ({ isTimedOut, deadlineAt }) => {
+        // getServerComponentAuth is request-cached, so this reuses the identity
+        // already resolved by the layout instead of authenticating again.
+        const auth = await getServerComponentAuth();
+        if (isTimedOut() || Date.now() >= deadlineAt) return;
+        const ctx = await createTRPCContext({ resolvedAuth: auth });
+        if (isTimedOut() || Date.now() >= deadlineAt) return;
+        const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
+        const results = await Promise.allSettled([
+          queryClient.query(
+            trpc.cliSessionsV2.list.queryOptions(
+              {
+                limit: 50,
+                orderBy: 'updated_at',
+                organizationId,
+                createdOnPlatform: undefined,
+                includeChildren: false,
+                sharedOnly: false,
+              },
+              { trpc: { abortOnUnmount: true } }
+            )
+          ),
+        ]);
+        for (const result of results) {
+          if (result.status === 'rejected' && !isTimedOut()) {
+            reportServerPrefetchError(result.reason);
+          }
+        }
+      },
+    });
   }
 
   return (

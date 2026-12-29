@@ -178,6 +178,10 @@ import {
 } from '@/lib/user';
 import * as impactReferral from '@/lib/impact/referral';
 import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
+import {
+  clearProfileRedirectPathCache,
+  readCachedProfileRedirectPath,
+} from '@kilocode/web-shared/lib/organizations/profile-redirect-path-cache';
 import { generateOpenRouterDownstreamSafetyIdentifier } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
 import { sealedOpenAiChatGptConnectionColumns } from '@kilocode/web-shared/tests/helpers/openai-chatgpt-connection.helper';
 import { createTestPaymentMethod } from '@kilocode/web-shared/tests/helpers/payment-method.helper';
@@ -2563,6 +2567,67 @@ describe('User', () => {
       } finally {
         allowRelease();
         await signupPromise?.catch(() => undefined);
+        await db
+          .delete(organization_sso_domains)
+          .where(eq(organization_sso_domains.organization_id, organization.id));
+      }
+    });
+
+    it('invalidates the cached landing path after an SSO signup creates the account', async () => {
+      const domain = `${randomUUID()}.example.com`;
+      const email = `sso-signup-cache@${domain}`;
+      const owner = await insertTestUser({
+        google_user_email: `owner-${randomUUID()}@example.com`,
+      });
+      const organization = await createTestOrganization(`SSO signup cache ${domain}`, owner.id, 0);
+      await db
+        .insert(organization_sso_domains)
+        .values({ organization_id: organization.id, domain });
+      const userId = randomUUID();
+      let loads = 0;
+      const load = async () => {
+        loads += 1;
+        return { path: `/profile?load=${loads}`, relatedOrganizationIds: [] };
+      };
+
+      try {
+        await readCachedProfileRedirectPath(userId, false, load);
+        await readCachedProfileRedirectPath(userId, false, load);
+        expect(loads).toBe(1);
+
+        const result = await createOrUpdateUser(
+          {
+            google_user_email: email,
+            google_user_name: 'SSO Signup Cache',
+            google_user_image_url: '',
+            hosted_domain: domain,
+            provider: 'workos',
+            provider_account_id: `workos-cache-${randomUUID()}`,
+          },
+          userId,
+          false,
+          new Headers({ 'x-forwarded-for': '203.0.113.69' }),
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          {
+            newAccountOnly: true,
+            ssoSignup: {
+              organizationId: organization.id,
+              domain,
+              proof: { observedAt: new Date().toISOString() },
+            },
+          }
+        );
+
+        expect(result.success).toBe(true);
+        if (!result.success) throw new Error(result.error);
+        expect(result.user.id).toBe(userId);
+        await readCachedProfileRedirectPath(userId, false, load);
+        expect(loads).toBe(2);
+      } finally {
+        clearProfileRedirectPathCache();
         await db
           .delete(organization_sso_domains)
           .where(eq(organization_sso_domains.organization_id, organization.id));

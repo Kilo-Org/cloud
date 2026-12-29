@@ -20,9 +20,9 @@ import {
 import { unblockedAccountSql } from './account-blocked';
 import * as schema from './schema';
 
-const MIGRATION_TAG = '0636_kilocode_users_active_non_admin_email_domain_index';
-const PREVIOUS_TAG = '0635_external_side_effect_outbox_retention_indexes';
-const PREVIOUS_WHEN = 1798554614439;
+const MIGRATION_TAG = '0637_kilocode_users_active_non_admin_email_domain_index';
+const PREVIOUS_TAG = '0636_credit_expiration_ordering_indexes';
+const PREVIOUS_WHEN = 1798555614439;
 const INDEX_NAME = 'IDX_kilocode_users_active_non_admin_email_domain_email';
 const INDEX_WHERE =
   `"kilocode_users"."blocked_at" IS NULL AND (` +
@@ -255,7 +255,7 @@ describe('kilocode_users active non-admin email_domain covering index migration'
     const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
     expect(entry).toBeDefined();
     if (!entry) throw new Error('missing journal entry');
-    expect(entry.idx).toBe(636);
+    expect(entry.idx).toBe(637);
     expect(entry.when).toBeGreaterThan(PREVIOUS_WHEN);
     const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
     if (!previous) throw new Error('missing previous journal entry');

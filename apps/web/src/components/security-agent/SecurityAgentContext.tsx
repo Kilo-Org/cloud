@@ -301,9 +301,6 @@ type SecurityAgentCommandQuery = {
   state: { data?: readonly SecurityAgentCommand[] };
 };
 
-const getActiveCommandsRefetchInterval = (query: SecurityAgentCommandQuery) =>
-  query.state.data && query.state.data.length > 0 ? COMMAND_POLL_INTERVAL_MS : false;
-
 const getCommandStatusRefetchInterval = (query: SecurityAgentCommandQuery) =>
   shouldPollSecurityAgentCommandStatuses(query.state.data) ? COMMAND_POLL_INTERVAL_MS : false;
 
@@ -759,7 +756,8 @@ function useSecurityAgentProviderValue(
       ? trpc.organizations.securityAgent.listActiveCommands.queryOptions({ organizationId })
       : trpc.securityAgent.listActiveCommands.queryOptions()),
     enabled: shouldQueryActiveCommands,
-    refetchInterval: shouldQueryActiveCommands ? getActiveCommandsRefetchInterval : false,
+    // One-shot recovery query; getCommandStatuses owns active-command polling.
+    refetchInterval: false,
   });
 
   const scopedActiveCommandsData = shouldQueryActiveCommands ? activeCommandsData : undefined;
@@ -883,6 +881,18 @@ function useSecurityAgentProviderValue(
       }
     }
 
+    if (shouldQueryActiveCommands) {
+      const activeCommandIds = new Set((scopedActiveCommandsData ?? []).map(command => command.id));
+      if (unprocessedTerminalCommands.some(command => activeCommandIds.has(command.id))) {
+        const ownerInput = isOrg && organizationId ? { organizationId } : undefined;
+        const namespace =
+          ownerInput !== undefined ? trpc.organizations.securityAgent : trpc.securityAgent;
+        void queryClient.invalidateQueries({
+          queryKey: getSecurityAgentScopeQueryKey(namespace, 'listActiveCommands', ownerInput),
+        });
+      }
+    }
+
     dispatchProviderState({
       type: 'settle-commands',
       commands: unprocessedTerminalCommands,
@@ -891,6 +901,8 @@ function useSecurityAgentProviderValue(
   }, [
     polledCommands,
     providerState.processedTerminalCommandIds,
+    shouldQueryActiveCommands,
+    scopedActiveCommandsData,
     isOrg,
     organizationId,
     queryClient,

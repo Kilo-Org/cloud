@@ -29687,24 +29687,24 @@
           "method": "btree",
           "with": {}
         },
-        "IDX_kilocode_users_active_non_admin_email_domain_email": {
-          "name": "IDX_kilocode_users_active_non_admin_email_domain_email",
+        "IDX_kilocode_users_next_credit_expiration_at_id": {
+          "name": "IDX_kilocode_users_next_credit_expiration_at_id",
           "columns": [
             {
-              "expression": "email_domain",
+              "expression": "next_credit_expiration_at",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
             },
             {
-              "expression": "google_user_email",
+              "expression": "id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
             }
           ],
           "isUnique": false,
-          "where": "\"kilocode_users\".\"blocked_at\" IS NULL AND (\"kilocode_users\".\"blocked_reason\" IS NULL OR \"kilocode_users\".\"blocked_reason\" = '') AND \"kilocode_users\".\"is_admin\" = false",
+          "where": "\"kilocode_users\".\"next_credit_expiration_at\" IS NOT NULL",
           "concurrently": true,
           "method": "btree",
           "with": {}
@@ -36175,6 +36175,28 @@
           ],
           "isUnique": false,
           "where": "\"organizations\".\"deleted_at\" IS NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_organizations_next_credit_expiration_at_id": {
+          "name": "IDX_organizations_next_credit_expiration_at_id",
+          "columns": [
+            {
+              "expression": "next_credit_expiration_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"organizations\".\"next_credit_expiration_at\" IS NOT NULL",
           "concurrently": true,
           "method": "btree",
           "with": {}

@@ -5066,7 +5066,13 @@
     },
     "topProjects": "Mashaariicda ugu badan",
     "topUsers": "Isticmaalayaasha ugu badan",
-    "unattributed": "Aan la qoondayn"
+    "unattributed": "Aan la qoondayn",
+    "range1y": "Sannadka la soo dhaafay",
+    "granularityPicker": "Heerka faahfaahinta shaxda",
+    "granularityDay": "Maalin",
+    "chartA11yHour": "{{metric}} saacaddii",
+    "chartA11yWeek": "{{metric}} toddobaadkii",
+    "chartA11yMonth": "{{metric}} bishii"
   },
   "integrations": {
     "title": "Isku-xidhka",

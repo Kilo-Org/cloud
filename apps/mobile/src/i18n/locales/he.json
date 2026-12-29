@@ -5160,7 +5160,13 @@
     },
     "topProjects": "פרויקטים מובילים",
     "topUsers": "משתמשים מובילים",
-    "unattributed": "לא מיוחס"
+    "unattributed": "לא מיוחס",
+    "range1y": "השנה האחרונה",
+    "granularityPicker": "רזולוציית התרשים",
+    "granularityDay": "יום",
+    "chartA11yHour": "{{metric}} לשעה",
+    "chartA11yWeek": "{{metric}} לשבוע",
+    "chartA11yMonth": "{{metric}} לחודש"
   },
   "integrations": {
     "title": "אינטגרציות",

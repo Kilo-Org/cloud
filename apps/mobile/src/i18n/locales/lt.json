@@ -5254,7 +5254,13 @@
     },
     "topProjects": "Populiariausi projektai",
     "topUsers": "Aktyviausi naudotojai",
-    "unattributed": "Nepriskirta"
+    "unattributed": "Nepriskirta",
+    "range1y": "Pastarieji metai",
+    "granularityPicker": "Diagramos detalumas",
+    "granularityDay": "Diena",
+    "chartA11yHour": "{{metric}} per valandą",
+    "chartA11yWeek": "{{metric}} per savaitę",
+    "chartA11yMonth": "{{metric}} per mėnesį"
   },
   "integrations": {
     "title": "Integracijos",

@@ -4979,7 +4979,13 @@
     },
     "topProjects": "គម្រោងកំពូល",
     "topUsers": "អ្នកប្រើប្រាស់កំពូល",
-    "unattributed": "មិនបានកំណត់ប្រភព"
+    "unattributed": "មិនបានកំណត់ប្រភព",
+    "range1y": "ឆ្នាំកន្លងទៅ",
+    "granularityPicker": "កម្រិតលម្អិតនៃគំនូសតាង",
+    "granularityDay": "ថ្ងៃ",
+    "chartA11yHour": "{{metric}} ក្នុងមួយម៉ោង",
+    "chartA11yWeek": "{{metric}} ក្នុងមួយសប្តាហ៍",
+    "chartA11yMonth": "{{metric}} ក្នុងមួយខែ"
   },
   "integrations": {
     "title": "ការរួមបញ្ចូល",

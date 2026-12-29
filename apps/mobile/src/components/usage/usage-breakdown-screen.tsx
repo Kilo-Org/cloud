@@ -1,17 +1,9 @@
 /* eslint-disable max-lines -- the connected scope wrapper, presentational table and organization boundary share one screen contract */
 import { FlashList } from '@shopify/flash-list';
 import { type Href } from 'expo-router';
-import {
-  type ComponentRef,
-  type ReactNode,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { I18nManager, Platform, ScrollView, View, type ViewStyle } from 'react-native';
+import { View, type ViewStyle } from 'react-native';
 import { toast } from 'sonner-native';
 
 import { DetailScreenScrollView } from '@/components/detail-screen';
@@ -28,7 +20,6 @@ import { RowFrame } from '@/components/ui/row-frame';
 import { RowGroupItem, rowGroupPosition } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { SectionHeader } from '@/components/ui/section-header';
-import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Text } from '@/components/ui/text';
 import { tabEntryA11y } from '@/lib/a11y/tab-entry';
 import { formatCalendarDate, formatNumber } from '@/lib/format';
@@ -45,7 +36,7 @@ import {
   type UsageTableRow,
   useUsageTable,
 } from '@/lib/hooks/use-usage-analytics';
-import { USAGE_RANGE_OPTIONS, type UsageRange } from '@/lib/hooks/usage-window';
+import { type UsageRange } from '@/lib/hooks/usage-window';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { ORGANIZATION_HUB_PATH } from '@/lib/organization-navigation';
 import {
@@ -58,6 +49,7 @@ import { type SurfaceFailure } from '@/lib/surface-feedback';
 
 import { exportUsageTableCsv } from './usage-csv-export';
 import { selectUsageErrorView } from './usage-error-view';
+import { UsageChipScroller, UsagePeriodPicker } from './usage-period-picker';
 import { UsageActiveFilters } from './usage-filters-bar';
 import { formatUsageCost } from './usage-format';
 import {
@@ -105,58 +97,6 @@ const listStyle = { flex: 1 } satisfies ViewStyle;
 const PERSONAL_SCOPE: UsageScope = { kind: 'personal' };
 const PERSONAL_ALL_USAGE_SCOPE: UsageScope = { kind: 'personal', includeOrgs: true };
 const EMPTY_ORGANIZATION_CHILDREN: readonly UsageScopeOrganization[] = [];
-
-/**
- * One horizontal row of chips. The row bleeds past the body's gutter and paints
- * that gutter inside its content so the first chip starts on the gutter and
- * the last can reach the screen edge; it never wraps to a second line, which on
- * a compact phone would push the table body and its error state off-screen.
- * iOS anchors a horizontal scroller's content to the physical left edge, so in
- * RTL the row moves itself to the interface's start edge once it has measured.
- */
-function ChipScroller({
-  children,
-  accessibilityRole,
-  accessibilityLabel,
-}: Readonly<{
-  children: ReactNode;
-  accessibilityRole?: 'tablist';
-  accessibilityLabel?: string;
-}>) {
-  const scroller = useRef<ComponentRef<typeof ScrollView>>(null);
-  const rowWidth = useRef(0);
-  const contentWidth = useRef(0);
-  const alignToStartEdge = useCallback(() => {
-    if (Platform.OS !== 'ios' || !I18nManager.isRTL) {
-      return;
-    }
-    const offset = contentWidth.current - rowWidth.current;
-    if (offset > 0) {
-      scroller.current?.scrollTo({ x: offset, animated: false });
-    }
-  }, []);
-  return (
-    <ScrollView
-      ref={scroller}
-      horizontal
-      showsHorizontalScrollIndicator={false}
-      className="-mx-4 grow-0"
-      contentContainerClassName="items-center gap-2 px-4"
-      accessibilityRole={accessibilityRole}
-      accessibilityLabel={accessibilityLabel}
-      onLayout={event => {
-        rowWidth.current = event.nativeEvent.layout.width;
-        alignToStartEdge();
-      }}
-      onContentSizeChange={width => {
-        contentWidth.current = width;
-        alignToStartEdge();
-      }}
-    >
-      {children}
-    </ScrollView>
-  );
-}
 
 type UsageBreakdownRowProps = Readonly<{
   row: UsageTableRow;
@@ -281,10 +221,6 @@ export function UsageBreakdownView({
     [filters]
   );
 
-  const rangeOptions = USAGE_RANGE_OPTIONS.map(option => ({
-    value: option.value,
-    label: t(option.labelKey),
-  }));
   const columns: { key: UsageTableSortKey; label: string }[] = [
     { key: 'datetime', label: t('usage.breakdown.columnDate') },
     ...(activeDimension === 'none'
@@ -410,12 +346,7 @@ export function UsageBreakdownView({
       <View style={sideInsetStyle}>
         <View className="gap-2 px-4 pt-3 pb-2">
           <View className="gap-2">
-            <SegmentedControl
-              options={rangeOptions}
-              value={range}
-              onChange={onRangeChange}
-              accessibilityLabel={t('usage.rangePicker')}
-            />
+            <UsagePeriodPicker range={range} onChange={onRangeChange} />
             {scope.kind === 'organization' && !scope.orgWide && (
               <Text variant="caption">{t('usage.orgSelfNotice')}</Text>
             )}
@@ -442,7 +373,7 @@ export function UsageBreakdownView({
             )}
           <View className="gap-1">
             <SectionHeader label={t('usage.breakdown.groupBy')} />
-            <ChipScroller
+            <UsageChipScroller
               accessibilityRole="tablist"
               accessibilityLabel={t('usage.breakdown.groupBy')}
             >
@@ -467,11 +398,11 @@ export function UsageBreakdownView({
                   }}
                 />
               ))}
-            </ChipScroller>
+            </UsageChipScroller>
           </View>
           <View className="gap-1">
             <SectionHeader label={t('usage.breakdown.tableTitle')} />
-            <ChipScroller>
+            <UsageChipScroller>
               {columns.map(column => {
                 const active = effectiveSort.key === column.key;
                 const label = active
@@ -503,7 +434,7 @@ export function UsageBreakdownView({
                   </Button>
                 );
               })}
-            </ChipScroller>
+            </UsageChipScroller>
           </View>
         </View>
       </View>

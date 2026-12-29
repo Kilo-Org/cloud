@@ -4977,7 +4977,13 @@
     },
     "topProjects": "상위 프로젝트",
     "topUsers": "상위 사용자",
-    "unattributed": "귀속되지 않음"
+    "unattributed": "귀속되지 않음",
+    "range1y": "지난 1년",
+    "granularityPicker": "차트 집계 단위",
+    "granularityDay": "일",
+    "chartA11yHour": "시간별 {{metric}}",
+    "chartA11yWeek": "주별 {{metric}}",
+    "chartA11yMonth": "월별 {{metric}}"
   },
   "integrations": {
     "title": "연동",

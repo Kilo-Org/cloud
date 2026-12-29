@@ -5066,7 +5066,13 @@
     },
     "topProjects": "Жиі қолданылатын жобалар",
     "topUsers": "Жиі қолданылатын пайдаланушылар",
-    "unattributed": "Тағайындалмаған"
+    "unattributed": "Тағайындалмаған",
+    "range1y": "Соңғы жыл",
+    "granularityPicker": "Диаграмма детализациясы",
+    "granularityDay": "Күн",
+    "chartA11yHour": "Сағатына {{metric}}",
+    "chartA11yWeek": "Аптасына {{metric}}",
+    "chartA11yMonth": "Айына {{metric}}"
   },
   "integrations": {
     "title": "Интеграциялар",

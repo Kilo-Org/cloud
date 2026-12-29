@@ -4980,7 +4980,13 @@
     },
     "topProjects": "โปรเจกต์ที่ใช้มากที่สุด",
     "topUsers": "ผู้ใช้ที่มีการใช้งานมากที่สุด",
-    "unattributed": "ไม่ได้ระบุ"
+    "unattributed": "ไม่ได้ระบุ",
+    "range1y": "1 ปีที่ผ่านมา",
+    "granularityPicker": "ความละเอียดของแผนภูมิ",
+    "granularityDay": "วัน",
+    "chartA11yHour": "{{metric}} ต่อชั่วโมง",
+    "chartA11yWeek": "{{metric}} ต่อสัปดาห์",
+    "chartA11yMonth": "{{metric}} ต่อเดือน"
   },
   "integrations": {
     "title": "การเชื่อมต่อ",

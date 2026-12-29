@@ -5066,7 +5066,13 @@
     },
     "topProjects": "En çok kullanılan projeler",
     "topUsers": "En çok kullanılan kullanıcılar",
-    "unattributed": "Atfedilmemiş"
+    "unattributed": "Atfedilmemiş",
+    "range1y": "Son 1 yıl",
+    "granularityPicker": "Grafik ayrıntı düzeyi",
+    "granularityDay": "Gün",
+    "chartA11yHour": "Saatlik {{metric}}",
+    "chartA11yWeek": "Haftalık {{metric}}",
+    "chartA11yMonth": "Aylık {{metric}}"
   },
   "integrations": {
     "title": "Entegrasyonlar",

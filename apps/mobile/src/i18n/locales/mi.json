@@ -5066,7 +5066,13 @@
     },
     "topProjects": "Ngā kaupapa matua",
     "topUsers": "Ngā kaiwhakamahi matua",
-    "unattributed": "Kāore i whakatauhia"
+    "unattributed": "Kāore i whakatauhia",
+    "range1y": "Tau kua hipa",
+    "granularityPicker": "Te wāewae o te kauwhata",
+    "granularityDay": "Rā",
+    "chartA11yHour": "{{metric}} ia hāora",
+    "chartA11yWeek": "{{metric}} ia wiki",
+    "chartA11yMonth": "{{metric}} ia marama"
   },
   "integrations": {
     "title": "Ngā Tūhononga",

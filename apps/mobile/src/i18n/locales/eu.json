@@ -5066,7 +5066,13 @@
     },
     "topProjects": "Proiektu erabilienak",
     "topUsers": "Erabiltzaile nagusiak",
-    "unattributed": "Esleitu gabea"
+    "unattributed": "Esleitu gabea",
+    "range1y": "Azken urtea",
+    "granularityPicker": "Grafikoaren xehetasun-maila",
+    "granularityDay": "Eguna",
+    "chartA11yHour": "{{metric}} orduko",
+    "chartA11yWeek": "{{metric}} asteko",
+    "chartA11yMonth": "{{metric}} hileko"
   },
   "integrations": {
     "title": "Integrazioak",

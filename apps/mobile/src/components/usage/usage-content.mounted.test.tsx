@@ -76,6 +76,9 @@ vi.mock('@/lib/format', () => ({
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/segmented-control', () => ({ SegmentedControl: 'SegmentedControl' }));
+vi.mock('@/components/ui/filter-chip', () => ({ FilterChip: 'FilterChip' }));
+vi.mock('@/components/ui/activity-indicator', () => ({ ActivityIndicator: 'ActivityIndicator' }));
+vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/empty-state', () => ({
   EmptyState: 'EmptyState',
   StateAction: 'StateAction',
@@ -92,7 +95,13 @@ vi.mock('@/components/usage/usage-filters-bar', () => ({ UsageFiltersBar: 'Usage
 vi.mock('@/components/usage/usage-filter-sheet', () => ({ UsageFilterSheet: 'UsageFilterSheet' }));
 vi.mock('@/components/ui/configure-row', () => ({ ConfigureRow: 'ConfigureRow' }));
 vi.mock('@/components/ui/row-group', () => ({ RowGroup: 'RowGroup' }));
-vi.mock('react-native', () => ({ View: 'View' }));
+vi.mock('react-native', () => ({
+  I18nManager: { isRTL: false },
+  Platform: { OS: 'ios' },
+  ScrollView: 'ScrollView',
+  useColorScheme: () => 'light',
+  View: 'View',
+}));
 
 const DETAIL = i18n.t('codeReviewer.reviewDetail.tokensInOut', {
   input: 'compact:2000',
@@ -530,13 +539,11 @@ describe('UsageContent detailed breakdown entry', () => {
     const { renderer, unmount } = await renderWithProviders(
       createElement(UsageContent, { scope: { kind: 'personal' }, onOpenBreakdown })
     );
-    const rangePicker = renderer.root.find(
-      node =>
-        Object.is(node.type, 'SegmentedControl') &&
-        node.props.accessibilityLabel === i18n.t('usage.rangePicker')
+    const rangeChip = renderer.root.find(
+      node => Object.is(node.type, 'FilterChip') && node.props.testID === 'usage-range-7d'
     );
     act(() => {
-      (rangePicker.props.onChange as (value: string) => void)('7d');
+      (rangeChip.props.onPress as () => void)();
     });
     const sheet = renderer.root.findByType('UsageFilterSheet');
     act(() => {
@@ -614,13 +621,11 @@ describe('UsageContent view switcher', () => {
     ).toHaveLength(1);
     expect(usage.calls.at(-1)?.[4]).toBe(false);
 
-    const rangePicker = renderer.root.find(
-      node =>
-        Object.is(node.type, 'SegmentedControl') &&
-        node.props.accessibilityLabel === i18n.t('usage.rangePicker')
+    const rangeChip = renderer.root.find(
+      node => Object.is(node.type, 'FilterChip') && node.props.testID === 'usage-range-30d'
     );
     act(() => {
-      (rangePicker.props.onChange as (value: string) => void)('30d');
+      (rangeChip.props.onPress as () => void)();
     });
     expect(usage.calls.at(-1)?.[1]).toBe('30d');
     expect(usage.calls.at(-1)?.[4]).toBe(false);
@@ -629,6 +634,101 @@ describe('UsageContent view switcher', () => {
       (viewTabs.props.onChange as (value: string) => void)('usage');
     });
     expect(usage.calls.at(-1)?.[4]).toBe(true);
+    unmount();
+  });
+});
+
+describe('UsageContent period and granularity controls', () => {
+  it('offers six periods and resets granularity to the period default', async () => {
+    usage.calls = [];
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+
+    const chips = renderer.root.findAll(node => Object.is(node.type, 'FilterChip'));
+    expect(chips.map(chip => chip.props.testID)).toEqual([
+      'usage-range-today',
+      'usage-range-yesterday',
+      'usage-range-7d',
+      'usage-range-30d',
+      'usage-range-90d',
+      'usage-range-1y',
+    ]);
+    expect(usage.calls.at(-1)?.[5]).toBe('day');
+
+    const granularityPicker = () =>
+      renderer.root.find(
+        node =>
+          Object.is(node.type, 'SegmentedControl') &&
+          node.props.accessibilityLabel === i18n.t('usage.granularityPicker')
+      );
+    expect(granularityPicker().props.options).toEqual([
+      { value: 'day', label: i18n.t('usage.granularityDay') },
+      { value: 'week', label: i18n.t('usage.breakdown.columnWeek') },
+      { value: 'month', label: i18n.t('usage.breakdown.columnMonth') },
+    ]);
+
+    const sevenDays = renderer.root.find(
+      node => Object.is(node.type, 'FilterChip') && node.props.testID === 'usage-range-7d'
+    );
+    act(() => {
+      (sevenDays.props.onPress as () => void)();
+    });
+    expect(usage.calls.at(-1)?.[1]).toBe('7d');
+    expect(usage.calls.at(-1)?.[5]).toBe('hour');
+    expect(granularityPicker().props.options).toEqual([
+      { value: 'hour', label: i18n.t('usage.breakdown.columnHour') },
+      { value: 'day', label: i18n.t('usage.granularityDay') },
+    ]);
+    expect(granularityPicker().props.value).toBe('hour');
+
+    act(() => {
+      (granularityPicker().props.onChange as (value: string) => void)('day');
+    });
+    expect(usage.calls.at(-1)?.[5]).toBe('day');
+    const chart = renderer.root.findByType('UsageBarChart');
+    expect(chart.props.accessibilityLabel).toBe(
+      i18n.t('usage.chartA11y', { metric: i18n.t('common.cost') })
+    );
+    unmount();
+  });
+
+  it('updates the chart label for the active granularity and hides granularity on compute', async () => {
+    usage.calls = [];
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+    const viewTabs = renderer.root.find(
+      node =>
+        Object.is(node.type, 'SegmentedControl') &&
+        node.props.accessibilityLabel === i18n.t('usage.viewPicker')
+    );
+
+    act(() => {
+      (viewTabs.props.onChange as (value: string) => void)('compute');
+    });
+    expect(
+      renderer.root.findAll(
+        node =>
+          Object.is(node.type, 'SegmentedControl') &&
+          node.props.accessibilityLabel === i18n.t('usage.granularityPicker')
+      )
+    ).toHaveLength(0);
+
+    act(() => {
+      (viewTabs.props.onChange as (value: string) => void)('usage');
+    });
+    const granularityPicker = renderer.root.find(
+      node =>
+        Object.is(node.type, 'SegmentedControl') &&
+        node.props.accessibilityLabel === i18n.t('usage.granularityPicker')
+    );
+    act(() => {
+      (granularityPicker.props.onChange as (value: string) => void)('week');
+    });
+    expect(renderer.root.findByType('UsageBarChart').props.accessibilityLabel).toBe(
+      i18n.t('usage.chartA11yWeek', { metric: i18n.t('common.cost') })
+    );
     unmount();
   });
 });

@@ -5066,7 +5066,13 @@
     },
     "topProjects": "Top-Projekte",
     "topUsers": "Top-Nutzer",
-    "unattributed": "Nicht zugeordnet"
+    "unattributed": "Nicht zugeordnet",
+    "range1y": "Letztes Jahr",
+    "granularityPicker": "Diagramm-Granularität",
+    "granularityDay": "Tag",
+    "chartA11yHour": "{{metric}} pro Stunde",
+    "chartA11yWeek": "{{metric}} pro Woche",
+    "chartA11yMonth": "{{metric}} pro Monat"
   },
   "integrations": {
     "title": "Integrationen",

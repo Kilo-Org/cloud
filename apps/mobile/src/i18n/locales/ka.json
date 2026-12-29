@@ -5066,7 +5066,13 @@
     },
     "topProjects": "ტოპ პროექტები",
     "topUsers": "ტოპ მომხმარებლები",
-    "unattributed": "მიუკუთვნებელი"
+    "unattributed": "მიუკუთვნებელი",
+    "range1y": "ბოლო წელი",
+    "granularityPicker": "გრაფიკის დეტალურობა",
+    "granularityDay": "დღე",
+    "chartA11yHour": "{{metric}} საათში",
+    "chartA11yWeek": "{{metric}} კვირაში",
+    "chartA11yMonth": "{{metric}} თვეში"
   },
   "integrations": {
     "title": "ინტეგრაციები",

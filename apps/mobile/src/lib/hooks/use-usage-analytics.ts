@@ -21,8 +21,9 @@ import { useTRPC } from '@/lib/trpc';
 import {
   clampWindowToCoverage,
   endOfUtcDay,
-  fillDailySeries,
+  fillUsageSeries,
   isSameUtcDay,
+  type UsageGranularity,
   type UsageRange,
   usageRangeWindow,
   type UsageWindow,
@@ -60,11 +61,15 @@ function usageTableGrouping(
   return groupBy as UsageDimension;
 }
 
-function scopeFilters(scope: UsageScope, window: UsageWindow) {
+function scopeFilters(
+  scope: UsageScope,
+  window: UsageWindow,
+  granularity: UsageGranularity = 'day'
+) {
   // The screen flags missing history itself (`historyPartial`).
   return {
     ...window,
-    granularity: 'day' as const,
+    granularity,
     allowPartialHistory: true,
     ...usageScopeQueryInput(scope),
   };
@@ -147,11 +152,19 @@ export function useUsageNow(): Date {
   return now;
 }
 
-function useUsageFiltersContext(
-  scope: UsageScope,
-  range: UsageRange,
-  activeFilters?: UsageFilters
-) {
+type UsageFiltersContextParams = {
+  scope: UsageScope;
+  range: UsageRange;
+  activeFilters?: UsageFilters;
+  granularity?: UsageGranularity;
+};
+
+function useUsageFiltersContext({
+  scope,
+  range,
+  activeFilters,
+  granularity = 'day',
+}: UsageFiltersContextParams) {
   const now = useUsageNow();
   // The window is memoized on the range and the moment it was measured: a
   // window rebuilt on every render would change the query key and refetch
@@ -160,8 +173,8 @@ function useUsageFiltersContext(
   const filters = useMemo(() => {
     const filterInput =
       activeFilters === undefined ? EMPTY_FILTER_INPUT : toUsageAnalyticsFilterInput(activeFilters);
-    return { ...scopeFilters(scope, window), ...filterInput };
-  }, [scope, window, activeFilters]);
+    return { ...scopeFilters(scope, window, granularity), ...filterInput };
+  }, [scope, window, activeFilters, granularity]);
   return { window, filters };
 }
 
@@ -194,16 +207,17 @@ function useUsageCoverage(scope: UsageScope, window: UsageWindow, enabled = true
  * is built yet) is likely missing from the totals; the daily series then leaves
  * the uncovered days out instead of filling them with zero.
  */
-// eslint-disable-next-line max-params -- the optional activeFilters and enabled arguments preserve the existing call contract
+// eslint-disable-next-line max-params -- the optional activeFilters, enabled and granularity arguments preserve the existing call contract
 export function useUsageAnalytics(
   scope: UsageScope,
   range: UsageRange,
   metric: UsageMetric,
   activeFilters?: UsageFilters,
-  enabled = true
+  enabled = true,
+  granularity: UsageGranularity = 'day'
 ) {
   const trpc = useTRPC();
-  const { window, filters } = useUsageFiltersContext(scope, range, activeFilters);
+  const { window, filters } = useUsageFiltersContext({ scope, range, activeFilters, granularity });
 
   const includesUsers = scopeIncludesUserDimension(scope);
   const dashboard = useQuery({
@@ -251,7 +265,9 @@ export function useUsageAnalytics(
     // siblings' data on screen.
     points:
       timeseries &&
-      (coveredWindow === null ? [] : fillDailySeries(coveredWindow, timeseries.timeseries)),
+      (coveredWindow === null
+        ? []
+        : fillUsageSeries(coveredWindow, timeseries.timeseries, granularity)),
     coverageStart,
     historyPartial,
     models,
@@ -289,7 +305,7 @@ export function useUsageTable(
   activeFilters?: UsageFilters
 ) {
   const trpc = useTRPC();
-  const { window, filters } = useUsageFiltersContext(scope, range, activeFilters);
+  const { window, filters } = useUsageFiltersContext({ scope, range, activeFilters });
   const dimension = usageTableGrouping(groupBy);
   const grouping = useMemo(() => (dimension === null ? [] : [dimension]), [dimension]);
   const query = useQuery({
@@ -330,7 +346,7 @@ export function useUsageFilterSuggestions(
   enabled: boolean
 ) {
   const trpc = useTRPC();
-  const { filters } = useUsageFiltersContext(scope, range);
+  const { filters } = useUsageFiltersContext({ scope, range });
   const query = useQuery({
     ...trpc.usageAnalytics.getBreakdown.queryOptions({
       ...filters,

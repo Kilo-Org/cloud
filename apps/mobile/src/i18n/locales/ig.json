@@ -4984,7 +4984,13 @@
     },
     "topProjects": "Ọrụ a kacha eji",
     "topUsers": "Ndị ọrụ a kacha eji",
-    "unattributed": "Ekenyeghị"
+    "unattributed": "Ekenyeghị",
+    "range1y": "Afọ gara aga",
+    "granularityPicker": "Ọ̀tụ̀tụ̀ eserese",
+    "granularityDay": "Ụbọchị",
+    "chartA11yHour": "{{metric}} kwa awa",
+    "chartA11yWeek": "{{metric}} kwa izu",
+    "chartA11yMonth": "{{metric}} kwa ọnwa"
   },
   "integrations": {
     "title": "Njikọ",

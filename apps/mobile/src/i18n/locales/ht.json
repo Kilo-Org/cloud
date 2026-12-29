@@ -5066,7 +5066,13 @@
     },
     "topProjects": "Pwojè ki pi itilize",
     "topUsers": "Itilizatè ki pi itilize",
-    "unattributed": "Pa atribiye"
+    "unattributed": "Pa atribiye",
+    "range1y": "Ane ki sot pase a",
+    "granularityPicker": "Granularite grafik la",
+    "granularityDay": "Jou",
+    "chartA11yHour": "{{metric}} pa èdtan",
+    "chartA11yWeek": "{{metric}} pa semèn",
+    "chartA11yMonth": "{{metric}} pa mwa"
   },
   "integrations": {
     "title": "Entegrasyon",

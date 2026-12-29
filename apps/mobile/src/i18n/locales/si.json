@@ -5066,7 +5066,13 @@
     },
     "topProjects": "ප්‍රමුඛ ව්‍යාපෘති",
     "topUsers": "ප්‍රමුඛ පරිශීලකයින්",
-    "unattributed": "ආරෝපණය නොකළ"
+    "unattributed": "ආරෝපණය නොකළ",
+    "range1y": "පසුගිය වසර",
+    "granularityPicker": "ප්‍රස්ථාර විභේදනය",
+    "granularityDay": "දිනය",
+    "chartA11yHour": "පැයකට {{metric}}",
+    "chartA11yWeek": "සතියකට {{metric}}",
+    "chartA11yMonth": "මාසයකට {{metric}}"
   },
   "integrations": {
     "title": "ඒකාබද්ධ කිරීම්",

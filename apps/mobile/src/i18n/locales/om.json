@@ -5066,7 +5066,13 @@
     },
     "topProjects": "Pirojektoota olaanoo",
     "topUsers": "Fayyadamtoota olaanoo",
-    "unattributed": "Kan hin ramadamne"
+    "unattributed": "Kan hin ramadamne",
+    "range1y": "Waggaa darbe",
+    "granularityPicker": "Gadi fageenya chaartii",
+    "granularityDay": "Guyyaa",
+    "chartA11yHour": "{{metric}} sa'aatitti",
+    "chartA11yWeek": "{{metric}} torbanitti",
+    "chartA11yMonth": "{{metric}} ji'atti"
   },
   "integrations": {
     "title": "Walitti hidhamiinsota",

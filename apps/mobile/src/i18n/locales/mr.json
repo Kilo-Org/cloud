@@ -5066,7 +5066,13 @@
     },
     "topProjects": "आघाडीचे प्रकल्प",
     "topUsers": "आघाडीचे वापरकर्ते",
-    "unattributed": "श्रेय न दिलेले"
+    "unattributed": "श्रेय न दिलेले",
+    "range1y": "मागील वर्ष",
+    "granularityPicker": "चार्टचा तपशील स्तर",
+    "granularityDay": "दिवस",
+    "chartA11yHour": "प्रतितास {{metric}}",
+    "chartA11yWeek": "प्रति आठवडा {{metric}}",
+    "chartA11yMonth": "प्रति महिना {{metric}}"
   },
   "integrations": {
     "title": "इंटिग्रेशन्स",

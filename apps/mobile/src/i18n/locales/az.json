@@ -5066,7 +5066,13 @@
     },
     "topProjects": "Əsas layihələr",
     "topUsers": "Əsas istifadəçilər",
-    "unattributed": "Təyin edilməyib"
+    "unattributed": "Təyin edilməyib",
+    "range1y": "Son 1 il",
+    "granularityPicker": "Qrafik dənəliliyi",
+    "granularityDay": "Gün",
+    "chartA11yHour": "Saat üzrə {{metric}}",
+    "chartA11yWeek": "Həftə üzrə {{metric}}",
+    "chartA11yMonth": "Ay üzrə {{metric}}"
   },
   "integrations": {
     "title": "İnteqrasiyalar",

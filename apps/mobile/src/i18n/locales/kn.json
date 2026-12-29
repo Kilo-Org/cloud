@@ -5066,7 +5066,13 @@
     },
     "topProjects": "ಪ್ರಮುಖ ಯೋಜನೆಗಳು",
     "topUsers": "ಪ್ರಮುಖ ಬಳಕೆದಾರರು",
-    "unattributed": "ನಿಯೋಜಿಸದ"
+    "unattributed": "ನಿಯೋಜಿಸದ",
+    "range1y": "ಕಳೆದ ವರ್ಷ",
+    "granularityPicker": "ಚಾರ್ಟ್ ಗ್ರ್ಯಾನ್ಯುಲರಿಟಿ",
+    "granularityDay": "ದಿನ",
+    "chartA11yHour": "ಗಂಟೆಗೆ {{metric}}",
+    "chartA11yWeek": "ವಾರಕ್ಕೆ {{metric}}",
+    "chartA11yMonth": "ತಿಂಗಳಿಗೆ {{metric}}"
   },
   "integrations": {
     "title": "ಏಕೀಕರಣಗಳು",

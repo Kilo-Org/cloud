@@ -5066,7 +5066,13 @@
     },
     "topProjects": "Κορυφαία έργα",
     "topUsers": "Κορυφαίοι χρήστες",
-    "unattributed": "Χωρίς απόδοση"
+    "unattributed": "Χωρίς απόδοση",
+    "range1y": "Προηγούμενο έτος",
+    "granularityPicker": "Κοκκομετρία γραφήματος",
+    "granularityDay": "Ημέρα",
+    "chartA11yHour": "{{metric}} ανά ώρα",
+    "chartA11yWeek": "{{metric}} ανά εβδομάδα",
+    "chartA11yMonth": "{{metric}} ανά μήνα"
   },
   "integrations": {
     "title": "Ενσωματώσεις",

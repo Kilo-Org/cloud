@@ -5160,7 +5160,13 @@
     },
     "topProjects": "Principaux projets",
     "topUsers": "Principaux utilisateurs",
-    "unattributed": "Non attribué"
+    "unattributed": "Non attribué",
+    "range1y": "1 an",
+    "granularityPicker": "Granularité du graphique",
+    "granularityDay": "Jour",
+    "chartA11yHour": "{{metric}} par heure",
+    "chartA11yWeek": "{{metric}} par semaine",
+    "chartA11yMonth": "{{metric}} par mois"
   },
   "integrations": {
     "title": "Intégrations",

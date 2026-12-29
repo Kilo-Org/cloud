@@ -5066,7 +5066,13 @@
     },
     "topProjects": "ટોચના પ્રોજેક્ટ્સ",
     "topUsers": "ટોચના વપરાશકર્તાઓ",
-    "unattributed": "અશ્રેય"
+    "unattributed": "અશ્રેય",
+    "range1y": "છેલ્લું વર્ષ",
+    "granularityPicker": "ચાર્ટ ગ્રેન્યુલેરિટી",
+    "granularityDay": "દિવસ",
+    "chartA11yHour": "કલાક દીઠ {{metric}}",
+    "chartA11yWeek": "અઠવાડિયા દીઠ {{metric}}",
+    "chartA11yMonth": "મહિના દીઠ {{metric}}"
   },
   "integrations": {
     "title": "ઇન્ટિગ્રેશન્સ",

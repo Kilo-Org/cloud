@@ -4984,7 +4984,13 @@
     },
     "topProjects": "ထိပ်တန်း ပရောဂျက်များ",
     "topUsers": "ထိပ်တန်း အသုံးပြုသူများ",
-    "unattributed": "မသတ်မှတ်ထားသော"
+    "unattributed": "မသတ်မှတ်ထားသော",
+    "range1y": "ပြီးခဲ့သည့် တစ်နှစ်",
+    "granularityPicker": "ဇယား အသေးစိတ်အဆင့်",
+    "granularityDay": "နေ့",
+    "chartA11yHour": "တစ်နာရီလျှင် {{metric}}",
+    "chartA11yWeek": "တစ်ပတ်လျှင် {{metric}}",
+    "chartA11yMonth": "တစ်လလျှင် {{metric}}"
   },
   "integrations": {
     "title": "ပေါင်းစပ်မှုများ",

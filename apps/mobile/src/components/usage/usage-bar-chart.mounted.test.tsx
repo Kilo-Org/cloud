@@ -12,6 +12,15 @@ const layoutDirection = vi.hoisted(() => ({ isRTL: false }));
 
 const themeState = vi.hoisted(() => ({ scheme: 'light' as 'light' | 'dark' }));
 
+const formatCalls = vi.hoisted(() => ({
+  calendar: [] as string[],
+  date: [] as {
+    value: Date;
+    locale: string;
+    options: Intl.DateTimeFormatOptions | undefined;
+  }[],
+}));
+
 vi.mock('react-native', () => ({
   I18nManager: layoutDirection,
   View: 'View',
@@ -21,7 +30,16 @@ vi.mock('react-native-svg', () => ({ Rect: 'Rect', default: 'Svg' }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ i18n: { language: 'en' } }) }));
 vi.mock('@/components/ui/card', () => ({ Card: 'Card' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
-vi.mock('@/lib/format', () => ({ formatCalendarDate: (value: string) => value }));
+vi.mock('@/lib/format', () => ({
+  formatCalendarDate: (value: string) => {
+    formatCalls.calendar.push(value);
+    return value;
+  },
+  formatDate: (value: Date, locale: string, options?: Intl.DateTimeFormatOptions) => {
+    formatCalls.date.push({ value, locale, options });
+    return `utc:${value.toISOString()}`;
+  },
+}));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ primary: '#101010', selection: '#202020', ringTrack: '#909090' }),
 }));
@@ -35,13 +53,15 @@ const VIEW_BOX = 100;
 const STEP = VIEW_BOX / POINTS.length;
 const BAR_WIDTH = STEP * 0.64;
 
-async function mount(): Promise<TestRenderer.ReactTestRenderer> {
+async function mount(
+  points: readonly { datetime: string; value: number }[] = POINTS
+): Promise<TestRenderer.ReactTestRenderer> {
   const rendererRef: { current: TestRenderer.ReactTestRenderer | undefined } = {
     current: undefined,
   };
   await act(() => {
     rendererRef.current = TestRenderer.create(
-      createElement(UsageBarChart, { points: POINTS, accessibilityLabel: 'Usage' })
+      createElement(UsageBarChart, { points, accessibilityLabel: 'Usage' })
     );
   });
   const renderer = rendererRef.current;
@@ -62,6 +82,8 @@ function xs(renderer: TestRenderer.ReactTestRenderer): number[] {
 afterEach(() => {
   layoutDirection.isRTL = false;
   themeState.scheme = 'light';
+  formatCalls.calendar = [];
+  formatCalls.date = [];
 });
 
 /** Every bar's fill; the full-width baseline is not a bar. */
@@ -71,6 +93,32 @@ function barFills(renderer: TestRenderer.ReactTestRenderer): string[] {
     .filter(rect => Number(rect.props.width) < VIEW_BOX)
     .map(rect => String(rect.props.fill));
 }
+
+describe('UsageBarChart axis labels', () => {
+  it('formats hour buckets in UTC with formatDate', async () => {
+    const renderer = await mount([
+      { datetime: '2026-11-11T00:00:00.000Z', value: 1 },
+      { datetime: '2026-11-11 05:00:00', value: 2 },
+    ]);
+
+    expect(formatCalls.calendar).toEqual([]);
+    expect(formatCalls.date.map(call => call.value.toISOString())).toEqual([
+      '2026-11-11T00:00:00.000Z',
+      '2026-11-11T05:00:00.000Z',
+    ]);
+    expect(formatCalls.date.every(call => call.options?.timeZone === 'UTC')).toBe(true);
+    const texts = renderer.root.findAllByType('Text').map(node => node.props.children);
+    expect(texts).toContain('utc:2026-11-11T00:00:00.000Z');
+    expect(texts).toContain('utc:2026-11-11T05:00:00.000Z');
+  });
+
+  it('keeps date-only day buckets on formatCalendarDate', async () => {
+    await mount();
+
+    expect(formatCalls.calendar).toEqual(['2026-11-14', '2026-11-16']);
+    expect(formatCalls.date).toEqual([]);
+  });
+});
 
 describe('UsageBarChart bar color', () => {
   it('paints the bars with the primary token in light mode', async () => {

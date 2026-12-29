@@ -5066,7 +5066,13 @@
     },
     "topProjects": "শীর্ষ প্রকল্প",
     "topUsers": "শীর্ষ ব্যবহারকারী",
-    "unattributed": "অনির্ধারিত"
+    "unattributed": "অনির্ধারিত",
+    "range1y": "গত এক বছর",
+    "granularityPicker": "চার্টের গ্রানুলারিটি",
+    "granularityDay": "দিন",
+    "chartA11yHour": "প্রতি ঘণ্টায় {{metric}}",
+    "chartA11yWeek": "প্রতি সপ্তাহে {{metric}}",
+    "chartA11yMonth": "প্রতি মাসে {{metric}}"
   },
   "integrations": {
     "title": "ইন্টিগ্রেশন",

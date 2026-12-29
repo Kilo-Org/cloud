@@ -5066,7 +5066,13 @@
     },
     "topProjects": "முன்னணி திட்டங்கள்",
     "topUsers": "முன்னணி பயனர்கள்",
-    "unattributed": "ஒதுக்கப்படாதது"
+    "unattributed": "ஒதுக்கப்படாதது",
+    "range1y": "கடந்த ஆண்டு",
+    "granularityPicker": "விளக்கப்பட நுணுக்கம்",
+    "granularityDay": "நாள்",
+    "chartA11yHour": "மணிநேரத்திற்கு {{metric}}",
+    "chartA11yWeek": "வாரத்திற்கு {{metric}}",
+    "chartA11yMonth": "மாதத்திற்கு {{metric}}"
   },
   "integrations": {
     "title": "ஒருங்கிணைப்புகள்",

@@ -5066,7 +5066,13 @@
     },
     "topProjects": "Amaphrojekthi aphezulu",
     "topUsers": "Abasebenzisi abaphezulu",
-    "unattributed": "Okungabelwe"
+    "unattributed": "Okungabelwe",
+    "range1y": "Unyaka odlule",
+    "granularityPicker": "Isikhawu seshadi",
+    "granularityDay": "Usuku",
+    "chartA11yHour": "{{metric}} ngohora",
+    "chartA11yWeek": "{{metric}} ngesonto",
+    "chartA11yMonth": "{{metric}} ngenyanga"
   },
   "integrations": {
     "title": "Ukuhlanganiswa",

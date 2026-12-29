@@ -5254,7 +5254,13 @@
     },
     "topProjects": "Nejpoužívanější projekty",
     "topUsers": "Nejpoužívanější uživatelé",
-    "unattributed": "Nepřiřazeno"
+    "unattributed": "Nepřiřazeno",
+    "range1y": "Poslední rok",
+    "granularityPicker": "Podrobnost grafu",
+    "granularityDay": "Den",
+    "chartA11yHour": "{{metric}} za hodinu",
+    "chartA11yWeek": "{{metric}} za týden",
+    "chartA11yMonth": "{{metric}} za měsíc"
   },
   "integrations": {
     "title": "Integrace",

@@ -5066,7 +5066,13 @@
     },
     "topProjects": "Առաջատար նախագծեր",
     "topUsers": "Առաջատար օգտատերեր",
-    "unattributed": "Չվերագրված"
+    "unattributed": "Չվերագրված",
+    "range1y": "Վերջին տարին",
+    "granularityPicker": "Գծապատկերի հատիկավորություն",
+    "granularityDay": "Օր",
+    "chartA11yHour": "{{metric}}՝ ըստ ժամերի",
+    "chartA11yWeek": "{{metric}}՝ ըստ շաբաթների",
+    "chartA11yMonth": "{{metric}}՝ ըստ ամիսների"
   },
   "integrations": {
     "title": "Ինտեգրումներ",

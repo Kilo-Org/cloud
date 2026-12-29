@@ -5442,7 +5442,13 @@
     },
     "topProjects": "أكثر المشاريع استخدامًا",
     "topUsers": "أكثر المستخدمين استخدامًا",
-    "unattributed": "غير منسوب"
+    "unattributed": "غير منسوب",
+    "range1y": "السنة الماضية",
+    "granularityPicker": "دقة المخطط",
+    "granularityDay": "يوم",
+    "chartA11yHour": "{{metric}} كل ساعة",
+    "chartA11yWeek": "{{metric}} أسبوعيًا",
+    "chartA11yMonth": "{{metric}} شهريًا"
   },
   "integrations": {
     "title": "التكاملات",

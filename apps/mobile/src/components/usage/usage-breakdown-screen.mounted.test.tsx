@@ -500,7 +500,11 @@ describe('UsageBreakdownView sorting and grouping', () => {
     const ui = await renderWithProviders(createElement(UsageBreakdownView, viewProps()));
     const groupScroller = ui.renderer.root
       .findAll(type('ScrollView'))
-      .find(node => node.props.accessibilityRole === 'tablist');
+      .find(
+        node =>
+          node.props.accessibilityRole === 'tablist' &&
+          node.props.accessibilityLabel === i18n.t('usage.breakdown.groupBy')
+      );
     expect(groupScroller?.props.accessibilityLabel).toBe(i18n.t('usage.breakdown.groupBy'));
     const chips = ui.renderer.root.findAll(type('FilterChip'));
     for (const chip of chips) {
@@ -800,15 +804,25 @@ describe('UsageBreakdownScreen connected export and scope', () => {
     const initial: UsageBreakdownParams = { range: '7d', dimension: 'none', filters };
     const ui = await renderWithProviders(createElement(PersonalUsageBreakdownScreen, { initial }));
     expect(tableState.calls.at(-1)).toEqual([{ kind: 'personal' }, '7d', 'none', filters]);
-    const rangePicker = ui.renderer.root.find(
-      node =>
-        Object.is(node.type, 'SegmentedControl') &&
-        node.props.accessibilityLabel === i18n.t('usage.rangePicker')
+    const rangeChip = ui.renderer.root.find(
+      node => Object.is(node.type, 'FilterChip') && node.props.testID === 'usage-range-90d'
     );
     act(() => {
-      (rangePicker.props.onChange as (value: string) => void)('90d');
+      (rangeChip.props.onPress as () => void)();
     });
     expect(tableState.calls.at(-1)).toEqual([{ kind: 'personal' }, '90d', 'none', filters]);
+    const periodChips = ui.renderer.root.findAll(
+      node =>
+        Object.is(node.type, 'FilterChip') && String(node.props.testID).startsWith('usage-range-')
+    );
+    expect(periodChips.map(chip => chip.props.testID)).toEqual([
+      'usage-range-today',
+      'usage-range-yesterday',
+      'usage-range-7d',
+      'usage-range-30d',
+      'usage-range-90d',
+      'usage-range-1y',
+    ]);
     ui.unmount();
   });
 

@@ -5066,7 +5066,13 @@
     },
     "topProjects": "Projektet kryesore",
     "topUsers": "Përdoruesit kryesorë",
-    "unattributed": "Pa atribuim"
+    "unattributed": "Pa atribuim",
+    "range1y": "Viti i kaluar",
+    "granularityPicker": "Granulariteti i grafikut",
+    "granularityDay": "Ditë",
+    "chartA11yHour": "{{metric}} në orë",
+    "chartA11yWeek": "{{metric}} në javë",
+    "chartA11yMonth": "{{metric}} në muaj"
   },
   "integrations": {
     "title": "Integrimet",

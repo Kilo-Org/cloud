@@ -5066,7 +5066,13 @@
     },
     "topProjects": "Leggyakoribb projektek",
     "topUsers": "Leggyakoribb felhasználók",
-    "unattributed": "Nincs hozzárendelve"
+    "unattributed": "Nincs hozzárendelve",
+    "range1y": "Elmúlt év",
+    "granularityPicker": "Diagram részletessége",
+    "granularityDay": "Nap",
+    "chartA11yHour": "{{metric}} óránként",
+    "chartA11yWeek": "{{metric}} hetente",
+    "chartA11yMonth": "{{metric}} havonta"
   },
   "integrations": {
     "title": "Integrációk",

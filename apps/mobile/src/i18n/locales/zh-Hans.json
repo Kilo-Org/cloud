@@ -4978,7 +4978,13 @@
     },
     "topProjects": "常用项目",
     "topUsers": "常用用户",
-    "unattributed": "未归属"
+    "unattributed": "未归属",
+    "range1y": "过去一年",
+    "granularityPicker": "图表粒度",
+    "granularityDay": "天",
+    "chartA11yHour": "每小时{{metric}}",
+    "chartA11yWeek": "每周{{metric}}",
+    "chartA11yMonth": "每月{{metric}}"
   },
   "integrations": {
     "title": "集成",

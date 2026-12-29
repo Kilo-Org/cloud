@@ -5160,7 +5160,13 @@
     },
     "topProjects": "Populārākie projekti",
     "topUsers": "Populārākie lietotāji",
-    "unattributed": "Nav attiecināts"
+    "unattributed": "Nav attiecināts",
+    "range1y": "Pēdējais gads",
+    "granularityPicker": "Diagrammas granularitāte",
+    "granularityDay": "Diena",
+    "chartA11yHour": "{{metric}} stundā",
+    "chartA11yWeek": "{{metric}} nedēļā",
+    "chartA11yMonth": "{{metric}} mēnesī"
   },
   "integrations": {
     "title": "Integrācijas",

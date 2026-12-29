@@ -4983,7 +4983,13 @@
     },
     "topProjects": "ໂປຣເຈັກທີ່ໃຊ້ຫຼາຍສຸດ",
     "topUsers": "ຜູ້ໃຊ້ທີ່ນຳໃຊ້ຫຼາຍສຸດ",
-    "unattributed": "ບໍ່ໄດ້ລະບຸ"
+    "unattributed": "ບໍ່ໄດ້ລະບຸ",
+    "range1y": "ປີທີ່ຜ່ານມາ",
+    "granularityPicker": "ຄວາມລະອຽດຂອງແຜນພູມ",
+    "granularityDay": "ວັນ",
+    "chartA11yHour": "{{metric}} ຕໍ່ຊົ່ວໂມງ",
+    "chartA11yWeek": "{{metric}} ຕໍ່ອາທິດ",
+    "chartA11yMonth": "{{metric}} ຕໍ່ເດືອນ"
   },
   "integrations": {
     "title": "ການເຊື່ອມໂຍງ",

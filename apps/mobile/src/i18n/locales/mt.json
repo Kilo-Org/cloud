@@ -5348,7 +5348,13 @@
     },
     "topProjects": "Il-proġetti l-aktar użati",
     "topUsers": "L-utenti l-aktar attivi",
-    "unattributed": "Mhux attribwit"
+    "unattributed": "Mhux attribwit",
+    "range1y": "Sena li għaddiet",
+    "granularityPicker": "Granularità tal-grafika",
+    "granularityDay": "Jum",
+    "chartA11yHour": "{{metric}} kull siegħa",
+    "chartA11yWeek": "{{metric}} kull ġimgħa",
+    "chartA11yMonth": "{{metric}} kull xahar"
   },
   "integrations": {
     "title": "Integrazzjonijiet",

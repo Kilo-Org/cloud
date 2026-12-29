@@ -5160,7 +5160,13 @@
     },
     "topProjects": "Projectes més usats",
     "topUsers": "Usuaris més actius",
-    "unattributed": "No atribuït"
+    "unattributed": "No atribuït",
+    "range1y": "Últim any",
+    "granularityPicker": "Granularitat del gràfic",
+    "granularityDay": "Dia",
+    "chartA11yHour": "{{metric}} per hora",
+    "chartA11yWeek": "{{metric}} per setmana",
+    "chartA11yMonth": "{{metric}} per mes"
   },
   "integrations": {
     "title": "Integracions",

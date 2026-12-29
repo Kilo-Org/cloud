@@ -5348,7 +5348,13 @@
     },
     "topProjects": "Tionscadail is mó úsáid",
     "topUsers": "Úsáideoirí is mó úsáid",
-    "unattributed": "Neamhshannta"
+    "unattributed": "Neamhshannta",
+    "range1y": "Bliain anuas",
+    "granularityPicker": "Míneadas an chairte",
+    "granularityDay": "Lá",
+    "chartA11yHour": "{{metric}} in aghaidh na huaire",
+    "chartA11yWeek": "{{metric}} in aghaidh na seachtaine",
+    "chartA11yMonth": "{{metric}} in aghaidh na míosa"
   },
   "integrations": {
     "title": "Comhtháthuithe",

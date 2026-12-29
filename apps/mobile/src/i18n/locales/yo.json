@@ -4986,7 +4986,13 @@
     },
     "topProjects": "Àwọn iṣẹ́ àkànṣe tó ga jù",
     "topUsers": "Àwọn olùlò tó ga jù",
-    "unattributed": "A kò fi mọ́"
+    "unattributed": "A kò fi mọ́",
+    "range1y": "Ọdún tó kọjá",
+    "granularityPicker": "Ìpín àtẹ àwòrán",
+    "granularityDay": "Ọjọ́",
+    "chartA11yHour": "{{metric}} ní wákàtí",
+    "chartA11yWeek": "{{metric}} lọ́sẹ̀ọ̀sẹ̀",
+    "chartA11yMonth": "{{metric}} lóṣùọ̀sù"
   },
   "integrations": {
     "title": "Àwọn Ìsopọ̀",

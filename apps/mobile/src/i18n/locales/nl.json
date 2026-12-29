@@ -5066,7 +5066,13 @@
     },
     "topProjects": "Topprojecten",
     "topUsers": "Topgebruikers",
-    "unattributed": "Niet toegewezen"
+    "unattributed": "Niet toegewezen",
+    "range1y": "Afgelopen jaar",
+    "granularityPicker": "Grafiekgranulariteit",
+    "granularityDay": "Dag",
+    "chartA11yHour": "{{metric}} per uur",
+    "chartA11yWeek": "{{metric}} elke week",
+    "chartA11yMonth": "{{metric}} per maand"
   },
   "integrations": {
     "title": "Integraties",

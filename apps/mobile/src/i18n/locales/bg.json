@@ -5066,7 +5066,13 @@
     },
     "topProjects": "Най-използвани проекти",
     "topUsers": "Най-активни потребители",
-    "unattributed": "Невъзложени"
+    "unattributed": "Невъзложени",
+    "range1y": "Последната година",
+    "granularityPicker": "Детайлност на графиката",
+    "granularityDay": "Ден",
+    "chartA11yHour": "{{metric}} на час",
+    "chartA11yWeek": "{{metric}} на седмица",
+    "chartA11yMonth": "{{metric}} на месец"
   },
   "integrations": {
     "title": "Интеграции",

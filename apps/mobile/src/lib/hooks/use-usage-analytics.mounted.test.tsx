@@ -246,12 +246,21 @@ function Probe({
   holder,
   range = '7d',
   enabled = true,
+  granularity,
 }: {
   holder: { current: ProbeState | undefined };
   range?: '7d' | '30d' | '90d';
   enabled?: boolean;
+  granularity?: 'hour' | 'day' | 'week' | 'month';
 }) {
-  const usage = useUsageAnalytics(probeScope.current, range, 'cost', undefined, enabled);
+  const usage = useUsageAnalytics(
+    probeScope.current,
+    range,
+    'cost',
+    undefined,
+    enabled,
+    granularity
+  );
   holder.current = {
     summary: usage.summary,
     summaryError: usage.summaryError,
@@ -366,6 +375,24 @@ describe('useUsageAnalytics window across a foreground resume', () => {
       includeBenchmarkCharges: false,
       granularity: 'day',
     });
+  });
+
+  it('forwards the optional sixth granularity and fills hourly buckets', async () => {
+    state.coverage.value = {
+      startDate: '2026-10-01T00:00:00.000Z',
+      endDate: '2026-11-12T15:00:00.000Z',
+      historyIncomplete: true,
+    };
+    const holder: { current: ProbeState | undefined } = { current: undefined };
+    const { unmount } = await renderWithProviders(
+      createElement(Probe, { holder, granularity: 'hour' })
+    );
+    mountedRenderers.push({ unmount });
+    await settle();
+
+    expect(state.inputs.dashboard[0]).toMatchObject({ granularity: 'hour' });
+    expect(holder.current?.days).toHaveLength(7 * 24);
+    expect(holder.current?.days?.[0]).toBe('2026-11-06T00:00:00.000Z');
   });
 
   it('keeps the window, and with it the cached dashboard, when the resume stays on the same UTC day', async () => {

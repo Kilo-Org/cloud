@@ -5066,7 +5066,13 @@
     },
     "topProjects": "Их ашигласан төслүүд",
     "topUsers": "Их ашигласан хэрэглэгчид",
-    "unattributed": "Хуваарилагдаагүй"
+    "unattributed": "Хуваарилагдаагүй",
+    "range1y": "Өнгөрсөн жил",
+    "granularityPicker": "Графикийн нарийвчлал",
+    "granularityDay": "Өдөр",
+    "chartA11yHour": "Цаг бүрийн {{metric}}",
+    "chartA11yWeek": "Долоо хоног бүрийн {{metric}}",
+    "chartA11yMonth": "Сар бүрийн {{metric}}"
   },
   "integrations": {
     "title": "Интеграцууд",

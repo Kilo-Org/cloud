@@ -5066,7 +5066,13 @@
     },
     "topProjects": "ਪ੍ਰਮੁੱਖ ਪ੍ਰੋਜੈਕਟ",
     "topUsers": "ਪ੍ਰਮੁੱਖ ਉਪਭੋਗਤਾ",
-    "unattributed": "ਬਿਨਾਂ ਨਿਰਧਾਰਤ"
+    "unattributed": "ਬਿਨਾਂ ਨਿਰਧਾਰਤ",
+    "range1y": "ਪਿਛਲਾ ਸਾਲ",
+    "granularityPicker": "ਚਾਰਟ ਦੀ ਬਾਰੀਕੀ",
+    "granularityDay": "ਦਿਨ",
+    "chartA11yHour": "ਪ੍ਰਤੀ ਘੰਟਾ {{metric}}",
+    "chartA11yWeek": "ਪ੍ਰਤੀ ਹਫ਼ਤਾ {{metric}}",
+    "chartA11yMonth": "ਪ੍ਰਤੀ ਮਹੀਨਾ {{metric}}"
   },
   "integrations": {
     "title": "ਇੰਟੀਗ੍ਰੇਸ਼ਨ",

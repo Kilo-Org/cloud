@@ -5066,7 +5066,13 @@
     },
     "topProjects": "Miradi inayoongoza",
     "topUsers": "Watumiaji wanaoongoza",
-    "unattributed": "Bila kuhusishwa"
+    "unattributed": "Bila kuhusishwa",
+    "range1y": "Mwaka uliopita",
+    "granularityPicker": "Kina cha chati",
+    "granularityDay": "Siku",
+    "chartA11yHour": "{{metric}} kwa saa",
+    "chartA11yWeek": "{{metric}} kwa wiki",
+    "chartA11yMonth": "{{metric}} kwa mwezi"
   },
   "integrations": {
     "title": "Miunganisho",

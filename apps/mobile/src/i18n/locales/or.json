@@ -5066,7 +5066,13 @@
     },
     "topProjects": "ଶୀର୍ଷ ପ୍ରକଳ୍ପ",
     "topUsers": "ଶୀର୍ଷ ବ୍ୟବହାରକାରୀ",
-    "unattributed": "ଅଣ-ଆରୋପିତ"
+    "unattributed": "ଅଣ-ଆରୋପିତ",
+    "range1y": "ଗତ ବର୍ଷ",
+    "granularityPicker": "ଚାର୍ଟ ବିଭାଜନ",
+    "granularityDay": "ଦିନ",
+    "chartA11yHour": "ପ୍ରତି ଘଣ୍ଟା {{metric}}",
+    "chartA11yWeek": "ପ୍ରତି ସପ୍ତାହ {{metric}}",
+    "chartA11yMonth": "ପ୍ରତି ମାସ {{metric}}"
   },
   "integrations": {
     "title": "ଇଣ୍ଟିଗ୍ରେସନ୍",

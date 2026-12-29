@@ -5066,7 +5066,13 @@
     },
     "topProjects": "Mest notuðu verkefni",
     "topUsers": "Mest notuðu notendur",
-    "unattributed": "Óúthlutað"
+    "unattributed": "Óúthlutað",
+    "range1y": "Síðasta ár",
+    "granularityPicker": "Upplausn grafs",
+    "granularityDay": "Dagur",
+    "chartA11yHour": "{{metric}} á klukkustund",
+    "chartA11yWeek": "{{metric}} á viku",
+    "chartA11yMonth": "{{metric}} á mánuði"
   },
   "integrations": {
     "title": "Samþættingar",

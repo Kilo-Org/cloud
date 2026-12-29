@@ -1,20 +1,24 @@
 /* eslint-disable max-lines -- the usage dashboard owns its totals, chart, breakdown and dimension filters */
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { View } from 'react-native';
+import { useColorScheme, View } from 'react-native';
 
 import { EmptyState, StateAction } from '@/components/empty-state';
 import { QueryError } from '@/components/query-error';
+import { ActivityIndicator } from '@/components/ui/activity-indicator';
+import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { ConfigureRow } from '@/components/ui/configure-row';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
-import { LineChart, Rows3, X } from '@/components/ui/icons';
+import { LineChart, RotateCcw, Rows3, X } from '@/components/ui/icons';
 import { RowGroup } from '@/components/ui/row-group';
 import { joinAccessibleName } from '@/lib/a11y/accessible-name';
 import { HIDDEN_LABEL_PROPS } from '@/lib/a11y/hidden-label';
+import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { formatCalendarDate, formatNumber } from '@/lib/format';
+import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import {
   type UsageMetric,
   type UsageScope,
@@ -22,7 +26,8 @@ import {
 } from '@/lib/hooks/use-usage-analytics';
 import {
   DEFAULT_USAGE_RANGE,
-  USAGE_RANGE_OPTIONS,
+  defaultGranularityForRange,
+  type UsageGranularity,
   type UsageRange,
 } from '@/lib/hooks/usage-window';
 import { isolateLtrBidiText } from '@/lib/bidi';
@@ -32,6 +37,7 @@ import { UsageBarChart } from './usage-bar-chart';
 import { UsageBreakdownList } from './usage-breakdown-list';
 import { selectUsageErrorView } from './usage-error-view';
 import { UsageFilterSheet } from './usage-filter-sheet';
+import { UsageGranularityPicker, UsagePeriodPicker } from './usage-period-picker';
 import {
   type ActiveUsageFilter,
   addUsageFilter,
@@ -67,6 +73,55 @@ const METRIC_OPTIONS = [
   { value: 'requests', labelKey: 'organization.usageStats.requests' },
   { value: 'tokens', labelKey: 'codeReviewer.reviewDetail.tokens' },
 ] as const;
+
+const CHART_A11Y_KEYS = {
+  hour: 'usage.chartA11yHour',
+  day: 'usage.chartA11y',
+  week: 'usage.chartA11yWeek',
+  month: 'usage.chartA11yMonth',
+} satisfies Record<UsageGranularity, string>;
+
+/**
+ * Retry keeps the light scheme's brand olive and takes dark's lifted
+ * `--selection` olive, matching the selected period chip instead of the bright
+ * dark `--primary` fill. The label and busy mark follow the same ink pair.
+ */
+function UsageRetryAction({
+  onPress,
+  loading = false,
+}: Readonly<{
+  onPress: () => void;
+  loading?: boolean;
+}>) {
+  const { t } = useTranslation();
+  const colors = useThemeColors();
+  const dark = useColorScheme() === 'dark';
+  const busy = loading;
+  const ink = dark ? colors.selectionForeground : colors.primaryForeground;
+  return (
+    <Button
+      size="sm"
+      className={`${STATE_ACTION_CLASS} bg-primary dark:bg-selection`}
+      disabled={busy}
+      accessibilityLabel={t('common.retry')}
+      accessibilityState={{ busy }}
+      onPress={() => {
+        if (!busy) {
+          onPress();
+        }
+      }}
+    >
+      {busy ? (
+        <ActivityIndicator size={16} color={ink} accessible={false} />
+      ) : (
+        <RotateCcw size={16} color={ink} />
+      )}
+      <Text className="text-primary-foreground dark:text-selection-foreground">
+        {t('common.retry')}
+      </Text>
+    </Button>
+  );
+}
 
 /**
  * One tile of the totals grid: a value, its caption directly under it, then the
@@ -143,6 +198,9 @@ export function UsageContent({
 }>) {
   const { t, i18n } = useTranslation();
   const [range, setRange] = useState<UsageRange>(DEFAULT_USAGE_RANGE);
+  const [granularity, setGranularity] = useState<UsageGranularity>(() =>
+    defaultGranularityForRange(DEFAULT_USAGE_RANGE)
+  );
   const [metric, setMetric] = useState<UsageMetric>('cost');
   const [view, setView] = useState<UsageView>('usage');
   const [filters, setFilters] = useState<UsageFilters>(EMPTY_USAGE_FILTERS);
@@ -160,8 +218,19 @@ export function UsageContent({
   const allowsUserFilters = dimensionsForScope(scope).includes('user');
   const activeFilters =
     scopeChanged || !allowsUserFilters ? clearUsageUserFilters(filters) : filters;
-  const usage = useUsageAnalytics(scope, range, metric, activeFilters, view === 'usage');
+  const usage = useUsageAnalytics(
+    scope,
+    range,
+    metric,
+    activeFilters,
+    view === 'usage',
+    granularity
+  );
   const hasFilters = hasActiveUsageFilters(activeFilters);
+  const handleRangeChange = (next: UsageRange) => {
+    setRange(next);
+    setGranularity(defaultGranularityForRange(next));
+  };
   const clearAllFilters = () => {
     setFilters(clearUsageFilters());
   };
@@ -175,10 +244,6 @@ export function UsageContent({
   };
 
   const viewOptions = VIEW_OPTIONS.map(option => ({
-    value: option.value,
-    label: t(option.labelKey),
-  }));
-  const rangeOptions = USAGE_RANGE_OPTIONS.map(option => ({
     value: option.value,
     label: t(option.labelKey),
   }));
@@ -231,12 +296,14 @@ export function UsageContent({
           accessibilityLabel={t('usage.viewPicker')}
           semantics="tabs"
         />
-        <SegmentedControl
-          options={rangeOptions}
-          value={range}
-          onChange={setRange}
-          accessibilityLabel={t('usage.rangePicker')}
-        />
+        <UsagePeriodPicker range={range} onChange={handleRangeChange} />
+        {view === 'usage' && (
+          <UsageGranularityPicker
+            range={range}
+            granularity={granularity}
+            onChange={setGranularity}
+          />
+        )}
         {view === 'usage' && showHistoryNotice && (
           <Text variant="caption">
             {usage.coverageStart === null
@@ -280,9 +347,12 @@ export function UsageContent({
           {summaryErrorView !== null && (
             <QueryError
               variant={summaryErrorView.variant}
-              onRetry={summaryErrorView.showRetry ? retryAll : undefined}
-              isRetrying={usage.isFetching}
               placement="top"
+              action={
+                summaryErrorView.showRetry ? (
+                  <UsageRetryAction onPress={retryAll} loading={usage.isFetching} />
+                ) : undefined
+              }
             />
           )}
 
@@ -391,13 +461,16 @@ export function UsageContent({
                 {seriesErrorView !== null ? (
                   <QueryError
                     variant={seriesErrorView.variant}
-                    onRetry={seriesErrorView.showRetry ? retryAll : undefined}
-                    isRetrying={usage.isFetching}
+                    action={
+                      seriesErrorView.showRetry ? (
+                        <UsageRetryAction onPress={retryAll} loading={usage.isFetching} />
+                      ) : undefined
+                    }
                   />
                 ) : (
                   <UsageBarChart
                     points={usage.points ?? []}
-                    accessibilityLabel={t('usage.chartA11y', { metric: metricLabel })}
+                    accessibilityLabel={t(CHART_A11Y_KEYS[granularity], { metric: metricLabel })}
                   />
                 )}
               </View>

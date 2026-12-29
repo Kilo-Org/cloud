@@ -5066,7 +5066,13 @@
     },
     "topProjects": "Nangungunang mga proyekto",
     "topUsers": "Nangungunang mga user",
-    "unattributed": "Hindi nakatalaga"
+    "unattributed": "Hindi nakatalaga",
+    "range1y": "Nakaraang taon",
+    "granularityPicker": "Granularidad ng chart",
+    "granularityDay": "Araw",
+    "chartA11yHour": "{{metric}} bawat oras",
+    "chartA11yWeek": "{{metric}} bawat linggo",
+    "chartA11yMonth": "{{metric}} bawat buwan"
   },
   "integrations": {
     "title": "Mga Integration",

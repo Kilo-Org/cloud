@@ -5066,7 +5066,13 @@
     },
     "topProjects": "پروژه‌های پرکاربرد",
     "topUsers": "کاربران پرکاربرد",
-    "unattributed": "تخصیص‌نیافته"
+    "unattributed": "تخصیص‌نیافته",
+    "range1y": "یک سال گذشته",
+    "granularityPicker": "واحد زمانی نمودار",
+    "granularityDay": "روز",
+    "chartA11yHour": "{{metric}} در ساعت",
+    "chartA11yWeek": "{{metric}} در هفته",
+    "chartA11yMonth": "{{metric}} در ماه"
   },
   "integrations": {
     "title": "یکپارچه‌سازی‌ها",

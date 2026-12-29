@@ -375,6 +375,15 @@ export function redirectSystemPath({
     if (usageFiltersFixture) {
       return `/(auth)/usage-filters-fixture?state=${usageFiltersFixture[1]}`;
     }
+    // Dev-only usage period states (`kiloapp:///dev/usage-period-fixture/<state>`):
+    // each link opens one fixed window, granularity or screen state.
+    const usagePeriodFixture =
+      /(?:^|\/)dev\/usage-period-fixture\/(happy-hour|happy-day|happy-month|loading|empty|error)\/?$/.exec(
+        path
+      );
+    if (usagePeriodFixture) {
+      return `/(auth)/usage-period-fixture?state=${usagePeriodFixture[1]}`;
+    }
     // Dev-only usage breakdown states (`kiloapp:///dev/usage-breakdown-fixture/<state>`):
     // each link opens one fixed table state without a backend.
     const usageBreakdown =

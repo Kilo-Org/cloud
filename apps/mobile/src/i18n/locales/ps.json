@@ -5066,7 +5066,13 @@
     },
     "topProjects": "مخکښ پروژې",
     "topUsers": "مخکښ کاروونکي",
-    "unattributed": "نه منسوب شوی"
+    "unattributed": "نه منسوب شوی",
+    "range1y": "تېر کال",
+    "granularityPicker": "د چارټ د تفصیل کچه",
+    "granularityDay": "ورځ",
+    "chartA11yHour": "{{metric}} په ساعت کې",
+    "chartA11yWeek": "{{metric}} په اونۍ کې",
+    "chartA11yMonth": "{{metric}} په میاشت کې"
   },
   "integrations": {
     "title": "ادغامونه",

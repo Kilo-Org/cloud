@@ -5160,7 +5160,13 @@
     },
     "topProjects": "Proiecte principale",
     "topUsers": "Utilizatori principali",
-    "unattributed": "Neatribuit"
+    "unattributed": "Neatribuit",
+    "range1y": "Ultimul an",
+    "granularityPicker": "Granularitatea graficului",
+    "granularityDay": "Zi",
+    "chartA11yHour": "{{metric}} pe oră",
+    "chartA11yWeek": "{{metric}} pe săptămână",
+    "chartA11yMonth": "{{metric}} pe lună"
   },
   "integrations": {
     "title": "Integrări",

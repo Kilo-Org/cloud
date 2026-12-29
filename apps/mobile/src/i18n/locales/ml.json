@@ -5066,7 +5066,13 @@
     },
     "topProjects": "മുൻനിര പ്രോജക്റ്റുകൾ",
     "topUsers": "മുൻനിര ഉപയോക്താക്കൾ",
-    "unattributed": "ആരോപിക്കപ്പെടാത്തത്"
+    "unattributed": "ആരോപിക്കപ്പെടാത്തത്",
+    "range1y": "കഴിഞ്ഞ ഒരു വർഷം",
+    "granularityPicker": "ചാർട്ട് ഗ്രാനുലാരിറ്റി",
+    "granularityDay": "ദിവസം",
+    "chartA11yHour": "മണിക്കൂറിൽ {{metric}}",
+    "chartA11yWeek": "ആഴ്ചയിൽ {{metric}}",
+    "chartA11yMonth": "മാസത്തിൽ {{metric}}"
   },
   "integrations": {
     "title": "ഇന്റഗ്രേഷനുകൾ",

@@ -5066,7 +5066,13 @@
     },
     "topProjects": "Enimkasutatud projektid",
     "topUsers": "Enimkasutatud kasutajad",
-    "unattributed": "Omistamata"
+    "unattributed": "Omistamata",
+    "range1y": "Viimane aasta",
+    "granularityPicker": "Graafiku detailsus",
+    "granularityDay": "Päev",
+    "chartA11yHour": "{{metric}} tunnis",
+    "chartA11yWeek": "{{metric}} nädalas",
+    "chartA11yMonth": "{{metric}} kuus"
   },
   "integrations": {
     "title": "Integratsioonid",

@@ -5254,7 +5254,13 @@
     },
     "topProjects": "Топ проектов",
     "topUsers": "Топ пользователей",
-    "unattributed": "Не отнесено"
+    "unattributed": "Не отнесено",
+    "range1y": "За год",
+    "granularityPicker": "Детализация графика",
+    "granularityDay": "День",
+    "chartA11yHour": "{{metric}} по часам",
+    "chartA11yWeek": "{{metric}} по неделям",
+    "chartA11yMonth": "{{metric}} по месяцам"
   },
   "integrations": {
     "title": "Интеграции",

@@ -1,11 +1,13 @@
+import { parseTimestamp } from '@kilocode/app-shared/utils';
 import Svg, { Rect } from 'react-native-svg';
 import { useTranslation } from 'react-i18next';
 import { I18nManager, useColorScheme, View } from 'react-native';
 
 import { Card } from '@/components/ui/card';
 import { Text } from '@/components/ui/text';
-import { formatCalendarDate } from '@/lib/format';
+import { formatCalendarDate, formatDate } from '@/lib/format';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
+import { hasRtlScript } from '@/lib/rtl-text';
 
 type UsageBarChartProps = {
   /** One bucket per point, oldest first, with the metric's own unit. */
@@ -15,6 +17,30 @@ type UsageBarChartProps = {
 };
 
 const PLOT_HEIGHT = 120;
+const DATE_ONLY_BUCKET = /^\d{4}-\d{2}-\d{2}$/;
+
+function axisLabel(datetime: string, locale: string): string {
+  if (DATE_ONLY_BUCKET.test(datetime)) {
+    return formatCalendarDate(datetime, locale);
+  }
+  const iso = datetime.includes(' ') ? `${datetime.replace(' ', 'T')}Z` : datetime;
+  return formatDate(parseTimestamp(iso), locale, {
+    timeZone: 'UTC',
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+  });
+}
+
+/**
+ * Right-to-left scripts draw shorter and lighter at the caption size than the
+ * Latin dates beside them on the gate device, so those labels take the next
+ * size step and the foreground ink. Latin labels keep the caption treatment.
+ */
+function axisLabelClassName(label: string): string | undefined {
+  return hasRtlScript(label) ? 'text-sm text-foreground' : undefined;
+}
+
 /**
  * A bar whose value rounds to nothing still has to be visible: 1.5 units of the
  * 100-unit plot is about two device pixels at the standard height.
@@ -46,6 +72,9 @@ export function UsageBarChart({ points, accessibilityLabel }: Readonly<UsageBarC
   const mirrored = I18nManager.isRTL;
   const first = points[0]?.datetime;
   const last = points.at(-1)?.datetime;
+  const firstLabel = first === undefined ? undefined : axisLabel(first, i18n.language);
+  const lastLabel =
+    last === undefined || last === first ? undefined : axisLabel(last, i18n.language);
 
   return (
     <View className="gap-2">
@@ -80,11 +109,15 @@ export function UsageBarChart({ points, accessibilityLabel }: Readonly<UsageBarC
           <Rect x={0} y={99.6} width={100} height={0.4} fill={colors.ringTrack} />
         </Svg>
       </Card>
-      {first != null && (
+      {firstLabel !== undefined && (
         <View className="flex-row justify-between">
-          <Text variant="caption">{formatCalendarDate(first, i18n.language)}</Text>
-          {last != null && last !== first && (
-            <Text variant="caption">{formatCalendarDate(last, i18n.language)}</Text>
+          <Text variant="caption" className={axisLabelClassName(firstLabel)}>
+            {firstLabel}
+          </Text>
+          {lastLabel !== undefined && (
+            <Text variant="caption" className={axisLabelClassName(lastLabel)}>
+              {lastLabel}
+            </Text>
           )}
         </View>
       )}

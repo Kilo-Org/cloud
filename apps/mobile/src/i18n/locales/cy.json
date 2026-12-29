@@ -5442,7 +5442,13 @@
     },
     "topProjects": "Prif brosiectau",
     "topUsers": "Prif ddefnyddwyr",
-    "unattributed": "Heb ei briodoli"
+    "unattributed": "Heb ei briodoli",
+    "range1y": "Y flwyddyn ddiwethaf",
+    "granularityPicker": "Manylder y siart",
+    "granularityDay": "Diwrnod",
+    "chartA11yHour": "{{metric}} yr awr",
+    "chartA11yWeek": "{{metric}} yr wythnos",
+    "chartA11yMonth": "{{metric}} y mis"
   },
   "integrations": {
     "title": "Integreiddiadau",

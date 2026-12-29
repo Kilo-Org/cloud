@@ -5066,7 +5066,13 @@
     },
     "topProjects": "سرفہرست پروجیکٹس",
     "topUsers": "سرفہرست صارفین",
-    "unattributed": "غیر منسوب"
+    "unattributed": "غیر منسوب",
+    "range1y": "پچھلا سال",
+    "granularityPicker": "چارٹ گرینولیریٹی",
+    "granularityDay": "دن",
+    "chartA11yHour": "{{metric}} فی گھنٹہ",
+    "chartA11yWeek": "{{metric}} فی ہفتہ",
+    "chartA11yMonth": "{{metric}} فی مہینہ"
   },
   "integrations": {
     "title": "انٹیگریشنز",

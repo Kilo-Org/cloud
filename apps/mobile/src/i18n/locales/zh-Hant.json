@@ -4979,7 +4979,13 @@
     },
     "topProjects": "最常用專案",
     "topUsers": "最常使用者",
-    "unattributed": "未歸屬"
+    "unattributed": "未歸屬",
+    "range1y": "過去一年",
+    "granularityPicker": "圖表粒度",
+    "granularityDay": "日",
+    "chartA11yHour": "每小時{{metric}}",
+    "chartA11yWeek": "每週{{metric}}",
+    "chartA11yMonth": "每月{{metric}}"
   },
   "integrations": {
     "title": "整合",

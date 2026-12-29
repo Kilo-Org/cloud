@@ -5066,7 +5066,13 @@
     },
     "topProjects": "शीर्ष परियोजनाहरू",
     "topUsers": "शीर्ष प्रयोगकर्ताहरू",
-    "unattributed": "नतोकिएको"
+    "unattributed": "नतोकिएको",
+    "range1y": "विगत १ वर्ष",
+    "granularityPicker": "चार्ट ग्रान्युलारिटी",
+    "granularityDay": "दिन",
+    "chartA11yHour": "प्रति घण्टा {{metric}}",
+    "chartA11yWeek": "प्रति हप्ता {{metric}}",
+    "chartA11yMonth": "प्रति महिना {{metric}}"
   },
   "integrations": {
     "title": "एकीकरणहरू",

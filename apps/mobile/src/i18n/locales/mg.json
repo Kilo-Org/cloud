@@ -5066,7 +5066,13 @@
     },
     "topProjects": "Tetikasa be ampiasaina",
     "topUsers": "Mpampiasa ambony",
-    "unattributed": "Tsy voatondro"
+    "unattributed": "Tsy voatondro",
+    "range1y": "Taona lasa",
+    "granularityPicker": "Fandaminana ara-potoana ny kisary",
+    "granularityDay": "Andro",
+    "chartA11yHour": "{{metric}} isan'ora",
+    "chartA11yWeek": "{{metric}} isan-kerinandro",
+    "chartA11yMonth": "{{metric}} isam-bolana"
   },
   "integrations": {
     "title": "Fampifandraisana",

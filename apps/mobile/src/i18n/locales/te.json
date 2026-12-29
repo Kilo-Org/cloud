@@ -5068,7 +5068,13 @@
     },
     "topProjects": "అగ్ర ప్రాజెక్ట్‌లు",
     "topUsers": "అగ్ర వినియోగదారులు",
-    "unattributed": "ఆపాదించబడని"
+    "unattributed": "ఆపాదించబడని",
+    "range1y": "గత సంవత్సరం",
+    "granularityPicker": "చార్ట్ గ్రాన్యులారిటీ",
+    "granularityDay": "రోజు",
+    "chartA11yHour": "గంటకు {{metric}}",
+    "chartA11yWeek": "వారానికి {{metric}}",
+    "chartA11yMonth": "నెలకు {{metric}}"
   },
   "integrations": {
     "title": "ఇంటిగ్రేషన్‌లు",

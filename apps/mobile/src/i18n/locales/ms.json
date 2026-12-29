@@ -4980,7 +4980,13 @@
     },
     "topProjects": "Projek teratas",
     "topUsers": "Pengguna teratas",
-    "unattributed": "Tidak dikaitkan"
+    "unattributed": "Tidak dikaitkan",
+    "range1y": "Setahun lalu",
+    "granularityPicker": "Granulariti carta",
+    "granularityDay": "Hari",
+    "chartA11yHour": "{{metric}} sejam",
+    "chartA11yWeek": "{{metric}} seminggu",
+    "chartA11yMonth": "{{metric}} sebulan"
   },
   "integrations": {
     "title": "Integrasi",

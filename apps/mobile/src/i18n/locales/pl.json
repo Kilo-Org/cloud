@@ -5254,7 +5254,13 @@
     },
     "topProjects": "Najczęściej używane projekty",
     "topUsers": "Najaktywniejsi użytkownicy",
-    "unattributed": "Nieprzypisane"
+    "unattributed": "Nieprzypisane",
+    "range1y": "Ostatni rok",
+    "granularityPicker": "Granularność wykresu",
+    "granularityDay": "Dzień",
+    "chartA11yHour": "{{metric}} na godzinę",
+    "chartA11yWeek": "{{metric}} na tydzień",
+    "chartA11yMonth": "{{metric}} na miesiąc"
   },
   "integrations": {
     "title": "Integracje",

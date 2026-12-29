@@ -5066,7 +5066,13 @@
     },
     "topProjects": "پڕۆژە سەرەکییەکان",
     "topUsers": "بەکارهێنەرە سەرەکییەکان",
-    "unattributed": "دیاری نەکراو"
+    "unattributed": "دیاری نەکراو",
+    "range1y": "ساڵی ڕابردوو",
+    "granularityPicker": "وردەکاری چارت",
+    "granularityDay": "ڕۆژ",
+    "chartA11yHour": "{{metric}} بۆ هەر کاتژمێرێک",
+    "chartA11yWeek": "{{metric}} بۆ هەر هەفتەیەک",
+    "chartA11yMonth": "{{metric}} بۆ هەر مانگێک"
   },
   "integrations": {
     "title": "یەکخستنەکان",

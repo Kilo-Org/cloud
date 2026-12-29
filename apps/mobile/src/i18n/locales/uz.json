@@ -5066,7 +5066,13 @@
     },
     "topProjects": "Yetakchi loyihalar",
     "topUsers": "Yetakchi foydalanuvchilar",
-    "unattributed": "Tayinlanmagan"
+    "unattributed": "Tayinlanmagan",
+    "range1y": "So'nggi yil",
+    "granularityPicker": "Grafik tafsilot darajasi",
+    "granularityDay": "Kun",
+    "chartA11yHour": "Soatlik {{metric}}",
+    "chartA11yWeek": "Haftalik {{metric}}",
+    "chartA11yMonth": "Oylik {{metric}}"
   },
   "integrations": {
     "title": "Integratsiyalar",

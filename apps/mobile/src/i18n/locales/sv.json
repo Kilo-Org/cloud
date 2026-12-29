@@ -5066,7 +5066,13 @@
     },
     "topProjects": "Mest använda projekt",
     "topUsers": "Mest använda användare",
-    "unattributed": "Ej attribuerad"
+    "unattributed": "Ej attribuerad",
+    "range1y": "Senaste året",
+    "granularityPicker": "Diagramupplösning",
+    "granularityDay": "Dag",
+    "chartA11yHour": "{{metric}} per timme",
+    "chartA11yWeek": "{{metric}} per vecka",
+    "chartA11yMonth": "{{metric}} per månad"
   },
   "integrations": {
     "title": "Integrationer",

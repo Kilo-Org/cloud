@@ -4979,7 +4979,13 @@
     },
     "topProjects": "上位のプロジェクト",
     "topUsers": "上位のユーザー",
-    "unattributed": "未帰属"
+    "unattributed": "未帰属",
+    "range1y": "過去1年",
+    "granularityPicker": "グラフの粒度",
+    "granularityDay": "日",
+    "chartA11yHour": "1時間あたりの{{metric}}",
+    "chartA11yWeek": "1週間あたりの{{metric}}",
+    "chartA11yMonth": "1か月あたりの{{metric}}"
   },
   "integrations": {
     "title": "連携",

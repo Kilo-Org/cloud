@@ -5160,7 +5160,13 @@
     },
     "topProjects": "Najkorišteniji projekti",
     "topUsers": "Najaktivniji korisnici",
-    "unattributed": "Nedodijeljeno"
+    "unattributed": "Nedodijeljeno",
+    "range1y": "Posljednjih godinu dana",
+    "granularityPicker": "Granularnost grafikona",
+    "granularityDay": "Dan",
+    "chartA11yHour": "{{metric}} po satu",
+    "chartA11yWeek": "{{metric}} po tjednu",
+    "chartA11yMonth": "{{metric}} po mjesecu"
   },
   "integrations": {
     "title": "Integracije",

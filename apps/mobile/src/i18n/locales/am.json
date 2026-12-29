@@ -5066,7 +5066,13 @@
     },
     "topProjects": "ዋና ፕሮጀክቶች",
     "topUsers": "ዋና ተጠቃሚዎች",
-    "unattributed": "ያልተመደበ"
+    "unattributed": "ያልተመደበ",
+    "range1y": "ያለፈው ዓመት",
+    "granularityPicker": "የገበታ ክፍፍል ደረጃ",
+    "granularityDay": "ቀን",
+    "chartA11yHour": "{{metric}} በሰዓት",
+    "chartA11yWeek": "{{metric}} በሳምንት",
+    "chartA11yMonth": "{{metric}} በወር"
   },
   "integrations": {
     "title": "ውህደቶች",

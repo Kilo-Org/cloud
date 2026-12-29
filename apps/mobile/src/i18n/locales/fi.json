@@ -5066,7 +5066,13 @@
     },
     "topProjects": "Käytetyimmät projektit",
     "topUsers": "Käytetyimmät käyttäjät",
-    "unattributed": "Kohdistamaton"
+    "unattributed": "Kohdistamaton",
+    "range1y": "Viimeiset 12 kuukautta",
+    "granularityPicker": "Kaavion tarkkuus",
+    "granularityDay": "Päivä",
+    "chartA11yHour": "{{metric}} tunneittain",
+    "chartA11yWeek": "{{metric}} viikoittain",
+    "chartA11yMonth": "{{metric}} kuukausittain"
   },
   "integrations": {
     "title": "Integraatiot",

@@ -5066,7 +5066,13 @@
     },
     "topProjects": "Dự án hàng đầu",
     "topUsers": "Người dùng hàng đầu",
-    "unattributed": "Chưa được phân bổ"
+    "unattributed": "Chưa được phân bổ",
+    "range1y": "Năm qua",
+    "granularityPicker": "Độ chi tiết biểu đồ",
+    "granularityDay": "Ngày",
+    "chartA11yHour": "{{metric}} mỗi giờ",
+    "chartA11yWeek": "{{metric}} mỗi tuần",
+    "chartA11yMonth": "{{metric}} mỗi tháng"
   },
   "integrations": {
     "title": "Tích hợp",

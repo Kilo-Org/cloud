@@ -5254,7 +5254,13 @@
     },
     "topProjects": "Популярні проєкти",
     "topUsers": "Популярні користувачі",
-    "unattributed": "Без прив’язки"
+    "unattributed": "Без прив’язки",
+    "range1y": "Останній рік",
+    "granularityPicker": "Деталізація графіка",
+    "granularityDay": "День",
+    "chartA11yHour": "{{metric}} за годину",
+    "chartA11yWeek": "{{metric}} за тиждень",
+    "chartA11yMonth": "{{metric}} за місяць"
   },
   "integrations": {
     "title": "Інтеграції",

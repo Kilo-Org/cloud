@@ -13,7 +13,7 @@ import {
   readSnapshot,
 } from './__tests__/migration-test-helpers';
 
-const MIGRATION_TAG = '0622_organizations_live_created_by_kilo_user_id_index';
+const MIGRATION_TAG = '0623_organizations_live_created_by_kilo_user_id_index';
 const INDEX_NAME = 'IDX_organizations_live_created_by_kilo_user_id';
 const INDEX_PREDICATE = `"organizations"."deleted_at" IS NULL`;
 
@@ -65,7 +65,7 @@ describe('organizations live created_by_kilo_user_id index', () => {
     if (!entry) throw new Error('missing journal entry');
     const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
     if (!previous) throw new Error('missing previous journal entry');
-    expect(entry.idx).toBe(622);
+    expect(entry.idx).toBe(623);
     expect(entry.when).toBeGreaterThan(1798474464954);
 
     const previousSnapshot = readSnapshot(previous.idx);

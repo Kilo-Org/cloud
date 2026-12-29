@@ -1305,12 +1305,12 @@ const modeCases = [
   ['off ', null],
   ['shadow\n', null],
 ];
-function runClassifier(mode, value, expected, directory, output) {
+function runClassifier(mode, value, expected, directory, output, admission = '') {
   writeFileSync(output, '');
   const result = spawnSync('/bin/bash', ['-eo', 'pipefail', '-c', mode.run], {
     cwd: directory,
     encoding: 'utf8',
-    env: { PATH: '', GITHUB_OUTPUT: output, CI_DEPLOY_GATE: value },
+    env: { PATH: '', GITHUB_OUTPUT: output, CI_DEPLOY_GATE: value, ADMISSION: admission },
   });
   assert.equal(result.status, expected === null ? 1 : 0, `${value}: ${result.stderr}`);
   const actual = readFileSync(output, 'utf8');
@@ -1351,6 +1351,24 @@ test('deploy gate legacy differential and invalid cases execute every classifier
   }
 });
 
+test('inline production admission cannot fall back to legacy after selection', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'inline-admission-'));
+  const output = join(dir, 'output');
+  try {
+    for (const id of ['db-gate', 'deploy-github-app-relay', 'record-deployment']) {
+      const [classifier] = production.jobs[id].steps;
+      assert.equal(classifier.id, 'deploy_gate_mode', id);
+      assert.equal(classifier.env.ADMISSION, '${{ needs.check-changes.outputs.admission }}', id);
+      for (const [mode, expected] of modeCases) {
+        runClassifier(classifier, mode, expected, dir, output);
+        runClassifier(classifier, mode, mode === 'enforce' ? 'on' : null, dir, output, 'supplied');
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('deploy gate reads only Actions and contents before any candidate checkout or execution', () => {
   for (const job of gatedJobs) {
     const manual = job === workers.jobs['admit-manual'];
@@ -1380,7 +1398,9 @@ test('deploy gate reads only Actions and contents before any candidate checkout 
     assert.equal(checkout.with.ref, '${{ github.sha }}');
     assert.deepEqual(steps[start].env, {
       CI_DEPLOY_GATE: '${{ vars.CI_DEPLOY_GATE }}',
-      ...(manual ? { ADMISSION: '${{ inputs.admission }}' } : {}),
+      ADMISSION: manual
+        ? '${{ inputs.admission }}'
+        : '${{ needs.check-changes.outputs.admission }}',
     });
     if (!manual) {
       assert.equal(steps[end + 1].with.ref, steps[end].with.sha);
@@ -3364,6 +3384,10 @@ test('production promotion binds the staged source to the selector and independe
   );
   assert.equal(secureProxy.jobs['stage-secure-proxy'].with.source_sha, '${{ github.sha }}');
   assert.equal(
+    production.jobs['promote-app'].with.source_sha,
+    '${{ needs.check-changes.outputs.target_sha }}'
+  );
+  assert.equal(
     production.jobs['promote-app'].with.staged_sha,
     '${{ needs.stage-app.outputs.source_sha }}'
   );
@@ -3514,7 +3538,7 @@ test('catalog admission waits only on pending evidence before the push-only writ
   const writer = jobs['catalog-index-sts'];
   assert.deepEqual(wait.permissions, { actions: 'read', contents: 'read' });
   assert.equal(wait.environment, undefined);
-  assert.equal(wait['timeout-minutes'], 40);
+  assert.equal(wait['timeout-minutes'], 100);
   assert.equal(wait.needs, 'catalog-merge');
   const detect = jobs['catalog-detect'];
   const merge = jobs['catalog-merge'];
@@ -3578,8 +3602,17 @@ test('catalog admission waits only on pending evidence before the push-only writ
     assert.ok(
       wait.steps[0].with['sparse-checkout'].split('\n').includes('/scripts/ci/deploy-hold.jq')
     );
-    for (const [answers, status, waits, admitted] of [
+    const calls = join(receiptDir, 'calls');
+    for (const [answers, status, waits, admitted, reads = waits + 1] of [
       ['pg', 0, 1, true],
+      ['p'.repeat(27) + 'g', 0, 27, true, 4],
+      ['p'.repeat(54) + 'g', 0, 54, true, 7],
+      ['p'.repeat(10) + 'r', 0, 10, false, 2],
+      ['i', 2, 0, false],
+      ['s', 2, 0, false],
+      ['pm', 0, 1, false],
+      ['pf', 0, 1, false],
+      ['peeg', 0, 3, true],
       ['r', 0, 0, false],
       ['pr', 0, 1, false],
       ['c', 0, 0, false],
@@ -3588,8 +3621,9 @@ test('catalog admission waits only on pending evidence before the push-only writ
       ['eee', 2, 2, false],
       ['eepeeg', 0, 5, true],
       ['eer', 0, 2, false],
-      ['p'.repeat(60), 1, 59, false],
-      ['pp', 1, 1, false],
+      ['p'.repeat(61), 1, 60, false, 7],
+      ['p'.repeat(60) + 'g', 1, 60, false, 7],
+      ['pp', 1, 1, false, 1],
       ['u', 1, 0, false],
       ['x', 1, 0, false],
       ['bad', 1, 0, false],
@@ -3600,13 +3634,34 @@ test('catalog admission waits only on pending evidence before the push-only writ
         [
           '-c',
           `
-        sleep(){ echo wait; if [[ "$answers" == pp ]]; then SECONDS=1800;fi; }
+        unset SECONDS
+        : > "$CALLS"
+        sleep(){
+          echo "$1"
+          SECONDS=$((SECONDS + $1))
+          if [[ "$answers" == pp ]]; then SECONDS=5401; fi
+        }
+        timeout(){
+          echo "probe $SECONDS $*" >> "$CALLS"
+          [[ "$*" == "10s gh api repos/Kilo-Org/cloud/actions/runs/42" ]] || return 9
+          local state=queued sha=$GITHUB_SHA
+          case "\${answers:attempt-1:1}" in
+            p|r) if [[ "$answers" == pr ]]; then state=completed; elif (( attempt % 2 )); then state=in_progress; fi;;
+            f) return 1;;
+            m) sha=wrong;;
+            *) state=completed;;
+          esac
+          printf '{"id":42,"head_sha":"%s","path":".github/workflows/ci.yml","event":"push","head_branch":"main","status":"%s","conclusion":null}' "$sha" "$state"
+        }
         node(){
+          echo "reader $SECONDS" >> "$CALLS"
           [[ "$*" == "scripts/ci/deploy-candidate.mjs --entry require --sha $GITHUB_SHA" ]] || return 9
           case "\${answers:attempt-1:1}" in
             p) reason=verdict-pending;;
+            i) printf '{"kind":"held","reason":"verdict-pending","sha":"%s"}' "$GITHUB_SHA"; return 1;;
+            s) reason=verdict-pending; GITHUB_SHA=$(printf 'b%.0s' {1..40});;
             u) reason=unknown-reason;;
-            r) reason=newer-or-equal-main-run-is-red;;
+            r|m|f) reason=newer-or-equal-main-run-is-red;;
             c) reason=no-admitted-sha-on-main-first-parent-chain;;
             h) reason=deploy-gate-hold;;
             g) echo "$GITHUB_SHA";return 0;;
@@ -3614,7 +3669,7 @@ test('catalog admission waits only on pending evidence before the push-only writ
             b) echo malformed;return 0;;
             *) return 2;;
           esac
-          printf '{"kind":"held","reason":"%s","sha":"%s"}' "$reason" "$GITHUB_SHA"; return 1
+          printf '{"kind":"held","reason":"%s","sha":"%s","runId":42}' "$reason" "$GITHUB_SHA"; return 1
         }
         ${poll.run}
       `,
@@ -3625,6 +3680,8 @@ test('catalog admission waits only on pending evidence before the push-only writ
           env: {
             PATH: process.env.PATH,
             answers,
+            CALLS: calls,
+            GITHUB_REPOSITORY: 'Kilo-Org/cloud',
             GITHUB_SHA: 'a'.repeat(40),
             GITHUB_OUTPUT: output,
             GITHUB_STEP_SUMMARY: join(receiptDir, 'summary'),
@@ -3632,8 +3689,15 @@ test('catalog admission waits only on pending evidence before the push-only writ
         }
       );
       assert.equal(result.status, status, answers + result.stderr);
-      if (/^p+$/.test(answers)) assert.match(result.stderr, /Timed out waiting for CI/);
-      assert.equal(result.stdout, 'wait\n'.repeat(waits));
+      if (waits === 60 || answers === 'pp') assert.match(result.stderr, /Timed out waiting for CI/);
+      if (['i', 's'].includes(answers))
+        assert.match(result.stderr, /Invalid pending CI run identity/);
+      assert.equal(result.stdout, '90\n'.repeat(waits));
+      const trace = readFileSync(calls, 'utf8').trim().split('\n');
+      assert.equal(trace[0], 'reader 0');
+      assert.equal(trace.filter(line => line.startsWith('reader ')).length, reads, answers);
+      if (admitted) assert.equal(trace.at(-1), `reader ${waits * 90}`);
+      if (['pm', 'pf'].includes(answers)) assert.match(trace[1], /^probe 90 /);
       const outcome = readFileSync(output, 'utf8').trim();
       assert.equal(outcome, status === 0 ? 'admitted=' + admitted : '');
       const context = ctx('on', 'true', 'true', status === 0 ? 'success' : 'failure');

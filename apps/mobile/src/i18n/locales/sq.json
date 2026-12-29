@@ -5204,6 +5204,12 @@
         "authSecretRequired": "Vendos sekretin e përbashkët.",
         "authSecretTooShort": "Përdor të paktën 16 karaktere."
       }
+    },
+    "environments": {
+      "title": "Mjediset e Cloud",
+      "subtitle": "Variablat e mjedisit dhe konfigurimi për depot e tua",
+      "emptyTitle": "Nuk ka mjedise ende",
+      "emptyDescription": "Mjediset e ruajtura për një depo shfaqen këtu."
     }
   },
   "sessionShare": {

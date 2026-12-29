@@ -5204,6 +5204,12 @@
         "authSecretRequired": "Adja meg a megosztott titkot.",
         "authSecretTooShort": "Használjon legalább 16 karaktert."
       }
+    },
+    "environments": {
+      "title": "Felhőkörnyezetek",
+      "subtitle": "Környezeti változók és beállítások a tárolóihoz",
+      "emptyTitle": "Még nincsenek környezetek",
+      "emptyDescription": "A tárolóhoz mentett környezetek itt jelennek meg."
     }
   },
   "sessionShare": {

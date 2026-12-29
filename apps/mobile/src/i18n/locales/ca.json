@@ -5298,6 +5298,12 @@
         "authSecretRequired": "Introdueix el secret compartit.",
         "authSecretTooShort": "Utilitza almenys 16 caràcters."
       }
+    },
+    "environments": {
+      "title": "Entorns al núvol",
+      "subtitle": "Variables d'entorn i configuració per als teus repositoris",
+      "emptyTitle": "Encara no hi ha entorns",
+      "emptyDescription": "Els entorns desats per a un repositori apareixen aquí."
     }
   },
   "sessionShare": {

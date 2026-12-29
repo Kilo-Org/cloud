@@ -5486,6 +5486,12 @@
         "authSecretRequired": "Cuir isteach an rún comhroinnte.",
         "authSecretTooShort": "Úsáid 16 charachtar ar a laghad."
       }
+    },
+    "environments": {
+      "title": "Timpeallachtaí scamaill",
+      "subtitle": "Athróga timpeallachta agus socrú le haghaidh do stórtha",
+      "emptyTitle": "Níl timpeallachtaí ar bith ann fós",
+      "emptyDescription": "Taispeántar timpeallachtaí a shábháiltear do stór anseo."
     }
   },
   "sessionShare": {

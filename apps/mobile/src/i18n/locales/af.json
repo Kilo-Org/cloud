@@ -5204,6 +5204,12 @@
         "authSecretRequired": "Voer die gedeelde geheim in.",
         "authSecretTooShort": "Gebruik minstens 16 karakters."
       }
+    },
+    "environments": {
+      "title": "Cloud-omgewings",
+      "subtitle": "Omgewingsveranderlikes en opstelling vir jou repositories",
+      "emptyTitle": "Nog geen omgewings nie",
+      "emptyDescription": "Omgewings wat vir ’n repository gestoor is, verskyn hier."
     }
   },
   "sessionShare": {

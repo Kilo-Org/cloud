@@ -5204,6 +5204,12 @@
         "authSecretRequired": "Shigar da sirrin da aka raba.",
         "authSecretTooShort": "Yi amfani da aƙalla haruffa 16."
       }
+    },
+    "environments": {
+      "title": "Muhallin Cloud",
+      "subtitle": "Maɓallan muhalli da saiti don ma'ajiyoyinka",
+      "emptyTitle": "Babu muhallai tukuna",
+      "emptyDescription": "Muhallan da aka adana don ma'ajiya suna bayyana a nan."
     }
   },
   "sessionShare": {

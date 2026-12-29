@@ -5298,6 +5298,12 @@
         "authSecretRequired": "Introdu secretul partajat.",
         "authSecretTooShort": "Folosește cel puțin 16 caractere."
       }
+    },
+    "environments": {
+      "title": "Medii cloud",
+      "subtitle": "Variabile de mediu și configurare pentru depozitele tale",
+      "emptyTitle": "Nu există medii încă",
+      "emptyDescription": "Mediile salvate pentru un depozit apar aici."
     }
   },
   "sessionShare": {

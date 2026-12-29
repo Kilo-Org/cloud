@@ -5298,6 +5298,12 @@
         "authSecretRequired": "Saisissez le secret partagé.",
         "authSecretTooShort": "Utilisez au moins 16 caractères."
       }
+    },
+    "environments": {
+      "title": "Environnements Cloud",
+      "subtitle": "Variables d’environnement et configuration pour vos dépôts",
+      "emptyTitle": "Aucun environnement pour l’instant",
+      "emptyDescription": "Les environnements enregistrés pour un dépôt apparaissent ici."
     }
   },
   "sessionShare": {

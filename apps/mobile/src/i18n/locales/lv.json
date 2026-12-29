@@ -5298,6 +5298,12 @@
         "authSecretRequired": "Ievadiet koplietoto noslēpumu.",
         "authSecretTooShort": "Izmantojiet vismaz 16 rakstzīmes."
       }
+    },
+    "environments": {
+      "title": "Mākoņa vides",
+      "subtitle": "Vides mainīgie un iestatījumi jūsu repozitorijiem",
+      "emptyTitle": "Vēl nav nevienas vides",
+      "emptyDescription": "Šeit parādīsies repozitorijam saglabātās vides."
     }
   },
   "sessionShare": {

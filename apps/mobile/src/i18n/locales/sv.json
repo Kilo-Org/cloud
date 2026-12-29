@@ -5204,6 +5204,12 @@
         "authSecretRequired": "Ange den delade hemligheten.",
         "authSecretTooShort": "Använd minst 16 tecken."
       }
+    },
+    "environments": {
+      "title": "Molnmiljöer",
+      "subtitle": "Miljövariabler och konfiguration för dina repon",
+      "emptyTitle": "Inga miljöer än",
+      "emptyDescription": "Miljöer som sparas för ett repo visas här."
     }
   },
   "sessionShare": {

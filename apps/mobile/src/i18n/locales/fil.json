@@ -5204,6 +5204,12 @@
         "authSecretRequired": "Ilagay ang pinagsasaluhang sekreto.",
         "authSecretTooShort": "Gumamit ng hindi bababa sa 16 na karakter."
       }
+    },
+    "environments": {
+      "title": "Mga kapaligiran sa Cloud",
+      "subtitle": "Mga variable ng kapaligiran at pag-setup para sa iyong mga repository",
+      "emptyTitle": "Wala pang kapaligiran",
+      "emptyDescription": "Lalabas dito ang mga kapaligirang naka-save para sa isang repository."
     }
   },
   "sessionShare": {

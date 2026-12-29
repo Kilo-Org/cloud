@@ -5204,6 +5204,12 @@
         "authSecretRequired": "Skriv inn den delte hemmeligheten.",
         "authSecretTooShort": "Bruk minst 16 tegn."
       }
+    },
+    "environments": {
+      "title": "Cloud-miljøer",
+      "subtitle": "Miljøvariabler og oppsett for repositoriene dine",
+      "emptyTitle": "Ingen miljøer ennå",
+      "emptyDescription": "Miljøer som lagres for et repositorium, vises her."
     }
   },
   "sessionShare": {

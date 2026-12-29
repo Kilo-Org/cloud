@@ -5298,6 +5298,12 @@
         "authSecretRequired": "Unesite dijeljenu tajnu.",
         "authSecretTooShort": "Koristite najmanje 16 znakova."
       }
+    },
+    "environments": {
+      "title": "Cloud okruženja",
+      "subtitle": "Varijable okruženja i postavke za vaše repozitorije",
+      "emptyTitle": "Još nema okruženja",
+      "emptyDescription": "Okruženja sačuvana za repozitorij pojavljuju se ovdje."
     }
   },
   "sessionShare": {

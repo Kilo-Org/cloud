@@ -5122,6 +5122,12 @@
         "authSecretRequired": "Tinye nzuzo nkekọrịta.",
         "authSecretTooShort": "Jiri opekata mpe mkpụrụedemede 16."
       }
+    },
+    "environments": {
+      "title": "Gburugburu Cloud",
+      "subtitle": "Mgbanwe gburugburu na nhazi maka ebe nchekwa gị",
+      "emptyTitle": "Enwebeghị gburugburu",
+      "emptyDescription": "Gburugburu echekwara maka ebe nchekwa na-apụta ebe a."
     }
   },
   "sessionShare": {

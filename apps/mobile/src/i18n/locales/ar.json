@@ -5580,6 +5580,12 @@
         "authSecretRequired": "أدخل السر المشترك.",
         "authSecretTooShort": "استخدم 16 حرفاً على الأقل."
       }
+    },
+    "environments": {
+      "title": "بيئات السحابة",
+      "subtitle": "متغيرات البيئة والإعداد لمستودعاتك",
+      "emptyTitle": "لا توجد بيئات بعد",
+      "emptyDescription": "تظهر هنا البيئات المحفوظة لمستودع."
     }
   },
   "sessionShare": {

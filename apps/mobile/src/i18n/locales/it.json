@@ -5298,6 +5298,12 @@
         "authSecretRequired": "Inserisci il segreto condiviso.",
         "authSecretTooShort": "Usa almeno 16 caratteri."
       }
+    },
+    "environments": {
+      "title": "Ambienti cloud",
+      "subtitle": "Variabili d'ambiente e configurazione per i tuoi repository",
+      "emptyTitle": "Nessun ambiente per ora",
+      "emptyDescription": "Gli ambienti salvati per un repository compaiono qui."
     }
   },
   "sessionShare": {

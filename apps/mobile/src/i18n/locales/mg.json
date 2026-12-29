@@ -5204,6 +5204,12 @@
         "authSecretRequired": "Ampidiro ny tsiambaratelo zaraina.",
         "authSecretTooShort": "Mampiasà farafahakeliny 16 tarehintsoratra."
       }
+    },
+    "environments": {
+      "title": "Tontolo Cloud",
+      "subtitle": "Miovaova tontolo sy fandaharana ho an'ny repository-nao",
+      "emptyTitle": "Mbola tsy misy tontolo",
+      "emptyDescription": "Ny tontolo voatahiry ho an'ny repository iray dia miseho eto."
     }
   },
   "sessionShare": {

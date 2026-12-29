@@ -5204,6 +5204,12 @@
         "authSecretRequired": "Anna jaettu salaisuus.",
         "authSecretTooShort": "Käytä vähintään 16 merkkiä."
       }
+    },
+    "environments": {
+      "title": "Cloud-ympäristöt",
+      "subtitle": "Ympäristömuuttujat ja asetukset repositorioillesi",
+      "emptyTitle": "Ei ympäristöjä vielä",
+      "emptyDescription": "Repositorioon tallennetut ympäristöt näkyvät täällä."
     }
   },
   "sessionShare": {

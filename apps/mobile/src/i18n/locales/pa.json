@@ -5204,6 +5204,12 @@
         "authSecretRequired": "ਸਾਂਝਾ ਗੁਪਤ ਮੁੱਲ ਦਰਜ ਕਰੋ।",
         "authSecretTooShort": "ਘੱਟੋ-ਘੱਟ 16 ਅੱਖਰ ਵਰਤੋ।"
       }
+    },
+    "environments": {
+      "title": "ਕਲਾਊਡ ਵਾਤਾਵਰਣ",
+      "subtitle": "ਤੁਹਾਡੀਆਂ ਰਿਪੋਜ਼ਟਰੀਆਂ ਲਈ ਵਾਤਾਵਰਣ ਵੇਰੀਏਬਲ ਅਤੇ ਸੈੱਟਅੱਪ",
+      "emptyTitle": "ਹਾਲੇ ਕੋਈ ਵਾਤਾਵਰਣ ਨਹੀਂ",
+      "emptyDescription": "ਰਿਪੋਜ਼ਟਰੀ ਲਈ ਸੰਭਾਲੇ ਵਾਤਾਵਰਣ ਇੱਥੇ ਦਿਖਦੇ ਹਨ।"
     }
   },
   "sessionShare": {

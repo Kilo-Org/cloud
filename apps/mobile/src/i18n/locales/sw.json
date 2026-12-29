@@ -5204,6 +5204,12 @@
         "authSecretRequired": "Weka siri inayoshirikiwa.",
         "authSecretTooShort": "Tumia angalau herufi 16."
       }
+    },
+    "environments": {
+      "title": "Mazingira ya Cloud",
+      "subtitle": "Vigezo vya mazingira na usanidi wa hazina zako",
+      "emptyTitle": "Bado hakuna mazingira",
+      "emptyDescription": "Mazingira yaliyohifadhiwa kwa hazina yanaonekana hapa."
     }
   },
   "sessionShare": {

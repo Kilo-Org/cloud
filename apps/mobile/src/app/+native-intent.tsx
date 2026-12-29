@@ -366,6 +366,14 @@ export function redirectSystemPath({
       }
       return `/(auth)/coding-plans-fixture${query ? `?${query}` : ''}`;
     }
+    // Dev-only cloud environments list states
+    // (`kiloapp:///dev/cloud-environments-fixture/<state>`): each link opens one
+    // fixed list state without a backend.
+    const cloudEnvironmentsFixture =
+      /(?:^|\/)dev\/cloud-environments-fixture\/(loading|empty|happy|error|org)\/?$/.exec(path);
+    if (cloudEnvironmentsFixture) {
+      return `/(auth)/cloud-environments-fixture?state=${cloudEnvironmentsFixture[1]}`;
+    }
     // Dev-only usage dimension filters (`kiloapp:///dev/usage-filters-fixture/<state>`):
     // each link opens the filtered bar or one filter-sheet data state.
     const usageFiltersFixture =

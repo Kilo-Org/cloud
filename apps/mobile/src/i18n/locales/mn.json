@@ -5204,6 +5204,12 @@
         "authSecretRequired": "Хуваалцсан нууцыг оруулна уу.",
         "authSecretTooShort": "Дор хаяж 16 тэмдэгт ашиглана уу."
       }
+    },
+    "environments": {
+      "title": "Cloud орчнууд",
+      "subtitle": "Таны репозиторуудын орчны хувьсагч ба тохиргоо",
+      "emptyTitle": "Одоогоор орчин байхгүй",
+      "emptyDescription": "Репозиторид хадгалсан орчнууд энд харагдана."
     }
   },
   "sessionShare": {

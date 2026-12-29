@@ -5204,6 +5204,12 @@
         "authSecretRequired": "Gib das gemeinsame Geheimnis ein.",
         "authSecretTooShort": "Verwende mindestens 16 Zeichen."
       }
+    },
+    "environments": {
+      "title": "Cloud-Umgebungen",
+      "subtitle": "Umgebungsvariablen und Einrichtung für deine Repositories",
+      "emptyTitle": "Noch keine Umgebungen",
+      "emptyDescription": "Für ein Repository gespeicherte Umgebungen erscheinen hier."
     }
   },
   "sessionShare": {

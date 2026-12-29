@@ -5115,6 +5115,12 @@
         "authSecretRequired": "공유 시크릿을 입력하세요.",
         "authSecretTooShort": "16자 이상 사용하세요."
       }
+    },
+    "environments": {
+      "title": "클라우드 환경",
+      "subtitle": "리포지토리의 환경 변수 및 설정",
+      "emptyTitle": "아직 환경이 없습니다",
+      "emptyDescription": "리포지토리에 저장된 환경이 여기에 표시됩니다."
     }
   },
   "sessionShare": {

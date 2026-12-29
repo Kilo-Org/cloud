@@ -5204,6 +5204,12 @@
         "authSecretRequired": "Whakaurua te muna tiritahi.",
         "authSecretTooShort": "Whakamahia kia 16 ngā pūāhua neke atu."
       }
+    },
+    "environments": {
+      "title": "Ngā taiao kapua",
+      "subtitle": "Ngā taurangi taiao me ngā whakaritenga mō ō pūranga",
+      "emptyTitle": "Kāore anō he taiao",
+      "emptyDescription": "Ka puta mai ki konei ngā taiao kua tiakina mō tētahi pūranga."
     }
   },
   "sessionShare": {

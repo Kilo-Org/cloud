@@ -5117,6 +5117,12 @@
         "authSecretRequired": "請輸入共用密鑰。",
         "authSecretTooShort": "請使用至少 16 個字元。"
       }
+    },
+    "environments": {
+      "title": "雲端環境",
+      "subtitle": "儲存庫的環境變數與設定",
+      "emptyTitle": "尚無環境",
+      "emptyDescription": "為儲存庫儲存的環境會顯示在這裡。"
     }
   },
   "sessionShare": {

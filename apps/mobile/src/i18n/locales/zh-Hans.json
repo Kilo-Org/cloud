@@ -5116,6 +5116,12 @@
         "authSecretRequired": "请输入共享密钥。",
         "authSecretTooShort": "请使用至少 16 个字符。"
       }
+    },
+    "environments": {
+      "title": "云环境",
+      "subtitle": "为你的仓库配置环境变量和设置",
+      "emptyTitle": "还没有环境",
+      "emptyDescription": "为仓库保存的环境会显示在这里。"
     }
   },
   "sessionShare": {

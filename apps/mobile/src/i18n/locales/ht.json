@@ -5204,6 +5204,12 @@
         "authSecretRequired": "Antre sekrè pataje a.",
         "authSecretTooShort": "Sèvi ak omwen 16 karaktè."
       }
+    },
+    "environments": {
+      "title": "Anviwònman Cloud",
+      "subtitle": "Varyab anviwònman ak konfigirasyon pou depo ou yo",
+      "emptyTitle": "Pa gen anviwònman ankò",
+      "emptyDescription": "Anviwònman ki anrejistre pou yon depo parèt isit la."
     }
   },
   "sessionShare": {

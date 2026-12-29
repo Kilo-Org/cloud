@@ -5298,6 +5298,12 @@
         "authSecretRequired": "הזינו את הסוד המשותף.",
         "authSecretTooShort": "השתמשו בלפחות 16 תווים."
       }
+    },
+    "environments": {
+      "title": "סביבות ענן",
+      "subtitle": "משתני סביבה והגדרות עבור המאגרים שלך",
+      "emptyTitle": "אין סביבות עדיין",
+      "emptyDescription": "סביבות שנשמרו עבור מאגר יופיעו כאן."
     }
   },
   "sessionShare": {

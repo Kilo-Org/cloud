@@ -5204,6 +5204,12 @@
         "authSecretRequired": "ಹಂಚಿದ ಸೀಕ್ರೆಟ್ ನಮೂದಿಸಿ.",
         "authSecretTooShort": "ಕನಿಷ್ಠ 16 ಅಕ್ಷರಗಳನ್ನು ಬಳಸಿ."
       }
+    },
+    "environments": {
+      "title": "Cloud ಪರಿಸರಗಳು",
+      "subtitle": "ನಿಮ್ಮ ರೆಪೊಸಿಟರಿಗಳಿಗಾಗಿ ಪರಿಸರ ವೇರಿಯೇಬಲ್ಗಳು ಮತ್ತು ಸೆಟಪ್",
+      "emptyTitle": "ಇನ್ನೂ ಯಾವುದೇ ಪರಿಸರಗಳಿಲ್ಲ",
+      "emptyDescription": "ರೆಪೊಸಿಟರಿಗಾಗಿ ಉಳಿಸಲಾದ ಪರಿಸರಗಳು ಇಲ್ಲಿ ಕಾಣಿಸುತ್ತವೆ."
     }
   },
   "sessionShare": {

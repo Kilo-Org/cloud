@@ -5392,6 +5392,12 @@
         "authSecretRequired": "Zadajte zdieľané tajomstvo.",
         "authSecretTooShort": "Použite aspoň 16 znakov."
       }
+    },
+    "environments": {
+      "title": "Cloudové prostredia",
+      "subtitle": "Premenné prostredia a nastavenie pre vaše repozitáre",
+      "emptyTitle": "Zatiaľ žiadne prostredia",
+      "emptyDescription": "Prostredia uložené pre repozitár sa zobrazia tu."
     }
   },
   "sessionShare": {

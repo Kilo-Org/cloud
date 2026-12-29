@@ -5204,6 +5204,12 @@
         "authSecretRequired": "Umumiy sirni kiriting.",
         "authSecretTooShort": "Kamida 16 ta belgidan foydalaning."
       }
+    },
+    "environments": {
+      "title": "Cloud muhitlar",
+      "subtitle": "Repozitoriyalaringiz uchun muhit o‘zgaruvchilari va sozlash",
+      "emptyTitle": "Hozircha muhitlar yoʻq",
+      "emptyDescription": "Repozitoriya uchun saqlangan muhitlar shu yerda koʻrinadi."
     }
   },
   "sessionShare": {

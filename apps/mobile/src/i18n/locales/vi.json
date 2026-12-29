@@ -5204,6 +5204,12 @@
         "authSecretRequired": "Nhập bí mật chia sẻ.",
         "authSecretTooShort": "Dùng ít nhất 16 ký tự."
       }
+    },
+    "environments": {
+      "title": "Môi trường Cloud",
+      "subtitle": "Biến môi trường và thiết lập cho các kho lưu trữ của bạn",
+      "emptyTitle": "Chưa có môi trường nào",
+      "emptyDescription": "Các môi trường được lưu cho một kho lưu trữ sẽ xuất hiện ở đây."
     }
   },
   "sessionShare": {

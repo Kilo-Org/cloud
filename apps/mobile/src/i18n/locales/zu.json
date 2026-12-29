@@ -5204,6 +5204,12 @@
         "authSecretRequired": "Faka imfihlo eyabiwe.",
         "authSecretTooShort": "Sebenzisa okungenani izinhlamvu eziyi-16."
       }
+    },
+    "environments": {
+      "title": "Izimo ze-Cloud",
+      "subtitle": "Izinto eziguquguqukayo zesimo nokulungiselelwa kwamarepothi akho",
+      "emptyTitle": "Azikho izimo okwamanje",
+      "emptyDescription": "Izimo ezigcinelwe irepothi zibonakala lapha."
     }
   },
   "sessionShare": {

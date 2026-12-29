@@ -5204,6 +5204,12 @@
         "authSecretRequired": "Ortaq sirri daxil edin.",
         "authSecretTooShort": "Ən azı 16 simvol istifadə edin."
       }
+    },
+    "environments": {
+      "title": "Cloud mühitlər",
+      "subtitle": "Repozitoriyalarınız üçün mühit dəyişənləri və quraşdırma",
+      "emptyTitle": "Hələ mühit yoxdur",
+      "emptyDescription": "Bir repozitoriya üçün saxlanılan mühitlər burada görünür."
     }
   },
   "sessionShare": {

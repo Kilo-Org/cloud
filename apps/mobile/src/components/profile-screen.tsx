@@ -11,6 +11,7 @@ import {
   Building2,
   GitMerge,
   GitPullRequest,
+  Globe,
   HelpCircle,
   KeyRound,
   LineChart,
@@ -63,6 +64,7 @@ import { useFeedbackPrompt } from '@/components/use-feedback-prompt';
 import { useAuth } from '@/lib/auth/auth-context';
 import { providerLabel } from '@/lib/auth/provider-label';
 import { SESSION_SYNC_URL } from '@/lib/config';
+import { environmentsListHref } from '@/lib/cloud-environments/environment-routes';
 import { triggersListHref } from '@/lib/cloud-triggers/trigger-routes';
 import { CONSENT_ROUTE_HREF, TOUR_ROUTE_HREF } from '@/lib/gate-routes';
 import { useAfterIdle } from '@/lib/hooks/use-after-idle';
@@ -145,6 +147,7 @@ const PROFILE_SETTING_SECTIONS = {
       codeReviewer: defineSetting('profile.codeReviewer', 'common.codeReviewer'),
       securityAgent: defineSetting('profile.securityAgent', 'common.securityAgent'),
       profiles: defineSetting('profile.profiles', 'profiles.title'),
+      environments: defineSetting('profile.environments', 'cloudAgent.environments.title'),
       triggers: defineSetting('profile.triggers', 'cloudAgent.triggers.title'),
     },
   },
@@ -594,6 +597,20 @@ export function ProfileScreen({ settingsTarget: routeTarget }: SettingsTargetPro
                     hue="honey"
                     onPress={() => {
                       router.push(getProfilesPath());
+                    }}
+                  />
+                </SettingsTarget>
+                {/* Cloud Agent environments are a native list, for the scope in
+                view: the personal environments, or the selected organization's. */}
+                <SettingsTarget item={PROFILE_SETTINGS.environments}>
+                  <ConfigureRow
+                    icon={Globe}
+                    title={t(PROFILE_SETTINGS.environments.label)}
+                    subtitle={t('cloudAgent.environments.subtitle')}
+                    subtitleNumberOfLines={2}
+                    hue="honey"
+                    onPress={() => {
+                      router.push(environmentsListHref(organizationId));
                     }}
                   />
                 </SettingsTarget>

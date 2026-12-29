@@ -5392,6 +5392,12 @@
         "authSecretRequired": "Įveskite bendrąjį slaptąjį raktą.",
         "authSecretTooShort": "Naudokite bent 16 simbolių."
       }
+    },
+    "environments": {
+      "title": "Debesijos aplinkos",
+      "subtitle": "Aplinkos kintamieji ir nustatymai jūsų saugykloms",
+      "emptyTitle": "Aplinkų dar nėra",
+      "emptyDescription": "Saugyklai išsaugotos aplinkos rodomos čia."
     }
   },
   "sessionShare": {

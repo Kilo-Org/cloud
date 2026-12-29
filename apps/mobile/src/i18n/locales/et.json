@@ -5204,6 +5204,12 @@
         "authSecretRequired": "Sisesta jagatud saladus.",
         "authSecretTooShort": "Kasuta vähemalt 16 tähemärki."
       }
+    },
+    "environments": {
+      "title": "Cloudi keskkonnad",
+      "subtitle": "Keskkonnamuutujad ja seadistus sinu hoidlatele",
+      "emptyTitle": "Keskkondi veel pole",
+      "emptyDescription": "Hoidlale salvestatud keskkonnad ilmuvad siin."
     }
   },
   "sessionShare": {

@@ -5204,6 +5204,12 @@
         "authSecretRequired": "Sláðu inn sameiginlega leyndarmálið.",
         "authSecretTooShort": "Notaðu að minnsta kosti 16 stafi."
       }
+    },
+    "environments": {
+      "title": "Skýjaumhverfi",
+      "subtitle": "Umhverfisbreytur og uppsetning fyrir geymslurnar þínar",
+      "emptyTitle": "Engin umhverfi ennþá",
+      "emptyDescription": "Umhverfi sem vistað er fyrir geymslu birtast hér."
     }
   },
   "sessionShare": {

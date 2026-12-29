@@ -5580,6 +5580,12 @@
         "authSecretRequired": "Rhowch y gyfrinach a rennir.",
         "authSecretTooShort": "Defnyddiwch o leiaf 16 nod."
       }
+    },
+    "environments": {
+      "title": "Amgylcheddau Cloud",
+      "subtitle": "Newidynnau amgylchedd a gosodiad ar gyfer eich storfeydd",
+      "emptyTitle": "Dim amgylcheddau eto",
+      "emptyDescription": "Bydd amgylcheddau a gedwir ar gyfer storfa yn ymddangos yma."
     }
   },
   "sessionShare": {

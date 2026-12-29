@@ -5204,6 +5204,12 @@
         "authSecretRequired": "Iccitii waliif qoodame galchi.",
         "authSecretTooShort": "Yoo xiqqaate mallattoo 16 fayyadami."
       }
+    },
+    "environments": {
+      "title": "Naannoowwan Cloud",
+      "subtitle": "Jijjiiramoota naannoo fi qindaa'ina kuusaa kee",
+      "emptyTitle": "Naannoowwan ammaaf hin jiran",
+      "emptyDescription": "Naannoowwan kuusaaf olkaa'aman asitti mul'atu."
     }
   },
   "sessionShare": {

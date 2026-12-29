@@ -5486,6 +5486,12 @@
         "authSecretRequired": "Daħħal is-sigriet kondiviż.",
         "authSecretTooShort": "Uża mill-inqas 16-il karattru."
       }
+    },
+    "environments": {
+      "title": "Ambjenti tal-Cloud",
+      "subtitle": "Varjabbli tal-ambjent u konfigurazzjoni għar-repożitorji tiegħek",
+      "emptyTitle": "Għadhom ma hemmx ambjenti",
+      "emptyDescription": "L-ambjenti salvati għal repożitorju jidhru hawn."
     }
   },
   "sessionShare": {

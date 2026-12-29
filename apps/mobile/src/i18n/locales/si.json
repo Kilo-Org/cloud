@@ -5204,6 +5204,12 @@
         "authSecretRequired": "හවුල් රහස ඇතුළත් කරන්න෴",
         "authSecretTooShort": "අවම වශයෙන් අක්ෂර 16ක් භාවිත කරන්න෴"
       }
+    },
+    "environments": {
+      "title": "Cloud පරිසර",
+      "subtitle": "ඔබේ රෙපොසිටරි සඳහා පරිසර විචල්‍ය සහ සැකසුම්",
+      "emptyTitle": "තවම පරිසර නැත",
+      "emptyDescription": "රෙපොසිටරියක් සඳහා සුරකින ලද පරිසර මෙහි දිස්වේ."
     }
   },
   "sessionShare": {

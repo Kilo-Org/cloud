@@ -5117,6 +5117,12 @@
         "authSecretRequired": "共有シークレットを入力してください。",
         "authSecretTooShort": "16文字以上使用してください。"
       }
+    },
+    "environments": {
+      "title": "クラウド環境",
+      "subtitle": "リポジトリ用の環境変数とセットアップ",
+      "emptyTitle": "環境はまだありません",
+      "emptyDescription": "リポジトリ用に保存された環境はここに表示されます。"
     }
   },
   "sessionShare": {

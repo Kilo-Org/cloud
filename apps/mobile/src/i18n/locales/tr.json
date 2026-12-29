@@ -5204,6 +5204,12 @@
         "authSecretRequired": "Paylaşılan gizli anahtarı girin.",
         "authSecretTooShort": "En az 16 karakter kullanın."
       }
+    },
+    "environments": {
+      "title": "Bulut ortamları",
+      "subtitle": "Depolarınız için ortam değişkenleri ve kurulum",
+      "emptyTitle": "Henüz ortam yok",
+      "emptyDescription": "Bir depo için kaydedilen ortamlar burada görünür."
     }
   },
   "sessionShare": {

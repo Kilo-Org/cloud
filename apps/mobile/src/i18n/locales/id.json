@@ -5120,6 +5120,12 @@
         "authSecretRequired": "Masukkan rahasia bersama.",
         "authSecretTooShort": "Gunakan setidaknya 16 karakter."
       }
+    },
+    "environments": {
+      "title": "Lingkungan cloud",
+      "subtitle": "Variabel lingkungan dan penyiapan untuk repositori Anda",
+      "emptyTitle": "Belum ada lingkungan",
+      "emptyDescription": "Lingkungan yang disimpan untuk repositori muncul di sini."
     }
   },
   "sessionShare": {

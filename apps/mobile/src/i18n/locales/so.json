@@ -5204,6 +5204,12 @@
         "authSecretRequired": "Geli sirta la wadaago.",
         "authSecretTooShort": "Isticmaal ugu yaraan 16 xaraf."
       }
+    },
+    "environments": {
+      "title": "Deegaannada Cloud-ka",
+      "subtitle": "Doorsoomayaasha deegaanka iyo habaynta kaydadkaaga",
+      "emptyTitle": "Weli deegaanno ma jiraan",
+      "emptyDescription": "Deegaannada kaydka loo keydiyay ayaa halkan ka muuqda."
     }
   },
   "sessionShare": {

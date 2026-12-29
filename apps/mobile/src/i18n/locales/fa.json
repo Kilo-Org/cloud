@@ -5204,6 +5204,12 @@
         "authSecretRequired": "راز مشترک را وارد کنید.",
         "authSecretTooShort": "دست‌کم ۱۶ نویسه استفاده کنید."
       }
+    },
+    "environments": {
+      "title": "محیط‌های Cloud",
+      "subtitle": "متغیرهای محیطی و راه‌اندازی برای مخزن‌های شما",
+      "emptyTitle": "هنوز محیطی وجود ندارد",
+      "emptyDescription": "محیط‌های ذخیره‌شده برای یک مخزن اینجا نمایش داده می‌شوند."
     }
   },
   "sessionShare": {

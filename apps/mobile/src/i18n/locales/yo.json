@@ -5124,6 +5124,12 @@
         "authSecretRequired": "Tẹ àṣírí tí a pín náà.",
         "authSecretTooShort": "Lo ó kéré tó 16 lẹ́tà."
       }
+    },
+    "environments": {
+      "title": "Àwọn àyíká Cloud",
+      "subtitle": "Àwọn oníṣẹ́lẹ̀ àyíká àti ìtòlẹ́sẹẹsẹ fún àwọn repository rẹ",
+      "emptyTitle": "Kò sí àyíká kankan síbẹ̀",
+      "emptyDescription": "Àwọn àyíká tí a fi pamọ́ fún repository kan máa farahàn níbí."
     }
   },
   "sessionShare": {

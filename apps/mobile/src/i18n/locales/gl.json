@@ -5204,6 +5204,12 @@
         "authSecretRequired": "Introduce o segredo compartido.",
         "authSecretTooShort": "Usa polo menos 16 caracteres."
       }
+    },
+    "environments": {
+      "title": "Contornos na nube",
+      "subtitle": "Variables de contorno e configuración para os teus repositorios",
+      "emptyTitle": "Aínda non hai contornos",
+      "emptyDescription": "Os contornos gardados para un repositorio aparecen aquí."
     }
   },
   "sessionShare": {

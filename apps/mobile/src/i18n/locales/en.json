@@ -5223,6 +5223,12 @@
         "authSecretRequired": "Enter the shared secret.",
         "authSecretTooShort": "Use at least 16 characters."
       }
+    },
+    "environments": {
+      "title": "Cloud environments",
+      "subtitle": "Environment variables and setup for your repositories",
+      "emptyTitle": "No environments yet",
+      "emptyDescription": "Environments saved for a repository appear here."
     }
   },
   "sessionShare": {

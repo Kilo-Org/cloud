@@ -5204,6 +5204,12 @@
         "authSecretRequired": "نهێنیی هاوبەش بنووسە۔",
         "authSecretTooShort": "کەمترین 16 پیت بەکاربهێنە۔"
       }
+    },
+    "environments": {
+      "title": "ژینگەکانی Cloud",
+      "subtitle": "گۆڕاوەکانی ژینگە و ڕێکخستن بۆ ڕیپۆزیتۆرییەکانت",
+      "emptyTitle": "هێشتا هیچ ژینگەیەک نییە",
+      "emptyDescription": "ژینگەکان کە بۆ ڕیپۆزیتۆرییەک پاشەکەوت دەکرێن لێرە دەردەکەون."
     }
   },
   "sessionShare": {

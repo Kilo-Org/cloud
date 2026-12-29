@@ -60,6 +60,7 @@ import {
   BotKeyRecordSchema,
   PatRecordSchema,
   RetryAfterSchema as RootRetryAfterSchema,
+  SHARED_SECRET_FOLDER_PATH as RootSharedSecretFolderPath,
   WorkloadNameSchema as RootWorkloadNameSchema,
   type BotKeyRecord,
   type PatRecord,
@@ -72,6 +73,7 @@ import {
   SECRET_CHANGE_REQUEST_STATUSES,
   SECRET_CRUD_ROUTE_DEADLINE_MS,
   SECRET_CRUD_ROUTE_TIMEOUT_MS,
+  SHARED_SECRET_FOLDER_PATH,
   SecretCrudResultSchema,
   SecretFolderSchema,
   SecretKeySchema,
@@ -642,6 +644,13 @@ describe('secret CRUD lifecycle contract', () => {
     for (const invalid of ['', 'api_key', '1KEY', `A${'A'.repeat(128)}`]) {
       expect(SecretKeySchema.safeParse(invalid).success).toBe(false);
     }
+  });
+
+  it('exports the canonical shared secret folder path and aligns the folder schema', () => {
+    expect(SHARED_SECRET_FOLDER_PATH).toBe('/shared');
+    expect(RootSharedSecretFolderPath).toBe(SHARED_SECRET_FOLDER_PATH);
+    expect(SecretFolderSchema.safeParse(SHARED_SECRET_FOLDER_PATH).success).toBe(true);
+    expect(SecretFolderSchema.safeParse(`${SHARED_SECRET_FOLDER_PATH}/x`).success).toBe(false);
   });
 
   it('validates canonical secret folders using the shared workload-name pattern', () => {

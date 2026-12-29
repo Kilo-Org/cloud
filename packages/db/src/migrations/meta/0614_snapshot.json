@@ -5856,6 +5856,28 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "IDX_byok_api_keys_user_provider_created_at": {
+          "name": "IDX_byok_api_keys_user_provider_created_at",
+          "columns": [
+            {
+              "expression": "provider_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"byok_api_keys\".\"management_source\" = 'user'",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -16605,68 +16627,6 @@
           ],
           "isUnique": false,
           "where": "\"credit_transactions\".\"is_free\" = true",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_credit_transactions_org_created_id_desc": {
-          "name": "IDX_credit_transactions_org_created_id_desc",
-          "columns": [
-            {
-              "expression": "organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": false,
-              "nulls": "first"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": false,
-              "nulls": "first"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"credit_transactions\".\"organization_id\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_credit_transactions_user_paid_positive_summary": {
-          "name": "IDX_credit_transactions_user_paid_positive_summary",
-          "columns": [
-            {
-              "expression": "kilo_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "amount_microdollars",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "stripe_payment_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"credit_transactions\".\"organization_id\" IS NULL AND \"credit_transactions\".\"is_free\" = false AND \"credit_transactions\".\"amount_microdollars\" > 0",
           "concurrently": true,
           "method": "btree",
           "with": {}

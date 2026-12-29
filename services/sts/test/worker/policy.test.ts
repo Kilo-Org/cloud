@@ -33,6 +33,7 @@ import {
   STS_INTERNAL_READ_PROXY_PYLON_READ,
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
   STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
+  INTERNAL_READ_PROXY_SECRET_NAMES,
 } from '@kilocode/sts-contracts';
 import {
   RETIRED_GATEWAY_CI_BOT_WORKLOADS,
@@ -3479,23 +3480,9 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       'uts-feed:revocation.read',
       STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ.scope,
     ]);
-    expect([...(production?.secrets ?? [])].sort()).toEqual([
-      'IRP_AWS_COST_ACCESS_KEY_ID',
-      'IRP_AWS_COST_SECRET_ACCESS_KEY',
-      'IRP_AXIOM_AUDIT_READ_TOKEN',
-      'IRP_AXIOM_QUERY_TOKEN',
-      'IRP_CF_AE_READ_TOKEN',
-      'IRP_CF_BILLING_READ_TOKEN',
-      'IRP_CF_PPROF_READ_TOKEN',
-      'IRP_DO_RPC_HMAC_KEY',
-      'IRP_DO_RPC_HMAC_KEY_PREVIOUS',
-      'IRP_POSTHOG_READ_TOKEN',
-      'IRP_PYLON_READ_TOKEN',
-      'IRP_R2_ACCESS_KEY_ID',
-      'IRP_R2_SECRET_ACCESS_KEY',
-      'IRP_SENTRY_READ_TOKEN',
-      'IRP_VERCEL_BILLING_TOKEN',
-    ]);
+    expect([...(production?.secrets ?? [])].sort()).toEqual(
+      [...INTERNAL_READ_PROXY_SECRET_NAMES].sort()
+    );
     expect(production?.dynamic).toEqual([]);
     expect(policyIndex.get('development', 'internal-read-proxy')).toBeNull();
   });
@@ -3905,5 +3892,196 @@ describe('the git-forge migration grant of the shipped policies', () => {
       .map(policy => policy.workload)
       .sort();
     expect(holders).toEqual(environment === 'production' ? ['web'] : []);
+  });
+});
+
+describe('the per-script cloudflare deploy map', () => {
+  const deploy = (body: string) => `workload: ci-deploy-x
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main]
+  events: [workflow_run, schedule, workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: cloudflare-deploy
+    permissionSet: x
+    permissionGroups: [workersScriptsWrite, workersRoutesWrite, zoneRead]
+    zones: [kiloapps.io]
+${body}    maxActive: 2
+    maxPerHour: 12
+`;
+  const webTag = 'a'.repeat(32);
+  const workerTag = 'b'.repeat(32);
+  const routesBody = "    intendedRoutes:\n      - 'ai-attribution.kiloapps.io/*'\n";
+  const explicit = `    intendedScripts: [web, worker]
+    scriptTags:
+      web: '${webTag}'
+      worker: '${workerTag}'
+    permissionGroupsByScript:
+      web: [workersScriptsWrite]
+      worker: [workersScriptsWrite, workersRoutesWrite, zoneRead]
+    zonesByScript:
+      worker: [kiloapps.io]
+${routesBody}    intendedRoutesByScript:
+      worker: ['ai-attribution.kiloapps.io/*']
+`;
+  const consolidated = `    intendedScripts: [web, worker]
+    scripts:
+      web:
+        tag: '${webTag}'
+        permissionGroups: [workersScriptsWrite]
+      worker:
+        tag: '${workerTag}'
+        permissionGroups: [workersScriptsWrite, workersRoutesWrite, zoneRead]
+        zones: [kiloapps.io]
+        routes: ['ai-attribution.kiloapps.io/*']
+${routesBody}`;
+
+  it('expands each script into the explicit grant maps with the same compiled records and hash', async () => {
+    expect(parsePolicySources({ 'ci-deploy-x.yaml': deploy(consolidated) })).toEqual(
+      parsePolicySources({ 'ci-deploy-x.yaml': deploy(explicit) })
+    );
+    const consolidatedIndex = loadPolicies({ 'ci-deploy-x.yaml': deploy(consolidated) });
+    const explicitIndex = loadPolicies({ 'ci-deploy-x.yaml': deploy(explicit) });
+    expect(consolidatedIndex.snapshot('production')[0]?.dynamic).toEqual(
+      explicitIndex.snapshot('production')[0]?.dynamic
+    );
+    expect(await consolidatedIndex.hash('production')).toBe(await explicitIndex.hash('production'));
+  });
+
+  it('refuses a script entry without a tag or a non-empty permissionGroups array', () => {
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(`    intendedScripts: [web]
+    scripts:
+      web:
+        tag: '${webTag}'
+`),
+      })
+    ).toThrow(/must declare a non-empty permissionGroups array/);
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(`    intendedScripts: [web]
+    scripts:
+      web:
+        tag: '${webTag}'
+        permissionGroups: []
+`),
+      })
+    ).toThrow(/must declare a non-empty permissionGroups array/);
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(`    intendedScripts: [web]
+    scripts:
+      web:
+        permissionGroups: [workersScriptsWrite]
+`),
+      })
+    ).toThrow(/must declare a non-empty tag/);
+  });
+
+  it('refuses mixing the scripts map with the parallel maps or scriptTagsFrom', () => {
+    const parallel = {
+      scriptTags: ` { web: '${webTag}' }`,
+      permissionGroupsByScript: ' { web: [workersScriptsWrite] }',
+      zonesByScript: ' { web: [kiloapps.io] }',
+      intendedRoutesByScript: " { web: ['ai-attribution.kiloapps.io/*'] }",
+      scriptTagsFrom: ' web',
+    };
+    for (const [key, value] of Object.entries(parallel)) {
+      expect(() =>
+        loadPolicies({
+          'ci-deploy-x.yaml': deploy(`    intendedScripts: [web]
+    ${key}:${value}
+    scripts:
+      web:
+        tag: '${webTag}'
+        permissionGroups: [workersScriptsWrite]
+`),
+        })
+      ).toThrow(new RegExp(`cannot be combined with ${key}`));
+    }
+  });
+
+  it('refuses unknown keys inside a script entry', () => {
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(`    intendedScripts: [web]
+    scripts:
+      web:
+        tag: '${webTag}'
+        permissionGroups: [workersScriptsWrite]
+        extra: true
+`),
+      })
+    ).toThrow(/unknown key extra/);
+  });
+
+  it('refuses malformed, empty, and non-object script maps', () => {
+    expect(() => loadPolicies({ 'ci-deploy-x.yaml': deploy('    scripts: []\n') })).toThrow(
+      /scripts must be a mapping of script names/
+    );
+    expect(() => loadPolicies({ 'ci-deploy-x.yaml': deploy('    scripts: {}\n') })).toThrow(
+      /scripts must declare at least one script/
+    );
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(`    scripts:
+      web: []
+`),
+      })
+    ).toThrow(/scripts entry web must be an object/);
+  });
+
+  it('refuses empty zones and routes arrays', () => {
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(`    scripts:
+      web:
+        tag: '${webTag}'
+        permissionGroups: [workersScriptsWrite]
+        zones: []
+`),
+      })
+    ).toThrow(/zones must be a non-empty array/);
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(`    scripts:
+      web:
+        tag: '${webTag}'
+        permissionGroups: [workersScriptsWrite]
+        routes: []
+`),
+      })
+    ).toThrow(/routes must be a non-empty array/);
+  });
+
+  it('requires zones when a script declares a zone-scoped permission group', () => {
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(`    intendedScripts: [web]
+    scripts:
+      web:
+        tag: '${webTag}'
+        permissionGroups: [workersScriptsWrite, zoneRead]
+`),
+      })
+    ).toThrow(/must declare zones because its permissionGroups include zone-scoped groups/);
+  });
+
+  it('reports semantic expansion errors with the policy file and without calling them YAML', () => {
+    expect(() =>
+      parsePolicySources({
+        'ci-deploy-x.yaml': deploy(`    scripts:
+      web: []
+`),
+      })
+    ).toThrow(/^ci-deploy-x\.yaml: cloudflare-deploy scripts entry web must be an object/);
   });
 });

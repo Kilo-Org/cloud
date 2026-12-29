@@ -36,7 +36,8 @@
     "test:mobile-mermaid": "playwright test --config=playwright.mobile-mermaid.config.ts",
     "test:e2e:ui": "playwright test --ui",
     "test:e2e:debug": "playwright test --debug",
-    "promo": "pnpm -s script src/scripts/encrypt-promo-codes.ts"
+    "promo": "pnpm -s script src/scripts/encrypt-promo-codes.ts",
+    "kfactory:m0-local": "tsx src/scripts/kfactory-m0-local.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "4.0.15",
@@ -129,7 +130,7 @@
     "@vercel/otel": "2.1.2",
     "@workos-inc/node": "catalog:",
     "ai": "7.0.29",
-    "archiver": "7.0.1",
+    "archiver": "8.0.0",
     "asn1js": "4.1.0",
     "aws4fetch": "catalog:",
     "cbor2": "2.3.0",
@@ -160,7 +161,6 @@
     "monaco-editor": "0.55.1",
     "motion": "12.36.0",
     "next": "16.4.5",
-    "next-auth": "4.24.15",
     "openai": "6.49.0",
     "p-limit": "catalog:",
     "pg": "catalog:",
@@ -196,7 +196,7 @@
     "@swc/jest": "0.2.39",
     "@tailwindcss/postcss": "4.2.4",
     "@tailwindcss/typography": "0.5.19",
-    "@types/archiver": "7.0.0",
+    "@types/archiver": "8.0.0",
     "@types/jest": "30.0.0",
     "@types/js-yaml": "4.0.9",
     "@types/jsonwebtoken": "catalog:",

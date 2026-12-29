@@ -450,6 +450,18 @@
         "loadFailed": "この設定を読み込めませんでした。",
         "personalDescriptionEnabled": "BYOKキー、ChatGPT接続、またはClaude連携で処理できないリクエスト（レート制限、クォータ超過、または失敗）は、Kilo自身のプロバイダーで続行され、Kiloクレジットに課金されます。",
         "personalDescriptionDisabled": "BYOKキー、ChatGPT接続、またはClaude連携で処理できないリクエスト（レート制限、クォータ超過、または失敗）は、代わりにエラーになります。Kiloクレジットがこれらのリクエストに使用されることはありません。"
+      },
+      "catalogMode": {
+        "title": "KiloカタログのモデルIDを使用",
+        "enableTitle": "{{provider}}キーでKiloカタログのモデルIDを使用しますか？",
+        "enableMessage": "このキーはmoonshotai/kimi-k2.6などのKiloカタログモデルを提供するようになり、{{prefix}}で始まるモデルIDはこのキーで動作しなくなります。カタログIDのないモデルは、このキーでは利用できなくなります。",
+        "enableConfirm": "カタログのモデルIDを使用",
+        "disableTitle": "{{provider}}キーでプロバイダーのモデルIDを使用しますか？",
+        "disableMessage": "このキーはKiloカタログモデルの提供を停止し、代わりに{{prefix}}で始まるモデルIDを提供するようになります。",
+        "disableOrgMessage": "このキーはKiloカタログモデルの提供を停止し、代わりに{{prefix}}で始まるモデルIDを提供するようになります。組織のモデルおよびプロバイダーの制限は、このキー経由のリクエストには適用されなくなります。",
+        "disableConfirm": "プロバイダーのモデルIDを使用",
+        "enabled": "キーはKiloカタログのモデルIDを提供するようになりました",
+        "disabled": "キーはプロバイダーのモデルIDを提供するようになりました"
       }
     },
     "dataExport": {

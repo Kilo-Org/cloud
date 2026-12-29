@@ -13,6 +13,7 @@ import type { PermissionPolicyExecutionOs } from '@kilocode/web-shared/lib/organ
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { permissionPolicyTest } from './organization-permission-policy-fixture';
+import { signInAs } from '../uts/session';
 
 const organizationId = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
 
@@ -105,37 +106,10 @@ const textbox = (scope: Page | Locator, name: string) =>
 const activeDrawer = (page: Page) => page.getByRole('dialog', { name: 'Drawer panel' }).last();
 const groupsPath = (organization: { id: string }) => `/organizations/${organization.id}/groups`;
 
-async function signInAs(page: Page, email: string, callbackPath: string) {
-  const signIn = new URLSearchParams({ fakeUser: email, callbackPath });
-  await page.goto(`/users/sign_in?${signIn}`);
-  await page.waitForURL(url => url.pathname === callbackPath, { timeout: 60_000 });
-}
-
-async function signInWithSessionCookie(
-  page: Page,
-  baseURL: string | undefined,
-  sessionCookie: string,
-  callbackPath: string
-) {
-  if (!baseURL) throw new Error('Playwright baseURL is required');
-  const separator = sessionCookie.indexOf('=');
-  await page.context().addCookies([
-    {
-      name: sessionCookie.slice(0, separator),
-      value: sessionCookie.slice(separator + 1),
-      url: baseURL,
-    },
-  ]);
-  const createPolicy = button(page, 'Create policy');
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    await page.goto(callbackPath);
-    try {
-      await createPolicy.waitFor({ state: 'visible', timeout: 5_000 });
-      return;
-    } catch (error) {
-      if (attempt === 2) throw error;
-    }
-  }
+async function openAs(page: Page, email: string, path: string) {
+  await signInAs(page.context(), email);
+  await page.goto(path);
+  await page.waitForURL(url => url.pathname === path, { timeout: 60_000 });
 }
 
 async function closeDrawer(page: Page) {
@@ -325,7 +299,7 @@ async function createMemberPolicyClient(params: {
   const baseURL = params.baseURL;
   const context = await params.browser.newContext({ baseURL });
   const contextPage = await context.newPage();
-  await signInAs(contextPage, params.email, params.pagePath);
+  await openAs(contextPage, params.email, params.pagePath);
   await expect(contextPage.getByRole('heading', { name: 'Groups', exact: true })).toBeVisible();
 
   const organizationApi = new URL(`/api/organizations/${params.organization.id}/`, baseURL);
@@ -549,12 +523,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
       const unattachedLegacyName = 'Unattached schema v1 policy';
       await permissionFixture.seedLegacyAgentPolicy(attachedLegacyName, true);
       await permissionFixture.seedLegacyAgentPolicy(unattachedLegacyName);
-      await signInWithSessionCookie(
-        page,
-        baseURL,
-        await permissionFixture.browserSessionCookie(admin.id),
-        groupsPath(managed)
-      );
+      await openAs(page, admin.email, groupsPath(managed));
 
       for (const name of [attachedLegacyName, unattachedLegacyName]) {
         const row = policyRow(page, name);
@@ -1174,15 +1143,10 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
   permissionPolicyTest(
     'guards tool limits and clears shell move errors after filter changes',
     { tag: '@permission-policy-write' },
-    async ({ baseURL, page, permissionFixture }) => {
+    async ({ page, permissionFixture }) => {
       permissionPolicyTest.setTimeout(120_000);
       const { admin, managed } = permissionFixture;
-      await signInWithSessionCookie(
-        page,
-        baseURL,
-        await permissionFixture.browserSessionCookie(admin.id),
-        groupsPath(managed)
-      );
+      await openAs(page, admin.email, groupsPath(managed));
       const editor = await openPolicyCreator(page, 'agent_permissions');
       const json = await openPolicyJson(editor);
       const shellBlock = {
@@ -1262,17 +1226,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
         });
         try {
           const page = await context.newPage();
-          const csrf = await context.request.get('/api/auth/csrf');
-          expect(csrf.status()).toBe(200);
-          const { csrfToken } = z.object({ csrfToken: z.string().min(1) }).parse(await csrf.json());
-          const callbackPath = groupsPath(managed);
-          const signIn = await context.request.post('/api/auth/callback/fake-login', {
-            form: { csrfToken, email: admin.email, callbackUrl: callbackPath },
-            maxRedirects: 0,
-          });
-          expect(signIn.status()).toBe(302);
-          await page.goto(callbackPath);
-          await expect(page).toHaveURL(url => url.pathname === callbackPath);
+          await openAs(page, admin.email, groupsPath(managed));
           const editor = await openPolicyCreator(page, 'agent_permissions');
           const markdown = { pattern: '*.md', action: 'deny' };
           const wildcard = { pattern: '*', action: 'ask' };
@@ -1371,15 +1325,10 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
   permissionPolicyTest(
     'pastes a Kilo configuration through the permissions import review',
     { tag: '@permission-policy-write' },
-    async ({ baseURL, page, permissionFixture }) => {
+    async ({ page, permissionFixture }) => {
       permissionPolicyTest.setTimeout(90_000);
       const { owner, managed } = permissionFixture;
-      await signInWithSessionCookie(
-        page,
-        baseURL,
-        await permissionFixture.browserSessionCookie(owner.id),
-        groupsPath(managed)
-      );
+      await openAs(page, owner.email, groupsPath(managed));
       const editor = await openPolicyCreator(page, 'agent_permissions');
       const json = await openPolicyJson(editor);
       const original = await json.inputValue();
@@ -1461,7 +1410,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
           policy => policy.name === 'Client configuration'
         );
 
-      await signInAs(page, admin.email, groupsPath(managed));
+      await openAs(page, admin.email, groupsPath(managed));
       await expect(
         page.getByRole('link', { name: 'Groups / Policies', exact: true })
       ).toBeVisible();
@@ -1582,7 +1531,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
       await expect(modelBadge).toBeVisible();
       const readOnlyPage = await browser.newPage();
       try {
-        await signInAs(readOnlyPage, billingManager.email, groupsPath(managed));
+        await openAs(readOnlyPage, billingManager.email, groupsPath(managed));
         await expect(button(readOnlyPage, `Edit ${groupName}`)).toBeDisabled();
         await expect(button(readOnlyPage, 'Model access policy: 1 model')).toBeDisabled();
         await expect(
@@ -1780,7 +1729,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
         }
       }
 
-      await signInAs(page, admin.email, managedPath);
+      await openAs(page, admin.email, managedPath);
       await expect(page.getByText('No policies yet', { exact: true })).toBeVisible();
       await expect(button(page, 'Manage policies')).toHaveCount(0);
       await expect(page.getByRole('textbox', { name: 'Search groups' })).toHaveCount(0);

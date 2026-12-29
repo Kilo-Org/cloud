@@ -451,6 +451,18 @@
         "loadFailed": "Ky cilësim nuk u ngarkua.",
         "personalDescriptionEnabled": "Kërkesat që çelësat e tu BYOK, lidhja ChatGPT ose lidhja Claude nuk mund t'i shërbejnë (të kufizuara nga shkalla, pa kuotë ose në dështim) vazhdojnë te ofruesit e vetë Kilo-s dhe tarifohen në kreditet e tua të Kilo-s.",
         "personalDescriptionDisabled": "Kërkesat që çelësat e tu BYOK, lidhja ChatGPT ose lidhja Claude nuk mund t'i shërbejnë (të kufizuara nga shkalla, pa kuotë ose në dështim) në vend të kësaj dështojnë me një gabim. Kreditet e tua të Kilo-s nuk përdoren kurrë për to."
+      },
+      "catalogMode": {
+        "title": "Përdor ID-të e modeleve të katalogut Kilo",
+        "enableTitle": "Të përdoren ID-të e modeleve të katalogut Kilo për çelësin {{provider}}?",
+        "enableMessage": "Çelësi do t'u shërbejë modeleve të katalogut Kilo si moonshotai/kimi-k2.6, dhe ID-të e modeleve që fillojnë me {{prefix}} nuk do të punojnë më me të. Modelet pa një ID katalogu nuk janë më të disponueshme përmes këtij çelësi.",
+        "enableConfirm": "Përdor ID-të e modeleve të katalogut",
+        "disableTitle": "Të përdoren ID-të e modeleve të ofruesit për çelësin {{provider}}?",
+        "disableMessage": "Çelësi nuk do të shërbejë më modelet e katalogut Kilo dhe në vend të tyre do të shërbejë ID-të e modeleve që fillojnë me {{prefix}}.",
+        "disableOrgMessage": "Çelësi nuk do të shërbejë më modelet e katalogut Kilo dhe në vend të tyre do të shërbejë ID-të e modeleve që fillojnë me {{prefix}}. Kufizimet e organizatës për modelet dhe ofruesit nuk zbatohen më për kërkesat përmes këtij çelësi.",
+        "disableConfirm": "Përdor ID-të e modeleve të ofruesit",
+        "enabled": "Çelësi tani shërben ID-të e modeleve të katalogut Kilo",
+        "disabled": "Çelësi tani shërben ID-të e modeleve të ofruesit"
       }
     },
     "dataExport": {

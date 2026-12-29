@@ -1,9 +1,23 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import {
+  copyFileSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { STS_DENIED_PROBE_APL_EXCLUSION } from '@kilocode/sts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
+import { CLOUDFLARE_DEPLOY_PINS } from '../../src/constants';
 import { resolveWorkloadSecrets, type FolderCopy } from '../../src/bundle/resolve';
 import { IdentityVerifier, issuerForPolicyIdentity } from '../../src/identity/verify';
 import { POLICY_FILES, policyIndex } from '../../src/policy';
@@ -111,6 +125,37 @@ function policyWorkflowFiles(): string[] {
 const derivedPlan = (target: string) =>
   `workload: plan\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTagsFrom: ${target}\n`;
 
+function createCompilerWorkspace(): string {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'sts-compile-policies-')));
+  const serviceDir = join(root, 'services/sts');
+  const policySrcDir = join(serviceDir, 'src/policy');
+  const scriptsDir = join(serviceDir, 'scripts');
+  const contractsDir = join(root, 'packages/sts-contracts/src');
+  mkdirSync(policySrcDir, { recursive: true });
+  mkdirSync(scriptsDir, { recursive: true });
+  mkdirSync(contractsDir, { recursive: true });
+  cpSync(join(serviceRoot, 'policy'), join(serviceDir, 'policy'), { recursive: true });
+  copyFileSync(
+    join(serviceRoot, 'scripts/compile-policies.mjs'),
+    join(scriptsDir, 'compile-policies.mjs')
+  );
+  copyFileSync(
+    join(serviceRoot, 'src/policy/resolve-cloudflare-catalog.mjs'),
+    join(policySrcDir, 'resolve-cloudflare-catalog.mjs')
+  );
+  copyFileSync(
+    join(serviceRoot, 'src/policy/cloudflare-catalog.json'),
+    join(policySrcDir, 'cloudflare-catalog.json')
+  );
+  symlinkSync(join(serviceRoot, 'node_modules'), join(serviceDir, 'node_modules'), 'dir');
+  return root;
+}
+
+function runPolicyCompiler(root: string) {
+  const script = join(root, 'services/sts/scripts/compile-policies.mjs');
+  return spawnSync(process.execPath, [script], { cwd: root, encoding: 'utf8' });
+}
+
 describe('policy files', () => {
   it('lists every file in the policy directory and no other', () => {
     expect(policyFileNames()).toEqual([...POLICY_FILES].sort());
@@ -127,6 +172,96 @@ describe('policy files', () => {
 
   it('matches the compiled policies to the shipped YAML sources', () => {
     expect(compiledPolicies).toEqual(parsePolicySources(shippedPolicySources()));
+  });
+
+  it('runs the compiled policies script and resolves derived script tags into the generated outputs', () => {
+    const root = createCompilerWorkspace();
+    try {
+      const result = runPolicyCompiler(root);
+      expect(result.stderr).toBe('');
+      expect(result.status).toBe(0);
+      const compiledPath = join(root, 'services/sts/src/policy/compiled.generated.json');
+      const compiled = JSON.parse(readFileSync(compiledPath, 'utf8'));
+      expect(compiled).toEqual(compiledPolicies);
+      const plan = compiled['ci-deploy-bouncer-plan.yaml'] as {
+        dynamic: Array<Record<string, unknown>>;
+      };
+      const deploy = compiled['ci-deploy-bouncer.yaml'] as {
+        dynamic: Array<Record<string, unknown>>;
+      };
+      const grant = plan.dynamic[0];
+      if (grant === undefined) throw new Error('missing bouncer plan grant');
+      expect(grant.scriptTags).toEqual(deploy.dynamic[0]?.scriptTags);
+      expect(Object.hasOwn(grant, 'scriptTagsFrom')).toBe(false);
+      const workerSecretsRelative = 'packages/sts-contracts/src/worker-secrets.generated.ts';
+      expect(readFileSync(join(root, workerSecretsRelative), 'utf8')).toEqual(
+        readFileSync(join(repoRoot, workerSecretsRelative), 'utf8')
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails without overwriting compiled output when scriptTagsFrom has an invalid owner', () => {
+    const root = createCompilerWorkspace();
+    try {
+      const compiledPath = join(root, 'services/sts/src/policy/compiled.generated.json');
+      const sentinel = '{"sentinel": true}\n';
+      writeFileSync(compiledPath, sentinel);
+      writeFileSync(
+        join(root, 'services/sts/policy/invalid-derived.yaml'),
+        'workload: invalid-derived\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTagsFrom: missing-owner\n'
+      );
+      const result = runPolicyCompiler(root);
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain(
+        'invalid-derived.yaml: scriptTagsFrom references missing owner workload missing-owner'
+      );
+      expect(readFileSync(compiledPath, 'utf8')).toBe(sentinel);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves reserved script tags only for their owning dedicated deploy workload', () => {
+    const sources = shippedPolicySources();
+    const documents = parsePolicySources(sources);
+    for (const workload of [
+      'ci-deploy-sts',
+      'ci-deploy-uts',
+      'ci-deploy-uts-feed',
+      'ci-deploy-audit-relay',
+      'ci-deploy-internal-read-proxy',
+      'ci-deploy-cloud-agent-next',
+    ]) {
+      const source = sources[`${workload}.yaml`];
+      if (source === undefined) throw new Error(`missing ${workload}.yaml`);
+      expect(source).toContain('scriptTags: reserved');
+      const document = documents[`${workload}.yaml`] as {
+        dynamic: Array<Record<string, unknown>>;
+      };
+      const resolved = document.dynamic[0]?.scriptTags as Record<string, string> | undefined;
+      const reserved = Object.entries(CLOUDFLARE_DEPLOY_PINS.reservedScriptTags).find(
+        ([, entry]) => entry.ownerWorkload === workload
+      );
+      if (reserved === undefined) throw new Error(`missing reserved tag for ${workload}`);
+      expect(resolved).toEqual({ [reserved[1].script]: reserved[0] });
+    }
+    const sts = documents['ci-deploy-sts.yaml'] as {
+      dynamic: Array<Record<string, unknown>>;
+    };
+    expect(sts.dynamic[0]?.scriptTags).toEqual({
+      sts: '1c85818c62ee49379f27b2592db9330a',
+    });
+    const rogueSource = sources['ci-deploy-sts.yaml']!.replace(
+      'workload: ci-deploy-sts',
+      'workload: rogue'
+    );
+    const rogue = parsePolicySources({ 'rogue.yaml': rogueSource });
+    expect(
+      (rogue['rogue.yaml'] as { dynamic: Array<Record<string, unknown>> }).dynamic[0]?.scriptTags
+    ).toBe('reserved');
+    expect(() => loadPolicies({ 'rogue.yaml': rogueSource })).toThrow();
   });
 
   it('derives the bouncer plan script tags from the deploy policy in place', () => {
@@ -200,6 +335,22 @@ describe('policy files', () => {
       },
     ],
     [
+      'array owner tags',
+      {
+        'plan.yaml': derivedPlan('owner'),
+        'owner.yaml':
+          'workload: owner\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTags:\n      - a\n',
+      },
+    ],
+    [
+      'string owner tags',
+      {
+        'plan.yaml': derivedPlan('owner'),
+        'owner.yaml':
+          'workload: owner\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTags: a\n',
+      },
+    ],
+    [
       'combined scriptTags',
       {
         'plan.yaml': `${derivedPlan('owner')}    scriptTags:\n      bouncer: a\n`,
@@ -218,6 +369,29 @@ describe('policy files', () => {
     ],
   ])('rejects invalid scriptTagsFrom: %s', (_, sources) => {
     expect(() => parsePolicySources(sources)).toThrow();
+  });
+
+  it.each([
+    [
+      'array',
+      'workload: owner\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTags:\n      - a\n',
+    ],
+    ['string', 'workload: owner\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTags: a\n'],
+  ])('rejects non-object owner scriptTags (%s) with a scriptTags error', (_, owner) => {
+    expect(() =>
+      parsePolicySources({ 'plan.yaml': derivedPlan('owner'), 'owner.yaml': owner })
+    ).toThrow(/has no valid scriptTags/);
+  });
+
+  it('rejects a transitive scriptTagsFrom chain when the owner and intermediate policies precede the leaf', () => {
+    const sources = {
+      'owner.yaml': `workload: owner\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTags:\n      bouncer: a\n`,
+      'middle.yaml': `workload: middle\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTagsFrom: owner\n`,
+      'plan.yaml': derivedPlan('middle'),
+    };
+    expect(() => parsePolicySources(sources)).toThrow(
+      /scriptTagsFrom cannot chain through derived workload middle/
+    );
   });
 
   it('keeps the identity digest of a policy that requires a protected ref', async () => {
@@ -970,6 +1144,40 @@ describe('lazy policy index', () => {
     expect(await mintPolicyIdentityDigest(unprotected)).not.toBe(
       await mintPolicyIdentityDigest(protectedPolicy)
     );
+  });
+
+  it('pins runnerEnvironments in mintPolicyIdentityDigest without changing policyIdentityDigest', async () => {
+    const base = loadPolicyDocuments(compiledPolicies, { lazy: true })
+      .all()
+      .find(policy => policy.identity.kind === 'github-oidc');
+    if (base === undefined || base.identity.kind !== 'github-oidc') {
+      throw new Error('missing github-oidc fixture policy');
+    }
+    const withRunners = (
+      runnerEnvironments: Array<'github-hosted' | 'self-hosted'> | undefined
+    ) => ({
+      ...base,
+      identity: { ...base.identity, runnerEnvironments },
+    });
+    const absent = withRunners(undefined);
+    const githubHosted = withRunners(['github-hosted']);
+    const selfHosted = withRunners(['self-hosted']);
+    const both = withRunners(['github-hosted', 'self-hosted']);
+
+    const stable = await Promise.all(
+      [absent, githubHosted, selfHosted, both].map(policyIdentityDigest)
+    );
+    expect(new Set(stable)).toEqual(new Set([stable[0]]));
+
+    const minted = await Promise.all(
+      [absent, githubHosted, selfHosted, both].map(mintPolicyIdentityDigest)
+    );
+    expect(new Set(minted).size).toBe(4);
+
+    const reversedInput: Array<'github-hosted' | 'self-hosted'> = ['self-hosted', 'github-hosted'];
+    const reversedPolicy = withRunners(reversedInput);
+    expect(await mintPolicyIdentityDigest(reversedPolicy)).toBe(minted[3]);
+    expect(reversedInput).toEqual(['self-hosted', 'github-hosted']);
   });
 
   it('matches the eager index for every workload, environment and issuer', async () => {

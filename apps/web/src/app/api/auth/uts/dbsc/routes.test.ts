@@ -1,4 +1,5 @@
 import { generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
+import { captureException } from '@sentry/nextjs';
 import { z } from 'zod';
 import {
   existingBrowserSessionSetup,
@@ -29,6 +30,7 @@ jest.mock('@kilocode/web-shared/lib/tokens', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/tokens'),
   readNextAuthSecret: jest.fn(),
 }));
+jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 
 const SECRET = 'test-only-dbsc-secret';
 const APP = 'https://app.example.test';
@@ -87,11 +89,41 @@ function expectOnlyBoundCookie(response: Response): void {
 
 const checkSession = jest.mocked(checkScopedUtsBrowserSession);
 
+let errorSpy: jest.SpyInstance;
+
 beforeEach(() => {
   jest.mocked(existingBrowserSessionSetup).mockReset().mockReturnValue(setup);
   jest.mocked(readNextAuthSecret).mockReset().mockResolvedValue(SECRET);
+  jest.mocked(captureException).mockReset();
   checkSession.mockReset().mockResolvedValue({ status: 'active', generation: GENERATION });
+  errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
 });
+
+afterEach(() => {
+  errorSpy.mockRestore();
+});
+
+function registerErrorEvents(): Array<Record<string, unknown>> {
+  return errorSpy.mock.calls.flatMap(call => {
+    try {
+      const parsed = JSON.parse(String(call[0]));
+      return parsed?.event === 'uts.dbsc.register.error' ? [parsed] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+function refreshErrorEvents(): Array<Record<string, unknown>> {
+  return errorSpy.mock.calls.flatMap(call => {
+    try {
+      const parsed = JSON.parse(String(call[0]));
+      return parsed?.event === 'uts.dbsc.refresh.error' ? [parsed] : [];
+    } catch {
+      return [];
+    }
+  });
+}
 
 describe('POST /api/auth/uts/dbsc/register', () => {
   function registrationProof(privateKey = deviceKey.privateKey, generation = GENERATION) {
@@ -197,6 +229,112 @@ describe('POST /api/auth/uts/dbsc/register', () => {
       'secure-session-response': registrationProof(),
     });
     expect(response.status).toBe(404);
+  });
+
+  test('an unexpected session check failure is reported with bounded error metadata', async () => {
+    const failure = new Error(
+      `cookie=${SESSION_COOKIE} proof=${registrationProof()} challenge=${mintDbscChallenge(
+        SECRET,
+        dbscRegistrationScope(APP, GENERATION)
+      )} secret=${SECRET} generation=${GENERATION}`
+    );
+    failure.name = 'SessionError';
+    checkSession.mockRejectedValue(failure);
+
+    const response = await post(register, REGISTER_URL, {
+      'secure-session-response': registrationProof(),
+    });
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: 'unavailable' });
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(registerErrorEvents()).toEqual([
+      {
+        event: 'uts.dbsc.register.error',
+        route: '/api/auth/uts/dbsc/register',
+        operation: 'check_session',
+        errorName: 'SessionError',
+      },
+    ]);
+    const logged = String(errorSpy.mock.calls[0]?.[0]);
+    expect(logged).not.toContain('synthetic-credential');
+    expect(logged).not.toContain(SECRET);
+    expect(logged).not.toContain(GENERATION);
+    expect(logged).not.toContain(failure.message);
+    expect(captureException).toHaveBeenCalledTimes(1);
+    expect(captureException).toHaveBeenCalledWith(failure, {
+      tags: { route: '/api/auth/uts/dbsc/register', operation: 'check_session' },
+    });
+  });
+
+  test('a secret read failure is attributed to read_secret', async () => {
+    const failure = new Error(`secret=${SECRET}`);
+    jest.mocked(readNextAuthSecret).mockRejectedValue(failure);
+
+    const response = await post(register, REGISTER_URL, {
+      'secure-session-response': registrationProof(),
+    });
+
+    expect(response.status).toBe(503);
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(registerErrorEvents()).toEqual([
+      {
+        event: 'uts.dbsc.register.error',
+        route: '/api/auth/uts/dbsc/register',
+        operation: 'read_secret',
+        errorName: 'Error',
+      },
+    ]);
+    expect(String(errorSpy.mock.calls[0]?.[0])).not.toContain(SECRET);
+    expect(captureException).toHaveBeenCalledWith(failure, {
+      tags: { route: '/api/auth/uts/dbsc/register', operation: 'read_secret' },
+    });
+  });
+
+  test.each([
+    ['a thrown string', 'raw-sensitive-value', 'NonError'],
+    [
+      'a malformed error name',
+      Object.assign(new Error('boom'), { name: 'bad name\u0000' }),
+      'Error',
+    ],
+  ])('%s is bounded to a sanitized error name', async (_label, thrown, expectedName) => {
+    checkSession.mockRejectedValue(thrown);
+
+    const response = await post(register, REGISTER_URL, {
+      'secure-session-response': registrationProof(),
+    });
+
+    expect(response.status).toBe(503);
+    expect(registerErrorEvents()).toEqual([
+      {
+        event: 'uts.dbsc.register.error',
+        route: '/api/auth/uts/dbsc/register',
+        operation: 'check_session',
+        errorName: expectedName,
+      },
+    ]);
+    expect(String(errorSpy.mock.calls[0]?.[0])).not.toContain('raw-sensitive-value');
+    expect(captureException).toHaveBeenCalledTimes(1);
+  });
+
+  test('expected unavailable and inactive sessions emit no error report', async () => {
+    checkSession.mockResolvedValueOnce({ status: 'unavailable', retryAfterSeconds: 5 });
+    const unavailable = await post(register, REGISTER_URL, {
+      'secure-session-response': registrationProof(),
+    });
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.headers.getSetCookie()).toEqual([]);
+
+    checkSession.mockResolvedValueOnce({ status: 'inactive' });
+    const inactive = await post(register, REGISTER_URL, {
+      'secure-session-response': registrationProof(),
+    });
+    expect(inactive.status).toBe(401);
+    expect(inactive.headers.getSetCookie()).toEqual([]);
+
+    expect(registerErrorEvents()).toEqual([]);
+    expect(captureException).not.toHaveBeenCalled();
   });
 });
 
@@ -336,5 +474,124 @@ describe('POST /api/auth/uts/dbsc/refresh', () => {
   test('an identifier this server never issued ends the DBSC session', async () => {
     const response = await post(refresh, REFRESH_URL, { 'sec-secure-session-id': 'session-id' });
     expect(await response.json()).toEqual({ session_identifier: 'session-id', continue: false });
+  });
+
+  test('an unexpected session check failure is reported with bounded error metadata', async () => {
+    const challenge = mintDbscChallenge(SECRET, dbscRefreshScope(APP, identifier));
+    const failure = new Error(
+      `cookie=${SESSION_COOKIE} proof=${refreshProof(challenge)} challenge=${challenge} secret=${SECRET} generation=${GENERATION}`
+    );
+    failure.name = 'SessionError';
+    checkSession.mockRejectedValue(failure);
+
+    const response = await post(refresh, REFRESH_URL, {
+      'sec-secure-session-id': identifier,
+      'secure-session-response': refreshProof(challenge),
+    });
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: 'unavailable' });
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(refreshErrorEvents()).toEqual([
+      {
+        event: 'uts.dbsc.refresh.error',
+        route: '/api/auth/uts/dbsc/refresh',
+        operation: 'check_session',
+        errorName: 'SessionError',
+      },
+    ]);
+    const logged = String(errorSpy.mock.calls[0]?.[0]);
+    expect(logged).not.toContain('synthetic-credential');
+    expect(logged).not.toContain(SECRET);
+    expect(logged).not.toContain(GENERATION);
+    expect(logged).not.toContain(failure.message);
+    expect(captureException).toHaveBeenCalledTimes(1);
+    expect(captureException).toHaveBeenCalledWith(failure, {
+      tags: { route: '/api/auth/uts/dbsc/refresh', operation: 'check_session' },
+    });
+  });
+
+  test('a secret read failure is attributed to read_secret', async () => {
+    const failure = new Error(`secret=${SECRET}`);
+    jest.mocked(readNextAuthSecret).mockRejectedValue(failure);
+
+    const response = await post(refresh, REFRESH_URL, {
+      'sec-secure-session-id': identifier,
+    });
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: 'unavailable' });
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(refreshErrorEvents()).toEqual([
+      {
+        event: 'uts.dbsc.refresh.error',
+        route: '/api/auth/uts/dbsc/refresh',
+        operation: 'read_secret',
+        errorName: 'Error',
+      },
+    ]);
+    expect(String(errorSpy.mock.calls[0]?.[0])).not.toContain(SECRET);
+    expect(captureException).toHaveBeenCalledWith(failure, {
+      tags: { route: '/api/auth/uts/dbsc/refresh', operation: 'read_secret' },
+    });
+  });
+
+  test.each([
+    ['a thrown string', 'raw-sensitive-value', 'NonError'],
+    [
+      'a malformed error name',
+      Object.assign(new Error('boom'), { name: 'bad name\u0000' }),
+      'Error',
+    ],
+  ])('%s is bounded to a sanitized error name', async (_label, thrown, expectedName) => {
+    const challenge = mintDbscChallenge(SECRET, dbscRefreshScope(APP, identifier));
+    checkSession.mockRejectedValue(thrown);
+
+    const response = await post(refresh, REFRESH_URL, {
+      'sec-secure-session-id': identifier,
+      'secure-session-response': refreshProof(challenge),
+    });
+
+    expect(response.status).toBe(503);
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(refreshErrorEvents()).toEqual([
+      {
+        event: 'uts.dbsc.refresh.error',
+        route: '/api/auth/uts/dbsc/refresh',
+        operation: 'check_session',
+        errorName: expectedName,
+      },
+    ]);
+    expect(String(errorSpy.mock.calls[0]?.[0])).not.toContain('raw-sensitive-value');
+    expect(captureException).toHaveBeenCalledTimes(1);
+  });
+
+  test('expected unavailable, inactive, and replaced sessions emit no error report', async () => {
+    const challenge = mintDbscChallenge(SECRET, dbscRefreshScope(APP, identifier));
+    const headers = {
+      'sec-secure-session-id': identifier,
+      'secure-session-response': refreshProof(challenge),
+    };
+
+    checkSession.mockResolvedValueOnce({ status: 'unavailable', retryAfterSeconds: null });
+    const unavailable = await post(refresh, REFRESH_URL, headers);
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.headers.getSetCookie()).toEqual([]);
+
+    checkSession.mockResolvedValueOnce({ status: 'inactive' });
+    const inactive = await post(refresh, REFRESH_URL, headers);
+    expect(await inactive.json()).toEqual({ session_identifier: identifier, continue: false });
+    expect(inactive.headers.getSetCookie()).toEqual([]);
+
+    checkSession.mockResolvedValueOnce({
+      status: 'active',
+      generation: '7e1c2b9a-4d4f-4c3e-9a51-2f7d1e6b0c22',
+    });
+    const replaced = await post(refresh, REFRESH_URL, headers);
+    expect(await replaced.json()).toEqual({ session_identifier: identifier, continue: false });
+    expect(replaced.headers.getSetCookie()).toEqual([]);
+
+    expect(refreshErrorEvents()).toEqual([]);
+    expect(captureException).not.toHaveBeenCalled();
   });
 });

@@ -10,7 +10,7 @@ import { createNotFoundHandler } from '@kilocode/worker-utils';
 import { registerAdminRoutes } from './admin';
 import { RESOURCE_METADATA_PATH, authMiddleware, protectedResourceMetadata } from './auth';
 import { registerClientEvalRoutes } from './client-eval';
-import { d1DriverCode, d1OverloadEvidence, formatError } from './error-log';
+import { d1DriverCode, d1OverloadEvidence, errorClass, formatError } from './error-log';
 import type { HonoEnv } from './hono-env';
 import { fetchProductionAutoMetrics, reevaluateSystemOptimalSettings } from './system-optimal';
 import { isRetryableContainerAvailabilityError } from './cli-runner';
@@ -299,7 +299,16 @@ export function benchmarkErrorHandler(
         code,
       })
     );
-  console.error('Unhandled error', formatError(err));
+  console.error(
+    JSON.stringify({
+      event: 'benchmark_unhandled_error',
+      route,
+      status_code: 500,
+      error_class: errorClass(err),
+      error_code: code,
+      ...formatError(err),
+    })
+  );
   return c.json({ error: 'Internal server error' }, 500);
 }
 

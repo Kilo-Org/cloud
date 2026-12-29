@@ -62,6 +62,8 @@ const EXPECTED_SUITES = [
   'scripts/ci/deploy-candidate.test.mjs',
   'scripts/pnpm-store-node-cache.test.mjs',
   'scripts/ci/check-cache-key.test.mjs',
+  'scripts/ci/pack-selected-tests.test.mjs',
+  'scripts/ci/run-packed-tests.test.mjs',
   'scripts/ci/check-uts-migrations-needed.test.mjs',
   'scripts/ci/cancel-destroyed-merge-group.test.mjs',
   'scripts/ci/run-with-flake-telemetry.test.mjs',
@@ -170,6 +172,10 @@ function validateWiringJob(ci) {
       REPO_GUARDS_RESULT: '${{ needs.repo-guards.result }}',
       WIRING_SELECTED: '${{ needs.changes.outputs.wiring }}',
       WIRING_RESULT: '${{ needs.ci-wiring.result }}',
+      WORKSPACE_MATRIX: '${{ needs.changes.outputs.workspace_matrix }}',
+      WORKSPACE_RESULT: '${{ needs.workspace-tests.result }}',
+      WORKSPACE_EXPECTED: '${{ needs.changes.outputs.workspace_expected }}',
+      WORKSPACE_COMPLETED: '${{ toJSON(needs.workspace-tests.outputs) }}',
     },
   });
 }
@@ -223,6 +229,10 @@ test('the required check accepts a skipped wiring job only when wiring was not s
         RESULTS: JSON.stringify(['success', wiring]),
         WIRING_SELECTED: selected,
         WIRING_RESULT: wiring,
+        WORKSPACE_MATRIX: '[]',
+        WORKSPACE_RESULT: 'skipped',
+        WORKSPACE_EXPECTED: '{}',
+        WORKSPACE_COMPLETED: '{}',
       },
     }).status === 0;
   assert.equal(passes('true', 'success'), true);

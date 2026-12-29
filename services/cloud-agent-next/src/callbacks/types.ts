@@ -83,10 +83,16 @@ export const interactionCallbackJobSchema = z.object({
 export type InteractionCallbackJob = z.infer<typeof interactionCallbackJobSchema>;
 export type CallbackQueueJob = CallbackJob | InteractionCallbackJob;
 
+/** The validated W3C trace carrier attached to a queued callback job. */
+export type CallbackQueueTraceContext = { traceparent: string; tracestate?: string };
+
 /** The queue name inside the provenance signature; the same for every deployment. */
 export const CALLBACK_PROVENANCE_QUEUE = 'callback';
 /** A queued job, with this Worker's signature over the rest of the body once a key is deployed. */
-export type CallbackQueueMessage = CallbackQueueJob & { provenance?: string };
+export type CallbackQueueMessage = CallbackQueueJob & {
+  provenance?: string;
+  trace_context?: CallbackQueueTraceContext;
+};
 export type CallbackDeliveryIdentity = Pick<
   ExecutionCallbackPayload,
   'cloudAgentSessionId' | 'kiloSessionId' | 'messageId'

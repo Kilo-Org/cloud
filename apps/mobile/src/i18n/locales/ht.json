@@ -451,6 +451,18 @@
         "loadFailed": "Nou pa t ka chaje paramèt sa a.",
         "personalDescriptionEnabled": "Demann ke kle BYOK ou yo, koneksyon ChatGPT ou oswa lyen Claude ou pa ka trete (yo gen limit vitès, yo pa gen kota ankò, oswa yo echwe) kontinye sou founisè pwòp Kilo yo epi yo faktire sou kredi Kilo ou yo.",
         "personalDescriptionDisabled": "Demann ke kle BYOK ou yo, koneksyon ChatGPT ou oswa lyen Claude ou pa ka trete (yo gen limit vitès, yo pa gen kota ankò, oswa yo echwe) echwe ak yon erè olye de sa. Kredi Kilo ou yo pa janm itilize pou demann sa yo."
+      },
+      "catalogMode": {
+        "title": "Sèvi ak ID modèl katalòg Kilo",
+        "enableTitle": "Sèvi ak ID modèl katalòg Kilo pou kle {{provider}} a?",
+        "enableMessage": "Kle a pral sèvi modèl katalòg Kilo tankou moonshotai/kimi-k2.6, epi ID modèl ki kòmanse ak {{prefix}} p ap fonksyone ankò avè l. Modèl ki pa gen ID katalòg pa disponib ankò atravè kle sa a.",
+        "enableConfirm": "Sèvi ak ID modèl katalòg",
+        "disableTitle": "Sèvi ak ID modèl founisè pou kle {{provider}} a?",
+        "disableMessage": "Kle a pral sispann sèvi modèl katalòg Kilo epi li pral sèvi ak ID modèl ki kòmanse ak {{prefix}} pito.",
+        "disableOrgMessage": "Kle a pral sispann sèvi modèl katalòg Kilo epi li pral sèvi ak ID modèl ki kòmanse ak {{prefix}} pito. Restriksyon òganizasyon an sou modèl ak founisè yo pa aplikab ankò pou demann ki pase nan kle sa a.",
+        "disableConfirm": "Sèvi ak ID modèl founisè",
+        "enabled": "Kle a sèvi kounye a ak ID modèl katalòg Kilo",
+        "disabled": "Kle a sèvi kounye a ak ID modèl founisè"
       }
     },
     "dataExport": {

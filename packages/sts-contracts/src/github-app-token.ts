@@ -203,6 +203,7 @@ export const GITHUB_APP_PERMISSION_NAMES = [
   'vulnerability_alerts',
   'workflows',
 ] as const;
+export type GithubAppPermissionName = (typeof GITHUB_APP_PERMISSION_NAMES)[number];
 
 /**
  * Organization-only permissions in `GITHUB_APP_PERMISSION_NAMES`. When a token request names only
@@ -224,7 +225,7 @@ export const GITHUB_APP_ORGANIZATION_PERMISSION_NAMES = [
   'organization_self_hosted_runners',
   'organization_user_blocking',
   'team_discussions',
-] as const;
+] as const satisfies readonly GithubAppPermissionName[];
 
 const GITHUB_APP_ORGANIZATION_PERMISSION_SET: ReadonlySet<string> = new Set(
   GITHUB_APP_ORGANIZATION_PERMISSION_NAMES

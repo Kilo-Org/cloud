@@ -4304,7 +4304,28 @@
       "idx": 614,
       "version": "7",
       "when": 1798467464954,
-      "tag": "0614_credit_transactions_ledger_and_paid_summary_indexes",
+      "tag": "0614_byok_api_keys_user_provider_created_at_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 615,
+      "version": "7",
+      "when": 1798468464954,
+      "tag": "0615_cli_sessions_v2_worktree_org_verified_pr_updated_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 616,
+      "version": "7",
+      "when": 1798469464954,
+      "tag": "0616_stripe_case_list_ordering_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 617,
+      "version": "7",
+      "when": 1798470464954,
+      "tag": "0617_credit_transactions_ledger_and_paid_summary_indexes",
       "breakpoints": true
     }
   ]

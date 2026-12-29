@@ -190,6 +190,28 @@ it('shows the repository picker before Security Agent is enabled', () => {
   expect(html).not.toContain('AI models');
 });
 
+it('shows repository loading states instead of the empty state while repositories load', () => {
+  const html = renderToStaticMarkup(
+    React.createElement(SecurityConfigForm, {
+      initialConfig: buildSecurityConfigFormState(undefined),
+      repositories: [],
+      viewState: {
+        enabled: false,
+        isLoadingRepositories: true,
+        isSaving: false,
+        isToggling: false,
+      },
+      onSave: jest.fn(),
+      onToggleEnabled: jest.fn(),
+    })
+  );
+
+  expect(html).toContain('Loading repositories...');
+  expect(html).toContain('Loading repositories from GitHub...');
+  expect(html).not.toContain('No repositories found');
+  expect(html).not.toContain('No repositories are available');
+});
+
 it('resets to the shared default form state from the Reset defaults action', async () => {
   const requireFromHere = createRequire(__filename);
   const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));

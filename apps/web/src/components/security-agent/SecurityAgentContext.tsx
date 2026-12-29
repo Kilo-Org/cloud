@@ -131,6 +131,7 @@ type SecurityAgentContextValue = {
   refetchConfig: () => Promise<unknown>;
 
   // Repositories
+  isLoadingRepositories: boolean;
   allRepositories: Array<{
     id: number;
     fullName: string;
@@ -746,7 +747,7 @@ function useSecurityAgentProviderValue(
   );
 
   // Repositories query
-  const { data: reposData } = useQuery({
+  const { data: reposData, isLoading: isLoadingRepositories } = useQuery({
     ...(isOrg
       ? trpc.organizations.securityAgent.getRepositories.queryOptions({ organizationId })
       : trpc.securityAgent.getRepositories.queryOptions()),
@@ -779,6 +780,10 @@ function useSecurityAgentProviderValue(
   }, [scopedActiveCommandsData, providerState.trackedCommandIds]);
 
   useEffect(() => {
+    // While the active-command query is scoped off or still loading, its cached
+    // list may contain commands that already settled. Retain their processed
+    // ids so navigating back does not settle them a second time.
+    if (!shouldQueryActiveCommands || activeCommandsData === undefined) return;
     if (
       [...providerState.processedTerminalCommandIds].some(
         commandId => !commandIdsToPoll.has(commandId)
@@ -789,7 +794,12 @@ function useSecurityAgentProviderValue(
         polledCommandIds: commandIdsToPoll,
       });
     }
-  }, [commandIdsToPoll, providerState.processedTerminalCommandIds]);
+  }, [
+    shouldQueryActiveCommands,
+    activeCommandsData,
+    commandIdsToPoll,
+    providerState.processedTerminalCommandIds,
+  ]);
 
   const commandStatusQueryOptions = useMemo(
     () =>
@@ -1376,6 +1386,7 @@ function useSecurityAgentProviderValue(
       hasConfig,
       configData: normalizedConfigData,
       refetchConfig,
+      isLoadingRepositories,
       allRepositories,
       filteredRepositories,
       trackUiInteraction,
@@ -1417,6 +1428,7 @@ function useSecurityAgentProviderValue(
       hasConfig,
       normalizedConfigData,
       refetchConfig,
+      isLoadingRepositories,
       allRepositories,
       filteredRepositories,
       trackUiInteraction,

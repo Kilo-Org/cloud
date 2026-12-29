@@ -14,21 +14,31 @@ const mockCreateTRPCContext =
 const mockCaptureException = jest.fn();
 const mockGetRepositoriesQueryOptions = jest.fn();
 const mockListActiveCommandsQueryOptions = jest.fn();
-const mockPermissionQueryOptions = jest.fn((input?: { organizationId?: string }) => ({
-  queryKey: ['securityAgent', 'getPermissionStatus', input?.organizationId ?? 'personal'],
-  queryFn: () => Promise.resolve(PERMISSION_STATUS),
-}));
-const mockConfigQueryOptions = jest.fn((input?: { organizationId?: string }) => ({
-  queryKey: ['securityAgent', 'getConfig', input?.organizationId ?? 'personal'],
-  queryFn: () => Promise.resolve(CONFIG),
-}));
+const mockPermissionQueryOptions = jest.fn(
+  (input?: { organizationId?: string }, _options?: { trpc?: { abortOnUnmount?: boolean } }) => ({
+    queryKey: ['securityAgent', 'getPermissionStatus', input?.organizationId ?? 'personal'],
+    queryFn: () => Promise.resolve(PERMISSION_STATUS),
+  })
+);
+const mockConfigQueryOptions = jest.fn(
+  (input?: { organizationId?: string }, _options?: { trpc?: { abortOnUnmount?: boolean } }) => ({
+    queryKey: ['securityAgent', 'getConfig', input?.organizationId ?? 'personal'],
+    queryFn: () => Promise.resolve(CONFIG),
+  })
+);
 const mockCreateTRPCOptionsProxy = jest.fn(() => ({
   securityAgent: {
     getPermissionStatus: {
-      queryOptions: (input?: { organizationId?: string }) => mockPermissionQueryOptions(input),
+      queryOptions: (
+        input?: { organizationId?: string },
+        options?: { trpc?: { abortOnUnmount?: boolean } }
+      ) => mockPermissionQueryOptions(input, options),
     },
     getConfig: {
-      queryOptions: (input?: { organizationId?: string }) => mockConfigQueryOptions(input),
+      queryOptions: (
+        input?: { organizationId?: string },
+        options?: { trpc?: { abortOnUnmount?: boolean } }
+      ) => mockConfigQueryOptions(input, options),
     },
     getRepositories: { queryOptions: mockGetRepositoriesQueryOptions },
     listActiveCommands: { queryOptions: mockListActiveCommandsQueryOptions },
@@ -36,10 +46,16 @@ const mockCreateTRPCOptionsProxy = jest.fn(() => ({
   organizations: {
     securityAgent: {
       getPermissionStatus: {
-        queryOptions: (input?: { organizationId?: string }) => mockPermissionQueryOptions(input),
+        queryOptions: (
+          input?: { organizationId?: string },
+          options?: { trpc?: { abortOnUnmount?: boolean } }
+        ) => mockPermissionQueryOptions(input, options),
       },
       getConfig: {
-        queryOptions: (input?: { organizationId?: string }) => mockConfigQueryOptions(input),
+        queryOptions: (
+          input?: { organizationId?: string },
+          options?: { trpc?: { abortOnUnmount?: boolean } }
+        ) => mockConfigQueryOptions(input, options),
       },
       getRepositories: { queryOptions: mockGetRepositoriesQueryOptions },
       listActiveCommands: { queryOptions: mockListActiveCommandsQueryOptions },
@@ -103,8 +119,9 @@ describe('PrefetchedSecurityAgentProvider', () => {
 
     expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
     expect(mockCreateTRPCContext).toHaveBeenCalledWith({ resolvedAuth: mockResolvedAuth });
-    expect(mockPermissionQueryOptions).toHaveBeenCalledWith(undefined);
-    expect(mockConfigQueryOptions).toHaveBeenCalledWith(undefined);
+    const prefetchOptions = { trpc: { abortOnUnmount: true } };
+    expect(mockPermissionQueryOptions).toHaveBeenCalledWith(undefined, prefetchOptions);
+    expect(mockConfigQueryOptions).toHaveBeenCalledWith(undefined, prefetchOptions);
     expect(mockGetRepositoriesQueryOptions).not.toHaveBeenCalled();
     expect(mockListActiveCommandsQueryOptions).not.toHaveBeenCalled();
     expect(hydratedQueryData(page, ['securityAgent', 'getPermissionStatus', 'personal'])).toEqual(
@@ -124,14 +141,37 @@ describe('PrefetchedSecurityAgentProvider', () => {
       children: null,
     });
 
-    expect(mockPermissionQueryOptions).toHaveBeenCalledWith({ organizationId });
-    expect(mockConfigQueryOptions).toHaveBeenCalledWith({ organizationId });
+    const prefetchOptions = { trpc: { abortOnUnmount: true } };
+    expect(mockPermissionQueryOptions).toHaveBeenCalledWith({ organizationId }, prefetchOptions);
+    expect(mockConfigQueryOptions).toHaveBeenCalledWith({ organizationId }, prefetchOptions);
     expect(mockGetRepositoriesQueryOptions).not.toHaveBeenCalled();
     expect(mockListActiveCommandsQueryOptions).not.toHaveBeenCalled();
     expect(
       hydratedQueryData(page, ['securityAgent', 'getPermissionStatus', organizationId])
     ).toEqual(PERMISSION_STATUS);
     expect(hydratedQueryData(page, ['securityAgent', 'getConfig', organizationId])).toEqual(CONFIG);
+  });
+
+  it('skips prefetch queries when context creation finishes after the deadline', async () => {
+    let now = 1000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    mockCreateTRPCContext.mockImplementation(async () => {
+      now += 5000;
+      return { user: { id: 'user-1' } };
+    });
+    try {
+      const page = await PrefetchedSecurityAgentProvider({
+        resolvedAuth: mockResolvedAuth,
+        children: null,
+      });
+      expect(mockPermissionQueryOptions).not.toHaveBeenCalled();
+      expect(mockConfigQueryOptions).not.toHaveBeenCalled();
+      expect(
+        hydratedQueryData(page, ['securityAgent', 'getPermissionStatus', 'personal'])
+      ).toBeUndefined();
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 
   it('still renders children without hydration data when the prefetch context fails', async () => {

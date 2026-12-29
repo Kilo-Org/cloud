@@ -57,6 +57,8 @@ let mockConfigData: Record<string, unknown> | undefined = {
   isEnabled: true,
 };
 let mockActiveCommands: SecurityAgentCommand[] = [];
+let mockPolledCommands: SecurityAgentCommand[] = [];
+let mockRepositoriesLoading = false;
 const mockRefetch = jest.fn(async () => undefined);
 const mockUseQuery = jest.fn(
   (options: { queryKey?: unknown[]; enabled?: boolean; refetchInterval?: unknown }) => {
@@ -73,7 +75,7 @@ const mockUseQuery = jest.fn(
               ? mockConfigData
               : undefined,
       error: null,
-      isLoading: false,
+      isLoading: procedureName === 'getRepositories' ? mockRepositoriesLoading : false,
       isFetching: false,
       refetch: mockRefetch,
       options,
@@ -87,7 +89,7 @@ type MockQueriesOptions = {
 };
 const mockUseQueries = jest.fn((options: MockQueriesOptions) => {
   const results: Array<{ data?: SecurityAgentCommand[] }> = options.queries.map(() => ({
-    data: undefined,
+    data: mockPolledCommands.length > 0 ? mockPolledCommands : undefined,
   }));
   return options.combine ? options.combine(results) : results;
 });
@@ -494,6 +496,9 @@ function resetProviderQueryMocks() {
   };
   mockConfigData = { hasConfig: true, isEnabled: true };
   mockActiveCommands = [];
+  mockPolledCommands = [];
+  mockRepositoriesLoading = false;
+  mockQueryClient.invalidateQueries.mockClear();
   mockUseQuery.mockClear();
   mockUseQueries.mockClear();
   mockMutationOptions.length = 0;
@@ -566,6 +571,29 @@ describe('SecurityAgentProvider queries', () => {
       ).toEqual({ shouldQueryRepositories, shouldQueryActiveCommands });
     }
   );
+
+  it('matches organization path segments case-insensitively and decodes encoded ids', () => {
+    const organizationId = '00000000-0000-4000-8000-00000000000a';
+    const base = {
+      ...routeQueryBaseInput,
+      isOrg: true,
+      organizationId,
+      isEnabled: true,
+    };
+
+    expect(
+      selectSecurityAgentRouteQueryScope({
+        ...base,
+        pathname: '/organizations/00000000-0000-4000-8000-00000000000A/security-agent/config',
+      })
+    ).toEqual({ shouldQueryRepositories: true, shouldQueryActiveCommands: false });
+    expect(
+      selectSecurityAgentRouteQueryScope({
+        ...base,
+        pathname: '/organizations/00000000-0000-4000-8000-00000000000%41/security-agent/findings',
+      })
+    ).toEqual({ shouldQueryRepositories: true, shouldQueryActiveCommands: true });
+  });
 
   it('scopes operational queries off when permission or config is not ready', () => {
     const findings = '/organizations/org-1/security-agent/findings';
@@ -840,6 +868,32 @@ describe('SecurityAgentProvider context stability', () => {
     expect(serializedQueryKey).toContain('existing-remediation-command');
     expect(serializedQueryKey).not.toContain('recovered-command');
     expect(query.refetchInterval).not.toBe(false);
+  });
+
+  it('retains settled command ids across route scoping until the active list drops them', async () => {
+    const commandId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    mockPathname = '/organizations/org-1/security-agent/findings';
+    mockActiveCommands = [command({ id: commandId, status: 'running' })];
+    mockPolledCommands = [command({ id: commandId, status: 'succeeded' })];
+    const rerender = await mountProvider('org-1');
+
+    expect(mockQueryClient.invalidateQueries).toHaveBeenCalled();
+    mockQueryClient.invalidateQueries.mockClear();
+
+    mockPathname = '/organizations/org-1/security-agent/config';
+    await rerender();
+    mockPathname = '/organizations/org-1/security-agent/findings';
+    await rerender();
+
+    expect(mockQueryClient.invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it('exposes the repository query loading state while the config page loads', async () => {
+    mockPathname = '/organizations/org-1/security-agent/config';
+    mockRepositoriesLoading = true;
+    await mountProvider('org-1');
+
+    expect(latestContext?.isLoadingRepositories).toBe(true);
   });
 
   it('builds the organization saveConfig payload once with organizationId', async () => {

@@ -33,22 +33,31 @@ export async function PrefetchedSecurityAgentProvider({
   await runBoundedServerPrefetch({
     queryClient,
     reportErrorsAfterTimeout: true,
-    prefetch: async ({ isTimedOut }) => {
+    prefetch: async ({ isTimedOut, deadlineAt }) => {
       const ctx = await createTRPCContext({ resolvedAuth });
-      if (isTimedOut()) return;
+      if (isTimedOut() || Date.now() >= deadlineAt) return;
       const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
+      const queryOptions = { trpc: { abortOnUnmount: true } };
       const queries: Promise<unknown>[] = organizationId
         ? [
             queryClient.query(
-              trpc.organizations.securityAgent.getPermissionStatus.queryOptions({ organizationId })
+              trpc.organizations.securityAgent.getPermissionStatus.queryOptions(
+                { organizationId },
+                queryOptions
+              )
             ),
             queryClient.query(
-              trpc.organizations.securityAgent.getConfig.queryOptions({ organizationId })
+              trpc.organizations.securityAgent.getConfig.queryOptions(
+                { organizationId },
+                queryOptions
+              )
             ),
           ]
         : [
-            queryClient.query(trpc.securityAgent.getPermissionStatus.queryOptions()),
-            queryClient.query(trpc.securityAgent.getConfig.queryOptions()),
+            queryClient.query(
+              trpc.securityAgent.getPermissionStatus.queryOptions(undefined, queryOptions)
+            ),
+            queryClient.query(trpc.securityAgent.getConfig.queryOptions(undefined, queryOptions)),
           ];
       const results = await Promise.allSettled(queries);
       for (const result of results) {

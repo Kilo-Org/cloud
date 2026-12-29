@@ -463,19 +463,15 @@ function stepNamed(job, name) {
 
 const blacksmithCheckout = 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b';
 
-test('the release jobs run on the KWF pools with the pinned checkout', () => {
+test('the release jobs run on Blacksmith and use the pinned checkout', () => {
   const jobs = releaseWorkflow().jobs;
-  const warm =
-    "${{ (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (github.event_name != 'pull_request' && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}";
-  const fast =
-    "${{ (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (github.event_name != 'pull_request' && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}";
-  for (const [name, count, runner] of [
-    ['prepare', 1, warm],
+  for (const [name, count] of [
+    ['prepare', 1],
     // Candidate, STS action, and the trusted deploy-gate side checkout.
-    ['tag', 3, fast],
-    ['publish', 3, fast],
+    ['tag', 3],
+    ['publish', 3],
   ]) {
-    assert.equal(jobs[name]['runs-on'], runner);
+    assert.equal(jobs[name]['runs-on'], 'blacksmith-2vcpu-ubuntu-2404');
     assert.deepEqual(
       jobs[name].steps.filter(step => step.uses?.includes('/checkout@')).map(step => step.uses),
       Array(count).fill(blacksmithCheckout),
@@ -569,10 +565,6 @@ test('the changelog PR opens from a job that mints its token from STS and runs n
   const open = releaseWorkflow().jobs['open-pr'];
 
   assert.ok(open, 'the open-pr job is missing');
-  assert.equal(
-    open['runs-on'],
-    "${{ (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (github.event_name != 'pull_request' && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}"
-  );
   assert.deepEqual(open.needs, ['prepare', 'tag', 'publish']);
   assert.equal(open.if, "${{ needs.prepare.outputs.release == 'true' }}");
   assert.equal(open.environment, 'release-kilo-mcp', 'the policy names this environment');

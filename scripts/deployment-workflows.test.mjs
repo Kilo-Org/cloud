@@ -67,22 +67,22 @@ const kwfFallbacks = [
   "vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404'",
   "vars.RUNNER_X64_LABEL || 'blacksmith-4vcpu-ubuntu-2404'",
 ];
+const kwfCanonicalGuard =
+  "(github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud'";
 const kwfPrGuard =
   "github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud'";
-const kwfTrustedGuard =
-  "github.event_name != 'pull_request' && github.repository == 'Kilo-Org/cloud'";
-const kwfPrFast =
-  "((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))";
-const kwfPrWarm =
-  "startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL";
-const kwfTrustedFast =
+const kwfTrustedFastCore =
   "((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL))";
 const kwfTrustedWarm =
   "startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL";
+const kwfPrFastCore =
+  "((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))";
+const kwfPrWarm =
+  "startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL";
 const kwfMixedRunner = (tier, fallback) =>
-  `\${{ (${kwfPrGuard} && ${tier === 'fast' ? kwfPrFast : kwfPrWarm}) || (${kwfTrustedGuard} && ${tier === 'fast' ? kwfTrustedFast : kwfTrustedWarm}) || (${fallback}) }}`;
-const kwfBenchmarkRunner = (workerExpression, fallback) =>
-  `\${{ (${workerExpression} == 'services/auto-routing-benchmark' && 'blacksmith-4vcpu-ubuntu-2404') || (${kwfPrGuard} && ${kwfPrWarm}) || (${kwfTrustedGuard} && ${kwfTrustedWarm}) || (${fallback}) }}`;
+  tier === 'fast'
+    ? `\${{ ${kwfCanonicalGuard} && ${kwfTrustedFastCore} || (${kwfPrGuard} && ${kwfPrFastCore}) || (${fallback}) }}`
+    : `\${{ ${kwfCanonicalGuard} && ${kwfTrustedWarm} || (${kwfPrGuard} && ${kwfPrWarm}) || (${fallback}) }}`;
 const defaultFallback = kwfFallbacks[0];
 const mediumFallback = kwfFallbacks[1];
 const largeFallback = kwfFallbacks[2];
@@ -90,12 +90,7 @@ const x64Fallback = kwfFallbacks[3];
 const canonicalKwfRunner = runner =>
   typeof runner === 'string' &&
   kwfFallbacks.some(fallback => {
-    const allowed = [
-      kwfMixedRunner('fast', fallback),
-      kwfMixedRunner('warm', fallback),
-      kwfBenchmarkRunner('inputs.worker', fallback),
-      kwfBenchmarkRunner('matrix.worker', fallback),
-    ];
+    const allowed = [kwfMixedRunner('fast', fallback), kwfMixedRunner('warm', fallback)];
     return allowed.includes(runner);
   });
 
@@ -345,48 +340,10 @@ const migratedKwfJobs = [
   ['kilo-mcp-catalog', 'catalog-merge', 'fast', defaultFallback],
   ['kilo-mcp-catalog', 'catalog-index-sts', 'warm', largeFallback],
   ['check-vercel-firewall-rules', 'verify', 'fast', mediumFallback],
-  ['cancel-destroyed-merge-group', 'cancel', 'fast', defaultFallback],
   ['validate-env-vars', 'validate', 'fast', defaultFallback],
   ['sync-env-vars', 'detect-manifest', 'fast', defaultFallback],
-  ['meta-janitor-approve', 'approve', 'fast', defaultFallback],
-  ['check-deployment-changes', 'check', 'fast', mediumFallback],
-  ['decide-vercel-apps', 'verify', 'fast', defaultFallback],
-  ['decide-vercel-apps', 'decide', 'warm', largeFallback],
-  ['promote-vercel-deployment', 'promote', 'fast', mediumFallback],
-  ['install-vercel-cli', 'install', 'fast', mediumFallback],
-  ['deploy-production', 'record-deployment', 'fast', defaultFallback],
-  ['deploy-production', 'deploy-github-app-relay', 'warm', defaultFallback],
-  ['deploy-workers', 'deploy-pinned-version', 'warm', defaultFallback],
-  ['deploy-workers', 'detect-changes', 'fast', defaultFallback],
-  ['deploy-workers', 'missing-selection', 'fast', defaultFallback],
-  ['deploy-workers', 'admit-manual', 'fast', defaultFallback],
-  ['deploy-workers', 'deploy-manual-sts', 'warm', defaultFallback, 'inputs.worker'],
-  ['deploy-workers', 'deploy-changed-sts', 'warm', defaultFallback, 'matrix.worker'],
-  ['deploy-workers', 'deploy-session-ingest-sts', 'warm', defaultFallback],
-  ['deploy-workers', 'deploy-session-sync-sts', 'warm', defaultFallback],
-  ['deploy-sts', 'build', 'warm', defaultFallback],
-  ['deploy-sts', 'deploy', 'warm', defaultFallback],
-  ['deploy-uts', 'build', 'warm', defaultFallback],
-  ['deploy-uts', 'deploy', 'warm', defaultFallback],
-  ['deploy-uts-feed', 'build', 'warm', defaultFallback],
-  ['deploy-uts-feed', 'deploy', 'warm', defaultFallback],
-  ['deploy-audit-relay', 'build', 'warm', defaultFallback],
-  ['deploy-audit-relay', 'deploy', 'warm', defaultFallback],
-  ['deploy-internal-read-proxy', 'build', 'warm', defaultFallback],
-  ['deploy-internal-read-proxy', 'deploy', 'warm', defaultFallback],
-  ['deploy-ai-gateway-secure-proxy', 'verify-main', 'fast', defaultFallback],
-  ['redeploy-web', 'verify-main', 'fast', defaultFallback],
-  ['deploy-github-egress', 'build', 'warm', defaultFallback],
-  ['kilo-mcp-release', 'prepare', 'warm', defaultFallback],
-  ['kilo-mcp-release', 'tag', 'fast', defaultFallback],
-  ['kilo-mcp-release', 'publish', 'fast', defaultFallback],
-  ['kilo-mcp-release', 'open-pr', 'fast', defaultFallback],
-  ['publish-ci-pnpm-seed', 'prepare', 'warm', x64Fallback],
   ['publish-ci-pnpm-seed', 'publish', 'fast', defaultFallback],
-  ['notify-production-deploy-failure', 'notify', 'fast', defaultFallback],
-  ['sts-deployment-watch', 'watch', 'fast', defaultFallback],
-  ['sts-deployment-watch-health', 'health', 'fast', defaultFallback],
-  ['codeql', 'analyze', 'warm', defaultFallback],
+  ['codeql', 'analyze', 'warm', x64Fallback],
 ];
 const kwfTestLabels = {
   KWF_FAST_RUNNER_LABEL: 'kwf-ss-fast-16vcpu',
@@ -405,7 +362,6 @@ const routeKwfRunner = (
     ref = 'refs/heads/main',
     head = 'Kilo-Org/cloud',
     vars = kwfTestLabels,
-    worker = 'services/usage-ingest',
   } = {}
 ) => {
   const template = String(runner).trim();
@@ -418,13 +374,11 @@ const routeKwfRunner = (
       event: { pull_request: { head: { repo: { full_name: head } } } },
     },
     vars,
-    inputs: { worker },
-    matrix: { worker },
   });
 };
 
-test('migrated jobs route canonical runs to KWF pools and fail closed for forks and unset labels', () => {
-  for (const [file, name, tier, fallback, worker] of migratedKwfJobs) {
+test('migrated jobs route only allowed events to KWF pools and fail closed otherwise', () => {
+  for (const [file, name, tier, fallback] of migratedKwfJobs) {
     const location = `${file}.yml:${name}`;
     const job = workflow(file).jobs[name];
     assert.ok(job, `${location} exists`);
@@ -432,9 +386,19 @@ test('migrated jobs route canonical runs to KWF pools and fail closed for forks 
     const trusted = tier === 'fast' ? 'kwf-ss-fast-16vcpu' : 'kwf-ss-warm-16vcpu';
     const pr = tier === 'fast' ? 'kwf-ss-pr-fast-16vcpu' : 'kwf-ss-pr-warm-16vcpu';
     const fallbackLabel = fallback.match(/'([^']+)'/)[1];
+    for (const event of ['push', 'merge_group']) {
+      assert.equal(
+        routeKwfRunner(runner, { event }),
+        trusted,
+        `${location} routes canonical ${event} runs to the KWF ${tier} pool`
+      );
+    }
+    assert.equal(
+      routeKwfRunner(runner, { event: 'push', ref: 'refs/heads/feature' }),
+      fallbackLabel,
+      `${location} keeps non-main pushes on Blacksmith`
+    );
     for (const event of [
-      'push',
-      'merge_group',
       'schedule',
       'workflow_dispatch',
       'workflow_call',
@@ -443,8 +407,8 @@ test('migrated jobs route canonical runs to KWF pools and fail closed for forks 
     ]) {
       assert.equal(
         routeKwfRunner(runner, { event }),
-        trusted,
-        `${location} routes canonical ${event} runs to the KWF ${tier} pool`
+        fallbackLabel,
+        `${location} keeps ${event} runs on Blacksmith`
       );
     }
     assert.equal(
@@ -458,9 +422,19 @@ test('migrated jobs route canonical runs to KWF pools and fail closed for forks 
       `${location} keeps fork PRs on Blacksmith`
     );
     assert.equal(
-      routeKwfRunner(runner, { event: 'workflow_call', repository: 'Kilo-Org/kilocode' }),
+      routeKwfRunner(runner, { event: 'push', repository: 'Kilo-Org/kilocode' }),
       fallbackLabel,
-      `${location} keeps other repositories on Blacksmith`
+      `${location} keeps another repository's push on Blacksmith`
+    );
+    assert.equal(
+      routeKwfRunner(runner, { event: 'merge_group', repository: 'Kilo-Org/kilocode' }),
+      fallbackLabel,
+      `${location} keeps another repository's merge_group on Blacksmith`
+    );
+    assert.equal(
+      routeKwfRunner(runner, { event: 'pull_request', repository: 'Kilo-Org/kilocode' }),
+      fallbackLabel,
+      `${location} keeps another repository's pull_request on Blacksmith`
     );
     assert.equal(
       routeKwfRunner(runner, { vars: disabledKwfLabels }),
@@ -476,22 +450,19 @@ test('migrated jobs route canonical runs to KWF pools and fail closed for forks 
       fallbackLabel,
       `${location} falls back for PRs when the KWF labels are unset`
     );
-    if (worker) {
+    if (file === 'codeql') {
       assert.equal(
-        routeKwfRunner(runner, { worker: 'services/auto-routing-benchmark' }),
-        'blacksmith-4vcpu-ubuntu-2404',
-        `${location} keeps auto-routing-benchmark on Blacksmith`
+        fallback,
+        "vars.RUNNER_X64_LABEL || 'blacksmith-4vcpu-ubuntu-2404'",
+        `${location} uses the x64 Blacksmith fallback`
       );
       assert.equal(
-        routeKwfRunner(runner, {
-          event: 'pull_request',
-          worker: 'services/auto-routing-benchmark',
-        }),
+        routeKwfRunner(runner, { event: 'schedule' }),
         'blacksmith-4vcpu-ubuntu-2404',
-        `${location} keeps auto-routing-benchmark on Blacksmith for PRs`
+        `${location} falls back to x64 Blacksmith for schedule runs`
       );
     }
-    const expected = worker ? kwfBenchmarkRunner(worker, fallback) : kwfMixedRunner(tier, fallback);
+    const expected = kwfMixedRunner(tier, fallback);
     assert.equal(runner, expected, `${location} uses the canonical KWF runner expression`);
   }
 });
@@ -4951,8 +4922,8 @@ test('a Vercel app stages only when its own build inputs changed', () => {
   // The Vercel OIDC exchange is the only token source: the workflow declares no secret.
   assert.equal(appGate.on.workflow_call.secrets, undefined);
   for (const [job, expectedRunner] of [
-    ['verify', kwfMixedRunner('fast', defaultFallback)],
-    ['decide', kwfMixedRunner('warm', largeFallback)],
+    ['verify', 'blacksmith-2vcpu-ubuntu-2404'],
+    ['decide', "${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}"],
   ]) {
     assert.equal(appGate.jobs[job]['timeout-minutes'], 8);
     assert.equal(appGate.jobs[job]['runs-on'], expectedRunner);
@@ -5418,6 +5389,10 @@ test('sync-env-vars manages GitHub repo variables from manifest with no protecte
     const setupPnpmStep = steps.find(step => step.name === 'Setup pnpm');
     assert.ok(setupPnpmStep?.run, `${name} must bootstrap pnpm via shell step`);
     assert.match(setupPnpmStep.run, /"\$pkg_mgr" != pnpm@\*/);
+    if (name === 'validate-env-vars') {
+      assert.match(setupPnpmStep.run, /export COREPACK_HOME="\$\{RUNNER_TEMP\}\/corepack"/);
+      assert.match(setupPnpmStep.run, /mkdir -p "\$COREPACK_HOME"/);
+    }
   }
   const declaredValidateInputs = new Set(Object.keys(validateWf.on.workflow_call.inputs));
   for (const key of Object.keys(syncWf.jobs.validate.with)) {
@@ -8694,7 +8669,7 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     }
     assert.equal(
       workflow('install-vercel-cli').jobs.install['runs-on'],
-      kwfMixedRunner('fast', mediumFallback)
+      "${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}"
     );
     for (const document of [stage, promote]) {
       const unpack = findStep(document, 'Unpack Vercel CLI');

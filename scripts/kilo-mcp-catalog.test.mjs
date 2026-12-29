@@ -1157,8 +1157,8 @@ function validate(workflow) {
   assert.equal(checkout.with.filter, 'blob:none', 'skip unrelated blobs, not history');
   assert.equal(
     indexJob['runs-on'],
-    "${{ (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (github.event_name != 'pull_request' && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}",
-    `${stsIndexJobName} embeds the catalog on the KWF warm pool with Blacksmith fallback`
+    prRunnerExpression,
+    `${stsIndexJobName} embeds the catalog on the warm pool with Blacksmith fallback`
   );
   assert.match(
     ids.run ?? '',

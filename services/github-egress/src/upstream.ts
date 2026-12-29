@@ -62,6 +62,8 @@ export type UpstreamDeps = {
   upstreamTimeoutMs?: number;
   /** Bounds one streamed response body. */
   maxResponseBytes?: number;
+  /** Drops a cached address after a non-TLS socket error. */
+  invalidate?: (hostname: string, address?: string) => void;
 };
 
 export const DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
@@ -321,7 +323,9 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
           fail('aborted');
           return;
         }
-        fail(isTlsError(error) ? 'tls_failed' : 'connection_failed');
+        const tlsError = isTlsError(error);
+        if (!tlsError) deps.invalidate?.(input.host, address);
+        fail(tlsError ? 'tls_failed' : 'connection_failed');
       });
       created.once('upgrade', () => fail('connection_failed'));
       created.once('response', incoming => {

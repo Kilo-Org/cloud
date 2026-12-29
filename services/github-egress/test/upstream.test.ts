@@ -22,7 +22,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Readable, type Duplex } from 'node:stream';
 import type { TLSSocket, TlsOptions } from 'node:tls';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   UPSTREAM_TLS_POLICY,
   UpstreamError,
@@ -854,5 +854,86 @@ describe('createUpstream', () => {
     const error = await forward(upstreamRequest(), NO_HOOKS).catch((cause: unknown) => cause);
     expect(error).toBeInstanceOf(UpstreamError);
     expect(error).toMatchObject({ code: 'connection_failed' });
+  });
+
+  it('invalidates the failed cached address on a connection error', async () => {
+    const { server, port } = await listen(() => undefined);
+    await close(server);
+    const invalidate = vi.fn();
+    const forward = createUpstream({
+      resolve: async () => '2606:50c0::153',
+      request: localFactory(port),
+      invalidate,
+    });
+    await expect(forward(upstreamRequest(), NO_HOOKS)).rejects.toMatchObject({
+      code: 'connection_failed',
+    });
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(invalidate).toHaveBeenCalledWith('api.github.com', '2606:50c0::153');
+  });
+
+  it('does not invalidate after a successful response', async () => {
+    const { server, port } = await listen((_request, response) => {
+      response.writeHead(200);
+      response.end('ok');
+    });
+    try {
+      const invalidate = vi.fn();
+      const forward = createUpstream({
+        resolve: async () => '2606:50c0::153',
+        request: localFactory(port),
+        invalidate,
+      });
+      const response = await forward(upstreamRequest(), NO_HOOKS);
+      await readBody(response.body);
+      expect(invalidate).not.toHaveBeenCalled();
+    } finally {
+      await close(server);
+    }
+  });
+
+  it('does not invalidate on a TLS failure', async () => {
+    const { server, port, sockets } = await listenTls(
+      (_request, response) => {
+        response.writeHead(200);
+        response.end('legacy');
+      },
+      {
+        minVersion: 'TLSv1.2',
+        maxVersion: 'TLSv1.2',
+        ciphers: 'ECDHE-RSA-AES256-GCM-SHA384',
+      }
+    );
+    try {
+      const invalidate = vi.fn();
+      const forward = createUpstream({
+        resolve: async () => '2606:50c0::153',
+        request: localTlsFactory(port, 'ECDHE-RSA-AES256-GCM-SHA384'),
+        invalidate,
+      });
+      await expect(forward(upstreamRequest(), NO_HOOKS)).rejects.toMatchObject({
+        code: 'tls_failed',
+      });
+      expect(invalidate).not.toHaveBeenCalled();
+    } finally {
+      await closeTls(server, sockets);
+    }
+  });
+
+  it('does not invalidate when the caller aborts during DNS resolution', async () => {
+    const controller = new AbortController();
+    const dns = Promise.withResolvers<string>();
+    const invalidate = vi.fn();
+    const forward = createUpstream({
+      resolve: () => dns.promise,
+      request: () => {
+        throw new Error('must not connect');
+      },
+      invalidate,
+    });
+    const pending = forward(upstreamRequest({ signal: controller.signal }), NO_HOOKS);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ code: 'aborted' });
+    expect(invalidate).not.toHaveBeenCalled();
   });
 });

@@ -2,7 +2,7 @@ import { GITHUB_EGRESS_AUDIENCES } from '@kilocode/github-egress-client/contract
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import { createVerifier, httpJwksSource } from '@kilocode/verify';
 import { ConfigurationError, readConfig, type EgressConfig } from './config';
-import { resolveDestination, systemLookup } from './destination';
+import { invalidateSystemLookup, resolveDestination, systemLookup } from './destination';
 import { createEgress, type EgressVerifier } from './egress';
 import { createEgressServer } from './server';
 import { createUpstream } from './upstream';
@@ -47,6 +47,7 @@ function main(): void {
 
   const upstream = createUpstream({
     resolve: hostname => resolveDestination(hostname, systemLookup),
+    invalidate: invalidateSystemLookup,
     connectTimeoutMs: config.connectTimeoutMs,
     upstreamTimeoutMs: config.upstreamTimeoutMs,
     maxResponseBytes: config.maxResponseBytes,

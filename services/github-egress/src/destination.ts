@@ -1,5 +1,6 @@
 import { lookup } from 'node:dns/promises';
 import { BlockList, isIP } from 'node:net';
+import { GITHUB_EGRESS_HOSTS } from '@kilocode/github-egress-client/contract';
 
 /**
  * Addresses the egress never connects to: every IPv4 and IPv6 special-purpose, private,
@@ -100,7 +101,149 @@ export async function resolveDestination(
   return (answers.find(answer => answer.family === 4) ?? answers[0]).address;
 }
 
-export const systemLookup: DestinationLookup = async hostname => {
+export const DEFAULT_DNS_CACHE_TTL_MS = 10_000;
+export const DEFAULT_DNS_CACHE_MAX_ENTRIES = 16;
+
+export type CachedDestinationLookupOptions = {
+  lookup?: DestinationLookup;
+  ttlMs?: number;
+  maxEntries?: number;
+  /** Exact hostnames to cache; when absent every hostname is cached. */
+  allowedHosts?: readonly string[];
+  now?: () => number;
+};
+
+export type CachedDestinationLookup = DestinationLookup & {
+  lookup: DestinationLookup;
+  /**
+   * Evicts every entry, one host's entry (and any in-flight lookup for it), or one host's entry
+   * only when it contains the failed address.
+   */
+  invalidate: (hostname?: string, address?: string) => void;
+};
+
+type CacheEntry = { addresses: readonly LookupAddress[]; expiresAt: number };
+
+function freezeValidAnswers(answers: readonly LookupAddress[]): readonly LookupAddress[] | null {
+  if (answers.length === 0) return null;
+  if (answers.some(answer => !isPublicAddress(answer.address))) return null;
+  return Object.freeze(
+    answers.map(answer => Object.freeze({ address: answer.address, family: answer.family }))
+  );
+}
+
+const rawSystemLookup: DestinationLookup = async hostname => {
   const answers = await lookup(hostname, { all: true, verbatim: true });
   return answers.map(answer => ({ address: answer.address, family: answer.family }));
 };
+
+/**
+ * Wraps a lookup with a bounded, short-lived cache and single-flight coalescing. Only non-empty
+ * answers whose every address is public are cached; resolver errors and invalid answers pass
+ * through uncached so `resolveDestination` keeps its error classification.
+ */
+export function createCachedDestinationLookup(
+  options?: CachedDestinationLookupOptions
+): CachedDestinationLookup;
+export function createCachedDestinationLookup(
+  lookup: DestinationLookup,
+  options?: Omit<CachedDestinationLookupOptions, 'lookup'>
+): CachedDestinationLookup;
+export function createCachedDestinationLookup(
+  optionsOrLookup: CachedDestinationLookupOptions | DestinationLookup = {},
+  maybeOptions?: Omit<CachedDestinationLookupOptions, 'lookup'>
+): CachedDestinationLookup {
+  const options =
+    typeof optionsOrLookup === 'function'
+      ? { ...maybeOptions, lookup: optionsOrLookup }
+      : optionsOrLookup;
+  const underlying = options.lookup ?? rawSystemLookup;
+  const ttlMs = options.ttlMs ?? DEFAULT_DNS_CACHE_TTL_MS;
+  const maxEntries = options.maxEntries ?? DEFAULT_DNS_CACHE_MAX_ENTRIES;
+  const allowedHosts =
+    options.allowedHosts === undefined ? undefined : new Set(options.allowedHosts);
+  const now = options.now ?? Date.now;
+  const cache = new Map<string, CacheEntry>();
+  const inFlight = new Map<string, Promise<readonly LookupAddress[]>>();
+
+  function store(
+    hostname: string,
+    addresses: readonly LookupAddress[],
+    nowMs: number,
+    expiresAt: number
+  ): void {
+    if (maxEntries <= 0 || ttlMs <= 0) return;
+    if (cache.has(hostname)) cache.delete(hostname);
+    if (cache.size >= maxEntries) {
+      // Insertion order tracks expiry, so expired entries sit at the front.
+      for (const [candidate, entry] of cache) {
+        if (entry.expiresAt > nowMs) break;
+        cache.delete(candidate);
+      }
+      if (cache.size >= maxEntries) {
+        const oldest = cache.keys().next();
+        if (!oldest.done) cache.delete(oldest.value);
+      }
+    }
+    cache.set(hostname, { addresses, expiresAt });
+  }
+
+  const lookupCached: DestinationLookup = async hostname => {
+    if (allowedHosts !== undefined && !allowedHosts.has(hostname)) {
+      return underlying(hostname);
+    }
+    const nowMs = now();
+    const cached = cache.get(hostname);
+    if (cached !== undefined) {
+      if (cached.expiresAt > nowMs) return cached.addresses;
+      cache.delete(hostname);
+    }
+    const current = inFlight.get(hostname);
+    if (current !== undefined) return current;
+
+    const flight: { promise?: Promise<readonly LookupAddress[]> } = {};
+    const pending = (async () => {
+      const answers = await underlying(hostname);
+      const validated = freezeValidAnswers(answers);
+      if (validated === null) return answers;
+      if (inFlight.get(hostname) === flight.promise) {
+        const completedAt = now();
+        store(hostname, validated, completedAt, completedAt + ttlMs);
+      }
+      return validated;
+    })().finally(() => {
+      if (inFlight.get(hostname) === flight.promise) inFlight.delete(hostname);
+    });
+    flight.promise = pending;
+    inFlight.set(hostname, pending);
+    return pending;
+  };
+
+  function invalidate(hostname?: string, address?: string): void {
+    if (hostname === undefined) {
+      cache.clear();
+      inFlight.clear();
+      return;
+    }
+    if (address === undefined) {
+      cache.delete(hostname);
+      inFlight.delete(hostname);
+      return;
+    }
+    const entry = cache.get(hostname);
+    if (entry !== undefined && entry.addresses.some(answer => answer.address === address)) {
+      cache.delete(hostname);
+    }
+  }
+
+  return Object.assign(lookupCached, { lookup: lookupCached, invalidate });
+}
+
+const cachedSystemLookup = createCachedDestinationLookup({
+  lookup: rawSystemLookup,
+  allowedHosts: GITHUB_EGRESS_HOSTS,
+});
+
+export const systemLookup: DestinationLookup = hostname => cachedSystemLookup(hostname);
+
+export const invalidateSystemLookup = cachedSystemLookup.invalidate;

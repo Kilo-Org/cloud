@@ -39,6 +39,9 @@ const REPOSITORY_PICKER_ITEM_HEIGHT = 44;
 const REPOSITORY_PICKER_VIEWPORT_HEIGHT = 256;
 const REPOSITORY_PICKER_OVERSCAN = 4;
 
+const REPOSITORY_OVERRIDE_CARD_ESTIMATED_HEIGHT = 240;
+const REPOSITORY_OVERRIDE_CARD_OVERSCAN_MARGIN = '480px 0px';
+
 /**
  * Half-open range of repository rows to mount for the fixed-height picker
  * window. The mounted count stays proportional to the viewport, not the list.
@@ -56,6 +59,19 @@ export function computeRepositoryPickerWindow(
   );
   const end = Math.min(repositoryCount, start + visibleCount + REPOSITORY_PICKER_OVERSCAN * 2);
   return { start, end };
+}
+
+/**
+ * Whether a scroll position moved the mounted picker window. Scroll events
+ * inside the same half-open range must not rerender the Command tree.
+ */
+export function shouldUpdateRepositoryPickerScroll(
+  repositoryCount: number,
+  currentRange: { start: number; end: number },
+  nextScrollTop: number
+): boolean {
+  const nextRange = computeRepositoryPickerWindow(repositoryCount, nextScrollTop);
+  return nextRange.start !== currentRange.start || nextRange.end !== currentRange.end;
 }
 
 type RepositoryOverrideSectionProps = {
@@ -135,7 +151,7 @@ export const RepositoryOverrideSection = memo(function RepositoryOverrideSection
       ) : (
         <div className="space-y-3">
           {cards.map(card => (
-            <RepositoryOverrideCardItem
+            <RepositoryOverrideCardSlot
               key={repositoryIdKey(card.repositoryId)}
               card={card}
               inheritedModelSlug={inheritedModelSlug}
@@ -418,6 +434,57 @@ const RepositoryOverrideCardItem = memo(
   areRepositoryOverrideCardItemPropsEqual
 );
 
+/**
+ * Mounts the interactive card body only once its slot approaches the viewport.
+ * The placeholder is identical on the server and during hydration, and an
+ * already-mounted card stays mounted so local focus and branch input survive
+ * scrolling.
+ */
+function RepositoryOverrideCardSlot(props: RepositoryOverrideCardItemProps) {
+  const key = repositoryIdKey(props.card.repositoryId);
+  const [mounted, setMounted] = useState(false);
+  const slotRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (mounted) return;
+    const slot = slotRef.current;
+    if (!slot) return;
+    if (typeof IntersectionObserver === 'undefined') {
+      setMounted(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      entries => {
+        if (entries.some(entry => entry.isIntersecting)) {
+          setMounted(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: REPOSITORY_OVERRIDE_CARD_OVERSCAN_MARGIN }
+    );
+    observer.observe(slot);
+    return () => observer.disconnect();
+  }, [mounted]);
+
+  if (!mounted) {
+    return (
+      <div
+        ref={slotRef}
+        className="rounded-lg"
+        style={{ minHeight: REPOSITORY_OVERRIDE_CARD_ESTIMATED_HEIGHT }}
+        data-repository-override-placeholder={key}
+        aria-hidden="true"
+      />
+    );
+  }
+
+  return (
+    <div ref={slotRef} data-repository-override-card={key}>
+      <RepositoryOverrideCardItem {...props} />
+    </div>
+  );
+}
+
 function areRepositoryOverrideCardItemPropsEqual(
   previous: RepositoryOverrideCardItemProps,
   next: RepositoryOverrideCardItemProps
@@ -491,6 +558,7 @@ function AddRepositoryOverridePicker({
   onClose: () => void;
 }) {
   const listRef = useRef<HTMLDivElement>(null);
+  const latestScrollTopRef = useRef(0);
   const [search, setSearch] = useState('');
   const [scrollTop, setScrollTop] = useState(0);
 
@@ -504,12 +572,26 @@ function AddRepositoryOverridePicker({
           ),
     [normalizedSearch, repositories]
   );
-  const windowRange = computeRepositoryPickerWindow(filteredRepositories.length, scrollTop);
-  const visibleRepositories = filteredRepositories.slice(windowRange.start, windowRange.end);
+  const repositoryCount = filteredRepositories.length;
+  const windowRange = useMemo(
+    () => computeRepositoryPickerWindow(repositoryCount, latestScrollTopRef.current),
+    // scrollTop changes whenever the mounted range moves.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [repositoryCount, scrollTop]
+  );
+  const visibleRepositories = useMemo(
+    () => filteredRepositories.slice(windowRange.start, windowRange.end),
+    [filteredRepositories, windowRange.start, windowRange.end]
+  );
+  const repositoryCountRef = useRef(repositoryCount);
+  repositoryCountRef.current = repositoryCount;
+  const windowRangeRef = useRef(windowRange);
+  windowRangeRef.current = windowRange;
 
   const handleSearchChange = useCallback((nextSearch: string) => {
     setSearch(nextSearch);
     setScrollTop(0);
+    latestScrollTopRef.current = 0;
     const list = listRef.current;
     if (list) list.scrollTop = 0;
   }, []);
@@ -517,7 +599,20 @@ function AddRepositoryOverridePicker({
   useEffect(() => {
     const list = listRef.current;
     if (!list) return;
-    const handleScroll = () => setScrollTop(list.scrollTop);
+    const handleScroll = () => {
+      const nextScrollTop = list.scrollTop;
+      latestScrollTopRef.current = nextScrollTop;
+      if (
+        !shouldUpdateRepositoryPickerScroll(
+          repositoryCountRef.current,
+          windowRangeRef.current,
+          nextScrollTop
+        )
+      ) {
+        return;
+      }
+      setScrollTop(nextScrollTop);
+    };
     list.addEventListener('scroll', handleScroll, { passive: true });
     return () => list.removeEventListener('scroll', handleScroll);
   }, []);

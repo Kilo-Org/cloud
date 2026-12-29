@@ -142,7 +142,7 @@ export type ProxyRouteDefinition<S extends InternalReadProxyKnownService, Body> 
   bodySchema: z.ZodType<Body>;
   invalidBodyMessage: string;
   /** Optional specific reason for a refused body, for the 400 message only; never echoes input. */
-  describeInvalidBody?: (value: unknown) => string | undefined;
+  describeInvalidBody?: (value: unknown, error: z.ZodError) => string | undefined;
   buildAuditMetadata(body: Body): Promise<RouteAuditMetadata>;
   /**
    * Resolves the backend closure (binding or isolate-cached STS secret) before atomic ledger
@@ -169,13 +169,16 @@ export type RouteRequest = {
   ): Promise<RouteExecutor | RouteConnectionRefusal>;
 };
 
+export type RouteParseResult =
+  | { ok: true; request: RouteRequest }
+  | { ok: false; invalidBodyMessage: string };
+
 export type ProxyRoute = {
   service: InternalReadProxyKnownService;
   operation: string;
   invalidBodyMessage: string;
-  describeInvalidBody?: (value: unknown) => string | undefined;
-  /** `null` when the body fails the route's schema. */
-  parse(value: unknown): RouteRequest | null;
+  /** Returns the validated request or the refusal message when the body fails the route's schema. */
+  parse(value: unknown): RouteParseResult;
 };
 
 function defineRoute<S extends InternalReadProxyKnownService, Body>(
@@ -185,17 +188,23 @@ function defineRoute<S extends InternalReadProxyKnownService, Body>(
     service: route.service,
     operation: route.operation,
     invalidBodyMessage: route.invalidBodyMessage,
-    ...(route.describeInvalidBody === undefined
-      ? {}
-      : { describeInvalidBody: route.describeInvalidBody }),
     parse(value) {
       const parsed = route.bodySchema.safeParse(value);
-      if (!parsed.success) return null;
+      if (!parsed.success) {
+        return {
+          ok: false,
+          invalidBodyMessage:
+            route.describeInvalidBody?.(value, parsed.error) ?? route.invalidBodyMessage,
+        };
+      }
       const body = parsed.data;
       return {
-        buildAuditMetadata: () => route.buildAuditMetadata(body),
-        connect: (env, deps, waitUntil, principal) =>
-          route.connect(env, deps, body, waitUntil, principal),
+        ok: true,
+        request: {
+          buildAuditMetadata: () => route.buildAuditMetadata(body),
+          connect: (env, deps, waitUntil, principal) =>
+            route.connect(env, deps, body, waitUntil, principal),
+        },
       };
     },
   };
@@ -219,26 +228,29 @@ function dbRoute<Body extends { sql: string }>(
     invalidBodyMessage,
     parse(value) {
       const parsed = bodySchema.safeParse(value);
-      if (!parsed.success) return null;
+      if (!parsed.success) return { ok: false, invalidBodyMessage };
       const body = parsed.data;
       let analyzed: AnalyzedSql | undefined;
       const getAnalyzed = (): AnalyzedSql => (analyzed ??= analyzeSingleStatementSql(body.sql));
       return {
-        async buildAuditMetadata() {
-          return {
-            sqlSha256: await sha256Hex(body.sql),
-            sqlLength: utf8ByteLength(body.sql),
-            sqlPreview: getAnalyzed().preview,
-          };
-        },
-        async connect(env, deps) {
-          const connectionString = env.DB_REPLICA?.connectionString;
-          if (!connectionString) return DB_REPLICA_UNAVAILABLE;
-          return async ({ hardDeadlineMs }) =>
-            await runWithOptions(deps, connectionString, body, {
-              hardDeadlineMs,
-              preNormalized: getAnalyzed().normalized,
-            });
+        ok: true,
+        request: {
+          async buildAuditMetadata() {
+            return {
+              sqlSha256: await sha256Hex(body.sql),
+              sqlLength: utf8ByteLength(body.sql),
+              sqlPreview: getAnalyzed().preview,
+            };
+          },
+          async connect(env, deps) {
+            const connectionString = env.DB_REPLICA?.connectionString;
+            if (!connectionString) return DB_REPLICA_UNAVAILABLE;
+            return async ({ hardDeadlineMs }) =>
+              await runWithOptions(deps, connectionString, body, {
+                hardDeadlineMs,
+                preNormalized: getAnalyzed().normalized,
+              });
+          },
         },
       };
     },

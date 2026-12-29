@@ -10,6 +10,10 @@ import type { ResumeAnchor, ResumeAttemptStep } from './resume-anchor';
 import type { SessionStatusIndicator as SessionStatusIndicatorType } from '@kilocode/cloud-agent-sdk';
 import type { LocalSession } from './local-sessions/local-session';
 import type { ComposerFocusRequest } from './useSessionComposerFocus';
+import {
+  cachedResumeAnchorForTranscript,
+  findAnchorElement,
+} from './assistant-ui/use-cloud-thread-scroll';
 
 Object.assign(globalThis, { React });
 
@@ -1163,6 +1167,170 @@ describe('CloudChatPage route-aware transcript phase', () => {
     expect(mockPlanResumeAttempt).toHaveBeenCalledTimes(1);
   });
 
+  it('reuses the resolved resume anchor across pagination-flag rerenders until grouping inputs change', () => {
+    mockAtParam = 'msg_1';
+    mockResumeAnchorForTranscript.mockReturnValue({ groupIndex: 0, selectorIds: ['msg_missing'] });
+    mockPlanResumeAttempt.mockReturnValue('wait');
+    mockAtomValues.fetchedSessionData = { kiloSessionId: 'ses_b', organizationId: null };
+    mockAtomValues.staticMessages = [anchorMessage('msg_1')];
+    mockAtomValues.hasOlderMessages = true;
+    mockAtomValues.isLoadingOlderMessages = true;
+    mockAtomValues.isLoading = false;
+    render();
+
+    expect(mockResumeAnchorForTranscript).toHaveBeenCalledTimes(1);
+    expect(mockPlanResumeAttempt).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      mockAtomValues.isLoadingOlderMessages = false;
+      mockAtomValues.hasOlderMessages = false;
+      root.render(createElement(CloudChatPage, { currentUserId: 'owner' }));
+    });
+
+    expect(mockPlanResumeAttempt).toHaveBeenCalledTimes(2);
+    expect(mockResumeAnchorForTranscript).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      mockAtomValues.staticMessages = [anchorMessage('msg_1')];
+      root.render(createElement(CloudChatPage, { currentUserId: 'owner' }));
+    });
+
+    expect(mockResumeAnchorForTranscript).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not regroup or rescan the DOM after the resume attempt completes', () => {
+    mockAtParam = 'msg_1';
+    mockResumeAnchorForTranscript.mockReturnValue({
+      groupIndex: 0,
+      selectorIds: ['msg_missing', 'msg_1'],
+    });
+    mockPlanResumeAttempt.mockReturnValue('scroll');
+    mockAtomValues.fetchedSessionData = { kiloSessionId: 'ses_b', organizationId: null };
+    mockAtomValues.staticMessages = [anchorMessage('msg_1')];
+    mockAtomValues.hasOlderMessages = true;
+    mockAtomValues.isLoadingOlderMessages = true;
+    mockAtomValues.isLoading = false;
+
+    const originalQuerySelectorAll = window.HTMLElement.prototype.querySelectorAll;
+    let messageIdScans = 0;
+    const querySpy = jest
+      .spyOn(window.HTMLElement.prototype, 'querySelectorAll')
+      .mockImplementation(function (this: HTMLElement, selector: string) {
+        if (selector === '[data-message-id]') messageIdScans += 1;
+        return originalQuerySelectorAll.call(this, selector);
+      });
+
+    try {
+      render();
+
+      expect(mockResumeAnchorForTranscript).toHaveBeenCalledTimes(1);
+      expect(messageIdScans).toBe(1);
+      expect(scrollContainer().scrollTop).toBe(300);
+
+      act(() => {
+        mockAtomValues.isLoadingOlderMessages = false;
+        mockAtomValues.hasOlderMessages = false;
+        root.render(createElement(CloudChatPage, { currentUserId: 'owner' }));
+      });
+
+      expect(mockResumeAnchorForTranscript).toHaveBeenCalledTimes(1);
+      expect(messageIdScans).toBe(1);
+    } finally {
+      querySpy.mockRestore();
+    }
+  });
+
+  it('scans [data-message-id] once and probes anchor candidates nearest-first', () => {
+    const firstA = { dataset: { messageId: 'msg_a' } };
+    const secondA = { dataset: { messageId: 'msg_a' } };
+    const b = { dataset: { messageId: 'msg_b' } };
+    const querySelectorAll = jest.fn(() => [firstA, secondA, b]);
+    const container = { querySelectorAll } as unknown as HTMLElement;
+
+    expect(findAnchorElement(container, ['msg_missing', 'msg_a', 'msg_b'])).toBe(firstA);
+    expect(querySelectorAll).toHaveBeenCalledTimes(1);
+    expect(querySelectorAll).toHaveBeenCalledWith('[data-message-id]');
+
+    expect(findAnchorElement(container, ['msg_b'])).toBe(b);
+    expect(querySelectorAll).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates the cached resume anchor when any grouping input changes', () => {
+    const staticMessages = [anchorMessage('msg_1')] as unknown as StoredMessage[];
+    const dynamicMessages = [anchorMessage('msg_2')] as unknown as StoredMessage[];
+    const preparationByMessageId = new Map();
+    const commitsAfterMessage = new Map();
+    mockResumeAnchorForTranscript.mockReturnValue({ groupIndex: 0, selectorIds: ['msg_1'] });
+
+    const first = cachedResumeAnchorForTranscript(
+      null,
+      staticMessages,
+      dynamicMessages,
+      preparationByMessageId,
+      commitsAfterMessage,
+      'msg_1'
+    );
+    expect(
+      cachedResumeAnchorForTranscript(
+        first,
+        staticMessages,
+        dynamicMessages,
+        preparationByMessageId,
+        commitsAfterMessage,
+        'msg_1'
+      )
+    ).toBe(first);
+    expect(mockResumeAnchorForTranscript).toHaveBeenCalledTimes(1);
+
+    const variants: (typeof first)[] = [
+      cachedResumeAnchorForTranscript(
+        first,
+        [...staticMessages],
+        dynamicMessages,
+        preparationByMessageId,
+        commitsAfterMessage,
+        'msg_1'
+      ),
+      cachedResumeAnchorForTranscript(
+        first,
+        staticMessages,
+        [...dynamicMessages],
+        preparationByMessageId,
+        commitsAfterMessage,
+        'msg_1'
+      ),
+      cachedResumeAnchorForTranscript(
+        first,
+        staticMessages,
+        dynamicMessages,
+        new Map(),
+        commitsAfterMessage,
+        'msg_1'
+      ),
+      cachedResumeAnchorForTranscript(
+        first,
+        staticMessages,
+        dynamicMessages,
+        preparationByMessageId,
+        new Map(),
+        'msg_1'
+      ),
+      cachedResumeAnchorForTranscript(
+        first,
+        staticMessages,
+        dynamicMessages,
+        preparationByMessageId,
+        commitsAfterMessage,
+        'msg_2'
+      ),
+    ];
+
+    for (const variant of variants) {
+      expect(variant).not.toBe(first);
+    }
+    expect(mockResumeAnchorForTranscript).toHaveBeenCalledTimes(6);
+  });
+
   it('waits for a resume-requested older page without regrouping or scanning while it loads', () => {
     mockAtParam = 'msg_target';
     mockAtomValues.fetchedSessionData = { kiloSessionId: 'ses_b', organizationId: null };
@@ -1275,11 +1443,10 @@ describe('CloudChatPage route-aware transcript phase', () => {
     expect(scroller.scrollTop).toBe(300);
   });
 
-  it('reuses the combined resume transcript until its source arrays or route reset changes', () => {
+  it('reuses the resolved resume anchor until its source arrays or route reset changes', () => {
     mockAtParam = 'msg_1';
     mockAtomValues.fetchedSessionData = { kiloSessionId: 'ses_b', organizationId: null };
-    const staticMessages = [anchorMessage('msg_1')];
-    mockAtomValues.staticMessages = staticMessages;
+    mockAtomValues.staticMessages = [anchorMessage('msg_1')];
     mockAtomValues.isLoading = false;
     mockPlanResumeAttempt.mockReturnValue('wait');
     render();
@@ -1290,28 +1457,28 @@ describe('CloudChatPage route-aware transcript phase', () => {
     mockAtomValues.hasOlderMessages = true;
     render();
 
-    expect(mockResumeAnchorForTranscript).toHaveBeenCalledTimes(2);
-    expect(mockResumeAnchorForTranscript.mock.calls[1][0]).toBe(firstCombined);
+    expect(mockResumeAnchorForTranscript).toHaveBeenCalledTimes(1);
+    expect(mockResumeAnchorForTranscript.mock.calls[0][0]).toBe(firstCombined);
 
     mockAtomValues.staticMessages = [anchorMessage('msg_1')];
     render();
 
-    expect(mockResumeAnchorForTranscript).toHaveBeenCalledTimes(3);
-    const secondCombined = mockResumeAnchorForTranscript.mock.calls[2][0];
+    expect(mockResumeAnchorForTranscript).toHaveBeenCalledTimes(2);
+    const secondCombined = mockResumeAnchorForTranscript.mock.calls[1][0];
     expect(secondCombined).not.toBe(firstCombined);
 
     mockAtomValues.dynamicMessages = [anchorMessage('msg_2')];
     render();
 
-    expect(mockResumeAnchorForTranscript).toHaveBeenCalledTimes(4);
-    const thirdCombined = mockResumeAnchorForTranscript.mock.calls[3][0];
+    expect(mockResumeAnchorForTranscript).toHaveBeenCalledTimes(3);
+    const thirdCombined = mockResumeAnchorForTranscript.mock.calls[2][0];
     expect(thirdCombined).not.toBe(secondCombined);
 
     mockAtParam = 'msg_2';
     render();
 
-    expect(mockResumeAnchorForTranscript).toHaveBeenCalledTimes(5);
-    expect(mockResumeAnchorForTranscript.mock.calls[4][0]).not.toBe(thirdCombined);
+    expect(mockResumeAnchorForTranscript).toHaveBeenCalledTimes(4);
+    expect(mockResumeAnchorForTranscript.mock.calls[3][0]).not.toBe(thirdCombined);
   });
 
   it.each(['scroll', 'follow-tail'] as const)(
@@ -1390,7 +1557,7 @@ describe('CloudChatPage route-aware transcript phase', () => {
 
       mockPlanResumeAttempt.mockReturnValue(completionStep);
       renderHarness(staticMessages, true);
-      expect(mockResumeAnchorForTranscript).toHaveBeenCalledTimes(2);
+      expect(mockResumeAnchorForTranscript).toHaveBeenCalledTimes(1);
 
       // The resume is done: fresh transcript arrays must not keep the previous
       // combined transcript (and rows trimmed from storage) reachable.

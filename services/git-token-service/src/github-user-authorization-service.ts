@@ -12,7 +12,7 @@ import {
   lockGitHubGrant,
   type GitHubIdentityPrecondition,
 } from '@kilocode/db/github-identity';
-import { and, eq, exists, getTableColumns, isNull, lte, or } from 'drizzle-orm';
+import { and, eq, exists, getTableColumns, isNull, lte, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { readBoundedJsonBody } from './lib/bounded-read.js';
 import { buildGitHubRepositoryApiUrl, resolveGitHubApiBaseUrl } from './lib/github-api-url.js';
@@ -50,6 +50,11 @@ import {
   createGitHubCommitSignerFromEnv,
   type KmsCommitSigner,
 } from './github-commit-signing-kms.js';
+import {
+  buildPersonalCommitSigningMembershipQuery,
+  logPersonalCommitSigningAllowlistUnavailable,
+} from './github-personal-commit-signing.js';
+import { resolveGitHubPersonalCommitSigningAllowlist } from '@kilocode/worker-utils/personal-commit-signing';
 
 export type GitAuthorConfig = {
   name: string;
@@ -131,6 +136,42 @@ function availableKiloAccount(db: Pick<WorkerDb, 'select'>, userId: string) {
       .from(kilocode_users)
       .where(and(eq(kilocode_users.id, userId), availableAccountCondition()))
   );
+}
+
+function personalCommitSigningAllowlistForUser(
+  env: GitHubUserAuthorizationEnv,
+  kiloUserId: string
+) {
+  return resolveGitHubPersonalCommitSigningAllowlist({
+    enabledUserIds: env.GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS,
+    enabledOrganizationIds: env.GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS,
+    kiloUserId,
+  });
+}
+
+function personalCommitSigningMembershipExists(
+  db: Pick<WorkerDb, 'select'>,
+  kiloUserId: string,
+  organizationIds: readonly string[]
+) {
+  return exists(buildPersonalCommitSigningMembershipQuery(db, kiloUserId, organizationIds));
+}
+
+function personalCommitSigningMembershipSelection(
+  db: Pick<WorkerDb, 'select'>,
+  kiloUserId: string,
+  organizationIds: readonly string[],
+  guarded: boolean
+) {
+  const membership = personalCommitSigningMembershipExists(db, kiloUserId, organizationIds);
+  if (!guarded) return membership.as('personal_commit_signing_member');
+  return sql<boolean>`case when ${user_github_app_tokens.signing_public_key} is not null
+    and (${user_github_app_tokens.signing_key_encrypted} is not null
+      or ${user_github_app_tokens.signing_key_kms_key_arn} is not null)
+    and ${user_github_app_tokens.signing_key_version} > 0
+    and ${user_github_app_tokens.connection_generation} is not null
+    then ${membership}
+    else false end`.as('personal_commit_signing_member');
 }
 
 export type GitHubRepoPushPermissionProbeResult =
@@ -308,9 +349,27 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       return { selected: false, reason: 'insufficient_user_access' };
     }
     const [owner, repo] = repoParts as [string, string];
+    const allowlist = personalCommitSigningAllowlistForUser(this.env, params.userId);
+    const membershipOrganizationIds =
+      params.allowCommitSigning === true && allowlist.decision === 'organization_membership'
+        ? allowlist.organizationIds
+        : undefined;
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString, { statement_timeout: 10_000 });
+    const authorizationSelection = {
+      ...getTableColumns(user_github_app_tokens),
+      ...(membershipOrganizationIds === undefined
+        ? {}
+        : {
+            personalCommitSigningMember: personalCommitSigningMembershipSelection(
+              db,
+              params.userId,
+              membershipOrganizationIds,
+              true
+            ),
+          }),
+    };
     let [authorization] = await db
-      .select()
+      .select(authorizationSelection)
       .from(user_github_app_tokens)
       .where(
         and(
@@ -344,7 +403,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
           return { selected: false, reason: 'refresh_failed' };
         }
         const [reloaded] = await db
-          .select()
+          .select(authorizationSelection)
           .from(user_github_app_tokens)
           .where(
             and(
@@ -486,8 +545,11 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
           );
       }
       const email = `${authorization.github_user_id}+${authorization.github_login}@users.noreply.github.com`;
-      // The row conditions are cheap and go first, so an account without a
-      // stored key never reads organization membership.
+      const membershipAllowsSigning =
+        allowlist.decision === 'enabled' ||
+        (allowlist.decision === 'organization_membership' &&
+          (authorization as { personalCommitSigningMember?: boolean })
+            .personalCommitSigningMember === true);
       let gitSigning: GitHubCommitSigningGrant | undefined;
       if (
         params.allowCommitSigning === true &&
@@ -496,7 +558,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
           authorization.signing_key_kms_key_arn !== null) &&
         authorization.signing_key_version > 0 &&
         authorization.connection_generation !== null &&
-        (await this.personalCommitSigningEnabledFor(params.userId, db))
+        membershipAllowsSigning
       ) {
         gitSigning = {
           authorizationId: authorization.id,
@@ -560,28 +622,65 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       return { ok: false, reason };
     };
 
+    const allowlist = personalCommitSigningAllowlistForUser(this.env, params.kiloUserId);
+    if (allowlist.decision === 'disabled') {
+      return deny('feature_disabled');
+    }
+    const membershipOrganizationIds =
+      allowlist.decision === 'organization_membership' ? allowlist.organizationIds : undefined;
+
     // The rollout check and the row read share one connection when the Worker
     // has one. A missing binding still fails closed: the allowlist refuses an
     // organization check it cannot run, and an enabled user then fails on the
     // read below.
     const db = this.env.HYPERDRIVE ? this.getDatabase() : undefined;
-    if (!(await this.personalCommitSigningEnabledFor(params.kiloUserId, db))) {
+    if (membershipOrganizationIds !== undefined && db === undefined) {
+      logPersonalCommitSigningAllowlistUnavailable('database_not_configured');
       return deny('feature_disabled');
     }
 
     const database = db ?? this.getDatabase();
-    const [authorization] = await database
-      .select()
-      .from(user_github_app_tokens)
-      .where(
-        and(
-          eq(user_github_app_tokens.kilo_user_id, params.kiloUserId),
-          eq(user_github_app_tokens.github_app_type, 'standard'),
-          availableKiloAccount(database, params.kiloUserId)
+    const authorizationSelection = {
+      ...getTableColumns(user_github_app_tokens),
+      ...(membershipOrganizationIds === undefined
+        ? {}
+        : {
+            personalCommitSigningMember: personalCommitSigningMembershipSelection(
+              database,
+              params.kiloUserId,
+              membershipOrganizationIds,
+              false
+            ),
+          }),
+    };
+    let authorization: typeof user_github_app_tokens.$inferSelect | undefined;
+    try {
+      [authorization] = await database
+        .select(authorizationSelection)
+        .from(user_github_app_tokens)
+        .where(
+          and(
+            eq(user_github_app_tokens.kilo_user_id, params.kiloUserId),
+            eq(user_github_app_tokens.github_app_type, 'standard'),
+            availableKiloAccount(database, params.kiloUserId)
+          )
         )
-      )
-      .limit(1);
+        .limit(1);
+    } catch (error) {
+      if (membershipOrganizationIds !== undefined) {
+        logPersonalCommitSigningAllowlistUnavailable('membership_lookup_failed');
+        return deny('feature_disabled');
+      }
+      throw error;
+    }
     if (!authorization) return deny('not_connected');
+    if (
+      membershipOrganizationIds !== undefined &&
+      (authorization as { personalCommitSigningMember?: boolean }).personalCommitSigningMember !==
+        true
+    ) {
+      return deny('feature_disabled');
+    }
     if (
       authorization.revoked_at !== null ||
       isExpiredProvidedToken(authorization.credential_source, authorization.access_token_expires_at)

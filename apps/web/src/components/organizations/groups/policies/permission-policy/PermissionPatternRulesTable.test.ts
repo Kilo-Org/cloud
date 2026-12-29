@@ -91,8 +91,34 @@ jest.mock('@/components/ui/dropdown-menu', () => {
       'button',
       {
         type: 'button',
+        role: 'menuitemradio',
         'data-dropdown-radio-item': value,
         onClick: () => onValueChange(value ?? ''),
+      },
+      children
+    );
+  }
+  function DropdownMenuContent({
+    children,
+    id,
+    'aria-labelledby': ariaLabelledBy,
+    'data-os-menu-content': osMenuContent,
+    className,
+  }: {
+    children?: React.ReactNode;
+    id?: string;
+    'aria-labelledby'?: string;
+    'data-os-menu-content'?: string;
+    className?: string;
+  }) {
+    return createElement(
+      'div',
+      {
+        id,
+        role: 'menu',
+        'aria-labelledby': ariaLabelledBy,
+        'data-os-menu-content': osMenuContent,
+        className,
       },
       children
     );
@@ -100,7 +126,7 @@ jest.mock('@/components/ui/dropdown-menu', () => {
   return {
     DropdownMenu,
     DropdownMenuTrigger: PassThrough,
-    DropdownMenuContent: PassThrough,
+    DropdownMenuContent,
     DropdownMenuRadioGroup,
     DropdownMenuRadioItem,
   };
@@ -281,6 +307,7 @@ function installDom() {
   return {
     document,
     container: container as HTMLElement,
+    HTMLElement: window.HTMLElement,
     frames,
     layoutReads: () => layoutReads,
     resetLayoutReads: () => {
@@ -901,6 +928,8 @@ describe('PermissionPatternRulesTable', () => {
     );
     expect(trigger.getAttribute('aria-haspopup')).toBe('menu');
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(trigger.getAttribute('aria-controls')).toBeNull();
+    expect(trigger.id).not.toBe('');
     trigger.getBoundingClientRect = () => makeRect(120, 34, 32, 30);
     act(() => {
       trigger.dispatchEvent(new Event('click', { bubbles: true }));
@@ -910,6 +939,11 @@ describe('PermissionPatternRulesTable', () => {
     const menus = dom.container.querySelectorAll('[data-dropdown-menu]');
     expect(menus).toHaveLength(1);
     expect(menus[0]?.getAttribute('data-open')).toBe('true');
+    const content = dom.container.querySelector<HTMLElement>('[data-os-menu-content]');
+    if (!content) throw new Error('OS menu content missing');
+    expect(trigger.getAttribute('aria-controls')).toBe(content.id);
+    expect(content.id).not.toBe('');
+    expect(content.getAttribute('aria-labelledby')).toBe(trigger.id);
     expect(dom.container.querySelectorAll('[data-tooltip-provider]')).toHaveLength(1);
     const anchor = dom.container.querySelector<HTMLElement>('[data-os-menu-anchor]');
     if (!anchor) throw new Error('OS menu anchor missing');
@@ -919,6 +953,56 @@ describe('PermissionPatternRulesTable', () => {
     expect(anchor.style.height).toBe('30px');
   });
 
+  it('opens the shared OS menu from the real button keyboard handlers', () => {
+    const dom = mountTable();
+    const trigger = byLabel<HTMLButtonElement>(
+      dom.container,
+      'Operating system for pattern 1 for Test: All OS'
+    );
+    trigger.getBoundingClientRect = () => makeRect(0, 0, 32, 30);
+    const openMenu = () => {
+      expect(dom.container.querySelectorAll('[data-dropdown-menu]')).toHaveLength(1);
+    };
+    const closeMenu = () => {
+      act(() => {
+        dom.container
+          .querySelector('[data-dropdown-radio-item="all"]')
+          ?.dispatchEvent(new Event('click', { bubbles: true }));
+      });
+      expect(dom.container.querySelectorAll('[data-dropdown-menu]')).toHaveLength(0);
+    };
+    const pressKey = (key: string) => {
+      const event = new Event('keydown', { bubbles: true });
+      Object.defineProperty(event, 'key', { value: key });
+      act(() => {
+        trigger.dispatchEvent(event);
+      });
+    };
+
+    for (const key of ['ArrowDown', 'Enter', ' ']) {
+      pressKey(key);
+      openMenu();
+      expect(trigger.getAttribute('aria-controls')).not.toBeNull();
+      closeMenu();
+    }
+
+    const originalFocus = dom.HTMLElement.prototype.focus;
+    const focused: Element[] = [];
+    dom.HTMLElement.prototype.focus = function recordFocus(this: HTMLElement) {
+      focused.push(this);
+    };
+    try {
+      pressKey('ArrowUp');
+      openMenu();
+      const items = Array.from(
+        dom.container.querySelectorAll<HTMLElement>('[role="menuitemradio"]')
+      );
+      expect(focused.at(-1)).toBe(items.at(-1));
+    } finally {
+      dom.HTMLElement.prototype.focus = originalFocus;
+    }
+  });
+
   it('moves scope through the shared OS menu only when changed and restores focus', () => {
     const onMoveScope = jest.fn();
     const dom = mountTable(undefined, undefined, { onMoveScope });
@@ -926,7 +1010,9 @@ describe('PermissionPatternRulesTable', () => {
       dom.container,
       'Operating system for pattern 2 for Test: All OS'
     );
-    const focus = jest.fn();
+    const focus = jest.fn(() => {
+      expect(dom.container.querySelectorAll('[data-dropdown-menu]')).toHaveLength(0);
+    });
     (trigger as unknown as Record<string, unknown>).focus = focus;
     trigger.getBoundingClientRect = () => makeRect(40, 60, 32, 30);
     const click = (element: Element) => {
@@ -956,6 +1042,7 @@ describe('PermissionPatternRulesTable', () => {
     expect(toIndex).toBe(0);
     expect(dom.container.querySelectorAll('[data-dropdown-menu]')).toHaveLength(0);
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(trigger.getAttribute('aria-controls')).toBeNull();
     expect(focus).toHaveBeenCalledTimes(2);
   });
 
@@ -979,6 +1066,14 @@ describe('PermissionPatternRulesTable', () => {
     };
 
     openMenu();
+    const menuContent = dom.container.querySelector('[data-os-menu-content]');
+    const anchor = dom.container.querySelector('[data-os-menu-anchor]');
+    if (!menuContent || !anchor) throw new Error('OS menu content missing');
+    act(() => {
+      menuContent.dispatchEvent(new Event('scroll', { bubbles: true }));
+      anchor.dispatchEvent(new Event('scroll', { bubbles: true }));
+    });
+    expect(dom.container.querySelectorAll('[data-dropdown-menu]')).toHaveLength(1);
     act(() => {
       view.dispatchEvent(new Event('scroll'));
     });

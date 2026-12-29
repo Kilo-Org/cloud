@@ -43,6 +43,7 @@ import {
 import type { Thread } from 'chat';
 import { GitHubRuntimeAuthorizationError } from '@/lib/integrations/github/runtime-authorization';
 import { ExecutionCallbackPayloadSchema as SharedExecutionCallbackPayloadSchema } from '@kilocode/worker-utils/cloud-agent-failure';
+import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 
 const MAX_CALLBACK_TEXT_LENGTH = 12_000;
 const ExecutionCallbackPayloadSchema = SharedExecutionCallbackPayloadSchema.extend({
@@ -991,21 +992,37 @@ export async function POST(
           });
           return;
         }
+        const sanitizedError = sanitizeErrorForTelemetry(error, [
+          payload.recentActivity ?? '',
+          payload.lastAssistantMessageText ?? '',
+        ]);
+        const errorCode =
+          'code' in sanitizedError && typeof sanitizedError.code === 'string'
+            ? sanitizedError.code
+            : undefined;
         console.error('[BotSessionCallback] Deferred callback processing failed', {
           botRequestId,
+          errorName: sanitizedError.name,
+          errorCode,
+          errorMessage: truncate(sanitizedError.message, 1_000),
         });
-        captureException(new Error('Deferred Cloud Agent callback processing failed.'), {
-          tags: { source: 'bot-session-callback-api' },
-          extra: {
-            botRequestId,
-            payload: {
-              status: payload.status,
-              cloudAgentSessionId: callbackSessionId,
-              executionId: payload.executionId,
-              hasLastAssistantMessageText: Boolean(getFinalMessageFromCallbackPayload(payload)),
+        captureException(
+          new Error('Deferred Cloud Agent callback processing failed.', {
+            cause: sanitizedError,
+          }),
+          {
+            tags: { source: 'bot-session-callback-api' },
+            extra: {
+              botRequestId,
+              payload: {
+                status: payload.status,
+                cloudAgentSessionId: callbackSessionId,
+                executionId: payload.executionId,
+                hasLastAssistantMessageText: Boolean(getFinalMessageFromCallbackPayload(payload)),
+              },
             },
-          },
-        });
+          }
+        );
       }
     });
 

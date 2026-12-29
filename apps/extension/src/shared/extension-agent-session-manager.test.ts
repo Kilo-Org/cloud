@@ -882,12 +882,16 @@ describe('createExtensionAgentSessionManager', () => {
       }
     });
 
-    it('throws on non-ok response', async () => {
+    it('throws on non-ok response preserving the HTTP status', async () => {
       const { restore } = withFakeFetch(Response.json({ error: 'bad' }, { status: 401 }));
       try {
         const opts = makeDefaultOptions();
         createExtensionAgentSessionManager(opts);
-        await expect(capturedConfig!.getTicket(CLOUD_AGENT_ID as never)).rejects.toThrow('bad');
+        await expect(capturedConfig!.getTicket(CLOUD_AGENT_ID as never)).rejects.toMatchObject({
+          message: 'bad',
+          name: 'StreamTicketHttpError',
+          status: 401,
+        });
       } finally {
         restore();
       }

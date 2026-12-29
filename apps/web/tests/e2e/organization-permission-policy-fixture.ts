@@ -19,7 +19,6 @@ import {
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { encode } from 'next-auth/jwt';
 
 function loopbackUrl(value: string | undefined, protocols: readonly string[]) {
   const url = URL.parse(value ?? '');
@@ -223,25 +222,6 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
         }
       });
       return policyId;
-    },
-    async browserSessionCookie(kiloUserId: string) {
-      const user = await db.query.kilocode_users.findFirst({
-        where: eq(kilocode_users.id, kiloUserId),
-      });
-      if (!user) throw new Error('Fixture user not found');
-      const secret = process.env.NEXTAUTH_SECRET;
-      if (!secret) throw new Error('NEXTAUTH_SECRET is required');
-      const token = await encode({
-        secret,
-        token: {
-          sub: user.id,
-          kiloUserId: user.id,
-          webSessionPepper: user.web_session_pepper,
-          authProvider: 'fake-login',
-          authenticatedAt: Math.floor(Date.now() / 1000),
-        },
-      });
-      return `next-auth.session-token=${token}`;
     },
     async readNamedPolicies() {
       const [policies, defaultLinks, groupLinks] = await Promise.all([

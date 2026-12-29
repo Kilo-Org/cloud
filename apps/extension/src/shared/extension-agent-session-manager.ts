@@ -1,13 +1,10 @@
 /* eslint-disable max-lines -- factory function assembles all SDK callbacks; splitting would scatter related transport logic across files */
 import type { createTRPCClient } from '@trpc/client';
-import { z } from 'zod';
 import {
-  buildStreamTicketRequestBody,
-  CLOUD_AGENT_STREAM_TICKET_PATH,
   createBrowserLifecycleHooks,
   createSessionManager,
-  parseStreamTicketResponse,
-  readStreamTicketRefusalMessage,
+  fetchSessionWithNotFoundRetry,
+  requestCloudAgentStreamTicket,
 } from '@kilocode/cloud-agent-sdk';
 import { sessionSnapshotPageOutcomeFromMessagesPage } from '@kilocode/cloud-agent-sdk/snapshot-page';
 import type {
@@ -29,10 +26,11 @@ import { EXTENSION_UTS_SCOPES } from './uts-scopes';
 import { rememberToolImage } from './agent-tool-images';
 import { getCloudAgentWsUrl } from './cloud-agent-config';
 
-/** Flat 1s cadence — same budget as the session-detail route's spawned retry. */
-const FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS = 1000;
-/** Match the mobile `SPAWNED_NOT_FOUND_MAX_ATTEMPTS` for NOT_FOUND retry parity. */
-const SPAWNED_NOT_FOUND_MAX_ATTEMPTS = 8;
+export {
+  fetchSessionWithNotFoundRetry,
+  readFetchSessionErrorCode,
+} from '@kilocode/cloud-agent-sdk';
+
 /**
  * Initial and maximum delay for the snapshot history and liveness polling
  * loops. Delays double per attempt up to the cap so a long-running or idle
@@ -125,75 +123,8 @@ function evictCacheEntries<Value>(
   }
 }
 
-const stringSchema = z.string();
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return value instanceof Object;
-}
-
-function asString(value: unknown): string | undefined {
-  const result = stringSchema.safeParse(value);
-  return result.success ? result.data : undefined;
-}
-
-/**
- * Walk tRPC error shapes for a code string.
- * Extension-owned copy; mirrors `readFetchSessionErrorCode` from the mobile
- * session-manager so the extension has no dependency on mobile internals.
- */
-export function readFetchSessionErrorCode(error: unknown): string | undefined {
-  if (!isObject(error)) {
-    return undefined;
-  }
-  const { data } = error;
-  if (isObject(data)) {
-    const code = asString(data['code']);
-    if (code !== undefined) {
-      return code;
-    }
-  }
-  const { shape } = error;
-  if (isObject(shape)) {
-    const shapeData = shape['data'];
-    if (isObject(shapeData)) {
-      const code = asString(shapeData['code']);
-      if (code !== undefined) {
-        return code;
-      }
-    }
-  }
-  return asString(error['code']);
-}
-
 type SessionWithRuntimeState =
   inferRouterOutputs<MobileRouter>['cliSessionsV2']['getWithRuntimeState'];
-
-export async function fetchSessionWithNotFoundRetry(
-  kiloSessionId: KiloSessionId,
-  options: {
-    query: (id: KiloSessionId) => Promise<SessionWithRuntimeState>;
-    sleep?: (ms: number) => Promise<void>;
-  }
-): Promise<SessionWithRuntimeState> {
-  const sleep = options.sleep ?? defaultFetchSessionSleep;
-  let attempt = 0;
-  for (;;) {
-    try {
-      // eslint-disable-next-line no-await-in-loop -- intentional sequential retry loop
-      return await options.query(kiloSessionId);
-    } catch (error) {
-      if (
-        readFetchSessionErrorCode(error) !== 'NOT_FOUND' ||
-        attempt >= SPAWNED_NOT_FOUND_MAX_ATTEMPTS
-      ) {
-        throw error;
-      }
-      attempt += 1;
-      // eslint-disable-next-line no-await-in-loop -- intentional sequential retry delay
-      await sleep(FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS);
-    }
-  }
-}
 
 async function defaultFetchSessionSleep(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal === undefined) {
@@ -1048,30 +979,11 @@ class ExtensionSessionLookup {
 
   async getTicket(sessionId: CloudAgentSessionId): Promise<{ ticket: string; expiresAt: number }> {
     const token = await this.getToken(EXTENSION_UTS_SCOPES.cloudAgentRead);
-    const response = await fetch(`${this.apiBaseUrl}${CLOUD_AGENT_STREAM_TICKET_PATH}`, {
-      body: JSON.stringify(
-        buildStreamTicketRequestBody(sessionId, this.organizationId ?? undefined)
-      ),
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token === undefined || token === '' ? {} : { Authorization: `Bearer ${token}` }),
-      },
-      method: 'POST',
+    return requestCloudAgentStreamTicket(sessionId, {
+      baseUrl: this.apiBaseUrl,
+      ...(this.organizationId === null ? {} : { organizationId: this.organizationId }),
+      token,
     });
-    if (!response.ok) {
-      throw new Error(
-        (await readStreamTicketRefusalMessage(response)) ?? 'Failed to get stream ticket'
-      );
-    }
-    const parsed = parseStreamTicketResponse(await response.json());
-    if (!parsed.ok) {
-      throw new Error(
-        parsed.reason === 'ticket'
-          ? 'Missing ticket in stream-ticket response'
-          : 'Missing expiresAt in stream-ticket response'
-      );
-    }
-    return { expiresAt: parsed.expiresAt, ticket: parsed.ticket };
   }
 
   async initiate(input: Parameters<SessionManagerConfig['initiate']>[0]): Promise<void> {
@@ -1148,7 +1060,7 @@ interface CreateExtensionAgentSessionManagerOptions {
  * prepare / initiate / fetchSession patterns into extension-owned code with:
  * - injected `trpcClient`, `organizationId`, `getToken`, and `apiBaseUrl`
  * - `createBrowserLifecycleHooks` for extension-side panel lifecycle
- * - extension-owned `readFetchSessionErrorCode` and NOT_FOUND retry
+ * - shared `readFetchSessionErrorCode` and NOT_FOUND retry from the SDK
  * - extension-owned page-adapter for paged snapshots
  */
 export function createExtensionAgentSessionManager({

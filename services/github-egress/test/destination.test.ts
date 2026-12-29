@@ -136,6 +136,9 @@ describe('createDestinationResolver', () => {
     clock = 99;
     await expect(resolver.resolve('Api.GitHub.Com')).resolves.toBe('2606:50c0::153');
     expect(calls).toBe(1);
+    clock = 100;
+    await expect(resolver.resolve('api.github.com')).resolves.toBe('2606:50c0::154');
+    expect(calls).toBe(2);
   });
 
   it('refreshes an expired entry and never falls back to it when the refresh is denied', async () => {
@@ -255,26 +258,32 @@ describe('createDestinationResolver', () => {
     const second = Promise.withResolvers<readonly LookupAddress[]>();
     const lookup: DestinationLookup = () => {
       calls += 1;
-      return calls === 1 ? first.promise : second.promise;
+      if (calls === 1) return Promise.resolve([{ address: '2606:50c0::152', family: 6 }]);
+      if (calls === 2) return first.promise;
+      if (calls === 3) return Promise.resolve([{ address: '2606:50c0::153', family: 6 }]);
+      if (calls === 4) return second.promise;
+      throw new Error('unexpected lookup');
     };
     const resolver = createDestinationResolver(lookup, { now: () => 0 });
 
+    await expect(resolver.resolve('cached.github.com')).resolves.toBe('2606:50c0::152');
     const stale = resolver.resolve('api.github.com');
     resolver.invalidate();
+    await expect(resolver.resolve('cached.github.com')).resolves.toBe('2606:50c0::153');
     const fresh = resolver.resolve('api.github.com');
-    expect(calls).toBe(2);
+    expect(calls).toBe(4);
     first.resolve([{ address: '2606:50c0::153', family: 6 }]);
     await expect(stale).resolves.toBe('2606:50c0::153');
     const coalesced = resolver.resolve('api.github.com');
     expect(coalesced).toBe(fresh);
-    expect(calls).toBe(2);
+    expect(calls).toBe(4);
     second.resolve([{ address: '2606:50c0::154', family: 6 }]);
     await expect(Promise.all([fresh, coalesced])).resolves.toEqual([
       '2606:50c0::154',
       '2606:50c0::154',
     ]);
     await expect(resolver.resolve('api.github.com')).resolves.toBe('2606:50c0::154');
-    expect(calls).toBe(2);
+    expect(calls).toBe(4);
   });
 
   it('drops a host cache and in-flight lookup without letting the stale lookup repopulate it', async () => {
@@ -284,29 +293,33 @@ describe('createDestinationResolver', () => {
       Promise.withResolvers<readonly LookupAddress[]>(),
     ];
     const lookup: DestinationLookup = () => {
-      const gate = gates[calls];
       calls += 1;
+      if (calls === 1) return Promise.resolve([{ address: '2606:50c0::151', family: 6 }]);
+      const gate = gates[calls - 2];
       if (gate === undefined) throw new Error('unexpected lookup');
       return gate.promise;
     };
     const resolver = createDestinationResolver(lookup, { now: () => 0 });
 
+    await expect(resolver.resolve('api.github.com')).resolves.toBe('2606:50c0::151');
+    resolver.invalidate('API.GITHUB.COM');
     const stale = resolver.resolve('api.github.com');
+    expect(calls).toBe(2);
     resolver.invalidate('API.GITHUB.COM');
     const fresh = resolver.resolve('api.github.com');
-    expect(calls).toBe(2);
+    expect(calls).toBe(3);
     gates[0].resolve([{ address: '2606:50c0::153', family: 6 }]);
     await expect(stale).resolves.toBe('2606:50c0::153');
     // The stale settlement must neither cache its address nor remove the newer in-flight lookup.
     const coalesced = resolver.resolve('api.github.com');
-    expect(calls).toBe(2);
+    expect(calls).toBe(3);
     gates[1].resolve([{ address: '2606:50c0::154', family: 6 }]);
     await expect(Promise.all([fresh, coalesced])).resolves.toEqual([
       '2606:50c0::154',
       '2606:50c0::154',
     ]);
     await expect(resolver.resolve('api.github.com')).resolves.toBe('2606:50c0::154');
-    expect(calls).toBe(2);
+    expect(calls).toBe(3);
   });
 
   it('invalidates a cached host only for a matching address and leaves in-flight work running', async () => {

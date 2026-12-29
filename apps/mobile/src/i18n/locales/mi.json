@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Momotu a Bitbucket?",
       "disconnectMessage": "Ka whakamutu a Kilo i te arotake i ngā tono kume Bitbucket mō tēnei rōpū. Ka taea e koe te hono anō i ngā wā katoa.",
       "disconnectFailed": "Kāore i taea te momotu i a Bitbucket. Whakamātau anō."
+    },
+    "compute": {
+      "title": "Te rorohiko arotake",
+      "description": "Kōwhiria te mīhini ka whakahaerehia ai ia arotake waehere. Ka whakamahi te taunoa a Kilo i te rorohiko arotake motuhake.",
+      "defaultOption": "Te rorohiko taunoa a Kilo",
+      "emptyTitle": "Kāore he kōwhiringa rorohiko arotake",
+      "emptyDescription": "Kāore he tuku rorohiko arotake e wātea ana mō tēnei rōpū i tēnei wā.",
+      "selectionDisabled": "Kāore te kōwhiringa rorohiko i whakahohea mō tēnei rōpū.",
+      "noLongerOffered": "Kāore tēnei tohanga rorohiko i te tukua anō.",
+      "kiloHostedUnavailable": "Kāore e wātea ana ngā rahi ipu a Kilo mō ngā arotake waehere. Kōwhiria te taunoa a Kilo, tētahi tohanga BYOC rānei.",
+      "unsupportedProvider": "Kāore tēnei kaiwhakarato rorohiko e wātea ana mō ngā arotake waehere. Kōwhiria te taunoa a Kilo, tētahi tohanga BYOC e tautokohia ana rānei.",
+      "savedUnavailableNotice": "Kāore e wātea ana te tohanga rorohiko kua penapenatia: {{reason}} Kōwhiria te taunoa a Kilo, tētahi atu kōwhiringa rānei hei whakawhiti.",
+      "capacity": "{{vcpus}} vCPU mariko · {{memory}} GiB o te mahara",
+      "containerCapacity": "{{vcpus}} vCPU mariko / {{memory}} GiB o te mahara",
+      "provider": {
+        "awsEc2": "Te rorohiko AWS EC2",
+        "cloudflareContainers": "Ngā ipu Cloudflare"
+      }
     }
   },
   "securityAgent": {

@@ -9,6 +9,7 @@ import {
   type PersonalReviewPlatform,
   type RepositoryModelOverrideInput,
 } from '@kilocode/app-shared/code-review';
+import { type SandboxAllocation } from '@kilocode/app-shared/cloud-agent';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
 import { parseOrganizationScope } from '@/lib/cloud-agent-scope';
@@ -120,18 +121,19 @@ type OrgReviewConfig = RouterOutputs['organizations']['reviewAgent']['getReviewC
 // personal GitHub/GitLab ids are numeric, while org Bitbucket ids are UUID
 // strings. Every other field is shared. The optimistic cache writes keep a
 // single mixed `(number | string)[]` selection (and mixed-id model overrides)
-// for both scopes, so derive the union from the router outputs and widen just
-// those two fields to the form the cache already uses.
-type ReviewConfigIdFields = {
+// for both scopes, and apply the full org-capable `ConfigPatch` (including
+// `sandboxAllocation`) to both cache variants, so derive the union from the
+// router outputs and widen those fields to the form the cache already uses.
+type ReviewConfigCacheFields = {
   selectedRepositoryIds: (number | string)[];
   repositoryModelOverrides: RepositoryModelOverrideInput[];
+  actionRequired: CodeReviewActionRequiredState | null;
+  sandboxAllocation: SandboxAllocation | null;
 };
 
 export type ReviewConfigData =
-  | (Omit<PersonalReviewConfig, keyof ReviewConfigIdFields | 'actionRequired'> &
-      ReviewConfigIdFields & { actionRequired: CodeReviewActionRequiredState | null })
-  | (Omit<OrgReviewConfig, keyof ReviewConfigIdFields | 'actionRequired'> &
-      ReviewConfigIdFields & { actionRequired: CodeReviewActionRequiredState | null });
+  | (Omit<PersonalReviewConfig, keyof ReviewConfigCacheFields> & ReviewConfigCacheFields)
+  | (Omit<OrgReviewConfig, keyof ReviewConfigCacheFields> & ReviewConfigCacheFields);
 
 /** The council config a `getReviewConfig` read returns (organizations only). */
 export type CouncilConfig = NonNullable<OrgReviewConfig['council']>;
@@ -145,4 +147,5 @@ export type ConfigPatch = CodeReviewConfigPatch &
   Partial<{
     council: CouncilConfig | null;
     councilEnabledRepositoryIds: (number | string)[];
+    sandboxAllocation: SandboxAllocation | null;
   }>;

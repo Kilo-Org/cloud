@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Ma ka gooyaa Bitbucket?",
       "disconnectMessage": "Kilo waxay joojin doontaa dib-u-eegista codsiyada pull ee Bitbucket ee ururkan. Waad mar kale ku xiriiri kartaa wakhti kasta.",
       "disconnectFailed": "Lama ka gooyn karin Bitbucket. Mar kale isku day."
+    },
+    "compute": {
+      "title": "Xisaabinta dib-u-eegista",
+      "description": "Dooro mashiinka uu ku shaqeeyo dib-u-eegista koodhka kasta. Kan caadiga ah ee Kilo wuxuu isticmaalaa xisaabinta dib-u-eegista ee gaarka ah.",
+      "defaultOption": "Xisaabinta caadiga ah ee Kilo",
+      "emptyTitle": "Ma jiraan ikhtiyaarro xisaabin oo dib-u-eegis ah",
+      "emptyDescription": "Ururkan hadda wax bixin ah oo xisaabinta dib-u-eegista ah oo la heli karo ma hayo.",
+      "selectionDisabled": "Doorashada xisaabinta ururkan looma hawlgelin.",
+      "noLongerOffered": "Qaybintan xisaabinta mar dambe lama bixiyo.",
+      "kiloHostedUnavailable": "Cabirrada konteenarka ee uu Kilo martigeliyay dib-u-eegista koodhka looma heli karo. Dooro kan caadiga ah ee Kilo ama qaybinta BYOC ah.",
+      "unsupportedProvider": "Bixiyahan xisaabinta dib-u-eegista koodhka looma heli karo. Dooro kan caadiga ah ee Kilo ama qaybinta BYOC ah oo la taageero.",
+      "savedUnavailableNotice": "Qaybinta xisaabinta ee la kaydiyay lama heli karo: {{reason}} Dooro kan caadiga ah ee Kilo ama ikhtiyaar kale si aad u beddesho.",
+      "capacity": "{{vcpus}} vCPU · {{memory}} GiB oo RAM ah",
+      "containerCapacity": "{{vcpus}} vCPU / {{memory}} GiB oo RAM ah",
+      "provider": {
+        "awsEc2": "Xisaabinta AWS EC2",
+        "cloudflareContainers": "Konteenarrada Cloudflare"
+      }
     }
   },
   "securityAgent": {

@@ -1120,6 +1120,24 @@
       "disconnectTitle": "断开 Bitbucket？",
       "disconnectMessage": "Kilo 将停止为此组织审查 Bitbucket 拉取请求。你可以随时再次连接。",
       "disconnectFailed": "无法断开 Bitbucket。请重试。"
+    },
+    "compute": {
+      "title": "审查计算资源",
+      "description": "选择每次代码审查运行所用的机器。Kilo 默认使用专用审查计算资源。",
+      "defaultOption": "Kilo 默认计算资源",
+      "emptyTitle": "暂无审查计算资源选项",
+      "emptyDescription": "该组织目前没有可提供的审查计算资源。",
+      "selectionDisabled": "此组织未启用计算资源选择。",
+      "noLongerOffered": "此计算配额已不再提供。",
+      "kiloHostedUnavailable": "Kilo 托管的容器规格不可用于代码审查。请选择 Kilo 默认计算资源或 BYOC 配额。",
+      "unsupportedProvider": "此计算提供商不适用于代码审查。请选择 Kilo 默认计算资源或受支持的 BYOC 配额。",
+      "savedUnavailableNotice": "已保存的计算配额不可用：{{reason}} 请选择 Kilo 默认计算资源或切换至其他选项。",
+      "capacity": "{{vcpus}} 核 vCPU · {{memory}} GiB 内存",
+      "containerCapacity": "{{vcpus}} 核 vCPU / {{memory}} GiB 内存",
+      "provider": {
+        "awsEc2": "AWS EC2 计算资源",
+        "cloudflareContainers": "Cloudflare 容器"
+      }
     }
   },
   "securityAgent": {

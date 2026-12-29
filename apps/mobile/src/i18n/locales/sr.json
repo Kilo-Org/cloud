@@ -1718,6 +1718,24 @@
       "disconnectTitle": "Isključiti Bitbucket?",
       "disconnectMessage": "Kilo će prestati da pregleda Bitbucket pull zahteve za ovu organizaciju. Možeš ponovo da povežeš u bilo kom trenutku.",
       "disconnectFailed": "Nije moguće isključiti Bitbucket. Pokušaj ponovo."
+    },
+    "compute": {
+      "title": "Računarski resursi za pregled",
+      "description": "Izaberi mašinu na kojoj se pokreće svaki pregled koda. Kilo podrazumevano koristi namenske računarske resurse za pregled.",
+      "defaultOption": "Podrazumevani Kilo računarski resursi",
+      "emptyTitle": "Nema dostupnih opcija za računarske resurse za pregled",
+      "emptyDescription": "Ova organizacija trenutno nema dostupnih ponuda za računarske resurse za pregled.",
+      "selectionDisabled": "Izbor računarskih resursa nije omogućen za ovu organizaciju.",
+      "noLongerOffered": "Ova dodela računarskih resursa više se ne nudi.",
+      "kiloHostedUnavailable": "Veličine kontejnera koje hostuje Kilo nisu dostupne za pregled koda. Izaberi podrazumevane Kilo računarske resurse ili BYOC dodelu.",
+      "unsupportedProvider": "Ovaj provajder računarskih resursa nije dostupan za pregled koda. Izaberi podrazumevane Kilo računarske resurse ili podržanu BYOC dodelu.",
+      "savedUnavailableNotice": "Sačuvana dodela računarskih resursa nije dostupna: {{reason}} Izaberi podrazumevane Kilo računarske resurse ili drugu opciju za prebacivanje.",
+      "capacity": "{{vcpus}} vCPU · {{memory}} GiB memorije",
+      "containerCapacity": "{{vcpus}} vCPU / {{memory}} GiB memorije",
+      "provider": {
+        "awsEc2": "AWS EC2 računarski resursi",
+        "cloudflareContainers": "Cloudflare kontejneri"
+      }
     }
   },
   "securityAgent": {

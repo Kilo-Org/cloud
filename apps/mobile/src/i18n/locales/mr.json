@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Bitbucket डिस्कनेक्ट करायचे?",
       "disconnectMessage": "Kilo या संस्थेसाठी Bitbucket पुल रिक्वेस्टचे पुनरावलोकन करणे थांबवेल. तुम्ही कधीही पुन्हा कनेक्ट करू शकता.",
       "disconnectFailed": "Bitbucket डिस्कनेक्ट करता आले नाही. पुन्हा प्रयत्न करा."
+    },
+    "compute": {
+      "title": "पुनरावलोकनासाठीचे संगणन",
+      "description": "प्रत्येक कोड पुनरावलोकन कोणत्या मशीनवर चालवायचे ते निवडा. Kilo डीफॉल्टमध्ये समर्पित पुनरावलोकन संगणन वापरते.",
+      "defaultOption": "Kilo डीफॉल्ट संगणन",
+      "emptyTitle": "कोणतेही पुनरावलोकन संगणन पर्याय नाहीत",
+      "emptyDescription": "या संस्थेकडे सध्या कोणतेही पुनरावलोकन संगणन पर्याय उपलब्ध नाहीत.",
+      "selectionDisabled": "या संस्थेसाठी संगणन निवड सक्षम केलेली नाही.",
+      "noLongerOffered": "हे संगणन वाटप आता दिले जात नाही.",
+      "kiloHostedUnavailable": "Kilo द्वारे होस्ट केलेले कंटेनर आकार कोड पुनरावलोकनांसाठी उपलब्ध नाहीत. Kilo डीफॉल्ट संगणन किंवा BYOC वाटप निवडा.",
+      "unsupportedProvider": "हा संगणन पुरवठादार कोड पुनरावलोकनांसाठी उपलब्ध नाही. Kilo डीफॉल्ट संगणन किंवा समर्थित BYOC वाटप निवडा.",
+      "savedUnavailableNotice": "जतन केलेले संगणन वाटप उपलब्ध नाही: {{reason}} बदलण्यासाठी Kilo डीफॉल्ट संगणन किंवा दुसरा पर्याय निवडा.",
+      "capacity": "{{vcpus}} vCPU कोर · {{memory}} GiB मेमरी",
+      "containerCapacity": "{{vcpus}} vCPU कोर / {{memory}} GiB मेमरी",
+      "provider": {
+        "awsEc2": "AWS EC2 संगणन",
+        "cloudflareContainers": "Cloudflare कंटेनर्स"
+      }
     }
   },
   "securityAgent": {

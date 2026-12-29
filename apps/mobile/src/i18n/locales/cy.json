@@ -1811,6 +1811,24 @@
       "disconnectTitle": "Datgysylltu Bitbucket?",
       "disconnectMessage": "Bydd Kilo yn stopio adolygu ceisiadau tynnu Bitbucket ar gyfer y sefydliad hwn. Gallwch gysylltu eto ar unrhyw adeg.",
       "disconnectFailed": "Ni ellid datgysylltu Bitbucket. Rhowch gynnig arall."
+    },
+    "compute": {
+      "title": "Cyfrifiad adolygu",
+      "description": "Dewiswch y peiriant y mae pob adolygiad cod yn rhedeg arno. Mae'r cyfrifiad rhagosodedig gan Kilo yn defnyddio'r cyfrifiad adolygu ymroddedig.",
+      "defaultOption": "Cyfrifiad rhagosodedig Kilo",
+      "emptyTitle": "Dim opsiynau cyfrifiad adolygu",
+      "emptyDescription": "Nid oes gan y sefydliad hwn unrhyw gynigion cyfrifiad adolygu ar gael ar hyn o bryd.",
+      "selectionDisabled": "Nid yw dewis cyfrifiad wedi'i alluogi ar gyfer y sefydliad hwn.",
+      "noLongerOffered": "Nid yw'r dyraniad cyfrifiad hwn yn cael ei gynnig mwyach.",
+      "kiloHostedUnavailable": "Nid yw meintiau cynwysyddion a gynhelir gan Kilo ar gael ar gyfer adolygiadau cod. Dewiswch y cyfrifiad rhagosodedig gan Kilo neu ddyraniad BYOC.",
+      "unsupportedProvider": "Nid yw'r darparwr cyfrifiad hwn ar gael ar gyfer adolygiadau cod. Dewiswch y cyfrifiad rhagosodedig gan Kilo neu ddyraniad BYOC cefnogedig.",
+      "savedUnavailableNotice": "Nid yw'r dyraniad cyfrifiad a gadwyd ar gael: {{reason}} Dewiswch y cyfrifiad rhagosodedig gan Kilo neu opsiwn arall i newid ato.",
+      "capacity": "{{vcpus}} CPU rhithwir · {{memory}} GiB",
+      "containerCapacity": "{{vcpus}} CPU rhithwir / {{memory}} GiB",
+      "provider": {
+        "awsEc2": "Cyfrifiad AWS EC2",
+        "cloudflareContainers": "Cynwysyddion Cloudflare"
+      }
     }
   },
   "securityAgent": {

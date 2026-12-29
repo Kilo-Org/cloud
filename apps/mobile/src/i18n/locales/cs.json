@@ -1749,6 +1749,24 @@
       "disconnectTitle": "Odpojit Bitbucket?",
       "disconnectMessage": "Kilo přestane pro tuto organizaci kontrolovat pull requesty v Bitbucketu. Kdykoli se můžete znovu připojit.",
       "disconnectFailed": "Bitbucket se nepodařilo odpojit. Zkuste to znovu."
+    },
+    "compute": {
+      "title": "Výpočetní výkon pro kontrolu kódu",
+      "description": "Vyberte stroj, na kterém běží každá kontrola kódu. Kilo ve výchozím nastavení používá vyhrazený výpočetní výkon pro kontrolu kódu.",
+      "defaultOption": "Výchozí výpočetní výkon Kilo",
+      "emptyTitle": "Žádné možnosti výpočetního výkonu pro kontrolu kódu",
+      "emptyDescription": "Tato organizace momentálně nemá k dispozici žádné nabídky výpočetního výkonu pro kontrolu kódu.",
+      "selectionDisabled": "Výběr výpočetního výkonu není pro tuto organizaci povolen.",
+      "noLongerOffered": "Tato alokace výpočetního výkonu se již nenabízí.",
+      "kiloHostedUnavailable": "Velikosti kontejnerů hostované službou Kilo nejsou dostupné pro kontrolu kódu. Vyberte výchozí výpočetní výkon Kilo nebo BYOC alokaci.",
+      "unsupportedProvider": "Tento poskytovatel výpočetního výkonu není dostupný pro kontrolu kódu. Vyberte výchozí výpočetní výkon Kilo nebo podporovanou BYOC alokaci.",
+      "savedUnavailableNotice": "Uložená alokace výpočetního výkonu není dostupná: {{reason}} Vyberte výchozí výpočetní výkon Kilo nebo se přepněte na jinou možnost.",
+      "capacity": "{{vcpus}} vCPU · {{memory}} GiB paměti",
+      "containerCapacity": "{{vcpus}} vCPU / {{memory}} GiB paměti",
+      "provider": {
+        "awsEc2": "Výpočetní výkon AWS EC2",
+        "cloudflareContainers": "Cloudflare Containers"
+      }
     }
   },
   "securityAgent": {

@@ -3,11 +3,17 @@
 // persistence boundary) must render localized fallback copy that still names
 // the raw code, never a bare English word inside a translated list.
 
+/* eslint-disable max-lines -- overview rows cover the compute row and focus-area labels in one table */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { PLATFORM_CAPABILITIES, type ReviewConfigData } from '@/lib/code-reviewer-config';
 import { formatNumber } from '@/lib/format';
 import { type ModelOption } from '@/lib/hooks/use-available-models';
+import {
+  buildReviewComputeChoices,
+  type ReviewComputeCapabilities,
+  reviewComputeCurrentLabel,
+} from '@/lib/code-reviewer-compute';
 import { buildOverviewRows } from './platform-overview-rows';
 
 import { i18n } from '@/i18n';
@@ -16,6 +22,7 @@ import { i18n } from '@/i18n';
 // `import typeof` syntax), and the icons are irrelevant to row building.
 vi.mock('@/components/ui/icons', () => ({
   Brain: 'Brain',
+  Cpu: 'Cpu',
   FileSliders: 'FileSliders',
   FolderGit2: 'FolderGit2',
   Gauge: 'Gauge',
@@ -165,6 +172,61 @@ describe('buildOverviewRows focus-area labels', () => {
 // The row is the only way into the instructions editor, so it stays on the
 // overview for a config with nothing stored: an emptied field must not take
 // the entry point down with it.
+describe('buildOverviewRows compute row', () => {
+  function computeRow(overrides?: Parameters<typeof buildOverviewRows>[0]) {
+    const input = overrides ?? {
+      data: makeConfig({ sandboxAllocation: null }),
+      capabilities,
+      models: [],
+      modelsLoading: false,
+      onOpenModelPicker: () => undefined,
+    };
+    return buildOverviewRows(input).find(candidate => candidate.field === 'compute');
+  }
+
+  it('omits the compute row when no offers or saved allocation were wired', () => {
+    expect(computeRow()).toBeUndefined();
+  });
+
+  it('names the screen with its own title and shows the saved label', () => {
+    const capabilitiesWithOffer: ReviewComputeCapabilities = {
+      enabled: true,
+      options: [
+        {
+          allocation: {
+            provider: { id: 'aws-ec2', account: 'byoc' },
+            instanceType: 'c7i.large',
+          },
+        },
+      ],
+    };
+    const choices = buildReviewComputeChoices(capabilitiesWithOffer, 'aws-ec2-4g');
+    const row = computeRow({
+      data: makeConfig(),
+      capabilities,
+      models: [],
+      modelsLoading: false,
+      onOpenModelPicker: () => undefined,
+      onOpenCompute: () => undefined,
+      computeSubtitle: reviewComputeCurrentLabel(choices, 'aws-ec2-4g'),
+    });
+    expect(row?.title).toBe('Review compute');
+    expect(row?.subtitle).toBe(reviewComputeCurrentLabel(choices, 'aws-ec2-4g'));
+  });
+
+  it('falls back to Kilo default when no allocation is saved', () => {
+    const row = computeRow({
+      data: makeConfig({ sandboxAllocation: null }),
+      capabilities,
+      models: [],
+      modelsLoading: false,
+      onOpenModelPicker: () => undefined,
+      onOpenCompute: () => undefined,
+    });
+    expect(row?.subtitle).toBe('Kilo default compute');
+  });
+});
+
 describe('buildOverviewRows instructions row', () => {
   function instructionsRow(config: ReviewConfigData) {
     const row = buildOverviewRows({

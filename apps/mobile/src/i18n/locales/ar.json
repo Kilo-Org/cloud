@@ -1145,6 +1145,24 @@
       "disconnectTitle": "قطع اتصال Bitbucket؟",
       "disconnectMessage": "سيتوقف Kilo عن مراجعة طلبات السحب في Bitbucket لهذه المؤسسة. يمكنك إعادة الاتصال في أي وقت.",
       "disconnectFailed": "تعذر قطع اتصال Bitbucket. حاول مرة أخرى."
+    },
+    "compute": {
+      "title": "حوسبة المراجعة",
+      "description": "اختر الجهاز الذي تُجرى عليه كل مراجعة كود. يستخدم الخيار الافتراضي من Kilo حوسبة المراجعة المخصصة.",
+      "defaultOption": "حوسبة Kilo الافتراضية",
+      "emptyTitle": "لا توجد خيارات حوسبة للمراجعة",
+      "emptyDescription": "لا تتوفر لدى هذه المؤسسة أي عروض لحوسبة المراجعة في الوقت الحالي.",
+      "selectionDisabled": "اختيار الحوسبة غير مفعّل لهذه المؤسسة.",
+      "noLongerOffered": "لم يعد هذا التخصيص للحوسبة متاحًا.",
+      "kiloHostedUnavailable": "أحجام الحاويات المستضافة من Kilo غير متاحة لمراجعات الكود. اختر حوسبة Kilo الافتراضية أو تخصيص BYOC.",
+      "unsupportedProvider": "مزود الحوسبة هذا غير متاح لمراجعات الكود. اختر حوسبة Kilo الافتراضية أو تخصيص BYOC مدعومًا.",
+      "savedUnavailableNotice": "تخصيص الحوسبة المحفوظ غير متاح: {{reason}} اختر حوسبة Kilo الافتراضية أو خيارًا آخر للتبديل.",
+      "capacity": "{{vcpus}} وحدة معالجة مركزية افتراضية · {{memory}} غيغابايت",
+      "containerCapacity": "{{vcpus}} وحدة معالجة مركزية افتراضية / {{memory}} غيغابايت",
+      "provider": {
+        "awsEc2": "حوسبة AWS EC2",
+        "cloudflareContainers": "حاويات Cloudflare"
+      }
     }
   },
   "securityAgent": {

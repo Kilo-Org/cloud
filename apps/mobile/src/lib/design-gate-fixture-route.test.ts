@@ -39,6 +39,15 @@ describe('designGateFixtureRoute', () => {
     }
   );
 
+  it.each(['loading', 'empty', 'error', 'happy', 'unavailable', 'saved-unoffered'])(
+    'routes the Code Reviewer compute fixture state %s',
+    state => {
+      expect(designGateFixtureRoute(`/dev/code-reviewer-compute-fixture/${state}`)).toBe(
+        `/(auth)/code-reviewer-compute-fixture?state=${state}`
+      );
+    }
+  );
+
   it('keeps the existing usage scope and Auto routing fixture routes', () => {
     expect(designGateFixtureRoute('/dev/usage-scope-fixture/org-admin')).toBe(
       '/(auth)/usage-scope-fixture?state=org-admin'

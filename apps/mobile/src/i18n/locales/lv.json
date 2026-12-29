@@ -1718,6 +1718,24 @@
       "disconnectTitle": "Atvienot Bitbucket?",
       "disconnectMessage": "Kilo pārtrauks pārskatīt šīs organizācijas Bitbucket pull pieprasījumus. Tu vari atkal izveidot savienojumu jebkurā laikā.",
       "disconnectFailed": "Neizdevās atvienot Bitbucket. Mēģini vēlreiz."
+    },
+    "compute": {
+      "title": "Pārskatīšanas skaitļošana",
+      "description": "Izvēlies iekārtu, kurā tiek veikta katra koda pārskatīšana. Kilo noklusētā opcija izmanto īpaši paredzēto pārskatīšanas skaitļošanu.",
+      "defaultOption": "Kilo noklusētā skaitļošana",
+      "emptyTitle": "Nav pieejamu pārskatīšanas skaitļošanas opciju",
+      "emptyDescription": "Šai organizācijai pašlaik nav pieejamu pārskatīšanas skaitļošanas piedāvājumu.",
+      "selectionDisabled": "Šai organizācijai skaitļošanas izvēle nav iespējota.",
+      "noLongerOffered": "Šis skaitļošanas piešķīrums vairs netiek piedāvāts.",
+      "kiloHostedUnavailable": "Kilo mitināti konteineru izmēri nav pieejami koda pārskatīšanām. Izvēlies Kilo noklusēto skaitļošanu vai BYOC piešķīrumu.",
+      "unsupportedProvider": "Šis skaitļošanas pakalpojumu sniedzējs nav pieejams koda pārskatīšanām. Izvēlies Kilo noklusēto skaitļošanu vai atbalstītu BYOC piešķīrumu.",
+      "savedUnavailableNotice": "Saglabātais skaitļošanas piešķīrums nav pieejams: {{reason}} Izvēlies Kilo noklusēto skaitļošanu vai citu opciju, uz kuru pārslēgties.",
+      "capacity": "{{vcpus}} virtuālie CPU · {{memory}} GiB",
+      "containerCapacity": "{{vcpus}} virtuālie CPU / {{memory}} GiB",
+      "provider": {
+        "awsEc2": "AWS EC2 skaitļošana",
+        "cloudflareContainers": "Cloudflare konteineri"
+      }
     }
   },
   "securityAgent": {

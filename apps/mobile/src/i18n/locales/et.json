@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Kas katkestada Bitbucketi ühendus?",
       "disconnectMessage": "Kilo lõpetab selle organisatsiooni Bitbucketi tõmbetaotluste ülevaatamise. Saad igal ajal uuesti ühendada.",
       "disconnectFailed": "Bitbucketi ühendust ei õnnestunud katkestada. Proovi uuesti."
+    },
+    "compute": {
+      "title": "Ülevaatuse arvutusvõimsus",
+      "description": "Vali masin, millel iga koodi ülevaatus töötab. Kilo vaikearvutusvõimsus kasutab spetsiaalset ülevaatuse arvutusvõimsust.",
+      "defaultOption": "Kilo vaikearvutusvõimsus",
+      "emptyTitle": "Ülevaatuse arvutusvõimsuse valikud pole saadaval",
+      "emptyDescription": "Selles organisatsioonis pole praegu saadaval ühtegi ülevaatuse arvutusvõimsuse pakkumist.",
+      "selectionDisabled": "Arvutusvõimsuse valimine pole selle organisatsiooni jaoks lubatud.",
+      "noLongerOffered": "Seda arvutusressursi enam ei pakuta.",
+      "kiloHostedUnavailable": "Kilo majutatud konteinerisuurused pole koodi ülevaatuste jaoks saadaval. Vali Kilo vaikearvutusvõimsus või BYOC-i arvutusressurss.",
+      "unsupportedProvider": "See arvutusvõimsuse pakkuja pole koodi ülevaatuste jaoks saadaval. Vali Kilo vaikearvutusvõimsus või toetatud BYOC-i arvutusressurss.",
+      "savedUnavailableNotice": "Salvestatud arvutusressurss pole saadaval: {{reason}} Vali Kilo vaikearvutusvõimsus või mõni muu valik, millele lülituda.",
+      "capacity": "{{vcpus}} vCPU · {{memory}} GiB mälu",
+      "containerCapacity": "{{vcpus}} vCPU / {{memory}} GiB mälu",
+      "provider": {
+        "awsEc2": "AWS EC2 arvutusvõimsus",
+        "cloudflareContainers": "Cloudflare Containers"
+      }
     }
   },
   "securityAgent": {

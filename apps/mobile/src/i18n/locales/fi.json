@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Katkaistaanko Bitbucket-yhteys?",
       "disconnectMessage": "Kilo lopettaa Bitbucket-pull-pyyntöjen katselmoinnin tälle organisaatiolle. Voit yhdistää uudelleen milloin tahansa.",
       "disconnectFailed": "Bitbucket-yhteyttä ei voitu katkaista. Yritä uudelleen."
+    },
+    "compute": {
+      "title": "Katselmointilaskenta",
+      "description": "Valitse kone, jolla jokainen koodikatselmointi suoritetaan. Kilon oletus käyttää erillistä katselmointilaskentaa.",
+      "defaultOption": "Kilon oletuslaskenta",
+      "emptyTitle": "Ei katselmointilaskennan vaihtoehtoja",
+      "emptyDescription": "Tällä organisaatiolla ei ole juuri nyt saatavilla katselmointilaskennan tarjouksia.",
+      "selectionDisabled": "Laskennan valinta ei ole käytössä tälle organisaatiolle.",
+      "noLongerOffered": "Tätä laskentavarausta ei enää tarjota.",
+      "kiloHostedUnavailable": "Kilon tarjoamat konttikoot eivät ole käytettävissä koodikatselmointeihin. Valitse Kilon oletus tai BYOC-laskentavaraus.",
+      "unsupportedProvider": "Tämä laskentapalveluntarjoaja ei ole käytettävissä koodikatselmointeihin. Valitse Kilon oletus tai tuettu BYOC-laskentavaraus.",
+      "savedUnavailableNotice": "Tallennettu laskentavaraus ei ole käytettävissä: {{reason}} Valitse Kilon oletus tai toinen vaihtoehto vaihtaaksesi.",
+      "capacity": "{{vcpus}} vCPU:ta · {{memory}} GiB",
+      "containerCapacity": "{{vcpus}} vCPU:ta / {{memory}} GiB",
+      "provider": {
+        "awsEc2": "AWS EC2 -laskenta",
+        "cloudflareContainers": "Cloudflare Containers"
+      }
     }
   },
   "securityAgent": {

@@ -1,5 +1,6 @@
 import {
   Brain,
+  Cpu,
   FileSliders,
   FolderGit2,
   Gauge,
@@ -46,6 +47,8 @@ export function buildOverviewRows({
   onOpenModelPicker,
   onOpenReviewMemory,
   onOpenCouncil,
+  onOpenCompute,
+  computeSubtitle,
 }: {
   data: ReviewConfigData;
   capabilities: (typeof PLATFORM_CAPABILITIES)[keyof typeof PLATFORM_CAPABILITIES];
@@ -59,6 +62,14 @@ export function buildOverviewRows({
    * the council route paints the refusal that explains it.
    */
   onOpenCouncil?: () => void;
+  /**
+   * Wired only for organizations whose review offers exist or that already
+   * have a saved allocation to clear. The overview does not fetch compute
+   * offers itself; the caller owns the org-only query.
+   */
+  onOpenCompute?: () => void;
+  /** The saved allocation's label or Kilo default, from the compute helpers. */
+  computeSubtitle?: string;
 }): OverviewRow[] {
   return [
     {
@@ -136,6 +147,17 @@ export function buildOverviewRows({
               displayCount: formatNumber(data.selectedRepositoryIds.length, i18n.language),
             }),
     },
+    ...(onOpenCompute
+      ? [
+          {
+            field: 'compute',
+            icon: Cpu,
+            title: i18n.t('codeReviewer.compute.title'),
+            subtitle: computeSubtitle ?? i18n.t('codeReviewer.compute.defaultOption'),
+            onPress: onOpenCompute,
+          },
+        ]
+      : []),
     // Council review is an organization entitlement behind a rollout flag. The
     // row is wired on the build gate alone, so the entitlement refusal still
     // has an entry that reaches it and explains the plan. It reports only

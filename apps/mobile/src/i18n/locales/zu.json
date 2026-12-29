@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Qhawula i-Bitbucket?",
       "disconnectMessage": "I-Kilo izoyeka ukuhlola izicelo zokudonsa ze-Bitbucket zale nhlangano. Ungaxhuma futhi noma nini.",
       "disconnectFailed": "Akukwazekanga ukuqhawula i-Bitbucket. Zama futhi."
+    },
+    "compute": {
+      "title": "Ikhompiyutha yokuhlola",
+      "description": "Khetha umshini lapho ukuhlolwa kwekhodi ngakunye kuqhutshwa khona. Ikhompiyutha ejwayelekile ye-Kilo isebenzisa ikhompiyutha yokuhlola enikele.",
+      "defaultOption": "Ikhompiyutha ejwayelekile ye-Kilo",
+      "emptyTitle": "Azikho izinketho zekhompiyutha yokuhlola",
+      "emptyDescription": "Le nhlangano ayinazo iziphakamiso zekhompiyutha yokuhlola ezitholakalayo okwamanje.",
+      "selectionDisabled": "Ukukhethwa kwekhompiyutha akuvunyelwe kule nhlangano.",
+      "noLongerOffered": "Lokhu kwabiwa kwekhompiyutha akusanikezwa.",
+      "kiloHostedUnavailable": "Ubukhulu beziqukathi ezisingathwa yi-Kilo abutholakali ukuhlolwa kwekhodi. Khetha ikhompiyutha ejwayelekile ye-Kilo noma ukwabiwa kwe-BYOC.",
+      "unsupportedProvider": "Lo mhlinzeki wekhompiyutha akatholakali ukuhlolwa kwekhodi. Khetha ikhompiyutha ejwayelekile ye-Kilo noma ukwabiwa kwe-BYOC okusekelwayo.",
+      "savedUnavailableNotice": "Ukwabiwa kwekhompiyutha okugcinwayo akutholakali: {{reason}} Khetha ikhompiyutha ejwayelekile ye-Kilo noma enye inketho yokushintsha.",
+      "capacity": "{{vcpus}} ama-vCPU · {{memory}} ama-GiB",
+      "containerCapacity": "{{vcpus}} ama-vCPU / {{memory}} ama-GiB",
+      "provider": {
+        "awsEc2": "Ikhompiyutha ye-AWS EC2",
+        "cloudflareContainers": "Iziqukathi ze-Cloudflare"
+      }
     }
   },
   "securityAgent": {

@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Bitbucket ontkoppel?",
       "disconnectMessage": "Kilo sal ophou om Bitbucket-trekkingsversoeke vir hierdie organisasie te hersien. Jy kan enige tyd weer koppel.",
       "disconnectFailed": "Bitbucket kon nie ontkoppel word nie. Probeer weer."
+    },
+    "compute": {
+      "title": "Hersieningsrekenaarkrag",
+      "description": "Kies die masjien waarop elke kodehersiening loop. Die Kilo-verstek gebruik die toegewyde hersieningsrekenaarkrag.",
+      "defaultOption": "Kilo-verstekrekenaarkrag",
+      "emptyTitle": "Geen opsies vir hersieningsrekenaarkrag nie",
+      "emptyDescription": "Hierdie organisasie het tans geen aanbiedinge vir hersieningsrekenaarkrag beskikbaar nie.",
+      "selectionDisabled": "Die keuse van rekenaarkrag is nie vir hierdie organisasie geaktiveer nie.",
+      "noLongerOffered": "Hierdie rekenaarkragtoekenning word nie meer aangebied nie.",
+      "kiloHostedUnavailable": "Kilo-gehuisveste houergroottes is nie vir kodehersienings beskikbaar nie. Kies die Kilo-verstek of 'n BYOC-toekenning.",
+      "unsupportedProvider": "Hierdie rekenaarkragverskaffer is nie vir kodehersienings beskikbaar nie. Kies die Kilo-verstek of 'n ondersteunde BYOC-toekenning.",
+      "savedUnavailableNotice": "Die gestoorde rekenaarkragtoekenning is onbeskikbaar: {{reason}} Kies die Kilo-verstek of 'n ander opsie om oor te skakel.",
+      "capacity": "{{vcpus}} virtuele SVE · {{memory}} GiB",
+      "containerCapacity": "{{vcpus}} virtuele SVE / {{memory}} GiB",
+      "provider": {
+        "awsEc2": "AWS EC2-rekenaarkrag",
+        "cloudflareContainers": "Cloudflare Containers"
+      }
     }
   },
   "securityAgent": {

@@ -1718,6 +1718,24 @@
       "disconnectTitle": "Vols desconnectar Bitbucket?",
       "disconnectMessage": "Kilo deixarà de revisar les PR de Bitbucket per a aquesta organització. Pots tornar a connectar en qualsevol moment.",
       "disconnectFailed": "No s'ha pogut desconnectar Bitbucket. Torna-ho a provar."
+    },
+    "compute": {
+      "title": "Computació de revisió",
+      "description": "Tria en quina màquina s'executa cada revisió de codi. L'opció per defecte de Kilo utilitza la computació de revisió dedicada.",
+      "defaultOption": "Computació per defecte de Kilo",
+      "emptyTitle": "No hi ha opcions de computació de revisió",
+      "emptyDescription": "Aquesta organització no té cap oferta de computació de revisió disponible en aquest moment.",
+      "selectionDisabled": "La selecció de computació no està activada per a aquesta organització.",
+      "noLongerOffered": "Aquesta assignació de computació ja no s'ofereix.",
+      "kiloHostedUnavailable": "Les mides de contenidor allotjades per Kilo no estan disponibles per a les revisions de codi. Tria l'opció per defecte de Kilo o una assignació BYOC.",
+      "unsupportedProvider": "Aquest proveïdor de computació no està disponible per a les revisions de codi. Tria l'opció per defecte de Kilo o una assignació BYOC compatible.",
+      "savedUnavailableNotice": "L'assignació de computació desada no està disponible: {{reason}} Tria l'opció per defecte de Kilo o una altra opció per canviar.",
+      "capacity": "{{vcpus}} CPU virtual · {{memory}} GiB",
+      "containerCapacity": "{{vcpus}} CPU virtual / {{memory}} GiB",
+      "provider": {
+        "awsEc2": "Computació AWS EC2",
+        "cloudflareContainers": "Cloudflare Containers"
+      }
     }
   },
   "securityAgent": {

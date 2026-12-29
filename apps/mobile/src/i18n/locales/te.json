@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Bitbucketను డిస్‌కనెక్ట్ చేయాలా?",
       "disconnectMessage": "ఈ సంస్థ కోసం Kilo Bitbucket పుల్ రిక్వెస్ట్‌లను సమీక్షించడం ఆపివేస్తుంది. మీరు ఎప్పుడైనా మళ్లీ కనెక్ట్ చేయవచ్చు.",
       "disconnectFailed": "Bitbucketను డిస్‌కనెక్ట్ చేయలేకపోయాము. మళ్లీ ప్రయత్నించండి."
+    },
+    "compute": {
+      "title": "సమీక్ష కంప్యూట్",
+      "description": "ప్రతి కోడ్ సమీక్ష నడిచే యంత్రాన్ని ఎంచుకోండి. Kilo డిఫాల్ట్ ప్రత్యేక సమీక్ష కంప్యూట్‌ను ఉపయోగిస్తుంది.",
+      "defaultOption": "Kilo డిఫాల్ట్ కంప్యూట్",
+      "emptyTitle": "సమీక్ష కంప్యూట్ ఎంపికలు లేవు",
+      "emptyDescription": "ఈ సంస్థకు ప్రస్తుతం అందుబాటులో సమీక్ష కంప్యూట్ ఆఫర్‌లు ఏవీ లేవు.",
+      "selectionDisabled": "ఈ సంస్థ కోసం కంప్యూట్ ఎంపిక ప్రారంభించబడలేదు.",
+      "noLongerOffered": "ఈ కంప్యూట్ కేటాయింపు ఇకపై అందించబడదు.",
+      "kiloHostedUnavailable": "Kilo ద్వారా హోస్ట్ చేయబడిన కంటైనర్ పరిమాణాలు కోడ్ సమీక్షలకు అందుబాటులో లేవు. Kilo డిఫాల్ట్‌ను లేదా BYOC కేటాయింపును ఎంచుకోండి.",
+      "unsupportedProvider": "ఈ కంప్యూట్ ప్రదాత కోడ్ సమీక్షలకు అందుబాటులో లేదు. Kilo డిఫాల్ట్‌ను లేదా మద్దతు ఉన్న BYOC కేటాయింపును ఎంచుకోండి.",
+      "savedUnavailableNotice": "సేవ్ చేసిన కంప్యూట్ కేటాయింపు అందుబాటులో లేదు: {{reason}} మార్చడానికి Kilo డిఫాల్ట్‌ను లేదా మరొక ఎంపికను ఎంచుకోండి.",
+      "capacity": "{{vcpus}} vCPU కోర్లు · {{memory}} GiB మెమరీ",
+      "containerCapacity": "{{vcpus}} vCPU కోర్లు / {{memory}} GiB మెమరీ",
+      "provider": {
+        "awsEc2": "AWS EC2 కంప్యూట్",
+        "cloudflareContainers": "Cloudflare కంటైనర్లు"
+      }
     }
   },
   "securityAgent": {

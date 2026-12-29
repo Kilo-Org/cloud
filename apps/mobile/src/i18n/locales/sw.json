@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Tenganisha Bitbucket?",
       "disconnectMessage": "Kilo itaacha kukagua maombi ya kuvuta ya Bitbucket kwa shirika hili. Unaweza kuunganisha tena wakati wowote.",
       "disconnectFailed": "Imeshindikana kutenganisha Bitbucket. Jaribu tena."
+    },
+    "compute": {
+      "title": "Kompyuta ya ukaguzi",
+      "description": "Chagua mashine ya kuendeshea kila ukaguzi wa msimbo. Chaguomsingi ya Kilo hutumia kompyuta maalum ya ukaguzi.",
+      "defaultOption": "Kompyuta chaguomsingi ya Kilo",
+      "emptyTitle": "Hakuna machaguo ya kompyuta ya ukaguzi",
+      "emptyDescription": "Shirika hili halina matoleo yoyote ya kompyuta ya ukaguzi yanayopatikana kwa sasa.",
+      "selectionDisabled": "Uchaguzi wa kompyuta haujawezeshwa kwa shirika hili.",
+      "noLongerOffered": "Mgao huu wa kompyuta hautolewi tena.",
+      "kiloHostedUnavailable": "Ukubwa wa kontena zinazoendeshwa na Kilo haupatikani kwa ukaguzi wa msimbo. Chagua kompyuta chaguomsingi ya Kilo au mgao wa BYOC.",
+      "unsupportedProvider": "Mtoa huduma huyu wa kompyuta hapatikani kwa ukaguzi wa msimbo. Chagua kompyuta chaguomsingi ya Kilo au mgao wa BYOC unaoungwa mkono.",
+      "savedUnavailableNotice": "Mgao wa kompyuta uliohifadhiwa haupatikani: {{reason}} Chagua kompyuta chaguomsingi ya Kilo au chaguo lingine ili ubadili.",
+      "capacity": "{{vcpus}} vCPU · kumbukumbu ya {{memory}} GiB",
+      "containerCapacity": "{{vcpus}} vCPU / kumbukumbu ya {{memory}} GiB",
+      "provider": {
+        "awsEc2": "Kompyuta ya AWS EC2",
+        "cloudflareContainers": "Kontena za Cloudflare"
+      }
     }
   },
   "securityAgent": {

@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Bitbucket ବିଚ୍ଛିନ୍ନ କରିବେ କି?",
       "disconnectMessage": "Kilo ଏହି ସଂସ୍ଥା ପାଇଁ Bitbucket ପୁଲ୍ ଅନୁରୋଧ ସମୀକ୍ଷା କରିବା ବନ୍ଦ କରିଦେବ। ଆପଣ ଯେକୌଣସି ସମୟରେ ପୁଣି ସଂଯୋଗ କରିପାରିବେ।",
       "disconnectFailed": "Bitbucket ବିଚ୍ଛିନ୍ନ କରିବା ସମ୍ଭବ ହେଲା ନାହିଁ। ପୁଣି ଚେଷ୍ଟା କରନ୍ତୁ।"
+    },
+    "compute": {
+      "title": "ସମୀକ୍ଷା କମ୍ପ୍ୟୁଟ୍",
+      "description": "ପ୍ରତ୍ୟେକ କୋଡ୍ ସମୀକ୍ଷା ଯେଉଁ ମେସିନରେ ଚାଲିବ, ତାହା ବାଛନ୍ତୁ। Kilo ଡିଫଲ୍ଟ ସମର୍ପିତ ସମୀକ୍ଷା କମ୍ପ୍ୟୁଟ୍ ବ୍ୟବହାର କରେ।",
+      "defaultOption": "Kilo ଡିଫଲ୍ଟ କମ୍ପ୍ୟୁଟ୍",
+      "emptyTitle": "କୌଣସି ସମୀକ୍ଷା କମ୍ପ୍ୟୁଟ୍ ବିକଳ୍ପ ନାହିଁ",
+      "emptyDescription": "ଏହି ସଂସ୍ଥା ପାଇଁ ବର୍ତ୍ତମାନ କୌଣସି ସମୀକ୍ଷା କମ୍ପ୍ୟୁଟ୍ ଅଫର୍ ଉପଲବ୍ଧ ନାହିଁ।",
+      "selectionDisabled": "ଏହି ସଂସ୍ଥା ପାଇଁ କମ୍ପ୍ୟୁଟ୍ ବିକଳ୍ପ ସକ୍ଷମ କରାଯାଇନାହିଁ।",
+      "noLongerOffered": "ଏହି କମ୍ପ୍ୟୁଟ୍ ଆବଣ୍ଟନ ଆଉ ଅଫର୍ କରାଯାଉନାହିଁ।",
+      "kiloHostedUnavailable": "କୋଡ୍ ସମୀକ୍ଷା ପାଇଁ Kilo-ହୋଷ୍ଟ କଣ୍ଟେନର୍ ଆକାର ଉପଲବ୍ଧ ନାହିଁ। Kilo ଡିଫଲ୍ଟ କିମ୍ବା BYOC ଆବଣ୍ଟନ ବାଛନ୍ତୁ।",
+      "unsupportedProvider": "ଏହି କମ୍ପ୍ୟୁଟ୍ ପ୍ରଦାତା କୋଡ୍ ସମୀକ୍ଷା ପାଇଁ ଉପଲବ୍ଧ ନାହିଁ। Kilo ଡିଫଲ୍ଟ କିମ୍ବା ସମର୍ଥିତ BYOC ଆବଣ୍ଟନ ବାଛନ୍ତୁ।",
+      "savedUnavailableNotice": "ସଂରକ୍ଷିତ କମ୍ପ୍ୟୁଟ୍ ଆବଣ୍ଟନ ଉପଲବ୍ଧ ନାହିଁ: {{reason}} ବଦଳାଇବାକୁ Kilo ଡିଫଲ୍ଟ କିମ୍ବା ଅନ୍ୟ ଏକ ବିକଳ୍ପ ବାଛନ୍ତୁ।",
+      "capacity": "{{vcpus}} ଭିସିପିୟୁ · {{memory}} ଜିଆଇବି",
+      "containerCapacity": "{{vcpus}} ଭିସିପିୟୁ / {{memory}} ଜିଆଇବି",
+      "provider": {
+        "awsEc2": "AWS EC2 କମ୍ପ୍ୟୁଟ୍",
+        "cloudflareContainers": "Cloudflare କଣ୍ଟେନର୍"
+      }
     }
   },
   "securityAgent": {

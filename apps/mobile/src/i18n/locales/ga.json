@@ -1780,6 +1780,24 @@
       "disconnectTitle": "An ndícheanglófar Bitbucket?",
       "disconnectMessage": "Stopfaidh Kilo athbhreithniú a dhéanamh ar PRanna Bitbucket don eagraíocht seo. Is féidir leat ceangal arís am ar bith.",
       "disconnectFailed": "Níorbh fhéidir Bitbucket a dhícheangal. Bain triail as arís."
+    },
+    "compute": {
+      "title": "Ríomhaireacht athbhreithnithe",
+      "description": "Roghnaigh an meaisín ar a ritheann gach athbhreithniú cóid. Úsáideann an réamhshocrú Kilo an ríomhaireacht thiomnaithe don athbhreithniú.",
+      "defaultOption": "Ríomhaireacht réamhshocraithe Kilo",
+      "emptyTitle": "Níl aon roghanna ríomhaireachta don athbhreithniú",
+      "emptyDescription": "Níl aon tairiscintí ríomhaireachta don athbhreithniú ar fáil don eagraíocht seo faoi láthair.",
+      "selectionDisabled": "Níl roghnú na ríomhaireachta cumasaithe don eagraíocht seo.",
+      "noLongerOffered": "Ní thairgtear an leithdháileadh ríomhaireachta seo a thuilleadh.",
+      "kiloHostedUnavailable": "Níl méideanna coimeádáin óstáilte ag Kilo ar fáil d'athbhreithnithe cóid. Roghnaigh an réamhshocrú Kilo nó leithdháileadh BYOC.",
+      "unsupportedProvider": "Níl an soláthraí ríomhaireachta seo ar fáil d'athbhreithnithe cóid. Roghnaigh an réamhshocrú Kilo nó leithdháileadh BYOC tacaithe.",
+      "savedUnavailableNotice": "Níl an leithdháileadh sábháilte ríomhaireachta ar fáil: {{reason}} Roghnaigh an réamhshocrú Kilo nó rogha eile chun athrú chuici.",
+      "capacity": "{{vcpus}} CPU fíorúil · {{memory}} GiB",
+      "containerCapacity": "{{vcpus}} CPU fíorúil / {{memory}} GiB",
+      "provider": {
+        "awsEc2": "Ríomhaireacht AWS EC2",
+        "cloudflareContainers": "Coimeádáin Cloudflare"
+      }
     }
   },
   "securityAgent": {

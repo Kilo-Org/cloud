@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Bitbucket uzilsinmi?",
       "disconnectMessage": "Kilo ushbu tashkilot uchun Bitbucket pull so‘rovlarini ko‘rib chiqishni to‘xtatadi. Istalgan vaqtda qayta ulashingiz mumkin.",
       "disconnectFailed": "Bitbucketni uzib bo‘lmadi. Qayta urinib ko‘ring."
+    },
+    "compute": {
+      "title": "Ko'rib chiqish hisoblash quvvati",
+      "description": "Har bir kod tekshiruvi bajariladigan mashinani tanlang. Kilo standarti ajratilgan tekshiruv hisoblash quvvatidan foydalanadi.",
+      "defaultOption": "Kilo standart hisoblash quvvati",
+      "emptyTitle": "Ko'rib chiqish hisoblash quvvati variantlari yo'q",
+      "emptyDescription": "Ushbu tashkilotda hozirda ko'rib chiqish hisoblash quvvati bo'yicha takliflar mavjud emas.",
+      "selectionDisabled": "Ushbu tashkilot uchun hisoblash quvvatini tanlash yoqilmagan.",
+      "noLongerOffered": "Ushbu hisoblash ajratmasi endi taklif qilinmaydi.",
+      "kiloHostedUnavailable": "Kilo tomonidan joylashtirilgan konteyner o'lchamlari kod tekshiruvlari uchun mavjud emas. Kilo standartini yoki BYOC ajratmasini tanlang.",
+      "unsupportedProvider": "Ushbu hisoblash provayderi kod tekshiruvlari uchun mavjud emas. Kilo standartini yoki qo'llab-quvvatlanadigan BYOC ajratmasini tanlang.",
+      "savedUnavailableNotice": "Saqlangan hisoblash ajratmasi mavjud emas: {{reason}} O'tish uchun Kilo standartini yoki boshqa variantni tanlang.",
+      "capacity": "{{vcpus}} ta vCPU · {{memory}} GiB",
+      "containerCapacity": "{{vcpus}} ta vCPU / {{memory}} GiB",
+      "provider": {
+        "awsEc2": "AWS EC2 hisoblash quvvati",
+        "cloudflareContainers": "Cloudflare konteynerlari"
+      }
     }
   },
   "securityAgent": {

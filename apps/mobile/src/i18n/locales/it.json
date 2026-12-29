@@ -1096,6 +1096,24 @@
       "disconnectTitle": "Disconnettere Bitbucket?",
       "disconnectMessage": "Kilo smetterà di esaminare le pull request di Bitbucket per questa organizzazione. Puoi riconnettere in qualsiasi momento.",
       "disconnectFailed": "Impossibile disconnettere Bitbucket. Riprova."
+    },
+    "compute": {
+      "title": "Compute per le revisioni del codice",
+      "description": "Scegli la macchina su cui viene eseguita ogni revisione del codice. La compute predefinita di Kilo è quella dedicata alle revisioni.",
+      "defaultOption": "Compute predefinita di Kilo",
+      "emptyTitle": "Nessuna opzione di compute per le revisioni",
+      "emptyDescription": "In questo momento questa organizzazione non ha offerte di compute per le revisioni disponibili.",
+      "selectionDisabled": "La selezione della compute non è abilitata per questa organizzazione.",
+      "noLongerOffered": "Questa allocazione di compute non è più offerta.",
+      "kiloHostedUnavailable": "Le dimensioni dei contenitori ospitati da Kilo non sono disponibili per le revisioni del codice. Scegli la compute predefinita di Kilo o un'allocazione BYOC.",
+      "unsupportedProvider": "Questo provider di compute non è disponibile per le revisioni del codice. Scegli la compute predefinita di Kilo o un'allocazione BYOC supportata.",
+      "savedUnavailableNotice": "L'allocazione di compute salvata non è disponibile: {{reason}} Scegli la compute predefinita di Kilo o un'altra opzione per cambiare.",
+      "capacity": "{{vcpus}} vCPU · {{memory}} GiB di memoria",
+      "containerCapacity": "{{vcpus}} vCPU / {{memory}} GiB di memoria",
+      "provider": {
+        "awsEc2": "Compute AWS EC2",
+        "cloudflareContainers": "Cloudflare Containers"
+      }
     }
   },
   "securityAgent": {

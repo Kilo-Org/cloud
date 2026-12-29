@@ -1687,6 +1687,24 @@
       "disconnectTitle": "A cire haɗin Bitbucket?",
       "disconnectMessage": "Kilo zai daina bitar PR na Bitbucket ga wannan ƙungiya. Kana iya sake haɗawa a kowane lokaci.",
       "disconnectFailed": "An kasa cire haɗin Bitbucket. Sake gwadawa."
+    },
+    "compute": {
+      "title": "Lissafin bita",
+      "description": "Zaɓi na'urar da ake amfani da ita don gudanar da kowace bitar lambar shiri. Lissafin Kilo na asali yana amfani da lissafin da aka keɓe don bita.",
+      "defaultOption": "Lissafin Kilo na asali",
+      "emptyTitle": "Babu zaɓuɓɓukan lissafin bita",
+      "emptyDescription": "Wannan ƙungiyar ba ta da wani tayi na lissafin bita a yanzu.",
+      "selectionDisabled": "Ba a kunna zaɓin lissafi ga wannan ƙungiyar ba.",
+      "noLongerOffered": "Ba a ƙara bayar da wannan rabon lissafi ba.",
+      "kiloHostedUnavailable": "Girman kwantenar da Kilo ke ɗaukan nauyinsu bai samuwa don bitar lambar shiri ba. Zaɓi lissafin Kilo na asali ko rabon BYOC.",
+      "unsupportedProvider": "Wannan mai samar da lissafi bai samuwa don bitar lambar shiri ba. Zaɓi lissafin Kilo na asali ko rabon BYOC da ake ba shi goyon baya.",
+      "savedUnavailableNotice": "Rabon lissafin da aka adana ba ya samuwa: {{reason}} Zaɓi lissafin Kilo na asali ko wani zaɓi don sauyawa.",
+      "capacity": "{{vcpus}} vCPU · {{memory}} GiB na ƙwaƙwalwa",
+      "containerCapacity": "{{vcpus}} vCPU / {{memory}} GiB na ƙwaƙwalwa",
+      "provider": {
+        "awsEc2": "Lissafin AWS EC2",
+        "cloudflareContainers": "Kwantenar Cloudflare"
+      }
     }
   },
   "securityAgent": {

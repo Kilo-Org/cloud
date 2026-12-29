@@ -1096,6 +1096,24 @@
       "disconnectTitle": "Déconnecter Bitbucket ?",
       "disconnectMessage": "Kilo arrêtera d'examiner les pull requests Bitbucket pour cette organisation. Vous pourrez vous reconnecter à tout moment.",
       "disconnectFailed": "Impossible de déconnecter Bitbucket. Réessayez."
+    },
+    "compute": {
+      "title": "Ressources de calcul de la revue",
+      "description": "Choisissez la machine sur laquelle chaque revue de code s'exécute. Par défaut, Kilo utilise ses ressources de calcul dédiées à la revue.",
+      "defaultOption": "Ressources de calcul par défaut de Kilo",
+      "emptyTitle": "Aucune option de ressources de calcul pour la revue",
+      "emptyDescription": "Cette organisation ne propose actuellement aucune offre de ressources de calcul pour la revue.",
+      "selectionDisabled": "La sélection des ressources de calcul n'est pas activée pour cette organisation.",
+      "noLongerOffered": "Cette allocation de ressources de calcul n'est plus proposée.",
+      "kiloHostedUnavailable": "Les tailles de conteneurs hébergés par Kilo ne sont pas disponibles pour les revues de code. Choisissez les ressources de calcul par défaut de Kilo ou une allocation BYOC.",
+      "unsupportedProvider": "Ce fournisseur de ressources de calcul n'est pas disponible pour les revues de code. Choisissez les ressources de calcul par défaut de Kilo ou une allocation BYOC compatible.",
+      "savedUnavailableNotice": "L'allocation de ressources de calcul enregistrée n'est pas disponible : {{reason}} Choisissez les ressources de calcul par défaut de Kilo ou une autre option.",
+      "capacity": "{{vcpus}} vCPU · {{memory}} Gio",
+      "containerCapacity": "{{vcpus}} vCPU / {{memory}} Gio",
+      "provider": {
+        "awsEc2": "Ressources de calcul AWS EC2",
+        "cloudflareContainers": "Cloudflare Containers"
+      }
     }
   },
   "securityAgent": {

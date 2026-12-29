@@ -1661,6 +1661,24 @@
       "disconnectTitle": "Wepụ njikọ Bitbucket?",
       "disconnectMessage": "Kilo ga-akwụsị ịnyocha PR Bitbucket maka otu a. Ị nwere ike ijikọ ọzọ n'oge ọ bụla.",
       "disconnectFailed": "Enweghị ike ịwepụ njikọ Bitbucket. Nwaa ọzọ."
+    },
+    "compute": {
+      "title": "Kọmputa nyocha",
+      "description": "Họrọ igwe a na-eji eme nyocha koodu ọ bụla. Ndabara Kilo na-eji kọmputa nyocha pụrụ iche.",
+      "defaultOption": "Kọmputa ndabara nke Kilo",
+      "emptyTitle": "Enweghị nhọrọ kọmputa nyocha",
+      "emptyDescription": "Otu a enweghị onyinye kọmputa nyocha ọ bụla dị ugbu a.",
+      "selectionDisabled": "Agbanyụghị nhọrọ kọmputa maka otu a.",
+      "noLongerOffered": "A naghịzi enye oke kọmputa a ọzọ.",
+      "kiloHostedUnavailable": "Nha akpa nke Kilo na-enye adịghị maka nyocha koodu. Họrọ ndabara Kilo ma ọ bụ oke BYOC.",
+      "unsupportedProvider": "Onye na-enye kọmputa a adịghị maka nyocha koodu. Họrọ ndabara Kilo ma ọ bụ oke BYOC akwadoro.",
+      "savedUnavailableNotice": "Oke kọmputa echekwara adịghị: {{reason}} Họrọ ndabara Kilo ma ọ bụ nhọrọ ọzọ iji gbanwe.",
+      "capacity": "vCPU {{vcpus}} · GiB {{memory}}",
+      "containerCapacity": "vCPU {{vcpus}} / GiB {{memory}}",
+      "provider": {
+        "awsEc2": "Kọmputa AWS EC2",
+        "cloudflareContainers": "Akpa Cloudflare"
+      }
     }
   },
   "securityAgent": {

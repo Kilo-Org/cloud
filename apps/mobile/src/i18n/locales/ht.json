@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Dekonekte Bitbucket?",
       "disconnectMessage": "Kilo ap sispann revize demand pull Bitbucket pou òganizasyon sa a. Ou ka konekte ankò nenpòt lè.",
       "disconnectFailed": "Nou pa t ka dekonekte Bitbucket. Eseye ankò."
+    },
+    "compute": {
+      "title": "Kapasite enfòmatik pou revizyon",
+      "description": "Chwazi machin chak revizyon kòd ap fonksyone sou li a. Opsyon pa defo Kilo a itilize kapasite enfòmatik revizyon dedye a.",
+      "defaultOption": "Kapasite enfòmatik pa defo Kilo a",
+      "emptyTitle": "Pa gen opsyon kapasite enfòmatik revizyon",
+      "emptyDescription": "Òganizasyon sa a pa gen okenn òf kapasite enfòmatik revizyon ki disponib kounye a.",
+      "selectionDisabled": "Seleksyon kapasite enfòmatik la pa aktive pou òganizasyon sa a.",
+      "noLongerOffered": "Alokasyon kapasite enfòmatik sa a pa ofri ankò.",
+      "kiloHostedUnavailable": "Gwosè kontenè Kilo-hosted yo pa disponib pou revizyon kòd yo. Chwazi kapasite enfòmatik pa defo Kilo a oswa yon alokasyon BYOC.",
+      "unsupportedProvider": "Founisè kapasite enfòmatik sa a pa disponib pou revizyon kòd yo. Chwazi kapasite enfòmatik pa defo Kilo a oswa yon alokasyon BYOC ki sipòte.",
+      "savedUnavailableNotice": "Alokasyon kapasite enfòmatik ki anrejistre a pa disponib: {{reason}} Chwazi kapasite enfòmatik pa defo Kilo a oswa yon lòt opsyon pou chanje.",
+      "capacity": "{{vcpus}} CPU vityèl · {{memory}} GiB",
+      "containerCapacity": "{{vcpus}} CPU vityèl / {{memory}} GiB",
+      "provider": {
+        "awsEc2": "Kapasite enfòmatik AWS EC2",
+        "cloudflareContainers": "Kontenè Cloudflare"
+      }
     }
   },
   "securityAgent": {

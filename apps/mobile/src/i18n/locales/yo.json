@@ -1662,6 +1662,24 @@
       "disconnectTitle": "Ṣé kí a ya Bitbucket kúrò?",
       "disconnectMessage": "Kilo yóò dá àtúnyẹ̀wò àwọn PR Bitbucket dúró fún ẹgbẹ́ yìí. O lè tún un so nígbàkigbà.",
       "disconnectFailed": "A kò lè ya Bitbucket kúrò. Tún gbìyànjú."
+    },
+    "compute": {
+      "title": "Ìṣirò àtúnyẹ̀wò",
+      "description": "Yan ẹ̀rọ tí àtúnyẹ̀wò kóòdù kọ̀ọ̀kan yóò ṣiṣẹ́ lórí rẹ̀. Kilo tí a ti ṣètò ní ìbẹ̀rẹ̀ yóò lò ìṣirò àtúnyẹ̀wò tí a yà sọ́tọ̀.",
+      "defaultOption": "Ìṣirò Kilo tí a ti ṣètò ní ìbẹ̀rẹ̀",
+      "emptyTitle": "Kò sí àṣàyàn ìṣirò àtúnyẹ̀wò",
+      "emptyDescription": "Ẹgbẹ́ yìí kò ní èyíkéyìí ìṣirò àtúnyẹ̀wò tí a ń pèsè lọ́wọ́lọ́wọ́.",
+      "selectionDisabled": "Ìyàn ìṣirò kò wà ní ṣiṣẹ́ fún ẹgbẹ́ yìí.",
+      "noLongerOffered": "A kò tún ń pèsè ìpín ìṣirò yìí mọ́.",
+      "kiloHostedUnavailable": "Àwọn ìwọ̀n àpótí tí Kilo ń pèsè kò wà fún àtúnyẹ̀wò kóòdù. Yan ìṣirò Kilo tí a ti ṣètò ní ìbẹ̀rẹ̀ tàbí ìpín BYOC kan.",
+      "unsupportedProvider": "Olùpèsè ìṣirò yìí kò wà fún àtúnyẹ̀wò kóòdù. Yan ìṣirò Kilo tí a ti ṣètò ní ìbẹ̀rẹ̀ tàbí ìpín BYOC tí ó ní ìtìlẹ́yìn.",
+      "savedUnavailableNotice": "Ìpín ìṣirò tí a ti fi pamọ́ kò wà: {{reason}} Yan ìṣirò Kilo tí a ti ṣètò ní ìbẹ̀rẹ̀ tàbí àṣàyàn mìíràn láti yí padà sí i.",
+      "capacity": "vCPU {{vcpus}} · GiB {{memory}}",
+      "containerCapacity": "vCPU {{vcpus}} / GiB {{memory}}",
+      "provider": {
+        "awsEc2": "Ìṣirò AWS EC2",
+        "cloudflareContainers": "Àwọn àpótí Cloudflare"
+      }
     }
   },
   "securityAgent": {

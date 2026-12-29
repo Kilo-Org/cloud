@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Bitbucket ayırılsın?",
       "disconnectMessage": "Kilo bu təşkilat üçün Bitbucket PR-lərini yoxlamağı dayandıracaq. İstənilən vaxt yenidən qoşa bilərsiniz.",
       "disconnectFailed": "Bitbucket-u ayırmaq mümkün olmadı. Yenidən cəhd edin."
+    },
+    "compute": {
+      "title": "Yoxlama hesablama gücü",
+      "description": "Hər kod yoxlamasının işləyəcəyi maşını seçin. Kilo standartı yoxlamaya ayrılmış hesablama gücündən istifadə edir.",
+      "defaultOption": "Kilo-nun standart hesablama gücü",
+      "emptyTitle": "Yoxlama hesablama variantları yoxdur",
+      "emptyDescription": "Bu təşkilatda hazırda heç bir yoxlama hesablama təklifi mövcud deyil.",
+      "selectionDisabled": "Bu təşkilat üçün hesablama seçimi aktiv deyil.",
+      "noLongerOffered": "Bu hesablama təhkimatı artıq təklif olunmur.",
+      "kiloHostedUnavailable": "Kod yoxlamaları üçün Kilo tərəfindən yerləşdirilən konteyner ölçüləri mövcud deyil. Kilo standartını və ya BYOC təhkimatını seçin.",
+      "unsupportedProvider": "Bu hesablama provayderi kod yoxlamaları üçün mövcud deyil. Kilo standartını və ya dəstəklənən BYOC təhkimatını seçin.",
+      "savedUnavailableNotice": "Saxlanılmış hesablama təhkimatı mövcud deyil: {{reason}} Keçid üçün Kilo standartını və ya başqa variantı seçin.",
+      "capacity": "{{vcpus}} vCPU · {{memory}} GiB yaddaş",
+      "containerCapacity": "{{vcpus}} vCPU / {{memory}} GiB yaddaş",
+      "provider": {
+        "awsEc2": "AWS EC2 hesablama gücü",
+        "cloudflareContainers": "Cloudflare Containers"
+      }
     }
   },
   "securityAgent": {

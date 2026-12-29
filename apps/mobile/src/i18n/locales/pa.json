@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Bitbucket ਡਿਸਕਨੈਕਟ ਕਰਨਾ ਹੈ?",
       "disconnectMessage": "Kilo ਇਸ ਸੰਗਠਨ ਲਈ Bitbucket ਪੁਲ ਰਿਕੁਏਸਟਾਂ ਦੀ ਸਮੀਖਿਆ ਕਰਨੀ ਬੰਦ ਕਰ ਦੇਵੇਗਾ। ਤੁਸੀਂ ਕਿਸੇ ਵੀ ਸਮੇਂ ਦੁਬਾਰਾ ਕਨੈਕਟ ਕਰ ਸਕਦੇ ਹੋ।",
       "disconnectFailed": "Bitbucket ਡਿਸਕਨੈਕਟ ਨਹੀਂ ਹੋ ਸਕਿਆ। ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।"
+    },
+    "compute": {
+      "title": "ਸਮੀਖਿਆ ਕੰਪਿਊਟ",
+      "description": "ਉਹ ਮਸ਼ੀਨ ਚੁਣੋ ਜਿਸ ਉੱਤੇ ਹਰ ਕੋਡ ਸਮੀਖਿਆ ਚੱਲਦੀ ਹੈ। Kilo ਡਿਫਾਲਟ ਸਮਰਪਿਤ ਸਮੀਖਿਆ ਕੰਪਿਊਟ ਵਰਤਦਾ ਹੈ।",
+      "defaultOption": "Kilo ਡਿਫਾਲਟ ਕੰਪਿਊਟ",
+      "emptyTitle": "ਸਮੀਖਿਆ ਕੰਪਿਊਟ ਲਈ ਕੋਈ ਵਿਕਲਪ ਨਹੀਂ",
+      "emptyDescription": "ਇਸ ਸੰਗਠਨ ਕੋਲ ਇਸ ਸਮੇਂ ਕੋਈ ਸਮੀਖਿਆ ਕੰਪਿਊਟ ਪੇਸ਼ਕਸ਼ ਉਪਲਬਧ ਨਹੀਂ ਹੈ।",
+      "selectionDisabled": "ਇਸ ਸੰਗਠਨ ਲਈ ਕੰਪਿਊਟ ਚੋਣ ਸਮਰੱਥ ਨਹੀਂ ਹੈ।",
+      "noLongerOffered": "ਇਹ ਕੰਪਿਊਟ ਅਲਾਟਮੈਂਟ ਹੁਣ ਪੇਸ਼ ਨਹੀਂ ਕੀਤੀ ਜਾਂਦੀ।",
+      "kiloHostedUnavailable": "ਕੋਡ ਸਮੀਖਿਆਵਾਂ ਲਈ Kilo ਦੁਆਰਾ ਹੋਸਟ ਕੀਤੇ ਕੰਟੇਨਰ ਆਕਾਰ ਉਪਲਬਧ ਨਹੀਂ ਹਨ। Kilo ਡਿਫਾਲਟ ਜਾਂ BYOC ਅਲਾਟਮੈਂਟ ਚੁਣੋ।",
+      "unsupportedProvider": "ਇਹ ਕੰਪਿਊਟ ਪ੍ਰਦਾਤਾ ਕੋਡ ਸਮੀਖਿਆਵਾਂ ਲਈ ਉਪਲਬਧ ਨਹੀਂ ਹੈ। Kilo ਡਿਫਾਲਟ ਜਾਂ ਸਮਰਥਨਯੋਗ BYOC ਅਲਾਟਮੈਂਟ ਚੁਣੋ।",
+      "savedUnavailableNotice": "ਸੰਭਾਲੀ ਗਈ ਕੰਪਿਊਟ ਅਲਾਟਮੈਂਟ ਉਪਲਬਧ ਨਹੀਂ ਹੈ: {{reason}} ਬਦਲਣ ਲਈ Kilo ਡਿਫਾਲਟ ਜਾਂ ਹੋਰ ਵਿਕਲਪ ਚੁਣੋ।",
+      "capacity": "{{vcpus}} ਵਰਚੁਅਲ CPU · {{memory}} GiB",
+      "containerCapacity": "{{vcpus}} ਵਰਚੁਅਲ CPU / {{memory}} GiB",
+      "provider": {
+        "awsEc2": "AWS EC2 ਕੰਪਿਊਟ",
+        "cloudflareContainers": "Cloudflare ਕੰਟੇਨਰਜ਼"
+      }
     }
   },
   "securityAgent": {

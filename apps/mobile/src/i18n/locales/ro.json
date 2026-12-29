@@ -1718,6 +1718,24 @@
       "disconnectTitle": "Deconectezi Bitbucket?",
       "disconnectMessage": "Kilo va înceta să revizuiască PR-urile Bitbucket pentru această organizație. Poți reconecta oricând.",
       "disconnectFailed": "Nu s-a putut deconecta Bitbucket. Încearcă din nou."
+    },
+    "compute": {
+      "title": "Resurse de calcul pentru revizuire",
+      "description": "Alege mașina pe care rulează fiecare revizuire a codului. Opțiunea implicită Kilo folosește resursele de calcul dedicate pentru revizuire.",
+      "defaultOption": "Resurse de calcul implicite Kilo",
+      "emptyTitle": "Nicio opțiune de resurse de calcul pentru revizuire",
+      "emptyDescription": "Această organizație nu are nicio ofertă disponibilă de resurse de calcul pentru revizuire în acest moment.",
+      "selectionDisabled": "Selectarea resurselor de calcul nu este activată pentru această organizație.",
+      "noLongerOffered": "Această alocare de resurse de calcul nu mai este oferită.",
+      "kiloHostedUnavailable": "Dimensiunile containerelor găzduite de Kilo nu sunt disponibile pentru revizuirea codului. Alege opțiunea implicită Kilo sau o alocare BYOC.",
+      "unsupportedProvider": "Acest furnizor de resurse de calcul nu este disponibil pentru revizuirea codului. Alege opțiunea implicită Kilo sau o alocare BYOC acceptată.",
+      "savedUnavailableNotice": "Alocarea de resurse de calcul salvată nu este disponibilă: {{reason}} Alege opțiunea implicită Kilo sau comută la altă opțiune.",
+      "capacity": "{{vcpus}} vCPU · {{memory}} GiB de memorie",
+      "containerCapacity": "{{vcpus}} vCPU / {{memory}} GiB de memorie",
+      "provider": {
+        "awsEc2": "Resurse de calcul AWS EC2",
+        "cloudflareContainers": "Containere Cloudflare"
+      }
     }
   },
   "securityAgent": {

@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Bitbucket walqunnamtii cituu?",
       "disconnectMessage": "Kilo dhaabbata kanaaf PR Bitbucket sakatta'uu dhaaba. Yeroo barbaadde irra deebi'ii walqunnamsiisuu dandeessa.",
       "disconnectFailed": "Walqunnamtii Bitbucket cituun hin danda'amne. Irra deebi'ii yaali."
+    },
+    "compute": {
+      "title": "Humna kompiitaraa sakatta'aa",
+      "description": "Mashinii sakatta'aan koodii tokkoon tokkoon irratti adeemu filadhu. Kilo default humna kompiitaraa sakatta'aa addaa fayyadama.",
+      "defaultOption": "Kilo default humna kompiitaraa",
+      "emptyTitle": "Filannoowwan humna kompiitaraa sakatta'aa hin jiran",
+      "emptyDescription": "Dhaabbata kanaaf yeroo ammaatti dhiheessawwan humna kompiitaraa sakatta'aa argaman hin jiran.",
+      "selectionDisabled": "Filannoon humna kompiitaraa dhaabbata kanaaf hin banamne.",
+      "noLongerOffered": "Ramaddiin humna kompiitaraa kun ammas hin dhihaatu.",
+      "kiloHostedUnavailable": "Garmiiwwan konteneeraa Kilo-hosted sakatta'a koodiitiif hin jiran. Kilo default ykn ramaddii BYOC filadhu.",
+      "unsupportedProvider": "Dhiheessaan humna kompiitaraa kun sakatta'a koodiitiif hin jiru. Kilo default ykn ramaddii BYOC kan deeggaramu filadhu.",
+      "savedUnavailableNotice": "Ramaddiin humna kompiitaraa kuufame hin jiru: {{reason}} Kilo default ykn filannoo biroo jijjiiruuf filadhu.",
+      "capacity": "{{vcpus}} vCPU · yaadannoo {{memory}} GiB",
+      "containerCapacity": "{{vcpus}} vCPU / yaadannoo {{memory}} GiB",
+      "provider": {
+        "awsEc2": "Humna kompiitaraa AWS EC2",
+        "cloudflareContainers": "Cloudflare Containers"
+      }
     }
   },
   "securityAgent": {

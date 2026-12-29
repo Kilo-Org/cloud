@@ -341,6 +341,15 @@ vi.mock('@/lib/hooks/use-reviewer-council', () => ({
   useCouncilGate: () => ({ allowed: false, pending: false }),
   useCouncilEntryAvailable: () => false,
 }));
+vi.mock('@/lib/hooks/use-reviewer-compute', () => ({
+  useReviewerCompute: () => ({
+    data: undefined,
+    isError: false,
+    isFetching: false,
+    fetchStatus: 'idle',
+    refetch: vi.fn(),
+  }),
+}));
 vi.mock('@/components/agents/model-selector', () => ({ openModelPicker: vi.fn() }));
 vi.mock('@/lib/hooks/use-available-models', () => ({
   useAvailableModels: () => ({ models: [], isLoading: false }),

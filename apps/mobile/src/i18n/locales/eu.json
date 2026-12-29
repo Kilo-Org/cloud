@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Deskonektatu Bitbucket?",
       "disconnectMessage": "Kilok erakunde honen Bitbucket pull requestak berrikusteari utziko dio. Edozein unetan konektatu dezakezu berriro.",
       "disconnectFailed": "Ezin izan da Bitbucket deskonektatu. Saiatu berriro."
+    },
+    "compute": {
+      "title": "Berrikuspen-konputazioa",
+      "description": "Aukeratu kode-berrikuspen bakoitza exekutatzen den makina. Kilo-ren lehenetsiak berrikuspen-konputazio dedikatua erabiltzen du.",
+      "defaultOption": "Kilo-ren konputazio lehenetsia",
+      "emptyTitle": "Ez dago berrikuspen-konputazioko aukerarik",
+      "emptyDescription": "Erakunde honek ez du une honetan erabilgarri dagoen berrikuspen-konputazioko eskaintzarik.",
+      "selectionDisabled": "Konputazioaren hautaketa ez dago aktibatuta erakunde honentzat.",
+      "noLongerOffered": "Konputazioko esleipen hau ez da jada eskaintzen.",
+      "kiloHostedUnavailable": "Kilok ostatutako edukiontzi-tamainak ez daude erabilgarri kode-berrikuspenetarako. Aukeratu Kilo-ren lehenetsia edo BYOC esleipen bat.",
+      "unsupportedProvider": "Konputazioko hornitzaile hau ez dago erabilgarri kode-berrikuspenetarako. Aukeratu Kilo-ren lehenetsia edo onartutako BYOC esleipen bat.",
+      "savedUnavailableNotice": "Gordetako konputazioko esleipena ez dago erabilgarri: {{reason}} Aukeratu Kilo-ren lehenetsia edo beste aukera batera aldatzeko.",
+      "capacity": "{{vcpus}} vCPU · {{memory}} GiB-eko memoria",
+      "containerCapacity": "{{vcpus}} vCPU / {{memory}} GiB-eko memoria",
+      "provider": {
+        "awsEc2": "AWS EC2 konputazioa",
+        "cloudflareContainers": "Cloudflareko edukiontziak"
+      }
     }
   },
   "securityAgent": {

@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Koble fra Bitbucket?",
       "disconnectMessage": "Kilo slutter å gjennomgå Bitbucket-pullforespørsler for denne organisasjonen. Du kan koble til igjen når som helst.",
       "disconnectFailed": "Kunne ikke koble fra Bitbucket. Prøv igjen."
+    },
+    "compute": {
+      "title": "Gjennomgangsberegning",
+      "description": "Velg maskinen som hver kodegjennomgang kjøres på. Kilos standard bruker den dedikerte gjennomgangsberegningen.",
+      "defaultOption": "Kilos standardberegning",
+      "emptyTitle": "Ingen alternativer for gjennomgangsberegning",
+      "emptyDescription": "Denne organisasjonen har ingen tilgjengelige tilbud om gjennomgangsberegning akkurat nå.",
+      "selectionDisabled": "Valg av beregning er ikke aktivert for denne organisasjonen.",
+      "noLongerOffered": "Denne beregningstildelingen tilbys ikke lenger.",
+      "kiloHostedUnavailable": "Containerstørrelser som hostes av Kilo er ikke tilgjengelige for kodegjennomganger. Velg Kilos standard eller en BYOC-tildeling.",
+      "unsupportedProvider": "Denne beregningsleverandøren er ikke tilgjengelig for kodegjennomganger. Velg Kilos standard eller en støttet BYOC-tildeling.",
+      "savedUnavailableNotice": "Den lagrede beregningstildelingen er utilgjengelig: {{reason}} Velg Kilos standard eller bytt til et annet alternativ.",
+      "capacity": "{{vcpus}} vCPU · {{memory}} GiB minne",
+      "containerCapacity": "{{vcpus}} vCPU / {{memory}} GiB minne",
+      "provider": {
+        "awsEc2": "AWS EC2-beregning",
+        "cloudflareContainers": "Cloudflare Containers"
+      }
     }
   },
   "securityAgent": {

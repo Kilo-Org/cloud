@@ -13,6 +13,7 @@ import { CODE_REVIEW_ACTION_REQUIRED_REASONS } from '@kilocode/app-shared/code-r
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 
 import { i18n } from '@/i18n';
+import { isolateLtrBidiText } from '@/lib/bidi';
 
 import { PlatformOverviewScreen } from './platform-overview-screen';
 import { ProviderConnectState } from './provider-connect-state';
@@ -71,6 +72,10 @@ const openExternal = vi.hoisted(() => vi.fn());
 const openPicker = vi.hoisted(() => vi.fn());
 
 const councilEntry = vi.hoisted(() => ({ available: false }));
+const computeEntry = vi.hoisted(() => ({
+  data: undefined as unknown,
+  calls: [] as { scope: string; platform: string; enabled?: boolean }[],
+}));
 
 /** Every row the screen handed the row primitive, in render order. */
 const configureRows = vi.hoisted(
@@ -192,6 +197,7 @@ vi.mock('@/components/ui/icons', () => ({
   Bot: 'Bot',
   CheckCheck: 'CheckCheck',
   Brain: 'Brain',
+  Cpu: 'Cpu',
   FileSliders: 'FileSliders',
   FolderGit2: 'FolderGit2',
   Gauge: 'Gauge',
@@ -220,6 +226,7 @@ vi.mock('@/components/tab-screen', () => ({
   },
 }));
 vi.mock('@/lib/code-reviewer-config', () => ({
+  isPersonal: (scope: string) => scope === 'personal',
   PLATFORM_CAPABILITIES: {
     github: { label: 'GitHub', reviewMd: true, council: true },
     gitlab: { label: 'GitLab', reviewMd: true, council: true },
@@ -234,6 +241,18 @@ vi.mock('@/lib/hooks/use-reviewer-council', () => ({
   // own suite covers that pair, so this one asks what the screen does with the
   // answer, keeping the personal refusal the hook really applies.
   useCouncilEntryAvailable: (scope: string) => councilEntry.available && scope !== 'personal',
+}));
+vi.mock('@/lib/hooks/use-reviewer-compute', () => ({
+  useReviewerCompute: (scope: string, platform: string, options?: { enabled?: boolean }) => {
+    computeEntry.calls.push({ scope, platform, enabled: options?.enabled });
+    return {
+      data: computeEntry.data,
+      isError: false,
+      isFetching: false,
+      fetchStatus: 'idle',
+      refetch: vi.fn(),
+    };
+  },
 }));
 vi.mock('@/lib/hooks/use-code-reviewer', () => ({
   classifyProviderState: () => provider,
@@ -422,6 +441,8 @@ beforeEach(() => {
   openExternal.mockClear();
   openPicker.mockClear();
   councilEntry.available = false;
+  computeEntry.data = undefined;
+  computeEntry.calls.length = 0;
   configureRows.length = 0;
   preferenceRows.length = 0;
 });
@@ -1242,6 +1263,74 @@ describe('PlatformOverviewScreen auto-resolve fixed review threads preference', 
     expect(collectText(renderer.toJSON())).not.toContain(
       i18n.t('codeReviewer.autoResolveFixedThreads.gitlabSubtitle')
     );
+    renderer.unmount();
+  });
+});
+
+describe('PlatformOverviewScreen compute entry', () => {
+  const capabilities = {
+    enabled: true,
+    options: [
+      {
+        allocation: {
+          provider: { id: 'aws-ec2', account: 'byoc' },
+          instanceType: 'c7i.large',
+        },
+      },
+    ],
+  };
+
+  function computeRow() {
+    return configureRows.find(row => row.title === i18n.t('codeReviewer.compute.title'));
+  }
+
+  it('offers the compute row on an eligible organization and pushes the compute route', async () => {
+    computeEntry.data = capabilities;
+    config.data = makeConfig({ sandboxAllocation: null });
+
+    const renderer = await render('org-1', 'github');
+    const row = computeRow();
+
+    expect(row).toBeDefined();
+    expect(row?.subtitle).toBe(i18n.t('codeReviewer.compute.defaultOption'));
+
+    act(() => {
+      row?.onPress?.();
+    });
+    expect(routerPush).toHaveBeenCalledWith('/(app)/code-reviewer/org-1/github/compute');
+    renderer.unmount();
+  });
+
+  it('keeps a saved-but-unoffered allocation visible on the row', async () => {
+    computeEntry.data = capabilities;
+    config.data = makeConfig({ sandboxAllocation: 'aws-ec2-8g' });
+
+    const renderer = await render('org-1', 'github');
+    const row = computeRow();
+
+    expect(row).toBeDefined();
+    expect(row?.subtitle).toBe(isolateLtrBidiText('aws-ec2-8g'));
+    renderer.unmount();
+  });
+
+  it('omits the row for an organization with no review compute offers', async () => {
+    computeEntry.data = { enabled: true, options: [] };
+    config.data = makeConfig({ sandboxAllocation: null });
+
+    const renderer = await render('org-1', 'github');
+
+    expect(computeRow()).toBeUndefined();
+    renderer.unmount();
+  });
+
+  it('omits the row and disables the offers query on the personal scope', async () => {
+    computeEntry.data = capabilities;
+    config.data = makeConfig({ sandboxAllocation: null });
+
+    const renderer = await render('personal', 'github');
+
+    expect(computeRow()).toBeUndefined();
+    expect(computeEntry.calls.at(-1)?.enabled).toBe(false);
     renderer.unmount();
   });
 });

@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Leválasztod a Bitbucketet?",
       "disconnectMessage": "A Kilo ezután nem ellenőrzi a szervezet Bitbucket PR-jeit. Bármikor újra csatlakoztathatod.",
       "disconnectFailed": "Nem sikerült leválasztani a Bitbucketet. Próbáld újra."
+    },
+    "compute": {
+      "title": "Kódellenőrzési számítási kapacitás",
+      "description": "Válaszd ki a gépet, amelyen az egyes kódellenőrzések futnak. A Kilo alapértelmezettje a dedikált kódellenőrzési számítási kapacitást használja.",
+      "defaultOption": "Kilo alapértelmezett számítási kapacitás",
+      "emptyTitle": "Nincsenek kódellenőrzési számítási lehetőségek",
+      "emptyDescription": "Ennek a szervezetnek jelenleg nincsenek elérhető kódellenőrzési számítási ajánlatai.",
+      "selectionDisabled": "A számítási kapacitás kiválasztása nincs engedélyezve ennél a szervezetnél.",
+      "noLongerOffered": "Ez a számítási foglalás már nem érhető el.",
+      "kiloHostedUnavailable": "A Kilo által üzemeltetett konténerméretek nem érhetők el kódellenőrzésekhez. Válaszd a Kilo alapértelmezett számítási kapacitást, vagy egy BYOC számítási foglalást.",
+      "unsupportedProvider": "Ez a számítási szolgáltató nem érhető el kódellenőrzésekhez. Válaszd a Kilo alapértelmezett számítási kapacitást, vagy egy támogatott BYOC számítási foglalást.",
+      "savedUnavailableNotice": "A mentett számítási foglalás nem érhető el: {{reason}} Válaszd a Kilo alapértelmezett számítási kapacitást, vagy másik lehetőséget a váltáshoz.",
+      "capacity": "{{vcpus}} vCPU · {{memory}} GiB memória",
+      "containerCapacity": "{{vcpus}} vCPU / {{memory}} GiB memória",
+      "provider": {
+        "awsEc2": "AWS EC2 számítási kapacitás",
+        "cloudflareContainers": "Cloudflare Containers"
+      }
     }
   },
   "securityAgent": {

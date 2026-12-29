@@ -1125,6 +1125,24 @@
       "disconnectTitle": "Ngắt kết nối Bitbucket?",
       "disconnectMessage": "Kilo sẽ ngừng rà soát PR Bitbucket cho tổ chức này. Bạn có thể kết nối lại bất cứ lúc nào.",
       "disconnectFailed": "Không thể ngắt kết nối Bitbucket. Hãy thử lại."
+    },
+    "compute": {
+      "title": "Tài nguyên tính toán cho rà soát mã",
+      "description": "Chọn máy cho mỗi lần rà soát mã. Mặc định của Kilo sử dụng tài nguyên tính toán chuyên dụng cho rà soát mã.",
+      "defaultOption": "Tài nguyên tính toán mặc định của Kilo",
+      "emptyTitle": "Không có tùy chọn tài nguyên tính toán cho rà soát mã nào",
+      "emptyDescription": "Tổ chức này hiện không có sẵn ưu đãi tài nguyên tính toán cho rà soát mã nào.",
+      "selectionDisabled": "Việc chọn tài nguyên tính toán chưa được bật cho tổ chức này.",
+      "noLongerOffered": "Phần cấp phát tài nguyên tính toán này không còn được cung cấp nữa.",
+      "kiloHostedUnavailable": "Các kích thước vùng chứa do Kilo lưu trữ không có sẵn cho rà soát mã. Hãy chọn mặc định của Kilo hoặc một phần cấp phát BYOC.",
+      "unsupportedProvider": "Nhà cung cấp tài nguyên tính toán này không có sẵn cho rà soát mã. Hãy chọn mặc định của Kilo hoặc một phần cấp phát BYOC được hỗ trợ.",
+      "savedUnavailableNotice": "Phần cấp phát tài nguyên tính toán đã lưu không có sẵn: {{reason}} Hãy chọn mặc định của Kilo hoặc một tùy chọn khác để chuyển đổi.",
+      "capacity": "{{vcpus}} vCPU · {{memory}} GiB bộ nhớ",
+      "containerCapacity": "{{vcpus}} vCPU / {{memory}} GiB bộ nhớ",
+      "provider": {
+        "awsEc2": "Tài nguyên tính toán AWS EC2",
+        "cloudflareContainers": "Tài nguyên tính toán Cloudflare Containers"
+      }
     }
   },
   "securityAgent": {

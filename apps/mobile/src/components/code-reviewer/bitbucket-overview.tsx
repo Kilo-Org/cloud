@@ -31,7 +31,8 @@ import { TabScreenScrollView } from '@/components/tab-screen';
 import { bitbucketRepair, classifyBitbucketConnection } from '@/lib/code-reviewer-bitbucket';
 import { bitbucketConnectHref } from '@/lib/bitbucket-connect-navigation';
 import { useBitbucketIntegrationStatus } from '@/lib/hooks/use-bitbucket';
-import { PLATFORM_CAPABILITIES } from '@/lib/code-reviewer-config';
+import { isPersonal, PLATFORM_CAPABILITIES } from '@/lib/code-reviewer-config';
+import { buildReviewComputeChoices, reviewComputeCurrentLabel } from '@/lib/code-reviewer-compute';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { encodeRouteSegment } from '@/lib/route-params';
 import { selectReducedMotionEntrance, useMotionPolicy } from '@/lib/a11y/motion';
@@ -42,6 +43,7 @@ import {
   useSaveReviewConfig,
   type useToggleReviewer,
 } from '@/lib/hooks/use-code-reviewer';
+import { useReviewerCompute } from '@/lib/hooks/use-reviewer-compute';
 import { useReviewerModels } from '@/lib/hooks/use-reviewer-models';
 import { useOrgBoundary } from '@/lib/hooks/use-organization-queries';
 
@@ -78,6 +80,7 @@ export function BitbucketOverview({
   const scopeTitle = organizationName ?? t('common.organization');
   const save = useSaveReviewConfig(scope, 'bitbucket');
   const { models, isLoading: modelsLoading } = useReviewerModels(scope);
+  const compute = useReviewerCompute(scope, 'bitbucket', { enabled: !isPersonal(scope) });
   const { reducedMotion } = useMotionPolicy();
   // The body of the config read has exactly one surface: rows from cache, an
   // error with retry, or a loading state -- never the header over an empty
@@ -272,6 +275,11 @@ export function BitbucketOverview({
   // readiness read without a workspace slug paints the label alone, so the row
   // keeps one line and matches the sibling Follow REVIEW.md row.
   const autoReviewsWorkspace = readiness.data?.workspace?.slug;
+  const savedAllocation = data?.sandboxAllocation ?? null;
+  const computeChoices =
+    !isPersonal(scope) && compute.data !== undefined
+      ? buildReviewComputeChoices(compute.data, savedAllocation)
+      : [];
   const rows =
     data == null
       ? null
@@ -291,6 +299,16 @@ export function BitbucketOverview({
               },
             });
           },
+          onOpenCompute:
+            computeChoices.length > 0
+              ? () => {
+                  pushField('compute');
+                }
+              : undefined,
+          computeSubtitle:
+            computeChoices.length > 0
+              ? reviewComputeCurrentLabel(computeChoices, savedAllocation)
+              : undefined,
         });
 
   return (

@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Bitbucketን ማለያየት ይፈልጋሉ?",
       "disconnectMessage": "Kilo ለዚህ ድርጅት የBitbucket PRዎችን መገምገም ያቆማል። በማንኛውም ጊዜ እንደገና ማገናኘት ይችላሉ።",
       "disconnectFailed": "Bitbucketን ማለያየት አልተቻለም። እንደገና ይሞክሩ።"
+    },
+    "compute": {
+      "title": "የግምገማ ኮምፒዩተር ሀብት",
+      "description": "እያንዳንዱ የኮድ ግምገማ የሚሠራበትን ማሽን ይምረጡ። የKilo ነባሪው ለግምገማ የተዘጋጀ ልዩ የኮምፒዩተር ሀብትን ይጠቀማል።",
+      "defaultOption": "የKilo ነባሪ ኮምፒዩተር ሀብት",
+      "emptyTitle": "የግምገማ ኮምፒዩተር ሀብት አማራጮች የሉም",
+      "emptyDescription": "በዚህ ድርጅት በአሁኑ ጊዜ የሚገኙ የግምገማ ኮምፒዩተር ሀብት አቅርቦቶች የሉም።",
+      "selectionDisabled": "ለዚህ ድርጅት የኮምፒዩተር ሀብት ምርጫ አልነቃም።",
+      "noLongerOffered": "ይህ የኮምፒዩተር ሀብት መመደብ ከዚህ በኋላ አይቀርብም።",
+      "kiloHostedUnavailable": "በKilo የተስተናገዱ የኮንቴይነር መጠኖች ለኮድ ግምገማዎች አይገኙም። የKilo ነባሪውን ወይም የBYOC መመደብን ይምረጡ።",
+      "unsupportedProvider": "ይህ የኮምፒዩተር ሀብት አቅራቢ ለኮድ ግምገማዎች አይገኝም። የKilo ነባሪውን ወይም የሚደገፍ የBYOC መመደብን ይምረጡ።",
+      "savedUnavailableNotice": "የተቀመጠው የኮምፒዩተር ሀብት መመደብ አይገኝም: {{reason}} ለመቀያየር የKilo ነባሪውን ወይም ሌላ አማራጭን ይምረጡ።",
+      "capacity": "{{vcpus}} ቪሲፒዩ · {{memory}} ጂአይቢ",
+      "containerCapacity": "{{vcpus}} ቪሲፒዩ / {{memory}} ጂአይቢ",
+      "provider": {
+        "awsEc2": "የAWS EC2 ኮምፒዩተር ሀብት",
+        "cloudflareContainers": "የCloudflare ኮንቴይነሮች"
+      }
     }
   },
   "securityAgent": {

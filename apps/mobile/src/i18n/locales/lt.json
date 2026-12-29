@@ -1749,6 +1749,24 @@
       "disconnectTitle": "Atjungti Bitbucket?",
       "disconnectMessage": "Kilo nustos peržiūrėti šios organizacijos Bitbucket pull užklausas. Galėsi prisijungti iš naujo bet kada.",
       "disconnectFailed": "Nepavyko atjungti Bitbucket. Bandyk dar kartą."
+    },
+    "compute": {
+      "title": "Peržiūros skaičiavimo ištekliai",
+      "description": "Pasirink kompiuterį, kuriame bus vykdoma kiekviena kodo peržiūra. Kilo numatytoji parinktis naudoja skirtus peržiūros skaičiavimo išteklius.",
+      "defaultOption": "Kilo numatytieji skaičiavimo ištekliai",
+      "emptyTitle": "Nėra peržiūros skaičiavimo išteklių parinkčių",
+      "emptyDescription": "Ši organizacija šiuo metu neturi jokių prieinamų peržiūros skaičiavimo išteklių pasiūlymų.",
+      "selectionDisabled": "Skaičiavimo išteklių pasirinkimas šiai organizacijai nėra įjungtas.",
+      "noLongerOffered": "Šis skaičiavimo išteklių paskirstymas nebesiūlomas.",
+      "kiloHostedUnavailable": "Kilo talpinami konteinerių dydžiai nėra prieinami kodo peržiūroms. Pasirink Kilo numatytuosius skaičiavimo išteklius arba BYOC skaičiavimo išteklių paskirstymą.",
+      "unsupportedProvider": "Šis skaičiavimo išteklių teikėjas nėra prieinamas kodo peržiūroms. Pasirink Kilo numatytuosius skaičiavimo išteklius arba palaikomą BYOC skaičiavimo išteklių paskirstymą.",
+      "savedUnavailableNotice": "Išsaugotas skaičiavimo išteklių paskirstymas nepasiekiamas: {{reason}} Pasirink Kilo numatytuosius skaičiavimo išteklius arba kitą parinktį, į kurią nori perjungti.",
+      "capacity": "{{vcpus}} vCPU · {{memory}} GiB atminties",
+      "containerCapacity": "{{vcpus}} vCPU / {{memory}} GiB atminties",
+      "provider": {
+        "awsEc2": "AWS EC2 skaičiavimo ištekliai",
+        "cloudflareContainers": "Cloudflare konteineriai"
+      }
     }
   },
   "securityAgent": {

@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Idiskonekta ang Bitbucket?",
       "disconnectMessage": "Ititigil ng Kilo ang pagsusuri ng mga pull request sa Bitbucket para sa organisasyong ito. Maaari kang kumonekta muli anumang oras.",
       "disconnectFailed": "Hindi ma-idiskonekta ang Bitbucket. Subukan muli."
+    },
+    "compute": {
+      "title": "Compute ng pagsusuri",
+      "description": "Piliin ang makinang tatakbuhan ng bawat pagsusuri ng code. Ginagamit ng Kilo default ang nakalaang compute para sa pagsusuri.",
+      "defaultOption": "Default na compute ng Kilo",
+      "emptyTitle": "Walang mga pagpipilian sa compute ng pagsusuri",
+      "emptyDescription": "Ang organisasyong ito ay wala pang anumang magagamit na alok sa compute para sa pagsusuri sa ngayon.",
+      "selectionDisabled": "Hindi naka-enable ang pagpili ng compute para sa organisasyong ito.",
+      "noLongerOffered": "Hindi na inaalok ang alokasyong ito ng compute.",
+      "kiloHostedUnavailable": "Hindi magagamit ang mga laki ng container na naka-host sa Kilo para sa mga pagsusuri ng code. Piliin ang Kilo default o isang alokasyon ng BYOC.",
+      "unsupportedProvider": "Hindi magagamit ang provider na ito ng compute para sa mga pagsusuri ng code. Piliin ang Kilo default o isang sinusuportahang alokasyon ng BYOC.",
+      "savedUnavailableNotice": "Hindi magagamit ang na-save na alokasyon ng compute: {{reason}} Piliin ang Kilo default o isa pang opsyon na paglilipatan.",
+      "capacity": "{{vcpus}} vCPU · {{memory}} GiB ng RAM",
+      "containerCapacity": "{{vcpus}} vCPU / {{memory}} GiB ng RAM",
+      "provider": {
+        "awsEc2": "Compute ng AWS EC2",
+        "cloudflareContainers": "Compute ng Cloudflare Containers"
+      }
     }
   },
   "securityAgent": {

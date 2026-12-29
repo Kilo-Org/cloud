@@ -1789,6 +1789,24 @@
         "majority": "Majority",
         "majorityDescription": "Blocks the merge only when most specialists report a critical issue."
       }
+    },
+    "compute": {
+      "title": "Review compute",
+      "description": "Choose the machine each code review runs on. Kilo default uses the dedicated review compute.",
+      "defaultOption": "Kilo default compute",
+      "emptyTitle": "No review compute options",
+      "emptyDescription": "This organization does not have any review compute offers available right now.",
+      "selectionDisabled": "Compute selection is not enabled for this organization.",
+      "noLongerOffered": "This compute allocation is no longer offered.",
+      "kiloHostedUnavailable": "Kilo-hosted container sizes are not available for code reviews. Choose Kilo default or a BYOC allocation.",
+      "unsupportedProvider": "This compute provider is not available for code reviews. Choose Kilo default or a supported BYOC allocation.",
+      "savedUnavailableNotice": "The saved compute allocation is unavailable: {{reason}} Choose Kilo default or another option to switch.",
+      "capacity": "{{vcpus}} vCPU · {{memory}} GiB",
+      "containerCapacity": "{{vcpus}} vCPU / {{memory}} GiB",
+      "provider": {
+        "awsEc2": "AWS EC2 compute",
+        "cloudflareContainers": "Cloudflare Containers"
+      }
     }
   },
   "securityAgent": {

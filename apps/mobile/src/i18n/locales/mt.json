@@ -1780,6 +1780,24 @@
       "disconnectTitle": "Tiskonnettja Bitbucket?",
       "disconnectMessage": "Kilo se jieqaf jirrevedi pull requests ta' Bitbucket għal din l-organizzazzjoni. Tista' terġa' tqabbad f'kull ħin.",
       "disconnectFailed": "Ma setgħetx tiġi skonnettjata Bitbucket. Erġa' pprova."
+    },
+    "compute": {
+      "title": "Komputazzjoni tar-reviżjoni",
+      "description": "Agħżel il-magna li fuqha taħdem kull reviżjoni tal-kodiċi. Il-komputazzjoni predefinita ta' Kilo tuża l-komputazzjoni ddedikata għar-reviżjoni.",
+      "defaultOption": "Komputazzjoni predefinita ta' Kilo",
+      "emptyTitle": "L-ebda għażla ta' komputazzjoni għar-reviżjoni",
+      "emptyDescription": "Din l-organizzazzjoni m'għandha l-ebda offerta disponibbli ta' komputazzjoni għar-reviżjoni bħalissa.",
+      "selectionDisabled": "L-għażla tal-komputazzjoni mhix attivata għal din l-organizzazzjoni.",
+      "noLongerOffered": "Din l-allokazzjoni tal-komputazzjoni m'għaditx tiġi offruta.",
+      "kiloHostedUnavailable": "Id-daqsijiet tal-kontenituri ospitati minn Kilo mhumiex disponibbli għar-reviżjonijiet tal-kodiċi. Agħżel il-komputazzjoni predefinita ta' Kilo jew allokazzjoni BYOC.",
+      "unsupportedProvider": "Dan il-fornitur tal-komputazzjoni mhuwiex disponibbli għar-reviżjonijiet tal-kodiċi. Agħżel il-komputazzjoni predefinita ta' Kilo jew allokazzjoni BYOC appoġġata.",
+      "savedUnavailableNotice": "L-allokazzjoni tal-komputazzjoni maħżuna mhix disponibbli: {{reason}} Agħżel il-komputazzjoni predefinita ta' Kilo jew għażla oħra biex tibdel għaliha.",
+      "capacity": "{{vcpus}} vCPU · {{memory}} GiB ta' memorja",
+      "containerCapacity": "{{vcpus}} vCPU / {{memory}} GiB ta' memorja",
+      "provider": {
+        "awsEc2": "Komputazzjoni ta' AWS EC2",
+        "cloudflareContainers": "Kontenituri ta' Cloudflare"
+      }
     }
   },
   "securityAgent": {

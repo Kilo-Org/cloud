@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Bitbucket منقطع کریں؟",
       "disconnectMessage": "Kilo اس تنظیم کے لیے Bitbucket پل ریکویسٹ کا جائزہ لینا بند کر دے گا۔ آپ کسی بھی وقت دوبارہ جوڑ سکتے ہیں۔",
       "disconnectFailed": "Bitbucket منقطع نہیں ہو سکا۔ دوبارہ کوشش کریں۔"
+    },
+    "compute": {
+      "title": "جائزے کی کمپیوٹ",
+      "description": "وہ مشین منتخب کریں جس پر ہر کوڈ کا جائزہ چلتا ہے۔ Kilo ڈیفالٹ مخصوص جائزے کی کمپیوٹ استعمال کرتا ہے۔",
+      "defaultOption": "Kilo ڈیفالٹ کمپیوٹ",
+      "emptyTitle": "جائزے کی کمپیوٹ کا کوئی اختیار دستیاب نہیں",
+      "emptyDescription": "اس تنظیم کے پاس اس وقت جائزے کی کمپیوٹ کی کوئی پیشکش دستیاب نہیں ہے۔",
+      "selectionDisabled": "اس تنظیم کے لیے کمپیوٹ کا انتخاب فعال نہیں ہے۔",
+      "noLongerOffered": "یہ کمپیوٹ الاٹمنٹ اب پیش نہیں کی جاتی۔",
+      "kiloHostedUnavailable": "Kilo کی میزبانی والے کنٹینر سائز کوڈ کے جائزوں کے لیے دستیاب نہیں ہیں۔ Kilo ڈیفالٹ یا BYOC الاٹمنٹ منتخب کریں۔",
+      "unsupportedProvider": "یہ کمپیوٹ فراہم کنندہ کوڈ کے جائزوں کے لیے دستیاب نہیں ہے۔ Kilo ڈیفالٹ یا تعاون یافتہ BYOC الاٹمنٹ منتخب کریں۔",
+      "savedUnavailableNotice": "محفوظ کردہ کمپیوٹ الاٹمنٹ دستیاب نہیں ہے: {{reason}} تبدیل کرنے کے لیے Kilo ڈیفالٹ یا کوئی اور اختیار منتخب کریں۔",
+      "capacity": "{{vcpus}} وی سی پی یو · {{memory}} گیبی بائٹ",
+      "containerCapacity": "{{vcpus}} وی سی پی یو / {{memory}} گیبی بائٹ",
+      "provider": {
+        "awsEc2": "AWS EC2 کمپیوٹ",
+        "cloudflareContainers": "Cloudflare کنٹینرز"
+      }
     }
   },
   "securityAgent": {

@@ -1125,6 +1125,24 @@
       "disconnectTitle": "Bitbucket डिस्कनेक्ट करें?",
       "disconnectMessage": "Kilo इस संगठन के लिए Bitbucket पुल रिक्वेस्ट की समीक्षा करना बंद कर देगा। आप किसी भी समय दोबारा कनेक्ट कर सकते हैं।",
       "disconnectFailed": "Bitbucket डिस्कनेक्ट नहीं कर सके। फिर से कोशिश करें।"
+    },
+    "compute": {
+      "title": "समीक्षा कंप्यूट",
+      "description": "वह मशीन चुनें जिस पर हर कोड समीक्षा चलती है। Kilo डिफ़ॉल्ट में समर्पित समीक्षा कंप्यूट का उपयोग होता है।",
+      "defaultOption": "Kilo डिफ़ॉल्ट कंप्यूट",
+      "emptyTitle": "कोई समीक्षा कंप्यूट विकल्प नहीं",
+      "emptyDescription": "इस संगठन के पास इस समय कोई समीक्षा कंप्यूट ऑफ़र उपलब्ध नहीं है।",
+      "selectionDisabled": "इस संगठन के लिए कंप्यूट चयन सक्षम नहीं है।",
+      "noLongerOffered": "यह कंप्यूट आवंटन अब ऑफ़र नहीं किया जाता है।",
+      "kiloHostedUnavailable": "Kilo-होस्टेड कंटेनर आकार कोड समीक्षाओं के लिए उपलब्ध नहीं हैं। Kilo डिफ़ॉल्ट या BYOC आवंटन चुनें।",
+      "unsupportedProvider": "यह कंप्यूट प्रदाता कोड समीक्षाओं के लिए उपलब्ध नहीं है। Kilo डिफ़ॉल्ट या समर्थित BYOC आवंटन चुनें।",
+      "savedUnavailableNotice": "सहेजा गया कंप्यूट आवंटन उपलब्ध नहीं है: {{reason}} बदलने के लिए Kilo डिफ़ॉल्ट या कोई अन्य विकल्प चुनें।",
+      "capacity": "{{vcpus}} वर्चुअल CPU · {{memory}} GiB मेमोरी",
+      "containerCapacity": "{{vcpus}} वर्चुअल CPU / {{memory}} GiB मेमोरी",
+      "provider": {
+        "awsEc2": "AWS EC2 कंप्यूट",
+        "cloudflareContainers": "Cloudflare कंटेनर्स"
+      }
     }
   },
   "securityAgent": {

@@ -1135,6 +1135,24 @@
       "disconnectTitle": "Odłączyć Bitbucket?",
       "disconnectMessage": "Kilo przestanie przeglądać pull requesty w Bitbucket dla tej organizacji. Możesz połączyć ponownie w dowolnym momencie.",
       "disconnectFailed": "Nie udało się odłączyć Bitbucket. Spróbuj ponownie."
+    },
+    "compute": {
+      "title": "Zasoby obliczeniowe przeglądu",
+      "description": "Wybierz maszynę, na której uruchamiany jest każdy przegląd kodu. Domyślna opcja Kilo używa dedykowanych zasobów obliczeniowych przeznaczonych na przeglądy.",
+      "defaultOption": "Domyślne zasoby obliczeniowe Kilo",
+      "emptyTitle": "Brak opcji zasobów obliczeniowych przeglądu",
+      "emptyDescription": "Ta organizacja nie ma obecnie żadnych dostępnych ofert zasobów obliczeniowych przeznaczonych na przeglądy.",
+      "selectionDisabled": "Wybór zasobów obliczeniowych nie jest włączony dla tej organizacji.",
+      "noLongerOffered": "Ten przydział zasobów obliczeniowych nie jest już oferowany.",
+      "kiloHostedUnavailable": "Rozmiary kontenerów hostowanych przez Kilo nie są dostępne dla przeglądów kodu. Wybierz domyślną opcję Kilo lub przydział BYOC.",
+      "unsupportedProvider": "Ten dostawca zasobów obliczeniowych nie jest dostępny dla przeglądów kodu. Wybierz domyślną opcję Kilo lub wspierany przydział BYOC.",
+      "savedUnavailableNotice": "Zapisany przydział zasobów obliczeniowych jest niedostępny: {{reason}} Wybierz domyślne zasoby obliczeniowe Kilo lub inną opcję, aby się przełączyć.",
+      "capacity": "{{vcpus}} vCPU · {{memory}} GiB pamięci",
+      "containerCapacity": "{{vcpus}} vCPU / {{memory}} GiB pamięci",
+      "provider": {
+        "awsEc2": "Zasoby obliczeniowe AWS EC2",
+        "cloudflareContainers": "Cloudflare Containers"
+      }
     }
   },
   "securityAgent": {

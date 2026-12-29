@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Hampifandraisina ve i Bitbucket?",
       "disconnectMessage": "Hijanona tsy hamarina PR Bitbucket ho an'ity fikambanana ity ny Kilo. Afaka mampifandray indray ianao amin'ny fotoana rehetra.",
       "disconnectFailed": "Tsy afaka nanapaka ny fifandraisana Bitbucket. Andramo indray."
+    },
+    "compute": {
+      "title": "Kajy fanamarinana",
+      "description": "Fidino ny masinina ampiasain'ny fanamarinana kaody tsirairay. Ny kajy mahazatra Kilo dia mampiasa ny kajy fanamarinana natokana.",
+      "defaultOption": "Kajy mahazatra Kilo",
+      "emptyTitle": "Tsy misy safidy kajy fanamarinana",
+      "emptyDescription": "Ity fikambanana ity dia tsy manana tolotra kajy fanamarinana azo ankehitriny.",
+      "selectionDisabled": "Ny fisafidianana kajy dia tsy alefa ho an'ity fikambanana ity.",
+      "noLongerOffered": "Ity famatsiana kajy ity dia tsy atolotra intsony.",
+      "kiloHostedUnavailable": "Ny haben'ny fitoeran-javatra ampiantranoin'i Kilo dia tsy azo ampiasaina amin'ny fanamarinana kaody. Fidino ny kajy mahazatra Kilo na famatsiana kajy BYOC.",
+      "unsupportedProvider": "Ity mpamatsy kajy ity dia tsy azo ampiasaina amin'ny fanamarinana kaody. Fidino ny kajy mahazatra Kilo na famatsiana kajy BYOC tohanana.",
+      "savedUnavailableNotice": "Tsy azo ampiasaina ny famatsiana kajy voatahiry: {{reason}} Fidino ny kajy mahazatra Kilo na safidy hafa hanovana.",
+      "capacity": "{{vcpus}} vCPU · {{memory}} GiB fahatsiarovana",
+      "containerCapacity": "{{vcpus}} vCPU / {{memory}} GiB fahatsiarovana",
+      "provider": {
+        "awsEc2": "Kajy AWS EC2",
+        "cloudflareContainers": "Fitoeran-javatra Cloudflare"
+      }
     }
   },
   "securityAgent": {

@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Vil du afbryde Bitbucket?",
       "disconnectMessage": "Kilo stopper med at gennemgå Bitbucket-pull requests for denne organisation. Du kan oprette forbindelse igen når som helst.",
       "disconnectFailed": "Kunne ikke afbryde Bitbucket. Prøv igen."
+    },
+    "compute": {
+      "title": "Regnekraft til gennemgang",
+      "description": "Vælg den maskine, som hver kodegennemgang kører på. Kilos standard bruger den dedikerede regnekraft til gennemgang.",
+      "defaultOption": "Kilos standardregnekraft",
+      "emptyTitle": "Ingen muligheder for regnekraft til gennemgang",
+      "emptyDescription": "Denne organisation har i øjeblikket ingen tilbud om regnekraft til gennemgang.",
+      "selectionDisabled": "Valg af regnekraft er ikke aktiveret for denne organisation.",
+      "noLongerOffered": "Denne allokering af regnekraft tilbydes ikke længere.",
+      "kiloHostedUnavailable": "Kilo-hostede containerstørrelser er ikke tilgængelige for kodegennemgange. Vælg Kilos standard eller en BYOC-allokering.",
+      "unsupportedProvider": "Denne udbyder af regnekraft er ikke tilgængelig for kodegennemgange. Vælg Kilos standard eller en understøttet BYOC-allokering.",
+      "savedUnavailableNotice": "Den gemte allokering af regnekraft er ikke tilgængelig: {{reason}} Vælg Kilos standard eller en anden mulighed for at skifte.",
+      "capacity": "{{vcpus}} vCPU • {{memory}} GiB",
+      "containerCapacity": "{{vcpus}} vCPU ∕ {{memory}} GiB",
+      "provider": {
+        "awsEc2": "AWS EC2-regnekraft",
+        "cloudflareContainers": "Cloudflare-containere"
+      }
     }
   },
   "securityAgent": {

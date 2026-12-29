@@ -1660,6 +1660,24 @@
       "disconnectTitle": "Putuskan sambungan Bitbucket?",
       "disconnectMessage": "Kilo akan berhenti menyemak PR Bitbucket untuk organisasi ini. Anda boleh menyambung semula pada bila-bila masa.",
       "disconnectFailed": "Tidak dapat memutuskan sambungan Bitbucket. Cuba lagi."
+    },
+    "compute": {
+      "title": "Komputasi semakan",
+      "description": "Pilih mesin yang digunakan untuk menjalankan setiap semakan kod. Komputasi lalai Kilo menggunakan komputasi semakan khusus.",
+      "defaultOption": "Komputasi lalai Kilo",
+      "emptyTitle": "Tiada pilihan komputasi semakan",
+      "emptyDescription": "Organisasi ini tidak mempunyai sebarang tawaran komputasi semakan yang tersedia sekarang.",
+      "selectionDisabled": "Pemilihan komputasi tidak didayakan untuk organisasi ini.",
+      "noLongerOffered": "Peruntukan komputasi ini tidak lagi ditawarkan.",
+      "kiloHostedUnavailable": "Saiz kontena yang dihoskan oleh Kilo tidak tersedia untuk semakan kod. Pilih komputasi lalai Kilo atau peruntukan BYOC.",
+      "unsupportedProvider": "Penyedia komputasi ini tidak tersedia untuk semakan kod. Pilih komputasi lalai Kilo atau peruntukan BYOC yang disokong.",
+      "savedUnavailableNotice": "Peruntukan komputasi yang disimpan tidak tersedia: {{reason}} Pilih komputasi lalai Kilo atau pilihan lain untuk menggantikannya.",
+      "capacity": "{{vcpus}} vCPU · {{memory}} GiB memori",
+      "containerCapacity": "{{vcpus}} vCPU / {{memory}} GiB memori",
+      "provider": {
+        "awsEc2": "Komputasi AWS EC2",
+        "cloudflareContainers": "Kontena Cloudflare"
+      }
     }
   },
   "securityAgent": {

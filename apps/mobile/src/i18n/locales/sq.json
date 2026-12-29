@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Të shkëputet Bitbucket?",
       "disconnectMessage": "Kilo do të ndalojë shqyrtimin e kërkesave për tërheqje në Bitbucket për këtë organizatë. Mund të lidhesh përsëri në çdo kohë.",
       "disconnectFailed": "Nuk u shkëput Bitbucket. Provo përsëri."
+    },
+    "compute": {
+      "title": "Fuqia llogaritëse e shqyrtimit",
+      "description": "Zgjidh makinën ku ekzekutohet secili shqyrtim kodi. Parazgjedhja e Kilo përdor fuqinë llogaritëse të dedikuar për shqyrtime.",
+      "defaultOption": "Parazgjedhja e fuqisë llogaritëse të Kilo",
+      "emptyTitle": "Asnjë opsion për fuqi llogaritëse shqyrtimi",
+      "emptyDescription": "Kjo organizatë nuk ka asnjë ofertë të disponueshme për fuqi llogaritëse shqyrtimi në këtë moment.",
+      "selectionDisabled": "Zgjedhja e fuqisë llogaritëse nuk është e aktivizuar për këtë organizatë.",
+      "noLongerOffered": "Ky alokim i fuqisë llogaritëse nuk ofrohet më.",
+      "kiloHostedUnavailable": "Madhësitë e kontejnerëve të strehuara nga Kilo nuk janë të disponueshme për shqyrtime kodi. Zgjidh parazgjedhjen e Kilo ose një alokim BYOC.",
+      "unsupportedProvider": "Ky ofrues i fuqisë llogaritëse nuk është i disponueshëm për shqyrtime kodi. Zgjidh parazgjedhjen e Kilo ose një alokim BYOC të mbështetur.",
+      "savedUnavailableNotice": "Alokimi i ruajtur i fuqisë llogaritëse nuk është i disponueshëm: {{reason}} Zgjidh parazgjedhjen e Kilo ose një opsion tjetër për të kaluar.",
+      "capacity": "{{vcpus}} CPU virtuale · {{memory}} GiB",
+      "containerCapacity": "{{vcpus}} CPU virtuale / {{memory}} GiB",
+      "provider": {
+        "awsEc2": "Fuqia llogaritëse e AWS EC2",
+        "cloudflareContainers": "Kontejnerët e Cloudflare"
+      }
     }
   },
   "securityAgent": {

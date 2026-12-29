@@ -1749,6 +1749,24 @@
       "disconnectTitle": "Odklopim Bitbucket?",
       "disconnectMessage": "Kilo bo prenehal pregledovati pull zahtevke Bitbucketa za to organizacijo. Znova ga lahko povežeš kadar koli.",
       "disconnectFailed": "Bitbucketa ni bilo mogoče odklopiti. Poskusi znova."
+    },
+    "compute": {
+      "title": "Računalniška zmogljivost pregleda",
+      "description": "Izberi stroj, na katerem se izvaja vsak pregled kode. Privzeto Kilo uporablja namensko računalniško zmogljivost za pregled.",
+      "defaultOption": "Privzeta računalniška zmogljivost Kilo",
+      "emptyTitle": "Ni možnosti računalniške zmogljivosti za pregled",
+      "emptyDescription": "Ta organizacija trenutno nima na voljo nobene ponudbe računalniške zmogljivosti za pregled.",
+      "selectionDisabled": "Izbira računalniške zmogljivosti ni omogočena za to organizacijo.",
+      "noLongerOffered": "Ta dodelitev računalniške zmogljivosti ni več ponujena.",
+      "kiloHostedUnavailable": "V Kilu gostovane velikosti vsebnikov niso na voljo za preglede kode. Izberi privzeto računalniško zmogljivost Kilo ali dodelitev BYOC.",
+      "unsupportedProvider": "Ta ponudnik računalniške zmogljivosti ni na voljo za preglede kode. Izberi privzeto računalniško zmogljivost Kilo ali podprto dodelitev BYOC.",
+      "savedUnavailableNotice": "Shranjena dodelitev računalniške zmogljivosti ni na voljo: {{reason}} Izberi privzeto računalniško zmogljivost Kilo ali drugo možnost za preklop.",
+      "capacity": "{{vcpus}} vCPU · {{memory}} GiB pomnilnika",
+      "containerCapacity": "{{vcpus}} vCPU / {{memory}} GiB pomnilnika",
+      "provider": {
+        "awsEc2": "Računalniška zmogljivost AWS EC2",
+        "cloudflareContainers": "Vsebniki Cloudflare"
+      }
     }
   },
   "securityAgent": {

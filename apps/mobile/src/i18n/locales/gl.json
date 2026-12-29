@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Desconectar Bitbucket?",
       "disconnectMessage": "Kilo deixará de revisar as solicitudes de extracción de Bitbucket para esta organización. Podes volver conectar en calquera momento.",
       "disconnectFailed": "Non se puido desconectar Bitbucket. Téntao de novo."
+    },
+    "compute": {
+      "title": "Computación para a revisión",
+      "description": "Escolle a máquina na que se executa cada revisión de código. O predeterminado de Kilo usa a computación dedicada á revisión.",
+      "defaultOption": "Computación predeterminada de Kilo",
+      "emptyTitle": "Non hai opcións de computación para a revisión",
+      "emptyDescription": "Esta organización non ten ningunha oferta de computación para a revisión dispoñible agora mesmo.",
+      "selectionDisabled": "A selección de computación non está activada para esta organización.",
+      "noLongerOffered": "Esta asignación de computación xa non se ofrece.",
+      "kiloHostedUnavailable": "Os tamaños de contedores aloxados por Kilo non están dispoñibles para as revisións de código. Escolle o predeterminado de Kilo ou unha asignación BYOC.",
+      "unsupportedProvider": "Este provedor de computación non está dispoñible para as revisións de código. Escolle o predeterminado de Kilo ou unha asignación BYOC compatible.",
+      "savedUnavailableNotice": "A asignación de computación gardada non está dispoñible: {{reason}} Escolle o predeterminado de Kilo ou outra opción para cambiar.",
+      "capacity": "{{vcpus}} vCPU · {{memory}} GiB de memoria",
+      "containerCapacity": "{{vcpus}} vCPU / {{memory}} GiB de memoria",
+      "provider": {
+        "awsEc2": "Computación de AWS EC2",
+        "cloudflareContainers": "Contedores de Cloudflare"
+      }
     }
   },
   "securityAgent": {

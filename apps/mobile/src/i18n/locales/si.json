@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Bitbucket විසන්ධ කරන්නද?",
       "disconnectMessage": "මෙම සංවිධානය සඳහා Bitbucket pull request සමාලෝචනය කිරීම Kilo නවත්වනු ඇත. ඔබට ඕනෑම වේලාවක නැවත සම්බන්ධ කළ හැක.",
       "disconnectFailed": "Bitbucket විසන්ධ කළ නොහැකි විය. නැවත උත්සාහ කරන්න."
+    },
+    "compute": {
+      "title": "සමාලෝචන පරිගණනය",
+      "description": "සෑම කේත සමාලෝචනයක්ම ධාවනය වන යන්ත්‍රය තෝරන්න. Kilo පෙරනිමිය විශේෂිත සමාලෝචන පරිගණනය භාවිතා කරයි.",
+      "defaultOption": "Kilo පෙරනිමි පරිගණනය",
+      "emptyTitle": "සමාලෝචන පරිගණන විකල්ප නොමැත",
+      "emptyDescription": "මෙම සංවිධානයට දැනට ලබා ගත හැකි සමාලෝචන පරිගණන පිරිනැමීම් නොමැත.",
+      "selectionDisabled": "මෙම සංවිධානය සඳහා පරිගණන තේරීම සක්‍රිය කර නැත.",
+      "noLongerOffered": "මෙම පරිගණන වෙන්කිරීම තවදුරටත් පිරිනමනු නොලැබේ.",
+      "kiloHostedUnavailable": "Kilo සත්කාරක බහාලුම් ප්‍රමාණ කේත සමාලෝචන සඳහා ලබා ගත නොහැක. Kilo පෙරනිමිය හෝ BYOC වෙන්කිරීමක් තෝරන්න.",
+      "unsupportedProvider": "මෙම පරිගණන සපයන්නා කේත සමාලෝචන සඳහා ලබා ගත නොහැක. Kilo පෙරනිමිය හෝ සහාය දක්වන BYOC වෙන්කිරීමක් තෝරන්න.",
+      "savedUnavailableNotice": "ගබඩා කළ පරිගණන වෙන්කිරීම ලබා ගත නොහැක: {{reason}} මාරු වීමට Kilo පෙරනිමිය හෝ වෙනත් විකල්පයක් තෝරන්න.",
+      "capacity": "{{vcpus}} අතථ්‍ය CPU · {{memory}} ගිගාබයිට්",
+      "containerCapacity": "{{vcpus}} අතථ්‍ය CPU / {{memory}} ගිගාබයිට්",
+      "provider": {
+        "awsEc2": "AWS EC2 පරිගණනය",
+        "cloudflareContainers": "Cloudflare Containers"
+      }
     }
   },
   "securityAgent": {

@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Bitbucket বিচ্ছিন্ন করবেন?",
       "disconnectMessage": "Kilo এই সংস্থার জন্য Bitbucket পুল রিকোয়েস্ট পর্যালোচনা করা বন্ধ করে দেবে। আপনি যেকোনো সময় আবার সংযোগ করতে পারবেন।",
       "disconnectFailed": "Bitbucket বিচ্ছিন্ন করা যায়নি। আবার চেষ্টা করুন।"
+    },
+    "compute": {
+      "title": "পর্যালোচনার কম্পিউট",
+      "description": "প্রতিটি কোড পর্যালোচনা যে মেশিনে চলবে, সেটি নির্বাচন করুন। Kilo ডিফল্ট নিবেদিত পর্যালোচনা কম্পিউট ব্যবহার করে।",
+      "defaultOption": "Kilo ডিফল্ট কম্পিউট",
+      "emptyTitle": "কোনো পর্যালোচনা কম্পিউট বিকল্প নেই",
+      "emptyDescription": "এই সংস্থায় এখন কোনো পর্যালোচনা কম্পিউট অফার উপলব্ধ নেই।",
+      "selectionDisabled": "এই সংস্থার জন্য কম্পিউট নির্বাচন সক্রিয় করা হয়নি।",
+      "noLongerOffered": "এই কম্পিউট বরাদ্দটি আর অফার করা হয় না।",
+      "kiloHostedUnavailable": "Kilo-হোস্টেড কন্টেইনার আকার কোড পর্যালোচনার জন্য উপলব্ধ নয়। Kilo ডিফল্ট বা একটি BYOC বরাদ্দ নির্বাচন করুন।",
+      "unsupportedProvider": "এই কম্পিউট প্রদানকারী কোড পর্যালোচনার জন্য উপলব্ধ নয়। Kilo ডিফল্ট বা একটি সমর্থিত BYOC বরাদ্দ নির্বাচন করুন।",
+      "savedUnavailableNotice": "সংরক্ষিত কম্পিউট বরাদ্দটি উপলব্ধ নয়: {{reason}} স্যুইচ করতে Kilo ডিফল্ট বা অন্য কোনো বিকল্প নির্বাচন করুন।",
+      "capacity": "{{vcpus}} ভিসিপিইউ · {{memory}} জিআইবি",
+      "containerCapacity": "{{vcpus}} ভিসিপিইউ / {{memory}} জিআইবি",
+      "provider": {
+        "awsEc2": "AWS EC2 কম্পিউট",
+        "cloudflareContainers": "Cloudflare কন্টেইনার"
+      }
     }
   },
   "securityAgent": {

@@ -1718,6 +1718,24 @@
       "disconnectTitle": "Prekinuti vezu s Bitbucketom?",
       "disconnectMessage": "Kilo će prestati pregledavati Bitbucket pull zahtjeve za ovu organizaciju. Možeš ga ponovno povezati u bilo kojem trenutku.",
       "disconnectFailed": "Nije moguće prekinuti vezu s Bitbucketom. Pokušaj ponovno."
+    },
+    "compute": {
+      "title": "Računalni resursi za pregled",
+      "description": "Odaberi stroj na kojem se pokreće svaki pregled koda. Kilo prema zadanim postavkama koristi namjenske računalne resurse za pregled.",
+      "defaultOption": "Zadani računalni resursi od Kila",
+      "emptyTitle": "Nema opcija računalnih resursa za pregled",
+      "emptyDescription": "Ova organizacija trenutačno nema dostupnih ponuda računalnih resursa za pregled.",
+      "selectionDisabled": "Odabir računalnih resursa nije omogućen za ovu organizaciju.",
+      "noLongerOffered": "Ova dodjela računalnih resursa više se ne nudi.",
+      "kiloHostedUnavailable": "Hostane veličine spremnika kod Kila nisu dostupne za preglede koda. Odaberi zadane računalne resurse od Kila ili BYOC dodjelu računalnih resursa.",
+      "unsupportedProvider": "Ovaj pružatelj računalnih resursa nije dostupan za preglede koda. Odaberi zadane računalne resurse od Kila ili podržanu BYOC dodjelu računalnih resursa.",
+      "savedUnavailableNotice": "Spremljena dodjela računalnih resursa nije dostupna: {{reason}} Odaberi zadane računalne resurse od Kila ili drugu opciju za prebacivanje.",
+      "capacity": "{{vcpus}} vCPU-a · {{memory}} GiB",
+      "containerCapacity": "{{vcpus}} vCPU-a / {{memory}} GiB",
+      "provider": {
+        "awsEc2": "AWS EC2 računalni resursi",
+        "cloudflareContainers": "Cloudflare Containers"
+      }
     }
   },
   "securityAgent": {

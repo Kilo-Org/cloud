@@ -1749,6 +1749,24 @@
       "disconnectTitle": "Odpojiť Bitbucket?",
       "disconnectMessage": "Kilo prestane kontrolovať PR v Bitbuckete pre túto organizáciu. Môžete ho znova pripojiť kedykoľvek.",
       "disconnectFailed": "Nepodarilo sa odpojiť Bitbucket. Skúste to znova."
+    },
+    "compute": {
+      "title": "Výpočtová kapacita na kontrolu",
+      "description": "Vyberte počítač, na ktorom bude prebiehať každá kontrola kódu. Predvolená možnosť Kilo používa vyhradenú výpočtovú kapacitu na kontrolu.",
+      "defaultOption": "Predvolená výpočtová kapacita Kilo",
+      "emptyTitle": "Žiadne možnosti výpočtovej kapacity na kontrolu",
+      "emptyDescription": "Táto organizácia momentálne nemá k dispozícii žiadne ponuky výpočtovej kapacity na kontrolu.",
+      "selectionDisabled": "Výber výpočtovej kapacity nie je pre túto organizáciu povolený.",
+      "noLongerOffered": "Toto pridelenie výpočtovej kapacity sa už neponúka.",
+      "kiloHostedUnavailable": "Veľkosti kontajnerov hostované v službe Kilo nie sú dostupné na kontrolu kódu. Vyberte predvolenú možnosť Kilo alebo pridelenie BYOC.",
+      "unsupportedProvider": "Tento poskytovateľ výpočtovej kapacity nie je dostupný na kontrolu kódu. Vyberte predvolenú možnosť Kilo alebo podporované pridelenie BYOC.",
+      "savedUnavailableNotice": "Uložené pridelenie výpočtovej kapacity nie je dostupné: {{reason}} Vyberte predvolenú možnosť Kilo alebo inú možnosť na prepnutie.",
+      "capacity": "{{vcpus}} vCPU · {{memory}} GiB pamäte",
+      "containerCapacity": "{{vcpus}} vCPU / {{memory}} GiB pamäte",
+      "provider": {
+        "awsEc2": "Výpočtová kapacita AWS EC2",
+        "cloudflareContainers": "Kontajnery Cloudflare"
+      }
     }
   },
   "securityAgent": {

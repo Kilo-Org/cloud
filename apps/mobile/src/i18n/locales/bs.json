@@ -1718,6 +1718,24 @@
       "disconnectTitle": "Prekinuti vezu s Bitbucketom?",
       "disconnectMessage": "Kilo će prestati pregledati Bitbucket pull zahtjeve za ovu organizaciju. Možeš se ponovo povezati u bilo kojem trenutku.",
       "disconnectFailed": "Nije moguće prekinuti vezu s Bitbucketom. Pokušaj ponovo."
+    },
+    "compute": {
+      "title": "Računarska snaga za pregled",
+      "description": "Odaberi računar na kojem se pokreće svaki pregled koda. Zadana Kilo opcija koristi namjensku računarsku snagu za pregled.",
+      "defaultOption": "Zadana Kilo računarska snaga",
+      "emptyTitle": "Nema opcija računarske snage za pregled",
+      "emptyDescription": "Ova organizacija trenutno nema dostupnih ponuda računarske snage za pregled.",
+      "selectionDisabled": "Odabir računarske snage nije omogućen za ovu organizaciju.",
+      "noLongerOffered": "Ova dodjela računarske snage više se ne nudi.",
+      "kiloHostedUnavailable": "Veličine kontejnera na Kilo hostingu nisu dostupne za preglede koda. Odaberi zadanu Kilo opciju ili BYOC dodjelu.",
+      "unsupportedProvider": "Ovaj pružalac računarske snage nije dostupan za preglede koda. Odaberi zadanu Kilo opciju ili podržanu BYOC dodjelu.",
+      "savedUnavailableNotice": "Sačuvana dodjela računarske snage nije dostupna: {{reason}} Odaberi zadanu Kilo opciju ili drugu opciju za promjenu.",
+      "capacity": "{{vcpus}} vCPU · {{memory}} GiB memorije",
+      "containerCapacity": "{{vcpus}} vCPU / {{memory}} GiB memorije",
+      "provider": {
+        "awsEc2": "AWS EC2 računarska snaga",
+        "cloudflareContainers": "Cloudflare kontejneri"
+      }
     }
   },
   "securityAgent": {

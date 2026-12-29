@@ -756,6 +756,35 @@ describe('useSaveReviewConfig mutationFn payload shape', () => {
     expect(orgSaveMutateMock).not.toHaveBeenCalled();
   });
 
+  it('forwards sandboxAllocation on organization patches only, including a clear to null', async () => {
+    const opts = getSaveOptions('org_42', 'github');
+
+    await opts.mutationFn?.({ sandboxAllocation: 'aws-ec2-8g' });
+    expect(orgPatchMutateMock.mock.calls[0]?.[0]).toEqual({
+      organizationId: 'org_42',
+      platform: 'github',
+      sandboxAllocation: 'aws-ec2-8g',
+    });
+
+    orgPatchMutateMock.mockClear();
+    await opts.mutationFn?.({ sandboxAllocation: null });
+    expect(orgPatchMutateMock.mock.calls[0]?.[0]).toEqual({
+      organizationId: 'org_42',
+      platform: 'github',
+      sandboxAllocation: null,
+    });
+  });
+
+  it('never forwards sandboxAllocation on a personal patch', async () => {
+    const opts = getSaveOptions(PERSONAL_SCOPE, 'github');
+
+    await opts.mutationFn?.({ sandboxAllocation: 'aws-ec2-8g' });
+
+    const sent = personalPatchMutateMock.mock.calls[0]?.[0] as PersonalPatch;
+    expect(sent).toEqual({ platform: 'github' });
+    expect(sent).not.toHaveProperty('sandboxAllocation');
+  });
+
   it('does NOT narrow string-id repository overrides for the org path (org schema accepts both)', async () => {
     const opts = getSaveOptions('org_42', 'bitbucket');
 

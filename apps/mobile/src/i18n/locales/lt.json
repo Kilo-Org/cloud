@@ -1707,6 +1707,22 @@
       "title": "Išspręsti ištaisytas peržiūros gijas",
       "githubSubtitle": "Kai vėlesnė peržiūra patvirtina, kad ankstesnis Kilo radinys ištaisytas, išspręsk tą peržiūros giją. Tai apima ir rankinę peržiūrą, kuri paskelbiama PR. Gijos su atsakymais, kitų autorių gijos ir radiniai be patikimų įrodymų lieka atviros.",
       "gitlabSubtitle": "Kai vėlesnė peržiūra patvirtina, kad ankstesnis Kilo radinys ištaisytas, išspręsk tą peržiūros giją. Gijas išsprendžia tik automatinės peržiūros; rankinė peržiūra jas palieka atviras. Gijos su atsakymais, kitų autorių gijos ir radiniai be patikimų įrodymų lieka atviros."
+    },
+    "excludedBranches": {
+      "title": "Praleistos bazinės šakos",
+      "hint": "Kodo peržiūrėtojas automatiškai neperžiūrės PR iš šių šakų jokioje saugykloje. Pavadinimai tikslūs ir skiriasi didžiosios bei mažosios raidės.",
+      "fieldLabel": "Šakos pavadinimas",
+      "placeholder": "šakos-pavadinimas",
+      "listLabel": "Praleistos šakos",
+      "add": "Pridėti",
+      "remove": "Pašalinti {{branch}}",
+      "emptyTitle": "Nėra praleistų šakų",
+      "invalid": "Naudok šakos pavadinimą iš 1–255 simbolių be tarpų ar valdymo simbolių.",
+      "limit": "Gali praleisti iki {{max}} šakų visose saugyklose.",
+      "count_one": "{{displayCount}} šaka",
+      "count_few": "{{displayCount}} šakos",
+      "count_many": "{{displayCount}} šakų",
+      "count_other": "{{displayCount}} šakų"
     }
   },
   "securityAgent": {

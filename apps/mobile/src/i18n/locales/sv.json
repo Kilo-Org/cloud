@@ -1647,6 +1647,20 @@
       "title": "Markera åtgärdade granskningstrådar som lösta",
       "githubSubtitle": "När en senare granskning bekräftar att ett tidigare fynd från Kilo har åtgärdats markerar du granskningstråden som löst. Detta gäller även en manuell granskning som publiceras till pull requesten. Trådar med svar, trådar från andra författare och fynd utan säker bevisning förblir öppna.",
       "gitlabSubtitle": "När en senare granskning bekräftar att ett tidigare fynd från Kilo har åtgärdats markerar du granskningstråden som löst. Endast automatiska granskningar markerar trådar som lösta; en manuell granskning lämnar dem öppna. Trådar med svar, trådar från andra författare och fynd utan säker bevisning förblir öppna."
+    },
+    "excludedBranches": {
+      "title": "Överhoppade basgrenar",
+      "hint": "Code Reviewer granskar inte automatiskt pull requests från dessa grenar i något kodarkiv. Namnen är exakta och skiftlägeskänsliga.",
+      "fieldLabel": "Grennamn",
+      "placeholder": "grennamn",
+      "listLabel": "Överhoppade grenar",
+      "add": "Lägg till",
+      "remove": "Ta bort {{branch}}",
+      "emptyTitle": "Inga överhoppade grenar",
+      "invalid": "Använd ett grennamn på 1–255 tecken utan blanksteg eller styrtecken.",
+      "limit": "Du kan hoppa över upp till {{max}} grenar totalt i alla kodarkiv.",
+      "count_one": "{{displayCount}} gren",
+      "count_other": "{{displayCount}} grenar"
     }
   },
   "securityAgent": {

@@ -1677,6 +1677,21 @@
       "title": "Riješi ispravljene niti pregleda",
       "githubSubtitle": "Kada kasniji pregled potvrdi da je raniji Kilo nalaz ispravljen, riješi tu nit pregleda. To uključuje ručni pregled koji se objavljuje na PR. Niti s odgovorima, niti drugih autora i nalazi bez sigurnih dokaza ostaju otvoreni.",
       "gitlabSubtitle": "Kada kasniji pregled potvrdi da je raniji Kilo nalaz ispravljen, riješi tu nit pregleda. Samo automatski pregledi rješavaju niti; ručni pregled ostavlja ih otvorenima. Niti s odgovorima, niti drugih autora i nalazi bez sigurnih dokaza ostaju otvoreni."
+    },
+    "excludedBranches": {
+      "title": "Preskočene osnovne grane",
+      "hint": "Recenzent koda neće automatski pregledavati pull zahtjeve s ovih grana u bilo kojem repozitoriju. Nazivi moraju biti točno napisani, uz razlikovanje velikih i malih slova.",
+      "fieldLabel": "Naziv grane",
+      "placeholder": "naziv-grane",
+      "listLabel": "Preskočene grane",
+      "add": "Dodaj",
+      "remove": "Ukloni {{branch}}",
+      "emptyTitle": "Nema preskočenih grana",
+      "invalid": "Upotrijebi naziv grane od 1 do 255 znakova bez razmaka i kontrolnih znakova.",
+      "limit": "Možeš preskočiti do {{max}} grana u svim repozitorijima.",
+      "count_one": "{{displayCount}} grana",
+      "count_few": "{{displayCount}} grane",
+      "count_other": "{{displayCount}} grana"
     }
   },
   "securityAgent": {

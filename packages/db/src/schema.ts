@@ -2200,6 +2200,10 @@ export const impact_advocate_registration_attempts = pgTable(
     unique('UQ_impact_advocate_registration_attempts_dedupe_key').on(table.dedupe_key),
     index('IDX_impact_advocate_registration_attempts_participant_id').on(table.participant_id),
     index('IDX_impact_advocate_registration_attempts_delivery_state').on(table.delivery_state),
+    index('IDX_impact_advocate_registration_attempts_claim_created_id')
+      .on(table.created_at, table.id)
+      .where(sql`${table.delivery_state} IN ('queued', 'sending', 'failed')`)
+      .concurrently(),
     enumCheck(
       'impact_advocate_registration_attempts_program_key_check',
       table.program_key,

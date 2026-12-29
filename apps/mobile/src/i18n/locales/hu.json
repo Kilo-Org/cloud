@@ -1647,6 +1647,20 @@
       "title": "Javított ellenőrzési szálak feloldása",
       "githubSubtitle": "Ha egy későbbi ellenőrzés megerősíti, hogy egy korábbi Kilo-találat javítva lett, oldd fel az adott ellenőrzési szálat. Ez magában foglalja azt a manuális ellenőrzést is, amely közzétesz a pull requesten. A válaszokat tartalmazó szálak, a más szerzőktől származó szálak és a biztos bizonyíték nélküli találatok nyitva maradnak.",
       "gitlabSubtitle": "Ha egy későbbi ellenőrzés megerősíti, hogy egy korábbi Kilo-találat javítva lett, oldd fel az adott ellenőrzési szálat. Csak az automatikus ellenőrzések oldanak fel szálakat; a manuális ellenőrzés nyitva hagyja őket. A válaszokat tartalmazó szálak, a más szerzőktől származó szálak és a biztos bizonyíték nélküli találatok nyitva maradnak."
+    },
+    "excludedBranches": {
+      "title": "Kihagyott alapágak",
+      "hint": "A Kódellenőrző egyetlen kódtárban sem ellenőrzi automatikusan az ezekből az ágakból érkező pull requesteket. A nevek pontos egyezést igényelnek, és kis- és nagybetűérzékenyek.",
+      "fieldLabel": "Ág neve",
+      "placeholder": "ág-neve",
+      "listLabel": "Kihagyott ágak",
+      "add": "Hozzáadás",
+      "remove": "{{branch}} eltávolítása",
+      "emptyTitle": "Nincsenek kihagyott ágak",
+      "invalid": "Használj 1-255 karakteres ágnevet szóköz és vezérlőkarakter nélkül.",
+      "limit": "Legfeljebb {{max}} ágat hagyhatsz ki az összes kódtárban.",
+      "count_one": "{{displayCount}} ág",
+      "count_other": "{{displayCount}} ág"
     }
   },
   "securityAgent": {

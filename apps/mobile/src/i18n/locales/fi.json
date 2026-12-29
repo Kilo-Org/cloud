@@ -1647,6 +1647,20 @@
       "title": "Ratkaise korjatut katselmointisäikeet",
       "githubSubtitle": "Kun myöhempi katselmointi vahvistaa, että aiempi Kilon havainto on korjattu, ratkaise kyseinen katselmointisäie. Tämä koskee myös manuaalista katselmointia, joka julkaistaan PR:ään. Säikeet, joihin on vastattu, muiden tekijöiden säikeet ja havainnot ilman varmaa näyttöä jäävät avoimiksi.",
       "gitlabSubtitle": "Kun myöhempi katselmointi vahvistaa, että aiempi Kilon havainto on korjattu, ratkaise kyseinen katselmointisäie. Vain automaattiset katselmoinnit ratkaisevat säikeitä; manuaalinen katselmointi jättää ne avoimiksi. Säikeet, joihin on vastattu, muiden tekijöiden säikeet ja havainnot ilman varmaa näyttöä jäävät avoimiksi."
+    },
+    "excludedBranches": {
+      "title": "Ohitetut perushaarat",
+      "hint": "Koodikatselmoija ei katselmoi automaattisesti pull-pyyntöjä näistä perushaaroista missään koodivarastossa. Nimien on oltava täsmälleen samat, ja kirjainkoko on merkitsevä.",
+      "fieldLabel": "Haaran nimi",
+      "placeholder": "haaran-nimi",
+      "listLabel": "Ohitetut haarat",
+      "add": "Lisää",
+      "remove": "Poista {{branch}}",
+      "emptyTitle": "Ei ohitettuja haaroja",
+      "invalid": "Käytä 1–255 merkin pituista haaran nimeä, jossa ei ole välilyöntejä tai ohjausmerkkejä.",
+      "limit": "Voit ohittaa enintään {{max}} haaraa kaikissa koodivarastoissa.",
+      "count_one": "{{displayCount}} haara",
+      "count_other": "{{displayCount}} haaraa"
     }
   },
   "securityAgent": {

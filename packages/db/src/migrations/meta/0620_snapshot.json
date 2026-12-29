@@ -18638,34 +18638,6 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
-        },
-        "IDX_external_side_effect_outbox_pending_claim": {
-          "name": "IDX_external_side_effect_outbox_pending_claim",
-          "columns": [
-            {
-              "expression": "operation",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"external_side_effect_outbox\".\"status\" = 'pending'",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {},
@@ -20289,6 +20261,28 @@
           ],
           "isUnique": false,
           "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_impact_advocate_registration_attempts_claim_created_id": {
+          "name": "IDX_impact_advocate_registration_attempts_claim_created_id",
+          "columns": [
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"impact_advocate_registration_attempts\".\"delivery_state\" IN ('queued', 'sending', 'failed')",
+          "concurrently": true,
           "method": "btree",
           "with": {}
         }

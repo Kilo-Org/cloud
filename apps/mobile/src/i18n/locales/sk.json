@@ -1707,6 +1707,22 @@
       "title": "Vyriešiť opravené vlákna kontroly",
       "githubSubtitle": "Keď neskoršia kontrola potvrdí, že skorší nález Kilo bol opravený, vyriešte to vlákno kontroly. Zahŕňa to aj manuálnu kontrolu, ktorá zverejní výsledky v pull requeste. Vlákna s odpoveďami, vlákna od iných autorov a nálezy bez jednoznačných dôkazov zostanú otvorené.",
       "gitlabSubtitle": "Keď neskoršia kontrola potvrdí, že skorší nález Kilo bol opravený, vyriešte to vlákno kontroly. Vlákna vyriešia iba automatické kontroly; manuálna kontrola ich nechá otvorené. Vlákna s odpoveďami, vlákna od iných autorov a nálezy bez jednoznačných dôkazov zostanú otvorené."
+    },
+    "excludedBranches": {
+      "title": "Vynechané základné vetvy",
+      "hint": "Kontrola kódu nebude automaticky kontrolovať pull requesty z týchto vetiev v žiadnom repozitári. Názvy musia presne zodpovedať a rozlišujú veľké a malé písmená.",
+      "fieldLabel": "Názov vetvy",
+      "placeholder": "nazov-vetvy",
+      "listLabel": "Vynechané vetvy",
+      "add": "Pridať",
+      "remove": "Odstrániť {{branch}}",
+      "emptyTitle": "Žiadne vynechané vetvy",
+      "invalid": "Použite názov vetvy s 1 – 255 znakmi bez medzier ani riadiacich znakov.",
+      "limit": "Maximálny počet vynechaných vetiev vo všetkých repozitároch je {{max}}.",
+      "count_one": "{{displayCount}} vetva",
+      "count_few": "{{displayCount}} vetvy",
+      "count_many": "{{displayCount}} vetiev",
+      "count_other": "{{displayCount}} vetvy"
     }
   },
   "securityAgent": {

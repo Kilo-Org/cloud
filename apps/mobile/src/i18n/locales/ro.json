@@ -1677,6 +1677,21 @@
       "title": "Rezolvă firele de discuție ale revizuirilor remediate",
       "githubSubtitle": "Când o revizuire ulterioară confirmă că o constatare anterioară Kilo a fost remediată, rezolvă firul de discuție al revizuirii respective. Aceasta include o revizuire manuală care publică pe pull request. Firele de discuție cu răspunsuri, firele de discuție ale altor autori și constatările fără dovezi certe rămân deschise.",
       "gitlabSubtitle": "Când o revizuire ulterioară confirmă că o constatare anterioară Kilo a fost remediată, rezolvă firul de discuție al revizuirii respective. Doar revizuirile automate rezolvă firele de discuție; o revizuire manuală le lasă deschise. Firele de discuție cu răspunsuri, firele de discuție ale altor autori și constatările fără dovezi certe rămân deschise."
+    },
+    "excludedBranches": {
+      "title": "Ramuri de bază omise",
+      "hint": "Recenzorul de cod nu va revizui automat PR-urile din aceste ramuri în niciun depozit. Numele sunt exacte și sensibile la majuscule.",
+      "fieldLabel": "Numele ramurii",
+      "placeholder": "nume-ramură",
+      "listLabel": "Ramuri omise",
+      "add": "Adaugă",
+      "remove": "Elimină {{branch}}",
+      "emptyTitle": "Nicio ramură omisă",
+      "invalid": "Folosește un nume de ramură de 1-255 de caractere, fără spații sau caractere de control.",
+      "limit": "Poți omite până la {{max}} ramuri în toate depozitele.",
+      "count_one": "{{displayCount}} ramură",
+      "count_few": "{{displayCount}} ramuri",
+      "count_other": "{{displayCount}} de ramuri"
     }
   },
   "securityAgent": {

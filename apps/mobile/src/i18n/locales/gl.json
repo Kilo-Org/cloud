@@ -1647,6 +1647,20 @@
       "title": "Resolver os fíos de revisión corrixidos",
       "githubSubtitle": "Cando unha revisión posterior confirma que un achado anterior de Kilo está corrixido, resolve ese fío de revisión. Isto inclúe unha revisión manual que se publica no PR. Os fíos con respostas, os fíos doutros autores e os achados sen evidencias concluíntes permanecen abertos.",
       "gitlabSubtitle": "Cando unha revisión posterior confirma que un achado anterior de Kilo está corrixido, resolve ese fío de revisión. Só as revisións automáticas resolven os fíos; unha revisión manual déixaos abertos. Os fíos con respostas, os fíos doutros autores e os achados sen evidencias concluíntes permanecen abertos."
+    },
+    "excludedBranches": {
+      "title": "Ramas base omitidas",
+      "hint": "O Revisor de código non revisará automaticamente as solicitudes de extracción destas ramas en ningún repositorio. Os nomes son exactos e distinguen maiúsculas de minúsculas.",
+      "fieldLabel": "Nome da rama",
+      "placeholder": "nome-da-rama",
+      "listLabel": "Ramas omitidas",
+      "add": "Engadir",
+      "remove": "Quitar {{branch}}",
+      "emptyTitle": "Non hai ramas omitidas",
+      "invalid": "Usa un nome de rama de 1-255 caracteres sen espazos nin caracteres de control.",
+      "limit": "Podes omitir ata {{max}} ramas en todos os repositorios.",
+      "count_one": "{{displayCount}} rama",
+      "count_other": "{{displayCount}} ramas"
     }
   },
   "securityAgent": {

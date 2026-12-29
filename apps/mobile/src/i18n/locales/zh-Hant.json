@@ -2514,6 +2514,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "結果已截斷。"
+    },
+    "commit": {
+      "historyTitle": "Git 提交歷史",
+      "detailsHeading": "Git 提交詳細資料",
+      "openDetailsLabel": "Git 提交 {{hash}} 詳細資料",
+      "emptyCommitSubject": "Git 提交主旨為空",
+      "emptyCommitMessage": "Git 提交訊息為空",
+      "messageTruncated": "訊息已截斷。",
+      "commitHashLabel": "Git 提交雜湊",
+      "copyHash": "複製雜湊",
+      "commitTimeLabel": "Git 提交時間",
+      "remotePushLabel": "Git 遠端推送狀態",
+      "remotePush": {
+        "pushed": "變更已推送至 Git 遠端",
+        "failed": "無法將變更推送至 Git 遠端",
+        "not_attempted": "變更尚未推送至 Git 遠端",
+        "unknown": "Git 遠端推送狀態不明"
+      }
     }
   },
   "bootstrap": {

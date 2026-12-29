@@ -3169,6 +3169,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat trunchiat."
+    },
+    "commit": {
+      "historyTitle": "Istoricul commiturilor Git",
+      "detailsHeading": "Detaliile commitului Git",
+      "openDetailsLabel": "Detaliile commitului Git {{hash}}",
+      "emptyCommitSubject": "Subiectul commitului Git este gol",
+      "emptyCommitMessage": "Mesajul commitului Git este gol",
+      "messageTruncated": "Mesaj trunchiat.",
+      "commitHashLabel": "Hash-ul commitului Git",
+      "copyHash": "Copiază hashul",
+      "commitTimeLabel": "Ora commitului Git",
+      "remotePushLabel": "Starea trimiterii către depozitul Git de la distanță",
+      "remotePush": {
+        "pushed": "Modificările au fost trimise către depozitul Git de la distanță",
+        "failed": "Nu s-au putut trimite modificările către depozitul Git de la distanță",
+        "not_attempted": "Modificările nu au fost trimise către depozitul Git de la distanță",
+        "unknown": "Starea trimiterii către depozitul Git de la distanță este necunoscută"
+      }
     }
   },
   "bootstrap": {

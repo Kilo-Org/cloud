@@ -2546,6 +2546,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Kết quả đã bị cắt ngắn."
+    },
+    "commit": {
+      "historyTitle": "Lịch sử commit Git",
+      "detailsHeading": "Chi tiết commit Git",
+      "openDetailsLabel": "Chi tiết commit Git {{hash}}",
+      "emptyCommitSubject": "Tiêu đề commit Git trống",
+      "emptyCommitMessage": "Thông điệp commit Git trống",
+      "messageTruncated": "Tin nhắn đã bị cắt bớt.",
+      "commitHashLabel": "Mã băm commit Git",
+      "copyHash": "Sao chép hash",
+      "commitTimeLabel": "Thời gian commit Git",
+      "remotePushLabel": "Trạng thái đẩy lên Git remote",
+      "remotePush": {
+        "pushed": "Đã đẩy các thay đổi lên Git remote",
+        "failed": "Không thể đẩy các thay đổi lên Git remote",
+        "not_attempted": "Chưa đẩy các thay đổi lên Git remote",
+        "unknown": "Không rõ trạng thái đẩy lên Git remote"
+      }
     }
   },
   "bootstrap": {

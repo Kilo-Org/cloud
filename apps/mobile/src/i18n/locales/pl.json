@@ -2616,6 +2616,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Wynik został obcięty."
+    },
+    "commit": {
+      "historyTitle": "Historia zatwierdzeń Git",
+      "detailsHeading": "Szczegóły zatwierdzenia Git",
+      "openDetailsLabel": "Szczegóły zatwierdzenia Git {{hash}}",
+      "emptyCommitSubject": "Pusty temat zatwierdzenia Git",
+      "emptyCommitMessage": "Pusta wiadomość zatwierdzenia Git",
+      "messageTruncated": "Wiadomość została skrócona.",
+      "commitHashLabel": "Skrót zatwierdzenia Git",
+      "copyHash": "Kopiuj hash",
+      "commitTimeLabel": "Czas zatwierdzenia Git",
+      "remotePushLabel": "Stan wypychania do zdalnego repozytorium Git",
+      "remotePush": {
+        "pushed": "Zmiany wypchnięto do zdalnego repozytorium Git",
+        "failed": "Nie udało się wypchnąć zmian do zdalnego repozytorium Git",
+        "not_attempted": "Zmiany nie zostały wypchnięte do zdalnego repozytorium Git",
+        "unknown": "Stan wypychania do zdalnego repozytorium Git jest nieznany"
+      }
     }
   },
   "bootstrap": {

@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Tulos katkaistu."
+    },
+    "commit": {
+      "historyTitle": "Git-muutostallennusten historia",
+      "detailsHeading": "Git-muutostallennuksen tiedot",
+      "openDetailsLabel": "Git-muutostallennuksen {{hash}} tiedot",
+      "emptyCommitSubject": "Tyhjä Git-muutostallennuksen aihe",
+      "emptyCommitMessage": "Tyhjä Git-muutostallennusviesti",
+      "messageTruncated": "Viesti katkaistu.",
+      "commitHashLabel": "Git-muutostallennuksen hash",
+      "copyHash": "Kopioi hash",
+      "commitTimeLabel": "Git-muutostallennuksen aika",
+      "remotePushLabel": "Git-etätyönnön tila",
+      "remotePush": {
+        "pushed": "Muutokset työnnetty Git-etävarastoon",
+        "failed": "Muutosten työntäminen Git-etävarastoon epäonnistui",
+        "not_attempted": "Muutoksia ei työnnetty Git-etävarastoon",
+        "unknown": "Git-etätyönnön tila tuntematon"
+      }
     }
   },
   "bootstrap": {

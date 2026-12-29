@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Το αποτέλεσμα περικόπηκε."
+    },
+    "commit": {
+      "historyTitle": "Ιστορικό καταχωρίσεων Git",
+      "detailsHeading": "Λεπτομέρειες καταχώρισης Git",
+      "openDetailsLabel": "Λεπτομέρειες καταχώρισης Git {{hash}}",
+      "emptyCommitSubject": "Κενό θέμα καταχώρισης Git",
+      "emptyCommitMessage": "Κενό μήνυμα καταχώρισης Git",
+      "messageTruncated": "Το μήνυμα περικόπηκε.",
+      "commitHashLabel": "Κατακερματισμός καταχώρισης Git",
+      "copyHash": "Αντιγραφή hash",
+      "commitTimeLabel": "Χρόνος καταχώρισης Git",
+      "remotePushLabel": "Κατάσταση προώθησης στο απομακρυσμένο Git",
+      "remotePush": {
+        "pushed": "Οι αλλαγές προωθήθηκαν στο απομακρυσμένο Git",
+        "failed": "Αποτυχία προώθησης αλλαγών στο απομακρυσμένο Git",
+        "not_attempted": "Οι αλλαγές δεν προωθήθηκαν στο απομακρυσμένο Git",
+        "unknown": "Η κατάσταση προώθησης στο απομακρυσμένο Git είναι άγνωστη"
+      }
     }
   },
   "bootstrap": {

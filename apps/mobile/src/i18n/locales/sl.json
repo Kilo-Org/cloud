@@ -3230,6 +3230,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat je skrajšan."
+    },
+    "commit": {
+      "historyTitle": "Zgodovina uveljavitev v Gitu",
+      "detailsHeading": "Podrobnosti uveljavitve v Gitu",
+      "openDetailsLabel": "Podrobnosti uveljavitve {{hash}} v Gitu",
+      "emptyCommitSubject": "Prazen naslov uveljavitve v Gitu",
+      "emptyCommitMessage": "Prazno sporočilo uveljavitve v Gitu",
+      "messageTruncated": "Sporočilo je skrajšano.",
+      "commitHashLabel": "Zgoščena vrednost uveljavitve v Gitu",
+      "copyHash": "Kopiraj hash",
+      "commitTimeLabel": "Čas uveljavitve v Gitu",
+      "remotePushLabel": "Stanje potiskanja v oddaljeni Git",
+      "remotePush": {
+        "pushed": "Spremembe so potisnjene v oddaljeni Git",
+        "failed": "Sprememb ni bilo mogoče potisniti v oddaljeni Git",
+        "not_attempted": "Spremembe niso bile potisnjene v oddaljeni Git",
+        "unknown": "Stanje potiskanja v oddaljeni Git ni znano"
+      }
     }
   },
   "bootstrap": {

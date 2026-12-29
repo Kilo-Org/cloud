@@ -3169,6 +3169,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultat truncat."
+    },
+    "commit": {
+      "historyTitle": "Historial de consignacions de Git",
+      "detailsHeading": "Detalls de la consignació de Git",
+      "openDetailsLabel": "Detalls de la consignació de Git {{hash}}",
+      "emptyCommitSubject": "Assumpte de consignació de Git buit",
+      "emptyCommitMessage": "Missatge de consignació de Git buit",
+      "messageTruncated": "Missatge truncat.",
+      "commitHashLabel": "Hash de la consignació de Git",
+      "copyHash": "Copia el hash",
+      "commitTimeLabel": "Hora de la consignació de Git",
+      "remotePushLabel": "Estat de l'enviament remot de Git",
+      "remotePush": {
+        "pushed": "Canvis enviats al remot de Git",
+        "failed": "No s'han pogut enviar els canvis al remot de Git",
+        "not_attempted": "Canvis no enviats al remot de Git",
+        "unknown": "Estat de l'enviament remot de Git desconegut"
+      }
     }
   },
   "bootstrap": {

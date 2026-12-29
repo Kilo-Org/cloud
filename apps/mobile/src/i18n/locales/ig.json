@@ -3056,6 +3056,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Ebelatara nsonaazụ ya."
+    },
+    "commit": {
+      "historyTitle": "Akụkọ nchekwa Git",
+      "detailsHeading": "Nkọwa nchekwa Git",
+      "openDetailsLabel": "Nkọwa nchekwa Git {{hash}}",
+      "emptyCommitSubject": "Isiokwu nchekwa Git tọgbọrọ n'efu",
+      "emptyCommitMessage": "Ozi nchekwa Git tọgbọrọ n'efu",
+      "messageTruncated": "Ebelatara ozi ahụ.",
+      "commitHashLabel": "Hash nchekwa Git",
+      "copyHash": "Detuo hash",
+      "commitTimeLabel": "Oge nchekwa Git",
+      "remotePushLabel": "Ọnọdụ ịkwanye na Git dị anya",
+      "remotePush": {
+        "pushed": "A kwanyere mgbanwe na Git dị anya",
+        "failed": "Enweghị ike ịkwanye mgbanwe na Git dị anya",
+        "not_attempted": "Ekwenyebeghị mgbanwe na Git dị anya",
+        "unknown": "A maghị ọnọdụ ịkwanye na Git dị anya"
+      }
     }
   },
   "bootstrap": {

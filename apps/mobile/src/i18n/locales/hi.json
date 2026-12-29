@@ -2546,6 +2546,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "परिणाम छोटा कर दिया गया।"
+    },
+    "commit": {
+      "historyTitle": "Git कमिट इतिहास",
+      "detailsHeading": "Git कमिट विवरण",
+      "openDetailsLabel": "Git कमिट {{hash}} का विवरण",
+      "emptyCommitSubject": "खाली Git कमिट विषय",
+      "emptyCommitMessage": "खाली Git कमिट संदेश",
+      "messageTruncated": "संदेश छोटा कर दिया गया है।",
+      "commitHashLabel": "Git कमिट हैश",
+      "copyHash": "हैश कॉपी करें",
+      "commitTimeLabel": "Git कमिट समय",
+      "remotePushLabel": "Git रिमोट पुश स्थिति",
+      "remotePush": {
+        "pushed": "परिवर्तन Git रिमोट पर पुश किए गए",
+        "failed": "Git रिमोट पर परिवर्तन पुश करने में विफल",
+        "not_attempted": "परिवर्तन Git रिमोट पर पुश नहीं किए गए",
+        "unknown": "Git रिमोट पुश स्थिति अज्ञात"
+      }
     }
   },
   "bootstrap": {

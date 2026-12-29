@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Natija qisqartirildi."
+    },
+    "commit": {
+      "historyTitle": "Git kommit tarixi",
+      "detailsHeading": "Git kommit tafsilotlari",
+      "openDetailsLabel": "Git kommit {{hash}} tafsilotlari",
+      "emptyCommitSubject": "Bo'sh Git kommit mavzusi",
+      "emptyCommitMessage": "Bo'sh Git kommit xabari",
+      "messageTruncated": "Xabar qisqartirildi.",
+      "commitHashLabel": "Git kommit xeshi",
+      "copyHash": "Xeshni nusxalash",
+      "commitTimeLabel": "Git kommit vaqti",
+      "remotePushLabel": "Git masofaviy push holati",
+      "remotePush": {
+        "pushed": "O'zgarishlar Git masofaviy omboriga yuborildi",
+        "failed": "O'zgarishlarni Git masofaviy omboriga yuborib bo'lmadi",
+        "not_attempted": "O'zgarishlar Git masofaviy omboriga yuborilmagan",
+        "unknown": "Git masofaviy push holati noma'lum"
+      }
     }
   },
   "bootstrap": {

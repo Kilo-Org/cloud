@@ -2546,6 +2546,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultaat afgekapt."
+    },
+    "commit": {
+      "historyTitle": "Git-commitgeschiedenis",
+      "detailsHeading": "Git-commitdetails",
+      "openDetailsLabel": "Details van Git-commit {{hash}}",
+      "emptyCommitSubject": "Leeg onderwerp van Git-commit",
+      "emptyCommitMessage": "Leeg Git-commitbericht",
+      "messageTruncated": "Bericht afgekapt.",
+      "commitHashLabel": "Git-commithash",
+      "copyHash": "Hash kopiëren",
+      "commitTimeLabel": "Git-committijd",
+      "remotePushLabel": "Status van push naar Git-remote",
+      "remotePush": {
+        "pushed": "Wijzigingen gepusht naar Git-remote",
+        "failed": "Pushen van wijzigingen naar Git-remote mislukt",
+        "not_attempted": "Wijzigingen niet naar Git-remote gepusht",
+        "unknown": "Status van push naar Git-remote onbekend"
+      }
     }
   },
   "bootstrap": {

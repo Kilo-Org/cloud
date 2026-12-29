@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultatet er afkortet."
+    },
+    "commit": {
+      "historyTitle": "Git-commithistorik",
+      "detailsHeading": "Oplysninger om Git-commit",
+      "openDetailsLabel": "Oplysninger om Git-commit {{hash}}",
+      "emptyCommitSubject": "Tomt emne til Git-commit",
+      "emptyCommitMessage": "Tom Git-commit-besked",
+      "messageTruncated": "Beskeden er afkortet.",
+      "commitHashLabel": "Git-commit-hash",
+      "copyHash": "Kopiér hash",
+      "commitTimeLabel": "Git-commit-tidspunkt",
+      "remotePushLabel": "Status for push til Git-fjernlager",
+      "remotePush": {
+        "pushed": "Ændringer pushet til Git-fjernlager",
+        "failed": "Kunne ikke pushe ændringer til Git-fjernlager",
+        "not_attempted": "Ændringer ikke pushet til Git-fjernlager",
+        "unknown": "Status for push til Git-fjernlager er ukendt"
+      }
     }
   },
   "bootstrap": {

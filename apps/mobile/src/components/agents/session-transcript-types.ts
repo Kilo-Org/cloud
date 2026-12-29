@@ -1,6 +1,7 @@
 import {
   type Part,
   type PreparationAttempt,
+  type SessionCommit,
   type StoredMessage,
   type ToolPart,
 } from '@kilocode/cloud-agent-sdk';
@@ -25,6 +26,7 @@ export type SessionTranscriptItem =
       timeMarker?: SessionTranscriptTimeMarker;
     }
   | { type: 'preparation'; attempt: PreparationAttempt }
+  | { type: 'commit'; commit: SessionCommit }
   | {
       type: 'tool-run';
       id: string;

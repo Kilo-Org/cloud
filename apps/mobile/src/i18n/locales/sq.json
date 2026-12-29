@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultati u shkurtua."
+    },
+    "commit": {
+      "historyTitle": "Historiku i regjistrimeve Git",
+      "detailsHeading": "Detajet e regjistrimit Git",
+      "openDetailsLabel": "Detajet e regjistrimit Git {{hash}}",
+      "emptyCommitSubject": "Subjekti i regjistrimit Git është bosh",
+      "emptyCommitMessage": "Mesazhi i regjistrimit Git është bosh",
+      "messageTruncated": "Mesazhi u shkurtua.",
+      "commitHashLabel": "Hash-i i regjistrimit Git",
+      "copyHash": "Kopjo hash-in",
+      "commitTimeLabel": "Koha e regjistrimit Git",
+      "remotePushLabel": "Statusi i dërgimit në Git remote",
+      "remotePush": {
+        "pushed": "Ndryshimet u dërguan në Git remote",
+        "failed": "Nuk u dërguan ndryshimet në Git remote",
+        "not_attempted": "Ndryshimet nuk u dërguan në Git remote",
+        "unknown": "Statusi i dërgimit në Git remote është i panjohur"
+      }
     }
   },
   "bootstrap": {

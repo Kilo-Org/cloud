@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Natiijada waa la gaabiyay."
+    },
+    "commit": {
+      "historyTitle": "Taariikhda diiwaangelinta Git",
+      "detailsHeading": "Faahfaahinta diiwaangelinta Git",
+      "openDetailsLabel": "Faahfaahinta diiwaangelinta Git ee {{hash}}",
+      "emptyCommitSubject": "Mawduuca diiwaangelinta Git oo madhan",
+      "emptyCommitMessage": "Farriinta diiwaangelinta Git oo madhan",
+      "messageTruncated": "Farriinta waa la gaabiyay.",
+      "commitHashLabel": "Hash-ka diiwaangelinta Git",
+      "copyHash": "Nuqul ka samee hash-ka",
+      "commitTimeLabel": "Waqtiga diiwaangelinta Git",
+      "remotePushLabel": "Xaaladda push-ka fog ee Git",
+      "remotePush": {
+        "pushed": "Isbeddellada la riixay Git fog",
+        "failed": "Riixidda isbeddellada Git fog waa fashilantay",
+        "not_attempted": "Isbeddellada lama riixin Git fog",
+        "unknown": "Xaaladda push-ka fog ee Git lama garanayo"
+      }
     }
   },
   "bootstrap": {

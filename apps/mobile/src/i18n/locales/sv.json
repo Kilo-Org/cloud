@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultatet avkortades."
+    },
+    "commit": {
+      "historyTitle": "Git-commit-historik",
+      "detailsHeading": "Git-commit-detaljer",
+      "openDetailsLabel": "Detaljer för Git-commit {{hash}}",
+      "emptyCommitSubject": "Tom Git-commit-rubrik",
+      "emptyCommitMessage": "Tomt Git-commit-meddelande",
+      "messageTruncated": "Meddelandet är avkortat.",
+      "commitHashLabel": "Git-commit-hash",
+      "copyHash": "Kopiera hash",
+      "commitTimeLabel": "Git-commit-tid",
+      "remotePushLabel": "Status för push till Git-fjärr",
+      "remotePush": {
+        "pushed": "Ändringar har pushats till Git-fjärr",
+        "failed": "Det gick inte att pusha ändringar till Git-fjärr",
+        "not_attempted": "Ändringar har inte pushats till Git-fjärr",
+        "unknown": "Status för push till Git-fjärr är okänd"
+      }
     }
   },
   "bootstrap": {

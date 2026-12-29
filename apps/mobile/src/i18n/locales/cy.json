@@ -3352,6 +3352,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Canlyniad wedi'i dorri."
+    },
+    "commit": {
+      "historyTitle": "Hanes cyflwyno Git",
+      "detailsHeading": "Manylion cyflwyno Git",
+      "openDetailsLabel": "Manylion cyflwyno Git {{hash}}",
+      "emptyCommitSubject": "Pwnc cyflwyno Git yn wag",
+      "emptyCommitMessage": "Neges cyflwyno Git yn wag",
+      "messageTruncated": "Neges wedi'i thocio.",
+      "commitHashLabel": "Hash cyflwyno Git",
+      "copyHash": "Copïo hash",
+      "commitTimeLabel": "Amser cyflwyno Git",
+      "remotePushLabel": "Statws gwthio i Git o bell",
+      "remotePush": {
+        "pushed": "Newidiadau wedi'u gwthio i Git o bell",
+        "failed": "Methu gwthio newidiadau i Git o bell",
+        "not_attempted": "Newidiadau heb eu gwthio i Git o bell",
+        "unknown": "Statws gwthio i Git o bell yn anhysbys"
+      }
     }
   },
   "bootstrap": {

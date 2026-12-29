@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ଫଳାଫଳ ଛୋଟ କରାଯାଇଛି।"
+    },
+    "commit": {
+      "historyTitle": "Git କମିଟ୍ ଇତିହାସ",
+      "detailsHeading": "Git କମିଟ୍ ବିବରଣୀ",
+      "openDetailsLabel": "Git କମିଟ୍ {{hash}} ବିବରଣୀ",
+      "emptyCommitSubject": "ଖାଲି Git କମିଟ୍ ବିଷୟ",
+      "emptyCommitMessage": "ଖାଲି Git କମିଟ୍ ବାର୍ତ୍ତା",
+      "messageTruncated": "ସନ୍ଦେଶ କଟିଯାଇଛି।",
+      "commitHashLabel": "Git କମିଟ୍ ହ୍ୟାସ୍",
+      "copyHash": "ହ୍ୟାସ୍ କପି କରନ୍ତୁ",
+      "commitTimeLabel": "Git କମିଟ୍ ସମୟ",
+      "remotePushLabel": "Git ରିମୋଟ୍ ପୁସ୍ ସ୍ଥିତି",
+      "remotePush": {
+        "pushed": "ପରିବର୍ତ୍ତନଗୁଡ଼ିକ Git ରିମୋଟକୁ ପୁସ୍ ହୋଇଛି",
+        "failed": "Git ରିମୋଟକୁ ପରିବର୍ତ୍ତନ ପୁସ୍ କରିବାରେ ବିଫଳ ହେଲା",
+        "not_attempted": "ପରିବର୍ତ୍ତନଗୁଡ଼ିକ Git ରିମୋଟକୁ ପୁସ୍ ହୋଇନାହିଁ",
+        "unknown": "Git ରିମୋଟ୍ ପୁସ୍ ସ୍ଥିତି ଅଜ୍ଞାତ"
+      }
     }
   },
   "bootstrap": {

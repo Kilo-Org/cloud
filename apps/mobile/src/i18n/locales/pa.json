@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ਨਤੀਜਾ ਛੋਟਾ ਕੀਤਾ ਗਿਆ।"
+    },
+    "commit": {
+      "historyTitle": "Git ਕਮਿਟ ਇਤਿਹਾਸ",
+      "detailsHeading": "Git ਕਮਿਟ ਵੇਰਵੇ",
+      "openDetailsLabel": "Git ਕਮਿਟ {{hash}} ਵੇਰਵੇ",
+      "emptyCommitSubject": "ਖਾਲੀ Git ਕਮਿਟ ਵਿਸ਼ਾ",
+      "emptyCommitMessage": "ਖਾਲੀ Git ਕਮਿਟ ਸੁਨੇਹਾ",
+      "messageTruncated": "ਸੁਨੇਹਾ ਛੋਟਾ ਕੀਤਾ ਗਿਆ।",
+      "commitHashLabel": "Git ਕਮਿਟ ਹੈਸ਼",
+      "copyHash": "ਹੈਸ਼ ਕਾਪੀ ਕਰੋ",
+      "commitTimeLabel": "Git ਕਮਿਟ ਸਮਾਂ",
+      "remotePushLabel": "Git ਰਿਮੋਟ ਪੁਸ਼ ਸਥਿਤੀ",
+      "remotePush": {
+        "pushed": "ਤਬਦੀਲੀਆਂ Git ਰਿਮੋਟ 'ਤੇ ਪੁਸ਼ ਕੀਤੀਆਂ ਗਈਆਂ",
+        "failed": "ਤਬਦੀਲੀਆਂ Git ਰਿਮੋਟ 'ਤੇ ਪੁਸ਼ ਕਰਨ ਵਿੱਚ ਅਸਫਲ",
+        "not_attempted": "ਤਬਦੀਲੀਆਂ Git ਰਿਮੋਟ 'ਤੇ ਪੁਸ਼ ਨਹੀਂ ਕੀਤੀਆਂ ਗਈਆਂ",
+        "unknown": "Git ਰਿਮੋਟ ਪੁਸ਼ ਸਥਿਤੀ ਅਣਜਾਣ ਹੈ"
+      }
     }
   },
   "bootstrap": {

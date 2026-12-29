@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "نتیجه کوتاه شد."
+    },
+    "commit": {
+      "historyTitle": "تاریخچه کامیت Git",
+      "detailsHeading": "جزئیات کامیت Git",
+      "openDetailsLabel": "جزئیات کامیت Git {{hash}}",
+      "emptyCommitSubject": "موضوع کامیت Git خالی است",
+      "emptyCommitMessage": "پیام کامیت Git خالی است",
+      "messageTruncated": "پیام کوتاه‌شده است.",
+      "commitHashLabel": "هش کامیت Git",
+      "copyHash": "کپی هش",
+      "commitTimeLabel": "زمان کامیت Git",
+      "remotePushLabel": "وضعیت ارسال به مخزن راه‌دور Git",
+      "remotePush": {
+        "pushed": "تغییرات به مخزن راه‌دور Git ارسال شد",
+        "failed": "ارسال تغییرات به مخزن راه‌دور Git ناموفق بود",
+        "not_attempted": "تغییرات به مخزن راه‌دور Git ارسال نشده است",
+        "unknown": "وضعیت ارسال به مخزن راه‌دور Git نامشخص است"
+      }
     }
   },
   "bootstrap": {

@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ئەنجامەکە کورتکرایەوە."
+    },
+    "commit": {
+      "historyTitle": "مێژووی کۆمیتەکانی Git",
+      "detailsHeading": "وردەکارییەکانی کۆمیتی Git",
+      "openDetailsLabel": "وردەکارییەکانی کۆمیتی Git {{hash}}",
+      "emptyCommitSubject": "بابەتی کۆمیتی Git بەتاڵە",
+      "emptyCommitMessage": "پەیامی کۆمیتی Git بەتاڵە",
+      "messageTruncated": "پەیامەکە کورتکراوەتەوە.",
+      "commitHashLabel": "هاشی کۆمیتی Git",
+      "copyHash": "کۆپیکردنی هاش",
+      "commitTimeLabel": "کاتی کۆمیتی Git",
+      "remotePushLabel": "دۆخی پاڵنانی دووری Git",
+      "remotePush": {
+        "pushed": "گۆڕانکارییەکان بۆ دووری Git پاڵنران",
+        "failed": "پاڵنانی گۆڕانکارییەکان بۆ دووری Git سەرنەکەوت",
+        "not_attempted": "گۆڕانکارییەکان بۆ دووری Git پاڵنەنراوە",
+        "unknown": "دۆخی پاڵنانی دووری Git نەزانراوە"
+      }
     }
   },
   "bootstrap": {

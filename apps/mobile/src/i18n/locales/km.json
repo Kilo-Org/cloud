@@ -3054,6 +3054,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "លទ្ធផលត្រូវបានកាត់ខ្លី។"
+    },
+    "commit": {
+      "historyTitle": "ប្រវត្តិនៃការកត់ត្រា Git",
+      "detailsHeading": "ព័ត៌មានលម្អិតនៃការកត់ត្រា Git",
+      "openDetailsLabel": "ព័ត៌មានលម្អិតនៃការកត់ត្រា Git {{hash}}",
+      "emptyCommitSubject": "ប្រធានបទការកត់ត្រា Git ទទេ",
+      "emptyCommitMessage": "សារការកត់ត្រា Git ទទេ",
+      "messageTruncated": "សារត្រូវបានកាត់ខ្លី។",
+      "commitHashLabel": "ហាសការកត់ត្រា Git",
+      "copyHash": "ចម្លងហាស",
+      "commitTimeLabel": "ពេលវេលាការកត់ត្រា Git",
+      "remotePushLabel": "ស្ថានភាពរុញទៅ Git ពីចម្ងាយ",
+      "remotePush": {
+        "pushed": "បានរុញការផ្លាស់ប្តូរទៅ Git ពីចម្ងាយ",
+        "failed": "បរាជ័យក្នុងការរុញការផ្លាស់ប្តូរទៅ Git ពីចម្ងាយ",
+        "not_attempted": "មិនបានរុញការផ្លាស់ប្តូរទៅ Git ពីចម្ងាយទេ",
+        "unknown": "មិនស្គាល់ស្ថានភាពរុញទៅ Git ពីចម្ងាយ"
+      }
     }
   },
   "bootstrap": {

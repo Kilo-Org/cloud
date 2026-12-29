@@ -4,6 +4,7 @@ import {
   type KiloSessionId,
   type MessageDeliveryState,
   type PreparationAttempt,
+  type SessionCommit,
   type StoredMessage,
 } from '@kilocode/cloud-agent-sdk';
 import {
@@ -56,6 +57,9 @@ import { addCreditsDestinationFor } from '@/lib/credits/add-credits-destination'
 import { MessageBubble } from '@/components/agents/message-bubble';
 import { MessageDetailsSheet } from '@/components/agents/message-details-sheet';
 import { MessageErrorBoundary } from '@/components/agents/message-error-boundary';
+import { SessionCommitDetailsSheet } from '@/components/agents/session-commit-details-sheet';
+import { commitKey, isCommitSummaryRepresented } from '@/components/agents/session-commit-format';
+import { SessionCommitRow } from '@/components/agents/session-commit-row';
 import { ModelPickerSelectionScopeProvider } from '@/components/agents/model-selector';
 import { nextHeldQueuedIds } from '@/components/agents/queued-badge-hold';
 import { PermissionCard } from '@/components/agents/permission-card';
@@ -459,6 +463,7 @@ export function SessionDetailContent({
   const agentStatus = useAtomValue(manager.atoms.agentStatus);
   const cloudStatus = useAtomValue(manager.atoms.cloudStatus);
   const preparationAttempts = useAtomValue(manager.atoms.preparationAttempts);
+  const commits = useAtomValue(manager.atoms.commits);
   // A failed preparation row is the run's own failure statement, so it counts as
   // content: without this the zero-message open would replace it with the
   // page-load card. Only a failed attempt counts — a running or completed one is
@@ -570,6 +575,7 @@ export function SessionDetailContent({
     useState<ContextSheetIdentity | null>(null);
   const [detailsMessageId, setDetailsMessageId] = useState<string | null>(null);
   const detailsMessageIdRef = useRef<string | null>(null);
+  const [selectedCommitKey, setSelectedCommitKey] = useState<string | null>(null);
   const [isGoalEditOpen, setIsGoalEditOpen] = useState(false);
   // The live viewport position (the topmost visible message), reported by the
   // transcript list. It feeds the OS handoff advertiser and the route's search
@@ -1358,6 +1364,19 @@ export function SessionDetailContent({
           }),
     [displayedMessages, detailsMessageId, pendingMessages, isStreaming]
   );
+  const selectedCommit = useMemo(
+    () =>
+      selectedCommitKey === null
+        ? null
+        : (commits.find(commit => commitKey(commit) === selectedCommitKey) ?? null),
+    [commits, selectedCommitKey]
+  );
+  const handleOpenCommit = useCallback((commit: SessionCommit) => {
+    setSelectedCommitKey(commitKey(commit));
+  }, []);
+  const handleCloseCommit = useCallback(() => {
+    setSelectedCommitKey(null);
+  }, []);
 
   // While a stored session is read-only, no live writer supplies its parts.
   // Omit user rows that render nothing; if the manager later resolves a live
@@ -1377,6 +1396,7 @@ export function SessionDetailContent({
     const merged = mergeSessionTranscript(displayedMessages, attempts, {
       deliveryStates: pendingMessages,
       dropUnrenderableUserRows,
+      commits,
     });
     // A failed attempt states its own failure, with the stage and the reason,
     // and the row that triggered it carries the turn's recovery actions. The
@@ -1412,6 +1432,7 @@ export function SessionDetailContent({
     pendingMessages,
     supersededMessageIds,
     dropUnrenderableUserRows,
+    commits,
   ]);
   // Condensing is opt-in: with the preference off the derived transcript is the
   // same array identity, so nothing below re-renders differently.
@@ -1498,6 +1519,7 @@ export function SessionDetailContent({
     setCancelQueuedSheetStatus(null);
     detailsMessageIdRef.current = null;
     setDetailsMessageId(null);
+    setSelectedCommitKey(null);
     cancelingQueuedIdsRef.current = new Set();
     setCancelingQueuedIds(EMPTY_IDS);
     canceledQueuedIdsRef.current = new Set();
@@ -1886,6 +1908,20 @@ export function SessionDetailContent({
       if (item.type === 'preparation') {
         return <PreparationGroup attempt={item.attempt} />;
       }
+      if (item.type === 'commit') {
+        return (
+          <View className="px-4 py-1">
+            <MessageErrorBoundary>
+              <SessionCommitRow
+                commit={item.commit}
+                onPress={() => {
+                  handleOpenCommit(item.commit);
+                }}
+              />
+            </MessageErrorBoundary>
+          </View>
+        );
+      }
       if (item.type === 'tool-run') {
         // Match the inset and row rhythm of a message row so the condensed row
         // sits flush with its neighbours rather than full-bleed.
@@ -1983,6 +2019,7 @@ export function SessionDetailContent({
       addCredits,
       handleCopyToComposer,
       handleOpenDetails,
+      handleOpenCommit,
       handleRestoreQueued,
       canceledQueuedMessages,
       unansweredPromptId,
@@ -2312,7 +2349,8 @@ export function SessionDetailContent({
     !statusIndicatorDuplicatesMessageFailure({
       indicator: statusIndicator,
       failure: footerMessageFailure,
-    })
+    }) &&
+    !isCommitSummaryRepresented(statusIndicator, baseTranscript)
       ? statusIndicator
       : null;
   const hasFooterStatusIndicator =
@@ -3224,6 +3262,12 @@ export function SessionDetailContent({
             onForkFromHere={
               detailsForkCut !== null && sessionDataLoaded ? handleForkFromHere : undefined
             }
+          />
+
+          <SessionCommitDetailsSheet
+            visible={selectedCommit !== null}
+            commit={selectedCommit}
+            onClose={handleCloseCommit}
           />
 
           {childSessionSheet.sheet ? (

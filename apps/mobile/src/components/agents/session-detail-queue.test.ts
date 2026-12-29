@@ -622,7 +622,12 @@ vi.mock('@/components/ui/button', () => ({
 vi.mock('@/components/ui/text', () => ({
   Text: 'Text',
 }));
+vi.mock('@/components/ui/selectable-text', () => ({
+  SelectableText: 'SelectableText',
+}));
 vi.mock('@/components/ui/icons', () => ({
+  Copy: 'Copy',
+  GitCommit: 'GitCommit',
   Link2: 'Link2',
   MessageSquare: 'MessageSquare',
 }));
@@ -658,6 +663,7 @@ function makeManager() {
       agentStatus: { value: { type: 'connected' } },
       cloudStatus: { value: null },
       preparationAttempts: { value: [] },
+      commits: { value: [] },
       canSend: { value: true },
       canInterrupt: { value: false },
       isReadOnly: { value: false },

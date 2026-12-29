@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Niðurstaðan var styfð."
+    },
+    "commit": {
+      "historyTitle": "Saga Git-skráninga",
+      "detailsHeading": "Upplýsingar um Git-skráningu",
+      "openDetailsLabel": "Upplýsingar um Git-skráningu {{hash}}",
+      "emptyCommitSubject": "Tómt Git-skráningarefni",
+      "emptyCommitMessage": "Tóm Git-skráningarskilaboð",
+      "messageTruncated": "Skilaboð stytt.",
+      "commitHashLabel": "Git-skráningarhash",
+      "copyHash": "Afrita hash",
+      "commitTimeLabel": "Tími Git-skráningar",
+      "remotePushLabel": "Staða ýtingar í Git-remote",
+      "remotePush": {
+        "pushed": "Breytingar ýttar í Git-remote",
+        "failed": "Ekki tókst að ýta breytingum í Git-remote",
+        "not_attempted": "Breytingar ekki ýttar í Git-remote",
+        "unknown": "Staða ýtingar í Git-remote er óþekkt"
+      }
     }
   },
   "bootstrap": {

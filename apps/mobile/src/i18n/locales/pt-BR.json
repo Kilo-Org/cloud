@@ -2582,6 +2582,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultado truncado."
+    },
+    "commit": {
+      "historyTitle": "Histórico de commits do Git",
+      "detailsHeading": "Detalhes do commit do Git",
+      "openDetailsLabel": "Detalhes do commit {{hash}} do Git",
+      "emptyCommitSubject": "Assunto do commit do Git vazio",
+      "emptyCommitMessage": "Mensagem do commit do Git vazia",
+      "messageTruncated": "Mensagem truncada.",
+      "commitHashLabel": "Hash do commit do Git",
+      "copyHash": "Copiar hash",
+      "commitTimeLabel": "Horário do commit do Git",
+      "remotePushLabel": "Status de envio ao remoto do Git",
+      "remotePush": {
+        "pushed": "Alterações enviadas ao remoto do Git",
+        "failed": "Falha ao enviar alterações ao remoto do Git",
+        "not_attempted": "Alterações não enviadas ao remoto do Git",
+        "unknown": "Status de envio ao remoto do Git desconhecido"
+      }
     }
   },
   "bootstrap": {

@@ -2375,6 +2375,24 @@
       "cancelQueuedUpgradeRequired": "Canceling queued messages requires a newer Kilo CLI. Update Kilo CLI and reconnect.",
       "cancelQueuedFailed": "Could not cancel the message."
     },
+    "commit": {
+      "historyTitle": "Git commit history",
+      "detailsHeading": "Git commit details",
+      "openDetailsLabel": "Git commit {{hash}} details",
+      "emptyCommitSubject": "Empty Git commit subject",
+      "emptyCommitMessage": "Empty Git commit message",
+      "messageTruncated": "Message truncated.",
+      "commitHashLabel": "Git commit hash",
+      "copyHash": "Copy hash",
+      "commitTimeLabel": "Git commit time",
+      "remotePushLabel": "Git remote push status",
+      "remotePush": {
+        "pushed": "Changes pushed to Git remote",
+        "failed": "Failed to push changes to Git remote",
+        "not_attempted": "Changes not pushed to Git remote",
+        "unknown": "Git remote push status unknown"
+      }
+    },
     "remoteSession": {
       "failedToCreate": "Failed to create remote session",
       "failedToExit": "Failed to exit session",

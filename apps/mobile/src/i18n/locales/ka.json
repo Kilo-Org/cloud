@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "შედეგი შეკვეცილია."
+    },
+    "commit": {
+      "historyTitle": "Git კომიტების ისტორია",
+      "detailsHeading": "Git კომიტის დეტალები",
+      "openDetailsLabel": "Git კომიტის {{hash}} დეტალები",
+      "emptyCommitSubject": "ცარიელი Git კომიტის სათაური",
+      "emptyCommitMessage": "ცარიელი Git კომიტის შეტყობინება",
+      "messageTruncated": "შეტყობინება შეკვეცილია.",
+      "commitHashLabel": "Git კომიტის ჰეში",
+      "copyHash": "ჰეშის კოპირება",
+      "commitTimeLabel": "Git კომიტის დრო",
+      "remotePushLabel": "Git დისტანციურ რეპოზიტორში გაგზავნის სტატუსი",
+      "remotePush": {
+        "pushed": "ცვლილებები გაგზავნილია Git დისტანციურ რეპოზიტორში",
+        "failed": "ცვლილებების გაგზავნა Git დისტანციურ რეპოზიტორში ვერ მოხერხდა",
+        "not_attempted": "ცვლილებები Git დისტანციურ რეპოზიტორში არ გაგზავნილა",
+        "unknown": "Git დისტანციურ რეპოზიტორში გაგზავნის სტატუსი უცნობია"
+      }
     }
   },
   "bootstrap": {

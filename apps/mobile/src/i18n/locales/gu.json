@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "પરિણામ કાપી નાખવામાં આવ્યું."
+    },
+    "commit": {
+      "historyTitle": "Git કમિટ ઇતિહાસ",
+      "detailsHeading": "Git કમિટની વિગતો",
+      "openDetailsLabel": "Git કમિટ {{hash}}ની વિગતો",
+      "emptyCommitSubject": "ખાલી Git કમિટ વિષય",
+      "emptyCommitMessage": "ખાલી Git કમિટ સંદેશ",
+      "messageTruncated": "સંદેશ કપાઈ ગયો છે.",
+      "commitHashLabel": "Git કમિટ હેશ",
+      "copyHash": "હેશની નકલ કરો",
+      "commitTimeLabel": "Git કમિટ સમય",
+      "remotePushLabel": "Git રિમોટ પુશ સ્થિતિ",
+      "remotePush": {
+        "pushed": "ફેરફારો Git રિમોટ પર પુશ થયા",
+        "failed": "ફેરફારો Git રિમોટ પર પુશ કરવામાં નિષ્ફળ ગયા",
+        "not_attempted": "ફેરફારો Git રિમોટ પર પુશ કર્યા નથી",
+        "unknown": "Git રિમોટ પુશ સ્થિતિ અજ્ઞાત છે"
+      }
     }
   },
   "bootstrap": {

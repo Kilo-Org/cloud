@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "An yanke sakamakon."
+    },
+    "commit": {
+      "historyTitle": "Tarihin adanawa na Git",
+      "detailsHeading": "Cikakkun bayanan adanawa na Git",
+      "openDetailsLabel": "Cikakkun bayanan adanawa na Git {{hash}}",
+      "emptyCommitSubject": "Babu taken adanawa na Git",
+      "emptyCommitMessage": "Babu saƙon adanawa na Git",
+      "messageTruncated": "An yanke saƙon.",
+      "commitHashLabel": "Hash ɗin adanawa na Git",
+      "copyHash": "Kwafi hash",
+      "commitTimeLabel": "Lokacin adanawa na Git",
+      "remotePushLabel": "Matsayin turawa zuwa Git na nesa",
+      "remotePush": {
+        "pushed": "An tura canje-canje zuwa Git na nesa",
+        "failed": "An kasa tura canje-canje zuwa Git na nesa",
+        "not_attempted": "Ba a tura canje-canje zuwa Git na nesa ba",
+        "unknown": "Ba a san matsayin turawa zuwa Git na nesa ba"
+      }
     }
   },
   "bootstrap": {

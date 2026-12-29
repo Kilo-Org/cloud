@@ -2546,6 +2546,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Ergebnis gekürzt."
+    },
+    "commit": {
+      "historyTitle": "Git-Commit-Verlauf",
+      "detailsHeading": "Git-Commit-Details",
+      "openDetailsLabel": "Details zum Git-Commit {{hash}}",
+      "emptyCommitSubject": "Leerer Git-Commit-Betreff",
+      "emptyCommitMessage": "Leere Git-Commit-Nachricht",
+      "messageTruncated": "Nachricht gekürzt.",
+      "commitHashLabel": "Git-Commit-Hash",
+      "copyHash": "Hash kopieren",
+      "commitTimeLabel": "Git-Commit-Zeit",
+      "remotePushLabel": "Git-Remote-Push-Status",
+      "remotePush": {
+        "pushed": "Änderungen zum Git-Remote gepusht",
+        "failed": "Änderungen konnten nicht zum Git-Remote gepusht werden",
+        "not_attempted": "Änderungen nicht zum Git-Remote gepusht",
+        "unknown": "Git-Remote-Push-Status unbekannt"
+      }
     }
   },
   "bootstrap": {

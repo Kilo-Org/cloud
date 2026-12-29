@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "نتیجہ کاٹ دیا گیا۔"
+    },
+    "commit": {
+      "historyTitle": "Git کمٹ ہسٹری",
+      "detailsHeading": "Git کمٹ کی تفصیلات",
+      "openDetailsLabel": "Git کمٹ {{hash}} کی تفصیلات",
+      "emptyCommitSubject": "Git کمٹ کا عنوان خالی ہے",
+      "emptyCommitMessage": "Git کمٹ کا پیغام خالی ہے",
+      "messageTruncated": "پیغام کاٹ دیا گیا۔",
+      "commitHashLabel": "Git کمٹ ہیش",
+      "copyHash": "ہیش کاپی کریں",
+      "commitTimeLabel": "Git کمٹ کا وقت",
+      "remotePushLabel": "Git ریموٹ پش کی حیثیت",
+      "remotePush": {
+        "pushed": "تبدیلیاں Git ریموٹ پر پش ہو گئیں",
+        "failed": "تبدیلیاں Git ریموٹ پر پش نہیں ہو سکیں",
+        "not_attempted": "تبدیلیاں Git ریموٹ پر پش نہیں کی گئیں",
+        "unknown": "Git ریموٹ پش کی حیثیت نامعلوم ہے"
+      }
     }
   },
   "bootstrap": {

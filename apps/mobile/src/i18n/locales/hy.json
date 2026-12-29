@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Արդյունքը կրճատվել է։"
+    },
+    "commit": {
+      "historyTitle": "Git-ի ամրագրումների պատմություն",
+      "detailsHeading": "Git-ի ամրագրման մանրամասներ",
+      "openDetailsLabel": "Git-ի {{hash}} ամրագրման մանրամասներ",
+      "emptyCommitSubject": "Git-ի ամրագրման դատարկ վերնագիր",
+      "emptyCommitMessage": "Git-ի ամրագրման դատարկ հաղորդագրություն",
+      "messageTruncated": "Հաղորդագրությունը կրճատվել է։",
+      "commitHashLabel": "Git-ի ամրագրման հեշ",
+      "copyHash": "Պատճենել հեշը",
+      "commitTimeLabel": "Git-ի ամրագրման ժամանակ",
+      "remotePushLabel": "Git հեռակա պահոցի հրման կարգավիճակ",
+      "remotePush": {
+        "pushed": "Փոփոխությունները հրումվեցին Git հեռակա պահոց",
+        "failed": "Չհաջողվեց փոփոխությունները հրում կատարել Git հեռակա պահոց",
+        "not_attempted": "Փոփոխությունները չեն հրումվել Git հեռակա պահոց",
+        "unknown": "Git հեռակա պահոցի հրման կարգավիճակն անհայտ է"
+      }
     }
   },
   "bootstrap": {

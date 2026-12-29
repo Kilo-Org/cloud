@@ -2686,6 +2686,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "تم اقتطاع النتيجة."
+    },
+    "commit": {
+      "historyTitle": "سجل إيداعات Git",
+      "detailsHeading": "تفاصيل إيداع Git",
+      "openDetailsLabel": "تفاصيل إيداع Git {{hash}}",
+      "emptyCommitSubject": "عنوان إيداع Git فارغ",
+      "emptyCommitMessage": "رسالة إيداع Git فارغة",
+      "messageTruncated": "تم اقتطاع الرسالة.",
+      "commitHashLabel": "تجزئة إيداع Git",
+      "copyHash": "نسخ التجزئة",
+      "commitTimeLabel": "وقت إيداع Git",
+      "remotePushLabel": "حالة الدفع إلى Git البعيد",
+      "remotePush": {
+        "pushed": "تم دفع التغييرات إلى Git البعيد",
+        "failed": "تعذّر دفع التغييرات إلى Git البعيد",
+        "not_attempted": "لم تُدفع التغييرات إلى Git البعيد",
+        "unknown": "حالة الدفع إلى Git البعيد غير معروفة"
+      }
     }
   },
   "bootstrap": {

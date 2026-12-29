@@ -3054,6 +3054,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Keputusan dipotong."
+    },
+    "commit": {
+      "historyTitle": "Sejarah komit Git",
+      "detailsHeading": "Butiran komit Git",
+      "openDetailsLabel": "Butiran komit Git {{hash}}",
+      "emptyCommitSubject": "Subjek komit Git kosong",
+      "emptyCommitMessage": "Mesej komit Git kosong",
+      "messageTruncated": "Mesej dipendekkan.",
+      "commitHashLabel": "Hash komit Git",
+      "copyHash": "Salin hash",
+      "commitTimeLabel": "Masa komit Git",
+      "remotePushLabel": "Status push remote Git",
+      "remotePush": {
+        "pushed": "Perubahan telah dipush ke remote Git",
+        "failed": "Gagal push perubahan ke remote Git",
+        "not_attempted": "Perubahan belum dipush ke remote Git",
+        "unknown": "Status push remote Git tidak diketahui"
+      }
     }
   },
   "bootstrap": {

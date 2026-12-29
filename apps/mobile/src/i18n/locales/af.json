@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultaat is afgekap."
+    },
+    "commit": {
+      "historyTitle": "Git-vaslêgeskiedenis",
+      "detailsHeading": "Git-vaslêbesonderhede",
+      "openDetailsLabel": "Git-vaslê {{hash}}-besonderhede",
+      "emptyCommitSubject": "Leë Git-vaslê-onderwerp",
+      "emptyCommitMessage": "Leë Git-vaslêboodskap",
+      "messageTruncated": "Boodskap afgekap.",
+      "commitHashLabel": "Git-vaslê-hash",
+      "copyHash": "Kopieer hash",
+      "commitTimeLabel": "Git-vaslêtyd",
+      "remotePushLabel": "Git-afgeleë stootstatus",
+      "remotePush": {
+        "pushed": "Veranderinge na Git-afgeleë gestoot",
+        "failed": "Kon nie veranderinge na Git-afgeleë stoot nie",
+        "not_attempted": "Veranderinge nie na Git-afgeleë gestoot nie",
+        "unknown": "Git-afgeleë stootstatus onbekend"
+      }
     }
   },
   "bootstrap": {

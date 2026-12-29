@@ -2616,6 +2616,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Результат обрезан."
+    },
+    "commit": {
+      "historyTitle": "История коммитов Git",
+      "detailsHeading": "Сведения о коммите Git",
+      "openDetailsLabel": "Сведения о коммите Git {{hash}}",
+      "emptyCommitSubject": "Пустая тема коммита Git",
+      "emptyCommitMessage": "Пустое сообщение коммита Git",
+      "messageTruncated": "Сообщение обрезано.",
+      "commitHashLabel": "Хеш коммита Git",
+      "copyHash": "Копировать хеш",
+      "commitTimeLabel": "Время коммита Git",
+      "remotePushLabel": "Статус отправки в удалённый репозиторий Git",
+      "remotePush": {
+        "pushed": "Изменения отправлены в удалённый репозиторий Git",
+        "failed": "Не удалось отправить изменения в удалённый репозиторий Git",
+        "not_attempted": "Изменения не отправлены в удалённый репозиторий Git",
+        "unknown": "Статус отправки в удалённый репозиторий Git неизвестен"
+      }
     }
   },
   "bootstrap": {

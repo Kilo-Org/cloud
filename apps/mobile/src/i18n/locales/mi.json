@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Kua tapahia te hua."
+    },
+    "commit": {
+      "historyTitle": "Hītori whakapūmau Git",
+      "detailsHeading": "Ngā taipitopito whakapūmau Git",
+      "openDetailsLabel": "Ngā taipitopito o te whakapūmau Git {{hash}}",
+      "emptyCommitSubject": "Kāore he kaupapa whakapūmau Git",
+      "emptyCommitMessage": "Kāore he karere whakapūmau Git",
+      "messageTruncated": "Kua poroa te karere.",
+      "commitHashLabel": "Te hash o te whakapūmau Git",
+      "copyHash": "Tāruatia te hāhi",
+      "commitTimeLabel": "Te wā o te whakapūmau Git",
+      "remotePushLabel": "Te tūnga pana ki te mamao Git",
+      "remotePush": {
+        "pushed": "Kua oti te pana i ngā huringa ki te mamao Git",
+        "failed": "I rahua te pana i ngā huringa ki te mamao Git",
+        "not_attempted": "Kāore anō ngā huringa i panaina ki te mamao Git",
+        "unknown": "Kāore e mōhiotia te tūnga pana ki te mamao Git"
+      }
     }
   },
   "bootstrap": {

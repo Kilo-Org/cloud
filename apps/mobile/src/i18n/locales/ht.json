@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezilta a koupe."
+    },
+    "commit": {
+      "historyTitle": "Istwa anrejistreman Git",
+      "detailsHeading": "Detay anrejistreman Git",
+      "openDetailsLabel": "Detay anrejistreman Git {{hash}}",
+      "emptyCommitSubject": "Sijè anrejistreman Git vid",
+      "emptyCommitMessage": "Mesaj anrejistreman Git vid",
+      "messageTruncated": "Mesaj la koupe.",
+      "commitHashLabel": "Hash anrejistreman Git",
+      "copyHash": "Kopye hash la",
+      "commitTimeLabel": "Lè anrejistreman Git",
+      "remotePushLabel": "Estati pouse nan remote Git la",
+      "remotePush": {
+        "pushed": "Chanjman yo pouse nan remote Git la",
+        "failed": "Nou pa t ka pouse chanjman yo nan remote Git la",
+        "not_attempted": "Chanjman yo pa pouse nan remote Git la",
+        "unknown": "Estati pouse nan remote Git la enkoni"
+      }
     }
   },
   "bootstrap": {

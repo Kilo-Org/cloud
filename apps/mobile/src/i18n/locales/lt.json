@@ -3230,6 +3230,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultatas sutrumpintas."
+    },
+    "commit": {
+      "historyTitle": "Git įrašų istorija",
+      "detailsHeading": "Git įrašo informacija",
+      "openDetailsLabel": "Git įrašo {{hash}} informacija",
+      "emptyCommitSubject": "Tuščia Git įrašo antraštė",
+      "emptyCommitMessage": "Tuščias Git įrašo pranešimas",
+      "messageTruncated": "Pranešimas sutrumpintas.",
+      "commitHashLabel": "Git įrašo maišos kodas",
+      "copyHash": "Kopijuoti maišos reikšmę",
+      "commitTimeLabel": "Git įrašo laikas",
+      "remotePushLabel": "Git nuotolinio siuntimo būsena",
+      "remotePush": {
+        "pushed": "Pakeitimai išsiųsti į Git nuotolinę saugyklą",
+        "failed": "Nepavyko išsiųsti pakeitimų į Git nuotolinę saugyklą",
+        "not_attempted": "Pakeitimai neišsiųsti į Git nuotolinę saugyklą",
+        "unknown": "Git nuotolinio siuntimo būsena nežinoma"
+      }
     }
   },
   "bootstrap": {

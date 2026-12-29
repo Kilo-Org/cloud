@@ -2546,6 +2546,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Sonuç kısaltıldı."
+    },
+    "commit": {
+      "historyTitle": "Git işleme geçmişi",
+      "detailsHeading": "Git işleme ayrıntıları",
+      "openDetailsLabel": "Git işleme {{hash}} ayrıntıları",
+      "emptyCommitSubject": "Boş Git işleme konusu",
+      "emptyCommitMessage": "Boş Git işleme iletisi",
+      "messageTruncated": "Mesaj kısaltıldı.",
+      "commitHashLabel": "Git işleme karması",
+      "copyHash": "Karmayı kopyala",
+      "commitTimeLabel": "Git işleme zamanı",
+      "remotePushLabel": "Git uzak deposuna gönderme durumu",
+      "remotePush": {
+        "pushed": "Değişiklikler Git uzak deposuna gönderildi",
+        "failed": "Değişiklikler Git uzak deposuna gönderilemedi",
+        "not_attempted": "Değişiklikler Git uzak deposuna gönderilmedi",
+        "unknown": "Git uzak deposuna gönderme durumu bilinmiyor"
+      }
     }
   },
   "bootstrap": {

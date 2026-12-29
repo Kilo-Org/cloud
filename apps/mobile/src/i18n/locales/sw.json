@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Matokeo yamekatwa."
+    },
+    "commit": {
+      "historyTitle": "Historia ya commit za Git",
+      "detailsHeading": "Maelezo ya commit ya Git",
+      "openDetailsLabel": "Maelezo ya commit ya Git {{hash}}",
+      "emptyCommitSubject": "Mada ya commit ya Git ni tupu",
+      "emptyCommitMessage": "Ujumbe wa commit ya Git ni tupu",
+      "messageTruncated": "Ujumbe umekatwa.",
+      "commitHashLabel": "Hash ya commit ya Git",
+      "copyHash": "Nakili hash",
+      "commitTimeLabel": "Muda wa commit ya Git",
+      "remotePushLabel": "Hali ya kusukuma kwenye Git remote",
+      "remotePush": {
+        "pushed": "Mabadiliko yamesukumwa kwenye Git remote",
+        "failed": "Imeshindikana kusukuma mabadiliko kwenye Git remote",
+        "not_attempted": "Mabadiliko hayakusukumwa kwenye Git remote",
+        "unknown": "Hali ya kusukuma kwenye Git remote haijulikani"
+      }
     }
   },
   "bootstrap": {

@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Резултатот е скратен."
+    },
+    "commit": {
+      "historyTitle": "Историја на Git комити",
+      "detailsHeading": "Детали за Git комитот",
+      "openDetailsLabel": "Детали за Git комитот {{hash}}",
+      "emptyCommitSubject": "Празна тема на Git комитот",
+      "emptyCommitMessage": "Празна порака на Git комитот",
+      "messageTruncated": "Пораката е скратена.",
+      "commitHashLabel": "Хеш на Git комитот",
+      "copyHash": "Копирај го хешот",
+      "commitTimeLabel": "Време на Git комитот",
+      "remotePushLabel": "Статус на испраќање до далечинско Git складиште",
+      "remotePush": {
+        "pushed": "Промените се испратени до далечинското Git складиште",
+        "failed": "Не успеа испраќањето на промените до далечинското Git складиште",
+        "not_attempted": "Промените не се испратени до далечинското Git складиште",
+        "unknown": "Статусот на испраќање до далечинското Git складиште е непознат"
+      }
     }
   },
   "bootstrap": {

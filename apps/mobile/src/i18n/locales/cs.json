@@ -3230,6 +3230,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Výsledek byl zkrácen."
+    },
+    "commit": {
+      "historyTitle": "Historie commitů v Gitu",
+      "detailsHeading": "Podrobnosti commitu v Gitu",
+      "openDetailsLabel": "Podrobnosti commitu {{hash}} v Gitu",
+      "emptyCommitSubject": "Prázdný předmět commitu v Gitu",
+      "emptyCommitMessage": "Prázdná zpráva commitu v Gitu",
+      "messageTruncated": "Zpráva byla zkrácena.",
+      "commitHashLabel": "Hash commitu v Gitu",
+      "copyHash": "Kopírovat hash",
+      "commitTimeLabel": "Čas commitu v Gitu",
+      "remotePushLabel": "Stav odeslání do vzdáleného repozitáře Git",
+      "remotePush": {
+        "pushed": "Změny odeslány do vzdáleného repozitáře Git",
+        "failed": "Nepodařilo se odeslat změny do vzdáleného repozitáře Git",
+        "not_attempted": "Změny nebyly odeslány do vzdáleného repozitáře Git",
+        "unknown": "Stav odeslání do vzdáleného repozitáře Git je neznámý"
+      }
     }
   },
   "bootstrap": {

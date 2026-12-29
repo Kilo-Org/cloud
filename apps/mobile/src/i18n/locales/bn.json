@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ফলাফল সংক্ষিপ্ত করা হয়েছে।"
+    },
+    "commit": {
+      "historyTitle": "Git কমিটের ইতিহাস",
+      "detailsHeading": "Git কমিটের বিবরণ",
+      "openDetailsLabel": "Git কমিট {{hash}}-এর বিবরণ",
+      "emptyCommitSubject": "খালি Git কমিটের বিষয়",
+      "emptyCommitMessage": "খালি Git কমিটের বার্তা",
+      "messageTruncated": "বার্তাটি ছাঁটাই করা হয়েছে।",
+      "commitHashLabel": "Git কমিট হ্যাশ",
+      "copyHash": "হ্যাশ কপি করুন",
+      "commitTimeLabel": "Git কমিটের সময়",
+      "remotePushLabel": "Git রিমোট পুশের অবস্থা",
+      "remotePush": {
+        "pushed": "পরিবর্তনগুলো Git রিমোটে পুশ করা হয়েছে",
+        "failed": "Git রিমোটে পরিবর্তন পুশ করা যায়নি",
+        "not_attempted": "পরিবর্তনগুলো Git রিমোটে পুশ করা হয়নি",
+        "unknown": "Git রিমোট পুশের অবস্থা অজানা"
+      }
     }
   },
   "bootstrap": {

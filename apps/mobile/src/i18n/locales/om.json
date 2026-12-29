@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Bu'aan gabaabfame."
+    },
+    "commit": {
+      "historyTitle": "Galchee galmee Git",
+      "detailsHeading": "Ibsa galmee Git",
+      "openDetailsLabel": "Ibsa galmee Git {{hash}}",
+      "emptyCommitSubject": "Mata duree galmee Git duwwaa",
+      "emptyCommitMessage": "Ergaa galmee Git duwwaa",
+      "messageTruncated": "Ergaan muraa'e.",
+      "commitHashLabel": "Hashii galmee Git",
+      "copyHash": "Hashii kopii godhi",
+      "commitTimeLabel": "Yeroo galmee Git",
+      "remotePushLabel": "Haala dhiibuu Git fagoo",
+      "remotePush": {
+        "pushed": "Jijjiiramoonni gara Git fagoo dhiibamaniiru",
+        "failed": "Jijjiiramoota gara Git fagoo dhiibuu hin danda'amne",
+        "not_attempted": "Jijjiiramoonni gara Git fagoo hin dhiibamne",
+        "unknown": "Haalli dhiibuu Git fagoo hin beekamne"
+      }
     }
   },
   "bootstrap": {

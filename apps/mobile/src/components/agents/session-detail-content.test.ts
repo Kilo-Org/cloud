@@ -343,6 +343,7 @@ vi.mock('@/components/ui/icons', () => ({
   Clock: 'Clock',
   Copy: 'Copy',
   FileDiff: 'FileDiff',
+  GitCommit: 'GitCommit',
   History: 'History',
   Link2: 'Link2',
   Loader2: 'Loader2',
@@ -357,6 +358,9 @@ vi.mock('@/components/ui/directional-icons', () => ({
 }));
 vi.mock('@/components/ui/spinning-icon', () => ({ SpinningIcon: 'SpinningIcon' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
+vi.mock('@/components/ui/selectable-text', () => ({
+  SelectableText: 'SelectableText',
+}));
 vi.mock('@/components/ui/eyebrow', () => ({ Eyebrow: 'Eyebrow' }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/bubble', () => ({ Bubble: 'Bubble' }));

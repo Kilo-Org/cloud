@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultado truncado."
+    },
+    "commit": {
+      "historyTitle": "Historial de confirmacións de Git",
+      "detailsHeading": "Detalles da confirmación de Git",
+      "openDetailsLabel": "Detalles da confirmación de Git {{hash}}",
+      "emptyCommitSubject": "Asunto baleiro da confirmación de Git",
+      "emptyCommitMessage": "Mensaxe baleira da confirmación de Git",
+      "messageTruncated": "Mensaxe truncada.",
+      "commitHashLabel": "Hash da confirmación de Git",
+      "copyHash": "Copiar hash",
+      "commitTimeLabel": "Hora da confirmación de Git",
+      "remotePushLabel": "Estado do envío ao remoto de Git",
+      "remotePush": {
+        "pushed": "Cambios enviados ao remoto de Git",
+        "failed": "Non se puideron enviar os cambios ao remoto de Git",
+        "not_attempted": "Cambios non enviados ao remoto de Git",
+        "unknown": "Estado de envío ao remoto de Git descoñecido"
+      }
     }
   },
   "bootstrap": {

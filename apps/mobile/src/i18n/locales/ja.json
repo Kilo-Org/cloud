@@ -2513,6 +2513,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "結果は切り捨てられました。"
+    },
+    "commit": {
+      "historyTitle": "Gitコミット履歴",
+      "detailsHeading": "Gitコミットの詳細",
+      "openDetailsLabel": "Gitコミット{{hash}}の詳細",
+      "emptyCommitSubject": "Gitコミットの件名が空です",
+      "emptyCommitMessage": "Gitコミットのメッセージが空です",
+      "messageTruncated": "メッセージが切り詰められました。",
+      "commitHashLabel": "Gitコミットハッシュ",
+      "copyHash": "ハッシュをコピー",
+      "commitTimeLabel": "Gitコミット時刻",
+      "remotePushLabel": "Gitリモートへのプッシュ状態",
+      "remotePush": {
+        "pushed": "変更をGitリモートにプッシュしました",
+        "failed": "変更のGitリモートへのプッシュに失敗しました",
+        "not_attempted": "変更はGitリモートにプッシュされていません",
+        "unknown": "Gitリモートへのプッシュ状態が不明です"
+      }
     }
   },
   "bootstrap": {

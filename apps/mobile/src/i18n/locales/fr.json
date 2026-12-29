@@ -2473,6 +2473,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Résultat tronqué."
+    },
+    "commit": {
+      "historyTitle": "Historique des validations Git",
+      "detailsHeading": "Détails de la validation Git",
+      "openDetailsLabel": "Détails de la validation Git {{hash}}",
+      "emptyCommitSubject": "Sujet de validation Git vide",
+      "emptyCommitMessage": "Message de validation Git vide",
+      "messageTruncated": "Message tronqué.",
+      "commitHashLabel": "Hash de validation Git",
+      "copyHash": "Copier le hash",
+      "commitTimeLabel": "Heure de validation Git",
+      "remotePushLabel": "Statut d'envoi vers le dépôt distant Git",
+      "remotePush": {
+        "pushed": "Modifications envoyées vers le dépôt distant Git",
+        "failed": "Échec de l'envoi des modifications vers le dépôt distant Git",
+        "not_attempted": "Modifications non envoyées vers le dépôt distant Git",
+        "unknown": "Statut d'envoi vers le dépôt distant Git inconnu"
+      }
     }
   },
   "bootstrap": {

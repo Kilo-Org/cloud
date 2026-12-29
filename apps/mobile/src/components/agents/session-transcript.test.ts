@@ -1,6 +1,8 @@
 /* eslint-disable max-lines -- Marker rules need one fixture per state; the file is a single builder harness. */
 import { describe, expect, it, vi } from 'vitest';
 
+import { type SessionCommit } from '@kilocode/cloud-agent-sdk';
+
 import {
   clearCondenseTranscriptCache,
   collectTranscriptItemKeysByPart,
@@ -8,6 +10,7 @@ import {
   condenseTranscriptToolRuns,
   getSessionTranscriptItemKey,
   getSessionTranscriptItemMessageId,
+  getSessionTranscriptItemType,
   mergeSessionTranscript,
   TRANSCRIPT_TIME_MARKER_GAP_MS,
 } from '@/components/agents/session-transcript';
@@ -1928,5 +1931,111 @@ describe('condenseTranscriptToolRuns caching', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+function commitFixture(overrides: Partial<SessionCommit> = {}): SessionCommit {
+  return {
+    repository: 'app/repo',
+    commitHash: 'a'.repeat(40),
+    commitMessage: 'Subject\n\nBody',
+    userMessageId: 'msg_user',
+    messageId: 'msg_assistant',
+    committedAt: '2026-09-01T10:00:00Z',
+    pushStatus: 'pushed',
+    ...overrides,
+  };
+}
+
+function completedAssistantAt(
+  id: string,
+  parentID: string,
+  completed: number | null = 2
+): ReturnType<typeof assistantMessageWithTextAt> {
+  const base = assistantMessageWithTextAt(id, 1);
+  const info = base.info as {
+    parentID: string;
+    time: { created: number; completed?: number };
+  };
+  info.parentID = parentID;
+  info.time = completed === null ? { created: 1 } : { created: 1, completed };
+  return base;
+}
+
+describe('session transcript commits', () => {
+  it('anchors commits after their assistant message with stable commit keys', () => {
+    const user = userMessageWithTextAt('msg_user', 1, 'do it');
+    const assistant = completedAssistantAt('msg_assistant', 'msg_user');
+    const commit = commitFixture();
+
+    const transcript = mergeSessionTranscript([user, assistant], [], { commits: [commit] });
+
+    expect(keysOf(transcript)).toEqual([
+      'msg_user',
+      'msg_assistant',
+      `commit:${JSON.stringify(['app/repo', 'a'.repeat(40)])}`,
+    ]);
+    const commitItem = transcript.at(-1);
+    expect(commitItem?.type).toBe('commit');
+    if (commitItem) {
+      expect(getSessionTranscriptItemType(commitItem)).toBe('commit');
+      expect(getSessionTranscriptItemMessageId(commitItem)).toBeNull();
+    }
+  });
+
+  it('defers user-anchored commits while the turn is incomplete and falls back to the user row', () => {
+    const user = userMessageWithTextAt('msg_user', 1, 'do it');
+    const running = completedAssistantAt('msg_running', 'msg_user', null);
+    const userAnchored = commitFixture({ messageId: 'msg_user', userMessageId: 'msg_user' });
+
+    expect(
+      keysOf(mergeSessionTranscript([user, running], [], { commits: [userAnchored] }))
+    ).toEqual(['msg_user', 'msg_running']);
+
+    const done = completedAssistantAt('msg_done', 'msg_user');
+    expect(keysOf(mergeSessionTranscript([user, done], [], { commits: [userAnchored] }))).toEqual([
+      'msg_user',
+      'msg_done',
+      `commit:${JSON.stringify(['app/repo', 'a'.repeat(40)])}`,
+    ]);
+
+    expect(keysOf(mergeSessionTranscript([user], [], { commits: [userAnchored] }))).toEqual([
+      'msg_user',
+      `commit:${JSON.stringify(['app/repo', 'a'.repeat(40)])}`,
+    ]);
+  });
+
+  it('deduplicates replayed commits and skips commits whose anchor message is not loaded', () => {
+    const assistant = completedAssistantAt('msg_assistant', 'msg_user');
+    const commit = commitFixture();
+    const orphan = commitFixture({ commitHash: 'b'.repeat(40), messageId: 'missing_anchor' });
+
+    const transcript = mergeSessionTranscript([assistant], [], {
+      commits: [commit, commitFixture(), orphan],
+    });
+
+    expect(keysOf(transcript)).toEqual([
+      'msg_assistant',
+      `commit:${JSON.stringify(['app/repo', 'a'.repeat(40)])}`,
+    ]);
+  });
+
+  it('flushes condensed tool runs at commit boundaries and ignores commits in part-key maps', () => {
+    clearCondenseTranscriptCache();
+    const base = 1_000_000_000;
+    const assistant = assistantToolOnlyMessageAt('msg_tools', base, ['ta1', 'ta2']);
+    const commit = commitFixture({ messageId: 'msg_tools', userMessageId: 'msg_tools' });
+    const merged = mergeSessionTranscript([assistant], [], { commits: [commit] });
+
+    const condensed = condenseTranscriptToolRuns(merged);
+
+    expect(keysOf(condensed)).toEqual([
+      'tool-run:ta1',
+      `commit:${JSON.stringify(['app/repo', 'a'.repeat(40)])}`,
+    ]);
+    expect([...collectTranscriptItemKeysByPart(condensed)]).toEqual([
+      ['ta1', 'tool-run:ta1'],
+      ['ta2', 'tool-run:ta1'],
+    ]);
   });
 });

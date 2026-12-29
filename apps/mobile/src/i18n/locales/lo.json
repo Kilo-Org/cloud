@@ -3057,6 +3057,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ຜົນໄດ້ຮັບຖືກຕັດຫຍໍ້."
+    },
+    "commit": {
+      "historyTitle": "ປະຫວັດການບັນທຶກ Git",
+      "detailsHeading": "ລາຍລະອຽດການບັນທຶກ Git",
+      "openDetailsLabel": "ລາຍລະອຽດການບັນທຶກ Git {{hash}}",
+      "emptyCommitSubject": "ຫົວຂໍ້ການບັນທຶກ Git ຫວ່າງເປົ່າ",
+      "emptyCommitMessage": "ຂໍ້ຄວາມການບັນທຶກ Git ຫວ່າງເປົ່າ",
+      "messageTruncated": "ຂໍ້ຄວາມຖືກຕັດຍ່ອນ.",
+      "commitHashLabel": "ແຮຊການບັນທຶກ Git",
+      "copyHash": "ຄັດລອກແຮຊ",
+      "commitTimeLabel": "ເວລາການບັນທຶກ Git",
+      "remotePushLabel": "ສະຖານະການດັນໄປ Git remote",
+      "remotePush": {
+        "pushed": "ການປ່ຽນແປງຖືກດັນໄປ Git remote ແລ້ວ",
+        "failed": "ບໍ່ສາມາດດັນການປ່ຽນແປງໄປ Git remote ໄດ້",
+        "not_attempted": "ການປ່ຽນແປງບໍ່ໄດ້ດັນໄປ Git remote",
+        "unknown": "ບໍ່ຮູ້ສະຖານະການດັນໄປ Git remote"
+      }
     }
   },
   "bootstrap": {

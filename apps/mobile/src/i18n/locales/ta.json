@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "முடிவு துண்டிக்கப்பட்டது."
+    },
+    "commit": {
+      "historyTitle": "Git கமிட் வரலாறு",
+      "detailsHeading": "Git கமிட் விவரங்கள்",
+      "openDetailsLabel": "Git கமிட் {{hash}} விவரங்கள்",
+      "emptyCommitSubject": "காலியான Git கமிட் தலைப்பு",
+      "emptyCommitMessage": "காலியான Git கமிட் செய்தி",
+      "messageTruncated": "செய்தி சுருக்கப்பட்டது.",
+      "commitHashLabel": "Git கமிட் ஹாஷ்",
+      "copyHash": "ஹாஷை நகலெடுக்கவும்",
+      "commitTimeLabel": "Git கமிட் நேரம்",
+      "remotePushLabel": "Git தொலைநிலை புஷ் நிலை",
+      "remotePush": {
+        "pushed": "மாற்றங்கள் Git தொலைநிலைக்குப் புஷ் செய்யப்பட்டன",
+        "failed": "மாற்றங்களை Git தொலைநிலைக்குப் புஷ் செய்ய முடியவில்லை",
+        "not_attempted": "மாற்றங்கள் Git தொலைநிலைக்குப் புஷ் செய்யப்படவில்லை",
+        "unknown": "Git தொலைநிலை புஷ் நிலை தெரியவில்லை"
+      }
     }
   },
   "bootstrap": {

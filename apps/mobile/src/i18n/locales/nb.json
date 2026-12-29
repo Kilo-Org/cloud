@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultatet er avkortet."
+    },
+    "commit": {
+      "historyTitle": "Git-commit-historikk",
+      "detailsHeading": "Git-commit-detaljer",
+      "openDetailsLabel": "Detaljer for Git-commit {{hash}}",
+      "emptyCommitSubject": "Tomt emne for Git-commit",
+      "emptyCommitMessage": "Tom Git-commit-melding",
+      "messageTruncated": "Meldingen er avkortet.",
+      "commitHashLabel": "Git-commit-hash",
+      "copyHash": "Kopier hash",
+      "commitTimeLabel": "Git-commit-tidspunkt",
+      "remotePushLabel": "Status for Git remote push",
+      "remotePush": {
+        "pushed": "Endringer er pushet til Git remote",
+        "failed": "Kunne ikke pushe endringer til Git remote",
+        "not_attempted": "Endringer er ikke pushet til Git remote",
+        "unknown": "Ukjent status for Git remote push"
+      }
     }
   },
   "bootstrap": {

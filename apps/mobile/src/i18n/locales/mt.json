@@ -3291,6 +3291,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Ir-riżultat imqassar."
+    },
+    "commit": {
+      "historyTitle": "Storja tar-reġistrazzjonijiet Git",
+      "detailsHeading": "Dettalji tar-reġistrazzjoni Git",
+      "openDetailsLabel": "Dettalji tar-reġistrazzjoni Git {{hash}}",
+      "emptyCommitSubject": "Suġġett tar-reġistrazzjoni Git vojt",
+      "emptyCommitMessage": "Messaġġ tar-reġistrazzjoni Git vojt",
+      "messageTruncated": "Il-messaġġ ġie maqtugħ.",
+      "commitHashLabel": "Hash tar-reġistrazzjoni Git",
+      "copyHash": "Ikkopja l-hash",
+      "commitTimeLabel": "Ħin tar-reġistrazzjoni Git",
+      "remotePushLabel": "Status tal-push lejn ir-remote Git",
+      "remotePush": {
+        "pushed": "Il-bidliet ġew imbuttati lejn ir-remote Git",
+        "failed": "Ma rnexxilx jimbotta l-bidliet lejn ir-remote Git",
+        "not_attempted": "Il-bidliet ma ġewx imbuttati lejn ir-remote Git",
+        "unknown": "Status tal-push lejn ir-remote Git mhux magħruf"
+      }
     }
   },
   "bootstrap": {

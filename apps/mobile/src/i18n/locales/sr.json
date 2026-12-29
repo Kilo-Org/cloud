@@ -3169,6 +3169,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat je skraćen."
+    },
+    "commit": {
+      "historyTitle": "Istorija Git komitova",
+      "detailsHeading": "Detalji Git komita",
+      "openDetailsLabel": "Detalji Git komita {{hash}}",
+      "emptyCommitSubject": "Prazan naslov Git komita",
+      "emptyCommitMessage": "Prazna poruka Git komita",
+      "messageTruncated": "Poruka je skraćena.",
+      "commitHashLabel": "Heš Git komita",
+      "copyHash": "Kopiraj heš",
+      "commitTimeLabel": "Vreme Git komita",
+      "remotePushLabel": "Status slanja na udaljeni Git repozitorijum",
+      "remotePush": {
+        "pushed": "Promene su poslate na udaljeni Git repozitorijum",
+        "failed": "Slanje promena na udaljeni Git repozitorijum nije uspelo",
+        "not_attempted": "Promene nisu poslate na udaljeni Git repozitorijum",
+        "unknown": "Status slanja na udaljeni Git repozitorijum je nepoznat"
+      }
     }
   },
   "bootstrap": {

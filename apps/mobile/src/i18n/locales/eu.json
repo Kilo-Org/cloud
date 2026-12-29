@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Emaitza moztu da."
+    },
+    "commit": {
+      "historyTitle": "Giteko commiten historia",
+      "detailsHeading": "Giteko commiten xehetasunak",
+      "openDetailsLabel": "Git {{hash}} commitaren xehetasunak",
+      "emptyCommitSubject": "Git commitaren gaia hutsik dago",
+      "emptyCommitMessage": "Git commitaren mezua hutsik dago",
+      "messageTruncated": "Mezua moztu da.",
+      "commitHashLabel": "Git commitaren hash-a",
+      "copyHash": "Kopiatu hash-a",
+      "commitTimeLabel": "Git commitaren ordua",
+      "remotePushLabel": "Git urruneko pusharen egoera",
+      "remotePush": {
+        "pushed": "Aldaketak Git urrunekora bidali dira",
+        "failed": "Ezin izan dira aldaketak Git urrunekora bidali",
+        "not_attempted": "Aldaketak ez dira Git urrunekora bidali",
+        "unknown": "Git urruneko pusharen egoera ezezaguna da"
+      }
     }
   },
   "bootstrap": {

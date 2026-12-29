@@ -3169,6 +3169,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat je skraćen."
+    },
+    "commit": {
+      "historyTitle": "Historija Git potvrda",
+      "detailsHeading": "Detalji Git potvrde",
+      "openDetailsLabel": "Detalji Git potvrde {{hash}}",
+      "emptyCommitSubject": "Prazan naslov Git potvrde",
+      "emptyCommitMessage": "Prazna poruka Git potvrde",
+      "messageTruncated": "Poruka je skraćena.",
+      "commitHashLabel": "Hash Git potvrde",
+      "copyHash": "Kopiraj hash",
+      "commitTimeLabel": "Vrijeme Git potvrde",
+      "remotePushLabel": "Status slanja na udaljeni Git",
+      "remotePush": {
+        "pushed": "Promjene su poslane na udaljeni Git",
+        "failed": "Slanje promjena na udaljeni Git nije uspjelo",
+        "not_attempted": "Promjene nisu poslane na udaljeni Git",
+        "unknown": "Status slanja na udaljeni Git je nepoznat"
+      }
     }
   },
   "bootstrap": {

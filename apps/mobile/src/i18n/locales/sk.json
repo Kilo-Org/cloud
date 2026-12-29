@@ -3230,6 +3230,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Výsledok bol skrátený."
+    },
+    "commit": {
+      "historyTitle": "História commitov v Git",
+      "detailsHeading": "Podrobnosti commitu v Git",
+      "openDetailsLabel": "Podrobnosti commitu v Git {{hash}}",
+      "emptyCommitSubject": "Prázdny predmet commitu v Git",
+      "emptyCommitMessage": "Prázdna správa commitu v Git",
+      "messageTruncated": "Správa bola skrátená.",
+      "commitHashLabel": "Hash commitu v Git",
+      "copyHash": "Kopírovať hash",
+      "commitTimeLabel": "Čas commitu v Git",
+      "remotePushLabel": "Stav odoslania na vzdialený Git",
+      "remotePush": {
+        "pushed": "Zmeny odoslané do vzdialeného Git",
+        "failed": "Zmeny sa nepodarilo odoslať do vzdialeného Git",
+        "not_attempted": "Zmeny neboli odoslané do vzdialeného Git",
+        "unknown": "Stav odoslania na vzdialený Git je neznámy"
+      }
     }
   },
   "bootstrap": {

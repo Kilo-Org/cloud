@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ಫಲಿತಾಂಶವನ್ನು ಮೊಟಕುಗೊಳಿಸಲಾಗಿದೆ."
+    },
+    "commit": {
+      "historyTitle": "Git ಕಮಿಟ್ ಇತಿಹಾಸ",
+      "detailsHeading": "Git ಕಮಿಟ್ ವಿವರಗಳು",
+      "openDetailsLabel": "Git ಕಮಿಟ್ {{hash}} ವಿವರಗಳು",
+      "emptyCommitSubject": "ಖಾಲಿ Git ಕಮಿಟ್ ವಿಷಯ",
+      "emptyCommitMessage": "ಖಾಲಿ Git ಕಮಿಟ್ ಸಂದೇಶ",
+      "messageTruncated": "ಸಂದೇಶವನ್ನು ಕತ್ತರಿಸಲಾಗಿದೆ.",
+      "commitHashLabel": "Git ಕಮಿಟ್ ಹ್ಯಾಶ್",
+      "copyHash": "ಹ್ಯಾಶ್ ನಕಲಿಸಿ",
+      "commitTimeLabel": "Git ಕಮಿಟ್ ಸಮಯ",
+      "remotePushLabel": "Git ರಿಮೋಟ್ ಪುಶ್ ಸ್ಥಿತಿ",
+      "remotePush": {
+        "pushed": "ಬದಲಾವಣೆಗಳನ್ನು Git ರಿಮೋಟ್‌ಗೆ ಪುಶ್ ಮಾಡಲಾಗಿದೆ",
+        "failed": "ಬದಲಾವಣೆಗಳನ್ನು Git ರಿಮೋಟ್‌ಗೆ ಪುಶ್ ಮಾಡಲು ವಿಫಲವಾಗಿದೆ",
+        "not_attempted": "ಬದಲಾವಣೆಗಳನ್ನು Git ರಿಮೋಟ್‌ಗೆ ಪುಶ್ ಮಾಡಿಲ್ಲ",
+        "unknown": "Git ರಿಮೋಟ್ ಪುಶ್ ಸ್ಥಿತಿ ತಿಳಿದಿಲ್ಲ"
+      }
     }
   },
   "bootstrap": {

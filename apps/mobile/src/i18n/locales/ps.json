@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "پایله لنډه شوه."
+    },
+    "commit": {
+      "historyTitle": "د Git د کمیټونو تاریخچه",
+      "detailsHeading": "د Git د کمیټ جزیات",
+      "openDetailsLabel": "د Git د کمیټ {{hash}} جزیات خلاص کړئ",
+      "emptyCommitSubject": "د Git د خالي کمیټ موضوع",
+      "emptyCommitMessage": "د Git د خالي کمیټ پیغام",
+      "messageTruncated": "پیغام لنډ شو.",
+      "commitHashLabel": "د Git د کمیټ هش",
+      "copyHash": "هش کاپي کړئ",
+      "commitTimeLabel": "د Git د کمیټ وخت",
+      "remotePushLabel": "د Git د لرې ولېږلو حالت",
+      "remotePush": {
+        "pushed": "بدلونونه Git لرې ته ولېږل شول",
+        "failed": "بدلونونه Git لرې ته ولېږل ناکام شول",
+        "not_attempted": "بدلونونه Git لرې ته نه دي ولېږل شوي",
+        "unknown": "د Git د لرې ولېږلو حالت نامعلوم دی"
+      }
     }
   },
   "bootstrap": {

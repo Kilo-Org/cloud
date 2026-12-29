@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Tulemus on kärbitud."
+    },
+    "commit": {
+      "historyTitle": "Git-kinnituste ajalugu",
+      "detailsHeading": "Git-kinnituse üksikasjad",
+      "openDetailsLabel": "Git-kinnituse {{hash}} üksikasjad",
+      "emptyCommitSubject": "Tühi Git-kinnituse teema",
+      "emptyCommitMessage": "Tühi Git-kinnituse sõnum",
+      "messageTruncated": "Sõnum on kärbitud.",
+      "commitHashLabel": "Git-kinnituse räsi",
+      "copyHash": "Kopeeri räsi",
+      "commitTimeLabel": "Git-kinnituse aeg",
+      "remotePushLabel": "Git-kaugrepositooriumile lükkamise olek",
+      "remotePush": {
+        "pushed": "Muudatused lükati Git-kaugrepositooriumile",
+        "failed": "Muudatuste lükkamine Git-kaugrepositooriumile ebaõnnestus",
+        "not_attempted": "Muudatused pole Git-kaugrepositooriumile lükatud",
+        "unknown": "Git-kaugrepositooriumile lükkamise olek on teadmata"
+      }
     }
   },
   "bootstrap": {

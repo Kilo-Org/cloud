@@ -3230,6 +3230,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultado truncado."
+    },
+    "commit": {
+      "historyTitle": "Histórico de commits Git",
+      "detailsHeading": "Detalhes do commit Git",
+      "openDetailsLabel": "Detalhes do commit Git {{hash}}",
+      "emptyCommitSubject": "Assunto do commit Git vazio",
+      "emptyCommitMessage": "Mensagem do commit Git vazia",
+      "messageTruncated": "Mensagem truncada.",
+      "commitHashLabel": "Hash do commit Git",
+      "copyHash": "Copiar hash",
+      "commitTimeLabel": "Hora do commit Git",
+      "remotePushLabel": "Estado do envio para o Git remoto",
+      "remotePush": {
+        "pushed": "Alterações enviadas para o Git remoto",
+        "failed": "Não foi possível enviar as alterações para o Git remoto",
+        "not_attempted": "Alterações não enviadas para o Git remoto",
+        "unknown": "Estado do envio para o Git remoto desconhecido"
+      }
     }
   },
   "bootstrap": {

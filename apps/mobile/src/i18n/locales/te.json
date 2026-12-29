@@ -3110,6 +3110,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ఫలితం కత్తిరించబడింది."
+    },
+    "commit": {
+      "historyTitle": "Git కమిట్ చరిత్ర",
+      "detailsHeading": "Git కమిట్ వివరాలు",
+      "openDetailsLabel": "Git కమిట్ {{hash}} వివరాలు",
+      "emptyCommitSubject": "ఖాళీ Git కమిట్ సబ్జెక్ట్",
+      "emptyCommitMessage": "ఖాళీ Git కమిట్ సందేశం",
+      "messageTruncated": "సందేశం కత్తిరించబడింది.",
+      "commitHashLabel": "Git కమిట్ హాష్",
+      "copyHash": "హాష్‌ను కాపీ చేయండి",
+      "commitTimeLabel": "Git కమిట్ సమయం",
+      "remotePushLabel": "Git రిమోట్ పుష్ స్థితి",
+      "remotePush": {
+        "pushed": "మార్పులు Git రిమోట్‌కు పుష్ చేయబడ్డాయి",
+        "failed": "మార్పులను Git రిమోట్‌కు పుష్ చేయడం విఫలమైంది",
+        "not_attempted": "మార్పులు Git రిమోట్‌కు పుష్ చేయబడలేదు",
+        "unknown": "Git రిమోట్ పుష్ స్థితి తెలియదు"
+      }
     }
   },
   "bootstrap": {

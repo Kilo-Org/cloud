@@ -337,6 +337,15 @@ export function redirectSystemPath({
     const sessionCompute = /(?:^|\/)dev\/session-compute-fixture(\?.*)?$/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (sessionCompute) return `/(auth)/session-compute-fixture${sessionCompute[1] ?? ''}`;
+    // Dev-only session commit states (`kiloapp:///dev/session-commit-fixture/<state>`):
+    // anchored rows and commit details, including the truncated/failed state.
+    const sessionCommitFixture =
+      /(?:^|\/)dev\/session-commit-fixture\/(rows|details|details-truncated)\/?(?:[?#].*)?$/.exec(
+        path
+      );
+    if (sessionCommitFixture) {
+      return `/(auth)/session-commit-fixture?state=${sessionCommitFixture[1]}`;
+    }
     // Dev-only subagent callback card states
     // (`kiloapp:///dev/child-session-callback-fixture/<state>`): the fixture
     // renders the completed, failed, or interrupted card without a backend.

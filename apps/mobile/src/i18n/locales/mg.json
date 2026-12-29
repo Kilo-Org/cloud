@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Voafetra ny valiny."
+    },
+    "commit": {
+      "historyTitle": "Firaketan'ny fandraketana Git",
+      "detailsHeading": "Antsipirian'ny fandraketana Git",
+      "openDetailsLabel": "Antsipirian'ny fandraketana Git {{hash}}",
+      "emptyCommitSubject": "Lohahevitry ny fandraketana Git foana",
+      "emptyCommitMessage": "Hafatry ny fandraketana Git foana",
+      "messageTruncated": "Nofintinina ny hafatra.",
+      "commitHashLabel": "Hash-n'ny fandraketana Git",
+      "copyHash": "Adikao ny hash",
+      "commitTimeLabel": "Fotoan'ny fandraketana Git",
+      "remotePushLabel": "Toe-javatra amin'ny fanosehana lavitra Git",
+      "remotePush": {
+        "pushed": "Notosehina ho amin'ny Git lavitra ny fanovana",
+        "failed": "Tsy nahomby ny fanosehana ny fanovana ho amin'ny Git lavitra",
+        "not_attempted": "Tsy notosehina ho amin'ny Git lavitra ny fanovana",
+        "unknown": "Tsy fantatra ny toe-javatra fanosehana amin'ny Git lavitra"
+      }
     }
   },
   "bootstrap": {

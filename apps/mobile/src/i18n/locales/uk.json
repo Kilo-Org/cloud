@@ -2616,6 +2616,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Результат обрізано."
+    },
+    "commit": {
+      "historyTitle": "Історія комітів Git",
+      "detailsHeading": "Відомості про коміт Git",
+      "openDetailsLabel": "Відомості про коміт Git {{hash}}",
+      "emptyCommitSubject": "Порожня тема коміту Git",
+      "emptyCommitMessage": "Порожнє повідомлення коміту Git",
+      "messageTruncated": "Повідомлення обрізано.",
+      "commitHashLabel": "Хеш коміту Git",
+      "copyHash": "Копіювати хеш",
+      "commitTimeLabel": "Час коміту Git",
+      "remotePushLabel": "Статус відправлення до віддаленого репозиторію Git",
+      "remotePush": {
+        "pushed": "Зміни відправлено до віддаленого репозиторію Git",
+        "failed": "Не вдалося відправити зміни до віддаленого репозиторію Git",
+        "not_attempted": "Зміни не відправлено до віддаленого репозиторію Git",
+        "unknown": "Статус відправлення до віддаленого репозиторію Git невідомий"
+      }
     }
   },
   "bootstrap": {

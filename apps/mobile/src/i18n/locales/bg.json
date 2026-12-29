@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Резултатът е съкратен."
+    },
+    "commit": {
+      "historyTitle": "История на комитите в Git",
+      "detailsHeading": "Подробности за комита в Git",
+      "openDetailsLabel": "Подробности за комита {{hash}} в Git",
+      "emptyCommitSubject": "Празна тема на комит в Git",
+      "emptyCommitMessage": "Празно съобщение за комит в Git",
+      "messageTruncated": "Съобщението е отрязано.",
+      "commitHashLabel": "Хеш на комита в Git",
+      "copyHash": "Копирай хеша",
+      "commitTimeLabel": "Време на комита в Git",
+      "remotePushLabel": "Състояние на изпращането към отдалечено Git хранилище",
+      "remotePush": {
+        "pushed": "Промените са изпратени към отдалечено Git хранилище",
+        "failed": "Неуспешно изпращане на промените към отдалечено Git хранилище",
+        "not_attempted": "Промените не са изпратени към отдалечено Git хранилище",
+        "unknown": "Състоянието на изпращането към отдалечено Git хранилище е неизвестно"
+      }
     }
   },
   "bootstrap": {

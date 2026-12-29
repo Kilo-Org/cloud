@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Нәтиже қысқартылды."
+    },
+    "commit": {
+      "historyTitle": "Git коммиттер тарихы",
+      "detailsHeading": "Git коммит мәліметтері",
+      "openDetailsLabel": "{{hash}} Git коммитінің мәліметтері",
+      "emptyCommitSubject": "Бос Git коммитінің тақырыбы",
+      "emptyCommitMessage": "Бос Git коммит хабарламасы",
+      "messageTruncated": "Хабарлама қысқартылды.",
+      "commitHashLabel": "Git коммит хэші",
+      "copyHash": "Хэшті көшіру",
+      "commitTimeLabel": "Git коммит уақыты",
+      "remotePushLabel": "Git қашықтағы репозиторийге итеру күйі",
+      "remotePush": {
+        "pushed": "Өзгерістер Git қашықтағы репозиторийіне итерілді",
+        "failed": "Өзгерістерді Git қашықтағы репозиторийіне итеру сәтсіз аяқталды",
+        "not_attempted": "Өзгерістер Git қашықтағы репозиторийіне итерілмеді",
+        "unknown": "Git қашықтағы репозиторийіне итеру күйі белгісіз"
+      }
     }
   },
   "bootstrap": {

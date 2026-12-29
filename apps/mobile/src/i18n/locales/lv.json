@@ -3169,6 +3169,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultāts saīsināts."
+    },
+    "commit": {
+      "historyTitle": "Git fiksāciju vēsture",
+      "detailsHeading": "Git fiksācijas informācija",
+      "openDetailsLabel": "Git fiksācijas {{hash}} informācija",
+      "emptyCommitSubject": "Tukšs Git fiksācijas temats",
+      "emptyCommitMessage": "Tukšs Git fiksācijas ziņojums",
+      "messageTruncated": "Ziņojums saīsināts.",
+      "commitHashLabel": "Git fiksācijas hash",
+      "copyHash": "Kopēt hash",
+      "commitTimeLabel": "Git fiksācijas laiks",
+      "remotePushLabel": "Git attālās nosūtīšanas statuss",
+      "remotePush": {
+        "pushed": "Izmaiņas nosūtītas uz Git attālo serveri",
+        "failed": "Neizdevās nosūtīt izmaiņas uz Git attālo serveri",
+        "not_attempted": "Izmaiņas nav nosūtītas uz Git attālo serveri",
+        "unknown": "Git attālās nosūtīšanas statuss nav zināms"
+      }
     }
   },
   "bootstrap": {

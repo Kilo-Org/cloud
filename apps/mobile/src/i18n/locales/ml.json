@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ഫലം വെട്ടിച്ചുരുക്കി."
+    },
+    "commit": {
+      "historyTitle": "Git കമ്മിറ്റ് ചരിത്രം",
+      "detailsHeading": "Git കമ്മിറ്റ് വിശദാംശങ്ങൾ",
+      "openDetailsLabel": "{{hash}} എന്ന Git കമ്മിറ്റിന്റെ വിശദാംശങ്ങൾ",
+      "emptyCommitSubject": "ശൂന്യമായ Git കമ്മിറ്റ് വിഷയം",
+      "emptyCommitMessage": "ശൂന്യമായ Git കമ്മിറ്റ് സന്ദേശം",
+      "messageTruncated": "സന്ദേശം വെട്ടിച്ചുരുക്കി.",
+      "commitHashLabel": "Git കമ്മിറ്റ് ഹാഷ്",
+      "copyHash": "ഹാഷ് പകർത്തുക",
+      "commitTimeLabel": "Git കമ്മിറ്റ് സമയം",
+      "remotePushLabel": "Git റിമോട്ട് പുഷ് നില",
+      "remotePush": {
+        "pushed": "Git റിമോട്ടിലേക്ക് മാറ്റങ്ങൾ പുഷ് ചെയ്തു",
+        "failed": "Git റിമോട്ടിലേക്ക് മാറ്റങ്ങൾ പുഷ് ചെയ്യാൻ പരാജയപ്പെട്ടു",
+        "not_attempted": "Git റിമോട്ടിലേക്ക് മാറ്റങ്ങൾ പുഷ് ചെയ്തിട്ടില്ല",
+        "unknown": "Git റിമോട്ട് പുഷ് നില അജ്ഞാതമാണ്"
+      }
     }
   },
   "bootstrap": {

@@ -3291,6 +3291,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Toradh giorraithe."
+    },
+    "commit": {
+      "historyTitle": "Stair taifeadtaí Git",
+      "detailsHeading": "Sonraí taifeadta Git",
+      "openDetailsLabel": "Sonraí taifeadta Git {{hash}}",
+      "emptyCommitSubject": "Ábhar taifeadta Git folamh",
+      "emptyCommitMessage": "Teachtaireacht taifeadta Git folamh",
+      "messageTruncated": "Teachtaireacht teasctha.",
+      "commitHashLabel": "Haise taifeadta Git",
+      "copyHash": "Cóipeáil an haise",
+      "commitTimeLabel": "Am taifeadta Git",
+      "remotePushLabel": "Stádas brú cianda Git",
+      "remotePush": {
+        "pushed": "Athruithe brúite chuig cianda Git",
+        "failed": "Níorbh fhéidir athruithe a bhrú chuig cianda Git",
+        "not_attempted": "Níor brúadh athruithe chuig cianda Git",
+        "unknown": "Stádas brú cianda Git anaithnid"
+      }
     }
   },
   "bootstrap": {

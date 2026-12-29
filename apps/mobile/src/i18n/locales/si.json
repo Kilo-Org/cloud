@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ප්‍රතිඵලය කෙටි කරන ලදී."
+    },
+    "commit": {
+      "historyTitle": "Git කමිට් ඉතිහාසය",
+      "detailsHeading": "Git කමිට් විස්තර",
+      "openDetailsLabel": "Git කමිට් {{hash}} විස්තර",
+      "emptyCommitSubject": "හිස් Git කමිට් විෂය",
+      "emptyCommitMessage": "හිස් Git කමිට් පණිවිඩය",
+      "messageTruncated": "පණිවිඩය කෙටි කරන ලදී.",
+      "commitHashLabel": "Git කමිට් හෑෂ්",
+      "copyHash": "හැෂ් පිටපත් කරන්න",
+      "commitTimeLabel": "Git කමිට් වේලාව",
+      "remotePushLabel": "Git දුරස්ථ තල්ලු කිරීමේ තත්ත්වය",
+      "remotePush": {
+        "pushed": "වෙනස්කම් Git දුරස්ථ වෙත තල්ලු කරන ලදී",
+        "failed": "වෙනස්කම් Git දුරස්ථ වෙත තල්ලු කිරීම අසාර්ථක විය",
+        "not_attempted": "වෙනස්කම් Git දුරස්ථ වෙත තල්ලු කර නැත",
+        "unknown": "Git දුරස්ථ තල්ලු කිරීමේ තත්ත්වය නොදනී"
+      }
     }
   },
   "bootstrap": {

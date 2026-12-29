@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Pinaikli ang resulta."
+    },
+    "commit": {
+      "historyTitle": "Kasaysayan ng commit sa Git",
+      "detailsHeading": "Mga detalye ng commit sa Git",
+      "openDetailsLabel": "Mga detalye ng commit sa Git {{hash}}",
+      "emptyCommitSubject": "Walang paksa ang commit sa Git",
+      "emptyCommitMessage": "Walang mensahe ang commit sa Git",
+      "messageTruncated": "Pinutol ang mensahe.",
+      "commitHashLabel": "Hash ng commit sa Git",
+      "copyHash": "Kopyahin ang hash",
+      "commitTimeLabel": "Oras ng commit sa Git",
+      "remotePushLabel": "Katayuan ng pag-push sa Git remote",
+      "remotePush": {
+        "pushed": "Na-push ang mga pagbabago sa Git remote",
+        "failed": "Nabigong i-push ang mga pagbabago sa Git remote",
+        "not_attempted": "Hindi sinubukang i-push ang mga pagbabago sa Git remote",
+        "unknown": "Hindi alam ang katayuan ng pag-push sa Git remote"
+      }
     }
   },
   "bootstrap": {

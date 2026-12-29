@@ -3054,6 +3054,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ผลลัพธ์ถูกตัดทอน"
+    },
+    "commit": {
+      "historyTitle": "ประวัติคอมมิต Git",
+      "detailsHeading": "รายละเอียดคอมมิต Git",
+      "openDetailsLabel": "รายละเอียดคอมมิต Git {{hash}}",
+      "emptyCommitSubject": "หัวเรื่องคอมมิต Git ว่าง",
+      "emptyCommitMessage": "ข้อความคอมมิต Git ว่าง",
+      "messageTruncated": "ข้อความถูกตัดทอน",
+      "commitHashLabel": "แฮชคอมมิต Git",
+      "copyHash": "คัดลอกแฮช",
+      "commitTimeLabel": "เวลาคอมมิต Git",
+      "remotePushLabel": "สถานะการพุชไปยังรีโมต Git",
+      "remotePush": {
+        "pushed": "การเปลี่ยนแปลงถูกพุชไปยังรีโมต Git แล้ว",
+        "failed": "ไม่สามารถพุชการเปลี่ยนแปลงไปยังรีโมต Git ได้",
+        "not_attempted": "การเปลี่ยนแปลงยังไม่ได้พุชไปยังรีโมต Git",
+        "unknown": "ไม่ทราบสถานะการพุชไปยังรีโมต Git"
+      }
     }
   },
   "bootstrap": {

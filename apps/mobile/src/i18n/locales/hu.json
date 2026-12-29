@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Az eredmény csonkolva."
+    },
+    "commit": {
+      "historyTitle": "Git-véglegesítési előzmények",
+      "detailsHeading": "Git-véglegesítés részletei",
+      "openDetailsLabel": "Git-véglegesítés ({{hash}}) részletei",
+      "emptyCommitSubject": "Üres a Git-véglegesítés tárgya",
+      "emptyCommitMessage": "Üres a Git-véglegesítés üzenete",
+      "messageTruncated": "Az üzenet csonkolva.",
+      "commitHashLabel": "Git-véglegesítés hash értéke",
+      "copyHash": "Hash másolása",
+      "commitTimeLabel": "Git-véglegesítés időpontja",
+      "remotePushLabel": "Git távoli feltolás állapota",
+      "remotePush": {
+        "pushed": "A módosítások fel lettek tolva a távoli Git-tárhelyre",
+        "failed": "Nem sikerült a módosítások feltolása a távoli Git-tárhelyre",
+        "not_attempted": "A módosítások nincsenek feltolva a távoli Git-tárhelyre",
+        "unknown": "A távoli Git feltolás állapota ismeretlen"
+      }
     }
   },
   "bootstrap": {

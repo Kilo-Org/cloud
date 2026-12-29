@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Nəticə qısaldıldı."
+    },
+    "commit": {
+      "historyTitle": "Git commit tarixçəsi",
+      "detailsHeading": "Git commit təfərrüatları",
+      "openDetailsLabel": "Git commit {{hash}} təfərrüatları",
+      "emptyCommitSubject": "Boş Git commit mövzusu",
+      "emptyCommitMessage": "Boş Git commit mesajı",
+      "messageTruncated": "Mesaj qısaldılıb.",
+      "commitHashLabel": "Git commit heşi",
+      "copyHash": "Heşi kopyala",
+      "commitTimeLabel": "Git commit vaxtı",
+      "remotePushLabel": "Git remote push vəziyyəti",
+      "remotePush": {
+        "pushed": "Dəyişikliklər Git remote-a push edildi",
+        "failed": "Dəyişiklikləri Git remote-a push etmək mümkün olmadı",
+        "not_attempted": "Dəyişikliklər Git remote-a push edilmədi",
+        "unknown": "Git remote push vəziyyəti naməlum"
+      }
     }
   },
   "bootstrap": {

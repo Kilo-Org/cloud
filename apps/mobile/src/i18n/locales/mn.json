@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Үр дүн таслагдсан."
+    },
+    "commit": {
+      "historyTitle": "Git коммитын түүх",
+      "detailsHeading": "Git коммитын дэлгэрэнгүй",
+      "openDetailsLabel": "Git коммит {{hash}}-н дэлгэрэнгүй",
+      "emptyCommitSubject": "Git коммитын гарчиг хоосон",
+      "emptyCommitMessage": "Git коммитын мессеж хоосон",
+      "messageTruncated": "Мессеж тасалдсан.",
+      "commitHashLabel": "Git коммитын хэш",
+      "copyHash": "Хэшийг хуулах",
+      "commitTimeLabel": "Git коммитын цаг",
+      "remotePushLabel": "Git алсын push төлөв",
+      "remotePush": {
+        "pushed": "Өөрчлөлтүүдийг Git алсын сервер рүү push хийлээ",
+        "failed": "Өөрчлөлтүүдийг Git алсын сервер рүү push хийж чадсангүй",
+        "not_attempted": "Өөрчлөлтүүдийг Git алсын сервер рүү push хийгээгүй",
+        "unknown": "Git алсын push төлөв тодорхойгүй"
+      }
     }
   },
   "bootstrap": {

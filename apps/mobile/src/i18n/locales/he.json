@@ -2581,6 +2581,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "התוצאה קוצרה."
+    },
+    "commit": {
+      "historyTitle": "היסטוריית קומיטים של Git",
+      "detailsHeading": "פרטי הקומיט של Git",
+      "openDetailsLabel": "פרטי הקומיט {{hash}} של Git",
+      "emptyCommitSubject": "נושא הקומיט של Git ריק",
+      "emptyCommitMessage": "הודעת הקומיט של Git ריקה",
+      "messageTruncated": "ההודעה קוצרה.",
+      "commitHashLabel": "האש של קומיט Git",
+      "copyHash": "העתקת האש",
+      "commitTimeLabel": "זמן קומיט Git",
+      "remotePushLabel": "סטטוס דחיפה ל-remote של Git",
+      "remotePush": {
+        "pushed": "השינויים נדחפו ל-remote של Git",
+        "failed": "דחיפת השינויים ל-remote של Git נכשלה",
+        "not_attempted": "השינויים לא נדחפו ל-remote של Git",
+        "unknown": "סטטוס הדחיפה ל-remote של Git אינו ידוע"
+      }
     }
   },
   "bootstrap": {

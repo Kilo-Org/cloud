@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Umphumela unqanyuliwe."
+    },
+    "commit": {
+      "historyTitle": "Umlando wokuqopha kwe-Git",
+      "detailsHeading": "Imininingwane yokuqopha kwe-Git",
+      "openDetailsLabel": "Imininingwane yokuqopha kwe-Git {{hash}}",
+      "emptyCommitSubject": "Isihloko sokuqopha kwe-Git esingenalutho",
+      "emptyCommitMessage": "Umlayezo wokuqopha we-Git ongenalutho",
+      "messageTruncated": "Umlayezo unqanyulwe.",
+      "commitHashLabel": "I-hash yokuqopha kwe-Git",
+      "copyHash": "Kopisha ihash",
+      "commitTimeLabel": "Isikhathi sokuqopha kwe-Git",
+      "remotePushLabel": "Isimo sokuthumela ku-remote ye-Git",
+      "remotePush": {
+        "pushed": "Izinguquko zithunyelwe ku-remote ye-Git",
+        "failed": "Kuhlulekile ukuthumela izinguquko ku-remote ye-Git",
+        "not_attempted": "Izinguquko azithunyelwanga ku-remote ye-Git",
+        "unknown": "Isimo sokuthumela ku-remote ye-Git asaziwa"
+      }
     }
   },
   "bootstrap": {

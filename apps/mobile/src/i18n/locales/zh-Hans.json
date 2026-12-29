@@ -2513,6 +2513,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "结果已截断。"
+    },
+    "commit": {
+      "historyTitle": "Git 提交历史",
+      "detailsHeading": "Git 提交详情",
+      "openDetailsLabel": "Git 提交 {{hash}} 详情",
+      "emptyCommitSubject": "Git 提交主题为空",
+      "emptyCommitMessage": "Git 提交信息为空",
+      "messageTruncated": "消息已截断。",
+      "commitHashLabel": "Git 提交哈希",
+      "copyHash": "复制哈希",
+      "commitTimeLabel": "Git 提交时间",
+      "remotePushLabel": "Git 远程推送状态",
+      "remotePush": {
+        "pushed": "更改已推送到 Git 远程",
+        "failed": "推送更改到 Git 远程失败",
+        "not_attempted": "更改未推送到 Git 远程",
+        "unknown": "Git 远程推送状态未知"
+      }
     }
   },
   "bootstrap": {

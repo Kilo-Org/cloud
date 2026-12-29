@@ -3108,6 +3108,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ውጤቱ ተቆርጧል።"
+    },
+    "commit": {
+      "historyTitle": "የGit መመዝገቢያ ታሪክ",
+      "detailsHeading": "የGit መመዝገቢያ ዝርዝሮች",
+      "openDetailsLabel": "የGit መመዝገቢያ {{hash}} ዝርዝሮች",
+      "emptyCommitSubject": "ባዶ የGit መመዝገቢያ ርዕስ",
+      "emptyCommitMessage": "ባዶ የGit መመዝገቢያ መልእክት",
+      "messageTruncated": "መልእክቱ ተቆራርጧል።",
+      "commitHashLabel": "የGit መመዝገቢያ ሃሽ",
+      "copyHash": "ሃሽ ይቅዱ",
+      "commitTimeLabel": "የGit መመዝገቢያ ጊዜ",
+      "remotePushLabel": "የGit የርቀት መግፋት ሁኔታ",
+      "remotePush": {
+        "pushed": "ለውጦች ወደ Git የርቀት ማከማቻ ተገፍተዋል",
+        "failed": "ለውጦችን ወደ Git የርቀት ማከማቻ መግፋት አልተሳካም",
+        "not_attempted": "ለውጦች ወደ Git የርቀት ማከማቻ አልተገፉም",
+        "unknown": "የGit የርቀት መግፋት ሁኔታ አይታወቅም"
+      }
     }
   },
   "bootstrap": {

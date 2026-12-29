@@ -3059,6 +3059,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "A ti gé àbájáde náà kúrú."
+    },
+    "commit": {
+      "historyTitle": "Ìgbésílẹ̀ àkọsílẹ̀ Git",
+      "detailsHeading": "Àwọn àlàyé àkọsílẹ̀ Git",
+      "openDetailsLabel": "Àwọn àlàyé àkọsílẹ̀ Git {{hash}}",
+      "emptyCommitSubject": "Kò sí àkòrí àkọsílẹ̀ Git",
+      "emptyCommitMessage": "Kò sí ìfiránṣẹ́ àkọsílẹ̀ Git",
+      "messageTruncated": "A gé ìfiránṣẹ́ náà kúrú.",
+      "commitHashLabel": "Hash àkọsílẹ̀ Git",
+      "copyHash": "Ṣe àdàkọ háṣì",
+      "commitTimeLabel": "Àkókò àkọsílẹ̀ Git",
+      "remotePushLabel": "Ipò títẹ̀ àwọn àyípadà sí Git remote",
+      "remotePush": {
+        "pushed": "A ti tẹ̀ àwọn àyípadà sí Git remote",
+        "failed": "A kò lè tẹ̀ àwọn àyípadà sí Git remote",
+        "not_attempted": "A kò tíì tẹ̀ àwọn àyípadà sí Git remote",
+        "unknown": "A kò mọ ipò títẹ̀ àwọn àyípadà sí Git remote"
+      }
     }
   },
   "bootstrap": {

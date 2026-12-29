@@ -3230,6 +3230,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Вынік абрэзаны."
+    },
+    "commit": {
+      "historyTitle": "Гісторыя камітаў Git",
+      "detailsHeading": "Падрабязнасці каміта Git",
+      "openDetailsLabel": "Падрабязнасці каміта Git {{hash}}",
+      "emptyCommitSubject": "Пустая тэма каміта Git",
+      "emptyCommitMessage": "Пустое паведамленне каміта Git",
+      "messageTruncated": "Паведамленне ўсечана.",
+      "commitHashLabel": "Хэш каміта Git",
+      "copyHash": "Капіяваць хэш",
+      "commitTimeLabel": "Час каміта Git",
+      "remotePushLabel": "Статус адпраўкі ў аддалены рэпазітар Git",
+      "remotePush": {
+        "pushed": "Змены адпраўлены ў аддалены рэпазітар Git",
+        "failed": "Не ўдалося адправіць змены ў аддалены рэпазітар Git",
+        "not_attempted": "Змены не адпраўлены ў аддалены рэпазітар Git",
+        "unknown": "Статус адпраўкі ў аддалены рэпазітар Git невядомы"
+      }
     }
   },
   "bootstrap": {

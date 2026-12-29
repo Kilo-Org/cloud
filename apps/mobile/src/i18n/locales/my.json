@@ -3058,6 +3058,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ရလဒ်ကို ဖြတ်တောက်ထားပါသည်။"
+    },
+    "commit": {
+      "historyTitle": "Git မှတ်တမ်းတင်မှတ်တမ်း",
+      "detailsHeading": "Git မှတ်တမ်းတင်အသေးစိတ်",
+      "openDetailsLabel": "Git မှတ်တမ်းတင် {{hash}} အသေးစိတ်",
+      "emptyCommitSubject": "Git မှတ်တမ်းတင် ခေါင်းစဉ်မရှိ",
+      "emptyCommitMessage": "Git မှတ်တမ်းတင် မက်ဆေ့ခ်ျမရှိ",
+      "messageTruncated": "မက်ဆေ့ခ်ျကို ဖြတ်တောက်ထားသည်။",
+      "commitHashLabel": "Git မှတ်တမ်းတင် ဟတ်ရှ်",
+      "copyHash": "ဟက်ရှ် ကူးယူပါ",
+      "commitTimeLabel": "Git မှတ်တမ်းတင် အချိန်",
+      "remotePushLabel": "Git အဝေးထိန်း တင်ပို့မှုအခြေအနေ",
+      "remotePush": {
+        "pushed": "ပြောင်းလဲမှုများကို Git အဝေးထိန်းသို့ တင်ပို့ပြီးပါပြီ",
+        "failed": "ပြောင်းလဲမှုများကို Git အဝေးထိန်းသို့ တင်ပို့၍မရပါ",
+        "not_attempted": "ပြောင်းလဲမှုများကို Git အဝေးထိန်းသို့ တင်ပို့ထားခြင်း မရှိပါ",
+        "unknown": "Git အဝေးထိန်း တင်ပို့မှုအခြေအနေ မသိရပါ"
+      }
     }
   },
   "bootstrap": {

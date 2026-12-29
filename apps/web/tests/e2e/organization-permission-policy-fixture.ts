@@ -3,6 +3,7 @@ import { createDrizzleClient, type DrizzleClient } from '@kilocode/db/client';
 import {
   ai_gateway_config,
   auth_audit_logs,
+  cli_sessions_v2,
   device_auth_requests,
   kilocode_users,
   modelsByProvider,
@@ -47,7 +48,8 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
   const disabledGroup = { id: randomUUID(), name: 'Control Engineering' };
   const organizationIds = [managed.id, disabled.id];
   const users = [owner, admin, billingManager, member, ungroupedMember];
-  const userIds = users.map(user => user.id);
+  const extraUsers: ReturnType<typeof newUser>[] = [];
+  const sessionIds: string[] = [];
   const features = sql`coalesce(${ai_gateway_config.config}->'organization_features', '{}'::jsonb)`;
   const allowlist = sql`coalesce(${features}->'org_permission_policy', '[]'::jsonb)`;
   const model = { slug: 'trial/model', name: 'Trial model' };
@@ -174,6 +176,76 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
     async allowPermissionPolicyForDisabledOrganization() {
       await allowPermissionPolicyFor(db, disabled.id);
     },
+    async attachDefaultClientConfiguration(
+      organizationId: (typeof organizationIds)[number],
+      document: Record<string, unknown>
+    ) {
+      if (!organizationIds.includes(organizationId)) {
+        throw new Error('Can only attach a client configuration to a fixture organization');
+      }
+      const policyId = randomUUID();
+      await db.transaction(async tx => {
+        await tx.insert(organization_named_policies).values({
+          id: policyId,
+          organization_id: organizationId,
+          kind: 'client_configuration',
+          name: 'Session dollar visibility',
+          schema_version: 2,
+          document,
+        });
+        await tx.insert(organization_default_policy_links).values({
+          organization_id: organizationId,
+          kind: 'client_configuration',
+          policy_id: policyId,
+        });
+      });
+      return policyId;
+    },
+    async createOutsider(name: string) {
+      const outsider = newUser('member', name);
+      extraUsers.push(outsider);
+      await db.insert(kilocode_users).values({
+        id: outsider.id,
+        google_user_name: outsider.name,
+        google_user_email: outsider.email,
+        google_user_image_url: '',
+        hosted_domain: hosted_domain_specials.fake_devonly,
+        stripe_customer_id: `cus_${outsider.id}`,
+        completed_welcome_form: true,
+        customer_source: 'Playwright',
+        has_validation_stytch: true,
+      });
+      return outsider;
+    },
+    async seedSession(input: {
+      userId: string;
+      organizationId: string | null;
+      sessionId?: string;
+      title?: string;
+      totalCostMicrodollars?: number | null;
+      cloudAgentSessionId?: string | null;
+      createdOnPlatform?: string;
+    }) {
+      const sessionId = input.sessionId ?? `ses_e2e_dollar_${randomUUID().replaceAll('-', '')}`;
+      const now = new Date().toISOString();
+      sessionIds.push(sessionId);
+      await db.insert(cli_sessions_v2).values({
+        session_id: sessionId,
+        kilo_user_id: input.userId,
+        organization_id: input.organizationId,
+        title: input.title ?? 'Dollar visibility session',
+        cloud_agent_session_id: input.cloudAgentSessionId ?? null,
+        created_on_platform: input.createdOnPlatform ?? 'cloud-agent-web',
+        version: 2,
+        status: 'idle',
+        status_updated_at: now,
+        last_activity_at: now,
+        total_cost_microdollars: input.totalCostMicrodollars ?? 1_250_000,
+        created_at: now,
+        updated_at: now,
+      });
+      return sessionId;
+    },
     async attachOrganizationLock(organizationId: (typeof organizationIds)[number]) {
       if (!organizationIds.includes(organizationId)) {
         throw new Error('Can only attach a lock to a fixture organization');
@@ -277,9 +349,13 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
       return { ...group, memberIds: members.map(member => member.id).sort() };
     },
     async cleanup() {
+      const userIds = [...users, ...extraUsers].map(user => user.id);
       await db.transaction(async tx => {
         if (catalogId !== undefined) {
           await tx.delete(modelsByProvider).where(eq(modelsByProvider.id, catalogId));
+        }
+        if (sessionIds.length > 0) {
+          await tx.delete(cli_sessions_v2).where(inArray(cli_sessions_v2.session_id, sessionIds));
         }
         await tx
           .update(ai_gateway_config)

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { SandboxComputeRate as SandboxComputeRateComponent } from './SandboxComputeRate';
+import type { SessionDollarVisibilityProvider as SessionDollarVisibilityProviderComponent } from './session-dollar-visibility';
 
 Object.assign(globalThis, { React });
 
@@ -33,6 +34,9 @@ jest.mock('./compute-runs', () => ({
 
 const { SandboxComputeRate } = require('./SandboxComputeRate') as {
   SandboxComputeRate: typeof SandboxComputeRateComponent;
+};
+const { SessionDollarVisibilityProvider } = require('./session-dollar-visibility') as {
+  SessionDollarVisibilityProvider: typeof SessionDollarVisibilityProviderComponent;
 };
 
 function render(): string {
@@ -85,5 +89,19 @@ describe('SandboxComputeRate', () => {
     mockRates = [{ instance: 'standard-3', hourlyUsd: 0.18, available: false }];
     expect(render()).toContain('No charge (rollout)');
     expect(render()).not.toContain('Price unavailable');
+  });
+});
+
+describe('SandboxComputeRate hidden session dollars', () => {
+  it('renders nothing when session dollar values are hidden', () => {
+    mockStatus = { policy: 'charged', admitted: true, billingMode: 'paid' };
+    mockRates = [{ instance: 'standard-3', hourlyUsd: 0.18, available: true }];
+    const html = renderToStaticMarkup(
+      createElement(SessionDollarVisibilityProvider, {
+        hideDollarValues: true,
+        children: createElement(SandboxComputeRate, { snapshot: {} }),
+      })
+    );
+    expect(html).toBe('');
   });
 });

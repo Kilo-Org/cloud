@@ -37,6 +37,15 @@ jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     webhookTriggers: { getRequestLogs: { queryOptions: mockPersonalOptions } },
     admin: { webhookTriggers: { getRequestLogs: { queryOptions: mockAdminOptions } } },
+    organizations: {
+      effectivePolicies: {
+        getPermissionPolicy: {
+          queryOptions: (input: QueryOptionsInput) => ({
+            queryKey: ['permission-policy', input] as const,
+          }),
+        },
+      },
+    },
   }),
 }));
 jest.mock('@tanstack/react-query', () => ({

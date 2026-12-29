@@ -611,6 +611,7 @@ describe('SEP-414 W3C trace context extraction', () => {
       const log = JSON.parse(String(spy.mock.calls[0]?.[0])) as Record<string, unknown>;
       expect(log.traceId).toMatch(/^[0-9a-f]{32}$/);
       expect(log.traceId).not.toBe('0'.repeat(32));
+      expect(log.spanId).toMatch(/^[0-9a-f]{16}$/);
       expect(log.spanId).not.toBe('0'.repeat(16));
       expect(log).toMatchObject({
         event: 'mcp.server.operation',
@@ -620,6 +621,20 @@ describe('SEP-414 W3C trace context extraction', () => {
       });
     } finally {
       spy.mockRestore();
+    }
+  });
+
+  it('treats non-string _meta.traceparent as supplied malformed context', () => {
+    const req = new Request('https://mcp.kiloapps.io/mcp', {
+      method: 'POST',
+      headers: { traceparent: httpTraceparent },
+    });
+    for (const bad of [null, 123, true, [], {}, ['00-not-valid']]) {
+      expect(extractTraceContext({ _meta: { traceparent: bad } })).toBeUndefined();
+      expect(extractTraceContext({ _meta: { traceparent: bad } }, req)).toBeUndefined();
+      const resolved = resolveMcpTraceContext({ _meta: { traceparent: bad } }, req);
+      expect(resolved.trace.traceparent).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+      expect(resolved.propagationTrace).toBeUndefined();
     }
   });
 

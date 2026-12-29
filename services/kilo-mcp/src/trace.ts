@@ -49,12 +49,21 @@ function metaObject(params: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+function hasMetaTraceparent(meta: Record<string, unknown> | undefined): boolean {
+  return meta !== undefined && Object.prototype.hasOwnProperty.call(meta, 'traceparent');
+}
+
 export function extractTraceContext(params: unknown, request?: Request): TraceContext | undefined {
   const meta = metaObject(params);
 
   const metaTraceparent = meta ? meta['traceparent'] : undefined;
-  const fromMeta = typeof metaTraceparent === 'string';
-  const rawTraceparent = fromMeta ? metaTraceparent : request?.headers.get('traceparent')?.trim();
+  // Treat any supplied `_meta.traceparent` value (even a non-string) as the
+  // authoritative one; a malformed value must not fall back to HTTP headers.
+  const fromMeta = hasMetaTraceparent(meta);
+  const rawMetaTraceparent = typeof metaTraceparent === 'string' ? metaTraceparent : undefined;
+  const rawTraceparent = fromMeta
+    ? rawMetaTraceparent
+    : request?.headers.get('traceparent')?.trim();
   const parsed = parseTraceparent(rawTraceparent);
   if (!parsed) return undefined;
 
@@ -114,10 +123,9 @@ export function resolveMcpTraceContext(
   const inbound = extractTraceContext(params, request);
   if (inbound) return { trace: inbound, propagationTrace: inbound };
 
-  const metaTraceparent = metaObject(params)?.['traceparent'];
   const headerTraceparent = request?.headers.get('traceparent');
   const supplied =
-    typeof metaTraceparent === 'string' ||
+    hasMetaTraceparent(metaObject(params)) ||
     (headerTraceparent !== null && headerTraceparent !== undefined);
   const trace = createServerTraceContext();
   return { trace, propagationTrace: supplied ? undefined : trace };

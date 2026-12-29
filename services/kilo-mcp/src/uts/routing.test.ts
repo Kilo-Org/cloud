@@ -841,6 +841,7 @@ describe('UTS /mcp handler wiring', () => {
       headers: {
         Accept: 'application/json',
         Authorization: 'Bearer delegated',
+        traceparent: expect.stringMatching(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/),
         ...(method === 'POST' && { 'Content-Type': 'application/json' }),
         ...(org !== undefined && { [ORGANIZATION_ID_HEADER]: org }),
       },

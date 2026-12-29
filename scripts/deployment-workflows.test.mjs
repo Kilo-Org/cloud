@@ -255,7 +255,6 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
     'ci.yml:test',
     'kilo-app-ci.yml:mobile-test-result',
     'extension-ci.yml:e2e-chrome',
-    'kilo-mcp-catalog.yml:catalog-pr-result',
     'ci.yml:deploy-gate',
   ]);
   const fastAggregatorRunner =

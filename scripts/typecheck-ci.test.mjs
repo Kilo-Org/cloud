@@ -2721,14 +2721,20 @@ test('the extension changes job carries the dependency-input install gate', () =
     steps.indexOf(install) > steps.indexOf(retry) && steps.indexOf(install) > steps.indexOf(base),
     'the install reads answers both detections already wrote'
   );
-  assert.ok(
-    steps.indexOf(install) < steps.indexOf(step('workspaces')),
-    'the detector that may need js-yaml runs after the install it can ask for'
+  assert.equal(
+    step('workspaces'),
+    undefined,
+    'the workspace-granular detector no longer selects the extension job: web-only edits cannot start it'
   );
   assert.equal(
     workflows['extension-ci.yml'].jobs.changes.outputs.extension,
-    "${{ inputs.force_full || steps.filter.outputs.extension == 'true' || steps.workspaces.outputs.extension == 'true' }}",
-    'the gate leaves the job output that the three downstream jobs read'
+    "${{ inputs.force_full || steps.filter.outputs.extension == 'true' || (github.event_name == 'merge_group' && steps.base.outputs.base_sha == '') }}",
+    'the gate leaves the job output the three downstream jobs read and fails closed on an unresolved merge group base'
+  );
+  assert.equal(
+    workflows['extension-ci.yml'].jobs.changes.outputs.extension_files,
+    "${{ inputs.force_full || steps.filter.outputs.extension_files == 'true' || (github.event_name == 'merge_group' && steps.base.outputs.base_sha == '') }}",
+    'the merge-group shard gate fails closed on an unresolved base'
   );
 });
 
@@ -4125,8 +4131,8 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
   );
   assert.equal(
     jobs['e2e-chrome-shard'].if,
-    "needs.changes.outputs.extension_e2e == 'true'",
-    'the shards start only for their own inputs'
+    "needs.changes.outputs.extension_e2e == 'true' && (github.event_name != 'merge_group' || needs.changes.outputs.extension_files == 'true')",
+    'the shards start only for their own inputs, and on merge_group require an extension change'
   );
   assert.equal(
     jobs.verify.if,
@@ -4142,6 +4148,53 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
     jobs['e2e-chrome'].if,
     "${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/extension-ci.yml@refs/heads/main' && vars.CI_DEPLOY_GATE == 'enforce') }}"
   );
+});
+
+test('the extension verify filter covers the tRPC closure and ignores web UI edits', () => {
+  const changes = workflows['extension-ci.yml'].jobs.changes;
+  const filter = load(changes.steps.find(step => step.id === 'filter').with.filters);
+  const matches = (name, path) => filter[name].some(pattern => posix.matchesGlob(path, pattern));
+  for (const path of [
+    'apps/extension/src/shared/auth.ts',
+    'packages/trpc/src/index.ts',
+    'packages/cloud-agent-sdk/src/index.ts',
+    'packages/db/src/index.ts',
+    'packages/web-shared/src/index.ts',
+    'packages/uts-contracts/src/index.ts',
+    'apps/web/src/routers/user-router.ts',
+    'apps/web/src/lib/foo.ts',
+    'apps/web/src/types/admin.ts',
+    'apps/web/src/data/contributor-champion-kilo-team.json',
+    'apps/web/src/components/auth/GitHubLogo.tsx',
+    'apps/web/src/app/s/[sessionId]/shared-transcript.ts',
+    'services/cloud-agent-next/src/shared/slash-commands.ts',
+    'pnpm-lock.yaml',
+    '.github/actions/trpc-declarations/action.yml',
+    '.github/workflows/extension-ci.yml',
+  ]) {
+    assert.equal(matches('extension', path), true, `extension closure input: ${path}`);
+  }
+  for (const path of [
+    'apps/web/src/components/chat/Composer.tsx',
+    'apps/web/src/hooks/use-foo.ts',
+    'apps/web/src/styles/theme.css',
+    'apps/web/src/app/(app)/chat/page.tsx',
+    'apps/web/src/scripts/other.ts',
+    'docs/note.md',
+  ]) {
+    assert.equal(matches('extension', path), false, `not an extension input: ${path}`);
+  }
+  for (const path of ['apps/extension/src/shared/auth.ts', 'apps/extension/package.json']) {
+    assert.equal(matches('extension_files', path), true, `extension file: ${path}`);
+  }
+  for (const path of [
+    'packages/trpc/src/index.ts',
+    'packages/cloud-agent-sdk/src/index.ts',
+    'apps/web/src/routers/user-router.ts',
+    'pnpm-lock.yaml',
+  ]) {
+    assert.equal(matches('extension_files', path), false, `not an extension file: ${path}`);
+  }
 });
 
 test('the Chrome e2e shards fail closed when a merge group base is unresolved', () => {
@@ -6716,9 +6769,14 @@ test('main pushes reuse a verified merge-queue tree in kilo-app and extension CI
   assert.equal(extensionBase.env.MERGE_GROUP_BASE_SHA, '${{ github.event.merge_group.base_sha }}');
   assert.equal(extensionBase.env.MERGE_GROUP_BASE_REF, '${{ github.event.merge_group.base_ref }}');
   assert.equal(
-    extensionChanges.steps.find(step => step.id === 'workspaces').env.BASE_SHA,
+    extensionChanges.steps.find(step => step.id === 'workspaces'),
+    undefined,
+    'the workspace-granular detector was removed from the extension changes job'
+  );
+  assert.equal(
+    extensionChanges.steps.find(step => step.id === 'cloud_agent_sdk_runtime').env.BASE_SHA,
     '${{ steps.base.outputs.base_sha }}',
-    'the extension workspace matrix reads the resolved base SHA on merge groups'
+    'the extension runtime probe reads the resolved base SHA on merge groups'
   );
 });
 
@@ -7547,7 +7605,6 @@ test('force_full skips every extension detection step and keeps false-case condi
       'Install root dependencies',
       'filter',
       'cloud_agent_sdk_runtime',
-      'workspaces',
     ],
     'every non-infrastructure step of the changes job is enumerated as detection'
   );
@@ -7563,7 +7620,6 @@ test('force_full skips every extension detection step and keeps false-case condi
       (c.resources === 'true' || c.retryResources === 'true' || c.manifests === 'true'),
     filter: notReused,
     cloud_agent_sdk_runtime: c => notReused(c) && c.e2e !== 'true',
-    workspaces: notReused,
   };
   for (const event of ['pull_request', 'merge_group', 'push']) {
     for (const reused of ['true', 'false', '']) {

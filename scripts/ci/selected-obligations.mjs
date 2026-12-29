@@ -332,7 +332,12 @@ function validateExtension(value) {
   for (const field of ['extension', 'extensionE2e', 'forceFull']) {
     requireBoolean(extension[field], `extension.${field}`);
   }
-  return extension;
+  if (extension.extensionFiles !== undefined) {
+    requireBoolean(extension.extensionFiles, 'extension.extensionFiles');
+  }
+  // Without the merge-group extension-file answer, be conservative and
+  // keep the shards (a superset) rather than silently dropping them.
+  return { ...extension, extensionFiles: extension.extensionFiles ?? true };
 }
 
 function validatePriorObligations(value) {
@@ -640,19 +645,25 @@ function mobileRows({ mobile, full }) {
   return rows;
 }
 
-function extensionRows({ extension, full }) {
+function extensionRows({ extension, full, eventName }) {
   if (extension == null) return [];
   const rows = [];
   const add = id =>
     rows.push(makeRow('extension', `extension/${id}`, full ? 'broad-fallback' : 'dependent'));
   // verify (with its build-firefox step) gates on `extension`; the Chrome
-  // shards gate on `extension_e2e` independently. extension-ci.yml runs on
-  // merge_group too, so no event narrows either gate.
+  // shards gate on `extension_e2e` independently. On merge_group the shards
+  // also require an apps/extension change (`extension_files`), so a merge
+  // queue entry touching only web routers or packages skips four Chrome
+  // shards.
   if (extension.extension === true || extension.forceFull) {
     add('build-firefox');
     add('verify');
   }
-  if (extension.extensionE2e === true || extension.forceFull) {
+  if (
+    extension.forceFull ||
+    (extension.extensionE2e === true &&
+      (eventName !== 'merge_group' || extension.extensionFiles === true))
+  ) {
     for (const shard of [1, 2, 3, 4]) add(`e2e-chrome-${shard}/4`);
   }
   return rows;
@@ -1005,7 +1016,13 @@ export function buildSelectedObligations(input = {}) {
       );
     }
   } else {
-    for (const row of extensionRows({ extension: extensionInput, full: broad })) add(row);
+    for (const row of extensionRows({
+      extension: extensionInput,
+      full: broad,
+      eventName,
+    })) {
+      add(row);
+    }
   }
 
   // Surviving obligations of earlier entries in a cumulative merge group.

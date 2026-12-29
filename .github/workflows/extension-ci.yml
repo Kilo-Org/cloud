@@ -37,14 +37,23 @@ jobs:
       pull-requests: read
       actions: read
     outputs:
-      extension: ${{ inputs.force_full || steps.filter.outputs.extension == 'true' || steps.workspaces.outputs.extension == 'true' }}
+      # Path-filter only, deliberately not the changed-workspaces detector:
+      # that detector is workspace-granular and selects the extension for
+      # every apps/web change through packages/trpc, including UI-only edits
+      # the extension never reads. `verify` therefore runs only when the
+      # extension, its runtime packages, the tRPC declaration inputs (the web
+      # routers and packages/trpc), the install inputs or this workflow
+      # changed. `workflow_call` with force_full (the ci.yml main-push and
+      # merge-group full inventory) is untouched.
+      extension: ${{ inputs.force_full || steps.filter.outputs.extension == 'true' || (github.event_name == 'merge_group' && steps.base.outputs.base_sha == '') }}
+      # True only when apps/extension itself changed. On merge_group the
+      # Chrome shards require it, so a merge queue entry whose cumulative
+      # diff touches only packages or web routers never pays for four
+      # Blacksmith Chrome shards.
+      extension_files: ${{ inputs.force_full || steps.filter.outputs.extension_files == 'true' || (github.event_name == 'merge_group' && steps.base.outputs.base_sha == '') }}
       # What the Chrome e2e shards read. The bundle holds the extension, the two
       # workspace packages it imports at run time and the install inputs; the
       # web sources reach it as declarations only, which `verify` typechecks.
-      # The workspace answer is not part of this gate: the affected detector
-      # selects the extension for a web-source change as well, because the tRPC
-      # declaration program reads the web routers, and that selection would
-      # start the shards for an input the bundle cannot observe.
       extension_e2e: ${{ inputs.force_full || steps.filter.outputs.extension_e2e == 'true' || steps.cloud_agent_sdk_runtime.outputs.runtime == 'true' || (github.event_name == 'merge_group' && steps.base.outputs.base_sha == '') }}
     steps:
       # Shallow blobless checkout (fetch-depth: 2) already carries HEAD, HEAD^1,
@@ -261,6 +270,15 @@ jobs:
           (steps.filter_resources.outputs.resources == 'true' || steps.filter_resources_retry.outputs.resources == 'true' || steps.resources_base.outputs.manifests == 'true')
         run: pnpm --filter kilocode-monorepo install --frozen-lockfile --ignore-scripts
 
+      # Narrowed from the workspace-granular `changed-workspaces.sh`: that
+      # detector selects apps/extension for every apps/web change (through the
+      # packages/trpc declaration program), so unrelated web UI edits started
+      # the whole extension suite. `extension` keeps every input that can
+      # change the extension's own checks: the extension, its runtime
+      # packages, the tRPC declaration program (packages/trpc and the web
+      # routers it aliases via @/*), the dependency/install inputs, the lint
+      # and format configs, and this workflow. A persistent filter failure
+      # still fails the job (the retry has no continue-on-error).
       - name: Detect explicit changes
         id: filter
         if: steps.main_reuse.outputs.reused != 'true' && !inputs.force_full
@@ -268,23 +286,73 @@ jobs:
         with:
           base: ${{ github.event_name == 'merge_group' && steps.base.outputs.base_sha || '' }}
           filters: |
+            extension_files:
+              - 'apps/extension/**'
             extension:
               - 'apps/extension/**'
               - '.github/workflows/extension-ci.yml'
-              - 'scripts/changed-workspaces.sh'
+              - '.github/actions/ci-tools/**'
+              - '.github/actions/pnpm-store/**'
+              - '.github/actions/trpc-declarations/**'
               - 'scripts/affected-workspaces.mjs'
               - 'scripts/changed-dependencies.mjs'
               - 'scripts/ci/resolve-base-sha.mjs'
-              - 'scripts/changed-dependencies.test.mjs'
               - 'package.json'
               - '.nvmrc'
               - '.npmrc'
               - '.pnpmfile.cjs'
+              - 'pnpm-lock.yaml'
+              - 'pnpm-workspace.yaml'
+              - 'patches/**'
               - '.oxlintrc.json'
               - '.oxfmtrc.json'
               - '.prettierignore'
               - 'tools/oxlint/**'
-              - 'apps/web/src/**'
+              - 'packages/ai-gateway-secure-proxy-contracts/**'
+              - 'packages/app-shared/**'
+              - 'packages/auto-routing-contracts/**'
+              - 'packages/cloud-agent-profile/**'
+              - 'packages/cloud-agent-sdk/**'
+              - 'packages/db/**'
+              - 'packages/encryption/**'
+              - 'packages/event-service/**'
+              - 'packages/github-egress-client/**'
+              - 'packages/kilo-chat/**'
+              - 'packages/kiloclaw-instance-tiers/**'
+              - 'packages/kiloclaw-secret-catalog/**'
+              - 'packages/notifications/**'
+              - 'packages/organization-entitlement/**'
+              - 'packages/sandbox-sdk/**'
+              - 'packages/scim-contracts/**'
+              - 'packages/secrets-client/**'
+              - 'packages/service-token-client/**'
+              - 'packages/session-ingest-contracts/**'
+              - 'packages/sts-contracts/**'
+              - 'packages/trpc/**'
+              - 'packages/usage-contracts/**'
+              - 'packages/uts-contracts/**'
+              - 'packages/verify/**'
+              - 'packages/web-shared/**'
+              - 'packages/worker-utils/**'
+              - 'services/cloud-agent-next/src/shared/**'
+              - 'apps/web/src/routers/**'
+              - 'apps/web/src/lib/**'
+              - 'apps/web/src/types/**'
+              - 'apps/web/src/data/**'
+              - 'apps/web/src/app/(app)/claw/components/billing/billing-types.ts'
+              - 'apps/web/src/app/(app)/claw/components/changelog-data.ts'
+              - 'apps/web/src/app/(app)/data-exports/data-export-contract.ts'
+              - 'apps/web/src/app/admin/api/cloud-agent-next/health-query-input.ts'
+              - 'apps/web/src/app/admin/api/code-reviews/contracts.ts'
+              - 'apps/web/src/app/s/[[]sessionId]/shared-transcript.ts'
+              - 'apps/web/src/components/admin/step-up/step-up-error.ts'
+              - 'apps/web/src/components/auth/{Anaconda,Apple,Claude,Discord,GitHub,GitLab,Google,LinkedIn,OpenAI}Logo.tsx'
+              - 'apps/web/src/components/cloud-agent-next/{legacy-session-types,shared-transcript-presentation,stacked-workspace-preparation,types,workspace-stacks,worktree-meta}.ts'
+              - 'apps/web/src/components/cloud-agent-next/utils/github-pr-link.ts'
+              - 'apps/web/src/components/cloud-agent/{demo-config,types}.ts'
+              - 'apps/web/src/components/models/util.ts'
+              - 'apps/web/src/components/organizations/providers-and-models/{offeringDataPolicy,offeringPricing,providerIconUrl,providersAndModels.types}.ts'
+              - 'apps/web/src/components/subscriptions/seats/scheduled-seat-decrease.ts'
             # The inputs the Chrome bundle is built from: the extension and the
             # workspace sources its build resolves, plus what the install reads.
             # Listed beside `extension` rather than derived from it, because a
@@ -308,7 +376,6 @@ jobs:
               - 'pnpm-lock.yaml'
               - 'pnpm-workspace.yaml'
               - 'patches/**'
-
       # The cloud-agent-sdk package contains Jest configs, benchmarks,
       # unit tests, fixtures and test helpers that cannot reach the Chrome bundle.
       # Its tsconfig.json reaches the bundle (Vite reads the nearest one for the
@@ -338,15 +405,6 @@ jobs:
             esac
           done <<< "$changed"
           echo "runtime=$runtime" >> "$GITHUB_OUTPUT"
-
-      - name: Detect affected workspaces
-        id: workspaces
-        if: steps.main_reuse.outputs.reused != 'true' && !inputs.force_full
-        env:
-          BASE_SHA: ${{ steps.base.outputs.base_sha }}
-        run: |
-          matrix=$(scripts/changed-workspaces.sh)
-          echo "extension=$(jq -r 'any(.[]; .dir == "apps/extension")' <<< "$matrix")" >> "$GITHUB_OUTPUT"
 
   # Compiler, linter and unit tests, via the extension's own `verify` script so
   # the extension's stricter (type-aware) oxlint config is what runs.
@@ -485,7 +543,7 @@ jobs:
   # runners free, because the bundle this job builds resolves no web source.
   e2e-chrome-shard:
     needs: changes
-    if: needs.changes.outputs.extension_e2e == 'true'
+    if: needs.changes.outputs.extension_e2e == 'true' && (github.event_name != 'merge_group' || needs.changes.outputs.extension_files == 'true')
     name: e2e-chrome (${{ matrix.shard }}/4)
     strategy:
       fail-fast: false

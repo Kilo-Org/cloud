@@ -30,14 +30,17 @@ function hasExplicitTraceHeaders(headers: HeadersInit | undefined): boolean {
 
 /**
  * Adds the active request's validated W3C trace context to outbound operator
- * calls. Explicit trace headers on `init.headers` are validated and sanitized
- * instead, matching the Worker's `postWeb`; untraced calls pass through as-is.
+ * calls. Explicit trace headers on `init.headers` (or an input `Request` when
+ * `init.headers` is absent) are validated and sanitized instead, matching the
+ * Worker's `postWeb`; untraced calls pass through as-is.
  */
 export const fetchWithTraceContext: typeof fetch = (input, init) => {
-  const explicit = hasExplicitTraceHeaders(init?.headers);
+  const inputHeaders = input instanceof Request ? input.headers : undefined;
+  const effectiveHeaders = init?.headers ?? inputHeaders;
+  const explicit = hasExplicitTraceHeaders(effectiveHeaders);
   const ambient = currentTraceContext();
   if (!explicit && ambient === undefined) return globalThis.fetch(input, init);
-  const headers = new Headers(init?.headers);
+  const headers = new Headers(effectiveHeaders);
   if (explicit) {
     const parsed = parseTraceContext(headers);
     headers.delete('traceparent');

@@ -52,7 +52,8 @@ beforeEach(() => {
   savedEnv = Object.fromEntries(envKeys.map(key => [key, process.env[key]]));
   for (const key of envKeys) delete process.env[key];
   fetchMock = jest.fn(async input => {
-    const path = new URL(String(input)).pathname;
+    const url = input instanceof Request ? input.url : String(input);
+    const path = new URL(url).pathname;
     if (path.endsWith('/import-continuity')) return Response.json({});
     if (path.endsWith('/import')) {
       return Response.json({
@@ -171,6 +172,46 @@ describe('account operator trace propagation', () => {
     expect(headers.get('traceparent')).toBe(TRACEPARENT);
     expect(headers.get('tracestate')).toBeNull();
     expect(headers.get('authorization')).toBe(`${AUTH_SCHEME} ${EXPLICIT_TOKEN}`);
+  });
+
+  it('preserves Request headers when injecting ambient trace context', async () => {
+    const context = parseTraceContext(
+      new Headers({ traceparent: TRACEPARENT, tracestate: TRACESTATE })
+    );
+    const request = new Request('http://example.test/import', {
+      method: 'POST',
+      headers: {
+        Authorization: `${AUTH_SCHEME} ${EXPLICIT_TOKEN}`,
+        'Content-Type': 'application/json',
+      },
+    });
+    await runWithTraceContext(context, () => fetchWithTraceContext(request));
+
+    const headers = headersOf(0);
+    expect(headers.get('authorization')).toBe(`${AUTH_SCHEME} ${EXPLICIT_TOKEN}`);
+    expect(headers.get('content-type')).toBe('application/json');
+    expect(headers.get('traceparent')).toBe(TRACEPARENT);
+    expect(headers.get('tracestate')).toBe(TRACESTATE);
+  });
+
+  it('sanitizes explicit trace headers carried by an input Request', async () => {
+    const context = parseTraceContext(
+      new Headers({ traceparent: TRACEPARENT, tracestate: TRACESTATE })
+    );
+    const request = new Request('http://example.test/import', {
+      method: 'POST',
+      headers: {
+        Authorization: `${AUTH_SCHEME} ${EXPLICIT_TOKEN}`,
+        traceparent: 'malformed',
+        tracestate: TRACESTATE,
+      },
+    });
+    await runWithTraceContext(context, () => fetchWithTraceContext(request));
+
+    const headers = headersOf(0);
+    expect(headers.get('authorization')).toBe(`${AUTH_SCHEME} ${EXPLICIT_TOKEN}`);
+    expect(headers.get('traceparent')).toBeNull();
+    expect(headers.get('tracestate')).toBeNull();
   });
 
   it('isolates concurrent trace contexts and restores the outer scope after completion or throw', async () => {

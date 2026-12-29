@@ -9,7 +9,7 @@ import { IdentityVerifier, type VerifyOutcome } from '../../src/identity/verify'
 import { policyIndex } from '../../src/policy';
 import { bundleFolder, cloudflareDeployGrant, policyFileProblems } from '../../src/policy/schema';
 import { checkProductionWriteTarget } from '../../src/secret-crud/gates';
-import { createProvider, providerFetch, signToken, type TestProvider } from './support';
+import { providerFetch, sharedProvider, signToken, type TestProvider } from './support';
 import { env } from './test-env';
 
 const STS_ISSUER = 'https://sts.test';
@@ -57,7 +57,7 @@ function claims(
 async function fixture(environment: 'production' | 'development'): Promise<{
   verify: (claims: Record<string, string>) => Promise<VerifyOutcome>;
 }> {
-  const github: TestProvider = await createProvider(GITHUB_ISSUER, STS_ISSUER);
+  const github: TestProvider = await sharedProvider(GITHUB_ISSUER, STS_ISSUER);
   const verifier = new IdentityVerifier({
     policies: policyIndex.all(),
     environment,
@@ -211,7 +211,7 @@ describe('shipped ci-deploy-factory policy', () => {
   });
 
   it('rejects legacy requests and mints that do not name an allowed Worker', async () => {
-    const github = await createProvider(GITHUB_ISSUER, STS_ISSUER);
+    const github = await sharedProvider(GITHUB_ISSUER, STS_ISSUER);
     vi.stubGlobal('fetch', providerFetch([github]).fetch);
     const token = await signToken(github, claims());
     const ctx = createExecutionContext();

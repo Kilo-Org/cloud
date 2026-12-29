@@ -16,7 +16,7 @@ import ciInfraCloudApply from '../../policy/ci-infra-cloud-apply.yaml';
 import ciInfraCloudDrift from '../../policy/ci-infra-cloud-drift.yaml';
 
 import ciInfraPrivateDrift from '../../policy/ci-infra-private-drift.yaml';
-import { createProvider, providerFetch, signToken, type TestProvider } from './support';
+import { providerFetch, sharedProvider, signToken, type TestProvider } from './support';
 
 const STS_ISSUER = 'https://sts.test';
 const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
@@ -149,7 +149,7 @@ function grantOf(document: DynamicGrantDocument, kind: string): Record<string, u
 async function fixture(): Promise<{
   verify: (body: Record<string, string>) => Promise<VerifyOutcome>;
 }> {
-  const github: TestProvider = await createProvider(GITHUB_ISSUER, STS_ISSUER);
+  const github: TestProvider = await sharedProvider(GITHUB_ISSUER, STS_ISSUER);
   const verifier = new IdentityVerifier({
     policies: policyIndex.all(),
     environment: PRODUCTION,

@@ -36,6 +36,37 @@ type Dashboard = {
     invalid: number;
     omitted: number;
   };
+  impactBreakdown: {
+    impact: Record<'low' | 'medium' | 'high' | 'unclassified', number>;
+    complexity: { value: 'low' | 'medium' | 'high'; count: number; lowConfidenceCount: number }[];
+    changeTypes: {
+      value: 'bug_fix' | 'feature' | 'documentation';
+      count: number;
+      lowConfidenceCount: number;
+    }[];
+  };
+  modelBreakdown: {
+    model: string | null;
+    trackedReviews: number;
+    totalFindings: number;
+    criticalFindings: number;
+    warningFindings: number;
+    suggestionFindings: number;
+  }[];
+  findingBreakdown: {
+    value: 'security' | 'performance';
+    total: number;
+    critical: number;
+    warning: number;
+    suggestion: number;
+  }[];
+  securityBreakdown: {
+    value: 'auth_access' | 'data_protection';
+    total: number;
+    critical: number;
+    warning: number;
+    suggestion: number;
+  }[];
 };
 
 const queries = vi.hoisted(() => ({
@@ -72,6 +103,43 @@ const dashboard: Dashboard = {
     invalid: 0,
     omitted: 0,
   },
+  impactBreakdown: {
+    impact: { low: 2, medium: 4, high: 1, unclassified: 0 },
+    complexity: [
+      { value: 'low', count: 3, lowConfidenceCount: 0 },
+      { value: 'high', count: 1, lowConfidenceCount: 0 },
+    ],
+    changeTypes: [
+      { value: 'feature', count: 2, lowConfidenceCount: 0 },
+      { value: 'bug_fix', count: 1, lowConfidenceCount: 0 },
+    ],
+  },
+  modelBreakdown: [
+    {
+      model: 'anthropic/claude-sonnet-4',
+      trackedReviews: 8,
+      totalFindings: 12,
+      criticalFindings: 3,
+      warningFindings: 5,
+      suggestionFindings: 4,
+    },
+    {
+      model: 'openai/gpt-5',
+      trackedReviews: 4,
+      totalFindings: 5,
+      criticalFindings: 1,
+      warningFindings: 2,
+      suggestionFindings: 2,
+    },
+  ],
+  findingBreakdown: [
+    { value: 'security', total: 6, critical: 2, warning: 2, suggestion: 2 },
+    { value: 'performance', total: 3, critical: 0, warning: 1, suggestion: 2 },
+  ],
+  securityBreakdown: [
+    { value: 'auth_access', total: 4, critical: 1, warning: 2, suggestion: 1 },
+    { value: 'data_protection', total: 2, critical: 1, warning: 0, suggestion: 1 },
+  ],
 };
 
 const denial = { data: { code: 'UNAUTHORIZED', httpStatus: 401 } };
@@ -169,6 +237,7 @@ vi.mock('@/components/ui/configure-row', () => ({
 }));
 
 vi.mock('@/components/ui/text', () => ({
+  EYEBROW_LINE_HEIGHT_DP: 21,
   Text: (props: { children?: ReactNode }) => createElement('TextMock', null, props.children),
 }));
 
@@ -178,7 +247,12 @@ vi.mock('@/components/ui/icons', () => ({
   LineChart: 'LineChart',
 }));
 
-vi.mock('react-native', () => ({ View: 'View', useColorScheme: () => 'light' }));
+vi.mock('react-native', () => ({
+  View: 'View',
+  useColorScheme: () => 'light',
+  I18nManager: { isRTL: false },
+}));
+vi.mock('react-native-svg', () => ({ default: 'Svg', Rect: 'Rect', Circle: 'Circle' }));
 // The route draws the shared skeleton and segmented primitives, whose motion
 // and haptic helpers load Expo native modules Node cannot evaluate (`__DEV__`
 // comes from the Expo runtime). Both are decoration only on this screen.
@@ -596,6 +670,44 @@ describe('CodeReviewerAnalytics empty state', () => {
 
     act(() => {
       completeRenderer.unmount();
+    });
+  });
+});
+
+describe('CodeReviewerAnalytics breakdowns', () => {
+  function textValues(renderer: TestRenderer.ReactTestRenderer): unknown[] {
+    return findByType(renderer.root, 'TextMock').map(node => node.props.children);
+  }
+
+  it('renders the breakdown sections when analytics is enabled', () => {
+    const renderer = mountScreen();
+    const texts = textValues(renderer);
+
+    expect(texts).toContain('Change profile');
+    expect(texts).toContain('Findings by model');
+    expect(texts).toContain('Finding taxonomy');
+    expect(texts).toContain('Security concern classes');
+    expect(texts).toContain('Authentication and access');
+    expect(findByType(renderer.root, 'Svg').length).toBeGreaterThan(0);
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('hides the breakdown sections when analytics is disabled', () => {
+    queries.dashboard.data = { ...dashboard, settings: { enabled: false, platform: 'github' } };
+    const renderer = mountScreen();
+    const texts = textValues(renderer);
+
+    expect(texts).not.toContain('Change profile');
+    expect(texts).not.toContain('Findings by model');
+    expect(texts).not.toContain('Finding taxonomy');
+    expect(texts).not.toContain('Security concern classes');
+    expect(findByType(renderer.root, 'Svg')).toHaveLength(0);
+
+    act(() => {
+      renderer.unmount();
     });
   });
 });

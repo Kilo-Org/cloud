@@ -16,6 +16,7 @@ import {
   PERIOD_OPTIONS,
   PLATFORM_OPTIONS,
 } from '@/components/code-reviewer/analytics-chrome';
+import { AnalyticsBreakdowns } from '@/components/code-reviewer/analytics-breakdowns';
 import { ConfigureRow } from '@/components/ui/configure-row';
 import { FileText, GitPullRequest, LineChart } from '@/components/ui/icons';
 import { RowGroup } from '@/components/ui/row-group';
@@ -162,7 +163,16 @@ function AnalyticsScreen({ scope }: Readonly<{ scope: string }>) {
   } else if (readState.body.status === 'loading' || dashboard.data === undefined) {
     body = <AnalyticsSkeleton />;
   } else {
-    const { summary, repositories, settings, coverage } = dashboard.data;
+    const {
+      summary,
+      repositories,
+      settings,
+      coverage,
+      impactBreakdown,
+      modelBreakdown,
+      findingBreakdown,
+      securityBreakdown,
+    } = dashboard.data;
     // Tracked counts only captured results, so the amount the reader's review
     // list shows but the dashboard does not count is every captured miss: the
     // capture is missing, its result failed validation, or it was omitted.
@@ -239,6 +249,13 @@ function AnalyticsScreen({ scope }: Readonly<{ scope: string }>) {
             })}
           </Text>
         </View>
+
+        <AnalyticsBreakdowns
+          impactBreakdown={impactBreakdown}
+          modelBreakdown={modelBreakdown}
+          findingBreakdown={findingBreakdown}
+          securityBreakdown={securityBreakdown}
+        />
 
         {repositories.length === 0 ? (
           <EmptyState

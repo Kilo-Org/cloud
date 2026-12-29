@@ -5,6 +5,7 @@ import { Card } from '@/components/ui/card';
 import { type LucideIcon } from '@/components/ui/icons';
 import { RowGroup } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
+import { SectionHeaderSkeleton } from '@/components/ui/section-header-skeleton';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import {
@@ -57,33 +58,80 @@ export function MetricCard({
   );
 }
 
-/** The dashboard's first paint: the segment row, four figure cards and two rows. */
+function BreakdownCardSkeleton({ rows }: Readonly<{ rows: number }>) {
+  return (
+    <Card>
+      <Skeleton className="h-4 w-28 max-w-full rounded bg-muted-soft dark:bg-muted-foreground" />
+      {Array.from({ length: rows }, (_, index) => (
+        <View key={index} className="gap-1.5">
+          <View className="flex-row items-center justify-between gap-3">
+            <Skeleton className="h-3 w-24 max-w-full rounded bg-muted-soft dark:bg-muted-foreground" />
+            <Skeleton className="h-3 w-8 rounded bg-muted-soft dark:bg-muted-foreground" />
+          </View>
+          <Skeleton className="h-2 w-full rounded-full bg-muted-soft dark:bg-muted-foreground" />
+        </View>
+      ))}
+    </Card>
+  );
+}
+
+/** Space matching the change-profile, reviewer-model, and finding cards. */
+export function AnalyticsBreakdownsSkeleton(): ReactNode {
+  return (
+    <View className="gap-6">
+      <View className="gap-3">
+        <SectionHeaderSkeleton />
+        <Skeleton className="h-4 w-full rounded bg-muted-soft dark:bg-muted-foreground" />
+        <BreakdownCardSkeleton rows={4} />
+        <BreakdownCardSkeleton rows={3} />
+        <BreakdownCardSkeleton rows={4} />
+      </View>
+      <View className="gap-3">
+        <SectionHeaderSkeleton />
+        <Skeleton className="h-4 w-full rounded bg-muted-soft dark:bg-muted-foreground" />
+        <BreakdownCardSkeleton rows={2} />
+      </View>
+      <View className="gap-3">
+        <SectionHeaderSkeleton />
+        <Skeleton className="h-4 w-full rounded bg-muted-soft dark:bg-muted-foreground" />
+        <BreakdownCardSkeleton rows={2} />
+        <BreakdownCardSkeleton rows={2} />
+      </View>
+    </View>
+  );
+}
+
+/**
+ * The dashboard's first paint: the segment row, four figure cards, breakdown
+ * cards and two rows.
+ */
 export function AnalyticsSkeleton(): ReactNode {
   return (
     <View className="gap-6">
-      <Skeleton className="h-10 w-full rounded-md bg-muted-soft" />
+      <Skeleton className="h-10 w-full rounded-md bg-muted-soft dark:bg-muted-foreground" />
       <View className="gap-3">
         <View className="flex-row gap-3">
           <Card className="flex-1">
-            <Skeleton className="h-3 w-20 max-w-full rounded bg-muted-soft" />
-            <Skeleton className="h-7 w-16 max-w-full rounded bg-muted-soft" />
+            <Skeleton className="h-3 w-20 max-w-full rounded bg-muted-soft dark:bg-muted-foreground" />
+            <Skeleton className="h-7 w-16 max-w-full rounded bg-muted-soft dark:bg-muted-foreground" />
           </Card>
           <Card className="flex-1">
-            <Skeleton className="h-3 w-20 max-w-full rounded bg-muted-soft" />
-            <Skeleton className="h-7 w-16 max-w-full rounded bg-muted-soft" />
+            <Skeleton className="h-3 w-20 max-w-full rounded bg-muted-soft dark:bg-muted-foreground" />
+            <Skeleton className="h-7 w-16 max-w-full rounded bg-muted-soft dark:bg-muted-foreground" />
           </Card>
         </View>
         <View className="flex-row gap-3">
           <Card className="flex-1">
-            <Skeleton className="h-3 w-20 max-w-full rounded bg-muted-soft" />
-            <Skeleton className="h-7 w-16 max-w-full rounded bg-muted-soft" />
+            <Skeleton className="h-3 w-20 max-w-full rounded bg-muted-soft dark:bg-muted-foreground" />
+            <Skeleton className="h-7 w-16 max-w-full rounded bg-muted-soft dark:bg-muted-foreground" />
           </Card>
           <Card className="flex-1">
-            <Skeleton className="h-3 w-20 max-w-full rounded bg-muted-soft" />
-            <Skeleton className="h-7 w-16 max-w-full rounded bg-muted-soft" />
+            <Skeleton className="h-3 w-20 max-w-full rounded bg-muted-soft dark:bg-muted-foreground" />
+            <Skeleton className="h-7 w-16 max-w-full rounded bg-muted-soft dark:bg-muted-foreground" />
           </Card>
         </View>
       </View>
+      <AnalyticsBreakdownsSkeleton />
       <RowGroup leadingTile>
         {Array.from({ length: 2 }, (_, index) => (
           <RowSkeleton key={index} tile subtitle />

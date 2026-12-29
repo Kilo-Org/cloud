@@ -1093,6 +1093,22 @@
       "title": "Rozwiązuj wątki recenzji dotyczące naprawionych problemów",
       "githubSubtitle": "Gdy późniejsza recenzja potwierdzi, że wcześniejsze ustalenie Kilo zostało naprawione, rozwiąż ten wątek recenzji. Obejmuje to ręczną recenzję publikowaną w żądaniu ściągnięcia. Wątki z odpowiedziami, wątki innych autorów oraz ustalenia bez pewnych dowodów pozostają otwarte.",
       "gitlabSubtitle": "Gdy późniejsza recenzja potwierdzi, że wcześniejsze ustalenie Kilo zostało naprawione, rozwiąż ten wątek recenzji. Tylko automatyczne recenzje rozwiązują wątki; ręczna recenzja pozostawia je otwarte. Wątki z odpowiedziami, wątki innych autorów oraz ustalenia bez pewnych dowodów pozostają otwarte."
+    },
+    "excludedBranches": {
+      "title": "Pominięte gałęzie bazowe",
+      "hint": "Recenzent kodu nie będzie automatycznie przeglądać żądań ściągnięcia z tych gałęzi w żadnym repozytorium. Nazwy muszą być dokładne i uwzględniać wielkość liter.",
+      "fieldLabel": "Nazwa gałęzi",
+      "placeholder": "nazwa-gałęzi",
+      "listLabel": "Pominięte gałęzie",
+      "add": "Dodaj",
+      "remove": "Usuń {{branch}}",
+      "emptyTitle": "Brak pominiętych gałęzi",
+      "invalid": "Użyj nazwy gałęzi o długości 1-255 znaków, bez białych znaków i znaków sterujących.",
+      "limit": "Możesz pominąć maksymalnie {{max}} gałęzi we wszystkich repozytoriach.",
+      "count_one": "{{displayCount}} gałąź",
+      "count_few": "{{displayCount}} gałęzie",
+      "count_many": "{{displayCount}} gałęzi",
+      "count_other": "{{displayCount}} gałęzi"
     }
   },
   "securityAgent": {

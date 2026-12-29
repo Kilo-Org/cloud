@@ -1623,6 +1623,19 @@
       "title": "Yí àwọn ẹ̀ka àtúnyẹ̀wò tí a ti ṣàtúnṣe yanjú",
       "githubSubtitle": "Nígbà tí àtúnyẹ̀wò tó tẹ̀lé bá jẹ́rìí pé a ti ṣàtúnṣe àbùkù Kilo kan tẹ́lẹ̀, yí ẹ̀ka àtúnyẹ̀wò yẹn yanjú. Èyí ní àtúnyẹ̀wò afọwọ́ṣe tí ń gbé jáde sí PR. Àwọn ẹ̀ka tí ó ní àwọn ìdáhùn, àwọn ẹ̀ka láti ọ̀dọ̀ àwọn olùkọ̀wé mìíràn, àti àwọn àbùkù láìsí ẹ̀rí tó dánilójú wà ní ṣíṣí.",
       "gitlabSubtitle": "Nígbà tí àtúnyẹ̀wò tó tẹ̀lé bá jẹ́rìí pé a ti ṣàtúnṣe àbùkù Kilo kan tẹ́lẹ̀, yí ẹ̀ka àtúnyẹ̀wò yẹn yanjú. Àwọn àtúnyẹ̀wò aládàáṣiṣẹ́ nìkan ló máa ń yí àwọn ẹ̀ka yanjú; àtúnyẹ̀wò afọwọ́ṣe ń fi wọ́n sílẹ̀ ní ṣíṣí. Àwọn ẹ̀ka tí ó ní àwọn ìdáhùn, àwọn ẹ̀ka láti ọ̀dọ̀ àwọn olùkọ̀wé mìíràn, àti àwọn àbùkù láìsí ẹ̀rí tó dánilójú wà ní ṣíṣí."
+    },
+    "excludedBranches": {
+      "title": "Àwọn ẹ̀ka ìpìlẹ̀ tí a fò",
+      "hint": "Olùṣàyẹ̀wò Kóòdù kò ní ṣe àtúnyẹ̀wò àwọn ìbéèrè ìfàwọlé láti inú àwọn ẹ̀ka wọ̀nyí ní ibi ìpamọ́ kóòdù kankan lọ́nà aládàáṣiṣẹ́. Àwọn orúkọ gbọdọ̀ bára mu ní déédé, a sì máa ń fi ìyàtọ̀ láàrin lẹ́tà ńlá àti kékeré ṣe.",
+      "fieldLabel": "Orúkọ ẹ̀ka",
+      "placeholder": "orúkọ-ẹ̀ka",
+      "listLabel": "Àwọn ẹ̀ka tí a fò",
+      "add": "Fi kún",
+      "remove": "Yọ {{branch}} kúrò",
+      "emptyTitle": "Kò sí ẹ̀ka tí a fò",
+      "invalid": "Lo orúkọ ẹ̀ka tó ní àwọn àmì 1-255 láìsí àlàfo tàbí àwọn àmì ìṣàkóso.",
+      "limit": "O lè fò tó {{max}} ẹ̀ka ní gbogbo àwọn ibi ìpamọ́.",
+      "count_other": "{{displayCount}} ẹ̀ka"
     }
   },
   "securityAgent": {

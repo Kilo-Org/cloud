@@ -1085,6 +1085,20 @@
       "title": "Reviewthreads voor opgeloste bevindingen als opgelost markeren",
       "githubSubtitle": "Wanneer een latere review bevestigt dat een eerdere bevinding van Kilo is opgelost, wordt die reviewthread als opgelost gemarkeerd. Dit geldt ook voor een handmatige review die op de pull request wordt gepubliceerd. Threads met antwoorden, threads van andere auteurs en bevindingen zonder zeker bewijs blijven open.",
       "gitlabSubtitle": "Wanneer een latere review bevestigt dat een eerdere bevinding van Kilo is opgelost, wordt die reviewthread als opgelost gemarkeerd. Alleen automatische reviews lossen threads op; een handmatige review laat ze open. Threads met antwoorden, threads van andere auteurs en bevindingen zonder zeker bewijs blijven open."
+    },
+    "excludedBranches": {
+      "title": "Overgeslagen basisvertakkingen",
+      "hint": "Code Reviewer beoordeelt pull requests van deze vertakkingen in geen enkele repository automatisch. Namen zijn exact en hoofdlettergevoelig.",
+      "fieldLabel": "Vertakkingsnaam",
+      "placeholder": "branchnaam",
+      "listLabel": "Overgeslagen vertakkingen",
+      "add": "Toevoegen",
+      "remove": "{{branch}} verwijderen",
+      "emptyTitle": "Geen overgeslagen vertakkingen",
+      "invalid": "Gebruik een vertakkingsnaam van 1-255 tekens zonder witruimtetekens of besturingstekens.",
+      "limit": "Je kunt maximaal {{max}} vertakkingen overslaan in alle repositories.",
+      "count_one": "{{displayCount}} vertakking",
+      "count_other": "{{displayCount}} vertakkingen"
     }
   },
   "securityAgent": {

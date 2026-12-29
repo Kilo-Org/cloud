@@ -1647,6 +1647,20 @@
       "title": "Xalli dunaha dib-u-eegista ee la hagaajiyay",
       "githubSubtitle": "Marka dib-u-eegis dambe uu xaqiijiyo in natiijo Kilo hore la hagaajiyay, xalli dunta dib-u-eegistaas. Tan waxaa ku jira dib-u-eegis gacan ah oo lagu daabaco codsiga isku-daridda. Dunaha leh jawaabo, dunaha ka yimid qorayaal kale, iyo natiijooyin aan caddayn la hubin lahayn way sii furan yihiin.",
       "gitlabSubtitle": "Marka dib-u-eegis dambe uu xaqiijiyo in natiijo Kilo hore la hagaajiyay, xalli dunta dib-u-eegistaas. Kaliya dib-u-eegisyo otomaatig ah ayaa xalliya dunaha; dib-u-eegis gacan ah ayaa iyaga furan ka dhigta. Dunaha leh jawaabo, dunaha ka yimid qorayaal kale, iyo natiijooyin aan caddayn la hubin lahayn way sii furan yihiin."
+    },
+    "excludedBranches": {
+      "title": "Laamaha saldhigga ee la booday",
+      "hint": "Dib-u-eegaha koodhka si otomaatig ah uma dib-u-eegayo codsiyada PR ee ka yimaada laamahan kayd kasta. Magacyadu waa sax yihiin oo xarfaha waaweyn iyo yaryar waa la kala soocaa.",
+      "fieldLabel": "Magaca laanta",
+      "placeholder": "magaca-laanta",
+      "listLabel": "Laamaha la booday",
+      "add": "Ku dar",
+      "remove": "Ka saar {{branch}}",
+      "emptyTitle": "Ma jiraan laamo la booday",
+      "invalid": "Isticmaal magaca laanta oo ka kooban 1-255 xaraf oo aan lahayn boos bannaan ama xarfo kontorool.",
+      "limit": "Waxaad boodi kartaa ilaa {{max}} laamo dhammaan kaydadka.",
+      "count_one": "{{displayCount}} laan",
+      "count_other": "{{displayCount}} laamo"
     }
   },
   "securityAgent": {

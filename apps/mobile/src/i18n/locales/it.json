@@ -1055,6 +1055,21 @@
       "title": "Risolvi i thread di revisione corretti",
       "githubSubtitle": "Quando una revisione successiva conferma che una precedente segnalazione di Kilo è stata risolta, risolvi quel thread di revisione. Questo include una revisione manuale pubblicata sulla pull request. I thread con risposte, i thread di altri autori e le segnalazioni senza prove certe restano aperti.",
       "gitlabSubtitle": "Quando una revisione successiva conferma che una precedente segnalazione di Kilo è stata risolta, risolvi quel thread di revisione. Solo le revisioni automatiche risolvono i thread; una revisione manuale li lascia aperti. I thread con risposte, i thread di altri autori e le segnalazioni senza prove certe restano aperti."
+    },
+    "excludedBranches": {
+      "title": "Rami base ignorati",
+      "hint": "Code Reviewer non revisionerà automaticamente le pull request da questi rami in qualsiasi repository. I nomi sono esatti e distinguono tra maiuscole e minuscole.",
+      "fieldLabel": "Nome del ramo",
+      "placeholder": "nome-ramo",
+      "listLabel": "Rami ignorati",
+      "add": "Aggiungi",
+      "remove": "Rimuovi {{branch}}",
+      "emptyTitle": "Nessun ramo ignorato",
+      "invalid": "Usa un nome di ramo di 1-255 caratteri senza spazi né caratteri di controllo.",
+      "limit": "Puoi ignorare fino a {{max}} rami in tutti i repository.",
+      "count_one": "{{displayCount}} ramo",
+      "count_many": "{{displayCount}} rami",
+      "count_other": "{{displayCount}} rami"
     }
   },
   "securityAgent": {

@@ -1647,6 +1647,20 @@
       "title": "Los hersieningsdrade vir reggestelde bevindings op",
       "githubSubtitle": "Wanneer 'n latere hersiening bevestig dat 'n vroeëre Kilo-bevinding reggestel is, los die hersieningsdraad op. Dit sluit 'n handmatige hersiening in wat na die PR publiseer. Drade met antwoorde, drade van ander outeurs en bevindings sonder sekere bewyse bly oop.",
       "gitlabSubtitle": "Wanneer 'n latere hersiening bevestig dat 'n vroeëre Kilo-bevinding reggestel is, los die hersieningsdraad op. Slegs outomatiese hersienings los drade op; 'n handmatige hersiening laat hulle oop. Drade met antwoorde, drade van ander outeurs en bevindings sonder sekere bewyse bly oop."
+    },
+    "excludedBranches": {
+      "title": "Oorgeslane basistakke",
+      "hint": "Kodehersiener sal nie outomaties pull-versoeke van hierdie takke in enige bewaarplek hersien nie. Name is presies en hooflettersensitief.",
+      "fieldLabel": "Taknaam",
+      "placeholder": "tak-naam",
+      "listLabel": "Oorgeslane takke",
+      "add": "Voeg by",
+      "remove": "Verwyder {{branch}}",
+      "emptyTitle": "Geen oorgeslane takke nie",
+      "invalid": "Gebruik 'n taknaam van 1-255 karakters sonder spasies of beheertekens.",
+      "limit": "Jy kan tot {{max}} takke oor alle bewaarplekke heen oorslaan.",
+      "count_one": "{{displayCount}} tak",
+      "count_other": "{{displayCount}} takke"
     }
   },
   "securityAgent": {

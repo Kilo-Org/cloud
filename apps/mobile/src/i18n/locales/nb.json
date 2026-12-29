@@ -1647,6 +1647,20 @@
       "title": "Løs opp rettede gjennomgangstråder",
       "githubSubtitle": "Når en senere gjennomgang bekrefter at et tidligere Kilo-funn er rettet, løses den gjennomgangstråden opp. Dette inkluderer en manuell gjennomgang som publiseres til pull-forespørselen. Tråder med svar, tråder fra andre forfattere og funn uten sikre bevis forblir åpne.",
       "gitlabSubtitle": "Når en senere gjennomgang bekrefter at et tidligere Kilo-funn er rettet, løses den gjennomgangstråden opp. Bare automatiske gjennomganger løser opp tråder; en manuell gjennomgang lar dem stå åpne. Tråder med svar, tråder fra andre forfattere og funn uten sikre bevis forblir åpne."
+    },
+    "excludedBranches": {
+      "title": "Basisgrener som hoppes over",
+      "hint": "Kodegjennomgangen vil ikke automatisk gjennomgå pull requests fra disse grenene i noen kodelager. Navnene må være nøyaktige og skiller mellom store og små bokstaver.",
+      "fieldLabel": "Grennavn",
+      "placeholder": "grennavn",
+      "listLabel": "Grener som hoppes over",
+      "add": "Legg til",
+      "remove": "Fjern {{branch}}",
+      "emptyTitle": "Ingen grener hoppes over",
+      "invalid": "Bruk et grennavn på 1-255 tegn uten mellomrom eller kontrolltegn.",
+      "limit": "Du kan hoppe over opptil {{max}} grener på tvers av alle kodelagre.",
+      "count_one": "{{displayCount}} gren",
+      "count_other": "{{displayCount}} grener"
     }
   },
   "securityAgent": {

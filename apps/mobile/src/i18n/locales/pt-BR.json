@@ -1059,6 +1059,22 @@
       "title": "Resolver threads de revisão corrigidas",
       "githubSubtitle": "Quando uma revisão posterior confirma que uma ocorrência anterior do Kilo foi corrigida, resolve essa thread de revisão. Isso inclui uma revisão manual que publica no PR. Threads com respostas, threads de outros autores e ocorrências sem evidência certa permanecem abertas.",
       "gitlabSubtitle": "Quando uma revisão posterior confirma que uma ocorrência anterior do Kilo foi corrigida, resolve essa thread de revisão. Somente revisões automáticas resolvem threads; uma revisão manual as deixa abertas. Threads com respostas, threads de outros autores e ocorrências sem evidência certa permanecem abertas."
+    },
+    "excludedBranches": {
+      "title": "Ramificações base ignoradas",
+      "hint": "O Code Reviewer não revisará automaticamente PRs dessas ramificações em nenhum repositório. Os nomes são exatos e diferenciam maiúsculas de minúsculas.",
+      "fieldLabel": "Nome da ramificação",
+      "placeholder": "nome-da-ramificação",
+      "listLabel": "Ramificações ignoradas",
+      "add": "Adicionar",
+      "remove": "Remover {{branch}}",
+      "emptyTitle": "Nenhuma ramificação ignorada",
+      "invalid": "Use um nome de ramificação de 1-255 caracteres, sem espaços em branco ou caracteres de controle.",
+      "limit": "Você pode ignorar até {{max}} ramificações em todos os repositórios.",
+      "count_one": "{{displayCount}} ramificação",
+      "count_many": "{{displayCount}} ramificações",
+      "count_other": "{{displayCount}} ramificações",
+      "count_zero": "{{displayCount}} ramificações"
     }
   },
   "securityAgent": {

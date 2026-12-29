@@ -1085,6 +1085,20 @@
       "title": "Düzeltilen inceleme dizilerini çöz",
       "githubSubtitle": "Sonraki bir inceleme, önceki bir Kilo bulgusunun düzeltildiğini doğruladığında o inceleme dizisini çöz. Buna PR'a yayımlanan manuel incelemeler de dahildir. Yanıt içeren diziler, diğer yazarlardan gelen diziler ve kesin kanıtı olmayan bulgular açık kalır.",
       "gitlabSubtitle": "Sonraki bir inceleme, önceki bir Kilo bulgusunun düzeltildiğini doğruladığında o inceleme dizisini çöz. Dizileri yalnızca otomatik incelemeler çözer; manuel bir inceleme bunları açık bırakır. Yanıt içeren diziler, diğer yazarlardan gelen diziler ve kesin kanıtı olmayan bulgular açık kalır."
+    },
+    "excludedBranches": {
+      "title": "Atlanan temel dallar",
+      "hint": "Code Reviewer, herhangi bir depoda bu dallardan gelen pull request'leri otomatik olarak incelemez. Adlar tam ve büyük/küçük harfe duyarlıdır.",
+      "fieldLabel": "Dal adı",
+      "placeholder": "dal-adı",
+      "listLabel": "Atlanan dallar",
+      "add": "Ekle",
+      "remove": "{{branch}} dalını kaldır",
+      "emptyTitle": "Atlanan dal yok",
+      "invalid": "Boşluk veya kontrol karakteri içermeyen 1-255 karakterlik bir dal adı kullan.",
+      "limit": "Tüm depolar genelinde en fazla {{max}} dal atlayabilirsin.",
+      "count_one": "{{displayCount}} dal",
+      "count_other": "{{displayCount}} dal"
     }
   },
   "securityAgent": {

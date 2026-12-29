@@ -1410,6 +1410,20 @@
       "clearTitle": "Remove custom instructions?",
       "clearMessage": "Saving an empty field deletes the custom instructions stored for this reviewer."
     },
+    "excludedBranches": {
+      "title": "Skipped base branches",
+      "hint": "Code Reviewer won't automatically review pull requests from these branches in any repository. Names are exact and case-sensitive.",
+      "fieldLabel": "Branch name",
+      "placeholder": "branch-name",
+      "listLabel": "Skipped branches",
+      "add": "Add",
+      "remove": "Remove {{branch}}",
+      "emptyTitle": "No skipped branches",
+      "invalid": "Use a branch name of 1-255 characters with no whitespace or control characters.",
+      "limit": "You can skip up to {{max}} branches across all repositories.",
+      "count_one": "{{displayCount}} branch",
+      "count_other": "{{displayCount}} branches"
+    },
     "repos": {
       "manageAccess": "Manage access",
       "bitbucketNoRepositoriesDescription": "No repositories are available in this Bitbucket workspace.",

@@ -81,6 +81,7 @@ let mockTableData:
   | undefined;
 let mockLastTableProps: { columns: UsageTableColumn[]; data: UsageTableRow[] } | undefined;
 let mockLastSeriesLabelFor: ((value: string) => string) | undefined;
+let mockLastUsersLabelFor: ((value: string) => string) | undefined;
 let mockLastToolbarLabelForDimensionValue:
   | ((dimension: Dimension, value: string) => string)
   | undefined;
@@ -353,10 +354,19 @@ jest.mock('./BenchmarkChargesCard', () => ({
   },
 }));
 jest.mock('./BreakdownBarChart', () => ({
-  BreakdownBarChart: ({ title }: { title: string }) => {
+  BreakdownBarChart: ({
+    title,
+    labelFor,
+  }: {
+    title: string;
+    labelFor?: (value: string) => string;
+  }) => {
     if (title === 'Models') mockPanelRenders.models += 1;
     else if (title === 'Projects') mockPanelRenders.projects += 1;
-    else if (title === 'Users') mockPanelRenders.users += 1;
+    else if (title === 'Users') {
+      mockPanelRenders.users += 1;
+      mockLastUsersLabelFor = labelFor;
+    }
     return null;
   },
 }));
@@ -518,6 +528,7 @@ beforeEach(() => {
   mockTableData = undefined;
   mockLastTableProps = undefined;
   mockLastSeriesLabelFor = undefined;
+  mockLastUsersLabelFor = undefined;
   mockLastToolbarLabelForDimensionValue = undefined;
   mockSummaryState = {};
   for (const key of Object.keys(mockPanelRenders) as (keyof typeof mockPanelRenders)[]) {
@@ -747,7 +758,74 @@ describe('UsageAnalyticsDashboard error state', () => {
     }
   });
 
-  it('preloads org user labels in parallel without waiting for breakdown or table data', () => {
+  it('does not preload org user labels on the default org-wide view', () => {
+    mockDashboardUsers = [{ id: 'user-inline', name: 'Inline', email: 'inline@example.test' }];
+    mockUserBreakdown = { breakdown: [{ key: 'user-inline', value: 1 }] };
+
+    renderToStaticMarkup(renderDashboard(ORG_PROPS));
+
+    expect(
+      mockResolveOrgUsers.mock.calls.filter(([, , options]) => options?.enabled === true)
+    ).toEqual([]);
+    expect(mockLastUsersLabelFor?.('user-inline')).toBe('inline@example.test');
+  });
+
+  it.each([
+    { label: 'non-user groupBy', groupBy: 'feature' as const },
+    { label: 'compute view', groupBy: 'none' as const, usageView: 'compute' as const },
+    {
+      label: 'spend-alerts view',
+      groupBy: 'none' as const,
+      usageView: 'spend-alerts' as const,
+    },
+    {
+      label: 'enterprise overview',
+      groupBy: 'none' as const,
+      usageView: 'overview' as const,
+      plan: 'enterprise' as const,
+    },
+    {
+      label: 'enterprise feature-adoption',
+      groupBy: 'none' as const,
+      usageView: 'feature-adoption' as const,
+      plan: 'enterprise' as const,
+    },
+  ])('keeps the unfiltered preload disabled on $label', ({ groupBy, usageView, plan }) => {
+    mockDashboardGroupBy = groupBy;
+    if (usageView) mockDashboardUsageView = usageView;
+
+    renderToStaticMarkup(
+      renderDashboard(plan ? { ...ORG_PROPS, organizationPlan: plan } : ORG_PROPS)
+    );
+
+    const unfilteredEnabled = mockResolveOrgUsers.mock.calls.filter(
+      ([, userIds, options]) => userIds === undefined && options?.enabled === true
+    );
+    expect(unfilteredEnabled).toEqual([]);
+  });
+
+  it.each([
+    { label: 'personal context', props: { context: 'personal' as const }, orgScope: 'org-1' },
+    { label: 'self-scoped org view', props: ORG_PROPS, orgScope: 'self' },
+  ])(
+    'keeps the unfiltered preload disabled on $label even with stale user state',
+    ({ props, orgScope }) => {
+      mockDashboardOrgScope = orgScope;
+      mockDashboardGroupBy = 'user';
+      mockDashboardFilters = { ...mockEmptyFilters, userIds: ['user-1'] };
+
+      renderToStaticMarkup(renderDashboard(props));
+
+      const unfilteredEnabled = mockResolveOrgUsers.mock.calls.filter(
+        ([, userIds, options]) => userIds === undefined && options?.enabled === true
+      );
+      expect(unfilteredEnabled).toEqual([]);
+    }
+  );
+
+  it('preloads org user labels in parallel when grouped by user', () => {
+    mockDashboardGroupBy = 'user';
+
     renderToStaticMarkup(renderDashboard(ORG_PROPS));
 
     const preloadCall = mockResolveOrgUsers.mock.calls.find(([, userIds]) => userIds === undefined);
@@ -760,6 +838,47 @@ describe('UsageAnalyticsDashboard error state', () => {
         ([, userIds, options]) => userIds === undefined || options?.enabled === false
       )
     ).toBe(true);
+  });
+
+  it('preloads org user labels in parallel when user filters are active', () => {
+    mockDashboardFilters = { ...mockEmptyFilters, userIds: ['user-1'] };
+
+    renderToStaticMarkup(renderDashboard(ORG_PROPS));
+
+    const preloadCall = mockResolveOrgUsers.mock.calls.find(([, userIds]) => userIds === undefined);
+    expect(preloadCall).toBeDefined();
+    expect(preloadCall?.[2]).toEqual({ enabled: true });
+  });
+
+  it('resolves missing userBreakdown ids immediately when the preload is disabled', () => {
+    mockUserBreakdown = { breakdown: [{ key: 'user-missing', value: 1 }] };
+    mockResolveOrgUsers.mockImplementation(
+      (_organizationIds: string[], userIds: string[] | undefined) =>
+        userIds === undefined
+          ? { data: undefined, isPending: true }
+          : userIds.includes('user-missing')
+            ? {
+                data: {
+                  users: [{ id: 'user-missing', name: 'Missing', email: 'missing@example.test' }],
+                },
+                isPending: false,
+                isSuccess: true,
+              }
+            : { data: undefined, isPending: false }
+    );
+
+    renderToStaticMarkup(renderDashboard(ORG_PROPS));
+
+    const unfilteredEnabled = mockResolveOrgUsers.mock.calls.filter(
+      ([, userIds, options]) => userIds === undefined && options?.enabled === true
+    );
+    expect(unfilteredEnabled).toEqual([]);
+    const targetedEnabled = mockResolveOrgUsers.mock.calls.filter(
+      ([, userIds, options]) =>
+        userIds !== undefined && options?.enabled === true && userIds.length > 0
+    );
+    expect(targetedEnabled).toHaveLength(1);
+    expect(targetedEnabled[0]?.[1]).toContain('user-missing');
   });
 
   it.each([

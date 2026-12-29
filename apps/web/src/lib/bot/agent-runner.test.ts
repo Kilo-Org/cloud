@@ -1243,6 +1243,8 @@ describe('trigger message intent authorization', () => {
     `Fix the bug and cancel work in ${otherRepository}`,
     `Fix the bug and refuse to touch ${otherRepository}`,
     `Fix the bug and prevent changes to ${otherRepository}`,
+    `Fix the bug and don't delete ${otherRepository}`,
+    `Fix ${threadRepository} and do not remove ${otherRepository}`,
     `Fix the bug other than ${otherRepository}`,
     `Fix the bug apart from ${otherRepository}`,
     `Fix the bug besides ${otherRepository}`,
@@ -1311,6 +1313,8 @@ describe('trigger message intent authorization', () => {
     `Fix the NOT NULL constraint in ${otherRepository}`,
     `Fix the bug when the token is not found in ${otherRepository}`,
     `Don't break tests, fix the bug in ${otherRepository}`,
+    `Tests are not working on ${otherRepository}, fix them`,
+    `Fix the bug, not only in ${otherRepository}`,
   ])('allows a repository named after non-exclusion wording on slack: %s', async text => {
     const params = setTriggerText(runParams('slack'), text);
     toolInput = { prompt: 'Fix the bug', mode: 'code', githubRepo: otherRepository };
@@ -1331,25 +1335,83 @@ describe('trigger message intent authorization', () => {
       githubAppType: 'standard' as const,
     };
     const repositories = [...githubRepositories, dottedEntry];
-    jest.mocked(getGitHubRepositoryContext).mockResolvedValueOnce({ repositories });
-    mockGetGitHubIntegrationById.mockResolvedValueOnce({
+    jest.mocked(getGitHubRepositoryContext).mockResolvedValue({ repositories });
+    mockGetGitHubIntegrationById.mockResolvedValue({
       ...runParams('slack').platformIntegration,
       id: 'github-association-1',
       platform_installation_id: 'installation-1',
       repositories,
     });
-    jest.mocked(resolveGitHubRepositoryForOwner).mockResolvedValueOnce(dottedEntry);
+    jest.mocked(resolveGitHubRepositoryForOwner).mockResolvedValue(dottedEntry);
     const params = setTriggerText(runParams('slack'), `Fix the bug in ${dottedRepository}`);
     toolInput = { prompt: 'Fix the bug', mode: 'code', githubRepo: dottedRepository };
 
     const result = await runBotAgent(params);
 
     expect(result.startedCloudAgentSession).toBe(true);
+    expect(mockPrepareSession).toHaveBeenCalledWith(
+      expect.objectContaining({ githubRepo: dottedRepository })
+    );
   });
+
+  it('refuses another repository when the trigger names a dotted project', async () => {
+    const dottedRepository = 'not.org/app';
+    const dottedEntry = {
+      id: 9,
+      name: 'app',
+      full_name: dottedRepository,
+      private: true,
+      githubIntegrationId: 'github-association-1',
+      githubAppType: 'standard' as const,
+    };
+    const repositories = [...githubRepositories, dottedEntry];
+    jest.mocked(getGitHubRepositoryContext).mockResolvedValue({ repositories });
+    mockGetGitHubIntegrationById.mockResolvedValue({
+      ...runParams('slack').platformIntegration,
+      id: 'github-association-1',
+      platform_installation_id: 'installation-1',
+      repositories,
+    });
+    const params = setTriggerText(runParams('slack'), `Fix the bug in ${dottedRepository}`);
+    toolInput = { prompt: 'Fix the bug', mode: 'code', githubRepo: threadRepository };
+
+    const result = await runBotAgent(params);
+
+    expect(result.startedCloudAgentSession).toBe(false);
+    expectNoLaunchSideEffects(params);
+  });
+
+  it.each([
+    [`Fix the bug in ${otherRepository}.`, otherRepository, false],
+    [`Fix the bug in ${otherRepository}.`, threadRepository, true],
+    [`Fix the bug, not ${otherRepository}.`, otherRepository, true],
+  ] as const)(
+    'keeps repository selection when a name ends with a sentence period: %s targeting %s',
+    async (text, target, refused) => {
+      const params = setTriggerText(runParams('slack'), text);
+      toolInput = { prompt: 'Fix the bug', mode: 'code', githubRepo: target };
+
+      const result = await runBotAgent(params);
+
+      if (refused) {
+        expect(result.startedCloudAgentSession).toBe(false);
+        expectNoLaunchSideEffects(params);
+      } else {
+        expect(result.startedCloudAgentSession).toBe(true);
+        expect(mockPrepareSession).toHaveBeenCalledWith(
+          expect.objectContaining({ githubRepo: target })
+        );
+      }
+    }
+  );
 
   it.each([
     `Fix the bug in ${threadRepository}; ${otherRepository} excluded`,
     `Fix the bug in ${threadRepository}; ${otherRepository} not allowed`,
+    `Fix the bug in ${threadRepository}; ${otherRepository} should be excluded`,
+    `Fix the bug in ${threadRepository}; ${otherRepository} isn't allowed`,
+    `Fix the bug in ${threadRepository}; **${otherRepository}** is excluded`,
+    `Fix the bug in ${threadRepository}; ${otherRepository} - excluded`,
   ])('refuses a repository excluded after its name on slack: %s', async text => {
     const params = setTriggerText(runParams('slack'), text);
     toolInput = { prompt: 'Fix the bug', mode: 'code', githubRepo: otherRepository };
@@ -1730,9 +1792,9 @@ describe('trigger message intent authorization', () => {
   it.each([
     'Make sure not to change the production config',
     "Make sure you don't fix the bug",
-    "Ensure you don't modify anything",
-    'Avoid making changes',
-    'Prevent any changes',
+    "Ensure you don't modify the config",
+    'Avoid making changes to the API',
+    'Prevent any changes to the API',
     'Avoid using code mode',
   ])('refuses negated requests with negation in later words: %s', async text => {
     for (const mode of ['ask', 'code'] as const) {
@@ -1752,6 +1814,8 @@ describe('trigger message intent authorization', () => {
     ['Do this fix in code mode', 'code'],
     ['Do that refactor', 'code'],
     ['Have a look at the login flow', 'ask'],
+    ['Have someone review the auth flow', 'ask'],
+    ['Have someone handle the login bug', 'code'],
   ])('allows imperative phrasing with question-like words: %s', async (text, mode) => {
     const params = setTriggerText(runParams('github'), text);
     toolInput = { prompt: text, mode: mode as 'ask' | 'code' };
@@ -1767,6 +1831,8 @@ describe('trigger message intent authorization', () => {
     'Start a cloud agent to compile a summary',
     'Start a cloud agent to review the summary',
     'Start a cloud agent to write a high level overview',
+    'Start a cloud agent to summarize this thread',
+    'Start a cloud agent for summarizing the thread',
   ])('refuses summary-only session tasks: %s', async text => {
     for (const mode of ['ask', 'code'] as const) {
       const params = setTriggerText(runParams('github'), text);
@@ -1794,6 +1860,8 @@ describe('trigger message intent authorization', () => {
 
   it.each([
     "What does this screenshot show? Don't start a session.",
+    'What does this screenshot show, but do not start a session',
+    'What does this screenshot show -- do not start a session',
     'Without starting a session, what does this screenshot show?',
     'Should we not start a session?',
     'Skip starting a session?',
@@ -1897,8 +1965,40 @@ describe('trigger message intent authorization', () => {
   });
 
   it.each([
+    `Fix the bug in https://github.com/${otherRepository}.git`,
+    `Fix the bug in https://gitlab.example.com/${otherRepository}`,
+    `Fix the bug in ssh://git@github.com/${otherRepository}`,
+  ])('recognizes a repository named by clone or host URL on slack: %s', async text => {
+    const params = setTriggerText(runParams('slack'), text);
+    toolInput = { prompt: 'Fix the bug', mode: 'code', githubRepo: otherRepository };
+
+    const result = await runBotAgent(params);
+
+    expect(result.startedCloudAgentSession).toBe(true);
+    expect(mockPrepareSession).toHaveBeenCalledWith(
+      expect.objectContaining({ githubRepo: otherRepository })
+    );
+  });
+
+  it.each([
+    `Fix the bug in https://github.com/${otherRepository}.git`,
+    `Fix the bug in https://gitlab.example.com/${otherRepository}`,
+    `Fix the bug in ssh://git@github.com/${otherRepository}`,
+  ])('refuses another repository when the trigger names a clone or host URL: %s', async text => {
+    const params = setTriggerText(runParams('slack'), text);
+    toolInput = { prompt: 'Fix the bug', mode: 'code', githubRepo: threadRepository };
+
+    const result = await runBotAgent(params);
+
+    expect(result.startedCloudAgentSession).toBe(false);
+    expectNoLaunchSideEffects(params);
+  });
+
+  it.each([
     `Fix the bug; ${otherRepository} and ${threadRepository} excluded`,
     `Fix the bug; ${otherRepository}, ${threadRepository} excluded`,
+    `Fix the bug; ${otherRepository}, ${threadRepository}, and ${gitlabProject} excluded`,
+    `Fix the bug; ${otherRepository}, ${threadRepository} and ${gitlabProject} excluded`,
   ])('refuses a coordinated postfix exclusion list on slack: %s', async text => {
     for (const target of [otherRepository, threadRepository]) {
       const params = setTriggerText(runParams('slack'), text);
@@ -1910,6 +2010,30 @@ describe('trigger message intent authorization', () => {
       expectNoLaunchSideEffects(params);
       mockPrepareSession.mockClear();
     }
+  });
+
+  it('allows a repository whose name is followed by a postfix predicate on slack', async () => {
+    const params = setTriggerText(
+      runParams('slack'),
+      `Fix ${otherRepository}, ${threadRepository} is excluded`
+    );
+    toolInput = { prompt: 'Fix the bug', mode: 'code', githubRepo: otherRepository };
+
+    const result = await runBotAgent(params);
+
+    expect(result.startedCloudAgentSession).toBe(true);
+  });
+
+  it('allows a repository named before a postfix predicate after a question verb on slack', async () => {
+    const params = setTriggerText(
+      runParams('slack'),
+      `Review ${otherRepository}, ${threadRepository} is excluded`
+    );
+    toolInput = { prompt: 'Review the bug', mode: 'ask', githubRepo: otherRepository };
+
+    const result = await runBotAgent(params);
+
+    expect(result.startedCloudAgentSession).toBe(true);
   });
 
   it('allows a repository named after a contrastive negation on slack', async () => {
@@ -1960,8 +2084,6 @@ describe('trigger message intent authorization', () => {
     'Write a summary with bullet points',
     'Write a summary to share with the team',
     'Write a\nsummary of this thread',
-    'Start a cloud agent to summarize this thread',
-    'Start a cloud agent for summarizing the thread',
   ])('refuses summary-trigger phrasing in code mode: %s', async text => {
     const params = setTriggerText(runParams('github'), text);
     toolInput = { prompt: 'Implement the change', mode: 'code' };
@@ -1989,11 +2111,19 @@ describe('trigger message intent authorization', () => {
 
   it.each([
     "Make sure we don't change the config",
-    "Ensure we don't modify anything",
+    "Ensure we don't modify the API",
     'Make sure nothing is changed',
     'Avoid touching the config',
-    'Avoid deleting files',
+    'Avoid deleting the config files',
     'Fix the bug and avoid using code mode',
+    'Ensure there are no changes to the API',
+    'Make sure there are no changes',
+    'Ensure no API changes',
+    'Make sure nothing changes',
+    'Prevent changes to the API',
+    'Avoid updates to the public schema',
+    'Avoid changing the API if possible',
+    'Prevent modifying the config when running tests',
   ])('refuses requests with negation in a later clause: %s', async text => {
     for (const mode of ['ask', 'code'] as const) {
       const params = setTriggerText(runParams('github'), text);
@@ -2025,6 +2155,8 @@ describe('trigger message intent authorization', () => {
     'The bug fix broke code mode',
     'Explain how code mode handles the fix',
     'Not asking you to fix the bug in code mode',
+    'Fix in code mode broke the tests',
+    'Update in code mode is broken',
   ])('refuses code-mode statements without an imperative request: %s', async text => {
     for (const mode of ['ask', 'code'] as const) {
       const params = setTriggerText(runParams('github'), text);
@@ -2083,6 +2215,8 @@ describe('trigger message intent authorization', () => {
     'Fix the login bug and update the response to work with null',
     'Support OAuth login',
     'Use the shared API client in the worker',
+    'Use the shared HTTP client to respond to webhooks',
+    'Use the middleware to respond to requests',
     'Log errors in the webhook handler',
     'Return 404 for unknown IDs',
     'Verify not-found responses return 404',
@@ -2154,6 +2288,11 @@ describe('trigger message intent authorization', () => {
 
   it.each([
     'Fix the bug and do not start a session',
+    'Fix the bug but do not start a session',
+    "Fix the bug, but don't start a session",
+    'Fix the bug -- do not start a session',
+    'Fix the bug--do not start a session',
+    'Fix the bug—do not start a session',
     'Fix the bug without beginning a session',
     'Fix the bug, without starting a new session',
     'Fix the bug without using code-mode',

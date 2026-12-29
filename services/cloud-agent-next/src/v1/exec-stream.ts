@@ -1,4 +1,4 @@
-import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
+import { logControlDiagnostic, sanitizeDiagnosticToken } from '../sandbox-control/diagnostics.js';
 import type { V1Auth } from './auth.js';
 import type { V1WorkspaceControl } from './workspace-peer.js';
 
@@ -14,6 +14,42 @@ type LimitedResult<T> =
   | { kind: 'error'; error: unknown }
   | { kind: 'timeout' }
   | { kind: 'cancelled' };
+
+class ExecStreamFailure extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    name = 'ExecStreamError'
+  ) {
+    super(message);
+    this.name = name;
+  }
+}
+
+function boundedLogToken(value: unknown, fallback: string): string {
+  if (typeof value !== 'string' || value.length === 0) return fallback;
+  const sanitized = sanitizeDiagnosticToken(value);
+  return sanitized.length > 0 ? sanitized : fallback;
+}
+
+function failureAttribution(error: unknown): { errorName: string; errorCode: string } {
+  let name: unknown;
+  let code: unknown;
+  if (error instanceof ExecStreamFailure) {
+    name = error.name;
+    code = error.code;
+  } else if (error instanceof Error) {
+    name = error.name;
+    code = (error as Error & { code?: unknown }).code;
+  } else if (typeof error === 'object' && error !== null) {
+    name = 'name' in error ? (error as { name?: unknown }).name : undefined;
+    code = 'code' in error ? (error as { code?: unknown }).code : undefined;
+  }
+  return {
+    errorName: boundedLogToken(name, 'unknown'),
+    errorCode: boundedLogToken(code, 'unknown'),
+  };
+}
 
 export function streamExec(
   control: Pick<V1WorkspaceControl, 'readWorkspaceProcessOutput'>,
@@ -180,12 +216,21 @@ export function streamExec(
           if (cancelled || read.kind === 'cancelled') return null;
           if (read.kind === 'timeout' && Date.now() >= auth.previewCredential.exp * 1000) {
             if (!(await authorized())) return null;
-            throw new Error('Process output unavailable');
+            throw new ExecStreamFailure('read_timeout', 'Process output unavailable');
           }
-          if (read.kind !== 'value') throw new Error('Process output unavailable');
+          if (read.kind !== 'value') {
+            if (read.kind === 'error') throw read.error;
+            throw new ExecStreamFailure('read_timeout', 'Process output unavailable');
+          }
           if (!(await authorized())) return null;
           const output = read.value;
-          if (!output.ok) throw new Error('Process output unavailable');
+          if (!output.ok) {
+            throw new ExecStreamFailure(
+              output.error.code,
+              'Process output unavailable',
+              'ControlPlaneRequestError'
+            );
+          }
           const previous = from;
           for (const chunk of output.chunks) {
             if (chunk.seq < from) continue;
@@ -206,7 +251,7 @@ export function streamExec(
           if (page === null) return;
           let record = page.process;
           if (record === null || record.status === 'lost') {
-            throw new Error('Process result unavailable');
+            throw new ExecStreamFailure('process_result_unavailable', 'Process result unavailable');
           }
           if (record.status === 'exited') {
             for (;;) {
@@ -214,12 +259,18 @@ export function streamExec(
               if (more === null) return;
               record = more.process;
               if (record === null || record.status === 'lost') {
-                throw new Error('Process result unavailable');
+                throw new ExecStreamFailure(
+                  'process_result_unavailable',
+                  'Process result unavailable'
+                );
               }
               if (!more.progressed) break;
             }
             if (from < record.lastSeq || record.error === 'output_drain_timeout') {
-              throw new Error('Terminal output is incomplete');
+              throw new ExecStreamFailure(
+                'terminal_output_incomplete',
+                'Terminal output is incomplete'
+              );
             }
             send({
               type: 'exit',
@@ -232,10 +283,10 @@ export function streamExec(
           if (page.progressed) continue;
           await sleep(IDLE_POLL_INTERVAL_MS);
         }
-      } catch {
+      } catch (error) {
         logControlDiagnostic(
           'cloud_agent_sandbox_v1_stream_terminated',
-          { route: 'exec', reason: 'stream_unavailable' },
+          { route: 'exec', reason: 'stream_unavailable', ...failureAttribution(error) },
           'warn'
         );
         send({ type: 'exit', exitCode: null, error: 'stream_unavailable' });

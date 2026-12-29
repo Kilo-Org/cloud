@@ -1512,6 +1512,129 @@ describe('CodeReviewStreamView', () => {
     expect(text()).toContain('Follow row 849');
   });
 
+  it('does not snap back to the selected search match when the viewport resizes', async () => {
+    const entries = Array.from({ length: 400 }, (_, index) => ({
+      key: `search-row-${index}`,
+      timestamp,
+      message: `Search row ${index}`,
+      eventType: 'text',
+    }));
+    mockGetStreamInfo.mockResolvedValue(streamInfo({ status: 'completed' }));
+    mockGetMessages.mockResolvedValue({ success: true, entries });
+    await renderView();
+
+    const log = dom.container.querySelector<HTMLDivElement>('[role="log"]');
+    if (!log) throw new Error('Transcript log missing');
+    const searchInput = dom.container.querySelector<HTMLInputElement>(
+      'input[aria-label="Search transcript"]'
+    );
+    if (!searchInput) throw new Error('Transcript search input missing');
+    await act(async () => {
+      const descriptor = Object.getOwnPropertyDescriptor(
+        dom.window.HTMLInputElement.prototype,
+        'value'
+      );
+      const setter = descriptor?.set;
+      if (setter) setter.call(searchInput, 'Search row 200');
+      else searchInput.value = 'Search row 200';
+      searchInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    });
+    await advanceTime(1);
+    expect(text()).toContain('1 of 1');
+    expect(log.scrollTop).toBeGreaterThan(0);
+
+    await settle(() => {
+      log.scrollTop = 0;
+      log.dispatchEvent(new dom.window.Event('scroll', { bubbles: true }));
+    });
+    Object.defineProperty(log, 'clientHeight', { configurable: true, value: 300 });
+    await settle(() => {
+      dom.window.dispatchEvent(new dom.window.Event('resize'));
+    });
+    await advanceTime(1);
+    expect(log.scrollTop).toBe(0);
+  });
+
+  it('uses the scroll container scrollable height for bottom scroll math', async () => {
+    const entries = Array.from({ length: 600 }, (_, index) => ({
+      key: `padded-row-${index}`,
+      timestamp,
+      message: `Padded row ${index}`,
+      eventType: 'text',
+    }));
+    mockGetStreamInfo.mockResolvedValue(streamInfo({ status: 'completed' }));
+    mockGetMessages.mockResolvedValue({ success: true, entries });
+    await renderView();
+
+    const log = dom.container.querySelector<HTMLDivElement>('[role="log"]');
+    if (!log) throw new Error('Transcript log missing');
+    Object.defineProperty(log, 'clientHeight', { configurable: true, value: 400 });
+    Object.defineProperty(log, 'scrollHeight', { configurable: true, value: 1000 });
+    await settle(() => {
+      dom.window.dispatchEvent(new dom.window.Event('resize'));
+    });
+    expect(log.scrollTop).toBe(600);
+  });
+
+  it('navigates search matches from the bounded cursor after matches shrink', async () => {
+    const makeEntry = (index: number, message = `Filler row ${index}`) => ({
+      key: `shrink-row-${index}`,
+      timestamp,
+      message,
+      eventType: 'text',
+    });
+    let entries = [
+      makeEntry(0, 'Marker alpha'),
+      makeEntry(1, 'Marker beta'),
+      makeEntry(2, 'Marker gamma'),
+      ...Array.from({ length: 50 }, (_, index) => makeEntry(index + 3)),
+    ];
+    mockGetMessages.mockImplementation(async () => ({
+      success: true,
+      entries,
+      streamInfo: streamMetadata({ status: 'running' }),
+    }));
+    await renderView();
+
+    const searchInput = dom.container.querySelector<HTMLInputElement>(
+      'input[aria-label="Search transcript"]'
+    );
+    if (!searchInput) throw new Error('Transcript search input missing');
+    await act(async () => {
+      const descriptor = Object.getOwnPropertyDescriptor(
+        dom.window.HTMLInputElement.prototype,
+        'value'
+      );
+      const setter = descriptor?.set;
+      if (setter) setter.call(searchInput, 'Marker');
+      else searchInput.value = 'Marker';
+      searchInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    });
+    await advanceTime(1);
+    expect(text()).toContain('1 of 3');
+    const nextButton = dom.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Next match"]'
+    );
+    if (!nextButton) throw new Error('Next match button missing');
+    await act(async () => {
+      nextButton.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+    });
+    await act(async () => {
+      nextButton.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+    });
+    await advanceTime(1);
+    expect(text()).toContain('3 of 3');
+
+    entries = entries.filter(entry => entry.message !== 'Marker gamma');
+    await advanceTime(2000);
+    expect(text()).toContain('2 of 2');
+    await act(async () => {
+      nextButton.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+    });
+    await advanceTime(1);
+    expect(text()).toContain('1 of 2');
+  });
+
   it('merges incremental transcript updates without copying unchanged history', async () => {
     const { mergeSessionMessages } = await import('./CodeReviewStreamView');
     const first = {

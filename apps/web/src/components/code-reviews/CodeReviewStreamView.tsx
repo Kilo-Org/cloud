@@ -487,6 +487,20 @@ function eventMatchesSearch(event: DisplayEvent, query: string): boolean {
   return formatCodeReviewTimestamp(event.timestamp).toLowerCase().includes(query);
 }
 
+const TRANSCRIPT_SCROLL_PADDING_Y = 16;
+
+function getTranscriptMaxScrollTop(
+  element: HTMLElement,
+  contentHeight: number,
+  viewportHeight: number
+): number {
+  const scrollHeight = element.scrollHeight;
+  if (typeof scrollHeight === 'number' && scrollHeight > 0) {
+    return Math.max(0, scrollHeight - element.clientHeight);
+  }
+  return Math.max(0, contentHeight + TRANSCRIPT_SCROLL_PADDING_Y * 2 - viewportHeight);
+}
+
 function readElementHeight(element: Element): number | null {
   if (typeof element.getBoundingClientRect === 'function') {
     const rect = element.getBoundingClientRect();
@@ -530,6 +544,8 @@ export function CodeReviewStreamView({
   const [layoutVersion, setLayoutVersion] = useState(0);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchMatchCursor, setSearchMatchCursor] = useState(0);
+  const [searchNavigationNonce, setSearchNavigationNonce] = useState(0);
+  const lastSearchScrollKeyRef = useRef<string | null>(null);
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
   const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const wsManagerRef = useRef<ReturnType<typeof createWebSocketManager> | null>(null);
@@ -1067,11 +1083,23 @@ export function CodeReviewStreamView({
   }, [normalizedSearchQuery]);
 
   useEffect(() => {
-    if (!normalizedSearchQuery || selectedSearchRow === undefined) return;
+    setSearchMatchCursor(previous =>
+      searchMatches.length === 0 ? 0 : Math.min(previous, searchMatches.length - 1)
+    );
+  }, [searchMatches.length]);
+
+  useEffect(() => {
+    if (!normalizedSearchQuery || selectedSearchRow === undefined) {
+      lastSearchScrollKeyRef.current = null;
+      return;
+    }
     const element = scrollRef.current;
     if (!element) return;
+    const scrollKey = `${normalizedSearchQuery}:${selectedSearchRow}:${searchNavigationNonce}`;
+    if (lastSearchScrollKeyRef.current === scrollKey) return;
+    lastSearchScrollKeyRef.current = scrollKey;
     const totalContentHeight = layout.totalHeight + liveIndicatorHeight;
-    const maxScrollTop = Math.max(0, totalContentHeight - viewportHeight);
+    const maxScrollTop = getTranscriptMaxScrollTop(element, totalContentHeight, viewportHeight);
     const nextScrollTop = Math.min(heightIndex.getOffset(selectedSearchRow), maxScrollTop);
     element.scrollTop = nextScrollTop;
     setScrollTop(previous => (Math.abs(previous - nextScrollTop) < 0.5 ? previous : nextScrollTop));
@@ -1079,6 +1107,7 @@ export function CodeReviewStreamView({
   }, [
     normalizedSearchQuery,
     selectedSearchRow,
+    searchNavigationNonce,
     heightIndex,
     layout.totalHeight,
     liveIndicatorHeight,
@@ -1159,7 +1188,7 @@ export function CodeReviewStreamView({
     const element = scrollRef.current;
     if (!element) return;
     const totalContentHeight = layout.totalHeight + liveIndicatorHeight;
-    const maxScrollTop = Math.max(0, totalContentHeight - viewportHeight);
+    const maxScrollTop = getTranscriptMaxScrollTop(element, totalContentHeight, viewportHeight);
     element.scrollTop = maxScrollTop;
     setScrollTop(previous => (Math.abs(previous - maxScrollTop) < 0.5 ? previous : maxScrollTop));
   }, [autoScroll, logVisible, layout.totalHeight, liveIndicatorHeight, viewportHeight]);
@@ -1169,7 +1198,7 @@ export function CodeReviewStreamView({
       const nextScrollTop = element.scrollTop;
       setScrollTop(nextScrollTop);
       const totalContentHeight = layout.totalHeight + liveIndicatorHeight;
-      const maxScrollTop = Math.max(0, totalContentHeight - viewportHeight);
+      const maxScrollTop = getTranscriptMaxScrollTop(element, totalContentHeight, viewportHeight);
       const isAtBottom = nextScrollTop >= maxScrollTop - 1;
       setAutoScroll(previous => (previous === isAtBottom ? previous : isAtBottom));
     },
@@ -1206,12 +1235,12 @@ export function CodeReviewStreamView({
   const moveSearchMatch = useCallback(
     (delta: number) => {
       if (searchMatches.length === 0) return;
-      setSearchMatchCursor(previous => {
-        const next = (previous + delta + searchMatches.length) % searchMatches.length;
-        return next;
-      });
+      setSearchMatchCursor(
+        (boundedSearchCursor + delta + searchMatches.length) % searchMatches.length
+      );
+      setSearchNavigationNonce(previous => previous + 1);
     },
-    [searchMatches.length]
+    [boundedSearchCursor, searchMatches.length]
   );
 
   if (isLoadingCard) {

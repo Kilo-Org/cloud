@@ -766,7 +766,7 @@ jobs:
       needs.catalog-merge.outputs.gate == 'on' && needs.catalog-merge.outputs.upsert == 'true' &&
       needs.catalog-merge.outputs.catalog == 'true'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
-    timeout-minutes: 40
+    timeout-minutes: 100
     outputs:
       admitted: ${{ steps.poll.outputs.admitted }}
     permissions:
@@ -793,24 +793,48 @@ jobs:
           CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
         run: |
           set -euo pipefail
+          timed_out() {
+            echo '::error::Timed out waiting for CI before the required catalog update' >&2
+            exit 1
+          }
+          # Only the full reader can admit. Between full checks (15 minutes),
+          # an active run can save a read of the entire newer main history.
+          still_pending() {
+            timeout 10s gh api "repos/$GITHUB_REPOSITORY/actions/runs/$pending" |
+              jq -e --arg sha "$GITHUB_SHA" --argjson id "$pending" '
+                .id == $id and .head_sha == $sha and .event == "push" and .head_branch == "main" and
+                .path == ".github/workflows/ci.yml" and .conclusion == null and
+                (.status == "in_progress" or .status == "queued")' >/dev/null
+          }
           errors=0
-          for attempt in {1..60}; do
+          pending=
+          SECONDS=0
+          for attempt in {1..61}; do
+            delay=$(( (attempt - 1) * 90 - SECONDS ))
+            if (( delay > 0 )); then sleep "$delay"; fi
+            if (( SECONDS > 5400 )); then timed_out; fi
+            if [[ -n "$pending" ]] && (( (attempt - 1) % 10 != 0 )) && still_pending; then
+              continue
+            fi
+            pending=
             status=0
             answer=$(node scripts/ci/deploy-candidate.mjs --entry require --sha "$GITHUB_SHA") || status=$?
+            if (( SECONDS >= 5400 )); then timed_out; fi
             if [[ "$status" == 0 && "$answer" == "$GITHUB_SHA" ]]; then
               echo 'admitted=true' >> "$GITHUB_OUTPUT"
               exit 0
             elif [[ "$status" == 2 ]]; then
               errors=$((errors + 1))
-              if [[ "$errors" -gt 2 || "$attempt" == 60 ]]; then exit 2; fi
+              if [[ "$errors" -gt 2 ]]; then exit 2; fi
             elif [[ "$status" == 1 ]] && reason=$(jq -serf scripts/ci/deploy-hold.jq <<< "$answer"); then
               if [[ "$reason" != verdict-pending ]]; then
                 echo 'admitted=false' >> "$GITHUB_OUTPUT"
                 exit 0
               fi
-              if [[ "$attempt" == 60 || "$SECONDS" -ge 1800 ]]; then
-                echo '::error::Timed out waiting for CI before the required catalog update' >&2
-                exit 1
+              if ! pending=$(jq -er --arg sha "$GITHUB_SHA" '
+                select(.sha == $sha) | .runId | select(type == "number" and . > 0 and . == floor)' <<< "$answer"); then
+                echo '::error::Invalid pending CI run identity' >&2
+                exit 2
               fi
               : > "$GITHUB_STEP_SUMMARY"
               errors=0
@@ -818,8 +842,8 @@ jobs:
               echo '::error::Invalid deploy gate response' >&2
               exit 1
             fi
-            sleep 30
           done
+          timed_out
 
   # The index mints a scoped token over GitHub OIDC (policy ci-deploy-cloud-mcp-catalog: Vectorize
   # and Workers AI Read / Write); it reads no stored CLOUDFLARE_API_TOKEN. It runs after

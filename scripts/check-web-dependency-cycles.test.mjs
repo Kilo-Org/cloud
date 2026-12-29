@@ -1,0 +1,124 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+
+import { findDependencyCycles } from './check-web-dependency-cycles.mjs';
+
+function fixture(files, { paths = { '@/*': ['./src/*'] } } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'web-dependency-cycles-'));
+  mkdirSync(join(root, 'src'), { recursive: true });
+  writeFileSync(
+    join(root, 'tsconfig.json'),
+    `{\n  // Generated fixture with a JSONC comment.\n  "compilerOptions": { "paths": ${JSON.stringify(paths)} }\n}\n`
+  );
+  for (const [name, source] of Object.entries(files)) {
+    const path = join(root, 'src', name);
+    mkdirSync(join(path, '..'), { recursive: true });
+    writeFileSync(path, source);
+  }
+  return { root, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+}
+
+test('detects a two-file value import cycle', async () => {
+  const { root, cleanup } = fixture({
+    'a.ts': "import { b } from './b';\nexport const a = b + 1;\n",
+    'b.ts': "import { a } from './a';\nexport const b = a + 1;\n",
+  });
+  try {
+    const result = await findDependencyCycles({ webDir: root });
+    assert.equal(result.parseErrors.length, 0);
+    assert.equal(result.cycles.length, 1);
+    assert.deepEqual(result.cycles[0].sort(), ['src/a.ts', 'src/b.ts']);
+  } finally {
+    cleanup();
+  }
+});
+
+test('detects a three-file value import cycle', async () => {
+  const { root, cleanup } = fixture({
+    'a.ts': "import { b } from './b';\nexport const a = b;\n",
+    'b.ts': "import { c } from './c';\nexport const b = c;\n",
+    'c.ts': "import { a } from './a';\nexport const c = a;\n",
+  });
+  try {
+    const result = await findDependencyCycles({ webDir: root });
+    assert.equal(result.cycles.length, 1);
+    assert.deepEqual([...result.cycles[0]].sort(), ['src/a.ts', 'src/b.ts', 'src/c.ts']);
+  } finally {
+    cleanup();
+  }
+});
+
+test('detects a cycle through a barrel re-export', async () => {
+  const { root, cleanup } = fixture({
+    'a.ts': "import { b } from './barrel';\nexport const a = b;\n",
+    'barrel.ts': "export * from './b';\n",
+    'b.ts': "import { a } from './a';\nexport const b = a;\n",
+  });
+  try {
+    const result = await findDependencyCycles({ webDir: root });
+    assert.equal(result.cycles.length, 1);
+    assert.deepEqual([...result.cycles[0]].sort(), ['src/a.ts', 'src/b.ts', 'src/barrel.ts']);
+  } finally {
+    cleanup();
+  }
+});
+
+test('resolves tsconfig path aliases such as @/', async () => {
+  const { root, cleanup } = fixture({
+    'a.ts': "import { b } from '@/lib/b';\nexport const a = b;\n",
+    'lib/b.ts': "import { a } from '@/a';\nexport const b = a;\n",
+  });
+  try {
+    const result = await findDependencyCycles({ webDir: root });
+    assert.equal(result.cycles.length, 1);
+    assert.deepEqual([...result.cycles[0]].sort(), ['src/a.ts', 'src/lib/b.ts']);
+  } finally {
+    cleanup();
+  }
+});
+
+test('ignores type-only imports and exports because they are erased at runtime', async () => {
+  const { root, cleanup } = fixture({
+    'a.ts': "import type { B } from './b';\nexport type { C } from './c';\nexport const a = 1;\n",
+    'b.ts': "import { type A } from './a';\nexport type B = A;\n",
+    'c.ts': "export { type A } from './a';\nexport type C = number;\n",
+  });
+  try {
+    const result = await findDependencyCycles({ webDir: root });
+    assert.equal(result.parseErrors.length, 0);
+    assert.deepEqual(result.cycles, []);
+  } finally {
+    cleanup();
+  }
+});
+
+test('detects a dynamic import cycle', async () => {
+  const { root, cleanup } = fixture({
+    'a.ts': "export async function load() {\n  return import('./b');\n}\n",
+    'b.ts': "export async function load() {\n  return import('./a');\n}\n",
+  });
+  try {
+    const result = await findDependencyCycles({ webDir: root });
+    assert.equal(result.cycles.length, 1);
+    assert.deepEqual([...result.cycles[0]].sort(), ['src/a.ts', 'src/b.ts']);
+  } finally {
+    cleanup();
+  }
+});
+
+test('allows a mixed type and value import when the value edge is acyclic', async () => {
+  const { root, cleanup } = fixture({
+    'a.ts': "import { type Shape, helper } from './b';\nexport const value = helper;\n",
+    'b.ts': 'export type Shape = { id: string };\nexport const helper = 1;\n',
+  });
+  try {
+    const result = await findDependencyCycles({ webDir: root });
+    assert.equal(result.parseErrors.length, 0);
+    assert.deepEqual(result.cycles, []);
+  } finally {
+    cleanup();
+  }
+});

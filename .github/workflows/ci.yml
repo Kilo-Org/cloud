@@ -543,7 +543,9 @@ jobs:
                 (. + {suite:"shard-3", runner:$med})
               elif $n == "kilo-extension" then
                 (. + {suite:"shard-1", runner:$med}),
-                (. + {suite:"shard-2", runner:$med})
+                (. + {suite:"shard-2", runner:$med}),
+                (. + {suite:"shard-3", runner:$med}),
+                (. + {suite:"shard-4", runner:$med})
               elif $n == "cloudflare-session-sync" then
                 (. + {suite:"shard-1", runner:$med}),
                 (. + {suite:"shard-2", runner:$med}),
@@ -2278,7 +2280,7 @@ jobs:
         if: matrix.suite == 'worker-utils' && (needs.changes.outputs.data_meter == 'true' || needs.changes.outputs.data_session_ingest == 'true' || needs.changes.outputs.test_scripts_db == 'true')
         run: NODE_ENV=development pnpm drizzle migrate && pnpm --filter @kilocode/worker-utils test:postgres
 
-  # In its own job, madge runs beside the script tests instead of before them.
+  # In its own job, the dependency cycle check runs beside the script tests instead of before them.
   dependency-cycle-check:
     needs: changes
     if: >-
@@ -4636,7 +4638,7 @@ jobs:
           SUITE: ${{ matrix.workspace.suite }}
         run: |
           SHARD="${SUITE#shard-}"
-          pnpm --filter kilo-extension exec vitest run --shard="$SHARD/2"
+          pnpm --filter kilo-extension exec vitest run --shard="$SHARD/4"
 
       - name: Test AWS templates
         if: matrix.workspace.name == '@kilocode/github-egress' && steps.check_cache.outputs.cache-hit != 'true'

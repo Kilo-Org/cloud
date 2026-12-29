@@ -76,6 +76,8 @@ function broad() {
   rows.push(row('cloudflare-latency-ingest', 'services/latency-ingest', null, DEF, { fast: true }));
   rows.push(row('kilo-extension', 'apps/extension', 'shard-1'));
   rows.push(row('kilo-extension', 'apps/extension', 'shard-2'));
+  rows.push(row('kilo-extension', 'apps/extension', 'shard-3'));
+  rows.push(row('kilo-extension', 'apps/extension', 'shard-4'));
   return rows;
 }
 const flat = matrix =>
@@ -96,7 +98,7 @@ const commands = list =>
 
 test('broad selection preserves every logical workspace and suite exactly once', () => {
   const rows = broad();
-  assert.equal(rows.length, 73);
+  assert.equal(rows.length, 75);
   const { matrix, expected } = packMatrix(rows, {
     enabled: true,
     runnerMedium: MED,
@@ -113,7 +115,7 @@ test('broad selection preserves every logical workspace and suite exactly once',
   );
   const packed = matrix.filter(r => r.bin);
   assert.equal(packed.length, 32);
-  assert.equal(matrix.filter(r => !r.bin).length, 5);
+  assert.equal(matrix.filter(r => !r.bin).length, 7);
   assert.equal(Object.keys(expected).length, 32);
   // Shard denominators are logical identity: /12 must survive.
   assert.ok(commands(flat(matrix)).some(c => c.includes('--shard=12/12')));
@@ -214,6 +216,8 @@ test('isolated profiles retain their original runner and suite', () => {
     'cloudflare-uts#repo-script',
     'kilo-extension#shard-1',
     'kilo-extension#shard-2',
+    'kilo-extension#shard-3',
+    'kilo-extension#shard-4',
   ]);
   assert.equal(iso.find(r => r.name === 'cloudflare-latency-ingest').fast, true);
   // Python must never land in an ordinary bin.
@@ -245,13 +249,13 @@ test('packed bins are nonempty bounded and deterministic', () => {
     assert.equal(bin.runner, MED);
     // The heaviest packed member weighs 68s and runs alone in its lane,
     // so no predicted bin wall exceeds it; light lanes balance near the
-    // 30s target instead of the old 70s lane budget.
+    // 18s target instead of the old 70s lane budget.
     assert.ok(bin.predictedSeconds <= 68, `bin ${bin.bin} predicted ${bin.predictedSeconds}`);
   }
 });
 
-test('lane budget is 30s with two concurrent lanes per warm bin', () => {
-  assert.equal(TARGET_LANE_SECONDS, 30);
+test('lane budget is 18s with two concurrent lanes per warm bin', () => {
+  assert.equal(TARGET_LANE_SECONDS, 18);
   assert.equal(MAX_BINS, 32);
   assert.equal(PACKED_CONCURRENCY, 2);
 });
@@ -280,11 +284,11 @@ test('saturated heavy lanes fall back to hard invariants instead of failing plan
     'cloudflare-ai-attribution',
     '@kilocode/worker-utils',
     'container-usage-meter',
-    'auto-routing',
+    'kiloclaw-inbound-email',
     'cloudflare-gmail-push',
     'kiloclaw-billing',
     'cloudflare-model-eval-ingest',
-    'kiloclaw',
+    'cloudflare-security-sync',
     '@kilocode/sandbox-egress',
     'cloudflare-security-auto-analysis',
   ];

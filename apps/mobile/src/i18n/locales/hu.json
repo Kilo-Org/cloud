@@ -5253,7 +5253,10 @@
         "authHeaderRequired": "Adja meg a fejléc nevét.",
         "authSecretRequired": "Adja meg a megosztott titkot.",
         "authSecretTooShort": "Használjon legalább 16 karaktert."
-      }
+      },
+      "skipIfRunning": "Kihagyás, ha egy korábbi futtatás még folyamatban van",
+      "skipIfRunningDescriptionWebhook": "Amíg egy futtatás folyamatban van, a webhookkérések nyugtázásra és kihagyásra kerülnek.",
+      "skipIfRunningDescriptionScheduled": "Az ütemezett futtatások kimaradnak, amíg az aktuális futtatás be nem fejeződik."
     }
   },
   "sessionShare": {

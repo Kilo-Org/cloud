@@ -5253,7 +5253,10 @@
         "authHeaderRequired": "የራስጌ ስም ያስገቡ።",
         "authSecretRequired": "የተጋራውን ምስጢር ያስገቡ።",
         "authSecretTooShort": "ቢያንስ 16 ቁምፊዎችን ይጠቀሙ።"
-      }
+      },
+      "skipIfRunning": "ቀዳሚ ሩጫ አሁንም በሂደት ላይ ከሆነ ዝለል",
+      "skipIfRunningDescriptionWebhook": "ሩጫ በሂደት ላይ ሳለ የዌብሁክ ጥያቄዎች እውቅና ተሰጥቷቸው ይዘለላሉ።",
+      "skipIfRunningDescriptionScheduled": "በመርሐ ግብር የሚሠሩ ሩጫዎች የአሁኑ ሩጫ እስኪጠናቀቅ ድረስ ይዘለላሉ።"
     }
   },
   "sessionShare": {

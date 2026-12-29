@@ -5253,7 +5253,10 @@
         "authHeaderRequired": "ਹੈਡਰ ਨਾਮ ਦਰਜ ਕਰੋ।",
         "authSecretRequired": "ਸਾਂਝਾ ਗੁਪਤ ਮੁੱਲ ਦਰਜ ਕਰੋ।",
         "authSecretTooShort": "ਘੱਟੋ-ਘੱਟ 16 ਅੱਖਰ ਵਰਤੋ।"
-      }
+      },
+      "skipIfRunning": "ਜੇ ਪਿਛਲਾ ਰਨ ਅਜੇ ਵੀ ਚੱਲ ਰਿਹਾ ਹੈ ਤਾਂ ਛੱਡੋ",
+      "skipIfRunningDescriptionWebhook": "ਰਨ ਚੱਲ ਰਹੇ ਹੋਣ ਦੌਰਾਨ ਵੈਬਹੁੱਕ ਬੇਨਤੀਆਂ ਦੀ ਪੁਸ਼ਟੀ ਕੀਤੀ ਜਾਂਦੀ ਹੈ ਅਤੇ ਉਹਨਾਂ ਨੂੰ ਛੱਡ ਦਿੱਤਾ ਜਾਂਦਾ ਹੈ।",
+      "skipIfRunningDescriptionScheduled": "ਮੌਜੂਦਾ ਰਨ ਖ਼ਤਮ ਹੋਣ ਤੱਕ ਸਮਾਂ-ਸੂਚੀ ਵਾਲੇ ਰਨ ਛੱਡ ਦਿੱਤੇ ਜਾਂਦੇ ਹਨ।"
     }
   },
   "sessionShare": {

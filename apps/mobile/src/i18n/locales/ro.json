@@ -5349,7 +5349,10 @@
         "authHeaderRequired": "Introdu numele antetului.",
         "authSecretRequired": "Introdu secretul partajat.",
         "authSecretTooShort": "Folosește cel puțin 16 caractere."
-      }
+      },
+      "skipIfRunning": "Omite dacă o rulare anterioară este încă în desfășurare",
+      "skipIfRunningDescriptionWebhook": "Cererile webhook sunt confirmate și omise cât timp o rulare este în desfășurare.",
+      "skipIfRunningDescriptionScheduled": "Rulările programate sunt omise până când rularea curentă se încheie."
     }
   },
   "sessionShare": {

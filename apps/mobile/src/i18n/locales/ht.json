@@ -5253,7 +5253,10 @@
         "authHeaderRequired": "Antre non antèt la.",
         "authSecretRequired": "Antre sekrè pataje a.",
         "authSecretTooShort": "Sèvi ak omwen 16 karaktè."
-      }
+      },
+      "skipIfRunning": "Sote si yon egzekisyon anvan an toujou ap fèt",
+      "skipIfRunningDescriptionWebhook": "Yo konfime demann wèbhuk yo epi yo sote yo pandan yon egzekisyon ap fèt.",
+      "skipIfRunningDescriptionScheduled": "Egzekisyon pwograme yo sote jiskaske egzekisyon aktyèl la fini."
     }
   },
   "sessionShare": {

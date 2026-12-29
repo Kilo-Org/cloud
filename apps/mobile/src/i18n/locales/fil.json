@@ -5253,7 +5253,10 @@
         "authHeaderRequired": "Ilagay ang pangalan ng header.",
         "authSecretRequired": "Ilagay ang pinagsasaluhang sekreto.",
         "authSecretTooShort": "Gumamit ng hindi bababa sa 16 na karakter."
-      }
+      },
+      "skipIfRunning": "Laktawan kung may naunang pagtakbo pang isinasagawa",
+      "skipIfRunningDescriptionWebhook": "Kinikilala at nilalaktawan ang mga kahilingan ng webhook habang isinasagawa ang isang pagtakbo.",
+      "skipIfRunningDescriptionScheduled": "Nilalaktawan ang mga naka-iskedyul na pagtakbo hanggang matapos ang kasalukuyang pagtakbo."
     }
   },
   "sessionShare": {

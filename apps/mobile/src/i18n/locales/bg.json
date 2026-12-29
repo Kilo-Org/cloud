@@ -5253,7 +5253,10 @@
         "authHeaderRequired": "Въведете името на заглавката.",
         "authSecretRequired": "Въведете споделената тайна.",
         "authSecretTooShort": "Използвайте поне 16 знака."
-      }
+      },
+      "skipIfRunning": "Пропускане, ако предишно изпълнение все още е в ход",
+      "skipIfRunningDescriptionWebhook": "Уебхук заявките се потвърждават и пропускат, докато има изпълнение в ход.",
+      "skipIfRunningDescriptionScheduled": "Планираните изпълнения се пропускат, докато текущото изпълнение не приключи."
     }
   },
   "sessionShare": {

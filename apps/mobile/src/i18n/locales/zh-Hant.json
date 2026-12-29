@@ -5164,7 +5164,10 @@
         "authHeaderRequired": "請輸入標頭名稱。",
         "authSecretRequired": "請輸入共用密鑰。",
         "authSecretTooShort": "請使用至少 16 個字元。"
-      }
+      },
+      "skipIfRunning": "若先前的執行仍在進行中，則跳過",
+      "skipIfRunningDescriptionWebhook": "執行進行期間，網路鉤子請求會收到確認回應並被跳過。",
+      "skipIfRunningDescriptionScheduled": "排程執行會被跳過，直到目前的執行完成。"
     }
   },
   "sessionShare": {

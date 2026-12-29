@@ -5253,7 +5253,10 @@
         "authHeaderRequired": "ناوی هێدەر بنووسە۔",
         "authSecretRequired": "نهێنیی هاوبەش بنووسە۔",
         "authSecretTooShort": "کەمترین 16 پیت بەکاربهێنە۔"
-      }
+      },
+      "skipIfRunning": "پەڕاندن ئەگەر ڕاکردنێکی پێشوو هێشتا بەڕێوەدەچێت",
+      "skipIfRunningDescriptionWebhook": "کاتێک ڕاکردنێک بەڕێوەدەچێت، داواکارییەکانی وێبهووک وەڵام دەدرێنەوە و پەڕێنرێنەوە.",
+      "skipIfRunningDescriptionScheduled": "ڕاکردنە خشتەییەکان پەڕێنرێنەوە تا ڕاکردنی ئێستا تەواو دەبێت."
     }
   },
   "sessionShare": {

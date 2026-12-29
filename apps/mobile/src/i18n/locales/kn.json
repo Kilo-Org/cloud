@@ -5253,7 +5253,10 @@
         "authHeaderRequired": "ಹೆಡರ್ ಹೆಸರು ನಮೂದಿಸಿ.",
         "authSecretRequired": "ಹಂಚಿದ ಸೀಕ್ರೆಟ್ ನಮೂದಿಸಿ.",
         "authSecretTooShort": "ಕನಿಷ್ಠ 16 ಅಕ್ಷರಗಳನ್ನು ಬಳಸಿ."
-      }
+      },
+      "skipIfRunning": "ಹಿಂದಿನ ರನ್ ಇನ್ನೂ ಪ್ರಗತಿಯಲ್ಲಿದ್ದರೆ ಸ್ಕಿಪ್ ಮಾಡಿ",
+      "skipIfRunningDescriptionWebhook": "ರನ್ ಪ್ರಗತಿಯಲ್ಲಿರುವಾಗ ವೆಬ್ಹುಕ್ ವಿನಂತಿಗಳನ್ನು ಸ್ವೀಕರಿಸಲಾಗುತ್ತದೆ ಮತ್ತು ಸ್ಕಿಪ್ ಮಾಡಲಾಗುತ್ತದೆ.",
+      "skipIfRunningDescriptionScheduled": "ಪ್ರಸ್ತುತ ರನ್ ಮುಗಿಯುವವರೆಗೆ ನಿಗದಿತ ರನ್ಗಳನ್ನು ಸ್ಕಿಪ್ ಮಾಡಲಾಗುತ್ತದೆ."
     }
   },
   "sessionShare": {

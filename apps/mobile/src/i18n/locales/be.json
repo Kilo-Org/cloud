@@ -5445,7 +5445,10 @@
         "authHeaderRequired": "Увядзіце назву загалоўка.",
         "authSecretRequired": "Увядзіце агульны сакрэт.",
         "authSecretTooShort": "Не менш за 16 сімвалаў."
-      }
+      },
+      "skipIfRunning": "Прапускаць, калі папярэдні запуск яшчэ выконваецца",
+      "skipIfRunningDescriptionWebhook": "Запыты вэбхука пацвярджаюцца і прапускаюцца, пакуль запуск яшчэ выконваецца.",
+      "skipIfRunningDescriptionScheduled": "Запускі па раскладзе прапускаюцца, пакуль бягучы запуск не завершыцца."
     }
   },
   "sessionShare": {

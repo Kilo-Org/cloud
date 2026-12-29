@@ -5163,7 +5163,10 @@
         "authHeaderRequired": "请输入请求头名称。",
         "authSecretRequired": "请输入共享密钥。",
         "authSecretTooShort": "请使用至少 16 个字符。"
-      }
+      },
+      "skipIfRunning": "如果上一次运行仍在进行，则跳过",
+      "skipIfRunningDescriptionWebhook": "运行进行期间，Webhook 请求会被确认并跳过。",
+      "skipIfRunningDescriptionScheduled": "在当前运行完成之前，计划运行会被跳过。"
     }
   },
   "sessionShare": {

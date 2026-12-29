@@ -5349,7 +5349,10 @@
         "authHeaderRequired": "Introdueix el nom de la capçalera.",
         "authSecretRequired": "Introdueix el secret compartit.",
         "authSecretTooShort": "Utilitza almenys 16 caràcters."
-      }
+      },
+      "skipIfRunning": "Omet si una execució anterior encara està en curs",
+      "skipIfRunningDescriptionWebhook": "Les sol·licituds de ganxo web es confirmen i s'ometen mentre una execució està en curs.",
+      "skipIfRunningDescriptionScheduled": "Les execucions programades s'ometen fins que finalitzi l'execució actual."
     }
   },
   "sessionShare": {

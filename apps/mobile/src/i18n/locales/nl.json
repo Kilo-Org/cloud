@@ -5253,7 +5253,10 @@
         "authHeaderRequired": "Voer de headernaam in.",
         "authSecretRequired": "Voer het gedeelde geheim in.",
         "authSecretTooShort": "Gebruik minstens 16 tekens."
-      }
+      },
+      "skipIfRunning": "Overslaan als een vorige uitvoering nog bezig is",
+      "skipIfRunningDescriptionWebhook": "Webhookverzoeken worden bevestigd en overgeslagen terwijl een uitvoering bezig is.",
+      "skipIfRunningDescriptionScheduled": "Geplande uitvoeringen worden overgeslagen totdat de huidige uitvoering is afgerond."
     }
   },
   "sessionShare": {

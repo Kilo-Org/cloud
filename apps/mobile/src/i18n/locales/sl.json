@@ -5445,7 +5445,10 @@
         "authHeaderRequired": "Vnesite ime zaglavja.",
         "authSecretRequired": "Vnesite skupno skrivnost.",
         "authSecretTooShort": "Uporabite vsaj 16 znakov."
-      }
+      },
+      "skipIfRunning": "Preskoči, če prejšnje izvajanje še poteka",
+      "skipIfRunningDescriptionWebhook": "Med potekom izvajanja se zahteve spletnega kavlja potrdijo in preskočijo.",
+      "skipIfRunningDescriptionScheduled": "Načrtovana izvajanja se preskočijo, dokler trenutno izvajanje ni končano."
     }
   },
   "sessionShare": {

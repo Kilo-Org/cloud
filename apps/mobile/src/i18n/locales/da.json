@@ -5253,7 +5253,10 @@
         "authHeaderRequired": "Indtast headernavnet.",
         "authSecretRequired": "Indtast den delte hemmelighed.",
         "authSecretTooShort": "Brug mindst 16 tegn."
-      }
+      },
+      "skipIfRunning": "Spring over, hvis en tidligere kørsel stadig er i gang",
+      "skipIfRunningDescriptionWebhook": "Webhook-anmodninger kvitteres og springes over, mens en kørsel er i gang.",
+      "skipIfRunningDescriptionScheduled": "Planlagte kørsler springes over, indtil den aktuelle kørsel er færdig."
     }
   },
   "sessionShare": {

@@ -5253,7 +5253,10 @@
         "authHeaderRequired": "ഹെഡർ നാമം നൽകുക.",
         "authSecretRequired": "പങ്കിട്ട രഹസ്യം നൽകുക.",
         "authSecretTooShort": "കുറഞ്ഞത് 16 പ്രതീകങ്ങൾ ഉപയോഗിക്കുക."
-      }
+      },
+      "skipIfRunning": "മുൻ റൺ ഇപ്പോഴും നടന്നുകൊണ്ടിരിക്കുകയാണെങ്കിൽ ഒഴിവാക്കുക",
+      "skipIfRunningDescriptionWebhook": "ഒരു റൺ നടന്നുകൊണ്ടിരിക്കുമ്പോൾ വെബ്ഹുക്ക് അഭ്യർത്ഥനകൾ അംഗീകരിച്ച് ഒഴിവാക്കുന്നു.",
+      "skipIfRunningDescriptionScheduled": "നിലവിലെ റൺ പൂർത്തിയാകുന്നതുവരെ ഷെഡ്യൂൾ ചെയ്ത റണ്ണുകൾ ഒഴിവാക്കുന്നു."
     }
   },
   "sessionShare": {

@@ -5165,7 +5165,10 @@
         "authHeaderRequired": "กรอกชื่อเฮดเดอร์",
         "authSecretRequired": "กรอกความลับที่ใช้ร่วมกัน",
         "authSecretTooShort": "ใช้อักขระอย่างน้อย 16 ตัว"
-      }
+      },
+      "skipIfRunning": "ข้ามหากการรันก่อนหน้ายังดำเนินอยู่",
+      "skipIfRunningDescriptionWebhook": "คำขอเว็บฮุคจะถูกตอบรับและข้ามในขณะที่การรันกำลังดำเนินอยู่.",
+      "skipIfRunningDescriptionScheduled": "การรันตามกำหนดเวลาจะถูกข้ามจนกว่าการรันปัจจุบันจะเสร็จสิ้น."
     }
   },
   "sessionShare": {

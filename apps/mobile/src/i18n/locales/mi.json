@@ -5253,7 +5253,10 @@
         "authHeaderRequired": "Whakaurua te ingoa pane.",
         "authSecretRequired": "Whakaurua te muna tiritahi.",
         "authSecretTooShort": "Whakamahia kia 16 ngā pūāhua neke atu."
-      }
+      },
+      "skipIfRunning": "Tīpoka mena kei te haere tonu tētahi rerenga o mua",
+      "skipIfRunningDescriptionWebhook": "Ka whakaaetia, ka tīpokahia ngā tono hononga tukutuku i te wā e haere tonu ana tētahi rerenga.",
+      "skipIfRunningDescriptionScheduled": "Ka tīpokahia ngā rerenga kua hōtaka kia mutu rā anō te rerenga o nāianei."
     }
   },
   "sessionShare": {

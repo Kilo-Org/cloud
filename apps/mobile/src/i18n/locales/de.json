@@ -5253,7 +5253,10 @@
         "authHeaderRequired": "Gib den Header-Namen ein.",
         "authSecretRequired": "Gib das gemeinsame Geheimnis ein.",
         "authSecretTooShort": "Verwende mindestens 16 Zeichen."
-      }
+      },
+      "skipIfRunning": "Überspringen, wenn ein vorheriger Lauf noch läuft",
+      "skipIfRunningDescriptionWebhook": "Webhook-Anfragen werden bestätigt und übersprungen, solange ein Lauf läuft.",
+      "skipIfRunningDescriptionScheduled": "Geplante Läufe werden übersprungen, bis der aktuelle Lauf abgeschlossen ist."
     }
   },
   "sessionShare": {

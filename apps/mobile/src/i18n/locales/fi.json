@@ -5253,7 +5253,10 @@
         "authHeaderRequired": "Anna otsakkeen nimi.",
         "authSecretRequired": "Anna jaettu salaisuus.",
         "authSecretTooShort": "Käytä vähintään 16 merkkiä."
-      }
+      },
+      "skipIfRunning": "Ohita, jos edellinen ajo on vielä käynnissä",
+      "skipIfRunningDescriptionWebhook": "Verkkokoukkupyynnöt kuitataan ja ohitetaan, kun ajo on käynnissä.",
+      "skipIfRunningDescriptionScheduled": "Ajastetut ajot ohitetaan, kunnes nykyinen ajo päättyy."
     }
   },
   "sessionShare": {

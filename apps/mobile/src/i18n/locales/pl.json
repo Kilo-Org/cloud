@@ -5445,7 +5445,10 @@
         "authHeaderRequired": "Wprowadź nazwę nagłówka.",
         "authSecretRequired": "Wprowadź współdzielony sekret.",
         "authSecretTooShort": "Użyj co najmniej 16 znaków."
-      }
+      },
+      "skipIfRunning": "Pomiń, jeśli poprzednie uruchomienie jest wciąż w toku",
+      "skipIfRunningDescriptionWebhook": "Żądania webhooka są potwierdzane i pomijane, gdy uruchomienie jest w toku.",
+      "skipIfRunningDescriptionScheduled": "Uruchomienia według harmonogramu są pomijane do czasu zakończenia bieżącego uruchomienia."
     }
   },
   "sessionShare": {

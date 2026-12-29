@@ -5349,7 +5349,10 @@
         "authHeaderRequired": "Ievadiet galvenes nosaukumu.",
         "authSecretRequired": "Ievadiet koplietoto noslēpumu.",
         "authSecretTooShort": "Izmantojiet vismaz 16 rakstzīmes."
-      }
+      },
+      "skipIfRunning": "Izlaist, ja iepriekšējā palaišana vēl notiek",
+      "skipIfRunningDescriptionWebhook": "Tīmekļa āķa pieprasījumi tiek apstiprināti un izlaisti, kamēr notiek palaišana.",
+      "skipIfRunningDescriptionScheduled": "Palaišanas pēc grafika tiek izlaistas, līdz pašreizējā palaišana beidzas."
     }
   },
   "sessionShare": {

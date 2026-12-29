@@ -5253,7 +5253,10 @@
         "authHeaderRequired": "Faka igama leheda.",
         "authSecretRequired": "Faka imfihlo eyabiwe.",
         "authSecretTooShort": "Sebenzisa okungenani izinhlamvu eziyi-16."
-      }
+      },
+      "skipIfRunning": "Yeqa uma ukusebenza kwangaphambilini kusaqhubeka",
+      "skipIfRunningDescriptionWebhook": "Izicelo ze-webhook ziyamukelwa futhi ziyeqwa uma ukusebenza kusaqhubeka.",
+      "skipIfRunningDescriptionScheduled": "Ukusebenza okuhleliwe kuyeqwa kuze kuphele ukusebenza kwamanje."
     }
   },
   "sessionShare": {

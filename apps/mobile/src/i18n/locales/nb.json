@@ -5253,7 +5253,10 @@
         "authHeaderRequired": "Skriv inn headernavnet.",
         "authSecretRequired": "Skriv inn den delte hemmeligheten.",
         "authSecretTooShort": "Bruk minst 16 tegn."
-      }
+      },
+      "skipIfRunning": "Hopp over hvis en tidligere kjøring fortsatt pågår",
+      "skipIfRunningDescriptionWebhook": "Webhook-forespørsler bekreftes og hoppes over mens en kjøring pågår.",
+      "skipIfRunningDescriptionScheduled": "Planlagte kjøringer hoppes over til den gjeldende kjøringen er fullført."
     }
   },
   "sessionShare": {

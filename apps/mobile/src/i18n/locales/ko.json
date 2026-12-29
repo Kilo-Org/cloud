@@ -5162,7 +5162,10 @@
         "authHeaderRequired": "헤더 이름을 입력하세요.",
         "authSecretRequired": "공유 시크릿을 입력하세요.",
         "authSecretTooShort": "16자 이상 사용하세요."
-      }
+      },
+      "skipIfRunning": "이전 실행이 진행 중이면 건너뛰기",
+      "skipIfRunningDescriptionWebhook": "실행이 진행 중인 동안 웹훅 요청은 접수된 후 건너뜁니다.",
+      "skipIfRunningDescriptionScheduled": "현재 실행이 끝날 때까지 예약 실행은 건너뜁니다."
     }
   },
   "sessionShare": {

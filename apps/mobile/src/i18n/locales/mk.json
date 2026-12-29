@@ -5253,7 +5253,10 @@
         "authHeaderRequired": "Внесете име на заглавјето.",
         "authSecretRequired": "Внесете ја заедничката тајна.",
         "authSecretTooShort": "Користете најмалку 16 знаци."
-      }
+      },
+      "skipIfRunning": "Прескокни ако претходното извршување е сè уште во тек",
+      "skipIfRunningDescriptionWebhook": "Барањата на вебхук се потврдуваат и прескокнуваат додека извршувањето е во тек.",
+      "skipIfRunningDescriptionScheduled": "Закажаните извршувања се прескокнуваат додека не заврши тековното извршување."
     }
   },
   "sessionShare": {

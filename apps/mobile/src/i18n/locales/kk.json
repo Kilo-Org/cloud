@@ -5253,7 +5253,10 @@
         "authHeaderRequired": "Тақырыпша атауын енгізіңіз.",
         "authSecretRequired": "Ортақ құпияны енгізіңіз.",
         "authSecretTooShort": "Кемінде 16 таңба пайдаланыңыз."
-      }
+      },
+      "skipIfRunning": "Алдыңғы іске қосу әлі жүріп жатса, өткізіп жіберу",
+      "skipIfRunningDescriptionWebhook": "Іске қосу жүріп жатқанда вебхук сұраулары расталып, өткізіп жіберіледі.",
+      "skipIfRunningDescriptionScheduled": "Ағымдағы іске қосу аяқталғанша кесте бойынша іске қосулар өткізіп жіберіледі."
     }
   },
   "sessionShare": {

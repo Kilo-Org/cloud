@@ -5349,7 +5349,10 @@
         "authHeaderRequired": "Inserisci il nome dell'intestazione.",
         "authSecretRequired": "Inserisci il segreto condiviso.",
         "authSecretTooShort": "Usa almeno 16 caratteri."
-      }
+      },
+      "skipIfRunning": "Salta se un'esecuzione precedente è ancora in corso",
+      "skipIfRunningDescriptionWebhook": "Le richieste webhook vengono confermate e saltate mentre un'esecuzione è in corso.",
+      "skipIfRunningDescriptionScheduled": "Le esecuzioni pianificate vengono saltate finché l'esecuzione corrente non termina."
     }
   },
   "sessionShare": {

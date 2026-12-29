@@ -5445,7 +5445,10 @@
         "authHeaderRequired": "Įveskite antraštės pavadinimą.",
         "authSecretRequired": "Įveskite bendrąjį slaptąjį raktą.",
         "authSecretTooShort": "Naudokite bent 16 simbolių."
-      }
+      },
+      "skipIfRunning": "Praleisti, jei ankstesnis paleidimas vis dar vykdomas",
+      "skipIfRunningDescriptionWebhook": "Žiniatinklio kabliuko užklausos patvirtinamos ir praleidžiamos, kol vykdomas paleidimas.",
+      "skipIfRunningDescriptionScheduled": "Suplanuoti paleidimai praleidžiami, kol baigsis dabartinis paleidimas."
     }
   },
   "sessionShare": {

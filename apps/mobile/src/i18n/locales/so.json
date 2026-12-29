@@ -5253,7 +5253,10 @@
         "authHeaderRequired": "Geli magaca madaxa.",
         "authSecretRequired": "Geli sirta la wadaago.",
         "authSecretTooShort": "Isticmaal ugu yaraan 16 xaraf."
-      }
+      },
+      "skipIfRunning": "Ka bood haddii socod hore uu weli socdo",
+      "skipIfRunningDescriptionWebhook": "Codsiyada wicitaanka web waa la xaqiijiyaa oo la boodaa inta socodku socdo.",
+      "skipIfRunningDescriptionScheduled": "Socodyada jadwalaysan waa la boodaa ilaa socodka hadda uu dhammaado."
     }
   },
   "sessionShare": {

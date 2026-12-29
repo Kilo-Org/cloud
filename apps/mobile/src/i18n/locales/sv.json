@@ -5253,7 +5253,10 @@
         "authHeaderRequired": "Ange sidhuvudets namn.",
         "authSecretRequired": "Ange den delade hemligheten.",
         "authSecretTooShort": "Använd minst 16 tecken."
-      }
+      },
+      "skipIfRunning": "Hoppa över om en tidigare körning fortfarande pågår",
+      "skipIfRunningDescriptionWebhook": "Webhookbegäranden bekräftas och hoppas över medan en körning pågår.",
+      "skipIfRunningDescriptionScheduled": "Schemalagda körningar hoppas över tills den aktuella körningen har slutförts."
     }
   },
   "sessionShare": {

@@ -8,6 +8,8 @@ const CODE_REVIEWER_AUTO_RESOLVE_FIXTURE =
 const BITBUCKET_OAUTH_FIXTURE = /(?:^|\/)dev\/bitbucket-oauth-fixture\/([^/?#]+)\/?$/;
 const CODE_REVIEWER_EXCLUDED_BRANCHES_FIXTURE =
   /(?:^|\/)dev\/code-reviewer-excluded-branches-fixture\/([^/?#]+)\/?$/;
+const TRIGGER_SKIP_IF_RUNNING_FIXTURE =
+  /(?:^|\/)dev\/trigger-skip-if-running-fixture\/([^/?#]+)\/?$/;
 
 /**
  * The development-only design-gate fixture routes that map a link state onto
@@ -42,6 +44,10 @@ export function designGateFixtureRoute(path: string): string | null {
   const codeReviewerExcludedBranches = CODE_REVIEWER_EXCLUDED_BRANCHES_FIXTURE.exec(path);
   if (codeReviewerExcludedBranches) {
     return `/(auth)/code-reviewer-excluded-branches-fixture?state=${codeReviewerExcludedBranches[1]}`;
+  }
+  const triggerSkipIfRunning = TRIGGER_SKIP_IF_RUNNING_FIXTURE.exec(path);
+  if (triggerSkipIfRunning) {
+    return `/(auth)/trigger-skip-if-running-fixture?state=${triggerSkipIfRunning[1]}`;
   }
   return null;
 }

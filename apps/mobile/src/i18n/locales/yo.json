@@ -5171,7 +5171,10 @@
         "authHeaderRequired": "Tẹ orúkọ àkọlé náà.",
         "authSecretRequired": "Tẹ àṣírí tí a pín náà.",
         "authSecretTooShort": "Lo ó kéré tó 16 lẹ́tà."
-      }
+      },
+      "skipIfRunning": "Fò ó kọjá bí ìṣiṣẹ́ ìṣáájú kan bá ṣì ń lọ",
+      "skipIfRunningDescriptionWebhook": "A ń gbà àwọn ìbéèrè wẹ́ẹ̀bùhóòkù tán, a sì ń fò wọ́n kọjá nígbà tí ìṣiṣẹ́ kan bá ń lọ.",
+      "skipIfRunningDescriptionScheduled": "A ń fò àwọn ìṣiṣẹ́ ìtòlẹ́sẹẹsẹ kọjá títí di ìgbà tí ìṣiṣẹ́ lọ́wọ́lọ́wọ́ bá parí."
     }
   },
   "sessionShare": {

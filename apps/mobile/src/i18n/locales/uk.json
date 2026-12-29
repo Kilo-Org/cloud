@@ -5445,7 +5445,10 @@
         "authHeaderRequired": "Введіть назву заголовка.",
         "authSecretRequired": "Введіть спільний секрет.",
         "authSecretTooShort": "Використовуйте щонайменше 16 символів."
-      }
+      },
+      "skipIfRunning": "Пропускати, якщо попередній запуск ще виконується",
+      "skipIfRunningDescriptionWebhook": "Запити вебхука підтверджуються й пропускаються, поки виконується запуск.",
+      "skipIfRunningDescriptionScheduled": "Запуски за розкладом пропускаються, доки поточний запуск не завершиться."
     }
   },
   "sessionShare": {

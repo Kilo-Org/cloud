@@ -5253,7 +5253,10 @@
         "authHeaderRequired": "Introduce o nome da cabeceira.",
         "authSecretRequired": "Introduce o segredo compartido.",
         "authSecretTooShort": "Usa polo menos 16 caracteres."
-      }
+      },
+      "skipIfRunning": "Omitir se unha execución anterior aínda está en curso",
+      "skipIfRunningDescriptionWebhook": "As solicitudes de webhook confírmase e omítense mentres hai unha execución en curso.",
+      "skipIfRunningDescriptionScheduled": "As execucións programadas omítense ata que remate a execución actual."
     }
   },
   "sessionShare": {

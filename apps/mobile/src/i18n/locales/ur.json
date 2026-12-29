@@ -5253,7 +5253,10 @@
         "authHeaderRequired": "ہیڈر کا نام درج کریں۔",
         "authSecretRequired": "مشترکہ سیکرٹ درج کریں۔",
         "authSecretTooShort": "کم از کم 16 حروف استعمال کریں۔"
-      }
+      },
+      "skipIfRunning": "اگر پچھلا رن ابھی جاری ہو تو نظر انداز کریں",
+      "skipIfRunningDescriptionWebhook": "رن جاری ہونے کے دوران ویب ہک درخواستوں کی تصدیق کر کے انہیں نظر انداز کر دیا جاتا ہے۔",
+      "skipIfRunningDescriptionScheduled": "موجودہ رن مکمل ہونے تک شیڈول شدہ رنز نظر انداز کیے جاتے ہیں۔"
     }
   },
   "sessionShare": {

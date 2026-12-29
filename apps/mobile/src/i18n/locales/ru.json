@@ -5445,7 +5445,10 @@
         "authHeaderRequired": "Введите имя заголовка.",
         "authSecretRequired": "Введите общий секрет.",
         "authSecretTooShort": "Используйте не менее 16 символов."
-      }
+      },
+      "skipIfRunning": "Пропускать, если предыдущий запуск ещё выполняется",
+      "skipIfRunningDescriptionWebhook": "Запросы вебхуков подтверждаются и пропускаются, пока выполняется запуск.",
+      "skipIfRunningDescriptionScheduled": "Запланированные запуски пропускаются, пока текущий запуск не завершится."
     }
   },
   "sessionShare": {

@@ -5255,7 +5255,10 @@
         "authHeaderRequired": "హెడర్ పేరు నమోదు చేయండి.",
         "authSecretRequired": "షేర్డ్ సీక్రెట్ నమోదు చేయండి.",
         "authSecretTooShort": "కనీసం 16 అక్షరాలు ఉపయోగించండి."
-      }
+      },
+      "skipIfRunning": "మునుపటి రన్ ఇంకా జరుగుతున్నట్లయితే దాటవేయండి",
+      "skipIfRunningDescriptionWebhook": "రన్ జరుగుతున్నప్పుడు వెబ్హుక్ అభ్యర్థనలు స్వీకరించినట్లు నిర్ధారించి, దాటవేయబడతాయి.",
+      "skipIfRunningDescriptionScheduled": "ప్రస్తుత రన్ పూర్తయ్యే వరకు షెడ్యూల్ చేసిన రన్లు దాటవేయబడతాయి."
     }
   },
   "sessionShare": {

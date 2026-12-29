@@ -111,7 +111,7 @@ test('broad selection preserves every logical workspace and suite exactly once',
   );
   const packed = matrix.filter(r => r.bin);
   assert.equal(packed.length, 16);
-  assert.equal(matrix.filter(r => !r.bin).length, 5);
+  assert.equal(matrix.filter(r => !r.bin).length, 6);
   assert.equal(Object.keys(expected).length, 16);
   // Shard denominators are logical identity: /12 must survive.
   assert.ok(commands(flat(matrix)).some(c => c.includes('--shard=12/12')));
@@ -232,6 +232,7 @@ test('isolated profiles retain their original runner and suite', () => {
   const iso = matrix.filter(r => !r.bin);
   assert.deepEqual(ids(iso), [
     'auto-routing-benchmark#python',
+    'auto-routing-benchmark#vitest-3',
     'cloudflare-latency-ingest',
     'cloudflare-uts#repo-script',
     'kilo-extension#shard-1',

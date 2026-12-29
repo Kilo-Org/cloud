@@ -342,15 +342,16 @@ export type AdminCreditTransactionsPage = {
   entries: AdminUserCreditTransaction[];
   nextCursor: string | null;
   hasMore: boolean;
-  summary: AdminCreditTransactionsSummary;
+  summary: AdminCreditTransactionsSummary | null;
 };
 
 export async function getAdminCreditTransactionsForUserPage(
   kiloUserId: string,
-  options: { cursor?: string | null; limit?: number } = {}
+  options: { cursor?: string | null; limit?: number; includeSummary?: boolean } = {}
 ): Promise<AdminCreditTransactionsPage> {
   const pageSize = options.limit ?? ADMIN_CREDIT_TRANSACTIONS_DEFAULT_PAGE_SIZE;
   const decoded = options.cursor ? decodeLedgerCursor(options.cursor) : null;
+  const includeSummary = options.includeSummary !== false;
 
   // Bound the base table scan first, then join the creator only for the
   // selected page rows so join work stays O(page) instead of O(history).
@@ -405,18 +406,20 @@ export async function getAdminCreditTransactionsForUserPage(
       .from(pageRows)
       .leftJoin(kilocode_users, eq(pageRows.created_by_kilo_user_id, kilocode_users.id))
       .orderBy(desc(pageRows.created_at), desc(pageRows.id)),
-    db
-      .select({
-        total_count: sql<number>`count(*)::int`,
-        total_microdollars: sql<number>`coalesce(sum(${credit_transactions.amount_microdollars}), 0)::float`,
-      })
-      .from(credit_transactions)
-      .where(
-        and(
-          eq(credit_transactions.kilo_user_id, kiloUserId),
-          isNull(credit_transactions.organization_id)
-        )
-      ),
+    includeSummary
+      ? db
+          .select({
+            total_count: sql<number>`count(*)::int`,
+            total_microdollars: sql<number>`coalesce(sum(${credit_transactions.amount_microdollars}), 0)::float`,
+          })
+          .from(credit_transactions)
+          .where(
+            and(
+              eq(credit_transactions.kilo_user_id, kiloUserId),
+              isNull(credit_transactions.organization_id)
+            )
+          )
+      : Promise.resolve([]),
   ]);
 
   const hasMore = transactions.length > pageSize;
@@ -432,10 +435,12 @@ export async function getAdminCreditTransactionsForUserPage(
     })),
     nextCursor: hasMore && lastEntry ? encodeLedgerCursor(lastEntry) : null,
     hasMore,
-    summary: {
-      total_count: Number(summaryRow?.total_count ?? 0),
-      total_microdollars: Number(summaryRow?.total_microdollars ?? 0),
-    },
+    summary: includeSummary
+      ? {
+          total_count: Number(summaryRow?.total_count ?? 0),
+          total_microdollars: Number(summaryRow?.total_microdollars ?? 0),
+        }
+      : null,
   };
 }
 

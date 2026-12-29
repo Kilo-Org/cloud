@@ -51,12 +51,13 @@ const organizationId = '00000000-0000-4000-8000-000000000001';
 const sessionId = 'cs_test_1';
 const resolvedAuth = { user: { id: 'user-1' }, authFailedResponse: null };
 
-async function renderPage() {
+async function renderPage(overrides: Record<string, string> = {}) {
   const { default: Page } = await pagePromise;
   return Page({
     searchParams: Promise.resolve({
       subscription_session_id: sessionId,
       organizationId,
+      ...overrides,
     }),
   });
 }
@@ -120,6 +121,16 @@ describe('SubscriptionSuccessPage', () => {
 
     expect(mockRedirect).not.toHaveBeenCalled();
     expect(renderToStaticMarkup(element)).toContain(`${organizationId}:${sessionId}`);
+  });
+
+  test('redirects to the safe organization list for an invalid organizationId', async () => {
+    await expect(renderPage({ organizationId: '../settings' })).rejects.toBeInstanceOf(
+      RedirectSignal
+    );
+
+    expect(mockRedirect).toHaveBeenCalledTimes(1);
+    expect(mockRedirect).toHaveBeenCalledWith('/organizations');
+    expect(mockGetByStripeSessionId).not.toHaveBeenCalled();
   });
 
   test('keeps the client retry surface on a non-tRPC transport failure', async () => {

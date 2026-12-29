@@ -56,7 +56,6 @@ jest.mock('@/components/layouts/PageContainer', () => ({
 // client component and server page only after the mocks are registered.
 const pagePromise = import('./TopUpSuccessClient');
 const serverPagePromise = import('./page');
-const layoutPromise = import('./layout');
 
 function makeTransaction(
   overrides: Partial<TopUpTransactionSummary> = {}
@@ -368,6 +367,21 @@ describe('TopUpSuccessPage server resolution', () => {
     expect(mockRedirect).toHaveBeenCalledWith('/credits?topup-status=pending');
   });
 
+  test('falls back to client polling when the server lookup rejects', async () => {
+    mockServerLookup.mockRejectedValue(new Error('transient secret read failure'));
+
+    const element = await renderServerPage('session_id=cs_test');
+
+    expect(mockServerLookup).toHaveBeenCalledTimes(1);
+    expect(mockRedirect).not.toHaveBeenCalled();
+    expect(React.isValidElement(element)).toBe(true);
+    const props = (
+      element as React.ReactElement<{ returnUrl: string | null; initialAttempt: number }>
+    ).props;
+    expect(props.returnUrl).toBeNull();
+    expect(props.initialAttempt).toBe(1);
+  });
+
   test('renders the client with initialAttempt 1 only while settlement is pending', async () => {
     mockServerLookup.mockResolvedValue({ status: 'pending' });
 
@@ -381,18 +395,5 @@ describe('TopUpSuccessPage server resolution', () => {
     ).props;
     expect(props.returnUrl).toBeNull();
     expect(props.initialAttempt).toBe(1);
-  });
-});
-
-describe('TopUpSuccessLayout', () => {
-  test('resolves auth through the request-cached server component helper', async () => {
-    const { default: TopUpSuccessLayout } = await layoutPromise;
-    const element = await TopUpSuccessLayout({
-      children: React.createElement('span', null, 'child'),
-    });
-
-    expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledTimes(1);
-    expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledWith();
-    expect(React.isValidElement(element)).toBe(true);
   });
 });

@@ -8,6 +8,8 @@ import { TRPCError } from '@trpc/server';
 import assert from 'assert';
 import { redirect } from 'next/navigation';
 
+const ORGANIZATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const TRANSIENT_TRPC_CODES = new Set([
   'TIMEOUT',
   'TOO_MANY_REQUESTS',
@@ -32,6 +34,10 @@ export default async function Page({
   const organizationId = params['organizationId'];
   assert(sessionId && typeof sessionId === 'string');
   assert(organizationId && typeof organizationId === 'string');
+
+  if (!ORGANIZATION_ID_PATTERN.test(organizationId)) {
+    redirect('/organizations');
+  }
 
   try {
     const context = await createTRPCContext({ resolvedAuth: auth });

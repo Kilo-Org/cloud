@@ -30,7 +30,7 @@ export default async function TopUpSuccessPage({
   const lookup = await fetchTopUpTransactionForStripeSession(sessionId, {
     resolvedAuth: auth,
     requestMethod: 'GET',
-  });
+  }).catch(() => ({ status: 'pending' as const }));
 
   if (lookup.status === 'found') {
     redirect(getRedirectUrl(lookup.transaction, null));

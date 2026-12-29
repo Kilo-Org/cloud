@@ -2,9 +2,17 @@ import type { TemplateAdminClient } from './template-db';
 import {
   cloneWorkerDatabase,
   isLoopbackPostgresUrl,
+  shouldUseLazyTemplateDb,
   templateDbNameFor,
   tuneEphemeralCiPostgres,
 } from './template-db';
+import {
+  Client,
+  registerLazyDbSetup,
+  resetDbTouched,
+  runAsInternalPgSetup,
+  wasDbTouched,
+} from '@kilocode/web-shared/lib/drizzle';
 
 function createAdminClient(createImpl: (sql: string) => Promise<unknown>) {
   const query = jest.fn((sql: string) => {
@@ -153,5 +161,50 @@ describe('tuneEphemeralCiPostgres', () => {
       })
     ).toBe(false);
     expect(query).not.toHaveBeenCalled();
+  });
+});
+
+describe('shouldUseLazyTemplateDb', () => {
+  it('enables lazy template DB in GitHub Actions or when opted in, unless eager is forced', () => {
+    expect(shouldUseLazyTemplateDb({})).toBe(false);
+    expect(shouldUseLazyTemplateDb({ CI: 'true' })).toBe(false);
+    expect(shouldUseLazyTemplateDb({ GITHUB_ACTIONS: 'true' })).toBe(true);
+    expect(shouldUseLazyTemplateDb({ KILO_LAZY_TEMPLATE_DB: '1' })).toBe(true);
+    expect(shouldUseLazyTemplateDb({ GITHUB_ACTIONS: 'true', KILO_EAGER_DB_SETUP: '1' })).toBe(
+      false
+    );
+  });
+});
+
+describe('lazy DB setup prototype hook', () => {
+  it('runs lazy setup before a real pg prototype call and bypasses it inside runAsInternalPgSetup', async () => {
+    const order: string[] = [];
+    const setupSpy = jest.fn(async () => {
+      order.push('setup');
+      registerLazyDbSetup(undefined);
+    });
+    const probeClient = new Client({ connectionString: 'postgresql://127.0.0.1:1/unused' });
+
+    registerLazyDbSetup(setupSpy);
+    resetDbTouched();
+    try {
+      // Inside runAsInternalPgSetup, neither lazy setup nor touch tracking fires.
+      await runAsInternalPgSetup(async () => {
+        await expect(probeClient.connect()).rejects.toThrow();
+        order.push('internal');
+      });
+      expect(setupSpy).not.toHaveBeenCalled();
+      expect(wasDbTouched()).toBe(false);
+
+      // Outside runAsInternalPgSetup, calling connect() invokes lazy setup first and marks touched.
+      const nextClient = new Client({ connectionString: 'postgresql://127.0.0.1:1/unused' });
+      await expect(nextClient.connect()).rejects.toThrow();
+      expect(setupSpy).toHaveBeenCalledTimes(1);
+      expect(order).toEqual(['internal', 'setup']);
+      expect(wasDbTouched()).toBe(true);
+    } finally {
+      registerLazyDbSetup(undefined);
+      resetDbTouched();
+    }
   });
 });

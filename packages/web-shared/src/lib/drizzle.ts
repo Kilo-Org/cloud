@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { getEnvVariable, requireEnv } from '@kilocode/web-shared/lib/dotenvx';
 import {
   KNOWN_READ_REPLICA_NAMES,
@@ -30,11 +31,25 @@ export const Pool = pg.Pool;
 const { VERCEL_REGION, NODE_ENV } = process.env;
 
 // Shared through globalThis so jest.resetModules() / jest.isolateModules() cannot lose
-// dirty-database tracking: a module copy dropped from the registry still leaves the flag.
+// dirty-database tracking or lazy worker-DB setup: a dropped module copy leaves them intact.
 const DB_TOUCHED = Symbol.for('kilocode.test.dbTouched');
+const DB_PREPARE_HOOK = Symbol.for('kilocode.test.dbPrepareHook');
+const INTERNAL_PG_STORAGE = Symbol.for('kilocode.test.internalPgStorage');
 const PG_TOUCH_TRACKED = Symbol.for('kilocode.test.pgTouchTracked');
 
-type GlobalStore = { [key: symbol]: boolean | undefined };
+type GlobalStore = {
+  [DB_TOUCHED]?: boolean;
+  [DB_PREPARE_HOOK]?: () => Promise<void>;
+  [INTERNAL_PG_STORAGE]?: AsyncLocalStorage<boolean>;
+};
+
+function getInternalPgStorage(): AsyncLocalStorage<boolean> {
+  const store = globalThis as unknown as GlobalStore;
+  if (!store[INTERNAL_PG_STORAGE]) {
+    store[INTERNAL_PG_STORAGE] = new AsyncLocalStorage<boolean>();
+  }
+  return store[INTERNAL_PG_STORAGE];
+}
 
 /** Marks that this process ran a real Postgres query or opened a connection. */
 export function markDbTouched(): void {
@@ -51,29 +66,69 @@ export function resetDbTouched(): void {
   (globalThis as unknown as GlobalStore)[DB_TOUCHED] = false;
 }
 
+/** Registers (or clears) a one-time lazy setup hook run before the first real Postgres call. */
+export function registerLazyDbSetup(prepare: (() => Promise<void>) | undefined): void {
+  (globalThis as unknown as GlobalStore)[DB_PREPARE_HOOK] = prepare;
+}
+
+/** Runs internal test-setup Postgres work without triggering touch tracking or lazy setup recursion. */
+export function runAsInternalPgSetup<T>(fn: () => Promise<T>): Promise<T> {
+  return getInternalPgStorage().run(true, fn);
+}
+
 // Every real query goes through a Pool or Client prototype, whether it comes from drizzle,
 // a transaction, raw SQL, or a directly constructed pg client. Wrapping the prototypes marks
-// every database use without false negatives; each wrapper forwards the call unchanged.
+// every database use without false negatives and runs any registered lazy worker-DB setup
+// before the first real Postgres connection.
 type TouchedPgPrototype = {
   query: (this: object, ...args: unknown[]) => unknown;
   connect: (this: object, ...args: unknown[]) => unknown;
 };
+
+function isSubmittable(arg: unknown): boolean {
+  return (
+    typeof arg === 'object' && arg !== null && 'submit' in arg && typeof arg.submit === 'function'
+  );
+}
+
+function wrapPgMethod(
+  original: (this: object, ...args: unknown[]) => unknown
+): (this: object, ...args: unknown[]) => unknown {
+  return function (this: object, ...args: unknown[]) {
+    if (getInternalPgStorage().getStore() === true) {
+      return Reflect.apply(original, this, args);
+    }
+    const prepare = (globalThis as unknown as GlobalStore)[DB_PREPARE_HOOK];
+    if (!prepare || isSubmittable(args[0])) {
+      markDbTouched();
+      return Reflect.apply(original, this, args);
+    }
+    const lastArg = args.length > 0 ? args[args.length - 1] : undefined;
+    if (typeof lastArg === 'function') {
+      const callback = lastArg as (error: unknown) => void;
+      void prepare().then(
+        () => {
+          markDbTouched();
+          Reflect.apply(original, this, args);
+        },
+        error => callback(error)
+      );
+      return undefined;
+    }
+    return prepare().then(() => {
+      markDbTouched();
+      return Reflect.apply(original, this, args);
+    });
+  };
+}
 
 function trackPgTouches(prototype: object): void {
   const tracked = prototype as unknown as { [key: symbol]: boolean | undefined };
   if (tracked[PG_TOUCH_TRACKED]) return;
   tracked[PG_TOUCH_TRACKED] = true;
   const target = prototype as unknown as TouchedPgPrototype;
-  const query = target.query;
-  const connect = target.connect;
-  target.query = function (this: object, ...args: unknown[]) {
-    markDbTouched();
-    return Reflect.apply(query, this, args);
-  };
-  target.connect = function (this: object, ...args: unknown[]) {
-    markDbTouched();
-    return Reflect.apply(connect, this, args);
-  };
+  target.query = wrapPgMethod(target.query);
+  target.connect = wrapPgMethod(target.connect);
 }
 
 trackPgTouches(pg.Pool.prototype);

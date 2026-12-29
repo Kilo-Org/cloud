@@ -4,7 +4,8 @@ import { config as loadEnvFile } from 'dotenv';
 import { rmSync, existsSync, mkdtempSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { prepareTemplateDatabase } from './template-db';
+import { writeFileSync } from 'fs';
+import { prepareTemplateDatabase, shouldUseLazyTemplateDb } from './template-db';
 
 export default async function globalSetup() {
   // Load environment files following Next.js convention for test environment
@@ -31,7 +32,8 @@ export default async function globalSetup() {
     rmSync(legacyTmpDir, { recursive: true, force: true });
   }
 
-  if (process.env.POSTGRES_URL) {
+  if (process.env.POSTGRES_URL && !shouldUseLazyTemplateDb()) {
     await prepareTemplateDatabase(process.env.POSTGRES_URL);
+    writeFileSync(join(runTmpDir, 'template-db.flag'), 'ready');
   }
 }

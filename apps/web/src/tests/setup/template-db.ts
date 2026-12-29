@@ -1,6 +1,19 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { existsSync, mkdirSync, writeFileSync } from 'fs';
+import { join } from 'path';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { Client, Pool } from 'pg';
+
+const INTERNAL_PG_STORAGE = Symbol.for('kilocode.test.internalPgStorage');
+
+function runAsInternalPgSetup<T>(fn: () => Promise<T>): Promise<T> {
+  const store = globalThis as Record<symbol, AsyncLocalStorage<boolean> | undefined>;
+  if (!store[INTERNAL_PG_STORAGE]) {
+    store[INTERNAL_PG_STORAGE] = new AsyncLocalStorage<boolean>();
+  }
+  return store[INTERNAL_PG_STORAGE].run(true, fn);
+}
 import { getPostgresErrorCode } from '../../lib/db-errors';
 import {
   provisionComputeUsageChargePartitions,
@@ -146,40 +159,86 @@ async function provisionTestPartitions(testDb: TestPartitionDb): Promise<void> {
   }
 }
 
+const TEMPLATE_DB_FLAG_FILE = 'template-db.flag';
+const TEMPLATE_DB_LOCK_KEY = 'kilo-web-jest-template-db';
+
+export function shouldUseLazyTemplateDb(
+  env: Readonly<Record<string, string | undefined>> = process.env
+): boolean {
+  if (env.KILO_EAGER_DB_SETUP === '1') return false;
+  return env.GITHUB_ACTIONS === 'true' || env.KILO_LAZY_TEMPLATE_DB === '1';
+}
+
 export async function prepareTemplateDatabase(originalUrl: string): Promise<void> {
-  const targetDbName = new URL(originalUrl).pathname.slice(1);
-  const templateName = templateDbNameFor(targetDbName);
-  const adminClient = new Client({
-    connectionString: originalUrl.replace('sslmode=require&', ''),
-  });
-  await adminClient.connect();
-  try {
-    await tuneEphemeralCiPostgres(adminClient, originalUrl);
-    await adminClient.query(
-      `DROP DATABASE IF EXISTS ${quoteIdentifier(templateName)} WITH (FORCE)`
-    );
-    await adminClient.query(`CREATE DATABASE ${quoteIdentifier(templateName)}`);
-
-    const templateUrl = replaceDatabaseName(originalUrl, templateName).replace(
-      'sslmode=require&',
-      ''
-    );
-    const testPool = new Pool({ connectionString: templateUrl });
+  await runAsInternalPgSetup(async () => {
+    const targetDbName = new URL(originalUrl).pathname.slice(1);
+    const templateName = templateDbNameFor(targetDbName);
+    const adminClient = new Client({
+      connectionString: originalUrl.replace('sslmode=require&', ''),
+    });
+    await adminClient.connect();
     try {
-      const testDb = drizzle(testPool);
-      await migrate(testDb, { migrationsFolder: '../../packages/db/src/migrations' });
-      await provisionTestPartitions(testDb);
-    } finally {
-      await testPool.end();
-    }
+      await tuneEphemeralCiPostgres(adminClient, originalUrl);
+      await adminClient.query(
+        `DROP DATABASE IF EXISTS ${quoteIdentifier(templateName)} WITH (FORCE)`
+      );
+      await adminClient.query(`CREATE DATABASE ${quoteIdentifier(templateName)}`);
 
-    await adminClient.query(
-      'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()',
-      [templateName]
-    );
-  } finally {
-    await adminClient.end();
-  }
+      const templateUrl = replaceDatabaseName(originalUrl, templateName).replace(
+        'sslmode=require&',
+        ''
+      );
+      const testPool = new Pool({ connectionString: templateUrl });
+      try {
+        const testDb = drizzle(testPool);
+        await migrate(testDb, { migrationsFolder: '../../packages/db/src/migrations' });
+        await provisionTestPartitions(testDb);
+      } finally {
+        await testPool.end();
+      }
+
+      await adminClient.query(
+        'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()',
+        [templateName]
+      );
+    } finally {
+      await adminClient.end();
+    }
+  });
+}
+
+/**
+ * Prepares the template database once per Jest run under a Postgres session advisory lock
+ * so concurrent workers serialize safely and pure-unit runs never migrate or touch Postgres.
+ */
+export async function ensureTemplateDatabase(
+  originalUrl: string,
+  flagDir: string,
+  prepare: (url: string) => Promise<void> = prepareTemplateDatabase
+): Promise<boolean> {
+  const flagPath = join(flagDir, TEMPLATE_DB_FLAG_FILE);
+  if (existsSync(flagPath)) return false;
+
+  return runAsInternalPgSetup(async () => {
+    const lockClient = new Client({
+      connectionString: originalUrl.replace('sslmode=require&', ''),
+    });
+    await lockClient.connect();
+    try {
+      await lockClient.query('SELECT pg_advisory_lock(hashtext($1))', [TEMPLATE_DB_LOCK_KEY]);
+      try {
+        if (existsSync(flagPath)) return false;
+        await prepare(originalUrl);
+        mkdirSync(flagDir, { recursive: true });
+        writeFileSync(flagPath, 'ready');
+        return true;
+      } finally {
+        await lockClient.query('SELECT pg_advisory_unlock(hashtext($1))', [TEMPLATE_DB_LOCK_KEY]);
+      }
+    } finally {
+      await lockClient.end();
+    }
+  });
 }
 
 export async function cloneWorkerDatabase({

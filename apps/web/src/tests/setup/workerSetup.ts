@@ -5,7 +5,9 @@ import {
   cleanupDbForTest,
   closeAllDrizzleConnections,
   Client,
+  registerLazyDbSetup,
   resetDbTouched,
+  runAsInternalPgSetup,
   wasDbTouched,
 } from '@kilocode/web-shared/lib/drizzle';
 import { LEGACY_KILOCLAW_PRICE_VERSION } from '@kilocode/db';
@@ -14,7 +16,12 @@ import { existsSync, writeFileSync, mkdirSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, resolve, sep } from 'path';
 import { shutdownPosthog } from '@kilocode/web-shared/lib/posthog';
-import { cloneWorkerDatabase, templateDbNameFor } from './template-db';
+import {
+  cloneWorkerDatabase,
+  ensureTemplateDatabase,
+  shouldUseLazyTemplateDb,
+  templateDbNameFor,
+} from './template-db';
 
 const getSetupFlagDir = () =>
   process.env.KILO_JEST_SETUP_TMP_DIR || join(tmpdir(), `kilo-web-jest-${process.ppid}`);
@@ -43,35 +50,61 @@ if (expect.getState().testPath?.startsWith(resolve(__dirname, '../../../../ai-ga
   process.env.KILO_BROWSER_SESSIONS = 'disabled';
 }
 
-beforeAll(async () => {
+const WORKER_DB_PROMISE = Symbol.for('kilocode.test.workerDbPromise');
+
+function ensureWorkerDatabaseLazy(workerId: string, originalUrl: string): () => Promise<void> {
+  return () => {
+    if (isSetupCompleted(workerId)) {
+      registerLazyDbSetup(undefined);
+      return Promise.resolve();
+    }
+    const store = globalThis as Record<symbol, Promise<void> | undefined>;
+    if (!store[WORKER_DB_PROMISE]) {
+      store[WORKER_DB_PROMISE] = runAsInternalPgSetup(async () => {
+        const flagDir = getSetupFlagDir();
+        if (shouldUseLazyTemplateDb()) {
+          await ensureTemplateDatabase(originalUrl, flagDir);
+        }
+        const url = new URL(originalUrl);
+        const targetDbName = url.pathname.slice(1); // Remove leading slash
+        const templateName = templateDbNameFor(targetDbName);
+        const dbName = `${targetDbName}-${workerId}`;
+
+        const client = new Client({
+          connectionString: originalUrl.replace('sslmode=require&', ''),
+        });
+        await client.connect();
+        try {
+          await cloneWorkerDatabase({ adminClient: client, dbName, templateName });
+        } finally {
+          await client.end();
+        }
+        resetDbTouched();
+        markSetupCompleted(workerId);
+        registerLazyDbSetup(undefined);
+      }).catch(error => {
+        store[WORKER_DB_PROMISE] = undefined;
+        throw error;
+      });
+    }
+    return store[WORKER_DB_PROMISE];
+  };
+}
+
+// Register lazy worker DB setup before any test file runs: pure unit test files (~92% of
+// apps/web) never query Postgres and skip both template migration and worker DB cloning.
+{
   const workerId = getEnvVariable('JEST_WORKER_ID');
   if (!workerId) throw new Error('JEST_WORKER_ID environment variable is not set.');
-  if (isSetupCompleted(workerId)) return;
   const originalUrl = getEnvVariable('POSTGRES_URL') ?? '';
-  const url = new URL(originalUrl);
-  const targetDbName = url.pathname.slice(1); // Remove leading slash
-  const templateName = templateDbNameFor(targetDbName);
-  const dbName = `${targetDbName}-${workerId}`;
-
-  const client = new Client({
-    connectionString: originalUrl.replace('sslmode=require&', ''),
-  });
-  await client.connect();
-  try {
-    await cloneWorkerDatabase({ adminClient: client, dbName, templateName });
-  } finally {
-    await client.end();
-  }
-  // The setup pool migrated this worker's database before any test ran; that work does not
-  // count as a test touching the database.
-  resetDbTouched();
-
-  // IMPORTANT: Update the environment variable for the current worker process.
-  // We set it to the base URL (without worker ID) so that drizzle.ts can add the worker ID suffix
+  // Keep POSTGRES_URL as the base URL (without worker ID) so drizzle.ts appends `-${workerId}`.
   process.env.POSTGRES_URL = originalUrl;
-
-  markSetupCompleted(workerId);
-}, 60000);
+  if (isSetupCompleted(workerId) || !originalUrl) {
+    registerLazyDbSetup(undefined);
+  } else {
+    registerLazyDbSetup(ensureWorkerDatabaseLazy(workerId, originalUrl));
+  }
+}
 
 // Clear process-wide STS and WIF singleton caches between tests so files that rely on
 // `jest.resetModules()` for per-test isolation do not inherit clients from earlier tests

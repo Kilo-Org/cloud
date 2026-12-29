@@ -1411,6 +1411,15 @@ function lanedRunnerFixture(t) {
   return { dir, summary, env, script, repoRoot };
 }
 
+test('the workers vitest config honors the per-lane cache suffix', () => {
+  const config = readFileSync(
+    new URL('../../services/cloud-agent-next/vitest.workers.config.ts', import.meta.url),
+    'utf8'
+  );
+  assert.match(config, /CLOUD_AGENT_VITE_CACHE_SUFFIX/);
+  assert.match(config, /vite-cloud-agent-next\$\{process\.env\.CLOUD_AGENT_VITE_CACHE_SUFFIX/);
+});
+
 test('laned runner runs both lanes at once with separate caches and scratch dirs', async t => {
   const f = lanedRunnerFixture(t);
   const result = spawnSync('bash', [f.script], { cwd: f.repoRoot, encoding: 'utf8', env: f.env({}), timeout: 60000 });

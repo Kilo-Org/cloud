@@ -76,6 +76,15 @@ describe('browser Sentry initializer', () => {
       data: { from: '/a', to: '/b', url: '/c' },
     });
 
+    const unchanged = {
+      category: 'ui.click',
+      data: { url: 'https://app.kilo.ai/chat', note: 'user@example.com' },
+    };
+    const unchangedResult = options.beforeBreadcrumb?.(unchanged);
+    expect(unchangedResult).toBe(unchanged);
+    expect(unchangedResult?.data?.note).toBe('user@example.com');
+    expect(options.beforeBreadcrumb?.({ category: 'console', message: 'log line' })).toBeNull();
+
     expect(on).toHaveBeenCalledWith('createDsc', expect.any(Function));
     const dropName = on.mock.calls[0]?.[1] as (dsc: Record<string, string>) => void;
     const dsc = { trace_id: 't', transaction: 'GET /share/fake-share-path' };

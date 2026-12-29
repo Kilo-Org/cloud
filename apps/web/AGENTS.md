@@ -39,6 +39,23 @@ For React client-side server state, use the existing tRPC and React Query stack 
 
 When `subscriptionSchedules.create()` uses `from_subscription`, do not set `metadata` in the create call. Set custom metadata in a subsequent `subscriptionSchedules.update()` call and test both calls.
 
+## Public report caching
+
+**Do not add a Redis cache to the public reports** (`src/lib/public-report.ts`,
+`src/lib/public-reports/`, `src/lib/leaderboard-window-usage.ts`) without an
+explicit request.
+
+- They are already cached at the Vercel edge (`s-maxage`) and in process
+  (`createCachedFetch`). The leaderboard window rows have their own in-process
+  cache. Each instance querying the read replica again on a miss is acceptable.
+- Sharing the leaderboard window in Redis (#22294) was reverted: every instance
+  downloaded a value of over 1 MB on each refresh, which raised Redis bandwidth
+  without making the routes noticeably faster.
+- The provider race's weekly Redis cache (#17689) was reverted too. It keeps
+  finished weeks in process.
+
+If a report is too slow, measure it in production first, then improve its query.
+
 ## Database-Backed APIs
 
 For database-backed API work, consult `packages/db/AGENTS.md` for shared PostgreSQL data-contract requirements.

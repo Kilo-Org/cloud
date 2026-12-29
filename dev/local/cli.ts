@@ -707,7 +707,7 @@ async function cmdUp(args: string[], repoRoot: string): Promise<string | undefin
     WRANGLER_REGISTRY_PATH: wranglerRegistryPath,
   };
   if (serviceNames.includes('nextjs')) Object.assign(sessionEnv, localGitEnvelopeVars(true));
-  for (const key of ['PNPM_HOME', 'COREPACK_HOME', 'npm_execpath']) {
+  for (const key of ['PNPM_HOME', 'COREPACK_HOME', 'npm_execpath', 'RUNTIME_LOCAL_BUNDLE']) {
     const value = process.env[key];
     if (value !== undefined && value !== '') {
       sessionEnv[key] = value;

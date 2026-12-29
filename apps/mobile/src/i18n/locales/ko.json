@@ -4977,7 +4977,17 @@
     },
     "topProjects": "상위 프로젝트",
     "topUsers": "상위 사용자",
-    "unattributed": "귀속되지 않음"
+    "unattributed": "귀속되지 않음",
+    "benchmarkCharges": {
+      "title": "벤치마크 비용",
+      "description": "자동 라우팅 벤치마크 풀에서 실행한 모델 요청으로, 풀과 구체적인 모델별로 그룹화됩니다.",
+      "pool": "풀",
+      "otherModels": "기타 모델",
+      "emptyTitle": "이 기간에 벤치마크 비용이 없습니다.",
+      "emptyDescription": "풀 벤치마크를 시작하면 해당 모델 요청이 여기에 추가됩니다.",
+      "truncated": "이 기간에 비용이 있는 풀이 더 있습니다. 모두 보려면 더 짧은 날짜 범위를 선택하세요.",
+      "requests_other": "{{displayCount}}개 요청"
+    }
   },
   "integrations": {
     "title": "연동",

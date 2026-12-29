@@ -4979,7 +4979,17 @@
     },
     "topProjects": "最常用專案",
     "topUsers": "最常使用者",
-    "unattributed": "未歸屬"
+    "unattributed": "未歸屬",
+    "benchmarkCharges": {
+      "title": "基準測試費用",
+      "description": "由自動路由基準測試集區執行的模型請求，依集區與具體模型分組。",
+      "pool": "集區",
+      "otherModels": "其他模型",
+      "emptyTitle": "此期間沒有基準測試費用。",
+      "emptyDescription": "啟動集區基準測試後，其模型請求會新增到此處。",
+      "truncated": "此期間還有更多集區有費用。請選擇較短的日期範圍以檢視全部。",
+      "requests_other": "{{displayCount}} 個請求"
+    }
   },
   "integrations": {
     "title": "整合",

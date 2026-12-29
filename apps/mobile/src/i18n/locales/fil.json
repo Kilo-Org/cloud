@@ -5066,7 +5066,18 @@
     },
     "topProjects": "Nangungunang mga proyekto",
     "topUsers": "Nangungunang mga user",
-    "unattributed": "Hindi nakatalaga"
+    "unattributed": "Hindi nakatalaga",
+    "benchmarkCharges": {
+      "title": "Mga singil sa benchmark",
+      "description": "Mga kahilingan ng model na pinapatakbo ng mga auto-routing benchmark pool, pinapangkat ayon sa pool at tukoy na model.",
+      "pool": "Pool",
+      "otherModels": "Iba pang mga model",
+      "emptyTitle": "Walang singil sa benchmark sa panahong ito.",
+      "emptyDescription": "Ang pagsisimula ng benchmark sa pool ay magdadagdag ng mga kahilingan ng model nito dito.",
+      "truncated": "May higit pang mga pool na may mga singil sa panahong ito. Pumili ng mas maikling saklaw ng petsa upang makita silang lahat.",
+      "requests_one": "{{displayCount}} kahilingan",
+      "requests_other": "{{displayCount}} mga kahilingan"
+    }
   },
   "integrations": {
     "title": "Mga Integration",

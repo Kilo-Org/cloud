@@ -5066,7 +5066,18 @@
     },
     "topProjects": "Amaphrojekthi aphezulu",
     "topUsers": "Abasebenzisi abaphezulu",
-    "unattributed": "Okungabelwe"
+    "unattributed": "Okungabelwe",
+    "benchmarkCharges": {
+      "title": "Izindleko ze-benchmark",
+      "description": "Izicelo zamamodeli eziqhutshwa amaphuli e-benchmark okuhlela okuzenzakalelayo, kuhlanganiswe ngephuli nangemodeli ethile.",
+      "pool": "Iphuli",
+      "otherModels": "Amanye amamodeli",
+      "emptyTitle": "Azikho izindleko ze-benchmark kulesi sikhathi.",
+      "emptyDescription": "Ukuqala i-benchmark yephuli kwengeza izicelo zayo zamamodeli lapha.",
+      "truncated": "Amaphuli engeziwe anezindleko kulesi sikhathi. Khetha isikhawu sezinsuku esifushane ukuze uwabone wonke.",
+      "requests_one": "{{displayCount}} isicelo",
+      "requests_other": "{{displayCount}} izicelo"
+    }
   },
   "integrations": {
     "title": "Ukuhlanganiswa",

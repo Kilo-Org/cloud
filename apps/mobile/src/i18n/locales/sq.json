@@ -5066,7 +5066,18 @@
     },
     "topProjects": "Projektet kryesore",
     "topUsers": "Përdoruesit kryesorë",
-    "unattributed": "Pa atribuim"
+    "unattributed": "Pa atribuim",
+    "benchmarkCharges": {
+      "title": "Tarifat e benchmark-ut",
+      "description": "Kërkesat e modeleve që ekzekutohen nga grupet benchmark të rutimit automatik, të grupuara sipas grupit dhe modelit konkret.",
+      "pool": "Grupi",
+      "otherModels": "Modele të tjera",
+      "emptyTitle": "Asnjë tarifë benchmark në këtë periudhë.",
+      "emptyDescription": "Nisja e një benchmark-u për grupin shton kërkesat e modeleve të tij këtu.",
+      "truncated": "Ka më shumë grupe me tarifa në këtë periudhë. Zgjidhni një interval më të shkurtër datash për t'i shikuar të gjitha.",
+      "requests_one": "{{displayCount}} kërkesë",
+      "requests_other": "{{displayCount}} kërkesa"
+    }
   },
   "integrations": {
     "title": "Integrimet",

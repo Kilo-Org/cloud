@@ -5254,7 +5254,20 @@
     },
     "topProjects": "Najpogostejši projekti",
     "topUsers": "Najpogostejši uporabniki",
-    "unattributed": "Nedodeljeno"
+    "unattributed": "Nedodeljeno",
+    "benchmarkCharges": {
+      "title": "Stroški primerjalnih meritev",
+      "description": "Zahteve modelov, ki jih izvajajo skupine za primerjalne meritve samodejnega usmerjanja, združene po skupini in konkretnem modelu.",
+      "pool": "Skupina",
+      "otherModels": "Drugi modeli",
+      "emptyTitle": "V tem obdobju ni stroškov primerjalnih meritev.",
+      "emptyDescription": "Zagon primerjalne meritve skupine tukaj doda zahteve modelov.",
+      "truncated": "V tem obdobju ima stroške več skupin. Izberite krajše časovno obdobje, da si ogledate vse.",
+      "requests_one": "{{displayCount}} zahteva",
+      "requests_two": "{{displayCount}} zahtevi",
+      "requests_few": "{{displayCount}} zahteve",
+      "requests_other": "{{displayCount}} zahtev"
+    }
   },
   "integrations": {
     "title": "Integracije",

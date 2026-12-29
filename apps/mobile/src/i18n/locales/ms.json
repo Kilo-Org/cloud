@@ -4980,7 +4980,17 @@
     },
     "topProjects": "Projek teratas",
     "topUsers": "Pengguna teratas",
-    "unattributed": "Tidak dikaitkan"
+    "unattributed": "Tidak dikaitkan",
+    "benchmarkCharges": {
+      "title": "Caj penanda aras",
+      "description": "Permintaan model yang dijalankan oleh kumpulan penanda aras penghalaan automatik, dikumpulkan mengikut kumpulan dan model konkrit.",
+      "pool": "Kumpulan",
+      "otherModels": "Model lain",
+      "emptyTitle": "Tiada caj penanda aras dalam tempoh ini.",
+      "emptyDescription": "Memulakan penanda aras kumpulan akan menambahkan permintaan modelnya di sini.",
+      "truncated": "Lebih banyak kumpulan mempunyai caj dalam tempoh ini. Pilih julat tarikh yang lebih pendek untuk melihat semuanya.",
+      "requests_other": "{{displayCount}} permintaan"
+    }
   },
   "integrations": {
     "title": "Integrasi",

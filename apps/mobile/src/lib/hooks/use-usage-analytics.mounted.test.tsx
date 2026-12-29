@@ -26,6 +26,32 @@ type BreakdownInput = { dimension?: string } & Record<string, unknown>;
 type BreakdownRow = { key: string; label?: string; value?: number; percentage?: number };
 type WidgetFailure = { code: string; message: string };
 
+type BenchmarkChargesAnswer = {
+  status: 'ok' | 'empty';
+  totalCostMicrodollars: number;
+  totalRequestCount: number;
+  pools: {
+    projectId: string;
+    poolSlug: string;
+    routerId: string;
+    poolScope: 'user' | 'org';
+    costMicrodollars: number;
+    requestCount: number;
+    models: { model: string; costMicrodollars: number; requestCount: number }[];
+    otherModelsCostMicrodollars: number;
+    otherModelsRequestCount: number;
+  }[];
+  hasMorePools: boolean;
+};
+
+const EMPTY_BENCHMARK_CHARGES: BenchmarkChargesAnswer = {
+  status: 'empty',
+  totalCostMicrodollars: 0,
+  totalRequestCount: 0,
+  pools: [],
+  hasMorePools: false,
+};
+
 type CoverageAnswer = {
   startDate: string | null;
   endDate: string | null;
@@ -35,6 +61,16 @@ type ProbeScope = Parameters<typeof useUsageAnalytics>[0];
 
 function noCoverage(): CoverageAnswer {
   return { startDate: null, endDate: null, historyIncomplete: false };
+}
+
+function emptyBenchmarkCharges(): BenchmarkChargesAnswer {
+  return {
+    status: 'empty',
+    totalCostMicrodollars: 0,
+    totalRequestCount: 0,
+    pools: [],
+    hasMorePools: false,
+  };
 }
 
 const state = vi.hoisted(() => {
@@ -55,6 +91,7 @@ const state = vi.hoisted(() => {
     },
     dashboardErrors: undefined as Record<string, WidgetFailure> | undefined,
     dashboardFailure: undefined as Error | undefined,
+    benchmarkCharges: emptyBenchmarkCharges(),
     tableRows: [] as unknown[],
     breakdownRows: [] as BreakdownRow[],
     projectBreakdownRows: [] as BreakdownRow[],
@@ -111,13 +148,7 @@ vi.mock('@/lib/trpc', () => {
           },
         }
       : {}),
-    benchmarkCharges: {
-      status: 'empty',
-      totalCostMicrodollars: 0,
-      totalRequestCount: 0,
-      pools: [],
-      hasMorePools: false,
-    },
+    benchmarkCharges: state.benchmarkCharges,
     users: state.users,
     ...(state.dashboardErrors === undefined ? {} : { errors: state.dashboardErrors }),
   });
@@ -189,6 +220,8 @@ type ProbeState = {
   features: unknown;
   projects: unknown;
   users: unknown;
+  benchmarkCharges: unknown;
+  benchmarkChargesError: unknown;
   modelsError: unknown;
   featuresError: unknown;
   projectsError: unknown;
@@ -260,6 +293,8 @@ function Probe({
     features: usage.features,
     projects: usage.projects,
     users: usage.users,
+    benchmarkCharges: usage.benchmarkCharges,
+    benchmarkChargesError: usage.benchmarkChargesError,
     modelsError: usage.modelsError,
     featuresError: usage.featuresError,
     projectsError: usage.projectsError,
@@ -325,6 +360,7 @@ beforeEach(() => {
   state.inputs.table = [];
   state.dashboardErrors = undefined;
   state.dashboardFailure = undefined;
+  state.benchmarkCharges = EMPTY_BENCHMARK_CHARGES;
   state.tableRows = [];
   state.breakdownRows = [];
   state.projectBreakdownRows = [];
@@ -363,7 +399,7 @@ describe('useUsageAnalytics window across a foreground resume', () => {
       userLimit: 10,
       includeProjectBreakdown: true,
       includeUserBreakdown: false,
-      includeBenchmarkCharges: false,
+      includeBenchmarkCharges: true,
       granularity: 'day',
     });
   });
@@ -1045,6 +1081,65 @@ describe('useUsageAnalytics per-widget dashboard errors', () => {
     expect(holder.current?.featuresError).toBeNull();
     expect(holder.current?.projectsError).toBeNull();
     expect(holder.current?.usersError).toBeNull();
+    expect(holder.current?.benchmarkChargesError).toBeNull();
+  });
+
+  it('exposes benchmark charges from the consolidated dashboard read', async () => {
+    const charges: BenchmarkChargesAnswer = {
+      status: 'ok',
+      totalCostMicrodollars: 1_240_000,
+      totalRequestCount: 25,
+      hasMorePools: false,
+      pools: [
+        {
+          projectId: 'Auto-routing benchmarks / user/faq-bot/00000000-0000-4000-8000-000000000001',
+          poolSlug: 'faq-bot',
+          routerId: '00000000-0000-4000-8000-000000000001',
+          poolScope: 'user',
+          costMicrodollars: 1_240_000,
+          requestCount: 25,
+          models: [{ model: 'acme/model-a', costMicrodollars: 1_240_000, requestCount: 25 }],
+          otherModelsCostMicrodollars: 0,
+          otherModelsRequestCount: 0,
+        },
+      ],
+    };
+    state.benchmarkCharges = charges;
+    const { holder } = await mountProbe();
+
+    expect(state.inputs.dashboard[0]?.includeBenchmarkCharges).toBe(true);
+    expect(holder.current?.benchmarkCharges).toEqual(charges);
+    expect(holder.current?.benchmarkChargesError).toBeNull();
+  });
+
+  it('surfaces a benchmark widget failure as a tRPC envelope and hides its data', async () => {
+    state.benchmarkCharges = {
+      ...EMPTY_BENCHMARK_CHARGES,
+      status: 'ok',
+      pools: [
+        {
+          projectId: 'Auto-routing benchmarks / user/faq-bot/00000000-0000-4000-8000-000000000001',
+          poolSlug: 'faq-bot',
+          routerId: '00000000-0000-4000-8000-000000000001',
+          poolScope: 'user',
+          costMicrodollars: 1_240_000,
+          requestCount: 25,
+          models: [],
+          otherModelsCostMicrodollars: 0,
+          otherModelsRequestCount: 0,
+        },
+      ],
+    };
+    state.dashboardErrors = {
+      benchmarkCharges: { code: 'INTERNAL_SERVER_ERROR', message: 'benchmark unavailable' },
+    };
+    const { holder } = await mountProbe();
+
+    expect(holder.current?.benchmarkCharges).toBeUndefined();
+    expect(holder.current?.benchmarkChargesError).toEqual({
+      data: { code: 'INTERNAL_SERVER_ERROR', message: 'benchmark unavailable' },
+    });
+    expect(holder.current?.summaryError).toBeNull();
   });
 
   it('prefers a fresh top-level failure over stale per-widget errors', async () => {

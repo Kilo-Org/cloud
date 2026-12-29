@@ -27,6 +27,8 @@ import {
 } from '@/lib/hooks/usage-window';
 import { isolateLtrBidiText } from '@/lib/bidi';
 
+import { shouldShowBenchmarkCharges } from './benchmark-charges';
+import { BenchmarkChargesSection } from './benchmark-charges-section';
 import { ComputeChargesSection } from './compute-charges-section';
 import { UsageBarChart } from './usage-bar-chart';
 import { UsageBreakdownList } from './usage-breakdown-list';
@@ -450,6 +452,16 @@ export function UsageContent({
                 />
               )}
             </>
+          )}
+
+          {shouldShowBenchmarkCharges(usage.benchmarkCharges, usage.benchmarkChargesError) && (
+            <BenchmarkChargesSection
+              data={usage.benchmarkCharges}
+              error={usage.benchmarkChargesError}
+              loading={usage.isLoading}
+              isRetrying={usage.isFetching}
+              onRetry={retryAll}
+            />
           )}
         </>
       )}

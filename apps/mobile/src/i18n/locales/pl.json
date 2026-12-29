@@ -5254,7 +5254,20 @@
     },
     "topProjects": "Najczęściej używane projekty",
     "topUsers": "Najaktywniejsi użytkownicy",
-    "unattributed": "Nieprzypisane"
+    "unattributed": "Nieprzypisane",
+    "benchmarkCharges": {
+      "title": "Opłaty za benchmarki",
+      "description": "Żądania modeli realizowane przez pule benchmarków automatycznego routingu, pogrupowane według puli i konkretnego modelu.",
+      "pool": "Pula",
+      "otherModels": "Inne modele",
+      "emptyTitle": "Brak opłat za benchmarki w tym okresie.",
+      "emptyDescription": "Uruchomienie benchmarku puli spowoduje dodanie jego żądań modeli tutaj.",
+      "truncated": "Więcej pul ma opłaty w tym okresie. Wybierz krótszy zakres dat, aby je wyświetlić.",
+      "requests_one": "{{displayCount}} żądanie",
+      "requests_few": "{{displayCount}} żądania",
+      "requests_many": "{{displayCount}} żądań",
+      "requests_other": "{{displayCount}} żądania"
+    }
   },
   "integrations": {
     "title": "Integracje",

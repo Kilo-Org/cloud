@@ -5066,7 +5066,18 @@
     },
     "topProjects": "Ngā kaupapa matua",
     "topUsers": "Ngā kaiwhakamahi matua",
-    "unattributed": "Kāore i whakatauhia"
+    "unattributed": "Kāore i whakatauhia",
+    "benchmarkCharges": {
+      "title": "Ngā utu whakamātautau whakataurite",
+      "description": "Ngā tono tauira e whakahaerehia ana e ngā puna whakamātautau whakataurite o te aratanga aunoa, kua whakarōpūhia e te puna me te tauira motuhake.",
+      "pool": "Puna",
+      "otherModels": "Ētahi atu tauira",
+      "emptyTitle": "Kāore he utu whakamātautau whakataurite i tēnei wā.",
+      "emptyDescription": "Mā te tīmata i tētahi whakamātautau whakataurite mō te puna ka tāpirihia āna tono tauira ki konei.",
+      "truncated": "Kei ētahi atu puna he utu i tēnei wā. Whiria he awhe rā poto ake hei kite i ērā katoa.",
+      "requests_one": "{{displayCount}} tono",
+      "requests_other": "{{displayCount}} tono"
+    }
   },
   "integrations": {
     "title": "Ngā Tūhononga",

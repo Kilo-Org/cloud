@@ -5442,7 +5442,22 @@
     },
     "topProjects": "أكثر المشاريع استخدامًا",
     "topUsers": "أكثر المستخدمين استخدامًا",
-    "unattributed": "غير منسوب"
+    "unattributed": "غير منسوب",
+    "benchmarkCharges": {
+      "title": "رسوم الاختبارات المرجعية",
+      "description": "طلبات النماذج التي شغّلتها مجمعات الاختبارات المرجعية للتوجيه التلقائي، مجمّعة حسب المجمع والنموذج المحدد.",
+      "pool": "المجمع",
+      "otherModels": "نماذج أخرى",
+      "emptyTitle": "لا توجد رسوم اختبارات مرجعية في هذه الفترة.",
+      "emptyDescription": "يؤدي بدء اختبار مرجعي للمجمع إلى إضافة طلبات النموذج الخاصة به هنا.",
+      "truncated": "توجد مجمعات إضافية لديها رسوم في هذه الفترة. اختر نطاقًا زمنيًا أقصر لعرضها جميعًا.",
+      "requests_zero": "{{displayCount}} طلب",
+      "requests_one": "{{displayCount}} طلب",
+      "requests_two": "{{displayCount}} طلبان",
+      "requests_few": "{{displayCount}} طلبات",
+      "requests_many": "{{displayCount}} طلبًا",
+      "requests_other": "{{displayCount}} طلب"
+    }
   },
   "integrations": {
     "title": "التكاملات",

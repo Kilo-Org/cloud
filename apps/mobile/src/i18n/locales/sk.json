@@ -5254,7 +5254,20 @@
     },
     "topProjects": "Najpoužívanejšie projekty",
     "topUsers": "Najaktívnejší používatelia",
-    "unattributed": "Nepriradené"
+    "unattributed": "Nepriradené",
+    "benchmarkCharges": {
+      "title": "Poplatky za benchmark",
+      "description": "Požiadavky na modely spúšťané benchmarkovými skupinami automatického smerovania, zoskupené podľa skupiny a konkrétneho modelu.",
+      "pool": "Skupina",
+      "otherModels": "Iné modely",
+      "emptyTitle": "V tomto období nie sú žiadne poplatky za benchmark.",
+      "emptyDescription": "Spustením benchmarku skupiny sa sem pridajú jeho požiadavky na modely.",
+      "truncated": "V tomto období majú ďalšie skupiny poplatky. Ak ich chcete vidieť všetky, zvoľte kratšie časové obdobie.",
+      "requests_one": "{{displayCount}} požiadavka",
+      "requests_few": "{{displayCount}} požiadavky",
+      "requests_many": "{{displayCount}} požiadavky",
+      "requests_other": "{{displayCount}} požiadaviek"
+    }
   },
   "integrations": {
     "title": "Integrácie",

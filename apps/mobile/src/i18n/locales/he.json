@@ -5160,7 +5160,19 @@
     },
     "topProjects": "פרויקטים מובילים",
     "topUsers": "משתמשים מובילים",
-    "unattributed": "לא מיוחס"
+    "unattributed": "לא מיוחס",
+    "benchmarkCharges": {
+      "title": "חיובי בנצ'מרק",
+      "description": "בקשות מודל שהופעלו על ידי מאגרי בנצ'מרק של ניתוב אוטומטי, מקובצות לפי מאגר ומודל ספציפי.",
+      "pool": "מאגר",
+      "otherModels": "מודלים אחרים",
+      "emptyTitle": "אין חיובי בנצ'מרק בתקופה זו.",
+      "emptyDescription": "התחלת בנצ'מרק של מאגר מוסיפה את בקשות המודל שלו כאן.",
+      "truncated": "קיימים חיובים במאגרים נוספים בתקופה זו. יש לבחור טווח תאריכים קצר יותר כדי להציג את כולם.",
+      "requests_one": "{{displayCount}} בקשה",
+      "requests_two": "{{displayCount}} בקשות",
+      "requests_other": "{{displayCount}} בקשות"
+    }
   },
   "integrations": {
     "title": "אינטגרציות",

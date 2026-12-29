@@ -5160,7 +5160,19 @@
     },
     "topProjects": "Populārākie projekti",
     "topUsers": "Populārākie lietotāji",
-    "unattributed": "Nav attiecināts"
+    "unattributed": "Nav attiecināts",
+    "benchmarkCharges": {
+      "title": "Etalona izmaksas",
+      "description": "Modeļa pieprasījumi, ko izpilda automātiskās maršrutēšanas etalona kopas, grupēti pēc kopas un konkrēta modeļa.",
+      "pool": "Kopa",
+      "otherModels": "Citi modeļi",
+      "emptyTitle": "Šajā periodā nav etalona izmaksu.",
+      "emptyDescription": "Palaižot kopas etalonu, tā modeļa pieprasījumi tiek pievienoti šeit.",
+      "truncated": "Šajā periodā izmaksas ir vairākām kopām. Izvēlieties īsāku laika periodu, lai tās visas skatītu.",
+      "requests_zero": "{{displayCount}} pieprasījumu",
+      "requests_one": "{{displayCount}} pieprasījums",
+      "requests_other": "{{displayCount}} pieprasījumi"
+    }
   },
   "integrations": {
     "title": "Integrācijas",

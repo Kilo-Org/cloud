@@ -5254,7 +5254,20 @@
     },
     "topProjects": "Projetos mais usados",
     "topUsers": "Utilizadores com mais utilização",
-    "unattributed": "Não atribuído"
+    "unattributed": "Não atribuído",
+    "benchmarkCharges": {
+      "title": "Custos de benchmark",
+      "description": "Pedidos de modelos executados por pools de benchmark de encaminhamento automático, agrupados por pool e modelo concreto.",
+      "pool": "Pool",
+      "otherModels": "Outros modelos",
+      "emptyTitle": "Sem custos de benchmark neste período.",
+      "emptyDescription": "Iniciar um benchmark de pool adiciona os seus pedidos de modelos aqui.",
+      "truncated": "Mais pools têm custos neste período. Escolha um intervalo de datas mais curto para os ver todos.",
+      "requests_one": "{{displayCount}} pedido",
+      "requests_many": "{{displayCount}} pedidos",
+      "requests_other": "{{displayCount}} pedidos",
+      "requests_zero": "{{displayCount}} pedidos"
+    }
   },
   "integrations": {
     "title": "Integrações",

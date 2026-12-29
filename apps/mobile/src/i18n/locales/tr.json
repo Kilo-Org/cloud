@@ -5066,7 +5066,18 @@
     },
     "topProjects": "En çok kullanılan projeler",
     "topUsers": "En çok kullanılan kullanıcılar",
-    "unattributed": "Atfedilmemiş"
+    "unattributed": "Atfedilmemiş",
+    "benchmarkCharges": {
+      "title": "Benchmark ücretleri",
+      "description": "Otomatik yönlendirme benchmark havuzları tarafından çalıştırılan model istekleri, havuza ve belirli modele göre gruplandırılır.",
+      "pool": "Havuz",
+      "otherModels": "Diğer modeller",
+      "emptyTitle": "Bu dönemde benchmark ücreti yok.",
+      "emptyDescription": "Bir havuz benchmark'ı başlatmak, model isteklerini buraya ekler.",
+      "truncated": "Bu dönemde daha fazla havuzun ücreti var. Tümünü görmek için daha kısa bir tarih aralığı seçin.",
+      "requests_one": "{{displayCount}} istek",
+      "requests_other": "{{displayCount}} istek"
+    }
   },
   "integrations": {
     "title": "Entegrasyonlar",

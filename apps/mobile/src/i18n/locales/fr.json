@@ -5160,7 +5160,19 @@
     },
     "topProjects": "Principaux projets",
     "topUsers": "Principaux utilisateurs",
-    "unattributed": "Non attribué"
+    "unattributed": "Non attribué",
+    "benchmarkCharges": {
+      "title": "Frais de benchmark",
+      "description": "Requêtes de modèles effectuées par les pools de benchmark de routage automatique, regroupées par pool et par modèle concret.",
+      "pool": "Pool",
+      "otherModels": "Autres modèles",
+      "emptyTitle": "Aucun frais de benchmark sur cette période.",
+      "emptyDescription": "Le lancement d'un benchmark de pool ajoute ses requêtes de modèles ici.",
+      "truncated": "D'autres pools ont des frais sur cette période. Choisissez une période plus courte pour les voir tous.",
+      "requests_one": "{{displayCount}} requête",
+      "requests_many": "{{displayCount}} requêtes",
+      "requests_other": "{{displayCount}} requêtes"
+    }
   },
   "integrations": {
     "title": "Intégrations",

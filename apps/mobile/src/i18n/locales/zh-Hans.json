@@ -4978,7 +4978,17 @@
     },
     "topProjects": "常用项目",
     "topUsers": "常用用户",
-    "unattributed": "未归属"
+    "unattributed": "未归属",
+    "benchmarkCharges": {
+      "title": "基准测试费用",
+      "description": "由自动路由基准测试池运行的模型请求，按池和具体模型分组。",
+      "pool": "池",
+      "otherModels": "其他模型",
+      "emptyTitle": "此期间无基准测试费用。",
+      "emptyDescription": "启动池基准测试后，其模型请求会添加到这里。",
+      "truncated": "此期间还有更多池有费用。请选择较短的时间范围以查看全部。",
+      "requests_other": "{{displayCount}} 次请求"
+    }
   },
   "integrations": {
     "title": "集成",

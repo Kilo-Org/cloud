@@ -5066,7 +5066,18 @@
     },
     "topProjects": "Proiektu erabilienak",
     "topUsers": "Erabiltzaile nagusiak",
-    "unattributed": "Esleitu gabea"
+    "unattributed": "Esleitu gabea",
+    "benchmarkCharges": {
+      "title": "Benchmark-gastuak",
+      "description": "Bideratze automatikoaren benchmark-multzoek exekutatutako eredu-eskaerak, multzoaren eta eredu zehatzaren arabera taldekatuta.",
+      "pool": "Multzoa",
+      "otherModels": "Beste ereduak",
+      "emptyTitle": "Ez dago benchmark-gasturik aldi honetan.",
+      "emptyDescription": "Multzo-benchmark bat abiatzeak bere eredu-eskaerak hemen gehitzen ditu.",
+      "truncated": "Multzo gehiagok gastuak dituzte aldi honetan. Aukeratu denbora-tarte laburragoa haiek guztiak ikusteko.",
+      "requests_one": "{{displayCount}} eskaera",
+      "requests_other": "{{displayCount}} eskaera"
+    }
   },
   "integrations": {
     "title": "Integrazioak",

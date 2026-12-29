@@ -5348,7 +5348,21 @@
     },
     "topProjects": "Il-proġetti l-aktar użati",
     "topUsers": "L-utenti l-aktar attivi",
-    "unattributed": "Mhux attribwit"
+    "unattributed": "Mhux attribwit",
+    "benchmarkCharges": {
+      "title": "Ħlasijiet tal-benchmark",
+      "description": "Talbiet tal-mudell imħaddma minn pools tal-benchmark tar-rotot awtomatiċi, iggruppati skont il-pool u l-mudell konkret.",
+      "pool": "Pool",
+      "otherModels": "Mudelli oħra",
+      "emptyTitle": "L-ebda ħlas tal-benchmark f'dan il-perjodu.",
+      "emptyDescription": "Bidu ta' benchmark ta' pool iżid it-talbiet tal-mudell tiegħu hawn.",
+      "truncated": "Aktar pools għandhom ħlasijiet f'dan il-perjodu. Agħżel medda ta' dati iqsar biex tarahom kollha.",
+      "requests_one": "{{displayCount}} talba",
+      "requests_two": "{{displayCount}} talbiet",
+      "requests_few": "{{displayCount}} talbiet",
+      "requests_many": "{{displayCount}} talbiet",
+      "requests_other": "{{displayCount}} talbiet"
+    }
   },
   "integrations": {
     "title": "Integrazzjonijiet",

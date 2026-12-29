@@ -4984,7 +4984,17 @@
     },
     "topProjects": "Ọrụ a kacha eji",
     "topUsers": "Ndị ọrụ a kacha eji",
-    "unattributed": "Ekenyeghị"
+    "unattributed": "Ekenyeghị",
+    "benchmarkCharges": {
+      "title": "Ụgwọ benchmark",
+      "description": "Arịrịọ ụdị ndị ọdọ mmiri benchmark nke na-ahazi ụzọ akpaghara na-agba, nke a na-ekewa site na ọdọ mmiri na ụdị kpọmkwem.",
+      "pool": "Ọdọ mmiri",
+      "otherModels": "Ụdị ndị ọzọ",
+      "emptyTitle": "Enweghị ụgwọ benchmark n'oge a.",
+      "emptyDescription": "Ịmalite benchmark ọdọ mmiri na-agbakwunye arịrịọ ụdị ya ebe a.",
+      "truncated": "Ọdọ mmiri ndị ọzọ nwere ụgwọ n'oge a. Họrọ oke ụbọchị dị mkpụmkpụ ka ị lee ha niile.",
+      "requests_other": "{{displayCount}} arịrịọ"
+    }
   },
   "integrations": {
     "title": "Njikọ",

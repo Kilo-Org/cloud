@@ -39,6 +39,8 @@ const usage = vi.hoisted(() => {
     features: [] as Entry[] | undefined,
     projects: [] as Entry[] | undefined,
     users: [] as Entry[] | undefined,
+    benchmarkCharges: undefined as unknown,
+    benchmarkChargesError: null as unknown,
     summaryError: null as unknown,
     seriesError: null as unknown,
     modelsError: null as unknown,
@@ -81,6 +83,9 @@ vi.mock('@/components/empty-state', () => ({
   StateAction: 'StateAction',
 }));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
+vi.mock('@/components/usage/benchmark-charges-section', () => ({
+  BenchmarkChargesSection: 'BenchmarkChargesSection',
+}));
 vi.mock('@/components/usage/compute-charges-section', () => ({
   ComputeChargesSection: 'ComputeChargesSection',
 }));
@@ -120,6 +125,8 @@ afterEach(() => {
   usage.featuresError = null;
   usage.projectsError = null;
   usage.usersError = null;
+  usage.benchmarkCharges = undefined;
+  usage.benchmarkChargesError = null;
   usage.isLoading = false;
   usage.isFetching = false;
   usage.refetch = () => undefined;
@@ -555,6 +562,54 @@ describe('UsageContent detailed breakdown entry', () => {
       range: '7d',
       filters: expect.objectContaining({ models: ['acme/model'] }),
     });
+    unmount();
+  });
+});
+
+describe('UsageContent benchmark charges visibility', () => {
+  const okCharges = {
+    status: 'ok',
+    totalCostMicrodollars: 1_240_000,
+    totalRequestCount: 25,
+    pools: [],
+    hasMorePools: false,
+  };
+
+  it('renders the section when benchmark charges loaded', async () => {
+    usage.benchmarkCharges = okCharges;
+    usage.benchmarkChargesError = null;
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+    const sections = renderer.root.findAll(node => Object.is(node.type, 'BenchmarkChargesSection'));
+    expect(sections).toHaveLength(1);
+    expect(sections[0]?.props.data).toBe(okCharges);
+    expect(sections[0]?.props.error).toBeNull();
+    unmount();
+  });
+
+  it('stays hidden for an empty period without an error', async () => {
+    usage.benchmarkCharges = { ...okCharges, status: 'empty' };
+    usage.benchmarkChargesError = null;
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+    expect(
+      renderer.root.findAll(node => Object.is(node.type, 'BenchmarkChargesSection'))
+    ).toHaveLength(0);
+    unmount();
+  });
+
+  it('renders the error state when the benchmark widget failed', async () => {
+    const failure = { data: { code: 'INTERNAL_SERVER_ERROR', message: 'failed' } };
+    usage.benchmarkCharges = undefined;
+    usage.benchmarkChargesError = failure;
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+    const sections = renderer.root.findAll(node => Object.is(node.type, 'BenchmarkChargesSection'));
+    expect(sections).toHaveLength(1);
+    expect(sections[0]?.props.error).toBe(failure);
     unmount();
   });
 });

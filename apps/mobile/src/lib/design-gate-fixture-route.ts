@@ -5,6 +5,7 @@ const BYOK_KILO_CREDITS_FALLBACK_FIXTURE =
   /(?:^|\/)dev\/byok-kilo-credits-fallback-fixture\/([^/?#]+)\/?$/;
 const CODE_REVIEWER_AUTO_RESOLVE_FIXTURE =
   /(?:^|\/)dev\/code-reviewer-auto-resolve-fixture\/([^/?#]+)\/?$/;
+const BENCHMARK_CHARGES_FIXTURE = /dev\/benchmark-charges-fixture\/([^/?#]+)/;
 
 /**
  * The development-only design-gate fixture routes that map a link state onto
@@ -31,6 +32,10 @@ export function designGateFixtureRoute(path: string): string | null {
   const codeReviewerAutoResolve = CODE_REVIEWER_AUTO_RESOLVE_FIXTURE.exec(path);
   if (codeReviewerAutoResolve) {
     return `/(auth)/code-reviewer-auto-resolve-fixture?state=${codeReviewerAutoResolve[1]}`;
+  }
+  const benchmarkCharges = BENCHMARK_CHARGES_FIXTURE.exec(path);
+  if (benchmarkCharges) {
+    return `/(auth)/benchmark-charges-fixture?state=${benchmarkCharges[1]}`;
   }
   return null;
 }

@@ -5160,7 +5160,19 @@
     },
     "topProjects": "Proiecte principale",
     "topUsers": "Utilizatori principali",
-    "unattributed": "Neatribuit"
+    "unattributed": "Neatribuit",
+    "benchmarkCharges": {
+      "title": "Costuri de benchmark",
+      "description": "Cereri de model executate de grupurile de benchmark pentru rutare automată, grupate după grup și model concret.",
+      "pool": "Grup",
+      "otherModels": "Alte modele",
+      "emptyTitle": "Niciun cost de benchmark în această perioadă.",
+      "emptyDescription": "Pornirea unui benchmark pentru un grup adaugă aici cererile de model.",
+      "truncated": "Mai multe grupuri au costuri în această perioadă. Alege un interval de date mai scurt pentru a le vedea pe toate.",
+      "requests_one": "{{displayCount}} cerere",
+      "requests_few": "{{displayCount}} cereri",
+      "requests_other": "{{displayCount}} de cereri"
+    }
   },
   "integrations": {
     "title": "Integrări",

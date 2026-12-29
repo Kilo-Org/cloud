@@ -5066,7 +5066,18 @@
     },
     "topProjects": "Mest notuðu verkefni",
     "topUsers": "Mest notuðu notendur",
-    "unattributed": "Óúthlutað"
+    "unattributed": "Óúthlutað",
+    "benchmarkCharges": {
+      "title": "Viðmiðunargjöld",
+      "description": "Líkónabeiðnir sem keyrðar eru af sjálfvirkum viðmiðunarsöfnum, flokkaðar eftir safni og tilteknu líkani.",
+      "pool": "Safn",
+      "otherModels": "Önnur líkön",
+      "emptyTitle": "Engin viðmiðunargjöld á þessu tímabili.",
+      "emptyDescription": "Þegar viðmiðun fyrir safn er ræst bætast líkónabeiðnir hennar við hér.",
+      "truncated": "Fleiri söfn eru með gjöld á þessu tímabili. Veldu styttra tímabil til að sjá þau öll.",
+      "requests_one": "{{displayCount}} beiðni",
+      "requests_other": "{{displayCount}} beiðnir"
+    }
   },
   "integrations": {
     "title": "Samþættingar",

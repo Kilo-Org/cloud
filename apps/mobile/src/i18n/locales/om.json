@@ -5066,7 +5066,18 @@
     },
     "topProjects": "Pirojektoota olaanoo",
     "topUsers": "Fayyadamtoota olaanoo",
-    "unattributed": "Kan hin ramadamne"
+    "unattributed": "Kan hin ramadamne",
+    "benchmarkCharges": {
+      "title": "Baasii qormaataa",
+      "description": "Gaaffiiwwan moodeelii kuusaawwan qormaataa karaa ofumaan deebisanii raawwatan, kuusaadhaan fi moodeela murtaa'aadhaan gareeffaman.",
+      "pool": "Kuusaa",
+      "otherModels": "Moodeelota biroo",
+      "emptyTitle": "Yeroo kana keessa baasii qormaataa hin jiru.",
+      "emptyDescription": "Qormaata kuusaa jalqabuu gaaffiiwwan moodeela isaa asitti dabalu.",
+      "truncated": "Kuusaawwan dabalataa yeroo kana keessa baasii qabu. Hunda ilaaluuf hangii yeroo gabaabaa filadhu.",
+      "requests_one": "{{displayCount}} gaaffii",
+      "requests_other": "{{displayCount}} gaaffiiwwan"
+    }
   },
   "integrations": {
     "title": "Walitti hidhamiinsota",

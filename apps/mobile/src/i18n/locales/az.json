@@ -5066,7 +5066,18 @@
     },
     "topProjects": "Əsas layihələr",
     "topUsers": "Əsas istifadəçilər",
-    "unattributed": "Təyin edilməyib"
+    "unattributed": "Təyin edilməyib",
+    "benchmarkCharges": {
+      "title": "Benchmark xərcləri",
+      "description": "Avtomatik marşrutlaşdırma benchmark hovuzları tərəfindən işlədilən model sorğuları, hovuz və konkret model üzrə qruplaşdırılıb.",
+      "pool": "Hovuz",
+      "otherModels": "Digər modellər",
+      "emptyTitle": "Bu dövrdə benchmark xərcləri yoxdur.",
+      "emptyDescription": "Hovuz benchmarkına başlamaq onun model sorğularını buraya əlavə edir.",
+      "truncated": "Bu dövrdə daha çox hovuzun xərci var. Hamısını görmək üçün daha qısa tarix aralığı seçin.",
+      "requests_one": "{{displayCount}} sorğu",
+      "requests_other": "{{displayCount}} sorğu"
+    }
   },
   "integrations": {
     "title": "İnteqrasiyalar",

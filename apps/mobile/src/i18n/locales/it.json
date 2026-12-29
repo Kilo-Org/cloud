@@ -5160,7 +5160,19 @@
     },
     "topProjects": "Progetti più usati",
     "topUsers": "Utenti più attivi",
-    "unattributed": "Non attribuito"
+    "unattributed": "Non attribuito",
+    "benchmarkCharges": {
+      "title": "Costi dei benchmark",
+      "description": "Richieste di modelli eseguite dai pool di benchmark del routing automatico, raggruppate per pool e modello specifico.",
+      "pool": "Pool",
+      "otherModels": "Altri modelli",
+      "emptyTitle": "Nessun costo per benchmark in questo periodo.",
+      "emptyDescription": "Avviando un benchmark di un pool, le relative richieste di modelli vengono aggiunte qui.",
+      "truncated": "Altri pool hanno costi in questo periodo. Scegli un intervallo di date più breve per visualizzarli tutti.",
+      "requests_one": "{{displayCount}} richiesta",
+      "requests_many": "{{displayCount}} richieste",
+      "requests_other": "{{displayCount}} richieste"
+    }
   },
   "integrations": {
     "title": "Integrazioni",

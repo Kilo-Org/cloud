@@ -5348,7 +5348,21 @@
     },
     "topProjects": "Tionscadail is mó úsáid",
     "topUsers": "Úsáideoirí is mó úsáid",
-    "unattributed": "Neamhshannta"
+    "unattributed": "Neamhshannta",
+    "benchmarkCharges": {
+      "title": "Muirir tagarmharcála",
+      "description": "Iarratais samhla a ritheann linnte tagarmharcála an ródaithe uathoibríoch, grúpáilte de réir linne agus samhla nithiúla.",
+      "pool": "Linn",
+      "otherModels": "Samhlacha eile",
+      "emptyTitle": "Níl aon mhuirir tagarmharcála sa tréimhse seo.",
+      "emptyDescription": "Nuair a thosaíonn tú tagarmharc linne, cuirtear a chuid iarratas samhla leis anseo.",
+      "truncated": "Tá tuilleadh linnte le muirir sa tréimhse seo. Roghnaigh raon ama níos giorra chun iad a fheiceáil go léir.",
+      "requests_one": "{{displayCount}} iarratas",
+      "requests_two": "{{displayCount}} iarratas",
+      "requests_few": "{{displayCount}} iarratas",
+      "requests_many": "{{displayCount}} iarratas",
+      "requests_other": "{{displayCount}} iarratas"
+    }
   },
   "integrations": {
     "title": "Comhtháthuithe",

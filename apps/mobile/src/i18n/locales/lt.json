@@ -5254,7 +5254,20 @@
     },
     "topProjects": "Populiariausi projektai",
     "topUsers": "Aktyviausi naudotojai",
-    "unattributed": "Nepriskirta"
+    "unattributed": "Nepriskirta",
+    "benchmarkCharges": {
+      "title": "Etaloninių bandymų išlaidos",
+      "description": "Automatinio maršruto etaloninių bandymų telkinių vykdomos modelių užklausos, sugrupuotos pagal telkinį ir konkretų modelį.",
+      "pool": "Telkinys",
+      "otherModels": "Kiti modeliai",
+      "emptyTitle": "Šiuo laikotarpiu etaloninių bandymų išlaidų nėra.",
+      "emptyDescription": "Pradėjus telkinio etaloninį bandymą, jo modelių užklausos atsiras čia.",
+      "truncated": "Šiuo laikotarpiu išlaidų turi daugiau telkinių. Pasirinkite trumpesnį datų intervalą, kad pamatytumėte juos visus.",
+      "requests_one": "{{displayCount}} užklausa",
+      "requests_few": "{{displayCount}} užklausos",
+      "requests_many": "{{displayCount}} užklausų",
+      "requests_other": "{{displayCount}} užklausų"
+    }
   },
   "integrations": {
     "title": "Integracijos",

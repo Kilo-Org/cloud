@@ -5066,7 +5066,18 @@
     },
     "topProjects": "Miradi inayoongoza",
     "topUsers": "Watumiaji wanaoongoza",
-    "unattributed": "Bila kuhusishwa"
+    "unattributed": "Bila kuhusishwa",
+    "benchmarkCharges": {
+      "title": "Gharama za benchmark",
+      "description": "Maombi ya modeli yanayoendeshwa na mabwawa ya benchmark ya uelekezaji wa kiotomatiki, yamegawanywa kwa bwawa na modeli mahususi.",
+      "pool": "Bwawa",
+      "otherModels": "Modeli nyingine",
+      "emptyTitle": "Hakuna gharama za benchmark katika kipindi hiki.",
+      "emptyDescription": "Kuanzisha benchmark ya bwawa huongeza maombi yake ya modeli hapa.",
+      "truncated": "Mabwawa zaidi yana gharama katika kipindi hiki. Chagua kipindi fupi cha tarehe ili kuyaona yote.",
+      "requests_one": "{{displayCount}} ombi",
+      "requests_other": "{{displayCount}} maombi"
+    }
   },
   "integrations": {
     "title": "Miunganisho",

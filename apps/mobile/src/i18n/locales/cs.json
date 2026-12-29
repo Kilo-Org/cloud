@@ -5254,7 +5254,20 @@
     },
     "topProjects": "Nejpoužívanější projekty",
     "topUsers": "Nejpoužívanější uživatelé",
-    "unattributed": "Nepřiřazeno"
+    "unattributed": "Nepřiřazeno",
+    "benchmarkCharges": {
+      "title": "Náklady na benchmarky",
+      "description": "Požadavky na modely spouštěné benchmarkovými fondy automatického směrování, seskupené podle fondu a konkrétního modelu.",
+      "pool": "Fond",
+      "otherModels": "Ostatní modely",
+      "emptyTitle": "V tomto období nejsou žádné náklady na benchmarky.",
+      "emptyDescription": "Spuštění benchmarku fondu přidá jeho požadavky na modely sem.",
+      "truncated": "V tomto období mají náklady i další fondy. Chcete-li je zobrazit všechny, zvolte kratší časové období.",
+      "requests_one": "{{displayCount}} požadavek",
+      "requests_few": "{{displayCount}} požadavky",
+      "requests_many": "{{displayCount}} požadavku",
+      "requests_other": "{{displayCount}} požadavků"
+    }
   },
   "integrations": {
     "title": "Integrace",

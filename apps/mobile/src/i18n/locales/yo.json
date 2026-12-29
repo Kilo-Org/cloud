@@ -4986,7 +4986,17 @@
     },
     "topProjects": "Àwọn iṣẹ́ àkànṣe tó ga jù",
     "topUsers": "Àwọn olùlò tó ga jù",
-    "unattributed": "A kò fi mọ́"
+    "unattributed": "A kò fi mọ́",
+    "benchmarkCharges": {
+      "title": "Àwọn ìsanwó ìdánwò",
+      "description": "Àwọn ìbéèrè àwòṣe tí àwọn àkùpọ̀ ìdánwò fún ìtọ́sọ́nà aládàáṣe ń ṣiṣẹ́, tí a ṣe àkójọpọ̀ nípasẹ̀ àkùpọ̀ àti àwòṣe pàtó.",
+      "pool": "Àkùpọ̀",
+      "otherModels": "Àwọn àwòṣe mìíràn",
+      "emptyTitle": "Kò sí àwọn ìsanwó ìdánwò ní sáà yìí.",
+      "emptyDescription": "Bíbẹ̀rẹ̀ ìdánwò àkùpọ̀ kan ń fi àwọn ìbéèrè àwòṣe rẹ̀ kún ibí yìí.",
+      "truncated": "Àwọn àkùpọ̀ míì ní àwọn ìsanwó ní sáà yìí. Yan sáà ọjọ́ tó kúrú láti wo gbogbo wọn.",
+      "requests_other": "{{displayCount}} ìbéèrè"
+    }
   },
   "integrations": {
     "title": "Àwọn Ìsopọ̀",

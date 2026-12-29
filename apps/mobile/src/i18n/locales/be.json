@@ -5254,7 +5254,20 @@
     },
     "topProjects": "Топ праектаў",
     "topUsers": "Топ карыстальнікаў",
-    "unattributed": "Без прызначэння"
+    "unattributed": "Без прызначэння",
+    "benchmarkCharges": {
+      "title": "Выдаткі за бенчмаркі",
+      "description": "Запыты да мадэляў, якія выконваюцца пуламі бенчмаркаў аўтамаршрутызацыі, згрупаваныя па пуле і канкрэтнай мадэлі.",
+      "pool": "Пул",
+      "otherModels": "Іншыя мадэлі",
+      "emptyTitle": "Няма выдаткаў за бенчмаркі за гэты перыяд.",
+      "emptyDescription": "Запуск бенчмарка пула дадае яго запыты да мадэляў сюды.",
+      "truncated": "Яшчэ ёсць пулы з выдаткамі за гэты перыяд. Выберыце карацейшы перыяд дат, каб прагледзець іх усе.",
+      "requests_one": "{{displayCount}} запыт",
+      "requests_few": "{{displayCount}} запыты",
+      "requests_many": "{{displayCount}} запытаў",
+      "requests_other": "{{displayCount}} запыту"
+    }
   },
   "integrations": {
     "title": "Інтэграцыі",

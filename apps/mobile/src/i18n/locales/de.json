@@ -5066,7 +5066,18 @@
     },
     "topProjects": "Top-Projekte",
     "topUsers": "Top-Nutzer",
-    "unattributed": "Nicht zugeordnet"
+    "unattributed": "Nicht zugeordnet",
+    "benchmarkCharges": {
+      "title": "Benchmark-Kosten",
+      "description": "Modellanfragen, die von Auto-Routing-Benchmark-Pools ausgeführt werden, gruppiert nach Pool und konkretem Modell.",
+      "pool": "Pool",
+      "otherModels": "Weitere Modelle",
+      "emptyTitle": "Keine Benchmark-Kosten in diesem Zeitraum.",
+      "emptyDescription": "Wenn du einen Pool-Benchmark startest, werden seine Modellanfragen hier hinzugefügt.",
+      "truncated": "Weitere Pools haben in diesem Zeitraum Kosten. Wähle einen kürzeren Zeitraum, um sie alle anzuzeigen.",
+      "requests_one": "{{displayCount}} Anfrage",
+      "requests_other": "{{displayCount}} Anfragen"
+    }
   },
   "integrations": {
     "title": "Integrationen",

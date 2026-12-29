@@ -5085,6 +5085,17 @@
       "page": "Page {{page}} · Up to 100 rows",
       "previous": "Previous",
       "next": "Next"
+    },
+    "benchmarkCharges": {
+      "title": "Benchmark charges",
+      "description": "Model requests run by auto-routing benchmark pools, grouped by pool and concrete model.",
+      "pool": "Pool",
+      "otherModels": "Other models",
+      "emptyTitle": "No benchmark charges in this period.",
+      "emptyDescription": "Starting a pool benchmark adds its model requests here.",
+      "truncated": "More pools have charges in this period. Choose a shorter date range to see them all.",
+      "requests_one": "{{displayCount}} request",
+      "requests_other": "{{displayCount}} requests"
     }
   },
   "integrations": {

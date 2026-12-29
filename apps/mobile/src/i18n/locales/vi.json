@@ -5066,7 +5066,18 @@
     },
     "topProjects": "Dự án hàng đầu",
     "topUsers": "Người dùng hàng đầu",
-    "unattributed": "Chưa được phân bổ"
+    "unattributed": "Chưa được phân bổ",
+    "benchmarkCharges": {
+      "title": "Chi phí benchmark",
+      "description": "Các yêu cầu mô hình do các nhóm benchmark định tuyến tự động thực hiện, được tổng hợp theo nhóm và mô hình cụ thể.",
+      "pool": "Nhóm",
+      "otherModels": "Mô hình khác",
+      "emptyTitle": "Không có chi phí benchmark trong kỳ này.",
+      "emptyDescription": "Khi bắt đầu benchmark cho một nhóm, các yêu cầu mô hình của nhóm sẽ được thêm vào đây.",
+      "truncated": "Còn nhiều nhóm có chi phí trong kỳ này. Chọn khoảng thời gian ngắn hơn để xem tất cả.",
+      "requests_other": "{{displayCount}} yêu cầu",
+      "requests_one": "{{displayCount}} yêu cầu"
+    }
   },
   "integrations": {
     "title": "Tích hợp",

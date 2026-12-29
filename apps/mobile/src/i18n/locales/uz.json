@@ -5066,7 +5066,18 @@
     },
     "topProjects": "Yetakchi loyihalar",
     "topUsers": "Yetakchi foydalanuvchilar",
-    "unattributed": "Tayinlanmagan"
+    "unattributed": "Tayinlanmagan",
+    "benchmarkCharges": {
+      "title": "Benchmark xarajatlari",
+      "description": "Avtomatik marshrutlash benchmark hovuzlari bajargan model so'rovlari, hovuz va aniq model bo'yicha guruhlangan.",
+      "pool": "Hovuz",
+      "otherModels": "Boshqa modellar",
+      "emptyTitle": "Bu davrda benchmark xarajatlari yo'q.",
+      "emptyDescription": "Hovuz benchmarkini ishga tushirish uning model so'rovlarini shu yerga qo'shadi.",
+      "truncated": "Bu davrda ko'proq hovuzlarda xarajatlar mavjud. Ularning barchasini ko'rish uchun qisqaroq sana oralig'ini tanlang.",
+      "requests_one": "{{displayCount}} so'rov",
+      "requests_other": "{{displayCount}} so'rov"
+    }
   },
   "integrations": {
     "title": "Integratsiyalar",

@@ -5066,7 +5066,18 @@
     },
     "topProjects": "Mashaariicda ugu badan",
     "topUsers": "Isticmaalayaasha ugu badan",
-    "unattributed": "Aan la qoondayn"
+    "unattributed": "Aan la qoondayn",
+    "benchmarkCharges": {
+      "title": "Kharashka tijaabada waxqabadka",
+      "description": "Codsiyada moodeellada ee ay fuliyaan barkadaha tijaabada waxqabadka ee hagidda otomaatiga ah, oo lagu kooxeeyay barkad iyo moodel gaar ah.",
+      "pool": "Barkad",
+      "otherModels": "Moodeellada kale",
+      "emptyTitle": "Kharashka tijaabada waxqabadka kuma jiro muddadan.",
+      "emptyDescription": "Bilowga tijaabada waxqabadka barkaddu waxay halkan ku daraysaa codsiyada moodeelladeeda.",
+      "truncated": "Barkado badan ayaa kharash ku leh muddadan. Dooro muddo taariikh oo gaaban si aad u aragto dhammaantood.",
+      "requests_one": "{{displayCount}} codsi",
+      "requests_other": "{{displayCount}} codsiyo"
+    }
   },
   "integrations": {
     "title": "Isku-xidhka",

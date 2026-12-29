@@ -32,6 +32,10 @@ import {
 export type UsageTable = inferRouterOutputs<MobileRouter>['usageAnalytics']['getTable'];
 export type UsageTableRow = UsageTable['rows'][number];
 
+/** The auto-routing benchmark charges carried by the consolidated dashboard read. */
+export type UsageBenchmarkCharges =
+  inferRouterOutputs<MobileRouter>['usageAnalytics']['getDashboard']['benchmarkCharges'];
+
 /** The three metrics the screen charts; the summary covers the rest. */
 export type UsageMetric = 'cost' | 'requests' | 'tokens';
 
@@ -216,7 +220,7 @@ export function useUsageAnalytics(
       userLimit: 10,
       includeProjectBreakdown: true,
       includeUserBreakdown: includesUsers,
-      includeBenchmarkCharges: false,
+      includeBenchmarkCharges: true,
     }),
     ...SETTLE_WHILE_OFFLINE,
     enabled,
@@ -243,6 +247,8 @@ export function useUsageAnalytics(
     includesUsers && errors?.userBreakdown === undefined
       ? data?.userBreakdown?.breakdown
       : undefined;
+  const benchmarkCharges =
+    errors?.benchmarkCharges === undefined ? data?.benchmarkCharges : undefined;
 
   return {
     summary,
@@ -258,6 +264,7 @@ export function useUsageAnalytics(
     features,
     projects,
     users,
+    benchmarkCharges,
     isLoading: dashboard.isPending,
     summaryError: dashboard.error ?? dashboardWidgetError(errors?.summary) ?? null,
     seriesError: dashboard.error ?? dashboardWidgetError(errors?.timeseries) ?? null,
@@ -267,6 +274,8 @@ export function useUsageAnalytics(
     usersError: includesUsers
       ? (dashboard.error ?? dashboardWidgetError(errors?.userBreakdown) ?? null)
       : null,
+    benchmarkChargesError:
+      dashboard.error ?? dashboardWidgetError(errors?.benchmarkCharges) ?? null,
     isFetching: queries.some(query => query.isFetching),
     refetch: () => {
       for (const query of queries) {

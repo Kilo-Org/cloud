@@ -5066,7 +5066,18 @@
     },
     "topProjects": "Mest brukte prosjekter",
     "topUsers": "Mest brukte brukere",
-    "unattributed": "Ikke tilordnet"
+    "unattributed": "Ikke tilordnet",
+    "benchmarkCharges": {
+      "title": "Benchmark-kostnader",
+      "description": "Modellforespørsler som kjøres av benchmarkpooler for automatisk ruting, gruppert etter pool og konkret modell.",
+      "pool": "Pool",
+      "otherModels": "Andre modeller",
+      "emptyTitle": "Ikke noen benchmark-kostnader i denne perioden.",
+      "emptyDescription": "Når du starter en pool-benchmark, legges modellforespørslene til her.",
+      "truncated": "Flere pooler har kostnader i denne perioden. Velg en kortere tidsperiode for å se dem alle.",
+      "requests_one": "{{displayCount}} forespørsel",
+      "requests_other": "{{displayCount}} forespørsler"
+    }
   },
   "integrations": {
     "title": "Integrasjoner",

@@ -5066,7 +5066,18 @@
     },
     "topProjects": "Manyan ayyuka",
     "topUsers": "Manyan masu amfani",
-    "unattributed": "Ba a sanya wa ba"
+    "unattributed": "Ba a sanya wa ba",
+    "benchmarkCharges": {
+      "title": "Cajin gwajin ma'auni",
+      "description": "Buƙatun samfura da ma'ajiyoyin gwajin ma'auni na jigilar atomatik ke gudanarwa, an haɗa su bisa ma'aji da takamaiman samfuri.",
+      "pool": "Ma'aji",
+      "otherModels": "Sauran samfura",
+      "emptyTitle": "Babu cajin gwajin ma'auni a wannan lokaci.",
+      "emptyDescription": "Fara gwajin ma'auni na ma'aji yana ƙara buƙatun samfuransa a nan.",
+      "truncated": "Ƙarin ma'ajiyoyi suna da caji a wannan lokaci. Zaɓi ɗan gajeren lokaci don duba su duka.",
+      "requests_one": "{{displayCount}} buƙata",
+      "requests_other": "{{displayCount}} buƙatu"
+    }
   },
   "integrations": {
     "title": "Haɗe-haɗe",

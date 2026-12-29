@@ -5066,7 +5066,18 @@
     },
     "topProjects": "Tetikasa be ampiasaina",
     "topUsers": "Mpampiasa ambony",
-    "unattributed": "Tsy voatondro"
+    "unattributed": "Tsy voatondro",
+    "benchmarkCharges": {
+      "title": "Sara amin'ny benchmark",
+      "description": "Fangatahana modely ataon'ny pool benchmark fanodinana ho azy, voasokajy araka ny pool sy ny modely tena izy.",
+      "pool": "Pool",
+      "otherModels": "Modely hafa",
+      "emptyTitle": "Tsy misy sara amin'ny benchmark tamin'io fe-potoana io.",
+      "emptyDescription": "Ny fanombohana benchmark pool iray dia manampy ny fangatahana modely azy eto.",
+      "truncated": "Misy pool fanampiny manana sara amin'io fe-potoana io. Safidio ny elanelam-potoana fohy kokoa raha te hijery azy ireo rehetra.",
+      "requests_one": "{{displayCount}} fangatahana",
+      "requests_other": "{{displayCount}} fangatahana"
+    }
   },
   "integrations": {
     "title": "Fampifandraisana",

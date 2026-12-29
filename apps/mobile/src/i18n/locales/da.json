@@ -5066,7 +5066,18 @@
     },
     "topProjects": "Mest brugte projekter",
     "topUsers": "Mest brugte brugere",
-    "unattributed": "Ikke tildelt"
+    "unattributed": "Ikke tildelt",
+    "benchmarkCharges": {
+      "title": "Benchmarkudgifter",
+      "description": "Modelanmodninger kørt af benchmarkpuljer til automatisk routing, grupperet efter pulje og konkret model.",
+      "pool": "Pulje",
+      "otherModels": "Andre modeller",
+      "emptyTitle": "Ingen benchmarkudgifter i denne periode.",
+      "emptyDescription": "Når du starter en puljebenchmark, tilføjes dens modelanmodninger her.",
+      "truncated": "Flere puljer har udgifter i denne periode. Vælg en kortere tidsperiode for at se dem alle.",
+      "requests_one": "{{displayCount}} anmodning",
+      "requests_other": "{{displayCount}} anmodninger"
+    }
   },
   "integrations": {
     "title": "Integrationer",

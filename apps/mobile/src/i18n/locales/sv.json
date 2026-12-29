@@ -5066,7 +5066,18 @@
     },
     "topProjects": "Mest använda projekt",
     "topUsers": "Mest använda användare",
-    "unattributed": "Ej attribuerad"
+    "unattributed": "Ej attribuerad",
+    "benchmarkCharges": {
+      "title": "Benchmarkkostnader",
+      "description": "Modellbegäranden som körs av benchmarkpooler för automatisk routning, grupperade per pool och konkret modell.",
+      "pool": "Pool",
+      "otherModels": "Övriga modeller",
+      "emptyTitle": "Inga benchmarkkostnader under perioden.",
+      "emptyDescription": "När du startar en poolbenchmark läggs dess modellbegäranden till här.",
+      "truncated": "Fler pooler har kostnader under perioden. Välj ett kortare datumintervall för att visa dem alla.",
+      "requests_one": "{{displayCount}} begäran",
+      "requests_other": "{{displayCount}} begäranden"
+    }
   },
   "integrations": {
     "title": "Integrationer",

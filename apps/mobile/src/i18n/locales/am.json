@@ -5066,7 +5066,18 @@
     },
     "topProjects": "ዋና ፕሮጀክቶች",
     "topUsers": "ዋና ተጠቃሚዎች",
-    "unattributed": "ያልተመደበ"
+    "unattributed": "ያልተመደበ",
+    "benchmarkCharges": {
+      "title": "የቤንችማርክ ክፍያዎች",
+      "description": "በራስ-ማዞር ቤንችማርክ ገንዳዎች የሚከናወኑ የሞዴል ጥያቄዎች፣ በገንዳ እና በተወሰነ ሞዴል የተመደቡ።",
+      "pool": "ገንዳ",
+      "otherModels": "ሌሎች ሞዴሎች",
+      "emptyTitle": "በዚህ ጊዜ ውስጥ ምንም የቤንችማርክ ክፍያዎች የሉም።",
+      "emptyDescription": "የገንዳ ቤንችማርክን ማስጀመር የሞዴል ጥያቄዎቹን እዚህ ይጨምራል።",
+      "truncated": "ተጨማሪ ገንዳዎች በዚህ ጊዜ ውስጥ ክፍያዎች አላቸው። ሁሉንም ለማየት አጭር የቀን ክልል ይምረጡ።",
+      "requests_one": "{{displayCount}} ጥያቄ",
+      "requests_other": "{{displayCount}} ጥያቄዎች"
+    }
   },
   "integrations": {
     "title": "ውህደቶች",

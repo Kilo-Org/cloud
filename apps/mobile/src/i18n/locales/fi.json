@@ -5066,7 +5066,18 @@
     },
     "topProjects": "Käytetyimmät projektit",
     "topUsers": "Käytetyimmät käyttäjät",
-    "unattributed": "Kohdistamaton"
+    "unattributed": "Kohdistamaton",
+    "benchmarkCharges": {
+      "title": "Benchmark-kulut",
+      "description": "Automaattisen reitityksen benchmark-ryhmien suorittamat mallipyynnöt, ryhmiteltynä ryhmän ja konkreettisen mallin mukaan.",
+      "pool": "Ryhmä",
+      "otherModels": "Muut mallit",
+      "emptyTitle": "Ei benchmark-kuluja tällä aikavälillä.",
+      "emptyDescription": "Ryhmän benchmarkin käynnistäminen lisää sen mallipyynnöt tänne.",
+      "truncated": "Useammilla ryhmillä on kuluja tällä aikavälillä. Valitse lyhyempi aikaväli nähdäksesi kaikki.",
+      "requests_one": "{{displayCount}} pyyntö",
+      "requests_other": "{{displayCount}} pyyntöä"
+    }
   },
   "integrations": {
     "title": "Integraatiot",

@@ -5254,7 +5254,20 @@
     },
     "topProjects": "Principais projetos",
     "topUsers": "Principais usuários",
-    "unattributed": "Não atribuído"
+    "unattributed": "Não atribuído",
+    "benchmarkCharges": {
+      "title": "Cobranças de benchmark",
+      "description": "Solicitações de modelo executadas por pools de benchmark de roteamento automático, agrupadas por pool e modelo específico.",
+      "pool": "Pool",
+      "otherModels": "Outros modelos",
+      "emptyTitle": "Nenhuma cobrança de benchmark neste período.",
+      "emptyDescription": "Iniciar um benchmark de pool adiciona suas solicitações de modelo aqui.",
+      "truncated": "Mais pools têm cobranças neste período. Escolha um período menor para vê-las todas.",
+      "requests_one": "{{displayCount}} solicitação",
+      "requests_many": "{{displayCount}} solicitações",
+      "requests_other": "{{displayCount}} solicitações",
+      "requests_zero": "{{displayCount}} solicitações"
+    }
   },
   "integrations": {
     "title": "Integrações",

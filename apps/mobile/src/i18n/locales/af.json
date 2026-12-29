@@ -5066,7 +5066,18 @@
     },
     "topProjects": "Topprojekte",
     "topUsers": "Topgebruikers",
-    "unattributed": "Nie toegeskryf nie"
+    "unattributed": "Nie toegeskryf nie",
+    "benchmarkCharges": {
+      "title": "Maatstafkoste",
+      "description": "Modelversoeke wat deur outomatiese roetering se maatstafpoele uitgevoer word, gegroepeer volgens poel en konkrete model.",
+      "pool": "Poel",
+      "otherModels": "Ander modelle",
+      "emptyTitle": "Geen maatstafkoste in hierdie tydperk nie.",
+      "emptyDescription": "Wanneer jy 'n poelmaatstaf begin, word sy modelversoeke hier bygevoeg.",
+      "truncated": "Meer poele het koste in hierdie tydperk. Kies 'n korter datumbereik om almal te sien.",
+      "requests_one": "{{displayCount}} versoek",
+      "requests_other": "{{displayCount}} versoeke"
+    }
   },
   "integrations": {
     "title": "Integrasies",

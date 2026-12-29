@@ -5066,7 +5066,18 @@
     },
     "topProjects": "Topprojecten",
     "topUsers": "Topgebruikers",
-    "unattributed": "Niet toegewezen"
+    "unattributed": "Niet toegewezen",
+    "benchmarkCharges": {
+      "title": "Benchmarkkosten",
+      "description": "Modelverzoeken uitgevoerd door automatisch routerende benchmarkpools, gegroepeerd per pool en concreet model.",
+      "pool": "Pool",
+      "otherModels": "Overige modellen",
+      "emptyTitle": "Geen benchmarkkosten in deze periode.",
+      "emptyDescription": "Als je een poolbenchmark start, worden de modelverzoeken ervan hier toegevoegd.",
+      "truncated": "Er zijn meer pools met kosten in deze periode. Kies een kortere periode om ze allemaal te bekijken.",
+      "requests_one": "{{displayCount}} verzoek",
+      "requests_other": "{{displayCount}} verzoeken"
+    }
   },
   "integrations": {
     "title": "Integraties",

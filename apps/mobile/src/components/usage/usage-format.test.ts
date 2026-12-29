@@ -1,6 +1,11 @@
 import { describe, expect, test } from 'vitest';
 
-import { formatComputeAmount, formatComputeHourlyRate, humanizeDimension } from './usage-format';
+import {
+  formatBenchmarkCost,
+  formatComputeAmount,
+  formatComputeHourlyRate,
+  humanizeDimension,
+} from './usage-format';
 
 describe('humanizeDimension', () => {
   test('turns a slug into words', () => {
@@ -37,5 +42,17 @@ describe('formatComputeHourlyRate', () => {
   test('keeps sub-dollar hourly rates in money precision', () => {
     expect(formatComputeHourlyRate(0.05, 'en')).toBe('$1.80');
     expect(formatComputeHourlyRate(0, 'en')).toBe('$0.00');
+  });
+});
+
+describe('formatBenchmarkCost', () => {
+  test('uses two fraction digits for ordinary totals', () => {
+    expect(formatBenchmarkCost(1_500_000, 'en')).toBe('$1.50');
+    expect(formatBenchmarkCost(0, 'en')).toBe('$0.00');
+  });
+
+  test('keeps sub-cent benchmark charges visible with up to six digits', () => {
+    expect(formatBenchmarkCost(1_234, 'en')).toBe('$0.001234');
+    expect(formatBenchmarkCost(1_234_567, 'en')).toBe('$1.234567');
   });
 });

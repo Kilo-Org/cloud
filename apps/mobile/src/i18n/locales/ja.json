@@ -4979,7 +4979,17 @@
     },
     "topProjects": "上位のプロジェクト",
     "topUsers": "上位のユーザー",
-    "unattributed": "未帰属"
+    "unattributed": "未帰属",
+    "benchmarkCharges": {
+      "title": "ベンチマーク料金",
+      "description": "自動ルーティングのベンチマークプールによって実行されたモデルリクエストを、プールと具体的なモデルごとにグループ化したものです。",
+      "pool": "プール",
+      "otherModels": "その他のモデル",
+      "emptyTitle": "この期間のベンチマーク料金はありません。",
+      "emptyDescription": "プールのベンチマークを開始すると、そのモデルリクエストがここに追加されます。",
+      "truncated": "この期間に料金があるプールがさらにあります。すべて表示するには、より短い期間を選択してください。",
+      "requests_other": "{{displayCount}} 件のリクエスト"
+    }
   },
   "integrations": {
     "title": "連携",

@@ -5160,7 +5160,19 @@
     },
     "topProjects": "Proyectos principales",
     "topUsers": "Usuarios principales",
-    "unattributed": "Sin atribuir"
+    "unattributed": "Sin atribuir",
+    "benchmarkCharges": {
+      "title": "Cargos de benchmark",
+      "description": "Solicitudes de modelos ejecutadas por los grupos de benchmark de enrutamiento automático, agrupadas por grupo y modelo concreto.",
+      "pool": "Grupo",
+      "otherModels": "Otros modelos",
+      "emptyTitle": "No hay cargos de benchmark en este periodo.",
+      "emptyDescription": "Al iniciar un benchmark de grupo, sus solicitudes de modelos se añaden aquí.",
+      "truncated": "Hay más grupos con cargos en este periodo. Elige un rango de fechas más corto para verlos todos.",
+      "requests_one": "{{displayCount}} solicitud",
+      "requests_many": "{{displayCount}} solicitudes",
+      "requests_other": "{{displayCount}} solicitudes"
+    }
   },
   "integrations": {
     "title": "Integraciones",

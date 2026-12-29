@@ -5160,7 +5160,19 @@
     },
     "topProjects": "Najčešći projekti",
     "topUsers": "Najčešći korisnici",
-    "unattributed": "Nedodijeljeno"
+    "unattributed": "Nedodijeljeno",
+    "benchmarkCharges": {
+      "title": "Troškovi benchmarka",
+      "description": "Zahtjevi modela koje pokreću benchmark poolovi automatskog usmjeravanja, grupisani po poolu i konkretnom modelu.",
+      "pool": "Pool",
+      "otherModels": "Ostali modeli",
+      "emptyTitle": "Nema troškova benchmarka u ovom periodu.",
+      "emptyDescription": "Pokretanje benchmarka poola dodaje njegove zahtjeve modela ovdje.",
+      "truncated": "Više poolova ima troškove u ovom periodu. Odaberite kraći vremenski period da ih vidite sve.",
+      "requests_one": "{{displayCount}} zahtjev",
+      "requests_few": "{{displayCount}} zahtjeva",
+      "requests_other": "{{displayCount}} zahtjeva"
+    }
   },
   "integrations": {
     "title": "Integracije",

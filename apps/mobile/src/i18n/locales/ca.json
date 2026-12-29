@@ -5160,7 +5160,19 @@
     },
     "topProjects": "Projectes més usats",
     "topUsers": "Usuaris més actius",
-    "unattributed": "No atribuït"
+    "unattributed": "No atribuït",
+    "benchmarkCharges": {
+      "title": "Càrrecs de benchmark",
+      "description": "Sol·licituds de models executades pels grups de benchmark d'encaminament automàtic, agrupades per grup i model concret.",
+      "pool": "Grup",
+      "otherModels": "Altres models",
+      "emptyTitle": "Cap càrrec de benchmark en aquest període.",
+      "emptyDescription": "Iniciar un benchmark de grup afegeix aquí les sol·licituds dels seus models.",
+      "truncated": "Hi ha més grups amb càrrecs en aquest període. Tria un interval de dates més curt per veure'ls tots.",
+      "requests_one": "{{displayCount}} sol·licitud",
+      "requests_many": "{{displayCount}} sol·licituds",
+      "requests_other": "{{displayCount}} sol·licituds"
+    }
   },
   "integrations": {
     "title": "Integracions",

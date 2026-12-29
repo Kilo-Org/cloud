@@ -20,7 +20,14 @@ const ROW_FRAME_LINE_GAP_CLASS = 'gap-0.5';
 /** The one-step gap main draws between a placeholder's two lines. */
 const LINE_STEP_GAP_CLASS = 'gap-1';
 const SUBTITLE_BAR_CLASS = 'h-4 w-56 max-w-full rounded bg-muted-soft';
+/**
+ * The shorter second line a labelled metric row carries (for example a request
+ * count), so the title bar reads as the longer name above it.
+ */
+const SHORT_SUBTITLE_BAR_CLASS = 'h-4 w-24 max-w-full rounded bg-muted-soft';
 const SECOND_SUBTITLE_BAR_CLASS = 'h-4 w-32 max-w-full rounded bg-muted-soft';
+/** The trailing amount the loaded row paints at its end. */
+const TRAILING_VALUE_BAR_CLASS = 'h-4 w-14 shrink-0 rounded bg-muted-soft';
 const EYEBROW_BAR_CLASS = 'h-2 w-24 max-w-full rounded bg-muted-soft';
 const META_BAR_CLASS = 'h-3 w-20 shrink-0 rounded bg-muted-soft';
 /** The compact box a row's trailing icon control occupies, so the loaded row is no taller than its placeholder. */
@@ -59,10 +66,17 @@ type RowSkeletonProps = {
   /** Reserve the subtitle line under the title. */
   subtitle?: boolean;
   /**
+   * Reserve the shorter subtitle a metric row carries, keeping the title bar
+   * longer than the line beneath it.
+   */
+  shortSubtitle?: boolean;
+  /**
    * The number of text bars to reserve: `1` a title-only row, `2` title and
    * subtitle, `3` title and two subtitle lines. Defaults to `subtitle ? 2 : 1`.
    */
   lines?: 1 | 2 | 3;
+  /** Reserve a trailing value bar beside the text column, e.g. an amount. */
+  trailingValue?: boolean;
   /** Reserve the 48pt box of a trailing icon control (edit, delete, reorder). */
   trailingControl?: boolean;
   /** Reserve the switch a preference row ends in. */
@@ -106,7 +120,9 @@ type RowSkeletonProps = {
 export function RowSkeleton({
   tile = false,
   subtitle = false,
+  shortSubtitle = false,
   lines,
+  trailingValue = false,
   trailingControl = false,
   trailing,
   stack = false,
@@ -117,6 +133,7 @@ export function RowSkeleton({
 }: Readonly<RowSkeletonProps>) {
   const lineCount = lines ?? (subtitle ? 2 : 1);
   const lineGapClass = rowFrame ? ROW_FRAME_LINE_GAP_CLASS : LINE_STEP_GAP_CLASS;
+  const subtitleBarClass = shortSubtitle ? SHORT_SUBTITLE_BAR_CLASS : SUBTITLE_BAR_CLASS;
 
   if (variant === 'session') {
     return (
@@ -148,13 +165,14 @@ export function RowSkeleton({
             <View className="flex-1" />
           )}
           {trailing === 'switch' ? <SwitchPlaceholder /> : null}
+          {trailingValue ? <Skeleton className={TRAILING_VALUE_BAR_CLASS} /> : null}
           {trailingControl ? (
             <Skeleton className={cn(COMPACT_CONTROL_BOX_CLASS, TRAILING_CONTROL_CLASS)} />
           ) : null}
         </View>
         <View className={cn('min-w-0 w-full', lineGapClass)}>
           <Skeleton className={TITLE_BAR_CLASS} />
-          {lineCount > 1 ? <Skeleton className={SUBTITLE_BAR_CLASS} /> : null}
+          {lineCount > 1 ? <Skeleton className={subtitleBarClass} /> : null}
           {lineCount > 2 ? <Skeleton className={SECOND_SUBTITLE_BAR_CLASS} /> : null}
         </View>
       </View>
@@ -166,10 +184,11 @@ export function RowSkeleton({
       {tile ? <Skeleton className={cn(ROW_TILE_CLASS, 'bg-muted-soft')} /> : null}
       <View className={cn('min-w-0 flex-1', lineGapClass)}>
         <Skeleton className={TITLE_BAR_CLASS} />
-        {lineCount > 1 ? <Skeleton className={SUBTITLE_BAR_CLASS} /> : null}
+        {lineCount > 1 ? <Skeleton className={subtitleBarClass} /> : null}
         {lineCount > 2 ? <Skeleton className={SECOND_SUBTITLE_BAR_CLASS} /> : null}
       </View>
       {trailing === 'switch' ? <SwitchPlaceholder /> : null}
+      {trailingValue ? <Skeleton className={TRAILING_VALUE_BAR_CLASS} /> : null}
       {trailingControl ? (
         <Skeleton className={cn(COMPACT_CONTROL_BOX_CLASS, TRAILING_CONTROL_CLASS)} />
       ) : null}

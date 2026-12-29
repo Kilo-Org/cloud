@@ -5066,7 +5066,18 @@
     },
     "topProjects": "Pwojè ki pi itilize",
     "topUsers": "Itilizatè ki pi itilize",
-    "unattributed": "Pa atribiye"
+    "unattributed": "Pa atribiye",
+    "benchmarkCharges": {
+      "title": "Depans tès referans",
+      "description": "Demann modèl ki fèt pa gwoup tès referans woutaj otomatik, gwoupe pa gwoup ak modèl espesifik.",
+      "pool": "Gwoup",
+      "otherModels": "Lòt modèl",
+      "emptyTitle": "Pa gen depans tès referans nan peryòd sa a.",
+      "emptyDescription": "Lè w kòmanse yon tès referans pou gwoup la, li ajoute demann modèl li yo isit la.",
+      "truncated": "Gen plis gwoup ki gen depans nan peryòd sa a. Chwazi yon peryòd dat pi kout pou wè yo tout.",
+      "requests_one": "{{displayCount}} demann",
+      "requests_other": "{{displayCount}} demann"
+    }
   },
   "integrations": {
     "title": "Entegrasyon",

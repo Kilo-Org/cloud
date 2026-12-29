@@ -5066,7 +5066,18 @@
     },
     "topProjects": "Proxectos principais",
     "topUsers": "Usuarios principais",
-    "unattributed": "Sen asignar"
+    "unattributed": "Sen asignar",
+    "benchmarkCharges": {
+      "title": "Cargos de benchmark",
+      "description": "Solicitudes de modelos executadas polos conxuntos de benchmark de enrutamento automático, agrupadas por conxunto e modelo concreto.",
+      "pool": "Conxunto",
+      "otherModels": "Outros modelos",
+      "emptyTitle": "Non hai cargos de benchmark neste período.",
+      "emptyDescription": "Iniciar un benchmark dun conxunto engade as súas solicitudes de modelos aquí.",
+      "truncated": "Máis conxuntos teñen cargos neste período. Escolle un intervalo de datas máis curto para velos todos.",
+      "requests_one": "{{displayCount}} solicitude",
+      "requests_other": "{{displayCount}} solicitudes"
+    }
   },
   "integrations": {
     "title": "Integracións",

@@ -5066,7 +5066,18 @@
     },
     "topProjects": "Enimkasutatud projektid",
     "topUsers": "Enimkasutatud kasutajad",
-    "unattributed": "Omistamata"
+    "unattributed": "Omistamata",
+    "benchmarkCharges": {
+      "title": "Võrdlustestide kulud",
+      "description": "Automaatse marsruutimise võrdlustestide kogumite käivitatud mudelipäringud, rühmitatud kogumi ja konkreetse mudeli järgi.",
+      "pool": "Kogum",
+      "otherModels": "Muud mudelid",
+      "emptyTitle": "Sellel perioodil võrdlustestide kulusid pole.",
+      "emptyDescription": "Kogumi võrdlustesti käivitamine lisab selle mudelipäringud siia.",
+      "truncated": "Sellel perioodil on kulusid rohkemates kogumites. Nende kõigi vaatamiseks vali lühem ajavahemik.",
+      "requests_one": "{{displayCount}} päring",
+      "requests_other": "{{displayCount}} päringut"
+    }
   },
   "integrations": {
     "title": "Integratsioonid",

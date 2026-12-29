@@ -5066,7 +5066,18 @@
     },
     "topProjects": "Leggyakoribb projektek",
     "topUsers": "Leggyakoribb felhasználók",
-    "unattributed": "Nincs hozzárendelve"
+    "unattributed": "Nincs hozzárendelve",
+    "benchmarkCharges": {
+      "title": "Benchmarkköltségek",
+      "description": "Az automatikus útválasztású benchmarkkészletek által futtatott modellkérések, készlet és konkrét modell szerint csoportosítva.",
+      "pool": "Készlet",
+      "otherModels": "Egyéb modellek",
+      "emptyTitle": "Ebben az időszakban nincsenek benchmarkköltségek.",
+      "emptyDescription": "Egy készlet benchmarkjának indítása ide adja hozzá a modellkéréseit.",
+      "truncated": "További készleteknek vannak költségei ebben az időszakban. Válassz rövidebb időtartományt az összes megtekintéséhez.",
+      "requests_one": "{{displayCount}} kérés",
+      "requests_other": "{{displayCount}} kérés"
+    }
   },
   "integrations": {
     "title": "Integrációk",

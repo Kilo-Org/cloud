@@ -5442,7 +5442,22 @@
     },
     "topProjects": "Prif brosiectau",
     "topUsers": "Prif ddefnyddwyr",
-    "unattributed": "Heb ei briodoli"
+    "unattributed": "Heb ei briodoli",
+    "benchmarkCharges": {
+      "title": "Costau meincnodi",
+      "description": "Ceisiadau model a renir gan byllau meincnodi llwybro awtomatig, wedi'u grwpio yn ôl pwll a model penodol.",
+      "pool": "Pwll",
+      "otherModels": "Modelau eraill",
+      "emptyTitle": "Dim costau meincnodi yn y cyfnod hwn.",
+      "emptyDescription": "Mae dechrau meincnod pwll yn ychwanegu ei geisiadau model yma.",
+      "truncated": "Mae rhagor o byllau â chostau yn y cyfnod hwn. Dewiswch ystod dyddiadau byrrach i'w gweld i gyd.",
+      "requests_zero": "{{displayCount}} o geisiadau",
+      "requests_one": "{{displayCount}} cais",
+      "requests_two": "{{displayCount}} o geisiadau",
+      "requests_few": "{{displayCount}} o geisiadau",
+      "requests_many": "{{displayCount}} o geisiadau",
+      "requests_other": "{{displayCount}} o geisiadau"
+    }
   },
   "integrations": {
     "title": "Integreiddiadau",

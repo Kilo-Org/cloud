@@ -43,6 +43,18 @@ export function formatUsageCostPrecise(value: number, locale: string): string {
 }
 
 /**
+ * A benchmark charge with adaptive precision: web formats this view with a
+ * two-digit minimum and up to six digits, so routine totals stay compact while
+ * the sub-cent amounts benchmark requests often produce remain visible.
+ */
+export function formatBenchmarkCost(microdollars: number, locale: string): string {
+  return formatPrefixedUsd(fromMicrodollars(microdollars), locale, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 6,
+  });
+}
+
+/**
  * Turns a dimension key into a label. The warehouse stores slug-ish feature and
  * mode names (`code-review`, `smoke_mode`), and web's dashboard title-cases them
  * for display. Casing follows the reader's language: a Turkish `i` upper-cases

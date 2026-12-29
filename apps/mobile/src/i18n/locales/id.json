@@ -4982,7 +4982,17 @@
     },
     "topProjects": "Proyek teratas",
     "topUsers": "Pengguna teratas",
-    "unattributed": "Belum ditetapkan"
+    "unattributed": "Belum ditetapkan",
+    "benchmarkCharges": {
+      "title": "Biaya benchmark",
+      "description": "Permintaan model yang dijalankan oleh pool benchmark perutean otomatis, dikelompokkan berdasarkan pool dan model tertentu.",
+      "pool": "Pool",
+      "otherModels": "Model lainnya",
+      "emptyTitle": "Tidak ada biaya benchmark pada periode ini.",
+      "emptyDescription": "Memulai benchmark pool akan menambahkan permintaan modelnya di sini.",
+      "truncated": "Masih ada pool lain yang memiliki biaya pada periode ini. Pilih rentang tanggal yang lebih pendek untuk melihat semuanya.",
+      "requests_other": "{{displayCount}} permintaan"
+    }
   },
   "integrations": {
     "title": "Integrasi",

@@ -48,12 +48,13 @@ type GitLabRuntimeTokenDependencies = {
 export type GitLabProjectIdCacheOptions = {
   maxEntries?: number;
   ttlMs?: number;
+  negativeTtlMs?: number;
   now?: () => number;
 };
 
 export type GitLabProjectIdCache = {
-  get(key: string): number | undefined;
-  set(key: string, value: number, integrationId: string): void;
+  get(key: string): number | null | undefined;
+  set(key: string, value: number | null, integrationId: string): void;
   invalidateIntegration(integrationId: string): void;
   clear(): void;
   size(): number;
@@ -61,12 +62,13 @@ export type GitLabProjectIdCache = {
 
 type GitLabProjectIdCacheEntry = {
   integrationId: string;
-  value: number;
+  value: number | null;
   expiresAt: number;
 };
 
 export const DEFAULT_GITLAB_PROJECT_ID_CACHE_MAX_ENTRIES = 1000;
 export const DEFAULT_GITLAB_PROJECT_ID_CACHE_TTL_MS = 60_000;
+export const DEFAULT_GITLAB_PROJECT_ID_NEGATIVE_CACHE_TTL_MS = 10_000;
 export const DEFAULT_GITLAB_PROJECT_LOOKUP_TIMEOUT_MS = 10_000;
 
 export function createGitLabProjectIdCache(
@@ -74,6 +76,7 @@ export function createGitLabProjectIdCache(
 ): GitLabProjectIdCache {
   const maxEntries = options.maxEntries ?? DEFAULT_GITLAB_PROJECT_ID_CACHE_MAX_ENTRIES;
   const ttlMs = options.ttlMs ?? DEFAULT_GITLAB_PROJECT_ID_CACHE_TTL_MS;
+  const negativeTtlMs = options.negativeTtlMs ?? DEFAULT_GITLAB_PROJECT_ID_NEGATIVE_CACHE_TTL_MS;
   const now = options.now ?? Date.now;
   const entries = new Map<string, GitLabProjectIdCacheEntry>();
 
@@ -91,13 +94,19 @@ export function createGitLabProjectIdCache(
       return entry.value;
     },
     set(key, value, integrationId) {
-      if (!Number.isInteger(value) || value <= 0) return;
+      let expiresInMs = ttlMs;
+      if (value === null) {
+        if (negativeTtlMs <= 0) return;
+        expiresInMs = negativeTtlMs;
+      } else if (!Number.isInteger(value) || value <= 0) {
+        return;
+      }
       if (entries.has(key)) entries.delete(key);
       if (entries.size >= maxEntries) {
         const oldestKey = entries.keys().next().value;
         if (oldestKey !== undefined) entries.delete(oldestKey);
       }
-      entries.set(key, { integrationId, value, expiresAt: now() + ttlMs });
+      entries.set(key, { integrationId, value, expiresAt: now() + expiresInMs });
     },
     invalidateIntegration(integrationId) {
       for (const [key, entry] of entries) {
@@ -227,13 +236,18 @@ async function lookupGitLabProjectId(
     );
     if (!response.ok) {
       await cancelUnreadBody(response);
+      cache.set(key, null, match.integrationId);
       return null;
     }
     const projectId = await readBoundedProjectIdentity(response);
-    if (projectId === null) return null;
+    if (projectId === null) {
+      cache.set(key, null, match.integrationId);
+      return null;
+    }
     cache.set(key, projectId, match.integrationId);
     return projectId;
   } catch {
+    cache.set(key, null, match.integrationId);
     return null;
   }
 }

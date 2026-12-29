@@ -195,51 +195,119 @@ describe('resolveGitLabRuntimeToken GitLab project-ID caching', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('fails closed on lookup timeout or error without caching the failure', async () => {
+  it('caches lookup timeout or error within negativeTtlMs and retries after expiry', async () => {
+    let now = 0;
+    const cache = createGitLabProjectIdCache({ now: () => now, negativeTtlMs: 1000 });
     const fetchMock = vi
       .fn()
       .mockRejectedValueOnce(Object.assign(new Error('timed out'), { name: 'TimeoutError' }))
       .mockResolvedValueOnce(projectIdentityResponse(4242));
     vi.stubGlobal('fetch', fetchMock);
-    const { dependencies } = createCodeReviewDependencies();
+    const { dependencies } = createCodeReviewDependencies({ projectIdCache: cache });
+    const params = { userId: 'user-1', repositoryUrl, createdOnPlatform: 'code-review' };
 
-    await expect(
-      resolveGitLabRuntimeToken(
-        { userId: 'user-1', repositoryUrl, createdOnPlatform: 'code-review' },
-        dependencies
-      )
-    ).resolves.toEqual({ success: false, reason: 'project_lookup_failed' });
+    await expect(resolveGitLabRuntimeToken(params, dependencies)).resolves.toEqual({
+      success: false,
+      reason: 'project_lookup_failed',
+    });
+    await expect(resolveGitLabRuntimeToken(params, dependencies)).resolves.toEqual({
+      success: false,
+      reason: 'project_lookup_failed',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    await expect(
-      resolveGitLabRuntimeToken(
-        { userId: 'user-1', repositoryUrl, createdOnPlatform: 'code-review' },
-        dependencies
-      )
-    ).resolves.toMatchObject({ success: true, source: { type: 'project', projectId: 4242 } });
+    now = 1000;
+    await expect(resolveGitLabRuntimeToken(params, dependencies)).resolves.toMatchObject({
+      success: true,
+      source: { type: 'project', projectId: 4242 },
+    });
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it('does not cache non-positive or failed lookup results', async () => {
+  it('caches non-OK and invalid project identity responses and recovers after expiry', async () => {
+    let now = 0;
+    const cache = createGitLabProjectIdCache({ now: () => now, negativeTtlMs: 1000 });
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(projectIdentityResponse(0))
       .mockResolvedValueOnce(projectIdentityResponse(4242));
     vi.stubGlobal('fetch', fetchMock);
-    const { dependencies } = createCodeReviewDependencies();
+    const { dependencies } = createCodeReviewDependencies({ projectIdCache: cache });
+    const params = { userId: 'user-1', repositoryUrl, createdOnPlatform: 'code-review' };
 
-    await expect(
-      resolveGitLabRuntimeToken(
-        { userId: 'user-1', repositoryUrl, createdOnPlatform: 'code-review' },
-        dependencies
-      )
-    ).resolves.toEqual({ success: false, reason: 'project_lookup_failed' });
-    await expect(
-      resolveGitLabRuntimeToken(
-        { userId: 'user-1', repositoryUrl, createdOnPlatform: 'code-review' },
-        dependencies
-      )
-    ).resolves.toMatchObject({ success: true, source: { type: 'project', projectId: 4242 } });
+    await expect(resolveGitLabRuntimeToken(params, dependencies)).resolves.toEqual({
+      success: false,
+      reason: 'project_lookup_failed',
+    });
+    await expect(resolveGitLabRuntimeToken(params, dependencies)).resolves.toEqual({
+      success: false,
+      reason: 'project_lookup_failed',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    now = 1000;
+    await expect(resolveGitLabRuntimeToken(params, dependencies)).resolves.toEqual({
+      success: false,
+      reason: 'project_lookup_failed',
+    });
+    await expect(resolveGitLabRuntimeToken(params, dependencies)).resolves.toEqual({
+      success: false,
+      reason: 'project_lookup_failed',
+    });
     expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    now = 2000;
+    await expect(resolveGitLabRuntimeToken(params, dependencies)).resolves.toMatchObject({
+      success: true,
+      source: { type: 'project', projectId: 4242 },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('clears negative cache entries when the integration is invalidated', async () => {
+    const cache = createGitLabProjectIdCache({ negativeTtlMs: 60_000 });
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 404 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { dependencies } = createCodeReviewDependencies({ projectIdCache: cache });
+    const params = { userId: 'user-1', repositoryUrl, createdOnPlatform: 'code-review' };
+
+    await expect(resolveGitLabRuntimeToken(params, dependencies)).resolves.toEqual({
+      success: false,
+      reason: 'project_lookup_failed',
+    });
+    await expect(resolveGitLabRuntimeToken(params, dependencies)).resolves.toEqual({
+      success: false,
+      reason: 'project_lookup_failed',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    cache.invalidateIntegration(integrationId);
+    expect(cache.size()).toBe(0);
+    await expect(resolveGitLabRuntimeToken(params, dependencies)).resolves.toEqual({
+      success: false,
+      reason: 'project_lookup_failed',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('disables negative caching when negativeTtlMs is zero', async () => {
+    const cache = createGitLabProjectIdCache({ negativeTtlMs: 0 });
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 404 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { dependencies } = createCodeReviewDependencies({ projectIdCache: cache });
+    const params = { userId: 'user-1', repositoryUrl, createdOnPlatform: 'code-review' };
+
+    await expect(resolveGitLabRuntimeToken(params, dependencies)).resolves.toEqual({
+      success: false,
+      reason: 'project_lookup_failed',
+    });
+    await expect(resolveGitLabRuntimeToken(params, dependencies)).resolves.toEqual({
+      success: false,
+      reason: 'project_lookup_failed',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(cache.size()).toBe(0);
   });
 
   it('isolates cache entries by credential version', async () => {
@@ -326,18 +394,52 @@ describe('resolveGitLabRuntimeToken GitLab project-ID caching', () => {
     expect(cache.get('c')).toBe(3);
     cache.set('d', 0, 'i1');
     cache.set('e', -5, 'i1');
+    cache.set('f', 1.5, 'i1');
     expect(cache.size()).toBe(2);
   });
 
-  it('invalidates entries by integration and clears all entries', () => {
+  it('bounds negative entries in the shared LRU cache with their own TTL', () => {
+    let now = 0;
+    const cache = createGitLabProjectIdCache({
+      maxEntries: 2,
+      ttlMs: 5000,
+      negativeTtlMs: 1000,
+      now: () => now,
+    });
+    cache.set('a', null, 'i1');
+    cache.set('b', 1, 'i1');
+    now = 500;
+    expect(cache.get('a')).toBeNull();
+    cache.set('c', null, 'i1');
+    expect(cache.get('b')).toBeUndefined();
+    expect(cache.size()).toBe(2);
+    now = 1000;
+    expect(cache.get('a')).toBeUndefined();
+    expect(cache.get('c')).toBeNull();
+    expect(cache.get('b')).toBeUndefined();
+    now = 1500;
+    expect(cache.get('c')).toBeUndefined();
+  });
+
+  it('skips negative entries when negativeTtlMs is not positive', () => {
+    const cache = createGitLabProjectIdCache({ negativeTtlMs: -1 });
+    cache.set('a', null, 'i1');
+    expect(cache.size()).toBe(0);
+    expect(cache.get('a')).toBeUndefined();
+  });
+
+  it('invalidates positive and negative entries by integration and clears all entries', () => {
     const cache = createGitLabProjectIdCache();
     cache.set('a', 1, 'i1');
-    cache.set('b', 2, 'i2');
+    cache.set('b', null, 'i1');
+    cache.set('c', null, 'i2');
     cache.invalidateIntegration('i1');
     expect(cache.get('a')).toBeUndefined();
-    expect(cache.get('b')).toBe(2);
+    expect(cache.get('b')).toBeUndefined();
+    expect(cache.get('c')).toBeNull();
     cache.clear();
     expect(cache.size()).toBe(0);
+    expect(cache.get('c')).toBeUndefined();
   });
 
   it('invalidates cached project IDs when project candidates disappear', async () => {

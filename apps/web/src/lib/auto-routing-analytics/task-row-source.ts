@@ -49,7 +49,10 @@ const ROUTING_COLUMNS = sql.raw(
       if (LIVE_TEXT_COLUMN_NAMES.includes(column)) return `NULL::text AS ${column}`;
       return `r.${column}`;
     }),
-    ...AUTO_ROUTING_TASK_DIMENSIONS.map(column => `r.${column}`),
+    // Mask both codes before filtering or grouping. Keep the row and its alias ID.
+    ...AUTO_ROUTING_TASK_DIMENSIONS.map(
+      column => `CASE WHEN blank_alias.auto_model_id IS NULL THEN r.${column} END AS ${column}`
+    ),
   ].join(', ')
 );
 
@@ -192,7 +195,12 @@ function taskSegmentSql(
   return sql`${withUnknownTasks(general)}
     UNION ALL
     SELECT u.*
-    FROM (SELECT ${ROUTING_COLUMNS} FROM ${auto_routing_usage_hourly} r) u
+    FROM (
+      SELECT ${ROUTING_COLUMNS}
+      FROM ${auto_routing_usage_hourly} r
+      LEFT JOIN auto_model blank_alias
+        ON blank_alias.auto_model_id = r.auto_model_id AND btrim(blank_alias.auto_model) = ''
+    ) u
     WHERE u.hour >= ${segment.start}::timestamptz
       AND u.hour < ${segment.end}::timestamptz
       AND ${sql.join([...conditions, compatible, ...filters.routing], sql` AND `)}`;

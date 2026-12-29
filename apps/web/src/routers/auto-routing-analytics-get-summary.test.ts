@@ -20,15 +20,18 @@ import {
   usage_hourly_hours,
 } from '@kilocode/db/schema';
 import { SOFT_DELETED_BLOCK_REASON_PREFIX } from '@kilocode/db/user-soft-delete-reasons';
-import { TASK_TYPE_CODES } from '@kilocode/usage-contracts';
+import { SUBTASK_TYPE_CODES, TASK_TYPE_CODES } from '@kilocode/usage-contracts';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { taskRowSource } from '@/lib/auto-routing-analytics/task-row-source';
+import { loadUsageSelectionSql } from '@/lib/auto-routing-analytics/usage-selection';
 import { demoOrganizationSettings } from '@/lib/organizations/sales-demo-settings';
 import { rebuildAutoRoutingUsageHour } from '@/lib/auto-routing-usage-hourly-rollup';
 import { clearUsageCoverageCacheForTest } from '@/lib/usage-analytics/coverage';
 import { ROUTING_CLASSIFIER_MODEL } from '@/lib/usage-analytics/auto-routing-usage-cohort';
+import { loadManualNonChatModelIds } from '@/lib/usage-analytics/manual-selection-catalog';
 import { rebuildUsageDailyDay } from '@/lib/usage-daily-rollup';
 import { rebuildUsageHourlyHour } from '@/lib/usage-hourly-rollup';
 import {
@@ -40,6 +43,7 @@ import {
 } from '@/tests/helpers/usage-hourly.helper';
 import { autoRoutingAnalyticsRouter } from './auto-routing-analytics-router';
 import type {
+  AutoRoutingFilters,
   AutoRoutingSummaryOutput,
   UsageSelectionBreakdown,
 } from './auto-routing-analytics-schemas';
@@ -49,6 +53,10 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/utils.server'),
   errorExceptInTest: jest.fn(),
   logExceptInTest: jest.fn(),
+}));
+
+jest.mock('@/lib/usage-analytics/manual-selection-catalog', () => ({
+  loadManualNonChatModelIds: jest.fn(),
 }));
 
 const createCaller = createCallerFactory(autoRoutingAnalyticsRouter);
@@ -61,11 +69,12 @@ const NOW = '2026-12-15T12:30:00.000Z';
 const BUILT_FROM = '2026-10-01T00:00:00.000Z';
 const BUILT_UNTIL = '2026-12-15T12:00:00.000Z';
 const CURRENT_HOUR_END = '2026-12-15T13:00:00.000Z';
+const NON_CHAT_MODELS = ['acme/embed', 'acme/transcribe', 'acme/evaluate'];
 
-const HOUR_10 = '2026-11-10T10:00:00.000Z';
+const HOUR_10 = '2026-11-24T10:00:00.000Z';
 const baseInput = {
-  startDate: '2026-11-10T00:00:00.000Z',
-  endDate: '2026-11-11T00:00:00.000Z',
+  startDate: '2026-11-24T00:00:00.000Z',
+  endDate: '2026-11-25T00:00:00.000Z',
   granularity: 'day' as const,
 };
 
@@ -130,9 +139,15 @@ async function expectReconciles(input: Record<string, unknown>, as: TestUser = u
   return summary;
 }
 
-/** Usage of `user` in the personal scope at 10:00 on Nov 10, in both rollups when routed. */
+/** Personal usage in the first covered day, in both rollups when routed. */
 async function rollupUsage(overrides: Partial<RoutingUsageHourlyFixture> = {}) {
-  const fixture = { hour: HOUR_10, userNumericId: numericId(user), ...overrides };
+  const fixture = {
+    hour: HOUR_10,
+    userNumericId: numericId(user),
+    requestedModel: overrides.model,
+    requestCount: 1,
+    ...overrides,
+  };
   await insertUsageHourly(fixture);
   if (fixture.autoModel != null || fixture.model === ROUTING_CLASSIFIER_MODEL) {
     await insertRoutingUsageHourly({ taskType: TASK_TYPE_CODES.implementation, ...fixture });
@@ -157,6 +172,7 @@ function queriesRun(): number {
 
 beforeEach(async () => {
   await cleanupDbForTest();
+  jest.mocked(loadManualNonChatModelIds).mockReset().mockResolvedValue(NON_CHAT_MODELS);
   jest.spyOn(console, 'log').mockImplementation(() => undefined);
   jest.spyOn(Date, 'now').mockReturnValue(Date.parse(NOW));
   clearUsageCoverageCacheForTest();
@@ -334,6 +350,7 @@ describe('scopes and access', () => {
       hour: HOUR_10,
       userNumericId: testUser ? numericId(testUser) : null,
       organizationNumericId: organization?.organization_numeric_id ?? null,
+      requestedModel: 'acme/direct',
       autoModel,
       requestCount,
     };
@@ -452,7 +469,7 @@ describe('scopes and access', () => {
       .update(kilocode_users)
       .set({
         google_user_email: `deleted+${other.id}@deleted.invalid`,
-        blocked_reason: `${SOFT_DELETED_BLOCK_REASON_PREFIX}2026-11-12T00:00:00.000Z`,
+        blocked_reason: `${SOFT_DELETED_BLOCK_REASON_PREFIX}2026-11-26T00:00:00.000Z`,
       })
       .where(eq(kilocode_users.id, other.id));
     const input = { organizationId: orgA.id, viewAs: 'org-wide' };
@@ -503,6 +520,7 @@ describe('scopes and access', () => {
       code: 'UNAUTHORIZED',
     });
     expect(queriesRun()).toBe(0);
+    expect(loadManualNonChatModelIds).not.toHaveBeenCalled();
   });
 
   test('rejects another user in the personal scope and in the self view', async () => {
@@ -543,6 +561,7 @@ type RawUsage = {
   userId?: string;
   organizationId?: string | null;
   model?: string;
+  requestedModel?: string;
   autoModel?: string | null;
   apiKind?: (typeof api_kind.$inferInsert)['api_kind'];
   hasError?: boolean;
@@ -575,7 +594,7 @@ async function insertRawUsage(raw: RawUsage): Promise<void> {
     created_at: raw.createdAt,
     provider: 'gateway-a',
     model,
-    requested_model: model,
+    requested_model: raw.requestedModel ?? model,
     inference_provider: 'infra-1',
     has_error: raw.hasError ?? false,
   });
@@ -588,7 +607,8 @@ async function insertRawUsage(raw: RawUsage): Promise<void> {
     is_free: false,
     cancelled: false,
     market_cost: raw.marketCost ?? null,
-    task_type: raw.autoModel ? TASK_TYPE_CODES.implementation : undefined,
+    // Store a real code even for a blank alias so the reader must mask it.
+    task_type: raw.autoModel != null ? TASK_TYPE_CODES.implementation : undefined,
   });
 }
 
@@ -606,6 +626,250 @@ async function buildHour(hour: string) {
   await rebuildUsageHourlyHour(hour, { db });
   await rebuildAutoRoutingUsageHour(hour, { db });
 }
+
+test('splits five requests by estimated Manual usage', async () => {
+  const createdAt = BUILT_UNTIL;
+  const chat = { createdAt, apiKind: 'chat_completions' } as const;
+  await insertRawUsage({ ...chat, cost: 100, marketCost: 120 });
+  await insertRawUsage({ ...chat, cost: 50, marketCost: 60, hasError: true });
+  await insertRawUsage({ createdAt, requestedModel: 'acme/embed', cost: 30, marketCost: 35 });
+  await insertRawUsage({
+    createdAt,
+    requestedModel: 'acme/alpha',
+    model: 'acme/transcribe',
+    cost: 20,
+    marketCost: 20,
+  });
+  await insertRawUsage({
+    createdAt,
+    model: 'acme/evaluate',
+    hasError: true,
+    cost: 10,
+    marketCost: 10,
+  });
+
+  const hour = { startDate: createdAt, endDate: CURRENT_HOUR_END, granularity: 'hour' };
+  async function checkTotals(input: typeof hour) {
+    for (const [costSource, manual, unknown, total] of [
+      ['cost', 150, 60, 210],
+      ['market', 180, 65, 245],
+    ] as const) {
+      const summary = await expectReconciles({ ...input, costSource });
+      expect(splitOf(summary)).toEqual({
+        auto: EMPTY_BUCKET,
+        manual: [2, manual, 1],
+        unknown: [3, unknown, 1],
+        classifier: EMPTY_BUCKET,
+      });
+      expect(summary).toMatchObject({ requestCount: 5, errorCount: 2, costMicrodollars: total });
+      expect(usersOf(summary)).toEqual([0, 1, 1, 1]);
+    }
+  }
+
+  await checkTotals(hour);
+  await rebuildUsageHourlyHour(createdAt, { db });
+  clearUsageCoverageCacheForTest();
+  await checkTotals(hour);
+
+  // Complete the same UTC day and remove the hourly rows to prove the daily read.
+  const endDate = '2026-12-16T00:00:00.000Z';
+  jest.mocked(Date.now).mockReturnValue(Date.parse(endDate));
+  await recordUsageHours(CURRENT_HOUR_END, endDate);
+  await rebuildUsageDailyDay('2026-12-15', { db });
+  clearUsageCoverageCacheForTest();
+  await db.execute(sql`DELETE FROM usage_hourly`);
+  await checkTotals({ startDate: '2026-12-15T00:00:00.000Z', endDate, granularity: 'day' });
+});
+
+test.each([
+  { source: 'live', firstHour: BUILT_UNTIL, alias: '' },
+  { source: 'mixed', firstHour: '2026-12-15T11:00:00.000Z', alias: '   ' },
+])('counts blank and absent aliases in $source and stored rows', async ({ firstHour, alias }) => {
+  await insertRawUsage({ createdAt: firstHour, autoModel: alias, model: 'acme/first', cost: 100 });
+  await insertRawUsage({ createdAt: BUILT_UNTIL, model: 'acme/second', cost: 50 });
+  if (firstHour !== BUILT_UNTIL) await rebuildUsageHourlyHour(firstHour, { db });
+
+  const input = { startDate: firstHour, endDate: CURRENT_HOUR_END, granularity: 'hour' };
+  async function checkSplit() {
+    const summary = await expectReconciles(input);
+    expect(splitOf(summary).manual).toEqual([2, 150, 0]);
+    expect(summary.requestCount).toBe(2);
+    expect(usersOf(summary)).toEqual([0, 1, 0, 1]);
+    const filtered = await expectReconciles({ ...input, models: ['acme/first'] });
+    expect(splitOf(filtered).manual).toEqual([1, 100, 0]);
+    expect(filtered.requestCount).toBe(1);
+  }
+
+  await checkSplit();
+  await rebuildUsageHourlyHour(BUILT_UNTIL, { db });
+  clearUsageCoverageCacheForTest();
+  await checkSplit();
+  // Verification must not change the general Summary, including its model filter.
+  await expect(rebuildAutoRoutingUsageHour(firstHour, { db })).resolves.toBe(1);
+  const [marker] = await db.select().from(auto_routing_usage_hourly_hours);
+  expect(marker.general_usage_matches).toBe(true);
+  await checkSplit();
+});
+
+test('task filters read the verified blank alias and the general complement once', async () => {
+  await insertRawUsage({ createdAt: HOUR_10, autoModel: '', model: 'acme/first', cost: 100 });
+  await insertRawUsage({ createdAt: HOUR_10, model: 'acme/second', cost: 50 });
+  await rebuildUsageHourlyHour(HOUR_10, { db });
+
+  // Group only by model so the task filter itself must select the task reader.
+  const table = async (taskTypes: ('implementation' | 'unknown')[], models?: string[]) => {
+    const { rows } = await callerFor().getTable({
+      ...baseInput,
+      groupBy: ['model'],
+      taskTypes,
+      models,
+    });
+    return rows.map(row => [row.dimensions.model, row.requestCount, row.costMicrodollars]);
+  };
+  const first = ['acme/first', 1, 100];
+  const second = ['acme/second', 1, 50];
+  expect(await table(['implementation'])).toEqual([]);
+  expect(await table(['unknown'])).toEqual([first, second]);
+  await expect(rebuildAutoRoutingUsageHour(HOUR_10, { db })).resolves.toBe(1);
+  expect(await table(['implementation'])).toEqual([]);
+  expect(await table(['unknown'])).toEqual([first, second]);
+  expect(await table(['implementation', 'unknown'])).toEqual([first, second]);
+  expect(await table(['implementation', 'unknown'], ['acme/first'])).toEqual([first]);
+
+  // getTable has no selection buckets. Exercise the shared CASE on the same
+  // verified source separately. Masking the task code must not change Manual.
+  const source = taskRowSource({ taskTypes: ['implementation', 'unknown'] })(
+    {
+      rollup: [{ table: 'usage_hourly', start: baseInput.startDate, end: baseInput.endDate }],
+      live: null,
+    },
+    () => [sql`u.user_numeric_id = ${numericId(user)}`, sql`u.organization_numeric_id IS NULL`]
+  );
+  const selection = await loadUsageSelectionSql({ isSalesDemo: false });
+  const result = await db.execute(sql`
+    SELECT u.task_type, ${selection} AS selection, u.request_count::int AS requests,
+      u.cost_microdollars::int AS cost
+    FROM ${source.from}
+    ORDER BY u.cost_microdollars DESC
+  `);
+  expect(result.rows).toEqual([
+    { task_type: null, selection: 'manual', requests: 1, cost: 100 },
+    { task_type: null, selection: 'manual', requests: 1, cost: 50 },
+  ]);
+
+  await db
+    .delete(auto_routing_usage_hourly_hours)
+    .where(eq(auto_routing_usage_hourly_hours.hour, HOUR_10));
+  expect(await table(['implementation'])).toEqual([]);
+  expect(await table(['unknown'])).toEqual([first, second]);
+});
+
+test('verified blank aliases keep both labels unknown, including classifier charges', async () => {
+  const labels = {
+    taskType: TASK_TYPE_CODES.implementation,
+    subtaskType: SUBTASK_TYPE_CODES.feature_development,
+  };
+  await rollupUsage({ ...labels, autoModel: '', model: 'acme/first', cost: 100 });
+  await rollupUsage({ ...labels, autoModel: '   ', model: 'acme/second', cost: 50 });
+  await rollupUsage({ ...labels, autoModel: '   ', model: ROUTING_CLASSIFIER_MODEL, cost: 25 });
+  await rollupUsage({
+    ...labels,
+    autoModel: 'kilo-auto/efficient',
+    model: 'acme/third',
+    cost: 200,
+  });
+  await recordRoutingHourComparison(HOUR_10, 4);
+
+  const table = async (filters: Partial<AutoRoutingFilters> = {}) => {
+    const { rows } = await callerFor().getTable({
+      ...baseInput,
+      ...filters,
+      groupBy: ['taskType', 'subtaskType'],
+    });
+    return rows
+      .sort((a, b) => b.costMicrodollars - a.costMicrodollars)
+      .map(({ dimensions, requestCount, costMicrodollars }) => [
+        dimensions.taskType,
+        dimensions.subtaskType,
+        requestCount,
+        costMicrodollars,
+      ]);
+  };
+  const routed = ['implementation', 'feature_development', 1, 200];
+  const blank = ['unknown', 'unknown', 3, 175];
+  expect(await table()).toEqual([routed, blank]);
+  expect(await table({ autoModels: ['kilo-auto/efficient'] })).toEqual([routed]);
+  expect(await table({ taskTypes: ['unknown'] })).toEqual([blank]);
+  expect(await table({ subtaskTypes: ['unknown'] })).toEqual([blank]);
+  expect(await table({ excludedTaskTypes: ['unknown'] })).toEqual([routed]);
+  expect(await table({ excludedSubtaskTypes: ['unknown'] })).toEqual([routed]);
+  expect(await table({ taskTypes: ['implementation'] })).toEqual([routed]);
+  expect(await table({ subtaskTypes: ['feature_development'] })).toEqual([routed]);
+  expect(await table({ excludedTaskTypes: ['implementation'] })).toEqual([blank]);
+  expect(await table({ excludedSubtaskTypes: ['feature_development'] })).toEqual([blank]);
+  const summary = await expectReconciles({});
+  expect(splitOf(summary)).toEqual({
+    auto: [1, 200, 0],
+    manual: [2, 150, 0],
+    classifier: [1, 25, 0],
+    unknown: EMPTY_BUCKET,
+  });
+});
+
+test('preserves Auto precedence and counts the historical Edit false positive', async () => {
+  const mine = await createTestOrganization('Covered', user.id, 0);
+  const outside = await createTestOrganization('Outside', other.id, 0);
+  const call = { createdAt: HOUR_10, organizationId: mine.id, cost: 1 };
+  const autoModel = 'kilo-auto/efficient';
+  await insertRawUsage({ ...call, autoModel, model: ROUTING_CLASSIFIER_MODEL });
+  await insertRawUsage({ ...call, autoModel, model: 'acme/embed', cost: 2 });
+  await insertRawUsage({ ...call, autoModel: 'unrecognized', cost: 4 });
+  await insertRawUsage({ ...call, model: 'acme/unlisted', apiKind: 'fim_completions', cost: 8 });
+  await insertRawUsage({ ...call, model: 'acme/unlisted', apiKind: 'edit_completions', cost: 16 });
+  await insertRawUsage({ ...call, organizationId: outside.id, userId: other.id, cost: 32 });
+  await buildHour(HOUR_10);
+
+  const summary = await expectReconciles({ organizationId: mine.id, viewAs: 'org-wide' });
+  expect(summary.requestCount).toBe(5);
+  expect(splitOf(summary)).toEqual({
+    classifier: [1, 1, 0],
+    auto: [1, 2, 0],
+    unknown: [1, 4, 0],
+    manual: [2, 24, 0],
+  });
+  await expect(summaryOf({ organizationId: outside.id, viewAs: 'org-wide' })).rejects.toMatchObject(
+    { code: 'UNAUTHORIZED' }
+  );
+});
+
+test('only estimates Manual from the first full covered UTC day', async () => {
+  const startDate = '2026-11-23T23:00:00.000Z';
+  await rollupUsage({ hour: startDate, model: 'acme/unlisted', cost: 20 });
+  await rollupUsage({ hour: baseInput.startDate, model: 'acme/unlisted', cost: 30 });
+  const before = await expectReconciles({ startDate, endDate: baseInput.startDate });
+  expect(splitOf(before).manual).toEqual(EMPTY_BUCKET);
+  expect(splitOf(before).unknown).toEqual([1, 20, 0]);
+  const both = await expectReconciles({ startDate });
+  expect(splitOf(both).manual).toEqual([1, 30, 0]);
+  expect(splitOf(both).unknown).toEqual([1, 20, 0]);
+});
+
+test('moves only Manual candidates to unknown until the inventory recovers', async () => {
+  await rollupUsage({ model: 'acme/unlisted', cost: 100 });
+  await rollupUsage({ model: ROUTING_CLASSIFIER_MODEL, cost: 1 });
+  await rollupUsage({ autoModel: 'kilo-auto/efficient', model: 'acme/alpha', cost: 2 });
+  const available = await expectReconciles({});
+  expect(splitOf(available).manual).toEqual([1, 100, 0]);
+  jest.mocked(loadManualNonChatModelIds).mockResolvedValueOnce(null);
+  const unavailable = await expectReconciles({});
+  expect(splitOf(unavailable)).toEqual({
+    classifier: [1, 1, 0],
+    auto: [1, 2, 0],
+    manual: EMPTY_BUCKET,
+    unknown: [1, 100, 0],
+  });
+  expect(await expectReconciles({})).toEqual(available);
+});
 
 describe('row sources', () => {
   const builtHour = '2026-12-15T10:00:00.000Z';
@@ -660,7 +924,7 @@ describe('row sources', () => {
     });
   });
 
-  test('gives the same split whether the hour reads the routing rollup or the general one', async () => {
+  test('keeps the general Summary unchanged when a routing marker is removed', async () => {
     const input = {
       startDate: builtHour,
       endDate: '2026-12-15T11:00:00.000Z',
@@ -668,12 +932,12 @@ describe('row sources', () => {
     };
     const markers = await db.select().from(auto_routing_usage_hourly_hours);
     expect(markers.map(marker => marker.general_usage_matches)).toEqual([true]);
-    const labelled = await summaryOf(input);
+    const before = await summaryOf(input);
     await db
       .delete(auto_routing_usage_hourly_hours)
       .where(eq(auto_routing_usage_hourly_hours.hour, builtHour));
-    const unlabelled = await expectReconciles(input);
-    expect(splitOf(unlabelled)).toEqual(splitOf(labelled));
+    const after = await expectReconciles(input);
+    expect(splitOf(after)).toEqual(splitOf(before));
   });
 
   test('reconciles with the Usage summary when it reads a complete day from usage_daily', async () => {
@@ -731,7 +995,7 @@ describe('row sources', () => {
     const third = await insertTestUser();
     const teamCall = (call: Omit<RawUsage, 'organizationId'>) =>
       insertRawUsage({ ...call, organizationId: team.id });
-    // `user` is Auto in the routing rollup and again live, `other` manual in
+    // `user` is Auto in the general rollup and again live, `other` manual in
     // the general rollup, and `third` Auto and manual live. So two Auto and
     // two manual users, with `third` in both.
     await teamCall({ createdAt: builtCall, autoModel: 'kilo-auto/frontier', cost: 1 });
@@ -761,7 +1025,7 @@ describe('row sources', () => {
     expect(summary.usageSelection.classifier).not.toHaveProperty('distinctUsers');
   });
 
-  test('counts users whose only usage is embeddings or audio transcriptions', async () => {
+  test('counts non-chat users in unknown or their recognized Auto bucket', async () => {
     const team = await createTestOrganization('Embeddings and audio', user.id, 0);
     const third = await insertTestUser();
     await insertRawUsage({
@@ -769,6 +1033,7 @@ describe('row sources', () => {
       userId: other.id,
       organizationId: team.id,
       apiKind: 'embeddings',
+      model: 'acme/embed',
       cost: 1,
     });
     await insertRawUsage({
@@ -776,6 +1041,7 @@ describe('row sources', () => {
       userId: third.id,
       organizationId: team.id,
       apiKind: 'audio_transcriptions',
+      model: 'acme/transcribe',
       autoModel: 'kilo-auto/efficient',
       cost: 2,
     });
@@ -783,14 +1049,14 @@ describe('row sources', () => {
 
     const input = { organizationId: team.id, viewAs: 'org-wide' };
     const mixed = await expectReconciles({ ...today, ...input });
-    expect(usersOf(mixed)).toEqual([1, 1, 0, 2]);
+    expect(usersOf(mixed)).toEqual([1, 0, 1, 2]);
     const rollup = await expectReconciles({
       ...input,
       startDate: builtHour,
       endDate: '2026-12-15T11:00:00.000Z',
       granularity: 'hour',
     });
-    expect(usersOf(rollup)).toEqual([0, 1, 0, 1]);
+    expect(usersOf(rollup)).toEqual([0, 0, 1, 1]);
   });
 
   test('counts a Balanced-only user in unknown, not Auto', async () => {
@@ -828,6 +1094,7 @@ describe('row sources', () => {
         await tx.execute(sql`LOCK TABLE microdollar_usage IN ACCESS EXCLUSIVE MODE`);
         const summary = await summaryOf(today);
         expect(splitOf(summary)).toEqual(expectedSplit(10));
+        expect(loadManualNonChatModelIds).toHaveBeenCalledTimes(1);
       });
     } finally {
       delete process.env.USAGE_QUERY_TIMEOUT_USER_MS;
@@ -848,13 +1115,12 @@ describe('row sources', () => {
     ]);
   });
 
-  test('reads a sales demo organization live with the split its rollups gave', async () => {
+  test('keeps demo totals but moves the eligible synthetic request to unknown', async () => {
     const demo = await createTestOrganization('Summary demo', user.id, 0);
-    const demoHour = '2026-11-10T08:00:00.000Z';
-    for (const call of selectionCalls('2026-11-10T08:30:00.000Z', 3, { organizationId: demo.id })) {
+    for (const call of selectionCalls(HOUR_10, 3, { organizationId: demo.id })) {
       await insertRawUsage(call);
     }
-    await buildHour(demoHour);
+    await buildHour(HOUR_10);
     const input = {
       startDate: '2026-11-01T00:00:00.000Z',
       endDate: '2026-12-01T00:00:00.000Z',
@@ -871,7 +1137,21 @@ describe('row sources', () => {
       .where(eq(organizations.id, demo.id));
     await db.execute(sql`DELETE FROM usage_hourly`);
     await db.execute(sql`DELETE FROM auto_routing_usage_hourly`);
+    jest.mocked(loadManualNonChatModelIds).mockClear();
     const live = await expectReconciles(input);
-    expect(live).toEqual(fromRollup);
+    expect(loadManualNonChatModelIds).not.toHaveBeenCalled();
+    expect(splitOf(live)).toEqual({
+      ...expectedSplit(3),
+      manual: EMPTY_BUCKET,
+      unknown: [2, 18, 1],
+    });
+    expect(usersOf(live)).toEqual([1, 0, 1, 1]);
+    const { usageSelection: _liveSelection, ...liveTotals } = live;
+    const { usageSelection: _storedSelection, ...storedTotals } = fromRollup;
+    expect(liveTotals).toEqual(storedTotals);
+
+    const direct = await expectReconciles({ ...input, models: ['acme/alpha'] });
+    expect(splitOf(direct).manual).toEqual(EMPTY_BUCKET);
+    expect(splitOf(direct).unknown).toEqual([1, 6, 0]);
   });
 });

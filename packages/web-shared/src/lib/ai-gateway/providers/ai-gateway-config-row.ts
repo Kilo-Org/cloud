@@ -1,7 +1,7 @@
 import { ai_gateway_config } from '@kilocode/db/schema';
 import type { VercelModelIdOverridesConfig } from '@kilocode/db/schema-types';
 import { eq } from 'drizzle-orm';
-import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import { readDb, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 
 /**
  * The `ai_gateway_config` singleton row's stored configuration columns.
@@ -25,10 +25,10 @@ export async function readGatewayConfig(): Promise<Record<string, unknown> | nul
   return row?.config;
 }
 
-export async function readVercelModelIdOverridesConfig(): Promise<
-  VercelModelIdOverridesConfig | null | undefined
-> {
-  const [row] = await readDb
+export async function readVercelModelIdOverridesConfig(
+  connection: DrizzleConnection = readDb
+): Promise<VercelModelIdOverridesConfig | null | undefined> {
+  const [row] = await connection
     .select({ overrides: ai_gateway_config.vercel_model_id_overrides })
     .from(ai_gateway_config)
     .where(eq(ai_gateway_config.id, 1));

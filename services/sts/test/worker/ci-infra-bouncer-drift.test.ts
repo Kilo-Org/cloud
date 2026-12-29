@@ -4,7 +4,7 @@ import { policyIndex } from '../../src/policy';
 import { bundleFolder, policyFileProblems } from '../../src/policy/schema';
 import { createProvider, providerFetch, signToken } from './support';
 
-// The daily OpenTofu drift job of Kilo-Org/bouncer: infra-drift.yml on main,
+// The scheduled image-pin watch of Kilo-Org/bouncer: watch-image-pins.yml on main,
 // GitHub environment infra-drift, schedule event only. Top-level `environments`
 // names the STS environment (production); `identity.environment` names the
 // GitHub environment the job runs in.
@@ -23,7 +23,7 @@ function claims(
   {
     event = 'schedule',
     ref = 'refs/heads/main',
-    file = 'infra-drift.yml',
+    file = 'watch-image-pins.yml',
     environment = 'infra-drift',
   } = {}
 ): Record<string, string> {
@@ -56,26 +56,16 @@ async function verify(body: Record<string, string>): Promise<VerifyOutcome> {
 }
 
 describe(`shipped ${WORKLOAD} policy`, () => {
-  it('grants the webhook and the read-only keys of its own folder, in production', () => {
+  it('grants only the webhook, in production', () => {
     const policy = policyIndex.get('production', WORKLOAD);
     if (policy === null) throw new Error(`${WORKLOAD} is not served in production`);
     expect(policy.environments).toEqual(['production']);
     expect(policy.identity.kind === 'github-oidc' ? policy.identity.environment : undefined).toBe(
       'infra-drift'
     );
-    expect(policy.secrets).toEqual([
-      'KWF_SLACK_ALERT_WEBHOOK_URL',
-      'BOUNCER_INFRA_AXIOM_TOKEN',
-      'BOUNCER_INFRA_INFISICAL_TOKEN',
-      'BOUNCER_INFRA_STRIPE_KEY',
-      'BOUNCER_INFRA_SUPABASE_TOKEN',
-    ]);
-    expect(policy.localOnlySecrets).toEqual([
-      'BOUNCER_INFRA_AXIOM_TOKEN',
-      'BOUNCER_INFRA_INFISICAL_TOKEN',
-      'BOUNCER_INFRA_STRIPE_KEY',
-      'BOUNCER_INFRA_SUPABASE_TOKEN',
-    ]);
+    expect(policy.secrets).toEqual(['KWF_SLACK_ALERT_WEBHOOK_URL']);
+    expect(policy.localOnlySecrets ?? []).toEqual([]);
+    expect(policy.dynamic).toEqual([]);
     expect(policy.scopes).toEqual([]);
     expect(bundleFolder(policy).path).toBe(`/ci/${WORKLOAD}`);
     expect(policyIndex.get('development', WORKLOAD)).toBeNull();
@@ -90,7 +80,7 @@ describe(`shipped ${WORKLOAD} policy`, () => {
     );
   });
 
-  it('accepts infra-drift.yml on main in infra-drift for schedule', async () => {
+  it('accepts watch-image-pins.yml on main in infra-drift for schedule', async () => {
     expect(await verify(claims(REPOSITORY))).toMatchObject({
       status: 'verified',
       workload: WORKLOAD,
@@ -127,7 +117,7 @@ describe(`shipped ${WORKLOAD} policy`, () => {
 
   it('refuses another workflow file, another caller and another GitHub environment', async () => {
     const refused = {
-      'workflow file': claims(REPOSITORY, { file: 'infra-apply.yml' }),
+      'workflow file': claims(REPOSITORY, { file: 'infra-drift.yml' }),
       caller: {
         ...claims(REPOSITORY),
         workflow_ref: claims(REPOSITORY, { file: 'ci.yml' }).workflow_ref,

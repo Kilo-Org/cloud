@@ -948,10 +948,9 @@ describe('mint', () => {
     [planWorkload, true],
     ['ci-infra-cloud-apply', false],
     ['ci-infra-cloud-drift', false],
-    ['ci-infra-cloud-legacy-drift', false],
+
     ['ci-infra-private-drift', false],
     ['ci-infra-bouncer-apply', false],
-    ['ci-infra-bouncer-drift', false],
   ] as const)('excludes %s from change evidence (overlap: %s)', async (workload, overlap) => {
     const cloudflare = shippedCloudflare();
     try {

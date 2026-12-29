@@ -265,7 +265,7 @@ if [ "${#lane_rows[@]}" -eq 2 ] && [ "${CLOUD_AGENT_LANES_ACTIVE:-false}" = "tru
     done
     for pid in "${lane_pids[@]}"; do wait "$pid" 2>/dev/null || true; done
     ensure_summary_header
-    recorded=$(grep -ho 'cloud-agent-next ([^)]*) | `[^`]*`' "${lane_summaries[@]}" 2>/dev/null | sed 's/.*`//; s/`$//' | sort)
+    recorded=$(sed -n 's/| cloud-agent-next ([^)]*) | .\(workers-[0-9][0-9]*\).*/\1/p' "${lane_summaries[@]}" 2>/dev/null | sort)
     for logical in "${logical_parts[@]}"; do
       if ! grep -qx "$logical" <<< "$recorded"; then
         record_part_cancelled "$logical" "$signal"
@@ -307,7 +307,7 @@ if [ "${#lane_rows[@]}" -eq 2 ] && [ "${CLOUD_AGENT_LANES_ACTIVE:-false}" = "tru
     done
   fi
   for lane_summary in "${lane_summaries[@]}"; do cat "$lane_summary"; done
-  recorded=$(grep -ho 'cloud-agent-next ([^)]*) | `[^`]*`' "${lane_summaries[@]}" 2>/dev/null | sed 's/.*`//; s/`$//' | sort)
+  recorded=$(sed -n 's/| cloud-agent-next ([^)]*) | .\(workers-[0-9][0-9]*\).*/\1/p' "${lane_summaries[@]}" 2>/dev/null | sort)
   expected=$(printf '%s\n' "${logical_parts[@]}" | sort)
   if [ "$recorded" != "$expected" ]; then
     echo "::error::laned Cloud Agent row '$row' is missing terminal results (recorded: $(echo $recorded))" >&2

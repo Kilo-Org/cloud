@@ -38,7 +38,7 @@ import {
   githubAppTokenGrants,
   policyFileProblems,
 } from '../../src/policy/schema';
-import { checkProductionWriteTarget } from '../../src/secret-crud/gates';
+import { checkProductionWriteTarget, checkZeroPolicyRefs } from '../../src/secret-crud/gates';
 import {
   findVercelIdentifiers,
   vercelIdentityProblems,
@@ -179,8 +179,51 @@ describe('policy files', () => {
     expect(compiledPolicies).toEqual(parsePolicySources(shippedPolicySources()));
   });
 
+  it('reads the private drift keys without taking ownership of the bouncer folder', () => {
+    const reader = policyIndex.get('production', 'ci-infra-private-drift');
+    const owner = policyIndex.get('production', 'ci-infra-bouncer-drift');
+    if (!reader || !owner) throw new Error('missing private drift policies');
+    const path = '/ci/ci-infra-bouncer-drift';
+    expect(bundleFolder(reader).path).toBe(path);
+    expect(reader.secrets).toEqual(owner.secrets);
+    expect(reader.localOnlySecrets).toEqual(owner.localOnlySecrets);
+    const entries = reader.secrets.map(name => ({
+      name,
+      path,
+      value: 'drift',
+      id: `${path}/${name}`,
+      version: 1,
+    }));
+    const shared = {
+      entries: entries.map(entry => ({ ...entry, path: '/shared', value: 'shared' })),
+      refused: [],
+    };
+    const resolve = (rows: FolderCopy['entries']) =>
+      resolveWorkloadSecrets(
+        bundleFolder(reader).path,
+        reader.secrets,
+        { entries: rows, refused: [] },
+        shared,
+        reader.aliases,
+        reader.localOnlySecrets
+      );
+    expect(resolve([]).missing).toEqual(reader.localOnlySecrets);
+    const { secrets, missing } = resolve(entries);
+    expect(missing).toEqual([]);
+    for (const name of owner.localOnlySecrets ?? []) {
+      expect(secrets[name]).toMatchObject({ source: 'own', value: 'drift' });
+      expect(checkProductionWriteTarget([reader], path, name).ok).toBe(false);
+      expect(checkProductionWriteTarget([reader, owner], path, name).ok).toBe(true);
+      expect(checkZeroPolicyRefs([reader], path, name).ok).toBe(false);
+    }
+  });
+
   describe('grant presets', () => {
-    const BOUNCER_FILES = ['ci-infra-bouncer-apply.yaml', 'ci-infra-bouncer-drift.yaml'];
+    const BOUNCER_FILES = [
+      'ci-infra-bouncer-apply.yaml',
+      'ci-infra-bouncer-drift.yaml',
+      'ci-infra-private-drift.yaml',
+    ];
 
     it.each(BOUNCER_FILES)(
       '%s references the shared bouncer-infra-read preset without preset-owned fields',
@@ -205,7 +248,7 @@ describe('policy files', () => {
           }
         }
         expect(document.dynamic.map(entry => entry.permissionSet)).toEqual([
-          file === 'ci-infra-bouncer-apply.yaml' ? 'bouncer-infra-read' : 'bouncer-drift-read',
+          file === 'ci-infra-bouncer-drift.yaml' ? 'bouncer-drift-read' : 'bouncer-infra-read',
           undefined,
         ]);
       }

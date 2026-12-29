@@ -260,13 +260,18 @@ export function githubLegacySubject(identity: GithubIdentity, ref: string): stri
     : `${repository}:environment:${identity.environment}`;
 }
 
+const PRIVATE_DRIFT = 'ci-infra-private-drift';
+const BOUNCER_DRIFT = 'ci-infra-bouncer-drift';
+
 /**
  * The manager folder a policy's own secrets live in (design 4.2), under the root folder the
  * refresher reads; `/shared` is the fallback for every policy.
  */
 export function bundleFolder(policy: Policy): { root: '/ci' | '/workloads'; path: string } {
   const root = policy.identity.kind === 'github-oidc' ? '/ci' : '/workloads';
-  return { root, path: `${root}/${policy.workload}` };
+  // During reader overlap only this pinned job reads another workload's folder.
+  const source = policy.workload === PRIVATE_DRIFT ? BOUNCER_DRIFT : policy.workload;
+  return { root, path: `${root}/${source}` };
 }
 
 /**
@@ -634,6 +639,31 @@ function matchesPinnedPolicy(policy: Policy, identity: GithubIdentity): boolean 
 
 export const CLOUDFLARE_DEPLOY_GRANT = 'cloudflare-deploy';
 
+const INFRA_DRIFT_IDENTITY = {
+  repository: 'Kilo-Org/infra',
+  repositoryId: '1516558906',
+  repositoryOwnerId: '201822503',
+  workflowRef: 'Kilo-Org/infra/.github/workflows/infra-drift.yml@refs/heads/main',
+  events: ['schedule'],
+} as const;
+
+const PRIVATE_PROVIDER_KEYS = [
+  'BOUNCER_INFRA_AXIOM_TOKEN',
+  'BOUNCER_INFRA_INFISICAL_TOKEN',
+  'BOUNCER_INFRA_STRIPE_KEY',
+  'BOUNCER_INFRA_SUPABASE_TOKEN',
+] as const;
+
+const PRIVATE_DRIFT_GRANTS = {
+  githubAppToken: BOUNCER_INFRA_GITHUB_GRANT,
+  environment: 'infra-drift',
+  secrets: ['KWF_SLACK_ALERT_WEBHOOK_URL', ...PRIVATE_PROVIDER_KEYS],
+  localOnlySecrets: PRIVATE_PROVIDER_KEYS,
+  ttlSeconds: 900,
+  maxActive: 1,
+  maxPerHour: 6,
+} as const;
+
 /**
  * The pinned OpenTofu infra plan policies. Each binds one workflow file in one GitHub environment
  * on main, accepting only its pinned events and running directly; a branch, pull request, another
@@ -657,6 +687,21 @@ export const INFRA_PLAN_POLICIES = [
     maxPerHour: 6,
   },
   {
+    workload: 'ci-infra-cloud-drift',
+    ...INFRA_DRIFT_IDENTITY,
+    environment: 'production',
+    secrets: [],
+    localOnlySecrets: [],
+    ttlSeconds: 900,
+    maxActive: 1,
+    maxPerHour: 6,
+  },
+  {
+    workload: PRIVATE_DRIFT,
+    ...INFRA_DRIFT_IDENTITY,
+    ...PRIVATE_DRIFT_GRANTS,
+  },
+  {
     workload: 'ci-infra-bouncer-apply',
     githubAppToken: BOUNCER_INFRA_GITHUB_GRANT,
     repository: 'Kilo-Org/bouncer',
@@ -665,47 +710,20 @@ export const INFRA_PLAN_POLICIES = [
     workflowRef: 'Kilo-Org/bouncer/.github/workflows/infra-apply.yml@refs/heads/main',
     environment: 'production-infra-apply',
     events: ['workflow_dispatch'],
-    secrets: [
-      'BOUNCER_INFRA_AXIOM_TOKEN',
-      'BOUNCER_INFRA_INFISICAL_TOKEN',
-      'BOUNCER_INFRA_STRIPE_KEY',
-      'BOUNCER_INFRA_SUPABASE_TOKEN',
-    ],
-    localOnlySecrets: [
-      'BOUNCER_INFRA_AXIOM_TOKEN',
-      'BOUNCER_INFRA_INFISICAL_TOKEN',
-      'BOUNCER_INFRA_STRIPE_KEY',
-      'BOUNCER_INFRA_SUPABASE_TOKEN',
-    ],
+    secrets: PRIVATE_PROVIDER_KEYS,
+    localOnlySecrets: PRIVATE_PROVIDER_KEYS,
     ttlSeconds: 900,
     maxActive: 1,
     maxPerHour: 6,
   },
   {
-    workload: 'ci-infra-bouncer-drift',
-    githubAppToken: BOUNCER_INFRA_GITHUB_GRANT,
+    workload: BOUNCER_DRIFT,
+    ...PRIVATE_DRIFT_GRANTS,
     repository: 'Kilo-Org/bouncer',
     repositoryId: '1395255492',
     repositoryOwnerId: '201822503',
     workflowRef: 'Kilo-Org/bouncer/.github/workflows/infra-drift.yml@refs/heads/main',
-    environment: 'infra-drift',
     events: ['schedule'],
-    secrets: [
-      'KWF_SLACK_ALERT_WEBHOOK_URL',
-      'BOUNCER_INFRA_AXIOM_TOKEN',
-      'BOUNCER_INFRA_INFISICAL_TOKEN',
-      'BOUNCER_INFRA_STRIPE_KEY',
-      'BOUNCER_INFRA_SUPABASE_TOKEN',
-    ],
-    localOnlySecrets: [
-      'BOUNCER_INFRA_AXIOM_TOKEN',
-      'BOUNCER_INFRA_INFISICAL_TOKEN',
-      'BOUNCER_INFRA_STRIPE_KEY',
-      'BOUNCER_INFRA_SUPABASE_TOKEN',
-    ],
-    ttlSeconds: 900,
-    maxActive: 1,
-    maxPerHour: 6,
   },
 ] as const;
 
@@ -784,9 +802,9 @@ export function isPinnedInfraPlanPolicy(policy: Policy, identity: GithubIdentity
         grant.permissionGroups.length === 1 &&
         grant.permissionGroups[0].scope === 'worker' &&
         grant.permissionGroups[0].id ===
-          CLOUDFLARE_DEPLOY_PERMISSION_GROUPS.individualWorkersContentReadOnly.id &&
-        Object.keys(policy.aliases ?? {}).length === 0
+          CLOUDFLARE_DEPLOY_PERMISSION_GROUPS.individualWorkersContentReadOnly.id
       : grant.permissionGroups.every(group => group.name.endsWith(' Read'))) &&
+    Object.keys(policy.aliases ?? {}).length === 0 &&
     grant.ttlSeconds === pin.ttlSeconds &&
     grant.maxActive === pin.maxActive &&
     grant.maxPerHour === pin.maxPerHour &&

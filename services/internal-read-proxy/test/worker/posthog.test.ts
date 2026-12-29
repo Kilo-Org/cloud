@@ -377,6 +377,35 @@ describe('PostHog internal read proxy', () => {
     expect(resolutionOrder.indexOf(300)).toBeLessThan(resolutionOrder.indexOf(100));
   });
 
+  it('returns only the requested search window while scanning parallel pages', async () => {
+    const flagAt = (id: number) => ({
+      ...RAW_FLAG,
+      id,
+      key: `flag-${id}`,
+      name: id % 100 === 0 ? `flag match ${id}` : `flag other ${id}`,
+    });
+    const fetchUpstream = vi.fn<typeof fetch>(async input => {
+      const offset = Number(new URL(urlOf(input)).searchParams.get('offset'));
+      const results = Array.from({ length: 100 }, (_, index) => flagAt(offset + index + 1));
+      return Response.json({ count: 600, results });
+    });
+    const result = await (
+      await setup(fetchUpstream)
+    ).post(PATHS.posthogFlagsList, {
+      search: 'match',
+      offset: 2,
+      limit: 2,
+    });
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({
+      status: 'ok',
+      count: 6,
+      nextOffset: 4,
+      flags: [{ id: 300 }, { id: 400 }],
+    });
+    expect(fetchUpstream).toHaveBeenCalledTimes(6);
+  });
+
   it('aborts sibling search page requests when one page fails', async () => {
     const flagAt = (id: number) => ({
       ...RAW_FLAG,
@@ -420,6 +449,57 @@ describe('PostHog internal read proxy', () => {
     expect(seenSignals).toHaveLength(4);
     expect(seenSignals.every(signal => signal.aborted)).toBe(true);
     expect(abortedOffsets.sort((a, b) => a - b)).toEqual([100, 200, 300, 400]);
+  });
+
+  it('pages search matches with a non-zero offset, partial last page, and cross-page duplicates', async () => {
+    const flag = (id: number, matches: boolean) => ({
+      ...RAW_FLAG,
+      id,
+      key: `flag-${id}`,
+      name: `${matches ? 'match' : 'other'} ${id}`,
+    });
+    const pageResponses = [
+      [flag(1, true), flag(2, true), flag(3, false), flag(4, true)],
+      [flag(2, true), flag(5, true), flag(6, false), flag(7, false), flag(8, true)],
+      [flag(9, true), flag(10, false)],
+    ];
+    const pageByOffset = new Map([
+      [0, pageResponses[0]],
+      [4, pageResponses[1]],
+      [9, pageResponses[2]],
+    ]);
+    const fetchUpstream = vi.fn<typeof fetch>(async input => {
+      const offset = Number(new URL(urlOf(input)).searchParams.get('offset') ?? '0');
+      return Response.json({ count: 10, results: pageByOffset.get(offset) ?? [] });
+    });
+    const proxy = await setup(fetchUpstream);
+    const windowed = await proxy.post(PATHS.posthogFlagsList, {
+      search: 'MATCH',
+      offset: 2,
+      limit: 2,
+    });
+    expect(windowed.status).toBe(200);
+    expect(windowed.body).toMatchObject({
+      status: 'ok',
+      count: 6,
+      nextOffset: 4,
+      flags: [{ id: 4 }, { id: 5 }],
+    });
+    expect(fetchUpstream).toHaveBeenCalledTimes(3);
+
+    const pastEnd = await proxy.post(PATHS.posthogFlagsList, {
+      search: 'MATCH',
+      offset: 10,
+      limit: 2,
+    });
+    expect(pastEnd.status).toBe(200);
+    expect(pastEnd.body).toEqual({
+      status: 'ok',
+      durationMs: expect.any(Number),
+      count: 6,
+      nextOffset: null,
+      flags: [],
+    });
   });
 
   it('matches search only against projected key, name, and tags', async () => {

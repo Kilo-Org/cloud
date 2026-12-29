@@ -110,12 +110,16 @@ export function posthogRoutes(
         const search = body.search;
         return withPosthogSession(env, deps, waitUntil, async session => {
           const seen = new Set<number>();
-          const matches: PosthogFlagProjection[] = [];
-          const collect = (flags: readonly PosthogFlagProjection[]) => {
-            for (const flag of flags) {
+          let count = 0;
+          const windowEnd = offset + limit;
+          const flags: PosthogFlagProjection[] = [];
+          const collect = (pageFlags: readonly PosthogFlagProjection[]) => {
+            for (const flag of pageFlags) {
               if (seen.has(flag.id)) continue;
               seen.add(flag.id);
-              if (matchesProjectedFlagSearch(flag, search)) matches.push(flag);
+              if (!matchesProjectedFlagSearch(flag, search)) continue;
+              if (count >= offset && count < windowEnd) flags.push(flag);
+              count += 1;
             }
           };
           const pageRequest = (pageOffset: number) => ({
@@ -239,8 +243,6 @@ export function posthogRoutes(
               if (serialError) return { error: serialError };
             }
           }
-          const count = matches.length;
-          const flags = matches.slice(offset, offset + limit);
           const end = offset + flags.length;
           return {
             result: {

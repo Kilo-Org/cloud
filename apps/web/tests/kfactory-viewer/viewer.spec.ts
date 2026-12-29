@@ -234,7 +234,7 @@ test('desktop viewer browses both task shapes, old versions, readiness and journ
   await expect(
     page.getByRole('link', { name: `Open parent message ${scenario.question.id}` })
   ).toBeVisible();
-  await page.getByText('Reply to').scrollIntoViewIfNeeded();
+  await page.getByRole('term').filter({ hasText: 'Reply to' }).scrollIntoViewIfNeeded();
   await captureViewerScreenshot(page, join(screenshotDir, 'desktop-message-thread.png'));
   await expect(
     page.getByRole('link', { name: `Open related message ${scenario.question.id}` })

@@ -123,11 +123,6 @@ const viewerTimestampFormatter = new Intl.DateTimeFormat('en-US', {
   timeZoneName: 'short',
 });
 
-function formatViewerTimestamp(value: string): string {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : viewerTimestampFormatter.format(date);
-}
-
 export function ViewerTimestamp({ value, className }: { value: string; className?: string }) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) {

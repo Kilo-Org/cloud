@@ -8,6 +8,7 @@ import Animated, { FadeIn, LinearTransition } from 'react-native-reanimated';
 import { openModelPicker } from '@/components/agents/model-selector';
 import { ActionRequiredBanner } from '@/components/code-reviewer/action-required-banner';
 import { BitbucketOverview } from '@/components/code-reviewer/bitbucket-overview';
+import { CodeReviewComputeNotice } from '@/components/code-reviewer/code-review-compute-notice';
 import {
   buildOverviewRows,
   resolveRowOnPress,
@@ -35,6 +36,7 @@ import { selectReducedMotionEntrance, useMotionPolicy } from '@/lib/a11y/motion'
 import { useQueryBodyState } from '@/lib/hooks/use-query-body-state';
 import {
   classifyProviderState,
+  reviewerOrganizationId,
   useGitHubStatus,
   useGitLabStatus,
   useGitLabWebhookWarning,
@@ -280,6 +282,12 @@ export function PlatformOverviewScreen({
                   onOpenModelPicker={openReviewerModelPicker}
                 />
               )}
+
+              <CodeReviewComputeNotice
+                organizationId={reviewerOrganizationId(scope)}
+                repositoryType={platform}
+                allocation={data.sandboxAllocation ?? null}
+              />
 
               <Card>
                 <View className="flex-row items-center justify-between">

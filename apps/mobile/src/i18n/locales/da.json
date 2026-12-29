@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Vil du afbryde Bitbucket?",
       "disconnectMessage": "Kilo stopper med at gennemgå Bitbucket-pull requests for denne organisation. Du kan oprette forbindelse igen når som helst.",
       "disconnectFailed": "Kunne ikke afbryde Bitbucket. Prøv igen."
+    },
+    "computeNotice": {
+      "fallbackTitle": "Den valgte compute er ikke tilgængelig",
+      "fallbackDefaultReason": "Den valgte compute-allokering er ikke tilgængelig.",
+      "fallbackKiloHosted": "Kilo-hostede containerstørrelser er ikke tilgængelige for kodegennemgange. Vælg Kilo-standard eller en BYOC-allokering.",
+      "fallbackUnsupportedProvider": "Denne compute-udbyder er ikke tilgængelig for kodegennemgange. Vælg Kilo-standard eller en understøttet BYOC-allokering.",
+      "fallbackRunsOnDefault": "Kodegennemgange kører på Kilos standard-compute.",
+      "byocTitle": "Kodegennemgange bruger din cloud-compute",
+      "byocDescription": "Hver kodegennemgang kører på {{compute}}. Din cloud-udbyder fakturerer den compute til din konto; Kilo-kreditter dækker kun modelbrug.",
+      "errorTitle": "Prisen for Cloud Agents er ikke tilgængelig",
+      "errorDescription": "Kodegennemgange bruger Cloud Agents. Vi kunne ikke bekræfte compute-faktureringen for denne konto.",
+      "policyTitle": "Compute til kodegennemgang",
+      "policyIncluded": "Inkluderet",
+      "policyRollout": "Ingen gebyr (udrulning)",
+      "policyUnavailable": "Ikke tilgængelig for kodegennemgange",
+      "paidTitle": "Kodegennemgange bruger betalte Cloud Agents",
+      "paidDescription": "Hver kodegennemgang bruger Cloud Agent-compute, en betalt ressource.",
+      "paidUsage": "Forbrug af compute: {{rate}}. Compute-omkostninger opkræves på dine Kilo-kreditter, adskilt fra modelbrug.",
+      "priceUnavailable": "Prisen er ikke tilgængelig",
+      "fallbackSelectionDisabled": "Valg af beregningsressourcer er ikke aktiveret for denne organisation."
     }
   },
   "securityAgent": {

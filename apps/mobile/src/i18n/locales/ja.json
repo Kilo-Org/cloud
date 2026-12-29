@@ -1120,6 +1120,26 @@
       "disconnectTitle": "Bitbucketの接続を解除しますか？",
       "disconnectMessage": "Kiloはこの組織のBitbucketプルリクエストのレビューを停止します。いつでも再度接続できます。",
       "disconnectFailed": "Bitbucketの接続を解除できませんでした。もう一度お試しください。"
+    },
+    "computeNotice": {
+      "fallbackTitle": "選択したコンピュートは利用できません",
+      "fallbackDefaultReason": "選択したコンピュートアロケーションは利用できません。",
+      "fallbackKiloHosted": "コードレビューではKiloホストのコンテナサイズは利用できません。KiloデフォルトまたはBYOCアロケーションを選択してください。",
+      "fallbackUnsupportedProvider": "このコンピュートプロバイダーはコードレビューでは利用できません。Kiloデフォルトまたはサポート対象のBYOCアロケーションを選択してください。",
+      "fallbackRunsOnDefault": "コードレビューはKiloデフォルトのコンピュートで実行されます。",
+      "byocTitle": "コードレビューにはあなたのクラウドコンピュートを使用します",
+      "byocDescription": "各コードレビューは{{compute}}で実行されます。そのコンピュートの料金はクラウドプロバイダーからあなたのアカウントに請求されます。Kiloクレジットはモデル利用分のみをカバーします。",
+      "errorTitle": "Cloud Agentの料金情報を利用できません",
+      "errorDescription": "コードレビューにはCloud Agentsを使用します。このアカウントのコンピュート請求を確認できませんでした。",
+      "policyTitle": "コードレビューのコンピュート",
+      "policyIncluded": "含まれる",
+      "policyRollout": "無料（ロールアウト）",
+      "policyUnavailable": "コードレビューでは利用できません",
+      "paidTitle": "コードレビューには有料のCloud Agentsを使用します",
+      "paidDescription": "各コードレビューでは、有料リソースであるCloud Agentコンピュートを使用します。",
+      "paidUsage": "コンピュート使用量: {{rate}}。コンピュートの費用は、モデル利用とは別にKiloクレジットに請求されます。",
+      "priceUnavailable": "料金情報を利用できません",
+      "fallbackSelectionDisabled": "この組織ではコンピュート選択が有効になっていません。"
     }
   },
   "securityAgent": {

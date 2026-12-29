@@ -1749,6 +1749,26 @@
       "disconnectTitle": "Odpojiť Bitbucket?",
       "disconnectMessage": "Kilo prestane kontrolovať PR v Bitbuckete pre túto organizáciu. Môžete ho znova pripojiť kedykoľvek.",
       "disconnectFailed": "Nepodarilo sa odpojiť Bitbucket. Skúste to znova."
+    },
+    "computeNotice": {
+      "fallbackTitle": "Vybraný výpočtový výkon nie je dostupný",
+      "fallbackDefaultReason": "Vybraná alokácia výpočtového výkonu nie je dostupná.",
+      "fallbackKiloHosted": "Veľkosti kontajnerov hostovaných v Kilo nie sú dostupné pre kontroly kódu. Vyberte predvolenú možnosť Kilo alebo alokáciu BYOC.",
+      "fallbackUnsupportedProvider": "Tento poskytovateľ výpočtového výkonu nie je dostupný pre kontroly kódu. Vyberte predvolenú možnosť Kilo alebo podporovanú alokáciu BYOC.",
+      "fallbackRunsOnDefault": "Kontroly kódu bežia na predvolenom výpočtovom výkone Kilo.",
+      "byocTitle": "Kontroly kódu používajú váš cloudový výpočtový výkon",
+      "byocDescription": "Každá kontrola kódu beží na {{compute}}. Váš poskytovateľ cloudu účtuje tento výpočtový výkon na váš účet; kredity Kilo pokrývajú iba používanie modelov.",
+      "errorTitle": "Cenník cloudových agentov nie je dostupný",
+      "errorDescription": "Kontroly kódu používajú cloudových agentov. Pre tento účet sa nepodarilo overiť fakturáciu výpočtového výkonu.",
+      "policyTitle": "Výpočtový výkon pre kontrolu kódu",
+      "policyIncluded": "Zahrnuté",
+      "policyRollout": "Bez poplatku (zavádzanie)",
+      "policyUnavailable": "Nedostupné pre kontroly kódu",
+      "paidTitle": "Kontroly kódu používajú platených cloudových agentov",
+      "paidDescription": "Každá kontrola kódu používa výpočtový výkon cloudového agenta, ktorý je plateným zdrojom.",
+      "paidUsage": "Využitie výpočtového výkonu: {{rate}}. Náklady na výpočtový výkon sa účtujú na vaše kredity Kilo oddelene od používania modelov.",
+      "priceUnavailable": "Cena nie je dostupná",
+      "fallbackSelectionDisabled": "Výber výpočtového prostredia nie je pre túto organizáciu povolený."
     }
   },
   "securityAgent": {

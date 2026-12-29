@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Idiskonekta ang Bitbucket?",
       "disconnectMessage": "Ititigil ng Kilo ang pagsusuri ng mga pull request sa Bitbucket para sa organisasyong ito. Maaari kang kumonekta muli anumang oras.",
       "disconnectFailed": "Hindi ma-idiskonekta ang Bitbucket. Subukan muli."
+    },
+    "computeNotice": {
+      "fallbackTitle": "Hindi available ang napiling compute",
+      "fallbackDefaultReason": "Hindi available ang napiling alokasyon ng compute.",
+      "fallbackKiloHosted": "Hindi available ang mga laki ng container na naka-host sa Kilo para sa mga pagsusuri ng code. Pumili ng default ng Kilo o alokasyon ng BYOC.",
+      "fallbackUnsupportedProvider": "Hindi available ang compute provider na ito para sa mga pagsusuri ng code. Pumili ng default ng Kilo o suportadong alokasyon ng BYOC.",
+      "fallbackRunsOnDefault": "Tumatakbo ang mga pagsusuri ng code sa default na compute ng Kilo.",
+      "byocTitle": "Ginagamit ng mga pagsusuri ng code ang iyong cloud compute",
+      "byocDescription": "Bawat pagsusuri ng code ay tumatakbo sa {{compute}}. Sinisingil ng iyong cloud provider ang compute na iyon sa iyong account; ang mga credit ng Kilo ay sumasaklaw sa paggamit ng model lamang.",
+      "errorTitle": "Hindi available ang pagpepresyo ng Cloud Agent",
+      "errorDescription": "Gumagamit ang mga pagsusuri ng code ng Cloud Agents. Hindi namin ma-verify ang pagsingil ng compute para sa account na ito.",
+      "policyTitle": "Compute para sa pagsusuri ng code",
+      "policyIncluded": "Kasama",
+      "policyRollout": "Walang singil (rollout)",
+      "policyUnavailable": "Hindi available para sa mga pagsusuri ng code",
+      "paidTitle": "Gumagamit ang mga pagsusuri ng code ng bayad na Cloud Agents",
+      "paidDescription": "Bawat pagsusuri ng code ay gumagamit ng compute ng Cloud Agent, isang bayad na resource.",
+      "paidUsage": "Paggamit ng compute: {{rate}}. Ang mga gastos sa compute ay sinisingil sa iyong mga credit ng Kilo, hiwalay sa paggamit ng model.",
+      "priceUnavailable": "Hindi available ang presyo",
+      "fallbackSelectionDisabled": "Hindi naka-enable ang pagpili ng compute para sa organisasyong ito."
     }
   },
   "securityAgent": {

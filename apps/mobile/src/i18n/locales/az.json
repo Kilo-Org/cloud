@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Bitbucket ayırılsın?",
       "disconnectMessage": "Kilo bu təşkilat üçün Bitbucket PR-lərini yoxlamağı dayandıracaq. İstənilən vaxt yenidən qoşa bilərsiniz.",
       "disconnectFailed": "Bitbucket-u ayırmaq mümkün olmadı. Yenidən cəhd edin."
+    },
+    "computeNotice": {
+      "fallbackTitle": "Seçilmiş hesablama mövcud deyil",
+      "fallbackDefaultReason": "Seçilmiş hesablama ayrılması mövcud deyil.",
+      "fallbackKiloHosted": "Kilo tərəfindən yerləşdirilən konteyner ölçüləri kod yoxlamaları üçün mövcud deyil. Kilo standartını və ya BYOC ayrılmasını seç.",
+      "fallbackUnsupportedProvider": "Bu hesablama provayderi kod yoxlamaları üçün mövcud deyil. Kilo standartını və ya dəstəklənən BYOC ayrılmasını seç.",
+      "fallbackRunsOnDefault": "Kod yoxlamaları Kilo standart hesablamasında işləyir.",
+      "byocTitle": "Kod yoxlamaları sizin bulud hesablamanızdan istifadə edir",
+      "byocDescription": "Hər kod yoxlaması {{compute}} üzərində işləyir. Bulud provayderiniz həmin hesablamanı hesabınıza fakturalaşdırır; Kilo kreditləri yalnız model istifadəsini əhatə edir.",
+      "errorTitle": "Cloud Agent qiymətləri mövcud deyil",
+      "errorDescription": "Kod yoxlamaları Cloud Agents-dən istifadə edir. Bu hesab üçün hesablama fakturalaşdırmasını yoxlaya bilmədik.",
+      "policyTitle": "Kod yoxlaması hesablaması",
+      "policyIncluded": "Daxildir",
+      "policyRollout": "Ödənişsiz (istifadəyə verilmə)",
+      "policyUnavailable": "Kod yoxlamaları üçün əlçatan deyil",
+      "paidTitle": "Kod yoxlamaları ödənişli Cloud Agents-dən istifadə edir",
+      "paidDescription": "Hər kod yoxlaması ödənişli resurs olan Cloud Agent hesablamasından istifadə edir.",
+      "paidUsage": "Hesablama istifadəsi: {{rate}}. Hesablama xərcləri model istifadəsindən ayrı olaraq Kilo kreditlərinizdən tutulur.",
+      "priceUnavailable": "Qiymət əlçatan deyil",
+      "fallbackSelectionDisabled": "Bu təşkilat üçün Compute seçimi aktiv deyil."
     }
   },
   "securityAgent": {

@@ -1120,6 +1120,26 @@
       "disconnectTitle": "Putuskan Bitbucket?",
       "disconnectMessage": "Kilo akan berhenti meninjau pull request Bitbucket untuk organisasi ini. Anda dapat menghubungkan kembali kapan saja.",
       "disconnectFailed": "Tidak dapat memutuskan Bitbucket. Coba lagi."
+    },
+    "computeNotice": {
+      "fallbackTitle": "Komputasi yang dipilih tidak tersedia",
+      "fallbackDefaultReason": "Alokasi komputasi yang dipilih tidak tersedia.",
+      "fallbackKiloHosted": "Ukuran kontainer yang dihosting Kilo tidak tersedia untuk tinjauan kode. Pilih default Kilo atau alokasi BYOC.",
+      "fallbackUnsupportedProvider": "Penyedia komputasi ini tidak tersedia untuk tinjauan kode. Pilih default Kilo atau alokasi BYOC yang didukung.",
+      "fallbackRunsOnDefault": "Tinjauan kode berjalan pada komputasi default Kilo.",
+      "byocTitle": "Tinjauan kode menggunakan komputasi cloud Anda",
+      "byocDescription": "Setiap tinjauan kode berjalan di {{compute}}. Penyedia cloud Anda menagihkan komputasi tersebut ke akun Anda; kredit Kilo hanya menanggung penggunaan model.",
+      "errorTitle": "Harga Cloud Agent tidak tersedia",
+      "errorDescription": "Tinjauan kode menggunakan Cloud Agent. Kami tidak dapat memverifikasi penagihan komputasi untuk akun ini.",
+      "policyTitle": "Komputasi tinjauan kode",
+      "policyIncluded": "Termasuk",
+      "policyRollout": "Tanpa biaya (peluncuran)",
+      "policyUnavailable": "Tidak tersedia untuk peninjauan kode",
+      "paidTitle": "Tinjauan kode menggunakan Cloud Agent berbayar",
+      "paidDescription": "Setiap tinjauan kode menggunakan komputasi Cloud Agent, sumber daya berbayar.",
+      "paidUsage": "Penggunaan komputasi: {{rate}}. Biaya komputasi dibebankan ke kredit Kilo Anda, terpisah dari penggunaan model.",
+      "priceUnavailable": "Harga tidak tersedia",
+      "fallbackSelectionDisabled": "Pemilihan Compute tidak diaktifkan untuk organisasi ini."
     }
   },
   "securityAgent": {

@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Bitbucket جلا کړئ؟",
       "disconnectMessage": "Kilo به د دې سازمان لپاره د Bitbucket pull requestونو بیاکتنه ودروي. تاسو هر وخت بیا نښلولی شئ.",
       "disconnectFailed": "Bitbucket جلا نه شو. بیا هڅه وکړئ."
+    },
+    "computeNotice": {
+      "fallbackTitle": "ټاکل شوی کمپیوټ نشته",
+      "fallbackDefaultReason": "ټاکل شوی د کمپیوټ ځای نشته.",
+      "fallbackKiloHosted": "د Kilo کوربه کانتینر اندازې د کوډ بیاکتنو لپاره نشته. د Kilo ډیفالټ یا د BYOC ځای وټاکئ.",
+      "fallbackUnsupportedProvider": "دا د کمپیوټ چمتوکوونکی د کوډ بیاکتنو لپاره نشته. د Kilo ډیفالټ یا ملاتړ شوی BYOC ځای وټاکئ.",
+      "fallbackRunsOnDefault": "کوډ بیاکتنې د Kilo ډیفالټ کمپیوټ پر مخ چلېږي.",
+      "byocTitle": "کوډ بیاکتنې ستاسو د کلاوډ کمپیوټ کاروي",
+      "byocDescription": "هره کوډ بیاکتنه پر {{compute}} چلېږي. ستاسو د کلاوډ چمتوکوونکی هغه کمپیوټ ستاسو حساب ته بیل کوي؛ د Kilo کریډیټونه یوازې د ماډل کارونې پوښښ کوي.",
+      "errorTitle": "د کلاوډ ایجنټ نرخ نشته",
+      "errorDescription": "کوډ بیاکتنې Cloud Agents کاروي. موږ د دې حساب لپاره د کمپیوټ بیل تصدیق نه شو کولی.",
+      "policyTitle": "د کوډ بیاکتنې کمپیوټ",
+      "policyIncluded": "شامل دی",
+      "policyRollout": "بې لګښت (خپرېدل)",
+      "policyUnavailable": "د کوډ بیاکتنو لپاره نشته",
+      "paidTitle": "کوډ بیاکتنې پیسې لرونکي Cloud Agents کاروي",
+      "paidDescription": "هره کوډ بیاکتنه د Cloud Agent کمپیوټ کاروي، چې یوه پیسې لرونکې سرچینه ده.",
+      "paidUsage": "د کمپیوټ کارونه: {{rate}}. د کمپیوټ لګښتونه ستاسو د Kilo کریډیټونو ته بیلېږي، له ماډل کارونې څخه جلا.",
+      "priceUnavailable": "بیه نشته",
+      "fallbackSelectionDisabled": "د دې سازمان لپاره د کمپیوټ غوراوی فعال نه دی."
     }
   },
   "securityAgent": {

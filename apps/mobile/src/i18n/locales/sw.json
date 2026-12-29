@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Tenganisha Bitbucket?",
       "disconnectMessage": "Kilo itaacha kukagua maombi ya kuvuta ya Bitbucket kwa shirika hili. Unaweza kuunganisha tena wakati wowote.",
       "disconnectFailed": "Imeshindikana kutenganisha Bitbucket. Jaribu tena."
+    },
+    "computeNotice": {
+      "fallbackTitle": "Kompyuta iliyochaguliwa haipatikani",
+      "fallbackDefaultReason": "Ugawaji wa kompyuta uliochaguliwa haupatikani.",
+      "fallbackKiloHosted": "Ukubwa wa kontena zinazohifadhiwa na Kilo haupatikani kwa ukaguzi wa msimbo. Chagua chaguo-msingi la Kilo au ugawaji wa BYOC.",
+      "fallbackUnsupportedProvider": "Mtoa huduma wa kompyuta hii hapatikani kwa ukaguzi wa msimbo. Chagua chaguo-msingi la Kilo au ugawaji wa BYOC unaotumika.",
+      "fallbackRunsOnDefault": "Ukaguzi wa msimbo huendeshwa kwenye kompyuta chaguo-msingi ya Kilo.",
+      "byocTitle": "Ukaguzi wa msimbo hutumia kompyuta yako ya wingu",
+      "byocDescription": "Kila ukaguzi wa msimbo huendeshwa kwenye {{compute}}. Mtoa huduma wako wa wingu hutoza kompyuta hiyo kwenye akaunti yako; krediti za Kilo hugharamia matumizi ya modeli tu.",
+      "errorTitle": "Bei ya Wakala wa Wingu haipatikani",
+      "errorDescription": "Ukaguzi wa msimbo hutumia Mawakala wa Wingu. Hatukuweza kuthibitisha malipo ya kompyuta kwa akaunti hii.",
+      "policyTitle": "Kompyuta ya ukaguzi wa msimbo",
+      "policyIncluded": "Imejumuishwa",
+      "policyRollout": "Hakuna malipo (wakati wa uzinduzi)",
+      "policyUnavailable": "Haipatikani kwa ukaguzi wa msimbo",
+      "paidTitle": "Ukaguzi wa msimbo hutumia Mawakala wa Wingu wanaolipwa",
+      "paidDescription": "Kila ukaguzi wa msimbo hutumia kompyuta ya Wakala wa Wingu, rasilimali inayolipwa.",
+      "paidUsage": "Matumizi ya kompyuta: {{rate}}. Gharama za kompyuta hutozwa kwenye krediti zako za Kilo, tofauti na matumizi ya modeli.",
+      "priceUnavailable": "Bei haipatikani",
+      "fallbackSelectionDisabled": "Uteuzi wa Compute haujawashwa kwa shirika hili."
     }
   },
   "securityAgent": {

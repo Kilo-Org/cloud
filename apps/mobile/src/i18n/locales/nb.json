@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Koble fra Bitbucket?",
       "disconnectMessage": "Kilo slutter å gjennomgå Bitbucket-pullforespørsler for denne organisasjonen. Du kan koble til igjen når som helst.",
       "disconnectFailed": "Kunne ikke koble fra Bitbucket. Prøv igjen."
+    },
+    "computeNotice": {
+      "fallbackTitle": "Valgt beregning er utilgjengelig",
+      "fallbackDefaultReason": "Den valgte beregningstildelingen er utilgjengelig.",
+      "fallbackKiloHosted": "Containerstørrelser driftet av Kilo er ikke tilgjengelige for kodegjennomganger. Velg Kilo-standard eller en BYOC-tildeling.",
+      "fallbackUnsupportedProvider": "Denne beregningsleverandøren er ikke tilgjengelig for kodegjennomganger. Velg Kilo-standard eller en støttet BYOC-tildeling.",
+      "fallbackRunsOnDefault": "Kodegjennomganger kjører på Kilo-standardberegningen.",
+      "byocTitle": "Kodegjennomganger bruker beregning i din egen sky",
+      "byocDescription": "Hver kodegjennomgang kjører på {{compute}}. Skyleverandøren din fakturerer denne beregningen til kontoen din; Kilo-kreditter dekker bare modellbruk.",
+      "errorTitle": "Priser for Cloud Agent er utilgjengelige",
+      "errorDescription": "Kodegjennomganger bruker Cloud Agents. Vi kunne ikke verifisere fakturering av beregning for denne kontoen.",
+      "policyTitle": "Beregning for kodegjennomgang",
+      "policyIncluded": "Inkludert",
+      "policyRollout": "Ingen kostnad (utrulling)",
+      "policyUnavailable": "Ikke tilgjengelig for kodegjennomganger",
+      "paidTitle": "Kodegjennomganger bruker betalte Cloud Agents",
+      "paidDescription": "Hver kodegjennomgang bruker beregning fra Cloud Agent, en betalt ressurs.",
+      "paidUsage": "Beregningsbruk: {{rate}}. Beregningskostnader belastes Kilo-kredittene dine, separat fra modellbruk.",
+      "priceUnavailable": "Pris ikke tilgjengelig",
+      "fallbackSelectionDisabled": "Beregningsvalg er ikke aktivert for denne organisasjonen."
     }
   },
   "securityAgent": {

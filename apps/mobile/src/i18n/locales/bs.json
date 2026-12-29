@@ -1718,6 +1718,26 @@
       "disconnectTitle": "Prekinuti vezu s Bitbucketom?",
       "disconnectMessage": "Kilo će prestati pregledati Bitbucket pull zahtjeve za ovu organizaciju. Možeš se ponovo povezati u bilo kojem trenutku.",
       "disconnectFailed": "Nije moguće prekinuti vezu s Bitbucketom. Pokušaj ponovo."
+    },
+    "computeNotice": {
+      "fallbackTitle": "Odabrani računarski resursi nisu dostupni",
+      "fallbackDefaultReason": "Odabrana dodjela računarskih resursa nije dostupna.",
+      "fallbackKiloHosted": "Kilo hostirane veličine kontejnera nisu dostupne za preglede koda. Odaberite Kilo podrazumijevano ili BYOC dodjelu.",
+      "fallbackUnsupportedProvider": "Ovaj pružalac računarskih resursa nije dostupan za preglede koda. Odaberite Kilo podrazumijevano ili podržanu BYOC dodjelu.",
+      "fallbackRunsOnDefault": "Pregledi koda se izvode na Kilo podrazumijevanim računarskim resursima.",
+      "byocTitle": "Pregledi koda koriste tvoje računarske resurse u oblaku",
+      "byocDescription": "Svaki pregled koda se izvodi na {{compute}}. Tvoj pružalac usluga u oblaku naplaćuje te računarske resurse na tvoj račun; Kilo krediti pokrivaju samo korištenje modela.",
+      "errorTitle": "Cijene Cloud agenata nisu dostupne",
+      "errorDescription": "Pregledi koda koriste Cloud agente. Nismo mogli provjeriti naplatu računarskih resursa za ovaj račun.",
+      "policyTitle": "Računarski resursi za pregled koda",
+      "policyIncluded": "Uključeno",
+      "policyRollout": "Bez naplate (postepeno uvođenje)",
+      "policyUnavailable": "Nedostupno za preglede koda",
+      "paidTitle": "Pregledi koda koriste plaćene Cloud agente",
+      "paidDescription": "Svaki pregled koda koristi računske resurse Cloud Agenta, što je plaćeni resurs.",
+      "paidUsage": "Korištenje računarskih resursa: {{rate}}. Troškovi računarskih resursa naplaćuju se iz tvojih Kilo kredita, odvojeno od korištenja modela.",
+      "priceUnavailable": "Cijena nije dostupna",
+      "fallbackSelectionDisabled": "Odabir computea nije omogućen za ovu organizaciju."
     }
   },
   "securityAgent": {

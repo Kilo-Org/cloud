@@ -1125,6 +1125,26 @@
       "disconnectTitle": "Bitbucket trennen?",
       "disconnectMessage": "Kilo wird keine Bitbucket-Pull-Requests mehr für diese Organisation prüfen. Du kannst die Verbindung jederzeit erneut herstellen.",
       "disconnectFailed": "Bitbucket konnte nicht getrennt werden. Versuche es erneut."
+    },
+    "computeNotice": {
+      "fallbackTitle": "Ausgewähltes Compute ist nicht verfügbar",
+      "fallbackDefaultReason": "Die ausgewählte Compute-Zuteilung ist nicht verfügbar.",
+      "fallbackKiloHosted": "Von Kilo gehostete Containergrößen sind für Code-Reviews nicht verfügbar. Wähle Kilo-Standard oder eine BYOC-Zuteilung.",
+      "fallbackUnsupportedProvider": "Dieser Compute-Anbieter ist für Code-Reviews nicht verfügbar. Wähle Kilo-Standard oder eine unterstützte BYOC-Zuteilung.",
+      "fallbackRunsOnDefault": "Code-Reviews werden auf dem Kilo-Standard-Compute ausgeführt.",
+      "byocTitle": "Code-Reviews verwenden dein Cloud-Compute",
+      "byocDescription": "Jedes Code-Review läuft auf {{compute}}. Dein Cloud-Anbieter rechnet dieses Compute mit deinem Konto ab; Kilo-Credits decken nur die Modellnutzung ab.",
+      "errorTitle": "Cloud-Agent-Preise sind nicht verfügbar",
+      "errorDescription": "Code-Reviews verwenden Cloud-Agents. Wir konnten die Compute-Abrechnung für dieses Konto nicht überprüfen.",
+      "policyTitle": "Compute für Code-Reviews",
+      "policyIncluded": "Enthalten",
+      "policyRollout": "Keine Kosten (Rollout)",
+      "policyUnavailable": "Für Code-Reviews nicht verfügbar",
+      "paidTitle": "Code-Reviews verwenden kostenpflichtige Cloud-Agents",
+      "paidDescription": "Jedes Code-Review verwendet Cloud-Agent-Compute, eine kostenpflichtige Ressource.",
+      "paidUsage": "Compute-Nutzung: {{rate}}. Compute-Kosten werden von deinen Kilo-Credits abgebucht, getrennt von der Modellnutzung.",
+      "priceUnavailable": "Preis nicht verfügbar",
+      "fallbackSelectionDisabled": "Die Compute-Auswahl ist für diese Organisation nicht aktiviert."
     }
   },
   "securityAgent": {

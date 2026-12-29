@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import {
+  computeNoticeCalls,
   config,
   makeConfig,
   motion,
@@ -70,6 +71,20 @@ describe('BitbucketOverview config body', () => {
     await renderScreen();
 
     expect(queryError.variants).toEqual(['offline']);
+  });
+});
+
+describe('BitbucketOverview compute notice', () => {
+  it('passes the organization, platform and saved allocation to the notice', async () => {
+    config.data = makeConfig({ sandboxAllocation: 'aws-ec2-8g' });
+
+    await renderScreen();
+
+    expect(computeNoticeCalls.at(-1)).toEqual({
+      organizationId: 'org_1',
+      repositoryType: 'bitbucket',
+      allocation: 'aws-ec2-8g',
+    });
   });
 });
 

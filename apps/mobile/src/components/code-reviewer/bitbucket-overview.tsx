@@ -8,6 +8,7 @@ import Animated, { FadeIn, LinearTransition } from 'react-native-reanimated';
 import { EmptyState, StateAction } from '@/components/empty-state';
 import { openModelPicker } from '@/components/agents/model-selector';
 import { BitbucketSetupRecovery } from '@/components/code-reviewer/bitbucket-setup-recovery';
+import { CodeReviewComputeNotice } from '@/components/code-reviewer/code-review-compute-notice';
 import {
   BitbucketOAuthSheet,
   isBitbucketOAuthAttentionStatus,
@@ -323,6 +324,12 @@ export function BitbucketOverview({
                   message={t('common.couldNotLoadRepositories')}
                 />
               )}
+
+              <CodeReviewComputeNotice
+                organizationId={scope}
+                repositoryType="bitbucket"
+                allocation={data.sandboxAllocation ?? null}
+              />
 
               <Card>
                 <View className="flex-row items-center justify-between">

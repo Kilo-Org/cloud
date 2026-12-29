@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Desconectar Bitbucket?",
       "disconnectMessage": "Kilo deixará de revisar as solicitudes de extracción de Bitbucket para esta organización. Podes volver conectar en calquera momento.",
       "disconnectFailed": "Non se puido desconectar Bitbucket. Téntao de novo."
+    },
+    "computeNotice": {
+      "fallbackTitle": "A computación seleccionada non está dispoñible",
+      "fallbackDefaultReason": "A asignación de computación seleccionada non está dispoñible.",
+      "fallbackKiloHosted": "Os tamaños de contedor aloxados por Kilo non están dispoñibles para as revisións de código. Escolle Kilo predeterminado ou unha asignación BYOC.",
+      "fallbackUnsupportedProvider": "Este provedor de computación non está dispoñible para as revisións de código. Escolle Kilo predeterminado ou unha asignación BYOC compatible.",
+      "fallbackRunsOnDefault": "As revisións de código execútanse na computación predeterminada de Kilo.",
+      "byocTitle": "As revisións de código usan a túa computación na nube",
+      "byocDescription": "Cada revisión de código execútase en {{compute}}. O teu provedor de nube factura esa computación na túa conta; os créditos de Kilo cobren só o uso do modelo.",
+      "errorTitle": "Os prezos de Cloud Agent non están dispoñibles",
+      "errorDescription": "As revisións de código usan Cloud Agents. Non puidemos verificar a facturación da computación para esta conta.",
+      "policyTitle": "Computación das revisións de código",
+      "policyIncluded": "Incluída",
+      "policyRollout": "Sen cargo (lanzamento)",
+      "policyUnavailable": "Non dispoñible para revisións de código",
+      "paidTitle": "As revisións de código usan Cloud Agents de pago",
+      "paidDescription": "Cada revisión de código usa computación de Cloud Agent, un recurso de pago.",
+      "paidUsage": "Uso de computación: {{rate}}. Os custos de computación cárganse nos teus créditos de Kilo, por separado do uso do modelo.",
+      "priceUnavailable": "Prezo non dispoñible",
+      "fallbackSelectionDisabled": "A selección de cómputo non está activada para esta organización."
     }
   },
   "securityAgent": {

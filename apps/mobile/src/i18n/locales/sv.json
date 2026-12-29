@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Koppla bort Bitbucket?",
       "disconnectMessage": "Kilo kommer att sluta granska Bitbucket pull requests för den här organisationen. Du kan ansluta igen när som helst.",
       "disconnectFailed": "Det gick inte att koppla bort Bitbucket. Försök igen."
+    },
+    "computeNotice": {
+      "fallbackTitle": "Den valda beräkningsresursen är inte tillgänglig",
+      "fallbackDefaultReason": "Den valda beräkningsallokeringen är inte tillgänglig.",
+      "fallbackKiloHosted": "Kilo-värdade containerstorlekar är inte tillgängliga för kodgranskningar. Välj Kilo standard eller en BYOC-allokering.",
+      "fallbackUnsupportedProvider": "Den här beräkningsleverantören är inte tillgänglig för kodgranskningar. Välj Kilo standard eller en BYOC-allokering som stöds.",
+      "fallbackRunsOnDefault": "Kodgranskningar körs på Kilos standardberäkning.",
+      "byocTitle": "Kodgranskningar använder dina beräkningsresurser i molnet",
+      "byocDescription": "Varje kodgranskning körs på {{compute}}. Din molnleverantör fakturerar den beräkningsresursen till ditt konto; Kilo-krediter täcker endast modellanvändningen.",
+      "errorTitle": "Prissättning för Cloud Agents är inte tillgänglig",
+      "errorDescription": "Kodgranskningar använder Cloud Agents. Vi kunde inte verifiera beräkningsfaktureringen för det här kontot.",
+      "policyTitle": "Beräkningsresurs för kodgranskning",
+      "policyIncluded": "Ingår",
+      "policyRollout": "Ingen kostnad (utrullning)",
+      "policyUnavailable": "Inte tillgänglig för kodgranskningar",
+      "paidTitle": "Kodgranskningar använder betalda Cloud Agents",
+      "paidDescription": "Varje kodgranskning använder Cloud Agent-beräkning, en betald resurs.",
+      "paidUsage": "Beräkningsanvändning: {{rate}}. Beräkningskostnader debiteras dina Kilo-krediter, separat från modellanvändningen.",
+      "priceUnavailable": "Priset är inte tillgängligt",
+      "fallbackSelectionDisabled": "Compute-valet är inte aktiverat för den här organisationen."
     }
   },
   "securityAgent": {

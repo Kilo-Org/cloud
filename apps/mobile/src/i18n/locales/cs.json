@@ -1749,6 +1749,26 @@
       "disconnectTitle": "Odpojit Bitbucket?",
       "disconnectMessage": "Kilo přestane pro tuto organizaci kontrolovat pull requesty v Bitbucketu. Kdykoli se můžete znovu připojit.",
       "disconnectFailed": "Bitbucket se nepodařilo odpojit. Zkuste to znovu."
+    },
+    "computeNotice": {
+      "fallbackTitle": "Vybraný výpočetní prostředek není k dispozici",
+      "fallbackDefaultReason": "Vybraná alokace výpočetního prostředku není k dispozici.",
+      "fallbackKiloHosted": "Velikosti kontejnerů hostovaných službou Kilo nejsou pro kontroly kódu k dispozici. Zvolte výchozí nastavení Kilo nebo alokaci BYOC.",
+      "fallbackUnsupportedProvider": "Tento poskytovatel výpočetních prostředků není pro kontroly kódu k dispozici. Zvolte výchozí nastavení Kilo nebo podporovanou alokaci BYOC.",
+      "fallbackRunsOnDefault": "Kontroly kódu běží na výchozím výpočetním prostředku Kilo.",
+      "byocTitle": "Kontroly kódu využívají vaše cloudové výpočetní prostředky",
+      "byocDescription": "Každá kontrola kódu běží na {{compute}}. Váš poskytovatel cloudu účtuje tento výpočetní výkon vašemu účtu; kredity Kilo pokrývají pouze využití modelů.",
+      "errorTitle": "Ceny Cloud Agentů nejsou k dispozici",
+      "errorDescription": "Kontroly kódu využívají Cloud Agenty. Pro tento účet se nám nepodařilo ověřit fakturaci výpočetních prostředků.",
+      "policyTitle": "Výpočetní prostředky pro kontrolu kódu",
+      "policyIncluded": "Zahrnuto",
+      "policyRollout": "Bez poplatku (zavádění)",
+      "policyUnavailable": "Není k dispozici pro kontroly kódu",
+      "paidTitle": "Kontroly kódu využívají placené Cloud Agenty",
+      "paidDescription": "Každá kontrola kódu využívá výpočetní prostředky Cloud Agenta, což je placený zdroj.",
+      "paidUsage": "Využití výpočetních prostředků: {{rate}}. Náklady na výpočetní prostředky se účtují z vašich kreditů Kilo odděleně od využití modelů.",
+      "priceUnavailable": "Cena není k dispozici",
+      "fallbackSelectionDisabled": "Výběr výpočetních prostředků není pro tuto organizaci povolen."
     }
   },
   "securityAgent": {

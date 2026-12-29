@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Bitbucketን ማለያየት ይፈልጋሉ?",
       "disconnectMessage": "Kilo ለዚህ ድርጅት የBitbucket PRዎችን መገምገም ያቆማል። በማንኛውም ጊዜ እንደገና ማገናኘት ይችላሉ።",
       "disconnectFailed": "Bitbucketን ማለያየት አልተቻለም። እንደገና ይሞክሩ።"
+    },
+    "computeNotice": {
+      "fallbackTitle": "የተመረጠው ኮምፒውት አይገኝም",
+      "fallbackDefaultReason": "የተመረጠው የኮምፒውት መመደብ አይገኝም።",
+      "fallbackKiloHosted": "በKilo የሚስተናገዱ የኮንቴይነር መጠኖች ለኮድ ግምገማዎች አይገኙም። የKilo ነባሪ ወይም የBYOC መመደብ ይምረጡ።",
+      "fallbackUnsupportedProvider": "ይህ የኮምፒውት አቅራቢ ለኮድ ግምገማዎች አይገኝም። የKilo ነባሪ ወይም የተደገፈ የBYOC መመደብ ይምረጡ።",
+      "fallbackRunsOnDefault": "የኮድ ግምገማዎች በKilo ነባሪ ኮምፒውት ላይ ይሠራሉ።",
+      "byocTitle": "የኮድ ግምገማዎች የእርስዎን የክላውድ ኮምፒውት ይጠቀማሉ",
+      "byocDescription": "እያንዳንዱ የኮድ ግምገማ በ{{compute}} ላይ ይሠራል። የክላውድ አቅራቢዎ ያንን ኮምፒውት ለመለያዎ ይከፍላል፤ የKilo ክሬዲቶች የሞዴል አጠቃቀምን ብቻ ይሸፍናሉ።",
+      "errorTitle": "የCloud Agent ዋጋ አይገኝም",
+      "errorDescription": "የኮድ ግምገማዎች Cloud Agentsን ይጠቀማሉ። የዚህን መለያ የኮምፒውት ክፍያ ማረጋገጥ አልቻልንም።",
+      "policyTitle": "የኮድ ግምገማ ኮምፒውት",
+      "policyIncluded": "ተካትቷል",
+      "policyRollout": "ክፍያ የለም (ማስጀመሪያ)",
+      "policyUnavailable": "ለኮድ ግምገማዎች አይገኝም",
+      "paidTitle": "የኮድ ግምገማዎች የሚከፈሉትን Cloud Agents ይጠቀማሉ",
+      "paidDescription": "እያንዳንዱ የኮድ ግምገማ የCloud Agent ኮምፒውትን ይጠቀማል፤ ይህም የሚከፈልበት ሀብት ነው።",
+      "paidUsage": "የኮምፒውት አጠቃቀም፦ {{rate}}። የኮምፒውት ወጪዎች ከሞዴል አጠቃቀም ራሳቸውን ችለው በKilo ክሬዲቶችዎ ይከፈላሉ።",
+      "priceUnavailable": "ዋጋ አይገኝም",
+      "fallbackSelectionDisabled": "የኮምፒውት ምርጫ ለዚህ ድርጅት አልነቃም።"
     }
   },
   "securityAgent": {

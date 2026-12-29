@@ -1749,6 +1749,26 @@
       "disconnectTitle": "Atjungti Bitbucket?",
       "disconnectMessage": "Kilo nustos peržiūrėti šios organizacijos Bitbucket pull užklausas. Galėsi prisijungti iš naujo bet kada.",
       "disconnectFailed": "Nepavyko atjungti Bitbucket. Bandyk dar kartą."
+    },
+    "computeNotice": {
+      "fallbackTitle": "Pasirinkta skaičiavimo aplinka nepasiekiama",
+      "fallbackDefaultReason": "Pasirinktas skaičiavimo išteklių paskirstymas nepasiekiamas.",
+      "fallbackKiloHosted": "Kilo talpinamų konteinerių dydžiai neprieinami kodo peržiūroms. Pasirink Kilo numatytąjį variantą arba BYOC paskirstymą.",
+      "fallbackUnsupportedProvider": "Šis skaičiavimo teikėjas neprieinamas kodo peržiūroms. Pasirink Kilo numatytąjį variantą arba palaikomą BYOC paskirstymą.",
+      "fallbackRunsOnDefault": "Kodo peržiūros vykdomos naudojant Kilo numatytąją skaičiavimo aplinką.",
+      "byocTitle": "Kodo peržiūros naudoja tavo debesijos skaičiavimo išteklius",
+      "byocDescription": "Kiekviena kodo peržiūra vykdoma naudojant {{compute}}. Tavo debesijos teikėjas išrašys sąskaitą už tuos skaičiavimo išteklius tavo paskyrai; Kilo kreditai dengia tik modelio naudojimą.",
+      "errorTitle": "Debesijos agento kainodara nepasiekiama",
+      "errorDescription": "Kodo peržiūros naudoja debesijos agentus. Nepavyko patvirtinti šios paskyros skaičiavimo išteklių atsiskaitymo.",
+      "policyTitle": "Kodo peržiūros skaičiavimo aplinka",
+      "policyIncluded": "Įskaičiuota",
+      "policyRollout": "Nemokamai (diegimo metu)",
+      "policyUnavailable": "Neprieinama kodo peržiūroms",
+      "paidTitle": "Kodo peržiūros naudoja mokamus debesijos agentus",
+      "paidDescription": "Kiekviena kodo peržiūra naudoja debesijos agento skaičiavimo išteklius, mokamą išteklių.",
+      "paidUsage": "Skaičiavimo išteklių naudojimas: {{rate}}. Skaičiavimo išlaidos nuskaitomos iš tavo Kilo kreditų atskirai nuo modelio naudojimo.",
+      "priceUnavailable": "Kaina neprieinama",
+      "fallbackSelectionDisabled": "Šiai organizacijai neįjungtas skaičiavimo pasirinkimas."
     }
   },
   "securityAgent": {

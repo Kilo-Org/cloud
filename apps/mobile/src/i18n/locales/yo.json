@@ -1662,6 +1662,26 @@
       "disconnectTitle": "Ṣé kí a ya Bitbucket kúrò?",
       "disconnectMessage": "Kilo yóò dá àtúnyẹ̀wò àwọn PR Bitbucket dúró fún ẹgbẹ́ yìí. O lè tún un so nígbàkigbà.",
       "disconnectFailed": "A kò lè ya Bitbucket kúrò. Tún gbìyànjú."
+    },
+    "computeNotice": {
+      "fallbackTitle": "Kò sí compute tí a yàn",
+      "fallbackDefaultReason": "Kò sí ìpín compute tí a yàn.",
+      "fallbackKiloHosted": "Kò sí àwọn ìwọ̀n container tí Kilo ń gbé fún àwọn àtúnyẹ̀wò kóòdù. Yan àìpẹ́ Kilo tàbí ìpín BYOC.",
+      "fallbackUnsupportedProvider": "Kò sí olùpèsè compute yìí fún àwọn àtúnyẹ̀wò kóòdù. Yan àìpẹ́ Kilo tàbí ìpín BYOC tí a ṣe àtìlẹ́yìn fún.",
+      "fallbackRunsOnDefault": "Àwọn àtúnyẹ̀wò kóòdù ń ṣiṣẹ́ lórí compute àìpẹ́ Kilo.",
+      "byocTitle": "Àwọn àtúnyẹ̀wò kóòdù máa ń lo compute cloud rẹ",
+      "byocDescription": "Ìkọ̀ọ̀kan àtúnyẹ̀wò kóòdù ń ṣiṣẹ́ lórí {{compute}}. Olùpèsè cloud rẹ yóò gba owó compute yẹn lọ́wọ́ rẹ; àwọn kírẹ́dítì Kilo máa ń bo ìlò àwọn model nìkan.",
+      "errorTitle": "Kò sí owó Cloud Agent",
+      "errorDescription": "Àwọn àtúnyẹ̀wò kóòdù máa ń lo Cloud Agents. A kò lè ṣàyẹ̀wò ìsanwó compute fún àkọsílẹ̀ yìí.",
+      "policyTitle": "Compute àtúnyẹ̀wò kóòdù",
+      "policyIncluded": "Ó wà nínú",
+      "policyRollout": "Kò sí owó (ìgbé jáde)",
+      "policyUnavailable": "Kò sí fún àwọn àtúnyẹ̀wò kóòdù",
+      "paidTitle": "Àwọn àtúnyẹ̀wò kóòdù máa ń lo Cloud Agents tí ó ní owó",
+      "paidDescription": "Ìkọ̀ọ̀kan àtúnyẹ̀wò kóòdù máa ń lo compute Cloud Agent, ohun èlò tí ó ní owó.",
+      "paidUsage": "Ìlò compute: {{rate}}. A máa ń gba owó compute lórí àwọn kírẹ́dítì Kilo rẹ, yàtọ̀ sí ìlò model.",
+      "priceUnavailable": "Kò sí owó",
+      "fallbackSelectionDisabled": "Ìyàn ìṣírò kò wà ní ṣíṣí fún ẹgbẹ́ yìí."
     }
   },
   "securityAgent": {

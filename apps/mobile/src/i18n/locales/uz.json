@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Bitbucket uzilsinmi?",
       "disconnectMessage": "Kilo ushbu tashkilot uchun Bitbucket pull so‘rovlarini ko‘rib chiqishni to‘xtatadi. Istalgan vaqtda qayta ulashingiz mumkin.",
       "disconnectFailed": "Bitbucketni uzib bo‘lmadi. Qayta urinib ko‘ring."
+    },
+    "computeNotice": {
+      "fallbackTitle": "Tanlangan hisoblash resursi mavjud emas",
+      "fallbackDefaultReason": "Tanlangan hisoblash resursi ajratmasi mavjud emas.",
+      "fallbackKiloHosted": "Kilo joylashtirgan konteyner o‘lchamlari kodni ko‘rib chiqish uchun mavjud emas. Kilo standartini yoki BYOC ajratmasini tanlang.",
+      "fallbackUnsupportedProvider": "Ushbu hisoblash resursi provayderi kodni ko‘rib chiqish uchun mavjud emas. Kilo standartini yoki qo‘llab-quvvatlanadigan BYOC ajratmasini tanlang.",
+      "fallbackRunsOnDefault": "Kodni ko‘rib chiqish Kilo standart hisoblash resursida ishlaydi.",
+      "byocTitle": "Kodni ko‘rib chiqish sizning bulut hisoblash resursingizdan foydalanadi",
+      "byocDescription": "Har bir kodni ko‘rib chiqish {{compute}} da ishlaydi. Bulut provayderingiz ushbu hisoblash resursi uchun hisobingizga hisob-kitob qiladi; Kilo kreditlari faqat modeldan foydalanishni qoplaydi.",
+      "errorTitle": "Cloud Agent narxi mavjud emas",
+      "errorDescription": "Kodni ko‘rib chiqish Cloud Agentlardan foydalanadi. Ushbu hisob uchun hisoblash resursi hisob-kitobini tekshira olmadik.",
+      "policyTitle": "Kodni ko‘rib chiqish hisoblash resursi",
+      "policyIncluded": "Kiritilgan",
+      "policyRollout": "To‘lovsiz (joriy etish)",
+      "policyUnavailable": "Kodni ko‘rib chiqish uchun mavjud emas",
+      "paidTitle": "Kodni ko‘rib chiqish pulli Cloud Agentlardan foydalanadi",
+      "paidDescription": "Har bir kodni ko‘rib chiqish pulli resurs bo‘lgan Cloud Agent hisoblash resursidan foydalanadi.",
+      "paidUsage": "Hisoblash resursidan foydalanish: {{rate}}. Hisoblash xarajatlari modeldan foydalanishdan alohida ravishda Kilo kreditlaringizdan yechiladi.",
+      "priceUnavailable": "Narx mavjud emas",
+      "fallbackSelectionDisabled": "Ushbu tashkilot uchun hisoblash resurslarini tanlash yoqilmagan."
     }
   },
   "securityAgent": {

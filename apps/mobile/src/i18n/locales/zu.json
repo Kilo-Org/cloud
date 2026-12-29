@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Qhawula i-Bitbucket?",
       "disconnectMessage": "I-Kilo izoyeka ukuhlola izicelo zokudonsa ze-Bitbucket zale nhlangano. Ungaxhuma futhi noma nini.",
       "disconnectFailed": "Akukwazekanga ukuqhawula i-Bitbucket. Zama futhi."
+    },
+    "computeNotice": {
+      "fallbackTitle": "Ikhompyutha ekhethiwe ayitholakali",
+      "fallbackDefaultReason": "Isabelo sekhompyutha esikhethiwe asitholakali.",
+      "fallbackKiloHosted": "Osayizi bamakonthena asingathwe yi-Kilo awatholakali ekuhlolweni kwekhodi. Khetha okuzenzakalelayo kwe-Kilo noma isabelo se-BYOC.",
+      "fallbackUnsupportedProvider": "Lo mhlinzeki wekhompyutha akatholakali ekuhlolweni kwekhodi. Khetha okuzenzakalelayo kwe-Kilo noma isabelo se-BYOC esisekelwayo.",
+      "fallbackRunsOnDefault": "Ukuhlolwa kwekhodi kusebenza kukhompyutha okuzenzakalelayo kwe-Kilo.",
+      "byocTitle": "Ukuhlolwa kwekhodi kusebenzisa ikhompyutha yakho yefu",
+      "byocDescription": "Ukuhlolwa kwekhodi ngakunye kusebenza ku-{{compute}}. Umhlinzeki wakho wefu ukhokhisa leyo khompyutha kwi-akhawunti yakho; amakhredithi e-Kilo amboza ukusetshenziswa kwemodeli kuphela.",
+      "errorTitle": "Intengo ye-Cloud Agent ayitholakali",
+      "errorDescription": "Ukuhlolwa kwekhodi kusebenzisa ama-Cloud Agent. Asikwazanga ukuqinisekisa ukukhokhiswa kwekhompyutha kule akhawunti.",
+      "policyTitle": "Ikhompyutha yokuhlolwa kwekhodi",
+      "policyIncluded": "Kufakiwe",
+      "policyRollout": "Akukho mali ekhokhwayo (ukusatshalaliswa)",
+      "policyUnavailable": "Akutholakali ekuhlolweni kwekhodi",
+      "paidTitle": "Ukuhlolwa kwekhodi kusebenzisa ama-Cloud Agent akhokhwayo",
+      "paidDescription": "Ukuhlolwa kwekhodi ngakunye kusebenzisa ikhompyutha ye-Cloud Agent, insiza ekhokhwayo.",
+      "paidUsage": "Ukusetshenziswa kwekhompyutha: {{rate}}. Izindleko zekhompyutha zikhokhiswa kumakhredithi akho e-Kilo, ngokuhlukene nokusetshenziswa kwemodeli.",
+      "priceUnavailable": "Intengo ayitholakali",
+      "fallbackSelectionDisabled": "Ukukhethwa kokubala akunikwanga amandla kule nhlangano."
     }
   },
   "securityAgent": {

@@ -1687,6 +1687,26 @@
       "disconnectTitle": "A cire haɗin Bitbucket?",
       "disconnectMessage": "Kilo zai daina bitar PR na Bitbucket ga wannan ƙungiya. Kana iya sake haɗawa a kowane lokaci.",
       "disconnectFailed": "An kasa cire haɗin Bitbucket. Sake gwadawa."
+    },
+    "computeNotice": {
+      "fallbackTitle": "Zaɓaɓɓen albarkatun lissafi ba ya samuwa",
+      "fallbackDefaultReason": "Rarraba albarkatun lissafi da aka zaɓa ba ya samuwa.",
+      "fallbackKiloHosted": "Girman kwantena da Kilo ke ɗauka ba su samuwa don bitar lambar shiri. Zaɓi tsoho na Kilo ko rarraba BYOC.",
+      "fallbackUnsupportedProvider": "Wannan mai samar da albarkatun lissafi ba ya samuwa don bitar lambar shiri. Zaɓi tsoho na Kilo ko rarraba BYOC da ake goyon baya.",
+      "fallbackRunsOnDefault": "Bitar lambar shiri tana amfani da lissafin tsoho na Kilo.",
+      "byocTitle": "Bitar lambar shiri tana amfani da albarkatun lissafi na girgije naka",
+      "byocDescription": "Kowane bitar lambar shiri yana gudana a kan {{compute}}. Mai samar da girgijeka yana lissafin wannan lissafin zuwa asusunka; kiredit na Kilo suna rufe amfani da samfurin kawai.",
+      "errorTitle": "Farashin Cloud Agent ba ya samuwa",
+      "errorDescription": "Bitar lambar shiri tana amfani da Cloud Agents. Ba mu iya tabbatar da lissafin kuɗin lissafi don wannan asusu ba.",
+      "policyTitle": "Lissafin bitar lambar shiri",
+      "policyIncluded": "An haɗa shi",
+      "policyRollout": "Babu caji (ɗaddamarwa)",
+      "policyUnavailable": "Ba ya samuwa don bitar lambar shiri",
+      "paidTitle": "Bitar lambar shiri tana amfani da Cloud Agents masu biyan kuɗi",
+      "paidDescription": "Kowane bitar lambar shiri yana amfani da albarkatun lissafi na Cloud Agent, albarkatu mai biyan kuɗi.",
+      "paidUsage": "Amfani da lissafi: {{rate}}. Ana cajin kuɗin lissafi zuwa kiredit ɗinka na Kilo, daban da amfani da samfurin.",
+      "priceUnavailable": "Farashi babu",
+      "fallbackSelectionDisabled": "Ba a kunna zaɓin lissafin kwamfuta ga wannan ƙungiyar ba."
     }
   },
   "securityAgent": {

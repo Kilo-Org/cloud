@@ -1718,6 +1718,26 @@
       "disconnectTitle": "Deconectezi Bitbucket?",
       "disconnectMessage": "Kilo va înceta să revizuiască PR-urile Bitbucket pentru această organizație. Poți reconecta oricând.",
       "disconnectFailed": "Nu s-a putut deconecta Bitbucket. Încearcă din nou."
+    },
+    "computeNotice": {
+      "fallbackTitle": "Resursele de calcul selectate nu sunt disponibile",
+      "fallbackDefaultReason": "Alocarea de calcul selectată nu este disponibilă.",
+      "fallbackKiloHosted": "Dimensiunile containerelor găzduite de Kilo nu sunt disponibile pentru revizuirile codului. Alege Kilo implicit sau o alocare BYOC.",
+      "fallbackUnsupportedProvider": "Acest furnizor de calcul nu este disponibil pentru revizuirile codului. Alege Kilo implicit sau o alocare BYOC acceptată.",
+      "fallbackRunsOnDefault": "Revizuirile codului rulează pe resursele de calcul implicite Kilo.",
+      "byocTitle": "Revizuirile codului folosesc resursele tale de calcul din cloud",
+      "byocDescription": "Fiecare revizuire a codului rulează pe {{compute}}. Furnizorul tău cloud facturează acele resurse de calcul în contul tău; creditele Kilo acoperă doar utilizarea modelelor.",
+      "errorTitle": "Tarifarea agenților Cloud nu este disponibilă",
+      "errorDescription": "Revizuirile codului folosesc agenți Cloud. Nu am putut verifica facturarea resurselor de calcul pentru acest cont.",
+      "policyTitle": "Resurse de calcul pentru revizuirea codului",
+      "policyIncluded": "Inclus",
+      "policyRollout": "Fără cost (lansare)",
+      "policyUnavailable": "Indisponibil pentru revizuirile de cod",
+      "paidTitle": "Revizuirile codului folosesc agenți Cloud cu plată",
+      "paidDescription": "Fiecare revizuire a codului folosește resursele de calcul ale agenților Cloud, o resursă cu plată.",
+      "paidUsage": "Utilizarea resurselor de calcul: {{rate}}. Costurile resurselor de calcul sunt debitate din creditele tale Kilo, separat de utilizarea modelelor.",
+      "priceUnavailable": "Prețul nu este disponibil",
+      "fallbackSelectionDisabled": "Selecția Compute nu este activată pentru această organizație."
     }
   },
   "securityAgent": {

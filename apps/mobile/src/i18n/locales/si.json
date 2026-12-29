@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Bitbucket විසන්ධ කරන්නද?",
       "disconnectMessage": "මෙම සංවිධානය සඳහා Bitbucket pull request සමාලෝචනය කිරීම Kilo නවත්වනු ඇත. ඔබට ඕනෑම වේලාවක නැවත සම්බන්ධ කළ හැක.",
       "disconnectFailed": "Bitbucket විසන්ධ කළ නොහැකි විය. නැවත උත්සාහ කරන්න."
+    },
+    "computeNotice": {
+      "fallbackTitle": "තෝරාගත් ගණනය නොමැත",
+      "fallbackDefaultReason": "තෝරාගත් ගණනය වෙන් කිරීම නොමැත.",
+      "fallbackKiloHosted": "කේත සමාලෝචන සඳහා Kilo-සත්කාරක කන්ටේනර් ප්‍රමාණ නොමැත. Kilo පෙරනිමිය හෝ BYOC වෙන් කිරීමක් තෝරන්න.",
+      "fallbackUnsupportedProvider": "මෙම ගණනය සැපයුම්කරු කේත සමාලෝචන සඳහා නොමැත. Kilo පෙරනිමිය හෝ සහාය දක්වන BYOC වෙන් කිරීමක් තෝරන්න.",
+      "fallbackRunsOnDefault": "කේත සමාලෝචන Kilo පෙරනිමි ගණනය මත ක්‍රියාත්මක වේ.",
+      "byocTitle": "කේත සමාලෝචන ඔබේ cloud ගණනය භාවිත කරයි",
+      "byocDescription": "සෑම කේත සමාලෝචනයක්ම {{compute}} මත ක්‍රියාත්මක වේ. ඔබේ cloud සැපයුම්කරු එම ගණනය ඔබේ ගිණුමට බිල් කරයි; Kilo ක්‍රෙඩිට් ආවරණය කරන්නේ ආකෘති භාවිතය පමණි.",
+      "errorTitle": "Cloud Agent මිල නොමැත",
+      "errorDescription": "කේත සමාලෝචන Cloud Agents භාවිත කරයි. මෙම ගිණුම සඳහා ගණනය බිල්පත් කිරීම තහවුරු කළ නොහැකි විය.",
+      "policyTitle": "කේත සමාලෝචන ගණනය",
+      "policyIncluded": "ඇතුළත්",
+      "policyRollout": "අයකිරීමක් නැත (දියත් කිරීම)",
+      "policyUnavailable": "කේත සමාලෝචන සඳහා නොමැත",
+      "paidTitle": "කේත සමාලෝචන ගෙවන Cloud Agents භාවිත කරයි",
+      "paidDescription": "සෑම කේත සමාලෝචනයක්ම Cloud Agent ගණනය භාවිත කරයි, එය ගෙවන සම්පතකි.",
+      "paidUsage": "ගණනය භාවිතය: {{rate}}. ගණනය වියදම් ආකෘති භාවිතයෙන් වෙන්ව ඔබේ Kilo ක්‍රෙඩිට් වලින් අය කෙරේ.",
+      "priceUnavailable": "මිල නොමැත",
+      "fallbackSelectionDisabled": "මෙම සංවිධානය සඳහා Compute තේරීම සක්‍රීය නොවේ."
     }
   },
   "securityAgent": {

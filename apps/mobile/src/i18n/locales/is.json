@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Aftengja Bitbucket?",
       "disconnectMessage": "Kilo hættir að yfirfara Bitbucket-sameiningarbeiðnir fyrir þessi samtök. Þú getur tengt aftur hvenær sem er.",
       "disconnectFailed": "Ekki tókst að aftengja Bitbucket. Reyndu aftur."
+    },
+    "computeNotice": {
+      "fallbackTitle": "Valið reikniafl er ekki tiltækt",
+      "fallbackDefaultReason": "Valin úthlutun reikniafls er ekki tiltæk.",
+      "fallbackKiloHosted": "Stærðir gáma í hýsingu Kilo eru ekki tiltækar fyrir kóðarýni. Veldu sjálfgefið Kilo eða BYOC-úthlutun.",
+      "fallbackUnsupportedProvider": "Þessi reikniaflsveitandi er ekki tiltækur fyrir kóðarýni. Veldu sjálfgefið Kilo eða studda BYOC-úthlutun.",
+      "fallbackRunsOnDefault": "Kóðarýni fer fram á sjálfgefnu reikniafli Kilo.",
+      "byocTitle": "Kóðarýni notar reikniafl í þínu skýi",
+      "byocDescription": "Hver kóðarýni keyrir á {{compute}}. Skýjaveitandinn þinn leggur gjald fyrir það reikniafl á reikninginn þinn; Kilo-einingar ná aðeins yfir líkansnotkun.",
+      "errorTitle": "Verð fyrir Cloud Agent er ekki tiltækt",
+      "errorDescription": "Kóðarýni nota Cloud Agents. Ekki tókst að staðfesta gjaldtöku reikniafls fyrir þennan reikning.",
+      "policyTitle": "Reikniafl fyrir kóðarýni",
+      "policyIncluded": "Innifalið",
+      "policyRollout": "Engin gjaldtaka (innleiðing)",
+      "policyUnavailable": "Ekki tiltækt fyrir kóðarýni",
+      "paidTitle": "Kóðarýni nota gjaldskylda Cloud Agents",
+      "paidDescription": "Hver kóðarýni notar reikniafl Cloud Agent, sem er gjaldskyld auðlind.",
+      "paidUsage": "Notkun reikniafls: {{rate}}. Kostnaður vegna reikniafls er gjaldfærður á Kilo-einingarnar þínar, aðskilið frá líkansnotkun.",
+      "priceUnavailable": "Verð ekki tiltækt",
+      "fallbackSelectionDisabled": "Útreikningsval er ekki virkt fyrir þessi samtök."
     }
   },
   "securityAgent": {

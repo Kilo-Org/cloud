@@ -1135,6 +1135,26 @@
       "disconnectTitle": "Odłączyć Bitbucket?",
       "disconnectMessage": "Kilo przestanie przeglądać pull requesty w Bitbucket dla tej organizacji. Możesz połączyć ponownie w dowolnym momencie.",
       "disconnectFailed": "Nie udało się odłączyć Bitbucket. Spróbuj ponownie."
+    },
+    "computeNotice": {
+      "fallbackTitle": "Wybrane środowisko obliczeniowe jest niedostępne",
+      "fallbackDefaultReason": "Wybrana alokacja środowiska obliczeniowego jest niedostępna.",
+      "fallbackKiloHosted": "Rozmiary kontenerów hostowanych przez Kilo nie są dostępne dla przeglądów kodu. Wybierz domyślne środowisko Kilo lub alokację BYOC.",
+      "fallbackUnsupportedProvider": "Ten dostawca środowiska obliczeniowego nie jest dostępny dla przeglądów kodu. Wybierz domyślne środowisko Kilo lub obsługiwaną alokację BYOC.",
+      "fallbackRunsOnDefault": "Przeglądy kodu są uruchamiane na domyślnym środowisku obliczeniowym Kilo.",
+      "byocTitle": "Przeglądy kodu korzystają z Twojego środowiska obliczeniowego w chmurze",
+      "byocDescription": "Każdy przegląd kodu działa na {{compute}}. Twój dostawca chmury obciąża Twoje konto za to środowisko obliczeniowe; kredyty Kilo pokrywają wyłącznie użycie modeli.",
+      "errorTitle": "Cennik Cloud Agent jest niedostępny",
+      "errorDescription": "Przeglądy kodu korzystają z Cloud Agents. Nie udało się zweryfikować rozliczeń środowiska obliczeniowego dla tego konta.",
+      "policyTitle": "Środowisko obliczeniowe przeglądów kodu",
+      "policyIncluded": "Wliczone",
+      "policyRollout": "Bez opłat (wdrożenie)",
+      "policyUnavailable": "Niedostępne dla przeglądów kodu",
+      "paidTitle": "Przeglądy kodu korzystają z płatnych Cloud Agents",
+      "paidDescription": "Każdy przegląd kodu wykorzystuje środowisko obliczeniowe Cloud Agent, czyli płatny zasób.",
+      "paidUsage": "Użycie środowiska obliczeniowego: {{rate}}. Koszty środowiska obliczeniowego są pobierane z Twoich kredytów Kilo, niezależnie od użycia modeli.",
+      "priceUnavailable": "Cena niedostępna",
+      "fallbackSelectionDisabled": "Wybór mocy obliczeniowej nie jest włączony dla tej organizacji."
     }
   },
   "securityAgent": {

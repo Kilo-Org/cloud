@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Kas katkestada Bitbucketi ühendus?",
       "disconnectMessage": "Kilo lõpetab selle organisatsiooni Bitbucketi tõmbetaotluste ülevaatamise. Saad igal ajal uuesti ühendada.",
       "disconnectFailed": "Bitbucketi ühendust ei õnnestunud katkestada. Proovi uuesti."
+    },
+    "computeNotice": {
+      "fallbackTitle": "Valitud arvutusvõimsus pole saadaval",
+      "fallbackDefaultReason": "Valitud arvutusvõimsuse eraldus pole saadaval.",
+      "fallbackKiloHosted": "Kilo majutatud konteinerisuurused ei ole koodiülevaatusteks saadaval. Vali Kilo vaikevalik või BYOC-i eraldus.",
+      "fallbackUnsupportedProvider": "See arvutusvõimsuse pakkuja pole koodiülevaatusteks saadaval. Vali Kilo vaikevalik või toetatud BYOC-i eraldus.",
+      "fallbackRunsOnDefault": "Koodiülevaatused töötavad Kilo vaikimisi arvutusvõimsusel.",
+      "byocTitle": "Koodiülevaatused kasutavad sinu pilvearvutusvõimsust",
+      "byocDescription": "Iga koodiülevaatus töötab arvutusvõimsusel {{compute}}. Sinu pilvepakkuja arveldab selle arvutusvõimsuse sinu kontole; Kilo krediidid katavad ainult mudelikasutuse.",
+      "errorTitle": "Pilveagendi hinnastus pole saadaval",
+      "errorDescription": "Koodiülevaatused kasutavad pilveagente. Selle konto arvutusvõimsuse arveldust ei õnnestunud kinnitada.",
+      "policyTitle": "Koodiülevaatuse arvutusvõimsus",
+      "policyIncluded": "Sisaldub",
+      "policyRollout": "Tasu pole (kasutuselevõtt)",
+      "policyUnavailable": "Koodi ülevaatamiseks pole saadaval",
+      "paidTitle": "Koodiülevaatused kasutavad tasulisi pilveagente",
+      "paidDescription": "Iga koodiülevaatus kasutab pilveagendi arvutusvõimsust, mis on tasuline ressurss.",
+      "paidUsage": "Arvutusvõimsuse kasutus: {{rate}}. Arvutusvõimsuse kulud võetakse sinu Kilo krediitidest, mudelikasutusest eraldi.",
+      "priceUnavailable": "Hind pole saadaval",
+      "fallbackSelectionDisabled": "Arvutusvõimsuse valik ei ole selle organisatsiooni jaoks lubatud."
     }
   },
   "securityAgent": {

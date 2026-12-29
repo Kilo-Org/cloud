@@ -1718,6 +1718,26 @@
       "disconnectTitle": "Vols desconnectar Bitbucket?",
       "disconnectMessage": "Kilo deixarà de revisar les PR de Bitbucket per a aquesta organització. Pots tornar a connectar en qualsevol moment.",
       "disconnectFailed": "No s'ha pogut desconnectar Bitbucket. Torna-ho a provar."
+    },
+    "computeNotice": {
+      "fallbackTitle": "El còmput seleccionat no està disponible",
+      "fallbackDefaultReason": "L'assignació de còmput seleccionada no està disponible.",
+      "fallbackKiloHosted": "Les mides de contenidor allotjades per Kilo no estan disponibles per a les revisions de codi. Tria el valor predeterminat de Kilo o una assignació BYOC.",
+      "fallbackUnsupportedProvider": "Aquest proveïdor de còmput no està disponible per a les revisions de codi. Tria el valor predeterminat de Kilo o una assignació BYOC compatible.",
+      "fallbackRunsOnDefault": "Les revisions de codi s'executen amb el còmput predeterminat de Kilo.",
+      "byocTitle": "Les revisions de codi utilitzen el teu còmput al núvol",
+      "byocDescription": "Cada revisió de codi s'executa a {{compute}}. El teu proveïdor al núvol factura aquest còmput al teu compte; els crèdits de Kilo només cobreixen l'ús dels models.",
+      "errorTitle": "Els preus de Cloud Agent no estan disponibles",
+      "errorDescription": "Les revisions de codi utilitzen Cloud Agents. No hem pogut verificar la facturació del còmput per a aquest compte.",
+      "policyTitle": "Còmput de les revisions de codi",
+      "policyIncluded": "Inclòs",
+      "policyRollout": "Sense càrrec (desplegament)",
+      "policyUnavailable": "No disponible per a les revisions de codi",
+      "paidTitle": "Les revisions de codi utilitzen Cloud Agents de pagament",
+      "paidDescription": "Cada revisió de codi utilitza còmput de Cloud Agent, un recurs de pagament.",
+      "paidUsage": "Ús de còmput: {{rate}}. Els costos de còmput es carreguen als teus crèdits de Kilo, per separat de l'ús dels models.",
+      "priceUnavailable": "Preu no disponible",
+      "fallbackSelectionDisabled": "La selecció de còmput no està habilitada per a aquesta organització."
     }
   },
   "securityAgent": {

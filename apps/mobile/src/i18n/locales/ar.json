@@ -1145,6 +1145,26 @@
       "disconnectTitle": "قطع اتصال Bitbucket؟",
       "disconnectMessage": "سيتوقف Kilo عن مراجعة طلبات السحب في Bitbucket لهذه المؤسسة. يمكنك إعادة الاتصال في أي وقت.",
       "disconnectFailed": "تعذر قطع اتصال Bitbucket. حاول مرة أخرى."
+    },
+    "computeNotice": {
+      "fallbackTitle": "الحوسبة المحددة غير متاحة",
+      "fallbackDefaultReason": "تخصيص الحوسبة المحدد غير متاح.",
+      "fallbackKiloHosted": "أحجام الحاويات المستضافة على Kilo غير متاحة لمراجعات الكود. اختر الإعداد الافتراضي لـ Kilo أو تخصيص BYOC.",
+      "fallbackUnsupportedProvider": "مزوّد الحوسبة هذا غير متاح لمراجعات الكود. اختر الإعداد الافتراضي لـ Kilo أو تخصيص BYOC مدعومًا.",
+      "fallbackRunsOnDefault": "تعمل مراجعات الكود على الحوسبة الافتراضية لـ Kilo.",
+      "byocTitle": "تستخدم مراجعات الكود الحوسبة السحابية الخاصة بك",
+      "byocDescription": "تعمل كل مراجعة كود على {{compute}}. يفوتر مزوّد السحابة الخاص بك تلك الحوسبة على حسابك؛ بينما تغطي أرصدة Kilo استخدام النماذج فقط.",
+      "errorTitle": "تسعير Cloud Agent غير متاح",
+      "errorDescription": "تستخدم مراجعات الكود Cloud Agents. تعذّر علينا التحقق من فوترة الحوسبة لهذا الحساب.",
+      "policyTitle": "حوسبة مراجعة الكود",
+      "policyIncluded": "مشمول",
+      "policyRollout": "دون رسوم (إطلاق تدريجي)",
+      "policyUnavailable": "غير متاح لمراجعات الكود",
+      "paidTitle": "تستخدم مراجعات الكود Cloud Agents المدفوعة",
+      "paidDescription": "تستخدم كل مراجعة كود حوسبة Cloud Agent، وهي مورد مدفوع.",
+      "paidUsage": "استخدام الحوسبة: {{rate}}. تُحتسب تكاليف الحوسبة من أرصدة Kilo الخاصة بك، بشكل منفصل عن استخدام النماذج.",
+      "priceUnavailable": "السعر غير متاح",
+      "fallbackSelectionDisabled": "اختيار الحوسبة غير مفعّل لهذه المؤسسة."
     }
   },
   "securityAgent": {

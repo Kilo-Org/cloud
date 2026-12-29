@@ -1125,6 +1125,26 @@
       "disconnectTitle": "Bitbucket ontkoppelen?",
       "disconnectMessage": "Kilo stopt met het beoordelen van Bitbucket-pull requests voor deze organisatie. Je kunt op elk moment opnieuw koppelen.",
       "disconnectFailed": "Bitbucket kon niet worden ontkoppeld. Probeer het opnieuw."
+    },
+    "computeNotice": {
+      "fallbackTitle": "De geselecteerde compute is niet beschikbaar",
+      "fallbackDefaultReason": "De geselecteerde compute-toewijzing is niet beschikbaar.",
+      "fallbackKiloHosted": "Kilo-gehoste containergroottes zijn niet beschikbaar voor code reviews. Kies Kilo-standaard of een BYOC-toewijzing.",
+      "fallbackUnsupportedProvider": "Deze compute-provider is niet beschikbaar voor code reviews. Kies Kilo-standaard of een ondersteunde BYOC-toewijzing.",
+      "fallbackRunsOnDefault": "Code reviews draaien op de Kilo-standaardcompute.",
+      "byocTitle": "Code reviews gebruiken je cloud-compute",
+      "byocDescription": "Elke code review draait op {{compute}}. Je cloudprovider factureert die compute aan je account; Kilo-tegoed dekt alleen modelgebruik.",
+      "errorTitle": "Prijzen voor Cloud Agents zijn niet beschikbaar",
+      "errorDescription": "Code reviews gebruiken Cloud Agents. We konden de compute-facturering voor dit account niet verifiëren.",
+      "policyTitle": "Compute voor code reviews",
+      "policyIncluded": "Inbegrepen",
+      "policyRollout": "Geen kosten (uitrol)",
+      "policyUnavailable": "Niet beschikbaar voor code reviews",
+      "paidTitle": "Code reviews gebruiken betaalde Cloud Agents",
+      "paidDescription": "Elke code review gebruikt Cloud Agent-compute, een betaalde resource.",
+      "paidUsage": "Computeverbruik: {{rate}}. Computekosten worden afgeschreven van je Kilo-tegoed, apart van modelgebruik.",
+      "priceUnavailable": "Prijs niet beschikbaar",
+      "fallbackSelectionDisabled": "Computeselectie is niet ingeschakeld voor deze organisatie."
     }
   },
   "securityAgent": {

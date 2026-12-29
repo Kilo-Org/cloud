@@ -1661,6 +1661,26 @@
       "disconnectTitle": "Wepụ njikọ Bitbucket?",
       "disconnectMessage": "Kilo ga-akwụsị ịnyocha PR Bitbucket maka otu a. Ị nwere ike ijikọ ọzọ n'oge ọ bụla.",
       "disconnectFailed": "Enweghị ike ịwepụ njikọ Bitbucket. Nwaa ọzọ."
+    },
+    "computeNotice": {
+      "fallbackTitle": "Mgbako ahọpụtara adịghị",
+      "fallbackDefaultReason": "Oke mgbako ahọpụtara adịghị.",
+      "fallbackKiloHosted": "Nha container ndị Kilo na-akwado adịghị maka nyocha koodu. Họrọ ndabara Kilo ma ọ bụ oke BYOC.",
+      "fallbackUnsupportedProvider": "Onye na-enye mgbako a adịghị maka nyocha koodu. Họrọ ndabara Kilo ma ọ bụ oke BYOC a na-akwado.",
+      "fallbackRunsOnDefault": "Nyocha koodu na-eji mgbako ndabara Kilo.",
+      "byocTitle": "Nyocha koodu na-eji mgbako igwe ojii gị",
+      "byocDescription": "Nyocha koodu ọ bụla na-agba na {{compute}}. Onye na-enye gị igwe ojii na-akwụ ụgwọ mgbako ahụ na akaụntụ gị; kredit Kilo na-ekpuchi naanị ojiji model.",
+      "errorTitle": "Ọnụ ahịa Cloud Agent adịghị",
+      "errorDescription": "Nyocha koodu na-eji Cloud Agents. Anyị enweghị ike ịlele ụgwọ mgbako maka akaụntụ a.",
+      "policyTitle": "Mgbako nyocha koodu",
+      "policyIncluded": "Etinyere",
+      "policyRollout": "Ọ nweghị ụgwọ (mgbasa)",
+      "policyUnavailable": "Adịghị maka nyocha koodu",
+      "paidTitle": "Nyocha koodu na-eji Cloud Agents a na-akwụ ụgwọ",
+      "paidDescription": "Nyocha koodu ọ bụla na-eji mgbako Cloud Agent, akụrụngwa a na-akwụ ụgwọ.",
+      "paidUsage": "Ojiji mgbako: {{rate}}. A na-ana ụgwọ mgbako na kredit Kilo gị, iche na ojiji model.",
+      "priceUnavailable": "Ọnụ ahịa adịghị",
+      "fallbackSelectionDisabled": "Agbanyụbeghị nhọrọ Compute maka otu a."
     }
   },
   "securityAgent": {

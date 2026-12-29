@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Të shkëputet Bitbucket?",
       "disconnectMessage": "Kilo do të ndalojë shqyrtimin e kërkesave për tërheqje në Bitbucket për këtë organizatë. Mund të lidhesh përsëri në çdo kohë.",
       "disconnectFailed": "Nuk u shkëput Bitbucket. Provo përsëri."
+    },
+    "computeNotice": {
+      "fallbackTitle": "Llogaritja e zgjedhur nuk është e disponueshme",
+      "fallbackDefaultReason": "Alokimi i zgjedhur i llogaritjes nuk është i disponueshëm.",
+      "fallbackKiloHosted": "Madhësitë e kontejnerëve të strehuara nga Kilo nuk janë të disponueshme për shqyrtimet e kodit. Zgjidh opsionin e parazgjedhur të Kilo ose një alokim BYOC.",
+      "fallbackUnsupportedProvider": "Ky ofrues i llogaritjes nuk është i disponueshëm për shqyrtimet e kodit. Zgjidh opsionin e parazgjedhur të Kilo ose një alokim BYOC të mbështetur.",
+      "fallbackRunsOnDefault": "Shqyrtimet e kodit ekzekutohen në llogaritjen e parazgjedhur të Kilo.",
+      "byocTitle": "Shqyrtimet e kodit përdorin llogaritjen tënde në cloud",
+      "byocDescription": "Çdo shqyrtim kodi ekzekutohet në {{compute}}. Ofruesi yt i cloud-it e faturon atë llogaritje në llogarinë tënde; kreditë Kilo mbulojnë vetëm përdorimin e modeleve.",
+      "errorTitle": "Çmimet e Cloud Agents nuk janë të disponueshme",
+      "errorDescription": "Shqyrtimet e kodit përdorin Cloud Agents. Nuk arritëm të verifikojmë faturimin e llogaritjes për këtë llogari.",
+      "policyTitle": "Llogaritja për shqyrtimin e kodit",
+      "policyIncluded": "E përfshirë",
+      "policyRollout": "Pa pagesë (lançim)",
+      "policyUnavailable": "E padisponueshme për shqyrtimet e kodit",
+      "paidTitle": "Shqyrtimet e kodit përdorin Cloud Agents me pagesë",
+      "paidDescription": "Çdo shqyrtim kodi përdor llogaritjen e Cloud Agent, një burim me pagesë.",
+      "paidUsage": "Përdorimi i llogaritjes: {{rate}}. Kostot e llogaritjes tarifohen në kreditë e tua Kilo, veçmas nga përdorimi i modeleve.",
+      "priceUnavailable": "Çmimi nuk është i disponueshëm",
+      "fallbackSelectionDisabled": "Zgjedhja e fuqisë llogaritëse nuk është e aktivizuar për këtë organizatë."
     }
   },
   "securityAgent": {

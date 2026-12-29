@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Ma ka gooyaa Bitbucket?",
       "disconnectMessage": "Kilo waxay joojin doontaa dib-u-eegista codsiyada pull ee Bitbucket ee ururkan. Waad mar kale ku xiriiri kartaa wakhti kasta.",
       "disconnectFailed": "Lama ka gooyn karin Bitbucket. Mar kale isku day."
+    },
+    "computeNotice": {
+      "fallbackTitle": "Xisaabinta la doortay lama heli karo",
+      "fallbackDefaultReason": "Qoondaynta xisaabinta ee la doortay lama heli karo.",
+      "fallbackKiloHosted": "Cabbirrada weelasha ay Kilo martigeliso lama heli karo dib-u-eegisyada koodhka. Dooro Kilo caadiga ah ama qoondaynta BYOC.",
+      "fallbackUnsupportedProvider": "Bixiyahan xisaabinta lama heli karo dib-u-eegisyada koodhka. Dooro Kilo caadiga ah ama qoondayn BYOC la taageero.",
+      "fallbackRunsOnDefault": "Dib-u-eegisyada koodhka waxay ku shaqeeyaan xisaabinta caadiga ah ee Kilo.",
+      "byocTitle": "Dib-u-eegisyada koodhka waxay isticmaalaan xisaabinta daruurtaada",
+      "byocDescription": "Dib-u-eegis koodh kastaa wuxuu ku shaqeeyaa {{compute}}. Bixiyahaaga daruurta wuxuu xisaabintaas ku dalacaa akoonkaaga; dhibcaha Kilo waxay daboolaan isticmaalka moodelka oo keliya.",
+      "errorTitle": "Qiimaha Cloud Agent lama heli karo",
+      "errorDescription": "Dib-u-eegisyada koodhka waxay isticmaalaan Cloud Agents. Ma xaqiijin karin biilka xisaabinta akoonkan.",
+      "policyTitle": "Xisaabinta dib-u-eegista koodhka",
+      "policyIncluded": "Ku jira",
+      "policyRollout": "Lacag la'aan (soo-saarid)",
+      "policyUnavailable": "Looma heli karo dib-u-eegista koodhka",
+      "paidTitle": "Dib-u-eegisyada koodhka waxay isticmaalaan Cloud Agents lacag ah",
+      "paidDescription": "Dib-u-eegis koodh kastaa wuxuu isticmaalaa xisaabinta Cloud Agent, oo ah kheyraad lacag ah.",
+      "paidUsage": "Isticmaalka xisaabinta: {{rate}}. Kharashaadka xisaabinta waxaa lagu dalacaa dhibcahaaga Kilo, oo ka duwan isticmaalka moodelka.",
+      "priceUnavailable": "Qiimaha lama heli karo",
+      "fallbackSelectionDisabled": "Doorashada xisaabinta ururkan looma hawlgelin."
     }
   },
   "securityAgent": {

@@ -1780,6 +1780,26 @@
       "disconnectTitle": "Tiskonnettja Bitbucket?",
       "disconnectMessage": "Kilo se jieqaf jirrevedi pull requests ta' Bitbucket għal din l-organizzazzjoni. Tista' terġa' tqabbad f'kull ħin.",
       "disconnectFailed": "Ma setgħetx tiġi skonnettjata Bitbucket. Erġa' pprova."
+    },
+    "computeNotice": {
+      "fallbackTitle": "Il-compute magħżul mhux disponibbli",
+      "fallbackDefaultReason": "L-allokazzjoni magħżula tal-compute mhix disponibbli.",
+      "fallbackKiloHosted": "Id-daqsijiet tal-kontenituri ospitati minn Kilo mhumiex disponibbli għar-reviżjonijiet tal-kodiċi. Agħżel il-default ta' Kilo jew allokazzjoni BYOC.",
+      "fallbackUnsupportedProvider": "Dan il-fornitur tal-compute mhux disponibbli għar-reviżjonijiet tal-kodiċi. Agħżel il-default ta' Kilo jew allokazzjoni BYOC sostnuta.",
+      "fallbackRunsOnDefault": "Ir-reviżjonijiet tal-kodiċi jaħdmu fuq il-compute default ta' Kilo.",
+      "byocTitle": "Ir-reviżjonijiet tal-kodiċi jużaw il-compute tal-cloud tiegħek",
+      "byocDescription": "Kull reviżjoni tal-kodiċi taħdem fuq {{compute}}. Il-fornitur tal-cloud tiegħek jiffattura dak il-compute lill-kont tiegħek; il-krediti ta' Kilo ikopru biss l-użu tal-mudell.",
+      "errorTitle": "Il-prezzijiet ta' Cloud Agent mhumiex disponibbli",
+      "errorDescription": "Ir-reviżjonijiet tal-kodiċi jużaw Cloud Agents. Ma stajniex nivverifikaw il-fatturazzjoni tal-compute għal dan il-kont.",
+      "policyTitle": "Compute tar-reviżjoni tal-kodiċi",
+      "policyIncluded": "Inkluż",
+      "policyRollout": "Mingħajr ħlas (rollout)",
+      "policyUnavailable": "Mhux disponibbli għar-reviżjonijiet tal-kodiċi",
+      "paidTitle": "Ir-reviżjonijiet tal-kodiċi jużaw Cloud Agents imħallsa",
+      "paidDescription": "Kull reviżjoni tal-kodiċi tuża compute ta' Cloud Agent, riżorsa mħallsa.",
+      "paidUsage": "Użu tal-compute: {{rate}}. L-ispejjeż tal-compute jiġu ċċarġjati mill-krediti ta' Kilo tiegħek, separatament mill-użu tal-mudell.",
+      "priceUnavailable": "Il-prezz mhux disponibbli",
+      "fallbackSelectionDisabled": "L-għażla tal-komputazzjoni mhix attivata għal din l-organizzazzjoni."
     }
   },
   "securityAgent": {

@@ -1811,6 +1811,26 @@
       "disconnectTitle": "Datgysylltu Bitbucket?",
       "disconnectMessage": "Bydd Kilo yn stopio adolygu ceisiadau tynnu Bitbucket ar gyfer y sefydliad hwn. Gallwch gysylltu eto ar unrhyw adeg.",
       "disconnectFailed": "Ni ellid datgysylltu Bitbucket. Rhowch gynnig arall."
+    },
+    "computeNotice": {
+      "fallbackTitle": "Nid yw'r cyfrifiadura a ddewiswyd ar gael",
+      "fallbackDefaultReason": "Nid yw'r dyraniad cyfrifiadura a ddewiswyd ar gael.",
+      "fallbackKiloHosted": "Nid yw maintau cynhwysydd a gynhelir gan Kilo ar gael ar gyfer adolygiadau cod. Dewiswch ragosodiad Kilo neu ddyraniad BYOC.",
+      "fallbackUnsupportedProvider": "Nid yw'r darparwr cyfrifiadura hwn ar gael ar gyfer adolygiadau cod. Dewiswch ragosodiad Kilo neu ddyraniad BYOC a gefnogir.",
+      "fallbackRunsOnDefault": "Mae adolygiadau cod yn rhedeg ar gyfrifiadura rhagosodedig Kilo.",
+      "byocTitle": "Mae adolygiadau cod yn defnyddio eich cyfrifiadura cwmwl",
+      "byocDescription": "Mae pob adolygiad cod yn rhedeg ar {{compute}}. Bydd eich darparwr cwmwl yn bilio'r cyfrifiadura hwnnw i'ch cyfrif; dim ond defnydd model y mae credydau Kilo yn ei gwmpasu.",
+      "errorTitle": "Nid yw prisio Asiant Cwmwl ar gael",
+      "errorDescription": "Mae adolygiadau cod yn defnyddio Asiantau Cwmwl. Ni allem wirio bilio cyfrifiadura ar gyfer y cyfrif hwn.",
+      "policyTitle": "Cyfrifiadura adolygiad cod",
+      "policyIncluded": "Wedi'i gynnwys",
+      "policyRollout": "Dim tâl (cyflwyno)",
+      "policyUnavailable": "Ddim ar gael ar gyfer adolygiadau cod",
+      "paidTitle": "Mae adolygiadau cod yn defnyddio Asiantau Cwmwl taledig",
+      "paidDescription": "Mae pob adolygiad cod yn defnyddio cyfrifiadura Asiant Cwmwl, adnodd taledig.",
+      "paidUsage": "Defnydd cyfrifiadura: {{rate}}. Codir costau cyfrifiadura i'ch credydau Kilo, ar wahân i ddefnydd model.",
+      "priceUnavailable": "Nid yw'r pris ar gael",
+      "fallbackSelectionDisabled": "Nid yw dewis cyfrifiadurol wedi'i alluogi ar gyfer y sefydliad hwn."
     }
   },
   "securityAgent": {

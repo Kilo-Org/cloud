@@ -71,6 +71,14 @@ const openExternal = vi.hoisted(() => vi.fn());
 const openPicker = vi.hoisted(() => vi.fn());
 
 const councilEntry = vi.hoisted(() => ({ available: false }));
+const computeNoticeCalls = vi.hoisted(
+  () =>
+    [] as {
+      organizationId?: string;
+      repositoryType?: string;
+      allocation?: string | null;
+    }[]
+);
 
 /** Every row the screen handed the row primitive, in render order. */
 const configureRows = vi.hoisted(
@@ -150,6 +158,16 @@ vi.mock('sonner-native', () => ({ toast: { error: toastError } }));
 vi.mock('@/lib/a11y/announce', () => ({ announceForA11y }));
 vi.mock('@/components/code-reviewer/bitbucket-overview', () => ({
   BitbucketOverview: () => null,
+}));
+vi.mock('@/components/code-reviewer/code-review-compute-notice', () => ({
+  CodeReviewComputeNotice: (props: {
+    organizationId?: string;
+    repositoryType?: string;
+    allocation?: string | null;
+  }) => {
+    computeNoticeCalls.push(props);
+    return null;
+  },
 }));
 vi.mock('@/components/ui/configure-row', () => ({
   // The row primitive is a stub that records what it was handed: this suite
@@ -259,6 +277,7 @@ vi.mock('@/lib/hooks/use-code-reviewer', () => ({
     };
   },
   useGitLabWebhookWarning: () => ({ hasWebhookSyncWarning: webhookWarning.shown }),
+  reviewerOrganizationId: (scope: string) => (scope === 'personal' ? undefined : scope),
   useReviewConfig: () => config,
   useReviewerPermission: () => permission,
   useSaveReviewConfig: () => saveMutation,
@@ -424,6 +443,7 @@ beforeEach(() => {
   councilEntry.available = false;
   configureRows.length = 0;
   preferenceRows.length = 0;
+  computeNoticeCalls.length = 0;
 });
 
 describe('PlatformOverviewScreen provider status gating', () => {
@@ -1242,6 +1262,34 @@ describe('PlatformOverviewScreen auto-resolve fixed review threads preference', 
     expect(collectText(renderer.toJSON())).not.toContain(
       i18n.t('codeReviewer.autoResolveFixedThreads.gitlabSubtitle')
     );
+    renderer.unmount();
+  });
+});
+
+describe('PlatformOverviewScreen compute notice', () => {
+  it('passes the organization, platform and saved allocation to the notice', async () => {
+    config.data = makeConfig({ sandboxAllocation: 'aws-ec2-8g' });
+
+    const renderer = await render('org-1', 'gitlab');
+
+    expect(computeNoticeCalls.at(-1)).toEqual({
+      organizationId: 'org-1',
+      repositoryType: 'gitlab',
+      allocation: 'aws-ec2-8g',
+    });
+    renderer.unmount();
+  });
+
+  it('passes no organization on the personal scope and defaults a missing allocation to null', async () => {
+    config.data = makeConfig();
+
+    const renderer = await render('personal', 'github');
+
+    expect(computeNoticeCalls.at(-1)).toEqual({
+      organizationId: undefined,
+      repositoryType: 'github',
+      allocation: null,
+    });
     renderer.unmount();
   });
 });

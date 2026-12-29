@@ -47,6 +47,7 @@ export const computeChargesInputSchema = z
 
 export const computeBillingRouter = createTRPCRouter({
   codeReviewRate: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(
       z.object({
         organizationId: z.uuid().optional(),

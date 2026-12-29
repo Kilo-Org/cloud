@@ -2142,7 +2142,7 @@ test('manual Worker deploys re-verify admission after selection before any OIDC 
   }
 });
 
-test('nested checkout replay retries only evidence errors and restores a clean runtime source', async () => {
+async function withGateCheckout(replay) {
   const { verifyRuntimeSourceCheckout } =
     await import('../services/cloud-agent-next/scripts/runtime-source.ts');
   const action = load(
@@ -2164,14 +2164,24 @@ test('nested checkout replay retries only evidence errors and restores a clean r
   const receipt = join(cwd, '.git/receipt');
   const sha = 'a'.repeat(40);
   const baseline = 'b'.repeat(40);
-  const init = directory => {
+  const init = (directory, file) => {
     const git = (...args) =>
       execFileSync('git', args, {
         cwd: directory,
         encoding: 'utf8',
-        env: { ...process.env, GIT_CONFIG_SYSTEM: '/dev/null', GIT_CONFIG_GLOBAL: '/dev/null' },
+        env: {
+          ...process.env,
+          GIT_CONFIG_SYSTEM: '/dev/null',
+          GIT_CONFIG_GLOBAL: '/dev/null',
+          GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z',
+          GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z',
+        },
       }).trim();
     git('init', '-q');
+    if (file) {
+      writeFileSync(join(directory, file), 'fixture');
+      git('add', file);
+    }
     git(
       '-c',
       'user.name=test',
@@ -2204,11 +2214,22 @@ test('nested checkout replay retries only evidence errors and restores a clean r
       verdicts,
       overrides = {},
       mode = 'enforce',
-      path = action.inputs['checkout-path']?.default
+      path = action.inputs['checkout-path']?.default,
+      configure
     ) => {
       mkdirSync(actionPath, { recursive: true });
       mkdirSync(join(root, 'scripts/ci'), { recursive: true });
-      const head = init(root);
+      const parent = init(root, configure && 'same');
+      const head = configure ? init(root, 'changed') : parent;
+      if (configure) {
+        copyFileSync(
+          new URL('../.github/actions/require-deploy-gate/validate-release.sh', import.meta.url),
+          join(actionPath, 'validate-release.sh')
+        );
+        const helper = new URL('./ci/deploy-identical-inputs.mjs', import.meta.url);
+        if (existsSync(helper))
+          copyFileSync(helper, join(root, 'scripts/ci/deploy-identical-inputs.mjs'));
+      }
       installHoldFilter(root);
       writeFileSync(
         join(root, 'scripts/ci/deploy-candidate.mjs'),
@@ -2227,6 +2248,7 @@ test('nested checkout replay retries only evidence errors and restores a clean r
       assert.throws(() => verifyRuntimeSourceCheckout(source, cwd), /dirty/);
       writeFileSync(receipt, '');
       const inputs = {
+        ...Object.fromEntries(Object.entries(action.inputs).map(([k, v]) => [k, v.default ?? ''])),
         sha,
         mode,
         baseline: verdicts === '0' ? baseline : action.inputs.baseline.default,
@@ -2234,6 +2256,7 @@ test('nested checkout replay retries only evidence errors and restores a clean r
         'scheduled-entry': action.inputs['scheduled-entry'].default,
         admission: '',
         'bound-sha': '',
+        ...configure?.(head, parent),
       };
       const context = { inputs, github: { token: 'fixture' } };
       const env = Object.fromEntries(
@@ -2254,10 +2277,12 @@ test('nested checkout replay retries only evidence errors and restores a clean r
             GITHUB_REPOSITORY: 'Kilo-Org/cloud',
             GITHUB_REF: 'refs/heads/main',
             GITHUB_SHA: head,
+            GITHUB_WORKFLOW_SHA: head,
             GITHUB_WORKSPACE: cwd,
             GITHUB_ACTION_PATH: actionPath,
             RECEIPT: receipt,
             VERDICTS: verdicts,
+            RETURN_SHA: configure ? parent : sha,
             ...overrides,
           },
         }
@@ -2266,8 +2291,38 @@ test('nested checkout replay retries only evidence errors and restores a clean r
         .split('\n')
         .filter(Boolean)
         .map(line => JSON.parse(line));
-      return { result, calls };
+      return { result, calls, head, parent };
     };
+    await replay({
+      execute,
+      action,
+      cwd,
+      root,
+      source,
+      sha,
+      baseline,
+      receipt,
+      verifyRuntimeSourceCheckout,
+    });
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}
+
+test('nested checkout replay retries only evidence errors and restores a clean runtime source', async () => {
+  await withGateCheckout(async fixture => {
+    const {
+      execute,
+      action,
+      cwd,
+      root,
+      source,
+      sha,
+      baseline,
+      receipt,
+      verifyRuntimeSourceCheckout,
+    } = fixture;
+    const [step] = action.runs.steps;
     for (const job of [
       workflow('cloud-agent-runtime-publish').jobs['publish-sts'],
       workflow('deploy-cloud-agent-next').jobs.deploy,
@@ -2520,9 +2575,249 @@ test('nested checkout replay retries only evidence errors and restores a clean r
     assert.notEqual(result.status, 0);
     assert.deepEqual(calls, []);
     assert.ok(existsSync(join(target, 'scripts/ci/deploy-candidate.mjs')));
-  } finally {
-    rmSync(cwd, { recursive: true, force: true });
-  }
+  });
+});
+
+const releaseOrigins = {
+  'redeploy-web': 'verify-main',
+  'deploy-ai-gateway-secure-proxy': 'verify-main',
+  'deploy-workers': 'admit-manual',
+  'deploy-github-egress': 'build',
+  'kilo-app-release': 'check-changes',
+  'extension-store-release': 'build-artifacts',
+  'byoc-image-release': 'bundle',
+};
+
+function releaseReplay({ execute, cwd, action, root }) {
+  const output = join(cwd, '.git/output');
+  const summary = join(cwd, '.git/summary');
+  return ({
+    workflow = 'redeploy-web',
+    event = 'workflow_dispatch',
+    job = releaseOrigins[workflow],
+    verdicts = '0',
+    inputs = {},
+    env = {},
+    mode = 'enforce',
+  } = {}) => {
+    writeFileSync(output, '');
+    writeFileSync(summary, '');
+    const { result, calls, head, parent } = execute(
+      verdicts,
+      {
+        GITHUB_JOB: job,
+        GITHUB_EVENT_NAME: event,
+        GITHUB_WORKFLOW_REF: productionRef.replace('deploy-production', workflow),
+        GITHUB_RUN_ID: '42',
+        GITHUB_RUN_ATTEMPT: '2',
+        GITHUB_OUTPUT: output,
+        GITHUB_STEP_SUMMARY: summary,
+        ...env,
+      },
+      mode,
+      undefined,
+      (dispatch, selected) => ({
+        select: 'latest',
+        baseline: '',
+        sha: dispatch,
+        ...(typeof inputs === 'function' ? inputs(dispatch, selected) : inputs),
+      })
+    );
+    assert.equal(existsSync(root), false);
+    const raw = readFileSync(output, 'utf8').trim();
+    if (result.status !== 0) assert.equal(raw, '');
+    const values = Object.fromEntries(
+      raw
+        .split('\n')
+        .filter(Boolean)
+        .map(line => line.split('='))
+    );
+    const outputs = {};
+    for (const [name, { value }] of Object.entries(action.outputs)) {
+      const field = evaluateExpression(value.slice(3, -2), {
+        steps: { reader: { outputs: values } },
+      });
+      if (field) outputs[name] = field;
+    }
+    return {
+      ...result,
+      calls: calls.map(call => call.args),
+      head,
+      parent,
+      outputs,
+      summary: readFileSync(summary, 'utf8'),
+    };
+  };
+}
+
+test('release origin restricts admission issuance and continuation to trusted workflows and events', async () => {
+  await withGateCheckout(fixture => {
+    const run = releaseReplay(fixture);
+    for (const [workflow, job] of Object.entries(releaseOrigins)) {
+      const entry = run({ workflow });
+      assert.equal(entry.status, 0, `${workflow}/${job}: ${entry.stderr}`);
+      assert.deepEqual(entry.calls, [['latest']]);
+      assert.deepEqual(entry.outputs, {
+        'source-sha': entry.parent,
+        admitted: 'true',
+        admission: `v1:${entry.head}:42:2:${entry.parent}`,
+      });
+      assert.ok(entry.summary.includes(entry.head) && entry.summary.includes(entry.parent));
+      const inputs = {
+        select: 'validate',
+        admission: entry.outputs.admission,
+        sha: entry.parent,
+        'bound-sha': entry.parent,
+      };
+      const next = run({ workflow, inputs, job: 'publish', verdicts: '1' });
+      assert.equal(next.status, 0, next.stderr);
+      assert.deepEqual(next.calls, []);
+      assert.deepEqual(next.outputs, { 'source-sha': entry.parent, admitted: 'true' });
+      assert.notEqual(run({ workflow, job: 'publish' }).status, 0);
+      // The old action interface must not let an independent caller use a tuple.
+      assert.notEqual(run({ workflow, inputs: { ...inputs, select: 'require' } }).status, 0);
+      const exact = run({ workflow, inputs: { select: 'require', sha: entry.parent } });
+      assert.equal(exact.status, 0);
+      assert.deepEqual(exact.outputs, {});
+      if (workflow !== 'kilo-app-release') {
+        assert.notEqual(run({ workflow, event: 'schedule' }).status, 0);
+        assert.notEqual(run({ workflow, inputs, event: 'schedule' }).status, 0);
+      }
+    }
+  });
+});
+
+test('release admission validates the original attempt and binding without a reader fallback', async () => {
+  await withGateCheckout(fixture => {
+    const run = releaseReplay(fixture);
+    const entry = run();
+    const inputs = {
+      select: 'validate',
+      sha: entry.parent,
+      'bound-sha': entry.parent,
+      admission: `v1:${entry.head}:42:2:${entry.parent}`,
+    };
+    for (const conflict of [
+      { admission: '' },
+      { admission: '', 'bound-sha': '', sha: entry.head },
+      { admission: 'bad' },
+      { 'bound-sha': '' },
+      { 'bound-sha': entry.head },
+      { sha: entry.head },
+      { baseline: entry.parent },
+      { 'scheduled-entry': 'true' },
+      { select: 'latest' },
+      { paths: 'same' },
+      { 'issue-admission': 'true' },
+    ]) {
+      const next = run({ inputs: { ...inputs, ...conflict } });
+      assert.deepEqual(next.calls, [], JSON.stringify(conflict));
+      assert.notEqual(next.status, 0, JSON.stringify(conflict));
+    }
+    for (const env of [
+      { GITHUB_RUN_ATTEMPT: '3' },
+      { GITHUB_RUN_ID: '123' },
+      { GITHUB_WORKFLOW_SHA: entry.parent },
+      { GITHUB_WORKFLOW_REF: 'prefix/' + productionRef },
+      { GITHUB_WORKFLOW_REF: productionRef + '-extra' },
+      ...['workflow_run', 'pull_request', 'merge_group', 'push'].map(GITHUB_EVENT_NAME => ({
+        GITHUB_EVENT_NAME,
+      })),
+      ...[
+        'infra-apply',
+        'infra-self-serve-apply',
+        'uts-production-migrations',
+        'cloud-agent-runtime-publish',
+        'kilo-mcp-catalog-publish',
+        'reconcile-env-vars',
+      ].map(workflow => ({
+        GITHUB_WORKFLOW_REF: productionRef.replace('deploy-production', workflow),
+      })),
+    ]) {
+      assert.notEqual(run({ inputs, env }).status, 0, JSON.stringify(env));
+      // A fresh run or attempt can issue a new admission, never reuse the old one.
+      if (!env.GITHUB_RUN_ATTEMPT && !env.GITHUB_RUN_ID)
+        assert.notEqual(run({ env }).status, 0, JSON.stringify(env));
+    }
+    for (const mode of ['', 'off', 'shadow', 'hold', 'Enforce']) {
+      assert.notEqual(run({ inputs, mode }).status, 0);
+      assert.notEqual(run({ mode }).status, 0);
+    }
+    const valid = run({ inputs, verdicts: '1' });
+    assert.equal(valid.status, 0, valid.stderr);
+    assert.deepEqual(valid.calls, []);
+  });
+});
+
+test('release admission selects latest, checks exact egress and rejects invalid reader evidence', async () => {
+  await withGateCheckout(fixture => {
+    const run = releaseReplay(fixture);
+    const latest = run({ verdicts: '220' });
+    assert.deepEqual(latest.calls, [['latest'], ['latest'], ['latest']]);
+    assert.equal(latest.status, 0, latest.stderr);
+    const exact = {
+      workflow: 'deploy-github-egress',
+      inputs: { select: 'require', sha: latest.parent, 'issue-admission': 'true' },
+    };
+    const accepted = run(exact);
+    assert.deepEqual(accepted.calls, [['require', '--sha', latest.parent]]);
+    assert.equal(accepted.status, 0, accepted.stderr);
+    assert.equal(accepted.outputs.admission, `v1:${latest.head}:42:2:${latest.parent}`);
+    assert.notEqual(run({ ...exact, env: { RETURN_SHA: latest.head } }).status, 0);
+    for (const RETURN_SHA of [
+      '',
+      'not-a-sha',
+      latest.parent + '\n',
+      latest.parent + '\n' + latest.head,
+    ]) {
+      assert.notEqual(run({ env: { RETURN_SHA } }).status, 0);
+    }
+    for (const inputs of [
+      { select: 'typo' },
+      { select: '' },
+      { paths: 'same' },
+      { select: 'latest-identical' },
+      { sha: latest.parent },
+      { 'bound-sha': latest.parent },
+    ]) {
+      assert.notEqual(run({ inputs }).status, 0);
+    }
+    assert.notEqual(run({ workflow: 'deploy-production' }).status, 0);
+    assert.equal(run({ verdicts: '1' }).status, 1);
+    assert.equal(run({ verdicts: '222' }).status, 2);
+    const mobile = {
+      workflow: 'kilo-app-release',
+      event: 'schedule',
+      inputs: { 'scheduled-entry': 'true' },
+    };
+    const held = run({ ...mobile, verdicts: '1' });
+    assert.equal(held.status, 0);
+    assert.deepEqual(held.outputs, { admitted: 'false' });
+    const retry = run({ ...mobile, verdicts: '10', env: { HOLD_REASON: 'verdict-pending' } });
+    assert.equal(retry.status, 0, retry.stderr);
+    assert.deepEqual(retry.calls, [
+      ['--entry', 'latest'],
+      ['--entry', 'latest'],
+    ]);
+    assert.equal(retry.outputs['source-sha'], retry.parent);
+    assert.notEqual(run({ ...mobile, event: 'workflow_dispatch' }).status, 0);
+  });
+});
+
+test('identical inputs gate admission on the trusted comparison before emitting any outputs', async () => {
+  await withGateCheckout(fixture => {
+    const run = releaseReplay(fixture);
+    const compare = paths => run({ inputs: { select: 'latest-identical', paths } });
+    const same = compare('same\n');
+    assert.equal(same.status, 0, same.stderr);
+    assert.equal(same.outputs['source-sha'], same.parent);
+    assert.equal(same.outputs.admission, `v1:${same.head}:42:2:${same.parent}`);
+    const changed = compare('same\nchanged');
+    assert.equal(changed.status, 1);
+    assert.match(changed.stderr, /"changed"/);
+    assert.equal(compare('../same').status, 2);
+    assert.equal(compare('missing').status, 2);
+  });
 });
 
 // Remaining production consumers of the deploy gate. Each row pins one gate

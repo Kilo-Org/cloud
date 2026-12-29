@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { CallbackJob } from './types.js';
 import {
   CALLBACK_QUEUE_MAX_SERIALIZED_BYTES,
+  callbackQueueEnvelopeReservedBytes,
   fitCallbackJobToQueueLimit,
   serializedCallbackJobByteLength,
 } from './queue-payload.js';
@@ -174,6 +175,24 @@ describe('fitCallbackJobToQueueLimit', () => {
     expect(result.job.payload.failure).toEqual(job.payload.failure);
     expect(actualSerializedCallbackJobByteLength(result.job)).toBe(result.serializedByteLength);
     expect(result.serializedByteLength).toBeLessThanOrEqual(CALLBACK_QUEUE_MAX_SERIALIZED_BYTES);
+  });
+
+  it('reserves envelope bytes for provenance and a worst-case trace carrier', () => {
+    const job = callbackJob('x'.repeat(CALLBACK_QUEUE_MAX_SERIALIZED_BYTES - 800));
+    const traceContext = {
+      traceparent: `00-${'4'.repeat(32)}-${'5'.repeat(16)}-01`,
+      tracestate: '"\\'.repeat(256),
+    };
+    const reservedBytes = callbackQueueEnvelopeReservedBytes(traceContext);
+
+    const result = fitCallbackJobToQueueLimit(job, reservedBytes);
+
+    expect(result.status).toBe('ready');
+    if (result.status !== 'ready') return;
+    expect(result.serializedByteLength).toBeLessThanOrEqual(
+      CALLBACK_QUEUE_MAX_SERIALIZED_BYTES - reservedBytes
+    );
+    expect(result.job.payload.lastAssistantMessageText).toBeUndefined();
   });
 
   it('rejects a callback whose fixed fields exceed the queue limit', () => {

@@ -58,6 +58,64 @@ export type StreamTicketParseResult =
   | { ok: true; ticket: string; expiresAt: number }
   | { ok: false; reason: 'ticket' | 'expiresAt' };
 
+/** The stream-ticket route refused the request with an HTTP status. */
+export class StreamTicketHttpError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'StreamTicketHttpError';
+    this.status = status;
+  }
+}
+
+/** Per-request knobs; `signal` lets a bounded caller cancel the POST. */
+export type FetchStreamTicketOptions = { signal?: AbortSignal | undefined };
+
+export type StreamTicketRequestOptions = FetchStreamTicketOptions & {
+  baseUrl: string;
+  organizationId?: string | undefined;
+  token?: string | null | undefined;
+};
+
+/**
+ * POST the cloud-agent stream ticket using the canonical route, body, and
+ * response contract. Callers supply the base URL and optional bearer token.
+ */
+export async function requestCloudAgentStreamTicket(
+  sessionId: string,
+  options: StreamTicketRequestOptions
+): Promise<{ ticket: string; expiresAt: number }> {
+  const token = options.token;
+  const response = await fetch(`${options.baseUrl}${CLOUD_AGENT_STREAM_TICKET_PATH}`, {
+    method: 'POST',
+    redirect: 'manual',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token === undefined || token === null || token === ''
+        ? {}
+        : { Authorization: `Bearer ${token}` }),
+    },
+    body: JSON.stringify(buildStreamTicketRequestBody(sessionId, options.organizationId)),
+    ...(options.signal ? { signal: options.signal } : {}),
+  });
+  if (!response.ok) {
+    throw new StreamTicketHttpError(
+      response.status,
+      (await readStreamTicketRefusalMessage(response)) ?? 'Failed to get stream ticket'
+    );
+  }
+  const parsed = parseStreamTicketResponse(await response.json());
+  if (!parsed.ok) {
+    throw new Error(
+      parsed.reason === 'ticket'
+        ? 'Missing ticket in stream-ticket response'
+        : 'Missing expiresAt in stream-ticket response'
+    );
+  }
+  return { ticket: parsed.ticket, expiresAt: parsed.expiresAt };
+}
+
 /** Validate a successful response body, naming the missing or malformed field. */
 export function parseStreamTicketResponse(payload: unknown): StreamTicketParseResult {
   const envelope = streamTicketEnvelopeSchema.safeParse(payload);

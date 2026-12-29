@@ -5856,6 +5856,28 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "IDX_byok_api_keys_user_provider_created_at": {
+          "name": "IDX_byok_api_keys_user_provider_created_at",
+          "columns": [
+            {
+              "expression": "provider_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"byok_api_keys\".\"management_source\" = 'user'",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -41541,50 +41563,6 @@
           ],
           "isUnique": false,
           "where": "\"security_findings\".\"status\" = 'open' AND \"security_findings\".\"owned_by_user_id\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_security_findings_org_status": {
-          "name": "idx_security_findings_org_status",
-          "columns": [
-            {
-              "expression": "owned_by_organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "status",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"security_findings\".\"owned_by_organization_id\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_security_findings_user_status": {
-          "name": "idx_security_findings_user_status",
-          "columns": [
-            {
-              "expression": "owned_by_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "status",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"security_findings\".\"owned_by_user_id\" IS NOT NULL",
           "concurrently": true,
           "method": "btree",
           "with": {}

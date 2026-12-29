@@ -690,6 +690,65 @@ describe('fetchProductionAutoMetrics', () => {
     timeout.mockRestore();
   });
 
+  it('logs bounded schema issues and returns null for a schema-invalid 200 response', async () => {
+    const invalidBody = {
+      metrics: {
+        windowHours: 'bad-window-hours-sentinel',
+        sampleRequests: -1,
+        uncachedInputTokens: null,
+        cachedInputTokens: 'bad-cached-tokens-sentinel',
+        medianTurnsPerSession: 0,
+      },
+      extra: 'raw-response-sentinel',
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify(invalidBody), { status: 200 }))
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await expect(fetchProductionAutoMetrics(env)).resolves.toBeNull();
+
+    expect(warn).toHaveBeenCalledTimes(1);
+    const raw = warn.mock.calls[0]?.[0];
+    expect(typeof raw).toBe('string');
+    const logged = JSON.parse(raw as string);
+    expect(logged).toMatchObject({
+      event: 'production_auto_metrics_invalid',
+      status: 200,
+    });
+    expect(logged.issues.length).toBeGreaterThan(0);
+    expect(logged.issues.length).toBeLessThanOrEqual(10);
+    for (const issue of logged.issues) {
+      expect(Object.keys(issue).sort()).toEqual(['code', 'path']);
+      expect(typeof issue.code).toBe('string');
+      expect(typeof issue.path).toBe('string');
+    }
+    expect(raw).not.toContain('raw-response-sentinel');
+    expect(raw).not.toContain('bad-window-hours-sentinel');
+    expect(raw).not.toContain('bad-cached-tokens-sentinel');
+    warn.mockRestore();
+  });
+
+  it('returns metrics from a valid 200 response without a warning', async () => {
+    const metrics = {
+      windowHours: 24,
+      sampleRequests: 10,
+      uncachedInputTokens: 1000,
+      cachedInputTokens: 200,
+      medianTurnsPerSession: 4,
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ metrics }), { status: 200 }))
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await expect(fetchProductionAutoMetrics(env)).resolves.toEqual(metrics);
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
   it('sends the internal secret as a bearer outside production and the local stack', async () => {
     const fetchMock = vi.fn(async () => new Response(null, { status: 503 }));
     vi.stubGlobal('fetch', fetchMock);

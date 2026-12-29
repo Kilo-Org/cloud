@@ -12,9 +12,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as schema from './schema';
 
-const MIGRATION_TAG = '0614_security_findings_owner_status_indexes';
+const MIGRATION_TAG = '0628_security_findings_owner_status_indexes';
 const MIGRATION_FILE = `${MIGRATION_TAG}.sql`;
-const PREVIOUS_WHEN = 1798466464954;
+const PREVIOUS_WHEN = 1798480464954;
 const ORG_STATUS_INDEX = 'idx_security_findings_org_status';
 const USER_STATUS_INDEX = 'idx_security_findings_user_status';
 
@@ -196,7 +196,7 @@ describe('security_findings owner status indexes migration', () => {
     if (!entry) throw new Error('missing journal entry');
     const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
     if (!previous) throw new Error('missing previous journal entry');
-    expect(entry.idx).toBe(614);
+    expect(entry.idx).toBe(628);
     expect(entry.when).toBeGreaterThan(previous.when);
     expect(entry.when).toBeGreaterThan(PREVIOUS_WHEN);
 
@@ -234,7 +234,7 @@ describe('security_findings owner status indexes migration', () => {
     };
 
     expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
-    expect(currentSnapshot.prevId).toBe('00000000-0000-4000-8000-000000000613');
+    expect(currentSnapshot.prevId).toBe('00000000-0000-4000-8000-000000000627');
     const indexes = currentSnapshot.tables['public.security_findings']?.indexes;
     for (const [name, ownerColumnName] of [
       [ORG_STATUS_INDEX, 'owned_by_organization_id'],

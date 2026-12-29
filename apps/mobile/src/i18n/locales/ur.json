@@ -370,7 +370,9 @@
       "linkAnother": "کوئی اور فراہم کنندہ منسلک کریں",
       "linkAnotherSubtitle": "kilo.ai پر منسلک اکاؤنٹس کا صفحہ کھولتا ہے",
       "emptyTitle": "سائن ان کا کوئی طریقہ نہیں",
-      "emptyDescription": "کسی فراہم کنندہ کے ذریعے سائن ان کرنے کے لیے اسے منسلک کریں۔"
+      "emptyDescription": "کسی فراہم کنندہ کے ذریعے سائن ان کرنے کے لیے اسے منسلک کریں۔",
+      "manageConnectedApps": "منسلک ایپس کا انتظام کریں",
+      "manageConnectedAppsSubtitle": "اپنے اکاؤنٹ سے منسلک فریقِ ثالث ایپس کا جائزہ لیں"
     },
     "providerKeys": {
       "title": "فراہم کنندہ کی کلیدیں",
@@ -451,7 +453,23 @@
         "loadFailed": "یہ ترتیب لوڈ نہیں ہو سکی۔",
         "personalDescriptionEnabled": "وہ درخواستیں جو آپ کی BYOK کیز، ChatGPT کنکشن یا Claude لنک پوری نہیں کر سکتے (ریٹ لمٹ ہونے، کوٹہ ختم ہونے، یا ناکام ہونے پر) Kilo کے اپنے پرووائیڈرز پر جاری رہتی ہیں اور آپ کے Kilo کریڈٹس سے چارج کی جاتی ہیں۔",
         "personalDescriptionDisabled": "وہ درخواستیں جو آپ کی BYOK کیز، ChatGPT کنکشن یا Claude لنک پوری نہیں کر سکتے (ریٹ لمٹ ہونے، کوٹہ ختم ہونے، یا ناکام ہونے پر) اس کے بجائے خرابی کے ساتھ ناکام ہو جاتی ہیں۔ ان کے لیے آپ کے Kilo کریڈٹس کبھی استعمال نہیں ہوتے۔"
-      }
+      },
+      "catalogMode": {
+        "title": "Kilo کیٹلاگ ماڈل IDs استعمال کریں",
+        "enableTitle": "{{provider}} کلید کے لیے Kilo کیٹلاگ ماڈل IDs استعمال کریں؟",
+        "enableMessage": "یہ کلید moonshotai/kimi-k2.6 جیسے Kilo کیٹلاگ ماڈلز پیش کرے گی، اور جو ماڈل IDs {{prefix}} سے شروع ہوتے ہیں وہ اس کے ساتھ کام کرنا بند کر دیں گے۔ جن ماڈلز کا کیٹلاگ ID نہیں ہے وہ اب اس کلید کے ذریعے دستیاب نہیں ہیں۔",
+        "enableConfirm": "کیٹلاگ ماڈل IDs استعمال کریں",
+        "disableTitle": "{{provider}} کلید کے لیے پرووائیڈر ماڈل IDs استعمال کریں؟",
+        "disableMessage": "یہ کلید Kilo کیٹلاگ ماڈلز پیش کرنا بند کر دے گی اور اس کے بجائے {{prefix}} سے شروع ہونے والے ماڈل IDs پیش کرے گی۔",
+        "disableOrgMessage": "یہ کلید Kilo کیٹلاگ ماڈلز پیش کرنا بند کر دے گی اور اس کے بجائے {{prefix}} سے شروع ہونے والے ماڈل IDs پیش کرے گی۔ تنظیم کے ماڈل اور پرووائیڈر کی پابندیاں اس کلید کے ذریعے کی درخواستوں پر لاگو نہیں رہیں گی۔",
+        "disableConfirm": "پرووائیڈر ماڈل IDs استعمال کریں",
+        "enabled": "کلید اب Kilo کیٹلاگ ماڈل IDs پیش کرتی ہے",
+        "disabled": "کلید اب پرووائیڈر ماڈل IDs پیش کرتی ہے"
+      },
+      "priority": "ترجیح {{position}}",
+      "moveUp": "{{provider}} کو اوپر لے جائیں",
+      "moveDown": "{{provider}} کو نیچے لے جائیں",
+      "reordered": "{{provider}} کو {{total}} میں سے ترجیح {{position}} پر منتقل کیا گیا۔"
     },
     "dataExport": {
       "title": "آپ کا ڈیٹا",
@@ -1633,6 +1651,42 @@
       "title": "درست ہو چکے جائزہ تھریڈز کو حل کریں",
       "githubSubtitle": "جب کوئی بعد کا جائزہ تصدیق کرتا ہے کہ Kilo کی پہلے کی نشاندہی درست ہو چکی ہے، تو اس جائزہ تھریڈ کو حل کریں۔ اس میں وہ دستی جائزہ بھی شامل ہے جو PR پر شائع ہوتا ہے۔ جوابات والے تھریڈز، دیگر مصنفین کے تھریڈز، اور قطعی ثبوت کے بغیر نشاندہیاں کھلی رہتی ہیں۔",
       "gitlabSubtitle": "جب کوئی بعد کا جائزہ تصدیق کرتا ہے کہ Kilo کی پہلے کی نشاندہی درست ہو چکی ہے، تو اس جائزہ تھریڈ کو حل کریں۔ صرف خودکار جائزے تھریڈز کو حل کرتے ہیں؛ دستی جائزہ انہیں کھلا چھوڑ دیتا ہے۔ جوابات والے تھریڈز، دیگر مصنفین کے تھریڈز، اور قطعی ثبوت کے بغیر نشاندہیاں کھلی رہتی ہیں۔"
+    },
+    "excludedBranches": {
+      "title": "نظرانداز کی گئی بنیادی برانچیں",
+      "hint": "کوڈ کا جائزہ کار کسی بھی ریپوزٹری میں ان برانچوں سے آنے والی پل ریکویسٹوں کا خودکار طور پر جائزہ نہیں لے گا۔ نام عین مطابق ہیں اور بڑے چھوٹے حروف کے لیے حساس ہیں۔",
+      "fieldLabel": "برانچ کا نام",
+      "placeholder": "برانچ-کا-نام",
+      "listLabel": "نظرانداز کی گئی برانچیں",
+      "add": "شامل کریں",
+      "remove": "{{branch}} ہٹائیں",
+      "emptyTitle": "کوئی برانچ نظرانداز نہیں کی گئی",
+      "invalid": "1-255 حروف پر مشتمل برانچ کا نام استعمال کریں، جس میں کوئی خالی جگہ یا کنٹرول کریکٹر نہ ہو۔",
+      "limit": "آپ تمام ریپوزٹریوں میں {{max}} تک برانچیں نظرانداز کر سکتے ہیں۔",
+      "count_one": "{{displayCount}} برانچ",
+      "count_other": "{{displayCount}} برانچیں"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket کنکشن",
+      "attentionTitle": "Bitbucket رسائی پر توجہ درکار ہے",
+      "attentionOverviewDescription": "ریپوزٹریوں کے دستیاب ہونے سے پہلے اس Bitbucket کنکشن پر توجہ درکار ہے۔",
+      "reconnectDescription": "Bitbucket OAuth کنکشن اپنی موجودہ اسناد استعمال نہیں کر سکتا۔ Kilo سے Bitbucket منقطع کریں، پھر اسے OAuth کے ذریعے دوبارہ جوڑیں۔",
+      "readOnlyTitle": "صرف پڑھنے کے قابل تنظیمی انٹیگریشن",
+      "readOnlyWorkspaceSelection": "آپ Bitbucket کنکشن دیکھ سکتے ہیں۔ ریپوزٹری تک رسائی دستیاب ہونے سے پہلے تنظیم کا مالک یا بلنگ مینیجر کو ورک اسپیس منتخب کرنا ہوگا۔",
+      "readOnlyReconnect": "آپ Bitbucket کنکشن دیکھ سکتے ہیں۔ تنظیم کے مالک یا بلنگ مینیجر کو Bitbucket منقطع کر کے اسے OAuth کے ذریعے دوبارہ جوڑنا ہوگا۔",
+      "waitingOtherUserTitle": "ورک اسپیس کا انتخاب کسی دوسرے صارف کا منتظر ہے",
+      "waitingOtherUserDescription": "صرف وہی صارف ورک اسپیس منتخب کر سکتا ہے جس نے Bitbucket جوڑا تھا۔ ریپوزٹری تک رسائی دستیاب ہونے سے پہلے ان سے اسے منتخب کرنے کو کہیں۔",
+      "noWorkspacesTitle": "کوئی Bitbucket ورک اسپیس دستیاب نہیں",
+      "noWorkspacesDescription": "Bitbucket منقطع کریں، پھر کسی ایسے اکاؤنٹ سے OAuth دوبارہ جوڑیں جو ورک اسپیس تک رسائی رکھتا ہو۔",
+      "chooseWorkspaceTitle": "ورک اسپیس منتخب کریں",
+      "chooseWorkspaceDescription": "وہ Bitbucket ورک اسپیس منتخب کریں جو اس Kilo تنظیم کو استعمال کرنا چاہیے۔",
+      "workspaceGroupLabel": "Bitbucket ورک اسپیس",
+      "selectWorkspace": "ورک اسپیس منتخب کریں",
+      "selectFailed": "Bitbucket ورک اسپیس منتخب نہیں ہو سکا۔ دوبارہ کوشش کریں۔",
+      "manageConnection": "کنکشن کا انتظام کریں",
+      "disconnectTitle": "Bitbucket منقطع کریں؟",
+      "disconnectMessage": "Kilo اس تنظیم کے لیے Bitbucket پل ریکویسٹ کا جائزہ لینا بند کر دے گا۔ آپ کسی بھی وقت دوبارہ جوڑ سکتے ہیں۔",
+      "disconnectFailed": "Bitbucket منقطع نہیں ہو سکا۔ دوبارہ کوشش کریں۔"
     }
   },
   "securityAgent": {
@@ -2394,7 +2448,11 @@
       "manualOverrides": "دستی اوور رائیڈز",
       "openSettingsToReview": "جائزہ لینے کے لیے ترتیبات کھولیں۔",
       "profileSelection": "پروفائل کا انتخاب",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "مفت ماڈلز دستیاب ہیں",
+      "eligibilityLimitedDescription": "آپ کا بیلنس {{balance}} ہے۔ تمام ماڈلز استعمال کرنے کے لیے Cloud Agent کو کم از کم {{minimum}} درکار ہے؛ مفت اور اپنی کلید لانے والے ماڈلز دستیاب رہیں گے۔",
+      "limitedAccessModelBlocked": "منتخب کردہ ماڈل کو کریڈٹس درکار ہیں۔ شروع کرنے کے لیے مفت یا BYOK ماڈل منتخب کریں۔",
+      "limitedAccessPinnedModelBlocked": "یہ ایجنٹ ایک بامعاوضہ ماڈل استعمال کرتا ہے۔ شروع کرنے کے لیے مفت یا BYOK ماڈل یا کوئی دوسرا ایجنٹ منتخب کریں۔"
     },
     "environment": {
       "loadingEnvironments": "ماحول لوڈ ہو رہے ہیں",
@@ -2482,7 +2540,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} فائل اپ ڈیٹ ہو گئی ہے۔",
       "updatedFileCount": "{{displayCount}} فائلیں اپ ڈیٹ ہو گئیں۔",
-      "updatedFileCount_other": "{{displayCount}} فائلیں اپ ڈیٹ ہو گئیں۔"
+      "updatedFileCount_other": "{{displayCount}} فائلیں اپ ڈیٹ ہو گئیں۔",
+      "subtask": "ذیلی کام",
+      "subtaskPrompt": "پرامپٹ: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} ٹول، {{status}}",
@@ -2629,7 +2689,9 @@
         "header": "سرخی",
         "question": "سوال",
         "options": "اختیارات"
-      }
+      },
+      "fileDiagnostics": "فائل کی تشخیص",
+      "diagnosticError": "خرابی"
     },
     "messageErrorBoundary": {
       "failedToRender": "مواد دکھایا نہیں جا سکا۔"
@@ -5054,7 +5116,11 @@
     },
     "topProjects": "سرفہرست پروجیکٹس",
     "topUsers": "سرفہرست صارفین",
-    "unattributed": "غیر منسوب"
+    "unattributed": "غیر منسوب",
+    "activeUsers": "فعال صارفین",
+    "activeBots": "فعال بوٹس",
+    "activeBotsCount_one": "+ {{displayCount}} بوٹ",
+    "activeBotsCount_other": "+ {{displayCount}} بوٹس"
   },
   "integrations": {
     "title": "انٹیگریشنز",

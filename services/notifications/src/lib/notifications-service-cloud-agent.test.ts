@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   NEEDS_INPUT_ATTENTION_KINDS,
@@ -629,6 +629,99 @@ describe('preference read overlap and rejection safety', () => {
     await expect(
       dispatchSessionReadyPush({ userId: 'user-1', cliSessionId: 'ses_1' }, deps)
     ).resolves.toEqual({ dispatched: false, reason: 'dispatch_failed' });
+  });
+});
+
+describe('preference read failure diagnostics', () => {
+  const EVENT = 'cloud_agent_session_push_preference_lookup_failed';
+  const EXPECTED_WARNING = {
+    event: EVENT,
+    stage: 'preference_lookup',
+    errorClass: 'Error',
+    error: 'notifications_preference_lookup_failed (Error)',
+  };
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mockDispatchPush.mockResolvedValue({ kind: 'delivered', tokenCount: 1 });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function captureWarnings() {
+    return vi.spyOn(console, 'warn').mockImplementation(() => {});
+  }
+
+  async function expectSingleBoundedWarning(
+    warnSpy: ReturnType<typeof captureWarnings>
+  ): Promise<void> {
+    await vi.waitFor(() => expect(warnSpy).toHaveBeenCalledTimes(1));
+    await Promise.resolve();
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy).toHaveBeenCalledWith(EVENT, EXPECTED_WARNING);
+    const serialized = JSON.stringify(warnSpy.mock.calls);
+    expect(serialized).not.toContain('preference read failed');
+    expect(serialized).not.toContain('user-1');
+    expect(serialized).not.toContain('ses_1');
+    expect(serialized).not.toContain('org-1');
+  }
+
+  it('emits one warning and fails closed for a valid session', async () => {
+    const warnSpy = captureWarnings();
+    const deps = createDeps({ preferencesThrow: true });
+
+    await expect(
+      dispatchCloudAgentSessionPush(
+        {
+          userId: 'user-1',
+          cliSessionId: 'ses_1',
+          executionId: 'exec_1',
+          status: 'completed',
+          body: 'Done',
+        },
+        deps
+      )
+    ).resolves.toEqual({ dispatched: false, reason: 'dispatch_failed' });
+    await expectSingleBoundedWarning(warnSpy);
+  });
+
+  it('emits one warning when returning missing_session for an absent session', async () => {
+    const warnSpy = captureWarnings();
+    const deps = createDeps({ session: null, preferencesThrow: true });
+
+    await expect(
+      dispatchSessionReadyPush({ userId: 'user-1', cliSessionId: 'ses_1' }, deps)
+    ).resolves.toEqual({ dispatched: false, reason: 'missing_session' });
+    await expectSingleBoundedWarning(warnSpy);
+  });
+
+  it('emits one warning when returning missing_session for denied organization access', async () => {
+    const warnSpy = captureWarnings();
+    const deps = createDeps({
+      session: { organizationId: 'org-1' },
+      hasOrganizationAccess: false,
+      preferencesThrow: true,
+    });
+
+    await expect(
+      dispatchSessionReadyPush({ userId: 'user-1', cliSessionId: 'ses_1' }, deps)
+    ).resolves.toEqual({ dispatched: false, reason: 'missing_session' });
+    await expectSingleBoundedWarning(warnSpy);
+  });
+
+  it('emits one warning when the session lookup rejects', async () => {
+    const warnSpy = captureWarnings();
+    const deps = createDeps({ preferencesThrow: true });
+    deps.getSession = vi.fn(async () => {
+      throw new Error('session lookup failed');
+    });
+
+    await expect(
+      dispatchSessionReadyPush({ userId: 'user-1', cliSessionId: 'ses_1' }, deps)
+    ).rejects.toThrow('session lookup failed');
+    await expectSingleBoundedWarning(warnSpy);
   });
 });
 

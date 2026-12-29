@@ -357,8 +357,12 @@ async function handleInvokeScheduled(c: RouteContext, namespace: string, trigger
     } as const;
     const status = statusByError[result.error];
     return c.json(resError(result.error), status);
-  } catch {
-    logger.error('Failed to invoke scheduled trigger', { namespace, triggerId });
+  } catch (error) {
+    logger.error('Failed to invoke scheduled trigger', {
+      namespace,
+      triggerId,
+      error: error instanceof Error ? error.message : String(error),
+    });
     return c.json(resError('Internal server error'), 500);
   }
 }

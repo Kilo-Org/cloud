@@ -1,5 +1,6 @@
 import { authorizeUsageRecordRequest } from '@/lib/usage-record-auth';
 import { acquireQueueUsageAdmission, readUsageWriteSource } from '@/lib/usage-record-admission';
+import { SpanStatusCode, context, propagation, trace, type Span } from '@opentelemetry/api';
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 
@@ -22,8 +23,11 @@ import {
   createPhaseTimer,
   emitUsageRecordTiming,
   isDependencyUnavailableError,
+  parseTraceContext,
   readPoolGauges,
   shouldEmitUsageRecordTiming,
+  traceHeaders,
+  type TraceContext,
   type UsageRecordTiming,
 } from '@kilocode/web-shared/lib/ai-gateway/usage-record-diagnostics';
 
@@ -51,9 +55,44 @@ export const maxDuration = 150;
 const POOL_WAITING_SAMPLE_INTERVAL_MS = 100;
 const DEPENDENCY_UNAVAILABLE_RETRY_AFTER_SECONDS = 30;
 
+function errorType(error: unknown): string {
+  return error instanceof Error ? error.name : typeof error;
+}
+
 export async function POST(request: NextRequest): Promise<Response> {
   const unauthorized = await authorizeUsageRecordRequest(request, LLM_USAGE_WRITE_PATH);
   if (unauthorized) return unauthorized;
+
+  const traceContext = parseTraceContext(request.headers);
+  const parentContext = traceContext
+    ? propagation.extract(context.active(), traceHeaders(traceContext))
+    : context.active();
+
+  return context.with(parentContext, () =>
+    trace.getTracer('usage-record').startActiveSpan('usage.record', {}, parentContext, span =>
+      handleUsageRecordRequest(request, span, traceContext)
+        .catch(error => {
+          span.setAttribute('usage.outcome', 'error');
+          span.setAttribute('error.type', errorType(error));
+          span.setStatus({ code: SpanStatusCode.ERROR });
+          throw error;
+        })
+        .finally(() => {
+          span.end();
+        })
+    )
+  );
+}
+
+async function handleUsageRecordRequest(
+  request: NextRequest,
+  span: Span,
+  traceContext: TraceContext | undefined
+): Promise<Response> {
+  const traceId = traceContext?.traceId;
+  const source = readUsageWriteSource(request);
+  const writerCaller = isUsageWriteSource(source) ? source : 'unknown';
+  span.setAttribute('usage.writer_caller', writerCaller);
 
   // Phase timings, paired with the in-process pool gauges, are what identified that
   // pool acquisition rather than PostgreSQL or the event loop dominates this
@@ -79,6 +118,7 @@ export async function POST(request: NextRequest): Promise<Response> {
         poolBefore,
         poolAfter: samplePool(),
         poolWaitingPeak,
+        ...(traceId === undefined ? {} : { traceId }),
       });
     } catch (error) {
       // Diagnostics must not turn a committed write into a retryable failure.
@@ -86,6 +126,7 @@ export async function POST(request: NextRequest): Promise<Response> {
         usageId,
         outcome,
         errorName: error instanceof Error ? error.name : typeof error,
+        ...(traceId === undefined ? {} : { trace_id: traceId }),
       });
     }
   };
@@ -99,12 +140,15 @@ export async function POST(request: NextRequest): Promise<Response> {
     // request body or carry credentials, so only a bounded name/category is logged.
     console.error('usage record request body could not be read as JSON', {
       error_name: error instanceof Error ? error.name : typeof error,
+      ...(traceId === undefined ? {} : { trace_id: traceId }),
     });
+    span.setAttribute('http.response.status_code', 400);
     return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
   }
 
   const isBatch =
     typeof rawBody === 'object' && rawBody !== null && Object.hasOwn(rawBody, 'records');
+  span.setAttribute('usage.batch', isBatch);
   let records: UsageRecordRequest[];
   let batch: boolean;
   if (isBatch) {
@@ -116,7 +160,9 @@ export async function POST(request: NextRequest): Promise<Response> {
           path: issue.path.join('.'),
           code: issue.code,
         })),
+        ...(traceId === undefined ? {} : { trace_id: traceId }),
       });
+      span.setAttribute('http.response.status_code', 400);
       return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
     }
     records = parsed.data.records;
@@ -132,7 +178,9 @@ export async function POST(request: NextRequest): Promise<Response> {
           path: issue.path.join('.'),
           code: issue.code,
         })),
+        ...(traceId === undefined ? {} : { trace_id: traceId }),
       });
+      span.setAttribute('http.response.status_code', 400);
       return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
     }
     records = [parsed.data];
@@ -142,14 +190,16 @@ export async function POST(request: NextRequest): Promise<Response> {
   const first = records[0];
   const { core, metadata, prior_microdollar_usage, posthog_distinct_id, bouncer_usage_event } =
     first;
-  const source = readUsageWriteSource(request);
   const admission = await acquireQueueUsageAdmission(
     request,
     queueWriterAdmission,
     core.id,
     source
   );
-  if (admission && !admission.admitted) return admission.response;
+  if (admission && !admission.admitted) {
+    span.setAttribute('http.response.status_code', admission.response.status);
+    return admission.response;
+  }
   if (admission) timer.mark('admission');
 
   // Redelivery is handled inside the write, not by a lookup here.
@@ -163,7 +213,8 @@ export async function POST(request: NextRequest): Promise<Response> {
         records,
         {
           entrypoint: USAGE_WRITER_TELEMETRY.entrypoints.writerEndpoint,
-          writer_caller: isUsageWriteSource(source) ? source : 'unknown',
+          writer_caller: writerCaller,
+          ...(traceId === undefined ? {} : { trace_id: traceId }),
         },
         ...(admission ? ([{ onCommit: () => admission.release() }] as const) : ([] as const))
       );
@@ -176,7 +227,8 @@ export async function POST(request: NextRequest): Promise<Response> {
         bouncer_usage_event ?? null,
         {
           entrypoint: USAGE_WRITER_TELEMETRY.entrypoints.writerEndpoint,
-          writer_caller: isUsageWriteSource(source) ? source : 'unknown',
+          writer_caller: writerCaller,
+          ...(traceId === undefined ? {} : { trace_id: traceId }),
         },
         ...(admission ? ([{ onCommit: () => admission.release() }] as const) : ([] as const))
       );
@@ -189,7 +241,12 @@ export async function POST(request: NextRequest): Promise<Response> {
         usageId: core.id,
         ...(batch ? { record_count: records.length } : {}),
         error_name: error instanceof Error ? error.name : typeof error,
+        ...(traceId === undefined ? {} : { trace_id: traceId }),
       });
+      span.setAttribute('usage.outcome', 'unavailable');
+      span.setAttribute('http.response.status_code', 503);
+      span.setAttribute('error.type', errorType(error));
+      span.setStatus({ code: SpanStatusCode.ERROR });
       return NextResponse.json(
         { error: 'TEMPORARILY_UNAVAILABLE' },
         {
@@ -241,6 +298,8 @@ export async function POST(request: NextRequest): Promise<Response> {
         ? 'duplicate'
         : 'recorded';
     reportTiming(core.id, overall);
+    span.setAttribute('usage.outcome', overall);
+    span.setAttribute('http.response.status_code', 200);
     return NextResponse.json({ results } satisfies UsageRecordBatchResponse);
   }
 
@@ -261,5 +320,7 @@ export async function POST(request: NextRequest): Promise<Response> {
     : { status: 'not_recorded', result: null };
 
   reportTiming(core.id, response.status);
+  span.setAttribute('usage.outcome', response.status);
+  span.setAttribute('http.response.status_code', 200);
   return NextResponse.json(response);
 }

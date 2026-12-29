@@ -5,7 +5,11 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createHostCertificates, createProxyAuthority } from './host-certificates.js';
+import {
+  createHostCertificates,
+  createProxyAuthority,
+  DEFAULT_MAX_CACHED_HOSTS,
+} from './host-certificates.js';
 
 const opensslWork = vi.hoisted(() => ({
   activeCa: 0,
@@ -169,6 +173,20 @@ describe('stack proxy certificates', () => {
     expect(leaf.verify(new X509Certificate(certificate).publicKey)).toBe(true);
     await certificates.close();
   });
+
+  it('sizes the default cache to a full grant host working set', async () => {
+    expect(DEFAULT_MAX_CACHED_HOSTS).toBe(1024);
+    const runtime = await mkdtemp(join(tmpdir(), 'kilo-proxy-tls-'));
+    directories.push(runtime);
+    const authority = await createProxyAuthority(runtime);
+    const certificates = await createHostCertificates(runtime, authority);
+    const hosts = Array.from({ length: 256 }, (_, index) => `host${index}.example.com`);
+    for (const host of hosts) await certificates.certificate(host);
+    expect(opensslWork.caCount).toBe(256);
+    for (const host of hosts) await certificates.certificate(host);
+    expect(opensslWork.caCount).toBe(256);
+    await certificates.close();
+  }, 180_000);
 
   it('evicts the least-recently-used host and keeps hot hosts cached', async () => {
     const runtime = await mkdtemp(join(tmpdir(), 'kilo-proxy-tls-'));

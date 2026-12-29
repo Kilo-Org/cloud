@@ -2,7 +2,7 @@ import type { EnvironmentBuildInput as ProfileBuildInput } from '@kilocode/cloud
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { environmentSnapshotDecision } from '../control-plane/sandbox/environment-snapshot-launch.js';
 import type { EnvironmentBuildEvents } from '../shared/environment-build-protocol.js';
 import { RUNTIME_BASE_ABI } from '../sandbox-control/runtime-release.js';
@@ -16,6 +16,20 @@ import migrations from './drizzle/migrations.js';
 import type { EnvironmentScope } from './reference.js';
 import { BuildStore, type BuildRow } from './store.js';
 import type { BuildTargetResolution, EnvironmentBuildTarget } from './target.js';
+
+vi.mock('cloudflare:workers', () => ({
+  DurableObject: class DurableObject {
+    ctx: unknown;
+    env: unknown;
+    constructor(ctx: unknown, env: unknown) {
+      this.ctx = ctx;
+      this.env = env;
+    }
+  },
+}));
+
+const { EnvironmentBuild, logEnvironmentBuildCoordinator } =
+  await import('./environment-build-do.js');
 
 const ENVIRONMENT_ID = '00000000-0000-4000-8000-000000000001';
 const OWNER_ID = '00000000-0000-4000-8000-000000000002';
@@ -145,7 +159,7 @@ async function createDatabase() {
   } as unknown as DurableObjectStorage;
   const db = drizzle(storage);
   await migrate(db, migrations);
-  return { db, sqlite, transactionSync };
+  return { db, sqlite, transactionSync, storage };
 }
 
 type HarnessOptions = {
@@ -156,6 +170,7 @@ type HarnessOptions = {
   preparation?: Partial<CoordinatorDeps['preparation']>;
   runnerCredentialMatches?: CoordinatorDeps['runnerCredentialMatches'];
   runnerCredential?: CoordinatorDeps['runnerCredential'];
+  log?: CoordinatorDeps['log'];
 };
 
 async function createHarness(options: HarnessOptions = {}) {
@@ -220,12 +235,57 @@ async function createHarness(options: HarnessOptions = {}) {
     billingInput: () => ({}) as never,
     builderSandboxId: 'sbx-builder',
     unsupportedReason: () => null,
-    log: (message, fields) => {
-      logs.push({ message, fields });
-    },
+    log:
+      options.log ??
+      ((message, fields) => {
+        logs.push({ message, fields });
+      }),
   };
   const coordinator = new EnvironmentBuildCoordinator(ENVIRONMENT_ID, deps);
   return { ...database, store, coordinator, deps, alarms, logs };
+}
+
+function environmentBuildDo(harness: Awaited<ReturnType<typeof createHarness>>) {
+  const ctx = {
+    storage: harness.storage,
+    blockConcurrencyWhile: (callback: () => Promise<unknown>) => callback(),
+  } as unknown as ConstructorParameters<typeof EnvironmentBuild>[0];
+  const instance = new EnvironmentBuild(
+    ctx,
+    {} as ConstructorParameters<typeof EnvironmentBuild>[1]
+  );
+  (instance as unknown as { coordinator: EnvironmentBuildCoordinator }).coordinator =
+    harness.coordinator;
+  return instance;
+}
+
+async function captureStructuredLogs<T>(run: () => Promise<T>): Promise<{
+  result: T;
+  records: Record<string, unknown>[];
+}> {
+  const records: Record<string, unknown>[] = [];
+  const capture = (...args: unknown[]) => {
+    const first = args[0];
+    if (first && typeof first === 'object') {
+      records.push(first as Record<string, unknown>);
+      return;
+    }
+    if (typeof first !== 'string') return;
+    try {
+      const parsed = JSON.parse(first);
+      if (parsed && typeof parsed === 'object') records.push(parsed as Record<string, unknown>);
+    } catch {
+      // Ignore unrelated non-JSON console output.
+    }
+  };
+  const logSpy = vi.spyOn(console, 'log').mockImplementation(capture);
+  const errorSpy = vi.spyOn(console, 'error').mockImplementation(capture);
+  try {
+    return { result: await run(), records };
+  } finally {
+    logSpy.mockRestore();
+    errorSpy.mockRestore();
+  }
 }
 
 function seedBuild(
@@ -948,6 +1008,122 @@ describe('admission transaction re-checks', () => {
         buildId: admittedBuildId,
       },
     });
+  });
+});
+
+describe('runner trace propagation through the Durable Object', () => {
+  it('correlates a lease renewal failure with the inbound trace id and isolates untraced calls', async () => {
+    const providerError = new Error('synthetic provider response detail');
+    providerError.name = 'ProviderLeaseRejected';
+    let now = RENEWAL_NOW;
+    const harness = await createHarness({
+      now: () => now,
+      log: logEnvironmentBuildCoordinator,
+      boundProvider: {
+        renewLease: async () => {
+          throw providerError;
+        },
+      },
+    });
+    seedBuild(harness.store, { launched_at: RENEWAL_NOW, last_heartbeat_at: RENEWAL_NOW });
+    const instance = environmentBuildDo(harness);
+    const auth = runnerAuth();
+    const traceparent = `00-${'4'.repeat(32)}-${'5'.repeat(16)}-01`;
+    const traceId = '4'.repeat(32);
+
+    const { records } = await captureStructuredLogs(async () => {
+      await instance.runnerEvents(
+        auth,
+        { sequence: 1, step: 'clone' },
+        { traceparent, tracestate: 'congo=t61rcWkgMzE' }
+      );
+      now = RENEWAL_NOW + 61_000;
+      await instance.runnerEvents(auth, { sequence: 2, step: 'clone' });
+    });
+
+    const failures = records.filter(
+      record => record.message === 'Environment build lease renewal failed'
+    );
+    expect(failures).toHaveLength(2);
+    expect(failures[0]).toMatchObject({
+      environmentId: ENVIRONMENT_ID,
+      buildId: BUILD_ID,
+      allocationId: ALLOCATION_ID,
+      phase: 'runner_events',
+      error: 'ProviderLeaseRejected',
+      traceId,
+    });
+    expect(failures[1]).toMatchObject({
+      environmentId: ENVIRONMENT_ID,
+      buildId: BUILD_ID,
+      allocationId: ALLOCATION_ID,
+      phase: 'runner_events',
+      error: 'ProviderLeaseRejected',
+    });
+    expect(failures[1]).not.toHaveProperty('traceId');
+    const serialized = JSON.stringify(records);
+    expect(serialized).not.toContain(providerError.message);
+    expect(serialized).not.toContain(auth.credential);
+    expect(serialized).not.toContain('congo=t61rcWkgMzE');
+    expect(serialized).not.toContain(traceparent);
+  });
+
+  it('keeps concurrent traced invocations isolated and drops invalid DO carriers', async () => {
+    const providerError = new Error('synthetic provider response detail');
+    providerError.name = 'ProviderLeaseRejected';
+    const makeHarness = async () => {
+      const harness = await createHarness({
+        now: () => RENEWAL_NOW,
+        log: logEnvironmentBuildCoordinator,
+        boundProvider: {
+          renewLease: async () => {
+            throw providerError;
+          },
+        },
+      });
+      seedBuild(harness.store, { launched_at: RENEWAL_NOW, last_heartbeat_at: RENEWAL_NOW });
+      return harness;
+    };
+    const first = await makeHarness();
+    const second = await makeHarness();
+    const invalid = await makeHarness();
+    const firstInstance = environmentBuildDo(first);
+    const secondInstance = environmentBuildDo(second);
+    const invalidInstance = environmentBuildDo(invalid);
+    const auth = runnerAuth();
+    const firstTraceId = '6'.repeat(32);
+    const secondTraceId = '7'.repeat(32);
+    const firstTraceparent = `00-${firstTraceId}-${'8'.repeat(16)}-01`;
+    const secondTraceparent = `00-${secondTraceId}-${'9'.repeat(16)}-01`;
+
+    const { records } = await captureStructuredLogs(async () => {
+      await Promise.all([
+        firstInstance.runnerEvents(
+          auth,
+          { sequence: 1, step: 'clone' },
+          { traceparent: firstTraceparent }
+        ),
+        secondInstance.runnerEvents(
+          auth,
+          { sequence: 1, step: 'clone' },
+          { traceparent: secondTraceparent }
+        ),
+        invalidInstance.runnerEvents(
+          auth,
+          { sequence: 1, step: 'clone' },
+          { traceparent: `ff-${'6'.repeat(32)}-${'8'.repeat(16)}-01`, tracestate: 'vendor=value' }
+        ),
+      ]);
+    });
+
+    const failures = records.filter(
+      record => record.message === 'Environment build lease renewal failed'
+    );
+    expect(failures).toHaveLength(3);
+    expect(new Set(failures.map(failure => failure.traceId))).toEqual(
+      new Set([firstTraceId, secondTraceId, undefined])
+    );
+    expect(JSON.stringify(records)).not.toContain('vendor=value');
   });
 });
 

@@ -1,8 +1,15 @@
 import { NextRequest } from 'next/server';
 import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
-import { buildModernKiloTokenPayload } from '@kilocode/worker-utils/kilo-token-policy';
+import { captureException } from '@sentry/nextjs';
+import {
+  buildModernKiloTokenPayload,
+  verifyKiloTokenForPolicy,
+} from '@kilocode/worker-utils/kilo-token-policy';
+import type * as KiloTokenPolicy from '@kilocode/worker-utils/kilo-token-policy';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
+import { StsSecretReadConfigError } from '@kilocode/web-shared/lib/sts-secret-read-failure';
 import type { EffectiveOrganizationSsoPolicy } from '@kilocode/app-shared/organizations/sso-policy';
 import { getProfileOrganizations } from '@kilocode/web-shared/lib/organizations/organizations';
 import { resolveEffectiveOrganizationSsoPolicies } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -36,6 +43,24 @@ import {
 } from '@/lib/pages-auth/pages-auth-quota';
 import { getUserAuthProviders, readAccountMailboxProofQuarantine } from '@/lib/user';
 import { POST } from './route';
+
+jest.mock('@sentry/nextjs', () => ({
+  captureException: jest.fn(),
+}));
+
+jest.mock('@kilocode/web-shared/lib/tokens', () => ({
+  readNextAuthSecret: jest.fn(),
+}));
+
+jest.mock('@kilocode/worker-utils/kilo-token-policy', () => {
+  const actual = jest.requireActual<typeof KiloTokenPolicy>(
+    '@kilocode/worker-utils/kilo-token-policy'
+  );
+  return {
+    ...actual,
+    verifyKiloTokenForPolicy: jest.fn(actual.verifyKiloTokenForPolicy),
+  };
+});
 
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
   findUserById: jest.fn(),
@@ -84,6 +109,9 @@ const mockedResolveEffectiveOrganizationSsoPolicies = jest.mocked(
   resolveEffectiveOrganizationSsoPolicies
 );
 const mockedLoadPagesAuthQuotaSignals = jest.mocked(loadPagesAuthQuotaSignals);
+const mockedReadNextAuthSecret = jest.mocked(readNextAuthSecret);
+const mockedVerifyKiloTokenForPolicy = jest.mocked(verifyKiloTokenForPolicy);
+const mockedCaptureException = jest.mocked(captureException);
 
 const NEXTAUTH_TEST_SECRET = 'synthetic-pages-auth-exchange-secret';
 const NOW = new Date('2026-03-01T12:00:00.000Z');
@@ -248,6 +276,7 @@ beforeEach(() => {
     PAGES_DEV_UTS_AUTH: '',
   });
   jest.clearAllMocks();
+  mockedReadNextAuthSecret.mockResolvedValue(NEXTAUTH_TEST_SECRET);
   acceptSts();
   jest.useFakeTimers();
   jest.setSystemTime(NOW);
@@ -1153,6 +1182,119 @@ describe('POST /api/pages-auth/exchange', () => {
         expect(response.status).toBe(400);
         expect(await response.json()).toEqual({ error: 'invalid_token' });
       }
+      expect(mockedFindUserById).not.toHaveBeenCalled();
+    });
+
+    test('attributes a secret-read failure while preserving the invalid_token response', async () => {
+      const token = tokenFor();
+      const error = new StsSecretReadConfigError(`synthetic secret read failed for ${token}`);
+      mockedReadNextAuthSecret.mockRejectedValueOnce(error);
+      const errorLog = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+      const response = await exchange({ token, audience: PAGES_DEV });
+
+      expect(response.status).toBe(400);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(await response.json()).toEqual({ error: 'invalid_token' });
+      expect(mockedFindUserById).not.toHaveBeenCalled();
+      expect(errorLog).toHaveBeenCalledTimes(1);
+      const line = String(errorLog.mock.calls[0]?.[0]);
+      expect(JSON.parse(line)).toEqual({
+        event: 'pages_auth.exchange.token_verification_error',
+        route: '/api/pages-auth/exchange',
+        operation: 'read_nextauth_secret',
+        errorName: 'StsSecretReadConfigError',
+        reason: 'config',
+      });
+      expect(line).not.toContain(token);
+      expect(line).not.toContain('synthetic secret read failed');
+      expect(mockedCaptureException).toHaveBeenCalledTimes(1);
+      const [captured, context] = mockedCaptureException.mock.calls[0]!;
+      const capturedError = captured as Error;
+      expect(capturedError).toBeInstanceOf(Error);
+      expect(capturedError.message).not.toContain(token);
+      expect(context).toEqual({
+        tags: {
+          route: '/api/pages-auth/exchange',
+          operation: 'read_nextauth_secret',
+          reason: 'config',
+        },
+      });
+    });
+
+    test.each([
+      ['a non-Error throw', 'non_error', 'NonError'],
+      ['a malformed error name', 'malformed_name', 'Error'],
+    ])(
+      'attributes an unexpected verifier failure from %s and redacts token and secret',
+      async (_name, kind, errorName) => {
+        const token = tokenFor();
+        const failure =
+          kind === 'non_error'
+            ? `synthetic verifier failure ${token} ${NEXTAUTH_TEST_SECRET}`
+            : Object.assign(
+                new Error(`synthetic verifier failure ${token} ${NEXTAUTH_TEST_SECRET}`),
+                { name: 'bad error name!' }
+              );
+        mockedVerifyKiloTokenForPolicy.mockRejectedValueOnce(failure);
+        const errorLog = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+        const response = await exchange({ token, audience: PAGES_DEV });
+
+        expect(response.status).toBe(400);
+        expect(response.headers.get('cache-control')).toBe('no-store');
+        expect(await response.json()).toEqual({ error: 'invalid_token' });
+        expect(mockedFindUserById).not.toHaveBeenCalled();
+        expect(errorLog).toHaveBeenCalledTimes(1);
+        const line = String(errorLog.mock.calls[0]?.[0]);
+        expect(JSON.parse(line)).toEqual({
+          event: 'pages_auth.exchange.token_verification_error',
+          route: '/api/pages-auth/exchange',
+          operation: 'verify_pages_token',
+          errorName,
+        });
+        expect(line).not.toContain(token);
+        expect(line).not.toContain(NEXTAUTH_TEST_SECRET);
+        expect(line).not.toContain('synthetic verifier failure');
+        expect(mockedCaptureException).toHaveBeenCalledTimes(1);
+        const [captured, context] = mockedCaptureException.mock.calls[0]!;
+        const capturedError = captured as Error;
+        expect(capturedError).toBeInstanceOf(Error);
+        expect(capturedError.message).not.toContain(token);
+        expect(capturedError.message).not.toContain(NEXTAUTH_TEST_SECRET);
+        expect(context).toEqual({
+          tags: {
+            route: '/api/pages-auth/exchange',
+            operation: 'verify_pages_token',
+          },
+        });
+      }
+    );
+
+    test('keeps expected invalid-token rejections quiet', async () => {
+      const token = tokenFor();
+      const tampered = token.slice(0, -1) + (token.at(-1) === 'a' ? 'b' : 'a');
+      const issuedAt = Math.floor(NOW.getTime() / 1000);
+      const candidates = [
+        tampered,
+        tokenFor({ secret: 'z'.repeat(40) }),
+        'not-a-jwt',
+        tokenFor({ issuedAt: issuedAt - 600, lifetime: 300 }),
+        tokenFor({ issuedAt: issuedAt + 3600 }),
+        tokenFor({ audience: 'kilo-api' }),
+        tokenFor({ purpose: 'device-access' }),
+        jwt.sign({ foo: 'bar' }, NEXTAUTH_TEST_SECRET, { algorithm: 'HS256' }),
+      ];
+      const errorLog = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+      for (const candidate of candidates) {
+        const response = await exchange({ token: candidate, audience: PAGES_DEV });
+        expect(response.status).toBe(400);
+        expect(await response.json()).toEqual({ error: 'invalid_token' });
+      }
+
+      expect(errorLog).not.toHaveBeenCalled();
+      expect(mockedCaptureException).not.toHaveBeenCalled();
       expect(mockedFindUserById).not.toHaveBeenCalled();
     });
 

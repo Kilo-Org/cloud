@@ -7,7 +7,6 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
 import pg from 'pg';
-import { encode } from 'next-auth/jwt';
 import { migrateKFactoryDatabase } from '../../src/lib/kfactory/migrate';
 import {
   factoryDatabaseUrlFromPostgresUrl,
@@ -17,20 +16,12 @@ import {
   requiredPostgresUrl,
 } from './env';
 import { createFakeOidcToken, startFakeBlobServer, type FakeBlobServer } from './fake-blob-server';
+import { createUtsSessionCookies, type UtsSessionCookie } from '../uts/session';
 
 export type ViewerOwner = {
   id: string;
   email: string;
-  cookie: {
-    name: string;
-    value: string;
-    domain: string;
-    path: string;
-    httpOnly: boolean;
-    secure: boolean;
-    sameSite: 'Lax';
-    expires: number;
-  };
+  cookies: UtsSessionCookie[];
 };
 
 export type ViewerScenario = Awaited<ReturnType<typeof seedViewerScenario>>;
@@ -110,36 +101,11 @@ export async function createViewerOwner(
     can_access_factory: true,
     web_session_pepper: pepper,
   });
-  const secret = process.env.NEXTAUTH_SECRET;
-  if (!secret) throw new Error('NEXTAUTH_SECRET is required for viewer E2E cookies');
-  const token = await encode({
-    secret,
-    token: {
-      sub: id,
-      kiloUserId: id,
-      webSessionPepper: pepper,
-      authProvider: 'fake-login',
-      authenticatedAt: Math.floor(Date.now() / 1000),
-    },
-  });
-  return {
-    id,
-    email,
-    cookie: {
-      name: 'next-auth.session-token',
-      value: token,
-      domain: 'localhost',
-      path: '/',
-      httpOnly: true,
-      secure: false,
-      sameSite: 'Lax',
-      expires: Math.floor(Date.now() / 1000) + 86_400,
-    },
-  };
+  return { id, email, cookies: await createUtsSessionCookies(db, id, pepper) };
 }
 
 export function storageStateFor(owner: ViewerOwner) {
-  return { cookies: [owner.cookie], origins: [] };
+  return { cookies: owner.cookies, origins: [] };
 }
 
 export async function setFactoryPermission(db: ViewerDb, ownerId: string, allowed: boolean) {

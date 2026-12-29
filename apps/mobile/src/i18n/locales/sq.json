@@ -5120,7 +5120,24 @@
     "activeUsers": "Përdorues aktivë",
     "activeBots": "Botë aktivë",
     "activeBotsCount_one": "+ {{displayCount}} botë",
-    "activeBotsCount_other": "+ {{displayCount}} botë"
+    "activeBotsCount_other": "+ {{displayCount}} botë",
+    "featureAdoption": {
+      "title": "Adoptimi i veçorive",
+      "description": "Shikoni cilat veçori të organizatës janë konfiguruar ose janë përdorur.",
+      "featuresAdopted": "veçori të adoptuara",
+      "progressA11y": "{{percent}}% e veçorive të adoptuara",
+      "emptyTitle": "Ende nuk ka të dhëna për adoptimin e veçorive",
+      "emptyDescription": "Detajet e adoptimit shfaqen sapo organizata konfiguron ose përdor një veçori Enterprise.",
+      "notEnabled": "E paaktivizuar",
+      "notUsed": "E papërdorur",
+      "sourceControlTitle": "Kontrolli i burimit",
+      "sourceControlDescription": "Lidhni GitHub ose GitLab për të sjellë repozitorë dhe rrjedhat e punës së zhvillimit në Kilo.",
+      "codeReviewerDescription": "Kryeni rishikime të ndihmuara nga AI në kërkesat për tërheqje ose kërkesat për bashkim.",
+      "securityAgentDescription": "Monitoroni repozitorët për Gjetjet e Sigurisë dhe mundësitë e rregullimit.",
+      "teamWorkflowTitle": "Rrjedha e punës së ekipit",
+      "teamWorkflowDescription": "Lidhni Slack, Discord ose Linear për të sjellë Kilo në rrjedhën e punës së ekipit tuaj.",
+      "cloudAgentDescription": "Nisni një sesion Cloud Agent për punë zhvillimi të organizatës."
+    }
   },
   "integrations": {
     "title": "Integrimet",

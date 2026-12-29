@@ -5120,7 +5120,24 @@
     "activeUsers": "সক্রিয় ব্যবহারকারী",
     "activeBots": "সক্রিয় বট",
     "activeBotsCount_one": "+ {{displayCount}} বট",
-    "activeBotsCount_other": "+ {{displayCount}} বট"
+    "activeBotsCount_other": "+ {{displayCount}} বট",
+    "featureAdoption": {
+      "title": "ফিচার গ্রহণ",
+      "description": "সংস্থার কোন ফিচারগুলো কনফিগার করা হয়েছে বা ব্যবহার করা হয়েছে তা দেখুন।",
+      "featuresAdopted": "ফিচার গৃহীত",
+      "progressA11y": "{{percent}}% ফিচার গৃহীত হয়েছে",
+      "emptyTitle": "এখনও কোনো ফিচার গ্রহণের তথ্য নেই",
+      "emptyDescription": "সংস্থা কোনো এন্টারপ্রাইজ ফিচার কনফিগার বা ব্যবহার করলে গ্রহণের বিস্তারিত দেখা যাবে।",
+      "notEnabled": "সক্রিয় করা হয়নি",
+      "notUsed": "ব্যবহার করা হয়নি",
+      "sourceControlTitle": "সোর্স কন্ট্রোল",
+      "sourceControlDescription": "Kilo-তে রিপোজিটরি ও ডেভেলপমেন্ট ওয়ার্কফ্লো আনতে GitHub বা GitLab সংযুক্ত করুন।",
+      "codeReviewerDescription": "পুল রিকোয়েস্ট বা মার্জ রিকোয়েস্টে AI সহায়িত রিভিউ চালান।",
+      "securityAgentDescription": "রিপোজিটরিগুলোতে Security Findings ও প্রতিকারের সুযোগ পর্যবেক্ষণ করুন।",
+      "teamWorkflowTitle": "টিম ওয়ার্কফ্লো",
+      "teamWorkflowDescription": "Kilo-কে আপনার টিম ওয়ার্কফ্লোতে আনতে Slack, Discord, বা Linear সংযুক্ত করুন।",
+      "cloudAgentDescription": "সংস্থার ডেভেলপমেন্ট কাজের জন্য একটি Cloud Agent সেশন শুরু করুন।"
+    }
   },
   "integrations": {
     "title": "ইন্টিগ্রেশন",

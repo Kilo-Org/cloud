@@ -5120,7 +5120,24 @@
     "activeUsers": "Người dùng đang hoạt động",
     "activeBots": "Bot đang hoạt động",
     "activeBotsCount_other": "+ {{displayCount}} bot đang hoạt động",
-    "activeBotsCount_one": "+ {{displayCount}} bot đang hoạt động"
+    "activeBotsCount_one": "+ {{displayCount}} bot đang hoạt động",
+    "featureAdoption": {
+      "title": "Mức độ áp dụng tính năng",
+      "description": "Xem những tính năng nào của tổ chức đã được cấu hình hoặc đã được sử dụng.",
+      "featuresAdopted": "tính năng đã áp dụng",
+      "progressA11y": "{{percent}}% tính năng đã áp dụng",
+      "emptyTitle": "Chưa có dữ liệu mức độ áp dụng tính năng",
+      "emptyDescription": "Chi tiết áp dụng sẽ xuất hiện sau khi tổ chức cấu hình hoặc sử dụng một tính năng Enterprise.",
+      "notEnabled": "Chưa bật",
+      "notUsed": "Chưa sử dụng",
+      "sourceControlTitle": "Quản lý mã nguồn",
+      "sourceControlDescription": "Kết nối GitHub hoặc GitLab để đưa kho lưu trữ và quy trình phát triển vào Kilo.",
+      "codeReviewerDescription": "Chạy đánh giá do AI hỗ trợ trên pull request hoặc merge request.",
+      "securityAgentDescription": "Giám sát kho lưu trữ để tìm Phát hiện bảo mật và cơ hội khắc phục.",
+      "teamWorkflowTitle": "Quy trình nhóm",
+      "teamWorkflowDescription": "Kết nối Slack, Discord hoặc Linear để đưa Kilo vào quy trình làm việc của nhóm.",
+      "cloudAgentDescription": "Bắt đầu phiên Cloud Agent cho công việc phát triển của tổ chức."
+    }
   },
   "integrations": {
     "title": "Tích hợp",

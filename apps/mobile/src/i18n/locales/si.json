@@ -5120,7 +5120,24 @@
     "activeUsers": "ක්‍රියාකාරී පරිශීලකයින්",
     "activeBots": "ක්‍රියාකාරී බොට්ස්",
     "activeBotsCount_one": "+ {{displayCount}} බොට්",
-    "activeBotsCount_other": "+ {{displayCount}} බොට්ස්"
+    "activeBotsCount_other": "+ {{displayCount}} බොට්ස්",
+    "featureAdoption": {
+      "title": "විශේෂාංග අනුග්‍රහණය",
+      "description": "සංවිධාන විශේෂාංග කුමන ඒවා වින්‍යාස කර ඇත්ද හෝ භාවිත කර ඇත්ද බලන්න.",
+      "featuresAdopted": "අනුග්‍රහණය කරන ලද විශේෂාංග",
+      "progressA11y": "විශේෂාංගවලින් {{percent}}%ක් අනුග්‍රහණය කර ඇත",
+      "emptyTitle": "තවම විශේෂාංග අනුග්‍රහණ දත්ත නැත",
+      "emptyDescription": "සංවිධානය එන්ටර්ප්‍රයිස් විශේෂාංගයක් වින්‍යාස කළ විට හෝ භාවිත කළ විට අනුග්‍රහණ විස්තර දිස් වේ.",
+      "notEnabled": "සබල කර නැත",
+      "notUsed": "භාවිත කර නැත",
+      "sourceControlTitle": "මූලාශ්‍ර පාලනය",
+      "sourceControlDescription": "Kilo තුළට ගබඩා සහ සංවර්ධන කාර්යප්‍රවාහ ගෙන ඒමට GitHub හෝ GitLab සම්බන්ධ කරන්න.",
+      "codeReviewerDescription": "pull requests හෝ merge requests මත AI සහාය සහිත සමාලෝචන ධාවනය කරන්න.",
+      "securityAgentDescription": "ආරක්ෂක සොයාගැනීම් සහ ප්‍රතිකර්ම අවස්ථා සඳහා ගබඩා නිරීක්ෂණය කරන්න.",
+      "teamWorkflowTitle": "කණ්ඩායම් කාර්යප්‍රවාහය",
+      "teamWorkflowDescription": "Kilo ඔබේ කණ්ඩායම් කාර්යප්‍රවාහයට ගෙන ඒමට Slack, Discord, හෝ Linear සම්බන්ධ කරන්න.",
+      "cloudAgentDescription": "සංවිධාන සංවර්ධන කටයුතු සඳහා Cloud Agent සැසියක් ආරම්භ කරන්න."
+    }
   },
   "integrations": {
     "title": "ඒකාබද්ධ කිරීම්",

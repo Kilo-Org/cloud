@@ -5120,7 +5120,24 @@
     "activeUsers": "Белсенді пайдаланушылар",
     "activeBots": "Белсенді боттар",
     "activeBotsCount_one": "+ {{displayCount}} бот",
-    "activeBotsCount_other": "+ {{displayCount}} бот"
+    "activeBotsCount_other": "+ {{displayCount}} бот",
+    "featureAdoption": {
+      "title": "Функцияларды қолданысқа енгізу",
+      "description": "Ұйым функцияларының қайсысы бапталғанын немесе пайдаланылғанын көріңіз.",
+      "featuresAdopted": "Қолданысқа енгізілген функциялар",
+      "progressA11y": "Функциялардың {{percent}}% енгізілді",
+      "emptyTitle": "Функцияларды енгізу туралы деректер әлі жоқ",
+      "emptyDescription": "Енгізу мәліметтері ұйым Enterprise функциясын баптаған немесе пайдаланғаннан кейін көрсетіледі.",
+      "notEnabled": "Қосылмаған",
+      "notUsed": "Пайдаланылмаған",
+      "sourceControlTitle": "Бастапқы кодты басқару",
+      "sourceControlDescription": "Репозиторийлер мен әзірлеу жұмыс ағындарын Kilo-ға әкелу үшін GitHub немесе GitLab байланыстырыңыз.",
+      "codeReviewerDescription": "Pull request немесе merge request бойынша AI көмегімен шолу жасаңыз.",
+      "securityAgentDescription": "Security Findings және түзету мүмкіндіктері үшін репозиторийлерді бақылаңыз.",
+      "teamWorkflowTitle": "Командалық жұмыс ағыны",
+      "teamWorkflowDescription": "Slack, Discord немесе Linear қызметтерін қосып, Kilo-ны командалық жұмыс ағыныңызға енгізіңіз.",
+      "cloudAgentDescription": "Ұйымның әзірлеу жұмыстары үшін Cloud Agent сессиясын бастаңыз."
+    }
   },
   "integrations": {
     "title": "Интеграциялар",

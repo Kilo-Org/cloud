@@ -5120,7 +5120,24 @@
     "activeUsers": "Mpampiasa mavitrika",
     "activeBots": "Bota mavitrika",
     "activeBotsCount_one": "+ {{displayCount}} bota",
-    "activeBotsCount_other": "+ {{displayCount}} bota"
+    "activeBotsCount_other": "+ {{displayCount}} bota",
+    "featureAdoption": {
+      "title": "Fandraisana endri-javatra",
+      "description": "Jereo izay endri-javatra ao amin'ny fikambanana efa voarindra na efa nampiasaina.",
+      "featuresAdopted": "endri-javatra noraisina",
+      "progressA11y": "{{percent}}% amin'ny endri-javatra noraisina",
+      "emptyTitle": "Tsy mbola misy angona momba ny fandraisana endri-javatra",
+      "emptyDescription": "Miseho ny antsipirian'ny fandraisana rehefa mampifanaraka na mampiasa endri-javatra Enterprise ny fikambanana.",
+      "notEnabled": "Tsy navoitra",
+      "notUsed": "Tsy nampiasaina",
+      "sourceControlTitle": "Fifehezana loharano",
+      "sourceControlDescription": "Ampifandraiso ny GitHub na GitLab mba hampidirana ny repositera sy ny fizotran'ny fampandrosoana ao amin'ny Kilo.",
+      "codeReviewerDescription": "Ataovy ny famerenana tohanan'ny AI amin'ny pull request na merge request.",
+      "securityAgentDescription": "Araho ny repositera hahitana Security Findings sy fahafahana fanarenana.",
+      "teamWorkflowTitle": "Fizotran'ny ekipa",
+      "teamWorkflowDescription": "Ampifandraiso ny Slack, Discord, na Linear mba hampidirana an'i Kilo ao amin'ny fizotran'ny ekipanao.",
+      "cloudAgentDescription": "Atombohy ny sesion'ny Cloud Agent ho an'ny asa fampandrosoana ao amin'ny fikambanana."
+    }
   },
   "integrations": {
     "title": "Fampifandraisana",

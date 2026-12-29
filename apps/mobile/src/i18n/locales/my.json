@@ -5036,7 +5036,24 @@
     "unattributed": "မသတ်မှတ်ထားသော",
     "activeUsers": "တက်ကြွ အသုံးပြုသူများ",
     "activeBots": "တက်ကြွ ဘော့များ",
-    "activeBotsCount_other": "+ {{displayCount}} ဘော့များ"
+    "activeBotsCount_other": "+ {{displayCount}} ဘော့များ",
+    "featureAdoption": {
+      "title": "လုပ်ဆောင်ချက် အသုံးချမှု",
+      "description": "ပြင်ဆင်သတ်မှတ်ထားသော သို့မဟုတ် အသုံးပြုထားသော အဖွဲ့အစည်း လုပ်ဆောင်ချက်များကို ကြည့်ပါ။",
+      "featuresAdopted": "အသုံးချထားသော လုပ်ဆောင်ချက်များ",
+      "progressA11y": "လုပ်ဆောင်ချက်များ၏ {{percent}}% ကို အသုံးချထားသည်",
+      "emptyTitle": "လုပ်ဆောင်ချက် အသုံးချမှု ဒေတာ မရှိသေးပါ",
+      "emptyDescription": "အဖွဲ့အစည်းက Enterprise လုပ်ဆောင်ချက်ကို ပြင်ဆင်သတ်မှတ်ခြင်း သို့မဟုတ် အသုံးပြုခြင်း ပြုလုပ်သည်နှင့် အသုံးချမှု အသေးစိတ်များ ပေါ်လာပါမည်။",
+      "notEnabled": "ဖွင့်မထားပါ",
+      "notUsed": "အသုံးမပြုရသေးပါ",
+      "sourceControlTitle": "အရင်းအမြစ် ထိန်းချုပ်မှု",
+      "sourceControlDescription": "GitHub သို့မဟုတ် GitLab ကို ချိတ်ဆက်ပြီး repository များနှင့် ဖွံ့ဖြိုးရေး လုပ်ငန်းစဉ်များကို Kilo ထဲသို့ ယူဆောင်လာပါ။",
+      "codeReviewerDescription": "pull request သို့မဟုတ် merge request များတွင် AI အကူအညီပါ သုံးသပ်ချက်များကို လုပ်ဆောင်ပါ။",
+      "securityAgentDescription": "repository များတွင် လုံခြုံရေး တွေ့ရှိချက်များနှင့် ပြုပြင်ဖြေရှင်းရန် အခွင့်အလမ်းများအတွက် စောင့်ကြည့်ပါ။",
+      "teamWorkflowTitle": "အဖွဲ့ လုပ်ငန်းစဉ်",
+      "teamWorkflowDescription": "Slack၊ Discord သို့မဟုတ် Linear ကို ချိတ်ဆက်ပြီး Kilo ကို သင့်အဖွဲ့ လုပ်ငန်းစဉ်ထဲ ထည့်သွင်းပါ။",
+      "cloudAgentDescription": "အဖွဲ့အစည်း ဖွံ့ဖြိုးရေး လုပ်ငန်းအတွက် Cloud Agent ဆက်ရှင်တစ်ခု စတင်ပါ။"
+    }
   },
   "integrations": {
     "title": "ပေါင်းစပ်မှုများ",

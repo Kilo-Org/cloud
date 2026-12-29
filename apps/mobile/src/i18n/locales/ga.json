@@ -5408,7 +5408,24 @@
     "activeBotsCount_two": "+ {{displayCount}} bhot",
     "activeBotsCount_few": "+ {{displayCount}} bhot",
     "activeBotsCount_many": "+ {{displayCount}} mbot",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "featureAdoption": {
+      "title": "Glacadh gnéithe",
+      "description": "Féach cé na gnéithe eagraíochta atá cumraithe nó a úsáideadh.",
+      "featuresAdopted": "gnéithe glactha",
+      "progressA11y": "{{percent}}% de na gnéithe glactha",
+      "emptyTitle": "Níl aon sonraí faoi ghlacadh gnéithe fós",
+      "emptyDescription": "Taispeánfar sonraí glactha nuair a chumraíonn an eagraíocht gné Fiontar nó nuair a úsáideann sí í.",
+      "notEnabled": "Gan chumasú",
+      "notUsed": "Gan úsáid",
+      "sourceControlTitle": "Rialú foinse",
+      "sourceControlDescription": "Ceangail GitHub nó GitLab chun stórais agus sreafaí oibre forbartha a thabhairt isteach i Kilo.",
+      "codeReviewerDescription": "Rith athbhreithnithe le cúnamh AI ar iarratais tarraingthe nó ar iarratais cumaisc.",
+      "securityAgentDescription": "Déan monatóireacht ar stórais le haghaidh Sonruithe Slándála agus deiseanna leasúcháin.",
+      "teamWorkflowTitle": "Sreabhadh oibre foirne",
+      "teamWorkflowDescription": "Ceangail Slack, Discord, nó Linear chun Kilo a thabhairt isteach i sreabhadh oibre do fhoirne.",
+      "cloudAgentDescription": "Tosaigh seisiún Gníomhaire Néil le haghaidh oibre forbartha na heagraíochta."
+    }
   },
   "integrations": {
     "title": "Comhtháthuithe",

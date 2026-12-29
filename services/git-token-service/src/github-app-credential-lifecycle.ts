@@ -39,7 +39,7 @@ import {
   type GitTokenKmsDekCache,
   type GitTokenKmsDekCacheOptions,
 } from './kms-envelope.js';
-import { readBoundedJsonBody } from './lib/bounded-read.js';
+import { readBoundedJsonBody, ResponseTooLargeError } from './lib/bounded-read.js';
 import { resolveGitHubApiBaseUrl } from './lib/github-api-url.js';
 import { GITHUB_TOKEN_EXPIRY_BUFFER_MS as EXPIRY_MS } from './lib/github-token-expiry.js';
 import {
@@ -153,6 +153,30 @@ type GitHubProviderRefreshResult =
   | { status: 'available'; data: GitHubUserTokenResponse }
   | { status: 'terminal_rejection' }
   | { status: 'transient_failure' };
+
+type GitHubOAuthRefreshFailureReason =
+  | 'network_error'
+  | 'timeout'
+  | 'missing_body'
+  | 'response_too_large'
+  | 'invalid_json'
+  | 'body_read_error'
+  | 'http_error'
+  | 'schema_mismatch';
+
+function isAbortOrTimeout(error: unknown, signal: AbortSignal): boolean {
+  if (signal.aborted) return true;
+  return error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+}
+
+function logGitHubOAuthRefreshFailure(
+  reason: GitHubOAuthRefreshFailureReason,
+  httpStatus: number | null
+): void {
+  // Only the bounded reason and HTTP status: credentials, identifiers, provider
+  // bodies, and raw error messages never reach a log.
+  console.warn(JSON.stringify({ logTag: 'github_oauth_refresh_failed', reason, httpStatus }));
+}
 
 export class CredentialSelectionError extends Error {
   constructor(readonly reason: 'credential_unreadable' | 'credential_configuration_error') {
@@ -650,6 +674,7 @@ export class GitHubAppCredentialLifecycle {
   protected async requestAuthorizationRefresh(
     inputs: AuthorizationRefreshInputs
   ): Promise<GitHubProviderRefreshResult> {
+    const signal = AbortSignal.timeout(GITHUB_USER_AUTHORIZATION_REQUEST_TIMEOUT_MS);
     let response: Response;
     try {
       response = await fetch(this.getGitHubOAuthAccessTokenUrl(), {
@@ -662,28 +687,48 @@ export class GitHubAppCredentialLifecycle {
           refresh_token: inputs.refreshToken,
         }),
         // Bounded deadline for the provider token request.
-        signal: AbortSignal.timeout(GITHUB_USER_AUTHORIZATION_REQUEST_TIMEOUT_MS),
+        signal,
       });
-    } catch {
+    } catch (error) {
+      logGitHubOAuthRefreshFailure(
+        isAbortOrTimeout(error, signal) ? 'timeout' : 'network_error',
+        null
+      );
       return { status: 'transient_failure' };
     }
 
     const stream = response.body;
-    if (!stream) return { status: 'transient_failure' };
+    if (!stream) {
+      logGitHubOAuthRefreshFailure('missing_body', response.status);
+      return { status: 'transient_failure' };
+    }
     let responseBody: unknown;
     try {
       responseBody = await readBoundedJsonBody(stream, 64 * 1024);
-    } catch {
+    } catch (error) {
+      const reason: GitHubOAuthRefreshFailureReason = isAbortOrTimeout(error, signal)
+        ? 'timeout'
+        : error instanceof ResponseTooLargeError
+          ? 'response_too_large'
+          : error instanceof SyntaxError
+            ? 'invalid_json'
+            : 'body_read_error';
+      logGitHubOAuthRefreshFailure(reason, response.status);
       return { status: 'transient_failure' };
     }
     if (RefreshErrorResponseSchema.safeParse(responseBody).success) {
       return { status: 'terminal_rejection' };
     }
-    if (!response.ok) return { status: 'transient_failure' };
+    if (!response.ok) {
+      logGitHubOAuthRefreshFailure('http_error', response.status);
+      return { status: 'transient_failure' };
+    }
     const parsed = GitHubUserTokenResponseSchema.safeParse(responseBody);
-    return parsed.success
-      ? { status: 'available', data: parsed.data }
-      : { status: 'transient_failure' };
+    if (!parsed.success) {
+      logGitHubOAuthRefreshFailure('schema_mismatch', response.status);
+      return { status: 'transient_failure' };
+    }
+    return { status: 'available', data: parsed.data };
   }
 
   protected async commitRefresh(

@@ -336,10 +336,6 @@ export function expectedJobs(
         recordShard: shardMatch[1],
         recordStep: 'Test',
       });
-    } else if (identity === 'prepare-harness-sdk') {
-      add('mobile', identity, identity, { kind: 'steps', steps: ['Upload the harness SDK build'] });
-    } else if (identity === 'prepare-trpc') {
-      add('mobile', identity, identity, { kind: 'steps', steps: ['Upload the tRPC declarations'] });
     } else {
       add('mobile', identity, identity, { kind: 'job' });
     }

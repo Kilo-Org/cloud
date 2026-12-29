@@ -1439,11 +1439,8 @@ test('explorer-ios-release names its artifact object once', () => {
   }
 });
 
-// The mobile suite needs one harness SDK build, not one per job: the build
-// resolves the SDK's whole program and, on a miss, compiles the typia
-// transform. Eleven jobs did that concurrently, and actions/cache saves at the
-// end of a job, so the shards could not hit each other's save.
-// `prepare-harness-sdk` builds once and every consumer downloads the result.
+// mobile-native-build still runs one harness SDK producer, because its macOS
+// and Android builders start together and each needs the same dist tree.
 const sdkDist = 'packages/harness-sdk/dist';
 const sdkArtifact = 'harness-sdk-dist';
 const harnessProducer = 'prepare-harness-sdk';
@@ -1473,8 +1470,6 @@ test('native build prerequisites and the source SBOM skip checkout mirror refres
 const warmCheckoutJobs = {
   'kilo-app-ci.yml': [
     ['mobile-changes', 2],
-    ['prepare-harness-sdk', 1],
-    ['prepare-trpc', 2],
     ['mobile-typecheck', 1],
     ['mobile-lint', 1],
     ['i18n-leftover', 1],
@@ -1575,145 +1570,109 @@ test('depth-2 warm checkouts fetch HEAD parents and keep the shallow boundary', 
   }
 });
 
-test('kilo-app CI builds the harness SDK once and every suite downloads it', () => {
+// The mobile suite has no producer jobs: every check restores the content-keyed
+// harness SDK cache and tRPC declaration cache through its own composite action
+// (which still builds on a miss). The extra jobs added a serial hop of runner
+// scheduling and artifact upload/download to every PR, while the cache restore
+// inside each leaf costs about a second on a hit.
+const mobileHarnessJobs = ['mobile-typecheck', 'mobile-lint', 'check-unused', 'mobile-test'];
+const mobileTrpcJobs = ['mobile-typecheck', 'mobile-lint'];
+
+test('kilo-app CI restores the harness SDK and tRPC declarations directly in each consumer', () => {
   const jobs = workflows['kilo-app-ci.yml'].jobs;
-  // The harness SDK and the tRPC declarations are built by two jobs, not by two
-  // steps of one: neither build reads the other's output.
   assert.deepEqual(
     Object.keys(jobs).filter(name => name.startsWith('prepare')),
-    [harnessProducer, trpcProducer],
-    'the producers are separate jobs'
+    [],
+    'no producer job sits between change detection and the suite'
   );
-  const producer = jobs[harnessProducer];
-  assert.ok(producer, 'the harness producer exists');
-  assert.equal(producer.needs, 'mobile-changes');
-  assert.equal(producer.if, "needs.mobile-changes.outputs.mobile == 'true'");
-  const producerSteps = producer.steps;
-  const producerInstall = producerSteps.findIndex(step =>
-    /^pnpm install --frozen-lockfile\b/.test(step.run ?? '')
-  );
-  const actionIndex = producerSteps.findIndex(
-    step => step.uses === './.github/actions/harness-sdk-build'
-  );
-  // Pick the artifact by name, not by position.
-  const sdkUploads = producerSteps
-    .map((step, index) => ({ step, index }))
-    .filter(
-      ({ step }) =>
-        step.uses?.startsWith('actions/upload-artifact@') && step.with?.name === sdkArtifact
-    );
-  assert.equal(sdkUploads.length, 1, 'the harness producer uploads its build exactly once');
-  const uploadIndex = sdkUploads[0].index;
-  assert.ok(
-    producerInstall >= 0 && actionIndex > producerInstall,
-    'the harness producer builds after install'
-  );
-  assert.ok(uploadIndex > actionIndex, 'the harness producer uploads what it built');
-  const upload = producerSteps[uploadIndex];
-  assert.match(upload.uses, /^actions\/upload-artifact@[0-9a-f]{40}$/, 'immutable upload pin');
-  assert.equal(upload.with.name, sdkArtifact);
-  assert.equal(upload.with.path, sdkDist, 'the artifact root is the dist directory');
-  assert.equal(upload.with['if-no-files-found'], 'error', 'an empty build must fail');
-
-  // `typecheck` and `lint` resolve the declarations as well, so they wait for
-  // both producers. The unused-export check and the shards import only the
-  // harness SDK build, so a declaration miss must not delay them.
-  for (const [name, producers] of [
-    ['mobile-typecheck', [harnessProducer, trpcProducer]],
-    ['mobile-lint', [harnessProducer, trpcProducer]],
-    ['check-unused', [harnessProducer]],
-    ['mobile-test', [harnessProducer]],
-  ]) {
+  for (const name of mobileHarnessJobs) {
     const job = jobs[name];
-    const needs = [job.needs ?? []].flat();
-    assert.ok(needs.includes('mobile-changes'), `${name} waits for change detection`);
-    for (const candidate of [harnessProducer, trpcProducer]) {
-      assert.equal(
-        needs.includes(candidate),
-        producers.includes(candidate),
-        `${name} ${producers.includes(candidate) ? 'waits for' : 'does not wait for'} ${candidate}`
-      );
-    }
+    assert.equal(job.needs, 'mobile-changes', `${name} waits only for change detection`);
     const steps = job.steps;
-    assert.deepEqual(
-      steps
-        .filter(step => step.uses === './.github/actions/harness-sdk-build')
-        .map(step => step.name),
-      [],
-      `${name} never rebuilds the harness SDK`
+    const installIndex = steps.findIndex(step =>
+      /^pnpm install --frozen-lockfile\b/.test(step.run ?? '')
     );
+    const actionSteps = steps.filter(step => step.uses === './.github/actions/harness-sdk-build');
+    assert.equal(actionSteps.length, 1, `${name} restores or builds the harness SDK once`);
+    assert.ok(
+      installIndex >= 0 && steps.indexOf(actionSteps[0]) > installIndex,
+      `${name} installs before restoring the build`
+    );
+    assert.equal(actionSteps[0]['continue-on-error'], undefined, `${name} fails on a build error`);
     assert.deepEqual(
       steps.filter(step => step.run === harnessBuild).map(step => step.name),
       [],
       `${name} never builds the harness SDK outside the action`
     );
+    if (mobileTrpcJobs.includes(name)) {
+      assert.equal(
+        actionSteps[0].if,
+        "steps.trpc.outputs.types_changed != 'false'",
+        `${name} skips the harness build when a trpc-only probe proves the types unchanged`
+      );
+    } else {
+      assert.equal(
+        actionSteps[0].if,
+        undefined,
+        `${name} needs neither a producer job nor a probe`
+      );
+    }
+  }
+
+  for (const name of mobileTrpcJobs) {
+    const steps = jobs[name].steps;
     const installIndex = steps.findIndex(step =>
       /^pnpm install --frozen-lockfile\b/.test(step.run ?? '')
     );
-    // The consumer also downloads the tRPC declarations; pick this artifact by
-    // name, not by position.
-    const sdkDownloads = steps
-      .map((step, index) => ({ step, index }))
-      .filter(
-        ({ step }) =>
-          step.uses?.startsWith('actions/download-artifact@') && step.with?.name === sdkArtifact
+    const declarations = steps.filter(step => step.uses === './.github/actions/trpc-declarations');
+    assert.equal(declarations.length, 1, `${name} restores or builds the tRPC declarations once`);
+    assert.equal(declarations[0].id, 'trpc', `${name} exposes the probe output as steps.trpc`);
+    assert.equal(
+      declarations[0].with['probe-base'],
+      "${{ needs.mobile-changes.outputs.trpc_only == 'true' && needs.mobile-changes.outputs.base || '' }}",
+      `${name} probes only for a trpc-only change`
+    );
+    assert.ok(
+      installIndex >= 0 && steps.indexOf(declarations[0]) > installIndex,
+      `${name} installs the declaration closure before the action`
+    );
+    const guarded =
+      name === 'mobile-typecheck'
+        ? ['Generate the Expo Router types', 'Typecheck', 'Read Expo config']
+        : ['Lint'];
+    for (const stepName of guarded) {
+      assert.equal(
+        steps.find(step => step.name === stepName).if,
+        "steps.trpc.outputs.types_changed != 'false'",
+        `${name}'s ${stepName} step stands down when a trpc-only probe proves the types unchanged`
       );
-    assert.equal(sdkDownloads.length, 1, `${name} downloads the harness SDK build once`);
-    const downloadIndex = sdkDownloads[0].index;
-    assert.ok(
-      installIndex >= 0 && downloadIndex > installIndex,
-      `${name} downloads the build after install`
-    );
-    const download = steps[downloadIndex];
-    assert.match(
-      download.uses,
-      /^actions\/download-artifact@[0-9a-f]{40}$/,
-      'immutable download pin'
-    );
-    assert.equal(download.with.name, sdkArtifact, `${name} takes the shared artifact`);
-    assert.equal(download.with.path, sdkDist, `${name} restores it where the build writes`);
+    }
   }
-
-  // A producer that failed its job only skips the jobs that consume it, and a
-  // skipped required check passes, so the aggregator must carry each producer's
-  // failure.
-  for (const requiredProducer of [harnessProducer, trpcProducer]) {
-    assert.ok(
-      [jobs['mobile-test-result'].needs].flat().includes(requiredProducer),
-      `the mobile-test-result aggregator fails with a failed ${requiredProducer}`
-    );
-  }
-
-  const buildStep = producerSteps[actionIndex];
-  assert.equal(buildStep['continue-on-error'], undefined, 'a failed build fails its job');
-  assert.equal(upload.if, undefined, 'the upload requires a successful build');
-
-  const trpcJobs = jobs;
   assert.equal(
-    trpcJobs[trpcProducer].outputs.types_changed,
+    jobs['mobile-typecheck'].outputs.types_changed,
     '${{ steps.trpc.outputs.types_changed }}',
-    'the declaration producer publishes the probe verdict'
-  );
-  const declarationSteps = trpcJobs[trpcProducer].steps;
-  const declarationAction = declarationSteps.find(step => step.uses === trpcAction);
-  assert.equal(declarationAction.id, 'trpc');
-  assert.equal(
-    declarationAction.with['probe-base'],
-    "${{ needs.mobile-changes.outputs.trpc_only == 'true' && needs.mobile-changes.outputs.base || '' }}",
-    'the action probes only for a trpc-only change'
-  );
-  const declarationUpload = declarationSteps.find(
-    step => step.uses?.startsWith('actions/upload-artifact@') && step.with?.name === trpcArtifact
-  );
-  assert.equal(
-    declarationUpload.if,
-    "needs.mobile-changes.outputs.trpc_only != 'true' || steps.trpc.outputs.types_changed != 'false'",
-    'an unchanged declaration program uploads nothing'
+    'the typecheck job publishes the probe verdict for the aggregator'
   );
 
-  const aggregateStep = jobs['mobile-test-result'].steps.find(
-    step => step.name === 'Check test results'
+  // The shared artifact upload/download pair is gone: every consumer reads its
+  // cache entry through the composite action.
+  for (const [name, job] of Object.entries(jobs)) {
+    const artifacts = (job.steps ?? []).filter(step =>
+      /^actions\/(?:upload|download)-artifact@/.test(step.uses ?? '')
+    );
+    assert.deepEqual(
+      artifacts.map(step => step.name),
+      [],
+      `${name} transfers no artifact`
+    );
+  }
+  const aggregate = jobs['mobile-test-result'];
+  assert.deepEqual(
+    [aggregate.needs].flat().sort(),
+    ['i18n-catalogs', 'mobile-changes', 'mobile-test', 'mobile-typecheck'],
+    'the aggregator carries the catalog audit, the shards, and the probe verdict'
   );
+  const aggregateStep = aggregate.steps.find(step => step.name === 'Check test results');
   assert.equal(
     aggregateStep.env.RESULTS,
     '${{ toJSON(needs.*.result) }}',
@@ -1731,7 +1690,7 @@ test('the required mobile test check passes skips and rejects failures', t => {
     step => step.name === 'Check test results'
   );
   assert.equal(step.env.TRPC_ONLY, '${{ needs.mobile-changes.outputs.trpc_only }}');
-  assert.equal(step.env.TYPES_CHANGED, '${{ needs.prepare-trpc.outputs.types_changed }}');
+  assert.equal(step.env.TYPES_CHANGED, '${{ needs.mobile-typecheck.outputs.types_changed }}');
   const aggregate = (results, extra = {}) =>
     spawnSync('bash', ['-c', step.run], {
       encoding: 'utf8',
@@ -1740,18 +1699,18 @@ test('the required mobile test check passes skips and rejects failures', t => {
     }).status;
 
   assert.equal(aggregate(['success', 'success']), 0);
-  assert.equal(aggregate(['success', 'skipped', 'skipped', 'skipped', 'skipped']), 0);
-  assert.equal(aggregate(['success', 'success', 'success', 'skipped', 'skipped']), 0);
+  assert.equal(aggregate(['success', 'skipped', 'skipped', 'skipped']), 0);
+  assert.equal(aggregate(['success', 'success', 'skipped', 'skipped']), 0);
   for (const bad of ['failure', 'cancelled']) {
-    for (let index = 0; index < 5; index++) {
-      const results = Array(5).fill('skipped');
+    for (let index = 0; index < 4; index++) {
+      const results = Array(4).fill('skipped');
       results[index] = bad;
       assert.equal(aggregate(results), 1, `needed job ${index} returned ${bad}`);
     }
   }
   for (const typesChanged of ['', 'unknown', 'TRUE']) {
     assert.equal(
-      aggregate(['success', 'success', 'success', 'skipped', 'skipped'], {
+      aggregate(['success', 'success', 'skipped', 'skipped'], {
         TRPC_ONLY: 'true',
         TYPES_CHANGED: typesChanged,
       }),
@@ -1761,7 +1720,7 @@ test('the required mobile test check passes skips and rejects failures', t => {
   }
   for (const typesChanged of ['true', 'false']) {
     assert.equal(
-      aggregate(['success', 'success', 'success', 'skipped', 'skipped'], {
+      aggregate(['success', 'success', 'skipped', 'skipped'], {
         TRPC_ONLY: 'true',
         TYPES_CHANGED: typesChanged,
       }),
@@ -1770,7 +1729,7 @@ test('the required mobile test check passes skips and rejects failures', t => {
     );
   }
   assert.equal(
-    aggregate(['success', 'success', 'success', 'skipped', 'skipped'], {
+    aggregate(['success', 'success', 'skipped', 'skipped'], {
       TRPC_ONLY: 'false',
       TYPES_CHANGED: '',
     }),
@@ -1974,115 +1933,34 @@ test('mobile-native-build builds the harness SDK once and both platform jobs dow
   }
 });
 
-// The mobile checks resolve the tRPC declarations too, and one shared job gates
-// them both, so both used to run the action: a cache miss compiled the
-// declaration program twice and both jobs raced to save the one key.
-// `prepare-trpc` builds it once and the checks download the tree.
 const trpcAction = './.github/actions/trpc-declarations';
 const trpcDist = 'packages/trpc/dist';
 const trpcArtifact = 'trpc-declarations';
-
-test('kilo-app CI builds the tRPC declarations once and both checks download them', () => {
-  const jobs = workflows['kilo-app-ci.yml'].jobs;
-  const actionUsers = Object.entries(jobs)
-    .filter(([, job]) => (job.steps ?? []).some(step => step.uses === trpcAction))
-    .map(([name]) => name);
-  assert.deepEqual(actionUsers, [trpcProducer], 'only the declaration producer builds them');
-
-  const producerSteps = jobs[trpcProducer].steps;
-  const installIndex = producerSteps.findIndex(step =>
-    /^pnpm install --frozen-lockfile\b/.test(step.run ?? '')
-  );
-  const actionIndex = producerSteps.findIndex(step => step.uses === trpcAction);
-  // Pick the artifact by name, not by position.
-  const uploads = producerSteps
-    .map((step, index) => ({ step, index }))
-    .filter(
-      ({ step }) =>
-        step.uses?.startsWith('actions/upload-artifact@') && step.with?.name === trpcArtifact
-    );
-  assert.equal(uploads.length, 1, 'the producer uploads the declarations exactly once');
-  assert.equal(
-    jobs[trpcProducer].needs,
-    'mobile-changes',
-    'the declaration producer waits for change detection alone, not for the harness build'
-  );
-  assert.ok(installIndex >= 0 && actionIndex > installIndex, 'the producer builds after install');
-  assert.ok(uploads[0].index > actionIndex, 'the producer uploads what it built');
-  const upload = uploads[0].step;
-  assert.match(upload.uses, /^actions\/upload-artifact@[0-9a-f]{40}$/, 'immutable upload pin');
-  assert.equal(upload.with.path, trpcDist, 'the artifact root is the dist directory');
-  assert.equal(upload.with['retention-days'], 1);
-  assert.equal(upload.with['if-no-files-found'], 'error', 'an empty build must fail');
-
-  for (const [name, run] of [
-    ['mobile-typecheck', 'Typecheck'],
-    ['mobile-lint', 'Lint'],
-  ]) {
-    const job = jobs[name];
-    assert.ok([job.needs ?? []].flat().includes(trpcProducer), `${name} waits for the producer`);
-    const steps = job.steps;
-    assert.deepEqual(
-      steps.filter(step => step.uses === trpcAction).map(step => step.name),
-      [],
-      `${name} never builds the declarations itself`
-    );
-    const downloads = steps
-      .map((step, index) => ({ step, index }))
-      .filter(
-        ({ step }) =>
-          step.uses?.startsWith('actions/download-artifact@') && step.with?.name === trpcArtifact
-      );
-    assert.equal(downloads.length, 1, `${name} downloads the declarations once`);
-    assert.match(
-      downloads[0].step.uses,
-      /^actions\/download-artifact@[0-9a-f]{40}$/,
-      'immutable download pin'
-    );
-    assert.equal(
-      downloads[0].step.with.path,
-      trpcDist,
-      `${name} restores it where the build writes`
-    );
-    const jobInstall = steps.findIndex(step =>
-      /^pnpm install --frozen-lockfile\b/.test(step.run ?? '')
-    );
-    const jobRun = steps.findIndex(step => step.name === run);
-    assert.ok(downloads[0].index > jobInstall, `${name} downloads after install`);
-    assert.ok(downloads[0].index < jobRun, `${name} has the declarations before ${run}`);
-  }
-
-  // A failed declaration build leaves the checks skipped, and a skipped
-  // required check passes, so the aggregator must carry the failure.
-  assert.ok(
-    [jobs['mobile-test-result'].needs].flat().includes(trpcProducer),
-    'the mobile-test-result aggregator fails with the declaration build'
-  );
-});
 
 // Every producer that builds the declarations for other jobs must install the
 // same closure. The action's program is the whole input: a wider install links
 // workspaces the build never reads, and a narrower one breaks the build. The
 // jobs that build and then use the tree in one job install the whole workspace,
 // so they are not producers and this test does not cover them.
-test('kilo-app CI installs the closure the declaration action needs', () => {
+test('kilo-app CI leaves install the closure the declaration action needs', () => {
   const install = (file, job) =>
     workflows[file].jobs[job].steps.find(step =>
       /^pnpm install --frozen-lockfile\b/.test(step.run ?? '')
     )?.run;
-  const producerInstall = install('kilo-app-ci.yml', trpcProducer);
-  assert.match(
-    producerInstall ?? '',
-    /^pnpm install --frozen-lockfile --filter '@kilocode\/trpc\.\.\.' --filter 'web\.\.\.' --filter kilocode-monorepo$/,
-    'the producer installs the declaration closure, not the whole workspace'
-  );
-  for (const [file, job] of [['mobile-native-build.yml', trpcProducer]]) {
+  const leavesInstall =
+    "pnpm install --frozen-lockfile --ignore-scripts --filter 'kilo-app...' --filter '@kilocode/trpc...' --filter 'web...' --filter kilocode-monorepo";
+  for (const job of mobileTrpcJobs) {
     assert.equal(
-      producerInstall,
-      install(file, job),
-      `${file}'s ${job} builds the same declarations, so it installs the same closure`
+      install('kilo-app-ci.yml', job),
+      leavesInstall,
+      `${job} installs both the app closure and the declaration closure`
     );
   }
+  assert.equal(
+    install('mobile-native-build.yml', trpcProducer),
+    "pnpm install --frozen-lockfile --filter '@kilocode/trpc...' --filter 'web...' --filter kilocode-monorepo",
+    'the native producer installs the declaration closure, not the whole workspace'
+  );
 });
 
 // Every job that produces the harness SDK runs only steps that read this
@@ -2094,7 +1972,6 @@ const harnessProducerInstall =
 
 test('every harness SDK producer installs the harness SDK closure', () => {
   for (const [file, job] of [
-    ['kilo-app-ci.yml', harnessProducer],
     ['mobile-native-build.yml', harnessProducer],
     ['ci.yml', 'harness-sdk'],
   ]) {
@@ -6541,28 +6418,26 @@ test('the ci-wiring job installs its closure in one pass', () => {
 // app's postinstalls download serve only the native build.
 const appClosureInstall =
   "pnpm install --frozen-lockfile --ignore-scripts --filter 'kilo-app...' --filter kilocode-monorepo";
+const declarationClosureInstall =
+  "pnpm install --frozen-lockfile --ignore-scripts --filter 'kilo-app...' --filter '@kilocode/trpc...' --filter 'web...' --filter kilocode-monorepo";
 
 test('the kilo-app CI consumers install the app closure', () => {
-  // The producer jobs install their own build closure, and the catalog audit
-  // job installs the app as well as the root project: the audit reads the
-  // plural data the app bundle ships to decide which plural forms a language
-  // can select. Every other install in this workflow is the app's, including
-  // the typecheck job's: its only program resolves the app's sources and its
-  // workspace dependencies' declarations, and the two built trees it reads
-  // arrive as artifacts.
+  // The catalog audit job installs the app as well as the root project: the
+  // audit reads the plural data the app bundle ships to decide which plural
+  // forms a language can select. The type-aware checks also build or restore
+  // the tRPC declarations in their own job, so they install the declaration
+  // program's web and tRPC closures too.
   const consumerJobs = Object.entries(kiloAppJobs)
-    .filter(
-      ([name, job]) =>
-        !name.startsWith('prepare') &&
-        (job.steps ?? []).some(step => /^pnpm install --frozen-lockfile\b/.test(step.run ?? ''))
+    .filter(([, job]) =>
+      (job.steps ?? []).some(step => /^pnpm install --frozen-lockfile\b/.test(step.run ?? ''))
     )
     .map(([name]) => name);
   for (const name of consumerJobs) {
     const install = kiloAppJobs[name].steps.find(step => step.name === 'Install dependencies');
     assert.equal(
       install.run,
-      appClosureInstall,
-      `${name} installs the app closure, not the whole workspace`
+      mobileTrpcJobs.includes(name) ? declarationClosureInstall : appClosureInstall,
+      `${name} installs the closure its checks read`
     );
   }
   assert.deepEqual(
@@ -6611,8 +6486,8 @@ test('the Linux mobile checks install without scripts, so no native asset downlo
   }
   assert.deepEqual(
     kiloAppJobs['mobile-test'].strategy.matrix.shard,
-    [1, 2, 3, 4, 5, 6],
-    'all six shards share the job install'
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+    'all ten shards share the job install'
   );
 
   // No workflow sets the upstream skip variables any more.
@@ -6893,7 +6768,6 @@ test('force_full runs every mobile and extension job and changes nothing when fa
       'mobile-changes': {
         outputs: { mobile: 'true', lint_only: 'false', trpc_only: 'false', catalogs: 'true' },
       },
-      'prepare-trpc': { outputs: { types_changed: 'false' } },
     },
   };
   for (const [name, job] of Object.entries(mobileDoc.jobs)) {
@@ -6975,7 +6849,10 @@ test('force_full runs every mobile and extension job and changes nothing when fa
     }),
     '1'
   );
-  assert.deepEqual(mobileDoc.jobs['mobile-test'].strategy.matrix.shard, [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(
+    mobileDoc.jobs['mobile-test'].strategy.matrix.shard,
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+  );
   assert.deepEqual(extensionDoc.jobs['e2e-chrome-shard'].strategy.matrix.shard, [1, 2, 3, 4]);
 });
 

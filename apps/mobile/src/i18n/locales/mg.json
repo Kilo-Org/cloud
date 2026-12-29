@@ -5723,7 +5723,7 @@
   },
   "support": {
     "title": "Fanohanana",
-    "helpDescription": "Mila fanampiana ve ianao, manana fangatahana endri-javatra, sa te hiresaka? Mandefasa mailaka aminay ary hamaly anao izahay.",
+    "helpDescription": "Mila fanampiana ve ianao, manana fangatahana endri-javatra, sa te hiresaka? Atombohy ny resadresaka mivantana na andefaso mailaka aminay ary hamaly anao izahay.",
     "email": "Fanohanana amin'ny mailaka",
     "emailAddress": "Mifandraisa aminay amin'ny {{email}}",
     "installTitle": "Apetraho ny Kilo",
@@ -5734,6 +5734,8 @@
     "jetbrains": "IDE JetBrains",
     "jetbrainsSubtitle": "Apetraho ny plugin Kilo Code ho an'ny IDE JetBrains.",
     "cliSubtitle": "Apetraho ny Kilo CLI.",
-    "allOptions": "Jereo ny safidy fametrahana rehetra"
+    "allOptions": "Jereo ny safidy fametrahana rehetra",
+    "liveChat": "Resadresaka fanohanana mivantana",
+    "liveChatSubtitle": "Miresaha amin'ny ekipan'ny fanohanana Kilo."
   }
 }

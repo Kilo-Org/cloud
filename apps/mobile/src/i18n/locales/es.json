@@ -5817,7 +5817,7 @@
   },
   "support": {
     "title": "Soporte",
-    "helpDescription": "¿Necesitas ayuda, tienes una solicitud de función o quieres charlar? Envíanos un correo y te responderemos.",
+    "helpDescription": "¿Necesitas ayuda, tienes una solicitud de función o quieres charlar? Inicia un chat en vivo o envíanos un correo y te responderemos.",
     "email": "Enviar correo a soporte",
     "emailAddress": "Contáctanos en {{email}}",
     "installTitle": "Instalar Kilo",
@@ -5828,6 +5828,8 @@
     "jetbrains": "IDE de JetBrains",
     "jetbrainsSubtitle": "Instala el plugin Kilo Code para IDE de JetBrains.",
     "cliSubtitle": "Instala Kilo CLI.",
-    "allOptions": "Ver todas las opciones de instalación"
+    "allOptions": "Ver todas las opciones de instalación",
+    "liveChat": "Chat de soporte en vivo",
+    "liveChatSubtitle": "Charla con el equipo de soporte de Kilo."
   }
 }

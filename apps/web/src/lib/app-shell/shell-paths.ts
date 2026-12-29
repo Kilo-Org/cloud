@@ -77,6 +77,8 @@ export function buildAppShellTargetPath(target: AppShellTarget): string {
       return `${APP_SHELL_PREFIX}/connected-accounts`;
     case 'kilo-pass-refer':
       return `${APP_SHELL_PREFIX}/kilo-pass-refer`;
+    case 'support-chat':
+      return `${APP_SHELL_PREFIX}/support-chat`;
     case 'personal-access-tokens':
       return `${APP_SHELL_PREFIX}/personal-access-tokens`;
     case 'organization-sso':

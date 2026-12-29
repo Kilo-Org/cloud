@@ -5723,7 +5723,7 @@
   },
   "support": {
     "title": "Deeggarsa",
-    "helpDescription": "Gargaarsa barbaachisa, iyyata amalaa qabda, yookiin waliin haasa'uu barbaadda? Imeelii nuuf ergi, nuti siif deebina.",
+    "helpDescription": "Gargaarsa barbaachisa, iyyata amalaa qabda, yookiin waliin haasa'uu barbaadda? Haasa'a kallattii jalqabi yookiin imeelii nuuf ergi, nuti siif deebina.",
     "email": "Imeelii deeggarsaa",
     "emailAddress": "Nu qunnami {{email}}",
     "installTitle": "Kilo galchi",
@@ -5734,6 +5734,8 @@
     "jetbrains": "JetBrains IDEs",
     "jetbrainsSubtitle": "Kilo Code plagiinii JetBrains IDEs irratti galchi.",
     "cliSubtitle": "Kilo CLI galchi.",
-    "allOptions": "Filannoowwan galchii hunda ilaali"
+    "allOptions": "Filannoowwan galchii hunda ilaali",
+    "liveChat": "Haasa'a deeggarsa kallattii",
+    "liveChatSubtitle": "Garee deeggarsa Kilo waliin haasa'i."
   }
 }

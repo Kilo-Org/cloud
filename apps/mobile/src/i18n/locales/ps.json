@@ -5723,7 +5723,7 @@
   },
   "support": {
     "title": "ملاتړ",
-    "helpDescription": "مرستې ته اړتیا لرئ، د ځانګړتیا غوښتنه لرئ، یا غواړئ خبرې وکړئ؟ موږ ته ایمیل راولېږئ او موږ به تاسو ته ځواب درکړو.",
+    "helpDescription": "مرستې ته اړتیا لرئ، د ځانګړتیا غوښتنه لرئ، یا غواړئ خبرې وکړئ؟ ژوندی چیټ پیل کړئ یا موږ ته ایمیل راولېږئ او موږ به تاسو ته ځواب درکړو.",
     "email": "ملاتړ ته ایمیل",
     "emailAddress": "موږ سره په {{email}} اړیکه ونیسئ",
     "installTitle": "Kilo نصب کړئ",
@@ -5734,6 +5734,8 @@
     "jetbrains": "JetBrains IDEs",
     "jetbrainsSubtitle": "د JetBrains IDEs لپاره د Kilo Code پلاګین نصب کړئ.",
     "cliSubtitle": "Kilo CLI نصب کړئ.",
-    "allOptions": "د نصب ټول اختیارونه وګورئ"
+    "allOptions": "د نصب ټول اختیارونه وګورئ",
+    "liveChat": "ژوندی ملاتړ چیټ",
+    "liveChatSubtitle": "د Kilo ملاتړ ټیم سره خبرې وکړئ."
   }
 }

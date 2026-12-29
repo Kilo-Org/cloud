@@ -5723,7 +5723,7 @@
   },
   "support": {
     "title": "Ukusekelwa",
-    "helpDescription": "Udinga usizo, unesicelo sesici, noma ufuna ukuxoxa? Thumela i-imeyili kithi futhi sizokuphendula.",
+    "helpDescription": "Udinga usizo, unesicelo sesici, noma ufuna ukuxoxa? Qala ingxoxo ebukhoma noma uthumele i-imeyili kithi futhi sizokuphendula.",
     "email": "Thumela i-imeyili kosekelo",
     "emailAddress": "Xhumana nathi ku-{{email}}",
     "installTitle": "Faka i-Kilo",
@@ -5734,6 +5734,8 @@
     "jetbrains": "Ama-IDE e-JetBrains",
     "jetbrainsSubtitle": "Faka i-plugin ye-Kilo Code yama-IDE e-JetBrains.",
     "cliSubtitle": "Faka i-Kilo CLI.",
-    "allOptions": "Buka zonke izinketho zokufaka"
+    "allOptions": "Buka zonke izinketho zokufaka",
+    "liveChat": "Ingxoxo yokusekelwa ebukhoma",
+    "liveChatSubtitle": "Xoxa nethimba lokusekelwa le-Kilo."
   }
 }

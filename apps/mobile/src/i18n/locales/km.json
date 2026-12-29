@@ -5636,7 +5636,7 @@
   },
   "support": {
     "title": "គាំទ្រ",
-    "helpDescription": "ត្រូវការជំនួយ មានសំណើមុខងារ ឬចង់ជជែក? ផ្ញើអ៊ីមែលមកយើង ហើយយើងនឹងឆ្លើយតបទៅអ្នកវិញ។",
+    "helpDescription": "ត្រូវការជំនួយ មានសំណើមុខងារ ឬចង់ជជែក? ចាប់ផ្តើមជជែកផ្ទាល់ ឬផ្ញើអ៊ីមែលមកយើង ហើយយើងនឹងឆ្លើយតបទៅអ្នកវិញ។",
     "email": "គាំទ្រតាមអ៊ីមែល",
     "emailAddress": "ទាក់ទងយើងតាម {{email}}",
     "installTitle": "ដំឡើង Kilo",
@@ -5647,6 +5647,8 @@
     "jetbrains": "JetBrains IDEs",
     "jetbrainsSubtitle": "ដំឡើងកម្មវិធីបន្ថែម Kilo Code សម្រាប់ JetBrains IDEs។",
     "cliSubtitle": "ដំឡើង Kilo CLI។",
-    "allOptions": "មើលជម្រើសដំឡើងទាំងអស់"
+    "allOptions": "មើលជម្រើសដំឡើងទាំងអស់",
+    "liveChat": "ជជែកគាំទ្រផ្ទាល់",
+    "liveChatSubtitle": "ជជែកជាមួយក្រុមគាំទ្រ Kilo។"
   }
 }

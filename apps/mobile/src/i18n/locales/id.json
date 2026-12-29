@@ -5639,7 +5639,7 @@
   },
   "support": {
     "title": "Dukungan",
-    "helpDescription": "Butuh bantuan, punya permintaan fitur, atau ingin mengobrol? Kirim email kepada kami dan kami akan menghubungi Anda kembali.",
+    "helpDescription": "Butuh bantuan, punya permintaan fitur, atau ingin mengobrol? Mulai obrolan langsung atau kirim email kepada kami dan kami akan menghubungi Anda kembali.",
     "email": "Email dukungan",
     "emailAddress": "Hubungi kami di {{email}}",
     "installTitle": "Pasang Kilo",
@@ -5650,6 +5650,8 @@
     "jetbrains": "IDE JetBrains",
     "jetbrainsSubtitle": "Pasang plugin Kilo Code untuk IDE JetBrains.",
     "cliSubtitle": "Pasang Kilo CLI.",
-    "allOptions": "Lihat semua opsi pemasangan"
+    "allOptions": "Lihat semua opsi pemasangan",
+    "liveChat": "Obrolan dukungan langsung",
+    "liveChatSubtitle": "Obrolan dengan tim dukungan Kilo."
   }
 }

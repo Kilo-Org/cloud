@@ -6005,7 +6005,7 @@
   },
   "support": {
     "title": "Tacaíocht",
-    "helpDescription": "An bhfuil cabhair uait, an bhfuil iarratas gné agat, nó ar mhaith leat comhrá? Seol ríomhphost chugainn agus freagróimid thú.",
+    "helpDescription": "An bhfuil cabhair uait, an bhfuil iarratas gné agat, nó ar mhaith leat comhrá? Tosaigh comhrá beo nó seol ríomhphost chugainn agus freagróimid thú.",
     "email": "Ríomhphost chuig tacaíocht",
     "emailAddress": "Déan teagmháil linn ag {{email}}",
     "installTitle": "Suiteáil Kilo",
@@ -6016,6 +6016,8 @@
     "jetbrains": "IDEanna JetBrains",
     "jetbrainsSubtitle": "Suiteáil breiseán Kilo Code le haghaidh IDEanna JetBrains.",
     "cliSubtitle": "Suiteáil Kilo CLI.",
-    "allOptions": "Féach ar gach rogha suiteála"
+    "allOptions": "Féach ar gach rogha suiteála",
+    "liveChat": "Comhrá tacaíochta beo",
+    "liveChatSubtitle": "Déan comhrá le foireann tacaíochta Kilo."
   }
 }

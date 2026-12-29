@@ -5636,7 +5636,7 @@
   },
   "support": {
     "title": "支援",
-    "helpDescription": "需要協助、有功能請求，或想聊聊嗎？寄電子郵件給我們，我們會回覆你。",
+    "helpDescription": "需要協助、有功能請求，或想聊聊嗎？開始即時聊天或寄電子郵件給我們，我們會回覆你。",
     "email": "寄電子郵件給支援",
     "emailAddress": "請透過 {{email}} 聯絡我們",
     "installTitle": "安裝 Kilo",
@@ -5647,6 +5647,8 @@
     "jetbrains": "JetBrains IDE",
     "jetbrainsSubtitle": "為 JetBrains IDE 安裝 Kilo Code 外掛。",
     "cliSubtitle": "安裝 Kilo CLI。",
-    "allOptions": "查看所有安裝選項"
+    "allOptions": "查看所有安裝選項",
+    "liveChat": "即時支援聊天",
+    "liveChatSubtitle": "與 Kilo 支援團隊聊天。"
   }
 }

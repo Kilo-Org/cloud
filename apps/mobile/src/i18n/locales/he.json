@@ -5817,7 +5817,7 @@
   },
   "support": {
     "title": "תמיכה",
-    "helpDescription": "צריכים עזרה, יש בקשה לתכונה או רוצים לשוחח? שלחו לנו אימייל ונחזור אליכם.",
+    "helpDescription": "צריכים עזרה, יש בקשה לתכונה או רוצים לשוחח? התחילו צ'אט חי או שלחו לנו אימייל ונחזור אליכם.",
     "email": "אימייל לתמיכה",
     "emailAddress": "צרו איתנו קשר בכתובת {{email}}",
     "installTitle": "התקנת Kilo",
@@ -5828,6 +5828,8 @@
     "jetbrains": "סביבות פיתוח JetBrains",
     "jetbrainsSubtitle": "התקינו את התוסף Kilo Code עבור סביבות פיתוח JetBrains.",
     "cliSubtitle": "התקינו את Kilo CLI.",
-    "allOptions": "הצגת כל אפשרויות ההתקנה"
+    "allOptions": "הצגת כל אפשרויות ההתקנה",
+    "liveChat": "צ'אט תמיכה חי",
+    "liveChatSubtitle": "שוחחו עם צוות התמיכה של Kilo."
   }
 }

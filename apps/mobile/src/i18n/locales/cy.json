@@ -6099,7 +6099,7 @@
   },
   "support": {
     "title": "Cymorth",
-    "helpDescription": "Angen cymorth, oes gennych gais am nodwedd, neu eisiau sgwrsio? Anfonwch e-bost atom a byddwn yn cysylltu â chi.",
+    "helpDescription": "Angen cymorth, oes gennych gais am nodwedd, neu eisiau sgwrsio? Dechreuwch sgwrs fyw neu anfonwch e-bost atom a byddwn yn cysylltu â chi.",
     "email": "E-bostio cymorth",
     "emailAddress": "Cysylltwch â ni yn {{email}}",
     "installTitle": "Gosod Kilo",
@@ -6110,6 +6110,8 @@
     "jetbrains": "IDEs JetBrains",
     "jetbrainsSubtitle": "Gosodwch ategyn Kilo Code ar gyfer IDEs JetBrains.",
     "cliSubtitle": "Gosodwch y CLI Kilo.",
-    "allOptions": "Gweld yr holl opsiynau gosod"
+    "allOptions": "Gweld yr holl opsiynau gosod",
+    "liveChat": "Sgwrs gymorth fyw",
+    "liveChatSubtitle": "Sgwrsio â thîm cymorth Kilo."
   }
 }

@@ -5723,7 +5723,7 @@
   },
   "support": {
     "title": "Destek",
-    "helpDescription": "Yardıma mı ihtiyacınız var, özellik isteğiniz mi var ya da sohbet etmek mi istiyorsunuz? Bize e-posta gönderin, size geri dönüş yapalım.",
+    "helpDescription": "Yardıma mı ihtiyacınız var, özellik isteğiniz mi var ya da sohbet etmek mi istiyorsunuz? Canlı sohbet başlatın veya bize e-posta gönderin, size geri dönüş yapalım.",
     "email": "Destek ekibine e-posta gönder",
     "emailAddress": "Bize {{email}} adresinden ulaşın",
     "installTitle": "Kilo'yu Yükle",
@@ -5734,6 +5734,8 @@
     "jetbrains": "JetBrains IDE'leri",
     "jetbrainsSubtitle": "JetBrains IDE'leri için Kilo Code eklentisini yükleyin.",
     "cliSubtitle": "Kilo CLI'yı yükleyin.",
-    "allOptions": "Tüm kurulum seçeneklerini görüntüleyin"
+    "allOptions": "Tüm kurulum seçeneklerini görüntüleyin",
+    "liveChat": "Canlı destek sohbeti",
+    "liveChatSubtitle": "Kilo destek ekibiyle sohbet edin."
   }
 }

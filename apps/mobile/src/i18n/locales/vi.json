@@ -5723,7 +5723,7 @@
   },
   "support": {
     "title": "Hỗ trợ",
-    "helpDescription": "Cần trợ giúp, có yêu cầu tính năng hoặc muốn trò chuyện? Hãy gửi email cho chúng tôi và chúng tôi sẽ phản hồi.",
+    "helpDescription": "Cần trợ giúp, có yêu cầu tính năng hoặc muốn trò chuyện? Hãy bắt đầu trò chuyện trực tiếp hoặc gửi email cho chúng tôi và chúng tôi sẽ phản hồi.",
     "email": "Gửi email hỗ trợ",
     "emailAddress": "Liên hệ với chúng tôi tại {{email}}",
     "installTitle": "Cài đặt Kilo",
@@ -5734,6 +5734,8 @@
     "jetbrains": "Các IDE JetBrains",
     "jetbrainsSubtitle": "Cài đặt plugin Kilo Code cho các IDE JetBrains.",
     "cliSubtitle": "Cài đặt Kilo CLI.",
-    "allOptions": "Xem tất cả tùy chọn cài đặt"
+    "allOptions": "Xem tất cả tùy chọn cài đặt",
+    "liveChat": "Trò chuyện hỗ trợ trực tiếp",
+    "liveChatSubtitle": "Trò chuyện với đội ngũ hỗ trợ Kilo."
   }
 }

@@ -5723,7 +5723,7 @@
   },
   "support": {
     "title": "Sipò",
-    "helpDescription": "Bezwen èd, gen yon demand pou yon fonksyonalite, oswa vle pale? Voye yon imèl ba nou epi n ap reponn ou.",
+    "helpDescription": "Bezwen èd, gen yon demand pou yon fonksyonalite, oswa vle pale? Kòmanse yon chat an dirèk oswa voye yon imèl ba nou epi n ap reponn ou.",
     "email": "Sipò pa imèl",
     "emailAddress": "Kontakte nou nan {{email}}",
     "installTitle": "Enstale Kilo",
@@ -5734,6 +5734,8 @@
     "jetbrains": "IDE JetBrains yo",
     "jetbrainsSubtitle": "Enstale plugin Kilo Code a pou IDE JetBrains yo.",
     "cliSubtitle": "Enstale Kilo CLI a.",
-    "allOptions": "Wè tout opsyon enstalasyon yo"
+    "allOptions": "Wè tout opsyon enstalasyon yo",
+    "liveChat": "Chat sipò an dirèk",
+    "liveChatSubtitle": "Fè chat ak ekip sipò Kilo a."
   }
 }

@@ -5723,7 +5723,7 @@
   },
   "support": {
     "title": "Ondersteuning",
-    "helpDescription": "Het jy hulp nodig, het jy 'n funksieversoek, of wil jy gesels? E-pos ons en ons sal jou antwoord.",
+    "helpDescription": "Het jy hulp nodig, het jy 'n funksieversoek, of wil jy gesels? Begin 'n regstreekse klets of e-pos ons en ons sal jou antwoord.",
     "email": "E-posondersteuning",
     "emailAddress": "Kontak ons by {{email}}",
     "installTitle": "Installeer Kilo",
@@ -5734,6 +5734,8 @@
     "jetbrains": "JetBrains IDE's",
     "jetbrainsSubtitle": "Installeer die Kilo Code-inprop vir JetBrains IDE's.",
     "cliSubtitle": "Installeer die Kilo CLI.",
-    "allOptions": "Bekyk alle installasie-opsies"
+    "allOptions": "Bekyk alle installasie-opsies",
+    "liveChat": "Regstreekse ondersteuningsklets",
+    "liveChatSubtitle": "Klets met die Kilo-ondersteuningspan."
   }
 }

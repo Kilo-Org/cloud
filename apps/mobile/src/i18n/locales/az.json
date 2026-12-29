@@ -5723,7 +5723,7 @@
   },
   "support": {
     "title": "Dəstək",
-    "helpDescription": "Kömək lazımdır, funksiya təklifiniz var və ya söhbət etmək istəyirsiniz? Bizə e-poçt göndərin, sizə cavab verəcəyik.",
+    "helpDescription": "Kömək lazımdır, funksiya tələbiniz var və ya söhbət etmək istəyirsiniz? Canlı söhbətə başlayın və ya bizə e-poçt göndərin, sizə cavab verəcəyik.",
     "email": "E-poçtla dəstək",
     "emailAddress": "Bizimlə {{email}} ünvanı vasitəsilə əlaqə saxlayın",
     "installTitle": "Kilo quraşdırın",
@@ -5734,6 +5734,8 @@
     "jetbrains": "JetBrains IDE-ləri",
     "jetbrainsSubtitle": "JetBrains IDE-ləri üçün Kilo Code plaginini quraşdırın.",
     "cliSubtitle": "Kilo CLI-ni quraşdırın.",
-    "allOptions": "Bütün quraşdırma seçimlərinə bax"
+    "allOptions": "Bütün quraşdırma seçimlərinə bax",
+    "liveChat": "Canlı dəstək söhbəti",
+    "liveChatSubtitle": "Kilo dəstək komandası ilə söhbət edin."
   }
 }

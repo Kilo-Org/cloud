@@ -5723,7 +5723,7 @@
   },
   "support": {
     "title": "Msaada",
-    "helpDescription": "Unahitaji msaada, una ombi la kipengele, au unataka kuzungumza? Tutumie barua pepe na tutakujibu.",
+    "helpDescription": "Unahitaji msaada, una ombi la kipengele, au unataka kuzungumza? Anzisha gumzo la moja kwa moja au tutumie barua pepe na tutakujibu.",
     "email": "Tuma barua pepe kwa msaada",
     "emailAddress": "Wasiliana nasi kupitia {{email}}",
     "installTitle": "Sakinisha Kilo",
@@ -5734,6 +5734,8 @@
     "jetbrains": "IDE za JetBrains",
     "jetbrainsSubtitle": "Sakinisha programu-jalizi ya Kilo Code kwa IDE za JetBrains.",
     "cliSubtitle": "Sakinisha Kilo CLI.",
-    "allOptions": "Tazama chaguo zote za usakinishaji"
+    "allOptions": "Tazama chaguo zote za usakinishaji",
+    "liveChat": "Gumzo la msaada la moja kwa moja",
+    "liveChatSubtitle": "Zungumza na timu ya msaada ya Kilo."
   }
 }

@@ -5817,7 +5817,7 @@
   },
   "support": {
     "title": "Atbalsts",
-    "helpDescription": "Vajadzīga palīdzība, vēlaties pieprasīt funkciju vai parunāties? Rakstiet mums e-pastā, un mēs sazināsimies ar jums.",
+    "helpDescription": "Vajadzīga palīdzība, vēlaties pieprasīt funkciju vai parunāties? Sāciet tiešraides tērzēšanu vai rakstiet mums e-pastā, un mēs sazināsimies ar jums.",
     "email": "Atbalsts pa e-pastu",
     "emailAddress": "Sazinieties ar mums pa {{email}}",
     "installTitle": "Instalēt Kilo",
@@ -5828,6 +5828,8 @@
     "jetbrains": "JetBrains IDE",
     "jetbrainsSubtitle": "Instalējiet Kilo Code spraudni JetBrains IDE.",
     "cliSubtitle": "Instalējiet Kilo CLI.",
-    "allOptions": "Skatīt visas instalēšanas iespējas"
+    "allOptions": "Skatīt visas instalēšanas iespējas",
+    "liveChat": "Tiešraides atbalsta tērzēšana",
+    "liveChatSubtitle": "Tērzējiet ar Kilo atbalsta komandu."
   }
 }

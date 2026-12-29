@@ -5723,7 +5723,7 @@
   },
   "support": {
     "title": "Mbështetje",
-    "helpDescription": "Keni nevojë për ndihmë, keni një kërkesë për veçori, ose dëshironi të bisedoni? Na dërgoni email dhe do t'ju përgjigjemi.",
+    "helpDescription": "Keni nevojë për ndihmë, keni një kërkesë për veçori, ose dëshironi të bisedoni? Fillo një bisedë të drejtpërdrejtë ose na dërgoni email dhe do t'ju përgjigjemi.",
     "email": "Mbështetje me email",
     "emailAddress": "Na kontaktoni në {{email}}",
     "installTitle": "Instalo Kilo",
@@ -5734,6 +5734,8 @@
     "jetbrains": "IDE-të e JetBrains",
     "jetbrainsSubtitle": "Instalo shtojcën Kilo Code për IDE-të e JetBrains.",
     "cliSubtitle": "Instalo Kilo CLI.",
-    "allOptions": "Shiko të gjitha opsionet e instalimit"
+    "allOptions": "Shiko të gjitha opsionet e instalimit",
+    "liveChat": "Bisedë e drejtpërdrejtë me mbështetjen",
+    "liveChatSubtitle": "Bisedoni me ekipin e mbështetjes së Kilo."
   }
 }

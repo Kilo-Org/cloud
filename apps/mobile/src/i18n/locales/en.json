@@ -5365,7 +5365,9 @@
   },
   "support": {
     "title": "Support",
-    "helpDescription": "Need help, have a feature request, or want to chat? Email us and we'll get back to you.",
+    "helpDescription": "Need help, have a feature request, or want to chat? Start a live chat or email us and we'll get back to you.",
+    "liveChat": "Live support chat",
+    "liveChatSubtitle": "Chat with the Kilo support team.",
     "email": "Email support",
     "emailAddress": "Contact us at {{email}}",
     "installTitle": "Install Kilo",

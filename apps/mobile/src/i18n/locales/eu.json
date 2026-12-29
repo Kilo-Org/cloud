@@ -5723,7 +5723,7 @@
   },
   "support": {
     "title": "Laguntza",
-    "helpDescription": "Laguntza behar duzu, funtzio-eskaeraren bat egin nahi duzu edo hitz egin nahi duzu? Idatzi guri mezu elektronikoa eta erantzungo dizugu.",
+    "helpDescription": "Laguntza behar duzu, funtzio-eskaeraren bat egin nahi duzu edo hitz egin nahi duzu? Hasi zuzeneko txat bat edo idatzi guri mezu elektronikoa eta erantzungo dizugu.",
     "email": "Laguntza posta elektronikoz",
     "emailAddress": "Jarri gurekin harremanetan {{email}} helbidean",
     "installTitle": "Instalatu Kilo",
@@ -5734,6 +5734,8 @@
     "jetbrains": "JetBrains IDEak",
     "jetbrainsSubtitle": "Instalatu Kilo Code plugina JetBrains IDEetarako.",
     "cliSubtitle": "Instalatu Kilo CLI.",
-    "allOptions": "Ikusi instalatzeko aukera guztiak"
+    "allOptions": "Ikusi instalatzeko aukera guztiak",
+    "liveChat": "Zuzeneko laguntza-txata",
+    "liveChatSubtitle": "Hitz egin Kilo laguntza-taldearekin."
   }
 }

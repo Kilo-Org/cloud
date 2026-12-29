@@ -5723,7 +5723,7 @@
   },
   "support": {
     "title": "ድጋፍ",
-    "helpDescription": "እርዳታ ይፈልጋሉ፣ የባህሪ ጥያቄ አለዎት ወይም ማውራት ይፈልጋሉ? በኢሜይል ያግኙን እና እንመልስልዎታለን።",
+    "helpDescription": "እርዳታ ይፈልጋሉ፣ የባህሪ ጥያቄ አለዎት ወይም ማውራት ይፈልጋሉ? ቀጥታ ውይይት ይጀምሩ ወይም በኢሜይል ያግኙን እና እንመልስልዎታለን።",
     "email": "ድጋፍን በኢሜይል ያግኙ",
     "emailAddress": "በ{{email}} ያግኙን",
     "installTitle": "Kiloን ይጫኑ",
@@ -5734,6 +5734,8 @@
     "jetbrains": "JetBrains IDEዎች",
     "jetbrainsSubtitle": "ለJetBrains IDEዎች የKilo Code ፕለጊን ይጫኑ።",
     "cliSubtitle": "Kilo CLIን ይጫኑ።",
-    "allOptions": "ሁሉንም የመጫኛ አማራጮች ይመልከቱ"
+    "allOptions": "ሁሉንም የመጫኛ አማራጮች ይመልከቱ",
+    "liveChat": "ቀጥታ የድጋፍ ውይይት",
+    "liveChatSubtitle": "ከKilo የድጋፍ ቡድን ጋር ይወያዩ።"
   }
 }

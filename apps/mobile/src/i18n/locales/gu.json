@@ -5723,7 +5723,7 @@
   },
   "support": {
     "title": "સહાય",
-    "helpDescription": "મદદ જોઈએ છે, ફીચર રિક્વેસ્ટ છે, અથવા ચેટ કરવી છે? અમને ઈમેલ કરો અને અમે તમને જવાબ આપીશું.",
+    "helpDescription": "મદદ જોઈએ છે, ફીચર રિક્વેસ્ટ છે, અથવા ચેટ કરવી છે? લાઇવ ચેટ શરૂ કરો અથવા અમને ઇમેલ કરો અને અમે તમને જવાબ આપીશું.",
     "email": "ઈમેલ સહાય",
     "emailAddress": "અમનો સંપર્ક {{email}} પર કરો",
     "installTitle": "Kilo ઇન્સ્ટોલ કરો",
@@ -5734,6 +5734,8 @@
     "jetbrains": "JetBrains IDE",
     "jetbrainsSubtitle": "JetBrains IDE માટે Kilo Code પ્લગઇન ઇન્સ્ટોલ કરો.",
     "cliSubtitle": "Kilo CLI ઇન્સ્ટોલ કરો.",
-    "allOptions": "બધા ઇન્સ્ટોલ વિકલ્પો જુઓ"
+    "allOptions": "બધા ઇન્સ્ટોલ વિકલ્પો જુઓ",
+    "liveChat": "લાઇવ સહાય ચેટ",
+    "liveChatSubtitle": "Kilo સહાય ટીમ સાથે ચેટ કરો."
   }
 }

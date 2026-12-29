@@ -5723,7 +5723,7 @@
   },
   "support": {
     "title": "Tautoko",
-    "helpDescription": "Kei te hiahia āwhina, he tono āhuatanga rānei, kei te hiahia kōrero rānei? Īmēra mai, ka whakahoki atu mātou ki a koe.",
+    "helpDescription": "Kei te hiahia āwhina, he tono āhuatanga rānei, kei te hiahia kōrero rānei? Tīmatahia he kōrero ora, īmēra mai rānei, ka whakahoki atu mātou ki a koe.",
     "email": "Īmēra tautoko",
     "emailAddress": "Whakapā mai ki {{email}}",
     "installTitle": "Tāuta Kilo",
@@ -5734,6 +5734,8 @@
     "jetbrains": "Ngā IDE JetBrains",
     "jetbrainsSubtitle": "Tāuta te mono Kilo Code mō ngā IDE JetBrains.",
     "cliSubtitle": "Tāuta te Kilo CLI.",
-    "allOptions": "Tirohia ngā kōwhiringa tāuta katoa"
+    "allOptions": "Tirohia ngā kōwhiringa tāuta katoa",
+    "liveChat": "Kōrero tautoko ora",
+    "liveChatSubtitle": "Kōrero me te rōpū tautoko o Kilo."
   }
 }

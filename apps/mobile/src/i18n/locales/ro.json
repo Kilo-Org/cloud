@@ -5817,7 +5817,7 @@
   },
   "support": {
     "title": "Suport",
-    "helpDescription": "Ai nevoie de ajutor, ai o solicitare de funcționalitate sau vrei să discuți? Trimite-ne un e-mail și îți vom răspunde.",
+    "helpDescription": "Ai nevoie de ajutor, ai o solicitare de funcționalitate sau vrei să discuți? Începe un chat live sau trimite-ne un e-mail și îți vom răspunde.",
     "email": "Suport prin e-mail",
     "emailAddress": "Contactează-ne la {{email}}",
     "installTitle": "Instalează Kilo",
@@ -5828,6 +5828,8 @@
     "jetbrains": "IDE-uri JetBrains",
     "jetbrainsSubtitle": "Instalează pluginul Kilo Code pentru IDE-urile JetBrains.",
     "cliSubtitle": "Instalează Kilo CLI.",
-    "allOptions": "Vezi toate opțiunile de instalare"
+    "allOptions": "Vezi toate opțiunile de instalare",
+    "liveChat": "Chat live de suport",
+    "liveChatSubtitle": "Discută cu echipa de suport Kilo."
   }
 }

@@ -5723,7 +5723,7 @@
   },
   "support": {
     "title": "Stuðningur",
-    "helpDescription": "Þarftu aðstoð, ert með beiðni um nýjan eiginleika eða vilt spjalla? Sendu okkur tölvupóst og við svörum.",
+    "helpDescription": "Þarftu aðstoð, ert með beiðni um nýjan eiginleika eða vilt spjalla? Byrjaðu spjall í beinni eða sendu okkur tölvupóst og við svörum.",
     "email": "Senda tölvupóst á stuðning",
     "emailAddress": "Hafðu samband við okkur á {{email}}",
     "installTitle": "Setja upp Kilo",
@@ -5734,6 +5734,8 @@
     "jetbrains": "JetBrains IDE",
     "jetbrainsSubtitle": "Settu upp Kilo Code viðbótina fyrir JetBrains IDE.",
     "cliSubtitle": "Settu upp Kilo CLI.",
-    "allOptions": "Skoða alla uppsetningarmöguleika"
+    "allOptions": "Skoða alla uppsetningarmöguleika",
+    "liveChat": "Stuðningsspjall í beinni",
+    "liveChatSubtitle": "Spjallaðu við stuðningsteymi Kilo."
   }
 }

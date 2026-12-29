@@ -5643,7 +5643,7 @@
   },
   "support": {
     "title": "Ìtìlẹ́yìn",
-    "helpDescription": "Ṣé o nílò ìrànlọ́wọ́, ṣé o ní ìbéèrè fún ẹ̀yà tuntun, tàbí ṣé o fẹ́ bá wa sọ̀rọ̀? Rán ímeèlì sí wa, a ó sì padà sí ọ.",
+    "helpDescription": "Ṣé o nílò ìrànlọ́wọ́, ṣé o ní ìbéèrè fún ẹ̀yà tuntun, tàbí ṣé o fẹ́ bá wa sọ̀rọ̀? Bẹ̀rẹ̀ ìjíròrò lọ́wọ́lọ́wọ́ tàbí rán ímeèlì sí wa, a ó sì padà sí ọ.",
     "email": "Rán ímeèlì sí ìtìlẹ́yìn",
     "emailAddress": "Bá wa sọ̀rọ̀ ní {{email}}",
     "installTitle": "Fi Kilo sórí ẹ̀rọ",
@@ -5654,6 +5654,8 @@
     "jetbrains": "Àwọn IDE JetBrains",
     "jetbrainsSubtitle": "Fi àfikún Kilo Code sórí ẹ̀rọ fún àwọn IDE JetBrains.",
     "cliSubtitle": "Fi Kilo CLI sórí ẹ̀rọ.",
-    "allOptions": "Wo gbogbo àwọn àṣàyàn fifi sórí ẹ̀rọ"
+    "allOptions": "Wo gbogbo àwọn àṣàyàn fifi sórí ẹ̀rọ",
+    "liveChat": "Ìjíròrò ìtìlẹ́yìn lọ́wọ́lọ́wọ́",
+    "liveChatSubtitle": "Bá ẹgbẹ́ ìtìlẹ́yìn Kilo sọ̀rọ̀."
   }
 }

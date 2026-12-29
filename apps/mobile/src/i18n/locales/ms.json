@@ -5637,7 +5637,7 @@
   },
   "support": {
     "title": "Sokongan",
-    "helpDescription": "Perlu bantuan, mempunyai permintaan ciri, atau mahu berbual? E-mel kami dan kami akan menghubungi anda semula.",
+    "helpDescription": "Perlu bantuan, mempunyai permintaan ciri, atau mahu berbual? Mulakan sembang langsung atau e-mel kami dan kami akan menghubungi anda semula.",
     "email": "E-mel sokongan",
     "emailAddress": "Hubungi kami di {{email}}",
     "installTitle": "Pasang Kilo",
@@ -5648,6 +5648,8 @@
     "jetbrains": "IDE JetBrains",
     "jetbrainsSubtitle": "Pasang pemalam Kilo Code untuk IDE JetBrains.",
     "cliSubtitle": "Pasang Kilo CLI.",
-    "allOptions": "Lihat semua pilihan pemasangan"
+    "allOptions": "Lihat semua pilihan pemasangan",
+    "liveChat": "Sembang sokongan langsung",
+    "liveChatSubtitle": "Berbual dengan pasukan sokongan Kilo."
   }
 }

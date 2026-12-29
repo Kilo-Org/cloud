@@ -5911,7 +5911,7 @@
   },
   "support": {
     "title": "Pagalba",
-    "helpDescription": "Reikia pagalbos, turite funkcijos pasiūlymą ar norite pasikalbėti? Parašykite mums el. paštu ir mes jums atsakysime.",
+    "helpDescription": "Reikia pagalbos, turite funkcijos pasiūlymą ar norite pasikalbėti? Pradėkite tiesioginį pokalbį arba parašykite mums el. paštu ir mes jums atsakysime.",
     "email": "El. pašto pagalba",
     "emailAddress": "Susisiekite su mumis: {{email}}",
     "installTitle": "Įdiegti Kilo",
@@ -5922,6 +5922,8 @@
     "jetbrains": "JetBrains IDE",
     "jetbrainsSubtitle": "Įdiekite Kilo Code papildinį JetBrains IDE.",
     "cliSubtitle": "Įdiekite Kilo CLI.",
-    "allOptions": "Peržiūrėti visas diegimo parinktis"
+    "allOptions": "Peržiūrėti visas diegimo parinktis",
+    "liveChat": "Tiesioginis pagalbos pokalbis",
+    "liveChatSubtitle": "Pasikalbėkite su Kilo pagalbos komanda."
   }
 }

@@ -5723,7 +5723,7 @@
   },
   "support": {
     "title": "Support",
-    "helpDescription": "Behöver du hjälp, har du en funktionsförfrågan eller vill du prata? Mejla oss så återkommer vi till dig.",
+    "helpDescription": "Behöver du hjälp, har du en funktionsförfrågan eller vill du prata? Starta en livechatt eller mejla oss så återkommer vi till dig.",
     "email": "Mejla support",
     "emailAddress": "Kontakta oss på {{email}}",
     "installTitle": "Installera Kilo",
@@ -5734,6 +5734,8 @@
     "jetbrains": "JetBrains IDE:er",
     "jetbrainsSubtitle": "Installera Kilo Code-plugin för JetBrains IDE:er.",
     "cliSubtitle": "Installera Kilo CLI.",
-    "allOptions": "Visa alla installationsalternativ"
+    "allOptions": "Visa alla installationsalternativ",
+    "liveChat": "Livechatt med support",
+    "liveChatSubtitle": "Chatta med Kilo-supportteamet."
   }
 }

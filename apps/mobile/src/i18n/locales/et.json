@@ -5723,7 +5723,7 @@
   },
   "support": {
     "title": "Tugi",
-    "helpDescription": "Vajad abi, on funktsioonisoov või tahad vestelda? Saada meile e-kiri ja me võtame sinuga ühendust.",
+    "helpDescription": "Vajad abi, on funktsioonisoov või tahad vestelda? Alusta otsevestlust või saada meile e-kiri ja me võtame sinuga ühendust.",
     "email": "E-posti tugi",
     "emailAddress": "Võta meiega ühendust: {{email}}",
     "installTitle": "Paigalda Kilo",
@@ -5734,6 +5734,8 @@
     "jetbrains": "JetBrainsi IDE-d",
     "jetbrainsSubtitle": "Paigalda Kilo Code'i plugin JetBrainsi IDE-dele.",
     "cliSubtitle": "Paigalda Kilo CLI.",
-    "allOptions": "Vaata kõiki paigaldusvalikuid"
+    "allOptions": "Vaata kõiki paigaldusvalikuid",
+    "liveChat": "Reaalajas tugivestlus",
+    "liveChatSubtitle": "Vestle Kilo tugimeeskonnaga."
   }
 }

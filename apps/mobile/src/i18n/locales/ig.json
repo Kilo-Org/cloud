@@ -5641,7 +5641,7 @@
   },
   "support": {
     "title": "Nkwado",
-    "helpDescription": "Ị chọrọ enyemaka, ị nwere arịrịọ atụmatụ, ma ọ bụ ị chọrọ ịkparịta ụka? Zitere anyị ozi ịntanetị, anyị ga-azaghachi gị.",
+    "helpDescription": "Ị chọrọ enyemaka, ị nwere arịrịọ atụmatụ, ma ọ bụ ị chọrọ ịkparịta ụka? Malite nkata ozugbo ma ọ bụ zitere anyị ozi ịntanetị, anyị ga-azaghachi gị.",
     "email": "Nkwado ozi ịntanetị",
     "emailAddress": "Kpọtụrụ anyị na {{email}}",
     "installTitle": "Wụnye Kilo",
@@ -5652,6 +5652,8 @@
     "jetbrains": "JetBrains IDE",
     "jetbrainsSubtitle": "Wụnye ngwa mgbakwunye Kilo Code maka JetBrains IDE.",
     "cliSubtitle": "Wụnye Kilo CLI.",
-    "allOptions": "Lee nhọrọ nwụnye niile"
+    "allOptions": "Lee nhọrọ nwụnye niile",
+    "liveChat": "Nkata nkwado ozugbo",
+    "liveChatSubtitle": "Kparịta ụka na ndị otu nkwado Kilo."
   }
 }

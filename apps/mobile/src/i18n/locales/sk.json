@@ -5911,7 +5911,7 @@
   },
   "support": {
     "title": "Podpora",
-    "helpDescription": "Potrebujete pomoc, máte nápad na novú funkciu alebo sa chcete porozprávať? Napíšte nám e-mail a ozveme sa vám.",
+    "helpDescription": "Potrebujete pomoc, máte nápad na novú funkciu alebo sa chcete porozprávať? Spustite živý chat alebo nám napíšte e-mail a ozveme sa vám.",
     "email": "E-mailová podpora",
     "emailAddress": "Kontaktujte nás na {{email}}",
     "installTitle": "Nainštalovať Kilo",
@@ -5922,6 +5922,8 @@
     "jetbrains": "JetBrains IDE",
     "jetbrainsSubtitle": "Nainštalujte plugin Kilo Code pre JetBrains IDE.",
     "cliSubtitle": "Nainštalujte Kilo CLI.",
-    "allOptions": "Zobraziť všetky možnosti inštalácie"
+    "allOptions": "Zobraziť všetky možnosti inštalácie",
+    "liveChat": "Živý chat podpory",
+    "liveChatSubtitle": "Chatujte s tímom podpory Kilo."
   }
 }

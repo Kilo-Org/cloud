@@ -5817,7 +5817,7 @@
   },
   "support": {
     "title": "Podrška",
-    "helpDescription": "Trebate pomoć, imate zahtjev za novu značajku ili želite razgovarati? Pošaljite nam e-poštu i javit ćemo vam se.",
+    "helpDescription": "Trebate pomoć, imate zahtjev za novu značajku ili želite razgovarati? Pokrenite chat uživo ili nam pošaljite e-poštu i javit ćemo vam se.",
     "email": "Podrška e-poštom",
     "emailAddress": "Kontaktirajte nas na {{email}}",
     "installTitle": "Instalirajte Kilo",
@@ -5828,6 +5828,8 @@
     "jetbrains": "JetBrains IDE-ovi",
     "jetbrainsSubtitle": "Instalirajte dodatak Kilo Code za JetBrains IDE-ove.",
     "cliSubtitle": "Instalirajte Kilo CLI.",
-    "allOptions": "Prikaži sve mogućnosti instalacije"
+    "allOptions": "Prikaži sve mogućnosti instalacije",
+    "liveChat": "Chat podrške uživo",
+    "liveChatSubtitle": "Razgovarajte s timom Kilo podrške."
   }
 }

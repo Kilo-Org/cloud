@@ -115,6 +115,26 @@ describe('app shell boundary', () => {
     expect(widgetSource).toContain('Return to the Kilo App');
     expect(widgetSource).toContain('window.close()');
   });
+
+  test('the support chat page exposes no navigation or purchase surface', () => {
+    const pageSource = readFileSync(join(SHELL_PAGES_ROOT, 'support-chat', 'page.tsx'), 'utf8');
+    const widgetSource = readFileSync(
+      join(SHELL_COMPONENTS_ROOT, 'support-chat-widget.tsx'),
+      'utf8'
+    );
+
+    for (const source of [pageSource, widgetSource]) {
+      for (const { pattern } of NON_SHELL_LINK_PATTERNS) {
+        expect(pattern.test(source)).toBe(false);
+      }
+    }
+    expect(pageSource).toContain('requireAppShellUser()');
+    expect(pageSource).toContain('PYLON_IDENTITY_SECRET');
+    expect(widgetSource).not.toContain('PYLON_IDENTITY_SECRET');
+    expect(widgetSource).toContain('SUPPORT_EMAIL');
+    expect(widgetSource).toContain('Return to the Kilo App');
+    expect(widgetSource).toContain('window.close()');
+  });
 });
 
 /**

@@ -5723,7 +5723,7 @@
   },
   "support": {
     "title": "Yordam",
-    "helpDescription": "Yordam kerakmi, funksiya so'rovingiz bormi yoki suhbatlashmoqchimisiz? Bizga email yozing, biz sizga javob beramiz.",
+    "helpDescription": "Yordam kerakmi, funksiya so'rovingiz bormi yoki suhbatlashmoqchimisiz? Jonli chatni boshlang yoki bizga email yozing, biz sizga javob beramiz.",
     "email": "Email orqali yordam",
     "emailAddress": "Biz bilan {{email}} orqali bog'laning",
     "installTitle": "Kilo'ni o'rnatish",
@@ -5734,6 +5734,8 @@
     "jetbrains": "JetBrains IDE'lari",
     "jetbrainsSubtitle": "JetBrains IDE'lari uchun Kilo Code plaginini o'rnating.",
     "cliSubtitle": "Kilo CLI'ni o'rnating.",
-    "allOptions": "Barcha o'rnatish variantlarini ko'rish"
+    "allOptions": "Barcha o'rnatish variantlarini ko'rish",
+    "liveChat": "Jonli yordam chati",
+    "liveChatSubtitle": "Kilo yordam jamoasi bilan suhbatlashing."
   }
 }

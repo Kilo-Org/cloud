@@ -6,10 +6,11 @@ import { ScreenHeader } from '@/components/screen-header';
 import { TabScreenScrollView } from '@/components/tab-screen';
 import { Card } from '@/components/ui/card';
 import { ConfigureRow } from '@/components/ui/configure-row';
-import { Code, Globe, Mail, Monitor, Terminal } from '@/components/ui/icons';
+import { Code, Globe, Mail, MessageCircle, Monitor, Terminal } from '@/components/ui/icons';
 import { RowGroup } from '@/components/ui/row-group';
 import { Section } from '@/components/ui/section';
 import { Text } from '@/components/ui/text';
+import { openAppShellHandoff } from '@/lib/app-shell-handoff';
 import { openExternalUrl } from '@/lib/external-link';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { PROFILE_TAB_HREF } from '@/lib/profile-navigation';
@@ -34,6 +35,18 @@ export function SupportScreen() {
             <Text variant="muted">{t('support.helpDescription')}</Text>
           </Card>
           <RowGroup leadingTile>
+            <ConfigureRow
+              icon={MessageCircle}
+              title={t('support.liveChat')}
+              subtitle={t('support.liveChatSubtitle')}
+              hue="sage"
+              onPress={() => {
+                void openAppShellHandoff(
+                  { page: 'support-chat' },
+                  { label: t('support.liveChat'), retryOnError: true }
+                );
+              }}
+            />
             <ConfigureRow
               icon={Mail}
               title={t('support.email')}

@@ -9,6 +9,7 @@ import { renderWithProviders } from '@/test/render-with-providers';
 import { SupportScreen } from './support-screen';
 
 const openExternalUrl = vi.hoisted(() => vi.fn());
+const openAppShellHandoff = vi.hoisted(() => vi.fn());
 
 vi.mock('react-native', () => ({
   View: 'View',
@@ -21,12 +22,14 @@ vi.mock('@/components/ui/icons', () => ({
   Code: 'Code',
   Globe: 'Globe',
   Mail: 'Mail',
+  MessageCircle: 'MessageCircle',
   Monitor: 'Monitor',
   Terminal: 'Terminal',
 }));
 vi.mock('@/components/ui/row-group', () => ({ RowGroup: 'RowGroup' }));
 vi.mock('@/components/ui/section', () => ({ Section: 'Section' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
+vi.mock('@/lib/app-shell-handoff', () => ({ openAppShellHandoff }));
 vi.mock('@/lib/external-link', () => ({ openExternalUrl }));
 
 let renderer: ReactTestRenderer | undefined = undefined;
@@ -63,6 +66,7 @@ async function pressRow(root: ReactTestRenderer['root'], title: string) {
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  openAppShellHandoff.mockReset();
   openExternalUrl.mockReset();
 });
 
@@ -72,6 +76,17 @@ afterEach(() => {
 });
 
 describe('SupportScreen', () => {
+  it('opens live support chat through the app shell handoff', async () => {
+    const root = await mount();
+    await pressRow(root, 'Live support chat');
+
+    expect(openAppShellHandoff).toHaveBeenCalledExactlyOnceWith(
+      { page: 'support-chat' },
+      { label: 'Live support chat', retryOnError: true }
+    );
+    expect(openExternalUrl).not.toHaveBeenCalled();
+  });
+
   it('opens the support email with the shared support address', async () => {
     const root = await mount();
     await pressRow(root, 'Email support');

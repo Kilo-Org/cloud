@@ -5723,7 +5723,7 @@
   },
   "support": {
     "title": "Támogatás",
-    "helpDescription": "Segítségre van szüksége, funkciókérése van, vagy beszélgetni szeretne? Írjon nekünk e-mailt, és válaszolunk.",
+    "helpDescription": "Segítségre van szüksége, funkciókérése van, vagy beszélgetni szeretne? Indítson élő csevegést, vagy írjon nekünk e-mailt, és válaszolunk.",
     "email": "E-mailes támogatás",
     "emailAddress": "Kapcsolatfelvétel: {{email}}",
     "installTitle": "Kilo telepítése",
@@ -5734,6 +5734,8 @@
     "jetbrains": "JetBrains IDE-k",
     "jetbrainsSubtitle": "Telepítse a Kilo Code plugint a JetBrains IDE-khez.",
     "cliSubtitle": "Telepítse a Kilo CLI-t.",
-    "allOptions": "Összes telepítési lehetőség megtekintése"
+    "allOptions": "Összes telepítési lehetőség megtekintése",
+    "liveChat": "Élő támogatási csevegés",
+    "liveChatSubtitle": "Beszélgessen a Kilo támogatási csapatával."
   }
 }

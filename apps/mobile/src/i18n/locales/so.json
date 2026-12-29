@@ -5723,7 +5723,7 @@
   },
   "support": {
     "title": "Taageero",
-    "helpDescription": "Ma u baahan tahay caawimaad, ma leedahay codsi muuqaal cusub, mise ma rabtaa inaad sheekaysato? Noo dir iimayl oo waannu kula soo xiriiri doonnaa.",
+    "helpDescription": "Ma u baahan tahay caawimaad, ma leedahay codsi muuqaal cusub, mise ma rabtaa inaad sheekaysato? Bilow sheeko toos ah ama noo dir iimayl oo waannu kula soo xiriiri doonnaa.",
     "email": "Iimayl taageero",
     "emailAddress": "Nala soo xiriir {{email}}",
     "installTitle": "Ku rakib Kilo",
@@ -5734,6 +5734,8 @@
     "jetbrains": "IDE-yada JetBrains",
     "jetbrainsSubtitle": "Ku rakib plugin-ka Kilo Code ee IDE-yada JetBrains.",
     "cliSubtitle": "Ku rakib Kilo CLI.",
-    "allOptions": "Arag dhammaan ikhtiyaarada rakibidda"
+    "allOptions": "Arag dhammaan ikhtiyaarada rakibidda",
+    "liveChat": "Sheeko taageero toos ah",
+    "liveChatSubtitle": "La sheekaysi kooxda taageerada Kilo."
   }
 }

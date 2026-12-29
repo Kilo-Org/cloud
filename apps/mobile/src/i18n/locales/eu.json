@@ -1647,6 +1647,28 @@
       "title": "Ebatzi konpondutako berrikuspen-hariak",
       "githubSubtitle": "Beranduagoko berrikuspen batek Kilo-ren aurreko aurkikuntza bat konponduta dagoela baieztatzen duenean, ebatzi berrikuspen-hari hori. Honek PRan argitaratzen duen eskuzko berrikuspena ere barne hartzen du. Erantzunak dituzten hariak, beste egile batzuen hariak eta ebidentzia ziurrik gabeko aurkikuntzak irekita jarraitzen dute.",
       "gitlabSubtitle": "Beranduagoko berrikuspen batek Kilo-ren aurreko aurkikuntza bat konponduta dagoela baieztatzen duenean, ebatzi berrikuspen-hari hori. Berrikuspen automatikoek soilik ebazten dituzte hariak; eskuzko berrikuspen batek irekita uzten ditu. Erantzunak dituzten hariak, beste egile batzuen hariak eta ebidentzia ziurrik gabeko aurkikuntzak irekita jarraitzen dute."
+    },
+    "skipBranches": {
+      "title": "Saltatu adarrak",
+      "description": "Kode-berrikusleak ez ditu automatikoki berrikusten adar hauetatik datozen PRak inongo biltegitan. Erabili izen zehatzak, maiuskulek eta minuskulek bereizita. Berrikuspenak eta berriro saiatzeak eskuz has ditzakezu oraindik.",
+      "checkWarning": "Saltatutako berrikuspenek ez dute Kilo egiaztapenik sortzen. Honek bateratzea blokea dezake egiaztapena beharrezkoa bada.",
+      "label": "Iturburu-adarrak",
+      "placeholder": "adar-izena",
+      "add": "Gehitu adarra",
+      "empty": "Oraindik ez da adarrik saltatu",
+      "invalid": "Erabili 1-255 karaktere bitarteko adar-izena, espaziorik eta kontrol-karaktererik gabe.",
+      "globalLimit": "Biltegi guztietan {{maximum}} adar saltatu ditzakezu gehienez.",
+      "repositoryLimit": "Saltatu adarrak aukera gehienez {{maximum}} biltegi banakatarako erabil dezakezu.",
+      "repositoryBranchLimit": "Biltegi bakoitzeko {{maximum}} adar saltatu ditzakezu gehienez.",
+      "removeLabel": "Kendu {{branch}}",
+      "count": "{{displayCount}} saltatutako adar",
+      "repositorySectionDescription": "Saltatu adarrak banakako biltegietan. Hauek jabearen saltatze-zerrenda orokorrari gehitzen zaizkio.",
+      "repositoryOpenHint": "Biltegi honetarako Saltatu adarrak irekitzen ditu",
+      "repositoryClearLabel": "Garbitu {{repository}} biltegiaren saltatutako adarrak",
+      "repositorySheetDescription": "Saltatzeko adar gehigarriak saltatze-zerrenda globalari gehitzen zaizkio. Saltatze globalek biltegi honetan ere aplikatzen jarraitzen dute.",
+      "repositoryEditorLabel": "Saltatzeko adar gehigarriak",
+      "count_one": "{{displayCount}} saltatutako adar",
+      "count_other": "{{displayCount}} saltatutako adar"
     }
   },
   "securityAgent": {

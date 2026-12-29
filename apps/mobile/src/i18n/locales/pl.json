@@ -1093,6 +1093,30 @@
       "title": "Rozwiązuj wątki recenzji dotyczące naprawionych problemów",
       "githubSubtitle": "Gdy późniejsza recenzja potwierdzi, że wcześniejsze ustalenie Kilo zostało naprawione, rozwiąż ten wątek recenzji. Obejmuje to ręczną recenzję publikowaną w żądaniu ściągnięcia. Wątki z odpowiedziami, wątki innych autorów oraz ustalenia bez pewnych dowodów pozostają otwarte.",
       "gitlabSubtitle": "Gdy późniejsza recenzja potwierdzi, że wcześniejsze ustalenie Kilo zostało naprawione, rozwiąż ten wątek recenzji. Tylko automatyczne recenzje rozwiązują wątki; ręczna recenzja pozostawia je otwarte. Wątki z odpowiedziami, wątki innych autorów oraz ustalenia bez pewnych dowodów pozostają otwarte."
+    },
+    "skipBranches": {
+      "title": "Pomijane gałęzie",
+      "description": "Recenzent kodu nie przegląda automatycznie PR-ów z tych gałęzi w żadnym repozytorium. Używaj dokładnych nazw z uwzględnieniem wielkości liter. Nadal możesz ręcznie rozpoczynać przeglądy i ponawiać próby.",
+      "checkWarning": "Pominięte przeglądy nie tworzą kontroli Kilo. Może to blokować scalanie, jeśli ta kontrola jest wymagana.",
+      "label": "Gałęzie źródłowe",
+      "placeholder": "nazwa-gałęzi",
+      "add": "Dodaj gałąź",
+      "empty": "Nie pominięto jeszcze żadnych gałęzi",
+      "invalid": "Użyj nazwy gałęzi o długości 1-255 znaków, bez spacji i znaków sterujących.",
+      "globalLimit": "Możesz pominąć maksymalnie {{maximum}} gałęzi we wszystkich repozytoriach.",
+      "repositoryLimit": "Możesz używać opcji Pomijane gałęzie dla maksymalnie {{maximum}} pojedynczych repozytoriów.",
+      "repositoryBranchLimit": "Możesz pominąć maksymalnie {{maximum}} gałęzi na repozytorium.",
+      "removeLabel": "Usuń {{branch}}",
+      "count": "{{displayCount}} pominiętych gałęzi",
+      "repositorySectionDescription": "Pomijaj gałęzie w poszczególnych repozytoriach. Te wpisy są dodawane do listy pomijanych gałęzi dla całego właściciela.",
+      "repositoryOpenHint": "Otwiera pomijane gałęzie dla tego repozytorium",
+      "repositoryClearLabel": "Wyczyść pomijane gałęzie dla {{repository}}",
+      "repositorySheetDescription": "Dodatkowe pomijane gałęzie są dodawane do globalnej listy pomijanych gałęzi. Globalne pominięcia nadal dotyczą tego repozytorium.",
+      "repositoryEditorLabel": "Dodatkowe pomijane gałęzie",
+      "count_one": "{{displayCount}} pominięta gałąź",
+      "count_few": "{{displayCount}} pominięte gałęzie",
+      "count_many": "{{displayCount}} pominiętych gałęzi",
+      "count_other": "{{displayCount}} pominiętych gałęzi"
     }
   },
   "securityAgent": {

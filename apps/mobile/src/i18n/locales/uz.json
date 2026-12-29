@@ -1647,6 +1647,28 @@
       "title": "Tuzatilgan ko'rib chiqish mavzularini hal qilish",
       "githubSubtitle": "Keyingi ko'rib chiqish avvalgi Kilo topilmasi tuzatilganini tasdiqlasa, o'sha ko'rib chiqish mavzusini hal qiling. Bunga PRga natija joylashtiradigan qo'lda ko'rib chiqish ham kiradi. Javob yozilgan mavzular, boshqa mualliflarning mavzulari va aniq dalilsiz topilmalar ochiq qoladi.",
       "gitlabSubtitle": "Keyingi ko'rib chiqish avvalgi Kilo topilmasi tuzatilganini tasdiqlasa, o'sha ko'rib chiqish mavzusini hal qiling. Faqat avtomatik ko'rib chiqishlar mavzularni hal qiladi; qo'lda ko'rib chiqish ularni ochiq qoldiradi. Javob yozilgan mavzular, boshqa mualliflarning mavzulari va aniq dalilsiz topilmalar ochiq qoladi."
+    },
+    "skipBranches": {
+      "title": "Tarmoqlarni o‘tkazib yuborish",
+      "description": "Kod tekshiruvchisi har qanday repozitoriyada ushbu tarmoqlardan kelgan PRlarni avtomatik ko‘rib chiqmaydi. Katta-kichik harflar aynan mos keladigan nomlardan foydalaning. Ko‘rib chiqish va qayta urinishlarni baribir qo‘lda boshlashingiz mumkin.",
+      "checkWarning": "O‘tkazib yuborilgan ko‘rib chiqishlar Kilo tekshiruvini yaratmaydi. Agar bu tekshiruv majburiy bo‘lsa, birlashtirishga to‘sqinlik qilishi mumkin.",
+      "label": "Manba tarmoqlari",
+      "placeholder": "tarmoq-nomi",
+      "add": "Tarmoq qo‘shish",
+      "empty": "Hozircha hech qanday tarmoq o‘tkazib yuborilmagan",
+      "invalid": "Bo‘sh joylar yoki boshqaruv belgilarisiz 1-255 ta belgidan iborat tarmoq nomidan foydalaning.",
+      "globalLimit": "Barcha repozitoriyalarda jami {{maximum}} tagacha tarmoqni o‘tkazib yuborishingiz mumkin.",
+      "repositoryLimit": "Tarmoqlarni o‘tkazib yuborish funksiyasidan {{maximum}} tagacha alohida repozitoriyada foydalanishingiz mumkin.",
+      "repositoryBranchLimit": "Har bir repozitoriyada {{maximum}} tagacha tarmoqni o‘tkazib yuborishingiz mumkin.",
+      "removeLabel": "{{branch}} tarmog‘ini olib tashlash",
+      "count": "{{displayCount}} ta o‘tkazib yuborilgan tarmoq",
+      "repositorySectionDescription": "Alohida repozitoriyalarda tarmoqlarni o‘tkazib yuboring. Ular egasi bo‘yicha umumiy o‘tkazib yuborish ro‘yxatiga qo‘shiladi.",
+      "repositoryOpenHint": "Ushbu repozitoriya uchun o‘tkazib yuboriladigan tarmoqlarni ochadi",
+      "repositoryClearLabel": "{{repository}} uchun o‘tkazib yuboriladigan tarmoqlarni tozalash",
+      "repositorySheetDescription": "Qo‘shimcha o‘tkazib yuboriladigan tarmoqlar umumiy o‘tkazib yuborish ro‘yxatiga qo‘shiladi. Umumiy o‘tkazib yuborishlar ushbu repozitoriyaga ham tegishli.",
+      "repositoryEditorLabel": "Qo‘shimcha o‘tkazib yuboriladigan tarmoqlar",
+      "count_one": "{{displayCount}} ta o‘tkazib yuborilgan tarmoq",
+      "count_other": "{{displayCount}} ta o‘tkazib yuborilgan tarmoq"
     }
   },
   "securityAgent": {

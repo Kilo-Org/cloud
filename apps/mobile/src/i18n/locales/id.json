@@ -1081,6 +1081,27 @@
       "title": "Selesaikan utas tinjauan yang sudah diperbaiki",
       "githubSubtitle": "Saat tinjauan berikutnya mengonfirmasi bahwa temuan Kilo sebelumnya sudah diperbaiki, selesaikan utas tinjauan tersebut. Ini mencakup tinjauan manual yang dipublikasikan ke pull request. Utas yang memiliki balasan, utas dari penulis lain, dan temuan tanpa bukti yang pasti akan tetap terbuka.",
       "gitlabSubtitle": "Saat tinjauan berikutnya mengonfirmasi bahwa temuan Kilo sebelumnya sudah diperbaiki, selesaikan utas tinjauan tersebut. Hanya tinjauan otomatis yang menyelesaikan utas; tinjauan manual membiarkannya tetap terbuka. Utas yang memiliki balasan, utas dari penulis lain, dan temuan tanpa bukti yang pasti akan tetap terbuka."
+    },
+    "skipBranches": {
+      "title": "Lewati cabang",
+      "description": "Peninjau Kode tidak otomatis meninjau permintaan pull dari cabang ini di repositori mana pun. Gunakan nama yang persis sama dan peka huruf besar-kecil. Kamu tetap dapat memulai tinjauan dan percobaan ulang secara manual.",
+      "checkWarning": "Tinjauan yang dilewati tidak membuat pemeriksaan Kilo. Ini dapat menghambat penggabungan jika pemeriksaan tersebut diwajibkan.",
+      "label": "Cabang sumber",
+      "placeholder": "nama-cabang",
+      "add": "Tambahkan cabang",
+      "empty": "Belum ada cabang yang dilewati",
+      "invalid": "Gunakan nama cabang 1-255 karakter tanpa spasi atau karakter kontrol.",
+      "globalLimit": "Kamu dapat melewati hingga {{maximum}} cabang di semua repositori.",
+      "repositoryLimit": "Kamu dapat menggunakan Lewati cabang untuk hingga {{maximum}} repositori individual.",
+      "repositoryBranchLimit": "Kamu dapat melewati hingga {{maximum}} cabang per repositori.",
+      "removeLabel": "Hapus {{branch}}",
+      "count": "{{displayCount}} cabang dilewati",
+      "repositorySectionDescription": "Lewati cabang di repositori individual. Ini ditambahkan ke daftar lewati seluruh pemilik.",
+      "repositoryOpenHint": "Membuka pengaturan lewati cabang untuk repositori ini",
+      "repositoryClearLabel": "Hapus cabang yang dilewati untuk {{repository}}",
+      "repositorySheetDescription": "Cabang tambahan yang dilewati ditambahkan ke daftar lewati global. Lewati global tetap berlaku untuk repositori ini.",
+      "repositoryEditorLabel": "Cabang tambahan yang dilewati",
+      "count_other": "{{displayCount}} cabang dilewati"
     }
   },
   "securityAgent": {

@@ -1623,6 +1623,27 @@
       "title": "Yí àwọn ẹ̀ka àtúnyẹ̀wò tí a ti ṣàtúnṣe yanjú",
       "githubSubtitle": "Nígbà tí àtúnyẹ̀wò tó tẹ̀lé bá jẹ́rìí pé a ti ṣàtúnṣe àbùkù Kilo kan tẹ́lẹ̀, yí ẹ̀ka àtúnyẹ̀wò yẹn yanjú. Èyí ní àtúnyẹ̀wò afọwọ́ṣe tí ń gbé jáde sí PR. Àwọn ẹ̀ka tí ó ní àwọn ìdáhùn, àwọn ẹ̀ka láti ọ̀dọ̀ àwọn olùkọ̀wé mìíràn, àti àwọn àbùkù láìsí ẹ̀rí tó dánilójú wà ní ṣíṣí.",
       "gitlabSubtitle": "Nígbà tí àtúnyẹ̀wò tó tẹ̀lé bá jẹ́rìí pé a ti ṣàtúnṣe àbùkù Kilo kan tẹ́lẹ̀, yí ẹ̀ka àtúnyẹ̀wò yẹn yanjú. Àwọn àtúnyẹ̀wò aládàáṣiṣẹ́ nìkan ló máa ń yí àwọn ẹ̀ka yanjú; àtúnyẹ̀wò afọwọ́ṣe ń fi wọ́n sílẹ̀ ní ṣíṣí. Àwọn ẹ̀ka tí ó ní àwọn ìdáhùn, àwọn ẹ̀ka láti ọ̀dọ̀ àwọn olùkọ̀wé mìíràn, àti àwọn àbùkù láìsí ẹ̀rí tó dánilójú wà ní ṣíṣí."
+    },
+    "skipBranches": {
+      "title": "Fojú fo àwọn ẹ̀ka",
+      "description": "Olùṣàyẹ̀wò kóòdù kì í ṣàtúnyẹ̀wò àwọn PR láti àwọn ẹ̀ka wọ̀nyí lọ́nà aládàáṣiṣẹ́ nínú ibi ìpamọ́ èyíkéyìí. Lo àwọn orúkọ gbẹ́tẹ̀gẹ́tẹ́ tí ó fara mọ́ àwọn lẹ́tà ńlá àti kékeré. Ṣì lè bẹ̀rẹ̀ àwọn àtúnyẹ̀wò àti àwọn àtúngbìyànjú lọ́wọ́.",
+      "checkWarning": "Àwọn àtúnyẹ̀wò tí a fojú fo kì í ṣẹ̀dá ìṣàyẹ̀wò Kilo. Èyí lè dí mímúpọ̀ tí ìṣàyẹ̀wò náà bá jẹ́ dandan.",
+      "label": "Àwọn ẹ̀ka orísun",
+      "placeholder": "orúkọ-ẹ̀ka",
+      "add": "Fi ẹ̀ka kún",
+      "empty": "A kò tíì fojú fo ẹ̀ka kankan",
+      "invalid": "Lo orúkọ ẹ̀ka tí ó ní 1-255 kárakítà láìsí ààyè tàbí àwọn kárakítà ìṣàkóso.",
+      "globalLimit": "O lè fojú fo tó {{maximum}} ẹ̀ka káàkiri gbogbo ibi ìpamọ́.",
+      "repositoryLimit": "O lè lo Fojú fo àwọn ẹ̀ka fún tó {{maximum}} ibi ìpamọ́ kọ̀ọ̀kan.",
+      "repositoryBranchLimit": "O lè fojú fo tó {{maximum}} ẹ̀ka fún ibi ìpamọ́ kọ̀ọ̀kan.",
+      "removeLabel": "Yọ {{branch}} kúrò",
+      "count": "{{displayCount}} ẹ̀ka tí a fojú fo",
+      "repositorySectionDescription": "Fojú fo àwọn ẹ̀ka nínú àwọn ibi ìpamọ́ kọ̀ọ̀kan. Ìwọ̀nyí máa ń kún àkójọ àwọn ẹ̀ka tí a fojú fo kárí olùní.",
+      "repositoryOpenHint": "Ṣí ètò fífòjúfò àwọn ẹ̀ka fún ibi ìpamọ́ yìí",
+      "repositoryClearLabel": "Pa àwọn ẹ̀ka tí a fojú fo fún {{repository}} rẹ́",
+      "repositorySheetDescription": "Àwọn ẹ̀ka àfikún tí a fojú fo máa ń kún àkójọ àwọn ẹ̀ka tí a fojú fo àgbáyé. Àwọn ẹ̀ka àgbáyé tí a fojú fo ṣì kan ibi ìpamọ́ yìí.",
+      "repositoryEditorLabel": "Àwọn ẹ̀ka àfikún tí a fojú fo",
+      "count_other": "{{displayCount}} ẹ̀ka tí a fojú fo"
     }
   },
   "securityAgent": {

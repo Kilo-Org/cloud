@@ -1081,6 +1081,27 @@
       "title": "解決已修正的審查討論串",
       "githubSubtitle": "當後續審查確認先前的 Kilo 發現項目已修正時，解決該審查討論串。這包括會發佈至 PR 的手動審查。含有回覆的討論串、其他作者建立的討論串，以及缺乏確定證據的發現項目，都會保持開啟狀態。",
       "gitlabSubtitle": "當後續審查確認先前的 Kilo 發現項目已修正時，解決該審查討論串。只有自動審查會解決討論串；手動審查會讓討論串保持開啟。含有回覆的討論串、其他作者建立的討論串，以及缺乏確定證據的發現項目，都會保持開啟狀態。"
+    },
+    "skipBranches": {
+      "title": "跳過分支",
+      "description": "程式碼審查員不會自動審查任何存放庫中來自這些分支的 PR。請使用完全相符且區分大小寫的名稱。你仍然可以手動開始審查和重試。",
+      "checkWarning": "被跳過的審查不會建立 Kilo 檢查。若該檢查為必要檢查，這可能阻擋合併。",
+      "label": "來源分支",
+      "placeholder": "分支名稱",
+      "add": "新增分支",
+      "empty": "尚未跳過任何分支",
+      "invalid": "請使用長度為 1-255 個字元的分支名稱，不得包含空格或控制字元。",
+      "globalLimit": "在所有存放庫中，你最多可以跳過 {{maximum}} 個分支。",
+      "repositoryLimit": "你最多可以在 {{maximum}} 個個別存放庫中使用跳過分支功能。",
+      "repositoryBranchLimit": "每個存放庫最多可以跳過 {{maximum}} 個分支。",
+      "removeLabel": "移除 {{branch}}",
+      "count": "已跳過 {{displayCount}} 個分支",
+      "repositorySectionDescription": "跳過個別存放庫中的分支。這些分支會加入擁有者層級的跳過清單。",
+      "repositoryOpenHint": "開啟此存放庫的跳過分支",
+      "repositoryClearLabel": "清除 {{repository}} 的跳過分支",
+      "repositorySheetDescription": "額外跳過的分支會加入全域跳過清單。全域跳過項目仍適用於此存放庫。",
+      "repositoryEditorLabel": "額外跳過的分支",
+      "count_other": "已跳過 {{displayCount}} 個分支"
     }
   },
   "securityAgent": {

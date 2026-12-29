@@ -1085,6 +1085,28 @@
       "title": "Reviewthreads voor opgeloste bevindingen als opgelost markeren",
       "githubSubtitle": "Wanneer een latere review bevestigt dat een eerdere bevinding van Kilo is opgelost, wordt die reviewthread als opgelost gemarkeerd. Dit geldt ook voor een handmatige review die op de pull request wordt gepubliceerd. Threads met antwoorden, threads van andere auteurs en bevindingen zonder zeker bewijs blijven open.",
       "gitlabSubtitle": "Wanneer een latere review bevestigt dat een eerdere bevinding van Kilo is opgelost, wordt die reviewthread als opgelost gemarkeerd. Alleen automatische reviews lossen threads op; een handmatige review laat ze open. Threads met antwoorden, threads van andere auteurs en bevindingen zonder zeker bewijs blijven open."
+    },
+    "skipBranches": {
+      "title": "Branches overslaan",
+      "description": "Code Reviewer beoordeelt pull requests van deze branches in geen enkele repository automatisch. Gebruik exacte, hoofdlettergevoelige namen. Je kunt reviews en nieuwe pogingen nog steeds handmatig starten.",
+      "checkWarning": "Overgeslagen reviews maken geen Kilo-check aan. Dit kan het samenvoegen blokkeren als de check verplicht is.",
+      "label": "Bronbranches",
+      "placeholder": "branchnaam",
+      "add": "Branch toevoegen",
+      "empty": "Nog geen branches overgeslagen",
+      "invalid": "Gebruik een branchnaam van 1-255 tekens zonder spaties of stuurtekens.",
+      "globalLimit": "Je kunt in alle repositories samen tot {{maximum}} branches overslaan.",
+      "repositoryLimit": "Je kunt Branches overslaan voor maximaal {{maximum}} afzonderlijke repositories gebruiken.",
+      "repositoryBranchLimit": "Je kunt per repository tot {{maximum}} branches overslaan.",
+      "removeLabel": "{{branch}} verwijderen",
+      "count": "{{displayCount}} overgeslagen branches",
+      "repositorySectionDescription": "Sla branches over in afzonderlijke repositories. Deze worden toegevoegd aan de lijst met overgeslagen branches van de eigenaar.",
+      "repositoryOpenHint": "Opent Branches overslaan voor deze repository",
+      "repositoryClearLabel": "Branches overslaan voor {{repository}} wissen",
+      "repositorySheetDescription": "Extra overgeslagen branches worden toegevoegd aan de algemene lijst met overgeslagen branches. Globaal overgeslagen branches gelden nog steeds voor deze repository.",
+      "repositoryEditorLabel": "Extra branches om over te slaan",
+      "count_one": "{{displayCount}} overgeslagen branch",
+      "count_other": "{{displayCount}} overgeslagen branches"
     }
   },
   "securityAgent": {

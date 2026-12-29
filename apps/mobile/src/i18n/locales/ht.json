@@ -1647,6 +1647,28 @@
       "title": "Rezoud fil revizyon ki korije yo",
       "githubSubtitle": "Lè yon revizyon ki vin apre konfime yon konsta Kilo ki pi bonè fin korije, rezoud fil revizyon sa a. Sa gen ladan yon revizyon manyèl ki pibliye nan PR la. Fil ki gen repons, fil ki soti nan lòt otè, ak konsta ki pa gen prèv ki sèten rete ouvè.",
       "gitlabSubtitle": "Lè yon revizyon ki vin apre konfime yon konsta Kilo ki pi bonè fin korije, rezoud fil revizyon sa a. Se sèlman revizyon otomatik ki rezoud fil yo; yon revizyon manyèl kite yo ouvè. Fil ki gen repons, fil ki soti nan lòt otè, ak konsta ki pa gen prèv ki sèten rete ouvè."
+    },
+    "skipBranches": {
+      "title": "Sote branch yo",
+      "description": "Revizè kòd la pa revize PR ki soti nan branch sa yo otomatikman nan nenpòt depo. Sèvi ak non egzak, ki fè distenksyon ant majiskil ak miniskil. Ou ka toujou kòmanse revizyon ak esè ankò manyèlman.",
+      "checkWarning": "Revizyon ki sote yo pa kreye yon chèk Kilo. Sa ka bloke fizyon an si chèk la obligatwa.",
+      "label": "Branch sous yo",
+      "placeholder": "non branch",
+      "add": "Ajoute branch",
+      "empty": "Pa gen branch ki sote pou kounye a",
+      "invalid": "Sèvi ak yon non branch ki gen 1-255 karaktè san espas ni karaktè kontwòl.",
+      "globalLimit": "Ou ka sote jiska {{maximum}} branch nan tout depo yo.",
+      "repositoryLimit": "Ou ka sèvi ak Sote branch pou jiska {{maximum}} depo endividyèl.",
+      "repositoryBranchLimit": "Ou ka sote jiska {{maximum}} branch pou chak depo.",
+      "removeLabel": "Retire {{branch}}",
+      "count": "{{displayCount}} branch ki sote",
+      "repositorySectionDescription": "Sote branch nan depo endividyèl. Sa yo ajoute nan lis sote pou tout pwopriyetè a.",
+      "repositoryOpenHint": "Ouvri Sote branch pou depo sa a",
+      "repositoryClearLabel": "Retire Sote branch pou {{repository}}",
+      "repositorySheetDescription": "Branch sote adisyonèl yo ajoute nan lis sote global la. Sote global yo toujou aplik pou depo sa a.",
+      "repositoryEditorLabel": "Branch sote adisyonèl",
+      "count_one": "{{displayCount}} branch ki sote",
+      "count_other": "{{displayCount}} branch ki sote"
     }
   },
   "securityAgent": {

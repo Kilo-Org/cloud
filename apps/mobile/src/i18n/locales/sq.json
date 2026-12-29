@@ -1647,6 +1647,28 @@
       "title": "Zgjidh fijet e shqyrtimit të rregulluara",
       "githubSubtitle": "Kur një shqyrtim i mëvonshëm konfirmon se një gjetje e mëparshme e Kilo është rregulluar, zgjidh atë fije shqyrtimi. Kjo përfshin një shqyrtim manual që publikon në PR. Fijet me përgjigje, fijet nga autorë të tjerë dhe gjetjet pa prova të sigurta mbeten të hapura.",
       "gitlabSubtitle": "Kur një shqyrtim i mëvonshëm konfirmon se një gjetje e mëparshme e Kilo është rregulluar, zgjidh atë fije shqyrtimi. Vetëm shqyrtimet automatike zgjidhin fijet; një shqyrtim manual i lë ato të hapura. Fijet me përgjigje, fijet nga autorë të tjerë dhe gjetjet pa prova të sigurta mbeten të hapura."
+    },
+    "skipBranches": {
+      "title": "Anashkalo degët",
+      "description": "Shqyrtuesi i kodit nuk shqyrton automatikisht kërkesat për tërheqje nga këto degë në asnjë depo. Përdor emra të saktë, të ndjeshëm ndaj shkronjave të mëdha e të vogla. Mund të nisësh manualisht shqyrtime dhe riprovime.",
+      "checkWarning": "Shqyrtimet e anashkaluara nuk krijojnë një kontroll Kilo. Kjo mund të bllokojë bashkimin nëse kontrolli kërkohet.",
+      "label": "Degët burimore",
+      "placeholder": "emri-i-degës",
+      "add": "Shto degë",
+      "empty": "Nuk ka ende degë të anashkaluara",
+      "invalid": "Përdor një emër dege prej 1-255 karakteresh pa hapësira ose karaktere kontrolli.",
+      "globalLimit": "Mund të anashkalosh deri në {{maximum}} degë në të gjitha depot.",
+      "repositoryLimit": "Mund të përdorësh Anashkalo degët për deri në {{maximum}} depo individuale.",
+      "repositoryBranchLimit": "Mund të anashkalosh deri në {{maximum}} degë për depo.",
+      "removeLabel": "Hiq {{branch}}",
+      "count": "{{displayCount}} degë të anashkaluara",
+      "repositorySectionDescription": "Anashkalo degët në depo individuale. Këto i shtohen listës së anashkalimit në nivel pronari.",
+      "repositoryOpenHint": "Hap anashkalimin e degëve për këtë depo",
+      "repositoryClearLabel": "Pastro anashkalimin e degëve për {{repository}}",
+      "repositorySheetDescription": "Degët shtesë të anashkaluara i shtohen listës globale të anashkalimit. Anashkalimet globale vazhdojnë të zbatohen për këtë depo.",
+      "repositoryEditorLabel": "Degë shtesë të anashkaluara",
+      "count_one": "{{displayCount}} degë e anashkaluar",
+      "count_other": "{{displayCount}} degë të anashkaluara"
     }
   },
   "securityAgent": {

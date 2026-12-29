@@ -1767,6 +1767,32 @@
       "title": "Datrys edefynnau adolygu sydd wedi'u trwsio",
       "githubSubtitle": "Pan fydd adolygiad diweddarach yn cadarnhau bod canfyddiad Kilo cynharach wedi'i drwsio, datryswch yr edefyn adolygu hwnnw. Mae hyn yn cynnwys adolygiad â llaw sy'n cyhoeddi i'r cais tynnu. Bydd edefynnau gydag atebion, edefynnau gan awduron eraill, a chanfyddiadau heb dystiolaeth bendant yn aros ar agor.",
       "gitlabSubtitle": "Pan fydd adolygiad diweddarach yn cadarnhau bod canfyddiad Kilo cynharach wedi'i drwsio, datryswch yr edefyn adolygu hwnnw. Dim ond adolygiadau awtomatig sy'n datrys edefynnau; mae adolygiad â llaw yn eu gadael ar agor. Bydd edefynnau gydag atebion, edefynnau gan awduron eraill, a chanfyddiadau heb dystiolaeth bendant yn aros ar agor."
+    },
+    "skipBranches": {
+      "title": "Hepgor canghennau",
+      "description": "Nid yw'r Adolygydd cod yn adolygu ceisiadau tynnu o'r canghennau hyn yn awtomatig mewn unrhyw ystorfa. Defnyddiwch enwau union sy'n sensitif i lythrennau mawr a bach. Gallwch o hyd ddechrau adolygiadau ac ailgynigion â llaw.",
+      "checkWarning": "Ni fydd adolygiadau a hepgorwyd yn creu gwiriad Kilo. Gall hyn rwystro uno os yw'r gwiriad yn ofynnol.",
+      "label": "Canghennau ffynhonnell",
+      "placeholder": "enw-cangen",
+      "add": "Ychwanegu cangen",
+      "empty": "Dim canghennau wedi'u hepgor eto",
+      "invalid": "Defnyddiwch enw cangen o 1-255 o nodau heb fylchau na nodau rheoli.",
+      "globalLimit": "Gallwch hepgor hyd at {{maximum}} o ganghennau ar draws yr holl ystorfeydd.",
+      "repositoryLimit": "Gallwch ddefnyddio Hepgor canghennau ar gyfer hyd at {{maximum}} o ystorfeydd unigol.",
+      "repositoryBranchLimit": "Gallwch hepgor hyd at {{maximum}} o ganghennau fesul ystorfa.",
+      "removeLabel": "Tynnu {{branch}}",
+      "count": "{{displayCount}} o ganghennau wedi'u hepgor",
+      "repositorySectionDescription": "Hepgor canghennau mewn ystorfeydd unigol. Mae'r rhain yn ychwanegu at y rhestr hepgor ar draws y perchennog.",
+      "repositoryOpenHint": "Yn agor Hepgor canghennau ar gyfer yr ystorfa hon",
+      "repositoryClearLabel": "Clirio canghennau hepgor ar gyfer {{repository}}",
+      "repositorySheetDescription": "Mae canghennau hepgor ychwanegol yn ychwanegu at y rhestr hepgor fyd-eang. Mae hepgoriadau byd-eang yn dal i fod yn berthnasol i'r ystorfa hon.",
+      "repositoryEditorLabel": "Canghennau hepgor ychwanegol",
+      "count_zero": "{{displayCount}} o ganghennau wedi'u hepgor",
+      "count_one": "{{displayCount}} cangen wedi'i hepgor",
+      "count_two": "{{displayCount}} o ganghennau wedi'u hepgor",
+      "count_few": "{{displayCount}} o ganghennau wedi'u hepgor",
+      "count_many": "{{displayCount}} o ganghennau wedi'u hepgor",
+      "count_other": "{{displayCount}} o ganghennau wedi'u hepgor"
     }
   },
   "securityAgent": {

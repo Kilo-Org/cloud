@@ -1,4 +1,5 @@
 import {
+  Ban,
   Brain,
   FileSliders,
   FolderGit2,
@@ -59,6 +60,9 @@ export function buildOverviewRows({
    */
   onOpenCouncil?: () => void;
 }): OverviewRow[] {
+  // Older cached payloads may predate this field; treat a missing list as empty.
+  // oxlint-disable-next-line typescript/no-unnecessary-condition -- cached payloads may omit the field
+  const excludedBaseBranches: readonly string[] = data.excludedBaseBranches ?? [];
   return [
     {
       field: 'style',
@@ -122,6 +126,18 @@ export function buildOverviewRows({
               count: data.selectedRepositoryIds.length,
               displayCount: formatNumber(data.selectedRepositoryIds.length, i18n.language),
             }),
+    },
+    {
+      field: 'skip-branches',
+      icon: Ban,
+      title: i18n.t('codeReviewer.skipBranches.title'),
+      subtitle:
+        excludedBaseBranches.length > 0
+          ? i18n.t('codeReviewer.skipBranches.count', {
+              count: excludedBaseBranches.length,
+              displayCount: formatNumber(excludedBaseBranches.length, i18n.language),
+            })
+          : i18n.t('codeReviewer.overview.notSet'),
     },
     // Council review is an organization entitlement behind a rollout flag. The
     // row is wired on the build gate alone, so the entitlement refusal still

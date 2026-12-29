@@ -1621,6 +1621,27 @@
       "title": "Selesaikan thread semakan yang telah dibaiki",
       "githubSubtitle": "Apabila semakan kemudian mengesahkan penemuan Kilo terdahulu telah dibaiki, selesaikan thread semakan itu. Ini termasuk semakan manual yang diterbitkan ke PR. Thread yang mempunyai balasan, thread daripada pengarang lain, dan penemuan tanpa bukti yang pasti akan kekal terbuka.",
       "gitlabSubtitle": "Apabila semakan kemudian mengesahkan penemuan Kilo terdahulu telah dibaiki, selesaikan thread semakan itu. Hanya semakan automatik yang menyelesaikan thread; semakan manual membiarkannya terbuka. Thread yang mempunyai balasan, thread daripada pengarang lain, dan penemuan tanpa bukti yang pasti akan kekal terbuka."
+    },
+    "skipBranches": {
+      "title": "Langkau cawangan",
+      "description": "Penyemak kod tidak menyemak permintaan tarik secara automatik daripada cawangan ini dalam mana-mana repositori. Gunakan nama yang tepat dan peka huruf besar/kecil. Anda masih boleh memulakan semakan dan percubaan semula secara manual.",
+      "checkWarning": "Semakan yang dilangkau tidak mencipta semakan Kilo. Ini boleh menyekat penggabungan jika semakan itu diperlukan.",
+      "label": "Cawangan sumber",
+      "placeholder": "nama-cawangan",
+      "add": "Tambah cawangan",
+      "empty": "Belum ada cawangan yang dilangkau",
+      "invalid": "Gunakan nama cawangan 1-255 aksara tanpa ruang atau aksara kawalan.",
+      "globalLimit": "Anda boleh melangkau sehingga {{maximum}} cawangan merentas semua repositori.",
+      "repositoryLimit": "Anda boleh menggunakan Langkau cawangan untuk sehingga {{maximum}} repositori individu.",
+      "repositoryBranchLimit": "Anda boleh melangkau sehingga {{maximum}} cawangan setiap repositori.",
+      "removeLabel": "Buang {{branch}}",
+      "count": "{{displayCount}} cawangan dilangkau",
+      "repositorySectionDescription": "Langkau cawangan dalam repositori individu. Ini ditambah pada senarai langkau seluruh pemilik.",
+      "repositoryOpenHint": "Membuka langkau cawangan untuk repositori ini",
+      "repositoryClearLabel": "Buang langkau cawangan untuk {{repository}}",
+      "repositorySheetDescription": "Langkau cawangan tambahan ditambah pada senarai langkau global. Langkau global masih terpakai untuk repositori ini.",
+      "repositoryEditorLabel": "Langkau cawangan tambahan",
+      "count_other": "{{displayCount}} cawangan dilangkau"
     }
   },
   "securityAgent": {

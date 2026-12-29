@@ -1647,6 +1647,28 @@
       "title": "Løs rettede gennemgangstråde",
       "githubSubtitle": "Når en senere gennemgang bekræfter, at et tidligere fund fra Kilo er rettet, løses den pågældende gennemgangstråd. Dette omfatter en manuel gennemgang, der offentliggøres på pull requesten. Tråde med svar, tråde fra andre forfattere og fund uden sikkert bevis forbliver åbne.",
       "gitlabSubtitle": "Når en senere gennemgang bekræfter, at et tidligere fund fra Kilo er rettet, løses den pågældende gennemgangstråd. Kun automatiske gennemgange løser tråde; en manuel gennemgang lader dem stå åbne. Tråde med svar, tråde fra andre forfattere og fund uden sikkert bevis forbliver åbne."
+    },
+    "skipBranches": {
+      "title": "Spring branches over",
+      "description": "Code Reviewer gennemgår ikke automatisk pull requests fra disse branches i noget kodelager. Brug nøjagtige navne med forskel på store og små bogstaver. Du kan stadig starte gennemgange og forsøg manuelt.",
+      "checkWarning": "Gennemgange, der springes over, opretter ikke en Kilo-kontrol. Det kan blokere fletning, hvis kontrollen er påkrævet.",
+      "label": "Kildebranches",
+      "placeholder": "branchnavn",
+      "add": "Tilføj branch",
+      "empty": "Ingen branches sprunget over endnu",
+      "invalid": "Brug et branchnavn på 1-255 tegn uden mellemrum eller kontroltegn.",
+      "globalLimit": "Du kan springe over op til {{maximum}} branches på tværs af alle kodelagre.",
+      "repositoryLimit": "Du kan bruge funktionen til at springe branches over for op til {{maximum}} enkelte kodelagre.",
+      "repositoryBranchLimit": "Du kan springe over op til {{maximum}} branches pr. kodelager.",
+      "removeLabel": "Fjern {{branch}}",
+      "count": "{{displayCount}} branches sprunget over",
+      "repositorySectionDescription": "Spring branches over i enkelte kodelagre. Disse lægges til ejerens samlede liste over branches, der springes over.",
+      "repositoryOpenHint": "Åbner indstillingen til at springe branches over for dette kodelager",
+      "repositoryClearLabel": "Ryd branches, der springes over, for {{repository}}",
+      "repositorySheetDescription": "Yderligere branches, der springes over, lægges til den globale liste. Globale over springninger gælder stadig for dette kodelager.",
+      "repositoryEditorLabel": "Yderligere branches, der springes over",
+      "count_one": "{{displayCount}} branch sprunget over",
+      "count_other": "{{displayCount}} branches sprunget over"
     }
   },
   "securityAgent": {

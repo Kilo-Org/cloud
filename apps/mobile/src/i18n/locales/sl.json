@@ -1707,6 +1707,30 @@
       "title": "Razreši odpravljene niti pregleda",
       "githubSubtitle": "Ko poznejši pregled potrdi, da je prejšnja ugotovitev Kilo odpravljena, razreši to nit pregleda. To vključuje ročni pregled, ki objavi v PR. Niti z odgovori, niti tiste drugih avtorjev ter ugotovitve brez zanesljivih dokazov ostanejo odprte.",
       "gitlabSubtitle": "Ko poznejši pregled potrdi, da je prejšnja ugotovitev Kilo odpravljena, razreši to nit pregleda. Samo samodejni pregledi razrešijo niti; ročni pregled jih pusti odprte. Niti z odgovori, niti tiste drugih avtorjev ter ugotovitve brez zanesljivih dokazov ostanejo odprte."
+    },
+    "skipBranches": {
+      "title": "Preskoči veje",
+      "description": "Pregledovalec kode samodejno ne pregleda zahtev za združitev iz teh vej v nobenem skladišču. Uporabi točna imena z razlikovanjem velikih in malih črk. Preglede in ponovne poskuse lahko še vedno začneš ročno.",
+      "checkWarning": "Preskočeni pregledi ne ustvarijo preverjanja Kilo. To lahko blokira združitev, če je preverjanje obvezno.",
+      "label": "Izvorne veje",
+      "placeholder": "ime-veje",
+      "add": "Dodaj vejo",
+      "empty": "Še ni preskočenih vej",
+      "invalid": "Uporabi ime veje z 1-255 znaki brez presledkov ali kontrolnih znakov.",
+      "globalLimit": "V vseh skladiščih lahko preskočiš do {{maximum}} vej.",
+      "repositoryLimit": "Funkcijo Preskoči veje lahko uporabiš za največ {{maximum}} posameznih skladišč.",
+      "repositoryBranchLimit": "V posameznem skladišču lahko preskočiš največ {{maximum}} vej.",
+      "removeLabel": "Odstrani {{branch}}",
+      "count": "{{displayCount}} preskočenih vej",
+      "repositorySectionDescription": "Preskoči veje v posameznih skladiščih. Te se dodajo na seznam preskočenih vej na ravni lastnika.",
+      "repositoryOpenHint": "Odpre možnost Preskoči veje za to skladišče",
+      "repositoryClearLabel": "Počisti preskočene veje za {{repository}}",
+      "repositorySheetDescription": "Dodatne preskočene veje se dodajo na globalni seznam preskočenih vej. Globalni preskoki še vedno veljajo za to skladišče.",
+      "repositoryEditorLabel": "Dodatne preskočene veje",
+      "count_one": "{{displayCount}} preskočena veja",
+      "count_two": "{{displayCount}} preskočeni veji",
+      "count_few": "{{displayCount}} preskočene veje",
+      "count_other": "{{displayCount}} preskočenih vej"
     }
   },
   "securityAgent": {

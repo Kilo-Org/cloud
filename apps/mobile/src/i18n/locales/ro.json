@@ -1677,6 +1677,29 @@
       "title": "Rezolvă firele de discuție ale revizuirilor remediate",
       "githubSubtitle": "Când o revizuire ulterioară confirmă că o constatare anterioară Kilo a fost remediată, rezolvă firul de discuție al revizuirii respective. Aceasta include o revizuire manuală care publică pe pull request. Firele de discuție cu răspunsuri, firele de discuție ale altor autori și constatările fără dovezi certe rămân deschise.",
       "gitlabSubtitle": "Când o revizuire ulterioară confirmă că o constatare anterioară Kilo a fost remediată, rezolvă firul de discuție al revizuirii respective. Doar revizuirile automate rezolvă firele de discuție; o revizuire manuală le lasă deschise. Firele de discuție cu răspunsuri, firele de discuție ale altor autori și constatările fără dovezi certe rămân deschise."
+    },
+    "skipBranches": {
+      "title": "Omite ramurile",
+      "description": "Code Reviewer nu revizuiește automat PR-urile din aceste ramuri în niciun depozit. Folosește nume exacte, sensibile la majuscule. Poți porni în continuare revizuiri și reîncercări manual.",
+      "checkWarning": "Revizuirile omise nu creează o verificare Kilo. Acest lucru poate bloca îmbinarea dacă verificarea este obligatorie.",
+      "label": "Ramuri sursă",
+      "placeholder": "nume-ramură",
+      "add": "Adaugă ramură",
+      "empty": "Încă nu au fost omise ramuri",
+      "invalid": "Folosește un nume de ramură de 1-255 de caractere, fără spații sau caractere de control.",
+      "globalLimit": "Poți omite până la {{maximum}} ramuri în toate depozitele.",
+      "repositoryLimit": "Poți folosi opțiunea Omite ramurile pentru până la {{maximum}} depozite individuale.",
+      "repositoryBranchLimit": "Poți omite până la {{maximum}} ramuri per depozit.",
+      "removeLabel": "Elimină {{branch}}",
+      "count": "{{displayCount}} ramuri omise",
+      "repositorySectionDescription": "Omite ramuri în depozite individuale. Acestea se adaugă la lista de omiteri la nivelul proprietarului.",
+      "repositoryOpenHint": "Deschide opțiunea de omitere a ramurilor pentru acest depozit",
+      "repositoryClearLabel": "Șterge ramurile omise pentru {{repository}}",
+      "repositorySheetDescription": "Ramurile omise suplimentare se adaugă la lista globală de omiteri. Omiterile globale se aplică în continuare acestui depozit.",
+      "repositoryEditorLabel": "Ramuri omise suplimentare",
+      "count_one": "{{displayCount}} ramură omisă",
+      "count_few": "{{displayCount}} ramuri omise",
+      "count_other": "{{displayCount}} ramuri omise"
     }
   },
   "securityAgent": {

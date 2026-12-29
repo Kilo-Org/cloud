@@ -1677,6 +1677,29 @@
       "title": "Riješi ispravljene niti pregleda",
       "githubSubtitle": "Kada kasniji pregled potvrdi da je raniji Kilo nalaz ispravljen, riješi tu nit pregleda. To uključuje ručni pregled koji se objavljuje na PR. Niti s odgovorima, niti drugih autora i nalazi bez sigurnih dokaza ostaju otvoreni.",
       "gitlabSubtitle": "Kada kasniji pregled potvrdi da je raniji Kilo nalaz ispravljen, riješi tu nit pregleda. Samo automatski pregledi rješavaju niti; ručni pregled ih ostavlja otvorenim. Niti s odgovorima, niti drugih autora i nalazi bez sigurnih dokaza ostaju otvoreni."
+    },
+    "skipBranches": {
+      "title": "Preskoči grane",
+      "description": "Recenzent koda automatski ne pregleda pull zahtjeve s ovih grana ni u jednom repozitoriju. Koristi tačne nazive, uz razlikovanje velikih i malih slova. I dalje možeš ručno pokrenuti preglede i ponovne pokušaje.",
+      "checkWarning": "Preskočeni pregledi ne stvaraju Kilo provjeru. To može blokirati spajanje ako je provjera obavezna.",
+      "label": "Izvorne grane",
+      "placeholder": "naziv-grane",
+      "add": "Dodaj granu",
+      "empty": "Još nema preskočenih grana",
+      "invalid": "Koristi naziv grane dužine 1-255 znakova bez razmaka ili kontrolnih znakova.",
+      "globalLimit": "Možeš preskočiti do {{maximum}} grana u svim repozitorijima.",
+      "repositoryLimit": "Možeš koristiti opciju Preskoči grane za do {{maximum}} pojedinačnih repozitorija.",
+      "repositoryBranchLimit": "Možeš preskočiti do {{maximum}} grana po repozitoriju.",
+      "removeLabel": "Ukloni {{branch}}",
+      "count": "{{displayCount}} preskočenih grana",
+      "repositorySectionDescription": "Preskoči grane u pojedinačnim repozitorijima. One se dodaju na listu preskakanja na nivou vlasnika.",
+      "repositoryOpenHint": "Otvara opciju Preskoči grane za ovaj repozitorij",
+      "repositoryClearLabel": "Očisti preskočene grane za {{repository}}",
+      "repositorySheetDescription": "Dodatne preskočene grane dodaju se na globalnu listu preskakanja. Globalna preskakanja i dalje važe za ovaj repozitorij.",
+      "repositoryEditorLabel": "Dodatne preskočene grane",
+      "count_one": "{{displayCount}} preskočena grana",
+      "count_few": "{{displayCount}} preskočene grane",
+      "count_other": "{{displayCount}} preskočenih grana"
     }
   },
   "securityAgent": {

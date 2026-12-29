@@ -1647,6 +1647,28 @@
       "title": "Los hersieningsdrade vir reggestelde bevindings op",
       "githubSubtitle": "Wanneer 'n latere hersiening bevestig dat 'n vroeëre Kilo-bevinding reggestel is, los die hersieningsdraad op. Dit sluit 'n handmatige hersiening in wat na die PR publiseer. Drade met antwoorde, drade van ander outeurs en bevindings sonder sekere bewyse bly oop.",
       "gitlabSubtitle": "Wanneer 'n latere hersiening bevestig dat 'n vroeëre Kilo-bevinding reggestel is, los die hersieningsdraad op. Slegs outomatiese hersienings los drade op; 'n handmatige hersiening laat hulle oop. Drade met antwoorde, drade van ander outeurs en bevindings sonder sekere bewyse bly oop."
+    },
+    "skipBranches": {
+      "title": "Slaan takke oor",
+      "description": "Kodehersiener hersien nie outomaties trekversoeke van hierdie takke in enige bewaarplek nie. Gebruik presiese, hooflettergevoelige name. Jy kan steeds hersienings en herprobeerslae handmatig begin.",
+      "checkWarning": "Oorgeslane hersienings skep nie 'n Kilo-kontrole nie. Dit kan samesmelting blokkeer as die kontrole vereis word.",
+      "label": "Brontakke",
+      "placeholder": "tak-naam",
+      "add": "Voeg tak by",
+      "empty": "Geen takke is nog oorgeslaan nie",
+      "invalid": "Gebruik 'n taknaam van 1-255 karakters met geen spasies of beheertekens nie.",
+      "globalLimit": "Jy kan tot {{maximum}} takke oor alle bewaarplekke heen oorslaan.",
+      "repositoryLimit": "Jy kan Slaan takke oor vir tot {{maximum}} afsonderlike bewaarplekke gebruik.",
+      "repositoryBranchLimit": "Jy kan tot {{maximum}} takke per bewaarplek oorslaan.",
+      "removeLabel": "Verwyder {{branch}}",
+      "count": "{{displayCount}} oorgeslane takke",
+      "repositorySectionDescription": "Slaan takke oor in afsonderlike bewaarplekke. Dit word by die eienaarwye oorslaanlys gevoeg.",
+      "repositoryOpenHint": "Maak die oorslaan van takke vir hierdie bewaarplek oop",
+      "repositoryClearLabel": "Maak die oorslaan van takke vir {{repository}} skoon",
+      "repositorySheetDescription": "Bykomende takke om oor te slaan word by die globale oorslaanlys gevoeg. Globale oorslaanlys geld steeds vir hierdie bewaarplek.",
+      "repositoryEditorLabel": "Bykomende takke om oor te slaan",
+      "count_one": "{{displayCount}} oorgeslane tak",
+      "count_other": "{{displayCount}} oorgeslane takke"
     }
   },
   "securityAgent": {

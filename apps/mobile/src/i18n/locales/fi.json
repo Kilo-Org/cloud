@@ -1647,6 +1647,28 @@
       "title": "Ratkaise korjatut katselmointisäikeet",
       "githubSubtitle": "Kun myöhempi katselmointi vahvistaa, että aiempi Kilon havainto on korjattu, ratkaise kyseinen katselmointisäie. Tämä koskee myös manuaalista katselmointia, joka julkaistaan PR:ään. Säikeet, joihin on vastattu, muiden tekijöiden säikeet ja havainnot ilman varmaa näyttöä jäävät avoimiksi.",
       "gitlabSubtitle": "Kun myöhempi katselmointi vahvistaa, että aiempi Kilon havainto on korjattu, ratkaise kyseinen katselmointisäie. Vain automaattiset katselmoinnit ratkaisevat säikeitä; manuaalinen katselmointi jättää ne avoimiksi. Säikeet, joihin on vastattu, muiden tekijöiden säikeet ja havainnot ilman varmaa näyttöä jäävät avoimiksi."
+    },
+    "skipBranches": {
+      "title": "Ohitettavat haarat",
+      "description": "Koodikatselmoija ei katselmoi automaattisesti näistä haaroista tulevia vetopyyntöjä missään koodivarastossa. Käytä tarkkoja, kirjainkoon huomioivia nimiä. Voit silti aloittaa katselmoinnit ja uudelleenyritykset manuaalisesti.",
+      "checkWarning": "Ohitetut katselmoinnit eivät luo Kilo-tarkistusta. Tämä voi estää yhdistämisen, jos tarkistus on pakollinen.",
+      "label": "Lähdehaarat",
+      "placeholder": "haaran-nimi",
+      "add": "Lisää haara",
+      "empty": "Haaroja ei ole vielä ohitettu",
+      "invalid": "Käytä haaran nimeä, jossa on 1–255 merkkiä eikä välilyöntejä tai ohjausmerkkejä.",
+      "globalLimit": "Voit ohittaa enintään {{maximum}} haaraa kaikissa koodivarastoissa.",
+      "repositoryLimit": "Voit käyttää Ohitettavat haarat -toimintoa enintään {{maximum}} yksittäisessä koodivarastossa.",
+      "repositoryBranchLimit": "Voit ohittaa enintään {{maximum}} haaraa koodivarastoa kohti.",
+      "removeLabel": "Poista {{branch}}",
+      "count": "{{displayCount}} ohitettua haaraa",
+      "repositorySectionDescription": "Ohita haaroja yksittäisissä koodivarastoissa. Nämä lisätään omistajakohtaiseen ohitusluetteloon.",
+      "repositoryOpenHint": "Avaa tämän koodivaraston ohitettavat haarat",
+      "repositoryClearLabel": "Tyhjennä ohitettavat haarat kohteelle {{repository}}",
+      "repositorySheetDescription": "Lisäohitettavat haarat lisätään yleiseen ohitusluetteloon. Yleiset ohitukset koskevat edelleen tätä koodivarastoa.",
+      "repositoryEditorLabel": "Lisäohitettavat haarat",
+      "count_one": "{{displayCount}} ohitettu haara",
+      "count_other": "{{displayCount}} ohitettua haaraa"
     }
   },
   "securityAgent": {

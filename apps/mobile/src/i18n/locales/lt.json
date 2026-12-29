@@ -1707,6 +1707,30 @@
       "title": "Išspręsti ištaisytas peržiūros gijas",
       "githubSubtitle": "Kai vėlesnė peržiūra patvirtina, kad ankstesnis Kilo radinys ištaisytas, išspręsk tą peržiūros giją. Tai apima ir rankinę peržiūrą, kuri paskelbiama PR. Gijos su atsakymais, kitų autorių gijos ir radiniai be patikimų įrodymų lieka atviros.",
       "gitlabSubtitle": "Kai vėlesnė peržiūra patvirtina, kad ankstesnis Kilo radinys ištaisytas, išspręsk tą peržiūros giją. Gijas išsprendžia tik automatinės peržiūros; rankinė peržiūra jas palieka atviras. Gijos su atsakymais, kitų autorių gijos ir radiniai be patikimų įrodymų lieka atviros."
+    },
+    "skipBranches": {
+      "title": "Praleisti šakas",
+      "description": "Kodo peržiūros agentas automatiškai neperžiūri PR iš šių šakų jokioje saugykloje. Naudok tikslius pavadinimus, skiriant didžiąsias ir mažąsias raides. Peržiūras ir pakartojimus vis tiek gali pradėti rankiniu būdu.",
+      "checkWarning": "Praleistos peržiūros nesukuria „Kilo“ patikros. Tai gali užblokuoti sujungimą, jei patikra reikalinga.",
+      "label": "Šaltinio šakos",
+      "placeholder": "šakos-pavadinimas",
+      "add": "Pridėti šaką",
+      "empty": "Dar nepraleista nė viena šaka",
+      "invalid": "Naudok 1–255 simbolių šakos pavadinimą be tarpų ar valdymo simbolių.",
+      "globalLimit": "Galima praleisti iki {{maximum}} šakų visose saugyklose.",
+      "repositoryLimit": "Funkciją „Praleisti šakas“ galima naudoti iki {{maximum}} atskirų saugyklų.",
+      "repositoryBranchLimit": "Galima praleisti iki {{maximum}} šakų vienoje saugykloje.",
+      "removeLabel": "Pašalinti {{branch}}",
+      "count": "{{displayCount}} praleistų šakų",
+      "repositorySectionDescription": "Praleisk šakas atskirose saugyklose. Jos papildo visam savininkui taikomą praleidžiamų šakų sąrašą.",
+      "repositoryOpenHint": "Atidaro šios saugyklos praleidžiamų šakų sąrašą",
+      "repositoryClearLabel": "Išvalyti praleidžiamas šakas saugyklai {{repository}}",
+      "repositorySheetDescription": "Papildomos praleidžiamos šakos pridedamos prie bendrojo praleidžiamų šakų sąrašo. Bendrieji praleidimai vis tiek taikomi šiai saugyklai.",
+      "repositoryEditorLabel": "Papildomos praleidžiamos šakos",
+      "count_one": "{{displayCount}} praleista šaka",
+      "count_few": "{{displayCount}} praleistos šakos",
+      "count_many": "{{displayCount}} praleistų šakų",
+      "count_other": "{{displayCount}} praleistų šakų"
     }
   },
   "securityAgent": {

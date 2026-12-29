@@ -1647,6 +1647,28 @@
       "title": "Xazulula imicu yokuhlola elungisiwe",
       "githubSubtitle": "Uma ukuhlolwa kwakamuva kuqinisekisa ukuthi okutholakele kwe-Kilo kwangaphambili sekulungisiwe, xazulula leyo micu yokuhlola. Lokhu kufaka ukuhlolwa okwenziwe ngesandla okushicilela ku-PR. Imicu enezimpendulo, imicu evela kwabanye ababhali, kanye nokutholakele okungenabufakazi obuqinisekile kuhlala kuvuliwe.",
       "gitlabSubtitle": "Uma ukuhlolwa kwakamuva kuqinisekisa ukuthi okutholakele kwe-Kilo kwangaphambili sekulungisiwe, xazulula leyo micu yokuhlola. Ukuphela kokuhlolwa okuzenzakalelayo okuxazulula imicu; ukuhlolwa okwenziwe ngesandla kuzishiya zivuliwe. Imicu enezimpendulo, imicu evela kwabanye ababhali, kanye nokutholakele okungenabufakazi obuqinisekile kuhlala kuvuliwe."
+    },
+    "skipBranches": {
+      "title": "Yeqa amagatsha",
+      "description": "Umhloli wekhodi akazihloli ngokuzenzakalelayo izicelo zokudonsa ezivela kula magatsha kunoma iyiphi inqolobane yekhodi. Sebenzisa amagama aqondile ahlukanisa izinhlamvu ezincane nezinkulu. Usengaqala ukuhlola nokuphinda uzame ngokwenziwa ngesandla.",
+      "checkWarning": "Ukuhlola okweqiwe akudali isheke le-Kilo. Lokhu kungavimba ukuhlanganisa uma isheke lidingeka.",
+      "label": "Amagatsha omthombo",
+      "placeholder": "igama-legatsha",
+      "add": "Engeza igatsha",
+      "empty": "Awekho amagatsha aweqiwe okwamanje",
+      "invalid": "Sebenzisa igama legatsha elinezinhlamvu ezi-1-255 ngaphandle kwezikhala noma izinhlamvu zokulawula.",
+      "globalLimit": "Ungeqa amagatsha afika ku-{{maximum}} kuzo zonke izinqolobane zekhodi.",
+      "repositoryLimit": "Ungasebenzisa ukweqa amagatsha ezinqolobaneni zekhodi ezizimele ezifika ku-{{maximum}}.",
+      "repositoryBranchLimit": "Ungeqa amagatsha afika ku-{{maximum}} enqolobaneni yekhodi ngayinye.",
+      "removeLabel": "Susa {{branch}}",
+      "count": "{{displayCount}} amagatsha aweqiwe",
+      "repositorySectionDescription": "Yeqa amagatsha ezinqolobaneni zekhodi ezizimele. La magatsha engeza ohlwini lokweqa lomnikazi wonke.",
+      "repositoryOpenHint": "Kuvula amagatsha okweqa kule nqolobane yekhodi",
+      "repositoryClearLabel": "Sula amagatsha okweqa ku-{{repository}}",
+      "repositorySheetDescription": "Amagatsha engeziwe okweqa ayengeza ohlwini lokweqa olujikelele. Ukweqa okujikelele kusasebenza kule nqolobane yekhodi.",
+      "repositoryEditorLabel": "Amagatsha engeziwe okweqa",
+      "count_one": "{{displayCount}} igatsha eliweqiwe",
+      "count_other": "{{displayCount}} amagatsha aweqiwe"
     }
   },
   "securityAgent": {

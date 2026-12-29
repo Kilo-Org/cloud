@@ -1707,6 +1707,30 @@
       "title": "Resolver threads de revisão corrigidas",
       "githubSubtitle": "Quando uma revisão posterior confirma que uma ocorrência anterior do Kilo foi corrigida, resolve essa thread de revisão. Isto inclui uma revisão manual que publica no pull request. Threads com respostas, threads de outros autores e ocorrências sem evidência certa permanecem abertas.",
       "gitlabSubtitle": "Quando uma revisão posterior confirma que uma ocorrência anterior do Kilo foi corrigida, resolve essa thread de revisão. Apenas as revisões automáticas resolvem threads; uma revisão manual deixa-as abertas. Threads com respostas, threads de outros autores e ocorrências sem evidência certa permanecem abertas."
+    },
+    "skipBranches": {
+      "title": "Ignorar ramos",
+      "description": "O Revisor de código não revê automaticamente pull requests destes ramos em nenhum repositório. Usa nomes exatos, com distinção entre maiúsculas e minúsculas. Ainda podes iniciar revisões e repetições manualmente.",
+      "checkWarning": "As revisões ignoradas não criam uma verificação Kilo. Isto pode bloquear a fusão se a verificação for obrigatória.",
+      "label": "Ramos de origem",
+      "placeholder": "nome-do-ramo",
+      "add": "Adicionar ramo",
+      "empty": "Ainda não há ramos ignorados",
+      "invalid": "Usa um nome de ramo com 1 a 255 caracteres, sem espaços nem caracteres de controlo.",
+      "globalLimit": "Podes ignorar até {{maximum}} ramos em todos os repositórios.",
+      "repositoryLimit": "Podes usar a opção Ignorar ramos em até {{maximum}} repositórios individuais.",
+      "repositoryBranchLimit": "Podes ignorar até {{maximum}} ramos por repositório.",
+      "removeLabel": "Remover {{branch}}",
+      "count": "{{displayCount}} ramos ignorados",
+      "repositorySectionDescription": "Ignora ramos em repositórios individuais. Estes são adicionados à lista de ramos ignorados para todo o proprietário.",
+      "repositoryOpenHint": "Abre a opção Ignorar ramos para este repositório",
+      "repositoryClearLabel": "Limpar ramos ignorados de {{repository}}",
+      "repositorySheetDescription": "Os ramos ignorados adicionais adicionam-se à lista global de ramos ignorados. Os ramos ignorados globalmente continuam a aplicar-se a este repositório.",
+      "repositoryEditorLabel": "Ramos ignorados adicionais",
+      "count_one": "{{displayCount}} ramo ignorado",
+      "count_many": "{{displayCount}} ramos ignorados",
+      "count_other": "{{displayCount}} ramos ignorados",
+      "count_zero": "{{displayCount}} ramos ignorados"
     }
   },
   "securityAgent": {

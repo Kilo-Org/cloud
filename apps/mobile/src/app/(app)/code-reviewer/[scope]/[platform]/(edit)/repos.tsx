@@ -1,4 +1,3 @@
-import { type RepositoryModelOverrideInput } from '@kilocode/app-shared/code-review';
 import { type Href } from 'expo-router';
 import { FolderGit2, ShieldCheck } from '@/components/ui/icons';
 import { type ReactNode, useMemo } from 'react';
@@ -6,14 +5,13 @@ import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
 import { repositoryEmptyCopy } from '@/components/code-reviewer/repository-empty-copy';
-import {
-  type OverridableRepository,
-  RepositoryModelOverrides,
-} from '@/components/code-reviewer/repository-model-overrides';
+import { RepositoryModelOverrides } from '@/components/code-reviewer/repository-model-overrides';
 import {
   type RepositoryRow,
   RepositoryRowsList,
 } from '@/components/code-reviewer/repository-rows-list';
+import { RepositorySkipBranches } from '@/components/code-reviewer/repository-skip-branches';
+import { RepositorySkipBranchesSheet } from '@/components/code-reviewer/repository-skip-branches-sheet';
 import { RepositorySyncFooter } from '@/components/code-reviewer/repository-sync-footer';
 import { EmptyState, StateAction } from '@/components/empty-state';
 import { InvalidRouteState } from '@/components/invalid-route-state';
@@ -29,6 +27,7 @@ import { TAB_SCREEN_TRAILING_GAP, useTabScreenFrame } from '@/components/tab-scr
 import { PLATFORM_CAPABILITIES, type ReviewerPlatform } from '@/lib/code-reviewer-config';
 import { BitbucketRepositoriesState } from '@/components/code-reviewer/bitbucket-repositories-state';
 import { classifyBitbucketConnection } from '@/lib/code-reviewer-bitbucket';
+import { useRepositorySkipBranches } from '@/lib/code-reviewer-branch-exclusions';
 import { repositoryModelOverrideHandlers } from '@/lib/code-reviewer-repo-models';
 import {
   isPersonal,
@@ -47,9 +46,7 @@ import { useReviewerRouteParams } from '@/lib/hooks/use-reviewer-route-params';
 import { isRetryableTrpcError, trpcErrorVariant } from '@/lib/trpc-error';
 
 const EMPTY_REPOSITORY_ROWS: RepositoryRow[] = [];
-const EMPTY_SELECTED_IDS: readonly (number | string)[] = [];
-const EMPTY_OVERRIDABLE_REPOSITORIES: readonly OverridableRepository[] = [];
-const EMPTY_MODEL_OVERRIDES: RepositoryModelOverrideInput[] = [];
+const EMPTY_LIST: never[] = [];
 
 export default function ReposRoute() {
   const params = useReviewerRouteParams();
@@ -130,7 +127,7 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
   const reposFetching = reposQuery.isFetching || statusFailure?.isRetrying === true;
   const refetchRepos = () => void reposQuery.refetch();
 
-  const selectedIds = data?.selectedRepositoryIds ?? EMPTY_SELECTED_IDS;
+  const selectedIds = data?.selectedRepositoryIds ?? EMPTY_LIST;
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const configDisabled = data == null;
   // Only GitHub offers the all/selected choice, and the config read decides
@@ -292,20 +289,21 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
   // Per-repository model + effort (the web form's Advanced section): GitLab has
   // no 'all' mode, so it always offers this; GitHub offers it in 'selected' mode
   // only, which is the screen's own gate for the repository rows.
-  const repositoryModelOverrides = data?.repositoryModelOverrides ?? EMPTY_MODEL_OVERRIDES;
+  const repositoryModelOverrides = data?.repositoryModelOverrides ?? EMPTY_LIST;
   const overridableRepositories = useMemo(
     () =>
       rowsBody
         ? repoRows
             .filter(repo => selectedIdSet.has(repo.id))
             .map(repo => ({ id: repo.id, fullName: repo.fullName }))
-        : EMPTY_OVERRIDABLE_REPOSITORIES,
+        : [],
     [rowsBody, repoRows, selectedIdSet]
   );
   const { set: handleSetRepositoryOverride, remove: handleRemoveRepositoryOverride } = useMemo(
     () => repositoryModelOverrideHandlers(repositoryModelOverrides, save.mutate),
     [repositoryModelOverrides, save.mutate]
   );
+  const skipBranches = useRepositorySkipBranches(data, save, overridableRepositories);
 
   const listFooter = (
     <>
@@ -333,6 +331,7 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
           onRemove={handleRemoveRepositoryOverride}
         />
       )}
+      <RepositorySkipBranches {...skipBranches.sectionProps} />
       <View style={{ height: TAB_SCREEN_TRAILING_GAP }} pointerEvents="none" />
     </>
   );
@@ -364,6 +363,9 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
           style={frameStyle}
           onLayout={measureFrame}
         />
+      )}
+      {skipBranches.sheetProps !== null && (
+        <RepositorySkipBranchesSheet {...skipBranches.sheetProps} />
       )}
     </View>
   );

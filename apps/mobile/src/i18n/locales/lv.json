@@ -1677,6 +1677,29 @@
       "title": "Atrisināt izlabotos pārskatīšanas pavedienus",
       "githubSubtitle": "Ja vēlāka pārskatīšana apstiprina, ka iepriekšējais Kilo konstatējums ir izlabots, atrisini šo pārskatīšanas pavedienu. Tas ietver arī manuālu pārskatīšanu, kas publicē PR. Pavedieni ar atbildēm, citu autoru pavedieni un konstatējumi bez drošiem pierādījumiem paliek atvērti.",
       "gitlabSubtitle": "Ja vēlāka pārskatīšana apstiprina, ka iepriekšējais Kilo konstatējums ir izlabots, atrisini šo pārskatīšanas pavedienu. Tikai automātiskas pārskatīšanas atrisina pavedienus; manuāla pārskatīšana atstāj tos atvērtus. Pavedieni ar atbildēm, citu autoru pavedieni un konstatējumi bez drošiem pierādījumiem paliek atvērti."
+    },
+    "skipBranches": {
+      "title": "Izlaist zarus",
+      "description": "Koda pārskatītājs automātiski nepārskata pull pieprasījumus no šiem zariem nevienā repozitorijā. Izmanto precīzus nosaukumus, ievērojot reģistrjutību. Tu joprojām vari manuāli sākt pārskatīšanas un atkārtojumus.",
+      "checkWarning": "Izlaistas pārskatīšanas neizveido Kilo pārbaudi. Tas var bloķēt apvienošanu, ja pārbaude ir obligāta.",
+      "label": "Avota zari",
+      "placeholder": "zara-nosaukums",
+      "add": "Pievienot zaru",
+      "empty": "Vēl nav izlaists neviens zars",
+      "invalid": "Izmanto zara nosaukumu no 1 līdz 255 rakstzīmēm bez atstarpēm vai vadības rakstzīmēm.",
+      "globalLimit": "Visos repozitorijos kopā vari izlaist līdz {{maximum}} zariem.",
+      "repositoryLimit": "Tu vari izmantot funkciju Izlaist zarus līdz {{maximum}} atsevišķiem repozitorijiem.",
+      "repositoryBranchLimit": "Katrā repozitorijā vari izlaist līdz {{maximum}} zariem.",
+      "removeLabel": "Noņemt {{branch}}",
+      "count": "{{displayCount}} izlaisti zari",
+      "repositorySectionDescription": "Izlaist zarus atsevišķos repozitorijos. Tie papildina visam īpašniekam kopīgo izlaisto zaru sarakstu.",
+      "repositoryOpenHint": "Atver šī repozitorija izlaisto zaru sarakstu",
+      "repositoryClearLabel": "Notīrīt izlaistos zarus repozitorijam {{repository}}",
+      "repositorySheetDescription": "Papildu izlaistie zari papildina globālo izlaisto zaru sarakstu. Globāli izlaistie zari joprojām attiecas uz šo repozitoriju.",
+      "repositoryEditorLabel": "Papildu izlaistie zari",
+      "count_zero": "{{displayCount}} izlaistu zaru",
+      "count_one": "{{displayCount}} izlaists zars",
+      "count_other": "{{displayCount}} izlaisti zari"
     }
   },
   "securityAgent": {

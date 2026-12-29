@@ -1647,6 +1647,28 @@
       "title": "Leysa yfirferðarþræði vegna lagfærðra frávika",
       "githubSubtitle": "Þegar síðari yfirferð staðfestir að fyrra frávik frá Kilo sé lagað er sá yfirferðarþráður leystur. Þetta á einnig við um handvirka yfirferð sem birtist í pull requestinu. Þræðir með svörum, þræðir frá öðrum höfundum og frávik án vissra sönnunargagna haldast opnir.",
       "gitlabSubtitle": "Þegar síðari yfirferð staðfestir að fyrra frávik frá Kilo sé lagað er sá yfirferðarþráður leystur. Aðeins sjálfvirkar yfirferðir leysa þræði; handvirk yfirferð lætur þá vera opna. Þræðir með svörum, þræðir frá öðrum höfundum og frávik án vissra sönnunargagna haldast opnir."
+    },
+    "skipBranches": {
+      "title": "Sleppa greinum",
+      "description": "Kóðarýni yfirfer ekki sjálfkrafa PR-beiðnir frá þessum greinum í neinni geymslu. Notaðu nákvæm, hástafaháð nöfn. Þú getur samt hafið yfirferðir og endurtilraunir handvirkt.",
+      "checkWarning": "Yfirferðir sem sleppt er búa ekki til Kilo-athugun. Þetta getur blokkað sameiningu ef athugunin er nauðsynleg.",
+      "label": "Upprunagreinar",
+      "placeholder": "greinanafn",
+      "add": "Bæta við grein",
+      "empty": "Engum greinum hefur enn verið sleppt",
+      "invalid": "Notaðu greinanafn 1-255 stafa með engum bilum eða stýritáknum.",
+      "globalLimit": "Þú getur sleppt allt að {{maximum}} greinum í öllum geymslum.",
+      "repositoryLimit": "Þú getur notað Sleppa greinum fyrir allt að {{maximum}} einstakar geymslur.",
+      "repositoryBranchLimit": "Þú getur sleppt allt að {{maximum}} greinum í hverri geymslu.",
+      "removeLabel": "Fjarlægja {{branch}}",
+      "count": "{{displayCount}} greinum sleppt",
+      "repositorySectionDescription": "Sleppa greinum í einstökum geymslum. Þessar bætast við sleppilista eigandans.",
+      "repositoryOpenHint": "Opnar Sleppa greinum fyrir þessa geymslu",
+      "repositoryClearLabel": "Hreinsa slepptar greinar fyrir {{repository}}",
+      "repositorySheetDescription": "Viðbótarslepptar greinar bætast við altæka sleppilistann. Altækar sleppingar gilda enn fyrir þessa geymslu.",
+      "repositoryEditorLabel": "Viðbótarslepptar greinar",
+      "count_one": "{{displayCount}} grein sleppt",
+      "count_other": "{{displayCount}} greinum sleppt"
     }
   },
   "securityAgent": {

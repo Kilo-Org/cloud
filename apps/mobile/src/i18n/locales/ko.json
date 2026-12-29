@@ -1081,6 +1081,27 @@
       "title": "수정된 리뷰 스레드 해결",
       "githubSubtitle": "이후 리뷰에서 이전 Kilo 발견 사항이 수정되었음이 확인되면 해당 리뷰 스레드를 해결합니다. 여기에는 PR에 게시되는 수동 리뷰도 포함됩니다. 답글이 있는 스레드, 다른 작성자의 스레드, 확실한 증거가 없는 발견 사항은 열린 상태로 유지됩니다.",
       "gitlabSubtitle": "이후 리뷰에서 이전 Kilo 발견 사항이 수정되었음이 확인되면 해당 리뷰 스레드를 해결합니다. 자동 리뷰만 스레드를 해결하며, 수동 리뷰는 스레드를 열린 상태로 둡니다. 답글이 있는 스레드, 다른 작성자의 스레드, 확실한 증거가 없는 발견 사항은 열린 상태로 유지됩니다."
+    },
+    "skipBranches": {
+      "title": "브랜치 건너뛰기",
+      "description": "Code Reviewer는 모든 저장소에서 이 브랜치의 풀 리퀘스트를 자동으로 리뷰하지 않습니다. 대소문자를 구분하는 정확한 이름을 사용하세요. 리뷰와 재시도는 수동으로 시작할 수 있습니다.",
+      "checkWarning": "건너뛴 리뷰는 Kilo 검사를 생성하지 않습니다. 이 검사가 필수인 경우 병합을 차단할 수 있습니다.",
+      "label": "소스 브랜치",
+      "placeholder": "브랜치-이름",
+      "add": "브랜치 추가",
+      "empty": "아직 건너뛴 브랜치가 없습니다",
+      "invalid": "공백이나 제어 문자가 없는 1-255자의 브랜치 이름을 사용하세요.",
+      "globalLimit": "모든 저장소에서 최대 {{maximum}}개의 브랜치를 건너뛸 수 있습니다.",
+      "repositoryLimit": "최대 {{maximum}}개의 개별 저장소에서 브랜치 건너뛰기를 사용할 수 있습니다.",
+      "repositoryBranchLimit": "저장소당 최대 {{maximum}}개의 브랜치를 건너뛸 수 있습니다.",
+      "removeLabel": "{{branch}} 제거",
+      "count": "건너뛴 브랜치 {{displayCount}}개",
+      "repositorySectionDescription": "개별 저장소에서 브랜치를 건너뜁니다. 이 항목은 소유자 전체 건너뛰기 목록에 추가됩니다.",
+      "repositoryOpenHint": "이 저장소의 브랜치 건너뛰기를 엽니다",
+      "repositoryClearLabel": "{{repository}}의 브랜치 건너뛰기 지우기",
+      "repositorySheetDescription": "추가로 건너뛸 브랜치는 전역 건너뛰기 목록에 추가됩니다. 전역 건너뛰기는 이 저장소에도 계속 적용됩니다.",
+      "repositoryEditorLabel": "추가로 건너뛸 브랜치",
+      "count_other": "건너뛴 브랜치 {{displayCount}}개"
     }
   },
   "securityAgent": {

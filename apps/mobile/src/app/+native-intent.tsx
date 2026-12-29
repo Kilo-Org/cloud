@@ -400,6 +400,13 @@ export function redirectSystemPath({
     if (codeReviewerAutoResolveFixture) {
       return `/(auth)/code-reviewer-auto-resolve-fixture?state=${codeReviewerAutoResolveFixture[1]}`;
     }
+    // Dev-only Code Reviewer skip-branches states
+    // (`kiloapp:///dev/code-reviewer-skip-branches-fixture/<state>`).
+    const codeReviewerSkipBranchesFixture =
+      /(?:^|\/)dev\/code-reviewer-skip-branches-fixture\/([^/?#]+)\/?$/.exec(path);
+    if (codeReviewerSkipBranchesFixture) {
+      return `/(auth)/code-reviewer-skip-branches-fixture?state=${codeReviewerSkipBranchesFixture[1]}`;
+    }
     // Dev-only BYOK catalog mode states
     // (`kiloapp:///dev/byok-catalog-mode-fixture/<state>`).
     const byokCatalogModeFixture =
@@ -420,8 +427,9 @@ export function redirectSystemPath({
     }
     // Dev-only design-gate fixture states (`dev/usage-scope-fixture/<state>`,
     // `dev/org-auto-routing-fixture/<state>`,
-    // `dev/byok-kilo-credits-fallback-fixture/<state>` and
-    // `dev/code-reviewer-auto-resolve-fixture/<state>`).
+    // `dev/byok-kilo-credits-fallback-fixture/<state>`,
+    // `dev/code-reviewer-auto-resolve-fixture/<state>` and
+    // `dev/code-reviewer-skip-branches-fixture/<state>`).
     const designGateFixture = designGateFixtureRoute(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (designGateFixture) return designGateFixture;

@@ -1085,6 +1085,28 @@
       "title": "Giải quyết các luồng rà soát đã được khắc phục",
       "githubSubtitle": "Khi một lần rà soát sau xác nhận một phát hiện trước đó của Kilo đã được khắc phục, hãy giải quyết luồng rà soát đó. Điều này bao gồm cả rà soát thủ công được đăng lên PR. Các luồng có phản hồi, luồng của tác giả khác và các phát hiện không có bằng chứng chắc chắn sẽ vẫn mở.",
       "gitlabSubtitle": "Khi một lần rà soát sau xác nhận một phát hiện trước đó của Kilo đã được khắc phục, hãy giải quyết luồng rà soát đó. Chỉ rà soát tự động mới giải quyết luồng; rà soát thủ công sẽ để chúng mở. Các luồng có phản hồi, luồng của tác giả khác và các phát hiện không có bằng chứng chắc chắn sẽ vẫn mở."
+    },
+    "skipBranches": {
+      "title": "Bỏ qua nhánh",
+      "description": "Người duyệt mã không tự động rà soát PR từ các nhánh này trong bất kỳ kho lưu trữ nào. Dùng tên chính xác, phân biệt chữ hoa chữ thường. Bạn vẫn có thể bắt đầu rà soát và thử lại theo cách thủ công.",
+      "checkWarning": "Các lần rà soát bị bỏ qua sẽ không tạo kiểm tra Kilo. Điều này có thể chặn hợp nhất nếu kiểm tra đó là bắt buộc.",
+      "label": "Nhánh nguồn",
+      "placeholder": "tên-nhánh",
+      "add": "Thêm nhánh",
+      "empty": "Chưa bỏ qua nhánh nào",
+      "invalid": "Dùng tên nhánh từ 1-255 ký tự, không có dấu cách hoặc ký tự điều khiển.",
+      "globalLimit": "Bạn có thể bỏ qua tối đa {{maximum}} nhánh trên tất cả kho lưu trữ.",
+      "repositoryLimit": "Bạn có thể dùng Bỏ qua nhánh cho tối đa {{maximum}} kho lưu trữ riêng lẻ.",
+      "repositoryBranchLimit": "Bạn có thể bỏ qua tối đa {{maximum}} nhánh cho mỗi kho lưu trữ.",
+      "removeLabel": "Xóa {{branch}}",
+      "count": "{{displayCount}} nhánh bị bỏ qua",
+      "repositorySectionDescription": "Bỏ qua nhánh trong từng kho lưu trữ riêng lẻ. Những nhánh này được thêm vào danh sách bỏ qua cấp chủ sở hữu.",
+      "repositoryOpenHint": "Mở tính năng bỏ qua nhánh cho kho lưu trữ này",
+      "repositoryClearLabel": "Xóa các nhánh bỏ qua cho {{repository}}",
+      "repositorySheetDescription": "Các nhánh bỏ qua bổ sung sẽ được thêm vào danh sách bỏ qua chung. Các nhánh bỏ qua chung vẫn áp dụng cho kho lưu trữ này.",
+      "repositoryEditorLabel": "Nhánh bỏ qua bổ sung",
+      "count_other": "{{displayCount}} nhánh bị bỏ qua",
+      "count_one": "{{displayCount}} nhánh bị bỏ qua"
     }
   },
   "securityAgent": {

@@ -1081,6 +1081,27 @@
       "title": "解决已修复的审查线程",
       "githubSubtitle": "当后续审查确认 Kilo 早先发现的问题已修复时，解决该审查线程。这也包括发布到 PR 的手动审查。带有回复的线程、其他作者发起的线程以及缺乏确切证据的问题将保持未解决。",
       "gitlabSubtitle": "当后续审查确认 Kilo 早先发现的问题已修复时，解决该审查线程。只有自动审查会解决线程；手动审查会让线程保持未解决。带有回复的线程、其他作者发起的线程以及缺乏确切证据的问题将保持未解决。"
+    },
+    "skipBranches": {
+      "title": "跳过分支",
+      "description": "代码审查器不会自动审查任何仓库中来自这些分支的 PR。请使用精确且区分大小写的名称。你仍可手动开始审查和重试。",
+      "checkWarning": "跳过的审查不会创建 Kilo 检查。如果该检查是必需的，这可能会阻止合并。",
+      "label": "源分支",
+      "placeholder": "分支名称",
+      "add": "添加分支",
+      "empty": "尚未跳过任何分支",
+      "invalid": "请使用 1-255 个字符且不含空格或控制字符的分支名称。",
+      "globalLimit": "你在所有仓库中最多可跳过 {{maximum}} 个分支。",
+      "repositoryLimit": "你最多可在 {{maximum}} 个单独的仓库中使用“跳过分支”。",
+      "repositoryBranchLimit": "每个仓库最多可跳过 {{maximum}} 个分支。",
+      "removeLabel": "移除 {{branch}}",
+      "count": "{{displayCount}} 个跳过的分支",
+      "repositorySectionDescription": "在单个仓库中跳过分支。这些分支会添加到所有者范围的跳过列表。",
+      "repositoryOpenHint": "打开此仓库的跳过分支",
+      "repositoryClearLabel": "清除 {{repository}} 的跳过分支",
+      "repositorySheetDescription": "额外的跳过分支会添加到全局跳过列表。全局跳过仍适用于此仓库。",
+      "repositoryEditorLabel": "额外的跳过分支",
+      "count_other": "{{displayCount}} 个跳过的分支"
     }
   },
   "securityAgent": {

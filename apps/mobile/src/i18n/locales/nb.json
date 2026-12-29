@@ -1647,6 +1647,28 @@
       "title": "Løs opp rettede gjennomgangstråder",
       "githubSubtitle": "Når en senere gjennomgang bekrefter at et tidligere Kilo-funn er rettet, løses den gjennomgangstråden opp. Dette inkluderer en manuell gjennomgang som publiseres til pull-forespørselen. Tråder med svar, tråder fra andre forfattere og funn uten sikre bevis forblir åpne.",
       "gitlabSubtitle": "Når en senere gjennomgang bekrefter at et tidligere Kilo-funn er rettet, løses den gjennomgangstråden opp. Bare automatiske gjennomganger løser opp tråder; en manuell gjennomgang lar dem stå åpne. Tråder med svar, tråder fra andre forfattere og funn uten sikre bevis forblir åpne."
+    },
+    "skipBranches": {
+      "title": "Hopp over grener",
+      "description": "Kodeanmelderen gjennomgår ikke automatisk pull requests fra disse grenene i noe kodelager. Bruk nøyaktige navn og skill mellom store og små bokstaver. Du kan fortsatt starte gjennomganger og nye forsøk manuelt.",
+      "checkWarning": "Gjennomganger som hoppes over, oppretter ikke en Kilo-sjekk. Dette kan blokkere fletting hvis sjekken er påkrevd.",
+      "label": "Kildegrener",
+      "placeholder": "grenenavn",
+      "add": "Legg til gren",
+      "empty": "Ingen grener er hoppet over ennå",
+      "invalid": "Bruk et grenenavn på 1-255 tegn uten mellomrom eller kontrolltegn.",
+      "globalLimit": "Du kan hoppe over opptil {{maximum}} grener på tvers av alle kodelagre.",
+      "repositoryLimit": "Du kan bruke Hopp over grener for opptil {{maximum}} individuelle kodelagre.",
+      "repositoryBranchLimit": "Du kan hoppe over opptil {{maximum}} grener per kodelager.",
+      "removeLabel": "Fjern {{branch}}",
+      "count": "{{displayCount}} grener hoppet over",
+      "repositorySectionDescription": "Hopp over grener i enkelte kodelagre. Disse legges til i overhoppningslisten for hele eieren.",
+      "repositoryOpenHint": "Åpner Hopp over grener for dette kodelageret",
+      "repositoryClearLabel": "Tøm Hopp over grener for {{repository}}",
+      "repositorySheetDescription": "Flere grener som hoppes over, legges til i den globale overhoppningslisten. Globale overhopp gjelder fortsatt for dette kodelageret.",
+      "repositoryEditorLabel": "Flere grener som hoppes over",
+      "count_one": "{{displayCount}} gren hoppet over",
+      "count_other": "{{displayCount}} grener hoppet over"
     }
   },
   "securityAgent": {

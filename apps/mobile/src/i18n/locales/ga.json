@@ -1737,6 +1737,31 @@
       "title": "Réitigh snáithí athbhreithnithe deisithe",
       "githubSubtitle": "Nuair a dhearbhaíonn athbhreithniú níos déanaí go bhfuil toradh Kilo níos luaithe deisithe, réitigh an snáithe athbhreithnithe sin. Cuimsíonn sé seo athbhreithniú láimhe a fhoilsítear chuig an PR. Fanann snáithí a bhfuil freagraí orthu, snáithí ó údair eile, agus torthaí gan fianaise chinnte oscailte.",
       "gitlabSubtitle": "Nuair a dhearbhaíonn athbhreithniú níos déanaí go bhfuil toradh Kilo níos luaithe deisithe, réitigh an snáithe athbhreithnithe sin. Ní réitíonn ach athbhreithnithe uathoibríocha snáithí; fágann athbhreithniú láimhe oscailte iad. Fanann snáithí a bhfuil freagraí orthu, snáithí ó údair eile, agus torthaí gan fianaise chinnte oscailte."
+    },
+    "skipBranches": {
+      "title": "Scipeáil brainsí",
+      "description": "Ní dhéanann an tAthbhreithneoir cóid athbhreithniú uathoibríoch ar iarratais tarraingthe ó na brainsí seo in aon stór. Úsáid ainmneacha beachta, atá íogair ó thaobh cás de. Is féidir leat athbhreithnithe agus ath-thrialacha a thosú go láimhe fós.",
+      "checkWarning": "Ní chruthaíonn athbhreithnithe sciptha seiceáil Kilo. Féadfaidh sé seo cosc a chur ar chumasc má tá an tseiceáil riachtanach.",
+      "label": "Brainsí foinse",
+      "placeholder": "ainm-brainse",
+      "add": "Cuir brainse leis",
+      "empty": "Níl aon bhrainsí sciptha fós",
+      "invalid": "Úsáid ainm brainse de 1-255 carachtar gan spásanna ná carachtair rialaithe.",
+      "globalLimit": "Is féidir leat suas le {{maximum}} brainsí a scipeáil ar fud na stór go léir.",
+      "repositoryLimit": "Is féidir leat Scipeáil brainsí a úsáid do suas le {{maximum}} stór aonair.",
+      "repositoryBranchLimit": "Is féidir leat suas le {{maximum}} brainsí a scipeáil in aghaidh an stoir.",
+      "removeLabel": "Bain {{branch}}",
+      "count": "{{displayCount}} brainsí sciptha",
+      "repositorySectionDescription": "Scipeáil brainsí i stór aonair. Cuirtear iad seo le liosta scipeála an úinéara ar fud na stór.",
+      "repositoryOpenHint": "Osclaíonn sé scipeáil brainsí don stór seo",
+      "repositoryClearLabel": "Glan brainsí sciptha do {{repository}}",
+      "repositorySheetDescription": "Cuirtear brainsí sciptha breise leis an liosta scipeála domhanda. Bíonn scipéalta domhanda i bhfeidhm ar an stór seo fós.",
+      "repositoryEditorLabel": "Brainsí sciptha breise",
+      "count_one": "{{displayCount}} bhrainse sciptha",
+      "count_two": "{{displayCount}} bhrainse sciptha",
+      "count_few": "{{displayCount}} bhrainse sciptha",
+      "count_many": "{{displayCount}} brainsí sciptha",
+      "count_other": "{{displayCount}} brainsí sciptha"
     }
   },
   "securityAgent": {

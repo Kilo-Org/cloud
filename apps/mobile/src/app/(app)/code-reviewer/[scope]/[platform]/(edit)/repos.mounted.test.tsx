@@ -54,6 +54,7 @@ const state = vi.hoisted(() => ({
   rowRenderCount: 0,
   tickerNow: 0,
   tickerListeners: new Set<() => void>(),
+  save: vi.fn(),
 }));
 
 vi.mock('expo-router', () => ({
@@ -243,7 +244,7 @@ vi.mock('@/lib/hooks/use-code-reviewer', () => ({
   PERSONAL_SCOPE: 'personal',
   isPersonal: (scope: string) => scope === 'personal',
   useReviewConfig: () => state.config,
-  useSaveReviewConfig: () => ({ mutate: vi.fn() }),
+  useSaveReviewConfig: () => ({ mutate: state.save }),
   useGitHubRepositories: () => ({
     isLoading: state.reposLoading,
     // A paused read is pending with nothing in flight, so the mock reports the
@@ -327,6 +328,12 @@ vi.mock('@/lib/hooks/use-reviewer-models', () => ({
 }));
 vi.mock('@/components/code-reviewer/repository-model-overrides', () => ({
   RepositoryModelOverrides: 'RepositoryModelOverrides',
+}));
+vi.mock('@/components/code-reviewer/repository-skip-branches', () => ({
+  RepositorySkipBranches: 'RepositorySkipBranches',
+}));
+vi.mock('@/components/code-reviewer/repository-skip-branches-sheet', () => ({
+  RepositorySkipBranchesSheet: 'RepositorySkipBranchesSheet',
 }));
 // The screen's busy states draw the shared ActivityIndicator, whose
 // reduced-motion read loads `expo-battery` and the Expo runtime with it; Node
@@ -415,6 +422,102 @@ beforeEach(() => {
   state.rowRenderCount = 0;
   state.tickerNow = 0;
   state.tickerListeners.clear();
+  state.save.mockReset();
+});
+
+describe('repository skip branches', () => {
+  it('renders the section, opens the sheet and persists branch edits through the patch', async () => {
+    state.config.data = {
+      repositorySelectionMode: 'selected',
+      selectedRepositoryIds: [7000001],
+      repositoryExcludedBaseBranches: [
+        { repositoryId: 7000001, repoFullName: 'acme/acme-repo-1', branches: ['develop'] },
+      ],
+    };
+    const { renderer, unmount } = await renderWithProviders(createElement(ReposRoute));
+    await waitFor(
+      () =>
+        renderer.root.findAll(node => String(node.type) === 'RepositorySkipBranches').length === 1
+    );
+
+    const [section] = renderer.root.findAll(node => String(node.type) === 'RepositorySkipBranches');
+    if (!section) {
+      throw new Error('RepositorySkipBranches section not found');
+    }
+    expect(section.props.entries).toEqual([
+      { repositoryId: 7000001, repoFullName: 'acme/acme-repo-1', branches: ['develop'] },
+    ]);
+
+    act(() => {
+      (section.props as { onOpen?: (repo: { id: number; fullName: string }) => void }).onOpen?.({
+        id: 7000001,
+        fullName: 'acme/acme-repo-1',
+      });
+    });
+
+    const [sheet] = renderer.root.findAll(
+      node => String(node.type) === 'RepositorySkipBranchesSheet'
+    );
+    if (!sheet) {
+      throw new Error('RepositorySkipBranchesSheet not found');
+    }
+    expect(sheet.props.visible).toBe(true);
+    expect(sheet.props.repository).toEqual({ id: 7000001, fullName: 'acme/acme-repo-1' });
+    expect(sheet.props.branches).toEqual(['develop']);
+
+    act(() => {
+      (sheet.props as { onAddBranch?: (branch: string) => void }).onAddBranch?.('release');
+    });
+    expect(state.save).toHaveBeenLastCalledWith({
+      repositoryExcludedBaseBranches: [
+        {
+          repositoryId: 7000001,
+          repoFullName: 'acme/acme-repo-1',
+          branches: ['develop', 'release'],
+        },
+      ],
+    });
+
+    act(() => {
+      (sheet.props as { onClose?: () => void }).onClose?.();
+    });
+    expect(
+      renderer.root.findAll(node => String(node.type) === 'RepositorySkipBranchesSheet')
+    ).toHaveLength(0);
+    unmount();
+  });
+
+  it('clears a repository entry instead of submitting an empty branch list', async () => {
+    state.config.data = {
+      repositorySelectionMode: 'selected',
+      selectedRepositoryIds: [7000001],
+      repositoryExcludedBaseBranches: [
+        { repositoryId: 7000001, repoFullName: 'acme/acme-repo-1', branches: ['develop'] },
+      ],
+    };
+    const { renderer, unmount } = await renderWithProviders(createElement(ReposRoute));
+    await waitFor(
+      () =>
+        renderer.root.findAll(node => String(node.type) === 'RepositorySkipBranches').length === 1
+    );
+
+    const [section] = renderer.root.findAll(node => String(node.type) === 'RepositorySkipBranches');
+    if (!section) {
+      throw new Error('RepositorySkipBranches section not found');
+    }
+    act(() => {
+      (
+        section.props as {
+          onClear?: (repo: { id: number; fullName: string }) => void;
+        }
+      ).onClear?.({ id: 7000001, fullName: 'acme/acme-repo-1' });
+    });
+
+    expect(state.save).toHaveBeenLastCalledWith({
+      repositoryExcludedBaseBranches: [],
+    });
+    unmount();
+  });
 });
 
 describe('repository picker resync affordance', () => {

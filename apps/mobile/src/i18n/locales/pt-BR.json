@@ -1059,6 +1059,30 @@
       "title": "Resolver threads de revisão corrigidas",
       "githubSubtitle": "Quando uma revisão posterior confirma que uma ocorrência anterior do Kilo foi corrigida, resolve essa thread de revisão. Isso inclui uma revisão manual que publica no PR. Threads com respostas, threads de outros autores e ocorrências sem evidência certa permanecem abertas.",
       "gitlabSubtitle": "Quando uma revisão posterior confirma que uma ocorrência anterior do Kilo foi corrigida, resolve essa thread de revisão. Somente revisões automáticas resolvem threads; uma revisão manual as deixa abertas. Threads com respostas, threads de outros autores e ocorrências sem evidência certa permanecem abertas."
+    },
+    "skipBranches": {
+      "title": "Ignorar branches",
+      "description": "O Revisor de código não revisa automaticamente pull requests provenientes dessas branches em nenhum repositório. Use nomes exatos, com diferenciação de maiúsculas e minúsculas. Você ainda pode iniciar revisões e novas tentativas manualmente.",
+      "checkWarning": "Revisões ignoradas não criam uma verificação do Kilo. Isso pode bloquear a mesclagem se a verificação for obrigatória.",
+      "label": "Branches de origem",
+      "placeholder": "nome-da-branch",
+      "add": "Adicionar branch",
+      "empty": "Nenhuma branch ignorada ainda",
+      "invalid": "Use um nome de branch de 1 a 255 caracteres, sem espaços nem caracteres de controle.",
+      "globalLimit": "Você pode ignorar até {{maximum}} branches em todos os repositórios.",
+      "repositoryLimit": "Você pode usar Ignorar branches em até {{maximum}} repositórios individuais.",
+      "repositoryBranchLimit": "Você pode ignorar até {{maximum}} branches por repositório.",
+      "removeLabel": "Remover {{branch}}",
+      "count": "{{displayCount}} branches ignoradas",
+      "repositorySectionDescription": "Ignore branches em repositórios individuais. Elas são adicionadas à lista de branches ignoradas de todos os repositórios do proprietário.",
+      "repositoryOpenHint": "Abre as configurações de branches ignoradas deste repositório",
+      "repositoryClearLabel": "Limpar branches ignoradas de {{repository}}",
+      "repositorySheetDescription": "Branches ignoradas adicionais são adicionadas à lista global de branches ignoradas. As branches ignoradas globalmente ainda se aplicam a este repositório.",
+      "repositoryEditorLabel": "Branches ignoradas adicionais",
+      "count_one": "{{displayCount}} branch ignorada",
+      "count_many": "{{displayCount}} branches ignoradas",
+      "count_other": "{{displayCount}} branches ignoradas",
+      "count_zero": "{{displayCount}} branches ignoradas"
     }
   },
   "securityAgent": {

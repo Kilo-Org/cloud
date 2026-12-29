@@ -189,6 +189,7 @@ vi.mock('@/components/ui/preference-row', () => ({
   },
 }));
 vi.mock('@/components/ui/icons', () => ({
+  Ban: 'Ban',
   Bot: 'Bot',
   CheckCheck: 'CheckCheck',
   Brain: 'Brain',
@@ -293,6 +294,8 @@ function makeConfig(over: Record<string, unknown> = {}) {
     repositorySelectionMode: 'all',
     selectedRepositoryIds: [],
     repositoryModelOverrides: [],
+    repositoryExcludedBaseBranches: [],
+    excludedBaseBranches: [],
     disableReviewMd: false,
     skipBotPullRequests: false,
     autoResolveFixedThreads: false,

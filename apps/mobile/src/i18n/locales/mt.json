@@ -1737,6 +1737,31 @@
       "title": "Issolvi t-threads tar-reviżjoni li ġew irranġati",
       "githubSubtitle": "Meta reviżjoni aktar tard tikkonferma li sejba preċedenti ta' Kilo ġiet irranġata, issolvi dak it-thread tar-reviżjoni. Dan jinkludi reviżjoni manwali li tippubblika fuq il-pull request. Threads b'replajs, threads minn awturi oħra, u sejbiet mingħajr evidenza ċerta jibqgħu miftuħa.",
       "gitlabSubtitle": "Meta reviżjoni aktar tard tikkonferma li sejba preċedenti ta' Kilo ġiet irranġata, issolvi dak it-thread tar-reviżjoni. Huma biss reviżjonijiet awtomatiċi li jsolvu t-threads; reviżjoni manwali tħallihom miftuħa. Threads b'replajs, threads minn awturi oħra, u sejbiet mingħajr evidenza ċerta jibqgħu miftuħa."
+    },
+    "skipBranches": {
+      "title": "Aqbeż il-fergħat",
+      "description": "Ir-Reviżur tal-kodiċi ma jirrevedix awtomatikament talbiet ta' pull minn dawn il-fergħat f'ebda repożitorju. Uża ismijiet eżatti u sensittivi għall-kapitali. Xorta tista' tibda reviżjonijiet u provi mill-ġdid manwalment.",
+      "checkWarning": "Ir-reviżjonijiet maqbuża ma joħolqux kontroll ta' Kilo. Dan jista' jimblokka l-għaqda jekk il-kontroll huwa meħtieġ.",
+      "label": "Fergħat tas-sors",
+      "placeholder": "isem-il-fergħa",
+      "add": "Żid fergħa",
+      "empty": "Għad ma nqabżet l-ebda fergħa",
+      "invalid": "Uża isem ta' fergħa ta' 1-255 karattru mingħajr spazji jew karattri ta' kontroll.",
+      "globalLimit": "Tista' taqbeż sa {{maximum}} fergħat fir-repożitorji kollha.",
+      "repositoryLimit": "Tista' tuża Aqbeż il-fergħat għal sa {{maximum}} repożitorji individwali.",
+      "repositoryBranchLimit": "Tista' taqbeż sa {{maximum}} fergħat għal kull repożitorju.",
+      "removeLabel": "Neħħi {{branch}}",
+      "count": "{{displayCount}} fergħat maqbuża",
+      "repositorySectionDescription": "Aqbeż il-fergħat f'repożitorji individwali. Dawn jiżdiedu mal-lista tal-fergħat maqbuża tal-proprjetarju kollu.",
+      "repositoryOpenHint": "Jiftaħ Aqbeż il-fergħat għal dan ir-repożitorju",
+      "repositoryClearLabel": "Ħassar il-fergħat maqbuża għal {{repository}}",
+      "repositorySheetDescription": "Fergħat maqbuża addizzjonali jiżdiedu mal-lista globali tal-fergħat maqbuża. Il-fergħat maqbuża globali xorta japplikaw għal dan ir-repożitorju.",
+      "repositoryEditorLabel": "Fergħat maqbuża addizzjonali",
+      "count_one": "{{displayCount}} fergħa maqbuża",
+      "count_two": "{{displayCount}} fergħat maqbuża",
+      "count_few": "{{displayCount}} fergħat maqbuża",
+      "count_many": "{{displayCount}} fergħat maqbuża",
+      "count_other": "{{displayCount}} fergħat maqbuża"
     }
   },
   "securityAgent": {

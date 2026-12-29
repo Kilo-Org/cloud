@@ -1707,6 +1707,30 @@
       "title": "Vyřešit opravená vlákna kontroly",
       "githubSubtitle": "Když pozdější kontrola potvrdí, že dřívější nález Kilo byl opraven, vyřešte dané vlákno kontroly. To zahrnuje i ruční kontrolu, která se zveřejní v pull requestu. Vlákna s odpověďmi, vlákna od jiných autorů a nálezy bez jednoznačných důkazů zůstanou otevřená.",
       "gitlabSubtitle": "Když pozdější kontrola potvrdí, že dřívější nález Kilo byl opraven, vyřešte dané vlákno kontroly. Vlákna řeší pouze automatické kontroly; ruční kontrola je ponechá otevřená. Vlákna s odpověďmi, vlákna od jiných autorů a nálezy bez jednoznačných důkazů zůstanou otevřená."
+    },
+    "skipBranches": {
+      "title": "Přeskočit větve",
+      "description": "Recenzent kódu automaticky nekontroluje pull requesty z těchto větví v žádném repozitáři. Používejte přesné názvy rozlišující velikost písmen. Kontroly a opakování můžete stále spustit ručně.",
+      "checkWarning": "Přeskočené kontroly nevytvářejí kontrolu Kilo. Pokud je kontrola vyžadována, může to zablokovat sloučení.",
+      "label": "Zdrojové větve",
+      "placeholder": "nazev-vetve",
+      "add": "Přidat větev",
+      "empty": "Zatím nejsou přeskočeny žádné větve",
+      "invalid": "Použijte název větve o délce 1–255 znaků bez mezer a řídicích znaků.",
+      "globalLimit": "Můžete přeskočit až {{maximum}} větví ve všech repozitářích.",
+      "repositoryLimit": "Funkci Přeskočit větve můžete použít až pro {{maximum}} jednotlivých repozitářů.",
+      "repositoryBranchLimit": "V každém repozitáři můžete přeskočit až {{maximum}} větví.",
+      "removeLabel": "Odebrat {{branch}}",
+      "count": "{{displayCount}} přeskočených větví",
+      "repositorySectionDescription": "Přeskočit větve v jednotlivých repozitářích. Tyto se přidají k seznamu přeskočených větví pro celého vlastníka.",
+      "repositoryOpenHint": "Otevře přeskočené větve pro tento repozitář",
+      "repositoryClearLabel": "Vymazat přeskočené větve pro {{repository}}",
+      "repositorySheetDescription": "Další přeskočené větve se přidají ke globálnímu seznamu přeskočených větví. Globální přeskočení se stále vztahují i na tento repozitář.",
+      "repositoryEditorLabel": "Další přeskočené větve",
+      "count_one": "{{displayCount}} přeskočená větev",
+      "count_few": "{{displayCount}} přeskočené větve",
+      "count_many": "{{displayCount}} přeskočené větve",
+      "count_other": "{{displayCount}} přeskočených větví"
     }
   },
   "securityAgent": {

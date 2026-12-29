@@ -1647,6 +1647,28 @@
       "title": "Javított ellenőrzési szálak feloldása",
       "githubSubtitle": "Ha egy későbbi ellenőrzés megerősíti, hogy egy korábbi Kilo-találat javítva lett, oldd fel az adott ellenőrzési szálat. Ez magában foglalja azt a manuális ellenőrzést is, amely közzétesz a pull requesten. A válaszokat tartalmazó szálak, a más szerzőktől származó szálak és a biztos bizonyíték nélküli találatok nyitva maradnak.",
       "gitlabSubtitle": "Ha egy későbbi ellenőrzés megerősíti, hogy egy korábbi Kilo-találat javítva lett, oldd fel az adott ellenőrzési szálat. Csak az automatikus ellenőrzések oldanak fel szálakat; a manuális ellenőrzés nyitva hagyja őket. A válaszokat tartalmazó szálak, a más szerzőktől származó szálak és a biztos bizonyíték nélküli találatok nyitva maradnak."
+    },
+    "skipBranches": {
+      "title": "Ágak kihagyása",
+      "description": "A Kódellenőrző nem ellenőrzi automatikusan az ezekből az ágakból származó pull requesteket egyetlen kódtárban sem. Pontos, kis- és nagybetűkre érzékeny neveket használj. Az ellenőrzéseket és újrapróbálásokat továbbra is manuálisan indíthatod.",
+      "checkWarning": "A kihagyott ellenőrzések nem hoznak létre Kilo-ellenőrzést. Ez blokkolhatja az összevonást, ha az ellenőrzés kötelező.",
+      "label": "Forráságak",
+      "placeholder": "ág-név",
+      "add": "Ág hozzáadása",
+      "empty": "Még nincs kihagyott ág",
+      "invalid": "1-255 karakter hosszú ágnevet használj szóközök és vezérlőkarakterek nélkül.",
+      "globalLimit": "Legfeljebb {{maximum}} ágat hagyhatsz ki az összes kódtárban.",
+      "repositoryLimit": "Legfeljebb {{maximum}} különálló kódtárban használhatod az Ágak kihagyása lehetőséget.",
+      "repositoryBranchLimit": "Kódtáranként legfeljebb {{maximum}} ágat hagyhatsz ki.",
+      "removeLabel": "{{branch}} eltávolítása",
+      "count": "{{displayCount}} kihagyott ág",
+      "repositorySectionDescription": "Ágak kihagyása az egyes kódtárakban. Ezek hozzáadódnak a tulajdonos szintű kihagyási listához.",
+      "repositoryOpenHint": "Megnyitja az ágak kihagyása beállítást ehhez a kódtárhoz",
+      "repositoryClearLabel": "{{repository}} kihagyott ágainak törlése",
+      "repositorySheetDescription": "A további kihagyott ágak hozzáadódnak a globális kihagyási listához. A globális kihagyások továbbra is érvényesek erre a kódtárra.",
+      "repositoryEditorLabel": "További kihagyott ágak",
+      "count_one": "{{displayCount}} kihagyott ág",
+      "count_other": "{{displayCount}} kihagyott ág"
     }
   },
   "securityAgent": {

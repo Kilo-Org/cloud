@@ -1055,6 +1055,29 @@
       "title": "Risolvi i thread di revisione corretti",
       "githubSubtitle": "Quando una revisione successiva conferma che una precedente segnalazione di Kilo è stata risolta, risolvi quel thread di revisione. Questo include una revisione manuale pubblicata sulla pull request. I thread con risposte, i thread di altri autori e le segnalazioni senza prove certe restano aperti.",
       "gitlabSubtitle": "Quando una revisione successiva conferma che una precedente segnalazione di Kilo è stata risolta, risolvi quel thread di revisione. Solo le revisioni automatiche risolvono i thread; una revisione manuale li lascia aperti. I thread con risposte, i thread di altri autori e le segnalazioni senza prove certe restano aperti."
+    },
+    "skipBranches": {
+      "title": "Salta rami",
+      "description": "Code Reviewer non esamina automaticamente le pull request da questi rami in nessun repository. Usa nomi esatti, con distinzione tra maiuscole e minuscole. Puoi comunque avviare revisioni e nuovi tentativi manualmente.",
+      "checkWarning": "Le revisioni saltate non creano un controllo Kilo. Questo può bloccare l'unione se il controllo è obbligatorio.",
+      "label": "Rami di origine",
+      "placeholder": "nome-ramo",
+      "add": "Aggiungi ramo",
+      "empty": "Nessun ramo saltato",
+      "invalid": "Usa un nome di ramo di 1-255 caratteri senza spazi o caratteri di controllo.",
+      "globalLimit": "Puoi saltare fino a {{maximum}} rami in tutti i repository.",
+      "repositoryLimit": "Puoi usare Salta rami per un massimo di {{maximum}} singoli repository.",
+      "repositoryBranchLimit": "Puoi saltare fino a {{maximum}} rami per repository.",
+      "removeLabel": "Rimuovi {{branch}}",
+      "count": "{{displayCount}} rami saltati",
+      "repositorySectionDescription": "Salta rami in singoli repository. Questi si aggiungono all'elenco dei rami saltati a livello di proprietario.",
+      "repositoryOpenHint": "Apre Salta rami per questo repository",
+      "repositoryClearLabel": "Cancella i rami saltati per {{repository}}",
+      "repositorySheetDescription": "I rami saltati aggiuntivi si aggiungono all'elenco globale dei rami saltati. I rami saltati globali si applicano comunque a questo repository.",
+      "repositoryEditorLabel": "Rami saltati aggiuntivi",
+      "count_one": "{{displayCount}} ramo saltato",
+      "count_many": "{{displayCount}} rami saltati",
+      "count_other": "{{displayCount}} rami saltati"
     }
   },
   "securityAgent": {

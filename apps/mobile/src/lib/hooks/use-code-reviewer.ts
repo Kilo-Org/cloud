@@ -683,12 +683,13 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
     // Pull each optional field off the patch individually (rather than
     // spreading `patch` first) so the personal tRPC option type can see the
     // already-narrowed numeric arrays — `ConfigPatch` permits string-id
-    // repository overrides (bitbucket is org-only by UI construction, but the
-    // shared type still allows them), and the personal PATCH schema only accepts
-    // numbers.
+    // repository overrides and branch exclusions (bitbucket is org-only by UI
+    // construction, but the shared type still allows them), and the personal
+    // PATCH schema only accepts numbers.
     const {
       selectedRepositoryIds: rawSelectedRepositoryIds,
       repositoryModelOverrides: rawRepositoryModelOverrides,
+      repositoryExcludedBaseBranches: rawRepositoryExcludedBaseBranches,
       // Council is org-only (the personal PATCH schema does not accept it), so
       // these two keys are pulled out here and forwarded on the org branch only.
       council: rawCouncil,
@@ -713,6 +714,14 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
               typeof override.repositoryId === 'number'
           )
         : undefined;
+    const narrowedRepositoryExcludedBaseBranches =
+      rawRepositoryExcludedBaseBranches !== undefined
+        ? rawRepositoryExcludedBaseBranches.filter(
+            (entry): entry is typeof entry & { repositoryId: number } =>
+              // oxlint-disable-next-line anti-slop/no-runtime-typeof -- distinguishing a number id from a string id in a mixed primitive union has no non-typeof narrowing
+              typeof entry.repositoryId === 'number'
+          )
+        : undefined;
     // GitLab webhook re-sync is gated server-side on `selectedRepositoryIds`
     // being present in the patch; we send `autoConfigureWebhooks: true` (mobile
     // has no toggle) to match the prior always-true save behavior when a repo
@@ -732,6 +741,9 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
           ...(narrowedRepositoryModelOverrides !== undefined
             ? { repositoryModelOverrides: narrowedRepositoryModelOverrides }
             : {}),
+          ...(narrowedRepositoryExcludedBaseBranches !== undefined
+            ? { repositoryExcludedBaseBranches: narrowedRepositoryExcludedBaseBranches }
+            : {}),
           ...gitlabAutoConfigure,
         })
       : await trpcClient.organizations.reviewAgent.patchReviewConfig.mutate({
@@ -743,6 +755,9 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
             : {}),
           ...(rawRepositoryModelOverrides !== undefined
             ? { repositoryModelOverrides: rawRepositoryModelOverrides }
+            : {}),
+          ...(rawRepositoryExcludedBaseBranches !== undefined
+            ? { repositoryExcludedBaseBranches: rawRepositoryExcludedBaseBranches }
             : {}),
           ...(rawCouncil !== undefined ? { council: rawCouncil } : {}),
           ...(rawCouncilEnabledRepositoryIds !== undefined

@@ -1647,6 +1647,28 @@
       "title": "Firiwwan sakatta'aa sirreeffaman fuuruu",
       "githubSubtitle": "Yeroo sakatta'aan booda jiru argamni Kilo duraa sirreeffameera jedhee mirkaneessu, firiin sakatta'aa sanaa fuurama. Kunis sakatta'a harkaa kan PR irratti maxxanfamu dabalata. Firiwwan deebii qaban, firiwwan barreessitoota biroo irraa dhufan, fi argamoota ragaa mirkaneeffame hin qabne banaa ta'anii hafu.",
       "gitlabSubtitle": "Yeroo sakatta'aan booda jiru argamni Kilo duraa sirreeffameera jedhee mirkaneessu, firiin sakatta'aa sanaa fuurama. Sakatta'awwan ofumaan raawwatan qofatu firiwwan fuuru; sakatta'aan harkaa isaan banaa dhiisa. Firiwwan deebii qaban, firiwwan barreessitoota biroo irraa dhufan, fi argamoota ragaa mirkaneeffame hin qabne banaa ta'anii hafu."
+    },
+    "skipBranches": {
+      "title": "Dameewwan darbi",
+      "description": "Qoraan Koodii dameewwan kana irraa kuusaa koodii kamiyyuu keessatti gaaffii pull ofumaan hin sakatta'u. Maqaa sirrii, gudina qubee isaa eegu fayyadami. Sakatta'awwan fi irra deebi'aan yaaluun harkaan ammas ni danda'ama.",
+      "checkWarning": "Daarbiin sakatta'awwan Kilo check hin uumu. Yoo check kana barbaachisaa ta'e, kun walitti makuu dhorkuu danda'a.",
+      "label": "Dameewwan madda",
+      "placeholder": "maqaa-damee",
+      "add": "Damee dabali",
+      "empty": "Hanga ammaatti dameewwan hin darbin",
+      "invalid": "Maqaa damee qubee 1-255 qabu, bakka duwwaa ykn qubee to'annoo hin qabne fayyadami.",
+      "globalLimit": "Kuusaawwan koodii hunda keessatti dameewwan hanga {{maximum}} darbuu dandeessa.",
+      "repositoryLimit": "Dameewwan darbi kuusaawwan koodii {{maximum}} adda ta'anitti fayyadamuu dandeessa.",
+      "repositoryBranchLimit": "Kuusaa koodii tokko tokkoon dameewwan hanga {{maximum}} darbuu dandeessa.",
+      "removeLabel": "{{branch}} irraa baasi",
+      "count": "{{displayCount}} dameewwan darban",
+      "repositorySectionDescription": "Kuusaawwan koodii adda ta'an keessatti dameewwan darbi. Isaan kun tarree darbuu abbaa qabeenyaa guutuu irratti dabalama.",
+      "repositoryOpenHint": "Dameewwan darbi kuusaa koodii kanaaf bana",
+      "repositoryClearLabel": "Dameewwan darbi {{repository}} irraa haqi",
+      "repositorySheetDescription": "Dameewwan darbi dabalataa tarree darbuu waliigalaa irratti dabalamu. Darbiin waliigalaa ammas kuusaa koodii kana irratti hojiirra oola.",
+      "repositoryEditorLabel": "Dameewwan darbi dabalataa",
+      "count_one": "{{displayCount}} damee darbame",
+      "count_other": "{{displayCount}} dameewwan darban"
     }
   },
   "securityAgent": {

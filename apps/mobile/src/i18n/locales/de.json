@@ -1085,6 +1085,28 @@
       "title": "Behobene Review-Threads auflösen",
       "githubSubtitle": "Wenn ein späteres Review bestätigt, dass ein früherer Kilo-Befund behoben wurde, wird dieser Review-Thread aufgelöst. Dies gilt auch für ein manuelles Review, das im Pull Request veröffentlicht wird. Threads mit Antworten, Threads von anderen Autoren und Befunde ohne eindeutige Belege bleiben offen.",
       "gitlabSubtitle": "Wenn ein späteres Review bestätigt, dass ein früherer Kilo-Befund behoben wurde, wird dieser Review-Thread aufgelöst. Nur automatische Reviews lösen Threads auf; ein manuelles Review lässt sie offen. Threads mit Antworten, Threads von anderen Autoren und Befunde ohne eindeutige Belege bleiben offen."
+    },
+    "skipBranches": {
+      "title": "Branches überspringen",
+      "description": "Code Reviewer prüft Pull Requests aus diesen Branches in keinem Repository automatisch. Verwende exakte Namen mit Beachtung der Groß-/Kleinschreibung. Du kannst Reviews und Wiederholungen weiterhin manuell starten.",
+      "checkWarning": "Übersprungene Reviews erstellen keinen Kilo-Check. Das kann das Zusammenführen blockieren, wenn der Check erforderlich ist.",
+      "label": "Quell-Branches",
+      "placeholder": "Branch-Name",
+      "add": "Branch hinzufügen",
+      "empty": "Noch keine Branches übersprungen",
+      "invalid": "Verwende einen Branch-Namen mit 1–255 Zeichen ohne Leerzeichen oder Steuerzeichen.",
+      "globalLimit": "Du kannst in allen Repositorys zusammen bis zu {{maximum}} Branches überspringen.",
+      "repositoryLimit": "Du kannst „Branches überspringen“ für bis zu {{maximum}} einzelne Repositorys verwenden.",
+      "repositoryBranchLimit": "Du kannst pro Repository bis zu {{maximum}} Branches überspringen.",
+      "removeLabel": "{{branch}} entfernen",
+      "count": "{{displayCount}} übersprungene Branches",
+      "repositorySectionDescription": "Branches in einzelnen Repositorys überspringen. Diese werden zur inhaberweiten Skip-Liste hinzugefügt.",
+      "repositoryOpenHint": "Öffnet „Branches überspringen“ für dieses Repository",
+      "repositoryClearLabel": "Übersprungene Branches für {{repository}} löschen",
+      "repositorySheetDescription": "Zusätzliche übersprungene Branches werden zur globalen Skip-Liste hinzugefügt. Globale Überspringungen gelten weiterhin für dieses Repository.",
+      "repositoryEditorLabel": "Zusätzliche übersprungene Branches",
+      "count_one": "{{displayCount}} übersprungener Branch",
+      "count_other": "{{displayCount}} übersprungene Branches"
     }
   },
   "securityAgent": {

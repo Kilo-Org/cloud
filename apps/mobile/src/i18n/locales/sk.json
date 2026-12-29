@@ -1707,6 +1707,30 @@
       "title": "Vyriešiť opravené vlákna kontroly",
       "githubSubtitle": "Keď neskoršia kontrola potvrdí, že skorší nález Kilo bol opravený, vyriešte to vlákno kontroly. Zahŕňa to aj manuálnu kontrolu, ktorá zverejní výsledky v pull requeste. Vlákna s odpoveďami, vlákna od iných autorov a nálezy bez jednoznačných dôkazov zostanú otvorené.",
       "gitlabSubtitle": "Keď neskoršia kontrola potvrdí, že skorší nález Kilo bol opravený, vyriešte to vlákno kontroly. Vlákna vyriešia iba automatické kontroly; manuálna kontrola ich nechá otvorené. Vlákna s odpoveďami, vlákna od iných autorov a nálezy bez jednoznačných dôkazov zostanú otvorené."
+    },
+    "skipBranches": {
+      "title": "Preskočiť vetvy",
+      "description": "Recenzent kódu automaticky nekontroluje pull requesty z týchto vetiev v žiadnom repozitári. Použite presné názvy s rozlíšením veľkosti písmen. Kontroly a opakovania môžete stále spustiť manuálne.",
+      "checkWarning": "Preskočené kontroly nevytvoria kontrolu Kilo. To môže zablokovať zlúčenie, ak je kontrola povinná.",
+      "label": "Zdrojové vetvy",
+      "placeholder": "nazov-vetvy",
+      "add": "Pridať vetvu",
+      "empty": "Zatiaľ nie sú preskočené žiadne vetvy",
+      "invalid": "Použite názov vetvy s 1 – 255 znakmi bez medzier alebo riadiacich znakov.",
+      "globalLimit": "Vo všetkých repozitároch môžete preskočiť až {{maximum}} vetiev.",
+      "repositoryLimit": "Preskakovanie vetiev môžete použiť až pre {{maximum}} jednotlivých repozitárov.",
+      "repositoryBranchLimit": "V každom repozitári môžete preskočiť až {{maximum}} vetiev.",
+      "removeLabel": "Odstrániť {{branch}}",
+      "count": "{{displayCount}} preskočených vetiev",
+      "repositorySectionDescription": "Preskočiť vetvy v jednotlivých repozitároch. Tieto sa pridajú k zoznamu preskočených vetiev pre celého vlastníka.",
+      "repositoryOpenHint": "Otvorí preskakovanie vetiev pre tento repozitár",
+      "repositoryClearLabel": "Vymazať preskočené vetvy pre {{repository}}",
+      "repositorySheetDescription": "Ďalšie preskočené vetvy sa pridajú k globálnemu zoznamu preskočených vetiev. Globálne preskočenia sa stále vzťahujú na tento repozitár.",
+      "repositoryEditorLabel": "Ďalšie vetvy na preskočenie",
+      "count_one": "{{displayCount}} preskočená vetva",
+      "count_few": "{{displayCount}} preskočené vetvy",
+      "count_many": "{{displayCount}} preskočenej vetvy",
+      "count_other": "{{displayCount}} preskočených vetiev"
     }
   },
   "securityAgent": {

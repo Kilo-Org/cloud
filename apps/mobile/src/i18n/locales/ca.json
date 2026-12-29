@@ -1677,6 +1677,29 @@
       "title": "Resol els fils de revisió corregits",
       "githubSubtitle": "Quan una revisió posterior confirma que una incidència anterior de Kilo s'ha corregit, resol aquell fil de revisió. Això inclou una revisió manual que es publica a la PR. Els fils amb respostes, els fils d'altres autors i les incidències sense proves concloents es mantenen oberts.",
       "gitlabSubtitle": "Quan una revisió posterior confirma que una incidència anterior de Kilo s'ha corregit, resol aquell fil de revisió. Només les revisions automàtiques resolen els fils; una revisió manual els deixa oberts. Els fils amb respostes, els fils d'altres autors i les incidències sense proves concloents es mantenen oberts."
+    },
+    "skipBranches": {
+      "title": "Omet branques",
+      "description": "El Revisor de codi no revisa automàticament les PR d'aquestes branques en cap repositori. Utilitza noms exactes i sensibles a majúscules i minúscules. Encara pots iniciar revisions i reintents manualment.",
+      "checkWarning": "Les revisions omeses no creen cap comprovació de Kilo. Això pot bloquejar la fusió si la comprovació és obligatòria.",
+      "label": "Branques d'origen",
+      "placeholder": "nom-de-branca",
+      "add": "Afegeix branca",
+      "empty": "Encara no s'omet cap branca",
+      "invalid": "Utilitza un nom de branca d'1-255 caràcters sense espais ni caràcters de control.",
+      "globalLimit": "Pots ometre fins a {{maximum}} branques a tots els repositoris.",
+      "repositoryLimit": "Pots utilitzar Omet branques per a fins a {{maximum}} repositoris individuals.",
+      "repositoryBranchLimit": "Pots ometre fins a {{maximum}} branques per repositori.",
+      "removeLabel": "Elimina {{branch}}",
+      "count": "{{displayCount}} branques omeses",
+      "repositorySectionDescription": "Omet branques en repositoris individuals. S'afegeixen a la llista d'omissions global del propietari.",
+      "repositoryOpenHint": "Obre Omet branques per a aquest repositori",
+      "repositoryClearLabel": "Esborra les branques omeses de {{repository}}",
+      "repositorySheetDescription": "Les branques omeses addicionals s'afegeixen a la llista global d'omissions. Les omissions globals encara s'apliquen a aquest repositori.",
+      "repositoryEditorLabel": "Branques omeses addicionals",
+      "count_one": "{{displayCount}} branca omesa",
+      "count_many": "{{displayCount}} branques omeses",
+      "count_other": "{{displayCount}} branques omeses"
     }
   },
   "securityAgent": {

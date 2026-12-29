@@ -1085,6 +1085,28 @@
       "title": "Düzeltilen inceleme dizilerini çöz",
       "githubSubtitle": "Sonraki bir inceleme, önceki bir Kilo bulgusunun düzeltildiğini doğruladığında o inceleme dizisini çöz. Buna PR'a yayımlanan manuel incelemeler de dahildir. Yanıt içeren diziler, diğer yazarlardan gelen diziler ve kesin kanıtı olmayan bulgular açık kalır.",
       "gitlabSubtitle": "Sonraki bir inceleme, önceki bir Kilo bulgusunun düzeltildiğini doğruladığında o inceleme dizisini çöz. Dizileri yalnızca otomatik incelemeler çözer; manuel bir inceleme bunları açık bırakır. Yanıt içeren diziler, diğer yazarlardan gelen diziler ve kesin kanıtı olmayan bulgular açık kalır."
+    },
+    "skipBranches": {
+      "title": "Dalları atla",
+      "description": "Code Reviewer, herhangi bir depoda bu dallardan gelen PR'ları otomatik olarak incelemez. Tam ve büyük/küçük harfe duyarlı adlar kullan. İncelemeleri ve yeniden denemeleri yine de el ile başlatabilirsin.",
+      "checkWarning": "Atlanan incelemeler bir Kilo kontrolü oluşturmaz. Kontrol gerekliyse bu, birleştirmeyi engelleyebilir.",
+      "label": "Kaynak dallar",
+      "placeholder": "dal-adı",
+      "add": "Dal ekle",
+      "empty": "Henüz atlanan dal yok",
+      "invalid": "Boşluk veya kontrol karakteri içermeyen 1-255 karakterlik bir dal adı kullan.",
+      "globalLimit": "Tüm depolar genelinde en fazla {{maximum}} dal atlayabilirsin.",
+      "repositoryLimit": "En fazla {{maximum}} ayrı depo için Dalları atla özelliğini kullanabilirsin.",
+      "repositoryBranchLimit": "Depo başına en fazla {{maximum}} dal atlayabilirsin.",
+      "removeLabel": "{{branch}} dalını kaldır",
+      "count": "{{displayCount}} atlanan dal",
+      "repositorySectionDescription": "Tek tek depolarda dalları atla. Bunlar, sahip genelindeki atlama listesine eklenir.",
+      "repositoryOpenHint": "Bu depo için Dalları atla bölümünü açar",
+      "repositoryClearLabel": "{{repository}} için atlanan dalları temizle",
+      "repositorySheetDescription": "Ek atlanan dallar genel atlama listesine eklenir. Genel atlamalar bu depo için de geçerli olmaya devam eder.",
+      "repositoryEditorLabel": "Ek atlanan dallar",
+      "count_one": "{{displayCount}} atlanan dal",
+      "count_other": "{{displayCount}} atlanan dal"
     }
   },
   "securityAgent": {

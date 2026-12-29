@@ -1691,6 +1691,28 @@
       "resetLabel": "Reset model for {{repository}}",
       "changeHint": "Opens the model picker"
     },
+    "skipBranches": {
+      "title": "Skip branches",
+      "description": "Code Reviewer does not automatically review pull requests from these branches in any repository. Use exact, case-sensitive names. You can still start reviews and retries manually.",
+      "checkWarning": "Skipped reviews do not create a Kilo check. This can block merging if the check is required.",
+      "label": "Source branches",
+      "placeholder": "branch-name",
+      "add": "Add branch",
+      "empty": "No branches skipped yet",
+      "invalid": "Use a branch name of 1-255 characters with no spaces or control characters.",
+      "globalLimit": "You can skip up to {{maximum}} branches across all repositories.",
+      "repositoryLimit": "You can use Skip branches for up to {{maximum}} individual repositories.",
+      "repositoryBranchLimit": "You can skip up to {{maximum}} branches per repository.",
+      "removeLabel": "Remove {{branch}}",
+      "count_one": "{{displayCount}} skipped branch",
+      "count": "{{displayCount}} skipped branches",
+      "count_other": "{{displayCount}} skipped branches",
+      "repositorySectionDescription": "Skip branches in individual repositories. These add to the owner-wide skip list.",
+      "repositoryOpenHint": "Opens skip branches for this repository",
+      "repositoryClearLabel": "Clear skip branches for {{repository}}",
+      "repositorySheetDescription": "Additional skip branches add to the global skip list. Global skips still apply to this repository.",
+      "repositoryEditorLabel": "Additional skip branches"
+    },
     "analytics": {
       "title": "Analytics",
       "trackedReviews": "Reviews tracked",

@@ -1647,6 +1647,28 @@
       "title": "Tatua nyuzi za ukaguzi zilizorekebishwa",
       "githubSubtitle": "Wakati ukaguzi wa baadaye unathibitisha kuwa tatizo la awali la Kilo limerekebishwa, tatua uzi huo wa ukaguzi. Hii inajumuisha ukaguzi wa mkono unaochapisha kwenye ombi la kuvuta. Nyuzi zenye majibu, nyuzi kutoka kwa waandishi wengine, na matatizo yasiyo na ushahidi wa uhakika hubaki wazi.",
       "gitlabSubtitle": "Wakati ukaguzi wa baadaye unathibitisha kuwa tatizo la awali la Kilo limerekebishwa, tatua uzi huo wa ukaguzi. Ukaguzi wa kiotomatiki pekee hutatua nyuzi; ukaguzi wa mkono huacha nyuzi wazi. Nyuzi zenye majibu, nyuzi kutoka kwa waandishi wengine, na matatizo yasiyo na ushahidi wa uhakika hubaki wazi."
+    },
+    "skipBranches": {
+      "title": "Ruka matawi",
+      "description": "Mkaguzi wa Msimbo hakagui kiotomatiki maombi ya kuvuta kutoka kwa matawi haya katika hazina yoyote. Tumia majina kamili, yanayotofautisha herufi kubwa na ndogo. Bado unaweza kuanzisha ukaguzi na kujaribu tena mwenyewe.",
+      "checkWarning": "Ukaguzi uliorukwa hauzalishi ukaguzi wa Kilo. Hii inaweza kuzuia kuunganisha ikiwa ukaguzi unahitajika.",
+      "label": "Matawi chanzo",
+      "placeholder": "jina-la-tawi",
+      "add": "Ongeza tawi",
+      "empty": "Hakuna matawi yaliyorukwa bado",
+      "invalid": "Tumia jina la tawi lenye herufi 1-255 bila nafasi au herufi za udhibiti.",
+      "globalLimit": "Unaweza kuruka hadi matawi {{maximum}} katika hazina zote.",
+      "repositoryLimit": "Unaweza kutumia Ruka matawi kwa hadi hazina {{maximum}} binafsi.",
+      "repositoryBranchLimit": "Unaweza kuruka hadi matawi {{maximum}} kwa kila hazina.",
+      "removeLabel": "Ondoa {{branch}}",
+      "count": "{{displayCount}} matawi yaliyorukwa",
+      "repositorySectionDescription": "Ruka matawi katika hazina moja moja. Haya yanaongeza kwenye orodha ya kuruka ya mmiliki kote.",
+      "repositoryOpenHint": "Hufungua Ruka matawi kwa hazina hii",
+      "repositoryClearLabel": "Futa Ruka matawi kwa {{repository}}",
+      "repositorySheetDescription": "Matawi ya ziada ya kuruka yanaongeza kwenye orodha ya kuruka ya jumla. Kuruka kwa jumla bado kunatumika kwa hazina hii.",
+      "repositoryEditorLabel": "Matawi ya ziada ya kuruka",
+      "count_one": "{{displayCount}} tawi lililorukwa",
+      "count_other": "{{displayCount}} matawi yaliyorukwa"
     }
   },
   "securityAgent": {

@@ -1647,6 +1647,28 @@
       "title": "Lutasin ang mga naayos na thread ng pagsusuri",
       "githubSubtitle": "Kapag kinumpirma ng susunod na pagsusuri na naayos na ang naunang natukoy na isyu ng Kilo, lutasin ang thread ng pagsusuring iyon. Kasama rito ang manu-manong pagsusuri na inilalathala sa pull request. Mananatiling bukas ang mga thread na may mga tugon, mga thread mula sa iba pang may-akda, at mga natukoy na isyu na walang tiyak na ebidensya.",
       "gitlabSubtitle": "Kapag kinumpirma ng susunod na pagsusuri na naayos na ang naunang natukoy na isyu ng Kilo, lutasin ang thread ng pagsusuring iyon. Tanging awtomatikong pagsusuri ang naglulutas ng mga thread; hinahayaan ng manu-manong pagsusuri na manatiling bukas ang mga ito. Mananatiling bukas ang mga thread na may mga tugon, mga thread mula sa iba pang may-akda, at mga natukoy na isyu na walang tiyak na ebidensya."
+    },
+    "skipBranches": {
+      "title": "Laktawan ang mga branch",
+      "description": "Hindi awtomatikong sinusuri ng Tagasuri ng code ang mga pull request mula sa mga branch na ito sa anumang repository. Gumamit ng eksaktong mga pangalan, na case-sensitive. Maaari ka pa ring magsimula ng mga pagsusuri at muling pagsubok nang manu-mano.",
+      "checkWarning": "Ang mga pagsusuring nilaktawan ay hindi gumagawa ng Kilo check. Maaari nitong harangan ang pag-merge kung kinakailangan ang check.",
+      "label": "Mga source branch",
+      "placeholder": "pangalan-ng-branch",
+      "add": "Magdagdag ng branch",
+      "empty": "Wala pang nilaktawang branch",
+      "invalid": "Gumamit ng pangalan ng branch na 1-255 character ang haba, walang espasyo o control character.",
+      "globalLimit": "Maaari kang maglaktaw ng hanggang {{maximum}} branch sa lahat ng repository.",
+      "repositoryLimit": "Maaari mong gamitin ang Laktawan ang mga branch para sa hanggang {{maximum}} indibidwal na repository.",
+      "repositoryBranchLimit": "Maaari kang maglaktaw ng hanggang {{maximum}} branch bawat repository.",
+      "removeLabel": "Alisin ang {{branch}}",
+      "count": "{{displayCount}} nilaktawang branch",
+      "repositorySectionDescription": "Maglaktaw ng mga branch sa indibidwal na repository. Idadagdag ang mga ito sa listahan ng naka-skip ng buong owner.",
+      "repositoryOpenHint": "Binubuksan ang paglaktaw ng mga branch para sa repository na ito",
+      "repositoryClearLabel": "I-clear ang paglaktaw ng mga branch para sa {{repository}}",
+      "repositorySheetDescription": "Ang mga karagdagang nilaktawang branch ay idadagdag sa global na listahan ng naka-skip. Nalalapat pa rin ang mga global na skip sa repository na ito.",
+      "repositoryEditorLabel": "Mga karagdagang nilaktawang branch",
+      "count_one": "{{displayCount}} nilaktawang branch",
+      "count_other": "{{displayCount}} nilaktawang branch"
     }
   },
   "securityAgent": {

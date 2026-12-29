@@ -1647,6 +1647,28 @@
       "title": "Xalli dunaha dib-u-eegista ee la hagaajiyay",
       "githubSubtitle": "Marka dib-u-eegis dambe uu xaqiijiyo in natiijo Kilo hore la hagaajiyay, xalli dunta dib-u-eegistaas. Tan waxaa ku jira dib-u-eegis gacan ah oo lagu daabaco codsiga isku-daridda. Dunaha leh jawaabo, dunaha ka yimid qorayaal kale, iyo natiijooyin aan caddayn la hubin lahayn way sii furan yihiin.",
       "gitlabSubtitle": "Marka dib-u-eegis dambe uu xaqiijiyo in natiijo Kilo hore la hagaajiyay, xalli dunta dib-u-eegistaas. Kaliya dib-u-eegisyo otomaatig ah ayaa xalliya dunaha; dib-u-eegis gacan ah ayaa iyaga furan ka dhigta. Dunaha leh jawaabo, dunaha ka yimid qorayaal kale, iyo natiijooyin aan caddayn la hubin lahayn way sii furan yihiin."
+    },
+    "skipBranches": {
+      "title": "Ka bood laamaha",
+      "description": "Dib-u-eegaha koodhku si otomaatig ah ugama dib-u-eego codsiyada PR ee ka imanaya laamahan kayd kasta. Isticmaal magacyo sax ah oo xarfaha waaweyn iyo yaryar lagu kala sooco. Weli waxaad si gacanta ah u bilaabi kartaa dib-u-eegisyo iyo isku-dayo.",
+      "checkWarning": "Dib-u-eegisyada la booday ma abuuraan hubin Kilo. Tani waxay xannibi kartaa isku-daridda haddii hubinta loo baahan yahay.",
+      "label": "Laamaha isha",
+      "placeholder": "magaca-laanta",
+      "add": "Ku dar laan",
+      "empty": "Weli laamo lama boodin",
+      "invalid": "Isticmaal magac laan oo ka kooban 1-255 xaraf oo aan lahayn meel bannaan ama xarfo kontorol ah.",
+      "globalLimit": "Waxaad ka boodi kartaa ilaa {{maximum}} laamo dhammaan kaydadka.",
+      "repositoryLimit": "Waxaad isticmaali kartaa Ka bood laamaha ilaa {{maximum}} kayd oo gaar ah.",
+      "repositoryBranchLimit": "Waxaad ka boodi kartaa ilaa {{maximum}} laamo kayd kasta.",
+      "removeLabel": "Ka saar {{branch}}",
+      "count": "{{displayCount}} laamo oo la booday",
+      "repositorySectionDescription": "Ka bood laamaha kaydadka gaarka ah. Kuwaani waxay ku darsamaan liiska boodista ee milkiilaha oo dhan.",
+      "repositoryOpenHint": "Waxay furaysaa ka bood laamaha kaydkan",
+      "repositoryClearLabel": "Nadiifi laamaha la booday ee {{repository}}",
+      "repositorySheetDescription": "Laamo dheeraad ah oo la boodo waxay ku darsamaan liiska boodista ee guud. Boodista guud wali way khuseysaa kaydkan.",
+      "repositoryEditorLabel": "Laamo dheeraad ah oo la boodo",
+      "count_one": "{{displayCount}} laan oo la booday",
+      "count_other": "{{displayCount}} laamo oo la booday"
     }
   },
   "securityAgent": {

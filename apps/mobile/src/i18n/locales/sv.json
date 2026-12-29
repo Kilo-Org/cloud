@@ -1647,6 +1647,28 @@
       "title": "Markera åtgärdade granskningstrådar som lösta",
       "githubSubtitle": "När en senare granskning bekräftar att ett tidigare fynd från Kilo har åtgärdats markerar du granskningstråden som löst. Detta gäller även en manuell granskning som publiceras till pull requesten. Trådar med svar, trådar från andra författare och fynd utan säker bevisning förblir öppna.",
       "gitlabSubtitle": "När en senare granskning bekräftar att ett tidigare fynd från Kilo har åtgärdats markerar du granskningstråden som löst. Endast automatiska granskningar markerar trådar som lösta; en manuell granskning lämnar dem öppna. Trådar med svar, trådar från andra författare och fynd utan säker bevisning förblir öppna."
+    },
+    "skipBranches": {
+      "title": "Hoppa över grenar",
+      "description": "Code Reviewer granskar inte automatiskt pull requests från dessa grenar i något kodarkiv. Använd exakta, skiftlägeskänsliga namn. Du kan fortfarande starta granskningar och försök manuellt.",
+      "checkWarning": "Överhoppade granskningar skapar ingen Kilo-kontroll. Detta kan blockera sammanfogning om kontrollen krävs.",
+      "label": "Källgrenar",
+      "placeholder": "grennamn",
+      "add": "Lägg till gren",
+      "empty": "Inga grenar har hoppats över än",
+      "invalid": "Använd ett grennamn med 1-255 tecken utan blanksteg eller styrtecken.",
+      "globalLimit": "Du kan hoppa över upp till {{maximum}} grenar i alla kodarkiv.",
+      "repositoryLimit": "Du kan använda Hoppa över grenar för upp till {{maximum}} enskilda kodarkiv.",
+      "repositoryBranchLimit": "Du kan hoppa över upp till {{maximum}} grenar per kodarkiv.",
+      "removeLabel": "Ta bort {{branch}}",
+      "count": "{{displayCount}} överhoppade grenar",
+      "repositorySectionDescription": "Hoppa över grenar i enskilda kodarkiv. Dessa läggs till i ägarens övergripande hopplista.",
+      "repositoryOpenHint": "Öppnar Hoppa över grenar för det här kodarkivet",
+      "repositoryClearLabel": "Rensa överhoppade grenar för {{repository}}",
+      "repositorySheetDescription": "Ytterligare överhoppade grenar läggs till i den globala hopplistan. Globala överhoppningar gäller fortfarande för det här kodarkivet.",
+      "repositoryEditorLabel": "Ytterligare överhoppade grenar",
+      "count_one": "{{displayCount}} överhoppad gren",
+      "count_other": "{{displayCount}} överhoppade grenar"
     }
   },
   "securityAgent": {

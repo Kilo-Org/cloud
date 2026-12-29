@@ -1677,6 +1677,29 @@
       "title": "Reši ispravljene niti pregleda",
       "githubSubtitle": "Kada kasniji pregled potvrdi da je raniji Kilo nalaz ispravljen, reši tu nit pregleda. To uključuje ručni pregled koji objavljuje na PR. Niti sa odgovorima, niti drugih autora, kao i nalazi bez sigurnih dokaza ostaju otvoreni.",
       "gitlabSubtitle": "Kada kasniji pregled potvrdi da je raniji Kilo nalaz ispravljen, reši tu nit pregleda. Samo automatski pregledi rešavaju niti; ručni pregled ih ostavlja otvorenim. Niti sa odgovorima, niti drugih autora, kao i nalazi bez sigurnih dokaza ostaju otvoreni."
+    },
+    "skipBranches": {
+      "title": "Preskoči grane",
+      "description": "Pregledač koda ne pregleda automatski PR-ove sa ovih grana ni u jednom repozitorijumu. Koristi tačna imena uz razlikovanje velikih i malih slova. I dalje možeš ručno da pokreneš preglede i ponovne pokušaje.",
+      "checkWarning": "Preskočeni pregledi ne kreiraju Kilo proveru. To može da blokira spajanje ako je provera obavezna.",
+      "label": "Izvorne grane",
+      "placeholder": "naziv-grane",
+      "add": "Dodaj granu",
+      "empty": "Još nema preskočenih grana",
+      "invalid": "Koristi naziv grane dužine 1-255 znakova bez razmaka ili kontrolnih znakova.",
+      "globalLimit": "Možeš da preskočiš najviše {{maximum}} grana u svim repozitorijumima.",
+      "repositoryLimit": "Funkciju Preskoči grane možeš da koristiš za najviše {{maximum}} pojedinačnih repozitorijuma.",
+      "repositoryBranchLimit": "Možeš da preskočiš najviše {{maximum}} grana po repozitorijumu.",
+      "removeLabel": "Ukloni {{branch}}",
+      "count": "{{displayCount}} preskočenih grana",
+      "repositorySectionDescription": "Preskoči grane u pojedinačnim repozitorijumima. One se dodaju na listu preskakanja na nivou vlasnika.",
+      "repositoryOpenHint": "Otvara funkciju Preskoči grane za ovaj repozitorijum",
+      "repositoryClearLabel": "Očisti listu preskočenih grana za {{repository}}",
+      "repositorySheetDescription": "Dodatne grane za preskakanje dodaju se na globalnu listu preskakanja. Globalna preskakanja i dalje važe za ovaj repozitorijum.",
+      "repositoryEditorLabel": "Dodatne grane za preskakanje",
+      "count_one": "{{displayCount}} preskočena grana",
+      "count_few": "{{displayCount}} preskočene grane",
+      "count_other": "{{displayCount}} preskočenih grana"
     }
   },
   "securityAgent": {

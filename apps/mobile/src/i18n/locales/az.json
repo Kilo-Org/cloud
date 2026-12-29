@@ -1647,6 +1647,28 @@
       "title": "Düzəldilmiş yoxlama müzakirələrini həll et",
       "githubSubtitle": "Sonrakı yoxlama əvvəlki Kilo tapıntısının düzəldildiyini təsdiqlədikdə, həmin yoxlama müzakirəsini həll et. Buraya PR-ə dərc edən əl ilə yoxlama da daxildir. Cavabları olan müzakirələr, digər müəlliflərin müzakirələri və dəqiq sübutu olmayan tapıntılar açıq qalır.",
       "gitlabSubtitle": "Sonrakı yoxlama əvvəlki Kilo tapıntısının düzəldildiyini təsdiqlədikdə, həmin yoxlama müzakirəsini həll et. Yalnız avtomatik yoxlamalar müzakirələri həll edir; əl ilə yoxlama onları açıq saxlayır. Cavabları olan müzakirələr, digər müəlliflərin müzakirələri və dəqiq sübutu olmayan tapıntılar açıq qalır."
+    },
+    "skipBranches": {
+      "title": "Budaqları atla",
+      "description": "Kod yoxlayıcısı heç bir repozitoriyada bu budaqlardan gələn pull request-ləri avtomatik yoxlamır. Dəqiq, hərf böyüklüyünə həssas adlardan istifadə et. Yoxlamaları və təkrar cəhdləri hələ də əl ilə başlada bilərsən.",
+      "checkWarning": "Atlanmış yoxlamalar Kilo yoxlaması yaratmır. Əgər yoxlama tələb olunursa, bu, birləşdirməni bloklaya bilər.",
+      "label": "Mənbə budaqları",
+      "placeholder": "budaq-adı",
+      "add": "Budaq əlavə et",
+      "empty": "Hələ heç bir budaq atlanmayıb",
+      "invalid": "1-255 simvoldan ibarət, boşluq və idarəetmə simvolları olmayan budaq adından istifadə et.",
+      "globalLimit": "Bütün repozitoriyalar üzrə ən çox {{maximum}} budaq ata bilərsən.",
+      "repositoryLimit": "Budaqları atla funksiyasından ən çox {{maximum}} fərdi repozitoriya üçün istifadə edə bilərsən.",
+      "repositoryBranchLimit": "Hər repozitoriyada ən çox {{maximum}} budaq ata bilərsən.",
+      "removeLabel": "{{branch}} budağını sil",
+      "count": "{{displayCount}} atlanmış budaq",
+      "repositorySectionDescription": "Fərdi repozitoriyalarda budaqları atla. Bunlar sahib üzrə ümumi atlama siyahısına əlavə edilir.",
+      "repositoryOpenHint": "Bu repozitoriya üçün budaqları atlama ayarlarını açır",
+      "repositoryClearLabel": "{{repository}} üçün atlanan budaqları təmizlə",
+      "repositorySheetDescription": "Əlavə atlanan budaqlar qlobal atlama siyahısına əlavə olunur. Qlobal atlamalar bu repozitoriyaya yenə də tətbiq olunur.",
+      "repositoryEditorLabel": "Əlavə atlanan budaqlar",
+      "count_one": "{{displayCount}} atlanmış budaq",
+      "count_other": "{{displayCount}} atlanmış budaq"
     }
   },
   "securityAgent": {

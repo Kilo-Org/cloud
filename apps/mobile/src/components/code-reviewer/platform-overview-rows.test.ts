@@ -15,6 +15,7 @@ import { i18n } from '@/i18n';
 // The pure project cannot parse the icon chain (react-native's Flow
 // `import typeof` syntax), and the icons are irrelevant to row building.
 vi.mock('@/components/ui/icons', () => ({
+  Ban: 'Ban',
   Brain: 'Brain',
   FileSliders: 'FileSliders',
   FolderGit2: 'FolderGit2',
@@ -279,5 +280,36 @@ describe('buildOverviewRows repositories row count', () => {
         copy(catalog.plural, 2, catalog.language)
       );
     }
+  });
+});
+
+describe('buildOverviewRows skip branches row', () => {
+  function skipBranchesSubtitle(config: ReviewConfigData): string {
+    const row = buildOverviewRows({
+      data: config,
+      capabilities,
+      models: [],
+      modelsLoading: false,
+      onOpenModelPicker: () => undefined,
+    }).find(candidate => candidate.field === 'skip-branches');
+    if (!row) {
+      throw new Error('skip-branches row not found');
+    }
+    return row.subtitle;
+  }
+
+  it('shows Not set when no branches are excluded', () => {
+    expect(skipBranchesSubtitle(makeConfig({ excludedBaseBranches: [] }))).toBe(
+      i18n.t('codeReviewer.overview.notSet')
+    );
+  });
+
+  it('shows the pluralized excluded branch count', () => {
+    expect(skipBranchesSubtitle(makeConfig({ excludedBaseBranches: ['develop'] }))).toBe(
+      '1 skipped branch'
+    );
+    expect(skipBranchesSubtitle(makeConfig({ excludedBaseBranches: ['develop', 'release'] }))).toBe(
+      '2 skipped branches'
+    );
   });
 });

@@ -1089,6 +1089,29 @@
       "title": "Resolver hilos de revisión corregidos",
       "githubSubtitle": "Cuando una revisión posterior confirma que un hallazgo anterior de Kilo se ha corregido, resuelve ese hilo de revisión. Esto incluye una revisión manual que se publica en el PR. Los hilos con respuestas, los hilos de otros autores y los hallazgos sin pruebas concluyentes permanecen abiertos.",
       "gitlabSubtitle": "Cuando una revisión posterior confirma que un hallazgo anterior de Kilo se ha corregido, resuelve ese hilo de revisión. Solo las revisiones automáticas resuelven hilos; una revisión manual los deja abiertos. Los hilos con respuestas, los hilos de otros autores y los hallazgos sin pruebas concluyentes permanecen abiertos."
+    },
+    "skipBranches": {
+      "title": "Omitir ramas",
+      "description": "El revisor de código no revisa automáticamente las solicitudes de extracción de estas ramas en ningún repositorio. Usa nombres exactos, distinguiendo mayúsculas y minúsculas. Aún puedes iniciar revisiones y reintentos manualmente.",
+      "checkWarning": "Las revisiones omitidas no crean una comprobación de Kilo. Esto puede bloquear la fusión si la comprobación es obligatoria.",
+      "label": "Ramas de origen",
+      "placeholder": "nombre-rama",
+      "add": "Añadir rama",
+      "empty": "Aún no hay ramas omitidas",
+      "invalid": "Usa un nombre de rama de 1 a 255 caracteres sin espacios ni caracteres de control.",
+      "globalLimit": "Puedes omitir hasta {{maximum}} ramas en todos los repositorios.",
+      "repositoryLimit": "Puedes usar Omitir ramas en hasta {{maximum}} repositorios individuales.",
+      "repositoryBranchLimit": "Puedes omitir hasta {{maximum}} ramas por repositorio.",
+      "removeLabel": "Quitar {{branch}}",
+      "count": "{{displayCount}} ramas omitidas",
+      "repositorySectionDescription": "Omitir ramas en repositorios individuales. Se añaden a la lista de omisión de todo el propietario.",
+      "repositoryOpenHint": "Abre Omitir ramas para este repositorio",
+      "repositoryClearLabel": "Borrar las ramas omitidas de {{repository}}",
+      "repositorySheetDescription": "Las ramas omitidas adicionales se añaden a la lista global de omisión. Las omisiones globales siguen aplicándose a este repositorio.",
+      "repositoryEditorLabel": "Ramas omitidas adicionales",
+      "count_one": "{{displayCount}} rama omitida",
+      "count_many": "{{displayCount}} ramas omitidas",
+      "count_other": "{{displayCount}} ramas omitidas"
     }
   },
   "securityAgent": {

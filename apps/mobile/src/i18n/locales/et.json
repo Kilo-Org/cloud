@@ -1647,6 +1647,28 @@
       "title": "Lahenda parandatud ülevaatuse lõimed",
       "githubSubtitle": "Kui hilisem ülevaatus kinnitab, et varasem Kilo leid on parandatud, lahenda see ülevaatuse lõim. See hõlmab ka käsitsi tehtud ülevaatust, mis avaldatakse PR-i juurde. Vastustega lõimed, teiste autorite lõimed ja leiud, mille kohta puuduvad kindlad tõendid, jäävad avatuks.",
       "gitlabSubtitle": "Kui hilisem ülevaatus kinnitab, et varasem Kilo leid on parandatud, lahenda see ülevaatuse lõim. Lõimi lahendavad ainult automaatsed ülevaatused; käsitsi tehtud ülevaatus jätab need avatuks. Vastustega lõimed, teiste autorite lõimed ja leiud, mille kohta puuduvad kindlad tõendid, jäävad avatuks."
+    },
+    "skipBranches": {
+      "title": "Vahelejäetavad harud",
+      "description": "Koodiülevaataja ei vaata üheski hoidlas nendest harudest PR-e automaatselt üle. Kasuta täpseid, tõstutundlikke nimesid. Ülevaatusi ja uuesti proovimisi saad siiski käsitsi käivitada.",
+      "checkWarning": "Vahelejäetud ülevaatused ei loo Kilo kontrolli. See võib blokeerida ühendamise, kui kontroll on nõutav.",
+      "label": "Lähteharud",
+      "placeholder": "haru-nimi",
+      "add": "Lisa haru",
+      "empty": "Veel pole ühtegi haru vahele jäetud",
+      "invalid": "Kasuta haru nime pikkusega 1–255 tähemärki, ilma tühikute ja juhtimismärkideta.",
+      "globalLimit": "Kõigis hoidlates saad vahele jätta kuni {{maximum}} haru.",
+      "repositoryLimit": "Saad harude vahelejätmise seadistada kuni {{maximum}} üksikus hoidlas.",
+      "repositoryBranchLimit": "Ühe hoidla kohta saad vahele jätta kuni {{maximum}} haru.",
+      "removeLabel": "Eemalda {{branch}}",
+      "count": "{{displayCount}} vahelejäetud haru",
+      "repositorySectionDescription": "Jäta harud vahele üksikutes hoidlates. Need lisanduvad omanikupõhisele vahelejätmise loendile.",
+      "repositoryOpenHint": "Avab selle hoidla harude vahelejätmise",
+      "repositoryClearLabel": "Tühjenda hoidla {{repository}} harude vahelejätmine",
+      "repositorySheetDescription": "Täiendavad vahelejäetavad harud lisanduvad üldisesse vahelejätmise loendisse. Üldised vahelejätmised kehtivad endiselt ka sellele hoidlale.",
+      "repositoryEditorLabel": "Täiendavad vahelejäetavad harud",
+      "count_one": "{{displayCount}} vahelejäetud haru",
+      "count_other": "{{displayCount}} vahelejäetud haru"
     }
   },
   "securityAgent": {

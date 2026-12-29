@@ -1055,6 +1055,29 @@
       "title": "Résoudre les fils de discussion de revue corrigés",
       "githubSubtitle": "Lorsqu'une revue ultérieure confirme qu'un signalement antérieur de Kilo est corrigé, résolvez ce fil de discussion de revue. Cela inclut une revue manuelle qui publie sur la PR. Les fils de discussion avec des réponses, ceux d'autres auteurs et les signalements sans preuve certaine restent ouverts.",
       "gitlabSubtitle": "Lorsqu'une revue ultérieure confirme qu'un signalement antérieur de Kilo est corrigé, résolvez ce fil de discussion de revue. Seules les revues automatiques résolvent les fils de discussion ; une revue manuelle les laisse ouverts. Les fils de discussion avec des réponses, ceux d'autres auteurs et les signalements sans preuve certaine restent ouverts."
+    },
+    "skipBranches": {
+      "title": "Ignorer des branches",
+      "description": "Le réviseur de code ne révise pas automatiquement les pull requests provenant de ces branches, dans aucun dépôt. Utilisez des noms exacts, sensibles à la casse. Vous pouvez toujours lancer manuellement les revues et les nouvelles tentatives.",
+      "checkWarning": "Les revues ignorées ne créent pas de contrôle Kilo. Cela peut bloquer la fusion si le contrôle est requis.",
+      "label": "Branches sources",
+      "placeholder": "nom-de-branche",
+      "add": "Ajouter une branche",
+      "empty": "Aucune branche ignorée pour l'instant",
+      "invalid": "Utilisez un nom de branche de 1 à 255 caractères, sans espaces ni caractères de contrôle.",
+      "globalLimit": "Vous pouvez ignorer jusqu'à {{maximum}} branches dans tous les dépôts.",
+      "repositoryLimit": "Vous pouvez utiliser l'option Ignorer des branches pour un maximum de {{maximum}} dépôts individuels.",
+      "repositoryBranchLimit": "Vous pouvez ignorer jusqu'à {{maximum}} branches par dépôt.",
+      "removeLabel": "Supprimer {{branch}}",
+      "count": "{{displayCount}} branches ignorées",
+      "repositorySectionDescription": "Ignorez des branches dans des dépôts individuels. Elles s'ajoutent à la liste des branches ignorées à l'échelle du propriétaire.",
+      "repositoryOpenHint": "Ouvre Ignorer des branches pour ce dépôt",
+      "repositoryClearLabel": "Effacer les branches ignorées pour {{repository}}",
+      "repositorySheetDescription": "Les branches ignorées supplémentaires s'ajoutent à la liste globale des branches ignorées. Les exclusions globales s'appliquent toujours à ce dépôt.",
+      "repositoryEditorLabel": "Branches ignorées supplémentaires",
+      "count_one": "{{displayCount}} branche ignorée",
+      "count_many": "{{displayCount}} branches ignorées",
+      "count_other": "{{displayCount}} branches ignorées"
     }
   },
   "securityAgent": {

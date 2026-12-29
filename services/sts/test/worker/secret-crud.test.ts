@@ -1,6 +1,7 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import type * as StsContractsModule from '@kilocode/sts-contracts';
 import {
+  OCSF_API_ACTIVITY,
   SECRET_CRUD_EXECUTE_WRITE_ACTION,
   SECRET_CRUD_PATHS,
   SecretFolderSchema,
@@ -84,7 +85,9 @@ import {
   bundleAuditStreamPrefix,
   bundleDeliveredEvent,
   bundleDeliveredSource,
+  secretCrudEvent,
   stsSource,
+  type SecretCrudAuditAction,
 } from '../../src/audit/events';
 import { projectBundleDeliveredKeys } from '../../src/audit/log';
 import {
@@ -6539,17 +6542,45 @@ describe('secret-crud serve flow', () => {
     { action: 'executed', outcome: 'success' },
     { action: 'denied', outcome: 'denied', actorKind: 'system' },
     { action: 'denied', outcome: 'success' },
+    { action: 'toString', outcome: 'denied' },
+    { action: '__proto__', outcome: 'denied' },
   ] as const)('review regression: Worker audit rejects $action/$outcome', async record => {
     const stub = getSecretCrudStub(env, config);
     await runInDurableObject(stub, async instance => {
       await expect(
         instance.recordAudit({
           ...record,
+          action: record.action as unknown as SecretCrudAuditAction,
           actorSub: 'requester-serve',
           targetEnvironment: 'production',
         })
       ).rejects.toThrow('invalid Worker secret-crud audit record');
     });
+  });
+
+  it('classifies secret-CRUD OCSF activity from canonical metadata and operation precedence', () => {
+    const activityFor = (action: SecretCrudAuditAction, operation?: string) =>
+      secretCrudEvent('production', {
+        action,
+        actorSub: 'requester-serve',
+        outcome: 'success',
+        operation,
+        targetEnvironment: 'production',
+      }).data.activityId;
+    expect(activityFor('dev_read', 'delete')).toBe(OCSF_API_ACTIVITY.read);
+    expect(activityFor('metadata_listed', 'update')).toBe(OCSF_API_ACTIVITY.read);
+    expect(activityFor('dev_delete', 'create')).toBe(OCSF_API_ACTIVITY.delete);
+    expect(activityFor('dev_delete_failed', 'update')).toBe(OCSF_API_ACTIVITY.delete);
+    expect(activityFor('request_created')).toBe(OCSF_API_ACTIVITY.create);
+    expect(activityFor('request_created', 'delete')).toBe(OCSF_API_ACTIVITY.delete);
+    expect(activityFor('request_created', 'update')).toBe(OCSF_API_ACTIVITY.create);
+    expect(activityFor('dev_write')).toBe(OCSF_API_ACTIVITY.update);
+    expect(activityFor('dev_write_attempted', 'delete')).toBe(OCSF_API_ACTIVITY.delete);
+    expect(activityFor('dev_write_attempted', 'create')).toBe(OCSF_API_ACTIVITY.create);
+    expect(activityFor('approved')).toBe(OCSF_API_ACTIVITY.other);
+    expect(activityFor('approved', 'delete')).toBe(OCSF_API_ACTIVITY.delete);
+    expect(activityFor('denied', 'create')).toBe(OCSF_API_ACTIVITY.create);
+    expect(activityFor('denied', 'update')).toBe(OCSF_API_ACTIVITY.update);
   });
 
   it('stale config: a request list from a pre-update Worker cannot return success', async () => {

@@ -1,4 +1,6 @@
 import {
+  CODING_PLAN_OPERATIONS_QUERY_KEYS,
+  CODING_PLAN_MUTATION_REFRESH_TARGETS,
   canSubmitExtensionDays,
   canSubmitReduceCount,
   getCancelSubscriptionDialogCopy,
@@ -23,6 +25,35 @@ const CATALOG = [
   { providerId: 'minimax', providerName: 'MiniMax' },
   { providerId: 'byteplus-coding', providerName: 'BytePlus' },
 ];
+
+describe('CODING_PLAN_MUTATION_REFRESH_TARGETS', () => {
+  it('maps each admin mutation to exactly the queries it can affect', () => {
+    expect(CODING_PLAN_MUTATION_REFRESH_TARGETS).toEqual({
+      uploadKeys: ['inventoryCounts'],
+      markRevocationComplete: ['inventoryCounts', 'revocationQueue'],
+      replaceRevocationCredential: ['inventoryCounts', 'revocationQueue'],
+      replaceInventoryCredential: [],
+      cancelSubscription: ['subscriptions', 'subscriptionOverview', 'insights'],
+      terminateSubscription: [...CODING_PLAN_OPERATIONS_QUERY_KEYS],
+      extendSubscriptionPeriod: ['subscriptions'],
+      reassignSubscriptionCredential: ['inventoryCounts', 'revocationQueue', 'subscriptions'],
+      reduceInventory: ['inventoryCounts', 'revocationQueue'],
+    });
+  });
+
+  it('avoids unnecessary overview and insights refetches across mutations', () => {
+    const targets = Object.values(CODING_PLAN_MUTATION_REFRESH_TARGETS);
+    const totalRefetches = targets.reduce((total, queries) => total + queries.length, 0);
+    const overviewRefetches = targets.filter(queries =>
+      queries.includes('subscriptionOverview')
+    ).length;
+    const insightsRefetches = targets.filter(queries => queries.includes('insights')).length;
+
+    expect(totalRefetches).toBe(19);
+    expect(overviewRefetches).toBe(2);
+    expect(insightsRefetches).toBe(2);
+  });
+});
 
 describe('getCodingPlanProviderDisplayName', () => {
   it('resolves provider names from the catalog', () => {

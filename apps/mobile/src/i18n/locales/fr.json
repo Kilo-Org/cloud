@@ -2049,7 +2049,11 @@
         "options": "Options"
       },
       "fileDiagnostics": "Diagnostics de fichier",
-      "diagnosticError": "Erreur"
+      "diagnosticError": "Erreur",
+      "loadingFullOutput": "Affichage d'un aperçu. Chargement de la sortie complète…",
+      "fullOutputUnavailable": "La sortie complète n'est plus disponible. Affichage d'un aperçu.",
+      "fullOutputTooLarge": "La sortie complète est trop volumineuse pour être affichée ici. Affichage d'un aperçu.",
+      "fullOutputFailed": "Impossible de charger la sortie complète. Affichage d'un aperçu."
     },
     "messageErrorBoundary": {
       "failedToRender": "Impossible d'afficher le contenu"

@@ -447,7 +447,11 @@ test('every workflow job using the pnpm store action has checkout and pinned too
         `${label} must set up Node from .nvmrc`
       );
       assert.ok(
-        steps.some(step => String(step.uses ?? '').startsWith('pnpm/action-setup')),
+        steps.some(
+          step =>
+            String(step.uses ?? '').startsWith('pnpm/action-setup') ||
+            (step.uses === './.github/actions/ci-tools' && !step.with?.['bun-version'])
+        ),
         `${label} must set up pnpm from packageManager`
       );
     }

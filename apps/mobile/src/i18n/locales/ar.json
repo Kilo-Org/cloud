@@ -2241,7 +2241,11 @@
         "options": "الخيارات"
       },
       "fileDiagnostics": "تشخيصات الملف",
-      "diagnosticError": "خطأ"
+      "diagnosticError": "خطأ",
+      "loadingFullOutput": "يتم عرض معاينة. جارٍ تحميل المخرجات الكاملة…",
+      "fullOutputUnavailable": "لم تعد المخرجات الكاملة متاحة. يتم عرض معاينة.",
+      "fullOutputTooLarge": "المخرجات الكاملة كبيرة جدًا بحيث لا يمكن عرضها هنا. يتم عرض معاينة.",
+      "fullOutputFailed": "تعذّر تحميل المخرجات الكاملة. يتم عرض معاينة."
     },
     "messageErrorBoundary": {
       "failedToRender": "تعذّر عرض المحتوى."

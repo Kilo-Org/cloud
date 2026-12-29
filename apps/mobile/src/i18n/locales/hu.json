@@ -2691,7 +2691,11 @@
         "options": "Lehetőségek"
       },
       "fileDiagnostics": "Fájldiagnosztika",
-      "diagnosticError": "Hiba"
+      "diagnosticError": "Hiba",
+      "loadingFullOutput": "Előnézet látható. A teljes kimenet betöltése…",
+      "fullOutputUnavailable": "A teljes kimenet már nem érhető el. Előnézet látható.",
+      "fullOutputTooLarge": "A teljes kimenet túl nagy ahhoz, hogy itt megjelenjen. Előnézet látható.",
+      "fullOutputFailed": "Nem sikerült betölteni a teljes kimenetet. Előnézet látható."
     },
     "messageErrorBoundary": {
       "failedToRender": "Nem sikerült megjeleníteni a tartalmat."

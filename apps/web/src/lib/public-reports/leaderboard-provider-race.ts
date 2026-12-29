@@ -4,7 +4,7 @@ import { isInfrastructureModel, resolveModelLab } from '@/lib/leaderboard-model-
 import { createPublicReportLoader, type PublicReport } from '@/lib/public-report';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
-  LIVE_PROVIDER_RACE_START,
+  PROVIDER_RACE_START,
   providerRaceSchema,
   type ProviderRace,
 } from '@/lib/public-reports/provider-race-schema';
@@ -19,23 +19,17 @@ type WeeklyModelUsageRow = {
 type WeekMetadataRow = {
   week_start: string;
   max_built_at: string;
-  max_hours_built_at: string;
-  total_rows: number;
 };
 
 type CachedWeek = {
   rows: WeeklyModelUsageRow[];
   builtAt: string;
-  hoursBuiltAt: string;
-  totalRows: number;
   expiresAt: number;
 };
 
 type WeekWatermark = {
   weekStart: string;
   builtAt: string;
-  hoursBuiltAt: string;
-  totalRows: number;
 };
 
 type WeekRange = { start: string; end: string };
@@ -55,26 +49,23 @@ export function invalidateLeaderboardProviderRaceCache(): void {
 
 /**
  * Tokens per UTC week (Monday start) and served and requested model, from
- * LIVE_PROVIDER_RACE_START up to the current week, which is left out until it
- * is over. A week is complete once all its days are recorded in
- * `usage_daily_days`, so a week with a missing day, such as one the daily
- * rollup has not built yet, is left out rather than shown short. The weeks
- * before LIVE_PROVIDER_RACE_START come from HISTORICAL_PROVIDER_RACE instead.
+ * PROVIDER_RACE_START up to the current week, which is left out until it is
+ * over. A week is complete once all its days are recorded in
+ * `leaderboard_usage_daily_days`, so a week with a missing day, such as one the
+ * daily rollup has not built yet, is left out rather than shown short.
  * The dimension ids are summed first and only the grouped rows are joined to
  * `usage_model`.
  */
-const LIVE_START_DAY = sql`${LIVE_PROVIDER_RACE_START}::date`;
+const START_DAY = sql`${PROVIDER_RACE_START}::date`;
 const CURRENT_WEEK_START_DAY = sql`date_trunc('week', now() at time zone 'UTC')::date`;
 
-const LIVE_WEEK_METADATA_QUERY = sql`
+const WEEK_METADATA_QUERY = sql`
 select
     to_char(date_trunc('week', days.day)::date, 'YYYY-MM-DD') as week_start
-    , max(days.built_at)::text as max_built_at
-    , max(days.hours_built_at)::text as max_hours_built_at
-    , sum(days.rows)::float8 as total_rows
-from usage_daily_days as days
+    , max(days.daily_built_at)::text as max_built_at
+from leaderboard_usage_daily_days as days
 where
-    days.day >= ${LIVE_START_DAY}
+    days.day >= ${START_DAY}
     and days.day < ${CURRENT_WEEK_START_DAY}
 group by 1
 having count(*) = ${DAYS_PER_WEEK}
@@ -97,7 +88,7 @@ from (
       , daily.model_id
       , daily.requested_model_id
       , sum(daily.input_tokens + daily.output_tokens) as tokens
-  from usage_daily as daily
+  from leaderboard_usage_daily as daily
   where ${sql.join(dayPredicates, sql` or `)}
   group by 1, 2, 3
 ) as weekly
@@ -132,8 +123,6 @@ function cacheWeek(week: WeekWatermark, rows: WeeklyModelUsageRow[]): void {
   weekCache.set(week.weekStart, {
     rows,
     builtAt: week.builtAt,
-    hoursBuiltAt: week.hoursBuiltAt,
-    totalRows: week.totalRows,
     expiresAt,
   });
   while (weekCache.size > MAX_CACHED_WEEKS) {
@@ -148,13 +137,7 @@ function isCacheHit(
   week: WeekWatermark,
   now: number
 ): entry is CachedWeek {
-  return (
-    entry !== undefined &&
-    entry.expiresAt > now &&
-    entry.builtAt === week.builtAt &&
-    entry.hoursBuiltAt === week.hoursBuiltAt &&
-    entry.totalRows === week.totalRows
-  );
+  return entry !== undefined && entry.expiresAt > now && entry.builtAt === week.builtAt;
 }
 
 /** Sums weekly model usage by lab, oldest week first, then by tokens, descending. */
@@ -188,17 +171,14 @@ function aggregateProviderRace(rows: WeeklyModelUsageRow[]): ProviderRace {
 }
 
 /**
- * Loads finalized live weekly aggregates, scanning `usage_daily` only for
- * complete weeks that are not already cached with a matching
- * `usage_daily_days` build watermark.
+ * Loads the complete weeks, scanning `leaderboard_usage_daily` only for those
+ * that are not already cached from the same build of their days.
  */
-export async function loadLiveProviderRace(): Promise<ProviderRace> {
-  const metadataResult = await readDb.execute<WeekMetadataRow>(LIVE_WEEK_METADATA_QUERY);
+export async function loadProviderRace(): Promise<ProviderRace> {
+  const metadataResult = await readDb.execute<WeekMetadataRow>(WEEK_METADATA_QUERY);
   const metadata: WeekWatermark[] = metadataResult.rows.map(row => ({
     weekStart: row.week_start,
     builtAt: row.max_built_at,
-    hoursBuiltAt: row.max_hours_built_at,
-    totalRows: row.total_rows,
   }));
 
   const completeWeeks = new Set(metadata.map(week => week.weekStart));
@@ -244,13 +224,7 @@ export async function loadLiveProviderRace(): Promise<ProviderRace> {
 export const leaderboardProviderRaceReport: PublicReport<ProviderRace> = {
   errorMessage: 'Failed to fetch leaderboard provider race',
   loader: createPublicReportLoader({
-    load: async () => {
-      const [{ HISTORICAL_PROVIDER_RACE }, liveRows] = await Promise.all([
-        import('@/app/api/public/leaderboard-provider-race/leaderboard-provider-race-data'),
-        loadLiveProviderRace(),
-      ]);
-      return [...HISTORICAL_PROVIDER_RACE, ...liveRows];
-    },
+    load: loadProviderRace,
     schema: providerRaceSchema,
     source: 'public-leaderboard-provider-race-api',
   }),

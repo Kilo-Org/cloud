@@ -2691,7 +2691,11 @@
         "options": "Variantlar"
       },
       "fileDiagnostics": "Fayl diagnostikasi",
-      "diagnosticError": "Xato"
+      "diagnosticError": "Xato",
+      "loadingFullOutput": "Oldindan ko'rish ko'rsatilmoqda. To'liq chiqish yuklanmoqda…",
+      "fullOutputUnavailable": "To'liq chiqish endi mavjud emas. Oldindan ko'rish ko'rsatilmoqda.",
+      "fullOutputTooLarge": "To'liq chiqish bu yerda ko'rsatish uchun juda katta. Oldindan ko'rish ko'rsatilmoqda.",
+      "fullOutputFailed": "To'liq chiqishni yuklab bo'lmadi. Oldindan ko'rish ko'rsatilmoqda."
     },
     "messageErrorBoundary": {
       "failedToRender": "Mazmunni ko'rsatib bo'lmadi."

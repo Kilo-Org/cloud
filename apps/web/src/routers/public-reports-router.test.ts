@@ -7,9 +7,13 @@ import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organ
 import type { OrganizationSettings } from '@kilocode/web-shared/lib/organizations/organization-base-types';
 import type { User } from '@kilocode/db/schema';
 
-import { HISTORICAL_PROVIDER_RACE } from '@/app/api/public/leaderboard-provider-race/leaderboard-provider-race-data';
 import { isDenylistedPath } from '@/lib/trpc/mcp-catalog-policy';
 import { insertLeaderboardUsage, utcDaysAgo } from '@/tests/helpers/leaderboard-usage.helper';
+import {
+  buildLeaderboardUsage,
+  insertUsageDaily,
+  recordUsageDays,
+} from '@/tests/helpers/usage-daily.helper';
 import { publicReportsRouter } from './public-reports-router';
 import { rootRouter } from './root-router';
 import { createCallerForUser } from './test-utils';
@@ -119,25 +123,20 @@ describe('publicReportsRouter', () => {
     ]);
   });
 
-  test('serves the provider race history when asked for all weeks', async () => {
+  test('serves the latest two provider race weeks by default and more on request', async () => {
+    const weeks = ['2026-11-02', '2026-11-09', '2026-11-16'];
+    await recordUsageDays('2026-11-02', '2026-11-23');
+    for (const day of weeks) {
+      await insertUsageDaily({ day, model: 'anthropic/claude-opus-5.5', inputTokens: 10 });
+    }
+    await buildLeaderboardUsage();
     const caller = await createCallerForUser(user.id);
 
-    await expect(caller.publicReports.getLeaderboardProviderRace({ weeks: 200 })).resolves.toEqual(
-      HISTORICAL_PROVIDER_RACE
-    );
-  });
+    const latest = await caller.publicReports.getLeaderboardProviderRace();
+    expect(latest.map(row => row.weekStart)).toEqual(weeks.slice(-2));
 
-  test('defaults the provider race to the latest two weeks so MCP results fit the cap', async () => {
-    const caller = await createCallerForUser(user.id);
-
-    const rows = await caller.publicReports.getLeaderboardProviderRace();
-    const weeks = [...new Set(rows.map(row => row.weekStart))];
-
-    expect(weeks).toEqual(
-      [...new Set(HISTORICAL_PROVIDER_RACE.map(row => row.weekStart))].slice(-2)
-    );
-    expect(rows.at(-1)?.weekStart).toBe(HISTORICAL_PROVIDER_RACE.at(-1)?.weekStart);
-    expect(Buffer.byteLength(JSON.stringify(rows))).toBeLessThan(16 * 1024);
+    const all = await caller.publicReports.getLeaderboardProviderRace({ weeks: 200 });
+    expect(all.map(row => row.weekStart)).toEqual(weeks);
   });
 
   test('bounds leaderboard row counts with the optional limit input', async () => {

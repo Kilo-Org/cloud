@@ -40,6 +40,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { SubscriptionStatusBadge } from '@/components/subscriptions/SubscriptionStatusBadge';
 import {
+  CODING_PLAN_MUTATION_REFRESH_TARGETS,
+  CODING_PLAN_OPERATIONS_QUERY_KEYS,
+  type CodingPlanOperationsQueryKey,
   canSubmitExtensionDays,
   canSubmitReduceCount,
   formatCurrencyValue,
@@ -237,14 +240,17 @@ export function CodingPlansOperationsContent() {
   );
   const catalogQuery = useQuery(trpc.codingPlans.catalog.queryOptions());
 
-  const refreshOperations = async () => {
-    await Promise.all([
-      countsQuery.refetch(),
-      queueQuery.refetch(),
-      subscriptionsQuery.refetch(),
-      subscriptionOverviewQuery.refetch(),
-      insightsQuery.refetch(),
-    ]);
+  const refreshOperations = async (
+    targets: readonly CodingPlanOperationsQueryKey[] = CODING_PLAN_OPERATIONS_QUERY_KEYS
+  ) => {
+    const queries: Record<CodingPlanOperationsQueryKey, { refetch: () => Promise<unknown> }> = {
+      inventoryCounts: countsQuery,
+      revocationQueue: queueQuery,
+      subscriptions: subscriptionsQuery,
+      subscriptionOverview: subscriptionOverviewQuery,
+      insights: insightsQuery,
+    };
+    await Promise.all(targets.map(target => queries[target].refetch()));
   };
 
   const uploadMutation = useMutation(
@@ -254,7 +260,7 @@ export function CodingPlansOperationsContent() {
         toast.success(
           `${result.inserted} validated credential${result.inserted === 1 ? '' : 's'} added to inventory.`
         );
-        await refreshOperations();
+        await refreshOperations(CODING_PLAN_MUTATION_REFRESH_TARGETS.uploadKeys);
       },
       onError: error => toast.error(error.message || 'Credential validation or upload failed.'),
     })
@@ -265,7 +271,7 @@ export function CodingPlansOperationsContent() {
         const providerDisplayName = completeSelection?.providerDisplayName ?? null;
         setCompleteSelection(null);
         toast.success(getRevocationCompleteToast(providerDisplayName));
-        await refreshOperations();
+        await refreshOperations(CODING_PLAN_MUTATION_REFRESH_TARGETS.markRevocationComplete);
       },
       onError: error => toast.error(error.message || 'Unable to mark credential revoked.'),
     })
@@ -277,7 +283,7 @@ export function CodingPlansOperationsContent() {
         setReplacementSelection(null);
         setReplacementApiKey('');
         toast.success(getReplacementCompleteToast(providerDisplayName));
-        await refreshOperations();
+        await refreshOperations(CODING_PLAN_MUTATION_REFRESH_TARGETS.replaceRevocationCredential);
       },
       onError: error => toast.error(error.message || 'Unable to replace credential.'),
     })
@@ -289,7 +295,7 @@ export function CodingPlansOperationsContent() {
         setInventoryReplacementApiKey('');
         setInventoryReplacementConfirmOpen(false);
         toast.success(getInventoryReplacementCompleteToast());
-        await refreshOperations();
+        await refreshOperations(CODING_PLAN_MUTATION_REFRESH_TARGETS.replaceInventoryCredential);
       },
       onError: error => toast.error(error.message || 'Unable to replace inventory credential.'),
     })
@@ -299,7 +305,7 @@ export function CodingPlansOperationsContent() {
       onSuccess: async () => {
         setCancelSelection(null);
         toast.success('Subscription cancellation scheduled at period end.');
-        await refreshOperations();
+        await refreshOperations(CODING_PLAN_MUTATION_REFRESH_TARGETS.cancelSubscription);
       },
       onError: error => toast.error(error.message || 'Unable to cancel subscription.'),
     })
@@ -309,7 +315,7 @@ export function CodingPlansOperationsContent() {
       onSuccess: async () => {
         setTerminateSelection(null);
         toast.success(getTerminateSubscriptionCompleteToast());
-        await refreshOperations();
+        await refreshOperations(CODING_PLAN_MUTATION_REFRESH_TARGETS.terminateSubscription);
       },
       onError: error => toast.error(error.message || 'Unable to terminate subscription.'),
     })
@@ -322,7 +328,7 @@ export function CodingPlansOperationsContent() {
         toast.success(
           `Current period extended to ${formatDateLabel(result.currentPeriodEnd)}. Renewal now ${formatDateLabel(result.creditRenewalAt)}.`
         );
-        await refreshOperations();
+        await refreshOperations(CODING_PLAN_MUTATION_REFRESH_TARGETS.extendSubscriptionPeriod);
       },
       onError: error => toast.error(error.message || 'Unable to extend subscription.'),
     })
@@ -332,7 +338,9 @@ export function CodingPlansOperationsContent() {
       onSuccess: async () => {
         setSwapSelection(null);
         toast.success(getSwapCredentialCompleteToast());
-        await refreshOperations();
+        await refreshOperations(
+          CODING_PLAN_MUTATION_REFRESH_TARGETS.reassignSubscriptionCredential
+        );
       },
       onError: error => toast.error(error.message || 'Unable to swap the subscription credential.'),
     })
@@ -349,7 +357,7 @@ export function CodingPlansOperationsContent() {
             result.queued.map(item => item.upstreamPlanId)
           )
         );
-        await refreshOperations();
+        await refreshOperations(CODING_PLAN_MUTATION_REFRESH_TARGETS.reduceInventory);
       },
       onError: error => toast.error(error.message || 'Unable to queue inventory for removal.'),
     })

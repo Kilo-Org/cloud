@@ -2185,7 +2185,11 @@
         "options": "Opcje"
       },
       "fileDiagnostics": "Diagnostyka pliku",
-      "diagnosticError": "Błąd"
+      "diagnosticError": "Błąd",
+      "loadingFullOutput": "Wyświetlany jest podgląd. Wczytywanie pełnego wyniku…",
+      "fullOutputUnavailable": "Pełny wynik nie jest już dostępny. Wyświetlany jest podgląd.",
+      "fullOutputTooLarge": "Pełny wynik jest zbyt duży, aby go tutaj wyświetlić. Wyświetlany jest podgląd.",
+      "fullOutputFailed": "Nie udało się wczytać pełnego wyniku. Wyświetlany jest podgląd."
     },
     "messageErrorBoundary": {
       "failedToRender": "Nie udało się wyświetlić treści."

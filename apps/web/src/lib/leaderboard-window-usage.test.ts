@@ -31,7 +31,7 @@ function collectSqlStrings(value: unknown, seen = new WeakSet<object>()): string
 function usageScanSql(spy: { mock: { calls: readonly unknown[][] } }): string[] {
   return spy.mock.calls
     .map(call => collectSqlStrings(call[0]).join(' '))
-    .filter(sqlText => sqlText.includes('from usage_daily'));
+    .filter(sqlText => sqlText.includes('from leaderboard_usage_daily'));
 }
 
 const yesterday = utcDaysAgo(1);
@@ -115,7 +115,7 @@ describe('leaderboard window usage', () => {
     expect(executeSpy).toHaveBeenCalledTimes(1);
   });
 
-  test('loads both leaderboard reports from one shared usage_daily scan', async () => {
+  test('loads both leaderboard reports from one shared leaderboard_usage_daily scan', async () => {
     await insertLeaderboardUsage([
       { requested_model: 'acme/model', inference_provider: 'particle' },
       {

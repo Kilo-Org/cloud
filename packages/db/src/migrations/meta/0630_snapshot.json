@@ -6210,56 +6210,34 @@
         }
       },
       "indexes": {
-        "UQ_claude_billing_connections_personal": {
-          "name": "UQ_claude_billing_connections_personal",
+        "IDX_claude_billing_connections_connection_id": {
+          "name": "IDX_claude_billing_connections_connection_id",
           "columns": [
             {
-              "expression": "kilo_user_id",
+              "expression": "connection_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
             }
           ],
-          "isUnique": true,
-          "where": "\"claude_billing_connections\".\"organization_id\" IS NULL AND \"claude_billing_connections\".\"status\" <> 'removed'",
+          "isUnique": false,
+          "where": "\"claude_billing_connections\".\"connection_id\" IS NOT NULL",
           "concurrently": true,
           "method": "btree",
           "with": {}
         },
-        "UQ_claude_billing_connections_org_member": {
-          "name": "UQ_claude_billing_connections_org_member",
+        "IDX_claude_billing_connections_created_by_removed": {
+          "name": "IDX_claude_billing_connections_created_by_removed",
           "columns": [
             {
-              "expression": "kilo_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "organization_id",
+              "expression": "created_by",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
             }
           ],
-          "isUnique": true,
-          "where": "\"claude_billing_connections\".\"organization_id\" IS NOT NULL AND \"claude_billing_connections\".\"status\" <> 'removed'",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "UQ_claude_billing_connections_shared_services": {
-          "name": "UQ_claude_billing_connections_shared_services",
-          "columns": [
-            {
-              "expression": "organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"claude_billing_connections\".\"organization_id\" IS NOT NULL AND \"claude_billing_connections\".\"kilo_user_id\" IS NULL AND \"claude_billing_connections\".\"status\" <> 'removed'",
+          "isUnique": false,
+          "where": "\"claude_billing_connections\".\"status\" = 'removed'",
           "concurrently": true,
           "method": "btree",
           "with": {}
@@ -6306,18 +6284,56 @@
           "method": "btree",
           "with": {}
         },
-        "IDX_claude_billing_connections_created_by_removed": {
-          "name": "IDX_claude_billing_connections_created_by_removed",
+        "UQ_claude_billing_connections_org_member": {
+          "name": "UQ_claude_billing_connections_org_member",
           "columns": [
             {
-              "expression": "created_by",
+              "expression": "kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "organization_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
             }
           ],
-          "isUnique": false,
-          "where": "\"claude_billing_connections\".\"status\" = 'removed'",
+          "isUnique": true,
+          "where": "\"claude_billing_connections\".\"organization_id\" IS NOT NULL AND \"claude_billing_connections\".\"status\" <> 'removed'",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "UQ_claude_billing_connections_personal": {
+          "name": "UQ_claude_billing_connections_personal",
+          "columns": [
+            {
+              "expression": "kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"claude_billing_connections\".\"organization_id\" IS NULL AND \"claude_billing_connections\".\"status\" <> 'removed'",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "UQ_claude_billing_connections_shared_services": {
+          "name": "UQ_claude_billing_connections_shared_services",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"claude_billing_connections\".\"organization_id\" IS NOT NULL AND \"claude_billing_connections\".\"kilo_user_id\" IS NULL AND \"claude_billing_connections\".\"status\" <> 'removed'",
           "concurrently": true,
           "method": "btree",
           "with": {}
@@ -8769,34 +8785,6 @@
           ],
           "isUnique": false,
           "where": "\"cloud_agent_code_reviews\".\"owned_by_user_id\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_cloud_agent_code_reviews_org_platform_status": {
-          "name": "idx_cloud_agent_code_reviews_org_platform_status",
-          "columns": [
-            {
-              "expression": "owned_by_organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "platform",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "status",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"cloud_agent_code_reviews\".\"owned_by_organization_id\" IS NOT NULL",
           "concurrently": true,
           "method": "btree",
           "with": {}
@@ -12834,6 +12822,84 @@
         }
       },
       "indexes": {
+        "IDX_code_indexing_manifest_created_at": {
+          "name": "IDX_code_indexing_manifest_created_at",
+          "columns": [
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_code_indexing_manifest_git_branch": {
+          "name": "IDX_code_indexing_manifest_git_branch",
+          "columns": [
+            {
+              "expression": "git_branch",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_code_indexing_manifest_kilo_user_id": {
+          "name": "IDX_code_indexing_manifest_kilo_user_id",
+          "columns": [
+            {
+              "expression": "kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_code_indexing_manifest_org_project_branch_created": {
+          "name": "IDX_code_indexing_manifest_org_project_branch_created",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "project_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "git_branch",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
         "IDX_code_indexing_manifest_org_project_branch_path_hash": {
           "name": "IDX_code_indexing_manifest_org_project_branch_path_hash",
           "columns": [
@@ -12885,6 +12951,39 @@
           "method": "btree",
           "with": {}
         },
+        "IDX_code_indexing_manifest_org_project_path_created": {
+          "name": "IDX_code_indexing_manifest_org_project_path_created",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "project_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "file_path",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
         "IDX_code_indexing_manifest_organization_id": {
           "name": "IDX_code_indexing_manifest_organization_id",
           "columns": [
@@ -12900,56 +12999,11 @@
           "method": "btree",
           "with": {}
         },
-        "IDX_code_indexing_manifest_kilo_user_id": {
-          "name": "IDX_code_indexing_manifest_kilo_user_id",
-          "columns": [
-            {
-              "expression": "kilo_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "IDX_code_indexing_manifest_project_id": {
           "name": "IDX_code_indexing_manifest_project_id",
           "columns": [
             {
               "expression": "project_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_code_indexing_manifest_git_branch": {
-          "name": "IDX_code_indexing_manifest_git_branch",
-          "columns": [
-            {
-              "expression": "git_branch",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_code_indexing_manifest_created_at": {
-          "name": "IDX_code_indexing_manifest_created_at",
-          "columns": [
-            {
-              "expression": "created_at",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -29120,42 +29174,6 @@
         }
       },
       "indexes": {
-        "UQ_kilocode_users_user_numeric_id": {
-          "name": "UQ_kilocode_users_user_numeric_id",
-          "columns": [
-            {
-              "expression": "user_numeric_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_kilocode_users_user_numeric_id_id": {
-          "name": "IDX_kilocode_users_user_numeric_id_id",
-          "columns": [
-            {
-              "expression": "user_numeric_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
         "IDX_kilocode_users_anthropic_user_profile_id": {
           "name": "IDX_kilocode_users_anthropic_user_profile_id",
           "columns": [
@@ -29168,58 +29186,6 @@
           ],
           "isUnique": false,
           "where": "\"kilocode_users\".\"anthropic_user_profile_id\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_kilocode_users_signup_ip_created_at": {
-          "name": "IDX_kilocode_users_signup_ip_created_at",
-          "columns": [
-            {
-              "expression": "signup_ip",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_kilocode_users_created_at": {
-          "name": "IDX_kilocode_users_created_at",
-          "columns": [
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_kilocode_users_next_credit_expiration_at": {
-          "name": "IDX_kilocode_users_next_credit_expiration_at",
-          "columns": [
-            {
-              "expression": "next_credit_expiration_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"kilocode_users\".\"next_credit_expiration_at\" IS NOT NULL",
           "concurrently": true,
           "method": "btree",
           "with": {}
@@ -29270,124 +29236,47 @@
           "method": "btree",
           "with": {}
         },
-        "IDX_kilocode_users_hosted_domain": {
-          "name": "IDX_kilocode_users_hosted_domain",
+        "IDX_kilocode_users_blocked_reason_covering": {
+          "name": "IDX_kilocode_users_blocked_reason_covering",
           "columns": [
             {
-              "expression": "hosted_domain",
+              "expression": "blocked_reason",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "blocked_by_kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "blocked_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "updated_at",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
             }
           ],
           "isUnique": false,
-          "where": "\"kilocode_users\".\"hosted_domain\" IS NOT NULL",
+          "where": "\"kilocode_users\".\"blocked_reason\" IS NOT NULL",
           "concurrently": true,
           "method": "btree",
           "with": {}
         },
-        "IDX_kilocode_users_external_id": {
-          "name": "IDX_kilocode_users_external_id",
+        "IDX_kilocode_users_created_at": {
+          "name": "IDX_kilocode_users_created_at",
           "columns": [
             {
-              "expression": "external_id",
+              "expression": "created_at",
               "isExpression": false,
               "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"kilocode_users\".\"external_id\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "UQ_kilocode_users_openrouter_upstream_safety_identifier": {
-          "name": "UQ_kilocode_users_openrouter_upstream_safety_identifier",
-          "columns": [
-            {
-              "expression": "openrouter_upstream_safety_identifier",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"kilocode_users\".\"openrouter_upstream_safety_identifier\" IS NOT NULL",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "UQ_kilocode_users_openrouter_downstream_safety_identifier": {
-          "name": "UQ_kilocode_users_openrouter_downstream_safety_identifier",
-          "columns": [
-            {
-              "expression": "openrouter_downstream_safety_identifier",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"kilocode_users\".\"openrouter_downstream_safety_identifier\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "UQ_kilocode_users_vercel_downstream_safety_identifier": {
-          "name": "UQ_kilocode_users_vercel_downstream_safety_identifier",
-          "columns": [
-            {
-              "expression": "vercel_downstream_safety_identifier",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"kilocode_users\".\"vercel_downstream_safety_identifier\" IS NOT NULL",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_kilocode_users_missing_safety_identifiers": {
-          "name": "IDX_kilocode_users_missing_safety_identifiers",
-          "columns": [
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"kilocode_users\".\"openrouter_upstream_safety_identifier\" IS NULL OR \"kilocode_users\".\"openrouter_downstream_safety_identifier\" IS NULL OR \"kilocode_users\".\"vercel_downstream_safety_identifier\" IS NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_kilocode_users_normalized_email": {
-          "name": "IDX_kilocode_users_normalized_email",
-          "columns": [
-            {
-              "expression": "normalized_email",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_kilocode_users_lower_google_user_email": {
-          "name": "IDX_kilocode_users_lower_google_user_email",
-          "columns": [
-            {
-              "expression": "lower(\"google_user_email\")",
-              "asc": true,
-              "isExpression": true,
               "nulls": "last"
             }
           ],
@@ -29411,23 +29300,40 @@
           "method": "btree",
           "with": {}
         },
-        "IDX_kilocode_users_stripe_customer_id": {
-          "name": "IDX_kilocode_users_stripe_customer_id",
+        "IDX_kilocode_users_external_id": {
+          "name": "IDX_kilocode_users_external_id",
           "columns": [
             {
-              "expression": "stripe_customer_id",
+              "expression": "external_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
             }
           ],
           "isUnique": false,
+          "where": "\"kilocode_users\".\"external_id\" IS NOT NULL",
           "concurrently": true,
           "method": "btree",
           "with": {}
         },
-        "IDX_kilocode_users_missing_normalized_email": {
-          "name": "IDX_kilocode_users_missing_normalized_email",
+        "IDX_kilocode_users_hosted_domain": {
+          "name": "IDX_kilocode_users_hosted_domain",
+          "columns": [
+            {
+              "expression": "hosted_domain",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"kilocode_users\".\"hosted_domain\" IS NOT NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_kilocode_users_internal_bots": {
+          "name": "IDX_kilocode_users_internal_bots",
           "columns": [
             {
               "expression": "id",
@@ -29437,23 +29343,22 @@
             }
           ],
           "isUnique": false,
-          "where": "\"kilocode_users\".\"normalized_email\" IS NULL AND (\"kilocode_users\".\"blocked_reason\" IS NULL OR NOT (\"kilocode_users\".\"blocked_reason\" LIKE 'soft-deleted at %' OR \"kilocode_users\".\"blocked_reason\" LIKE 'deletion-in-progress at %'))",
+          "where": "\"kilocode_users\".\"id\" LIKE 'bot-internal-%'",
           "concurrently": true,
           "method": "btree",
           "with": {}
         },
-        "IDX_kilocode_users_missing_email_domain": {
-          "name": "IDX_kilocode_users_missing_email_domain",
+        "IDX_kilocode_users_lower_google_user_email": {
+          "name": "IDX_kilocode_users_lower_google_user_email",
           "columns": [
             {
-              "expression": "id",
-              "isExpression": false,
+              "expression": "lower(\"google_user_email\")",
               "asc": true,
+              "isExpression": true,
               "nulls": "last"
             }
           ],
           "isUnique": false,
-          "where": "\"kilocode_users\".\"email_domain\" IS NULL AND (\"kilocode_users\".\"blocked_reason\" IS NULL OR NOT (\"kilocode_users\".\"blocked_reason\" LIKE 'soft-deleted at %' OR \"kilocode_users\".\"blocked_reason\" LIKE 'deletion-in-progress at %'))",
           "concurrently": true,
           "method": "btree",
           "with": {}
@@ -29490,8 +29395,8 @@
           "method": "btree",
           "with": {}
         },
-        "IDX_kilocode_users_internal_bots": {
-          "name": "IDX_kilocode_users_internal_bots",
+        "IDX_kilocode_users_missing_email_domain": {
+          "name": "IDX_kilocode_users_missing_email_domain",
           "columns": [
             {
               "expression": "id",
@@ -29501,8 +29406,191 @@
             }
           ],
           "isUnique": false,
-          "where": "\"kilocode_users\".\"id\" LIKE 'bot-internal-%'",
+          "where": "\"kilocode_users\".\"email_domain\" IS NULL AND (\"kilocode_users\".\"blocked_reason\" IS NULL OR NOT (\"kilocode_users\".\"blocked_reason\" LIKE 'soft-deleted at %' OR \"kilocode_users\".\"blocked_reason\" LIKE 'deletion-in-progress at %'))",
           "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_kilocode_users_missing_normalized_email": {
+          "name": "IDX_kilocode_users_missing_normalized_email",
+          "columns": [
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"kilocode_users\".\"normalized_email\" IS NULL AND (\"kilocode_users\".\"blocked_reason\" IS NULL OR NOT (\"kilocode_users\".\"blocked_reason\" LIKE 'soft-deleted at %' OR \"kilocode_users\".\"blocked_reason\" LIKE 'deletion-in-progress at %'))",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_kilocode_users_missing_safety_identifiers": {
+          "name": "IDX_kilocode_users_missing_safety_identifiers",
+          "columns": [
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"kilocode_users\".\"openrouter_upstream_safety_identifier\" IS NULL OR \"kilocode_users\".\"openrouter_downstream_safety_identifier\" IS NULL OR \"kilocode_users\".\"vercel_downstream_safety_identifier\" IS NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_kilocode_users_next_credit_expiration_at": {
+          "name": "IDX_kilocode_users_next_credit_expiration_at",
+          "columns": [
+            {
+              "expression": "next_credit_expiration_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"kilocode_users\".\"next_credit_expiration_at\" IS NOT NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_kilocode_users_normalized_email": {
+          "name": "IDX_kilocode_users_normalized_email",
+          "columns": [
+            {
+              "expression": "normalized_email",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_kilocode_users_signup_ip_created_at": {
+          "name": "IDX_kilocode_users_signup_ip_created_at",
+          "columns": [
+            {
+              "expression": "signup_ip",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_kilocode_users_stripe_customer_id": {
+          "name": "IDX_kilocode_users_stripe_customer_id",
+          "columns": [
+            {
+              "expression": "stripe_customer_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_kilocode_users_user_numeric_id_id": {
+          "name": "IDX_kilocode_users_user_numeric_id_id",
+          "columns": [
+            {
+              "expression": "user_numeric_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "UQ_kilocode_users_openrouter_downstream_safety_identifier": {
+          "name": "UQ_kilocode_users_openrouter_downstream_safety_identifier",
+          "columns": [
+            {
+              "expression": "openrouter_downstream_safety_identifier",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"kilocode_users\".\"openrouter_downstream_safety_identifier\" IS NOT NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "UQ_kilocode_users_openrouter_upstream_safety_identifier": {
+          "name": "UQ_kilocode_users_openrouter_upstream_safety_identifier",
+          "columns": [
+            {
+              "expression": "openrouter_upstream_safety_identifier",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"kilocode_users\".\"openrouter_upstream_safety_identifier\" IS NOT NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "UQ_kilocode_users_user_numeric_id": {
+          "name": "UQ_kilocode_users_user_numeric_id",
+          "columns": [
+            {
+              "expression": "user_numeric_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "UQ_kilocode_users_vercel_downstream_safety_identifier": {
+          "name": "UQ_kilocode_users_vercel_downstream_safety_identifier",
+          "columns": [
+            {
+              "expression": "vercel_downstream_safety_identifier",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"kilocode_users\".\"vercel_downstream_safety_identifier\" IS NOT NULL",
+          "concurrently": false,
           "method": "btree",
           "with": {}
         }

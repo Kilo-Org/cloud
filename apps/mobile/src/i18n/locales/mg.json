@@ -2691,7 +2691,11 @@
         "options": "Safidy"
       },
       "fileDiagnostics": "Diagnostika ny rakitra",
-      "diagnosticError": "Hadisoana"
+      "diagnosticError": "Hadisoana",
+      "loadingFullOutput": "Mampiseho topi-maso. Eo am-pakana ny vokatra feno…",
+      "fullOutputUnavailable": "Tsy azo intsony ny vokatra feno. Mampiseho topi-maso.",
+      "fullOutputTooLarge": "Lehibe loatra ny vokatra feno ka tsy azo aseho eto. Mampiseho topi-maso.",
+      "fullOutputFailed": "Tsy voaray ny vokatra feno. Mampiseho topi-maso."
     },
     "messageErrorBoundary": {
       "failedToRender": "Tsy nahomby ny fampisehoana ny votoaty."

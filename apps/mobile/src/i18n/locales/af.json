@@ -2691,7 +2691,11 @@
         "options": "Keuses"
       },
       "fileDiagnostics": "Lêerdiagnostiek",
-      "diagnosticError": "Fout"
+      "diagnosticError": "Fout",
+      "loadingFullOutput": "Voorskou word gewys. Die volle uitset word gelaai…",
+      "fullOutputUnavailable": "Die volle uitset is nie meer beskikbaar nie. Voorskou word gewys.",
+      "fullOutputTooLarge": "Die volle uitset is te groot om hier te wys. Voorskou word gewys.",
+      "fullOutputFailed": "Die volle uitset kon nie gelaai word nie. Voorskou word gewys."
     },
     "messageErrorBoundary": {
       "failedToRender": "Die inhoud kon nie vertoon word nie."

@@ -1,3 +1,11 @@
+/* eslint-disable max-lines -- the persistent PTY stream and the restored-session lifecycle share one connection state. */
+import {
+  createPersistentTerminalProtocol,
+  isPersistentTerminalGreeting,
+  type PersistentTerminalEffect,
+  type PersistentTerminalFailureCode,
+  type PersistentTerminalProtocol,
+} from './persistent-terminal-protocol';
 import {
   classifyTerminalClose,
   classifyTerminalFailure,
@@ -30,6 +38,12 @@ type TerminalSize = { cols: number; rows: number };
 /** Leading-edge cooldown window for coalescing rapid geometry bursts. */
 const RESIZE_COALESCE_MS = 100;
 
+/** How long a persistent attachment may take to replay before failing. */
+const PERSISTENT_REPLAY_TIMEOUT_MS = 10_000;
+
+/** A restored PTY that never attached gets one automatic retry. */
+const MAX_RESTORED_PTY_RETRIES = 1;
+
 /** The control-plane calls a terminal is made of, scoped by the caller. */
 export type TerminalOperations = {
   create: (size: { cols?: number; rows?: number }) => Promise<{ ptyId: string; wsUrl: string }>;
@@ -45,9 +59,13 @@ export type TerminalConnectionOptions = {
   baseUrl: string;
   operations: TerminalOperations;
   socketFor?: (url: string) => TerminalSocket;
+  /** A PTY saved from an earlier screen, attached before creating one. */
+  restoredPtyId?: string | null;
+  /** Reports the active PTY identity, or null once it is retired. */
+  onPtyIdChange?: (ptyId: string | null) => void;
   onState: (state: TerminalState) => void;
-  /** Bytes the pty printed. */
-  onData: (bytes: Uint8Array) => void;
+  /** Bytes the pty printed; persistent replay output suppresses emulator replies. */
+  onData: (bytes: Uint8Array, suppressResponses?: boolean) => void;
   /** The pty ended; the terminal view shows its last output beside this. */
   onClosed: (notice: { exitStatus: number | null; error: string | null }) => void;
 };
@@ -55,11 +73,14 @@ export type TerminalConnectionOptions = {
 /**
  * One terminal over one pty.
  *
- * The pty outlives the socket, so a lost socket is retried with a fresh ticket
- * for the same pty; a pty that is gone (a sleeping sandbox) takes the terminal
- * back to `stopped`, where the screen offers a retry that creates a new pty.
- * Every asynchronous step re-checks `stoppedBy` because the screen can unmount,
- * or the sandbox can sleep, while a create is still in flight.
+ * The pty outlives the socket and the screen: a lost socket is retried with a
+ * fresh ticket for the same pty, a reopened screen attaches to the saved pty
+ * before considering creation, and closing the screen detaches only its socket.
+ * A pty that is gone (a sleeping sandbox, a definitive exit) retires the saved
+ * identity; a restored pty that is definitively unavailable is replaced by one
+ * new pty. Every asynchronous step re-checks `stoppedBy` and the connection
+ * generation because the screen can unmount, or the sandbox can sleep, while a
+ * create or ticket refresh is still in flight.
  */
 export class TerminalConnection {
   private readonly options: TerminalConnectionOptions;
@@ -67,15 +88,20 @@ export class TerminalConnection {
 
   private socket: TerminalSocket | null = null;
   private ptyId: string | null = null;
+  private restoredPtyId: string | null = null;
+  private restoredReached = false;
   private size: TerminalSize | null = null;
   private attempt = 0;
   private consecutiveHandshakeCloses = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private resizeTimer: ReturnType<typeof setTimeout> | null = null;
+  private replayTimer: ReturnType<typeof setTimeout> | null = null;
   private lastResized: { ptyId: string; cols: number; rows: number } | null = null;
   private stoppedBy: 'unmount' | 'sleep' | null = null;
   private socketOpen = false;
   private generation = 0;
+  private mode: 'pending' | 'raw' | 'persistent' = 'pending';
+  private protocol: PersistentTerminalProtocol | null = null;
 
   constructor(options: TerminalConnectionOptions) {
     this.options = options;
@@ -84,6 +110,15 @@ export class TerminalConnection {
 
   start(): void {
     this.attempt = 0;
+    const restoredPtyId = this.options.restoredPtyId ?? null;
+    if (restoredPtyId !== null && restoredPtyId !== '') {
+      this.restoredPtyId = restoredPtyId;
+      this.restoredReached = false;
+      this.ptyId = restoredPtyId;
+      this.publish({ kind: 'connecting' });
+      void this.connectOrCreate();
+      return;
+    }
     void this.createAndConnect();
   }
 
@@ -103,6 +138,15 @@ export class TerminalConnection {
   /** Bytes from the terminal view; a closed socket drops them, as a closed pty would. */
   send(bytes: Uint8Array): void {
     if (!this.socketOpen) {
+      return;
+    }
+    if (this.mode === 'persistent') {
+      const socket = this.socket;
+      const protocol = this.protocol;
+      if (socket === null || protocol === null) {
+        return;
+      }
+      this.applyEffects(protocol.input(bytes), socket);
       return;
     }
     this.socket?.send(bytes);
@@ -137,6 +181,16 @@ export class TerminalConnection {
     }
   }
 
+  private isUnreachedRestoredPty(): boolean {
+    return (
+      this.restoredPtyId !== null && this.ptyId === this.restoredPtyId && !this.restoredReached
+    );
+  }
+
+  private canRetryConnection(): boolean {
+    return !this.isUnreachedRestoredPty() || this.attempt < MAX_RESTORED_PTY_RETRIES;
+  }
+
   private async connectOrCreate(): Promise<void> {
     const ptyId = this.ptyId;
     if (ptyId === null) {
@@ -146,6 +200,7 @@ export class TerminalConnection {
 
     this.generation += 1;
     const generation = this.generation;
+    const unreachedRestored = this.isUnreachedRestoredPty();
     const ownsPty = () =>
       this.stoppedBy === null && this.ptyId === ptyId && this.generation === generation;
 
@@ -162,7 +217,7 @@ export class TerminalConnection {
           failure.kind === 'final' &&
           (failure.reason === 'forbidden' || failure.reason === 'not-found')
         ) {
-          this.applyFailure(error);
+          this.applyFailure(error, { unreachedRestored });
           return;
         }
       }
@@ -181,7 +236,13 @@ export class TerminalConnection {
       if (!ownsPty()) {
         return;
       }
-      this.applyFailure(error);
+      const failure = classifyTerminalFailure(error);
+      if (unreachedRestored && failure.kind === 'final' && failure.reason === 'not-found') {
+        this.discardUnavailableRestoredPty();
+        await this.createAndConnect();
+        return;
+      }
+      this.applyFailure(error, { unreachedRestored });
     }
   }
 
@@ -191,15 +252,14 @@ export class TerminalConnection {
     this.publish({ kind: 'connecting' });
     try {
       const result = await this.options.operations.create({ ...this.size });
-      if (this.stoppedBy !== null) {
-        this.options.operations.close({ ptyId: result.ptyId });
-        return;
-      }
-      if (this.generation !== generation) {
+      if (this.stoppedBy !== null || this.generation !== generation) {
         this.options.operations.close({ ptyId: result.ptyId });
         return;
       }
       this.ptyId = result.ptyId;
+      this.restoredPtyId = null;
+      this.restoredReached = false;
+      this.options.onPtyIdChange?.(result.ptyId);
       this.connectSocket(result.wsUrl);
     } catch (error) {
       if (this.generation !== generation) {
@@ -215,7 +275,10 @@ export class TerminalConnection {
       return;
     }
 
+    this.clearReplayTimer();
     this.socketOpen = false;
+    this.mode = 'pending';
+    this.protocol = null;
     const socket = this.socketFor(url);
     this.socket = socket;
 
@@ -227,16 +290,16 @@ export class TerminalConnection {
       this.attempt = 0;
       this.consecutiveHandshakeCloses = 0;
       this.publish({ kind: 'connected' });
-      this.resizePtyOnOpen();
+      if (!this.isUnreachedRestoredPty()) {
+        this.resizePtyOnOpen();
+      }
     });
 
     socket.onMessage(frame => {
-      if (this.socket !== socket || isPtyControlFrame(frame)) {
+      if (this.socket !== socket) {
         return;
       }
-      this.options.onData(
-        frame.kind === 'text' ? new TextEncoder().encode(frame.text) : new Uint8Array(frame.data)
-      );
+      this.handleFrame(frame, socket);
     });
 
     socket.onError(() => {
@@ -259,6 +322,119 @@ export class TerminalConnection {
     });
   }
 
+  private handleFrame(
+    frame: { kind: 'binary'; data: ArrayBuffer } | { kind: 'text'; text: string },
+    socket: TerminalSocket
+  ): void {
+    if (this.mode === 'pending') {
+      const wasUnreachedRestored = this.isUnreachedRestoredPty();
+      this.restoredReached = true;
+      const raw = frame.kind === 'binary' ? frame.data : frame.text;
+      if (isPersistentTerminalGreeting(raw)) {
+        this.mode = 'persistent';
+        this.clearResizeTimer();
+        const protocol = createPersistentTerminalProtocol();
+        this.protocol = protocol;
+        if (this.size !== null) {
+          this.applyEffects(protocol.size(this.size), socket);
+        }
+        if (frame.kind === 'text') {
+          this.applyEffects(protocol.message(frame.text), socket);
+        }
+        if (this.socket === socket && protocol.awaitsReplay()) {
+          this.armReplayTimeout(socket);
+        }
+        return;
+      }
+      this.mode = 'raw';
+      if (wasUnreachedRestored) {
+        this.resizePtyOnOpen();
+      }
+    }
+
+    if (this.mode === 'persistent') {
+      const protocol = this.protocol;
+      if (protocol === null) {
+        return;
+      }
+      if (frame.kind === 'text') {
+        this.applyEffects(protocol.message(frame.text), socket);
+        if (!protocol.awaitsReplay()) {
+          this.clearReplayTimer();
+        }
+      } else if (protocol.acceptsOutput()) {
+        this.options.onData(new Uint8Array(frame.data), true);
+      }
+      return;
+    }
+
+    if (isPtyControlFrame(frame)) {
+      return;
+    }
+    this.options.onData(
+      frame.kind === 'text' ? new TextEncoder().encode(frame.text) : new Uint8Array(frame.data)
+    );
+  }
+
+  private applyEffects(effects: PersistentTerminalEffect[], socket: TerminalSocket): void {
+    for (const effect of effects) {
+      if (this.socket !== socket || this.stoppedBy !== null) {
+        return;
+      }
+      if (effect.type === 'write') {
+        this.options.onData(effect.data, true);
+      } else if (effect.type === 'send') {
+        if (this.socketOpen) {
+          socket.send(effect.frame);
+        }
+      } else if (effect.type === 'exited') {
+        this.finishProtocolExit();
+      } else if (effect.type === 'failure') {
+        this.finishProtocolFailure(effect.code);
+      }
+    }
+  }
+
+  private finishProtocolExit(): void {
+    this.clearReconnect();
+    this.closeSocket('Terminal exited');
+    this.closePty();
+    this.publish({ kind: 'exited' });
+    this.options.onClosed({ exitStatus: 0, error: null });
+  }
+
+  private finishProtocolFailure(code: PersistentTerminalFailureCode): void {
+    this.clearReconnect();
+    this.closeSocket('Terminal failed');
+    this.closePty();
+    this.publish({
+      kind: 'failed',
+      reason: code === 'protocol_replay_timeout' ? 'disconnected' : 'unavailable',
+    });
+  }
+
+  private armReplayTimeout(socket: TerminalSocket): void {
+    this.clearReplayTimer();
+    this.replayTimer = setTimeout(() => {
+      this.replayTimer = null;
+      if (this.socket !== socket) {
+        return;
+      }
+      const protocol = this.protocol;
+      if (protocol === null || !protocol.awaitsReplay()) {
+        return;
+      }
+      this.applyEffects(protocol.replayTimeout(), socket);
+    }, PERSISTENT_REPLAY_TIMEOUT_MS);
+  }
+
+  private clearReplayTimer(): void {
+    if (this.replayTimer !== null) {
+      clearTimeout(this.replayTimer);
+      this.replayTimer = null;
+    }
+  }
+
   private resolveUrl(wsUrl: string): string | null {
     try {
       return resolveTerminalWsUrl(wsUrl, this.options.baseUrl);
@@ -273,11 +449,17 @@ export class TerminalConnection {
     if (outcome.kind === 'retry') {
       this.consecutiveHandshakeCloses =
         !wasOpen && this.ptyId !== null ? this.consecutiveHandshakeCloses + 1 : 0;
-      this.scheduleReconnect();
+      if (this.canRetryConnection()) {
+        this.scheduleReconnect();
+      } else {
+        this.clearReconnect();
+        this.publish({ kind: 'failed', reason: 'disconnected' });
+      }
       return;
     }
 
     this.clearReconnect();
+    this.clearReplayTimer();
 
     if (outcome.kind === 'replaced') {
       // A newer connection owns the pty now: release our claim without closing
@@ -286,6 +468,15 @@ export class TerminalConnection {
       this.releasePty();
       this.publish({ kind: 'failed', reason: 'disconnected' });
       this.options.onClosed({ exitStatus: null, error: null });
+      return;
+    }
+
+    if (
+      this.isUnreachedRestoredPty() &&
+      (outcome.kind === 'not-found' || outcome.kind === 'exited')
+    ) {
+      this.discardUnavailableRestoredPty();
+      void this.createAndConnect();
       return;
     }
 
@@ -318,17 +509,28 @@ export class TerminalConnection {
     }, delay);
   }
 
-  private applyFailure(error: unknown): void {
+  private applyFailure(error: unknown, context: { unreachedRestored?: boolean } = {}): void {
     if (this.stoppedBy !== null) {
       return;
     }
     const failure = classifyTerminalFailure(error);
     if (failure.kind === 'retry') {
+      if (!this.canRetryConnection()) {
+        this.clearReconnect();
+        this.publish({ kind: 'failed', reason: 'disconnected' });
+        return;
+      }
       this.scheduleReconnect();
       return;
     }
     if (failure.kind === 'stopped') {
       this.enterSleeping();
+      return;
+    }
+    if (context.unreachedRestored) {
+      // The saved PTY may still exist; keep its identity so a later retry can
+      // attach instead of starting a duplicate shell.
+      this.publish({ kind: 'failed', reason: failure.reason });
       return;
     }
     this.closePty();
@@ -338,7 +540,11 @@ export class TerminalConnection {
   private enterSleeping(): void {
     this.clearReconnect();
     this.attempt = 0;
+    const ptyId = this.ptyId;
     this.releasePty();
+    if (ptyId !== null) {
+      this.options.onPtyIdChange?.(null);
+    }
     this.closeSocket('Terminal sleeping');
     this.publish({ kind: 'stopped' });
   }
@@ -346,7 +552,15 @@ export class TerminalConnection {
   private resizePty(): void {
     const ptyId = this.ptyId;
     const size = this.size;
-    if (ptyId === null || size === null) {
+    if (ptyId === null || size === null || this.isUnreachedRestoredPty()) {
+      return;
+    }
+    if (this.mode === 'persistent') {
+      const protocol = this.protocol;
+      const socket = this.socket;
+      if (protocol !== null && socket !== null) {
+        this.applyEffects(protocol.size(size), socket);
+      }
       return;
     }
     if (this.resizeTimer !== null) {
@@ -376,6 +590,14 @@ export class TerminalConnection {
     const ptyId = this.ptyId;
     const size = this.size;
     if (ptyId === null || size === null) {
+      return;
+    }
+    if (this.mode === 'persistent') {
+      const protocol = this.protocol;
+      const socket = this.socket;
+      if (protocol !== null && socket !== null) {
+        this.applyEffects(protocol.size(size), socket);
+      }
       return;
     }
     if (this.matchesLastResized(ptyId, size)) {
@@ -414,9 +636,12 @@ export class TerminalConnection {
   }
 
   private closeSocket(reason: string): void {
+    this.clearReplayTimer();
     const socket = this.socket;
     this.socket = null;
     this.socketOpen = false;
+    this.mode = 'pending';
+    this.protocol = null;
     socket?.close(1000, reason);
   }
 
@@ -430,8 +655,11 @@ export class TerminalConnection {
   private releasePty(): void {
     this.generation += 1;
     this.ptyId = null;
+    this.restoredPtyId = null;
+    this.restoredReached = false;
     this.consecutiveHandshakeCloses = 0;
     this.resetResizeState();
+    this.clearReplayTimer();
   }
 
   private closePty(): void {
@@ -439,13 +667,22 @@ export class TerminalConnection {
     this.releasePty();
     if (ptyId !== null) {
       this.options.operations.close({ ptyId });
+      this.options.onPtyIdChange?.(null);
+    }
+  }
+
+  private discardUnavailableRestoredPty(): void {
+    const ptyId = this.ptyId;
+    this.releasePty();
+    if (ptyId !== null) {
+      this.options.onPtyIdChange?.(null);
     }
   }
 
   private teardown(): void {
     this.clearReconnect();
     this.closeSocket('Terminal closed');
-    this.closePty();
+    this.releasePty();
     this.attempt = 0;
   }
 }

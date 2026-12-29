@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the persistent terminal lifecycle shares one connection harness. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -87,6 +88,8 @@ function createHarness(overrides: { operations?: Partial<TerminalOperations> } =
   const sockets: FakeSocket[] = [];
   const states: TerminalState[] = [];
   const data: Uint8Array[] = [];
+  const dataCalls: { bytes: Uint8Array; suppressResponses: boolean }[] = [];
+  const ptyChanges: (string | null)[] = [];
   const closed: { exitStatus: number | null; error: string | null }[] = [];
 
   const operations: TerminalOperations = {
@@ -112,15 +115,19 @@ function createHarness(overrides: { operations?: Partial<TerminalOperations> } =
     onState: state => {
       states.push(state);
     },
-    onData: bytes => {
+    onPtyIdChange: ptyId => {
+      ptyChanges.push(ptyId);
+    },
+    onData: (bytes, suppressResponses = false) => {
       data.push(bytes);
+      dataCalls.push({ bytes, suppressResponses });
     },
     onClosed: notice => {
       closed.push(notice);
     },
   });
 
-  return { connection, operations, sockets, states, data, closed };
+  return { connection, operations, sockets, states, data, dataCalls, ptyChanges, closed };
 }
 
 async function flush() {
@@ -148,7 +155,10 @@ describe('TerminalConnection', () => {
     ticket.resolve({ wsUrl: '/terminal?ticket=late' });
     await flush();
     expect(harness.sockets).toHaveLength(1);
-    expect(harness.operations.close).toHaveBeenCalledExactlyOnceWith({ ptyId: 'pty_1' });
+    // Closing the screen detaches the socket and leaves the pty alive for the
+    // next open; a late ticket for it is simply dropped.
+    expect(harness.operations.close).not.toHaveBeenCalled();
+    expect(harness.ptyChanges).toEqual(['pty_1']);
   });
 
   it('creates a pty, opens its socket, and feeds the bytes the shell prints', async () => {
@@ -303,7 +313,7 @@ describe('TerminalConnection', () => {
     expect(harness.sockets.at(-1)?.sent).toEqual([new TextEncoder().encode('ls')]);
   });
 
-  it('tears the socket and the pty down without reporting another state', async () => {
+  it('detaches the socket without closing the retained pty or reporting another state', async () => {
     const harness = createHarness();
     harness.connection.start();
     await flush();
@@ -314,7 +324,8 @@ describe('TerminalConnection', () => {
     harness.connection.stop();
 
     expect(socket?.closed).toEqual([{ code: 1000, reason: 'Terminal closed' }]);
-    expect(harness.operations.close).toHaveBeenCalledWith({ ptyId: 'pty_1' });
+    expect(harness.operations.close).not.toHaveBeenCalled();
+    expect(harness.ptyChanges).toEqual(['pty_1']);
     expect(harness.states).toHaveLength(stateCount);
   });
 
@@ -573,5 +584,157 @@ describe('TerminalConnection', () => {
     expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(RESIZE_COALESCE_MS);
     expect(stopped.operations.resize).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('TerminalConnection persistent terminal protocol', () => {
+  const snapshot = (checkpoint = 'screen') =>
+    JSON.stringify({
+      type: 'snapshot',
+      size: { cols: 80, rows: 24 },
+      checkpoint: btoa(checkpoint),
+    });
+  const attached = (fields: Record<string, unknown> = {}) =>
+    JSON.stringify({
+      type: 'attached',
+      attachmentID: 'att_1',
+      inputProtocol: 1,
+      info: { size: { cols: 80, rows: 24 } },
+      role: 'controller',
+      ...fields,
+    });
+  const REPLAY_COMPLETE = JSON.stringify({ type: 'replay_complete' });
+  const decoder = new TextDecoder();
+
+  function frameOf(bytes: Uint8Array): {
+    input: boolean;
+    cols: number;
+    rows: number;
+    data: string;
+  } {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    return {
+      input: bytes[0] === 1,
+      cols: view.getUint16(1),
+      rows: view.getUint16(3),
+      data: decoder.decode(bytes.subarray(5)),
+    };
+  }
+
+  it('replays a checkpoint, buffers input, and attaches with a size-prefixed input frame', async () => {
+    const harness = createHarness();
+    harness.connection.setSize(90, 20);
+    harness.connection.start();
+    await flush();
+    const socket = harness.sockets.at(-1);
+    socket?.open();
+
+    socket?.message(snapshot('$ ls\r\n'));
+    expect(harness.dataCalls).toEqual([
+      { bytes: new TextEncoder().encode('\u001Bc$ ls\r\n'), suppressResponses: true },
+    ]);
+
+    socket?.message(attached());
+    harness.connection.send(new TextEncoder().encode('ls\r'));
+    expect(socket?.sent).toEqual([]);
+
+    socket?.message(REPLAY_COMPLETE);
+    expect(socket?.sent).toHaveLength(1);
+    expect(frameOf(socket?.sent[0] ?? new Uint8Array())).toEqual({
+      input: true,
+      cols: 90,
+      rows: 20,
+      data: 'ls\r',
+    });
+
+    socket?.message(new Uint8Array([111, 107]).buffer);
+    expect(harness.dataCalls.at(-1)?.suppressResponses).toBe(true);
+
+    harness.connection.send(new TextEncoder().encode('pwd\r'));
+    expect(frameOf(socket?.sent.at(-1) ?? new Uint8Array())).toEqual({
+      input: true,
+      cols: 90,
+      rows: 20,
+      data: 'pwd\r',
+    });
+  });
+
+  it('ignores input and skips replay frames while another attachment controls the pty', async () => {
+    const harness = createHarness();
+    harness.connection.setSize(80, 24);
+    harness.connection.start();
+    await flush();
+    const socket = harness.sockets.at(-1);
+    socket?.open();
+    socket?.message(snapshot());
+    socket?.message(attached({ role: 'observer' }));
+    socket?.message(REPLAY_COMPLETE);
+
+    expect(socket?.sent).toEqual([]);
+    harness.connection.send(new TextEncoder().encode('x'));
+    expect(socket?.sent).toEqual([]);
+
+    socket?.message(JSON.stringify({ type: 'controller_changed', attachmentID: 'att_1' }));
+    expect(socket?.sent).toHaveLength(1);
+    expect(frameOf(socket?.sent[0] ?? new Uint8Array())).toEqual({
+      input: false,
+      cols: 80,
+      rows: 24,
+      data: '',
+    });
+  });
+
+  it('sends a size frame for a new viewport without issuing a legacy resize request', async () => {
+    const harness = createHarness();
+    harness.connection.setSize(80, 24);
+    harness.connection.start();
+    await flush();
+    const socket = harness.sockets.at(-1);
+    socket?.open();
+    socket?.message(snapshot());
+    socket?.message(attached());
+    socket?.message(REPLAY_COMPLETE);
+    const resizeCalls = vi.mocked(harness.operations.resize).mock.calls.length;
+
+    harness.connection.setSize(120, 40);
+    expect(vi.mocked(harness.operations.resize).mock.calls).toHaveLength(resizeCalls);
+    expect(frameOf(socket?.sent.at(-1) ?? new Uint8Array())).toEqual({
+      input: false,
+      cols: 120,
+      rows: 40,
+      data: '',
+    });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('fails a replay that never completes at the replay deadline and retires the pty', async () => {
+    const harness = createHarness();
+    harness.connection.start();
+    await flush();
+    const socket = harness.sockets.at(-1);
+    socket?.open();
+    socket?.message(snapshot());
+
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(harness.states.at(-1)).toEqual({ kind: 'failed', reason: 'disconnected' });
+    expect(harness.operations.close).toHaveBeenCalledWith({ ptyId: 'pty_1' });
+    expect(harness.ptyChanges).toEqual(['pty_1', null]);
+    expect(socket?.closed).toEqual([{ code: 1000, reason: 'Terminal failed' }]);
+  });
+
+  it('fails an attachment that does not speak the size-prefixed input protocol', async () => {
+    const harness = createHarness();
+    harness.connection.start();
+    await flush();
+    const socket = harness.sockets.at(-1);
+    socket?.open();
+    socket?.message(snapshot());
+    socket?.message(attached({ inputProtocol: undefined }));
+
+    expect(harness.states.at(-1)).toEqual({ kind: 'failed', reason: 'unavailable' });
+    expect(harness.operations.close).toHaveBeenCalledWith({ ptyId: 'pty_1' });
+    harness.connection.send(new TextEncoder().encode('x'));
+    expect(socket?.sent).toEqual([]);
   });
 });

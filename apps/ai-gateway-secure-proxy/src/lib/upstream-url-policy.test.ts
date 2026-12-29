@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import type { OutgoingHttpHeaders, RequestListener } from 'node:http';
 import {
+  Agent as HttpsAgent,
   createServer as createHttpsServer,
   request as httpsRequest,
   type Server as HttpsServer,
@@ -17,10 +18,13 @@ import type * as CredentialAdmission from './credential-admission';
 import { createSecureProxyHandler } from './secure-proxy';
 import {
   UpstreamAddressUnverifiedError,
+  clearUpstreamAgentPool,
+  clearUpstreamDnsCache,
   createPinnedLookup,
   pinnedHttpsRequest,
   validateAndResolveUpstreamUrl,
   type HttpsRequestFactory,
+  type PinnedUpstreamRequest,
   type ResolveHostAddresses,
   type UpstreamUrlViolation,
 } from './upstream-url-policy';
@@ -283,6 +287,7 @@ describe('pinnedHttpsRequest end-to-end TLS wire behavior', () => {
   });
 
   afterEach(() => {
+    clearUpstreamAgentPool({ destroy: true });
     vi.restoreAllMocks();
   });
 
@@ -408,7 +413,8 @@ describe('pinnedHttpsRequest end-to-end TLS wire behavior', () => {
       // DNS ran strictly once; rebinding answers were never requested or dialed.
       expect(rebindingResolver).toHaveBeenCalledTimes(1);
       expect(observed.lookupReturned).toBeDefined();
-      expect(observed.agent).toBe(false);
+      expect(observed.agent).toBeInstanceOf(HttpsAgent);
+      expect((observed.agent as unknown as { keepAlive: boolean }).keepAlive).toBe(true);
       expect(observed.servername).toBe(TLS_HOST);
       expect(observed.hostHeader).toBe(`${TLS_HOST}:${upstream.port}`);
       expect(serverSni).toBe(TLS_HOST);
@@ -559,5 +565,388 @@ describe('pinnedHttpsRequest end-to-end TLS wire behavior', () => {
     ).rejects.toThrow(TypeError);
 
     expect(factory).not.toHaveBeenCalled();
+  });
+});
+
+describe('DNS resolution cache and in-flight coalescing', () => {
+  afterEach(() => {
+    clearUpstreamDnsCache();
+    vi.restoreAllMocks();
+  });
+
+  it('caches verified public answers per normalized host, scopes by resolver, and copies defensively', async () => {
+    const resolve = vi.fn<ResolveHostAddresses>(async () => [PUBLIC_IPV4, PUBLIC_IPV6]);
+
+    const first = await validateAndResolveUpstreamUrl('https://LLM.Example.COM./v1', {
+      resolveHostAddresses: resolve,
+    });
+    const second = await validateAndResolveUpstreamUrl('https://llm.example.com/v2', {
+      resolveHostAddresses: resolve,
+    });
+    const third = await validateAndResolveUpstreamUrl('https://llm.example.com/v3', {
+      resolveHostAddresses: resolve,
+    });
+
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(second).toMatchObject({ allowed: true, addresses: [PUBLIC_IPV4, PUBLIC_IPV6] });
+    expect(third).toMatchObject({ allowed: true, addresses: [PUBLIC_IPV4, PUBLIC_IPV6] });
+    if (!first.allowed || !second.allowed || !third.allowed) {
+      throw new Error('expected allowed decisions');
+    }
+    expect(first.addresses).not.toBe(second.addresses);
+    (first.addresses as string[]).push('127.0.0.1');
+    expect(second.addresses).toEqual([PUBLIC_IPV4, PUBLIC_IPV6]);
+    expect(third.addresses).toEqual([PUBLIC_IPV4, PUBLIC_IPV6]);
+
+    const otherResolver = vi.fn<ResolveHostAddresses>(async () => [PUBLIC_IPV6]);
+    await expect(
+      validateAndResolveUpstreamUrl('https://llm.example.com/v1', {
+        resolveHostAddresses: otherResolver,
+      })
+    ).resolves.toMatchObject({ allowed: true, addresses: [PUBLIC_IPV6] });
+    expect(otherResolver).toHaveBeenCalledTimes(1);
+  });
+
+  it('expires cached answers after the short TTL', async () => {
+    let now = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const resolve = vi.fn<ResolveHostAddresses>(async () => [PUBLIC_IPV4]);
+    const url = 'https://ttl.example.test/v1';
+
+    await validateAndResolveUpstreamUrl(url, { resolveHostAddresses: resolve });
+    now += 29_999;
+    await validateAndResolveUpstreamUrl(url, { resolveHostAddresses: resolve });
+    expect(resolve).toHaveBeenCalledTimes(1);
+    now += 1;
+    await validateAndResolveUpstreamUrl(url, { resolveHostAddresses: resolve });
+    expect(resolve).toHaveBeenCalledTimes(2);
+  });
+
+  it('bounds the cache with LRU eviction', async () => {
+    const resolve = vi.fn<ResolveHostAddresses>(async () => [PUBLIC_IPV4]);
+
+    for (let index = 0; index < 513; index += 1) {
+      await expect(
+        validateAndResolveUpstreamUrl(`https://h${index}.lru.example.test/v1`, {
+          resolveHostAddresses: resolve,
+        })
+      ).resolves.toMatchObject({ allowed: true });
+    }
+    expect(resolve).toHaveBeenCalledTimes(513);
+
+    await validateAndResolveUpstreamUrl('https://h1.lru.example.test/v1', {
+      resolveHostAddresses: resolve,
+    });
+    expect(resolve).toHaveBeenCalledTimes(513);
+    await validateAndResolveUpstreamUrl('https://h0.lru.example.test/v1', {
+      resolveHostAddresses: resolve,
+    });
+    expect(resolve).toHaveBeenCalledTimes(514);
+  });
+
+  it('never caches failures, empty answers, or non-public addresses', async () => {
+    const notFound = vi.fn<ResolveHostAddresses>(async () => {
+      throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' });
+    });
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await expect(
+        validateAndResolveUpstreamUrl('https://missing.example.test/v1', {
+          resolveHostAddresses: notFound,
+        })
+      ).resolves.toEqual({ allowed: false, violation: 'dns_lookup_failed' });
+    }
+    expect(notFound).toHaveBeenCalledTimes(2);
+
+    const empty = vi.fn<ResolveHostAddresses>(async () => []);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await expect(
+        validateAndResolveUpstreamUrl('https://empty.example.test/v1', {
+          resolveHostAddresses: empty,
+        })
+      ).resolves.toEqual({ allowed: false, violation: 'dns_lookup_failed' });
+    }
+    expect(empty).toHaveBeenCalledTimes(2);
+
+    const mixed = vi.fn<ResolveHostAddresses>(async () => [PUBLIC_IPV4, '127.0.0.1']);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await expect(
+        validateAndResolveUpstreamUrl('https://mixed.example.test/v1', {
+          resolveHostAddresses: mixed,
+        })
+      ).resolves.toEqual({ allowed: false, violation: 'non_public_address' });
+    }
+    expect(mixed).toHaveBeenCalledTimes(2);
+  });
+
+  it('clears cached answers and prevents in-flight lookups from repopulating after invalidation', async () => {
+    const resolve = vi.fn<ResolveHostAddresses>(async () => [PUBLIC_IPV4]);
+    await validateAndResolveUpstreamUrl('https://clear.example.test/v1', {
+      resolveHostAddresses: resolve,
+    });
+    clearUpstreamDnsCache();
+    await validateAndResolveUpstreamUrl('https://clear.example.test/v1', {
+      resolveHostAddresses: resolve,
+    });
+    expect(resolve).toHaveBeenCalledTimes(2);
+
+    const deferred = Promise.withResolvers<string[]>();
+    const midFlight = vi.fn<ResolveHostAddresses>(() => deferred.promise);
+    const pending = validateAndResolveUpstreamUrl('https://inflight.example.test/v1', {
+      resolveHostAddresses: midFlight,
+    });
+    await new Promise(resolveTick => setImmediate(resolveTick));
+    clearUpstreamDnsCache();
+    deferred.resolve([PUBLIC_IPV4]);
+    await expect(pending).resolves.toMatchObject({ allowed: true });
+
+    const another = Promise.withResolvers<string[]>();
+    midFlight.mockImplementationOnce(() => another.promise);
+    const refetch = validateAndResolveUpstreamUrl('https://inflight.example.test/v1', {
+      resolveHostAddresses: midFlight,
+    });
+    await new Promise(resolveTick => setImmediate(resolveTick));
+    expect(midFlight).toHaveBeenCalledTimes(2);
+    another.resolve([PUBLIC_IPV4]);
+    await expect(refetch).resolves.toMatchObject({ allowed: true });
+  });
+
+  it('coalesces concurrent lookups and isolates a single waiter abort', async () => {
+    const deferred = Promise.withResolvers<string[]>();
+    let observedSignal: AbortSignal | undefined;
+    const resolve = vi.fn<ResolveHostAddresses>((_hostname, signal) => {
+      observedSignal = signal;
+      return deferred.promise;
+    });
+    const firstController = new AbortController();
+    const secondController = new AbortController();
+    const abortReason = new Error('first waiter left');
+
+    const first = validateAndResolveUpstreamUrl('https://coalesce.example.test/v1', {
+      resolveHostAddresses: resolve,
+      signal: firstController.signal,
+    });
+    const second = validateAndResolveUpstreamUrl('https://coalesce.example.test/v1', {
+      resolveHostAddresses: resolve,
+      signal: secondController.signal,
+    });
+    await new Promise(resolveTick => setImmediate(resolveTick));
+    expect(resolve).toHaveBeenCalledTimes(1);
+
+    const firstRejected = expect(first).rejects.toBe(abortReason);
+    firstController.abort(abortReason);
+    await firstRejected;
+    expect(observedSignal?.aborted).toBe(false);
+    expect(resolve).toHaveBeenCalledTimes(1);
+
+    deferred.resolve([PUBLIC_IPV4]);
+    await expect(second).resolves.toMatchObject({ allowed: true, addresses: [PUBLIC_IPV4] });
+  });
+
+  it('cancels the underlying lookup only when every waiter aborts', async () => {
+    let observedSignal: AbortSignal | undefined;
+    const resolve = vi.fn<ResolveHostAddresses>((_hostname, signal) => {
+      observedSignal = signal;
+      return new Promise<string[]>((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    });
+    const firstController = new AbortController();
+    const secondController = new AbortController();
+    const firstReason = new Error('first reason');
+    const secondReason = new Error('second reason');
+
+    const first = validateAndResolveUpstreamUrl('https://all-abort.example.test/v1', {
+      resolveHostAddresses: resolve,
+      signal: firstController.signal,
+    });
+    const second = validateAndResolveUpstreamUrl('https://all-abort.example.test/v1', {
+      resolveHostAddresses: resolve,
+      signal: secondController.signal,
+    });
+    await new Promise(resolveTick => setImmediate(resolveTick));
+    expect(resolve).toHaveBeenCalledTimes(1);
+
+    const firstRejected = expect(first).rejects.toBe(firstReason);
+    firstController.abort(firstReason);
+    await firstRejected;
+    expect(observedSignal?.aborted).toBe(false);
+
+    const secondRejected = expect(second).rejects.toBe(secondReason);
+    secondController.abort(secondReason);
+    await secondRejected;
+    expect(observedSignal?.aborted).toBe(true);
+    await new Promise(resolveTick => setImmediate(resolveTick));
+  });
+});
+
+describe('pinnedHttpsRequest keep-alive agent pool', () => {
+  afterEach(() => {
+    clearUpstreamAgentPool({ destroy: true });
+    vi.restoreAllMocks();
+  });
+
+  function pinnedRequest(
+    url: string,
+    addresses: readonly string[] = [PUBLIC_IPV4],
+    hostname = TLS_HOST
+  ): PinnedUpstreamRequest {
+    return {
+      url: new URL(url),
+      hostname,
+      addresses,
+      lookup: createPinnedLookup(hostname, addresses),
+      method: 'POST',
+      headers: new Headers(),
+      body: '{}',
+      signal: new AbortController().signal,
+    };
+  }
+
+  async function captureAgent(request: PinnedUpstreamRequest): Promise<HttpsAgent> {
+    let captured: unknown;
+    const factory: HttpsRequestFactory = options => {
+      captured = options.agent;
+      throw new Error('capture only');
+    };
+    await expect(pinnedHttpsRequest(request, factory)).rejects.toThrow(TypeError);
+    expect(captured).toBeInstanceOf(HttpsAgent);
+    const agent = captured as HttpsAgent;
+    expect((agent as unknown as { keepAlive: boolean }).keepAlive).toBe(true);
+    expect(agent.maxSockets).toBe(16);
+    expect(agent.maxFreeSockets).toBe(4);
+    expect((agent as unknown as { options?: { timeout?: number } }).options?.timeout).toBe(60_000);
+    return agent;
+  }
+
+  it('reuses one agent for identical origin, SNI, and address sets regardless of order or duplicates', async () => {
+    const first = await captureAgent(
+      pinnedRequest(`https://${TLS_HOST}:8443/v1`, [PUBLIC_IPV4, PUBLIC_IPV6])
+    );
+    const second = await captureAgent(
+      pinnedRequest(`https://${TLS_HOST.toUpperCase()}:8443/v2`, [
+        PUBLIC_IPV6,
+        PUBLIC_IPV4,
+        PUBLIC_IPV4,
+      ])
+    );
+    expect(second).toBe(first);
+
+    const differentPort = await captureAgent(
+      pinnedRequest(`https://${TLS_HOST}:8444/v1`, [PUBLIC_IPV4, PUBLIC_IPV6])
+    );
+    const differentHost = await captureAgent(
+      pinnedRequest(`https://other.example.test:8443/v1`, [PUBLIC_IPV4], 'other.example.test')
+    );
+    const differentAddresses = await captureAgent(
+      pinnedRequest(`https://${TLS_HOST}:8443/v1`, [PUBLIC_IPV6])
+    );
+    expect(new Set([first, differentPort, differentHost, differentAddresses]).size).toBe(4);
+  });
+
+  it('evicts the least recently used agent when the pool is full and drains its idle sockets', async () => {
+    const agents: HttpsAgent[] = [];
+    for (let index = 0; index < 64; index += 1) {
+      const hostname = `pool-${index}.example.test`;
+      agents.push(
+        await captureAgent(pinnedRequest(`https://${hostname}:8443/v1`, [PUBLIC_IPV4], hostname))
+      );
+    }
+    const firstAgain = await captureAgent(
+      pinnedRequest(`https://pool-0.example.test:8443/v1`, [PUBLIC_IPV4], 'pool-0.example.test')
+    );
+    expect(firstAgain).toBe(agents[0]);
+
+    const extra = await captureAgent(
+      pinnedRequest(`https://pool-64.example.test:8443/v1`, [PUBLIC_IPV4], 'pool-64.example.test')
+    );
+    expect(extra).not.toBe(agents[1]);
+    expect(agents[1]?.maxFreeSockets).toBe(0);
+
+    const firstStillCached = await captureAgent(
+      pinnedRequest(`https://pool-0.example.test:8443/v1`, [PUBLIC_IPV4], 'pool-0.example.test')
+    );
+    expect(firstStillCached).toBe(agents[0]);
+  });
+
+  it('expires idle agents after a sliding TTL and invalidates them explicitly', async () => {
+    let now = 5_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const request = pinnedRequest(
+      `https://ttl-agent.example.test:8443/v1`,
+      [PUBLIC_IPV4],
+      'ttl-agent.example.test'
+    );
+
+    const first = await captureAgent(request);
+    now += 299_999;
+    expect(await captureAgent(request)).toBe(first);
+    // A hit refreshes the sliding TTL: the agent survives past the original deadline.
+    now += 1;
+    expect(await captureAgent(request)).toBe(first);
+    now += 300_000;
+    const expired = await captureAgent(request);
+    expect(expired).not.toBe(first);
+    expect(first.maxFreeSockets).toBe(0);
+
+    const destroySpy = vi.spyOn(expired, 'destroy');
+    clearUpstreamAgentPool();
+    expect(destroySpy).not.toHaveBeenCalled();
+    expect(expired.maxFreeSockets).toBe(0);
+    const afterClear = await captureAgent(request);
+    expect(afterClear).not.toBe(expired);
+
+    const destroyAfterClear = vi.spyOn(afterClear, 'destroy');
+    clearUpstreamAgentPool({ destroy: true });
+    expect(destroyAfterClear).toHaveBeenCalledTimes(1);
+  });
+
+  it('reuses one TLS connection across sequential requests to the same origin', async () => {
+    let connections = 0;
+    let requests = 0;
+    const upstream = await startHttpsServer((_req, res) => {
+      requests += 1;
+      res.writeHead(200, { 'content-type': 'text/plain' }).end('ok');
+    });
+    upstream.server.on('connection', () => {
+      connections += 1;
+    });
+
+    const observedAgents: unknown[] = [];
+    const factory: HttpsRequestFactory = options => {
+      observedAgents.push(options.agent);
+      const pinnedLookup = options.lookup as LookupFunction;
+      const redirectedLookup: LookupFunction = (hostname, lookupOptions, callback) => {
+        pinnedLookup(hostname, lookupOptions, (error, address, family) => {
+          if (error) {
+            callback(error, '');
+            return;
+          }
+          if (lookupOptions.all === true) {
+            callback(null, [{ address: '127.0.0.1', family: 4 }]);
+            return;
+          }
+          expect(address).toBe(PUBLIC_IPV4);
+          expect(family).toBe(4);
+          callback(null, '127.0.0.1', 4);
+        });
+      };
+      return httpsRequest({ ...options, ca: tlsCert, lookup: redirectedLookup });
+    };
+
+    try {
+      const request = pinnedRequest(`https://${TLS_HOST}:${upstream.port}/v1`);
+      for (let index = 0; index < 3; index += 1) {
+        const response = await pinnedHttpsRequest(request, factory);
+        expect(response.status).toBe(200);
+        await expect(response.text()).resolves.toBe('ok');
+      }
+      expect(requests).toBe(3);
+      expect(observedAgents).toHaveLength(3);
+      expect(observedAgents[1]).toBe(observedAgents[0]);
+      expect(observedAgents[2]).toBe(observedAgents[0]);
+      expect(connections).toBe(1);
+    } finally {
+      await upstream.close();
+    }
   });
 });

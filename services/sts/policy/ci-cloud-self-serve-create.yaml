@@ -1,16 +1,16 @@
-# Kilo-Org/cloud token that creates approved self-serve D1, R2, KV and Queue resources
+# Kilo-Org/infra token that creates approved self-serve D1, R2, KV and Queue resources
 # (infra-self-serve-apply.yml on main, after a reviewer approves the GitHub environment).
 # Cloudflare has no create-only permission: the job's plan check keeps the run create-only.
 workload: ci-cloud-self-serve-create
 environments: [production]
 identity:
   kind: github-oidc
-  repository: Kilo-Org/cloud
-  repositoryId: '1145038391'
+  repository: Kilo-Org/infra
+  repositoryId: '1516558906'
   repositoryOwnerId: '201822503'
   environment: production-infra-apply
   refs: [refs/heads/main]
-  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/infra-self-serve-apply.yml@refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/infra/.github/workflows/infra-self-serve-apply.yml@refs/heads/main]
   requireRefProtected: true
   directWorkflow: true
   events: [workflow_dispatch]

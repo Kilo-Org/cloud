@@ -643,10 +643,20 @@ function matchesPinnedPolicy(policy: Policy, identity: GithubIdentity): boolean 
 
 export const CLOUDFLARE_DEPLOY_GRANT = 'cloudflare-deploy';
 
-const INFRA_DRIFT_IDENTITY = {
+const INFRA_REPOSITORY = {
   repository: 'Kilo-Org/infra',
   repositoryId: '1516558906',
   repositoryOwnerId: '201822503',
+} as const;
+
+const INFRA_APPLY_IDENTITY = {
+  ...INFRA_REPOSITORY,
+  workflowRef: 'Kilo-Org/infra/.github/workflows/infra-apply.yml@refs/heads/main',
+  events: ['workflow_dispatch'],
+} as const;
+
+const INFRA_DRIFT_IDENTITY = {
+  ...INFRA_REPOSITORY,
   workflowRef: 'Kilo-Org/infra/.github/workflows/infra-drift.yml@refs/heads/main',
   events: ['schedule'],
 } as const;
@@ -678,12 +688,8 @@ const PRIVATE_DRIFT_GRANTS = {
 export const INFRA_PLAN_POLICIES = [
   {
     workload: 'ci-infra-cloud-apply',
-    repository: 'Kilo-Org/cloud',
-    repositoryId: '1145038391',
-    repositoryOwnerId: '201822503',
-    workflowRef: 'Kilo-Org/cloud/.github/workflows/infra-apply.yml@refs/heads/main',
-    environment: 'production',
-    events: ['schedule', 'workflow_dispatch'],
+    ...INFRA_APPLY_IDENTITY,
+    environment: 'production-infra-cloud',
     secrets: [],
     localOnlySecrets: [],
     ttlSeconds: 900,
@@ -708,12 +714,8 @@ export const INFRA_PLAN_POLICIES = [
   {
     workload: 'ci-infra-bouncer-apply',
     githubAppToken: BOUNCER_INFRA_GITHUB_GRANT,
-    repository: 'Kilo-Org/bouncer',
-    repositoryId: '1395255492',
-    repositoryOwnerId: '201822503',
-    workflowRef: 'Kilo-Org/bouncer/.github/workflows/infra-apply.yml@refs/heads/main',
+    ...INFRA_APPLY_IDENTITY,
     environment: 'production-infra-apply',
-    events: ['workflow_dispatch'],
     secrets: PRIVATE_PROVIDER_KEYS,
     localOnlySecrets: PRIVATE_PROVIDER_KEYS,
     ttlSeconds: 900,

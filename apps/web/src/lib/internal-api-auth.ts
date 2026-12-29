@@ -10,6 +10,7 @@ import {
   STS_WEB_CODE_REVIEW_AGENT_CALLBACK,
   STS_WEB_CODE_REVIEW_STATUS_CALLBACK,
   STS_WEB_MCP_CATALOG_TOKEN_MINT,
+  STS_SCOPE_WORKLOADS,
   STS_WEB_OPERATOR_READ,
   STS_WEB_OPERATOR_WRITE,
   STS_WEB_MODELS_HEALTH_READ,
@@ -351,7 +352,7 @@ type ReceiverEdge = {
   legacyHeaders?: readonly string[];
   bearerSecret?: true;
   dualPhase?: true;
-  grants: readonly [ServiceGrant, ...ServiceGrant[]];
+  grants: readonly ServiceGrant[];
 };
 
 const SECRET_HEADERS = ['x-internal-api-key', 'x-internal-secret'] as const;
@@ -412,23 +413,11 @@ const RECEIVER_EDGES = {
   mcp_catalog_token: {
     legacyHeaders: ['authorization'],
     bearerSecret: true,
-    grants: [
-      {
-        scope: STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,
-        workload: 'ci-cloud-catalog-merge',
-        caller: 'ci-cloud-catalog-merge',
-      },
-      {
-        scope: STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,
-        workload: 'ci-kilo-app-release-notes',
-        caller: 'ci-kilo-app-release-notes',
-      },
-      {
-        scope: STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,
-        workload: 'ci-kilo-app-changelog-history',
-        caller: 'ci-kilo-app-changelog-history',
-      },
-    ],
+    grants: STS_SCOPE_WORKLOADS[STS_WEB_MCP_CATALOG_TOKEN_MINT.scope].map(workload => ({
+      scope: STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,
+      workload,
+      caller: workload,
+    })),
   },
   auto_routing_pool_pins: {
     grants: [{ scope: STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE.scope, ...BENCHMARK }],

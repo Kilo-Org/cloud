@@ -371,7 +371,9 @@
       "linkAnother": "Poveži drugog provajdera",
       "linkAnotherSubtitle": "Otvara stranicu povezanih naloga na kilo.ai",
       "emptyTitle": "Nema načina prijave",
-      "emptyDescription": "Poveži provajdera da bi se prijavljivao preko njega."
+      "emptyDescription": "Poveži provajdera da bi se prijavljivao preko njega.",
+      "manageConnectedApps": "Upravljaj povezanim aplikacijama",
+      "manageConnectedAppsSubtitle": "Pregledaj aplikacije trećih strana povezane sa tvojim nalogom"
     },
     "providerKeys": {
       "title": "Ključevi provajdera",
@@ -1679,6 +1681,21 @@
       "title": "Reši ispravljene niti pregleda",
       "githubSubtitle": "Kada kasniji pregled potvrdi da je raniji Kilo nalaz ispravljen, reši tu nit pregleda. To uključuje ručni pregled koji objavljuje na PR. Niti sa odgovorima, niti drugih autora, kao i nalazi bez sigurnih dokaza ostaju otvoreni.",
       "gitlabSubtitle": "Kada kasniji pregled potvrdi da je raniji Kilo nalaz ispravljen, reši tu nit pregleda. Samo automatski pregledi rešavaju niti; ručni pregled ih ostavlja otvorenim. Niti sa odgovorima, niti drugih autora, kao i nalazi bez sigurnih dokaza ostaju otvoreni."
+    },
+    "excludedBranches": {
+      "title": "Preskočene osnovne grane",
+      "hint": "Recenzent koda neće automatski pregledati pull zahteve sa ovih grana ni u jednom repozitorijumu. Nazivi su tačni i razlikuju mala i velika slova.",
+      "fieldLabel": "Naziv grane",
+      "placeholder": "naziv-grane",
+      "listLabel": "Preskočene grane",
+      "add": "Dodaj",
+      "remove": "Ukloni {{branch}}",
+      "emptyTitle": "Nema preskočenih grana",
+      "invalid": "Koristi naziv grane od 1 do 255 znakova bez razmaka i kontrolnih znakova.",
+      "limit": "Možeš preskočiti do {{max}} grana u svim repozitorijumima.",
+      "count_one": "{{displayCount}} grana",
+      "count_few": "{{displayCount}} grane",
+      "count_other": "{{displayCount}} grana"
     }
   },
   "securityAgent": {
@@ -2459,7 +2476,11 @@
       "manualOverrides": "Ručno zamena",
       "openSettingsToReview": "Otvorite Podešavanja za pregled",
       "profileSelection": "Izbor profila",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Besplatni modeli su dostupni",
+      "eligibilityLimitedDescription": "Tvoje stanje je {{balance}}. Cloud Agent zahteva minimum od {{minimum}} da bi koristio sve modele; besplatni i BYOK modeli ostaju dostupni.",
+      "limitedAccessModelBlocked": "Izabrani model zahteva kredite. Izaberi besplatan ili BYOK model da započneš.",
+      "limitedAccessPinnedModelBlocked": "Ovaj agent koristi plaćeni model. Izaberi besplatan ili BYOK model ili drugog agenta da započneš."
     },
     "environment": {
       "loadingEnvironments": "Učitavanje okruženja",
@@ -2548,7 +2569,9 @@
       "updatedFileCount_one": "Ažuriran je {{displayCount}} fajl.",
       "updatedFileCount": "Ažurirano je {{displayCount}} datoteka.",
       "updatedFileCount_other": "Ažurirano je {{displayCount}} datoteka.",
-      "updatedFileCount_few": "Ažurirana su {{displayCount}} fajla."
+      "updatedFileCount_few": "Ažurirana su {{displayCount}} fajla.",
+      "subtask": "Podzadatak",
+      "subtaskPrompt": "Upit: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Alat {{label}}, {{status}}",
@@ -2698,7 +2721,9 @@
         "header": "Naslov",
         "question": "Pitanje",
         "options": "Opcije"
-      }
+      },
+      "fileDiagnostics": "Dijagnostika datoteke",
+      "diagnosticError": "Greška"
     },
     "messageErrorBoundary": {
       "failedToRender": "Prikaz sadržaja nije uspeo."
@@ -5164,7 +5189,12 @@
     },
     "topProjects": "Najčešći projekti",
     "topUsers": "Najčešći korisnici",
-    "unattributed": "Nedodeljeno"
+    "unattributed": "Nedodeljeno",
+    "activeUsers": "Aktivni korisnici",
+    "activeBots": "Aktivni botovi",
+    "activeBotsCount_one": "+ {{displayCount}} aktivan bot",
+    "activeBotsCount_few": "+ {{displayCount}} bota",
+    "activeBotsCount_other": "+ {{displayCount}} botova"
   },
   "integrations": {
     "title": "Integracije",

@@ -18,6 +18,7 @@ import { extractStrictBearerToken } from '@kilocode/worker-utils/extract-bearer-
 import { createLocalJWKSet, jwtVerify } from 'jose';
 import type { WaitUntil } from '../broker';
 import { mintDoCapability } from '../dos/capability-auth';
+import { errorName } from '../dos/common';
 import {
   bundleObjectName,
   getBundleStub,
@@ -25,7 +26,13 @@ import {
   getSecretCrudStub,
   secretCrudObjectName,
 } from '../dos/stubs';
-import { managerConfigFor, type CrudManagerPrincipal, type Env, type StsConfig } from '../env';
+import {
+  managerConfigFor,
+  type CrudManagerPrincipal,
+  type Env,
+  type ManagerConfig,
+  type StsConfig,
+} from '../env';
 import { InfisicalClient } from '../infisical/client';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import type { PolicyIndex } from '../policy/load';
@@ -45,28 +52,91 @@ import { verifyUtsStaffToken } from './staff-token';
  * Answers are `Cache-Control: no-store`; no secret value is ever logged.
  */
 
-const crudClients: Record<
-  CrudManagerPrincipal,
-  { identityId: string; client: InfisicalClient } | null
-> = {
+type CrudClientEntry = {
+  manager: ManagerConfig;
+  signerContext: {
+    environment: StsConfig['environment'];
+    jurisdiction: StsConfig['jurisdiction'];
+    stsEnvironment: Env['STS_ENVIRONMENT'];
+    stsIssuer: Env['STS_ISSUER'];
+    doCapabilityKey: Env['STS_DO_CAPABILITY_KEY'];
+    doCapabilityKeyPrevious: Env['STS_DO_CAPABILITY_KEY_PREVIOUS'];
+  };
+  client: InfisicalClient;
+};
+
+const crudClients: Record<CrudManagerPrincipal, CrudClientEntry | null> = {
   crud: null,
   'dev-crud': null,
 };
+
+function sameManagerConfig(left: ManagerConfig, right: ManagerConfig): boolean {
+  return (
+    left.baseUrl === right.baseUrl &&
+    left.projectId === right.projectId &&
+    left.environmentSlug === right.environmentSlug &&
+    left.identityId === right.identityId &&
+    left.login.issuer === right.login.issuer &&
+    left.login.subject === right.login.subject &&
+    left.login.audience === right.login.audience
+  );
+}
+
+function sameSignerContext(
+  left: CrudClientEntry['signerContext'],
+  right: CrudClientEntry['signerContext']
+): boolean {
+  return (
+    left.environment === right.environment &&
+    left.jurisdiction === right.jurisdiction &&
+    left.stsEnvironment === right.stsEnvironment &&
+    left.stsIssuer === right.stsIssuer &&
+    left.doCapabilityKey === right.doCapabilityKey &&
+    left.doCapabilityKeyPrevious === right.doCapabilityKeyPrevious
+  );
+}
 
 function crudClientFor(
   env: Env,
   config: StsConfig,
   principal: CrudManagerPrincipal
 ): InfisicalClient | null {
-  const manager = managerConfigFor(config, principal);
-  if (manager === null) return null;
+  const configured = managerConfigFor(config, principal);
+  if (configured === null) return null;
+  const manager: ManagerConfig = { ...configured, login: { ...configured.login } };
+  const signerContext: CrudClientEntry['signerContext'] = {
+    environment: config.environment,
+    jurisdiction: config.jurisdiction,
+    stsEnvironment: env.STS_ENVIRONMENT,
+    stsIssuer: env.STS_ISSUER,
+    doCapabilityKey: env.STS_DO_CAPABILITY_KEY,
+    doCapabilityKeyPrevious: env.STS_DO_CAPABILITY_KEY_PREVIOUS,
+  };
   const cached = crudClients[principal];
-  if (cached !== null && cached.identityId === manager.identityId) return cached.client;
-  // A Worker-scope client serves unrelated requests: never share one caller's login.
-  const client = new InfisicalClient(manager, () => signManagerAssertion(env, config, principal), {
-    sharePendingLogin: false,
+  if (
+    cached !== null &&
+    sameManagerConfig(cached.manager, manager) &&
+    sameSignerContext(cached.signerContext, signerContext)
+  ) {
+    return cached.client;
+  }
+  const signerEnv = Object.assign(Object.create(env) as Env, {
+    STS_ENVIRONMENT: signerContext.stsEnvironment,
+    STS_ISSUER: signerContext.stsIssuer,
+    STS_DO_CAPABILITY_KEY: signerContext.doCapabilityKey,
+    STS_DO_CAPABILITY_KEY_PREVIOUS: signerContext.doCapabilityKeyPrevious,
   });
-  crudClients[principal] = { identityId: manager.identityId, client };
+  const signerConfig = Object.assign(Object.create(config) as StsConfig, {
+    environment: signerContext.environment,
+    jurisdiction: signerContext.jurisdiction,
+  });
+  // A Worker-scope client serves unrelated requests: never share one caller's login.
+  const client = new InfisicalClient(
+    manager,
+    () => signManagerAssertion(signerEnv, signerConfig, principal),
+    { sharePendingLogin: false }
+  );
+  crudClients[principal] = { manager, signerContext, client };
   return client;
 }
 
@@ -243,7 +313,15 @@ export async function handleSecretCrudRequest(params: {
             )
           )
         );
-      } catch {
+      } catch (error) {
+        console.warn('sts: secret-crud delete gate dependency failed', {
+          dependency: 'bundle_do',
+          stage: 'delivery_tail',
+          outcome: 'rpc_failed',
+          workload,
+          reason: errorName(error),
+          stsEnvironment: config.environment,
+        });
         return null;
       }
     },
@@ -254,7 +332,14 @@ export async function handleSecretCrudRequest(params: {
             await mintDoCapability(env, 'RefresherDO', 'knownWorkloads', config.environment)
           )
         );
-      } catch {
+      } catch (error) {
+        console.warn('sts: secret-crud delete gate dependency failed', {
+          dependency: 'refresher_do',
+          stage: 'known_workloads',
+          outcome: 'rpc_failed',
+          reason: errorName(error),
+          stsEnvironment: config.environment,
+        });
         return null;
       }
     },

@@ -390,7 +390,7 @@ async function finalizeRetryGateCheck(
 
   const detailsUrl = `${APP_URL}/code-reviews/${review.id}`;
   const cancelled = review.status === 'cancelled';
-  const terminalCopy = getCodeReviewTerminalReasonCopy(review.terminal_reason);
+  const terminalCopy = getCodeReviewTerminalReasonCopy(review.terminal_reason, { platform });
   const actionCopy = actionRequiredReason
     ? getCodeReviewActionRequiredCopy(actionRequiredReason)
     : null;

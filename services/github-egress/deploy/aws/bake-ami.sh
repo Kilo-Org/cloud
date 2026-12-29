@@ -431,6 +431,7 @@ RUN_TOKEN="${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}-$$"
 S3_KEY="${S3_STAGING_PREFIX}/${BUILD_KEY}-${RUN_TOKEN}/server.mjs"
 BUILDER_INSTANCE_ID=""
 USER_DATA_FILE="$(mktemp)"
+AWS_ERR_FILE="$(mktemp)"
 
 cleanup() {
   local rc=$?
@@ -444,7 +445,7 @@ cleanup() {
     log "removing staged artifact s3://${BAKE_BUCKET}/${S3_KEY}"
     aws s3 rm "s3://${BAKE_BUCKET}/${S3_KEY}" --region "$AWS_REGION" >/dev/null 2>&1 || true
   fi
-  rm -f "$USER_DATA_FILE"
+  rm -f "$USER_DATA_FILE" "$AWS_ERR_FILE"
   exit "$rc"
 }
 trap cleanup EXIT
@@ -606,19 +607,30 @@ CONSOLE_OK=0
 LAST_CONSOLE=""
 
 # Shared EC2 serial console poll for both the running wait loop and the post-stop check.
-# Nitro clears --latest output once an instance stops, so callers retain LAST_CONSOLE for diagnostics.
-# Returns 0 when the KILO-BAKE-OK marker is observed, 1 otherwise; dies on KILO-BAKE-FAILED.
+# Nitro clears --latest output once an instance stops, so live polling passes --latest while
+# post-stop polling omits it to read persisted console output. Callers retain LAST_CONSOLE for
+# diagnostics. Returns 0 when the KILO-BAKE-OK marker is observed, 1 otherwise; dies on
+# KILO-BAKE-FAILED.
 check_builder_console() {
   local phase="$1"
+  local use_latest="$2"
   local output
-  output="$(
-    aws ec2 get-console-output \
-      --region "$AWS_REGION" \
-      --instance-id "$BUILDER_INSTANCE_ID" \
-      --latest \
-      --query 'Output' \
-      --output text 2>/dev/null || true
-  )"
+  local err
+  local args=(
+    ec2 get-console-output
+    --region "$AWS_REGION"
+    --instance-id "$BUILDER_INSTANCE_ID"
+    --query Output
+    --output text
+  )
+  if [[ "$use_latest" -eq 1 ]]; then
+    args+=(--latest)
+  fi
+  if ! output="$(aws "${args[@]}" 2>"$AWS_ERR_FILE")"; then
+    err="$(tr '\n' ' ' < "$AWS_ERR_FILE")"
+    log "WARN: ec2 get-console-output failed for ${BUILDER_INSTANCE_ID}: ${err}"
+    return 1
+  fi
   if [[ -n "$output" && "$output" != "None" ]]; then
     LAST_CONSOLE="$output"
   fi
@@ -641,10 +653,15 @@ while true; do
       --region "$AWS_REGION" \
       --instance-ids "$BUILDER_INSTANCE_ID" \
       --query 'Reservations[0].Instances[0].{State:State.Name,ReasonCode:StateReason.Code}' \
-      --output json 2>/dev/null
+      --output json 2>"$AWS_ERR_FILE"
   )"; then
+    log "WARN: ec2 describe-instances failed for ${BUILDER_INSTANCE_ID}: $(tr '\n' ' ' < "$AWS_ERR_FILE")"
     if (( $(date +%s) >= DEADLINE )); then
       die "builder ${BUILDER_INSTANCE_ID} describe-instances failed past deadline"
+    fi
+    # Keep polling the live console so transient API errors do not shrink the poweroff window.
+    if [[ "$CONSOLE_OK" -ne 1 ]]; then
+      check_builder_console running 1 || true
     fi
     sleep "$POLL_INTERVAL_SECONDS"
     continue
@@ -652,13 +669,18 @@ while true; do
   STATE="$(printf '%s' "$INFO" | jq -r '.State // ""')"
   REASON_CODE="$(printf '%s' "$INFO" | jq -r '.ReasonCode // ""')"
   if [[ "$STATE" == "stopped" ]]; then
+    if [[ "$CONSOLE_OK" -ne 1 ]]; then
+      check_builder_console stopped 0 || true
+    fi
     break
   fi
   if [[ "$STATE" == "terminated" || "$STATE" == "shutting-down" ]]; then
     die "builder ${BUILDER_INSTANCE_ID} unexpectedly entered state ${STATE} (${REASON_CODE})"
   fi
   # Poll live serial console while running: Nitro clears --latest output once an instance stops.
-  check_builder_console running || true
+  if [[ "$CONSOLE_OK" -ne 1 ]]; then
+    check_builder_console running 1 || true
+  fi
   if (( $(date +%s) >= DEADLINE )); then
     printf '%s\n' "$LAST_CONSOLE" | tail -n 80 >&2
     die "builder ${BUILDER_INSTANCE_ID} did not stop within ${BAKE_TIMEOUT_SECONDS}s (last state=${STATE})"
@@ -674,7 +696,7 @@ if [[ "$CONSOLE_OK" -ne 1 ]]; then
   log "builder stopped cleanly (${REASON_CODE}); checking post-stop console for KILO-BAKE-OK:${BUILD_KEY}"
   CONSOLE_DEADLINE=$(( $(date +%s) + CONSOLE_POLL_SECONDS ))
   while true; do
-    if check_builder_console stopped; then
+    if check_builder_console stopped 0; then
       break
     fi
     if (( $(date +%s) >= CONSOLE_DEADLINE )); then

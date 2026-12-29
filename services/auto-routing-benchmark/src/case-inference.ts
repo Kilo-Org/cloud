@@ -87,6 +87,7 @@ import {
 import { PaidBenchmarkPlanSchema } from './paid-benchmark-plan';
 import { permanentProfileFailureMatchSql } from './profile-failure';
 import { reconcilePaidPayerReceipts, reconcilePaidUsageReceipts } from './paid-benchmark';
+import { currentTraceContext, parseTraceContext, traceHeaders } from './trace';
 
 export { BENCHMARK_CASE_STOP_HEADER, BENCHMARK_CASE_STOP_REASONS, type BenchmarkCaseStopReason };
 
@@ -478,12 +479,17 @@ export function caseUpstreamHeaders(
       lower === 'host' ||
       lower === 'content-length' ||
       lower === 'content-type' ||
+      lower === 'traceparent' ||
+      lower === 'tracestate' ||
       lower.startsWith('x-kilo-') ||
       lower.startsWith('x-forwarded-')
     )
       return;
     headers[lower] = value;
   });
+  const explicit = incoming.has('traceparent') || incoming.has('tracestate');
+  const context = explicit ? parseTraceContext(incoming) : currentTraceContext();
+  for (const [name, value] of Object.entries(traceHeaders(context))) headers[name] = value;
   return headers;
 }
 

@@ -59,6 +59,19 @@ function patchPart(files: string[]): Part {
   };
 }
 
+function subtaskPart(overrides: Partial<Extract<Part, { type: 'subtask' }>> = {}): Part {
+  return {
+    id: 'p5',
+    sessionID: 's1',
+    messageID: 'm1',
+    type: 'subtask',
+    prompt: 'Inspect the time zone database',
+    description: 'Check how Tokyo time is represented',
+    agent: 'explore',
+    ...overrides,
+  };
+}
+
 function assistantMessage(parts: Part[]): StoredMessage {
   return {
     info: {
@@ -159,6 +172,10 @@ describe('partRendersContent', () => {
     expect(partRendersContent(patchPart([]))).toBe(false);
   });
 
+  it('returns true for a subtask part', () => {
+    expect(partRendersContent(subtaskPart())).toBe(true);
+  });
+
   it('returns false for a patch part whose files field the wire omitted', () => {
     // Sentry KILO-APP-BZ: the live `message.part.updated` payload is parsed
     // with `.passthrough()`, so a patch part can reach storage without `files`.
@@ -181,6 +198,10 @@ describe('messageRendersContent', () => {
   it('returns false for an assistant message whose only part is step-start', () => {
     const part: Part = { id: 'p', sessionID: 's1', messageID: 'm1', type: 'step-start' };
     expect(messageRendersContent(assistantMessage([part]))).toBe(false);
+  });
+
+  it('returns true for an assistant message whose only part is a subtask', () => {
+    expect(messageRendersContent(assistantMessage([subtaskPart()]))).toBe(true);
   });
 
   it('returns true when a retry part is followed by a non-empty text part', () => {

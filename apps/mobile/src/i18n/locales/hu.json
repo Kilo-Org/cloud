@@ -370,7 +370,9 @@
       "linkAnother": "Másik szolgáltató összekapcsolása",
       "linkAnotherSubtitle": "Megnyitja az összekapcsolt fiókok oldalát a kilo.ai-on",
       "emptyTitle": "Nincsenek bejelentkezési módok",
-      "emptyDescription": "Kapcsolj össze egy szolgáltatót, hogy bejelentkezhess vele."
+      "emptyDescription": "Kapcsolj össze egy szolgáltatót, hogy bejelentkezhess vele.",
+      "manageConnectedApps": "Összekapcsolt alkalmazások kezelése",
+      "manageConnectedAppsSubtitle": "A fiókodhoz kapcsolt harmadik féltől származó alkalmazások áttekintése"
     },
     "providerKeys": {
       "title": "Szolgáltatói kulcsok",
@@ -1649,6 +1651,20 @@
       "title": "Javított ellenőrzési szálak feloldása",
       "githubSubtitle": "Ha egy későbbi ellenőrzés megerősíti, hogy egy korábbi Kilo-találat javítva lett, oldd fel az adott ellenőrzési szálat. Ez magában foglalja azt a manuális ellenőrzést is, amely közzétesz a pull requesten. A válaszokat tartalmazó szálak, a más szerzőktől származó szálak és a biztos bizonyíték nélküli találatok nyitva maradnak.",
       "gitlabSubtitle": "Ha egy későbbi ellenőrzés megerősíti, hogy egy korábbi Kilo-találat javítva lett, oldd fel az adott ellenőrzési szálat. Csak az automatikus ellenőrzések oldanak fel szálakat; a manuális ellenőrzés nyitva hagyja őket. A válaszokat tartalmazó szálak, a más szerzőktől származó szálak és a biztos bizonyíték nélküli találatok nyitva maradnak."
+    },
+    "excludedBranches": {
+      "title": "Kihagyott alapágak",
+      "hint": "A Kódellenőrző egyetlen kódtárban sem ellenőrzi automatikusan az ezekből az ágakból érkező pull requesteket. A nevek pontos egyezést igényelnek, és kis- és nagybetűérzékenyek.",
+      "fieldLabel": "Ág neve",
+      "placeholder": "ág-neve",
+      "listLabel": "Kihagyott ágak",
+      "add": "Hozzáadás",
+      "remove": "{{branch}} eltávolítása",
+      "emptyTitle": "Nincsenek kihagyott ágak",
+      "invalid": "Használj 1-255 karakteres ágnevet szóköz és vezérlőkarakter nélkül.",
+      "limit": "Legfeljebb {{max}} ágat hagyhatsz ki az összes kódtárban.",
+      "count_one": "{{displayCount}} ág",
+      "count_other": "{{displayCount}} ág"
     }
   },
   "securityAgent": {
@@ -2410,7 +2426,11 @@
       "manualOverrides": "Kézi felülírások",
       "openSettingsToReview": "Nyisd meg a Beállításokat az áttekintéshez",
       "profileSelection": "Profil kiválasztása",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Ingyenes modellek érhetők el",
+      "eligibilityLimitedDescription": "Az egyenleged: {{balance}}. A Cloud Agentnek legalább {{minimum}} szükséges az összes modell használatához; az ingyenes és a saját kulcsos (BYOK) modellek továbbra is elérhetők.",
+      "limitedAccessModelBlocked": "A kiválasztott modell kreditet igényel. A kezdéshez válassz ingyenes vagy BYOK modellt.",
+      "limitedAccessPinnedModelBlocked": "Ez az ügynök fizetős modellt használ. A kezdéshez válassz ingyenes vagy BYOK modellt, vagy egy másik ügynököt."
     },
     "environment": {
       "loadingEnvironments": "Környezetek betöltése",
@@ -2498,7 +2518,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fájl frissült.",
       "updatedFileCount": "{{displayCount}} fájl frissítése megtörtént.",
-      "updatedFileCount_other": "{{displayCount}} fájl frissítése megtörtént."
+      "updatedFileCount_other": "{{displayCount}} fájl frissítése megtörtént.",
+      "subtask": "Részfeladat",
+      "subtaskPrompt": "Utasítás: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} eszköz, {{status}}",
@@ -2645,7 +2667,9 @@
         "header": "Címsor",
         "question": "Kérdés",
         "options": "Lehetőségek"
-      }
+      },
+      "fileDiagnostics": "Fájldiagnosztika",
+      "diagnosticError": "Hiba"
     },
     "messageErrorBoundary": {
       "failedToRender": "Nem sikerült megjeleníteni a tartalmat."
@@ -5070,7 +5094,11 @@
     },
     "topProjects": "Leggyakoribb projektek",
     "topUsers": "Leggyakoribb felhasználók",
-    "unattributed": "Nincs hozzárendelve"
+    "unattributed": "Nincs hozzárendelve",
+    "activeUsers": "Aktív felhasználók",
+    "activeBots": "Aktív botok",
+    "activeBotsCount_one": "+ {{displayCount}} db bot",
+    "activeBotsCount_other": "+ {{displayCount}} bot"
   },
   "integrations": {
     "title": "Integrációk",

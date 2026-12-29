@@ -371,7 +371,9 @@
       "linkAnother": "Vincula un altre proveïdor",
       "linkAnotherSubtitle": "Obre la pàgina de comptes connectats a kilo.ai",
       "emptyTitle": "No hi ha mètodes d'inici de sessió",
-      "emptyDescription": "Vincula un proveïdor per iniciar la sessió amb aquest."
+      "emptyDescription": "Vincula un proveïdor per iniciar la sessió amb aquest.",
+      "manageConnectedApps": "Gestiona les aplicacions connectades",
+      "manageConnectedAppsSubtitle": "Revisa les aplicacions de tercers connectades al teu compte"
     },
     "providerKeys": {
       "title": "Claus de proveïdor",
@@ -1679,6 +1681,21 @@
       "title": "Resol els fils de revisió corregits",
       "githubSubtitle": "Quan una revisió posterior confirma que una incidència anterior de Kilo s'ha corregit, resol aquell fil de revisió. Això inclou una revisió manual que es publica a la PR. Els fils amb respostes, els fils d'altres autors i les incidències sense proves concloents es mantenen oberts.",
       "gitlabSubtitle": "Quan una revisió posterior confirma que una incidència anterior de Kilo s'ha corregit, resol aquell fil de revisió. Només les revisions automàtiques resolen els fils; una revisió manual els deixa oberts. Els fils amb respostes, els fils d'altres autors i les incidències sense proves concloents es mantenen oberts."
+    },
+    "excludedBranches": {
+      "title": "Branques base omeses",
+      "hint": "El Revisor de codi no revisarà automàticament les PR d'aquestes branques a cap repositori. Els noms han de coincidir exactament i distingeixen majúscules i minúscules.",
+      "fieldLabel": "Nom de la branca",
+      "placeholder": "nom-de-la-branca",
+      "listLabel": "Branques omeses",
+      "add": "Afegeix",
+      "remove": "Elimina {{branch}}",
+      "emptyTitle": "No hi ha branques omeses",
+      "invalid": "Utilitza un nom de branca d'1 a 255 caràcters sense espais ni caràcters de control.",
+      "limit": "Pots ometre fins a {{max}} branques en tots els repositoris.",
+      "count_one": "{{displayCount}} branca",
+      "count_many": "{{displayCount}} branques",
+      "count_other": "{{displayCount}} branques"
     }
   },
   "securityAgent": {
@@ -2459,7 +2476,11 @@
       "manualOverrides": "Anul·lació manual",
       "openSettingsToReview": "Obriu Configuració per revisar-lo",
       "profileSelection": "Selecció de perfil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Models gratuïts disponibles",
+      "eligibilityLimitedDescription": "El teu saldo és {{balance}}. Cloud Agent necessita com a mínim {{minimum}} per utilitzar tots els models; els models gratuïts i BYOK continuen disponibles.",
+      "limitedAccessModelBlocked": "El model seleccionat necessita crèdits. Tria un model gratuït o BYOK per començar.",
+      "limitedAccessPinnedModelBlocked": "Aquest agent utilitza un model de pagament. Tria un model gratuït o BYOK o un altre agent per començar."
     },
     "environment": {
       "loadingEnvironments": "S'estan carregant els entorns",
@@ -2548,7 +2569,9 @@
       "updatedFileCount_one": "S'ha actualitzat {{displayCount}} fitxer.",
       "updatedFileCount": "S'han actualitzat {{displayCount}} fitxers.",
       "updatedFileCount_other": "S'han actualitzat {{displayCount}} fitxers.",
-      "updatedFileCount_many": "S'han actualitzat {{displayCount}} fitxers."
+      "updatedFileCount_many": "S'han actualitzat {{displayCount}} fitxers.",
+      "subtask": "Subtasca",
+      "subtaskPrompt": "Indicació: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Eina {{label}}, {{status}}",
@@ -2698,7 +2721,9 @@
         "header": "Encapçalament",
         "question": "Pregunta",
         "options": "Opcions"
-      }
+      },
+      "fileDiagnostics": "Diagnòstics del fitxer",
+      "diagnosticError": "Error"
     },
     "messageErrorBoundary": {
       "failedToRender": "No s'ha pogut mostrar el contingut."
@@ -5164,7 +5189,12 @@
     },
     "topProjects": "Projectes més usats",
     "topUsers": "Usuaris més actius",
-    "unattributed": "No atribuït"
+    "unattributed": "No atribuït",
+    "activeUsers": "Usuaris actius",
+    "activeBots": "Bots actius",
+    "activeBotsCount_one": "+ {{displayCount}} robot",
+    "activeBotsCount_many": "+ {{displayCount}} robots",
+    "activeBotsCount_other": "+ {{displayCount}} robots"
   },
   "integrations": {
     "title": "Integracions",

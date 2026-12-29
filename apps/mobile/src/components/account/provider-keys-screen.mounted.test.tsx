@@ -1911,11 +1911,21 @@ describe('ProviderKeysScreen', () => {
       .filter(child => typeof child === 'string' && child.startsWith('Priority '));
     expect(positionLabels).toEqual(['Priority 1', 'Priority 2']);
 
+    expect(state.announce).not.toHaveBeenCalled();
     act(() => {
       (priorityButton(root, 'key-2b', 'up').props.onPress as () => void)();
     });
 
     expect(state.mutate).toHaveBeenCalledWith({ keyIds: ['key-2b', 'key-1'] });
+    expect(state.announce).not.toHaveBeenCalled();
+
+    const reorder = latestMutationFor('reorder');
+    const input = state.mutate.mock.calls.at(-1)?.[0] as KeyMutationInput;
+    const context = await reorder.onMutate?.(input);
+    await act(async () => {
+      await reorder.onSuccess?.(state.keys, input, context);
+    });
+
     expect(state.announce).toHaveBeenCalledWith('Groq moved to priority 1 of 2.');
   });
 
@@ -1964,7 +1974,11 @@ describe('ProviderKeysScreen', () => {
 
     expect(priorityButton(root, 'managed-1', 'up').props.disabled).toBe(true);
     expect(priorityButton(root, 'managed-1', 'down').props.disabled).toBe(true);
-    expect(priorityButton(root, 'key-2b', 'up').props.disabled).toBe(false);
+    expect(priorityButton(root, 'key-2b', 'up').props.disabled).toBe(true);
+    act(() => {
+      (priorityButton(root, 'key-2b', 'up').props.onPress as () => void)();
+    });
+    expect(state.mutate).not.toHaveBeenCalled();
 
     act(() => renderer?.unmount());
     renderer = undefined;
@@ -1975,6 +1989,175 @@ describe('ProviderKeysScreen', () => {
     expect(priorityButton(root, 'key-1', 'up').props.disabled).toBe(true);
     expect(priorityButton(root, 'key-1', 'down').props.disabled).toBe(true);
     expect(catalogSwitch(root, 'key-1').props.disabled).toBe(true);
+  });
+
+  it('disables priority controls for an organization billing manager while keeping key edits enabled', async () => {
+    state.role = 'billing_manager';
+    state.keys = [
+      catalogKey(),
+      catalogKey({ id: 'key-2', provider_id: 'groq', provider_name: 'Groq' }),
+    ];
+    const root = await mount('org_1');
+
+    expect(switchFor(root, 'Anthropic').props.disabled).toBe(false);
+    expect(priorityButton(root, 'key-1', 'down').props.disabled).toBe(true);
+    expect(priorityButton(root, 'key-2', 'up').props.disabled).toBe(true);
+    act(() => {
+      (priorityButton(root, 'key-1', 'down').props.onPress as () => void)();
+    });
+    expect(state.mutate).not.toHaveBeenCalled();
+  });
+
+  it('keeps the ChatGPT connection at its current position while reordering optimistically', async () => {
+    state.keys = [
+      {
+        id: 'key-1',
+        provider_id: 'anthropic',
+        provider_name: 'Anthropic',
+        is_enabled: true,
+        management_source: 'user',
+      },
+      {
+        id: 'chatgpt-1',
+        provider_id: 'openai-chatgpt',
+        provider_name: 'OpenAI (Sign in with ChatGPT)',
+        is_enabled: true,
+        management_source: 'user',
+      },
+      {
+        id: 'key-2b',
+        provider_id: 'groq',
+        provider_name: 'Groq',
+        is_enabled: true,
+        management_source: 'user',
+      },
+    ];
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const reorder = latestMutationFor('reorder');
+
+    const context = await reorder.onMutate?.({ keyIds: ['key-2b', 'key-1'] });
+
+    expect(context?.stale).toBe(false);
+    expect(state.queryData.map(row => row.id)).toEqual(['key-2b', 'chatgpt-1', 'key-1']);
+  });
+
+  it('merges the server order into current rows without reverting concurrent row changes', async () => {
+    const anthropic: Key = {
+      id: 'key-1',
+      provider_id: 'anthropic',
+      provider_name: 'Anthropic',
+      is_enabled: true,
+      management_source: 'user',
+    };
+    const groq: Key = {
+      id: 'key-2b',
+      provider_id: 'groq',
+      provider_name: 'Groq',
+      is_enabled: true,
+      management_source: 'user',
+    };
+    const chatgpt: Key = {
+      id: 'chatgpt-1',
+      provider_id: 'openai-chatgpt',
+      provider_name: 'OpenAI (Sign in with ChatGPT)',
+      is_enabled: true,
+      management_source: 'user',
+    };
+    state.keys = [anthropic, groq, chatgpt];
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const reorder = latestMutationFor('reorder');
+    const input = { keyIds: ['key-2b', 'key-1'] };
+    const context = await reorder.onMutate?.(input);
+    state.queryData = state.queryData.filter(row => row.id !== 'key-2b');
+    const anthropicRow = state.queryData.find(row => row.id === 'key-1');
+    if (anthropicRow) {
+      anthropicRow.is_enabled = false;
+    }
+
+    await act(async () => {
+      await reorder.onSuccess?.([groq, anthropic, chatgpt], input, context);
+    });
+
+    expect(state.queryData.map(row => row.id)).toEqual(['key-1', 'chatgpt-1']);
+    expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(false);
+  });
+
+  it('rolls back only the order on a failed reorder without reverting concurrent row changes', async () => {
+    const anthropic: Key = {
+      id: 'key-1',
+      provider_id: 'anthropic',
+      provider_name: 'Anthropic',
+      is_enabled: true,
+      management_source: 'user',
+    };
+    const groq: Key = {
+      id: 'key-2b',
+      provider_id: 'groq',
+      provider_name: 'Groq',
+      is_enabled: true,
+      management_source: 'user',
+    };
+    const chatgpt: Key = {
+      id: 'chatgpt-1',
+      provider_id: 'openai-chatgpt',
+      provider_name: 'OpenAI (Sign in with ChatGPT)',
+      is_enabled: true,
+      management_source: 'user',
+    };
+    state.keys = [anthropic, groq, chatgpt];
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const reorder = latestMutationFor('reorder');
+    const input = { keyIds: ['key-2b', 'key-1'] };
+    const context = await reorder.onMutate?.(input);
+    state.queryData = state.queryData.filter(row => row.id !== 'key-2b');
+    const anthropicRow = state.queryData.find(row => row.id === 'key-1');
+    if (anthropicRow) {
+      anthropicRow.is_enabled = false;
+    }
+
+    await act(async () => {
+      await reorder.onError?.(new Error('Priority save failed'), input, context);
+    });
+
+    expect(state.queryData.map(row => row.id)).toEqual(['key-1', 'chatgpt-1']);
+    expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(false);
+  });
+
+  it('reconciles the cached list when a reorder conflicts with keys changed elsewhere', async () => {
+    state.keys = [
+      {
+        id: 'key-1',
+        provider_id: 'anthropic',
+        provider_name: 'Anthropic',
+        is_enabled: true,
+        management_source: 'user',
+      },
+      {
+        id: 'key-2b',
+        provider_id: 'groq',
+        provider_name: 'Groq',
+        is_enabled: true,
+        management_source: 'user',
+      },
+    ];
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const reorder = latestMutationFor('reorder');
+    const input = { keyIds: ['key-2b', 'key-1'] };
+    const context = await reorder.onMutate?.(input);
+    const conflict = Object.assign(new Error('Your API keys changed'), {
+      data: { code: 'CONFLICT' },
+    });
+
+    await act(async () => {
+      await reorder.onError?.(conflict, input, context);
+    });
+
+    expect(state.client.invalidateQueries).toHaveBeenCalledWith({ queryKey: [] });
+    expect(state.toastError).toHaveBeenCalledWith('Your API keys changed');
   });
 
   it('reorders the cached keys immediately and replaces them with the server order', async () => {

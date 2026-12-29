@@ -40,6 +40,7 @@ import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
 import { readMailboxProofQuarantineState } from '@/lib/user/mailbox-proof-quarantine';
 import type * as AccountSnapshotModule from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
+import { currentTraceContext } from '@kilocode/web-shared/lib/observability/trace-context';
 import { POST } from './route';
 
 jest.mock('@/lib/internal-api-auth', () => ({
@@ -2751,4 +2752,202 @@ it('keeps a continuity proof-refresh refusal out of the email-confirmation step'
     ).json()
   ).toEqual({ outcome: 'refused' });
   expect(mockSend).not.toHaveBeenCalled();
+});
+
+const TRACEPARENT = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+const TRACESTATE = 'congo=t61rcWkgMzE,rojo=00f067aa0ba902b7';
+const INVALID_TRACESTATE = `bad=${'x'.repeat(512)}`;
+
+const tracedHeaders = (traceparent: string, tracestate?: string) => ({
+  ...workerHeaders,
+  'x-uts-provider-observed-at': new Date().toISOString(),
+  traceparent,
+  ...(tracestate === undefined ? {} : { tracestate }),
+});
+
+it('correlates refusal and step-up logs with a valid inbound trace context', async () => {
+  const fixture = await seed('linkedin');
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    expect(
+      await (
+        await call(
+          { provider: 'email', subject: fixture.email },
+          tracedHeaders(TRACEPARENT, TRACESTATE)
+        )
+      ).json()
+    ).toEqual({ outcome: 'refused' });
+    expect(
+      await (
+        await call(
+          { provider: 'email', subject: fixture.email },
+          { ...stepUpHeaders(), traceparent: TRACEPARENT, tracestate: TRACESTATE }
+        )
+      ).json()
+    ).toEqual({
+      outcome: 'mailbox_step_up',
+      accountId: fixture.id,
+      providers: ['linkedin'],
+    });
+    expect(
+      await (
+        await call(
+          { provider: 'google', subject: randomUUID(), emailHint: fixture.email },
+          { ...stepUpHeaders(), traceparent: TRACEPARENT, tracestate: TRACESTATE }
+        )
+      ).json()
+    ).toEqual({ outcome: 'email_in_use', providers: ['linkedin'] });
+    const logs = warn.mock.calls.map(([line]) => JSON.parse(String(line)));
+    expect(logs).toEqual([
+      {
+        event: 'uts.sign_in_resolve.refused',
+        provider: 'email',
+        reason: 'primary_unverified',
+        traceId: TRACE_ID,
+      },
+      {
+        event: 'uts.sign_in_resolve.step_up',
+        provider: 'email',
+        reason: 'primary_unverified',
+        providers: ['linkedin'],
+        traceId: TRACE_ID,
+      },
+      {
+        event: 'uts.sign_in_resolve.step_up',
+        provider: 'google',
+        reason: 'collision_primary_unverified',
+        providers: ['linkedin'],
+        traceId: TRACE_ID,
+      },
+    ]);
+    for (const log of logs) {
+      expect(log).not.toHaveProperty('tracestate');
+      expect(JSON.stringify(log)).not.toContain(TRACESTATE);
+    }
+  } finally {
+    warn.mockRestore();
+  }
+});
+
+it('drops malformed tracestate while keeping a valid traceparent', async () => {
+  const fixture = await seed('google');
+  let observed: ReturnType<typeof currentTraceContext> = {
+    traceparent: 'unset',
+    traceId: 'unset',
+  };
+  mockSend.mockImplementationOnce(async snapshot => {
+    observed = currentTraceContext();
+    return {
+      status: 200,
+      retryAfterMs: 0,
+      result: { outcome: 'imported', source_version: snapshot.source_version },
+    };
+  });
+  const ready = await call(
+    { provider: 'google', subject: fixture.subject },
+    tracedHeaders(TRACEPARENT, INVALID_TRACESTATE)
+  );
+  expect(await ready.json()).toEqual({ outcome: 'ready', accountId: fixture.id });
+  expect(observed).toEqual({ traceparent: TRACEPARENT, traceId: TRACE_ID });
+
+  const refusing = await seed('linkedin');
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    expect(
+      await (
+        await call(
+          { provider: 'email', subject: refusing.email },
+          tracedHeaders(TRACEPARENT, INVALID_TRACESTATE)
+        )
+      ).json()
+    ).toEqual({ outcome: 'refused' });
+    const logged = JSON.parse(String(warn.mock.calls[0][0]));
+    expect(logged).toEqual({
+      event: 'uts.sign_in_resolve.refused',
+      provider: 'email',
+      reason: 'primary_unverified',
+      traceId: TRACE_ID,
+    });
+  } finally {
+    warn.mockRestore();
+  }
+});
+
+it('drops the whole trace context when traceparent is malformed', async () => {
+  const fixture = await seed('google');
+  let observed: ReturnType<typeof currentTraceContext> = {
+    traceparent: 'unset',
+    traceId: 'unset',
+  };
+  mockSend.mockImplementationOnce(async snapshot => {
+    observed = currentTraceContext();
+    return {
+      status: 200,
+      retryAfterMs: 0,
+      result: { outcome: 'imported', source_version: snapshot.source_version },
+    };
+  });
+  const ready = await call(
+    { provider: 'google', subject: fixture.subject },
+    tracedHeaders(`00-${'0'.repeat(32)}-00f067aa0ba902b7-01`, TRACESTATE)
+  );
+  expect(await ready.json()).toEqual({ outcome: 'ready', accountId: fixture.id });
+  expect(observed).toBeUndefined();
+
+  const refusing = await seed('linkedin');
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    expect(
+      await (
+        await call(
+          { provider: 'email', subject: refusing.email },
+          tracedHeaders(`00-${'0'.repeat(32)}-00f067aa0ba902b7-01`, TRACESTATE)
+        )
+      ).json()
+    ).toEqual({ outcome: 'refused' });
+    const logged = JSON.parse(String(warn.mock.calls[0][0]));
+    expect(logged).toEqual({
+      event: 'uts.sign_in_resolve.refused',
+      provider: 'email',
+      reason: 'primary_unverified',
+    });
+    expect(logged).not.toHaveProperty('traceId');
+    expect(JSON.stringify(logged)).not.toContain(TRACESTATE);
+  } finally {
+    warn.mockRestore();
+  }
+});
+
+it('includes traceId in resolve error logs without logging raw trace headers', async () => {
+  const fixture = await seed(null);
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    mockDeletionFenceVerdict.mockRejectedValueOnce(
+      Object.assign(new Error(`provider unavailable for ${fixture.email} ${fixture.id}`), {
+        status: 503,
+        cause: { code: 'E_PROVIDER' },
+      })
+    );
+    const response = await call(
+      { provider: 'email', subject: fixture.email },
+      tracedHeaders(TRACEPARENT, TRACESTATE)
+    );
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ outcome: 'retry' });
+    const logged = JSON.parse(String(errorSpy.mock.calls[0][0]));
+    expect(logged).toEqual({
+      event: 'uts.sign_in_resolve.error',
+      provider: 'email',
+      error: { name: 'Error', status: 503, code: 'E_PROVIDER' },
+      traceId: TRACE_ID,
+    });
+    const serialized = JSON.stringify(logged);
+    expect(serialized).not.toContain(TRACEPARENT);
+    expect(serialized).not.toContain(TRACESTATE);
+    expect(serialized).not.toContain(fixture.email);
+    expect(serialized).not.toContain(fixture.id);
+  } finally {
+    errorSpy.mockRestore();
+  }
 });

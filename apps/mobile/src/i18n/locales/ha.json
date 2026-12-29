@@ -370,7 +370,9 @@
       "linkAnother": "Haɗa wani mai samarwa",
       "linkAnotherSubtitle": "Yana buɗe shafin asusun da aka haɗa a kilo.ai",
       "emptyTitle": "Babu hanyoyin shiga",
-      "emptyDescription": "Haɗa mai samarwa don shiga da shi."
+      "emptyDescription": "Haɗa mai samarwa don shiga da shi.",
+      "manageConnectedApps": "Sarrafa manhajojin da aka haɗa",
+      "manageConnectedAppsSubtitle": "Duba manhajojin waje da aka haɗa da asusunka"
     },
     "providerKeys": {
       "title": "Maɓallan masu samarwa",
@@ -1649,6 +1651,20 @@
       "title": "Warware zaren bita da aka gyara",
       "githubSubtitle": "Lokacin da wani bita na baya ya tabbatar da an gyara wani abu da Kilo ya gano a baya, warware wannan zaren bita. Wannan ya haɗa da bita na hannu da ke bugawa zuwa buƙatar ja. Zaren da ke da amsoshi, zaren daga wasu marubuta, da abubuwan da aka gano ba tare da tabbataccen shaida ba suna kasancewa a buɗe.",
       "gitlabSubtitle": "Lokacin da wani bita na baya ya tabbatar da an gyara wani abu da Kilo ya gano a baya, warware wannan zaren bita. Bita ta atomatik ne kawai ke warware zaren; bita na hannu yana barin su a buɗe. Zaren da ke da amsoshi, zaren daga wasu marubuta, da abubuwan da aka gano ba tare da tabbataccen shaida ba suna kasancewa a buɗe."
+    },
+    "excludedBranches": {
+      "title": "Rassan tushe da aka tsallake",
+      "hint": "Mai bitar lambar shiri ba zai yi bitar buƙatun ja daga waɗannan rassan ta atomatik ba a kowace ma'ajiya. Sunaye daidai suke kuma ana bambanta manyan da ƙananan haruffa.",
+      "fieldLabel": "Sunan reshe",
+      "placeholder": "sunan-reshe",
+      "listLabel": "Rassan da aka tsallake",
+      "add": "Ƙara",
+      "remove": "Cire {{branch}}",
+      "emptyTitle": "Babu rassan da aka tsallake",
+      "invalid": "Yi amfani da sunan reshe mai haruffa 1-255 ba tare da sarari ko haruffan sarrafawa ba.",
+      "limit": "Za ka iya tsallake har zuwa {{max}} rassan a cikin dukan ma'ajiyoyi.",
+      "count_one": "{{displayCount}} reshe",
+      "count_other": "{{displayCount}} rassan"
     }
   },
   "securityAgent": {
@@ -2410,7 +2426,11 @@
       "manualOverrides": "Sauye-sauyen da aka yi da hannu",
       "openSettingsToReview": "Bude Saituna don dubawa",
       "profileSelection": "Zaɓin bayanin martaba",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Akwai samfuran kyauta",
+      "eligibilityLimitedDescription": "Ma'auninka shine {{balance}}. Cloud Agent yana buƙatar aƙalla {{minimum}} don amfani da dukkan samfuran; samfuran kyauta da na maɓallin kanka suna samuwa.",
+      "limitedAccessModelBlocked": "Samfurin da aka zaɓa yana buƙatar kuɗin amfani. Zaɓi samfurin kyauta ko na BYOK don farawa.",
+      "limitedAccessPinnedModelBlocked": "Wannan wakilin yana amfani da samfurin biyan kuɗi. Zaɓi samfurin kyauta ko na BYOK ko wani wakili don farawa."
     },
     "environment": {
       "loadingEnvironments": "Ana loda muhallan aiki",
@@ -2498,7 +2518,9 @@
     "partRenderer": {
       "updatedFileCount_one": "An sabunta fayil {{displayCount}}.",
       "updatedFileCount": "An sabunta fayiloli {{displayCount}}.",
-      "updatedFileCount_other": "An sabunta fayiloli {{displayCount}}."
+      "updatedFileCount_other": "An sabunta fayiloli {{displayCount}}.",
+      "subtask": "Ƙaramin aiki",
+      "subtaskPrompt": "Umarni: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Kayan aiki na {{label}}, {{status}}",
@@ -2645,7 +2667,9 @@
         "header": "Kanun",
         "question": "Tambaya",
         "options": "Zaɓuɓɓuka"
-      }
+      },
+      "fileDiagnostics": "Binciken fayil",
+      "diagnosticError": "Kuskure"
     },
     "messageErrorBoundary": {
       "failedToRender": "An kasa nuna abubuwan da ke ciki."
@@ -5070,7 +5094,11 @@
     },
     "topProjects": "Manyan ayyuka",
     "topUsers": "Manyan masu amfani",
-    "unattributed": "Ba a sanya wa ba"
+    "unattributed": "Ba a sanya wa ba",
+    "activeUsers": "Masu amfani masu aiki",
+    "activeBots": "Robots masu aiki",
+    "activeBotsCount_one": "+ {{displayCount}} robot",
+    "activeBotsCount_other": "+ {{displayCount}} robots"
   },
   "integrations": {
     "title": "Haɗe-haɗe",

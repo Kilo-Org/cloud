@@ -1,8 +1,173 @@
 /**
- * Resolves symbolic Cloudflare catalog references in a raw policy document to the exact explicit
- * records the schema and compiler use, so YAML sources and `compiled.generated.json` compare equal
- * and policy hashes match pre-catalog policies. Unknown symbols are left untouched for the schema
- * to reject closed.
+ * Resolves `preset` references on dynamic grants in place, copying the preset's fields for the
+ * grant kind in declaration order. Fails closed on invalid references and on entries that also
+ * set a preset-owned field, so a preset remains the only source of its grant fields.
+ */
+export function resolveGrantPresets(document, presets, file) {
+  if (typeof document !== 'object' || document === null || Array.isArray(document)) return;
+  const dynamic = Reflect.get(document, 'dynamic');
+  if (!Array.isArray(dynamic)) return;
+  for (const entry of dynamic) {
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) continue;
+    if (!Object.hasOwn(entry, 'preset')) continue;
+    const presetName = Reflect.get(entry, 'preset');
+    if (typeof presetName !== 'string' || presetName.length === 0) {
+      throw new Error(`${file}: preset must be a non-empty string`);
+    }
+    const grant = Reflect.get(entry, 'grant');
+    if (typeof grant !== 'string' || grant.length === 0) {
+      throw new Error(`${file}: preset ${presetName} requires a grant kind`);
+    }
+    if (typeof presets !== 'object' || presets === null || !Object.hasOwn(presets, presetName)) {
+      throw new Error(`${file}: unknown grant preset ${presetName}`);
+    }
+    const presetGrants = presets[presetName];
+    if (
+      typeof presetGrants !== 'object' ||
+      presetGrants === null ||
+      !Object.hasOwn(presetGrants, grant)
+    ) {
+      throw new Error(`${file}: grant preset ${presetName} does not define ${grant}`);
+    }
+    const fields = presetGrants[grant];
+    if (typeof fields !== 'object' || fields === null || Array.isArray(fields)) {
+      throw new Error(`${file}: grant preset ${presetName} does not define ${grant}`);
+    }
+    for (const key of Object.keys(fields)) {
+      if (key === 'grant' || key === 'preset') continue;
+      if (Object.hasOwn(entry, key)) {
+        throw new Error(`${file}: preset ${presetName} cannot be combined with ${key}`);
+      }
+    }
+    const rebuilt = {};
+    for (const key of Object.keys(entry)) {
+      if (key === 'preset') {
+        for (const field of Object.keys(fields)) {
+          if (field === 'grant' || field === 'preset') continue;
+          rebuilt[field] = structuredClone(fields[field]);
+        }
+      } else {
+        rebuilt[key] = entry[key];
+      }
+    }
+    for (const key of Object.keys(entry)) delete entry[key];
+    Object.assign(entry, rebuilt);
+  }
+}
+
+/**
+ * Expands the canonical per-script deploy map into the explicit grant maps the schema and compiled
+ * output use. Every script must declare its tag and non-empty permissionGroups; mixing the map with
+ * the legacy parallel maps or scriptTagsFrom is refused. A script with a zone-scoped permission
+ * group must also declare zones, so it can never fall back to every base zone.
+ */
+function expandScripts(record, catalog) {
+  const scripts = record.scripts;
+  if (typeof scripts !== 'object' || scripts === null || Array.isArray(scripts)) {
+    throw new Error('cloudflare-deploy scripts must be a mapping of script names');
+  }
+  for (const key of [
+    'scriptTags',
+    'permissionGroupsByScript',
+    'zonesByScript',
+    'intendedRoutesByScript',
+    'scriptTagsFrom',
+  ]) {
+    if (Object.hasOwn(record, key)) {
+      throw new Error(`cloudflare-deploy scripts cannot be combined with ${key}`);
+    }
+  }
+  const scriptNames = Object.keys(scripts);
+  if (scriptNames.length === 0) {
+    throw new Error('cloudflare-deploy scripts must declare at least one script');
+  }
+  const scriptTags = {};
+  const permissionGroupsByScript = {};
+  const zonesByScript = {};
+  const intendedRoutesByScript = {};
+  for (const script of scriptNames) {
+    const spec = Reflect.get(scripts, script);
+    if (typeof spec !== 'object' || spec === null || Array.isArray(spec)) {
+      throw new Error(`cloudflare-deploy scripts entry ${script} must be an object`);
+    }
+    for (const key of Object.keys(spec)) {
+      if (!['tag', 'permissionGroups', 'zones', 'routes'].includes(key)) {
+        throw new Error(`cloudflare-deploy scripts entry ${script} has unknown key ${key}`);
+      }
+    }
+    const tag = Reflect.get(spec, 'tag');
+    if (typeof tag !== 'string' || tag.length === 0) {
+      throw new Error(`cloudflare-deploy scripts entry ${script} must declare a non-empty tag`);
+    }
+    const groups = Reflect.get(spec, 'permissionGroups');
+    if (!Array.isArray(groups) || groups.length === 0) {
+      throw new Error(
+        `cloudflare-deploy scripts entry ${script} must declare a non-empty permissionGroups array`
+      );
+    }
+    const hasZoneGroup = groups.some(group => {
+      if (typeof group === 'string') {
+        return catalog.permissionGroups[group]?.scope === 'zone';
+      }
+      return typeof group === 'object' && group !== null && Reflect.get(group, 'scope') === 'zone';
+    });
+    if (hasZoneGroup && !Object.hasOwn(spec, 'zones')) {
+      throw new Error(
+        `cloudflare-deploy scripts entry ${script} must declare zones because its permissionGroups include zone-scoped groups`
+      );
+    }
+    scriptTags[script] = tag;
+    permissionGroupsByScript[script] = [...groups];
+    if (Object.hasOwn(spec, 'zones')) {
+      const zones = Reflect.get(spec, 'zones');
+      if (!Array.isArray(zones) || zones.length === 0) {
+        throw new Error(
+          `cloudflare-deploy scripts entry ${script} zones must be a non-empty array`
+        );
+      }
+      zonesByScript[script] = [...zones];
+    }
+    if (Object.hasOwn(spec, 'routes')) {
+      const routes = Reflect.get(spec, 'routes');
+      if (!Array.isArray(routes) || routes.length === 0) {
+        throw new Error(
+          `cloudflare-deploy scripts entry ${script} routes must be a non-empty array`
+        );
+      }
+      intendedRoutesByScript[script] = [...routes];
+    }
+  }
+  const hasZones = Object.keys(zonesByScript).length > 0;
+  const hasRoutes = Object.keys(intendedRoutesByScript).length > 0;
+  const hasIntendedRoutes = Object.hasOwn(record, 'intendedRoutes');
+  const rebuilt = {};
+  let insertedRoutes = false;
+  for (const key of Object.keys(record)) {
+    if (key === 'scripts') {
+      rebuilt.scriptTags = scriptTags;
+      rebuilt.permissionGroupsByScript = permissionGroupsByScript;
+      if (hasZones) rebuilt.zonesByScript = zonesByScript;
+      if (hasRoutes && !hasIntendedRoutes) {
+        rebuilt.intendedRoutesByScript = intendedRoutesByScript;
+        insertedRoutes = true;
+      }
+      continue;
+    }
+    rebuilt[key] = record[key];
+    if (key === 'intendedRoutes' && hasRoutes && !insertedRoutes) {
+      rebuilt.intendedRoutesByScript = intendedRoutesByScript;
+      insertedRoutes = true;
+    }
+  }
+  for (const key of Object.keys(record)) delete record[key];
+  Object.assign(record, rebuilt);
+}
+
+/**
+ * Resolves symbolic Cloudflare catalog references and the per-script `scripts` map in a raw policy
+ * document to the exact explicit records the schema and compiler use, so YAML sources and
+ * `compiled.generated.json` compare equal and policy hashes match pre-catalog policies. Unknown
+ * symbols are left untouched for the schema to reject closed.
  *
  * Kept dependency-free so both plain Node (`scripts/compile-policies.mjs`) and the bundled Worker
  * runtime (`src/policy/load.ts`) share this exact implementation.
@@ -23,6 +188,9 @@ export function resolveCloudflareCatalogReferences(document, catalog) {
       typeof zone === 'string' && Object.hasOwn(catalog.productionZones, zone)
         ? catalog.productionZones[zone]
         : zone;
+    if (Object.hasOwn(record, 'scripts')) {
+      expandScripts(record, catalog);
+    }
     if (Array.isArray(record.permissionGroups)) {
       record.permissionGroups = record.permissionGroups.map(resolvePermissionGroup);
     }

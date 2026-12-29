@@ -370,7 +370,9 @@
       "linkAnother": "სხვა პროვაიდერის დაკავშირება",
       "linkAnotherSubtitle": "გაიხსნება დაკავშირებული ანგარიშების გვერდი kilo.ai-ზე",
       "emptyTitle": "შესვლის მეთოდები არ არის",
-      "emptyDescription": "დააკავშირეთ პროვაიდერი, რომ მისით შეხვიდეთ."
+      "emptyDescription": "დააკავშირეთ პროვაიდერი, რომ მისით შეხვიდეთ.",
+      "manageConnectedApps": "დაკავშირებული აპების მართვა",
+      "manageConnectedAppsSubtitle": "გადახედეთ თქვენს ანგარიშზე დაკავშირებულ მესამე მხარის აპებს"
     },
     "providerKeys": {
       "title": "პროვაიდერის გასაღებები",
@@ -1649,6 +1651,20 @@
       "title": "გამოსწორებული შემოწმების თრედების გადაწყვეტა",
       "githubSubtitle": "როცა მოგვიანებით ჩატარებული შემოწმება ადასტურებს, რომ ადრინდელი Kilo-ს მიგნება გამოსწორებულია, გადაწყვიტე ეს შემოწმების თრედი. ეს მოიცავს ხელით ჩატარებულ შემოწმებას, რომელიც PR-ზე ქვეყნდება. პასუხების მქონე თრედები, სხვა ავტორების თრედები და ცალსახა მტკიცებულების გარეშე მიგნებები ღიად რჩება.",
       "gitlabSubtitle": "როცა მოგვიანებით ჩატარებული შემოწმება ადასტურებს, რომ ადრინდელი Kilo-ს მიგნება გამოსწორებულია, გადაწყვიტე ეს შემოწმების თრედი. თრედებს მხოლოდ ავტომატური შემოწმებები გადაწყვეტს; ხელით ჩატარებული შემოწმება მათ ღიად ტოვებს. პასუხების მქონე თრედები, სხვა ავტორების თრედები და ცალსახა მტკიცებულების გარეშე მიგნებები ღიად რჩება."
+    },
+    "excludedBranches": {
+      "title": "გამოტოვებული საბაზისო ტოტები",
+      "hint": "კოდის შემმოწმებელი ავტომატურად არ შეამოწმებს PR-ებს ამ ტოტებიდან არცერთ რეპოზიტორში. სახელები ზუსტია და რეგისტრის მიმართ მგრძნობიარეა.",
+      "fieldLabel": "ტოტის სახელი",
+      "placeholder": "ტოტის-სახელი",
+      "listLabel": "გამოტოვებული ტოტები",
+      "add": "დამატება",
+      "remove": "{{branch}}-ის წაშლა",
+      "emptyTitle": "გამოტოვებული ტოტები არ არის",
+      "invalid": "გამოიყენე 1-255 სიმბოლოს სიგრძის ტოტის სახელი ჰარისა და საკონტროლო სიმბოლოების გარეშე.",
+      "limit": "შეგიძლია გამოტოვო {{max}}-მდე ტოტი ყველა რეპოზიტორის მასშტაბით.",
+      "count_one": "{{displayCount}} ტოტი",
+      "count_other": "{{displayCount}} ტოტი"
     }
   },
   "securityAgent": {
@@ -2410,7 +2426,11 @@
       "manualOverrides": "მექანიკური უგულებელყოფა",
       "openSettingsToReview": "გადასახედად გახსენით პარამეტრები",
       "profileSelection": "პროფილის შერჩევა",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "უფასო მოდელები ხელმისაწვდომია",
+      "eligibilityLimitedDescription": "თქვენი ბალანსია {{balance}}. ყველა მოდელის გამოსაყენებლად Cloud Agent-ს მინიმუმ {{minimum}} სჭირდება; უფასო და საკუთარი გასაღების მქონე მოდელები ხელმისაწვდომი რჩება.",
+      "limitedAccessModelBlocked": "არჩეულ მოდელს კრედიტები სჭირდება. დასაწყებად აირჩიეთ უფასო ან BYOK მოდელი.",
+      "limitedAccessPinnedModelBlocked": "ეს აგენტი ფასიან მოდელს იყენებს. დასაწყებად აირჩიეთ უფასო ან BYOK მოდელი, ან სხვა აგენტი."
     },
     "environment": {
       "loadingEnvironments": "გარემოები იტვირთება",
@@ -2498,7 +2518,9 @@
     "partRenderer": {
       "updatedFileCount_one": "განახლდა {{displayCount}} ფაილი.",
       "updatedFileCount": "განახლდა {{displayCount}} ფაილი.",
-      "updatedFileCount_other": "განახლდა {{displayCount}} ფაილი."
+      "updatedFileCount_other": "განახლდა {{displayCount}} ფაილი.",
+      "subtask": "ქვედავალება",
+      "subtaskPrompt": "მითითება: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "ინსტრუმენტი {{label}}, {{status}}",
@@ -2645,7 +2667,9 @@
         "header": "სათაური",
         "question": "კითხვა",
         "options": "ვარიანტები"
-      }
+      },
+      "fileDiagnostics": "ფაილის დიაგნოსტიკა",
+      "diagnosticError": "შეცდომა"
     },
     "messageErrorBoundary": {
       "failedToRender": "შიგთავსის ჩვენება ვერ მოხერხდა."
@@ -5070,7 +5094,11 @@
     },
     "topProjects": "ტოპ პროექტები",
     "topUsers": "ტოპ მომხმარებლები",
-    "unattributed": "მიუკუთვნებელი"
+    "unattributed": "მიუკუთვნებელი",
+    "activeUsers": "აქტიური მომხმარებლები",
+    "activeBots": "აქტიური ბოტები",
+    "activeBotsCount_one": "+ {{displayCount}} ბოტი",
+    "activeBotsCount_other": "+ {{displayCount}} ბოტი"
   },
   "integrations": {
     "title": "ინტეგრაციები",

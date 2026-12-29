@@ -1,5 +1,6 @@
 /* eslint-disable max-lines -- Renderer routing, patch-summary, and mounted diff-line tests share the direct-invocation harness. */
 import {
+  type Part,
   type PatchPart,
   type ReasoningPart,
   type StoredMessage,
@@ -17,6 +18,7 @@ import { PartRenderer } from './part-renderer';
 import { CompactionSeparator } from './compaction-separator';
 import { assistantMessage } from './message-bubble-test-utils';
 import { ReasoningPartRenderer } from './reasoning-part-renderer';
+import { SubtaskPartRenderer } from './subtask-part-renderer';
 import { TextPartRenderer } from './text-part-renderer';
 import { PatchToolCardBody } from './tool-cards/patch-tool-card';
 import { ToolPartRenderer } from './tool-part-renderer';
@@ -47,6 +49,9 @@ vi.mock('./message-error-boundary', () => ({
 }));
 vi.mock('./reasoning-part-renderer', () => ({
   ReasoningPartRenderer: () => null,
+}));
+vi.mock('./subtask-part-renderer', () => ({
+  SubtaskPartRenderer: () => null,
 }));
 vi.mock('./text-part-renderer', () => ({
   TextPartRenderer: () => null,
@@ -97,6 +102,18 @@ it('passes message status to the compaction separator', () => {
     React.isValidElement<{ isStreaming?: boolean }>(element) && element.props.isStreaming
   ).toBe(true);
 });
+
+function makeSubtaskPart(): Part {
+  return {
+    id: 's1',
+    sessionID: 's1',
+    messageID: 'm1',
+    type: 'subtask',
+    agent: 'explore',
+    description: 'Check time zone data',
+    prompt: 'Inspect the time zone database',
+  };
+}
 
 function makeTextPart(text: string, synthetic?: boolean, ended = true): TextPart {
   const part: TextPart = {
@@ -292,6 +309,20 @@ describe('PartRenderer', () => {
     // eslint-disable-next-line new-cap
     const result = PartRenderer({ part, isStreaming: false });
     expect(result).toBeNull();
+  });
+
+  it('routes subtask parts to SubtaskPartRenderer', () => {
+    const part = makeSubtaskPart();
+    // eslint-disable-next-line new-cap
+    const result = PartRenderer({ part, isStreaming: false });
+    expect(result).not.toBeNull();
+    const subtaskElement = (
+      result as unknown as {
+        props: { children: { type: unknown; props: Record<string, unknown> } };
+      }
+    ).props.children;
+    expect(subtaskElement.type).toBe(SubtaskPartRenderer);
+    expect(subtaskElement.props).toMatchObject({ part });
   });
 
   it('routes normal text parts to TextPartRenderer', () => {

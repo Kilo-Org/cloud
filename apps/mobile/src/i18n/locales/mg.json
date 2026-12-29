@@ -370,7 +370,9 @@
       "linkAnother": "Ampifandraiso mpamatsy hafa",
       "linkAnotherSubtitle": "Manokatra ny pejin'ny kaonty mifandray ao amin'ny kilo.ai",
       "emptyTitle": "Tsy misy fomba fidirana",
-      "emptyDescription": "Ampifandraiso mpamatsy iray mba hidirana amin'ny alalany."
+      "emptyDescription": "Ampifandraiso mpamatsy iray mba hidirana amin'ny alalany.",
+      "manageConnectedApps": "Tantano ny rindranasa mifandray",
+      "manageConnectedAppsSubtitle": "Diniho ny rindranasa avy amin'ny antoko fahatelo mifandray amin'ny kaontinao"
     },
     "providerKeys": {
       "title": "Lakilen'ny mpamatsy",
@@ -1649,6 +1651,20 @@
       "title": "Vahao ny kofehy fanamarinana efa voamboatra",
       "githubSubtitle": "Raha misy fanamarinana taty aoriana manamarina fa voamboatra ny fahitana Kilo teo aloha, dia vahao io kofehy fanamarinana io. Ao anatin'izany ny fanamarinana atao an-tanana izay mamoaka amin'ny fangatahana fisintonana. Ny kofehy misy valiny, ny kofehy avy amin'ny mpanoratra hafa, ary ny fahitana tsy misy porofo azo antoka dia mijanona ho misokatra.",
       "gitlabSubtitle": "Raha misy fanamarinana taty aoriana manamarina fa voamboatra ny fahitana Kilo teo aloha, dia vahao io kofehy fanamarinana io. Ny fanamarinana mandeha ho azy ihany no mamaha kofehy; ny fanamarinana atao an-tanana dia mamela azy ireo ho misokatra. Ny kofehy misy valiny, ny kofehy avy amin'ny mpanoratra hafa, ary ny fahitana tsy misy porofo azo antoka dia mijanona ho misokatra."
+    },
+    "excludedBranches": {
+      "title": "Sampana fototra tsy tafiditra",
+      "hint": "Tsy hanamarina ho azy ny PR avy amin'ireo sampana ireo ao amin'ny tahirin-kaody rehetra ny Mpandinika kaody. Marina ary mifanaraka amin'ny litera lehibe sy kely ny anarana.",
+      "fieldLabel": "Anaran'ny sampana",
+      "placeholder": "anaran'ny-sampana",
+      "listLabel": "Sampana tsy tafiditra",
+      "add": "Hanampy",
+      "remove": "Esory {{branch}}",
+      "emptyTitle": "Tsy misy sampana tsy tafiditra",
+      "invalid": "Ampiasao anarana sampana misy litera 1-255 tsy misy elanelana na tarehintsoratra fanaraha-maso.",
+      "limit": "Azonao atao ny manilika sampana hatramin'ny {{max}} ao amin'ny tahirin-kaody rehetra.",
+      "count_one": "{{displayCount}} sampana",
+      "count_other": "{{displayCount}} sampana"
     }
   },
   "securityAgent": {
@@ -2410,7 +2426,11 @@
       "manualOverrides": "Manoloana ny manual",
       "openSettingsToReview": "Sokafy ny Settings handinihana",
       "profileSelection": "Fifidianana mombamomba",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Misy modely maimaim-poana",
+      "eligibilityLimitedDescription": "Ny fifandanjan'ny kaontinao dia {{balance}}. Mila farafahakeliny {{minimum}} ny Cloud Agent hampiasana modely rehetra; mbola azo ampiasaina ihany ny modely maimaim-poana sy ireo modely BYOK.",
+      "limitedAccessModelBlocked": "Mila kireditra ny modely voafantina. Misafidiana modely maimaim-poana na BYOK hanombohana.",
+      "limitedAccessPinnedModelBlocked": "Mampiasa modely andoavam-bola ity agent ity. Misafidiana modely maimaim-poana na BYOK na agent hafa hanombohana."
     },
     "environment": {
       "loadingEnvironments": "Mampiditra ny tontolo fiasana",
@@ -2498,7 +2518,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Nohavaozina ny rakitra {{displayCount}}.",
       "updatedFileCount": "Nohavaozina ny rakitra {{displayCount}}.",
-      "updatedFileCount_other": "Nohavaozina ny rakitra {{displayCount}}."
+      "updatedFileCount_other": "Nohavaozina ny rakitra {{displayCount}}.",
+      "subtask": "Asa kely",
+      "subtaskPrompt": "Toromarika: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Fitaovana {{label}}, {{status}}",
@@ -2645,7 +2667,9 @@
         "header": "Lohateny",
         "question": "Fanontaniana",
         "options": "Safidy"
-      }
+      },
+      "fileDiagnostics": "Diagnostika ny rakitra",
+      "diagnosticError": "Hadisoana"
     },
     "messageErrorBoundary": {
       "failedToRender": "Tsy nahomby ny fampisehoana ny votoaty."
@@ -5070,7 +5094,11 @@
     },
     "topProjects": "Tetikasa be ampiasaina",
     "topUsers": "Mpampiasa ambony",
-    "unattributed": "Tsy voatondro"
+    "unattributed": "Tsy voatondro",
+    "activeUsers": "Mpampiasa mavitrika",
+    "activeBots": "Bota mavitrika",
+    "activeBotsCount_one": "+ {{displayCount}} bota",
+    "activeBotsCount_other": "+ {{displayCount}} bota"
   },
   "integrations": {
     "title": "Fampifandraisana",

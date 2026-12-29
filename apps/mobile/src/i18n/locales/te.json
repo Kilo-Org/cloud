@@ -370,7 +370,9 @@
       "linkAnother": "మరో ప్రొవైడర్‌ను లింక్ చేయండి",
       "linkAnotherSubtitle": "kilo.aiలో అనుసంధానించిన ఖాతాల పేజీని తెరుస్తుంది",
       "emptyTitle": "సైన్ ఇన్ పద్ధతులు లేవు",
-      "emptyDescription": "ప్రొవైడర్‌తో సైన్ ఇన్ చేయడానికి దాన్ని లింక్ చేయండి."
+      "emptyDescription": "ప్రొవైడర్‌తో సైన్ ఇన్ చేయడానికి దాన్ని లింక్ చేయండి.",
+      "manageConnectedApps": "అనుసంధానించిన యాప్‌లను నిర్వహించండి",
+      "manageConnectedAppsSubtitle": "మీ ఖాతాకు అనుసంధానించిన థర్డ్-పార్టీ యాప్‌లను సమీక్షించండి"
     },
     "providerKeys": {
       "title": "ప్రొవైడర్ కీలు",
@@ -1649,6 +1651,20 @@
       "title": "సరిచేయబడిన సమీక్ష థ్రెడ్‌లను పరిష్కరించండి",
       "githubSubtitle": "తర్వాతి సమీక్ష ఇంతకుముందు Kilo కనుగొన్న అంశం సరిచేయబడిందని నిర్ధారిస్తే, ఆ సమీక్ష థ్రెడ్‌ను పరిష్కరించండి. పుల్ రిక్వెస్ట్‌కు ప్రచురించే మాన్యువల్ సమీక్ష కూడా ఇందులో ఉంటుంది. సమాధానాలు ఉన్న థ్రెడ్‌లు, ఇతర రచయితల థ్రెడ్‌లు మరియు నిర్దిష్ట ఆధారాలు లేని కనుగొన్న అంశాలు తెరిచే ఉంటాయి.",
       "gitlabSubtitle": "తర్వాతి సమీక్ష ఇంతకుముందు Kilo కనుగొన్న అంశం సరిచేయబడిందని నిర్ధారిస్తే, ఆ సమీక్ష థ్రెడ్‌ను పరిష్కరించండి. స్వయంచాలక సమీక్షలు మాత్రమే థ్రెడ్‌లను పరిష్కరిస్తాయి; మాన్యువల్ సమీక్ష వాటిని తెరిచే ఉంచుతుంది. సమాధానాలు ఉన్న థ్రెడ్‌లు, ఇతర రచయితల థ్రెడ్‌లు మరియు నిర్దిష్ట ఆధారాలు లేని కనుగొన్న అంశాలు తెరిచే ఉంటాయి."
+    },
+    "excludedBranches": {
+      "title": "దాటవేయబడిన బేస్ బ్రాంచ్‌లు",
+      "hint": "Code Reviewer ఏ రిపోజిటరీలోనూ ఈ బ్రాంచ్‌ల నుండి వచ్చే పుల్ రిక్వెస్ట్‌లను స్వయంచాలకంగా సమీక్షించదు. పేర్లు ఖచ్చితంగా సరిపోలాలి మరియు కేస్-సెన్సిటివ్‌గా ఉంటాయి.",
+      "fieldLabel": "బ్రాంచ్ పేరు",
+      "placeholder": "బ్రాంచ్-పేరు",
+      "listLabel": "దాటవేయబడిన బ్రాంచ్‌లు",
+      "add": "జోడించండి",
+      "remove": "{{branch}}ను తీసివేయండి",
+      "emptyTitle": "దాటవేయబడిన బ్రాంచ్‌లు లేవు",
+      "invalid": "ఖాళీలు లేదా నియంత్రణ అక్షరాలు లేకుండా 1-255 అక్షరాల బ్రాంచ్ పేరును ఉపయోగించండి.",
+      "limit": "మీరు అన్ని రిపోజిటరీలలో {{max}} బ్రాంచ్‌ల వరకు దాటవేయవచ్చు.",
+      "count_one": "{{displayCount}} బ్రాంచ్",
+      "count_other": "{{displayCount}} బ్రాంచ్‌లు"
     }
   },
   "securityAgent": {
@@ -2412,7 +2428,11 @@
       "manualOverrides": "మాన్యువల్ ఓవర్‌రైడ్‌లు",
       "openSettingsToReview": "సమీక్షించడానికి సెట్టింగ్‌లను తెరవండి",
       "profileSelection": "ప్రొఫైల్ ఎంపిక",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "ఉచిత మోడల్స్ అందుబాటులో ఉన్నాయి",
+      "eligibilityLimitedDescription": "మీ బ్యాలెన్స్ {{balance}}. అన్ని మోడల్స్‌ను ఉపయోగించడానికి Cloud Agent కి కనీసం {{minimum}} అవసరం; ఉచిత మరియు మీ స్వంత కీ (BYOK) మోడల్స్ అందుబాటులో ఉంటాయి.",
+      "limitedAccessModelBlocked": "ఎంచుకున్న మోడల్‌కు క్రెడిట్లు అవసరం. ప్రారంభించడానికి ఉచిత లేదా BYOK మోడల్‌ను ఎంచుకోండి.",
+      "limitedAccessPinnedModelBlocked": "ఈ ఏజెంట్ చెల్లింపు మోడల్‌ను ఉపయోగిస్తుంది. ప్రారంభించడానికి ఉచిత లేదా BYOK మోడల్ లేదా మరో ఏజెంట్‌ను ఎంచుకోండి."
     },
     "environment": {
       "loadingEnvironments": "వాతావరణాలను లోడ్ చేస్తోంది",
@@ -2500,7 +2520,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ఫైల్‌ను నవీకరించారు",
       "updatedFileCount": "{{displayCount}} ఫైళ్లను నవీకరించారు",
-      "updatedFileCount_other": "{{displayCount}} ఫైళ్లను నవీకరించారు"
+      "updatedFileCount_other": "{{displayCount}} ఫైళ్లను నవీకరించారు",
+      "subtask": "ఉప పని",
+      "subtaskPrompt": "ప్రాంప్ట్: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} టూల్, {{status}}",
@@ -2647,7 +2669,9 @@
         "header": "శీర్షిక",
         "question": "ప్రశ్న",
         "options": "ఎంపికలు"
-      }
+      },
+      "fileDiagnostics": "ఫైల్ డయాగ్నస్టిక్స్",
+      "diagnosticError": "లోపం"
     },
     "messageErrorBoundary": {
       "failedToRender": "విషయాన్ని చూపలేకపోయాము."
@@ -5072,7 +5096,11 @@
     },
     "topProjects": "అగ్ర ప్రాజెక్ట్‌లు",
     "topUsers": "అగ్ర వినియోగదారులు",
-    "unattributed": "ఆపాదించబడని"
+    "unattributed": "ఆపాదించబడని",
+    "activeUsers": "క్రియాశీల వినియోగదారులు",
+    "activeBots": "క్రియాశీల బాట్‌లు",
+    "activeBotsCount_one": "+ {{displayCount}} బాట్",
+    "activeBotsCount_other": "+ {{displayCount}} బాట్‌లు"
   },
   "integrations": {
     "title": "ఇంటిగ్రేషన్‌లు",

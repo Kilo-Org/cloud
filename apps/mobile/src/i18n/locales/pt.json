@@ -372,7 +372,9 @@
       "linkAnother": "Associar outro fornecedor",
       "linkAnotherSubtitle": "Abre a página de contas ligadas em kilo.ai",
       "emptyTitle": "Sem métodos de início de sessão",
-      "emptyDescription": "Associa um fornecedor para iniciares sessão com ele."
+      "emptyDescription": "Associa um fornecedor para iniciares sessão com ele.",
+      "manageConnectedApps": "Gerir aplicações ligadas",
+      "manageConnectedAppsSubtitle": "Reveja as aplicações de terceiros ligadas à sua conta"
     },
     "providerKeys": {
       "title": "Chaves de fornecedor",
@@ -1709,6 +1711,22 @@
       "title": "Resolver threads de revisão corrigidas",
       "githubSubtitle": "Quando uma revisão posterior confirma que uma ocorrência anterior do Kilo foi corrigida, resolve essa thread de revisão. Isto inclui uma revisão manual que publica no pull request. Threads com respostas, threads de outros autores e ocorrências sem evidência certa permanecem abertas.",
       "gitlabSubtitle": "Quando uma revisão posterior confirma que uma ocorrência anterior do Kilo foi corrigida, resolve essa thread de revisão. Apenas as revisões automáticas resolvem threads; uma revisão manual deixa-as abertas. Threads com respostas, threads de outros autores e ocorrências sem evidência certa permanecem abertas."
+    },
+    "excludedBranches": {
+      "title": "Ramos de base ignorados",
+      "hint": "O Revisor de código não revê automaticamente pull requests destes ramos em nenhum repositório. Os nomes são exatos e sensíveis a maiúsculas e minúsculas.",
+      "fieldLabel": "Nome do ramo",
+      "placeholder": "nome-do-ramo",
+      "listLabel": "Ramos ignorados",
+      "add": "Adicionar",
+      "remove": "Remover {{branch}}",
+      "emptyTitle": "Não há ramos ignorados",
+      "invalid": "Usa um nome de ramo com 1 a 255 caracteres, sem espaços nem caracteres de controlo.",
+      "limit": "Podes ignorar até {{max}} ramos em todos os repositórios.",
+      "count_one": "{{displayCount}} ramo",
+      "count_many": "{{displayCount}} ramos",
+      "count_other": "{{displayCount}} ramos",
+      "count_zero": "{{displayCount}} ramos"
     }
   },
   "securityAgent": {
@@ -2508,7 +2526,11 @@
       "manualOverrides": "Substituições manuais",
       "openSettingsToReview": "Abra as definições para rever",
       "profileSelection": "Seleção de perfil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Modelos gratuitos disponíveis",
+      "eligibilityLimitedDescription": "O seu saldo é {{balance}}. O Cloud Agent precisa de um mínimo de {{minimum}} para usar todos os modelos; os modelos gratuitos e os modelos com a sua própria chave continuam disponíveis.",
+      "limitedAccessModelBlocked": "O modelo selecionado precisa de créditos. Escolha um modelo gratuito ou BYOK para começar.",
+      "limitedAccessPinnedModelBlocked": "Este agente usa um modelo pago. Escolha um modelo gratuito ou BYOK, ou outro agente, para começar."
     },
     "environment": {
       "loadingEnvironments": "A carregar ambientes",
@@ -2598,7 +2620,9 @@
       "updatedFileCount": "{{displayCount}} ficheiros foram atualizados.",
       "updatedFileCount_other": "{{displayCount}} ficheiros foram atualizados.",
       "updatedFileCount_zero": "{{displayCount}} ficheiros foram atualizados.",
-      "updatedFileCount_many": "Foram atualizados {{displayCount}} ficheiros."
+      "updatedFileCount_many": "Foram atualizados {{displayCount}} ficheiros.",
+      "subtask": "Subtarefa",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Ferramenta {{label}}, {{status}}",
@@ -2751,7 +2775,9 @@
         "header": "Título",
         "question": "Pergunta",
         "options": "Opções"
-      }
+      },
+      "fileDiagnostics": "Diagnóstico de ficheiros",
+      "diagnosticError": "Erro"
     },
     "messageErrorBoundary": {
       "failedToRender": "Não foi possível apresentar o conteúdo."
@@ -5258,7 +5284,13 @@
     },
     "topProjects": "Projetos mais usados",
     "topUsers": "Utilizadores com mais utilização",
-    "unattributed": "Não atribuído"
+    "unattributed": "Não atribuído",
+    "activeUsers": "Utilizadores ativos",
+    "activeBots": "Bots ativos",
+    "activeBotsCount_one": "+ {{displayCount}} bot ativo",
+    "activeBotsCount_many": "+ {{displayCount}} bots ativos",
+    "activeBotsCount_other": "+ {{displayCount}} bots ativos",
+    "activeBotsCount_zero": "+ {{displayCount}} bots ativos"
   },
   "integrations": {
     "title": "Integrações",

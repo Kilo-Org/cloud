@@ -370,7 +370,9 @@
       "linkAnother": "आणखी एक प्रदाता लिंक करा",
       "linkAnotherSubtitle": "kilo.ai वर जोडलेल्या खात्यांचे पेज उघडते",
       "emptyTitle": "साइन-इन पद्धती नाहीत",
-      "emptyDescription": "साइन इन करण्यासाठी प्रदाता लिंक करा."
+      "emptyDescription": "साइन इन करण्यासाठी प्रदाता लिंक करा.",
+      "manageConnectedApps": "जोडलेली अॅप्स व्यवस्थापित करा",
+      "manageConnectedAppsSubtitle": "तुमच्या खात्याशी जोडलेली तृतीय-पक्ष अॅप्स तपासा"
     },
     "providerKeys": {
       "title": "प्रदाता की",
@@ -1649,6 +1651,20 @@
       "title": "दुरुस्त झालेले पुनरावलोकन थ्रेड निराकरण करा",
       "githubSubtitle": "जेव्हा नंतरचे पुनरावलोकन पुष्टी करते की आधीचा Kilo निष्कर्ष दुरुस्त झाला आहे, तेव्हा तो पुनरावलोकन थ्रेड निराकरण करा. यामध्ये पुल रिक्वेस्टवर प्रकाशित करणारे मॅन्युअल पुनरावलोकन देखील समाविष्ट आहे. उत्तरे असलेले थ्रेड, इतर लेखकांचे थ्रेड आणि निश्चित पुराव्याशिवाय निष्कर्ष खुले राहतात.",
       "gitlabSubtitle": "जेव्हा नंतरचे पुनरावलोकन पुष्टी करते की आधीचा Kilo निष्कर्ष दुरुस्त झाला आहे, तेव्हा तो पुनरावलोकन थ्रेड निराकरण करा. फक्त स्वयंचलित पुनरावलोकने थ्रेड निराकरण करतात; मॅन्युअल पुनरावलोकन त्यांना खुले ठेवते. उत्तरे असलेले थ्रेड, इतर लेखकांचे थ्रेड आणि निश्चित पुराव्याशिवाय निष्कर्ष खुले राहतात."
+    },
+    "excludedBranches": {
+      "title": "वगळलेल्या बेस ब्रँच",
+      "hint": "कोड पुनरावलोकक कोणत्याही रिपॉझिटरीमध्ये या ब्रँचमधून येणाऱ्या पुल विनंत्या स्वयंचलितपणे पुनरावलोकन करणार नाही. नावे अचूक आणि केस-सेन्सिटिव्ह आहेत.",
+      "fieldLabel": "ब्रँचचे नाव",
+      "placeholder": "ब्रँच-नाव",
+      "listLabel": "वगळलेल्या ब्रँच",
+      "add": "जोडा",
+      "remove": "{{branch}} काढा",
+      "emptyTitle": "वगळलेल्या ब्रँच नाहीत",
+      "invalid": "1-255 वर्णांचे ब्रँचचे नाव वापरा, त्यात रिक्त जागा किंवा नियंत्रण वर्ण नसावेत.",
+      "limit": "तुम्ही सर्व रिपॉझिटरींमध्ये जास्तीत जास्त {{max}} ब्रँच वगळू शकता.",
+      "count_one": "{{displayCount}} ब्रँच",
+      "count_other": "{{displayCount}} ब्रँच"
     }
   },
   "securityAgent": {
@@ -2410,7 +2426,11 @@
       "manualOverrides": "मॅन्युअल अधिलिखित",
       "openSettingsToReview": "पुनरावलोकन करण्यासाठी सेटिंग्ज उघडा",
       "profileSelection": "प्रोफाइल निवड",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "मोफत मॉडेल उपलब्ध आहेत",
+      "eligibilityLimitedDescription": "तुमची शिल्लक {{balance}} आहे. सर्व मॉडेल वापरण्यासाठी Cloud Agent ला किमान {{minimum}} आवश्यक आहे; मोफत आणि BYOK मॉडेल उपलब्ध राहतील.",
+      "limitedAccessModelBlocked": "निवडलेल्या मॉडेलला क्रेडिट आवश्यक आहेत. सुरू करण्यासाठी मोफत किंवा BYOK मॉडेल निवडा.",
+      "limitedAccessPinnedModelBlocked": "हा एजंट सशुल्क मॉडेल वापरतो. सुरू करण्यासाठी मोफत किंवा BYOK मॉडेल किंवा दुसरा एजंट निवडा."
     },
     "environment": {
       "loadingEnvironments": "कार्यपरिसर लोड होत आहेत",
@@ -2498,7 +2518,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} फाइल अद्ययावत केली.",
       "updatedFileCount": "{{displayCount}} फाइल्स अद्ययावत केल्या.",
-      "updatedFileCount_other": "{{displayCount}} फाइल्स अद्ययावत केल्या."
+      "updatedFileCount_other": "{{displayCount}} फाइल्स अद्ययावत केल्या.",
+      "subtask": "उपकार्य",
+      "subtaskPrompt": "प्रॉम्प्ट: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} साधन, {{status}}",
@@ -2645,7 +2667,9 @@
         "header": "शीर्षक",
         "question": "प्रश्न",
         "options": "पर्याय"
-      }
+      },
+      "fileDiagnostics": "फाइल डायग्नोस्टिक्स",
+      "diagnosticError": "त्रुटी"
     },
     "messageErrorBoundary": {
       "failedToRender": "मजकूर किंवा इतर सामग्री दाखवता आली नाही."
@@ -5070,7 +5094,11 @@
     },
     "topProjects": "आघाडीचे प्रकल्प",
     "topUsers": "आघाडीचे वापरकर्ते",
-    "unattributed": "श्रेय न दिलेले"
+    "unattributed": "श्रेय न दिलेले",
+    "activeUsers": "सक्रिय वापरकर्ते",
+    "activeBots": "सक्रिय बॉट",
+    "activeBotsCount_one": "+ {{displayCount}} बॉट",
+    "activeBotsCount_other": "+ {{displayCount}} बॉट्स"
   },
   "integrations": {
     "title": "इंटिग्रेशन्स",

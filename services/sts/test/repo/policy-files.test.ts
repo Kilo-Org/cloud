@@ -1,4 +1,17 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import {
+  copyFileSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { STS_DENIED_PROBE_APL_EXCLUSION } from '@kilocode/sts-contracts';
 import { describe, expect, it, vi } from 'vitest';
@@ -9,6 +22,7 @@ import { resolveWorkloadSecrets, type FolderCopy } from '../../src/bundle/resolv
 import { IdentityVerifier, issuerForPolicyIdentity } from '../../src/identity/verify';
 import { POLICY_FILES, policyIndex } from '../../src/policy';
 import compiledPolicies from '../../src/policy/compiled.generated.json';
+import grantPresets from '../../src/policy/grant-presets.json';
 import {
   loadPolicies,
   loadPolicyDocuments,
@@ -112,6 +126,41 @@ function policyWorkflowFiles(): string[] {
 const derivedPlan = (target: string) =>
   `workload: plan\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTagsFrom: ${target}\n`;
 
+function createCompilerWorkspace(): string {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'sts-compile-policies-')));
+  const serviceDir = join(root, 'services/sts');
+  const policySrcDir = join(serviceDir, 'src/policy');
+  const scriptsDir = join(serviceDir, 'scripts');
+  const contractsDir = join(root, 'packages/sts-contracts/src');
+  mkdirSync(policySrcDir, { recursive: true });
+  mkdirSync(scriptsDir, { recursive: true });
+  mkdirSync(contractsDir, { recursive: true });
+  cpSync(join(serviceRoot, 'policy'), join(serviceDir, 'policy'), { recursive: true });
+  copyFileSync(
+    join(serviceRoot, 'scripts/compile-policies.mjs'),
+    join(scriptsDir, 'compile-policies.mjs')
+  );
+  copyFileSync(
+    join(serviceRoot, 'src/policy/resolve-cloudflare-catalog.mjs'),
+    join(policySrcDir, 'resolve-cloudflare-catalog.mjs')
+  );
+  copyFileSync(
+    join(serviceRoot, 'src/policy/cloudflare-catalog.json'),
+    join(policySrcDir, 'cloudflare-catalog.json')
+  );
+  copyFileSync(
+    join(serviceRoot, 'src/policy/grant-presets.json'),
+    join(policySrcDir, 'grant-presets.json')
+  );
+  symlinkSync(join(serviceRoot, 'node_modules'), join(serviceDir, 'node_modules'), 'dir');
+  return root;
+}
+
+function runPolicyCompiler(root: string) {
+  const script = join(root, 'services/sts/scripts/compile-policies.mjs');
+  return spawnSync(process.execPath, [script], { cwd: root, encoding: 'utf8' });
+}
+
 describe('policy files', () => {
   it('lists every file in the policy directory and no other', () => {
     expect(policyFileNames()).toEqual([...POLICY_FILES].sort());
@@ -128,6 +177,144 @@ describe('policy files', () => {
 
   it('matches the compiled policies to the shipped YAML sources', () => {
     expect(compiledPolicies).toEqual(parsePolicySources(shippedPolicySources()));
+  });
+
+  describe('grant presets', () => {
+    const BOUNCER_FILES = ['ci-infra-bouncer-apply.yaml', 'ci-infra-bouncer-drift.yaml'];
+
+    it.each(BOUNCER_FILES)(
+      '%s references the shared bouncer-infra-read preset without preset-owned fields',
+      file => {
+        const source = shippedPolicySources()[file];
+        if (source === undefined) throw new Error(`missing ${file}`);
+        const document = parseYaml(source) as {
+          dynamic: Array<Record<string, unknown>>;
+        };
+        const presets = grantPresets as Record<string, Record<string, Record<string, unknown>>>;
+        const presetGrants = presets['bouncer-infra-read'];
+        if (presetGrants === undefined) throw new Error('missing bouncer-infra-read preset');
+        expect(document.dynamic).toHaveLength(2);
+        for (const entry of document.dynamic) {
+          expect(entry.preset).toBe('bouncer-infra-read');
+          const kind = entry.grant;
+          if (typeof kind !== 'string') throw new Error(`${file}: missing grant kind`);
+          const fields = presetGrants[kind];
+          if (fields === undefined) throw new Error(`${file}: preset missing ${kind}`);
+          for (const field of Object.keys(fields)) {
+            expect(Object.hasOwn(entry, field), `${file}: ${kind} duplicates ${field}`).toBe(false);
+          }
+        }
+        expect(document.dynamic.map(entry => entry.permissionSet)).toEqual([
+          file === 'ci-infra-bouncer-apply.yaml' ? 'bouncer-infra-read' : 'bouncer-drift-read',
+          undefined,
+        ]);
+      }
+    );
+
+    it('expands presets in declaration order to match the compiled policy output', () => {
+      const parsed = parsePolicySources(shippedPolicySources());
+      const compiled = compiledPolicies as Record<string, unknown>;
+      for (const file of BOUNCER_FILES) {
+        expect(JSON.stringify(parsed[file])).toBe(JSON.stringify(compiled[file]));
+      }
+    });
+
+    it('expands preset fields as fresh clones', () => {
+      const source = shippedPolicySources()['ci-infra-bouncer-apply.yaml'];
+      if (source === undefined) throw new Error('missing ci-infra-bouncer-apply.yaml');
+      const first = parsePolicySources({ 'plan.yaml': source })['plan.yaml'] as {
+        dynamic: Array<Record<string, unknown>>;
+      };
+      const second = parsePolicySources({ 'plan.yaml': source })['plan.yaml'] as {
+        dynamic: Array<Record<string, unknown>>;
+      };
+      expect(first.dynamic[0]?.permissionGroups).not.toBe(second.dynamic[0]?.permissionGroups);
+      expect(first.dynamic[1]?.repositories).not.toBe(second.dynamic[1]?.repositories);
+    });
+
+    it.each([
+      [
+        'non-string preset name',
+        'workload: plan\ndynamic:\n  - grant: cloudflare-deploy\n    preset: 7\n',
+        /preset must be a non-empty string/,
+      ],
+      [
+        'empty preset name',
+        'workload: plan\ndynamic:\n  - grant: cloudflare-deploy\n    preset: ""\n',
+        /preset must be a non-empty string/,
+      ],
+      [
+        'missing grant kind',
+        'workload: plan\ndynamic:\n  - preset: bouncer-infra-read\n',
+        /requires a grant kind/,
+      ],
+      [
+        'unknown preset',
+        'workload: plan\ndynamic:\n  - grant: cloudflare-deploy\n    preset: missing-preset\n',
+        /unknown grant preset missing-preset/,
+      ],
+      [
+        'grant kind not defined by the preset',
+        'workload: plan\ndynamic:\n  - grant: db-migration-lease\n    preset: bouncer-infra-read\n',
+        /does not define db-migration-lease/,
+      ],
+      [
+        'preset-owned field override',
+        'workload: plan\ndynamic:\n  - grant: cloudflare-deploy\n    preset: bouncer-infra-read\n    maxActive: 1\n',
+        /cannot be combined with maxActive/,
+      ],
+    ])('rejects a %s', (_, source, error) => {
+      expect(() => parsePolicySources({ 'plan.yaml': source })).toThrow(error);
+    });
+  });
+
+  it('runs the compiled policies script and resolves derived script tags into the generated outputs', () => {
+    const root = createCompilerWorkspace();
+    try {
+      const result = runPolicyCompiler(root);
+      expect(result.stderr).toBe('');
+      expect(result.status).toBe(0);
+      const compiledPath = join(root, 'services/sts/src/policy/compiled.generated.json');
+      const compiled = JSON.parse(readFileSync(compiledPath, 'utf8'));
+      expect(compiled).toEqual(compiledPolicies);
+      const plan = compiled['ci-deploy-bouncer-plan.yaml'] as {
+        dynamic: Array<Record<string, unknown>>;
+      };
+      const deploy = compiled['ci-deploy-bouncer.yaml'] as {
+        dynamic: Array<Record<string, unknown>>;
+      };
+      const grant = plan.dynamic[0];
+      if (grant === undefined) throw new Error('missing bouncer plan grant');
+      expect(grant.scriptTags).toEqual(deploy.dynamic[0]?.scriptTags);
+      expect(Object.hasOwn(grant, 'scriptTagsFrom')).toBe(false);
+      const workerSecretsRelative = 'packages/sts-contracts/src/worker-secrets.generated.ts';
+      expect(readFileSync(join(root, workerSecretsRelative), 'utf8')).toEqual(
+        readFileSync(join(repoRoot, workerSecretsRelative), 'utf8')
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails without overwriting compiled output when scriptTagsFrom has an invalid owner', () => {
+    const root = createCompilerWorkspace();
+    try {
+      const compiledPath = join(root, 'services/sts/src/policy/compiled.generated.json');
+      const sentinel = '{"sentinel": true}\n';
+      writeFileSync(compiledPath, sentinel);
+      writeFileSync(
+        join(root, 'services/sts/policy/invalid-derived.yaml'),
+        'workload: invalid-derived\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTagsFrom: missing-owner\n'
+      );
+      const result = runPolicyCompiler(root);
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain(
+        'invalid-derived.yaml: scriptTagsFrom references missing owner workload missing-owner'
+      );
+      expect(readFileSync(compiledPath, 'utf8')).toBe(sentinel);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('resolves reserved script tags only for their owning dedicated deploy workload', () => {

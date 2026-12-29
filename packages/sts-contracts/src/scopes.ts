@@ -265,6 +265,12 @@ export const STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE = stsScope(
 );
 
 /**
+ * A GitHub Actions job asks the web app to mint the one-hour catalog API token
+ * (`POST /api/internal/mcp-catalog/token`): the MCP catalog dump and the kilo-app changelog jobs.
+ */
+export const STS_WEB_MCP_CATALOG_TOKEN_MINT = stsScope('web', 'mcp-catalog-token.mint');
+
+/**
  * The workloads each mapped scope may be granted to: the single allowlist shared by STS policy
  * validation and the receivers that admit these tokens. A policy granting a mapped scope to any
  * other workload is refused, and a receiver checks the same list as defense in depth.
@@ -285,6 +291,11 @@ export const STS_SCOPE_WORKLOADS = {
   [STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE.scope]: ['ai-gateway'],
   [STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL.scope]: ['auto-routing'],
   [STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION.scope]: ['cloud-agent-next', 'uts'],
+  [STS_WEB_MCP_CATALOG_TOKEN_MINT.scope]: [
+    'ci-cloud-catalog-merge',
+    'ci-kilo-app-changelog-history',
+    'ci-kilo-app-release-notes',
+  ],
 } as const satisfies Readonly<Record<string, readonly string[]>>;
 
 /** The web app asks Security Sync to enqueue a manual sync. Only the `web` workload may send it. */
@@ -966,12 +977,6 @@ export const STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD = stsScope(
   'cloud-agent-next',
   'org-pending-interactions.forward'
 );
-
-/**
- * A GitHub Actions job asks the web app to mint the one-hour catalog API token
- * (`POST /api/internal/mcp-catalog/token`): the MCP catalog dump and the kilo-app changelog jobs.
- */
-export const STS_WEB_MCP_CATALOG_TOKEN_MINT = stsScope('web', 'mcp-catalog-token.mint');
 
 /**
  * The production operator workflow (`prod-operator-script.yml`, `production-operator-scripts-read`)

@@ -20,9 +20,12 @@ export function ProviderKeyRow({
   deleting,
   changingCatalogMode,
   canEdit,
+  canReorder,
   priorityPosition,
   priorityCount,
   reordering = false,
+  canMoveUp = true,
+  canMoveDown = true,
   onTest,
   onToggle,
   onEdit,
@@ -37,9 +40,12 @@ export function ProviderKeyRow({
   deleting: boolean;
   changingCatalogMode: boolean;
   canEdit: boolean;
+  canReorder: boolean;
   priorityPosition?: number;
   priorityCount?: number;
   reordering?: boolean;
+  canMoveUp?: boolean;
+  canMoveDown?: boolean;
   onTest: () => void;
   onToggle: (enabled: boolean) => void;
   onEdit: () => void;
@@ -64,7 +70,7 @@ export function ProviderKeyRow({
     priorityPosition !== undefined && priorityCount !== undefined && priorityCount > 1
       ? { position: priorityPosition, count: priorityCount }
       : undefined;
-  const priorityBusy = !editable || busy || reordering;
+  const priorityBusy = !canReorder || !editable || busy || reordering;
 
   return (
     <Card>
@@ -106,7 +112,7 @@ export function ProviderKeyRow({
             variant="outline"
             size="sm"
             className={STATE_ACTION_CLASS}
-            disabled={priorityBusy || priority.position <= 1}
+            disabled={priorityBusy || !canMoveUp || priority.position <= 1}
             testID={`provider-key-priority-up-${providerKey.id}`}
             accessibilityLabel={t('profile.providerKeys.moveUp', { provider: name })}
             onPress={onMoveUp}
@@ -117,7 +123,7 @@ export function ProviderKeyRow({
             variant="outline"
             size="sm"
             className={STATE_ACTION_CLASS}
-            disabled={priorityBusy || priority.position >= priority.count}
+            disabled={priorityBusy || !canMoveDown || priority.position >= priority.count}
             testID={`provider-key-priority-down-${providerKey.id}`}
             accessibilityLabel={t('profile.providerKeys.moveDown', { provider: name })}
             onPress={onMoveDown}

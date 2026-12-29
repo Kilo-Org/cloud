@@ -370,7 +370,9 @@
       "linkAnother": "Başqa provayder əlaqələndir",
       "linkAnotherSubtitle": "kilo.ai saytında qoşulmuş hesablar səhifəsini açır",
       "emptyTitle": "Giriş üsulu yoxdur",
-      "emptyDescription": "Provayderlə daxil olmaq üçün onu əlaqələndir."
+      "emptyDescription": "Provayderlə daxil olmaq üçün onu əlaqələndir.",
+      "manageConnectedApps": "Əlaqələndirilmiş tətbiqləri idarə et",
+      "manageConnectedAppsSubtitle": "Hesabına əlaqələndirilmiş üçüncü tərəf tətbiqlərini nəzərdən keçir"
     },
     "providerKeys": {
       "title": "Provayder açarları",
@@ -1649,6 +1651,20 @@
       "title": "Düzəldilmiş yoxlama müzakirələrini həll et",
       "githubSubtitle": "Sonrakı yoxlama əvvəlki Kilo tapıntısının düzəldildiyini təsdiqlədikdə, həmin yoxlama müzakirəsini həll et. Buraya PR-ə dərc edən əl ilə yoxlama da daxildir. Cavabları olan müzakirələr, digər müəlliflərin müzakirələri və dəqiq sübutu olmayan tapıntılar açıq qalır.",
       "gitlabSubtitle": "Sonrakı yoxlama əvvəlki Kilo tapıntısının düzəldildiyini təsdiqlədikdə, həmin yoxlama müzakirəsini həll et. Yalnız avtomatik yoxlamalar müzakirələri həll edir; əl ilə yoxlama onları açıq saxlayır. Cavabları olan müzakirələr, digər müəlliflərin müzakirələri və dəqiq sübutu olmayan tapıntılar açıq qalır."
+    },
+    "excludedBranches": {
+      "title": "Atlanılan əsas budaqlar",
+      "hint": "Kod yoxlayıcısı heç bir repozitoriyada bu budaqlardan gələn PR-ləri avtomatik yoxlamayacaq. Adlar dəqiqdir və böyük-kiçik hərfə həssasdır.",
+      "fieldLabel": "Budaq adı",
+      "placeholder": "budaq-adı",
+      "listLabel": "Atlanılan budaqlar",
+      "add": "Əlavə et",
+      "remove": "{{branch}} budağını sil",
+      "emptyTitle": "Atlanılan budaq yoxdur",
+      "invalid": "Boşluq və idarəetmə simvolları olmadan 1-255 simvolluq budaq adı istifadə et.",
+      "limit": "Bütün repozitoriyalar üzrə ən çox {{max}} budağı atlaya bilərsən.",
+      "count_one": "{{displayCount}} budaq",
+      "count_other": "{{displayCount}} budaq"
     }
   },
   "securityAgent": {
@@ -2410,7 +2426,11 @@
       "manualOverrides": "Əl ilə əvəzləmələr",
       "openSettingsToReview": "Nəzərdən keçirmək üçün Parametrləri açın",
       "profileSelection": "Profil seçimi",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Pulsuz modellər əlçatandır",
+      "eligibilityLimitedDescription": "Balansınız: {{balance}}. Bütün modellərdən istifadə etmək üçün Cloud Agent minimum {{minimum}} tələb edir; pulsuz və BYOK modelləri əlçatan qalır.",
+      "limitedAccessModelBlocked": "Seçilmiş model kredit tələb edir. Başlamaq üçün pulsuz və ya BYOK model seç.",
+      "limitedAccessPinnedModelBlocked": "Bu agent ödənişli modeldən istifadə edir. Başlamaq üçün pulsuz və ya BYOK model, yaxud başqa agent seç."
     },
     "environment": {
       "loadingEnvironments": "Mühitlər yüklənir",
@@ -2498,7 +2518,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fayl yeniləndi.",
       "updatedFileCount": "{{displayCount}} fayl yeniləndi.",
-      "updatedFileCount_other": "{{displayCount}} fayl yeniləndi."
+      "updatedFileCount_other": "{{displayCount}} fayl yeniləndi.",
+      "subtask": "Alt tapşırıq",
+      "subtaskPrompt": "Sorğu: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} aləti, {{status}}",
@@ -2645,7 +2667,9 @@
         "header": "Başlıq",
         "question": "Sual",
         "options": "Seçimlər"
-      }
+      },
+      "fileDiagnostics": "Fayl diaqnostikası",
+      "diagnosticError": "Xəta"
     },
     "messageErrorBoundary": {
       "failedToRender": "Məzmunu göstərmək mümkün olmadı."
@@ -5070,7 +5094,11 @@
     },
     "topProjects": "Əsas layihələr",
     "topUsers": "Əsas istifadəçilər",
-    "unattributed": "Təyin edilməyib"
+    "unattributed": "Təyin edilməyib",
+    "activeUsers": "Aktiv istifadəçilər",
+    "activeBots": "Aktiv botlar",
+    "activeBotsCount_one": "+ {{displayCount}} ədəd bot",
+    "activeBotsCount_other": "+ {{displayCount}} bot"
   },
   "integrations": {
     "title": "İnteqrasiyalar",

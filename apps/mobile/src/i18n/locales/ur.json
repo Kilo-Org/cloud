@@ -370,7 +370,9 @@
       "linkAnother": "کوئی اور فراہم کنندہ منسلک کریں",
       "linkAnotherSubtitle": "kilo.ai پر منسلک اکاؤنٹس کا صفحہ کھولتا ہے",
       "emptyTitle": "سائن ان کا کوئی طریقہ نہیں",
-      "emptyDescription": "کسی فراہم کنندہ کے ذریعے سائن ان کرنے کے لیے اسے منسلک کریں۔"
+      "emptyDescription": "کسی فراہم کنندہ کے ذریعے سائن ان کرنے کے لیے اسے منسلک کریں۔",
+      "manageConnectedApps": "منسلک ایپس کا انتظام کریں",
+      "manageConnectedAppsSubtitle": "اپنے اکاؤنٹ سے منسلک فریقِ ثالث ایپس کا جائزہ لیں"
     },
     "providerKeys": {
       "title": "فراہم کنندہ کی کلیدیں",
@@ -1649,6 +1651,20 @@
       "title": "درست ہو چکے جائزہ تھریڈز کو حل کریں",
       "githubSubtitle": "جب کوئی بعد کا جائزہ تصدیق کرتا ہے کہ Kilo کی پہلے کی نشاندہی درست ہو چکی ہے، تو اس جائزہ تھریڈ کو حل کریں۔ اس میں وہ دستی جائزہ بھی شامل ہے جو PR پر شائع ہوتا ہے۔ جوابات والے تھریڈز، دیگر مصنفین کے تھریڈز، اور قطعی ثبوت کے بغیر نشاندہیاں کھلی رہتی ہیں۔",
       "gitlabSubtitle": "جب کوئی بعد کا جائزہ تصدیق کرتا ہے کہ Kilo کی پہلے کی نشاندہی درست ہو چکی ہے، تو اس جائزہ تھریڈ کو حل کریں۔ صرف خودکار جائزے تھریڈز کو حل کرتے ہیں؛ دستی جائزہ انہیں کھلا چھوڑ دیتا ہے۔ جوابات والے تھریڈز، دیگر مصنفین کے تھریڈز، اور قطعی ثبوت کے بغیر نشاندہیاں کھلی رہتی ہیں۔"
+    },
+    "excludedBranches": {
+      "title": "نظرانداز کی گئی بنیادی برانچیں",
+      "hint": "کوڈ کا جائزہ کار کسی بھی ریپوزٹری میں ان برانچوں سے آنے والی پل ریکویسٹوں کا خودکار طور پر جائزہ نہیں لے گا۔ نام عین مطابق ہیں اور بڑے چھوٹے حروف کے لیے حساس ہیں۔",
+      "fieldLabel": "برانچ کا نام",
+      "placeholder": "برانچ-کا-نام",
+      "listLabel": "نظرانداز کی گئی برانچیں",
+      "add": "شامل کریں",
+      "remove": "{{branch}} ہٹائیں",
+      "emptyTitle": "کوئی برانچ نظرانداز نہیں کی گئی",
+      "invalid": "1-255 حروف پر مشتمل برانچ کا نام استعمال کریں، جس میں کوئی خالی جگہ یا کنٹرول کریکٹر نہ ہو۔",
+      "limit": "آپ تمام ریپوزٹریوں میں {{max}} تک برانچیں نظرانداز کر سکتے ہیں۔",
+      "count_one": "{{displayCount}} برانچ",
+      "count_other": "{{displayCount}} برانچیں"
     }
   },
   "securityAgent": {
@@ -2410,7 +2426,11 @@
       "manualOverrides": "دستی اوور رائیڈز",
       "openSettingsToReview": "جائزہ لینے کے لیے ترتیبات کھولیں۔",
       "profileSelection": "پروفائل کا انتخاب",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "مفت ماڈلز دستیاب ہیں",
+      "eligibilityLimitedDescription": "آپ کا بیلنس {{balance}} ہے۔ تمام ماڈلز استعمال کرنے کے لیے Cloud Agent کو کم از کم {{minimum}} درکار ہے؛ مفت اور اپنی کلید لانے والے ماڈلز دستیاب رہیں گے۔",
+      "limitedAccessModelBlocked": "منتخب کردہ ماڈل کو کریڈٹس درکار ہیں۔ شروع کرنے کے لیے مفت یا BYOK ماڈل منتخب کریں۔",
+      "limitedAccessPinnedModelBlocked": "یہ ایجنٹ ایک بامعاوضہ ماڈل استعمال کرتا ہے۔ شروع کرنے کے لیے مفت یا BYOK ماڈل یا کوئی دوسرا ایجنٹ منتخب کریں۔"
     },
     "environment": {
       "loadingEnvironments": "ماحول لوڈ ہو رہے ہیں",
@@ -2498,7 +2518,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} فائل اپ ڈیٹ ہو گئی ہے۔",
       "updatedFileCount": "{{displayCount}} فائلیں اپ ڈیٹ ہو گئیں۔",
-      "updatedFileCount_other": "{{displayCount}} فائلیں اپ ڈیٹ ہو گئیں۔"
+      "updatedFileCount_other": "{{displayCount}} فائلیں اپ ڈیٹ ہو گئیں۔",
+      "subtask": "ذیلی کام",
+      "subtaskPrompt": "پرامپٹ: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} ٹول، {{status}}",
@@ -2645,7 +2667,9 @@
         "header": "سرخی",
         "question": "سوال",
         "options": "اختیارات"
-      }
+      },
+      "fileDiagnostics": "فائل کی تشخیص",
+      "diagnosticError": "خرابی"
     },
     "messageErrorBoundary": {
       "failedToRender": "مواد دکھایا نہیں جا سکا۔"
@@ -5070,7 +5094,11 @@
     },
     "topProjects": "سرفہرست پروجیکٹس",
     "topUsers": "سرفہرست صارفین",
-    "unattributed": "غیر منسوب"
+    "unattributed": "غیر منسوب",
+    "activeUsers": "فعال صارفین",
+    "activeBots": "فعال بوٹس",
+    "activeBotsCount_one": "+ {{displayCount}} بوٹ",
+    "activeBotsCount_other": "+ {{displayCount}} بوٹس"
   },
   "integrations": {
     "title": "انٹیگریشنز",

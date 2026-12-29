@@ -370,7 +370,9 @@
       "linkAnother": "Lidh një ofrues tjetër",
       "linkAnotherSubtitle": "Hap faqen e llogarive të lidhura në kilo.ai",
       "emptyTitle": "Asnjë metodë hyrjeje",
-      "emptyDescription": "Lidh një ofrues për të hyrë me të."
+      "emptyDescription": "Lidh një ofrues për të hyrë me të.",
+      "manageConnectedApps": "Menaxho aplikacionet e lidhura",
+      "manageConnectedAppsSubtitle": "Rishiko aplikacionet e palëve të treta të lidhura me llogarinë tënde"
     },
     "providerKeys": {
       "title": "Çelësat e ofruesve",
@@ -1649,6 +1651,20 @@
       "title": "Zgjidh fijet e shqyrtimit të rregulluara",
       "githubSubtitle": "Kur një shqyrtim i mëvonshëm konfirmon se një gjetje e mëparshme e Kilo është rregulluar, zgjidh atë fije shqyrtimi. Kjo përfshin një shqyrtim manual që publikon në PR. Fijet me përgjigje, fijet nga autorë të tjerë dhe gjetjet pa prova të sigurta mbeten të hapura.",
       "gitlabSubtitle": "Kur një shqyrtim i mëvonshëm konfirmon se një gjetje e mëparshme e Kilo është rregulluar, zgjidh atë fije shqyrtimi. Vetëm shqyrtimet automatike zgjidhin fijet; një shqyrtim manual i lë ato të hapura. Fijet me përgjigje, fijet nga autorë të tjerë dhe gjetjet pa prova të sigurta mbeten të hapura."
+    },
+    "excludedBranches": {
+      "title": "Degët bazë të anashkaluara",
+      "hint": "Shqyrtuesi i kodit nuk do t'i shqyrtojë automatikisht kërkesat për bashkim nga këto degë në asnjë depo. Emrat janë të saktë dhe të ndjeshëm ndaj madhësisë së shkronjave.",
+      "fieldLabel": "Emri i degës",
+      "placeholder": "emri-i-degës",
+      "listLabel": "Degët e anashkaluara",
+      "add": "Shto",
+      "remove": "Hiq {{branch}}",
+      "emptyTitle": "Asnjë degë e anashkaluar",
+      "invalid": "Përdor një emër dege prej 1-255 karakteresh, pa hapësira ose karaktere kontrolli.",
+      "limit": "Mund të anashkalosh deri në {{max}} degë në të gjitha depot.",
+      "count_one": "{{displayCount}} degë",
+      "count_other": "{{displayCount}} degë"
     }
   },
   "securityAgent": {
@@ -2410,7 +2426,11 @@
       "manualOverrides": "Anulimet manuale",
       "openSettingsToReview": "Hapni Cilësimet për t'i rishikuar",
       "profileSelection": "Zgjedhja e profilit",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Modele falas të disponueshme",
+      "eligibilityLimitedDescription": "Bilanci yt është {{balance}}. Cloud Agent kërkon një minimum prej {{minimum}} për të përdorur të gjitha modelet; modelet falas dhe BYOK mbeten të disponueshme.",
+      "limitedAccessModelBlocked": "Modeli i zgjedhur kërkon kredite. Zgjidh një model falas ose BYOK për të filluar.",
+      "limitedAccessPinnedModelBlocked": "Ky agjent përdor një model me pagesë. Zgjidh një model falas ose BYOK, ose një agjent tjetër për të filluar."
     },
     "environment": {
       "loadingEnvironments": "Po ngarkohen mjediset",
@@ -2498,7 +2518,9 @@
     "partRenderer": {
       "updatedFileCount_one": "U përditësua {{displayCount}} skedar.",
       "updatedFileCount": "U përditësuan {{displayCount}} skedarë.",
-      "updatedFileCount_other": "U përditësuan {{displayCount}} skedarë."
+      "updatedFileCount_other": "U përditësuan {{displayCount}} skedarë.",
+      "subtask": "Nëndetyrë",
+      "subtaskPrompt": "Udhëzim: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Mjeti {{label}}, {{status}}",
@@ -2645,7 +2667,9 @@
         "header": "Titulli",
         "question": "Pyetja",
         "options": "Opsionet"
-      }
+      },
+      "fileDiagnostics": "Diagnostika e skedarit",
+      "diagnosticError": "Gabim"
     },
     "messageErrorBoundary": {
       "failedToRender": "Nuk u shfaq përmbajtja."
@@ -5070,7 +5094,11 @@
     },
     "topProjects": "Projektet kryesore",
     "topUsers": "Përdoruesit kryesorë",
-    "unattributed": "Pa atribuim"
+    "unattributed": "Pa atribuim",
+    "activeUsers": "Përdorues aktivë",
+    "activeBots": "Botë aktivë",
+    "activeBotsCount_one": "+ {{displayCount}} botë",
+    "activeBotsCount_other": "+ {{displayCount}} botë"
   },
   "integrations": {
     "title": "Integrimet",

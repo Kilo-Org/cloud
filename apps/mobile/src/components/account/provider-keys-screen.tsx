@@ -57,7 +57,7 @@ import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useOrgBoundary } from '@/lib/hooks/use-organization-queries';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { PROFILE_TAB_HREF } from '@/lib/profile-navigation';
-import { isRetryableTrpcError, trpcErrorVariant } from '@/lib/trpc-error';
+import { isRetryableTrpcError, readTrpcErrorField, trpcErrorVariant } from '@/lib/trpc-error';
 import { useTRPC } from '@/lib/trpc';
 
 const SKELETON_ROWS = [0, 1];
@@ -105,6 +105,63 @@ type ToggleTrack = {
 // Keep the epoch beside the original variables, never in the mutation input.
 // Weak keys survive a hook render without retaining completed operations.
 const operationEpochs = new WeakMap<object, number>();
+
+// The screen-reader line for a reorder, announced only once the server accepts
+// the new order instead of before the request leaves the device.
+const reorderAnnouncements = new WeakMap<object, string>();
+
+/**
+ * Reorders the ranked rows in place, leaving every excluded row (such as the
+ * ChatGPT connection) at its current index so the optimistic list does not
+ * move a row the server will keep where it was.
+ */
+function reorderRankedRowsInPlace(
+  rows: readonly ProviderKey[],
+  rankedIds: readonly string[]
+): ProviderKey[] {
+  const rank = new Map(rankedIds.map((id, index) => [id, index]));
+  const ranked = rows
+    .filter(row => rank.has(row.id))
+    .sort((left, right) => (rank.get(left.id) ?? 0) - (rank.get(right.id) ?? 0));
+  let next = 0;
+  return rows.map(row => {
+    if (!rank.has(row.id)) {
+      return row;
+    }
+    const replacement = ranked[next] ?? row;
+    next += 1;
+    return replacement;
+  });
+}
+
+/**
+ * Applies an order to the rows currently cached without replacing their
+ * contents: a concurrent row mutation keeps its newer fields, and a deleted
+ * row is not resurrected by an older order snapshot.
+ */
+function applyRowOrderToCurrentRows(
+  rows: readonly ProviderKey[],
+  orderedRows: readonly ProviderKey[]
+): ProviderKey[] {
+  const rank = new Map(orderedRows.map((row, index) => [row.id, index]));
+  return rows
+    .map((row, index) => ({ row, index }))
+    .sort((left, right) => {
+      const leftRank = rank.get(left.row.id);
+      const rightRank = rank.get(right.row.id);
+      if (leftRank !== undefined && rightRank !== undefined) {
+        return leftRank - rightRank;
+      }
+      if (leftRank !== undefined) {
+        return -1;
+      }
+      if (rightRank !== undefined) {
+        return 1;
+      }
+      return left.index - right.index;
+    })
+    .map(({ row }) => row);
+}
 
 /**
  * Tracks live per query client so a remounted screen shares pending and
@@ -596,24 +653,23 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
       const previousKeys = queryClient.getQueryData<ProviderKey[]>(listKey);
       const generation = nextMutationGeneration(reorderGenerationKey);
       if (!staleAfter) {
-        const rank = new Map(input.keyIds.map((id, index) => [id, index]));
         queryClient.setQueryData<ProviderKey[]>(listKey, rows =>
-          rows
-            ? [...rows].sort(
-                (left, right) =>
-                  (rank.get(left.id) ?? Number.MAX_SAFE_INTEGER) -
-                  (rank.get(right.id) ?? Number.MAX_SAFE_INTEGER)
-              )
-            : rows
+          rows ? reorderRankedRowsInPlace(rows, input.keyIds) : rows
         );
       }
       return { previousKeys, generation, authEpoch, stale: staleAfter };
     },
-    onSuccess: async (updatedKeys, _input, context) => {
+    onSuccess: async (updatedKeys, input, context) => {
       if (!context || !isCurrentMutationEpoch(context.authEpoch)) {
         return;
       }
       const superseded = !isLatestMutationGeneration(reorderGenerationKey, context.generation);
+      if (!superseded) {
+        const announcement = reorderAnnouncements.get(input);
+        if (announcement !== undefined) {
+          announceForA11y(announcement);
+        }
+      }
       const needsReconcile =
         context.stale || superseded || isListStale() || isListReconciling(queryClient, listHash);
       if (needsReconcile) {
@@ -631,14 +687,17 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
       ) {
         reconcileList(queryClient, listHash, listKey);
       } else {
-        queryClient.setQueryData<ProviderKey[]>(listKey, updatedKeys);
+        queryClient.setQueryData<ProviderKey[]>(listKey, rows =>
+          rows ? applyRowOrderToCurrentRows(rows, updatedKeys) : updatedKeys
+        );
       }
     },
     onError: async (error, input, context) => {
       if (context && isCurrentMutationEpoch(context.authEpoch)) {
         const reconciling = isListReconciling(queryClient, listHash);
         const stale = reconciling || context.stale || isListStale();
-        if (stale) {
+        const conflict = readTrpcErrorField(error, 'code') === 'CONFLICT';
+        if (stale || conflict) {
           markListNeedsReconcile(queryClient, listHash);
           reconcileList(queryClient, listHash, listKey);
         } else {
@@ -650,7 +709,11 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
               isLatestMutationGeneration(reorderGenerationKey, context.generation) &&
               context.previousKeys !== undefined
             ) {
-              queryClient.setQueryData<ProviderKey[]>(listKey, context.previousKeys);
+              queryClient.setQueryData<ProviderKey[]>(listKey, rows =>
+                rows === undefined
+                  ? context.previousKeys
+                  : applyRowOrderToCurrentRows(rows, context.previousKeys ?? [])
+              );
             }
           }
         }
@@ -788,34 +851,40 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
   );
   const reorderableKeyIds = reorderableKeys.map(key => key.id);
 
-  const moveKey = (providerKey: ProviderKey, direction: 'up' | 'down') => {
-    if (
-      !permissions.canEdit ||
-      providerKey.management_source === 'coding_plan' ||
-      reorder.isPending
-    ) {
-      return;
+  const canMoveKey = (providerKey: ProviderKey, direction: 'up' | 'down') => {
+    if (!permissions.canReorder || providerKey.management_source === 'coding_plan') {
+      return false;
     }
     const index = reorderableKeyIds.indexOf(providerKey.id);
     if (index === -1) {
+      return false;
+    }
+    const neighbor = reorderableKeys[direction === 'up' ? index - 1 : index + 1];
+    return neighbor !== undefined && neighbor.management_source !== 'coding_plan';
+  };
+
+  const moveKey = (providerKey: ProviderKey, direction: 'up' | 'down') => {
+    if (!canMoveKey(providerKey, direction) || reorder.isPending) {
       return;
     }
+    const index = reorderableKeyIds.indexOf(providerKey.id);
     const target = direction === 'up' ? index - 1 : index + 1;
     const swappedId = reorderableKeyIds[target];
-    if (swappedId === undefined) {
+    if (index === -1 || swappedId === undefined) {
       return;
     }
     const keyIds = [...reorderableKeyIds];
     keyIds[index] = swappedId;
     keyIds[target] = providerKey.id;
-    announceForA11y(
+    const input = { ...scopeInput, keyIds };
+    reorderAnnouncements.set(
+      input,
       t('profile.providerKeys.reordered', {
         provider: providerKeyName(providerKey.provider_id, providerKey.provider_name),
         position: target + 1,
         total: keyIds.length,
       })
     );
-    const input = { ...scopeInput, keyIds };
     operationEpochs.set(input, currentAuthEpoch());
     reorder.mutate(input);
   };
@@ -930,12 +999,15 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
                 setCatalogMode.isPending && setCatalogMode.variables.id === providerKey.id
               }
               canEdit={permissions.canEdit}
+              canReorder={permissions.canReorder}
               {...(priorityPosition === undefined
                 ? {}
                 : {
                     priorityPosition,
                     priorityCount: reorderableKeyIds.length,
                     reordering: reorder.isPending,
+                    canMoveUp: canMoveKey(providerKey, 'up'),
+                    canMoveDown: canMoveKey(providerKey, 'down'),
                     onMoveUp: () => {
                       moveKey(providerKey, 'up');
                     },

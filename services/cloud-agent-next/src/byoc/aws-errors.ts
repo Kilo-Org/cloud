@@ -22,8 +22,11 @@ export class ByocAwsProviderError extends Error {
 }
 
 export class AwsSetupError extends Error {
-  constructor(readonly code: AwsSetupErrorCode) {
-    super(AWS_SETUP_ERRORS[code]);
+  constructor(
+    readonly code: AwsSetupErrorCode,
+    options?: ErrorOptions
+  ) {
+    super(AWS_SETUP_ERRORS[code], options);
     this.name = 'AwsSetupError';
   }
 }

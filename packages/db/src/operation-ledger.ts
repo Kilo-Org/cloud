@@ -1176,6 +1176,34 @@ export async function settleOperation(
   return runInTransaction(database, tx => settleOperationInTransaction(tx, input));
 }
 
+/**
+ * Settles several rows in one batch. A single row delegates to
+ * {@link settleOperation}. Multi-row batches validate every entry up front and
+ * run one set-based CTE update plus outbox insert; entries that need the
+ * locked path, or that the fast statement did not match, are settled inside
+ * one shared transaction. Results align with the input order.
+ */
+export async function settleOperations(
+  database: LedgerDatabase,
+  inputs: readonly SettleOperationInput[]
+): Promise<SettleOperationResult[]> {
+  if (inputs.length === 0) return [];
+  if (inputs.length === 1) {
+    const only = inputs[0];
+    if (!only) return [];
+    return [await settleOperation(database, only)];
+  }
+  const fastResults = await trySettleBatchFastPath(database, inputs);
+  if (fastResults) return fastResults;
+  return runInTransaction(database, async tx => {
+    const results: SettleOperationResult[] = [];
+    for (const input of inputs) {
+      results.push(await settleOperationInTransaction(tx, input));
+    }
+    return results;
+  });
+}
+
 async function settleOperationInTransaction(
   tx: LedgerTransaction,
   input: SettleOperationInput
@@ -1420,6 +1448,152 @@ async function trySettleFastPath(
     settled: true,
     row: mapSqlOperationLedgerRow(row),
   };
+}
+
+type PreparedBatchSettleEntry = {
+  index: number;
+  input: SettleOperationInput;
+  patch: { json: string; bytes: number };
+  outbox: PreparedOutboxInsert | null;
+  settledAt: string;
+};
+
+async function prepareBatchSettleEntry(
+  index: number,
+  input: SettleOperationInput
+): Promise<PreparedBatchSettleEntry | null> {
+  if (!isCanonicalLowercaseUuid(input.rowId)) return null;
+  if (!isWellFormedUnicode(input.status)) return null;
+  if (input.outcomeCode !== undefined && input.outcomeCode !== null) {
+    if (!isWellFormedUnicode(input.outcomeCode)) return null;
+  }
+  if (!canAttemptClaimFastPath(input.expectedClaimToken)) return null;
+  const patch = canonicalPatchToSqlMerge(input.canonicalResult);
+  if (!patch) return null;
+  let outbox: PreparedOutboxInsert | null = null;
+  if (input.outboxEvent) {
+    outbox = await prepareFastOutboxInsert(input.rowId, input.outboxEvent);
+    if (!outbox) return null;
+  }
+  return { index, input, patch, outbox, settledAt: new Date().toISOString() };
+}
+
+async function trySettleBatchFastPath(
+  database: LedgerDatabase,
+  inputs: readonly SettleOperationInput[]
+): Promise<SettleOperationResult[] | null> {
+  const entries: PreparedBatchSettleEntry[] = [];
+  for (let index = 0; index < inputs.length; index += 1) {
+    const input = inputs[index];
+    if (!input) return null;
+    const prepared = await prepareBatchSettleEntry(index, input);
+    if (!prepared) return null;
+    entries.push(prepared);
+  }
+
+  const valueRows = entries.map(
+    entry => sql`(
+      ${entry.input.rowId}::uuid,
+      ${entry.input.status}::text,
+      ${entry.input.outcomeCode ?? null}::text,
+      ${entry.patch.json}::jsonb,
+      ${entry.patch.bytes}::integer,
+      ${entry.settledAt}::timestamptz,
+      ${entry.index}::integer,
+      ${entry.input.expectedClaimToken === undefined}::boolean,
+      ${entry.input.expectedClaimToken ?? null}::text
+    )`
+  );
+  const outboxEntries = entries.filter(entry => entry.outbox !== null);
+  const outboxCte =
+    outboxEntries.length === 0
+      ? sql``
+      : sql`, outbox_insert AS (
+    INSERT INTO analytics_event_outbox (
+      event_uuid, event_name, distinct_id, properties, status, attempts
+    )
+    SELECT
+      e.event_uuid,
+      e.event_name,
+      e.distinct_id,
+      e.properties,
+      'pending',
+      0
+    FROM (VALUES ${sql.join(
+      outboxEntries.map(entry => {
+        const outbox = entry.outbox;
+        if (!outbox) throw new Error('Prepared outbox entry missing');
+        return sql`(
+          ${entry.index}::integer,
+          ${outbox.eventUuid}::uuid,
+          ${outbox.eventName}::text,
+          ${outbox.distinctId}::text,
+          ${outbox.propertiesJson}::jsonb
+        )`;
+      }),
+      sql`, `
+    )}) AS e(ord, event_uuid, event_name, distinct_id, properties)
+    WHERE EXISTS (SELECT 1 FROM updated AS u WHERE u.__batch_ord = e.ord)
+    ON CONFLICT (event_uuid) DO NOTHING
+  )`;
+
+  const result = await database.execute(sql`
+    WITH updated AS (
+      UPDATE operation_ledgers AS l
+      SET
+        status = v.status,
+        outcome_code = v.outcome_code,
+        canonical_result = coalesce(l.canonical_result, '{}'::jsonb) || v.patch,
+        settled_at = v.settled_at
+      FROM (VALUES ${sql.join(valueRows, sql`, `)}) AS v(
+        row_id, status, outcome_code, patch, patch_bytes, settled_at, ord, require_non_sandbox, claim_token
+      )
+      WHERE
+        l.id = v.row_id
+        AND l.status IN (${nonTerminalStatusListSql()})
+        AND (l.canonical_result IS NULL OR jsonb_typeof(l.canonical_result) = 'object')
+        AND CASE
+          WHEN v.require_non_sandbox THEN l.domain <> 'sandbox_v1'
+          ELSE jsonb_typeof(l.canonical_result -> '_claimToken') = 'string'
+            AND l.canonical_result ->> '_claimToken' = v.claim_token
+        END
+        AND octet_length(coalesce(l.canonical_result, '{}'::jsonb)::text) + v.patch_bytes
+          <= ${MAX_CANONICAL_RESULT_BYTES}::integer
+      RETURNING l.*, v.ord AS __batch_ord
+    )${outboxCte}
+    SELECT * FROM updated
+  `);
+
+  const results = Array.from(
+    { length: inputs.length },
+    (): SettleOperationResult | undefined => undefined
+  );
+  const unmatched: number[] = [];
+  for (const row of result.rows) {
+    const ord = Number(row.__batch_ord);
+    if (!Number.isInteger(ord) || ord < 0 || ord >= inputs.length || results[ord] !== undefined) {
+      continue;
+    }
+    results[ord] = { settled: true, row: mapSqlOperationLedgerRow(row) };
+  }
+  for (let index = 0; index < inputs.length; index += 1) {
+    if (results[index] === undefined) unmatched.push(index);
+  }
+  if (unmatched.length > 0) {
+    const fallback = await runInTransaction(database, async tx => {
+      const settled: SettleOperationResult[] = [];
+      for (const index of unmatched) {
+        const input = inputs[index];
+        if (!input) continue;
+        settled.push(await settleOperationInTransaction(tx, input));
+      }
+      return settled;
+    });
+    unmatched.forEach((inputIndex, fallbackIndex) => {
+      results[inputIndex] = fallback[fallbackIndex];
+    });
+  }
+  return results as SettleOperationResult[];
 }
 
 async function tryMarkReconcilePendingFastPath(

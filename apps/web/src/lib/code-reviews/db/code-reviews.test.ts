@@ -6,7 +6,7 @@ jest.mock('@sentry/nextjs', () => ({
   captureMessage: (...args: unknown[]) => mockCaptureMessage(...args),
 }));
 
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   agent_configs,
   cloud_agent_code_review_attempts,
@@ -20,8 +20,12 @@ import {
 } from '@kilocode/db/schema';
 import { and, eq, getTableColumns, inArray, sql } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import type { User } from '@kilocode/db/schema';
-import type { CodeReviewCouncilResult, ManualCodeReviewConfig } from '@kilocode/db/schema-types';
+import type { CloudAgentCodeReviewAttempt, User } from '@kilocode/db/schema';
+import type {
+  CodeReviewCouncilResult,
+  ManualCodeReviewConfig,
+  ReviewGuidelineImport,
+} from '@kilocode/db/schema-types';
 import { CodeReviewPublicationStatus } from '@kilocode/db/schema-types';
 import {
   bitbucketCodeReviewerLifecycleLockKey,
@@ -41,6 +45,7 @@ import {
   ensureCurrentCodeReviewAttemptFromReview,
   findActiveReviewsForPR,
   findExistingReview,
+  findSameHeadReviewForWebhook,
   findReviewCoveringHeads,
   getCodeReviewAttemptForReview,
   getCodeReviewCouncilResult,
@@ -895,6 +900,73 @@ describe('review identity', () => {
 
     expect(matchingReview?.id).toBe(firstReviewId);
     expect(otherOwnerReview).toBeNull();
+  });
+
+  it('narrows existing-review payloads and projects only id for conflict-winner lookups', async () => {
+    const repoFullName = `${REPO}-narrow-lookup`;
+    const headSha = sha('narrow-lookup-head-sha');
+    const manualConfig: ManualCodeReviewConfig = {
+      agentConfig: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'anthropic/claude-sonnet-4.6',
+      },
+      instructions: null,
+      outputMode: 'provider',
+    };
+    const councilResult = {
+      decision: 'approve',
+      summary: 'stored council result',
+    } as unknown as CodeReviewCouncilResult;
+    const imports = [
+      { path: 'REVIEW.md', content: 'stored instructions', sha: 'abc123' },
+    ] as unknown as ReviewGuidelineImport[];
+    const [row] = await db
+      .insert(cloud_agent_code_reviews)
+      .values({
+        owned_by_user_id: firstUser.id,
+        platform_integration_id: firstIntegrationId,
+        repo_full_name: repoFullName,
+        pr_number: 29,
+        pr_url: `https://github.com/${repoFullName}/pull/29`,
+        pr_title: 'narrow lookup',
+        pr_author: 'octocat',
+        base_ref: 'main',
+        head_ref: 'feature/narrow-lookup',
+        head_sha: headSha,
+        platform: 'github',
+        manual_config: manualConfig,
+        council_result: councilResult,
+        previous_summary_body: 'stored previous summary',
+        repository_review_instructions_imports: imports,
+      })
+      .returning({ id: cloud_agent_code_reviews.id });
+    createdReviewIds.push(row.id);
+
+    const scope = {
+      owner: { type: 'user' as const, id: firstUser.id, userId: firstUser.id },
+      platform: 'github' as const,
+      repoFullName,
+      prNumber: 29,
+    };
+    const existing = await findExistingReview(scope, headSha);
+    expect(existing?.id).toBe(row.id);
+    expect(existing?.manual_config).toEqual(manualConfig);
+    expect(existing?.council_result).toBeNull();
+    expect(existing?.previous_summary_body).toBeNull();
+    expect(existing?.repository_review_instructions_imports).toBeNull();
+
+    const winner = await findSameHeadReviewForWebhook(
+      { ...scope, platformIntegrationId: firstIntegrationId },
+      {
+        platformIntegrationId: firstIntegrationId,
+        repoFullName,
+        prNumber: 29,
+        headSha,
+      }
+    );
+    expect(winner).toEqual({ id: row.id });
+    expect(Object.keys(winner ?? {})).toEqual(['id']);
   });
 
   it('finds active reviews within the exact owner and repository scope across integrations', async () => {
@@ -4553,6 +4625,32 @@ describe('code review status writes', () => {
     expect(storedAttempt?.terminal_reason).toBeNull();
   });
 
+  it('still updates a normal attempt when deferInfraRetryAttempt is set', async () => {
+    const reviewId = await insertReview({ status: 'running' });
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+      sessionId: 'agent-normal',
+    });
+
+    const updated = await transitionCodeReviewCallback({
+      codeReviewId: reviewId,
+      attemptId: attempt.id,
+      status: 'completed',
+      sessionId: 'agent-normal',
+      deferInfraRetryAttempt: true,
+      parent: { updates: { sessionId: 'agent-normal' } },
+    });
+
+    expect(updated.outcome).toBe('updated');
+    const review = await readReview(reviewId);
+    expect(review.status).toBe('completed');
+    expect(review.session_id).toBe('agent-normal');
+    const storedAttempt = await getCodeReviewAttemptForReview(reviewId, attempt.id);
+    expect(storedAttempt?.status).toBe('completed');
+    expect(storedAttempt?.session_id).toBe('agent-normal');
+  });
+
   it('rejects deferred retry attempts that are superseded, terminal, or from a stale session', async () => {
     const supersededReviewId = await insertReview({ status: 'running' });
     const supersededSource = await createCodeReviewAttempt({
@@ -5357,5 +5455,270 @@ describe('review list paging', () => {
 
     expect(firstPage.map(row => row.id)).toEqual(expectedOrder.slice(0, 2));
     expect(secondPage.map(row => row.id)).toEqual(expectedOrder.slice(2));
+  });
+});
+
+describe('code review hot-path query structure', () => {
+  const nowIso = '2026-03-04T05:06:07.000Z';
+  const reviewId = '00000000-0000-4000-8000-000000000010';
+  const attemptId = '00000000-0000-4000-8000-000000000011';
+  const sourceAttemptId = '00000000-0000-4000-8000-000000000012';
+  const retryAttemptId = '00000000-0000-4000-8000-000000000013';
+
+  function makeAttempt(
+    overrides: Partial<CloudAgentCodeReviewAttempt> = {}
+  ): CloudAgentCodeReviewAttempt {
+    return {
+      id: attemptId,
+      code_review_id: reviewId,
+      attempt_number: 1,
+      retry_of_attempt_id: null,
+      retry_reason: null,
+      session_id: 'agent-session',
+      cli_session_id: null,
+      execution_id: null,
+      analytics_enabled_at_dispatch: null,
+      status: 'running',
+      error_message: null,
+      terminal_reason: null,
+      started_at: nowIso,
+      completed_at: null,
+      publication_status: null,
+      thread_resolution: null,
+      created_at: nowIso,
+      updated_at: nowIso,
+      ...overrides,
+    };
+  }
+
+  type FakeQueryState = { table?: unknown; limit?: number };
+
+  function createFakeQuery(
+    state: FakeQueryState,
+    resolve: (state: FakeQueryState) => unknown
+  ): Record<string, unknown> {
+    const chain: Record<string, unknown> = {};
+    chain.from = (table: unknown) => {
+      state.table = table;
+      return chain;
+    };
+    chain.limit = (limit: number) => {
+      state.limit = limit;
+      return chain;
+    };
+    for (const method of ['where', 'orderBy', 'for', 'returning', 'values', 'set', 'leftJoin']) {
+      chain[method] = () => chain;
+    }
+    chain.then = (
+      onFulfilled: (value: unknown) => unknown,
+      onRejected: (reason: unknown) => unknown
+    ) =>
+      Promise.resolve()
+        .then(() => resolve(state))
+        .then(onFulfilled, onRejected);
+    chain.catch = (onRejected: (reason: unknown) => unknown) =>
+      Promise.resolve()
+        .then(() => resolve(state))
+        .catch(onRejected);
+    chain.finally = (onFinally: () => void) =>
+      Promise.resolve()
+        .then(() => resolve(state))
+        .finally(onFinally);
+    return chain;
+  }
+
+  async function withFakeTransaction<T>(
+    fakeTx: Record<string, unknown>,
+    run: () => Promise<T>
+  ): Promise<T> {
+    const spy = jest.spyOn(db, 'transaction');
+    spy.mockImplementation(((callback: (tx: DrizzleTransaction) => Promise<T>) =>
+      callback(fakeTx as unknown as DrizzleTransaction)) as unknown as typeof db.transaction);
+    try {
+      return await run();
+    } finally {
+      spy.mockRestore();
+    }
+  }
+
+  it('reads a review attempts once inside the locked infra-retry decision', async () => {
+    const source = makeAttempt({
+      id: sourceAttemptId,
+      status: 'failed',
+      analytics_enabled_at_dispatch: true,
+    });
+    const created = makeAttempt({
+      id: retryAttemptId,
+      attempt_number: 2,
+      retry_of_attempt_id: sourceAttemptId,
+      retry_reason: 'infra_failure',
+      status: 'pending',
+      analytics_enabled_at_dispatch: true,
+    });
+    let attemptSelects = 0;
+    const fakeTx = {
+      select: jest.fn(() => {
+        const state: FakeQueryState = {};
+        return createFakeQuery(state, queryState => {
+          if (queryState.table === cloud_agent_code_reviews) {
+            return [{ id: reviewId, status: 'running', terminalReason: null }];
+          }
+          if (queryState.table === cloud_agent_code_review_attempts) {
+            const call = attemptSelects;
+            attemptSelects += 1;
+            if (queryState.limit === undefined) return [source];
+            return call === 0 ? [source] : [];
+          }
+          return [];
+        });
+      }),
+      insert: jest.fn(() => createFakeQuery({}, () => [created])),
+      update: jest.fn(),
+      execute: jest.fn(),
+    };
+
+    const result = await withFakeTransaction(fakeTx, () =>
+      createInfraRetryAttemptIfMissing({
+        codeReviewId: reviewId,
+        retryOfAttemptId: sourceAttemptId,
+      })
+    );
+
+    expect(attemptSelects).toBe(1);
+    expect(result.outcome).toBe('created');
+    if (result.outcome !== 'created') throw new Error('Expected created retry attempt');
+    expect(result.attempt.id).toBe(retryAttemptId);
+    expect(result.attempt.attempt_number).toBe(2);
+    expect(result.attempt.analytics_enabled_at_dispatch).toBe(true);
+  });
+
+  it('claims an explicit attempt id with one data-modifying statement', async () => {
+    const updatedAttempt = makeAttempt({
+      id: attemptId,
+      status: 'completed',
+      completed_at: nowIso,
+    });
+    const rawRow: Record<string, unknown> = {
+      ...updatedAttempt,
+      previous_session_id: 'agent-session',
+      claimed: true,
+      retry_attempt_deferred: false,
+      latest_attempt_id: attemptId,
+    };
+    const fakeTx = {
+      select: jest.fn(),
+      update: jest.fn(),
+      insert: jest.fn(),
+      execute: jest.fn(async () => ({ rows: [rawRow] })),
+    };
+
+    const result = await withFakeTransaction(fakeTx, () =>
+      updateCodeReviewAttemptForCallback({
+        codeReviewId: reviewId,
+        attemptId,
+        status: 'completed',
+        sessionId: 'agent-session',
+      })
+    );
+
+    expect(fakeTx.select).not.toHaveBeenCalled();
+    expect(fakeTx.update).not.toHaveBeenCalled();
+    expect(fakeTx.execute).toHaveBeenCalledTimes(1);
+    expect(result.id).toBe(attemptId);
+    expect(result.status).toBe('completed');
+  });
+
+  it('resolves the non-running attempt match with one ordered lookup', async () => {
+    const storedAttempt = makeAttempt({ status: 'running', session_id: 'agent-other' });
+    let selectCalls = 0;
+    const fakeTx = {
+      select: jest.fn(() => {
+        selectCalls += 1;
+        const state: FakeQueryState = {};
+        return createFakeQuery(state, queryState => {
+          if (queryState.table !== cloud_agent_code_review_attempts) return [];
+          return queryState.limit === undefined ? [storedAttempt] : [];
+        });
+      }),
+      update: jest.fn(() => createFakeQuery({}, () => [storedAttempt])),
+      insert: jest.fn(() => createFakeQuery({}, () => [storedAttempt])),
+      execute: jest.fn(),
+    };
+
+    const result = await withFakeTransaction(fakeTx, () =>
+      updateCodeReviewAttemptForCallback({
+        codeReviewId: reviewId,
+        status: 'failed',
+        sessionId: 'agent-missing',
+        cliSessionId: 'ses-missing',
+      })
+    );
+
+    expect(selectCalls).toBe(1);
+    expect(result.id).toBe(attemptId);
+    expect(result.status).toBe('running');
+  });
+
+  it('skips the trailing latest-attempt lookup after claiming under the review lock', async () => {
+    const updatedAttempt = makeAttempt({
+      id: attemptId,
+      status: 'completed',
+      completed_at: nowIso,
+    });
+    const rawRow: Record<string, unknown> = {
+      ...updatedAttempt,
+      previous_session_id: 'agent-session',
+      claimed: true,
+      retry_attempt_deferred: false,
+      latest_attempt_id: attemptId,
+    };
+    let selectCalls = 0;
+    const fakeTx = {
+      select: jest.fn(() => {
+        selectCalls += 1;
+        const state: FakeQueryState = {};
+        return createFakeQuery(state, queryState => {
+          if (queryState.table === cloud_agent_code_reviews) {
+            return [
+              {
+                id: reviewId,
+                status: 'running',
+                session_id: 'agent-session',
+                terminal_reason: null,
+              },
+            ];
+          }
+          return [updatedAttempt];
+        });
+      }),
+      update: jest.fn(() =>
+        createFakeQuery({}, () => [
+          {
+            cli_session_id: null,
+            completed_at: nowIso,
+            model: null,
+            total_tokens_in: null,
+            total_tokens_out: null,
+          },
+        ])
+      ),
+      insert: jest.fn(),
+      execute: jest.fn(async () => ({ rows: [rawRow] })),
+    };
+
+    const result = await withFakeTransaction(fakeTx, () =>
+      transitionCodeReviewCallback({
+        codeReviewId: reviewId,
+        attemptId,
+        status: 'completed',
+        sessionId: 'agent-session',
+        parent: { updates: { sessionId: 'agent-session' } },
+      })
+    );
+
+    expect(selectCalls).toBe(1);
+    expect(result.outcome).toBe('updated');
+    expect(result.latestAttempt?.id).toBe(attemptId);
+    expect(result.attempt.status).toBe('completed');
   });
 });

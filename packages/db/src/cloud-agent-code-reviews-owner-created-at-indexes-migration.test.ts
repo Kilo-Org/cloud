@@ -157,6 +157,8 @@ describe('cloud_agent_code_reviews owner created_at indexes', () => {
       'idx_cloud_agent_code_reviews_user_in_flight',
       ORG_INDEX_NAME,
       USER_INDEX_NAME,
+      'idx_cloud_agent_code_reviews_org_created_at_id',
+      'idx_cloud_agent_code_reviews_user_created_at_id',
       'idx_cloud_agent_code_reviews_session_id',
       'idx_cloud_agent_code_reviews_cli_session_id',
       'idx_cloud_agent_code_reviews_status',

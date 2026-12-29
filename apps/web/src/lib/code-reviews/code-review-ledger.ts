@@ -7,11 +7,13 @@
  * callback); `settleCodeReviewLedgerRowOn` throws so the reaper can roll back
  * its terminalize transaction and retry. A missing admit row skips with a log.
  */
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { CODE_REVIEW_SETTLED_EVENT } from '@kilocode/app-shared/analytics';
 import {
   settleOperation,
+  settleOperations,
   type LedgerDatabase,
+  type SettleOperationInput,
   type TerminalOperationStatus,
 } from '@kilocode/db/operation-ledger';
 import { kilocode_users, operation_ledgers } from '@kilocode/db/schema';
@@ -132,6 +134,106 @@ export async function settleCodeReviewLedgerRow(params: {
   } catch (error) {
     logExceptInTest('[code-review-ledger] Failed to settle code review ledger row', {
       reviewId: params.reviewId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+export type CodeReviewLedgerSettleRow = {
+  reviewId: string;
+  status: string;
+  terminalReason: string | null;
+  triggerSource: string | null;
+};
+
+/**
+ * Best-effort batch settles the admitted ledger rows for several reviews,
+ * emitting one `code_review_settled` outbox event per settled review. Review
+ * ids are deduplicated; the admitted ledger rows and user emails are read in
+ * one batched query and settled in one set-based call. A single review still
+ * settles through the single-row path, and any failure is logged without
+ * throwing.
+ */
+export async function settleCodeReviewLedgerRows(
+  rows: readonly CodeReviewLedgerSettleRow[]
+): Promise<void> {
+  const unique: (CodeReviewLedgerSettleRow & { outcome: TerminalOperationStatus })[] = [];
+  const seen = new Set<string>();
+  for (const row of rows) {
+    const outcome = codeReviewTerminalOutcome(row.status, row.terminalReason);
+    if (!outcome) continue;
+    if (seen.has(row.reviewId)) continue;
+    seen.add(row.reviewId);
+    unique.push({ ...row, outcome });
+  }
+  if (unique.length === 0) return;
+  if (unique.length === 1) {
+    const single = unique[0];
+    if (!single) return;
+    await settleCodeReviewLedgerRow({
+      reviewId: single.reviewId,
+      status: single.status,
+      terminalReason: single.terminalReason,
+      triggerSource: single.triggerSource,
+    });
+    return;
+  }
+
+  try {
+    const keys = unique.map(row => `review:${row.reviewId}`);
+    const ledgerRows = await db
+      .select({
+        id: operation_ledgers.id,
+        kilo_user_id: operation_ledgers.kilo_user_id,
+        operation_key: operation_ledgers.operation_key,
+        admitted_at: operation_ledgers.admitted_at,
+        google_user_email: kilocode_users.google_user_email,
+      })
+      .from(operation_ledgers)
+      .leftJoin(kilocode_users, eq(kilocode_users.id, operation_ledgers.kilo_user_id))
+      .where(
+        and(
+          eq(operation_ledgers.domain, 'code_review'),
+          inArray(operation_ledgers.operation_key, keys)
+        )
+      );
+
+    const ledgerByKey = new Map(ledgerRows.map(row => [row.operation_key, row]));
+    const now = Date.now();
+    const inputs: SettleOperationInput[] = [];
+    for (const row of unique) {
+      const ledger = ledgerByKey.get(`review:${row.reviewId}`);
+      if (!ledger) {
+        logExceptInTest('[code-review-ledger] No admitted ledger row to settle', {
+          reviewId: row.reviewId,
+        });
+        continue;
+      }
+      inputs.push({
+        rowId: ledger.id,
+        status: row.outcome,
+        outboxEvent: {
+          eventName: CODE_REVIEW_SETTLED_EVENT,
+          // The outbox contract documents `distinctId` as the user's email, so
+          // resolve it first and fall back to the raw id, matching the sibling
+          // PR and security emitters (`google_user_email ?? id`).
+          distinctId: ledger.google_user_email ?? ledger.kilo_user_id,
+          properties: {
+            source: 'web',
+            surface: 'code_review',
+            phase: 'terminal',
+            intent: codeReviewLedgerIntent(row.triggerSource),
+            outcome: row.outcome,
+            duration_ms: Math.max(0, now - new Date(ledger.admitted_at).getTime()),
+          },
+        },
+      });
+    }
+    if (inputs.length > 0) {
+      await settleOperations(db, inputs);
+    }
+  } catch (error) {
+    logExceptInTest('[code-review-ledger] Failed to settle code review ledger rows', {
       error: error instanceof Error ? error.message : String(error),
     });
   }

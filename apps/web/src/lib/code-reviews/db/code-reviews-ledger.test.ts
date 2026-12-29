@@ -10,6 +10,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from '@jest/glo
 
 const mockAdmitOperation = jest.fn<Promise<unknown>, unknown[]>();
 const mockSettleOperation = jest.fn<Promise<unknown>, unknown[]>();
+const mockSettleOperations = jest.fn<Promise<unknown>, unknown[]>();
 
 jest.mock('@kilocode/db/operation-ledger', () => {
   const actual = jest.requireActual('@kilocode/db/operation-ledger');
@@ -17,6 +18,7 @@ jest.mock('@kilocode/db/operation-ledger', () => {
     ...actual,
     admitOperation: (...args: unknown[]) => mockAdmitOperation(...args),
     settleOperation: (...args: unknown[]) => mockSettleOperation(...args),
+    settleOperations: (...args: unknown[]) => mockSettleOperations(...args),
   };
 });
 
@@ -25,6 +27,7 @@ import { codeReviewTerminalOutcome } from '../code-review-ledger';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   agent_configs,
+  analytics_event_outbox,
   cloud_agent_code_reviews,
   kilocode_users,
   organizations,
@@ -37,6 +40,7 @@ import {
   cancelActiveCodeReviewsById,
   createCodeReview,
   disableBitbucketCodeReviewerForIntegration,
+  settleCancelledReviews,
   updateCodeReviewStatus,
 } from './code-reviews';
 
@@ -186,9 +190,11 @@ describe('cancel settle is best-effort', () => {
     const actual = jest.requireActual('@kilocode/db/operation-ledger') as {
       admitOperation: (...args: unknown[]) => Promise<unknown>;
       settleOperation: (...args: unknown[]) => Promise<unknown>;
+      settleOperations: (...args: unknown[]) => Promise<unknown>;
     };
     mockAdmitOperation.mockImplementation(actual.admitOperation);
     mockSettleOperation.mockRejectedValue(new Error('ledger unavailable'));
+    mockSettleOperations.mockImplementation(actual.settleOperations);
   });
 
   it('still cancels reviews when the ledger settle fails (cancelActiveCodeReviewsById)', async () => {
@@ -273,5 +279,86 @@ describe('cancel settle is best-effort', () => {
         )
       );
     expect(config?.isEnabled).toBe(false);
+  });
+  it('batches and deduplicates multi-review cancellation settlement', async () => {
+    const firstReviewId = await createCodeReview({
+      owner: { type: 'user', id: testUser.id, userId: testUser.id },
+      platformIntegrationId: githubIntegrationId,
+      repoFullName: `${REPO}-settle-batch-a`,
+      prNumber: 3,
+      prUrl: `https://github.com/${REPO}-settle-batch-a/pull/3`,
+      prTitle: 'ledger settle batch a',
+      prAuthor: 'octocat',
+      baseRef: 'main',
+      headRef: 'feature/ledger-settle-batch-a',
+      headSha: sha('ledger-settle-batch-a-head-sha'),
+      platform: 'github',
+      triggerSource: 'manual',
+    });
+    const secondReviewId = await createCodeReview({
+      owner: { type: 'user', id: testUser.id, userId: testUser.id },
+      platformIntegrationId: githubIntegrationId,
+      repoFullName: `${REPO}-settle-batch-b`,
+      prNumber: 4,
+      prUrl: `https://github.com/${REPO}-settle-batch-b/pull/4`,
+      prTitle: 'ledger settle batch b',
+      prAuthor: 'octocat',
+      baseRef: 'main',
+      headRef: 'feature/ledger-settle-batch-b',
+      headSha: sha('ledger-settle-batch-b-head-sha'),
+      platform: 'github',
+      triggerSource: 'webhook',
+    });
+    createdReviewIds.push(firstReviewId, secondReviewId);
+
+    const cancelled = await cancelActiveCodeReviewsById(
+      [firstReviewId, secondReviewId],
+      'Superseded by new push'
+    );
+    expect(cancelled).toHaveLength(2);
+    expect(mockSettleOperation).not.toHaveBeenCalled();
+    expect(mockSettleOperations).toHaveBeenCalledTimes(1);
+    const firstBatch = mockSettleOperations.mock.calls[0]?.[1];
+    expect(Array.isArray(firstBatch)).toBe(true);
+    expect((firstBatch as unknown[]).length).toBe(2);
+
+    // Re-settling duplicated cancellation rows still emits one settle per unique review.
+    await settleCancelledReviews([...cancelled, ...cancelled], 'superseded');
+    expect(mockSettleOperations).toHaveBeenCalledTimes(2);
+    const dedupedBatch = mockSettleOperations.mock.calls[1]?.[1];
+    expect(Array.isArray(dedupedBatch)).toBe(true);
+    const inputs = dedupedBatch as {
+      status: string;
+      outboxEvent?: { eventName: string; properties: { outcome: string } };
+    }[];
+    expect(inputs).toHaveLength(2);
+    expect(inputs.map(input => input.status)).toEqual(['superseded', 'superseded']);
+    expect(inputs.map(input => input.outboxEvent?.eventName)).toEqual([
+      'code_review_settled',
+      'code_review_settled',
+    ]);
+    expect(inputs.map(input => input.outboxEvent?.properties.outcome)).toEqual([
+      'superseded',
+      'superseded',
+    ]);
+
+    const outbox = await db
+      .select()
+      .from(analytics_event_outbox)
+      .where(
+        and(
+          eq(analytics_event_outbox.event_name, 'code_review_settled'),
+          inArray(analytics_event_outbox.distinct_id, [testUser.google_user_email ?? testUser.id])
+        )
+      );
+    expect(outbox).toHaveLength(2);
+    await db
+      .delete(analytics_event_outbox)
+      .where(
+        and(
+          eq(analytics_event_outbox.event_name, 'code_review_settled'),
+          inArray(analytics_event_outbox.distinct_id, [testUser.google_user_email ?? testUser.id])
+        )
+      );
   });
 });

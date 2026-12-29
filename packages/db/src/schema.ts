@@ -8049,6 +8049,17 @@ export const cloud_agent_code_reviews = pgTable(
       .on(table.owned_by_user_id, table.created_at.desc().nullsFirst())
       .concurrently()
       .where(sql`${table.owned_by_user_id} IS NOT NULL`),
+    // Partial owner-scoped ordered indexes matching listCodeReviews pagination
+    // (`ORDER BY created_at DESC, id ASC`): the id tie-breaker lets the index
+    // serve the full ordering with an early LIMIT stop and no tie sort.
+    index('idx_cloud_agent_code_reviews_org_created_at_id')
+      .on(table.owned_by_organization_id, table.created_at.desc().nullsFirst(), table.id)
+      .concurrently()
+      .where(sql`${table.owned_by_organization_id} IS NOT NULL`),
+    index('idx_cloud_agent_code_reviews_user_created_at_id')
+      .on(table.owned_by_user_id, table.created_at.desc().nullsFirst(), table.id)
+      .concurrently()
+      .where(sql`${table.owned_by_user_id} IS NOT NULL`),
     // Indexes for session and status lookups
     index('idx_cloud_agent_code_reviews_session_id').on(table.session_id),
     index('idx_cloud_agent_code_reviews_cli_session_id').on(table.cli_session_id),

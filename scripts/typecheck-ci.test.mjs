@@ -340,10 +340,10 @@ const executedSteps = (job, context) =>
     .filter(({ step }) => step && evaluateStepCondition(step.if, context));
 const pnpmStoreMounts = (job, context) =>
   executedSteps(job, context).filter(({ step }) => step.uses === './.github/actions/pnpm-store');
+const isPnpmSetup = step =>
+  step.uses === './.github/actions/ci-tools' && !step.with?.['bun-version'];
 const pnpmActionSetups = (job, context) =>
-  executedSteps(job, context).filter(
-    ({ step }) => step.uses === 'pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320'
-  );
+  executedSteps(job, context).filter(({ step }) => isPnpmSetup(step));
 const dependencyInstalls = (job, context) =>
   executedSteps(job, context).filter(({ step }) =>
     /^pnpm install --frozen-lockfile\b/m.test(step.run ?? '')
@@ -353,6 +353,110 @@ const stepNamed = (job, context, name) =>
 const executedStepNames = (job, context) =>
   executedSteps(job, context).map(({ step }) => step.name ?? step.uses);
 const blacksmithCheckout = 'useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8';
+
+test('warm CI tools select only the exact offline binary and fall back to the original installer', t => {
+  const action = load(
+    readFileSync(new URL('../.github/actions/ci-tools/action.yml', import.meta.url), 'utf8')
+  );
+  const [select, ...installers] = action.runs.steps;
+  const bunStep = ciJobs['cloud-agent-next'].steps.find(step => step.name === 'Setup Bun');
+  const pnpmPin = JSON.parse(
+    readFileSync(new URL('../package.json', import.meta.url), 'utf8')
+  ).packageManager.split('@')[1];
+  const bunPin = bunStep.with['bun-version'];
+  assert.match(bunPin, /^\d+\.\d+\.\d+$/);
+  for (const file of ['ci.yml', 'kilo-app-ci.yml', 'extension-ci.yml']) {
+    for (const job of Object.values(workflows[file].jobs)) {
+      for (const step of job.steps ?? []) {
+        if (step.uses === './.github/actions/ci-tools') {
+          assert.equal(step.with['baked-tools'], '${{ vars.KWF_BAKED_TOOLS }}');
+        }
+      }
+    }
+  }
+  for (const [tool, version, vendor] of [
+    ['pnpm', pnpmPin, 'pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320'],
+    ['bun', bunPin, 'oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6'],
+  ]) {
+    for (const [scenario, overrides] of [
+      ['match', {}],
+      ['wrong version', {}],
+      ['missing', {}],
+      ['disabled', { ENABLED: 'off' }],
+      ['unset', { ENABLED: '' }],
+      ['hosted', { RUNNER_ENVIRONMENT: 'github-hosted' }],
+      ['other runner', { RUNNER_NAME: 'blacksmith' }],
+      ['other platform', { RUNNER_OS: 'macOS' }],
+      ['other architecture', { RUNNER_ARCH: 'ARM64' }],
+    ]) {
+      const root = mkdtempSync(join(tmpdir(), 'ci-tools-'));
+      t.after(() => rmSync(root, { recursive: true, force: true }));
+      const env = {
+        PATH: process.env.PATH,
+        HOME: root,
+        RUNNER_NAME: 'kwf-spot-test',
+        RUNNER_ENVIRONMENT: 'self-hosted',
+        RUNNER_OS: 'Linux',
+        RUNNER_ARCH: 'X64',
+        GITHUB_OUTPUT: join(root, 'output'),
+        GITHUB_PATH: join(root, 'path'),
+        GITHUB_ENV: join(root, 'env'),
+        ENABLED: 'on',
+        BUN_VERSION: tool === 'bun' ? version : '',
+        PNPM_ROOT: join(root, 'pnpm'),
+        BUN_BINARY: join(root, 'bun'),
+        ...overrides,
+      };
+      writeFileSync(
+        join(root, 'package.json'),
+        JSON.stringify({ packageManager: `pnpm@${pnpmPin}` })
+      );
+      const dir = join(env.PNPM_ROOT, pnpmPin, 'bin');
+      mkdirSync(dir, { recursive: true });
+      const executable = tool === 'pnpm' ? join(dir, 'pnpm.mjs') : env.BUN_BINARY;
+      if (scenario !== 'missing') {
+        writeFileSync(
+          executable,
+          `#!/bin/sh\nprintf '%s\\n' '${scenario === 'wrong version' ? '0.0.1' : version}'\n`,
+          { mode: 0o755 }
+        );
+        if (tool === 'pnpm') symlinkSync(executable, join(dir, 'pnpx.mjs'));
+      }
+      const result = spawnSync('bash', ['-c', select.run], { cwd: root, env, encoding: 'utf8' });
+      const label = `${tool} ${scenario}`;
+      assert.equal(result.status, 0, label + result.stderr);
+      const source = readFileSync(env.GITHUB_OUTPUT, 'utf8').trim().split('=')[1];
+      const selected = installers.filter(step =>
+        evaluateStepCondition(step.if, {
+          inputs: { 'bun-version': env.BUN_VERSION },
+          steps: { select: { outputs: { source } } },
+        })
+      );
+      if (scenario === 'match') {
+        assert.deepEqual(selected, [], label);
+        const bin = readFileSync(env.GITHUB_PATH, 'utf8').trim();
+        assert.equal(
+          bin,
+          join(root, tool === 'pnpm' ? 'setup-pnpm/node_modules/.bin' : '.bun/bin')
+        );
+        if (tool === 'pnpm')
+          assert.equal(readFileSync(env.GITHUB_ENV, 'utf8'), `PNPM_HOME=${bin}\n`);
+        assert.equal(
+          spawnSync(join(bin, tool), ['--version'], { encoding: 'utf8' }).stdout.trim(),
+          version
+        );
+      } else {
+        assert.deepEqual(
+          selected.map(step => step.uses),
+          [vendor],
+          label
+        );
+        assert.equal(existsSync(env.GITHUB_PATH), false, label);
+        assert.equal(existsSync(env.GITHUB_ENV), false, label);
+      }
+    }
+  }
+});
 
 test('the expression evaluator resolves boolean and null literals', () => {
   const context = {};
@@ -2290,9 +2394,7 @@ test('one trpc-checks job builds the declarations once and runs typecheck and li
     'one node setup'
   );
   assert.deepEqual(
-    job.steps
-      .filter(step => step.uses === 'pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320')
-      .map(step => step.if),
+    job.steps.filter(isPnpmSetup).map(step => step.if),
     [
       "${{ !startsWith(runner.name, 'kwf-spot-') }}",
       "${{ startsWith(runner.name, 'kwf-spot-') && steps.plan.outputs.any == 'true' }}",
@@ -4369,6 +4471,7 @@ const autoRoutingFilterPaths = [
   'packages/session-ingest-contracts/**',
   'packages/usage-contracts/**',
   'packages/worker-utils/**',
+  '.github/actions/ci-tools/**',
   '.github/actions/pnpm-store/**',
   '.github/workflows/ci.yml',
   '.nvmrc',
@@ -4641,6 +4744,7 @@ test('the shared Postgres job selects each suite from its own paths and database
     'packages/kiloclaw-instance-tiers/src/catalog.ts',
     'packages/organization-entitlement/src/index.ts',
     'packages/session-ingest-contracts/src/index.ts',
+    '.github/actions/ci-tools/action.yml',
     '.github/actions/pnpm-store/action.yml',
     '.nvmrc',
     'package.json',
@@ -6535,9 +6639,7 @@ test('main pushes reuse a verified merge-queue tree in kilo-app and extension CI
   }
   const mobile = workflows['kilo-app-ci.yml'].jobs['mobile-changes'];
   assert.equal(
-    mobile.steps.some(
-      step => step.uses === 'pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320'
-    ),
+    mobile.steps.some(step => isPnpmSetup(step) || step.uses?.startsWith('pnpm/action-setup@')),
     false,
     'mobile change detection reads manifests directly and needs no pnpm setup'
   );
@@ -7365,7 +7467,7 @@ const isInfraStep = step =>
   step.name === 'Fast warm checkout' ||
   (step.uses ?? '').includes('checkout@') ||
   (step.uses ?? '').startsWith('actions/setup-node@') ||
-  (step.uses ?? '').startsWith('pnpm/action-setup@') ||
+  isPnpmSetup(step) ||
   step.uses === './.github/actions/pnpm-store';
 
 test('force_full skips every extension detection step and keeps false-case conditions', () => {

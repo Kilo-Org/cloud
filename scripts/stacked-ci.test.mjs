@@ -46,6 +46,7 @@ const mobilePathFragments = [
   /\.pnpmfile\\?\.cjs/,
   /pnpm-workspace\\?\.yaml/,
   /\.npmrc/,
+  /\.github\/actions\/ci-tools\//,
   /\.github\/actions\/trpc-declarations\//,
 ];
 
@@ -660,6 +661,7 @@ test('gate implementation paths force the full mobile suite', () => {
     'scripts/build-key-inputs.mjs',
     'scripts/affected-workspaces.mjs',
     'scripts/ci-wiring-suites.mjs',
+    '.github/actions/ci-tools/action.yml',
     '.github/actions/trpc-declarations/action.yml',
     'scripts/check-pnpm.mjs',
     'scripts/prepare.sh',

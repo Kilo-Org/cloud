@@ -130,7 +130,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -423,7 +425,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -501,7 +505,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store

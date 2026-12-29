@@ -56,6 +56,7 @@
     ".github/workflows/ci.yml"
   ],
   "cloud_agent_own": [
+    ".github/actions/ci-tools/**",
     ".github/actions/pnpm-store/**",
     ".github/workflows/ci.yml",
     "scripts/ci/ci-path-filters.json",
@@ -134,6 +135,7 @@
     ".github/workflows/ci.yml",
     ".github/workflows/uts-production-migrations.yml",
     ".github/actions/sts-db-lease/**",
+    ".github/actions/ci-tools/**",
     ".github/actions/pnpm-store/**",
     "scripts/ci/check-uts-migrations-needed.mjs",
     "scripts/ci/ci-path-filters.json",
@@ -164,6 +166,7 @@
     "packages/session-ingest-contracts/**",
     "packages/usage-contracts/**",
     "packages/worker-utils/**",
+    ".github/actions/ci-tools/**",
     ".github/actions/pnpm-store/**",
     ".github/workflows/ci.yml",
     ".nvmrc",

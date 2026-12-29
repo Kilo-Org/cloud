@@ -37,13 +37,39 @@ function readJournalEntries(): JournalEntry[] {
   return journal.entries;
 }
 
+function stripSqlStringLiterals(sql: string): string {
+  return sql.replace(/'(?:''|[^'])*'/g, "''");
+}
+
+function stripInlineLineComment(line: string): string {
+  let inSingle = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inSingle) {
+      if (ch === "'" && line[i + 1] === "'") {
+        i++;
+      } else if (ch === "'") {
+        inSingle = false;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+    } else if (ch === '-' && line[i + 1] === '-') {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
 function splitCleanStatements(sql: string): string[] {
   return sql
     .split('--> statement-breakpoint')
     .map(raw =>
       raw
         .split('\n')
-        .filter(line => !line.trim().startsWith('--'))
+        .map(stripInlineLineComment)
+        .filter(line => line.trim().length > 0)
         .join('\n')
         .trim()
     )
@@ -108,21 +134,20 @@ export function findConcurrentMigrationViolations(
       lockTimeoutZero = false;
       continue;
     }
-    if (
-      /^SET\s+(?:LOCAL\s+|SESSION\s+)?statement_timeout\s*(?:=|TO)\s*([^;]+?)\s*;?$/i.test(stmt)
-    ) {
-      statementTimeoutZero =
-        /^SET\s+(?:LOCAL\s+|SESSION\s+)?statement_timeout\s*(?:=|TO)\s*0\s*;?$/i.test(stmt);
+    // PostgreSQL ignores SET LOCAL outside a transaction; only plain or SESSION
+    // SET lifts timeouts for subsequent CREATE INDEX CONCURRENTLY statements.
+    if (/^SET\s+(?:SESSION\s+)?statement_timeout\s*(?:=|TO)\s*([^;]+?)\s*;?$/i.test(stmt)) {
+      statementTimeoutZero = /^SET\s+(?:SESSION\s+)?statement_timeout\s*(?:=|TO)\s*0\s*;?$/i.test(
+        stmt
+      );
       continue;
     }
     if (/^RESET\s+statement_timeout\s*;?$/i.test(stmt)) {
       statementTimeoutZero = false;
       continue;
     }
-    if (/^SET\s+(?:LOCAL\s+|SESSION\s+)?lock_timeout\s*(?:=|TO)\s*([^;]+?)\s*;?$/i.test(stmt)) {
-      lockTimeoutZero = /^SET\s+(?:LOCAL\s+|SESSION\s+)?lock_timeout\s*(?:=|TO)\s*0\s*;?$/i.test(
-        stmt
-      );
+    if (/^SET\s+(?:SESSION\s+)?lock_timeout\s*(?:=|TO)\s*([^;]+?)\s*;?$/i.test(stmt)) {
+      lockTimeoutZero = /^SET\s+(?:SESSION\s+)?lock_timeout\s*(?:=|TO)\s*0\s*;?$/i.test(stmt);
       continue;
     }
     if (/^RESET\s+lock_timeout\s*;?$/i.test(stmt)) {
@@ -130,43 +155,43 @@ export function findConcurrentMigrationViolations(
       continue;
     }
 
-    // Documented mixed migrations (packages/db/AGENTS.md step 4) may wrap
-    // brand-new-table DDL and its indexes inside a guarded pre-COMMIT DO block.
-    const isPreCommitDoBlock = inTransaction && /^DO\s+\$\$/i.test(stmt);
+    const stmtNoStrings = stripSqlStringLiterals(stmt);
 
-    if (!options.allowLegacyBlock && !isPreCommitDoBlock) {
-      if (/\bCREATE\s+(?:UNIQUE\s+)?INDEX\b(?!\s+CONCURRENTLY)/i.test(stmt)) {
-        const targetMatch = new RegExp(
-          `\\bON\\s+(?:ONLY\\s+)?${QUALIFIED_IDENT}(?=\\s|\\(|$)`,
-          'i'
-        ).exec(stmt);
-        const targetSchema = targetMatch?.[1] ? normalizeIdent(targetMatch[1]) : 'public';
-        const targetTable = targetMatch?.[2] ? normalizeIdent(targetMatch[2]) : null;
-        const targetsNewTable =
-          targetTable !== null && createdTables.has(`${targetSchema}.${targetTable}`);
-        if (!targetsNewTable) {
+    if (!options.allowLegacyBlock) {
+      const nonConcurrentCreateRe = new RegExp(
+        `\\bCREATE\\s+(?:UNIQUE\\s+)?INDEX\\b(?!\\s+CONCURRENTLY)[^;]*?\\bON\\s+(?:ONLY\\s+)?${QUALIFIED_IDENT}(?=\\s|\\(|$)`,
+        'gi'
+      );
+      let sawNonConcurrentCreate = false;
+      for (const match of stmtNoStrings.matchAll(nonConcurrentCreateRe)) {
+        sawNonConcurrentCreate = true;
+        const targetSchema = match[1] ? normalizeIdent(match[1]) : 'public';
+        const targetTable = match[2] ? normalizeIdent(match[2]) : null;
+        if (targetTable === null || !createdTables.has(`${targetSchema}.${targetTable}`)) {
           violations.push(`statement ${i}: non-concurrent CREATE INDEX`);
         }
       }
-      if (/\bDROP\s+INDEX\b(?!\s+CONCURRENTLY)/i.test(stmt)) {
+      if (
+        !sawNonConcurrentCreate &&
+        /\bCREATE\s+(?:UNIQUE\s+)?INDEX\b(?!\s+CONCURRENTLY)/i.test(stmtNoStrings)
+      ) {
+        violations.push(`statement ${i}: non-concurrent CREATE INDEX`);
+      }
+      if (/\bDROP\s+INDEX\b(?!\s+CONCURRENTLY)/i.test(stmtNoStrings)) {
         violations.push(`statement ${i}: non-concurrent DROP INDEX`);
       }
     }
 
     if (options.allowLegacyBlock && /^DO\s+\$\$/i.test(stmt)) continue;
 
-    if (/\bDROP\s+INDEX\s+CONCURRENTLY\b/i.test(stmt) && inTransaction) {
+    if (/\bDROP\s+INDEX\s+CONCURRENTLY\b/i.test(stmtNoStrings) && inTransaction) {
       violations.push(`statement ${i}: DROP INDEX CONCURRENTLY runs inside an open transaction`);
     }
-    if (!/\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\b/i.test(stmt)) continue;
+    if (!/\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\b/i.test(stmtNoStrings)) continue;
 
     // A single breakpoint chunk with multiple statements (e.g. DROP + CREATE)
     // runs in an implicit transaction in PostgreSQL and fails CONCURRENTLY.
-    // Strip single-quoted SQL string literals before scanning for semicolons.
-    const semicolons = stmt
-      .replace(/'(?:''|[^'])*'/g, "''")
-      .replace(/;+\s*$/, '')
-      .includes(';');
+    const semicolons = stmtNoStrings.replace(/;+\s*$/, '').includes(';');
     if (semicolons) {
       violations.push(`statement ${i}: multiple statements share one breakpoint chunk`);
     }
@@ -368,7 +393,7 @@ describe('concurrent index migrations', () => {
     ].join('\n--> statement-breakpoint\n');
     expect(findConcurrentMigrationViolations(schemaQualified)).toEqual([]);
 
-    // Documented mixed migration with guarded pre-COMMIT DO block passes
+    // Documented mixed migration with guarded pre-COMMIT DO block for a new table passes
     const mixedMigration = [
       'DO $$ BEGIN CREATE TABLE IF NOT EXISTS "fresh" ("id" text); CREATE INDEX IF NOT EXISTS "idx_fresh" ON "fresh" ("id"); END $$;',
       'COMMIT;',
@@ -381,6 +406,33 @@ describe('concurrent index migrations', () => {
       'BEGIN;',
     ].join('\n--> statement-breakpoint\n');
     expect(findConcurrentMigrationViolations(mixedMigration)).toEqual([]);
+
+    // Pre-COMMIT DO block targeting an existing table must still fail
+    const doExistingTable = [
+      'DO $$ BEGIN CREATE INDEX "idx_old" ON "existing_table" ("id"); END $$;',
+      'COMMIT;',
+      'SET statement_timeout = 0;',
+      'SET lock_timeout = 0;',
+      'DROP INDEX CONCURRENTLY IF EXISTS "idx_a";',
+      'CREATE INDEX CONCURRENTLY "idx_a" ON "t" ("c");',
+      'RESET lock_timeout;',
+      'RESET statement_timeout;',
+      'BEGIN;',
+    ].join('\n--> statement-breakpoint\n');
+    expect(findConcurrentMigrationViolations(doExistingTable).length).toBeGreaterThan(0);
+
+    // SET LOCAL is ignored outside a transaction and must fail
+    const setLocalTimeouts = [
+      'COMMIT;',
+      'SET LOCAL statement_timeout = 0;',
+      'SET LOCAL lock_timeout = 0;',
+      'DROP INDEX CONCURRENTLY IF EXISTS "idx_a";',
+      'CREATE INDEX CONCURRENTLY "idx_a" ON "t" ("c");',
+      'RESET lock_timeout;',
+      'RESET statement_timeout;',
+      'BEGIN;',
+    ].join('\n--> statement-breakpoint\n');
+    expect(findConcurrentMigrationViolations(setLocalTimeouts).length).toBeGreaterThan(0);
   });
 
   it('builds normalizedEmailSql only from immutable built-ins with no bound parameters', () => {

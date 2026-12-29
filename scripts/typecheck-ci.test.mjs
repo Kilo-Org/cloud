@@ -4072,6 +4072,9 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
       'apps/extension/**',
       '.github/actions/ci-tools/**',
       '.github/workflows/extension-ci.yml',
+      'scripts/ci/pnpm-seed-probe.mjs',
+      'scripts/ci/pnpm-seed-key.mjs',
+      'scripts/ci/publish-pnpm-seed.mjs',
       'packages/app-shared/**',
       'packages/cloud-agent-sdk/package.json',
       'packages/cloud-agent-sdk/tsconfig.json',
@@ -4093,6 +4096,9 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
   for (const path of [
     '.github/actions/ci-tools/action.yml',
     'apps/extension/src/shared/auth.ts',
+    'scripts/ci/pnpm-seed-probe.mjs',
+    'scripts/ci/pnpm-seed-key.mjs',
+    'scripts/ci/publish-pnpm-seed.mjs',
     'packages/app-shared/src/model-variants.ts',
     'packages/cloud-agent-sdk/package.json',
     'packages/cloud-agent-sdk/tsconfig.json',
@@ -4175,7 +4181,11 @@ test('the extension verify filter covers the tRPC closure and ignores web UI edi
     '.github/actions/trpc-declarations/action.yml',
     'scripts/trpc-declaration-key.mjs',
     'scripts/build-key-inputs.mjs',
+    'scripts/validate.mjs',
     'scripts/ci/trpc-program-probe.mjs',
+    'scripts/ci/pnpm-seed-probe.mjs',
+    'scripts/ci/pnpm-seed-key.mjs',
+    'scripts/ci/publish-pnpm-seed.mjs',
     '.github/workflows/extension-ci.yml',
   ]) {
     assert.equal(matches('extension', path), true, `extension closure input: ${path}`);

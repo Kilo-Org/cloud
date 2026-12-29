@@ -13,9 +13,12 @@ name: Kilo MCP catalog
 #   PR (no pull_request path filter). The single PR job detects catalog and
 #   tooling changes itself after a warm checkout and exits in seconds with no
 #   install or dump when nothing catalog-relevant changed, so an unrelated PR
-#   gets a fast, green check instead of "Expected". The heavy wiring/runtime
-#   tests run only when catalog tooling changed; router and schema changes run
-#   only the dump, the skill regeneration and the drift check.
+#   gets a fast, green check instead of "Expected". `Check catalog workflow
+#   wiring` runs on every catalog-relevant PR (`catalog == 'true'`) because it
+#   carries the closure guard for the narrowed detection pattern; the publisher
+#   boundary and runtime tests stay gated on `tooling == 'true'`. Router and
+#   schema changes run the wiring guard, the dump, the skill regeneration and
+#   the drift check.
 # - Merge job: gated to main pushes only, so PRs structurally cannot reach it
 #   (requirement 10). The workflow triggers on every main push — the merge job
 #   is required on main and must always report — and its own change-detection

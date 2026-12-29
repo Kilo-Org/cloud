@@ -1803,10 +1803,15 @@ for (const [name, defect] of [
     'the tooling pattern uses broader wildcards than catalog',
     workflow => {
       const step = workflow.jobs[prJobName].steps.find(item => item.id === 'catalog_changes');
-      step.run = step.run.replace(
+      const grepMatches = [...(step.run ?? '').matchAll(/grep -E '([^']+)'/g)];
+      assert.equal(grepMatches.length, 2, 'PR detection has catalog and tooling patterns');
+      const tooling = grepMatches[1][0];
+      const widened = tooling.replace(
         '^scripts/kilo-mcp-catalog\\.test\\.mjs$',
         '^scripts/kilo-mcp-catalog.*\\.mjs$'
       );
+      assert.notEqual(widened, tooling, 'the tooling pattern holds the exact test script');
+      step.run = step.run.replace(tooling, widened);
     },
   ],
   [
@@ -2468,6 +2473,30 @@ test('PR change detection trusts HEAD^1 only when HEAD^2 is the PR head', () => 
       git('merge', '-q', '--no-ff', '-m', 'merge', 'feature');
     },
     { prHeadRef: 'feature' }
+  );
+  assert.deepEqual(result, { catalog: 'true', tooling: 'false' });
+});
+
+test('PR change detection falls back to BASE_SHA when HEAD^2 is not the PR head', () => {
+  const result = detectPrCatalog(
+    ({ repo, git, base }) => {
+      git('checkout', '-q', '-b', 'pr-head');
+      mkdirSync(join(repo, 'apps/web/src/routers'), { recursive: true });
+      writeFileSync(join(repo, 'apps/web/src/routers/user-router.ts'), 'export {};\n');
+      git('add', '-A');
+      git('commit', '-q', '-m', 'router');
+      git('checkout', '-q', '-b', 'mainline');
+      writeFileSync(join(repo, 'docs/note.md'), 'mainline\n');
+      git('add', '-A');
+      git('commit', '-q', '-m', 'mainline');
+      git('checkout', '-q', '-b', 'side', base);
+      writeFileSync(join(repo, 'docs/side.md'), 'side\n');
+      git('add', '-A');
+      git('commit', '-q', '-m', 'side');
+      git('checkout', '-q', 'mainline');
+      git('merge', '-q', '--no-ff', '-m', 'merge', 'side');
+    },
+    { prHeadRef: 'pr-head' }
   );
   assert.deepEqual(result, { catalog: 'true', tooling: 'false' });
 });

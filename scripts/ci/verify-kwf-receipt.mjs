@@ -186,6 +186,7 @@ async function fetchAllPrFiles(repoBase, prNumberText, expectedCount, token, fet
   const fileEntries = collected.map(entry => ({
     filename: entry.filename,
     status: typeof entry.status === 'string' ? entry.status : null,
+    patch: typeof entry.patch === 'string' ? entry.patch : null,
   }));
   return { ok: true, changedFiles, fileEntries };
 }
@@ -194,7 +195,9 @@ function hasOnlyCloudAgentNextEnvStatusTest(affected) {
   const raw = affected?.test_only_files;
   let files;
   if (Array.isArray(raw)) {
-    files = raw;
+    files = raw.filter(
+      file => typeof file === 'string' && file.startsWith(`${CLOUD_AGENT_NEXT_TEST_ONLY_DIR}/`)
+    );
   } else if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
     files = raw[CLOUD_AGENT_NEXT_TEST_ONLY_DIR];
   } else {
@@ -210,7 +213,10 @@ function canSkipCloudAgentNextTestOnly(affected, changedFiles, fileEntries) {
   if (changedFiles.length === 0) return false;
   if (!changedFiles.every(file => file.startsWith('apps/web/src/'))) return false;
   for (const entry of fileEntries) {
-    if (entry.status === 'removed') continue;
+    if (entry.status === 'removed') return false;
+    if (CLOUD_AGENT_NEXT_SHARED_MARKERS.some(marker => (entry.patch ?? '').includes(marker))) {
+      return false;
+    }
     let content;
     try {
       content = readFileSync(join(process.cwd(), entry.filename), 'utf8');

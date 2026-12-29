@@ -470,6 +470,81 @@ test('reuses real apps/web receipts only when the cloud-agent-next test-only sca
   );
   assert.equal(outMapShape.reused, true);
 
+  // Flat test_only_files merged across workspaces still narrows cloud-agent-next
+  // while the other test-only workspace remains independently required.
+  const mixedAffected = {
+    ...affectedA,
+    test_only_dirs: ['services/cloud-agent-next', 'services/latency-ingest'],
+    test_only_files: [
+      'services/latency-ingest/src/index.test.ts',
+      'services/cloud-agent-next/src/shared/environment-build-status.test.ts',
+    ],
+  };
+  const outMixed = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({
+      detectAffected: () => mixedAffected,
+      fetchOverrides: {
+        filesPages: [[{ filename: nonImporting, status: 'modified' }]],
+        commits: [
+          makeCommit(
+            HEAD_SHA,
+            `fix(web): component\n\n${trailer([
+              ...WEB_SCOPES,
+              'services/latency-ingest/package.json#test',
+            ])}\n`
+          ),
+        ],
+      },
+    })
+  );
+  assert.equal(outMixed.reused, true);
+  const outMixedMissingOther = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({
+      detectAffected: () => mixedAffected,
+      fetchOverrides: {
+        filesPages: [[{ filename: nonImporting, status: 'modified' }]],
+        commits: [makeCommit(HEAD_SHA, `fix(web): component\n\n${trailer(WEB_SCOPES)}\n`)],
+      },
+    })
+  );
+  assert.equal(outMixedMissingOther.reason, 'missing-required-scope');
+
+  const outRemoved = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({
+      detectAffected: () => affectedA,
+      fetchOverrides: {
+        filesPages: [[{ filename: nonImporting, status: 'removed' }]],
+        commits: [makeCommit(HEAD_SHA, `fix(web): remove component\n\n${trailer(WEB_SCOPES)}\n`)],
+      },
+    })
+  );
+  assert.equal(outRemoved.reused, false);
+  assert.equal(outRemoved.reason, 'missing-required-scope');
+
+  const outRemovingImportPatch = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({
+      detectAffected: () => affectedA,
+      fetchOverrides: {
+        filesPages: [
+          [
+            {
+              filename: nonImporting,
+              status: 'modified',
+              patch: "@@ -1 +0,0 @@\n-import type { X } from '@cloud-agent-shared';\n",
+            },
+          ],
+        ],
+        commits: [makeCommit(HEAD_SHA, `fix(web): component\n\n${trailer(WEB_SCOPES)}\n`)],
+      },
+    })
+  );
+  assert.equal(outRemovingImportPatch.reused, false);
+  assert.equal(outRemovingImportPatch.reason, 'missing-required-scope');
+
   const importing = 'apps/web/src/components/cloud-agent-next/sandbox-descriptor.ts';
   const affectedB = computeAffected([importing]);
   assert.deepEqual(affectedB.test_only_dirs, ['services/cloud-agent-next']);

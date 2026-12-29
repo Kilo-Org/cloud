@@ -123,6 +123,8 @@ jobs:
           DEPLOY_GATE_GIT: ${{ steps.reader_tools.outputs.git }}
           DEPLOY_GATE_NODE: ${{ steps.reader_tools.outputs.node }}
         with:
+          admission: ${{ needs.check-changes.outputs.admission }}
+          bound-sha: ${{ needs.check-changes.outputs.target_sha }}
           mode: ${{ vars.CI_DEPLOY_GATE }}
           sha: ${{ needs.check-changes.outputs.target_sha }}
 
@@ -186,6 +188,8 @@ jobs:
         uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
         env: *reader-tools
         with:
+          admission: ${{ needs.check-changes.outputs.admission }}
+          bound-sha: ${{ needs.check-changes.outputs.target_sha }}
           mode: ${{ vars.CI_DEPLOY_GATE }}
           sha: ${{ needs.check-changes.outputs.target_sha }}
 
@@ -264,6 +268,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/reconcile-env-vars.yml
     with:
+      admission: ${{ needs.check-changes.outputs.admission }}
       mode: apply
       engine_ref: ${{ needs.check-changes.outputs.target_sha }}
       manifest_path: config/env
@@ -296,6 +301,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/stage-vercel-deployment.yml
     with:
+      admission: ${{ needs.check-changes.outputs.admission }}
       target_environment: production
       vercel_project: app
       vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
@@ -318,6 +324,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/stage-vercel-deployment.yml
     with:
+      admission: ${{ needs.check-changes.outputs.admission }}
       target_environment: production
       vercel_project: ai-gateway
       vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
@@ -325,7 +332,16 @@ jobs:
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
 
   promote-app:
-    needs: [stage-app, db-gate, firewall-gate, stage-ai-gateway, promote-ai-gateway, vercel-cli]
+    needs:
+      [
+        check-changes,
+        stage-app,
+        db-gate,
+        firewall-gate,
+        stage-ai-gateway,
+        promote-ai-gateway,
+        vercel-cli,
+      ]
     # Guard: privileged workflow — only the canonical repo may run it.
     if: >-
       ${{
@@ -347,14 +363,16 @@ jobs:
       id-token: write
     uses: ./.github/workflows/promote-vercel-deployment.yml
     with:
+      admission: ${{ needs.check-changes.outputs.admission }}
       deployment_url: ${{ needs.stage-app.outputs.deployment_url }}
-      source_sha: ${{ needs.stage-app.outputs.source_sha }}
+      source_sha: ${{ needs.check-changes.outputs.target_sha }}
+      staged_sha: ${{ needs.stage-app.outputs.source_sha }}
       axiom_annotation_dataset: kilocode-app
       vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
       vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
 
   promote-ai-gateway:
-    needs: [stage-ai-gateway, db-gate, firewall-gate, vercel-cli]
+    needs: [check-changes, stage-ai-gateway, db-gate, firewall-gate, vercel-cli]
     # Guard: privileged workflow — only the canonical repo may run it.
     # Names `!cancelled()` and every direct dependency explicitly so a skipped
     # `sync-vercel-env` or failed advisory `decide-apps` upstream of
@@ -376,8 +394,10 @@ jobs:
       id-token: write
     uses: ./.github/workflows/promote-vercel-deployment.yml
     with:
+      admission: ${{ needs.check-changes.outputs.admission }}
       deployment_url: ${{ needs.stage-ai-gateway.outputs.deployment_url }}
-      source_sha: ${{ needs.stage-ai-gateway.outputs.source_sha }}
+      source_sha: ${{ needs.check-changes.outputs.target_sha }}
+      staged_sha: ${{ needs.stage-ai-gateway.outputs.source_sha }}
       # The gateway has no dedicated Axiom dataset. Its logs reach Axiom through
       # the Axiom Vercel integration's drain, which feeds the shared `vercel`
       # dataset, so annotate promotes there.
@@ -456,6 +476,8 @@ jobs:
         uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
         env: *reader-tools
         with:
+          admission: ${{ needs.check-changes.outputs.admission }}
+          bound-sha: ${{ needs.check-changes.outputs.target_sha }}
           mode: ${{ vars.CI_DEPLOY_GATE }}
           sha: ${{ needs.check-changes.outputs.target_sha }}
 
@@ -503,6 +525,8 @@ jobs:
         uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
         env: *reader-tools
         with:
+          admission: ${{ needs.check-changes.outputs.admission }}
+          bound-sha: ${{ needs.check-changes.outputs.target_sha }}
           mode: ${{ vars.CI_DEPLOY_GATE }}
           sha: ${{ needs.check-changes.outputs.target_sha }}
 
@@ -535,6 +559,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/deploy-github-egress.yml
     with:
+      admission: ${{ needs.check-changes.outputs.admission }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
 
   # The Worker deploy consumes the detected matrix and the SHAs, so it opens as
@@ -564,6 +589,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/deploy-workers.yml
     with:
+      admission: ${{ needs.check-changes.outputs.admission }}
       worker_matrix: ${{ needs.detect-workers.outputs.matrix }}
       deploy_cloud_agent_after_session_ingest: ${{ needs.detect-workers.outputs.deploy-cloud-agent-after-session-ingest }}
       deploy_cloud_agent_after_session_sync: ${{ needs.detect-workers.outputs.deploy-cloud-agent-after-session-sync }}
@@ -591,6 +617,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/kilo-mcp-release.yml
     with:
+      admission: ${{ needs.check-changes.outputs.admission }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
   record-deployment:
     needs:
@@ -665,6 +692,8 @@ jobs:
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
         uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
         with:
+          admission: ${{ needs.check-changes.outputs.admission }}
+          bound-sha: ${{ needs.check-changes.outputs.target_sha }}
           checkout-path: .deploy-gate-trusted
           mode: ${{ vars.CI_DEPLOY_GATE }}
           sha: ${{ needs.check-changes.outputs.target_sha }}
@@ -694,6 +723,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/byoc-proxy-release.yml
     with:
+      admission: ${{ needs.check-changes.outputs.admission }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
     secrets:
       PROXY_TARGETS: ${{ secrets.PROXY_TARGETS }}

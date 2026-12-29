@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, jest, test } from '@jest/globals';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import type {
   ExternalSideEffectOutboxRow,
   WebhookTriggerErasureOutboxPayload,
@@ -82,11 +84,16 @@ function makeRow(index: number, rowData: unknown = markerData): ExternalSideEffe
   } as ExternalSideEffectOutboxRow;
 }
 
+const capturedWheres: unknown[] = [];
+
 function buildQuery(rows: unknown[]) {
   const result = Promise.resolve(rows);
   const builder = {
     from: () => builder,
-    where: () => builder,
+    where: (condition: unknown) => {
+      capturedWheres.push(condition);
+      return builder;
+    },
     orderBy: () => builder,
     limit: () => builder,
     for: () => builder,
@@ -97,6 +104,7 @@ function buildQuery(rows: unknown[]) {
 
 function mockSelectSequence(...results: unknown[][]) {
   const queue = [...results];
+  capturedWheres.length = 0;
   mockDb.db.select.mockImplementation(() => buildQuery(queue.shift() ?? []));
 }
 
@@ -428,6 +436,23 @@ describe('dispatchQueuedWebhookTriggerErasures', () => {
       delivered: 1,
     });
 
+    const dialect = new PgDialect();
+    const creatorDetachQuery = capturedWheres
+      .map(condition => dialect.sqlToQuery(condition as SQL))
+      .find(query => query.sql.includes('created_at'));
+    expect(creatorDetachQuery).toBeDefined();
+    expect(creatorDetachQuery!.sql).toContain('"created_at" <= $');
+    expect(creatorDetachQuery!.sql).toContain('::timestamptz');
+    expect(creatorDetachQuery!.sql).toContain('"organization_id" =');
+    expect(creatorDetachQuery!.sql).toContain('"target_type" in');
+    expect(creatorDetachQuery!.params).toEqual(
+      expect.arrayContaining([
+        'synthetic-organization-1',
+        'cloud_agent',
+        'cloud_agent_chat',
+        '2026-01-01T00:00:00.000Z',
+      ])
+    );
     expect(getExecutionUserIds).toHaveBeenCalledWith(
       'synthetic-organization-1',
       ['organization-trigger-1'],
@@ -514,6 +539,104 @@ describe('dispatchQueuedWebhookTriggerErasures', () => {
     );
   });
 
+  test('skips organization triggers that execute as another user or have no execution identity', async () => {
+    const detachData: WebhookTriggerErasureOutboxPayload = {
+      userId: 'synthetic-user-1',
+      personalTriggerIds: [],
+      organizationTriggers: [],
+      organizationCreatorDetach: {
+        organizationIds: ['synthetic-organization-1'],
+        createdBefore: '2026-01-01T00:00:00.000Z',
+      },
+    };
+    claim.mockResolvedValueOnce([makeRow(1, detachData)]);
+    mockSelectSequence(
+      [
+        { id: 'matching-row', triggerId: 'matching-trigger' },
+        { id: 'other-row', triggerId: 'other-trigger' },
+        { id: 'null-row', triggerId: 'null-trigger' },
+      ],
+      [{ id: 'matching-row' }, { id: 'other-row' }, { id: 'null-row' }]
+    );
+    getExecutionUserIds.mockResolvedValueOnce({
+      supported: true,
+      executionUserIds: new Map<string, string | null>([
+        ['matching-trigger', 'synthetic-user-1'],
+        ['other-trigger', 'another-user'],
+        ['null-trigger', null],
+      ]),
+    });
+
+    await expect(dispatchQueuedWebhookTriggerErasures({ limit: 1 })).resolves.toMatchObject({
+      delivered: 1,
+    });
+
+    expect(getExecutionUserIds).toHaveBeenCalledWith(
+      'synthetic-organization-1',
+      ['matching-trigger', 'other-trigger', 'null-trigger'],
+      { budgetMs: expect.any(Number) }
+    );
+    expect(updateWorker).toHaveBeenCalledTimes(1);
+    expect(updateWorker).toHaveBeenCalledWith(
+      undefined,
+      'synthetic-organization-1',
+      'matching-trigger',
+      { clearExecutionUserId: 'synthetic-user-1' },
+      { budgetMs: expect.any(Number) }
+    );
+  });
+
+  test('falls back to per-trigger reads when batch execution identities are unsupported', async () => {
+    const detachData: WebhookTriggerErasureOutboxPayload = {
+      userId: 'synthetic-user-1',
+      personalTriggerIds: [],
+      organizationTriggers: [],
+      organizationCreatorDetach: {
+        organizationIds: ['synthetic-organization-1'],
+        createdBefore: '2026-01-01T00:00:00.000Z',
+      },
+    };
+    claim.mockResolvedValueOnce([makeRow(1, detachData)]);
+    mockSelectSequence(
+      [
+        { id: 'matching-row', triggerId: 'matching-trigger' },
+        { id: 'other-row', triggerId: 'other-trigger' },
+        { id: 'missing-row', triggerId: 'missing-trigger' },
+      ],
+      [{ id: 'matching-row' }, { id: 'other-row' }, { id: 'missing-row' }]
+    );
+    getExecutionUserIds.mockResolvedValueOnce({ supported: false });
+    getWorker.mockImplementation(async (_userId, _organizationId, triggerId) => {
+      if (triggerId === 'matching-trigger') {
+        return { found: true, config: { executionUserId: 'synthetic-user-1' } } as never;
+      }
+      if (triggerId === 'other-trigger') {
+        return { found: true, config: { executionUserId: 'another-user' } } as never;
+      }
+      return { found: false } as never;
+    });
+
+    await expect(dispatchQueuedWebhookTriggerErasures({ limit: 1 })).resolves.toMatchObject({
+      delivered: 1,
+    });
+
+    expect(getWorker).toHaveBeenCalledTimes(3);
+    expect(getWorker).toHaveBeenCalledWith(
+      undefined,
+      'synthetic-organization-1',
+      'matching-trigger',
+      { budgetMs: expect.any(Number) }
+    );
+    expect(updateWorker).toHaveBeenCalledTimes(1);
+    expect(updateWorker).toHaveBeenCalledWith(
+      undefined,
+      'synthetic-organization-1',
+      'matching-trigger',
+      { clearExecutionUserId: 'synthetic-user-1' },
+      { budgetMs: expect.any(Number) }
+    );
+  });
+
   test('retries creator cleanup without clearing triggers when a per-trigger read returns an error', async () => {
     const detachData: WebhookTriggerErasureOutboxPayload = {
       userId: 'synthetic-user-1',
@@ -558,6 +681,39 @@ describe('dispatchQueuedWebhookTriggerErasures', () => {
       claimedAt: makeRow(1).claimed_at!,
       error: 'webhook_trigger_erasure_failed',
     });
+  });
+
+  test('retries creator cleanup when a per-trigger fallback read fails', async () => {
+    const detachData: WebhookTriggerErasureOutboxPayload = {
+      userId: 'synthetic-user-1',
+      personalTriggerIds: [],
+      organizationTriggers: [],
+      organizationCreatorDetach: {
+        organizationIds: ['synthetic-organization-1'],
+        createdBefore: '2026-01-01T00:00:00.000Z',
+      },
+    };
+    claim.mockResolvedValueOnce([makeRow(1, detachData)]);
+    mockSelectSequence([{ id: 'matching-row', triggerId: 'matching-trigger' }]);
+    getExecutionUserIds.mockResolvedValueOnce({ supported: false });
+    getWorker.mockResolvedValueOnce({ found: 'error', error: 'worker unavailable' } as never);
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(dispatchQueuedWebhookTriggerErasures({ limit: 1 })).resolves.toMatchObject({
+        delivered: 0,
+        retried: 1,
+      });
+    } finally {
+      warn.mockRestore();
+    }
+
+    expect(markRetry).toHaveBeenCalledWith(expect.anything(), {
+      id: makeRow(1).id,
+      claimedAt: makeRow(1).claimed_at!,
+      error: 'webhook_trigger_erasure_failed',
+    });
+    expect(updateWorker).not.toHaveBeenCalled();
+    expect(deleteMarker).not.toHaveBeenCalled();
   });
 
   test('releases the claim when a merge changes the stored marker data while it runs', async () => {
@@ -624,6 +780,94 @@ describe('dispatchQueuedWebhookTriggerErasures', () => {
       error: 'webhook_trigger_erasure_malformed',
     });
     expect(deleteWorker).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    [
+      'non-string personal trigger row id',
+      {
+        userId: 'synthetic-user-1',
+        personalTriggerIds: ['personal-trigger-1'],
+        personalTriggerRowIds: { 'personal-trigger-1': 42 },
+        organizationTriggers: [],
+      },
+    ],
+    [
+      'non-string organization trigger row id',
+      {
+        userId: 'synthetic-user-1',
+        personalTriggerIds: [],
+        organizationTriggers: [
+          {
+            triggerId: 'organization-trigger-1',
+            organizationId: 'synthetic-organization-1',
+            rowId: 42,
+          },
+        ],
+      },
+    ],
+    [
+      'non-string cleared profile id',
+      {
+        userId: 'synthetic-user-1',
+        personalTriggerIds: [],
+        organizationTriggers: [
+          {
+            triggerId: 'organization-trigger-1',
+            organizationId: 'synthetic-organization-1',
+            clearedProfileId: 42,
+          },
+        ],
+      },
+    ],
+    [
+      'non-boolean delete trigger flag',
+      {
+        userId: 'synthetic-user-1',
+        personalTriggerIds: [],
+        organizationTriggers: [
+          {
+            triggerId: 'organization-trigger-1',
+            organizationId: 'synthetic-organization-1',
+            deleteTrigger: 'yes',
+          },
+        ],
+      },
+    ],
+    [
+      'malformed organization creator detach',
+      {
+        userId: 'synthetic-user-1',
+        personalTriggerIds: [],
+        organizationTriggers: [],
+        organizationCreatorDetach: {
+          organizationIds: ['synthetic-organization-1'],
+          createdBefore: 42,
+        },
+      },
+    ],
+  ])('marks a marker with a %s failed without calling the worker', async (_label, payload) => {
+    const row = makeRow(1, payload);
+    claim.mockResolvedValueOnce([row]);
+    markFailed.mockResolvedValueOnce(row);
+
+    await expect(dispatchQueuedWebhookTriggerErasures({ limit: 1 })).resolves.toEqual({
+      reclaimed: 0,
+      claimed: 1,
+      delivered: 0,
+      retried: 0,
+      failed: 1,
+    });
+
+    expect(markFailed).toHaveBeenCalledWith(expect.anything(), {
+      id: row.id,
+      claimedAt: row.claimed_at!,
+      error: 'webhook_trigger_erasure_malformed',
+    });
+    expect(deleteWorker).not.toHaveBeenCalled();
+    expect(getExecutionUserIds).not.toHaveBeenCalled();
+    expect(getWorker).not.toHaveBeenCalled();
+    expect(updateWorker).not.toHaveBeenCalled();
   });
 
   test('re-arms terminal failed markers before claiming work', async () => {

@@ -18,6 +18,10 @@ import {
 import { eq } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { cancelAndRefundKiloPassForUser } from '@/lib/kilo-pass/cancel-and-refund';
+import {
+  getCachedDuplicateGroupSummaries,
+  invalidateAccountDeduplicationCache,
+} from '@/lib/admin/account-deduplication';
 import { getKiloPassStateForUser } from '@kilocode/web-shared/lib/kilo-pass/state';
 import { createDeletionInProgressBlockedReason } from '@kilocode/db/user-soft-delete';
 
@@ -212,6 +216,10 @@ describe('cancelAndRefundKiloPassForUser', () => {
       resumes_at: null,
     });
 
+    invalidateAccountDeduplicationCache();
+    const primedLoader = jest.fn(async () => ({ kind: 'groups' as const, groups: [] }));
+    await getCachedDuplicateGroupSummaries(primedLoader);
+    const refreshLoader = jest.fn(async () => ({ kind: 'groups' as const, groups: [] }));
     const result = await cancelAndRefundKiloPassForUser({
       db,
       stripe: stripeMock as unknown as Parameters<
@@ -225,6 +233,9 @@ describe('cancelAndRefundKiloPassForUser', () => {
     expect(result).toEqual(
       expect.objectContaining({ status: 'cancelled_and_refunded', refundedAmountCents: 1900 })
     );
+    await getCachedDuplicateGroupSummaries(refreshLoader);
+    expect(refreshLoader).toHaveBeenCalledTimes(1);
+    invalidateAccountDeduplicationCache();
     expect(stripeMock.subscriptions.cancel).toHaveBeenCalledWith(stripeSubscriptionId);
     expect(stripeMock.invoices.list).toHaveBeenCalledWith({
       subscription: stripeSubscriptionId,

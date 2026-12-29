@@ -336,6 +336,7 @@ export function parsePolicySources(sources: Record<string, string>): Record<stri
       resolveCloudflareCatalogReferences(document, {
         permissionGroups: CLOUDFLARE_DEPLOY_PERMISSION_GROUPS,
         productionZones: CLOUDFLARE_PRODUCTION_ZONES,
+        reservedScriptTags: CLOUDFLARE_DEPLOY_PINS.reservedScriptTags,
       });
       documents[file] = document;
     } catch (error) {

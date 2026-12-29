@@ -454,6 +454,18 @@
         "loadFailed": "Dan is-setting ma setax jitgħabba.",
         "personalDescriptionEnabled": "It-talbiet li ċ-ċwievet BYOK tiegħek, il-konnessjoni ChatGPT jew il-link Claude ma jistgħux jaqdu (rata limitata, kwota eżawrita, jew qed ifallu) jkomplu fuq il-fornituri proprji ta' Kilo u jiġu ċċarġjati fuq il-Krediti Kilo tiegħek.",
         "personalDescriptionDisabled": "It-talbiet li ċ-ċwievet BYOK tiegħek, il-konnessjoni ChatGPT jew il-link Claude ma jistgħux jaqdu (rata limitata, kwota eżawrita, jew qed ifallu) ifallu b'żball minflok. Il-Krediti Kilo tiegħek qatt ma jintużaw għalihom."
+      },
+      "catalogMode": {
+        "title": "Uża l-IDs tal-mudelli tal-katalgu ta' Kilo",
+        "enableTitle": "Tuża l-IDs tal-mudelli tal-katalgu ta' Kilo għall-kċavetta {{provider}}?",
+        "enableMessage": "Il-kċavetta se sservi mudelli tal-katalgu ta' Kilo bħal moonshotai/kimi-k2.6, u l-IDs tal-mudelli li jibdew b'{{prefix}} ma jibqgħux jaħdmu magħha. Il-mudelli mingħajr ID tal-katalgu m'għadhomx disponibbli permezz ta' din il-kċavetta.",
+        "enableConfirm": "Uża l-IDs tal-mudelli tal-katalgu",
+        "disableTitle": "Tuża l-IDs tal-mudelli tal-fornitur għall-kċavetta {{provider}}?",
+        "disableMessage": "Il-kċavetta ma tibqax isservi mudelli tal-katalgu ta' Kilo u minflok isservi l-IDs tal-mudelli li jibdew b'{{prefix}}.",
+        "disableOrgMessage": "Il-kċavetta ma tibqax isservi mudelli tal-katalgu ta' Kilo u minflok isservi l-IDs tal-mudelli li jibdew b'{{prefix}}. Ir-restrizzjonijiet fuq il-mudelli u l-fornituri tal-organizzazzjoni m'għadhomx japplikaw għat-talbiet permezz ta' din il-kċavetta.",
+        "disableConfirm": "Uża l-IDs tal-mudelli tal-fornitur",
+        "enabled": "Il-kċavetta issa sservi IDs tal-mudelli tal-katalgu ta' Kilo",
+        "disabled": "Il-kċavetta issa sservi IDs tal-mudelli tal-fornitur"
       }
     },
     "dataExport": {

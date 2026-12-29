@@ -8,7 +8,7 @@
     "predev": "CI=1 wrangler d1 migrations apply auto-routing-benchmark --local",
     "dev": "node --import tsx ../../dev/local/auth/worker.ts",
     "types": "wrangler types --include-runtime=false --strict-vars=false",
-    "typecheck": "tsgo --noEmit && tsgo --noEmit -p scripts/tsconfig.json",
+    "typecheck": "tsrs --noEmit && tsrs --noEmit -p scripts/tsconfig.json",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/auto-routing-benchmark/src",
     "db:generate": "drizzle-kit generate",
     "scoreboard": "tsx scripts/scoreboard.ts",
@@ -39,7 +39,7 @@
   "devDependencies": {
     "@cloudflare/workers-types": "catalog:",
     "@types/node": "catalog:",
-    "@typescript/native-preview": "catalog:",
+    "tsrs": "catalog:",
     "drizzle-kit": "catalog:",
     "jsonc-parser": "3.3.1",
     "miniflare": "5.20260918.0-alpha",

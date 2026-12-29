@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "node --import tsx ../../dev/local/auth/worker.ts",
     "test": "vitest run",
-    "typecheck": "tsgo --noEmit",
+    "typecheck": "tsrs --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/uts-feed/src services/uts-feed/test"
   },
   "dependencies": {
@@ -19,7 +19,7 @@
     "@cloudflare/vitest-plugin": "catalog:",
     "@cloudflare/workers-types": "catalog:",
     "@types/node": "catalog:",
-    "@typescript/native-preview": "catalog:",
+    "tsrs": "catalog:",
     "jose": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:vitest5",

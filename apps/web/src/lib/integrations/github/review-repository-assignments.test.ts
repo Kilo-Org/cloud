@@ -90,11 +90,11 @@ function createCountingClient() {
   const client = {
     select: (...args: unknown[]) => {
       counts.select += 1;
-      return (db.select as (...selectArgs: unknown[]) => unknown).apply(db, args);
+      return (db.select as (...selectArgs: unknown[]) => unknown)(...args);
     },
     execute: (...args: unknown[]) => {
       counts.execute += 1;
-      return (db.execute as (...executeArgs: unknown[]) => unknown).apply(db, args);
+      return (db.execute as (...executeArgs: unknown[]) => unknown)(...args);
     },
   } as unknown as typeof db;
   return { client, counts };

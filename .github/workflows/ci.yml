@@ -1065,8 +1065,7 @@ jobs:
           KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
           RUN_TYPECHECK: ${{ steps.plan.outputs.typecheck }}
           RUN_LINT: ${{ steps.plan.outputs.lint }}
-          GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && '14GiB' || 'off' }}
-          TSGO_CHECKERS: ${{ startsWith(runner.name, 'kwf-spot-') && '4' || '8' }}
+          TSRS_CHECKERS: ${{ startsWith(runner.name, 'kwf-spot-') && '4' || '8' }}
         run: |
           set -uo pipefail
           tc_pid=""
@@ -1313,9 +1312,7 @@ jobs:
           # collector work harder before the kernel kills the compiler. The
           # packages groups keep the conservative budget for their concurrent
           # workspace rows.
-          GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && (matrix.group == 'web' || matrix.group == 'storybook') && '17GiB' || startsWith(runner.name, 'kwf-spot-') && '14GiB' || 'off' }}
-          TSGO_CHECKERS: ${{ startsWith(runner.name, 'kwf-spot-') && '4' || '8' }}
-          TSGO_WEB_GOMAXPROCS: ${{ startsWith(runner.name, 'kwf-spot-') && (matrix.group == 'web' || matrix.group == 'storybook') && '12' || '8' }}
+          TSRS_CHECKERS: ${{ startsWith(runner.name, 'kwf-spot-') && '4' || '8' }}
         run: scripts/typecheck-all.sh --group "$GROUP"
 
       - name: Write check cache marker
@@ -1486,7 +1483,6 @@ jobs:
         env:
           KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
           GROUP: ${{ matrix.group }}
-          GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && '10GiB' || 'off' }}
         run: scripts/lint-all.sh --group "$GROUP"
 
       - name: Write check cache marker
@@ -2497,7 +2493,7 @@ jobs:
         uses: ./.github/actions/pnpm-store
 
       # Fast pre-deploy build invariants without duplicating Vercel's Next.js
-      # production bundle (tsgo covers TypeScript and stage-app builds on Vercel).
+      # production bundle (tsrs covers TypeScript and stage-app builds on Vercel).
       - name: Install dependencies
         if: steps.check_cache.outputs.cache-hit != 'true'
         run: pnpm install --frozen-lockfile --filter 'web...' --filter kilocode-monorepo

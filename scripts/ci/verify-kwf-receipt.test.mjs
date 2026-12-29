@@ -524,6 +524,42 @@ test('reuses real apps/web receipts only when the cloud-agent-next test-only sca
   assert.equal(outMissingPatch.reused, false);
   assert.equal(outMissingPatch.reason, 'missing-required-scope');
 
+  const outTraversal = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({
+      detectAffected: () => affectedA,
+      fetchOverrides: {
+        filesPages: [
+          [
+            {
+              filename: 'apps/web/src/../../../etc/passwd',
+              status: 'modified',
+              patch: benignPatch,
+            },
+          ],
+        ],
+        commits: [makeCommit(HEAD_SHA, `fix(web): component\n\n${trailer(WEB_SCOPES)}\n`)],
+      },
+    })
+  );
+  assert.equal(outTraversal.reused, false);
+  assert.equal(outTraversal.reason, 'missing-required-scope');
+
+  for (const status of ['unexpected', null]) {
+    const outBadStatus = await verifyKwfReceipt(
+      baseEnv,
+      makeDeps({
+        detectAffected: () => affectedA,
+        fetchOverrides: {
+          filesPages: [[{ filename: nonImporting, status, patch: benignPatch }]],
+          commits: [makeCommit(HEAD_SHA, `fix(web): component\n\n${trailer(WEB_SCOPES)}\n`)],
+        },
+      })
+    );
+    assert.equal(outBadStatus.reused, false, String(status));
+    assert.equal(outBadStatus.reason, 'missing-required-scope', String(status));
+  }
+
   const outRemoved = await verifyKwfReceipt(
     baseEnv,
     makeDeps({
@@ -693,6 +729,11 @@ test('fails closed on sensitive paths even with a valid GPG-signed receipt and f
     ['services/kiloclaw/src/gateway/env.ts', 'sensitive-path'],
     ['services/kilo-mcp/src/uts/bearer.ts', 'sensitive-path'],
     ['apps/mobile/src/lib/persist/encrypted-kv.ts', 'sensitive-path'],
+    ['packages/web-shared/src/lib/admin/privileged-access.ts', 'sensitive-path'],
+    ['packages/web-shared/src/lib/admin/privileged-inventory.ts', 'sensitive-path'],
+    ['apps/web/src/routers/privileged-inventory.ts', 'sensitive-path'],
+    ['apps/web/src/lib/security-agent/github/permissions.ts', 'sensitive-path'],
+    ['apps/web/src/app/admin/support-access/AdminViewOrganizationButton.tsx', 'sensitive-path'],
     ['services/uts-feed/src/index.ts', 'sensitive-path'],
     ['services/kilo-chat/src/db/conversation-schema.ts', 'sensitive-path'],
     ['services/kilo-chat/src/db/membership-schema.ts', 'sensitive-path'],

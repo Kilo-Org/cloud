@@ -2,7 +2,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { resolve, sep } from 'node:path';
 
 import { FAIL_CLOSED_FILTERS, isSensitivePath } from './sensitive-paths.mjs';
 
@@ -28,6 +28,7 @@ const CLOUD_AGENT_NEXT_TEST_ONLY_DIR = 'services/cloud-agent-next';
 const CLOUD_AGENT_NEXT_ENV_STATUS_TEST =
   'services/cloud-agent-next/src/shared/environment-build-status.test.ts';
 const CLOUD_AGENT_NEXT_SHARED_MARKERS = ['@cloud-agent-shared', 'cloud-agent-next/src/shared'];
+const CLOUD_AGENT_NEXT_ALLOWED_STATUSES = new Set(['added', 'modified', 'renamed', 'changed']);
 
 // Self-contained workspaces whose full PR CI requirements are represented by
 // explicit scope IDs. Any affected workspace (including cross-workspace readers
@@ -208,19 +209,34 @@ function hasOnlyCloudAgentNextEnvStatusTest(affected) {
   );
 }
 
-function canSkipCloudAgentNextTestOnly(affected, changedFiles, fileEntries) {
+function canSkipCloudAgentNextTestOnly(
+  affected,
+  changedFiles,
+  fileEntries,
+  repoRoot = process.cwd()
+) {
   if (!hasOnlyCloudAgentNextEnvStatusTest(affected)) return false;
   if (changedFiles.length === 0) return false;
-  if (!changedFiles.every(file => file.startsWith('apps/web/src/'))) return false;
+  if (
+    !changedFiles.every(
+      file => file.startsWith('apps/web/src/') && !file.includes('..') && !file.startsWith('/')
+    )
+  ) {
+    return false;
+  }
+  const resolvedRoot = resolve(repoRoot);
   for (const entry of fileEntries) {
-    if (entry.status === 'removed') return false;
+    if (!CLOUD_AGENT_NEXT_ALLOWED_STATUSES.has(entry.status)) return false;
+    if (entry.filename.includes('..') || entry.filename.startsWith('/')) return false;
     if (typeof entry.patch !== 'string') return false;
     if (CLOUD_AGENT_NEXT_SHARED_MARKERS.some(marker => entry.patch.includes(marker))) {
       return false;
     }
+    const fullPath = resolve(resolvedRoot, entry.filename);
+    if (!fullPath.startsWith(`${resolvedRoot}${sep}`)) return false;
     let content;
     try {
-      content = readFileSync(join(process.cwd(), entry.filename), 'utf8');
+      content = readFileSync(fullPath, 'utf8');
     } catch {
       return false;
     }

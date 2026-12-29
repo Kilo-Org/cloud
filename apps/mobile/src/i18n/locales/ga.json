@@ -5470,6 +5470,19 @@
         "authSecretRequired": "Cuir isteach an rún comhroinnte.",
         "authSecretTooShort": "Úsáid 16 charachtar ar a laghad."
       }
+    },
+    "environments": {
+      "title": "Timpeallachtaí Cloud Agent",
+      "subtitle": "Bainistigh timpeallachtaí stóir do sheisiúin Cloud Agent.",
+      "new": "Timpeallacht nua",
+      "create": "Cruthaigh timpeallacht",
+      "editA11y": "Cuir {{name}} in eagar",
+      "deleteA11y": "Scrios {{name}}",
+      "emptyTitle": "Níl timpeallachtaí ar bith ann fós",
+      "emptyDescription": "Cruthaigh timpeallacht chun socrú, athróga agus rúin a athúsáid ar fud seisiúin Cloud Agent.",
+      "deleteMessage": "Ní úsáidfidh seisiúin Cloud Agent {{name}} a thuilleadh. Ní féidir é seo a chealú.",
+      "webTitle": "Eagarthóir timpeallachta",
+      "webDescription": "Cruthaigh agus cuir timpeallachtaí in eagar i socruithe Cloud Agent ar an ngréasán."
     }
   },
   "sessionShare": {

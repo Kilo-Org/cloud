@@ -5188,6 +5188,19 @@
         "authSecretRequired": "Paylaşılan gizli anahtarı girin.",
         "authSecretTooShort": "En az 16 karakter kullanın."
       }
+    },
+    "environments": {
+      "title": "Cloud Agent ortamları",
+      "subtitle": "Cloud Agent oturumları için depo ortamlarını yönetin.",
+      "new": "Yeni ortam",
+      "create": "Ortam oluştur",
+      "editA11y": "{{name}} ortamını düzenle",
+      "deleteA11y": "{{name}} ortamını sil",
+      "emptyTitle": "Henüz ortam yok",
+      "emptyDescription": "Cloud Agent oturumlarında kurulum, değişkenler ve gizli bilgileri yeniden kullanmak için bir ortam oluşturun.",
+      "deleteMessage": "Cloud Agent oturumları artık {{name}} ortamını kullanmayacak. Bu işlem geri alınamaz.",
+      "webTitle": "Ortam düzenleyici",
+      "webDescription": "Ortamları web'deki Cloud Agent ayarlarında oluşturun ve düzenleyin."
     }
   },
   "sessionShare": {

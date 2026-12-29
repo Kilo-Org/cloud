@@ -5188,6 +5188,19 @@
         "authSecretRequired": "Хуваалцсан нууцыг оруулна уу.",
         "authSecretTooShort": "Дор хаяж 16 тэмдэгт ашиглана уу."
       }
+    },
+    "environments": {
+      "title": "Cloud Agent-ийн орчнууд",
+      "subtitle": "Cloud Agent сессийн репозиторийн орчныг удирдана.",
+      "new": "Шинэ орчин",
+      "create": "Орчин үүсгэх",
+      "editA11y": "{{name}}-г засах",
+      "deleteA11y": "{{name}}-г устгах",
+      "emptyTitle": "Одоогоор орчин байхгүй",
+      "emptyDescription": "Cloud Agent сессүүд даяар тохиргоо, хувьсагч болон нууцыг дахин ашиглахын тулд орчин үүсгэнэ үү.",
+      "deleteMessage": "Cloud Agent сессүүд {{name}}-г цаашид ашиглахгүй. Үүнийг буцаах боломжгүй.",
+      "webTitle": "Орчны засварлагч",
+      "webDescription": "Веб дээрх Cloud Agent тохиргоонд орчнуудыг үүсгэж, засварлаарай."
     }
   },
   "sessionShare": {

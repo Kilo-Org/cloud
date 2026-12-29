@@ -5376,6 +5376,19 @@
         "authSecretRequired": "Įveskite bendrąjį slaptąjį raktą.",
         "authSecretTooShort": "Naudokite bent 16 simbolių."
       }
+    },
+    "environments": {
+      "title": "Cloud Agent aplinkos",
+      "subtitle": "Tvarkykite saugyklų aplinkas Cloud Agent sesijoms.",
+      "new": "Nauja aplinka",
+      "create": "Sukurti aplinką",
+      "editA11y": "Redaguoti {{name}}",
+      "deleteA11y": "Ištrinti {{name}}",
+      "emptyTitle": "Aplinkų dar nėra",
+      "emptyDescription": "Sukurkite aplinką, kad galėtumėte pakartotinai naudoti sąranką, kintamuosius ir slaptuosius duomenis visose Cloud Agent sesijose.",
+      "deleteMessage": "Cloud Agent sesijos nebenaudos {{name}}. To atšaukti negalima.",
+      "webTitle": "Aplinkos redaktorius",
+      "webDescription": "Kurkite ir redaguokite aplinkas Cloud Agent nustatymuose žiniatinklyje."
     }
   },
   "sessionShare": {

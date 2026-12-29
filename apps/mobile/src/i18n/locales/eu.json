@@ -5188,6 +5188,19 @@
         "authSecretRequired": "Sartu sekretu partekatua.",
         "authSecretTooShort": "Erabili gutxienez 16 karaktere."
       }
+    },
+    "environments": {
+      "title": "Cloud Agent inguruneak",
+      "subtitle": "Kudeatu biltegi-inguruneak Cloud Agent saioetarako.",
+      "new": "Ingurune berria",
+      "create": "Sortu ingurunea",
+      "editA11y": "Editatu {{name}}",
+      "deleteA11y": "Ezabatu {{name}}",
+      "emptyTitle": "Oraindik ez dago ingurunerik",
+      "emptyDescription": "Sortu ingurune bat ezarpenak, aldagaiak eta sekretuak Cloud Agent saioetan berrerabiltzeko.",
+      "deleteMessage": "Cloud Agent saioek aurrerantzean ez dute {{name}} erabiliko. Hau ezin da desegin.",
+      "webTitle": "Ingurune-editorea",
+      "webDescription": "Sortu eta editatu inguruneak Cloud Agent ezarpenetan webean."
     }
   },
   "sessionShare": {

@@ -5188,6 +5188,19 @@
         "authSecretRequired": "مشترکہ سیکرٹ درج کریں۔",
         "authSecretTooShort": "کم از کم 16 حروف استعمال کریں۔"
       }
+    },
+    "environments": {
+      "title": "Cloud Agent ماحول",
+      "subtitle": "Cloud Agent سیشنز کے لیے ریپوزٹری ماحول کا انتظام کریں۔",
+      "new": "نیا ماحول",
+      "create": "ماحول بنائیں",
+      "editA11y": "{{name}} میں ترمیم کریں",
+      "deleteA11y": "{{name}} حذف کریں",
+      "emptyTitle": "ابھی کوئی ماحول نہیں",
+      "emptyDescription": "سیٹ اپ، متغیرات اور سیکرٹس کو Cloud Agent سیشنز میں دوبارہ استعمال کرنے کے لیے ایک ماحول بنائیں۔",
+      "deleteMessage": "Cloud Agent سیشنز اب {{name}} استعمال نہیں کریں گے۔ اسے واپس نہیں کیا جا سکتا۔",
+      "webTitle": "ماحول کا ایڈیٹر",
+      "webDescription": "ویب پر Cloud Agent کی ترتیبات میں ماحول بنائیں اور ان میں ترمیم کریں۔"
     }
   },
   "sessionShare": {

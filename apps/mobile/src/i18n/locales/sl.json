@@ -5376,6 +5376,19 @@
         "authSecretRequired": "Vnesite skupno skrivnost.",
         "authSecretTooShort": "Uporabite vsaj 16 znakov."
       }
+    },
+    "environments": {
+      "title": "Okolja Cloud Agent",
+      "subtitle": "Upravljajte okolja repozitorijev za seje Cloud Agent.",
+      "new": "Novo okolje",
+      "create": "Ustvari okolje",
+      "editA11y": "Uredi {{name}}",
+      "deleteA11y": "Izbriši {{name}}",
+      "emptyTitle": "Ni še nobenega okolja",
+      "emptyDescription": "Ustvarite okolje, da lahko nastavitve, spremenljivke in skrivnosti znova uporabite v sejah Cloud Agent.",
+      "deleteMessage": "Seje Cloud Agent ne bodo več uporabljale {{name}}. Tega ni mogoče razveljaviti.",
+      "webTitle": "Urejevalnik okolja",
+      "webDescription": "Ustvarjajte in urejajte okolja v nastavitvah Cloud Agent v spletu."
     }
   },
   "sessionShare": {

@@ -5282,6 +5282,19 @@
         "authSecretRequired": "הזינו את הסוד המשותף.",
         "authSecretTooShort": "השתמשו בלפחות 16 תווים."
       }
+    },
+    "environments": {
+      "title": "סביבות Cloud Agent",
+      "subtitle": "ניהול סביבות מאגר עבור סשנים של Cloud Agent.",
+      "new": "סביבה חדשה",
+      "create": "צור סביבה",
+      "editA11y": "עריכת {{name}}",
+      "deleteA11y": "מחיקת {{name}}",
+      "emptyTitle": "אין סביבות עדיין",
+      "emptyDescription": "צור סביבה כדי לעשות שימוש חוזר בהגדרה, במשתנים ובסודות בכל סשני Cloud Agent.",
+      "deleteMessage": "סשנים של Cloud Agent לא ישתמשו עוד ב-{{name}}. לא ניתן לבטל את הפעולה.",
+      "webTitle": "עורך הסביבה",
+      "webDescription": "צור וערוך סביבות בהגדרות Cloud Agent באינטרנט."
     }
   },
   "sessionShare": {

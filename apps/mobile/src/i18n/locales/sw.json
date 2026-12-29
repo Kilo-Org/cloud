@@ -5188,6 +5188,19 @@
         "authSecretRequired": "Weka siri inayoshirikiwa.",
         "authSecretTooShort": "Tumia angalau herufi 16."
       }
+    },
+    "environments": {
+      "title": "Mazingira ya Cloud Agent",
+      "subtitle": "Simamia mazingira ya hazina kwa vikao vya Cloud Agent.",
+      "new": "Mazingira mapya",
+      "create": "Unda mazingira",
+      "editA11y": "Hariri {{name}}",
+      "deleteA11y": "Futa {{name}}",
+      "emptyTitle": "Bado hakuna mazingira",
+      "emptyDescription": "Unda mazingira ili kutumia tena usanidi, vigeu na siri kwenye vikao vya Cloud Agent.",
+      "deleteMessage": "Vikao vya Cloud Agent havitatumia tena {{name}}. Hili haliwezi kutenduliwa.",
+      "webTitle": "Kihariri cha mazingira",
+      "webDescription": "Unda na uhariri mazingira katika mipangilio ya Cloud Agent kwenye wavuti."
     }
   },
   "sessionShare": {

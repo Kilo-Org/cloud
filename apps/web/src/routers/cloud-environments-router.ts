@@ -181,6 +181,7 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
 
   /** Every environment for the owner, across repositories (settings view). */
   listAll: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(z.object({ organizationId: z.uuid().optional() }))
     .output(z.array(environmentSummarySchema))
     .query(async ({ ctx, input }) => {
@@ -355,6 +356,7 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
     }),
 
   delete: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(z.object({ organizationId: z.uuid().optional(), environmentId: z.uuid() }))
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {

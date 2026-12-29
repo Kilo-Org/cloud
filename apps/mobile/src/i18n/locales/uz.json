@@ -5188,6 +5188,19 @@
         "authSecretRequired": "Umumiy sirni kiriting.",
         "authSecretTooShort": "Kamida 16 ta belgidan foydalaning."
       }
+    },
+    "environments": {
+      "title": "Cloud Agent muhitlari",
+      "subtitle": "Cloud Agent sessiyalari uchun repozitoriy muhitlarini boshqaring.",
+      "new": "Yangi muhit",
+      "create": "Muhit yaratish",
+      "editA11y": "{{name}} muhitini tahrirlash",
+      "deleteA11y": "{{name}} muhitini o‘chirish",
+      "emptyTitle": "Hozircha muhitlar yo‘q",
+      "emptyDescription": "Sozlamalar, o‘zgaruvchilar va sirlarni Cloud Agent sessiyalarida qayta ishlatish uchun muhit yarating.",
+      "deleteMessage": "Cloud Agent sessiyalari endi {{name}} muhitidan foydalanmaydi. Buni ortga qaytarib bo‘lmaydi.",
+      "webTitle": "Muhit muharriri",
+      "webDescription": "Muhitlarni vebdagi Cloud Agent sozlamalarida yarating va tahrirlang."
     }
   },
   "sessionShare": {

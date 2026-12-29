@@ -5564,6 +5564,19 @@
         "authSecretRequired": "Rhowch y gyfrinach a rennir.",
         "authSecretTooShort": "Defnyddiwch o leiaf 16 nod."
       }
+    },
+    "environments": {
+      "title": "Amgylcheddau Cloud Agent",
+      "subtitle": "Rheoli amgylcheddau storfa ar gyfer sesiynau Cloud Agent.",
+      "new": "Amgylchedd newydd",
+      "create": "Crëwch amgylchedd",
+      "editA11y": "Golygu {{name}}",
+      "deleteA11y": "Dileu {{name}}",
+      "emptyTitle": "Dim amgylcheddau eto",
+      "emptyDescription": "Crëwch amgylchedd i ailddefnyddio gosodiad, newidynnau a chyfrinachau ar draws sesiynau Cloud Agent.",
+      "deleteMessage": "Ni fydd sesiynau Cloud Agent yn defnyddio {{name}} mwyach. Ni ellir dadwneud hyn.",
+      "webTitle": "Golygydd amgylchedd",
+      "webDescription": "Creu a golygu amgylcheddau yng ngosodiadau Cloud Agent ar y we."
     }
   },
   "sessionShare": {

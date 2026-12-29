@@ -5188,6 +5188,19 @@
         "authSecretRequired": "Voer die gedeelde geheim in.",
         "authSecretTooShort": "Gebruik minstens 16 karakters."
       }
+    },
+    "environments": {
+      "title": "Cloud Agent-omgewings",
+      "subtitle": "Bestuur repository-omgewings vir Cloud Agent-sessies.",
+      "new": "Nuwe omgewing",
+      "create": "Skep omgewing",
+      "editA11y": "Wysig {{name}}",
+      "deleteA11y": "Verwyder {{name}}",
+      "emptyTitle": "Nog geen omgewings nie",
+      "emptyDescription": "Skep ’n omgewing om opstelling, veranderlikes en geheime oor Cloud Agent-sessies heen te hergebruik.",
+      "deleteMessage": "Cloud Agent-sessies sal nie meer {{name}} gebruik nie. Dit kan nie ongedaan gemaak word nie.",
+      "webTitle": "Omgewingsredigeerder",
+      "webDescription": "Skep en wysig omgewings in Cloud Agent-instellings op die web."
     }
   },
   "sessionShare": {

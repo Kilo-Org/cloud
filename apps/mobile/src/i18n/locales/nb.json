@@ -5188,6 +5188,19 @@
         "authSecretRequired": "Skriv inn den delte hemmeligheten.",
         "authSecretTooShort": "Bruk minst 16 tegn."
       }
+    },
+    "environments": {
+      "title": "Cloud Agent-miljøer",
+      "subtitle": "Administrer repositoriemiljøer for Cloud Agent-økter.",
+      "new": "Nytt miljø",
+      "create": "Opprett miljø",
+      "editA11y": "Rediger {{name}}",
+      "deleteA11y": "Slett {{name}}",
+      "emptyTitle": "Ingen miljøer ennå",
+      "emptyDescription": "Opprett et miljø for å gjenbruke oppsett, variabler og hemmeligheter på tvers av Cloud Agent-økter.",
+      "deleteMessage": "Cloud Agent-økter vil ikke lenger bruke {{name}}. Dette kan ikke angres.",
+      "webTitle": "Miljøredigering",
+      "webDescription": "Opprett og rediger miljøer i Cloud Agent-innstillingene på nettet."
     }
   },
   "sessionShare": {

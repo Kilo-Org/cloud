@@ -267,6 +267,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       return { selected: false, reason: 'revoked' };
     }
 
+    let refreshedToken: string | undefined;
     try {
       if (
         authorization.credential_source === 'github_app' &&
@@ -280,24 +281,33 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
         if (refreshResult === 'transient_failure') {
           return { selected: false, reason: 'refresh_failed' };
         }
-        const [reloaded] = await db
-          .select()
-          .from(user_github_app_tokens)
-          .where(
-            and(
-              eq(user_github_app_tokens.id, authorization.id),
-              availableKiloAccount(db, params.userId)
+        if (typeof refreshResult === 'object') {
+          if (refreshResult.authorization.revoked_at) {
+            this.invalidateCredentialCaches(authorization.id);
+            return { selected: false, reason: 'no_user_authorization' };
+          }
+          authorization = refreshResult.authorization;
+          refreshedToken = refreshResult.accessToken;
+        } else {
+          const [reloaded] = await db
+            .select()
+            .from(user_github_app_tokens)
+            .where(
+              and(
+                eq(user_github_app_tokens.id, authorization.id),
+                availableKiloAccount(db, params.userId)
+              )
             )
-          )
-          .limit(1);
-        if (!reloaded || reloaded.revoked_at) {
-          this.invalidateCredentialCaches(authorization.id);
-          return { selected: false, reason: 'no_user_authorization' };
+            .limit(1);
+          if (!reloaded || reloaded.revoked_at) {
+            this.invalidateCredentialCaches(authorization.id);
+            return { selected: false, reason: 'no_user_authorization' };
+          }
+          authorization = reloaded;
         }
-        authorization = reloaded;
       }
 
-      const token = await this.decryptCredential(authorization, 'access');
+      const token = refreshedToken ?? (await this.decryptCredential(authorization, 'access'));
       // Same base override the PR-review client honors (apps/web), so a dev
       // stub serving api.github.com is probed through the stub instead of
       // rejecting the stub token against real GitHub and revoking the row. An
@@ -738,16 +748,23 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       if (grantId === undefined && 'liveGrantId' in reloaded && reloaded.liveGrantId !== null) {
         return 'grant_not_bound';
       }
-      return this.toConnectedResult(reloaded);
+      const preDecryptedToken =
+        typeof refreshResult === 'object' &&
+        reloaded.id === refreshResult.authorization.id &&
+        reloaded.credential_version === refreshResult.authorization.credential_version
+          ? refreshResult.accessToken
+          : undefined;
+      return this.toConnectedResult(reloaded, preDecryptedToken);
     }
 
     return this.toConnectedResult(authorization);
   }
 
   private async toConnectedResult(
-    authorization: AuthorizationRow
+    authorization: AuthorizationRow,
+    preDecryptedToken?: string
   ): Promise<GitHubUserAccessTokenResult> {
-    const token = await this.decryptCredential(authorization, 'access');
+    const token = preDecryptedToken ?? (await this.decryptCredential(authorization, 'access'));
     return {
       connected: true,
       token,

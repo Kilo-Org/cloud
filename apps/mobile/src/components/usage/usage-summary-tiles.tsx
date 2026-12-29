@@ -52,10 +52,12 @@ function StatTile({
   label,
   value,
   subtext,
+  reserveSubtext = false,
 }: Readonly<{
   label: string;
   value: string;
   subtext?: string;
+  reserveSubtext?: boolean;
 }>) {
   return (
     <Card
@@ -70,14 +72,16 @@ function StatTile({
       <Text variant="caption" {...HIDDEN_LABEL_PROPS}>
         {label}
       </Text>
-      {subtext !== undefined && (
+      {(subtext !== undefined || reserveSubtext) && (
         // Two caption lines' floor (28pt on the spacing scale): a one-line
         // detail keeps the caption's gap, and a detail that needs more lines
         // grows the tile instead of clipping the tokens breakdown.
         <View className="min-h-8">
-          <Text variant="caption" {...HIDDEN_LABEL_PROPS}>
-            {subtext}
-          </Text>
+          {subtext !== undefined && (
+            <Text variant="caption" {...HIDDEN_LABEL_PROPS}>
+              {subtext}
+            </Text>
+          )}
         </View>
       )}
     </Card>
@@ -148,7 +152,12 @@ export function UsageSummaryTiles({
       </View>
       {showActiveUsers && (
         <View className="flex-row gap-3">
-          <StatTile label={activeLabel} value={activeValue} subtext={activeSubtext} />
+          <StatTile
+            label={activeLabel}
+            value={activeValue}
+            subtext={activeSubtext}
+            reserveSubtext
+          />
         </View>
       )}
     </View>
@@ -164,32 +173,35 @@ export function UsageSummarySkeleton({ showActiveUsers }: Readonly<{ showActiveU
     <View className="gap-3">
       <View className="flex-row gap-3">
         <Card className="flex-1 justify-center">
-          <Skeleton className="h-6 w-16 bg-muted-soft" />
-          <Skeleton className="h-3 w-20 bg-muted-soft" />
+          <Skeleton className="h-8 w-16 bg-muted-soft" />
+          <Skeleton className="h-4 w-20 bg-muted-soft" />
         </Card>
         <Card className="flex-1 justify-center">
-          <Skeleton className="h-6 w-16 bg-muted-soft" />
-          <Skeleton className="h-3 w-20 bg-muted-soft" />
+          <Skeleton className="h-8 w-16 bg-muted-soft" />
+          <Skeleton className="h-4 w-20 bg-muted-soft" />
         </Card>
       </View>
       <View className="flex-row gap-3">
         <Card className="flex-1 justify-center">
-          <Skeleton className="h-6 w-16 bg-muted-soft" />
-          <Skeleton className="h-3 w-20 bg-muted-soft" />
+          <Skeleton className="h-8 w-16 bg-muted-soft" />
+          <Skeleton className="h-4 w-20 bg-muted-soft" />
           <View className="min-h-8">
-            <Skeleton className="h-3 w-20 bg-muted-soft" />
+            <Skeleton className="h-4 w-20 bg-muted-soft" />
           </View>
         </Card>
         <Card className="flex-1 justify-center">
-          <Skeleton className="h-6 w-16 bg-muted-soft" />
-          <Skeleton className="h-3 w-20 bg-muted-soft" />
+          <Skeleton className="h-8 w-16 bg-muted-soft" />
+          <Skeleton className="h-4 w-20 bg-muted-soft" />
         </Card>
       </View>
       {showActiveUsers && (
         <View className="flex-row gap-3">
           <Card className="flex-1 justify-center">
-            <Skeleton className="h-6 w-16 bg-muted-soft" />
-            <Skeleton className="h-3 w-20 bg-muted-soft" />
+            <Skeleton className="h-8 w-16 bg-muted-soft" />
+            <Skeleton className="h-4 w-20 bg-muted-soft" />
+            <View className="min-h-8">
+              <Skeleton className="h-4 w-20 bg-muted-soft" />
+            </View>
           </Card>
         </View>
       )}

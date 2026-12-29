@@ -281,6 +281,11 @@ describe('UsageContent summary grid', () => {
         expect(line.props.accessible).toBe(false);
         expect(line.props.importantForAccessibility).toBe('no');
       }
+      // The detail row keeps its two-line floor even when the org has no bots.
+      const floors = activeTile
+        .findAllByType('View')
+        .filter(node => node.props.className === 'min-h-8');
+      expect(floors).toHaveLength(1);
       unmount();
     }
   });
@@ -328,8 +333,37 @@ describe('UsageContent summary grid', () => {
         scope: { kind: 'organization', organizationId: 'org-1', orgWide: true },
       })
     );
-    expect(orgWide.renderer.root.findAll(isCardTile)).toHaveLength(6);
-    expect(orgWide.renderer.root.findAllByType('Skeleton')).toHaveLength(12);
+    const orgCards = orgWide.renderer.root.findAll(isCardTile);
+    expect(orgCards).toHaveLength(6);
+    expect(orgWide.renderer.root.findAllByType('Skeleton')).toHaveLength(13);
+
+    // Every summary placeholder bar takes the loaded line box (h-8 figure, h-4
+    // caption), and the active-users card reserves its detail floor just like
+    // the loaded tile does.
+    const summaryCards = orgCards.filter(
+      card =>
+        !card.findAllByType('Skeleton').some(node => String(node.props.className).includes('h-32'))
+    );
+    expect(summaryCards).toHaveLength(5);
+    const barClasses = summaryCards.flatMap(card =>
+      card.findAllByType('Skeleton').map(node => String(node.props.className))
+    );
+    expect(barClasses).toHaveLength(12);
+    for (const className of barClasses) {
+      expect(className).toMatch(/\bh-(8|4)\b/);
+    }
+    for (const card of summaryCards) {
+      const bars = card.findAllByType('Skeleton').map(node => String(node.props.className));
+      expect(bars[0]).toContain('h-8');
+      expect(bars[1]).toContain('h-4');
+      for (const bar of bars.slice(2)) {
+        expect(bar).toContain('h-4');
+      }
+    }
+    const detailFloors = summaryCards.map(
+      card => card.findAllByType('View').filter(node => node.props.className === 'min-h-8').length
+    );
+    expect(detailFloors).toEqual([0, 0, 1, 0, 1]);
     orgWide.unmount();
   });
 });

@@ -436,6 +436,23 @@ test('--names without a plan drops names declared in infra tf files', async () =
   assert.equal(line(r.text, 'r2-retention'), 'inventory r2-retention clean mismatches=0');
 });
 
+test('wrong-shaped self-serve collections fail as malformed_self_serve', async () => {
+  for (const selfServe of [
+    [],
+    { d1_databases: [] },
+    { r2_buckets: 'wrong' },
+    { r2_buckets: { bad: 'not-obj' } },
+    { kv_namespaces: {} },
+    { kv_namespaces: [123] },
+    { queues: [] },
+  ]) {
+    const r = await runInventory({ selfServe });
+    assert.equal(r.status, 1, r.text);
+    for (const k of ['d1', 'kv', 'r2', 'queues', 'hyperdrive', 'r2-retention'])
+      assert.equal(line(r.text, k), `inventory ${k} unchecked error=malformed_self_serve`);
+  }
+});
+
 test('nested child modules in prior_state count as declared', async () => {
   const plan = declaredPlan();
   plan.prior_state.values.root_module.child_modules = [

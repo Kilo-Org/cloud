@@ -93,13 +93,22 @@ function loadSelfServe(path) {
   const requested = new Map(KEYS.map(k => [k, new Set()]));
   if (!path) return requested;
   const ss = readJson(path, 'malformed_self_serve', 'malformed_self_serve');
-  const keysOf = v => (isObj(v) ? Object.keys(v) : []);
-  keysOf(ss?.d1_databases).forEach(n => requested.get('d1').add(n));
-  keysOf(ss?.queues).forEach(n => requested.get('queues').add(n));
-  Object.entries(isObj(ss?.r2_buckets) ? ss.r2_buckets : {}).forEach(([n, e]) =>
-    requested.get('r2').add(`${isStr(e?.jurisdiction) ? e.jurisdiction : 'default'}:${n}`)
-  );
-  if (Array.isArray(ss?.kv_namespaces)) ss.kv_namespaces.forEach(n => requested.get('kv').add(n));
+  need(isObj(ss), 'malformed_self_serve');
+  const objOf = v => {
+    if (v === undefined) return {};
+    need(isObj(v), 'malformed_self_serve');
+    return v;
+  };
+  Object.keys(objOf(ss.d1_databases)).forEach(n => requested.get('d1').add(n));
+  Object.keys(objOf(ss.queues)).forEach(n => requested.get('queues').add(n));
+  Object.entries(objOf(ss.r2_buckets)).forEach(([n, e]) => {
+    need(isObj(e), 'malformed_self_serve');
+    requested.get('r2').add(`${isStr(e.jurisdiction) ? e.jurisdiction : 'default'}:${n}`);
+  });
+  if (ss.kv_namespaces !== undefined) {
+    need(Array.isArray(ss.kv_namespaces) && ss.kv_namespaces.every(isStr), 'malformed_self_serve');
+    ss.kv_namespaces.forEach(n => requested.get('kv').add(n));
+  }
   return requested;
 }
 async function fetchResult(path, headers = {}, allow404 = false, attempt = 0) {

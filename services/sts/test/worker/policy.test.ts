@@ -33,6 +33,7 @@ import {
   STS_INTERNAL_READ_PROXY_PYLON_READ,
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
   STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
+  STS_WEB_MCP_CATALOG_TOKEN_MINT,
 } from '@kilocode/sts-contracts';
 import {
   RETIRED_GATEWAY_CI_BOT_WORKLOADS,
@@ -2989,17 +2990,25 @@ describe('phase 2 C1 grants of the shipped policies', () => {
 });
 
 describe('MCP catalog token mint grants of the shipped policies', () => {
+  const allowlist = STS_SCOPE_WORKLOADS[STS_WEB_MCP_CATALOG_TOKEN_MINT.scope];
+
   it.each(STS_ENVIRONMENTS)('grants the CI scope only to the catalog jobs in %s', environment => {
     expect(
       policyIndex
         .forEnvironment(environment)
-        .filter(policy => policy.scopes.includes('web:mcp-catalog-token.mint'))
+        .filter(policy => policy.scopes.includes(STS_WEB_MCP_CATALOG_TOKEN_MINT.scope))
         .map(policy => policy.workload)
         .sort()
-    ).toEqual(
-      environment === 'production'
-        ? ['ci-cloud-catalog-merge', 'ci-kilo-app-changelog-history', 'ci-kilo-app-release-notes']
-        : []
+    ).toEqual(environment === 'production' ? [...allowlist].sort() : []);
+  });
+
+  it('refuses the catalog token scope for a workload outside the shared allowlist', () => {
+    expect(() =>
+      loadPolicies({
+        'app-one.yaml': withGrants(`scopes: ['${STS_WEB_MCP_CATALOG_TOKEN_MINT.scope}']\n`),
+      })
+    ).toThrow(
+      `scope ${STS_WEB_MCP_CATALOG_TOKEN_MINT.scope} may only be granted to workloads ${allowlist.join(', ')}`
     );
   });
 });

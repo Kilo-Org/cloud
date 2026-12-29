@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import type { OutgoingHttpHeaders, RequestListener } from 'node:http';
 import {
@@ -812,11 +812,56 @@ describe('pinnedHttpsRequest keep-alive agent pool', () => {
     expect(captured).toBeInstanceOf(HttpsAgent);
     const agent = captured as HttpsAgent;
     expect((agent as unknown as { keepAlive: boolean }).keepAlive).toBe(true);
-    expect(agent.maxSockets).toBe(16);
+    expect(agent.maxSockets).toBe(Number.POSITIVE_INFINITY);
     expect(agent.maxFreeSockets).toBe(4);
-    expect((agent as unknown as { options?: { timeout?: number } }).options?.timeout).toBe(60_000);
+    expect(
+      (agent as unknown as { options?: { timeout?: number } }).options?.timeout
+    ).toBeUndefined();
     return agent;
   }
+
+  it('times out only idle sockets and leaves active request sockets untimed', async () => {
+    const agent = await captureAgent(
+      pinnedRequest(
+        `https://idle-timeout.example.test:8443/v1`,
+        [PUBLIC_IPV4],
+        'idle-timeout.example.test'
+      )
+    );
+    class FakeSocket extends EventEmitter {
+      timeout = 0;
+      destroyed = false;
+      setKeepAlive = vi.fn();
+      unref = vi.fn();
+      ref = vi.fn();
+      setTimeout(ms: number) {
+        this.timeout = ms;
+        return this;
+      }
+      destroy() {
+        this.destroyed = true;
+      }
+    }
+    const idleSocket = new FakeSocket() as unknown as TLSSocket;
+    expect(agent.keepSocketAlive(idleSocket)).toBe(true);
+    expect((idleSocket as unknown as FakeSocket).timeout).toBe(60_000);
+    expect(idleSocket.listenerCount('timeout')).toBe(1);
+    idleSocket.emit('timeout');
+    expect((idleSocket as unknown as FakeSocket).destroyed).toBe(true);
+
+    const reusedSocket = new FakeSocket() as unknown as TLSSocket;
+    expect(agent.keepSocketAlive(reusedSocket)).toBe(true);
+    expect(reusedSocket.listenerCount('timeout')).toBe(1);
+    agent.reuseSocket(reusedSocket, {} as never);
+    expect((reusedSocket as unknown as FakeSocket).timeout).toBe(0);
+    expect(reusedSocket.listenerCount('timeout')).toBe(0);
+    reusedSocket.emit('timeout');
+    expect((reusedSocket as unknown as FakeSocket).destroyed).toBe(false);
+
+    // Reusing the same socket must not accumulate timeout handlers.
+    agent.keepSocketAlive(reusedSocket);
+    expect(reusedSocket.listenerCount('timeout')).toBe(1);
+  });
 
   it('reuses one agent for identical origin, SNI, and address sets regardless of order or duplicates', async () => {
     const first = await captureAgent(

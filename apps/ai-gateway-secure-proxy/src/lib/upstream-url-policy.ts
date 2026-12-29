@@ -14,7 +14,7 @@ import {
   request as httpsRequest,
   type RequestOptions as HttpsRequestOptions,
 } from 'node:https';
-import { isIP, type LookupFunction } from 'node:net';
+import { isIP, type LookupFunction, type Socket } from 'node:net';
 import { Readable, type Transform } from 'node:stream';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import {
@@ -76,9 +76,8 @@ const MAX_IDLE_RESOLVERS = 16;
 /** Bounded keep-alive HTTPS agent pool for pinned upstream connections. */
 const UPSTREAM_AGENT_POOL_MAX_ENTRIES = 64;
 const UPSTREAM_AGENT_TTL_MS = 5 * 60 * 1000;
-const UPSTREAM_AGENT_MAX_SOCKETS = 16;
 const UPSTREAM_AGENT_MAX_FREE_SOCKETS = 4;
-const UPSTREAM_AGENT_TIMEOUT_MS = 60_000;
+const UPSTREAM_AGENT_IDLE_TIMEOUT_MS = 60_000;
 
 export class UpstreamAddressUnverifiedError extends Error {
   readonly code = 'ERR_UPSTREAM_ADDRESS_UNVERIFIED';
@@ -472,6 +471,34 @@ function serializeRequestHeaders(
   return serialized;
 }
 
+function destroyIdleSocket(this: Socket): void {
+  this.destroy();
+}
+
+/** Applies the idle timeout only while a socket sits in the free list. */
+class UpstreamHttpsAgent extends HttpsAgent {
+  override keepSocketAlive(socket: Socket): boolean {
+    // Node returns whether the socket may be kept alive; @types/node still
+    // declares the hook as returning void.
+    const keepAlive = (super.keepSocketAlive(socket) as unknown) !== false;
+    if (keepAlive) {
+      // setTimeout only emits 'timeout'; destroy the socket ourselves. Replace
+      // any prior listener so reuses never accumulate handlers.
+      socket.removeListener('timeout', destroyIdleSocket);
+      socket.once('timeout', destroyIdleSocket);
+      socket.setTimeout(UPSTREAM_AGENT_IDLE_TIMEOUT_MS);
+    }
+    return keepAlive;
+  }
+
+  override reuseSocket(socket: Socket, request: ClientRequest): void {
+    super.reuseSocket(socket, request);
+    // Active requests and streaming responses must not be timed out by the pool.
+    socket.removeListener('timeout', destroyIdleSocket);
+    socket.setTimeout(0);
+  }
+}
+
 type UpstreamAgentPoolEntry = { agent: HttpsAgent; lastUsedAt: number };
 
 const upstreamAgentPool = new Map<string, UpstreamAgentPoolEntry>();
@@ -521,11 +548,12 @@ function getUpstreamAgent(key: string): HttpsAgent {
     upstreamAgentPool.delete(oldestKey);
     if (oldest) drainUpstreamAgent(oldest.agent);
   }
-  const agent = new HttpsAgent({
+  // Leave maxSockets unbounded: active relay streams must not queue behind each
+  // other, matching the previous per-request agent behavior. Only idle sockets
+  // are bounded (maxFreeSockets and the idle timeout above).
+  const agent = new UpstreamHttpsAgent({
     keepAlive: true,
-    maxSockets: UPSTREAM_AGENT_MAX_SOCKETS,
     maxFreeSockets: UPSTREAM_AGENT_MAX_FREE_SOCKETS,
-    timeout: UPSTREAM_AGENT_TIMEOUT_MS,
     scheduling: 'lifo',
   });
   upstreamAgentPool.set(key, { agent, lastUsedAt: now });

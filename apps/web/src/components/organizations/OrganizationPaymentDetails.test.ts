@@ -6,7 +6,7 @@ import { LockableContainerProvider } from '@/contexts/LockableContainerContext';
 import type { OrganizationPaymentDetails as OrganizationPaymentDetailsComponent } from './OrganizationPaymentDetails';
 
 const mockUseOrganizationWithMembers = jest.fn();
-const mockUseOrganizationInvoices = jest.fn();
+const mockUseOrganizationInvoicesPage = jest.fn();
 const mockUseQuery = jest.fn();
 const mockUseMutation = jest.fn();
 let mockExpiringCreditGroups: Array<{ expiry_date: string; balance_mUsd: number }> = [];
@@ -28,7 +28,7 @@ jest.mock('@/contexts/RoleTestingContext', () => ({
 
 jest.mock('@/app/api/organizations/hooks', () => ({
   useOrganizationWithMembers: (...args: unknown[]) => mockUseOrganizationWithMembers(...args),
-  useOrganizationInvoices: (...args: unknown[]) => mockUseOrganizationInvoices(...args),
+  useOrganizationInvoicesPage: (...args: unknown[]) => mockUseOrganizationInvoicesPage(...args),
 }));
 
 jest.mock('./useExpiringCredits', () => ({
@@ -157,20 +157,24 @@ const happyHistory = {
 const happyInvoices = {
   isLoading: false,
   error: null,
-  data: [
-    {
-      id: 'in_123456789',
-      number: 'INV-1',
-      created: 1767225600,
-      amount_due: 12345,
-      currency: 'usd',
-      status: 'paid',
-      invoice_type: 'seats',
-      description: 'Seats',
-      hosted_invoice_url: 'https://stripe.test/invoice',
-      invoice_pdf: 'https://stripe.test/invoice.pdf',
-    },
-  ],
+  data: {
+    entries: [
+      {
+        id: 'in_123456789',
+        number: 'INV-1',
+        created: 1767225600,
+        amount_due: 12345,
+        currency: 'usd',
+        status: 'paid',
+        invoice_type: 'seats',
+        description: 'Seats',
+        hosted_invoice_url: 'https://stripe.test/invoice',
+        invoice_pdf: 'https://stripe.test/invoice.pdf',
+      },
+    ],
+    hasMore: false,
+    nextCursor: null,
+  },
 };
 
 const previousReact = Reflect.get(globalThis, 'React');
@@ -203,8 +207,8 @@ beforeEach(() => {
     data: { entries: [], previousCursor: null, nextCursor: null },
     refetch: jest.fn(),
   });
-  mockUseOrganizationInvoices.mockReturnValue({
-    data: [],
+  mockUseOrganizationInvoicesPage.mockReturnValue({
+    data: { entries: [], hasMore: false, nextCursor: null },
     isLoading: false,
     error: null,
   });
@@ -255,7 +259,7 @@ describe('OrganizationPaymentDetails read-only mode', () => {
       { expiry_date: '2027-01-01T00:00:00.000Z', balance_mUsd: 5_000_000 },
     ];
     mockUseQuery.mockReturnValue(happyHistory);
-    mockUseOrganizationInvoices.mockReturnValue(happyInvoices);
+    mockUseOrganizationInvoicesPage.mockReturnValue(happyInvoices);
 
     const html = renderPaymentDetails();
     const lockedContents = getLockableContents(html, true);
@@ -357,7 +361,11 @@ describe('OrganizationPaymentDetails read-only mode', () => {
     },
     {
       label: 'empty',
-      result: { data: [], isLoading: false, error: null },
+      result: {
+        data: { entries: [], hasMore: false, nextCursor: null },
+        isLoading: false,
+        error: null,
+      },
       expected: 'No invoices found for this organization.',
       absent: 'data-slot="skeleton"',
     },
@@ -368,7 +376,7 @@ describe('OrganizationPaymentDetails read-only mode', () => {
       absent: 'Try again',
     },
   ])('leaves the invoices $label state unlocked', ({ result, expected, absent }) => {
-    mockUseOrganizationInvoices.mockReturnValue(result);
+    mockUseOrganizationInvoicesPage.mockReturnValue(result);
     const html = renderPaymentDetails();
     const lockedHtml = getLockableContents(html, true).join('\n');
 

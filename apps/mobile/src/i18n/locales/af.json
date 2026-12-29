@@ -3162,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultaat is afgekap."
+    },
+    "runtimeContinuation": {
+      "title": "Outomaties voortgesit",
+      "interrupted": "Die vorige antwoord is onderbreek.",
+      "restarted": "Die bediener het herbegin terwyl die agent besig was.",
+      "output-limit": "Die antwoord het die uitset-tokenlimiet bereik."
     }
   },
   "bootstrap": {

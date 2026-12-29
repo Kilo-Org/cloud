@@ -26,7 +26,7 @@ on:
   workflow_dispatch:
     inputs:
       source_sha:
-        description: 'Exact commit on main to deploy (defaults to main HEAD)'
+        description: 'Exact main commit to deploy; empty selects the latest admitted commit under enforcement'
         required: false
         default: ''
         type: string
@@ -54,6 +54,8 @@ jobs:
     outputs:
       bundle_sha256: ${{ steps.bundle.outputs.sha256 }}
       resolved_sha: ${{ steps.resolve.outputs.sha }}
+      selected_sha: ${{ steps.entry.outputs.source-sha }}
+      admission: ${{ steps.entry.outputs.admission }}
     steps:
       - name: Validate source_sha input format
         if: inputs.source_sha != ''
@@ -96,13 +98,17 @@ jobs:
           persist-credentials: false
 
       - name: Require deploy gate admission
+        id: entry
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
         uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
         with:
           admission: ${{ inputs.admission }}
-          bound-sha: ${{ inputs.source_sha }}
+          bound-sha: ${{ github.workflow_ref != 'Kilo-Org/cloud/.github/workflows/deploy-github-egress.yml@refs/heads/main' && inputs.source_sha || '' }}
           checkout-path: .deploy-gate-trusted
           mode: ${{ vars.CI_DEPLOY_GATE }}
+          select: ${{ inputs.source_sha && 'require' || 'latest' }}
+          issue-admission: ${{ github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/deploy-github-egress.yml@refs/heads/main' && inputs.source_sha != '' }}
+          no-baseline: ${{ inputs.source_sha == '' }}
           sha: ${{ inputs.source_sha || github.sha }}
 
       - name: Checkout code
@@ -110,7 +116,7 @@ jobs:
         env:
           BLACKSMITH_VM_ID: ''
         with:
-          ref: ${{ inputs.source_sha || github.sha }}
+          ref: ${{ steps.entry.outputs.source-sha || inputs.source_sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -129,7 +135,7 @@ jobs:
         id: resolve
         shell: bash
         env:
-          SOURCE_SHA: ${{ inputs.source_sha }}
+          SOURCE_SHA: ${{ steps.entry.outputs.source-sha || inputs.source_sha }}
         run: |
           set -euo pipefail
           sha="$(bash "$GITHUB_WORKSPACE/.ci-helpers/services/github-egress/deploy/aws/verify-main-ancestor.sh")"
@@ -199,7 +205,7 @@ jobs:
         shell: bash
         env:
           CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
-          ADMISSION: ${{ inputs.admission }}
+          ADMISSION: ${{ inputs.admission || needs.build.outputs.admission }}
         run: |
           if [[ -n "${ADMISSION:-}" && "$CI_DEPLOY_GATE" != enforce ]]; then
             echo '::error::A release admission is only valid in enforce mode' >&2
@@ -226,8 +232,9 @@ jobs:
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
         uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
         with:
-          admission: ${{ inputs.admission }}
-          bound-sha: ${{ inputs.source_sha }}
+          select: ${{ github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/deploy-github-egress.yml@refs/heads/main' && 'validate' || 'require' }}
+          admission: ${{ inputs.admission || needs.build.outputs.admission }}
+          bound-sha: ${{ inputs.source_sha || needs.build.outputs.selected_sha }}
           checkout-path: .deploy-gate-trusted
           mode: ${{ vars.CI_DEPLOY_GATE }}
           sha: ${{ needs.build.outputs.resolved_sha }}

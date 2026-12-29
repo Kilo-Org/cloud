@@ -46,7 +46,7 @@ export function AlertingContent() {
     models: addSearchResults,
     isLoading: addSearchLoading,
     error: addSearchError,
-  } = useAddModelSearch(addSearchTerm);
+  } = useAddModelSearch(addSearchTerm, isAddDialogOpen);
 
   const handleSearchChange = useCallback((value: string) => {
     setSearchTerm(value);

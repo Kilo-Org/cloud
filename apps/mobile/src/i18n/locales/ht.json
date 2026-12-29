@@ -3162,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezilta a koupe."
+    },
+    "runtimeContinuation": {
+      "title": "Kontinye otomatikman",
+      "interrupted": "Repons anvan an te entèwonpi.",
+      "restarted": "Sèvè a te rekòmanse pandan ajan an t ap travay.",
+      "output-limit": "Repons lan te rive nan limit token nan sorti a."
     }
   },
   "bootstrap": {

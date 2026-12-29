@@ -3,8 +3,12 @@ name: Promote Vercel Deployment
 on:
   workflow_call:
     inputs:
+      manual_release:
+        description: 'Validate the manual entry admission instead of the production selector'
+        type: boolean
+        default: false
       admission:
-        description: 'Unmodified production selector admission for this release attempt'
+        description: 'Unmodified selector admission for this release attempt'
         type: string
         required: false
         default: ''
@@ -99,6 +103,7 @@ jobs:
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
         uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
         with:
+          select: ${{ inputs.manual_release && 'validate' || 'require' }}
           admission: ${{ inputs.admission }}
           bound-sha: ${{ inputs.staged_sha }}
           checkout-path: .deploy-gate-trusted

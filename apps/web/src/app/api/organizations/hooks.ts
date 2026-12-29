@@ -158,9 +158,19 @@ export function useOrganizationUsageStats(organizationId: string) {
   return useQuery(trpc.organizations.usageStats.queryOptions({ organizationId }));
 }
 
-export function useOrganizationInvoices(organizationId: string, timePeriod: TimePeriod = 'year') {
+export function useOrganizationInvoicesPage(
+  organizationId: string,
+  timePeriod: TimePeriod = 'year',
+  cursor?: string
+) {
   const trpc = useTRPC();
-  return useQuery(trpc.organizations.invoices.queryOptions({ organizationId, period: timePeriod }));
+  return useQuery(
+    trpc.organizations.invoicesPage.queryOptions({
+      organizationId,
+      period: timePeriod,
+      ...(cursor === undefined ? {} : { cursor }),
+    })
+  );
 }
 
 /// MUTATIONS ///

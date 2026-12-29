@@ -3410,6 +3410,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Canlyniad wedi'i dorri."
+    },
+    "runtimeContinuation": {
+      "title": "Parhawyd yn awtomatig",
+      "interrupted": "Cafodd yr ymateb blaenorol ei dorri.",
+      "restarted": "Ailgychwynnodd y gweinydd tra oedd yr asiant yn gweithio.",
+      "output-limit": "Cyrhaeddodd yr ymateb y terfyn tocynnau allbwn."
     }
   },
   "bootstrap": {

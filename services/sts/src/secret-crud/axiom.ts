@@ -81,7 +81,7 @@ export function deleteGateApl(
   key: string,
   stsEnvironment: StsEnvironment,
   datasetOverride?: string | null,
-  ownerWorkload?: string
+  workloads?: readonly string[]
 ): string {
   const head = [
     `['${auditDataset(stsEnvironment, datasetOverride)}']`,
@@ -89,13 +89,8 @@ export function deleteGateApl(
     `| where source == '${stsSource(stsEnvironment)}'`,
     `| where type == '${BUNDLE_DELIVERED_EVENT_TYPE}'`,
   ];
-  if (
-    folder !== SHARED_SECRET_FOLDER_PATH &&
-    ownerWorkload !== undefined &&
-    ownerWorkload.length > 0
-  ) {
-    // An own-folder secret can only ever be delivered to its one owning workload. Entries
-    // are matched index-aligned (`with_itemindex`, the form Axiom APL supports): only a
+  if (folder !== SHARED_SECRET_FOLDER_PATH && workloads?.length) {
+    // Match entries index-aligned (`with_itemindex`, the form Axiom APL supports): only a
     // direct shared fallback (`src == 'shared'`, the resolver serving `/shared/<key>` for
     // a name the own folder never held) or group delivery (`src == 'group'`) is excluded. A
     // `ref:/shared/...` source on a same-named entry is this folder's local alias row being
@@ -103,7 +98,7 @@ export function deleteGateApl(
     const nonOwnFilter = NON_OWN_SECRET_SOURCES.map(source => `src != '${source}'`).join(' and ');
     return [
       ...head,
-      `| where tostring(column_ifexists('data.attributes.workload', '')) == '${ownerWorkload}'`,
+      `| where tostring(column_ifexists('data.attributes.workload', '')) in ('${workloads.join("', '")}')`,
       `| extend secrets_arr = column_ifexists('data.attributes.secrets', dynamic([])), sources_arr = column_ifexists('data.attributes.sources', dynamic([]))`,
       `| mv-expand with_itemindex=idx secrets_arr`,
       `| extend src = tostring(sources_arr[toint(idx)])`,
@@ -389,10 +384,8 @@ export async function checkAxiomZeroReads(params: {
   /** Explicit dataset/script overrides (local/test deployments); derived when absent. */
   auditDataset?: string | null;
   relayScript?: string | null;
-  /** Reader workloads whose Axiom sequence coverage the caller will verify per workload. */
+  /** Scope own-folder reads to the same readers whose sequence coverage the caller verifies. */
   workloads?: readonly string[];
-  /** Own-folder deletes only: the one workload that owns the folder, scoping the read count. */
-  ownerWorkload?: string;
   fetcher?: typeof fetch;
   now?: number;
   /** The delete gate's shared end-to-end deadline; every query here obeys what remains of it. */
@@ -428,7 +421,7 @@ export async function checkAxiomZeroReads(params: {
           params.key,
           params.stsEnvironment,
           params.auditDataset,
-          params.ownerWorkload
+          params.workloads
         ),
         window,
         fetcher,

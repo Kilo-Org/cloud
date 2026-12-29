@@ -2600,6 +2600,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultaat afgekapt."
+    },
+    "runtimeContinuation": {
+      "title": "Automatisch voortgezet",
+      "interrupted": "Het vorige antwoord is onderbroken.",
+      "restarted": "De server is opnieuw opgestart terwijl de agent bezig was.",
+      "output-limit": "Het antwoord heeft de limiet voor uitvoertokens bereikt."
     }
   },
   "bootstrap": {

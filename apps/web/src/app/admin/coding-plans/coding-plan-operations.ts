@@ -9,6 +9,45 @@ import {
 
 export type { InsightsRangeDays } from '@/lib/coding-plans/admin-contract';
 
+export const CODING_PLAN_OPERATIONS_QUERY_KEYS = [
+  'inventoryCounts',
+  'revocationQueue',
+  'subscriptions',
+  'subscriptionOverview',
+  'insights',
+] as const;
+
+export type CodingPlanOperationsQueryKey = (typeof CODING_PLAN_OPERATIONS_QUERY_KEYS)[number];
+
+export type CodingPlanAdminMutationName =
+  | 'uploadKeys'
+  | 'markRevocationComplete'
+  | 'replaceRevocationCredential'
+  | 'replaceInventoryCredential'
+  | 'cancelSubscription'
+  | 'terminateSubscription'
+  | 'extendSubscriptionPeriod'
+  | 'reassignSubscriptionCredential'
+  | 'reduceInventory';
+
+// Each admin mutation only refetches the queries whose underlying tables or
+// displayed columns it can change.
+export const CODING_PLAN_MUTATION_REFRESH_TARGETS: Readonly<
+  Record<CodingPlanAdminMutationName, readonly CodingPlanOperationsQueryKey[]>
+> = {
+  uploadKeys: ['inventoryCounts'],
+  markRevocationComplete: ['inventoryCounts', 'revocationQueue'],
+  replaceRevocationCredential: ['inventoryCounts', 'revocationQueue'],
+  // Inventory credential replacement enforces unchanged plan_id, provider_id,
+  // upstream_plan_id, and status, so no displayed query data changes.
+  replaceInventoryCredential: [],
+  cancelSubscription: ['subscriptions', 'subscriptionOverview', 'insights'],
+  terminateSubscription: [...CODING_PLAN_OPERATIONS_QUERY_KEYS],
+  extendSubscriptionPeriod: ['subscriptions'],
+  reassignSubscriptionCredential: ['inventoryCounts', 'revocationQueue', 'subscriptions'],
+  reduceInventory: ['inventoryCounts', 'revocationQueue'],
+};
+
 // Provider-aware copy helpers for the Coding Plans admin operations page.
 // Provider names resolve from the Coding Plan catalog; historical or unknown
 // rows fall back to the raw provider ID so operations copy never names the

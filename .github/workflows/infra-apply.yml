@@ -150,6 +150,15 @@ jobs:
               code=$?
             fi
             set -e
+            inventory_report="$report_dir/inventory-${root//\//-}.txt"
+            inventory_code=0
+            if [ "$root" = "infra" ]; then
+              set +e
+              CLOUDFLARE_API_TOKEN="$cloudflare_token" timeout 180s node infra/scripts/inventory.mjs --plan "$plan_dir/tfplan.json" --self-serve infra/self-serve/resources.auto.tfvars.json > "$inventory_report"
+              inventory_code=$?
+              set -e
+              cat "$inventory_report"
+            fi
             rm -rf -- "$plan_dir"
             cat "$report"
             state="$(sed -n 's/^state: //p' "$report" | sed -n '1p')"
@@ -164,6 +173,12 @@ jobs:
             fi
             if [ "$code" -ne 0 ]; then
               failed=1
+            fi
+            if [ "$root" = "infra" ]; then
+              cat "$inventory_report" >> "$summary"
+              if [ "$inventory_code" -ne 0 ]; then
+                failed=1
+              fi
             fi
           done <<< "$INFRA_DRIFT_ROOTS"
           {
@@ -221,6 +236,7 @@ jobs:
             --roots "$INFRA_DRIFT_ROOTS" \
             --summary "$DRIFT_SUMMARY" \
             --result "$DRIFT_RESULT" \
+            --inventory d1,kv,r2,queues,hyperdrive,r2-retention \
             --webhook-env DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL
 
   apply:
@@ -258,12 +274,23 @@ jobs:
           persist-credentials: false
 
       - name: Require deploy gate admission
+        id: entry
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
         uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
         with:
           checkout-path: .deploy-gate-trusted
           mode: ${{ vars.CI_DEPLOY_GATE }}
           sha: ${{ github.sha }}
+          select: latest-identical
+          no-baseline: 'true'
+          paths: |
+            infra/
+            scripts/ci/
+            .nvmrc
+            .github/actions/require-deploy-gate/
+            .github/actions/vercel-oidc-token/
+            .github/workflows/infra-apply.yml
+            services/sts/policy/ci-infra-cloud-apply.yaml
 
       - name: Checkout code
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
@@ -379,7 +406,10 @@ jobs:
         with:
           checkout-path: .deploy-gate-trusted
           mode: ${{ vars.CI_DEPLOY_GATE }}
-          sha: ${{ github.sha }}
+          select: validate
+          sha: ${{ steps.entry.outputs.source-sha }}
+          bound-sha: ${{ steps.entry.outputs.source-sha }}
+          admission: ${{ steps.entry.outputs.admission }}
 
       # A slow plan can outlive the first token, so apply starts with a fresh one.
       - name: Exchange the GitHub OIDC token for a Vercel apply token

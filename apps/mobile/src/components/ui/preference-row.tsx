@@ -139,12 +139,19 @@ export function PreferenceRow({
     accessibilityState: { disabled, busy, checked: value },
   };
   const trailing =
-    busy && icon === undefined
+    icon === undefined
       ? {
           kind: 'node' as const,
           node: (
             <View className="flex-row items-center gap-2">
-              <ActivityIndicator size="small" color={colors.foreground} />
+              {/* The slot is always present so entering and leaving `busy`
+                  never narrows or widens the title column. The spinner is
+                  decorative: the switch already announces its busy state. */}
+              <View className="h-5 w-5 items-center justify-center">
+                {busy ? (
+                  <ActivityIndicator accessible={false} size="small" color={colors.foreground} />
+                ) : null}
+              </View>
               {renderRowTrailing(switchTrailing)}
             </View>
           ),

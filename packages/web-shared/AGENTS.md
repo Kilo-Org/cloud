@@ -35,6 +35,19 @@ together.
 For input scanning, follow the [Enkrypt policy](src/lib/ai-gateway/enkrypt-guardrail/AGENTS.md),
 including its exceptions to the general retry guidance.
 
+**Deliberate decision: legacy API bearer SSO enforcement is gated solely by
+`LEGACY_GATEWAY_ORG_HEADER_POLICY`.** Do not attach `browserSso` for legacy
+human API bearer tokens in `createTRPCContext` (`src/lib/trpc/init.ts`), and do
+not fail closed for legacy bearers inside shared `assertOrganizationSso` or
+`assertOrganizationsSso` while `LEGACY_GATEWAY_ORG_HEADER_POLICY` remains
+`allow`. Pre-UTS CLI versions, stable Kilo Desktop (`v1.0.3`), and active
+Enterprise SSO integrations still authenticate with legacy Kilo API bearer
+tokens against `/api/v1/organizations/[id]/models` and tRPC organization
+procedures (`usageAnalytics.getTable`); bypassing the rollout gate breaks them
+with HTTP 403 (reverted in PR #22585 and after PR #25477). Enforce legacy bearer
+SSO cutover only by flipping `LEGACY_GATEWAY_ORG_HEADER_POLICY` once legacy
+clients have drained.
+
 ## AI gateway request compatibility
 
 On proxy paths, including embeddings, forward unknown body fields even when

@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import * as z from 'zod';
 import { TRPCError } from '@trpc/server';
 import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
-import { getUserFromAuth, type GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
+import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import {
   adminProcedure,
   baseProcedure,
@@ -75,104 +75,22 @@ describe('createTRPCContext resolvedAuth', () => {
       expect.objectContaining({ uts: { scope: 'kilo-api:profile.read' } })
     );
   });
-});
 
-describe('createTRPCContext organization SSO context', () => {
-  const user = defineTestUser({ id: 'user-sso' });
-  const legacyBearerRequest = () =>
-    new Request('https://example.test/api/trpc/organizations.withMembers', {
-      headers: { authorization: 'Bearer legacy-token' },
-    });
-  const browserRequest = () =>
-    new Request('https://example.test/api/trpc/organizations.withMembers');
-
-  test.each([
-    ['unbound', {}],
-    ['organization-bound', { organizationId: '00000000-0000-4000-8000-000000000001' }],
-    ['chat-sourced', { tokenSource: 'kilo-chat' }],
-  ])('fails closed with empty browserSso for a legacy human bearer (%s)', async (_name, extra) => {
+  test('omits browserSso for legacy API bearer tokens so LEGACY_GATEWAY_ORG_HEADER_POLICY remains the rollout gate', async () => {
+    const user = defineTestUser({ id: 'user-legacy-bearer' });
     const context = await createTRPCContext({
-      req: legacyBearerRequest(),
-      resolvedAuth: { user, authFailedResponse: null, credential: 'human_bearer', ...extra },
-    });
-
-    expect(context.browserSso).toEqual({});
-  });
-
-  test('preserves matching SSO provenance for a legacy browser session without webSessionId', async () => {
-    const context = await createTRPCContext({
-      req: browserRequest(),
-      resolvedAuth: {
-        user,
-        authFailedResponse: null,
-        credential: 'session',
-        ssoSourceOrganizationId: 'org-kilo',
-        browserSessionSsoOrganization: 'org-workos',
-      },
-    });
-
-    expect(context.webSessionId).toBeUndefined();
-    expect(context.browserSso).toEqual({
-      ssoOrganizationId: 'org-kilo',
-      workosOrganizationId: 'org-workos',
-    });
-  });
-
-  test('fails closed for a legacy browser session without SSO provenance', async () => {
-    const context = await createTRPCContext({
-      req: browserRequest(),
-      resolvedAuth: { user, authFailedResponse: null, credential: 'session' },
-    });
-
-    expect(context.browserSso).toEqual({});
-  });
-
-  test.each<[string, Extract<GetAuthResponse, { authFailedResponse: null }>]>([
-    [
-      'bot user',
-      { user: defineTestUser({ id: 'bot-user', is_bot: true }), authFailedResponse: null },
-    ],
-    ['bot id', { user, authFailedResponse: null, credential: 'human_bearer', botId: 'bot-1' }],
-    [
-      'cloud agent authority',
-      {
-        user,
-        authFailedResponse: null,
-        credential: 'human_bearer',
-        cloudAgentAuthority: {} as CloudAgentAuthority,
-      },
-    ],
-    [
-      'runtime proxied',
-      {
-        user,
-        authFailedResponse: null,
-        credential: 'human_bearer',
-        cloudAgentRuntimeProxied: true,
-      },
-    ],
-    [
-      'internal api',
-      { user, authFailedResponse: null, credential: 'human_bearer', internalApiUse: true },
-    ],
-    ['service assertion', { user, authFailedResponse: null, credential: 'service_assertion' }],
-  ])('keeps verified non-interactive credentials exempt (%s)', async (_name, auth) => {
-    const context = await createTRPCContext({ req: legacyBearerRequest(), resolvedAuth: auth });
-
-    expect(context.browserSso).toBeUndefined();
-  });
-
-  test('keeps UTS bearer credentials exempt', async () => {
-    const context = await createTRPCContext({
-      req: legacyBearerRequest(),
+      req: new Request('https://example.test/api/trpc/usageAnalytics.getTable', {
+        headers: { authorization: 'Bearer legacy-token' },
+      }),
       resolvedAuth: {
         user,
         authFailedResponse: null,
         credential: 'human_bearer',
-        userBearerFamily: 'uts',
       },
     });
 
+    expect(context.authViaToken).toBe(true);
+    expect(context.userBearerFamily).toBeUndefined();
     expect(context.browserSso).toBeUndefined();
   });
 });

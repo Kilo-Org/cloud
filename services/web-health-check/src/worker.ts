@@ -62,9 +62,11 @@ function mintFailure(error: unknown): 'sts_denied' | 'sts_unavailable' | 'sts_er
  * Why a fetch failed, from a closed set. Never the error's message or cause.
  */
 function fetchFailure(error: unknown): 'timeout' | 'network_error' | 'fetch_error' {
-  if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
-    return 'timeout';
-  }
+  // AbortSignal.timeout() and aborted fetches reject with a DOMException, which is not an Error
+  // subclass in every runtime (for example Workers). Read only the closed name field.
+  const name =
+    typeof error === 'object' && error !== null ? (error as { name?: unknown }).name : undefined;
+  if (name === 'TimeoutError' || name === 'AbortError') return 'timeout';
   return error instanceof TypeError ? 'network_error' : 'fetch_error';
 }
 

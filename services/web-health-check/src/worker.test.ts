@@ -223,6 +223,15 @@ describe('the web health probe', () => {
   it.each([
     ['a timeout', () => new DOMException('timeout sentinel detail', 'TimeoutError'), 'timeout'],
     ['an abort', () => new DOMException('abort sentinel detail', 'AbortError'), 'timeout'],
+    [
+      'a non-Error Workers timeout',
+      () =>
+        Object.assign(Object.create(null), {
+          name: 'TimeoutError',
+          message: 'worker timeout sentinel detail',
+        }),
+      'timeout',
+    ],
     ['a network rejection', () => new TypeError('network sentinel detail'), 'network_error'],
     ['an unexpected failure', () => new Error('fetch sentinel detail'), 'fetch_error'],
   ])('names %s by its fixed reason and never the error text', async (_case, failure, reason) => {

@@ -587,6 +587,39 @@ describe('tool-card output caps removed', () => {
     expect(findByType(root, 'MonoScrollBlock')).toHaveLength(0);
   });
 
+  it('BashToolCardBody treats newline-only output as empty and falls back for blank errors', () => {
+    const outputPart: ToolPart = {
+      ...makeCompletedPart('bash', { command: 'echo hi' }),
+      state: {
+        status: 'completed',
+        input: { command: 'echo hi' },
+        output: '\u001B[31m\u001B[0m\r\n',
+        title: 'bash',
+        metadata: {},
+        time: { start: 0, end: 1 },
+      },
+    };
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const outputRoot = BashToolCardBody({ part: outputPart }) as unknown as React.ReactElement;
+    expect(findByType(outputRoot, 'MonoScrollBlock')).toHaveLength(0);
+
+    const errorPart: ToolPart = {
+      ...makeCompletedPart('bash', { command: 'echo hi' }),
+      state: {
+        status: 'error',
+        input: { command: 'echo hi' },
+        error: '\u001B[31m\u001B[0m\r\n',
+        time: { start: 0, end: 1 },
+      },
+    };
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const errorRoot = BashToolCardBody({ part: errorPart }) as unknown as React.ReactElement;
+    const errorInputs = findByType(errorRoot, 'TextInput');
+    expect(
+      errorInputs.some(el => (el.props as { value?: unknown }).value === 'common.failed')
+    ).toBe(true);
+  });
+
   it('GenericToolCardBody normalizes output and error while leaving fields and JSON untouched', () => {
     const rawField = '\u001B[31mraw\u001B[0m\rfield';
     const part: ToolPart = {

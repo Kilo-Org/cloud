@@ -539,11 +539,17 @@ export function PartDetailTransitionFixture({
   }
   const isDiagnosticsRequest =
     initialPartId === EDIT_DIAGNOSTICS_PART || initialPartId === WRITE_DIAGNOSTICS_PART;
+  const isTerminalRequest =
+    initialPartId === BASH_TERMINAL_PART || initialPartId === GENERIC_TERMINAL_PART;
+  const overriddenPartId =
+    media === undefined && !running && (isDiagnosticsRequest || isTerminalRequest)
+      ? initialPartId
+      : undefined;
   const diagnosticsPartId =
-    media === undefined && !running && isDiagnosticsRequest ? initialPartId : undefined;
-  if (initialPartId === BASH_TERMINAL_PART) {
+    isDiagnosticsRequest && media === undefined && !running ? initialPartId : undefined;
+  if (overriddenPartId === BASH_TERMINAL_PART) {
     shownMessages = bashTerminalMessages;
-  } else if (initialPartId === GENERIC_TERMINAL_PART) {
+  } else if (overriddenPartId === GENERIC_TERMINAL_PART) {
     shownMessages = genericTerminalMessages;
   } else if (diagnosticsPartId === EDIT_DIAGNOSTICS_PART) {
     shownMessages = editDiagnosticsMessages;
@@ -553,8 +559,8 @@ export function PartDetailTransitionFixture({
   let openedPartId = initialPartId;
   if (media !== undefined) {
     openedPartId = MEDIA_PART;
-  } else if (isDiagnosticsRequest) {
-    openedPartId = diagnosticsPartId;
+  } else if (isDiagnosticsRequest || isTerminalRequest) {
+    openedPartId = overriddenPartId;
   }
   // The media variants exist to show the sheet's attachment surface. The
   // transcript and composer behind it belong to the chat fixture and are not

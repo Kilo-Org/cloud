@@ -310,12 +310,16 @@ export function getPartDetailTitle(part: Part): PartDetailTitle {
     // A bash/task call whose `description` is the empty string projects an
     // empty subtitle, and an empty header tells the user nothing about the
     // call; fall back to the tool title the row's prefix would have shown.
-    const hasSubtitle = Boolean(display.subtitle);
+    // The same applies when the subtitle only repeats the title (an unknown
+    // tool that reports its own id): `title: title` names nothing twice.
+    const hasDistinctSubtitle = Boolean(display.subtitle) && display.subtitle !== display.title;
+    if (!hasDistinctSubtitle) {
+      return { prefix: null, text: display.title, translatable: false };
+    }
     return {
-      prefix: display.subtitle ? display.title : null,
-      // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- an empty subtitle must fall back to the tool title; ?? keeps the blank header
-      text: display.subtitle || display.title,
-      translatable: hasSubtitle && display.translatable,
+      prefix: display.title,
+      text: display.subtitle ?? display.title,
+      translatable: display.translatable,
     };
   }
   return { prefix: null, text: i18n.t('common.details'), translatable: false };

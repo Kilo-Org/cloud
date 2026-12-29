@@ -2,6 +2,8 @@ import { View } from 'react-native';
 import { Terminal } from '@/components/ui/icons';
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
 
+import { useTranslation } from 'react-i18next';
+
 import { SelectableText } from '@/components/ui/selectable-text';
 import { codeFieldTextStyle } from '@/lib/rtl-text';
 
@@ -18,13 +20,23 @@ import { ToolErrorText } from './tool-error-text';
  * pending/running status line live in `ToolPartDetailBody`.
  */
 export function BashToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
+  const { t } = useTranslation();
   const command = toolInputFields(part).command ?? '';
   const commandText = `$ ${command}`;
 
   const rawOutput = part.state.status === 'completed' ? part.state.output : undefined;
-  const output = rawOutput === undefined ? undefined : normalizeTerminalOutput(rawOutput);
+  const normalizedOutput = rawOutput === undefined ? undefined : normalizeTerminalOutput(rawOutput);
+  const output =
+    normalizedOutput !== undefined && normalizedOutput.trim().length > 0
+      ? normalizedOutput
+      : undefined;
   const rawError = part.state.status === 'error' ? part.state.error : undefined;
-  const error = rawError === undefined ? undefined : normalizeTerminalOutput(rawError);
+  let error = rawError === undefined ? undefined : normalizeTerminalOutput(rawError);
+  // The status, not the message text, decides whether the part failed: a blank
+  // normalized error still shows a failure line rather than nothing.
+  if (error?.trim().length === 0) {
+    error = t('common.failed');
+  }
 
   return (
     <View className="gap-2">

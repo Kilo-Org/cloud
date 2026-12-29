@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next';
 
 import { SelectableText } from '@/components/ui/selectable-text';
 import { Text } from '@/components/ui/text';
-import { ltrValueTextStyle } from '@/lib/rtl-text';
+import { codeFieldTextStyle } from '@/lib/rtl-text';
 
 import { MonoScrollBlock } from '../mono-scroll-block';
 import { normalizeTerminalOutput } from '../normalize-terminal-output';
@@ -76,9 +76,12 @@ export function GenericToolCardBody({
         <View key={`${field.key}-${index}`} className="gap-1">
           <Text className="text-xs text-muted-foreground">{toolFieldLabel(t, field.key)}</Text>
           <View className={TOOL_VALUE_SURFACE_CLASS}>
+            {/* Tool arguments are code-like values (commands, paths, script
+                names); like the output block below, they stay on the left in
+                every interface rather than following a right-aligned label. */}
             <SelectableText
               className="font-mono text-xs text-foreground"
-              style={ltrValueTextStyle()}
+              style={codeFieldTextStyle()}
             >
               {field.value}
             </SelectableText>

@@ -992,6 +992,180 @@ describe('text document and file attachments', () => {
       { header: 'user file', body: null, unscannable: true },
     ]);
   });
+
+  it('decodes structured text media types with a supported charset', () => {
+    const parts = extractRequestParts(
+      request('messages', {
+        messages: [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'document',
+                source: {
+                  type: 'base64',
+                  media_type: 'application/json',
+                  data: encoded('{"a":1}'),
+                },
+              },
+              {
+                type: 'document',
+                source: {
+                  type: 'base64',
+                  media_type: 'application/ld+json; charset=utf-8',
+                  data: encoded('{"b":2}'),
+                },
+              },
+              {
+                type: 'document',
+                source: {
+                  type: 'base64',
+                  media_type: 'application/xml',
+                  data: encoded('<a/>'),
+                },
+              },
+              {
+                type: 'document',
+                source: {
+                  type: 'base64',
+                  media_type: 'application/json; charset=iso-8859-1',
+                  data: encoded('latin'),
+                },
+              },
+            ],
+          },
+        ],
+      })
+    );
+
+    expect(parts.conversation).toEqual([
+      { header: 'user document', body: '{"a":1}' },
+      { header: 'user document', body: '{"b":2}' },
+      { header: 'user document', body: '<a/>' },
+      { header: 'user document', body: null, unscannable: true },
+    ]);
+
+    expect(
+      extractRequestParts(
+        request('chat_completions', {
+          messages: [
+            {
+              role: 'user',
+              content: [
+                {
+                  type: 'file',
+                  file: {
+                    filename: 'data.json',
+                    file_data: `data:application/json;base64,${encoded('{"c":3}')}`,
+                  },
+                },
+                {
+                  type: 'file',
+                  file: {
+                    filename: 'script.js',
+                    file_data: 'data:application/javascript,const%20x%20%3D%201',
+                  },
+                },
+              ],
+            },
+          ],
+        })
+      ).conversation
+    ).toEqual([
+      { header: 'user file "data.json"', body: '{"c":3}' },
+      { header: 'user file "script.js"', body: 'const x = 1' },
+    ]);
+
+    expect(
+      extractRequestParts(
+        generateContent({
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: 'application/xml',
+                    data: encoded('<root/>'),
+                  },
+                },
+              ],
+            },
+          ],
+        })
+      ).conversation
+    ).toEqual([{ header: 'user file', body: '<root/>' }]);
+  });
+
+  it('keeps attachment headers when decoded text is empty or whitespace', () => {
+    expect(
+      extractRequestParts(
+        request('chat_completions', {
+          messages: [
+            {
+              role: 'user',
+              content: [
+                { type: 'file', file: { filename: 'empty.txt', file_data: 'data:text/plain,' } },
+                {
+                  type: 'file',
+                  file: { filename: 'space.txt', file_data: 'data:text/plain;base64,IA==' },
+                },
+                {
+                  type: 'file',
+                  file: { filename: 'blank.txt', file_data: encoded(' \n\t ') },
+                },
+              ],
+            },
+          ],
+        })
+      ).conversation
+    ).toEqual([
+      { header: 'user file "empty.txt"', body: null },
+      { header: 'user file "space.txt"', body: null },
+      { header: 'user file "blank.txt"', body: null },
+    ]);
+
+    expect(
+      extractRequestParts(
+        request('responses', {
+          input: [
+            {
+              role: 'user',
+              content: [
+                {
+                  type: 'input_file',
+                  filename: 'empty.json',
+                  file_data: `data:application/json;base64,${encoded('  ')}`,
+                },
+              ],
+            },
+          ],
+        })
+      ).conversation
+    ).toEqual([{ header: 'user file "empty.json"', body: null }]);
+
+    expect(
+      extractRequestParts(
+        request('messages', {
+          messages: [
+            {
+              role: 'user',
+              content: [
+                {
+                  type: 'document',
+                  source: {
+                    type: 'base64',
+                    media_type: 'text/plain',
+                    data: encoded(' \n '),
+                  },
+                },
+              ],
+            },
+          ],
+        })
+      ).conversation
+    ).toEqual([{ header: 'user document', body: null }]);
+  });
 });
 
 describe('reasoning', () => {

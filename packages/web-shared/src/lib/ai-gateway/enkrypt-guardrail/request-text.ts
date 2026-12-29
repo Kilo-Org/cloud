@@ -196,13 +196,28 @@ const TEXT_EXTENSIONS = new Set([
   'tex',
 ]);
 
-/** Parses a MIME type, accepting a text type with no charset or a UTF-8/ASCII charset. */
+const STRUCTURED_TEXT_MEDIA_TYPES = new Set([
+  'application/json',
+  'application/jsonl',
+  'application/x-ndjson',
+  'application/xml',
+  'application/javascript',
+  'application/ecmascript',
+  'application/yaml',
+  'application/x-yaml',
+]);
+
+function isStructuredTextMediaType(type: string): boolean {
+  return STRUCTURED_TEXT_MEDIA_TYPES.has(type) || type.endsWith('+json') || type.endsWith('+xml');
+}
+
+/** Parses a MIME type, accepting text types with no charset or a UTF-8/ASCII charset. */
 function isTextMediaType(mimeType: unknown): boolean {
   if (typeof mimeType !== 'string') return false;
   let typeEnd = mimeType.indexOf(';');
   if (typeEnd === -1) typeEnd = mimeType.length;
   const type = mimeType.slice(0, typeEnd).trim().toLowerCase();
-  if (!type.startsWith('text/')) return false;
+  if (!type.startsWith('text/') && !isStructuredTextMediaType(type)) return false;
   if (typeEnd === mimeType.length) return true;
   let start = typeEnd + 1;
   while (start < mimeType.length) {
@@ -262,6 +277,11 @@ function hasTextExtension(filename: unknown): boolean {
   return TEXT_EXTENSIONS.has(filename.slice(dot + 1).toLowerCase());
 }
 
+function decodedTextAttachmentPieces(header: string, decoded: string | null): Piece[] {
+  if (decoded === null) return [omittedAttachment(header)];
+  return decoded.trim() === '' ? [omitted(header)] : [piece(header, [decoded])];
+}
+
 /** Decodes a `data:` URL or raw base64 whose media type or filename says it is text. */
 function decodeFileDataText(fileData: unknown, filename: unknown): string | null {
   if (typeof fileData !== 'string' || fileData.length === 0) return null;
@@ -313,7 +333,7 @@ function chatPartPieces(role: string, part: ChatContentPart): Piece[] {
     case 'file': {
       const header = namedHeader(`${role} file`, part.file.filename);
       const decoded = decodeFileDataText(part.file.file_data, part.file.filename);
-      return decoded === null ? [omittedAttachment(header)] : [piece(header, [decoded])];
+      return decodedTextAttachmentPieces(header, decoded);
     }
     default:
       return unrecognized(role, part);
@@ -501,9 +521,11 @@ function anthropicDocumentPieces(
       ];
     case 'base64': {
       const decoded = decodeBase64DocumentText(source.data, source.media_type);
-      return decoded === null
-        ? [piece(header, texts), omittedAttachment(header)]
-        : [piece(header, [...texts, decoded])];
+      if (decoded === null) return [piece(header, texts), omittedAttachment(header)];
+      if (decoded.trim() === '') {
+        return texts.some(text => text?.trim()) ? [piece(header, texts)] : [omitted(header)];
+      }
+      return [piece(header, [...texts, decoded])];
     }
     default:
       return [piece(header, texts), omittedAttachment(header)];
@@ -815,7 +837,7 @@ function responsesPartPieces(header: string, part: ResponsesMessagePart): Piece[
     case 'input_file': {
       const fileHeader = namedHeader(`${header} file`, part.filename);
       const decoded = decodeFileDataText(part.file_data ?? part.file_url, part.filename);
-      return decoded === null ? [omittedAttachment(fileHeader)] : [piece(fileHeader, [decoded])];
+      return decodedTextAttachmentPieces(fileHeader, decoded);
     }
     default:
       return unrecognized(header, part);
@@ -1004,7 +1026,7 @@ function geminiPartPieces(role: string, part: GeminiPart): Piece[] {
     const header = `${role} ${geminiFileKind(part.inlineData.mimeType)}`;
     if (isTextMediaType(part.inlineData.mimeType)) {
       const decoded = decodeBase64Text(part.inlineData.data);
-      return decoded === null ? [omittedAttachment(header)] : [piece(header, [decoded])];
+      return decodedTextAttachmentPieces(header, decoded);
     }
     return [
       geminiFileKind(part.inlineData.mimeType) === 'image'

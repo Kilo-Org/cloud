@@ -370,7 +370,9 @@
       "linkAnother": "Başka bir sağlayıcı bağla",
       "linkAnotherSubtitle": "kilo.ai üzerindeki bağlı hesaplar sayfasını açar",
       "emptyTitle": "Oturum açma yöntemi yok",
-      "emptyDescription": "Oturum açmak için bir sağlayıcı bağla."
+      "emptyDescription": "Oturum açmak için bir sağlayıcı bağla.",
+      "manageConnectedApps": "Bağlı uygulamaları yönet",
+      "manageConnectedAppsSubtitle": "Hesabınıza bağlı üçüncü taraf uygulamaları inceleyin"
     },
     "providerKeys": {
       "title": "Sağlayıcı anahtarları",

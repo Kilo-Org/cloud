@@ -371,7 +371,9 @@
       "linkAnother": "קישור ספק נוסף",
       "linkAnotherSubtitle": "פותח את דף החשבונות המקושרים ב-kilo.ai",
       "emptyTitle": "אין שיטות התחברות",
-      "emptyDescription": "קשר ספק כדי להתחבר באמצעותו."
+      "emptyDescription": "קשר ספק כדי להתחבר באמצעותו.",
+      "manageConnectedApps": "ניהול אפליקציות מחוברות",
+      "manageConnectedAppsSubtitle": "סקירת אפליקציות של צד שלישי המחוברות לחשבון שלך"
     },
     "providerKeys": {
       "title": "מפתחות ספקים",

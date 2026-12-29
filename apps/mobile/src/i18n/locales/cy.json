@@ -374,7 +374,9 @@
       "linkAnother": "Cysylltu darparwr arall",
       "linkAnotherSubtitle": "Yn agor y dudalen cyfrifon cysylltiedig ar kilo.ai",
       "emptyTitle": "Dim dulliau mewngofnodi",
-      "emptyDescription": "Cysylltwch ddarparwr i fewngofnodi ag ef."
+      "emptyDescription": "Cysylltwch ddarparwr i fewngofnodi ag ef.",
+      "manageConnectedApps": "Rheoli apiau cysylltiedig",
+      "manageConnectedAppsSubtitle": "Adolygu apiau trydydd parti sydd wedi'u cysylltu â'ch cyfrif"
     },
     "providerKeys": {
       "title": "Allweddi darparwr",

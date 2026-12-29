@@ -369,7 +369,9 @@
       "linkAnother": "ເຊື່ອມໂຍງຜູ້ໃຫ້ບໍລິການອື່ນ",
       "linkAnotherSubtitle": "ເປີດໜ້າບັນຊີທີ່ເຊື່ອມຕໍ່ຢູ່ kilo.ai",
       "emptyTitle": "ບໍ່ມີວິທີເຂົ້າສູ່ລະບົບ",
-      "emptyDescription": "ເຊື່ອມໂຍງຜູ້ໃຫ້ບໍລິການ ເພື່ອໃຊ້ເຂົ້າສູ່ລະບົບ."
+      "emptyDescription": "ເຊື່ອມໂຍງຜູ້ໃຫ້ບໍລິການ ເພື່ອໃຊ້ເຂົ້າສູ່ລະບົບ.",
+      "manageConnectedApps": "ຈັດການແອັບທີ່ເຊື່ອມໂຍງ",
+      "manageConnectedAppsSubtitle": "ກວດສອບແອັບຂອງບຸກຄົນທີສາມທີ່ເຊື່ອມໂຍງກັບບັນຊີຂອງທ່ານ"
     },
     "providerKeys": {
       "title": "ຄີຂອງຜູ້ໃຫ້ບໍລິການ",

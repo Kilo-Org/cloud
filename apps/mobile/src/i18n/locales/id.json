@@ -369,7 +369,9 @@
       "linkAnother": "Tautkan penyedia lain",
       "linkAnotherSubtitle": "Membuka halaman akun terhubung di kilo.ai",
       "emptyTitle": "Tidak ada metode masuk",
-      "emptyDescription": "Tautkan penyedia untuk masuk dengannya."
+      "emptyDescription": "Tautkan penyedia untuk masuk dengannya.",
+      "manageConnectedApps": "Kelola aplikasi tertaut",
+      "manageConnectedAppsSubtitle": "Tinjau aplikasi pihak ketiga yang tertaut ke akunmu"
     },
     "providerKeys": {
       "title": "Kunci penyedia",

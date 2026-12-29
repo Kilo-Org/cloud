@@ -371,7 +371,9 @@
       "linkAnother": "Saistīt citu nodrošinātāju",
       "linkAnotherSubtitle": "Atver saistīto kontu lapu vietnē kilo.ai",
       "emptyTitle": "Nav pierakstīšanās metožu",
-      "emptyDescription": "Saisti nodrošinātāju, lai pierakstītos ar to."
+      "emptyDescription": "Saisti nodrošinātāju, lai pierakstītos ar to.",
+      "manageConnectedApps": "Pārvaldīt savienotās lietotnes",
+      "manageConnectedAppsSubtitle": "Pārskatiet trešo pušu lietotnes, kas saistītas ar jūsu kontu"
     },
     "providerKeys": {
       "title": "Nodrošinātāju atslēgas",

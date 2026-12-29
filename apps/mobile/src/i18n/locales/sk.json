@@ -372,7 +372,9 @@
       "linkAnother": "Prepojiť ďalšieho poskytovateľa",
       "linkAnotherSubtitle": "Otvorí stránku prepojených účtov na kilo.ai",
       "emptyTitle": "Žiadne spôsoby prihlásenia",
-      "emptyDescription": "Po prepojení poskytovateľa sa cez neho budeš môcť prihlásiť."
+      "emptyDescription": "Po prepojení poskytovateľa sa cez neho budeš môcť prihlásiť.",
+      "manageConnectedApps": "Spravovať prepojené aplikácie",
+      "manageConnectedAppsSubtitle": "Skontrolovať aplikácie tretích strán prepojené s tvojím účtom"
     },
     "providerKeys": {
       "title": "Kľúče poskytovateľov",

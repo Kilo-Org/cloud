@@ -369,7 +369,9 @@
       "linkAnother": "Pautkan pembekal lain",
       "linkAnotherSubtitle": "Membuka halaman akaun yang disambungkan di kilo.ai",
       "emptyTitle": "Tiada kaedah log masuk",
-      "emptyDescription": "Pautkan pembekal untuk log masuk dengannya."
+      "emptyDescription": "Pautkan pembekal untuk log masuk dengannya.",
+      "manageConnectedApps": "Urus apl yang disambungkan",
+      "manageConnectedAppsSubtitle": "Semak apl pihak ketiga yang disambungkan ke akaun anda"
     },
     "providerKeys": {
       "title": "Kunci pembekal",

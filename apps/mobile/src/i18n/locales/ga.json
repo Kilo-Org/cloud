@@ -373,7 +373,9 @@
       "linkAnother": "Nasc soláthraí eile",
       "linkAnotherSubtitle": "Osclaíonn sé leathanach na gcuntas nasctha ar kilo.ai",
       "emptyTitle": "Níl aon mhodh sínithe isteach ann",
-      "emptyDescription": "Nasc soláthraí chun síniú isteach leis."
+      "emptyDescription": "Nasc soláthraí chun síniú isteach leis.",
+      "manageConnectedApps": "Bainistigh aipeanna nasctha",
+      "manageConnectedAppsSubtitle": "Athbhreithnigh aipeanna tríú páirtí atá nasctha le do chuntas"
     },
     "providerKeys": {
       "title": "Eochracha soláthraí",

@@ -370,7 +370,9 @@
       "linkAnother": "اتصال ارائه‌دهنده‌ای دیگر",
       "linkAnotherSubtitle": "صفحه حساب‌های متصل را در kilo.ai باز می‌کند",
       "emptyTitle": "روش ورودی وجود ندارد",
-      "emptyDescription": "یک ارائه‌دهنده را متصل کنید تا با آن وارد شوید."
+      "emptyDescription": "یک ارائه‌دهنده را متصل کنید تا با آن وارد شوید.",
+      "manageConnectedApps": "مدیریت برنامه‌های متصل",
+      "manageConnectedAppsSubtitle": "بررسی برنامه‌های شخص ثالث متصل به حساب شما"
     },
     "providerKeys": {
       "title": "کلیدهای ارائه‌دهنده",

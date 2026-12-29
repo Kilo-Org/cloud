@@ -372,7 +372,9 @@
       "linkAnother": "Połącz innego dostawcę",
       "linkAnotherSubtitle": "Otwiera stronę połączonych kont w kilo.ai",
       "emptyTitle": "Brak metod logowania",
-      "emptyDescription": "Połącz dostawcę, aby logować się za jego pomocą."
+      "emptyDescription": "Połącz dostawcę, aby logować się za jego pomocą.",
+      "manageConnectedApps": "Zarządzaj połączonymi aplikacjami",
+      "manageConnectedAppsSubtitle": "Przejrzyj aplikacje innych firm połączone z Twoim kontem"
     },
     "providerKeys": {
       "title": "Klucze dostawców",

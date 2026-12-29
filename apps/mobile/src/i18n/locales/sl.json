@@ -372,7 +372,9 @@
       "linkAnother": "Poveži drugega ponudnika",
       "linkAnotherSubtitle": "Odpre stran povezanih računov na kilo.ai",
       "emptyTitle": "Ni načinov prijave",
-      "emptyDescription": "Poveži ponudnika, da se lahko prijaviš z njim."
+      "emptyDescription": "Poveži ponudnika, da se lahko prijaviš z njim.",
+      "manageConnectedApps": "Upravljaj povezane aplikacije",
+      "manageConnectedAppsSubtitle": "Preglej aplikacije tretjih oseb, povezane s tvojim računom"
     },
     "providerKeys": {
       "title": "Ključi ponudnikov",

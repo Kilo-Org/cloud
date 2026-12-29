@@ -371,7 +371,9 @@
       "linkAnother": "Collega un altro provider",
       "linkAnotherSubtitle": "Apre la pagina degli account collegati su kilo.ai",
       "emptyTitle": "Nessun metodo di accesso",
-      "emptyDescription": "Collega un provider per usarlo per l'accesso."
+      "emptyDescription": "Collega un provider per usarlo per l'accesso.",
+      "manageConnectedApps": "Gestisci app collegate",
+      "manageConnectedAppsSubtitle": "Rivedi le app di terze parti collegate al tuo account"
     },
     "providerKeys": {
       "title": "Chiavi dei provider",

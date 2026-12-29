@@ -369,7 +369,9 @@
       "linkAnother": "关联其他登录方式",
       "linkAnotherSubtitle": "打开 kilo.ai 上的已关联账户页面",
       "emptyTitle": "暂无登录方式",
-      "emptyDescription": "关联一个账户后即可用它登录。"
+      "emptyDescription": "关联一个账户后即可用它登录。",
+      "manageConnectedApps": "管理已连接的应用",
+      "manageConnectedAppsSubtitle": "查看连接到你的账户的第三方应用"
     },
     "providerKeys": {
       "title": "提供商密钥",

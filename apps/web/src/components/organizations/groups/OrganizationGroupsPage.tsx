@@ -10,7 +10,7 @@ import { createElement, type ElementType, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import {
   OrganizationGroupsDrawerStackProvider,
-  useOrganizationGroupsDrawerStack,
+  useOrganizationGroupsDrawerActions,
 } from '@/components/organizations/groups/drawer/OrganizationGroupsDrawerStack';
 import { modelAccessPolicyClientDefinition as modelAccessDefinition } from './policies/model-access/model-access.definition.client';
 import {
@@ -147,7 +147,7 @@ function GroupsPageContent({
 }) {
   const { userRole: currentRole } = useEffectiveOrganizationRole(role);
   const trpc = useTRPC();
-  const drawer = useOrganizationGroupsDrawerStack();
+  const drawer = useOrganizationGroupsDrawerActions();
   const queryClient = useQueryClient();
   const canManage = canManageOrganization(currentRole);
   const canViewSettings = canManageOrganization(currentRole) || currentRole === 'billing_manager';

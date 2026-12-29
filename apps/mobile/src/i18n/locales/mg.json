@@ -5270,7 +5270,10 @@
         "authHeaderRequired": "Ampidiro ny anaran'ny lohateny.",
         "authSecretRequired": "Ampidiro ny tsiambaratelo zaraina.",
         "authSecretTooShort": "Mampiasà farafahakeliny 16 tarehintsoratra."
-      }
+      },
+      "skipIfRunning": "Tsy ataovy raha mbola mandeha ny fanatanterahana teo aloha",
+      "skipIfRunningDescriptionWebhook": "Ekena ary tsy tanterahina ny fangatahana Webhook raha mbola mandeha ny fanatanterahana.",
+      "skipIfRunningDescriptionScheduled": "Tsy tanterahina ny fanatanterahana voalahatra mandra-pahavitan'ny fanatanterahana ankehitriny."
     }
   },
   "sessionShare": {

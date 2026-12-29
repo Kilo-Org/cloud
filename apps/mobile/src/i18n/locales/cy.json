@@ -5654,7 +5654,10 @@
         "authHeaderRequired": "Rhowch enw’r pennawd.",
         "authSecretRequired": "Rhowch y gyfrinach a rennir.",
         "authSecretTooShort": "Defnyddiwch o leiaf 16 nod."
-      }
+      },
+      "skipIfRunning": "Hepgor os yw rhediad blaenorol yn dal i fynd rhagddo",
+      "skipIfRunningDescriptionWebhook": "Caiff ceisiadau bachyn gwe eu cydnabod a'u hepgor tra bod rhediad yn mynd rhagddo.",
+      "skipIfRunningDescriptionScheduled": "Caiff rhediadau ar atodlen eu hepgor hyd nes bod y rhediad cyfredol wedi gorffen."
     }
   },
   "sessionShare": {

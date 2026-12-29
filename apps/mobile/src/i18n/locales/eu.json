@@ -5270,7 +5270,10 @@
         "authHeaderRequired": "Sartu goiburuaren izena.",
         "authSecretRequired": "Sartu sekretu partekatua.",
         "authSecretTooShort": "Erabili gutxienez 16 karaktere."
-      }
+      },
+      "skipIfRunning": "Saltatu aurreko exekuzio bat oraindik abian bada",
+      "skipIfRunningDescriptionWebhook": "Webhook eskaerak jasotzat ematen dira eta saltatzen dira exekuzio bat abian den bitartean.",
+      "skipIfRunningDescriptionScheduled": "Programatutako exekuzioak saltatzen dira uneko exekuzioa amaitu arte."
     }
   },
   "sessionShare": {

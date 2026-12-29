@@ -5186,7 +5186,10 @@
         "authHeaderRequired": "Tinye aha isi.",
         "authSecretRequired": "Tinye nzuzo nkekọrịta.",
         "authSecretTooShort": "Jiri opekata mpe mkpụrụedemede 16."
-      }
+      },
+      "skipIfRunning": "Wụpụ ma ọ bụrụ na ọsọ gara aga ka na-aga n'ihu",
+      "skipIfRunningDescriptionWebhook": "A na-anabata ma na-ewepụ arịrịọ webhook mgbe ọsọ na-aga n'ihu.",
+      "skipIfRunningDescriptionScheduled": "A na-ewepụ ọsọ ndị a haziri ruo mgbe ọsọ ugbu a gwụchara."
     }
   },
   "sessionShare": {

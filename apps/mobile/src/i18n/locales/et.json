@@ -5270,7 +5270,10 @@
         "authHeaderRequired": "Sisesta päise nimi.",
         "authSecretRequired": "Sisesta jagatud saladus.",
         "authSecretTooShort": "Kasuta vähemalt 16 tähemärki."
-      }
+      },
+      "skipIfRunning": "Jäta vahele, kui eelmine käivitus on veel pooleli",
+      "skipIfRunningDescriptionWebhook": "Veebihaagi taotlused kinnitatakse ja jäetakse vahele, kui käivitus on pooleli.",
+      "skipIfRunningDescriptionScheduled": "Ajakavalised käivitused jäetakse vahele, kuni praegune käivitus lõpeb."
     }
   },
   "sessionShare": {

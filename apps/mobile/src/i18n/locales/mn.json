@@ -5270,7 +5270,10 @@
         "authHeaderRequired": "Толгойн нэрийг оруулна уу.",
         "authSecretRequired": "Хуваалцсан нууцыг оруулна уу.",
         "authSecretTooShort": "Дор хаяж 16 тэмдэгт ашиглана уу."
-      }
+      },
+      "skipIfRunning": "Өмнөх ажиллуулалт үргэлжилж байвал алгасах",
+      "skipIfRunningDescriptionWebhook": "Ажиллуулалт үргэлжилж байх үед вебхук хүсэлтүүдийг хүлээн авч, алгасна.",
+      "skipIfRunningDescriptionScheduled": "Одоогийн ажиллуулалт дуустал хуваарьт ажиллуулалтууд алгасагдана."
     }
   },
   "sessionShare": {

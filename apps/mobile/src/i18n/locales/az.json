@@ -5270,7 +5270,10 @@
         "authHeaderRequired": "Başlıq adını daxil edin.",
         "authSecretRequired": "Ortaq sirri daxil edin.",
         "authSecretTooShort": "Ən azı 16 simvol istifadə edin."
-      }
+      },
+      "skipIfRunning": "Əvvəlki icra hələ davam edirsə, atla",
+      "skipIfRunningDescriptionWebhook": "İcra davam edərkən vebhuk sorğuları təsdiqlənir və atlanır.",
+      "skipIfRunningDescriptionScheduled": "Cari icra bitənə qədər cədvəl üzrə icralar atlanır."
     }
   },
   "sessionShare": {

@@ -5270,7 +5270,10 @@
         "authHeaderRequired": "हेडरको नाम प्रविष्ट गर्नुहोस्।",
         "authSecretRequired": "साझा गोप्य प्रविष्ट गर्नुहोस्।",
         "authSecretTooShort": "कम्तीमा 16 वर्ण प्रयोग गर्नुहोस्।"
-      }
+      },
+      "skipIfRunning": "अघिल्लो रन अझै जारी छ भने छुटाउनुहोस्",
+      "skipIfRunningDescriptionWebhook": "रन जारी हुँदा वेबहुक अनुरोधहरू स्वीकार गरी छुटाइन्छ।",
+      "skipIfRunningDescriptionScheduled": "हालको रन सकिएसम्म अनुसूचित रनहरू छुटाइन्छन्।"
     }
   },
   "sessionShare": {

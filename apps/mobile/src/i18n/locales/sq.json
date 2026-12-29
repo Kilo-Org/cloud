@@ -5270,7 +5270,10 @@
         "authHeaderRequired": "Vendos emrin e kokës.",
         "authSecretRequired": "Vendos sekretin e përbashkët.",
         "authSecretTooShort": "Përdor të paktën 16 karaktere."
-      }
+      },
+      "skipIfRunning": "Kapërce nëse një ekzekutim i mëparshëm është ende në vazhdim",
+      "skipIfRunningDescriptionWebhook": "Kërkesat e webhook-ut konfirmohen dhe kapërcehen ndërsa një ekzekutim është në vazhdim.",
+      "skipIfRunningDescriptionScheduled": "Ekzekutimet e planifikuara kapërcehen derisa ekzekutimi aktual të përfundojë."
     }
   },
   "sessionShare": {

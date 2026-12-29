@@ -5366,7 +5366,10 @@
         "authHeaderRequired": "Saisissez le nom de l’en-tête.",
         "authSecretRequired": "Saisissez le secret partagé.",
         "authSecretTooShort": "Utilisez au moins 16 caractères."
-      }
+      },
+      "skipIfRunning": "Ignorer si une exécution précédente est toujours en cours",
+      "skipIfRunningDescriptionWebhook": "Les requêtes webhook sont acquittées et ignorées pendant qu’une exécution est en cours.",
+      "skipIfRunningDescriptionScheduled": "Les exécutions planifiées sont ignorées jusqu’à ce que l’exécution en cours se termine."
     }
   },
   "sessionShare": {

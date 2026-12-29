@@ -5462,7 +5462,10 @@
         "authHeaderRequired": "Informe o nome do cabeçalho.",
         "authSecretRequired": "Informe o segredo compartilhado.",
         "authSecretTooShort": "Use pelo menos 16 caracteres."
-      }
+      },
+      "skipIfRunning": "Pular se uma execução anterior ainda estiver em andamento",
+      "skipIfRunningDescriptionWebhook": "As solicitações de webhook são reconhecidas e ignoradas enquanto uma execução está em andamento.",
+      "skipIfRunningDescriptionScheduled": "As execuções agendadas são ignoradas até que a execução atual termine."
     }
   },
   "sessionShare": {

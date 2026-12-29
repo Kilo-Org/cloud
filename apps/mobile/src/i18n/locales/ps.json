@@ -5270,7 +5270,10 @@
         "authHeaderRequired": "د سرلیک نوم ولیکئ.",
         "authSecretRequired": "ګډ راز ولیکئ.",
         "authSecretTooShort": "لږ تر لږه 16 توري وکاروئ."
-      }
+      },
+      "skipIfRunning": "که پخوانی چل لا هم روان وي، پرېږدئ",
+      "skipIfRunningDescriptionWebhook": "د ویب‌هوک غوښتنې د یو چل په جریان کې تاییدېږي او پرېښودل کېږي.",
+      "skipIfRunningDescriptionScheduled": "مهالویز چلونه تر هغه وخته پرېښودل کېږي چې اوسنی چل پای ته ورسېږي."
     }
   },
   "sessionShare": {

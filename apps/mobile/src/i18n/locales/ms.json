@@ -5182,7 +5182,10 @@
         "authHeaderRequired": "Masukkan nama pengepala.",
         "authSecretRequired": "Masukkan rahsia dikongsi.",
         "authSecretTooShort": "Gunakan sekurang-kurangnya 16 aksara."
-      }
+      },
+      "skipIfRunning": "Langkau jika larian sebelumnya masih berjalan",
+      "skipIfRunningDescriptionWebhook": "Permintaan webhook diakui dan dilangkau semasa larian sedang berjalan.",
+      "skipIfRunningDescriptionScheduled": "Larian berjadual dilangkau sehingga larian semasa selesai."
     }
   },
   "sessionShare": {

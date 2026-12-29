@@ -5270,7 +5270,10 @@
         "authHeaderRequired": "ହେଡର ନାମ ଦିଅନ୍ତୁ।",
         "authSecretRequired": "ଅଂଶୀଦାର ଗୁପ୍ତ କୋଡ୍ ଦିଅନ୍ତୁ।",
         "authSecretTooShort": "ଅତିକମରେ ୧୬ଟି ଅକ୍ଷର ବ୍ୟବହାର କରନ୍ତୁ।"
-      }
+      },
+      "skipIfRunning": "ପୂର୍ବ ରନ୍ ଏବେ ବି ଚାଲୁ ଥିଲେ ଛାଡ଼ନ୍ତୁ",
+      "skipIfRunningDescriptionWebhook": "ରନ୍ ଚାଲୁ ଥିବା ସମୟରେ ୱେବହୁକ୍ ଅନୁରୋଧଗୁଡ଼ିକ ସ୍ୱୀକୃତ ହୋଇ ଛାଡ଼ି ଦିଆଯାଏ।",
+      "skipIfRunningDescriptionScheduled": "ବର୍ତ୍ତମାନର ରନ୍ ସମାପ୍ତ ହେବା ପର୍ଯ୍ୟନ୍ତ ନିର୍ଧାରିତ ରନ୍‌ଗୁଡ଼ିକ ଛାଡ଼ି ଦିଆଯାଏ।"
     }
   },
   "sessionShare": {

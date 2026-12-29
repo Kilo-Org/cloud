@@ -5270,7 +5270,10 @@
         "authHeaderRequired": "Başlık adını girin.",
         "authSecretRequired": "Paylaşılan gizli anahtarı girin.",
         "authSecretTooShort": "En az 16 karakter kullanın."
-      }
+      },
+      "skipIfRunning": "Önceki bir çalıştırma hâlâ sürüyorsa atla",
+      "skipIfRunningDescriptionWebhook": "Bir çalıştırma sürerken web kancası istekleri onaylanır ve atlanır.",
+      "skipIfRunningDescriptionScheduled": "Geçerli çalıştırma tamamlanana kadar zamanlanmış çalıştırmalar atlanır."
     }
   },
   "sessionShare": {

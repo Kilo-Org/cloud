@@ -5270,7 +5270,10 @@
         "authHeaderRequired": "ශීර්ෂ නම ඇතුළත් කරන්න෴",
         "authSecretRequired": "හවුල් රහස ඇතුළත් කරන්න෴",
         "authSecretTooShort": "අවම වශයෙන් අක්ෂර 16ක් භාවිත කරන්න෴"
-      }
+      },
+      "skipIfRunning": "පෙර ධාවනයක් තවමත් සිදුවෙමින් පවතී නම් මඟ හරින්න",
+      "skipIfRunningDescriptionWebhook": "ධාවනයක් සිදුවෙමින් පවතින අතරතුර වෙබ්හුක් ඉල්ලීම් පිළිගෙන මඟ හරිනු ලැබේ.",
+      "skipIfRunningDescriptionScheduled": "වත්මන් ධාවනය අවසන් වන තෙක් කාලසටහන් ධාවන මඟ හරිනු ලැබේ."
     }
   },
   "sessionShare": {

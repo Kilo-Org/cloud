@@ -1,3 +1,4 @@
+import webPackageJson from '../../package.json';
 import {
   MIN_CRON_INTERVAL_MS,
   validateCronExpression,
@@ -6,6 +7,10 @@ import {
 } from './cron-validation';
 
 describe('web cron validation', () => {
+  it('pins the croner version used by the web cron helpers', () => {
+    expect(webPackageJson.dependencies.croner).toBe('11.1.0');
+  });
+
   it('uses the shared 1-minute minimum interval', () => {
     expect(MIN_CRON_INTERVAL_MS).toBe(60_000);
   });

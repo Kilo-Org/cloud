@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -1401,6 +1409,7 @@ function lanedRunnerFixture(t) {
       'shard=$(printf %s "$*" | sed -n \'s/.*--shard=\\([0-9]*\\)\\/48.*/\\1/p\')',
       'echo $$ > "$STUB_DIR/pid-$shard"',
       'echo "start $(date +%s%N) suffix=$CLOUD_AGENT_VITE_CACHE_SUFFIX tmpdir=$TMPDIR" >> "$STUB_DIR/log-$shard"',
+      'if [ "$shard" = "${STUB_TERM_SHARD:-}" ]; then outer=$(ps -o ppid= -p "$PPID" | tr -d " "); kill -TERM "$outer"; fi',
       'sleep "${STUB_SLEEP:-1}"',
       'if [ "$shard" = "${STUB_VANISH_SHARD:-}" ]; then rm -f "$GITHUB_STEP_SUMMARY"; mkdir "$GITHUB_STEP_SUMMARY"; fi',
       'echo "end $(date +%s%N)" >> "$STUB_DIR/log-$shard"',
@@ -1433,6 +1442,8 @@ test('the workers vitest config honors the per-lane cache suffix', () => {
   );
   assert.match(config, /CLOUD_AGENT_VITE_CACHE_SUFFIX/);
   assert.match(config, /vite-cloud-agent-next\$\{process\.env\.CLOUD_AGENT_VITE_CACHE_SUFFIX/);
+  assert.match(config, /join\(tmpdir\(\), `vite-cloud-agent-next\$\{viteCacheSuffix\}`\)/);
+  assert.match(config, /cacheDir: lanedCacheDir/);
 });
 
 test('laned runner runs both lanes at once with separate caches and scratch dirs', async t => {
@@ -1493,6 +1504,30 @@ test('a lane that exits 0 without a result line fails the job', async t => {
   });
   assert.notEqual(result.status, 0, result.stderr);
   assert.match(result.stderr, /missing terminal results/);
+});
+
+test('laned rows sort by their lowest canonical part', () => {
+  const rows = packCloudAgentParts(['workers-47', 'workers-21', 'workers-25', 'workers-32', 'workers-1'], {
+    lanes: true,
+  });
+  assert.deepEqual(rows, ['workers-1', 'workers-47|workers-21', 'workers-25|workers-32']);
+});
+
+test('a termination signal during lane launch still stops every lane', async t => {
+  const f = lanedRunnerFixture(t);
+  const result = spawnSync('bash', [f.script], {
+    cwd: f.repoRoot,
+    encoding: 'utf8',
+    env: f.env({ STUB_TERM_SHARD: '1', STUB_SLEEP: '20' }),
+    timeout: 60000,
+  });
+  assert.equal(result.status, 143, result.stderr);
+  for (const shard of ['1', '2']) {
+    const pidFile = join(f.dir, `pid-${shard}`);
+    if (!existsSync(pidFile)) continue;
+    const pid = Number(readFileSync(pidFile, 'utf8').trim());
+    assert.throws(() => process.kill(pid, 0), /ESRCH/, `lane stub ${pid} must not survive`);
+  }
 });
 
 test('laned runner terminates both process groups on cancellation', async t => {

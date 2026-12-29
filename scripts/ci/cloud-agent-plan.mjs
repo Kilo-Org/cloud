@@ -250,7 +250,13 @@ export function packCloudAgentParts(parts, { lanes = false } = {}) {
       part => selected.has(part) && packableFamily(part) === family
     );
     if (lanes && family === 'workers') {
-      for (const row of packWorkerLanes(members)) pushRow(row.split(/[+|]/)[0], row);
+      for (const row of packWorkerLanes(members))
+        pushRow(
+          row
+            .split(/[+|]/)
+            .reduce((a, b) => (CANONICAL_PART_INDEX.get(a) <= CANONICAL_PART_INDEX.get(b) ? a : b)),
+          row
+        );
       continue;
     }
     const longestFirst = [...members].sort(

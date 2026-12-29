@@ -1,4 +1,5 @@
 import type { UUID } from 'node:crypto';
+import { captureException } from '@sentry/nextjs';
 import * as z from 'zod';
 import type { StsEnvironment } from '@kilocode/sts-contracts';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
@@ -51,6 +52,42 @@ import { and, eq } from 'drizzle-orm';
 const headers = { 'Cache-Control': 'no-store' };
 const grants = [{ scope: UTS_SIGN_IN_CREATE_SCOPE, workload: 'uts', caller: 'uts' }];
 const MAX_SIGN_IN_CREATE_BODY_BYTES = 32 * 1024;
+const SAFE_ERROR_CODE = /^[A-Za-z0-9_.-]{1,64}$/;
+
+function errorDetails(error: unknown): {
+  name: string;
+  status?: number;
+  code?: string;
+} {
+  const record =
+    error !== null && typeof error === 'object' ? (error as Record<string, unknown>) : undefined;
+  const rawName =
+    error instanceof Error
+      ? error.name
+      : typeof record?.name === 'string'
+        ? record.name
+        : typeof error;
+  const details: { name: string; status?: number; code?: string } = {
+    name: SAFE_ERROR_CODE.test(rawName) ? rawName : 'Error',
+  };
+  if (typeof record?.status === 'number' && Number.isInteger(record.status)) {
+    details.status = record.status;
+  }
+  const cause =
+    record?.cause !== null && typeof record?.cause === 'object'
+      ? (record.cause as Record<string, unknown>)
+      : undefined;
+  const rawCode =
+    typeof record?.code === 'string'
+      ? record.code
+      : typeof cause?.code === 'string'
+        ? cause.code
+        : undefined;
+  if (rawCode !== undefined && SAFE_ERROR_CODE.test(rawCode)) {
+    details.code = rawCode;
+  }
+  return details;
+}
 
 function refused(provider: UtsSignInCreateRequest['provider'], reason: string) {
   // The reason names no account, address or address fragment.
@@ -349,7 +386,19 @@ export async function POST(request: Request): Promise<Response> {
     return Response.json(await create(parsed.data, admission.deployment.environment), {
       headers,
     });
-  } catch {
+  } catch (error) {
+    const details = errorDetails(error);
+    console.error(
+      JSON.stringify({
+        event: 'uts.sign_in_create.error',
+        provider: parsed.data.provider,
+        error: details,
+      })
+    );
+    captureException(new Error('UTS sign-in create failed'), {
+      tags: { operation: 'uts_sign_in_create', provider: parsed.data.provider },
+      extra: { error: details },
+    });
     return Response.json({ outcome: 'retry' }, { status: 503, headers });
   }
 }

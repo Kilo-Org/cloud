@@ -87,7 +87,7 @@ token for its exact repositories and permissions through `.github/actions/sts-gi
 `pull_requests: write` alone. Each job mints and uses its own token because GitHub drops masked
 values from job outputs. GitHub refuses a `GITHUB_TOKEN` pull-request create and approve, which is
 why the repository's automated PRs and the janitor approval use the App.
-`catalog-merge`, the release notes job and the manual changelog rewrite mint their
+`catalog-verify`, the release notes job and the manual changelog rewrite mint their
 `web:mcp-catalog-token.mint` token directly through STS with GitHub OIDC and read no secret bundle.
 The release notes jobs use `release-catalog-notes` and receive neither the Expo token nor a
 GitHub App token grant. The manual changelog rewrite shares that environment, and its `open-pr`
@@ -170,9 +170,10 @@ the tool by its path, without a package manager and without adding it to `PATH`.
   the runtime code of the pinned CLI version and of the dependencies npm resolves for it at
   install time. The stage job uses the same verified CLI artifact; neither job installs packages.
 
-`catalog-merge` mints a short-lived catalog token through STS before unpacking a verified same-run
+`catalog-verify` mints a short-lived catalog token through STS before unpacking a verified same-run
 workspace. `catalog-prepare` installs the CLI and package tree without OIDC. The scripts run with
-the OIDC request variables removed and never receive a secret bundle.
+the OIDC request variables removed and never receive a secret bundle. `catalog-merge` reports
+the result without any token permissions. The required check is `catalog (PR)`.
 
 ## Tests
 

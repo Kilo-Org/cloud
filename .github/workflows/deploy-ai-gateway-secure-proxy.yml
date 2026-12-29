@@ -12,6 +12,8 @@ concurrency:
 
 jobs:
   verify-main:
+    outputs:
+      gate: ${{ steps.deploy_gate_mode.outputs.gate }}
     permissions:
       actions: read
       contents: read
@@ -85,7 +87,7 @@ jobs:
       github.repository == 'Kilo-Org/cloud' &&
       github.ref == 'refs/heads/main' &&
       !cancelled() &&
-      (needs.verify-main.result == 'success' || (vars.CI_DEPLOY_GATE != 'enforce' && vars.CI_DEPLOY_GATE != 'hold')) &&
+      (needs.verify-main.result == 'success' || needs.verify-main.outputs.gate == 'legacy') &&
       vars.ENV_SYNC_VERCEL_OIDC_POLICY_ID != ''
     permissions:
       contents: read

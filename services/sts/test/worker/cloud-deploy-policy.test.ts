@@ -1093,6 +1093,13 @@ describe('Bouncer deployment policy', () => {
       expect(() => load({ scriptTags: { ...grant.scriptTags, bouncer: '0'.repeat(32) } })).toThrow(
         /must read ci-deploy-bouncer/
       );
+      expect(() => load({ scriptTags: { ...grant.scriptTags, extra: 'a'.repeat(32) } })).toThrow(
+        /read-only Bouncer plan/
+      );
+      const missing = Object.fromEntries(
+        Object.entries(grant.scriptTags).filter(([script]) => script !== 'bouncer')
+      );
+      expect(() => load({ scriptTags: missing })).toThrow(/read-only Bouncer plan/);
       for (const raised of [{ ttlSeconds: 900 }, { maxActive: 2 }, { maxPerHour: 13 }]) {
         expect(() => load(raised)).toThrow(/read-only Bouncer plan/);
       }

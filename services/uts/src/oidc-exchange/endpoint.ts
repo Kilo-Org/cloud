@@ -427,8 +427,16 @@ export async function mintForTrustPolicies(
             ...expected,
             declaredIssuer: refreshed.issuer,
           });
-        } catch {
+        } catch (error) {
           // Do not convert a definitive token failure into 503 if forceRefresh fails.
+          console.warn(
+            JSON.stringify({
+              event: 'uts.oidc.jwks_refresh_failed',
+              issuer: policy.issuer,
+              grantType: params.grantType,
+              error: String(error),
+            })
+          );
         }
       }
       let issuerOutcomes = outcomesByIssuer.get(policy.issuer);

@@ -609,6 +609,7 @@ type CredentialEnv = Pick<Env, 'SANDBOX_CONTAINERS'> &
       | 'GITHUB_APP_BOT_USER_ID'
       | 'GITHUB_LITE_APP_BOT_USER_ID'
       | 'AGENT_ENV_VARS_PRIVATE_KEY'
+      | 'ENVIRONMENT'
       | 'KMS_GCP'
     >
   > &
@@ -1955,7 +1956,7 @@ export async function prepareSessionCredentials(input: {
   ) {
     invalidCredentials();
   }
-  const keys = cloudAgentEnvelopeKeys(env, 'cloud-agent-env', { allowLegacyDoSnapshot: true });
+  const keys = cloudAgentEnvelopeKeys(env, 'cloud-agent-env');
   const payload = buildSessionAttachPayload(
     metadata,
     undefined,

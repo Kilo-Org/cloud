@@ -2396,7 +2396,6 @@ test('the full-inventory shadow step stays isolated and lets the script judge th
     steps.at(-2),
     'the shadow step stays ahead of only the enforcing step, so it delays nothing upstream'
   );
-  assert.equal(step.if, "${{ vars.CI_DEPLOY_GATE != '' }}");
   assert.equal(step['continue-on-error'], true, 'shadow compute must never fail the run');
   assert.equal(step['timeout-minutes'], 1);
   assert.equal(step.id, undefined, 'no change output may read the shadow step');
@@ -2406,6 +2405,17 @@ test('the full-inventory shadow step stays isolated and lets the script judge th
   assert.equal(enforce.if, "${{ env.FORCE_FULL == 'true' }}");
   assert.equal(enforce['continue-on-error'], undefined);
   assert.equal(enforce.run, step.run);
+  for (const [gate, shadowRuns, fullRuns] of [
+    ['', false, false],
+    ['off', true, false],
+    ['shadow', true, false],
+    ['hold', true, false],
+    ['enforce', false, true],
+  ]) {
+    const context = gateContext({ gate });
+    assert.equal(evaluateStepCondition(step.if, context), shadowRuns, gate);
+    assert.equal(evaluateStepCondition(enforce.if, context), fullRuns, gate);
+  }
   const { FIREWALL_CONFIGURED: firewall, ...enforceEnv } = enforce.env;
   assert.equal(firewall, "${{ vars.VERCEL_FIREWALL_PR_OIDC_POLICY_ID != '' }}");
   assert.deepEqual(enforceEnv, step.env);

@@ -11,10 +11,13 @@ export async function countMissingEmailDomains(): Promise<number> {
   return countMissingEmailColumn(emailDomainBackfillCandidates);
 }
 
-export async function backfillEmailDomainBatch(): Promise<BackfillBatchResult> {
+export async function backfillEmailDomainBatch(
+  deadlineAt = Number.POSITIVE_INFINITY
+): Promise<BackfillBatchResult> {
   return backfillEmailColumnBatch({
     candidates: emailDomainBackfillCandidates,
     targetColumn: kilocode_users.email_domain,
     deriveValue: extractEmailDomain,
+    deadlineAt,
   });
 }

@@ -464,7 +464,6 @@ try {
       NEXTAUTH_URL: web,
       POSTGRES_URL: webDatabase.href,
       POSTGRES_SCRIPT_URL: webDatabase.href,
-      UTS_ACCOUNT_IMPORT_DRAIN: 'all',
       KILO_API_BASE: web,
       KILO_API_BASE_URL: web,
       NEXT_PUBLIC_KILO_API_BASE_URL: web,

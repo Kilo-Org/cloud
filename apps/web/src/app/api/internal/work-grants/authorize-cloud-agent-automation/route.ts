@@ -1,4 +1,5 @@
 import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
+import { getPostgresErrorCode } from '@/lib/db-errors';
 import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
 import { getWorkerTrigger } from '@/lib/webhook-agent/webhook-agent-client';
 import {
@@ -14,6 +15,7 @@ import {
   UTS_REVIEW_SESSION_RESUME_SCOPE,
   UTS_SECURITY_ANALYSIS_CONTROL_SCOPE,
   UTS_WORK_GRANT_LINK_SCOPE,
+  type AutomationRuntimeAdmission,
   type AutomationRuntimeSource,
 } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -75,9 +77,14 @@ async function hasActiveOrganizationMembership(source: AutomationRuntimeSource) 
 }
 
 export async function POST(request: Request): Promise<Response> {
+  let admissionPhase: AutomationRuntimeAdmission['phase'] | undefined;
+  let admissionSourceScope: AutomationRuntimeSource['scope'] | undefined;
   try {
     const deployment = await webStsDeployment();
-    if (deployment === null) return admissionOutcome(503);
+    if (deployment === null) {
+      console.error('[cloud-agent-automation-admission] STS deployment unavailable');
+      return admissionOutcome(503);
+    }
     const auth = await verifyServiceToken(
       request,
       deployment,
@@ -91,6 +98,8 @@ export async function POST(request: Request): Promise<Response> {
     if (!parsed.success) return admissionOutcome(403);
     const input = parsed.data;
     const { source, phase, cloudAgentSessionId, repository, modelId } = input;
+    admissionPhase = phase;
+    admissionSourceScope = source.scope;
     const issuerCall = auth.grant.scope === UTS_WORK_GRANT_LINK_SCOPE;
     if (
       issuerCall !== (phase === 'lease' || phase === 'renew') ||
@@ -194,7 +203,15 @@ export async function POST(request: Request): Promise<Response> {
         workerTrigger.triggerId,
         { budgetMs: WORKER_TRIGGER_ADMISSION_BUDGET_MS, signal: request.signal }
       );
-      if (worker.found === 'error') return admissionOutcome(503);
+      if (worker.found === 'error') {
+        console.error('[cloud-agent-automation-admission] worker trigger lookup failed', {
+          phase: admissionPhase,
+          sourceScope: admissionSourceScope,
+          status: worker.status,
+          error: worker.error,
+        });
+        return admissionOutcome(503);
+      }
       if (!worker.found) return admissionOutcome(403);
       const config = worker.config;
       if (!config.isActive) return admissionOutcome(403);
@@ -246,6 +263,13 @@ export async function POST(request: Request): Promise<Response> {
   } catch (error) {
     if (error instanceof TRPCError && (error.code === 'FORBIDDEN' || error.code === 'NOT_FOUND'))
       return admissionOutcome(403);
+    const errorCode = getPostgresErrorCode(error);
+    console.error('[cloud-agent-automation-admission] dependency unavailable', {
+      ...(admissionPhase !== undefined ? { phase: admissionPhase } : {}),
+      ...(admissionSourceScope !== undefined ? { sourceScope: admissionSourceScope } : {}),
+      errorName: error instanceof Error ? error.name : typeof error,
+      ...(errorCode !== null ? { errorCode } : {}),
+    });
     return admissionOutcome(503);
   }
 }

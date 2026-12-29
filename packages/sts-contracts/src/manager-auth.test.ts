@@ -96,6 +96,16 @@ describe('manager auth contracts', () => {
         const malformedJwk = { ...jwk, [field]: coordinate };
         expect(ManagerJwkSchema.safeParse(malformedJwk).success).toBe(false);
         expect(ManagerJwksSchema.safeParse({ keys: [malformedJwk] }).success).toBe(false);
+        expect(
+          ManagerPublicJwkSchema.safeParse({ ...PUBLIC_JWK, [field]: coordinate }).success
+        ).toBe(false);
+        expect(
+          ManagerPrivateJwkSchema.safeParse({
+            ...PUBLIC_JWK,
+            d: 'private-material',
+            [field]: coordinate,
+          }).success
+        ).toBe(false);
       }
     }
   });

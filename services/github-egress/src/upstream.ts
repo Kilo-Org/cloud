@@ -133,21 +133,20 @@ async function resolveWithDeadline(
 ): Promise<string> {
   const remaining = deadlineAt - Date.now();
   if (remaining <= 0) throw new UpstreamError('timeout');
-  const combined = AbortSignal.any([signal, AbortSignal.timeout(remaining)]);
-  let removeListener = (): void => undefined;
-  const aborted = new Promise<never>((_resolve, reject) => {
-    const onAbort = (): void => reject(new UpstreamError(signal.aborted ? 'aborted' : 'timeout'));
-    if (combined.aborted) {
-      onAbort();
-      return;
-    }
-    combined.addEventListener('abort', onAbort, { once: true });
-    removeListener = () => combined.removeEventListener('abort', onAbort);
+  if (signal.aborted) throw new UpstreamError('aborted');
+  let timer: NodeJS.Timeout | undefined;
+  let onAbort: (() => void) | undefined;
+  const stopped = new Promise<never>((_resolve, reject) => {
+    onAbort = () => reject(new UpstreamError('aborted'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    timer = setTimeout(() => reject(new UpstreamError('timeout')), remaining);
+    timer.unref();
   });
   try {
-    return await Promise.race([resolve(hostname), aborted]);
+    return await Promise.race([resolve(hostname), stopped]);
   } finally {
-    removeListener();
+    if (timer !== undefined) clearTimeout(timer);
+    if (onAbort !== undefined) signal.removeEventListener('abort', onAbort);
   }
 }
 

@@ -34,6 +34,7 @@ const organizationList = vi.hoisted(() => ({
     organizationId: string;
     organizationName?: string;
     role: string;
+    plan?: string;
     inheritedChildren?: {
       organizationId: string;
       organizationName: string;
@@ -196,6 +197,7 @@ describe('organization usage route deep-linked organization', () => {
 
 describe('usage routes foreground refresh', () => {
   const KEYS = [[['usageAnalytics', 'getDashboard']], [['computeBilling', 'charges']]];
+  const ORG_KEYS = [...KEYS, [['organizations', 'usageDetails', 'getAIAdoptionTimeseries']]];
 
   it('refreshes compute charges in the personal usage route', async () => {
     const ui = await renderWithProviders(createElement(UsageRoute));
@@ -204,10 +206,10 @@ describe('usage routes foreground refresh', () => {
     ui.unmount();
   });
 
-  it('refreshes compute charges in the organization usage route', async () => {
+  it('refreshes compute charges and AI adoption in the organization usage route', async () => {
     const ui = await renderRoute();
 
-    expect(useRouteForegroundRefresh).toHaveBeenCalledWith(KEYS);
+    expect(useRouteForegroundRefresh).toHaveBeenCalledWith(ORG_KEYS);
     ui.unmount();
   });
 });
@@ -222,13 +224,14 @@ function hosts(renderer: Rendered, type: string) {
   return renderer.root.findAll(node => Object.is(node.type, type));
 }
 
-function setParentOrganization(role: string) {
+function setParentOrganization(role: string, plan = 'teams') {
   account.organizationId = 'org-1';
   organizationList.entries = [
     {
       organizationId: 'org-1',
       organizationName: 'Acme',
       role,
+      plan,
       inheritedChildren: [
         { organizationId: 'org-child', organizationName: 'Acme Child', role: 'owner' },
       ],
@@ -316,6 +319,27 @@ describe('OrganizationUsageScreen scope behavior', () => {
     });
     expect(hosts(ui.renderer, 'UsageScopeIndicator')).toHaveLength(0);
     ui.unmount();
+  });
+
+  it('gates the AI adoption tab on an enterprise plan and organization scope', async () => {
+    setParentOrganization('owner', 'enterprise');
+    const ui = await renderWithProviders(createElement(OrganizationUsageScreen));
+
+    expect(host(ui.renderer, 'UsageContent').props.showAIAdoption).toBe(true);
+    act(() => {
+      (host(ui.renderer, 'UsageScopePicker').props.onChange as (value: string) => void)('self');
+    });
+    expect(host(ui.renderer, 'UsageContent').props.showAIAdoption).toBe(true);
+    act(() => {
+      (host(ui.renderer, 'UsageScopePicker').props.onChange as (value: string) => void)('all-orgs');
+    });
+    expect(host(ui.renderer, 'UsageContent').props.showAIAdoption).toBe(false);
+    ui.unmount();
+
+    setParentOrganization('owner', 'teams');
+    const nonEnterprise = await renderWithProviders(createElement(OrganizationUsageScreen));
+    expect(host(nonEnterprise.renderer, 'UsageContent').props.showAIAdoption).toBe(false);
+    nonEnterprise.unmount();
   });
 
   it('keeps non-admin members on read-only My Usage without a picker', async () => {

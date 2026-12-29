@@ -27,6 +27,7 @@ import {
 } from '@/lib/hooks/usage-window';
 import { isolateLtrBidiText } from '@/lib/bidi';
 
+import { AIAdoptionSection } from './ai-adoption-section';
 import { ComputeChargesSection } from './compute-charges-section';
 import { UsageBarChart } from './usage-bar-chart';
 import { UsageBreakdownList } from './usage-breakdown-list';
@@ -56,7 +57,12 @@ const VIEW_OPTIONS = [
   { value: 'compute', labelKey: 'usage.compute.title' },
 ] as const;
 
-type UsageView = (typeof VIEW_OPTIONS)[number]['value'];
+const AI_ADOPTION_VIEW_OPTION = {
+  value: 'ai-adoption',
+  labelKey: 'usage.aiAdoption.tab',
+} as const;
+
+type UsageView = (typeof VIEW_OPTIONS)[number]['value'] | typeof AI_ADOPTION_VIEW_OPTION.value;
 
 /**
  * The metric options reuse the labels the rest of the app already gives these
@@ -137,9 +143,11 @@ function StatTile({
 export function UsageContent({
   scope,
   onOpenBreakdown,
+  showAIAdoption = false,
 }: Readonly<{
   scope: UsageScope;
   onOpenBreakdown?: (selection: { range: UsageRange; filters: UsageFilters }) => void;
+  showAIAdoption?: boolean;
 }>) {
   const { t, i18n } = useTranslation();
   const [range, setRange] = useState<UsageRange>(DEFAULT_USAGE_RANGE);
@@ -148,6 +156,11 @@ export function UsageContent({
   const [filters, setFilters] = useState<UsageFilters>(EMPTY_USAGE_FILTERS);
   const [filtersScopeKey, setFiltersScopeKey] = useState(() => usageScopeKey(scope));
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
+  const aiAdoptionAvailable = showAIAdoption && scope.kind === 'organization';
+  if (view === 'ai-adoption' && !aiAdoptionAvailable) {
+    setView('usage');
+  }
+  const effectiveView: UsageView = view === 'ai-adoption' && !aiAdoptionAvailable ? 'usage' : view;
   // A user filter belongs to the org-wide scope that picked it: another org,
   // an org-self view or a personal scope would send server-rejected ids (or
   // the previous org's users), so drop them synchronously on the scope change.
@@ -160,7 +173,7 @@ export function UsageContent({
   const allowsUserFilters = dimensionsForScope(scope).includes('user');
   const activeFilters =
     scopeChanged || !allowsUserFilters ? clearUsageUserFilters(filters) : filters;
-  const usage = useUsageAnalytics(scope, range, metric, activeFilters, view === 'usage');
+  const usage = useUsageAnalytics(scope, range, metric, activeFilters, effectiveView === 'usage');
   const hasFilters = hasActiveUsageFilters(activeFilters);
   const clearAllFilters = () => {
     setFilters(clearUsageFilters());
@@ -174,7 +187,9 @@ export function UsageContent({
     setFilters(current => addUsageFilter(current, dimension, direction, value));
   };
 
-  const viewOptions = VIEW_OPTIONS.map(option => ({
+  const viewOptions = (
+    aiAdoptionAvailable ? [...VIEW_OPTIONS, AI_ADOPTION_VIEW_OPTION] : VIEW_OPTIONS
+  ).map(option => ({
     value: option.value,
     label: t(option.labelKey),
   }));
@@ -220,6 +235,10 @@ export function UsageContent({
     ) : (
       <ComputeChargesSection scope={scope} range={range} />
     );
+  const aiAdoptionContent =
+    scope.kind === 'organization' ? (
+      <AIAdoptionSection organizationId={scope.organizationId} range={range} />
+    ) : null;
 
   return (
     <View className="gap-6">
@@ -237,7 +256,7 @@ export function UsageContent({
           onChange={setRange}
           accessibilityLabel={t('usage.rangePicker')}
         />
-        {view === 'usage' && showHistoryNotice && (
+        {effectiveView === 'usage' && showHistoryNotice && (
           <Text variant="caption">
             {usage.coverageStart === null
               ? t('usage.historyNotBuiltNotice')
@@ -248,9 +267,9 @@ export function UsageContent({
         )}
       </View>
 
-      {view === 'compute' ? (
-        computeContent
-      ) : (
+      {effectiveView === 'compute' && computeContent}
+      {effectiveView === 'ai-adoption' && aiAdoptionContent}
+      {effectiveView === 'usage' && (
         <>
           <UsageFiltersBar
             scope={scope}

@@ -81,6 +81,9 @@ vi.mock('@/components/empty-state', () => ({
   StateAction: 'StateAction',
 }));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
+vi.mock('@/components/usage/ai-adoption-section', () => ({
+  AIAdoptionSection: 'AIAdoptionSection',
+}));
 vi.mock('@/components/usage/compute-charges-section', () => ({
   ComputeChargesSection: 'ComputeChargesSection',
 }));
@@ -380,6 +383,67 @@ describe('UsageContent dimension filters', () => {
     } finally {
       usage.summary = originalSummary;
     }
+  });
+});
+
+describe('UsageContent AI adoption tab', () => {
+  it('offers the tab only for enterprise organization scopes and pauses usage reads while active', async () => {
+    usage.calls = [];
+    const scope = {
+      kind: 'organization' as const,
+      organizationId: 'org-1',
+      orgWide: true,
+    };
+    const { renderer, queryClient, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope, showAIAdoption: true })
+    );
+
+    const initialOptions = renderer.root.findAllByType('SegmentedControl')[0]?.props.options as {
+      value: string;
+    }[];
+    expect(initialOptions.map(option => option.value)).toEqual(['usage', 'compute', 'ai-adoption']);
+    expect(usage.calls.at(-1)?.[4]).toBe(true);
+
+    const viewPicker = renderer.root.findAllByType('SegmentedControl')[0];
+    if (viewPicker === undefined) {
+      throw new Error('view picker not found');
+    }
+    act(() => {
+      (viewPicker.props.onChange as (value: string) => void)('ai-adoption');
+    });
+    const adoption = renderer.root.findAllByType('AIAdoptionSection');
+    expect(adoption).toHaveLength(1);
+    expect(adoption[0]?.props).toMatchObject({ organizationId: 'org-1', range: '30d' });
+    expect(usage.calls.at(-1)?.[4]).toBe(false);
+
+    act(() => {
+      renderer.update(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(UsageContent, { scope, showAIAdoption: false })
+        )
+      );
+    });
+    expect(renderer.root.findAllByType('AIAdoptionSection')).toHaveLength(0);
+    expect(usage.calls.at(-1)?.[4]).toBe(true);
+    const updatedOptions = renderer.root.findAllByType('SegmentedControl')[0]?.props.options as {
+      value: string;
+    }[];
+    expect(updatedOptions.map(option => option.value)).toEqual(['usage', 'compute']);
+    unmount();
+  });
+
+  it('omits the tab for personal usage even when the flag is set', async () => {
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' }, showAIAdoption: true })
+    );
+
+    const options = renderer.root.findAllByType('SegmentedControl')[0]?.props.options as {
+      value: string;
+    }[];
+    expect(options.map(option => option.value)).toEqual(['usage', 'compute']);
+    unmount();
   });
 });
 

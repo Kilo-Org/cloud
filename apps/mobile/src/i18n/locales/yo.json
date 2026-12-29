@@ -2469,7 +2469,11 @@
       "startFreshMessageUnknown": "Èyí yóò pa snapshot ibi iṣẹ́ tí a fipamọ́ rẹ́, èyí tí a kò lè kà. Àwọn àyípadà tí a kò tíì commit láti ibi iṣẹ́ náà yóò sọnù.",
       "startFreshDone": "A ti yọ snapshot ibi iṣẹ́ kúrò.",
       "couldNotRemoveSnapshot": "A kò lè yọ snapshot ibi iṣẹ́ kúrò.",
-      "snapshotCaptured": "A ya snapshot ibi iṣẹ́ {{when}}"
+      "snapshotCaptured": "A ya snapshot ibi iṣẹ́ {{when}}",
+      "viewEnvironmentBuild": "Wo ìkọ́ àyíká",
+      "environmentBuildTitle": "Ìkọ́ àyíká",
+      "environmentBuildDescription": "Àwọn ìgbà iṣẹ́ nínú àyíká yìí máa ń bẹ̀rẹ̀ láti inú àwòrán ìpamọ́ rẹ̀ nìkan. Fi ìfiránṣẹ́ ránṣẹ́ láti gbìyànjú lẹ́ẹ̀kan sí i nígbà tí àwòrán ìpamọ́ bá ti ṣetán.",
+      "environmentBuildHint": "Ìgbà iṣẹ́ náà kùnà nígbà tí wọ́n ń mú àwòrán ìpamọ́ àyíká ṣetán."
     },
     "partRenderer": {
       "updatedFileCount": "A ti ṣe ìmúdójúìwọ̀n fáìlì {{displayCount}}.",

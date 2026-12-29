@@ -2509,7 +2509,11 @@
       "startFreshMessageUnknown": "Detta tar bort den sparade ögonblicksbilden av arbetsytan, som inte kunde läsas. Ändringar som inte har checkats in från den arbetsytan går förlorade.",
       "startFreshDone": "Ögonblicksbilden av arbetsytan har tagits bort.",
       "couldNotRemoveSnapshot": "Det gick inte att ta bort ögonblicksbilden av arbetsytan.",
-      "snapshotCaptured": "Ögonblicksbild av arbetsytan tagen {{when}}"
+      "snapshotCaptured": "Ögonblicksbild av arbetsytan tagen {{when}}",
+      "viewEnvironmentBuild": "Visa miljöbygge",
+      "environmentBuildTitle": "Miljöbygge",
+      "environmentBuildDescription": "Sessioner i den här miljön startar endast från dess ögonblicksbild. Skicka ett meddelande för att försöka igen när ögonblicksbilden är klar.",
+      "environmentBuildHint": "Sessionen misslyckades när miljöns ögonblicksbild förbereddes."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fil har uppdaterats.",

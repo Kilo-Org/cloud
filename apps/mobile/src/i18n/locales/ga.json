@@ -2659,7 +2659,11 @@
       "startFreshMessageUnknown": "Scriosann sé seo an snapshot sábháilte den spás oibre, nárbh fhéidir a léamh. Caillfear athruithe neamhthiomnaithe ón spás oibre sin.",
       "startFreshDone": "Baineadh snapshot an spáis oibre.",
       "couldNotRemoveSnapshot": "Níorbh fhéidir snapshot an spáis oibre a bhaint.",
-      "snapshotCaptured": "Gabhadh snapshot an spáis oibre {{when}}"
+      "snapshotCaptured": "Gabhadh snapshot an spáis oibre {{when}}",
+      "viewEnvironmentBuild": "Féach ar thógáil an chomhshaoil",
+      "environmentBuildTitle": "Tógáil comhshaoil",
+      "environmentBuildDescription": "Ní thosaíonn seisiúin sa chomhshaol seo ach óna seat-phictiúr. Seol teachtaireacht chun triail a bhaint as arís nuair a bheidh an seat-phictiúr réidh.",
+      "environmentBuildHint": "Theip ar an seisiún agus é ag ullmhú seat-phictiúr an chomhshaoil."
     },
     "partRenderer": {
       "updatedFileCount_one": "Nuashonraíodh {{displayCount}} chomhad.",

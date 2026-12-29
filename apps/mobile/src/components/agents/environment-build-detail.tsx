@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- The build detail container and its pure view share one contract and its copy. */
 import { useState } from 'react';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
@@ -58,18 +59,146 @@ function failureToast(message: string, fallback: string): string {
 }
 
 type EnvironmentBuildDetailProps = {
-  environment: EnvironmentSummaryRow;
+  environment: Pick<EnvironmentSummaryRow, 'id' | 'name'>;
   status: EnvironmentBuildStatusRow | undefined;
   buildStatusFailed: boolean;
   organizationId: string | undefined;
   onRetryBuildStatus: () => void;
-  onBack: () => void;
+  onBack?: () => void;
   /**
    * Closes the sheet without changing the pick: reading a build's log is not
    * choosing it, so only a press on the list row commits the environment.
    */
   onClose: () => void;
+  /** Optional context sentence shown above the build state. */
+  description?: string;
+  /** A caller that hosts the build detail under its own sheet header passes false. */
+  showHeader?: boolean;
 };
+
+type EnvironmentBuildDetailViewProps = {
+  environment: Pick<EnvironmentSummaryRow, 'id' | 'name'>;
+  status: EnvironmentBuildStatusRow | undefined;
+  buildStatusFailed: boolean;
+  onRetryBuildStatus: () => void;
+  onBack?: () => void;
+  onClose: () => void;
+  description?: string;
+  showHeader?: boolean;
+  canManage: boolean;
+  isSubmitting: boolean;
+  logsOpen: boolean;
+  onToggleLogs: () => void;
+  logsLines: readonly { seq: number; text: string }[];
+  logsTruncated: boolean;
+  logsLoading: boolean;
+  logsError: boolean;
+  onRetryLogs: () => void;
+  onBuild: () => void;
+  onCancel: (buildId: string) => void;
+};
+
+/**
+ * The pure presentation of one environment's snapshot build: its status, copy,
+ * log, and control. It reads nothing from the backend so the development
+ * fixture and the live detail render the exact same layout.
+ */
+export function EnvironmentBuildDetailView({
+  environment,
+  status,
+  buildStatusFailed,
+  description,
+  showHeader,
+  canManage,
+  isSubmitting,
+  logsOpen,
+  onToggleLogs,
+  logsLines,
+  logsTruncated,
+  logsLoading,
+  logsError,
+  onRetryLogs,
+  onBack,
+  onClose,
+  onRetryBuildStatus,
+  onBuild,
+  onCancel,
+}: Readonly<EnvironmentBuildDetailViewProps>) {
+  const { t, i18n } = useTranslation();
+  const action = environmentBuildAction(status, { canManage }, t);
+  // The sentence explains a failure, so it appears only where a build ended in
+  // one: a canceled build reads "Cancelled" and is not a failure, which is the
+  // same place the web shows it.
+  const endedBuild = status?.activeBuild === null ? status.latestBuild : null;
+  const failure =
+    endedBuild !== null && (endedBuild.state === 'failed' || endedBuild.state === 'obsolete')
+      ? buildFailureText(endedBuild.failureReason, t)
+      : null;
+  const buildId = status?.activeBuild?.buildId ?? status?.latestBuild?.buildId ?? null;
+
+  return (
+    <>
+      {/* Same surface rule as the list view this replaces: no status-bar
+          clearance on a content-sized sheet, and the sheet's card surface
+          behind the header so header and body read as one. */}
+      {showHeader === false ? null : (
+        <SheetHeader
+          title={environment.name}
+          onCancel={onBack}
+          cancelLabel={t('common.back')}
+          variant={onBack === undefined ? 'close' : 'default'}
+          onDone={onClose}
+          doneDisabled={isSubmitting}
+          topInset="never"
+          underHandle
+          surfaceClassName="bg-card"
+        />
+      )}
+      <View className="gap-3 px-4 pb-4 pt-2">
+        {description === undefined ? null : (
+          <Text className="text-sm text-muted-foreground">{description}</Text>
+        )}
+        {status === undefined ? (
+          <BuildStatusPending failed={buildStatusFailed} onRetry={onRetryBuildStatus} />
+        ) : (
+          <>
+            <Text className="text-sm font-medium text-foreground">
+              {buildSummaryLabel(status, t)}
+            </Text>
+            {failure === null ? null : <Text className="text-sm text-destructive">{failure}</Text>}
+            {status.published === null ? null : (
+              <Text className="text-sm text-muted-foreground">
+                {t('agentChat.environment.snapshotCaptured', {
+                  when: formatDate(parseTimestamp(status.published.capturedAt), i18n.language, {
+                    dateStyle: 'medium',
+                    timeStyle: 'short',
+                  }),
+                })}
+              </Text>
+            )}
+            {canManage && buildId !== null ? (
+              <BuildLogSection
+                open={logsOpen}
+                onToggle={onToggleLogs}
+                lines={logsLines}
+                truncated={logsTruncated}
+                isLoading={logsLoading}
+                isError={logsError}
+                onRetry={onRetryLogs}
+              />
+            ) : null}
+            <BuildControl
+              action={action}
+              isSubmitting={isSubmitting}
+              onBuild={onBuild}
+              onCancel={onCancel}
+            />
+          </>
+        )}
+      </View>
+    </>
+  );
+}
 
 /**
  * One environment's snapshot build: what it is doing, how it ended, its log, and
@@ -85,8 +214,10 @@ export function EnvironmentBuildDetail({
   onRetryBuildStatus,
   onBack,
   onClose,
+  description,
+  showHeader = true,
 }: Readonly<EnvironmentBuildDetailProps>) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const scope = organizationId ? { organizationId } : {};
@@ -177,87 +308,48 @@ export function EnvironmentBuildDetail({
     )
   );
   const isSubmitting = requestBuild.isPending || cancelBuild.isPending;
-  const action = environmentBuildAction(status, { canManage }, t);
-  // The sentence explains a failure, so it appears only where a build ended in
-  // one: a canceled build reads "Cancelled" and is not a failure, which is the
-  // same place the web shows it.
-  const endedBuild = status?.activeBuild === null ? status.latestBuild : null;
-  const failure =
-    endedBuild !== null && (endedBuild.state === 'failed' || endedBuild.state === 'obsolete')
-      ? buildFailureText(endedBuild.failureReason, t)
-      : null;
 
   return (
-    <>
-      {/* Same surface rule as the list view this replaces: no status-bar
-          clearance on a content-sized sheet, and the sheet's card surface
-          behind the header so header and body read as one. */}
-      <SheetHeader
-        title={environment.name}
-        onCancel={onBack}
-        cancelLabel={t('common.back')}
-        onDone={onClose}
-        doneDisabled={isSubmitting}
-        topInset="never"
-        underHandle
-        surfaceClassName="bg-card"
-      />
-      <View className="gap-3 px-4 pb-4 pt-2">
-        {status === undefined ? (
-          <BuildStatusPending failed={buildStatusFailed} onRetry={onRetryBuildStatus} />
-        ) : (
-          <>
-            <Text className="text-sm font-medium text-foreground">
-              {buildSummaryLabel(status, t)}
-            </Text>
-            {failure === null ? null : <Text className="text-sm text-destructive">{failure}</Text>}
-            {status.published === null ? null : (
-              <Text className="text-sm text-muted-foreground">
-                {t('agentChat.environment.snapshotCaptured', {
-                  when: formatDate(parseTimestamp(status.published.capturedAt), i18n.language, {
-                    dateStyle: 'medium',
-                    timeStyle: 'short',
-                  }),
-                })}
-              </Text>
-            )}
-            {canManage && buildId !== null ? (
-              <BuildLogSection
-                open={logsOpen}
-                onToggle={() => {
-                  setLogsOpen(current => !current);
-                }}
-                lines={logsQuery.data?.lines ?? []}
-                truncated={logsQuery.data?.truncated === true}
-                isLoading={logsQuery.isLoading}
-                isError={logsQuery.isError}
-                onRetry={() => {
-                  void logsQuery.refetch();
-                }}
-              />
-            ) : null}
-            <BuildControl
-              action={action}
-              isSubmitting={isSubmitting}
-              onBuild={() => {
-                requestBuild.mutate({
-                  environmentId: environment.id,
-                  expectedRevision: status.configurationRevision,
-                  requestId: requestIds.forAttempt(environment.id, status.configurationRevision),
-                  ...scope,
-                });
-              }}
-              onCancel={buildIdToCancel => {
-                cancelBuild.mutate({
-                  environmentId: environment.id,
-                  buildId: buildIdToCancel,
-                  ...scope,
-                });
-              }}
-            />
-          </>
-        )}
-      </View>
-    </>
+    <EnvironmentBuildDetailView
+      environment={environment}
+      status={status}
+      buildStatusFailed={buildStatusFailed}
+      description={description}
+      showHeader={showHeader}
+      canManage={canManage}
+      isSubmitting={isSubmitting}
+      logsOpen={logsOpen}
+      onToggleLogs={() => {
+        setLogsOpen(current => !current);
+      }}
+      logsLines={logsQuery.data?.lines ?? []}
+      logsTruncated={logsQuery.data?.truncated === true}
+      logsLoading={logsQuery.isLoading}
+      logsError={logsQuery.isError}
+      onRetryLogs={() => {
+        void logsQuery.refetch();
+      }}
+      onBack={onBack}
+      onClose={onClose}
+      onRetryBuildStatus={onRetryBuildStatus}
+      onBuild={() => {
+        if (status === undefined) {
+          return;
+        }
+        requestBuild.mutate({
+          environmentId: environment.id,
+          expectedRevision: status.configurationRevision,
+          requestId: requestIds.forAttempt(environment.id, status.configurationRevision),
+          ...scope,
+        });
+      }}
+      onCancel={buildIdToCancel => {
+        cancelBuild.mutate({
+          environmentId: environment.id,
+          buildId: buildIdToCancel,
+          ...scope,
+        });
+      }}
+    />
   );
 }

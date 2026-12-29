@@ -2509,7 +2509,11 @@
       "startFreshMessageUnknown": "اس سے محفوظ کردہ ورک اسپیس اسنیپ شاٹ ختم ہو جائے گا، جسے پڑھا نہیں جا سکا۔ اس ورک اسپیس کی غیر کمٹ شدہ تبدیلیاں ضائع ہو جائیں گی۔",
       "startFreshDone": "ورک اسپیس اسنیپ شاٹ ہٹا دیا گیا۔",
       "couldNotRemoveSnapshot": "ورک اسپیس اسنیپ شاٹ ہٹایا نہیں جا سکا۔",
-      "snapshotCaptured": "ورک اسپیس اسنیپ شاٹ {{when}} لیا گیا"
+      "snapshotCaptured": "ورک اسپیس اسنیپ شاٹ {{when}} لیا گیا",
+      "viewEnvironmentBuild": "ماحول کا بلڈ دیکھیں",
+      "environmentBuildTitle": "ماحول کا بلڈ",
+      "environmentBuildDescription": "اس ماحول کے سیشنز صرف اس کے سنیپ شاٹ سے شروع ہوتے ہیں۔ سنیپ شاٹ تیار ہونے پر دوبارہ کوشش کرنے کے لیے پیغام بھیجیں۔",
+      "environmentBuildHint": "ماحول کا سنیپ شاٹ تیار کرتے وقت سیشن ناکام ہو گیا۔"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} فائل اپ ڈیٹ ہو گئی ہے۔",

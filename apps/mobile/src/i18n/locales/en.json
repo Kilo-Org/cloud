@@ -2611,7 +2611,11 @@
       "startFreshMessageUnknown": "This discards the saved workspace snapshot, which could not be read. Uncommitted changes from that workspace are lost.",
       "startFreshDone": "Workspace snapshot removed.",
       "couldNotRemoveSnapshot": "Couldn't remove the workspace snapshot.",
-      "snapshotCaptured": "Workspace snapshot captured {{when}}"
+      "snapshotCaptured": "Workspace snapshot captured {{when}}",
+      "viewEnvironmentBuild": "View environment build",
+      "environmentBuildTitle": "Environment build",
+      "environmentBuildDescription": "Sessions in this environment start only from its snapshot. Send a message to retry once the snapshot is ready.",
+      "environmentBuildHint": "The session failed while preparing the environment snapshot."
     },
     "partRenderer": {
       "updatedFileCount_one": "Updated {{displayCount}} file",

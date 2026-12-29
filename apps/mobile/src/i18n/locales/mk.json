@@ -2509,7 +2509,11 @@
       "startFreshMessageUnknown": "Ова го отфрла зачуваниот snapshot на работниот простор, кој не можеше да се прочита. Некомитираните промени од тој работен простор ќе се изгубат.",
       "startFreshDone": "Snapshot на работниот простор е отстранет.",
       "couldNotRemoveSnapshot": "Не може да се отстрани snapshot на работниот простор.",
-      "snapshotCaptured": "Snapshot на работниот простор снимен {{when}}"
+      "snapshotCaptured": "Snapshot на работниот простор снимен {{when}}",
+      "viewEnvironmentBuild": "Прикажи ја изградбата на околината",
+      "environmentBuildTitle": "Изградба на околината",
+      "environmentBuildDescription": "Сесиите во оваа околина започнуваат само од нејзината снимка. Испрати порака за да се обидеш повторно штом снимката е подготвена.",
+      "environmentBuildHint": "Сесијата не успеа за време на подготвувањето на снимката на околината."
     },
     "partRenderer": {
       "updatedFileCount_one": "Ажурирана е {{displayCount}} датотека.",

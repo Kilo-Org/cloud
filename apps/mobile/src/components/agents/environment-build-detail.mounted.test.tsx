@@ -209,13 +209,23 @@ type DetailProps = {
   environment: EnvironmentSummaryRow;
   status: EnvironmentBuildStatusRow;
   organizationId: string | undefined;
+  onBack?: () => void;
+  omitBack?: boolean;
+  description?: string;
 };
 
 let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
 let queryClient = createTestQueryClient();
 const noop = vi.fn<() => void>();
 
-function DetailTree({ environment, status, organizationId }: DetailProps) {
+function DetailTree({
+  environment,
+  status,
+  organizationId,
+  onBack,
+  omitBack,
+  description,
+}: DetailProps) {
   return (
     <QueryClientProvider client={queryClient}>
       <CachedQueriesProbe />
@@ -225,8 +235,9 @@ function DetailTree({ environment, status, organizationId }: DetailProps) {
         buildStatusFailed={false}
         organizationId={organizationId}
         onRetryBuildStatus={noop}
-        onBack={noop}
+        {...(omitBack ? {} : { onBack: onBack ?? noop })}
         onClose={noop}
+        description={description}
       />
     </QueryClientProvider>
   );
@@ -279,6 +290,38 @@ function press(root: TestRenderer.ReactTestInstance, action: 'build' | 'cancel',
     }
   });
 }
+
+describe('EnvironmentBuildDetail optional chrome', () => {
+  it('uses the close header variant when no back action is supplied', () => {
+    const mounted = mountDetail({
+      environment: ENVIRONMENT,
+      status: buildStatus(ENVIRONMENT_ID, null),
+      organizationId: undefined,
+      omitBack: true,
+    });
+    const header = mounted.root.findByType('SheetHeader');
+    expect(header.props.variant).toBe('close');
+    expect(header.props.onCancel).toBeUndefined();
+    expect(header.props.title).toBe(ENVIRONMENT.name);
+  });
+
+  it('keeps the back header variant and renders an optional description', () => {
+    const mounted = mountDetail({
+      environment: ENVIRONMENT,
+      status: buildStatus(ENVIRONMENT_ID, null),
+      organizationId: undefined,
+      description: 'Recovery description',
+    });
+    const header = mounted.root.findByType('SheetHeader');
+    expect(header.props.variant).toBe('default');
+    expect(typeof header.props.onCancel).toBe('function');
+    expect(
+      mounted.root
+        .findAllByType('Text')
+        .some(node => node.children.some(child => child === 'Recovery description'))
+    ).toBe(true);
+  });
+});
 
 describe('EnvironmentBuildDetail invalidation scope', () => {
   it('invalidates only the exact build status of the started environment', async () => {

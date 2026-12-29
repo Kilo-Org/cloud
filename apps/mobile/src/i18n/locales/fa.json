@@ -2509,7 +2509,11 @@
       "startFreshMessageUnknown": "این کار اسنپ‌شات ذخیره‌شده فضای کاری را که قابل خواندن نبود دور می‌اندازد. تغییرات کامیت‌نشده آن فضای کاری از بین می‌رود.",
       "startFreshDone": "اسنپ‌شات فضای کاری حذف شد.",
       "couldNotRemoveSnapshot": "حذف اسنپ‌شات فضای کاری ممکن نشد.",
-      "snapshotCaptured": "اسنپ‌شات فضای کاری {{when}} گرفته شد"
+      "snapshotCaptured": "اسنپ‌شات فضای کاری {{when}} گرفته شد",
+      "viewEnvironmentBuild": "مشاهده ساخت محیط",
+      "environmentBuildTitle": "ساخت محیط",
+      "environmentBuildDescription": "نشست‌ها در این محیط فقط از اسنپ‌شات آن شروع می‌شوند. پس از آماده شدن اسنپ‌شات، برای تلاش دوباره پیامی بفرستید.",
+      "environmentBuildHint": "نشست هنگام آماده‌سازی اسنپ‌شات محیط ناموفق بود."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} فایل به‌روزرسانی شد.",

@@ -2559,7 +2559,11 @@
       "startFreshMessageUnknown": "Astfel se renunță la snapshotul salvat al spațiului de lucru, care nu a putut fi citit. Modificările necomise din acel spațiu de lucru se pierd.",
       "startFreshDone": "Snapshotul spațiului de lucru a fost eliminat.",
       "couldNotRemoveSnapshot": "Snapshotul spațiului de lucru nu a putut fi eliminat.",
-      "snapshotCaptured": "Snapshot al spațiului de lucru capturat {{when}}"
+      "snapshotCaptured": "Snapshot al spațiului de lucru capturat {{when}}",
+      "viewEnvironmentBuild": "Vezi build-ul mediului",
+      "environmentBuildTitle": "Build-ul mediului",
+      "environmentBuildDescription": "Sesiunile din acest mediu pornesc doar din instantaneul său. Trimite un mesaj pentru a reîncerca după ce instantaneul este gata.",
+      "environmentBuildHint": "Sesiunea a eșuat în timpul pregătirii instantaneului mediului."
     },
     "partRenderer": {
       "updatedFileCount_one": "S-a actualizat {{displayCount}} fișier.",

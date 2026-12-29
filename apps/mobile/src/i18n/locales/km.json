@@ -2463,7 +2463,11 @@
       "startFreshMessageUnknown": "សកម្មភាពនេះនឹងបោះបង់ Snapshot កន្លែងធ្វើការដែលបានរក្សាទុក ដែលមិនអាចអានបាន។ ការផ្លាស់ប្តូរដែលមិនទាន់ commit ពីកន្លែងធ្វើការនោះនឹងបាត់បង់។",
       "startFreshDone": "បានលុប Snapshot កន្លែងធ្វើការ។",
       "couldNotRemoveSnapshot": "មិនអាចលុប Snapshot កន្លែងធ្វើការបានទេ។",
-      "snapshotCaptured": "Snapshot កន្លែងធ្វើការត្រូវបានចាប់យក {{when}}"
+      "snapshotCaptured": "Snapshot កន្លែងធ្វើការត្រូវបានចាប់យក {{when}}",
+      "viewEnvironmentBuild": "មើលការសាងសង់បរិស្ថាន",
+      "environmentBuildTitle": "ការសាងសង់បរិស្ថាន",
+      "environmentBuildDescription": "វគ្គនៅក្នុងបរិស្ថាននេះចាប់ផ្តើមបានតែពីរូបភាពថតរបស់វាប៉ុណ្ណោះ។ ផ្ញើសារដើម្បីព្យាយាមម្តងទៀត នៅពេលរូបភាពថតរួចរាល់។",
+      "environmentBuildHint": "វគ្គបានបរាជ័យ ខណៈកំពុងរៀបចំរូបភាពថតបរិស្ថាន។"
     },
     "partRenderer": {
       "updatedFileCount": "បានធ្វើបច្ចុប្បន្នភាពឯកសារ {{displayCount}}។",

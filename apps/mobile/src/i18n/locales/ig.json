@@ -2467,7 +2467,11 @@
       "startFreshMessageUnknown": "Nke a ga-ehichapụ snapshot oghere ọrụ e chekwara, nke a na-enweghị ike ịgụ. Mgbanwe a na-emeghị commit n'oghere ọrụ ahụ ga-efu.",
       "startFreshDone": "Ewepụla snapshot oghere ọrụ.",
       "couldNotRemoveSnapshot": "Enweghị ike iwepụ snapshot oghere ọrụ.",
-      "snapshotCaptured": "E weere snapshot oghere ọrụ {{when}}"
+      "snapshotCaptured": "E weere snapshot oghere ọrụ {{when}}",
+      "viewEnvironmentBuild": "Lelee nrụpụta gburugburu",
+      "environmentBuildTitle": "Nrụpụta gburugburu",
+      "environmentBuildDescription": "Nnọkọ ndị dị na gburugburu a na-amalite naanị site na snapshot ya. Ziga ozi iji nwaa ọzọ ozugbo snapshot ahụ dịla njikere.",
+      "environmentBuildHint": "Nnọkọ ahụ dara mgbe a na-akwadebe snapshot gburugburu."
     },
     "partRenderer": {
       "updatedFileCount": "Emelitere faịlụ {{displayCount}}.",

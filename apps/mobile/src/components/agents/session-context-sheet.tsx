@@ -91,6 +91,8 @@ type SessionContextSheetProps = {
   onRetryConnection: () => void;
   /** See `SessionSandboxSection`: only a failed start offers a fresh start. */
   cloudStatusType: string | null;
+  /** The environment whose snapshot build the session failed to prepare. */
+  environmentBuildRecoveryId?: string | null;
   /** Settled read-only fact for the session; hides sandbox snapshot removal. */
   isReadOnly: boolean;
 };
@@ -209,6 +211,7 @@ export function SessionContextSheet({
   connectionDisplay,
   onRetryConnection,
   cloudStatusType,
+  environmentBuildRecoveryId,
   isReadOnly,
 }: Readonly<SessionContextSheetProps>) {
   const insets = useSafeAreaInsets();
@@ -472,6 +475,7 @@ export function SessionContextSheet({
           cloudAgentSessionId={cloudAgentSessionId}
           organizationId={organizationId}
           startFailed={cloudStatusType === 'error'}
+          environmentBuildRecoveryId={environmentBuildRecoveryId}
           isReadOnly={isReadOnly}
         />
 

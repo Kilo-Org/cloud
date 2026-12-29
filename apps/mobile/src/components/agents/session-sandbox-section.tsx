@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -15,6 +16,8 @@ import { workspaceSnapshotRecoveryOffered } from '@kilocode/app-shared/cloud-age
 import { formatDate } from '@/lib/format';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 import { parseTimestamp } from '@/lib/utils';
+
+import { EnvironmentBuildRecoverySheet } from './environment-build-recovery-sheet';
 
 /**
  * The worker's own status is a snapshot, and a sandbox that is running or
@@ -36,7 +39,17 @@ type SessionSandboxSectionProps = {
   startFailed: boolean;
   /** Read-only sessions cannot remove the workspace snapshot. */
   isReadOnly: boolean;
+  /**
+   * The environment whose snapshot build the session failed to prepare.
+   * Only a failure at the environment snapshot step offers its recovery.
+   */
+  environmentBuildRecoveryId?: string | null;
 };
+
+type EnvironmentBuildRecoverySheetState =
+  | { kind: 'closed' }
+  | { kind: 'open'; environmentId: string }
+  | { kind: 'closing'; environmentId: string };
 
 /**
  * The sandbox block of the session sheet: which sandbox the session runs on,
@@ -51,12 +64,26 @@ export function SessionSandboxSection({
   organizationId,
   startFailed,
   isReadOnly,
+  environmentBuildRecoveryId = null,
 }: Readonly<SessionSandboxSectionProps>) {
   const { t, i18n } = useTranslation();
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const { confirm, dialog } = useConfirmDialog();
   const sessionId = cloudAgentSessionId ?? '';
+  const recoveryEnvironmentId = environmentBuildRecoveryId ?? null;
+  const [recoverySheet, setRecoverySheet] = useState<EnvironmentBuildRecoverySheetState>({
+    kind: 'closed',
+  });
+
+  useEffect(() => {
+    setRecoverySheet(current => {
+      if (current.kind !== 'open' || current.environmentId === recoveryEnvironmentId) {
+        return current;
+      }
+      return { kind: 'closing', environmentId: current.environmentId };
+    });
+  }, [recoveryEnvironmentId]);
   const statusQuery = useQuery(
     organizationId
       ? trpc.organizations.cloudAgentNext.getSandboxStatus.queryOptions(
@@ -153,45 +180,89 @@ export function SessionSandboxSection({
   };
 
   return (
-    <View className="gap-2">
-      <Text className="text-sm font-semibold text-foreground">
-        {t('agentChat.environment.sandbox')}
-      </Text>
-      {data === undefined ? (
-        <Text className="text-base font-medium text-foreground">
-          {statusQuery.isError
-            ? t('agentChat.environment.sandboxDetailUnavailable')
-            : t('common.loading')}
+    <>
+      <View className="gap-2">
+        <Text className="text-sm font-semibold text-foreground">
+          {t('agentChat.environment.sandbox')}
         </Text>
-      ) : (
-        <>
+        {data === undefined ? (
           <Text className="text-base font-medium text-foreground">
-            {sandboxStatusLabel(data.status, t)}
+            {statusQuery.isError
+              ? t('agentChat.environment.sandboxDetailUnavailable')
+              : t('common.loading')}
           </Text>
-          {detail === null ? null : <Text className="text-sm text-muted-foreground">{detail}</Text>}
-          <Text className="text-xs text-muted-foreground">
-            {t('agentChat.environment.sandboxChecked', {
-              when: formatDate(parseTimestamp(data.observedAt), i18n.language, {
-                dateStyle: 'medium',
-                timeStyle: 'short',
-              }),
-            })}
-          </Text>
-        </>
-      )}
-      {recovery === null ? null : (
-        <View className="gap-2">
-          {capturedLabel === null ? null : (
-            <Text className="text-sm text-muted-foreground">
-              {t('agentChat.environment.snapshotCaptured', { when: capturedLabel })}
+        ) : (
+          <>
+            <Text className="text-base font-medium text-foreground">
+              {sandboxStatusLabel(data.status, t)}
             </Text>
-          )}
-          <Button variant="outline" size="sm" loading={removeSnapshot.isPending} onPress={discard}>
-            <Text>{t('agentChat.environment.startFresh')}</Text>
-          </Button>
-        </View>
+            {detail === null ? null : (
+              <Text className="text-sm text-muted-foreground">{detail}</Text>
+            )}
+            <Text className="text-xs text-muted-foreground">
+              {t('agentChat.environment.sandboxChecked', {
+                when: formatDate(parseTimestamp(data.observedAt), i18n.language, {
+                  dateStyle: 'medium',
+                  timeStyle: 'short',
+                }),
+              })}
+            </Text>
+          </>
+        )}
+        {recovery === null ? null : (
+          <View className="gap-2">
+            {capturedLabel === null ? null : (
+              <Text className="text-sm text-muted-foreground">
+                {t('agentChat.environment.snapshotCaptured', { when: capturedLabel })}
+              </Text>
+            )}
+            <Button
+              variant="outline"
+              size="sm"
+              loading={removeSnapshot.isPending}
+              onPress={discard}
+            >
+              <Text>{t('agentChat.environment.startFresh')}</Text>
+            </Button>
+          </View>
+        )}
+        {recoveryEnvironmentId === null ? null : (
+          <View className="gap-2">
+            <Text className="text-sm text-muted-foreground">
+              {t('agentChat.environment.environmentBuildHint')}
+            </Text>
+            <Button
+              variant="outline"
+              size="sm"
+              onPress={() => {
+                setRecoverySheet({ kind: 'open', environmentId: recoveryEnvironmentId });
+              }}
+            >
+              <Text>{t('agentChat.environment.viewEnvironmentBuild')}</Text>
+            </Button>
+          </View>
+        )}
+        {dialog}
+      </View>
+      {recoverySheet.kind === 'closed' ? null : (
+        <EnvironmentBuildRecoverySheet
+          visible={recoverySheet.kind === 'open'}
+          environmentId={recoverySheet.environmentId}
+          organizationId={organizationId}
+          onClose={() => {
+            setRecoverySheet(current =>
+              current.kind === 'open'
+                ? { kind: 'closing', environmentId: current.environmentId }
+                : current
+            );
+          }}
+          onDismiss={() => {
+            setRecoverySheet(current =>
+              current.kind === 'closing' ? { kind: 'closed' } : current
+            );
+          }}
+        />
       )}
-      {dialog}
-    </View>
+    </>
   );
 }

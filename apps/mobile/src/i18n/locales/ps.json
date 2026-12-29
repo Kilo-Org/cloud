@@ -2509,7 +2509,11 @@
       "startFreshMessageUnknown": "دا د کاري ځای خوندي شوی سنیپ شاټ لرې کوي، چې لوستل یې نه شول کېدای. د هغه کاري ځای کمېټ نه شوي بدلونونه له منځه ځي.",
       "startFreshDone": "د کاري ځای سنیپ شاټ لرې شو.",
       "couldNotRemoveSnapshot": "د کاري ځای سنیپ شاټ لرې نه شو.",
-      "snapshotCaptured": "د کاري ځای سنیپ شاټ {{when}} اخیستل شوی"
+      "snapshotCaptured": "د کاري ځای سنیپ شاټ {{when}} اخیستل شوی",
+      "viewEnvironmentBuild": "د چاپېریال جوړونه وګورئ",
+      "environmentBuildTitle": "د چاپېریال جوړونه",
+      "environmentBuildDescription": "په دې چاپېریال کې ناستې یوازې د هغې له سنپشاټ څخه پیلېږي. کله چې سنپشاټ چمتو شو، د بیا هڅې لپاره یو پیغام واستوئ.",
+      "environmentBuildHint": "ناسته د چاپېریال د سنپشاټ په چمتو کولو کې ناکامه شوه."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} فایل تازه شو.",

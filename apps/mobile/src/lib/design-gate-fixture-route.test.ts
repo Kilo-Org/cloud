@@ -39,6 +39,15 @@ describe('designGateFixtureRoute', () => {
     }
   );
 
+  it.each(['loading', 'empty', 'error', 'failed', 'building', 'read-only'])(
+    'routes the environment build recovery fixture state %s',
+    state => {
+      expect(designGateFixtureRoute(`/dev/environment-build-recovery-fixture/${state}`)).toBe(
+        `/(auth)/environment-build-recovery-fixture?state=${state}`
+      );
+    }
+  );
+
   it('keeps the existing usage scope and Auto routing fixture routes', () => {
     expect(designGateFixtureRoute('/dev/usage-scope-fixture/org-admin')).toBe(
       '/(auth)/usage-scope-fixture?state=org-admin'

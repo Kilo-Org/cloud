@@ -2509,7 +2509,11 @@
       "startFreshMessageUnknown": "Itatapon nito ang naka-save na snapshot ng workspace, na hindi mabasa. Mawawala ang mga hindi na-commit na pagbabago mula sa workspace na iyon.",
       "startFreshDone": "Naalis na ang snapshot ng workspace.",
       "couldNotRemoveSnapshot": "Hindi maalis ang snapshot ng workspace.",
-      "snapshotCaptured": "Kinuha ang snapshot ng workspace {{when}}"
+      "snapshotCaptured": "Kinuha ang snapshot ng workspace {{when}}",
+      "viewEnvironmentBuild": "Tingnan ang build ng kapaligiran",
+      "environmentBuildTitle": "Build ng kapaligiran",
+      "environmentBuildDescription": "Ang mga sesyon sa kapaligirang ito ay nagsisimula lamang mula sa snapshot nito. Magpadala ng mensahe upang subukang muli kapag handa na ang snapshot.",
+      "environmentBuildHint": "Nabigo ang sesyon habang inihahanda ang snapshot ng kapaligiran."
     },
     "partRenderer": {
       "updatedFileCount_one": "Na-update ang {{displayCount}} na file.",

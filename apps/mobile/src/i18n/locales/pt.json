@@ -2609,7 +2609,11 @@
       "startFreshMessageUnknown": "Isto descarta o snapshot guardado do espaço de trabalho, que não foi possível ler. As alterações sem commit desse espaço de trabalho serão perdidas.",
       "startFreshDone": "Snapshot do espaço de trabalho removido.",
       "couldNotRemoveSnapshot": "Não foi possível remover o snapshot do espaço de trabalho.",
-      "snapshotCaptured": "Snapshot do espaço de trabalho capturado {{when}}"
+      "snapshotCaptured": "Snapshot do espaço de trabalho capturado {{when}}",
+      "viewEnvironmentBuild": "Ver compilação do ambiente",
+      "environmentBuildTitle": "Compilação do ambiente",
+      "environmentBuildDescription": "As sessões neste ambiente só começam a partir do respetivo snapshot. Envie uma mensagem para tentar novamente quando o snapshot estiver pronto.",
+      "environmentBuildHint": "A sessão falhou durante a preparação do snapshot do ambiente."
     },
     "partRenderer": {
       "updatedFileCount_one": "Foi atualizado {{displayCount}} ficheiro.",

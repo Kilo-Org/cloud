@@ -14,6 +14,7 @@ import { type SessionContextInfo } from '@/lib/session-context-info';
 
 import { type SessionAutoApproveState } from './session-auto-approve';
 import { SessionContextSheet } from './session-context-sheet';
+import { SessionSandboxSection } from './session-sandbox-section';
 import { formatSessionTotalCost } from './session-list-helpers';
 
 const holder = vi.hoisted(() => ({
@@ -113,6 +114,9 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
   }),
 }));
 vi.mock('@/components/sheet-header', () => ({ SheetHeader: 'SheetHeader' }));
+vi.mock('./environment-build-recovery-sheet', () => ({
+  EnvironmentBuildRecoverySheet: 'EnvironmentBuildRecoverySheet',
+}));
 // The sandbox section's own button and dialog edges reach react-native through
 // modules the mounted transform cannot parse (activity-indicator -> motion ->
 // expo-battery), so both are mocked at their adapter.
@@ -233,6 +237,19 @@ function renderedTexts(root: Instance): string[] {
     node.children.filter((child): child is string => typeof child === 'string')
   );
 }
+
+it('forwards the environment build recovery id to the sandbox section', () => {
+  const view = renderSheet('off', undefined, {
+    cloudAgentSessionId: 'workspace_session',
+    environmentBuildRecoveryId: 'env-1',
+  });
+  try {
+    const sandbox = view.root.findByType(SessionSandboxSection);
+    expect(sandbox.props.environmentBuildRecoveryId).toBe('env-1');
+  } finally {
+    view.unmount();
+  }
+});
 
 it.each([undefined, 'fixture-user'])('offers View Changes only with a UTS account (%s)', userId => {
   holder.utsUserId = userId;

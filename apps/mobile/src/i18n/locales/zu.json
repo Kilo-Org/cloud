@@ -2509,7 +2509,11 @@
       "startFreshMessageUnknown": "Lokhu kulahla i-snapshot yesikhala sokusebenza egciniwe, engakwazanga ukufundwa. Izinguquko ezingakenziwa commit kuleso sikhala sokusebenza zizolahleka.",
       "startFreshDone": "I-snapshot yesikhala sokusebenza isusiwe.",
       "couldNotRemoveSnapshot": "Akukwazekanga ukususa i-snapshot yesikhala sokusebenza.",
-      "snapshotCaptured": "I-snapshot yesikhala sokusebenza ithathwe {{when}}"
+      "snapshotCaptured": "I-snapshot yesikhala sokusebenza ithathwe {{when}}",
+      "viewEnvironmentBuild": "Buka ukwakhiwa kwendawo",
+      "environmentBuildTitle": "Ukwakhiwa kwendawo",
+      "environmentBuildDescription": "Amaseshini kule ndawo aqala kuphela kusuka kusithombe sayo sesikhashana. Thumela umlayezo ukuze uzame futhi uma isithombe sesikhashana sesilungile.",
+      "environmentBuildHint": "Iseshini yehlulekile ngenkathi ilungisa isithombe sesikhashana sendawo."
     },
     "partRenderer": {
       "updatedFileCount_one": "Kubuyekezwe ifayela eli-{{displayCount}}.",

@@ -2509,7 +2509,11 @@
       "startFreshMessageUnknown": "ئەمە سناپشۆتی پاشەکەوتکراوی شوێنی کار فڕێدەدات، کە نەتوانرا بخوێندرێتەوە. گۆڕانکارییە کۆمیت نەکراوەکانی ئەو شوێنی کارە لەدەست دەچن.",
       "startFreshDone": "سناپشۆتی شوێنی کار لابرا.",
       "couldNotRemoveSnapshot": "نەتوانرا سناپشۆتی شوێنی کار لاببرێت.",
-      "snapshotCaptured": "سناپشۆتی شوێنی کار گیرا {{when}}"
+      "snapshotCaptured": "سناپشۆتی شوێنی کار گیرا {{when}}",
+      "viewEnvironmentBuild": "بینینی بنیاتنانی ژینگە",
+      "environmentBuildTitle": "بنیاتنانی ژینگە",
+      "environmentBuildDescription": "سێشنەکان لەم ژینگەیەدا تەنها لە سنەپشۆتەکەیەوە دەست پێ دەکەن. کاتێک سنەپشۆتەکە ئامادە بوو، پەیامێک بنێرە بۆ دووبارە هەوڵدانەوە.",
+      "environmentBuildHint": "سێشنەکە لە کاتی ئامادەکردنی سنەپشۆتی ژینگە شکستی خوارد."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} پەڕگە نوێ کرایەوە.",

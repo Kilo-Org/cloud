@@ -153,6 +153,7 @@ const connectionHealth = vi.hoisted(() => ({
   retryConnection: vi.fn(),
 }));
 const hideThinking = vi.hoisted(() => ({ current: false, loaded: true }));
+vi.mock('expo-crypto', () => ({ randomUUID: () => '00000000-0000-4000-8000-000000000001' }));
 vi.mock('@/components/ui/activity-indicator', () => ({ ActivityIndicator: 'ActivityIndicator' }));
 vi.mock('@/components/ui/refresh-control', () => ({ RefreshControl: 'RefreshControl' }));
 vi.mock('@/components/agents/session-provider', () => ({

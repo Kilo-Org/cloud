@@ -1971,7 +1971,11 @@
       "startFreshMessageUnknown": "Esto descarta el snapshot guardado del espacio de trabajo, que no se pudo leer. Se perderán los cambios sin confirmar de ese espacio de trabajo.",
       "startFreshDone": "Snapshot del espacio de trabajo eliminado.",
       "couldNotRemoveSnapshot": "No se pudo eliminar el snapshot del espacio de trabajo.",
-      "snapshotCaptured": "Snapshot del espacio de trabajo capturado {{when}}"
+      "snapshotCaptured": "Snapshot del espacio de trabajo capturado {{when}}",
+      "viewEnvironmentBuild": "Ver compilación del entorno",
+      "environmentBuildTitle": "Compilación del entorno",
+      "environmentBuildDescription": "Las sesiones en este entorno solo se inician desde su instantánea. Envía un mensaje para reintentar cuando la instantánea esté lista.",
+      "environmentBuildHint": "La sesión falló al preparar la instantánea del entorno."
     },
     "partRenderer": {
       "updatedFileCount_one": "Se ha actualizado {{displayCount}} archivo.",

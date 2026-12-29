@@ -2509,7 +2509,11 @@
       "startFreshMessageUnknown": "See kustutab salvestatud tööruumi hetktõmmise, mida ei õnnestunud lugeda. Selle tööruumi kinnitamata muudatused lähevad kaotsi.",
       "startFreshDone": "Tööruumi hetktõmmis eemaldati.",
       "couldNotRemoveSnapshot": "Tööruumi hetktõmmist ei õnnestunud eemaldada.",
-      "snapshotCaptured": "Tööruumi hetktõmmis jäädvustati {{when}}"
+      "snapshotCaptured": "Tööruumi hetktõmmis jäädvustati {{when}}",
+      "viewEnvironmentBuild": "Vaata keskkonna ehitust",
+      "environmentBuildTitle": "Keskkonna ehitus",
+      "environmentBuildDescription": "Selle keskkonna seansid algavad ainult selle hetktõmmisest. Kui hetktõmmis on valmis, saada sõnum uuesti proovimiseks.",
+      "environmentBuildHint": "Seanss ebaõnnestus keskkonna hetktõmmise ettevalmistamisel."
     },
     "partRenderer": {
       "updatedFileCount_one": "Uuendati {{displayCount}} fail.",

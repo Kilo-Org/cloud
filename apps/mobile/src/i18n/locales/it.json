@@ -1937,7 +1937,11 @@
       "startFreshMessageUnknown": "Lo snapshot salvato dell'area di lavoro, che non è stato possibile leggere, verrà eliminato. Le modifiche non sottoposte a commit in quell'area di lavoro andranno perse.",
       "startFreshDone": "Snapshot dell'area di lavoro rimosso.",
       "couldNotRemoveSnapshot": "Impossibile rimuovere lo snapshot dell'area di lavoro.",
-      "snapshotCaptured": "Snapshot dell'area di lavoro acquisito {{when}}"
+      "snapshotCaptured": "Snapshot dell'area di lavoro acquisito {{when}}",
+      "viewEnvironmentBuild": "Visualizza la build dell'ambiente",
+      "environmentBuildTitle": "Build dell'ambiente",
+      "environmentBuildDescription": "Le sessioni in questo ambiente partono solo dalla relativa snapshot. Invia un messaggio per riprovare quando la snapshot sarà pronta.",
+      "environmentBuildHint": "Errore durante la preparazione della snapshot dell'ambiente per la sessione."
     },
     "partRenderer": {
       "updatedFileCount_one": "È stato aggiornato {{displayCount}} file.",

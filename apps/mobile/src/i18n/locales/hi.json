@@ -1947,7 +1947,11 @@
       "startFreshMessageUnknown": "इससे सहेजा गया वर्कस्पेस स्नैपशॉट हटा दिया जाएगा, जिसे पढ़ा नहीं जा सका। उस वर्कस्पेस के जो बदलाव कमिट नहीं किए गए हैं, वे खो जाएँगे।",
       "startFreshDone": "वर्कस्पेस स्नैपशॉट हटा दिया गया।",
       "couldNotRemoveSnapshot": "वर्कस्पेस स्नैपशॉट हटाया नहीं जा सका।",
-      "snapshotCaptured": "वर्कस्पेस स्नैपशॉट {{when}} कैप्चर किया गया"
+      "snapshotCaptured": "वर्कस्पेस स्नैपशॉट {{when}} कैप्चर किया गया",
+      "viewEnvironmentBuild": "पर्यावरण बिल्ड देखें",
+      "environmentBuildTitle": "पर्यावरण बिल्ड",
+      "environmentBuildDescription": "इस पर्यावरण में सत्र केवल इसके स्नैपशॉट से शुरू होते हैं। स्नैपशॉट तैयार होने पर फिर से कोशिश करने के लिए एक संदेश भेजें।",
+      "environmentBuildHint": "पर्यावरण स्नैपशॉट तैयार करते समय सत्र विफल रहा।"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} फ़ाइल अपडेट की गई",

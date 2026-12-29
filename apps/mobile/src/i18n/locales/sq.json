@@ -2509,7 +2509,11 @@
       "startFreshMessageUnknown": "Kjo heq snapshot-in e ruajtur të hapësirës së punës, i cili nuk mund të lexohej. Ndryshimet pa commit nga ajo hapësirë pune do të humbasin.",
       "startFreshDone": "Snapshot-i i hapësirës së punës u hoq.",
       "couldNotRemoveSnapshot": "Snapshot-i i hapësirës së punës nuk mund të hiqej.",
-      "snapshotCaptured": "Snapshot-i i hapësirës së punës u kap {{when}}"
+      "snapshotCaptured": "Snapshot-i i hapësirës së punës u kap {{when}}",
+      "viewEnvironmentBuild": "Shiko ndërtimin e mjedisit",
+      "environmentBuildTitle": "Ndërtimi i mjedisit",
+      "environmentBuildDescription": "Seancat në këtë mjedis fillojnë vetëm nga fotografia e tij. Dërgo një mesazh për të provuar përsëri kur fotografia të jetë gati.",
+      "environmentBuildHint": "Seanca dështoi gjatë përgatitjes së fotografisë së mjedisit."
     },
     "partRenderer": {
       "updatedFileCount_one": "U përditësua {{displayCount}} skedar.",

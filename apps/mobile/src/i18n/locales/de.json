@@ -1947,7 +1947,11 @@
       "startFreshMessageUnknown": "Dadurch wird der gespeicherte Workspace-Snapshot verworfen, der nicht gelesen werden konnte. Nicht committete Änderungen aus diesem Workspace gehen verloren.",
       "startFreshDone": "Workspace-Snapshot entfernt.",
       "couldNotRemoveSnapshot": "Der Workspace-Snapshot konnte nicht entfernt werden.",
-      "snapshotCaptured": "Workspace-Snapshot {{when}} erstellt"
+      "snapshotCaptured": "Workspace-Snapshot {{when}} erstellt",
+      "viewEnvironmentBuild": "Umgebungs-Build anzeigen",
+      "environmentBuildTitle": "Umgebungs-Build",
+      "environmentBuildDescription": "Sitzungen in dieser Umgebung starten nur von ihrem Snapshot. Sende eine Nachricht, um es erneut zu versuchen, sobald der Snapshot bereit ist.",
+      "environmentBuildHint": "Die Sitzung ist bei der Vorbereitung des Umgebungs-Snapshots fehlgeschlagen."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} Datei wurde aktualisiert.",

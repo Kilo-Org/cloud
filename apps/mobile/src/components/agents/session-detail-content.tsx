@@ -52,6 +52,7 @@ import {
 import { RemoteSessionExitFailure } from '@/components/agents/remote-session-exit-failure';
 import { restartAgentSession } from '@/components/agents/restart-agent-session';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
+import { environmentBuildRecoveryOffered } from '@/lib/cloud-environments/environment-build-recovery';
 import { addCreditsDestinationFor } from '@/lib/credits/add-credits-destination';
 import { MessageBubble } from '@/components/agents/message-bubble';
 import { MessageDetailsSheet } from '@/components/agents/message-details-sheet';
@@ -737,6 +738,11 @@ export function SessionDetailContent({
   // surface refreshes on its own turn instead of asking every interval from the
   // background.
   const cloudAgentSessionId = sessionDataLoaded ? (fetchedData.cloudAgentSessionId ?? null) : null;
+  const environmentBuildRecoveryId = environmentBuildRecoveryOffered({
+    cloudStatus,
+    attempts: preparationAttempts,
+    environmentId: sessionDataLoaded ? (fetchedData.environmentId ?? null) : null,
+  });
   const computePolling = useAppActiveAndFocused();
   const computeCharges = useSessionComputeCharges({
     cloudAgentSessionId,
@@ -3189,6 +3195,7 @@ export function SessionDetailContent({
               connectionDisplay={connectionDisplay}
               onRetryConnection={retrySessionConnection}
               cloudStatusType={cloudStatus?.type ?? null}
+              environmentBuildRecoveryId={environmentBuildRecoveryId}
               isReadOnly={isReadOnly}
               autoApproveState={autoApproveState}
               onAutoApproveChange={enabled => {

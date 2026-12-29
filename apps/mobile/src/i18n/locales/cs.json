@@ -2609,7 +2609,11 @@
       "startFreshMessageUnknown": "Tímto se zahodí uložený snapshot pracovního prostoru, který nebylo možné načíst. Necommitnuté změny z tohoto pracovního prostoru budou ztraceny.",
       "startFreshDone": "Snapshot pracovního prostoru byl odstraněn.",
       "couldNotRemoveSnapshot": "Snapshot pracovního prostoru se nepodařilo odstranit.",
-      "snapshotCaptured": "Snapshot pracovního prostoru pořízen {{when}}"
+      "snapshotCaptured": "Snapshot pracovního prostoru pořízen {{when}}",
+      "viewEnvironmentBuild": "Zobrazit sestavení prostředí",
+      "environmentBuildTitle": "Sestavení prostředí",
+      "environmentBuildDescription": "Relace v tomto prostředí se spouštějí pouze ze svého snímku. Jakmile bude snímek připraven, odešlete zprávu a zkuste to znovu.",
+      "environmentBuildHint": "Relace selhala při přípravě snímku prostředí."
     },
     "partRenderer": {
       "updatedFileCount_one": "Byl aktualizován {{displayCount}} soubor.",

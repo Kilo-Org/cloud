@@ -1428,6 +1428,7 @@ describe('createMobileAgentSessionManager cold open', () => {
 
   it('prefers runtime-state profile, cost, platform, and PR when seeding fetchSession', async () => {
     const runtimePr = { number: 11, url: 'https://example.test/org/repo/pull/11' };
+    const environmentId = '00000000-0000-4000-8000-000000000006';
     const row = runtimeRow({
       profile_id: null,
       total_cost_microdollars: null,
@@ -1438,6 +1439,7 @@ describe('createMobileAgentSessionManager cold open', () => {
         profileId: 'profile_runtime',
         totalCostMicrodollars: 456,
         createdOnPlatform: 'runtime-platform',
+        environmentId,
       },
     });
     getSessionQuery.mockRejectedValue(new Error('catalog should not be queried'));
@@ -1456,7 +1458,22 @@ describe('createMobileAgentSessionManager cold open', () => {
       totalCostMicrodollars: 456,
       createdOnPlatform: 'runtime-platform',
       associatedPr: runtimePr,
+      environmentId,
     });
+  });
+
+  it('carries an absent runtime-state environment id as null in fetched session data', async () => {
+    const row = runtimeRow({ runtimeState: { profileId: 'profile_runtime' } });
+    getSessionQuery.mockRejectedValue(new Error('catalog should not be queried'));
+    getWithRuntimeStateQuery.mockRejectedValue(new Error('runtime state should not be queried'));
+    const { config } = setup({
+      initialCatalogSession: { sessionId: SESSION_ID, row, updatedAt: Date.now() },
+    });
+
+    await config.resolveSession(SESSION_ID);
+    const fetched = await config.fetchSession(SESSION_ID);
+
+    expect(fetched.environmentId).toBeNull();
   });
 
   it.each([

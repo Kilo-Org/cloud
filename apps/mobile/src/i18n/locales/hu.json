@@ -2509,7 +2509,11 @@
       "startFreshMessageUnknown": "Ez elveti a munkaterület mentett pillanatképét, amelyet nem sikerült beolvasni. A munkaterület nem véglegesített módosításai elvesznek.",
       "startFreshDone": "Munkaterület-pillanatkép eltávolítva.",
       "couldNotRemoveSnapshot": "Nem sikerült eltávolítani a munkaterület-pillanatképet.",
-      "snapshotCaptured": "Munkaterület-pillanatkép rögzítve: {{when}}"
+      "snapshotCaptured": "Munkaterület-pillanatkép rögzítve: {{when}}",
+      "viewEnvironmentBuild": "Környezet összeállításának megtekintése",
+      "environmentBuildTitle": "Környezet összeállítása",
+      "environmentBuildDescription": "A környezet munkamenetei csak a pillanatképből indulnak. Küldj egy üzenetet az újrapróbáláshoz, miután a pillanatkép elkészült.",
+      "environmentBuildHint": "A munkamenet meghiúsult a környezet pillanatképének előkészítése közben."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fájl frissült.",

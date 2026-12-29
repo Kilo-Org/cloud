@@ -1995,7 +1995,11 @@
       "startFreshMessageUnknown": "Spowoduje to odrzucenie zapisanego snapshotu obszaru roboczego, którego nie udało się odczytać. Niezatwierdzone zmiany z tego obszaru roboczego zostaną utracone.",
       "startFreshDone": "Usunięto snapshot obszaru roboczego.",
       "couldNotRemoveSnapshot": "Nie udało się usunąć snapshotu obszaru roboczego.",
-      "snapshotCaptured": "Snapshot obszaru roboczego utworzony {{when}}"
+      "snapshotCaptured": "Snapshot obszaru roboczego utworzony {{when}}",
+      "viewEnvironmentBuild": "Wyświetl kompilację środowiska",
+      "environmentBuildTitle": "Kompilacja środowiska",
+      "environmentBuildDescription": "Sesje w tym środowisku uruchamiają się wyłącznie na podstawie jego migawki. Wyślij wiadomość, aby ponowić próbę, gdy migawka będzie gotowa.",
+      "environmentBuildHint": "Nie udało się przygotować migawki środowiska dla sesji."
     },
     "partRenderer": {
       "updatedFileCount_one": "Zaktualizowano {{displayCount}} plik.",

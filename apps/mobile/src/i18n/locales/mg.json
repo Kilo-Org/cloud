@@ -2509,7 +2509,11 @@
       "startFreshMessageUnknown": "Hofafana ny snapshot voatahiry an'ny toerana fiasana, izay tsy afaka novakiana. Ho very ny fanovana tsy mbola voa-commit tao amin'io toerana fiasana io.",
       "startFreshDone": "Voafafa ny snapshot an'ny toerana fiasana.",
       "couldNotRemoveSnapshot": "Tsy afaka nofafana ny snapshot an'ny toerana fiasana.",
-      "snapshotCaptured": "Snapshot an'ny toerana fiasana nalaina {{when}}"
+      "snapshotCaptured": "Snapshot an'ny toerana fiasana nalaina {{when}}",
+      "viewEnvironmentBuild": "Jereo ny fananganana ny tontolo",
+      "environmentBuildTitle": "Fananganana ny tontolo",
+      "environmentBuildDescription": "Ny fotoam-piasana ao amin'ity tontolo ity dia manomboka avy amin'ny snapshot-ny ihany. Alefaso hafatra hanandramana indray rehefa vonona ny snapshot.",
+      "environmentBuildHint": "Tsy nahomby ny fotoam-piasana nandritra ny fanomanana ny snapshot an'ny tontolo."
     },
     "partRenderer": {
       "updatedFileCount_one": "Nohavaozina ny rakitra {{displayCount}}.",

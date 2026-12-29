@@ -173,6 +173,7 @@ import {
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
+import { invalidateAccountDeduplicationCache } from '@/lib/admin/account-deduplication';
 import { revokeUserSessions } from '@/lib/user/session-revocation';
 import { blockUser, isReservedDeletionBlockReason } from '@/lib/user/block';
 import {
@@ -1395,6 +1396,7 @@ export const adminRouter = createTRPCRouter({
             primaryEmailAuthorityEvent(released.email, `admin:${ctx.user.id}`)
           );
         });
+        invalidateAccountDeduplicationCache();
 
         await recordAdminAction(ctx, {
           action: 'user.email.release',
@@ -1501,6 +1503,7 @@ export const adminRouter = createTRPCRouter({
           });
         } else if (didTransition) {
           invalidateOpenAiChatGptConnectorCache(input.userId);
+          invalidateAccountDeduplicationCache();
         }
 
         if (isBlocking) {

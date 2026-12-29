@@ -16,13 +16,24 @@ describe('assertLocalOnlyTargets', () => {
   it.each([
     ['https://app.kilo.ai', 'http://127.0.0.1:53002'],
     ['http://example.com:53001', 'http://127.0.0.1:53002'],
-    ['http://user:pass@127.0.0.1:53001', 'http://127.0.0.1:53002'],
     ['http://127.0.0.1:53001/path', 'http://127.0.0.1:53002'],
     ['http://127.0.0.1:53001?host=example.com', 'http://127.0.0.1:53002'],
     ['http://127.0.0.1:53001', 'https://blob.vercel-storage.com'],
     ['http://localhost:53001', 'http://localhost:53001'],
   ])('rejects api=%s blob=%s', (apiBaseUrl, blobUrl) => {
     expect(() => assertLocalOnlyTargets({ apiBaseUrl, blobUrl }, {})).toThrow(LocalTargetError);
+  });
+
+  it('rejects URLs with embedded credentials', () => {
+    const withCredentials = new URL('http://127.0.0.1:53001');
+    withCredentials.username = 'fixture-user';
+    withCredentials.password = 'fixture-pass';
+    expect(() =>
+      assertLocalOnlyTargets(
+        { apiBaseUrl: withCredentials.toString(), blobUrl: 'http://127.0.0.1:53002' },
+        {}
+      )
+    ).toThrow(LocalTargetError);
   });
 
   it('rejects missing targets instead of defaulting to Production', () => {

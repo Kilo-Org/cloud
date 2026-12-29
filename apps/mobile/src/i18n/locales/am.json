@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "የራስጌ ስም ያስገቡ።",
         "authSecretRequired": "የተጋራውን ምስጢር ያስገቡ።",
         "authSecretTooShort": "ቢያንስ 16 ቁምፊዎችን ይጠቀሙ።"
+      },
+      "deliveryDetail": {
+        "title": "የማድረሻ ዝርዝሮች",
+        "tabAccessibility": "የማድረሻ ዝርዝር ክፍሎች",
+        "logsTab": "ምዝግብሮች",
+        "requestTab": "ጥያቄ",
+        "logsLoadFailedTitle": "የአፈጻጸም ምዝግብሮችን መጫን አልተቻለም",
+        "logsWaitingTitle": "የአፈጻጸም ምዝግብሮችን በመጠበቅ ላይ",
+        "logsWaitingDescription": "የCloud Agent ሩጫ መጻፍ ሲጀምር ምዝግብሮቹ ወዲያውኑ እዚህ ይታያሉ።",
+        "logsEmptyTitle": "የአፈጻጸም ምዝግብሮች የሉም",
+        "logsEmptyDescription": "ይህ ሩጫ የተቀመጡ ምዝግብሮች ወይም ግልባጭ የሉትም።",
+        "headers": "ራስጌዎች",
+        "headersEmpty": "ምንም ራስጌዎች አልተያዙም።",
+        "incompleteTranscript_one": "ግልባጭ ያልተሟላ ነው፦ {{count}} መልዕክት ይዘት ጎድሎታል።",
+        "incompleteTranscript_other": "ግልባጭ ያልተሟላ ነው፦ {{count}} መልዕክቶች ይዘት ጎድሏቸዋል።",
+        "scheduledDescription": "ይህ በመርሐ ግብር የሚሠራ ቀስቅሴ በ{{time}} ተነስቷል። ምንም የዌብሁክ ራስጌዎች ወይም የጥያቄ አካል የለውም።",
+        "body": "የጥያቄ አካል",
+        "bodyEmpty": "ምንም የጥያቄ አካል አልተያዘም።"
       }
     }
   },

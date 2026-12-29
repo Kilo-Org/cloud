@@ -476,6 +476,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'todos.lists.update': KILO_API_UTS_SCOPES.todosWrite,
   // kilo-api:webhooks.read
   'webhookTriggers.get': KILO_API_UTS_SCOPES.webhooksRead,
+  'webhookTriggers.getRequestLogs': KILO_API_UTS_SCOPES.webhooksRead,
   'webhookTriggers.list': KILO_API_UTS_SCOPES.webhooksRead,
   'webhookTriggers.listRequests': KILO_API_UTS_SCOPES.webhooksRead,
   // kilo-api:webhooks.write

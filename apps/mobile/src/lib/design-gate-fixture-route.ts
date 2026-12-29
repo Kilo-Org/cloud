@@ -7,6 +7,8 @@ const CODE_REVIEWER_AUTO_RESOLVE_FIXTURE =
   /(?:^|\/)dev\/code-reviewer-auto-resolve-fixture\/([^/?#]+)\/?$/;
 const CODE_REVIEWER_EXCLUDED_BRANCHES_FIXTURE =
   /(?:^|\/)dev\/code-reviewer-excluded-branches-fixture\/([^/?#]+)\/?$/;
+const TRIGGER_DELIVERY_DETAIL_FIXTURE =
+  /(?:^|\/)dev\/trigger-delivery-detail-fixture\/([^/?#]+)\/?$/;
 
 /**
  * The development-only design-gate fixture routes that map a link state onto
@@ -37,6 +39,10 @@ export function designGateFixtureRoute(path: string): string | null {
   const codeReviewerExcludedBranches = CODE_REVIEWER_EXCLUDED_BRANCHES_FIXTURE.exec(path);
   if (codeReviewerExcludedBranches) {
     return `/(auth)/code-reviewer-excluded-branches-fixture?state=${codeReviewerExcludedBranches[1]}`;
+  }
+  const triggerDeliveryDetail = TRIGGER_DELIVERY_DETAIL_FIXTURE.exec(path);
+  if (triggerDeliveryDetail) {
+    return `/(auth)/trigger-delivery-detail-fixture?state=${triggerDeliveryDetail[1]}`;
   }
   return null;
 }

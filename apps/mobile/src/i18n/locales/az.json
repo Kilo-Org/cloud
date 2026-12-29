@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "Başlıq adını daxil edin.",
         "authSecretRequired": "Ortaq sirri daxil edin.",
         "authSecretTooShort": "Ən azı 16 simvol istifadə edin."
+      },
+      "deliveryDetail": {
+        "title": "Çatdırılma təfərrüatları",
+        "tabAccessibility": "Çatdırılma təfərrüatı bölmələri",
+        "logsTab": "Jurnallar",
+        "requestTab": "Sorğu",
+        "logsLoadFailedTitle": "İcra jurnalları yüklənə bilmədi",
+        "logsWaitingTitle": "İcra jurnalları gözlənilir",
+        "logsWaitingDescription": "Cloud Agent icrası jurnal yazmağa başlayan kimi onlar burada görünəcək.",
+        "logsEmptyTitle": "İcra jurnalı yoxdur",
+        "logsEmptyDescription": "Bu icranın saxlanmış jurnalı və ya transkripti yoxdur.",
+        "headers": "Başlıqlar",
+        "headersEmpty": "Heç bir başlıq qeydə alınmadı.",
+        "incompleteTranscript_one": "Transkript natamamdır: {{count}} mesajın məzmunu yoxdur.",
+        "incompleteTranscript_other": "Transkript natamamdır: {{count}} mesajın məzmunu yoxdur.",
+        "scheduledDescription": "Bu cədvəl tətikləyicisi {{time}} vaxtında işə düşdü. Onun vebhuk başlıqları və ya sorğu gövdəsi yoxdur.",
+        "body": "Sorğu gövdəsi",
+        "bodyEmpty": "Heç bir sorğu gövdəsi qeydə alınmadı."
       }
     }
   },

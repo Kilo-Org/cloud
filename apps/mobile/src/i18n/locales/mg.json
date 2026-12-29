@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "Ampidiro ny anaran'ny lohateny.",
         "authSecretRequired": "Ampidiro ny tsiambaratelo zaraina.",
         "authSecretTooShort": "Mampiasà farafahakeliny 16 tarehintsoratra."
+      },
+      "deliveryDetail": {
+        "title": "Antsipirian'ny fanaterana",
+        "tabAccessibility": "Fizarana antsipirian'ny fanaterana",
+        "logsTab": "Logs",
+        "requestTab": "Fangatahana",
+        "logsLoadFailedTitle": "Tsy nety nampidirina ny logs fanatanterahana",
+        "logsWaitingTitle": "Miandry ny logs fanatanterahana",
+        "logsWaitingDescription": "Miseho eto ny logs raha vao manomboka manoratra azy ireo ny fihazakazahan'ny Cloud Agent.",
+        "logsEmptyTitle": "Tsy misy logs fanatanterahana",
+        "logsEmptyDescription": "Tsy misy logs na rakitsoratra voatahiry ity fihazakazahana ity.",
+        "headers": "Lohateny",
+        "headersEmpty": "Tsy nisy lohateny voaray.",
+        "incompleteTranscript_one": "Tsy feno ny rakitsoratra: tsy manana votoaty ny hafatra {{count}}.",
+        "incompleteTranscript_other": "Tsy feno ny rakitsoratra: tsy manana votoaty ny hafatra {{count}}.",
+        "scheduledDescription": "Nipoaka tamin'ny {{time}} ity fanentanana voalahatra ity. Tsy manana lohatenin'ny fiantsoana na vatan'ny fangatahana izy.",
+        "body": "Vatan'ny fangatahana",
+        "bodyEmpty": "Tsy nisy vatan'ny fangatahana voarakitra."
       }
     }
   },

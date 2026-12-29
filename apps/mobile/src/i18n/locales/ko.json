@@ -5136,6 +5136,23 @@
         "authHeaderRequired": "헤더 이름을 입력하세요.",
         "authSecretRequired": "공유 시크릿을 입력하세요.",
         "authSecretTooShort": "16자 이상 사용하세요."
+      },
+      "deliveryDetail": {
+        "title": "전달 상세 정보",
+        "tabAccessibility": "전달 상세 섹션",
+        "logsTab": "로그",
+        "requestTab": "요청",
+        "logsLoadFailedTitle": "실행 로그를 불러오지 못했습니다",
+        "logsWaitingTitle": "실행 로그를 기다리는 중",
+        "logsWaitingDescription": "Cloud Agent 실행이 로그를 기록하기 시작하면 여기에 로그가 표시됩니다.",
+        "logsEmptyTitle": "실행 로그 없음",
+        "logsEmptyDescription": "이 실행에는 저장된 로그나 트랜스크립트가 없습니다.",
+        "headers": "헤더",
+        "headersEmpty": "캡처된 헤더가 없습니다.",
+        "incompleteTranscript_other": "트랜스크립트가 불완전합니다: {{count}}개 메시지의 내용이 누락되었습니다.",
+        "scheduledDescription": "이 예약된 트리거는 {{time}}에 실행되었습니다. 웹훅 헤더나 요청 본문이 없습니다.",
+        "body": "요청 본문",
+        "bodyEmpty": "캡처된 요청 본문이 없습니다."
       }
     }
   },

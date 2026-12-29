@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "হেডারের নাম লিখুন।",
         "authSecretRequired": "শেয়ারড সিক্রেট লিখুন।",
         "authSecretTooShort": "কমপক্ষে ১৬ অক্ষর ব্যবহার করুন।"
+      },
+      "deliveryDetail": {
+        "title": "ডেলিভারির বিবরণ",
+        "tabAccessibility": "ডেলিভারি বিবরণের সেকশনগুলি",
+        "logsTab": "লগ",
+        "requestTab": "রিকোয়েস্ট",
+        "logsLoadFailedTitle": "এক্সিকিউশন লগ লোড করা যায়নি",
+        "logsWaitingTitle": "এক্সিকিউশন লগের জন্য অপেক্ষা করা হচ্ছে",
+        "logsWaitingDescription": "Cloud Agent-এর রান লেখা শুরু করলেই লগগুলি এখানে দেখা যাবে।",
+        "logsEmptyTitle": "কোনো এক্সিকিউশন লগ নেই",
+        "logsEmptyDescription": "এই রানে কোনো সংরক্ষিত লগ বা ট্রান্সক্রিপ্ট নেই।",
+        "headers": "হেডার",
+        "headersEmpty": "কোনো হেডার ক্যাপচার করা হয়নি।",
+        "incompleteTranscript_one": "ট্রান্সক্রিপ্ট অসম্পূর্ণ: {{count}}টি বার্তায় বিষয়বস্তু অনুপস্থিত।",
+        "incompleteTranscript_other": "ট্রান্সক্রিপ্ট অসম্পূর্ণ: {{count}}টি বার্তায় বিষয়বস্তু অনুপস্থিত।",
+        "scheduledDescription": "এই সময়সূচিবদ্ধ ট্রিগারটি {{time}}-এ চালু হয়েছে। এতে কোনো ওয়েবহুক হেডার বা রিকোয়েস্ট বডি নেই।",
+        "body": "রিকোয়েস্ট বডি",
+        "bodyEmpty": "কোনো রিকোয়েস্ট বডি ক্যাপচার করা হয়নি।"
       }
     }
   },

@@ -5323,6 +5323,25 @@
         "authHeaderRequired": "Introdu numele antetului.",
         "authSecretRequired": "Introdu secretul partajat.",
         "authSecretTooShort": "Folosește cel puțin 16 caractere."
+      },
+      "deliveryDetail": {
+        "title": "Detalii livrare",
+        "tabAccessibility": "Secțiuni detalii livrare",
+        "logsTab": "Jurnale",
+        "requestTab": "Cerere",
+        "logsLoadFailedTitle": "Nu s-au putut încărca jurnalele de execuție",
+        "logsWaitingTitle": "Se așteaptă jurnalele de execuție",
+        "logsWaitingDescription": "Jurnalele apar aici imediat ce rularea Cloud Agent începe să le scrie.",
+        "logsEmptyTitle": "Nu există jurnale de execuție",
+        "logsEmptyDescription": "Această rulare nu are jurnale sau transcriere salvate.",
+        "headers": "Antete",
+        "headersEmpty": "Nu au fost capturate antete.",
+        "incompleteTranscript_one": "Transcriere incompletă: {{count}} mesaj nu are conținut.",
+        "incompleteTranscript_few": "Transcriere incompletă: {{count}} mesaje nu au conținut.",
+        "incompleteTranscript_other": "Transcriere incompletă: {{count}} de mesaje nu au conținut.",
+        "scheduledDescription": "Acest declanșator programat s-a declanșat la {{time}}. Nu are antete webhook sau corpul cererii.",
+        "body": "Corpul cererii",
+        "bodyEmpty": "Nu a fost capturat niciun corp de cerere."
       }
     }
   },

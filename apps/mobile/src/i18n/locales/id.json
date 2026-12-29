@@ -5141,6 +5141,23 @@
         "authHeaderRequired": "Masukkan nama header.",
         "authSecretRequired": "Masukkan rahasia bersama.",
         "authSecretTooShort": "Gunakan setidaknya 16 karakter."
+      },
+      "deliveryDetail": {
+        "title": "Detail pengiriman",
+        "tabAccessibility": "Bagian detail pengiriman",
+        "logsTab": "Log",
+        "requestTab": "Permintaan",
+        "logsLoadFailedTitle": "Tidak dapat memuat log eksekusi",
+        "logsWaitingTitle": "Menunggu log eksekusi",
+        "logsWaitingDescription": "Log akan muncul di sini segera setelah eksekusi Cloud Agent mulai menuliskannya.",
+        "logsEmptyTitle": "Tidak ada log eksekusi",
+        "logsEmptyDescription": "Eksekusi ini tidak memiliki log atau transkrip yang tersimpan.",
+        "headers": "Header",
+        "headersEmpty": "Tidak ada header yang terekam.",
+        "incompleteTranscript_other": "Transkrip tidak lengkap: {{count}} pesan tidak memiliki konten.",
+        "scheduledDescription": "Pemicu terjadwal ini dijalankan pada {{time}}. Tidak ada header webhook atau isi permintaan.",
+        "body": "Isi permintaan",
+        "bodyEmpty": "Tidak ada isi permintaan yang direkam."
       }
     }
   },

@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "Sláðu inn heiti hauss.",
         "authSecretRequired": "Sláðu inn sameiginlega leyndarmálið.",
         "authSecretTooShort": "Notaðu að minnsta kosti 16 stafi."
+      },
+      "deliveryDetail": {
+        "title": "Afhendingarupplýsingar",
+        "tabAccessibility": "Hlutar afhendingarupplýsinga",
+        "logsTab": "Annálar",
+        "requestTab": "Beiðni",
+        "logsLoadFailedTitle": "Ekki tókst að hlaða keyrsluannálum",
+        "logsWaitingTitle": "Bíður eftir keyrsluannálum",
+        "logsWaitingDescription": "Annálar birtast hér um leið og Cloud Agent keyrslan byrjar að skrifa þá.",
+        "logsEmptyTitle": "Engir keyrsluannálar",
+        "logsEmptyDescription": "Þessi keyrsla hefur enga vistaða annála eða samtalsskrá.",
+        "headers": "Hausar",
+        "headersEmpty": "Engir hausar voru skráðir.",
+        "incompleteTranscript_one": "Samtalsskrá ófullkomin: {{count}} skilaboð vantar efni.",
+        "incompleteTranscript_other": "Samtalsskrá ófullkomin: {{count}} skilaboð vantar efni.",
+        "scheduledDescription": "Þessi tímasetta kveikja ræstist kl. {{time}}. Hún hefur enga vefkrókahausa né beiðnistexta.",
+        "body": "Beiðnistexti",
+        "bodyEmpty": "Enginn beiðnistexti var skráður."
       }
     }
   },

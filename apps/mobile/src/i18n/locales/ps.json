@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "د سرلیک نوم ولیکئ.",
         "authSecretRequired": "ګډ راز ولیکئ.",
         "authSecretTooShort": "لږ تر لږه 16 توري وکاروئ."
+      },
+      "deliveryDetail": {
+        "title": "د تحویلۍ تفصیلات",
+        "tabAccessibility": "د تحویلۍ د تفصیلاتو برخې",
+        "logsTab": "لاګونه",
+        "requestTab": "غوښتنه",
+        "logsLoadFailedTitle": "د چلولو لاګونه بار نشول",
+        "logsWaitingTitle": "د چلولو لاګونو ته انتظار",
+        "logsWaitingDescription": "د Cloud Agent چل د لیکلو پیل سره سم لاګونه دلته ښکاره کیږي.",
+        "logsEmptyTitle": "د چلولو لاګونه نشته",
+        "logsEmptyDescription": "دا چل هیڅ خوندي شوي لاګونه یا ټرانسکریپټ نلري.",
+        "headers": "سرلیکونه",
+        "headersEmpty": "هیڅ سرلیکونه ثبت نشول.",
+        "incompleteTranscript_one": "ټرانسکریپټ نیمګړی دی: {{count}} پیغام منځپانګه نه لري.",
+        "incompleteTranscript_other": "ټرانسکریپټ نیمګړی دی: {{count}} پیغامونه منځپانګه نه لري.",
+        "scheduledDescription": "دا مهالویز ټرېګر په {{time}} کې فعال شو. د ویب‌هوک هېڅ سرلیکونه یا د غوښتنې بدن نلري.",
+        "body": "د غوښتنې بدن",
+        "bodyEmpty": "د غوښتنې هېڅ بدن ثبت نه شو."
       }
     }
   },

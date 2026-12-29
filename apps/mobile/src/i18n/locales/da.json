@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "Indtast headernavnet.",
         "authSecretRequired": "Indtast den delte hemmelighed.",
         "authSecretTooShort": "Brug mindst 16 tegn."
+      },
+      "deliveryDetail": {
+        "title": "Leveringsdetaljer",
+        "tabAccessibility": "Leveringsdetaljesektioner",
+        "logsTab": "Logs",
+        "requestTab": "Anmodning",
+        "logsLoadFailedTitle": "Kunne ikke indlæse kørselslogs",
+        "logsWaitingTitle": "Venter på kørselslogs",
+        "logsWaitingDescription": "Logs vises her, så snart Cloud Agent-kørslen begynder at skrive dem.",
+        "logsEmptyTitle": "Ingen kørselslogs",
+        "logsEmptyDescription": "Denne kørsel har ingen gemte logs eller transskription.",
+        "headers": "Headere",
+        "headersEmpty": "Ingen headere blev registreret.",
+        "incompleteTranscript_one": "Transskription ufuldstændig: {{count}} besked mangler indhold.",
+        "incompleteTranscript_other": "Transskription ufuldstændig: {{count}} beskeder mangler indhold.",
+        "scheduledDescription": "Denne planlagte udløser blev udløst kl. {{time}}. Den har ingen webhook-headere eller anmodningsindhold.",
+        "body": "Anmodningsindhold",
+        "bodyEmpty": "Der blev ikke registreret noget anmodningsindhold."
       }
     }
   },

@@ -5419,6 +5419,26 @@
         "authHeaderRequired": "Введите имя заголовка.",
         "authSecretRequired": "Введите общий секрет.",
         "authSecretTooShort": "Используйте не менее 16 символов."
+      },
+      "deliveryDetail": {
+        "title": "Детали доставки",
+        "tabAccessibility": "Разделы сведений о доставке",
+        "logsTab": "Логи",
+        "requestTab": "Запрос",
+        "logsLoadFailedTitle": "Не удалось загрузить логи выполнения",
+        "logsWaitingTitle": "Ожидание логов выполнения",
+        "logsWaitingDescription": "Логи появятся здесь, как только запуск Cloud Agent начнёт их записывать.",
+        "logsEmptyTitle": "Логов выполнения нет",
+        "logsEmptyDescription": "В этом запуске нет сохранённых логов или транскрипта.",
+        "headers": "Заголовки",
+        "headersEmpty": "Заголовки не были получены.",
+        "incompleteTranscript_one": "Транскрипт неполный: {{count}} сообщение без содержимого.",
+        "incompleteTranscript_few": "Транскрипт неполный: {{count}} сообщения без содержимого.",
+        "incompleteTranscript_many": "Транскрипт неполный: {{count}} сообщений без содержимого.",
+        "incompleteTranscript_other": "Транскрипт неполный: {{count}} сообщения без содержимого.",
+        "scheduledDescription": "Этот триггер по расписанию сработал в {{time}}. У него нет заголовков вебхука или тела запроса.",
+        "body": "Тело запроса",
+        "bodyEmpty": "Тело запроса не было сохранено."
       }
     }
   },

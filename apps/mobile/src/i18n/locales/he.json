@@ -5323,6 +5323,25 @@
         "authHeaderRequired": "הזינו את שם הכותרת.",
         "authSecretRequired": "הזינו את הסוד המשותף.",
         "authSecretTooShort": "השתמשו בלפחות 16 תווים."
+      },
+      "deliveryDetail": {
+        "title": "פרטי המסירה",
+        "tabAccessibility": "אזורי פרטי המסירה",
+        "logsTab": "יומנים",
+        "requestTab": "בקשה",
+        "logsLoadFailedTitle": "לא ניתן היה לטעון את יומני ההרצה",
+        "logsWaitingTitle": "ממתין ליומני ההרצה",
+        "logsWaitingDescription": "היומנים יופיעו כאן ברגע שהרצת Cloud Agent תתחיל לכתוב אותם.",
+        "logsEmptyTitle": "אין יומני הרצה",
+        "logsEmptyDescription": "להרצה הזו אין יומנים או תמליל שנשמרו.",
+        "headers": "כותרות",
+        "headersEmpty": "לא נלכדו כותרות.",
+        "incompleteTranscript_one": "תמליל לא שלם: {{count}} הודעה חסרה תוכן.",
+        "incompleteTranscript_two": "תמליל לא שלם: {{count}} הודעות חסרות תוכן.",
+        "incompleteTranscript_other": "תמליל לא שלם: {{count}} הודעות חסרות תוכן.",
+        "scheduledDescription": "הטריגר המתוזמן הזה הופעל בשעה {{time}}. אין לו כותרות וובהוק או גוף בקשה.",
+        "body": "גוף הבקשה",
+        "bodyEmpty": "לא נלכד גוף בקשה."
       }
     }
   },

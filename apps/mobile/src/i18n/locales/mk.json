@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "Внесете име на заглавјето.",
         "authSecretRequired": "Внесете ја заедничката тајна.",
         "authSecretTooShort": "Користете најмалку 16 знаци."
+      },
+      "deliveryDetail": {
+        "title": "Детали за испораката",
+        "tabAccessibility": "Секции со детали за испорака",
+        "logsTab": "Логови",
+        "requestTab": "Барање",
+        "logsLoadFailedTitle": "Не успеа вчитувањето на логовите за извршување",
+        "logsWaitingTitle": "Се чекаат логови за извршување",
+        "logsWaitingDescription": "Логовите се појавуваат тука штом извршувањето на Cloud Agent почне да ги запишува.",
+        "logsEmptyTitle": "Нема логови за извршување",
+        "logsEmptyDescription": "Ова извршување нема зачувани логови или транскрипт.",
+        "headers": "Заглавија",
+        "headersEmpty": "Не се зачувани заглавија.",
+        "incompleteTranscript_one": "Транскриптот е нецелосен: {{count}} порака нема содржина.",
+        "incompleteTranscript_other": "Транскриптот е нецелосен: {{count}} пораки немаат содржина.",
+        "scheduledDescription": "Овој закажан активатор се активираше во {{time}}. Нема заглавја на вебхук или тело на барање.",
+        "body": "Тело на барање",
+        "bodyEmpty": "Не е зачувано тело на барање."
       }
     }
   },

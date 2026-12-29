@@ -5228,6 +5228,24 @@
         "authHeaderRequired": "हेडर का नाम दर्ज करें।",
         "authSecretRequired": "साझा सीक्रेट दर्ज करें।",
         "authSecretTooShort": "कम से कम 16 अक्षर उपयोग करें।"
+      },
+      "deliveryDetail": {
+        "title": "डिलीवरी विवरण",
+        "tabAccessibility": "डिलीवरी विवरण अनुभाग",
+        "logsTab": "लॉग",
+        "requestTab": "अनुरोध",
+        "logsLoadFailedTitle": "एक्ज़ीक्यूशन लॉग लोड नहीं हो सके",
+        "logsWaitingTitle": "एक्ज़ीक्यूशन लॉग की प्रतीक्षा है",
+        "logsWaitingDescription": "Cloud Agent रन के लिखना शुरू करते ही लॉग यहाँ दिखाई देते हैं।",
+        "logsEmptyTitle": "कोई एक्ज़ीक्यूशन लॉग नहीं",
+        "logsEmptyDescription": "इस रन में कोई सहेजा गया लॉग या ट्रांसक्रिप्ट नहीं है।",
+        "headers": "हेडर",
+        "headersEmpty": "कोई हेडर कैप्चर नहीं किया गया।",
+        "incompleteTranscript_one": "ट्रांसक्रिप्ट अधूरा है: {{count}} संदेश में सामग्री नहीं है।",
+        "incompleteTranscript_other": "ट्रांसक्रिप्ट अधूरा है: {{count}} संदेशों में सामग्री नहीं है।",
+        "scheduledDescription": "यह शेड्यूल्ड ट्रिगर {{time}} पर चला। इसमें कोई वेबहुक हेडर या रिक्वेस्ट बॉडी नहीं है।",
+        "body": "रिक्वेस्ट बॉडी",
+        "bodyEmpty": "कोई रिक्वेस्ट बॉडी कैप्चर नहीं की गई।"
       }
     }
   },

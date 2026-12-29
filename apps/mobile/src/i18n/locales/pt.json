@@ -5419,6 +5419,26 @@
         "authHeaderRequired": "Introduza o nome do cabeçalho.",
         "authSecretRequired": "Introduza o segredo partilhado.",
         "authSecretTooShort": "Utilize pelo menos 16 caracteres."
+      },
+      "deliveryDetail": {
+        "title": "Detalhes da entrega",
+        "tabAccessibility": "Secções de detalhes da entrega",
+        "logsTab": "Registos",
+        "requestTab": "Pedido",
+        "logsLoadFailedTitle": "Não foi possível carregar os registos de execução",
+        "logsWaitingTitle": "A aguardar registos de execução",
+        "logsWaitingDescription": "Os registos aparecem aqui assim que a execução do Cloud Agent começar a escrevê-los.",
+        "logsEmptyTitle": "Sem registos de execução",
+        "logsEmptyDescription": "Esta execução não tem registos nem transcrição guardados.",
+        "headers": "Cabeçalhos",
+        "headersEmpty": "Não foram capturados cabeçalhos.",
+        "incompleteTranscript_one": "Transcrição incompleta: falta conteúdo em {{count}} mensagem.",
+        "incompleteTranscript_many": "Transcrição incompleta: falta conteúdo em {{count}} mensagens.",
+        "incompleteTranscript_other": "Transcrição incompleta: falta conteúdo em {{count}} mensagens.",
+        "scheduledDescription": "Este acionador agendado disparou às {{time}}. Não tem cabeçalhos de webhook nem corpo do pedido.",
+        "body": "Corpo do pedido",
+        "bodyEmpty": "Nenhum corpo do pedido foi capturado.",
+        "incompleteTranscript_zero": "Transcrição incompleta: falta conteúdo em {{count}} mensagens."
       }
     }
   },

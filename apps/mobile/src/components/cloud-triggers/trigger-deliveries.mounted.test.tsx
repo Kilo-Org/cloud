@@ -18,6 +18,7 @@ const router = vi.hoisted(() => ({ push: vi.fn() }));
 
 vi.mock('react-native', () => ({
   View: 'View',
+  Pressable: 'Pressable',
   // `textActionTargetClass` reads the platform to pick the shared frame.
   Platform: { OS: 'android', select: (options: Record<string, unknown>) => options.android },
 }));
@@ -50,8 +51,11 @@ vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/icons', () => ({ Workflow: 'Workflow' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
+vi.mock('./trigger-delivery-sheet', () => ({ TriggerDeliverySheet: 'TriggerDeliverySheet' }));
 
 const BUTTON = 'Button' as ElementType;
+const PRESSABLE = 'Pressable' as ElementType;
+const SHEET = 'TriggerDeliverySheet' as ElementType;
 
 let renderer: ReactTestRenderer | undefined = undefined;
 
@@ -94,5 +98,26 @@ describe('TriggerDeliveries session link', () => {
     pressSessionLink(root);
 
     expect(router.push).toHaveBeenCalledWith('/(app)/agent-chat/session-1');
+  });
+
+  it('opens the delivery detail sheet with the trigger scope', async () => {
+    const root = await mount('organization-1');
+    expect(root.findAll(node => Object.is(node.type, SHEET))).toHaveLength(0);
+
+    const [row] = root.findAll(node => Object.is(node.type, PRESSABLE));
+    if (!row) {
+      throw new Error('missing delivery row');
+    }
+    act(() => {
+      (row.props.onPress as () => void)();
+    });
+
+    const [sheet] = root.findAll(node => Object.is(node.type, SHEET));
+    expect(sheet?.props).toMatchObject({
+      triggerId: 'trigger-a',
+      organizationId: 'organization-1',
+      visible: true,
+      delivery: { id: 'delivery-1' },
+    });
   });
 });

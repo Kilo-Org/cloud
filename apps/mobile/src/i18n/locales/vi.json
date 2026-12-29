@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "Nhập tên tiêu đề.",
         "authSecretRequired": "Nhập bí mật chia sẻ.",
         "authSecretTooShort": "Dùng ít nhất 16 ký tự."
+      },
+      "deliveryDetail": {
+        "title": "Chi tiết lượt gửi",
+        "tabAccessibility": "Các phần chi tiết lượt gửi",
+        "logsTab": "Nhật ký",
+        "requestTab": "Yêu cầu",
+        "logsLoadFailedTitle": "Không thể tải nhật ký thực thi",
+        "logsWaitingTitle": "Đang chờ nhật ký thực thi",
+        "logsWaitingDescription": "Nhật ký sẽ xuất hiện ở đây ngay khi lần chạy Cloud Agent bắt đầu ghi chúng.",
+        "logsEmptyTitle": "Không có nhật ký thực thi",
+        "logsEmptyDescription": "Lần chạy này không có nhật ký hoặc bản ghi nào được lưu.",
+        "headers": "Tiêu đề",
+        "headersEmpty": "Không có tiêu đề nào được ghi lại.",
+        "incompleteTranscript_other": "Bản ghi chưa đầy đủ: {{count}} tin nhắn bị thiếu nội dung.",
+        "scheduledDescription": "Trình kích hoạt theo lịch này đã kích hoạt lúc {{time}}. Nó không có tiêu đề webhook hay nội dung yêu cầu.",
+        "body": "Nội dung yêu cầu",
+        "bodyEmpty": "Không có nội dung yêu cầu nào được ghi lại.",
+        "incompleteTranscript_one": "Bản ghi chưa đầy đủ: {{count}} tin nhắn bị thiếu nội dung."
       }
     }
   },

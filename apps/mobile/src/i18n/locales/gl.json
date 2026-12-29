@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "Introduce o nome da cabeceira.",
         "authSecretRequired": "Introduce o segredo compartido.",
         "authSecretTooShort": "Usa polo menos 16 caracteres."
+      },
+      "deliveryDetail": {
+        "title": "Detalles da entrega",
+        "tabAccessibility": "Seccións dos detalles da entrega",
+        "logsTab": "Rexistros",
+        "requestTab": "Solicitude",
+        "logsLoadFailedTitle": "Non se puideron cargar os rexistros de execución",
+        "logsWaitingTitle": "Agardando polos rexistros de execución",
+        "logsWaitingDescription": "Os rexistros aparecen aquí en canto a execución do Cloud Agent comeza a escribilos.",
+        "logsEmptyTitle": "Sen rexistros de execución",
+        "logsEmptyDescription": "Esta execución non ten rexistros gardados nin transcrición.",
+        "headers": "Cabeceiras",
+        "headersEmpty": "Non se capturaron cabeceiras.",
+        "incompleteTranscript_one": "Transcrición incompleta: falta o contido de {{count}} mensaxe.",
+        "incompleteTranscript_other": "Transcrición incompleta: falta o contido de {{count}} mensaxes.",
+        "scheduledDescription": "Este disparador programado disparouse ás {{time}}. Non ten cabeceiras de webhook nin corpo da solicitude.",
+        "body": "Corpo da solicitude",
+        "bodyEmpty": "Non se capturou ningún corpo da solicitude."
       }
     }
   },

@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "Weka jina la kichwa.",
         "authSecretRequired": "Weka siri inayoshirikiwa.",
         "authSecretTooShort": "Tumia angalau herufi 16."
+      },
+      "deliveryDetail": {
+        "title": "Maelezo ya uwasilishaji",
+        "tabAccessibility": "Sehemu za maelezo ya uwasilishaji",
+        "logsTab": "Kumbukumbu",
+        "requestTab": "Ombi",
+        "logsLoadFailedTitle": "Imeshindwa kupakia kumbukumbu za utekelezaji",
+        "logsWaitingTitle": "Inasubiri kumbukumbu za utekelezaji",
+        "logsWaitingDescription": "Kumbukumbu huonekana hapa mara tu utekelezaji wa Cloud Agent unapoanza kuziandika.",
+        "logsEmptyTitle": "Hakuna kumbukumbu za utekelezaji",
+        "logsEmptyDescription": "Utekelezaji huu hauna kumbukumbu zilizohifadhiwa au nakala.",
+        "headers": "Vichwa",
+        "headersEmpty": "Hakuna vichwa vilivyonaswa.",
+        "incompleteTranscript_one": "Nakala haijakamilika: {{count}} ujumbe hauna maudhui.",
+        "incompleteTranscript_other": "Nakala haijakamilika: {{count}} jumbe hazina maudhui.",
+        "scheduledDescription": "Kichocheo hiki kilichoratibiwa kilichochea saa {{time}}. Hakina vichwa vya ndoano ya wavuti wala mwili wa ombi.",
+        "body": "Mwili wa ombi",
+        "bodyEmpty": "Hakuna mwili wa ombi ulionaswa."
       }
     }
   },

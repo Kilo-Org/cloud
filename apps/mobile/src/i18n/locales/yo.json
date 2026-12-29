@@ -5145,6 +5145,23 @@
         "authHeaderRequired": "Tẹ orúkọ àkọlé náà.",
         "authSecretRequired": "Tẹ àṣírí tí a pín náà.",
         "authSecretTooShort": "Lo ó kéré tó 16 lẹ́tà."
+      },
+      "deliveryDetail": {
+        "title": "Àwọn àlàyé ìfijíṣẹ́",
+        "tabAccessibility": "Àwọn abala àlàyé ìfijíṣẹ́",
+        "logsTab": "Àwọn àkọsílẹ̀",
+        "requestTab": "Ìbéèrè",
+        "logsLoadFailedTitle": "A kò lè gbé àwọn àkọsílẹ̀ ìṣiṣẹ́ wọlé",
+        "logsWaitingTitle": "Ń dúró fún àwọn àkọsílẹ̀ ìṣiṣẹ́",
+        "logsWaitingDescription": "Àwọn àkọsílẹ̀ máa farahàn níbí ní kété tí ìṣiṣẹ́ Cloud Agent bá bẹ̀rẹ̀ sí kọ wọ́n.",
+        "logsEmptyTitle": "Kò sí àwọn àkọsílẹ̀ ìṣiṣẹ́",
+        "logsEmptyDescription": "Ìṣiṣẹ́ yìí kò ní àwọn àkọsílẹ̀ tàbí ìkọsílẹ̀ tí a ti fipamọ́.",
+        "headers": "Àwọn àkọlé",
+        "headersEmpty": "A kò gbà àwọn àkọlé kankan.",
+        "incompleteTranscript_other": "Ìkọsílẹ̀ kò pé: àwọn ìfiránṣẹ́ {{count}} kò ní àkóónú.",
+        "scheduledDescription": "Ìmúṣiṣẹ́ ìtòlẹ́sẹẹsẹ yìí ṣiṣẹ́ ní {{time}}. Kò ní àwọn àkọlé wẹ́ẹ̀bùhóòkù tàbí ara ìbéèrè.",
+        "body": "Ara ìbéèrè",
+        "bodyEmpty": "A kò gbà ara ìbéèrè kankan."
       }
     }
   },

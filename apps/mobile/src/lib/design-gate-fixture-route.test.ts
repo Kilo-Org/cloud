@@ -39,6 +39,15 @@ describe('designGateFixtureRoute', () => {
     }
   );
 
+  it.each(['loading', 'empty', 'error', 'happy', 'request-webhook', 'scheduled'])(
+    'routes the trigger delivery detail fixture state %s',
+    state => {
+      expect(designGateFixtureRoute(`/dev/trigger-delivery-detail-fixture/${state}`)).toBe(
+        `/(auth)/trigger-delivery-detail-fixture?state=${state}`
+      );
+    }
+  );
+
   it('keeps the existing usage scope and Auto routing fixture routes', () => {
     expect(designGateFixtureRoute('/dev/usage-scope-fixture/org-admin')).toBe(
       '/(auth)/usage-scope-fixture?state=org-admin'

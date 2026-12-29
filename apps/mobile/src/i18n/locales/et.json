@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "Sisesta päise nimi.",
         "authSecretRequired": "Sisesta jagatud saladus.",
         "authSecretTooShort": "Kasuta vähemalt 16 tähemärki."
+      },
+      "deliveryDetail": {
+        "title": "Tarne üksikasjad",
+        "tabAccessibility": "Tarne üksikasjade jaotised",
+        "logsTab": "Logid",
+        "requestTab": "Päring",
+        "logsLoadFailedTitle": "Käivituse logisid ei õnnestunud laadida",
+        "logsWaitingTitle": "Käivituse logide ootamine",
+        "logsWaitingDescription": "Logid ilmuvad siia kohe, kui Cloud Agent käivitus neid kirjutama hakkab.",
+        "logsEmptyTitle": "Käivituse logisid pole",
+        "logsEmptyDescription": "Sellel käivitusel pole salvestatud logisid ega transkripti.",
+        "headers": "Päised",
+        "headersEmpty": "Päiseid ei salvestatud.",
+        "incompleteTranscript_one": "Transkript on puudulik: {{count}} sõnumil puudub sisu.",
+        "incompleteTranscript_other": "Transkript on puudulik: {{count}} sõnumil puudub sisu.",
+        "scheduledDescription": "See ajakavaline päästik käivitati kell {{time}}. Sellel pole veebihaagi päiseid ega päringu keha.",
+        "body": "Päringu keha",
+        "bodyEmpty": "Päringu keha ei salvestatud."
       }
     }
   },

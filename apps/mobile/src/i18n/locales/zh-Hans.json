@@ -5137,6 +5137,23 @@
         "authHeaderRequired": "请输入请求头名称。",
         "authSecretRequired": "请输入共享密钥。",
         "authSecretTooShort": "请使用至少 16 个字符。"
+      },
+      "deliveryDetail": {
+        "title": "投递详情",
+        "tabAccessibility": "投递详情分区",
+        "logsTab": "日志",
+        "requestTab": "请求",
+        "logsLoadFailedTitle": "无法加载执行日志",
+        "logsWaitingTitle": "正在等待执行日志",
+        "logsWaitingDescription": "Cloud Agent 运行一开始写入日志，日志就会显示在这里。",
+        "logsEmptyTitle": "没有执行日志",
+        "logsEmptyDescription": "此次运行没有保存的日志或转录内容。",
+        "headers": "请求头",
+        "headersEmpty": "未捕获到请求头。",
+        "incompleteTranscript_other": "转录内容不完整：{{count}} 条消息缺少内容。",
+        "scheduledDescription": "此计划触发器于 {{time}} 触发。它没有 Webhook 请求头或请求体。",
+        "body": "请求体",
+        "bodyEmpty": "未捕获到请求体。"
       }
     }
   },

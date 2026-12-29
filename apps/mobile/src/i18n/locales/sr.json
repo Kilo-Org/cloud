@@ -5323,6 +5323,25 @@
         "authHeaderRequired": "Unesite naziv zaglavlja.",
         "authSecretRequired": "Unesite zajedničku tajnu.",
         "authSecretTooShort": "Koristite najmanje 16 znakova."
+      },
+      "deliveryDetail": {
+        "title": "Detalji isporuke",
+        "tabAccessibility": "Sekcije detalja isporuke",
+        "logsTab": "Dnevnici",
+        "requestTab": "Zahtev",
+        "logsLoadFailedTitle": "Nije moguće učitati dnevnike izvršavanja",
+        "logsWaitingTitle": "Čekanje na dnevnike izvršavanja",
+        "logsWaitingDescription": "Dnevnici se pojavljuju ovde čim pokretanje Cloud Agent-a počne da ih upisuje.",
+        "logsEmptyTitle": "Nema dnevnika izvršavanja",
+        "logsEmptyDescription": "Ovo pokretanje nema sačuvane dnevnike ni transkript.",
+        "headers": "Zaglavlja",
+        "headersEmpty": "Nije zabeleženo nijedno zaglavlje.",
+        "incompleteTranscript_one": "Transkript je nepotpun: {{count}} poruka nema sadržaj.",
+        "incompleteTranscript_few": "Transkript je nepotpun: {{count}} poruke nemaju sadržaj.",
+        "incompleteTranscript_other": "Transkript je nepotpun: {{count}} poruka nemaju sadržaj.",
+        "scheduledDescription": "Ovaj zakazani okidač je pokrenut u {{time}}. Nema zaglavlja vebhuka niti tela zahteva.",
+        "body": "Telo zahteva",
+        "bodyEmpty": "Nije zabeleženo telo zahteva."
       }
     }
   },

@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "Ilagay ang pangalan ng header.",
         "authSecretRequired": "Ilagay ang pinagsasaluhang sekreto.",
         "authSecretTooShort": "Gumamit ng hindi bababa sa 16 na karakter."
+      },
+      "deliveryDetail": {
+        "title": "Mga detalye ng paghahatid",
+        "tabAccessibility": "Mga seksyon ng detalye ng paghahatid",
+        "logsTab": "Mga log",
+        "requestTab": "Kahilingan",
+        "logsLoadFailedTitle": "Hindi ma-load ang mga log ng pagpapatakbo",
+        "logsWaitingTitle": "Naghihintay ng mga log ng pagpapatakbo",
+        "logsWaitingDescription": "Lumalabas dito ang mga log sa sandaling magsimulang isulat ng pagtakbo ng Cloud Agent ang mga ito.",
+        "logsEmptyTitle": "Walang mga log ng pagpapatakbo",
+        "logsEmptyDescription": "Walang naka-save na mga log o transcript ang pagtakbong ito.",
+        "headers": "Mga header",
+        "headersEmpty": "Walang na-capture na mga header.",
+        "incompleteTranscript_one": "Hindi kumpleto ang transcript: may nawawalang nilalaman ang {{count}} mensahe.",
+        "incompleteTranscript_other": "Hindi kumpleto ang transcript: may nawawalang nilalaman ang {{count}} mensahe.",
+        "scheduledDescription": "Na-trigger ang naka-iskedyul na pampapaganang ito noong {{time}}. Wala itong mga header ng webhook o katawan ng kahilingan.",
+        "body": "Katawan ng kahilingan",
+        "bodyEmpty": "Walang nakuhang katawan ng kahilingan."
       }
     }
   },

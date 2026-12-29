@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "Skriv inn headernavnet.",
         "authSecretRequired": "Skriv inn den delte hemmeligheten.",
         "authSecretTooShort": "Bruk minst 16 tegn."
+      },
+      "deliveryDetail": {
+        "title": "Leveringsdetaljer",
+        "tabAccessibility": "Seksjoner for leveringsdetaljer",
+        "logsTab": "Logger",
+        "requestTab": "Forespørsel",
+        "logsLoadFailedTitle": "Kunne ikke laste inn kjøringslogger",
+        "logsWaitingTitle": "Venter på kjøringslogger",
+        "logsWaitingDescription": "Logger vises her så snart Cloud Agent-kjøringen begynner å skrive dem.",
+        "logsEmptyTitle": "Ingen kjøringslogger",
+        "logsEmptyDescription": "Denne kjøringen har ingen lagrede logger eller transkripsjon.",
+        "headers": "Hoder",
+        "headersEmpty": "Ingen hoder ble registrert.",
+        "incompleteTranscript_one": "Transkripsjonen er ufullstendig: {{count}} melding mangler innhold.",
+        "incompleteTranscript_other": "Transkripsjonen er ufullstendig: {{count}} meldinger mangler innhold.",
+        "scheduledDescription": "Denne planlagte triggeren ble utløst klokken {{time}}. Den har ingen webhook-hoder eller forespørselskropp.",
+        "body": "Forespørselskropp",
+        "bodyEmpty": "Ingen forespørselskropp ble registrert."
       }
     }
   },

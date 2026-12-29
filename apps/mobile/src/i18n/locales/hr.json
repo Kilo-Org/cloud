@@ -5323,6 +5323,25 @@
         "authHeaderRequired": "Unesite naziv zaglavlja.",
         "authSecretRequired": "Unesite dijeljenu tajnu.",
         "authSecretTooShort": "Upotrijebite najmanje 16 znakova."
+      },
+      "deliveryDetail": {
+        "title": "Pojedinosti isporuke",
+        "tabAccessibility": "Odjeljci pojedinosti isporuke",
+        "logsTab": "Zapisi",
+        "requestTab": "Zahtjev",
+        "logsLoadFailedTitle": "Nije moguće učitati zapise izvršavanja",
+        "logsWaitingTitle": "Čekanje na zapise izvršavanja",
+        "logsWaitingDescription": "Zapisi se pojavljuju ovdje čim ih Cloud Agent počne zapisivati.",
+        "logsEmptyTitle": "Nema zapisa izvršavanja",
+        "logsEmptyDescription": "Ovo pokretanje nema spremljene zapise ni transkript.",
+        "headers": "Zaglavlja",
+        "headersEmpty": "Nije zabilježeno nijedno zaglavlje.",
+        "incompleteTranscript_one": "Transkript je nepotpun: nedostaje sadržaj {{count}} poruke.",
+        "incompleteTranscript_few": "Transkript je nepotpun: nedostaje sadržaj {{count}} poruke.",
+        "incompleteTranscript_other": "Transkript je nepotpun: nedostaje sadržaj {{count}} poruka.",
+        "scheduledDescription": "Ovaj okidač po rasporedu pokrenuo se u {{time}}. Nema zaglavlja webhooka ni tijela zahtjeva.",
+        "body": "Tijelo zahtjeva",
+        "bodyEmpty": "Nije zabilježeno tijelo zahtjeva."
       }
     }
   },

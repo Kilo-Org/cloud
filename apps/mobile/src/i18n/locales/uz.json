@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "Sarlavha nomini kiriting.",
         "authSecretRequired": "Umumiy sirni kiriting.",
         "authSecretTooShort": "Kamida 16 ta belgidan foydalaning."
+      },
+      "deliveryDetail": {
+        "title": "Yetkazib berish tafsilotlari",
+        "tabAccessibility": "Yetkazib berish tafsiloti boʻlimlari",
+        "logsTab": "Jurnallar",
+        "requestTab": "Soʻrov",
+        "logsLoadFailedTitle": "Bajarilish jurnallarini yuklab boʻlmadi",
+        "logsWaitingTitle": "Bajarilish jurnallari kutilmoqda",
+        "logsWaitingDescription": "Cloud Agent ishga tushirishi jurnallarni yozishni boshlashi bilan ular shu yerda paydo boʻladi.",
+        "logsEmptyTitle": "Bajarilish jurnallari yoʻq",
+        "logsEmptyDescription": "Bu ishga tushirishda saqlangan jurnallar yoki transkript yoʻq.",
+        "headers": "Sarlavhalar",
+        "headersEmpty": "Hech qanday sarlavha qayd etilmadi.",
+        "incompleteTranscript_one": "Transkript toʻliq emas: {{count}} ta xabarda mazmun yetishmaydi.",
+        "incompleteTranscript_other": "Transkript toʻliq emas: {{count}} ta xabarda mazmun yetishmaydi.",
+        "scheduledDescription": "Ushbu jadval boʻyicha ishga tushirgich {{time}} vaqtida ishga tushdi. Unda vebhook sarlavhalari yoki soʻrov tanasi yoʻq.",
+        "body": "Soʻrov tanasi",
+        "bodyEmpty": "Hech qanday soʻrov tanasi qayd etilmadi."
       }
     }
   },

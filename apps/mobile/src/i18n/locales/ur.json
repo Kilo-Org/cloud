@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "ہیڈر کا نام درج کریں۔",
         "authSecretRequired": "مشترکہ سیکرٹ درج کریں۔",
         "authSecretTooShort": "کم از کم 16 حروف استعمال کریں۔"
+      },
+      "deliveryDetail": {
+        "title": "ڈیلیوری کی تفصیلات",
+        "tabAccessibility": "ڈیلیوری تفصیلات کے حصے",
+        "logsTab": "لاگز",
+        "requestTab": "درخواست",
+        "logsLoadFailedTitle": "ایگزیکیوشن لاگز لوڈ نہیں ہو سکے",
+        "logsWaitingTitle": "ایگزیکیوشن لاگز کا انتظار ہے",
+        "logsWaitingDescription": "جیسے ہی Cloud Agent رن انہیں لکھنا شروع کرے گا، لاگز یہاں ظاہر ہوں گے۔",
+        "logsEmptyTitle": "کوئی ایگزیکیوشن لاگ نہیں",
+        "logsEmptyDescription": "اس رن میں کوئی محفوظ لاگ یا ٹرانسکرپٹ نہیں ہے۔",
+        "headers": "ہیڈرز",
+        "headersEmpty": "کوئی ہیڈر کیپچر نہیں ہوا۔",
+        "incompleteTranscript_one": "ٹرانسکرپٹ نامکمل: {{count}} پیغام میں مواد غائب ہے۔",
+        "incompleteTranscript_other": "ٹرانسکرپٹ نامکمل: {{count}} پیغامات میں مواد غائب ہے۔",
+        "scheduledDescription": "یہ شیڈول شدہ ٹرگر {{time}} پر چلا۔ اس میں ویب ہک کے ہیڈرز یا درخواست باڈی نہیں ہیں۔",
+        "body": "درخواست باڈی",
+        "bodyEmpty": "کوئی درخواست باڈی محفوظ نہیں کی گئی۔"
       }
     }
   },

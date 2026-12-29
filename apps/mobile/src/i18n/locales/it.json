@@ -5323,6 +5323,25 @@
         "authHeaderRequired": "Inserisci il nome dell'intestazione.",
         "authSecretRequired": "Inserisci il segreto condiviso.",
         "authSecretTooShort": "Usa almeno 16 caratteri."
+      },
+      "deliveryDetail": {
+        "title": "Dettagli della consegna",
+        "tabAccessibility": "Sezioni dei dettagli della consegna",
+        "logsTab": "Log",
+        "requestTab": "Richiesta",
+        "logsLoadFailedTitle": "Impossibile caricare i log di esecuzione",
+        "logsWaitingTitle": "In attesa dei log di esecuzione",
+        "logsWaitingDescription": "I log compaiono qui non appena l'esecuzione di Cloud Agent inizia a scriverli.",
+        "logsEmptyTitle": "Nessun log di esecuzione",
+        "logsEmptyDescription": "Questa esecuzione non ha log né trascrizione salvati.",
+        "headers": "Intestazioni",
+        "headersEmpty": "Nessuna intestazione acquisita.",
+        "incompleteTranscript_one": "Trascrizione incompleta: manca il contenuto di {{count}} messaggio.",
+        "incompleteTranscript_many": "Trascrizione incompleta: manca il contenuto di {{count}} messaggi.",
+        "incompleteTranscript_other": "Trascrizione incompleta: manca il contenuto di {{count}} messaggi.",
+        "scheduledDescription": "Questo attivatore pianificato è stato eseguito alle {{time}}. Non ha header webhook né corpo della richiesta.",
+        "body": "Corpo della richiesta",
+        "bodyEmpty": "Non è stato acquisito alcun corpo della richiesta."
       }
     }
   },

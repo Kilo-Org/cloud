@@ -5142,6 +5142,23 @@
         "authHeaderRequired": "ປ້ອນຊື່ຫົວຂໍ້.",
         "authSecretRequired": "ປ້ອນຄວາມລັບທີ່ແບ່ງປັນ.",
         "authSecretTooShort": "ໃຊ້ຢ່າງໜ້ອຍ 16 ຕົວອັກສອນ."
+      },
+      "deliveryDetail": {
+        "title": "ລາຍລະອຽດການຈັດສົ່ງ",
+        "tabAccessibility": "ພາກສ່ວນລາຍລະອຽດການຈັດສົ່ງ",
+        "logsTab": "ບັນທຶກ",
+        "requestTab": "ຄຳຮ້ອງຂໍ",
+        "logsLoadFailedTitle": "ໂຫຼດບັນທຶກການປະຕິບັດງານບໍ່ໄດ້",
+        "logsWaitingTitle": "ກຳລັງລໍຖ້າບັນທຶກການປະຕິບັດງານ",
+        "logsWaitingDescription": "ບັນທຶກຈະປາກົດຢູ່ນີ້ທັນທີທີ່ການຣັນ Cloud Agent ເລີ່ມຂຽນພວກມັນ.",
+        "logsEmptyTitle": "ບໍ່ມີບັນທຶກການປະຕິບັດງານ",
+        "logsEmptyDescription": "ການຣັນນີ້ບໍ່ມີບັນທຶກ ຫຼື ບົດບັນທຶກການສົນທະນາທີ່ບັນທຶກໄວ້.",
+        "headers": "ຫົວຂໍ້",
+        "headersEmpty": "ບໍ່ມີຫົວຂໍ້ທີ່ຖືກບັນທຶກໄວ້.",
+        "incompleteTranscript_other": "ບົດບັນທຶກບໍ່ຄົບຖ້ວນ: {{count}} ຂໍ້ຄວາມຂາດເນື້ອຫາ.",
+        "scheduledDescription": "ຕົວກະຕຸ້ນຕາມຕາຕະລາງນີ້ເຮັດວຽກເມື່ອ {{time}}. ມັນບໍ່ມີຫົວຂໍ້ເວັບຮຸກ ຫຼື ເນື້ອໃນຄຳຂໍ.",
+        "body": "ເນື້ອໃນຄຳຂໍ",
+        "bodyEmpty": "ບໍ່ໄດ້ບັນທຶກເນື້ອໃນຄຳຂໍໄວ້."
       }
     }
   },

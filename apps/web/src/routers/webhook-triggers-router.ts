@@ -1793,6 +1793,7 @@ export const webhookTriggersRouter = createTRPCRouter({
     }),
 
   getRequestLogs: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.webhooksRead })
     .input(
       z
         .object({

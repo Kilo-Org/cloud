@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "हेडरको नाम प्रविष्ट गर्नुहोस्।",
         "authSecretRequired": "साझा गोप्य प्रविष्ट गर्नुहोस्।",
         "authSecretTooShort": "कम्तीमा 16 वर्ण प्रयोग गर्नुहोस्।"
+      },
+      "deliveryDetail": {
+        "title": "डेलिभरी विवरण",
+        "tabAccessibility": "डेलिभरी विवरण खण्डहरू",
+        "logsTab": "लगहरू",
+        "requestTab": "अनुरोध",
+        "logsLoadFailedTitle": "कार्यान्वयन लगहरू लोड गर्न सकिएन",
+        "logsWaitingTitle": "कार्यान्वयन लगहरूको प्रतीक्षा गर्दै",
+        "logsWaitingDescription": "Cloud Agent रनले लेख्न सुरु गर्ने बित्तिकै लगहरू यहाँ देखा पर्छन्।",
+        "logsEmptyTitle": "कुनै कार्यान्वयन लग छैन",
+        "logsEmptyDescription": "यो रनमा सुरक्षित लग वा ट्रान्स्क्रिप्ट छैन।",
+        "headers": "हेडरहरू",
+        "headersEmpty": "कुनै हेडर क्याप्चर गरिएन।",
+        "incompleteTranscript_one": "ट्रान्स्क्रिप्ट अपूर्ण: {{count}} सन्देशमा सामग्री छैन।",
+        "incompleteTranscript_other": "ट्रान्स्क्रिप्ट अपूर्ण: {{count}} सन्देशहरूमा सामग्री छैन।",
+        "scheduledDescription": "यो अनुसूचित ट्रिगर {{time}} मा चल्यो। यसमा कुनै वेबहुक हेडर वा अनुरोध बडी छैन।",
+        "body": "अनुरोध बडी",
+        "bodyEmpty": "कुनै अनुरोध बडी कैद गरिएन।"
       }
     }
   },

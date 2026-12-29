@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "Voer de headernaam in.",
         "authSecretRequired": "Voer het gedeelde geheim in.",
         "authSecretTooShort": "Gebruik minstens 16 tekens."
+      },
+      "deliveryDetail": {
+        "title": "Leveringsdetails",
+        "tabAccessibility": "Secties met leveringsdetails",
+        "logsTab": "Logs",
+        "requestTab": "Verzoek",
+        "logsLoadFailedTitle": "Kan uitvoeringslogs niet laden",
+        "logsWaitingTitle": "Wachten op uitvoeringslogs",
+        "logsWaitingDescription": "Logs verschijnen hier zodra de Cloud Agent-uitvoering ze begint te schrijven.",
+        "logsEmptyTitle": "Geen uitvoeringslogs",
+        "logsEmptyDescription": "Deze uitvoering heeft geen opgeslagen logs of transcript.",
+        "headers": "Headers",
+        "headersEmpty": "Er zijn geen headers vastgelegd.",
+        "incompleteTranscript_one": "Transcript onvolledig: {{count}} bericht mist inhoud.",
+        "incompleteTranscript_other": "Transcript onvolledig: {{count}} berichten missen inhoud.",
+        "scheduledDescription": "Deze geplande trigger is geactiveerd om {{time}}. Hij heeft geen webhookheaders of aanvraagbody.",
+        "body": "Aanvraagbody",
+        "bodyEmpty": "Er is geen aanvraagbody vastgelegd."
       }
     }
   },

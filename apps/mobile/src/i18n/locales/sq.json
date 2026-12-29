@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "Vendos emrin e kokës.",
         "authSecretRequired": "Vendos sekretin e përbashkët.",
         "authSecretTooShort": "Përdor të paktën 16 karaktere."
+      },
+      "deliveryDetail": {
+        "title": "Detajet e dërgimit",
+        "tabAccessibility": "Seksionet e detajeve të dërgimit",
+        "logsTab": "Regjistrat",
+        "requestTab": "Kërkesa",
+        "logsLoadFailedTitle": "Regjistrat e ekzekutimit nuk mund të ngarkoheshin",
+        "logsWaitingTitle": "Duke pritur regjistrat e ekzekutimit",
+        "logsWaitingDescription": "Regjistrat shfaqen këtu sapo ekzekutimi i Cloud Agent fillon t'i shkruajë.",
+        "logsEmptyTitle": "Nuk ka regjistra ekzekutimi",
+        "logsEmptyDescription": "Ky ekzekutim nuk ka regjistra të ruajtur ose transkript.",
+        "headers": "Titujt",
+        "headersEmpty": "Nuk u kapën tituj.",
+        "incompleteTranscript_one": "Transkripti është i paplotë: {{count}} mesazh nuk ka përmbajtje.",
+        "incompleteTranscript_other": "Transkripti është i paplotë: {{count}} mesazhe nuk kanë përmbajtje.",
+        "scheduledDescription": "Ky shkaktar i planifikuar u aktivizua në {{time}}. Ai nuk ka koka webhook-u ose trup kërkese.",
+        "body": "Trupi i kërkesës",
+        "bodyEmpty": "Nuk u kap asnjë trup kërkese."
       }
     }
   },

@@ -5419,6 +5419,26 @@
         "authHeaderRequired": "Увядзіце назву загалоўка.",
         "authSecretRequired": "Увядзіце агульны сакрэт.",
         "authSecretTooShort": "Не менш за 16 сімвалаў."
+      },
+      "deliveryDetail": {
+        "title": "Дэталі дастаўкі",
+        "tabAccessibility": "Раздзелы дэталей дастаўкі",
+        "logsTab": "Журналы",
+        "requestTab": "Запыт",
+        "logsLoadFailedTitle": "Не ўдалося загрузіць журналы выканання",
+        "logsWaitingTitle": "Чаканне журналаў выканання",
+        "logsWaitingDescription": "Журналы з'явяцца тут, як толькі запуск Cloud Agent пачне іх запісваць.",
+        "logsEmptyTitle": "Няма журналаў выканання",
+        "logsEmptyDescription": "У гэтага запуску няма захаваных журналаў або транскрыпта.",
+        "headers": "Загалоўкі",
+        "headersEmpty": "Загалоўкі не былі захаваны.",
+        "incompleteTranscript_one": "Транскрыпт няпоўны: {{count}} паведамленне без змесціва.",
+        "incompleteTranscript_few": "Транскрыпт няпоўны: {{count}} паведамленні без змесціва.",
+        "incompleteTranscript_many": "Транскрыпт няпоўны: {{count}} паведамленняў без змесціва.",
+        "incompleteTranscript_other": "Транскрыпт няпоўны: {{count}} паведамлення без змесціва.",
+        "scheduledDescription": "Гэты трыгер па раскладзе спрацаваў у {{time}}. У яго няма загалоўкаў вэбхука ці цела запыту.",
+        "body": "Цела запыту",
+        "bodyEmpty": "Цела запыту не захавана."
       }
     }
   },

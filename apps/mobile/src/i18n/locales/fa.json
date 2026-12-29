@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "نام سرآیند را وارد کنید.",
         "authSecretRequired": "راز مشترک را وارد کنید.",
         "authSecretTooShort": "دست‌کم ۱۶ نویسه استفاده کنید."
+      },
+      "deliveryDetail": {
+        "title": "جزئیات تحویل",
+        "tabAccessibility": "بخش‌های جزئیات تحویل",
+        "logsTab": "لاگ‌ها",
+        "requestTab": "درخواست",
+        "logsLoadFailedTitle": "بارگذاری لاگ‌های اجرا ناموفق بود",
+        "logsWaitingTitle": "در انتظار لاگ‌های اجرا",
+        "logsWaitingDescription": "لاگ‌ها به محض اینکه اجرای Cloud Agent شروع به نوشتن آن‌ها کند، اینجا نمایش داده می‌شوند.",
+        "logsEmptyTitle": "هیچ لاگ اجرایی وجود ندارد",
+        "logsEmptyDescription": "این اجرا هیچ لاگ یا رونوشت ذخیره‌شده‌ای ندارد.",
+        "headers": "هدرها",
+        "headersEmpty": "هیچ هدری ثبت نشد.",
+        "incompleteTranscript_one": "رونوشت ناقص است: {{count}} پیام محتوا ندارد.",
+        "incompleteTranscript_other": "رونوشت ناقص است: {{count}} پیام محتوا ندارند.",
+        "scheduledDescription": "این تریگر زمان‌بندی‌شده در {{time}} اجرا شد. هدرهای وب‌هوک یا بدنه درخواست ندارد.",
+        "body": "بدنه درخواست",
+        "bodyEmpty": "هیچ بدنه درخواستی ثبت نشد."
       }
     }
   },

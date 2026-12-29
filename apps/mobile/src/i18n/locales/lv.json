@@ -5323,6 +5323,25 @@
         "authHeaderRequired": "Ievadiet galvenes nosaukumu.",
         "authSecretRequired": "Ievadiet koplietoto noslēpumu.",
         "authSecretTooShort": "Izmantojiet vismaz 16 rakstzīmes."
+      },
+      "deliveryDetail": {
+        "title": "Piegādes informācija",
+        "tabAccessibility": "Piegādes informācijas sadaļas",
+        "logsTab": "Žurnāli",
+        "requestTab": "Pieprasījums",
+        "logsLoadFailedTitle": "Neizdevās ielādēt izpildes žurnālus",
+        "logsWaitingTitle": "Gaida izpildes žurnālus",
+        "logsWaitingDescription": "Žurnāli šeit parādīsies, tiklīdz Cloud Agent izpilde sāks tos rakstīt.",
+        "logsEmptyTitle": "Nav izpildes žurnālu",
+        "logsEmptyDescription": "Šajā izpildē nav saglabātu žurnālu vai transkripta.",
+        "headers": "Galvenes",
+        "headersEmpty": "Netika uztverta neviena galvene.",
+        "incompleteTranscript_zero": "Transkripts nav pilnīgs: {{count}} ziņojumiem trūkst satura.",
+        "incompleteTranscript_one": "Transkripts nav pilnīgs: {{count}} ziņojumam trūkst satura.",
+        "incompleteTranscript_other": "Transkripts nav pilnīgs: {{count}} ziņojumiem trūkst satura.",
+        "scheduledDescription": "Šis pēc grafika palaists trigeris nostrādāja {{time}}. Tam nav tīmekļa āķa galveņu vai pieprasījuma pamatteksta.",
+        "body": "Pieprasījuma pamatteksts",
+        "bodyEmpty": "Netika saglabāts pieprasījuma pamatteksts."
       }
     }
   },

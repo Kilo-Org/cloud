@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "હેડરનું નામ દાખલ કરો.",
         "authSecretRequired": "શેર કરેલો સીક્રેટ દાખલ કરો.",
         "authSecretTooShort": "ઓછામાં ઓછા 16 અક્ષરો વાપરો."
+      },
+      "deliveryDetail": {
+        "title": "ડિલિવરી વિગતો",
+        "tabAccessibility": "ડિલિવરી વિગત વિભાગો",
+        "logsTab": "લોગ્સ",
+        "requestTab": "રિક્વેસ્ટ",
+        "logsLoadFailedTitle": "એક્ઝિક્યુશન લોગ્સ લોડ કરી શકાયા નથી",
+        "logsWaitingTitle": "એક્ઝિક્યુશન લોગ્સની રાહ જોઈ રહ્યું છે",
+        "logsWaitingDescription": "Cloud Agent રન લખવાનું શરૂ કરે કે તરત લોગ્સ અહીં દેખાય છે.",
+        "logsEmptyTitle": "કોઈ એક્ઝિક્યુશન લોગ્સ નથી",
+        "logsEmptyDescription": "આ રનમાં કોઈ સાચવેલા લોગ્સ કે ટ્રાન્સક્રિપ્ટ નથી.",
+        "headers": "હેડર્સ",
+        "headersEmpty": "કોઈ હેડર્સ કૅપ્ચર થયા નથી.",
+        "incompleteTranscript_one": "ટ્રાન્સક્રિપ્ટ અધૂરું છે: {{count}} સંદેશમાં સામગ્રી ખૂટે છે.",
+        "incompleteTranscript_other": "ટ્રાન્સક્રિપ્ટ અધૂરું છે: {{count}} સંદેશાઓમાં સામગ્રી ખૂટે છે.",
+        "scheduledDescription": "આ શેડ્યૂલ કરેલા ટ્રિગર {{time}} પર ચાલ્યો હતો. તેમાં કોઈ વેબહૂક હેડર્સ કે રિક્વેસ્ટ બોડી નથી.",
+        "body": "રિક્વેસ્ટ બોડી",
+        "bodyEmpty": "કોઈ રિક્વેસ્ટ બોડી કૅપ્ચર થઈ નથી."
       }
     }
   },

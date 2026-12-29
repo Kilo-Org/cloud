@@ -5138,6 +5138,23 @@
         "authHeaderRequired": "ヘッダー名を入力してください。",
         "authSecretRequired": "共有シークレットを入力してください。",
         "authSecretTooShort": "16文字以上使用してください。"
+      },
+      "deliveryDetail": {
+        "title": "配信の詳細",
+        "tabAccessibility": "配信詳細のセクション",
+        "logsTab": "ログ",
+        "requestTab": "リクエスト",
+        "logsLoadFailedTitle": "実行ログを読み込めませんでした",
+        "logsWaitingTitle": "実行ログを待機中",
+        "logsWaitingDescription": "Cloud Agentの実行がログの書き込みを開始すると、すぐにここにログが表示されます。",
+        "logsEmptyTitle": "実行ログはありません",
+        "logsEmptyDescription": "この実行には保存されたログやトランスクリプトがありません。",
+        "headers": "ヘッダー",
+        "headersEmpty": "ヘッダーは取得されませんでした。",
+        "incompleteTranscript_other": "トランスクリプトが不完全です：{{count}}件のメッセージで内容が欠落しています。",
+        "scheduledDescription": "このスケジュールトリガーは{{time}}に実行されました。ウェブフックヘッダーとリクエストボディはありません。",
+        "body": "リクエストボディ",
+        "bodyEmpty": "リクエストボディはキャプチャされませんでした。"
       }
     }
   },

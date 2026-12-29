@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "Тақырыпша атауын енгізіңіз.",
         "authSecretRequired": "Ортақ құпияны енгізіңіз.",
         "authSecretTooShort": "Кемінде 16 таңба пайдаланыңыз."
+      },
+      "deliveryDetail": {
+        "title": "Жеткізу мәліметтері",
+        "tabAccessibility": "Жеткізу мәліметтері бөлімдері",
+        "logsTab": "Журналдар",
+        "requestTab": "Сұраныс",
+        "logsLoadFailedTitle": "Орындау журналдарын жүктеу мүмкін болмады",
+        "logsWaitingTitle": "Орындау журналдары күтілуде",
+        "logsWaitingDescription": "Cloud Agent іске қосуы оларды жаза бастаған бойда журналдар осында пайда болады.",
+        "logsEmptyTitle": "Орындау журналдары жоқ",
+        "logsEmptyDescription": "Бұл іске қосудың сақталған журналдары немесе транскрипті жоқ.",
+        "headers": "Тақырыптар",
+        "headersEmpty": "Тақырыптар түсірілмеді.",
+        "incompleteTranscript_one": "Транскрипт толық емес: {{count}} хабарламаның мазмұны жоқ.",
+        "incompleteTranscript_other": "Транскрипт толық емес: {{count}} хабарламаның мазмұны жоқ.",
+        "scheduledDescription": "Бұл кестелік триггер {{time}} уақытында іске қосылды. Оның вебхук тақырыптары немесе сұрау денесі жоқ.",
+        "body": "Сұрау денесі",
+        "bodyEmpty": "Ешқандай сұрау денесі жазып алынбады."
       }
     }
   },

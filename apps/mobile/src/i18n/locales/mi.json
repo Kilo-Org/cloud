@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "Whakaurua te ingoa pane.",
         "authSecretRequired": "Whakaurua te muna tiritahi.",
         "authSecretTooShort": "Whakamahia kia 16 ngā pūāhua neke atu."
+      },
+      "deliveryDetail": {
+        "title": "Ngā taipitopito tukunga",
+        "tabAccessibility": "Ngā wāhanga taipitopito tukunga",
+        "logsTab": "Ngā rangitaki",
+        "requestTab": "Te tono",
+        "logsLoadFailedTitle": "Kāore i taea te uta i ngā rangitaki rerenga",
+        "logsWaitingTitle": "Kei te tatari mō ngā rangitaki rerenga",
+        "logsWaitingDescription": "Ka puta ngā rangitaki ki konei i te wā tonu ka tīmata te rerenga Cloud Agent ki te tuhi i ērā.",
+        "logsEmptyTitle": "Kāore he rangitaki rerenga",
+        "logsEmptyDescription": "Kāore he rangitaki, he tuhinga kōrero rānei i tiakina mō tēnei rerenga.",
+        "headers": "Ngā pane",
+        "headersEmpty": "Kāore i hopukina he pane.",
+        "incompleteTranscript_one": "Kāore i oti te tuhinga kōrero: kua ngaro te ihirangi o te karere {{count}}.",
+        "incompleteTranscript_other": "Kāore i oti te tuhinga kōrero: kua ngaro te ihirangi o ngā karere {{count}}.",
+        "scheduledDescription": "I puta tēnei kaiwhakaara kua hōtakangia i {{time}}. Kāore ōna ūpoko hononga tukutuku, ōna tinana tono rānei.",
+        "body": "Tinana tono",
+        "bodyEmpty": "Kāore i hopukina he tinana tono."
       }
     }
   },

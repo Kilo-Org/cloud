@@ -5419,6 +5419,26 @@
         "authHeaderRequired": "Wprowadź nazwę nagłówka.",
         "authSecretRequired": "Wprowadź współdzielony sekret.",
         "authSecretTooShort": "Użyj co najmniej 16 znaków."
+      },
+      "deliveryDetail": {
+        "title": "Szczegóły dostarczenia",
+        "tabAccessibility": "Sekcje szczegółów dostarczenia",
+        "logsTab": "Logi",
+        "requestTab": "Żądanie",
+        "logsLoadFailedTitle": "Nie udało się wczytać logów wykonania",
+        "logsWaitingTitle": "Oczekiwanie na logi wykonania",
+        "logsWaitingDescription": "Logi pojawią się tutaj, gdy tylko uruchomienie Cloud Agent zacznie je zapisywać.",
+        "logsEmptyTitle": "Brak logów wykonania",
+        "logsEmptyDescription": "To uruchomienie nie ma zapisanych logów ani transkrypcji.",
+        "headers": "Nagłówki",
+        "headersEmpty": "Nie przechwycono nagłówków.",
+        "incompleteTranscript_one": "Transkrypcja niekompletna: {{count}} wiadomość nie ma treści.",
+        "incompleteTranscript_few": "Transkrypcja niekompletna: {{count}} wiadomości nie mają treści.",
+        "incompleteTranscript_many": "Transkrypcja niekompletna: {{count}} wiadomości nie ma treści.",
+        "incompleteTranscript_other": "Transkrypcja niekompletna: {{count}} wiadomości nie ma treści.",
+        "scheduledDescription": "Ten wyzwalacz harmonogramu uruchomił się o {{time}}. Nie ma nagłówków webhooka ani treści żądania.",
+        "body": "Treść żądania",
+        "bodyEmpty": "Nie przechwycono treści żądania."
       }
     }
   },

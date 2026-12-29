@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "हेडर नाव प्रविष्ट करा.",
         "authSecretRequired": "सामायिक सीक्रेट प्रविष्ट करा.",
         "authSecretTooShort": "कमीत कमी 16 अक्षरे वापरा."
+      },
+      "deliveryDetail": {
+        "title": "डिलिव्हरी तपशील",
+        "tabAccessibility": "डिलिव्हरी तपशील विभाग",
+        "logsTab": "लॉग",
+        "requestTab": "विनंती",
+        "logsLoadFailedTitle": "अंमलबजावणी लॉग लोड करता आले नाहीत",
+        "logsWaitingTitle": "अंमलबजावणी लॉगची प्रतीक्षा करत आहे",
+        "logsWaitingDescription": "Cloud Agent रन लिहायला सुरुवात करताच लॉग येथे दिसतात.",
+        "logsEmptyTitle": "अंमलबजावणी लॉग नाहीत",
+        "logsEmptyDescription": "या रनमध्ये जतन केलेले कोणतेही लॉग किंवा ट्रान्स्क्रिप्ट नाहीत.",
+        "headers": "हेडर",
+        "headersEmpty": "कोणतेही हेडर कॅप्चर केले गेले नाहीत.",
+        "incompleteTranscript_one": "ट्रान्स्क्रिप्ट अपूर्ण: {{count}} संदेशात सामग्री गहाळ आहे.",
+        "incompleteTranscript_other": "ट्रान्स्क्रिप्ट अपूर्ण: {{count}} संदेशांमध्ये सामग्री गहाळ आहे.",
+        "scheduledDescription": "हा शेड्यूल केलेला ट्रिगर {{time}} वाजता कार्यान्वित झाला. यात वेबहूक हेडर किंवा रिक्वेस्ट बॉडी नाही.",
+        "body": "रिक्वेस्ट बॉडी",
+        "bodyEmpty": "कोणतीही रिक्वेस्ट बॉडी कॅप्चर झाली नाही."
       }
     }
   },

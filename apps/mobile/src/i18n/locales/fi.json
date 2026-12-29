@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "Anna otsakkeen nimi.",
         "authSecretRequired": "Anna jaettu salaisuus.",
         "authSecretTooShort": "Käytä vähintään 16 merkkiä."
+      },
+      "deliveryDetail": {
+        "title": "Toimituksen tiedot",
+        "tabAccessibility": "Toimituksen tietoosiot",
+        "logsTab": "Lokit",
+        "requestTab": "Pyyntö",
+        "logsLoadFailedTitle": "Suorituksen lokeja ei voitu ladata",
+        "logsWaitingTitle": "Odotetaan suorituksen lokeja",
+        "logsWaitingDescription": "Lokit näkyvät täällä heti, kun Cloud Agent -ajo alkaa kirjoittaa niitä.",
+        "logsEmptyTitle": "Ei suorituksen lokeja",
+        "logsEmptyDescription": "Tällä ajolla ei ole tallennettuja lokeja tai transkriptiä.",
+        "headers": "Otsikot",
+        "headersEmpty": "Otsikoita ei tallennettu.",
+        "incompleteTranscript_one": "Transkripti on puutteellinen: {{count}} viestistä puuttuu sisältö.",
+        "incompleteTranscript_other": "Transkripti on puutteellinen: {{count}} viestistä puuttuu sisältö.",
+        "scheduledDescription": "Tämä ajastettu liipaisin laukesi kello {{time}}. Siinä ei ole verkkokoukun otsikoita eikä pyyntörunkoa.",
+        "body": "Pyyntörunko",
+        "bodyEmpty": "Pyyntörunkoa ei tallennettu."
       }
     }
   },

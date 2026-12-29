@@ -5139,6 +5139,23 @@
         "authHeaderRequired": "กรอกชื่อเฮดเดอร์",
         "authSecretRequired": "กรอกความลับที่ใช้ร่วมกัน",
         "authSecretTooShort": "ใช้อักขระอย่างน้อย 16 ตัว"
+      },
+      "deliveryDetail": {
+        "title": "รายละเอียดการส่ง",
+        "tabAccessibility": "ส่วนรายละเอียดการส่ง",
+        "logsTab": "บันทึก",
+        "requestTab": "คำขอ",
+        "logsLoadFailedTitle": "โหลดบันทึกการทำงานไม่สำเร็จ",
+        "logsWaitingTitle": "กำลังรอบันทึกการทำงาน",
+        "logsWaitingDescription": "บันทึกจะแสดงที่นี่ทันทีที่การรัน Cloud Agent เริ่มเขียน",
+        "logsEmptyTitle": "ไม่มีบันทึกการทำงาน",
+        "logsEmptyDescription": "การรันนี้ไม่มีบันทึกหรือทรานสคริปต์ที่บันทึกไว้",
+        "headers": "เฮดเดอร์",
+        "headersEmpty": "ไม่มีการบันทึกเฮดเดอร์",
+        "incompleteTranscript_other": "ทรานสคริปต์ไม่สมบูรณ์: {{count}} ข้อความขาดเนื้อหา",
+        "scheduledDescription": "ทริกเกอร์ตามกำหนดเวลานี้ทำงานเมื่อ {{time}}. ไม่มีเฮดเดอร์ของเว็บฮุคหรือเนื้อหาคำขอ.",
+        "body": "เนื้อหาคำขอ",
+        "bodyEmpty": "ไม่มีการบันทึกเนื้อหาคำขอ."
       }
     }
   },

@@ -17,6 +17,12 @@ import {
 } from '@/lib/hooks/mutation-generations';
 import { useTRPC } from '@/lib/trpc';
 
+import {
+  isActiveTriggerProcessStatus,
+  isTriggerLogsAccessError,
+  shouldRetryTriggerLogs,
+  TRIGGER_LOGS_POLL_INTERVAL_MS,
+} from './delivery-detail';
 import { type CloudTriggerListRow } from './trigger-draft';
 
 /** The procedures' scope input: an organization, or the caller's own triggers. */
@@ -71,6 +77,38 @@ export function useTriggerDeliveries(
     trpc.webhookTriggers.listRequests.queryOptions(
       { triggerId, limit: 20, ...triggerScope(organizationId) },
       { enabled }
+    )
+  );
+}
+
+export function useTriggerRequestLogs({
+  triggerId,
+  requestId,
+  organizationId,
+  enabled,
+}: {
+  triggerId: string;
+  requestId: string;
+  organizationId: string | undefined;
+  enabled: boolean;
+}) {
+  const trpc = useTRPC();
+  return useQuery(
+    trpc.webhookTriggers.getRequestLogs.queryOptions(
+      { triggerId, requestId, ...triggerScope(organizationId) },
+      {
+        enabled,
+        retry: (failureCount, error) => shouldRetryTriggerLogs(failureCount, error),
+        refetchInterval: query => {
+          if (!enabled || isTriggerLogsAccessError(query.state.error)) {
+            return false;
+          }
+          return isActiveTriggerProcessStatus(query.state.data?.processStatus)
+            ? TRIGGER_LOGS_POLL_INTERVAL_MS
+            : false;
+        },
+        refetchIntervalInBackground: false,
+      }
     )
   );
 }

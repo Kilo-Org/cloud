@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "Geli magaca madaxa.",
         "authSecretRequired": "Geli sirta la wadaago.",
         "authSecretTooShort": "Isticmaal ugu yaraan 16 xaraf."
+      },
+      "deliveryDetail": {
+        "title": "Faahfaahinta gaarsiinta",
+        "tabAccessibility": "Qaybaha faahfaahinta gaarsiinta",
+        "logsTab": "Diiwaannada",
+        "requestTab": "Codsi",
+        "logsLoadFailedTitle": "Diiwaannada fulinta lama soo shubi karin",
+        "logsWaitingTitle": "Sugitaanka diiwaannada fulinta",
+        "logsWaitingDescription": "Diiwaannadu waxay halkan ka muuqdaan isla marka socodka Cloud Agent uu bilaabo qoritaankooda.",
+        "logsEmptyTitle": "Diiwaanno fulin ah ma jiraan",
+        "logsEmptyDescription": "Socodkani ma laha diiwaanno la kaydiyay ama qoraal.",
+        "headers": "Cinwaannada",
+        "headersEmpty": "Cinwaanno lama qaadin.",
+        "incompleteTranscript_one": "Qoraalku dhammaystirna ma aha: {{count}} fariin ayaa ka maqan nuxurka.",
+        "incompleteTranscript_other": "Qoraalku dhammaystirna ma aha: {{count}} fariimo ayaa ka maqan nuxurka.",
+        "scheduledDescription": "Kiciyahan jadwalaysan wuxuu shidmay {{time}}. Ma laha madaxyo wicitaan web ama jir codsi.",
+        "body": "Jirka codsiga",
+        "bodyEmpty": "Jir codsi lama qabsan."
       }
     }
   },

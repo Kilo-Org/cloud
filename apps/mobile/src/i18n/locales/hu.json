@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "Adja meg a fejléc nevét.",
         "authSecretRequired": "Adja meg a megosztott titkot.",
         "authSecretTooShort": "Használjon legalább 16 karaktert."
+      },
+      "deliveryDetail": {
+        "title": "Kézbesítés részletei",
+        "tabAccessibility": "A kézbesítés részleteinek szakaszai",
+        "logsTab": "Naplók",
+        "requestTab": "Kérés",
+        "logsLoadFailedTitle": "Nem sikerült betölteni a végrehajtási naplókat",
+        "logsWaitingTitle": "Várakozás a végrehajtási naplókra",
+        "logsWaitingDescription": "A naplók itt jelennek meg, amint a Cloud Agent futtatása elkezdi írni őket.",
+        "logsEmptyTitle": "Nincsenek végrehajtási naplók",
+        "logsEmptyDescription": "Ehhez a futtatáshoz nincsenek mentett naplók vagy átirat.",
+        "headers": "Fejlécek",
+        "headersEmpty": "Nem lettek fejlécek rögzítve.",
+        "incompleteTranscript_one": "Hiányos átirat: {{count}} üzenet tartalma hiányzik.",
+        "incompleteTranscript_other": "Hiányos átirat: {{count}} üzenet tartalma hiányzik.",
+        "scheduledDescription": "Ez az ütemezett trigger {{time}} időpontban futott le. Nem rendelkezik webhook-fejlécekkel vagy kéréstörzzsel.",
+        "body": "Kéréstörzs",
+        "bodyEmpty": "Nem rögzítettünk kéréstörzset."
       }
     }
   },

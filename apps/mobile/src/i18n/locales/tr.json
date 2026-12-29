@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "Başlık adını girin.",
         "authSecretRequired": "Paylaşılan gizli anahtarı girin.",
         "authSecretTooShort": "En az 16 karakter kullanın."
+      },
+      "deliveryDetail": {
+        "title": "Teslimat ayrıntıları",
+        "tabAccessibility": "Teslimat ayrıntısı bölümleri",
+        "logsTab": "Günlükler",
+        "requestTab": "İstek",
+        "logsLoadFailedTitle": "Yürütme günlükleri yüklenemedi",
+        "logsWaitingTitle": "Yürütme günlükleri bekleniyor",
+        "logsWaitingDescription": "Cloud Agent çalıştırması bunları yazmaya başladığı anda günlükler burada görünür.",
+        "logsEmptyTitle": "Yürütme günlüğü yok",
+        "logsEmptyDescription": "Bu çalıştırmada kayıtlı günlük veya döküm yok.",
+        "headers": "Üst bilgiler",
+        "headersEmpty": "Üst bilgi yakalanmadı.",
+        "incompleteTranscript_one": "Döküm eksik: {{count}} iletinin içeriği eksik.",
+        "incompleteTranscript_other": "Döküm eksik: {{count}} iletinin içeriği eksik.",
+        "scheduledDescription": "Bu zamanlanmış tetikleyici {{time}} saatinde tetiklendi. Web kancası başlığı veya istek gövdesi yok.",
+        "body": "İstek gövdesi",
+        "bodyEmpty": "İstek gövdesi yakalanmadı."
       }
     }
   },

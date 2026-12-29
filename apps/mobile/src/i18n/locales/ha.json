@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "Shigar da sunan kanun.",
         "authSecretRequired": "Shigar da sirrin da aka raba.",
         "authSecretTooShort": "Yi amfani da aƙalla haruffa 16."
+      },
+      "deliveryDetail": {
+        "title": "Bayanan isarwa",
+        "tabAccessibility": "Sassan bayanan isarwa",
+        "logsTab": "Logs",
+        "requestTab": "Buƙata",
+        "logsLoadFailedTitle": "Ba a iya loda logs ɗin gudanarwa ba",
+        "logsWaitingTitle": "Ana jiran logs ɗin gudanarwa",
+        "logsWaitingDescription": "Logs suna bayyana a nan da zaran gudanarwar Cloud Agent ta fara rubuta su.",
+        "logsEmptyTitle": "Babu logs ɗin gudanarwa",
+        "logsEmptyDescription": "Wannan gudanarwar ba ta da logs da aka ajiye ko rubutun magana.",
+        "headers": "Kai",
+        "headersEmpty": "Ba a kama kai ba.",
+        "incompleteTranscript_one": "Rubutun magana bai cika ba: {{count}} saƙo ba shi da abun ciki.",
+        "incompleteTranscript_other": "Rubutun magana bai cika ba: {{count}} saƙonni ba su da abun ciki.",
+        "scheduledDescription": "Wannan mai jawowa da aka jadawalta ya yi aiki a {{time}}. Ba shi da kawunan kiran yanar gizo ko jikin buƙata.",
+        "body": "Jikin buƙata",
+        "bodyEmpty": "Ba a ɗauko jikin buƙata ba."
       }
     }
   },

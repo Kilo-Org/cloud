@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "შეიყვანეთ ჰედერის სახელი.",
         "authSecretRequired": "შეიყვანეთ საერთო საიდუმლო.",
         "authSecretTooShort": "გამოიყენეთ მინიმუმ 16 სიმბოლო."
+      },
+      "deliveryDetail": {
+        "title": "მიწოდების დეტალები",
+        "tabAccessibility": "მიწოდების დეტალების სექციები",
+        "logsTab": "ლოგები",
+        "requestTab": "მოთხოვნა",
+        "logsLoadFailedTitle": "შესრულების ლოგების ჩატვირთვა ვერ მოხერხდა",
+        "logsWaitingTitle": "შესრულების ლოგების ლოდინი",
+        "logsWaitingDescription": "ლოგები აქ გამოჩნდება, როგორც კი Cloud Agent-ის გაშვება მათ ჩაწერას დაიწყებს.",
+        "logsEmptyTitle": "შესრულების ლოგები არ არის",
+        "logsEmptyDescription": "ამ გაშვებას შენახული ლოგები ან ტრანსკრიპტი არ აქვს.",
+        "headers": "ჰედერები",
+        "headersEmpty": "ჰედერები არ დაფიქსირებულა.",
+        "incompleteTranscript_one": "ტრანსკრიპტი არასრულია: {{count}} შეტყობინებას აკლია შიგთავსი.",
+        "incompleteTranscript_other": "ტრანსკრიპტი არასრულია: {{count}} შეტყობინებებს აკლია შიგთავსი.",
+        "scheduledDescription": "ეს დაგეგმილი ტრიგერი {{time}}-ზე გაეშვა. მას ვებჰუკის სათაურები და მოთხოვნის ტექსტი არ აქვს.",
+        "body": "მოთხოვნის ტექსტი",
+        "bodyEmpty": "მოთხოვნის ტექსტი არ დაფიქსირებულა."
       }
     }
   },

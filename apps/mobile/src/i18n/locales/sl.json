@@ -5419,6 +5419,26 @@
         "authHeaderRequired": "Vnesite ime zaglavja.",
         "authSecretRequired": "Vnesite skupno skrivnost.",
         "authSecretTooShort": "Uporabite vsaj 16 znakov."
+      },
+      "deliveryDetail": {
+        "title": "Podrobnosti dostave",
+        "tabAccessibility": "Razdelki podrobnosti dostave",
+        "logsTab": "Dnevniki",
+        "requestTab": "Zahteva",
+        "logsLoadFailedTitle": "Dnevnikov izvajanja ni bilo mogoče naložiti",
+        "logsWaitingTitle": "Čakanje na dnevnike izvajanja",
+        "logsWaitingDescription": "Dnevniki se tukaj prikažejo takoj, ko jih izvajanje Cloud Agenta začne zapisovati.",
+        "logsEmptyTitle": "Ni dnevnikov izvajanja",
+        "logsEmptyDescription": "To izvajanje nima shranjenih dnevnikov ali prepisa.",
+        "headers": "Glave",
+        "headersEmpty": "Nobena glava ni bila zajeta.",
+        "incompleteTranscript_one": "Prepis je nepopoln: {{count}} sporočilo nima vsebine.",
+        "incompleteTranscript_two": "Prepis je nepopoln: {{count}} sporočili nimata vsebine.",
+        "incompleteTranscript_few": "Prepis je nepopoln: {{count}} sporočila nimajo vsebine.",
+        "incompleteTranscript_other": "Prepis je nepopoln: {{count}} sporočil nima vsebine.",
+        "scheduledDescription": "Ta načrtovani sprožilec se je sprožil ob {{time}}. Nima glav spletnega kavlja ali telesa zahteve.",
+        "body": "Telo zahteve",
+        "bodyEmpty": "Telo zahteve ni bilo zajeto."
       }
     }
   },

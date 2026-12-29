@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "ਹੈਡਰ ਨਾਮ ਦਰਜ ਕਰੋ।",
         "authSecretRequired": "ਸਾਂਝਾ ਗੁਪਤ ਮੁੱਲ ਦਰਜ ਕਰੋ।",
         "authSecretTooShort": "ਘੱਟੋ-ਘੱਟ 16 ਅੱਖਰ ਵਰਤੋ।"
+      },
+      "deliveryDetail": {
+        "title": "ਡਿਲਿਵਰੀ ਵੇਰਵੇ",
+        "tabAccessibility": "ਡਿਲਿਵਰੀ ਵੇਰਵੇ ਭਾਗ",
+        "logsTab": "ਲੌਗਾਂ",
+        "requestTab": "ਬੇਨਤੀ",
+        "logsLoadFailedTitle": "ਐਗਜ਼ਿਕਿਊਸ਼ਨ ਲੌਗ ਲੋਡ ਨਹੀਂ ਹੋ ਸਕੇ",
+        "logsWaitingTitle": "ਐਗਜ਼ਿਕਿਊਸ਼ਨ ਲੌਗਾਂ ਦੀ ਉਡੀਕ ਹੋ ਰਹੀ ਹੈ",
+        "logsWaitingDescription": "ਜਿਵੇਂ ਹੀ Cloud Agent ਰਨ ਲੌਗ ਲਿਖਣਾ ਸ਼ੁਰੂ ਕਰਦਾ ਹੈ, ਲੌਗ ਇੱਥੇ ਦਿਖਦੇ ਹਨ।",
+        "logsEmptyTitle": "ਕੋਈ ਐਗਜ਼ਿਕਿਊਸ਼ਨ ਲੌਗ ਨਹੀਂ",
+        "logsEmptyDescription": "ਇਸ ਰਨ ਵਿੱਚ ਕੋਈ ਸੰਭਾਲੇ ਲੌਗ ਜਾਂ ਟ੍ਰਾਂਸਕ੍ਰਿਪਟ ਨਹੀਂ ਹੈ।",
+        "headers": "ਹੈਡਰ",
+        "headersEmpty": "ਕੋਈ ਹੈਡਰ ਕੈਪਚਰ ਨਹੀਂ ਹੋਏ।",
+        "incompleteTranscript_one": "ਟ੍ਰਾਂਸਕ੍ਰਿਪਟ ਅਧੂਰੀ: {{count}} ਸੁਨੇਹੇ ਵਿੱਚ ਸਮੱਗਰੀ ਨਹੀਂ ਹੈ।",
+        "incompleteTranscript_other": "ਟ੍ਰਾਂਸਕ੍ਰਿਪਟ ਅਧੂਰੀ: {{count}} ਸੁਨੇਹਿਆਂ ਵਿੱਚ ਸਮੱਗਰੀ ਨਹੀਂ ਹੈ।",
+        "scheduledDescription": "ਇਹ ਸਮਾਂ-ਸੂਚੀ ਵਾਲਾ ਟ੍ਰਿਗਰ {{time}} 'ਤੇ ਚੱਲਿਆ। ਇਸ ਵਿੱਚ ਕੋਈ ਵੈਬਹੁੱਕ ਹੈਡਰ ਜਾਂ ਰਿਕੁਐਸਟ ਬਾਡੀ ਨਹੀਂ ਹੈ।",
+        "body": "ਰਿਕੁਐਸਟ ਬਾਡੀ",
+        "bodyEmpty": "ਕੋਈ ਰਿਕੁਐਸਟ ਬਾਡੀ ਕੈਪਚਰ ਨਹੀਂ ਹੋਈ।"
       }
     }
   },

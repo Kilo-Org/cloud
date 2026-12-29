@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "Faka igama leheda.",
         "authSecretRequired": "Faka imfihlo eyabiwe.",
         "authSecretTooShort": "Sebenzisa okungenani izinhlamvu eziyi-16."
+      },
+      "deliveryDetail": {
+        "title": "Imininingwane yokuhanjiswa",
+        "tabAccessibility": "Izigaba zemininingwane yokuhanjiswa",
+        "logsTab": "Amalogi",
+        "requestTab": "Isicelo",
+        "logsLoadFailedTitle": "Akukwazekanga ukulayisha amalogi okusebenza",
+        "logsWaitingTitle": "Kulindwe amalogi okusebenza",
+        "logsWaitingDescription": "Amalogi avela lapha ngokushesha uma ukusebenza kwe-Cloud Agent kuqala ukuwabhala.",
+        "logsEmptyTitle": "Awekho amalogi okusebenza",
+        "logsEmptyDescription": "Lokhu kusebenza akunamalogi agciniwe noma umbhalo wengxoxo.",
+        "headers": "Amaheda",
+        "headersEmpty": "Awekho amaheda atholiwe.",
+        "incompleteTranscript_one": "Umbhalo wengxoxo awuphelele: {{count}} umlayezo awunakho okuqukethwe.",
+        "incompleteTranscript_other": "Umbhalo wengxoxo awuphelele: {{count}} imilayezo ayinakho okuqukethwe.",
+        "scheduledDescription": "Lesi sibangeli esihleliwe sisebenze ngo-{{time}}. Asinawo amaheda e-webhook noma umzimba wesicelo.",
+        "body": "Umzimba wesicelo",
+        "bodyEmpty": "Awukho umzimba wesicelo obanjwe."
       }
     }
   },

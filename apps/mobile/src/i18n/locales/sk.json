@@ -5419,6 +5419,26 @@
         "authHeaderRequired": "Zadajte názov hlavičky.",
         "authSecretRequired": "Zadajte zdieľané tajomstvo.",
         "authSecretTooShort": "Použite aspoň 16 znakov."
+      },
+      "deliveryDetail": {
+        "title": "Podrobnosti doručenia",
+        "tabAccessibility": "Sekcie podrobností doručenia",
+        "logsTab": "Záznamy",
+        "requestTab": "Požiadavka",
+        "logsLoadFailedTitle": "Nepodarilo sa načítať záznamy spustenia",
+        "logsWaitingTitle": "Čaká sa na záznamy spustenia",
+        "logsWaitingDescription": "Záznamy sa tu zobrazia hneď, ako ich spustenie Cloud Agent začne zapisovať.",
+        "logsEmptyTitle": "Žiadne záznamy spustenia",
+        "logsEmptyDescription": "Toto spustenie nemá uložené žiadne záznamy ani prepis.",
+        "headers": "Hlavičky",
+        "headersEmpty": "Nezachytili sa žiadne hlavičky.",
+        "incompleteTranscript_one": "Prepis je neúplný: {{count}} správe chýba obsah.",
+        "incompleteTranscript_few": "Prepis je neúplný: {{count}} správam chýba obsah.",
+        "incompleteTranscript_many": "Prepis je neúplný: {{count}} správam chýba obsah.",
+        "incompleteTranscript_other": "Prepis je neúplný: {{count}} správam chýba obsah.",
+        "scheduledDescription": "Tento plánovaný spúšťač sa spustil o {{time}}. Nemá žiadne hlavičky webhooku ani telo požiadavky.",
+        "body": "Telo požiadavky",
+        "bodyEmpty": "Nezachytilo sa žiadne telo požiadavky."
       }
     }
   },

@@ -5138,6 +5138,23 @@
         "authHeaderRequired": "請輸入標頭名稱。",
         "authSecretRequired": "請輸入共用密鑰。",
         "authSecretTooShort": "請使用至少 16 個字元。"
+      },
+      "deliveryDetail": {
+        "title": "傳遞詳細資料",
+        "tabAccessibility": "傳遞詳細資料區段",
+        "logsTab": "日誌",
+        "requestTab": "要求",
+        "logsLoadFailedTitle": "無法載入執行日誌",
+        "logsWaitingTitle": "正在等待執行日誌",
+        "logsWaitingDescription": "Cloud Agent 執行開始寫入日誌後，日誌會立即顯示在這裡。",
+        "logsEmptyTitle": "尚無執行日誌",
+        "logsEmptyDescription": "此執行沒有已儲存的日誌或文字記錄。",
+        "headers": "標頭",
+        "headersEmpty": "未擷取到任何標頭。",
+        "incompleteTranscript_other": "文字記錄不完整：有 {{count}} 則訊息缺少內容。",
+        "scheduledDescription": "此排程觸發器已於 {{time}} 觸發。它沒有網路鉤子標頭或要求本文。",
+        "body": "要求本文",
+        "bodyEmpty": "未擷取到要求本文。"
       }
     }
   },

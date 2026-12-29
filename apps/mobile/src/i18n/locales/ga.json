@@ -5515,6 +5515,27 @@
         "authHeaderRequired": "Cuir isteach ainm an cheanntáisc.",
         "authSecretRequired": "Cuir isteach an rún comhroinnte.",
         "authSecretTooShort": "Úsáid 16 charachtar ar a laghad."
+      },
+      "deliveryDetail": {
+        "title": "Sonraí seachadta",
+        "tabAccessibility": "Rannáin sonraí seachadta",
+        "logsTab": "Logaí",
+        "requestTab": "Iarratas",
+        "logsLoadFailedTitle": "Níorbh fhéidir logaí forghníomhaithe a lódáil",
+        "logsWaitingTitle": "Ag fanacht le logaí forghníomhaithe",
+        "logsWaitingDescription": "Taispeántar logaí anseo a luaithe a thosaíonn rith Cloud Agent á scríobh.",
+        "logsEmptyTitle": "Níl logaí forghníomhaithe ar bith ann",
+        "logsEmptyDescription": "Níl logaí sábháilte ná tras-scríbhinn sa rith seo.",
+        "headers": "Ceannteidil",
+        "headersEmpty": "Níor gabhadh aon cheannteidil.",
+        "incompleteTranscript_one": "Tras-scríbhinn neamhiomlán: tá ábhar ar iarraidh i {{count}} de na teachtaireachtaí.",
+        "incompleteTranscript_two": "Tras-scríbhinn neamhiomlán: tá ábhar ar iarraidh i {{count}} de na teachtaireachtaí.",
+        "incompleteTranscript_few": "Tras-scríbhinn neamhiomlán: tá ábhar ar iarraidh i {{count}} de na teachtaireachtaí.",
+        "incompleteTranscript_many": "Tras-scríbhinn neamhiomlán: tá ábhar ar iarraidh i {{count}} de na teachtaireachtaí.",
+        "incompleteTranscript_other": "Tras-scríbhinn neamhiomlán: tá ábhar ar iarraidh i {{count}} de na teachtaireachtaí.",
+        "scheduledDescription": "Tháinig an truicear sceidealaithe seo i bhfeidhm ag {{time}}. Níl ceannteidil chrúca gréasáin ná comhlacht iarratais aige.",
+        "body": "Comhlacht an iarratais",
+        "bodyEmpty": "Níor gabhadh aon chomhlacht iarratais."
       }
     }
   },

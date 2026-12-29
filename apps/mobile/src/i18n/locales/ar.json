@@ -5611,6 +5611,28 @@
         "authHeaderRequired": "أدخل اسم الترويسة.",
         "authSecretRequired": "أدخل السر المشترك.",
         "authSecretTooShort": "استخدم 16 حرفاً على الأقل."
+      },
+      "deliveryDetail": {
+        "title": "تفاصيل التسليم",
+        "tabAccessibility": "أقسام تفاصيل التسليم",
+        "logsTab": "السجلات",
+        "requestTab": "الطلب",
+        "logsLoadFailedTitle": "تعذّر تحميل سجلات التنفيذ",
+        "logsWaitingTitle": "في انتظار سجلات التنفيذ",
+        "logsWaitingDescription": "تظهر السجلات هنا فور أن يبدأ تشغيل Cloud Agent في كتابتها.",
+        "logsEmptyTitle": "لا توجد سجلات تنفيذ",
+        "logsEmptyDescription": "لا يحتوي هذا التشغيل على سجلات أو نص محفوظ.",
+        "headers": "الترويسات",
+        "headersEmpty": "لم يتم التقاط أي ترويسات.",
+        "incompleteTranscript_zero": "النص غير مكتمل: {{count}} رسالة بلا محتوى.",
+        "incompleteTranscript_one": "النص غير مكتمل: {{count}} رسالة بلا محتوى.",
+        "incompleteTranscript_two": "النص غير مكتمل: {{count}} رسالتين بلا محتوى.",
+        "incompleteTranscript_few": "النص غير مكتمل: {{count}} رسائل بلا محتوى.",
+        "incompleteTranscript_many": "النص غير مكتمل: {{count}} رسالة بلا محتوى.",
+        "incompleteTranscript_other": "النص غير مكتمل: {{count}} رسالة بلا محتوى.",
+        "scheduledDescription": "تم تفعيل هذا المشغل المجدول في {{time}}. ليس لديه ترويسات ويب هوك أو نص طلب.",
+        "body": "نص الطلب",
+        "bodyEmpty": "لم يتم التقاط نص الطلب."
       }
     }
   },

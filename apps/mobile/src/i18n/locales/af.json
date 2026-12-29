@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "Voer die opskrifnaam in.",
         "authSecretRequired": "Voer die gedeelde geheim in.",
         "authSecretTooShort": "Gebruik minstens 16 karakters."
+      },
+      "deliveryDetail": {
+        "title": "Afleweringsbesonderhede",
+        "tabAccessibility": "Afdelings vir afleweringsbesonderhede",
+        "logsTab": "Logboeke",
+        "requestTab": "Versoek",
+        "logsLoadFailedTitle": "Kon nie uitvoeringslogboeke laai nie",
+        "logsWaitingTitle": "Wag vir uitvoeringslogboeke",
+        "logsWaitingDescription": "Logboeke verskyn hier sodra die Cloud Agent-lopie begin om hulle te skryf.",
+        "logsEmptyTitle": "Geen uitvoeringslogboeke nie",
+        "logsEmptyDescription": "Hierdie lopie het geen gestoorde logboeke of transkrip nie.",
+        "headers": "Opskrifte",
+        "headersEmpty": "Geen opskrifte is vasgevang nie.",
+        "incompleteTranscript_one": "Transkrip onvolledig: {{count}} boodskap se inhoud ontbreek.",
+        "incompleteTranscript_other": "Transkrip onvolledig: {{count}} boodskappe se inhoud ontbreek.",
+        "scheduledDescription": "Hierdie geskeduleerde sneller het om {{time}} afgevuur. Dit het geen webhaak-opskrifte of versoekliggaam nie.",
+        "body": "Versoekliggaam",
+        "bodyEmpty": "Geen versoekliggaam is vasgevang nie."
       }
     }
   },

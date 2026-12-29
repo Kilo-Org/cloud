@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "Maqaa sararaa galchi.",
         "authSecretRequired": "Iccitii waliif qoodame galchi.",
         "authSecretTooShort": "Yoo xiqqaate mallattoo 16 fayyadami."
+      },
+      "deliveryDetail": {
+        "title": "Bal'ina dhiyeessii",
+        "tabAccessibility": "Kutaalee bal'ina dhiyeessii",
+        "logsTab": "Galmewwan",
+        "requestTab": "Gaaffii",
+        "logsLoadFailedTitle": "Galmewwan raawwii fiduu hin dandeenye",
+        "logsWaitingTitle": "Galmewwan raawwii eegaa jira",
+        "logsWaitingDescription": "Galmewwan asitti mul'atu yeroo Cloud Agent raawwii jalqabee isaan barreessuu eegalu.",
+        "logsEmptyTitle": "Galmewwan raawwii hin jiran",
+        "logsEmptyDescription": "Raawwiin kun galmewwan yookaan barreeffama olkaa'ame hin qabu.",
+        "headers": "Mata-duree",
+        "headersEmpty": "Mata-duree hin qabamne.",
+        "incompleteTranscript_one": "Barreeffamni guutuu miti: ergaan {{count}} qabiyyee dhabe.",
+        "incompleteTranscript_other": "Barreeffamni guutuu miti: ergaawwan {{count}} qabiyyee dhaban.",
+        "scheduledDescription": "Kakaawwaan sagantaa kun {{time}} irratti kaka'e. Matadureewwan weebhuukii yookaan qabiyyee gaaffii hin qabu.",
+        "body": "Qabiyyee gaaffii",
+        "bodyEmpty": "Qabiyyeen gaaffii hin qabamne."
       }
     }
   },

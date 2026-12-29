@@ -5419,6 +5419,26 @@
         "authHeaderRequired": "Informe o nome do cabeçalho.",
         "authSecretRequired": "Informe o segredo compartilhado.",
         "authSecretTooShort": "Use pelo menos 16 caracteres."
+      },
+      "deliveryDetail": {
+        "title": "Detalhes da entrega",
+        "tabAccessibility": "Seções de detalhes da entrega",
+        "logsTab": "Logs",
+        "requestTab": "Solicitação",
+        "logsLoadFailedTitle": "Não foi possível carregar os logs de execução",
+        "logsWaitingTitle": "Aguardando logs de execução",
+        "logsWaitingDescription": "Os logs aparecem aqui assim que a execução do Cloud Agent começa a gravá-los.",
+        "logsEmptyTitle": "Nenhum log de execução",
+        "logsEmptyDescription": "Esta execução não tem logs salvos nem transcrição.",
+        "headers": "Cabeçalhos",
+        "headersEmpty": "Nenhum cabeçalho foi capturado.",
+        "incompleteTranscript_one": "Transcrição incompleta: {{count}} mensagem está sem conteúdo.",
+        "incompleteTranscript_many": "Transcrição incompleta: {{count}} mensagens estão sem conteúdo.",
+        "incompleteTranscript_other": "Transcrição incompleta: {{count}} mensagens estão sem conteúdo.",
+        "scheduledDescription": "Este gatilho agendado disparou em {{time}}. Não há cabeçalhos de webhook nem corpo da requisição.",
+        "body": "Corpo da requisição",
+        "bodyEmpty": "Nenhum corpo da requisição foi capturado.",
+        "incompleteTranscript_zero": "Transcrição incompleta: {{count}} mensagens estão sem conteúdo."
       }
     }
   },

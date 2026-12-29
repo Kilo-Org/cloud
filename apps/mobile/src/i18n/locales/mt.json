@@ -5515,6 +5515,27 @@
         "authHeaderRequired": "Daħħal isem l-intestatura.",
         "authSecretRequired": "Daħħal is-sigriet kondiviż.",
         "authSecretTooShort": "Uża mill-inqas 16-il karattru."
+      },
+      "deliveryDetail": {
+        "title": "Dettalji tal-konsenja",
+        "tabAccessibility": "Sezzjonijiet tad-dettalji tal-konsenja",
+        "logsTab": "Logs",
+        "requestTab": "Talba",
+        "logsLoadFailedTitle": "Ma setgħux jitgħabbew il-logs tal-eżekuzzjoni",
+        "logsWaitingTitle": "Qed nistennew il-logs tal-eżekuzzjoni",
+        "logsWaitingDescription": "Il-logs jidhru hawn hekk kif l-eżekuzzjoni tal-Cloud Agent tibda tiktebhom.",
+        "logsEmptyTitle": "L-ebda logs tal-eżekuzzjoni",
+        "logsEmptyDescription": "Din l-eżekuzzjoni m'għandha l-ebda logs salvati jew traskrizzjoni.",
+        "headers": "Headers",
+        "headersEmpty": "Ma nqabdu l-ebda headers.",
+        "incompleteTranscript_one": "It-traskrizzjoni mhux kompluta: {{count}} messaġġ nieqes mill-kontenut.",
+        "incompleteTranscript_two": "It-traskrizzjoni mhux kompluta: {{count}} messaġġi nieqsa mill-kontenut.",
+        "incompleteTranscript_few": "It-traskrizzjoni mhux kompluta: {{count}} messaġġi nieqsa mill-kontenut.",
+        "incompleteTranscript_many": "It-traskrizzjoni mhux kompluta: {{count}} messaġġi nieqsa mill-kontenut.",
+        "incompleteTranscript_other": "It-traskrizzjoni mhux kompluta: {{count}} messaġġi nieqsa mill-kontenut.",
+        "scheduledDescription": "Dan l-iskattatur skedat ġie attivat fi {{time}}. M'għandux headers tal-webhook jew korp tat-talba.",
+        "body": "Korp tat-talba",
+        "bodyEmpty": "Ma nqabad l-ebda korp tat-talba."
       }
     }
   },

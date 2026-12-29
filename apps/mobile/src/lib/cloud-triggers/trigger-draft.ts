@@ -36,6 +36,8 @@ export type CloudTriggerListRow =
   inferRouterOutputs<MobileRouter>['webhookTriggers']['list'][number];
 export type CloudTriggerDelivery =
   inferRouterOutputs<MobileRouter>['webhookTriggers']['listRequests'][number];
+export type CloudTriggerRequestLogs =
+  inferRouterOutputs<MobileRouter>['webhookTriggers']['getRequestLogs'];
 
 /** The body schema a create or update carries: a JSON Schema object. */
 type CloudTriggerBodySchema = Record<string, unknown>;

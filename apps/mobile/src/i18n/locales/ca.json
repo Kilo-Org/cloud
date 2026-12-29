@@ -5323,6 +5323,25 @@
         "authHeaderRequired": "Introdueix el nom de la capçalera.",
         "authSecretRequired": "Introdueix el secret compartit.",
         "authSecretTooShort": "Utilitza almenys 16 caràcters."
+      },
+      "deliveryDetail": {
+        "title": "Detalls del lliurament",
+        "tabAccessibility": "Seccions del detall del lliurament",
+        "logsTab": "Registres",
+        "requestTab": "Sol·licitud",
+        "logsLoadFailedTitle": "No s'han pogut carregar els registres d'execució",
+        "logsWaitingTitle": "S'estan esperant els registres d'execució",
+        "logsWaitingDescription": "Els registres apareixen aquí tan bon punt l'execució del Cloud Agent comença a escriure'ls.",
+        "logsEmptyTitle": "No hi ha registres d'execució",
+        "logsEmptyDescription": "Aquesta execució no té cap registre ni transcripció desats.",
+        "headers": "Capçaleres",
+        "headersEmpty": "No s'ha capturat cap capçalera.",
+        "incompleteTranscript_one": "Transcripció incompleta: {{count}} missatge sense contingut.",
+        "incompleteTranscript_many": "Transcripció incompleta: {{count}} missatges sense contingut.",
+        "incompleteTranscript_other": "Transcripció incompleta: {{count}} missatges sense contingut.",
+        "scheduledDescription": "Aquest disparador programat es va activar a {{time}}. No té capçaleres de ganxo web ni cos de sol·licitud.",
+        "body": "Cos de la sol·licitud",
+        "bodyEmpty": "No s'ha capturat cap cos de sol·licitud."
       }
     }
   },

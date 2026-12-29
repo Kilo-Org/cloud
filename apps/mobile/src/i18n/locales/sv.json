@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "Ange sidhuvudets namn.",
         "authSecretRequired": "Ange den delade hemligheten.",
         "authSecretTooShort": "Använd minst 16 tecken."
+      },
+      "deliveryDetail": {
+        "title": "Leveransdetaljer",
+        "tabAccessibility": "Avsnitt för leveransdetaljer",
+        "logsTab": "Loggar",
+        "requestTab": "Förfrågan",
+        "logsLoadFailedTitle": "Det gick inte att läsa in körningsloggar",
+        "logsWaitingTitle": "Väntar på körningsloggar",
+        "logsWaitingDescription": "Loggarna visas här så snart Cloud Agent-körningen börjar skriva dem.",
+        "logsEmptyTitle": "Inga körningsloggar",
+        "logsEmptyDescription": "Den här körningen har inga sparade loggar eller transkript.",
+        "headers": "Rubriker",
+        "headersEmpty": "Inga rubriker fångades.",
+        "incompleteTranscript_one": "Transkriptet är ofullständigt: {{count}} meddelande saknar innehåll.",
+        "incompleteTranscript_other": "Transkriptet är ofullständigt: {{count}} meddelanden saknar innehåll.",
+        "scheduledDescription": "Den här schemalagda utlösaren utlöstes klockan {{time}}. Den har inga webhook-huvuden eller någon förfrågningskropp.",
+        "body": "Förfrågningskropp",
+        "bodyEmpty": "Ingen förfrågningskropp fångades."
       }
     }
   },

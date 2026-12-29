@@ -5138,6 +5138,23 @@
         "authHeaderRequired": "សូមបញ្ចូលឈ្មោះបឋមកថា។",
         "authSecretRequired": "សូមបញ្ចូលសម្ងាត់រួម។",
         "authSecretTooShort": "ប្រើយ៉ាងតិច 16 តួអក្សរ។"
+      },
+      "deliveryDetail": {
+        "title": "ព័ត៌មានលម្អិតនៃការបញ្ជូន",
+        "tabAccessibility": "ផ្នែកព័ត៌មានលម្អិតនៃការបញ្ជូន",
+        "logsTab": "កំណត់ហេតុ",
+        "requestTab": "សំណើ",
+        "logsLoadFailedTitle": "មិនអាចផ្ទុកកំណត់ហេតុប្រតិបត្តិការបានទេ",
+        "logsWaitingTitle": "កំពុងរង់ចាំកំណត់ហេតុប្រតិបត្តិការ",
+        "logsWaitingDescription": "កំណត់ហេតុនឹងបង្ហាញនៅទីនេះ នៅពេលការដំណើរការ Cloud Agent ចាប់ផ្តើមសរសេរពួកវា។",
+        "logsEmptyTitle": "គ្មានកំណត់ហេតុប្រតិបត្តិការទេ",
+        "logsEmptyDescription": "ការដំណើរការនេះមិនមានកំណត់ហេតុ ឬអត្ថបទសន្ទនាដែលបានរក្សាទុកទេ។",
+        "headers": "បឋមកថា",
+        "headersEmpty": "មិនមានបឋមកថាត្រូវបានចាប់យកទេ។",
+        "incompleteTranscript_other": "អត្ថបទសន្ទនាមិនពេញលេញ៖ សារ {{count}} បាត់ខ្លឹមសារ។",
+        "scheduledDescription": "ការកេះតាមកាលវិភាគនេះបានដំណើរការនៅ {{time}}។ វាមិនមានបឋមកថាវេបហុក ឬតួសំណើទេ។",
+        "body": "តួសំណើ",
+        "bodyEmpty": "គ្មានតួសំណើត្រូវបានចាប់យកទេ។"
       }
     }
   },

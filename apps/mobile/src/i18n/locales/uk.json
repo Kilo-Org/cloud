@@ -5419,6 +5419,26 @@
         "authHeaderRequired": "Введіть назву заголовка.",
         "authSecretRequired": "Введіть спільний секрет.",
         "authSecretTooShort": "Використовуйте щонайменше 16 символів."
+      },
+      "deliveryDetail": {
+        "title": "Деталі доставки",
+        "tabAccessibility": "Розділи деталей доставки",
+        "logsTab": "Журнали",
+        "requestTab": "Запит",
+        "logsLoadFailedTitle": "Не вдалося завантажити журнали виконання",
+        "logsWaitingTitle": "Очікування журналів виконання",
+        "logsWaitingDescription": "Журнали з’являться тут, щойно запуск Cloud Agent почне їх записувати.",
+        "logsEmptyTitle": "Немає журналів виконання",
+        "logsEmptyDescription": "Цей запуск не має збережених журналів або стенограми.",
+        "headers": "Заголовки",
+        "headersEmpty": "Заголовки не захоплено.",
+        "incompleteTranscript_one": "Стенограма неповна: {{count}} повідомлення не має вмісту.",
+        "incompleteTranscript_few": "Стенограма неповна: {{count}} повідомлення не мають вмісту.",
+        "incompleteTranscript_many": "Стенограма неповна: {{count}} повідомлень не мають вмісту.",
+        "incompleteTranscript_other": "Стенограма неповна: {{count}} повідомлення не має вмісту.",
+        "scheduledDescription": "Цей тригер за розкладом спрацював о {{time}}. У нього немає заголовків вебхука або тіла запиту.",
+        "body": "Тіло запиту",
+        "bodyEmpty": "Тіло запиту не захоплено."
       }
     }
   },

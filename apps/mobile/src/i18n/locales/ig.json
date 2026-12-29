@@ -5143,6 +5143,23 @@
         "authHeaderRequired": "Tinye aha isi.",
         "authSecretRequired": "Tinye nzuzo nkekọrịta.",
         "authSecretTooShort": "Jiri opekata mpe mkpụrụedemede 16."
+      },
+      "deliveryDetail": {
+        "title": "Nkọwa nnyefe",
+        "tabAccessibility": "Nkebi nkọwa nnyefe",
+        "logsTab": "Ndekọ",
+        "requestTab": "Arịrịọ",
+        "logsLoadFailedTitle": "Enweghị ike ibudata ndekọ mmezu",
+        "logsWaitingTitle": "Na-eche ndekọ mmezu",
+        "logsWaitingDescription": "Ndekọ na-apụta ebe a ozugbo ọsọ Cloud Agent malitere ide ha.",
+        "logsEmptyTitle": "Enweghị ndekọ mmezu",
+        "logsEmptyDescription": "Ọsọ a enweghị ndekọ ma ọ bụ ndegharị echekwara.",
+        "headers": "Ndị isi",
+        "headersEmpty": "Enweghị ndị isi e jidere.",
+        "incompleteTranscript_other": "Ndegharị ezughị ezu: {{count}} ozi na-enweghị ọdịnaya.",
+        "scheduledDescription": "Ihe mkpalite a haziri kpalitere na {{time}}. Ọ nweghị isi webhook ma ọ bụ ahụ arịrịọ.",
+        "body": "Ahụ arịrịọ",
+        "bodyEmpty": "E jidereghị ahụ arịrịọ ọ bụla."
       }
     }
   },

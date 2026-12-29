@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "Sartu goiburuaren izena.",
         "authSecretRequired": "Sartu sekretu partekatua.",
         "authSecretTooShort": "Erabili gutxienez 16 karaktere."
+      },
+      "deliveryDetail": {
+        "title": "Entregaren xehetasunak",
+        "tabAccessibility": "Entregaren xehetasunen atalak",
+        "logsTab": "Erregistroak",
+        "requestTab": "Eskaera",
+        "logsLoadFailedTitle": "Ezin izan dira exekuzio-erregistroak kargatu",
+        "logsWaitingTitle": "Exekuzio-erregistroen zain",
+        "logsWaitingDescription": "Erregistroak hemen agertuko dira Cloud Agent exekuzioa idazten hasten den bezain laster.",
+        "logsEmptyTitle": "Ez dago exekuzio-erregistrorik",
+        "logsEmptyDescription": "Exekuzio honek ez du gordetako erregistrorik edo transkripziorik.",
+        "headers": "Goiburuak",
+        "headersEmpty": "Ez da goibururik erregistratu.",
+        "incompleteTranscript_one": "Transkripzioa osatu gabea: {{count}} mezuak ez du edukirik.",
+        "incompleteTranscript_other": "Transkripzioa osatu gabea: {{count}} mezuetan ez dago edukirik.",
+        "scheduledDescription": "Programatutako abiarazle hau {{time}} unean abiarazi da. Ez du webhook goibururik edo eskaera-gorputzik.",
+        "body": "Eskaera-gorputza",
+        "bodyEmpty": "Ez zen eskaera-gorputzik jaso."
       }
     }
   },

@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "ශීර්ෂ නම ඇතුළත් කරන්න෴",
         "authSecretRequired": "හවුල් රහස ඇතුළත් කරන්න෴",
         "authSecretTooShort": "අවම වශයෙන් අක්ෂර 16ක් භාවිත කරන්න෴"
+      },
+      "deliveryDetail": {
+        "title": "බෙදාහැරීමේ විස්තර",
+        "tabAccessibility": "බෙදාහැරීමේ විස්තර කොටස්",
+        "logsTab": "ලොග්",
+        "requestTab": "ඉල්ලීම",
+        "logsLoadFailedTitle": "ක්‍රියාත්මක කිරීමේ ලොග් පූරණය කළ නොහැකි විය",
+        "logsWaitingTitle": "ක්‍රියාත්මක කිරීමේ ලොග් සඳහා බලා සිටී",
+        "logsWaitingDescription": "Cloud Agent ධාවනය ඒවා ලිවීම ආරම්භ කළ වහාම ලොග් මෙහි දිස්වේ.",
+        "logsEmptyTitle": "ක්‍රියාත්මක කිරීමේ ලොග් නැත",
+        "logsEmptyDescription": "මෙම ධාවනයට සුරකින ලද ලොග් හෝ පිටපතක් නැත.",
+        "headers": "ශීර්ෂක",
+        "headersEmpty": "ශීර්ෂක ග්‍රහණය කර නැත.",
+        "incompleteTranscript_one": "පිටපත අසම්පූර්ණයි: {{count}} පණිවිඩයක අන්තර්ගතය අස්ථානගත වී ඇත.",
+        "incompleteTranscript_other": "පිටපත අසම්පූර්ණයි: {{count}} පණිවිඩවල අන්තර්ගතය අස්ථානගත වී ඇත.",
+        "scheduledDescription": "මෙම කාලසටහන් ට්‍රිගරය {{time}} ට ක්‍රියාත්මක විය. එයට වෙබ්හුක් ශීර්ෂක හෝ ඉල්ලීම් අන්තර්ගතයක් නැත.",
+        "body": "ඉල්ලීම් අන්තර්ගතය",
+        "bodyEmpty": "ඉල්ලීම් අන්තර්ගතයක් ග්‍රහණය කර නොමැත."
       }
     }
   },

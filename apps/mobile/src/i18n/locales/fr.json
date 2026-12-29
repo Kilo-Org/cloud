@@ -5323,6 +5323,25 @@
         "authHeaderRequired": "Saisissez le nom de l’en-tête.",
         "authSecretRequired": "Saisissez le secret partagé.",
         "authSecretTooShort": "Utilisez au moins 16 caractères."
+      },
+      "deliveryDetail": {
+        "title": "Détails de la livraison",
+        "tabAccessibility": "Sections des détails de la livraison",
+        "logsTab": "Journaux",
+        "requestTab": "Requête",
+        "logsLoadFailedTitle": "Impossible de charger les journaux d’exécution",
+        "logsWaitingTitle": "En attente des journaux d’exécution",
+        "logsWaitingDescription": "Les journaux apparaissent ici dès que l’exécution de Cloud Agent commence à les écrire.",
+        "logsEmptyTitle": "Aucun journal d’exécution",
+        "logsEmptyDescription": "Cette exécution ne contient aucun journal ni transcription enregistrés.",
+        "headers": "En-têtes",
+        "headersEmpty": "Aucun en-tête n’a été capturé.",
+        "incompleteTranscript_one": "Transcription incomplète : {{count}} message n’a pas de contenu.",
+        "incompleteTranscript_many": "Transcription incomplète : {{count}} messages n’ont pas de contenu.",
+        "incompleteTranscript_other": "Transcription incomplète : {{count}} messages n’ont pas de contenu.",
+        "scheduledDescription": "Ce déclencheur planifié s’est déclenché à {{time}}. Il n’a aucun en-tête de webhook ni corps de requête.",
+        "body": "Corps de la requête",
+        "bodyEmpty": "Aucun corps de requête n’a été capturé."
       }
     }
   },

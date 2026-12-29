@@ -5139,6 +5139,23 @@
         "authHeaderRequired": "Masukkan nama pengepala.",
         "authSecretRequired": "Masukkan rahsia dikongsi.",
         "authSecretTooShort": "Gunakan sekurang-kurangnya 16 aksara."
+      },
+      "deliveryDetail": {
+        "title": "Butiran penghantaran",
+        "tabAccessibility": "Bahagian butiran penghantaran",
+        "logsTab": "Log",
+        "requestTab": "Permintaan",
+        "logsLoadFailedTitle": "Tidak dapat memuatkan log pelaksanaan",
+        "logsWaitingTitle": "Menunggu log pelaksanaan",
+        "logsWaitingDescription": "Log akan muncul di sini sebaik sahaja larian Cloud Agent mula menulisnya.",
+        "logsEmptyTitle": "Tiada log pelaksanaan",
+        "logsEmptyDescription": "Larian ini tiada log atau transkrip yang disimpan.",
+        "headers": "Pengepala",
+        "headersEmpty": "Tiada pengepala yang direkodkan.",
+        "incompleteTranscript_other": "Transkrip tidak lengkap: {{count}} mesej tiada kandungan.",
+        "scheduledDescription": "Pencetus berjadual ini dicetuskan pada {{time}}. Ia tiada pengepala webhook atau badan permintaan.",
+        "body": "Badan permintaan",
+        "bodyEmpty": "Tiada badan permintaan yang ditangkap."
       }
     }
   },

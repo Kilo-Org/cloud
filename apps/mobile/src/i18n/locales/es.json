@@ -5323,6 +5323,25 @@
         "authHeaderRequired": "Introduce el nombre de la cabecera.",
         "authSecretRequired": "Introduce el secreto compartido.",
         "authSecretTooShort": "Usa al menos 16 caracteres."
+      },
+      "deliveryDetail": {
+        "title": "Detalles de la entrega",
+        "tabAccessibility": "Secciones de detalles de la entrega",
+        "logsTab": "Registros",
+        "requestTab": "Solicitud",
+        "logsLoadFailedTitle": "No se pudieron cargar los registros de ejecución",
+        "logsWaitingTitle": "Esperando los registros de ejecución",
+        "logsWaitingDescription": "Los registros aparecen aquí en cuanto la ejecución del Cloud Agent comienza a escribirlos.",
+        "logsEmptyTitle": "No hay registros de ejecución",
+        "logsEmptyDescription": "Esta ejecución no tiene registros ni transcripción guardados.",
+        "headers": "Encabezados",
+        "headersEmpty": "No se capturaron encabezados.",
+        "incompleteTranscript_one": "Transcripción incompleta: a {{count}} mensaje le falta contenido.",
+        "incompleteTranscript_many": "Transcripción incompleta: a {{count}} mensajes les falta contenido.",
+        "incompleteTranscript_other": "Transcripción incompleta: a {{count}} mensajes les falta contenido.",
+        "scheduledDescription": "Este disparador programado se ejecutó a las {{time}}. No tiene encabezados de webhook ni cuerpo de solicitud.",
+        "body": "Cuerpo de la solicitud",
+        "bodyEmpty": "No se capturó ningún cuerpo de solicitud."
       }
     }
   },

@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "Antre non antèt la.",
         "authSecretRequired": "Antre sekrè pataje a.",
         "authSecretTooShort": "Sèvi ak omwen 16 karaktè."
+      },
+      "deliveryDetail": {
+        "title": "Detay livrezon",
+        "tabAccessibility": "Seksyon detay livrezon",
+        "logsTab": "Jouno",
+        "requestTab": "Demann",
+        "logsLoadFailedTitle": "Nou pa t kapab chaje jouno egzekisyon yo",
+        "logsWaitingTitle": "N ap tann jouno egzekisyon yo",
+        "logsWaitingDescription": "Jouno yo parèt isit la kou egzekisyon Cloud Agent la kòmanse ekri yo.",
+        "logsEmptyTitle": "Pa gen jouno egzekisyon",
+        "logsEmptyDescription": "Egzekisyon sa a pa gen jouno ni transkripsyon ki anrejistre.",
+        "headers": "Antèt",
+        "headersEmpty": "Pa gen antèt ki te kaptire.",
+        "incompleteTranscript_one": "Transkripsyon enkonplè: {{count}} mesaj manke kontni.",
+        "incompleteTranscript_other": "Transkripsyon enkonplè: {{count}} mesaj yo manke kontni.",
+        "scheduledDescription": "Deklanchè pwograme sa a te egzekite nan {{time}}. Li pa gen antèt wèbhuk ni kò demann.",
+        "body": "Kò demann",
+        "bodyEmpty": "Pa gen kò demann ki te kaptire."
       }
     }
   },

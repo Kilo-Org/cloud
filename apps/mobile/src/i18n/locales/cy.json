@@ -5611,6 +5611,28 @@
         "authHeaderRequired": "Rhowch enw’r pennawd.",
         "authSecretRequired": "Rhowch y gyfrinach a rennir.",
         "authSecretTooShort": "Defnyddiwch o leiaf 16 nod."
+      },
+      "deliveryDetail": {
+        "title": "Manylion y danfoniad",
+        "tabAccessibility": "Adrannau manylion y danfoniad",
+        "logsTab": "Logiau",
+        "requestTab": "Cais",
+        "logsLoadFailedTitle": "Nid oedd modd llwytho logiau gweithredu",
+        "logsWaitingTitle": "Yn aros am logiau gweithredu",
+        "logsWaitingDescription": "Bydd logiau'n ymddangos yma cyn gynted ag y bydd rhediad Cloud Agent yn dechrau eu hysgrifennu.",
+        "logsEmptyTitle": "Dim logiau gweithredu",
+        "logsEmptyDescription": "Nid oes logiau na thrawsgrifiad wedi'u cadw ar gyfer y rhediad hwn.",
+        "headers": "Penawdau",
+        "headersEmpty": "Ni chafwyd unrhyw benawdau.",
+        "incompleteTranscript_zero": "Trawsgrifiad yn anghyflawn: mae {{count}} neges yn colli cynnwys.",
+        "incompleteTranscript_one": "Trawsgrifiad yn anghyflawn: mae {{count}} neges yn colli cynnwys.",
+        "incompleteTranscript_two": "Trawsgrifiad yn anghyflawn: mae {{count}} neges yn colli cynnwys.",
+        "incompleteTranscript_few": "Trawsgrifiad yn anghyflawn: mae {{count}} neges yn colli cynnwys.",
+        "incompleteTranscript_many": "Trawsgrifiad yn anghyflawn: mae {{count}} neges yn colli cynnwys.",
+        "incompleteTranscript_other": "Trawsgrifiad yn anghyflawn: mae {{count}} neges yn colli cynnwys.",
+        "scheduledDescription": "Taniodd y sbardun ar atodlen hwn am {{time}}. Nid oes ganddo benawdau bachyn gwe na chorff cais.",
+        "body": "Corff y cais",
+        "bodyEmpty": "Ni chafwyd corff cais."
       }
     }
   },

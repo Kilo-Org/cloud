@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "Gib den Header-Namen ein.",
         "authSecretRequired": "Gib das gemeinsame Geheimnis ein.",
         "authSecretTooShort": "Verwende mindestens 16 Zeichen."
+      },
+      "deliveryDetail": {
+        "title": "Zustelldetails",
+        "tabAccessibility": "Abschnitte der Zustelldetails",
+        "logsTab": "Protokolle",
+        "requestTab": "Anfrage",
+        "logsLoadFailedTitle": "Ausführungsprotokolle konnten nicht geladen werden",
+        "logsWaitingTitle": "Warten auf Ausführungsprotokolle",
+        "logsWaitingDescription": "Protokolle erscheinen hier, sobald der Cloud-Agent-Lauf sie zu schreiben beginnt.",
+        "logsEmptyTitle": "Keine Ausführungsprotokolle",
+        "logsEmptyDescription": "Dieser Lauf hat keine gespeicherten Protokolle oder Transkripte.",
+        "headers": "Header",
+        "headersEmpty": "Keine Header erfasst.",
+        "incompleteTranscript_one": "Transkript unvollständig: Bei {{count}} Nachricht fehlt der Inhalt.",
+        "incompleteTranscript_other": "Transkript unvollständig: Bei {{count}} Nachrichten fehlt der Inhalt.",
+        "scheduledDescription": "Dieser geplante Auslöser wurde um {{time}} ausgelöst. Er hat weder Webhook-Header noch einen Anfrage-Body.",
+        "body": "Anfrage-Body",
+        "bodyEmpty": "Es wurde kein Anfrage-Body erfasst."
       }
     }
   },

@@ -5419,6 +5419,26 @@
         "authHeaderRequired": "Įveskite antraštės pavadinimą.",
         "authSecretRequired": "Įveskite bendrąjį slaptąjį raktą.",
         "authSecretTooShort": "Naudokite bent 16 simbolių."
+      },
+      "deliveryDetail": {
+        "title": "Pristatymo informacija",
+        "tabAccessibility": "Pristatymo informacijos skiltys",
+        "logsTab": "Žurnalai",
+        "requestTab": "Užklausa",
+        "logsLoadFailedTitle": "Nepavyko įkelti vykdymo žurnalų",
+        "logsWaitingTitle": "Laukiama vykdymo žurnalų",
+        "logsWaitingDescription": "Žurnalai čia atsiras, kai tik Cloud Agent vykdymas pradės juos rašyti.",
+        "logsEmptyTitle": "Vykdymo žurnalų nėra",
+        "logsEmptyDescription": "Šis vykdymas neturi išsaugotų žurnalų ar transkripto.",
+        "headers": "Antraštės",
+        "headersEmpty": "Antraščių neužfiksuota.",
+        "incompleteTranscript_one": "Transkriptas nepilnas: {{count}} žinutė neturi turinio.",
+        "incompleteTranscript_few": "Transkriptas nepilnas: {{count}} žinutės neturi turinio.",
+        "incompleteTranscript_many": "Transkriptas nepilnas: {{count}} žinučių neturi turinio.",
+        "incompleteTranscript_other": "Transkriptas nepilnas: {{count}} žinučių neturi turinio.",
+        "scheduledDescription": "Šis suplanuotas trigeris suveikė {{time}}. Jis neturi nei žiniatinklio kabliuko antraščių, nei užklausos turinio.",
+        "body": "Užklausos turinys",
+        "bodyEmpty": "Užklausos turinys nebuvo užfiksuotas."
       }
     }
   },

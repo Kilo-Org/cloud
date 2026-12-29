@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "Въведете името на заглавката.",
         "authSecretRequired": "Въведете споделената тайна.",
         "authSecretTooShort": "Използвайте поне 16 знака."
+      },
+      "deliveryDetail": {
+        "title": "Детайли за доставката",
+        "tabAccessibility": "Секции с детайли за доставката",
+        "logsTab": "Логове",
+        "requestTab": "Заявка",
+        "logsLoadFailedTitle": "Логовете за изпълнение не можаха да се заредят",
+        "logsWaitingTitle": "Изчакване на логовете за изпълнение",
+        "logsWaitingDescription": "Логовете се появяват тук веднага щом изпълнението на Cloud Agent започне да ги записва.",
+        "logsEmptyTitle": "Няма логове за изпълнение",
+        "logsEmptyDescription": "Това изпълнение няма запазени логове или транскрипт.",
+        "headers": "Заглавки",
+        "headersEmpty": "Не са уловени заглавки.",
+        "incompleteTranscript_one": "Транскриптът е непълен: {{count}} съобщение няма съдържание.",
+        "incompleteTranscript_other": "Транскриптът е непълен: {{count}} съобщения нямат съдържание.",
+        "scheduledDescription": "Този планиран тригер се задейства в {{time}}. Няма заглавки на уебхук или тяло на заявката.",
+        "body": "Тяло на заявката",
+        "bodyEmpty": "Не е уловено тяло на заявката."
       }
     }
   },

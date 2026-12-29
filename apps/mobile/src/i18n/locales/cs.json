@@ -5419,6 +5419,26 @@
         "authHeaderRequired": "Zadejte název hlavičky.",
         "authSecretRequired": "Zadejte sdílené tajemství.",
         "authSecretTooShort": "Použijte alespoň 16 znaků."
+      },
+      "deliveryDetail": {
+        "title": "Podrobnosti doručení",
+        "tabAccessibility": "Sekce podrobností doručení",
+        "logsTab": "Logy",
+        "requestTab": "Požadavek",
+        "logsLoadFailedTitle": "Nepodařilo se načíst logy spuštění",
+        "logsWaitingTitle": "Čeká se na logy spuštění",
+        "logsWaitingDescription": "Logy se zde objeví, jakmile spuštění Cloud Agent začne zapisovat.",
+        "logsEmptyTitle": "Žádné logy spuštění",
+        "logsEmptyDescription": "Toto spuštění nemá uložené logy ani přepis.",
+        "headers": "Hlavičky",
+        "headersEmpty": "Nebyly zachyceny žádné hlavičky.",
+        "incompleteTranscript_one": "Přepis je neúplný: u {{count}} zprávy chybí obsah.",
+        "incompleteTranscript_few": "Přepis je neúplný: u {{count}} zpráv chybí obsah.",
+        "incompleteTranscript_many": "Přepis je neúplný: u {{count}} zpráv chybí obsah.",
+        "incompleteTranscript_other": "Přepis je neúplný: u {{count}} zpráv chybí obsah.",
+        "scheduledDescription": "Tento plánovaný spouštěč se spustil v {{time}}. Nemá žádné hlavičky webhooku ani tělo požadavku.",
+        "body": "Tělo požadavku",
+        "bodyEmpty": "Nebylo zaznamenáno žádné tělo požadavku."
       }
     }
   },

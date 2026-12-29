@@ -5227,6 +5227,24 @@
         "authHeaderRequired": "ناوی هێدەر بنووسە۔",
         "authSecretRequired": "نهێنیی هاوبەش بنووسە۔",
         "authSecretTooShort": "کەمترین 16 پیت بەکاربهێنە۔"
+      },
+      "deliveryDetail": {
+        "title": "وردەکاریی گەیاندن",
+        "tabAccessibility": "بەشەکانی وردەکاریی گەیاندن",
+        "logsTab": "لۆگەکان",
+        "requestTab": "داواکاری",
+        "logsLoadFailedTitle": "نەتوانرا لۆگەکانی جێبەجێکردن باربکرێن",
+        "logsWaitingTitle": "چاوەڕوانی لۆگەکانی جێبەجێکردن",
+        "logsWaitingDescription": "لۆگەکان لێرە دەردەکەون هەر کە ڕاکردنی Cloud Agent دەست بە نووسینیان بکات.",
+        "logsEmptyTitle": "هیچ لۆگێکی جێبەجێکردن نییە",
+        "logsEmptyDescription": "ئەم ڕاکردنە هیچ لۆگ یان تۆمارێکی پاشەکەوتکراوی نییە.",
+        "headers": "سەرپەڕەکان",
+        "headersEmpty": "هیچ سەرپەڕەیەک تۆمار نەکرا.",
+        "incompleteTranscript_one": "تۆمارەکە ناتەواوە: {{count}} پەیام ناوەڕۆکی نییە.",
+        "incompleteTranscript_other": "تۆمارەکە ناتەواوە: {{count}} پەیام ناوەڕۆکیان نییە.",
+        "scheduledDescription": "ئەم چالاککەرە خشتەکییە لە {{time}} کار کرا. هیچ سەرپەڕەیەکی وێبهووک یان لەشێکی داواکاری نییە.",
+        "body": "لەشی داواکاری",
+        "bodyEmpty": "هیچ لەشێکی داواکاری تۆمار نەکرا."
       }
     }
   },

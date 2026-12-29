@@ -27,11 +27,19 @@ type MockProps = {
 
 let mockCommandInputProps: { onValueChange?: (value: string) => void } = {};
 
-jest.mock('@/components/ui/popover', () => ({
-  Popover: ({ children }: MockProps) => createElement(React.Fragment, null, children),
-  PopoverTrigger: ({ children }: MockProps) => createElement(React.Fragment, null, children),
-  PopoverContent: ({ children }: MockProps) => createElement('div', null, children),
-}));
+jest.mock('@/components/ui/popover', () => {
+  const OpenContext = React.createContext<(() => void) | undefined>(undefined);
+  return {
+    Popover: ({ children, onOpenChange }: MockProps & { onOpenChange?: (open: boolean) => void }) =>
+      createElement(OpenContext.Provider, { value: () => onOpenChange?.(true) }, children),
+    PopoverTrigger: ({ children }: MockProps) => {
+      const open = React.useContext(OpenContext);
+      if (!React.isValidElement<{ onClick?: () => void }>(children)) return children;
+      return React.cloneElement(children, { onClick: () => open?.() });
+    },
+    PopoverContent: ({ children }: MockProps) => createElement('div', null, children),
+  };
+});
 
 jest.mock('@/components/ui/command', () => ({
   Command: ({ children }: MockProps) => createElement('div', null, children),
@@ -234,7 +242,16 @@ describe('ModelCombobox scroll coalescing', () => {
         })
       );
     });
+    await openPopover();
     return getList();
+  }
+
+  async function openPopover() {
+    const trigger = container.querySelector<HTMLButtonElement>('button[role="combobox"]');
+    if (!trigger) throw new Error('ModelCombobox trigger missing');
+    await act(async () => {
+      trigger.click();
+    });
   }
 
   function getList() {
@@ -258,6 +275,29 @@ describe('ModelCombobox scroll coalescing', () => {
       }
     });
   }
+
+  it('does not allocate the model list while the popover is closed', async () => {
+    mockComputeVirtualWindowRange.mockClear();
+    const currentRoot = createRoot(container);
+    root = currentRoot;
+    await act(async () => {
+      currentRoot.render(
+        createElement(ModelCombobox, {
+          models,
+          value: undefined,
+          onValueChange: () => {},
+        })
+      );
+    });
+
+    expect(container.querySelector('[data-testid="model-list"]')).toBeNull();
+    expect(mockComputeVirtualWindowRange).not.toHaveBeenCalled();
+
+    await openPopover();
+
+    expect(container.querySelector('[data-testid="model-list"]')).not.toBeNull();
+    expect(mockComputeVirtualWindowRange).toHaveBeenCalled();
+  });
 
   it('coalesces scroll events per frame and skips renders within the rendered range', async () => {
     const list = await mount();

@@ -14,6 +14,10 @@ import type { TriggerForm as TriggerFormComponent, TriggerFormProps } from './Tr
 
 const environmentsRefetch = jest.fn();
 const mockUseCloudAgentEnvironments = jest.fn<typeof EnvironmentHooks.useCloudAgentEnvironments>();
+let capturedRepositoryProps: { onValueChange?: (value: string) => void } = {};
+let capturedModelProps: { onValueChange?: (value: string) => void } = {};
+let capturedVariantProps: { variants?: string[]; onClear?: () => void } = {};
+let capturedProfileProps: { onRepoDefaultsClick?: () => void } = {};
 
 jest.mock('@/hooks/useCloudAgentEnvironments', () => {
   const actual = jest.requireActual<typeof EnvironmentHooks>('@/hooks/useCloudAgentEnvironments');
@@ -161,11 +165,14 @@ jest.mock('@/components/cloud-agent/ProfileSelector', () => ({
   ProfileSelector: ({
     currentUserId,
     onProfileSelect,
+    onRepoDefaultsClick,
   }: {
     currentUserId?: string;
     onProfileSelect: (profileId: string) => void;
-  }) =>
-    createElement(
+    onRepoDefaultsClick?: () => void;
+  }) => {
+    capturedProfileProps = { onRepoDefaultsClick };
+    return createElement(
       'button',
       {
         type: 'button',
@@ -173,7 +180,8 @@ jest.mock('@/components/cloud-agent/ProfileSelector', () => ({
         onClick: () => onProfileSelect('replacement-profile'),
       },
       'select-profile'
-    ),
+    );
+  },
 }));
 jest.mock('@/components/cloud-agent/RepoProfileBindingsDialog', () => ({
   RepoProfileBindingsDialog: () => null,
@@ -187,8 +195,9 @@ jest.mock('@/components/shared/RepositoryCombobox', () => ({
     value: string;
     onValueChange: (value: string) => void;
     disabled?: boolean;
-  }) =>
-    createElement(
+  }) => {
+    capturedRepositoryProps = { onValueChange };
+    return createElement(
       'div',
       {},
       createElement(
@@ -201,7 +210,8 @@ jest.mock('@/components/shared/RepositoryCombobox', () => ({
         { type: 'button', disabled, onClick: () => onValueChange('kilo/other') },
         'select-repository'
       )
-    ),
+    );
+  },
 }));
 jest.mock('@/components/shared/ModeCombobox', () => ({
   NEXT_MODE_OPTIONS: ['code', 'plan', 'debug', 'orchestrator', 'ask'].map(value => ({
@@ -244,8 +254,9 @@ jest.mock('@/components/shared/ModelCombobox', () => ({
   }: {
     onValueChange: (value: string) => void;
     disabled?: boolean;
-  }) =>
-    createElement(
+  }) => {
+    capturedModelProps = { onValueChange };
+    return createElement(
       'div',
       {},
       createElement(
@@ -263,21 +274,25 @@ jest.mock('@/components/shared/ModelCombobox', () => ({
         { type: 'button', disabled, onClick: () => onValueChange('gamma') },
         'gamma'
       )
-    ),
+    );
+  },
 }));
 jest.mock('@/components/shared/VariantCombobox', () => ({
   VariantCombobox: ({
     value,
+    variants,
     onValueChange,
     onClear,
     disabled,
   }: {
     value?: string;
+    variants: string[];
     onValueChange: (value: string) => void;
     onClear?: () => void;
     disabled?: boolean;
-  }) =>
-    createElement(
+  }) => {
+    capturedVariantProps = { variants, onClear };
+    return createElement(
       'div',
       { 'data-variant': value ?? 'unset', 'data-disabled': String(disabled) },
       createElement(
@@ -291,7 +306,8 @@ jest.mock('@/components/shared/VariantCombobox', () => ({
         'none'
       ),
       onClear && createElement('button', { type: 'button', disabled, onClick: onClear }, 'default')
-    ),
+    );
+  },
 }));
 jest.mock('./ScheduleBuilder', () => ({ ScheduleBuilder: () => null }));
 jest.mock('./TimezoneSelector', () => ({ TimezoneSelector: () => null }));
@@ -550,6 +566,30 @@ describe('TriggerForm variants', () => {
     act(() => root?.render(createElement(TriggerForm, allProps)));
     return { container: dom.container, onSubmit, allProps };
   }
+
+  it('keeps picker callbacks and model variants stable across unrelated text edits', () => {
+    const { container } = render({ mode: 'create' });
+    const repositoryOnChange = capturedRepositoryProps.onValueChange;
+    const modelOnChange = capturedModelProps.onValueChange;
+    const variantOnClear = capturedVariantProps.onClear;
+    const profileDefaultsClick = capturedProfileProps.onRepoDefaultsClick;
+    const variants = capturedVariantProps.variants;
+    expect(repositoryOnChange).toBeDefined();
+    expect(modelOnChange).toBeDefined();
+    expect(variantOnClear).toBeDefined();
+    expect(profileDefaultsClick).toBeDefined();
+    expect(variants).toEqual(['high', 'none']);
+
+    const prompt = container.querySelector<HTMLTextAreaElement>('#promptTemplate');
+    if (!prompt) throw new Error('prompt template missing');
+    changeValue(prompt, 'An unrelated edit');
+
+    expect(capturedRepositoryProps.onValueChange).toBe(repositoryOnChange);
+    expect(capturedModelProps.onValueChange).toBe(modelOnChange);
+    expect(capturedVariantProps.onClear).toBe(variantOnClear);
+    expect(capturedProfileProps.onRepoDefaultsClick).toBe(profileDefaultsClick);
+    expect(capturedVariantProps.variants).toBe(variants);
+  });
 
   it.each(['architect', 'code', 'ask', 'debug', 'orchestrator', 'plan', 'build'])(
     'round-trips built-in agent %s without custom-agent guidance',

@@ -8,6 +8,7 @@ import {
   PosthogFlagsScheduledChangesRequestSchema,
   PosthogFlagsStatusRequestSchema,
   type InternalReadProxyOperation,
+  type InternalReadProxyServiceError,
   type PosthogFlagProjection,
 } from '@kilocode/sts-contracts';
 import type { z } from 'zod';
@@ -37,6 +38,7 @@ const DEFAULT_LIST_LIMIT = 100;
 const SEARCH_SCAN_PAGE_SIZE = 100;
 const MAX_SEARCH_SCAN_FLAGS = POSTHOG_MAX_OFFSET;
 const MAX_SEARCH_SCAN_PAGES = MAX_SEARCH_SCAN_FLAGS / SEARCH_SCAN_PAGE_SIZE;
+export const MAX_SEARCH_SCAN_CONCURRENCY = 4;
 
 async function posthogAuditMetadata(operation: PosthogOperation, body: AuditFields) {
   const preview: string[] = [operation];
@@ -109,37 +111,106 @@ export function posthogRoutes(
         return withPosthogSession(env, deps, waitUntil, async session => {
           const seen = new Set<number>();
           const matches: PosthogFlagProjection[] = [];
-          let upstreamOffset = 0;
-          let pages = 0;
-          while (true) {
-            if (pages >= MAX_SEARCH_SCAN_PAGES) {
-              return { error: { status: 'response_too_large' } };
-            }
-            // Search is evaluated only after projection; the raw caller string never reaches PostHog.
-            const page = await session.fetchProjected(
-              {
-                segments: ['feature_flags'],
-                query: {
-                  limit: SEARCH_SCAN_PAGE_SIZE,
-                  offset: upstreamOffset,
-                  active: body.active,
-                },
-              },
-              PosthogUpstreamFlagListSchema
-            );
-            if (!page.ok) return { error: page.error };
-            pages += 1;
-            const { count: upstreamCount, results } = page.data;
-            if (upstreamCount > MAX_SEARCH_SCAN_FLAGS) {
-              return { error: { status: 'response_too_large' } };
-            }
-            for (const flag of results) {
+          const collect = (flags: readonly PosthogFlagProjection[]) => {
+            for (const flag of flags) {
               if (seen.has(flag.id)) continue;
               seen.add(flag.id);
               if (matchesProjectedFlagSearch(flag, search)) matches.push(flag);
             }
-            upstreamOffset += results.length;
-            if (results.length === 0 || upstreamOffset >= upstreamCount) break;
+          };
+          const pageRequest = (pageOffset: number) => ({
+            segments: ['feature_flags'],
+            query: {
+              limit: SEARCH_SCAN_PAGE_SIZE,
+              offset: pageOffset,
+              active: body.active,
+            },
+          });
+          // Search is evaluated only after projection; the raw caller string never reaches PostHog.
+          const firstPage = await session.fetchProjected(
+            pageRequest(0),
+            PosthogUpstreamFlagListSchema
+          );
+          if (!firstPage.ok) return { error: firstPage.error };
+          const upstreamCount = firstPage.data.count;
+          if (upstreamCount > MAX_SEARCH_SCAN_FLAGS) {
+            return { error: { status: 'response_too_large' } };
+          }
+          collect(firstPage.data.results);
+          const firstPageSize = firstPage.data.results.length;
+          if (firstPageSize !== 0 && firstPageSize < upstreamCount) {
+            if (firstPageSize === SEARCH_SCAN_PAGE_SIZE) {
+              const totalPages = Math.min(
+                MAX_SEARCH_SCAN_PAGES,
+                Math.ceil(upstreamCount / SEARCH_SCAN_PAGE_SIZE)
+              );
+              const pageResults = new Array<readonly PosthogFlagProjection[]>(totalPages);
+              pageResults[0] = firstPage.data.results;
+              const controller = new AbortController();
+              const abortFromSession = () => controller.abort();
+              if (session.signal.aborted) controller.abort();
+              else session.signal.addEventListener('abort', abortFromSession, { once: true });
+              let fatalError: InternalReadProxyServiceError | undefined;
+              let nextPageIndex = 1;
+              const scanPage = async () => {
+                while (!fatalError && !controller.signal.aborted) {
+                  const pageIndex = nextPageIndex;
+                  nextPageIndex += 1;
+                  if (pageIndex >= totalPages) return;
+                  const page = await session.fetchProjected(
+                    pageRequest(pageIndex * SEARCH_SCAN_PAGE_SIZE),
+                    PosthogUpstreamFlagListSchema,
+                    controller.signal
+                  );
+                  if (!page.ok) {
+                    if (!fatalError) {
+                      fatalError = page.error;
+                      controller.abort();
+                    }
+                    return;
+                  }
+                  if (page.data.count > MAX_SEARCH_SCAN_FLAGS) {
+                    if (!fatalError) {
+                      fatalError = { status: 'response_too_large' };
+                      controller.abort();
+                    }
+                    return;
+                  }
+                  pageResults[pageIndex] = page.data.results;
+                }
+              };
+              try {
+                const workerCount = Math.min(MAX_SEARCH_SCAN_CONCURRENCY, totalPages - 1);
+                await Promise.all(Array.from({ length: workerCount }, () => scanPage()));
+                if (fatalError) return { error: fatalError };
+                if (session.signal.aborted) return { error: { status: 'timeout' } };
+              } finally {
+                session.signal.removeEventListener('abort', abortFromSession);
+              }
+              for (let pageIndex = 1; pageIndex < totalPages; pageIndex += 1) {
+                collect(pageResults[pageIndex]);
+              }
+            } else {
+              let upstreamOffset = firstPageSize;
+              let pages = 1;
+              while (true) {
+                if (pages >= MAX_SEARCH_SCAN_PAGES) {
+                  return { error: { status: 'response_too_large' } };
+                }
+                const page = await session.fetchProjected(
+                  pageRequest(upstreamOffset),
+                  PosthogUpstreamFlagListSchema
+                );
+                if (!page.ok) return { error: page.error };
+                pages += 1;
+                if (page.data.count > MAX_SEARCH_SCAN_FLAGS) {
+                  return { error: { status: 'response_too_large' } };
+                }
+                collect(page.data.results);
+                upstreamOffset += page.data.results.length;
+                if (page.data.results.length === 0 || upstreamOffset >= page.data.count) break;
+              }
+            }
           }
           const count = matches.length;
           const flags = matches.slice(offset, offset + limit);

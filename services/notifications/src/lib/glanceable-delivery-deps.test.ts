@@ -999,3 +999,126 @@ describe('glanceableDeliveryDeps discarded response bodies', () => {
     }
   });
 });
+
+describe('glanceableDeliveryDeps trace context propagation', () => {
+  const TRACEPARENT = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+  const TRACESTATE = 'rojo=00f067aa0ba902b7';
+
+  function snapshotEnv() {
+    return fakeEnv({
+      WORKER_ENV: 'development',
+      KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
+      STS: {
+        mintTokens: async () => ({
+          status: 'ok',
+          tokens: [
+            {
+              ...STS_WEB_GLANCEABLE_SNAPSHOT_READ,
+              status: 'issued',
+              token: 'snapshot-fixture',
+              jti: 'snapshot-fixture',
+              expiresAt: Math.floor(Date.now() / 1000) + 300,
+            },
+          ],
+        }),
+      },
+    }).env;
+  }
+
+  function captureSnapshotFetch() {
+    const captured: RequestInit[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        captured.push(init ?? {});
+        return Response.json({ error: 'unavailable' }, { status: 503 });
+      })
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    return { captured, warn };
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('attaches validated traceparent and tracestate headers without disturbing existing headers', async () => {
+    const { captured, warn } = captureSnapshotFetch();
+    const deps = glanceableDeliveryDeps(
+      snapshotEnv(),
+      { waitUntil: vi.fn() },
+      {
+        traceContext: {
+          traceparent: TRACEPARENT,
+          tracestate: TRACESTATE,
+          traceId: TRACEPARENT.split('-')[1]!,
+        },
+      }
+    );
+
+    expect(await deps.buildSnapshot('user-1', null)).toBeNull();
+
+    const headers = new Headers(captured[0]?.headers);
+    expect(headers.get('traceparent')).toBe(TRACEPARENT);
+    expect(headers.get('tracestate')).toBe(TRACESTATE);
+    expect(headers.get('accept')).toBe('application/json');
+    expect(headers.get('content-type')).toBe('application/json');
+    expect(headers.get('authorization')).toBe('Bearer snapshot-fixture');
+    expect(captured[0]?.redirect).toBe('manual');
+    expect(warn).toHaveBeenCalledWith('Glanceable snapshot route failed', { status: 503 });
+  });
+
+  it('drops a malformed traceparent instead of forwarding trace headers', async () => {
+    const { captured } = captureSnapshotFetch();
+    const deps = glanceableDeliveryDeps(
+      snapshotEnv(),
+      { waitUntil: vi.fn() },
+      {
+        traceContext: {
+          traceparent: 'not-a-traceparent',
+          tracestate: TRACESTATE,
+          traceId: 'unused',
+        },
+      }
+    );
+
+    expect(await deps.buildSnapshot('user-1', null)).toBeNull();
+
+    const headers = new Headers(captured[0]?.headers);
+    expect(headers.has('traceparent')).toBe(false);
+    expect(headers.has('tracestate')).toBe(false);
+  });
+
+  it('keeps a valid traceparent when tracestate is malformed or oversized', async () => {
+    const { captured } = captureSnapshotFetch();
+    const deps = glanceableDeliveryDeps(
+      snapshotEnv(),
+      { waitUntil: vi.fn() },
+      {
+        traceContext: {
+          traceparent: TRACEPARENT,
+          tracestate: 'a'.repeat(513),
+          traceId: TRACEPARENT.split('-')[1]!,
+        },
+      }
+    );
+
+    expect(await deps.buildSnapshot('user-1', null)).toBeNull();
+
+    const headers = new Headers(captured[0]?.headers);
+    expect(headers.get('traceparent')).toBe(TRACEPARENT);
+    expect(headers.has('tracestate')).toBe(false);
+  });
+
+  it('emits no trace headers for untraced callers', async () => {
+    const { captured } = captureSnapshotFetch();
+    const deps = glanceableDeliveryDeps(snapshotEnv(), { waitUntil: vi.fn() });
+
+    expect(await deps.buildSnapshot('user-1', null)).toBeNull();
+
+    const headers = new Headers(captured[0]?.headers);
+    expect(headers.has('traceparent')).toBe(false);
+    expect(headers.has('tracestate')).toBe(false);
+  });
+});

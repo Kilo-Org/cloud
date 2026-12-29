@@ -42,11 +42,7 @@ import {
   type SecurityAgentConfig,
   type SecurityReviewOwner,
 } from '../core/types';
-import {
-  setOwnerAutoAnalysisEnabledAtNow,
-  resetOwnerAutoAnalysisEnabledAt,
-  enqueueBacklogFindings,
-} from './security-analysis';
+import { upsertOwnerAutoAnalysisEnabledAt, enqueueBacklogFindings } from './security-analysis';
 
 const AGENT_TYPE = 'security_scan';
 const DEFAULT_PLATFORM = 'github';
@@ -317,11 +313,9 @@ export async function saveSecurityAgentConfigWithRevision(params: {
       // below: a worker that claims a queued row must never see a null boundary
       // and skip the finding as ineligible.
       if (isNowAutoAnalysisEnabled) {
-        if (!wasAutoAnalysisEnabled) {
-          await resetOwnerAutoAnalysisEnabledAt(securityOwner, tx);
-        } else {
-          await setOwnerAutoAnalysisEnabledAtNow(securityOwner, tx);
-        }
+        await upsertOwnerAutoAnalysisEnabledAt(securityOwner, tx, {
+          overwrite: !wasAutoAnalysisEnabled,
+        });
       }
 
       let existingFindingsQueuedCount: number | undefined;

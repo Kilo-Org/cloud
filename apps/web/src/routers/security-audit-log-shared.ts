@@ -38,9 +38,18 @@ export type SecurityAuditLogOwner = { userId: string } | { organizationId: strin
 
 export const SecurityAuditLogActionSchema = z.nativeEnum(SecurityAuditLogAction);
 
+const SecurityAuditLogCursorSchema = z.union([
+  z.string().datetime(),
+  z
+    .string()
+    .regex(
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z\|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+    ),
+]);
+
 export const ListSecurityAuditLogsBaseInputSchema = z.object({
-  before: z.string().datetime().optional(),
-  after: z.string().datetime().optional(),
+  before: SecurityAuditLogCursorSchema.optional(),
+  after: SecurityAuditLogCursorSchema.optional(),
   action: z.array(SecurityAuditLogActionSchema).optional(),
   actorEmail: z.string().email().optional(),
   resourceType: z.string().max(100).optional(),
@@ -74,10 +83,38 @@ const securityAuditLogSelectColumns = {
   created_at: security_audit_log.created_at,
 };
 
+const securityAuditLogCursorSelectColumns = {
+  ...securityAuditLogSelectColumns,
+  cursor_timestamp: sql<string>`to_char(${security_audit_log.created_at} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+};
+
 type SecurityAuditLogListRow = Pick<
   typeof security_audit_log.$inferSelect,
   keyof typeof securityAuditLogSelectColumns
 >;
+
+type SecurityAuditLogCursorRow = SecurityAuditLogListRow & { cursor_timestamp: string };
+
+type SecurityAuditLogCursor = { timestamp: string; id?: string };
+
+function parseSecurityAuditLogCursor(cursor: string): SecurityAuditLogCursor {
+  const separator = cursor.lastIndexOf('|');
+  if (separator === -1) return { timestamp: cursor };
+  const timestamp = cursor.slice(0, separator);
+  const id = cursor.slice(separator + 1);
+  if (!timestamp || !id) return { timestamp: cursor };
+  return { timestamp, id };
+}
+
+function encodeSecurityAuditLogCursor(row: { id: string; cursor_timestamp: string }): string {
+  return `${row.cursor_timestamp}|${row.id}`;
+}
+
+function toSecurityAuditLogListRow(row: SecurityAuditLogCursorRow): SecurityAuditLogListRow {
+  const { cursor_timestamp, ...log } = row;
+  void cursor_timestamp;
+  return log;
+}
 
 function ownerCondition(owner: SecurityAuditLogOwner): SQL {
   return 'userId' in owner
@@ -128,8 +165,22 @@ function buildSecurityAuditLogFilters({
   if (resourceId) whereConditions.push(eq(security_audit_log.resource_id, resourceId));
   if (startTime) whereConditions.push(gte(security_audit_log.created_at, startTime));
   if (endTime) whereConditions.push(lte(security_audit_log.created_at, endTime));
-  if (before) whereConditions.push(lt(security_audit_log.created_at, before));
-  if (after) whereConditions.push(gt(security_audit_log.created_at, after));
+  if (before) {
+    const cursor = parseSecurityAuditLogCursor(before);
+    whereConditions.push(
+      cursor.id
+        ? sql`(${security_audit_log.created_at} < ${cursor.timestamp}::timestamptz OR (${security_audit_log.created_at} = ${cursor.timestamp}::timestamptz AND ${security_audit_log.id} < ${cursor.id}::uuid))`
+        : lt(security_audit_log.created_at, cursor.timestamp)
+    );
+  }
+  if (after) {
+    const cursor = parseSecurityAuditLogCursor(after);
+    whereConditions.push(
+      cursor.id
+        ? sql`(${security_audit_log.created_at} > ${cursor.timestamp}::timestamptz OR (${security_audit_log.created_at} = ${cursor.timestamp}::timestamptz AND ${security_audit_log.id} > ${cursor.id}::uuid))`
+        : gt(security_audit_log.created_at, cursor.timestamp)
+    );
+  }
 
   return whereConditions;
 }
@@ -137,14 +188,14 @@ function buildSecurityAuditLogFilters({
 type FuzzyCandidateRow = {
   id: string | null;
   candidate_count: number;
-  oldest_created_at: string | Date | null;
-  newest_created_at: string | Date | null;
+  oldest_timestamp: string | null;
+  oldest_id: string | null;
+  newest_timestamp: string | null;
+  newest_id: string | null;
 };
 
-function timestampToIso(value: string | Date | null): string | null {
-  if (value === null) return null;
-  const date = value instanceof Date ? value : new Date(value);
-  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+function cursorFromBoundary(timestamp: string | null, id: string | null): string | null {
+  return timestamp && id ? `${timestamp}|${id}` : null;
 }
 
 async function scanFuzzySecurityAuditLogs({
@@ -166,31 +217,55 @@ async function scanFuzzySecurityAuditLogs({
         ${security_audit_log.metadata} AS metadata
       FROM ${security_audit_log}
       WHERE ${sql.join(whereConditions, sql` AND `)}
-      ORDER BY ${security_audit_log.created_at} ${orderDirection}
+      ORDER BY ${security_audit_log.created_at} ${orderDirection}, ${security_audit_log.id} ${orderDirection}
       LIMIT ${FUZZY_SEARCH_MAX_SCAN_ROWS + 1}
     ),
     fuzzy_scan AS (
       SELECT
         count(*)::int AS candidate_count,
-        min(created_at) AS oldest_created_at,
-        max(created_at) AS newest_created_at
+        (
+          SELECT to_char(candidate.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+          FROM fuzzy_candidates candidate
+          ORDER BY candidate.created_at ASC, candidate.id ASC
+          LIMIT 1
+        ) AS oldest_timestamp,
+        (
+          SELECT candidate.id
+          FROM fuzzy_candidates candidate
+          ORDER BY candidate.created_at ASC, candidate.id ASC
+          LIMIT 1
+        ) AS oldest_id,
+        (
+          SELECT to_char(candidate.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+          FROM fuzzy_candidates candidate
+          ORDER BY candidate.created_at DESC, candidate.id DESC
+          LIMIT 1
+        ) AS newest_timestamp,
+        (
+          SELECT candidate.id
+          FROM fuzzy_candidates candidate
+          ORDER BY candidate.created_at DESC, candidate.id DESC
+          LIMIT 1
+        ) AS newest_id
       FROM fuzzy_candidates
     )
     SELECT
       matched.id AS id,
       scan.candidate_count AS candidate_count,
-      scan.oldest_created_at AS oldest_created_at,
-      scan.newest_created_at AS newest_created_at
+      scan.oldest_timestamp AS oldest_timestamp,
+      scan.oldest_id AS oldest_id,
+      scan.newest_timestamp AS newest_timestamp,
+      scan.newest_id AS newest_id
     FROM fuzzy_scan scan
     LEFT JOIN LATERAL (
       SELECT candidate.id, candidate.created_at
       FROM fuzzy_candidates candidate
       WHERE candidate.metadata IS NOT NULL
         AND candidate.metadata::text ILIKE ${pattern}
-      ORDER BY candidate.created_at ${orderDirection}
+      ORDER BY candidate.created_at ${orderDirection}, candidate.id ${orderDirection}
       LIMIT ${PAGE_SIZE + 1}
     ) matched ON true
-    ORDER BY matched.created_at ${orderDirection}
+    ORDER BY matched.created_at ${orderDirection}, matched.id ${orderDirection}
   `);
 
   const rows = result.rows;
@@ -198,8 +273,8 @@ async function scanFuzzySecurityAuditLogs({
     return {
       matchedIds: [] as string[],
       scanTruncated: false,
-      oldestScannedTimestamp: null as string | null,
-      newestScannedTimestamp: null as string | null,
+      oldestScannedCursor: null as string | null,
+      newestScannedCursor: null as string | null,
     };
   }
 
@@ -211,8 +286,8 @@ async function scanFuzzySecurityAuditLogs({
   return {
     matchedIds,
     scanTruncated: Number(first.candidate_count) > FUZZY_SEARCH_MAX_SCAN_ROWS,
-    oldestScannedTimestamp: timestampToIso(first.oldest_created_at),
-    newestScannedTimestamp: timestampToIso(first.newest_created_at),
+    oldestScannedCursor: cursorFromBoundary(first.oldest_timestamp, first.oldest_id),
+    newestScannedCursor: cursorFromBoundary(first.newest_timestamp, first.newest_id),
   };
 }
 
@@ -230,11 +305,13 @@ export async function listSecurityAuditLogs(
     after,
   });
 
-  const orderBy = after ? asc(security_audit_log.created_at) : desc(security_audit_log.created_at);
+  const orderBy = after
+    ? [asc(security_audit_log.created_at), asc(security_audit_log.id)]
+    : [desc(security_audit_log.created_at), desc(security_audit_log.id)];
 
-  let logs: SecurityAuditLogListRow[];
+  let logs: SecurityAuditLogCursorRow[];
   let hasMore: boolean;
-  let scanBoundary: { oldest: string | null; newest: string | null } | null = null;
+  let scanBoundary: string | null = null;
 
   if (fuzzySearch) {
     const fuzzyScan = await scanFuzzySecurityAuditLogs({ whereConditions, fuzzySearch, after });
@@ -244,22 +321,19 @@ export async function listSecurityAuditLogs(
       pageIds.length === 0
         ? []
         : await db
-            .select(securityAuditLogSelectColumns)
+            .select(securityAuditLogCursorSelectColumns)
             .from(security_audit_log)
             .where(and(ownerCondition(owner), inArray(security_audit_log.id, pageIds)))
-            .orderBy(orderBy);
+            .orderBy(...orderBy);
     if (fuzzyScan.scanTruncated && !hasMore) {
-      scanBoundary = {
-        oldest: fuzzyScan.oldestScannedTimestamp,
-        newest: fuzzyScan.newestScannedTimestamp,
-      };
+      scanBoundary = after ? fuzzyScan.newestScannedCursor : fuzzyScan.oldestScannedCursor;
     }
   } else {
     logs = await db
-      .select(securityAuditLogSelectColumns)
+      .select(securityAuditLogCursorSelectColumns)
       .from(security_audit_log)
       .where(and(...whereConditions))
-      .orderBy(orderBy)
+      .orderBy(...orderBy)
       .limit(PAGE_SIZE + 1);
     hasMore = logs.length > PAGE_SIZE;
   }
@@ -270,25 +344,25 @@ export async function listSecurityAuditLogs(
     resultLogs.reverse();
   }
 
-  const maskedLogs = maskKiloAdminActors(resultLogs, callerReadsStaffActors);
-
-  const hasNext = hasMore || scanBoundary !== null;
-  const hasPrevious = !!after || (!!before && logs.length > 0);
-
   let oldestTimestamp =
-    maskedLogs.length > 0
-      ? new Date(maskedLogs[maskedLogs.length - 1].created_at).toISOString()
-      : null;
-  let newestTimestamp =
-    maskedLogs.length > 0 ? new Date(maskedLogs[0].created_at).toISOString() : null;
+    resultLogs.length > 0 ? encodeSecurityAuditLogCursor(resultLogs[resultLogs.length - 1]) : null;
+  let newestTimestamp = resultLogs.length > 0 ? encodeSecurityAuditLogCursor(resultLogs[0]) : null;
 
   if (scanBoundary) {
     if (after) {
-      newestTimestamp = scanBoundary.newest;
+      newestTimestamp = scanBoundary;
     } else {
-      oldestTimestamp = scanBoundary.oldest;
+      oldestTimestamp = scanBoundary;
     }
   }
+
+  const maskedLogs = maskKiloAdminActors(
+    resultLogs.map(toSecurityAuditLogListRow),
+    callerReadsStaffActors
+  );
+
+  const hasNext = hasMore || scanBoundary !== null;
+  const hasPrevious = !!after || (!!before && (logs.length > 0 || scanBoundary !== null));
 
   return {
     logs: maskedLogs,

@@ -460,7 +460,7 @@ describe('securityAuditLog fuzzy search', () => {
     );
     expect(olderPage.logs).toEqual([]);
     expect(olderPage.hasNext).toBe(true);
-    expect(olderPage.oldestTimestamp).toBe('2026-02-01T00:00:05.000Z');
+    expect(olderPage.oldestTimestamp).toMatch(/^2026-02-01T00:00:05\.000000Z\|[0-9a-f-]{36}$/);
     expect(executeSpy).toHaveBeenCalledTimes(1);
     const olderQuery = new PgDialect().sqlToQuery(executeSpy.mock.calls[0]?.[0] as never);
     expect(olderQuery.sql).toContain('fuzzy_candidates AS MATERIALIZED');
@@ -475,7 +475,7 @@ describe('securityAuditLog fuzzy search', () => {
     );
     expect(olderNextPage.logs.map(log => log.resource_id)).toEqual(['window-1']);
     expect(olderNextPage.hasNext).toBe(false);
-    expect(olderNextPage.oldestTimestamp).toBe('2026-02-01T00:00:01.000Z');
+    expect(olderNextPage.oldestTimestamp).toMatch(/^2026-02-01T00:00:01\.000000Z\|[0-9a-f-]{36}$/);
 
     const newerPage = await listSecurityAuditLogs(
       { userId: user.id },
@@ -484,7 +484,7 @@ describe('securityAuditLog fuzzy search', () => {
     );
     expect(newerPage.logs).toEqual([]);
     expect(newerPage.hasNext).toBe(true);
-    expect(newerPage.newestTimestamp).toBe('2026-02-01T01:23:21.000Z');
+    expect(newerPage.newestTimestamp).toMatch(/^2026-02-01T01:23:21\.000000Z\|[0-9a-f-]{36}$/);
 
     const newerNextPage = await listSecurityAuditLogs(
       { userId: user.id },
@@ -493,7 +493,90 @@ describe('securityAuditLog fuzzy search', () => {
     );
     expect(newerNextPage.logs.map(log => log.resource_id)).toEqual(['window-5005']);
     expect(newerNextPage.hasNext).toBe(false);
-    expect(newerNextPage.newestTimestamp).toBe('2026-02-01T01:23:25.000Z');
+    expect(newerNextPage.newestTimestamp).toMatch(/^2026-02-01T01:23:25\.000000Z\|[0-9a-f-]{36}$/);
+  });
+
+  it('preserves ties and previous-page state across empty truncated windows', async () => {
+    const user = await insertTestUser({ google_user_email: 'fuzzy-ties@example.test' });
+    const tiedTime = '2026-02-02T00:00:00.000000Z';
+    await db.execute(sql`
+      INSERT INTO security_audit_log (
+        id, owned_by_user_id, action, resource_type, resource_id, metadata, created_at
+      )
+      SELECT
+        ('00000000-0000-0000-0000-' || lpad(g::text, 12, '0'))::uuid,
+        ${user.id}::text,
+        ${SecurityAuditLogAction.ConfigUpdated}::text,
+        'security_config',
+        'tie-' || g,
+        CASE WHEN g = 1 THEN '{"note":"tied needle"}'::jsonb ELSE NULL END,
+        ${tiedTime}::timestamptz
+      FROM generate_series(1, 10003) AS g
+    `);
+
+    const firstPage = await listSecurityAuditLogs(
+      { userId: user.id },
+      { fuzzySearch: 'tied needle' },
+      false
+    );
+    expect(firstPage.logs).toEqual([]);
+    expect(firstPage.hasNext).toBe(true);
+    expect(firstPage.hasPrevious).toBe(false);
+    expect(firstPage.oldestTimestamp).toMatch(/^2026-02-02T00:00:00\.000000Z\|/);
+
+    const middlePage = await listSecurityAuditLogs(
+      { userId: user.id },
+      { fuzzySearch: 'tied needle', before: firstPage.oldestTimestamp ?? undefined },
+      false
+    );
+    expect(middlePage.logs).toEqual([]);
+    expect(middlePage.hasNext).toBe(true);
+    expect(middlePage.hasPrevious).toBe(true);
+
+    const lastPage = await listSecurityAuditLogs(
+      { userId: user.id },
+      { fuzzySearch: 'tied needle', before: middlePage.oldestTimestamp ?? undefined },
+      false
+    );
+    expect(lastPage.logs.map(log => log.resource_id)).toEqual(['tie-1']);
+    expect(lastPage.hasNext).toBe(false);
+    expect(lastPage.hasPrevious).toBe(true);
+  });
+
+  it('preserves microsecond timestamp precision at the scan boundary', async () => {
+    const user = await insertTestUser({ google_user_email: 'fuzzy-micros@example.test' });
+    const baseTime = '2026-02-03T00:00:00.000000Z';
+    await db.execute(sql`
+      INSERT INTO security_audit_log (
+        id, owned_by_user_id, action, resource_type, resource_id, metadata, created_at
+      )
+      SELECT
+        ('00000000-0000-0000-0000-' || lpad(g::text, 12, '0'))::uuid,
+        ${user.id}::text,
+        ${SecurityAuditLogAction.ConfigUpdated}::text,
+        'security_config',
+        'micro-' || g,
+        CASE WHEN g = 1 THEN '{"note":"micro needle"}'::jsonb ELSE NULL END,
+        ${baseTime}::timestamptz + (g * 100) * interval '1 microsecond'
+      FROM generate_series(1, 5002) AS g
+    `);
+
+    const firstPage = await listSecurityAuditLogs(
+      { userId: user.id },
+      { fuzzySearch: 'micro needle' },
+      false
+    );
+    expect(firstPage.logs).toEqual([]);
+    expect(firstPage.hasNext).toBe(true);
+    expect(firstPage.oldestTimestamp).toMatch(/^2026-02-03T00:00:00\.000200Z\|/);
+
+    const nextPage = await listSecurityAuditLogs(
+      { userId: user.id },
+      { fuzzySearch: 'micro needle', before: firstPage.oldestTimestamp ?? undefined },
+      false
+    );
+    expect(nextPage.logs.map(log => log.resource_id)).toEqual(['micro-1']);
+    expect(nextPage.hasNext).toBe(false);
   });
 });
 

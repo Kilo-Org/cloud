@@ -492,7 +492,7 @@ const DOUBLE_ESCAPED_DOUBLE_QUOTED_FIELD_KEY_RE = /(?<!\\)\\{3}"([A-Za-z0-9_.-]+
 const SINGLE_QUOTED_FIELD_KEY_RE = /(?<!\\)'([A-Za-z0-9_.-]+)'\s*:\s*/g;
 const ESCAPED_SINGLE_QUOTED_FIELD_KEY_RE = /(?<!\\)\\'([A-Za-z0-9_.-]+)\\'\s*:\s*/g;
 const BARE_FIELD_KEY_RE = /(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+)\s*:\s*/g;
-const KEY_VALUE_EQUALS_RE = /(?:([?&#])([A-Za-z0-9_.-]+)=|(^|[;\s"'({[])([A-Za-z0-9_.-]+)=)/g;
+const KEY_VALUE_EQUALS_RE = /(?:([?&#])([A-Za-z0-9_.-]+)=|(^|[,:;\s"'(){}[\]])([A-Za-z0-9_.-]+)=)/g;
 const EQUALS_EXTRA_KEY_RE = /(?:key|signature|code)$/i;
 const QUERY_UNQUOTED_VALUE_RE = /[^&\s#'"]*/y;
 const CLOSING_QUOTE_LOOKAHEAD_MAX = 256;

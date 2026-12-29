@@ -1025,7 +1025,7 @@ describe('lazy policy index', () => {
     );
   });
 
-  it('includes runnerEnvironments in mintPolicyIdentityDigest without changing policyIdentityDigest', async () => {
+  it('pins runnerEnvironments in mintPolicyIdentityDigest without changing policyIdentityDigest', async () => {
     const base = loadPolicyDocuments(compiledPolicies, { lazy: true })
       .all()
       .find(policy => policy.identity.kind === 'github-oidc');
@@ -1038,22 +1038,25 @@ describe('lazy policy index', () => {
       ...base,
       identity: { ...base.identity, runnerEnvironments },
     });
-    const unpinned = withRunners(undefined);
+    const absent = withRunners(undefined);
     const githubHosted = withRunners(['github-hosted']);
     const selfHosted = withRunners(['self-hosted']);
-    const bothOrdered = withRunners(['github-hosted', 'self-hosted']);
-    const bothReversed = withRunners(['self-hosted', 'github-hosted']);
+    const both = withRunners(['github-hosted', 'self-hosted']);
 
-    expect(await policyIdentityDigest(unpinned)).toBe(await policyIdentityDigest(githubHosted));
-    expect(await mintPolicyIdentityDigest(unpinned)).not.toBe(
-      await mintPolicyIdentityDigest(githubHosted)
+    const stable = await Promise.all(
+      [absent, githubHosted, selfHosted, both].map(policyIdentityDigest)
     );
-    expect(await mintPolicyIdentityDigest(githubHosted)).not.toBe(
-      await mintPolicyIdentityDigest(selfHosted)
+    expect(new Set(stable)).toEqual(new Set([stable[0]]));
+
+    const minted = await Promise.all(
+      [absent, githubHosted, selfHosted, both].map(mintPolicyIdentityDigest)
     );
-    expect(await mintPolicyIdentityDigest(bothOrdered)).toBe(
-      await mintPolicyIdentityDigest(bothReversed)
-    );
+    expect(new Set(minted).size).toBe(4);
+
+    const reversedInput: Array<'github-hosted' | 'self-hosted'> = ['self-hosted', 'github-hosted'];
+    const reversedPolicy = withRunners(reversedInput);
+    expect(await mintPolicyIdentityDigest(reversedPolicy)).toBe(minted[3]);
+    expect(reversedInput).toEqual(['self-hosted', 'github-hosted']);
   });
 
   it('matches the eager index for every workload, environment and issuer', async () => {

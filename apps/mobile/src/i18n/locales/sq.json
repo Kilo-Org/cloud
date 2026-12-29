@@ -3803,7 +3803,8 @@
       "ssoAndDomain": "SSO dhe domeni",
       "dataCollection": "Mbledhja e të dhënave",
       "auditLogs": "Regjistrat e auditimit",
-      "requestLogs": "Regjistrat e kërkesave"
+      "requestLogs": "Regjistrat e kërkesave",
+      "serviceAccounts": "Llogaritë e shërbimit"
     },
     "requestLogs": {
       "older": "Ora e mëparshme",
@@ -3915,6 +3916,10 @@
       "permissionDenied": "Vetëm pronari, administratori ose menaxheri i faturimit i një organizate mund të menaxhojë ekipet fëmijë.",
       "roleInChildTeam": "{{role}} në ekipin fëmijë",
       "title": "Ekipet fëmijë"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Hap çelësat API të llogarisë së shërbimit dhe politikat e besimit OIDC brenda sesionit të shfletuesit të Kilo App.",
+      "memberDescription": "Vetëm pronarët dhe administratorët e organizatës mund të menaxhojnë llogaritë e shërbimit."
     }
   },
   "authErrors": {

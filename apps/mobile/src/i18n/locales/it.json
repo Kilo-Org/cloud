@@ -3876,7 +3876,8 @@
       "ssoAndDomain": "SSO e dominio",
       "dataCollection": "Raccolta dati",
       "auditLogs": "Registri di controllo",
-      "requestLogs": "Registri delle richieste"
+      "requestLogs": "Registri delle richieste",
+      "serviceAccounts": "Account di servizio"
     },
     "requestLogs": {
       "older": "Ora precedente",
@@ -3978,6 +3979,10 @@
       "permissionDenied": "Solo un proprietario, un amministratore o un responsabile della fatturazione dell'organizzazione può gestire i team figli.",
       "roleInChildTeam": "{{role}} nel team figlio",
       "title": "Team figli"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Apri le chiavi API degli account di servizio e i criteri di attendibilità OIDC all'interno della sessione del browser dell'app Kilo.",
+      "memberDescription": "Solo i proprietari e gli amministratori dell'organizzazione possono gestire gli account di servizio."
     }
   },
   "feedback": {

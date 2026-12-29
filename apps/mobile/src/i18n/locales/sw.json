@@ -3803,7 +3803,8 @@
       "ssoAndDomain": "SSO na kikoa",
       "dataCollection": "Ukusanyaji wa data",
       "auditLogs": "Kumbukumbu za ukaguzi",
-      "requestLogs": "Kumbukumbu za maombi"
+      "requestLogs": "Kumbukumbu za maombi",
+      "serviceAccounts": "Akaunti za huduma"
     },
     "requestLogs": {
       "older": "Saa iliyotangulia",
@@ -3915,6 +3916,10 @@
       "permissionDenied": "Ni mmiliki, msimamizi, au msimamizi wa bili wa shirika pekee anayeweza kusimamia timu ndogo.",
       "roleInChildTeam": "{{role}} katika timu ndogo",
       "title": "Timu ndogo"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Fungua funguo za API za akaunti za huduma na sera za uaminifu za OIDC ndani ya kikao cha kivinjari cha Kilo App.",
+      "memberDescription": "Ni wamiliki na wasimamizi wa shirika pekee wanaoweza kusimamia akaunti za huduma."
     }
   },
   "authErrors": {

@@ -3803,7 +3803,8 @@
       "ssoAndDomain": "SSO fi doomeenii",
       "dataCollection": "Funaansa daataa",
       "auditLogs": "Galmeewwan odiitii",
-      "requestLogs": "Galmeewwan gaaffii"
+      "requestLogs": "Galmeewwan gaaffii",
+      "serviceAccounts": "Herrega tajaajilaa"
     },
     "requestLogs": {
       "older": "Sa'aatii darbe",
@@ -3915,6 +3916,10 @@
       "permissionDenied": "Gareewwan ijoollee kan bulchuu danda'an abbaa dhaabbataa, bulchaa ykn bulchaa kaffaltii qofa.",
       "roleInChildTeam": "{{role}} garee ijoollee keessatti",
       "title": "Gareewwan ijoollee"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Furtuuwwan API herrega tajaajilaa fi imaammata amanamummaa OIDC seeshinii browserii Kilo App keessatti bani.",
+      "memberDescription": "Abbootii dhaabbataa fi bulchoota qofa herrega tajaajilaa bulchuu danda'u."
     }
   },
   "authErrors": {

@@ -4079,7 +4079,8 @@
       "ssoAndDomain": "SSO a pharth",
       "dataCollection": "Casglu data",
       "auditLogs": "Logiau archwilio",
-      "requestLogs": "Logiau ceisiadau"
+      "requestLogs": "Logiau ceisiadau",
+      "serviceAccounts": "Cyfrifon gwasanaeth"
     },
     "requestLogs": {
       "older": "Awr gynharach",
@@ -4199,6 +4200,10 @@
       "permissionDenied": "Dim ond perchennog, gweinyddwr neu reolwr bilio sefydliad all reoli timau plant.",
       "roleInChildTeam": "{{role}} mewn tîm plant",
       "title": "Timau plant"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Agor allweddi API cyfrifon gwasanaeth a pholisïau ymddiriedaeth OIDC o fewn sesiwn porwr Kilo App.",
+      "memberDescription": "Dim ond perchenogion a gweinyddwyr sefydliad all reoli cyfrifon gwasanaeth."
     }
   },
   "authErrors": {

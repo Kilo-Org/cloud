@@ -3941,7 +3941,8 @@
       "ssoAndDomain": "SSO ir domenas",
       "dataCollection": "Duomenų rinkimas",
       "auditLogs": "Audito žurnalai",
-      "requestLogs": "Užklausų žurnalai"
+      "requestLogs": "Užklausų žurnalai",
+      "serviceAccounts": "Paslaugų paskyros"
     },
     "requestLogs": {
       "older": "Ankstesnė valanda",
@@ -4057,6 +4058,10 @@
       "permissionDenied": "Dukterines komandas gali valdyti tik organizacijos savininkas, administratorius arba atsiskaitymų administratorius.",
       "roleInChildTeam": "{{role}} dukterinėje komandoje",
       "title": "Dukterinės komandos"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Atidarykite paslaugos paskyros API raktus ir OIDC pasitikėjimo politikas Kilo App naršyklės sesijoje.",
+      "memberDescription": "Tik organizacijos savininkai ir administratoriai gali valdyti paslaugų paskyras."
     }
   },
   "authErrors": {

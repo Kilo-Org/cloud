@@ -48,6 +48,15 @@ describe('designGateFixtureRoute', () => {
     );
   });
 
+  it.each(['admin', 'member'])(
+    'routes the organization service accounts fixture state %s',
+    state => {
+      expect(designGateFixtureRoute(`/dev/org-service-accounts-fixture/${state}`)).toBe(
+        `/(auth)/org-service-accounts-fixture?state=${state}`
+      );
+    }
+  );
+
   it('leaves other links for the remaining redirect handlers', () => {
     expect(designGateFixtureRoute('/dev/another-fixture/state')).toBeNull();
   });

@@ -3941,7 +3941,8 @@
       "ssoAndDomain": "SSO a doména",
       "dataCollection": "Zber údajov",
       "auditLogs": "Protokoly auditu",
-      "requestLogs": "Protokoly požiadaviek"
+      "requestLogs": "Protokoly požiadaviek",
+      "serviceAccounts": "Servisné účty"
     },
     "requestLogs": {
       "older": "Staršia hodina",
@@ -4057,6 +4058,10 @@
       "permissionDenied": "Podriadené tímy môže spravovať iba vlastník, správca alebo správca fakturácie organizácie.",
       "roleInChildTeam": "{{role}} v podriadenom tíme",
       "title": "Podriadené tímy"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Otvorte kľúče API servisného účtu a pravidlá dôvery OIDC v relácii prehliadača Kilo App.",
+      "memberDescription": "Servisné účty môžu spravovať iba vlastníci a správcovia organizácie."
     }
   },
   "authErrors": {

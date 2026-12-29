@@ -3803,7 +3803,8 @@
       "ssoAndDomain": "SSO och domän",
       "dataCollection": "Datainsamling",
       "auditLogs": "Granskningsloggar",
-      "requestLogs": "Förfrågningsloggar"
+      "requestLogs": "Förfrågningsloggar",
+      "serviceAccounts": "Tjänstekonton"
     },
     "requestLogs": {
       "older": "Tidigare timme",
@@ -3915,6 +3916,10 @@
       "permissionDenied": "Endast en ägare, administratör eller faktureringsansvarig i en organisation kan hantera barnteam.",
       "roleInChildTeam": "{{role}} i barnteam",
       "title": "Barnteam"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Öppna API-nycklar för tjänstekonton och OIDC-förtroendepolicyer i Kilo Apps webbläsarsession.",
+      "memberDescription": "Endast organisationens ägare och administratörer kan hantera tjänstekonton."
     }
   },
   "authErrors": {

@@ -3803,7 +3803,8 @@
       "ssoAndDomain": "SSO és domain",
       "dataCollection": "Adatgyűjtés",
       "auditLogs": "Auditnaplók",
-      "requestLogs": "Kérésnaplók"
+      "requestLogs": "Kérésnaplók",
+      "serviceAccounts": "Szolgáltatásfiókok"
     },
     "requestLogs": {
       "older": "Korábbi óra",
@@ -3915,6 +3916,10 @@
       "permissionDenied": "Az alcsapatokat csak a szervezet tulajdonosa, adminisztrátora vagy számlázási felelőse kezelheti.",
       "roleInChildTeam": "{{role}} alcsapatban",
       "title": "Alcsapatok"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Nyissa meg a szolgáltatásfiók API-kulcsait és OIDC bizalmi házirendjeit a Kilo App böngészőmunkamenetén belül.",
+      "memberDescription": "Csak a szervezet tulajdonosai és adminisztrátorai kezelhetik a szolgáltatásfiókokat."
     }
   },
   "authErrors": {

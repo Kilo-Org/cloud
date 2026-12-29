@@ -3916,6 +3916,10 @@
       "inviteExpired": "This invitation has expired.",
       "inviteAccepted": "This invitation has already been accepted."
     },
+    "serviceAccounts": {
+      "adminDescription": "Open service account API keys and OIDC trust policies inside the Kilo App browser session.",
+      "memberDescription": "Only organization owners and admins can manage service accounts."
+    },
     "settingsOnWeb": {
       "title": "Organization settings on the web",
       "usageDetails": "Usage details",
@@ -3924,6 +3928,7 @@
       "byok": "Bring your own key",
       "ssoAndDomain": "SSO and domain",
       "dataCollection": "Data collection",
+      "serviceAccounts": "Service accounts",
       "auditLogs": "Audit logs",
       "requestLogs": "Request logs"
     },

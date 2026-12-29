@@ -3803,7 +3803,8 @@
       "ssoAndDomain": "SSO සහ වසම",
       "dataCollection": "දත්ත එකතු කිරීම",
       "auditLogs": "විගණන ලොග",
-      "requestLogs": "ඉල්ලීම් ලොග"
+      "requestLogs": "ඉල්ලීම් ලොග",
+      "serviceAccounts": "සේවා ගිණුම්"
     },
     "requestLogs": {
       "older": "පෙර පැය",
@@ -3915,6 +3916,10 @@
       "permissionDenied": "අනු කණ්ඩායම් කළමනාකරණය කළ හැක්කේ සංවිධානයේ හිමිකරුට, පරිපාලකට හෝ බිල්පත් කළමනාකරුට පමණි.",
       "roleInChildTeam": "අනු කණ්ඩායමේ {{role}}",
       "title": "අනු කණ්ඩායම්"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Kilo App බ්‍රවුසර සැසිය තුළ සේවා ගිණුම් API යතුරු සහ OIDC විශ්වාස ප්‍රතිපත්ති විවෘත කරන්න.",
+      "memberDescription": "සේවා ගිණුම් කළමනාකරණය කළ හැක්කේ සංවිධාන හිමිකරුවන්ට සහ පරිපාලකයන්ට පමණි."
     }
   },
   "authErrors": {

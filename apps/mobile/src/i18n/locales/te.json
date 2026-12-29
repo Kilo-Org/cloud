@@ -3805,7 +3805,8 @@
       "ssoAndDomain": "SSO మరియు డొమైన్",
       "dataCollection": "డేటా సేకరణ",
       "auditLogs": "ఆడిట్ లాగ్‌లు",
-      "requestLogs": "రిక్వెస్ట్ లాగ్‌లు"
+      "requestLogs": "రిక్వెస్ట్ లాగ్‌లు",
+      "serviceAccounts": "సేవా ఖాతాలు"
     },
     "requestLogs": {
       "older": "మునుపటి గంట",
@@ -3917,6 +3918,10 @@
       "permissionDenied": "సంస్థ యజమాని, నిర్వాహకుడు లేదా బిల్లింగ్ మేనేజర్ మాత్రమే చైల్డ్ టీమ్‌లను నిర్వహించగలరు.",
       "roleInChildTeam": "చైల్డ్ టీమ్‌లో {{role}}",
       "title": "చైల్డ్ టీమ్‌లు"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Kilo App బ్రౌజర్ సెషన్‌లో సేవా ఖాతా API కీలు మరియు OIDC ట్రస్ట్ విధానాలను తెరవండి.",
+      "memberDescription": "సంస్థ యజమానులు మరియు నిర్వాహకులు మాత్రమే సేవా ఖాతాలను నిర్వహించగలరు."
     }
   },
   "authErrors": {

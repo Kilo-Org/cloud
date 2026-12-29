@@ -3803,7 +3803,8 @@
       "ssoAndDomain": "SSO en domein",
       "dataCollection": "Data-insameling",
       "auditLogs": "Ouditlogs",
-      "requestLogs": "Versoeklogs"
+      "requestLogs": "Versoeklogs",
+      "serviceAccounts": "Diensrekeninge"
     },
     "requestLogs": {
       "older": "Vroeër uur",
@@ -3915,6 +3916,10 @@
       "permissionDenied": "Slegs 'n organisasie-eienaar, -administrateur of -faktureringsbestuurder kan kinderspanne bestuur.",
       "roleInChildTeam": "{{role}} in kinderspan",
       "title": "Kinderspanne"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Maak diensrekening se API-sleutels en OIDC-vertrouensbeleide in die Kilo App-blaaiersessie oop.",
+      "memberDescription": "Slegs organisasie-eienaars en -administrateurs kan diensrekeninge bestuur."
     }
   },
   "authErrors": {

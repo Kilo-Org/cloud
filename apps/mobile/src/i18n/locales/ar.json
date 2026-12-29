@@ -4083,7 +4083,8 @@
       "ssoAndDomain": "SSO والنطاق",
       "dataCollection": "جمع البيانات",
       "auditLogs": "سجلات التدقيق",
-      "requestLogs": "سجلات الطلبات"
+      "requestLogs": "سجلات الطلبات",
+      "serviceAccounts": "حسابات الخدمة"
     },
     "requestLogs": {
       "older": "الساعة الأقدم",
@@ -4191,6 +4192,10 @@
       "permissionDenied": "يمكن فقط لمالك المؤسسة أو مشرفها أو مدير الفوترة فيها إدارة الفرق التابعة.",
       "roleInChildTeam": "{{role}} في الفريق التابع",
       "title": "الفرق التابعة"
+    },
+    "serviceAccounts": {
+      "adminDescription": "افتح مفاتيح API لحسابات الخدمة وسياسات الثقة في OIDC داخل جلسة متصفح تطبيق Kilo.",
+      "memberDescription": "يمكن فقط لمالكي المؤسسة ومشرفيها إدارة حسابات الخدمة."
     }
   },
   "feedback": {

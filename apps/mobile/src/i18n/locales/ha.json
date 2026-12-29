@@ -3803,7 +3803,8 @@
       "ssoAndDomain": "SSO da yanki",
       "dataCollection": "Tattara bayanai",
       "auditLogs": "Rajistun bincike",
-      "requestLogs": "Rajistun buƙatu"
+      "requestLogs": "Rajistun buƙatu",
+      "serviceAccounts": "Asusun sabis"
     },
     "requestLogs": {
       "older": "Awa ta baya",
@@ -3915,6 +3916,10 @@
       "permissionDenied": "Mai ƙungiya, mai gudanarwa ko manajan biyan kuɗi ne kaɗai zai iya sarrafa tawagogin yara.",
       "roleInChildTeam": "{{role}} a cikin tawagar yara",
       "title": "Tawagogin yara"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Buɗe maɓallan API na asusun sabis da manufofin amincewa na OIDC a cikin zaman burauzar Kilo App.",
+      "memberDescription": "Masu ƙungiya da masu gudanarwa na ƙungiya ne kaɗai za su iya sarrafa asusun sabis."
     }
   },
   "authErrors": {

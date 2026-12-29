@@ -3747,7 +3747,8 @@
       "ssoAndDomain": "SSO dan domain",
       "dataCollection": "Pengumpulan data",
       "auditLogs": "Log audit",
-      "requestLogs": "Log permintaan"
+      "requestLogs": "Log permintaan",
+      "serviceAccounts": "Akun layanan"
     },
     "requestLogs": {
       "older": "Jam sebelumnya",
@@ -3846,6 +3847,10 @@
       "permissionDenied": "Hanya pemilik, admin, atau manajer penagihan organisasi yang dapat mengelola tim anak.",
       "roleInChildTeam": "{{role}} di tim anak",
       "title": "Tim anak"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Buka kunci API akun layanan dan kebijakan kepercayaan OIDC di dalam sesi browser Kilo App.",
+      "memberDescription": "Hanya pemilik dan admin organisasi yang dapat mengelola akun layanan."
     }
   },
   "feedback": {

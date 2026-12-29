@@ -35,11 +35,12 @@ import { WEB_BASE_URL } from '@/lib/config';
  * each web page applies to itself, so a member never sees a row that would
  * bounce them off the page it opened:
  *
- * - `sso-and-domain` and `data-collection` are dashboard cards on the full web,
- *   but the app shell owns both, so those two rows hand off to shell pages
- *   instead of the full-web dashboard. The first renders on an enterprise
- *   dashboard and the second on a teams one, the card a teams plan shows where
- *   an enterprise plan shows providers and models;
+ * - `sso-and-domain`, `data-collection` and service accounts are dashboard
+ *   areas on the full web, but the app shell owns them, so those rows hand off
+ *   to shell pages instead of the full-web dashboard. The first renders on an
+ *   enterprise dashboard and the second on a teams one, the card a teams plan
+ *   shows where an enterprise plan shows providers and models; service accounts
+ *   stays owner/admin-only;
  * - Email preferences is a card with no shell page, so it has no row: the
  *   dashboard is a billing surface.
  *
@@ -65,9 +66,10 @@ import { WEB_BASE_URL } from '@/lib/config';
  * screen from the members card, so the hub names none of them and links nowhere
  * for them.
  */
-type OrgSettingsArea = 'ssoAndDomain' | 'dataCollection';
+type OrgSettingsArea = 'ssoAndDomain' | 'dataCollection' | 'serviceAccounts';
 
 export type OrgSettingsGate = Readonly<{
+  role: OrganizationRole | undefined;
   plan: 'teams' | 'enterprise';
 }>;
 
@@ -130,11 +132,14 @@ type OrgSettingsRowSpec = Readonly<{
       }
     | {
         /**
-         * The shell page that owns this card. The full web shows these two only
-         * inside the app shell, so the row hands off to that page instead of a
-         * full-web path.
+         * The shell page that owns this card. The full web shows these cards
+         * only inside the app shell, so the row hands off to that page instead
+         * of a full-web path.
          */
-        readonly shellPage: 'organization-sso' | 'organization-data-collection';
+        readonly shellPage:
+          | 'organization-sso'
+          | 'organization-data-collection'
+          | 'organization-service-accounts';
       }
   );
 
@@ -158,11 +163,20 @@ const ROW_SPECS: readonly OrgSettingsRowSpec[] = [
     shellPage: 'organization-data-collection',
     visible: gate => gate.plan === 'teams',
   },
+  // Service accounts: owners and admins manage API keys and OIDC trust
+  // policies on a shell page, so the row follows the organization manage gate.
+  {
+    area: 'serviceAccounts',
+    icon: KeyRound,
+    shellPage: 'organization-service-accounts',
+    visible: gate => canManageOrganization(gate.role),
+  },
 ];
 
 const TITLE_KEYS = {
   ssoAndDomain: 'organization.settingsOnWeb.ssoAndDomain',
   dataCollection: 'organization.settingsOnWeb.dataCollection',
+  serviceAccounts: 'organization.settingsOnWeb.serviceAccounts',
 } satisfies Record<OrgSettingsArea, string>;
 
 /**

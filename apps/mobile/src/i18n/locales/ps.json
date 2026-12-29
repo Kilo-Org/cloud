@@ -3803,7 +3803,8 @@
       "ssoAndDomain": "SSO او ډومېن",
       "dataCollection": "د معلوماتو راټولول",
       "auditLogs": "د پلټنې لاګونه",
-      "requestLogs": "د غوښتنو لاګونه"
+      "requestLogs": "د غوښتنو لاګونه",
+      "serviceAccounts": "د خدماتو حسابونه"
     },
     "requestLogs": {
       "older": "پخوانی ساعت",
@@ -3915,6 +3916,10 @@
       "permissionDenied": "یوازې د سازمان مالک، مدیر یا د بلونو مدیر کولی شي فرعي ډلې مدیریت کړي.",
       "roleInChildTeam": "{{role}} په فرعي ډله کې",
       "title": "فرعي ډلې"
+    },
+    "serviceAccounts": {
+      "adminDescription": "د خدماتو حساب API کیلي او د OIDC باور پالیسۍ د Kilo App د براوزر په ناسته کې خلاصې کړئ.",
+      "memberDescription": "یوازې د سازمان مالکین او مدیران کولی شي د خدماتو حسابونه مدیریت کړي."
     }
   },
   "authErrors": {

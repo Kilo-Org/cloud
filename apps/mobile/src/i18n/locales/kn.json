@@ -3803,7 +3803,8 @@
       "ssoAndDomain": "SSO ಮತ್ತು ಡೊಮೇನ್",
       "dataCollection": "ಡೇಟಾ ಸಂಗ್ರಹಣೆ",
       "auditLogs": "ಆಡಿಟ್ ಲಾಗ್‌ಗಳು",
-      "requestLogs": "ವಿನಂತಿ ಲಾಗ್‌ಗಳು"
+      "requestLogs": "ವಿನಂತಿ ಲಾಗ್‌ಗಳು",
+      "serviceAccounts": "ಸೇವಾ ಖಾತೆಗಳು"
     },
     "requestLogs": {
       "older": "ಹಿಂದಿನ ಗಂಟೆ",
@@ -3915,6 +3916,10 @@
       "permissionDenied": "ಸಂಸ್ಥೆಯ ಮಾಲೀಕರು, ನಿರ್ವಾಹಕರು ಅಥವಾ ಬಿಲ್ಲಿಂಗ್ ವ್ಯವಸ್ಥಾಪಕರು ಮಾತ್ರ ಚೈಲ್ಡ್ ತಂಡಗಳನ್ನು ನಿರ್ವಹಿಸಬಹುದು.",
       "roleInChildTeam": "ಚೈಲ್ಡ್ ತಂಡದಲ್ಲಿ {{role}}",
       "title": "ಚೈಲ್ಡ್ ತಂಡಗಳು"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Kilo App ಬ್ರೌಸರ್ ಸೆಷನ್‌ನಲ್ಲಿ ಸೇವಾ ಖಾತೆ API ಕೀಗಳು ಮತ್ತು OIDC ಟ್ರಸ್ಟ್ ನೀತಿಗಳನ್ನು ತೆರೆಯಿರಿ.",
+      "memberDescription": "ಸಂಸ್ಥೆಯ ಮಾಲೀಕರು ಮತ್ತು ನಿರ್ವಾಹಕರು ಮಾತ್ರ ಸೇವಾ ಖಾತೆಗಳನ್ನು ನಿರ್ವಹಿಸಬಹುದು."
     }
   },
   "authErrors": {

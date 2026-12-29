@@ -35,6 +35,7 @@ vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'https://app.kilo.ai' }));
 
 function gate(overrides: Partial<OrgSettingsGate> = {}): OrgSettingsGate {
   return {
+    role: 'owner',
     plan: 'enterprise',
     ...overrides,
   };
@@ -57,14 +58,34 @@ function inAppAreas(overrides: Partial<OrgInAppSettingsGate> = {}) {
 }
 
 describe('visibleOrgSettingsRows', () => {
-  it('lists the shell card an enterprise organization shows', () => {
-    expect(areas()).toEqual(['ssoAndDomain']);
+  it('lists the shell cards an enterprise owner sees', () => {
+    expect(areas()).toEqual(['ssoAndDomain', 'serviceAccounts']);
   });
 
   it('shows the teams data collection card where enterprise shows providers and models', () => {
     // Data collection is the teams dashboard card the shell hosts, so it
     // replaces the enterprise card rather than joining it.
-    expect(areas({ plan: 'teams' })).toEqual(['dataCollection']);
+    expect(areas({ plan: 'teams' })).toEqual(['dataCollection', 'serviceAccounts']);
+  });
+
+  it('shows service accounts only to owners and admins', () => {
+    for (const role of ['owner', 'admin'] as const) {
+      for (const plan of ['teams', 'enterprise'] as const) {
+        expect(areas({ role, plan })).toContain('serviceAccounts');
+      }
+    }
+    for (const role of ['billing_manager', 'member', undefined] as const) {
+      expect(areas({ role })).not.toContain('serviceAccounts');
+      expect(areas({ role, plan: 'teams' })).not.toContain('serviceAccounts');
+    }
+    const row = visibleOrgSettingsRows(gate({ role: 'admin', plan: 'teams' }), 'org_1').find(
+      entry => entry.area === 'serviceAccounts'
+    );
+    expect(row?.target).toEqual({
+      kind: 'app-shell',
+      target: { page: 'organization-service-accounts', organizationId: 'org_1' },
+    });
+    expect(row?.title).toBe(i18n.t('organization.settingsOnWeb.serviceAccounts'));
   });
 
   it('hands every remaining row off to the shell page that owns it', () => {

@@ -3807,7 +3807,8 @@
       "ssoAndDomain": "SSO und Domain",
       "dataCollection": "Datenerfassung",
       "auditLogs": "Audit-Logs",
-      "requestLogs": "Anfrage-Logs"
+      "requestLogs": "Anfrage-Logs",
+      "serviceAccounts": "Dienstkonten"
     },
     "requestLogs": {
       "older": "Frühere Stunde",
@@ -3907,6 +3908,10 @@
       "permissionDenied": "Nur Inhaber, Admins oder Abrechnungsmanager einer Organisation können Unterteams verwalten.",
       "roleInChildTeam": "{{role}} im Unterteam",
       "title": "Unterteams"
+    },
+    "serviceAccounts": {
+      "adminDescription": "API-Schlüssel für Dienstkonten und OIDC-Vertrauensrichtlinien innerhalb der Browser-Sitzung der Kilo-App öffnen.",
+      "memberDescription": "Nur Inhaber und Admins einer Organisation können Dienstkonten verwalten."
     }
   },
   "feedback": {

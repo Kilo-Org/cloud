@@ -3803,7 +3803,8 @@
       "ssoAndDomain": "SSO iyo domain",
       "dataCollection": "Ururinta xogta",
       "auditLogs": "Diiwaannada hubinta",
-      "requestLogs": "Diiwaannada codsiyada"
+      "requestLogs": "Diiwaannada codsiyada",
+      "serviceAccounts": "Akoonnada adeegga"
     },
     "requestLogs": {
       "older": "Saacaddii hore",
@@ -3915,6 +3916,10 @@
       "permissionDenied": "Kaliya milkiilaha ururka, maamulaha ama maareeyaha biilasha ayaa maareyn kara kooxaha hoose.",
       "roleInChildTeam": "{{role}} gudaha kooxda hoose",
       "title": "Kooxaha hoose"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Fur furayaasha API ee akoonnada adeegga iyo siyaasadaha kalsoonida OIDC gudaha fadhiga biraawsarka ee Kilo App.",
+      "memberDescription": "Kaliya milkiilayaasha ururka iyo maamulayaasha ayaa maarayn kara akoonnada adeegga."
     }
   },
   "authErrors": {

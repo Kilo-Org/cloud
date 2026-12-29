@@ -3807,7 +3807,8 @@
       "ssoAndDomain": "SSO और डोमेन",
       "dataCollection": "डेटा कलेक्शन",
       "auditLogs": "ऑडिट लॉग",
-      "requestLogs": "रिक्वेस्ट लॉग"
+      "requestLogs": "रिक्वेस्ट लॉग",
+      "serviceAccounts": "सेवा खाते"
     },
     "requestLogs": {
       "older": "पिछला घंटा",
@@ -3907,6 +3908,10 @@
       "permissionDenied": "सिर्फ़ संगठन का मालिक, एडमिन या बिलिंग प्रबंधक ही चाइल्ड टीमों को प्रबंधित कर सकता है।",
       "roleInChildTeam": "चाइल्ड टीम में {{role}}",
       "title": "चाइल्ड टीमें"
+    },
+    "serviceAccounts": {
+      "adminDescription": "सेवा खाता API कुंजियाँ और OIDC ट्रस्ट नीतियाँ Kilo App ब्राउज़र सत्र के भीतर खोलें।",
+      "memberDescription": "सिर्फ़ संगठन के मालिक और एडमिन ही सेवा खातों को प्रबंधित कर सकते हैं।"
     }
   },
   "feedback": {

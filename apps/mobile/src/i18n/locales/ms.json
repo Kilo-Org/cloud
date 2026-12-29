@@ -3741,7 +3741,8 @@
       "ssoAndDomain": "SSO dan domain",
       "dataCollection": "Pengumpulan data",
       "auditLogs": "Log audit",
-      "requestLogs": "Log permintaan"
+      "requestLogs": "Log permintaan",
+      "serviceAccounts": "Akaun perkhidmatan"
     },
     "requestLogs": {
       "older": "Jam sebelumnya",
@@ -3852,6 +3853,10 @@
       "permissionDenied": "Hanya pemilik, pentadbir atau pengurus pengebilan organisasi boleh mengurus pasukan anak.",
       "roleInChildTeam": "{{role}} dalam pasukan anak",
       "title": "Pasukan anak"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Buka kunci API akaun perkhidmatan dan dasar kepercayaan OIDC dalam sesi pelayar Kilo App.",
+      "memberDescription": "Hanya pemilik dan pentadbir organisasi boleh mengurus akaun perkhidmatan."
     }
   },
   "authErrors": {

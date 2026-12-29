@@ -3803,7 +3803,8 @@
       "ssoAndDomain": "SSO आणि डोमेन",
       "dataCollection": "डेटा संकलन",
       "auditLogs": "ऑडिट लॉग",
-      "requestLogs": "विनंती लॉग"
+      "requestLogs": "विनंती लॉग",
+      "serviceAccounts": "सेवा खाती"
     },
     "requestLogs": {
       "older": "मागील तास",
@@ -3915,6 +3916,10 @@
       "permissionDenied": "संस्थेचा मालक, प्रशासक किंवा बिलिंग व्यवस्थापकच चाइल्ड टीम्स व्यवस्थापित करू शकतो.",
       "roleInChildTeam": "चाइल्ड टीममधील {{role}}",
       "title": "चाइल्ड टीम्स"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Kilo App ब्राउझर सत्रामध्ये सेवा खात्याच्या API की आणि OIDC विश्वास धोरणे उघडा.",
+      "memberDescription": "फक्त संस्थेचे मालक आणि प्रशासकच सेवा खाती व्यवस्थापित करू शकतात."
     }
   },
   "authErrors": {

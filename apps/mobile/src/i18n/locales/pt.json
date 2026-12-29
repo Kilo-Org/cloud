@@ -3941,7 +3941,8 @@
       "ssoAndDomain": "SSO e domínio",
       "dataCollection": "Recolha de dados",
       "auditLogs": "Registos de auditoria",
-      "requestLogs": "Registos de pedidos"
+      "requestLogs": "Registos de pedidos",
+      "serviceAccounts": "Contas de serviço"
     },
     "requestLogs": {
       "older": "Hora anterior",
@@ -4057,6 +4058,10 @@
       "permissionDenied": "Só um proprietário, administrador ou gestor de faturação de uma organização pode gerir equipas subordinadas.",
       "roleInChildTeam": "{{role}} na equipa subordinada",
       "title": "Equipas subordinadas"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Abrir as chaves de API e as políticas de confiança OIDC das contas de serviço na sessão do navegador do Kilo App.",
+      "memberDescription": "Só os proprietários e administradores da organização podem gerir contas de serviço."
     }
   },
   "authErrors": {

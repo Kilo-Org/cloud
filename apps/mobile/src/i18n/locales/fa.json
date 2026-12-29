@@ -3803,7 +3803,8 @@
       "ssoAndDomain": "SSO و دامنه",
       "dataCollection": "جمع‌آوری داده",
       "auditLogs": "گزارش‌های حسابرسی",
-      "requestLogs": "گزارش‌های درخواست"
+      "requestLogs": "گزارش‌های درخواست",
+      "serviceAccounts": "حساب‌های سرویس"
     },
     "requestLogs": {
       "older": "ساعت قبل",
@@ -3915,6 +3916,10 @@
       "permissionDenied": "فقط مالک سازمان، مدیر یا مدیر صورتحساب می‌تواند تیم‌های فرزند را مدیریت کند.",
       "roleInChildTeam": "{{role}} در تیم فرزند",
       "title": "تیم‌های فرزند"
+    },
+    "serviceAccounts": {
+      "adminDescription": "کلیدهای API حساب‌های سرویس و سیاست‌های اعتماد OIDC را درون نشست مرورگر اپلیکیشن Kilo باز کنید.",
+      "memberDescription": "فقط مالکان و مدیران سازمان می‌توانند حساب‌های سرویس را مدیریت کنند."
     }
   },
   "authErrors": {

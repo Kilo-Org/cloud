@@ -3741,7 +3741,8 @@
       "ssoAndDomain": "SSO และโดเมน",
       "dataCollection": "การเก็บรวบรวมข้อมูล",
       "auditLogs": "บันทึกการตรวจสอบ",
-      "requestLogs": "บันทึกคำขอ"
+      "requestLogs": "บันทึกคำขอ",
+      "serviceAccounts": "บัญชีบริการ"
     },
     "requestLogs": {
       "older": "ชั่วโมงก่อนหน้า",
@@ -3852,6 +3853,10 @@
       "permissionDenied": "เฉพาะเจ้าขององค์กร ผู้ดูแลระบบ หรือผู้ดูแลการเรียกเก็บเงินเท่านั้นที่จัดการทีมย่อยได้",
       "roleInChildTeam": "{{role}} ในทีมย่อย",
       "title": "ทีมย่อย"
+    },
+    "serviceAccounts": {
+      "adminDescription": "เปิดคีย์ API ของบัญชีบริการและนโยบายความเชื่อถือ OIDC ภายในเซสชันเบราว์เซอร์ของแอป Kilo",
+      "memberDescription": "เฉพาะเจ้าของและผู้ดูแลระบบขององค์กรเท่านั้นที่จัดการบัญชีบริการได้"
     }
   },
   "authErrors": {

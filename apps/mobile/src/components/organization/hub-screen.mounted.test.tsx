@@ -1384,6 +1384,39 @@ describe('Organization hub settings rows on the app shell', () => {
     expect(openExternalUrlMock).not.toHaveBeenCalled();
     unmount();
   });
+
+  it.each(['owner', 'admin'] as const)(
+    'hands service accounts off to its shell page for %s',
+    async role => {
+      const title = i18n.t('organization.settingsOnWeb.serviceAccounts');
+      boundary.role = role;
+      openAppShellHandoffMock.mockClear();
+      const { renderer, unmount } = await renderHub();
+
+      act(() => {
+        (rowTitled(renderer, title).props.onPress as () => void)();
+      });
+
+      expect(openAppShellHandoffMock).toHaveBeenCalledWith(
+        { page: 'organization-service-accounts', organizationId: 'org-1' },
+        { label: title }
+      );
+      expect(openExternalUrlMock).not.toHaveBeenCalled();
+      unmount();
+    }
+  );
+
+  it('hides the service accounts row from members', async () => {
+    boundary.role = 'member';
+    boundary.plan = 'enterprise';
+    const { renderer, unmount } = await renderHub();
+
+    const titles = renderer.root
+      .findAllByType('ConfigureRow')
+      .map(node => String(node.props.title));
+    expect(titles).not.toContain(i18n.t('organization.settingsOnWeb.serviceAccounts'));
+    unmount();
+  });
 });
 
 describe('Organization hub Kilo Pass icon tile', () => {

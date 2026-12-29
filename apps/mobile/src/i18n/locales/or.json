@@ -3803,7 +3803,8 @@
       "ssoAndDomain": "SSO ଏବଂ ଡୋମେନ୍",
       "dataCollection": "ଡାଟା ସଂଗ୍ରହ",
       "auditLogs": "ଅଡିଟ୍ ଲଗ୍",
-      "requestLogs": "ଅନୁରୋଧ ଲଗ୍"
+      "requestLogs": "ଅନୁରୋଧ ଲଗ୍",
+      "serviceAccounts": "ସେବା ଖାତା"
     },
     "requestLogs": {
       "older": "ପୂର୍ବ ଘଣ୍ଟା",
@@ -3915,6 +3916,10 @@
       "permissionDenied": "କେବଳ ଏକ ସଂଗଠନର ମାଲିକ, ପ୍ରଶାସକ କିମ୍ବା ବିଲିଂ ପରିଚାଳକ ଚାଇଲ୍ଡ ଟିମ୍ ପରିଚାଳନା କରିପାରିବେ।",
       "roleInChildTeam": "ଚାଇଲ୍ଡ ଟିମ୍‌ରେ {{role}}",
       "title": "ଚାଇଲ୍ଡ ଟିମ୍"
+    },
+    "serviceAccounts": {
+      "adminDescription": "କିଲୋ ଆପ୍ ବ୍ରାଉଜର୍ ସେସନ୍ ଭିତରେ ସେବା ଖାତା API କୀ ଏବଂ OIDC ବିଶ୍ୱାସ ନୀତି ଖୋଲନ୍ତୁ।",
+      "memberDescription": "କେବଳ ସଂଗଠନ ମାଲିକ ଏବଂ ପ୍ରଶାସକମାନେ ସେବା ଖାତା ପରିଚାଳନା କରିପାରିବେ।"
     }
   },
   "authErrors": {

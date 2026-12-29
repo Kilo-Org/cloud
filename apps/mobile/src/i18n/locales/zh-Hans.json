@@ -3743,7 +3743,8 @@
       "ssoAndDomain": "SSO 和域名",
       "dataCollection": "数据收集",
       "auditLogs": "审计日志",
-      "requestLogs": "请求日志"
+      "requestLogs": "请求日志",
+      "serviceAccounts": "服务账户"
     },
     "requestLogs": {
       "older": "上一小时",
@@ -3842,6 +3843,10 @@
       "permissionDenied": "只有组织所有者、管理员或账单管理员才能管理子团队。",
       "roleInChildTeam": "子团队中的{{role}}",
       "title": "子团队"
+    },
+    "serviceAccounts": {
+      "adminDescription": "在 Kilo App 浏览器会话中打开服务账户 API 密钥和 OIDC 信任策略。",
+      "memberDescription": "只有组织所有者和管理员才能管理服务账户。"
     }
   },
   "feedback": {

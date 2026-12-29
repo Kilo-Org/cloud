@@ -3742,7 +3742,8 @@
       "ssoAndDomain": "SSO 및 도메인",
       "dataCollection": "데이터 수집",
       "auditLogs": "감사 로그",
-      "requestLogs": "요청 로그"
+      "requestLogs": "요청 로그",
+      "serviceAccounts": "서비스 계정"
     },
     "requestLogs": {
       "older": "이전 1시간",
@@ -3841,6 +3842,10 @@
       "permissionDenied": "조직의 소유자, 관리자 또는 결제 관리자만 하위 팀을 관리할 수 있습니다.",
       "roleInChildTeam": "하위 팀의 {{role}}",
       "title": "하위 팀"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Kilo App 브라우저 세션에서 서비스 계정 API 키와 OIDC 신뢰 정책을 엽니다.",
+      "memberDescription": "조직 소유자와 관리자만 서비스 계정을 관리할 수 있습니다."
     }
   },
   "feedback": {

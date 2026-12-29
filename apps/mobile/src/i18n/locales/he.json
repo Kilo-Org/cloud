@@ -3876,7 +3876,8 @@
       "ssoAndDomain": "SSO ודומיין",
       "dataCollection": "איסוף נתונים",
       "auditLogs": "יומני ביקורת",
-      "requestLogs": "יומני בקשות"
+      "requestLogs": "יומני בקשות",
+      "serviceAccounts": "חשבונות שירות"
     },
     "requestLogs": {
       "older": "שעה קודמת",
@@ -3978,6 +3979,10 @@
       "permissionDenied": "רק בעלים, מנהל או מנהל חיובים של ארגון יכולים לנהל צוותי בת.",
       "roleInChildTeam": "{{role}} בצוות בת",
       "title": "צוותי בת"
+    },
+    "serviceAccounts": {
+      "adminDescription": "פתח מפתחות API של חשבונות שירות ומדיניות אמון OIDC בתוך סשן הדפדפן של Kilo App.",
+      "memberDescription": "רק בעלים ומנהלים של ארגון יכולים לנהל חשבונות שירות."
     }
   },
   "feedback": {

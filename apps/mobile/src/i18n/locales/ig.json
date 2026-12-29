@@ -3745,7 +3745,8 @@
       "ssoAndDomain": "SSO na domain",
       "dataCollection": "Nchịkọta data",
       "auditLogs": "Ndekọ nyocha",
-      "requestLogs": "Ndekọ arịrịọ"
+      "requestLogs": "Ndekọ arịrịọ",
+      "serviceAccounts": "Akaụntụ ọrụ"
     },
     "requestLogs": {
       "older": "Awa gara aga",
@@ -3855,6 +3856,10 @@
       "permissionDenied": "Naanị onye nwe òtù, onye nchịkwa ma ọ bụ onye njikwa ịgba ụgwọ nwere ike ijikwa òtù ụmụ.",
       "roleInChildTeam": "{{role}} n'òtù ụmụ",
       "title": "Òtù ụmụ"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Mepee igodo API nke akaụntụ ọrụ na amụma ntụkwasị obi OIDC n'ime nnọkọ ihe nchọgharị nke Kilo App.",
+      "memberDescription": "Naanị ndị nwe òtù na ndị nchịkwa nwere ike ijikwa akaụntụ ọrụ."
     }
   },
   "authErrors": {

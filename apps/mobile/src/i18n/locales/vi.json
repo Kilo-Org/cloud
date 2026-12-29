@@ -3807,7 +3807,8 @@
       "ssoAndDomain": "SSO và tên miền",
       "dataCollection": "Thu thập dữ liệu",
       "auditLogs": "Nhật ký kiểm tra",
-      "requestLogs": "Nhật ký yêu cầu"
+      "requestLogs": "Nhật ký yêu cầu",
+      "serviceAccounts": "Tài khoản dịch vụ"
     },
     "requestLogs": {
       "older": "Giờ cũ hơn",
@@ -3907,6 +3908,10 @@
       "permissionDenied": "Chỉ chủ sở hữu tổ chức, quản trị viên hoặc người quản lý thanh toán mới có thể quản lý nhóm con.",
       "roleInChildTeam": "{{role}} trong nhóm con",
       "title": "Nhóm con"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Mở khóa API tài khoản dịch vụ và chính sách tin cậy OIDC trong phiên trình duyệt của ứng dụng Kilo.",
+      "memberDescription": "Chỉ chủ sở hữu và quản trị viên tổ chức mới có thể quản lý tài khoản dịch vụ."
     }
   },
   "feedback": {

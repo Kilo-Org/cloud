@@ -3872,7 +3872,8 @@
       "ssoAndDomain": "SSO i domini",
       "dataCollection": "Recollida de dades",
       "auditLogs": "Registres d'auditoria",
-      "requestLogs": "Registres de sol·licituds"
+      "requestLogs": "Registres de sol·licituds",
+      "serviceAccounts": "Comptes de servei"
     },
     "requestLogs": {
       "older": "Hora anterior",
@@ -3986,6 +3987,10 @@
       "permissionDenied": "Només un propietari, administrador o gestor de facturació d'una organització pot gestionar els equips filials.",
       "roleInChildTeam": "{{role}} a l'equip filial",
       "title": "Equips filials"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Obre les claus d'API dels comptes de servei i les polítiques de confiança OIDC dins la sessió del navegador de l'aplicació Kilo.",
+      "memberDescription": "Només els propietaris i els administradors de l'organització poden gestionar els comptes de servei."
     }
   },
   "authErrors": {

@@ -3745,7 +3745,8 @@
       "ssoAndDomain": "SSOとドメイン",
       "dataCollection": "データ収集",
       "auditLogs": "監査ログ",
-      "requestLogs": "リクエストログ"
+      "requestLogs": "リクエストログ",
+      "serviceAccounts": "サービスアカウント"
     },
     "requestLogs": {
       "older": "前の1時間",
@@ -3843,6 +3844,10 @@
       "permissionDenied": "子チームを管理できるのは、組織のオーナー、管理者、または請求管理者のみです。",
       "roleInChildTeam": "子チームでの{{role}}",
       "title": "子チーム"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Kilo Appのブラウザセッション内で、サービスアカウントのAPIキーとOIDCトラストポリシーを開きます。",
+      "memberDescription": "サービスアカウントを管理できるのは、組織のオーナーと管理者のみです。"
     }
   },
   "feedback": {

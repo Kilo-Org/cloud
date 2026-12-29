@@ -3803,7 +3803,8 @@
       "ssoAndDomain": "SSO اور ڈومین",
       "dataCollection": "ڈیٹا کا حصول",
       "auditLogs": "آڈٹ لاگز",
-      "requestLogs": "درخواست لاگز"
+      "requestLogs": "درخواست لاگز",
+      "serviceAccounts": "سروس اکاؤنٹس"
     },
     "requestLogs": {
       "older": "پچھلا گھنٹہ",
@@ -3915,6 +3916,10 @@
       "permissionDenied": "صرف تنظیم کا مالک، منتظم یا بلنگ مینیجر ہی ذیلی ٹیموں کا انتظام کر سکتا ہے۔",
       "roleInChildTeam": "ذیلی ٹیم میں {{role}}",
       "title": "ذیلی ٹیمیں"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Kilo ایپ کے براؤزر سیشن کے اندر سروس اکاؤنٹ API کیز اور OIDC ٹرسٹ پالیسیاں کھولیں۔",
+      "memberDescription": "صرف تنظیم کے مالک اور منتظم ہی سروس اکاؤنٹس کا انتظام کر سکتے ہیں۔"
     }
   },
   "authErrors": {

@@ -3803,7 +3803,8 @@
       "ssoAndDomain": "SSO me te rohe",
       "dataCollection": "Kohinga raraunga",
       "auditLogs": "Ngā rangitaki arotake",
-      "requestLogs": "Ngā pūkete tono"
+      "requestLogs": "Ngā pūkete tono",
+      "serviceAccounts": "Pūkete ratonga"
     },
     "requestLogs": {
       "older": "Haora o mua",
@@ -3915,6 +3916,10 @@
       "permissionDenied": "Mā te rangatira, te kaiwhakahaere, te kaiwhakahaere utu rānei o tētahi rōpū anake e taea te whakahaere i ngā kapa tamariki.",
       "roleInChildTeam": "{{role}} i roto i te kapa tamariki",
       "title": "Ngā kapa tamariki"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Whakatuwheratia ngā kī API o te pūkete ratonga me ngā kaupapa here whakawhirinaki OIDC i roto i te wātū pūtirotiro o te Kilo App.",
+      "memberDescription": "Mā ngā rangatira me ngā kaiwhakahaere o te rōpū anake e taea te whakahaere i ngā pūkete ratonga."
     }
   },
   "authErrors": {

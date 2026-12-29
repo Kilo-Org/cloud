@@ -3872,7 +3872,8 @@
       "ssoAndDomain": "SSO i domena",
       "dataCollection": "Prikupljanje podataka",
       "auditLogs": "Revizijski zapisnici",
-      "requestLogs": "Zapisnici zahtjeva"
+      "requestLogs": "Zapisnici zahtjeva",
+      "serviceAccounts": "Servisni računi"
     },
     "requestLogs": {
       "older": "Prethodni sat",
@@ -3986,6 +3987,10 @@
       "permissionDenied": "Samo vlasnik organizacije, administrator ili upravitelj naplate mogu upravljati podređenim timovima.",
       "roleInChildTeam": "{{role}} u podređenom timu",
       "title": "Podređeni timovi"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Otvorite API ključeve servisnog računa i OIDC pravila povjerenja unutar sesije preglednika Kilo App.",
+      "memberDescription": "Samo vlasnici i administratori organizacije mogu upravljati servisnim računima."
     }
   },
   "authErrors": {

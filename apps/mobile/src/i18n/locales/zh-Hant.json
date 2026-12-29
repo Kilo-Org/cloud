@@ -3745,7 +3745,8 @@
       "ssoAndDomain": "SSO 與網域",
       "dataCollection": "資料收集",
       "auditLogs": "稽核記錄",
-      "requestLogs": "請求記錄"
+      "requestLogs": "請求記錄",
+      "serviceAccounts": "服務帳戶"
     },
     "requestLogs": {
       "older": "較早一小時",
@@ -3843,6 +3844,10 @@
       "permissionDenied": "只有組織擁有者、管理員或帳單管理員可以管理子團隊。",
       "roleInChildTeam": "子團隊中的{{role}}",
       "title": "子團隊"
+    },
+    "serviceAccounts": {
+      "adminDescription": "在 Kilo App 瀏覽器工作階段中開啟服務帳戶 API 金鑰與 OIDC 信任原則。",
+      "memberDescription": "只有組織擁有者與管理員可以管理服務帳戶。"
     }
   },
   "feedback": {

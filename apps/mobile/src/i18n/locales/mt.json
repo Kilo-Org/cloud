@@ -4010,7 +4010,8 @@
       "ssoAndDomain": "SSO u dominju",
       "dataCollection": "Ġbir tad-data",
       "auditLogs": "Reġistri tal-awditjar",
-      "requestLogs": "Reġistri tat-talbiet"
+      "requestLogs": "Reġistri tat-talbiet",
+      "serviceAccounts": "Kontijiet tas-servizz"
     },
     "requestLogs": {
       "older": "Siegħa qabel",
@@ -4128,6 +4129,10 @@
       "permissionDenied": "Sid tal-organizzazzjoni, amministratur jew maniġer tal-ħlasijiet biss jistgħu jamministraw timijiet sekondarji.",
       "roleInChildTeam": "{{role}} f'tim sekondarju",
       "title": "Timijiet sekondarji"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Iftaħ iċ-ċwievet API tal-kont tas-servizz u l-politiki ta' fiduċja OIDC fis-sessjoni tal-browser tal-Kilo App.",
+      "memberDescription": "Biss sidien u amministraturi tal-organizzazzjoni jistgħu jimmaniġġjaw il-kontijiet tas-servizz."
     }
   },
   "authErrors": {

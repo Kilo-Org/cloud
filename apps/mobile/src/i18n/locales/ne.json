@@ -3803,7 +3803,8 @@
       "ssoAndDomain": "SSO र डोमेन",
       "dataCollection": "डेटा सङ्कलन",
       "auditLogs": "अडिट लगहरू",
-      "requestLogs": "अनुरोध लगहरू"
+      "requestLogs": "अनुरोध लगहरू",
+      "serviceAccounts": "सेवा खाताहरू"
     },
     "requestLogs": {
       "older": "अघिल्लो घण्टा",
@@ -3915,6 +3916,10 @@
       "permissionDenied": "संस्थाको मालिक, प्रशासक वा बिलिङ व्यवस्थापकले मात्र बाल टिमहरू व्यवस्थापन गर्न सक्नुहुन्छ।",
       "roleInChildTeam": "बाल टिममा {{role}}",
       "title": "बाल टिमहरू"
+    },
+    "serviceAccounts": {
+      "adminDescription": "सेवा खाता API कुञ्जीहरू र OIDC विश्वास नीतिहरू Kilo एप ब्राउजर सत्रभित्र खोल्नुहोस्।",
+      "memberDescription": "संस्थाका मालिक र प्रशासकले मात्र सेवा खाताहरू व्यवस्थापन गर्न सक्नुहुन्छ।"
     }
   },
   "authErrors": {

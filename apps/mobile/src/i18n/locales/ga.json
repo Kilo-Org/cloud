@@ -4010,7 +4010,8 @@
       "ssoAndDomain": "SSO agus fearann",
       "dataCollection": "Bailiú sonraí",
       "auditLogs": "Logaí iniúchta",
-      "requestLogs": "Logaí iarratas"
+      "requestLogs": "Logaí iarratas",
+      "serviceAccounts": "Cuntais sheirbhíse"
     },
     "requestLogs": {
       "older": "Uair níos luaithe",
@@ -4128,6 +4129,10 @@
       "permissionDenied": "Ní féidir ach le húinéir, riarthóir nó bainisteoir billeála eagraíochta foirne linbh a bhainistiú.",
       "roleInChildTeam": "{{role}} i bhfoireann linbh",
       "title": "Foirne linbh"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Oscail eochracha API na gcuntas seirbhíse agus beartais iontaoibhe OIDC laistigh de sheisiún brabhsála an Aip Kilo.",
+      "memberDescription": "Ní féidir ach le húinéirí agus riarthóirí eagraíochta cuntais sheirbhíse a bhainistiú."
     }
   },
   "authErrors": {

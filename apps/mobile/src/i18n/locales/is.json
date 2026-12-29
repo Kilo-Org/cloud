@@ -3803,7 +3803,8 @@
       "ssoAndDomain": "SSO og lén",
       "dataCollection": "Gagnasöfnun",
       "auditLogs": "Endurskoðunarskrár",
-      "requestLogs": "Beiðnaskrár"
+      "requestLogs": "Beiðnaskrár",
+      "serviceAccounts": "Þjónustureikningar"
     },
     "requestLogs": {
       "older": "Fyrri klukkustund",
@@ -3915,6 +3916,10 @@
       "permissionDenied": "Aðeins eigandi, stjórnandi eða innheimtustjóri félags getur stýrt undirteymum.",
       "roleInChildTeam": "{{role}} í undirteymi",
       "title": "Undirteymi"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Opna API-lykla þjónustureiknings og OIDC-trauststefnur inni í vafralotu Kilo App.",
+      "memberDescription": "Aðeins eigendur og stjórnendur félags geta stjórnað þjónustureikningum."
     }
   },
   "authErrors": {

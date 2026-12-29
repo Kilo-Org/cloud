@@ -3807,7 +3807,8 @@
       "ssoAndDomain": "SSO ve alan adı",
       "dataCollection": "Veri toplama",
       "auditLogs": "Denetim günlükleri",
-      "requestLogs": "İstek günlükleri"
+      "requestLogs": "İstek günlükleri",
+      "serviceAccounts": "Hizmet hesapları"
     },
     "requestLogs": {
       "older": "Önceki saat",
@@ -3907,6 +3908,10 @@
       "permissionDenied": "Alt ekipleri yalnızca bir kuruluş sahibi, yöneticisi veya faturalandırma yöneticisi yönetebilir.",
       "roleInChildTeam": "Alt ekipte {{role}}",
       "title": "Alt ekipler"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Hizmet hesabı API anahtarlarını ve OIDC güven ilkelerini Kilo App tarayıcı oturumu içinde açın.",
+      "memberDescription": "Hizmet hesaplarını yalnızca kuruluş sahipleri ve yöneticiler yönetebilir."
     }
   },
   "feedback": {

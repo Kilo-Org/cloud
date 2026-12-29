@@ -3746,7 +3746,8 @@
       "ssoAndDomain": "SSO àti dómèènì",
       "dataCollection": "Gbígba dátà",
       "auditLogs": "Àwọn àkọsílẹ̀ àyẹ̀wò",
-      "requestLogs": "Àwọn àkọsílẹ̀ ìbéèrè"
+      "requestLogs": "Àwọn àkọsílẹ̀ ìbéèrè",
+      "serviceAccounts": "Àwọn àkọọ́lẹ̀ iṣẹ́"
     },
     "requestLogs": {
       "older": "Wákàtí tó ṣáájú",
@@ -3857,6 +3858,10 @@
       "permissionDenied": "Ẹni tó ni àjọ, alákòóso tàbí olùṣàkóso ìsanwó nìkan ló lè ṣàkóso àwọn ẹgbẹ́ ọmọ.",
       "roleInChildTeam": "{{role}} nínú ẹgbẹ́ ọmọ",
       "title": "Àwọn ẹgbẹ́ ọmọ"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Ṣí àwọn kọ́kọ́rọ́ API àwọn àkọọ́lẹ̀ iṣẹ́ àti àwọn ìlànà ìgbẹ́kẹ̀lé OIDC nínú ìpàdé aṣàwákiri Kilo App.",
+      "memberDescription": "Àwọn ẹni tó ni àjọ àti àwọn alákòóso nìkan ló lè ṣàkóso àwọn àkọọ́lẹ̀ iṣẹ́."
     }
   },
   "authErrors": {

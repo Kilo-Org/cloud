@@ -3803,7 +3803,8 @@
       "ssoAndDomain": "SSO va domen",
       "dataCollection": "Ma'lumotlar yig'ish",
       "auditLogs": "Audit jurnallari",
-      "requestLogs": "So'rovlar jurnallari"
+      "requestLogs": "So'rovlar jurnallari",
+      "serviceAccounts": "Xizmat akkauntlari"
     },
     "requestLogs": {
       "older": "Oldingi soat",
@@ -3915,6 +3916,10 @@
       "permissionDenied": "Quyi jamoalarni faqat tashkilot egasi, administratori yoki to'lov menejeri boshqara oladi.",
       "roleInChildTeam": "{{role}} quyi jamoada",
       "title": "Quyi jamoalar"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Xizmat akkaunti API kalitlari va OIDC ishonch siyosatlarini Kilo App brauzer seansida oching.",
+      "memberDescription": "Xizmat akkauntlarini faqat tashkilot egalari va administratorlari boshqara oladi."
     }
   },
   "authErrors": {

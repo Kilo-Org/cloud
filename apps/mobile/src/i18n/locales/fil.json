@@ -3803,7 +3803,8 @@
       "ssoAndDomain": "SSO at domain",
       "dataCollection": "Pangongolekta ng data",
       "auditLogs": "Mga audit log",
-      "requestLogs": "Mga request log"
+      "requestLogs": "Mga request log",
+      "serviceAccounts": "Mga service account"
     },
     "requestLogs": {
       "older": "Mas lumang oras",
@@ -3915,6 +3916,10 @@
       "permissionDenied": "Ang may-ari, admin o tagapamahala ng pagsingil lang ng organisasyon ang puwedeng pamahalaan ang mga child team.",
       "roleInChildTeam": "{{role}} sa child team",
       "title": "Mga child team"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Buksan ang mga API key ng service account at mga trust policy ng OIDC sa loob ng browser session ng Kilo App.",
+      "memberDescription": "Tanging mga may-ari at admin ng organisasyon lang ang puwedeng pamahalaan ang mga service account."
     }
   },
   "authErrors": {

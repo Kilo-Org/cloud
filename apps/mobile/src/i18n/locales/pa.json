@@ -3803,7 +3803,8 @@
       "ssoAndDomain": "SSO ਅਤੇ ਡੋਮੇਨ",
       "dataCollection": "ਡਾਟਾ ਇਕੱਠਾ ਕਰਨਾ",
       "auditLogs": "ਆਡਿਟ ਲੌਗ",
-      "requestLogs": "ਬੇਨਤੀ ਲੌਗ"
+      "requestLogs": "ਬੇਨਤੀ ਲੌਗ",
+      "serviceAccounts": "ਸੇਵਾ ਖਾਤੇ"
     },
     "requestLogs": {
       "older": "ਪਿਛਲਾ ਘੰਟਾ",
@@ -3915,6 +3916,10 @@
       "permissionDenied": "ਸਿਰਫ਼ ਸੰਸਥਾ ਦਾ ਮਾਲਕ, ਐਡਮਿਨ ਜਾਂ ਬਿਲਿੰਗ ਮੈਨੇਜਰ ਹੀ ਚਾਈਲਡ ਟੀਮਾਂ ਦਾ ਪ੍ਰਬੰਧਨ ਕਰ ਸਕਦਾ ਹੈ।",
       "roleInChildTeam": "ਚਾਈਲਡ ਟੀਮ ਵਿੱਚ {{role}}",
       "title": "ਚਾਈਲਡ ਟੀਮਾਂ"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Kilo App ਬ੍ਰਾਊਜ਼ਰ ਸੈਸ਼ਨ ਵਿੱਚ ਸੇਵਾ ਖਾਤਿਆਂ ਦੀਆਂ API ਕੁੰਜੀਆਂ ਅਤੇ OIDC ਭਰੋਸਾ ਨੀਤੀਆਂ ਖੋਲ੍ਹੋ।",
+      "memberDescription": "ਸਿਰਫ਼ ਸੰਸਥਾ ਦੇ ਮਾਲਕ ਅਤੇ ਐਡਮਿਨ ਹੀ ਸੇਵਾ ਖਾਤਿਆਂ ਦਾ ਪ੍ਰਬੰਧਨ ਕਰ ਸਕਦੇ ਹਨ।"
     }
   },
   "authErrors": {

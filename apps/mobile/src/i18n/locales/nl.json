@@ -3807,7 +3807,8 @@
       "ssoAndDomain": "SSO en domein",
       "dataCollection": "Gegevensverzameling",
       "auditLogs": "Auditlogboeken",
-      "requestLogs": "Verzoeklogboeken"
+      "requestLogs": "Verzoeklogboeken",
+      "serviceAccounts": "Serviceaccounts"
     },
     "requestLogs": {
       "older": "Eerder uur",
@@ -3907,6 +3908,10 @@
       "permissionDenied": "Alleen een eigenaar, beheerder of factuurbeheerder van een organisatie kan subteams beheren.",
       "roleInChildTeam": "{{role}} in subteam",
       "title": "Subteams"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Open API-sleutels voor serviceaccounts en OIDC-vertrouwensbeleid in de Kilo App-browsersessie.",
+      "memberDescription": "Alleen organisatie-eigenaren en -beheerders kunnen serviceaccounts beheren."
     }
   },
   "feedback": {

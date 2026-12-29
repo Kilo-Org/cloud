@@ -3945,7 +3945,8 @@
       "ssoAndDomain": "SSO i domena",
       "dataCollection": "Zbieranie danych",
       "auditLogs": "Dzienniki audytu",
-      "requestLogs": "Dzienniki żądań"
+      "requestLogs": "Dzienniki żądań",
+      "serviceAccounts": "Konta usługi"
     },
     "requestLogs": {
       "older": "Wcześniejsza godzina",
@@ -4049,6 +4050,10 @@
       "permissionDenied": "Zespołami podrzędnymi może zarządzać tylko właściciel, administrator lub osoba zarządzająca rozliczeniami organizacji.",
       "roleInChildTeam": "{{role}} w zespole podrzędnym",
       "title": "Zespoły podrzędne"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Otwórz klucze API konta usługi i zasady zaufania OIDC w sesji przeglądarki aplikacji Kilo.",
+      "memberDescription": "Tylko właściciele i administratorzy organizacji mogą zarządzać kontami usługi."
     }
   },
   "feedback": {

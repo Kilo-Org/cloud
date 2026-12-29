@@ -3803,7 +3803,8 @@
       "ssoAndDomain": "SSO ak domèn",
       "dataCollection": "Koleksyon done",
       "auditLogs": "Jounal odit",
-      "requestLogs": "Jounal demann"
+      "requestLogs": "Jounal demann",
+      "serviceAccounts": "Kont sèvis"
     },
     "requestLogs": {
       "older": "Èdtan anvan",
@@ -3915,6 +3916,10 @@
       "permissionDenied": "Sèlman yon pwopriyetè òganizasyon, yon administratè oswa yon responsab faktirasyon ki ka jere ekip pitit yo.",
       "roleInChildTeam": "{{role}} nan ekip pitit",
       "title": "Ekip pitit"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Ouvri kle API kont sèvis yo ak politik konfyans OIDC andedan sesyon navigatè Kilo App la.",
+      "memberDescription": "Se sèlman pwopriyetè òganizasyon yo ak administratè yo ki ka jere kont sèvis yo."
     }
   },
   "authErrors": {

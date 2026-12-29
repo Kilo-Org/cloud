@@ -3876,7 +3876,8 @@
       "ssoAndDomain": "SSO et domaine",
       "dataCollection": "Collecte de données",
       "auditLogs": "Journaux d'audit",
-      "requestLogs": "Journaux des requêtes"
+      "requestLogs": "Journaux des requêtes",
+      "serviceAccounts": "Comptes de service"
     },
     "requestLogs": {
       "older": "Heure précédente",
@@ -3978,6 +3979,10 @@
       "permissionDenied": "Seuls un propriétaire, un administrateur ou un responsable de la facturation d'une organisation peuvent gérer les équipes enfants.",
       "roleInChildTeam": "{{role}} dans l'équipe enfant",
       "title": "Équipes enfants"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Ouvrez les clés API du compte de service et les politiques de confiance OIDC dans la session de navigateur de l'application Kilo.",
+      "memberDescription": "Seuls les propriétaires et administrateurs d'une organisation peuvent gérer les comptes de service."
     }
   },
   "feedback": {

@@ -3803,7 +3803,8 @@
       "ssoAndDomain": "SSO og domene",
       "dataCollection": "Datainnsamling",
       "auditLogs": "Revisjonslogger",
-      "requestLogs": "Forespørselslogger"
+      "requestLogs": "Forespørselslogger",
+      "serviceAccounts": "Tjenestekontoer"
     },
     "requestLogs": {
       "older": "Eldre time",
@@ -3915,6 +3916,10 @@
       "permissionDenied": "Bare en eier, administrator eller faktureringsansvarlig i en organisasjon kan administrere underteam.",
       "roleInChildTeam": "{{role}} i underteam",
       "title": "Underteam"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Åpne API-nøkler for tjenestekontoer og OIDC-tillitspolicyer i nettleserøkten for Kilo App.",
+      "memberDescription": "Bare eiere og administratorer av organisasjonen kan administrere tjenestekontoer."
     }
   },
   "authErrors": {

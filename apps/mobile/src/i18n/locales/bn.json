@@ -3803,7 +3803,8 @@
       "ssoAndDomain": "SSO ও ডোমেইন",
       "dataCollection": "ডেটা সংগ্রহ",
       "auditLogs": "অডিট লগ",
-      "requestLogs": "রিকোয়েস্ট লগ"
+      "requestLogs": "রিকোয়েস্ট লগ",
+      "serviceAccounts": "সার্ভিস অ্যাকাউন্ট"
     },
     "requestLogs": {
       "older": "আগের ঘণ্টা",
@@ -3915,6 +3916,10 @@
       "permissionDenied": "শুধুমাত্র সংস্থার মালিক, অ্যাডমিন বা বিলিং ম্যানেজার চাইল্ড টিম পরিচালনা করতে পারেন।",
       "roleInChildTeam": "চাইল্ড টিমে {{role}}",
       "title": "চাইল্ড টিম"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Kilo App ব্রাউজার সেশনের ভেতরে সার্ভিস অ্যাকাউন্ট API কী এবং OIDC ট্রাস্ট নীতিমালা খুলুন।",
+      "memberDescription": "শুধুমাত্র সংস্থার মালিক এবং অ্যাডমিনরা সার্ভিস অ্যাকাউন্ট পরিচালনা করতে পারেন।"
     }
   },
   "authErrors": {

@@ -3872,7 +3872,8 @@
       "ssoAndDomain": "SSO un domēns",
       "dataCollection": "Datu vākšana",
       "auditLogs": "Audita žurnāli",
-      "requestLogs": "Pieprasījumu žurnāli"
+      "requestLogs": "Pieprasījumu žurnāli",
+      "serviceAccounts": "Pakalpojumu konti"
     },
     "requestLogs": {
       "older": "Iepriekšējā stunda",
@@ -3986,6 +3987,10 @@
       "permissionDenied": "Apakškomandas var pārvaldīt tikai organizācijas īpašnieks, administrators vai norēķinu pārvaldnieks.",
       "roleInChildTeam": "{{role}} apakškomandā",
       "title": "Apakškomandas"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Atveriet pakalpojuma konta API atslēgas un OIDC uzticamības politikas Kilo App pārlūka sesijā.",
+      "memberDescription": "Pakalpojumu kontus var pārvaldīt tikai organizācijas īpašnieki un administratori."
     }
   },
   "authErrors": {

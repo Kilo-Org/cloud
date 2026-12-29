@@ -3872,7 +3872,8 @@
       "ssoAndDomain": "SSO și domeniu",
       "dataCollection": "Colectarea datelor",
       "auditLogs": "Jurnale de audit",
-      "requestLogs": "Jurnale de cereri"
+      "requestLogs": "Jurnale de cereri",
+      "serviceAccounts": "Conturi de serviciu"
     },
     "requestLogs": {
       "older": "Ora anterioară",
@@ -3986,6 +3987,10 @@
       "permissionDenied": "Doar proprietarul, un administrator sau un manager de facturare al organizației poate gestiona echipele subordonate.",
       "roleInChildTeam": "{{role}} în echipa subordonată",
       "title": "Echipe subordonate"
+    },
+    "serviceAccounts": {
+      "adminDescription": "Deschide cheile API ale contului de serviciu și politicile de încredere OIDC în sesiunea browserului aplicației Kilo.",
+      "memberDescription": "Doar proprietarii și administratorii organizației pot gestiona conturile de serviciu."
     }
   },
   "authErrors": {

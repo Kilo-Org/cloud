@@ -3803,7 +3803,8 @@
       "ssoAndDomain": "SSO እና ጎራ",
       "dataCollection": "የውሂብ አሰባሰብ",
       "auditLogs": "የኦዲት መዝገቦች",
-      "requestLogs": "የጥያቄ መዝገቦች"
+      "requestLogs": "የጥያቄ መዝገቦች",
+      "serviceAccounts": "የአገልግሎት መለያዎች"
     },
     "requestLogs": {
       "older": "ቀዳሚ ሰዓት",
@@ -3915,6 +3916,10 @@
       "permissionDenied": "የልጅ ቡድኖችን ማስተዳደር የሚችሉት የድርጅቱ ባለቤት፣ አስተዳዳሪ ወይም የክፍያ አስተዳዳሪ ብቻ ናቸው።",
       "roleInChildTeam": "{{role}} በልጅ ቡድን ውስጥ",
       "title": "የልጅ ቡድኖች"
+    },
+    "serviceAccounts": {
+      "adminDescription": "በKilo App አሳሽ ክፍለ ጊዜ ውስጥ የአገልግሎት መለያ የAPI ቁልፎችን እና የOIDC እምነት ፖሊሲዎችን ይክፈቱ።",
+      "memberDescription": "የአገልግሎት መለያዎችን ማስተዳደር የሚችሉት የድርጅቱ ባለቤቶች እና አስተዳዳሪዎች ብቻ ናቸው።"
     }
   },
   "authErrors": {

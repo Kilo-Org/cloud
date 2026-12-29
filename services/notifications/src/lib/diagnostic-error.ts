@@ -34,6 +34,7 @@ const DIAGNOSTIC_STAGES = [
   'legacy_state_drain',
   'legacy_state_clear',
   'internal_dispatch_push',
+  'session_card_delivery',
 ] as const;
 export type DiagnosticStage = (typeof DIAGNOSTIC_STAGES)[number];
 

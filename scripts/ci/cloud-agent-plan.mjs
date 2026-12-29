@@ -167,7 +167,10 @@ function isValidCloudAgentRow(row) {
   const lanes = row.split('|');
   if (lanes.length > 2 || lanes.some(lane => lane === '')) return false;
   // Only worker rows may carry lanes, and every part must be a worker shard.
-  if (lanes.length === 2 && lanes.some(lane => lane.split('+').some(part => packableFamily(part) !== 'workers')))
+  if (
+    lanes.length === 2 &&
+    lanes.some(lane => lane.split('+').some(part => packableFamily(part) !== 'workers'))
+  )
     return false;
   const members = lanes.flatMap(lane => lane.split('+'));
   if (!isValidCloudAgentParts(members)) return false;
@@ -206,8 +209,10 @@ function packWorkerLanes(members) {
     let fullest = null;
     for (const bin of bins) {
       for (let lane = 0; lane < 2; lane++) {
-        if (bin.totals[lane] > 0 && bin.totals[lane] + seconds > CLOUD_AGENT_ROW_CAP_SECONDS) continue;
-        if (fullest === null || bin.totals[lane] > fullest.total) fullest = { bin, lane, total: bin.totals[lane] };
+        if (bin.totals[lane] > 0 && bin.totals[lane] + seconds > CLOUD_AGENT_ROW_CAP_SECONDS)
+          continue;
+        if (fullest === null || bin.totals[lane] > fullest.total)
+          fullest = { bin, lane, total: bin.totals[lane] };
       }
     }
     if (fullest === null) {
@@ -318,7 +323,9 @@ export function selectCloudAgentDependencyParts({ affected = {}, changed = false
 function fullPlan(laned = false) {
   return {
     parts: [...CLOUD_AGENT_FULL_PARTS],
-    rows: laned ? packCloudAgentParts(CLOUD_AGENT_FULL_PARTS, { lanes: true }) : [...CLOUD_AGENT_FULL_ROWS],
+    rows: laned
+      ? packCloudAgentParts(CLOUD_AGENT_FULL_PARTS, { lanes: true })
+      : [...CLOUD_AGENT_FULL_ROWS],
     targetedFiles: [],
     targetedFromTestOnly: false,
   };
@@ -360,7 +367,8 @@ export function planCloudAgentParts({
   if (!baseValid) return fullPlan(applyLanes);
 
   if (eventName === 'pull_request') {
-    if (Array.isArray(labels) && labels.includes(CLOUD_AGENT_FULL_LABEL)) return fullPlan(applyLanes);
+    if (Array.isArray(labels) && labels.includes(CLOUD_AGENT_FULL_LABEL))
+      return fullPlan(applyLanes);
     if (!own) return emptyPlan();
     if (targetedParts.length > 0) return targetedPlan(targetedParts, targetedFiles, applyLanes);
     return fullPlan(applyLanes);

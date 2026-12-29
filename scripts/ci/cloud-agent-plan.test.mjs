@@ -1362,9 +1362,15 @@ test('laned packing partitions worker shards into two capped lanes', () => {
   );
   const laned = rows.filter(row => row.includes('|'));
   assert.ok(laned.length > 0, 'worker rows carry lanes');
-  assert.ok(rows.length < fullRows.length, `laned rows ${rows.length} < sequential ${fullRows.length}`);
+  assert.ok(
+    rows.length < fullRows.length,
+    `laned rows ${rows.length} < sequential ${fullRows.length}`
+  );
   for (const row of rows) {
-    assert.ok(cloudAgentRowSeconds(row) <= CLOUD_AGENT_ROW_CAP_SECONDS, `${row} longest lane within cap`);
+    assert.ok(
+      cloudAgentRowSeconds(row) <= CLOUD_AGENT_ROW_CAP_SECONDS,
+      `${row} longest lane within cap`
+    );
     if (row.includes('|'))
       assert.ok(
         row.split(/[+|]/).every(part => part.startsWith('workers-')),
@@ -1431,7 +1437,12 @@ test('the workers vitest config honors the per-lane cache suffix', () => {
 
 test('laned runner runs both lanes at once with separate caches and scratch dirs', async t => {
   const f = lanedRunnerFixture(t);
-  const result = spawnSync('bash', [f.script], { cwd: f.repoRoot, encoding: 'utf8', env: f.env({}), timeout: 60000 });
+  const result = spawnSync('bash', [f.script], {
+    cwd: f.repoRoot,
+    encoding: 'utf8',
+    env: f.env({}),
+    timeout: 60000,
+  });
   assert.equal(result.status, 0, result.stderr);
   const logs = [1, 2].map(shard => readFileSync(join(f.dir, `log-${shard}`), 'utf8'));
   const span = logs.map(log => {
@@ -1439,9 +1450,20 @@ test('laned runner runs both lanes at once with separate caches and scratch dirs
     const end = Number(/end (\d+)/.exec(log)[1]);
     return { start, end, log };
   });
-  assert.ok(span[0].start < span[1].end && span[1].start < span[0].end, 'the two workers overlapped in time');
-  assert.notEqual(/suffix=(\S*)/.exec(logs[0])[1], /suffix=(\S*)/.exec(logs[1])[1], 'separate vite caches');
-  assert.notEqual(/tmpdir=(\S*)/.exec(logs[0])[1], /tmpdir=(\S*)/.exec(logs[1])[1], 'separate scratch dirs');
+  assert.ok(
+    span[0].start < span[1].end && span[1].start < span[0].end,
+    'the two workers overlapped in time'
+  );
+  assert.notEqual(
+    /suffix=(\S*)/.exec(logs[0])[1],
+    /suffix=(\S*)/.exec(logs[1])[1],
+    'separate vite caches'
+  );
+  assert.notEqual(
+    /tmpdir=(\S*)/.exec(logs[0])[1],
+    /tmpdir=(\S*)/.exec(logs[1])[1],
+    'separate scratch dirs'
+  );
   const summary = readFileSync(f.summary, 'utf8');
   assert.match(summary, /`workers-1` \| passed/);
   assert.match(summary, /`workers-2` \| passed/);
@@ -1480,8 +1502,11 @@ test('laned runner terminates both process groups on cancellation', async t => {
   const deadline = Date.now() + 15000;
   while (Date.now() < deadline) {
     try {
-      if (readFileSync(join(f.dir, 'pid-1'), 'utf8') && readFileSync(join(f.dir, 'pid-2'), 'utf8')) break;
-    } catch { /* not started yet */ }
+      if (readFileSync(join(f.dir, 'pid-1'), 'utf8') && readFileSync(join(f.dir, 'pid-2'), 'utf8'))
+        break;
+    } catch {
+      /* not started yet */
+    }
     await new Promise(resolve => setTimeout(resolve, 50));
   }
   process.kill(child.pid, 'SIGTERM');
@@ -1502,7 +1527,10 @@ test('laned runner terminates both process groups on cancellation', async t => {
 test('lanes apply only to pull requests and merge groups, never to full mode', () => {
   for (const eventName of ['pull_request', 'merge_group']) {
     const plan = planCloudAgentParts({ eventName, own: true, changed: true, laned: true });
-    assert.ok(plan.rows.some(row => row.includes('|')), eventName);
+    assert.ok(
+      plan.rows.some(row => row.includes('|')),
+      eventName
+    );
     assert.ok(plan.rows.length < fullRows.length, eventName);
   }
   for (const args of [

@@ -59,8 +59,10 @@ import type { CrudEntry, ManagerEntry } from '../../src/infisical/client';
 import { signManagerAssertion } from '../../src/infisical/sign-manager-assertion';
 import { loadPolicies } from '../../src/policy/load';
 import { PublicTokenJwkSchema, type TokenJwk } from '../../src/tokens/key-ring';
-import type * as SecretCrudHttpModule from '../../src/secret-crud/http';
 import { handleSecretCrudRequest } from '../../src/secret-crud/http';
+import type * as SecretCrudHttpModule from '../../src/secret-crud/http';
+import type * as AxiomModule from '../../src/secret-crud/axiom';
+import type * as ConstantsModule from '../../src/constants';
 import {
   axiomMaxSeqApl,
   checkAxiomZeroReads,
@@ -979,6 +981,24 @@ describe('secret-crud approval state machine', () => {
 });
 
 describe('axiom delete gate', () => {
+  it('derives DELETE_EVIDENCE_WINDOW_HOURS from REVALIDATION_AUDIT_INTERVAL_MS', async () => {
+    const customIntervalMs = 48 * 60 * 60 * 1000;
+    const actual = await vi.importActual<typeof ConstantsModule>('../../src/constants');
+    vi.doMock('../../src/constants', () => ({
+      ...actual,
+      REVALIDATION_AUDIT_INTERVAL_MS: customIntervalMs,
+    }));
+    try {
+      const moduleSpecifier = '../../src/secret-crud/axiom?revalidation-interval-drift';
+      const mockedAxiom = (await import(/* @vite-ignore */ moduleSpecifier)) as typeof AxiomModule;
+      expect(mockedAxiom.DELETE_EVIDENCE_WINDOW_HOURS).toBe(768);
+      expect(mockedAxiom.deleteGateApl('/team', 'KEY', 'production')).toContain('ago(768h)');
+      expect(mockedAxiom.relaySignalsApl('production')).toContain('ago(768h)');
+    } finally {
+      vi.doUnmock('../../src/constants');
+    }
+  });
+
   it('counts terminal relay signals across 744h and custody registration failures across 3h', () => {
     expect(relaySignalsApl('production')).toBe(
       [

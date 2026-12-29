@@ -3607,6 +3607,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Furtuu API mataa keetii"
         }
+      },
+      "searchPlaceholder": "Galmee odiitii barbaadi",
+      "filteredEmptyTitle": "Taateewwan walsiman hin jiru",
+      "filteredEmptyDescription": "Barbaacha biraa yaali ykn filtaroota haqi.",
+      "filters": {
+        "open": "Filtaroota",
+        "openWithCount": "Filtaroota, {{activeCount}} hojii irra jiran",
+        "title": "Galmee odiitii filtari",
+        "actionLabel": "Tarkaanfiiwwan",
+        "actionSearchPlaceholder": "Tarkaanfiiwwan barbaadi",
+        "noActions": "Tarkaanfiiwwan walsiman hin jiru",
+        "actorEmailLabel": "Imeelii raawwataa",
+        "dateRangeLabel": "Hangii guyyaa",
+        "timeAll": "Yeroo hunda",
+        "time24h": "Sa'aatii 24 darban",
+        "time7d": "Guyyoota 7 darban",
+        "time30d": "Guyyoota 30 darban",
+        "timeCustom": "Guyyoota addaa",
+        "startDate": "Guyyaa jalqabaa",
+        "endDate": "Guyyaa xumuraa",
+        "anyDate": "Guyyaa kamiyyuu",
+        "rangeInvalid": "Guyyaan jalqabaa guyyaa xumuraa irratti ykn dura ta'uu qaba.",
+        "actorChip": "Raawwataa: {{email}}",
+        "timeChip": "Yeroo: {{range}}",
+        "removeFilter": "{{filter}} haqi"
       }
     },
     "billing": {

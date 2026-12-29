@@ -3607,6 +3607,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Ukhiye wakho we-API"
         }
+      },
+      "searchPlaceholder": "Sesha irekhodi lokucwaninga",
+      "filteredEmptyTitle": "Azikho izehlakalo ezihambisanayo",
+      "filteredEmptyDescription": "Zama okunye ukusesha noma sula izihlungi.",
+      "filters": {
+        "open": "Izihlungi",
+        "openWithCount": "Izihlungi, {{activeCount}} ezisebenzayo",
+        "title": "Hlunga irekhodi lokucwaninga",
+        "actionLabel": "Izenzo",
+        "actionSearchPlaceholder": "Sesha izenzo",
+        "noActions": "Azikho izenzo ezihambisanayo",
+        "actorEmailLabel": "I-imeyili yomenzi",
+        "dateRangeLabel": "Ibanga ledethi",
+        "timeAll": "Sonke isikhathi",
+        "time24h": "Amahora angu-24 adlule",
+        "time7d": "Izinsuku ezi-7 ezidlule",
+        "time30d": "Izinsuku ezi-30 ezidlule",
+        "timeCustom": "Izinsuku ezingokwezifiso",
+        "startDate": "Usuku lokuqala",
+        "endDate": "Usuku lokugcina",
+        "anyDate": "Noma yiluphi usuku",
+        "rangeInvalid": "Usuku lokuqala kufanele lube ngaphambi noma kube usuku olufanayo nosuku lokugcina.",
+        "actorChip": "Umenzi: {{email}}",
+        "timeChip": "Isikhathi: {{range}}",
+        "removeFilter": "Susa {{filter}}"
       }
     },
     "billing": {

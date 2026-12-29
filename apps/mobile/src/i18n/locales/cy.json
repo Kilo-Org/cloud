@@ -3879,6 +3879,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Eich allwedd API eich hun"
         }
+      },
+      "searchPlaceholder": "Chwilio'r log archwilio",
+      "filteredEmptyTitle": "Dim digwyddiadau cyfatebol",
+      "filteredEmptyDescription": "Rhowch gynnig ar chwiliad gwahanol neu glirio'r hidlwyr.",
+      "filters": {
+        "open": "Hidlwyr",
+        "openWithCount": "Hidlwyr, {{activeCount}} yn weithredol",
+        "title": "Hidlo'r log archwilio",
+        "actionLabel": "Camau gweithredu",
+        "actionSearchPlaceholder": "Chwilio camau gweithredu",
+        "noActions": "Dim camau gweithredu cyfatebol",
+        "actorEmailLabel": "E-bost yr actor",
+        "dateRangeLabel": "Ystod dyddiadau",
+        "timeAll": "Pob amser",
+        "time24h": "24 awr ddiwethaf",
+        "time7d": "7 diwrnod diwethaf",
+        "time30d": "30 diwrnod diwethaf",
+        "timeCustom": "Dyddiadau personol",
+        "startDate": "Dyddiad dechrau",
+        "endDate": "Dyddiad gorffen",
+        "anyDate": "Unrhyw ddyddiad",
+        "rangeInvalid": "Rhaid i'r dyddiad dechrau fod ar neu cyn y dyddiad gorffen.",
+        "actorChip": "Actor: {{email}}",
+        "timeChip": "Amser: {{range}}",
+        "removeFilter": "Tynnu {{filter}}"
       }
     },
     "billing": {

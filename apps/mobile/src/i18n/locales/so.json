@@ -3607,6 +3607,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Furahaaga API"
         }
+      },
+      "searchPlaceholder": "Raadi diiwaanka hubinta",
+      "filteredEmptyTitle": "Ma jiraan dhacdooyin u dhigma",
+      "filteredEmptyDescription": "Isku day raadin kale ama nadiifi shaandhooyinka.",
+      "filters": {
+        "open": "Shaandhooyin",
+        "openWithCount": "Shaandhooyin, {{activeCount}} firfircoon",
+        "title": "Shaandhaynta diiwaanka hubinta",
+        "actionLabel": "Falalka",
+        "actionSearchPlaceholder": "Raadi falalka",
+        "noActions": "Ma jiraan falal u dhigma",
+        "actorEmailLabel": "Iimaylka falka sameeyay",
+        "dateRangeLabel": "Xadka taariikhda",
+        "timeAll": "Waqtiga oo dhan",
+        "time24h": "24 saacadood ee ugu dambeeyay",
+        "time7d": "7 maalmood ee ugu dambeeyay",
+        "time30d": "30 maalmood ee ugu dambeeyay",
+        "timeCustom": "Taariikhaha gaarka ah",
+        "startDate": "Taariikhda bilowga",
+        "endDate": "Taariikhda dhammaadka",
+        "anyDate": "Taariikh kasta",
+        "rangeInvalid": "Taariikhda bilowga waa inay tahay taariikhda dhammaadka ama ka horraysa.",
+        "actorChip": "Falka sameeyay: {{email}}",
+        "timeChip": "Waqtiga: {{range}}",
+        "removeFilter": "Ka saar {{filter}}"
       }
     },
     "billing": {

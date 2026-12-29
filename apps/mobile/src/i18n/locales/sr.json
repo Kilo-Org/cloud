@@ -3675,6 +3675,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Sopstveni API ključ"
         }
+      },
+      "searchPlaceholder": "Pretraži dnevnik revizije",
+      "filteredEmptyTitle": "Nema odgovarajućih događaja",
+      "filteredEmptyDescription": "Pokušajte drugu pretragu ili očistite filtere.",
+      "filters": {
+        "open": "Filteri",
+        "openWithCount": "Filteri, {{activeCount}} aktivnih",
+        "title": "Filtriraj dnevnik revizije",
+        "actionLabel": "Radnje",
+        "actionSearchPlaceholder": "Pretraži radnje",
+        "noActions": "Nema odgovarajućih radnji",
+        "actorEmailLabel": "Imejl aktera",
+        "dateRangeLabel": "Opseg datuma",
+        "timeAll": "Svo vreme",
+        "time24h": "Poslednja 24 sata",
+        "time7d": "Poslednjih 7 dana",
+        "time30d": "Poslednjih 30 dana",
+        "timeCustom": "Prilagođeni datumi",
+        "startDate": "Datum početka",
+        "endDate": "Datum završetka",
+        "anyDate": "Bilo koji datum",
+        "rangeInvalid": "Datum početka ne sme biti posle datuma završetka.",
+        "actorChip": "Akter: {{email}}",
+        "timeChip": "Vreme: {{range}}",
+        "removeFilter": "Ukloni {{filter}}"
       }
     },
     "billing": {

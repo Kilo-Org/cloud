@@ -3546,6 +3546,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "ប្រើសោផ្ទាល់ខ្លួន"
         }
+      },
+      "searchPlaceholder": "ស្វែងរកកំណត់ហេតុសវនកម្ម",
+      "filteredEmptyTitle": "គ្មានព្រឹត្តិការណ៍ដែលត្រូវគ្នា",
+      "filteredEmptyDescription": "សូមសាកល្បងស្វែងរកផ្សេង ឬសម្អាតតម្រង។",
+      "filters": {
+        "open": "តម្រង",
+        "openWithCount": "តម្រង សកម្ម {{activeCount}}",
+        "title": "តម្រងកំណត់ហេតុសវនកម្ម",
+        "actionLabel": "សកម្មភាព",
+        "actionSearchPlaceholder": "ស្វែងរកសកម្មភាព",
+        "noActions": "គ្មានសកម្មភាពដែលត្រូវគ្នា",
+        "actorEmailLabel": "អ៊ីមែលអ្នកធ្វើសកម្មភាព",
+        "dateRangeLabel": "ចន្លោះកាលបរិច្ឆេទ",
+        "timeAll": "គ្រប់ពេល",
+        "time24h": "24 ម៉ោងចុងក្រោយ",
+        "time7d": "7 ថ្ងៃចុងក្រោយ",
+        "time30d": "30 ថ្ងៃចុងក្រោយ",
+        "timeCustom": "កាលបរិច្ឆេទផ្ទាល់ខ្លួន",
+        "startDate": "កាលបរិច្ឆេទចាប់ផ្តើម",
+        "endDate": "កាលបរិច្ឆេទបញ្ចប់",
+        "anyDate": "កាលបរិច្ឆេទណាមួយ",
+        "rangeInvalid": "កាលបរិច្ឆេទចាប់ផ្តើមត្រូវតែស្មើ ឬមុនកាលបរិច្ឆេទបញ្ចប់។",
+        "actorChip": "អ្នកធ្វើសកម្មភាព៖ {{email}}",
+        "timeChip": "ពេលវេលា៖ {{range}}",
+        "removeFilter": "ដក {{filter}} ចេញ"
       }
     },
     "billing": {

@@ -1,11 +1,13 @@
+/* eslint-disable max-lines -- the screen owns its filter bar, debounced search, four states and filter sheet wiring */
 import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
-import { memo, type ReactNode, useCallback, useState } from 'react';
+import { memo, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View, type ViewStyle } from 'react-native';
 
-import { EmptyState } from '@/components/empty-state';
+import { EmptyState, StateAction } from '@/components/empty-state';
 import { auditActionLabel } from '@/components/organization/audit-log-action-label';
 import { auditEntryDetail } from '@/components/organization/audit-log-detail';
+import { AuditLogFilterSheetView } from '@/components/organization/audit-log-filter-sheet';
 import { OrganizationBoundary } from '@/components/organization/organization-boundary';
 import { canViewOrgAuditLog } from '@/components/organization/organization-settings-rows';
 import { PermissionDenied } from '@/components/organization/permission-denied';
@@ -14,9 +16,10 @@ import { ScreenHeader } from '@/components/screen-header';
 import { useTabBarBottomPadding } from '@/components/tab-screen';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import { ChevronDown, ChevronUp, ScrollText } from '@/components/ui/icons';
+import { ChevronDown, ChevronUp, ScrollText, SlidersHorizontal, X } from '@/components/ui/icons';
 import { RefreshControl } from '@/components/ui/refresh-control';
 import { RefreshProgress } from '@/components/ui/refresh-progress';
+import { SearchField } from '@/components/ui/search-field';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
@@ -25,6 +28,17 @@ import { useManualRefresh } from '@/lib/hooks/use-manual-refresh';
 import { type OrgAuditLogEntry, useOrgAuditLogPage } from '@/lib/hooks/use-org-billing-queries';
 import { useOrgBoundary } from '@/lib/hooks/use-organization-queries';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
+import {
+  activeAuditLogFilterCount,
+  activeAuditLogFilters,
+  auditLogFilterChipLabel,
+  type AuditLogFilters,
+  clearAuditLogFilters,
+  EMPTY_AUDIT_LOG_FILTERS,
+  hasActiveAuditLogFilters,
+  normalizeAuditLogFilters,
+  removeAuditLogFilter,
+} from '@/lib/organization/audit-log-filters';
 import { ORGANIZATION_HUB_PATH } from '@/lib/organization-navigation';
 import { parseTimestamp } from '@/lib/utils';
 
@@ -144,79 +158,108 @@ const AuditLogRow = memo(function AuditLogRow({ entry }: Readonly<{ entry: OrgAu
   );
 });
 
+const SEARCH_DEBOUNCE_MS = 300;
+
+type OrganizationAuditLogScreenViewProps = Readonly<{
+  isPending: boolean;
+  isFirstPageError: boolean;
+  isFetching: boolean;
+  isFetchNextPageError: boolean;
+  isFetchingNextPage: boolean;
+  entries: readonly OrgAuditLogEntry[];
+  hasMore: boolean;
+  filters: AuditLogFilters;
+  onFiltersChange: (filters: AuditLogFilters) => void;
+  refreshing: boolean;
+  onRefresh: () => void;
+  onRetry: () => void;
+  onLoadMore: () => void;
+  initialSheetOpen?: boolean;
+}>;
+
 /**
- * The organization's audit log, read-only.
- *
- * The web page is the same list of `organization_audit_logs` rows; this screen
- * pages it through `organizations.auditLogs.list` with that procedure's own
- * `before` cursor. It carries the web sidebar's gate: a billing role on the
- * enterprise plan.
+ * The audit log screen's body: the search and filter controls, the four list
+ * states and the filter sheet. Kept separate from the connected wrapper so the
+ * design-gate fixture renders the same surface against fixed states.
  */
-export function OrganizationAuditLogScreen() {
+export function OrganizationAuditLogScreenView({
+  isPending,
+  isFirstPageError,
+  isFetching,
+  isFetchNextPageError,
+  isFetchingNextPage,
+  entries,
+  hasMore,
+  filters,
+  onFiltersChange,
+  refreshing,
+  onRefresh,
+  onRetry,
+  onLoadMore,
+  initialSheetOpen = false,
+}: Readonly<OrganizationAuditLogScreenViewProps>) {
   const { t } = useTranslation();
-  const { organizationId, role, org, isResolving } = useOrgBoundary();
-  const allowed = org != null && canViewOrgAuditLog(role, org.plan);
-  const { query, entries, hasMore } = useOrgAuditLogPage(organizationId, allowed);
+  const colors = useThemeColors();
   const paddingBottom = useTabBarBottomPadding();
+  const [searchText, setSearchText] = useState(filters.fuzzySearch);
+  const [searchKey, setSearchKey] = useState(0);
+  const [sheetOpen, setSheetOpen] = useState(initialSheetOpen);
+  const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const filtersRef = useRef(filters);
+  filtersRef.current = filters;
 
-  // An audit entry can be written while this screen is open (another admin
-  // changes settings on the web), so the pull is the reader's way to ask for
-  // the new events without leaving the list.
-  const [refreshing, onRefresh] = useManualRefresh(query.refetch, t('common.couldNotRefresh'));
+  const cancelSearchTimer = useCallback(() => {
+    if (searchTimer.current !== null) {
+      clearTimeout(searchTimer.current);
+      searchTimer.current = null;
+    }
+  }, []);
+  useEffect(() => cancelSearchTimer, [cancelSearchTimer]);
+
+  const commitSearch = useCallback(
+    (text: string) => {
+      onFiltersChange(normalizeAuditLogFilters({ ...filtersRef.current, fuzzySearch: text }));
+    },
+    [onFiltersChange]
+  );
+  const handleSearchChange = useCallback(
+    (text: string) => {
+      setSearchText(text);
+      cancelSearchTimer();
+      searchTimer.current = setTimeout(() => {
+        searchTimer.current = null;
+        commitSearch(text);
+      }, SEARCH_DEBOUNCE_MS);
+    },
+    [cancelSearchTimer, commitSearch]
+  );
+  const handleSearchClear = useCallback(() => {
+    cancelSearchTimer();
+    setSearchText('');
+    commitSearch('');
+  }, [cancelSearchTimer, commitSearch]);
+  const clearAllFilters = useCallback(() => {
+    cancelSearchTimer();
+    setSearchText('');
+    setSearchKey(key => key + 1);
+    onFiltersChange(clearAuditLogFilters());
+  }, [cancelSearchTimer, onFiltersChange]);
+
   const refreshControl = <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />;
-
-  // `AuditLogRow` is memoized at module scope, so one identity across data
-  // updates keeps every unchanged row from re-rendering. The row reads `t`
-  // itself instead of taking it as a prop: `useTranslation` subscribes each row
-  // to a language change, which a prop that never changes could not.
   const renderItem = useCallback(
     ({ item }: ListRenderItemInfo<OrgAuditLogEntry>) => <AuditLogRow entry={item} />,
     []
   );
 
-  if (isResolving || organizationId == null || org == null) {
-    return (
-      <OrganizationBoundary
-        title={t('organization.auditLog.title')}
-        backFallback={ORGANIZATION_HUB_PATH}
-      />
-    );
-  }
-
-  if (!allowed) {
-    return (
-      <View className="flex-1 bg-background">
-        <ScreenHeader
-          title={t('organization.auditLog.title')}
-          backFallback={ORGANIZATION_HUB_PATH}
-        />
-        <PermissionDenied
-          description={t('organization.auditLog.permissionDenied')}
-          showBack={false}
-        />
-      </View>
-    );
-  }
-
-  const isFirstPageError = query.isError && (query.data?.pages.length ?? 0) === 0;
-  // A later-page failure keeps the loaded rows and offers an inline retry;
-  // reading `isFetchNextPageError` rather than `isError` keeps a failed
-  // background refetch of page one from replacing the list.
-  const isLaterPageError = query.isFetchNextPageError;
+  const isLaterPageError = isFetchNextPageError;
   const isEmptyList = entries.length === 0 && !hasMore && !isLaterPageError;
-
-  // The populated list's reduced-motion band sits above the scroller, never
-  // inside it. Under reduced motion it reserves its own row whether or not a
-  // pull is in flight, so in flow inside the scroll body it would move the
-  // first row at rest and scroll away with the rows; above the scroller it is a
-  // sibling in this screen's own column, which carries no gap, so under motion
-  // its empty box changes nothing. The skeleton and first-page-error branches
-  // carry no pull, and the empty state's own centered scroller draws its band,
-  // so this one belongs to the list branch alone.
-  const showsRefreshBand = !query.isPending && !isFirstPageError && !isEmptyList;
+  const filtered = hasActiveAuditLogFilters(filters);
+  const activeFilters = activeAuditLogFilters(filters);
+  const filterCount = activeAuditLogFilterCount(filters);
+  const showsRefreshBand = !isPending && !isFirstPageError && !isEmptyList;
 
   let body: ReactNode = null;
-  if (query.isPending) {
+  if (isPending) {
     body = (
       <View className="gap-3 pt-3">
         <RowSkeleton />
@@ -225,9 +268,17 @@ export function OrganizationAuditLogScreen() {
       </View>
     );
   } else if (isFirstPageError) {
-    body = <QueryError onRetry={() => void query.refetch()} isRetrying={query.isFetching} />;
+    body = <QueryError onRetry={onRetry} isRetrying={isFetching} />;
   } else if (isEmptyList) {
-    body = (
+    body = filtered ? (
+      <EmptyState
+        icon={ScrollText}
+        title={t('organization.auditLog.filteredEmptyTitle')}
+        description={t('organization.auditLog.filteredEmptyDescription')}
+        action={<StateAction label={t('common.clearFilters')} icon={X} onPress={clearAllFilters} />}
+        refreshControl={refreshControl}
+      />
+    ) : (
       <EmptyState
         icon={ScrollText}
         title={t('organization.auditLog.emptyTitle')}
@@ -246,8 +297,8 @@ export function OrganizationAuditLogScreen() {
             <Button
               variant="outline"
               size="sm"
-              onPress={() => void query.fetchNextPage()}
-              loading={query.isFetchingNextPage}
+              onPress={onLoadMore}
+              loading={isFetchingNextPage}
               accessibilityLabel={t('common.loadMore')}
             >
               <Text>{t('common.loadMore')}</Text>
@@ -262,8 +313,8 @@ export function OrganizationAuditLogScreen() {
             <Button
               variant="outline"
               size="sm"
-              onPress={() => void query.fetchNextPage()}
-              loading={query.isFetchingNextPage}
+              onPress={onLoadMore}
+              loading={isFetchingNextPage}
               accessibilityLabel={t('common.retry')}
             >
               <Text>{t('common.retry')}</Text>
@@ -292,9 +343,151 @@ export function OrganizationAuditLogScreen() {
 
   return (
     <View className="flex-1 bg-background">
-      <ScreenHeader title={t('organization.auditLog.title')} backFallback={ORGANIZATION_HUB_PATH} />
+      <View className="gap-2 px-4 pt-3">
+        <SearchField
+          key={searchKey}
+          placeholder={t('organization.auditLog.searchPlaceholder')}
+          hasText={searchText !== ''}
+          defaultValue={searchText}
+          onChangeText={handleSearchChange}
+          onClear={handleSearchClear}
+        />
+        <View className="flex-row flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            testID="audit-log-open-filters"
+            accessibilityLabel={
+              filterCount > 0
+                ? t('organization.auditLog.filters.openWithCount', { activeCount: filterCount })
+                : t('organization.auditLog.filters.open')
+            }
+            onPress={() => {
+              setSheetOpen(true);
+            }}
+          >
+            <SlidersHorizontal size={16} color={colors.foreground} />
+            <Text>{t('organization.auditLog.filters.open')}</Text>
+            {filterCount > 0 ? <Text>{String(filterCount)}</Text> : null}
+          </Button>
+          {filtered ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              testID="audit-log-clear-filters"
+              onPress={clearAllFilters}
+            >
+              <Text>{t('common.clearFilters')}</Text>
+            </Button>
+          ) : null}
+        </View>
+        {activeFilters.length > 0 ? (
+          <View className="flex-row flex-wrap items-center gap-2">
+            {activeFilters.map(filter => {
+              const label = auditLogFilterChipLabel(t, filter);
+              let key = 'time';
+              if (filter.kind === 'action') {
+                key = `action-${filter.action}`;
+              } else if (filter.kind === 'actorEmail') {
+                key = `actor-${filter.actorEmail}`;
+              }
+              return (
+                <Button
+                  key={key}
+                  variant="secondary"
+                  size="sm"
+                  testID={`audit-log-chip-${key}`}
+                  accessibilityLabel={t('organization.auditLog.filters.removeFilter', {
+                    filter: label,
+                  })}
+                  onPress={() => {
+                    onFiltersChange(removeAuditLogFilter(filters, filter));
+                  }}
+                >
+                  <Text numberOfLines={1}>{label}</Text>
+                  <X size={14} color={colors.secondaryForeground} />
+                </Button>
+              );
+            })}
+          </View>
+        ) : null}
+      </View>
       {showsRefreshBand ? <RefreshProgress refreshControl={refreshControl} /> : null}
       {body}
+      <AuditLogFilterSheetView
+        visible={sheetOpen}
+        filters={filters}
+        onApply={onFiltersChange}
+        onClearAll={clearAllFilters}
+        onClose={() => {
+          setSheetOpen(false);
+        }}
+      />
+    </View>
+  );
+}
+
+/**
+ * The organization's audit log, read-only.
+ *
+ * The web page is the same list of `organization_audit_logs` rows; this screen
+ * pages it through `organizations.auditLogs.list` with that procedure's own
+ * `before` cursor. It carries the web sidebar's gate: a billing role on the
+ * enterprise plan.
+ */
+export function OrganizationAuditLogScreen() {
+  const { t } = useTranslation();
+  const { organizationId, role, org, isResolving } = useOrgBoundary();
+  const allowed = org != null && canViewOrgAuditLog(role, org.plan);
+  const [filters, setFilters] = useState<AuditLogFilters>(EMPTY_AUDIT_LOG_FILTERS);
+  const { query, entries, hasMore } = useOrgAuditLogPage(organizationId, allowed, filters);
+
+  const [refreshing, onRefresh] = useManualRefresh(query.refetch, t('common.couldNotRefresh'));
+
+  if (isResolving || organizationId == null || org == null) {
+    return (
+      <OrganizationBoundary
+        title={t('organization.auditLog.title')}
+        backFallback={ORGANIZATION_HUB_PATH}
+      />
+    );
+  }
+
+  if (!allowed) {
+    return (
+      <View className="flex-1 bg-background">
+        <ScreenHeader
+          title={t('organization.auditLog.title')}
+          backFallback={ORGANIZATION_HUB_PATH}
+        />
+        <PermissionDenied
+          description={t('organization.auditLog.permissionDenied')}
+          showBack={false}
+        />
+      </View>
+    );
+  }
+
+  const isFirstPageError = query.isError && (query.data?.pages.length ?? 0) === 0;
+
+  return (
+    <View className="flex-1 bg-background">
+      <ScreenHeader title={t('organization.auditLog.title')} backFallback={ORGANIZATION_HUB_PATH} />
+      <OrganizationAuditLogScreenView
+        isPending={query.isPending}
+        isFirstPageError={isFirstPageError}
+        isFetching={query.isFetching}
+        isFetchNextPageError={query.isFetchNextPageError}
+        isFetchingNextPage={query.isFetchingNextPage}
+        entries={entries}
+        hasMore={hasMore}
+        filters={filters}
+        onFiltersChange={setFilters}
+        refreshing={refreshing}
+        onRefresh={onRefresh}
+        onRetry={() => void query.refetch()}
+        onLoadMore={() => void query.fetchNextPage()}
+      />
     </View>
   );
 }

@@ -3735,6 +3735,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Собственный ключ API"
         }
+      },
+      "searchPlaceholder": "Поиск по журналу аудита",
+      "filteredEmptyTitle": "Нет подходящих событий",
+      "filteredEmptyDescription": "Попробуйте изменить запрос или сбросить фильтры.",
+      "filters": {
+        "open": "Фильтры",
+        "openWithCount": "Фильтры, активно: {{activeCount}}",
+        "title": "Фильтр журнала аудита",
+        "actionLabel": "Действия",
+        "actionSearchPlaceholder": "Поиск действий",
+        "noActions": "Нет подходящих действий",
+        "actorEmailLabel": "Email исполнителя",
+        "dateRangeLabel": "Диапазон дат",
+        "timeAll": "За всё время",
+        "time24h": "За 24 часа",
+        "time7d": "За 7 дней",
+        "time30d": "За 30 дней",
+        "timeCustom": "Свои даты",
+        "startDate": "Дата начала",
+        "endDate": "Дата окончания",
+        "anyDate": "Любая дата",
+        "rangeInvalid": "Дата начала должна быть не позже даты окончания.",
+        "actorChip": "Исполнитель: {{email}}",
+        "timeChip": "Время: {{range}}",
+        "removeFilter": "Удалить {{filter}}"
       }
     },
     "billing": {

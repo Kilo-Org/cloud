@@ -3599,6 +3599,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Khóa API riêng của bạn"
         }
+      },
+      "searchPlaceholder": "Tìm kiếm nhật ký kiểm tra",
+      "filteredEmptyTitle": "Không có sự kiện phù hợp",
+      "filteredEmptyDescription": "Hãy thử tìm kiếm khác hoặc xóa bộ lọc.",
+      "filters": {
+        "open": "Bộ lọc",
+        "openWithCount": "Bộ lọc, {{activeCount}} đang bật",
+        "title": "Lọc nhật ký kiểm tra",
+        "actionLabel": "Hành động",
+        "actionSearchPlaceholder": "Tìm kiếm hành động",
+        "noActions": "Không có hành động phù hợp",
+        "actorEmailLabel": "Email người thực hiện",
+        "dateRangeLabel": "Khoảng thời gian",
+        "timeAll": "Tất cả thời gian",
+        "time24h": "24 giờ qua",
+        "time7d": "7 ngày qua",
+        "time30d": "30 ngày qua",
+        "timeCustom": "Ngày tùy chỉnh",
+        "startDate": "Ngày bắt đầu",
+        "endDate": "Ngày kết thúc",
+        "anyDate": "Bất kỳ ngày nào",
+        "rangeInvalid": "Ngày bắt đầu phải bằng hoặc trước ngày kết thúc.",
+        "actorChip": "Người thực hiện: {{email}}",
+        "timeChip": "Thời gian: {{range}}",
+        "removeFilter": "Xóa {{filter}}"
       }
     },
     "billing": {

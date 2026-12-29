@@ -3607,6 +3607,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "የራስዎ API ቁልፍ"
         }
+      },
+      "searchPlaceholder": "የኦዲት መዝገብ ፈልጉ",
+      "filteredEmptyTitle": "ተዛማጅ ክስተቶች የሉም",
+      "filteredEmptyDescription": "ሌላ ፍለጋ ይሞክሩ ወይም ማጣሪያዎቹን ያጽዱ።",
+      "filters": {
+        "open": "ማጣሪያዎች",
+        "openWithCount": "ማጣሪያዎች፣ {{activeCount}} ንቁ",
+        "title": "የኦዲት መዝገብ ማጣሪያ",
+        "actionLabel": "እርምጃዎች",
+        "actionSearchPlaceholder": "እርምጃዎችን ፈልጉ",
+        "noActions": "ተዛማጅ እርምጃዎች የሉም",
+        "actorEmailLabel": "የተግባር ፈጻሚ ኢሜይል",
+        "dateRangeLabel": "የቀን ክልል",
+        "timeAll": "ሁሉም ጊዜ",
+        "time24h": "ባለፉት 24 ሰዓታት",
+        "time7d": "ባለፉት 7 ቀናት",
+        "time30d": "ባለፉት 30 ቀናት",
+        "timeCustom": "ብጁ ቀናት",
+        "startDate": "የመጀመሪያ ቀን",
+        "endDate": "የማብቂያ ቀን",
+        "anyDate": "ማንኛውም ቀን",
+        "rangeInvalid": "የመጀመሪያ ቀን በማብቂያ ቀን ላይ ወይም ከዚያ በፊት መሆን አለበት።",
+        "actorChip": "ተግባር ፈጻሚ፦ {{email}}",
+        "timeChip": "ጊዜ፦ {{range}}",
+        "removeFilter": "{{filter}}ን አስወግድ"
       }
     },
     "billing": {

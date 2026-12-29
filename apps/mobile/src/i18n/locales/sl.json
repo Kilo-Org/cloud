@@ -3743,6 +3743,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Lastni ključ API"
         }
+      },
+      "searchPlaceholder": "Iskanje revizijskega dnevnika",
+      "filteredEmptyTitle": "Ni ujemajočih se dogodkov",
+      "filteredEmptyDescription": "Poskusite z drugim iskanjem ali počistite filtre.",
+      "filters": {
+        "open": "Filtri",
+        "openWithCount": "Filtri, {{activeCount}} aktivnih",
+        "title": "Filtri revizijskega dnevnika",
+        "actionLabel": "Dejanja",
+        "actionSearchPlaceholder": "Iskanje dejanj",
+        "noActions": "Ni ujemajočih se dejanj",
+        "actorEmailLabel": "E-pošta izvajalca",
+        "dateRangeLabel": "Datumsko obdobje",
+        "timeAll": "Ves čas",
+        "time24h": "Zadnjih 24 ur",
+        "time7d": "Zadnjih 7 dni",
+        "time30d": "Zadnjih 30 dni",
+        "timeCustom": "Prilagojeni datumi",
+        "startDate": "Začetni datum",
+        "endDate": "Končni datum",
+        "anyDate": "Kateri koli datum",
+        "rangeInvalid": "Začetni datum mora biti enak ali pred končnim datumom.",
+        "actorChip": "Izvajalec: {{email}}",
+        "timeChip": "Čas: {{range}}",
+        "removeFilter": "Odstrani {{filter}}"
       }
     },
     "billing": {

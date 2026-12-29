@@ -3546,6 +3546,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Kunci API anda sendiri"
         }
+      },
+      "searchPlaceholder": "Cari log audit",
+      "filteredEmptyTitle": "Tiada peristiwa sepadan",
+      "filteredEmptyDescription": "Cuba carian lain atau kosongkan penapis.",
+      "filters": {
+        "open": "Penapis",
+        "openWithCount": "Penapis, {{activeCount}} aktif",
+        "title": "Tapis log audit",
+        "actionLabel": "Tindakan",
+        "actionSearchPlaceholder": "Cari tindakan",
+        "noActions": "Tiada tindakan sepadan",
+        "actorEmailLabel": "E-mel pelaku",
+        "dateRangeLabel": "Julat tarikh",
+        "timeAll": "Sepanjang masa",
+        "time24h": "24 jam lepas",
+        "time7d": "7 hari lepas",
+        "time30d": "30 hari lepas",
+        "timeCustom": "Tarikh tersuai",
+        "startDate": "Tarikh mula",
+        "endDate": "Tarikh tamat",
+        "anyDate": "Mana-mana tarikh",
+        "rangeInvalid": "Tarikh mula mestilah pada atau sebelum tarikh tamat.",
+        "actorChip": "Pelaku: {{email}}",
+        "timeChip": "Masa: {{range}}",
+        "removeFilter": "Buang {{filter}}"
       }
     },
     "billing": {

@@ -3538,6 +3538,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "自備 API 金鑰"
         }
+      },
+      "searchPlaceholder": "搜尋稽核記錄",
+      "filteredEmptyTitle": "沒有符合的事件",
+      "filteredEmptyDescription": "請嘗試其他搜尋字詞或清除篩選條件。",
+      "filters": {
+        "open": "篩選器",
+        "openWithCount": "篩選器，已啟用 {{activeCount}} 項",
+        "title": "篩選稽核記錄",
+        "actionLabel": "動作",
+        "actionSearchPlaceholder": "搜尋動作",
+        "noActions": "沒有符合的動作",
+        "actorEmailLabel": "執行者電子郵件",
+        "dateRangeLabel": "日期範圍",
+        "timeAll": "所有時間",
+        "time24h": "過去 24 小時",
+        "time7d": "過去 7 天",
+        "time30d": "過去 30 天",
+        "timeCustom": "自訂日期",
+        "startDate": "開始日期",
+        "endDate": "結束日期",
+        "anyDate": "任何日期",
+        "rangeInvalid": "開始日期必須早於或等於結束日期。",
+        "actorChip": "執行者：{{email}}",
+        "timeChip": "時間：{{range}}",
+        "removeFilter": "移除 {{filter}}"
       }
     },
     "billing": {

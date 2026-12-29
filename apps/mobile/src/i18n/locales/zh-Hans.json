@@ -3536,6 +3536,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "自带 API 密钥"
         }
+      },
+      "searchPlaceholder": "搜索审计日志",
+      "filteredEmptyTitle": "无匹配事件",
+      "filteredEmptyDescription": "请尝试其他搜索或清除筛选条件。",
+      "filters": {
+        "open": "筛选",
+        "openWithCount": "筛选，{{activeCount}} 个已启用",
+        "title": "筛选审计日志",
+        "actionLabel": "操作",
+        "actionSearchPlaceholder": "搜索操作",
+        "noActions": "无匹配操作",
+        "actorEmailLabel": "操作者邮箱",
+        "dateRangeLabel": "日期范围",
+        "timeAll": "全部时间",
+        "time24h": "最近 24 小时",
+        "time7d": "最近 7 天",
+        "time30d": "最近 30 天",
+        "timeCustom": "自定义日期",
+        "startDate": "开始日期",
+        "endDate": "结束日期",
+        "anyDate": "任意日期",
+        "rangeInvalid": "开始日期必须等于或早于结束日期。",
+        "actorChip": "操作者：{{email}}",
+        "timeChip": "时间：{{range}}",
+        "removeFilter": "移除 {{filter}}"
       }
     },
     "billing": {

@@ -3607,6 +3607,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "নিজের API কী"
         }
+      },
+      "searchPlaceholder": "অডিট লগ অনুসন্ধান করুন",
+      "filteredEmptyTitle": "মিলে যাওয়া ইভেন্ট নেই",
+      "filteredEmptyDescription": "অন্য একটি অনুসন্ধান চেষ্টা করুন বা ফিল্টারগুলো মুছে দিন।",
+      "filters": {
+        "open": "ফিল্টার",
+        "openWithCount": "ফিল্টার, {{activeCount}}টি সক্রিয়",
+        "title": "অডিট লগ ফিল্টার করুন",
+        "actionLabel": "অ্যাকশন",
+        "actionSearchPlaceholder": "অ্যাকশন অনুসন্ধান করুন",
+        "noActions": "মিলে যাওয়া অ্যাকশন নেই",
+        "actorEmailLabel": "অ্যাক্টরের ইমেইল",
+        "dateRangeLabel": "তারিখের পরিসর",
+        "timeAll": "সব সময়",
+        "time24h": "গত ২৪ ঘণ্টা",
+        "time7d": "গত ৭ দিন",
+        "time30d": "গত ৩০ দিন",
+        "timeCustom": "কাস্টম তারিখ",
+        "startDate": "শুরুর তারিখ",
+        "endDate": "শেষের তারিখ",
+        "anyDate": "যেকোনো তারিখ",
+        "rangeInvalid": "শুরুর তারিখ শেষের তারিখের সমান বা তার আগে হতে হবে।",
+        "actorChip": "অ্যাক্টর: {{email}}",
+        "timeChip": "সময়: {{range}}",
+        "removeFilter": "{{filter}} সরান"
       }
     },
     "billing": {

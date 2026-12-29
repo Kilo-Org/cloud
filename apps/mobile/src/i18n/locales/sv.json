@@ -3607,6 +3607,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Din egen API-nyckel"
         }
+      },
+      "searchPlaceholder": "Sök i granskningsloggen",
+      "filteredEmptyTitle": "Inga matchande händelser",
+      "filteredEmptyDescription": "Prova en annan sökning eller rensa filtren.",
+      "filters": {
+        "open": "Filter",
+        "openWithCount": "Filter, {{activeCount}} aktiva",
+        "title": "Filtrera granskningsloggen",
+        "actionLabel": "Åtgärder",
+        "actionSearchPlaceholder": "Sök åtgärder",
+        "noActions": "Inga matchande åtgärder",
+        "actorEmailLabel": "Aktörens e-post",
+        "dateRangeLabel": "Datumintervall",
+        "timeAll": "Alla tider",
+        "time24h": "Senaste 24 timmarna",
+        "time7d": "Senaste 7 dagarna",
+        "time30d": "Senaste 30 dagarna",
+        "timeCustom": "Anpassade datum",
+        "startDate": "Startdatum",
+        "endDate": "Slutdatum",
+        "anyDate": "Valfritt datum",
+        "rangeInvalid": "Startdatumet måste vara på eller före slutdatumet.",
+        "actorChip": "Aktör: {{email}}",
+        "timeChip": "Tid: {{range}}",
+        "removeFilter": "Ta bort {{filter}}"
       }
     },
     "billing": {

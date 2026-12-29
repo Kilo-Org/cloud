@@ -3599,6 +3599,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "अपनी खुद की API कुंजी"
         }
+      },
+      "searchPlaceholder": "ऑडिट लॉग खोजें",
+      "filteredEmptyTitle": "कोई मेल खाता इवेंट नहीं",
+      "filteredEmptyDescription": "कोई दूसरी खोज आज़माएँ या फ़िल्टर साफ़ करें।",
+      "filters": {
+        "open": "फ़िल्टर",
+        "openWithCount": "फ़िल्टर, {{activeCount}} सक्रिय",
+        "title": "ऑडिट लॉग फ़िल्टर करें",
+        "actionLabel": "कार्रवाइयाँ",
+        "actionSearchPlaceholder": "कार्रवाइयाँ खोजें",
+        "noActions": "कोई मेल खाती कार्रवाई नहीं",
+        "actorEmailLabel": "कर्ता ईमेल",
+        "dateRangeLabel": "दिनांक सीमा",
+        "timeAll": "सभी समय",
+        "time24h": "पिछले 24 घंटे",
+        "time7d": "पिछले 7 दिन",
+        "time30d": "पिछले 30 दिन",
+        "timeCustom": "कस्टम दिनांक",
+        "startDate": "आरंभ दिनांक",
+        "endDate": "समाप्ति दिनांक",
+        "anyDate": "कोई भी दिनांक",
+        "rangeInvalid": "आरंभ दिनांक समाप्ति दिनांक पर या उससे पहले होना चाहिए।",
+        "actorChip": "कर्ता: {{email}}",
+        "timeChip": "समय: {{range}}",
+        "removeFilter": "{{filter}} हटाएँ"
       }
     },
     "billing": {

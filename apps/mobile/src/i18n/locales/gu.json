@@ -3607,6 +3607,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "તમારી પોતાની API કી"
         }
+      },
+      "searchPlaceholder": "ઑડિટ લૉગ શોધો",
+      "filteredEmptyTitle": "કોઈ મેળ ખાતી ઇવેન્ટ નથી",
+      "filteredEmptyDescription": "બીજું શોધ અજમાવો અથવા ફિલ્ટર્સ સાફ કરો.",
+      "filters": {
+        "open": "ફિલ્ટર્સ",
+        "openWithCount": "ફિલ્ટર્સ, {{activeCount}} સક્રિય",
+        "title": "ઑડિટ લૉગ ફિલ્ટર કરો",
+        "actionLabel": "ક્રિયાઓ",
+        "actionSearchPlaceholder": "ક્રિયાઓ શોધો",
+        "noActions": "મેળ ખાતી કોઈ ક્રિયાઓ નથી",
+        "actorEmailLabel": "કર્તા ઇમેઇલ",
+        "dateRangeLabel": "તારીખ શ્રેણી",
+        "timeAll": "બધો સમય",
+        "time24h": "છેલ્લા 24 કલાક",
+        "time7d": "છેલ્લા 7 દિવસ",
+        "time30d": "છેલ્લા 30 દિવસ",
+        "timeCustom": "કસ્ટમ તારીખો",
+        "startDate": "પ્રારંભ તારીખ",
+        "endDate": "અંતિમ તારીખ",
+        "anyDate": "કોઈપણ તારીખ",
+        "rangeInvalid": "પ્રારંભ તારીખ અંતિમ તારીખ પર અથવા તે પહેલાં હોવી જોઈએ.",
+        "actorChip": "કર્તા: {{email}}",
+        "timeChip": "સમય: {{range}}",
+        "removeFilter": "{{filter}} દૂર કરો"
       }
     },
     "billing": {

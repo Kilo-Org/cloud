@@ -3607,6 +3607,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Oma API võti"
         }
+      },
+      "searchPlaceholder": "Otsi auditilogist",
+      "filteredEmptyTitle": "Sobivaid sündmusi pole",
+      "filteredEmptyDescription": "Proovi teistsugust otsingut või tühjenda filtrid.",
+      "filters": {
+        "open": "Filtrid",
+        "openWithCount": "Filtrid, {{activeCount}} aktiivset",
+        "title": "Filtreeri auditilogi",
+        "actionLabel": "Toimingud",
+        "actionSearchPlaceholder": "Otsi toiminguid",
+        "noActions": "Sobivaid toiminguid pole",
+        "actorEmailLabel": "Tegija e-post",
+        "dateRangeLabel": "Kuupäevavahemik",
+        "timeAll": "Kogu aeg",
+        "time24h": "Viimased 24 tundi",
+        "time7d": "Viimased 7 päeva",
+        "time30d": "Viimased 30 päeva",
+        "timeCustom": "Kohandatud kuupäevad",
+        "startDate": "Alguskuupäev",
+        "endDate": "Lõppkuupäev",
+        "anyDate": "Mis tahes kuupäev",
+        "rangeInvalid": "Alguskuupäev peab olema lõppkuupäeval või enne seda.",
+        "actorChip": "Tegija: {{email}}",
+        "timeChip": "Aeg: {{range}}",
+        "removeFilter": "Eemalda {{filter}}"
       }
     },
     "billing": {

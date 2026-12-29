@@ -3607,6 +3607,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "اپنی API کلید"
         }
+      },
+      "searchPlaceholder": "آڈٹ لاگ تلاش کریں",
+      "filteredEmptyTitle": "کوئی مماثل ایونٹ نہیں",
+      "filteredEmptyDescription": "کوئی مختلف تلاش آزمائیں یا فلٹرز صاف کریں۔",
+      "filters": {
+        "open": "فلٹرز",
+        "openWithCount": "فلٹرز، {{activeCount}} فعال",
+        "title": "آڈٹ لاگ فلٹر کریں",
+        "actionLabel": "اقدامات",
+        "actionSearchPlaceholder": "اقدامات تلاش کریں",
+        "noActions": "کوئی مماثل اقدام نہیں",
+        "actorEmailLabel": "ایکٹر ای میل",
+        "dateRangeLabel": "تاریخ کی حد",
+        "timeAll": "ہر وقت",
+        "time24h": "گزشتہ 24 گھنٹے",
+        "time7d": "گزشتہ 7 دن",
+        "time30d": "گزشتہ 30 دن",
+        "timeCustom": "حسب ضرورت تاریخیں",
+        "startDate": "شروع کی تاریخ",
+        "endDate": "اختتام کی تاریخ",
+        "anyDate": "کوئی بھی تاریخ",
+        "rangeInvalid": "شروع کی تاریخ اختتام کی تاریخ سے پہلے یا اس کے برابر ہونی چاہیے۔",
+        "actorChip": "ایکٹر: {{email}}",
+        "timeChip": "وقت: {{range}}",
+        "removeFilter": "{{filter}} ہٹائیں"
       }
     },
     "billing": {

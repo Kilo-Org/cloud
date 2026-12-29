@@ -3607,6 +3607,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Öz açarınız"
         }
+      },
+      "searchPlaceholder": "Audit jurnalında axtar",
+      "filteredEmptyTitle": "Uyğun hadisə yoxdur",
+      "filteredEmptyDescription": "Fərqli axtarış sınayın və ya filtrləri təmizləyin.",
+      "filters": {
+        "open": "Filtrlər",
+        "openWithCount": "Filtrlər, {{activeCount}} aktiv",
+        "title": "Audit jurnalını filtrələ",
+        "actionLabel": "Əməliyyatlar",
+        "actionSearchPlaceholder": "Əməliyyatlarda axtar",
+        "noActions": "Uyğun əməliyyat yoxdur",
+        "actorEmailLabel": "İcraçı e-poçtu",
+        "dateRangeLabel": "Tarix aralığı",
+        "timeAll": "Bütün vaxt",
+        "time24h": "Son 24 saat",
+        "time7d": "Son 7 gün",
+        "time30d": "Son 30 gün",
+        "timeCustom": "Fərdi tarixlər",
+        "startDate": "Başlanğıc tarixi",
+        "endDate": "Bitiş tarixi",
+        "anyDate": "İstənilən tarix",
+        "rangeInvalid": "Başlanğıc tarixi bitiş tarixindən əvvəl və ya ona bərabər olmalıdır.",
+        "actorChip": "İcraçı: {{email}}",
+        "timeChip": "Vaxt: {{range}}",
+        "removeFilter": "{{filter}} sil"
       }
     },
     "billing": {

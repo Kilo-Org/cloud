@@ -3675,6 +3675,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Propria cheie API"
         }
+      },
+      "searchPlaceholder": "Caută în jurnalul de audit",
+      "filteredEmptyTitle": "Niciun eveniment potrivit",
+      "filteredEmptyDescription": "Încearcă o altă căutare sau șterge filtrele.",
+      "filters": {
+        "open": "Filtre",
+        "openWithCount": "Filtre, {{activeCount}} active",
+        "title": "Filtrează jurnalul de audit",
+        "actionLabel": "Acțiuni",
+        "actionSearchPlaceholder": "Caută acțiuni",
+        "noActions": "Nicio acțiune potrivită",
+        "actorEmailLabel": "Email actor",
+        "dateRangeLabel": "Interval de date",
+        "timeAll": "Toate perioadele",
+        "time24h": "Ultimele 24 de ore",
+        "time7d": "Ultimele 7 zile",
+        "time30d": "Ultimele 30 de zile",
+        "timeCustom": "Date personalizate",
+        "startDate": "Data de început",
+        "endDate": "Data de sfârșit",
+        "anyDate": "Orice dată",
+        "rangeInvalid": "Data de început trebuie să fie anterioară sau egală cu data de sfârșit.",
+        "actorChip": "Actor: {{email}}",
+        "timeChip": "Perioadă: {{range}}",
+        "removeFilter": "Elimină {{filter}}"
       }
     },
     "billing": {

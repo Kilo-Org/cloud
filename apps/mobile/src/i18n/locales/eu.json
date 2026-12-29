@@ -3607,6 +3607,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Zeure API gakoa"
         }
+      },
+      "searchPlaceholder": "Bilatu ikuskaritza-erregistroan",
+      "filteredEmptyTitle": "Ez dago bat datorren gertaerarik",
+      "filteredEmptyDescription": "Saiatu beste bilaketa batekin edo garbitu iragazkiak.",
+      "filters": {
+        "open": "Iragazkiak",
+        "openWithCount": "Iragazkiak, {{activeCount}} aktibo",
+        "title": "Iragazi ikuskaritza-erregistroa",
+        "actionLabel": "Ekintzak",
+        "actionSearchPlaceholder": "Bilatu ekintzak",
+        "noActions": "Ez dago bat datorren ekintzarik",
+        "actorEmailLabel": "Egilearen helbide elektronikoa",
+        "dateRangeLabel": "Data-tartea",
+        "timeAll": "Denbora guztia",
+        "time24h": "Azken 24 orduak",
+        "time7d": "Azken 7 egunak",
+        "time30d": "Azken 30 egunak",
+        "timeCustom": "Data pertsonalizatuak",
+        "startDate": "Hasiera-data",
+        "endDate": "Amaiera-data",
+        "anyDate": "Edozein data",
+        "rangeInvalid": "Hasiera-data amaiera-data baino lehenago edo berdina izan behar da.",
+        "actorChip": "Egilea: {{email}}",
+        "timeChip": "Denbora: {{range}}",
+        "removeFilter": "Kendu {{filter}}"
       }
     },
     "billing": {

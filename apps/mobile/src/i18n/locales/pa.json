@@ -3607,6 +3607,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "ਆਪਣੀ ਖੁਦ ਦੀ API ਕੁੰਜੀ"
         }
+      },
+      "searchPlaceholder": "ਆਡਿਟ ਲੌਗ ਖੋਜੋ",
+      "filteredEmptyTitle": "ਕੋਈ ਮੇਲ ਖਾਂਦਾ ਇਵੈਂਟ ਨਹੀਂ",
+      "filteredEmptyDescription": "ਵੱਖਰੀ ਖੋਜ ਅਜ਼ਮਾਓ ਜਾਂ ਫਿਲਟਰ ਸਾਫ਼ ਕਰੋ।",
+      "filters": {
+        "open": "ਫਿਲਟਰ",
+        "openWithCount": "ਫਿਲਟਰ, {{activeCount}} ਸਰਗਰਮ",
+        "title": "ਆਡਿਟ ਲੌਗ ਫਿਲਟਰ ਕਰੋ",
+        "actionLabel": "ਕਾਰਵਾਈਆਂ",
+        "actionSearchPlaceholder": "ਕਾਰਵਾਈਆਂ ਖੋਜੋ",
+        "noActions": "ਕੋਈ ਮੇਲ ਖਾਂਦੀ ਕਾਰਵਾਈ ਨਹੀਂ",
+        "actorEmailLabel": "ਐਕਟਰ ਈਮੇਲ",
+        "dateRangeLabel": "ਤਾਰੀਖ ਰੇਂਜ",
+        "timeAll": "ਸਾਰਾ ਸਮਾਂ",
+        "time24h": "ਪਿਛਲੇ 24 ਘੰਟੇ",
+        "time7d": "ਪਿਛਲੇ 7 ਦਿਨ",
+        "time30d": "ਪਿਛਲੇ 30 ਦਿਨ",
+        "timeCustom": "ਕਸਟਮ ਤਾਰੀਖਾਂ",
+        "startDate": "ਸ਼ੁਰੂਆਤੀ ਤਾਰੀਖ",
+        "endDate": "ਅੰਤ ਤਾਰੀਖ",
+        "anyDate": "ਕੋਈ ਵੀ ਤਾਰੀਖ",
+        "rangeInvalid": "ਸ਼ੁਰੂਆਤੀ ਤਾਰੀਖ ਅੰਤ ਤਾਰੀਖ ਤੋਂ ਪਹਿਲਾਂ ਜਾਂ ਉਸੇ ਦਿਨ ਹੋਣੀ ਚਾਹੀਦੀ ਹੈ।",
+        "actorChip": "ਐਕਟਰ: {{email}}",
+        "timeChip": "ਸਮਾਂ: {{range}}",
+        "removeFilter": "{{filter}} ਹਟਾਓ"
       }
     },
     "billing": {

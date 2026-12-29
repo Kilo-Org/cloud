@@ -3607,6 +3607,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "आफ्नै API कुञ्जी"
         }
+      },
+      "searchPlaceholder": "अडिट लग खोज्नुहोस्",
+      "filteredEmptyTitle": "कुनै मिल्दो घटना छैन",
+      "filteredEmptyDescription": "फरक खोज प्रयास गर्नुहोस् वा फिल्टरहरू खाली गर्नुहोस्।",
+      "filters": {
+        "open": "फिल्टरहरू",
+        "openWithCount": "फिल्टरहरू, {{activeCount}} सक्रिय",
+        "title": "अडिट लग फिल्टर गर्नुहोस्",
+        "actionLabel": "कार्यहरू",
+        "actionSearchPlaceholder": "कार्यहरू खोज्नुहोस्",
+        "noActions": "कुनै मिल्दो कार्य छैन",
+        "actorEmailLabel": "कर्ताको इमेल",
+        "dateRangeLabel": "मिति दायरा",
+        "timeAll": "सबै समय",
+        "time24h": "पछिल्ला 24 घण्टा",
+        "time7d": "पछिल्ला 7 दिन",
+        "time30d": "पछिल्ला 30 दिन",
+        "timeCustom": "कस्टम मितिहरू",
+        "startDate": "सुरु मिति",
+        "endDate": "अन्त्य मिति",
+        "anyDate": "कुनै पनि मिति",
+        "rangeInvalid": "सुरु मिति अन्त्य मिति भएको दिन वा त्यसअघि हुनुपर्छ।",
+        "actorChip": "कर्ता: {{email}}",
+        "timeChip": "समय: {{range}}",
+        "removeFilter": "{{filter}} हटाउनुहोस्"
       }
     },
     "billing": {

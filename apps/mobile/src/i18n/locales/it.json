@@ -3667,6 +3667,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Usa la tua chiave"
         }
+      },
+      "searchPlaceholder": "Cerca nel registro di controllo",
+      "filteredEmptyTitle": "Nessun evento corrispondente",
+      "filteredEmptyDescription": "Prova con una ricerca diversa o cancella i filtri.",
+      "filters": {
+        "open": "Filtri",
+        "openWithCount": "Filtri, {{activeCount}} attivi",
+        "title": "Filtra registro di controllo",
+        "actionLabel": "Azioni",
+        "actionSearchPlaceholder": "Cerca azioni",
+        "noActions": "Nessuna azione corrispondente",
+        "actorEmailLabel": "Email dell'attore",
+        "dateRangeLabel": "Intervallo di date",
+        "timeAll": "Tutto il periodo",
+        "time24h": "Ultime 24 ore",
+        "time7d": "Ultimi 7 giorni",
+        "time30d": "Ultimi 30 giorni",
+        "timeCustom": "Date personalizzate",
+        "startDate": "Data di inizio",
+        "endDate": "Data di fine",
+        "anyDate": "Qualsiasi data",
+        "rangeInvalid": "La data di inizio deve essere uguale o precedente alla data di fine.",
+        "actorChip": "Attore: {{email}}",
+        "timeChip": "Periodo: {{range}}",
+        "removeFilter": "Rimuovi {{filter}}"
       }
     },
     "billing": {

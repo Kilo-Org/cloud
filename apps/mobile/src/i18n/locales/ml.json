@@ -3607,6 +3607,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "സ്വന്തം API കീ"
         }
+      },
+      "searchPlaceholder": "ഓഡിറ്റ് ലോഗ് തിരയുക",
+      "filteredEmptyTitle": "പൊരുത്തപ്പെടുന്ന ഇവന്റുകളൊന്നുമില്ല",
+      "filteredEmptyDescription": "മറ്റൊരു തിരയൽ പരീക്ഷിക്കുക അല്ലെങ്കിൽ ഫിൽട്ടറുകൾ മായ്ക്കുക.",
+      "filters": {
+        "open": "ഫിൽട്ടറുകൾ",
+        "openWithCount": "ഫിൽട്ടറുകൾ, {{activeCount}} സജീവം",
+        "title": "ഓഡിറ്റ് ലോഗ് ഫിൽട്ടർ ചെയ്യുക",
+        "actionLabel": "പ്രവർത്തനങ്ങൾ",
+        "actionSearchPlaceholder": "പ്രവർത്തനങ്ങൾ തിരയുക",
+        "noActions": "പൊരുത്തപ്പെടുന്ന പ്രവർത്തനങ്ങളൊന്നുമില്ല",
+        "actorEmailLabel": "ആക്ടർ ഇമെയിൽ",
+        "dateRangeLabel": "തീയതി പരിധി",
+        "timeAll": "എല്ലാ സമയവും",
+        "time24h": "കഴിഞ്ഞ 24 മണിക്കൂർ",
+        "time7d": "കഴിഞ്ഞ 7 ദിവസം",
+        "time30d": "കഴിഞ്ഞ 30 ദിവസം",
+        "timeCustom": "ഇഷ്ടാനുസൃത തീയതികൾ",
+        "startDate": "ആരംഭ തീയതി",
+        "endDate": "അവസാന തീയതി",
+        "anyDate": "ഏത് തീയതിയും",
+        "rangeInvalid": "ആരംഭ തീയതി അവസാന തീയതിയിലോ അതിന് മുമ്പോ ആയിരിക്കണം.",
+        "actorChip": "ആക്ടർ: {{email}}",
+        "timeChip": "സമയം: {{range}}",
+        "removeFilter": "{{filter}} നീക്കം ചെയ്യുക"
       }
     },
     "billing": {

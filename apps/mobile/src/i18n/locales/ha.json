@@ -3607,6 +3607,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Maɓallin API ɗinka na kanka"
         }
+      },
+      "searchPlaceholder": "Nemo a rajistar bincike",
+      "filteredEmptyTitle": "Babu abubuwan bincike da suka dace",
+      "filteredEmptyDescription": "Gwada wani bincike daban ko share tacewa.",
+      "filters": {
+        "open": "Tacewa",
+        "openWithCount": "Tacewa, {{activeCount}} masu aiki",
+        "title": "Tace rajistar bincike",
+        "actionLabel": "Ayyuka",
+        "actionSearchPlaceholder": "Nemo ayyuka",
+        "noActions": "Babu ayyukan da suka dace",
+        "actorEmailLabel": "Imel ɗin mai aiki",
+        "dateRangeLabel": "Kewayon kwanan wata",
+        "timeAll": "Duk lokaci",
+        "time24h": "Awanni 24 na ƙarshe",
+        "time7d": "Kwanaki 7 na ƙarshe",
+        "time30d": "Kwanaki 30 na ƙarshe",
+        "timeCustom": "Kwanakin musamman",
+        "startDate": "Ranar farawa",
+        "endDate": "Ranar ƙarewa",
+        "anyDate": "Kowace rana",
+        "rangeInvalid": "Dole ranar farawa ta kasance a ranar ƙarewa ko kafin ta.",
+        "actorChip": "Mai aiki: {{email}}",
+        "timeChip": "Lokaci: {{range}}",
+        "removeFilter": "Cire {{filter}}"
       }
     },
     "billing": {

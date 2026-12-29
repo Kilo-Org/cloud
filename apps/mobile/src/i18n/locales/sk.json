@@ -3743,6 +3743,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Vlastný kľúč API"
         }
+      },
+      "searchPlaceholder": "Hľadať v protokole auditu",
+      "filteredEmptyTitle": "Žiadne zodpovedajúce udalosti",
+      "filteredEmptyDescription": "Skúste iné hľadanie alebo vymažte filtre.",
+      "filters": {
+        "open": "Filtre",
+        "openWithCount": "Filtre, {{activeCount}} aktívne",
+        "title": "Filtrovať protokol auditu",
+        "actionLabel": "Akcie",
+        "actionSearchPlaceholder": "Hľadať akcie",
+        "noActions": "Žiadne zodpovedajúce akcie",
+        "actorEmailLabel": "E-mail aktéra",
+        "dateRangeLabel": "Rozsah dátumov",
+        "timeAll": "Celé obdobie",
+        "time24h": "Posledných 24 hodín",
+        "time7d": "Posledných 7 dní",
+        "time30d": "Posledných 30 dní",
+        "timeCustom": "Vlastné dátumy",
+        "startDate": "Dátum začiatku",
+        "endDate": "Dátum konca",
+        "anyDate": "Akýkoľvek dátum",
+        "rangeInvalid": "Dátum začiatku musí byť rovnaký alebo skorší ako dátum konca.",
+        "actorChip": "Aktér: {{email}}",
+        "timeChip": "Čas: {{range}}",
+        "removeFilter": "Odstrániť {{filter}}"
       }
     },
     "billing": {

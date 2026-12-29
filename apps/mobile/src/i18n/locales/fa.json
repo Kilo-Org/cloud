@@ -3607,6 +3607,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "استفاده از کلید خودتان"
         }
+      },
+      "searchPlaceholder": "جستجوی گزارش حسابرسی",
+      "filteredEmptyTitle": "هیچ رویداد مطابقی وجود ندارد",
+      "filteredEmptyDescription": "جستجوی دیگری را امتحان کنید یا فیلترها را پاک کنید.",
+      "filters": {
+        "open": "فیلترها",
+        "openWithCount": "فیلترها، {{activeCount}} فعال",
+        "title": "فیلتر گزارش حسابرسی",
+        "actionLabel": "اقدامات",
+        "actionSearchPlaceholder": "جستجوی اقدامات",
+        "noActions": "هیچ اقدام مطابقی وجود ندارد",
+        "actorEmailLabel": "ایمیل عامل",
+        "dateRangeLabel": "بازه تاریخ",
+        "timeAll": "همه زمان‌ها",
+        "time24h": "۲۴ ساعت گذشته",
+        "time7d": "۷ روز گذشته",
+        "time30d": "۳۰ روز گذشته",
+        "timeCustom": "تاریخ‌های سفارشی",
+        "startDate": "تاریخ شروع",
+        "endDate": "تاریخ پایان",
+        "anyDate": "هر تاریخ",
+        "rangeInvalid": "تاریخ شروع باید برابر یا پیش از تاریخ پایان باشد.",
+        "actorChip": "عامل: {{email}}",
+        "timeChip": "زمان: {{range}}",
+        "removeFilter": "حذف {{filter}}"
       }
     },
     "billing": {

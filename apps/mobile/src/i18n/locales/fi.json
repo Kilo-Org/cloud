@@ -3607,6 +3607,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Oma API-avain"
         }
+      },
+      "searchPlaceholder": "Hae tarkastuslokista",
+      "filteredEmptyTitle": "Ei vastaavia tapahtumia",
+      "filteredEmptyDescription": "Kokeile eri hakua tai tyhjennä suodattimet.",
+      "filters": {
+        "open": "Suodattimet",
+        "openWithCount": "Suodattimet, {{activeCount}} aktiivista",
+        "title": "Suodata tarkastuslokia",
+        "actionLabel": "Toiminnot",
+        "actionSearchPlaceholder": "Hae toimintoja",
+        "noActions": "Ei vastaavia toimintoja",
+        "actorEmailLabel": "Tekijän sähköposti",
+        "dateRangeLabel": "Päivämääräväli",
+        "timeAll": "Kaikki ajat",
+        "time24h": "Viimeiset 24 tuntia",
+        "time7d": "Viimeiset 7 päivää",
+        "time30d": "Viimeiset 30 päivää",
+        "timeCustom": "Mukautetut päivät",
+        "startDate": "Alkamispäivä",
+        "endDate": "Päättymispäivä",
+        "anyDate": "Mikä tahansa päivä",
+        "rangeInvalid": "Alkamispäivän on oltava sama tai ennen päättymispäivää.",
+        "actorChip": "Tekijä: {{email}}",
+        "timeChip": "Aika: {{range}}",
+        "removeFilter": "Poista {{filter}}"
       }
     },
     "billing": {

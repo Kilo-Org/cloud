@@ -3607,6 +3607,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Сопствен API клуч"
         }
+      },
+      "searchPlaceholder": "Пребарај дневник за ревизија",
+      "filteredEmptyTitle": "Нема соодветни настани",
+      "filteredEmptyDescription": "Пробајте друго пребарување или исчистете ги филтрите.",
+      "filters": {
+        "open": "Филтри",
+        "openWithCount": "Филтри, {{activeCount}} активни",
+        "title": "Филтрирај дневник за ревизија",
+        "actionLabel": "Дејства",
+        "actionSearchPlaceholder": "Пребарај дејства",
+        "noActions": "Нема соодветни дејства",
+        "actorEmailLabel": "Е-пошта на актер",
+        "dateRangeLabel": "Опсег на датуми",
+        "timeAll": "Цело време",
+        "time24h": "Последните 24 часа",
+        "time7d": "Последните 7 дена",
+        "time30d": "Последните 30 дена",
+        "timeCustom": "Прилагодени датуми",
+        "startDate": "Почетен датум",
+        "endDate": "Краен датум",
+        "anyDate": "Било кој датум",
+        "rangeInvalid": "Почетниот датум мора да биде пред или еднаков на крајниот датум.",
+        "actorChip": "Актер: {{email}}",
+        "timeChip": "Време: {{range}}",
+        "removeFilter": "Отстрани {{filter}}"
       }
     },
     "billing": {

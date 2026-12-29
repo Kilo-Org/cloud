@@ -3607,6 +3607,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Saját kulcs használata"
         }
+      },
+      "searchPlaceholder": "Auditnapló keresése",
+      "filteredEmptyTitle": "Nincsenek egyező események",
+      "filteredEmptyDescription": "Próbálkozzon más kereséssel, vagy törölje a szűrőket.",
+      "filters": {
+        "open": "Szűrők",
+        "openWithCount": "Szűrők, {{activeCount}} aktív",
+        "title": "Auditnapló szűrése",
+        "actionLabel": "Műveletek",
+        "actionSearchPlaceholder": "Műveletek keresése",
+        "noActions": "Nincsenek egyező műveletek",
+        "actorEmailLabel": "Végrehajtó e-mail-címe",
+        "dateRangeLabel": "Dátumtartomány",
+        "timeAll": "Minden időszak",
+        "time24h": "Elmúlt 24 óra",
+        "time7d": "Elmúlt 7 nap",
+        "time30d": "Elmúlt 30 nap",
+        "timeCustom": "Egyéni dátumok",
+        "startDate": "Kezdő dátum",
+        "endDate": "Befejező dátum",
+        "anyDate": "Bármely dátum",
+        "rangeInvalid": "A kezdő dátum nem lehet későbbi a befejező dátumnál.",
+        "actorChip": "Végrehajtó: {{email}}",
+        "timeChip": "Idő: {{range}}",
+        "removeFilter": "{{filter}} eltávolítása"
       }
     },
     "billing": {

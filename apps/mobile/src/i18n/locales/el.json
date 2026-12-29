@@ -3607,6 +3607,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Δικό σας κλειδί API"
         }
+      },
+      "searchPlaceholder": "Αναζήτηση στο αρχείο ελέγχου",
+      "filteredEmptyTitle": "Δεν υπάρχουν συμβάντα που ταιριάζουν",
+      "filteredEmptyDescription": "Δοκιμάστε διαφορετική αναζήτηση ή καθαρίστε τα φίλτρα.",
+      "filters": {
+        "open": "Φίλτρα",
+        "openWithCount": "Φίλτρα, {{activeCount}} ενεργά",
+        "title": "Φίλτρα αρχείου ελέγχου",
+        "actionLabel": "Ενέργειες",
+        "actionSearchPlaceholder": "Αναζήτηση ενεργειών",
+        "noActions": "Δεν υπάρχουν ενέργειες που ταιριάζουν",
+        "actorEmailLabel": "Email δρώντος",
+        "dateRangeLabel": "Εύρος ημερομηνιών",
+        "timeAll": "Όλο το χρονικό διάστημα",
+        "time24h": "Τελευταίες 24 ώρες",
+        "time7d": "Τελευταίες 7 ημέρες",
+        "time30d": "Τελευταίες 30 ημέρες",
+        "timeCustom": "Προσαρμοσμένες ημερομηνίες",
+        "startDate": "Ημερομηνία έναρξης",
+        "endDate": "Ημερομηνία λήξης",
+        "anyDate": "Οποιαδήποτε ημερομηνία",
+        "rangeInvalid": "Η ημερομηνία έναρξης πρέπει να είναι ίση ή πριν από την ημερομηνία λήξης.",
+        "actorChip": "Δρων: {{email}}",
+        "timeChip": "Χρόνος: {{range}}",
+        "removeFilter": "Αφαίρεση {{filter}}"
       }
     },
     "billing": {

@@ -3675,6 +3675,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Sava API atslēga"
         }
+      },
+      "searchPlaceholder": "Meklēt audita žurnālā",
+      "filteredEmptyTitle": "Nav atbilstošu notikumu",
+      "filteredEmptyDescription": "Mēģiniet citu meklēšanu vai notīriet filtrus.",
+      "filters": {
+        "open": "Filtri",
+        "openWithCount": "Filtri, {{activeCount}} aktīvi",
+        "title": "Filtrēt audita žurnālu",
+        "actionLabel": "Darbības",
+        "actionSearchPlaceholder": "Meklēt darbības",
+        "noActions": "Nav atbilstošu darbību",
+        "actorEmailLabel": "Darbības veicēja e-pasts",
+        "dateRangeLabel": "Datumu diapazons",
+        "timeAll": "Visu laiku",
+        "time24h": "Pēdējās 24 stundas",
+        "time7d": "Pēdējās 7 dienas",
+        "time30d": "Pēdējās 30 dienas",
+        "timeCustom": "Pielāgoti datumi",
+        "startDate": "Sākuma datums",
+        "endDate": "Beigu datums",
+        "anyDate": "Jebkurš datums",
+        "rangeInvalid": "Sākuma datumam jābūt vienādam ar beigu datumu vai pirms tā.",
+        "actorChip": "Darbības veicējs: {{email}}",
+        "timeChip": "Laiks: {{range}}",
+        "removeFilter": "Noņemt {{filter}}"
       }
     },
     "billing": {

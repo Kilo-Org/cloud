@@ -3551,6 +3551,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Kọ́kọ́rọ́ API tìrẹ"
         }
+      },
+      "searchPlaceholder": "Wá àkọsílẹ̀ àyẹ̀wò",
+      "filteredEmptyTitle": "Kò sí ìṣẹ̀lẹ̀ tó ní ìbámu",
+      "filteredEmptyDescription": "Gbìyànjú wíwá mìíràn tàbí nu àwọn àlẹ̀mọ́ kúrò.",
+      "filters": {
+        "open": "Àlẹ̀mọ́",
+        "openWithCount": "Àlẹ̀mọ́, {{activeCount}} ń ṣiṣẹ́",
+        "title": "Ṣàlẹ̀mọ́ àkọsílẹ̀ àyẹ̀wò",
+        "actionLabel": "Àwọn ìgbésẹ̀",
+        "actionSearchPlaceholder": "Wá àwọn ìgbésẹ̀",
+        "noActions": "Kò sí ìgbésẹ̀ tó ní ìbámu",
+        "actorEmailLabel": "Íméèlì olùṣe",
+        "dateRangeLabel": "Ìwọ̀n ọjọ́",
+        "timeAll": "Gbogbo àkókò",
+        "time24h": "Wákàtí 24 sẹ́yìn",
+        "time7d": "Ọjọ́ 7 sẹ́yìn",
+        "time30d": "Ọjọ́ 30 sẹ́yìn",
+        "timeCustom": "Ọjọ́ àkànṣe",
+        "startDate": "Ọjọ́ ìbẹ̀rẹ̀",
+        "endDate": "Ọjọ́ ìparí",
+        "anyDate": "Ọjọ́ kankan",
+        "rangeInvalid": "Ọjọ́ ìbẹ̀rẹ̀ gbọ́dọ̀ jẹ́ ọjọ́ ìparí tàbí ṣáájú rẹ̀.",
+        "actorChip": "Olùṣe: {{email}}",
+        "timeChip": "Àkókò: {{range}}",
+        "removeFilter": "Yọ {{filter}} kúrò"
       }
     },
     "billing": {

@@ -3550,6 +3550,31 @@
         },
         "groupMemberGroups_one": "Ndị otu {{displayCount}}",
         "groupMemberGroupsOf_one": "{{email}}: Ndị otu {{displayCount}}"
+      },
+      "searchPlaceholder": "Chọọ ndekọ nyocha",
+      "filteredEmptyTitle": "Enweghị ihe omume dabara",
+      "filteredEmptyDescription": "Gbalịa nyocha dị iche ma ọ bụ kpochapụ nzacha.",
+      "filters": {
+        "open": "Nzacha",
+        "openWithCount": "Nzacha, {{activeCount}} na-arụ ọrụ",
+        "title": "Nzacha ndekọ nyocha",
+        "actionLabel": "Omume",
+        "actionSearchPlaceholder": "Chọọ omume",
+        "noActions": "Enweghị omume dabara",
+        "actorEmailLabel": "Email onye mere ihe",
+        "dateRangeLabel": "Oke ụbọchị",
+        "timeAll": "Oge niile",
+        "time24h": "Awa 24 gara aga",
+        "time7d": "Ụbọchị 7 gara aga",
+        "time30d": "Ụbọchị 30 gara aga",
+        "timeCustom": "Ụbọchị ahọpụtara",
+        "startDate": "Ụbọchị mmalite",
+        "endDate": "Ụbọchị njedebe",
+        "anyDate": "Ụbọchị ọ bụla",
+        "rangeInvalid": "Ụbọchị mmalite ga-abụrịrị na ma ọ bụ tupu ụbọchị njedebe.",
+        "actorChip": "Onye mere ihe: {{email}}",
+        "timeChip": "Oge: {{range}}",
+        "removeFilter": "Wepụ {{filter}}"
       }
     },
     "billing": {

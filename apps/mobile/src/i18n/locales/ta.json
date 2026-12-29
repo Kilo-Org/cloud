@@ -3607,6 +3607,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "உங்கள் சொந்த API விசை"
         }
+      },
+      "searchPlaceholder": "தணிக்கைப் பதிவில் தேடுங்கள்",
+      "filteredEmptyTitle": "பொருந்தும் நிகழ்வுகள் இல்லை",
+      "filteredEmptyDescription": "வேறு தேடலை முயற்சிக்கவும் அல்லது வடிகட்டிகளை நீக்கவும்.",
+      "filters": {
+        "open": "வடிகட்டிகள்",
+        "openWithCount": "வடிகட்டிகள், {{activeCount}} செயலில்",
+        "title": "தணிக்கைப் பதிவை வடிகட்டு",
+        "actionLabel": "செயல்கள்",
+        "actionSearchPlaceholder": "செயல்களைத் தேடுங்கள்",
+        "noActions": "பொருந்தும் செயல்கள் இல்லை",
+        "actorEmailLabel": "செயல்படுத்தியவரின் மின்னஞ்சல்",
+        "dateRangeLabel": "தேதி வரம்பு",
+        "timeAll": "எல்லா நேரமும்",
+        "time24h": "கடந்த 24 மணி நேரம்",
+        "time7d": "கடந்த 7 நாட்கள்",
+        "time30d": "கடந்த 30 நாட்கள்",
+        "timeCustom": "தனிப்பயன் தேதிகள்",
+        "startDate": "தொடக்க தேதி",
+        "endDate": "முடிவு தேதி",
+        "anyDate": "எந்த தேதியும்",
+        "rangeInvalid": "தொடக்க தேதி முடிவு தேதியில் அல்லது அதற்கு முன் இருக்க வேண்டும்.",
+        "actorChip": "செயல்படுத்தியவர்: {{email}}",
+        "timeChip": "நேரம்: {{range}}",
+        "removeFilter": "{{filter}}-ஐ நீக்கு"
       }
     },
     "billing": {

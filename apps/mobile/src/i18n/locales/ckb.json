@@ -3607,6 +3607,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "کلیلی API ی خۆت"
         }
+      },
+      "searchPlaceholder": "گەڕان لە تۆماری وردبینی",
+      "filteredEmptyTitle": "هیچ ڕووداوێکی گونجاو نییە",
+      "filteredEmptyDescription": "گەڕانێکی جیاواز تاقی بکەرەوە یان فلتەرەکان پاک بکەرەوە.",
+      "filters": {
+        "open": "فلتەرەکان",
+        "openWithCount": "فلتەرەکان، {{activeCount}} چالاک",
+        "title": "فلتەرکردنی تۆماری وردبینی",
+        "actionLabel": "کردارەکان",
+        "actionSearchPlaceholder": "گەڕان لە کردارەکان",
+        "noActions": "هیچ کردارێکی گونجاو نییە",
+        "actorEmailLabel": "ئیمەیڵی ئەنجامدەر",
+        "dateRangeLabel": "مەودای بەروار",
+        "timeAll": "هەموو کاتەکان",
+        "time24h": "دوایین 24 کاتژمێر",
+        "time7d": "دوایین 7 ڕۆژ",
+        "time30d": "دوایین 30 ڕۆژ",
+        "timeCustom": "بەروارە تایبەتەکان",
+        "startDate": "بەرواری دەستپێک",
+        "endDate": "بەرواری کۆتایی",
+        "anyDate": "هەر بەروارێک",
+        "rangeInvalid": "بەرواری دەستپێک دەبێت هاوتای بەرواری کۆتایی یان پێش ئەو بێت.",
+        "actorChip": "ئەنجامدەر: {{email}}",
+        "timeChip": "کات: {{range}}",
+        "removeFilter": "لابردنی {{filter}}"
       }
     },
     "billing": {

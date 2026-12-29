@@ -28,6 +28,7 @@ import { i18n } from '@/i18n';
 // importing the mocked module here is how the test reads its spy.
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { auditEntryDetail } from './audit-log-detail';
+import { type AuditLogFilters, auditLogFiltersToInput } from '@/lib/organization/audit-log-filters';
 import { OrganizationAuditLogScreen } from './audit-log-screen';
 
 const pageQuery = {
@@ -44,6 +45,7 @@ const pageQuery = {
 const pageHook = {
   entries: [] as unknown[],
   hasMore: false,
+  filters: undefined as AuditLogFilters | undefined,
 };
 
 const boundary = {
@@ -70,11 +72,14 @@ vi.mock('@/lib/hooks/use-organization-queries', () => ({
 }));
 
 vi.mock('@/lib/hooks/use-org-billing-queries', () => ({
-  useOrgAuditLogPage: () => ({
-    query: pageQuery,
-    entries: pageHook.entries,
-    hasMore: pageHook.hasMore,
-  }),
+  useOrgAuditLogPage: (_organizationId: unknown, _enabled: unknown, filters?: AuditLogFilters) => {
+    pageHook.filters = filters;
+    return {
+      query: pageQuery,
+      entries: pageHook.entries,
+      hasMore: pageHook.hasMore,
+    };
+  },
 }));
 
 // The pull control reaches the reduced-motion policy, which loads expo-battery;
@@ -113,7 +118,68 @@ vi.mock('@shopify/flash-list', async () => {
   };
 });
 
-vi.mock('@/components/tab-screen', () => ({ useTabBarBottomPadding: () => 0 }));
+vi.mock('@/components/tab-screen', () => ({
+  useTabBarBottomPadding: () => 0,
+  SheetScrollView: 'SheetScrollView',
+}));
+
+vi.mock('@/components/ui/sheet', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    Sheet: (props: { visible?: boolean; children?: unknown }) =>
+      props.visible ? h('Sheet', props, props.children as never) : null,
+  };
+});
+
+vi.mock('@/components/sheet-header', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    SheetHeader: (props: Record<string, unknown>) => h('SheetHeader', props),
+  };
+});
+
+vi.mock('@/components/ui/search-field', async () => {
+  const { createElement: h } = await import('react');
+  return { SearchField: (props: Record<string, unknown>) => h('SearchField', props) };
+});
+
+vi.mock('@/components/ui/choice-row', async () => {
+  const { createElement: h } = await import('react');
+  return { ChoiceRow: (props: Record<string, unknown>) => h('ChoiceRow', props) };
+});
+
+vi.mock('@/components/ui/filter-chip', async () => {
+  const { createElement: h } = await import('react');
+  return { FilterChip: (props: Record<string, unknown>) => h('FilterChip', props) };
+});
+
+vi.mock('@/components/ui/form-field-label', async () => {
+  const { createElement: h } = await import('react');
+  return { FormFieldLabel: (props: Record<string, unknown>) => h('FormFieldLabel', props) };
+});
+
+vi.mock('@/components/ui/input', async () => {
+  const { createElement: h } = await import('react');
+  return { Input: (props: Record<string, unknown>) => h('Input', props) };
+});
+
+vi.mock('@/components/ui/accessible-status', async () => {
+  const { createElement: h } = await import('react');
+  return { AccessibleStatus: (props: Record<string, unknown>) => h('AccessibleStatus', props) };
+});
+
+vi.mock('@/components/ui/row-group', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    RowGroup: (props: { children?: unknown }) => h('RowGroup', props, props.children as never),
+    RowGroupItem: (props: { children?: unknown }) =>
+      h('RowGroupItem', props, props.children as never),
+    rowGroupPosition: () => 'only',
+  };
+});
+
+vi.mock('@expo/ui/community/datetime-picker', () => ({ DateTimePicker: 'NativeDateTimePicker' }));
+vi.mock('@/lib/input-suggestions', () => ({ REWRITTEN_INPUT_AUTO_CORRECT: false }));
 
 // The settings-row table resolves these at module scope, and the screen reads
 // `canViewOrgAuditLog` from it, so every icon it names must exist here.
@@ -133,6 +199,7 @@ vi.mock('@/components/ui/icons', () => ({
   Server: 'Server',
   Shield: 'Shield',
   SlidersHorizontal: 'SlidersHorizontal',
+  X: 'X',
   Users: 'Users',
   UsersRound: 'UsersRound',
   Wallet: 'Wallet',
@@ -194,10 +261,18 @@ vi.mock('@/components/ui/text', async () => {
 // ink; the real hook reads the color scheme off `react-native`, which the host
 // stub below does not carry.
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
-  useThemeColors: () => ({ mutedForeground: '#71717a' }),
+  useThemeColors: () => ({
+    foreground: '#111111',
+    mutedForeground: '#71717a',
+    secondaryForeground: '#111111',
+  }),
 }));
 
-vi.mock('react-native', () => ({ Pressable: 'Pressable', View: 'View' }));
+vi.mock('react-native', () => ({
+  Platform: { OS: 'ios' },
+  Pressable: 'Pressable',
+  View: 'View',
+}));
 
 const t = i18n.t.bind(i18n);
 
@@ -320,6 +395,7 @@ beforeEach(() => {
   pageQuery.fetchNextPage.mockClear();
   pageHook.entries = [];
   pageHook.hasMore = false;
+  pageHook.filters = undefined;
   boundary.organizationId = 'org-1';
   boundary.role = 'owner';
   boundary.plan = 'enterprise';
@@ -797,6 +873,235 @@ describe('OrganizationAuditLogScreen pull to refresh', () => {
 
     expect(renderer.root.findAllByType('QueryError')).toHaveLength(1);
     expect(renderer.root.findAllByType('RefreshControl')).toHaveLength(0);
+    unmount();
+  });
+});
+
+describe('OrganizationAuditLogScreen filters', () => {
+  function nodeByTestId(renderer: ReactTestRenderer, testID: string): ReactTestInstance {
+    const node = renderer.root.findAll(candidate => candidate.props.testID === testID)[0];
+    if (!node) {
+      throw new Error(`testID ${testID} not found`);
+    }
+    return node;
+  }
+
+  async function openSheet(renderer: ReactTestRenderer): Promise<void> {
+    const trigger = nodeByTestId(renderer, 'audit-log-open-filters');
+    await act(() => {
+      (trigger.props.onPress as () => void)();
+    });
+  }
+
+  it('debounces fuzzy search and clears it immediately from the field', async () => {
+    vi.useFakeTimers();
+    try {
+      const { renderer, unmount } = await mount();
+      const field = renderer.root.findByType('SearchField');
+      expect(field.props.hasText).toBe(false);
+
+      await act(() => {
+        (field.props.onChangeText as (text: string) => void)('renamed');
+      });
+      expect(pageHook.filters?.fuzzySearch).toBe('');
+      expect(renderer.root.findByType('SearchField').props.hasText).toBe(true);
+
+      await act(() => {
+        vi.advanceTimersByTime(299);
+      });
+      expect(pageHook.filters?.fuzzySearch).toBe('');
+      await act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(pageHook.filters?.fuzzySearch).toBe('renamed');
+      expect(auditLogFiltersToInput(pageHook.filters as AuditLogFilters)).toMatchObject({
+        fuzzySearch: 'renamed',
+      });
+
+      const updated = renderer.root.findByType('SearchField');
+      await act(() => {
+        (updated.props.onClear as () => void)();
+      });
+      expect(pageHook.filters?.fuzzySearch).toBe('');
+      expect(renderer.root.findByType('SearchField').props.hasText).toBe(false);
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('offers only localized actions and applies the draft filters', async () => {
+    pageHook.entries = entries(2);
+    const { renderer, unmount } = await mount();
+    await openSheet(renderer);
+
+    const actions = renderer.root.findAllByType('ChoiceRow');
+    expect(actions.length).toBeGreaterThan(0);
+    const labels = actions.map(node => node.props.label as string);
+    expect(labels).toContain(i18n.t('organization.auditLog.action.settingsChange'));
+    expect(labels.some(label => label.includes('organization.'))).toBe(false);
+
+    const settingsAction = actions.find(
+      item => item.props.testID === 'audit-log-filter-action-organization.settings.change'
+    );
+    if (!settingsAction) {
+      throw new Error('expected settings action option');
+    }
+    await act(() => {
+      (settingsAction.props.onPress as () => void)();
+    });
+    const emailInput = renderer.root.findByType('Input');
+    await act(() => {
+      (emailInput.props.onChangeText as (value: string) => void)(' owner@example.com ');
+    });
+    const preset = nodeByTestId(renderer, 'audit-log-filter-time-24h');
+    await act(() => {
+      (preset.props.onPress as () => void)();
+    });
+
+    const header = renderer.root.findByType('SheetHeader');
+    expect(header.props.doneDisabled).toBe(false);
+    await act(() => {
+      (header.props.onDone as () => void)();
+    });
+
+    const applied = pageHook.filters as AuditLogFilters;
+    expect(applied.action).toEqual(['organization.settings.change']);
+    expect(applied.actorEmail).toBe('owner@example.com');
+    expect(applied.timeRange).toBe('24h');
+    expect(applied.startTime).toBeDefined();
+    expect(applied.endTime).toBeUndefined();
+    expect(auditLogFiltersToInput(applied)).toMatchObject({
+      action: ['organization.settings.change'],
+      actorEmail: 'owner@example.com',
+      startTime: applied.startTime,
+    });
+    expect(renderer.root.findAllByType('Sheet')).toHaveLength(0);
+    unmount();
+  });
+
+  it('blocks Apply on a malformed actor email', async () => {
+    const { renderer, unmount } = await mount();
+    await openSheet(renderer);
+    const emailInput = renderer.root.findByType('Input');
+    await act(() => {
+      (emailInput.props.onChangeText as (value: string) => void)('not-an-email');
+    });
+    const status = renderer.root
+      .findAllByType('AccessibleStatus')
+      .find(node => node.props.message === i18n.t('organization.inviteMember.emailError'));
+    expect(status).toBeDefined();
+    const header = renderer.root.findByType('SheetHeader');
+    expect(header.props.doneDisabled).toBe(true);
+    await act(() => {
+      (header.props.onDone as () => void)();
+    });
+    expect(pageHook.filters?.actorEmail).toBe('');
+    unmount();
+  });
+
+  it('validates custom dates and converts them to local day boundaries', async () => {
+    const { renderer, unmount } = await mount();
+    await openSheet(renderer);
+    const custom = nodeByTestId(renderer, 'audit-log-filter-time-custom');
+    await act(() => {
+      (custom.props.onPress as () => void)();
+    });
+
+    const startButton = nodeByTestId(renderer, 'audit-log-filter-start-date');
+    await act(() => {
+      (startButton.props.onPress as () => void)();
+    });
+    const startPicker = renderer.root.findByType('NativeDateTimePicker');
+    const startDate = new Date(2026, 0, 10, 12);
+    await act(() => {
+      (startPicker.props.onValueChange as (event: unknown, date: Date) => void)({}, startDate);
+    });
+
+    const endButton = nodeByTestId(renderer, 'audit-log-filter-end-date');
+    await act(() => {
+      (endButton.props.onPress as () => void)();
+    });
+    const endPicker = renderer.root.findByType('NativeDateTimePicker');
+    await act(() => {
+      (endPicker.props.onValueChange as (event: unknown, date: Date) => void)(
+        {},
+        new Date(2026, 0, 9, 12)
+      );
+    });
+    expect(renderer.root.findByType('SheetHeader').props.doneDisabled).toBe(true);
+    expect(
+      renderer.root
+        .findAllByType('AccessibleStatus')
+        .some(node => node.props.message === i18n.t('organization.auditLog.filters.rangeInvalid'))
+    ).toBe(true);
+
+    await act(() => {
+      (
+        renderer.root.findByType('NativeDateTimePicker').props.onValueChange as (
+          event: unknown,
+          date: Date
+        ) => void
+      )({}, new Date(2026, 0, 11, 12));
+    });
+    const header = renderer.root.findByType('SheetHeader');
+    expect(header.props.doneDisabled).toBe(false);
+    await act(() => {
+      (header.props.onDone as () => void)();
+    });
+    const applied = pageHook.filters as AuditLogFilters;
+    expect(applied.startTime).toBe(new Date(2026, 0, 10, 0, 0, 0, 0).toISOString());
+    expect(applied.endTime).toBe(new Date(2026, 0, 11, 23, 59, 59, 999).toISOString());
+    unmount();
+  });
+
+  it('shows a filtered empty state with a clear action and clear from the sheet', async () => {
+    const { renderer, unmount } = await mount();
+    await openSheet(renderer);
+    const actionRow = renderer.root
+      .findAllByType('ChoiceRow')
+      .find(item => item.props.testID === 'audit-log-filter-action-organization.settings.change');
+    if (!actionRow) {
+      throw new Error('expected settings action option');
+    }
+    await act(() => {
+      (actionRow.props.onPress as () => void)();
+    });
+    await act(() => {
+      (renderer.root.findByType('SheetHeader').props.onDone as () => void)();
+    });
+
+    const [filteredEmpty] = renderer.root.findAllByType('EmptyState');
+    expect(filteredEmpty?.props.title).toBe(i18n.t('organization.auditLog.filteredEmptyTitle'));
+    const clearAction = filteredEmpty?.props.action as ReactElement<{ onPress: () => void }>;
+    await act(() => {
+      clearAction.props.onPress();
+    });
+    const [empty] = renderer.root.findAllByType('EmptyState');
+    expect(empty?.props.title).toBe(i18n.t('organization.auditLog.emptyTitle'));
+    expect(pageHook.filters?.action).toEqual([]);
+
+    await openSheet(renderer);
+    const secondAction = renderer.root
+      .findAllByType('ChoiceRow')
+      .find(item => item.props.testID === 'audit-log-filter-action-organization.settings.change');
+    if (!secondAction) {
+      throw new Error('expected settings action option');
+    }
+    await act(() => {
+      (secondAction.props.onPress as () => void)();
+    });
+    const applyAgain = renderer.root.findByType('SheetHeader');
+    await act(() => {
+      (applyAgain.props.onDone as () => void)();
+    });
+    expect(pageHook.filters?.action).toEqual(['organization.settings.change']);
+    await openSheet(renderer);
+    const clearInSheet = nodeByTestId(renderer, 'audit-log-filter-clear-all');
+    await act(() => {
+      (clearInSheet.props.onPress as () => void)();
+    });
+    expect(pageHook.filters?.action).toEqual([]);
     unmount();
   });
 });

@@ -3607,6 +3607,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Ձեր սեփական API բանալին"
         }
+      },
+      "searchPlaceholder": "Որոնել աուդիտի մատյանում",
+      "filteredEmptyTitle": "Համապատասխան իրադարձություններ չկան",
+      "filteredEmptyDescription": "Փորձեք այլ որոնում կամ մաքրեք զտիչները։",
+      "filters": {
+        "open": "Զտիչներ",
+        "openWithCount": "Զտիչներ, {{activeCount}} ակտիվ",
+        "title": "Զտել աուդիտի մատյանը",
+        "actionLabel": "Գործողություններ",
+        "actionSearchPlaceholder": "Որոնել գործողություններ",
+        "noActions": "Համապատասխան գործողություններ չկան",
+        "actorEmailLabel": "Կատարողի էլ. փոստ",
+        "dateRangeLabel": "Ամսաթվերի միջակայք",
+        "timeAll": "Ամբողջ ժամանակահատվածը",
+        "time24h": "Վերջին 24 ժամը",
+        "time7d": "Վերջին 7 օրը",
+        "time30d": "Վերջին 30 օրը",
+        "timeCustom": "Հատուկ ամսաթվեր",
+        "startDate": "Սկսման ամսաթիվ",
+        "endDate": "Ավարտի ամսաթիվ",
+        "anyDate": "Ցանկացած ամսաթիվ",
+        "rangeInvalid": "Սկսման ամսաթիվը պետք է լինի ավարտի ամսաթվից ոչ ուշ։",
+        "actorChip": "Կատարող՝ {{email}}",
+        "timeChip": "Ժամանակ՝ {{range}}",
+        "removeFilter": "Հեռացնել {{filter}}"
       }
     },
     "billing": {

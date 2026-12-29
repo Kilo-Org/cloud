@@ -3811,6 +3811,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Iċ-ċavetta tal-API tiegħek"
         }
+      },
+      "searchPlaceholder": "Fittex fir-reġistru tal-awditjar",
+      "filteredEmptyTitle": "L-ebda avveniment li jaqbel",
+      "filteredEmptyDescription": "Ipprova tfittxija differenti jew neħħi l-filtri.",
+      "filters": {
+        "open": "Filtri",
+        "openWithCount": "Filtri, {{activeCount}} attivi",
+        "title": "Iffiltra r-reġistru tal-awditjar",
+        "actionLabel": "Azzjonijiet",
+        "actionSearchPlaceholder": "Fittex azzjonijiet",
+        "noActions": "L-ebda azzjoni li taqbel",
+        "actorEmailLabel": "Email tal-attur",
+        "dateRangeLabel": "Firxa tad-dati",
+        "timeAll": "Iż-żmien kollu",
+        "time24h": "L-aħħar 24 siegħa",
+        "time7d": "L-aħħar 7 ijiem",
+        "time30d": "L-aħħar 30 jum",
+        "timeCustom": "Dati personalizzati",
+        "startDate": "Data tal-bidu",
+        "endDate": "Data tat-tmiem",
+        "anyDate": "Kwalunkwe data",
+        "rangeInvalid": "Id-data tal-bidu għandha tkun qabel jew ugwali għad-data tat-tmiem.",
+        "actorChip": "Attur: {{email}}",
+        "timeChip": "Ħin: {{range}}",
+        "removeFilter": "Neħħi {{filter}}"
       }
     },
     "billing": {

@@ -1,4 +1,10 @@
+import { type inferRouterInputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { type TFunction } from 'i18next';
+
+type RouterInputs = inferRouterInputs<MobileRouter>;
+type AuditLogActionInput = NonNullable<
+  RouterInputs['organizations']['auditLogs']['list']['action']
+>[number];
 
 /**
  * The catalog key of every audit action this screen names. An action is the
@@ -8,7 +14,8 @@ import { type TFunction } from 'i18next';
  * label, because a bare identifier tells the reader nothing.
  *
  * The property names are the raw action strings, so they keep their dots and
- * stay quoted.
+ * stay quoted. The `satisfies` clause type-checks every offered action against
+ * the procedure's input schema at compile time.
  */
 const AUDIT_ACTION_KEYS = {
   'organization.user.login': 'organization.auditLog.action.userLogin',
@@ -61,11 +68,14 @@ const AUDIT_ACTION_KEYS = {
   'organization.guardrail.add': 'organization.auditLog.action.guardrailAdd',
   'organization.guardrail.update': 'organization.auditLog.action.guardrailUpdate',
   'organization.guardrail.remove': 'organization.auditLog.action.guardrailRemove',
-} satisfies Record<string, string>;
+} satisfies Partial<Record<AuditLogActionInput, string>>;
 
-type AuditAction = keyof typeof AUDIT_ACTION_KEYS;
+export type AuditFilterAction = keyof typeof AUDIT_ACTION_KEYS;
 
-function isAuditAction(action: string): action is AuditAction {
+/** The localized actions the filter sheet offers, in catalog order. */
+export const AUDIT_FILTER_ACTIONS = Object.keys(AUDIT_ACTION_KEYS) as AuditFilterAction[];
+
+function isAuditAction(action: string): action is AuditFilterAction {
   return Object.hasOwn(AUDIT_ACTION_KEYS, action);
 }
 

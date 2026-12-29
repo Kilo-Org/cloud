@@ -3599,6 +3599,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Eigenen Schlüssel verwenden"
         }
+      },
+      "searchPlaceholder": "Audit-Log durchsuchen",
+      "filteredEmptyTitle": "Keine passenden Ereignisse",
+      "filteredEmptyDescription": "Versuche eine andere Suche oder setze die Filter zurück.",
+      "filters": {
+        "open": "Filter",
+        "openWithCount": "Filter, {{activeCount}} aktiv",
+        "title": "Audit-Log filtern",
+        "actionLabel": "Aktionen",
+        "actionSearchPlaceholder": "Aktionen durchsuchen",
+        "noActions": "Keine passenden Aktionen",
+        "actorEmailLabel": "E-Mail des Akteurs",
+        "dateRangeLabel": "Zeitraum",
+        "timeAll": "Gesamter Zeitraum",
+        "time24h": "Letzte 24 Stunden",
+        "time7d": "Letzte 7 Tage",
+        "time30d": "Letzte 30 Tage",
+        "timeCustom": "Benutzerdefinierter Zeitraum",
+        "startDate": "Startdatum",
+        "endDate": "Enddatum",
+        "anyDate": "Beliebiges Datum",
+        "rangeInvalid": "Das Startdatum muss am oder vor dem Enddatum liegen.",
+        "actorChip": "Akteur: {{email}}",
+        "timeChip": "Zeitraum: {{range}}",
+        "removeFilter": "{{filter}} entfernen"
       }
     },
     "billing": {

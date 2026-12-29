@@ -3540,6 +3540,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Gunakan kunci sendiri"
         }
+      },
+      "searchPlaceholder": "Cari log audit",
+      "filteredEmptyTitle": "Tidak ada peristiwa yang cocok",
+      "filteredEmptyDescription": "Coba pencarian lain atau hapus filter.",
+      "filters": {
+        "open": "Filter",
+        "openWithCount": "Filter, {{activeCount}} aktif",
+        "title": "Filter log audit",
+        "actionLabel": "Tindakan",
+        "actionSearchPlaceholder": "Cari tindakan",
+        "noActions": "Tidak ada tindakan yang cocok",
+        "actorEmailLabel": "Email pelaku",
+        "dateRangeLabel": "Rentang tanggal",
+        "timeAll": "Semua waktu",
+        "time24h": "24 jam terakhir",
+        "time7d": "7 hari terakhir",
+        "time30d": "30 hari terakhir",
+        "timeCustom": "Tanggal khusus",
+        "startDate": "Tanggal mulai",
+        "endDate": "Tanggal akhir",
+        "anyDate": "Tanggal apa pun",
+        "rangeInvalid": "Tanggal mulai harus pada atau sebelum tanggal akhir.",
+        "actorChip": "Pelaku: {{email}}",
+        "timeChip": "Waktu: {{range}}",
+        "removeFilter": "Hapus {{filter}}"
       }
     },
     "billing": {

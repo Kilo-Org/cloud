@@ -3607,6 +3607,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "A túa propia clave de API"
         }
+      },
+      "searchPlaceholder": "Buscar no rexistro de auditoría",
+      "filteredEmptyTitle": "Non hai eventos coincidentes",
+      "filteredEmptyDescription": "Proba cunha busca diferente ou limpa os filtros.",
+      "filters": {
+        "open": "Filtros",
+        "openWithCount": "Filtros, {{activeCount}} activos",
+        "title": "Filtrar o rexistro de auditoría",
+        "actionLabel": "Accións",
+        "actionSearchPlaceholder": "Buscar accións",
+        "noActions": "Non hai accións coincidentes",
+        "actorEmailLabel": "Correo electrónico do actor",
+        "dateRangeLabel": "Intervalo de datas",
+        "timeAll": "Todo o tempo",
+        "time24h": "Últimas 24 horas",
+        "time7d": "Últimos 7 días",
+        "time30d": "Últimos 30 días",
+        "timeCustom": "Datas personalizadas",
+        "startDate": "Data de inicio",
+        "endDate": "Data de fin",
+        "anyDate": "Calquera data",
+        "rangeInvalid": "A data de inicio debe ser igual ou anterior á data de fin.",
+        "actorChip": "Actor: {{email}}",
+        "timeChip": "Período: {{range}}",
+        "removeFilter": "Quitar {{filter}}"
       }
     },
     "billing": {

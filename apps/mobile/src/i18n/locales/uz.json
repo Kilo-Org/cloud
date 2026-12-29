@@ -3607,6 +3607,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "O'z API kalitingiz"
         }
+      },
+      "searchPlaceholder": "Audit jurnalini qidirish",
+      "filteredEmptyTitle": "Mos hodisalar topilmadi",
+      "filteredEmptyDescription": "Boshqa qidiruvni sinab ko'ring yoki filtrlarni tozalang.",
+      "filters": {
+        "open": "Filtrlar",
+        "openWithCount": "Filtrlar, {{activeCount}} faol",
+        "title": "Audit jurnalini filtrlash",
+        "actionLabel": "Amallar",
+        "actionSearchPlaceholder": "Amallarni qidirish",
+        "noActions": "Mos amallar topilmadi",
+        "actorEmailLabel": "Bajaruvchi emaili",
+        "dateRangeLabel": "Sana oralig'i",
+        "timeAll": "Barcha vaqt",
+        "time24h": "So'nggi 24 soat",
+        "time7d": "So'nggi 7 kun",
+        "time30d": "So'nggi 30 kun",
+        "timeCustom": "Maxsus sanalar",
+        "startDate": "Boshlanish sanasi",
+        "endDate": "Tugash sanasi",
+        "anyDate": "Har qanday sana",
+        "rangeInvalid": "Boshlanish sanasi tugash sanasidan oldin yoki unga teng bo'lishi kerak.",
+        "actorChip": "Bajaruvchi: {{email}}",
+        "timeChip": "Vaqt: {{range}}",
+        "removeFilter": "{{filter}} filtrini olib tashlash"
       }
     },
     "billing": {

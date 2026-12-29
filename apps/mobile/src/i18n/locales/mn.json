@@ -3607,6 +3607,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Өөрийн API түлхүүр"
         }
+      },
+      "searchPlaceholder": "Аудитын бүртгэлээс хайх",
+      "filteredEmptyTitle": "Тохирох үйл явдал алга",
+      "filteredEmptyDescription": "Өөр хайлт хийх эсвэл шүүлтүүрийг арилгаж үзнэ үү.",
+      "filters": {
+        "open": "Шүүлтүүр",
+        "openWithCount": "Шүүлтүүр, {{activeCount}} идэвхтэй",
+        "title": "Аудитын бүртгэлийг шүүх",
+        "actionLabel": "Үйлдлүүд",
+        "actionSearchPlaceholder": "Үйлдлээс хайх",
+        "noActions": "Тохирох үйлдэл алга",
+        "actorEmailLabel": "Үйлдэгчийн имэйл",
+        "dateRangeLabel": "Огнооны муж",
+        "timeAll": "Бүх хугацаа",
+        "time24h": "Сүүлийн 24 цаг",
+        "time7d": "Сүүлийн 7 өдөр",
+        "time30d": "Сүүлийн 30 өдөр",
+        "timeCustom": "Өөр огноо",
+        "startDate": "Эхлэх огноо",
+        "endDate": "Дуусах огноо",
+        "anyDate": "Дурын огноо",
+        "rangeInvalid": "Эхлэх огноо нь дуусах огнооноос өмнө эсвэл түүнтэй тэнцүү байх ёстой.",
+        "actorChip": "Үйлдэгч: {{email}}",
+        "timeChip": "Хугацаа: {{range}}",
+        "removeFilter": "{{filter}}-г хасах"
       }
     },
     "billing": {

@@ -3607,6 +3607,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Ny fanalahidy API manokana"
         }
+      },
+      "searchPlaceholder": "Karohy ny rakitry ny fanaraha-maso",
+      "filteredEmptyTitle": "Tsy misy hetsika mifanaraka",
+      "filteredEmptyDescription": "Andramo fikarohana hafa na fafao ny sivana.",
+      "filters": {
+        "open": "Sivana",
+        "openWithCount": "Sivana, {{activeCount}} mavitrika",
+        "title": "Sivano ny rakitry ny fanaraha-maso",
+        "actionLabel": "Hetsika",
+        "actionSearchPlaceholder": "Karohy ny hetsika",
+        "noActions": "Tsy misy hetsika mifanaraka",
+        "actorEmailLabel": "Imailaky ny mpanao",
+        "dateRangeLabel": "Elanelan-daty",
+        "timeAll": "Ny fotoana rehetra",
+        "time24h": "24 ora farany",
+        "time7d": "7 andro farany",
+        "time30d": "30 andro farany",
+        "timeCustom": "Daty manokana",
+        "startDate": "Daty fanombohana",
+        "endDate": "Daty fiafarana",
+        "anyDate": "Daty rehetra",
+        "rangeInvalid": "Tsy maintsy alohan'ny na mitovy amin'ny daty fiafarana ny daty fanombohana.",
+        "actorChip": "Mpanao: {{email}}",
+        "timeChip": "Fotoana: {{range}}",
+        "removeFilter": "Esory {{filter}}"
       }
     },
     "billing": {

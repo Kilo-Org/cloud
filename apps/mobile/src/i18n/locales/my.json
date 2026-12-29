@@ -3550,6 +3550,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "သင့်ကိုယ်ပိုင် API သော့"
         }
+      },
+      "searchPlaceholder": "စစ်ဆေးမှုမှတ်တမ်း ရှာဖွေရန်",
+      "filteredEmptyTitle": "ကိုက်ညီသော ဖြစ်ရပ်များ မရှိပါ",
+      "filteredEmptyDescription": "အခြားရှာဖွေမှုတစ်ခုကို စမ်းကြည့်ပါ သို့မဟုတ် စစ်ထုတ်မှုများကို ရှင်းလင်းပါ။",
+      "filters": {
+        "open": "စစ်ထုတ်မှုများ",
+        "openWithCount": "စစ်ထုတ်မှုများ၊ {{activeCount}} ခု အသက်ဝင်နေသည်",
+        "title": "စစ်ဆေးမှုမှတ်တမ်းကို စစ်ထုတ်ရန်",
+        "actionLabel": "လုပ်ဆောင်ချက်များ",
+        "actionSearchPlaceholder": "လုပ်ဆောင်ချက်များ ရှာဖွေရန်",
+        "noActions": "ကိုက်ညီသော လုပ်ဆောင်ချက်များ မရှိပါ",
+        "actorEmailLabel": "ဆောင်ရွက်သူ အီးမေးလ်",
+        "dateRangeLabel": "ရက်စွဲအပိုင်းအခြား",
+        "timeAll": "အချိန်အားလုံး",
+        "time24h": "နောက်ဆုံး 24 နာရီ",
+        "time7d": "နောက်ဆုံး 7 ရက်",
+        "time30d": "နောက်ဆုံး 30 ရက်",
+        "timeCustom": "စိတ်ကြိုက် ရက်စွဲများ",
+        "startDate": "စတင်ရက်",
+        "endDate": "အဆုံးရက်",
+        "anyDate": "မည်သည့်ရက်စွဲမဆို",
+        "rangeInvalid": "စတင်ရက်သည် အဆုံးရက်နှင့် တူသည် သို့မဟုတ် ထိုထက်စောရမည်။",
+        "actorChip": "ဆောင်ရွက်သူ: {{email}}",
+        "timeChip": "အချိန်: {{range}}",
+        "removeFilter": "{{filter}} ကို ဖယ်ရှားရန်"
       }
     },
     "billing": {

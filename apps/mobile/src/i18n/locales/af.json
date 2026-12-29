@@ -3607,6 +3607,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "Jou eie API-sleutel"
         }
+      },
+      "searchPlaceholder": "Soek ouditlog",
+      "filteredEmptyTitle": "Geen ooreenstemmende gebeure nie",
+      "filteredEmptyDescription": "Probeer 'n ander soektog of verwyder die filters.",
+      "filters": {
+        "open": "Filters",
+        "openWithCount": "Filters, {{activeCount}} aktief",
+        "title": "Filtreer ouditlog",
+        "actionLabel": "Aksies",
+        "actionSearchPlaceholder": "Soek aksies",
+        "noActions": "Geen ooreenstemmende aksies nie",
+        "actorEmailLabel": "Akteur se e-posadres",
+        "dateRangeLabel": "Datumbereik",
+        "timeAll": "Alle tye",
+        "time24h": "Laaste 24 uur",
+        "time7d": "Laaste 7 dae",
+        "time30d": "Laaste 30 dae",
+        "timeCustom": "Pasgemaakte datums",
+        "startDate": "Begindatum",
+        "endDate": "Einddatum",
+        "anyDate": "Enige datum",
+        "rangeInvalid": "Begindatum moet op of voor einddatum wees.",
+        "actorChip": "Akteur: {{email}}",
+        "timeChip": "Tyd: {{range}}",
+        "removeFilter": "Verwyder {{filter}}"
       }
     },
     "billing": {

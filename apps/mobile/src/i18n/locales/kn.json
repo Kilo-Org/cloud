@@ -3607,6 +3607,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "ನಿಮ್ಮ ಸ್ವಂತ API ಕೀ"
         }
+      },
+      "searchPlaceholder": "ಆಡಿಟ್ ಲಾಗ್ ಹುಡುಕಿ",
+      "filteredEmptyTitle": "ಹೊಂದಿಕೆಯಾಗುವ ಘಟನೆಗಳಿಲ್ಲ",
+      "filteredEmptyDescription": "ಬೇರೆ ಹುಡುಕಾಟವನ್ನು ಪ್ರಯತ್ನಿಸಿ ಅಥವಾ ಫಿಲ್ಟರ್‌ಗಳನ್ನು ತೆರವುಗೊಳಿಸಿ.",
+      "filters": {
+        "open": "ಫಿಲ್ಟರ್‌ಗಳು",
+        "openWithCount": "ಫಿಲ್ಟರ್‌ಗಳು, {{activeCount}} ಸಕ್ರಿಯ",
+        "title": "ಆಡಿಟ್ ಲಾಗ್ ಫಿಲ್ಟರ್ ಮಾಡಿ",
+        "actionLabel": "ಕ್ರಿಯೆಗಳು",
+        "actionSearchPlaceholder": "ಕ್ರಿಯೆಗಳನ್ನು ಹುಡುಕಿ",
+        "noActions": "ಹೊಂದಿಕೆಯಾಗುವ ಕ್ರಿಯೆಗಳಿಲ್ಲ",
+        "actorEmailLabel": "ಕರ್ತೃ ಇಮೇಲ್",
+        "dateRangeLabel": "ದಿನಾಂಕ ಶ್ರೇಣಿ",
+        "timeAll": "ಎಲ್ಲಾ ಸಮಯ",
+        "time24h": "ಕಳೆದ 24 ಗಂಟೆಗಳು",
+        "time7d": "ಕಳೆದ 7 ದಿನಗಳು",
+        "time30d": "ಕಳೆದ 30 ದಿನಗಳು",
+        "timeCustom": "ಕಸ್ಟಮ್ ದಿನಾಂಕಗಳು",
+        "startDate": "ಪ್ರಾರಂಭ ದಿನಾಂಕ",
+        "endDate": "ಅಂತ್ಯ ದಿನಾಂಕ",
+        "anyDate": "ಯಾವುದೇ ದಿನಾಂಕ",
+        "rangeInvalid": "ಪ್ರಾರಂಭ ದಿನಾಂಕವು ಅಂತ್ಯ ದಿನಾಂಕಕ್ಕಿಂತ ಮೊದಲು ಅಥವಾ ಅದೇ ದಿನವಾಗಿರಬೇಕು.",
+        "actorChip": "ಕರ್ತೃ: {{email}}",
+        "timeChip": "ಸಮಯ: {{range}}",
+        "removeFilter": "{{filter}} ತೆಗೆದುಹಾಕಿ"
       }
     },
     "billing": {

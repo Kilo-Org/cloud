@@ -3607,6 +3607,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "خپله API کیلي"
         }
+      },
+      "searchPlaceholder": "د پلټنې لاګ ولټوئ",
+      "filteredEmptyTitle": "سمون لرونکې پېښې نشته",
+      "filteredEmptyDescription": "بل لټون وکړئ یا چاڼګرونه پاک کړئ.",
+      "filters": {
+        "open": "چاڼګرونه",
+        "openWithCount": "چاڼګرونه، {{activeCount}} فعال",
+        "title": "د پلټنې لاګ چاڼ کړئ",
+        "actionLabel": "کړنې",
+        "actionSearchPlaceholder": "کړنې ولټوئ",
+        "noActions": "سمون لرونکې کړنې نشته",
+        "actorEmailLabel": "د ترسره کوونکي برېښنالیک",
+        "dateRangeLabel": "د نېټې حد",
+        "timeAll": "ټول وخت",
+        "time24h": "وروستي ۲۴ ساعتونه",
+        "time7d": "وروستۍ ۷ ورځې",
+        "time30d": "وروستۍ ۳۰ ورځې",
+        "timeCustom": "ځانګړې نېټې",
+        "startDate": "پیل نېټه",
+        "endDate": "پای نېټه",
+        "anyDate": "هره نېټه",
+        "rangeInvalid": "د پیل نېټه باید د پای نېټې سره مساوي یا تر هغې مخکې وي.",
+        "actorChip": "ترسره کوونکی: {{email}}",
+        "timeChip": "وخت: {{range}}",
+        "removeFilter": "{{filter}} لرې کړئ"
       }
     },
     "billing": {

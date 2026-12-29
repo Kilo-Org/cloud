@@ -3667,6 +3667,31 @@
           "linear": "$t(agentChat.sessionFilter.platformLinear)",
           "byok": "מפתח API משלך"
         }
+      },
+      "searchPlaceholder": "חיפוש ביומן הביקורת",
+      "filteredEmptyTitle": "אין אירועים תואמים",
+      "filteredEmptyDescription": "נסו חיפוש אחר או נקו את המסננים.",
+      "filters": {
+        "open": "מסננים",
+        "openWithCount": "מסננים, {{activeCount}} פעילים",
+        "title": "סינון יומן הביקורת",
+        "actionLabel": "פעולות",
+        "actionSearchPlaceholder": "חיפוש פעולות",
+        "noActions": "אין פעולות תואמות",
+        "actorEmailLabel": "דוא״ל המבצע",
+        "dateRangeLabel": "טווח תאריכים",
+        "timeAll": "כל הזמנים",
+        "time24h": "24 השעות האחרונות",
+        "time7d": "7 הימים האחרונים",
+        "time30d": "30 הימים האחרונים",
+        "timeCustom": "תאריכים מותאמים אישית",
+        "startDate": "תאריך התחלה",
+        "endDate": "תאריך סיום",
+        "anyDate": "כל תאריך",
+        "rangeInvalid": "תאריך ההתחלה חייב להיות לפני תאריך הסיום או שווה לו.",
+        "actorChip": "מבצע: {{email}}",
+        "timeChip": "זמן: {{range}}",
+        "removeFilter": "הסר {{filter}}"
       }
     },
     "billing": {

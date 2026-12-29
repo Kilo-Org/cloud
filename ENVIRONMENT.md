@@ -781,6 +781,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `AUDIT_DO_JURISDICTION` | `worker:audit-relay` | — | `none` | Cloudflare Worker Wrangler non-secret variable `AUDIT_DO_JURISDICTION`. |
 | `AUDIT_ENVIRONMENT` | `worker:audit-relay-local` | — | `development` | Cloudflare Worker Wrangler non-secret variable `AUDIT_ENVIRONMENT`. |
 | `AUDIT_ENVIRONMENT_AUDIT_RELAY` | `worker:audit-relay` (`AUDIT_ENVIRONMENT`) | — | `production` | Cloudflare Worker Wrangler non-secret variable `AUDIT_ENVIRONMENT`. |
+| `AUTO_ROUTING_TURN_COMPARISON_ENABLED` | `vercel:kilocode-app` | — | `false` | Enable the organization turn comparison tRPC procedure. |
 | `AUTO_ROUTING_WORKER_URL` | `vercel:kilocode-app`, `vercel:kilocode-ai-gateway` | — | `https://auto-routing.kiloapps.io` | Production Auto-Routing Cloudflare Worker base URL. |
 | `AWS_BYOC_RELEASE_BAKE_ROLE_ARN` | `github-env:byoc-image-bake` | — | `arn:aws:iam::481448018896:role/byoc-release-bootstrap-BakeRol…` | IAM role ARN assumed by the byoc-image-bake environment when baking BYOC release images. |
 | `AWS_BYOC_RELEASE_BAKE_SECURITY_GROUP_ID` | `github:repo` | — | `sg-08982d88be617ec6f` | Security group ID used when baking BYOC release images. |

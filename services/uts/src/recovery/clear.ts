@@ -6,6 +6,7 @@ import {
   UTS_RECOVERY_CLEAR_SCOPE,
   UTS_STAFF_AUTHORIZATION_HEADER,
 } from '@kilocode/uts-contracts';
+import { errorFields } from '../audit/maintenance';
 import { staffFailure, type StaffCheck } from '../operator/staff';
 import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
@@ -111,7 +112,10 @@ export async function handleClearCredentialRecovery(
     // No row committed: the quarantine stands and a retry is safe.
     logFailure('uts.recovery.clear.record_failed', {
       operationId,
-      error: String(error),
+      subject,
+      staffAccountId: staff.accountId,
+      staffSessionId: staff.sessionId,
+      ...errorFields(error),
     });
     return retryLater(5);
   }

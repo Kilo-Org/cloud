@@ -26,7 +26,7 @@ const mockGetIntegrationForOrganization =
   jest.fn<(...args: unknown[]) => Promise<PlatformIntegration | null>>();
 const mockGetGitLabIntegration =
   jest.fn<(...args: unknown[]) => Promise<PlatformIntegration | null>>();
-const mockGetAllIntegrationsForOwner =
+const mockGetGitLabAuthorizationRowsForOwner =
   jest.fn<(...args: unknown[]) => Promise<PlatformIntegration[]>>();
 const mockIsPlatformIntegrationHealthy = jest.fn<(...args: unknown[]) => boolean>();
 const mockGetValidGitLabToken = jest.fn<(...args: unknown[]) => Promise<string>>();
@@ -91,7 +91,8 @@ jest.mock('@/lib/slack-bot/github-repository-context', () => ({
 jest.mock('@/lib/integrations/db/platform-integrations', () => ({
   getGitHubIntegrationById: (...args: unknown[]) => mockGetGitHubIntegrationById(...args),
   getIntegrationForOrganization: (...args: unknown[]) => mockGetIntegrationForOrganization(...args),
-  getAllIntegrationsForOwner: (...args: unknown[]) => mockGetAllIntegrationsForOwner(...args),
+  getGitLabAuthorizationRowsForOwner: (...args: unknown[]) =>
+    mockGetGitLabAuthorizationRowsForOwner(...args),
 }));
 
 jest.mock('@/lib/integrations/core/health', () => ({
@@ -266,7 +267,7 @@ describe('spawnCloudAgentSession delegation', () => {
     });
     mockGetIntegrationForOrganization.mockResolvedValue(organizationGitLabIntegration);
     mockGetGitLabIntegration.mockResolvedValue(userGitLabIntegration);
-    mockGetAllIntegrationsForOwner.mockResolvedValue([
+    mockGetGitLabAuthorizationRowsForOwner.mockResolvedValue([
       {
         ...userIntegration,
         id: 'gitlab-association-1',
@@ -642,7 +643,10 @@ describe('spawnCloudAgentSession delegation', () => {
       userId: 'bot-user-1',
       organizationId: 'organization-1',
     });
-    expect(mockGetAllIntegrationsForOwner).toHaveBeenCalledWith({ type: 'user', id: 'user-9' });
+    expect(mockGetGitLabAuthorizationRowsForOwner).toHaveBeenCalledWith({
+      type: 'user',
+      id: 'user-9',
+    });
     expect(mockGetValidGitLabToken).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'gitlab-association-1' }),
       { userId: 'user-9' }
@@ -663,7 +667,7 @@ describe('spawnCloudAgentSession delegation', () => {
   });
 
   it('refuses an organization Slack GitLab project when the requester has no GitLab connection', async () => {
-    mockGetAllIntegrationsForOwner.mockResolvedValue([]);
+    mockGetGitLabAuthorizationRowsForOwner.mockResolvedValue([]);
 
     const result = await spawnCloudAgentSession(
       { gitlabProject: 'group/repo', prompt: 'Use the files', mode: 'code' },
@@ -684,7 +688,10 @@ describe('spawnCloudAgentSession delegation', () => {
       { userId: 'bot-user-1', organizationId: 'organization-1' },
       'group/repo'
     );
-    expect(mockGetAllIntegrationsForOwner).toHaveBeenCalledWith({ type: 'user', id: 'user-9' });
+    expect(mockGetGitLabAuthorizationRowsForOwner).toHaveBeenCalledWith({
+      type: 'user',
+      id: 'user-9',
+    });
     expect(mockGetValidGitLabToken).not.toHaveBeenCalled();
     expect(mockFetchGitLabProjectAccessLevel).not.toHaveBeenCalled();
     expect(mockPrepareSession).not.toHaveBeenCalled();

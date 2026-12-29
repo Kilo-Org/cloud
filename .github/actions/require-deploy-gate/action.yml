@@ -12,7 +12,15 @@ description: >-
   trusted checkout on exit. Each check needs its own fresh checkout.
   Callers must run on refs/heads/main of
   Kilo-Org/cloud and grant at least contents: read and actions: read.
+outputs:
+  admitted:
+    description: 'Only true when the scheduled entry admitted this commit'
+    value: ${{ steps.reader.outputs.admitted }}
 inputs:
+  scheduled-entry:
+    description: 'Allow a scheduled mobile release to stop before checkout on an explicit hold'
+    required: false
+    default: 'false'
   checkout-path:
     description: 'Disposable reader checkout; only .deploy-gate-trusted is allowed'
     required: false
@@ -31,8 +39,10 @@ runs:
   using: 'composite'
   steps:
     - name: Require deploy gate admission
+      id: reader
       shell: bash
       env:
+        SCHEDULED_ENTRY: ${{ inputs.scheduled-entry }}
         CHECKOUT_PATH: ${{ inputs.checkout-path }}
         INPUT_SHA: ${{ inputs.sha }}
         INPUT_BASELINE: ${{ inputs.baseline }}
@@ -80,11 +90,40 @@ runs:
         if [ -n "$INPUT_BASELINE" ]; then
           args+=(--baseline "$INPUT_BASELINE")
         fi
+        if [[ "$SCHEDULED_ENTRY" == true ]]; then
+          [[ "$GITHUB_EVENT_NAME" == schedule && "$GITHUB_JOB" == check-changes &&
+             "$GITHUB_WORKFLOW_REF" == Kilo-Org/cloud/.github/workflows/kilo-app-release.yml@refs/heads/main ]]
+          args=(--entry "${args[@]}")
+        fi
         cd "$trusted_root"
-        for attempt in 1 2 3; do
-          "$node_bin" scripts/ci/deploy-candidate.mjs "${args[@]}" > /dev/null && exit 0
-          status=$?
-          if [[ "$status" != 2 || "$attempt" == 3 ]]; then
+        pending_retry=false
+        errors=0
+        while :; do
+          status=0
+          result=$("$node_bin" scripts/ci/deploy-candidate.mjs "${args[@]}") || status=$?
+          if [[ "$status" == 0 ]]; then
+            if [[ "$result" != "$INPUT_SHA" ]]; then
+              echo "::error::Deploy gate reader did not return the requested SHA" >&2
+              exit 1
+            fi
+            if [[ "$SCHEDULED_ENTRY" == true ]]; then
+              echo 'admitted=true' >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
+          fi
+          if [[ "$status" == 1 && "$SCHEDULED_ENTRY" == true ]] &&
+            reason=$(jq -serf scripts/ci/deploy-hold.jq <<< "$result"); then
+            if [[ "$reason" == verdict-pending && "$pending_retry" == false ]]; then
+              pending_retry=true
+              : > "$GITHUB_STEP_SUMMARY"
+              sleep 900
+              continue
+            fi
+            echo 'admitted=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          errors=$((errors + 1))
+          if [[ "$status" != 2 || "$errors" == 3 ]]; then
             exit "$status"
           fi
           sleep 1

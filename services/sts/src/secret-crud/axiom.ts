@@ -9,6 +9,8 @@ import {
 import { fetchWithTimeout, readBoundedBody } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { BUNDLE_DELIVERED_EVENT_TYPE, bundleAuditStreamPrefix, stsSource } from '../audit/events';
+import { REVALIDATION_AUDIT_INTERVAL_MS } from '../constants';
+import { currentTraceContext, withTraceRequestInit } from '../trace';
 import { formatSharedRefSource, NON_OWN_SECRET_SOURCES } from '../types';
 
 /**
@@ -16,9 +18,10 @@ import { formatSharedRefSource, NON_OWN_SECRET_SOURCES } from '../types';
  * proving zero `ai.kilo.sts.bundle.delivered` reads naming this key in the past 30 days,
  * through the supported Axiom edge query endpoint (`AXIOM_EDGE_URL`, tabular format — the
  * legacy `/v1/datasets/_apl` path retires 2026-12-31 and rejects query-budgeted tokens).
- * The scanned window is 744 h: the 720 h silence proof plus BundleDO's 24 h revalidation
- * sample interval, so a full delivery just outside 720 h cannot suppress the one sample
- * that would have landed inside it. A delivery names a key in `data.attributes.secrets`
+ * The scanned window is 720 h of silence proof plus BundleDO's revalidation sample
+ * interval (rounded up to whole hours), so a full delivery just outside 720 h cannot
+ * suppress the one sample that would have landed inside it. A delivery names a key in
+ * `data.attributes.secrets`
  * (`NAME:version` rows) or, for an aliased `/shared` row, in the index-aligned
  * `data.attributes.sources` (`ref:/shared/NAME`); for an own-folder target the two arrays
  * are matched pairwise, so a shared- or group-sourced entry never counts as a read of the
@@ -51,7 +54,12 @@ const TabularSchema = z.looseObject({
   ),
 });
 
-export const DELETE_EVIDENCE_WINDOW_HOURS = 744;
+const ZERO_READ_PROOF_WINDOW_HOURS = 720;
+const REVALIDATION_AUDIT_INTERVAL_HOURS = Math.ceil(
+  REVALIDATION_AUDIT_INTERVAL_MS / (60 * 60 * 1000)
+);
+export const DELETE_EVIDENCE_WINDOW_HOURS =
+  ZERO_READ_PROOF_WINDOW_HOURS + REVALIDATION_AUDIT_INTERVAL_HOURS;
 const FRESH_WATERMARK_MS = 15 * 60 * 1000;
 
 /** Each STS deployment's own audit dataset, unless an explicit override names another. */
@@ -294,14 +302,17 @@ async function aplQuery(
   const response = await fetchWithTimeout(
     fetcher,
     `${endpoint}?format=tabular`,
-    {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${token}`,
-        'content-type': 'application/json',
+    withTraceRequestInit(
+      {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ apl, startTime: window.start, endTime: window.end }),
       },
-      body: JSON.stringify({ apl, startTime: window.start, endTime: window.end }),
-    },
+      currentTraceContext()
+    ),
     Math.min(8_000, remainingMs)
   );
   if (!response.ok) {

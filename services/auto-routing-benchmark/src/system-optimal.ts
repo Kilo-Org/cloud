@@ -319,7 +319,20 @@ export async function fetchProductionAutoMetrics(
       return null;
     }
     const parsed = ProductionAutoMetricsResponseSchema.safeParse(await response.json());
-    return parsed.success ? parsed.data.metrics : null;
+    if (!parsed.success) {
+      console.warn(
+        JSON.stringify({
+          event: 'production_auto_metrics_invalid',
+          status: response.status,
+          issues: parsed.error.issues.slice(0, 10).map(issue => ({
+            path: issue.path.map(String).join('.'),
+            code: issue.code,
+          })),
+        })
+      );
+      return null;
+    }
+    return parsed.data.metrics;
   } catch (error) {
     console.warn(
       JSON.stringify({

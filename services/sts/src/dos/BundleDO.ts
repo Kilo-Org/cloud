@@ -36,6 +36,7 @@ import {
   MANAGER_RETRY_AFTER_SECONDS,
   REFRESH_INTERVAL_MS,
   RETAINED_LAST_GOOD_MAX_MS,
+  REVALIDATION_AUDIT_INTERVAL_MS,
   STALE_AFTER_MS,
   REFRESHER_CHECK_INTERVAL_MS,
   RELAY_DELAY_MS,
@@ -212,13 +213,7 @@ const FILL_ID_KEY = 'bundle-fill-id';
 const BUNDLE_GENERATION_KEY = 'bundle-generation';
 /** KV sidecar of per-secret-name retention stamps, written beside the sealed bundle. */
 const RETAINED_SINCE_KEY = 'retained_since';
-/**
- * Most often a conditional (304) revalidation may add a `bundle.delivered` audit row per
- * ETag: a long-lived client that only ever revalidates stays visible to the secret-CRUD
- * delete gate's 720 h zero-read proof (which reads those rows) at near-zero audit volume,
- * instead of leaving only a per-minute counter no gate can see.
- */
-export const REVALIDATION_AUDIT_INTERVAL_MS = 24 * 60 * 60 * 1000;
+export { REVALIDATION_AUDIT_INTERVAL_MS } from '../constants';
 /** How often a full delivery may rewrite the KV revalidation marker for an ETag. */
 const REVALIDATION_STAMP_MIN_INTERVAL_MS = 60_000;
 const REVALIDATION_AUDIT_KEY_PREFIX = 'revalidation-audit:';

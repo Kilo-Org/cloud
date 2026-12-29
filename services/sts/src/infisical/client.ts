@@ -6,7 +6,9 @@ import {
   isMintingFolder,
 } from '@kilocode/sts-contracts';
 import { MANAGER_FETCH_TIMEOUT_MS, MINTING_FOLDER } from '../constants';
+import { parseRetryAfterMs } from '../retry-after';
 import type { ManagerConfig } from '../env';
+import { currentTraceContext, withTraceRequestInit } from '../trace';
 import { hasSecretReferenceSyntax } from './reference';
 
 /**
@@ -278,17 +280,12 @@ class ManagerUnreachableError extends Error {
   }
 }
 
-function retryAfterMs(response: Response): number | null {
-  const seconds = Number(response.headers.get('retry-after'));
-  return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : null;
-}
-
 /** Status-only detail: no response body is kept, because a body can echo request data. */
 function unreachableFor(response: Response, action: string): ManagerUnreachableError {
   void response.body?.cancel().catch(() => undefined);
   return new ManagerUnreachableError(
     `manager ${action} failed with status ${response.status}`,
-    response.status === 429 ? retryAfterMs(response) : null
+    response.status === 429 ? parseRetryAfterMs(response) : null
   );
 }
 
@@ -312,7 +309,7 @@ async function managerFetch(
     return await fetchWithTimeout(
       fetch,
       input,
-      { ...init, redirect: 'manual' },
+      withTraceRequestInit({ ...init, redirect: 'manual' }, currentTraceContext()),
       Math.min(MANAGER_FETCH_TIMEOUT_MS, remainingMs)
     );
   } catch (error) {

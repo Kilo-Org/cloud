@@ -86,6 +86,24 @@ export function resolveCloudflareCatalogReferences(document, catalog) {
     if (Array.isArray(record.zones)) {
       record.zones = record.zones.map(resolveZone);
     }
+    if (record.scriptTags === 'reserved') {
+      const workload = Reflect.get(document, 'workload');
+      const reserved = catalog.reservedScriptTags;
+      if (typeof workload === 'string' && typeof reserved === 'object' && reserved !== null) {
+        const tags = {};
+        for (const [tag, entry] of Object.entries(reserved)) {
+          if (
+            typeof entry === 'object' &&
+            entry !== null &&
+            Reflect.get(entry, 'ownerWorkload') === workload &&
+            typeof Reflect.get(entry, 'script') === 'string'
+          ) {
+            tags[Reflect.get(entry, 'script')] = tag;
+          }
+        }
+        if (Object.keys(tags).length > 0) record.scriptTags = tags;
+      }
+    }
     for (const key of ['permissionGroupsByScript', 'zonesByScript']) {
       const mapping = record[key];
       if (typeof mapping !== 'object' || mapping === null || Array.isArray(mapping)) continue;

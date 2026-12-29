@@ -7,6 +7,7 @@ import {
   WorkloadNameSchema,
   type BundleResult,
 } from '@kilocode/sts-contracts';
+import { extractStrictBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { z } from 'zod';
 import overrides from '../../../dev/local/auth/workloads.json';
 import { SecretsBroker as Broker, serveWorkerCall, serveWorkerMint } from './broker';
@@ -81,9 +82,9 @@ function localCaller(request: Request, env: LocalEnv): string | null {
   const credentials = identitiesSchema.safeParse(document);
   if (!credentials.success) return null;
   // The scheme is case-insensitive (RFC 9110); the caller name and key stay case-sensitive.
-  const match = /^bearer\s+([a-z0-9-]+)\.([A-Za-z0-9_-]{43})$/i.exec(
-    request.headers.get('authorization') ?? ''
-  );
+  const token = extractStrictBearerToken(request.headers.get('authorization'));
+  if (token === null) return null;
+  const match = /^([a-z0-9-]+)\.([A-Za-z0-9_-]{43})$/.exec(token);
   if (!match || !Object.hasOwn(credentials.data, match[1])) return null;
   const key = credentials.data[match[1]];
   if (key === undefined) return null;

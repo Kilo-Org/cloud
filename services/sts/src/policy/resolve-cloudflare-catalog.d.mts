@@ -17,6 +17,9 @@ export declare function resolveCloudflareCatalogReferences(
   catalog: {
     permissionGroups: Readonly<Record<string, { id: string; name: string; scope: string }>>;
     productionZones: Readonly<Record<string, string>>;
+    reservedScriptTags?: Readonly<
+      Record<string, { readonly script: string; readonly ownerWorkload: string }>
+    >;
   }
 ): void;
 

@@ -451,6 +451,18 @@
         "loadFailed": "Bu parametr yüklənə bilmədi.",
         "personalDescriptionEnabled": "BYOK açarlarınızın, ChatGPT bağlantınızın və ya Claude bağlantınızın xidmət edə bilmədiyi sorğular (sürət məhdudiyyəti, kvota bitməsi və ya uğursuzluq) Kilo-nun öz provayderlərində davam edir və Kilo kreditlərinizdən tutulur.",
         "personalDescriptionDisabled": "BYOK açarlarınızın, ChatGPT bağlantınızın və ya Claude bağlantınızın xidmət edə bilmədiyi sorğular (sürət məhdudiyyəti, kvota bitməsi və ya uğursuzluq) əvəzində xəta ilə uğursuz olur. Kilo kreditləriniz onlar üçün heç vaxt istifadə olunmur."
+      },
+      "catalogMode": {
+        "title": "Kilo kataloq model ID-lərindən istifadə et",
+        "enableTitle": "{{provider}} açarı üçün Kilo kataloq model ID-lərindən istifadə edilsin?",
+        "enableMessage": "Açar moonshotai/kimi-k2.6 kimi Kilo kataloq modellərinə xidmət edəcək və {{prefix}} ilə başlayan model ID-ləri onunla işləməyəcək. Kataloq ID-si olmayan modellər artıq bu açar vasitəsilə əlçatan deyil.",
+        "enableConfirm": "Kataloq model ID-lərindən istifadə et",
+        "disableTitle": "{{provider}} açarı üçün provayder model ID-lərindən istifadə edilsin?",
+        "disableMessage": "Açar artıq Kilo kataloq modellərinə xidmət etməyəcək və əvəzinə {{prefix}} ilə başlayan model ID-lərinə xidmət edəcək.",
+        "disableOrgMessage": "Açar artıq Kilo kataloq modellərinə xidmət etməyəcək və əvəzinə {{prefix}} ilə başlayan model ID-lərinə xidmət edəcək. Təşkilat model və provayder məhdudiyyətləri artıq bu açar vasitəsilə edilən sorğulara tətbiq olunmur.",
+        "disableConfirm": "Provayder model ID-lərindən istifadə et",
+        "enabled": "Açar indi Kilo kataloq model ID-lərinə xidmət edir",
+        "disabled": "Açar indi provayder model ID-lərinə xidmət edir"
       }
     },
     "dataExport": {

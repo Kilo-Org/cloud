@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import type { DiffEditorProps, DiffOnMount } from '@monaco-editor/react';
 import { cn } from '@/lib/utils';
 import { ToolDiff } from './ToolDiff';
-import { getUnifiedPatch } from './toolDiffUtils';
+import { countLines, getUnifiedPatch } from './toolDiffUtils';
 import type * as ReactModule from 'react';
 import type * as UtilsModule from '@/lib/utils';
 import type * as ToolDiffUtilsModule from './toolDiffUtils';
@@ -21,7 +21,11 @@ jest.mock('@/lib/utils', () => {
 
 jest.mock('./toolDiffUtils', () => {
   const actual = jest.requireActual<typeof ToolDiffUtilsModule>('./toolDiffUtils');
-  return { ...actual, getUnifiedPatch: jest.fn(actual.getUnifiedPatch) };
+  return {
+    ...actual,
+    countLines: jest.fn(actual.countLines),
+    getUnifiedPatch: jest.fn(actual.getUnifiedPatch),
+  };
 });
 
 type DiffEditorInstance = Parameters<DiffOnMount>[0];
@@ -30,6 +34,11 @@ type Resources = { editorDisposals: number; modelDisposals: number[] };
 
 const resources: Resources[] = [];
 const disposalErrors: string[] = [];
+const renderedDiffProps: {
+  options: DiffEditorProps['options'];
+  original: DiffEditorProps['original'];
+  modified: DiffEditorProps['modified'];
+}[] = [];
 
 function createDiffEditor(): DiffEditorInstance {
   const owned = { editorDisposals: 0, modelDisposals: [0, 0] };
@@ -65,9 +74,13 @@ jest.mock('next/dynamic', () => ({
   default: () =>
     function MockDiffEditor({
       onMount,
+      options,
+      original,
+      modified,
       keepCurrentOriginalModel = false,
       keepCurrentModifiedModel = false,
     }: DiffEditorProps) {
+      renderedDiffProps.push({ options, original, modified });
       const mount = React.useRef(onMount);
       React.useEffect(() => {
         const editor = createDiffEditor();
@@ -79,7 +92,11 @@ jest.mock('next/dynamic', () => ({
           editor.dispose();
         };
       }, []);
-      return React.createElement('div', { 'data-monaco-diff': true });
+      return React.createElement('div', {
+        'data-monaco-diff': true,
+        'data-original': original,
+        'data-modified': modified,
+      });
     },
 }));
 
@@ -136,6 +153,7 @@ describe('ToolDiff mounted Monaco lifetime', () => {
   beforeEach(() => {
     resources.length = 0;
     disposalErrors.length = 0;
+    renderedDiffProps.length = 0;
     const dom = installDom();
     container = dom.container;
     cleanup = dom.cleanup;
@@ -232,5 +250,101 @@ describe('ToolDiff mounted Monaco lifetime', () => {
     expect(mockParse).toHaveBeenCalledTimes(1);
     expect(container.querySelector('pre')?.textContent).toContain('+next');
     expect(mockCn).not.toHaveBeenCalled();
+  });
+
+  it('skips text scans and keeps editor options stable when only labels change', () => {
+    const mockCountLines = jest.mocked(countLines);
+    mockCountLines.mockClear();
+
+    render(
+      { original: 'one\ntwo', modified: 'one\nthree', filePath: '/workspace/src/a.ts' },
+      false
+    );
+    expect(mockCountLines).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('[data-monaco-diff]')?.getAttribute('data-original')).toBe(
+      'one\ntwo'
+    );
+    expect(renderedDiffProps).toHaveLength(1);
+    const firstRender = renderedDiffProps[0]!;
+    expect(firstRender.options).toEqual({
+      readOnly: true,
+      renderSideBySide: false,
+      renderMarginRevertIcon: false,
+      renderGutterMenu: false,
+      minimap: { enabled: false },
+      lineNumbers: 'off',
+      scrollBeyondLastLine: false,
+      fontSize: 12,
+      lineHeight: 18,
+      folding: false,
+      wordWrap: 'on',
+      automaticLayout: true,
+      padding: { top: 8, bottom: 8 },
+      contextmenu: false,
+      links: false,
+      renderOverviewRuler: false,
+      hideUnchangedRegions: {
+        enabled: true,
+        contextLineCount: 2,
+        minimumLineCount: 3,
+        revealLineCount: 10,
+      },
+      ignoreTrimWhitespace: false,
+      diffAlgorithm: 'advanced',
+      maxComputationTime: 1000,
+    });
+
+    mockCountLines.mockClear();
+    render(
+      {
+        original: 'one\ntwo',
+        modified: 'one\nthree',
+        filePath: '/workspace/src/renamed.ts',
+        textLabel: 'renamed.ts',
+      },
+      false
+    );
+    expect(mockCountLines).not.toHaveBeenCalled();
+    expect(
+      container.querySelector('[aria-label="Inline diff for /workspace/src/renamed.ts"]')
+    ).not.toBeNull();
+    expect(renderedDiffProps).toHaveLength(1);
+    expect(renderedDiffProps[0]!.options).toBe(firstRender.options);
+
+    render(
+      {
+        original: 'one\ntwo',
+        modified: 'one\nfour',
+        filePath: '/workspace/src/renamed.ts',
+        textLabel: 'renamed.ts',
+      },
+      false
+    );
+    expect(mockCountLines).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('[data-monaco-diff]')?.getAttribute('data-modified')).toBe(
+      'one\nfour'
+    );
+    expect(renderedDiffProps).toHaveLength(2);
+    expect(renderedDiffProps[1]!.options).toBe(firstRender.options);
+  });
+
+  it('does not scan text metrics for unified patch or missing text branches', () => {
+    const mockCountLines = jest.mocked(countLines);
+    mockCountLines.mockClear();
+
+    render({ patch: '--- src/a.ts\n+++ src/a.ts\n@@ -1 +1 @@\n-a\n+b\n' }, false);
+    expect(container.querySelector('[aria-label="Unified patch"]')).not.toBeNull();
+    expect(mockCountLines).not.toHaveBeenCalled();
+
+    render(
+      { patch: '--- src/a.ts\n+++ src/a.ts\n@@ -1 +1 @@\n-a\n+b\n', filePath: '/a.ts' },
+      false
+    );
+    expect(mockCountLines).not.toHaveBeenCalled();
+
+    render({ original: 'one' }, false);
+    expect(container.textContent).toContain('no usable patch or text');
+    expect(mockCountLines).not.toHaveBeenCalled();
+    expect(renderedDiffProps).toHaveLength(0);
   });
 });

@@ -212,7 +212,9 @@ test('the timing-sensitive benchmark shard stays unpacked and out of the receipt
   const row = matrix.find(r => logicalId(r) === 'auto-routing-benchmark#vitest-3');
   assert.ok(row && !row.bin, 'vitest-3 keeps its own legacy job');
   assert.ok(
-    !Object.values(expected).some(ids => ids.split(',').includes('auto-routing-benchmark#vitest-3')),
+    !Object.values(expected).some(ids =>
+      ids.split(',').includes('auto-routing-benchmark#vitest-3')
+    ),
     'no bin receipt expects vitest-3'
   );
   assert.equal(

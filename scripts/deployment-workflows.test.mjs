@@ -1305,12 +1305,12 @@ const modeCases = [
   ['off ', null],
   ['shadow\n', null],
 ];
-function runClassifier(mode, value, expected, directory, output) {
+function runClassifier(mode, value, expected, directory, output, admission = '') {
   writeFileSync(output, '');
   const result = spawnSync('/bin/bash', ['-eo', 'pipefail', '-c', mode.run], {
     cwd: directory,
     encoding: 'utf8',
-    env: { PATH: '', GITHUB_OUTPUT: output, CI_DEPLOY_GATE: value },
+    env: { PATH: '', GITHUB_OUTPUT: output, CI_DEPLOY_GATE: value, ADMISSION: admission },
   });
   assert.equal(result.status, expected === null ? 1 : 0, `${value}: ${result.stderr}`);
   const actual = readFileSync(output, 'utf8');
@@ -1351,6 +1351,24 @@ test('deploy gate legacy differential and invalid cases execute every classifier
   }
 });
 
+test('inline production admission cannot fall back to legacy after selection', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'inline-admission-'));
+  const output = join(dir, 'output');
+  try {
+    for (const id of ['db-gate', 'deploy-github-app-relay', 'record-deployment']) {
+      const [classifier] = production.jobs[id].steps;
+      assert.equal(classifier.id, 'deploy_gate_mode', id);
+      assert.equal(classifier.env.ADMISSION, '${{ needs.check-changes.outputs.admission }}', id);
+      for (const [mode, expected] of modeCases) {
+        runClassifier(classifier, mode, expected, dir, output);
+        runClassifier(classifier, mode, mode === 'enforce' ? 'on' : null, dir, output, 'supplied');
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('deploy gate reads only Actions and contents before any candidate checkout or execution', () => {
   for (const job of gatedJobs) {
     const manual = job === workers.jobs['admit-manual'];
@@ -1380,7 +1398,9 @@ test('deploy gate reads only Actions and contents before any candidate checkout 
     assert.equal(checkout.with.ref, '${{ github.sha }}');
     assert.deepEqual(steps[start].env, {
       CI_DEPLOY_GATE: '${{ vars.CI_DEPLOY_GATE }}',
-      ...(manual ? { ADMISSION: '${{ inputs.admission }}' } : {}),
+      ADMISSION: manual
+        ? '${{ inputs.admission }}'
+        : '${{ needs.check-changes.outputs.admission }}',
     });
     if (!manual) {
       assert.equal(steps[end + 1].with.ref, steps[end].with.sha);
@@ -3363,6 +3383,10 @@ test('production promotion binds the staged source to the selector and independe
     '${{ needs.stage-secure-proxy.outputs.source_sha }}'
   );
   assert.equal(secureProxy.jobs['stage-secure-proxy'].with.source_sha, '${{ github.sha }}');
+  assert.equal(
+    production.jobs['promote-app'].with.source_sha,
+    '${{ needs.check-changes.outputs.target_sha }}'
+  );
   assert.equal(
     production.jobs['promote-app'].with.staged_sha,
     '${{ needs.stage-app.outputs.source_sha }}'

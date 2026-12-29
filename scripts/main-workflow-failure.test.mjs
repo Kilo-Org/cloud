@@ -165,7 +165,7 @@ test('Slack payload uses the failed run metadata and safely serializes special c
 const holdMessage =
   'New production releases are held until main is green. An admitted release can still finish.';
 
-test('cancelled CI with a failed test aggregate notifies in every mode; other starts only in enforce', async () => {
+test('cancelled CI with a failed required aggregate notifies in every mode; other starts only in enforce', async () => {
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
   const script = new AsyncFunction(
     'context',
@@ -205,10 +205,13 @@ test('cancelled CI with a failed test aggregate notifies in every mode; other st
   ];
   const run = { ...failedRun, conclusion: 'cancelled' };
   const repo = { owner: 'Kilo-Org', repo: 'cloud' };
-  for (const [jobs, expected, missing = 0] of [
+  const passingTest = { ...aggregate, conclusion: 'success', steps: [] };
+  for (const [jobs, expected, totals = []] of [
     [incident, 'always'],
     [[...Array(100).fill(skipped), ...incident], 'always'],
-    [[{ ...aggregate, name: 'other' }], 'enforce'],
+    [[passingTest, { ...aggregate, name: 'typecheck' }], 'always'],
+    [[passingTest, { ...aggregate, name: 'lint' }], 'always'],
+    [[{ ...aggregate, name: 'test (web)' }], 'enforce'],
     [[checkout, { ...skipped, name: 'test' }], 'enforce'],
     [[{ ...skipped, runner_id: 2 }], 'enforce'],
     [[{ ...skipped, status: 'in_progress' }], 'enforce'],
@@ -232,9 +235,12 @@ test('cancelled CI with a failed test aggregate notifies in every mode; other st
     ],
     [new Error('HTTP 429'), 'uncertain'],
     [new Error('HTTP 502'), 'uncertain'],
-    [[skipped], 'uncertain', 1],
+    [[skipped], 'uncertain', [2]],
+    [Array(101).fill(skipped), 'uncertain', [101, 102]],
     [[skipped, { ...skipped, id: 1 }], 'uncertain'],
     [[{ ...skipped, name: 'test', conclusion: null }], 'uncertain'],
+    [[{ ...skipped, name: 'typecheck', conclusion: null }], 'uncertain'],
+    [[{ ...skipped, name: 'lint', conclusion: null }], 'uncertain'],
   ]) {
     for (const mode of ['', 'shadow', 'off', 'hold', 'Enforce', 'enforce']) {
       assert.equal(shouldNotify(run, mode), true);
@@ -256,8 +262,8 @@ test('cancelled CI with a failed test aggregate notifies in every mode; other st
             const rows = jobs.map((item, index) => ({ id: index + 1, name: 'other', ...item }));
             const pages = [rows.slice(0, 100)];
             if (rows.length > 100) pages.push(rows.slice(100));
-            return pages.flatMap(data =>
-              map({ data: Object.assign(data, { total_count: rows.length + missing }) })
+            return pages.flatMap((data, page) =>
+              map({ data: Object.assign(data, { total_count: totals[page] ?? rows.length }) })
             );
           },
         }

@@ -3162,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Kua tapahia te hua."
+    },
+    "runtimeContinuation": {
+      "title": "I haere tonu aunoa",
+      "interrupted": "I haukotia te whakautu o mua.",
+      "restarted": "I whakaara anō te tūmau i te wā e mahi ana te māngai.",
+      "output-limit": "Kua eke te whakautu ki te tepe o ngā tohu whakaputa."
     }
   },
   "bootstrap": {
@@ -3378,7 +3384,51 @@
     "productsUnavailablePlay": "Kāore e wātea ana ngā hua Google Play",
     "purchaseDifferentAccountPlay": "Kāore tēnei hokonga Google Play i hono ki tō pūkete Kilo. Takiuru ki te pūkete Google i whakamahia mō te hokonga, kātahi ka whakamātau anō.",
     "purchaseMissingPurchaseToken": "Kāore i whakauruhia he tohu hokonga ki te hokonga Google Play.",
-    "shareReferral": "Tohaina te tohutoro"
+    "shareReferral": "Tohaina te tohutoro",
+    "referrals": {
+      "appliedBonusValue": "Uara bonus kua whakamahia",
+      "appliedRewards": "Ngā whiwhinga kua whakamahia",
+      "eligibilityActiveDescription": "Ka taea e koe te tuari ināianei. Ka noho tārewa ngā whiwhinga kua riro kia tae rā ki te tukunga turanga Kilo Pass ā-marama whaiaro e tika ana ā muri ake, kātahi ka whakamahia aunoatia te whiwhinga tārewa tawhito rawa.",
+      "eligibilityActiveTitle": "Kua reri mō tō tukunga ā-marama e tika ana ā muri ake.",
+      "eligibilityInactiveDescription": "Ka taea tonu e koe te tuari. Ka noho tārewa ngā whiwhinga kua riro kia hangaia rā he tukunga turanga Kilo Pass ā-marama whaiaro e tika ana, kātahi ka whakamahia aunoatia te whiwhinga tārewa tawhito rawa.",
+      "eligibilityInactiveTitle": "Ka noho tārewa ngā whiwhinga kia hohe rā tō pass ā-marama.",
+      "eligibilityLabel": "Te whai wāhi",
+      "eligibilityNoPassDescription": "Ka whakamahia aunoatia ia whiwhinga ki tō bonus whiwhinga ā-marama e tika ana ā muri ake ina he Kilo Pass ā-marama hohe tāu.",
+      "eligibilityNoPassTitle": "Ka taea e te kaiwhakamahi Kilo katoa te tohutoro — me whai Kilo Pass hohe mō tētahi whiwhinga.",
+      "eligibilityPausedDescription": "Ka noho tārewa ngā whiwhinga kua riro mō ngā mahere kua whakakorea, kua whakamutua rānei kia tīmata anō, kia whakahou rānei te pass ā-marama me tētahi tukunga turanga e tika ana, kātahi ka whakamahia aunoatia te whiwhinga tārewa tawhito rawa.",
+      "eligibilityPausedTitle": "Ka tatari ngā whiwhinga ki tō tukunga ā-marama e tika ana ā muri ake.",
+      "eligibilityYearlyDescription": "Ka taea tonu e koe te tuari me te whiwhi. Ka whakamahia aunoatia ngā whiwhinga tārewa ki tētahi tukunga Kilo Pass ā-marama e tika ana ā muri ake anake.",
+      "eligibilityYearlyTitle": "Kāore anō e taea e ngā mahere ā-tau te whakamahi whiwhinga tohutoro.",
+      "errorTitle": "Kāore i taea te uta i ngā whiwhinga tohutoro",
+      "historyLabel": "Hītori whiwhinga",
+      "loadingLabel": "Kei te uta i ngā whiwhinga tohutoro Kilo Pass",
+      "noRewardsDescription": "Tuaritia tō hononga tohutoro Kilo Pass kia riro ai he bonus ā-marama ā muri ake e noho tārewa ana kia whakamahia aunoatia rā.",
+      "noRewardsTitle": "Kāore anō he whiwhinga tohutoro",
+      "pendingBonusValue": "Uara bonus tārewa",
+      "pendingRewards": "Ngā whiwhinga tārewa",
+      "referrerCapReachedDescription": "{{granted}} o {{limit}} ngā whiwhinga kai-tohutoro kua whakawhiwhia. Ka taea tonu e koe te tuari — ka taea tonu e ngā tangata kua tohutoro e tika ana te whiwhi i tā rātou whiwhinga, engari kāore koe e whiwhi i tētahi atu whiwhinga kai-tohutoro.",
+      "referrerCapReachedTitle": "Kua tae ki te tepe o ngā whiwhinga tohutoro",
+      "referrerRewardsGranted": "Ngā whiwhinga kai-tohutoro kua whakawhiwhia",
+      "referrerRewardsGrantedValue": "{{granted}} o {{limit}}",
+      "rewardApplied": "Kua whakamahia i te {{date}}",
+      "rewardEarned": "I riro i te {{date}}",
+      "rewardExpires": "Ka pau i te {{date}}",
+      "rewardReviewRequired": "Me arotake e te tautoko i mua i te panoni o tēnei whiwhinga.",
+      "roleReferee": "Te tohutoro i whakamahia e koe",
+      "roleReferrer": "Te tohutoro i tuaritia e koe",
+      "rowTitle": "Ngā whiwhinga tohutoro",
+      "statusApplied": "Kua whakamahia",
+      "statusCanceled": "Kua whakakorea te whiwhinga",
+      "statusExpired": "Whiwhinga kua pau",
+      "statusPending": "Kei te tatari ki te tukunga",
+      "statusReviewRequired": "Me arotake",
+      "statusReversed": "Kua whakahokia",
+      "summaryLabel": "Whakarāpopototanga whiwhinga",
+      "tierUnknown": "Mahere Kilo Pass",
+      "title": "Ngā tohutoro Kilo Pass",
+      "totalBonusValue": "Uara bonus katoa",
+      "totalRewards": "Whiwhinga katoa"
+    }
   },
   "consent": {
     "kilo": "Kilo",

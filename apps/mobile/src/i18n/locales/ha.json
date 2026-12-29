@@ -3162,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "An yanke sakamakon."
+    },
+    "runtimeContinuation": {
+      "title": "An ci gaba ta atomatik",
+      "interrupted": "An katse amsar da ta gabata.",
+      "restarted": "Sabar ta sake farawa yayin da wakilin ke aiki.",
+      "output-limit": "Amsar ta kai iyakar token ɗin fitarwa."
     }
   },
   "bootstrap": {
@@ -3378,7 +3384,51 @@
     "productsUnavailablePlay": "Samfuran Google Play ba su nan",
     "purchaseDifferentAccountPlay": "Wannan sayayyar Google Play ba a haɗa ta da asusunka na Kilo ba. Shiga da Google Play account ɗin da aka yi amfani da shi don sayayyar, sannan sake gwadawa.",
     "purchaseMissingPurchaseToken": "Sayayyar Google Play ba ta haɗa da alamar sayayya ba.",
-    "shareReferral": "Raba gayyata"
+    "shareReferral": "Raba gayyata",
+    "referrals": {
+      "appliedBonusValue": "Darajar kyautar da aka aiwatar",
+      "appliedRewards": "Ladan da aka aiwatar",
+      "eligibilityActiveDescription": "Za ku iya rabawa yanzu. Ladan da aka samu yana jira har zuwa bayarwar asali ta wata-wata ta Kilo Pass ta sirri ta gaba da ta cancanta, sannan ana aiwatar da mafi tsufa cikin ladan da ke jira kai tsaye.",
+      "eligibilityActiveTitle": "A shirye don bayarwarku ta wata-wata ta gaba da ta cancanta.",
+      "eligibilityInactiveDescription": "Za ku iya ci gaba da rabawa. Ladan da aka samu yana jira har sai an ƙirƙiri bayarwar asali ta wata-wata ta Kilo Pass ta sirri da ta cancanta, sannan ana aiwatar da mafi tsufa cikin ladan da ke jira kai tsaye.",
+      "eligibilityInactiveTitle": "Ladan yana jira har sai Kilo Pass ɗinku na wata-wata ya fara aiki.",
+      "eligibilityLabel": "Cancanta",
+      "eligibilityNoPassDescription": "Kowace lada tana aiwatarwa kai tsaye zuwa kyautar kiredit ɗinku ta wata-wata ta gaba da ta cancanta idan kuna da Kilo Pass mai aiki na wata-wata.",
+      "eligibilityNoPassTitle": "Kowane mai amfani da Kilo na iya yin gayyata — lada yana buƙatar Kilo Pass mai aiki.",
+      "eligibilityPausedDescription": "Shirye-shiryen da aka soke ko aka dakatar suna barin ladan da aka samu a jira har sai Kilo Pass na wata-wata ya ci gaba ko ya sabunta da bayarwar asali da ta cancanta, sannan ana aiwatar da mafi tsufa cikin ladan da ke jira kai tsaye.",
+      "eligibilityPausedTitle": "Ladan yana jira don bayarwarku ta wata-wata ta gaba da ta cancanta.",
+      "eligibilityYearlyDescription": "Za ku iya ci gaba da rabawa da samun lada. Ladan da ke jira yana aiwatarwa kai tsaye kawai zuwa bayarwar Kilo Pass ta wata-wata ta gaba da ta cancanta.",
+      "eligibilityYearlyTitle": "Shirye-shiryen shekara-shekara ba za su iya aiwatar da ladan gayyata ba tukuna.",
+      "errorTitle": "Ba a iya ɗora ladan gayyata ba",
+      "historyLabel": "Tarihin lada",
+      "loadingLabel": "Ana ɗora ladan gayyata na Kilo Pass",
+      "noRewardsDescription": "Raba hanyar haɗin gayyatarku ta Kilo Pass don samun kyautar wata-wata ta gaba wadda za ta kasance a jira har sai ta aiwatar kai tsaye.",
+      "noRewardsTitle": "Babu ladan gayyata tukuna",
+      "pendingBonusValue": "Darajar kyautar da ke jira",
+      "pendingRewards": "Ladan da ke jira",
+      "referrerCapReachedDescription": "An ba da {{granted}} cikin {{limit}} ladan mai gayyata. Za ku iya ci gaba da rabawa — waɗanda aka gayyata da suka cancanta suna iya samun ladansu, amma ba za ku sami wata ladan mai gayyata ba.",
+      "referrerCapReachedTitle": "An kai iyakar ladan gayyata",
+      "referrerRewardsGranted": "Ladan mai gayyata da aka bayar",
+      "referrerRewardsGrantedValue": "{{granted}} cikin {{limit}}",
+      "rewardApplied": "An aiwatar {{date}}",
+      "rewardEarned": "An samu {{date}}",
+      "rewardExpires": "Zai ƙare {{date}}",
+      "rewardReviewRequired": "Ana buƙatar bitar tallafi kafin wannan ladan ya canza.",
+      "roleReferee": "Gayyatar da kuka yi amfani da ita",
+      "roleReferrer": "Gayyatar da kuka raba",
+      "rowTitle": "Ladan gayyata",
+      "statusApplied": "An aiwatar",
+      "statusCanceled": "An soke ladan",
+      "statusExpired": "Ladan da ya ƙare",
+      "statusPending": "Ana jiran bayarwa",
+      "statusReviewRequired": "Ana buƙatar bita",
+      "statusReversed": "An mayar da shi baya",
+      "summaryLabel": "Taƙaitawar ladan",
+      "tierUnknown": "Shirin Kilo Pass",
+      "title": "Gayyatar Kilo Pass",
+      "totalBonusValue": "Jimillar darajar kyauta",
+      "totalRewards": "Jimillar lada"
+    }
   },
   "consent": {
     "kilo": "Kilo",

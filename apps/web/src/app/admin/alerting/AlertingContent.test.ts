@@ -16,8 +16,14 @@ jest.mock('@/app/admin/api/alerting/hooks', () => ({
   useDeleteAlertingConfig: () => ({ mutateAsync: jest.fn() }),
 }));
 
+const mockUseAddModelSearch = jest.fn((_search: string, _enabled?: boolean) => ({
+  models: [],
+  isLoading: false,
+  error: null,
+}));
+
 jest.mock('@/app/admin/alerting/use-add-model-search', () => ({
-  useAddModelSearch: () => ({ models: [], isLoading: false, error: null }),
+  useAddModelSearch: (search: string, enabled?: boolean) => mockUseAddModelSearch(search, enabled),
 }));
 
 jest.mock('@/app/admin/alerting/use-alerting-model-drafts', () => ({
@@ -61,5 +67,11 @@ describe('AlertingContent', () => {
 
     expect(searchInput).toBeDefined();
     expect(searchInput).toContain('aria-label="Search models"');
+  });
+
+  it('keeps the model catalog query disabled until the add dialog opens', () => {
+    mockUseAddModelSearch.mockClear();
+    renderToStaticMarkup(React.createElement(AlertingContent));
+    expect(mockUseAddModelSearch).toHaveBeenCalledWith('', false);
   });
 });

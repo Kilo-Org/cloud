@@ -3224,6 +3224,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultat truncat."
+    },
+    "runtimeContinuation": {
+      "title": "S'ha continuat automàticament",
+      "interrupted": "La resposta anterior es va interrompre.",
+      "restarted": "El servidor es va reiniciar mentre l'agent estava treballant.",
+      "output-limit": "La resposta ha arribat al límit de tokens de sortida."
     }
   },
   "bootstrap": {
@@ -3442,7 +3448,51 @@
     "productsUnavailablePlay": "Productes de Google Play no disponibles",
     "purchaseDifferentAccountPlay": "Aquesta compra de Google Play no està vinculada al teu compte de Kilo. Inicia la sessió amb el compte de Google que s'ha utilitzat per a la compra i torna-ho a provar.",
     "purchaseMissingPurchaseToken": "La compra de Google Play no incloïa un token de compra.",
-    "shareReferral": "Comparteix la referència"
+    "shareReferral": "Comparteix la referència",
+    "referrals": {
+      "appliedBonusValue": "Valor del bonus aplicat",
+      "appliedRewards": "Recompenses aplicades",
+      "eligibilityActiveDescription": "Ja pots compartir. Les recompenses guanyades romanen pendents fins a la següent emissió mensual de base del Kilo Pass personal elegible, i llavors la recompensa pendent més antiga s'aplica automàticament.",
+      "eligibilityActiveTitle": "A punt per a la teva següent emissió mensual elegible.",
+      "eligibilityInactiveDescription": "Pots continuar compartint. Les recompenses guanyades romanen pendents fins que es creï una emissió mensual de base del Kilo Pass personal elegible, i llavors la recompensa pendent més antiga s'aplica automàticament.",
+      "eligibilityInactiveTitle": "Les recompenses romanen pendents fins que s'activi el teu pass mensual.",
+      "eligibilityLabel": "Elegibilitat",
+      "eligibilityNoPassDescription": "Cada recompensa s'aplica automàticament al teu següent bonus de crèdit mensual elegible quan tens un Kilo Pass mensual actiu.",
+      "eligibilityNoPassTitle": "Qualsevol usuari de Kilo pot fer referències — una recompensa necessita un Kilo Pass actiu.",
+      "eligibilityPausedDescription": "Els plans cancel·lats o en pausa mantenen les recompenses guanyades pendents fins que el pass mensual es reprengui o es renovi amb una emissió de base elegible, i llavors la recompensa pendent més antiga s'aplica automàticament.",
+      "eligibilityPausedTitle": "Les recompenses esperen la teva següent emissió mensual elegible.",
+      "eligibilityYearlyDescription": "Pots continuar compartint i guanyant. Les recompenses pendents només s'apliquen automàticament a una futura emissió mensual elegible del Kilo Pass.",
+      "eligibilityYearlyTitle": "Els plans anuals encara no poden aplicar recompenses per referències.",
+      "errorTitle": "No s'han pogut carregar les recompenses per referències",
+      "historyLabel": "Historial de recompenses",
+      "loadingLabel": "S'estan carregant les recompenses per referències del Kilo Pass",
+      "noRewardsDescription": "Comparteix el teu enllaç de referència del Kilo Pass per guanyar un bonus mensual futur que roman pendent fins que s'aplica automàticament.",
+      "noRewardsTitle": "Encara no hi ha recompenses per referències",
+      "pendingBonusValue": "Valor del bonus pendent",
+      "pendingRewards": "Recompenses pendents",
+      "referrerCapReachedDescription": "{{granted}} de {{limit}} recompenses de referent atorgades. Pots continuar compartint — els referits elegibles encara poden guanyar la seva recompensa, però tu no guanyaràs cap altra recompensa de referent.",
+      "referrerCapReachedTitle": "S'ha assolit el límit de recompenses per referències",
+      "referrerRewardsGranted": "Recompenses de referent atorgades",
+      "referrerRewardsGrantedValue": "{{granted}} de {{limit}}",
+      "rewardApplied": "Aplicada el {{date}}",
+      "rewardEarned": "Guanyada el {{date}}",
+      "rewardExpires": "Caduca el {{date}}",
+      "rewardReviewRequired": "Cal una revisió del suport abans que aquesta recompensa canviï.",
+      "roleReferee": "Referència que has utilitzat",
+      "roleReferrer": "Referència que has compartit",
+      "rowTitle": "Recompenses per referències",
+      "statusApplied": "Aplicada",
+      "statusCanceled": "Recompensa cancel·lada",
+      "statusExpired": "Recompensa caducada",
+      "statusPending": "Pendent d'emissió",
+      "statusReviewRequired": "Cal revisió",
+      "statusReversed": "Revertida",
+      "summaryLabel": "Resum de recompenses",
+      "tierUnknown": "Pla de Kilo Pass",
+      "title": "Referències del Kilo Pass",
+      "totalBonusValue": "Valor total del bonus",
+      "totalRewards": "Total de recompenses"
+    }
   },
   "consent": {
     "kilo": "Kilo",

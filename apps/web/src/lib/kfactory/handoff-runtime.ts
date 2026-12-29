@@ -10,6 +10,7 @@ import {
   getKFactoryArtifact,
   getKFactoryArtifactConsumption,
   getKFactoryArtifactConsumers,
+  getKFactoryArtifactConsumersBatch,
   listKFactoryArtifactConsumptions,
   listKFactoryArtifacts,
   publishKFactoryArtifact,
@@ -168,6 +169,17 @@ export function getKFactoryArtifactConsumptionForOwner(
 ) {
   return withKFactoryDatabase(db =>
     getKFactoryArtifactConsumption(db, ownerId, taskId, consumptionId)
+  );
+}
+
+export function getKFactoryArtifactConsumersBatchForOwner(
+  ownerId: string,
+  taskId: string,
+  publicationIds: readonly string[],
+  input: { affectedOnly?: boolean } = {}
+) {
+  return withKFactoryDatabase(db =>
+    getKFactoryArtifactConsumersBatch(db, ownerId, taskId, publicationIds, input)
   );
 }
 

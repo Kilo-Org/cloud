@@ -3286,6 +3286,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultado truncado."
+    },
+    "runtimeContinuation": {
+      "title": "Continuado automaticamente",
+      "interrupted": "A resposta anterior foi interrompida.",
+      "restarted": "O servidor foi reiniciado enquanto o agente estava a trabalhar.",
+      "output-limit": "A resposta atingiu o limite de tokens de saída."
     }
   },
   "bootstrap": {
@@ -3506,7 +3512,51 @@
     "productsUnavailablePlay": "Produtos do Google Play indisponíveis",
     "purchaseDifferentAccountPlay": "Esta compra do Google Play não está ligada à sua conta Kilo. Inicie sessão na conta Google utilizada na compra e tente novamente.",
     "purchaseMissingPurchaseToken": "A compra do Google Play não incluiu um token de compra.",
-    "shareReferral": "Partilhar convite"
+    "shareReferral": "Partilhar convite",
+    "referrals": {
+      "appliedBonusValue": "Valor do bónus aplicado",
+      "appliedRewards": "Recompensas aplicadas",
+      "eligibilityActiveDescription": "Já pode partilhar. As recompensas ganhas ficam pendentes até à próxima emissão mensal base elegível do seu Kilo Pass pessoal e, depois, a recompensa pendente mais antiga é aplicada automaticamente.",
+      "eligibilityActiveTitle": "Tudo pronto para a sua próxima emissão mensal elegível.",
+      "eligibilityInactiveDescription": "Pode continuar a partilhar. As recompensas ganhas ficam pendentes até ser criada uma emissão mensal base elegível do seu Kilo Pass pessoal e, depois, a recompensa pendente mais antiga é aplicada automaticamente.",
+      "eligibilityInactiveTitle": "As recompensas ficam pendentes até o seu passe mensal ser ativado.",
+      "eligibilityLabel": "Elegibilidade",
+      "eligibilityNoPassDescription": "Cada recompensa é aplicada automaticamente ao seu próximo bónus de crédito mensal elegível quando tiver um Kilo Pass mensal ativo.",
+      "eligibilityNoPassTitle": "Qualquer utilizador do Kilo pode indicar — uma recompensa requer um Kilo Pass ativo.",
+      "eligibilityPausedDescription": "Os planos cancelados ou em pausa mantêm as recompensas ganhas pendentes até o passe mensal ser retomado ou renovado com uma emissão base elegível e, depois, a recompensa pendente mais antiga é aplicada automaticamente.",
+      "eligibilityPausedTitle": "As recompensas aguardam a sua próxima emissão mensal elegível.",
+      "eligibilityYearlyDescription": "Pode continuar a partilhar e a ganhar. As recompensas pendentes são aplicadas automaticamente apenas a uma futura emissão mensal elegível do Kilo Pass.",
+      "eligibilityYearlyTitle": "Os planos anuais ainda não podem aplicar recompensas por indicação.",
+      "errorTitle": "Não foi possível carregar as recompensas por indicação",
+      "historyLabel": "Histórico de recompensas",
+      "loadingLabel": "A carregar as recompensas por indicação do Kilo Pass",
+      "noRewardsDescription": "Partilhe o seu link de indicação do Kilo Pass para ganhar um futuro bónus mensal que fica pendente até ser aplicado automaticamente.",
+      "noRewardsTitle": "Ainda não há recompensas por indicação",
+      "pendingBonusValue": "Valor do bónus pendente",
+      "pendingRewards": "Recompensas pendentes",
+      "referrerCapReachedDescription": "{{granted}} de {{limit}} recompensas de quem indicou concedidas. Pode continuar a partilhar — os indicados elegíveis ainda podem ganhar a recompensa, mas não ganhará outra recompensa de quem indicou.",
+      "referrerCapReachedTitle": "Limite de recompensas por indicação atingido",
+      "referrerRewardsGranted": "Recompensas de quem indicou concedidas",
+      "referrerRewardsGrantedValue": "{{granted}} de {{limit}}",
+      "rewardApplied": "Aplicada em {{date}}",
+      "rewardEarned": "Ganha em {{date}}",
+      "rewardExpires": "Expira em {{date}}",
+      "rewardReviewRequired": "É necessária uma revisão do suporte antes de esta recompensa ser alterada.",
+      "roleReferee": "Indicação que utilizou",
+      "roleReferrer": "Indicação que partilhou",
+      "rowTitle": "Recompensas por indicação",
+      "statusApplied": "Aplicada",
+      "statusCanceled": "Recompensa cancelada",
+      "statusExpired": "Recompensa expirada",
+      "statusPending": "A aguardar emissão",
+      "statusReviewRequired": "Revisão necessária",
+      "statusReversed": "Revertida",
+      "summaryLabel": "Resumo das recompensas",
+      "tierUnknown": "Plano Kilo Pass",
+      "title": "Indicações do Kilo Pass",
+      "totalBonusValue": "Valor total do bónus",
+      "totalRewards": "Total de recompensas"
+    }
   },
   "consent": {
     "kilo": "Kilo",

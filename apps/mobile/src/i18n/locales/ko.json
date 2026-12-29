@@ -2566,6 +2566,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "결과가 잘렸습니다."
+    },
+    "runtimeContinuation": {
+      "title": "자동으로 계속됨",
+      "interrupted": "이전 응답이 중단되었습니다.",
+      "restarted": "에이전트가 작업하는 동안 서버가 재시작되었습니다.",
+      "output-limit": "응답이 출력 토큰 한도에 도달했습니다."
     }
   },
   "bootstrap": {
@@ -2780,7 +2786,51 @@
     "productsUnavailablePlay": "Google Play 제품을 사용할 수 없음",
     "purchaseDifferentAccountPlay": "이 Google Play 구매가 Kilo 계정에 연결되어 있지 않습니다. 구매에 사용한 Google 계정으로 로그인한 후 다시 시도하세요.",
     "purchaseMissingPurchaseToken": "Google Play 구매에 구매 토큰이 포함되지 않았습니다.",
-    "shareReferral": "추천 공유"
+    "shareReferral": "추천 공유",
+    "referrals": {
+      "appliedBonusValue": "적용된 보너스 금액",
+      "appliedRewards": "적용된 보상",
+      "eligibilityActiveDescription": "지금 공유할 수 있습니다. 획득한 보상은 다음 적격 개인 월간 Kilo Pass 기본 발급까지 대기 상태로 유지되며, 그런 다음 가장 오래된 대기 보상이 자동으로 적용됩니다.",
+      "eligibilityActiveTitle": "다음 적격 월간 발급을 받을 준비가 되었습니다.",
+      "eligibilityInactiveDescription": "계속 공유할 수 있습니다. 획득한 보상은 적격 개인 월간 Kilo Pass 기본 발급이 생성될 때까지 대기 상태로 유지되며, 그런 다음 가장 오래된 대기 보상이 자동으로 적용됩니다.",
+      "eligibilityInactiveTitle": "월간 Kilo Pass가 활성화될 때까지 보상은 대기 상태로 유지됩니다.",
+      "eligibilityLabel": "자격",
+      "eligibilityNoPassDescription": "활성 월간 Kilo Pass가 있으면 각 보상은 다음 적격 월간 크레딧 보너스에 자동으로 적용됩니다.",
+      "eligibilityNoPassTitle": "모든 Kilo 사용자가 추천할 수 있습니다 — 보상을 받으려면 활성 Kilo Pass가 필요합니다.",
+      "eligibilityPausedDescription": "취소 중이거나 일시 중지된 요금제에서는 획득한 보상이 월간 패스가 재개되거나 적격 기본 발급으로 갱신될 때까지 대기 상태로 유지되며, 그런 다음 가장 오래된 대기 보상이 자동으로 적용됩니다.",
+      "eligibilityPausedTitle": "보상은 다음 적격 월간 발급을 기다립니다.",
+      "eligibilityYearlyDescription": "계속 공유하고 보상을 적립할 수 있습니다. 대기 중인 보상은 향후 적격 월간 Kilo Pass 발급에만 자동으로 적용됩니다.",
+      "eligibilityYearlyTitle": "연간 요금제는 아직 추천 보상을 적용할 수 없습니다.",
+      "errorTitle": "추천 보상을 불러올 수 없습니다",
+      "historyLabel": "보상 내역",
+      "loadingLabel": "Kilo Pass 추천 보상 불러오는 중",
+      "noRewardsDescription": "Kilo Pass 추천 링크를 공유하여 자동으로 적용될 때까지 대기 상태로 유지되는 향후 월간 보너스를 적립하세요.",
+      "noRewardsTitle": "아직 추천 보상이 없습니다",
+      "pendingBonusValue": "대기 중인 보너스 금액",
+      "pendingRewards": "대기 중인 보상",
+      "referrerCapReachedDescription": "{{limit}}개 중 {{granted}}개의 추천인 보상이 지급되었습니다. 계속 공유할 수 있습니다 — 적격 피추천인은 여전히 보상을 받을 수 있지만, 추가 추천인 보상은 받을 수 없습니다.",
+      "referrerCapReachedTitle": "추천 보상 한도에 도달했습니다",
+      "referrerRewardsGranted": "지급된 추천인 보상",
+      "referrerRewardsGrantedValue": "{{limit}}개 중 {{granted}}개",
+      "rewardApplied": "{{date}}에 적용됨",
+      "rewardEarned": "{{date}}에 적립됨",
+      "rewardExpires": "{{date}}에 만료",
+      "rewardReviewRequired": "이 보상이 변경되기 전에 지원팀 검토가 필요합니다.",
+      "roleReferee": "사용한 추천",
+      "roleReferrer": "공유한 추천",
+      "rowTitle": "추천 보상",
+      "statusApplied": "적용됨",
+      "statusCanceled": "보상 취소됨",
+      "statusExpired": "만료된 보상",
+      "statusPending": "발급 대기 중",
+      "statusReviewRequired": "검토 필요",
+      "statusReversed": "되돌림",
+      "summaryLabel": "보상 요약",
+      "tierUnknown": "Kilo Pass 요금제",
+      "title": "Kilo Pass 추천",
+      "totalBonusValue": "총 보너스 금액",
+      "totalRewards": "총 보상"
+    }
   },
   "consent": {
     "kilo": "Kilo",

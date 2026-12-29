@@ -3110,6 +3110,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ຜົນໄດ້ຮັບຖືກຕັດຫຍໍ້."
+    },
+    "runtimeContinuation": {
+      "title": "ສືບຕໍ່ອັດຕະໂນມັດ",
+      "interrupted": "ການຕອບສະໜອງກ່ອນໜ້າຖືກຂັດຈັງຫວະ.",
+      "restarted": "ເຊີບເວີໄດ້ເລີ່ມຕົ້ນໃໝ່ຂະນະທີ່ຕົວແທນກຳລັງເຮັດວຽກ.",
+      "output-limit": "ການຕອບສະໜອງຮອດຂີດຈຳກັດໂທເຄັນຜົນລັບ."
     }
   },
   "bootstrap": {
@@ -3324,7 +3330,51 @@
     "productsUnavailablePlay": "ບໍ່ສາມາດໃຊ້ຜະລິດຕະພັນ Google Play ໄດ້",
     "purchaseDifferentAccountPlay": "ການຊື້ Google Play ນີ້ບໍ່ກ່ຽວຂ້ອງກັບບັນຊີ Kilo ຂອງທ່ານ. ເຂົ້າສູ່ລະບົບບັນຊີ Google ທີ່ໃຊ້ສຳລັບການຊື້, ຈາກນັ້ນລອງອີກຄັ້ງ.",
     "purchaseMissingPurchaseToken": "ການຊື້ Google Play ບໍ່ລວມມີ token ການຊື້.",
-    "shareReferral": "ແບ່ງປັນການແນະນຳ"
+    "shareReferral": "ແບ່ງປັນການແນະນຳ",
+    "referrals": {
+      "appliedBonusValue": "ມູນຄ່າໂບນັດທີ່ນຳໃຊ້ແລ້ວ",
+      "appliedRewards": "ລາງວັນທີ່ນຳໃຊ້ແລ້ວ",
+      "eligibilityActiveDescription": "ທ່ານສາມາດແບ່ງປັນໄດ້ດຽວນີ້. ລາງວັນທີ່ໄດ້ຮັບຈະຢູ່ໃນສະຖານະລໍຖ້າຈົນຮອດການອອກ Kilo Pass ພື້ນຖານລາຍເດືອນສ່ວນຕົວຄັ້ງຕໍ່ໄປທີ່ເໝາະສົມ, ຈາກນັ້ນລາງວັນທີ່ລໍຖ້າເກົ່າທີ່ສຸດຈະຖືກນຳໃຊ້ອັດຕະໂນມັດ.",
+      "eligibilityActiveTitle": "ພ້ອມສຳລັບການອອກລາຍເດືອນຄັ້ງຕໍ່ໄປທີ່ເໝາະສົມຂອງທ່ານ.",
+      "eligibilityInactiveDescription": "ທ່ານສາມາດສືບຕໍ່ແບ່ງປັນໄດ້. ລາງວັນທີ່ໄດ້ຮັບຈະຢູ່ໃນສະຖານະລໍຖ້າຈົນກວ່າຈະມີການສ້າງການອອກ Kilo Pass ພື້ນຖານລາຍເດືອນສ່ວນຕົວທີ່ເໝາະສົມ, ຈາກນັ້ນລາງວັນທີ່ລໍຖ້າເກົ່າທີ່ສຸດຈະຖືກນຳໃຊ້ອັດຕະໂນມັດ.",
+      "eligibilityInactiveTitle": "ລາງວັນຈະຢູ່ໃນສະຖານະລໍຖ້າຈົນກວ່າ Kilo Pass ລາຍເດືອນຂອງທ່ານຈະເປີດໃຊ້ງານ.",
+      "eligibilityLabel": "ເງື່ອນໄຂການເຂົ້າຮ່ວມ",
+      "eligibilityNoPassDescription": "ແຕ່ລະລາງວັນຈະຖືກນຳໃຊ້ອັດຕະໂນມັດກັບໂບນັດເຄຣດິດລາຍເດືອນຄັ້ງຕໍ່ໄປທີ່ເໝາະສົມຂອງທ່ານ ເມື່ອທ່ານມີ Kilo Pass ລາຍເດືອນທີ່ເປີດໃຊ້ງານ.",
+      "eligibilityNoPassTitle": "ຜູ້ໃຊ້ Kilo ຄົນໃດກໍ່ສາມາດແນະນຳໄດ້ — ລາງວັນຕ້ອງການ Kilo Pass ທີ່ເປີດໃຊ້ງານ.",
+      "eligibilityPausedDescription": "ແຜນທີ່ຍົກເລີກ ຫຼື ຢຸດຊົ່ວຄາວຈະຮັກສາລາງວັນທີ່ໄດ້ຮັບໄວ້ໃນສະຖານະລໍຖ້າຈົນກວ່າ Kilo Pass ລາຍເດືອນຈະສືບຕໍ່ ຫຼື ຕໍ່ອາຍຸດ້ວຍການອອກພື້ນຖານທີ່ເໝາະສົມ, ຈາກນັ້ນລາງວັນທີ່ລໍຖ້າເກົ່າທີ່ສຸດຈະຖືກນຳໃຊ້ອັດຕະໂນມັດ.",
+      "eligibilityPausedTitle": "ລາງວັນລໍຖ້າການອອກລາຍເດືອນຄັ້ງຕໍ່ໄປທີ່ເໝາະສົມຂອງທ່ານ.",
+      "eligibilityYearlyDescription": "ທ່ານສາມາດສືບຕໍ່ແບ່ງປັນ ແລະ ໄດ້ຮັບລາງວັນ. ລາງວັນທີ່ລໍຖ້າຈະຖືກນຳໃຊ້ອັດຕະໂນມັດກັບການອອກ Kilo Pass ລາຍເດືອນໃນອະນາຄົດທີ່ເໝາະສົມເທົ່ານັ້ນ.",
+      "eligibilityYearlyTitle": "ແຜນລາຍປີຍັງບໍ່ສາມາດນຳໃຊ້ລາງວັນການແນະນຳໄດ້ເທື່ອ.",
+      "errorTitle": "ບໍ່ສາມາດໂຫລດລາງວັນການແນະນຳໄດ້",
+      "historyLabel": "ປະຫວັດລາງວັນ",
+      "loadingLabel": "ກຳລັງໂຫຼດລາງວັນການແນະນຳ Kilo Pass",
+      "noRewardsDescription": "ແບ່ງປັນລິ້ງແນະນຳ Kilo Pass ຂອງທ່ານເພື່ອຫາໂບນັດລາຍເດືອນໃນອະນາຄົດ ເຊິ່ງຈະຢູ່ໃນສະຖານະລໍຖ້າຈົນກວ່າຈະຖືກນຳໃຊ້ອັດຕະໂນມັດ.",
+      "noRewardsTitle": "ຍັງບໍ່ມີລາງວັນການແນະນຳ",
+      "pendingBonusValue": "ມູນຄ່າໂບນັດທີ່ລໍຖ້າ",
+      "pendingRewards": "ລາງວັນທີ່ລໍຖ້າ",
+      "referrerCapReachedDescription": "ໄດ້ມອບລາງວັນຜູ້ແນະນຳແລ້ວ {{granted}} ຈາກ {{limit}}. ທ່ານສາມາດສືບຕໍ່ແບ່ງປັນໄດ້ — ຜູ້ທີ່ຖືກແນະນຳທີ່ມີຄຸນສົມບັດຍັງສາມາດໄດ້ຮັບລາງວັນຂອງເຂົາໄດ້, ແຕ່ທ່ານຈະບໍ່ໄດ້ຮັບລາງວັນຜູ້ແນະນຳເພີ່ມອີກ.",
+      "referrerCapReachedTitle": "ຮອດຂີດຈຳກັດລາງວັນການແນະນຳແລ້ວ",
+      "referrerRewardsGranted": "ລາງວັນຜູ້ແນະນຳທີ່ມອບໃຫ້ແລ້ວ",
+      "referrerRewardsGrantedValue": "{{granted}} ຈາກ {{limit}}",
+      "rewardApplied": "ນຳໃຊ້ແລ້ວ {{date}}",
+      "rewardEarned": "ໄດ້ຮັບ {{date}}",
+      "rewardExpires": "ໝົດອາຍຸ {{date}}",
+      "rewardReviewRequired": "ຕ້ອງມີການກວດສອບຈາກຝ່າຍສະໜັບສະໜູນກ່ອນລາງວັນນີ້ຈະປ່ຽນແປງ.",
+      "roleReferee": "ການແນະນຳທີ່ທ່ານໄດ້ໃຊ້",
+      "roleReferrer": "ການແນະນຳທີ່ທ່ານໄດ້ແບ່ງປັນ",
+      "rowTitle": "ລາງວັນການແນະນຳ",
+      "statusApplied": "ນຳໃຊ້ແລ້ວ",
+      "statusCanceled": "ລາງວັນຖືກຍົກເລີກ",
+      "statusExpired": "ລາງວັນໝົດອາຍຸ",
+      "statusPending": "ລໍຖ້າການອອກ",
+      "statusReviewRequired": "ຕ້ອງການກວດສອບ",
+      "statusReversed": "ຖືກຍ້ອນກັບ",
+      "summaryLabel": "ສະຫຼຸບລາງວັນ",
+      "tierUnknown": "ແຜນ Kilo Pass",
+      "title": "ການແນະນຳ Kilo Pass",
+      "totalBonusValue": "ມູນຄ່າໂບນັດລວມ",
+      "totalRewards": "ລາງວັນລວມ"
+    }
   },
   "consent": {
     "kilo": "Kilo",

@@ -3224,6 +3224,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat trunchiat."
+    },
+    "runtimeContinuation": {
+      "title": "Continuat automat",
+      "interrupted": "Răspunsul anterior a fost întrerupt.",
+      "restarted": "Serverul a repornit în timp ce agentul lucra.",
+      "output-limit": "Răspunsul a atins limita de tokeni de ieșire."
     }
   },
   "bootstrap": {
@@ -3442,7 +3448,51 @@
     "productsUnavailablePlay": "Produse Google Play indisponibile",
     "purchaseDifferentAccountPlay": "Această achiziție Google Play nu este asociată contului tău Kilo. Autentifică-te în contul Google folosit pentru achiziție, apoi încearcă din nou.",
     "purchaseMissingPurchaseToken": "Achiziția Google Play nu a inclus un token de achiziție.",
-    "shareReferral": "Partajează recomandarea"
+    "shareReferral": "Partajează recomandarea",
+    "referrals": {
+      "appliedBonusValue": "Valoare bonus aplicată",
+      "appliedRewards": "Recompense aplicate",
+      "eligibilityActiveDescription": "Poți distribui linkul acum. Recompensele câștigate rămân în așteptare până la următoarea emitere lunară eligibilă a bazei Kilo Pass personale, apoi se aplică automat cea mai veche recompensă în așteptare.",
+      "eligibilityActiveTitle": "Ești gata pentru următoarea emitere lunară eligibilă.",
+      "eligibilityInactiveDescription": "Poți continua să distribui. Recompensele câștigate rămân în așteptare până când este creată o emitere lunară eligibilă a bazei Kilo Pass personale, apoi se aplică automat cea mai veche recompensă în așteptare.",
+      "eligibilityInactiveTitle": "Recompensele rămân în așteptare până când abonamentul tău lunar devine activ.",
+      "eligibilityLabel": "Eligibilitate",
+      "eligibilityNoPassDescription": "Fiecare recompensă se aplică automat la următorul bonus lunar eligibil de credit atunci când ai un Kilo Pass lunar activ.",
+      "eligibilityNoPassTitle": "Orice utilizator Kilo poate recomanda — o recompensă necesită un Kilo Pass activ.",
+      "eligibilityPausedDescription": "Planurile anulate sau suspendate păstrează recompensele câștigate în așteptare până când abonamentul lunar se reia sau se reînnoiește cu o emitere de bază eligibilă, apoi se aplică automat cea mai veche recompensă în așteptare.",
+      "eligibilityPausedTitle": "Recompensele așteaptă următoarea emitere lunară eligibilă.",
+      "eligibilityYearlyDescription": "Poți continua să distribui și să câștigi. Recompensele în așteptare se aplică automat doar unei viitoare emiteri lunare eligibile Kilo Pass.",
+      "eligibilityYearlyTitle": "Planurile anuale nu pot aplica încă recompensele de recomandare.",
+      "errorTitle": "Nu s-au putut încărca recompensele de recomandare",
+      "historyLabel": "Istoric recompense",
+      "loadingLabel": "Se încarcă recompensele de recomandare Kilo Pass",
+      "noRewardsDescription": "Distribuie linkul tău de recomandare Kilo Pass pentru a câștiga un bonus lunar viitor care rămâne în așteptare până când se aplică automat.",
+      "noRewardsTitle": "Nu există încă recompense de recomandare",
+      "pendingBonusValue": "Valoare bonus în așteptare",
+      "pendingRewards": "Recompense în așteptare",
+      "referrerCapReachedDescription": "{{granted}} din {{limit}} recompense pentru cel care recomandă acordate. Poți continua să distribui — persoanele recomandate eligibile își pot primi în continuare recompensa, dar tu nu vei mai primi o altă recompensă pentru recomandare.",
+      "referrerCapReachedTitle": "Limita de recompense pentru recomandări a fost atinsă",
+      "referrerRewardsGranted": "Recompense de recomandare acordate",
+      "referrerRewardsGrantedValue": "{{granted}} din {{limit}}",
+      "rewardApplied": "Aplicată {{date}}",
+      "rewardEarned": "Câștigată {{date}}",
+      "rewardExpires": "Expiră {{date}}",
+      "rewardReviewRequired": "Este necesară verificarea de către asistență înainte ca această recompensă să se modifice.",
+      "roleReferee": "Recomandarea pe care ai folosit-o",
+      "roleReferrer": "Recomandarea pe care ai distribuit-o",
+      "rowTitle": "Recompense de recomandare",
+      "statusApplied": "Aplicată",
+      "statusCanceled": "Recompensă anulată",
+      "statusExpired": "Recompensă expirată",
+      "statusPending": "În așteptarea emiterii",
+      "statusReviewRequired": "Necesită verificare",
+      "statusReversed": "Stornată",
+      "summaryLabel": "Rezumat recompense",
+      "tierUnknown": "Plan Kilo Pass",
+      "title": "Recomandări Kilo Pass",
+      "totalBonusValue": "Valoare totală bonus",
+      "totalRewards": "Total recompense"
+    }
   },
   "consent": {
     "kilo": "Kilo",

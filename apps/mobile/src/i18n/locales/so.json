@@ -3162,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Natiijada waa la gaabiyay."
+    },
+    "runtimeContinuation": {
+      "title": "Si otomaatig ah ayaa loo sii waday",
+      "interrupted": "Jawaabtii hore waa dhexda laga joojiyay.",
+      "restarted": "Seerfarku waa dib u bilowday intii wakiilku shaqaynayay.",
+      "output-limit": "Jawaabtu waxay gaadhay xadka token-ka soo-saarka."
     }
   },
   "bootstrap": {
@@ -3378,7 +3384,51 @@
     "productsUnavailablePlay": "Alaabooyinka Google Play ma heli karo",
     "purchaseDifferentAccountPlay": "Iibsashadan Google Play kuma xirna akoontigaaga Kilo. Ku soo gal Google Account-ka loo adeegsaday iibsashada, ka dibna mar kale isku day.",
     "purchaseMissingPurchaseToken": "Iibsashada Google Play-ga kuma jirin purchase token.",
-    "shareReferral": "Wadaag tixraaca"
+    "shareReferral": "Wadaag tixraaca",
+    "referrals": {
+      "appliedBonusValue": "Qiimaha boonuska la dabaqay",
+      "appliedRewards": "Abaalmarinnada la dabaqay",
+      "eligibilityActiveDescription": "Hadda waad wadaagi kartaa. Abaalmarinnada la kasbaday waxay sugayaan ilaa soo-saarka aasaasiga ah ee bishii ee Kilo Pass-kaaga gaarka ah ee xiga ee u qalma, ka dibna abaalmarinta ugu da'da weyn ee sugaysa si toos ah ayay u dabaqaysaa.",
+      "eligibilityActiveTitle": "Diyaar u ah soo-saarkaaga bishii ee xiga ee u qalma.",
+      "eligibilityInactiveDescription": "Waad sii wadan kartaa wadaagga. Abaalmarinnada la kasbaday waxay sugayaan ilaa la abuurado soo-saarka aasaasiga ah ee bishii ee Kilo Pass-kaaga gaarka ah ee u qalma, ka dibna abaalmarinta ugu da'da weyn ee sugaysa si toos ah ayay u dabaqaysaa.",
+      "eligibilityInactiveTitle": "Abaalmarinnadu waxay sugayaan ilaa Kilo Pass-kaaga bishii uu shaqo bilaabo.",
+      "eligibilityLabel": "U-qalmitaanka",
+      "eligibilityNoPassDescription": "Abaalmarin kastaa si toos ah ayay u dabaqaysaa boonuskaaga kireditka bishii ee xiga ee u qalma marka aad haysato Kilo Pass bishii firfircoon.",
+      "eligibilityNoPassTitle": "Isticmaale kasta oo Kilo ah wuu tixraaci karaa — abaalmarin waxay u baahan tahay Kilo Pass firfircoon.",
+      "eligibilityPausedDescription": "Qorshayaasha la joojinayo ama la hakiyay waxay abaalmarinnada la kasbaday ku hayaan sugitaan ilaa Kilo Pass-ka bishii uu dib u bilaabo ama uu cusboonaysiiyo isagoo leh soo-saar aasaasi ah oo u qalma, ka dibna abaalmarinta ugu da'da weyn ee sugaysa si toos ah ayay u dabaqaysaa.",
+      "eligibilityPausedTitle": "Abaalmarinnadu waxay sugayaan soo-saarkaaga bishii ee xiga ee u qalma.",
+      "eligibilityYearlyDescription": "Waad sii wadan kartaa wadaagga iyo kasbashada. Abaalmarinnada sugaysa waxay si toos ah u dabaqayaan oo kaliya soo-saar bishii Kilo Pass ah oo mustaqbalka ah oo u qalma.",
+      "eligibilityYearlyTitle": "Qorshayaasha sannadlaha ah weli ma dabaqi karaan abaalmarinnada tixraaca.",
+      "errorTitle": "Abaalmarinnada tixraaca lama soo dejin karin",
+      "historyLabel": "Taariikhda abaalmarinnada",
+      "loadingLabel": "Waxaa la soo dejinayaa abaalmarinnada tixraaca Kilo Pass",
+      "noRewardsDescription": "La wadaag xiriirkaaga tixraaca Kilo Pass si aad u kasbato boonus bishii mustaqbalka ah oo sugaya ilaa uu si toos ah u dabaqo.",
+      "noRewardsTitle": "Weli ma jiraan abaalmarinno tixraac ah",
+      "pendingBonusValue": "Qiimaha boonuska sugaya",
+      "pendingRewards": "Abaalmarinnada sugaya",
+      "referrerCapReachedDescription": "{{granted}} ka mid ah {{limit}} abaalmarinnada tixraacaha ayaa la bixiyay. Waad sii wadan kartaa wadaagga — tixraacayaasha u qalma waxay weli kasban karaan abaalmarintooda, laakiin ma kasban doontid abaalmarin tixraaceed kale.",
+      "referrerCapReachedTitle": "Xadka abaalmarinta tixraaca ayaa la gaaray",
+      "referrerRewardsGranted": "Abaalmarinnada tixraacaha ee la bixiyay",
+      "referrerRewardsGrantedValue": "{{granted}} ka mid ah {{limit}}",
+      "rewardApplied": "La dabaqay {{date}}",
+      "rewardEarned": "La kasbaday {{date}}",
+      "rewardExpires": "Wuxuu dhammaanayaa {{date}}",
+      "rewardReviewRequired": "Dib-u-eegis taageero ayaa loo baahan yahay ka hor inta aan abaalmarintan la beddelin.",
+      "roleReferee": "Tixraaca aad isticmaashay",
+      "roleReferrer": "Tixraaca aad wadaagtay",
+      "rowTitle": "Abaalmarinnada tixraaca",
+      "statusApplied": "La dabaqay",
+      "statusCanceled": "Abaalmarinta waa la joojiyay",
+      "statusExpired": "Abaalmarin dhamaatay",
+      "statusPending": "Sugaya soo-saarka",
+      "statusReviewRequired": "Dib-u-eegis ayaa loo baahan yahay",
+      "statusReversed": "La rogay",
+      "summaryLabel": "Soo-koobka abaalmarinta",
+      "tierUnknown": "Qorshaha Kilo Pass",
+      "title": "Tixraaca Kilo Pass",
+      "totalBonusValue": "Wadarta qiimaha boonuska",
+      "totalRewards": "Wadarta abaalmarinnada"
+    }
   },
   "consent": {
     "kilo": "Kilo",

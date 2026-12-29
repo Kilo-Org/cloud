@@ -274,12 +274,23 @@ jobs:
           persist-credentials: false
 
       - name: Require deploy gate admission
+        id: entry
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
         uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
         with:
           checkout-path: .deploy-gate-trusted
           mode: ${{ vars.CI_DEPLOY_GATE }}
           sha: ${{ github.sha }}
+          select: latest-identical
+          no-baseline: 'true'
+          paths: |
+            infra/
+            scripts/ci/
+            .nvmrc
+            .github/actions/require-deploy-gate/
+            .github/actions/vercel-oidc-token/
+            .github/workflows/infra-apply.yml
+            services/sts/policy/ci-infra-cloud-apply.yaml
 
       - name: Checkout code
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
@@ -395,7 +406,10 @@ jobs:
         with:
           checkout-path: .deploy-gate-trusted
           mode: ${{ vars.CI_DEPLOY_GATE }}
-          sha: ${{ github.sha }}
+          select: validate
+          sha: ${{ steps.entry.outputs.source-sha }}
+          bound-sha: ${{ steps.entry.outputs.source-sha }}
+          admission: ${{ steps.entry.outputs.admission }}
 
       # A slow plan can outlive the first token, so apply starts with a fresh one.
       - name: Exchange the GitHub OIDC token for a Vercel apply token

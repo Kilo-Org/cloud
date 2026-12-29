@@ -2566,6 +2566,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "结果已截断。"
+    },
+    "runtimeContinuation": {
+      "title": "已自动继续",
+      "interrupted": "上一条回复被中断。",
+      "restarted": "代理工作期间服务器已重启。",
+      "output-limit": "回复已达到输出 token 上限。"
     }
   },
   "bootstrap": {
@@ -2780,7 +2786,51 @@
     "productsUnavailablePlay": "Google Play 产品不可用",
     "purchaseDifferentAccountPlay": "此 Google Play 购买项目未关联到你的 Kilo 账户。请使用购买时所用的 Google 账户登录，然后重试。",
     "purchaseMissingPurchaseToken": "Google Play 购买未包含购买令牌。",
-    "shareReferral": "分享推荐"
+    "shareReferral": "分享推荐",
+    "referrals": {
+      "appliedBonusValue": "已应用奖励金额",
+      "appliedRewards": "已应用奖励",
+      "eligibilityActiveDescription": "你现在可以分享。已获得的奖励将保持待生效，直到下一次符合条件的个人月度 Kilo Pass 基础发放，届时最早的一笔待生效奖励会自动应用。",
+      "eligibilityActiveTitle": "下一次符合条件的月度发放已就绪。",
+      "eligibilityInactiveDescription": "你可以继续分享。已获得的奖励将保持待生效，直到创建符合条件的个人月度 Kilo Pass 基础发放，届时最早的一笔待生效奖励会自动应用。",
+      "eligibilityInactiveTitle": "奖励将保持待生效，直到你的月度 Kilo Pass 激活。",
+      "eligibilityLabel": "资格",
+      "eligibilityNoPassDescription": "当你拥有生效中的月度 Kilo Pass 时，每笔奖励都会自动应用到下一次符合条件的月度积分奖励。",
+      "eligibilityNoPassTitle": "任何 Kilo 用户都可以推荐——但奖励需要生效中的 Kilo Pass。",
+      "eligibilityPausedDescription": "正在取消或已暂停的方案会让已获得的奖励保持待生效，直到月度 Kilo Pass 恢复或续订并产生符合条件的基础发放，届时最早的一笔待生效奖励会自动应用。",
+      "eligibilityPausedTitle": "奖励将等待你的下一次符合条件的月度发放。",
+      "eligibilityYearlyDescription": "你可以继续分享并获得奖励。待生效奖励只会自动应用到未来符合条件的月度 Kilo Pass 发放。",
+      "eligibilityYearlyTitle": "年度方案暂时无法应用推荐奖励。",
+      "errorTitle": "无法加载推荐奖励",
+      "historyLabel": "奖励记录",
+      "loadingLabel": "正在加载 Kilo Pass 推荐奖励",
+      "noRewardsDescription": "分享你的 Kilo Pass 推荐链接，即可获得未来的月度奖励，该奖励会保持待生效，直到自动应用。",
+      "noRewardsTitle": "暂无推荐奖励",
+      "pendingBonusValue": "待生效奖励金额",
+      "pendingRewards": "待生效奖励",
+      "referrerCapReachedDescription": "已发放 {{granted}} 个（共 {{limit}} 个）推荐人奖励。你可以继续分享——符合条件的被推荐人仍可获得奖励，但你不会再获得推荐人奖励。",
+      "referrerCapReachedTitle": "已达到推荐奖励上限",
+      "referrerRewardsGranted": "已发放推荐人奖励",
+      "referrerRewardsGrantedValue": "{{granted}}/{{limit}}",
+      "rewardApplied": "已于 {{date}} 应用",
+      "rewardEarned": "已于 {{date}} 获得",
+      "rewardExpires": "将于 {{date}} 过期",
+      "rewardReviewRequired": "此奖励发生变更前需要客服审核。",
+      "roleReferee": "你使用的推荐",
+      "roleReferrer": "你分享的推荐",
+      "rowTitle": "推荐奖励",
+      "statusApplied": "已应用",
+      "statusCanceled": "奖励已取消",
+      "statusExpired": "奖励已过期",
+      "statusPending": "等待发放",
+      "statusReviewRequired": "需要审核",
+      "statusReversed": "已撤销",
+      "summaryLabel": "奖励摘要",
+      "tierUnknown": "Kilo Pass 方案",
+      "title": "Kilo Pass 推荐",
+      "totalBonusValue": "奖励总金额",
+      "totalRewards": "奖励总数"
+    }
   },
   "consent": {
     "kilo": "Kilo",

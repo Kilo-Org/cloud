@@ -150,6 +150,7 @@ const MAX_CREDIT_BLOCK_DEDUCTIONS = 100;
 
 const OrganizationTransactionsPageInputSchema = OrganizationIdInputSchema.extend({
   cursor: z.string().optional(),
+  includeSummary: z.boolean().optional(),
 });
 
 const ExpiringCreditGroupSchema = z.object({
@@ -736,7 +737,8 @@ export const organizationsRouter = createTRPCRouter({
     .query(async opts => {
       return await getCreditTransactionsForOrganizationPage(
         opts.input.organizationId,
-        opts.input.cursor
+        opts.input.cursor,
+        { includeSummary: opts.input.includeSummary }
       );
     }),
 

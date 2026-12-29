@@ -3162,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Matokeo yamekatwa."
+    },
+    "runtimeContinuation": {
+      "title": "Imeendelea kiotomatiki",
+      "interrupted": "Jibu lililotangulia lilikatika.",
+      "restarted": "Seva ilianzishwa upya wakati wakala alikuwa akifanya kazi.",
+      "output-limit": "Jibu limefikia kikomo cha tokeni za matokeo."
     }
   },
   "bootstrap": {
@@ -3378,7 +3384,51 @@
     "productsUnavailablePlay": "Bidhaa za Google Play hazipatikani",
     "purchaseDifferentAccountPlay": "Ununuzi huu wa Google Play haujaunganishwa na akaunti yako ya Kilo. Ingia na Akaunti ya Google iliyotumika kwa ununuzi, kisha ujaribu tena.",
     "purchaseMissingPurchaseToken": "Ununuzi wa Google Play haukujumuisha tokeni ya ununuzi.",
-    "shareReferral": "Shiriki rufaa"
+    "shareReferral": "Shiriki rufaa",
+    "referrals": {
+      "appliedBonusValue": "Thamani ya bonasi iliyotumika",
+      "appliedRewards": "Zawadi zilizotumika",
+      "eligibilityActiveDescription": "Unaweza kushiriki sasa. Zawadi ulizozipata zinabaki zinasubiri hadi utolewaji wa msingi wa Kilo Pass yako binafsi wa kila mwezi unaostahiki ujao, kisha zawadi ya zamani zaidi inayosubiri hutumika kiotomatiki.",
+      "eligibilityActiveTitle": "Tayari kwa utolewaji wako ujao wa kila mwezi unaostahiki.",
+      "eligibilityInactiveDescription": "Unaweza kuendelea kushiriki. Zawadi zilizopatikana zinabaki zinasubiri hadi utolewaji wa msingi wa Kilo Pass yako binafsi wa kila mwezi unaostahiki utolewe, kisha zawadi ya zamani zaidi inayosubiri hutumika kiotomatiki.",
+      "eligibilityInactiveTitle": "Zawadi zinabaki zinasubiri hadi pass yako ya kila mwezi ianze kutumika.",
+      "eligibilityLabel": "Kustahiki",
+      "eligibilityNoPassDescription": "Kila zawadi hutumika kiotomatiki kwa bonasi yako ya salio ya kila mwezi inayostahiki wakati unayo Kilo Pass ya kila mwezi inayotumika.",
+      "eligibilityNoPassTitle": "Mtumiaji yeyote wa Kilo anaweza kurejelea — zawadi inahitaji Kilo Pass inayotumika.",
+      "eligibilityPausedDescription": "Mipango iliyoghairiwa au iliyosimamishwa huweka zawadi zilizopatikana zikisubiri hadi pass ya kila mwezi ianze tena au ihuishwe na utolewaji wa msingi unaostahiki, kisha zawadi ya zamani zaidi inayosubiri hutumika kiotomatiki.",
+      "eligibilityPausedTitle": "Zawadi zinasubiri utolewaji wako ujao wa kila mwezi unaostahiki.",
+      "eligibilityYearlyDescription": "Unaweza kuendelea kushiriki na kupata. Zawadi zinazosubiri hutumika kiotomatiki tu kwa utolewaji wa baadaye wa Kilo Pass ya kila mwezi unaostahiki.",
+      "eligibilityYearlyTitle": "Mipango ya mwaka haiwezi kutumia zawadi za marejeleo bado.",
+      "errorTitle": "Imeshindwa kupakia zawadi za marejeleo",
+      "historyLabel": "Historia ya zawadi",
+      "loadingLabel": "Inapakia zawadi za marejeleo za Kilo Pass",
+      "noRewardsDescription": "Shiriki kiungo chako cha marejeleo cha Kilo Pass ili kupata bonasi ya baadaye ya kila mwezi ambayo inabaki ikisubiri hadi itumike kiotomatiki.",
+      "noRewardsTitle": "Bado hakuna zawadi za marejeleo",
+      "pendingBonusValue": "Thamani ya bonasi inayosubiri",
+      "pendingRewards": "Zawadi zinazosubiri",
+      "referrerCapReachedDescription": "{{granted}} kati ya {{limit}} zawadi za mtoa marejeleo zimetolewa. Unaweza kuendelea kushiriki — waliorejelewa wanaostahiki bado wanaweza kupata zawadi yao, lakini hutapata zawadi nyingine ya mtoa marejeleo.",
+      "referrerCapReachedTitle": "Kikomo cha zawadi za marejeleo kimefikiwa",
+      "referrerRewardsGranted": "Zawadi za mtoa marejeleo zilizotolewa",
+      "referrerRewardsGrantedValue": "{{granted}} kati ya {{limit}}",
+      "rewardApplied": "Imetumika {{date}}",
+      "rewardEarned": "Imepatikana {{date}}",
+      "rewardExpires": "Inaisha {{date}}",
+      "rewardReviewRequired": "Uhakiki wa usaidizi unahitajika kabla ya zawadi hii kubadilika.",
+      "roleReferee": "Marejeleo uliyoyatumia",
+      "roleReferrer": "Marejeleo uliyoshiriki",
+      "rowTitle": "Zawadi za marejeleo",
+      "statusApplied": "Imetumika",
+      "statusCanceled": "Zawadi imeghairiwa",
+      "statusExpired": "Zawadi imeisha muda",
+      "statusPending": "Inasubiri utolewaji",
+      "statusReviewRequired": "Uhakiki unahitajika",
+      "statusReversed": "Imerejeshwa",
+      "summaryLabel": "Muhtasari wa zawadi",
+      "tierUnknown": "Mpango wa Kilo Pass",
+      "title": "Marejeleo ya Kilo Pass",
+      "totalBonusValue": "Jumla ya thamani ya bonasi",
+      "totalRewards": "Jumla ya zawadi"
+    }
   },
   "consent": {
     "kilo": "Kilo",

@@ -3162,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultatet er afkortet."
+    },
+    "runtimeContinuation": {
+      "title": "Fortsat automatisk",
+      "interrupted": "Det forrige svar blev afbrudt.",
+      "restarted": "Serveren blev genstartet, mens agenten arbejdede.",
+      "output-limit": "Svaret nåede grænsen for output-tokens."
     }
   },
   "bootstrap": {
@@ -3378,7 +3384,51 @@
     "productsUnavailablePlay": "Google Play-produkter er utilgængelige",
     "purchaseDifferentAccountPlay": "Dette Google Play-køb er ikke knyttet til din Kilo-konto. Log ind på den Google-konto, der blev brugt til købet, og prøv igen.",
     "purchaseMissingPurchaseToken": "Google Play-købet indeholdt ikke en købstoken.",
-    "shareReferral": "Del henvisning"
+    "shareReferral": "Del henvisning",
+    "referrals": {
+      "appliedBonusValue": "Anvendt bonusværdi",
+      "appliedRewards": "Anvendte belønninger",
+      "eligibilityActiveDescription": "Du kan dele nu. Optjente belønninger forbliver afventende, indtil den næste kvalificerede personlige månedlige Kilo Pass-basisudstedelse, hvorefter den ældste afventende belønning anvendes automatisk.",
+      "eligibilityActiveTitle": "Klar til din næste kvalificerede månedlige udstedelse.",
+      "eligibilityInactiveDescription": "Du kan fortsætte med at dele. Optjente belønninger forbliver afventende, indtil der oprettes en kvalificeret personlig månedlig Kilo Pass-basisudstedelse, hvorefter den ældste afventende belønning anvendes automatisk.",
+      "eligibilityInactiveTitle": "Belønninger forbliver afventende, indtil dit månedlige Kilo Pass aktiveres.",
+      "eligibilityLabel": "Berettigelse",
+      "eligibilityNoPassDescription": "Hver belønning anvendes automatisk på din næste kvalificerede månedlige kreditbonus, når du har et aktivt månedligt Kilo Pass.",
+      "eligibilityNoPassTitle": "Alle Kilo-brugere kan henvise — en belønning kræver et aktivt Kilo Pass.",
+      "eligibilityPausedDescription": "Pauserede eller opsagte planer bevarer optjente belønninger som afventende, indtil det månedlige pass genoptages eller fornyes med en kvalificeret basisudstedelse, hvorefter den ældste afventende belønning anvendes automatisk.",
+      "eligibilityPausedTitle": "Belønninger venter på din næste kvalificerede månedlige udstedelse.",
+      "eligibilityYearlyDescription": "Du kan fortsætte med at dele og optjene. Afventende belønninger anvendes kun automatisk på en fremtidig kvalificeret månedlig Kilo Pass-udstedelse.",
+      "eligibilityYearlyTitle": "Årlige planer kan ikke anvende henvisningsbelønninger endnu.",
+      "errorTitle": "Kunne ikke indlæse henvisningsbelønninger",
+      "historyLabel": "Belønningshistorik",
+      "loadingLabel": "Indlæser Kilo Pass-henvisningsbelønninger",
+      "noRewardsDescription": "Del dit Kilo Pass-henvisningslink for at optjene en fremtidig månedlig bonus, som forbliver afventende, indtil den anvendes automatisk.",
+      "noRewardsTitle": "Ingen henvisningsbelønninger endnu",
+      "pendingBonusValue": "Afventende bonusværdi",
+      "pendingRewards": "Afventende belønninger",
+      "referrerCapReachedDescription": "{{granted}} af {{limit}} belønninger til henviser tildelt. Du kan fortsætte med at dele — kvalificerede henviste personer kan stadig optjene deres belønning, men du optjener ikke endnu en belønning til henviser.",
+      "referrerCapReachedTitle": "Grænse for henvisningsbelønning nået",
+      "referrerRewardsGranted": "Tildelte belønninger til henviser",
+      "referrerRewardsGrantedValue": "{{granted}} af {{limit}}",
+      "rewardApplied": "Anvendt {{date}}",
+      "rewardEarned": "Optjent {{date}}",
+      "rewardExpires": "Udløber {{date}}",
+      "rewardReviewRequired": "Der kræves gennemgang af support, før denne belønning ændres.",
+      "roleReferee": "Henvisning, du brugte",
+      "roleReferrer": "Henvisning, du delte",
+      "rowTitle": "Henvisningsbelønninger",
+      "statusApplied": "Anvendt",
+      "statusCanceled": "Belønning annulleret",
+      "statusExpired": "Udløbet belønning",
+      "statusPending": "Afventer udstedelse",
+      "statusReviewRequired": "Gennemgang påkrævet",
+      "statusReversed": "Tilbageført",
+      "summaryLabel": "Belønningsoversigt",
+      "tierUnknown": "Kilo Pass-plan",
+      "title": "Kilo Pass-henvisninger",
+      "totalBonusValue": "Samlet bonusværdi",
+      "totalRewards": "Samlede belønninger"
+    }
   },
   "consent": {
     "kilo": "Kilo",

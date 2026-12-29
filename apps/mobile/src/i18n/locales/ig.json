@@ -3109,6 +3109,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Ebelatara nsonaazụ ya."
+    },
+    "runtimeContinuation": {
+      "title": "Ọ gara n'ihu na-akpaghị aka",
+      "interrupted": "Akwụsịrị nzaghachi gara aga.",
+      "restarted": "Sava ahụ maliteghachiri mgbe onye nnọchite ahụ na-arụ ọrụ.",
+      "output-limit": "Nzaghachi ahụ ruru oke token mmepụta."
     }
   },
   "bootstrap": {
@@ -3323,7 +3329,51 @@
     "productsUnavailablePlay": "Ngwaahịa Google Play adịghị",
     "purchaseDifferentAccountPlay": "Ịzụrụ Google Play a ejikọghị na akaụntụ Kilo gị. Banye na akaụntụ Google e ji zụọ ya, wee nwaa ọzọ.",
     "purchaseMissingPurchaseToken": "Ịzụrụ Google Play agụnyeghị token ịzụrụ.",
-    "shareReferral": "Kesaa ntụnye"
+    "shareReferral": "Kesaa ntụnye",
+    "referrals": {
+      "appliedBonusValue": "Uru bonus etinyere",
+      "appliedRewards": "Onyinye etinyere",
+      "eligibilityActiveDescription": "Ị nwere ike ịkesa ugbu a. Onyinye enwetara na-anọ na-eche ruo mgbe e nyere ntọala Kilo Pass nkeonwe nke ọnwa ọzọ tozuru oke, mgbe ahụ a ga-etinye onyinye nke kacha ochie na-eche na-akpaghị aka.",
+      "eligibilityActiveTitle": "Dị njikere maka ntinye ọnwa ọzọ tozuru oke.",
+      "eligibilityInactiveDescription": "Ị nwere ike ịga n'ihu na-ikesa. Onyinye enwetara na-anọ na-eche ruo mgbe e mepụtara ntọala Kilo Pass nkeonwe nke ọnwa tozuru oke, mgbe ahụ a ga-etinye onyinye nke kacha ochie na-eche na-akpaghị aka.",
+      "eligibilityInactiveTitle": "Onyinye na-anọ na-eche ruo mgbe Kilo Pass ọnwa gị ga-arụ ọrụ.",
+      "eligibilityLabel": "Ntozu",
+      "eligibilityNoPassDescription": "A na-etinye onyinye ọ bụla na-akpaghị aka na bonus kredit ọnwa ọzọ tozuru oke mgbe ị nwere Kilo Pass ọnwa na-arụ ọrụ.",
+      "eligibilityNoPassTitle": "Onye ọ bụla na-eji Kilo nwere ike ịtụnye — onyinye chọrọ Kilo Pass na-arụ ọrụ.",
+      "eligibilityPausedDescription": "Atụmatụ a kagburu ma ọ bụ kwụsịrị na-edebe onyinye enwetara na-eche ruo mgbe Kilo Pass ọnwa maliteghachiri ma ọ bụ megharịrị ọhụrụ na ntọala tozuru oke, mgbe ahụ a ga-etinye onyinye nke kacha ochie na-eche na-akpaghị aka.",
+      "eligibilityPausedTitle": "Onyinye na-eche ntinye ọnwa ọzọ gị tozuru oke.",
+      "eligibilityYearlyDescription": "Ị nwere ike ịga n'ihu na-ikesa na ịnweta. A na-etinye onyinye na-eche naanị na ntinye Kilo Pass ọnwa ọzọ tozuru oke n'ọdịnihu.",
+      "eligibilityYearlyTitle": "Atụmatụ kwa afọ enweghị ike itinye onyinye ntụnye ka ugbu a.",
+      "errorTitle": "Enweghị ike ibudata onyinye ntụnye",
+      "historyLabel": "Akụkọ onyinye",
+      "loadingLabel": "Na-ebudata onyinye ntụnye Kilo Pass",
+      "noRewardsDescription": "Kesaa njikọ ntụnye Kilo Pass gị iji nweta bonus ọnwa n'ọdịnihu nke na-anọ na-eche ruo mgbe a ga-etinye ya na-akpaghị aka.",
+      "noRewardsTitle": "Enweghị onyinye ntụnye ka ugbu a",
+      "pendingBonusValue": "Uru bonus na-eche",
+      "pendingRewards": "Onyinye na-eche",
+      "referrerCapReachedDescription": "Enyela onyinye onye na-atụnye {{granted}} n'ime {{limit}}. Ị nwere ike ịga n'ihu na-ikesa — ndị a tụrụnyere tozuru oke ka nwere ike inweta onyinye ha, mana ị gaghị enweta onyinye onye na-atụnye ọzọ.",
+      "referrerCapReachedTitle": "Eruola oke onyinye ntụnye",
+      "referrerRewardsGranted": "Onyinye onye na-atụnye enyere",
+      "referrerRewardsGrantedValue": "{{granted}} n'ime {{limit}}",
+      "rewardApplied": "Etinyere {{date}}",
+      "rewardEarned": "Enwetara {{date}}",
+      "rewardExpires": "Ga-agwụ {{date}}",
+      "rewardReviewRequired": "Achọrọ nyocha nkwado tupu onyinye a agbanwe.",
+      "roleReferee": "Ntụnye i jiri",
+      "roleReferrer": "Ntụnye i kesara",
+      "rowTitle": "Onyinye ntụnye",
+      "statusApplied": "Etinyere",
+      "statusCanceled": "A kagburu onyinye",
+      "statusExpired": "Onyinye agwụla",
+      "statusPending": "Na-eche ntinye",
+      "statusReviewRequired": "Achọrọ nyocha",
+      "statusReversed": "Eweghachiri azụ",
+      "summaryLabel": "Nchịkọta onyinye",
+      "tierUnknown": "Atụmatụ Kilo Pass",
+      "title": "Ntụnye Kilo Pass",
+      "totalBonusValue": "Ngụkọta uru bonus",
+      "totalRewards": "Ngụkọta onyinye"
+    }
   },
   "consent": {
     "kilo": "Kilo",

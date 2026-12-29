@@ -306,15 +306,31 @@ export function TriggerForm({
       ? 'The saved sandbox is no longer offered. It is kept unless you choose another sandbox or Automatic.'
       : 'Selected sandbox is not available. Choose another sandbox or Automatic.';
   }
-  const modelVariants = models.find(option => option.id === model)?.variants ?? [];
+  const modelVariants = useMemo(
+    () => models.find(option => option.id === model)?.variants ?? [],
+    [model, models]
+  );
   const [showRepoDefaults, setShowRepoDefaults] = useState(false);
 
-  const handleModelChange = (nextModel: string) => {
-    if (nextModel === model) return;
-    setModel(nextModel);
-    const nextVariants = models.find(option => option.id === nextModel)?.variants ?? [];
-    setVariant(current => (current && nextVariants.includes(current) ? current : undefined));
-  };
+  const handleModelChange = useCallback(
+    (nextModel: string) => {
+      if (nextModel === model) return;
+      setModel(nextModel);
+      const nextVariants = models.find(option => option.id === nextModel)?.variants ?? [];
+      setVariant(current => (current && nextVariants.includes(current) ? current : undefined));
+    },
+    [model, models]
+  );
+  const handleRepositoryChange = useCallback(
+    (repository: string) => {
+      setGithubRepo(repository);
+      if (repository !== githubRepo) setEnvironmentId(null);
+      onRepositoryChange?.(repository);
+    },
+    [githubRepo, onRepositoryChange]
+  );
+  const handleVariantClear = useCallback(() => setVariant(undefined), []);
+  const handleRepoDefaultsClick = useCallback(() => setShowRepoDefaults(true), []);
   const WEBHOOK_DEFAULT_PROMPT = 'Describe this webhook request payload:\n\n{{body}}';
   const SCHEDULED_DEFAULT_PROMPT = 'Run the scheduled task. Triggered at {{scheduledTime}}.';
   const [promptTemplate, setPromptTemplate] = useState(
@@ -859,11 +875,7 @@ export function TriggerForm({
                     <RepositoryCombobox
                       repositories={repositories}
                       value={githubRepo}
-                      onValueChange={repository => {
-                        setGithubRepo(repository);
-                        if (repository !== githubRepo) setEnvironmentId(null);
-                        onRepositoryChange?.(repository);
-                      }}
+                      onValueChange={handleRepositoryChange}
                       isLoading={isLoadingRepositories}
                       error={repositoriesError}
                       placeholder="Select a repository"
@@ -1014,7 +1026,7 @@ export function TriggerForm({
                       variants={modelVariants}
                       value={variant}
                       onValueChange={setVariant}
-                      onClear={() => setVariant(undefined)}
+                      onClear={handleVariantClear}
                       disabled={isLoading || isLoadingModels}
                       triggerAriaLabel="Reasoning Effort"
                       className="w-full"
@@ -1187,7 +1199,7 @@ export function TriggerForm({
                     onProfileSelect={setProfileId}
                     disabled={isLoading}
                     orgProfilesOnly={!!organizationId}
-                    onRepoDefaultsClick={() => setShowRepoDefaults(true)}
+                    onRepoDefaultsClick={handleRepoDefaultsClick}
                   />
                 )}
                 <RepoProfileBindingsDialog

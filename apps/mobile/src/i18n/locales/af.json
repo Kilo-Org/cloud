@@ -3162,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultaat is afgekap."
+    },
+    "runtimeContinuation": {
+      "title": "Outomaties voortgesit",
+      "interrupted": "Die vorige antwoord is onderbreek.",
+      "restarted": "Die bediener het herbegin terwyl die agent besig was.",
+      "output-limit": "Die antwoord het die uitset-tokenlimiet bereik."
     }
   },
   "bootstrap": {
@@ -3378,7 +3384,51 @@
     "productsUnavailablePlay": "Google Play-produkte onbeskikbaar",
     "purchaseDifferentAccountPlay": "Hierdie Google Play-aankoop is nie aan jou Kilo-rekening gekoppel nie. Teken in by die Google-rekening wat vir die aankoop gebruik is, en probeer dan weer.",
     "purchaseMissingPurchaseToken": "Google Play-aankoop het nie 'n aankoopteken ingesluit nie.",
-    "shareReferral": "Deel verwysing"
+    "shareReferral": "Deel verwysing",
+    "referrals": {
+      "appliedBonusValue": "Toegepaste bonuswaarde",
+      "appliedRewards": "Toegepaste belonings",
+      "eligibilityActiveDescription": "Jy kan nou deel. Verdiende belonings bly hangend tot die volgende kwalifiserende persoonlike maandelikse Kilo Pass-basisuitreiking, dan word die oudste hangende beloning outomaties toegepas.",
+      "eligibilityActiveTitle": "Gereed vir jou volgende kwalifiserende maandelikse uitreiking.",
+      "eligibilityInactiveDescription": "Jy kan aanhou deel. Verdiende belonings bly hangend totdat 'n kwalifiserende persoonlike maandelikse Kilo Pass-basisuitreiking geskep word, dan word die oudste hangende beloning outomaties toegepas.",
+      "eligibilityInactiveTitle": "Belonings bly hangend totdat jou maandelikse pas geaktiveer word.",
+      "eligibilityLabel": "Kwalifisering",
+      "eligibilityNoPassDescription": "Elke beloning word outomaties toegepas op jou volgende kwalifiserende maandelikse kredietbonus wanneer jy 'n aktiewe maandelikse Kilo Pass het.",
+      "eligibilityNoPassTitle": "Enige Kilo-gebruiker kan verwys — 'n beloning benodig 'n aktiewe Kilo Pass.",
+      "eligibilityPausedDescription": "Kansellerende of gepauzeerde planne hou verdiende belonings hangend totdat die maandelikse pas hervat of hernu word met 'n kwalifiserende basisuitreiking, dan word die oudste hangende beloning outomaties toegepas.",
+      "eligibilityPausedTitle": "Belonings wag vir jou volgende kwalifiserende maandelikse uitreiking.",
+      "eligibilityYearlyDescription": "Jy kan aanhou deel en verdien. Hangende belonings word outomaties slegs op 'n toekomstige kwalifiserende maandelikse Kilo Pass-uitreiking toegepas.",
+      "eligibilityYearlyTitle": "Jaarlikse planne kan nog nie verwysingsbelonings toepas nie.",
+      "errorTitle": "Kon nie verwysingsbelonings laai nie",
+      "historyLabel": "Beloningsgeskiedenis",
+      "loadingLabel": "Kilo Pass-verwysingsbelonings word gelaai",
+      "noRewardsDescription": "Deel jou Kilo Pass-verwysingskakel om 'n toekomstige maandelikse bonus te verdien wat hangend bly totdat dit outomaties toegepas word.",
+      "noRewardsTitle": "Nog geen verwysingsbelonings nie",
+      "pendingBonusValue": "Hangende bonuswaarde",
+      "pendingRewards": "Hangende belonings",
+      "referrerCapReachedDescription": "{{granted}} van {{limit}} verwysersbelonings toegeken. Jy kan aanhou deel — kwalifiserende verwysdes kan steeds hul beloning verdien, maar jy sal nie nog 'n verwysersbeloning verdien nie.",
+      "referrerCapReachedTitle": "Verwysingsbeloningslimiet bereik",
+      "referrerRewardsGranted": "Verwysersbelonings toegeken",
+      "referrerRewardsGrantedValue": "{{granted}} van {{limit}}",
+      "rewardApplied": "Toegepas op {{date}}",
+      "rewardEarned": "Verdien op {{date}}",
+      "rewardExpires": "Verval op {{date}}",
+      "rewardReviewRequired": "Hersiening deur ondersteuning is nodig voordat hierdie beloning verander.",
+      "roleReferee": "Verwysing wat jy gebruik het",
+      "roleReferrer": "Verwysing wat jy gedeel het",
+      "rowTitle": "Verwysingsbelonings",
+      "statusApplied": "Toegepas",
+      "statusCanceled": "Beloning gekanselleer",
+      "statusExpired": "Vervalde beloning",
+      "statusPending": "Wag op uitreiking",
+      "statusReviewRequired": "Hersiening nodig",
+      "statusReversed": "Teruggedraai",
+      "summaryLabel": "Beloningsopsomming",
+      "tierUnknown": "Kilo Pass-plan",
+      "title": "Kilo Pass-verwysings",
+      "totalBonusValue": "Totale bonuswaarde",
+      "totalRewards": "Totale belonings"
+    }
   },
   "consent": {
     "kilo": "Kilo",

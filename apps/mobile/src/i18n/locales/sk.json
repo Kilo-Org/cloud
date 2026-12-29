@@ -3286,6 +3286,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Výsledok bol skrátený."
+    },
+    "runtimeContinuation": {
+      "title": "Automatické pokračovanie",
+      "interrupted": "Predchádzajúca odpoveď bola prerušená.",
+      "restarted": "Server sa reštartoval počas práce agenta.",
+      "output-limit": "Odpoveď dosiahla limit výstupných tokenov."
     }
   },
   "bootstrap": {
@@ -3506,7 +3512,51 @@
     "productsUnavailablePlay": "Produkty Google Play nie sú k dispozícii",
     "purchaseDifferentAccountPlay": "Tento nákup v Google Play nie je prepojený s vaším účtom Kilo. Prihláste sa do účtu Google použitého na nákup a skúste to znova.",
     "purchaseMissingPurchaseToken": "Nákup v Google Play neobsahoval token nákupu.",
-    "shareReferral": "Zdieľať odporúčanie"
+    "shareReferral": "Zdieľať odporúčanie",
+    "referrals": {
+      "appliedBonusValue": "Uplatnená hodnota bonusu",
+      "appliedRewards": "Uplatnené odmeny",
+      "eligibilityActiveDescription": "Môžete zdieľať už teraz. Získané odmeny zostanú čakať do ďalšieho oprávneného osobného mesačného vystavenia základného Kilo Pass, potom sa automaticky uplatní najstaršia čakajúca odmena.",
+      "eligibilityActiveTitle": "Pripravené na ďalšie oprávnené mesačné vystavenie.",
+      "eligibilityInactiveDescription": "Môžete zdieľať ďalej. Získané odmeny zostanú čakať, kým sa vytvorí oprávnené osobné mesačné vystavenie základného Kilo Pass, potom sa automaticky uplatní najstaršia čakajúca odmena.",
+      "eligibilityInactiveTitle": "Odmeny zostanú čakať, kým sa aktivuje váš mesačný Kilo Pass.",
+      "eligibilityLabel": "Oprávnenosť",
+      "eligibilityNoPassDescription": "Každá odmena sa automaticky uplatní na váš ďalší oprávnený mesačný bonusový kredit, keď máte aktívny mesačný Kilo Pass.",
+      "eligibilityNoPassTitle": "Odporúčať môže ktorýkoľvek používateľ Kilo — odmena vyžaduje aktívny Kilo Pass.",
+      "eligibilityPausedDescription": "Zrušené alebo pozastavené plány ponechajú získané odmeny v stave čakania, kým sa mesačný Kilo Pass neobnoví alebo nezačne znova s oprávneným základným vystavením, potom sa automaticky uplatní najstaršia čakajúca odmena.",
+      "eligibilityPausedTitle": "Odmeny čakajú na vaše ďalšie oprávnené mesačné vystavenie.",
+      "eligibilityYearlyDescription": "Môžete zdieľať a zarábať ďalej. Čakajúce odmeny sa automaticky uplatnia iba na budúce oprávnené mesačné vystavenie Kilo Pass.",
+      "eligibilityYearlyTitle": "Ročné plány zatiaľ nemôžu uplatňovať odmeny za odporúčania.",
+      "errorTitle": "Nepodarilo sa načítať odmeny za odporúčania",
+      "historyLabel": "História odmien",
+      "loadingLabel": "Načítavajú sa odmeny za odporúčania Kilo Pass",
+      "noRewardsDescription": "Zdieľajte svoj odporúčací odkaz na Kilo Pass a získajte budúci mesačný bonus, ktorý zostane čakať, kým sa automaticky neuplatní.",
+      "noRewardsTitle": "Zatiaľ žiadne odmeny za odporúčania",
+      "pendingBonusValue": "Hodnota čakajúceho bonusu",
+      "pendingRewards": "Čakajúce odmeny",
+      "referrerCapReachedDescription": "Pridelených {{granted}} z {{limit}} odmien za odporúčanie. Môžete zdieľať ďalej — oprávnení pozvaní používatelia môžu stále získať svoju odmenu, ale vy nezískate ďalšiu odmenu za odporúčanie.",
+      "referrerCapReachedTitle": "Dosiahnutý limit odmien za odporúčania",
+      "referrerRewardsGranted": "Pridelené odmeny za odporúčanie",
+      "referrerRewardsGrantedValue": "{{granted}} z {{limit}}",
+      "rewardApplied": "Uplatnené {{date}}",
+      "rewardEarned": "Získané {{date}}",
+      "rewardExpires": "Vyprší {{date}}",
+      "rewardReviewRequired": "Pred zmenou tejto odmeny je potrebná kontrola podpory.",
+      "roleReferee": "Odporúčanie, ktoré ste použili",
+      "roleReferrer": "Odporúčanie, ktoré ste zdieľali",
+      "rowTitle": "Odmeny za odporúčania",
+      "statusApplied": "Uplatnené",
+      "statusCanceled": "Odmena zrušená",
+      "statusExpired": "Odmena vypršala",
+      "statusPending": "Čaká na vystavenie",
+      "statusReviewRequired": "Vyžaduje kontrolu",
+      "statusReversed": "Stornované",
+      "summaryLabel": "Súhrn odmien",
+      "tierUnknown": "Plán Kilo Pass",
+      "title": "Odporúčania Kilo Pass",
+      "totalBonusValue": "Celková hodnota bonusu",
+      "totalRewards": "Celkové odmeny"
+    }
   },
   "consent": {
     "kilo": "Kilo",

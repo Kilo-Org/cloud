@@ -3224,6 +3224,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat je skraćen."
+    },
+    "runtimeContinuation": {
+      "title": "Automatski nastavljeno",
+      "interrupted": "Prethodni odgovor je prekinut.",
+      "restarted": "Server se ponovo pokrenuo dok je agent radio.",
+      "output-limit": "Odgovor je dostigao ograničenje izlaznih tokena."
     }
   },
   "bootstrap": {
@@ -3442,7 +3448,51 @@
     "productsUnavailablePlay": "Google Play proizvodi nisu dostupni",
     "purchaseDifferentAccountPlay": "Ova Google Play kupovina nije povezana sa vašim Kilo nalogom. Prijavite se na Google nalog korišćen za kupovinu, a zatim pokušajte ponovo.",
     "purchaseMissingPurchaseToken": "Google Play kupovina nije sadržala token kupovine.",
-    "shareReferral": "Podeli preporuku"
+    "shareReferral": "Podeli preporuku",
+    "referrals": {
+      "appliedBonusValue": "Vrednost primenjenog bonusa",
+      "appliedRewards": "Primenjene nagrade",
+      "eligibilityActiveDescription": "Sada možete da delite. Zarađene nagrade ostaju na čekanju do sledećeg podobnog ličnog mesečnog osnovnog izdavanja Kilo Pass, a zatim se najstarija nagrada na čekanju automatski primenjuje.",
+      "eligibilityActiveTitle": "Spremni ste za sledeće podobno mesečno izdavanje.",
+      "eligibilityInactiveDescription": "Možete nastaviti da delite. Zarađene nagrade ostaju na čekanju dok se ne kreira podobno lično mesečno osnovno izdavanje Kilo Pass, a zatim se najstarija nagrada na čekanju automatski primenjuje.",
+      "eligibilityInactiveTitle": "Nagrade ostaju na čekanju dok se vaš mesečni Kilo Pass ne aktivira.",
+      "eligibilityLabel": "Podobnost",
+      "eligibilityNoPassDescription": "Svaka nagrada se automatski primenjuje na vaš sledeći podobni mesečni bonus kredita kada imate aktivan mesečni Kilo Pass.",
+      "eligibilityNoPassTitle": "Svaki Kilo korisnik može da preporuči — nagrada zahteva aktivan Kilo Pass.",
+      "eligibilityPausedDescription": "Otkazani ili pauzirani planovi ostavljaju zarađene nagrade na čekanju dok se mesečni Kilo Pass ne nastavi ili ne obnovi uz podobno osnovno izdavanje, a zatim se najstarija nagrada na čekanju automatski primenjuje.",
+      "eligibilityPausedTitle": "Nagrade čekaju vaše sledeće podobno mesečno izdavanje.",
+      "eligibilityYearlyDescription": "Možete nastaviti da delite i zarađujete. Nagrade na čekanju primenjuju se automatski samo na buduće podobno mesečno izdavanje Kilo Pass.",
+      "eligibilityYearlyTitle": "Godišnji planovi još ne mogu da primene nagrade za preporuke.",
+      "errorTitle": "Nije moguće učitati nagrade za preporuke",
+      "historyLabel": "Istorija nagrada",
+      "loadingLabel": "Učitavanje Kilo Pass nagrada za preporuke",
+      "noRewardsDescription": "Podelite svoj Kilo Pass link za preporuku da biste zaradili budući mesečni bonus koji ostaje na čekanju dok se automatski ne primeni.",
+      "noRewardsTitle": "Još nema nagrada za preporuke",
+      "pendingBonusValue": "Vrednost bonusa na čekanju",
+      "pendingRewards": "Nagrade na čekanju",
+      "referrerCapReachedDescription": "{{granted}} od {{limit}} dodeljenih nagrada za podeljene preporuke. Možete nastaviti da delite — podobni primaoci preporuke i dalje mogu da zarade svoju nagradu, ali vi nećete zaraditi još jednu nagradu za podeljenu preporuku.",
+      "referrerCapReachedTitle": "Ograničenje nagrada za preporuke je dostignuto",
+      "referrerRewardsGranted": "Dodeljene nagrade za podeljene preporuke",
+      "referrerRewardsGrantedValue": "{{granted}} od {{limit}}",
+      "rewardApplied": "Primenjena {{date}}",
+      "rewardEarned": "Zarađena {{date}}",
+      "rewardExpires": "Ističe {{date}}",
+      "rewardReviewRequired": "Potrebna je provera podrške pre promene ove nagrade.",
+      "roleReferee": "Preporuka koju ste koristili",
+      "roleReferrer": "Preporuka koju ste podelili",
+      "rowTitle": "Nagrade za preporuke",
+      "statusApplied": "Primenjena",
+      "statusCanceled": "Otkazana nagrada",
+      "statusExpired": "Istekla nagrada",
+      "statusPending": "Čeka izdavanje",
+      "statusReviewRequired": "Potrebna je provera",
+      "statusReversed": "Poništena",
+      "summaryLabel": "Sažetak nagrada",
+      "tierUnknown": "Plan Kilo Pass",
+      "title": "Preporuke za Kilo Pass",
+      "totalBonusValue": "Ukupna vrednost bonusa",
+      "totalRewards": "Ukupne nagrade"
+    }
   },
   "consent": {
     "kilo": "Kilo",

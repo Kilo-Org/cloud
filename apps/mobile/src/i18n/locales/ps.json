@@ -3162,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "پایله لنډه شوه."
+    },
+    "runtimeContinuation": {
+      "title": "په اتومات ډول دوام شو",
+      "interrupted": "مخکینی ځواب پرې شو.",
+      "restarted": "کله چې ایجینټ کار کاوه، سرور بیا پیل شو.",
+      "output-limit": "ځواب د وتلو ټوکنونو حد ته ورسېد."
     }
   },
   "bootstrap": {
@@ -3378,7 +3384,51 @@
     "productsUnavailablePlay": "د Google Play محصولات شتون نلري",
     "purchaseDifferentAccountPlay": "دا د Google Play پېرود ستاسو د Kilo حساب سره تړلی نه دی. د پېرود لپاره کارول شوي Google Account ته ننوځئ، بیا هڅه وکړئ.",
     "purchaseMissingPurchaseToken": "د Google Play پېرود د پېرود ټوکن نه درلود.",
-    "shareReferral": "ریفرل شریک کړئ"
+    "shareReferral": "ریفرل شریک کړئ",
+    "referrals": {
+      "appliedBonusValue": "پلي شوی بونس ارزښت",
+      "appliedRewards": "پلي شوي انعامونه",
+      "eligibilityActiveDescription": "تاسو اوس شریکولی شئ. ترلاسه شوي انعامونه تر هغه وخت په تمه پاتې وي چې بل وړ شخصي میاشتنی د Kilo Pass بنسټیز صادرول راشي، بیا به تر ټولو زوړ پاتې انعام په اتومات ډول پلي شي.",
+      "eligibilityActiveTitle": "ستاسو د راتلونکي وړ میاشتني صادرولو لپاره چمتو یاست.",
+      "eligibilityInactiveDescription": "تاسو کولی شئ شریکول ته دوام ورکړئ. ترلاسه شوي انعامونه تر هغه وخت په تمه پاتې وي چې یو وړ شخصي میاشتنی د Kilo Pass بنسټیز صادرول جوړ شي، بیا به تر ټولو زوړ پاتې انعام په اتومات ډول پلي شي.",
+      "eligibilityInactiveTitle": "انعامونه تر هغه وخت په تمه پاتې وي چې ستاسو میاشتنی پاس فعال شي.",
+      "eligibilityLabel": "وړتیا",
+      "eligibilityNoPassDescription": "هر انعام په اتومات ډول ستاسو راتلونکي وړ میاشتني کریډیټ بونس ته پلي کېږي کله چې تاسو فعال میاشتنی Kilo Pass ولرئ.",
+      "eligibilityNoPassTitle": "هر Kilo کاروونکی کولی شي نورو ته بلنه ورکړي — یو انعام فعال Kilo Pass ته اړتیا لري.",
+      "eligibilityPausedDescription": "لغوه شوي یا ځنډول شوي پلانونه ترلاسه شوي انعامونه تر هغه وخت په تمه ساتي چې میاشتنی پاس بیا پیل یا د وړ بنسټیز صادرولو سره نوی شي، بیا به تر ټولو زوړ پاتې انعام په اتومات ډول پلي شي.",
+      "eligibilityPausedTitle": "انعامونه ستاسو د راتلونکي وړ میاشتني صادرولو انتظار کوي.",
+      "eligibilityYearlyDescription": "تاسو کولی شئ شریکول او ګټل ته دوام ورکړئ. په تمه انعامونه یوازې د راتلونکي وړ میاشتني د Kilo Pass صادرولو ته په اتومات ډول پلي کېږي.",
+      "eligibilityYearlyTitle": "کلني پلانونه لا هم د بلنې انعامونه نه شي پلي کولی.",
+      "errorTitle": "د بلنې انعامونه بارېدلای نشول",
+      "historyLabel": "د انعام تاریخچه",
+      "loadingLabel": "د Kilo Pass د بلنې انعامونه بارېږي",
+      "noRewardsDescription": "خپل د Kilo Pass د بلنې لینک شریک کړئ تر څو راتلونکی میاشتنی بونس ترلاسه کړئ چې تر هغه وخت په تمه پاتې وي چې په اتومات ډول پلي شي.",
+      "noRewardsTitle": "تر اوسه د بلنې انعامونه نشته",
+      "pendingBonusValue": "په تمه بونس ارزښت",
+      "pendingRewards": "په تمه انعامونه",
+      "referrerCapReachedDescription": "{{granted}} له {{limit}} څخه د بلونکي انعامونه ورکړل شوي. تاسو کولی شئ شریکول ته دوام ورکړئ — وړ بلل شوي کسان لا هم خپل انعام ترلاسه کولی شي، خو تاسو به بل د بلونکي انعام ترلاسه نه کړئ.",
+      "referrerCapReachedTitle": "د بلنې د انعام حد ته ورسېدل",
+      "referrerRewardsGranted": "د بلونکي ورکړل شوي انعامونه",
+      "referrerRewardsGrantedValue": "{{granted}} له {{limit}} څخه",
+      "rewardApplied": "پلي شو {{date}}",
+      "rewardEarned": "ترلاسه شو {{date}}",
+      "rewardExpires": "په {{date}} پای ته رسېږي",
+      "rewardReviewRequired": "د دې انعام د بدلېدو مخکې د ملاتړ بیاکتنې ته اړتیا ده.",
+      "roleReferee": "هغه بلنه چې تاسو کارولې",
+      "roleReferrer": "هغه بلنه چې تاسو شریکه کړې",
+      "rowTitle": "د بلنې انعامونه",
+      "statusApplied": "پلي شوی",
+      "statusCanceled": "انعام لغوه شو",
+      "statusExpired": "پای شوی انعام",
+      "statusPending": "د صادرولو انتظار",
+      "statusReviewRequired": "بیاکتنې ته اړتیا",
+      "statusReversed": "بیرته اخیستل شوی",
+      "summaryLabel": "د انعام لنډیز",
+      "tierUnknown": "د Kilo Pass پلان",
+      "title": "د Kilo Pass بلنې",
+      "totalBonusValue": "ټول بونس ارزښت",
+      "totalRewards": "ټول انعامونه"
+    }
   },
   "consent": {
     "kilo": "Kilo",

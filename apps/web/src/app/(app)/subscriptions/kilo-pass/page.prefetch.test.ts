@@ -143,7 +143,7 @@ describe('KiloPassSubscriptionPage prefetch', () => {
     mockGetBillingHistoryQueryFn.mockResolvedValue(BILLING_DATA);
   });
 
-  it('hydrates state, credits, scheduled change, and billing history for Stripe in parallel', async () => {
+  it('hydrates state, credits, and billing history for Stripe', async () => {
     let resolveState: (value: unknown) => void = () => {};
     mockGetStateQueryFn.mockImplementation(
       () =>
@@ -157,7 +157,8 @@ describe('KiloPassSubscriptionPage prefetch', () => {
     await flushTasks();
 
     expect(mockGetCreditHistoryQueryFn).toHaveBeenCalledTimes(1);
-    expect(mockGetScheduledChangeQueryFn).toHaveBeenCalledTimes(1);
+    expect(mockGetScheduledChangeQueryOptions).not.toHaveBeenCalled();
+    expect(mockGetScheduledChangeQueryFn).not.toHaveBeenCalled();
     expect(mockGetBillingHistoryQueryFn).toHaveBeenCalledTimes(1);
 
     resolveState(STATE_DATA);
@@ -183,7 +184,7 @@ describe('KiloPassSubscriptionPage prefetch', () => {
     );
     expect(hydratedQueryData(page, ['kiloPass', 'state'])).toEqual(STATE_DATA);
     expect(hydratedQueryData(page, ['kiloPass', 'creditHistory'])).toEqual(CREDITS_DATA);
-    expect(hydratedQueryData(page, ['kiloPass', 'scheduledChange'])).toEqual(SCHEDULED_DATA);
+    expect(hydratedQueryData(page, ['kiloPass', 'scheduledChange'])).toBeUndefined();
     expect(hydratedQueryData(page, ['kiloPass', 'billingHistory'])).toEqual(BILLING_DATA);
     expect(detailProps(page).initialPaymentProvider).toBe(KiloPassPaymentProvider.Stripe);
   });

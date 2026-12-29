@@ -3112,6 +3112,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "A ti gé àbájáde náà kúrú."
+    },
+    "runtimeContinuation": {
+      "title": "A tẹ̀síwájú fúnra rẹ̀",
+      "interrupted": "A dá ìdáhùn tó ṣáájú náà dúró ní àárín.",
+      "restarted": "Sébà náà tún bẹ̀rẹ̀ nígbà tí agent náà ń ṣiṣẹ́.",
+      "output-limit": "Ìdáhùn náà dé ààlà tọ́kèn ìjáde."
     }
   },
   "bootstrap": {
@@ -3326,7 +3332,51 @@
     "productsUnavailablePlay": "Awọn ọja Google Play ko si",
     "purchaseDifferentAccountPlay": "Rírà Google Play yìí kò ní ìsopọ̀ sí àkọọ́lẹ̀ Kilo rẹ. Wọlé sí Google àkọọ́lẹ̀ tí a lò fún rírà náà, kí o sì gbìyànjú lẹ́ẹ̀kan sí i.",
     "purchaseMissingPurchaseToken": "Rírà Google Play kò ní purchase token.",
-    "shareReferral": "Pín ìtọ́ka"
+    "shareReferral": "Pín ìtọ́ka",
+    "referrals": {
+      "appliedBonusValue": "Iye ẹ̀bùn tí a ti lo",
+      "appliedRewards": "Àwọn ẹ̀bùn tí a ti lo",
+      "eligibilityActiveDescription": "O lè pín ní báyìí. Àwọn ẹ̀bùn tí a gba yóò dúró títí di ìfúnni ìpìlẹ̀ Kilo Pass oṣooṣù tí ó yẹ fún ẹni tí ó ń bọ̀, lẹ́yìn náà ẹ̀bùn tí ó dàgbà jùlọ tí ń dúró yóò di lílò fúnra rẹ̀.",
+      "eligibilityActiveTitle": "O ti ṣetán fún ìfúnni oṣooṣù tó yẹ tí ó ń bọ̀.",
+      "eligibilityInactiveDescription": "O lè máa pín lọ́wọ́. Àwọn ẹ̀bùn tí a gba yóò dúró títí di ìgbà tí a bá ṣẹ̀dá ìfúnni ìpìlẹ̀ Kilo Pass oṣooṣù ti ẹni tí ó yẹ, lẹ́yìn náà ẹ̀bùn tí ó dàgbà jùlọ tí ń dúró yóò di lílò fúnra rẹ̀.",
+      "eligibilityInactiveTitle": "Àwọn ẹ̀bùn yóò dúró títí di ìgbà tí Kilo Pass oṣooṣù rẹ yóò fi bẹ̀rẹ̀ iṣẹ́.",
+      "eligibilityLabel": "Ìyẹ̀tọ́",
+      "eligibilityNoPassDescription": "Ẹ̀bùn kọ̀ọ̀kan yóò di lílò fúnra rẹ̀ sí ẹ̀bùn kírẹ́dítì oṣooṣù tí ó yẹ tí ó ń bọ̀ nígbà tí o bá ní Kilo Pass oṣooṣù tí ń ṣiṣẹ́.",
+      "eligibilityNoPassTitle": "Ẹnikẹ́ni tó ń lo Kilo lè ṣe ìtọ́kasí — ẹ̀bùn nílò Kilo Pass tí ń ṣiṣẹ́.",
+      "eligibilityPausedDescription": "Àwọn ètò tí a fagilé tàbí tí a dá dúró máa ń jẹ́ kí àwọn ẹ̀bùn tí a gba dúró títí di ìgbà tí Kilo Pass oṣooṣù yóò fi tún bẹ̀rẹ̀ tàbí sọ ara rẹ̀ dọ̀tun pẹ̀lú ìfúnni ìpìlẹ̀ tí ó yẹ, lẹ́yìn náà ẹ̀bùn tí ó dàgbà jùlọ tí ń dúró yóò di lílò fúnra rẹ̀.",
+      "eligibilityPausedTitle": "Àwọn ẹ̀bùn ń dúró fún ìfúnni oṣooṣù tí ó yẹ tí ó ń bọ̀.",
+      "eligibilityYearlyDescription": "O lè máa pín kí o sì máa gba ẹ̀bùn. Àwọn ẹ̀bùn tí ń dúró yóò di lílò fúnra rẹ̀ kìkì sí ìfúnni Kilo Pass oṣooṣù tí ó yẹ ní ọjọ́ iwájú.",
+      "eligibilityYearlyTitle": "Àwọn ètò ọdọọdún kò tíì lè lo àwọn ẹ̀bùn ìtọ́kasí.",
+      "errorTitle": "Kò lè gbé àwọn ẹ̀bùn ìtọ́kasí wọlé",
+      "historyLabel": "Ìtàn ẹ̀bùn",
+      "loadingLabel": "Ń gbé àwọn ẹ̀bùn ìtọ́kasí Kilo Pass wọlé",
+      "noRewardsDescription": "Pín ọ̀nà ìtọ́kasí Kilo Pass rẹ láti gba ẹ̀bùn oṣooṣù ọjọ́ iwájú tí yóò dúró títí di ìgbà tí yóò fi di lílò fúnra rẹ̀.",
+      "noRewardsTitle": "Kò sí àwọn ẹ̀bùn ìtọ́kasí síbẹ̀",
+      "pendingBonusValue": "Iye ẹ̀bùn tí ń dúró",
+      "pendingRewards": "Àwọn ẹ̀bùn tí ń dúró",
+      "referrerCapReachedDescription": "A ti fún {{granted}} nínú {{limit}} ẹ̀bùn olùtọ́kasí. O lè máa pín lọ́wọ́ — àwọn ẹni tí a tọ́kasí tí ó yẹ lè ṣì gba ẹ̀bùn wọn, ṣùgbọ́n o kò ní gba ẹ̀bùn olùtọ́kasí mìíràn.",
+      "referrerCapReachedTitle": "A ti dé òpin ẹ̀bùn ìtọ́kasí",
+      "referrerRewardsGranted": "Àwọn ẹ̀bùn olùtọ́kasí tí a ti fúnni",
+      "referrerRewardsGrantedValue": "{{granted}} nínú {{limit}}",
+      "rewardApplied": "A lo ní {{date}}",
+      "rewardEarned": "A gba ní {{date}}",
+      "rewardExpires": "Yóò parí ní {{date}}",
+      "rewardReviewRequired": "A nílò àyẹ̀wò ìtìlẹ́yìn kí ẹ̀bùn yìí tó yípadà.",
+      "roleReferee": "Ìtọ́kasí tí o lò",
+      "roleReferrer": "Ìtọ́kasí tí o pín",
+      "rowTitle": "Àwọn ẹ̀bùn ìtọ́kasí",
+      "statusApplied": "A ti lo",
+      "statusCanceled": "A ti fagilé ẹ̀bùn",
+      "statusExpired": "Ẹ̀bùn tí ó ti parí",
+      "statusPending": "Ń dúró fún ìfúnni",
+      "statusReviewRequired": "Àyẹ̀wò ni a nílò",
+      "statusReversed": "A ti yí padà",
+      "summaryLabel": "Àkópọ̀ ẹ̀bùn",
+      "tierUnknown": "Ètò Kilo Pass",
+      "title": "Àwọn ìtọ́kasí Kilo Pass",
+      "totalBonusValue": "Iye ẹ̀bùn lápapọ̀",
+      "totalRewards": "Àpapọ̀ ẹ̀bùn"
+    }
   },
   "consent": {
     "kilo": "Kilo",

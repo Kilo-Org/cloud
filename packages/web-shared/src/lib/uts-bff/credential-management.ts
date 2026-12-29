@@ -320,6 +320,7 @@ type VerifiedCardSession = {
   /** The resolved scoped session: handle, generation, reservation state and hard expiry. */
   session: RequestSessionMintSession;
   userId: string;
+  personalAccountDisabled?: boolean;
   webSessionId: string;
   cookieHeader: string | null;
   selectedGeneration: string;
@@ -367,6 +368,7 @@ async function verifiedCardSession(
     setup,
     session,
     userId: auth.user.id,
+    personalAccountDisabled: auth.user.personal_account_disabled === true,
     webSessionId: auth.webSessionId,
     cookieHeader: request.headers.get('cookie'),
     selectedGeneration: session.generation,
@@ -497,14 +499,19 @@ export async function manageAccountCredential(
       const rows = await loadEffectiveMembershipRowsWithOrganization(session.userId, requestedOrg);
       if (rows.length === 0) return credentialError(403, 'credential_access_denied');
       expectedOrg = requestedOrg;
-    } else if (target.kind === 'pat' && hasSandboxScope && !sandboxV1Enabled(session.userId)) {
-      console.error(
-        JSON.stringify({
-          event: 'web.uts_bff.sandbox_pat_refused',
-          reason: 'sandbox_v1_not_enabled',
-        })
-      );
-      return credentialError(403, 'credential_access_denied');
+    } else if (target.kind === 'pat') {
+      if (session.personalAccountDisabled) {
+        return credentialError(403, 'credential_access_denied');
+      }
+      if (hasSandboxScope && !sandboxV1Enabled(session.userId)) {
+        console.error(
+          JSON.stringify({
+            event: 'web.uts_bff.sandbox_pat_refused',
+            reason: 'sandbox_v1_not_enabled',
+          })
+        );
+        return credentialError(403, 'credential_access_denied');
+      }
     }
     const { scope: _s, scopes: _ss, org: _org, ...baseInput } = input.data;
     const orgField = requestedOrg === undefined ? {} : { org: requestedOrg };

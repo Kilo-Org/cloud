@@ -31984,6 +31984,9 @@
         },
         "cursor": {
           "type": "string"
+        },
+        "includeSummary": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -31994,9 +31997,10 @@
       "organizations",
       "credittransactionspage",
       "organizationid",
-      "cursor"
+      "cursor",
+      "includesummary"
     ],
-    "searchBlob": "organizations.creditTransactionsPage Get a page of credit transactions for an organization using cursor pagination. organizations credittransactionspage organizationid cursor organizationId cursor"
+    "searchBlob": "organizations.creditTransactionsPage Get a page of credit transactions for an organization using cursor pagination. organizations credittransactionspage organizationid cursor includesummary organizationId cursor includeSummary"
   },
   "organizations.effectivePolicies.getBrowserPolicy": {
     "path": "organizations.effectivePolicies.getBrowserPolicy",

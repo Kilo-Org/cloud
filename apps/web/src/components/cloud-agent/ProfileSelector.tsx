@@ -1,6 +1,6 @@
 'use client';
 
-import { Fragment, useState } from 'react';
+import { Fragment, memo, useState } from 'react';
 import {
   FolderCog,
   Star,
@@ -50,7 +50,7 @@ type ProfileSelectorProps = {
   savedSelectionLabel?: string;
 };
 
-export function ProfileSelector({
+export const ProfileSelector = memo(function ProfileSelector({
   organizationId,
   currentUserId,
   selectedProfileId,
@@ -237,4 +237,4 @@ export function ProfileSelector({
       />
     </>
   );
-}
+});

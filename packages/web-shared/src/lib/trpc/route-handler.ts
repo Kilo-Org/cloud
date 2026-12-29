@@ -18,10 +18,6 @@ import {
   sessionCheckResponseHeaders,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import type { ModelStatsLoadClient } from '@kilocode/web-shared/lib/model-stats/model-stats-cache';
-import {
-  legacyGatewaySsoRequiredRefusal,
-  legacyGatewaySsoUnavailableRefusal,
-} from '@kilocode/web-shared/lib/ai-gateway/handlers/gateway-bearer';
 
 type ErrorResponse = { error: string; message?: string };
 
@@ -49,38 +45,19 @@ export function createTRPCRouteHandler<TCaller>(
     handler: (caller: TCaller) => Promise<TResult>,
     uts?: KiloApiUtsRoute
   ): Promise<NextResponse<ErrorResponse | TResult>> {
-    let context: TRPCContext | undefined;
     try {
-      context = await createTRPCContext({
+      const ctx = await createTRPCContext({
         req: request,
         fromDb: options?.fromDb,
         ...(uts !== undefined && { uts }),
       });
-      const caller = createCaller(context);
+      const caller = createCaller(ctx);
 
       const result = await handler(caller);
       return NextResponse.json(result);
     } catch (error) {
       const mapped = options?.mapError?.(error);
       if (mapped !== undefined) return mapped;
-      if (
-        error instanceof TRPCError &&
-        context?.authViaToken === true &&
-        context.userBearerFamily !== 'uts'
-      ) {
-        if (
-          error.code === 'FORBIDDEN' &&
-          error.message === 'This organization requires SSO sign-in'
-        ) {
-          return legacyGatewaySsoRequiredRefusal().authFailedResponse;
-        }
-        if (
-          error.code === 'SERVICE_UNAVAILABLE' &&
-          error.message === 'Organization SSO policy is unavailable'
-        ) {
-          return legacyGatewaySsoUnavailableRefusal().authFailedResponse;
-        }
-      }
       // A selected UTS browser session's final answer goes out as it is: its status, body,
       // `no-store` and Retry-After. It is no server error, so it is not logged.
       if (error instanceof UtsBrowserSessionRefusal) return error.response;

@@ -904,7 +904,7 @@ test('a stale checkout sees a newer main red and fails closed on a moving live t
     const script = new URL('./deploy-candidate.mjs', import.meta.url).pathname;
     for (const [newer, tip, expected] of [
       [run(live, 'failure'), live, 1],
-      [run(live, null, { status: 'queued', created_at: new Date().toISOString() }), live, 0],
+      [run(live, null, { status: 'queued', run_started_at: new Date().toISOString() }), live, 0],
       [run(live, null, { status: 'queued' }), pinned, 2],
     ]) {
       writeFileSync(
@@ -959,12 +959,15 @@ test('a stale checkout sees a newer main red and fails closed on a moving live t
         assert.equal(result.stdout, expected === 0 ? `${pinned}\n` : '');
       }
     }
+    const ago = minutes => new Date(Date.now() - minutes * 60_000).toISOString();
     const active = (sha, minutes) =>
-      run(sha, null, {
-        status: 'queued',
-        created_at: new Date(Date.now() - minutes * 60_000).toISOString(),
-      });
-    for (const [rows, expected, status] of [
+      run(sha, null, { status: 'queued', run_started_at: ago(minutes) });
+    const retry = { ...active(live, 1), created_at: ago(180), run_attempt: 2 };
+    for (const [rows, expected, status, previous] of [
+      [[retry], 'verdict-pending', 1, 'skipped'],
+      [[retry], 'newer-or-equal-main-run-is-red', 1, 'failure'],
+      [[{ ...retry, run_started_at: ago(121) }], 'verdict-pending-too-long', 2, 'skipped'],
+      [[active(live, 27 * 24 * 60)], 'verdict-pending-too-long', 2],
       [[active(live, 1), active(pinned, 119)], 'verdict-pending', 1],
       [[active(live, 1), active(pinned, 121)], 'verdict-pending-too-long', 2],
       [[run(live, null, { status: 'waiting' })], 'invalid-pending-run-age', 2],
@@ -974,6 +977,7 @@ test('a stale checkout sees a newer main red and fails closed on a moving live t
       writeFileSync(
         join(cwd, 'api.mjs'),
         `globalThis.fetch=async url=>{
+        if(url.endsWith('/attempts/1'))return {status:200,json:async()=>(${JSON.stringify({ ...retry, status: 'completed', run_attempt: 1, conclusion: previous })})};
         const body=url.endsWith('ci.yml')?${JSON.stringify(WORKFLOW)}:url.includes('/runs?')?${JSON.stringify({ total_count: rows.length, workflow_runs: rows })}:url.includes('/jobs?')?${JSON.stringify({ total_count: green.jobs.length, jobs: green.jobs })}:{object:{sha:'${live}'}};
         return {status:200,json:async()=>body};}`
       );
@@ -992,7 +996,7 @@ test('a stale checkout sees a newer main red and fails closed on a moving live t
       } else {
         const decision = JSON.parse(result.stdout);
         assert.equal(decision.reason, expected);
-        assert.equal(decision.sha, expected === 'verdict-pending' ? live : pinned);
+        assert.equal(decision.sha, expected === 'no-new-admitted-commit' ? pinned : live);
         assert.equal(decision.runId, rows[0].id);
       }
     }

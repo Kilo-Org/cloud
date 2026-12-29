@@ -575,9 +575,9 @@ function entryDecision(decision, parsed, evidence, triggerSha) {
   const cutoff = Date.now() - 120 * 60_000;
   for (const run of evidence?.runs ?? []) {
     if (!ACTIVE.has(run.status)) continue;
-    const created = Date.parse(run.created_at);
-    if (!Number.isFinite(created)) return error('invalid-pending-run-age');
-    if (created < cutoff) return error('verdict-pending-too-long');
+    const started = Date.parse(run.run_started_at);
+    if (!Number.isFinite(started)) return error('invalid-pending-run-age');
+    if (started < cutoff) return error('verdict-pending-too-long');
   }
   if (
     decision.kind === 'admitted' &&

@@ -176,6 +176,8 @@ test('enforcing CI notifies once for every red conclusion and skips unstarted ca
     ['timed_out', null, true],
     ['startup_failure', null, true],
     ['cancelled', null, false],
+    ['cancelled', new Error('HTTP 429'), true],
+    ['cancelled', new Error('HTTP 502'), true],
     ['cancelled', { runner_id: 2 }, true],
     ['cancelled', { status: 'in_progress' }, true],
     ['cancelled', { steps: [{ status: 'completed', conclusion: 'cancelled' }] }, true],
@@ -206,10 +208,12 @@ test('enforcing CI notifies once for every red conclusion and skips unstarted ca
         { paginate: () => assert.fail('Only exact enforce can inspect cancelled jobs') }
       );
     }
-    let reads = 0;
+    const reads = [];
+    const warnings = [];
     await script(
       { payload: { workflow_run: run }, serverUrl: 'https://github.com', repo },
       {
+        warning: message => warnings.push(message),
         setOutput: (name, value) => {
           outputs[name] = value;
         },
@@ -217,23 +221,19 @@ test('enforcing CI notifies once for every red conclusion and skips unstarted ca
       { env: { CI_DEPLOY_GATE: 'enforce' } },
       {
         paginate: async (route, params) => {
-          reads++;
-          assert.equal(
-            route,
-            'GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}/jobs'
-          );
-          assert.deepEqual(params, {
-            ...repo,
-            run_id: run.id,
-            attempt_number: run.run_attempt,
-            per_page: 100,
-          });
+          reads.push([route, params]);
+          if (startedJob instanceof Error) throw startedJob;
           const skipped = { status: 'completed', runner_id: 0, steps: [] };
           return [...Array(100).fill(skipped), { ...skipped, ...startedJob }];
         },
       }
     );
-    assert.equal(reads, conclusion === 'cancelled' ? 1 : 0);
+    const lookup = [
+      'GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}/jobs',
+      { ...repo, run_id: run.id, attempt_number: run.run_attempt, per_page: 100 },
+    ];
+    assert.deepEqual(reads, conclusion === 'cancelled' ? [lookup] : []);
+    assert.equal(warnings.length, startedJob instanceof Error ? 1 : 0);
     const delivered = runInNewContext(job.steps[1].if, {
       steps: { payload: { outputs: { payload: '', ...outputs } } },
     });

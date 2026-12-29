@@ -1992,7 +1992,8 @@ const exemptions = {
   'kilo-app-release/publish-kwf-e2e-apk': 'Test automation APK, not store distribution',
   'kilo-app-release/annotate-release': 'Post-release changelog, PR or annotation only',
   'kilo-mcp-catalog-publish/commit-catalog': 'Updates PR branches only',
-  'kilo-mcp-catalog/catalog-verify': 'Checks regenerated files; index writes run separately',
+  'kilo-mcp-catalog/catalog-verify':
+    'Protected main pushes only: the internal catalog route issues a one-hour benchmarking bot API token with organization role and gateway inference for summary generation. Required drift verification precedes index admission; this token cannot write the index.',
   'kilo-mcp-release/open-pr': 'Changelog PR only',
   'meta-janitor-approve/approve': 'Repository review automation only',
   'prod-operator-script/run-read-only':

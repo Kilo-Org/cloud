@@ -45,19 +45,24 @@ import {
 } from './environment-build-display';
 import { useHideSessionDollarValues } from './session-dollar-visibility';
 
-function BuildComputePrice({ organizationId }: { organizationId?: string }) {
-  const hideDollarValues = useHideSessionDollarValues();
+function BuildComputePriceContent({ organizationId }: { organizationId?: string }) {
   const presentationOf = useComputeRatePresentation(organizationId);
   const price = formatBuildComputePrice(
     presentationOf(getSandboxAllocationRequest(CLOUDFLARE_CONTAINERS_DEFAULT_ALLOCATION)),
     presentationOf(getSandboxAllocationRequest(CLOUDFLARE_CONTAINERS_SETUP_ALLOCATION))
   );
-  if (hideDollarValues || !price) return null;
+  if (!price) return null;
   return (
     <p className="text-muted-foreground text-xs">
       Kilo-hosted builds · {price}. Your provider bills builds in your own cloud.
     </p>
   );
+}
+
+function BuildComputePrice({ organizationId }: { organizationId?: string }) {
+  const hideDollarValues = useHideSessionDollarValues();
+  if (hideDollarValues) return null;
+  return <BuildComputePriceContent organizationId={organizationId} />;
 }
 
 type EnvironmentBuildPanelProps = {

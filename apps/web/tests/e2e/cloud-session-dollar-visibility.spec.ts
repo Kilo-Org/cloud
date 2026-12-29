@@ -78,6 +78,10 @@ function sessionRow(session: SessionFixture) {
   };
 }
 
+function sessionPromptText(sessionId: string) {
+  return `Show the session costs for ${sessionId}.`;
+}
+
 function transcriptMessages(sessionId: string): StoredMessage[] {
   const assistantId = 'msg_assistant_cost';
   const userId = 'msg_user_cost';
@@ -96,7 +100,7 @@ function transcriptMessages(sessionId: string): StoredMessage[] {
         sessionID: sessionId,
         messageID: userId,
         type: 'text',
-        text: 'Show the session costs.',
+        text: sessionPromptText(sessionId),
       },
     ],
   };
@@ -110,7 +114,7 @@ function transcriptMessages(sessionId: string): StoredMessage[] {
           sessionID: sessionId,
           messageID: assistantId,
           type: 'text',
-          text: 'Dollar visibility transcript content',
+          text: `Dollar visibility transcript content for ${sessionId}`,
         },
       ],
       {
@@ -175,7 +179,9 @@ async function mountSessionPage(
     expirePolicy?: boolean;
   }
 ) {
-  const { sessions, legacyMessages = [], policyDelay, expirePolicy = false } = options;
+  const { sessions, legacyMessages = [], policyDelay } = options;
+  let expirePolicyResponses = options.expirePolicy ?? false;
+  let policyRequestCount = 0;
   await page.routeWebSocket('**', async socket => {
     const url = new URL(socket.url());
     if (url.pathname !== '/stream') {
@@ -226,6 +232,7 @@ async function mountSessionPage(
       paths.map(async (procedure, index): Promise<RpcResult> => {
         const args = (batch ? input?.[index] : input) ?? {};
         if (procedure === 'organizations.effectivePolicies.getPermissionPolicy') {
+          policyRequestCount += 1;
           if (policyDelay) await policyDelay;
           const upstreamUrl = new URL(`/api/trpc/${procedure}`, url.origin);
           if (request.method() === 'GET') {
@@ -236,7 +243,9 @@ async function mountSessionPage(
             ...(request.method() === 'POST' ? { postData: JSON.stringify(args) } : {}),
           });
           const payload: unknown = await response.json();
-          return (expirePolicy ? expirePermissionPolicyResponse(payload) : payload) as RpcResult;
+          return (
+            expirePolicyResponses ? expirePermissionPolicyResponse(payload) : payload
+          ) as RpcResult;
         }
         if (procedure === 'cliSessionsV2.list' || procedure === 'cliSessionsV2.search') {
           return success({
@@ -301,7 +310,7 @@ async function mountSessionPage(
           });
         }
         if (procedure.endsWith('cloudAgentNext.getSessionMessagesPage')) {
-          const session = sessions.find(s => s.kind === 'hosted');
+          const session = sessions.find(s => s.kind === 'hosted' && s.cloudId === args.sessionId);
           if (!session) return failure('NOT_FOUND');
           return success({
             kind: 'success',
@@ -356,13 +365,26 @@ async function mountSessionPage(
     );
     await route.fulfill({ json: batch ? results : results[0] });
   });
+  return {
+    policyRequestCount: () => policyRequestCount,
+    setExpirePolicy: (value: boolean) => {
+      expirePolicyResponses = value;
+    },
+  };
 }
 
-async function openSession(page: Page, path: string) {
+async function waitForSessionContent(page: Page, sessionId: string) {
+  await expect(page.getByText(sessionPromptText(sessionId), { exact: true })).toBeVisible({
+    timeout: 60_000,
+  });
+}
+
+async function openSession(page: Page, path: string, sessionId: string) {
   await page.goto(path, { waitUntil: 'domcontentloaded' });
   await expect(page.getByRole('button', { name: 'More options' })).toBeVisible({
     timeout: 60_000,
   });
+  await waitForSessionContent(page, sessionId);
 }
 
 async function openSessionInfo(page: Page) {
@@ -450,7 +472,11 @@ test.describe('Cloud web session dollar visibility', () => {
     const session = hostedSession('Restricted hosted session', managed.id);
     await mountSessionPage(page, { sessions: [session] });
     await signInAs(page.context(), member.email);
-    await openSession(page, `/organizations/${managed.id}/cloud/chat?sessionId=${session.id}`);
+    await openSession(
+      page,
+      `/organizations/${managed.id}/cloud/chat?sessionId=${session.id}`,
+      session.id
+    );
 
     await expect(page.getByRole('button', { name: 'Session cost' })).toHaveCount(0);
     await expect
@@ -493,7 +519,11 @@ test.describe('Cloud web session dollar visibility', () => {
     const session = remoteSession('Restricted remote CLI session', managed.id);
     await mountSessionPage(page, { sessions: [session] });
     await signInAs(page.context(), member.email);
-    await openSession(page, `/organizations/${managed.id}/cloud/chat?sessionId=${session.id}`);
+    await openSession(
+      page,
+      `/organizations/${managed.id}/cloud/chat?sessionId=${session.id}`,
+      session.id
+    );
 
     await expect(page.getByRole('button', { name: 'Session cost' })).toHaveCount(0);
     await expectNoVisibleOrAccessibleDollars(page);
@@ -514,10 +544,18 @@ test.describe('Cloud web session dollar visibility', () => {
     const { managed, member } = permissionFixture;
     const session = hostedSession('Neutral managed session', managed.id);
     const gate = Promise.withResolvers<void>();
-    await mountSessionPage(page, { sessions: [session], policyDelay: gate.promise });
+    const controls = await mountSessionPage(page, {
+      sessions: [session],
+      policyDelay: gate.promise,
+    });
     await signInAs(page.context(), member.email);
-    await openSession(page, `/organizations/${managed.id}/cloud/chat?sessionId=${session.id}`);
+    await openSession(
+      page,
+      `/organizations/${managed.id}/cloud/chat?sessionId=${session.id}`,
+      session.id
+    );
 
+    await expect.poll(() => controls.policyRequestCount()).toBeGreaterThan(0);
     await expectNoVisibleOrAccessibleDollars(page);
     await expect(page.getByRole('button', { name: 'Session cost' })).toHaveCount(0);
     gate.resolve();
@@ -556,7 +594,8 @@ test.describe('Cloud web session dollar visibility', () => {
 
     await openSession(
       page,
-      `/organizations/${disabled.id}/cloud/chat?sessionId=${organizationSession.id}`
+      `/organizations/${disabled.id}/cloud/chat?sessionId=${organizationSession.id}`,
+      organizationSession.id
     );
     await expect(page.getByRole('button', { name: /Session cost \$1\.25\./ })).toBeVisible({
       timeout: 30_000,
@@ -568,7 +607,7 @@ test.describe('Cloud web session dollar visibility', () => {
     await capture(page, testInfo, 'flag-off-organization-session-info');
     await page.keyboard.press('Escape');
 
-    await openSession(page, `/cloud/chat?sessionId=${personalSession.id}`);
+    await openSession(page, `/cloud/chat?sessionId=${personalSession.id}`, personalSession.id);
     await expect(page.getByRole('button', { name: /Session cost \$1\.25\./ })).toBeVisible({
       timeout: 30_000,
     });
@@ -578,19 +617,25 @@ test.describe('Cloud web session dollar visibility', () => {
     await capture(page, testInfo, 'personal-session-info');
   });
 
-  test('hides expired policy amounts until validation is refreshed', async ({
+  test('hides expired neutral policy amounts until validation is refreshed', async ({
     page,
     permissionFixture,
   }, testInfo) => {
     const { managed, member } = permissionFixture;
-    await permissionFixture.attachDefaultClientConfiguration(managed.id, {
-      hide_session_dollar_values: true,
-    });
     const session = hostedSession('Expired policy session', managed.id);
-    await mountSessionPage(page, { sessions: [session], expirePolicy: true });
+    const controls = await mountSessionPage(page, {
+      sessions: [session],
+      expirePolicy: true,
+    });
     await signInAs(page.context(), member.email);
-    await openSession(page, `/organizations/${managed.id}/cloud/chat?sessionId=${session.id}`);
+    await openSession(
+      page,
+      `/organizations/${managed.id}/cloud/chat?sessionId=${session.id}`,
+      session.id
+    );
 
+    await expect.poll(() => controls.policyRequestCount()).toBeGreaterThan(0);
+    const initialPolicyRequests = controls.policyRequestCount();
     await expect(page.getByRole('button', { name: 'Session cost' })).toHaveCount(0);
     await expectNoVisibleOrAccessibleDollars(page);
     const dialog = await openSessionInfo(page);
@@ -600,6 +645,18 @@ test.describe('Cloud web session dollar visibility', () => {
     await expect(dialog).not.toContainText('Total cost');
     await expect(dialog).not.toContainText('Compute cost');
     await capture(page, testInfo, 'expired-policy-session-info');
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+
+    controls.setExpirePolicy(false);
+    await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
+    await expect.poll(() => controls.policyRequestCount()).toBeGreaterThan(initialPolicyRequests);
+    await expect(page.getByRole('button', { name: /Session cost \$1\.25\./ })).toBeVisible({
+      timeout: 30_000,
+    });
+    const refreshedDialog = await openSessionInfo(page);
+    await expect(refreshedDialog).toContainText('Total cost');
+    await expect(refreshedDialog).toContainText('$1.91');
   });
 
   test('re-resolves visibility when switching organizations in the same page', async ({
@@ -628,7 +685,11 @@ test.describe('Cloud web session dollar visibility', () => {
     });
     await mountSessionPage(page, { sessions: [restricted, unrestricted] });
     await signInAs(page.context(), member.email);
-    await openSession(page, `/organizations/${managed.id}/cloud/chat?sessionId=${restricted.id}`);
+    await openSession(
+      page,
+      `/organizations/${managed.id}/cloud/chat?sessionId=${restricted.id}`,
+      restricted.id
+    );
 
     const originalDocument = await page.evaluateHandle(() => document);
     await expectNoVisibleOrAccessibleDollars(page);
@@ -640,6 +701,7 @@ test.describe('Cloud web session dollar visibility', () => {
     await expect(page).toHaveURL(
       `/organizations/${disabled.id}/cloud/chat?sessionId=${unrestricted.id}`
     );
+    await waitForSessionContent(page, unrestricted.id);
     await expect(page.getByRole('button', { name: /Session cost \$1\.25\./ })).toBeVisible({
       timeout: 30_000,
     });
@@ -653,11 +715,15 @@ test.describe('Cloud web session dollar visibility', () => {
     await expect(page).toHaveURL(
       `/organizations/${managed.id}/cloud/chat?sessionId=${restricted.id}`
     );
+    await waitForSessionContent(page, restricted.id);
     await expect(page.getByRole('button', { name: 'Session cost' })).toHaveCount(0);
-    await expect
-      .poll(async () => (await page.locator('body').innerText()).includes('$'))
-      .toBe(false);
     await expectNoVisibleOrAccessibleDollars(page);
+    const restrictedDialog = await openSessionInfo(page);
+    await expect(restrictedDialog).toContainText('Main agent tokens');
+    await expect(restrictedDialog).toContainText('1,234,567');
+    await expect(restrictedDialog).not.toContainText('$');
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
     expect(await originalDocument.evaluate(node => node === document)).toBe(true);
     await capture(page, testInfo, 'scope-switch-restricted');
   });
@@ -686,7 +752,7 @@ test.describe('Cloud web session dollar visibility', () => {
     });
     await mountSessionPage(page, { sessions: [session] });
     await signInAs(page.context(), member.email);
-    await openSession(page, `/cloud/sessions/${sessionId}`);
+    await openSession(page, `/cloud/sessions/${sessionId}`, sessionId);
 
     await expect(page).toHaveURL(`/organizations/${managed.id}/cloud/chat?sessionId=${sessionId}`);
     await expect(page.getByRole('button', { name: 'Session cost' })).toHaveCount(0);
@@ -731,6 +797,29 @@ test.describe('Cloud web session dollar visibility', () => {
     await expect(page.getByText('$0.0123')).toHaveCount(0);
     await expectNoVisibleOrAccessibleDollars(page);
     await capture(page, testInfo, 'restricted-legacy-session');
+  });
+
+  test('resolves neutral policy for inherited parent-organization members', async ({
+    page,
+    permissionFixture,
+  }, testInfo) => {
+    const { inheritedChild, admin } = permissionFixture;
+    const session = hostedSession('Inherited member session', inheritedChild.id);
+    await mountSessionPage(page, { sessions: [session] });
+    await signInAs(page.context(), admin.email);
+    await openSession(
+      page,
+      `/organizations/${inheritedChild.id}/cloud/chat?sessionId=${session.id}`,
+      session.id
+    );
+
+    await expect(page.getByRole('button', { name: /Session cost \$1\.25\./ })).toBeVisible({
+      timeout: 30_000,
+    });
+    const dialog = await openSessionInfo(page);
+    await expect(dialog).toContainText('Total cost');
+    await expect(dialog).toContainText('$1.91');
+    await capture(page, testInfo, 'inherited-neutral-session-info');
   });
 
   test('keeps raw authorized session payloads and member scope checks unchanged', async ({
@@ -783,15 +872,33 @@ test.describe('Cloud web session dollar visibility', () => {
     });
     try {
       await signInAs(outsiderContext, outsider.email);
-      const response = await outsiderContext.request.get(
-        `/api/trpc/organizations.effectivePolicies.getPermissionPolicy?input=${encodeURIComponent(JSON.stringify({ organizationId: managed.id }))}`
+      const expectOutsiderDenied = async (
+        response: { status(): number; text(): Promise<string> },
+        forbiddenFragments: string[]
+      ) => {
+        expect([401, 403]).toContain(response.status());
+        const text = await response.text();
+        const body = JSON.parse(text) as {
+          error?: { data?: { code?: string; httpStatus?: number } };
+        };
+        expect(['UNAUTHORIZED', 'FORBIDDEN']).toContain(body.error?.data?.code);
+        expect([401, 403]).toContain(body.error?.data?.httpStatus);
+        for (const fragment of forbiddenFragments) {
+          expect(text).not.toContain(fragment);
+        }
+      };
+      await expectOutsiderDenied(
+        await outsiderContext.request.get(
+          `/api/trpc/organizations.effectivePolicies.getPermissionPolicy?input=${encodeURIComponent(JSON.stringify({ organizationId: managed.id }))}`
+        ),
+        ['hide_session_dollar_values', '"managed":true']
       );
-      const text = await response.text();
-      expect(text).not.toContain('hide_session_dollar_values');
-      if (response.status() === 200) {
-        const body = JSON.parse(text) as Record<string, unknown>;
-        expect(body.error).toBeDefined();
-      }
+      await expectOutsiderDenied(
+        await outsiderContext.request.get(
+          `/api/trpc/cliSessionsV2.get?input=${encodeURIComponent(JSON.stringify({ session_id: sessionId }))}`
+        ),
+        ['total_cost_microdollars', `"organization_id":"${managed.id}"`]
+      );
     } finally {
       await outsiderContext.close();
     }

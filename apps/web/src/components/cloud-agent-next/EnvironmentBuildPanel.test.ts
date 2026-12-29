@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires -- @swc/jest does not hoist `jest.mock` above imports, so mocked modules are required after the mocks register. */
-import { describe, expect, jest, test } from '@jest/globals';
+import { beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type * as EnvironmentBuildPanelModule from './EnvironmentBuildPanel';
@@ -33,7 +33,7 @@ jest.mock('@/hooks/useCloudAgentEnvironments', () => ({
 }));
 
 jest.mock('@/hooks/useComputeRatePresentation', () => ({
-  useComputeRatePresentation: () => () => ({}),
+  useComputeRatePresentation: jest.fn(() => () => ({})),
 }));
 
 jest.mock('@/lib/cloud-agent/compute-price', () => ({
@@ -46,6 +46,9 @@ jest.mock('sonner', () => ({
 
 const { EnvironmentBuildPanel } =
   require('./EnvironmentBuildPanel') as typeof EnvironmentBuildPanelModule;
+const { useComputeRatePresentation } = require('@/hooks/useComputeRatePresentation') as {
+  useComputeRatePresentation: jest.Mock;
+};
 
 function renderPanel(hideDollarValues?: boolean): string {
   const panel = createElement(EnvironmentBuildPanel, {
@@ -61,13 +64,19 @@ function renderPanel(hideDollarValues?: boolean): string {
 }
 
 describe('EnvironmentBuildPanel build compute price', () => {
-  test('shows the hosted build price by default', () => {
-    expect(renderPanel()).toContain('Kilo-hosted builds · $0.36/hr.');
+  beforeEach(() => {
+    useComputeRatePresentation.mockClear();
   });
 
-  test('hides the hosted build price when session dollar values are hidden', () => {
+  test('shows the hosted build price by default', () => {
+    expect(renderPanel()).toContain('Kilo-hosted builds · $0.36/hr.');
+    expect(useComputeRatePresentation).toHaveBeenCalledTimes(1);
+  });
+
+  test('hides the hosted build price and skips compute pricing hooks when hidden', () => {
     const html = renderPanel(true);
     expect(html).not.toContain('Kilo-hosted builds');
     expect(html).not.toContain('$');
+    expect(useComputeRatePresentation).not.toHaveBeenCalled();
   });
 });

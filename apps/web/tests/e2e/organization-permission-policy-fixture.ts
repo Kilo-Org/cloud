@@ -43,10 +43,12 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
   const ungroupedMember = newUser('member', 'Trial analyst');
   const managed = { id: randomUUID(), name: 'Managed policy trial' };
   const disabled = { id: randomUUID(), name: 'Disabled policy trial' };
+  const inheritedChild = { id: randomUUID(), name: 'Inherited policy trial' };
   const group = { id: randomUUID(), name: 'Platform Engineering' };
   const neutralGroup = { id: randomUUID(), name: 'Release Engineering' };
   const disabledGroup = { id: randomUUID(), name: 'Control Engineering' };
-  const organizationIds = [managed.id, disabled.id];
+  const directOrganizationIds = [managed.id, disabled.id];
+  const organizationIds = [...directOrganizationIds, inheritedChild.id];
   const users = [owner, admin, billingManager, member, ungroupedMember];
   const extraUsers: ReturnType<typeof newUser>[] = [];
   const sessionIds: string[] = [];
@@ -73,6 +75,7 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
     ungroupedMember,
     managed,
     disabled,
+    inheritedChild,
     group,
     neutralGroup,
     disabledGroup,
@@ -128,19 +131,27 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
             has_validation_stytch: true,
           }))
         );
-        await tx.insert(organizations).values(
-          [managed, disabled].map<typeof organizations.$inferInsert>(organization => ({
+        await tx.insert(organizations).values([
+          ...[managed, disabled].map<typeof organizations.$inferInsert>(organization => ({
             ...organization,
             created_by_kilo_user_id: owner.id,
             free_trial_end_at: new Date(Date.now() + 86_400_000).toISOString(),
             plan: 'enterprise',
             require_seats: false,
-          }))
-        );
+          })),
+          {
+            ...inheritedChild,
+            created_by_kilo_user_id: owner.id,
+            free_trial_end_at: new Date(Date.now() + 86_400_000).toISOString(),
+            plan: 'enterprise',
+            require_seats: false,
+            parent_organization_id: managed.id,
+          },
+        ]);
         await tx
           .insert(organization_memberships)
           .values(
-            organizationIds.flatMap(organization_id =>
+            directOrganizationIds.flatMap(organization_id =>
               users.map(user => ({ organization_id, kilo_user_id: user.id, role: user.role }))
             )
           );
@@ -158,6 +169,7 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
         );
         await tx.insert(ai_gateway_config).values({}).onConflictDoNothing();
         await allowPermissionPolicyFor(tx, managed.id);
+        await allowPermissionPolicyFor(tx, inheritedChild.id);
       });
     },
     async seedApprovedMemberDeviceCode() {
@@ -240,7 +252,8 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
         status: 'idle',
         status_updated_at: now,
         last_activity_at: now,
-        total_cost_microdollars: input.totalCostMicrodollars ?? 1_250_000,
+        total_cost_microdollars:
+          input.totalCostMicrodollars !== undefined ? input.totalCostMicrodollars : 1_250_000,
         created_at: now,
         updated_at: now,
       });
@@ -361,7 +374,7 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
           .update(ai_gateway_config)
           .set({
             config: sql`jsonb_set(${ai_gateway_config.config}, '{organization_features,org_permission_policy}',
-              ${allowlist} - ${managed.id}::text - ${disabled.id}::text, false)`,
+              ${allowlist} - ${managed.id}::text - ${disabled.id}::text - ${inheritedChild.id}::text, false)`,
           })
           .where(eq(ai_gateway_config.id, 1));
         await tx

@@ -15,15 +15,32 @@ let mockStatus:
     }
   | undefined;
 let mockRates: { instance: string; hourlyUsd: number | null; available: boolean }[] | undefined;
+let mockRatesQueryOptions: { enabled?: boolean } | undefined;
+let mockComputePolicyArgs: unknown[] | undefined;
 
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: () => ({ data: mockRates }),
+  useQuery: (options: { enabled?: boolean }) => {
+    mockRatesQueryOptions = options;
+    return { data: mockRates };
+  },
 }));
 jest.mock('@/lib/trpc/utils', () => ({
-  useTRPC: () => ({ computeBilling: { rates: { queryOptions: () => ({}) } } }),
+  useTRPC: () => ({
+    computeBilling: {
+      rates: {
+        queryOptions: (_input: unknown, options: { enabled?: boolean }) => ({
+          queryKey: ['rates'],
+          ...options,
+        }),
+      },
+    },
+  }),
 }));
 jest.mock('@/hooks/useComputePolicy', () => ({
-  useComputePolicy: () => mockStatus,
+  useComputePolicy: (...args: unknown[]) => {
+    mockComputePolicyArgs = args;
+    return mockStatus;
+  },
 }));
 jest.mock('./sandbox-status', () => ({
   sandboxComputeInstance: () => 'standard-3',
@@ -47,6 +64,8 @@ describe('SandboxComputeRate', () => {
   beforeEach(() => {
     mockStatus = { policy: 'charged', admitted: true, billingMode: 'paid' };
     mockRates = [{ instance: 'standard-3', hourlyUsd: 0.18, available: true }];
+    mockRatesQueryOptions = undefined;
+    mockComputePolicyArgs = undefined;
   });
 
   it('shows the placeholder while rates or policy are pending', () => {
@@ -93,7 +112,7 @@ describe('SandboxComputeRate', () => {
 });
 
 describe('SandboxComputeRate hidden session dollars', () => {
-  it('renders nothing when session dollar values are hidden', () => {
+  it('renders nothing and disables pricing queries when session dollar values are hidden', () => {
     mockStatus = { policy: 'charged', admitted: true, billingMode: 'paid' };
     mockRates = [{ instance: 'standard-3', hourlyUsd: 0.18, available: true }];
     const html = renderToStaticMarkup(
@@ -103,5 +122,13 @@ describe('SandboxComputeRate hidden session dollars', () => {
       })
     );
     expect(html).toBe('');
+    expect(mockRatesQueryOptions?.enabled).toBe(false);
+    expect(mockComputePolicyArgs?.[0]).toBeNull();
+  });
+
+  it('enables pricing queries while session dollar values are visible', () => {
+    render();
+    expect(mockRatesQueryOptions?.enabled).toBe(true);
+    expect(mockComputePolicyArgs?.[0]).toBe('standard-3');
   });
 });

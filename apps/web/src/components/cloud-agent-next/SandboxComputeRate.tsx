@@ -20,12 +20,14 @@ export function SandboxComputeRate({
   organizationId?: string;
 }) {
   const trpc = useTRPC();
+  const hideDollarValues = useHideSessionDollarValues();
   const instance = sandboxComputeInstance(snapshot);
   const rates = useQuery(
-    trpc.computeBilling.rates.queryOptions(undefined, { enabled: instance !== null })
+    trpc.computeBilling.rates.queryOptions(undefined, {
+      enabled: !hideDollarValues && instance !== null,
+    })
   );
-  const status = useComputePolicy(instance, organizationId);
-  const hideDollarValues = useHideSessionDollarValues();
+  const status = useComputePolicy(hideDollarValues ? null : instance, organizationId);
   if (instance === null || hideDollarValues) return null;
   const presentation =
     status && (rates.data !== undefined || computePolicyLabel(status))

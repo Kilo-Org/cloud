@@ -798,9 +798,13 @@ function makeFixtureRepo(root) {
   git(['init', '--quiet', '-b', 'main']);
   git(['config', 'user.email', 'fixture@example.invalid']);
   git(['config', 'user.name', 'fixture']);
-  git(['remote', 'add', 'origin', dir]);
   git(['add', '.']);
   git(['commit', '--quiet', '-m', 'base']);
+  const originDir = join(root, 'origin.git');
+  git(['init', '--bare', '--quiet', originDir]);
+  git(['remote', 'add', 'origin', originDir]);
+  git(['push', '--quiet', 'origin', 'main']);
+  git(['fetch', '--quiet', 'origin']);
   const base = git(['rev-parse', 'HEAD']).trim();
   return { dir, base, git, write };
 }
@@ -821,7 +825,7 @@ function runStepBlock(blockText, { cwd, env, scratchDir }) {
   writeFileSync(stepFile, blockText);
   const outFile = join(scratchDir, 'github-output.txt');
   writeFileSync(outFile, '');
-  execFileSync('bash', [stepFile], {
+  execFileSync('bash', ['-e', stepFile], {
     cwd,
     encoding: 'utf8',
     env: { ...process.env, GITHUB_OUTPUT: outFile, ...env },
@@ -912,6 +916,14 @@ function runCase(fixture, scratchDir, caseDef) {
     .split('\0')
     .filter(Boolean);
   const effectiveBase = opts.invalidBase ? '' : base;
+  const eventPath = join(scratchDir, 'event.json');
+  writeFileSync(
+    eventPath,
+    JSON.stringify({
+      before: effectiveBase,
+      pull_request: { base: { sha: effectiveBase }, head: { sha: headSha } },
+    })
+  );
   const reuse = (opts.mainReused || opts.kwfReceipt) && !opts.full;
   const skipHeavy = reuse ? 'true' : 'false';
 
@@ -930,6 +942,7 @@ function runCase(fixture, scratchDir, caseDef) {
       MAIN_REUSED: opts.mainReused && !opts.full ? 'true' : 'false',
       SKIP_HEAVY: skipHeavy,
       GITHUB_EVENT_NAME: event,
+      GITHUB_EVENT_PATH: eventPath,
     }
   );
   const filters = {};
@@ -950,6 +963,7 @@ function runCase(fixture, scratchDir, caseDef) {
       KWF_VERIFIED_SCOPES: JSON.stringify(opts.scopes),
       FORCE_FULL: opts.full ? 'true' : 'false',
       GITHUB_EVENT_NAME: event,
+      GITHUB_EVENT_PATH: eventPath,
     },
   });
   const affected = JSON.parse(affectedOut.affected);
@@ -998,6 +1012,7 @@ function runCase(fixture, scratchDir, caseDef) {
       DATA_SESSION_INGEST: dataSessionIngestFlag ? 'true' : 'false',
       FORCE_FULL: opts.full ? 'true' : 'false',
       GITHUB_EVENT_NAME: event,
+      GITHUB_EVENT_PATH: eventPath,
     },
   });
   const oracleMatrix = JSON.parse(workspacesOut.matrix);
@@ -1014,6 +1029,7 @@ function runCase(fixture, scratchDir, caseDef) {
         AFFECTED: affectedJson,
         BASE_SHA: effectiveBase,
         GITHUB_EVENT_NAME: event,
+        GITHUB_EVENT_PATH: eventPath,
       })
     );
   }
@@ -1031,6 +1047,7 @@ function runCase(fixture, scratchDir, caseDef) {
       CLOUD_AGENT_LABELS: JSON.stringify(opts.labels),
       FORCE_FULL: opts.full ? 'true' : 'false',
       GITHUB_EVENT_NAME: event,
+      GITHUB_EVENT_PATH: eventPath,
     },
   });
 
@@ -1040,6 +1057,7 @@ function runCase(fixture, scratchDir, caseDef) {
     scratchDir,
     env: {
       GITHUB_EVENT_NAME: event,
+      GITHUB_EVENT_PATH: eventPath,
       PR_BASE_SHA: event === 'pull_request' ? effectiveBase : '',
       PUSH_BEFORE_SHA: event === 'push' ? effectiveBase : '',
       MERGE_GROUP_BASE_SHA: event === 'merge_group' ? effectiveBase : '',
@@ -1088,6 +1106,7 @@ function runCase(fixture, scratchDir, caseDef) {
         AFFECTED: affectedJson,
         BASE_SHA: effectiveBase,
         GITHUB_EVENT_NAME: event,
+        GITHUB_EVENT_PATH: eventPath,
       })
     );
     workspacesExtOut = String(extWorkspaceRows.some(row => row.dir === 'apps/extension'));
@@ -1620,6 +1639,13 @@ const CASES = [
     name: 'docs read by a web test',
     event: 'pull_request',
     mutate: mutateText('docs/api.md', 'more api\n'),
+    spot: ({ doc }) => {
+      assert.equal(
+        rowsByFamily(doc, 'workspace-tests').length,
+        0,
+        'PR base resolution selects no workspace rows for a docs-only change'
+      );
+    },
   },
   {
     name: 'docs read by a web test',
@@ -2239,6 +2265,72 @@ const malformedInputs = [
     /uts_postgres_suites/,
   ],
   [
+    'bogus web_test_mode',
+    baseInput({
+      filters: {
+        ...evaluateFilters({ changedFiles: [], baseValid: true, eventName: 'pull_request' }),
+        web_test_mode: 'bogus',
+      },
+    }),
+    /web_test_mode must be/,
+  ],
+  [
+    'web_test_shards as strings',
+    baseInput({
+      filters: {
+        ...evaluateFilters({ changedFiles: [], baseValid: true, eventName: 'pull_request' }),
+        web_test_shards: '["1"]',
+        web_test_mode: 'related-sharded',
+      },
+    }),
+    /web_test_shards must contain numbers/,
+  ],
+  [
+    'targeted files with a numeric element',
+    baseInput({
+      filters: {
+        ...evaluateFilters({ changedFiles: [], baseValid: true, eventName: 'pull_request' }),
+        cloud_agent_next_targeted_files: '[1]',
+      },
+    }),
+    /cloud_agent_next_targeted_files must contain strings/,
+  ],
+  [
+    'prior row without profile',
+    baseInput({
+      priorObligations: {
+        obligations: [
+          { id: 'workspace-tests/leaf', family: 'workspace-tests', reason: 'dependent' },
+        ],
+        changedFiles: [],
+      },
+    }),
+    /profile/,
+  ],
+  [
+    'prior row with duplicate id',
+    baseInput({
+      priorObligations: {
+        obligations: [
+          {
+            id: 'workspace-tests/leaf',
+            family: 'workspace-tests',
+            reason: 'dependent',
+            profile: { lane: 'normal', needs: ['node'] },
+          },
+          {
+            id: 'workspace-tests/leaf',
+            family: 'workspace-tests',
+            reason: 'dependent',
+            profile: { lane: 'normal', needs: ['node'] },
+          },
+        ],
+        changedFiles: [],
+      },
+    }),
+    /duplicates id/,
+  ],
+  [
     'UTS suites disagree with the uts gate',
     baseInput({
       filters: {
@@ -2322,7 +2414,9 @@ test('mobile and extension selections absent emit every identity, including on m
   assert.equal(rowsByFamily(doc, 'extension').length, 6);
 });
 
-test('mobile and extension absent with a reused main tree emit nothing', () => {
+test('mobile and extension absent emit every identity even when the main tree was reused', () => {
+  // Companion reuse is verified per workflow, so ci.yml reuse alone does
+  // not prove a companion published nothing.
   const doc = buildSelectedObligations(
     baseInput({
       eventName: 'push',
@@ -2332,12 +2426,101 @@ test('mobile and extension absent with a reused main tree emit nothing', () => {
       workspaceRows: undefined,
     })
   );
-  assert.equal(rowsByFamily(doc, 'mobile').length, 0);
-  assert.equal(rowsByFamily(doc, 'extension').length, 0);
-  assert.deepEqual(doc.obligations.map(row => row.id).sort(), [
+  assert.equal(rowsByFamily(doc, 'mobile').length, 13);
+  assert.equal(rowsByFamily(doc, 'extension').length, 6);
+  assert.deepEqual(rowsByFamily(doc, 'dedicated').sort(), [
     'dedicated/format-check',
     'dedicated/repo-guards',
   ]);
+});
+
+test('invalid base with a reused tree emits no Cloud Agent parts', () => {
+  const doc = buildSelectedObligations(
+    baseInput({
+      eventName: 'merge_group',
+      baseValid: false,
+      mainReused: true,
+      workspaceRows: undefined,
+    })
+  );
+  assert.equal(rowsByFamily(doc, 'cloud-agent-next').length, 0);
+  assert.deepEqual(rowsByFamily(doc, 'dedicated').sort(), [
+    'dedicated/format-check',
+    'dedicated/repo-guards',
+  ]);
+});
+
+test('workspace reasons distinguish direct changes, reader tests and broad fallback', () => {
+  const direct = buildSelectedObligations(
+    baseInput({
+      changedFiles: ['services/leaf/src/index.ts'],
+      affected: emptyAffected({ dirs: ['services/leaf'] }),
+      workspaceRows: [{ name: 'leaf', dir: 'services/leaf' }],
+    })
+  );
+  assert.equal(
+    direct.obligations.find(row => row.id === 'workspace-tests/leaf')?.reason,
+    'changed-file'
+  );
+  const reader = buildSelectedObligations(
+    baseInput({
+      changedFiles: ['packages/trpc/src/data.json'],
+      affected: emptyAffected({
+        test_only_dirs: ['services/uts'],
+        test_only_files: ['services/uts/src/data-reader.test.ts'],
+      }),
+      workspaceRows: [{ name: 'cloudflare-uts', dir: 'services/uts' }],
+    })
+  );
+  assert.equal(
+    reader.obligations.find(row => row.id === 'workspace-tests/cloudflare-uts#shard-1')?.reason,
+    'reader-guard'
+  );
+  const broad = buildSelectedObligations(
+    baseInput({
+      baseValid: false,
+      changedFiles: ['services/leaf/src/index.ts'],
+      workspaceRows: [{ name: 'leaf', dir: 'services/leaf' }],
+    })
+  );
+  assert.equal(
+    broad.obligations.find(row => row.id === 'workspace-tests/leaf')?.reason,
+    'broad-fallback'
+  );
+});
+
+test('nested workspace rows under an excluded directory are excluded', () => {
+  const doc = buildSelectedObligations(
+    baseInput({
+      changedFiles: ['services/cloud-agent-next/wrapper/src/index.ts'],
+      workspaceRows: [
+        { name: '@kilocode/cloud-agent-wrapper', dir: 'services/cloud-agent-next/wrapper' },
+      ],
+    })
+  );
+  assert.equal(rowsByFamily(doc, 'workspace-tests').length, 0);
+});
+
+test('supplied groups are normalized through merge-group and scope logic', () => {
+  const normalized = buildSelectedObligations(
+    baseInput({
+      eventName: 'merge_group',
+      changedFiles: ['apps/extension/src/index.ts'],
+      affected: emptyAffected({ dirs: ['apps/extension'] }),
+      groups: { typecheck_groups: ['web'], lint_groups: ['web-1'] },
+    })
+  );
+  assert.ok(rowsByFamily(normalized, 'typecheck').includes('typecheck/trpc'));
+  assert.ok(rowsByFamily(normalized, 'lint').includes('lint/trpc'));
+  const scoped = buildSelectedObligations(
+    baseInput({
+      changedFiles: ['apps/web/src/main.ts'],
+      affected: emptyAffected({ dirs: ['apps/web'], packages: ['web'] }),
+      groups: { typecheck_groups: ['web', 'trpc'], lint_groups: ['trpc'] },
+      kwfVerifiedScopes: ['package.json#typecheck'],
+    })
+  );
+  assert.deepEqual(rowsByFamily(scoped, 'typecheck'), ['typecheck/trpc']);
 });
 
 test('extension Chrome shards gate on extensionE2e alone', () => {
@@ -2763,10 +2946,15 @@ test('union drops earlier rows whose files no longer differ from the base', () =
     baseInput({
       eventName: 'merge_group',
       changedFiles: ['services/leaf/src/index.ts'],
+      affected: emptyAffected({ dirs: ['services/leaf'], packages: ['web'] }),
       workspaceRows: [{ name: 'leaf', dir: 'services/leaf' }],
     })
   );
   assert.ok(rowsByFamily(first, 'workspace-tests').includes('workspace-tests/leaf'));
+  assert.ok(
+    rowsByFamily(first, 'typecheck').length > 0,
+    'entry 1 carries a file-less typecheck row'
+  );
   // Entry two reverts entry one: the cumulative diff is empty.
   const reverted = buildSelectedObligations(
     baseInput({

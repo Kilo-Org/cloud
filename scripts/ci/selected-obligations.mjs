@@ -224,7 +224,9 @@ function validateFilters(value) {
   for (const key of REQUIRED_FILTER_KEYS) {
     if (!(key in filters)) fail(`filters.${key} is required`);
   }
-  if (typeof filters.web_test_mode !== 'string') fail('filters.web_test_mode must be a string');
+  if (!['related', 'related-sharded', 'full'].includes(filters.web_test_mode)) {
+    fail("filters.web_test_mode must be 'related', 'related-sharded' or 'full'");
+  }
   for (const key of [
     'web_test_files',
     'web_test_shards',
@@ -232,7 +234,14 @@ function validateFilters(value) {
     'cloud_agent_next_targeted_files',
     'uts_postgres_suites',
   ]) {
-    parseJsonListStrict(filters[key], `filters.${key}`);
+    const list = parseJsonListStrict(filters[key], `filters.${key}`);
+    if (key === 'web_test_shards') {
+      if (list.some(entry => typeof entry !== 'number')) {
+        fail('filters.web_test_shards must contain numbers');
+      }
+    } else if (list.some(entry => typeof entry !== 'string')) {
+      fail(`filters.${key} must contain strings`);
+    }
   }
   if (
     filters.web_test_from_test_only !== undefined &&
@@ -331,15 +340,29 @@ function validatePriorObligations(value) {
   const rows = doc.obligations;
   if (!Array.isArray(rows)) fail('priorObligations.obligations must be an array');
   const changedFiles = requireStringArray(doc.changedFiles, 'priorObligations.changedFiles');
+  const seenIds = new Set();
   for (const [index, row] of rows.entries()) {
     requireObject(row, `priorObligations.obligations[${index}]`);
     if (typeof row.id !== 'string' || row.id === '') {
       fail(`priorObligations.obligations[${index}].id must be a non-empty string`);
     }
+    if (seenIds.has(row.id)) fail(`priorObligations.obligations[${index}] duplicates id ${row.id}`);
+    seenIds.add(row.id);
     if (!OBLIGATION_FAMILIES.includes(row.family)) {
       fail(
         `priorObligations.obligations[${index}].family must be one of ${OBLIGATION_FAMILIES.join(', ')}`
       );
+    }
+    if (!REASONS.has(row.reason)) {
+      fail(`priorObligations.obligations[${index}].reason is not a known reason`);
+    }
+    const profile = requireObject(row.profile, `priorObligations.obligations[${index}].profile`);
+    if (!LANES.has(profile.lane)) {
+      fail(`priorObligations.obligations[${index}].profile.lane is not a known lane`);
+    }
+    requireStringArray(profile.needs, `priorObligations.obligations[${index}].profile.needs`);
+    if (profile.executesTests !== undefined && typeof profile.executesTests !== 'boolean') {
+      fail(`priorObligations.obligations[${index}].profile.executesTests must be a boolean`);
     }
     if (row.files !== undefined) {
       requireStringArray(row.files, `priorObligations.obligations[${index}].files`);
@@ -452,12 +475,16 @@ function expandWorkspaceRows(rows, affected, { full }) {
   });
 }
 
-function workspaceReason(row, affected, broad) {
+function workspaceReason(row, affected, broad, changedFiles) {
   if (broad) return 'broad-fallback';
   const dir = typeof row.dir === 'string' ? row.dir : '';
-  const testFiles = affected.test_only_files.filter(file => file.startsWith(dir + '/'));
-  if (testFiles.length > 0)
-    return CHANGED_TEST_RE.test(testFiles[0]) ? 'changed-test' : 'reader-guard';
+  const prefix = `${dir}/`;
+  const ownChanged = changedFiles.filter(file => file.startsWith(prefix));
+  if (ownChanged.some(file => !CHANGED_TEST_RE.test(file))) return 'changed-file';
+  const testFiles = affected.test_only_files.filter(file => file.startsWith(prefix));
+  if (testFiles.length > 0) {
+    return testFiles.some(file => changedFiles.includes(file)) ? 'changed-test' : 'reader-guard';
+  }
   if (affected.test_only_dirs.includes(dir)) return 'reader-guard';
   return 'dependent';
 }
@@ -478,10 +505,9 @@ function workspaceFiles(row, changedFiles, affected) {
 // pull request clears the non-trpc outputs per verified scope, and clears
 // everything (including trpc) only when both scopes are verified. Those
 // scope clearings apply on pull requests only.
-function staticGroups(affected, eventName, kwfVerifiedScopes) {
-  const groups = selectGroups(affected);
-  const typecheck = [...groups.typecheck_groups];
-  const lint = [...groups.lint_groups];
+function normalizeGroups(rawTypecheck, rawLint, affected, eventName, kwfVerifiedScopes) {
+  const typecheck = [...rawTypecheck];
+  const lint = [...rawLint];
   if (eventName === 'merge_group' && affected.dirs.includes('apps/extension')) {
     if (!typecheck.includes('trpc')) typecheck.push('trpc');
     if (!lint.includes('trpc')) lint.push('trpc');
@@ -499,6 +525,17 @@ function staticGroups(affected, eventName, kwfVerifiedScopes) {
   if (typecheck.includes('trpc')) tcRows.push('trpc');
   if (lint.includes('trpc')) lintRows.push('trpc');
   return { typecheck_groups: tcRows, lint_groups: lintRows };
+}
+
+function staticGroups(affected, eventName, kwfVerifiedScopes) {
+  const groups = selectGroups(affected);
+  return normalizeGroups(
+    groups.typecheck_groups,
+    groups.lint_groups,
+    affected,
+    eventName,
+    kwfVerifiedScopes
+  );
 }
 
 function dbSuitesFor(affected, filters, testScriptsDb) {
@@ -639,8 +676,8 @@ function extensionRows({ extension, full }) {
  * each companion workflow resolves its own base. workspaceRows is required
  * unless the tree was reused (ci.yml publishes an empty matrix then) and
  * must not be empty in full mode. mobile and extension selections may be
- * omitted; all of their identities are then emitted unless the main tree
- * was reused. mainReused (main tree reuse) and kwfReceiptReused (a
+ * omitted; all of their identities
+ * are then emitted. mainReused (main tree reuse) and kwfReceiptReused (a
  * verified KWF receipt for the pull request) are separate states: the
  * firewall check runs in the second, not the first. priorObligations, when
  * supplied, must be a full earlier document: its changedFiles decide
@@ -743,7 +780,13 @@ export function buildSelectedObligations(input = {}) {
 
   const groups =
     suppliedGroups && !broad && !reuse
-      ? suppliedGroups
+      ? normalizeGroups(
+          suppliedGroups.typecheck_groups,
+          suppliedGroups.lint_groups,
+          affected,
+          eventName,
+          effectiveScopes
+        )
       : reuse
         ? { typecheck_groups: [], lint_groups: [] }
         : staticGroups(affected, eventName, effectiveScopes);
@@ -760,11 +803,11 @@ export function buildSelectedObligations(input = {}) {
   if (truthy(filters.harness_sdk) || ttscPluginMissing) {
     excludedDirs.add('packages/harness-sdk');
   }
+  const isExcludedDir = dir =>
+    [...excludedDirs].some(excluded => dir === excluded || dir.startsWith(`${excluded}/`));
   const workspaceRows = reuse
     ? []
-    : suppliedWorkspaceRows.filter(
-        row => !(typeof row.dir === 'string' && excludedDirs.has(row.dir))
-      );
+    : suppliedWorkspaceRows.filter(row => !(typeof row.dir === 'string' && isExcludedDir(row.dir)));
   for (const row of expandWorkspaceRows(workspaceRows, affected, { full })) {
     const id = `workspace-tests/${row.name}${row.suite ? `#${row.suite}` : ''}`;
     const files = workspaceFiles(row, changedFiles, affected);
@@ -772,7 +815,7 @@ export function buildSelectedObligations(input = {}) {
       makeRow(
         'workspace-tests',
         id,
-        workspaceReason(row, affected, broad && full),
+        workspaceReason(row, affected, broad, changedFiles),
         {
           ...row,
           eventName,
@@ -834,7 +877,7 @@ export function buildSelectedObligations(input = {}) {
       ? suppliedAgentPlan
       : planCloudAgentParts({
           eventName,
-          baseValid: broad ? false : baseValid && !unknownEvent,
+          baseValid: reuse ? true : broad ? false : baseValid && !unknownEvent,
           own: truthy(filters.cloud_agent_own),
           changed: truthy(filters.cloud_agent_next),
           targetedParts: parseJsonListStrict(
@@ -926,42 +969,39 @@ export function buildSelectedObligations(input = {}) {
   // Mobile and extension: a supplied selection is projected exactly,
   // except in full mode, which emits every identity and ignores narrow
   // companion selections. When no selection is supplied, emit every
-  // identity (a superset) unless the main tree was reused, where both
-  // companion workflows publish no selection.
+  // identity (a superset). Companion reuse is verified per workflow, so
+  // ci.yml's reuse state alone never proves a companion published nothing;
+  // a reused companion is reflected in its supplied selection.
   if (mobileInput == null || full) {
-    if (!mainReused) {
-      for (const id of MOBILE_IDENTITIES) {
-        add(
-          makeRow(
-            'mobile',
-            `mobile/${id}`,
-            'broad-fallback',
-            {},
-            {
-              projected: 'conservative-superset',
-            }
-          )
-        );
-      }
+    for (const id of MOBILE_IDENTITIES) {
+      add(
+        makeRow(
+          'mobile',
+          `mobile/${id}`,
+          'broad-fallback',
+          {},
+          {
+            projected: 'conservative-superset',
+          }
+        )
+      );
     }
   } else {
     for (const row of mobileRows({ mobile: mobileInput, full: broad })) add(row);
   }
   if (extensionInput == null || full) {
-    if (!mainReused) {
-      for (const id of EXTENSION_IDENTITIES) {
-        add(
-          makeRow(
-            'extension',
-            `extension/${id}`,
-            'broad-fallback',
-            {},
-            {
-              projected: 'conservative-superset',
-            }
-          )
-        );
-      }
+    for (const id of EXTENSION_IDENTITIES) {
+      add(
+        makeRow(
+          'extension',
+          `extension/${id}`,
+          'broad-fallback',
+          {},
+          {
+            projected: 'conservative-superset',
+          }
+        )
+      );
     }
   } else {
     for (const row of extensionRows({ extension: extensionInput, full: broad })) add(row);

@@ -7,6 +7,12 @@ import {
 } from '@kilocode/session-ingest-contracts';
 import type { hostedWorkspacePullRequestRefreshResultSchema } from '@kilocode/session-ingest-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import {
+  parseTraceContext,
+  runWithTraceContext,
+  traceHeaders,
+  type TraceContext,
+} from '@kilocode/web-shared/lib/observability/trace-context';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { and, desc, eq, isNull, sql } from 'drizzle-orm';
@@ -25,7 +31,12 @@ type RefreshResult = z.infer<typeof hostedWorkspacePullRequestRefreshResultSchem
 
 const createCaller = createCallerFactory(rootRouter);
 
-export async function POST(request: Request) {
+export function POST(request: Request): Promise<Response> {
+  const traceContext = parseTraceContext(request.headers);
+  return runWithTraceContext(traceContext, () => handlePost(request, traceContext));
+}
+
+async function handlePost(request: Request, traceContext: TraceContext | undefined) {
   const auth = await authorizeInternalRouteRequest(
     request,
     'hosted_workspace_refresh',
@@ -82,7 +93,11 @@ export async function POST(request: Request) {
   if (!user) {
     return NextResponse.json({ error: 'Workspace not found' }, { status: 404 });
   }
-  const caller = createCaller({ user, headersList: new Headers(), internalApiUse: true });
+  const caller = createCaller({
+    user,
+    headersList: new Headers(traceHeaders(traceContext)),
+    internalApiUse: true,
+  });
 
   try {
     const result = await caller.cliSessionsV2.refreshAssociatedPullRequest({

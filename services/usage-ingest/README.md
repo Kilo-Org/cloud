@@ -216,6 +216,13 @@ only through `/enkrypt-usage`, in every region; see
 `/exa-usage`, and only as a fallback after a failed direct write; see
 [Exa usage rollout](#exa-usage-rollout).
 
+The ingress keeps the strict `{kind, v, record}` envelope and does not add `trace_context` to
+tagged messages yet: a consumer deployed before trace propagation leaves tagged envelopes
+untouched, so the extra key would fail its strict schema and dead-letter billing records during
+rollout overlap or rollback. The current consumer strips an optional `trace_context` from tagged
+messages before strict parsing, so a later producer rollout can attach it while remaining
+rollback-safe for this release.
+
 The consumer reads the tag before anything else:
 
 | Body | Writer call | ACK on | Retry on |
@@ -224,7 +231,8 @@ The consumer reads the tag before anything else:
 | `enkrypt_usage`, `v: 1`, valid record | `/api/internal/enkrypt-usage/record` with `x-usage-write-source: queue` | `recorded` or `duplicate` whose `usageId` equals `record.id` | Any other response, including a wrong or missing id echo, HTTP 429 and 503 |
 | `enkrypt_usage_batch`, `v: 1`, 1–32 valid records | The same path with `{ records }`; HTTP 400 from a writer predating batches replays the records singly with unchanged ids | Every result echoes its input record id with `recorded` or `duplicate` | Any other response, including a 429, 503 or a fallback single's unavailable result |
 | `exa_usage`, `v: 1`, valid record | `/api/internal/exa-usage/record` with `x-usage-write-source: queue` | `recorded` or `duplicate` whose `usageId` equals `record.id`, or `rejected` for the same id, which means the writer resolved no payer, recorded nothing, and the message is not redelivered | Any other response, including a wrong or missing id echo, HTTP 429 and 503 |
-| `enkrypt_usage`, `enkrypt_usage_batch` or `exa_usage`, invalid record or extra key | None | Never | Conservative retry (`invalid_event`) |
+| `enkrypt_usage`, `enkrypt_usage_batch` or `exa_usage`, traced envelope (`trace_context` stripped first) | Same as the untraced row, forwarding the trace to the writer | Same as the untraced row | Same as the untraced row |
+| `enkrypt_usage`, `enkrypt_usage_batch` or `exa_usage`, invalid record or other extra key | None | Never | Conservative retry (`invalid_event`) |
 | Any other `kind`, or another `v` | None | Never | Conservative retry (`unsupported_kind`) |
 
 A message that never ACKs exhausts the shared 20-retry budget and goes to the DLQ,

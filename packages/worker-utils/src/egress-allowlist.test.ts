@@ -1,10 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import {
+  EGRESS_MODES as CANONICAL_EGRESS_MODES,
+  egressModeSchema as canonicalEgressModeSchema,
+  type EgressMode,
+} from '@kilocode/session-ingest-contracts';
+import {
+  EGRESS_MODES,
   egressAllowlistSchema,
   egressDomainSchema,
   egressModeSchema,
   egressPolicySchema,
 } from './egress-allowlist.js';
+
+describe('egress mode contract', () => {
+  it('re-exports the canonical modes and schema by identity', () => {
+    expect(EGRESS_MODES).toBe(CANONICAL_EGRESS_MODES);
+    expect(egressModeSchema).toBe(canonicalEgressModeSchema);
+    const modes: readonly EgressMode[] = EGRESS_MODES;
+    expect(modes).toEqual(['unrestricted', 'allowlist']);
+  });
+});
 
 describe('egressAllowlistSchema', () => {
   it('normalizes, sorts, and deduplicates exact DNS names', () => {

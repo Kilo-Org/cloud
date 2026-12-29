@@ -14,14 +14,12 @@ name: kilo-mcp Release
 #   services/kilo-mcp/CHANGELOG.md. Main is protected, so the pull request is
 #   the only path to main, the same as the kilo-app version-bump PR.
 #
-# A rerun of a failed attempt reuses the tag that points at the deployed
-# commit, so it completes the release instead of skipping it. If admission
-# stopped publication after tagging, the next unchanged bundle will not retry.
-# Once that exact commit is admitted again, rerun the original deployment's
-# failed release jobs. Verify the existing tag still points at the deployed SHA,
-# the release includes its notes and matching SBOM, and the changelog PR has
-# the section. A later green commit alone cannot clear an intervening red:
-# resolve and rerun that failed CI attempt first. Never move or recreate the tag.
+# In shadow or legacy mode, rerun the failed release jobs to reuse the existing
+# tag. In enforce mode a failed-jobs-only rerun cannot reuse the previous
+# attempt's admission. Re-run all jobs for a fresh selection, which can select a
+# different commit or no deployment. An unchanged bundle does not retry a release
+# for another commit. Check the original tag, notes, SBOM and changelog PR before
+# treating publication as complete. Never move or recreate the tag.
 #
 # The release tag and changelog PR use scoped Kilo Maintainer GitHub App tokens
 # minted by Kilo STS (POST /v1/ci/github-app-token) under policy
@@ -32,6 +30,11 @@ name: kilo-mcp Release
 on:
   workflow_call:
     inputs:
+      admission:
+        description: 'Unmodified production selector admission for this release attempt'
+        type: string
+        required: false
+        default: ''
       source_sha:
         description: 'The commit deploy-workers deployed'
         required: true
@@ -53,6 +56,7 @@ jobs:
       release: ${{ steps.bundle.outputs.release }}
       sha256: ${{ steps.bundle.outputs.sha256 }}
       components: ${{ steps.sbom.outputs.components }}
+      attempt: ${{ github.run_attempt }}
     steps:
       # Full history and tags: the release range starts at the previous tag.
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
@@ -173,7 +177,7 @@ jobs:
         if: steps.bundle.outputs.release == 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: kilo-mcp-sbom-${{ inputs.source_sha }}
+          name: kilo-mcp-sbom-${{ inputs.source_sha }}-${{ github.run_attempt }}
           path: ${{ steps.sbom.outputs.file }}
           retention-days: 90
           if-no-files-found: error
@@ -198,7 +202,12 @@ jobs:
         shell: bash
         env:
           CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
+          ADMISSION: ${{ inputs.admission }}
         run: |
+          if [[ -n "${ADMISSION:-}" && "$CI_DEPLOY_GATE" != enforce ]]; then
+            echo '::error::A release admission is only valid in enforce mode' >&2
+            exit 1
+          fi
           case "$CI_DEPLOY_GATE" in
             ''|off|shadow) echo "gate=legacy" >> "$GITHUB_OUTPUT" ;;
             enforce|hold) echo "gate=on" >> "$GITHUB_OUTPUT" ;;
@@ -220,6 +229,8 @@ jobs:
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
         uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
         with:
+          admission: ${{ inputs.admission }}
+          bound-sha: ${{ inputs.source_sha }}
           checkout-path: .deploy-gate-trusted
           mode: ${{ vars.CI_DEPLOY_GATE }}
           sha: ${{ inputs.source_sha }}
@@ -309,7 +320,12 @@ jobs:
         shell: bash
         env:
           CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
+          ADMISSION: ${{ inputs.admission }}
         run: |
+          if [[ -n "${ADMISSION:-}" && "$CI_DEPLOY_GATE" != enforce ]]; then
+            echo '::error::A release admission is only valid in enforce mode' >&2
+            exit 1
+          fi
           case "$CI_DEPLOY_GATE" in
             ''|off|shadow) echo "gate=legacy" >> "$GITHUB_OUTPUT" ;;
             enforce|hold) echo "gate=on" >> "$GITHUB_OUTPUT" ;;
@@ -331,6 +347,8 @@ jobs:
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
         uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
         with:
+          admission: ${{ inputs.admission }}
+          bound-sha: ${{ inputs.source_sha }}
           checkout-path: .deploy-gate-trusted
           mode: ${{ vars.CI_DEPLOY_GATE }}
           sha: ${{ inputs.source_sha }}
@@ -359,7 +377,7 @@ jobs:
       - name: Download the SBOM
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: kilo-mcp-sbom-${{ inputs.source_sha }}
+          name: kilo-mcp-sbom-${{ inputs.source_sha }}-${{ needs.prepare.outputs.attempt }}
           path: ${{ runner.temp }}/kilo-mcp-sbom
 
       - name: Checkout trusted deploy gate reader
@@ -378,6 +396,8 @@ jobs:
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
         uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
         with:
+          admission: ${{ inputs.admission }}
+          bound-sha: ${{ inputs.source_sha }}
           checkout-path: .deploy-gate-trusted
           mode: ${{ vars.CI_DEPLOY_GATE }}
           sha: ${{ inputs.source_sha }}

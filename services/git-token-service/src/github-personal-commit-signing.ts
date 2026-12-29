@@ -14,7 +14,9 @@ export type GitHubPersonalCommitSigningAllowlistEnv = {
 export const GITHUB_PERSONAL_COMMIT_SIGNING_ALLOWLIST_UNAVAILABLE_EVENT =
   'github_personal_commit_signing_allowlist_unavailable';
 
-function logAllowlistUnavailable(reason: 'database_not_configured' | 'membership_lookup_failed') {
+export function logPersonalCommitSigningAllowlistUnavailable(
+  reason: 'database_not_configured' | 'membership_lookup_failed'
+) {
   // The event carries no user or organization id: it is countable, and the
   // refusal it explains is already visible from the caller's own fixed reason.
   console.warn(
@@ -73,7 +75,7 @@ export async function isPersonalCommitSigningEnabledForUser(
       ? getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 10_000 })
       : undefined);
   if (!database) {
-    logAllowlistUnavailable('database_not_configured');
+    logPersonalCommitSigningAllowlistUnavailable('database_not_configured');
     return false;
   }
 
@@ -85,7 +87,7 @@ export async function isPersonalCommitSigningEnabledForUser(
     );
     return membership !== undefined;
   } catch {
-    logAllowlistUnavailable('membership_lookup_failed');
+    logPersonalCommitSigningAllowlistUnavailable('membership_lookup_failed');
     return false;
   }
 }

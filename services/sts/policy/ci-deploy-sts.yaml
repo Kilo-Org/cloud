@@ -34,7 +34,7 @@ dynamic:
     zones:
       - kilo-sts.dev # sts.kilo-sts.dev is its dedicated custom domain
     intendedScripts: [sts]
-    scriptTags: { sts: '1c85818c62ee49379f27b2592db9330a' }
+    scriptTags: reserved
     # sts.kilo-sts.dev is a Custom Domain, not a route pattern: the deploy attaches no route.
     intendedRoutes: []
     ttlSeconds: 1800

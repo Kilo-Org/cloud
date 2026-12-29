@@ -6,6 +6,8 @@ import type {
 import type { WorkspaceSpecRecord } from '../control-plane/sandbox/workspace-spec.js';
 import type { SessionStub } from '../sandbox-session/session-stub.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
+import { logControlDiagnostic, sanitizeDiagnosticToken } from '../sandbox-control/diagnostics.js';
+import { errorDetails } from '../telemetry/error-diagnostics.js';
 import type { Env } from '../types.js';
 import type { V1Auth } from './auth.js';
 import { V1Failure, notFound, unavailable } from './errors.js';
@@ -51,6 +53,24 @@ function assertHasRepository(workspace: WorkspaceSpecRecord | null): void {
 
 function changesUnavailable(): V1Failure {
   return unavailable('changes_unavailable', 'The workspace changes are unavailable', 2);
+}
+
+type ChangesOperation = 'changes_capture' | 'changes_file';
+type ChangesStorage = 'sandbox_control' | 'session';
+
+function logChangesUnavailable(
+  operation: ChangesOperation,
+  storage: ChangesStorage,
+  worktreeId: string,
+  error: unknown
+): void {
+  logControlDiagnostic('cloud_agent_sandbox_v1_changes_unavailable', {
+    operation,
+    storage,
+    worktreeId,
+    errorName: sanitizeDiagnosticToken(errorDetails(error).errorName),
+    cause: error instanceof Error ? sanitizeDiagnosticToken(error.message) : 'unknown',
+  });
 }
 
 /** One entity-tag's opaque value, or null when it is not a valid quoted entity-tag. */
@@ -108,7 +128,8 @@ function ifNoneMatchMatches(header: string | undefined, etag: string): boolean {
 async function captureSession(
   env: Env,
   auth: V1Auth,
-  worktreeId: string
+  worktreeId: string,
+  operation: ChangesOperation
 ): Promise<{
   stub: SessionStub;
   states: Awaited<ReturnType<SessionStub['getWorktreeChangeStates']>>;
@@ -124,7 +145,10 @@ async function captureSession(
       lastError = error;
     }
   }
-  if (lastError !== undefined) throw changesUnavailable();
+  if (lastError !== undefined) {
+    logChangesUnavailable(operation, 'session', worktreeId, lastError);
+    throw changesUnavailable();
+  }
   return null;
 }
 
@@ -143,11 +167,13 @@ export async function readChangesCapture(
   let snapshot: GetWorktreeChangesOutput['snapshot'];
   try {
     snapshot = (await control.getSavedWorktreeChanges(worktreeId)).snapshot;
-  } catch {
+  } catch (error) {
+    logChangesUnavailable('changes_capture', 'sandbox_control', worktreeId, error);
     throw changesUnavailable();
   }
   if (snapshot === null) {
-    snapshot = (await captureSession(env, auth, worktreeId))?.states.snapshot ?? null;
+    snapshot =
+      (await captureSession(env, auth, worktreeId, 'changes_capture'))?.states.snapshot ?? null;
   }
   if (snapshot === null) throw notCaptured();
   return {
@@ -184,15 +210,17 @@ export async function readChangeFile(
   let result: GetWorktreeFileOutput;
   try {
     result = await control.getSavedWorktreeFile(worktreeId, fileQuery);
-  } catch {
+  } catch (error) {
+    logChangesUnavailable('changes_file', 'sandbox_control', worktreeId, error);
     throw changesUnavailable();
   }
   if (result.status === 'not_captured') {
-    const capture = await captureSession(env, auth, worktreeId);
+    const capture = await captureSession(env, auth, worktreeId, 'changes_file');
     if (capture === null) throw notCaptured();
     try {
       result = await capture.stub.getWorktreeFile(fileQuery);
-    } catch {
+    } catch (error) {
+      logChangesUnavailable('changes_file', 'session', worktreeId, error);
       throw changesUnavailable();
     }
   }

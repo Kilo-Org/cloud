@@ -70,8 +70,11 @@ const mockGetWorkerTrigger = jest.fn<(...args: unknown[]) => Promise<WorkerTrigg
   })
 );
 
+const mockWebStsDeployment = jest.fn<() => Promise<{ origin: string } | null>>(async () => ({
+  origin: 'https://example.test',
+}));
 jest.mock('@/lib/internal-api-auth', () => ({
-  webStsDeployment: async () => ({ origin: 'http://localhost:3000' }),
+  webStsDeployment: () => mockWebStsDeployment(),
   verifyServiceToken: () => mockVerifyServiceToken(),
 }));
 jest.mock('../job-link', () => ({ activeFinding: jest.fn(), activeReview: jest.fn() }));
@@ -113,6 +116,8 @@ beforeEach(() => {
     isFree: false,
     hasUserByokAvailable: false,
   });
+  mockWebStsDeployment.mockReset();
+  mockWebStsDeployment.mockResolvedValue({ origin: 'https://example.test' });
   mockGetWorkerTrigger.mockReset();
   mockGetWorkerTrigger.mockResolvedValue({
     found: true,
@@ -120,12 +125,16 @@ beforeEach(() => {
   });
 });
 
-async function postAdmission(body: unknown, signal?: AbortSignal) {
+async function postAdmission(
+  body: unknown,
+  signal?: AbortSignal,
+  extraHeaders: Record<string, string> = {}
+) {
   const { POST } = await import('./route');
   return POST(
     new Request(`${ORIGIN}${UTS_AUTOMATION_RUNTIME_ADMISSION_PATH}`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...extraHeaders },
       body: JSON.stringify(body),
       ...(signal ? { signal } : {}),
     })
@@ -1216,4 +1225,131 @@ it('runs model admission checks concurrently and keeps model refusal precedence'
     reconnectRequired: 'claude_billing',
   });
   expect((await postAdmission(body)).status).toBe(403);
+});
+
+const TRACEPARENT = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+
+async function seedPersonalAdmission() {
+  authorizeRuntimeAdmission();
+  const userId = `oauth/trace-${randomUUID()}`;
+  await insertTestUser({ id: userId });
+  const triggerId = `trace-trigger-${randomUUID()}`;
+  await db.insert(triggers).values({
+    trigger_id: triggerId,
+    user_id: userId,
+    target_type: 'cloud_agent',
+    github_repo: 'acme/repo',
+    is_active: true,
+  });
+  const source = personalSource(userId, triggerId);
+  return {
+    source,
+    body: {
+      source,
+      phase: 'prepare',
+      cloudAgentSessionId: await automationWorkspaceId(source),
+      repository: { platform: 'github', identity: 'acme/repo' },
+    },
+  };
+}
+
+it('forwards validated W3C trace context to the worker trigger lookup', async () => {
+  const { body } = await seedPersonalAdmission();
+  const response = await postAdmission(body, undefined, {
+    traceparent: TRACEPARENT,
+    tracestate: 'rojo=00f067aa0ba902b7,venus=foo',
+  });
+
+  expect(response.status).toBe(204);
+  expect(mockGetWorkerTrigger.mock.calls[0]?.[3]).toMatchObject({
+    traceContext: {
+      traceparent: TRACEPARENT,
+      tracestate: 'rojo=00f067aa0ba902b7,venus=foo',
+      traceId: TRACE_ID,
+    },
+  });
+});
+
+it('drops malformed tracestate while keeping a valid traceparent', async () => {
+  const { body } = await seedPersonalAdmission();
+  const response = await postAdmission(body, undefined, {
+    traceparent: TRACEPARENT,
+    tracestate: 'a'.repeat(513),
+  });
+
+  expect(response.status).toBe(204);
+  const options = mockGetWorkerTrigger.mock.calls[0]?.[3] as {
+    traceContext?: Record<string, unknown>;
+  };
+  expect(options.traceContext).toEqual({ traceparent: TRACEPARENT, traceId: TRACE_ID });
+  expect(options.traceContext).not.toHaveProperty('tracestate');
+});
+
+it('drops the entire trace context for a malformed traceparent', async () => {
+  const { body } = await seedPersonalAdmission();
+  const response = await postAdmission(body, undefined, {
+    traceparent: `00-${'0'.repeat(32)}-00f067aa0ba902b7-01`,
+    tracestate: 'rojo=00f067aa0ba902b7',
+  });
+
+  expect(response.status).toBe(204);
+  expect(mockGetWorkerTrigger.mock.calls[0]?.[3]).not.toHaveProperty('traceContext');
+});
+
+it('omits the trace context option when the request is untraced', async () => {
+  const { body } = await seedPersonalAdmission();
+  const response = await postAdmission(body);
+
+  expect(response.status).toBe(204);
+  expect(mockGetWorkerTrigger.mock.calls[0]?.[3]).not.toHaveProperty('traceContext');
+});
+
+it('correlates worker lookup and dependency failures with the incoming trace id', async () => {
+  const { body } = await seedPersonalAdmission();
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    mockGetWorkerTrigger.mockResolvedValueOnce({
+      found: 'error',
+      error: 'UNCONFIGURED',
+      status: 503,
+    });
+    expect((await postAdmission(body, undefined, { traceparent: TRACEPARENT })).status).toBe(503);
+    expect(errorSpy).toHaveBeenCalledWith(
+      '[cloud-agent-automation-admission] worker trigger lookup failed',
+      expect.objectContaining({ traceId: TRACE_ID })
+    );
+
+    errorSpy.mockClear();
+    mockGetWorkerTrigger.mockRejectedValueOnce(new Error('dependency down'));
+    expect((await postAdmission(body, undefined, { traceparent: TRACEPARENT })).status).toBe(503);
+    expect(errorSpy).toHaveBeenCalledWith(
+      '[cloud-agent-automation-admission] dependency unavailable',
+      expect.objectContaining({ traceId: TRACE_ID })
+    );
+  } finally {
+    errorSpy.mockRestore();
+  }
+});
+
+it('correlates STS deployment unavailable logs with the trace id without changing untraced args', async () => {
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    mockWebStsDeployment.mockResolvedValueOnce(null);
+    const traced = await postAdmission({}, undefined, { traceparent: TRACEPARENT });
+    expect(traced.status).toBe(503);
+    expect(errorSpy).toHaveBeenCalledWith(
+      '[cloud-agent-automation-admission] STS deployment unavailable',
+      { traceId: TRACE_ID }
+    );
+
+    errorSpy.mockClear();
+    mockWebStsDeployment.mockResolvedValueOnce(null);
+    const untraced = await postAdmission({});
+    expect(untraced.status).toBe(503);
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(errorSpy.mock.calls[0]).toHaveLength(1);
+  } finally {
+    errorSpy.mockRestore();
+  }
 });

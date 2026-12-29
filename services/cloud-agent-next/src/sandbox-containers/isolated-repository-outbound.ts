@@ -26,6 +26,10 @@ import {
   ISOLATED_REPOSITORY_INFERENCE_PREFIX,
   isolatedRepositoryInferenceOperation,
 } from '../kilo/isolated-repository-gateway.js';
+import {
+  parseTraceContext,
+  traceHeaders,
+} from '../../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
 
 const runtimeArtifactPath = runtimeArtifactHttpPathPattern();
 const modelCatalogPath =
@@ -265,6 +269,7 @@ export async function isolatedRepositoryOutbound(input: {
   const path = url.pathname;
   const authorization = request.headers.get('Authorization');
   const upgrade = request.headers.has('Upgrade');
+  const traceContext = parseTraceContext(request.headers);
   let response: Response;
   if (url.origin === 'https://github.com') {
     const segments = /^\/([A-Za-z0-9-]+\/[A-Za-z0-9_.-]+)\.git\/(info\/refs|git-upload-pack)$/.exec(
@@ -302,6 +307,9 @@ export async function isolatedRepositoryOutbound(input: {
       'Git-Protocol',
       'User-Agent',
     ]);
+    for (const [name, value] of Object.entries(traceHeaders(traceContext))) {
+      headers.set(name, value);
+    }
     const uploadController = new AbortController();
     const managedRequest = new Request(request, {
       headers,
@@ -405,6 +413,9 @@ export async function isolatedRepositoryOutbound(input: {
         : []),
       ...(sessionSync ? ['Content-Length'] : []),
     ]);
+    for (const [name, value] of Object.entries(traceHeaders(traceContext))) {
+      headers.set(name, value);
+    }
     let forwarded: Request;
     if (inference) {
       const body = await isolatedInferenceBody(request);

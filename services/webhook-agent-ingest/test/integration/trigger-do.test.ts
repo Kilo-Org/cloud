@@ -375,6 +375,58 @@ describe('TriggerDO', () => {
       });
     });
 
+    it('conditionally clears execution user only when clearExecutionUserId matches', async () => {
+      const triggerId = 'conditional-clear-execution-user';
+      const stub = env.TRIGGER_DO.get(
+        env.TRIGGER_DO.idFromName(`${testOrgNamespace}/${triggerId}`)
+      );
+      await stub.configure(testOrgNamespace, triggerId, {
+        executionUserId: 'oauth/creator',
+        githubRepo: 'owner/repo',
+        mode: 'code',
+        model: 'model-1',
+        promptTemplate: 'Process {{body}}',
+        activationMode: 'scheduled',
+        cronExpression: '* * * * *',
+      });
+
+      const expectExecutionUser = async (expected: string | null) => {
+        expect((await stub.getConfig())?.executionUserId).toBe(expected);
+        expect((await stub.getConfigForResponse())?.executionUserId).toBe(expected);
+        expect(await stub.getExecutionUserId()).toBe(expected);
+        await runInDurableObject(stub, async (_instance, state) => {
+          const row = drizzle(state.storage)
+            .select({ executionUserId: triggerConfig.execution_user_id })
+            .from(triggerConfig)
+            .get();
+          expect(row?.executionUserId).toBe(expected);
+        });
+      };
+
+      await expectExecutionUser('oauth/creator');
+
+      await expect(
+        stub.updateConfig({
+          clearExecutionUserId: 'oauth/other',
+          promptTemplate: 'Mismatched clear',
+        })
+      ).resolves.toEqual({ success: true });
+      await expectExecutionUser('oauth/creator');
+
+      await expect(
+        stub.updateConfig({
+          clearExecutionUserId: 'oauth/creator',
+          promptTemplate: 'Matched clear',
+        })
+      ).resolves.toEqual({ success: true });
+      await expectExecutionUser(null);
+
+      await expect(stub.updateConfig({ promptTemplate: 'After clear' })).resolves.toEqual({
+        success: true,
+      });
+      await expectExecutionUser(null);
+    });
+
     it('rejects personal, KiloClaw and unauthenticated creator configs without writes', async () => {
       const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName('invalid-creator'));
       await runInDurableObject(stub, async instance => {

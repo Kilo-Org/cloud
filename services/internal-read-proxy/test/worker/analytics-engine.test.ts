@@ -12,6 +12,7 @@ import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:
 import { describe, expect, it, vi } from 'vitest';
 import { CF_ACCOUNT_ID, readConfig, type Env } from '../../src/env';
 import { BoundedUtf8Writer } from '../../src/analytics-engine/query';
+import { derivedColumns, guardAeSql, type Token } from '../../src/analytics-engine/sql-guard';
 import { handleRequest } from '../../src/index';
 import { sha256Hex } from '../../src/token-ledger';
 import { queryAuditEvents } from './audit-events';
@@ -656,6 +657,182 @@ describe('Analytics Engine data plane', () => {
     expect(result.body).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
   });
 
+  it('emits bounded structured failure logs for each non-timeout failure mode', async () => {
+    const sql = `SELECT blob1 FROM o11y_api_metrics WHERE blob1 = 'private-sql-marker'`;
+    const processingError = new Error('private-message-marker');
+    processingError.name = 'ProcessingFailure';
+    const cases: Array<{
+      reason: string;
+      error?: string;
+      queryKind: 'select' | 'catalog';
+      sql: string;
+      respond: () => Promise<Response>;
+    }> = [
+      {
+        reason: 'fetch_error',
+        error: 'TypeError',
+        queryKind: 'select',
+        sql,
+        respond: async () => {
+          throw new TypeError('private-message-marker upstream failed');
+        },
+      },
+      {
+        reason: 'body_read_failed',
+        queryKind: 'select',
+        sql,
+        respond: async () =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.error(new Error('private-message-marker stream failed'));
+              },
+            })
+          ),
+      },
+      {
+        reason: 'invalid_utf8',
+        error: 'TypeError',
+        queryKind: 'select',
+        sql,
+        respond: async () => new Response(new Uint8Array([0xff, 0xfe])),
+      },
+      {
+        reason: 'invalid_json',
+        error: 'SyntaxError',
+        queryKind: 'select',
+        sql,
+        respond: async () => new Response('private-body-marker{'),
+      },
+      {
+        reason: 'schema_mismatch',
+        queryKind: 'select',
+        sql,
+        respond: async () => Response.json({ meta: 'private-column', data: [] }),
+      },
+      {
+        reason: 'duplicate_columns',
+        queryKind: 'select',
+        sql,
+        respond: async () =>
+          Response.json({
+            meta: [
+              { name: 'private-column', type: 'String' },
+              { name: 'private-column', type: 'String' },
+            ],
+            data: [],
+          }),
+      },
+      {
+        reason: 'invalid_catalog_shape',
+        queryKind: 'catalog',
+        sql: 'SHOW TABLES',
+        respond: async () =>
+          Response.json({
+            meta: [
+              { name: 'private-column-a', type: 'String' },
+              { name: 'private-column-b', type: 'String' },
+            ],
+            data: [],
+          }),
+      },
+      {
+        reason: 'missing_row_column',
+        queryKind: 'select',
+        sql,
+        respond: async () =>
+          Response.json({
+            meta: [{ name: 'private-column', type: 'String' }],
+            data: [{ other: 'private-cell' }],
+          }),
+      },
+      {
+        reason: 'processing_error',
+        error: 'ProcessingFailure',
+        queryKind: 'select',
+        sql,
+        respond: async () => {
+          const response = Object.defineProperty({}, 'ok', {
+            get() {
+              throw processingError;
+            },
+          });
+          return response as unknown as Response;
+        },
+      },
+    ];
+
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      for (const testCase of cases) {
+        errorSpy.mockClear();
+        const fetchImpl = vi.fn<typeof fetch>(testCase.respond);
+        const result = await query({ sql: testCase.sql, timeoutMs: 1_000 }, fetchImpl);
+        expect(result.status).toBe(503);
+        expect(result.body).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
+        const logs = errorSpy.mock.calls.flatMap(([message]) => {
+          if (typeof message !== 'string') return [];
+          try {
+            const record = JSON.parse(message) as { event?: unknown };
+            return record.event === 'irp.analytics_engine.query_failed' ? [record] : [];
+          } catch {
+            return [];
+          }
+        });
+        expect(logs).toHaveLength(1);
+        expect(logs[0]).toEqual({
+          event: 'irp.analytics_engine.query_failed',
+          service: 'analytics-engine',
+          operation: 'sql',
+          queryKind: testCase.queryKind,
+          reason: testCase.reason,
+          ...(testCase.error === undefined ? {} : { error: testCase.error }),
+        });
+        const serialized = JSON.stringify(logs);
+        for (const forbidden of [
+          UPSTREAM_TOKEN,
+          'private-sql-marker',
+          'private-message-marker',
+          'private-body-marker',
+          'private-column',
+          'private-cell',
+        ]) {
+          expect(serialized).not.toContain(forbidden);
+        }
+      }
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('does not emit query failure logs when the upstream deadline times out', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
+      const signal = init?.signal;
+      return await new Promise<Response>((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(new Error('private-message-marker')), {
+          once: true,
+        });
+      });
+    });
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const result = await query({ sql: VALID_SQL, timeoutMs: 1_000 }, fetchImpl);
+      expect(result.status).toBe(408);
+      expect(result.body).toEqual({ status: 'timeout' });
+      const failureLogs = errorSpy.mock.calls.filter(([message]) => {
+        if (typeof message !== 'string') return false;
+        try {
+          return JSON.parse(message).event === 'irp.analytics_engine.query_failed';
+        } catch {
+          return false;
+        }
+      });
+      expect(failureLogs).toHaveLength(0);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
   it('returns 408 when the upstream deadline aborts a pending fetch', async () => {
     const deadlineError = new DOMException('deadline', 'TimeoutError');
     const timeoutMs = 1_000;
@@ -945,5 +1122,76 @@ describe('Analytics Engine data plane', () => {
       expect(res.status, sql).toBe(400);
       expect(fetchImpl, sql).not.toHaveBeenCalled();
     }
+  });
+});
+
+describe('Analytics Engine SQL guard alias analysis', () => {
+  const word = (text: string): Token => ({ kind: 'word', text });
+  const symbol = (text: string): Token => ({ kind: 'punctuation', text });
+
+  it('tracks sensitive taint through repeated and nested AS aliases', () => {
+    const chained = guardAeSql('SELECT password AS a1 AS a2 AS a3 FROM o11y_api_metrics');
+    expect(chained?.kind).toBe('select');
+    expect(chained?.sensitiveNames).toEqual(new Set(['a1', 'a2', 'a3']));
+
+    const nested = guardAeSql(
+      'SELECT (((password AS a1) AS a2) AS a3) AS a4 FROM o11y_api_metrics'
+    );
+    expect(nested?.kind).toBe('select');
+    expect(nested?.sensitiveNames).toEqual(new Set(['a1', 'a2', 'a3', 'a4']));
+  });
+
+  it('preserves taint across multi-element tuples containing aliases', () => {
+    const sensitive = guardAeSql(
+      'SELECT (blob1 AS a1, password AS a2) AS a3 FROM o11y_api_metrics'
+    );
+    expect(sensitive?.kind).toBe('select');
+    expect(sensitive?.sensitiveNames).toEqual(new Set(['a2', 'a3']));
+
+    const clean = guardAeSql('SELECT (blob1 AS a1, blob2 AS a2) AS a3 FROM o11y_api_metrics');
+    expect(clean?.kind).toBe('select');
+    expect(clean?.sensitiveNames).toEqual(new Set());
+  });
+
+  it('preserves unnamed, chained AS, and table-alias handling', () => {
+    expect(guardAeSql('SELECT password AS 1 FROM o11y_api_metrics')).toBeNull();
+    expect(guardAeSql('SELECT blob1 AS 1 FROM o11y_api_metrics')?.kind).toBe('select');
+
+    const asAlias = guardAeSql('SELECT password AS AS x FROM o11y_api_metrics');
+    expect(asAlias?.kind).toBe('select');
+    expect(asAlias?.sensitiveNames).toEqual(new Set(['AS', 'x']));
+
+    const tableAlias = guardAeSql('SELECT blob1 FROM o11y_api_metrics AS password');
+    expect(tableAlias?.kind).toBe('select');
+    expect(tableAlias?.sensitiveNames).toEqual(new Set());
+
+    const implicit = guardAeSql('SELECT password secret FROM o11y_api_metrics');
+    expect(implicit?.kind).toBe('select');
+    expect(implicit?.sensitiveNames).toEqual(new Set(['secret']));
+  });
+
+  it('keeps derived alias token work linear across repeated AS clauses', () => {
+    const count = 1_000;
+    const tokens: Token[] = [word('SELECT'), word('password')];
+    for (let i = 0; i < count; i += 1) tokens.push(word('AS'), word(`a${i}`));
+    const columns = derivedColumns(tokens);
+    const expressionTokens = columns.reduce((total, column) => total + column.expression.length, 0);
+    expect(columns.some(column => column.names.includes(`a${count - 1}`))).toBe(true);
+    expect(expressionTokens).toBeLessThanOrEqual(tokens.length * 2);
+  });
+
+  it('keeps derived alias token work linear across deeply nested parenthesized AS clauses', () => {
+    const count = 500;
+    const tokens: Token[] = [word('SELECT')];
+    for (let i = 0; i < count; i += 1) tokens.push(symbol('('));
+    tokens.push(word('password'), word('AS'), word('a0'));
+    for (let i = 1; i < count; i += 1) {
+      tokens.push(symbol(')'), word('AS'), word(`a${i}`));
+    }
+    tokens.push(symbol(')'));
+    const columns = derivedColumns(tokens);
+    const expressionTokens = columns.reduce((total, column) => total + column.expression.length, 0);
+    expect(columns.some(column => column.names.includes(`a${count - 1}`))).toBe(true);
+    expect(expressionTokens).toBeLessThanOrEqual(tokens.length);
   });
 });

@@ -1551,16 +1551,18 @@ describe('projectSentrySpans redaction memoization', () => {
     for (const input of [
       ['Author', 'ization', ': Bea', 'rer abc', '/def'].join(''),
       ['{"tok', 'en":"abc', '/def"}'].join(''),
-      ['pass', 'word=/super', '/value'].join(''),
-      ['pass', 'word=/apps/super', '/value'].join(''),
       ['{"tok', 'en":"abc/apps/def"}'].join(''),
       ['Author', 'ization', ': Bea', 'rer /packages/abc'].join(''),
     ]) {
       const output = normalize(input);
       expect(output).not.toContain('/def');
-      expect(output).not.toContain('/value');
       expect(output).not.toContain('/packages/abc');
-      expect(output).not.toContain('super');
+    }
+    for (const input of [
+      ['pass', 'word=/super', '/value'].join(''),
+      ['pass', 'word=/apps/super', '/value'].join(''),
+    ]) {
+      expect(normalize(input)).toBe('password=[secret]');
     }
   });
 

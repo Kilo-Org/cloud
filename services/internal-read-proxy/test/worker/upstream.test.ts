@@ -464,6 +464,8 @@ describe('redactSensitive', () => {
     expect(redactSensitive('token: [secret], next')).toBe('token: [secret], next');
     expect(redactSensitive('token: [secret]; next')).toBe('token: [secret]; next');
     expect(redactSensitive('{token:[secret]}')).toBe('{token:[secret]}');
+    expect(redactSensitive('password=[secret]')).toBe('password=[secret]');
+    expect(redactSensitive('password=[secret], next=ok')).toBe('password=[secret], next=ok');
     expect(redactSensitive('tokens: ["a", "b"]')).toBe('tokens:[secret]');
     expect(redactSensitive('tokens: [["a", "b"]]')).toBe('tokens:[secret]');
     expect(redactSensitive('token: [prefix]mid]secret-tail')).toBe('token:[secret]');

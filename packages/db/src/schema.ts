@@ -8985,6 +8985,22 @@ export const cli_sessions_v2 = pgTable(
         sql`${table.parent_session_id} IS NULL AND ${table.cloud_agent_session_id} IS NOT NULL AND ${table.git_url} IS NOT NULL`
       )
       .concurrently(),
+    // Supports verified PR stack-linking lookups by worktree
+    // (`readVerifiedSessionsByWorktrees`), which filter by worktree and tenant
+    // and order by `updated_at DESC`. Leading with `cloud_agent_worktree_id`
+    // serves organization and personal tenants, while the partial predicate
+    // keeps PR-less and unverified sessions out of the B-tree. Built
+    // concurrently — `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_worktree_org_verified_pr_updated')
+      .on(
+        table.cloud_agent_worktree_id,
+        table.organization_id,
+        table.updated_at.desc().nullsFirst()
+      )
+      .where(
+        sql`${table.cloud_agent_worktree_id} IS NOT NULL AND ${table.pr_url} IS NOT NULL AND ${table.pr_number} IS NOT NULL AND ${table.pr_link_verified_at} IS NOT NULL`
+      )
+      .concurrently(),
   ]
 );
 

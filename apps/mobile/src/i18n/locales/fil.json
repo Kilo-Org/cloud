@@ -1687,6 +1687,20 @@
       "disconnectTitle": "Idiskonekta ang Bitbucket?",
       "disconnectMessage": "Ititigil ng Kilo ang pagsusuri ng mga pull request sa Bitbucket para sa organisasyong ito. Maaari kang kumonekta muli anumang oras.",
       "disconnectFailed": "Hindi ma-idiskonekta ang Bitbucket. Subukan muli."
+    },
+    "guidelineSources": {
+      "title": "Mga repositoryong pinagmumulan ng gabay",
+      "hint": "Pinapayagan ng mga pinapayagang source ang mga REVIEW.md extends import mula sa mga GitHub repository na ito. Dapat kabilang ang bawat source sa parehong GitHub account tulad ng sinusuring repository, at dapat may access dito ang pag-install ng GitHub App. Hinaharang ng walang laman na listahan ang lahat ng import.",
+      "fieldLabel": "Repositoryo (may-ari/repo)",
+      "placeholder": "may-ari/repo",
+      "listLabel": "Mga pinapayagang repositoryo",
+      "remove": "Alisin ang {{repository}}",
+      "emptyTitle": "Walang pinapayagang repositoryo",
+      "invalid": "Gumamit ng pangalang may-ari/repo na may hanggang 140 na character gamit ang mga titik, numero, gitling, tuldok, at underscore.",
+      "limit": "Maaari kang magpahintulot ng hanggang {{max}} repositoryo.",
+      "count_one": "{{displayCount}} repositoryo",
+      "count_other": "{{displayCount}} repositoryo",
+      "add": "Magdagdag ng repository"
     }
   },
   "securityAgent": {

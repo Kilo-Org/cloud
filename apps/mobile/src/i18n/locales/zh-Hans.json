@@ -1120,6 +1120,19 @@
       "disconnectTitle": "断开 Bitbucket？",
       "disconnectMessage": "Kilo 将停止为此组织审查 Bitbucket 拉取请求。你可以随时再次连接。",
       "disconnectFailed": "无法断开 Bitbucket。请重试。"
+    },
+    "guidelineSources": {
+      "title": "准则源仓库",
+      "hint": "允许的来源可从这些 GitHub 仓库导入 REVIEW.md 的 extends 引用。每个来源必须与待审查仓库属于同一 GitHub 账户，且 GitHub 应用安装必须可访问该来源。列表为空将阻止所有导入。",
+      "fieldLabel": "仓库（所有者/仓库）",
+      "placeholder": "所有者/仓库",
+      "listLabel": "允许的仓库",
+      "remove": "移除 {{repository}}",
+      "emptyTitle": "没有允许的仓库",
+      "invalid": "请使用最长 140 个字符的所有者/仓库名称，只能包含字母、数字、连字符、点和下划线。",
+      "limit": "最多可允许 {{max}} 个仓库。",
+      "count_other": "{{displayCount}} 个仓库",
+      "add": "添加仓库"
     }
   },
   "securityAgent": {

@@ -1125,6 +1125,20 @@
       "disconnectTitle": "Bitbucket ontkoppelen?",
       "disconnectMessage": "Kilo stopt met het beoordelen van Bitbucket-pull requests voor deze organisatie. Je kunt op elk moment opnieuw koppelen.",
       "disconnectFailed": "Bitbucket kon niet worden ontkoppeld. Probeer het opnieuw."
+    },
+    "guidelineSources": {
+      "title": "Bronrepositories voor richtlijnen",
+      "hint": "Toegestane bronnen staan REVIEW.md extends-imports toe vanuit deze GitHub-repositories. Elke bron moet tot hetzelfde GitHub-account behoren als de beoordeelde repository, en de installatie van de GitHub-app moet toegang hebben tot die bron. Een lege lijst blokkeert alle imports.",
+      "fieldLabel": "Repository (eigenaar/repo)",
+      "placeholder": "eigenaar/repository",
+      "listLabel": "Toegestane repositories",
+      "remove": "Verwijder {{repository}}",
+      "emptyTitle": "Geen toegestane repositories",
+      "invalid": "Gebruik een eigenaar/repo-naam van maximaal 140 tekens met letters, cijfers, koppeltekens, punten en onderstrepingstekens.",
+      "limit": "Je kunt maximaal {{max}} repositories toestaan.",
+      "count_one": "{{displayCount}} bronrepository",
+      "count_other": "{{displayCount}} bronrepositories",
+      "add": "Repository toevoegen"
     }
   },
   "securityAgent": {

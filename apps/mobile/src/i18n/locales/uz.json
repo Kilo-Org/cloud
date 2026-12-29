@@ -1687,6 +1687,20 @@
       "disconnectTitle": "Bitbucket uzilsinmi?",
       "disconnectMessage": "Kilo ushbu tashkilot uchun Bitbucket pull so‘rovlarini ko‘rib chiqishni to‘xtatadi. Istalgan vaqtda qayta ulashingiz mumkin.",
       "disconnectFailed": "Bitbucketni uzib bo‘lmadi. Qayta urinib ko‘ring."
+    },
+    "guidelineSources": {
+      "title": "Yo'riqnoma manba repozitoriylar",
+      "hint": "Ruxsat berilgan manbalar ushbu GitHub repozitoriylaridan REVIEW.md extends importlariga ruxsat beradi. Har bir manba ko'rib chiqilayotgan repozitoriy bilan bir xil GitHub hisobiga tegishli bo'lishi kerak va GitHub ilovasi o'rnatilganida unga kirish huquqi bo'lishi kerak. Bo'sh ro'yxat barcha importlarni bloklaydi.",
+      "fieldLabel": "Repozitoriy (egasi/repozitoriy)",
+      "placeholder": "egasi/repozitoriy",
+      "listLabel": "Ruxsat berilgan repozitoriylar",
+      "remove": "{{repository}} ni olib tashlash",
+      "emptyTitle": "Ruxsat berilgan repozitoriylar yo'q",
+      "invalid": "Harflar, raqamlar, defislar, nuqtalar va pastki chiziqlardan foydalangan holda, 140 belgigacha bo'lgan egasi/repozitoriy nomini kiriting.",
+      "limit": "Siz {{max}} tagacha repozitoriyga ruxsat berishingiz mumkin.",
+      "count_one": "{{displayCount}} repozitoriy",
+      "count_other": "{{displayCount}} repozitoriylar",
+      "add": "Repozitoriya qo'shish"
     }
   },
   "securityAgent": {

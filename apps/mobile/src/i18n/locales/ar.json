@@ -1145,6 +1145,24 @@
       "disconnectTitle": "قطع اتصال Bitbucket؟",
       "disconnectMessage": "سيتوقف Kilo عن مراجعة طلبات السحب في Bitbucket لهذه المؤسسة. يمكنك إعادة الاتصال في أي وقت.",
       "disconnectFailed": "تعذر قطع اتصال Bitbucket. حاول مرة أخرى."
+    },
+    "guidelineSources": {
+      "title": "مستودعات مصادر الإرشادات",
+      "hint": "تسمح المصادر المسموح بها بعمليات استيراد extends في REVIEW.md من مستودعات GitHub هذه. يجب أن ينتمي كل مصدر إلى حساب GitHub نفسه الخاص بالمستودع الخاضع للمراجعة، ويجب أن يمتلك تثبيت تطبيق GitHub صلاحية الوصول إليه. تحظر القائمة الفارغة جميع عمليات الاستيراد.",
+      "fieldLabel": "المستودع (owner/repo)",
+      "placeholder": "المالك/المستودع",
+      "listLabel": "المستودعات المسموح بها",
+      "remove": "إزالة {{repository}}",
+      "emptyTitle": "لا توجد مستودعات مسموح بها",
+      "invalid": "استخدم اسم owner/repo بطول يصل إلى 140 حرفًا باستخدام الأحرف والأرقام والشرطات والنقاط والشرطات السفلية.",
+      "limit": "يمكنك السماح بما يصل إلى {{max}} من المستودعات.",
+      "count_zero": "{{displayCount}} مستودع",
+      "count_one": "{{displayCount}} مستودع",
+      "count_two": "{{displayCount}} مستودعان",
+      "count_few": "{{displayCount}} مستودعات",
+      "count_many": "{{displayCount}} مستودعًا",
+      "count_other": "{{displayCount}} مستودع",
+      "add": "إضافة مستودع"
     }
   },
   "securityAgent": {

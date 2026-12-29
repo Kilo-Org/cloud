@@ -1749,6 +1749,22 @@
       "disconnectTitle": "Desligar o Bitbucket?",
       "disconnectMessage": "O Kilo vai deixar de rever pedidos de fusão do Bitbucket para esta organização. Podes voltar a ligar a qualquer momento.",
       "disconnectFailed": "Não foi possível desligar o Bitbucket. Tenta novamente."
+    },
+    "guidelineSources": {
+      "title": "Repositórios de origem das orientações",
+      "hint": "As fontes permitidas permitem importações extends do REVIEW.md a partir destes repositórios do GitHub. Cada fonte deve pertencer à mesma conta do GitHub que o repositório revisto, e a instalação da aplicação do GitHub deve ter acesso a ela. Uma lista vazia bloqueia todas as importações.",
+      "fieldLabel": "Repositório (proprietário/repositório)",
+      "placeholder": "proprietário/repositório",
+      "listLabel": "Repositórios permitidos",
+      "remove": "Remover {{repository}}",
+      "emptyTitle": "Sem repositórios permitidos",
+      "invalid": "Utiliza um nome de proprietário/repositório com até 140 caracteres, utilizando letras, números, traços, pontos e sublinhados.",
+      "limit": "Podes permitir até {{max}} repositórios.",
+      "count_one": "{{displayCount}} repositório",
+      "count_many": "{{displayCount}} repositórios",
+      "count_other": "{{displayCount}} repositórios",
+      "add": "Adicionar repositório",
+      "count_zero": "{{displayCount}} repositórios"
     }
   },
   "securityAgent": {

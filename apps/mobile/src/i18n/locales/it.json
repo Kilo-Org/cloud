@@ -1096,6 +1096,21 @@
       "disconnectTitle": "Disconnettere Bitbucket?",
       "disconnectMessage": "Kilo smetterà di esaminare le pull request di Bitbucket per questa organizzazione. Puoi riconnettere in qualsiasi momento.",
       "disconnectFailed": "Impossibile disconnettere Bitbucket. Riprova."
+    },
+    "guidelineSources": {
+      "title": "Repository di origine delle linee guida",
+      "hint": "Le origini consentite permettono a REVIEW.md di usare gli import extends da questi repository GitHub. Ogni origine deve appartenere allo stesso account GitHub del repository esaminato e l'installazione dell'app GitHub deve avere accesso a essa. Un elenco vuoto blocca tutti gli import.",
+      "fieldLabel": "Repository (proprietario/repo)",
+      "placeholder": "proprietario/repo",
+      "listLabel": "Repository consentiti",
+      "remove": "Rimuovi {{repository}}",
+      "emptyTitle": "Nessun repository consentito",
+      "invalid": "Usa un nome proprietario/repo di massimo 140 caratteri con lettere, numeri, trattini, punti e trattini bassi.",
+      "limit": "Puoi consentire fino a {{max}} repository.",
+      "count_one": "{{displayCount}} repository consentito",
+      "count_many": "{{displayCount}} repository consentiti",
+      "count_other": "{{displayCount}} repository consentiti",
+      "add": "Aggiungi repository"
     }
   },
   "securityAgent": {

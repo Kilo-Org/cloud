@@ -1687,6 +1687,20 @@
       "disconnectTitle": "Bitbucketን ማለያየት ይፈልጋሉ?",
       "disconnectMessage": "Kilo ለዚህ ድርጅት የBitbucket PRዎችን መገምገም ያቆማል። በማንኛውም ጊዜ እንደገና ማገናኘት ይችላሉ።",
       "disconnectFailed": "Bitbucketን ማለያየት አልተቻለም። እንደገና ይሞክሩ።"
+    },
+    "guidelineSources": {
+      "title": "የመመሪያ ምንጭ ማከማቻዎች",
+      "hint": "የተፈቀዱ ምንጮች እነዚህን ከGitHub ማከማቻዎች የሚመጡ የREVIEW.md extends ማስመጣቶችን ይፈቅዳሉ። እያንዳንዱ ምንጭ ከተገመገመው ማከማቻ ጋር በተመሳሳይ የGitHub መለያ ውስጥ መሆን አለበት፣ እና የGitHub መተግበሪያ መጫኑ እሱን የመድረስ ፈቃድ ሊኖረው ይገባል። ባዶ ዝርዝር ሁሉንም ማስመጣቶችን ይከላከላል።",
+      "fieldLabel": "ማከማቻ (ባለቤት/ማከማቻ)",
+      "placeholder": "ባለቤት/ማከማቻ",
+      "listLabel": "የተፈቀዱ ማከማቻዎች",
+      "remove": "{{repository}}ን አስወግድ",
+      "emptyTitle": "የተፈቀዱ ማከማቻዎች የሉም",
+      "invalid": "ፊደሎችን፣ ቁጥሮችን፣ ሰረዞችን፣ ነጥቦችን እና የስር መስመሮችን በመጠቀም እስከ 140 ቁምፊዎች ያለው የባለቤት/ማከማቻ ስም ይጠቀሙ።",
+      "limit": "እስከ {{max}} ማከማቻዎች ድረስ መፍቀድ ይችላሉ።",
+      "count_one": "{{displayCount}} ማከማቻ",
+      "count_other": "{{displayCount}} ማከማቻዎች",
+      "add": "ማከማቻ ያክሉ"
     }
   },
   "securityAgent": {

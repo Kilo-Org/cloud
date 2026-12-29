@@ -1718,6 +1718,21 @@
       "disconnectTitle": "Deconectezi Bitbucket?",
       "disconnectMessage": "Kilo va înceta să revizuiască PR-urile Bitbucket pentru această organizație. Poți reconecta oricând.",
       "disconnectFailed": "Nu s-a putut deconecta Bitbucket. Încearcă din nou."
+    },
+    "guidelineSources": {
+      "title": "Depozite sursă de directive",
+      "hint": "Sursele permise permit ca importurile extends din REVIEW.md să provină din aceste depozite GitHub. Fiecare sursă trebuie să aparțină aceluiași cont GitHub ca depozitul revizuit, iar instalarea aplicației GitHub trebuie să aibă acces la aceasta. O listă goală blochează toate importurile.",
+      "fieldLabel": "Depozit (proprietar/depozit)",
+      "placeholder": "proprietar/depozit",
+      "listLabel": "Depozite permise",
+      "remove": "Elimină {{repository}}",
+      "emptyTitle": "Niciun depozit permis",
+      "invalid": "Folosește un nume de forma proprietar/depozit, de maximum 140 de caractere, folosind litere, cifre, cratime, puncte și caractere de subliniere.",
+      "limit": "Poți permite maximum {{max}} depozite.",
+      "count_one": "{{displayCount}} depozit",
+      "count_few": "{{displayCount}} depozite",
+      "count_other": "{{displayCount}} depozite",
+      "add": "Adaugă depozitul"
     }
   },
   "securityAgent": {

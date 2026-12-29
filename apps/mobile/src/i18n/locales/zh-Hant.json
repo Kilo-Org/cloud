@@ -1120,6 +1120,19 @@
       "disconnectTitle": "中斷 Bitbucket 連線？",
       "disconnectMessage": "Kilo 將停止為此組織審查 Bitbucket 的 PR。你隨時可以重新連線。",
       "disconnectFailed": "無法中斷 Bitbucket 連線。請再試一次。"
+    },
+    "guidelineSources": {
+      "title": "準則來源存放庫",
+      "hint": "允許的來源可從這些 GitHub 存放庫匯入 REVIEW.md 的 extends 內容。每個來源必須與被審查的存放庫屬於同一個 GitHub 帳戶，且 GitHub App 安裝必須能存取該存放庫。清單為空時，將封鎖所有匯入。",
+      "fieldLabel": "存放庫（擁有者/存放庫）",
+      "placeholder": "擁有者/存放庫",
+      "listLabel": "允許的存放庫",
+      "remove": "移除 {{repository}}",
+      "emptyTitle": "沒有允許的存放庫",
+      "invalid": "請使用由字母、數字、連字號、點和底線組成的擁有者/存放庫名稱，長度上限為 140 個字元。",
+      "limit": "最多可允許 {{max}} 個存放庫。",
+      "count_other": "{{displayCount}} 個存放庫",
+      "add": "新增存放庫"
     }
   },
   "securityAgent": {

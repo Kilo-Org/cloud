@@ -1749,6 +1749,22 @@
       "disconnectTitle": "Odklopim Bitbucket?",
       "disconnectMessage": "Kilo bo prenehal pregledovati pull zahtevke Bitbucketa za to organizacijo. Znova ga lahko povežeš kadar koli.",
       "disconnectFailed": "Bitbucketa ni bilo mogoče odklopiti. Poskusi znova."
+    },
+    "guidelineSources": {
+      "title": "Izvorna skladišča smernic",
+      "hint": "Dovoljeni viri omogočajo uvoze extends iz REVIEW.md iz teh skladišč GitHub. Vsak vir mora pripadati istemu računu GitHub kot pregledovano skladišče in namestitev aplikacije GitHub mora imeti dostop do njega. Prazen seznam blokira vse uvoze.",
+      "fieldLabel": "Skladišče (lastnik/skladišče)",
+      "placeholder": "lastnik/skladišče",
+      "listLabel": "Dovoljena skladišča",
+      "remove": "Odstrani {{repository}}",
+      "emptyTitle": "Ni dovoljenih skladišč",
+      "invalid": "Uporabi ime lastnik/skladišče z največ 140 znaki, ki vsebuje črke, številke, vezaje, pike in podčrtaje.",
+      "limit": "Dovoliš lahko največ {{max}} skladišč.",
+      "count_one": "{{displayCount}} skladišče",
+      "count_two": "{{displayCount}} skladišči",
+      "count_few": "{{displayCount}} skladišča",
+      "count_other": "{{displayCount}} skladišč",
+      "add": "Dodaj skladišče"
     }
   },
   "securityAgent": {

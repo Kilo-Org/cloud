@@ -1718,6 +1718,21 @@
       "disconnectTitle": "Atvienot Bitbucket?",
       "disconnectMessage": "Kilo pārtrauks pārskatīt šīs organizācijas Bitbucket pull pieprasījumus. Tu vari atkal izveidot savienojumu jebkurā laikā.",
       "disconnectFailed": "Neizdevās atvienot Bitbucket. Mēģini vēlreiz."
+    },
+    "guidelineSources": {
+      "title": "Norādījumu avotu repozitoriji",
+      "hint": "Atļautie avoti ļauj REVIEW.md izmantot extends importus no šiem GitHub repozitorijiem. Katram avotam jāpieder pie tā paša GitHub konta kā pārskatāmajam repozitorijam, un GitHub lietotnes instalācijai ir jābūt piekļuvei tam. Tukšs saraksts bloķē visus importus.",
+      "fieldLabel": "Repozitorijs (īpašnieks/repo)",
+      "placeholder": "īpašnieks/repo",
+      "listLabel": "Atļautie repozitoriji",
+      "remove": "Noņemt {{repository}}",
+      "emptyTitle": "Nav atļautu repozitoriju",
+      "invalid": "Izmanto formātu īpašnieks/repo ar līdz 140 rakstzīmēm, kurā drīkst būt burti, cipari, domuzīmes, punkti un pasvītrojumi.",
+      "limit": "Tu vari atļaut līdz {{max}} repozitorijiem.",
+      "count_zero": "{{displayCount}} repozitoriju",
+      "count_one": "{{displayCount}} repozitorijs",
+      "count_other": "{{displayCount}} repozitoriji",
+      "add": "Pievienot repozitoriju"
     }
   },
   "securityAgent": {

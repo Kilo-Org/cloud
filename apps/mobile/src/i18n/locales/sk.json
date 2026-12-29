@@ -1749,6 +1749,22 @@
       "disconnectTitle": "Odpojiť Bitbucket?",
       "disconnectMessage": "Kilo prestane kontrolovať PR v Bitbuckete pre túto organizáciu. Môžete ho znova pripojiť kedykoľvek.",
       "disconnectFailed": "Nepodarilo sa odpojiť Bitbucket. Skúste to znova."
+    },
+    "guidelineSources": {
+      "title": "Repozitáre zdrojov pokynov",
+      "hint": "Povolené zdroje umožňujú importy extends v súbore REVIEW.md z týchto repozitárov na GitHub-e. Každý zdroj musí patriť do rovnakého účtu GitHub ako kontrolovaný repozitár a inštalácia aplikácie GitHub k nemu musí mať prístup. Prázdny zoznam blokuje všetky importy.",
+      "fieldLabel": "Repozitár (vlastník/repozitár)",
+      "placeholder": "vlastník/repozitár",
+      "listLabel": "Povolené repozitáre",
+      "remove": "Odstrániť {{repository}}",
+      "emptyTitle": "Žiadne povolené repozitáre",
+      "invalid": "Použite názov vo formáte vlastník/repozitár dlhý najviac 140 znakov, ktorý pozostáva z písmen, číslic, pomlčiek, bodiek a podčiarkovníkov.",
+      "limit": "Môžete povoliť najviac {{max}} repozitárov.",
+      "count_one": "{{displayCount}} repozitár",
+      "count_few": "{{displayCount}} repozitáre",
+      "count_many": "{{displayCount}} repozitára",
+      "count_other": "{{displayCount}} repozitárov",
+      "add": "Pridať repozitár"
     }
   },
   "securityAgent": {

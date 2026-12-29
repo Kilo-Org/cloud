@@ -1687,6 +1687,20 @@
       "disconnectTitle": "Momotu a Bitbucket?",
       "disconnectMessage": "Ka whakamutu a Kilo i te arotake i ngā tono kume Bitbucket mō tēnei rōpū. Ka taea e koe te hono anō i ngā wā katoa.",
       "disconnectFailed": "Kāore i taea te momotu i a Bitbucket. Whakamātau anō."
+    },
+    "guidelineSources": {
+      "title": "Ngā pūranga puna aratohu",
+      "hint": "Ka taea ngā kawemai toronga o REVIEW.md mai i ēnei pūranga GitHub mā ngā puna kua whakaaetia. Me noho ia puna ki te pūkete GitHub ōrite ki te pūranga e arotakehia ana, me uru atu te tāutanga o te taupānga GitHub ki a ia. Ka aukatia ngā kawemai katoa e te rārangi kau.",
+      "fieldLabel": "Pūranga (rangatira/pūranga)",
+      "placeholder": "rangatira/pūranga",
+      "listLabel": "Ngā pūranga kua whakaaetia",
+      "remove": "Tangohia {{repository}}",
+      "emptyTitle": "Kāore he pūranga kua whakaaetia",
+      "invalid": "Whakamahia he ingoa rangatira/pūranga tae atu ki te 140 pūkira mā ngā reta, ngā nama, ngā kōtuu, ngā ira me ngā kōwhīrihanga.",
+      "limit": "Ka taea e koe te whakaae kia tae atu ki te {{max}} pūranga.",
+      "count_one": "{{displayCount}} pūranga",
+      "count_other": "{{displayCount}} pūranga",
+      "add": "Tāpirihia he pūranga"
     }
   },
   "securityAgent": {

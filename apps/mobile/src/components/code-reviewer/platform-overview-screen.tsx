@@ -219,6 +219,12 @@ export function PlatformOverviewScreen({
                   );
                 }
               : undefined,
+          onOpenGuidelineSources:
+            platform === 'github'
+              ? () => {
+                  pushField('guideline-sources');
+                }
+              : undefined,
           onOpenCouncil:
             capabilities.council && councilEntryAvailable
               ? () => {

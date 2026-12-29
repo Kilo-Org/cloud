@@ -1687,6 +1687,20 @@
       "disconnectTitle": "Të shkëputet Bitbucket?",
       "disconnectMessage": "Kilo do të ndalojë shqyrtimin e kërkesave për tërheqje në Bitbucket për këtë organizatë. Mund të lidhesh përsëri në çdo kohë.",
       "disconnectFailed": "Nuk u shkëput Bitbucket. Provo përsëri."
+    },
+    "guidelineSources": {
+      "title": "Depot burimore të udhëzimeve",
+      "hint": "Burimet e lejuara lejojnë importet e REVIEW.md përmes extends nga këto depo GitHub. Çdo burim duhet t'i përkasë të njëjtit llogari GitHub si depoja e shqyrtuar, dhe instalimi i aplikacionit GitHub duhet të ketë qasje në të. Një listë bosh bllokon të gjitha importet.",
+      "fieldLabel": "Depo (pronar/repo)",
+      "placeholder": "pronar/repo",
+      "listLabel": "Depot e lejuara",
+      "remove": "Hiq {{repository}}",
+      "emptyTitle": "Nuk ka depo të lejuara",
+      "invalid": "Përdor një emër pronar/repo me deri në 140 karaktere duke përdorur shkronja, numra, viza, pika dhe nënvizime.",
+      "limit": "Mund të lejosh deri në {{max}} depo.",
+      "count_one": "{{displayCount}} depo",
+      "count_other": "{{displayCount}} depo",
+      "add": "Shto depo"
     }
   },
   "securityAgent": {

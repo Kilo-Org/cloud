@@ -1687,6 +1687,20 @@
       "disconnectTitle": "Bitbucket ayırılsın?",
       "disconnectMessage": "Kilo bu təşkilat üçün Bitbucket PR-lərini yoxlamağı dayandıracaq. İstənilən vaxt yenidən qoşa bilərsiniz.",
       "disconnectFailed": "Bitbucket-u ayırmaq mümkün olmadı. Yenidən cəhd edin."
+    },
+    "guidelineSources": {
+      "title": "Təlimat mənbə repozitoriyaları",
+      "hint": "İcazə verilən mənbələr bu GitHub repozitoriyalarından REVIEW.md extends importlarına icazə verir. Hər bir mənbə yoxlanılan repozitoriya ilə eyni GitHub hesabına məxsus olmalıdır və GitHub App quraşdırmasının ona giriş icazəsi olmalıdır. Boş siyahı bütün importları bloklayır.",
+      "fieldLabel": "Repozitoriya (sahib/repozitoriya)",
+      "placeholder": "sahib/repozitoriya",
+      "listLabel": "İcazə verilən repozitoriyalar",
+      "remove": "{{repository}} sil",
+      "emptyTitle": "İcazə verilən repozitoriya yoxdur",
+      "invalid": "140 simvola qədər sahib/repozitoriya adı istifadə et: hərflər, rəqəmlər, tirelər, nöqtələr və alt xətlər.",
+      "limit": "Ən çox {{max}} repozitoriyaya icazə verə bilərsən.",
+      "count_one": "{{displayCount}} repozitoriya",
+      "count_other": "{{displayCount}} repozitoriyalar",
+      "add": "Repozitoriya əlavə et"
     }
   },
   "securityAgent": {

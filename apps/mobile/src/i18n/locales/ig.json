@@ -1661,6 +1661,19 @@
       "disconnectTitle": "Wepụ njikọ Bitbucket?",
       "disconnectMessage": "Kilo ga-akwụsị ịnyocha PR Bitbucket maka otu a. Ị nwere ike ijikọ ọzọ n'oge ọ bụla.",
       "disconnectFailed": "Enweghị ike ịwepụ njikọ Bitbucket. Nwaa ọzọ."
+    },
+    "guidelineSources": {
+      "title": "Ebe nchekwa isi mmalite ntuziaka",
+      "hint": "Isi mmalite ndị a kwere ekwe na-enye ohere maka REVIEW.md extends imports site na ebe nchekwa GitHub ndị a. Isi mmalite ọ bụla ga-abụ nke otu akaụntụ GitHub ahụ dị ka ebe nchekwa a na-enyocha, ma ngwa GitHub e wụnyere ga-enwe ikike ịnweta ya. Ndepụta tọgbọrọ chakoo na-egbochi mbubata niile.",
+      "fieldLabel": "Ebe nchekwa (onye nwe/ebe nchekwa)",
+      "placeholder": "onye nwe/ebe nchekwa",
+      "listLabel": "Ebe nchekwa ndị a kwere ekwe",
+      "remove": "Wepụ {{repository}}",
+      "emptyTitle": "Enweghị ebe nchekwa ndị a kwere ekwe",
+      "invalid": "Jiri aha onye nwe/ebe nchekwa nke nwere mkpụrụedemede ruo 140, na-eji leta, nọmba, akara njikọ, ntụpọ, na akara n'okpuru.",
+      "limit": "Ị nwere ike ikwe ruo {{max}} ebe nchekwa.",
+      "count_other": "{{displayCount}} ebe nchekwa",
+      "add": "Tinye ebe nchekwa"
     }
   },
   "securityAgent": {

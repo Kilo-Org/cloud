@@ -6,13 +6,16 @@ on:
 permissions:
   contents: read
 
+env:
+  BLACKSMITH_TEST_SELECTION: '0'
+
 concurrency:
   group: pr-flake-gate-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   flake-gate:
-    runs-on: ${{ (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404-arm') }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -25,34 +28,50 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
+      - name: Resolve diff base
+        id: base
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: printf 'sha=%s\n' "$(node scripts/ci/resolve-base-sha.mjs)" >> "$GITHUB_OUTPUT"
+
       - name: Select changed pure unit tests
         id: select
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: node scripts/ci/stress-changed-tests.mjs --base "$BASE_SHA" --plan --github-output "$GITHUB_OUTPUT"
+          BASE_SHA: ${{ steps.base.outputs.sha }}
+        run: |
+          if [ -z "$BASE_SHA" ]; then
+            echo "No resolved diff base; skipping flake stress gate."
+            echo "count=0" >> "$GITHUB_OUTPUT"
+            echo "install_filters=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          node scripts/ci/stress-changed-tests.mjs --base "$BASE_SHA" --plan --github-output "$GITHUB_OUTPUT"
 
       - name: Setup pnpm
-        if: steps.select.outputs.needs_install == 'true'
+        if: steps.select.outputs.count != '0'
         uses: ./.github/actions/ci-tools
         with:
           baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
-        if: steps.select.outputs.needs_install == 'true'
+        if: steps.select.outputs.count != '0'
         uses: ./.github/actions/pnpm-store
 
       - name: Setup Node
-        if: steps.select.outputs.needs_install == 'true'
+        if: steps.select.outputs.count != '0'
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f
         with:
           node-version-file: '.nvmrc'
 
       - name: Install dependencies
-        if: steps.select.outputs.needs_install == 'true'
-        run: pnpm install --frozen-lockfile
+        if: steps.select.outputs.count != '0'
+        env:
+          INSTALL_FILTERS: ${{ steps.select.outputs.install_filters }}
+        run: pnpm install --frozen-lockfile --ignore-scripts $INSTALL_FILTERS
 
       - name: Stress changed unit tests
         if: steps.select.outputs.count != '0'
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ steps.base.outputs.sha }}
         run: node scripts/ci/stress-changed-tests.mjs --base "$BASE_SHA"

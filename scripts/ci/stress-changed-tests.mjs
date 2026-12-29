@@ -1,20 +1,73 @@
 #!/usr/bin/env node
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, sep } from 'node:path';
+import { writeFileSync } from 'node:fs';
+import { isMainModule } from '../validate.mjs';
 
 export const DEFAULT_RUNS = 10;
 export const DEFAULT_BUDGET_MS = 35_000;
 export const DEFAULT_LIMIT = 5;
 export const SKIP_MESSAGE = 'No changed pure unit test files; skipping flake stress gate.';
 
-const ALLOWED_PATTERNS = [
-  /^scripts\/(?:[^/]+\/)*[^/]+\.test\.mjs$/,
-  /^packages\/(?:[^/]+\/)*[^/]+\.test\.tsx?$/,
-  /^services\/(?:[^/]+\/)*[^/]+\.test\.tsx?$/,
-  /^apps\/mobile\/(?:[^/]+\/)*[^/]+\.test\.tsx?$/,
-  /^apps\/web\/(?:[^/]+\/)*[^/]+\.test\.tsx?$/,
+const SCRIPT_ENTRY = {
+  pattern: /^scripts\/(?:[^/]+\/)*[^/]+\.test\.mjs$/,
+  workspaceDir: '.',
+  packageName: null,
+  config: null,
+};
+
+// Only verified workspaces with a single default Vitest (or node --test) runner are listed.
+const WORKSPACE_ENTRIES = [
+  {
+    pattern: /^apps\/mobile\/(?:[^/]+\/)*[^/]+\.test\.tsx?$/,
+    workspaceDir: 'apps/mobile',
+    packageName: 'kilo-app',
+    config: null,
+  },
+  {
+    pattern: /^services\/sts\/test\/worker\/(?:[^/]+\/)*[^/]+\.test\.ts$/,
+    workspaceDir: 'services/sts',
+    packageName: 'cloudflare-sts',
+    config: null,
+  },
+  {
+    pattern: /^services\/sts\/test\/repo\/(?:[^/]+\/)*[^/]+\.test\.ts$/,
+    workspaceDir: 'services/sts',
+    packageName: 'cloudflare-sts',
+    config: 'vitest.node.config.ts',
+  },
+  {
+    pattern: /^services\/internal-read-proxy\/test\/worker\/(?:[^/]+\/)*[^/]+\.test\.ts$/,
+    workspaceDir: 'services/internal-read-proxy',
+    packageName: 'cloudflare-internal-read-proxy',
+    config: null,
+  },
+  {
+    pattern: /^packages\/app-shared\/src\/(?:[^/]+\/)*[^/]+\.test\.tsx?$/,
+    workspaceDir: 'packages/app-shared',
+    packageName: '@kilocode/app-shared',
+    config: null,
+  },
+  {
+    pattern: /^packages\/worker-utils\/src\/(?:[^/]+\/)*[^/]+\.test\.ts$/,
+    workspaceDir: 'packages/worker-utils',
+    packageName: '@kilocode/worker-utils',
+    config: null,
+  },
+  {
+    pattern: /^packages\/sts-contracts\/src\/(?:[^/]+\/)*[^/]+\.test\.ts$/,
+    workspaceDir: 'packages/sts-contracts',
+    packageName: '@kilocode/sts-contracts',
+    config: null,
+  },
+  {
+    pattern: /^packages\/uts-contracts\/src\/(?:[^/]+\/)*[^/]+\.test\.ts$/,
+    workspaceDir: 'packages/uts-contracts',
+    packageName: '@kilocode/uts-contracts',
+    config: null,
+  },
 ];
+
+const RUNNER_ENTRIES = [SCRIPT_ENTRY, ...WORKSPACE_ENTRIES];
 
 // DB, Postgres, E2E, Playwright, Docker, browser-ACL, migration and live suites
 // need infrastructure or shared cluster roles and never run in this fast gate.
@@ -27,11 +80,15 @@ export function normalizeFilePath(file) {
   return String(file).trim().replaceAll('\\', '/').replace(/^\.\//, '');
 }
 
+function entryForFile(file) {
+  return RUNNER_ENTRIES.find(entry => entry.pattern.test(file));
+}
+
 export function isPureUnitTestFile(file) {
   const path = normalizeFilePath(file);
   if (path === '' || path.startsWith('/') || path.split('/').includes('..')) return false;
   if (DENIED_SEGMENT.test(path)) return false;
-  return ALLOWED_PATTERNS.some(pattern => pattern.test(path));
+  return entryForFile(path) !== undefined;
 }
 
 export function selectStressFiles(changedFiles, { limit = DEFAULT_LIMIT } = {}) {
@@ -48,44 +105,28 @@ export function selectStressFiles(changedFiles, { limit = DEFAULT_LIMIT } = {}) 
   return selected;
 }
 
-export function needsInstall(file) {
-  return !normalizeFilePath(file).startsWith('scripts/');
-}
-
-function nearestPackageDir(file, root) {
-  let dir = dirname(join(root, file));
-  for (;;) {
-    if (existsSync(join(dir, 'package.json'))) return dir;
-    const parent = dirname(dir);
-    if (parent === dir || dir === root) return root;
-    dir = parent;
+export function installFiltersFor(selectedFiles) {
+  if (selectedFiles.length === 0) return '';
+  const dirs = ['.'];
+  for (const raw of selectedFiles) {
+    const entry = entryForFile(normalizeFilePath(raw));
+    if (entry !== undefined && entry.workspaceDir !== '.') dirs.push(`./${entry.workspaceDir}...`);
   }
+  return [...new Set(dirs)].map(dir => `--filter ${dir}`).join(' ');
 }
 
 export function resolveRunner(file, root = process.cwd()) {
   const path = normalizeFilePath(file);
-  if (path.startsWith('scripts/')) {
+  const entry = entryForFile(path);
+  if (entry === undefined) throw new Error(`unsupported test file: ${path}`);
+  if (entry === SCRIPT_ENTRY) {
     return { command: process.execPath, args: ['--test', path], cwd: root, env: {} };
   }
-  const packageDir = nearestPackageDir(path, root);
-  const localFile = relative(packageDir, join(root, path)).split(sep).join('/');
-  if (packageDir === join(root, 'apps/web')) {
-    return {
-      command: 'pnpm',
-      args: ['exec', 'jest', localFile],
-      cwd: packageDir,
-      env: { NODE_ENV: 'test' },
-    };
-  }
-  const args = ['exec', 'vitest', 'run'];
-  if (
-    existsSync(join(packageDir, 'vitest.node.config.ts')) &&
-    /^test\/(?:repo|runtime)\//.test(localFile)
-  ) {
-    args.push('--config', 'vitest.node.config.ts');
-  }
+  const localFile = path.slice(`${entry.workspaceDir}/`.length);
+  const args = ['--filter', entry.packageName, 'exec', 'vitest', 'run'];
+  if (entry.config !== null) args.push('--config', entry.config);
   args.push(localFile);
-  return { command: 'pnpm', args, cwd: packageDir, env: {} };
+  return { command: 'pnpm', args, cwd: root, env: {} };
 }
 
 export function gitChangedFiles(base, cwd = process.cwd()) {
@@ -128,20 +169,32 @@ export function runStress({
   for (const file of selected) {
     const started = now();
     let completed = 0;
+    let budgetReached = false;
     for (let run = 1; run <= runs; run++) {
       const elapsed = now() - started;
-      if (completed > 0 && elapsed >= budgetMs) break;
+      if (completed > 0) {
+        const avgRunMs = elapsed / completed;
+        if (elapsed + avgRunMs > budgetMs) {
+          budgetReached = true;
+          break;
+        }
+      }
+      const remaining = Math.max(1, budgetMs - elapsed);
       const runner = resolve(file);
-      const timeout = Math.max(1, budgetMs - elapsed);
       const result = spawn(runner.command, runner.args, {
         cwd: runner.cwd,
-        env: { ...process.env, ...runner.env },
+        env: { ...process.env, ...runner.env, BLACKSMITH_TEST_SELECTION: '0' },
         encoding: 'utf8',
-        timeout,
+        timeout: remaining,
         maxBuffer: 16 * 1024 * 1024,
       });
       const failed = Boolean(result.error) || result.status !== 0 || Boolean(result.signal);
       if (failed) {
+        const timedOut = result.error?.code === 'ETIMEDOUT';
+        if (timedOut && completed > 0 && remaining < (elapsed / completed) * 2) {
+          budgetReached = true;
+          break;
+        }
         stdout.write(
           formatFailure({
             file,
@@ -170,15 +223,15 @@ export function runStress({
       }
       completed++;
     }
-    const elapsed = now() - started;
     if (completed === 0) {
       stdout.write(`FAIL ${file} could not complete a run within ${budgetMs} ms\n`);
       results.push({ file, ok: false, completed: 0, runs, budgetReached: true });
       return { exitCode: 1, results };
     }
-    const suffix = completed < runs ? ` (${(elapsed / 1000).toFixed(1)}s per-file budget)` : '';
+    const stopped = budgetReached || completed < runs;
+    const suffix = stopped ? ' (budget reached)' : '';
     stdout.write(`PASS ${completed}/${runs}${suffix} ${file}\n`);
-    results.push({ file, ok: true, completed, runs, budgetReached: completed < runs });
+    results.push({ file, ok: true, completed, runs, budgetReached: stopped });
   }
   return { exitCode: 0, results };
 }
@@ -266,7 +319,7 @@ export function main(argv = process.argv.slice(2), deps = {}) {
   }
   const selected = selectStressFiles(changedFiles, { limit: options.limit });
   if (options.githubOutput !== null) {
-    const lines = [`count=${selected.length}`, `needs_install=${selected.some(needsInstall)}`];
+    const lines = [`count=${selected.length}`, `install_filters=${installFiltersFor(selected)}`];
     writeFileSync(options.githubOutput, `${lines.join('\n')}\n`, { flag: 'a' });
   }
   if (options.plan) {
@@ -288,6 +341,6 @@ export function main(argv = process.argv.slice(2), deps = {}) {
   return result.exitCode;
 }
 
-if (import.meta.main) {
+if (isMainModule(import.meta.url, process.argv[1])) {
   process.exitCode = main();
 }

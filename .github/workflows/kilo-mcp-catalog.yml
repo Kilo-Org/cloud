@@ -451,10 +451,12 @@ jobs:
         if: steps.catalog_changes.outputs.catalog == 'true'
         run: pnpm install --frozen-lockfile --filter 'web...' --filter cloud-agent-next --filter kilocode-monorepo
 
-      # The wiring, publisher and runtime tests are tooling tests: they run
-      # only when catalog tooling changed, never on a plain router/schema PR.
+      # The wiring test carries the closure guard for the narrowed detection
+      # pattern, so it must run on every catalog-relevant PR (a router PR that
+      # adds a new import can otherwise escape the guard). Publisher and
+      # runtime tooling tests stay gated on tooling changes.
       - name: Check catalog workflow wiring
-        if: steps.catalog_changes.outputs.tooling == 'true'
+        if: steps.catalog_changes.outputs.catalog == 'true'
         run: node --test scripts/kilo-mcp-catalog.test.mjs
 
       - name: Check trusted catalog publisher boundaries

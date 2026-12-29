@@ -742,16 +742,20 @@ function validate(workflow) {
       `${prJobName}: ${step.name ?? step.uses}: every post-detection step must be gated on catalog or tooling changes`
     );
   }
-  for (const [name, command] of [
-    ['Check catalog workflow wiring', wiringCommand],
-    ['Check trusted catalog publisher boundaries', publisherTestCommand],
-    ['Check failure before writing a catalog with a missing summary', runtimeTestCommand],
+  for (const [name, command, gate] of [
+    ['Check catalog workflow wiring', wiringCommand, prChangeGate],
+    ['Check trusted catalog publisher boundaries', publisherTestCommand, prToolingGate],
+    [
+      'Check failure before writing a catalog with a missing summary',
+      runtimeTestCommand,
+      prToolingGate,
+    ],
   ]) {
     const step = findStep(pr, candidate => candidate.run === command, `${prJobName} ${name}`);
     assert.equal(
       step.if,
-      prToolingGate,
-      `${prJobName}: ${name} runs only when catalog tooling changed`
+      gate,
+      `${prJobName}: ${name} runs on ${gate === prChangeGate ? 'catalog changes' : 'tooling changes'}`
     );
     assert.ok(
       pr.steps.indexOf(prDetect) < pr.steps.indexOf(step),
@@ -1695,9 +1699,16 @@ for (const [name, defect] of [
     },
   ],
   [
-    'a tooling test is not gated on tooling changes',
+    'the wiring closure guard is not gated on catalog changes',
     workflow => {
       const step = workflow.jobs[prJobName].steps.find(item => item.run === wiringCommand);
+      step.if = prToolingGate;
+    },
+  ],
+  [
+    'a tooling test is not gated on tooling changes',
+    workflow => {
+      const step = workflow.jobs[prJobName].steps.find(item => item.run === runtimeTestCommand);
       step.if = prChangeGate;
     },
   ],

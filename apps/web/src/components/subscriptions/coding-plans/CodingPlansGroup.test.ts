@@ -89,8 +89,19 @@ jest.mock('sonner', () => ({
 }));
 
 jest.mock('@/components/subscriptions/SubscriptionGroup', () => ({
-  SubscriptionGroup: ({ children }: { children?: React.ReactNode }) =>
-    React.createElement('div', null, children),
+  SubscriptionGroup: ({
+    children,
+    isLoading,
+    isError,
+  }: {
+    children?: React.ReactNode;
+    isLoading?: boolean;
+    isError?: boolean;
+  }) => {
+    if (isLoading) return React.createElement('div', { 'data-group-loading': 'true' });
+    if (isError) return React.createElement('div', { 'data-group-error': 'true' });
+    return React.createElement('div', null, children);
+  },
 }));
 
 jest.mock('@/components/subscriptions/SubscriptionCard', () => ({

@@ -81,7 +81,10 @@ import {
 
 const CodingPlanIdSchema = z.enum(CODING_PLAN_IDS);
 const CodingPlanProviderIdSchema = UserByokProviderIdSchema;
-const SubscriptionIdSchema = z.string().uuid();
+const SubscriptionIdSchema = z
+  .string()
+  .uuid()
+  .transform(id => id.toLowerCase());
 const BillingHistoryInputSchema = z.object({
   subscriptionId: SubscriptionIdSchema,
   cursor: z.string().optional(),
@@ -626,11 +629,15 @@ function adminSubscriptionStatusFilter(
   return codingPlanDisplayStatusPredicate(status, 'coding_plan_subscriptions');
 }
 
-/** Reports an unexpected failure and answers without its text, which can name internal services. */
-function unexpectedCodingPlanError(error: unknown, operation: string): TRPCError {
+function reportUnexpectedCodingPlanError(error: unknown, operation: string): void {
   captureException(sanitizeErrorForTelemetry(error), {
     tags: { area: 'coding-plans', operation },
   });
+}
+
+/** Reports an unexpected failure and answers without its text, which can name internal services. */
+function unexpectedCodingPlanError(error: unknown, operation: string): TRPCError {
+  reportUnexpectedCodingPlanError(error, operation);
   return new TRPCError({
     code: 'INTERNAL_SERVER_ERROR',
     message: 'We could not complete this Coding Plan request. Please try again.',
@@ -696,6 +703,7 @@ function codingPlanUsageBatchError(error: unknown) {
   if (error instanceof CodingPlanUsageError) {
     return { ok: false as const, error: 'BAD_GATEWAY' as const };
   }
+  reportUnexpectedCodingPlanError(error, 'getUsageBatch');
   return { ok: false as const, error: 'INTERNAL_SERVER_ERROR' as const };
 }
 

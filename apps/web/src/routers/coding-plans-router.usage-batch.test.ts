@@ -1,3 +1,6 @@
+import { captureException } from '@sentry/nextjs';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { coding_plan_terms, type User } from '@kilocode/db/schema';
 import { CodingPlanUsageError } from '@/lib/coding-plans/usage-contract';
 import {
@@ -89,6 +92,7 @@ let ownershipSelectCount = 0;
 
 const mockSelect = jest.fn((_fields: Record<string, unknown>) => {
   let table: unknown;
+  let wherePredicate: SQL | undefined;
   let executed: Promise<unknown> | undefined;
   const execute = () => {
     if (!executed) {
@@ -96,7 +100,17 @@ const mockSelect = jest.fn((_fields: Record<string, unknown>) => {
         return Promise.resolve([]);
       }
       ownershipSelectCount++;
-      executed = Promise.resolve(ownershipRows);
+      const dialect = new PgDialect();
+      const { sql: queryText, params } = dialect.sqlToQuery(wherePredicate!);
+      const userIdMatch = queryText.match(/"coding_plan_subscriptions"\."user_id"\s*=\s*\$(\d+)/);
+      const idsMatch = queryText.match(/"coding_plan_subscriptions"\."id"\s+in\s*\(([^)]+)\)/i);
+      const userId = userIdMatch ? (params[Number(userIdMatch[1]) - 1] as string) : undefined;
+      const requestedIds: string[] = idsMatch
+        ? idsMatch[1].split(',').map(token => params[Number(token.trim().slice(1)) - 1] as string)
+        : [];
+      executed = Promise.resolve(
+        ownershipRows.filter(row => row.userId === userId && requestedIds.includes(row.id))
+      );
     }
     return executed;
   };
@@ -111,7 +125,8 @@ const mockSelect = jest.fn((_fields: Record<string, unknown>) => {
     innerJoin() {
       return builder;
     },
-    where() {
+    where(predicate: SQL) {
+      wherePredicate = predicate;
       return builder;
     },
     orderBy() {
@@ -135,6 +150,13 @@ const mockSelect = jest.fn((_fields: Record<string, unknown>) => {
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: { select: (fields: Record<string, unknown>) => mockSelect(fields) },
+}));
+
+// Partial: trpc init composes `trpcMiddleware()`, so keep the real module and
+// only replace the capture function.
+jest.mock('@sentry/nextjs', () => ({
+  ...(jest.requireActual('@sentry/nextjs') as Record<string, unknown>),
+  captureException: jest.fn(),
 }));
 
 const mockAssertSignedOrganizationScope = jest.fn();
@@ -180,6 +202,7 @@ jest.mock('@/lib/coding-plans/revocation', () => ({
 }));
 
 const mockedGetUsage = jest.mocked(getCodingPlanUsageResponse);
+const mockedCaptureException = jest.mocked(captureException);
 const testUser = { id: USER_ID } as User;
 
 describe('codingPlans.getUsageBatch', () => {
@@ -191,6 +214,7 @@ describe('codingPlans.getUsageBatch', () => {
     mockSelect.mockClear();
     mockAssertSignedOrganizationScope.mockClear();
     mockedGetUsage.mockReset();
+    mockedCaptureException.mockClear();
     mockedGetUsage.mockImplementation(async (_userId, subscription) =>
       makeUsageResponse(subscription.id)
     );
@@ -232,8 +256,30 @@ describe('codingPlans.getUsageBatch', () => {
 
     expect(ownershipSelectCount).toBe(1);
     expect(mockedGetUsage).toHaveBeenCalledTimes(1);
+    expect(mockedGetUsage).toHaveBeenCalledWith(
+      USER_ID,
+      expect.objectContaining({ id: OWNED_ID_1 })
+    );
     expect(result[OWNED_ID_1]).toEqual({ ok: true, data: makeUsageResponse(OWNED_ID_1) });
     expect(result[FOREIGN_ID]).toEqual({ ok: false, error: 'NOT_FOUND' });
+  });
+
+  test('normalizes uppercase UUIDs so owned subscriptions match and dedupe', async () => {
+    ownershipRows = [makeSubscriptionRow(OWNED_ID_1)];
+
+    const result = await caller.getUsageBatch({
+      subscriptionIds: [OWNED_ID_1.toUpperCase(), OWNED_ID_1],
+    });
+
+    expect(ownershipSelectCount).toBe(1);
+    expect(mockedGetUsage).toHaveBeenCalledTimes(1);
+    expect(mockedGetUsage).toHaveBeenCalledWith(
+      USER_ID,
+      expect.objectContaining({ id: OWNED_ID_1 })
+    );
+    expect(result).toEqual({
+      [OWNED_ID_1]: { ok: true, data: makeUsageResponse(OWNED_ID_1) },
+    });
   });
 
   test('isolates eligibility, provider, and unexpected failures per subscription', async () => {
@@ -260,6 +306,10 @@ describe('codingPlans.getUsageBatch', () => {
       [OWNED_ID_1]: { ok: false, error: 'PRECONDITION_FAILED' },
       [OWNED_ID_2]: { ok: false, error: 'BAD_GATEWAY' },
       [OWNED_ID_3]: { ok: false, error: 'INTERNAL_SERVER_ERROR' },
+    });
+    expect(mockedCaptureException).toHaveBeenCalledTimes(1);
+    expect(mockedCaptureException).toHaveBeenCalledWith(expect.any(Error), {
+      tags: { area: 'coding-plans', operation: 'getUsageBatch' },
     });
   });
 

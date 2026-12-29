@@ -167,6 +167,28 @@ describe('OrgCodeReviewDetailPage prefetch', () => {
     expect(hydratedQueryData(content, STREAM_QUERY_KEY)).toBeUndefined();
   });
 
+  it('streams the organization shell before the review detail prefetch resolves', async () => {
+    const Page = (await import('./page')).default;
+    const page = await Page({ params: Promise.resolve({ id: ORG_ID, reviewId: REVIEW_ID }) });
+    const rendered = renderLayout(page);
+
+    const suspense = collectElements(rendered).find(element => element.type === React.Suspense);
+    expect(suspense).toBeDefined();
+    expect(suspense?.props.fallback).toBeTruthy();
+    expect(
+      collectElements(suspense).some(
+        element =>
+          typeof element.type === 'function' && element.type !== mockOrganizationByPageLayout
+      )
+    ).toBe(true);
+
+    const content = await renderContent(rendered);
+    expect(collectElements(content).some(element => element.type === HydrationBoundary)).toBe(true);
+    expect(
+      collectElements(content).some(element => element.type === mockCodeReviewDetailClient)
+    ).toBe(true);
+  });
+
   it('does not prefetch when organization authorization fails', async () => {
     mockAuthorized = false;
 

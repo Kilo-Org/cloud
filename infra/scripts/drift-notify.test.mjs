@@ -23,13 +23,14 @@ const INV_CLEAN = [
   'inventory r2-retention clean mismatches=0',
 ];
 const INV_MESSAGE = [
-  'D1: clean (undeclared=0)',
-  'KV namespaces: clean (undeclared=0)',
-  'R2 buckets: clean (undeclared=0)',
-  'Queues: clean (undeclared=0)',
-  'Hyperdrive: clean (undeclared=0)',
-  'R2 lifecycle: clean (mismatches=0)',
+  'd1: clean (undeclared=0)',
+  'kv: clean (undeclared=0)',
+  'r2: clean (undeclared=0)',
+  'queues: clean (undeclared=0)',
+  'hyperdrive: clean (undeclared=0)',
+  'r2-retention: clean (mismatches=0)',
 ];
+const INV_TYPES = 'd1,kv,r2,queues,hyperdrive,r2-retention';
 
 function summary(...lines) {
   return [...lines, ...INV_CLEAN].join('\n');
@@ -129,9 +130,9 @@ function run(args, env = {}) {
   });
 }
 
-function webhookArgs(rootList, text, result = 'success', inventoryRequired = true) {
+function webhookArgs(rootList, text, result = 'success', inventoryTypes = INV_TYPES) {
   const args = ['--label', 'cloud', '--roots', rootList, '--summary', text, '--result', result];
-  if (inventoryRequired) args.push('--inventory-required', 'true');
+  if (inventoryTypes) args.push('--inventory', inventoryTypes);
   return [...args, '--webhook-env', 'TEST_WEBHOOK'];
 }
 
@@ -162,12 +163,21 @@ test('clean run is silent and does not fetch the webhook', async () => {
   );
 });
 
-test('without --inventory-required, clean roots stay silent even with no inventory lines', async () => {
+test('an unknown inventory type is an error, never silent', async () => {
+  const result = await run(
+    webhookArgs('infra/gcp', line('infra/gcp', 'clean'), 'success', 'bogus'),
+    { TEST_WEBHOOK: 'https://hooks.slack.com/services/x' }
+  );
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Invalid --inventory/);
+});
+
+test('without --inventory, clean roots stay silent even with no inventory lines', async () => {
   await withServer(
     (request, res) => reply(res, 200),
     async (base, requests) => {
       const result = await run(
-        webhookArgs('infra/gcp', line('infra/gcp', 'clean'), 'success', false),
+        webhookArgs('infra/gcp', line('infra/gcp', 'clean'), 'success', null),
         { TEST_WEBHOOK: `${base}/services/hook` }
       );
       assert.equal(result.status, 0, result.stderr);
@@ -360,8 +370,8 @@ test('inventory drift posts one line per type even when roots are clean', async 
       });
       assert.equal(result.status, 0, result.stderr);
       const message = slackText(requests);
-      assert.match(message, /^D1: drift \(undeclared=2\)$/m);
-      assert.match(message, /^R2 lifecycle: clean \(mismatches=0\)$/m);
+      assert.match(message, /^d1: drift \(undeclared=2\)$/m);
+      assert.match(message, /^r2-retention: clean \(mismatches=0\)$/m);
     }
   );
 });
@@ -385,9 +395,9 @@ test('missing, malformed, duplicate or leaky inventory lines are unchecked and p
       }
       const messages = slackTexts(requests);
       assert.equal(messages.length, 3);
-      assert.match(messages[0], /^D1: unchecked \(error=missing_result\)$/m);
-      assert.match(messages[1], /^D1: unchecked \(error=missing_result\)$/m);
-      assert.match(messages[2], /^D1: unchecked \(error=missing_result\)$/m);
+      assert.match(messages[0], /^d1: unchecked \(error=missing_result\)$/m);
+      assert.match(messages[1], /^d1: unchecked \(error=missing_result\)$/m);
+      assert.match(messages[2], /^d1: unchecked \(error=missing_result\)$/m);
       const leaky = [
         line('infra/gcp', 'clean'),
         'inventory d1 drift undeclared=1 canary-secret-name',

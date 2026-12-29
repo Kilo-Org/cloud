@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /** Posts one Slack message when any infra drift root is not clean or the drift job did not succeed. */
 const COUNTS = /^import=\d+ create=\d+ update=\d+ delete=\d+ replace=\d+ forget=\d+ move=\d+$/;
-const OPTIONS = 'label roots summary result webhook-env inventory-required'.split(' ');
+const OPTIONS = 'label roots summary result webhook-env inventory'.split(' ');
+const INV_TYPES = ['d1', 'kv', 'r2', 'queues', 'hyperdrive', 'r2-retention', 'dns', 'access'];
 
 function parseArgs(argv) {
   const o = {};
@@ -14,8 +15,15 @@ function parseArgs(argv) {
   }
   if (!/^[A-Za-z0-9_.-]{1,64}$/.test(o.label || '')) throw new Error('--label is required');
   if (!/^[A-Z][A-Z0-9_]*$/.test(o['webhook-env'] || '')) throw new Error('Invalid --webhook-env');
-  if (o['inventory-required'] !== undefined && o['inventory-required'] !== 'true')
-    throw new Error('Invalid --inventory-required');
+  if (o.inventory !== undefined) {
+    const types = o.inventory.split(',');
+    if (
+      !types.length ||
+      types.some(t => !INV_TYPES.includes(t)) ||
+      new Set(types).size !== types.length
+    )
+      throw new Error('Invalid --inventory');
+  }
   return o;
 }
 
@@ -71,14 +79,6 @@ function parseSummary(raw, roots) {
   }));
 }
 
-const INV_LABELS = {
-  d1: 'D1',
-  kv: 'KV namespaces',
-  r2: 'R2 buckets',
-  queues: 'Queues',
-  hyperdrive: 'Hyperdrive',
-  'r2-retention': 'R2 lifecycle',
-};
 const INV_ERROR =
   /^(missing_token|missing_account|missing_plan|malformed_plan|malformed_self_serve|malformed_response|denied|network|usage|http_\d{3})$/;
 
@@ -89,19 +89,18 @@ function validInventory(key, state, detail) {
   return state === 'clean' ? Number(m[1]) === 0 : Number(m[1]) > 0;
 }
 
-function parseInventory(raw) {
+function parseInventory(raw, types) {
   const found = new Map();
   const poisoned = new Set();
   for (const line of String(raw || '').split(/\r?\n/)) {
     const m = /^inventory (\S+) (clean|drift|unchecked) (\S+)$/.exec(line.trim());
-    if (!m || !Object.hasOwn(INV_LABELS, m[1])) continue;
+    if (!m || !types.includes(m[1])) continue;
     if (found.has(m[1])) poisoned.add(m[1]);
     else if (validInventory(m[1], m[2], m[3])) found.set(m[1], { state: m[2], detail: m[3] });
   }
   for (const key of poisoned) found.delete(key);
-  return Object.keys(INV_LABELS).map(key => ({
+  return types.map(key => ({
     key,
-    label: INV_LABELS[key],
     ...(found.get(key) || { state: 'unchecked', detail: 'error=missing_result' }),
   }));
 }
@@ -123,7 +122,7 @@ async function main() {
   const result = o.result || 'unknown';
   if (!/^[a-z]+$/.test(result)) throw new Error('Invalid --result');
   const lines = parseSummary(o.summary, roots);
-  const inventory = o['inventory-required'] === 'true' ? parseInventory(o.summary) : [];
+  const inventory = o.inventory ? parseInventory(o.summary, o.inventory.split(',')) : [];
   const clean = lines.every(l => l.state === 'clean') && inventory.every(l => l.state === 'clean');
   if (result === 'success' && clean) return;
   const webhook = webhookUrl(process.env[o['webhook-env']] || '', test);
@@ -132,7 +131,7 @@ async function main() {
     `bot: ${o.label} infra drift`,
     `run: ${runLink()}`,
     ...lines.map(l => `${l.root}: ${l.state} (${l.counts})`),
-    ...inventory.map(l => `${l.label}: ${l.state} (${l.detail})`),
+    ...inventory.map(l => `${l.key}: ${l.state} (${l.detail})`),
     ...(result !== 'success' && clean ? [`job: ${result}`] : []),
   ].join('\n');
   await postSlack(webhook, text);

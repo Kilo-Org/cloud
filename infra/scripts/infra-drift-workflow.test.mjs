@@ -146,7 +146,7 @@ test('notify job has no cloud credentials, no artifact actions, and logs drift p
   assert.match(notifyStep, /--summary "\$DRIFT_SUMMARY"/);
   assert.match(notifyStep, /--result "\$DRIFT_RESULT"/);
   assert.match(notifyStep, /--webhook-env DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL/);
-  assert.match(notifyStep, /--inventory-required true/);
+  assert.match(notifyStep, /--inventory d1,kv,r2,queues,hyperdrive,r2-retention/);
   assert.match(notifyStep, /drift-notify\.mjs/);
 });
 

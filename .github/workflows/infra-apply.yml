@@ -236,7 +236,7 @@ jobs:
             --roots "$INFRA_DRIFT_ROOTS" \
             --summary "$DRIFT_SUMMARY" \
             --result "$DRIFT_RESULT" \
-            --inventory-required true \
+            --inventory d1,kv,r2,queues,hyperdrive,r2-retention \
             --webhook-env DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL
 
   apply:

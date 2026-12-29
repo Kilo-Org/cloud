@@ -1,29 +1,21 @@
-import type { StsFailureCode } from '@kilocode/sts-contracts';
+import {
+  SECRET_UNAVAILABLE_RETRYABLE,
+  type SecretUnavailableReason,
+  type StsFailureCode,
+} from '@kilocode/sts-contracts';
+
+export {
+  isSecretUnavailableReason,
+  SECRET_UNAVAILABLE_REASONS,
+  SECRET_UNAVAILABLE_RETRYABLE,
+} from '@kilocode/sts-contracts';
+export type { SecretUnavailableReason } from '@kilocode/sts-contracts';
 
 /**
  * Raise when a secret cannot be read. `retryable` tells the caller whether serving its
  * last good value (or retrying later) can help; a non-retryable read needs an identity or
  * policy change first.
  */
-export const SECRET_UNAVAILABLE_REASONS = [
-  'missing',
-  'not_granted',
-  'denied',
-  'unavailable',
-] as const;
-
-export type SecretUnavailableReason = (typeof SECRET_UNAVAILABLE_REASONS)[number];
-
-export const SECRET_UNAVAILABLE_RETRYABLE: Readonly<Record<SecretUnavailableReason, boolean>> = {
-  missing: false,
-  not_granted: false,
-  denied: false,
-  unavailable: true,
-};
-
-export function isSecretUnavailableReason(value: unknown): value is SecretUnavailableReason {
-  return typeof value === 'string' && Object.hasOwn(SECRET_UNAVAILABLE_RETRYABLE, value);
-}
 
 function describe(reason: SecretUnavailableReason, secretName: string | undefined): string {
   const named = secretName === undefined ? 'Secret' : `Secret "${secretName}"`;

@@ -25,6 +25,7 @@ import { withTimeoutSignal } from '@kilocode/worker-utils';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { createVerifier, httpJwksSource, type Verifier, type WaitUntil } from '@kilocode/verify';
 import { z } from 'zod';
+import { currentTraceContext, traceHeaders } from './trace';
 
 const ELIGIBILITY_TIMEOUT_MS = 5_000;
 
@@ -306,6 +307,7 @@ export async function fetchWebEligibility(
           {
             method: 'POST',
             headers: {
+              ...traceHeaders(currentTraceContext()),
               authorization: `Bearer ${read.token}`,
               'content-type': 'application/json',
             },

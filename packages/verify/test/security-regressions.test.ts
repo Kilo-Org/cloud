@@ -55,6 +55,12 @@ describe('WaiterGate', () => {
     gate.release(a);
     expect(gate.acquire(c)).toBe(true);
   });
+
+  it('holds no slot without a limit, so a cancelled request leaves nothing behind', () => {
+    const gate = new WaiterGate(Infinity);
+    for (let i = 0; i < 300; i++) expect(gate.acquire(newCallScope())).toBe(true);
+    expect(gate.active).toBe(0);
+  });
 });
 
 describe('PAT shared-cache issuer scoping', () => {

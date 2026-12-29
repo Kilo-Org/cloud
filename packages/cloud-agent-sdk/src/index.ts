@@ -55,6 +55,12 @@ export { formatError as formatSessionError } from './session-manager';
 export { createSessionManager, RETAINED_MESSAGE_WINDOW } from './session-manager';
 export type { SnapshotHistoryFailure } from './session-manager';
 export { sessionConfigFromFetchedSession } from './session-config';
+export {
+  FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS,
+  SPAWNED_NOT_FOUND_MAX_ATTEMPTS,
+  fetchSessionWithNotFoundRetry,
+  readFetchSessionErrorCode,
+} from './session-fetch';
 export { customerBillingFailureSchema, parseCustomerBillingFailure } from './schemas';
 export type { CustomerBillingFailure } from './schemas';
 export { CLI_MODEL_ID, cliModelLabel } from './cli-model';
@@ -328,9 +334,15 @@ export type { CloudSessionMessagesWirePage } from './schemas';
 export {
   buildStreamTicketRequestBody,
   CLOUD_AGENT_STREAM_TICKET_PATH,
+  StreamTicketHttpError,
   parseStreamTicketResponse,
   readStreamTicketRefusalMessage,
+  requestCloudAgentStreamTicket,
   streamTicketRequestSchema,
   StreamTicketResponseSchema,
 } from './stream-ticket';
-export type { StreamTicketParseResult } from './stream-ticket';
+export type {
+  FetchStreamTicketOptions,
+  StreamTicketParseResult,
+  StreamTicketRequestOptions,
+} from './stream-ticket';

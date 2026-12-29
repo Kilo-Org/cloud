@@ -369,7 +369,9 @@
       "linkAnother": "Tautkan penyedia lain",
       "linkAnotherSubtitle": "Membuka halaman akun terhubung di kilo.ai",
       "emptyTitle": "Tidak ada metode masuk",
-      "emptyDescription": "Tautkan penyedia untuk masuk dengannya."
+      "emptyDescription": "Tautkan penyedia untuk masuk dengannya.",
+      "manageConnectedApps": "Kelola aplikasi tertaut",
+      "manageConnectedAppsSubtitle": "Tinjau aplikasi pihak ketiga yang tertaut ke akunmu"
     },
     "providerKeys": {
       "title": "Kunci penyedia",
@@ -450,6 +452,18 @@
         "loadFailed": "Pengaturan ini tidak dapat dimuat.",
         "personalDescriptionEnabled": "Permintaan yang tidak dapat dilayani oleh kunci BYOK, koneksi ChatGPT, atau tautan Claude Anda (terkena pembatasan laju, kuota habis, atau gagal) akan dilanjutkan melalui penyedia milik Kilo sendiri dan dikenakan biaya ke Kredit Kilo Anda.",
         "personalDescriptionDisabled": "Permintaan yang tidak dapat dilayani oleh kunci BYOK, koneksi ChatGPT, atau tautan Claude Anda (terkena pembatasan laju, kuota habis, atau gagal) akan gagal dengan error. Kredit Kilo Anda tidak pernah digunakan untuk permintaan tersebut."
+      },
+      "catalogMode": {
+        "title": "Gunakan ID model katalog Kilo",
+        "enableTitle": "Gunakan ID model katalog Kilo untuk kunci {{provider}}?",
+        "enableMessage": "Kunci akan melayani model katalog Kilo seperti moonshotai/kimi-k2.6, dan ID model yang diawali dengan {{prefix}} tidak lagi berfungsi dengannya. Model tanpa ID katalog tidak lagi tersedia melalui kunci ini.",
+        "enableConfirm": "Gunakan ID model katalog",
+        "disableTitle": "Gunakan ID model penyedia untuk kunci {{provider}}?",
+        "disableMessage": "Kunci akan berhenti melayani model katalog Kilo dan melayani ID model yang diawali dengan {{prefix}} sebagai gantinya.",
+        "disableOrgMessage": "Kunci akan berhenti melayani model katalog Kilo dan melayani ID model yang diawali dengan {{prefix}} sebagai gantinya. Pembatasan model dan penyedia organisasi tidak lagi berlaku untuk permintaan melalui kunci ini.",
+        "disableConfirm": "Gunakan ID model penyedia",
+        "enabled": "Kunci sekarang melayani ID model katalog Kilo",
+        "disabled": "Kunci sekarang melayani ID model penyedia"
       }
     },
     "dataExport": {
@@ -1067,6 +1081,19 @@
       "title": "Selesaikan utas tinjauan yang sudah diperbaiki",
       "githubSubtitle": "Saat tinjauan berikutnya mengonfirmasi bahwa temuan Kilo sebelumnya sudah diperbaiki, selesaikan utas tinjauan tersebut. Ini mencakup tinjauan manual yang dipublikasikan ke pull request. Utas yang memiliki balasan, utas dari penulis lain, dan temuan tanpa bukti yang pasti akan tetap terbuka.",
       "gitlabSubtitle": "Saat tinjauan berikutnya mengonfirmasi bahwa temuan Kilo sebelumnya sudah diperbaiki, selesaikan utas tinjauan tersebut. Hanya tinjauan otomatis yang menyelesaikan utas; tinjauan manual membiarkannya tetap terbuka. Utas yang memiliki balasan, utas dari penulis lain, dan temuan tanpa bukti yang pasti akan tetap terbuka."
+    },
+    "excludedBranches": {
+      "title": "Cabang dasar yang dilewati",
+      "hint": "Code Reviewer tidak akan otomatis meninjau pull request dari cabang ini di repositori mana pun. Nama harus sama persis dan peka huruf besar/kecil.",
+      "fieldLabel": "Nama cabang",
+      "placeholder": "nama-cabang",
+      "listLabel": "Cabang yang dilewati",
+      "add": "Tambah",
+      "remove": "Hapus {{branch}}",
+      "emptyTitle": "Tidak ada cabang yang dilewati",
+      "invalid": "Gunakan nama cabang sepanjang 1-255 karakter tanpa spasi atau karakter kontrol.",
+      "limit": "Kamu dapat melewati hingga {{max}} cabang di semua repositori.",
+      "count_other": "{{displayCount}} cabang"
     }
   },
   "securityAgent": {
@@ -1810,7 +1837,11 @@
       "manualOverrides": "Penggantian manual",
       "openSettingsToReview": "Buka Pengaturan untuk meninjau",
       "profileSelection": "Pemilihan profil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Model gratis tersedia",
+      "eligibilityLimitedDescription": "Saldo Anda {{balance}}. Cloud Agent memerlukan minimal {{minimum}} untuk menggunakan semua model; model gratis dan BYOK tetap tersedia.",
+      "limitedAccessModelBlocked": "Model yang dipilih memerlukan kredit. Pilih model gratis atau BYOK untuk memulai.",
+      "limitedAccessPinnedModelBlocked": "Agen ini menggunakan model berbayar. Pilih model gratis atau BYOK atau agen lain untuk memulai."
     },
     "environment": {
       "loadingEnvironments": "Memuat lingkungan",
@@ -1898,7 +1929,9 @@
     "partRenderer": {
       "updatedFileCount": "{{displayCount}} berkas diperbarui.",
       "updatedFileCount_other": "{{displayCount}} berkas diperbarui.",
-      "updatedFileCount_one": "{{displayCount}} berkas telah diperbarui."
+      "updatedFileCount_one": "{{displayCount}} berkas telah diperbarui.",
+      "subtask": "Subtugas",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Alat {{label}}, {{status}}",
@@ -2042,7 +2075,9 @@
         "header": "Judul",
         "question": "Pertanyaan",
         "options": "Pilihan"
-      }
+      },
+      "fileDiagnostics": "Diagnostik file",
+      "diagnosticError": "Kesalahan"
     },
     "messageErrorBoundary": {
       "failedToRender": "Gagal menampilkan konten."
@@ -4970,7 +5005,10 @@
     },
     "topProjects": "Proyek teratas",
     "topUsers": "Pengguna teratas",
-    "unattributed": "Belum ditetapkan"
+    "unattributed": "Belum ditetapkan",
+    "activeUsers": "Pengguna aktif",
+    "activeBots": "Bot aktif",
+    "activeBotsCount_other": "+ {{displayCount}} bot"
   },
   "integrations": {
     "title": "Integrasi",

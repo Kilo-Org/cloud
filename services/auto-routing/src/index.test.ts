@@ -1499,7 +1499,7 @@ describe('auto routing worker', () => {
       indexes: ['google/gemini-2.5-flash-lite'],
       blobs: [
         'google/gemini-2.5-flash-lite',
-        'anthropic/claude-sonnet-4',
+        'other',
         'classified',
         'implementation',
         'feature_development',
@@ -3675,7 +3675,7 @@ describe('auto routing worker', () => {
       indexes: ['google/gemini-2.5-flash-lite'],
       blobs: [
         'google/gemini-2.5-flash-lite',
-        'anthropic/claude-sonnet-4',
+        'other',
         'classifier_error:invalid_response',
         '',
         '',

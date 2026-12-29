@@ -18,9 +18,12 @@ type Key = {
   provider_name: string;
   is_enabled: boolean;
   management_source: string;
+  serve_catalog_models?: boolean;
+  supports_catalog_mode?: boolean;
+  can_change_catalog_mode?: boolean;
 };
 
-type KeyMutationInput = { id: string; is_enabled?: boolean };
+type KeyMutationInput = { id: string; is_enabled?: boolean; serve_catalog_models?: boolean };
 type KeyMutationResult = Partial<Key> & {
   outcome?: string;
   provider?: string;
@@ -84,9 +87,12 @@ const state = vi.hoisted(() => {
     fetchStatus: 'idle' as 'fetching' | 'paused' | 'idle',
     role: 'owner' as string | undefined,
     confirm: vi.fn(),
+    alert: vi.fn(),
+    toastError: vi.fn(),
     mutations: [] as MutationOptions[],
     dispatch: {
       setEnabled: vi.fn(),
+      setCatalogMode: vi.fn(),
       test: vi.fn(),
       delete: vi.fn(),
     },
@@ -98,7 +104,11 @@ const state = vi.hoisted(() => {
   };
 });
 
-vi.mock('react-native', () => ({ View: 'View', useColorScheme: () => 'light' }));
+vi.mock('react-native', () => ({
+  View: 'View',
+  useColorScheme: () => 'light',
+  Alert: { alert: (...args: unknown[]) => state.alert(...args) },
+}));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: state.push }) }));
 vi.mock('@tanstack/react-query', async importOriginal => {
   // The provider and client stay real so renderWithProviders works; only the
@@ -131,7 +141,9 @@ vi.mock('@/lib/hooks/use-organization-queries', () => ({
     isResolving: false,
   }),
 }));
-vi.mock('sonner-native', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
+vi.mock('sonner-native', () => ({
+  toast: { error: (...args: unknown[]) => state.toastError(...args), success: vi.fn() },
+}));
 vi.mock('@/lib/a11y/announcing-toast', () => ({
   announcingToast: { success: vi.fn(), error: vi.fn() },
 }));
@@ -146,6 +158,13 @@ vi.mock('@/lib/trpc', () => ({
         mutationOptions: (options: MutationOptions) => ({
           kind: 'setEnabled',
           mutationFn: state.dispatch.setEnabled,
+          ...options,
+        }),
+      },
+      setCatalogMode: {
+        mutationOptions: (options: MutationOptions) => ({
+          kind: 'setCatalogMode',
+          mutationFn: state.dispatch.setCatalogMode,
           ...options,
         }),
       },
@@ -252,12 +271,55 @@ function button(root: ReactTestRenderer['root'], label: string) {
 
 function lastConfirm() {
   const call = state.confirm.mock.calls.at(-1)?.[0] as
-    | { title: string; onConfirm: () => void }
+    | { title: string; message?: string; confirmLabel?: string; onConfirm: () => void }
     | undefined;
   if (!call) {
     throw new Error('confirm was never asked');
   }
   return call;
+}
+
+type AlertButton = { text: string; style?: string; onPress?: () => void };
+
+function lastAlert() {
+  const call = state.alert.mock.calls.at(-1) as [string, string, AlertButton[]] | undefined;
+  if (!call) {
+    throw new Error('Alert.alert was never called');
+  }
+  return { title: call[0], message: call[1], buttons: call[2] };
+}
+
+function confirmAlert() {
+  const action = lastAlert().buttons.find(candidate => typeof candidate.onPress === 'function');
+  if (!action?.onPress) {
+    throw new Error('the alert had no confirm action');
+  }
+  action.onPress();
+}
+
+function catalogSwitch(root: ReactTestRenderer['root'], id: string) {
+  const found = root.findAll(
+    node => Object.is(node.type, SWITCH) && node.props.testID === `provider-key-catalog-mode-${id}`
+  );
+  const [only] = found;
+  if (!only || found.length !== 1) {
+    throw new Error(`expected one catalog mode switch for ${id}, found ${found.length}`);
+  }
+  return only;
+}
+
+function catalogKey(overrides: Partial<Key> = {}): Key {
+  return {
+    id: 'key-1',
+    provider_id: 'anthropic',
+    provider_name: 'Anthropic',
+    is_enabled: true,
+    management_source: 'user',
+    serve_catalog_models: false,
+    supports_catalog_mode: true,
+    can_change_catalog_mode: true,
+    ...overrides,
+  };
 }
 
 /** A mutation the screen registered, whichever order it landed in. */
@@ -376,7 +438,10 @@ beforeEach(() => {
     status: state.error ? 'error' : 'success',
     fetchStatus: state.fetchStatus,
   }));
+  state.alert.mockClear();
+  state.toastError.mockClear();
   state.dispatch.setEnabled.mockReset();
+  state.dispatch.setCatalogMode.mockReset();
   state.dispatch.test.mockReset();
   state.dispatch.delete.mockReset();
   vi.mocked(announcingToast.success).mockClear();
@@ -1485,5 +1550,294 @@ describe('ProviderKeysScreen', () => {
     });
 
     expect(state.queryData.find(row => row.id === 'key-1')).toEqual(refreshed);
+  });
+
+  it('hides the catalog mode switch when the provider has no catalog mappings', async () => {
+    state.keys = [catalogKey({ supports_catalog_mode: false, serve_catalog_models: false })];
+    const root = await mount();
+
+    expect(
+      root.findAll(
+        node =>
+          Object.is(node.type, SWITCH) && node.props.testID === 'provider-key-catalog-mode-key-1'
+      )
+    ).toEqual([]);
+  });
+
+  it('shows the catalog mode switch for a key already in catalog mode without provider mappings', async () => {
+    state.keys = [
+      catalogKey({
+        supports_catalog_mode: false,
+        serve_catalog_models: true,
+        can_change_catalog_mode: true,
+      }),
+    ];
+    const root = await mount();
+
+    const toggle = catalogSwitch(root, 'key-1');
+    expect(toggle.props.value).toBe(true);
+    expect(toggle.props.disabled).toBe(false);
+  });
+
+  it('keeps organization key controls editable while the catalog switch is read-only for a billing manager', async () => {
+    state.role = 'billing_manager';
+    state.keys = [catalogKey({ can_change_catalog_mode: false })];
+    const root = await mount('org_1');
+
+    expect(switchFor(root, 'Anthropic').props.disabled).toBe(false);
+    expect(button(root, 'Test key').props.disabled).toBe(false);
+    expect(button(root, 'Edit key').props.disabled).toBe(false);
+    expect(button(root, 'Remove').props.disabled).toBe(false);
+
+    const toggle = catalogSwitch(root, 'key-1');
+    expect(toggle.props.disabled).toBe(true);
+    expect(toggle.props.accessibilityHint).toBe(
+      'Only organization owners and admins can change this setting.'
+    );
+
+    const titles = root.findAll(
+      node => Object.is(node.type, 'Text') && node.props.children === 'Use Kilo catalog model IDs'
+    );
+    expect(titles).toHaveLength(1);
+    expect(String(titles[0]?.props.className)).toContain('text-ink2');
+    const texts = root
+      .findAll(node => Object.is(node.type, 'Text'))
+      .map(node => node.props.children);
+    expect(texts).toContain('Only organization owners and admins can change this setting.');
+  });
+
+  it('keeps a managed key catalog switch disabled without the organization read-only note', async () => {
+    state.keys = [
+      catalogKey({
+        id: 'key-2',
+        management_source: 'coding_plan',
+        can_change_catalog_mode: false,
+      }),
+    ];
+    const root = await mount('org_1');
+
+    expect(catalogSwitch(root, 'key-2').props.disabled).toBe(true);
+    const texts = root
+      .findAll(node => Object.is(node.type, 'Text'))
+      .map(node => node.props.children);
+    expect(texts).toContain('Managed by your coding plan');
+    expect(texts).not.toContain('Only organization owners and admins can change this setting.');
+  });
+
+  it('confirms turning catalog mode on for a personal key with an alert before sending', async () => {
+    state.keys = [catalogKey()];
+    const root = await mount();
+
+    act(() => {
+      (catalogSwitch(root, 'key-1').props.onValueChange as (value: boolean) => void)(true);
+    });
+
+    expect(state.confirm).not.toHaveBeenCalled();
+    expect(state.mutate).not.toHaveBeenCalled();
+    const alert = lastAlert();
+    expect(alert.title).toBe('Use Kilo catalog model IDs for the Anthropic key?');
+    expect(alert.message).toContain('anthropic/');
+    expect(alert.buttons.some(candidate => candidate.style === 'destructive')).toBe(false);
+
+    act(() => {
+      confirmAlert();
+    });
+    expect(state.mutate).toHaveBeenCalledWith({ id: 'key-1', serve_catalog_models: true });
+  });
+
+  it('confirms turning catalog mode off for a personal key with an alert', async () => {
+    state.keys = [catalogKey({ serve_catalog_models: true })];
+    const root = await mount();
+
+    act(() => {
+      (catalogSwitch(root, 'key-1').props.onValueChange as (value: boolean) => void)(false);
+    });
+
+    expect(state.confirm).not.toHaveBeenCalled();
+    expect(lastAlert().title).toBe('Use provider model IDs for the Anthropic key?');
+    expect(lastAlert().message).toContain('anthropic/');
+    act(() => {
+      confirmAlert();
+    });
+    expect(state.mutate).toHaveBeenCalledWith({ id: 'key-1', serve_catalog_models: false });
+  });
+
+  it('sends the organization scope and chosen value when turning catalog mode on for an organization key', async () => {
+    state.keys = [catalogKey()];
+    const root = await mount('org_1');
+
+    act(() => {
+      (catalogSwitch(root, 'key-1').props.onValueChange as (value: boolean) => void)(true);
+    });
+    expect(state.confirm).not.toHaveBeenCalled();
+    act(() => {
+      confirmAlert();
+    });
+    expect(state.mutate).toHaveBeenCalledWith({
+      organizationId: 'org_1',
+      id: 'key-1',
+      serve_catalog_models: true,
+    });
+  });
+
+  it('confirms turning catalog mode off for an organization key with a destructive dialog', async () => {
+    state.keys = [catalogKey({ serve_catalog_models: true })];
+    const root = await mount('org_1');
+
+    act(() => {
+      (catalogSwitch(root, 'key-1').props.onValueChange as (value: boolean) => void)(false);
+    });
+
+    expect(state.alert).not.toHaveBeenCalled();
+    expect(state.mutate).not.toHaveBeenCalled();
+    const request = lastConfirm();
+    expect(request.title).toBe('Use provider model IDs for the Anthropic key?');
+    expect(request.message).toContain(
+      'Organization model and provider restrictions no longer apply'
+    );
+    expect(request.confirmLabel).toBe('Use provider model IDs');
+    act(() => {
+      request.onConfirm();
+    });
+    expect(state.mutate).toHaveBeenCalledWith({
+      organizationId: 'org_1',
+      id: 'key-1',
+      serve_catalog_models: false,
+    });
+  });
+
+  it('does not flip the cached row before the catalog mode response and then applies it', async () => {
+    state.keys = [catalogKey()];
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const setCatalogMode = mutationFor('setCatalogMode');
+    const input = { id: 'key-1', serve_catalog_models: true };
+
+    const context = await setCatalogMode.onMutate?.(input);
+    expect(context).toBeDefined();
+    expect(state.queryData.find(row => row.id === 'key-1')?.serve_catalog_models).toBe(false);
+    expect(state.client.setQueryData).not.toHaveBeenCalled();
+
+    const authoritative: Key = { ...catalogKey(), serve_catalog_models: true };
+    await act(async () => {
+      await setCatalogMode.onSuccess?.(authoritative, input, context);
+    });
+
+    expect(state.queryData.find(row => row.id === 'key-1')?.serve_catalog_models).toBe(true);
+    expect(state.client.invalidateQueries).not.toHaveBeenCalled();
+    expect(announcingToast.success).toHaveBeenCalledWith('Key now serves Kilo catalog model IDs');
+  });
+
+  it('announces provider model IDs after turning catalog mode off', async () => {
+    state.keys = [catalogKey({ serve_catalog_models: true })];
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const setCatalogMode = mutationFor('setCatalogMode');
+    const input = { id: 'key-1', serve_catalog_models: false };
+
+    const context = await setCatalogMode.onMutate?.(input);
+    const authoritative: Key = { ...catalogKey(), serve_catalog_models: false };
+    await act(async () => {
+      await setCatalogMode.onSuccess?.(authoritative, input, context);
+    });
+
+    expect(state.queryData.find(row => row.id === 'key-1')?.serve_catalog_models).toBe(false);
+    expect(announcingToast.success).toHaveBeenCalledWith('Key now serves provider model IDs');
+  });
+
+  it('reconciles instead of patching the cache when the list is stale after catalog mode changes', async () => {
+    state.keys = [catalogKey()];
+    state.queryData = state.keys.map(row => ({ ...row }));
+    state.error = true;
+    await mount();
+    const setCatalogMode = mutationFor('setCatalogMode');
+    const input = { id: 'key-1', serve_catalog_models: true };
+
+    const context = await setCatalogMode.onMutate?.(input);
+    expect(context?.stale).toBe(true);
+    expect(state.client.setQueryData).not.toHaveBeenCalled();
+
+    const authoritative: Key = { ...catalogKey(), serve_catalog_models: true };
+    await act(async () => {
+      await setCatalogMode.onSuccess?.(authoritative, input, context);
+    });
+
+    expect(state.client.invalidateQueries).toHaveBeenCalledWith({ queryKey: [] });
+    expect(state.client.setQueryData).not.toHaveBeenCalled();
+    expect(state.queryData.find(row => row.id === 'key-1')?.serve_catalog_models).toBe(false);
+  });
+
+  it('reports a failed catalog mode change and keeps the cached row', async () => {
+    state.keys = [catalogKey()];
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const setCatalogMode = mutationFor('setCatalogMode');
+    const input = { id: 'key-1', serve_catalog_models: true };
+
+    const context = await setCatalogMode.onMutate?.(input);
+    await act(async () => {
+      await setCatalogMode.onError?.(new Error('catalog mode failed'), input, context);
+    });
+
+    expect(state.toastError).toHaveBeenCalledWith('catalog mode failed');
+    expect(state.queryData.find(row => row.id === 'key-1')?.serve_catalog_models).toBe(false);
+  });
+
+  it('ignores a catalog mode response from an account that has since changed', async () => {
+    state.keys = [catalogKey()];
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const setCatalogMode = mutationFor('setCatalogMode');
+    const input = { id: 'key-1', serve_catalog_models: true };
+
+    const context = await setCatalogMode.onMutate?.(input);
+    bumpAuthEpoch();
+    const authoritative: Key = { ...catalogKey(), serve_catalog_models: true };
+    await act(async () => {
+      await setCatalogMode.onSuccess?.(authoritative, input, context);
+    });
+
+    expect(state.queryData.find(row => row.id === 'key-1')?.serve_catalog_models).toBe(false);
+    expect(state.client.invalidateQueries).not.toHaveBeenCalled();
+    expect(announcingToast.success).not.toHaveBeenCalled();
+  });
+
+  it('dispatches a catalog mode change for the current account', async () => {
+    state.keys = [catalogKey()];
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const setCatalogMode = mutationFor('setCatalogMode');
+    const input = { id: 'key-1', serve_catalog_models: true };
+    await setCatalogMode.onMutate?.(input);
+    const updated: Key = { ...catalogKey(), serve_catalog_models: true };
+    state.dispatch.setCatalogMode.mockResolvedValueOnce(updated);
+
+    await expect(setCatalogMode.mutationFn?.(input)).resolves.toEqual(updated);
+    expect(state.dispatch.setCatalogMode).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses to dispatch a catalog mode change after its epoch changes during cancellation', async () => {
+    state.keys = [catalogKey()];
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const setCatalogMode = mutationFor('setCatalogMode');
+    let releaseCancel: () => void = () => undefined;
+    state.client.cancelQueries.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          releaseCancel = resolve;
+        })
+    );
+
+    const input = { id: 'key-1', serve_catalog_models: true };
+    const pending = setCatalogMode.onMutate?.(input);
+    bumpAuthEpoch();
+    releaseCancel();
+    const context = await pending;
+
+    expect(context).toBeUndefined();
+    await expect(setCatalogMode.mutationFn?.(input)).rejects.toThrow();
+    expect(state.dispatch.setCatalogMode).not.toHaveBeenCalled();
+    expect(state.client.setQueryData).not.toHaveBeenCalled();
   });
 });

@@ -7,6 +7,7 @@ import {
   StrictActorSchema,
 } from '@kilocode/sts-contracts';
 import {
+  INTERNAL_READ_PROXY_MINT_ACTION,
   INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
   SECRET_CRUD_APPROVAL_ACTIONS,
   SECRET_CRUD_EXECUTE_WRITE_ACTION,
@@ -281,7 +282,7 @@ function withUtsAccessTokenRefinements<T extends z.ZodObject<typeof UtsAccessTok
         return binding !== undefined && binding.action === 'revoke_kid';
       }
       if (claims.scope === INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE) {
-        return binding === undefined || binding.action === 'read_proxy_mint';
+        return binding === undefined || binding.action === INTERNAL_READ_PROXY_MINT_ACTION;
       }
       return binding === undefined;
     }, 'a decision binding belongs exactly to its own decision scope')

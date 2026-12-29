@@ -371,7 +371,9 @@
       "linkAnother": "Poveži drugog provajdera",
       "linkAnotherSubtitle": "Otvara stranicu povezanih naloga na kilo.ai",
       "emptyTitle": "Nema načina prijave",
-      "emptyDescription": "Poveži provajdera da bi se prijavljivao preko njega."
+      "emptyDescription": "Poveži provajdera da bi se prijavljivao preko njega.",
+      "manageConnectedApps": "Upravljaj povezanim aplikacijama",
+      "manageConnectedAppsSubtitle": "Pregledaj aplikacije trećih strana povezane sa tvojim nalogom"
     },
     "providerKeys": {
       "title": "Ključevi provajdera",
@@ -452,6 +454,18 @@
         "loadFailed": "Učitavanje ovog podešavanja nije uspelo.",
         "personalDescriptionEnabled": "Zahtevi koje tvoji BYOK ključevi, ChatGPT veza ili Claude veza ne mogu da opsluže (zbog ograničenja brzine, prekoračene kvote ili greške) nastavljaju na sopstvenim Kilo provajderima i naplaćuju se na tvoje Kilo kredite.",
         "personalDescriptionDisabled": "Zahtevi koje tvoji BYOK ključevi, ChatGPT veza ili Claude veza ne mogu da opsluže (zbog ograničenja brzine, prekoračene kvote ili greške) umesto toga se završavaju greškom. Tvoji Kilo krediti se nikada ne koriste za njih."
+      },
+      "catalogMode": {
+        "title": "Koristi ID-ove modela iz Kilo kataloga",
+        "enableTitle": "Koristiti ID-ove modela iz Kilo kataloga za ključ {{provider}}?",
+        "enableMessage": "Ključ će servirati modele iz Kilo kataloga kao što je moonshotai/kimi-k2.6, a ID-ovi modela koji počinju sa {{prefix}} prestaju da rade sa njim. Modeli bez ID-a iz kataloga više nisu dostupni preko ovog ključa.",
+        "enableConfirm": "Koristi ID-ove modela iz kataloga",
+        "disableTitle": "Koristiti ID-ove modela provajdera za ključ {{provider}}?",
+        "disableMessage": "Ključ će prestati da servira modele iz Kilo kataloga i umesto toga servirati ID-ove modela koji počinju sa {{prefix}}.",
+        "disableOrgMessage": "Ključ će prestati da servira modele iz Kilo kataloga i umesto toga servirati ID-ove modela koji počinju sa {{prefix}}. Ograničenja organizacije za modele i provajdere više ne važe za zahteve preko ovog ključa.",
+        "disableConfirm": "Koristi ID-ove modela provajdera",
+        "enabled": "Ključ sada servira ID-ove modela iz Kilo kataloga",
+        "disabled": "Ključ sada servira ID-ove modela provajdera"
       }
     },
     "dataExport": {
@@ -1663,6 +1677,21 @@
       "title": "Reši ispravljene niti pregleda",
       "githubSubtitle": "Kada kasniji pregled potvrdi da je raniji Kilo nalaz ispravljen, reši tu nit pregleda. To uključuje ručni pregled koji objavljuje na PR. Niti sa odgovorima, niti drugih autora, kao i nalazi bez sigurnih dokaza ostaju otvoreni.",
       "gitlabSubtitle": "Kada kasniji pregled potvrdi da je raniji Kilo nalaz ispravljen, reši tu nit pregleda. Samo automatski pregledi rešavaju niti; ručni pregled ih ostavlja otvorenim. Niti sa odgovorima, niti drugih autora, kao i nalazi bez sigurnih dokaza ostaju otvoreni."
+    },
+    "excludedBranches": {
+      "title": "Preskočene osnovne grane",
+      "hint": "Recenzent koda neće automatski pregledati pull zahteve sa ovih grana ni u jednom repozitorijumu. Nazivi su tačni i razlikuju mala i velika slova.",
+      "fieldLabel": "Naziv grane",
+      "placeholder": "naziv-grane",
+      "listLabel": "Preskočene grane",
+      "add": "Dodaj",
+      "remove": "Ukloni {{branch}}",
+      "emptyTitle": "Nema preskočenih grana",
+      "invalid": "Koristi naziv grane od 1 do 255 znakova bez razmaka i kontrolnih znakova.",
+      "limit": "Možeš preskočiti do {{max}} grana u svim repozitorijumima.",
+      "count_one": "{{displayCount}} grana",
+      "count_few": "{{displayCount}} grane",
+      "count_other": "{{displayCount}} grana"
     }
   },
   "securityAgent": {
@@ -2443,7 +2472,11 @@
       "manualOverrides": "Ručno zamena",
       "openSettingsToReview": "Otvorite Podešavanja za pregled",
       "profileSelection": "Izbor profila",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Besplatni modeli su dostupni",
+      "eligibilityLimitedDescription": "Tvoje stanje je {{balance}}. Cloud Agent zahteva minimum od {{minimum}} da bi koristio sve modele; besplatni i BYOK modeli ostaju dostupni.",
+      "limitedAccessModelBlocked": "Izabrani model zahteva kredite. Izaberi besplatan ili BYOK model da započneš.",
+      "limitedAccessPinnedModelBlocked": "Ovaj agent koristi plaćeni model. Izaberi besplatan ili BYOK model ili drugog agenta da započneš."
     },
     "environment": {
       "loadingEnvironments": "Učitavanje okruženja",
@@ -2532,7 +2565,9 @@
       "updatedFileCount_one": "Ažuriran je {{displayCount}} fajl.",
       "updatedFileCount": "Ažurirano je {{displayCount}} datoteka.",
       "updatedFileCount_other": "Ažurirano je {{displayCount}} datoteka.",
-      "updatedFileCount_few": "Ažurirana su {{displayCount}} fajla."
+      "updatedFileCount_few": "Ažurirana su {{displayCount}} fajla.",
+      "subtask": "Podzadatak",
+      "subtaskPrompt": "Upit: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Alat {{label}}, {{status}}",
@@ -2682,7 +2717,9 @@
         "header": "Naslov",
         "question": "Pitanje",
         "options": "Opcije"
-      }
+      },
+      "fileDiagnostics": "Dijagnostika datoteke",
+      "diagnosticError": "Greška"
     },
     "messageErrorBoundary": {
       "failedToRender": "Prikaz sadržaja nije uspeo."
@@ -5148,7 +5185,12 @@
     },
     "topProjects": "Najčešći projekti",
     "topUsers": "Najčešći korisnici",
-    "unattributed": "Nedodeljeno"
+    "unattributed": "Nedodeljeno",
+    "activeUsers": "Aktivni korisnici",
+    "activeBots": "Aktivni botovi",
+    "activeBotsCount_one": "+ {{displayCount}} aktivan bot",
+    "activeBotsCount_few": "+ {{displayCount}} bota",
+    "activeBotsCount_other": "+ {{displayCount}} botova"
   },
   "integrations": {
     "title": "Integracije",

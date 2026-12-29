@@ -449,6 +449,18 @@ describe('AWS EC2 setup in production', () => {
     });
   });
 
+  it('reports setup unavailable in production without KMS even when a legacy RSA key is configured', async () => {
+    const env = {
+      ...bundleEnv(granted),
+      KMS_GCP: undefined,
+      AGENT_ENV_VARS_PRIVATE_KEY: 'synthetic-legacy-rsa-key',
+    };
+    await expect(awsEc2SetupEnrollment(env, owner)).resolves.toEqual({
+      enrolled: true,
+      available: false,
+    });
+  });
+
   it('reports an enrolled owner with no granted bootstrap principal as unavailable', async () => {
     await expect(awsEc2SetupEnrollment(bundleEnv(withoutBootstrap), owner)).resolves.toEqual({
       enrolled: true,

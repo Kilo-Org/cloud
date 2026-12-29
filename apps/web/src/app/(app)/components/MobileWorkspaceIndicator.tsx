@@ -5,14 +5,27 @@ import { Building2, ChevronDown, User } from 'lucide-react';
 import { usePathname } from 'next/navigation';
 import { useSidebar } from '@/components/ui/sidebar';
 import { useUrlOrganizationId } from '@/hooks/useUrlOrganizationId';
+import { useBrowserPathname } from '@/hooks/useBrowserPathname';
 import { useUser } from '@/hooks/useUser';
 import { useTRPC } from '@/lib/trpc/utils';
 import { isSidebarFooterRoute } from './sidebar-footer-routes';
+import { resolveOrganizationIdFromPath } from '@/lib/organizations/organization-pathname';
 
-export function MobileWorkspaceIndicator() {
+export function MobileWorkspaceIndicator({
+  initialOrganizationId = null,
+}: {
+  initialOrganizationId?: string | null;
+}) {
   const trpc = useTRPC();
-  const currentOrganizationId = useUrlOrganizationId();
+  const urlOrganizationId = useUrlOrganizationId();
   const pathname = usePathname();
+  const browserPathname = useBrowserPathname();
+  const currentOrganizationId = resolveOrganizationIdFromPath({
+    urlOrganizationId,
+    pathname,
+    initialOrganizationId,
+    browserPathname,
+  });
   const { data: user } = useUser();
   const { toggleSidebar } = useSidebar();
   const { data: organizations } = useQuery(

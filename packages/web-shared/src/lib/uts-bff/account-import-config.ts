@@ -33,8 +33,6 @@ export function utsAccountImportDrain(
     env.NODE_ENV === 'production' && env.VERCEL === '1' && isConfirmedVercelProduction(env);
   if (!production && !(env.NODE_ENV === 'development' && webAccountCopyEnabled(env))) return null;
 
-  const sender = env.UTS_ACCOUNT_IMPORT_DRAIN ?? 'off';
-  if (sender !== 'all') return null;
   if (!isUtsAccountImportScrubEnabled(env)) return null;
   return { mode: 'all' };
 }

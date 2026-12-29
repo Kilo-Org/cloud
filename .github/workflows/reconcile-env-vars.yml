@@ -23,6 +23,11 @@ name: Reconcile Non-Secret Env Vars
 on:
   workflow_call:
     inputs:
+      admission:
+        description: 'Unmodified production selector admission for this release attempt'
+        type: string
+        required: false
+        default: ''
       mode:
         description: 'Execution mode: plan or apply'
         required: true
@@ -122,7 +127,10 @@ jobs:
       sha256: ${{ steps.pack.outputs.sha256 }}
     steps:
       - name: Validate reconciliation inputs
+        id: deploy_gate_mode
         env:
+          ADMISSION: ${{ inputs.admission }}
+          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
           MODE: ${{ inputs.mode }}
           ENGINE_REF: ${{ inputs.engine_ref }}
           SOURCE_SHA: ${{ inputs.source_sha }}
@@ -135,6 +143,16 @@ jobs:
           VERCEL_TEAM_ID: ${{ inputs.vercel_team_id }}
         run: |
           set -euo pipefail
+          if [[ -z "$GITHUB_WORKFLOW_REF" || ( -n "$ADMISSION" && "$GITHUB_WORKFLOW_REF" != Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main ) ]]; then
+            echo '::error::Invalid production admission caller' >&2
+            exit 1
+          fi
+          if [[ "$GITHUB_WORKFLOW_REF" == Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main ]]; then
+            case "$CI_DEPLOY_GATE" in
+              ''|off|shadow) [[ -z "$ADMISSION" ]] || exit 1 ;;
+              *) echo 'gate=on' >> "$GITHUB_OUTPUT" ;;
+            esac
+          fi
           if [[ "$MODE" != "plan" && "$MODE" != "apply" ]]; then
             echo "::error::Invalid mode '$MODE' (expected plan or apply)" >&2
             exit 1
@@ -179,6 +197,36 @@ jobs:
               exit 1
               ;;
           esac
+
+      - name: Checkout trusted deploy gate reader
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.sha }}
+          path: .deploy-gate-trusted
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout: .github/actions/require-deploy-gate
+
+      - name: Require deploy gate admission
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        shell: bash
+        env:
+          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
+          ADMISSION: ${{ inputs.admission }}
+          INPUT_SHA: ${{ inputs.source_sha }}
+          BOUND_SHA: ${{ inputs.engine_ref }}
+        run: |
+          set -euo pipefail
+          trusted_root="$GITHUB_WORKSPACE/.deploy-gate-trusted"
+          [[ ! -L "$trusted_root" && ! -L "$trusted_root/.git" &&
+             "$(git -C "$trusted_root" rev-parse --show-toplevel)" == "$trusted_root" &&
+             "$(git -C "$trusted_root" rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          trap 'rm -rf -- "$trusted_root"' EXIT
+          bash "$trusted_root/.github/actions/require-deploy-gate/validate-release.sh"
 
       - name: Checkout engine at pinned SHA
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
@@ -258,11 +306,24 @@ jobs:
       id-token: write
     steps:
       - name: Verify engine_ref provenance on Kilo-Org/cloud main
+        id: deploy_gate_mode
         env:
+          ADMISSION: ${{ inputs.admission }}
+          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
           GH_TOKEN: ${{ github.token }}
           ENGINE_REF: ${{ inputs.engine_ref }}
         run: |
           set -euo pipefail
+          if [[ -z "$GITHUB_WORKFLOW_REF" || ( -n "$ADMISSION" && "$GITHUB_WORKFLOW_REF" != Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main ) ]]; then
+            echo '::error::Invalid production admission caller' >&2
+            exit 1
+          fi
+          if [[ "$GITHUB_WORKFLOW_REF" == Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main ]]; then
+            case "$CI_DEPLOY_GATE" in
+              ''|off|shadow) [[ -z "$ADMISSION" ]] || exit 1 ;;
+              *) echo 'gate=on' >> "$GITHUB_OUTPUT" ;;
+            esac
+          fi
           if [[ ! "$ENGINE_REF" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::engine_ref must be a 40-hex commit SHA" >&2
             exit 1
@@ -272,6 +333,36 @@ jobs:
             echo "::error::Refusing untrusted engine_ref '$ENGINE_REF' (compare status against Kilo-Org/cloud main: '$status')" >&2
             exit 1
           fi
+
+      - name: Checkout trusted deploy gate reader
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.sha }}
+          path: .deploy-gate-trusted
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout: .github/actions/require-deploy-gate
+
+      - name: Require deploy gate admission
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        shell: bash
+        env:
+          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
+          ADMISSION: ${{ inputs.admission }}
+          INPUT_SHA: ${{ inputs.source_sha }}
+          BOUND_SHA: ${{ inputs.engine_ref }}
+        run: |
+          set -euo pipefail
+          trusted_root="$GITHUB_WORKSPACE/.deploy-gate-trusted"
+          [[ ! -L "$trusted_root" && ! -L "$trusted_root/.git" &&
+             "$(git -C "$trusted_root" rev-parse --show-toplevel)" == "$trusted_root" &&
+             "$(git -C "$trusted_root" rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          trap 'rm -rf -- "$trusted_root"' EXIT
+          bash "$trusted_root/.github/actions/require-deploy-gate/validate-release.sh"
 
       - name: Checkout target repo manifest (read-only)
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b

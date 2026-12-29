@@ -354,29 +354,50 @@ const executedStepNames = (job, context) =>
   executedSteps(job, context).map(({ step }) => step.name ?? step.uses);
 const blacksmithCheckout = 'useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8';
 
-test('warm CI tools select only the exact offline binary and fall back to the original installer', t => {
-  const action = load(
-    readFileSync(new URL('../.github/actions/ci-tools/action.yml', import.meta.url), 'utf8')
-  );
-  const [select, ...installers] = action.runs.steps;
-  const bunStep = ciJobs['cloud-agent-next'].steps.find(step => step.name === 'Setup Bun');
-  const pnpmPin = JSON.parse(
-    readFileSync(new URL('../package.json', import.meta.url), 'utf8')
-  ).packageManager.split('@')[1];
-  const bunPin = bunStep.with['bun-version'];
-  assert.match(bunPin, /^\d+\.\d+\.\d+$/);
+const ciToolSteps = path =>
+  load(readFileSync(new URL(`../${path}/action.yml`, import.meta.url), 'utf8')).runs.steps;
+
+test('CI setup defers each vendor download until the selected local installer runs', () => {
   for (const file of ['ci.yml', 'kilo-app-ci.yml', 'extension-ci.yml']) {
     for (const job of Object.values(workflows[file].jobs)) {
       for (const step of job.steps ?? []) {
+        assert.doesNotMatch(step.uses ?? '', /^(pnpm\/action-setup|oven-sh\/setup-bun)@/i, file);
         if (step.uses === './.github/actions/ci-tools') {
           assert.equal(step.with['baked-tools'], '${{ vars.KWF_BAKED_TOOLS }}');
         }
       }
     }
   }
-  for (const [tool, version, vendor] of [
-    ['pnpm', pnpmPin, 'pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320'],
-    ['bun', bunPin, 'oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6'],
+  const root = './.github/actions/ci-tools';
+  const steps = ciToolSteps(root);
+  assert.deepEqual(steps.map(step => step.uses).filter(Boolean), [`${root}/pnpm`, `${root}/bun`]);
+  assert.deepEqual(ciToolSteps(`${root}/pnpm`), [
+    { uses: 'pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320' },
+  ]);
+  assert.equal(steps[2].with['bun-version'], '${{ inputs.bun-version }}');
+  assert.deepEqual(ciToolSteps(`${root}/bun`), [
+    {
+      uses: 'oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6',
+      with: { 'bun-version': '${{ inputs.bun-version }}' },
+    },
+  ]);
+});
+
+test('warm CI tools select only the exact offline binary and fall back to the original installer', t => {
+  if (process.platform !== 'linux') {
+    t.skip('The warm runner uses GNU ln -T');
+    return;
+  }
+  const [select, ...installers] = ciToolSteps('./.github/actions/ci-tools');
+  const bunStep = ciJobs['cloud-agent-next'].steps.find(step => step.name === 'Setup Bun');
+  const pnpmPin = JSON.parse(
+    readFileSync(new URL('../package.json', import.meta.url), 'utf8')
+  ).packageManager.split('@')[1];
+  const bunPin = bunStep.with['bun-version'];
+  assert.match(bunPin, /^\d+\.\d+\.\d+$/);
+  for (const [tool, version] of [
+    ['pnpm', pnpmPin],
+    ['bun', bunPin],
   ]) {
     for (const [scenario, overrides] of [
       ['match', {}],
@@ -483,7 +504,7 @@ test('warm CI tools select only the exact offline binary and fall back to the or
       } else {
         assert.deepEqual(
           selected.map(step => step.uses),
-          [vendor],
+          [`./.github/actions/ci-tools/${tool}`],
           label
         );
         assert.equal(existsSync(env.GITHUB_PATH), false, label);

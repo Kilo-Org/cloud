@@ -32,6 +32,7 @@ import type {
   WebhookTriggerUpdateInput as WebhookTriggerUpdateInputType,
   webhookTriggersRouter as webhookTriggersRouterType,
 } from './webhook-triggers-router';
+import { webhookTriggerErasureOutboxId } from '@kilocode/db/external-side-effect-outbox';
 import {
   CLOUDFLARE_SANDBOX_SMALL_NATIVE_ALLOCATION,
   getSandboxAllocationRequest,
@@ -84,6 +85,7 @@ const mockListWorkerRequestSummaries = jest.fn<typeof listWorkerRequestSummaries
 const mockGetWorkerRequestDetails = jest.fn<typeof getWorkerRequestDetailsType>();
 const mockIsWebhookAgentConfigured = jest.fn(() => true);
 const mockDbInsert = jest.fn();
+const mockDbInsertValues = jest.fn();
 const mockDbUpdate = jest.fn();
 const mockDbUpdateSet = jest.fn();
 const mockDbDelete = jest.fn();
@@ -145,15 +147,19 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => {
       }),
     }),
     insert: mockDbInsert.mockImplementation(() => ({
-      values: () => ({
-        returning: () =>
-          Promise.resolve([
-            {
-              id: '00000000-0000-4000-8000-000000000002',
-              created_at: '2026-01-01T00:00:00.000Z',
-            },
-          ]),
-      }),
+      values: (values: unknown) => {
+        mockDbInsertValues(values);
+        return {
+          returning: () =>
+            Promise.resolve([
+              {
+                id: '00000000-0000-4000-8000-000000000002',
+                created_at: '2026-01-01T00:00:00.000Z',
+              },
+            ]),
+          onConflictDoUpdate: () => Promise.resolve(),
+        };
+      },
     })),
     update: mockDbUpdate.mockImplementation(() => ({
       set: (values: unknown) => {
@@ -846,6 +852,127 @@ describe('webhook trigger variant inputs', () => {
     });
     expect(mockDbInsert).not.toHaveBeenCalled();
     expect(mockCreateWorkerTrigger).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['different triggerId', { triggerId: 'other-trigger' }],
+    ['different organizationId', { organizationId: '00000000-0000-4000-8000-000000000009' }],
+    ['deleteTrigger false', { deleteTrigger: false }],
+  ])(
+    'allows organization trigger creation when the pending cleanup entry differs: %s',
+    async (_label, override) => {
+      const organizationId = '00000000-0000-4000-8000-000000000001';
+      mockSelectOutboxMarker.mockResolvedValueOnce([
+        {
+          payload: {
+            userId: user.id,
+            personalTriggerIds: [],
+            organizationTriggers: [
+              {
+                triggerId: createInput.triggerId,
+                organizationId,
+                rowId: '00000000-0000-4000-8000-000000000002',
+                deleteTrigger: true,
+                ...override,
+              },
+            ],
+          },
+        },
+      ]);
+
+      await createCaller({ user }).create({ ...createInput, organizationId });
+
+      expect(mockDbInsert).toHaveBeenCalledTimes(1);
+      expect(mockCreateWorkerTrigger).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('rejects organization trigger creation while the same trigger id is still being removed', async () => {
+    const organizationId = '00000000-0000-4000-8000-000000000001';
+    mockSelectOutboxMarker.mockResolvedValueOnce([
+      {
+        payload: {
+          userId: user.id,
+          personalTriggerIds: [],
+          organizationTriggers: [
+            {
+              triggerId: createInput.triggerId,
+              organizationId,
+              rowId: '00000000-0000-4000-8000-000000000002',
+              deleteTrigger: true,
+            },
+          ],
+        },
+      },
+    ]);
+
+    await expect(
+      createCaller({ user }).create({ ...createInput, organizationId })
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: `Trigger Name "${createInput.triggerId}" is still being removed`,
+    });
+    expect(mockDbInsert).not.toHaveBeenCalled();
+    expect(mockCreateWorkerTrigger).not.toHaveBeenCalled();
+  });
+
+  it('enqueues a personal erasure marker when worker cleanup fails after a credential reset', async () => {
+    mockSelectKilocodeUser
+      .mockResolvedValueOnce([{ web_session_pepper: null, api_token_pepper: 'api-token-pepper' }])
+      .mockResolvedValueOnce([
+        { web_session_pepper: 'rotated-web', api_token_pepper: 'rotated-api' },
+      ]);
+    mockDeleteWorkerTrigger.mockResolvedValueOnce({ success: false });
+
+    await expect(createCaller({ user }).create(createInput)).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+    expect(mockDbDelete).toHaveBeenCalledTimes(1);
+    expect(mockDbInsertValues).toHaveBeenCalledWith({
+      operation: 'purge_webhook_triggers',
+      invitation_id: webhookTriggerErasureOutboxId(user.id),
+      payload: {
+        userId: user.id,
+        personalTriggerIds: [createInput.triggerId],
+        personalTriggerRowIds: {
+          [createInput.triggerId]: '00000000-0000-4000-8000-000000000002',
+        },
+        organizationTriggers: [],
+      },
+    });
+  });
+
+  it('enqueues an organization erasure marker when worker cleanup throws after a credential reset', async () => {
+    const organizationId = '00000000-0000-4000-8000-000000000001';
+    mockSelectKilocodeUser
+      .mockResolvedValueOnce([{ web_session_pepper: null, api_token_pepper: 'api-token-pepper' }])
+      .mockResolvedValueOnce([
+        { web_session_pepper: 'rotated-web', api_token_pepper: 'rotated-api' },
+      ]);
+    mockDeleteWorkerTrigger.mockRejectedValueOnce(new Error('worker unavailable'));
+
+    await expect(
+      createCaller({ user }).create({ ...createInput, organizationId })
+    ).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+    expect(mockDbDelete).toHaveBeenCalledTimes(1);
+    expect(mockDbInsertValues).toHaveBeenCalledWith({
+      operation: 'purge_webhook_triggers',
+      invitation_id: webhookTriggerErasureOutboxId(user.id),
+      payload: {
+        userId: user.id,
+        personalTriggerIds: [],
+        organizationTriggers: [
+          {
+            triggerId: createInput.triggerId,
+            organizationId,
+            rowId: '00000000-0000-4000-8000-000000000002',
+            deleteTrigger: true,
+          },
+        ],
+      },
+    });
   });
 
   it('removes the worker trigger when sign-in credentials reset while creation is in flight', async () => {

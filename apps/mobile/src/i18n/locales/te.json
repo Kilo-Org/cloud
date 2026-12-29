@@ -5193,6 +5193,30 @@
       "teamWorkflowTitle": "బృందం వర్క్‌ఫ్లో",
       "teamWorkflowDescription": "Kiloను మీ బృందం వర్క్‌ఫ్లోలోకి తీసుకురావడానికి Slack, Discord లేదా Linearను కనెక్ట్ చేయండి.",
       "cloudAgentDescription": "సంస్థ డెవలప్‌మెంట్ పని కోసం Cloud Agent సెషన్‌ను ప్రారంభించండి."
+    },
+    "period1y": "1 సంవత్సరం",
+    "periodPicker": "కాలం",
+    "granularityPicker": "సూక్ష్మత",
+    "granularity": {
+      "day": "రోజు"
+    },
+    "costBasisPicker": "ఖర్చు ఆధారం",
+    "costBasisBilled": "బిల్ చేయబడిన ఖర్చు",
+    "costBasisMarket": "మార్కెట్ అంచనా",
+    "metrics": {
+      "errorRate": "లోపం రేటు",
+      "avgLatencyMs": "సగటు ఆలస్యం",
+      "avgGenerationTimeMs": "సగటు జనరేషన్ సమయం",
+      "estimatedMarketCost": "అంచనా మార్కెట్ ఖర్చు",
+      "estimatedMarketCostPerRequest": "అంచనా మార్కెట్ ఖర్చు / అభ్యర్థన",
+      "tokensPerRequest": "టోకెన్లు / అభ్యర్థన",
+      "cacheHitRatio": "కాష్ హిట్ నిష్పత్తి",
+      "outputInputRatio": "అవుట్‌పుట్ / ఇన్‌పుట్ నిష్పత్తి"
+    },
+    "trend": {
+      "splitBy": "{{dimension}} ద్వారా విభజించండి",
+      "showing": "{{total}}లో {{shown}} చూపిస్తోంది",
+      "other": "ఇతర ({{total}})"
     }
   },
   "integrations": {

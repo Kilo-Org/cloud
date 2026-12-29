@@ -5383,6 +5383,30 @@
       "teamWorkflowTitle": "Працэс каманды",
       "teamWorkflowDescription": "Падключыце Slack, Discord або Linear, каб дадаць Kilo у працэс вашай каманды.",
       "cloudAgentDescription": "Запусціце сесію Cloud Agent для працы над распрацоўкай арганізацыі."
+    },
+    "period1y": "1 год",
+    "periodPicker": "Перыяд",
+    "granularityPicker": "Дэталёвасць",
+    "granularity": {
+      "day": "Дзень"
+    },
+    "costBasisPicker": "Аснова кошту",
+    "costBasisBilled": "Кошт па рахунку",
+    "costBasisMarket": "Рынкавая ацэнка",
+    "metrics": {
+      "errorRate": "Узровень памылак",
+      "avgLatencyMs": "Сяр. затрымка",
+      "avgGenerationTimeMs": "Сяр. час генерацыі",
+      "estimatedMarketCost": "Ацэначны рынкавы кошт",
+      "estimatedMarketCostPerRequest": "Ацэначны рынкавы кошт / запыт",
+      "tokensPerRequest": "Токены / запыт",
+      "cacheHitRatio": "Доля трапленняў у кэш",
+      "outputInputRatio": "Суадносіны выхаду / уваходу"
+    },
+    "trend": {
+      "splitBy": "Разбіць па {{dimension}}",
+      "showing": "Паказана {{shown}} з {{total}}",
+      "other": "Іншае ({{total}})"
     }
   },
   "integrations": {

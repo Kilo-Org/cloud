@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "Taldearen lan-fluxua",
       "teamWorkflowDescription": "Konektatu Slack, Discord edo Linear Kilo zure taldearen lan-fluxura ekartzeko.",
       "cloudAgentDescription": "Hasi Cloud Agent saio bat erakundearen garapen-lanetarako."
+    },
+    "period1y": "1 urte",
+    "periodPicker": "Aldia",
+    "granularityPicker": "Granularitatea",
+    "granularity": {
+      "day": "Eguna"
+    },
+    "costBasisPicker": "Kostu-oinarria",
+    "costBasisBilled": "Fakturatutako kostua",
+    "costBasisMarket": "Merkatu-estimazioa",
+    "metrics": {
+      "errorRate": "Errore-tasa",
+      "avgLatencyMs": "Latentzia ertaina",
+      "avgGenerationTimeMs": "Sorkuntza-denbora ertaina",
+      "estimatedMarketCost": "Merkatu-kostu estimatua",
+      "estimatedMarketCostPerRequest": "Merkatu-kostu estimatua / eskaera",
+      "tokensPerRequest": "Tokenak / eskaera",
+      "cacheHitRatio": "Cacheko asmatze-tasa",
+      "outputInputRatio": "Irteera / sarrera-ratioa"
+    },
+    "trend": {
+      "splitBy": "Zatitu {{dimension}} arabera",
+      "showing": "{{shown}} / {{total}} erakusten",
+      "other": "Beste batzuk ({{total}})"
     }
   },
   "integrations": {

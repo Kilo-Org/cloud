@@ -5575,6 +5575,30 @@
       "teamWorkflowTitle": "Llif gwaith tîm",
       "teamWorkflowDescription": "Cysylltwch Slack, Discord, neu Linear i ddod â Kilo i mewn i'ch llif gwaith tîm.",
       "cloudAgentDescription": "Dechreuwch sesiwn Asiant Cloud ar gyfer gwaith datblygu'r sefydliad."
+    },
+    "period1y": "1 flwyddyn",
+    "periodPicker": "Cyfnod",
+    "granularityPicker": "Manylder",
+    "granularity": {
+      "day": "Diwrnod"
+    },
+    "costBasisPicker": "Sail cost",
+    "costBasisBilled": "Cost a anfonebwyd",
+    "costBasisMarket": "Amcangyfrif y farchnad",
+    "metrics": {
+      "errorRate": "Cyfradd gwallau",
+      "avgLatencyMs": "Latensi cyfartalog",
+      "avgGenerationTimeMs": "Amser cynhyrchu cyfartalog",
+      "estimatedMarketCost": "Cost amcangyfrifedig y farchnad",
+      "estimatedMarketCostPerRequest": "Cost amcangyfrifedig y farchnad / cais",
+      "tokensPerRequest": "Tocynnau / cais",
+      "cacheHitRatio": "Cymhareb taro'r storfa",
+      "outputInputRatio": "Cymhareb allbwn / mewnbwn"
+    },
+    "trend": {
+      "splitBy": "Rhannu yn ôl {{dimension}}",
+      "showing": "Yn dangos {{shown}} o {{total}}",
+      "other": "Arall ({{total}})"
     }
   },
   "integrations": {

@@ -5102,6 +5102,30 @@
       "teamWorkflowTitle": "チームワークフロー",
       "teamWorkflowDescription": "Slack、Discord、またはLinearを接続して、Kiloをチームのワークフローに組み込みます。",
       "cloudAgentDescription": "組織の開発作業のためにCloud Agentセッションを開始します。"
+    },
+    "period1y": "1年間",
+    "periodPicker": "期間",
+    "granularityPicker": "粒度",
+    "granularity": {
+      "day": "日"
+    },
+    "costBasisPicker": "コスト基準",
+    "costBasisBilled": "請求コスト",
+    "costBasisMarket": "市場推定",
+    "metrics": {
+      "errorRate": "エラー率",
+      "avgLatencyMs": "平均レイテンシ",
+      "avgGenerationTimeMs": "平均生成時間",
+      "estimatedMarketCost": "推定市場コスト",
+      "estimatedMarketCostPerRequest": "推定市場コスト/リクエスト",
+      "tokensPerRequest": "トークン/リクエスト",
+      "cacheHitRatio": "キャッシュヒット率",
+      "outputInputRatio": "出力/入力比率"
+    },
+    "trend": {
+      "splitBy": "{{dimension}}で分割",
+      "showing": "{{total}}件中{{shown}}件を表示",
+      "other": "その他 ({{total}})"
     }
   },
   "integrations": {

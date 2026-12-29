@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "Komanda iş axını",
       "teamWorkflowDescription": "Kilo-nu komanda iş axınınıza gətirmək üçün Slack, Discord və ya Linear-ı qoşun.",
       "cloudAgentDescription": "Təşkilatın inkişaf işləri üçün Cloud Agent sessiyasına başlayın."
+    },
+    "period1y": "1 il",
+    "periodPicker": "Dövr",
+    "granularityPicker": "Ayrıntı səviyyəsi",
+    "granularity": {
+      "day": "Gün"
+    },
+    "costBasisPicker": "Xərc bazası",
+    "costBasisBilled": "Faturalandırılan xərc",
+    "costBasisMarket": "Bazar təxmini",
+    "metrics": {
+      "errorRate": "Xəta nisbəti",
+      "avgLatencyMs": "Orta gecikmə",
+      "avgGenerationTimeMs": "Orta generasiya vaxtı",
+      "estimatedMarketCost": "Təxmini bazar xərci",
+      "estimatedMarketCostPerRequest": "Təxmini bazar xərci / sorğu",
+      "tokensPerRequest": "Token / sorğu",
+      "cacheHitRatio": "Keş hit nisbəti",
+      "outputInputRatio": "Çıxış / giriş nisbəti"
+    },
+    "trend": {
+      "splitBy": "{{dimension}} üzrə böl",
+      "showing": "{{shown}} / {{total}} göstərilir",
+      "other": "Digər ({{total}})"
     }
   },
   "integrations": {

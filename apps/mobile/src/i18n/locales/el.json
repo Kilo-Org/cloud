@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "Ροή εργασίας ομάδας",
       "teamWorkflowDescription": "Συνδέστε το Slack, το Discord ή το Linear για να φέρετε το Kilo στη ροή εργασίας της ομάδας σας.",
       "cloudAgentDescription": "Ξεκινήστε μια συνεδρία Cloud Agent για εργασίες ανάπτυξης του οργανισμού."
+    },
+    "period1y": "1 έτος",
+    "periodPicker": "Περίοδος",
+    "granularityPicker": "Κοκκότητα",
+    "granularity": {
+      "day": "Ημέρα"
+    },
+    "costBasisPicker": "Βάση κόστους",
+    "costBasisBilled": "Χρεωμένο κόστος",
+    "costBasisMarket": "Εκτίμηση αγοράς",
+    "metrics": {
+      "errorRate": "Ποσοστό σφαλμάτων",
+      "avgLatencyMs": "Μέση καθυστέρηση",
+      "avgGenerationTimeMs": "Μέσος χρόνος δημιουργίας",
+      "estimatedMarketCost": "Εκτιμώμενο κόστος αγοράς",
+      "estimatedMarketCostPerRequest": "Εκτιμώμενο κόστος αγοράς / αίτημα",
+      "tokensPerRequest": "Διακριτικά / αίτημα",
+      "cacheHitRatio": "Αναλογία επιτυχιών cache",
+      "outputInputRatio": "Αναλογία εξόδου / εισόδου"
+    },
+    "trend": {
+      "splitBy": "Διαχωρισμός κατά {{dimension}}",
+      "showing": "Εμφάνιση {{shown}} από {{total}}",
+      "other": "Άλλα ({{total}})"
     }
   },
   "integrations": {

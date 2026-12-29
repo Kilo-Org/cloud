@@ -5129,6 +5129,30 @@
     },
     "rangePicker": "Time range",
     "range90d": "90 days",
+    "period1y": "1 year",
+    "periodPicker": "Period",
+    "granularityPicker": "Granularity",
+    "granularity": {
+      "day": "Day"
+    },
+    "costBasisPicker": "Cost basis",
+    "costBasisBilled": "Billed cost",
+    "costBasisMarket": "Market estimate",
+    "metrics": {
+      "errorRate": "Error rate",
+      "avgLatencyMs": "Avg latency",
+      "avgGenerationTimeMs": "Avg generation time",
+      "estimatedMarketCost": "Estimated market cost",
+      "estimatedMarketCostPerRequest": "Estimated market cost / request",
+      "tokensPerRequest": "Tokens / request",
+      "cacheHitRatio": "Cache hit ratio",
+      "outputInputRatio": "Output / input ratio"
+    },
+    "trend": {
+      "splitBy": "Split by {{dimension}}",
+      "showing": "Showing {{shown}} of {{total}}",
+      "other": "Other ({{total}})"
+    },
     "viewPicker": "Usage view",
     "scope": {
       "title": "Scope",

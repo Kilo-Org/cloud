@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "टिम कार्यप्रवाह",
       "teamWorkflowDescription": "Kilo लाई तपाईंको टिम कार्यप्रवाहमा ल्याउन Slack, Discord, वा Linear जडान गर्नुहोस्।",
       "cloudAgentDescription": "संगठन विकास कार्यका लागि Cloud Agent सत्र सुरु गर्नुहोस्।"
+    },
+    "period1y": "१ वर्ष",
+    "periodPicker": "अवधि",
+    "granularityPicker": "ग्रान्युलारिटी",
+    "granularity": {
+      "day": "दिन"
+    },
+    "costBasisPicker": "लागत आधार",
+    "costBasisBilled": "बिल गरिएको लागत",
+    "costBasisMarket": "बजार अनुमान",
+    "metrics": {
+      "errorRate": "त्रुटि दर",
+      "avgLatencyMs": "औसत लेटेन्सी",
+      "avgGenerationTimeMs": "औसत जेनेरेसन समय",
+      "estimatedMarketCost": "अनुमानित बजार लागत",
+      "estimatedMarketCostPerRequest": "अनुमानित बजार लागत / अनुरोध",
+      "tokensPerRequest": "टोकन / अनुरोध",
+      "cacheHitRatio": "क्यास हिट अनुपात",
+      "outputInputRatio": "आउटपुट / इनपुट अनुपात"
+    },
+    "trend": {
+      "splitBy": "{{dimension}} अनुसार विभाजन",
+      "showing": "{{total}} मध्ये {{shown}} देखाइँदै",
+      "other": "अन्य ({{total}})"
     }
   },
   "integrations": {

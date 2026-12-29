@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "Jamoa ish oqimi",
       "teamWorkflowDescription": "Kilo'ni jamoa ish oqimingizga olib kirish uchun Slack, Discord yoki Linear'ni ulang.",
       "cloudAgentDescription": "Tashkilot ishlab chiqish ishlari uchun Cloud Agent sessiyasini boshlang."
+    },
+    "period1y": "1 yil",
+    "periodPicker": "Davr",
+    "granularityPicker": "Batafsillik darajasi",
+    "granularity": {
+      "day": "Kun"
+    },
+    "costBasisPicker": "Xarajat asosi",
+    "costBasisBilled": "Hisoblangan xarajat",
+    "costBasisMarket": "Bozor taxmini",
+    "metrics": {
+      "errorRate": "Xatolik darajasi",
+      "avgLatencyMs": "O'rt. kechikish",
+      "avgGenerationTimeMs": "O'rt. generatsiya vaqti",
+      "estimatedMarketCost": "Taxminiy bozor xarajati",
+      "estimatedMarketCostPerRequest": "Taxminiy bozor xarajati / so'rov",
+      "tokensPerRequest": "Tokenlar / so'rov",
+      "cacheHitRatio": "Kesh hit nisbati",
+      "outputInputRatio": "Chiqish / kirish nisbati"
+    },
+    "trend": {
+      "splitBy": "{{dimension}} bo'yicha ajratish",
+      "showing": "{{total}} dan {{shown}} ko'rsatilmoqda",
+      "other": "Boshqa ({{total}})"
     }
   },
   "integrations": {

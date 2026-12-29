@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "Adeemsa hojii garee",
       "teamWorkflowDescription": "Slack, Discord, yookaan Linear walitti hidhi, Kilo adeemsa hojii garee keessan keessatti fiduuf.",
       "cloudAgentDescription": "Hojii guddinaa dhaabbataatiif seeshinii Cloud Agent jalqabi."
+    },
+    "period1y": "1 waggaa",
+    "periodPicker": "Yeroo",
+    "granularityPicker": "Hir'ina yeroo",
+    "granularity": {
+      "day": "Guyyaa"
+    },
+    "costBasisPicker": "Bu'uura baasii",
+    "costBasisBilled": "Baasii kaffalame",
+    "costBasisMarket": "Tilmaama gabaa",
+    "metrics": {
+      "errorRate": "Sadarkaa dogongoraa",
+      "avgLatencyMs": "Latensii giddugaleessaa",
+      "avgGenerationTimeMs": "Yeroo uumuu giddugaleessaa",
+      "estimatedMarketCost": "Baasii gabaa tilmaamame",
+      "estimatedMarketCostPerRequest": "Baasii gabaa tilmaamame / gaaffii",
+      "tokensPerRequest": "Tookanoota / gaaffii",
+      "cacheHitRatio": "Hir'ina tuqaa kaashii",
+      "outputInputRatio": "Hir'ina ba'aa / galtee"
+    },
+    "trend": {
+      "splitBy": "{{dimension}} irratti qoodi",
+      "showing": "{{total}} keessaa {{shown}} agarsiisaa jira",
+      "other": "Kan biroo ({{total}})"
     }
   },
   "integrations": {

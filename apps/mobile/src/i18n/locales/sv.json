@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "Teamarbetsflöde",
       "teamWorkflowDescription": "Anslut Slack, Discord eller Linear för att föra in Kilo i teamets arbetsflöde.",
       "cloudAgentDescription": "Starta en Cloud Agent-session för organisationens utvecklingsarbete."
+    },
+    "period1y": "1 år",
+    "periodPicker": "Period",
+    "granularityPicker": "Granularitet",
+    "granularity": {
+      "day": "Dag"
+    },
+    "costBasisPicker": "Kostnadsbas",
+    "costBasisBilled": "Fakturerad kostnad",
+    "costBasisMarket": "Marknadsuppskattning",
+    "metrics": {
+      "errorRate": "Felfrekvens",
+      "avgLatencyMs": "Snittlatens",
+      "avgGenerationTimeMs": "Snittgenereringstid",
+      "estimatedMarketCost": "Uppskattad marknadskostnad",
+      "estimatedMarketCostPerRequest": "Uppskattad marknadskostnad / begäran",
+      "tokensPerRequest": "Token / begäran",
+      "cacheHitRatio": "Cacheträffkvot",
+      "outputInputRatio": "Utdata / indata-kvot"
+    },
+    "trend": {
+      "splitBy": "Dela upp efter {{dimension}}",
+      "showing": "Visar {{shown}} av {{total}}",
+      "other": "Övriga ({{total}})"
     }
   },
   "integrations": {

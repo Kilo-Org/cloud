@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "টিম ওয়ার্কফ্লো",
       "teamWorkflowDescription": "Kilo-কে আপনার টিম ওয়ার্কফ্লোতে আনতে Slack, Discord, বা Linear সংযুক্ত করুন।",
       "cloudAgentDescription": "সংস্থার ডেভেলপমেন্ট কাজের জন্য একটি Cloud Agent সেশন শুরু করুন।"
+    },
+    "period1y": "১ বছর",
+    "periodPicker": "সময়কাল",
+    "granularityPicker": "বিশদতা",
+    "granularity": {
+      "day": "দিন"
+    },
+    "costBasisPicker": "খরচের ভিত্তি",
+    "costBasisBilled": "বিল করা খরচ",
+    "costBasisMarket": "বাজারের আনুমানিক",
+    "metrics": {
+      "errorRate": "ত্রুটির হার",
+      "avgLatencyMs": "গড় লেটেন্সি",
+      "avgGenerationTimeMs": "গড় জেনারেশন সময়",
+      "estimatedMarketCost": "আনুমানিক বাজার খরচ",
+      "estimatedMarketCostPerRequest": "আনুমানিক বাজার খরচ / অনুরোধ",
+      "tokensPerRequest": "টোকেন / অনুরোধ",
+      "cacheHitRatio": "ক্যাশ হিট অনুপাত",
+      "outputInputRatio": "আউটপুট / ইনপুট অনুপাত"
+    },
+    "trend": {
+      "splitBy": "{{dimension}} অনুযায়ী ভাগ করুন",
+      "showing": "{{total}}-এর মধ্যে {{shown}}টি দেখানো হচ্ছে",
+      "other": "অন্যান্য ({{total}})"
     }
   },
   "integrations": {

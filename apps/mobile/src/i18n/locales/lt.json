@@ -5383,6 +5383,30 @@
       "teamWorkflowTitle": "Komandos darbo eiga",
       "teamWorkflowDescription": "Prijunkite Slack, Discord arba Linear, kad Kilo taptų jūsų komandos darbo eigos dalimi.",
       "cloudAgentDescription": "Pradėkite Cloud Agent sesiją organizacijos kūrimo darbams."
+    },
+    "period1y": "1 metai",
+    "periodPicker": "Laikotarpis",
+    "granularityPicker": "Granuliacija",
+    "granularity": {
+      "day": "Diena"
+    },
+    "costBasisPicker": "Kainos pagrindas",
+    "costBasisBilled": "Faktinė kaina",
+    "costBasisMarket": "Rinkos įvertis",
+    "metrics": {
+      "errorRate": "Klaidų rodiklis",
+      "avgLatencyMs": "Vid. vėlinimas",
+      "avgGenerationTimeMs": "Vid. generavimo laikas",
+      "estimatedMarketCost": "Apskaičiuota rinkos kaina",
+      "estimatedMarketCostPerRequest": "Apskaičiuota rinkos kaina / užklausai",
+      "tokensPerRequest": "Žetonai / užklausai",
+      "cacheHitRatio": "Talpyklos pataikymo santykis",
+      "outputInputRatio": "Išvesties / įvesties santykis"
+    },
+    "trend": {
+      "splitBy": "Grupuoti pagal {{dimension}}",
+      "showing": "Rodoma {{shown}} iš {{total}}",
+      "other": "Kita ({{total}})"
     }
   },
   "integrations": {

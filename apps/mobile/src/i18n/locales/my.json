@@ -5107,6 +5107,30 @@
       "teamWorkflowTitle": "အဖွဲ့ လုပ်ငန်းစဉ်",
       "teamWorkflowDescription": "Slack၊ Discord သို့မဟုတ် Linear ကို ချိတ်ဆက်ပြီး Kilo ကို သင့်အဖွဲ့ လုပ်ငန်းစဉ်ထဲ ထည့်သွင်းပါ။",
       "cloudAgentDescription": "အဖွဲ့အစည်း ဖွံ့ဖြိုးရေး လုပ်ငန်းအတွက် Cloud Agent ဆက်ရှင်တစ်ခု စတင်ပါ။"
+    },
+    "period1y": "၁ နှစ်",
+    "periodPicker": "ကာလ",
+    "granularityPicker": "အသေးစိတ်အဆင့်",
+    "granularity": {
+      "day": "နေ့"
+    },
+    "costBasisPicker": "ကုန်ကျစရိတ် အခြေခံ",
+    "costBasisBilled": "ငွေတောင်းခံ ကုန်ကျစရိတ်",
+    "costBasisMarket": "စျေးကွက် ခန့်မှန်းချက်",
+    "metrics": {
+      "errorRate": "အမှားနှုန်း",
+      "avgLatencyMs": "ပျမ်းမျှ ကြန့်ကြာချိန်",
+      "avgGenerationTimeMs": "ပျမ်းမျှ ထုတ်လုပ်ချိန်",
+      "estimatedMarketCost": "ခန့်မှန်း စျေးကွက် ကုန်ကျစရိတ်",
+      "estimatedMarketCostPerRequest": "ခန့်မှန်း စျေးကွက် ကုန်ကျစရိတ်/တောင်းဆိုမှု",
+      "tokensPerRequest": "တိုကင်များ / တောင်းဆိုမှု",
+      "cacheHitRatio": "ကက်ရှ် ထိမှန်နှုန်း",
+      "outputInputRatio": "ထွက်ရှိမှု / ထည့်သွင်းမှု အချိုး"
+    },
+    "trend": {
+      "splitBy": "{{dimension}} အလိုက် ခွဲပါ",
+      "showing": "{{total}} အနက် {{shown}} ခု ပြသနေသည်",
+      "other": "အခြား ({{total}})"
     }
   },
   "integrations": {

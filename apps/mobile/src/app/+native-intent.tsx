@@ -393,6 +393,14 @@ export function redirectSystemPath({
       /(?:^|\/)dev\/usage-breakdowns-fixture\/(happy|loading|empty|error)\/?$/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (usageBreakdowns) return `/(auth)/usage-breakdowns-fixture?state=${usageBreakdowns[1]}`;
+    // Dev-only usage trend states (`kiloapp:///dev/usage-trends-fixture/<state>`):
+    // each link opens one fixed trend-control or chart state without a backend.
+    const usageTrends =
+      /(?:^|\/)dev\/usage-trends-fixture\/(happy|grouped|loading|empty|error|sheet-metrics)\/?$/.exec(
+        path
+      );
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (usageTrends) return `/(auth)/usage-trends-fixture?state=${usageTrends[1]}`;
     // Dev-only Code Reviewer auto-resolve preference states
     // (`kiloapp:///dev/code-reviewer-auto-resolve-fixture/<state>`).
     const codeReviewerAutoResolveFixture =

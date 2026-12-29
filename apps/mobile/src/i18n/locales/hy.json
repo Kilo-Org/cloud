@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "Թիմային աշխատանքային հոսք",
       "teamWorkflowDescription": "Միացրեք Slack-ը, Discord-ը կամ Linear-ը՝ Kilo-ն ձեր թիմի աշխատանքային հոսք բերելու համար։",
       "cloudAgentDescription": "Սկսեք Cloud Agent սեսիա կազմակերպության մշակման աշխատանքների համար։"
+    },
+    "period1y": "1 տարի",
+    "periodPicker": "Ժամանակահատված",
+    "granularityPicker": "Հատիկավորություն",
+    "granularity": {
+      "day": "Օր"
+    },
+    "costBasisPicker": "Արժեքի հիմք",
+    "costBasisBilled": "Հաշվարկված արժեք",
+    "costBasisMarket": "Շուկայական գնահատում",
+    "metrics": {
+      "errorRate": "Սխալների մակարդակ",
+      "avgLatencyMs": "Միջին ուշացում",
+      "avgGenerationTimeMs": "Միջին գեներացման ժամանակ",
+      "estimatedMarketCost": "Մոտավոր շուկայական արժեք",
+      "estimatedMarketCostPerRequest": "Մոտավոր շուկայական արժեք / հարցում",
+      "tokensPerRequest": "Տոկեններ / հարցում",
+      "cacheHitRatio": "Քեշի հարվածների հարաբերակցություն",
+      "outputInputRatio": "Ելքային / մուտքային հարաբերակցություն"
+    },
+    "trend": {
+      "splitBy": "Բաժանել ըստ {{dimension}}",
+      "showing": "Ցուցադրված է {{shown}}՝ {{total}}-ից",
+      "other": "Այլ ({{total}})"
     }
   },
   "integrations": {

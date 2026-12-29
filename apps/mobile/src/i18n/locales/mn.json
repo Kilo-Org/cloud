@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "Багийн ажлын урсгал",
       "teamWorkflowDescription": "Slack, Discord эсвэл Linear-ыг холбож, Kilo-г багийн ажлын урсгалд оруулах.",
       "cloudAgentDescription": "Байгууллагын хөгжүүлэлтийн ажилд зориулж Cloud Agent сесс эхлүүлэх."
+    },
+    "period1y": "1 жил",
+    "periodPicker": "Хугацаа",
+    "granularityPicker": "Нарийвчлал",
+    "granularity": {
+      "day": "Өдөр"
+    },
+    "costBasisPicker": "Зардлын суурь",
+    "costBasisBilled": "Нэхэмжилсэн зардал",
+    "costBasisMarket": "Зах зээлийн тооцоо",
+    "metrics": {
+      "errorRate": "Алдааны түвшин",
+      "avgLatencyMs": "Дундаж хоцролт",
+      "avgGenerationTimeMs": "Дундаж үүсгэлтийн хугацаа",
+      "estimatedMarketCost": "Тооцоолсон зах зээлийн зардал",
+      "estimatedMarketCostPerRequest": "Тооцоолсон зах зээлийн зардал / хүсэлт",
+      "tokensPerRequest": "Токен / хүсэлт",
+      "cacheHitRatio": "Кэш онох харьцаа",
+      "outputInputRatio": "Гаралт / оролтын харьцаа"
+    },
+    "trend": {
+      "splitBy": "{{dimension}} хэмжээсээр хуваах",
+      "showing": "{{shown}} / {{total}} харуулж байна",
+      "other": "Бусад ({{total}})"
     }
   },
   "integrations": {

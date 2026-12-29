@@ -1,11 +1,19 @@
+import { COMPUTE_CHARGES_MAX_RANGE_MS } from '@kilocode/app-shared/cloud-agent';
 import { describe, expect, test } from 'vitest';
 
 import {
   clampWindowToCoverage,
+  DEFAULT_USAGE_PERIOD,
+  defaultGranularityForPeriod,
   endOfUtcDay,
   fillDailySeries,
+  granularityOptionsForPeriod,
   isSameUtcDay,
+  resolveGranularityForPeriod,
+  toUsageRange,
+  USAGE_PERIOD_OPTIONS,
   USAGE_RANGE_OPTIONS,
+  usagePeriodWindow,
   usageRangeWindow,
 } from './usage-window';
 
@@ -162,5 +170,91 @@ describe('clampWindowToCoverage', () => {
       { datetime: '2026-11-11', value: 4 },
       { datetime: '2026-11-12', value: 0 },
     ]);
+  });
+
+  test('treats today midnight as outside a closed yesterday window', () => {
+    const yesterday = usagePeriodWindow('yesterday', NOW);
+    expect(clampWindowToCoverage(yesterday, '2026-11-12T00:00:00.000Z')).toBeNull();
+    expect(clampWindowToCoverage(yesterday, '2026-11-11T23:59:59.999Z')).toEqual(yesterday);
+  });
+});
+
+describe('usagePeriodWindow', () => {
+  test('every period produces a valid ordered UTC-day-aligned window', () => {
+    for (const option of USAGE_PERIOD_OPTIONS) {
+      const window = usagePeriodWindow(option.value, NOW);
+      const start = Date.parse(window.startDate);
+      const end = Date.parse(window.endDate);
+      expect(start).toBeLessThan(end);
+      expect(window.startDate.endsWith('T00:00:00.000Z')).toBe(true);
+    }
+  });
+
+  test('today starts at UTC midnight and keeps a non-empty window at exact midnight', () => {
+    const midday = usagePeriodWindow('today', NOW);
+    expect(midday.startDate).toBe('2026-11-12T00:00:00.000Z');
+    expect(midday.endDate).toBe(NOW.toISOString());
+
+    const midnight = usagePeriodWindow('today', new Date('2026-11-12T00:00:00.000Z'));
+    expect(midnight.startDate).toBe('2026-11-12T00:00:00.000Z');
+    expect(Date.parse(midnight.endDate)).toBeGreaterThan(Date.parse(midnight.startDate));
+  });
+
+  test('yesterday is the half-open UTC day before today', () => {
+    expect(usagePeriodWindow('yesterday', NOW)).toEqual({
+      startDate: '2026-11-11T00:00:00.000Z',
+      endDate: '2026-11-12T00:00:00.000Z',
+    });
+  });
+
+  test('1y spans 365 calendar days and stays under the compute range cap in leap years', () => {
+    const window = usagePeriodWindow('1y', new Date('2028-03-01T10:00:00.000Z'));
+    expect(window.startDate).toBe('2027-03-03T00:00:00.000Z');
+    const days =
+      Math.floor((Date.parse(window.endDate) - Date.parse(window.startDate)) / 86_400_000) + 1;
+    expect(days).toBe(365);
+    expect(Date.parse(window.endDate) - Date.parse(window.startDate)).toBeLessThan(
+      COMPUTE_CHARGES_MAX_RANGE_MS
+    );
+  });
+
+  test('defaults to the 30-day period', () => {
+    expect(DEFAULT_USAGE_PERIOD).toBe('30d');
+  });
+});
+
+describe('period granularity rules', () => {
+  test('short periods allow hour/day and longer periods allow day/week/month', () => {
+    expect(granularityOptionsForPeriod('today')).toEqual(['hour', 'day']);
+    expect(granularityOptionsForPeriod('yesterday')).toEqual(['hour', 'day']);
+    expect(granularityOptionsForPeriod('7d')).toEqual(['hour', 'day']);
+    expect(granularityOptionsForPeriod('30d')).toEqual(['day', 'week', 'month']);
+    expect(granularityOptionsForPeriod('90d')).toEqual(['day', 'week', 'month']);
+    expect(granularityOptionsForPeriod('1y')).toEqual(['day', 'week', 'month']);
+  });
+
+  test('default granularity follows the period', () => {
+    expect(defaultGranularityForPeriod('today')).toBe('hour');
+    expect(defaultGranularityForPeriod('yesterday')).toBe('hour');
+    expect(defaultGranularityForPeriod('7d')).toBe('hour');
+    expect(defaultGranularityForPeriod('30d')).toBe('day');
+    expect(defaultGranularityForPeriod('90d')).toBe('day');
+    expect(defaultGranularityForPeriod('1y')).toBe('month');
+  });
+
+  test('resolve clamps a granularity the period does not allow', () => {
+    expect(resolveGranularityForPeriod('7d', 'month')).toBe('hour');
+    expect(resolveGranularityForPeriod('7d', 'day')).toBe('day');
+    expect(resolveGranularityForPeriod('30d', 'hour')).toBe('day');
+    expect(resolveGranularityForPeriod('1y', 'week')).toBe('week');
+  });
+
+  test('breaks hand off to the nearest supported breakdown range', () => {
+    expect(toUsageRange('7d')).toBe('7d');
+    expect(toUsageRange('30d')).toBe('30d');
+    expect(toUsageRange('90d')).toBe('90d');
+    expect(toUsageRange('today')).toBe('7d');
+    expect(toUsageRange('yesterday')).toBe('7d');
+    expect(toUsageRange('1y')).toBe('90d');
   });
 });

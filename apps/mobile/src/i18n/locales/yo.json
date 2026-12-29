@@ -5109,6 +5109,30 @@
       "teamWorkflowTitle": "Ìṣàn iṣẹ́ ẹgbẹ́",
       "teamWorkflowDescription": "So Slack, Discord, tàbí Linear pọ̀ láti mú Kilo wọ ìṣàn iṣẹ́ ẹgbẹ́ rẹ.",
       "cloudAgentDescription": "Bẹ̀rẹ̀ ìpàdé Cloud Agent fún iṣẹ́ ìdàgbàsókè àjọ."
+    },
+    "period1y": "Ọdún 1",
+    "periodPicker": "Sáà àkókò",
+    "granularityPicker": "Ìwọ̀n ìpín",
+    "granularity": {
+      "day": "Ọjọ́"
+    },
+    "costBasisPicker": "Ìpìlẹ̀ iye owó",
+    "costBasisBilled": "Ìnáwó tí a fi létà",
+    "costBasisMarket": "Ìdíye ọjà",
+    "metrics": {
+      "errorRate": "Ìwọ̀n àṣìṣe",
+      "avgLatencyMs": "Ìdádúró àpapọ̀",
+      "avgGenerationTimeMs": "Àkókò ìṣẹ̀dá àpapọ̀",
+      "estimatedMarketCost": "Ìnáwó ọjà tí a díwọ̀n",
+      "estimatedMarketCostPerRequest": "Ìnáwó ọjà tí a díwọ̀n / ìbéèrè",
+      "tokensPerRequest": "Àwọn ìpín ọ̀rọ̀ / ìbéèrè",
+      "cacheHitRatio": "Ìpín ìkọlu cache",
+      "outputInputRatio": "Ìpín ìjáde / ìwọlé"
+    },
+    "trend": {
+      "splitBy": "Pín nípasẹ̀ {{dimension}}",
+      "showing": "Ń fi {{shown}} hàn nínú {{total}}",
+      "other": "Àwọn mìíràn ({{total}})"
     }
   },
   "integrations": {

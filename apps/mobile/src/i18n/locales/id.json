@@ -5105,6 +5105,30 @@
       "teamWorkflowTitle": "Alur kerja tim",
       "teamWorkflowDescription": "Hubungkan Slack, Discord, atau Linear untuk membawa Kilo ke alur kerja tim Anda.",
       "cloudAgentDescription": "Mulai sesi Cloud Agent untuk pekerjaan pengembangan organisasi."
+    },
+    "period1y": "1 tahun",
+    "periodPicker": "Periode",
+    "granularityPicker": "Granularitas",
+    "granularity": {
+      "day": "Hari"
+    },
+    "costBasisPicker": "Dasar biaya",
+    "costBasisBilled": "Biaya ditagihkan",
+    "costBasisMarket": "Estimasi pasar",
+    "metrics": {
+      "errorRate": "Tingkat kesalahan",
+      "avgLatencyMs": "Rata-rata latensi",
+      "avgGenerationTimeMs": "Rata-rata waktu generasi",
+      "estimatedMarketCost": "Estimasi biaya pasar",
+      "estimatedMarketCostPerRequest": "Estimasi biaya pasar / permintaan",
+      "tokensPerRequest": "Token / permintaan",
+      "cacheHitRatio": "Rasio hit cache",
+      "outputInputRatio": "Rasio output / input"
+    },
+    "trend": {
+      "splitBy": "Pisahkan berdasarkan {{dimension}}",
+      "showing": "Menampilkan {{shown}} dari {{total}}",
+      "other": "Lainnya ({{total}})"
     }
   },
   "integrations": {

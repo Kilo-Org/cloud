@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "Работен процес на екипа",
       "teamWorkflowDescription": "Свържете Slack, Discord или Linear, за да внесете Kilo в работния процес на екипа си.",
       "cloudAgentDescription": "Стартирайте сесия на Cloud Agent за работа по разработка в организацията."
+    },
+    "period1y": "1 година",
+    "periodPicker": "Период",
+    "granularityPicker": "Гранулярност",
+    "granularity": {
+      "day": "Ден"
+    },
+    "costBasisPicker": "База на разходите",
+    "costBasisBilled": "Таксуван разход",
+    "costBasisMarket": "Пазарна оценка",
+    "metrics": {
+      "errorRate": "Честота на грешки",
+      "avgLatencyMs": "Ср. латентност",
+      "avgGenerationTimeMs": "Ср. време за генериране",
+      "estimatedMarketCost": "Оценен пазарен разход",
+      "estimatedMarketCostPerRequest": "Оценен пазарен разход / заявка",
+      "tokensPerRequest": "Токени / заявка",
+      "cacheHitRatio": "Дял на кеш попаденията",
+      "outputInputRatio": "Съотношение изход / вход"
+    },
+    "trend": {
+      "splitBy": "Разделяне по {{dimension}}",
+      "showing": "Показани {{shown}} от {{total}}",
+      "other": "Други ({{total}})"
     }
   },
   "integrations": {

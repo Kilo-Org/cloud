@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "ڕەوتی کاری تیم",
       "teamWorkflowDescription": "Slack، Discord، یان Linear ببەستە بۆ ئەوەی Kilo بێنە ناو ڕەوتی کاری تیمەکەت.",
       "cloudAgentDescription": "دانیشتنێکی Cloud Agent دەست پێبکە بۆ کاری گەشەپێدانی ڕێکخراو."
+    },
+    "period1y": "١ ساڵ",
+    "periodPicker": "ماوە",
+    "granularityPicker": "وردی",
+    "granularity": {
+      "day": "ڕۆژ"
+    },
+    "costBasisPicker": "بنەمای تێچوو",
+    "costBasisBilled": "تێچووی پارەدراو",
+    "costBasisMarket": "خەمڵاندنی بازاڕ",
+    "metrics": {
+      "errorRate": "ڕێژەی هەڵە",
+      "avgLatencyMs": "تێکڕای دواکەوتن",
+      "avgGenerationTimeMs": "تێکڕای کاتی بەرهەمهێنان",
+      "estimatedMarketCost": "تێچووی خەمڵێنراوی بازاڕ",
+      "estimatedMarketCostPerRequest": "تێچووی خەمڵێنراوی بازاڕ / داواکاری",
+      "tokensPerRequest": "تۆکن / داواکاری",
+      "cacheHitRatio": "ڕێژەی بەدەستهێنانی کاش",
+      "outputInputRatio": "ڕێژەی دەرچوون / چوونەژوورەوە"
+    },
+    "trend": {
+      "splitBy": "دابەشکردن بەپێی {{dimension}}",
+      "showing": "پیشاندانی {{shown}} لە {{total}}",
+      "other": "هیتر ({{total}})"
     }
   },
   "integrations": {

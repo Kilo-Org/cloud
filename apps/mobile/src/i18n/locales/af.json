@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "Spanwerkvloei",
       "teamWorkflowDescription": "Koppel Slack, Discord of Linear om Kilo in jou spanwerkvloei te bring.",
       "cloudAgentDescription": "Begin 'n Wolkagent-sessie vir organisasie-ontwikkelingswerk."
+    },
+    "period1y": "1 jaar",
+    "periodPicker": "Tydperk",
+    "granularityPicker": "Granulariteit",
+    "granularity": {
+      "day": "Dag"
+    },
+    "costBasisPicker": "Kostebasis",
+    "costBasisBilled": "Gefaktureerde koste",
+    "costBasisMarket": "Markberaming",
+    "metrics": {
+      "errorRate": "Foutkoers",
+      "avgLatencyMs": "Gem. latensie",
+      "avgGenerationTimeMs": "Gem. genereringstyd",
+      "estimatedMarketCost": "Beraamde markkoste",
+      "estimatedMarketCostPerRequest": "Beraamde markkoste / versoek",
+      "tokensPerRequest": "Tekens / versoek",
+      "cacheHitRatio": "Kas-trefferverhouding",
+      "outputInputRatio": "Uitset / inset-verhouding"
+    },
+    "trend": {
+      "splitBy": "Verdeel volgens {{dimension}}",
+      "showing": "Wys {{shown}} van {{total}}",
+      "other": "Ander ({{total}})"
     }
   },
   "integrations": {

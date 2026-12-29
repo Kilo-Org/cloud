@@ -35,13 +35,15 @@ const VIEW_BOX = 100;
 const STEP = VIEW_BOX / POINTS.length;
 const BAR_WIDTH = STEP * 0.64;
 
-async function mount(): Promise<TestRenderer.ReactTestRenderer> {
+async function mount(
+  extra: Partial<{ formatTick: (value: string) => string }> = {}
+): Promise<TestRenderer.ReactTestRenderer> {
   const rendererRef: { current: TestRenderer.ReactTestRenderer | undefined } = {
     current: undefined,
   };
   await act(() => {
     rendererRef.current = TestRenderer.create(
-      createElement(UsageBarChart, { points: POINTS, accessibilityLabel: 'Usage' })
+      createElement(UsageBarChart, { points: POINTS, accessibilityLabel: 'Usage', ...extra })
     );
   });
   const renderer = rendererRef.current;
@@ -79,10 +81,26 @@ describe('UsageBarChart bar color', () => {
     expect(barFills(await mount())).toEqual(['#101010', '#101010', '#101010']);
   });
 
-  it('paints the bars with the selection token in dark mode', async () => {
+  it('keeps the primary accent for bars in dark mode', async () => {
     themeState.scheme = 'dark';
 
-    expect(barFills(await mount())).toEqual(['#202020', '#202020', '#202020']);
+    expect(barFills(await mount())).toEqual(['#101010', '#101010', '#101010']);
+  });
+});
+
+describe('UsageBarChart tick labels', () => {
+  it('keeps the default calendar labels and lets callers format bucket labels', async () => {
+    const defaultRenderer = await mount();
+    const defaultLabels = defaultRenderer.root
+      .findAllByType('Text')
+      .map(node => node.props.children);
+    expect(defaultLabels).toEqual(['2026-11-14', '2026-11-16']);
+
+    const formattedRenderer = await mount({ formatTick: value => `tick:${value}` });
+    const formattedLabels = formattedRenderer.root
+      .findAllByType('Text')
+      .map(node => node.props.children);
+    expect(formattedLabels).toEqual(['tick:2026-11-14', 'tick:2026-11-16']);
   });
 });
 

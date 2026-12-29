@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "ٹیم ورک فلو",
       "teamWorkflowDescription": "Kilo کو اپنی ٹیم کے ورک فلو میں لانے کے لیے Slack، Discord یا Linear کو جوڑیں۔",
       "cloudAgentDescription": "تنظیم کے ڈیولپمنٹ کام کے لیے Cloud Agent سیشن شروع کریں۔"
+    },
+    "period1y": "1 سال",
+    "periodPicker": "مدت",
+    "granularityPicker": "تفصیل کی سطح",
+    "granularity": {
+      "day": "دن"
+    },
+    "costBasisPicker": "لاگت کی بنیاد",
+    "costBasisBilled": "بل شدہ لاگت",
+    "costBasisMarket": "مارکیٹ کا تخمینہ",
+    "metrics": {
+      "errorRate": "خرابی کی شرح",
+      "avgLatencyMs": "اوسط تاخیر",
+      "avgGenerationTimeMs": "اوسط جنریشن وقت",
+      "estimatedMarketCost": "تخمینی مارکیٹ لاگت",
+      "estimatedMarketCostPerRequest": "تخمینی مارکیٹ لاگت / درخواست",
+      "tokensPerRequest": "ٹوکن / درخواست",
+      "cacheHitRatio": "کیش ہٹ کا تناسب",
+      "outputInputRatio": "آؤٹ پٹ / ان پٹ کا تناسب"
+    },
+    "trend": {
+      "splitBy": "{{dimension}} کے مطابق تقسیم",
+      "showing": "{{total}} میں سے {{shown}} دکھائے جا رہے ہیں",
+      "other": "دیگر ({{total}})"
     }
   },
   "integrations": {

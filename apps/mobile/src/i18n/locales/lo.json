@@ -5106,6 +5106,30 @@
       "teamWorkflowTitle": "ຂະບວນວຽກຂອງທີມ",
       "teamWorkflowDescription": "ເຊື່ອມຕໍ່ Slack, Discord, ຫຼື Linear ເພື່ອນຳ Kilo ເຂົ້າສູ່ຂະບວນວຽກຂອງທີມທ່ານ.",
       "cloudAgentDescription": "ເລີ່ມເຊສຊັນ Cloud Agent ສຳລັບວຽກການພັດທະນາຂອງອົງກອນ."
+    },
+    "period1y": "1 ປີ",
+    "periodPicker": "ຊ່ວງເວລາ",
+    "granularityPicker": "ຄວາມລະອຽດ",
+    "granularity": {
+      "day": "ວັນ"
+    },
+    "costBasisPicker": "ພື້ນຖານຄ່າໃຊ້ຈ່າຍ",
+    "costBasisBilled": "ຄ່າໃຊ້ຈ່າຍທີ່ອອກບິນ",
+    "costBasisMarket": "ການຄາດຄະເນຕາມຕະຫຼາດ",
+    "metrics": {
+      "errorRate": "ອັດຕາຄວາມຜິດພາດ",
+      "avgLatencyMs": "ຄວາມໜ່ວງຊ້າສະເລ່ຍ",
+      "avgGenerationTimeMs": "ເວລາສ້າງສະເລ່ຍ",
+      "estimatedMarketCost": "ຄ່າໃຊ້ຈ່າຍຕະຫຼາດທີ່ຄາດຄະເນ",
+      "estimatedMarketCostPerRequest": "ຄ່າໃຊ້ຈ່າຍຕະຫຼາດທີ່ຄາດຄະເນ / ຄຳຂໍ",
+      "tokensPerRequest": "ໂທເຄັນ / ຄຳຂໍ",
+      "cacheHitRatio": "ອັດຕາແຄດຊ໌ທີ່ຖືກໃຊ້",
+      "outputInputRatio": "ອັດຕາຜົນອອກ / ຂໍ້ມູນເຂົ້າ"
+    },
+    "trend": {
+      "splitBy": "ແບ່ງຕາມ {{dimension}}",
+      "showing": "ສະແດງ {{shown}} ຈາກ {{total}}",
+      "other": "ອື່ນໆ ({{total}})"
     }
   },
   "integrations": {

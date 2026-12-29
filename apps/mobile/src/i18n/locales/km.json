@@ -5102,6 +5102,30 @@
       "teamWorkflowTitle": "លំហូរការងារក្រុម",
       "teamWorkflowDescription": "ភ្ជាប់ Slack, Discord ឬ Linear ដើម្បីនាំយក Kilo ចូលទៅក្នុងលំហូរការងារក្រុមរបស់អ្នក។",
       "cloudAgentDescription": "ចាប់ផ្តើមសេសសិន Cloud Agent សម្រាប់ការងារអភិវឌ្ឍន៍របស់ស្ថាប័ន។"
+    },
+    "period1y": "1 ឆ្នាំ",
+    "periodPicker": "រយៈពេល",
+    "granularityPicker": "កម្រិតលម្អិត",
+    "granularity": {
+      "day": "ថ្ងៃ"
+    },
+    "costBasisPicker": "មូលដ្ឋានចំណាយ",
+    "costBasisBilled": "ចំណាយតាមវិក្កយបត្រ",
+    "costBasisMarket": "ការប៉ាន់ស្មានទីផ្សារ",
+    "metrics": {
+      "errorRate": "អត្រាកំហុស",
+      "avgLatencyMs": "ភាពយឺតមធ្យម",
+      "avgGenerationTimeMs": "ពេលវេលាបង្កើតមធ្យម",
+      "estimatedMarketCost": "ចំណាយទីផ្សារប៉ាន់ស្មាន",
+      "estimatedMarketCostPerRequest": "ចំណាយទីផ្សារប៉ាន់ស្មាន / សំណើ",
+      "tokensPerRequest": "តូខេន / សំណើ",
+      "cacheHitRatio": "អត្រាប៉ះឃ្លាំងសម្ងាត់",
+      "outputInputRatio": "សមាមាត្រលទ្ធផល / បញ្ចូល"
+    },
+    "trend": {
+      "splitBy": "បែងចែកតាម {{dimension}}",
+      "showing": "បង្ហាញ {{shown}} ក្នុងចំណោម {{total}}",
+      "other": "ផ្សេងទៀត ({{total}})"
     }
   },
   "integrations": {

@@ -5287,6 +5287,30 @@
       "teamWorkflowTitle": "Workflow d'équipe",
       "teamWorkflowDescription": "Connectez Slack, Discord ou Linear pour intégrer Kilo dans le workflow de votre équipe.",
       "cloudAgentDescription": "Démarrez une session Cloud Agent pour les travaux de développement de l'organisation."
+    },
+    "period1y": "1 an",
+    "periodPicker": "Période",
+    "granularityPicker": "Granularité",
+    "granularity": {
+      "day": "Jour"
+    },
+    "costBasisPicker": "Base de coûts",
+    "costBasisBilled": "Coût facturé",
+    "costBasisMarket": "Estimation du marché",
+    "metrics": {
+      "errorRate": "Taux d'erreur",
+      "avgLatencyMs": "Latence moyenne",
+      "avgGenerationTimeMs": "Temps de génération moyen",
+      "estimatedMarketCost": "Coût estimé au prix du marché",
+      "estimatedMarketCostPerRequest": "Coût estimé au prix du marché / requête",
+      "tokensPerRequest": "Jetons / requête",
+      "cacheHitRatio": "Ratio de hits du cache",
+      "outputInputRatio": "Ratio sortie / entrée"
+    },
+    "trend": {
+      "splitBy": "Répartir par {{dimension}}",
+      "showing": "Affichage de {{shown}} sur {{total}}",
+      "other": "Autre ({{total}})"
     }
   },
   "integrations": {

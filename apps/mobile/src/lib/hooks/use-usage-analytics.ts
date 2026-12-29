@@ -1,5 +1,10 @@
+/* eslint-disable max-lines -- the usage hook owns dashboard, coverage, timeseries and filter-suggestion reads. */
 import { useQuery } from '@tanstack/react-query';
-import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
+import {
+  type inferRouterInputs,
+  type inferRouterOutputs,
+  type MobileRouter,
+} from '@kilocode/trpc/mobile';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import {
@@ -23,6 +28,8 @@ import {
   endOfUtcDay,
   fillDailySeries,
   isSameUtcDay,
+  type UsagePeriodOrRange,
+  usagePeriodWindow,
   type UsageRange,
   usageRangeWindow,
   type UsageWindow,
@@ -32,8 +39,19 @@ import {
 export type UsageTable = inferRouterOutputs<MobileRouter>['usageAnalytics']['getTable'];
 export type UsageTableRow = UsageTable['rows'][number];
 
-/** The three metrics the screen charts; the summary covers the rest. */
-export type UsageMetric = 'cost' | 'requests' | 'tokens';
+type UsageTimeseriesInput = inferRouterInputs<MobileRouter>['usageAnalytics']['getTimeseries'];
+
+/** The twelve trend measures, derived from the procedure input so they cannot drift. */
+export type UsageMetric = UsageTimeseriesInput['metric'];
+export type UsageGranularity = UsageTimeseriesInput['granularity'];
+export type UsageCostSource = NonNullable<UsageTimeseriesInput['costSource']>;
+export type UsageTimeseries = inferRouterOutputs<MobileRouter>['usageAnalytics']['getTimeseries'];
+
+type UsageAnalyticsOptions = {
+  granularity?: UsageGranularity;
+  costSource?: UsageCostSource;
+  splitBy?: UsageDimension | 'none';
+};
 
 const COVERAGE_STALE_MS = 5 * 60 * 1000;
 
@@ -60,11 +78,15 @@ function usageTableGrouping(
   return groupBy as UsageDimension;
 }
 
-function scopeFilters(scope: UsageScope, window: UsageWindow) {
+function scopeFilters(
+  scope: UsageScope,
+  window: UsageWindow,
+  options: { granularity: UsageGranularity; costSource: UsageCostSource }
+) {
   // The screen flags missing history itself (`historyPartial`).
   return {
     ...window,
-    granularity: 'day' as const,
+    ...options,
     allowPartialHistory: true,
     ...usageScopeQueryInput(scope),
   };
@@ -149,19 +171,30 @@ export function useUsageNow(): Date {
 
 function useUsageFiltersContext(
   scope: UsageScope,
-  range: UsageRange,
-  activeFilters?: UsageFilters
+  range: UsagePeriodOrRange,
+  options: {
+    activeFilters: UsageFilters | undefined;
+    granularity: UsageGranularity;
+    costSource: UsageCostSource;
+  }
 ) {
+  const { activeFilters, granularity, costSource } = options;
   const now = useUsageNow();
   // The window is memoized on the range and the moment it was measured: a
   // window rebuilt on every render would change the query key and refetch
   // without end, while a window pinned at mount would keep yesterday as its end.
-  const window = useMemo(() => usageRangeWindow(range, now), [range, now]);
+  const window = useMemo(
+    () => (range === '90d' ? usageRangeWindow(range, now) : usagePeriodWindow(range, now)),
+    [range, now]
+  );
   const filters = useMemo(() => {
     const filterInput =
       activeFilters === undefined ? EMPTY_FILTER_INPUT : toUsageAnalyticsFilterInput(activeFilters);
-    return { ...scopeFilters(scope, window), ...filterInput };
-  }, [scope, window, activeFilters]);
+    return {
+      ...scopeFilters(scope, window, { granularity, costSource }),
+      ...filterInput,
+    };
+  }, [scope, window, activeFilters, granularity, costSource]);
   return { window, filters };
 }
 
@@ -185,31 +218,47 @@ function useUsageCoverage(scope: UsageScope, window: UsageWindow, enabled = true
 }
 
 /**
- * One request set behind the usage screen: totals, the daily series for the
- * selected metric, and the cost leaders by model, feature and project — plus
- * per user for a single org-wide organization scope. Every call shares the
- * window and scope, so the screen presents them as one read.
+ * One request set behind the usage screen: totals and leaders from the
+ * consolidated dashboard, plus an independent timeseries query for the chart.
+ * The dashboard omits metric and splitBy, so changing the chart metric or
+ * grouping only refetches the series and leaves summary and breakdown panels
+ * cached. Every call shares the window, granularity, cost basis and scope.
  *
  * `historyPartial` is true when usage before `coverageStart` (null when nothing
  * is built yet) is likely missing from the totals; the daily series then leaves
  * the uncovered days out instead of filling them with zero.
  */
-// eslint-disable-next-line max-params -- the optional activeFilters and enabled arguments preserve the existing call contract
+// eslint-disable-next-line max-params -- the optional filters, enabled flag and trend options preserve the existing positional call contract
 export function useUsageAnalytics(
   scope: UsageScope,
-  range: UsageRange,
+  range: UsagePeriodOrRange,
   metric: UsageMetric,
   activeFilters?: UsageFilters,
-  enabled = true
+  enabled = true,
+  options?: UsageAnalyticsOptions
 ) {
   const trpc = useTRPC();
-  const { window, filters } = useUsageFiltersContext(scope, range, activeFilters);
+  const granularity = options?.granularity ?? 'day';
+  const costSource = options?.costSource ?? 'cost';
+  const { window, filters } = useUsageFiltersContext(scope, range, {
+    activeFilters,
+    granularity,
+    costSource,
+  });
 
   const includesUsers = scopeIncludesUserDimension(scope);
+  const requestedSplitByValue = options?.splitBy;
+  const requestedSplitBy =
+    requestedSplitByValue === undefined || requestedSplitByValue === 'none'
+      ? undefined
+      : requestedSplitByValue;
+  // A user grouping only exists inside a single organization-wide view; strip
+  // it here as the last line of defense even if a caller forgot to clamp.
+  const splitBy = requestedSplitBy === 'user' && !includesUsers ? undefined : requestedSplitBy;
+
   const dashboard = useQuery({
     ...trpc.usageAnalytics.getDashboard.queryOptions({
       ...filters,
-      metric,
       modelLimit: 10,
       featureLimit: 20,
       projectLimit: 10,
@@ -222,18 +271,27 @@ export function useUsageAnalytics(
     enabled,
   });
 
+  const timeseriesQuery = useQuery({
+    ...trpc.usageAnalytics.getTimeseries.queryOptions({
+      ...filters,
+      metric,
+      ...(splitBy === undefined ? {} : { splitBy }),
+    }),
+    ...SETTLE_WHILE_OFFLINE,
+    enabled,
+  });
+
   const { coverage, coverageStart, coveredWindow, historyPartial } = useUsageCoverage(
     scope,
     window,
     enabled
   );
-  const queries = [dashboard, coverage];
+  const queries = [dashboard, coverage, timeseriesQuery];
   const data = dashboard.data;
   const errors = data?.errors;
   // A widget that failed carries empty placeholder data in the consolidated
   // response; surface it as absent so each section shows its own error state.
   const summary = errors?.summary === undefined ? data?.summary : undefined;
-  const timeseries = errors?.timeseries === undefined ? data?.timeseries : undefined;
   const models = errors?.modelBreakdown === undefined ? data?.modelBreakdown.breakdown : undefined;
   const features =
     errors?.featureBreakdown === undefined ? data?.featureBreakdown.breakdown : undefined;
@@ -243,15 +301,26 @@ export function useUsageAnalytics(
     includesUsers && errors?.userBreakdown === undefined
       ? data?.userBreakdown?.breakdown
       : undefined;
+  const series = timeseriesQuery.data;
+  let points: { datetime: string; value: number }[] | undefined = undefined;
+  if (series === undefined) {
+    points = undefined;
+  } else if (coveredWindow === null) {
+    points = [];
+  } else {
+    points = fillDailySeries(coveredWindow, series.timeseries);
+  }
 
   return {
     summary,
-    // Every widget reports independently: a screen whose totals loaded can
-    // still name which section failed, and one failed section keeps its
-    // siblings' data on screen.
-    points:
-      timeseries &&
-      (coveredWindow === null ? [] : fillDailySeries(coveredWindow, timeseries.timeseries)),
+    // Backward-compatible daily points for older chart consumers. The trend
+    // chart reads the raw series and effective granularity instead.
+    points,
+    series,
+    seriesLoading: timeseriesQuery.isPending,
+    effectiveGranularity: series?.effectiveGranularity ?? granularity,
+    window,
+    coveredWindow,
     coverageStart,
     historyPartial,
     models,
@@ -260,7 +329,7 @@ export function useUsageAnalytics(
     users,
     isLoading: dashboard.isPending,
     summaryError: dashboard.error ?? dashboardWidgetError(errors?.summary) ?? null,
-    seriesError: dashboard.error ?? dashboardWidgetError(errors?.timeseries) ?? null,
+    seriesError: timeseriesQuery.error ?? null,
     modelsError: dashboard.error ?? dashboardWidgetError(errors?.modelBreakdown) ?? null,
     featuresError: dashboard.error ?? dashboardWidgetError(errors?.featureBreakdown) ?? null,
     projectsError: dashboard.error ?? dashboardWidgetError(errors?.projectBreakdown) ?? null,
@@ -289,7 +358,11 @@ export function useUsageTable(
   activeFilters?: UsageFilters
 ) {
   const trpc = useTRPC();
-  const { window, filters } = useUsageFiltersContext(scope, range, activeFilters);
+  const { window, filters } = useUsageFiltersContext(scope, range, {
+    activeFilters,
+    granularity: 'day',
+    costSource: 'cost',
+  });
   const dimension = usageTableGrouping(groupBy);
   const grouping = useMemo(() => (dimension === null ? [] : [dimension]), [dimension]);
   const query = useQuery({
@@ -325,12 +398,17 @@ export function useUsageTable(
 // eslint-disable-next-line max-params -- the scope, range, dimension and enabled flag are independent query inputs
 export function useUsageFilterSuggestions(
   scope: UsageScope,
-  range: UsageRange,
+  range: UsagePeriodOrRange,
   dimension: UsageDimension,
-  enabled: boolean
+  enabled: boolean,
+  options?: Pick<UsageAnalyticsOptions, 'granularity' | 'costSource'>
 ) {
   const trpc = useTRPC();
-  const { filters } = useUsageFiltersContext(scope, range);
+  const { filters } = useUsageFiltersContext(scope, range, {
+    activeFilters: undefined,
+    granularity: options?.granularity ?? 'day',
+    costSource: options?.costSource ?? 'cost',
+  });
   const query = useQuery({
     ...trpc.usageAnalytics.getBreakdown.queryOptions({
       ...filters,

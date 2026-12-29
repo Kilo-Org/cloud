@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "Socodka shaqada kooxda",
       "teamWorkflowDescription": "Ku xir Slack, Discord, ama Linear si aad Kilo ugu keento socodka shaqada kooxdaada.",
       "cloudAgentDescription": "Bilow fadhi Cloud Agent oo loogu talagalay shaqada horumarinta ururka."
+    },
+    "period1y": "1 sano",
+    "periodPicker": "Muddada",
+    "granularityPicker": "Heerka",
+    "granularity": {
+      "day": "Maalin"
+    },
+    "costBasisPicker": "Salka kharashka",
+    "costBasisBilled": "Kharashka la biilay",
+    "costBasisMarket": "Qiyaasta suuqa",
+    "metrics": {
+      "errorRate": "Heerka khaladaadka",
+      "avgLatencyMs": "Celceliska daahitaanka",
+      "avgGenerationTimeMs": "Celceliska waqtiga soo saarista",
+      "estimatedMarketCost": "Kharashka suuqa ee la qiyaasay",
+      "estimatedMarketCostPerRequest": "Kharashka suuqa ee la qiyaasay / codsi",
+      "tokensPerRequest": "Tokaannada / codsi",
+      "cacheHitRatio": "Saamiga ku dhaca kaydka",
+      "outputInputRatio": "Saamiga soo saarista / gelinta"
+    },
+    "trend": {
+      "splitBy": "Ku qaybi {{dimension}}",
+      "showing": "Waxaa la muujinayaa {{shown}} oo ka mid ah {{total}}",
+      "other": "Kale ({{total}})"
     }
   },
   "integrations": {

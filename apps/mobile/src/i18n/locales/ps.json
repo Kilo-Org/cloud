@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "د ټیم کاري بهیر",
       "teamWorkflowDescription": "Slack، Discord یا Linear سره وصل کړئ ترڅو Kilo ستاسو د ټیم کاري بهیر ته راوړئ.",
       "cloudAgentDescription": "د سازمان د پراختیا کار لپاره د Cloud Agent سېشن پیل کړئ."
+    },
+    "period1y": "۱ کال",
+    "periodPicker": "موده",
+    "granularityPicker": "د تفصیل کچه",
+    "granularity": {
+      "day": "ورځ"
+    },
+    "costBasisPicker": "د لګښت بنسټ",
+    "costBasisBilled": "بل شوی لګښت",
+    "costBasisMarket": "د بازار اټکل",
+    "metrics": {
+      "errorRate": "د تېروتنې کچه",
+      "avgLatencyMs": "اوسط ځنډ",
+      "avgGenerationTimeMs": "د تولید اوسط وخت",
+      "estimatedMarketCost": "د بازار اټکل شوی لګښت",
+      "estimatedMarketCostPerRequest": "د بازار اټکل شوی لګښت / غوښتنه",
+      "tokensPerRequest": "ټوکنونه / غوښتنه",
+      "cacheHitRatio": "د کیش نښلېدو کچه",
+      "outputInputRatio": "د وتلو / ننوتلو کچه"
+    },
+    "trend": {
+      "splitBy": "د {{dimension}} له مخې تقسیم",
+      "showing": "له {{total}} څخه {{shown}} ښودل کیږي",
+      "other": "نور ({{total}})"
     }
   },
   "integrations": {

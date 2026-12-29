@@ -5575,6 +5575,30 @@
       "teamWorkflowTitle": "سير عمل الفريق",
       "teamWorkflowDescription": "اربط Slack أو Discord أو Linear لجلب Kilo إلى سير عمل فريقك.",
       "cloudAgentDescription": "ابدأ جلسة Cloud Agent لعمل التطوير الخاص بالمؤسسة."
+    },
+    "period1y": "سنة واحدة",
+    "periodPicker": "الفترة",
+    "granularityPicker": "مستوى التفصيل",
+    "granularity": {
+      "day": "يوم"
+    },
+    "costBasisPicker": "أساس التكلفة",
+    "costBasisBilled": "التكلفة المفوترة",
+    "costBasisMarket": "تقدير السوق",
+    "metrics": {
+      "errorRate": "معدل الأخطاء",
+      "avgLatencyMs": "متوسط زمن الاستجابة",
+      "avgGenerationTimeMs": "متوسط زمن التوليد",
+      "estimatedMarketCost": "تكلفة السوق المقدّرة",
+      "estimatedMarketCostPerRequest": "تكلفة السوق المقدّرة / طلب",
+      "tokensPerRequest": "الرموز / طلب",
+      "cacheHitRatio": "نسبة إصابة الذاكرة المؤقتة",
+      "outputInputRatio": "نسبة المخرجات إلى المدخلات"
+    },
+    "trend": {
+      "splitBy": "التقسيم حسب {{dimension}}",
+      "showing": "عرض {{shown}} من {{total}}",
+      "other": "أخرى ({{total}})"
     }
   },
   "integrations": {

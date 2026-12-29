@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "කණ්ඩායම් කාර්යප්‍රවාහය",
       "teamWorkflowDescription": "Kilo ඔබේ කණ්ඩායම් කාර්යප්‍රවාහයට ගෙන ඒමට Slack, Discord, හෝ Linear සම්බන්ධ කරන්න.",
       "cloudAgentDescription": "සංවිධාන සංවර්ධන කටයුතු සඳහා Cloud Agent සැසියක් ආරම්භ කරන්න."
+    },
+    "period1y": "වසර 1",
+    "periodPicker": "කාල පරිච්ඡේදය",
+    "granularityPicker": "සියුම් මට්ටම",
+    "granularity": {
+      "day": "දිනය"
+    },
+    "costBasisPicker": "පිරිවැය පදනම",
+    "costBasisBilled": "බිල් කළ පිරිවැය",
+    "costBasisMarket": "වෙළඳපොල ඇස්තමේන්තුව",
+    "metrics": {
+      "errorRate": "දෝෂ අනුපාතය",
+      "avgLatencyMs": "සාමාන්‍ය ප්‍රමාදය",
+      "avgGenerationTimeMs": "සාමාන්‍ය උත්පාදන කාලය",
+      "estimatedMarketCost": "ඇස්තමේන්තුගත වෙළඳපොල පිරිවැය",
+      "estimatedMarketCostPerRequest": "ඇස්තමේන්තුගත වෙළඳපොල පිරිවැය / ඉල්ලීම",
+      "tokensPerRequest": "ටෝකන / ඉල්ලීම",
+      "cacheHitRatio": "කෑෂ් හිට් අනුපාතය",
+      "outputInputRatio": "ප්‍රතිදාන / ආදාන අනුපාතය"
+    },
+    "trend": {
+      "splitBy": "{{dimension}} අනුව බෙදන්න",
+      "showing": "{{total}} න් {{shown}} පෙන්වයි",
+      "other": "වෙනත් ({{total}})"
     }
   },
   "integrations": {

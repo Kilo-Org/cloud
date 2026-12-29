@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "Fluxo de traballo do equipo",
       "teamWorkflowDescription": "Conecta Slack, Discord ou Linear para incorporar Kilo ao fluxo de traballo do teu equipo.",
       "cloudAgentDescription": "Inicia unha sesión do Axente na nube para o traballo de desenvolvemento da organización."
+    },
+    "period1y": "1 ano",
+    "periodPicker": "Período",
+    "granularityPicker": "Granularidade",
+    "granularity": {
+      "day": "Día"
+    },
+    "costBasisPicker": "Base de custo",
+    "costBasisBilled": "Custo facturado",
+    "costBasisMarket": "Estimación de mercado",
+    "metrics": {
+      "errorRate": "Taxa de erros",
+      "avgLatencyMs": "Latencia media",
+      "avgGenerationTimeMs": "Tempo medio de xeración",
+      "estimatedMarketCost": "Custo estimado de mercado",
+      "estimatedMarketCostPerRequest": "Custo estimado de mercado / solicitude",
+      "tokensPerRequest": "Tokens / solicitude",
+      "cacheHitRatio": "Ratio de acertos da caché",
+      "outputInputRatio": "Ratio de saída / entrada"
+    },
+    "trend": {
+      "splitBy": "Dividir por {{dimension}}",
+      "showing": "Mostrando {{shown}} de {{total}}",
+      "other": "Outros ({{total}})"
     }
   },
   "integrations": {

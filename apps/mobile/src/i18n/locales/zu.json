@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "Umjikelezo wokusebenza weqembu",
       "teamWorkflowDescription": "Xhuma i-Slack, i-Discord, noma i-Linear ukuletha i-Kilo kumjikelezo wokusebenza weqembu lakho.",
       "cloudAgentDescription": "Qala iseshini ye-Cloud Agent yomsebenzi wokuthuthukisa wenhlangano."
+    },
+    "period1y": "Unyaka ongu-1",
+    "periodPicker": "Isikhawu",
+    "granularityPicker": "Ubukhulu besikhathi",
+    "granularity": {
+      "day": "Usuku"
+    },
+    "costBasisPicker": "Isisekelo sezindleko",
+    "costBasisBilled": "Izindleko ezikhokhisiwe",
+    "costBasisMarket": "Isilinganiso semakethe",
+    "metrics": {
+      "errorRate": "Izinga lamaphutha",
+      "avgLatencyMs": "Ukubambezeleka okumaphakathi",
+      "avgGenerationTimeMs": "Isikhathi sokukhiqiza esimaphakathi",
+      "estimatedMarketCost": "Izindleko zemakethe ezilinganisiwe",
+      "estimatedMarketCostPerRequest": "Izindleko zemakethe ezilinganisiwe / isicelo",
+      "tokensPerRequest": "Amathokheni / isicelo",
+      "cacheHitRatio": "Isilinganiso se-cache hit",
+      "outputInputRatio": "Isilinganiso sokukhipha / kokufaka"
+    },
+    "trend": {
+      "splitBy": "Hlukanisa nge-{{dimension}}",
+      "showing": "Kuboniswa {{shown}} kwe-{{total}}",
+      "other": "Okunye ({{total}})"
     }
   },
   "integrations": {

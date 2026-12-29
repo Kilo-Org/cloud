@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "جریان کاری تیم",
       "teamWorkflowDescription": "Slack، Discord یا Linear را متصل کنید تا Kilo را به جریان کاری تیم خود بیاورید.",
       "cloudAgentDescription": "یک نشست Cloud Agent را برای کارهای توسعه سازمان شروع کنید."
+    },
+    "period1y": "۱ سال",
+    "periodPicker": "بازه",
+    "granularityPicker": "دانه‌بندی",
+    "granularity": {
+      "day": "روز"
+    },
+    "costBasisPicker": "مبنای هزینه",
+    "costBasisBilled": "هزینه صورت‌حساب‌شده",
+    "costBasisMarket": "برآورد بازار",
+    "metrics": {
+      "errorRate": "نرخ خطا",
+      "avgLatencyMs": "میانگین تأخیر",
+      "avgGenerationTimeMs": "میانگین زمان تولید",
+      "estimatedMarketCost": "هزینه تخمینی بازار",
+      "estimatedMarketCostPerRequest": "هزینه تخمینی بازار / درخواست",
+      "tokensPerRequest": "توکن / درخواست",
+      "cacheHitRatio": "نسبت برخورد کش",
+      "outputInputRatio": "نسبت خروجی / ورودی"
+    },
+    "trend": {
+      "splitBy": "تفکیک بر اساس {{dimension}}",
+      "showing": "نمایش {{shown}} از {{total}}",
+      "other": "سایر ({{total}})"
     }
   },
   "integrations": {

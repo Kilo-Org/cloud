@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "Mtiririko wa kazi wa timu",
       "teamWorkflowDescription": "Unganisha Slack, Discord, au Linear ili kuleta Kilo katika mtiririko wa kazi wa timu yako.",
       "cloudAgentDescription": "Anzisha kikao cha Wakala wa Wingu kwa kazi ya uendelezaji ya shirika."
+    },
+    "period1y": "Mwaka 1",
+    "periodPicker": "Kipindi",
+    "granularityPicker": "Kiwango cha ubainishaji",
+    "granularity": {
+      "day": "Siku"
+    },
+    "costBasisPicker": "Msingi wa gharama",
+    "costBasisBilled": "Gharama iliyotozwa",
+    "costBasisMarket": "Makadirio ya soko",
+    "metrics": {
+      "errorRate": "Kiwango cha hitilafu",
+      "avgLatencyMs": "Wastani wa ucheleweshaji",
+      "avgGenerationTimeMs": "Wastani wa muda wa kuzalisha",
+      "estimatedMarketCost": "Gharama ya soko inayokadiriwa",
+      "estimatedMarketCostPerRequest": "Gharama ya soko inayokadiriwa / ombi",
+      "tokensPerRequest": "Tokeni / ombi",
+      "cacheHitRatio": "Uwiano wa kugusa kache",
+      "outputInputRatio": "Uwiano wa matokeo / pembejeo"
+    },
+    "trend": {
+      "splitBy": "Gawanya kwa {{dimension}}",
+      "showing": "Inaonyesha {{shown}} kati ya {{total}}",
+      "other": "Nyingine ({{total}})"
     }
   },
   "integrations": {

@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "ଟିମ୍ ୱାର୍କଫ୍ଲୋ",
       "teamWorkflowDescription": "Kilo କୁ ଆପଣଙ୍କ ଟିମ୍ ୱାର୍କଫ୍ଲୋରେ ଆଣିବା ପାଇଁ Slack, Discord, କିମ୍ବା Linear ସଂଯୋଗ କରନ୍ତୁ।",
       "cloudAgentDescription": "ସଂସ୍ଥା ବିକାଶ କାର୍ଯ୍ୟ ପାଇଁ ଏକ Cloud Agent ସେସନ୍ ଆରମ୍ଭ କରନ୍ତୁ।"
+    },
+    "period1y": "1 ବର୍ଷ",
+    "periodPicker": "ଅବଧି",
+    "granularityPicker": "ଗ୍ରାନୁଲାରିଟି",
+    "granularity": {
+      "day": "ଦିନ"
+    },
+    "costBasisPicker": "ଖର୍ଚ୍ଚ ଆଧାର",
+    "costBasisBilled": "ବିଲ୍ ହୋଇଥିବା ଖର୍ଚ୍ଚ",
+    "costBasisMarket": "ବଜାର ଅନୁମାନ",
+    "metrics": {
+      "errorRate": "ତ୍ରୁଟି ହାର",
+      "avgLatencyMs": "ହାରାହାରି ଲେଟେନ୍ସି",
+      "avgGenerationTimeMs": "ହାରାହାରି ଉତ୍ପାଦନ ସମୟ",
+      "estimatedMarketCost": "ଅନୁମାନିତ ବଜାର ଖର୍ଚ୍ଚ",
+      "estimatedMarketCostPerRequest": "ଅନୁମାନିତ ବଜାର ଖର୍ଚ୍ଚ / ଅନୁରୋଧ",
+      "tokensPerRequest": "ଟୋକନ୍ / ଅନୁରୋଧ",
+      "cacheHitRatio": "କ୍ୟାସ୍ ହିଟ୍ ଅନୁପାତ",
+      "outputInputRatio": "ଆଉଟପୁଟ୍ / ଇନପୁଟ୍ ଅନୁପାତ"
+    },
+    "trend": {
+      "splitBy": "{{dimension}} ଅନୁସାରେ ବିଭାଜନ",
+      "showing": "{{total}} ମଧ୍ୟରୁ {{shown}} ଦେଖାଯାଉଛି",
+      "other": "ଅନ୍ୟ ({{total}})"
     }
   },
   "integrations": {

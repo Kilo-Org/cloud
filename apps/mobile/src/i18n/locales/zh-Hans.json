@@ -5101,6 +5101,30 @@
       "teamWorkflowTitle": "团队工作流",
       "teamWorkflowDescription": "连接 Slack、Discord 或 Linear，将 Kilo 融入你的团队工作流。",
       "cloudAgentDescription": "为组织开发工作启动 Cloud Agent 会话。"
+    },
+    "period1y": "1 年",
+    "periodPicker": "周期",
+    "granularityPicker": "粒度",
+    "granularity": {
+      "day": "天"
+    },
+    "costBasisPicker": "费用基准",
+    "costBasisBilled": "计费费用",
+    "costBasisMarket": "市场估价",
+    "metrics": {
+      "errorRate": "错误率",
+      "avgLatencyMs": "平均延迟",
+      "avgGenerationTimeMs": "平均生成时间",
+      "estimatedMarketCost": "预估市场费用",
+      "estimatedMarketCostPerRequest": "预估市场费用 / 请求",
+      "tokensPerRequest": "词元 / 请求",
+      "cacheHitRatio": "缓存命中率",
+      "outputInputRatio": "输出 / 输入比"
+    },
+    "trend": {
+      "splitBy": "按{{dimension}}拆分",
+      "showing": "显示 {{shown}} 项，共 {{total}} 项",
+      "other": "其他（{{total}}）"
     }
   },
   "integrations": {

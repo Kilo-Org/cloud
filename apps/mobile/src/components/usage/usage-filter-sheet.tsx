@@ -27,8 +27,13 @@ import { foldForSearch } from '@/i18n/fold-for-search';
 import { tabEntryA11y } from '@/lib/a11y/tab-entry';
 import { useLiveFontScale } from '@/lib/font-scale/system-font-scale-context';
 import { useOrgWithMembers } from '@/lib/hooks/use-organization-queries';
-import { type UsageScope, useUsageFilterSuggestions } from '@/lib/hooks/use-usage-analytics';
-import { type UsageRange } from '@/lib/hooks/usage-window';
+import {
+  type UsageCostSource,
+  type UsageGranularity,
+  type UsageScope,
+  useUsageFilterSuggestions,
+} from '@/lib/hooks/use-usage-analytics';
+import { type UsagePeriodOrRange } from '@/lib/hooks/usage-window';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { cn } from '@/lib/utils';
 
@@ -122,7 +127,9 @@ type UsageFilterSheetProps = Omit<
   | 'onSearchChange'
   | 'suggestions'
 > & {
-  range: UsageRange;
+  range: UsagePeriodOrRange;
+  granularity?: UsageGranularity;
+  costSource?: UsageCostSource;
 };
 
 /**
@@ -462,6 +469,8 @@ export function UsageFilterSheet({
   onClose,
   scope,
   range,
+  granularity,
+  costSource,
   filters,
   onAddFilter,
 }: Readonly<UsageFilterSheetProps>) {
@@ -470,7 +479,10 @@ export function UsageFilterSheet({
   const [search, setSearch] = useState('');
   const dimensions = dimensionsForScope(scope);
   const activeDimension = dimensions.includes(dimension) ? dimension : (dimensions[0] ?? 'feature');
-  const suggestions = useUsageFilterSuggestions(scope, range, activeDimension, visible);
+  const suggestions = useUsageFilterSuggestions(scope, range, activeDimension, visible, {
+    granularity,
+    costSource,
+  });
   return (
     <UsageFilterSheetView
       visible={visible}

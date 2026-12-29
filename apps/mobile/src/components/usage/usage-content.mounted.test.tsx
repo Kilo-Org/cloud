@@ -39,6 +39,11 @@ const usage = vi.hoisted(() => {
   return {
     summary: summary as Summary | undefined,
     points: [],
+    series: undefined as unknown,
+    seriesLoading: false,
+    effectiveGranularity: 'day' as string,
+    window: { startDate: '2026-11-06T00:00:00.000Z', endDate: '2026-11-12T15:30:00.000Z' },
+    coveredWindow: { startDate: '2026-11-06T00:00:00.000Z', endDate: '2026-11-12T15:30:00.000Z' },
     models: [] as Entry[] | undefined,
     features: [] as Entry[] | undefined,
     projects: [] as Entry[] | undefined,
@@ -54,6 +59,9 @@ const usage = vi.hoisted(() => {
     historyPartial: false,
     isFetching: false,
     refetch: (): void => undefined,
+    members: undefined as
+      | { members: { id: string; status: string; email?: string; name?: string }[] }
+      | undefined,
     calls: [] as unknown[][],
   };
 });
@@ -88,7 +96,13 @@ vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
 vi.mock('@/components/usage/compute-charges-section', () => ({
   ComputeChargesSection: 'ComputeChargesSection',
 }));
-vi.mock('@/components/usage/usage-bar-chart', () => ({ UsageBarChart: 'UsageBarChart' }));
+vi.mock('@/components/usage/usage-trend-chart', () => ({ UsageTrendChart: 'UsageTrendChart' }));
+vi.mock('@/components/usage/usage-option-picker', () => ({
+  UsageOptionPicker: 'UsageOptionPicker',
+}));
+vi.mock('@/lib/hooks/use-organization-queries', () => ({
+  useOrgWithMembers: () => ({ data: usage.members }),
+}));
 vi.mock('@/components/usage/usage-breakdown-list', () => ({
   UsageBreakdownList: 'UsageBreakdownList',
 }));
@@ -121,7 +135,11 @@ afterEach(() => {
   usage.projects = [];
   usage.users = [];
   usage.summaryError = null;
+  usage.series = undefined;
+  usage.seriesLoading = false;
+  usage.effectiveGranularity = 'day';
   usage.seriesError = null;
+  usage.members = undefined;
   usage.modelsError = null;
   usage.featuresError = null;
   usage.projectsError = null;
@@ -325,7 +343,7 @@ describe('UsageContent summary grid', () => {
       createElement(UsageContent, { scope: { kind: 'personal' } })
     );
     expect(personal.renderer.root.findAll(isCardTile)).toHaveLength(5);
-    expect(personal.renderer.root.findAllByType('Skeleton')).toHaveLength(10);
+    expect(personal.renderer.root.findAllByType('Skeleton')).toHaveLength(16);
     personal.unmount();
 
     const orgWide = await renderWithProviders(
@@ -335,15 +353,12 @@ describe('UsageContent summary grid', () => {
     );
     const orgCards = orgWide.renderer.root.findAll(isCardTile);
     expect(orgCards).toHaveLength(6);
-    expect(orgWide.renderer.root.findAllByType('Skeleton')).toHaveLength(13);
+    expect(orgWide.renderer.root.findAllByType('Skeleton')).toHaveLength(19);
 
     // Every summary placeholder bar takes the loaded line box (h-8 figure, h-4
     // caption), and the active-users card reserves its detail floor just like
     // the loaded tile does.
-    const summaryCards = orgCards.filter(
-      card =>
-        !card.findAllByType('Skeleton').some(node => String(node.props.className).includes('h-32'))
-    );
+    const summaryCards = orgCards.filter(card => card.props.testID !== 'usage-trend-loading');
     expect(summaryCards).toHaveLength(5);
     const barClasses = summaryCards.flatMap(card =>
       card.findAllByType('Skeleton').map(node => String(node.props.className))
@@ -688,13 +703,12 @@ describe('UsageContent detailed breakdown entry', () => {
     const { renderer, unmount } = await renderWithProviders(
       createElement(UsageContent, { scope: { kind: 'personal' }, onOpenBreakdown })
     );
-    const rangePicker = renderer.root.find(
+    const periodPicker = renderer.root.find(
       node =>
-        Object.is(node.type, 'SegmentedControl') &&
-        node.props.accessibilityLabel === i18n.t('usage.rangePicker')
+        Object.is(node.type, 'UsageOptionPicker') && node.props.testID === 'usage-period-picker'
     );
     act(() => {
-      (rangePicker.props.onChange as (value: string) => void)('7d');
+      (periodPicker.props.onChange as (value: string) => void)('7d');
     });
     const sheet = renderer.root.findByType('UsageFilterSheet');
     act(() => {
@@ -772,13 +786,12 @@ describe('UsageContent view switcher', () => {
     ).toHaveLength(1);
     expect(usage.calls.at(-1)?.[4]).toBe(false);
 
-    const rangePicker = renderer.root.find(
+    const periodPicker = renderer.root.find(
       node =>
-        Object.is(node.type, 'SegmentedControl') &&
-        node.props.accessibilityLabel === i18n.t('usage.rangePicker')
+        Object.is(node.type, 'UsageOptionPicker') && node.props.testID === 'usage-period-picker'
     );
     act(() => {
-      (rangePicker.props.onChange as (value: string) => void)('30d');
+      (periodPicker.props.onChange as (value: string) => void)('30d');
     });
     expect(usage.calls.at(-1)?.[1]).toBe('30d');
     expect(usage.calls.at(-1)?.[4]).toBe(false);
@@ -787,6 +800,199 @@ describe('UsageContent view switcher', () => {
       (viewTabs.props.onChange as (value: string) => void)('usage');
     });
     expect(usage.calls.at(-1)?.[4]).toBe(true);
+    unmount();
+  });
+});
+
+function findOptionPicker(
+  renderer: Awaited<ReturnType<typeof renderWithProviders>>['renderer'],
+  testID: string
+) {
+  return renderer.root.find(
+    node => Object.is(node.type, 'UsageOptionPicker') && node.props.testID === testID
+  );
+}
+
+function optionValues(picker: Awaited<ReturnType<typeof findOptionPicker>>): string[] {
+  return (picker.props.options as readonly { value: string }[]).map(option => option.value);
+}
+
+function changeOption(
+  renderer: Awaited<ReturnType<typeof renderWithProviders>>['renderer'],
+  testID: string,
+  value: string
+) {
+  const picker = findOptionPicker(renderer, testID);
+  act(() => {
+    (picker.props.onChange as (value: string) => void)(value);
+  });
+}
+
+describe('UsageContent trend controls', () => {
+  it('offers period, period-aware granularity, cost basis, all metrics and grouping', async () => {
+    usage.calls = [];
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+
+    expect(optionValues(findOptionPicker(renderer, 'usage-period-picker'))).toEqual([
+      'today',
+      'yesterday',
+      '7d',
+      '30d',
+      '1y',
+    ]);
+    expect(findOptionPicker(renderer, 'usage-granularity-picker').props.value).toBe('day');
+    expect(optionValues(findOptionPicker(renderer, 'usage-granularity-picker'))).toEqual([
+      'day',
+      'week',
+      'month',
+    ]);
+    expect(optionValues(findOptionPicker(renderer, 'usage-metric-picker'))).toHaveLength(12);
+    expect(optionValues(findOptionPicker(renderer, 'usage-group-by-picker'))).toEqual([
+      'none',
+      'feature',
+      'model',
+      'mode',
+      'inferenceProvider',
+      'project',
+    ]);
+    expect(usage.calls.at(-1)?.[5]).toEqual({
+      granularity: 'day',
+      costSource: 'cost',
+      splitBy: 'none',
+    });
+
+    changeOption(renderer, 'usage-period-picker', '7d');
+    expect(usage.calls.at(-1)?.[1]).toBe('7d');
+    expect(findOptionPicker(renderer, 'usage-granularity-picker').props.value).toBe('hour');
+    expect(optionValues(findOptionPicker(renderer, 'usage-granularity-picker'))).toEqual([
+      'hour',
+      'day',
+    ]);
+    expect(usage.calls.at(-1)?.[5]).toEqual({
+      granularity: 'hour',
+      costSource: 'cost',
+      splitBy: 'none',
+    });
+
+    changeOption(renderer, 'usage-period-picker', '1y');
+    expect(findOptionPicker(renderer, 'usage-granularity-picker').props.value).toBe('month');
+    expect(usage.calls.at(-1)?.[5]).toMatchObject({ granularity: 'month' });
+
+    changeOption(renderer, 'usage-cost-source-picker', 'market');
+    const metricPicker = findOptionPicker(renderer, 'usage-metric-picker');
+    const metricOption = (value: string) =>
+      (metricPicker.props.options as readonly { value: string; label: string }[]).find(
+        option => option.value === value
+      )?.label;
+    expect(metricOption('cost')).toBe(i18n.t('usage.metrics.estimatedMarketCost'));
+    expect(metricOption('costPerRequest')).toBe(
+      i18n.t('usage.metrics.estimatedMarketCostPerRequest')
+    );
+    expect(usage.calls.at(-1)?.[5]).toMatchObject({ costSource: 'market' });
+
+    changeOption(renderer, 'usage-metric-picker', 'errorRate');
+    expect(usage.calls.at(-1)?.[2]).toBe('errorRate');
+    expect(usage.calls.at(-1)?.[5]).toMatchObject({
+      granularity: 'month',
+      costSource: 'market',
+      splitBy: 'none',
+    });
+    unmount();
+  });
+
+  it('offers user grouping only for org-wide scopes and clamps it on scope loss', async () => {
+    usage.calls = [];
+    const orgWide = {
+      kind: 'organization' as const,
+      organizationId: 'org-1',
+      orgWide: true,
+    };
+    const { renderer, queryClient, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: orgWide })
+    );
+    const updateScope = (scope: Parameters<typeof UsageContent>[0]['scope']) => {
+      act(() => {
+        renderer.update(
+          createElement(
+            QueryClientProvider,
+            { client: queryClient },
+            createElement(UsageContent, { scope })
+          )
+        );
+      });
+    };
+
+    expect(optionValues(findOptionPicker(renderer, 'usage-group-by-picker'))).toContain('user');
+    changeOption(renderer, 'usage-group-by-picker', 'user');
+    expect(usage.calls.at(-1)?.[5]).toMatchObject({ splitBy: 'user' });
+    expect(findOptionPicker(renderer, 'usage-group-by-picker').props.value).toBe('user');
+
+    updateScope({ kind: 'organization', organizationId: 'org-1', orgWide: false });
+    expect(usage.calls.at(-1)?.[5]).toMatchObject({ splitBy: 'none' });
+    expect(findOptionPicker(renderer, 'usage-group-by-picker').props.value).toBe('none');
+    expect(optionValues(findOptionPicker(renderer, 'usage-group-by-picker'))).not.toContain('user');
+    unmount();
+  });
+
+  it('resolves grouped series labels and passes period options to breakdown and compute', async () => {
+    usage.calls = [];
+    usage.members = {
+      members: [{ id: 'user-1', status: 'active', email: 'ada@example.com', name: 'Ada' }],
+    };
+    usage.series = {
+      effectiveGranularity: 'day',
+      timeseries: [{ datetime: '2026-12-01', value: 100, label: 'user-1' }],
+    };
+    const onOpenBreakdown = vi.fn<() => void>();
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, {
+        scope: { kind: 'organization', organizationId: 'org-1', orgWide: true },
+        onOpenBreakdown,
+      })
+    );
+
+    changeOption(renderer, 'usage-group-by-picker', 'user');
+    let chart = renderer.root.findByType('UsageTrendChart');
+    expect(chart.props.splitBy).toBe('user');
+    let labelFor = chart.props.seriesLabelFor as (key: string) => string;
+    expect(labelFor('user-1')).toBe('ada@example.com');
+    expect(labelFor('')).toBe(i18n.t('usage.unattributed'));
+
+    changeOption(renderer, 'usage-group-by-picker', 'project');
+    chart = renderer.root.findByType('UsageTrendChart');
+    labelFor = chart.props.seriesLabelFor as (key: string) => string;
+    expect(labelFor('handbook')).toBe('handbook');
+    expect(labelFor('')).toBe(i18n.t('usage.unattributed'));
+
+    changeOption(renderer, 'usage-group-by-picker', 'model');
+    chart = renderer.root.findByType('UsageTrendChart');
+    labelFor = chart.props.seriesLabelFor as (key: string) => string;
+    expect(labelFor('anthropic/claude-sonnet-4')).toBe('anthropic/claude-sonnet-4');
+
+    changeOption(renderer, 'usage-period-picker', '1y');
+    const sheet = renderer.root.findByType('UsageFilterSheet');
+    expect(sheet.props.range).toBe('1y');
+    expect(sheet.props.granularity).toBe('month');
+    const entry = renderer.root.findByType('ConfigureRow');
+    act(() => {
+      (entry.props.onPress as () => void)();
+    });
+    expect(onOpenBreakdown).toHaveBeenCalledWith({
+      range: '90d',
+      filters: expect.any(Object),
+    });
+
+    const viewTabs = renderer.root.find(
+      node =>
+        Object.is(node.type, 'SegmentedControl') &&
+        node.props.accessibilityLabel === i18n.t('usage.viewPicker')
+    );
+    act(() => {
+      (viewTabs.props.onChange as (value: string) => void)('compute');
+    });
+    expect(renderer.root.findByType('ComputeChargesSection').props.range).toBe('1y');
     unmount();
   });
 });

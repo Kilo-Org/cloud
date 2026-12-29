@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "Tiimin työnkulku",
       "teamWorkflowDescription": "Yhdistä Slack, Discord tai Linear tuodaksesi Kilon tiimisi työnkulkuun.",
       "cloudAgentDescription": "Aloita Cloud Agent -istunto organisaation kehitystyötä varten."
+    },
+    "period1y": "1 vuosi",
+    "periodPicker": "Ajanjakso",
+    "granularityPicker": "Tarkkuus",
+    "granularity": {
+      "day": "Päivä"
+    },
+    "costBasisPicker": "Kustannusperuste",
+    "costBasisBilled": "Laskutettu kustannus",
+    "costBasisMarket": "Markkina-arvio",
+    "metrics": {
+      "errorRate": "Virheprosentti",
+      "avgLatencyMs": "Keskimääräinen latenssi",
+      "avgGenerationTimeMs": "Keskimääräinen generointiaika",
+      "estimatedMarketCost": "Arvioitu markkinakustannus",
+      "estimatedMarketCostPerRequest": "Arvioitu markkinakustannus / pyyntö",
+      "tokensPerRequest": "Tokenit / pyyntö",
+      "cacheHitRatio": "Välimuistin osumasuhde",
+      "outputInputRatio": "Tuotoksen / syötteen suhde"
+    },
+    "trend": {
+      "splitBy": "Jaa: {{dimension}}",
+      "showing": "Näytetään {{shown}} / {{total}}",
+      "other": "Muut ({{total}})"
     }
   },
   "integrations": {

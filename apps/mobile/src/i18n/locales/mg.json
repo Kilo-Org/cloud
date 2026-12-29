@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "Fizotran'ny ekipa",
       "teamWorkflowDescription": "Ampifandraiso ny Slack, Discord, na Linear mba hampidirana an'i Kilo ao amin'ny fizotran'ny ekipanao.",
       "cloudAgentDescription": "Atombohy ny sesion'ny Cloud Agent ho an'ny asa fampandrosoana ao amin'ny fikambanana."
+    },
+    "period1y": "1 taona",
+    "periodPicker": "Fe-potoana",
+    "granularityPicker": "Hakitron'ny fotoana",
+    "granularity": {
+      "day": "Andro"
+    },
+    "costBasisPicker": "Fototry ny sara",
+    "costBasisBilled": "Sara naloa",
+    "costBasisMarket": "Tombanana ara-tsena",
+    "metrics": {
+      "errorRate": "Taham-pahadisoana",
+      "avgLatencyMs": "Fahatarana antonony",
+      "avgGenerationTimeMs": "Fotoana famokarana antonony",
+      "estimatedMarketCost": "Sara ara-tsena tombanana",
+      "estimatedMarketCostPerRequest": "Sara ara-tsena tombanana / fangatahana",
+      "tokensPerRequest": "Sombin-tsoratra / fangatahana",
+      "cacheHitRatio": "Tahan'ny fahitana cache",
+      "outputInputRatio": "Tahan'ny vokatra / fidirana"
+    },
+    "trend": {
+      "splitBy": "Zaraina araka ny {{dimension}}",
+      "showing": "Mampiseho {{shown}} amin'ny {{total}}",
+      "other": "Hafa ({{total}})"
     }
   },
   "integrations": {

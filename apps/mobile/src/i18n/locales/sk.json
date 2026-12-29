@@ -5383,6 +5383,30 @@
       "teamWorkflowTitle": "Tímový pracovný postup",
       "teamWorkflowDescription": "Pripojte Slack, Discord alebo Linear, aby ste Kilo vniesli do pracovného postupu tímu.",
       "cloudAgentDescription": "Spustite reláciu Cloud Agent pre vývojovú prácu organizácie."
+    },
+    "period1y": "1 rok",
+    "periodPicker": "Obdobie",
+    "granularityPicker": "Granularita",
+    "granularity": {
+      "day": "Deň"
+    },
+    "costBasisPicker": "Základ nákladov",
+    "costBasisBilled": "Účtované náklady",
+    "costBasisMarket": "Trhový odhad",
+    "metrics": {
+      "errorRate": "Miera chýb",
+      "avgLatencyMs": "Priem. latencia",
+      "avgGenerationTimeMs": "Priem. čas generovania",
+      "estimatedMarketCost": "Odhadované trhové náklady",
+      "estimatedMarketCostPerRequest": "Odhadované trhové náklady / požiadavka",
+      "tokensPerRequest": "Tokeny / požiadavka",
+      "cacheHitRatio": "Miera zásahov do vyrovnávacej pamäte",
+      "outputInputRatio": "Pomer výstupu / vstupu"
+    },
+    "trend": {
+      "splitBy": "Rozdeliť podľa {{dimension}}",
+      "showing": "Zobrazené {{shown}} z {{total}}",
+      "other": "Ostatné ({{total}})"
     }
   },
   "integrations": {

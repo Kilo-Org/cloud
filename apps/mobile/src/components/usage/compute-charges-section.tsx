@@ -17,7 +17,7 @@ import {
   type ComputeChargesGroupBy,
   useComputeCharges,
 } from '@/lib/hooks/use-compute-charges';
-import { type UsageRange } from '@/lib/hooks/usage-window';
+import { type UsagePeriodOrRange } from '@/lib/hooks/usage-window';
 import { formatCalendarDate, formatDurationIncludingZero } from '@/lib/format';
 
 import { selectUsageErrorView } from './usage-error-view';
@@ -231,7 +231,7 @@ function AllOrganizationsComputeNotice() {
 function ComputeChargesConnected({
   scope,
   range,
-}: Readonly<{ scope: SingleOrganizationUsageScope; range: UsageRange }>) {
+}: Readonly<{ scope: SingleOrganizationUsageScope; range: UsagePeriodOrRange }>) {
   const [groupBy, setGroupBy] = useState<ComputeChargesGroupBy>('day');
   const resetKey = `${range}:${groupBy}:${usageScopeKey(scope)}`;
   const [pageState, setPageState] = useState(() => ({ key: resetKey, page: 0 }));
@@ -278,7 +278,7 @@ function ComputeChargesConnected({
 export function ComputeChargesSection({
   scope,
   range,
-}: Readonly<{ scope: UsageScope; range: UsageRange }>) {
+}: Readonly<{ scope: UsageScope; range: UsagePeriodOrRange }>) {
   if (scope.kind === 'all-organizations') {
     return <AllOrganizationsComputeNotice />;
   }

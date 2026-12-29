@@ -5287,6 +5287,30 @@
       "teamWorkflowTitle": "Komandas darbplūsma",
       "teamWorkflowDescription": "Savienojiet Slack, Discord vai Linear, lai iekļautu Kilo jūsu komandas darbplūsmā.",
       "cloudAgentDescription": "Sāciet Cloud Agent sesiju organizācijas izstrādes darbam."
+    },
+    "period1y": "1 gads",
+    "periodPicker": "Periods",
+    "granularityPicker": "Granularitāte",
+    "granularity": {
+      "day": "Diena"
+    },
+    "costBasisPicker": "Izmaksu bāze",
+    "costBasisBilled": "Norēķinātās izmaksas",
+    "costBasisMarket": "Tirgus aplēse",
+    "metrics": {
+      "errorRate": "Kļūdu īpatsvars",
+      "avgLatencyMs": "Vid. latentums",
+      "avgGenerationTimeMs": "Vid. ģenerēšanas laiks",
+      "estimatedMarketCost": "Aplēstās tirgus izmaksas",
+      "estimatedMarketCostPerRequest": "Aplēstās tirgus izmaksas / pieprasījumu",
+      "tokensPerRequest": "Tokeni / pieprasījumu",
+      "cacheHitRatio": "Kešatmiņas trāpījumu attiecība",
+      "outputInputRatio": "Izvades / ievades attiecība"
+    },
+    "trend": {
+      "splitBy": "Sadalīt pēc {{dimension}}",
+      "showing": "Rāda {{shown}} no {{total}}",
+      "other": "Citi ({{total}})"
     }
   },
   "integrations": {

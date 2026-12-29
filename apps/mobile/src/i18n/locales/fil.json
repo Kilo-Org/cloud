@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "Daloy ng trabaho ng team",
       "teamWorkflowDescription": "Ikonekta ang Slack, Discord, o Linear upang dalhin ang Kilo sa daloy ng trabaho ng team mo.",
       "cloudAgentDescription": "Simulan ang isang session ng Cloud Agent para sa trabaho sa development ng organisasyon."
+    },
+    "period1y": "1 taon",
+    "periodPicker": "Panahon",
+    "granularityPicker": "Antas ng detalye",
+    "granularity": {
+      "day": "Araw"
+    },
+    "costBasisPicker": "Batayan ng gastos",
+    "costBasisBilled": "Sinisingil na gastos",
+    "costBasisMarket": "Tantya sa market",
+    "metrics": {
+      "errorRate": "Rate ng error",
+      "avgLatencyMs": "Avg na latency",
+      "avgGenerationTimeMs": "Avg na oras ng pagbuo",
+      "estimatedMarketCost": "Tantyang gastos sa market",
+      "estimatedMarketCostPerRequest": "Tantyang gastos sa market / kahilingan",
+      "tokensPerRequest": "Mga token / kahilingan",
+      "cacheHitRatio": "Ratio ng cache hit",
+      "outputInputRatio": "Ratio ng output / input"
+    },
+    "trend": {
+      "splitBy": "Hatiin ayon sa {{dimension}}",
+      "showing": "Ipinapakita ang {{shown}} ng {{total}}",
+      "other": "Iba pa ({{total}})"
     }
   },
   "integrations": {

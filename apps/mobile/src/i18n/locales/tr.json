@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "Ekip iş akışı",
       "teamWorkflowDescription": "Kilo'yu ekip iş akışınıza getirmek için Slack, Discord veya Linear'ı bağlayın.",
       "cloudAgentDescription": "Organizasyon geliştirme çalışmaları için bir Cloud Agent oturumu başlatın."
+    },
+    "period1y": "1 yıl",
+    "periodPicker": "Dönem",
+    "granularityPicker": "Ayrıntı düzeyi",
+    "granularity": {
+      "day": "Gün"
+    },
+    "costBasisPicker": "Maliyet esası",
+    "costBasisBilled": "Faturalanan maliyet",
+    "costBasisMarket": "Piyasa tahmini",
+    "metrics": {
+      "errorRate": "Hata oranı",
+      "avgLatencyMs": "Ort. gecikme",
+      "avgGenerationTimeMs": "Ort. üretim süresi",
+      "estimatedMarketCost": "Tahmini piyasa maliyeti",
+      "estimatedMarketCostPerRequest": "Tahmini piyasa maliyeti / istek",
+      "tokensPerRequest": "Token / istek",
+      "cacheHitRatio": "Önbellek isabet oranı",
+      "outputInputRatio": "Çıktı / girdi oranı"
+    },
+    "trend": {
+      "splitBy": "{{dimension}} boyutuna göre ayır",
+      "showing": "{{total}} içinden {{shown}} gösteriliyor",
+      "other": "Diğer ({{total}})"
     }
   },
   "integrations": {

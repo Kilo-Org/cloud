@@ -1,6 +1,6 @@
 import Svg, { Rect } from 'react-native-svg';
 import { useTranslation } from 'react-i18next';
-import { I18nManager, useColorScheme, View } from 'react-native';
+import { I18nManager, View } from 'react-native';
 
 import { Card } from '@/components/ui/card';
 import { Text } from '@/components/ui/text';
@@ -12,6 +12,8 @@ type UsageBarChartProps = {
   points: readonly { datetime: string; value: number }[];
   /** Names what the bars measure; the caption under them stays readable without it. */
   accessibilityLabel: string;
+  /** Formats the first and last bucket captions; defaults to the calendar-date label. */
+  formatTick?: (datetime: string) => string;
 };
 
 const PLOT_HEIGHT = 120;
@@ -26,13 +28,18 @@ const MIN_VISIBLE_HEIGHT = 1.5;
  * stretches to the row — no measurement pass, so the chart paints on its first
  * frame and keeps its height through rotation.
  */
-export function UsageBarChart({ points, accessibilityLabel }: Readonly<UsageBarChartProps>) {
+export function UsageBarChart({
+  points,
+  accessibilityLabel,
+  formatTick,
+}: Readonly<UsageBarChartProps>) {
   const colors = useThemeColors();
-  // In dark mode the full-chart accent is the softer `--selection` tone, the
-  // same swap large accent fills make elsewhere (the device-session badge);
-  // light mode stays on `primary`.
-  const barFill = useColorScheme() === 'dark' ? colors.selection : colors.primary;
+  // Bars use the primary accent in every theme so the single-series chart
+  // matches the grouped trend lines and action accents.
+  const barFill = colors.primary;
   const { i18n } = useTranslation();
+  const tickLabel = (value: string) =>
+    formatTick === undefined ? formatCalendarDate(value, i18n.language) : formatTick(value);
   let peak = 0;
   for (const point of points) {
     peak = Math.max(peak, point.value);
@@ -82,10 +89,8 @@ export function UsageBarChart({ points, accessibilityLabel }: Readonly<UsageBarC
       </Card>
       {first != null && (
         <View className="flex-row justify-between">
-          <Text variant="caption">{formatCalendarDate(first, i18n.language)}</Text>
-          {last != null && last !== first && (
-            <Text variant="caption">{formatCalendarDate(last, i18n.language)}</Text>
-          )}
+          <Text variant="caption">{tickLabel(first)}</Text>
+          {last != null && last !== first && <Text variant="caption">{tickLabel(last)}</Text>}
         </View>
       )}
     </View>

@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "გუნდის სამუშაო ნაკადი",
       "teamWorkflowDescription": "დააკავშირეთ Slack, Discord ან Linear, რათა Kilo თქვენს გუნდის სამუშაო ნაკადში ჩართოთ.",
       "cloudAgentDescription": "დაიწყეთ Cloud Agent-ის სესია ორგანიზაციის დეველოპმენტის სამუშაოსთვის."
+    },
+    "period1y": "1 წელი",
+    "periodPicker": "პერიოდი",
+    "granularityPicker": "გრანულარობა",
+    "granularity": {
+      "day": "დღე"
+    },
+    "costBasisPicker": "ღირებულების საფუძველი",
+    "costBasisBilled": "დარიცხული ღირებულება",
+    "costBasisMarket": "საბაზრო შეფასება",
+    "metrics": {
+      "errorRate": "შეცდომების მაჩვენებელი",
+      "avgLatencyMs": "საშ. შეყოვნება",
+      "avgGenerationTimeMs": "საშ. გენერაციის დრო",
+      "estimatedMarketCost": "სავარაუდო საბაზრო ღირებულება",
+      "estimatedMarketCostPerRequest": "სავარაუდო საბაზრო ღირებულება / მოთხოვნა",
+      "tokensPerRequest": "ტოკენები / მოთხოვნა",
+      "cacheHitRatio": "ქეშის მოხვედრის თანაფარდობა",
+      "outputInputRatio": "გამომავალი / შემავალი თანაფარდობა"
+    },
+    "trend": {
+      "splitBy": "{{dimension}}-ის მიხედვით დაყოფა",
+      "showing": "ნაჩვენებია {{shown}} {{total}}-დან",
+      "other": "სხვა ({{total}})"
     }
   },
   "integrations": {

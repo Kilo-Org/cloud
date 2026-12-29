@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "Rerenga mahi rōpū",
       "teamWorkflowDescription": "Honoa a Slack, Discord, Linear rānei kia mauria ai a Kilo ki tō rerenga mahi rōpū.",
       "cloudAgentDescription": "Tīmatahia he wātū Cloud Agent mō ngā mahi whanaketanga a te whakahaere."
+    },
+    "period1y": "1 tau",
+    "periodPicker": "Wā",
+    "granularityPicker": "Mokowā wā",
+    "granularity": {
+      "day": "Rā"
+    },
+    "costBasisPicker": "Pūtake utu",
+    "costBasisBilled": "Utu kua pinea",
+    "costBasisMarket": "Whakatau tata mākete",
+    "metrics": {
+      "errorRate": "Reiti hapa",
+      "avgLatencyMs": "Whakaroa toharite",
+      "avgGenerationTimeMs": "Wā whakaputa toharite",
+      "estimatedMarketCost": "Utu mākete whakatau tata",
+      "estimatedMarketCostPerRequest": "Utu mākete whakatau tata / tono",
+      "tokensPerRequest": "Tōkena / tono",
+      "cacheHitRatio": "Ōwehenga patu kāche",
+      "outputInputRatio": "Ōwehenga putanga / tāuru"
+    },
+    "trend": {
+      "splitBy": "Wehe mā {{dimension}}",
+      "showing": "E whakaatu ana i {{shown}} o {{total}}",
+      "other": "Ētahi atu ({{total}})"
     }
   },
   "integrations": {

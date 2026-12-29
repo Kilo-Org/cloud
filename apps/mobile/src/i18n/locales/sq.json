@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "Rrjedha e punës së ekipit",
       "teamWorkflowDescription": "Lidhni Slack, Discord ose Linear për të sjellë Kilo në rrjedhën e punës së ekipit tuaj.",
       "cloudAgentDescription": "Nisni një sesion Cloud Agent për punë zhvillimi të organizatës."
+    },
+    "period1y": "1 vit",
+    "periodPicker": "Periudha",
+    "granularityPicker": "Granulariteti",
+    "granularity": {
+      "day": "Dita"
+    },
+    "costBasisPicker": "Baza e kostos",
+    "costBasisBilled": "Kosto e faturuar",
+    "costBasisMarket": "Vlerësim i tregut",
+    "metrics": {
+      "errorRate": "Norma e gabimeve",
+      "avgLatencyMs": "Vonesa mesatare",
+      "avgGenerationTimeMs": "Koha mesatare e gjenerimit",
+      "estimatedMarketCost": "Kosto e vlerësuar e tregut",
+      "estimatedMarketCostPerRequest": "Kosto e vlerësuar e tregut / kërkesë",
+      "tokensPerRequest": "Tokenë / kërkesë",
+      "cacheHitRatio": "Norma e goditjeve të cache",
+      "outputInputRatio": "Raporti dalje / hyrje"
+    },
+    "trend": {
+      "splitBy": "Ndaj sipas {{dimension}}",
+      "showing": "Duke shfaqur {{shown}} nga {{total}}",
+      "other": "Të tjera ({{total}})"
     }
   },
   "integrations": {

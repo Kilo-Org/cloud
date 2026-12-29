@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "Teymisvinnuflæði",
       "teamWorkflowDescription": "Tengdu Slack, Discord eða Linear til að færa Kilo inn í vinnuflæði teymisins þíns.",
       "cloudAgentDescription": "Byrjaðu lotu Cloud Agent fyrir þróunarvinnu fyrirtækisins."
+    },
+    "period1y": "1 ár",
+    "periodPicker": "Tímabil",
+    "granularityPicker": "Upplausn",
+    "granularity": {
+      "day": "Dagur"
+    },
+    "costBasisPicker": "Kostnaðargrundvöllur",
+    "costBasisBilled": "Reikningsfærður kostnaður",
+    "costBasisMarket": "Markaðsmat",
+    "metrics": {
+      "errorRate": "Villuhlutfall",
+      "avgLatencyMs": "Meðalbiðtími",
+      "avgGenerationTimeMs": "Meðalframleiðslutími",
+      "estimatedMarketCost": "Áætlaður markaðskostnaður",
+      "estimatedMarketCostPerRequest": "Áætlaður markaðskostnaður / beiðni",
+      "tokensPerRequest": "Tókar / beiðni",
+      "cacheHitRatio": "Hlutfall skyndiminnishita",
+      "outputInputRatio": "Hlutfall úttaks / inntaks"
+    },
+    "trend": {
+      "splitBy": "Skipta eftir {{dimension}}",
+      "showing": "Sýnir {{shown}} af {{total}}",
+      "other": "Annað ({{total}})"
     }
   },
   "integrations": {

@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "Командалық жұмыс ағыны",
       "teamWorkflowDescription": "Slack, Discord немесе Linear қызметтерін қосып, Kilo-ны командалық жұмыс ағыныңызға енгізіңіз.",
       "cloudAgentDescription": "Ұйымның әзірлеу жұмыстары үшін Cloud Agent сессиясын бастаңыз."
+    },
+    "period1y": "1 жыл",
+    "periodPicker": "Кезең",
+    "granularityPicker": "Түйіршіктік",
+    "granularity": {
+      "day": "Күн"
+    },
+    "costBasisPicker": "Шығын негізі",
+    "costBasisBilled": "Шотталған құн",
+    "costBasisMarket": "Нарықтық бағалау",
+    "metrics": {
+      "errorRate": "Қателер жиілігі",
+      "avgLatencyMs": "Орт. кідіріс",
+      "avgGenerationTimeMs": "Орт. генерация уақыты",
+      "estimatedMarketCost": "Болжамды нарықтық құн",
+      "estimatedMarketCostPerRequest": "Болжамды нарықтық құн / сұрау",
+      "tokensPerRequest": "Токендер / сұрау",
+      "cacheHitRatio": "Кэш табылу коэффициенті",
+      "outputInputRatio": "Шығыс / кіріс қатынасы"
+    },
+    "trend": {
+      "splitBy": "{{dimension}} бойынша бөлу",
+      "showing": "{{total}} ішінен {{shown}} көрсетілуде",
+      "other": "Басқа ({{total}})"
     }
   },
   "integrations": {

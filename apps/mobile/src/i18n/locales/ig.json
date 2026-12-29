@@ -5107,6 +5107,30 @@
       "teamWorkflowTitle": "Usoro ọrụ otu",
       "teamWorkflowDescription": "Jikọọ Slack, Discord, ma ọ bụ Linear iji weta Kilo n'ime usoro ọrụ otu gị.",
       "cloudAgentDescription": "Malite nnọkọ Cloud Agent maka ọrụ mmepe nke nzukọ."
+    },
+    "period1y": "Afọ 1",
+    "periodPicker": "Oge",
+    "granularityPicker": "Nkewa oge",
+    "granularity": {
+      "day": "Ụbọchị"
+    },
+    "costBasisPicker": "Ndabere ụgwọ",
+    "costBasisBilled": "Ụgwọ a na-akwụ",
+    "costBasisMarket": "Atụmatụ ahịa",
+    "metrics": {
+      "errorRate": "Ọnụego njehie",
+      "avgLatencyMs": "Nkezi oge nzaghachi",
+      "avgGenerationTimeMs": "Nkezi oge mmepụta",
+      "estimatedMarketCost": "Atụmatụ ụgwọ ahịa",
+      "estimatedMarketCostPerRequest": "Atụmatụ ụgwọ ahịa / arịrịọ",
+      "tokensPerRequest": "Tokin / arịrịọ",
+      "cacheHitRatio": "Oke nnweta cache",
+      "outputInputRatio": "Oke mmepụta / ntinye"
+    },
+    "trend": {
+      "splitBy": "Kewaa site na {{dimension}}",
+      "showing": "Na-egosi {{shown}} n'ime {{total}}",
+      "other": "Ndị ọzọ ({{total}})"
     }
   },
   "integrations": {

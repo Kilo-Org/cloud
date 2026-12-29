@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "Csapatmunkafolyamat",
       "teamWorkflowDescription": "Kapcsold össze a Slacket, a Discordot vagy a Lineart, hogy a Kilo bekerüljön a csapatod munkafolyamatába.",
       "cloudAgentDescription": "Indíts egy Cloud Agent-munkamenetet a szervezeti fejlesztési munkához."
+    },
+    "period1y": "1 év",
+    "periodPicker": "Időszak",
+    "granularityPicker": "Időbeli felbontás",
+    "granularity": {
+      "day": "Nap"
+    },
+    "costBasisPicker": "Költségalap",
+    "costBasisBilled": "Számlázott költség",
+    "costBasisMarket": "Piaci becslés",
+    "metrics": {
+      "errorRate": "Hibaarány",
+      "avgLatencyMs": "Átl. késleltetés",
+      "avgGenerationTimeMs": "Átl. generálási idő",
+      "estimatedMarketCost": "Becsült piaci költség",
+      "estimatedMarketCostPerRequest": "Becsült piaci költség / kérés",
+      "tokensPerRequest": "Token / kérés",
+      "cacheHitRatio": "Gyorsítótár-találati arány",
+      "outputInputRatio": "Kimenet / bemenet arány"
+    },
+    "trend": {
+      "splitBy": "Bontás: {{dimension}}",
+      "showing": "{{shown}} / {{total}} megjelenítve",
+      "other": "Egyéb ({{total}})"
     }
   },
   "integrations": {

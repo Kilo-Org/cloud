@@ -7,7 +7,7 @@ import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { useTRPC } from '@/lib/trpc';
 
 import { useUsageNow } from './use-usage-analytics';
-import { type UsageRange, usageRangeWindow, type UsageWindow } from './usage-window';
+import { type UsagePeriodOrRange, usagePeriodWindow, type UsageWindow } from './usage-window';
 
 /** What the compute-billing router records for one charges read. */
 export type ComputeCharges = inferRouterOutputs<MobileRouter>['computeBilling']['charges'];
@@ -72,13 +72,13 @@ export function useComputeCharges({
   page,
 }: {
   scope: SingleOrganizationUsageScope;
-  range: UsageRange;
+  range: UsagePeriodOrRange;
   groupBy: ComputeChargesGroupBy;
   page: number;
 }) {
   const trpc = useTRPC();
   const now = useUsageNow();
-  const window = useMemo(() => usageRangeWindow(range, now), [range, now]);
+  const window = useMemo(() => usagePeriodWindow(range, now), [range, now]);
   const input = useMemo(
     () => buildComputeChargesInput({ scope, window, groupBy, page }),
     [scope, window, groupBy, page]

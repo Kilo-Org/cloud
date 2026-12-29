@@ -5383,6 +5383,30 @@
       "teamWorkflowTitle": "Робочий процес команди",
       "teamWorkflowDescription": "Підключіть Slack, Discord або Linear, щоб додати Kilo до робочого процесу команди.",
       "cloudAgentDescription": "Запустіть сеанс Cloud Agent для завдань розробки організації."
+    },
+    "period1y": "1 рік",
+    "periodPicker": "Період",
+    "granularityPicker": "Деталізація",
+    "granularity": {
+      "day": "День"
+    },
+    "costBasisPicker": "База витрат",
+    "costBasisBilled": "Вартість за рахунком",
+    "costBasisMarket": "Ринкова оцінка",
+    "metrics": {
+      "errorRate": "Рівень помилок",
+      "avgLatencyMs": "Сер. затримка",
+      "avgGenerationTimeMs": "Сер. час генерації",
+      "estimatedMarketCost": "Орієнтовна ринкова вартість",
+      "estimatedMarketCostPerRequest": "Орієнтовна ринкова вартість / запит",
+      "tokensPerRequest": "Токени / запит",
+      "cacheHitRatio": "Частка влучань у кеш",
+      "outputInputRatio": "Співвідношення вихід / вхід"
+    },
+    "trend": {
+      "splitBy": "Розділити за {{dimension}}",
+      "showing": "Показано {{shown}} з {{total}}",
+      "other": "Інше ({{total}})"
     }
   },
   "integrations": {

@@ -5383,6 +5383,30 @@
       "teamWorkflowTitle": "Командный рабочий процесс",
       "teamWorkflowDescription": "Подключите Slack, Discord или Linear, чтобы встроить Kilo в рабочий процесс команды.",
       "cloudAgentDescription": "Запустите сессию Cloud Agent для задач разработки организации."
+    },
+    "period1y": "1 год",
+    "periodPicker": "Период",
+    "granularityPicker": "Детализация",
+    "granularity": {
+      "day": "День"
+    },
+    "costBasisPicker": "База расчёта стоимости",
+    "costBasisBilled": "Начисленная стоимость",
+    "costBasisMarket": "Рыночная оценка",
+    "metrics": {
+      "errorRate": "Доля ошибок",
+      "avgLatencyMs": "Ср. задержка",
+      "avgGenerationTimeMs": "Ср. время генерации",
+      "estimatedMarketCost": "Расчётная рыночная стоимость",
+      "estimatedMarketCostPerRequest": "Расчётная рыночная стоимость / запрос",
+      "tokensPerRequest": "Токенов на запрос",
+      "cacheHitRatio": "Доля попаданий в кэш",
+      "outputInputRatio": "Соотношение вывода и ввода"
+    },
+    "trend": {
+      "splitBy": "Группировка по {{dimension}}",
+      "showing": "Показано {{shown}} из {{total}}",
+      "other": "Другие ({{total}})"
     }
   },
   "integrations": {

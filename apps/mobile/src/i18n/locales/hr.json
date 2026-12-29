@@ -5287,6 +5287,30 @@
       "teamWorkflowTitle": "Timski radni tok",
       "teamWorkflowDescription": "Povežite Slack, Discord ili Linear kako biste Kilo unijeli u svoj timski radni tok.",
       "cloudAgentDescription": "Pokrenite sesiju Cloud Agent za razvojni rad organizacije."
+    },
+    "period1y": "1 godina",
+    "periodPicker": "Razdoblje",
+    "granularityPicker": "Granularnost",
+    "granularity": {
+      "day": "Dan"
+    },
+    "costBasisPicker": "Osnova troška",
+    "costBasisBilled": "Obračunati trošak",
+    "costBasisMarket": "Tržišna procjena",
+    "metrics": {
+      "errorRate": "Stopa pogrešaka",
+      "avgLatencyMs": "Prosj. latencija",
+      "avgGenerationTimeMs": "Prosj. vrijeme generiranja",
+      "estimatedMarketCost": "Procijenjeni tržišni trošak",
+      "estimatedMarketCostPerRequest": "Procijenjeni tržišni trošak / zahtjev",
+      "tokensPerRequest": "Tokeni / zahtjev",
+      "cacheHitRatio": "Udio pogodaka predmemorije",
+      "outputInputRatio": "Omjer izlaza / ulaza"
+    },
+    "trend": {
+      "splitBy": "Podijeli po {{dimension}}",
+      "showing": "Prikazuje se {{shown}} od {{total}}",
+      "other": "Ostalo ({{total}})"
     }
   },
   "integrations": {

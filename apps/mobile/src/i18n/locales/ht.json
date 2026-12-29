@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "Workflow ekip",
       "teamWorkflowDescription": "Konekte Slack, Discord, oswa Linear pou mennen Kilo nan workflow ekip ou a.",
       "cloudAgentDescription": "Kòmanse yon sesyon Cloud Agent pou travay devlopman òganizasyon an."
+    },
+    "period1y": "1 an",
+    "periodPicker": "Peryòd",
+    "granularityPicker": "Granularite",
+    "granularity": {
+      "day": "Jou"
+    },
+    "costBasisPicker": "Baz depans",
+    "costBasisBilled": "Depans ki faktire",
+    "costBasisMarket": "Estimasyon mache",
+    "metrics": {
+      "errorRate": "To erè",
+      "avgLatencyMs": "Latans mwayen",
+      "avgGenerationTimeMs": "Tan jenerasyon mwayen",
+      "estimatedMarketCost": "Depans mache estime",
+      "estimatedMarketCostPerRequest": "Depans mache estime / demann",
+      "tokensPerRequest": "Jeton / demann",
+      "cacheHitRatio": "Rapò kach jwenn",
+      "outputInputRatio": "Rapò sòti / antre"
+    },
+    "trend": {
+      "splitBy": "Separe pa {{dimension}}",
+      "showing": "Ap montre {{shown}} sou {{total}}",
+      "other": "Lòt ({{total}})"
     }
   },
   "integrations": {

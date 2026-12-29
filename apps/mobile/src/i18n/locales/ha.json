@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "Tsarin aikin ƙungiya",
       "teamWorkflowDescription": "Haɗa Slack, Discord, ko Linear don kawo Kilo cikin tsarin aikin ƙungiyarku.",
       "cloudAgentDescription": "Fara zaman Wakilin Girgije don aikin haɓakawa na ƙungiya."
+    },
+    "period1y": "Shekara 1",
+    "periodPicker": "Lokaci",
+    "granularityPicker": "Matakin lokaci",
+    "granularity": {
+      "day": "Rana"
+    },
+    "costBasisPicker": "Tushen farashi",
+    "costBasisBilled": "Farashin da aka lissafa",
+    "costBasisMarket": "Kiyasin kasuwa",
+    "metrics": {
+      "errorRate": "Adadin kuskure",
+      "avgLatencyMs": "Matsakaicin jinkiri",
+      "avgGenerationTimeMs": "Matsakaicin lokacin samarwa",
+      "estimatedMarketCost": "Kiyasin farashin kasuwa",
+      "estimatedMarketCostPerRequest": "Kiyasin farashin kasuwa / buƙata",
+      "tokensPerRequest": "Guntayen rubutu / buƙata",
+      "cacheHitRatio": "Rabon bugun cache",
+      "outputInputRatio": "Rabon fitarwa / shigarwa"
+    },
+    "trend": {
+      "splitBy": "Rarraba ta {{dimension}}",
+      "showing": "Ana nuna {{shown}} daga cikin {{total}}",
+      "other": "Sauran ({{total}})"
     }
   },
   "integrations": {

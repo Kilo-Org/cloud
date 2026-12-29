@@ -5479,6 +5479,30 @@
       "teamWorkflowTitle": "Sreabhadh oibre foirne",
       "teamWorkflowDescription": "Ceangail Slack, Discord, nó Linear chun Kilo a thabhairt isteach i sreabhadh oibre do fhoirne.",
       "cloudAgentDescription": "Tosaigh seisiún Gníomhaire Néil le haghaidh oibre forbartha na heagraíochta."
+    },
+    "period1y": "1 bhliain",
+    "periodPicker": "Tréimhse",
+    "granularityPicker": "Míneadas",
+    "granularity": {
+      "day": "Lá"
+    },
+    "costBasisPicker": "Bonn costais",
+    "costBasisBilled": "Costas billéáilte",
+    "costBasisMarket": "Meastachán margaidh",
+    "metrics": {
+      "errorRate": "Ráta earráidí",
+      "avgLatencyMs": "Meánmhoill",
+      "avgGenerationTimeMs": "Meán-am giniúna",
+      "estimatedMarketCost": "Costas margaidh measta",
+      "estimatedMarketCostPerRequest": "Costas margaidh measta / iarratas",
+      "tokensPerRequest": "Comharthaí / iarratas",
+      "cacheHitRatio": "Cóimheas buailte taisce",
+      "outputInputRatio": "Cóimheas aschuir / ionchuir"
+    },
+    "trend": {
+      "splitBy": "Roinn de réir {{dimension}}",
+      "showing": "Ag taispeáint {{shown}} as {{total}}",
+      "other": "Eile ({{total}})"
     }
   },
   "integrations": {

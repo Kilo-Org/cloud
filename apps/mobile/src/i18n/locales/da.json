@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "Teamworkflow",
       "teamWorkflowDescription": "Forbind Slack, Discord eller Linear for at bringe Kilo ind i dit teams arbejdsgang.",
       "cloudAgentDescription": "Start en Cloud Agent-session til organisationens udviklingsarbejde."
+    },
+    "period1y": "1 år",
+    "periodPicker": "Periode",
+    "granularityPicker": "Granularitet",
+    "granularity": {
+      "day": "Dag"
+    },
+    "costBasisPicker": "Omkostningsgrundlag",
+    "costBasisBilled": "Faktureret pris",
+    "costBasisMarket": "Markedsestimat",
+    "metrics": {
+      "errorRate": "Fejlrate",
+      "avgLatencyMs": "Gns. latens",
+      "avgGenerationTimeMs": "Gns. genereringstid",
+      "estimatedMarketCost": "Anslået markedspris",
+      "estimatedMarketCostPerRequest": "Anslået markedspris pr. anmodning",
+      "tokensPerRequest": "Tokens pr. anmodning",
+      "cacheHitRatio": "Cache-hit-forhold",
+      "outputInputRatio": "Output-/input-forhold"
+    },
+    "trend": {
+      "splitBy": "Opdel efter {{dimension}}",
+      "showing": "Viser {{shown}} af {{total}}",
+      "other": "Andet ({{total}})"
     }
   },
   "integrations": {

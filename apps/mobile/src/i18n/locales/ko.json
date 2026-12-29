@@ -5100,6 +5100,30 @@
       "teamWorkflowTitle": "팀 워크플로",
       "teamWorkflowDescription": "Slack, Discord 또는 Linear를 연결하여 Kilo를 팀 워크플로에 통합하세요.",
       "cloudAgentDescription": "조직 개발 작업을 위한 클라우드 에이전트 세션을 시작합니다."
+    },
+    "period1y": "1년",
+    "periodPicker": "기간",
+    "granularityPicker": "세분성",
+    "granularity": {
+      "day": "일"
+    },
+    "costBasisPicker": "비용 기준",
+    "costBasisBilled": "청구 비용",
+    "costBasisMarket": "시장 추정",
+    "metrics": {
+      "errorRate": "오류율",
+      "avgLatencyMs": "평균 지연 시간",
+      "avgGenerationTimeMs": "평균 생성 시간",
+      "estimatedMarketCost": "예상 시장 비용",
+      "estimatedMarketCostPerRequest": "요청당 예상 시장 비용",
+      "tokensPerRequest": "요청당 토큰 수",
+      "cacheHitRatio": "캐시 적중률",
+      "outputInputRatio": "출력/입력 비율"
+    },
+    "trend": {
+      "splitBy": "{{dimension}} 기준 분할",
+      "showing": "{{total}}개 중 {{shown}}개 표시",
+      "other": "기타 ({{total}})"
     }
   },
   "integrations": {

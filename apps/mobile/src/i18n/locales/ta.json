@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "குழுப் பணிப்பாய்வு",
       "teamWorkflowDescription": "Kilo-வை உங்கள் குழுப் பணிப்பாய்வுக்குள் கொண்டுவர Slack, Discord அல்லது Linear-ஐ இணைக்கவும்.",
       "cloudAgentDescription": "நிறுவன மேம்பாட்டுப் பணிகளுக்காக Cloud Agent அமர்வைத் தொடங்கவும்."
+    },
+    "period1y": "1 வருடம்",
+    "periodPicker": "காலம்",
+    "granularityPicker": "நுணுக்கம்",
+    "granularity": {
+      "day": "நாள்"
+    },
+    "costBasisPicker": "செலவு அடிப்படை",
+    "costBasisBilled": "பட்டியலிடப்பட்ட செலவு",
+    "costBasisMarket": "சந்தை மதிப்பீடு",
+    "metrics": {
+      "errorRate": "பிழை விகிதம்",
+      "avgLatencyMs": "சராசரி தாமதம்",
+      "avgGenerationTimeMs": "சராசரி உருவாக்க நேரம்",
+      "estimatedMarketCost": "மதிப்பிடப்பட்ட சந்தைச் செலவு",
+      "estimatedMarketCostPerRequest": "மதிப்பிடப்பட்ட சந்தைச் செலவு / கோரிக்கை",
+      "tokensPerRequest": "டோக்கன்கள் / கோரிக்கை",
+      "cacheHitRatio": "கேச் ஹிட் விகிதம்",
+      "outputInputRatio": "வெளியீடு / உள்ளீடு விகிதம்"
+    },
+    "trend": {
+      "splitBy": "{{dimension}} வாரியாகப் பிரி",
+      "showing": "{{total}}-இல் {{shown}} காட்டப்படுகிறது",
+      "other": "மற்றவை ({{total}})"
     }
   },
   "integrations": {

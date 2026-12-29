@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "ತಂಡದ ವರ್ಕ್‌ಫ್ಲೋ",
       "teamWorkflowDescription": "Kilo ಅನ್ನು ನಿಮ್ಮ ತಂಡದ ವರ್ಕ್‌ಫ್ಲೋಗೆ ತರಲು Slack, Discord ಅಥವಾ Linear ಅನ್ನು ಸಂಪರ್ಕಿಸಿ.",
       "cloudAgentDescription": "ಸಂಸ್ಥೆಯ ಅಭಿವೃದ್ಧಿ ಕೆಲಸಕ್ಕಾಗಿ Cloud Agent ಸೆಷನ್ ಪ್ರಾರಂಭಿಸಿ."
+    },
+    "period1y": "1 ವರ್ಷ",
+    "periodPicker": "ಅವಧಿ",
+    "granularityPicker": "ಗ್ರ್ಯಾನ್ಯುಲಾರಿಟಿ",
+    "granularity": {
+      "day": "ದಿನ"
+    },
+    "costBasisPicker": "ವೆಚ್ಚದ ಆಧಾರ",
+    "costBasisBilled": "ಬಿಲ್ ಮಾಡಿದ ವೆಚ್ಚ",
+    "costBasisMarket": "ಮಾರುಕಟ್ಟೆ ಅಂದಾಜು",
+    "metrics": {
+      "errorRate": "ದೋಷ ದರ",
+      "avgLatencyMs": "ಸರಾಸರಿ ವಿಳಂಬ",
+      "avgGenerationTimeMs": "ಸರಾಸರಿ ಉತ್ಪಾದನಾ ಸಮಯ",
+      "estimatedMarketCost": "ಅಂದಾಜು ಮಾರುಕಟ್ಟೆ ವೆಚ್ಚ",
+      "estimatedMarketCostPerRequest": "ಅಂದಾಜು ಮಾರುಕಟ್ಟೆ ವೆಚ್ಚ / ವಿನಂತಿ",
+      "tokensPerRequest": "ಟೋಕನ್‌ಗಳು / ವಿನಂತಿ",
+      "cacheHitRatio": "ಕ್ಯಾಶ್ ಹಿಟ್ ಅನುಪಾತ",
+      "outputInputRatio": "ಔಟ್‌ಪುಟ್ / ಇನ್‌ಪುಟ್ ಅನುಪಾತ"
+    },
+    "trend": {
+      "splitBy": "{{dimension}} ಪ್ರಕಾರ ವಿಭಜಿಸಿ",
+      "showing": "{{total}} ರಲ್ಲಿ {{shown}} ತೋರಿಸಲಾಗುತ್ತಿದೆ",
+      "other": "ಇತರೆ ({{total}})"
     }
   },
   "integrations": {

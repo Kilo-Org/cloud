@@ -5479,6 +5479,30 @@
       "teamWorkflowTitle": "Fluss tax-xogħol tat-tim",
       "teamWorkflowDescription": "Qabbad Slack, Discord, jew Linear biex iġġib Kilo fil-fluss tax-xogħol tat-tim tiegħek.",
       "cloudAgentDescription": "Ibda sessjoni ta' Cloud Agent għax-xogħol ta' żvilupp tal-organizzazzjoni."
+    },
+    "period1y": "1 sena",
+    "periodPicker": "Perjodu",
+    "granularityPicker": "Granularità",
+    "granularity": {
+      "day": "Jum"
+    },
+    "costBasisPicker": "Bażi tal-ispiża",
+    "costBasisBilled": "Spiża fatturata",
+    "costBasisMarket": "Stima tas-suq",
+    "metrics": {
+      "errorRate": "Rata ta' żball",
+      "avgLatencyMs": "Dewmien medju",
+      "avgGenerationTimeMs": "Ħin medju tal-ġenerazzjoni",
+      "estimatedMarketCost": "Spiża stmata tas-suq",
+      "estimatedMarketCostPerRequest": "Spiża stmata tas-suq / talba",
+      "tokensPerRequest": "Tokens / talba",
+      "cacheHitRatio": "Rata ta' hit tal-cache",
+      "outputInputRatio": "Proporzjon output / input"
+    },
+    "trend": {
+      "splitBy": "Aqsam skont {{dimension}}",
+      "showing": "Qed jintwerew {{shown}} minn {{total}}",
+      "other": "Oħrajn ({{total}})"
     }
   },
   "integrations": {

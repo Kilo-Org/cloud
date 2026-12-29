@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "Meeskonna töövoog",
       "teamWorkflowDescription": "Ühenda Slack, Discord või Linear, et tuua Kilo teie meeskonna töövoogu.",
       "cloudAgentDescription": "Alusta Cloud Agent sessiooni organisatsiooni arendustöö jaoks."
+    },
+    "period1y": "1 aasta",
+    "periodPicker": "Periood",
+    "granularityPicker": "Granulaarsus",
+    "granularity": {
+      "day": "Päev"
+    },
+    "costBasisPicker": "Kulubaas",
+    "costBasisBilled": "Arveldatud kulu",
+    "costBasisMarket": "Turuhinnang",
+    "metrics": {
+      "errorRate": "Vigade määr",
+      "avgLatencyMs": "Keskm. latentsus",
+      "avgGenerationTimeMs": "Keskm. genereerimisaeg",
+      "estimatedMarketCost": "Hinnanguline turukulu",
+      "estimatedMarketCostPerRequest": "Hinnanguline turukulu / päring",
+      "tokensPerRequest": "Tokeneid / päring",
+      "cacheHitRatio": "Vahemälu tabamuste suhe",
+      "outputInputRatio": "Väljundi / sisendi suhe"
+    },
+    "trend": {
+      "splitBy": "Jaota {{dimension}} järgi",
+      "showing": "Kuvatakse {{shown}} / {{total}}",
+      "other": "Muu ({{total}})"
     }
   },
   "integrations": {

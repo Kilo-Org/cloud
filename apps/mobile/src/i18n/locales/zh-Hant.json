@@ -5102,6 +5102,30 @@
       "teamWorkflowTitle": "團隊工作流程",
       "teamWorkflowDescription": "連結 Slack、Discord 或 Linear，將 Kilo 帶入你的團隊工作流程。",
       "cloudAgentDescription": "為組織開發工作啟動 Cloud Agent 工作階段。"
+    },
+    "period1y": "1 年",
+    "periodPicker": "期間",
+    "granularityPicker": "粒度",
+    "granularity": {
+      "day": "日"
+    },
+    "costBasisPicker": "費用基準",
+    "costBasisBilled": "計費費用",
+    "costBasisMarket": "市場估算",
+    "metrics": {
+      "errorRate": "錯誤率",
+      "avgLatencyMs": "平均延遲",
+      "avgGenerationTimeMs": "平均生成時間",
+      "estimatedMarketCost": "估計市場費用",
+      "estimatedMarketCostPerRequest": "每次請求估計市場費用",
+      "tokensPerRequest": "每次請求詞元數",
+      "cacheHitRatio": "快取命中率",
+      "outputInputRatio": "輸出／輸入比率"
+    },
+    "trend": {
+      "splitBy": "依{{dimension}}拆分",
+      "showing": "顯示 {{shown}}，共 {{total}}",
+      "other": "其他（{{total}}）"
     }
   },
   "integrations": {

@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "Quy trình nhóm",
       "teamWorkflowDescription": "Kết nối Slack, Discord hoặc Linear để đưa Kilo vào quy trình làm việc của nhóm.",
       "cloudAgentDescription": "Bắt đầu phiên Cloud Agent cho công việc phát triển của tổ chức."
+    },
+    "period1y": "1 năm",
+    "periodPicker": "Kỳ",
+    "granularityPicker": "Độ chi tiết",
+    "granularity": {
+      "day": "Ngày"
+    },
+    "costBasisPicker": "Cơ sở chi phí",
+    "costBasisBilled": "Chi phí đã lập hóa đơn",
+    "costBasisMarket": "Ước tính giá thị trường",
+    "metrics": {
+      "errorRate": "Tỷ lệ lỗi",
+      "avgLatencyMs": "Độ trễ TB",
+      "avgGenerationTimeMs": "Thời gian tạo TB",
+      "estimatedMarketCost": "Chi phí thị trường ước tính",
+      "estimatedMarketCostPerRequest": "Chi phí thị trường ước tính / yêu cầu",
+      "tokensPerRequest": "Token / yêu cầu",
+      "cacheHitRatio": "Tỷ lệ trúng bộ nhớ đệm",
+      "outputInputRatio": "Tỷ lệ đầu ra / đầu vào"
+    },
+    "trend": {
+      "splitBy": "Phân tách theo {{dimension}}",
+      "showing": "Đang hiển thị {{shown}} trên {{total}}",
+      "other": "Khác ({{total}})"
     }
   },
   "integrations": {

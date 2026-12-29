@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "የቡድን የሥራ ፍሰት",
       "teamWorkflowDescription": "Kiloን ወደ ቡድንዎ የሥራ ፍሰት ለማምጣት Slack፣ Discord ወይም Linearን ያገናኙ።",
       "cloudAgentDescription": "ለድርጅት ልማት ሥራ የCloud Agent ክፍለ ጊዜ ይጀምሩ።"
+    },
+    "period1y": "1 ዓመት",
+    "periodPicker": "ጊዜ",
+    "granularityPicker": "የክፍፍል ደረጃ",
+    "granularity": {
+      "day": "ቀን"
+    },
+    "costBasisPicker": "የወጪ መሠረት",
+    "costBasisBilled": "የተከፈለ ወጪ",
+    "costBasisMarket": "የገበያ ግምት",
+    "metrics": {
+      "errorRate": "የስህተት መጠን",
+      "avgLatencyMs": "አማካይ መዘግየት",
+      "avgGenerationTimeMs": "አማካይ የማመንጨት ጊዜ",
+      "estimatedMarketCost": "የገበያ ወጪ ግምት",
+      "estimatedMarketCostPerRequest": "የገበያ ወጪ ግምት / ጥያቄ",
+      "tokensPerRequest": "ቶከኖች / ጥያቄ",
+      "cacheHitRatio": "የመሸጎጫ ስኬት መጠን",
+      "outputInputRatio": "የውጤት / ግብዓት መጠን"
+    },
+    "trend": {
+      "splitBy": "በ{{dimension}} መከፋፈል",
+      "showing": "ከ{{total}} ውስጥ {{shown}} ይታያል",
+      "other": "ሌላ ({{total}})"
     }
   },
   "integrations": {

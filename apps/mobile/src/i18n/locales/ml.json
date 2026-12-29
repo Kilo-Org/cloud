@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "ടീം വർക്ക്ഫ്ലോ",
       "teamWorkflowDescription": "Kilo-യെ നിങ്ങളുടെ ടീം വർക്ക്ഫ്ലോയിലേക്ക് കൊണ്ടുവരാൻ Slack, Discord, അല്ലെങ്കിൽ Linear കണക്റ്റ് ചെയ്യുക.",
       "cloudAgentDescription": "ഓർഗനൈസേഷൻ ഡെവലപ്മെന്റ് ജോലികൾക്കായി ഒരു Cloud Agent സെഷൻ ആരംഭിക്കുക."
+    },
+    "period1y": "1 വർഷം",
+    "periodPicker": "കാലയളവ്",
+    "granularityPicker": "ഗ്രാനുലാരിറ്റി",
+    "granularity": {
+      "day": "ദിവസം"
+    },
+    "costBasisPicker": "ചെലവ് അടിസ്ഥാനം",
+    "costBasisBilled": "ബില്ല് ചെയ്ത ചെലവ്",
+    "costBasisMarket": "മാർക്കറ്റ് കണക്ക്",
+    "metrics": {
+      "errorRate": "പിശക് നിരക്ക്",
+      "avgLatencyMs": "ശരാശരി ലേറ്റൻസി",
+      "avgGenerationTimeMs": "ശരാശരി ജനറേഷൻ സമയം",
+      "estimatedMarketCost": "കണക്കാക്കിയ മാർക്കറ്റ് ചെലവ്",
+      "estimatedMarketCostPerRequest": "കണക്കാക്കിയ മാർക്കറ്റ് ചെലവ് / അഭ്യർത്ഥന",
+      "tokensPerRequest": "ടോക്കണുകൾ / അഭ്യർത്ഥന",
+      "cacheHitRatio": "കാഷ് ഹിറ്റ് അനുപാതം",
+      "outputInputRatio": "ഔട്ട്പുട്ട് / ഇൻപുട്ട് അനുപാതം"
+    },
+    "trend": {
+      "splitBy": "{{dimension}} അനുസരിച്ച് വിഭജിക്കുക",
+      "showing": "{{total}}-ൽ {{shown}} കാണിക്കുന്നു",
+      "other": "മറ്റുള്ളവ ({{total}})"
     }
   },
   "integrations": {

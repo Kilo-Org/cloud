@@ -5287,6 +5287,30 @@
       "teamWorkflowTitle": "Fluxul de lucru al echipei",
       "teamWorkflowDescription": "Conectează Slack, Discord sau Linear pentru a aduce Kilo în fluxul de lucru al echipei tale.",
       "cloudAgentDescription": "Pornește o sesiune Cloud Agent pentru lucrul de dezvoltare al organizației."
+    },
+    "period1y": "1 an",
+    "periodPicker": "Perioadă",
+    "granularityPicker": "Granularitate",
+    "granularity": {
+      "day": "Zi"
+    },
+    "costBasisPicker": "Bază de cost",
+    "costBasisBilled": "Cost facturat",
+    "costBasisMarket": "Estimare de piață",
+    "metrics": {
+      "errorRate": "Rată de eroare",
+      "avgLatencyMs": "Latență medie",
+      "avgGenerationTimeMs": "Timp mediu de generare",
+      "estimatedMarketCost": "Cost estimat de piață",
+      "estimatedMarketCostPerRequest": "Cost estimat de piață / cerere",
+      "tokensPerRequest": "Tokenuri / cerere",
+      "cacheHitRatio": "Rată de reușită cache",
+      "outputInputRatio": "Raport ieșire / intrare"
+    },
+    "trend": {
+      "splitBy": "Defalcare după {{dimension}}",
+      "showing": "Se afișează {{shown}} din {{total}}",
+      "other": "Altele ({{total}})"
     }
   },
   "integrations": {

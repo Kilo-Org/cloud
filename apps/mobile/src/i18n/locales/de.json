@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "Team-Workflow",
       "teamWorkflowDescription": "Verbinde Slack, Discord oder Linear, um Kilo in deinen Team-Workflow einzubinden.",
       "cloudAgentDescription": "Starte eine Cloud-Agent-Sitzung für Entwicklungsarbeiten in der Organisation."
+    },
+    "period1y": "1 Jahr",
+    "periodPicker": "Zeitraum",
+    "granularityPicker": "Granularität",
+    "granularity": {
+      "day": "Tag"
+    },
+    "costBasisPicker": "Kostenbasis",
+    "costBasisBilled": "Abgerechnete Kosten",
+    "costBasisMarket": "Marktschätzung",
+    "metrics": {
+      "errorRate": "Fehlerrate",
+      "avgLatencyMs": "Ø Latenz",
+      "avgGenerationTimeMs": "Ø Generierungszeit",
+      "estimatedMarketCost": "Geschätzte Marktkosten",
+      "estimatedMarketCostPerRequest": "Geschätzte Marktkosten/Anfrage",
+      "tokensPerRequest": "Tokens/Anfrage",
+      "cacheHitRatio": "Cache-Trefferquote",
+      "outputInputRatio": "Output/Input-Verhältnis"
+    },
+    "trend": {
+      "splitBy": "Gruppiert nach {{dimension}}",
+      "showing": "Es werden {{shown}} von {{total}} angezeigt",
+      "other": "Sonstige ({{total}})"
     }
   },
   "integrations": {

@@ -5103,6 +5103,30 @@
       "teamWorkflowTitle": "เวิร์กโฟลว์ของทีม",
       "teamWorkflowDescription": "เชื่อมต่อ Slack, Discord หรือ Linear เพื่อนำ Kilo เข้าสู่เวิร์กโฟลว์ของทีม",
       "cloudAgentDescription": "เริ่มเซสชัน Cloud Agent สำหรับงานพัฒนาขององค์กร"
+    },
+    "period1y": "1 ปี",
+    "periodPicker": "ช่วงเวลา",
+    "granularityPicker": "ความละเอียด",
+    "granularity": {
+      "day": "วัน"
+    },
+    "costBasisPicker": "เกณฑ์ค่าใช้จ่าย",
+    "costBasisBilled": "ค่าใช้จ่ายที่เรียกเก็บ",
+    "costBasisMarket": "ประมาณการราคาตลาด",
+    "metrics": {
+      "errorRate": "อัตราข้อผิดพลาด",
+      "avgLatencyMs": "เวลาแฝงเฉลี่ย",
+      "avgGenerationTimeMs": "เวลาในการสร้างเฉลี่ย",
+      "estimatedMarketCost": "ประมาณการค่าใช้จ่ายตามราคาตลาด",
+      "estimatedMarketCostPerRequest": "ประมาณการค่าใช้จ่ายตามราคาตลาด/คำขอ",
+      "tokensPerRequest": "โทเคน/คำขอ",
+      "cacheHitRatio": "อัตราการแคชที่ตรงกัน",
+      "outputInputRatio": "อัตราส่วนเอาต์พุต/อินพุต"
+    },
+    "trend": {
+      "splitBy": "แยกตาม {{dimension}}",
+      "showing": "แสดง {{shown}} จาก {{total}}",
+      "other": "อื่นๆ ({{total}})"
     }
   },
   "integrations": {

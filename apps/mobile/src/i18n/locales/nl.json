@@ -5191,6 +5191,30 @@
       "teamWorkflowTitle": "Teamworkflow",
       "teamWorkflowDescription": "Verbind Slack, Discord of Linear om Kilo in je teamworkflow te brengen.",
       "cloudAgentDescription": "Start een Cloud Agent-sessie voor ontwikkelingstaken van de organisatie."
+    },
+    "period1y": "1 jaar",
+    "periodPicker": "Periode",
+    "granularityPicker": "Granulariteit",
+    "granularity": {
+      "day": "Dag"
+    },
+    "costBasisPicker": "Kostenbasis",
+    "costBasisBilled": "Gefactureerde kosten",
+    "costBasisMarket": "Marktschatting",
+    "metrics": {
+      "errorRate": "Foutpercentage",
+      "avgLatencyMs": "Gem. latentie",
+      "avgGenerationTimeMs": "Gem. generatietijd",
+      "estimatedMarketCost": "Geschatte marktkosten",
+      "estimatedMarketCostPerRequest": "Geschatte marktkosten / verzoek",
+      "tokensPerRequest": "Tokens / verzoek",
+      "cacheHitRatio": "Cachehitratio",
+      "outputInputRatio": "Output / input-verhouding"
+    },
+    "trend": {
+      "splitBy": "Splitsen op {{dimension}}",
+      "showing": "{{shown}} van {{total}} weergegeven",
+      "other": "Overig ({{total}})"
     }
   },
   "integrations": {

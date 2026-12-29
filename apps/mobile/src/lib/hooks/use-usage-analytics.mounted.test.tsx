@@ -41,7 +41,7 @@ const state = vi.hoisted(() => {
   const appStateListeners = new Set<(nextState: string) => void>();
   return {
     appStateListeners,
-    requests: { dashboard: 0, models: 0, features: 0, table: 0 },
+    requests: { dashboard: 0, timeseries: 0, models: 0, features: 0, table: 0 },
     coverage: {
       mode: 'answer' as 'answer' | 'fail',
       value: noCoverage(),
@@ -49,12 +49,14 @@ const state = vi.hoisted(() => {
     },
     inputs: {
       dashboard: [] as Record<string, unknown>[],
+      timeseries: [] as Record<string, unknown>[],
       models: [] as BreakdownInput[],
       features: [] as BreakdownInput[],
       table: [] as Record<string, unknown>[],
     },
     dashboardErrors: undefined as Record<string, WidgetFailure> | undefined,
     dashboardFailure: undefined as Error | undefined,
+    timeseriesFailure: undefined as Error | undefined,
     tableRows: [] as unknown[],
     breakdownRows: [] as BreakdownRow[],
     projectBreakdownRows: [] as BreakdownRow[],
@@ -136,6 +138,20 @@ vi.mock('@/lib/trpc', () => {
                 return Promise.reject(state.dashboardFailure);
               }
               return Promise.resolve(dashboardAnswer(input));
+            },
+          }),
+        },
+        getTimeseries: {
+          queryOptions: (input: Record<string, unknown>) => ({
+            queryKey: ['usageAnalytics', 'getTimeseries', input],
+            retry: false,
+            queryFn: () => {
+              state.requests.timeseries += 1;
+              state.inputs.timeseries.push(input);
+              if (state.timeseriesFailure !== undefined) {
+                return Promise.reject(state.timeseriesFailure);
+              }
+              return Promise.resolve({ timeseries: [], effectiveGranularity: 'day' });
             },
           }),
         },
@@ -313,18 +329,20 @@ beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-11-12T15:30:00.000Z'));
-  state.requests = { dashboard: 0, models: 0, features: 0, table: 0 };
+  state.requests = { dashboard: 0, timeseries: 0, models: 0, features: 0, table: 0 };
   onlineManager.setOnline(true);
   state.coverage.mode = 'answer';
   state.coverage.value = noCoverage();
   state.coverage.inputs = [];
   probeScope.current = { kind: 'personal' };
   state.inputs.dashboard = [];
+  state.inputs.timeseries = [];
   state.inputs.models = [];
   state.inputs.features = [];
   state.inputs.table = [];
   state.dashboardErrors = undefined;
   state.dashboardFailure = undefined;
+  state.timeseriesFailure = undefined;
   state.tableRows = [];
   state.breakdownRows = [];
   state.projectBreakdownRows = [];
@@ -356,7 +374,6 @@ describe('useUsageAnalytics window across a foreground resume', () => {
     expect(state.requests.models).toBe(0);
     expect(state.requests.features).toBe(0);
     expect(state.inputs.dashboard[0]).toMatchObject({
-      metric: 'cost',
       modelLimit: 10,
       featureLimit: 20,
       projectLimit: 10,
@@ -365,6 +382,12 @@ describe('useUsageAnalytics window across a foreground resume', () => {
       includeUserBreakdown: false,
       includeBenchmarkCharges: false,
       granularity: 'day',
+    });
+    expect(state.inputs.dashboard[0]).not.toHaveProperty('metric');
+    expect(state.inputs.timeseries[0]).toMatchObject({
+      metric: 'cost',
+      granularity: 'day',
+      costSource: 'cost',
     });
   });
 
@@ -450,6 +473,7 @@ describe('useUsageAnalytics enabled gating', () => {
 
     expect(state.requests).toEqual({
       dashboard: 0,
+      timeseries: 0,
       models: 0,
       features: 0,
       table: 0,
@@ -985,7 +1009,6 @@ describe('useUsageAnalytics per-widget dashboard errors', () => {
     const { holder } = await mountProbe();
 
     expect(holder.current?.summary).toBeUndefined();
-    expect(holder.current?.days).toBeUndefined();
     expect(holder.current?.models).toBeUndefined();
     expect(holder.current?.features).toEqual([
       { key: 'ok', label: 'ok', value: 1, percentage: 100 },
@@ -998,11 +1021,7 @@ describe('useUsageAnalytics per-widget dashboard errors', () => {
       variant: 'permission',
       showRetry: false,
     });
-    expect(selectUsageErrorView(holder.current?.seriesError)).toEqual({
-      name: 'server',
-      variant: 'server',
-      showRetry: true,
-    });
+    expect(holder.current?.seriesError).toBeNull();
     expect(selectUsageErrorView(holder.current?.modelsError)).toEqual({
       name: 'not-found',
       variant: 'not-found',
@@ -1073,11 +1092,7 @@ describe('useUsageAnalytics per-widget dashboard errors', () => {
       variant: 'permission',
       showRetry: false,
     });
-    expect(selectUsageErrorView(holder.current?.seriesError)).toEqual({
-      name: 'permission',
-      variant: 'permission',
-      showRetry: false,
-    });
+    expect(holder.current?.seriesError).toBeNull();
     expect(selectUsageErrorView(holder.current?.modelsError)).toEqual({
       name: 'permission',
       variant: 'permission',
@@ -1094,5 +1109,94 @@ describe('useUsageAnalytics per-widget dashboard errors', () => {
       showRetry: false,
     });
     expect(holder.current?.usersError).toBeNull();
+  });
+});
+
+describe('useUsageAnalytics trend query', () => {
+  it('forwards granularity, costSource, metric and splitBy to getTimeseries while omitting metric and splitBy from getDashboard', async () => {
+    const holder: { current: ReturnType<typeof useUsageAnalytics> | undefined } = {
+      current: undefined,
+    };
+    function TrendProbe() {
+      holder.current = useUsageAnalytics(
+        { kind: 'organization', organizationId: 'org-1', orgWide: true },
+        '30d',
+        'tokens',
+        undefined,
+        true,
+        { granularity: 'week', costSource: 'market', splitBy: 'model' }
+      );
+      return null;
+    }
+
+    const { unmount } = await renderWithProviders(createElement(TrendProbe));
+    await settle();
+    expect(state.inputs.timeseries.at(-1)).toMatchObject({
+      granularity: 'week',
+      costSource: 'market',
+      metric: 'tokens',
+      splitBy: 'model',
+    });
+    expect(state.inputs.dashboard.at(-1)).toMatchObject({
+      granularity: 'week',
+      costSource: 'market',
+    });
+    expect(state.inputs.dashboard.at(-1)).not.toHaveProperty('metric');
+    expect(state.inputs.dashboard.at(-1)).not.toHaveProperty('splitBy');
+    unmount();
+  });
+
+  it('strips splitBy user for non-org-wide scopes and forwards it for org-wide scopes', async () => {
+    function SplitProbe({ scope }: { scope: ProbeScope }) {
+      useUsageAnalytics(scope, '30d', 'cost', undefined, true, { splitBy: 'user' });
+      return null;
+    }
+
+    const personal = await renderWithProviders(
+      createElement(SplitProbe, { scope: { kind: 'personal' } })
+    );
+    await settle();
+    expect(state.inputs.timeseries.at(-1)).not.toHaveProperty('splitBy');
+    personal.unmount();
+
+    const orgSelf = await renderWithProviders(
+      createElement(SplitProbe, {
+        scope: { kind: 'organization', organizationId: 'org-1', orgWide: false },
+      })
+    );
+    await settle();
+    expect(state.inputs.timeseries.at(-1)).not.toHaveProperty('splitBy');
+    orgSelf.unmount();
+
+    const orgWide = await renderWithProviders(
+      createElement(SplitProbe, {
+        scope: { kind: 'organization', organizationId: 'org-1', orgWide: true },
+      })
+    );
+    await settle();
+    expect(state.inputs.timeseries.at(-1)).toMatchObject({ splitBy: 'user' });
+    orgWide.unmount();
+  });
+
+  it('reports seriesError from getTimeseries independently of getDashboard errors.timeseries', async () => {
+    state.dashboardErrors = {
+      timeseries: { code: 'INTERNAL_SERVER_ERROR', message: 'dashboard widget failed' },
+    };
+    const { holder: okHolder, unmount: unmountOk } = await mountProbe();
+    expect(okHolder.current?.seriesError).toBeNull();
+    unmountOk();
+
+    state.dashboardErrors = undefined;
+    state.timeseriesFailure = Object.assign(new Error('timeseries failed'), {
+      data: { code: 'INTERNAL_SERVER_ERROR', message: 'series failed' },
+    });
+    const { holder: errHolder, unmount: unmountErr } = await mountProbe();
+    expect(errHolder.current?.summaryError).toBeNull();
+    expect(selectUsageErrorView(errHolder.current?.seriesError)).toEqual({
+      name: 'server',
+      variant: 'server',
+      showRetry: true,
+    });
+    unmountErr();
   });
 });

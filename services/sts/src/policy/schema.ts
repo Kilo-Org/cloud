@@ -917,10 +917,7 @@ export const CloudflareDeployGrantSchema = z.strictObject({
     .array(CloudflareZoneSchema)
     .max(CLOUDFLARE_DEPLOY_PINS.allowedZones.production.length)
     .default([]),
-  intendedScripts: z
-    .array(z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/))
-    .max(64)
-    .default([]),
+  intendedScripts: z.array(CloudflareDeployScriptSchema).max(64).default([]),
   scriptTags: z.record(CloudflareDeployScriptSchema, CloudflareIdSchema).optional(),
   /**
    * Per-script narrowing of `permissionGroups`: `script -> group ids`. A mint naming a script
@@ -948,10 +945,7 @@ export const CloudflareDeployGrantSchema = z.strictObject({
    * scripts so the window check expects only the exact `(zone, pattern, script)` tuple.
    */
   intendedRoutesByScript: z
-    .record(
-      z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/),
-      z.array(CloudflareRoutePatternSchema).max(16)
-    )
+    .record(CloudflareDeployScriptSchema, z.array(CloudflareRoutePatternSchema).max(16))
     .optional(),
   ttlSeconds: z
     .number()

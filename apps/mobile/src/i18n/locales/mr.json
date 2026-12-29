@@ -2691,7 +2691,11 @@
         "options": "पर्याय"
       },
       "fileDiagnostics": "फाइल डायग्नोस्टिक्स",
-      "diagnosticError": "त्रुटी"
+      "diagnosticError": "त्रुटी",
+      "loadingFullOutput": "पूर्वावलोकन दाखवत आहे. संपूर्ण आउटपुट लोड होत आहे…",
+      "fullOutputUnavailable": "संपूर्ण आउटपुट आता उपलब्ध नाही. पूर्वावलोकन दाखवत आहे.",
+      "fullOutputTooLarge": "संपूर्ण आउटपुट येथे दाखवण्यासाठी खूप मोठे आहे. पूर्वावलोकन दाखवत आहे.",
+      "fullOutputFailed": "संपूर्ण आउटपुट लोड करता आले नाही. पूर्वावलोकन दाखवत आहे."
     },
     "messageErrorBoundary": {
       "failedToRender": "मजकूर किंवा इतर सामग्री दाखवता आली नाही."

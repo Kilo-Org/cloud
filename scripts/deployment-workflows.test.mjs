@@ -1458,7 +1458,7 @@ function installHoldFilter(dir) {
   );
 }
 
-test('scheduled entry skips only explicit holds; manual and reader failures are loud', () => {
+test('scheduled entry skips explicit holds; manual entry skips only no-new-admitted-commit', () => {
   const script = gate.jobs.check.steps.find(step => step.id === 'changes').run;
   const dir = mkdtempSync(join(tmpdir(), 'selector-'));
   const sha = 'a'.repeat(40),
@@ -1478,6 +1478,7 @@ test('scheduled entry skips only explicit holds; manual and reader failures are 
         ...cases,
         'unknown-reason',
         'multiline-sha',
+        'malformed-noop',
         'recover',
         'crash',
         'error',
@@ -1509,6 +1510,7 @@ test('scheduled entry skips only explicit holds; manual and reader failures are 
             error) echo 'error: github-api-status-502' >&2;return 2;;
             wrong-exit) echo '{"kind":"held","reason":"verdict-pending","sha":"${sha}"}';return 2;;
             multiline-sha) echo '{"kind":"held","reason":"verdict-pending","sha":"\\n${sha}"}';return 1;;
+            malformed-noop) echo '{"kind":"held","reason":"no-new-admitted-commit","sha":"${sha}"';return 1;;
             invalid) echo '{"kind":"error"}';return 1;;
             unexpected) return 127;;
             *) printf '{"kind":"held","reason":"%s","sha":"%s"}' "$ANSWER" "$SHA";return 1;;
@@ -1536,7 +1538,9 @@ test('scheduled entry skips only explicit holds; manual and reader failures are 
           }
         );
         const admitted = ['recover', 'admit'].includes(answer);
-        const skip = event === 'schedule' && cases.includes(answer);
+        const skip =
+          (event === 'schedule' && cases.includes(answer)) ||
+          (event === 'workflow_dispatch' && answer === 'no-new-admitted-commit');
         const attempts = ['recover', 'error', 'wrong-exit'].includes(answer) ? 3 : 1;
         assert.equal(
           result.stderr.split('\n').filter(line => line === 'call').length,

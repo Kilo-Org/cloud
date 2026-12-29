@@ -2646,7 +2646,11 @@
         "options": "ຕົວເລືອກ"
       },
       "fileDiagnostics": "ການວິນິໄສໄຟລ໌",
-      "diagnosticError": "ຂໍ້ຜິດພາດ"
+      "diagnosticError": "ຂໍ້ຜິດພາດ",
+      "loadingFullOutput": "ກຳລັງສະແດງຕົວຢ່າງ. ກຳລັງໂຫຼດຜົນລັບທັງໝົດ…",
+      "fullOutputUnavailable": "ຜົນລັບທັງໝົດບໍ່ມີໃຫ້ໃຊ້ແລ້ວ. ກຳລັງສະແດງຕົວຢ່າງ.",
+      "fullOutputTooLarge": "ຜົນລັບທັງໝົດໃຫຍ່ເກີນໄປທີ່ຈະສະແດງຢູ່ນີ້. ກຳລັງສະແດງຕົວຢ່າງ.",
+      "fullOutputFailed": "ບໍ່ສາມາດໂຫຼດຜົນລັບທັງໝົດໄດ້. ກຳລັງສະແດງຕົວຢ່າງ."
     },
     "messageErrorBoundary": {
       "failedToRender": "ບໍ່ສາມາດສະແດງເນື້ອໃນໄດ້."

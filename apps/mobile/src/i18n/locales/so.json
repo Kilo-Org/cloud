@@ -2691,7 +2691,11 @@
         "options": "Xulashooyin"
       },
       "fileDiagnostics": "Baaritaanka ciladaha faylka",
-      "diagnosticError": "Cilad"
+      "diagnosticError": "Cilad",
+      "loadingFullOutput": "Horudhac ayaa la muujinayaa. Wax soo saarka buuxa waa la soo shubayaa…",
+      "fullOutputUnavailable": "Wax soo saarka buuxa hadda lama heli karo. Horudhac ayaa la muujinayaa.",
+      "fullOutputTooLarge": "Wax soo saarka buuxa aad buu u weyn yahay si halkan loogu muujiyo. Horudhac ayaa la muujinayaa.",
+      "fullOutputFailed": "Wax soo saarka buuxa lama soo shubi karin. Horudhac ayaa la muujinayaa."
     },
     "messageErrorBoundary": {
       "failedToRender": "Nuxurka lama soo bandhigi karin."

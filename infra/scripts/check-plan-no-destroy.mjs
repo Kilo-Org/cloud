@@ -280,7 +280,12 @@ async function live(key, planned, phase, spec) {
   if (body?.success !== true || !body.result)
     throw new SettingsError(`Cannot read ${key} ${spec.group} from Cloudflare`);
   const actual = { jurisdiction: null, ...body.result };
-  const value = (obj, path) => path.split('.').reduce((entry, k) => entry?.[k], obj);
+  const value = (obj, path) => {
+    const found = path.split('.').reduce((entry, k) => entry?.[k], obj);
+    return path === 'settings.delivery_paused' && (found === undefined || found === null)
+      ? false
+      : found;
+  };
   const changed = spec.live.filter(field => !equal(value(planned, field), value(actual, field)));
   if (changed.length) {
     const message =
@@ -347,11 +352,21 @@ async function settingsOnly(plan, root, phase) {
     )
       refuse('only in-place D1 or Queue settings updates are allowed');
     if (++updates > 3) refuse('at most three resources per run');
-    if (spec.group === 'settings' && typeof change.before?.settings?.delivery_paused !== 'boolean')
-      refuse('missing delivery_paused status in state; ask an infrastructure owner');
+    const nullPause =
+      spec.group === 'settings' && change.before?.settings?.delivery_paused === null;
+    if (
+      spec.group === 'settings' &&
+      !nullPause &&
+      change.before?.settings?.delivery_paused !== false
+    )
+      refuse('delivery_paused must stay false');
     for (const [field, flags] of Object.entries(change)) {
       if (!/_(unknown|sensitive)$/.test(field)) continue;
-      if (!flags || typeof flags !== 'object' || marked(writable(flags, spec)))
+      const checkFlags =
+        nullPause && field === 'after_unknown' && flags?.settings?.delivery_paused === true
+          ? { ...flags, settings: { ...flags.settings, delivery_paused: false } }
+          : flags;
+      if (!checkFlags || typeof checkFlags !== 'object' || marked(writable(checkFlags, spec)))
         refuse('unknown or sensitive setting');
     }
     const { before, after } = change;
@@ -366,13 +381,17 @@ async function settingsOnly(plan, root, phase) {
     const { group, rules } = spec;
     if (group === 'settings' && before.queue_name !== key)
       refuse('queue name differs from inventory');
+    const pauseOmitted = nullPause && after.settings?.delivery_paused === undefined;
     if (
       group === 'settings' &&
-      [before, after].some(obj => obj.settings?.delivery_paused !== false)
+      !pauseOmitted &&
+      (after.settings?.delivery_paused !== before.settings?.delivery_paused ||
+        ![false, null].includes(after.settings?.delivery_paused))
     )
       refuse('delivery_paused must stay false');
     const expected = writable(before, spec);
     expected[group] = { ...before[group] };
+    if (pauseOmitted) delete expected[group].delivery_paused;
     const count = list.length;
     for (const [field, valid] of Object.entries(rules)) {
       const from = before[group]?.[field];

@@ -1,7 +1,14 @@
 import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import path from 'node:path';
 import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { parseHTML } from 'linkedom';
+import {
+  DETECTOR_DETAILS,
+  PII_GROUP_DETAILS,
+} from '@/components/organizations/guardrails/enkrypt-detector-details';
+import { detectorLabel } from './enkrypt-usage-labels';
 import type {
   EnkryptGuardrailReport,
   EnkryptInputScanReport,
@@ -230,5 +237,130 @@ describe('EnkryptReportSection rate limit', () => {
     });
 
     expect(text).toContain('Enkrypt failed, so the guardrail failed open');
+  });
+});
+
+describe('Enkrypt detector label metadata', () => {
+  const webRoot = existsSync(path.join(process.cwd(), 'src/components/organizations'))
+    ? process.cwd()
+    : path.join(process.cwd(), 'apps/web');
+  const sourceRoot = path.join(webRoot, 'src');
+  const requestLogsRoot = path.join(sourceRoot, 'components/organizations/request-logs');
+
+  function runtimeImports(source: string): string[] {
+    const specifiers: string[] = [];
+    const statementPattern =
+      /(?:import|export)\s+([\s\S]*?)\s+from\s+['"]([^'"]+)['"]|import\s+['"]([^'"]+)['"]/g;
+    for (const match of source.matchAll(statementPattern)) {
+      const clause = match[1];
+      const specifier = match[2] ?? match[3];
+      if (!specifier) continue;
+      if (!clause || clause.trim().startsWith('type ')) continue;
+      const braces = clause.match(/\{([\s\S]*?)\}/);
+      if (braces) {
+        const hasRuntimeBinding = braces[1]
+          .split(',')
+          .map(part => part.trim())
+          .some(part => part.length > 0 && !part.startsWith('type '));
+        const outsideBraces = clause
+          .replace(/\{[\s\S]*?\}/, '')
+          .replace(/,/g, '')
+          .trim();
+        if (!hasRuntimeBinding && outsideBraces.length === 0) continue;
+      }
+      specifiers.push(specifier);
+    }
+    return specifiers;
+  }
+
+  function resolveModule(fromFile: string, specifier: string): string | null {
+    let base: string;
+    if (specifier.startsWith('@/')) {
+      base = path.join(sourceRoot, specifier.slice(2));
+    } else if (specifier.startsWith('.')) {
+      base = path.resolve(path.dirname(fromFile), specifier);
+    } else {
+      return null;
+    }
+    const candidates = [
+      base,
+      `${base}.ts`,
+      `${base}.tsx`,
+      `${base}.js`,
+      `${base}.jsx`,
+      path.join(base, 'index.ts'),
+      path.join(base, 'index.tsx'),
+    ];
+    return (
+      candidates.find(candidate => existsSync(candidate) && statSync(candidate).isFile()) ?? null
+    );
+  }
+
+  function runtimeClosure(entryFiles: string[]): { files: string[]; packages: string[] } {
+    const files = new Set<string>();
+    const packages = new Set<string>();
+    const queue = [...entryFiles];
+    while (queue.length > 0) {
+      const file = queue.pop()!;
+      if (files.has(file)) continue;
+      files.add(file);
+      const source = readFileSync(file, 'utf8');
+      for (const specifier of runtimeImports(source)) {
+        if (specifier.startsWith('.') || specifier.startsWith('@/')) {
+          const resolved = resolveModule(file, specifier);
+          if (resolved) queue.push(resolved);
+        } else {
+          packages.add(specifier);
+        }
+      }
+    }
+    return { files: [...files], packages: [...packages] };
+  }
+
+  it('keeps detector and PII group labels and descriptions unchanged', () => {
+    expect(DETECTOR_DETAILS.injection_attack).toEqual({
+      label: 'Prompt injection',
+      description: 'Detects attempts to override instructions or jailbreak the model.',
+    });
+    expect(DETECTOR_DETAILS.pii.label).toBe('Personal data and credentials');
+    expect(DETECTOR_DETAILS.sponge_attack.description).toBe(
+      'Detects inputs crafted to waste model compute.'
+    );
+    expect(PII_GROUP_DETAILS.api_key).toEqual({
+      label: 'API keys',
+      description: 'API keys, access tokens and AWS secret keys.',
+    });
+    expect(PII_GROUP_DETAILS.credentials.description).toBe(
+      'Private keys, recovery codes and database connection strings. Standalone passwords are excluded.'
+    );
+    expect(PII_GROUP_DETAILS.contact_info).toEqual({
+      label: 'Contact information',
+      description: 'Email addresses and phone numbers.',
+    });
+    expect(detectorLabel('keyword_detector')).toBe('Banned keywords');
+    expect(detectorLabel('bias')).toBe('Bias');
+  });
+
+  it('loads label metadata without pulling in the client editor or runtime schema modules', () => {
+    const detailsPath = path.join(
+      sourceRoot,
+      'components/organizations/guardrails/enkrypt-detector-details.ts'
+    );
+    const detailsSource = readFileSync(detailsPath, 'utf8');
+    expect(detailsSource).not.toContain('use client');
+    expect(runtimeImports(detailsSource)).toEqual([]);
+
+    const closure = runtimeClosure([
+      path.join(requestLogsRoot, 'enkrypt-usage-labels.ts'),
+      path.join(requestLogsRoot, 'EnkryptReportSection.tsx'),
+    ]);
+    const forbiddenFiles = [
+      path.join(sourceRoot, 'components/organizations/guardrails/EnkryptDetectorList.tsx'),
+      path.join(sourceRoot, 'components/organizations/guardrails/enkrypt-guardrails-draft.ts'),
+    ];
+    for (const forbidden of forbiddenFiles) {
+      expect(closure.files).not.toContain(forbidden);
+    }
+    expect(closure.packages).not.toContain('@kilocode/db/schema-types');
   });
 });

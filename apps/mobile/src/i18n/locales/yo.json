@@ -2647,7 +2647,11 @@
         "options": "Àwọn àṣàyàn"
       },
       "fileDiagnostics": "Ìwádìí fáìlì",
-      "diagnosticError": "Àṣìṣe"
+      "diagnosticError": "Àṣìṣe",
+      "loadingFullOutput": "Ń fi àwòtẹ́lẹ̀ hàn. Ń gbé ìjáde kíkún wọlé…",
+      "fullOutputUnavailable": "Ìjáde kíkún kò sí mọ́. Ń fi àwòtẹ́lẹ̀ hàn.",
+      "fullOutputTooLarge": "Ìjáde kíkún tóbí jù lọ láti fi hàn níbí. Ń fi àwòtẹ́lẹ̀ hàn.",
+      "fullOutputFailed": "A kò lè gbé ìjáde kíkún wọlé. Ń fi àwòtẹ́lẹ̀ hàn."
     },
     "messageErrorBoundary": {
       "failedToRender": "A kò lè fi àkóónú hàn."

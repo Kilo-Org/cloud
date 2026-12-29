@@ -1960,19 +1960,30 @@ describe('native sign-in token', () => {
     expect(grants.calls).toHaveLength(0);
   });
 
-  it('refuses a request beyond the per-authorization scope limit', async () => {
-    const result = await call(
-      nativeDeps({}),
+  it('accepts exactly UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES scopes and refuses one more', async () => {
+    const { grants, deps: base } = settlingEmailDeps();
+    const deps = { ...base, scopes: () => base.scopes('kilo-api:profile.read') };
+    const allScopes = Array.from(
+      { length: UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES + 1 },
+      (_, i) => `kilo-api:scope${i}.read`
+    ).sort();
+    const overLimit = await call(
+      deps,
       UTS_NATIVE_SIGNIN_TOKEN_PATH,
-      tokenBody(
-        { method: 'email_otp', email: EMAIL, code: '123456' },
-        Array.from(
-          { length: UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES + 1 },
-          () => 'kilo-api:profile.read'
-        )
-      )
+      tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' }, allScopes)
     );
-    expect(result).toMatchObject({ status: 400, body: { error: 'invalid_request' } });
+    expect(overLimit).toMatchObject({ status: 400, body: { error: 'invalid_request' } });
+    expect(grants.calls).toHaveLength(0);
+
+    const atLimit = allScopes.slice(0, UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES);
+    const ok = await call(
+      deps,
+      UTS_NATIVE_SIGNIN_TOKEN_PATH,
+      tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' }, atLimit)
+    );
+    expect(ok.status).toBe(200);
+    expect(grants.calls).toHaveLength(1);
+    expect(grants.calls[0]?.input).toMatchObject({ scopes: atLimit });
   });
 
   it('refuses a repeated scope', async () => {

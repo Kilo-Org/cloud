@@ -2691,7 +2691,11 @@
         "options": "বিকল্প"
       },
       "fileDiagnostics": "ফাইল ডায়াগনস্টিকস",
-      "diagnosticError": "ত্রুটি"
+      "diagnosticError": "ত্রুটি",
+      "loadingFullOutput": "প্রিভিউ দেখানো হচ্ছে। সম্পূর্ণ আউটপুট লোড হচ্ছে…",
+      "fullOutputUnavailable": "সম্পূর্ণ আউটপুট আর উপলভ্য নয়। প্রিভিউ দেখানো হচ্ছে।",
+      "fullOutputTooLarge": "সম্পূর্ণ আউটপুট এখানে দেখানোর জন্য খুব বড়। প্রিভিউ দেখানো হচ্ছে।",
+      "fullOutputFailed": "সম্পূর্ণ আউটপুট লোড করা যায়নি। প্রিভিউ দেখানো হচ্ছে।"
     },
     "messageErrorBoundary": {
       "failedToRender": "বিষয়বস্তু দেখানো যায়নি।"

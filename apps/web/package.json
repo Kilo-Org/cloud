@@ -83,7 +83,7 @@
     "@lottiefiles/dotlottie-react": "0.17.15",
     "@mdx-js/loader": "3.1.1",
     "@mdx-js/react": "3.1.1",
-    "@mistralai/mistralai": "1.15.1",
+    "@mistralai/mistralai": "4.1.0",
     "@monaco-editor/react": "4.7.0",
     "@next/bundle-analyzer": "16.3.3",
     "@next/mdx": "16.3.3",

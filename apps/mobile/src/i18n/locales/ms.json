@@ -2642,7 +2642,11 @@
         "options": "Pilihan"
       },
       "fileDiagnostics": "Diagnostik fail",
-      "diagnosticError": "Ralat"
+      "diagnosticError": "Ralat",
+      "loadingFullOutput": "Menunjukkan pratonton. Memuatkan output penuh…",
+      "fullOutputUnavailable": "Output penuh tidak lagi tersedia. Menunjukkan pratonton.",
+      "fullOutputTooLarge": "Output penuh terlalu besar untuk dipaparkan di sini. Menunjukkan pratonton.",
+      "fullOutputFailed": "Tidak dapat memuatkan output penuh. Menunjukkan pratonton."
     },
     "messageErrorBoundary": {
       "failedToRender": "Gagal memaparkan kandungan."

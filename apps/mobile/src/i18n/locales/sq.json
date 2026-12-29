@@ -2691,7 +2691,11 @@
         "options": "Opsionet"
       },
       "fileDiagnostics": "Diagnostika e skedarit",
-      "diagnosticError": "Gabim"
+      "diagnosticError": "Gabim",
+      "loadingFullOutput": "Po shfaqet një pamje paraprake. Po ngarkohet rezultati i plotë…",
+      "fullOutputUnavailable": "Rezultati i plotë nuk është më i disponueshëm. Po shfaqet një pamje paraprake.",
+      "fullOutputTooLarge": "Rezultati i plotë është shumë i madh për t'u shfaqur këtu. Po shfaqet një pamje paraprake.",
+      "fullOutputFailed": "Nuk u ngarkua rezultati i plotë. Po shfaqet një pamje paraprake."
     },
     "messageErrorBoundary": {
       "failedToRender": "Nuk u shfaq përmbajtja."

@@ -1,7 +1,7 @@
 'use client';
 import React from 'react';
 
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AssistantRuntimeProvider,
   useExternalStoreRuntime,
@@ -46,24 +46,10 @@ export function CloudChatRuntimeProvider({
     preparationByMessageId,
     commitsAfterMessage,
   } = projection;
-  const projectedMessages = useMemo(
-    () =>
-      active
-        ? project({
-            messages,
-            messageGroups,
-            groupingMode,
-            presentationMode,
-            isStreaming,
-            pendingMessages,
-            sendingMessageIds,
-            preparationByMessageId,
-            commitsAfterMessage,
-          }).map(row => row.message)
-        : null,
-    [
-      active,
-      project,
+  const lastVisibleMessagesRef = useRef<readonly ThreadMessageLike[]>([]);
+  const projectedMessages = useMemo(() => {
+    if (!active) return null;
+    const next = project({
       messages,
       messageGroups,
       groupingMode,
@@ -73,17 +59,39 @@ export function CloudChatRuntimeProvider({
       sendingMessageIds,
       preparationByMessageId,
       commitsAfterMessage,
-    ]
-  );
+    }).map(row => row.message);
+    const previous = lastVisibleMessagesRef.current;
+    if (
+      next.length === previous.length &&
+      next.every((message, index) => message === previous[index])
+    ) {
+      return previous;
+    }
+    return next;
+  }, [
+    active,
+    project,
+    messages,
+    messageGroups,
+    groupingMode,
+    presentationMode,
+    isStreaming,
+    pendingMessages,
+    sendingMessageIds,
+    preparationByMessageId,
+    commitsAfterMessage,
+  ]);
+  useEffect(() => {
+    if (projectedMessages !== null) {
+      lastVisibleMessagesRef.current = projectedMessages;
+    }
+  }, [projectedMessages]);
   // Keep mounted transcript rows stable while other workspace tabs are active.
-  const [lastVisibleMessages, setLastVisibleMessages] = useState(projectedMessages ?? []);
-  if (projectedMessages !== null && projectedMessages !== lastVisibleMessages) {
-    setLastVisibleMessages(projectedMessages);
-  }
+  const visibleMessages = projectedMessages ?? lastVisibleMessagesRef.current;
   const { canCancel, ...gates } = cloudRuntimeGates(state);
   const runtime = useExternalStoreRuntime({
     ...gates,
-    messages: projectedMessages ?? lastVisibleMessages,
+    messages: visibleMessages,
     convertMessage,
     onNew,
     ...(canCancel && onCancel ? { onCancel } : {}),

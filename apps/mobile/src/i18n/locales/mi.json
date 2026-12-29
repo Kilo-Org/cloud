@@ -2691,7 +2691,11 @@
         "options": "Kōwhiringa"
       },
       "fileDiagnostics": "Ngā tātaritanga kōnae",
-      "diagnosticError": "Hapa"
+      "diagnosticError": "Hapa",
+      "loadingFullOutput": "E whakaatu ana i tētahi arokite. Kei te uta i te putanga katoa…",
+      "fullOutputUnavailable": "Kua kore e wātea te putanga katoa. E whakaatu ana i tētahi arokite.",
+      "fullOutputTooLarge": "He rahi rawa te putanga katoa hei whakaatu i konei. E whakaatu ana i tētahi arokite.",
+      "fullOutputFailed": "Kāore i taea te uta i te putanga katoa. E whakaatu ana i tētahi arokite."
     },
     "messageErrorBoundary": {
       "failedToRender": "Kāore i taea te whakaatu i ngā ihirangi"

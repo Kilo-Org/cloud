@@ -3738,7 +3738,20 @@
       "managedOnWeb": "ప్లాన్, సీట్లు మరియు ఆటో టాప్-అప్ kilo.ai లో నిర్వహించబడతాయి.",
       "setupAutoTopUp": "ఆటో టాప్-అప్ సెటప్ చేయండి",
       "manageAutoTopUp": "ఆటో టాప్-అప్‌ను నిర్వహించండి",
-      "opensOnWeb": "వెబ్‌లో తెరుచుకుంటుంది"
+      "opensOnWeb": "వెబ్‌లో తెరుచుకుంటుంది",
+      "seatSubscription": {
+        "title": "సబ్‌స్క్రిప్షన్ వివరాలు",
+        "billingCycle": "బిల్లింగ్ చక్రం",
+        "price": "సీట్ ధర",
+        "nextBilling": "తదుపరి బిల్లింగ్",
+        "seatUtilization": "సీట్ వినియోగం",
+        "cycleAnnual": "వార్షిక",
+        "seatDecreaseScheduled": "సీట్ల సంఖ్య తగ్గించడానికి షెడ్యూల్ చేయబడింది",
+        "scheduledBillingCycleChange": "షెడ్యూల్ చేసిన బిల్లింగ్ చక్రం మార్పు",
+        "switchingToMonthly": "తదుపరి పునరుద్ధరణ సమయంలో నెలవారీ బిల్లింగ్‌కు మారుతోంది",
+        "switchingToAnnual": "తదుపరి పునరుద్ధరణ సమయంలో వార్షిక బిల్లింగ్‌కు మారుతోంది",
+        "emptyDescription": "ఈ సంస్థకు ఇంకా సీట్ సబ్‌స్క్రిప్షన్ లేదు."
+      }
     },
     "boundary": {
       "backToProfile": "ప్రొఫైల్‌కు తిరిగి వెళ్లండి",

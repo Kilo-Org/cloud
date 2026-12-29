@@ -3668,7 +3668,20 @@
       "managedOnWeb": "Paket, lisensi pengguna, dan isi ulang otomatis dikelola di kilo.ai.",
       "setupAutoTopUp": "Atur isi ulang otomatis",
       "manageAutoTopUp": "Kelola isi ulang otomatis",
-      "opensOnWeb": "Dibuka di web"
+      "opensOnWeb": "Dibuka di web",
+      "seatSubscription": {
+        "title": "Detail langganan",
+        "billingCycle": "Siklus penagihan",
+        "price": "Harga per kursi",
+        "nextBilling": "Penagihan berikutnya",
+        "seatUtilization": "Pemanfaatan kursi",
+        "cycleAnnual": "Tahunan",
+        "seatDecreaseScheduled": "Jumlah kursi dijadwalkan berkurang",
+        "scheduledBillingCycleChange": "Perubahan siklus penagihan terjadwal",
+        "switchingToMonthly": "Beralih ke penagihan bulanan pada perpanjangan berikutnya",
+        "switchingToAnnual": "Beralih ke penagihan tahunan pada perpanjangan berikutnya",
+        "emptyDescription": "Organisasi ini belum memiliki langganan kursi."
+      }
     },
     "boundary": {
       "backToProfile": "Kembali ke profil",

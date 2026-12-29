@@ -3728,7 +3728,20 @@
       "managedOnWeb": "Het plan, de licenties en automatisch opwaarderen worden op kilo.ai beheerd.",
       "setupAutoTopUp": "Automatisch opwaarderen instellen",
       "manageAutoTopUp": "Automatisch opwaarderen beheren",
-      "opensOnWeb": "Opent op het web"
+      "opensOnWeb": "Opent op het web",
+      "seatSubscription": {
+        "title": "Abonnementsgegevens",
+        "billingCycle": "Factureringscyclus",
+        "price": "Prijs per seat",
+        "nextBilling": "Volgende facturering",
+        "seatUtilization": "Seatgebruik",
+        "cycleAnnual": "Jaarlijks",
+        "seatDecreaseScheduled": "Aantal seats gepland om te verlagen",
+        "scheduledBillingCycleChange": "Geplande wijziging van factureringscyclus",
+        "switchingToMonthly": "Overschakelen naar maandelijkse facturering bij de volgende verlenging",
+        "switchingToAnnual": "Overschakelen naar jaarlijkse facturering bij de volgende verlenging",
+        "emptyDescription": "Deze organisatie heeft nog geen seatabonnement."
+      }
     },
     "boundary": {
       "backToProfile": "Terug naar profiel",

@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- The billing readout composes the plan, seats, auto top-up and Kilo Pass blocks on one screen. */
+import { useRouter } from 'expo-router';
 import { type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
@@ -16,10 +17,13 @@ import { OrganizationBoundary } from '@/components/organization/organization-bou
 import { getOrgKiloPassRowState } from '@/components/organization/org-kilo-pass-row-state';
 import { OrganizationPlanRefusal } from '@/components/organization/plan-refusal';
 import { PermissionDenied } from '@/components/organization/permission-denied';
+import { seatSubscriptionHref } from '@/components/organization/seat-subscription-model';
 import { ScreenHeader } from '@/components/screen-header';
 import { TabScreenScrollView } from '@/components/tab-screen';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { ConfigureRow } from '@/components/ui/configure-row';
+import { CreditCard } from '@/components/ui/icons';
 import { KvRow } from '@/components/ui/kv-row';
 import { RowGroup } from '@/components/ui/row-group';
 import { Section } from '@/components/ui/section';
@@ -83,6 +87,7 @@ export function OrganizationBillingScreen({
   organizationIdOverride,
 }: OrganizationBillingScreenProps = {}) {
   const { t } = useTranslation();
+  const router = useRouter();
   const { organizationId, role, org, isResolving, isListFresh } =
     useOrgBoundary(organizationIdOverride);
   const hasBillingRole = isMoneyRole(role);
@@ -336,6 +341,15 @@ export function OrganizationBillingScreen({
               label={t('organization.billing.seatsInUse')}
               value={seatCountValue}
               valueFace="numeric"
+            />
+          </RowGroup>
+          <RowGroup>
+            <ConfigureRow
+              icon={CreditCard}
+              title={t('organization.billing.seatSubscription.title')}
+              onPress={() => {
+                router.push(seatSubscriptionHref(organizationId));
+              }}
             />
           </RowGroup>
         </Section>

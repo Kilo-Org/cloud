@@ -3736,7 +3736,20 @@
       "managedOnWeb": "Mpango, nafasi na kuongeza salio kiotomatiki vinasimamiwa kwenye kilo.ai.",
       "setupAutoTopUp": "Weka uongezaji salio kiotomatiki",
       "manageAutoTopUp": "Dhibiti uongezaji salio kiotomatiki",
-      "opensOnWeb": "Hufunguka kwenye wavuti"
+      "opensOnWeb": "Hufunguka kwenye wavuti",
+      "seatSubscription": {
+        "title": "Maelezo ya usajili",
+        "billingCycle": "Mzunguko wa bili",
+        "price": "Bei ya kiti",
+        "nextBilling": "Bili inayofuata",
+        "seatUtilization": "Matumizi ya viti",
+        "cycleAnnual": "Kila mwaka",
+        "seatDecreaseScheduled": "Idadi ya viti imepangwa kupungua",
+        "scheduledBillingCycleChange": "Mabadiliko ya mzunguko wa bili yaliyopangwa",
+        "switchingToMonthly": "Kubadilisha kwenda bili ya kila mwezi wakati wa kuhuisha kunakofuata",
+        "switchingToAnnual": "Kubadilisha kwenda bili ya kila mwaka wakati wa kuhuisha kunakofuata",
+        "emptyDescription": "Shirika hili halina usajili wa viti bado."
+      }
     },
     "boundary": {
       "backToProfile": "Rudi kwenye wasifu",

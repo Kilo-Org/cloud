@@ -3943,7 +3943,20 @@
       "managedOnWeb": "Bainistítear an plean, na suíocháin agus an breisiú uathoibríoch ag kilo.ai.",
       "setupAutoTopUp": "Socraigh breisiú uathoibríoch",
       "manageAutoTopUp": "Bainistigh breisiú uathoibríoch",
-      "opensOnWeb": "Osclaítear ar an ngréasán"
+      "opensOnWeb": "Osclaítear ar an ngréasán",
+      "seatSubscription": {
+        "title": "Sonraí síntiúis",
+        "billingCycle": "Timthriall billeála",
+        "price": "Praghas suíocháin",
+        "nextBilling": "An chéad bhilleáil eile",
+        "seatUtilization": "Úsáid suíochán",
+        "cycleAnnual": "Bliantúil",
+        "seatDecreaseScheduled": "Laghdú sceidealta ar líon na suíochán",
+        "scheduledBillingCycleChange": "Athrú sceidealta ar thimthriall billeála",
+        "switchingToMonthly": "Ag aistriú go billeáil mhíosúil ag an gcéad athnuachan eile",
+        "switchingToAnnual": "Ag aistriú go billeáil bhliantúil ag an gcéad athnuachan eile",
+        "emptyDescription": "Níl aon suibscríobh suíochán ag an eagraíocht seo fós."
+      }
     },
     "boundary": {
       "backToProfile": "Ar ais go dtí an phróifíl",

@@ -3736,7 +3736,20 @@
       "managedOnWeb": "Pakettia, käyttäjäpaikkoja ja automaattista täydennystä hallitaan osoitteessa kilo.ai.",
       "setupAutoTopUp": "Ota automaattinen täydennys käyttöön",
       "manageAutoTopUp": "Hallinnoi automaattista täydennystä",
-      "opensOnWeb": "Avautuu verkossa"
+      "opensOnWeb": "Avautuu verkossa",
+      "seatSubscription": {
+        "title": "Tilauksen tiedot",
+        "billingCycle": "Laskutusjakso",
+        "price": "Paikkakohtainen hinta",
+        "nextBilling": "Seuraava laskutus",
+        "seatUtilization": "Paikkojen käyttöaste",
+        "cycleAnnual": "Vuosittain",
+        "seatDecreaseScheduled": "Paikkamäärän pienennys on ajoitettu",
+        "scheduledBillingCycleChange": "Laskutusjakson muutos on ajoitettu",
+        "switchingToMonthly": "Vaihtuu kuukausilaskutukseen seuraavan uudistuksen yhteydessä",
+        "switchingToAnnual": "Vaihtuu vuosilaskutukseen seuraavan uudistuksen yhteydessä",
+        "emptyDescription": "Tällä organisaatiolla ei ole vielä käyttäjäpaikkatilausta."
+      }
     },
     "boundary": {
       "backToProfile": "Takaisin profiiliin",

@@ -3943,7 +3943,20 @@
       "managedOnWeb": "Il-pjan, il-postijiet u r-rikarika awtomatika jiġu ġestiti fuq kilo.ai.",
       "setupAutoTopUp": "Issettja r-rikarika awtomatika",
       "manageAutoTopUp": "Immaniġġja r-rikarika awtomatika",
-      "opensOnWeb": "Jinfetaħ fuq il-web"
+      "opensOnWeb": "Jinfetaħ fuq il-web",
+      "seatSubscription": {
+        "title": "Dettalji tas-sottoskrizzjoni",
+        "billingCycle": "Ċiklu tal-ħlas",
+        "price": "Prezz tas-siġġu",
+        "nextBilling": "Il-ħlas li jmiss",
+        "seatUtilization": "Użu tas-siġġijiet",
+        "cycleAnnual": "Annwali",
+        "seatDecreaseScheduled": "L-għadd tas-siġġijiet skedat li jonqos",
+        "scheduledBillingCycleChange": "Bidla skedata fil-ċiklu tal-ħlas",
+        "switchingToMonthly": "Se jinbidel għal ħlas mensili fit-tiġdid li jmiss",
+        "switchingToAnnual": "Se jinbidel għal ħlas annwali fit-tiġdid li jmiss",
+        "emptyDescription": "Din l-organizzazzjoni għad m'għandhiex abbonament tas-siġġijiet."
+      }
     },
     "boundary": {
       "backToProfile": "Lura għall-profil",

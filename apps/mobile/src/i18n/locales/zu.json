@@ -3736,7 +3736,20 @@
       "managedOnWeb": "Uhlelo, izikhala kanye nokugcwalisa okuzenzakalelayo kuphathwa ku-kilo.ai.",
       "setupAutoTopUp": "Setha ukugcwalisa okuzenzakalelayo",
       "manageAutoTopUp": "Phatha ukugcwalisa okuzenzakalelayo",
-      "opensOnWeb": "Kuvuleka kuwebhu"
+      "opensOnWeb": "Kuvuleka kuwebhu",
+      "seatSubscription": {
+        "title": "Imininingwane yokubhalisa",
+        "billingCycle": "Umjikelezo wokukhokha",
+        "price": "Intengo yesihlalo",
+        "nextBilling": "Ukukhokha okulandelayo",
+        "seatUtilization": "Ukusetshenziswa kwezihlalo",
+        "cycleAnnual": "Nyaka nonyaka",
+        "seatDecreaseScheduled": "Inani lezihlalo lihlelelwe ukwehliswa",
+        "scheduledBillingCycleChange": "Ushintsho lomjikelezo wokukhokha oluhlelelwe",
+        "switchingToMonthly": "Kushintshwa kukukhokha kanyanga zonke ekuvuselelweni okulandelayo",
+        "switchingToAnnual": "Kushintshwa kukukhokha kwanyaka nonyaka ekuvuselelweni okulandelayo",
+        "emptyDescription": "Le nhlangano ayikabi naso isibhaliso sesihlalo."
+      }
     },
     "boundary": {
       "backToProfile": "Buyela kuphrofayili",

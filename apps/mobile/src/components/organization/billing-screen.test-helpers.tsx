@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- shared mounted-test harness for the billing screen suite */
 import { vi } from 'vitest';
 
 import { type ReactTestInstance, type ReactTestRenderer } from '@/test/renderer';
@@ -82,9 +83,16 @@ const reads = vi.hoisted(() => ({
 /** Whether the storefront rule lets this surface link to the web page. */
 const platform = vi.hoisted(() => ({ linkAllowed: true }));
 
+/** The router the screen pushes in-app destinations through. */
+const router = vi.hoisted(() => ({ push: vi.fn() }));
+
 // `vi.hoisted` results cannot be exported at their declaration (vitest hoists
 // them above the export), so they are exported after the declaration instead.
-export { boundary, hookCalls, parentLinkQuery, platform, queries, reads };
+export { boundary, hookCalls, parentLinkQuery, platform, queries, reads, router };
+
+vi.mock('expo-router', () => ({
+  useRouter: () => ({ push: router.push }),
+}));
 
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
   isMoneyRole: (role?: string) =>
@@ -211,6 +219,15 @@ vi.mock('@/components/ui/kv-row', async () => {
   };
 });
 
+vi.mock('@/components/ui/configure-row', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    ConfigureRow: (props: Record<string, unknown>) => h('ConfigureRow', props),
+  };
+});
+
+vi.mock('@/components/ui/icons', () => ({ CreditCard: 'CreditCard' }));
+
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 
 vi.mock('@/components/ui/button', async () => {
@@ -330,6 +347,7 @@ export function resetBillingQueries() {
   reads.subscription = undefined;
   reads.seats = undefined;
   platform.linkAllowed = true;
+  router.push.mockClear();
   queries.seats.data = { usedSeats: 3, totalSeats: 3 };
   queries.autoTopUp.data = { enabled: true, amountCents: 5000, thresholdCents: 1000 };
 }

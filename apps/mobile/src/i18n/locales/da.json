@@ -3736,7 +3736,20 @@
       "managedOnWeb": "Planen, pladserne og automatisk optankning administreres på kilo.ai.",
       "setupAutoTopUp": "Konfigurer automatisk optankning",
       "manageAutoTopUp": "Administrer automatisk optankning",
-      "opensOnWeb": "Åbner på nettet"
+      "opensOnWeb": "Åbner på nettet",
+      "seatSubscription": {
+        "title": "Abonnementsdetaljer",
+        "billingCycle": "Faktureringscyklus",
+        "price": "Pris pr. plads",
+        "nextBilling": "Næste fakturering",
+        "seatUtilization": "Pladsudnyttelse",
+        "cycleAnnual": "Årlig",
+        "seatDecreaseScheduled": "Pladsantal planlagt reduceret",
+        "scheduledBillingCycleChange": "Planlagt ændring af faktureringscyklus",
+        "switchingToMonthly": "Skifter til månedlig fakturering ved næste fornyelse",
+        "switchingToAnnual": "Skifter til årlig fakturering ved næste fornyelse",
+        "emptyDescription": "Denne organisation har endnu ikke et sædeabonnement."
+      }
     },
     "boundary": {
       "backToProfile": "Tilbage til profil",

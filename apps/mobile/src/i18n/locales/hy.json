@@ -3736,7 +3736,20 @@
       "managedOnWeb": "Պլանը, տեղերը և ավտոմատ համալրումը կառավարվում են kilo.ai-ում։",
       "setupAutoTopUp": "Կարգավորել ավտոմատ համալրումը",
       "manageAutoTopUp": "Կառավարել ավտոմատ համալրումը",
-      "opensOnWeb": "Բացվում է վեբում"
+      "opensOnWeb": "Բացվում է վեբում",
+      "seatSubscription": {
+        "title": "Բաժանորդագրության մանրամասներ",
+        "billingCycle": "Վճարման ցիկլ",
+        "price": "Տեղի գին",
+        "nextBilling": "Հաջորդ վճարը",
+        "seatUtilization": "Տեղերի օգտագործում",
+        "cycleAnnual": "Տարեկան",
+        "seatDecreaseScheduled": "Տեղերի քանակի նվազումը պլանավորված է",
+        "scheduledBillingCycleChange": "Վճարման ցիկլի փոփոխությունը պլանավորված է",
+        "switchingToMonthly": "Հաջորդ երկարաձգման ժամանակ կանցնի ամսական վճարման",
+        "switchingToAnnual": "Հաջորդ երկարաձգման ժամանակ կանցնի տարեկան վճարման",
+        "emptyDescription": "Այս կազմակերպությունը դեռևս չունի տեղերի բաժանորդագրություն։"
+      }
     },
     "boundary": {
       "backToProfile": "Վերադառնալ պրոֆիլին",

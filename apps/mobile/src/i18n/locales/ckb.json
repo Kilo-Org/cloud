@@ -3736,7 +3736,20 @@
       "managedOnWeb": "پلانەکە، شوێنەکان و پڕکردنەوەی خۆکار لە kilo.ai بەڕێوە دەبرێن.",
       "setupAutoTopUp": "ڕێکخستنی پڕکردنەوەی خۆکار",
       "manageAutoTopUp": "بەڕێوەبردنی پڕکردنەوەی خۆکار",
-      "opensOnWeb": "لە وێب دەکرێتەوە"
+      "opensOnWeb": "لە وێب دەکرێتەوە",
+      "seatSubscription": {
+        "title": "وردەکارییەکانی بەشداربوون",
+        "billingCycle": "چەرخی پارەدان",
+        "price": "نرخی کورسی",
+        "nextBilling": "پارەدانی داهاتوو",
+        "seatUtilization": "بەکارهێنانی کورسی",
+        "cycleAnnual": "ساڵانە",
+        "seatDecreaseScheduled": "ژمارەی کورسی بڕیارە کەم بکرێتەوە",
+        "scheduledBillingCycleChange": "گۆڕینی چەرخی پارەدانی خشتەکراو",
+        "switchingToMonthly": "گۆڕین بۆ پارەدانی مانگانە لە نوێکردنەوەی داهاتوو",
+        "switchingToAnnual": "گۆڕین بۆ پارەدانی ساڵانە لە نوێکردنەوەی داهاتوو",
+        "emptyDescription": "ئەم ڕێکخراوە هێشتا بەشداریی کورسی نییە."
+      }
     },
     "boundary": {
       "backToProfile": "گەڕانەوە بۆ پڕۆفایل",

@@ -3736,7 +3736,20 @@
       "managedOnWeb": "O plan, as prazas e a recarga automática xestiónanse en kilo.ai.",
       "setupAutoTopUp": "Configurar recarga automática",
       "manageAutoTopUp": "Xestionar a recarga automática",
-      "opensOnWeb": "Ábrese na web"
+      "opensOnWeb": "Ábrese na web",
+      "seatSubscription": {
+        "title": "Detalles da subscrición",
+        "billingCycle": "Ciclo de facturación",
+        "price": "Prezo por praza",
+        "nextBilling": "Próxima facturación",
+        "seatUtilization": "Utilización de prazas",
+        "cycleAnnual": "Anual",
+        "seatDecreaseScheduled": "Número de prazas programado para diminuír",
+        "scheduledBillingCycleChange": "Cambio de ciclo de facturación programado",
+        "switchingToMonthly": "Cambiando á facturación mensual na próxima renovación",
+        "switchingToAnnual": "Cambiando á facturación anual na próxima renovación",
+        "emptyDescription": "Esta organización aínda non ten unha subscrición de prazas."
+      }
     },
     "boundary": {
       "backToProfile": "Volver ao perfil",

@@ -3866,7 +3866,20 @@
       "managedOnWeb": "План, места и автопополнение управляются на kilo.ai.",
       "setupAutoTopUp": "Настроить автопополнение",
       "manageAutoTopUp": "Управлять автопополнением",
-      "opensOnWeb": "Открывается в браузере"
+      "opensOnWeb": "Открывается в браузере",
+      "seatSubscription": {
+        "title": "Детали подписки",
+        "billingCycle": "Период оплаты",
+        "price": "Цена за место",
+        "nextBilling": "Следующее списание",
+        "seatUtilization": "Использование мест",
+        "cycleAnnual": "Ежегодно",
+        "seatDecreaseScheduled": "Запланировано уменьшение количества мест",
+        "scheduledBillingCycleChange": "Запланировано изменение периода оплаты",
+        "switchingToMonthly": "Переход на ежемесячную оплату при следующем продлении",
+        "switchingToAnnual": "Переход на ежегодную оплату при следующем продлении",
+        "emptyDescription": "В этой организации ещё нет подписки на места."
+      }
     },
     "boundary": {
       "backToProfile": "К профилю",

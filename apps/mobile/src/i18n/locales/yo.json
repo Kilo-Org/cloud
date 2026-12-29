@@ -3679,7 +3679,20 @@
       "managedOnWeb": "A ń ṣàkóso ètò náà, àwọn ààyè àti ìfikún owó aládàáṣe ní kilo.ai.",
       "setupAutoTopUp": "Ṣètò ìfikún owó aládàáṣe",
       "manageAutoTopUp": "Ṣàkóso ìfikún owó aládàáṣe",
-      "opensOnWeb": "Yóò ṣí lórí wẹ́ẹ̀bù"
+      "opensOnWeb": "Yóò ṣí lórí wẹ́ẹ̀bù",
+      "seatSubscription": {
+        "title": "Àwọn àlàyé ìforúkọsílẹ̀",
+        "billingCycle": "Ìgbà ìsanwó",
+        "price": "Iye owó ìjókòó",
+        "nextBilling": "Ìsanwó tó ń bọ̀",
+        "seatUtilization": "Ìlò ìjókòó",
+        "cycleAnnual": "Ọdọọdún",
+        "seatDecreaseScheduled": "Iye ìjókòó tí a ṣètò láti dín kù",
+        "scheduledBillingCycleChange": "Ìyípadà ìgbà ìsanwó tí a ṣètò",
+        "switchingToMonthly": "Ìyípadà sí ìsanwó oṣooṣù ní ìsọdọ̀tun tó ń bọ̀",
+        "switchingToAnnual": "Ìyípadà sí ìsanwó ọdọọdún ní ìsọdọ̀tun tó ń bọ̀",
+        "emptyDescription": "Àjọ yìí kò tíì ní ìforúkọsílẹ̀ ìjókòó."
+      }
     },
     "boundary": {
       "backToProfile": "Padà sí prófáìlì",

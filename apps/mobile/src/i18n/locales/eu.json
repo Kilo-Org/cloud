@@ -3736,7 +3736,20 @@
       "managedOnWeb": "Plana, lizentziak eta birkarga automatikoa kilo.ai-n kudeatzen dira.",
       "setupAutoTopUp": "Konfiguratu birkarga automatikoa",
       "manageAutoTopUp": "Kudeatu birkarga automatikoa",
-      "opensOnWeb": "Webean irekitzen da"
+      "opensOnWeb": "Webean irekitzen da",
+      "seatSubscription": {
+        "title": "Harpidetzaren xehetasunak",
+        "billingCycle": "Fakturazio-zikloa",
+        "price": "Eserlekuaren prezioa",
+        "nextBilling": "Hurrengo fakturazioa",
+        "seatUtilization": "Eserlekuen erabilera",
+        "cycleAnnual": "Urterokoa",
+        "seatDecreaseScheduled": "Eserleku-kopurua gutxitzea programatuta dago",
+        "scheduledBillingCycleChange": "Fakturazio-zikloaren aldaketa programatuta",
+        "switchingToMonthly": "Hurrengo berritzean hileko fakturaziora pasatuko da",
+        "switchingToAnnual": "Hurrengo berritzean urteroko fakturaziora pasatuko da",
+        "emptyDescription": "Erakunde honek oraindik ez du eserleku-harpidetzarik."
+      }
     },
     "boundary": {
       "backToProfile": "Itzuli profilera",

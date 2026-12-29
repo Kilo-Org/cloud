@@ -3736,7 +3736,20 @@
       "managedOnWeb": "ಯೋಜನೆ, ಸೀಟ್‌ಗಳು ಮತ್ತು ಸ್ವಯಂ ಟಾಪ್-ಅಪ್ ಅನ್ನು kilo.ai ನಲ್ಲಿ ನಿರ್ವಹಿಸಲಾಗುತ್ತದೆ.",
       "setupAutoTopUp": "ಸ್ವಯಂ ಟಾಪ್-ಅಪ್ ಹೊಂದಿಸಿ",
       "manageAutoTopUp": "ಸ್ವಯಂ ಟಾಪ್-ಅಪ್ ನಿರ್ವಹಿಸಿ",
-      "opensOnWeb": "ವೆಬ್‌ನಲ್ಲಿ ತೆರೆಯುತ್ತದೆ"
+      "opensOnWeb": "ವೆಬ್‌ನಲ್ಲಿ ತೆರೆಯುತ್ತದೆ",
+      "seatSubscription": {
+        "title": "ಚಂದಾದಾರಿಕೆ ವಿವರಗಳು",
+        "billingCycle": "ಬಿಲ್ಲಿಂಗ್ ಚಕ್ರ",
+        "price": "ಸೀಟ್ ಬೆಲೆ",
+        "nextBilling": "ಮುಂದಿನ ಬಿಲ್ಲಿಂಗ್",
+        "seatUtilization": "ಸೀಟ್ ಬಳಕೆ",
+        "cycleAnnual": "ವಾರ್ಷಿಕ",
+        "seatDecreaseScheduled": "ಸೀಟ್ ಸಂಖ್ಯೆಯನ್ನು ಕಡಿಮೆ ಮಾಡುವುದು ನಿಗದಿಯಾಗಿದೆ",
+        "scheduledBillingCycleChange": "ನಿಗದಿತ ಬಿಲ್ಲಿಂಗ್ ಚಕ್ರ ಬದಲಾವಣೆ",
+        "switchingToMonthly": "ಮುಂದಿನ ನವೀಕರಣದಲ್ಲಿ ಮಾಸಿಕ ಬಿಲ್ಲಿಂಗ್‌ಗೆ ಬದಲಾಯಿಸಲಾಗುತ್ತಿದೆ",
+        "switchingToAnnual": "ಮುಂದಿನ ನವೀಕರಣದಲ್ಲಿ ವಾರ್ಷಿಕ ಬಿಲ್ಲಿಂಗ್‌ಗೆ ಬದಲಾಯಿಸಲಾಗುತ್ತಿದೆ",
+        "emptyDescription": "ಈ ಸಂಸ್ಥೆಯು ಇನ್ನೂ ಸೀಟ್ ಚಂದಾದಾರಿಕೆಯನ್ನು ಹೊಂದಿಲ್ಲ."
+      }
     },
     "boundary": {
       "backToProfile": "ಪ್ರೊಫೈಲ್‌ಗೆ ಹಿಂತಿರುಗಿ",

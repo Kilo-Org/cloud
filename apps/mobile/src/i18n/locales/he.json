@@ -3797,7 +3797,20 @@
       "managedOnWeb": "התוכנית, הרישיונות והטעינה האוטומטית מנוהלים ב-kilo.ai.",
       "setupAutoTopUp": "הגדרת טעינה אוטומטית",
       "manageAutoTopUp": "ניהול טעינה אוטומטית",
-      "opensOnWeb": "נפתח באתר"
+      "opensOnWeb": "נפתח באתר",
+      "seatSubscription": {
+        "title": "פרטי המנוי",
+        "billingCycle": "מחזור חיוב",
+        "price": "מחיר מושב",
+        "nextBilling": "החיוב הבא",
+        "seatUtilization": "ניצול מושבים",
+        "cycleAnnual": "שנתי",
+        "seatDecreaseScheduled": "מספר המושבים מתוכנן להצטמצם",
+        "scheduledBillingCycleChange": "שינוי מחזור חיוב מתוכנן",
+        "switchingToMonthly": "מעבר לחיוב חודשי בחידוש הבא",
+        "switchingToAnnual": "מעבר לחיוב שנתי בחידוש הבא",
+        "emptyDescription": "לארגון הזה אין עדיין מנוי מושבים."
+      }
     },
     "boundary": {
       "backToProfile": "חזרה לפרופיל",

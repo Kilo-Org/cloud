@@ -4012,7 +4012,20 @@
       "managedOnWeb": "Caiff y cynllun, y seddau ac ail-lenwi awtomatig eu rheoli ar kilo.ai.",
       "setupAutoTopUp": "Gosod ail-lenwi awtomatig",
       "manageAutoTopUp": "Rheoli ail-lenwi awtomatig",
-      "opensOnWeb": "Yn agor ar y we"
+      "opensOnWeb": "Yn agor ar y we",
+      "seatSubscription": {
+        "title": "Manylion y tanysgrifiad",
+        "billingCycle": "Cylch bilio",
+        "price": "Pris y sedd",
+        "nextBilling": "Bilio nesaf",
+        "seatUtilization": "Defnydd seddi",
+        "cycleAnnual": "Blynyddol",
+        "seatDecreaseScheduled": "Nifer y seddi wedi'i drefnu i leihau",
+        "scheduledBillingCycleChange": "Newid cylch bilio wedi'i drefnu",
+        "switchingToMonthly": "Yn newid i filio misol ar yr adnewyddiad nesaf",
+        "switchingToAnnual": "Yn newid i filio blynyddol ar yr adnewyddiad nesaf",
+        "emptyDescription": "Nid oes gan y sefydliad hwn danysgrifiad sedd eto."
+      }
     },
     "boundary": {
       "backToProfile": "Yn ôl i'r proffil",

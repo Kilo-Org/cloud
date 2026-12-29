@@ -3736,7 +3736,20 @@
       "managedOnWeb": "A csomag, a férőhelyek és az automatikus feltöltés kezelése a kilo.ai oldalon történik.",
       "setupAutoTopUp": "Automatikus feltöltés beállítása",
       "manageAutoTopUp": "Automatikus feltöltés kezelése",
-      "opensOnWeb": "A weben nyílik meg"
+      "opensOnWeb": "A weben nyílik meg",
+      "seatSubscription": {
+        "title": "Előfizetés részletei",
+        "billingCycle": "Számlázási ciklus",
+        "price": "Hely ára",
+        "nextBilling": "Következő számlázás",
+        "seatUtilization": "Helykihasználtság",
+        "cycleAnnual": "Éves",
+        "seatDecreaseScheduled": "A helyek száma csökkentésre ütemezve",
+        "scheduledBillingCycleChange": "Ütemezett számlázási ciklusváltás",
+        "switchingToMonthly": "A következő hosszabbításnál havi számlázásra vált",
+        "switchingToAnnual": "A következő hosszabbításnál éves számlázásra vált",
+        "emptyDescription": "A szervezetnek még nincs helyelőfizetése."
+      }
     },
     "boundary": {
       "backToProfile": "Vissza a profilhoz",

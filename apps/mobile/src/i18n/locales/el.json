@@ -3736,7 +3736,20 @@
       "managedOnWeb": "Το πλάνο, οι θέσεις και η αυτόματη αναπλήρωση διαχειρίζονται στο kilo.ai.",
       "setupAutoTopUp": "Ρύθμιση αυτόματης αναπλήρωσης",
       "manageAutoTopUp": "Διαχείριση αυτόματης αναπλήρωσης",
-      "opensOnWeb": "Ανοίγει στον ιστότοπο"
+      "opensOnWeb": "Ανοίγει στον ιστότοπο",
+      "seatSubscription": {
+        "title": "Λεπτομέρειες συνδρομής",
+        "billingCycle": "Κύκλος χρέωσης",
+        "price": "Τιμή θέσης",
+        "nextBilling": "Επόμενη χρέωση",
+        "seatUtilization": "Χρήση θέσεων",
+        "cycleAnnual": "Ετήσια",
+        "seatDecreaseScheduled": "Ο αριθμός θέσεων έχει προγραμματιστεί να μειωθεί",
+        "scheduledBillingCycleChange": "Προγραμματισμένη αλλαγή κύκλου χρέωσης",
+        "switchingToMonthly": "Αλλαγή σε μηνιαία χρέωση στην επόμενη ανανέωση",
+        "switchingToAnnual": "Αλλαγή σε ετήσια χρέωση στην επόμενη ανανέωση",
+        "emptyDescription": "Αυτός ο οργανισμός δεν έχει ακόμη συνδρομή θέσεων."
+      }
     },
     "boundary": {
       "backToProfile": "Επιστροφή στο προφίλ",

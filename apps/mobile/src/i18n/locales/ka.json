@@ -3736,7 +3736,20 @@
       "managedOnWeb": "გეგმა, ადგილები და ავტომატური შევსება იმართება kilo.ai-ზე.",
       "setupAutoTopUp": "ავტომატური შევსების დაყენება",
       "manageAutoTopUp": "ავტომატური შევსების მართვა",
-      "opensOnWeb": "იხსნება ვებ-ვერსიაში"
+      "opensOnWeb": "იხსნება ვებ-ვერსიაში",
+      "seatSubscription": {
+        "title": "გამოწერის დეტალები",
+        "billingCycle": "ანგარიშსწორების ციკლი",
+        "price": "ადგილის ფასი",
+        "nextBilling": "შემდეგი ანგარიშსწორება",
+        "seatUtilization": "ადგილების გამოყენება",
+        "cycleAnnual": "წლიური",
+        "seatDecreaseScheduled": "ადგილების რაოდენობის შემცირება დაგეგმილია",
+        "scheduledBillingCycleChange": "დაგეგმილი ანგარიშსწორების ციკლის ცვლილება",
+        "switchingToMonthly": "შემდეგ განახლებაზე ყოველთვიურ ანგარიშსწორებაზე გადართვა",
+        "switchingToAnnual": "შემდეგ განახლებაზე წლიურ ანგარიშსწორებაზე გადართვა",
+        "emptyDescription": "ამ ორგანიზაციას ჯერ არ აქვს ადგილების გამოწერა."
+      }
     },
     "boundary": {
       "backToProfile": "პროფილზე დაბრუნება",

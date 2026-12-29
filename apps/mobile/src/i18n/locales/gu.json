@@ -3736,7 +3736,20 @@
       "managedOnWeb": "પ્લાન, સીટો અને ઑટો ટોપ-અપનું સંચાલન kilo.ai પર થાય છે.",
       "setupAutoTopUp": "ઑટો ટોપ-અપ સેટ કરો",
       "manageAutoTopUp": "ઑટો ટોપ-અપ મેનેજ કરો",
-      "opensOnWeb": "વેબ પર ખુલે છે"
+      "opensOnWeb": "વેબ પર ખુલે છે",
+      "seatSubscription": {
+        "title": "સબસ્ક્રિપ્શન વિગતો",
+        "billingCycle": "બિલિંગ ચક્ર",
+        "price": "સીટ કિંમત",
+        "nextBilling": "આગામી બિલિંગ",
+        "seatUtilization": "સીટ ઉપયોગ",
+        "cycleAnnual": "વાર્ષિક",
+        "seatDecreaseScheduled": "સીટ સંખ્યામાં ઘટાડો નિર્ધારિત છે",
+        "scheduledBillingCycleChange": "બિલિંગ ચક્રમાં ફેરફાર નિર્ધારિત છે",
+        "switchingToMonthly": "આગામી રિન્યુઅલ પર માસિક બિલિંગ પર સ્વિચ થશે",
+        "switchingToAnnual": "આગામી રિન્યુઅલ પર વાર્ષિક બિલિંગ પર સ્વિચ થશે",
+        "emptyDescription": "આ સંસ્થામાં હજી સુધી કોઈ સીટ સબસ્ક્રિપ્શન નથી."
+      }
     },
     "boundary": {
       "backToProfile": "પ્રોફાઇલ પર પાછા જાઓ",

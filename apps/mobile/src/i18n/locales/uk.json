@@ -3866,7 +3866,20 @@
       "managedOnWeb": "Планом, місцями та автопоповненням керують на kilo.ai.",
       "setupAutoTopUp": "Налаштувати автопоповнення",
       "manageAutoTopUp": "Керувати автопоповненням",
-      "opensOnWeb": "Відкривається у вебверсії"
+      "opensOnWeb": "Відкривається у вебверсії",
+      "seatSubscription": {
+        "title": "Деталі підписки",
+        "billingCycle": "Розрахунковий цикл",
+        "price": "Ціна за місце",
+        "nextBilling": "Наступне списання",
+        "seatUtilization": "Використання місць",
+        "cycleAnnual": "Щорічно",
+        "seatDecreaseScheduled": "Заплановано зменшення кількості місць",
+        "scheduledBillingCycleChange": "Заплановано зміну розрахункового циклу",
+        "switchingToMonthly": "Перехід на щомісячну оплату під час наступного продовження",
+        "switchingToAnnual": "Перехід на щорічну оплату під час наступного продовження",
+        "emptyDescription": "Ця організація ще не має підписки на місця."
+      }
     },
     "boundary": {
       "backToProfile": "Назад до профілю",

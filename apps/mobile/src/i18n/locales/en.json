@@ -3850,7 +3850,20 @@
       "managedOnWeb": "The plan, seats and auto top-up are managed at kilo.ai.",
       "setupAutoTopUp": "Set up auto top-up",
       "manageAutoTopUp": "Manage auto top-up",
-      "opensOnWeb": "Opens on the web"
+      "opensOnWeb": "Opens on the web",
+      "seatSubscription": {
+        "title": "Subscription details",
+        "billingCycle": "Billing cycle",
+        "price": "Seat price",
+        "nextBilling": "Next billing",
+        "seatUtilization": "Seat utilization",
+        "cycleAnnual": "Annual",
+        "emptyDescription": "This organization does not have a seat subscription yet.",
+        "seatDecreaseScheduled": "Seat count scheduled to decrease",
+        "scheduledBillingCycleChange": "Scheduled billing cycle change",
+        "switchingToMonthly": "Switching to monthly billing at the next renewal",
+        "switchingToAnnual": "Switching to annual billing at the next renewal"
+      }
     },
     "boundary": {
       "accessDeniedDescription": "Ask an organization owner or admin to grant you access.",

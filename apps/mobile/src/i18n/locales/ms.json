@@ -3674,7 +3674,20 @@
       "managedOnWeb": "Pelan, slot pengguna dan tambah nilai automatik diurus di kilo.ai.",
       "setupAutoTopUp": "Sediakan tambah nilai automatik",
       "manageAutoTopUp": "Urus tambah nilai automatik",
-      "opensOnWeb": "Dibuka di web"
+      "opensOnWeb": "Dibuka di web",
+      "seatSubscription": {
+        "title": "Butiran langganan",
+        "billingCycle": "Kitaran pengebilan",
+        "price": "Harga tempat duduk",
+        "nextBilling": "Pengebilan seterusnya",
+        "seatUtilization": "Penggunaan tempat duduk",
+        "cycleAnnual": "Tahunan",
+        "seatDecreaseScheduled": "Bilangan tempat duduk dijadualkan untuk dikurangkan",
+        "scheduledBillingCycleChange": "Perubahan kitaran pengebilan dijadualkan",
+        "switchingToMonthly": "Bertukar kepada pengebilan bulanan pada pembaharuan seterusnya",
+        "switchingToAnnual": "Bertukar kepada pengebilan tahunan pada pembaharuan seterusnya",
+        "emptyDescription": "Organisasi ini belum mempunyai langganan tempat duduk."
+      }
     },
     "boundary": {
       "backToProfile": "Kembali ke profil",

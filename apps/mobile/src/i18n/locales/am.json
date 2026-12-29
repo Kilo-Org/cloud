@@ -3736,7 +3736,20 @@
       "managedOnWeb": "ዕቅዱ፣ የተጠቃሚ ፈቃዶች እና ራስ-ሰር መሙላት የሚተዳደሩት በkilo.ai ላይ ነው።",
       "setupAutoTopUp": "ራስ-ሰር መሙላትን ያዋቅሩ",
       "manageAutoTopUp": "ራስ-ሰር መሙላትን አስተዳድር",
-      "opensOnWeb": "በድር ላይ ይከፈታል"
+      "opensOnWeb": "በድር ላይ ይከፈታል",
+      "seatSubscription": {
+        "title": "የደንበኝነት ዝርዝሮች",
+        "billingCycle": "የክፍያ ዑደት",
+        "price": "የመቀመጫ ዋጋ",
+        "nextBilling": "ቀጣይ ክፍያ",
+        "seatUtilization": "የመቀመጫ አጠቃቀም",
+        "cycleAnnual": "ዓመታዊ",
+        "seatDecreaseScheduled": "የመቀመጫ ብዛት እንዲቀንስ ተይዟል",
+        "scheduledBillingCycleChange": "የክፍያ ዑደት ለውጥ ተይዟል",
+        "switchingToMonthly": "በሚቀጥለው እድሳት ወደ ወርሃዊ ክፍያ ይሸጋገራል",
+        "switchingToAnnual": "በሚቀጥለው እድሳት ወደ ዓመታዊ ክፍያ ይሸጋገራል",
+        "emptyDescription": "ይህ ድርጅት እስካሁን የመቀመጫ ደንበኝነት የለውም።"
+      }
     },
     "boundary": {
       "backToProfile": "ወደ መገለጫ ይመለሱ",

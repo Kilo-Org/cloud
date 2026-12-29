@@ -3736,7 +3736,20 @@
       "managedOnWeb": "ଯୋଜନା, ସିଟ୍ ଏବଂ ସ୍ୱୟଂଚାଳିତ ଟପ୍-ଅପ୍ kilo.ai ରେ ପରିଚାଳନା କରାଯାଏ।",
       "setupAutoTopUp": "ସ୍ୱୟଂଚାଳିତ ଟପ୍-ଅପ୍ ସେଟ୍ ଅପ୍ କରନ୍ତୁ",
       "manageAutoTopUp": "ସ୍ୱୟଂଚାଳିତ ଟପ୍-ଅପ୍ ପରିଚାଳନା କରନ୍ତୁ",
-      "opensOnWeb": "ୱେବ୍‌ରେ ଖୋଲେ"
+      "opensOnWeb": "ୱେବ୍‌ରେ ଖୋଲେ",
+      "seatSubscription": {
+        "title": "ସବସ୍କ୍ରିପ୍ସନ୍ ବିବରଣୀ",
+        "billingCycle": "ବିଲିଂ ଚକ୍ର",
+        "price": "ସିଟ୍ ମୂଲ୍ୟ",
+        "nextBilling": "ପରବର୍ତ୍ତୀ ବିଲିଂ",
+        "seatUtilization": "ସିଟ୍ ବ୍ୟବହାର",
+        "cycleAnnual": "ବାର୍ଷିକ",
+        "seatDecreaseScheduled": "ସିଟ୍ ସଂଖ୍ୟା ହ୍ରାସ ହେବାକୁ ନିର୍ଧାରିତ",
+        "scheduledBillingCycleChange": "ବିଲିଂ ଚକ୍ର ପରିବର୍ତ୍ତନ ନିର୍ଧାରିତ",
+        "switchingToMonthly": "ପରବର୍ତ୍ତୀ ନବୀକରଣରେ ମାସିକ ବିଲିଂକୁ ସୁଇଚ୍ କରାଯିବ",
+        "switchingToAnnual": "ପରବର୍ତ୍ତୀ ନବୀକରଣରେ ବାର୍ଷିକ ବିଲିଂକୁ ସୁଇଚ୍ କରାଯିବ",
+        "emptyDescription": "ଏହି ସଂଗଠନରେ ଏପର୍ଯ୍ୟନ୍ତ ସିଟ୍ ସବସ୍କ୍ରିପସନ୍ ନାହିଁ।"
+      }
     },
     "boundary": {
       "backToProfile": "ପ୍ରୋଫାଇଲକୁ ଫେରନ୍ତୁ",

@@ -3736,7 +3736,20 @@
       "managedOnWeb": "Se sou kilo.ai yo jere plan an, plas yo ak rechaj otomatik la.",
       "setupAutoTopUp": "Konfigire rechaj otomatik",
       "manageAutoTopUp": "Jere rechaj otomatik",
-      "opensOnWeb": "Ap louvri sou entènèt la"
+      "opensOnWeb": "Ap louvri sou entènèt la",
+      "seatSubscription": {
+        "title": "Detay abònman",
+        "billingCycle": "Sik faktirasyon",
+        "price": "Pri plas",
+        "nextBilling": "Pwochen faktirasyon",
+        "seatUtilization": "Itilizasyon plas",
+        "cycleAnnual": "Anyèl",
+        "seatDecreaseScheduled": "Kantite plas pwograme pou diminye",
+        "scheduledBillingCycleChange": "Chanjman sik faktirasyon pwograme",
+        "switchingToMonthly": "Pase sou faktirasyon mansyèl nan pwochen renouvèlman an",
+        "switchingToAnnual": "Pase sou faktirasyon anyèl nan pwochen renouvèlman an",
+        "emptyDescription": "Òganizasyon sa a poko gen yon abònman chèz."
+      }
     },
     "boundary": {
       "backToProfile": "Tounen nan pwofil la",

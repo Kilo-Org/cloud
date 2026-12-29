@@ -3736,7 +3736,20 @@
       "managedOnWeb": "پلان، سیٹیں اور خودکار ٹاپ اپ kilo.ai پر منظم کیے جاتے ہیں۔",
       "setupAutoTopUp": "خودکار ٹاپ اپ سیٹ اپ کریں",
       "manageAutoTopUp": "خودکار ٹاپ اپ کا انتظام کریں",
-      "opensOnWeb": "ویب پر کھلتا ہے"
+      "opensOnWeb": "ویب پر کھلتا ہے",
+      "seatSubscription": {
+        "title": "سبسکرپشن کی تفصیلات",
+        "billingCycle": "بلنگ سائیکل",
+        "price": "فی سیٹ قیمت",
+        "nextBilling": "اگلی بلنگ",
+        "seatUtilization": "سیٹ استعمال",
+        "cycleAnnual": "سالانہ",
+        "seatDecreaseScheduled": "سیٹوں کی تعداد میں کمی شیڈول ہے",
+        "scheduledBillingCycleChange": "بلنگ سائیکل کی تبدیلی شیڈول ہے",
+        "switchingToMonthly": "اگلی تجدید پر ماہانہ بلنگ پر منتقل ہو رہا ہے",
+        "switchingToAnnual": "اگلی تجدید پر سالانہ بلنگ پر منتقل ہو رہا ہے",
+        "emptyDescription": "اس تنظیم کے پاس ابھی تک سیٹ سبسکرپشن نہیں ہے۔"
+      }
     },
     "boundary": {
       "backToProfile": "پروفائل پر واپس جائیں",

@@ -3736,7 +3736,20 @@
       "managedOnWeb": "प्लान, सिटहरू र स्वतः टप-अप kilo.ai मा व्यवस्थापन गरिन्छन्।",
       "setupAutoTopUp": "स्वतः टप-अप सेट अप गर्नुहोस्",
       "manageAutoTopUp": "स्वतः टप-अप व्यवस्थापन गर्नुहोस्",
-      "opensOnWeb": "वेबमा खुल्छ"
+      "opensOnWeb": "वेबमा खुल्छ",
+      "seatSubscription": {
+        "title": "सदस्यता विवरण",
+        "billingCycle": "बिलिङ चक्र",
+        "price": "सिट मूल्य",
+        "nextBilling": "अर्को बिलिङ",
+        "seatUtilization": "सिट उपयोग",
+        "cycleAnnual": "वार्षिक",
+        "seatDecreaseScheduled": "सिट संख्या घटाउन तय गरिएको",
+        "scheduledBillingCycleChange": "बिलिङ चक्र परिवर्तन तय गरिएको",
+        "switchingToMonthly": "अर्को नवीकरणमा मासिक बिलिङमा स्विच गर्दै",
+        "switchingToAnnual": "अर्को नवीकरणमा वार्षिक बिलिङमा स्विच गर्दै",
+        "emptyDescription": "यस संस्थामा अझै सिट सदस्यता छैन।"
+      }
     },
     "boundary": {
       "backToProfile": "प्रोफाइलमा फर्कनुहोस्",

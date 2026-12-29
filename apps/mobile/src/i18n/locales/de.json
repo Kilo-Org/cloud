@@ -3728,7 +3728,20 @@
       "managedOnWeb": "Plan, Nutzerplätze und automatische Aufladung werden unter kilo.ai verwaltet.",
       "setupAutoTopUp": "Automatische Aufladung einrichten",
       "manageAutoTopUp": "Automatische Aufladung verwalten",
-      "opensOnWeb": "Wird im Web geöffnet"
+      "opensOnWeb": "Wird im Web geöffnet",
+      "seatSubscription": {
+        "title": "Abonnementdetails",
+        "billingCycle": "Abrechnungszeitraum",
+        "price": "Preis pro Seat",
+        "nextBilling": "Nächste Abrechnung",
+        "seatUtilization": "Seat-Auslastung",
+        "cycleAnnual": "Jährlich",
+        "seatDecreaseScheduled": "Verringerung der Seat-Anzahl geplant",
+        "scheduledBillingCycleChange": "Geplanter Wechsel des Abrechnungszeitraums",
+        "switchingToMonthly": "Wechsel zur monatlichen Abrechnung bei der nächsten Verlängerung",
+        "switchingToAnnual": "Wechsel zur jährlichen Abrechnung bei der nächsten Verlängerung",
+        "emptyDescription": "Diese Organisation hat noch kein Sitzplatz-Abonnement."
+      }
     },
     "boundary": {
       "backToProfile": "Zurück zum Profil",

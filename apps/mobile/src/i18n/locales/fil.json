@@ -3736,7 +3736,20 @@
       "managedOnWeb": "Ang plano, ang mga puwesto at ang auto top-up ay pinamamahalaan sa kilo.ai.",
       "setupAutoTopUp": "I-set up ang auto top-up",
       "manageAutoTopUp": "Pamahalaan ang auto top-up",
-      "opensOnWeb": "Bubuksan sa web"
+      "opensOnWeb": "Bubuksan sa web",
+      "seatSubscription": {
+        "title": "Mga detalye ng subscription",
+        "billingCycle": "Cycle ng pagsingil",
+        "price": "Presyo ng seat",
+        "nextBilling": "Susunod na pagsingil",
+        "seatUtilization": "Paggamit ng seat",
+        "cycleAnnual": "Taunan",
+        "seatDecreaseScheduled": "Nakaiskedyul ang pagbaba ng bilang ng seat",
+        "scheduledBillingCycleChange": "Nakaiskedyul na pagbabago ng cycle ng pagsingil",
+        "switchingToMonthly": "Lilipat sa buwanang pagsingil sa susunod na pag-renew",
+        "switchingToAnnual": "Lilipat sa taunang pagsingil sa susunod na pag-renew",
+        "emptyDescription": "Wala pang seat subscription ang organisasyong ito."
+      }
     },
     "boundary": {
       "backToProfile": "Bumalik sa profile",

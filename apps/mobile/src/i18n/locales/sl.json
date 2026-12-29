@@ -3874,7 +3874,20 @@
       "managedOnWeb": "Načrt, uporabniška mesta in samodejno polnjenje se upravljajo na kilo.ai.",
       "setupAutoTopUp": "Nastavi samodejno polnjenje",
       "manageAutoTopUp": "Upravljaj samodejno polnjenje",
-      "opensOnWeb": "Odpre se v spletu"
+      "opensOnWeb": "Odpre se v spletu",
+      "seatSubscription": {
+        "title": "Podrobnosti naročnine",
+        "billingCycle": "Obračunsko obdobje",
+        "price": "Cena sedeža",
+        "nextBilling": "Naslednje obračunavanje",
+        "seatUtilization": "Izkoriščenost sedežev",
+        "cycleAnnual": "Letno",
+        "seatDecreaseScheduled": "Načrtovano zmanjšanje števila sedežev",
+        "scheduledBillingCycleChange": "Načrtovana sprememba obračunskega obdobja",
+        "switchingToMonthly": "Prehod na mesečno obračunavanje ob naslednji obnovitvi",
+        "switchingToAnnual": "Prehod na letno obračunavanje ob naslednji obnovitvi",
+        "emptyDescription": "Ta organizacija še nima naročnine na sedeže."
+      }
     },
     "boundary": {
       "backToProfile": "Nazaj na profil",

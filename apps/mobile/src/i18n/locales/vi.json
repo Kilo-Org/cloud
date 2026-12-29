@@ -3728,7 +3728,20 @@
       "managedOnWeb": "Gói, suất sử dụng và tự động nạp tiền được quản lý tại kilo.ai.",
       "setupAutoTopUp": "Thiết lập tự động nạp tiền",
       "manageAutoTopUp": "Quản lý tự động nạp tiền",
-      "opensOnWeb": "Mở trên web"
+      "opensOnWeb": "Mở trên web",
+      "seatSubscription": {
+        "title": "Chi tiết đăng ký",
+        "billingCycle": "Chu kỳ thanh toán",
+        "price": "Giá mỗi ghế",
+        "nextBilling": "Lần thanh toán tiếp theo",
+        "seatUtilization": "Mức sử dụng ghế",
+        "cycleAnnual": "Hàng năm",
+        "seatDecreaseScheduled": "Số lượng ghế đã lên lịch giảm",
+        "scheduledBillingCycleChange": "Thay đổi chu kỳ thanh toán đã lên lịch",
+        "switchingToMonthly": "Chuyển sang thanh toán hàng tháng vào lần gia hạn tiếp theo",
+        "switchingToAnnual": "Chuyển sang thanh toán hàng năm vào lần gia hạn tiếp theo",
+        "emptyDescription": "Tổ chức này chưa có gói đăng ký theo chỗ ngồi."
+      }
     },
     "boundary": {
       "backToProfile": "Quay lại hồ sơ",

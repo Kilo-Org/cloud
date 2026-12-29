@@ -3663,7 +3663,20 @@
       "managedOnWeb": "요금제, 라이선스 및 자동 충전은 kilo.ai에서 관리됩니다.",
       "setupAutoTopUp": "자동 충전 설정",
       "manageAutoTopUp": "자동 충전 관리",
-      "opensOnWeb": "웹에서 열림"
+      "opensOnWeb": "웹에서 열림",
+      "seatSubscription": {
+        "title": "구독 세부정보",
+        "billingCycle": "결제 주기",
+        "price": "좌석 가격",
+        "nextBilling": "다음 결제",
+        "seatUtilization": "좌석 사용 현황",
+        "cycleAnnual": "연간",
+        "seatDecreaseScheduled": "좌석 수 감소 예약됨",
+        "scheduledBillingCycleChange": "예약된 결제 주기 변경",
+        "switchingToMonthly": "다음 갱신 시 월간 결제로 전환",
+        "switchingToAnnual": "다음 갱신 시 연간 결제로 전환",
+        "emptyDescription": "이 조직에는 아직 시트 구독이 없습니다."
+      }
     },
     "boundary": {
       "backToProfile": "프로필로 돌아가기",

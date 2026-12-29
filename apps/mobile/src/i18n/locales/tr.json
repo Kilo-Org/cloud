@@ -3728,7 +3728,20 @@
       "managedOnWeb": "Plan, lisanslar ve otomatik yükleme kilo.ai adresinden yönetilir.",
       "setupAutoTopUp": "Otomatik yüklemeyi ayarla",
       "manageAutoTopUp": "Otomatik yüklemeyi yönet",
-      "opensOnWeb": "Web'de açılır"
+      "opensOnWeb": "Web'de açılır",
+      "seatSubscription": {
+        "title": "Abonelik ayrıntıları",
+        "billingCycle": "Faturalandırma döngüsü",
+        "price": "Koltuk fiyatı",
+        "nextBilling": "Sonraki faturalandırma",
+        "seatUtilization": "Koltuk kullanımı",
+        "cycleAnnual": "Yıllık",
+        "seatDecreaseScheduled": "Koltuk sayısının azaltılması planlandı",
+        "scheduledBillingCycleChange": "Planlanmış faturalandırma döngüsü değişikliği",
+        "switchingToMonthly": "Sonraki yenilemede aylık faturalandırmaya geçiliyor",
+        "switchingToAnnual": "Sonraki yenilemede yıllık faturalandırmaya geçiliyor",
+        "emptyDescription": "Bu kuruluşun henüz bir koltuk aboneliği yok."
+      }
     },
     "boundary": {
       "backToProfile": "Profile geri dön",

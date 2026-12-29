@@ -86,8 +86,12 @@ function readTsconfig(configPath) {
 }
 
 function resolveExtendsPath(configPath, specifier) {
-  if (typeof specifier !== 'string' || !specifier) return null;
-  if (!specifier.startsWith('.') && !specifier.startsWith('/')) return null;
+  if (typeof specifier !== 'string' || !specifier) {
+    throw new Error(`invalid tsconfig extends ${JSON.stringify(specifier)} from ${configPath}`);
+  }
+  if (!specifier.startsWith('.') && !specifier.startsWith('/')) {
+    throw new Error(`unsupported tsconfig extends package ${specifier} from ${configPath}`);
+  }
   const base = resolve(dirname(configPath), specifier);
   for (const candidate of [base, `${base}.json`, join(base, 'tsconfig.json')]) {
     try {
@@ -104,7 +108,8 @@ function loadTsconfigPaths(configPath, stack = new Set(), cache = new Map()) {
   if (stack.has(configPath)) throw new Error(`circular tsconfig extends at ${configPath}`);
   stack.add(configPath);
   const config = readTsconfig(configPath);
-  const pathsByPattern = new Map();
+  let pathsByPattern = new Map();
+  let hasPaths = false;
   let inheritedBaseUrl;
   const extendsList = Array.isArray(config.extends)
     ? config.extends
@@ -112,10 +117,11 @@ function loadTsconfigPaths(configPath, stack = new Set(), cache = new Map()) {
       ? [config.extends]
       : [];
   for (const extended of extendsList) {
-    const extendedPath = resolveExtendsPath(configPath, extended);
-    if (!extendedPath) continue;
-    const loaded = loadTsconfigPaths(extendedPath, stack, cache);
-    for (const [pattern, entry] of loaded.pathsByPattern) pathsByPattern.set(pattern, entry);
+    const loaded = loadTsconfigPaths(resolveExtendsPath(configPath, extended), stack, cache);
+    if (loaded.hasPaths) {
+      pathsByPattern = new Map(loaded.pathsByPattern);
+      hasPaths = true;
+    }
     inheritedBaseUrl = loaded.baseUrl ?? inheritedBaseUrl;
   }
   const compilerOptions = config.compilerOptions ?? {};
@@ -125,14 +131,18 @@ function loadTsconfigPaths(configPath, stack = new Set(), cache = new Map()) {
       : undefined;
   const baseUrl = ownBaseUrl ?? inheritedBaseUrl;
   const pathsBaseDir = ownBaseUrl ?? inheritedBaseUrl ?? dirname(configPath);
-  for (const [pattern, targets] of Object.entries(compilerOptions.paths ?? {})) {
-    if (!Array.isArray(targets)) continue;
-    pathsByPattern.set(pattern, {
-      baseDir: pathsBaseDir,
-      targets: targets.filter(target => typeof target === 'string'),
-    });
+  if (compilerOptions.paths !== undefined) {
+    pathsByPattern = new Map();
+    hasPaths = true;
+    for (const [pattern, targets] of Object.entries(compilerOptions.paths ?? {})) {
+      if (!Array.isArray(targets)) continue;
+      pathsByPattern.set(pattern, {
+        baseDir: pathsBaseDir,
+        targets: targets.filter(target => typeof target === 'string'),
+      });
+    }
   }
-  const loaded = { pathsByPattern, baseUrl };
+  const loaded = { pathsByPattern, hasPaths, baseUrl };
   stack.delete(configPath);
   cache.set(configPath, loaded);
   return loaded;
@@ -147,9 +157,12 @@ function loadTsconfigAliases(tsconfigPath) {
     const suffix = wildcard === -1 ? '' : pattern.slice(wildcard + 1);
     for (const target of targets) aliases.push({ pattern, prefix, suffix, target, baseDir });
   }
-  // TypeScript prefers the pattern with the longest literal prefix.
+  // TypeScript prefers the pattern with the longest literal prefix; equal
+  // patterns keep their declared target order so path fallbacks stay ordered.
   return aliases.sort(
-    (a, b) => b.prefix.length - a.prefix.length || (a.pattern < b.pattern ? -1 : 1)
+    (a, b) =>
+      b.prefix.length - a.prefix.length ||
+      (a.pattern < b.pattern ? -1 : a.pattern > b.pattern ? 1 : 0)
   );
 }
 

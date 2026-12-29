@@ -151,9 +151,36 @@ test('inherits path aliases through a relative tsconfig extends chain', async ()
     mkdirSync(join(root, 'shared'), { recursive: true });
     writeFileSync(
       join(root, 'tsconfig.base.json'),
-      JSON.stringify({
-        compilerOptions: { paths: { '@base/*': ['./shared/*'], '@/*': ['./shared/*'] } },
-      })
+      JSON.stringify({ compilerOptions: { paths: { '@/*': ['./shared/*'] } } })
+    );
+    writeFileSync(
+      join(root, 'web/tsconfig.json'),
+      JSON.stringify({ extends: '../tsconfig.base.json' })
+    );
+    writeFileSync(
+      join(root, 'web/src/a.ts'),
+      "import { v } from '@/value';\nexport const a = v;\n"
+    );
+    writeFileSync(
+      join(root, 'shared/value.ts'),
+      "import { a } from '../web/src/a';\nexport const v = a;\n"
+    );
+    const result = await findDependencyCycles({ webDir: join(root, 'web') });
+    assert.equal(result.cycles.length, 1);
+    assert.deepEqual([...result.cycles[0]].sort(), ['../shared/value.ts', 'src/a.ts']);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('child paths replace inherited paths entirely while child-only aliases resolve', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'web-dependency-cycles-extends-replace-'));
+  try {
+    mkdirSync(join(root, 'web/src'), { recursive: true });
+    mkdirSync(join(root, 'shared'), { recursive: true });
+    writeFileSync(
+      join(root, 'tsconfig.base.json'),
+      JSON.stringify({ compilerOptions: { paths: { '@base/*': ['./shared/*'] } } })
     );
     writeFileSync(
       join(root, 'web/tsconfig.json'),
@@ -166,16 +193,21 @@ test('inherits path aliases through a relative tsconfig extends chain', async ()
       join(root, 'web/src/a.ts'),
       "import { v } from '@base/value';\nexport const a = v;\n"
     );
-    writeFileSync(join(root, 'shared/value.ts'), "import { a } from '@/a';\nexport const v = a;\n");
+    writeFileSync(
+      join(root, 'shared/value.ts'),
+      "import { a } from '../web/src/a';\nexport const v = a;\n"
+    );
+    writeFileSync(join(root, 'web/src/c.ts'), "import { d } from '@/d';\nexport const c = d;\n");
+    writeFileSync(join(root, 'web/src/d.ts'), "import { c } from '@/c';\nexport const d = c;\n");
     const result = await findDependencyCycles({ webDir: join(root, 'web') });
     assert.equal(result.cycles.length, 1);
-    assert.deepEqual([...result.cycles[0]].sort(), ['../shared/value.ts', 'src/a.ts']);
+    assert.deepEqual([...result.cycles[0]].sort(), ['src/c.ts', 'src/d.ts']);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-test('array extends merge in order with later and child paths overriding', async () => {
+test('array extends use the later paths replacement in order', async () => {
   const root = mkdtempSync(join(tmpdir(), 'web-dependency-cycles-extends-array-'));
   try {
     mkdirSync(join(root, 'web/src'), { recursive: true });
@@ -183,7 +215,9 @@ test('array extends merge in order with later and child paths overriding', async
     mkdirSync(join(root, 'two'), { recursive: true });
     writeFileSync(
       join(root, 'base1.json'),
-      JSON.stringify({ compilerOptions: { paths: { '@shared/*': ['./one/*'] } } })
+      JSON.stringify({
+        compilerOptions: { paths: { '@shared/*': ['./one/*'], '@onlyone/*': ['./one/*'] } },
+      })
     );
     writeFileSync(
       join(root, 'base2.json'),
@@ -191,20 +225,63 @@ test('array extends merge in order with later and child paths overriding', async
     );
     writeFileSync(
       join(root, 'web/tsconfig.json'),
-      JSON.stringify({
-        extends: ['../base1.json', '../base2.json'],
-        compilerOptions: { paths: { '@/*': ['./src/*'] } },
-      })
+      JSON.stringify({ extends: ['../base1.json', '../base2.json'] })
     );
     writeFileSync(
       join(root, 'web/src/a.ts'),
       "import { v } from '@shared/value';\nexport const a = v;\n"
     );
-    writeFileSync(join(root, 'one/value.ts'), 'export const v = 1;\n');
-    writeFileSync(join(root, 'two/value.ts'), "import { a } from '@/a';\nexport const v = a;\n");
+    writeFileSync(
+      join(root, 'one/value.ts'),
+      "import { a } from '../web/src/a';\nexport const v = a;\n"
+    );
+    writeFileSync(
+      join(root, 'two/value.ts'),
+      "import { a } from '../web/src/a';\nexport const v = a;\n"
+    );
     const result = await findDependencyCycles({ webDir: join(root, 'web') });
     assert.equal(result.cycles.length, 1);
     assert.deepEqual([...result.cycles[0]].sort(), ['../two/value.ts', 'src/a.ts']);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('preserves declared target order for multi-target path fallbacks', async () => {
+  const { root, cleanup } = fixture(
+    {
+      'a.ts': "import { b } from '@lib/b';\nexport const a = b;\n",
+      'one/b.ts': "import { a } from '@/a';\nexport const b = a;\n",
+      'two/b.ts': 'export const b = 1;\n',
+    },
+    { paths: { '@/*': ['./src/*'], '@lib/*': ['./src/one/*', './src/two/*'] } }
+  );
+  try {
+    const result = await findDependencyCycles({ webDir: root });
+    assert.equal(result.cycles.length, 1);
+    assert.deepEqual([...result.cycles[0]].sort(), ['src/a.ts', 'src/one/b.ts']);
+  } finally {
+    cleanup();
+  }
+});
+
+test('fails closed for unsupported bare-package tsconfig extends', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'web-dependency-cycles-extends-package-'));
+  try {
+    mkdirSync(join(root, 'src'), { recursive: true });
+    writeFileSync(
+      join(root, 'tsconfig.json'),
+      JSON.stringify({ extends: 'some-package/tsconfig.json' })
+    );
+    await assert.rejects(
+      findDependencyCycles({ webDir: root }),
+      /unsupported tsconfig extends package some-package\/tsconfig\.json/
+    );
+    const script = fileURLToPath(new URL('./check-web-dependency-cycles.mjs', import.meta.url));
+    const run = spawnSync(process.execPath, [script, root], { encoding: 'utf8' });
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /unsupported tsconfig extends package/);
+    assert.doesNotMatch(run.stdout, /0 cycles/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

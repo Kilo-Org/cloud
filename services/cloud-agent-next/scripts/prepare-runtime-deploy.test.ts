@@ -279,9 +279,11 @@ describe('exact-SHA handoff wait', () => {
     const sourceSha = 'f'.repeat(40);
     const runtimeSha = 'd'.repeat(40);
     const deadline = start + RUNTIME_HANDOFF_WAIT_MS;
-    const request = vi.fn(async () =>
-      Response.json({ workflow_runs: [publicationRun(sourceSha, 'completed', 'success')] })
-    ) as unknown as typeof fetch;
+    const request = vi.fn(async (input: string) => {
+      if (input.includes('status=in_progress') || input.includes('status=queued'))
+        return Response.json({ workflow_runs: [] });
+      return Response.json({ workflow_runs: [publicationRun(sourceSha, 'completed', 'success')] });
+    }) as unknown as typeof fetch;
     const probe = vi.fn(pairProbe(sourceSha, runtimeSha, request));
     const store = {
       getBytes: vi.fn(async () => new Uint8Array([1])),
@@ -303,18 +305,22 @@ describe('exact-SHA handoff wait', () => {
     const sourceSha = 'f'.repeat(40);
     const runtimeSha = 'd'.repeat(40);
     const deadline = start + RUNTIME_HANDOFF_WAIT_MS;
-    const request = vi.fn(async () =>
-      Response.json({
+    const request = vi.fn(async (input: string) => {
+      if (input.includes('status=in_progress') || input.includes('status=queued')) {
+        return Response.json({
+          workflow_runs:
+            input.includes('status=in_progress') && Date.now() < completesAt
+              ? [publicationRun(runtimeSha, 'in_progress', null)]
+              : [],
+        });
+      }
+      return Response.json({
         workflow_runs: [
           publicationRun(sourceSha, 'completed', 'success'),
-          publicationRun(
-            runtimeSha,
-            Date.now() < completesAt ? 'in_progress' : 'completed',
-            Date.now() < completesAt ? null : 'success'
-          ),
+          publicationRun(runtimeSha, 'completed', 'success'),
         ],
-      })
-    ) as unknown as typeof fetch;
+      });
+    }) as unknown as typeof fetch;
     const probe = vi.fn(pairProbe(sourceSha, runtimeSha, request));
     const store = {
       getBytes: vi.fn(async () => (Date.now() >= completesAt ? new Uint8Array([1]) : null)),
@@ -335,9 +341,11 @@ describe('exact-SHA handoff wait', () => {
     const sourceSha = 'f'.repeat(40);
     const runtimeSha = 'd'.repeat(40);
     const deadline = start + RUNTIME_HANDOFF_WAIT_MS;
-    const request = vi.fn(async () =>
-      Response.json({ workflow_runs: [publicationRun(sourceSha, 'completed', 'success')] })
-    ) as unknown as typeof fetch;
+    const request = vi.fn(async (input: string) => {
+      if (input.includes('status=in_progress') || input.includes('status=queued'))
+        return Response.json({ workflow_runs: [] });
+      return Response.json({ workflow_runs: [publicationRun(sourceSha, 'completed', 'success')] });
+    }) as unknown as typeof fetch;
     const probe = vi.fn(pairProbe(sourceSha, runtimeSha, request));
     const store = {
       getBytes: vi.fn(async () => null),
@@ -368,7 +376,10 @@ describe('exact-SHA handoff wait', () => {
       html_url: 'https://example.invalid/run-' + sha,
     });
     vi.stubGlobal('fetch', async (input: string | URL | Request) => {
-      requests.push(input instanceof Request ? input.url : input.toString());
+      const url = input instanceof Request ? input.url : input.toString();
+      requests.push(url);
+      if (url.includes('status=in_progress') || url.includes('status=queued'))
+        return Response.json({ workflow_runs: [] });
       return Response.json({ workflow_runs: [run(f.sha), run(runtimeSha)] });
     });
     await lookup.withImplementation(

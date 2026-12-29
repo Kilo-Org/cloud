@@ -5,7 +5,6 @@ const CI_WORKFLOW = 'ci.yml';
 const NO_RUN_GRACE_MS = 10 * 60_000;
 const RUNS_PAGE_SIZE = 100;
 const MAX_PUBLICATION_RUN_PAGES = 10;
-const ACTIVE_PUBLICATION_SCAN_PAGES = 2;
 
 /** Must match `run-name` in the publication workflow; the deploy finds its runs by this title. */
 export const publicationRunTitle = (sourceSha: string) =>
@@ -65,11 +64,10 @@ export type PublicationRunSet = {
 };
 
 /**
- * Main publication runs titled for either the deployed source SHA or its resolved runtime source
- * SHA, matched in one paginated pass. Stop immediately when an active non-skipped attempt appears
- * or both SHAs are matched. Once the source SHA matched, remaining scanning only looks for an
- * active runtime-source publication, which is always near the top; cap that fallback at 2 pages
- * (200 recent runs). Dispatches on other refs fail admission and never publish.
+ * Completed publication runs titled for either the deployed source SHA or its resolved runtime
+ * source SHA, matched in one paginated pass. Active runs are discovered separately by status
+ * filters; stop immediately once the source SHA matched (or an unexpected active run appears).
+ * Dispatches on other refs fail admission and never publish.
  */
 export async function readPublicationRuns(
   sourceSha: string,
@@ -85,14 +83,13 @@ export async function readPublicationRuns(
   const sourceRuns: PublicationRun[] = [];
   const runtimeRuns: PublicationRun[] = [];
   let sourceMatched = false;
-  let runtimeMatched = sameSha;
   for (let page = 1; page <= MAX_PUBLICATION_RUN_PAGES; page++) {
     const { workflow_runs: runs } = publicationRunsSchema.parse(
       await readWorkflowRuns(
         repository,
         token,
         PUBLICATION_WORKFLOW,
-        `branch=main&per_page=${RUNS_PAGE_SIZE}&page=${page}`,
+        `branch=main&status=completed&per_page=${RUNS_PAGE_SIZE}&page=${page}`,
         request,
         signal
       )
@@ -105,13 +102,11 @@ export async function readPublicationRuns(
       }
       if (runtimeTitle !== undefined && run.display_title === runtimeTitle) {
         runtimeRuns.push(run);
-        runtimeMatched = true;
       }
     }
     const matched = sameSha ? sourceRuns : [...sourceRuns, ...runtimeRuns];
     if (matched.some(run => run.status !== 'completed' && run.conclusion !== 'skipped')) break;
-    if (sourceMatched && runtimeMatched) break;
-    if (page >= ACTIVE_PUBLICATION_SCAN_PAGES && sourceMatched && !runtimeMatched) break;
+    if (sourceMatched) break;
     if (runs.length < RUNS_PAGE_SIZE) break;
   }
   return { sourceRuns, runtimeRuns: sameSha ? sourceRuns : runtimeRuns };
@@ -192,6 +187,20 @@ export async function probePublication(
   request: typeof fetch = fetch,
   signal?: AbortSignal
 ): Promise<string | null> {
+  const titles = new Set([publicationRunTitle(sourceSha), publicationRunTitle(runtimeSourceSha)]);
+  for (const status of ['in_progress', 'queued']) {
+    const { workflow_runs: runs } = publicationRunsSchema.parse(
+      await readWorkflowRuns(
+        repository,
+        token,
+        PUBLICATION_WORKFLOW,
+        `branch=main&status=${status}&per_page=${RUNS_PAGE_SIZE}`,
+        request,
+        signal
+      )
+    );
+    if (runs.some(run => run.head_branch === 'main' && titles.has(run.display_title))) return null;
+  }
   const { sourceRuns, runtimeRuns } = await readPublicationRuns(
     sourceSha,
     runtimeSourceSha,

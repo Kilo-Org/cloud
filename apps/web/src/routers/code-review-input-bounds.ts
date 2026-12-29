@@ -265,6 +265,9 @@ export function buildPatchReviewConfigInputSchema<
   const postTrailingShape = {
     sandboxAllocation: options.sandboxAllocation.nullable().optional(),
     autoConfigureWebhooks: z.boolean().optional(),
+    // Optional enablement transition applied in the same mutation as the patch.
+    isEnabled: z.boolean().optional(),
+    allowPartialEnable: z.boolean().optional(),
   };
   const reservedKeys = new Set<keyof typeof preTrailingShape | keyof typeof postTrailingShape>([
     ...keysOfShape(preTrailingShape),

@@ -2132,7 +2132,8 @@ describe('review agent config REVIEW.md setting', () => {
       isEnabled: true,
     });
 
-    expect(result).toEqual({ success: true, isEnabled: true });
+    expect(result).toEqual(expect.objectContaining({ success: true, isEnabled: true }));
+    expect(result.config).toEqual(expect.objectContaining({ isEnabled: true }));
     const config = await db.query.agent_configs.findFirst({
       where: and(
         eq(agent_configs.agent_type, 'code_review'),
@@ -2150,6 +2151,32 @@ describe('review agent config REVIEW.md setting', () => {
         review_guideline_source_repositories: [],
       })
     );
+  });
+
+  it('applies a personal patch and enable in one mutation', async () => {
+    const caller = await createCallerForUser(testUser.id);
+
+    const result = await caller.personalReviewAgent.patchReviewConfig({
+      platform: 'github',
+      reviewStyle: 'strict',
+      isEnabled: true,
+    });
+
+    expect(result).toEqual(expect.objectContaining({ success: true, isEnabled: true }));
+    expect(result.config).toEqual(
+      expect.objectContaining({
+        isEnabled: true,
+        reviewStyle: 'strict',
+      })
+    );
+    const config = await db.query.agent_configs.findFirst({
+      where: and(
+        eq(agent_configs.agent_type, 'code_review'),
+        eq(agent_configs.platform, 'github'),
+        eq(agent_configs.owned_by_user_id, testUser.id)
+      ),
+    });
+    expect(config?.is_enabled).toBe(true);
   });
 
   it('keeps a saved config when a first enable conflicts with an existing row', async () => {
@@ -2215,7 +2242,8 @@ describe('review agent config REVIEW.md setting', () => {
       isEnabled: false,
     });
 
-    expect(result).toEqual({ success: true, isEnabled: false });
+    expect(result).toEqual(expect.objectContaining({ success: true, isEnabled: false }));
+    expect(result.config).toEqual(expect.objectContaining({ isEnabled: false }));
     const config = await db.query.agent_configs.findFirst({
       where: and(
         eq(agent_configs.agent_type, 'code_review'),

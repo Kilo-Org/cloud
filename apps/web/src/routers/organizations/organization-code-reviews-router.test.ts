@@ -107,7 +107,8 @@ describe('organization review agent router: toggleReviewAgent', () => {
       isEnabled: false,
     });
 
-    expect(result).toEqual({ success: true, isEnabled: false });
+    expect(result).toEqual(expect.objectContaining({ success: true, isEnabled: false }));
+    expect(result.config).toEqual(expect.objectContaining({ isEnabled: false }));
     // No config row was created and nothing was disabled, so no state transition to audit.
     expect(await getAgentConfig(organization.id, 'code_review', 'github')).toBeNull();
     expect(await settingsChangeAuditLogs(organization.id)).toHaveLength(0);
@@ -123,7 +124,8 @@ describe('organization review agent router: toggleReviewAgent', () => {
       isEnabled: true,
     });
 
-    expect(result).toEqual({ success: true, isEnabled: true });
+    expect(result).toEqual(expect.objectContaining({ success: true, isEnabled: true }));
+    expect(result.config).toEqual(expect.objectContaining({ isEnabled: true }));
     expect(await getAgentConfig(organization.id, 'code_review', 'github')).not.toBeNull();
     const logs = await settingsChangeAuditLogs(organization.id);
     expect(logs).toEqual([{ message: 'Enabled AI Code Review Agent for github' }]);
@@ -147,7 +149,8 @@ describe('organization review agent router: toggleReviewAgent', () => {
       isEnabled: true,
     });
 
-    expect(result).toEqual({ success: true, isEnabled: true });
+    expect(result).toEqual(expect.objectContaining({ success: true, isEnabled: true }));
+    expect(result.config).toEqual(expect.objectContaining({ isEnabled: true }));
     const logs = await settingsChangeAuditLogs(organization.id);
     expect(logs).toEqual([{ message: 'Enabled AI Code Review Agent for github' }]);
   });
@@ -247,11 +250,22 @@ describe('organization review agent router: toggleReviewAgent', () => {
       allowPartialEnable: true,
     });
 
-    expect(result).toEqual({
-      success: true,
-      isEnabled: true,
-      skippedRepositories: skipped,
-    });
+    expect(result).toEqual(
+      expect.objectContaining({
+        success: true,
+        isEnabled: true,
+        skippedRepositories: skipped,
+      })
+    );
+    expect(result.config).toEqual(
+      expect.objectContaining({
+        isEnabled: true,
+        selectedRepositoryIds: [101],
+        manuallyAddedRepositories: [
+          { id: 303, name: 'healthy-manual', full_name: 'group/healthy-manual', private: true },
+        ],
+      })
+    );
     const stored = await getAgentConfig(organization.id, 'code_review', 'gitlab');
     expect(stored?.is_enabled).toBe(true);
     expect(stored?.config).toEqual(
@@ -515,6 +529,29 @@ describe('organization review agent router: patchReviewConfig', () => {
     });
     const stored = await getAgentConfig(organization.id, 'code_review', 'github');
     expect(stored?.is_enabled).toBe(false);
+  });
+
+  it('applies a patch and enable in one mutation', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    const caller = await createCallerForUser(owner.id);
+
+    const result = await caller.organizations.reviewAgent.patchReviewConfig({
+      organizationId: organization.id,
+      platform: 'github',
+      reviewStyle: 'strict',
+      isEnabled: true,
+    });
+
+    expect(result).toEqual(expect.objectContaining({ success: true, isEnabled: true }));
+    expect(result.config).toEqual(
+      expect.objectContaining({
+        isEnabled: true,
+        reviewStyle: 'strict',
+      })
+    );
+    const stored = await getAgentConfig(organization.id, 'code_review', 'github');
+    expect(stored?.is_enabled).toBe(true);
+    expect(stored?.config).toEqual(expect.objectContaining({ review_style: 'strict' }));
   });
 
   it('refuses unbounded fields and a delta that grows the selection past the cap', async () => {

@@ -22,7 +22,10 @@ import { parseGitLabWebhookMetadata } from '@/lib/integrations/platforms/gitlab/
 import { reconcileStoredGitLabWebhooks } from '@/lib/integrations/platforms/gitlab/reconcile-stored-webhooks';
 import { isGitLabCredentialConnected } from '@/lib/integrations/gitlab-service';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { setCodeReviewEnabled } from '@/lib/code-reviews/enable-code-review';
+import {
+  setCodeReviewEnabled,
+  type SkippedGitLabRepository,
+} from '@/lib/code-reviews/enable-code-review';
 import { reviewWorkGrantConsent } from '@/lib/code-reviews/work-grant-consent';
 import {
   createManualCodeReviewJob,
@@ -399,6 +402,8 @@ export const personalReviewAgentRouter = createTRPCRouter({
           platform: _ignored,
           selectedRepositoryDelta: _delta,
           sandboxAllocation: _sandboxAllocation,
+          isEnabled: _isEnabled,
+          allowPartialEnable: _allowPartialEnable,
           ...rest
         } = input;
         const patch: CodeReviewFieldMergePatch = rest;
@@ -530,9 +535,43 @@ export const personalReviewAgentRouter = createTRPCRouter({
           logLabel: 'patchReviewConfig',
         });
 
+        let skippedRepositories: SkippedGitLabRepository[] = [];
+        if (input.isEnabled !== undefined) {
+          if (isGitLab && input.isEnabled) {
+            const currentConfig = await getAgentConfigForOwner(owner, 'code_review', platform);
+            if (currentConfig) {
+              await requireStoredGitLabReviewConfigScope(owner, currentConfig.config);
+            }
+          }
+          const toggle = await setCodeReviewEnabled({
+            owner,
+            platform,
+            isEnabled: input.isEnabled,
+            createdBy: ctx.user.id,
+            workGrantConsent: input.isEnabled
+              ? reviewWorkGrantConsent(ctx, owner, platform, 'enable')
+              : undefined,
+            allowPartialEnable: input.allowPartialEnable === true,
+          });
+          skippedRepositories = toggle.skippedRepositories;
+        }
+
+        const updatedConfig = await getAgentConfigForOwner(owner, 'code_review', platform);
+
         return {
           success: true,
           webhookSync: webhookSyncResult,
+          ...(updatedConfig
+            ? { config: mapStoredReviewConfig(platform, 'personal', updatedConfig) }
+            : input.isEnabled !== undefined
+              ? { config: buildDefaultReviewConfig(platform, 'personal') }
+              : {}),
+          ...(input.isEnabled !== undefined
+            ? {
+                isEnabled: input.isEnabled,
+                ...(skippedRepositories.length > 0 ? { skippedRepositories } : {}),
+              }
+            : {}),
         };
       } catch (error) {
         if (error instanceof TRPCError) throw error;
@@ -631,9 +670,14 @@ export const personalReviewAgentRouter = createTRPCRouter({
           allowPartialEnable: input.allowPartialEnable === true,
         });
 
+        const updatedConfig = await getAgentConfigForOwner(owner, 'code_review', platform);
+
         return {
           success: true,
           isEnabled: input.isEnabled,
+          config: updatedConfig
+            ? mapStoredReviewConfig(platform, 'personal', updatedConfig)
+            : buildDefaultReviewConfig(platform, 'personal'),
           ...(toggle.skippedRepositories.length > 0
             ? { skippedRepositories: toggle.skippedRepositories }
             : {}),

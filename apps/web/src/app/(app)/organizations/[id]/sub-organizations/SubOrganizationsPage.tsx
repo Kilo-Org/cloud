@@ -118,53 +118,28 @@ export function SubOrganizationsPage({
       >
         <div className="overflow-x-auto pb-1">
           <TabsList>
-            <TabsTrigger
-              value="overview"
-              onMouseEnter={() => prefetchSection('overview')}
-              onFocus={() => prefetchSection('overview')}
-            >
+            <TabsTrigger value="overview" onMouseEnter={() => prefetchSection('overview')}>
               Overview
             </TabsTrigger>
-            <TabsTrigger
-              value="people"
-              onMouseEnter={() => prefetchSection('people')}
-              onFocus={() => prefetchSection('people')}
-            >
+            <TabsTrigger value="people" onMouseEnter={() => prefetchSection('people')}>
               People
             </TabsTrigger>
-            <TabsTrigger
-              value="usage"
-              onMouseEnter={() => prefetchSection('usage')}
-              onFocus={() => prefetchSection('usage')}
-            >
+            <TabsTrigger value="usage" onMouseEnter={() => prefetchSection('usage')}>
               Usage
             </TabsTrigger>
-            <TabsTrigger
-              value="credits"
-              onMouseEnter={() => prefetchSection('credits')}
-              onFocus={() => prefetchSection('credits')}
-            >
+            <TabsTrigger value="credits" onMouseEnter={() => prefetchSection('credits')}>
               Credits
             </TabsTrigger>
             <TabsTrigger
               value="distribute-funds"
               onMouseEnter={() => prefetchSection('distribute-funds')}
-              onFocus={() => prefetchSection('distribute-funds')}
             >
               Distribute funds
             </TabsTrigger>
-            <TabsTrigger
-              value="models"
-              onMouseEnter={() => prefetchSection('models')}
-              onFocus={() => prefetchSection('models')}
-            >
+            <TabsTrigger value="models" onMouseEnter={() => prefetchSection('models')}>
               Models
             </TabsTrigger>
-            <TabsTrigger
-              value="permissions"
-              onMouseEnter={() => prefetchSection('permissions')}
-              onFocus={() => prefetchSection('permissions')}
-            >
+            <TabsTrigger value="permissions" onMouseEnter={() => prefetchSection('permissions')}>
               Permissions
             </TabsTrigger>
           </TabsList>

@@ -156,17 +156,14 @@ describe('SubOrganizationsPage tab prefetch', () => {
     'distribute-funds',
     'models',
     'permissions',
-  ] as const)('prefetches the %s route on hover and focus intent', section => {
+  ] as const)('prefetches the %s route on hover intent only', section => {
     renderPage('overview');
     const handlers = mockTriggerProps.get(section);
     if (!handlers) throw new Error(`missing trigger handlers for ${section}`);
     const expectedHref = `/organizations/${encodeURIComponent(organizationId)}/sub-organizations/${section}`;
 
+    expect(handlers.onFocus).toBeUndefined();
     handlers.onMouseEnter?.();
-    expect(mockRouterPrefetch).toHaveBeenCalledWith(expectedHref);
-
-    mockRouterPrefetch.mockClear();
-    handlers.onFocus?.();
     expect(mockRouterPrefetch).toHaveBeenCalledWith(expectedHref);
   });
 });

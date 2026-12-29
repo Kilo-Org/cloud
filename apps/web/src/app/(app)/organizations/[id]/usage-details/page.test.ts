@@ -1,4 +1,5 @@
 import React, { Suspense } from 'react';
+import { QueryClient } from '@tanstack/react-query';
 import { TRPCError } from '@trpc/server';
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import {
@@ -6,6 +7,7 @@ import {
   hydratedQueryData,
   type TestElement,
 } from '@/tests/helpers/react-tree.helper';
+import { currentUsageReadScope } from '@/lib/usage-analytics/read-scope';
 import { periodToDateRange } from '@/components/usage-analytics/date-range';
 import {
   EMPTY_FILTERS,
@@ -26,12 +28,16 @@ const DASHBOARD_DATA = { summary: { costMicrodollars: 0 } };
 const TIMESERIES_DATA = { timeseries: [] };
 const TABLE_DATA = { rows: [] };
 
-const mockCreateTRPCContext = jest.fn<() => Promise<Record<string, unknown>>>();
+const AUTH = { user: { id: 'user-1' } };
+const QUERY_OPTIONS = { trpc: { abortOnUnmount: true } };
+const mockGetServerComponentAuth = jest.fn<() => Promise<Record<string, unknown>>>();
+const mockCreateTRPCContext =
+  jest.fn<(opts?: { resolvedAuth?: unknown }) => Promise<Record<string, unknown>>>();
 const mockCaptureException = jest.fn();
 const mockUsageAnalyticsDashboard = jest.fn((_props: unknown) => null);
 
 function makeQueryOptions(name: string, data: unknown) {
-  return jest.fn((input: unknown) => ({
+  return jest.fn((input: unknown, _options?: unknown) => ({
     queryKey: ['usageAnalytics', name, input],
     queryFn: () => Promise.resolve(data),
   }));
@@ -95,6 +101,9 @@ jest.mock('@/routers/root-router', () => ({ rootRouter: {} }));
 jest.mock('@trpc/tanstack-react-query', () => ({
   createTRPCOptionsProxy: mockCreateTRPCOptionsProxy,
 }));
+jest.mock('@/lib/auth/server-component-auth', () => ({
+  getServerComponentAuth: mockGetServerComponentAuth,
+}));
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
   createTRPCContext: mockCreateTRPCContext,
 }));
@@ -107,10 +116,13 @@ jest.mock('@/components/usage-analytics/UsageAnalyticsDashboard', () => ({
 
 type AsyncContent = (props: Record<string, unknown>) => Promise<React.ReactNode>;
 
-async function renderPage() {
+async function renderPage(searchParams: Record<string, string | string[]> = {}) {
   const { default: OrganizationUsageStatsPage } = await import('./page');
   const params = Promise.resolve({ id: ORG_ID });
-  const pageOutput = await OrganizationUsageStatsPage({ params });
+  const pageOutput = await OrganizationUsageStatsPage({
+    params,
+    searchParams: Promise.resolve(searchParams),
+  });
   const layout = collectElements(pageOutput).find(
     element => element.type === mockOrganizationByPageLayout
   );
@@ -131,10 +143,14 @@ async function renderPage() {
   return { pageOutput, params, layoutProps, content, dashboard };
 }
 
-function expectedCommon(overrides: { viewAs: 'self' | 'org-wide'; period: '7d' | '30d' }) {
+function expectedCommon(overrides: {
+  viewAs: 'self' | 'org-wide';
+  period: '7d' | '30d';
+  organizationId?: string;
+}) {
   const granularity = overrides.period === '30d' ? 'day' : 'hour';
   return commonFilters({
-    organizationId: ORG_ID,
+    organizationId: overrides.organizationId ?? ORG_ID,
     organizationIds: null,
     dateRange: periodToDateRange(overrides.period),
     granularity,
@@ -148,23 +164,23 @@ function expectedCommon(overrides: { viewAs: 'self' | 'org-wide'; period: '7d' |
 }
 
 function makeOptionsMockMockImplementation() {
-  mockCoverageOptions.mockImplementation((input: unknown) => ({
+  mockCoverageOptions.mockImplementation((input: unknown, _options?: unknown) => ({
     queryKey: ['usageAnalytics', 'getCoverage', input],
     queryFn: () => Promise.resolve(COVERAGE_DATA),
   }));
-  mockScopeOrganizationsOptions.mockImplementation((input: unknown) => ({
+  mockScopeOrganizationsOptions.mockImplementation((input: unknown, _options?: unknown) => ({
     queryKey: ['usageAnalytics', 'getScopeOrganizations', input],
     queryFn: () => Promise.resolve(SCOPE_DATA),
   }));
-  mockDashboardOptions.mockImplementation((input: unknown) => ({
+  mockDashboardOptions.mockImplementation((input: unknown, _options?: unknown) => ({
     queryKey: ['usageAnalytics', 'getDashboard', input],
     queryFn: () => Promise.resolve(DASHBOARD_DATA),
   }));
-  mockTimeseriesOptions.mockImplementation((input: unknown) => ({
+  mockTimeseriesOptions.mockImplementation((input: unknown, _options?: unknown) => ({
     queryKey: ['usageAnalytics', 'getTimeseries', input],
     queryFn: () => Promise.resolve(TIMESERIES_DATA),
   }));
-  mockTableOptions.mockImplementation((input: unknown) => ({
+  mockTableOptions.mockImplementation((input: unknown, _options?: unknown) => ({
     queryKey: ['usageAnalytics', 'getTable', input],
     queryFn: () => Promise.resolve(TABLE_DATA),
   }));
@@ -175,6 +191,7 @@ describe('OrganizationUsageStatsPage prefetch', () => {
     jest.clearAllMocks();
     jest.useFakeTimers({ now: FIXED_NOW });
     capturedLayoutProps = undefined;
+    mockGetServerComponentAuth.mockResolvedValue(AUTH);
     mockCreateTRPCContext.mockResolvedValue({ user: { id: 'user-1' } });
     makeOptionsMockMockImplementation();
     mockLayoutAuth = {
@@ -201,9 +218,11 @@ describe('OrganizationUsageStatsPage prefetch', () => {
     expect(layoutProps.supportRead).toBe('/organizations/[id]/usage-details');
     expect(layoutProps.fullBleed).toBe(true);
 
+    expect(mockGetServerComponentAuth).toHaveBeenCalledTimes(1);
     expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
+    expect(mockCreateTRPCContext).toHaveBeenCalledWith({ resolvedAuth: AUTH });
     const common = expectedCommon({ viewAs: 'self', period: '7d' });
-    expect(mockCoverageOptions).toHaveBeenCalledWith({ organizationId: ORG_ID });
+    expect(mockCoverageOptions).toHaveBeenCalledWith({ organizationId: ORG_ID }, QUERY_OPTIONS);
     expect(mockScopeOrganizationsOptions).not.toHaveBeenCalled();
     const dashboardInput = {
       ...common,
@@ -215,9 +234,9 @@ describe('OrganizationUsageStatsPage prefetch', () => {
     };
     const timeseriesInput = { ...common, metric: 'cost', splitBy: undefined };
     const tableInput = { ...common, groupBy: [], limit: USAGE_BREAKDOWN_LIMITS.table };
-    expect(mockDashboardOptions).toHaveBeenCalledWith(dashboardInput);
-    expect(mockTimeseriesOptions).toHaveBeenCalledWith(timeseriesInput);
-    expect(mockTableOptions).toHaveBeenCalledWith(tableInput);
+    expect(mockDashboardOptions).toHaveBeenCalledWith(dashboardInput, QUERY_OPTIONS);
+    expect(mockTimeseriesOptions).toHaveBeenCalledWith(timeseriesInput, QUERY_OPTIONS);
+    expect(mockTableOptions).toHaveBeenCalledWith(tableInput, QUERY_OPTIONS);
 
     expect(
       hydratedQueryData(content, ['usageAnalytics', 'getCoverage', { organizationId: ORG_ID }])
@@ -260,18 +279,24 @@ describe('OrganizationUsageStatsPage prefetch', () => {
     const { content } = await renderPage();
 
     const common = expectedCommon({ viewAs: 'org-wide', period: '7d' });
-    expect(mockScopeOrganizationsOptions).toHaveBeenCalledWith({ organizationId: ORG_ID });
+    expect(mockScopeOrganizationsOptions).toHaveBeenCalledWith(
+      { organizationId: ORG_ID },
+      QUERY_OPTIONS
+    );
     expect(mockDashboardOptions).toHaveBeenCalledWith(
       expect.objectContaining({
         ...common,
         includeUserBreakdown: true,
-      })
+      }),
+      QUERY_OPTIONS
     );
     expect(mockTimeseriesOptions).toHaveBeenCalledWith(
-      expect.objectContaining({ ...common, metric: 'cost' })
+      expect.objectContaining({ ...common, metric: 'cost' }),
+      QUERY_OPTIONS
     );
     expect(mockTableOptions).toHaveBeenCalledWith(
-      expect.objectContaining({ ...common, groupBy: [], limit: USAGE_BREAKDOWN_LIMITS.table })
+      expect.objectContaining({ ...common, groupBy: [], limit: USAGE_BREAKDOWN_LIMITS.table }),
+      QUERY_OPTIONS
     );
     expect(
       hydratedQueryData(content, [
@@ -299,10 +324,12 @@ describe('OrganizationUsageStatsPage prefetch', () => {
     const common = expectedCommon({ viewAs: 'org-wide', period: '30d' });
     expect(mockScopeOrganizationsOptions).not.toHaveBeenCalled();
     expect(mockDashboardOptions).toHaveBeenCalledWith(
-      expect.objectContaining({ ...common, includeUserBreakdown: true })
+      expect.objectContaining({ ...common, includeUserBreakdown: true }),
+      QUERY_OPTIONS
     );
     expect(mockTimeseriesOptions).toHaveBeenCalledWith(
-      expect.objectContaining({ ...common, metric: 'cost' })
+      expect.objectContaining({ ...common, metric: 'cost' }),
+      QUERY_OPTIONS
     );
     expect(dashboard?.props).toMatchObject({
       organizationId: ORG_ID,
@@ -328,10 +355,14 @@ describe('OrganizationUsageStatsPage prefetch', () => {
     // Enterprise overview does not run the detailed usage report queries.
     expect(mockDashboardOptions).not.toHaveBeenCalled();
     expect(mockCoverageOptions).toHaveBeenCalledTimes(1);
-    expect(mockScopeOrganizationsOptions).toHaveBeenCalledWith({ organizationId: ORG_ID });
+    expect(mockScopeOrganizationsOptions).toHaveBeenCalledWith(
+      { organizationId: ORG_ID },
+      QUERY_OPTIONS
+    );
 
     jest.clearAllMocks();
     makeOptionsMockMockImplementation();
+    mockGetServerComponentAuth.mockResolvedValue(AUTH);
     mockCreateTRPCContext.mockResolvedValue({ user: { id: 'user-1' } });
     mockLayoutAuth.organization = {
       ...mockLayoutAuth.organization,
@@ -342,7 +373,8 @@ describe('OrganizationUsageStatsPage prefetch', () => {
     expect(demoDashboard?.props).toMatchObject({ isSalesDemo: true });
     const common = expectedCommon({ viewAs: 'org-wide', period: '30d' });
     expect(mockDashboardOptions).toHaveBeenCalledWith(
-      expect.objectContaining({ ...common, includeUserBreakdown: true })
+      expect.objectContaining({ ...common, includeUserBreakdown: true }),
+      QUERY_OPTIONS
     );
   });
 
@@ -361,7 +393,129 @@ describe('OrganizationUsageStatsPage prefetch', () => {
     ).toEqual(COVERAGE_DATA);
   });
 
-  it.each(['UNAUTHORIZED', 'FORBIDDEN'] as const)(
+  it('prefetches URL-selected dashboard state instead of default state', async () => {
+    const { content } = await renderPage({ period: '30d', scope: 'self', metric: 'requests' });
+
+    const common = expectedCommon({ viewAs: 'self', period: '30d' });
+    expect(mockDashboardOptions).toHaveBeenCalledWith(
+      expect.objectContaining({ ...common, includeUserBreakdown: false }),
+      QUERY_OPTIONS
+    );
+    expect(mockTimeseriesOptions).toHaveBeenCalledWith(
+      expect.objectContaining({ ...common, metric: 'requests' }),
+      QUERY_OPTIONS
+    );
+    expect(
+      hydratedQueryData(content, [
+        'usageAnalytics',
+        'getDashboard',
+        mockDashboardOptions.mock.calls[0]?.[0],
+      ])
+    ).toEqual(DASHBOARD_DATA);
+  });
+
+  it('prefetches queries for a URL-selected child organization scope', async () => {
+    const childOrgId = '00000000-0000-4000-8000-000000000009';
+    mockLayoutAuth = {
+      organization: {
+        id: ORG_ID,
+        name: 'Parent Org',
+        plan: 'pro',
+        settings: { is_sales_demo: false },
+      },
+      role: 'owner',
+      isSupport: false,
+    };
+
+    await renderPage({ scope: childOrgId, period: '30d', granularity: 'day' });
+
+    const common = expectedCommon({
+      viewAs: 'org-wide',
+      period: '30d',
+      organizationId: childOrgId,
+    });
+    expect(mockCoverageOptions).toHaveBeenCalledWith({ organizationId: childOrgId }, QUERY_OPTIONS);
+    expect(mockScopeOrganizationsOptions).toHaveBeenCalledWith(
+      { organizationId: ORG_ID },
+      QUERY_OPTIONS
+    );
+    expect(mockDashboardOptions).toHaveBeenCalledWith(
+      expect.objectContaining({ ...common, includeUserBreakdown: true }),
+      QUERY_OPTIONS
+    );
+  });
+
+  it('skips usage queries for the all-organizations scope while its children load', async () => {
+    mockLayoutAuth = {
+      organization: {
+        id: ORG_ID,
+        name: 'Parent Org',
+        plan: 'pro',
+        settings: { is_sales_demo: false },
+      },
+      role: 'owner',
+      isSupport: false,
+    };
+
+    await renderPage({ scope: 'all-orgs' });
+
+    expect(mockCoverageOptions).not.toHaveBeenCalled();
+    expect(mockDashboardOptions).not.toHaveBeenCalled();
+    expect(mockTimeseriesOptions).not.toHaveBeenCalled();
+    expect(mockTableOptions).not.toHaveBeenCalled();
+    expect(mockScopeOrganizationsOptions).toHaveBeenCalledWith(
+      { organizationId: ORG_ID },
+      QUERY_OPTIONS
+    );
+  });
+
+  it('prefetches detailed enterprise AI usage when the URL selects that view', async () => {
+    mockLayoutAuth = {
+      organization: {
+        id: ORG_ID,
+        name: 'Enterprise Org',
+        plan: 'enterprise',
+        settings: { is_sales_demo: false },
+      },
+      role: 'member',
+      isSupport: false,
+    };
+
+    const { content } = await renderPage({ view: 'ai-usage' });
+
+    const common = expectedCommon({ viewAs: 'self', period: '7d' });
+    expect(mockDashboardOptions).toHaveBeenCalledWith(
+      expect.objectContaining({ ...common, includeUserBreakdown: false }),
+      QUERY_OPTIONS
+    );
+    expect(mockTimeseriesOptions).toHaveBeenCalledTimes(1);
+    expect(mockTableOptions).toHaveBeenCalledTimes(1);
+    expect(
+      hydratedQueryData(content, [
+        'usageAnalytics',
+        'getTimeseries',
+        mockTimeseriesOptions.mock.calls[0]?.[0],
+      ])
+    ).toEqual(TIMESERIES_DATA);
+  });
+
+  it('bounds usage queries with the shared read scope deadline', async () => {
+    let remainingTimeoutMs: number | undefined;
+    mockDashboardOptions.mockImplementationOnce((input: unknown, _options?: unknown) => ({
+      queryKey: ['usageAnalytics', 'getDashboard', input],
+      queryFn: () => {
+        remainingTimeoutMs = currentUsageReadScope()?.remainingTimeoutMs();
+        return Promise.resolve(DASHBOARD_DATA);
+      },
+    }));
+
+    await renderPage();
+
+    expect(remainingTimeoutMs).toBeGreaterThan(0);
+    expect(remainingTimeoutMs).toBeLessThanOrEqual(1500);
+  });
+
+  it.each(['UNAUTHORIZED', 'FORBIDDEN', 'TIMEOUT'] as const)(
     'does not report expected %s refusals from the prefetch context',
     async code => {
       mockCreateTRPCContext.mockRejectedValue(new TRPCError({ code }));
@@ -372,6 +526,24 @@ describe('OrganizationUsageStatsPage prefetch', () => {
       expect(
         hydratedQueryData(content, ['usageAnalytics', 'getCoverage', { organizationId: ORG_ID }])
       ).toBeUndefined();
+    }
+  );
+
+  it.each(['TIMEOUT', 'AbortError', 'CancelledError'] as const)(
+    'does not report expected %s prefetch aborts',
+    async kind => {
+      const error =
+        kind === 'TIMEOUT'
+          ? new TRPCError({ code: 'TIMEOUT', message: 'Usage data temporarily unavailable' })
+          : Object.assign(new Error('cancelled'), { name: kind });
+      mockCoverageOptions.mockReturnValueOnce({
+        queryKey: ['usageAnalytics', 'getCoverage', { organizationId: ORG_ID }],
+        queryFn: () => Promise.reject(error),
+      });
+
+      await renderPage();
+
+      expect(mockCaptureException).not.toHaveBeenCalled();
     }
   );
 
@@ -414,5 +586,36 @@ describe('OrganizationUsageStatsPage prefetch', () => {
       hydratedQueryData(content, ['usageAnalytics', 'getCoverage', { organizationId: ORG_ID }])
     ).toBeUndefined();
     expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('cancels in-flight queries on timeout and ignores late failures', async () => {
+    const cancelSpy = jest.spyOn(QueryClient.prototype, 'cancelQueries');
+    try {
+      const pending = Promise.withResolvers<unknown>();
+      void pending.promise.catch(() => undefined);
+      mockDashboardOptions.mockReturnValueOnce({
+        queryKey: ['usageAnalytics', 'getDashboard', { pending: true }],
+        queryFn: () => pending.promise,
+      });
+      const pagePromise = renderPage();
+      await jest.advanceTimersByTimeAsync(0);
+      await jest.advanceTimersByTimeAsync(1500);
+      const { content } = await pagePromise;
+
+      expect(cancelSpy).toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(
+        collectElements(content as React.ReactNode).some(
+          (element: TestElement) => element.type === mockUsageAnalyticsDashboard
+        )
+      ).toBe(true);
+
+      pending.reject(new Error('late dashboard failure'));
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    } finally {
+      cancelSpy.mockRestore();
+    }
   });
 });

@@ -1,4 +1,5 @@
 import React from 'react';
+import { QueryClient } from '@tanstack/react-query';
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { collectElements, hydratedQueryData } from '@/tests/helpers/react-tree.helper';
@@ -8,7 +9,8 @@ const LIST_DATA = { cliSessions: [{ session_id: 'session-1' }] };
 const mockCreateTRPCContext = jest.fn<() => Promise<Record<string, unknown>>>();
 const mockCaptureException = jest.fn();
 const mockSessionsPageContent = jest.fn((_props: Record<string, unknown>) => null);
-const mockListQueryOptions = jest.fn((input: unknown) => ({
+const QUERY_OPTIONS = { trpc: { abortOnUnmount: true } };
+const mockListQueryOptions = jest.fn((input: unknown, _options?: unknown) => ({
   queryKey: ['cliSessionsV2', 'list', input],
   queryFn: () => Promise.resolve(LIST_DATA),
 }));
@@ -61,7 +63,7 @@ describe('Personal SessionsPage prefetch', () => {
 
     expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
     expect(mockListQueryOptions).toHaveBeenCalledTimes(1);
-    expect(mockListQueryOptions).toHaveBeenCalledWith(expectedInput);
+    expect(mockListQueryOptions).toHaveBeenCalledWith(expectedInput, QUERY_OPTIONS);
     expect(hydratedQueryData(page, ['cliSessionsV2', 'list', expectedInput])).toEqual(LIST_DATA);
     expect(collectElements(page).some(element => element.type === mockSessionsPageContent)).toBe(
       true
@@ -148,6 +150,34 @@ describe('Personal SessionsPage prefetch', () => {
       );
       expect(hydratedQueryData(page, ['cliSessionsV2', 'list', expectedInput])).toBeUndefined();
     } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('cancels the in-flight list query on timeout and ignores late failures', async () => {
+    jest.useFakeTimers();
+    const cancelSpy = jest.spyOn(QueryClient.prototype, 'cancelQueries');
+    try {
+      const pending = Promise.withResolvers<typeof LIST_DATA>();
+      void pending.promise.catch(() => undefined);
+      mockListQueryOptions.mockReturnValueOnce({
+        queryKey: ['cliSessionsV2', 'list', expectedInput],
+        queryFn: () => pending.promise,
+      });
+      const pagePromise = loadPage();
+      await jest.advanceTimersByTimeAsync(0);
+      await jest.advanceTimersByTimeAsync(1500);
+      await pagePromise;
+
+      expect(cancelSpy).toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+
+      pending.reject(new Error('late session failure'));
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    } finally {
+      cancelSpy.mockRestore();
       jest.useRealTimers();
     }
   });

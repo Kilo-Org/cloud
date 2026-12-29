@@ -1,4 +1,5 @@
 import React, { Suspense } from 'react';
+import { QueryClient } from '@tanstack/react-query';
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { collectElements, hydratedQueryData } from '@/tests/helpers/react-tree.helper';
@@ -14,24 +15,27 @@ const mockCreateTRPCContext = jest.fn<(options: unknown) => Promise<Record<strin
 const mockCaptureException = jest.fn();
 const mockNewSessionPanel = jest.fn((_props: { userId: string }) => null);
 
-const ELIGIBILITY_DATA = { isEligible: true, accessLevel: 'full' };
-const GITHUB_DATA = { repositories: [] };
-const GITLAB_DATA = { repositories: [] };
-const RECENT_DATA = { repositories: [] };
+type RepositoriesData = { repositories: unknown[] };
 
-const mockCheckEligibilityOptions = jest.fn((input?: unknown) => ({
+const ELIGIBILITY_DATA = { isEligible: true, accessLevel: 'full' };
+const GITHUB_DATA: RepositoriesData = { repositories: [] };
+const GITLAB_DATA: RepositoriesData = { repositories: [] };
+const RECENT_DATA: RepositoriesData = { repositories: [] };
+
+const QUERY_OPTIONS = { trpc: { abortOnUnmount: true } };
+const mockCheckEligibilityOptions = jest.fn((input?: unknown, _options?: unknown) => ({
   queryKey: [['cloudAgentNext', 'checkEligibility'], { input }],
   queryFn: () => Promise.resolve(ELIGIBILITY_DATA),
 }));
-const mockListGitHubOptions = jest.fn((input: unknown) => ({
+const mockListGitHubOptions = jest.fn((input: unknown, _options?: unknown) => ({
   queryKey: [['cloudAgentNext', 'listGitHubRepositories'], { input }],
   queryFn: () => Promise.resolve(GITHUB_DATA),
 }));
-const mockListGitLabOptions = jest.fn((input: unknown) => ({
+const mockListGitLabOptions = jest.fn((input: unknown, _options?: unknown) => ({
   queryKey: [['cloudAgentNext', 'listGitLabRepositories'], { input }],
   queryFn: () => Promise.resolve(GITLAB_DATA),
 }));
-const mockRecentRepositoriesOptions = jest.fn((input: unknown) => ({
+const mockRecentRepositoriesOptions = jest.fn((input: unknown, _options?: unknown) => ({
   queryKey: [['cliSessionsV2', 'recentRepositories'], { input }],
   queryFn: () => Promise.resolve(RECENT_DATA),
 }));
@@ -163,13 +167,13 @@ describe('PersonalCloudPage metadata prefetch', () => {
     expect(mockCreateTRPCContext).toHaveBeenCalledWith({
       resolvedAuth: { user: { id: 'user-1' } },
     });
-    expect(mockCheckEligibilityOptions).toHaveBeenCalledTimes(1);
-    expect(mockListGitHubOptions).toHaveBeenCalledWith({ forceRefresh: false });
-    expect(mockListGitLabOptions).toHaveBeenCalledWith({ forceRefresh: false });
-    expect(mockRecentRepositoriesOptions).toHaveBeenCalledWith({
-      organizationId: null,
-      updatedSince: expect.any(String),
-    });
+    expect(mockCheckEligibilityOptions).toHaveBeenCalledWith(undefined, QUERY_OPTIONS);
+    expect(mockListGitHubOptions).toHaveBeenCalledWith({ forceRefresh: false }, QUERY_OPTIONS);
+    expect(mockListGitLabOptions).toHaveBeenCalledWith({ forceRefresh: false }, QUERY_OPTIONS);
+    expect(mockRecentRepositoriesOptions).toHaveBeenCalledWith(
+      { organizationId: null, updatedSince: expect.any(String) },
+      QUERY_OPTIONS
+    );
 
     expect(
       hydratedQueryData(boundary, [['cloudAgentNext', 'checkEligibility'], { input: undefined }])
@@ -252,6 +256,34 @@ describe('PersonalCloudPage metadata prefetch', () => {
         hydratedQueryData(boundary, [['cloudAgentNext', 'checkEligibility'], { input: undefined }])
       ).toBeUndefined();
     } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('cancels in-flight queries on timeout and ignores late failures', async () => {
+    jest.useFakeTimers();
+    const cancelSpy = jest.spyOn(QueryClient.prototype, 'cancelQueries');
+    try {
+      const pending = Promise.withResolvers<RepositoriesData>();
+      void pending.promise.catch(() => undefined);
+      mockListGitHubOptions.mockReturnValueOnce({
+        queryKey: [['cloudAgentNext', 'listGitHubRepositories'], { input: {} }],
+        queryFn: () => pending.promise,
+      });
+      const pagePromise = loadRenderedPage();
+      await jest.advanceTimersByTimeAsync(0);
+      await jest.advanceTimersByTimeAsync(1500);
+      await pagePromise;
+
+      expect(cancelSpy).toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+
+      pending.reject(new Error('late failure'));
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    } finally {
+      cancelSpy.mockRestore();
       jest.useRealTimers();
     }
   });

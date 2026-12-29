@@ -1554,12 +1554,7 @@ test('depth-2 warm checkouts fetch HEAD parents and keep the shallow boundary', 
 // (which still builds on a miss). The extra jobs added a serial hop of runner
 // scheduling and artifact upload/download to every PR, while the cache restore
 // inside each leaf costs about a second on a hit.
-const mobileHarnessJobs = [
-  'mobile-typecheck',
-  'mobile-lint',
-  'check-unused',
-  'mobile-test',
-];
+const mobileHarnessJobs = ['mobile-typecheck', 'mobile-lint', 'check-unused', 'mobile-test'];
 const mobileTrpcJobs = ['mobile-typecheck', 'mobile-lint'];
 
 test('kilo-app CI restores the harness SDK and tRPC declarations directly in each consumer', () => {
@@ -1620,9 +1615,10 @@ test('kilo-app CI restores the harness SDK and tRPC declarations directly in eac
       installIndex >= 0 && steps.indexOf(declarations[0]) > installIndex,
       `${name} installs the declaration closure before the action`
     );
-    const guarded = name === 'mobile-typecheck'
-      ? ['Generate the Expo Router types', 'Typecheck', 'Read Expo config']
-      : ['Lint'];
+    const guarded =
+      name === 'mobile-typecheck'
+        ? ['Generate the Expo Router types', 'Typecheck', 'Read Expo config']
+        : ['Lint'];
     for (const stepName of guarded) {
       assert.equal(
         steps.find(step => step.name === stepName).if,
@@ -1643,7 +1639,11 @@ test('kilo-app CI restores the harness SDK and tRPC declarations directly in eac
     const artifacts = (job.steps ?? []).filter(step =>
       /^actions\/(?:upload|download)-artifact@/.test(step.uses ?? '')
     );
-    assert.deepEqual(artifacts.map(step => step.name), [], `${name} transfers no artifact`);
+    assert.deepEqual(
+      artifacts.map(step => step.name),
+      [],
+      `${name} transfers no artifact`
+    );
   }
   const aggregate = jobs['mobile-test-result'];
   assert.deepEqual(
@@ -6395,28 +6395,26 @@ test('the ci-wiring job installs its closure in one pass', () => {
 // app's postinstalls download serve only the native build.
 const appClosureInstall =
   "pnpm install --frozen-lockfile --ignore-scripts --filter 'kilo-app...' --filter kilocode-monorepo";
+const declarationClosureInstall =
+  "pnpm install --frozen-lockfile --ignore-scripts --filter 'kilo-app...' --filter '@kilocode/trpc...' --filter 'web...' --filter kilocode-monorepo";
 
 test('the kilo-app CI consumers install the app closure', () => {
-  // The producer jobs install their own build closure, and the catalog audit
-  // job installs the app as well as the root project: the audit reads the
-  // plural data the app bundle ships to decide which plural forms a language
-  // can select. Every other install in this workflow is the app's, including
-  // the typecheck job's: its only program resolves the app's sources and its
-  // workspace dependencies' declarations, and the two built trees it reads
-  // arrive as artifacts.
+  // The catalog audit job installs the app as well as the root project: the
+  // audit reads the plural data the app bundle ships to decide which plural
+  // forms a language can select. The type-aware checks also build or restore
+  // the tRPC declarations in their own job, so they install the declaration
+  // program's web and tRPC closures too.
   const consumerJobs = Object.entries(kiloAppJobs)
-    .filter(
-      ([name, job]) =>
-        !name.startsWith('prepare') &&
-        (job.steps ?? []).some(step => /^pnpm install --frozen-lockfile\b/.test(step.run ?? ''))
+    .filter(([, job]) =>
+      (job.steps ?? []).some(step => /^pnpm install --frozen-lockfile\b/.test(step.run ?? ''))
     )
     .map(([name]) => name);
   for (const name of consumerJobs) {
     const install = kiloAppJobs[name].steps.find(step => step.name === 'Install dependencies');
     assert.equal(
       install.run,
-      appClosureInstall,
-      `${name} installs the app closure, not the whole workspace`
+      mobileTrpcJobs.includes(name) ? declarationClosureInstall : appClosureInstall,
+      `${name} installs the closure its checks read`
     );
   }
   assert.deepEqual(
@@ -6828,7 +6826,10 @@ test('force_full runs every mobile and extension job and changes nothing when fa
     }),
     '1'
   );
-  assert.deepEqual(mobileDoc.jobs['mobile-test'].strategy.matrix.shard, [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(
+    mobileDoc.jobs['mobile-test'].strategy.matrix.shard,
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+  );
   assert.deepEqual(extensionDoc.jobs['e2e-chrome-shard'].strategy.matrix.shard, [1, 2, 3, 4]);
 });
 

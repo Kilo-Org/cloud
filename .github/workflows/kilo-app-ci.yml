@@ -570,9 +570,51 @@ jobs:
         if: steps.trpc.outputs.types_changed != 'false'
         uses: ./.github/actions/harness-sdk-build
 
+      # The single oxlint process leaves most of the warm runner's 16 vCPUs
+      # idle on its type-aware pass. Discover the exact file set it would lint,
+      # split it evenly across 4 processes with 4 threads each, and fail after
+      # printing every chunk's log if any chunk reports a problem.
       - name: Lint
         if: steps.trpc.outputs.types_changed != 'false'
-        run: pnpm --filter kilo-app run lint
+        run: |
+          set +e -uo pipefail
+          dir="$(mktemp -d)"
+          trap 'rm -rf "$dir"' EXIT
+          ./node_modules/.bin/oxlint --config apps/mobile/.oxlintrc.json --debug=files \
+            apps/mobile/src apps/mobile/modules > "$dir/files" 2> "$dir/discover.err"
+          if [ $? -ne 0 ] || [ ! -s "$dir/files" ]; then
+            echo "::error::oxlint file discovery failed"
+            cat "$dir/discover.err"
+            exit 1
+          fi
+          total=$(nproc 2>/dev/null || echo 4)
+          if [ "$total" -ge 8 ]; then procs=4; else procs=2; fi
+          threads=$(( total / procs ))
+          if [ "$threads" -lt 1 ]; then threads=1; fi
+          for i in $(seq 0 $((procs - 1))); do
+            awk -v i="$i" -v n="$procs" 'NR % n == i' "$dir/files" > "$dir/chunk-$i"
+          done
+          pids=()
+          status=0
+          for i in $(seq 0 $((procs - 1))); do
+            if [ -s "$dir/chunk-$i" ]; then
+              xargs -d '\n' -a "$dir/chunk-$i" ./node_modules/.bin/oxlint \
+                --config apps/mobile/.oxlintrc.json --threads="$threads" \
+                > "$dir/lint-$i.log" 2>&1 &
+              pids+=("$!")
+            fi
+          done
+          for p in "${pids[@]}"; do
+            if ! wait "$p"; then status=1; fi
+          done
+          for i in $(seq 0 $((procs - 1))); do
+            if [ -s "$dir/lint-$i.log" ]; then
+              echo "::group::oxlint chunk $i"
+              cat "$dir/lint-$i.log"
+              echo "::endgroup::"
+            fi
+          done
+          exit "$status"
 
   # Required check `i18n-leftover` on main, so this job keeps its name: it is
   # the only workflow that publishes that context, and a rename would leave a
@@ -669,7 +711,7 @@ jobs:
       # writes its own log and the step fails after printing every failed log.
       - name: Check i18n catalogs and leftover copy, NativeWind, and audits
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           dir="$(mktemp -d)"
           trap 'rm -rf "$dir"' EXIT
           names=()

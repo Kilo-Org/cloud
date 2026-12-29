@@ -1165,6 +1165,35 @@ it('matches fresh projection across repeated streamed text updates and fallback 
   };
   check(project, { messages: [completedMessage], isStreaming: true });
 
+  // Toggling streaming while a completed message retains a streaming prefix part
+  // must recompute the row instead of reusing stale incremental streaming state.
+  const completedPrefixPart: TextPart = {
+    ...text('completed-prefix', 'completed-a', 'Prefix'),
+    time: { start: 2 },
+  };
+  const completedWithStreamingPrefix = assistant(
+    'completed-a',
+    { time: { created: 2, completed: 5 } },
+    [
+      completedPrefixPart,
+      { ...text('completed-tail', 'completed-a', 'Tail 1'), time: { start: 3, end: 4 } },
+    ]
+  );
+  check(project, { messages: [completedWithStreamingPrefix], isStreaming: false });
+  const completedTailUpdated = {
+    ...completedWithStreamingPrefix,
+    parts: [
+      completedPrefixPart,
+      { ...text('completed-tail', 'completed-a', 'Tail 2'), time: { start: 3, end: 4 } },
+    ],
+  };
+  const toggled = check(project, {
+    messages: [completedTailUpdated],
+    isStreaming: true,
+  })[0];
+  expect(toggled.presentation.isStreaming).toBe(true);
+  expect(toggled.message.status).toEqual({ type: 'running' });
+
   const regrouped = assistant('a', { parentID: 'different-parent', time: { created: 1 } }, [
     prefix,
     { ...text('stream-part', 'a', 'Regrouped'), time: { start: 1 } },

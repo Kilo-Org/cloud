@@ -176,23 +176,6 @@ function incrementalTextPart(
   return { oldPart, newPart };
 }
 
-function incrementalStreaming(
-  old: CloudMessagePresentation,
-  oldPart: TextPart,
-  newPart: TextPart,
-  newInfo: AssistantInfo,
-  isStreamingInput: boolean
-): boolean | undefined {
-  if (!isStreamingInput) return false;
-  if (newInfo.error) return false;
-  if (!newInfo.time.completed) return true;
-  const oldPartStreaming = isPartStreaming(oldPart);
-  if (old.isStreaming !== oldPartStreaming) {
-    return old.isStreaming ? true : undefined;
-  }
-  return isPartStreaming(newPart);
-}
-
 /** One projector per transcript. Cache rows, never canonical SDK state. */
 export function createCloudMessageProjector(options?: {
   groupingMode?: CloudProjectionInput['groupingMode'];
@@ -228,7 +211,8 @@ export function createCloudMessageProjector(options?: {
     const projectGroup = (
       sources: StoredMessage[],
       id: string,
-      cached: CloudProjectedMessage | undefined
+      cached: CloudProjectedMessage | undefined,
+      allowIncremental = true
     ): CloudProjectedMessage => {
       const first = sources[0];
       const last = sources.at(-1);
@@ -236,7 +220,14 @@ export function createCloudMessageProjector(options?: {
         throw new Error('Cannot project an empty message group');
       }
       const old = cached?.presentation;
-      if (cached && old && !modeChanged && !sameSources(old.sources, sources)) {
+      if (
+        allowIncremental &&
+        cached &&
+        old &&
+        !modeChanged &&
+        input.isStreaming === previousIsStreaming &&
+        !sameSources(old.sources, sources)
+      ) {
         const incremental = ((): CloudProjectedMessage | undefined => {
           if (!cached || !old) return;
           if (cached.message.id !== id) return;
@@ -272,8 +263,8 @@ export function createCloudMessageProjector(options?: {
           if (typeof oldContent === 'string' || oldContent.length !== old.visibleParts.length) {
             return;
           }
-          const streaming = incrementalStreaming(old, oldPart, newPart, newInfo, input.isStreaming);
-          if (streaming === undefined || streaming !== old.isStreaming) return;
+          const streaming = input.isStreaming && isMessageStreaming(newLast);
+          if (streaming !== old.isStreaming) return;
 
           const firstId = old.id;
           const deliveryState = pending.get(firstId);
@@ -492,7 +483,7 @@ export function createCloudMessageProjector(options?: {
         if (!first || !last) continue;
         const identity = identities[index];
         const id = identity?.id ?? first.info.id;
-        const row = projectGroup(sources, id, previousRows.get(id));
+        const row = projectGroup(sources, id, previousRows.get(id), false);
         rows.push(row);
         nextRows.set(id, row);
         nextGroups.push({

@@ -2017,6 +2017,141 @@ describe('organization guardrails router', () => {
       expect(joinNode?.['Actual Rows']).toBeLessThanOrEqual(200);
     });
 
+    it('aggregates connection users from the covering index with zero heap fetches', async () => {
+      const baseTime = Date.UTC(2026, 9, 2);
+      const values: NewOrganizationMcpConnectEvent[] = [];
+      for (const decision of ['allowed', 'denied'] as const) {
+        for (const client of ['cli', 'vscode']) {
+          for (let i = 0; i < 200; i++) {
+            values.push(
+              event({
+                decision,
+                client,
+                kilo_user_id: i % 2 === 0 ? owner.id : member.id,
+                server_name: `padding-${'x'.repeat(500)}`,
+                created_at: new Date(baseTime + values.length * 1_000).toISOString(),
+              })
+            );
+          }
+        }
+      }
+      await db.insert(organization_mcp_connect_events).values(values);
+      // Two passes ensure the visibility map marks the newly inserted pages as all-visible.
+      await pool.query('VACUUM (ANALYZE, FREEZE) organization_mcp_connect_events');
+      await pool.query('VACUUM (ANALYZE, FREEZE) organization_mcp_connect_events');
+
+      type CapturedQuery = { text: string; params: unknown[] };
+      type PlanNode = {
+        'Node Type'?: string;
+        'Relation Name'?: string;
+        'Index Name'?: string;
+        'Heap Fetches'?: number;
+        Plans?: PlanNode[];
+      };
+      const collectPlanNodes = (value: unknown, nodes: PlanNode[] = []): PlanNode[] => {
+        if (Array.isArray(value)) {
+          for (const item of value) collectPlanNodes(item, nodes);
+          return nodes;
+        }
+        if (value === null || typeof value !== 'object') return nodes;
+        const record = value as Record<string, unknown>;
+        if (typeof record['Node Type'] === 'string') nodes.push(record as PlanNode);
+        for (const [key, child] of Object.entries(record)) {
+          if (key !== 'Node Type') collectPlanNodes(child, nodes);
+        }
+        return nodes;
+      };
+
+      const caller = await createCallerForUser(owner.id);
+      const originalQuery = pool.query.bind(pool);
+      const captured: CapturedQuery[] = [];
+      const querySpy = jest.spyOn(pool, 'query').mockImplementation(((...args: unknown[]) => {
+        const [config, queryValues] = args;
+        let text = '';
+        let params: unknown[] = [];
+        if (typeof config === 'string') {
+          text = config;
+          if (Array.isArray(queryValues)) params = queryValues;
+        } else if (config && typeof config === 'object') {
+          const queryConfig = config as { text?: string; values?: unknown[] };
+          text = queryConfig.text ?? '';
+          params = Array.isArray(queryValues) ? queryValues : (queryConfig.values ?? []);
+        }
+        captured.push({ text, params });
+        return (originalQuery as unknown as (...a: unknown[]) => unknown)(...args);
+      }) as unknown as typeof pool.query);
+
+      try {
+        const filterCases: Array<{ decision?: 'allowed' | 'denied'; client?: string }> = [
+          {},
+          { decision: 'denied' },
+          { client: 'cli' },
+          { decision: 'denied', client: 'cli' },
+        ];
+        for (const filters of filterCases) {
+          captured.length = 0;
+          const result = await caller.organizations.mcpGuardrails.connectionUsers({
+            organizationId,
+            identityKey: 'remote:https://mcp.example.com/mcp',
+            ...filters,
+          });
+
+          const expectedGroups = (filters.decision ? 1 : 2) * (filters.client ? 1 : 2) * 2;
+          expect(result.users).toHaveLength(expectedGroups);
+          expect(result.users.every(user => user.connects === 100)).toBe(true);
+          if (filters.decision) {
+            expect(result.users.every(user => user.decision === filters.decision)).toBe(true);
+          }
+          if (filters.client) {
+            expect(result.users.every(user => user.client === filters.client)).toBe(true);
+          }
+          const lastSeen = result.users.map(user => user.lastSeenAt as string);
+          expect(lastSeen).toEqual([...lastSeen].sort().reverse());
+
+          const query = captured.find(
+            candidate =>
+              candidate.text.includes('organization_mcp_connect_events') &&
+              candidate.text.includes('max(')
+          );
+          if (!query) throw new Error('connectionUsers query was not captured');
+
+          const explainClient = await pool.connect();
+          let explain: { rows: Record<string, unknown>[] };
+          try {
+            await explainClient.query('BEGIN');
+            await explainClient.query('SET LOCAL enable_seqscan = off');
+            await explainClient.query('SET LOCAL enable_bitmapscan = off');
+            // Earlier tests leave allocated index pages behind; favor avoiding heap
+            // fetches so the plan reflects the covering index rather than page bloat.
+            await explainClient.query('SET LOCAL random_page_cost = 0.01');
+            explain = await explainClient.query({
+              text: `EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) ${query.text}`,
+              values: query.params,
+            });
+            await explainClient.query('ROLLBACK');
+          } finally {
+            explainClient.release();
+          }
+
+          const raw = (explain.rows[0] as Record<string, unknown> | undefined)?.['QUERY PLAN'];
+          const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+          const eventNodes = collectPlanNodes(parsed).filter(
+            node => node['Relation Name'] === 'organization_mcp_connect_events'
+          );
+          expect(eventNodes.length).toBeGreaterThan(0);
+          for (const node of eventNodes) {
+            expect(node['Node Type']).toBe('Index Only Scan');
+            expect(node['Index Name']).toBe(
+              'IDX_org_mcp_connect_events_org_identity_dec_client_user_created'
+            );
+            expect(node['Heap Fetches']).toBe(0);
+          }
+        }
+      } finally {
+        querySpy.mockRestore();
+      }
+    });
+
     it('approves a server as the matching registry entry', async () => {
       await seedEvents();
       mockFindMatch.mockResolvedValue({ item: registryItem, versionSpecHint: null });

@@ -1,17 +1,12 @@
 import { afterEach, beforeAll, describe, expect, it, jest } from '@jest/globals';
 import { createRequire } from 'node:module';
-import React, { act, createElement, useState } from 'react';
+import React, { act, createElement, useState, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type {
   AgentPermissionsEditor as AgentPermissionsEditorComponent,
   PermissionDraft,
 } from './AgentPermissionsEditor';
-import {
-  parseAgentPermissionsV2,
-  type AgentPermissionsV2Document,
-  type PermissionScope,
-  type V2ShellRule,
-} from './permission-policy-json';
+import { parseAgentPermissionsV2, type AgentPermissionsV2Document } from './permission-policy-json';
 import type { PermissionPatternRulesTable as PermissionPatternRulesTableComponent } from './PermissionPatternRulesTable';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
@@ -230,20 +225,7 @@ jest.mock('@/components/ui/tooltip', () => {
 
 jest.mock('lucide-react', () => new Proxy({}, { get: () => () => null }));
 
-type PatternTableCall = {
-  name: string;
-  rules: { rule: V2ShellRule; os: PermissionScope; index: number }[];
-  order: V2ShellRule[];
-  createRule: () => V2ShellRule;
-  matchesRule?: (rule: V2ShellRule) => boolean;
-  onEdit?: (rule: V2ShellRule | null) => void;
-  onOrderChange: (order: V2ShellRule[]) => void;
-  onChange: (scope: PermissionScope, rules: V2ShellRule[]) => void;
-  onMoveScope: (row: never, scope: PermissionScope, index: number) => void;
-  addDisabled?: boolean;
-  disabled: boolean;
-  filter: PermissionScope;
-};
+type PatternTableCall = ComponentProps<typeof PermissionPatternRulesTableComponent>;
 
 const mockPatternTableCalls: PatternTableCall[] = [];
 
@@ -255,7 +237,7 @@ jest.mock('./PermissionPatternRulesTable', () => {
   >('./PermissionPatternRulesTable');
   function PermissionPatternRulesTable(props: PatternTableCall) {
     mockPatternTableCalls.push(props);
-    return actual.PermissionPatternRulesTable(props as never);
+    return createElement(actual.PermissionPatternRulesTable, props);
   }
   return { ...actual, PermissionPatternRulesTable };
 });
@@ -717,7 +699,9 @@ describe('AgentPermissionsEditor', () => {
       by_os: {
         linux: {
           tools: {
+            external_directory: { rules: [{ pattern: '/var/**', action: 'ask' }] },
             read: { rules: [{ pattern: '/etc/**', action: 'deny' }] },
+            edit: { rules: [{ pattern: 'linux/**', action: 'deny' }] },
           },
         },
         macos: {
@@ -752,8 +736,9 @@ describe('AgentPermissionsEditor', () => {
       'input[placeholder="Search by tool, pattern, or action"]'
     );
     if (!search) throw new Error('Search input missing');
-    changeValue(search, 'files');
+    changeValue(search, '**');
 
+    const searchMatchesRules = new Map<string, NonNullable<PatternTableCall['matchesRule']>>();
     for (const [name, initial] of [
       ['Read', initialRead],
       ['Edit', initialEdit],
@@ -767,10 +752,14 @@ describe('AgentPermissionsEditor', () => {
       expect(updated.onOrderChange).toBe(initial.onOrderChange);
       expect(updated.onChange).toBe(initial.onChange);
       expect(updated.onMoveScope).toBe(initial.onMoveScope);
-      expect(updated.matchesRule).toBeUndefined();
+      if (typeof updated.matchesRule !== 'function') {
+        throw new Error(`matchesRule missing: ${name}`);
+      }
+      expect(updated.matchesRule(updated.rules[0]!.rule)).toBe(true);
+      expect(updated.matchesRule({ pattern: 'no-match', action: 'allow' })).toBe(false);
+      searchMatchesRules.set(name, updated.matchesRule);
     }
 
-    changeValue(search, '');
     const osSelect = container.querySelector<HTMLSelectElement>('select[id$="-os"]');
     if (!osSelect) throw new Error('OS filter missing');
     changeValue(osSelect, 'linux');
@@ -789,7 +778,13 @@ describe('AgentPermissionsEditor', () => {
       expect(updated.onOrderChange).toBe(initial.onOrderChange);
       expect(updated.onChange).toBe(initial.onChange);
       expect(updated.onMoveScope).toBe(initial.onMoveScope);
-      expect(updated.matchesRule).toBeUndefined();
+      expect(updated.matchesRule).toBe(searchMatchesRules.get(name));
+    }
+
+    changeValue(search, '');
+    for (const name of ['Read', 'Edit', 'External Directory'] as const) {
+      expect(latestPatternCall(name).filter).toBe('linux');
+      expect(latestPatternCall(name).matchesRule).toBeUndefined();
     }
 
     changeValue(search, 'missing-rule-query');
@@ -806,7 +801,7 @@ describe('AgentPermissionsEditor', () => {
         edit: { fallback: 'deny', rules: [{ pattern: 'src/**', action: 'ask' }] },
       },
     } satisfies AgentPermissionsV2Document;
-    const { container } = await mountEditor({
+    const { container, changes } = await mountEditor({
       schemaVersion: 2,
       view: 'rules',
       document: patternDocument,
@@ -815,6 +810,12 @@ describe('AgentPermissionsEditor', () => {
     const initialRead = latestPatternCall('Read');
     const initialEdit = latestPatternCall('Edit');
     const initialExternal = latestPatternCall('External Directory');
+    const initialExternalRules = initialExternal.rules.map(({ rule, os, index }) => ({
+      rule: { ...rule },
+      os,
+      index,
+    }));
+    const initialExternalOrder = initialExternal.order.map(rule => ({ ...rule }));
     const initialCounts = {
       read: patternCalls('Read').length,
       edit: patternCalls('Edit').length,
@@ -823,7 +824,19 @@ describe('AgentPermissionsEditor', () => {
 
     const allowGlob = container.querySelector<HTMLElement>('[aria-label="Allow default for glob"]');
     if (!allowGlob) throw new Error('Glob default action missing');
+    const changesBeforeGlob = changes.length;
     click(allowGlob);
+    expect(changes).toHaveLength(changesBeforeGlob + 1);
+    expect(changes.at(-1)).toMatchObject({
+      schemaVersion: 2,
+      view: 'rules',
+      document: { tools: { glob: 'allow' } },
+    });
+    expect(
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="Allow default for glob"]')
+        ?.getAttribute('aria-pressed')
+    ).toBe('true');
     expect(patternCalls('Read')).toHaveLength(initialCounts.read);
     expect(patternCalls('Edit')).toHaveLength(initialCounts.edit);
     expect(patternCalls('External Directory')).toHaveLength(initialCounts.external);
@@ -842,7 +855,16 @@ describe('AgentPermissionsEditor', () => {
 
     const allowEdit = container.querySelector<HTMLElement>('[aria-label="Allow default for Edit"]');
     if (!allowEdit) throw new Error('Edit default action missing');
+    const changesBeforeEdit = changes.length;
     click(allowEdit);
+    expect(changes).toHaveLength(changesBeforeEdit + 1);
+    expect(changes.at(-1)).toMatchObject({
+      document: {
+        tools: {
+          edit: { fallback: 'allow', rules: [{ pattern: 'src/**', action: 'ask' }] },
+        },
+      },
+    });
     const updatedEdit = latestPatternCall('Edit');
     expect(updatedEdit.rules).toBe(initialEdit.rules);
     expect(updatedEdit.order).toBe(initialEdit.order);
@@ -854,7 +876,10 @@ describe('AgentPermissionsEditor', () => {
     ).toBe('true');
 
     const finalExternal = latestPatternCall('External Directory');
-    expect(finalExternal.rules).toBe(initialExternal.rules);
-    expect(finalExternal.order).toBe(initialExternal.order);
+    expect(finalExternal.rules).toEqual(initialExternalRules);
+    expect(finalExternal.order).toEqual(initialExternalOrder);
+    expect(patternCalls('External Directory')).toHaveLength(initialCounts.external);
+    expect(patternCalls('Read')).toHaveLength(initialCounts.read + 1);
+    expect(patternCalls('Edit')).toHaveLength(initialCounts.edit + 1);
   });
 });

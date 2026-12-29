@@ -30,11 +30,80 @@ import type {
   ProviderModelRow,
   ProviderRow,
 } from '@/components/organizations/providers-and-models/providersAndModels.types';
-import type { ReactNode } from 'react';
+import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ProviderCountry } from './ProviderCountry';
 import { getProviderDescription } from './providerDescriptions';
 import { ProviderLogo } from './ProviderLogo';
 import { InferenceRegionFlags } from './InferenceRegionFlags';
+import {
+  computeModelsTableLayout,
+  MODELS_TABLE_ROW_HEIGHT,
+  MODELS_TABLE_ROW_HEIGHT_CACHE_TTL_MS,
+  MODELS_TABLE_VIEWPORT_HEIGHT,
+  readRenderedRowHeight,
+  updateModelsTableRowHeights,
+  type ModelsTableRowHeightCache,
+} from './virtualTable';
+
+const ProviderModelTableRow = memo(function ProviderModelTableRow({
+  model,
+  rowIndex,
+  isAllowed,
+  canEdit,
+  showGatewayAvailability,
+  providerByokOnly,
+  isPendingAutoEnable,
+  onToggleModelAllowed,
+}: {
+  model: ProviderModelRow;
+  rowIndex: number;
+  isAllowed: boolean;
+  canEdit: boolean;
+  showGatewayAvailability: boolean;
+  providerByokOnly: boolean;
+  isPendingAutoEnable: boolean;
+  onToggleModelAllowed: (modelId: string, nextAllowed: boolean) => void;
+}) {
+  const kiloByokOnly = !providerByokOnly && model.kiloByokOnly;
+  const byokOnly = providerByokOnly || kiloByokOnly;
+  return (
+    <TableRow data-variant-id={model.variantId} aria-rowindex={rowIndex + 2}>
+      <TableCell>
+        <Checkbox
+          checked={isAllowed}
+          disabled={!canEdit}
+          onCheckedChange={nextChecked => {
+            onToggleModelAllowed(model.modelId, Boolean(nextChecked));
+          }}
+        />
+      </TableCell>
+      <TableCell>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="font-medium">{model.modelName}</span>
+          <RouteRequirements
+            openRouter={showGatewayAvailability && model.openRouterRequired}
+            byok={byokOnly}
+            byokDescription={kiloByokOnly ? KILO_BYOK_ONLY_OFFERING_DESCRIPTION : undefined}
+          />
+        </div>
+        <div className="text-muted-foreground mt-0.5 text-xs wrap-anywhere">{model.variantId}</div>
+        <OfferingSummary offering={model} byok={byokOnly} showRegions={showGatewayAvailability} />
+        {isPendingAutoEnable && (
+          <PendingModelNotice
+            onKeepDisabled={canEdit ? () => onToggleModelAllowed(model.modelId, false) : undefined}
+          />
+        )}
+      </TableCell>
+      <OfferingPriceCells pricing={model} byok={byokOnly} className="max-md:hidden" />
+      <DataPrivacyCells policy={model} className="max-md:hidden" />
+      {showGatewayAvailability ? (
+        <TableCell className="text-center max-md:hidden">
+          <InferenceRegionFlags regions={model.inferenceRegions} />
+        </TableCell>
+      ) : null}
+    </TableRow>
+  );
+});
 
 export function ProviderDetailsDialog({
   open,
@@ -65,16 +134,113 @@ export function ProviderDetailsDialog({
   onClose: () => void;
   footer?: ReactNode;
 }) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const heightCacheRef = useRef<{
+    key: string;
+    entries: ModelsTableRowHeightCache;
+  }>({ key: '', entries: new Map() });
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(MODELS_TABLE_VIEWPORT_HEIGHT);
+  const [rowHeightVersion, setRowHeightVersion] = useState(0);
+
+  const providerSlug = infoProvider?.providerSlug ?? '';
+  const providerByokOnly = infoProvider?.byokOnly ?? false;
+  const cacheKey = [
+    providerSlug,
+    showGatewayAvailability ? '1' : '0',
+    providerByokOnly ? '1' : '0',
+  ].join('|');
+
+  if (heightCacheRef.current.key !== cacheKey) {
+    // Row heights depend on the provider's content and rendered columns, so discard
+    // measured heights when those change.
+    heightCacheRef.current = { key: cacheKey, entries: new Map() };
+  }
+
   const isProviderEnabled = infoProvider
     ? enabledProviderSlugs.has(infoProvider.providerSlug)
     : false;
   const description = infoProvider && getProviderDescription(infoProvider.providerSlug);
-  const providerModelIds = infoProviderModels.map(model => model.modelId);
+  const providerModelIds = useMemo(
+    () => infoProviderModels.map(model => model.modelId),
+    [infoProviderModels]
+  );
   const hasModels = providerModelIds.length > 0;
   const allModelsAllowed = providerModelIds.every(modelId => allowedModelIds.has(modelId));
   const noModelsAllowed = providerModelIds.every(
     modelId => !allowedModelIds.has(modelId) && !pendingAutoEnable?.has(modelId)
   );
+
+  const rowHeights = useMemo(() => {
+    const entries = heightCacheRef.current.entries;
+    const now = Date.now();
+    return infoProviderModels.map(model => {
+      const entry = entries.get(model.variantId);
+      if (!entry || now - entry.measuredAt > MODELS_TABLE_ROW_HEIGHT_CACHE_TTL_MS) {
+        return MODELS_TABLE_ROW_HEIGHT;
+      }
+      return entry.height;
+    });
+  }, [infoProviderModels, cacheKey, rowHeightVersion]);
+
+  const layout = useMemo(
+    () => computeModelsTableLayout(rowHeights, scrollTop, viewportHeight),
+    [rowHeights, scrollTop, viewportHeight]
+  );
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const element = scrollRef.current;
+    if (!element) return;
+    const updateScroll = () => {
+      const value = element.scrollTop;
+      setScrollTop(Number.isFinite(value) ? Math.max(0, value) : 0);
+    };
+    const updateViewport = () => {
+      const height = element.clientHeight;
+      if (Number.isFinite(height) && height > 0) setViewportHeight(height);
+    };
+    const update = () => {
+      updateScroll();
+      updateViewport();
+    };
+    update();
+    element.addEventListener('scroll', update, { passive: true });
+    window.addEventListener('resize', update);
+    return () => {
+      element.removeEventListener('scroll', update);
+      window.removeEventListener('resize', update);
+    };
+  }, [open, providerSlug]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const container = scrollRef.current;
+    if (!container) return;
+    const measureRows = (elements: Iterable<Element>) => {
+      const measurements: Array<readonly [string, number]> = [];
+      for (const element of elements) {
+        const variantId = element.getAttribute('data-variant-id');
+        if (!variantId) continue;
+        const height = readRenderedRowHeight(element);
+        if (height !== null) measurements.push([variantId, height]);
+      }
+      const changed = updateModelsTableRowHeights(
+        heightCacheRef.current.entries,
+        measurements,
+        Date.now()
+      );
+      if (changed) setRowHeightVersion(version => version + 1);
+    };
+    const rowElements = Array.from(container.querySelectorAll('tbody tr[data-variant-id]'));
+    measureRows(rowElements);
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(entries => {
+      measureRows(entries.map(entry => entry.target));
+    });
+    for (const row of rowElements) observer.observe(row);
+    return () => observer.disconnect();
+  }, [open, layout.start, layout.end, infoProviderModels, cacheKey]);
 
   return (
     <Dialog open={open} onOpenChange={nextOpen => (nextOpen ? null : onClose())}>
@@ -104,7 +270,10 @@ export function ProviderDetailsDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="-mx-6 min-h-0 flex-1 space-y-4 overflow-y-auto px-6 max-lg:-mx-4 max-lg:px-4">
+        <div
+          ref={scrollRef}
+          className="-mx-6 min-h-0 flex-1 space-y-4 overflow-y-auto px-6 max-lg:-mx-4 max-lg:px-4"
+        >
           {infoProvider ? (
             <div className="space-y-3">
               {description ? <p className="text-sm">{description}</p> : null}
@@ -159,7 +328,11 @@ export function ProviderDetailsDialog({
           <DataPrivacyLegend />
 
           <div className="relative overflow-x-auto">
-            <Table className="[&_td]:px-1.5 [&_td]:py-2 [&_th]:h-10 [&_th]:px-1.5 [&_tr]:h-10">
+            <Table
+              aria-label="Provider models"
+              aria-rowcount={infoProviderModels.length + 1}
+              className="[&_td]:px-1.5 [&_td]:py-2 [&_th]:h-10 [&_th]:px-1.5 [&_tr]:h-10"
+            >
               <TableHeader>
                 <TableRow>
                   <TableHead className="max-md:w-px">Enabled</TableHead>
@@ -176,62 +349,47 @@ export function ProviderDetailsDialog({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {infoProviderModels.map(model => {
-                  const isAllowed = allowedModelIds.has(model.modelId);
-                  const kiloByokOnly = !infoProvider?.byokOnly && model.kiloByokOnly;
-                  const byokOnly = infoProvider?.byokOnly || kiloByokOnly;
+                {/* No colSpan on the spacers: the fixed layout would reserve width for hidden columns. */}
+                {layout.topSpacerHeight > 0 && (
+                  <TableRow
+                    aria-hidden="true"
+                    className="h-auto border-b-0 hover:bg-transparent"
+                    style={{ height: layout.topSpacerHeight, borderBottomWidth: 0 }}
+                  >
+                    <TableCell
+                      className="p-0"
+                      style={{ height: layout.topSpacerHeight, padding: 0 }}
+                    />
+                  </TableRow>
+                )}
+                {infoProviderModels.slice(layout.start, layout.end).map((model, offset) => {
+                  const rowIndex = layout.start + offset;
                   return (
-                    <TableRow key={model.variantId}>
-                      <TableCell>
-                        <Checkbox
-                          checked={isAllowed}
-                          disabled={!canEdit}
-                          onCheckedChange={nextChecked => {
-                            onToggleModelAllowed(model.modelId, Boolean(nextChecked));
-                          }}
-                        />
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                          <span className="font-medium">{model.modelName}</span>
-                          <RouteRequirements
-                            openRouter={showGatewayAvailability && model.openRouterRequired}
-                            byok={byokOnly}
-                            byokDescription={
-                              kiloByokOnly ? KILO_BYOK_ONLY_OFFERING_DESCRIPTION : undefined
-                            }
-                          />
-                        </div>
-                        <div className="text-muted-foreground mt-0.5 text-xs wrap-anywhere">
-                          {model.variantId}
-                        </div>
-                        <OfferingSummary
-                          offering={model}
-                          byok={byokOnly}
-                          showRegions={showGatewayAvailability}
-                        />
-                        {pendingAutoEnable?.has(model.modelId) && (
-                          <PendingModelNotice
-                            onKeepDisabled={
-                              canEdit ? () => onToggleModelAllowed(model.modelId, false) : undefined
-                            }
-                          />
-                        )}
-                      </TableCell>
-                      <OfferingPriceCells
-                        pricing={model}
-                        byok={byokOnly}
-                        className="max-md:hidden"
-                      />
-                      <DataPrivacyCells policy={model} className="max-md:hidden" />
-                      {showGatewayAvailability ? (
-                        <TableCell className="text-center max-md:hidden">
-                          <InferenceRegionFlags regions={model.inferenceRegions} />
-                        </TableCell>
-                      ) : null}
-                    </TableRow>
+                    <ProviderModelTableRow
+                      key={model.variantId}
+                      model={model}
+                      rowIndex={rowIndex}
+                      isAllowed={allowedModelIds.has(model.modelId)}
+                      canEdit={canEdit}
+                      showGatewayAvailability={showGatewayAvailability}
+                      providerByokOnly={providerByokOnly}
+                      isPendingAutoEnable={Boolean(pendingAutoEnable?.has(model.modelId))}
+                      onToggleModelAllowed={onToggleModelAllowed}
+                    />
                   );
                 })}
+                {layout.bottomSpacerHeight > 0 && (
+                  <TableRow
+                    aria-hidden="true"
+                    className="h-auto border-b-0 hover:bg-transparent"
+                    style={{ height: layout.bottomSpacerHeight, borderBottomWidth: 0 }}
+                  >
+                    <TableCell
+                      className="p-0"
+                      style={{ height: layout.bottomSpacerHeight, padding: 0 }}
+                    />
+                  </TableRow>
+                )}
               </TableBody>
             </Table>
           </div>

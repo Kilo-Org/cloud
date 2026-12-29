@@ -148,17 +148,23 @@ async function handlePublishUsage(
 type StartedSend = {
   pending: Promise<unknown>;
   sendStartedAt: number;
-  accepted: Promise<boolean>;
+  accepted: Promise<{ accepted: true } | { accepted: false; error: unknown }>;
   traceId?: string;
 };
 
-function logEnqueueUnavailable(usageId: string, sendStartedAt: number, traceId?: string): void {
+function logEnqueueUnavailable(
+  usageId: string,
+  sendStartedAt: number,
+  traceId: string | undefined,
+  error: unknown
+): void {
   logSafely('warn', () => ({
     event: 'usage_ingest_enqueue',
     usage_id: usageId,
     outcome: 'unavailable',
     after_send_at_ms: Date.now(),
     send_duration_ms: Math.round(performance.now() - sendStartedAt),
+    error_name: errorName(error),
     ...(traceId === undefined ? {} : { trace_id: traceId }),
   }));
 }
@@ -186,8 +192,8 @@ function startSend(
     pending = env.USAGE_INGEST_QUEUE.send(usage satisfies LlmUsageQueueMessage, {
       contentType: 'json',
     });
-  } catch {
-    logEnqueueUnavailable(usage.core.id, sendStartedAt, traceId);
+  } catch (error) {
+    logEnqueueUnavailable(usage.core.id, sendStartedAt, traceId, error);
     return errorResponse('Queue unavailable', 503);
   }
   const usageId = usage.core.id;
@@ -204,18 +210,20 @@ function startSend(
         ...(traceId === undefined ? {} : { trace_id: traceId }),
         ...queueMetrics(response),
       }));
-      return true;
+      return { accepted: true as const };
     },
-    () => {
+    (error: unknown) => {
       if (ctx) {
         logSafely('warn', () => ({
           event: 'usage_ingest_enqueue_observed',
           usage_id: usageId,
           outcome: 'unavailable',
           send_duration_ms: Math.round(performance.now() - sendStartedAt),
+          error_name: errorName(error),
+          ...(traceId === undefined ? {} : { trace_id: traceId }),
         }));
       }
-      return false;
+      return { accepted: false as const, error };
     }
   );
   if (ctx) {
@@ -233,20 +241,21 @@ function startSend(
 }
 
 async function finishSend(send: StartedSend, usageId: string): Promise<Response> {
-  if (await send.accepted) return new Response(null, { status: 202 });
-  logEnqueueUnavailable(usageId, send.sendStartedAt, send.traceId);
+  const result = await send.accepted;
+  if (result.accepted) return new Response(null, { status: 202 });
+  logEnqueueUnavailable(usageId, send.sendStartedAt, send.traceId, result.error);
   return errorResponse('Queue unavailable', 503);
 }
 
 type SendOutcome = 'accepted' | 'unavailable' | 'not_configured' | 'unregistered';
-type SendResult = { outcome: SendOutcome; durationMs?: number; errorName?: string };
+type SendResult = { outcome: SendOutcome; durationMs?: number; error?: unknown };
 type Winner = 'main' | 'hedge' | 'none';
 
 function unavailable(startedAt: number, error: unknown): SendResult {
   return {
     outcome: 'unavailable',
     durationMs: Math.round(performance.now() - startedAt),
-    errorName: errorName(error),
+    error,
   };
 }
 
@@ -338,10 +347,10 @@ function logHedge(
     winner,
     main_outcome: main.outcome,
     ...(main.durationMs === undefined ? {} : { main_send_duration_ms: main.durationMs }),
-    ...(main.errorName === undefined ? {} : { main_error_name: main.errorName }),
+    ...(main.outcome === 'unavailable' ? { main_error_name: errorName(main.error) } : {}),
     hedge_outcome: hedge.outcome,
     ...(hedge.durationMs === undefined ? {} : { hedge_send_duration_ms: hedge.durationMs }),
-    ...(hedge.errorName === undefined ? {} : { hedge_error_name: hedge.errorName }),
+    ...(hedge.outcome === 'unavailable' ? { hedge_error_name: errorName(hedge.error) } : {}),
   }));
 }
 

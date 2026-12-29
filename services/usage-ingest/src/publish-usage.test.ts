@@ -51,7 +51,7 @@ describe('production ingress timing', () => {
       usage_id: usage.core.id,
       outcome: fail ? 'unavailable' : 'accepted',
       ...(fail
-        ? {}
+        ? { error_name: 'Error' }
         : {
             publisher_entry_at_ms: expect.any(Number),
             before_send_at_ms: expect.any(Number),
@@ -357,7 +357,99 @@ describe('trace context propagation', () => {
     expect(warnLogs.find(log => log.event === 'usage_ingest_enqueue')).toMatchObject({
       outcome: 'unavailable',
       trace_id: TRACE_ID,
+      error_name: 'Error',
     });
+  });
+
+  it.each([
+    { name: 'undefined', error: undefined, expected: 'undefined' },
+    { name: 'string', error: 'queue', expected: 'string' },
+  ])(
+    'logs bounded error_name for $name rejections and no trace_id when untraced',
+    async ({ error, expected }) => {
+      const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const send = vi.fn().mockRejectedValue(error);
+      const env = {
+        STS_ENVIRONMENT: 'development',
+        USAGE_INGEST_PUBLISH_SECRET: 'secret',
+        USAGE_INGEST_QUEUE: { send },
+      } as unknown as Env;
+
+      const response = await handleFetch(requestWithHeaders({}), env);
+
+      expect(response.status).toBe(503);
+      const warnLogs = parseLogs(warn);
+      expect(warnLogs.find(log => log.event === 'usage_ingest_enqueue')).toMatchObject({
+        outcome: 'unavailable',
+        error_name: expected,
+      });
+      for (const log of [...parseLogs(info), ...warnLogs]) {
+        expect(log).not.toHaveProperty('trace_id');
+      }
+      if (error !== undefined) expect(JSON.stringify(warnLogs)).not.toContain('"queue"');
+    }
+  );
+
+  it('emits error_name and trace_id on observed async rejection without leaking error text', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const send = vi.fn().mockRejectedValue(new Error('sensitive queue details'));
+    const pending: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil: vi.fn((promise: Promise<unknown>) => pending.push(Promise.resolve(promise))),
+      passThroughOnException: vi.fn(),
+    } as unknown as ExecutionContext;
+    const env = {
+      STS_ENVIRONMENT: 'development',
+      USAGE_INGEST_PUBLISH_SECRET: 'secret',
+      USAGE_INGEST_QUEUE: { send },
+    } as unknown as Env;
+
+    const response = await handleFetch(requestWithHeaders({ traceparent: TRACEPARENT }), env, ctx);
+    await Promise.all(pending);
+
+    expect(response.status).toBe(503);
+    const warnLogs = parseLogs(warn);
+    expect(warnLogs.find(log => log.event === 'usage_ingest_enqueue_observed')).toMatchObject({
+      outcome: 'unavailable',
+      error_name: 'Error',
+      trace_id: TRACE_ID,
+    });
+    expect(warnLogs.find(log => log.event === 'usage_ingest_enqueue')).toMatchObject({
+      outcome: 'unavailable',
+      error_name: 'Error',
+      trace_id: TRACE_ID,
+    });
+    expect(JSON.stringify(warnLogs)).not.toContain('sensitive queue details');
+  });
+
+  it('keeps the 503 when errorName evaluates a throwing name getter', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const rejecting = {
+      get name(): string {
+        throw new Error('sensitive getter');
+      },
+    };
+    const send = vi.fn().mockRejectedValue(rejecting);
+    const pending: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil: vi.fn((promise: Promise<unknown>) => pending.push(Promise.resolve(promise))),
+      passThroughOnException: vi.fn(),
+    } as unknown as ExecutionContext;
+    const env = {
+      STS_ENVIRONMENT: 'development',
+      USAGE_INGEST_PUBLISH_SECRET: 'secret',
+      USAGE_INGEST_QUEUE: { send },
+    } as unknown as Env;
+
+    const response = await handleFetch(requestWithHeaders({ traceparent: TRACEPARENT }), env, ctx);
+    await Promise.all(pending);
+
+    expect(response.status).toBe(503);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(parseLogs(warn))).not.toContain('sensitive getter');
   });
 
   it('drops the whole context for a malformed traceparent', async () => {

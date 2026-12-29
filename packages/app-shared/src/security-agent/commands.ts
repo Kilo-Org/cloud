@@ -26,7 +26,8 @@ export type SecurityQueryScope =
   | 'orphanedRepositories'
   | 'autoDismissEligible'
   | 'permissionStatus'
-  | 'config';
+  | 'config'
+  | 'auditReport';
 
 // Ported from apps/web/src/components/security-agent/security-agent-command-invalidation.ts:19.
 const syncScopes = [
@@ -40,6 +41,7 @@ const syncScopes = [
   'orphanedRepositories',
   'autoDismissEligible',
   'permissionStatus',
+  'auditReport',
 ] as const satisfies readonly SecurityQueryScope[];
 
 const dismissalScopes = [
@@ -48,6 +50,7 @@ const dismissalScopes = [
   'stats',
   'dashboardStats',
   'autoDismissEligible',
+  'auditReport',
 ] as const satisfies readonly SecurityQueryScope[];
 
 const analysisScopes = [
@@ -57,6 +60,7 @@ const analysisScopes = [
   'stats',
   'dashboardStats',
   'autoDismissEligible',
+  'auditReport',
 ] as const satisfies readonly SecurityQueryScope[];
 
 const remediationScopes = [
@@ -65,6 +69,7 @@ const remediationScopes = [
   'analysis',
   'stats',
   'dashboardStats',
+  'auditReport',
 ] as const satisfies readonly SecurityQueryScope[];
 
 export function securityCommandIdsKey(scope: string) {

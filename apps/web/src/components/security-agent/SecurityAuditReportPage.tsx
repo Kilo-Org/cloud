@@ -5,11 +5,12 @@ import React, {
   type FormEvent,
   type ReactNode,
   useEffect,
+  useMemo,
   useReducer,
   useRef,
   useState,
 } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { type QueryClient, useQuery, useQueryClient } from '@tanstack/react-query';
 import { isTRPCClientError } from '@trpc/client';
 import { differenceInCalendarDays, format as formatCalendarDateLabel } from 'date-fns';
 import {
@@ -33,6 +34,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import type { DateRange as DayPickerDateRange } from 'react-day-picker';
+import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
 import {
   Accordion,
   AccordionContent,
@@ -241,6 +243,35 @@ export function getAuditReportQueryOptions<T extends object>(
   };
 }
 
+type AuditReportQueryKeyOptions = {
+  input?: unknown;
+  type?: 'query' | 'infinite';
+};
+
+export function getAuditReportViewerScopedQueryKey<TPath extends string[]>(
+  queryKey: readonly [TPath, (AuditReportQueryKeyOptions | undefined)?],
+  viewerId: string | undefined
+): [TPath, AuditReportQueryKeyOptions & { auditReportViewerId: string | null }] {
+  return [
+    queryKey[0],
+    {
+      ...(queryKey[1] ?? {}),
+      auditReportViewerId: viewerId ?? null,
+    },
+  ];
+}
+
+export function invalidateAuditReportQuery<TPath extends string[]>(
+  queryClient: QueryClient,
+  queryKey: readonly [TPath, (AuditReportQueryKeyOptions | undefined)?],
+  viewerId: string | undefined
+): Promise<void> {
+  return queryClient.invalidateQueries({
+    queryKey: getAuditReportViewerScopedQueryKey(queryKey, viewerId),
+    exact: true,
+  });
+}
+
 export type PaginatedAuditReportItems<T> = {
   items: T[];
   page: number;
@@ -353,6 +384,8 @@ export function auditReportControlsReducer(
 
 export function SecurityAuditReportPage() {
   const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  const { kiloUserId } = useBrowserViewer();
   const pathname = usePathname();
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -414,15 +447,23 @@ export function SecurityAuditReportPage() {
   const completeDraftRange = toAuditReportDateRange(draftRange);
   const latestSelectableDate = utcDateAsLocalCalendarDate(new Date());
   const hasOwnerContext = hasSecurityAgentAuditReportOwnerContext(isOrg, organizationId);
-  const canLoadReport = hasOwnerContext && canViewAuditReport;
+  const canLoadReport = hasOwnerContext && canViewAuditReport && Boolean(kiloUserId);
 
-  const queryInput = buildAuditReportQueryInput(submittedRange, submittedFilters);
-  const queryOptions = isOrg
-    ? trpc.organizations.securityAgent.getAuditReport.queryOptions({
-        organizationId: organizationId ?? '',
-        ...queryInput,
-      })
-    : trpc.securityAgent.getAuditReport.queryOptions(queryInput);
+  function buildReportQueryOptions(range: DateRange, filters: AuditReportFilters) {
+    const input = buildAuditReportQueryInput(range, filters);
+    return isOrg
+      ? trpc.organizations.securityAgent.getAuditReport.queryOptions({
+          organizationId: organizationId ?? '',
+          ...input,
+        })
+      : trpc.securityAgent.getAuditReport.queryOptions(input);
+  }
+
+  const queryOptions = buildReportQueryOptions(submittedRange, submittedFilters);
+  const viewerScopedQueryKey = getAuditReportViewerScopedQueryKey(
+    queryOptions.queryKey,
+    kiloUserId
+  );
 
   const {
     data: reportQueryData,
@@ -430,9 +471,8 @@ export function SecurityAuditReportPage() {
     isLoading: isReportLoading,
     isError: isReportError,
     error: reportError,
-    refetch: refetchReport,
   } = useQuery({
-    ...getAuditReportQueryOptions(queryOptions),
+    ...getAuditReportQueryOptions({ ...queryOptions, queryKey: viewerScopedQueryKey }),
     enabled: canLoadReport,
   });
   const isPermissionError = isReportError && isAuditReportPermissionError(reportError);
@@ -496,22 +536,14 @@ export function SecurityAuditReportPage() {
     event.preventDefault();
     if (!completeDraftRange) return;
 
+    const targetQueryOptions = buildReportQueryOptions(completeDraftRange, effectiveDraftFilters);
+    void invalidateAuditReportQuery(queryClient, targetQueryOptions.queryKey, kiloUserId);
     dispatchControlsState({
       type: 'submit-report',
       range: completeDraftRange,
       filters: effectiveDraftFilters,
     });
     replaceReportUrl(completeDraftRange, effectiveDraftFilters);
-    if (
-      shouldRefetchAuditReportOnSubmit({
-        previousRange: submittedRange,
-        nextRange: completeDraftRange,
-        previousFilters: submittedFilters,
-        nextFilters: effectiveDraftFilters,
-      })
-    ) {
-      void refetchReport();
-    }
   }
 
   function handleDateRangeSelect(_nextRange: DayPickerDateRange | undefined, selectedDate: Date) {
@@ -861,6 +893,20 @@ function AuditReportEmptyState({
   );
 }
 
+function useIdentityScopedPage(identity: string): readonly [number, (page: number) => void] {
+  const [state, setState] = useState({ identity, page: 1 });
+  if (state.identity !== identity) {
+    setState({ identity, page: 1 });
+  }
+  return [
+    state.identity === identity ? state.page : 1,
+    (page: number) =>
+      setState(current =>
+        current.identity === identity ? { ...current, page } : { identity, page }
+      ),
+  ];
+}
+
 export function FindingTimelineList({
   findings,
   totalFindingCount,
@@ -868,13 +914,17 @@ export function FindingTimelineList({
   findings: SecurityFindingAuditSection[];
   totalFindingCount: number;
 }) {
-  const [findingPage, setFindingPage] = useState(1);
+  const findingsIdentity = useMemo(
+    () => findings.map(item => item.findingId).join('\u0000'),
+    [findings]
+  );
+  const [findingPage, setFindingPage] = useIdentityScopedPage(findingsIdentity);
   const paginatedFindings = paginateAuditReportItems(
     findings,
     findingPage,
     AUDIT_REPORT_FINDINGS_PAGE_SIZE
   );
-  const displayedFindingCount = Math.max(totalFindingCount, findings.length);
+  const hasUnfilteredTotal = totalFindingCount > findings.length;
 
   return (
     <section className="space-y-3" aria-label="Finding activity">
@@ -883,7 +933,8 @@ export function FindingTimelineList({
           Expand a Security Finding to review its complete in-period timeline.
         </p>
         <p className="text-muted-foreground type-code tabular-nums">
-          {`Showing ${paginatedFindings.startIndex.toLocaleString()}–${paginatedFindings.endIndex.toLocaleString()} of ${displayedFindingCount.toLocaleString()}`}
+          {`Showing ${paginatedFindings.startIndex.toLocaleString()}–${paginatedFindings.endIndex.toLocaleString()} of ${paginatedFindings.totalItems.toLocaleString()}`}
+          {hasUnfilteredTotal && ` · ${totalFindingCount.toLocaleString()} total in period`}
         </p>
       </div>
 
@@ -929,34 +980,49 @@ function AuditReportPagination({
   totalPages,
   onPageChange,
   itemLabel,
+  paginationLabel,
 }: {
   page: number;
   totalPages: number;
   onPageChange: (page: number) => void;
   itemLabel: string;
+  paginationLabel?: string;
 }) {
   if (totalPages <= 1) return null;
 
   return (
-    <nav className="flex items-center justify-end gap-2" aria-label={`${itemLabel} pagination`}>
+    <nav
+      className="flex items-center justify-end gap-2"
+      aria-label={paginationLabel ?? `${itemLabel} pagination`}
+    >
       <Button
         type="button"
         variant="outline"
         size="sm"
-        disabled={page <= 1}
-        onClick={() => onPageChange(page - 1)}
+        aria-disabled={page <= 1}
+        className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+        onClick={() => {
+          if (page > 1) onPageChange(page - 1);
+        }}
       >
         Previous
       </Button>
-      <span className="text-muted-foreground type-label tabular-nums">
+      <span
+        role="status"
+        aria-live="polite"
+        className="text-muted-foreground type-label tabular-nums"
+      >
         Page {page.toLocaleString()} of {totalPages.toLocaleString()}
       </span>
       <Button
         type="button"
         variant="outline"
         size="sm"
-        disabled={page >= totalPages}
-        onClick={() => onPageChange(page + 1)}
+        aria-disabled={page >= totalPages}
+        className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+        onClick={() => {
+          if (page < totalPages) onPageChange(page + 1);
+        }}
       >
         Next
       </Button>
@@ -1034,7 +1100,11 @@ export const FindingDetails = React.memo(function FindingDetails({
 }: {
   finding: SecurityFindingAuditSection;
 }) {
-  const [eventPage, setEventPage] = useState(1);
+  const eventsIdentity = useMemo(
+    () => `${finding.findingId}\u0000${finding.events.map(item => item.id).join('\u0000')}`,
+    [finding.findingId, finding.events]
+  );
+  const [eventPage, setEventPage] = useIdentityScopedPage(eventsIdentity);
   const paginatedEvents = paginateAuditReportItems(
     finding.events,
     eventPage,
@@ -1066,6 +1136,7 @@ export const FindingDetails = React.memo(function FindingDetails({
           totalPages={paginatedEvents.totalPages}
           onPageChange={setEventPage}
           itemLabel="events"
+          paginationLabel={`Events pagination for ${finding.findingId}`}
         />
       </div>
       <FindingMetadata finding={finding} />
@@ -1556,26 +1627,6 @@ export function buildAuditReportQueryInput(
   if (filters.state !== 'all') input.state = filters.state;
   if (filters.repository !== null) input.repoFullName = filters.repository;
   return input;
-}
-
-function areAuditReportFiltersEqual(left: AuditReportFilters, right: AuditReportFilters): boolean {
-  return (
-    left.severity === right.severity &&
-    left.state === right.state &&
-    left.repository === right.repository
-  );
-}
-
-export function shouldRefetchAuditReportOnSubmit(params: {
-  previousRange: DateRange;
-  nextRange: DateRange;
-  previousFilters: AuditReportFilters;
-  nextFilters: AuditReportFilters;
-}): boolean {
-  const isSameRange =
-    params.previousRange.startDate === params.nextRange.startDate &&
-    params.previousRange.endDate === params.nextRange.endDate;
-  return isSameRange && areAuditReportFiltersEqual(params.previousFilters, params.nextFilters);
 }
 
 function parseAuditReportSeverityFilter(value: string | null): AuditReportSeverityFilter {

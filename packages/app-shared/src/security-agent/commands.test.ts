@@ -44,6 +44,7 @@ describe('security agent command helpers', () => {
       'orphanedRepositories',
       'autoDismissEligible',
       'permissionStatus',
+      'auditReport',
     ]);
   });
 

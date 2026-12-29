@@ -43,4 +43,11 @@ describe('getSecurityAgentInvalidationScopesForCommand', () => {
       expect.arrayContaining(['findings', 'findingDetails', 'orphanedRepositories'])
     );
   });
+
+  it.each(['sync', 'dismiss_finding', 'start_analysis', 'apply_auto_remediation'] as const)(
+    'invalidates cached audit reports after %s terminals',
+    commandType => {
+      expect(getSecurityAgentInvalidationScopesForCommand(commandType)).toContain('auditReport');
+    }
+  );
 });

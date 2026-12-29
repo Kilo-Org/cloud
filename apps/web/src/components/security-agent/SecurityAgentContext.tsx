@@ -574,6 +574,7 @@ const SECURITY_AGENT_SCOPE_PROCEDURES = [
   { scope: 'autoDismissEligible', procedure: 'getAutoDismissEligible' },
   { scope: 'permissionStatus', procedure: 'getPermissionStatus' },
   { scope: 'config', procedure: 'getConfig' },
+  { scope: 'auditReport', procedure: 'getAuditReport' },
 ] as const satisfies ReadonlyArray<{
   scope: SecurityAgentInvalidationScope;
   procedure: SecurityAgentQueryProcedureName;

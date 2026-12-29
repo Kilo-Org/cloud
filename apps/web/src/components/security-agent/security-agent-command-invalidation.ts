@@ -16,6 +16,7 @@ export const deletedSecurityAgentFindingsScopes = [
   'dashboardStats',
   'orphanedRepositories',
   'autoDismissEligible',
+  'auditReport',
 ] as const satisfies readonly SecurityAgentInvalidationScope[];
 
 export function getSecurityAgentInvalidationScopesForCommand(

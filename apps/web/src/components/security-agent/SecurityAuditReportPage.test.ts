@@ -1,6 +1,9 @@
-import { describe, expect, it } from '@jest/globals';
-import React from 'react';
+import { afterEach, describe, expect, it, jest } from '@jest/globals';
+import { createRequire } from 'node:module';
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { QueryClient } from '@tanstack/react-query';
 import { SecurityAuditLogAction } from '@kilocode/db/schema-types';
 import { TRPCClientError } from '@trpc/client';
 import type {
@@ -25,13 +28,14 @@ import {
   getDefaultAuditReportDateRange,
   getAuditReportRepositoryHref,
   getAuditReportRepositoryOptions,
+  getAuditReportViewerScopedQueryKey,
   getStaleRepositoryCleanupDecision,
   hasSecurityAgentAuditReportOwnerContext,
+  invalidateAuditReportQuery,
   isAuditReportPermissionError,
   normalizeAuditReportRepositoryFilter,
   paginateAuditReportItems,
   parseAuditReportFilters,
-  shouldRefetchAuditReportOnSubmit,
   shouldRetryAuditReportQuery,
 } from './SecurityAuditReportPage';
 
@@ -687,35 +691,6 @@ describe('audit report server query input and refetch gating', () => {
       endDate: '2026-06-15',
     });
   });
-
-  it('refetches on submit only when both the date range and filters are unchanged', () => {
-    const filters = { severity: 'high', state: 'ignored', repository: 'kilo/web' } as const;
-
-    expect(
-      shouldRefetchAuditReportOnSubmit({
-        previousRange: range,
-        nextRange: range,
-        previousFilters: filters,
-        nextFilters: { ...filters },
-      })
-    ).toBe(true);
-    expect(
-      shouldRefetchAuditReportOnSubmit({
-        previousRange: range,
-        nextRange: range,
-        previousFilters: filters,
-        nextFilters: { ...filters, severity: 'low' },
-      })
-    ).toBe(false);
-    expect(
-      shouldRefetchAuditReportOnSubmit({
-        previousRange: range,
-        nextRange: { startDate: '2026-06-02', endDate: '2026-06-15' },
-        previousFilters: filters,
-        nextFilters: filters,
-      })
-    ).toBe(false);
-  });
 });
 
 describe('audit report query caching', () => {
@@ -735,6 +710,84 @@ describe('audit report query caching', () => {
 
     expect(getAuditReportQueryOptions().staleTime).toBeGreaterThan(0);
     expect(getAuditReportQueryOptions().refetchOnWindowFocus).toBe(false);
+  });
+
+  it('scopes cached reports to the authenticated viewer without altering the query input', () => {
+    const input = { startDate: '2026-06-01', endDate: '2026-06-30' };
+    const baseKey: [string[], { input: typeof input; type: 'query' }] = [
+      ['securityAgent', 'getAuditReport'],
+      { input, type: 'query' },
+    ];
+    const viewerA = getAuditReportViewerScopedQueryKey(baseKey, 'user-a');
+    const viewerB = getAuditReportViewerScopedQueryKey(baseKey, 'user-b');
+    const signedOut = getAuditReportViewerScopedQueryKey(baseKey, undefined);
+
+    expect(viewerA).not.toEqual(viewerB);
+    expect(viewerA).not.toEqual(signedOut);
+    expect(viewerA[0]).toEqual(baseKey[0]);
+    expect(viewerA[1]).toMatchObject({ input, type: 'query' });
+    expect(signedOut[1].auditReportViewerId).toBeNull();
+    expect(getAuditReportViewerScopedQueryKey(baseKey, 'user-a')).toEqual(viewerA);
+  });
+
+  it('invalidates only the exact fresh cached report query so submit refetches cached failures', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const range = { startDate: '2026-06-01', endDate: '2026-06-15' };
+    const unfilteredFilters = { severity: 'all', state: 'all', repository: null } as const;
+    const filteredFilters = {
+      severity: 'high',
+      state: 'ignored',
+      repository: 'kilo/web',
+    } as const;
+    const baseQueryKey = (
+      filters: typeof unfilteredFilters | typeof filteredFilters
+    ): [string[], { input: ReturnType<typeof buildAuditReportQueryInput>; type: 'query' }] => [
+      ['securityAgent', 'getAuditReport'],
+      { input: buildAuditReportQueryInput(range, filters), type: 'query' },
+    ];
+    const unfilteredKey = getAuditReportViewerScopedQueryKey(
+      baseQueryKey(unfilteredFilters),
+      'user-a'
+    );
+    const filteredKey = getAuditReportViewerScopedQueryKey(baseQueryKey(filteredFilters), 'user-a');
+    const cachedFailure = { status: 'query_failed' as const };
+
+    queryClient.setQueryData(unfilteredKey, cachedFailure, { updatedAt: Date.now() });
+    queryClient.setQueryData(filteredKey, cachedFailure, { updatedAt: Date.now() });
+
+    await invalidateAuditReportQuery(queryClient, baseQueryKey(unfilteredFilters), 'user-a');
+
+    expect(queryClient.getQueryState(unfilteredKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(filteredKey)?.isInvalidated).toBe(false);
+
+    const queryFn = jest.fn(async () => ({ status: 'ok' as const, report: report([]) }));
+    const refreshed = await queryClient.fetchQuery({
+      queryKey: unfilteredKey,
+      queryFn,
+      staleTime: AUDIT_REPORT_QUERY_STALE_TIME,
+    });
+
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    expect(refreshed.status).toBe('ok');
+  });
+
+  it('lets command invalidations reach viewer-scoped report cache entries', async () => {
+    const queryClient = new QueryClient();
+    const input = { organizationId: 'org-1', startDate: '2026-06-01', endDate: '2026-06-15' };
+    const viewerKey = getAuditReportViewerScopedQueryKey(
+      [['organizations', 'securityAgent', 'getAuditReport'], { input, type: 'query' }],
+      'user-a'
+    );
+    queryClient.setQueryData(viewerKey, { status: 'ok', report: report([]) });
+
+    await queryClient.invalidateQueries({
+      queryKey: [
+        ['organizations', 'securityAgent', 'getAuditReport'],
+        { input: { organizationId: 'org-1' }, type: 'query' },
+      ],
+    });
+
+    expect(queryClient.getQueryState(viewerKey)?.isInvalidated).toBe(true);
   });
 });
 
@@ -836,10 +889,14 @@ describe('audit report rendered work bounds', () => {
     );
 
     expect(html.match(/data-slot="accordion-item"/g)).toHaveLength(AUDIT_REPORT_FINDINGS_PAGE_SIZE);
-    expect(textContent(html)).toContain('Showing 1–25 of 100');
+    expect(textContent(html)).toContain('Showing 1–25 of 60');
+    expect(textContent(html)).toContain('100 total in period');
     expect(textContent(html)).toContain('Previous');
     expect(textContent(html)).toContain('Next');
     expect(textContent(html)).toContain('Page 1 of 3');
+    expect(html).toContain('role="status"');
+    expect(html).toContain('aria-disabled="true"');
+    expect(html).not.toContain('disabled=""');
   });
 
   it('hides pagination controls when findings fit on one page', () => {
@@ -885,6 +942,7 @@ describe('audit report rendered work bounds', () => {
     );
     expect(textContent(html)).toContain('1–50 of 120');
     expect(textContent(html)).toContain('Page 1 of 3');
+    expect(html).toContain('aria-label="Events pagination for finding-large"');
   });
 
   it('hides event pagination controls when events fit on one page', () => {
@@ -903,5 +961,181 @@ describe('audit report rendered work bounds', () => {
     expect(html.match(/<li /g)).toHaveLength(2);
     expect(html.match(/bg-border absolute top-7 -bottom-7 w-px/g)).toHaveLength(1);
     expect(textContent(html)).not.toContain('Page ');
+  });
+});
+
+type LinkedomModule = {
+  parseHTML: (html: string) => {
+    window: Record<string, unknown> & {
+      Event: typeof Event;
+      HTMLElement: typeof HTMLElement;
+      Element: typeof Element;
+      Node: typeof Node;
+    };
+    document: Document;
+  };
+};
+
+function installDom() {
+  const requireFromHere = createRequire(__filename);
+  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
+  const { window, document } = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
+    '<!doctype html><html><body><div id="root"></div></body></html>'
+  );
+  const globals = globalThis as typeof globalThis & Record<string, unknown>;
+  class NoopMutationObserver {
+    observe() {}
+    disconnect() {}
+    takeRecords() {
+      return [];
+    }
+  }
+  const values = {
+    React,
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    Event: window.Event,
+    MutationObserver: NoopMutationObserver,
+    requestAnimationFrame: (callback: FrameRequestCallback) =>
+      setTimeout(() => callback(0), 0) as unknown as number,
+    cancelAnimationFrame: (handle: number) => clearTimeout(handle),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const previous = new Map(Object.keys(values).map(name => [name, globals[name]]));
+  Object.assign(globals, values);
+  const container = document.getElementById('root');
+  if (!container) throw new Error('SecurityAuditReportPage test root missing');
+  return {
+    container: container as unknown as HTMLElement,
+    cleanup: () => previous.forEach((value, name) => (globals[name] = value)),
+  };
+}
+
+describe('audit report pagination state reset', () => {
+  let root: Root | undefined;
+  let cleanup: (() => void) | undefined;
+  let container: HTMLElement;
+
+  afterEach(() => {
+    if (root) act(() => root?.unmount());
+    root = undefined;
+    cleanup?.();
+    cleanup = undefined;
+  });
+
+  function mount(element: React.ReactElement) {
+    const dom = installDom();
+    container = dom.container;
+    cleanup = dom.cleanup;
+    root = createRoot(container);
+    act(() => {
+      root?.render(element);
+    });
+  }
+
+  function rerender(element: React.ReactElement) {
+    act(() => {
+      root?.render(element);
+    });
+  }
+
+  function clickButton(label: string) {
+    const button = Array.from(container.querySelectorAll('button')).find(
+      item => item.textContent?.trim() === label
+    );
+    if (!button) throw new Error(`Expected ${label} button`);
+    act(() => {
+      button.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+  }
+
+  it('resets the findings page when finding identities change but not on a refetched report', () => {
+    const findings = Array.from({ length: 60 }, (_, index) =>
+      finding({
+        findingId: `finding-${index}`,
+        severity: 'high',
+        status: 'open',
+      })
+    );
+    mount(
+      React.createElement(FindingTimelineList, {
+        findings,
+        totalFindingCount: 60,
+      })
+    );
+    expect(container.textContent).toContain('Page 1 of 3');
+
+    clickButton('Next');
+    expect(container.textContent).toContain('Page 2 of 3');
+
+    rerender(
+      React.createElement(FindingTimelineList, {
+        findings: findings.map(item => ({ ...item })),
+        totalFindingCount: 60,
+      })
+    );
+    expect(container.textContent).toContain('Page 2 of 3');
+
+    const nextReportFindings = Array.from({ length: 30 }, (_, index) =>
+      finding({
+        findingId: `report-two-finding-${index}`,
+        severity: 'high',
+        status: 'open',
+      })
+    );
+    rerender(
+      React.createElement(FindingTimelineList, {
+        findings: nextReportFindings,
+        totalFindingCount: 30,
+      })
+    );
+    expect(container.textContent).toContain('Page 1 of 2');
+  });
+
+  it('resets the event page when event identities change but not on a refetched finding', () => {
+    const target = finding({
+      findingId: 'finding-large',
+      severity: 'high',
+      status: 'open',
+      events: Array.from({ length: 120 }, (_, index) =>
+        event({
+          id: `event-${index}`,
+          action: SecurityAuditLogAction.FindingStatusChange,
+        })
+      ),
+    });
+    mount(React.createElement(FindingDetails, { finding: target }));
+    expect(container.textContent).toContain('Page 1 of 3');
+
+    clickButton('Next');
+    expect(container.textContent).toContain('Page 2 of 3');
+
+    rerender(
+      React.createElement(FindingDetails, {
+        finding: {
+          ...target,
+          events: target.events.map(item => ({ ...item })),
+        },
+      })
+    );
+    expect(container.textContent).toContain('Page 2 of 3');
+
+    rerender(
+      React.createElement(FindingDetails, {
+        finding: {
+          ...target,
+          events: Array.from({ length: 60 }, (_, index) =>
+            event({
+              id: `event-new-${index}`,
+              action: SecurityAuditLogAction.FindingStatusChange,
+            })
+          ),
+        },
+      })
+    );
+    expect(container.textContent).toContain('Page 1 of 2');
   });
 });

@@ -38,10 +38,11 @@ const mockCaptureException = jest.fn();
 const mockKiloPassReferralPageClient = jest.fn<() => React.ReactElement | null>(() => null);
 const mockGetReferralRewardSummaryQueryOptions = jest.fn(
   (
-    _input?: unknown
+    _input?: unknown,
+    _options?: { trpc?: { abortOnUnmount?: boolean } }
   ): {
     queryKey: unknown[];
-    queryFn: (ctx: { signal: AbortSignal }) => Promise<unknown>;
+    queryFn: (ctx: { signal?: AbortSignal }) => Promise<unknown>;
   } => ({
     queryKey: ['kiloPass', 'getReferralRewardSummary'],
     queryFn: () => Promise.resolve(SUMMARY_DATA),
@@ -108,12 +109,13 @@ describe('KiloPassReferralPage prefetch', () => {
     const KiloPassReferralPage = await loadPage();
     const content = (await KiloPassReferralPage()) as PageElement;
 
-    expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledWith(
-      '/users/sign_in?callbackPath=/subscriptions/kilo-pass/refer'
-    );
+    expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledWith();
     expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledTimes(1);
     expect(mockCreateTRPCContext).toHaveBeenCalledWith({ resolvedAuth: AUTH_RESPONSE });
     expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
+    expect(mockGetReferralRewardSummaryQueryOptions).toHaveBeenCalledWith(undefined, {
+      trpc: { abortOnUnmount: true },
+    });
     expect(mockGetReferralRewardSummaryQueryOptions).toHaveBeenCalledTimes(1);
     expect(hydratedQueryData(content, ['kiloPass', 'getReferralRewardSummary'])).toEqual(
       SUMMARY_DATA
@@ -193,16 +195,29 @@ describe('KiloPassReferralPage prefetch', () => {
     jest.useFakeTimers();
     try {
       let signalAborted = false;
-      mockGetReferralRewardSummaryQueryOptions.mockImplementationOnce(() => ({
-        queryKey: ['kiloPass', 'getReferralRewardSummary'],
-        queryFn: ({ signal }: { signal: AbortSignal }) =>
-          new Promise((_resolve, reject) => {
-            signal.addEventListener('abort', () => {
-              signalAborted = true;
-              reject(new Error('aborted'));
+      mockGetReferralRewardSummaryQueryOptions.mockImplementationOnce(
+        (
+          _input?: unknown,
+          options?: { trpc?: { abortOnUnmount?: boolean } }
+        ): {
+          queryKey: unknown[];
+          queryFn: (ctx: { signal?: AbortSignal }) => Promise<unknown>;
+        } => ({
+          queryKey: ['kiloPass', 'getReferralRewardSummary'],
+          queryFn: ({ signal }: { signal?: AbortSignal }) => {
+            // Mirror @trpc/tanstack-react-query: only forward the AbortSignal when asked to.
+            if (!options?.trpc?.abortOnUnmount) {
+              return new Promise(() => {});
+            }
+            return new Promise((_resolve, reject) => {
+              signal?.addEventListener('abort', () => {
+                signalAborted = true;
+                reject(new Error('aborted'));
+              });
             });
-          }),
-      }));
+          },
+        })
+      );
       const KiloPassReferralPage = await loadPage();
       const contentPromise = KiloPassReferralPage();
 

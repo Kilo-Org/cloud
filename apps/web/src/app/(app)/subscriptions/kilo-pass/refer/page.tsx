@@ -7,9 +7,7 @@ import { rootRouter } from '@/routers/root-router';
 import { KiloPassReferralPageClient } from './KiloPassReferralPageClient';
 
 export default async function KiloPassReferralPage() {
-  const { auth } = await getServerComponentUserOrRedirect(
-    '/users/sign_in?callbackPath=/subscriptions/kilo-pass/refer'
-  );
+  const { auth } = await getServerComponentUserOrRedirect();
 
   // Seed the reward summary so the loaded page paints on first render instead of
   // flashing a loading state. A failed or slow prefetch is non-fatal: the client
@@ -23,7 +21,11 @@ export default async function KiloPassReferralPage() {
       const ctx = await createTRPCContext({ resolvedAuth: auth });
       if (isTimedOut() || Date.now() >= deadlineAt) return;
       const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
-      await queryClient.query(trpc.kiloPass.getReferralRewardSummary.queryOptions());
+      await queryClient.query(
+        trpc.kiloPass.getReferralRewardSummary.queryOptions(undefined, {
+          trpc: { abortOnUnmount: true },
+        })
+      );
     },
   });
 

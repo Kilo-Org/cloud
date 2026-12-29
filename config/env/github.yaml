@@ -246,6 +246,11 @@ vars:
     production: pol_d0ece356-de3e-496a-8720-1692b9ae8ed3
     targets:
       - github:repo
+  VERCEL_FIREWALL_PR_OIDC_POLICY_ID:
+    description: Read-only Vercel OIDC policy used by the pull-request and merge-queue firewall rule check.
+    production: pol_1f6d73f8-6fba-401b-8acc-d5c9dd272136
+    targets:
+      - github:repo
   VERCEL_ORG_ID:
     description: Vercel team ID for the Kilo organization.
     production: team_ItxRShuUkJaEd9GmXMEEgunb

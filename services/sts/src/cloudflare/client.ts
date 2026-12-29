@@ -1,6 +1,7 @@
 import { fetchWithTimeout, readBoundedBody } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { CLOUDFLARE_FETCH_TIMEOUT_MS, DEPLOY_TOKEN_ROUTES_PER_ZONE_MAX } from '../constants';
+import { currentTraceContext, withTraceRequestInit } from '../trace';
 
 /** Reads a JSON body only up to `limit` bytes; null on overflow or invalid JSON (never partial). */
 async function readCappedJson(response: Response, limit: number): Promise<unknown> {
@@ -233,13 +234,16 @@ async function cloudflareFetch(
     return await fetchWithTimeout(
       fetch,
       `${CLOUDFLARE_API_BASE}${path}`,
-      {
-        method: init.method,
-        headers,
-        body: init.body === undefined ? undefined : JSON.stringify(init.body),
-        // A redirected API call is not the call STS signed for: answer it as the response it is.
-        redirect: 'manual',
-      },
+      withTraceRequestInit(
+        {
+          method: init.method,
+          headers,
+          body: init.body === undefined ? undefined : JSON.stringify(init.body),
+          // A redirected API call is not the call STS signed for: answer it as the response it is.
+          redirect: 'manual',
+        },
+        currentTraceContext()
+      ),
       CLOUDFLARE_FETCH_TIMEOUT_MS
     );
   } catch (error) {

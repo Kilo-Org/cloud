@@ -1,7 +1,8 @@
 'use client';
 
+import { useQuery } from '@tanstack/react-query';
 import type { SetupRunResponse } from '@/lib/cloud-agent/environment-setup/response';
-import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
+import { useTRPC } from '@/lib/trpc/utils';
 import { secretReferenceUrl } from './environment-setup-secrets';
 
 export function EnvironmentSecretRequestList({
@@ -17,10 +18,14 @@ export function EnvironmentSecretRequestList({
   onSkippedChange: (keys: string[]) => void;
   disabled: boolean;
 }) {
-  const organization = useOrganizationWithMembers(organizationId ?? '', {
-    enabled: !!organizationId,
-  });
+  const trpc = useTRPC();
   const requests = run.secretRequests.filter(request => request.state === 'pending');
+  const organization = useQuery(
+    trpc.organizations.getName.queryOptions(
+      { organizationId: organizationId ?? '' },
+      { enabled: Boolean(organizationId) && requests.length > 0 }
+    )
+  );
   if (!requests.length) return null;
   return (
     <section className="space-y-3">

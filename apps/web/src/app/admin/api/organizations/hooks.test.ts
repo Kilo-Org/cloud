@@ -43,6 +43,7 @@ jest.mock('@/lib/trpc/utils', () => {
       organizations: {
         pathKey: () => [['organizations']],
         update: proc(['organizations', 'update']),
+        getName: proc(['organizations', 'getName']),
         withMembers: proc(['organizations', 'withMembers']),
         updateSeatsRequired: proc(['organizations', 'updateSeatsRequired']),
         updatePlan: proc(['organizations', 'updatePlan']),
@@ -212,6 +213,10 @@ const adminListQueryKey = [
 ];
 const organizationMembersQueryKey = [
   ['organizations', 'withMembers'],
+  { input: { organizationId: 'org-1' }, type: 'query' },
+];
+const organizationNameQueryKey = [
+  ['organizations', 'getName'],
   { input: { organizationId: 'org-1' }, type: 'query' },
 ];
 const organizationGitHubInstallationsQueryKey = [
@@ -495,6 +500,24 @@ describe('admin organization mutation cache invalidation', () => {
       { input: { organizationId: 'org-1' }, type: 'query' },
     ]);
     expectQueryInvalidated(organizationGitHubInstallationsQueryKey);
+    expectNoLegacyOrganizationKeys();
+  });
+
+  it('invalidates the lightweight organization name query after renaming an organization', () => {
+    seedQuery(organizationNameQueryKey);
+    seedQuery(organizationMembersQueryKey);
+    seedQuery(otherOrganizationMembersQueryKey);
+    const mutation = readMutationOptions(() => organizationHooks.useUpdateOrganizationName());
+
+    mutation.onSuccess?.(undefined, { organizationId: 'org-1' });
+
+    expect(invalidatedKeys()).toContainEqual([
+      ['organizations', 'getName'],
+      { input: { organizationId: 'org-1' }, type: 'query' },
+    ]);
+    expectQueryInvalidated(organizationNameQueryKey);
+    expectQueryNotInvalidated(otherOrganizationMembersQueryKey);
+    expectQueryInvalidated(organizationMembersQueryKey);
     expectNoLegacyOrganizationKeys();
   });
 });

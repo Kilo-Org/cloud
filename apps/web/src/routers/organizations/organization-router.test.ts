@@ -469,6 +469,97 @@ describe('organizations trpc router', () => {
     });
   });
 
+  describe('getName procedure', () => {
+    it('returns only id and name for an organization member', async () => {
+      const caller = await createCallerForUser(memberUser.id);
+      const result = await caller.organizations.getName({
+        organizationId: testOrganization.id,
+      });
+
+      expect(result).toEqual({ id: testOrganization.id, name: 'Test Organization' });
+    });
+
+    it.each(['owner', 'admin', 'billing_manager'] as const)(
+      'allows inherited %s access from the parent organization',
+      async role => {
+        const parentUser = await insertTestUser({ is_admin: false });
+        const childOwner = await insertTestUser({ is_admin: false });
+        const parentOrganization = await createOrganization(
+          'Name Parent Organization',
+          parentUser.id
+        );
+        const childOrganization = await createOrganization(
+          'Name Child Organization',
+          childOwner.id
+        );
+        await db
+          .update(organization_memberships)
+          .set({ role })
+          .where(
+            and(
+              eq(organization_memberships.organization_id, parentOrganization.id),
+              eq(organization_memberships.kilo_user_id, parentUser.id)
+            )
+          );
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: parentOrganization.id })
+          .where(eq(organizations.id, childOrganization.id));
+
+        try {
+          const caller = await createCallerForUser(parentUser.id);
+          const result = await caller.organizations.getName({
+            organizationId: childOrganization.id,
+          });
+
+          expect(result).toEqual({ id: childOrganization.id, name: 'Name Child Organization' });
+        } finally {
+          await db
+            .update(organizations)
+            .set({ parent_organization_id: null })
+            .where(eq(organizations.id, childOrganization.id));
+          await db.delete(organizations).where(eq(organizations.id, childOrganization.id));
+          await db.delete(organizations).where(eq(organizations.id, parentOrganization.id));
+        }
+      }
+    );
+
+    it('rejects non-member callers', async () => {
+      const caller = await createCallerForUser(nonMemberUser.id);
+
+      await expect(
+        caller.organizations.getName({ organizationId: testOrganization.id })
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    });
+
+    it('enforces organization SSO policy for legacy API credentials', async () => {
+      const owner = await insertTestUser({ is_admin: false });
+      const org = await createOrganization('Name SSO Org', owner.id);
+      await db.insert(organization_sso_domains).values({
+        organization_id: org.id,
+        domain: `sso-${crypto.randomUUID()}.example.test`,
+      });
+
+      try {
+        const context = await createTRPCContext({
+          req: new Request('https://kilo.example/api/trpc/organizations.getName', {
+            headers: {
+              Authorization: `Bearer ${signTestApiToken(owner, undefined, { expiresIn: 3600 })}`,
+            },
+          }),
+        });
+        const caller = organizationsRouter.createCaller(context);
+
+        await expect(caller.getName({ organizationId: org.id })).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'This organization requires SSO sign-in',
+        });
+      } finally {
+        await db.delete(organizations).where(eq(organizations.id, org.id));
+      }
+    });
+  });
+
   describe('withMembers role-gated DTO', () => {
     it('shows each manager only the invitation links of roles they may invite', async () => {
       const owner = await insertTestUser({ is_admin: false });

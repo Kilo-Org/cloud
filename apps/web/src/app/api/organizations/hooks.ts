@@ -233,6 +233,11 @@ export function useUpdateOrganizationName() {
       onSuccess: (result, variables) => {
         invalidateOrganizationAndMembers(result, variables);
         void queryClient.invalidateQueries({
+          queryKey: trpc.organizations.getName.queryKey({
+            organizationId: variables.organizationId,
+          }),
+        });
+        void queryClient.invalidateQueries({
           queryKey: trpc.githubApps.listOrganizationInstallations.queryKey({
             organizationId: variables.organizationId,
           }),

@@ -48,6 +48,7 @@ import {
   OrganizationIdInputSchema,
   organizationAccessRole,
   ensureOrganizationAccess,
+  ensureOrganizationAccessAndFetchOrg,
   getOrganizationsAccessRoles,
   assertOrganizationSso,
   requireLiveOrganizationForPlatformAdmin,
@@ -407,6 +408,14 @@ export const organizationsRouter = createTRPCRouter({
     }),
 
   trialStatus: organizationTrialStatusProcedure({ includeCheckoutTarget: true }),
+
+  getName: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
+    .input(OrganizationIdInputSchema)
+    .query(async ({ ctx, input }) => {
+      const organization = await ensureOrganizationAccessAndFetchOrg(ctx, input.organizationId);
+      return { id: organization.id, name: organization.name };
+    }),
 
   withMembers: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })

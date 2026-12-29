@@ -1955,6 +1955,88 @@ describe('Analytics Engine SQL guard alias analysis', () => {
     expect(implicit?.sensitiveNames).toEqual(new Set(['secret']));
   });
 
+  it('tracks sensitive taint through CAST type expressions', () => {
+    for (const type of [
+      'String',
+      "'String'",
+      'Nullable(String)',
+      'FixedString(8)',
+      'Decimal(10, 2)',
+      'LowCardinality(String)',
+      'DateTime64(3)',
+    ]) {
+      const guarded = guardAeSql(
+        `SELECT CAST(password AS ${type}) AS safe_name FROM o11y_api_metrics`
+      );
+      expect(guarded?.kind).toBe('select');
+      expect(guarded?.sensitiveNames.has('safe_name')).toBe(true);
+      expect(guarded?.sensitiveNames.has('String')).toBe(false);
+      expect(guarded?.sensitiveNames.has('Nullable')).toBe(false);
+    }
+  });
+
+  it('keeps outer aliases tainted for nested, implicit, and parenthesized CAST forms', () => {
+    const nested = guardAeSql(
+      'SELECT CAST(CAST(password AS String) AS Nullable(String)) AS safe_name FROM o11y_api_metrics'
+    );
+    expect(nested?.kind).toBe('select');
+    expect(nested?.sensitiveNames.has('safe_name')).toBe(true);
+
+    const implicit = guardAeSql(
+      'SELECT CAST(password AS Nullable(String)) alias FROM o11y_api_metrics'
+    );
+    expect(implicit?.kind).toBe('select');
+    expect(implicit?.sensitiveNames.has('alias')).toBe(true);
+
+    const parenthesized = guardAeSql(
+      'SELECT CAST((password AS p) AS Nullable(String)) AS alias FROM o11y_api_metrics'
+    );
+    expect(parenthesized?.kind).toBe('select');
+    expect(parenthesized?.sensitiveNames.has('p')).toBe(true);
+    expect(parenthesized?.sensitiveNames.has('alias')).toBe(true);
+  });
+
+  it('keeps non-sensitive and qualified CAST behavior unchanged', () => {
+    const clean = guardAeSql(
+      'SELECT CAST(blob1 AS Nullable(String)) AS safe FROM o11y_api_metrics'
+    );
+    expect(clean?.kind).toBe('select');
+    expect(clean?.sensitiveNames).toEqual(new Set());
+
+    const counted = guardAeSql(
+      'SELECT CAST(count(password) AS Nullable(String)) AS c FROM o11y_api_metrics'
+    );
+    expect(counted?.kind).toBe('select');
+    expect(counted?.sensitiveNames.has('c')).toBe(false);
+
+    const qualified = guardAeSql('SELECT x.cast(password AS y) AS safe_name FROM o11y_api_metrics');
+    expect(qualified?.kind).toBe('select');
+  });
+
+  it('does not emit CAST type names as derived columns', () => {
+    const tokens: Token[] = [
+      word('SELECT'),
+      word('CAST'),
+      symbol('('),
+      word('password'),
+      word('AS'),
+      word('Nullable'),
+      symbol('('),
+      word('String'),
+      symbol(')'),
+      symbol(')'),
+      word('AS'),
+      word('safe_name'),
+      word('FROM'),
+      word('o11y_api_metrics'),
+    ];
+    const columns = derivedColumns(tokens);
+    const names = columns.flatMap(column => column.names);
+    expect(names).toContain('safe_name');
+    expect(names).not.toContain('Nullable');
+    expect(names).not.toContain('String');
+  });
+
   it('keeps derived alias token work linear across repeated AS clauses', () => {
     const count = 1_000;
     const tokens: Token[] = [word('SELECT'), word('password')];
@@ -1962,6 +2044,28 @@ describe('Analytics Engine SQL guard alias analysis', () => {
     const columns = derivedColumns(tokens);
     const expressionTokens = columns.reduce((total, column) => total + column.expression.length, 0);
     expect(columns.some(column => column.names.includes(`a${count - 1}`))).toBe(true);
+    expect(expressionTokens).toBeLessThanOrEqual(tokens.length * 2);
+  });
+
+  it('keeps derived CAST alias token work linear across deep nesting', () => {
+    const count = 500;
+    const tokens: Token[] = [word('SELECT')];
+    for (let i = 0; i < count; i += 1) tokens.push(word('CAST'), symbol('('));
+    tokens.push(word('password'));
+    for (let i = 0; i < count; i += 1) {
+      tokens.push(
+        word('AS'),
+        word('Nullable'),
+        symbol('('),
+        word('String'),
+        symbol(')'),
+        symbol(')')
+      );
+    }
+    tokens.push(word('AS'), word('safe_name'), word('FROM'), word('o11y_api_metrics'));
+    const columns = derivedColumns(tokens);
+    const expressionTokens = columns.reduce((total, column) => total + column.expression.length, 0);
+    expect(columns.some(column => column.names.includes('safe_name'))).toBe(true);
     expect(expressionTokens).toBeLessThanOrEqual(tokens.length * 2);
   });
 

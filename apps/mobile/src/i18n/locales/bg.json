@@ -2691,7 +2691,11 @@
         "options": "Опции"
       },
       "fileDiagnostics": "Диагностика на файла",
-      "diagnosticError": "Грешка"
+      "diagnosticError": "Грешка",
+      "loadingFullOutput": "Показва се преглед. Зарежда се пълният изход…",
+      "fullOutputUnavailable": "Пълният изход вече не е наличен. Показва се преглед.",
+      "fullOutputTooLarge": "Пълният изход е твърде голям, за да бъде показан тук. Показва се преглед.",
+      "fullOutputFailed": "Не успяхме да заредим пълния изход. Показва се преглед."
     },
     "messageErrorBoundary": {
       "failedToRender": "Не успяхме да покажем съдържанието."

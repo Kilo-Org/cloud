@@ -562,6 +562,7 @@ describe('mobile workspace DO callbacks', () => {
     'routes metadata and initial/older pages through DO APIs for scope %s',
     async scope => {
       const config = setup(scope);
+      expect(config.toolDisplay).toBe('preview');
       await config.fetchCloudSession?.(sessionId);
       await config.fetchCloudSnapshotPage?.(sessionId, {});
       await config.fetchCloudSnapshotPage?.(sessionId, { cursor: 'older', limit: 20 });
@@ -579,30 +580,38 @@ describe('mobile workspace DO callbacks', () => {
         });
         expect(getOrganizationCloudSessionMessagesPageQuery).toHaveBeenNthCalledWith(1, {
           sessionId,
+          toolDisplay: 'preview',
           organizationId,
         });
         expect(getOrganizationCloudSessionMessagesPageQuery).toHaveBeenNthCalledWith(2, {
           sessionId,
+          toolDisplay: 'preview',
           organizationId,
           cursor: 'older',
           limit: 20,
         });
         expect(getOrganizationCloudSessionMessagesPageQuery).toHaveBeenNthCalledWith(3, {
           sessionId,
+          toolDisplay: 'preview',
           organizationId,
           ...childPageOptions,
         });
         expect(getCloudSessionMessagesPageQuery).not.toHaveBeenCalled();
       } else {
         expect(getCloudSessionQuery).toHaveBeenCalledWith({ cloudAgentSessionId: sessionId });
-        expect(getCloudSessionMessagesPageQuery).toHaveBeenNthCalledWith(1, { sessionId });
+        expect(getCloudSessionMessagesPageQuery).toHaveBeenNthCalledWith(1, {
+          sessionId,
+          toolDisplay: 'preview',
+        });
         expect(getCloudSessionMessagesPageQuery).toHaveBeenNthCalledWith(2, {
           sessionId,
+          toolDisplay: 'preview',
           cursor: 'older',
           limit: 20,
         });
         expect(getCloudSessionMessagesPageQuery).toHaveBeenNthCalledWith(3, {
           sessionId,
+          toolDisplay: 'preview',
           ...childPageOptions,
         });
         expect(getOrganizationCloudSessionMessagesPageQuery).not.toHaveBeenCalled();
@@ -628,6 +637,7 @@ describe('mobile workspace DO callbacks', () => {
     });
     expect(getOrganizationCloudSessionMessagesPageQuery).toHaveBeenCalledWith({
       sessionId,
+      toolDisplay: 'preview',
       organizationId,
     });
     expect(getWithRuntimeStateQuery).not.toHaveBeenCalled();

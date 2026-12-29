@@ -2691,7 +2691,11 @@
         "options": "Chaguo"
       },
       "fileDiagnostics": "Uchunguzi wa faili",
-      "diagnosticError": "Hitilafu"
+      "diagnosticError": "Hitilafu",
+      "loadingFullOutput": "Inaonyesha onyesho la awali. Inapakia matokeo kamili…",
+      "fullOutputUnavailable": "Matokeo kamili hayapatikani tena. Inaonyesha onyesho la awali.",
+      "fullOutputTooLarge": "Matokeo kamili ni makubwa mno kuonyeshwa hapa. Inaonyesha onyesho la awali.",
+      "fullOutputFailed": "Imeshindikana kupakia matokeo kamili. Inaonyesha onyesho la awali."
     },
     "messageErrorBoundary": {
       "failedToRender": "Imeshindikana kuonyesha maudhui."

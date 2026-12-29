@@ -2102,7 +2102,11 @@
         "options": "선택지"
       },
       "fileDiagnostics": "파일 진단",
-      "diagnosticError": "오류"
+      "diagnosticError": "오류",
+      "loadingFullOutput": "미리보기를 표시 중입니다. 전체 출력을 불러오는 중…",
+      "fullOutputUnavailable": "전체 출력을 더 이상 사용할 수 없습니다. 미리보기를 표시 중입니다.",
+      "fullOutputTooLarge": "전체 출력이 너무 커서 여기에 표시할 수 없습니다. 미리보기를 표시 중입니다.",
+      "fullOutputFailed": "전체 출력을 불러오지 못했습니다. 미리보기를 표시 중입니다."
     },
     "messageErrorBoundary": {
       "failedToRender": "내용을 표시하지 못했습니다."

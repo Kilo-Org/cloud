@@ -2799,7 +2799,11 @@
         "options": "Parinktys"
       },
       "fileDiagnostics": "Failo diagnostika",
-      "diagnosticError": "Klaida"
+      "diagnosticError": "Klaida",
+      "loadingFullOutput": "Rodoma peržiūra. Įkeliama visa išvestis…",
+      "fullOutputUnavailable": "Visa išvestis nebepasiekiama. Rodoma peržiūra.",
+      "fullOutputTooLarge": "Visa išvestis per didelė, kad būtų rodoma čia. Rodoma peržiūra.",
+      "fullOutputFailed": "Nepavyko įkelti visos išvesties. Rodoma peržiūra."
     },
     "messageErrorBoundary": {
       "failedToRender": "Nepavyko parodyti turinio"

@@ -2642,7 +2642,11 @@
         "options": "ជម្រើស"
       },
       "fileDiagnostics": "ការធ្វើរោគវិនិច្ឆ័យឯកសារ",
-      "diagnosticError": "កំហុស"
+      "diagnosticError": "កំហុស",
+      "loadingFullOutput": "កំពុងបង្ហាញការមើលជាមុន។ កំពុងផ្ទុកលទ្ធផលពេញលេញ…",
+      "fullOutputUnavailable": "លទ្ធផលពេញលេញលែងមានទៀតហើយ។ កំពុងបង្ហាញការមើលជាមុន។",
+      "fullOutputTooLarge": "លទ្ធផលពេញលេញធំពេកមិនអាចបង្ហាញនៅទីនេះបានទេ។ កំពុងបង្ហាញការមើលជាមុន។",
+      "fullOutputFailed": "មិនអាចផ្ទុកលទ្ធផលពេញលេញបានទេ។ កំពុងបង្ហាញការមើលជាមុន។"
     },
     "messageErrorBoundary": {
       "failedToRender": "មិនអាចបង្ហាញមាតិកាបានទេ។"

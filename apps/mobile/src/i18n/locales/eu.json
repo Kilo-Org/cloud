@@ -2691,7 +2691,11 @@
         "options": "Aukerak"
       },
       "fileDiagnostics": "Fitxategi-diagnostikoak",
-      "diagnosticError": "Errorea"
+      "diagnosticError": "Errorea",
+      "loadingFullOutput": "Aurrebista bat erakusten. Irteera osoa kargatzen…",
+      "fullOutputUnavailable": "Irteera osoa jada ez dago erabilgarri. Aurrebista bat erakusten.",
+      "fullOutputTooLarge": "Irteera osoa handiegia da hemen erakusteko. Aurrebista bat erakusten.",
+      "fullOutputFailed": "Ezin izan da irteera osoa kargatu. Aurrebista bat erakusten."
     },
     "messageErrorBoundary": {
       "failedToRender": "Ezin izan da edukia bistaratu."

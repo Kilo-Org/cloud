@@ -2745,7 +2745,11 @@
         "options": "Iespējas"
       },
       "fileDiagnostics": "Faila diagnostika",
-      "diagnosticError": "Kļūda"
+      "diagnosticError": "Kļūda",
+      "loadingFullOutput": "Tiek rādīts priekšskatījums. Notiek pilnās izvades ielāde…",
+      "fullOutputUnavailable": "Pilnā izvade vairs nav pieejama. Tiek rādīts priekšskatījums.",
+      "fullOutputTooLarge": "Pilnā izvade ir pārāk liela, lai to parādītu šeit. Tiek rādīts priekšskatījums.",
+      "fullOutputFailed": "Neizdevās ielādēt pilno izvadi. Tiek rādīts priekšskatījums."
     },
     "messageErrorBoundary": {
       "failedToRender": "Neizdevās attēlot saturu."

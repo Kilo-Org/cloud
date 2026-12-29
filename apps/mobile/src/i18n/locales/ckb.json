@@ -2691,7 +2691,11 @@
         "options": "بژاردەکان"
       },
       "fileDiagnostics": "پشکنینەکانی فایل",
-      "diagnosticError": "هەڵە"
+      "diagnosticError": "هەڵە",
+      "loadingFullOutput": "پێشبینین پیشان دەدرێت. دەرچووی تەواو بار دەکرێت…",
+      "fullOutputUnavailable": "دەرچووی تەواو چیتر بەردەست نییە. پێشبینین پیشان دەدرێت.",
+      "fullOutputTooLarge": "دەرچووی تەواو زۆر گەورەیە بۆ ئەوەی لێرە پیشان بدرێت. پێشبینین پیشان دەدرێت.",
+      "fullOutputFailed": "نەتوانرا دەرچووی تەواو بار بکرێت. پێشبینین پیشان دەدرێت."
     },
     "messageErrorBoundary": {
       "failedToRender": "نەتوانرا ناوەڕۆکەکە نیشان بدرێت."

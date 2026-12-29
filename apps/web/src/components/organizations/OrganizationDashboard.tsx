@@ -90,7 +90,7 @@ export function OrganizationDashboard({
     organizationId: string;
     topupKey: string;
   } | null>(null);
-  const { data: organizationData, isLoading: isOrganizationLoading } =
+  const { data: organizationData, isError: isOrganizationError } =
     useOrganizationWithMembers(organizationId);
   const { userRole: currentRole } = useEffectiveOrganizationRole(role);
 
@@ -208,7 +208,7 @@ export function OrganizationDashboard({
               <OrganizationChildOrganizationsCardView
                 organizationId={organizationId}
                 childOrganizations={organizationData?.childOrganizations ?? []}
-                isLoading={isOrganizationLoading || organizationData === undefined}
+                isLoading={organizationData === undefined && !isOrganizationError}
               />
             )}
             {effectivePlan !== undefined && (

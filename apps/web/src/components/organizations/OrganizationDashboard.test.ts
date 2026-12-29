@@ -382,6 +382,18 @@ describe('OrganizationDashboard server-provided organization metadata', () => {
     expect(html).toContain('data-card="kilopass"');
   });
 
+  it('stops showing loading when the organization metadata request fails', () => {
+    mockUseOrganizationWithMembers.mockReturnValue({ data: undefined, isError: true });
+
+    const html = renderDashboard('owner', {
+      plan: 'enterprise',
+      parentOrganizationId: null,
+    });
+
+    expect(html).toContain('data-card="child-organizations" data-organization-id="org_123"');
+    expect(html).toContain('data-loading="false"');
+  });
+
   it('renders the child organizations from the organization metadata response', () => {
     mockUseOrganizationWithMembers.mockReturnValue({
       data: {

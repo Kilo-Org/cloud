@@ -862,6 +862,80 @@ describe('webhook trigger variant inputs', () => {
     expect(mockCreateWorkerTrigger).not.toHaveBeenCalled();
   });
 
+  it('rejects organization trigger creation while the matching org trigger is still being removed', async () => {
+    const organizationId = '00000000-0000-4000-8000-000000000001';
+    mockSelectOutboxMarker.mockResolvedValueOnce([
+      {
+        payload: {
+          userId: user.id,
+          personalTriggerIds: [],
+          organizationTriggers: [
+            {
+              triggerId: createInput.triggerId,
+              organizationId,
+              deleteTrigger: true,
+            },
+          ],
+        },
+      },
+    ]);
+
+    await expect(
+      createCaller({ user }).create({ ...createInput, organizationId })
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: `Trigger Name "${createInput.triggerId}" is still being removed`,
+    });
+    expect(mockDbInsert).not.toHaveBeenCalled();
+    expect(mockCreateWorkerTrigger).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'deleteTrigger is not true',
+      {
+        triggerId: 'trigger-id',
+        organizationId: '00000000-0000-4000-8000-000000000001',
+        deleteTrigger: false,
+      },
+    ],
+    [
+      'organizationId differs',
+      {
+        triggerId: 'trigger-id',
+        organizationId: '00000000-0000-4000-8000-000000000009',
+        deleteTrigger: true,
+      },
+    ],
+    [
+      'triggerId differs',
+      {
+        triggerId: 'other-trigger',
+        organizationId: '00000000-0000-4000-8000-000000000001',
+        deleteTrigger: true,
+      },
+    ],
+  ])(
+    'creates an organization trigger when the outbox marker does not match: %s',
+    async (_label, marker) => {
+      const organizationId = '00000000-0000-4000-8000-000000000001';
+      mockSelectOutboxMarker.mockResolvedValueOnce([
+        {
+          payload: {
+            userId: user.id,
+            personalTriggerIds: [],
+            organizationTriggers: [marker],
+          },
+        },
+      ]);
+
+      await createCaller({ user }).create({ ...createInput, organizationId });
+
+      expect(mockDbInsert).toHaveBeenCalledTimes(1);
+      expect(mockCreateWorkerTrigger).toHaveBeenCalledTimes(1);
+    }
+  );
+
   it('removes the worker trigger when sign-in credentials reset while creation is in flight', async () => {
     mockSelectKilocodeUser
       .mockResolvedValueOnce([{ web_session_pepper: null, api_token_pepper: 'api-token-pepper' }])

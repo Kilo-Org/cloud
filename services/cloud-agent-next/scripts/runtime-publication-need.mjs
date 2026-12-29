@@ -117,8 +117,18 @@ export async function readRuntimeDiffFiles(previousSha, sourceSha, token, reques
   if (compare.status === 'identical') return [];
   if (compare.status !== 'ahead') return null;
   if (!Array.isArray(compare.files) || compare.files.length >= compareFileCap) return null;
-  const files = compare.files.map(file => file?.filename);
-  return files.every(file => typeof file === 'string') ? files : null;
+  const files = [];
+  for (const file of compare.files) {
+    if (typeof file?.filename !== 'string') return null;
+    files.push(file.filename);
+    // A rename out of a runtime input path lists the old path only in previous_filename; the
+    // resolver uses --no-renames and selects that commit, so admission must treat it as a change.
+    if (Object.hasOwn(file, 'previous_filename')) {
+      if (typeof file.previous_filename !== 'string') return null;
+      files.push(file.previous_filename);
+    }
+  }
+  return files;
 }
 
 /** Read the runtime target catalog exactly as committed at the source SHA. */

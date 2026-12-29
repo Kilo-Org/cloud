@@ -215,13 +215,12 @@ jobs:
         working-directory: services/cloud-agent-next
         env:
           SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
-          RUNTIME_SOURCE_SHA: ${{ steps.runtime_source.outputs.sha }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           if [ -f scripts/prepare-runtime-deploy.ts ] || [ -f runtime-targets.json ]; then
             tooling="$GITHUB_WORKSPACE/.wrangler/runtime-deploy-workflow"
             pnpm --dir "$tooling" install --frozen-lockfile --ignore-scripts --filter 'cloud-agent-next...'
-            pnpm --dir "$tooling/services/cloud-agent-next" exec tsx scripts/wait-for-runtime-publication.ts "$RUNTIME_SOURCE_SHA"
+            pnpm --dir "$tooling/services/cloud-agent-next" exec tsx scripts/wait-for-runtime-publication.ts "$SOURCE_SHA"
           fi
 
       - name: Get a runtime token from STS

@@ -26,6 +26,7 @@ const temporary: string[] = [];
 afterEach(async () => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   lookup.mockClear();
   for (const root of temporary.splice(0)) await fs.rm(root, { recursive: true, force: true });
 });
@@ -129,6 +130,112 @@ describe('exact-SHA handoff wait', () => {
     const probe = vi.fn(async () => 'No runtime publication run for the SHA started in time');
     await expect(waitForRuntimeHandoff(store, sha, probe)).resolves.toBeUndefined();
     expect(probe).not.toHaveBeenCalled();
+  });
+
+  it('waits on the batch tip publication while an intermediate runtime commit has no CI run', async () => {
+    vi.useFakeTimers();
+    const sourceSha = 'f'.repeat(40);
+    const runtimeSha = 'd'.repeat(40);
+    const deadline = Date.now() + RUNTIME_HANDOFF_WAIT_MS;
+    const publishedAt = Date.now() + 30_000;
+    const probe = vi.fn(async elapsed =>
+      publicationFailure(
+        sourceSha,
+        [
+          {
+            display_title: publicationRunTitle(sourceSha),
+            head_branch: 'main',
+            status: elapsed < 30_000 ? 'in_progress' : 'completed',
+            conclusion: elapsed < 30_000 ? null : 'success',
+            html_url: 'https://example.invalid/batch-tip-run',
+          },
+        ],
+        [],
+        elapsed
+      )
+    );
+    const store = {
+      getBytes: vi.fn(async () => (Date.now() >= publishedAt ? new Uint8Array([1]) : null)),
+      putIfAbsent: vi.fn(),
+    } satisfies ArtifactObjectStore;
+    const wait = waitForRuntimePublication(sourceSha, deadline, probe).then(() =>
+      waitForRuntimeHandoff(store, runtimeSha, probe, deadline)
+    );
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(wait).resolves.toBeUndefined();
+    expect(probe).toHaveBeenLastCalledWith(30_000, expect.any(AbortSignal));
+    expect(store.getBytes).toHaveBeenCalledWith(runtimeHandoffKey(runtimeSha));
+  });
+
+  it('returns immediately when SOURCE_SHA publication skipped and the runtime handoff is in R2', async () => {
+    vi.useFakeTimers();
+    const start = Date.now();
+    const sourceSha = 'f'.repeat(40);
+    const runtimeSha = 'd'.repeat(40);
+    const deadline = start + RUNTIME_HANDOFF_WAIT_MS;
+    const probe = vi.fn(async elapsed =>
+      publicationFailure(
+        sourceSha,
+        [
+          {
+            display_title: publicationRunTitle(sourceSha),
+            head_branch: 'main',
+            status: 'completed',
+            conclusion: 'success',
+            html_url: 'https://example.invalid/skipped-publication-run',
+          },
+        ],
+        [],
+        elapsed
+      )
+    );
+    const store = {
+      getBytes: vi.fn(async () => new Uint8Array([1])),
+      putIfAbsent: vi.fn(),
+    } satisfies ArtifactObjectStore;
+    const wait = waitForRuntimePublication(sourceSha, deadline, probe).then(() =>
+      waitForRuntimeHandoff(store, runtimeSha, probe, deadline)
+    );
+    await expect(wait).resolves.toBeUndefined();
+    expect(Date.now()).toBe(start);
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(store.getBytes).toHaveBeenCalledWith(runtimeHandoffKey(runtimeSha));
+  });
+
+  it('probes the deployed source SHA publication while loading the runtime source handoff', async () => {
+    const f = await checkout(config(), 'FROM debian:trixie-slim\n');
+    const runtimeSha = 'd'.repeat(40);
+    vi.stubEnv('RUNTIME_SOURCE_SHA', runtimeSha);
+    vi.stubEnv('RUNTIME_R2_SESSION_TOKEN', 'fixture-session-token');
+    vi.stubEnv('GITHUB_TOKEN', 'fixture-token');
+    vi.stubEnv('GITHUB_REPOSITORY', 'Kilo-Org/cloud');
+    const requests: string[] = [];
+    const run = (sha: string) => ({
+      display_title: publicationRunTitle(sha),
+      head_branch: 'main',
+      status: 'completed',
+      conclusion: 'success',
+      html_url: 'https://example.invalid/run-' + sha,
+    });
+    vi.stubGlobal('fetch', async input => {
+      requests.push(String(input));
+      return Response.json({ workflow_runs: [run(f.sha), run(runtimeSha)] });
+    });
+    await lookup.withImplementation(
+      async () => null,
+      async () => {
+        const error = await main(['production', f.sha], f.root).then(
+          () => new Error('unexpected success'),
+          (caught: unknown) => caught
+        );
+        expect(error).toBeInstanceOf(Error);
+        expect((error as Error).message).toContain(f.sha);
+        expect((error as Error).message).not.toContain(runtimeSha);
+        expect(lookup).toHaveBeenCalledWith(runtimeHandoffKey(runtimeSha));
+      }
+    );
+    expect(requests.length).toBeGreaterThan(0);
+    expect(requests.every(url => !url.includes(runtimeSha))).toBe(true);
   });
 
   it('loads the handoff keyed by the runtime source SHA while keeping the source SHA for deploy', async () => {

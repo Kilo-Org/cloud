@@ -8682,8 +8682,8 @@ test('deploy resolves the runtime source SHA for publication and handoff only', 
     step => step.name === 'Wait for the pinned runtime publisher before minting credentials'
   );
   assert.equal(wait.env.SOURCE_SHA, '${{ inputs.source_sha || github.sha }}');
-  assert.equal(wait.env.RUNTIME_SOURCE_SHA, '${{ steps.runtime_source.outputs.sha }}');
-  assert.match(wait.run, /wait-for-runtime-publication\.ts "\$RUNTIME_SOURCE_SHA"/);
+  assert.equal(wait.env.RUNTIME_SOURCE_SHA, undefined);
+  assert.match(wait.run, /wait-for-runtime-publication\.ts "\$SOURCE_SHA"/);
   const prepare = steps.find(step => step.id === 'runtime');
   assert.equal(prepare.env.SOURCE_SHA, '${{ inputs.source_sha || github.sha }}');
   assert.equal(prepare.env.RUNTIME_SOURCE_SHA, '${{ steps.runtime_source.outputs.sha }}');
@@ -8859,10 +8859,7 @@ test('cloud-agent-next mints its deploy token after the runtime handoff wait', (
       `${id}: publisher queue wait precedes the runtime credential lifetime`
     );
     assert.equal(steps[publisherWait].env.SOURCE_SHA, '${{ inputs.source_sha || github.sha }}');
-    assert.equal(
-      steps[publisherWait].env.RUNTIME_SOURCE_SHA,
-      '${{ steps.runtime_source.outputs.sha }}'
-    );
+    assert.equal(steps[publisherWait].env.RUNTIME_SOURCE_SHA, undefined);
     assert.equal(steps[publisherWait].env.GITHUB_TOKEN, '${{ github.token }}');
     assert.equal(steps[runtimeSource].env.SOURCE_SHA, '${{ inputs.source_sha || github.sha }}');
     assert.match(
@@ -8882,7 +8879,7 @@ test('cloud-agent-next mints its deploy token after the runtime handoff wait', (
     assert.doesNotMatch(steps[publisherWait].run, /-f scripts\/wait-for-runtime-publication\.ts/);
     assert.match(
       steps[publisherWait].run,
-      /pnpm --dir "\$tooling\/services\/cloud-agent-next" exec tsx scripts\/wait-for-runtime-publication\.ts "\$RUNTIME_SOURCE_SHA"/
+      /pnpm --dir "\$tooling\/services\/cloud-agent-next" exec tsx scripts\/wait-for-runtime-publication\.ts "\$SOURCE_SHA"/
     );
     assert.equal(steps[handoff].env.RUNTIME_SOURCE_SHA, '${{ steps.runtime_source.outputs.sha }}');
     assert.match(

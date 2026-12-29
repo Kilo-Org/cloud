@@ -198,6 +198,46 @@ test('reads the last published SHA from successful main runs with their jobs', a
   );
 });
 
+test('treats a rename out of runtime inputs as a runtime change', async () => {
+  const files = await readRuntimeDiffFiles(older, newer, 'token', async () =>
+    Response.json({
+      status: 'ahead',
+      files: [
+        {
+          filename: 'apps/web/src/moved-runtime-helper.ts',
+          previous_filename: 'services/cloud-agent-next/wrapper/src/helper.ts',
+        },
+      ],
+    })
+  );
+  assert.deepEqual(files, [
+    'apps/web/src/moved-runtime-helper.ts',
+    'services/cloud-agent-next/wrapper/src/helper.ts',
+  ]);
+  assert.equal(publicationNeeded({ sourceSha: newer, previousSha: older, files }), true);
+});
+
+test('fails closed when a rename source path is malformed', async () => {
+  assert.equal(
+    await readRuntimeDiffFiles(older, newer, 'token', async () =>
+      Response.json({
+        status: 'ahead',
+        files: [{ filename: 'apps/web/a.ts', previous_filename: 42 }],
+      })
+    ),
+    null
+  );
+  assert.equal(
+    await readRuntimeDiffFiles(older, newer, 'token', async () =>
+      Response.json({
+        status: 'ahead',
+        files: [{ filename: 'apps/web/a.ts', previous_filename: null }],
+      })
+    ),
+    null
+  );
+});
+
 test('reads changed files between two SHAs and fails closed on untrusted diffs', async () => {
   let url;
   const files = await readRuntimeDiffFiles(older, newer, 'token', async requested => {

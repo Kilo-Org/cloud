@@ -222,6 +222,9 @@ export async function main(
   });
   const token = process.env.GITHUB_TOKEN;
   const repository = process.env.GITHUB_REPOSITORY;
+  // The handoff is keyed by the runtime source SHA, while publication/CI status is probed for
+  // the deployed source SHA: an intermediate runtime-input commit in a merge-queue batch can have
+  // no CI run of its own, and the deployed SHA always has a green main CI run.
   await waitForRuntimeHandoff(
     store,
     runtimeSourceSha,
@@ -229,7 +232,7 @@ export async function main(
       ? async (waitedMs, signal) => {
           try {
             return await probePublication(
-              runtimeSourceSha,
+              sourceSha,
               repository,
               token,
               waitedMs,

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import type { PlatformIntegration } from '@kilocode/db';
 import type { Message } from 'chat';
 import type { SlackAdapter } from '@chat-adapter/slack';
@@ -245,5 +247,44 @@ describe('createSlackBotPlatform.createAttachmentUrlFetcher', () => {
     expect(getInstallation).not.toHaveBeenCalled();
     expect(createSlackAttachmentUrlFetcher).not.toHaveBeenCalled();
     expect(fetcher).toBeUndefined();
+  });
+});
+
+describe('Slack SDK dependency alignment', () => {
+  const repoRoot = path.resolve(__dirname, '../../../../../..');
+  const readJson = (relativePath: string) =>
+    JSON.parse(readFileSync(path.join(repoRoot, relativePath), 'utf8')) as {
+      dependencies?: Record<string, string>;
+    };
+  const readText = (relativePath: string) =>
+    readFileSync(path.join(repoRoot, relativePath), 'utf8');
+
+  const getLockfileVersions = (lockfile: string, packageName: string) => {
+    const escaped = packageName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pattern = new RegExp(`^  '${escaped}@([^']+)':`, 'gm');
+    return new Set([...lockfile.matchAll(pattern)].map(match => match[1]));
+  };
+
+  it('aligns @slack/types and @slack/web-api across workspaces, overrides, and the lockfile', () => {
+    const web = readJson('apps/web/package.json');
+    const webShared = readJson('packages/web-shared/package.json');
+    const workspace = readText('pnpm-workspace.yaml');
+    const lockfile = readText('pnpm-lock.yaml');
+
+    const webTypes = web.dependencies?.['@slack/types'];
+    const webApi = web.dependencies?.['@slack/web-api'];
+    const sharedTypes = webShared.dependencies?.['@slack/types'];
+    const overrideMatch = workspace.match(/^\s+'@slack\/web-api':\s*(\S+)$/m);
+
+    expect(webTypes).toBeTruthy();
+    expect(webApi).toBeTruthy();
+    expect(sharedTypes).toBe(webTypes);
+    expect(overrideMatch?.[1]).toBe(webApi);
+
+    const lockfileTypes = getLockfileVersions(lockfile, '@slack/types');
+    const lockfileWebApi = getLockfileVersions(lockfile, '@slack/web-api');
+
+    expect([...lockfileTypes]).toEqual([webTypes]);
+    expect([...lockfileWebApi]).toEqual([webApi]);
   });
 });

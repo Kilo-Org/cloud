@@ -2571,16 +2571,25 @@ test('firewall check: main push always, pull request and merge group by filter, 
       })
     );
   const has = doc => rowsByFamily(doc, 'dedicated').includes('dedicated/vercel-firewall-rules');
+  const firewallChanged = ['packages/web-shared/src/lib/vercel-firewall-rules.json'];
   assert.ok(!has(withFilters({}))); // unrelated PR skips live firewall check
-  assert.ok(
-    has(withFilters({ changedFiles: ['packages/web-shared/src/lib/vercel-firewall-rules.json'] }))
-  ); // firewall-touching PR runs live firewall check
-  assert.ok(has(withFilters({ eventName: 'push' }))); // main push
+  assert.ok(has(withFilters({ changedFiles: firewallChanged }))); // firewall-touching PR runs it
+  assert.ok(has(withFilters({ eventName: 'push' }))); // main push always runs
   assert.ok(!has(withFilters({ eventName: 'merge_group' }))); // filter false on merge group
-  assert.ok(!has(withFilters({ fork: true }))); // fork PR
-  assert.ok(!has(withFilters({ firewallPolicyConfigured: false })));
-  assert.ok(!has(withFilters({ mainReused: true, workspaceRows: [] })));
-  assert.ok(!has(withFilters({ kwfReceiptReused: true }))); // unrelated KWF PR skips it
+  assert.ok(has(withFilters({ eventName: 'merge_group', changedFiles: firewallChanged })));
+  assert.ok(!has(withFilters({ changedFiles: firewallChanged, fork: true }))); // fork PR
+  assert.ok(!has(withFilters({ changedFiles: firewallChanged, firewallPolicyConfigured: false })));
+  assert.ok(
+    !has(
+      withFilters({
+        eventName: 'push',
+        changedFiles: firewallChanged,
+        mainReused: true,
+        workspaceRows: [],
+      })
+    )
+  );
+  assert.ok(!has(withFilters({ changedFiles: firewallChanged, kwfReceiptReused: true })));
 });
 
 test('KWF scopes clear non-trpc rows per scope on pull requests only', () => {

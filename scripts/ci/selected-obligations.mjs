@@ -679,8 +679,9 @@ function extensionRows({ extension, full }) {
  * must not be empty in full mode. mobile and extension selections may be
  * omitted; all of their identities
  * are then emitted. mainReused (main tree reuse) and kwfReceiptReused (a
- * verified KWF receipt for the pull request) are separate states: the
- * firewall check runs in the second, not the first. priorObligations, when
+ * verified KWF receipt for the pull request) are separate states: both skip
+ * heavy path filters (including the firewall check on PR; merge_group still
+ * runs it when firewall inputs change). priorObligations, when
  * supplied, must be a full earlier document: its changedFiles decide
  * whether file-less rows survive.
  */

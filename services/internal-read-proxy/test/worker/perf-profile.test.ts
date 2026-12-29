@@ -15,7 +15,9 @@ import {
   invalidateSentryProjectIdCache,
   SentryProjectIdCache,
 } from '../../src/perf-profile/client';
+import { MAX_RAW_STRING_CHARS, normalizeRepositoryFile } from '../../src/perf-profile/paths';
 import { projectSentrySpans } from '../../src/perf-profile/traces';
+import { redactSensitive } from '../../src/upstream';
 import { queryAuditEvents } from './audit-events';
 import { fakeAuthDeps } from './fake-auth';
 
@@ -1529,5 +1531,89 @@ describe('projectSentrySpans redaction memoization', () => {
     expect(secondResult?.traces[0]?.traceId).toBe('second');
     expect(first.counts.get('abc')).toBeGreaterThan(0);
     expect(second.counts.get('abc')).toBeGreaterThan(0);
+  });
+
+  it('normalizes URL and delimited repository paths before segment splitting', () => {
+    const normalize = (raw: string) =>
+      normalizeRepositoryFile(raw, redactSensitive, { maxChars: 256 });
+    const slashUserinfo = ['acct', ':part', '/seg@example.test'].join('');
+    expect(normalize(`https://${slashUserinfo}/route.ts`)).toBe(
+      'https://[secret]@example.test/route.ts'
+    );
+    const delimitedUserinfo = ['acct', ':part', '?seg', '#word@example.test'].join('');
+    expect(normalize(`https://${delimitedUserinfo}/route.ts`)).toBe(
+      'https://[secret]@example.test/route.ts'
+    );
+    const dsn = ['https://', 'a1b2c3', '@o123.ingest.sentry.io', '/456'].join('');
+    expect(normalize(dsn)).toBe('[secret]');
+    const postgres = ['post', 'gres://', 'acct:part', '/seg@db.example.test:5432/app'].join('');
+    expect(normalize(postgres)).toBe('[secret]');
+    for (const input of [
+      ['Author', 'ization', ': Bea', 'rer abc', '/def'].join(''),
+      ['{"tok', 'en":"abc', '/def"}'].join(''),
+      ['pass', 'word=/super', '/value'].join(''),
+    ]) {
+      const output = normalize(input);
+      expect(output).not.toContain('/def');
+      expect(output).not.toContain('/value');
+    }
+  });
+
+  it('preserves per-segment email normalization for ordinary repository paths', () => {
+    expect(
+      normalizeRepositoryFile('apps/example/src/user@example.test/route.ts', redactSensitive, {
+        maxChars: 256,
+      })
+    ).toBe('apps/example/src/[email]/route.ts');
+  });
+
+  it('strips query strings and fragments from span file paths', () => {
+    const payload = {
+      data: [
+        row({
+          'code.filepath': 'apps/example/src/route.ts?view=compact#part',
+        }),
+      ],
+    };
+    const result = projectSentrySpans([payload], allowed, redactSensitive);
+    expect(result?.traces[0]?.spans[0]?.file).toBe('apps/example/src/route.ts');
+  });
+
+  it('bounds raw span strings and drops oversized identifiers', () => {
+    const oversizedIdPayload = {
+      data: [row({ trace: 't'.repeat(MAX_RAW_STRING_CHARS + 1), span_id: 'span-1' })],
+    };
+    expect(projectSentrySpans([oversizedIdPayload], allowed, redactSensitive)).toBeNull();
+
+    const oversizedSpanIdPayload = {
+      data: [row({ trace: 'trace-1', span_id: 's'.repeat(MAX_RAW_STRING_CHARS + 1) })],
+    };
+    expect(projectSentrySpans([oversizedSpanIdPayload], allowed, redactSensitive)).toBeNull();
+
+    const { redact, counts } = trackedRedactor(value => value);
+    const oversizedName = `op-${'x'.repeat(MAX_RAW_STRING_CHARS)}`;
+    const oversizedParent = `parent-${'p'.repeat(MAX_RAW_STRING_CHARS)}`;
+    const oversizedFile = `apps/example/src/${'x'.repeat(MAX_RAW_STRING_CHARS)}`;
+    const payload = {
+      data: [
+        row({
+          description: oversizedName,
+          parent_span: oversizedParent,
+          'code.filepath': oversizedFile,
+        }),
+      ],
+    };
+    const result = projectSentrySpans([payload], allowed, redact);
+    const span = result?.traces[0]?.spans[0];
+    expect(span?.name).toBe('[truncated]');
+    expect(span?.parentSpanId).toBeUndefined();
+    expect(span?.file).toBe('[truncated]');
+    expect(oversizedName.length).toBeGreaterThan(MAX_RAW_STRING_CHARS);
+    expect(oversizedParent.length).toBeGreaterThan(MAX_RAW_STRING_CHARS);
+    expect(oversizedFile.length).toBeGreaterThan(MAX_RAW_STRING_CHARS);
+    expect(counts.has(oversizedName)).toBe(false);
+    expect(counts.has(oversizedParent)).toBe(false);
+    expect(counts.has(oversizedFile)).toBe(false);
+    expect([...counts.keys()].every(value => value.length <= MAX_RAW_STRING_CHARS)).toBe(true);
   });
 });

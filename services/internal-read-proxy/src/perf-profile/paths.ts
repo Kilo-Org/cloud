@@ -1,6 +1,7 @@
 const REPO_PATH_PREFIXES = ['apps/', 'services/', 'packages/'] as const;
 
 export const OVERSIZED_STRING_PLACEHOLDER = '[truncated]';
+export const MAX_RAW_STRING_CHARS = 4_096;
 
 export function truncate(value: string, maxChars: number): string {
   return value.trim().slice(0, maxChars);
@@ -15,6 +16,10 @@ export function normalizeRepositoryFile(
     return OVERSIZED_STRING_PLACEHOLDER;
   }
   let path = raw.trim().replaceAll('\\', '/');
+  // URL userinfo and DSNs can contain '/', '?', or '#'; scrub the whole string before any
+  // prefix, delimiter, or path-segment processing breaks the URL or credential boundaries.
+  const redactedWhole = path.includes('://');
+  if (redactedWhole) path = redact(path);
   path = path.replace(/^file:\/\/\/?/i, '').replace(/^webpack:\/\/\/?/i, '');
   if (options.stripQueryAndHash) {
     const query = path.indexOf('?');
@@ -31,10 +36,18 @@ export function normalizeRepositoryFile(
     }
   }
   if (path.startsWith('./')) path = path.slice(2);
-  const redacted = path
-    .split('/')
-    .map(segment => (segment.length === 0 ? segment : redact(segment)))
-    .join('/');
+  let redacted = path;
+  if (!redactedWhole) {
+    if (/[=:'"\s]/.test(path)) {
+      // Multi-segment credential syntax (key=value, quoted JSON, headers) must be redacted whole.
+      redacted = redact(path);
+    } else {
+      redacted = path
+        .split('/')
+        .map(segment => (segment.length === 0 ? segment : redact(segment)))
+        .join('/');
+    }
+  }
   const safe = truncate(redacted, options.maxChars);
   return safe.length === 0 ? undefined : safe;
 }

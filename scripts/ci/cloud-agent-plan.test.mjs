@@ -1398,6 +1398,22 @@ test('laned packing partitions worker shards into two capped lanes', () => {
   assert.equal(cloudAgentRowSeconds('workers-47|workers-42'), 66);
 });
 
+// A pid file can exist before its content lands; only a positive integer
+// counts as "the stub is running", and only positive pids may be signalled.
+async function waitForStubPid(dir, shard) {
+  const deadline = Date.now() + 15000;
+  for (;;) {
+    try {
+      const pid = Number(readFileSync(join(dir, `pid-${shard}`), 'utf8').trim());
+      if (Number.isInteger(pid) && pid > 0) return pid;
+    } catch {
+      /* not started yet */
+    }
+    assert.ok(Date.now() < deadline, `lane ${shard} stub never started`);
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+}
+
 function lanedRunnerFixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'cloud-agent-laned-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -1408,10 +1424,11 @@ function lanedRunnerFixture(t) {
     [
       '#!/bin/sh',
       'shard=$(printf %s "$*" | sed -n \'s/.*--shard=\\([0-9]*\\)\\/48.*/\\1/p\')',
+      'if [ "${STUB_IGNORE_TERM:-}" = "1" ]; then trap \'echo tick >> "$STUB_DIR/term-seen-$shard"\' TERM; fi',
       'echo $$ > "$STUB_DIR/pid-$shard"',
       'echo "start $(date +%s%N) suffix=$CLOUD_AGENT_VITE_CACHE_SUFFIX tmpdir=$TMPDIR" >> "$STUB_DIR/log-$shard"',
       'if [ -n "$shard" ]; then other=$((3 - shard)); n=0; while [ ! -f "$STUB_DIR/pid-$other" ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((n + 1)); done; fi',
-      'if [ "${STUB_IGNORE_TERM:-}" = "1" ]; then trap "" TERM; while :; do sleep 1; done; else sleep "${STUB_SLEEP:-1}"; fi',
+      'if [ "${STUB_IGNORE_TERM:-}" = "1" ]; then while :; do sleep 5; done; else sleep "${STUB_SLEEP:-1}"; fi',
       'if [ "$shard" = "${STUB_VANISH_SHARD:-}" ]; then rm -f "$GITHUB_STEP_SUMMARY"; mkdir "$GITHUB_STEP_SUMMARY"; fi',
       'echo "end $(date +%s%N)" >> "$STUB_DIR/log-$shard"',
       '[ "$shard" = "${STUB_FAIL_SHARD:-}" ] && exit 3',
@@ -1424,6 +1441,8 @@ function lanedRunnerFixture(t) {
     join(bin, 'mkdir'),
     [
       '#!/bin/sh',
+      'count=0; if [ -f "$STUB_DIR/mkdir-count" ]; then count=$(cat "$STUB_DIR/mkdir-count"); fi; count=$((count + 1)); printf %s "$count" > "$STUB_DIR/mkdir-count"',
+      'if [ "${STUB_MKDIR_GATE:-}" = "1" ] && [ "$count" -ge 2 ]; then n=0; while [ ! -f "$STUB_DIR/mkdir-release" ] && [ "$n" -lt 600 ]; do sleep 0.05; n=$((n + 1)); done; fi',
       'sleep "${STUB_MKDIR_SLEEP:-0}"',
       'if [ -x /bin/mkdir ]; then exec /bin/mkdir "$@"; else exec /usr/bin/mkdir "$@"; fi',
       '',
@@ -1532,7 +1551,7 @@ test('a termination signal during lane launch still stops every lane', async t =
   const f = lanedRunnerFixture(t);
   const child = spawn('bash', [f.script], {
     cwd: f.repoRoot,
-    env: f.env({ STUB_MKDIR_SLEEP: '1', STUB_SLEEP: '20' }),
+    env: f.env({ STUB_MKDIR_GATE: '1', STUB_SLEEP: '20' }),
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let stderr = '';
@@ -1542,17 +1561,14 @@ test('a termination signal during lane launch still stops every lane', async t =
   });
   child.stdout.resume();
   const exited = new Promise(resolve => child.on('close', resolve));
-  // Wait until lane 1 is actually running (its stub wrote a pid file); lane 2
-  // is still registering behind the slow mkdir. The signal must be deferred
-  // until both lanes exist and then stop both: on the unfixed runner the trap
-  // fires immediately and lane 2 never launches.
-  const firstPidFile = join(f.dir, 'pid-1');
-  const deadline = Date.now() + 15000;
-  while (!existsSync(firstPidFile)) {
-    assert.ok(Date.now() < deadline, 'lane 1 stub never started');
-    await new Promise(resolve => setTimeout(resolve, 50));
-  }
+  // Wait until lane 1 is actually running; lane 2 is held in its mkdir by
+  // the gate until the test releases it, so the signal deterministically
+  // lands mid-launch. It must be deferred until both lanes exist and then
+  // stop both: on the unfixed runner the trap fires as soon as the mkdir
+  // returns and lane 2 never launches.
+  await waitForStubPid(f.dir, 1);
   child.kill('SIGTERM');
+  writeFileSync(join(f.dir, 'mkdir-release'), '');
   const code = await exited;
   assert.equal(code, 143, stderr);
   // Lane 2's summary file is created by the launch loop right before the lane
@@ -1566,7 +1582,8 @@ test('a termination signal during lane launch still stops every lane', async t =
     const pidFile = join(f.dir, `pid-${shard}`);
     if (!existsSync(pidFile)) continue;
     const pid = Number(readFileSync(pidFile, 'utf8').trim());
-    assert.throws(() => process.kill(pid, 0), /ESRCH/, `lane stub ${pid} must not survive`);
+    if (Number.isInteger(pid) && pid > 0)
+      assert.throws(() => process.kill(pid, 0), /ESRCH/, `lane stub ${pid} must not survive`);
   }
 });
 
@@ -1574,16 +1591,7 @@ test('laned runner terminates both process groups on cancellation', async t => {
   const f = lanedRunnerFixture(t);
   const child = spawn('bash', [f.script], { cwd: f.repoRoot, env: f.env({ STUB_SLEEP: '30' }) });
   const exited = new Promise(resolve => child.on('exit', code => resolve(code)));
-  const deadline = Date.now() + 15000;
-  while (Date.now() < deadline) {
-    try {
-      if (readFileSync(join(f.dir, 'pid-1'), 'utf8') && readFileSync(join(f.dir, 'pid-2'), 'utf8'))
-        break;
-    } catch {
-      /* not started yet */
-    }
-    await new Promise(resolve => setTimeout(resolve, 50));
-  }
+  const stubPids = [await waitForStubPid(f.dir, 1), await waitForStubPid(f.dir, 2)];
   process.kill(child.pid, 'SIGTERM');
   let timer;
   const code = await Promise.race([
@@ -1594,10 +1602,8 @@ test('laned runner terminates both process groups on cancellation', async t => {
   ]);
   clearTimeout(timer);
   assert.equal(code, 143);
-  for (const shard of [1, 2]) {
-    const pid = Number(readFileSync(join(f.dir, `pid-${shard}`), 'utf8'));
-    assert.throws(() => process.kill(pid, 0), /ESRCH/, `lane ${shard} child is gone`);
-  }
+  for (const pid of stubPids)
+    assert.throws(() => process.kill(pid, 0), /ESRCH/, `lane stub ${pid} is gone`);
   const summary = readFileSync(f.summary, 'utf8');
   assert.match(summary, /`workers-1` \| cancelled \(SIGTERM\)/);
   assert.match(summary, /`workers-2` \| cancelled \(SIGTERM\)/);
@@ -1612,6 +1618,7 @@ test('a second signal during cancellation still merges lane summaries', async t 
   const stubPids = [];
   t.after(() => {
     for (const pid of stubPids) {
+      if (!Number.isInteger(pid) || pid <= 0) continue;
       try {
         process.kill(-pid, 'SIGKILL');
       } catch {
@@ -1620,17 +1627,16 @@ test('a second signal during cancellation still merges lane summaries', async t 
     }
   });
   const exited = new Promise(resolve => child.on('exit', code => resolve(code)));
+  stubPids.push(await waitForStubPid(f.dir, 1), await waitForStubPid(f.dir, 2));
+  process.kill(child.pid, 'SIGTERM');
+  // The stub's sleep is killed by the group TERM and writes a term-seen
+  // marker, which proves the outer cancellation is in flight (its wait for
+  // the TERM-ignoring lanes cannot finish). Only then send the second signal.
   const deadline = Date.now() + 15000;
-  while (Date.now() < deadline) {
-    if (existsSync(join(f.dir, 'pid-1')) && existsSync(join(f.dir, 'pid-2'))) break;
+  while (!existsSync(join(f.dir, 'term-seen-1'))) {
+    assert.ok(Date.now() < deadline, 'lane 1 never saw the group TERM');
     await new Promise(resolve => setTimeout(resolve, 50));
   }
-  for (const shard of [1, 2])
-    stubPids.push(Number(readFileSync(join(f.dir, `pid-${shard}`), 'utf8')));
-  process.kill(child.pid, 'SIGTERM');
-  // Lanes ignore TERM, so the outer cancellation is still waiting when the
-  // second signal lands; it must merge and record before exiting.
-  await new Promise(resolve => setTimeout(resolve, 500));
   process.kill(child.pid, 'SIGTERM');
   let timer;
   const code = await Promise.race([

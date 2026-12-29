@@ -47,7 +47,17 @@ export function takeMessageCallbackTrace(
   return parseCallbackTraceContext(raw);
 }
 
-/** Drop the callback trace carrier associated with one message. */
-export function clearMessageCallbackTrace(storage: CallbackTraceStorage, messageId: string): void {
-  storage.kv.delete(messageCallbackTraceKey(messageId));
+/**
+ * Deletes stored trace carriers whose message id is not in `keepMessageIds`.
+ * Lists the trace prefix so cleanup scales with pending traces, not history.
+ */
+export function clearMessageCallbackTracesExcept(
+  storage: CallbackTraceStorage,
+  keepMessageIds: ReadonlySet<string>
+): void {
+  for (const [key] of storage.kv.list<unknown>({ prefix: MESSAGE_CALLBACK_TRACE_PREFIX })) {
+    if (!key.startsWith(MESSAGE_CALLBACK_TRACE_PREFIX)) continue;
+    const messageId = key.slice(MESSAGE_CALLBACK_TRACE_PREFIX.length);
+    if (!keepMessageIds.has(messageId)) storage.kv.delete(key);
+  }
 }

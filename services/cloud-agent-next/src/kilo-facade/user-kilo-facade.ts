@@ -29,6 +29,8 @@ import { sessionIngest } from '../session-ingest-auth.js';
 import type { HostedTenant } from '../hosted-tenant.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
+import { sendSessionDO } from '../session/session-send-rpc.js';
+import { createDOReplayBudget } from '../utils/do-replay-budget.js';
 import { answerWithAdmission, type AnswerAdmissionOutcome } from '../session/answer-admission.js';
 import {
   defaultValidatePromptBalance,
@@ -629,7 +631,13 @@ async function defaultAdmitPrompt(params: {
       error: error instanceof ControlPlaneMessageInputError ? error.detail : 'Invalid message',
     };
   }
-  const result = await getSandboxSessionStub(params.env, params.userId, sessionId).send(payload);
+  const result = await sendSessionDO(
+    params.env,
+    params.userId,
+    sessionId,
+    payload,
+    createDOReplayBudget()
+  );
   if (result.type === 'session-not-found') {
     return { success: false, code: 'NOT_FOUND', error: 'Session not found' };
   }

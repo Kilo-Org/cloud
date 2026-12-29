@@ -1,5 +1,6 @@
 import {
   CALLBACK_QUEUE_MAX_SERIALIZED_BYTES,
+  callbackQueueEnvelopeReservedBytes,
   fitCallbackJobToQueueLimit,
   type CallbackJobQueueFitResult,
 } from '../../callbacks/queue-payload.js';
@@ -19,7 +20,7 @@ import {
   toQueueTraceCarrier,
 } from '../../../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
 import {
-  clearMessageCallbackTrace,
+  clearMessageCallbackTracesExcept,
   parseCallbackTraceContext,
   takeMessageCallbackTrace,
 } from './message-callback-trace.js';
@@ -453,7 +454,7 @@ export function createMessageCallbacks(
         target
       );
       if (webhookAuth !== undefined) job.webhookAuth = webhookAuth;
-      fittedJob = fitCallbackJobToQueueLimit(job);
+      fittedJob = fitCallbackJobToQueueLimit(job, callbackQueueEnvelopeReservedBytes(traceContext));
       if (fittedJob.status === 'too-large') {
         logger
           .withFields({
@@ -490,26 +491,33 @@ export function createMessageCallbacks(
     facts?: ControlPlaneReportFacts
   ): boolean {
     if (newlyTerminalMessageIds.size === 0) return false;
-    if (messages.some(message => message.state === 'queued' || message.state === 'accepted')) {
-      return false;
-    }
     let representative: SessionMessage | undefined;
+    const openMessageIds = new Set<string>();
     for (const message of messages) {
       if (callbackStatus(message) !== undefined) representative = message;
+      else if (message.state === 'queued' || message.state === 'accepted') {
+        openMessageIds.add(message.messageId);
+      }
     }
     if (!representative) return false;
+    // A terminal message earlier than the latest terminal message can never
+    // become the batch representative, so drop its trace immediately even
+    // while open messages keep the session from draining. Open messages keep
+    // their traces for their own future settlement.
+    if (openMessageIds.size > 0) {
+      const keepMessageIds = new Set(openMessageIds);
+      keepMessageIds.add(representative.messageId);
+      clearMessageCallbackTracesExcept(storage, keepMessageIds);
+      return false;
+    }
+    const traceContext = takeMessageCallbackTrace(storage, representative.messageId);
+    clearMessageCallbackTracesExcept(storage, new Set<string>());
     // The facts belong to this settlement; only apply them when the
     // representative is the message that settlement terminalized.
     const representativeFacts =
       facts !== undefined && newlyTerminalMessageIds.has(representative.messageId)
         ? facts
         : undefined;
-    const traceContext = takeMessageCallbackTrace(storage, representative.messageId);
-    for (const message of messages) {
-      if (message.messageId !== representative.messageId) {
-        clearMessageCallbackTrace(storage, message.messageId);
-      }
-    }
     return persistTerminalCallback(representative, metadata, representativeFacts, traceContext);
   }
 

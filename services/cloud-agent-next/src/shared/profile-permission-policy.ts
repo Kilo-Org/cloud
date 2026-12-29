@@ -110,9 +110,16 @@ function isWildcardAll(tokens: readonly GlobToken[]): boolean {
   return tokens.length === 1 && tokens[0]?.kind === 'run';
 }
 
+/** Caps that keep the overlap DFS bounded for adversarial glob patterns. */
+const MAX_GLOBS_OVERLAP_TOKENS = 256;
+const MAX_GLOBS_OVERLAP_WORK = 10_000;
+
 function globsOverlap(left: readonly GlobToken[], right: readonly GlobToken[]): boolean {
   const leftLength = left.length;
   const rightLength = right.length;
+  if (leftLength > MAX_GLOBS_OVERLAP_TOKENS || rightLength > MAX_GLOBS_OVERLAP_TOKENS) {
+    return true;
+  }
   if (leftLength === 0) return rightLength === 0 || isWildcardAll(right);
   if (rightLength === 0) return isWildcardAll(left);
   if (isWildcardAll(left) || isWildcardAll(right)) return true;
@@ -139,6 +146,7 @@ function globsOverlap(left: readonly GlobToken[], right: readonly GlobToken[]): 
   const visited = new Uint8Array((leftLength + 1) * width);
   const stack: number[] = [0];
   visited[0] = 1;
+  let work = 0;
   const push = (i: number, j: number): void => {
     const state = i * width + j;
     if (visited[state] !== 0) return;
@@ -146,6 +154,8 @@ function globsOverlap(left: readonly GlobToken[], right: readonly GlobToken[]): 
     stack.push(state);
   };
   while (stack.length > 0) {
+    work += 1;
+    if (work > MAX_GLOBS_OVERLAP_WORK) return true;
     const state = stack.pop() as number;
     const i = Math.floor(state / width);
     const j = state - i * width;

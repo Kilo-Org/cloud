@@ -1,4 +1,9 @@
-import { readCloudAgentNextSecret, type CloudAgentNextSecretsEnv } from '../secrets.js';
+import { logger } from '../logger.js';
+import {
+  readCloudAgentNextSecret,
+  secretReadFailure,
+  type CloudAgentNextSecretsEnv,
+} from '../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { Env } from '../types.js';
 import { parseSandboxLaunchBearer, verifySandboxLaunchCredential } from './credential.js';
@@ -8,6 +13,26 @@ import {
   SANDBOX_TERMINAL_CAPABILITY_HEADER,
   sandboxTerminalIdSchema,
 } from '../shared/sandbox-terminal-protocol.js';
+
+export const SANDBOX_CONTROL_SECRET_READ_FAILED_LOG_TAG = 'sandbox_control_secret_read_failed';
+
+export type SandboxControlSecretReadScope = 'wrapper_launch' | 'startup_failure';
+
+export function reportSandboxControlSecretReadFailure(
+  scope: SandboxControlSecretReadScope,
+  error: unknown
+): void {
+  const failure = secretReadFailure(error);
+  logger
+    .withFields({
+      logTag: SANDBOX_CONTROL_SECRET_READ_FAILED_LOG_TAG,
+      scope,
+      stage: 'secret_read',
+      secretReason: failure?.reason ?? 'unclassified',
+      retryable: failure?.retryable ?? false,
+    })
+    .error('Sandbox control authorization failed');
+}
 
 export function rejectSandboxWrapperUpgrade(): Response {
   const pair = new WebSocketPair();
@@ -45,7 +70,13 @@ export async function verifyWrapperLaunch(
     const refusal = new Response('Invalid or missing Authorization header', { status: 401 });
     return { ok: false, refusal };
   }
-  const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
+  let secret: string;
+  try {
+    secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx);
+  } catch (error) {
+    reportSandboxControlSecretReadFailure('wrapper_launch', error);
+    return { ok: false, refusal: new Response('Authentication unavailable', { status: 503 }) };
+  }
   if (!secret) {
     return { ok: false, refusal: new Response('Authentication unavailable', { status: 503 }) };
   }

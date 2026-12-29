@@ -368,7 +368,13 @@ export function extractAppleAttestNonce(certDer: Buffer): Buffer | null {
       candidate => candidate.extnID === APPLE_APP_ATTEST_NONCE_OID
     );
     if (!extension) return null;
-    return parseAppleAttestNonceExtension(Buffer.from(extension.extnValue.buffer));
+    return parseAppleAttestNonceExtension(
+      Buffer.from(
+        extension.extnValue.buffer,
+        extension.extnValue.byteOffset,
+        extension.extnValue.byteLength
+      )
+    );
   } catch {
     return null;
   }

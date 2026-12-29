@@ -370,7 +370,9 @@
       "linkAnother": "Koppel nog 'n verskaffer",
       "linkAnotherSubtitle": "Maak die bladsy met gekoppelde rekeninge op kilo.ai oop",
       "emptyTitle": "Geen aanmeldmetodes nie",
-      "emptyDescription": "Koppel 'n verskaffer om daarmee aan te meld."
+      "emptyDescription": "Koppel 'n verskaffer om daarmee aan te meld.",
+      "manageConnectedApps": "Bestuur gekoppelde toepassings",
+      "manageConnectedAppsSubtitle": "Hersien derdeparty-toepassings wat aan jou rekening gekoppel is"
     },
     "providerKeys": {
       "title": "Verskaffersleutels",
@@ -451,6 +453,18 @@
         "loadFailed": "Hierdie instelling kon nie gelaai word nie.",
         "personalDescriptionEnabled": "Versoeke wat jou BYOK-sleutels, ChatGPT-verbinding of Claude-skakel nie kan bedien nie (koersbeperk, kwota uitgeput of wat misluk), gaan voort op Kilo se eie verskaffers en word teen jou Kilo-krediete gehef.",
         "personalDescriptionDisabled": "Versoeke wat jou BYOK-sleutels, ChatGPT-verbinding of Claude-skakel nie kan bedien nie (koersbeperk, kwota uitgeput of wat misluk), misluk eerder met 'n fout. Jou Kilo-krediete word nooit daarvoor gebruik nie."
+      },
+      "catalogMode": {
+        "title": "Gebruik Kilo-katalogusmodel-ID's",
+        "enableTitle": "Gebruik Kilo-katalogusmodel-ID's vir die {{provider}}-sleutel?",
+        "enableMessage": "Die sleutel sal Kilo-katalogusmodelle soos moonshotai/kimi-k2.6 bedien, en model-ID's wat met {{prefix}} begin, hou op om daarmee te werk. Modelle sonder 'n katalogus-ID is nie meer beskikbaar deur hierdie sleutel nie.",
+        "enableConfirm": "Gebruik katalogusmodel-ID's",
+        "disableTitle": "Gebruik verskaffermodel-ID's vir die {{provider}}-sleutel?",
+        "disableMessage": "Die sleutel sal ophou om Kilo-katalogusmodelle te bedien en eerder model-ID's wat met {{prefix}} begin, bedien.",
+        "disableOrgMessage": "Die sleutel sal ophou om Kilo-katalogusmodelle te bedien en eerder model-ID's wat met {{prefix}} begin, bedien. Organisasie- model- en verskafferbeperkings is nie meer op versoeke deur hierdie sleutel van toepassing nie.",
+        "disableConfirm": "Gebruik verskaffermodel-ID's",
+        "enabled": "Sleutel bedien nou Kilo-katalogusmodel-ID's",
+        "disabled": "Sleutel bedien nou verskaffermodel-ID's"
       }
     },
     "dataExport": {
@@ -1633,6 +1647,20 @@
       "title": "Los hersieningsdrade vir reggestelde bevindings op",
       "githubSubtitle": "Wanneer 'n latere hersiening bevestig dat 'n vroeëre Kilo-bevinding reggestel is, los die hersieningsdraad op. Dit sluit 'n handmatige hersiening in wat na die PR publiseer. Drade met antwoorde, drade van ander outeurs en bevindings sonder sekere bewyse bly oop.",
       "gitlabSubtitle": "Wanneer 'n latere hersiening bevestig dat 'n vroeëre Kilo-bevinding reggestel is, los die hersieningsdraad op. Slegs outomatiese hersienings los drade op; 'n handmatige hersiening laat hulle oop. Drade met antwoorde, drade van ander outeurs en bevindings sonder sekere bewyse bly oop."
+    },
+    "excludedBranches": {
+      "title": "Oorgeslane basistakke",
+      "hint": "Kodehersiener sal nie outomaties pull-versoeke van hierdie takke in enige bewaarplek hersien nie. Name is presies en hooflettersensitief.",
+      "fieldLabel": "Taknaam",
+      "placeholder": "tak-naam",
+      "listLabel": "Oorgeslane takke",
+      "add": "Voeg by",
+      "remove": "Verwyder {{branch}}",
+      "emptyTitle": "Geen oorgeslane takke nie",
+      "invalid": "Gebruik 'n taknaam van 1-255 karakters sonder spasies of beheertekens.",
+      "limit": "Jy kan tot {{max}} takke oor alle bewaarplekke heen oorslaan.",
+      "count_one": "{{displayCount}} tak",
+      "count_other": "{{displayCount}} takke"
     }
   },
   "securityAgent": {
@@ -2394,7 +2422,11 @@
       "manualOverrides": "Handmatige oorheersing",
       "openSettingsToReview": "Maak Instellings oop om na te gaan",
       "profileSelection": "Profielkeuse",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Gratis modelle beskikbaar",
+      "eligibilityLimitedDescription": "Jou saldo is {{balance}}. Cloud Agent benodig 'n minimum van {{minimum}} om alle modelle te gebruik; gratis en bring-jou-eie-sleutelmodelle bly beskikbaar.",
+      "limitedAccessModelBlocked": "Die gekose model benodig krediete. Kies 'n gratis of BYOK-model om te begin.",
+      "limitedAccessPinnedModelBlocked": "Hierdie agent gebruik 'n betaalde model. Kies 'n gratis of BYOK-model of 'n ander agent om te begin."
     },
     "environment": {
       "loadingEnvironments": "Laai tans omgewings",
@@ -2482,7 +2514,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} lêer is bygewerk.",
       "updatedFileCount": "{{displayCount}} lêers is bygewerk.",
-      "updatedFileCount_other": "{{displayCount}} lêers is bygewerk."
+      "updatedFileCount_other": "{{displayCount}} lêers is bygewerk.",
+      "subtask": "Subtaak",
+      "subtaskPrompt": "Opdrag: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Nutsmiddel {{label}}, {{status}}",
@@ -2629,7 +2663,9 @@
         "header": "Opskrif",
         "question": "Vraag",
         "options": "Keuses"
-      }
+      },
+      "fileDiagnostics": "Lêerdiagnostiek",
+      "diagnosticError": "Fout"
     },
     "messageErrorBoundary": {
       "failedToRender": "Die inhoud kon nie vertoon word nie."
@@ -5054,7 +5090,11 @@
     },
     "topProjects": "Topprojekte",
     "topUsers": "Topgebruikers",
-    "unattributed": "Nie toegeskryf nie"
+    "unattributed": "Nie toegeskryf nie",
+    "activeUsers": "Aktiewe gebruikers",
+    "activeBots": "Aktiewe botte",
+    "activeBotsCount_one": "+ nog {{displayCount}} bot",
+    "activeBotsCount_other": "+ nog {{displayCount}} botte"
   },
   "integrations": {
     "title": "Integrasies",

@@ -372,7 +372,9 @@
       "linkAnother": "Połącz innego dostawcę",
       "linkAnotherSubtitle": "Otwiera stronę połączonych kont w kilo.ai",
       "emptyTitle": "Brak metod logowania",
-      "emptyDescription": "Połącz dostawcę, aby logować się za jego pomocą."
+      "emptyDescription": "Połącz dostawcę, aby logować się za jego pomocą.",
+      "manageConnectedApps": "Zarządzaj połączonymi aplikacjami",
+      "manageConnectedAppsSubtitle": "Przejrzyj aplikacje innych firm połączone z Twoim kontem"
     },
     "providerKeys": {
       "title": "Klucze dostawców",
@@ -453,6 +455,18 @@
         "loadFailed": "Nie udało się wczytać tego ustawienia.",
         "personalDescriptionEnabled": "Żądania, których nie mogą obsłużyć twoje klucze BYOK, połączenie z ChatGPT lub połączenie z Claude (z powodu limitu szybkości, wyczerpania limitu lub błędu), są obsługiwane przez własnych dostawców Kilo i obciążają twoje środki Kilo.",
         "personalDescriptionDisabled": "Żądania, których nie mogą obsłużyć twoje klucze BYOK, połączenie z ChatGPT lub połączenie z Claude (z powodu limitu szybkości, wyczerpania limitu lub błędu), kończą się błędem. Twoje środki Kilo nigdy nie są na nie wykorzystywane."
+      },
+      "catalogMode": {
+        "title": "Używaj identyfikatorów modeli z katalogu Kilo",
+        "enableTitle": "Użyć identyfikatorów modeli z katalogu Kilo dla klucza {{provider}}?",
+        "enableMessage": "Klucz będzie obsługiwał modele z katalogu Kilo, takie jak moonshotai/kimi-k2.6, a identyfikatory modeli rozpoczynające się od {{prefix}} przestaną z nim działać. Modele bez identyfikatora katalogowego nie będą już dostępne przez ten klucz.",
+        "enableConfirm": "Użyj identyfikatorów modeli z katalogu",
+        "disableTitle": "Użyć identyfikatorów modeli dostawcy dla klucza {{provider}}?",
+        "disableMessage": "Klucz przestanie obsługiwać modele z katalogu Kilo i zamiast tego będzie obsługiwał identyfikatory modeli rozpoczynające się od {{prefix}}.",
+        "disableOrgMessage": "Klucz przestanie obsługiwać modele z katalogu Kilo i zamiast tego będzie obsługiwał identyfikatory modeli rozpoczynające się od {{prefix}}. Ograniczenia organizacji dotyczące modeli i dostawców nie będą już miały zastosowania do żądań wysyłanych przez ten klucz.",
+        "disableConfirm": "Użyj identyfikatorów modeli dostawcy",
+        "enabled": "Klucz obsługuje teraz identyfikatory modeli z katalogu Kilo",
+        "disabled": "Klucz obsługuje teraz identyfikatory modeli dostawcy"
       }
     },
     "dataExport": {
@@ -1079,6 +1093,22 @@
       "title": "Rozwiązuj wątki recenzji dotyczące naprawionych problemów",
       "githubSubtitle": "Gdy późniejsza recenzja potwierdzi, że wcześniejsze ustalenie Kilo zostało naprawione, rozwiąż ten wątek recenzji. Obejmuje to ręczną recenzję publikowaną w żądaniu ściągnięcia. Wątki z odpowiedziami, wątki innych autorów oraz ustalenia bez pewnych dowodów pozostają otwarte.",
       "gitlabSubtitle": "Gdy późniejsza recenzja potwierdzi, że wcześniejsze ustalenie Kilo zostało naprawione, rozwiąż ten wątek recenzji. Tylko automatyczne recenzje rozwiązują wątki; ręczna recenzja pozostawia je otwarte. Wątki z odpowiedziami, wątki innych autorów oraz ustalenia bez pewnych dowodów pozostają otwarte."
+    },
+    "excludedBranches": {
+      "title": "Pominięte gałęzie bazowe",
+      "hint": "Recenzent kodu nie będzie automatycznie przeglądać żądań ściągnięcia z tych gałęzi w żadnym repozytorium. Nazwy muszą być dokładne i uwzględniać wielkość liter.",
+      "fieldLabel": "Nazwa gałęzi",
+      "placeholder": "nazwa-gałęzi",
+      "listLabel": "Pominięte gałęzie",
+      "add": "Dodaj",
+      "remove": "Usuń {{branch}}",
+      "emptyTitle": "Brak pominiętych gałęzi",
+      "invalid": "Użyj nazwy gałęzi o długości 1-255 znaków, bez białych znaków i znaków sterujących.",
+      "limit": "Możesz pominąć maksymalnie {{max}} gałęzi we wszystkich repozytoriach.",
+      "count_one": "{{displayCount}} gałąź",
+      "count_few": "{{displayCount}} gałęzie",
+      "count_many": "{{displayCount}} gałęzi",
+      "count_other": "{{displayCount}} gałęzi"
     }
   },
   "securityAgent": {
@@ -1878,7 +1908,11 @@
       "manualOverrides": "Ręczne nadpisania",
       "openSettingsToReview": "Otwórz Ustawienia, aby sprawdzić",
       "profileSelection": "Wybór profilu",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Dostępne darmowe modele",
+      "eligibilityLimitedDescription": "Twoje saldo wynosi {{balance}}. Cloud Agent wymaga co najmniej {{minimum}}, aby używać wszystkich modeli; modele darmowe i BYOK pozostają dostępne.",
+      "limitedAccessModelBlocked": "Wybrany model wymaga kredytów. Wybierz darmowy model lub model BYOK, aby rozpocząć.",
+      "limitedAccessPinnedModelBlocked": "Ten agent używa płatnego modelu. Wybierz darmowy model lub model BYOK albo innego agenta, aby rozpocząć."
     },
     "environment": {
       "loadingEnvironments": "Wczytywanie środowisk",
@@ -1968,7 +2002,9 @@
       "updatedFileCount": "Zaktualizowano {{displayCount}} pliku.",
       "updatedFileCount_other": "Zaktualizowano {{displayCount}} pliku.",
       "updatedFileCount_few": "Zaktualizowano {{displayCount}} pliki.",
-      "updatedFileCount_many": "Zaktualizowano {{displayCount}} plików."
+      "updatedFileCount_many": "Zaktualizowano {{displayCount}} plików.",
+      "subtask": "Podzadanie",
+      "subtaskPrompt": "Polecenie: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Narzędzie {{label}}, {{status}}",
@@ -2121,7 +2157,9 @@
         "header": "Nagłówek",
         "question": "Pytanie",
         "options": "Opcje"
-      }
+      },
+      "fileDiagnostics": "Diagnostyka pliku",
+      "diagnosticError": "Błąd"
     },
     "messageErrorBoundary": {
       "failedToRender": "Nie udało się wyświetlić treści."
@@ -5242,7 +5280,13 @@
     },
     "topProjects": "Najczęściej używane projekty",
     "topUsers": "Najaktywniejsi użytkownicy",
-    "unattributed": "Nieprzypisane"
+    "unattributed": "Nieprzypisane",
+    "activeUsers": "Aktywni użytkownicy",
+    "activeBots": "Aktywne boty",
+    "activeBotsCount_one": "+ {{displayCount}} aktywny bot",
+    "activeBotsCount_few": "+ {{displayCount}} boty",
+    "activeBotsCount_many": "+ {{displayCount}} botów",
+    "activeBotsCount_other": "+ {{displayCount}} bota"
   },
   "integrations": {
     "title": "Integracje",

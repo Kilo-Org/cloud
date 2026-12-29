@@ -1,3 +1,5 @@
+import type { EgressMode } from '@kilocode/session-ingest-contracts';
+
 export type SetupRunConfigView = {
   script: string;
   plainVars: Record<string, string>;
@@ -10,7 +12,7 @@ export type SetupRunConfigView = {
 };
 
 export type SetupRunDiffEgress = {
-  mode: 'allowlist' | 'unrestricted';
+  mode: EgressMode;
   allowlist: string[];
 };
 

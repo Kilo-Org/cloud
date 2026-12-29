@@ -1,5 +1,4 @@
-import { and, eq, inArray, sql } from 'drizzle-orm';
-import pLimit from 'p-limit';
+import { and, asc, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
 import {
   deleted_user_email_tombstones,
   kilocode_users,
@@ -19,12 +18,17 @@ import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { catalogForVersion } from '@/lib/user/deletion-queue/deletion-catalog';
 import { USER_DELETION_CATALOG_VERSION } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
-import { writeDeletionAudit } from '@/lib/user/deletion-queue/deletion-audit';
+import {
+  writeDeletionAudit,
+  writeDeletionAudits,
+  type AuditWrite,
+} from '@/lib/user/deletion-queue/deletion-audit';
 import {
   deletionAdvisoryLockKey,
   deletionRequestAuditHmac,
   deletionTicketAdvisoryLockKey,
   hmacDeletionEmail,
+  readDeletionHmacKey,
 } from '@/lib/user/deletion-queue/deletion-hmac';
 import {
   classifyDeletionEnqueueTarget,
@@ -55,6 +59,24 @@ export type EnqueueTarget = {
   allowSelf?: boolean;
 };
 
+type PreparedEnqueueTarget =
+  | {
+      index: number;
+      target: EnqueueTarget;
+      kind: 'ticket';
+      canonicalKey: string;
+      ticket: string;
+    }
+  | {
+      index: number;
+      target: EnqueueTarget;
+      kind: 'email';
+      canonicalKey: string;
+      email: string;
+      ticket: string | null;
+      pastedEmail: string;
+    };
+
 export type EnqueueResult =
   | { status: 'enqueued'; requestId: string; userId: string | null }
   | { status: 'already_active'; requestId: string }
@@ -67,25 +89,44 @@ export type CloudSubjectClassification = {
   proofRef: string | null;
 };
 
-const BULK_ENQUEUE_CONCURRENCY = 5;
+const INSERT_CHUNK_SIZE = 500;
 
-type PreparedEnqueueTarget =
-  | {
-      index: number;
-      target: EnqueueTarget;
-      kind: 'email';
-      canonicalKey: string;
-      email: string;
-      ticket: string | null;
-      pastedEmail: string;
-    }
-  | {
-      index: number;
-      target: EnqueueTarget;
-      kind: 'ticket';
-      canonicalKey: string;
-      ticket: string;
-    };
+function chunks<T>(items: readonly T[], size = INSERT_CHUNK_SIZE): T[][] {
+  const result: T[][] = [];
+  for (let index = 0; index < items.length; index += size) {
+    result.push(items.slice(index, index + size));
+  }
+  return result;
+}
+
+function sortedAdvisoryLockKeys(keys: Iterable<bigint>): bigint[] {
+  return [...new Set(keys)].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
+}
+
+async function acquireAdvisoryLocks(tx: DrizzleTransaction, keys: bigint[]): Promise<void> {
+  if (keys.length === 0) return;
+  const keyList = sql.join(
+    keys.map(key => sql`${key.toString()}::bigint`),
+    sql`, `
+  );
+  await tx.execute(sql`
+    WITH ordered AS MATERIALIZED (
+      SELECT key_value FROM unnest(ARRAY[${keyList}]::bigint[]) AS lock_keys(key_value)
+        ORDER BY key_value
+    )
+    SELECT pg_advisory_xact_lock(key_value) FROM ordered
+  `);
+}
+
+function normalizedTicket(ticket: string): string {
+  return ticket.replace(/^#/, '');
+}
+
+function requiredHmac(hmacs: Map<string, string>, key: string): string {
+  const hmac = hmacs.get(key);
+  if (!hmac) throw new Error('Missing deletion HMAC for prepared target');
+  return hmac;
+}
 
 export async function enqueueUserDeletionTargets(params: {
   actor: EnqueueActor;
@@ -123,328 +164,382 @@ export async function enqueueUserDeletionTargets(params: {
     );
   });
 
-  const groups = groupPreparedTargetsBySharedKey(preparedTargets);
+  if (preparedTargets.length === 0) return results;
 
-  let failed = false;
-  let firstError: unknown;
-  const limit = pLimit(BULK_ENQUEUE_CONCURRENCY);
-  await Promise.all(
-    [...groups.values()].map(group =>
-      limit(async () => {
-        if (failed) return;
-        try {
-          const activeRequestIds = new Map<string, string>();
-          for (const item of group) {
-            if (failed) return;
-            const activeRequestId = activeRequestIds.get(item.canonicalKey);
-            if (activeRequestId) {
-              results[item.index] = { status: 'already_active', requestId: activeRequestId };
-              continue;
-            }
-            if (item.kind === 'ticket') {
-              const result = await enqueueTicketOnlyTarget({
-                actor: params.actor,
-                ticket: item.ticket,
-                catalogVersion,
-              });
-              results[item.index] = result;
-              if (result.status === 'enqueued' || result.status === 'already_active') {
-                activeRequestIds.set(item.canonicalKey, result.requestId);
-              }
-              continue;
-            }
-            const outcome = await enqueueEmailTarget({
-              actor: params.actor,
-              target: item.target,
-              email: item.email,
-              ticket: item.ticket,
-              pastedEmail: item.pastedEmail,
-              catalogVersion,
-            });
-            results[item.index] = outcome.result;
-            if (outcome.matchesCanonicalTarget) {
-              activeRequestIds.set(item.canonicalKey, outcome.result.requestId);
-            }
-          }
-        } catch (error) {
-          if (!failed) {
-            failed = true;
-            firstError = error;
-          }
-        }
-      })
-    )
-  );
-  if (failed) throw firstError;
-  return results;
-}
-
-function groupPreparedTargetsBySharedKey(
-  items: PreparedEnqueueTarget[]
-): Map<number, PreparedEnqueueTarget[]> {
-  const parent = items.map((_, index) => index);
-  const find = (index: number): number => {
-    let root = index;
-    while (true) {
-      const next = parent[root];
-      if (next === undefined || next === root) break;
-      root = next;
+  const hmacKey = await readDeletionHmacKey();
+  const emailHmacs = new Map<string, string>();
+  const ticketAuditHmacs = new Map<string, string>();
+  for (const item of preparedTargets) {
+    if (item.kind === 'email' && !emailHmacs.has(item.email)) {
+      emailHmacs.set(item.email, await hmacDeletionEmail(item.email, hmacKey));
     }
-    let current = index;
-    while (true) {
-      const next = parent[current];
-      if (next === undefined || next === current) break;
-      parent[current] = root;
-      current = next;
-    }
-    return root;
-  };
-  const union = (left: number, right: number) => {
-    const leftRoot = find(left);
-    const rightRoot = find(right);
-    if (leftRoot !== rightRoot) parent[rightRoot] = leftRoot;
-  };
-
-  const firstIndexByKey = new Map<string, number>();
-  items.forEach((item, index) => {
-    const keys = [item.canonicalKey];
-    if (item.kind === 'email' && item.ticket) {
-      keys.push(`ticket:${item.ticket.replace(/^#/, '')}`);
-    }
-    for (const key of keys) {
-      const firstIndex = firstIndexByKey.get(key);
-      if (firstIndex === undefined) {
-        firstIndexByKey.set(key, index);
-      } else {
-        union(firstIndex, index);
+    const ticket = item.ticket;
+    if (ticket) {
+      const normalized = normalizedTicket(ticket);
+      if (!ticketAuditHmacs.has(normalized)) {
+        ticketAuditHmacs.set(normalized, await hmacDeletionEmail(`ticket:${normalized}`, hmacKey));
       }
     }
-  });
-
-  const groups = new Map<number, PreparedEnqueueTarget[]>();
-  items.forEach((item, index) => {
-    const root = find(index);
-    const group = groups.get(root);
-    if (group) {
-      group.push(item);
-    } else {
-      groups.set(root, [item]);
-    }
-  });
-  return groups;
-}
-
-type EmailTargetEnqueueOutcome =
-  | {
-      result:
-        | { status: 'enqueued'; requestId: string; userId: string | null }
-        | { status: 'already_active'; requestId: string };
-      matchesCanonicalTarget: true;
-    }
-  | { result: EnqueueResult; matchesCanonicalTarget: false };
-
-function enqueuedOutcome(requestId: string, userId: string | null): EmailTargetEnqueueOutcome {
-  return { result: { status: 'enqueued', requestId, userId }, matchesCanonicalTarget: true };
-}
-
-function canonicalActiveOutcome(requestId: string): EmailTargetEnqueueOutcome {
-  return { result: { status: 'already_active', requestId }, matchesCanonicalTarget: true };
-}
-
-function nonCanonicalOutcome(result: EnqueueResult): EmailTargetEnqueueOutcome {
-  return { result, matchesCanonicalTarget: false };
-}
-
-async function enqueueEmailTarget(params: {
-  actor: EnqueueActor;
-  target: EnqueueTarget;
-  email: string;
-  ticket: string | null;
-  pastedEmail: string;
-  catalogVersion: number;
-}): Promise<EmailTargetEnqueueOutcome> {
-  const { email, ticket, pastedEmail } = params;
-  try {
-    return await db.transaction(async tx => {
-      await tx.execute(
-        sql`SELECT pg_advisory_xact_lock(${deletionAdvisoryLockKey(email).toString()}::int8)`
-      );
-
-      const writeHmac = await hmacDeletionEmail(email);
-      const active = await findActiveRequest(tx, email);
-      if (active) {
-        return canonicalActiveOutcome(active.id);
-      }
-      if (ticket) {
-        const byTicket = await findActiveRequestByPylonTicket(tx, ticket);
-        if (byTicket) {
-          return nonCanonicalOutcome({ status: 'already_active', requestId: byTicket.id });
-        }
-      }
-
-      const currentUsers = await loadCurrentUsersByEmail(tx, email);
-      if (currentUsers.length > 1) {
-        await writeRefusalAudit(tx, params, writeHmac, DeletionRefusalCode.AmbiguousCloudIdentity);
-        return nonCanonicalOutcome({
-          status: 'refused',
-          code: DeletionRefusalCode.AmbiguousCloudIdentity,
-        });
-      }
-
-      const currentUser = currentUsers[0] ?? null;
-      if (params.target.trustedUserId) {
-        if (!currentUser || currentUser.id !== params.target.trustedUserId) {
-          return nonCanonicalOutcome({
-            status: 'invalid',
-            code: DeletionRefusalCode.UserHintMismatch,
-          });
-        }
-        if (normalizeDeletionEmail(currentUser.google_user_email) !== email) {
-          return nonCanonicalOutcome({
-            status: 'invalid',
-            code: DeletionRefusalCode.UserHintMismatch,
-          });
-        }
-      }
-
-      const refusal = classifyProtectedIdentity({
-        email,
-        user: currentUser,
-        actor: { id: params.actor.kiloUserId, email: params.actor.email ?? null },
-        allowSelf: params.target.allowSelf,
-      });
-      if (refusal) {
-        await writeRefusalAudit(tx, params, writeHmac, refusal);
-        return nonCanonicalOutcome({ status: 'refused', code: refusal });
-      }
-
-      if (currentUser) {
-        const byUser = await findActiveRequestByUserId(tx, currentUser.id);
-        if (byUser) {
-          return canonicalActiveOutcome(byUser.id);
-        }
-      }
-
-      const subject = await classifyCloudSubject(tx, {
-        email,
-        currentUser,
-      });
-
-      const [request] = await tx
-        .insert(user_deletion_requests)
-        .values({
-          user_id: subject.userId,
-          status: UserDeletionRequestStatus.Pending,
-          catalog_version: params.catalogVersion,
-          requested_by_kilo_user_id: params.actor.kiloUserId,
-          requested_by_email: requestedByEmail(params.actor),
-          target_email: currentUser ? currentUser.google_user_email : pastedEmail,
-          target_email_hmac: writeHmac,
-          pylon_ticket_ref: ticket,
-          cloud_subject_resolution: subject.resolution,
-          cloud_subject_proof_ref: subject.proofRef,
-        })
-        .returning({ id: user_deletion_requests.id });
-
-      if (!request) {
-        throw new Error('Failed to insert user deletion request');
-      }
-
-      await insertCatalogSteps(tx, request.id, params.catalogVersion);
-      await writeDeletionAudit(tx, {
-        requestId: request.id,
-        eventType: UserDeletionAuditEventType.RequestCreated,
-        actorKiloUserId: params.actor.kiloUserId,
-        targetEmailHmac: writeHmac,
-        subjectKey: 'request',
-        details: { catalog_version: params.catalogVersion },
-      });
-
-      return enqueuedOutcome(request.id, subject.userId);
-    });
-  } catch (error) {
-    if (isUniqueActiveTargetError(error)) {
-      const existing = await db.transaction(async tx => {
-        const byEmail = await findActiveRequest(tx, email);
-        if (byEmail) return { requestId: byEmail.id, matchesCanonicalTarget: true };
-        if (ticket) {
-          const byTicket = await findActiveRequestByPylonTicket(tx, ticket);
-          if (byTicket) return { requestId: byTicket.id, matchesCanonicalTarget: false };
-        }
-        const users = await loadCurrentUsersByEmail(tx, email);
-        if (users.length !== 1 || !users[0]) return null;
-        const byUser = await findActiveRequestByUserId(tx, users[0].id);
-        if (!byUser) return null;
-        return { requestId: byUser.id, matchesCanonicalTarget: true };
-      });
-      if (existing) {
-        return existing.matchesCanonicalTarget
-          ? canonicalActiveOutcome(existing.requestId)
-          : nonCanonicalOutcome({ status: 'already_active', requestId: existing.requestId });
-      }
-    }
-    throw error;
   }
-}
+  const requestedBy = requestedByEmail(params.actor);
+  const catalogSteps = catalogForVersion(catalogVersion);
 
-async function enqueueTicketOnlyTarget(params: {
-  actor: EnqueueActor;
-  ticket: string;
-  catalogVersion: number;
-}): Promise<EnqueueResult> {
-  try {
-    return await db.transaction(async tx => {
-      await tx.execute(
-        sql`SELECT pg_advisory_xact_lock(${deletionTicketAdvisoryLockKey(params.ticket).toString()}::int8)`
+  const runBatch = () =>
+    db.transaction(async tx => {
+      const lockKeys = sortedAdvisoryLockKeys(
+        preparedTargets.flatMap(item =>
+          item.kind === 'email'
+            ? [
+                deletionAdvisoryLockKey(item.email),
+                ...(item.ticket ? [deletionTicketAdvisoryLockKey(item.ticket)] : []),
+              ]
+            : [deletionTicketAdvisoryLockKey(item.ticket)]
+        )
       );
+      await acquireAdvisoryLocks(tx, lockKeys);
 
-      const byTicket = await findActiveRequestByPylonTicket(tx, params.ticket);
-      if (byTicket) {
-        return { status: 'already_active' as const, requestId: byTicket.id };
+      const emailTargets = preparedTargets.filter(
+        (item): item is Extract<PreparedEnqueueTarget, { kind: 'email' }> => item.kind === 'email'
+      );
+      const emails = [...new Set(emailTargets.map(item => item.email))];
+      const usersByEmail = new Map<string, User[]>();
+      if (emails.length > 0) {
+        const users = await tx
+          .select()
+          .from(kilocode_users)
+          .where(
+            sql`lower(${kilocode_users.google_user_email}) IN (${sql.join(
+              emails.map(email => sql`${email}`),
+              sql`, `
+            )})`
+          );
+        for (const user of users) {
+          if (isSoftDeletedBlockedReason(user.blocked_reason)) continue;
+          const key = user.google_user_email.toLowerCase();
+          const current = usersByEmail.get(key);
+          if (current) {
+            current.push(user);
+          } else {
+            usersByEmail.set(key, [user]);
+          }
+        }
       }
 
-      const [request] = await tx
-        .insert(user_deletion_requests)
-        .values({
-          user_id: null,
+      const emailHmacValues = [
+        ...new Set(emailTargets.map(item => requiredHmac(emailHmacs, item.email))),
+      ];
+      const currentUserIds = [...new Set([...usersByEmail.values()].flat().map(user => user.id))];
+      const ticketValues = [
+        ...new Set(
+          preparedTargets.flatMap(item => {
+            if (item.kind === 'ticket') return [normalizedTicket(item.ticket)];
+            return item.ticket ? [normalizedTicket(item.ticket)] : [];
+          })
+        ),
+      ];
+      const activeConditions: SQL[] = [];
+      if (emailHmacValues.length > 0) {
+        activeConditions.push(inArray(user_deletion_requests.target_email_hmac, emailHmacValues));
+      }
+      if (currentUserIds.length > 0) {
+        activeConditions.push(inArray(user_deletion_requests.user_id, currentUserIds));
+      }
+      if (ticketValues.length > 0) {
+        activeConditions.push(
+          sql`regexp_replace(${user_deletion_requests.pylon_ticket_ref}, '^#', '') IN (${sql.join(
+            ticketValues.map(ticket => sql`${ticket}`),
+            sql`, `
+          )})`
+        );
+      }
+      const activeByHmac = new Map<string, string>();
+      const activeByUserId = new Map<string, string>();
+      const activeByTicket = new Map<string, string>();
+      if (activeConditions.length > 0) {
+        const activeRows = await tx
+          .select({
+            id: user_deletion_requests.id,
+            user_id: user_deletion_requests.user_id,
+            target_email_hmac: user_deletion_requests.target_email_hmac,
+            pylon_ticket_ref: user_deletion_requests.pylon_ticket_ref,
+          })
+          .from(user_deletion_requests)
+          .where(
+            and(
+              inArray(user_deletion_requests.status, ACTIVE_REQUEST_STATUSES),
+              or(...activeConditions)
+            )
+          );
+        for (const row of activeRows) {
+          if (row.target_email_hmac && !activeByHmac.has(row.target_email_hmac)) {
+            activeByHmac.set(row.target_email_hmac, row.id);
+          }
+          if (row.user_id && !activeByUserId.has(row.user_id)) {
+            activeByUserId.set(row.user_id, row.id);
+          }
+          if (row.pylon_ticket_ref) {
+            const normalized = normalizedTicket(row.pylon_ticket_ref);
+            if (!activeByTicket.has(normalized)) activeByTicket.set(normalized, row.id);
+          }
+        }
+      }
+
+      const tombstoneHashes = new Set<string>();
+      const completedHmacs = new Set<string>();
+      for (const item of emailTargets) {
+        if ((usersByEmail.get(item.email)?.length ?? 0) !== 0) continue;
+        const writeHmac = requiredHmac(emailHmacs, item.email);
+        completedHmacs.add(writeHmac);
+        tombstoneHashes.add(hashNormalizedEmailForDeletionTombstone(item.email));
+        tombstoneHashes.add(hashNormalizedEmailForDeletionTombstone(normalizeEmail(item.email)));
+      }
+      const tombstoneSet = new Set<string>();
+      if (tombstoneHashes.size > 0) {
+        const rows = await tx
+          .select({ hash: deleted_user_email_tombstones.normalized_email_hash })
+          .from(deleted_user_email_tombstones)
+          .where(
+            inArray(deleted_user_email_tombstones.normalized_email_hash, [...tombstoneHashes])
+          );
+        for (const row of rows) tombstoneSet.add(row.hash);
+      }
+      const completedByHmac = new Map<string, string>();
+      if (completedHmacs.size > 0) {
+        const rows = await tx
+          .select({
+            id: user_deletion_requests.id,
+            target_email_hmac: user_deletion_requests.target_email_hmac,
+          })
+          .from(user_deletion_requests)
+          .where(
+            and(
+              inArray(user_deletion_requests.target_email_hmac, [...completedHmacs]),
+              eq(user_deletion_requests.status, UserDeletionRequestStatus.Completed)
+            )
+          )
+          .orderBy(asc(user_deletion_requests.completed_at), asc(user_deletion_requests.id));
+        for (const row of rows) {
+          if (row.target_email_hmac && !completedByHmac.has(row.target_email_hmac)) {
+            completedByHmac.set(row.target_email_hmac, row.id);
+          }
+        }
+      }
+
+      const requestInserts: (typeof user_deletion_requests.$inferInsert)[] = [];
+      const stepInserts: (typeof user_deletion_steps.$inferInsert)[] = [];
+      const auditWrites: AuditWrite[] = [];
+      const createdByHmac = new Map<string, string>();
+      const createdByUserId = new Map<string, string>();
+      const createdByTicket = new Map<string, string>();
+      const findActiveByHmac = (hmac: string) => createdByHmac.get(hmac) ?? activeByHmac.get(hmac);
+      const findActiveByUserId = (userId: string) =>
+        createdByUserId.get(userId) ?? activeByUserId.get(userId);
+      const findActiveByTicket = (ticket: string) =>
+        createdByTicket.get(ticket) ?? activeByTicket.get(ticket);
+      const pushRefusalAudit = (targetEmailHmac: string, code: RefusalCode) => {
+        auditWrites.push({
+          requestId: null,
+          eventType: UserDeletionAuditEventType.IntakeRefused,
+          actorKiloUserId: params.actor.kiloUserId,
+          targetEmailHmac,
+          subjectKey: code,
+          details: { code },
+        });
+      };
+      const pushCreatedRequest = (created: {
+        requestId: string;
+        userId: string | null;
+        targetEmail: string | null;
+        targetEmailHmac: string | null;
+        pylonTicketRef: string | null;
+        resolution: UserDeletionCloudSubjectResolution;
+        proofRef: string | null;
+        auditTargetEmailHmac: string;
+      }) => {
+        requestInserts.push({
+          id: created.requestId,
+          user_id: created.userId,
           status: UserDeletionRequestStatus.Pending,
-          catalog_version: params.catalogVersion,
+          catalog_version: catalogVersion,
           requested_by_kilo_user_id: params.actor.kiloUserId,
-          requested_by_email: requestedByEmail(params.actor),
-          target_email: null,
-          target_email_hmac: null,
-          pylon_ticket_ref: params.ticket,
-          cloud_subject_resolution: UserDeletionCloudSubjectResolution.Unresolved,
-          cloud_subject_proof_ref: null,
-        })
-        .returning({ id: user_deletion_requests.id });
+          requested_by_email: requestedBy,
+          target_email: created.targetEmail,
+          target_email_hmac: created.targetEmailHmac,
+          pylon_ticket_ref: created.pylonTicketRef,
+          cloud_subject_resolution: created.resolution,
+          cloud_subject_proof_ref: created.proofRef,
+        });
+        for (const entry of catalogSteps) {
+          stepInserts.push({
+            request_id: created.requestId,
+            step_key: entry.stepKey,
+          });
+        }
+        auditWrites.push({
+          requestId: created.requestId,
+          eventType: UserDeletionAuditEventType.RequestCreated,
+          actorKiloUserId: params.actor.kiloUserId,
+          targetEmailHmac: created.auditTargetEmailHmac,
+          subjectKey: 'request',
+          details: { catalog_version: catalogVersion },
+        });
+      };
 
-      if (!request) {
-        throw new Error('Failed to insert user deletion request');
+      for (const item of preparedTargets) {
+        if (item.kind === 'ticket') {
+          const ticket = normalizedTicket(item.ticket);
+          const active = findActiveByTicket(ticket);
+          if (active) {
+            results[item.index] = { status: 'already_active', requestId: active };
+            continue;
+          }
+          const requestId = crypto.randomUUID();
+          pushCreatedRequest({
+            requestId,
+            userId: null,
+            targetEmail: null,
+            targetEmailHmac: null,
+            pylonTicketRef: item.ticket,
+            resolution: UserDeletionCloudSubjectResolution.Unresolved,
+            proofRef: null,
+            auditTargetEmailHmac: requiredHmac(ticketAuditHmacs, ticket),
+          });
+          createdByTicket.set(ticket, requestId);
+          results[item.index] = { status: 'enqueued', requestId, userId: null };
+          continue;
+        }
+
+        const writeHmac = requiredHmac(emailHmacs, item.email);
+        const activeByEmail = findActiveByHmac(writeHmac);
+        if (activeByEmail) {
+          results[item.index] = { status: 'already_active', requestId: activeByEmail };
+          continue;
+        }
+        if (item.ticket) {
+          const activeTicket = findActiveByTicket(normalizedTicket(item.ticket));
+          if (activeTicket) {
+            results[item.index] = { status: 'already_active', requestId: activeTicket };
+            continue;
+          }
+        }
+
+        const currentUsers = usersByEmail.get(item.email) ?? [];
+        if (currentUsers.length > 1) {
+          pushRefusalAudit(writeHmac, DeletionRefusalCode.AmbiguousCloudIdentity);
+          results[item.index] = {
+            status: 'refused',
+            code: DeletionRefusalCode.AmbiguousCloudIdentity,
+          };
+          continue;
+        }
+
+        const currentUser = currentUsers[0] ?? null;
+        if (item.target.trustedUserId) {
+          if (!currentUser || currentUser.id !== item.target.trustedUserId) {
+            results[item.index] = {
+              status: 'invalid',
+              code: DeletionRefusalCode.UserHintMismatch,
+            };
+            continue;
+          }
+          if (normalizeDeletionEmail(currentUser.google_user_email) !== item.email) {
+            results[item.index] = {
+              status: 'invalid',
+              code: DeletionRefusalCode.UserHintMismatch,
+            };
+            continue;
+          }
+        }
+
+        const refusal = classifyProtectedIdentity({
+          email: item.email,
+          user: currentUser,
+          actor: { id: params.actor.kiloUserId, email: params.actor.email ?? null },
+          allowSelf: item.target.allowSelf,
+        });
+        if (refusal) {
+          pushRefusalAudit(writeHmac, refusal);
+          results[item.index] = { status: 'refused', code: refusal };
+          continue;
+        }
+
+        if (currentUser) {
+          const activeByUser = findActiveByUserId(currentUser.id);
+          if (activeByUser) {
+            results[item.index] = { status: 'already_active', requestId: activeByUser };
+            continue;
+          }
+        }
+
+        let subject: CloudSubjectClassification;
+        if (currentUser) {
+          subject = {
+            resolution: UserDeletionCloudSubjectResolution.CurrentUser,
+            userId: currentUser.id,
+            proofRef: null,
+          };
+        } else {
+          const completedId = completedByHmac.get(writeHmac);
+          const hasTombstone =
+            tombstoneSet.has(hashNormalizedEmailForDeletionTombstone(item.email)) ||
+            tombstoneSet.has(hashNormalizedEmailForDeletionTombstone(normalizeEmail(item.email)));
+          if (completedId) {
+            subject = {
+              resolution: UserDeletionCloudSubjectResolution.PriorQueueCleanup,
+              userId: null,
+              proofRef: completedId,
+            };
+          } else if (hasTombstone) {
+            subject = {
+              resolution: UserDeletionCloudSubjectResolution.LegacyIdentityUnresolved,
+              userId: null,
+              proofRef: 'deleted_user_email_tombstone',
+            };
+          } else {
+            subject = {
+              resolution: UserDeletionCloudSubjectResolution.AuthoritativeAbsence,
+              userId: null,
+              proofRef: null,
+            };
+          }
+        }
+
+        const requestId = crypto.randomUUID();
+        pushCreatedRequest({
+          requestId,
+          userId: subject.userId,
+          targetEmail: currentUser ? currentUser.google_user_email : item.pastedEmail,
+          targetEmailHmac: writeHmac,
+          pylonTicketRef: item.ticket,
+          resolution: subject.resolution,
+          proofRef: subject.proofRef,
+          auditTargetEmailHmac: writeHmac,
+        });
+        createdByHmac.set(writeHmac, requestId);
+        if (subject.userId) createdByUserId.set(subject.userId, requestId);
+        if (item.ticket) createdByTicket.set(normalizedTicket(item.ticket), requestId);
+        results[item.index] = { status: 'enqueued', requestId, userId: subject.userId };
       }
 
-      await insertCatalogSteps(tx, request.id, params.catalogVersion);
-      await writeDeletionAudit(tx, {
-        requestId: request.id,
-        eventType: UserDeletionAuditEventType.RequestCreated,
-        actorKiloUserId: params.actor.kiloUserId,
-        targetEmailHmac: await deletionRequestAuditHmac({ pylonTicketRef: params.ticket }),
-        subjectKey: 'request',
-        details: { catalog_version: params.catalogVersion },
-      });
-
-      return { status: 'enqueued' as const, requestId: request.id, userId: null };
+      for (const chunk of chunks(requestInserts)) {
+        await tx.insert(user_deletion_requests).values(chunk);
+      }
+      for (const chunk of chunks(stepInserts)) {
+        await tx.insert(user_deletion_steps).values(chunk);
+      }
+      for (const chunk of chunks(auditWrites)) {
+        await writeDeletionAudits(tx, chunk);
+      }
+      return results;
     });
-  } catch (error) {
-    if (isUniqueActiveTargetError(error)) {
-      const existing = await db.transaction(async tx =>
-        findActiveRequestByPylonTicket(tx, params.ticket)
-      );
-      if (existing) {
-        return { status: 'already_active', requestId: existing.id };
-      }
+
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await runBatch();
+    } catch (error) {
+      if (attempt === 0 && isUniqueActiveTargetError(error)) continue;
+      throw error;
     }
-    throw error;
   }
 }
 
@@ -457,19 +552,6 @@ function resolvedCatalogVersion(version: number | undefined): number {
   const resolved = version ?? USER_DELETION_CATALOG_VERSION;
   catalogForVersion(resolved);
   return resolved;
-}
-
-async function insertCatalogSteps(
-  tx: DrizzleTransaction,
-  requestId: string,
-  catalogVersion: number
-): Promise<void> {
-  await tx.insert(user_deletion_steps).values(
-    catalogForVersion(catalogVersion).map(entry => ({
-      request_id: requestId,
-      step_key: entry.stepKey,
-    }))
-  );
 }
 
 export async function cancelPendingDeletionRequest(params: {
@@ -576,74 +658,6 @@ export async function scrubControlPlanePii(
     SET details_json = '{}'::jsonb
     WHERE request_id = ${requestId}
   `);
-}
-
-async function writeRefusalAudit(
-  tx: DrizzleTransaction,
-  params: { actor: EnqueueActor },
-  hmac: string,
-  code: RefusalCode
-): Promise<void> {
-  await writeDeletionAudit(tx, {
-    requestId: null,
-    eventType: UserDeletionAuditEventType.IntakeRefused,
-    actorKiloUserId: params.actor.kiloUserId,
-    targetEmailHmac: hmac,
-    subjectKey: code,
-    details: { code },
-  });
-}
-
-async function findActiveRequest(tx: DrizzleTransaction, email: string) {
-  const hmac = await hmacDeletionEmail(email);
-  const [row] = await tx
-    .select({ id: user_deletion_requests.id })
-    .from(user_deletion_requests)
-    .where(
-      and(
-        eq(user_deletion_requests.target_email_hmac, hmac),
-        inArray(user_deletion_requests.status, ACTIVE_REQUEST_STATUSES)
-      )
-    )
-    .limit(1);
-  return row ?? null;
-}
-
-async function findActiveRequestByPylonTicket(tx: DrizzleTransaction, ticket: string) {
-  const normalized = ticket.replace(/^#/, '');
-  const [row] = await tx
-    .select({ id: user_deletion_requests.id })
-    .from(user_deletion_requests)
-    .where(
-      and(
-        eq(sql`regexp_replace(${user_deletion_requests.pylon_ticket_ref}, '^#', '')`, normalized),
-        inArray(user_deletion_requests.status, ACTIVE_REQUEST_STATUSES)
-      )
-    )
-    .limit(1);
-  return row ?? null;
-}
-
-async function findActiveRequestByUserId(tx: DrizzleTransaction, userId: string) {
-  const [row] = await tx
-    .select({ id: user_deletion_requests.id })
-    .from(user_deletion_requests)
-    .where(
-      and(
-        eq(user_deletion_requests.user_id, userId),
-        inArray(user_deletion_requests.status, ACTIVE_REQUEST_STATUSES)
-      )
-    )
-    .limit(1);
-  return row ?? null;
-}
-
-async function loadCurrentUsersByEmail(tx: DrizzleTransaction, email: string): Promise<User[]> {
-  const users = await tx
-    .select()
-    .from(kilocode_users)
-    .where(eq(sql`lower(${kilocode_users.google_user_email})`, email));
-  return users.filter(user => !isSoftDeletedBlockedReason(user.blocked_reason));
 }
 
 export async function classifyCloudSubject(

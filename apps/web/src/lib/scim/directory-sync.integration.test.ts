@@ -3227,9 +3227,7 @@ describe('directory membership', () => {
   });
 
   describe('membership-removed events', () => {
-    const authorityEnv = {
-      UTS_WEB_AUTHORITY_HOLD: 'on',
-    };
+    const authorityEnv = {};
 
     async function clearAuthority(subject: string) {
       await db
@@ -3534,9 +3532,7 @@ describe('revokeAllDirectoryMemberships', () => {
   });
 
   describe('membership-removed authority events', () => {
-    const authorityEnv = {
-      UTS_WEB_AUTHORITY_HOLD: 'on',
-    };
+    const authorityEnv = {};
 
     async function offboardTwoSiblings() {
       const parentId = await seedOrganization();

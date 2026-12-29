@@ -11,6 +11,7 @@ import {
   INTERNAL_READ_PROXY_DB_MAX_ROWS,
   INTERNAL_READ_PROXY_DB_MAX_TIMEOUT_MS,
   INTERNAL_READ_PROXY_KNOWN_SERVICES,
+  INTERNAL_READ_PROXY_MINT_ACTION,
   INTERNAL_READ_PROXY_QUERY_AUDIT_SHARD_COUNT,
   INTERNAL_READ_PROXY_QUERY_AUDIT_SHARDS,
   INTERNAL_READ_PROXY_TOKEN_PATTERN,
@@ -31,6 +32,7 @@ import {
   isValidInternalReadProxyStreamRest,
   serviceResultHttpStatus,
 } from './internal-read-proxy';
+import { INTERNAL_READ_PROXY_MINT_ACTION as SERVICE_NAME_MINT_ACTION } from './service-names';
 import {
   INTERNAL_READ_PROXY_R2_BUCKETS,
   MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS,
@@ -1118,5 +1120,23 @@ describe('internal-read-proxy contracts', () => {
     expect(singleBucket).not.toBe(r2BucketsA);
     expect(singleBucket).not.toBe(wholeBucketGrant);
     expect(r2GrantsA).not.toBe(widerPrefixGrant);
+  });
+
+  it('shares the read_proxy_mint decision action contract across entrypoints and schemas', () => {
+    expect(INTERNAL_READ_PROXY_MINT_ACTION).toBe('read_proxy_mint');
+    expect(INTERNAL_READ_PROXY_MINT_ACTION).toBe(SERVICE_NAME_MINT_ACTION);
+    const binding = {
+      action: INTERNAL_READ_PROXY_MINT_ACTION,
+      service: 'db',
+      ttl_days: 7,
+      params_hash: 'a'.repeat(64),
+    };
+    expect(InternalReadProxyMintDecisionBindingSchema.safeParse(binding).success).toBe(true);
+    expect(
+      InternalReadProxyMintDecisionBindingSchema.safeParse({
+        ...binding,
+        action: 'read_proxy_mint_mismatch',
+      }).success
+    ).toBe(false);
   });
 });

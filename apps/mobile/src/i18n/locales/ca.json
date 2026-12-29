@@ -371,7 +371,9 @@
       "linkAnother": "Vincula un altre proveïdor",
       "linkAnotherSubtitle": "Obre la pàgina de comptes connectats a kilo.ai",
       "emptyTitle": "No hi ha mètodes d'inici de sessió",
-      "emptyDescription": "Vincula un proveïdor per iniciar la sessió amb aquest."
+      "emptyDescription": "Vincula un proveïdor per iniciar la sessió amb aquest.",
+      "manageConnectedApps": "Gestiona les aplicacions connectades",
+      "manageConnectedAppsSubtitle": "Revisa les aplicacions de tercers connectades al teu compte"
     },
     "providerKeys": {
       "title": "Claus de proveïdor",
@@ -452,6 +454,18 @@
         "loadFailed": "No s'ha pogut carregar aquesta configuració.",
         "personalDescriptionEnabled": "Les sol·licituds que les teves claus BYOK, la connexió amb ChatGPT o l'enllaç amb Claude no poden atendre (per límit de freqüència, quota exhaurida o fallades) continuen amb els proveïdors propis de Kilo i es carreguen als teus crèdits de Kilo.",
         "personalDescriptionDisabled": "Les sol·licituds que les teves claus BYOK, la connexió amb ChatGPT o l'enllaç amb Claude no poden atendre (per límit de freqüència, quota exhaurida o fallades) fallen amb un error. Els teus crèdits de Kilo no s'utilitzen mai per a aquestes sol·licituds."
+      },
+      "catalogMode": {
+        "title": "Utilitza els IDs de model del catàleg de Kilo",
+        "enableTitle": "Vols utilitzar els IDs de model del catàleg de Kilo per a la clau de {{provider}}?",
+        "enableMessage": "La clau servirà models del catàleg de Kilo com moonshotai/kimi-k2.6, i els IDs de model que comencen per {{prefix}} deixaran de funcionar amb aquesta clau. Els models sense ID de catàleg ja no estaran disponibles mitjançant aquesta clau.",
+        "enableConfirm": "Utilitza els IDs de model del catàleg",
+        "disableTitle": "Vols utilitzar els IDs de model del proveïdor per a la clau de {{provider}}?",
+        "disableMessage": "La clau deixarà de servir models del catàleg de Kilo i, en canvi, servirà IDs de model que comencen per {{prefix}}.",
+        "disableOrgMessage": "La clau deixarà de servir models del catàleg de Kilo i, en canvi, servirà IDs de model que comencen per {{prefix}}. Les restriccions d'organització i de proveïdor de models ja no s'aplicaran a les sol·licituds fetes amb aquesta clau.",
+        "disableConfirm": "Utilitza els IDs de model del proveïdor",
+        "enabled": "La clau ara serveix IDs de model del catàleg de Kilo",
+        "disabled": "La clau ara serveix IDs de model del proveïdor"
       }
     },
     "dataExport": {
@@ -1663,6 +1677,21 @@
       "title": "Resol els fils de revisió corregits",
       "githubSubtitle": "Quan una revisió posterior confirma que una incidència anterior de Kilo s'ha corregit, resol aquell fil de revisió. Això inclou una revisió manual que es publica a la PR. Els fils amb respostes, els fils d'altres autors i les incidències sense proves concloents es mantenen oberts.",
       "gitlabSubtitle": "Quan una revisió posterior confirma que una incidència anterior de Kilo s'ha corregit, resol aquell fil de revisió. Només les revisions automàtiques resolen els fils; una revisió manual els deixa oberts. Els fils amb respostes, els fils d'altres autors i les incidències sense proves concloents es mantenen oberts."
+    },
+    "excludedBranches": {
+      "title": "Branques base omeses",
+      "hint": "El Revisor de codi no revisarà automàticament les PR d'aquestes branques a cap repositori. Els noms han de coincidir exactament i distingeixen majúscules i minúscules.",
+      "fieldLabel": "Nom de la branca",
+      "placeholder": "nom-de-la-branca",
+      "listLabel": "Branques omeses",
+      "add": "Afegeix",
+      "remove": "Elimina {{branch}}",
+      "emptyTitle": "No hi ha branques omeses",
+      "invalid": "Utilitza un nom de branca d'1 a 255 caràcters sense espais ni caràcters de control.",
+      "limit": "Pots ometre fins a {{max}} branques en tots els repositoris.",
+      "count_one": "{{displayCount}} branca",
+      "count_many": "{{displayCount}} branques",
+      "count_other": "{{displayCount}} branques"
     }
   },
   "securityAgent": {
@@ -2443,7 +2472,11 @@
       "manualOverrides": "Anul·lació manual",
       "openSettingsToReview": "Obriu Configuració per revisar-lo",
       "profileSelection": "Selecció de perfil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Models gratuïts disponibles",
+      "eligibilityLimitedDescription": "El teu saldo és {{balance}}. Cloud Agent necessita com a mínim {{minimum}} per utilitzar tots els models; els models gratuïts i BYOK continuen disponibles.",
+      "limitedAccessModelBlocked": "El model seleccionat necessita crèdits. Tria un model gratuït o BYOK per començar.",
+      "limitedAccessPinnedModelBlocked": "Aquest agent utilitza un model de pagament. Tria un model gratuït o BYOK o un altre agent per començar."
     },
     "environment": {
       "loadingEnvironments": "S'estan carregant els entorns",
@@ -2532,7 +2565,9 @@
       "updatedFileCount_one": "S'ha actualitzat {{displayCount}} fitxer.",
       "updatedFileCount": "S'han actualitzat {{displayCount}} fitxers.",
       "updatedFileCount_other": "S'han actualitzat {{displayCount}} fitxers.",
-      "updatedFileCount_many": "S'han actualitzat {{displayCount}} fitxers."
+      "updatedFileCount_many": "S'han actualitzat {{displayCount}} fitxers.",
+      "subtask": "Subtasca",
+      "subtaskPrompt": "Indicació: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Eina {{label}}, {{status}}",
@@ -2682,7 +2717,9 @@
         "header": "Encapçalament",
         "question": "Pregunta",
         "options": "Opcions"
-      }
+      },
+      "fileDiagnostics": "Diagnòstics del fitxer",
+      "diagnosticError": "Error"
     },
     "messageErrorBoundary": {
       "failedToRender": "No s'ha pogut mostrar el contingut."
@@ -5148,7 +5185,12 @@
     },
     "topProjects": "Projectes més usats",
     "topUsers": "Usuaris més actius",
-    "unattributed": "No atribuït"
+    "unattributed": "No atribuït",
+    "activeUsers": "Usuaris actius",
+    "activeBots": "Bots actius",
+    "activeBotsCount_one": "+ {{displayCount}} robot",
+    "activeBotsCount_many": "+ {{displayCount}} robots",
+    "activeBotsCount_other": "+ {{displayCount}} robots"
   },
   "integrations": {
     "title": "Integracions",

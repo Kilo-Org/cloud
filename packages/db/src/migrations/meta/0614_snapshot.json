@@ -5856,6 +5856,28 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "IDX_byok_api_keys_user_provider_created_at": {
+          "name": "IDX_byok_api_keys_user_provider_created_at",
+          "columns": [
+            {
+              "expression": "provider_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"byok_api_keys\".\"management_source\" = 'user'",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -51604,22 +51626,6 @@
           ],
           "isUnique": true,
           "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_user_github_app_tokens_signing_key_kms_key_arn": {
-          "name": "IDX_user_github_app_tokens_signing_key_kms_key_arn",
-          "columns": [
-            {
-              "expression": "signing_key_kms_key_arn",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"user_github_app_tokens\".\"signing_key_kms_key_arn\" IS NOT NULL",
-          "concurrently": true,
           "method": "btree",
           "with": {}
         }

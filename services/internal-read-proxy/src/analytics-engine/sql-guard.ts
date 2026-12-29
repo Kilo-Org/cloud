@@ -13,6 +13,8 @@ const ALLOWED_DATASETS = Object.fromEntries(
 );
 const FORBIDDEN_KEYWORD = /^(?:FORMAT|INTO|SETTINGS|WITH|UNION|INTERSECT|EXCEPT|SAMPLE|FINAL)$/;
 const SINGLE_EXPRESSION_CLAUSE = /^(?:WHERE|PREWHERE|HAVING|QUALIFY|LIMIT|OFFSET)$/;
+const EXPRESSION_KEYWORD =
+  /^(?:SELECT|DISTINCT|FROM|WHERE|PREWHERE|HAVING|QUALIFY|LIMIT|OFFSET|GROUP|ORDER|BY|AND|OR|NOT|IN|AS|ON|USING|JOIN|LEFT|RIGHT|INNER|OUTER|CROSS|FULL|SEMI|ANTI|ANY|ALL|GLOBAL|ASOF|NATURAL|PASTE|ARRAY|EXISTS|BETWEEN|LIKE|ILIKE|CASE|WHEN|THEN|ELSE|END|IS|UNION|INTERSECT|EXCEPT|WITH|SETTINGS|FORMAT|INTO|SAMPLE|FINAL|ASC|DESC|NULLS|FIRST|LAST|WINDOW|OVER|FILTER)$/i;
 const WORD = /[A-Za-z_]\w*/y;
 const NUMBER =
   /(?:0[xX][0-9a-fA-F](?:_?[0-9a-fA-F])*|0[bB][01](?:_?[01])*|0[oO][0-7](?:_?[0-7])*|\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?(?:[eE][+-]?\d(?:_?\d)*)?)/y;
@@ -138,6 +140,16 @@ function columnName(token: Token | undefined): string | undefined {
   return token?.kind === 'word' || token?.kind === 'identifier' ? token.text : undefined;
 }
 
+function isSubscriptOpen(tokens: readonly Token[], index: number): boolean {
+  if (punctuation(tokens[index]) !== '[') return false;
+  const previous = tokens[index - 1];
+  if (previous === undefined) return false;
+  if (previous.kind === 'identifier') return true;
+  if (punctuation(previous) === ']' || punctuation(previous) === ')') return true;
+  if (previous.kind === 'word') return !EXPRESSION_KEYWORD.test(previous.text);
+  return false;
+}
+
 /**
  * Every `expression AS name` at any depth, plus the implicit `expression name` form of a select
  * list. An alias that is not a plain name is `UNNAMED_COLUMN`. Table aliases are skipped.
@@ -152,6 +164,14 @@ export function derivedColumns(tokens: readonly Token[]): DerivedColumn[] {
   const levels: Level[] = [];
   const buffer: ExpressionToken[] = [];
   const converted: (ExpressionToken | undefined)[] = [];
+  const subscriptContext = new Uint8Array(tokens.length);
+  const bracketStack: boolean[] = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const symbol = punctuation(tokens[i]);
+    if (symbol === ']' && bracketStack.length > 0) bracketStack.pop();
+    subscriptContext[i] = bracketStack[bracketStack.length - 1] === true ? 1 : 0;
+    if (symbol === '[') bracketStack.push(isSubscriptOpen(tokens, i));
+  }
   const unnamedToken: ExpressionToken = { kind: 'name', text: UNNAMED_COLUMN };
   let level: Level = { clause: 'other', itemStart: 0, bufferStart: 0 };
   let skipIndex = -1;
@@ -166,24 +186,27 @@ export function derivedColumns(tokens: readonly Token[]): DerivedColumn[] {
       if (token.numericText !== undefined) {
         mapped = { kind: 'other', text: token.numericText, dynamic: false };
       } else {
-        const inBracket =
-          punctuation(tokens[index - 1]) === '[' && punctuation(tokens[index + 1]) === ']';
+        const inSubscript = subscriptContext[index] === 1;
         const firstColumnIfExistsArg =
           punctuation(tokens[index - 1]) === '(' &&
           keyword(tokens[index - 2]) === 'COLUMN_IFEXISTS';
         mapped =
-          inBracket || firstColumnIfExistsArg
+          inSubscript || firstColumnIfExistsArg
             ? { kind: 'name', text: token.text ?? '', literal: true, dynamic: false }
             : { kind: 'other', text: '', dynamic: false };
       }
     } else if (token.kind === 'punctuation') {
-      mapped = { kind: 'other', text: token.text, dynamic: false };
+      mapped = {
+        kind: 'other',
+        text: token.text,
+        dynamic: false,
+        ...(token.text === '[' && !isSubscriptOpen(tokens, index) ? { array: true } : {}),
+      };
     } else {
       mapped = {
         kind: 'name',
         text: token.text,
         dynamic: false,
-        ...(token.kind === 'identifier' ? { literal: true } : {}),
       };
     }
     converted[index] = mapped;

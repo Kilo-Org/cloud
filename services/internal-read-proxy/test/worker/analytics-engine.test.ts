@@ -373,6 +373,9 @@ describe('Analytics Engine data plane', () => {
     ['SELECT arr[-1] AS c FROM o11y_api_metrics', 'c', false],
     ['SELECT `arr`[1] AS c FROM o11y_api_metrics', 'c', false],
     ["SELECT properties['password'] AS c FROM o11y_api_metrics", 'c', true],
+    ["SELECT ['password'] AS c FROM o11y_api_metrics", 'c', false],
+    ['SELECT `arr`[`k`] AS c FROM o11y_api_metrics', 'c', true],
+    ["SELECT properties[toString('password')] AS c FROM o11y_api_metrics", 'c', true],
   ])('redacts %s by the column its output derives from', async (sql, name, redacted) => {
     const fetchImpl = vi.fn<typeof fetch>(async () =>
       Response.json({ meta: [{ name, type: 'UInt64' }], data: [{ [name]: 42 }, { [name]: null }] })
@@ -1948,16 +1951,23 @@ describe('Analytics Engine SQL guard alias analysis', () => {
       "SELECT splitByChar(',', blob1)[-1] AS last_value FROM o11y_api_metrics",
       'SELECT arr[1:2] AS slice_value FROM o11y_api_metrics',
       'SELECT arr[i + 1] AS next_value FROM o11y_api_metrics',
+      "SELECT ['password'] AS literal_value FROM o11y_api_metrics",
     ]) {
       const guarded = guardAeSql(sql);
       expect(guarded?.kind).toBe('select');
       expect(guarded?.sensitiveNames).toEqual(new Set());
     }
-    const sensitive = guardAeSql(
-      "SELECT splitByChar(',', password)[-1] AS last_password FROM o11y_api_metrics"
-    );
-    expect(sensitive?.kind).toBe('select');
-    expect(sensitive?.sensitiveNames.has('last_password')).toBe(true);
+    for (const sql of [
+      "SELECT splitByChar(',', password)[-1] AS last_password FROM o11y_api_metrics",
+      'SELECT `arr`[`k`] AS bracketed_key FROM o11y_api_metrics',
+      'SELECT arr[password] AS bracketed_value FROM o11y_api_metrics',
+      "SELECT properties[toString('password')] AS computed_key FROM o11y_api_metrics",
+      "SELECT column_ifexists(`k`, '') AS conditional_key FROM o11y_api_metrics",
+    ]) {
+      const sensitive = guardAeSql(sql);
+      expect(sensitive?.kind).toBe('select');
+      expect(sensitive?.sensitiveNames.size).toBeGreaterThan(0);
+    }
   });
 
   it('preserves unnamed, chained AS, and table-alias handling', () => {

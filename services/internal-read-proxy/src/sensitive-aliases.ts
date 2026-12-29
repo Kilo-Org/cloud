@@ -6,6 +6,8 @@ export type ExpressionToken = {
   text: string;
   literal?: boolean;
   dynamic?: boolean;
+  /** An SQL array literal opener, not a subscript on a preceding expression. */
+  array?: boolean;
 };
 
 /**
@@ -145,10 +147,33 @@ function bracketIndex(
   ) {
     return { close };
   }
-  // SQL producers mark every token non-dynamic: brackets there are subscripts, not runtime
-  // field-name lookups, so non-literal index expressions cannot select a sensitive field.
-  if (inner.length > 0 && inner.every(token => token.dynamic === false)) return { close };
+  // SQL producers mark every token non-dynamic. Numeric and slice positions are safe; any other
+  // computed subscript is a Map key lookup that can select a sensitive field.
+  if (
+    inner.length > 0 &&
+    inner.every(token => token.dynamic === false) &&
+    isPositionExpression(inner)
+  ) {
+    return { close };
+  }
   return null;
+}
+
+function isPositionExpression(inner: readonly ExpressionToken[]): boolean {
+  let hasNumber = false;
+  for (const token of inner) {
+    if (token.kind === 'name') {
+      if (token.literal === true || isSensitiveFieldKey(token.text)) return false;
+      continue;
+    }
+    if (/^\d/.test(token.text)) {
+      hasNumber = true;
+      continue;
+    }
+    if ('+-*/%:'.includes(token.text) && token.text.length === 1) continue;
+    return false;
+  }
+  return hasNumber;
 }
 
 /** The path `a.b`, `a['b']` or `a[0].b` that starts at `start`, and the index of its last token. */
@@ -170,6 +195,7 @@ function readPath(
       continue;
     }
     if (next?.text === '[') {
+      if (expression[cursor].array === true) return { parts, last, computed: false };
       const index = bracketIndex(expression, cursor);
       if (index === null) return { parts, last, computed: true };
       if (index.literal !== undefined) parts.push(index.literal);
@@ -202,6 +228,7 @@ function readNames(expression: readonly ExpressionToken[]): ReadonlySet<string> 
         call = calls.pop() ?? null;
       } else if (
         text === '[' &&
+        expression[i].array !== true &&
         call !== 'counting' &&
         (previous?.kind === 'name' || previous?.text === ']' || previous?.text === ')') &&
         bracketIndex(expression, i) === null

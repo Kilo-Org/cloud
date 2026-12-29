@@ -242,13 +242,14 @@ function dbRoute<Body extends { sql: string }>(
               sqlPreview: getAnalyzed().preview,
             };
           },
-          async connect(env, deps) {
+          async connect(env, deps, waitUntil) {
             const connectionString = env.DB_REPLICA?.connectionString;
             if (!connectionString) return DB_REPLICA_UNAVAILABLE;
             return async ({ hardDeadlineMs }) =>
               await runWithOptions(deps, connectionString, body, {
                 hardDeadlineMs,
                 preNormalized: getAnalyzed().normalized,
+                waitUntil,
               });
           },
         },

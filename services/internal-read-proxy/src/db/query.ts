@@ -398,36 +398,63 @@ async function withReadOnlyClient<R>(options: {
   } finally {
     // Only issue ROLLBACK when the transaction actually opened and the transport is still
     // usable and within budget; bound it with a short timer so cleanup can never hang.
-    const rollbackBudgetMs = remainingMs();
-    if (
-      inTransaction &&
-      !socketDestroyed &&
-      !hardDeadline.fired() &&
-      !(wireLimit?.tripped() ?? false) &&
-      rollbackBudgetMs !== null
-    ) {
-      let rollbackTimer: TimerHandle | undefined;
+    const teardown = (async () => {
       try {
-        await Promise.race([
-          client.query('ROLLBACK'),
-          new Promise<void>(resolve => {
-            rollbackTimer = setTimeout(
-              () => {
+        const rollbackBudgetMs = remainingMs();
+        if (
+          inTransaction &&
+          !socketDestroyed &&
+          !hardDeadline.fired() &&
+          !(wireLimit?.tripped() ?? false) &&
+          rollbackBudgetMs !== null
+        ) {
+          let rollbackTimer: TimerHandle | undefined;
+          try {
+            await Promise.race([
+              client.query('ROLLBACK'),
+              new Promise<void>(resolve => {
+                rollbackTimer = setTimeout(
+                  () => {
+                    destroySocket();
+                    resolve();
+                  },
+                  Math.min(rollbackBudgetMs, 1_000)
+                );
+              }),
+            ]);
+          } catch {
+            // Closing the socket below aborts the read-only transaction immediately.
+          } finally {
+            clearTimeout(rollbackTimer);
+          }
+        }
+        // Bound `client.end()` too so a stuck transport cannot hold teardown forever.
+        let endTimer: TimerHandle | undefined;
+        try {
+          await Promise.race([
+            client.end(),
+            new Promise<void>(resolve => {
+              endTimer = setTimeout(() => {
                 destroySocket();
                 resolve();
-              },
-              Math.min(rollbackBudgetMs, 1_000)
-            );
-          }),
-        ]);
-      } catch {
-        // Closing the socket below aborts the read-only transaction immediately.
+              }, 1_000);
+            }),
+          ]);
+        } catch {
+          // Ignore teardown errors; the socket is already unusable.
+        } finally {
+          clearTimeout(endTimer);
+        }
       } finally {
-        clearTimeout(rollbackTimer);
+        hardDeadline.disarm();
       }
+    })();
+    const waitUntil = options.executeOptions.waitUntil;
+    if (waitUntil !== undefined) {
+      waitUntil(teardown.catch(() => undefined));
+    } else {
+      await teardown;
     }
-    await client.end().catch(() => undefined);
-    hardDeadline.disarm();
   }
 }
 
@@ -447,6 +474,8 @@ export function serializeCell(value: unknown): unknown {
 export type ExecuteQueryOptions = {
   hardDeadlineMs?: number;
   preNormalized?: NormalizedSqlResult;
+  /** Lets Worker routes finish bounded teardown after the response is returned. */
+  waitUntil?: (promise: Promise<unknown>) => void;
 };
 
 type ExecutedDbQueryInternal = {

@@ -1705,6 +1705,32 @@
       "title": "Vyriešiť opravené vlákna kontroly",
       "githubSubtitle": "Keď neskoršia kontrola potvrdí, že skorší nález Kilo bol opravený, vyriešte to vlákno kontroly. Zahŕňa to aj manuálnu kontrolu, ktorá zverejní výsledky v pull requeste. Vlákna s odpoveďami, vlákna od iných autorov a nálezy bez jednoznačných dôkazov zostanú otvorené.",
       "gitlabSubtitle": "Keď neskoršia kontrola potvrdí, že skorší nález Kilo bol opravený, vyriešte to vlákno kontroly. Vlákna vyriešia iba automatické kontroly; manuálna kontrola ich nechá otvorené. Vlákna s odpoveďami, vlákna od iných autorov a nálezy bez jednoznačných dôkazov zostanú otvorené."
+    },
+    "compute": {
+      "description": "Vyberte stroj, na ktorom sa spustí každá kontrola kódu. Predvolená možnosť Kilo používa vyhradený výpočtový výkon na kontroly.",
+      "defaultDescription": "Pre každú kontrolu používa vyhradený výpočtový výkon na kontroly.",
+      "reasonKiloHosted": "Veľkosti kontajnerov hostovaných v Kilo nie sú pre kontroly kódu dostupné. Vyberte predvolenú možnosť Kilo alebo alokáciu BYOC.",
+      "reasonUnsupportedProvider": "Tento poskytovateľ výpočtového výkonu nie je pre kontroly kódu dostupný. Vyberte predvolenú možnosť Kilo alebo podporovanú alokáciu BYOC.",
+      "reasonNoLongerOffered": "Táto alokácia výpočtového výkonu sa už neponúka",
+      "reasonSelectionDisabled": "Výber výpočtového výkonu nie je pre túto organizáciu povolený",
+      "savedUnavailable": "Uložená alokácia výpočtového výkonu nie je dostupná: {{reason}}. Vyberte predvolenú možnosť Kilo alebo inú možnosť.",
+      "emptyTitle": "Nie sú dostupné žiadne možnosti výpočtového výkonu na kontroly",
+      "emptyDescription": "Táto organizácia zatiaľ nemá žiadne vhodné ponuky výpočtového výkonu na kontroly kódu.",
+      "errorTitle": "Možnosti výpočtového výkonu sa nepodarilo načítať",
+      "errorDescription": "Skontrolujte pripojenie a potom skúste možnosti výpočtového výkonu načítať znova.",
+      "noticeUnavailableTitle": "Vybraný výpočtový výkon nie je dostupný",
+      "noticeUnavailableDefault": "Vybraná alokácia výpočtového výkonu nie je dostupná.",
+      "noticeFallbackDefault": "Kontroly kódu sa spúšťajú na predvolenom výpočtovom výkone Kilo.",
+      "noticeByocTitle": "Kontroly kódu používajú váš výpočtový výkon v cloude",
+      "noticeByocBody": "Každá kontrola kódu sa spustí na {{label}}. Váš poskytovateľ cloudu vám tento výpočtový výkon účtuje na váš účet; kredity Kilo pokrývajú iba používanie modelov.",
+      "noticePricingUnavailableTitle": "Cenník Cloud Agent nie je dostupný",
+      "noticePricingUnavailableBody": "Kontroly kódu používajú Cloud Agents. Pre tento účet sa nám nepodarilo overiť fakturáciu výpočtového výkonu.",
+      "noticePolicyTitle": "Výpočtový výkon na kontrolu kódu",
+      "noticePaidTitle": "Kontroly kódu používajú platené Cloud Agents",
+      "noticePaidBody": "Každá kontrola kódu používa výpočtový výkon Cloud Agent, čo je platený zdroj.",
+      "noticePaidUsage": "Použitie výpočtového výkonu: {{rate}}. Náklady na výpočtový výkon sa účtujú z vašich kreditov Kilo oddelene od používania modelov.",
+      "policyIncluded": "Zahrnuté",
+      "policyRollout": "Bez poplatku (zavádzanie)"
     }
   },
   "securityAgent": {

@@ -1,9 +1,10 @@
+/* eslint-disable max-lines -- the row builder suite pins labels, counts, and compute-row visibility together over one fixture */
 // The overview focus-areas row labels every stored focus area. A stored area
 // outside REVIEW_FOCUS_AREAS (focus_areas is z.array(z.string()) at every
 // persistence boundary) must render localized fallback copy that still names
 // the raw code, never a bare English word inside a translated list.
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PLATFORM_CAPABILITIES, type ReviewConfigData } from '@/lib/code-reviewer-config';
 import { formatNumber } from '@/lib/format';
@@ -21,6 +22,7 @@ vi.mock('@/components/ui/icons', () => ({
   Gauge: 'Gauge',
   MessageSquareText: 'MessageSquareText',
   ScrollText: 'ScrollText',
+  Server: 'Server',
   ShieldCheck: 'ShieldCheck',
 }));
 
@@ -279,5 +281,152 @@ describe('buildOverviewRows repositories row count', () => {
         copy(catalog.plural, 2, catalog.language)
       );
     }
+  });
+});
+
+describe('buildOverviewRows compute row', () => {
+  beforeEach(async () => {
+    await i18n.changeLanguage('en');
+  });
+
+  const offeredCapabilities = {
+    enabled: true,
+    options: [
+      {
+        allocation: {
+          provider: { id: 'aws-ec2', account: 'byoc' },
+          instanceType: 'm7i.large',
+        },
+      },
+      {
+        allocation: {
+          provider: { id: 'cloudflare-containers', account: 'kilo' },
+          instanceType: 'standard-3',
+        },
+      },
+    ],
+  };
+
+  function computeRow(compute: {
+    personal: boolean;
+    savedAllocation: 'aws-ec2-8g' | 'vercel-small' | null;
+    capabilities:
+      | {
+          enabled: boolean;
+          options: {
+            allocation: {
+              provider: { id: string; account: string };
+              instanceType: string;
+            };
+            unavailableReason?: string;
+          }[];
+        }
+      | undefined;
+  }) {
+    return buildOverviewRows({
+      data: makeConfig(),
+      capabilities,
+      models: [],
+      modelsLoading: false,
+      onOpenModelPicker: () => undefined,
+      compute,
+    }).find(candidate => candidate.field === 'compute');
+  }
+
+  it('stays hidden on personal scopes', () => {
+    expect(
+      computeRow({
+        personal: true,
+        savedAllocation: null,
+        capabilities: offeredCapabilities,
+      })
+    ).toBeUndefined();
+  });
+
+  it('stays hidden when an organization has no eligible review offers and nothing saved', () => {
+    expect(
+      computeRow({
+        personal: false,
+        savedAllocation: null,
+        capabilities: {
+          enabled: true,
+          options: [
+            {
+              allocation: {
+                provider: { id: 'cloudflare-containers', account: 'kilo' },
+                instanceType: 'standard-3',
+              },
+            },
+          ],
+        },
+      })
+    ).toBeUndefined();
+
+    expect(
+      computeRow({
+        personal: false,
+        savedAllocation: null,
+        capabilities: {
+          enabled: true,
+          options: [
+            {
+              allocation: {
+                provider: { id: 'aws-ec2', account: 'byoc' },
+                instanceType: 'm7i.large',
+              },
+              unavailableReason: 'Connect AWS BYOC in Cloud Agent settings to use AWS compute',
+            },
+          ],
+        },
+      })
+    ).toBeUndefined();
+  });
+
+  it('shows an unavailable saved allocation when nothing is offered', () => {
+    const row = computeRow({
+      personal: false,
+      savedAllocation: 'aws-ec2-8g',
+      capabilities: {
+        enabled: true,
+        options: [
+          {
+            allocation: {
+              provider: { id: 'aws-ec2', account: 'byoc' },
+              instanceType: 'm7i.large',
+            },
+            unavailableReason: 'Connect AWS BYOC in Cloud Agent settings to use AWS compute',
+          },
+        ],
+      },
+    });
+    expect(row?.subtitle).toBe('AWS EC2 · 2 vCPU · 8 GiB');
+  });
+
+  it('shows Kilo default for an organization with an eligible offer', () => {
+    const row = computeRow({
+      personal: false,
+      savedAllocation: null,
+      capabilities: offeredCapabilities,
+    });
+    expect(row?.title).toBe(i18n.t('cloudAgent.compute.title'));
+    expect(row?.subtitle).toBe(i18n.t('organization.auditLog.detail.dataCollection.followSetting'));
+  });
+
+  it('shows the saved allocation label for an offered saved allocation', () => {
+    const row = computeRow({
+      personal: false,
+      savedAllocation: 'aws-ec2-8g',
+      capabilities: offeredCapabilities,
+    });
+    expect(row?.subtitle).toBe('AWS EC2 · 2 vCPU · 8 GiB');
+  });
+
+  it('keeps a retired saved allocation visible so it can be cleared', () => {
+    const row = computeRow({
+      personal: false,
+      savedAllocation: 'vercel-small',
+      capabilities: { enabled: true, options: [] },
+    });
+    expect(row?.subtitle).toBe('vercel-small');
   });
 });

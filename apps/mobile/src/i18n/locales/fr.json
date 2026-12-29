@@ -1053,6 +1053,32 @@
       "title": "Résoudre les fils de discussion de revue corrigés",
       "githubSubtitle": "Lorsqu'une revue ultérieure confirme qu'un signalement antérieur de Kilo est corrigé, résolvez ce fil de discussion de revue. Cela inclut une revue manuelle qui publie sur la PR. Les fils de discussion avec des réponses, ceux d'autres auteurs et les signalements sans preuve certaine restent ouverts.",
       "gitlabSubtitle": "Lorsqu'une revue ultérieure confirme qu'un signalement antérieur de Kilo est corrigé, résolvez ce fil de discussion de revue. Seules les revues automatiques résolvent les fils de discussion ; une revue manuelle les laisse ouverts. Les fils de discussion avec des réponses, ceux d'autres auteurs et les signalements sans preuve certaine restent ouverts."
+    },
+    "compute": {
+      "description": "Choisissez la machine sur laquelle chaque revue de code s'exécute. L'option Kilo par défaut utilise le calcul dédié aux revues.",
+      "defaultDescription": "Utilise le calcul dédié aux revues pour chaque revue.",
+      "reasonKiloHosted": "Les tailles de conteneur hébergées par Kilo ne sont pas disponibles pour les revues de code. Choisissez Kilo par défaut ou une allocation BYOC.",
+      "reasonUnsupportedProvider": "Ce fournisseur de calcul n'est pas disponible pour les revues de code. Choisissez Kilo par défaut ou une allocation BYOC prise en charge.",
+      "reasonNoLongerOffered": "Cette allocation de calcul n'est plus proposée",
+      "reasonSelectionDisabled": "La sélection du calcul n'est pas activée pour cette organisation",
+      "savedUnavailable": "L'allocation de calcul enregistrée est indisponible : {{reason}}. Choisissez Kilo par défaut ou une autre option.",
+      "emptyTitle": "Aucune option de calcul pour les revues n'est disponible",
+      "emptyDescription": "Cette organisation n'a pas encore d'offres de calcul éligibles pour les revues de code.",
+      "errorTitle": "Impossible de charger les options de calcul",
+      "errorDescription": "Vérifiez votre connexion, puis réessayez de charger les options de calcul.",
+      "noticeUnavailableTitle": "Le calcul sélectionné est indisponible",
+      "noticeUnavailableDefault": "L'allocation de calcul sélectionnée est indisponible.",
+      "noticeFallbackDefault": "Les revues de code s'exécutent sur le calcul Kilo par défaut.",
+      "noticeByocTitle": "Les revues de code utilisent votre calcul cloud",
+      "noticeByocBody": "Chaque revue de code s'exécute sur {{label}}. Votre fournisseur cloud facture ce calcul sur votre compte ; les crédits Kilo couvrent uniquement l'utilisation des modèles.",
+      "noticePricingUnavailableTitle": "La tarification des Cloud Agents est indisponible",
+      "noticePricingUnavailableBody": "Les revues de code utilisent des Cloud Agents. Nous n'avons pas pu vérifier la facturation du calcul pour ce compte.",
+      "noticePolicyTitle": "Calcul des revues de code",
+      "noticePaidTitle": "Les revues de code utilisent des Cloud Agents payants",
+      "noticePaidBody": "Chaque revue de code utilise le calcul Cloud Agent, une ressource payante.",
+      "noticePaidUsage": "Utilisation du calcul : {{rate}}. Les coûts de calcul sont facturés sur vos crédits Kilo, séparément de l'utilisation des modèles.",
+      "policyIncluded": "Inclus",
+      "policyRollout": "Sans frais (déploiement)"
     }
   },
   "securityAgent": {

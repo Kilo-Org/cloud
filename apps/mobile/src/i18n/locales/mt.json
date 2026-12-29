@@ -1735,6 +1735,32 @@
       "title": "Issolvi t-threads tar-reviżjoni li ġew irranġati",
       "githubSubtitle": "Meta reviżjoni aktar tard tikkonferma li sejba preċedenti ta' Kilo ġiet irranġata, issolvi dak it-thread tar-reviżjoni. Dan jinkludi reviżjoni manwali li tippubblika fuq il-pull request. Threads b'replajs, threads minn awturi oħra, u sejbiet mingħajr evidenza ċerta jibqgħu miftuħa.",
       "gitlabSubtitle": "Meta reviżjoni aktar tard tikkonferma li sejba preċedenti ta' Kilo ġiet irranġata, issolvi dak it-thread tar-reviżjoni. Huma biss reviżjonijiet awtomatiċi li jsolvu t-threads; reviżjoni manwali tħallihom miftuħa. Threads b'replajs, threads minn awturi oħra, u sejbiet mingħajr evidenza ċerta jibqgħu miftuħa."
+    },
+    "compute": {
+      "description": "Agħżel il-magna li fuqha ssir kull reviżjoni tal-kodiċi. Il-default ta' Kilo juża l-kompjutar ddedikat għar-reviżjoni.",
+      "defaultDescription": "Juża l-kompjutar ddedikat għar-reviżjoni għal kull reviżjoni.",
+      "reasonKiloHosted": "Id-daqsijiet tal-kontejners ospitati minn Kilo mhumiex disponibbli għar-reviżjonijiet tal-kodiċi. Agħżel il-default ta' Kilo jew allokazzjoni BYOC.",
+      "reasonUnsupportedProvider": "Dan il-fornitur tal-kompjutar mhuwiex disponibbli għar-reviżjonijiet tal-kodiċi. Agħżel il-default ta' Kilo jew allokazzjoni BYOC appoġġjata.",
+      "reasonNoLongerOffered": "Din l-allokazzjoni tal-kompjutar m'għadhiex offerta",
+      "reasonSelectionDisabled": "L-għażla tal-kompjutar mhijiex attivata għal din l-organizzazzjoni",
+      "savedUnavailable": "L-allokazzjoni tal-kompjutar issejvjata mhijiex disponibbli: {{reason}}. Agħżel il-default ta' Kilo jew għażla oħra.",
+      "emptyTitle": "M'hemm l-ebda għażliet tal-kompjutar disponibbli għar-reviżjoni",
+      "emptyDescription": "Din l-organizzazzjoni għad m'għandha l-ebda offerta tal-kompjutar eliġibbli għar-reviżjonijiet tal-kodiċi.",
+      "errorTitle": "Ma setgħux jitgħabbew l-għażliet tal-kompjutar",
+      "errorDescription": "Iċċekkja l-konnessjoni tiegħek, imbagħad erġa' pprova tgħabbi l-għażliet tal-kompjutar.",
+      "noticeUnavailableTitle": "Il-kompjutar magħżul mhuwiex disponibbli",
+      "noticeUnavailableDefault": "L-allokazzjoni tal-kompjutar magħżula mhijiex disponibbli.",
+      "noticeFallbackDefault": "Ir-reviżjonijiet tal-kodiċi jaħdmu fuq il-kompjutar default ta' Kilo.",
+      "noticeByocTitle": "Ir-reviżjonijiet tal-kodiċi jużaw il-kompjutar tal-cloud tiegħek",
+      "noticeByocBody": "Kull reviżjoni tal-kodiċi taħdem fuq {{label}}. Il-fornitur tal-cloud tiegħek jikkontabbilha lill-kont tiegħek; il-krediti ta' Kilo jkopru l-użu tal-mudell biss.",
+      "noticePricingUnavailableTitle": "Il-prezzijiet tal-Cloud Agent mhumiex disponibbli",
+      "noticePricingUnavailableBody": "Ir-reviżjonijiet tal-kodiċi jużaw Cloud Agents. Ma stajniex nivverifikaw il-kontabbiltà tal-kompjutar għal dan il-kont.",
+      "noticePolicyTitle": "Il-kompjutar tar-reviżjonijiet tal-kodiċi",
+      "noticePaidTitle": "Ir-reviżjonijiet tal-kodiċi jużaw Cloud Agents imħallsa",
+      "noticePaidBody": "Kull reviżjoni tal-kodiċi tuża kompjutar tal-Cloud Agent, riżors imħallas.",
+      "noticePaidUsage": "Użu tal-kompjutar: {{rate}}. L-ispejjeż tal-kompjutar jiġu ċċarġjati fuq il-krediti ta' Kilo tiegħek, separatament mill-użu tal-mudell.",
+      "policyIncluded": "Inkluż",
+      "policyRollout": "Mingħajr ħlas (tnedija)"
     }
   },
   "securityAgent": {

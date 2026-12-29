@@ -1083,6 +1083,32 @@
       "title": "Reviewthreads voor opgeloste bevindingen als opgelost markeren",
       "githubSubtitle": "Wanneer een latere review bevestigt dat een eerdere bevinding van Kilo is opgelost, wordt die reviewthread als opgelost gemarkeerd. Dit geldt ook voor een handmatige review die op de pull request wordt gepubliceerd. Threads met antwoorden, threads van andere auteurs en bevindingen zonder zeker bewijs blijven open.",
       "gitlabSubtitle": "Wanneer een latere review bevestigt dat een eerdere bevinding van Kilo is opgelost, wordt die reviewthread als opgelost gemarkeerd. Alleen automatische reviews lossen threads op; een handmatige review laat ze open. Threads met antwoorden, threads van andere auteurs en bevindingen zonder zeker bewijs blijven open."
+    },
+    "compute": {
+      "description": "Kies de machine waarop elke code review draait. Kilo-standaard gebruikt de toegewijde rekenkracht voor reviews.",
+      "defaultDescription": "Gebruikt voor elke review de speciale reviewrekenkracht.",
+      "reasonKiloHosted": "Door Kilo gehoste containergroottes zijn niet beschikbaar voor code reviews. Kies Kilo-standaard of een BYOC-allocatie.",
+      "reasonUnsupportedProvider": "Deze rekenkrachtprovider is niet beschikbaar voor code reviews. Kies Kilo-standaard of een ondersteunde BYOC-allocatie.",
+      "reasonNoLongerOffered": "Deze rekenkrachtallocatie wordt niet meer aangeboden",
+      "reasonSelectionDisabled": "Rekenkrachtselectie is niet ingeschakeld voor deze organisatie",
+      "savedUnavailable": "De opgeslagen rekenkrachtallocatie is niet beschikbaar: {{reason}}. Kies Kilo-standaard of een andere optie.",
+      "emptyTitle": "Geen opties voor reviewrekenkracht beschikbaar",
+      "emptyDescription": "Deze organisatie heeft nog geen geschikte rekenkrachtaanbiedingen voor code reviews.",
+      "errorTitle": "Kan rekenkrachtopties niet laden",
+      "errorDescription": "Controleer je verbinding en probeer de rekenkrachtopties opnieuw te laden.",
+      "noticeUnavailableTitle": "Geselecteerde rekenkracht is niet beschikbaar",
+      "noticeUnavailableDefault": "De geselecteerde rekenkrachtallocatie is niet beschikbaar.",
+      "noticeFallbackDefault": "Code reviews draaien op de Kilo-standaardrekenkracht.",
+      "noticeByocTitle": "Code reviews gebruiken je cloudrekenkracht",
+      "noticeByocBody": "Elke code review draait op {{label}}. Je cloudprovider factureert die rekenkracht aan je account; Kilo-credits dekken alleen modelgebruik.",
+      "noticePricingUnavailableTitle": "Prijzen voor Cloud Agents zijn niet beschikbaar",
+      "noticePricingUnavailableBody": "Code reviews gebruiken Cloud Agents. We konden de facturering van rekenkracht voor dit account niet verifiëren.",
+      "noticePolicyTitle": "Rekenkracht voor code reviews",
+      "noticePaidTitle": "Code reviews gebruiken betaalde Cloud Agents",
+      "noticePaidBody": "Elke code review gebruikt rekenkracht van Cloud Agents, een betaalde resource.",
+      "noticePaidUsage": "Rekenkrachtgebruik: {{rate}}. Kosten voor rekenkracht worden in rekening gebracht op je Kilo-credits, los van modelgebruik.",
+      "policyIncluded": "Inbegrepen",
+      "policyRollout": "Geen kosten (uitrol)"
     }
   },
   "securityAgent": {

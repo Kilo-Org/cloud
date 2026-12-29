@@ -640,6 +640,36 @@ describe('useSaveReviewConfig mutationFn payload shape', () => {
     expect(personalSaveMutateMock).not.toHaveBeenCalled();
   });
 
+  it('never forwards the organization-only sandboxAllocation on the personal branch', async () => {
+    const opts = getSaveOptions(PERSONAL_SCOPE, 'github');
+
+    await opts.mutationFn?.({ sandboxAllocation: 'aws-ec2-8g' });
+
+    expect(personalPatchMutateMock).toHaveBeenCalledTimes(1);
+    const sent = personalPatchMutateMock.mock.calls[0]?.[0] as PersonalPatch;
+    expect(sent).toEqual({ platform: 'github' });
+    expect(sent).not.toHaveProperty('sandboxAllocation');
+  });
+
+  it('forwards sandboxAllocation, including clearing to null, only on the organization branch', async () => {
+    const opts = getSaveOptions('org_42', 'github');
+
+    await opts.mutationFn?.({ sandboxAllocation: 'aws-ec2-8g' });
+    expect(orgPatchMutateMock.mock.calls[0]?.[0]).toEqual({
+      organizationId: 'org_42',
+      platform: 'github',
+      sandboxAllocation: 'aws-ec2-8g',
+    });
+
+    await opts.mutationFn?.({ sandboxAllocation: null });
+    expect(orgPatchMutateMock.mock.calls[1]?.[0]).toEqual({
+      organizationId: 'org_42',
+      platform: 'github',
+      sandboxAllocation: null,
+    });
+    expect(personalPatchMutateMock).not.toHaveBeenCalled();
+  });
+
   it('sends ONLY edited fields for a personal github multi-field patch', async () => {
     const opts = getSaveOptions(PERSONAL_SCOPE, 'github');
 

@@ -8,6 +8,7 @@ import Animated, { FadeIn, LinearTransition } from 'react-native-reanimated';
 import { openModelPicker } from '@/components/agents/model-selector';
 import { ActionRequiredBanner } from '@/components/code-reviewer/action-required-banner';
 import { BitbucketOverview } from '@/components/code-reviewer/bitbucket-overview';
+import { CodeReviewComputeNotice } from '@/components/code-reviewer/compute-notice';
 import {
   buildOverviewRows,
   resolveRowOnPress,
@@ -25,7 +26,11 @@ import { RowGroup } from '@/components/ui/row-group';
 import { renderRowTrailing } from '@/components/ui/row-trailing';
 import { Text } from '@/components/ui/text';
 import { TabScreenScrollView } from '@/components/tab-screen';
-import { PLATFORM_CAPABILITIES, type ReviewerPlatform } from '@/lib/code-reviewer-config';
+import {
+  isPersonal,
+  PLATFORM_CAPABILITIES,
+  type ReviewerPlatform,
+} from '@/lib/code-reviewer-config';
 import { canConnectProvider } from '@/lib/code-reviewer-status';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
@@ -43,6 +48,7 @@ import {
   useSaveReviewConfig,
   useToggleReviewer,
 } from '@/lib/hooks/use-code-reviewer';
+import { useReviewComputeOffers } from '@/lib/hooks/use-code-reviewer-compute';
 import { useCouncilEntryAvailable } from '@/lib/hooks/use-reviewer-council';
 import { useReviewerModels } from '@/lib/hooks/use-reviewer-models';
 import { useReviewerScopeTitle } from '@/lib/hooks/use-reviewer-scope-title';
@@ -67,6 +73,10 @@ export function PlatformOverviewScreen({
   const { hasWebhookSyncWarning } = useGitLabWebhookWarning(scope, platform);
   const { models, isLoading: modelsLoading } = useReviewerModels(scope);
   const councilEntryAvailable = useCouncilEntryAvailable(scope);
+  const computeOffers = useReviewComputeOffers({
+    organizationId: isPersonal(scope) ? undefined : scope,
+    repositoryType: platform,
+  });
   const { reducedMotion } = useMotionPolicy();
   // The body of the config read has exactly one surface: rows from cache, an
   // error with retry, or a loading state. Bitbucket renders its own overview,
@@ -225,6 +235,11 @@ export function PlatformOverviewScreen({
                   pushField('council');
                 }
               : undefined,
+          compute: {
+            personal: isPersonal(scope),
+            savedAllocation: data.sandboxAllocation ?? null,
+            capabilities: computeOffers.data,
+          },
         });
 
   return (
@@ -242,6 +257,12 @@ export function PlatformOverviewScreen({
               entering={selectReducedMotionEntrance(reducedMotion, FadeIn.duration(200))}
               className="gap-6"
             >
+              <CodeReviewComputeNotice
+                organizationId={isPersonal(scope) ? undefined : scope}
+                repositoryType={platform}
+                allocation={data.sandboxAllocation ?? null}
+              />
+
               {platform === 'gitlab' && hasWebhookSyncWarning && (
                 <View className="flex-row items-center justify-between rounded-xl bg-warn-tile-bg p-4">
                   <View className="flex-1 pe-3">

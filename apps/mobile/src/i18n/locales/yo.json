@@ -1621,6 +1621,32 @@
       "title": "Yí àwọn ẹ̀ka àtúnyẹ̀wò tí a ti ṣàtúnṣe yanjú",
       "githubSubtitle": "Nígbà tí àtúnyẹ̀wò tó tẹ̀lé bá jẹ́rìí pé a ti ṣàtúnṣe àbùkù Kilo kan tẹ́lẹ̀, yí ẹ̀ka àtúnyẹ̀wò yẹn yanjú. Èyí ní àtúnyẹ̀wò afọwọ́ṣe tí ń gbé jáde sí PR. Àwọn ẹ̀ka tí ó ní àwọn ìdáhùn, àwọn ẹ̀ka láti ọ̀dọ̀ àwọn olùkọ̀wé mìíràn, àti àwọn àbùkù láìsí ẹ̀rí tó dánilójú wà ní ṣíṣí.",
       "gitlabSubtitle": "Nígbà tí àtúnyẹ̀wò tó tẹ̀lé bá jẹ́rìí pé a ti ṣàtúnṣe àbùkù Kilo kan tẹ́lẹ̀, yí ẹ̀ka àtúnyẹ̀wò yẹn yanjú. Àwọn àtúnyẹ̀wò aládàáṣiṣẹ́ nìkan ló máa ń yí àwọn ẹ̀ka yanjú; àtúnyẹ̀wò afọwọ́ṣe ń fi wọ́n sílẹ̀ ní ṣíṣí. Àwọn ẹ̀ka tí ó ní àwọn ìdáhùn, àwọn ẹ̀ka láti ọ̀dọ̀ àwọn olùkọ̀wé mìíràn, àti àwọn àbùkù láìsí ẹ̀rí tó dánilójú wà ní ṣíṣí."
+    },
+    "compute": {
+      "description": "Yan ẹ̀rọ tí àtúnyẹ̀wò kóòdù kọ̀ọ̀kan yóò ṣiṣẹ́ lórí. Àìtẹ́lẹ̀ Kilo ń lo ìṣirò àtúnyẹ̀wò àkànṣe.",
+      "defaultDescription": "Ń lo ìṣirò àtúnyẹ̀wò àkànṣe fún gbogbo àtúnyẹ̀wò.",
+      "reasonKiloHosted": "Àwọn ìwọn agbọ̀n tí Kilo ń gbà kò sí fún àwọn àtúnyẹ̀wò kóòdù. Yan àìtẹ́lẹ̀ Kilo tàbí ìpín BYOC.",
+      "reasonUnsupportedProvider": "Olùpèsè ìṣirò yìí kò sí fún àwọn àtúnyẹ̀wò kóòdù. Yan àìtẹ́lẹ̀ Kilo tàbí ìpín BYOC tí a ṣe àtìlẹ́yìn fún.",
+      "reasonNoLongerOffered": "A kò pèsè ìpín ìṣirò yìí mọ́",
+      "reasonSelectionDisabled": "A kò fi ìṣàyàn ìṣirò ṣiṣẹ́ fún ẹgbẹ́ yìí",
+      "savedUnavailable": "Ìpín ìṣirò tí a fi pamọ́ kò sí: {{reason}}. Yan àìtẹ́lẹ̀ Kilo tàbí àṣàyàn mìíràn.",
+      "emptyTitle": "Kò sí àṣàyàn ìṣirò àtúnyẹ̀wò kankan",
+      "emptyDescription": "Ẹgbẹ́ yìí kò tíì ní àwọn ìpèsè ìṣirò tó yẹ fún àwọn àtúnyẹ̀wò kóòdù.",
+      "errorTitle": "A kò lè gbé àwọn àṣàyàn ìṣirò wọlé",
+      "errorDescription": "Ṣàyẹ̀wò ìsopọ̀ rẹ, lẹ́yìn náà tún gbìyànjú láti gbé àwọn àṣàyàn ìṣirò wọlé.",
+      "noticeUnavailableTitle": "Ìṣirò tí a yàn kò sí",
+      "noticeUnavailableDefault": "Ìpín ìṣirò tí a yàn kò sí.",
+      "noticeFallbackDefault": "Àwọn àtúnyẹ̀wò kóòdù ń ṣiṣẹ́ lórí ìṣirò àìtẹ́lẹ̀ Kilo.",
+      "noticeByocTitle": "Àwọn àtúnyẹ̀wò kóòdù ń lo ìṣirò àwọsánmà rẹ",
+      "noticeByocBody": "Àtúnyẹ̀wò kóòdù kọ̀ọ̀kan ń ṣiṣẹ́ lórí {{label}}. Olùpèsè àwọsánmà rẹ yóò gbé owó ìṣirò yẹn sórí àkọsílẹ̀ rẹ; àwọn kírẹ́dítì Kilo ń bo ìlò àwòṣe nìkan.",
+      "noticePricingUnavailableTitle": "Ìye owó Cloud Agent kò sí",
+      "noticePricingUnavailableBody": "Àwọn àtúnyẹ̀wò kóòdù ń lo àwọn Cloud Agent. A kò lè ṣàyẹ̀wò owó ìṣirò fún àkọsílẹ̀ yìí.",
+      "noticePolicyTitle": "Ìṣirò àtúnyẹ̀wò kóòdù",
+      "noticePaidTitle": "Àwọn àtúnyẹ̀wò kóòdù ń lo àwọn Cloud Agent tí a ń sanwó fún",
+      "noticePaidBody": "Àtúnyẹ̀wò kóòdù kọ̀ọ̀kan ń lo ìṣirò Cloud Agent, ohun èlò tí a ń sanwó fún.",
+      "noticePaidUsage": "Ìlò ìṣirò: {{rate}}. A ń gba owó ìṣirò láti àwọn kírẹ́dítì Kilo rẹ, lọ́tọ̀ọ̀tọ̀ sí ìlò àwòṣe.",
+      "policyIncluded": "Ó wà nínú",
+      "policyRollout": "Kò sí owó (ìtànkálẹ̀)"
     }
   },
   "securityAgent": {

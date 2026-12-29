@@ -71,6 +71,15 @@ const openExternal = vi.hoisted(() => vi.fn());
 const openPicker = vi.hoisted(() => vi.fn());
 
 const councilEntry = vi.hoisted(() => ({ available: false }));
+const computeOffers = vi.hoisted(() => ({ data: undefined as unknown }));
+const computeNoticeCalls = vi.hoisted(
+  () =>
+    [] as {
+      organizationId?: string;
+      repositoryType?: string;
+      allocation?: string | null;
+    }[]
+);
 
 /** Every row the screen handed the row primitive, in render order. */
 const configureRows = vi.hoisted(
@@ -199,6 +208,7 @@ vi.mock('@/components/ui/icons', () => ({
   GitMerge: 'GitMerge',
   MessageSquareText: 'MessageSquareText',
   ScrollText: 'ScrollText',
+  Server: 'Server',
   ShieldCheck: 'ShieldCheck',
   Users: 'Users',
 }));
@@ -220,11 +230,25 @@ vi.mock('@/components/tab-screen', () => ({
   },
 }));
 vi.mock('@/lib/code-reviewer-config', () => ({
+  isPersonal: (scope: string) => scope === 'personal',
   PLATFORM_CAPABILITIES: {
     github: { label: 'GitHub', reviewMd: true, council: true },
     gitlab: { label: 'GitLab', reviewMd: true, council: true },
     bitbucket: { label: 'Bitbucket', reviewMd: false, council: false },
   },
+}));
+vi.mock('@/components/code-reviewer/compute-notice', () => ({
+  CodeReviewComputeNotice: (props: {
+    organizationId?: string;
+    repositoryType?: string;
+    allocation?: string | null;
+  }) => {
+    computeNoticeCalls.push(props);
+    return null;
+  },
+}));
+vi.mock('@/lib/hooks/use-code-reviewer-compute', () => ({
+  useReviewComputeOffers: () => ({ data: computeOffers.data }),
 }));
 vi.mock('@/lib/hooks/use-reviewer-models', () => ({
   useReviewerModels: () => ({ models: [], isLoading: false }),
@@ -423,6 +447,8 @@ beforeEach(() => {
   councilEntry.available = false;
   configureRows.length = 0;
   preferenceRows.length = 0;
+  computeOffers.data = undefined;
+  computeNoticeCalls.length = 0;
 });
 
 describe('PlatformOverviewScreen provider status gating', () => {
@@ -1293,5 +1319,60 @@ describe('PlatformOverviewScreen council entry', () => {
 
     expect(councilRow()).toBeUndefined();
     renderer.unmount();
+  });
+});
+
+describe('PlatformOverviewScreen compute integration', () => {
+  function computeRow() {
+    return configureRows.find(row => row.title === i18n.t('cloudAgent.compute.title'));
+  }
+
+  it('shows the organization Compute row and passes the saved allocation to the notice', async () => {
+    computeOffers.data = {
+      enabled: true,
+      options: [
+        {
+          allocation: {
+            provider: { id: 'aws-ec2', account: 'byoc' },
+            instanceType: 'm7i.large',
+          },
+        },
+      ],
+    };
+    config.data = makeConfig({ sandboxAllocation: 'aws-ec2-8g' });
+
+    const renderer = await render('org-1', 'github');
+
+    expect(computeRow()?.subtitle).toBe('AWS EC2 · 2 vCPU · 8 GiB');
+    expect(computeNoticeCalls.at(-1)).toEqual({
+      organizationId: 'org-1',
+      repositoryType: 'github',
+      allocation: 'aws-ec2-8g',
+    });
+
+    act(() => {
+      computeRow()?.onPress?.();
+    });
+    expect(routerPush).toHaveBeenCalledWith('/(app)/code-reviewer/org-1/github/compute');
+    renderer.unmount();
+  });
+
+  it('hides the Compute row on personal scopes and with no offers to clear', async () => {
+    computeOffers.data = { enabled: true, options: [] };
+    config.data = makeConfig({ sandboxAllocation: null });
+
+    const personal = await render('personal', 'github');
+    expect(computeRow()).toBeUndefined();
+    expect(computeNoticeCalls.at(-1)?.organizationId).toBeUndefined();
+    personal.unmount();
+
+    const org = await render('org-1', 'gitlab');
+    expect(computeRow()).toBeUndefined();
+    expect(computeNoticeCalls.at(-1)).toEqual({
+      organizationId: 'org-1',
+      repositoryType: 'gitlab',
+      allocation: null,
+    });
+    org.unmount();
   });
 });

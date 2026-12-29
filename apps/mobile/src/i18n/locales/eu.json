@@ -1645,6 +1645,32 @@
       "title": "Ebatzi konpondutako berrikuspen-hariak",
       "githubSubtitle": "Beranduagoko berrikuspen batek Kilo-ren aurreko aurkikuntza bat konponduta dagoela baieztatzen duenean, ebatzi berrikuspen-hari hori. Honek PRan argitaratzen duen eskuzko berrikuspena ere barne hartzen du. Erantzunak dituzten hariak, beste egile batzuen hariak eta ebidentzia ziurrik gabeko aurkikuntzak irekita jarraitzen dute.",
       "gitlabSubtitle": "Beranduagoko berrikuspen batek Kilo-ren aurreko aurkikuntza bat konponduta dagoela baieztatzen duenean, ebatzi berrikuspen-hari hori. Berrikuspen automatikoek soilik ebazten dituzte hariak; eskuzko berrikuspen batek irekita uzten ditu. Erantzunak dituzten hariak, beste egile batzuen hariak eta ebidentzia ziurrik gabeko aurkikuntzak irekita jarraitzen dute."
+    },
+    "compute": {
+      "description": "Aukeratu kode-berrikuspen bakoitza exekutatzen den makina. Kilo lehenetsiak berrikuspen-konputazio dedikatua erabiltzen du.",
+      "defaultDescription": "Berrikuspen bakoitzerako berrikuspen-konputazio dedikatua erabiltzen du.",
+      "reasonKiloHosted": "Kilok ostatutako edukiontzi-tamainak ez daude erabilgarri kode-berrikuspenetarako. Aukeratu Kilo lehenetsia edo BYOC esleipen bat.",
+      "reasonUnsupportedProvider": "Konputazio-hornitzaile hau ez dago erabilgarri kode-berrikuspenetarako. Aukeratu Kilo lehenetsia edo onartutako BYOC esleipen bat.",
+      "reasonNoLongerOffered": "Konputazio-esleipen hau ez da jada eskaintzen",
+      "reasonSelectionDisabled": "Erakunde honetan ez dago konputazio-hautaketa gaituta",
+      "savedUnavailable": "Gordetako konputazio-esleipena ez dago erabilgarri: {{reason}}. Aukeratu Kilo lehenetsia edo beste aukera bat.",
+      "emptyTitle": "Ez dago berrikuspen-konputaziorako aukerarik erabilgarri",
+      "emptyDescription": "Erakunde honek ez du oraindik kode-berrikuspenetarako konputazio-eskaintza egokirik.",
+      "errorTitle": "Ezin izan dira konputazio-aukerak kargatu",
+      "errorDescription": "Egiaztatu zure konexioa, eta saiatu konputazio-aukerak berriro kargatzen.",
+      "noticeUnavailableTitle": "Hautatutako konputazioa ez dago erabilgarri",
+      "noticeUnavailableDefault": "Hautatutako konputazio-esleipena ez dago erabilgarri.",
+      "noticeFallbackDefault": "Kode-berrikuspenak Kiloren konputazio lehenetsian exekutatzen dira.",
+      "noticeByocTitle": "Kode-berrikuspenek zure hodeiko konputazioa erabiltzen dute",
+      "noticeByocBody": "Kode-berrikuspen bakoitza {{label}} baliabidean exekutatzen da. Zure hodeiko hornitzaileak konputazio hori zure kontuan fakturatzen du; Kilo-kredituak modeloaren erabilera estaltzen dute soilik.",
+      "noticePricingUnavailableTitle": "Cloud Agent-en prezioak ez daude erabilgarri",
+      "noticePricingUnavailableBody": "Kode-berrikuspenek Cloud Agent erabiltzen dute. Ezin izan dugu kontu honetako konputazio-fakturazioa egiaztatu.",
+      "noticePolicyTitle": "Kode-berrikuspenerako konputazioa",
+      "noticePaidTitle": "Kode-berrikuspenek ordainpeko Cloud Agent erabiltzen dute",
+      "noticePaidBody": "Kode-berrikuspen bakoitzak Cloud Agent konputazioa erabiltzen du, baliabide ordaindua dena.",
+      "noticePaidUsage": "Konputazio-erabilera: {{rate}}. Konputazio-kostuak zure Kilo-kredituei kargatzen zaizkie, modeloaren erabileratik bereizita.",
+      "policyIncluded": "Sartuta",
+      "policyRollout": "Kargurik ez (hedapena)"
     }
   },
   "securityAgent": {

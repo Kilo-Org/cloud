@@ -1645,6 +1645,32 @@
       "title": "Lahenda parandatud ülevaatuse lõimed",
       "githubSubtitle": "Kui hilisem ülevaatus kinnitab, et varasem Kilo leid on parandatud, lahenda see ülevaatuse lõim. See hõlmab ka käsitsi tehtud ülevaatust, mis avaldatakse PR-i juurde. Vastustega lõimed, teiste autorite lõimed ja leiud, mille kohta puuduvad kindlad tõendid, jäävad avatuks.",
       "gitlabSubtitle": "Kui hilisem ülevaatus kinnitab, et varasem Kilo leid on parandatud, lahenda see ülevaatuse lõim. Lõimi lahendavad ainult automaatsed ülevaatused; käsitsi tehtud ülevaatus jätab need avatuks. Vastustega lõimed, teiste autorite lõimed ja leiud, mille kohta puuduvad kindlad tõendid, jäävad avatuks."
+    },
+    "compute": {
+      "description": "Vali masin, millel iga koodiülevaatus töötab. Kilo vaikevalik kasutab ülevaatuse jaoks ettenähtud arvutusressurssi.",
+      "defaultDescription": "Kasutab iga ülevaatuse jaoks selleks ettenähtud arvutusressurssi.",
+      "reasonKiloHosted": "Kilo majutatud konteineri suurused ei ole koodiülevaatusteks saadaval. Vali Kilo vaikevalik või BYOC-eraldus.",
+      "reasonUnsupportedProvider": "See arvutusteenuse pakkuja ei ole koodiülevaatusteks saadaval. Vali Kilo vaikevalik või toetatud BYOC-eraldus.",
+      "reasonNoLongerOffered": "Seda arvutuseraldust enam ei pakuta",
+      "reasonSelectionDisabled": "Selle organisatsiooni jaoks ei ole arvutusressursside valik lubatud",
+      "savedUnavailable": "Salvestatud arvutuseraldus ei ole saadaval: {{reason}}. Vali Kilo vaikevalik või mõni muu valik.",
+      "emptyTitle": "Ülevaatuse jaoks pole arvutusvalikuid saadaval",
+      "emptyDescription": "Sellel organisatsioonil pole veel koodiülevaatusteks sobivaid arvutuspakkumisi.",
+      "errorTitle": "Arvutusvalikuid ei õnnestunud laadida",
+      "errorDescription": "Kontrolli ühendust ja proovi seejärel arvutusvalikuid uuesti laadida.",
+      "noticeUnavailableTitle": "Valitud arvutusressurss ei ole saadaval",
+      "noticeUnavailableDefault": "Valitud arvutuseraldus ei ole saadaval.",
+      "noticeFallbackDefault": "Koodiülevaatused toimuvad Kilo vaikevaliku arvutusressursil.",
+      "noticeByocTitle": "Koodiülevaatused kasutavad sinu pilvearvutusressurssi",
+      "noticeByocBody": "Iga koodiülevaatus töötab ressursil {{label}}. Sinu pilveteenuse pakkuja esitab selle arvutusressursi eest arve sinu kontole; Kilo krediidid katavad ainult mudeli kasutamise.",
+      "noticePricingUnavailableTitle": "Cloud Agentide hinnastus ei ole saadaval",
+      "noticePricingUnavailableBody": "Koodiülevaatused kasutavad Cloud Agente. Me ei saanud selle konto arvutusressursside arveldust kontrollida.",
+      "noticePolicyTitle": "Koodiülevaatuste arvutusressurss",
+      "noticePaidTitle": "Koodiülevaatused kasutavad tasulisi Cloud Agente",
+      "noticePaidBody": "Iga koodiülevaatus kasutab Cloud Agenti arvutusressurssi, mis on tasuline ressurss.",
+      "noticePaidUsage": "Arvutusressursi kasutus: {{rate}}. Arvutusressursi kulud võetakse sinu Kilo krediitidest, eraldi mudeli kasutusest.",
+      "policyIncluded": "Sisaldub",
+      "policyRollout": "Tasu ei võeta (kasutuselevõtt)"
     }
   },
   "securityAgent": {

@@ -1645,6 +1645,32 @@
       "title": "Xalli dunaha dib-u-eegista ee la hagaajiyay",
       "githubSubtitle": "Marka dib-u-eegis dambe uu xaqiijiyo in natiijo Kilo hore la hagaajiyay, xalli dunta dib-u-eegistaas. Tan waxaa ku jira dib-u-eegis gacan ah oo lagu daabaco codsiga isku-daridda. Dunaha leh jawaabo, dunaha ka yimid qorayaal kale, iyo natiijooyin aan caddayn la hubin lahayn way sii furan yihiin.",
       "gitlabSubtitle": "Marka dib-u-eegis dambe uu xaqiijiyo in natiijo Kilo hore la hagaajiyay, xalli dunta dib-u-eegistaas. Kaliya dib-u-eegisyo otomaatig ah ayaa xalliya dunaha; dib-u-eegis gacan ah ayaa iyaga furan ka dhigta. Dunaha leh jawaabo, dunaha ka yimid qorayaal kale, iyo natiijooyin aan caddayn la hubin lahayn way sii furan yihiin."
+    },
+    "compute": {
+      "description": "Dooro mishiinka dib-u-eegis koodh kastaa ku socdo. Caadiga Kilo wuxuu isticmaalaa xisaabinta dib-u-eegista gaarka ah.",
+      "defaultDescription": "Waxay isticmaashaa xisaabinta dib-u-eegista gaarka ah dib-u-eegis kasta.",
+      "reasonKiloHosted": "Cabbirada konteenarada ee ay martigeliso Kilo lama heli karo dib-u-eegista koodhka. Dooro caadiga Kilo ama qoondaynta BYOC.",
+      "reasonUnsupportedProvider": "Bixiyahan xisaabinta lama heli karo dib-u-eegista koodhka. Dooro caadiga Kilo ama qoondaynta BYOC ee la taageeray.",
+      "reasonNoLongerOffered": "Qoondaynta xisaabintan mar dambe lama bixiyo",
+      "reasonSelectionDisabled": "Doorashada xisaabinta lama hawlgelin ururkan",
+      "savedUnavailable": "Qoondaynta xisaabinta ee la kaydiyay lama heli karo: {{reason}}. Dooro caadiga Kilo ama ikhtiyaar kale.",
+      "emptyTitle": "Ma jiraan ikhtiyaarro xisaabinta dib-u-eegista oo la heli karo",
+      "emptyDescription": "Ururkan weli ma laha dalabyo xisaabinta oo u qalma dib-u-eegista koodhka.",
+      "errorTitle": "Lama soo dejin karin ikhtiyaarada xisaabinta",
+      "errorDescription": "Hubi xiriirkaaga, kadibna isku day mar kale soo dejinta ikhtiyaarada xisaabinta.",
+      "noticeUnavailableTitle": "Xisaabinta la doortay lama heli karo",
+      "noticeUnavailableDefault": "Qoondaynta xisaabinta ee la doortay lama heli karo.",
+      "noticeFallbackDefault": "Dib-u-eegista koodhka waxay ku socotaa xisaabinta caadiga ah ee Kilo.",
+      "noticeByocTitle": "Dib-u-eegista koodhka waxay isticmaashaa xisaabinta daruurahaaga",
+      "noticeByocBody": "Dib-u-eegis koodh kastaa wuxuu ku socdaa {{label}}. Bixiyaha daruurahaaga wuxuu xisaabintaas ku dallacaa akoonkaaga; dhibcaha Kilo waxay daboolaan kaliya isticmaalka moodelka.",
+      "noticePricingUnavailableTitle": "Qiimaha Cloud Agent lama heli karo",
+      "noticePricingUnavailableBody": "Dib-u-eegista koodhka waxay isticmaalaan Cloud Agents. Lama xaqiijin karin biilka xisaabinta ee akoonkan.",
+      "noticePolicyTitle": "Xisaabinta dib-u-eegista koodhka",
+      "noticePaidTitle": "Dib-u-eegista koodhka waxay isticmaalaan Cloud Agents lacag ah",
+      "noticePaidBody": "Dib-u-eegis koodh kastaa wuxuu isticmaalaa xisaabinta Cloud Agent, oo ah kheyraad lacag ah.",
+      "noticePaidUsage": "Isticmaalka xisaabinta: {{rate}}. Kharashka xisaabinta waxaa lagu dallacaa dhibcahaaga Kilo, si gooni ah uga duwan isticmaalka moodelka.",
+      "policyIncluded": "Ku jira",
+      "policyRollout": "Lacag la'aan (faafin)"
     }
   },
   "securityAgent": {

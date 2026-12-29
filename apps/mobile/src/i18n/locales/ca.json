@@ -1675,6 +1675,32 @@
       "title": "Resol els fils de revisió corregits",
       "githubSubtitle": "Quan una revisió posterior confirma que una incidència anterior de Kilo s'ha corregit, resol aquell fil de revisió. Això inclou una revisió manual que es publica a la PR. Els fils amb respostes, els fils d'altres autors i les incidències sense proves concloents es mantenen oberts.",
       "gitlabSubtitle": "Quan una revisió posterior confirma que una incidència anterior de Kilo s'ha corregit, resol aquell fil de revisió. Només les revisions automàtiques resolen els fils; una revisió manual els deixa oberts. Els fils amb respostes, els fils d'altres autors i les incidències sense proves concloents es mantenen oberts."
+    },
+    "compute": {
+      "description": "Tria la màquina en què s'executa cada revisió de codi. El valor predeterminat de Kilo utilitza el còmput dedicat per a revisions.",
+      "defaultDescription": "Utilitza el còmput dedicat per a revisions per a cada revisió.",
+      "reasonKiloHosted": "Les mides de contenidor allotjades per Kilo no estan disponibles per a les revisions de codi. Tria el valor predeterminat de Kilo o una assignació BYOC.",
+      "reasonUnsupportedProvider": "Aquest proveïdor de còmput no està disponible per a les revisions de codi. Tria el valor predeterminat de Kilo o una assignació BYOC compatible.",
+      "reasonNoLongerOffered": "Aquesta assignació de còmput ja no s'ofereix",
+      "reasonSelectionDisabled": "La selecció de còmput no està habilitada per a aquesta organització",
+      "savedUnavailable": "L'assignació de còmput desada no està disponible: {{reason}}. Tria el valor predeterminat de Kilo o una altra opció.",
+      "emptyTitle": "No hi ha opcions de còmput per a revisions disponibles",
+      "emptyDescription": "Aquesta organització encara no té ofertes de còmput elegibles per a revisions de codi.",
+      "errorTitle": "No s'han pogut carregar les opcions de còmput",
+      "errorDescription": "Comprova la connexió i torna a provar de carregar les opcions de còmput.",
+      "noticeUnavailableTitle": "El còmput seleccionat no està disponible",
+      "noticeUnavailableDefault": "L'assignació de còmput seleccionada no està disponible.",
+      "noticeFallbackDefault": "Les revisions de codi s'executen amb el còmput predeterminat de Kilo.",
+      "noticeByocTitle": "Les revisions de codi utilitzen el teu còmput al núvol",
+      "noticeByocBody": "Cada revisió de codi s'executa a {{label}}. El teu proveïdor al núvol factura aquest còmput al teu compte; els crèdits de Kilo només cobreixen l'ús de models.",
+      "noticePricingUnavailableTitle": "Els preus dels agents al núvol no estan disponibles",
+      "noticePricingUnavailableBody": "Les revisions de codi utilitzen agents al núvol. No hem pogut verificar la facturació del còmput per a aquest compte.",
+      "noticePolicyTitle": "Còmput per a revisions de codi",
+      "noticePaidTitle": "Les revisions de codi utilitzen agents al núvol de pagament",
+      "noticePaidBody": "Cada revisió de codi utilitza còmput d'agent al núvol, un recurs de pagament.",
+      "noticePaidUsage": "Ús de còmput: {{rate}}. Els costos de còmput es cobren dels teus crèdits de Kilo, a part de l'ús de models.",
+      "policyIncluded": "Inclòs",
+      "policyRollout": "Sense càrrec (desplegament)"
     }
   },
   "securityAgent": {

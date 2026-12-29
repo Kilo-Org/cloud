@@ -1645,6 +1645,32 @@
       "title": "Tuzatilgan ko'rib chiqish mavzularini hal qilish",
       "githubSubtitle": "Keyingi ko'rib chiqish avvalgi Kilo topilmasi tuzatilganini tasdiqlasa, o'sha ko'rib chiqish mavzusini hal qiling. Bunga PRga natija joylashtiradigan qo'lda ko'rib chiqish ham kiradi. Javob yozilgan mavzular, boshqa mualliflarning mavzulari va aniq dalilsiz topilmalar ochiq qoladi.",
       "gitlabSubtitle": "Keyingi ko'rib chiqish avvalgi Kilo topilmasi tuzatilganini tasdiqlasa, o'sha ko'rib chiqish mavzusini hal qiling. Faqat avtomatik ko'rib chiqishlar mavzularni hal qiladi; qo'lda ko'rib chiqish ularni ochiq qoldiradi. Javob yozilgan mavzular, boshqa mualliflarning mavzulari va aniq dalilsiz topilmalar ochiq qoladi."
+    },
+    "compute": {
+      "description": "Har bir kodni ko'rib chiqish qaysi mashinada ishlashini tanlang. Kilo standarti ko'rib chiqish uchun maxsus hisoblash resursidan foydalanadi.",
+      "defaultDescription": "Har bir ko'rib chiqish uchun maxsus ko'rib chiqish hisoblash resursidan foydalanadi.",
+      "reasonKiloHosted": "Kilo tomonidan joylashtirilgan konteyner o'lchamlari kodni ko'rib chiqish uchun mavjud emas. Kilo standartini yoki BYOC ajratmasini tanlang.",
+      "reasonUnsupportedProvider": "Bu hisoblash provayderi kodni ko'rib chiqish uchun mavjud emas. Kilo standartini yoki qo'llab-quvvatlanadigan BYOC ajratmasini tanlang.",
+      "reasonNoLongerOffered": "Bu hisoblash ajratmasi endi taklif etilmaydi",
+      "reasonSelectionDisabled": "Ushbu tashkilot uchun hisoblash resursini tanlash yoqilmagan",
+      "savedUnavailable": "Saqlangan hisoblash ajratmasi mavjud emas: {{reason}}. Kilo standartini yoki boshqa variantni tanlang.",
+      "emptyTitle": "Ko'rib chiqish uchun hisoblash variantlari mavjud emas",
+      "emptyDescription": "Bu tashkilotda hozircha kodni ko'rib chiqish uchun mos hisoblash takliflari yo'q.",
+      "errorTitle": "Hisoblash variantlarini yuklab bo'lmadi",
+      "errorDescription": "Ulanishni tekshiring, so'ng hisoblash variantlarini qayta yuklashga urinib ko'ring.",
+      "noticeUnavailableTitle": "Tanlangan hisoblash resursi mavjud emas",
+      "noticeUnavailableDefault": "Tanlangan hisoblash ajratmasi mavjud emas.",
+      "noticeFallbackDefault": "Kodni ko'rib chiqish Kilo standart hisoblash resursida ishlaydi.",
+      "noticeByocTitle": "Kodni ko'rib chiqish sizning bulutli hisoblashingizdan foydalanadi",
+      "noticeByocBody": "Har bir kodni ko'rib chiqish {{label}} da ishlaydi. Bulut provayderingiz o'sha hisoblash uchun hisobingizga hisob-faktura yuboradi; Kilo kreditlari faqat modeldan foydalanishni qoplaydi.",
+      "noticePricingUnavailableTitle": "Cloud Agent narxlari mavjud emas",
+      "noticePricingUnavailableBody": "Kodni ko'rib chiqish Cloud Agents dan foydalanadi. Bu hisob uchun hisoblash to'lovini tekshira olmadik.",
+      "noticePolicyTitle": "Kodni ko'rib chiqish hisoblash resursi",
+      "noticePaidTitle": "Kodni ko'rib chiqish pullik Cloud Agents dan foydalanadi",
+      "noticePaidBody": "Har bir kodni ko'rib chiqish Cloud Agent hisoblash resursidan, ya'ni pullik resursdan foydalanadi.",
+      "noticePaidUsage": "Hisoblashdan foydalanish: {{rate}}. Hisoblash xarajatlari modeldan foydalanishdan alohida Kilo kreditlaringizdan yechiladi.",
+      "policyIncluded": "Kiritilgan",
+      "policyRollout": "To'lovsiz (joriy etish)"
     }
   },
   "securityAgent": {

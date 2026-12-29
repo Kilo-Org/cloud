@@ -1645,6 +1645,32 @@
       "title": "Rezoud fil revizyon ki korije yo",
       "githubSubtitle": "Lè yon revizyon ki vin apre konfime yon konsta Kilo ki pi bonè fin korije, rezoud fil revizyon sa a. Sa gen ladan yon revizyon manyèl ki pibliye nan PR la. Fil ki gen repons, fil ki soti nan lòt otè, ak konsta ki pa gen prèv ki sèten rete ouvè.",
       "gitlabSubtitle": "Lè yon revizyon ki vin apre konfime yon konsta Kilo ki pi bonè fin korije, rezoud fil revizyon sa a. Se sèlman revizyon otomatik ki rezoud fil yo; yon revizyon manyèl kite yo ouvè. Fil ki gen repons, fil ki soti nan lòt otè, ak konsta ki pa gen prèv ki sèten rete ouvè."
+    },
+    "compute": {
+      "description": "Chwazi machin chak revizyon kòd la ap kouri sou li. Kilo default la sèvi ak kalkil dedye pou revizyon an.",
+      "defaultDescription": "Li sèvi ak kalkil dedye pou revizyon an pou chak revizyon.",
+      "reasonKiloHosted": "Gwosè kontenè Kilo-hosted yo pa disponib pou revizyon kòd yo. Chwazi Kilo default oswa yon alokasyon BYOC.",
+      "reasonUnsupportedProvider": "Founisè kalkil sa a pa disponib pou revizyon kòd yo. Chwazi Kilo default oswa yon alokasyon BYOC ki sipòte.",
+      "reasonNoLongerOffered": "Yo pa ofri alokasyon kalkil sa a ankò",
+      "reasonSelectionDisabled": "Seleksyon kalkil pa aktive pou òganizasyon sa a",
+      "savedUnavailable": "Alokasyon kalkil ki anrejistre a pa disponib: {{reason}}. Chwazi Kilo default oswa yon lòt opsyon.",
+      "emptyTitle": "Pa gen opsyon kalkil pou revizyon ki disponib",
+      "emptyDescription": "Òganizasyon sa a pa gen okenn ofè kalkil ki kalifye pou revizyon kòd yo pou kounye a.",
+      "errorTitle": "Nou pa t ka chaje opsyon kalkil yo",
+      "errorDescription": "Tcheke koneksyon ou, epi eseye chaje opsyon kalkil yo ankò.",
+      "noticeUnavailableTitle": "Kalkil ki chwazi a pa disponib",
+      "noticeUnavailableDefault": "Alokasyon kalkil ki chwazi a pa disponib.",
+      "noticeFallbackDefault": "Revizyon kòd yo kouri sou kalkil default Kilo a.",
+      "noticeByocTitle": "Revizyon kòd yo sèvi ak kalkil nwaj ou a",
+      "noticeByocBody": "Chak revizyon kòd kouri sou {{label}}. Founisè nwaj ou a faktire kalkil sa a sou kont ou a; kredi Kilo yo kouvri sèlman itilizasyon modèl yo.",
+      "noticePricingUnavailableTitle": "Pri Cloud Agent yo pa disponib",
+      "noticePricingUnavailableBody": "Revizyon kòd yo sèvi ak Cloud Agents. Nou pa t ka verifye faktirasyon kalkil pou kont sa a.",
+      "noticePolicyTitle": "Kalkil pou revizyon kòd",
+      "noticePaidTitle": "Revizyon kòd yo sèvi ak Cloud Agents ki peye",
+      "noticePaidBody": "Chak revizyon kòd sèvi ak kalkil Cloud Agent, yon resous ki peye.",
+      "noticePaidUsage": "Itilizasyon kalkil: {{rate}}. Depans kalkil yo faktire sou kredi Kilo ou yo, separeman de itilizasyon modèl yo.",
+      "policyIncluded": "Enkli",
+      "policyRollout": "Pa gen frè (deplwaman)"
     }
   },
   "securityAgent": {

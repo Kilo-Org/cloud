@@ -1645,6 +1645,32 @@
       "title": "Warware zaren bita da aka gyara",
       "githubSubtitle": "Lokacin da wani bita na baya ya tabbatar da an gyara wani abu da Kilo ya gano a baya, warware wannan zaren bita. Wannan ya haɗa da bita na hannu da ke bugawa zuwa buƙatar ja. Zaren da ke da amsoshi, zaren daga wasu marubuta, da abubuwan da aka gano ba tare da tabbataccen shaida ba suna kasancewa a buɗe.",
       "gitlabSubtitle": "Lokacin da wani bita na baya ya tabbatar da an gyara wani abu da Kilo ya gano a baya, warware wannan zaren bita. Bita ta atomatik ne kawai ke warware zaren; bita na hannu yana barin su a buɗe. Zaren da ke da amsoshi, zaren daga wasu marubuta, da abubuwan da aka gano ba tare da tabbataccen shaida ba suna kasancewa a buɗe."
+    },
+    "compute": {
+      "description": "Zaɓi injin da kowace bitar lambar shiri ke gudana a kai. Kilo na asali yana amfani da lissafin bita na musamman.",
+      "defaultDescription": "Yana amfani da lissafin bita na musamman ga kowace bita.",
+      "reasonKiloHosted": "Girman kwantena da Kilo ke ɗauka ba su samuwa ga bitar lambar shiri. Zaɓi Kilo na asali ko rabon BYOC.",
+      "reasonUnsupportedProvider": "Wannan mai ba da lissafin ba ya samuwa ga bitar lambar shiri. Zaɓi Kilo na asali ko rabon BYOC da ake tallafawa.",
+      "reasonNoLongerOffered": "Ba a sake ba da wannan rabon lissafin ba",
+      "reasonSelectionDisabled": "Ba a kunna zaɓin lissafi ba ga wannan ƙungiyar",
+      "savedUnavailable": "Rabin lissafin da aka adana ba ya samuwa: {{reason}}. Zaɓi Kilo na asali ko wata zaɓi.",
+      "emptyTitle": "Babu zaɓuɓɓukan lissafin bita da suka samuwa",
+      "emptyDescription": "Wannan ƙungiyar ba ta da tayin lissafi da ya cancanta ga bitar lambar shiri tukuna.",
+      "errorTitle": "An kasa loda zaɓuɓɓukan lissafi",
+      "errorDescription": "Duba haɗin ka, sannan ka sake gwada loda zaɓuɓɓukan lissafi.",
+      "noticeUnavailableTitle": "Lissafin da aka zaɓa ba ya samuwa",
+      "noticeUnavailableDefault": "Rabin lissafin da aka zaɓa ba ya samuwa.",
+      "noticeFallbackDefault": "Bitar lambar shiri tana gudana a kan lissafin Kilo na asali.",
+      "noticeByocTitle": "Bitar lambar shiri tana amfani da lissafin girgijinka",
+      "noticeByocBody": "Kowace bitar lambar shiri tana gudana a kan {{label}}. Mai ba da girgijinka yana cajin wannan lissafin a asusunka; kuɗin Kilo yana biya amfani da samfurin kawai.",
+      "noticePricingUnavailableTitle": "Farashin Cloud Agent ba ya samuwa",
+      "noticePricingUnavailableBody": "Bitar lambar shiri tana amfani da Cloud Agents. Ba mu iya tabbatar da lissafin kuɗin lissafi na wannan asusu ba.",
+      "noticePolicyTitle": "Lissafin bitar lambar shiri",
+      "noticePaidTitle": "Bitar lambar shiri tana amfani da Cloud Agents masu kuɗi",
+      "noticePaidBody": "Kowace bitar lambar shiri tana amfani da lissafin Cloud Agent, wanda abu ne mai kuɗi.",
+      "noticePaidUsage": "Amfani da lissafi: {{rate}}. Ana cajin kuɗin lissafi a kuɗin Kilo ɗinka, daban da amfani da samfurin.",
+      "policyIncluded": "An haɗa",
+      "policyRollout": "Babu caji (fitarwa)"
     }
   },
   "securityAgent": {

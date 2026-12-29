@@ -1645,6 +1645,32 @@
       "title": "Markera åtgärdade granskningstrådar som lösta",
       "githubSubtitle": "När en senare granskning bekräftar att ett tidigare fynd från Kilo har åtgärdats markerar du granskningstråden som löst. Detta gäller även en manuell granskning som publiceras till pull requesten. Trådar med svar, trådar från andra författare och fynd utan säker bevisning förblir öppna.",
       "gitlabSubtitle": "När en senare granskning bekräftar att ett tidigare fynd från Kilo har åtgärdats markerar du granskningstråden som löst. Endast automatiska granskningar markerar trådar som lösta; en manuell granskning lämnar dem öppna. Trådar med svar, trådar från andra författare och fynd utan säker bevisning förblir öppna."
+    },
+    "compute": {
+      "description": "Välj vilken maskin varje kodgranskning körs på. Kilos standard använder den dedikerade beräkningsresursen för granskningar.",
+      "defaultDescription": "Använder den dedikerade beräkningsresursen för granskningar till varje granskning.",
+      "reasonKiloHosted": "Containerstorlekar som hanteras av Kilo är inte tillgängliga för kodgranskningar. Välj Kilos standard eller en BYOC-allokering.",
+      "reasonUnsupportedProvider": "Den här beräkningsleverantören är inte tillgänglig för kodgranskningar. Välj Kilos standard eller en BYOC-allokering som stöds.",
+      "reasonNoLongerOffered": "Den här beräkningsallokeringen erbjuds inte längre",
+      "reasonSelectionDisabled": "Val av beräkningsresurs är inte aktiverat för den här organisationen",
+      "savedUnavailable": "Den sparade beräkningsallokeringen är inte tillgänglig: {{reason}}. Välj Kilos standard eller ett annat alternativ.",
+      "emptyTitle": "Inga beräkningsalternativ för granskningar är tillgängliga",
+      "emptyDescription": "Den här organisationen har ännu inga kvalificerade beräkningserbjudanden för kodgranskningar.",
+      "errorTitle": "Det gick inte att läsa in beräkningsalternativen",
+      "errorDescription": "Kontrollera din anslutning och försök sedan läsa in beräkningsalternativen igen.",
+      "noticeUnavailableTitle": "Vald beräkningsresurs är inte tillgänglig",
+      "noticeUnavailableDefault": "Den valda beräkningsallokeringen är inte tillgänglig.",
+      "noticeFallbackDefault": "Kodgranskningar körs på Kilos standardberäkningsresurs.",
+      "noticeByocTitle": "Kodgranskningar använder din beräkningsresurs i molnet",
+      "noticeByocBody": "Varje kodgranskning körs på {{label}}. Din molnleverantör fakturerar beräkningsresursen till ditt konto; Kilo-krediter täcker endast modellanvändning.",
+      "noticePricingUnavailableTitle": "Priser för Cloud Agent är inte tillgängliga",
+      "noticePricingUnavailableBody": "Kodgranskningar använder Cloud Agents. Vi kunde inte verifiera beräkningsfaktureringen för det här kontot.",
+      "noticePolicyTitle": "Beräkningsresurs för kodgranskning",
+      "noticePaidTitle": "Kodgranskningar använder betalda Cloud Agents",
+      "noticePaidBody": "Varje kodgranskning använder beräkningsresurser från Cloud Agent, en betald resurs.",
+      "noticePaidUsage": "Beräkningsanvändning: {{rate}}. Beräkningskostnader debiteras dina Kilo-krediter, separat från modellanvändning.",
+      "policyIncluded": "Inkluderad",
+      "policyRollout": "Ingen kostnad (utrullning)"
     }
   },
   "securityAgent": {

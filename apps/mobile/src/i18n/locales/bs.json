@@ -1675,6 +1675,32 @@
       "title": "Riješi ispravljene niti pregleda",
       "githubSubtitle": "Kada kasniji pregled potvrdi da je raniji Kilo nalaz ispravljen, riješi tu nit pregleda. To uključuje ručni pregled koji se objavljuje na PR. Niti s odgovorima, niti drugih autora i nalazi bez sigurnih dokaza ostaju otvoreni.",
       "gitlabSubtitle": "Kada kasniji pregled potvrdi da je raniji Kilo nalaz ispravljen, riješi tu nit pregleda. Samo automatski pregledi rješavaju niti; ručni pregled ih ostavlja otvorenim. Niti s odgovorima, niti drugih autora i nalazi bez sigurnih dokaza ostaju otvoreni."
+    },
+    "compute": {
+      "description": "Odaberite mašinu na kojoj se pokreće svaki pregled koda. Kilo zadano koristi namjenske računalne resurse za preglede.",
+      "defaultDescription": "Za svaki pregled koristi namjenske računalne resurse za pregled koda.",
+      "reasonKiloHosted": "Veličine kontejnera hostanih kod Kila nisu dostupne za preglede koda. Odaberite Kilo zadano ili BYOC dodjelu.",
+      "reasonUnsupportedProvider": "Ovaj pružatelj računalnih resursa nije dostupan za preglede koda. Odaberite Kilo zadano ili podržanu BYOC dodjelu.",
+      "reasonNoLongerOffered": "Ova dodjela računalnih resursa više se ne nudi",
+      "reasonSelectionDisabled": "Odabir računalnih resursa nije omogućen za ovu organizaciju",
+      "savedUnavailable": "Sačuvana dodjela računalnih resursa nije dostupna: {{reason}}. Odaberite Kilo zadano ili drugu opciju.",
+      "emptyTitle": "Nema dostupnih opcija računalnih resursa za preglede",
+      "emptyDescription": "Ova organizacija još nema prihvatljivih ponuda računalnih resursa za preglede koda.",
+      "errorTitle": "Nije moguće učitati opcije računalnih resursa",
+      "errorDescription": "Provjerite vezu, a zatim pokušajte ponovo učitati opcije računalnih resursa.",
+      "noticeUnavailableTitle": "Odabrani računalni resursi nisu dostupni",
+      "noticeUnavailableDefault": "Odabrana dodjela računalnih resursa nije dostupna.",
+      "noticeFallbackDefault": "Pregledi koda se izvode na Kilo zadanim računalnim resursima.",
+      "noticeByocTitle": "Pregledi koda koriste vaše računalne resurse u oblaku",
+      "noticeByocBody": "Svaki pregled koda izvodi se na {{label}}. Vaš pružatelj usluga u oblaku naplaćuje te računalne resurse vašem računu; Kilo krediti pokrivaju samo korištenje modela.",
+      "noticePricingUnavailableTitle": "Cjenik Cloud Agenta nije dostupan",
+      "noticePricingUnavailableBody": "Pregledi koda koriste Cloud Agente. Nismo mogli provjeriti naplatu računalnih resursa za ovaj račun.",
+      "noticePolicyTitle": "Računalni resursi za preglede koda",
+      "noticePaidTitle": "Pregledi koda koriste plaćene Cloud Agente",
+      "noticePaidBody": "Svaki pregled koda koristi računalne resurse Cloud Agenta, plaćeni resurs.",
+      "noticePaidUsage": "Korištenje računalnih resursa: {{rate}}. Troškovi računalnih resursa naplaćuju se iz vaših Kilo kredita, odvojeno od korištenja modela.",
+      "policyIncluded": "Uključeno",
+      "policyRollout": "Bez naplate (postepeno uvođenje)"
     }
   },
   "securityAgent": {

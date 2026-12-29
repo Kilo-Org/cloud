@@ -1079,6 +1079,32 @@
       "title": "수정된 리뷰 스레드 해결",
       "githubSubtitle": "이후 리뷰에서 이전 Kilo 발견 사항이 수정되었음이 확인되면 해당 리뷰 스레드를 해결합니다. 여기에는 PR에 게시되는 수동 리뷰도 포함됩니다. 답글이 있는 스레드, 다른 작성자의 스레드, 확실한 증거가 없는 발견 사항은 열린 상태로 유지됩니다.",
       "gitlabSubtitle": "이후 리뷰에서 이전 Kilo 발견 사항이 수정되었음이 확인되면 해당 리뷰 스레드를 해결합니다. 자동 리뷰만 스레드를 해결하며, 수동 리뷰는 스레드를 열린 상태로 둡니다. 답글이 있는 스레드, 다른 작성자의 스레드, 확실한 증거가 없는 발견 사항은 열린 상태로 유지됩니다."
+    },
+    "compute": {
+      "description": "각 코드 리뷰가 실행되는 머신을 선택하세요. Kilo 기본값은 전용 리뷰 컴퓨트를 사용합니다.",
+      "defaultDescription": "모든 리뷰에 전용 리뷰 컴퓨트를 사용합니다.",
+      "reasonKiloHosted": "Kilo 호스팅 컨테이너 크기는 코드 리뷰에 사용할 수 없습니다. Kilo 기본값 또는 BYOC 할당을 선택하세요.",
+      "reasonUnsupportedProvider": "이 컴퓨트 제공자는 코드 리뷰에 사용할 수 없습니다. Kilo 기본값 또는 지원되는 BYOC 할당을 선택하세요.",
+      "reasonNoLongerOffered": "이 컴퓨트 할당은 더 이상 제공되지 않습니다",
+      "reasonSelectionDisabled": "이 조직에서는 컴퓨트 선택이 활성화되어 있지 않습니다",
+      "savedUnavailable": "저장된 컴퓨트 할당을 사용할 수 없습니다: {{reason}}. Kilo 기본값 또는 다른 옵션을 선택하세요.",
+      "emptyTitle": "사용 가능한 리뷰 컴퓨트 옵션이 없습니다",
+      "emptyDescription": "이 조직에는 아직 코드 리뷰에 적합한 컴퓨트 제공 항목이 없습니다.",
+      "errorTitle": "컴퓨트 옵션을 불러오지 못했습니다",
+      "errorDescription": "연결을 확인한 후 컴퓨트 옵션을 다시 불러오세요.",
+      "noticeUnavailableTitle": "선택한 컴퓨트를 사용할 수 없습니다",
+      "noticeUnavailableDefault": "선택한 컴퓨트 할당을 사용할 수 없습니다.",
+      "noticeFallbackDefault": "코드 리뷰는 Kilo 기본 컴퓨트에서 실행됩니다.",
+      "noticeByocTitle": "코드 리뷰가 회원님의 클라우드 컴퓨트를 사용합니다",
+      "noticeByocBody": "각 코드 리뷰는 {{label}}에서 실행됩니다. 클라우드 제공자가 해당 컴퓨트 비용을 회원님 계정에 청구하며, Kilo 크레딧은 모델 사용량만 충당합니다.",
+      "noticePricingUnavailableTitle": "클라우드 에이전트 가격 정보를 사용할 수 없습니다",
+      "noticePricingUnavailableBody": "코드 리뷰는 클라우드 에이전트를 사용합니다. 이 계정의 컴퓨트 청구를 확인할 수 없습니다.",
+      "noticePolicyTitle": "코드 리뷰 컴퓨트",
+      "noticePaidTitle": "코드 리뷰는 유료 클라우드 에이전트를 사용합니다",
+      "noticePaidBody": "각 코드 리뷰는 유료 리소스인 클라우드 에이전트 컴퓨트를 사용합니다.",
+      "noticePaidUsage": "컴퓨트 사용량: {{rate}}. 컴퓨트 비용은 모델 사용량과 별도로 Kilo 크레딧에서 청구됩니다.",
+      "policyIncluded": "포함됨",
+      "policyRollout": "무료 (단계적 출시)"
     }
   },
   "securityAgent": {

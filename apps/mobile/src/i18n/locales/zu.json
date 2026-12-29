@@ -1645,6 +1645,32 @@
       "title": "Xazulula imicu yokuhlola elungisiwe",
       "githubSubtitle": "Uma ukuhlolwa kwakamuva kuqinisekisa ukuthi okutholakele kwe-Kilo kwangaphambili sekulungisiwe, xazulula leyo micu yokuhlola. Lokhu kufaka ukuhlolwa okwenziwe ngesandla okushicilela ku-PR. Imicu enezimpendulo, imicu evela kwabanye ababhali, kanye nokutholakele okungenabufakazi obuqinisekile kuhlala kuvuliwe.",
       "gitlabSubtitle": "Uma ukuhlolwa kwakamuva kuqinisekisa ukuthi okutholakele kwe-Kilo kwangaphambili sekulungisiwe, xazulula leyo micu yokuhlola. Ukuphela kokuhlolwa okuzenzakalelayo okuxazulula imicu; ukuhlolwa okwenziwe ngesandla kuzishiya zivuliwe. Imicu enezimpendulo, imicu evela kwabanye ababhali, kanye nokutholakele okungenabufakazi obuqinisekile kuhlala kuvuliwe."
+    },
+    "compute": {
+      "description": "Khetha umshini lapho ukuhlolwa kwekhodi ngakunye kusebenza khona. Okuzenzakalelayo kwe-Kilo kusebenzisa ikhompyutha yokuhlola ezinikezelwe.",
+      "defaultDescription": "Kusebenzisa ikhompyutha yokuhlola ezinikezelwe kukho konke ukuhlolwa.",
+      "reasonKiloHosted": "Usayizi wama-container asingathwa yi-Kilo awatholakali ekuhloleni kwekhodi. Khetha okuzenzakalelayo kwe-Kilo noma isabelo se-BYOC.",
+      "reasonUnsupportedProvider": "Lo mhlinzeki wekhompyutha awutholakali ekuhloleni kwekhodi. Khetha okuzenzakalelayo kwe-Kilo noma isabelo se-BYOC esisekelwayo.",
+      "reasonNoLongerOffered": "Lesi sabelo sekhompyutha asisanikezwa",
+      "reasonSelectionDisabled": "Ukukhethwa kwekhompyutha akunikwe amandla kule nhlangano",
+      "savedUnavailable": "Isabelo sekhompyutha esigciniwe asitholakali: {{reason}}. Khetha okuzenzakalelayo kwe-Kilo noma enye inketho.",
+      "emptyTitle": "Azikho izinketho zekhompyutha zokuhlola ezitholakalayo",
+      "emptyDescription": "Le nhlangano ayinazo izithembiso zekhompyutha ezifanelekile zokuhlolwa kwekhodi okwamanje.",
+      "errorTitle": "Asikwazanga ukulayisha izinketho zekhompyutha",
+      "errorDescription": "Hlola uxhumano lwakho, bese uzama ukulayisha izinketho zekhompyutha futhi.",
+      "noticeUnavailableTitle": "Ikhompyutha ekhethiwe ayitholakali",
+      "noticeUnavailableDefault": "Isabelo sekhompyutha esikhethiwe asitholakali.",
+      "noticeFallbackDefault": "Ukuhlolwa kwekhodi kusebenza ekhompyutheni yokuzenzakalela ye-Kilo.",
+      "noticeByocTitle": "Ukuhlolwa kwekhodi kusebenzisa ikhompyutha yakho yefu",
+      "noticeByocBody": "Ukuhlolwa kwekhodi ngakunye kusebenza ku-{{label}}. Umhlinzeki wakho wefu ukhokhisa leyo khompyutha ku-akhawunti yakho; amakhredithi e-Kilo amboza ukusetshenziswa kwemodeli kuphela.",
+      "noticePricingUnavailableTitle": "Intengo ye-Cloud Agent ayitholakali",
+      "noticePricingUnavailableBody": "Ukuhlolwa kwekhodi kusebenzisa ama-Cloud Agent. Asikwazanga ukuqinisekisa ukukhokhiswa kwekhompyutha kule akhawunti.",
+      "noticePolicyTitle": "Ikhompyutha yokuhlolwa kwekhodi",
+      "noticePaidTitle": "Ukuhlolwa kwekhodi kusebenzisa ama-Cloud Agent akhokhelwayo",
+      "noticePaidBody": "Ukuhlolwa kwekhodi ngakunye kusebenzisa ikhompyutha ye-Cloud Agent, insiza ekhokhelwayo.",
+      "noticePaidUsage": "Ukusetshenziswa kwekhompyutha: {{rate}}. Izindleko zekhompyutha zikhokhiswa kumakhredithi akho e-Kilo, ngokuhlukile ekusetshenzisweni kwemodeli.",
+      "policyIncluded": "Kufakiwe",
+      "policyRollout": "Akukho mali ekhokhwayo (ukwethulwa)"
     }
   },
   "securityAgent": {

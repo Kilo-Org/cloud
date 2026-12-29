@@ -93,6 +93,12 @@ vi.mock('@/components/agents/model-selector', () => ({ openModelPicker: vi.fn() 
 vi.mock('@/components/code-reviewer/bitbucket-setup-recovery', () => ({
   BitbucketSetupRecovery: () => null,
 }));
+vi.mock('@/components/code-reviewer/compute-notice', () => ({
+  CodeReviewComputeNotice: () => null,
+}));
+vi.mock('@/lib/hooks/use-code-reviewer-compute', () => ({
+  useReviewComputeOffers: () => ({ data: undefined }),
+}));
 vi.mock('@/components/code-reviewer/platform-overview-rows', () => ({
   buildOverviewRows: () => [],
   resolveRowOnPress: () => undefined,

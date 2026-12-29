@@ -1675,6 +1675,32 @@
       "title": "Rezolvă firele de discuție ale revizuirilor remediate",
       "githubSubtitle": "Când o revizuire ulterioară confirmă că o constatare anterioară Kilo a fost remediată, rezolvă firul de discuție al revizuirii respective. Aceasta include o revizuire manuală care publică pe pull request. Firele de discuție cu răspunsuri, firele de discuție ale altor autori și constatările fără dovezi certe rămân deschise.",
       "gitlabSubtitle": "Când o revizuire ulterioară confirmă că o constatare anterioară Kilo a fost remediată, rezolvă firul de discuție al revizuirii respective. Doar revizuirile automate rezolvă firele de discuție; o revizuire manuală le lasă deschise. Firele de discuție cu răspunsuri, firele de discuție ale altor autori și constatările fără dovezi certe rămân deschise."
+    },
+    "compute": {
+      "description": "Alege mașina pe care rulează fiecare revizuire de cod. Implicitul Kilo folosește resursele de calcul dedicate revizuirii.",
+      "defaultDescription": "Folosește resursele de calcul dedicate revizuirii pentru fiecare revizuire.",
+      "reasonKiloHosted": "Dimensiunile containerelor găzduite de Kilo nu sunt disponibile pentru revizuirile de cod. Alege implicitul Kilo sau o alocare BYOC.",
+      "reasonUnsupportedProvider": "Acest furnizor de resurse de calcul nu este disponibil pentru revizuirile de cod. Alege implicitul Kilo sau o alocare BYOC acceptată.",
+      "reasonNoLongerOffered": "Această alocare de resurse de calcul nu mai este oferită",
+      "reasonSelectionDisabled": "Selecția resurselor de calcul nu este activată pentru această organizație",
+      "savedUnavailable": "Alocarea de resurse de calcul salvată nu este disponibilă: {{reason}}. Alege implicitul Kilo sau altă opțiune.",
+      "emptyTitle": "Nu sunt disponibile opțiuni de resurse de calcul pentru revizuire",
+      "emptyDescription": "Această organizație nu are încă oferte de resurse de calcul eligibile pentru revizuirile de cod.",
+      "errorTitle": "Nu s-au putut încărca opțiunile de resurse de calcul",
+      "errorDescription": "Verifică conexiunea, apoi încearcă să încarci din nou opțiunile de resurse de calcul.",
+      "noticeUnavailableTitle": "Resursele de calcul selectate nu sunt disponibile",
+      "noticeUnavailableDefault": "Alocarea de resurse de calcul selectată nu este disponibilă.",
+      "noticeFallbackDefault": "Revizuirile de cod rulează pe resursele de calcul implicite Kilo.",
+      "noticeByocTitle": "Revizuirile de cod folosesc resursele de calcul din cloudul tău",
+      "noticeByocBody": "Fiecare revizuire de cod rulează pe {{label}}. Furnizorul tău de cloud facturează aceste resurse de calcul în contul tău; creditele Kilo acoperă doar utilizarea modelelor.",
+      "noticePricingUnavailableTitle": "Prețurile pentru Cloud Agent nu sunt disponibile",
+      "noticePricingUnavailableBody": "Revizuirile de cod folosesc Cloud Agents. Nu am putut verifica facturarea resurselor de calcul pentru acest cont.",
+      "noticePolicyTitle": "Resurse de calcul pentru revizuirea codului",
+      "noticePaidTitle": "Revizuirile de cod folosesc Cloud Agents plătiți",
+      "noticePaidBody": "Fiecare revizuire de cod folosește resurse de calcul Cloud Agent, o resursă plătită.",
+      "noticePaidUsage": "Utilizare resurse de calcul: {{rate}}. Costurile resurselor de calcul sunt debitate din creditele tale Kilo, separat de utilizarea modelelor.",
+      "policyIncluded": "Inclus",
+      "policyRollout": "Fără cost (lansare)"
     }
   },
   "securityAgent": {

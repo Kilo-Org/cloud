@@ -689,8 +689,10 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
     const {
       selectedRepositoryIds: rawSelectedRepositoryIds,
       repositoryModelOverrides: rawRepositoryModelOverrides,
-      // Council is org-only (the personal PATCH schema does not accept it), so
-      // these two keys are pulled out here and forwarded on the org branch only.
+      // Sandbox allocation and council are org-only (the personal PATCH schema
+      // does not accept them), so these keys are pulled out here and forwarded
+      // on the org branch only.
+      sandboxAllocation: rawSandboxAllocation,
       council: rawCouncil,
       councilEnabledRepositoryIds: rawCouncilEnabledRepositoryIds,
       ...restPatch
@@ -743,6 +745,9 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
             : {}),
           ...(rawRepositoryModelOverrides !== undefined
             ? { repositoryModelOverrides: rawRepositoryModelOverrides }
+            : {}),
+          ...(rawSandboxAllocation !== undefined
+            ? { sandboxAllocation: rawSandboxAllocation }
             : {}),
           ...(rawCouncil !== undefined ? { council: rawCouncil } : {}),
           ...(rawCouncilEnabledRepositoryIds !== undefined

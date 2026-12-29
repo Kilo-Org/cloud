@@ -1645,6 +1645,32 @@
       "title": "Ratkaise korjatut katselmointisäikeet",
       "githubSubtitle": "Kun myöhempi katselmointi vahvistaa, että aiempi Kilon havainto on korjattu, ratkaise kyseinen katselmointisäie. Tämä koskee myös manuaalista katselmointia, joka julkaistaan PR:ään. Säikeet, joihin on vastattu, muiden tekijöiden säikeet ja havainnot ilman varmaa näyttöä jäävät avoimiksi.",
       "gitlabSubtitle": "Kun myöhempi katselmointi vahvistaa, että aiempi Kilon havainto on korjattu, ratkaise kyseinen katselmointisäie. Vain automaattiset katselmoinnit ratkaisevat säikeitä; manuaalinen katselmointi jättää ne avoimiksi. Säikeet, joihin on vastattu, muiden tekijöiden säikeet ja havainnot ilman varmaa näyttöä jäävät avoimiksi."
+    },
+    "compute": {
+      "description": "Valitse kone, jolla kukin koodikatselmointi suoritetaan. Kilon oletus käyttää koodikatselmointien omaa laskentatehoa.",
+      "defaultDescription": "Käyttää koodikatselmointien omaa laskentatehoa jokaisessa katselmoinnissa.",
+      "reasonKiloHosted": "Kilon ylläpitämiä konttikokoja ei ole saatavilla koodikatselmointeihin. Valitse Kilon oletus tai BYOC-allokaatio.",
+      "reasonUnsupportedProvider": "Tätä laskentapalveluntarjoajaa ei ole saatavilla koodikatselmointeihin. Valitse Kilon oletus tai tuettu BYOC-allokaatio.",
+      "reasonNoLongerOffered": "Tätä laskenta-allokaatiota ei tarjota enää",
+      "reasonSelectionDisabled": "Laskentatehon valinta ei ole käytössä tässä organisaatiossa",
+      "savedUnavailable": "Tallennettu laskenta-allokaatio ei ole saatavilla: {{reason}}. Valitse Kilon oletus tai toinen vaihtoehto.",
+      "emptyTitle": "Koodikatselmointien laskentavaihtoehtoja ei ole saatavilla",
+      "emptyDescription": "Tällä organisaatiolla ei ole vielä kelvollisia laskentatarjouksia koodikatselmointeihin.",
+      "errorTitle": "Laskentavaihtoehtoja ei voitu ladata",
+      "errorDescription": "Tarkista verkkoyhteytesi ja yritä sitten ladata laskentavaihtoehdot uudelleen.",
+      "noticeUnavailableTitle": "Valittu laskentateho ei ole saatavilla",
+      "noticeUnavailableDefault": "Valittu laskenta-allokaatio ei ole saatavilla.",
+      "noticeFallbackDefault": "Koodikatselmoinnit suoritetaan Kilon oletuslaskentateholla.",
+      "noticeByocTitle": "Koodikatselmoinnit käyttävät omaa pilvilaskentatehoasi",
+      "noticeByocBody": "Kukin koodikatselmointi suoritetaan kohteessa {{label}}. Pilvipalveluntarjoajasi laskuttaa kyseisen laskentatehon tililtäsi; Kilo-kreditit kattavat vain mallin käytön.",
+      "noticePricingUnavailableTitle": "Cloud Agent -hinnoittelu ei ole saatavilla",
+      "noticePricingUnavailableBody": "Koodikatselmoinnit käyttävät Cloud Agenteja. Emme voineet vahvistaa tämän tilin laskentatehon laskutusta.",
+      "noticePolicyTitle": "Koodikatselmointien laskentateho",
+      "noticePaidTitle": "Koodikatselmoinnit käyttävät maksullisia Cloud Agenteja",
+      "noticePaidBody": "Kukin koodikatselmointi käyttää Cloud Agent -laskentatehoa, joka on maksullinen resurssi.",
+      "noticePaidUsage": "Laskentatehon käyttö: {{rate}}. Laskentakustannukset veloitetaan Kilo-krediteistäsi erillään mallin käytöstä.",
+      "policyIncluded": "Sisältyy",
+      "policyRollout": "Ei veloitusta (käyttöönotto)"
     }
   },
   "securityAgent": {

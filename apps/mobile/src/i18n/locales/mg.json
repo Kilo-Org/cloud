@@ -1645,6 +1645,32 @@
       "title": "Vahao ny kofehy fanamarinana efa voamboatra",
       "githubSubtitle": "Raha misy fanamarinana taty aoriana manamarina fa voamboatra ny fahitana Kilo teo aloha, dia vahao io kofehy fanamarinana io. Ao anatin'izany ny fanamarinana atao an-tanana izay mamoaka amin'ny fangatahana fisintonana. Ny kofehy misy valiny, ny kofehy avy amin'ny mpanoratra hafa, ary ny fahitana tsy misy porofo azo antoka dia mijanona ho misokatra.",
       "gitlabSubtitle": "Raha misy fanamarinana taty aoriana manamarina fa voamboatra ny fahitana Kilo teo aloha, dia vahao io kofehy fanamarinana io. Ny fanamarinana mandeha ho azy ihany no mamaha kofehy; ny fanamarinana atao an-tanana dia mamela azy ireo ho misokatra. Ny kofehy misy valiny, ny kofehy avy amin'ny mpanoratra hafa, ary ny fahitana tsy misy porofo azo antoka dia mijanona ho misokatra."
+    },
+    "compute": {
+      "description": "Safidio ny milina hiasan'ny fanamarinana kaody tsirairay. Ny Kilo default dia mampiasa ny kajy fanamarinana natokana.",
+      "defaultDescription": "Mampiasa ny kajy fanamarinana natokana amin'ny fanamarinana rehetra.",
+      "reasonKiloHosted": "Tsy misy ny haben'ny container ao amin'ny Kilo ho an'ny fanamarinana kaody. Safidio ny Kilo default na fizarana BYOC.",
+      "reasonUnsupportedProvider": "Tsy misy ity mpamatsy kajy ity ho an'ny fanamarinana kaody. Safidio ny Kilo default na fizarana BYOC tohana.",
+      "reasonNoLongerOffered": "Tsy atolotra intsony ity fizarana kajy ity",
+      "reasonSelectionDisabled": "Tsy velona ho an'ity fikambanana ity ny fisafidianana kajy",
+      "savedUnavailable": "Tsy misy ny fizarana kajy voatahiry: {{reason}}. Safidio ny Kilo default na safidy hafa.",
+      "emptyTitle": "Tsy misy safidy kajy fanamarinana azo",
+      "emptyDescription": "Tsy manana tolotra kajy mety ho an'ny fanamarinana kaody ity fikambanana ity amin'izao fotoana izao.",
+      "errorTitle": "Tsy nety nampidirina ny safidy kajy",
+      "errorDescription": "Hamarino ny fifandraisanao, dia andramo indray ny fampidirana ny safidy kajy.",
+      "noticeUnavailableTitle": "Tsy misy ny kajy voasafidy",
+      "noticeUnavailableDefault": "Tsy misy ny fizarana kajy voasafidy.",
+      "noticeFallbackDefault": "Ny fanamarinana kaody dia mandeha amin'ny kajy Kilo default.",
+      "noticeByocTitle": "Mampiasa ny kajy rahona anao ny fanamarinana kaody",
+      "noticeByocBody": "Mandeha amin'ny {{label}} ny fanamarinana kaody tsirairay. Ny mpamatsy rahona anao dia mampandoa izany kajy izany amin'ny kaontinao; ny kredit Kilo dia mandrakotra ny fampiasana modely ihany.",
+      "noticePricingUnavailableTitle": "Tsy misy ny vidin'ny Cloud Agent",
+      "noticePricingUnavailableBody": "Mampiasa Cloud Agents ny fanamarinana kaody. Tsy afaka nanamarina ny faktiora kajy ho an'ity kaonty ity izahay.",
+      "noticePolicyTitle": "Kajy fanamarinana kaody",
+      "noticePaidTitle": "Mampiasa Cloud Agents karamaina ny fanamarinana kaody",
+      "noticePaidBody": "Mampiasa kajy Cloud Agent ny fanamarinana kaody tsirairay, izay loharano karamaina.",
+      "noticePaidUsage": "Fampiasana kajy: {{rate}}. Ny vidin'ny kajy dia alaina amin'ny kredit Kilo, misaraka amin'ny fampiasana modely.",
+      "policyIncluded": "Tafiditra",
+      "policyRollout": "Tsy misy sara (famoahana miandalana)"
     }
   },
   "securityAgent": {

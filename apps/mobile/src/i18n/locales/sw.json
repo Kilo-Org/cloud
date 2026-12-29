@@ -1645,6 +1645,32 @@
       "title": "Tatua nyuzi za ukaguzi zilizorekebishwa",
       "githubSubtitle": "Wakati ukaguzi wa baadaye unathibitisha kuwa tatizo la awali la Kilo limerekebishwa, tatua uzi huo wa ukaguzi. Hii inajumuisha ukaguzi wa mkono unaochapisha kwenye ombi la kuvuta. Nyuzi zenye majibu, nyuzi kutoka kwa waandishi wengine, na matatizo yasiyo na ushahidi wa uhakika hubaki wazi.",
       "gitlabSubtitle": "Wakati ukaguzi wa baadaye unathibitisha kuwa tatizo la awali la Kilo limerekebishwa, tatua uzi huo wa ukaguzi. Ukaguzi wa kiotomatiki pekee hutatua nyuzi; ukaguzi wa mkono huacha nyuzi wazi. Nyuzi zenye majibu, nyuzi kutoka kwa waandishi wengine, na matatizo yasiyo na ushahidi wa uhakika hubaki wazi."
+    },
+    "compute": {
+      "description": "Chagua mashine ambayo kila ukaguzi wa msimbo huendeshwa kwayo. Chaguo-msingi la Kilo hutumia kompyuta maalum ya ukaguzi.",
+      "defaultDescription": "Hutumia kompyuta maalum ya ukaguzi kwa kila ukaguzi.",
+      "reasonKiloHosted": "Ukubwa wa kontena zinazohifadhiwa na Kilo haupatikani kwa ukaguzi wa msimbo. Chagua chaguo-msingi la Kilo au ugawaji wa BYOC.",
+      "reasonUnsupportedProvider": "Mtoa huduma huyu wa kompyuta haupatikani kwa ukaguzi wa msimbo. Chagua chaguo-msingi la Kilo au ugawaji wa BYOC unaoungwa mkono.",
+      "reasonNoLongerOffered": "Ugawaji huu wa kompyuta hautolewi tena",
+      "reasonSelectionDisabled": "Uteuzi wa kompyuta haujawashwa kwa shirika hili",
+      "savedUnavailable": "Ugawaji wa kompyuta uliohifadhiwa haupatikani: {{reason}}. Chagua chaguo-msingi la Kilo au chaguo lingine.",
+      "emptyTitle": "Hakuna chaguo za kompyuta za ukaguzi zinazopatikana",
+      "emptyDescription": "Shirika hili bado halina ofa za kompyuta zinazostahiki kwa ukaguzi wa msimbo.",
+      "errorTitle": "Imeshindikana kupakia chaguo za kompyuta",
+      "errorDescription": "Angalia muunganisho wako, kisha ujaribu kupakia chaguo za kompyuta tena.",
+      "noticeUnavailableTitle": "Kompyuta iliyochaguliwa haipatikani",
+      "noticeUnavailableDefault": "Ugawaji wa kompyuta uliochaguliwa haupatikani.",
+      "noticeFallbackDefault": "Ukaguzi wa msimbo huendeshwa kwenye kompyuta chaguo-msingi ya Kilo.",
+      "noticeByocTitle": "Ukaguzi wa msimbo hutumia kompyuta yako ya wingu",
+      "noticeByocBody": "Kila ukaguzi wa msimbo huendeshwa kwenye {{label}}. Mtoa huduma wako wa wingu hutoza kompyuta hiyo kwenye akaunti yako; krediti za Kilo hugharamia matumizi ya modeli pekee.",
+      "noticePricingUnavailableTitle": "Bei za Wakala wa Wingu hazipatikani",
+      "noticePricingUnavailableBody": "Ukaguzi wa msimbo hutumia Mawakala wa Wingu. Hatukuweza kuthibitisha malipo ya kompyuta kwa akaunti hii.",
+      "noticePolicyTitle": "Kompyuta ya ukaguzi wa msimbo",
+      "noticePaidTitle": "Ukaguzi wa msimbo hutumia Mawakala wa Wingu wanaolipiwa",
+      "noticePaidBody": "Kila ukaguzi wa msimbo hutumia kompyuta ya Wakala wa Wingu, rasilimali inayolipiwa.",
+      "noticePaidUsage": "Matumizi ya kompyuta: {{rate}}. Gharama za kompyuta hutozwa kwenye krediti zako za Kilo, tofauti na matumizi ya modeli.",
+      "policyIncluded": "Imejumuishwa",
+      "policyRollout": "Hakuna malipo (utolewaji)"
     }
   },
   "securityAgent": {

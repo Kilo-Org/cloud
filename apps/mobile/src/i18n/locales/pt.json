@@ -1705,6 +1705,32 @@
       "title": "Resolver threads de revisão corrigidas",
       "githubSubtitle": "Quando uma revisão posterior confirma que uma ocorrência anterior do Kilo foi corrigida, resolve essa thread de revisão. Isto inclui uma revisão manual que publica no pull request. Threads com respostas, threads de outros autores e ocorrências sem evidência certa permanecem abertas.",
       "gitlabSubtitle": "Quando uma revisão posterior confirma que uma ocorrência anterior do Kilo foi corrigida, resolve essa thread de revisão. Apenas as revisões automáticas resolvem threads; uma revisão manual deixa-as abertas. Threads com respostas, threads de outros autores e ocorrências sem evidência certa permanecem abertas."
+    },
+    "compute": {
+      "description": "Escolhe a máquina em que cada revisão de código é executada. A predefinição do Kilo utiliza a computação dedicada de revisão.",
+      "defaultDescription": "Utiliza a computação dedicada de revisão para todas as revisões.",
+      "reasonKiloHosted": "Os tamanhos de contentor alojados pelo Kilo não estão disponíveis para revisões de código. Escolhe a predefinição do Kilo ou uma alocação BYOC.",
+      "reasonUnsupportedProvider": "Este fornecedor de computação não está disponível para revisões de código. Escolhe a predefinição do Kilo ou uma alocação BYOC suportada.",
+      "reasonNoLongerOffered": "Esta alocação de computação já não é oferecida",
+      "reasonSelectionDisabled": "A seleção de computação não está ativada para esta organização",
+      "savedUnavailable": "A alocação de computação guardada não está disponível: {{reason}}. Escolhe a predefinição do Kilo ou outra opção.",
+      "emptyTitle": "Sem opções de computação de revisão disponíveis",
+      "emptyDescription": "Esta organização ainda não tem ofertas de computação elegíveis para revisões de código.",
+      "errorTitle": "Não foi possível carregar as opções de computação",
+      "errorDescription": "Verifica a tua ligação e tenta carregar novamente as opções de computação.",
+      "noticeUnavailableTitle": "A computação selecionada não está disponível",
+      "noticeUnavailableDefault": "A alocação de computação selecionada não está disponível.",
+      "noticeFallbackDefault": "As revisões de código são executadas na computação predefinida do Kilo.",
+      "noticeByocTitle": "As revisões de código utilizam a tua computação na cloud",
+      "noticeByocBody": "Cada revisão de código é executada em {{label}}. O teu fornecedor de cloud fatura essa computação na tua conta; os créditos do Kilo cobrem apenas a utilização do modelo.",
+      "noticePricingUnavailableTitle": "Os preços dos Cloud Agents não estão disponíveis",
+      "noticePricingUnavailableBody": "As revisões de código utilizam Cloud Agents. Não foi possível verificar a faturação da computação para esta conta.",
+      "noticePolicyTitle": "Computação da revisão de código",
+      "noticePaidTitle": "As revisões de código utilizam Cloud Agents pagos",
+      "noticePaidBody": "Cada revisão de código utiliza computação de Cloud Agent, um recurso pago.",
+      "noticePaidUsage": "Utilização de computação: {{rate}}. Os custos de computação são cobrados nos teus créditos do Kilo, separadamente da utilização do modelo.",
+      "policyIncluded": "Incluído",
+      "policyRollout": "Sem custos (lançamento)"
     }
   },
   "securityAgent": {

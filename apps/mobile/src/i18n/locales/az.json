@@ -1645,6 +1645,32 @@
       "title": "Düzəldilmiş yoxlama müzakirələrini həll et",
       "githubSubtitle": "Sonrakı yoxlama əvvəlki Kilo tapıntısının düzəldildiyini təsdiqlədikdə, həmin yoxlama müzakirəsini həll et. Buraya PR-ə dərc edən əl ilə yoxlama da daxildir. Cavabları olan müzakirələr, digər müəlliflərin müzakirələri və dəqiq sübutu olmayan tapıntılar açıq qalır.",
       "gitlabSubtitle": "Sonrakı yoxlama əvvəlki Kilo tapıntısının düzəldildiyini təsdiqlədikdə, həmin yoxlama müzakirəsini həll et. Yalnız avtomatik yoxlamalar müzakirələri həll edir; əl ilə yoxlama onları açıq saxlayır. Cavabları olan müzakirələr, digər müəlliflərin müzakirələri və dəqiq sübutu olmayan tapıntılar açıq qalır."
+    },
+    "compute": {
+      "description": "Hər kod yoxlamasının işlədiyi maşını seç. Kilo default yoxlama üçün ayrılmış hesablama resursundan istifadə edir.",
+      "defaultDescription": "Hər yoxlama üçün ayrılmış yoxlama hesablamasından istifadə edir.",
+      "reasonKiloHosted": "Kilo-da yerləşdirilən konteyner ölçüləri kod yoxlamaları üçün mövcud deyil. Kilo default və ya BYOC ayrılması seç.",
+      "reasonUnsupportedProvider": "Bu hesablama provayderi kod yoxlamaları üçün mövcud deyil. Kilo default və ya dəstəklənən BYOC ayrılması seç.",
+      "reasonNoLongerOffered": "Bu hesablama ayrılması artıq təklif olunmur",
+      "reasonSelectionDisabled": "Bu təşkilat üçün hesablama seçimi aktivləşdirilməyib",
+      "savedUnavailable": "Saxlanılmış hesablama ayrılması mövcud deyil: {{reason}}. Kilo default və ya başqa variant seç.",
+      "emptyTitle": "Yoxlama hesablaması variantları yoxdur",
+      "emptyDescription": "Bu təşkilatın kod yoxlamaları üçün hələ uyğun hesablama təklifi yoxdur.",
+      "errorTitle": "Hesablama variantlarını yükləmək mümkün olmadı",
+      "errorDescription": "Bağlantını yoxla, sonra hesablama variantlarını yenidən yükləməyə cəhd et.",
+      "noticeUnavailableTitle": "Seçilmiş hesablama mövcud deyil",
+      "noticeUnavailableDefault": "Seçilmiş hesablama ayrılması mövcud deyil.",
+      "noticeFallbackDefault": "Kod yoxlamaları Kilo default hesablamasında işləyir.",
+      "noticeByocTitle": "Kod yoxlamaları sənin bulud hesablamandan istifadə edir",
+      "noticeByocBody": "Hər kod yoxlaması {{label}} üzərində işləyir. Bulud provayderin həmin hesablamanı sənin hesabına fakturalaşdırır; Kilo kreditləri yalnız model istifadəsini əhatə edir.",
+      "noticePricingUnavailableTitle": "Cloud Agent qiymətləri mövcud deyil",
+      "noticePricingUnavailableBody": "Kod yoxlamaları Cloud Agents-dən istifadə edir. Bu hesab üçün hesablama fakturalaşdırmasını yoxlaya bilmədik.",
+      "noticePolicyTitle": "Kod yoxlaması hesablaması",
+      "noticePaidTitle": "Kod yoxlamaları ödənişli Cloud Agents-dən istifadə edir",
+      "noticePaidBody": "Hər kod yoxlaması ödənişli resurs olan Cloud Agent hesablamasından istifadə edir.",
+      "noticePaidUsage": "Hesablama istifadəsi: {{rate}}. Hesablama xərcləri model istifadəsindən ayrı olaraq sənin Kilo kreditlərinə yazılır.",
+      "policyIncluded": "Daxildir",
+      "policyRollout": "Ödənişsiz (yayım)"
     }
   },
   "securityAgent": {

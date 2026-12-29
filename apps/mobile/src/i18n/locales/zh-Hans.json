@@ -1079,6 +1079,32 @@
       "title": "解决已修复的审查线程",
       "githubSubtitle": "当后续审查确认 Kilo 早先发现的问题已修复时，解决该审查线程。这也包括发布到 PR 的手动审查。带有回复的线程、其他作者发起的线程以及缺乏确切证据的问题将保持未解决。",
       "gitlabSubtitle": "当后续审查确认 Kilo 早先发现的问题已修复时，解决该审查线程。只有自动审查会解决线程；手动审查会让线程保持未解决。带有回复的线程、其他作者发起的线程以及缺乏确切证据的问题将保持未解决。"
+    },
+    "compute": {
+      "description": "选择每次代码审查运行所用的机器。Kilo 默认使用专用审查计算资源。",
+      "defaultDescription": "每次审查都使用专用审查计算资源。",
+      "reasonKiloHosted": "代码审查不支持 Kilo 托管的容器规格。请选择 Kilo 默认或 BYOC 分配。",
+      "reasonUnsupportedProvider": "此计算提供商不适用于代码审查。请选择 Kilo 默认或受支持的 BYOC 分配。",
+      "reasonNoLongerOffered": "此计算资源分配已不再提供",
+      "reasonSelectionDisabled": "此组织未启用计算资源选择",
+      "savedUnavailable": "已保存的计算资源分配不可用：{{reason}}。请选择 Kilo 默认或其他选项。",
+      "emptyTitle": "没有可用的审查计算资源选项",
+      "emptyDescription": "此组织尚无适用于代码审查的计算资源方案。",
+      "errorTitle": "无法加载计算资源选项",
+      "errorDescription": "请检查网络连接，然后重试加载计算资源选项。",
+      "noticeUnavailableTitle": "所选计算资源不可用",
+      "noticeUnavailableDefault": "所选的计算资源分配不可用。",
+      "noticeFallbackDefault": "代码审查将在 Kilo 默认计算资源上运行。",
+      "noticeByocTitle": "代码审查使用你的云计算资源",
+      "noticeByocBody": "每次代码审查都在 {{label}} 上运行。你的云提供商将该计算资源费用计入你的账户；Kilo 额度仅用于抵扣模型使用费用。",
+      "noticePricingUnavailableTitle": "无法获取 Cloud Agent 定价",
+      "noticePricingUnavailableBody": "代码审查使用 Cloud Agents。我们无法验证此账户的计算资源计费。",
+      "noticePolicyTitle": "代码审查计算资源",
+      "noticePaidTitle": "代码审查使用付费 Cloud Agents",
+      "noticePaidBody": "每次代码审查都会使用 Cloud Agent 计算资源，这是一项付费资源。",
+      "noticePaidUsage": "计算资源计费：{{rate}}。计算资源费用会从你的 Kilo 额度中扣除，与模型使用费用分开计费。",
+      "policyIncluded": "已包含",
+      "policyRollout": "不收费（推广期）"
     }
   },
   "securityAgent": {

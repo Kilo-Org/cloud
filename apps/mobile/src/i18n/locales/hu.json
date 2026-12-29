@@ -1645,6 +1645,32 @@
       "title": "Javított ellenőrzési szálak feloldása",
       "githubSubtitle": "Ha egy későbbi ellenőrzés megerősíti, hogy egy korábbi Kilo-találat javítva lett, oldd fel az adott ellenőrzési szálat. Ez magában foglalja azt a manuális ellenőrzést is, amely közzétesz a pull requesten. A válaszokat tartalmazó szálak, a más szerzőktől származó szálak és a biztos bizonyíték nélküli találatok nyitva maradnak.",
       "gitlabSubtitle": "Ha egy későbbi ellenőrzés megerősíti, hogy egy korábbi Kilo-találat javítva lett, oldd fel az adott ellenőrzési szálat. Csak az automatikus ellenőrzések oldanak fel szálakat; a manuális ellenőrzés nyitva hagyja őket. A válaszokat tartalmazó szálak, a más szerzőktől származó szálak és a biztos bizonyíték nélküli találatok nyitva maradnak."
+    },
+    "compute": {
+      "description": "Válaszd ki a gépet, amelyen az egyes kódellenőrzések futnak. A Kilo alapértelmezett beállítása a kódellenőrzéshez fenntartott számítási kapacitást használja.",
+      "defaultDescription": "Az összes ellenőrzéshez a kódellenőrzéshez fenntartott számítási kapacitást használja.",
+      "reasonKiloHosted": "A Kilo által üzemeltetett konténerméretek nem érhetők el kódellenőrzésekhez. Válaszd a Kilo alapértelmezettet vagy egy BYOC-kiosztást.",
+      "reasonUnsupportedProvider": "Ez a számítási szolgáltató nem érhető el kódellenőrzésekhez. Válaszd a Kilo alapértelmezettet vagy egy támogatott BYOC-kiosztást.",
+      "reasonNoLongerOffered": "Ez a számítási kiosztás már nem érhető el",
+      "reasonSelectionDisabled": "A számítási kapacitás kiválasztása nincs engedélyezve ebben a szervezetben",
+      "savedUnavailable": "A mentett számítási kiosztás nem érhető el: {{reason}}. Válaszd a Kilo alapértelmezettet vagy egy másik lehetőséget.",
+      "emptyTitle": "Nincs elérhető számítási lehetőség az ellenőrzéshez",
+      "emptyDescription": "Ennél a szervezetnél még nincsenek használható számítási ajánlatok a kódellenőrzésekhez.",
+      "errorTitle": "Nem sikerült betölteni a számítási lehetőségeket",
+      "errorDescription": "Ellenőrizd a kapcsolatot, majd próbáld újra betölteni a számítási lehetőségeket.",
+      "noticeUnavailableTitle": "A kiválasztott számítási kapacitás nem érhető el",
+      "noticeUnavailableDefault": "A kiválasztott számítási kiosztás nem érhető el.",
+      "noticeFallbackDefault": "A kódellenőrzések a Kilo alapértelmezett számítási kapacitásán futnak.",
+      "noticeByocTitle": "A kódellenőrzések a saját felhőd számítási kapacitását használják",
+      "noticeByocBody": "Minden kódellenőrzés a következőn fut: {{label}}. A felhőszolgáltatód ezt a számítási kapacitást a fiókodra számlázza; a Kilo-kreditek csak a modellhasználatot fedezik.",
+      "noticePricingUnavailableTitle": "A Cloud Agent árazása nem érhető el",
+      "noticePricingUnavailableBody": "A kódellenőrzések Cloud Agenteket használnak. Nem sikerült ellenőrizni a számítási kapacitás számlázását ehhez a fiókhoz.",
+      "noticePolicyTitle": "Kódellenőrzési számítási kapacitás",
+      "noticePaidTitle": "A kódellenőrzések fizetős Cloud Agenteket használnak",
+      "noticePaidBody": "Minden kódellenőrzés Cloud Agent számítási kapacitást használ, amely fizetős erőforrás.",
+      "noticePaidUsage": "Számítási kapacitás használata: {{rate}}. A számítási költségeket a Kilo-kreditjeid terhére számoljuk fel, a modellhasználattól külön.",
+      "policyIncluded": "Benne van",
+      "policyRollout": "Díjmentes (bevezetés)"
     }
   },
   "securityAgent": {

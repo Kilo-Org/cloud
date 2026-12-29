@@ -1083,6 +1083,32 @@
       "title": "Düzeltilen inceleme dizilerini çöz",
       "githubSubtitle": "Sonraki bir inceleme, önceki bir Kilo bulgusunun düzeltildiğini doğruladığında o inceleme dizisini çöz. Buna PR'a yayımlanan manuel incelemeler de dahildir. Yanıt içeren diziler, diğer yazarlardan gelen diziler ve kesin kanıtı olmayan bulgular açık kalır.",
       "gitlabSubtitle": "Sonraki bir inceleme, önceki bir Kilo bulgusunun düzeltildiğini doğruladığında o inceleme dizisini çöz. Dizileri yalnızca otomatik incelemeler çözer; manuel bir inceleme bunları açık bırakır. Yanıt içeren diziler, diğer yazarlardan gelen diziler ve kesin kanıtı olmayan bulgular açık kalır."
+    },
+    "compute": {
+      "description": "Her kod incelemesinin çalışacağı makineyi seç. Kilo varsayılanı, özel inceleme işlem kaynağını kullanır.",
+      "defaultDescription": "Her inceleme için özel inceleme işlem kaynağını kullanır.",
+      "reasonKiloHosted": "Kilo tarafından barındırılan kapsayıcı boyutları kod incelemeleri için kullanılamaz. Kilo varsayılanını veya bir BYOC tahsisini seç.",
+      "reasonUnsupportedProvider": "Bu işlem kaynağı sağlayıcısı kod incelemeleri için kullanılamaz. Kilo varsayılanını veya desteklenen bir BYOC tahsisini seç.",
+      "reasonNoLongerOffered": "Bu işlem kaynağı tahsisi artık sunulmuyor",
+      "reasonSelectionDisabled": "Bu kuruluş için işlem kaynağı seçimi etkin değil",
+      "savedUnavailable": "Kaydedilen işlem kaynağı tahsisi kullanılamıyor: {{reason}}. Kilo varsayılanını veya başka bir seçeneği seç.",
+      "emptyTitle": "Kullanılabilir inceleme işlem kaynağı seçeneği yok",
+      "emptyDescription": "Bu kuruluşun henüz kod incelemeleri için uygun işlem kaynağı teklifi yok.",
+      "errorTitle": "İşlem kaynağı seçenekleri yüklenemedi",
+      "errorDescription": "Bağlantını kontrol et, ardından işlem kaynağı seçeneklerini yeniden yüklemeyi dene.",
+      "noticeUnavailableTitle": "Seçilen işlem kaynağı kullanılamıyor",
+      "noticeUnavailableDefault": "Seçilen işlem kaynağı tahsisi kullanılamıyor.",
+      "noticeFallbackDefault": "Kod incelemeleri Kilo varsayılan işlem kaynağında çalışır.",
+      "noticeByocTitle": "Kod incelemeleri bulut işlem kaynağını kullanır",
+      "noticeByocBody": "Her kod incelemesi {{label}} üzerinde çalışır. Bulut sağlayıcın bu işlem kaynağını hesabına faturalandırır; Kilo kredileri yalnızca model kullanımını kapsar.",
+      "noticePricingUnavailableTitle": "Cloud Agent fiyatlandırması kullanılamıyor",
+      "noticePricingUnavailableBody": "Kod incelemeleri Cloud Agent'ları kullanır. Bu hesap için işlem kaynağı faturalandırmasını doğrulayamadık.",
+      "noticePolicyTitle": "Kod incelemesi işlem kaynağı",
+      "noticePaidTitle": "Kod incelemeleri ücretli Cloud Agent'ları kullanır",
+      "noticePaidBody": "Her kod incelemesi ücretli bir kaynak olan Cloud Agent işlem kaynağını kullanır.",
+      "noticePaidUsage": "İşlem kaynağı kullanımı: {{rate}}. İşlem kaynağı maliyetleri, model kullanımından ayrı olarak Kilo kredilerinden tahsil edilir.",
+      "policyIncluded": "Dahil",
+      "policyRollout": "Ücret yok (kullanıma sunma)"
     }
   },
   "securityAgent": {

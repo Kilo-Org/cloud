@@ -1,3 +1,5 @@
+import { type SandboxAllocation } from '@kilocode/app-shared/cloud-agent';
+
 import {
   Brain,
   FileSliders,
@@ -6,6 +8,7 @@ import {
   type LucideIcon,
   MessageSquareText,
   ScrollText,
+  Server,
   ShieldCheck,
   Users,
 } from '@/components/ui/icons';
@@ -15,6 +18,12 @@ import { modelLabelFromCatalogue } from '@/lib/auto-model-name';
 import { formatList, formatNumber } from '@/lib/format';
 import { type PLATFORM_CAPABILITIES, type ReviewConfigData } from '@/lib/code-reviewer-config';
 import { focusAreaLabel, GATE_LABEL_KEYS, STYLE_LABEL_KEYS } from '@/lib/code-reviewer-labels';
+import {
+  type ReviewComputeCapabilities,
+  reviewComputeChoices,
+  savedReviewComputeChoice,
+  savedReviewComputeReason,
+} from '@/lib/code-reviewer-compute';
 import { type ModelOption } from '@/lib/hooks/use-available-models';
 
 type OverviewRow = {
@@ -45,6 +54,7 @@ export function buildOverviewRows({
   onOpenModelPicker,
   onOpenReviewMemory,
   onOpenCouncil,
+  compute,
 }: {
   data: ReviewConfigData;
   capabilities: (typeof PLATFORM_CAPABILITIES)[keyof typeof PLATFORM_CAPABILITIES];
@@ -58,7 +68,53 @@ export function buildOverviewRows({
    * the council route paints the refusal that explains it.
    */
   onOpenCouncil?: () => void;
+  /**
+   * Organization-only compute settings. The row stays hidden on personal
+   * scopes, and for an organization with no review-eligible offers and no
+   * saved allocation to clear.
+   */
+  compute?: {
+    personal: boolean;
+    savedAllocation: SandboxAllocation | null;
+    capabilities: ReviewComputeCapabilities | undefined;
+  };
 }): OverviewRow[] {
+  const computeRows: OverviewRow[] = [];
+  if (compute !== undefined && !compute.personal) {
+    const choices = reviewComputeChoices(compute.capabilities);
+    const savedAllocation = compute.savedAllocation;
+    if (
+      savedAllocation !== null &&
+      !choices.some(choice => choice.allocation === savedAllocation)
+    ) {
+      choices.push(
+        savedReviewComputeChoice(
+          compute.capabilities,
+          savedAllocation,
+          savedReviewComputeReason(compute.capabilities, savedAllocation)
+        )
+      );
+    }
+    if (
+      savedAllocation !== null ||
+      choices.some(choice => choice.unavailableReason === undefined)
+    ) {
+      const savedChoice =
+        savedAllocation === null
+          ? undefined
+          : choices.find(choice => choice.allocation === savedAllocation);
+      computeRows.push({
+        field: 'compute',
+        icon: Server,
+        title: i18n.t('cloudAgent.compute.title'),
+        subtitle:
+          savedAllocation === null
+            ? i18n.t('organization.auditLog.detail.dataCollection.followSetting')
+            : (savedChoice?.label ?? savedAllocation),
+      });
+    }
+  }
+
   return [
     {
       field: 'style',
@@ -158,6 +214,7 @@ export function buildOverviewRows({
           },
         ]
       : []),
+    ...computeRows,
   ];
 }
 

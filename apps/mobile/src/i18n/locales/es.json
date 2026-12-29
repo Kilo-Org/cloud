@@ -1087,6 +1087,32 @@
       "title": "Resolver hilos de revisión corregidos",
       "githubSubtitle": "Cuando una revisión posterior confirma que un hallazgo anterior de Kilo se ha corregido, resuelve ese hilo de revisión. Esto incluye una revisión manual que se publica en el PR. Los hilos con respuestas, los hilos de otros autores y los hallazgos sin pruebas concluyentes permanecen abiertos.",
       "gitlabSubtitle": "Cuando una revisión posterior confirma que un hallazgo anterior de Kilo se ha corregido, resuelve ese hilo de revisión. Solo las revisiones automáticas resuelven hilos; una revisión manual los deja abiertos. Los hilos con respuestas, los hilos de otros autores y los hallazgos sin pruebas concluyentes permanecen abiertos."
+    },
+    "compute": {
+      "description": "Elige la máquina en la que se ejecuta cada revisión de código. La opción predeterminada de Kilo usa el cómputo dedicado para revisiones.",
+      "defaultDescription": "Usa el cómputo dedicado para revisiones en todas las revisiones.",
+      "reasonKiloHosted": "Los tamaños de contenedor alojados por Kilo no están disponibles para las revisiones de código. Elige la opción predeterminada de Kilo o una asignación BYOC.",
+      "reasonUnsupportedProvider": "Este proveedor de cómputo no está disponible para las revisiones de código. Elige la opción predeterminada de Kilo o una asignación BYOC compatible.",
+      "reasonNoLongerOffered": "Esta asignación de cómputo ya no se ofrece",
+      "reasonSelectionDisabled": "La selección de cómputo no está habilitada para esta organización",
+      "savedUnavailable": "La asignación de cómputo guardada no está disponible: {{reason}}. Elige la opción predeterminada de Kilo u otra opción.",
+      "emptyTitle": "No hay opciones de cómputo para revisiones disponibles",
+      "emptyDescription": "Esta organización aún no tiene ofertas de cómputo elegibles para revisiones de código.",
+      "errorTitle": "No se pudieron cargar las opciones de cómputo",
+      "errorDescription": "Comprueba tu conexión y vuelve a intentar cargar las opciones de cómputo.",
+      "noticeUnavailableTitle": "El cómputo seleccionado no está disponible",
+      "noticeUnavailableDefault": "La asignación de cómputo seleccionada no está disponible.",
+      "noticeFallbackDefault": "Las revisiones de código se ejecutan en el cómputo predeterminado de Kilo.",
+      "noticeByocTitle": "Las revisiones de código usan tu cómputo en la nube",
+      "noticeByocBody": "Cada revisión de código se ejecuta en {{label}}. Tu proveedor de nube factura ese cómputo a tu cuenta; los créditos de Kilo solo cubren el uso del modelo.",
+      "noticePricingUnavailableTitle": "Los precios de Cloud Agent no están disponibles",
+      "noticePricingUnavailableBody": "Las revisiones de código usan Cloud Agents. No pudimos verificar la facturación de cómputo para esta cuenta.",
+      "noticePolicyTitle": "Cómputo para revisiones de código",
+      "noticePaidTitle": "Las revisiones de código usan Cloud Agents de pago",
+      "noticePaidBody": "Cada revisión de código usa cómputo de Cloud Agent, un recurso de pago.",
+      "noticePaidUsage": "Uso de cómputo: {{rate}}. Los costos de cómputo se cargan a tus créditos de Kilo, por separado del uso del modelo.",
+      "policyIncluded": "Incluido",
+      "policyRollout": "Sin cargo (implementación)"
     }
   },
   "securityAgent": {

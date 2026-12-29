@@ -1645,6 +1645,32 @@
       "title": "Zgjidh fijet e shqyrtimit të rregulluara",
       "githubSubtitle": "Kur një shqyrtim i mëvonshëm konfirmon se një gjetje e mëparshme e Kilo është rregulluar, zgjidh atë fije shqyrtimi. Kjo përfshin një shqyrtim manual që publikon në PR. Fijet me përgjigje, fijet nga autorë të tjerë dhe gjetjet pa prova të sigurta mbeten të hapura.",
       "gitlabSubtitle": "Kur një shqyrtim i mëvonshëm konfirmon se një gjetje e mëparshme e Kilo është rregulluar, zgjidh atë fije shqyrtimi. Vetëm shqyrtimet automatike zgjidhin fijet; një shqyrtim manual i lë ato të hapura. Fijet me përgjigje, fijet nga autorë të tjerë dhe gjetjet pa prova të sigurta mbeten të hapura."
+    },
+    "compute": {
+      "description": "Zgjidh makinën ku ekzekutohet çdo shqyrtim kodi. Parazgjedhja Kilo përdor llogaritjen e dedikuar të shqyrtimit.",
+      "defaultDescription": "Përdor llogaritjen e dedikuar të shqyrtimit për çdo shqyrtim.",
+      "reasonKiloHosted": "Madhësitë e kontejnerëve të ofruara nga Kilo nuk ofrohen për shqyrtime kodi. Zgjidh parazgjedhjen Kilo ose një alokim BYOC.",
+      "reasonUnsupportedProvider": "Ky ofrues i llogaritjes nuk ofrohet për shqyrtime kodi. Zgjidh parazgjedhjen Kilo ose një alokim BYOC të mbështetur.",
+      "reasonNoLongerOffered": "Ky alokim i llogaritjes nuk ofrohet më",
+      "reasonSelectionDisabled": "Zgjedhja e llogaritjes nuk është e aktivizuar për këtë organizatë",
+      "savedUnavailable": "Alokimi i ruajtur i llogaritjes nuk është i disponueshëm: {{reason}}. Zgjidh parazgjedhjen Kilo ose një opsion tjetër.",
+      "emptyTitle": "Nuk ka opsione llogaritjeje të disponueshme për shqyrtime",
+      "emptyDescription": "Kjo organizatë nuk ka ende oferta të përshtatshme llogaritjeje për shqyrtime kodi.",
+      "errorTitle": "Nuk u ngarkuan opsionet e llogaritjes",
+      "errorDescription": "Kontrollo lidhjen, pastaj provo përsëri të ngarkosh opsionet e llogaritjes.",
+      "noticeUnavailableTitle": "Llogaritja e zgjedhur nuk është e disponueshme",
+      "noticeUnavailableDefault": "Alokimi i zgjedhur i llogaritjes nuk është i disponueshëm.",
+      "noticeFallbackDefault": "Shqyrtimet e kodit ekzekutohen në llogaritjen e parazgjedhur Kilo.",
+      "noticeByocTitle": "Shqyrtimet e kodit përdorin llogaritjen tënde në cloud",
+      "noticeByocBody": "Çdo shqyrtim kodi ekzekutohet në {{label}}. Ofruesi yt i cloud-it e faturon atë llogaritje në llogarinë tënde; kreditë Kilo mbulojnë vetëm përdorimin e modelit.",
+      "noticePricingUnavailableTitle": "Çmimi i Cloud Agent nuk është i disponueshëm",
+      "noticePricingUnavailableBody": "Shqyrtimet e kodit përdorin Cloud Agents. Nuk mundëm të verifikojmë faturimin e llogaritjes për këtë llogari.",
+      "noticePolicyTitle": "Llogaritja e shqyrtimit të kodit",
+      "noticePaidTitle": "Shqyrtimet e kodit përdorin Cloud Agents me pagesë",
+      "noticePaidBody": "Çdo shqyrtim kodi përdor llogaritje Cloud Agent, një burim me pagesë.",
+      "noticePaidUsage": "Përdorimi i llogaritjes: {{rate}}. Kostot e llogaritjes tarifohen në kreditë e tua Kilo, ndarazi nga përdorimi i modelit.",
+      "policyIncluded": "Përfshirë",
+      "policyRollout": "Pa pagesë (lançim)"
     }
   },
   "securityAgent": {

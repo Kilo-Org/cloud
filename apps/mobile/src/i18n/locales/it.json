@@ -1053,6 +1053,32 @@
       "title": "Risolvi i thread di revisione corretti",
       "githubSubtitle": "Quando una revisione successiva conferma che una precedente segnalazione di Kilo è stata risolta, risolvi quel thread di revisione. Questo include una revisione manuale pubblicata sulla pull request. I thread con risposte, i thread di altri autori e le segnalazioni senza prove certe restano aperti.",
       "gitlabSubtitle": "Quando una revisione successiva conferma che una precedente segnalazione di Kilo è stata risolta, risolvi quel thread di revisione. Solo le revisioni automatiche risolvono i thread; una revisione manuale li lascia aperti. I thread con risposte, i thread di altri autori e le segnalazioni senza prove certe restano aperti."
+    },
+    "compute": {
+      "description": "Scegli la macchina su cui viene eseguita ogni revisione del codice. L'impostazione predefinita di Kilo usa il compute dedicato alle revisioni.",
+      "defaultDescription": "Usa il compute dedicato alle revisioni per ogni revisione.",
+      "reasonKiloHosted": "Le dimensioni dei container ospitati da Kilo non sono disponibili per le revisioni del codice. Scegli l'impostazione predefinita di Kilo o un'allocazione BYOC.",
+      "reasonUnsupportedProvider": "Questo provider di compute non è disponibile per le revisioni del codice. Scegli l'impostazione predefinita di Kilo o un'allocazione BYOC supportata.",
+      "reasonNoLongerOffered": "Questa allocazione di compute non è più offerta",
+      "reasonSelectionDisabled": "La selezione del compute non è abilitata per questa organizzazione",
+      "savedUnavailable": "L'allocazione di compute salvata non è disponibile: {{reason}}. Scegli l'impostazione predefinita di Kilo o un'altra opzione.",
+      "emptyTitle": "Nessuna opzione di compute disponibile per le revisioni",
+      "emptyDescription": "Questa organizzazione non ha ancora offerte di compute idonee per le revisioni del codice.",
+      "errorTitle": "Impossibile caricare le opzioni di compute",
+      "errorDescription": "Controlla la connessione, poi prova a caricare di nuovo le opzioni di compute.",
+      "noticeUnavailableTitle": "Il compute selezionato non è disponibile",
+      "noticeUnavailableDefault": "L'allocazione di compute selezionata non è disponibile.",
+      "noticeFallbackDefault": "Le revisioni del codice vengono eseguite sul compute predefinito di Kilo.",
+      "noticeByocTitle": "Le revisioni del codice usano il tuo compute cloud",
+      "noticeByocBody": "Ogni revisione del codice viene eseguita su {{label}}. Il tuo provider cloud addebita quel compute al tuo account; i crediti Kilo coprono solo l'utilizzo dei modelli.",
+      "noticePricingUnavailableTitle": "Prezzi di Cloud Agent non disponibili",
+      "noticePricingUnavailableBody": "Le revisioni del codice usano Cloud Agents. Non è stato possibile verificare la fatturazione del compute per questo account.",
+      "noticePolicyTitle": "Compute per le revisioni del codice",
+      "noticePaidTitle": "Le revisioni del codice usano Cloud Agents a pagamento",
+      "noticePaidBody": "Ogni revisione del codice usa il compute di Cloud Agent, una risorsa a pagamento.",
+      "noticePaidUsage": "Utilizzo del compute: {{rate}}. I costi del compute vengono addebitati sui tuoi crediti Kilo, separatamente dall'utilizzo dei modelli.",
+      "policyIncluded": "Incluso",
+      "policyRollout": "Nessun addebito (rollout)"
     }
   },
   "securityAgent": {

@@ -1079,6 +1079,32 @@
       "title": "修正済みのレビュースレッドを解決",
       "githubSubtitle": "後続のレビューで以前のKiloの指摘が修正済みであることが確認された場合、そのレビュースレッドを解決します。これには、プルリクエストに公開される手動レビューも含まれます。返信のあるスレッド、他の作成者によるスレッド、確たる証拠のない指摘は未解決のままになります。",
       "gitlabSubtitle": "後続のレビューで以前のKiloの指摘が修正済みであることが確認された場合、そのレビュースレッドを解決します。スレッドを解決するのは自動レビューのみで、手動レビューでは未解決のままになります。返信のあるスレッド、他の作成者によるスレッド、確たる証拠のない指摘は未解決のままになります。"
+    },
+    "compute": {
+      "description": "各コードレビューを実行するマシンを選択します。Kiloデフォルトはレビュー専用のコンピュートを使用します。",
+      "defaultDescription": "すべてのレビューでレビュー専用のコンピュートを使用します。",
+      "reasonKiloHosted": "Kiloホストのコンテナサイズはコードレビューでは利用できません。KiloデフォルトまたはBYOC割り当てを選択してください。",
+      "reasonUnsupportedProvider": "このコンピュートプロバイダーはコードレビューでは利用できません。KiloデフォルトまたはサポートされているBYOC割り当てを選択してください。",
+      "reasonNoLongerOffered": "このコンピュート割り当ては提供終了しました",
+      "reasonSelectionDisabled": "この組織ではコンピュートの選択が有効になっていません",
+      "savedUnavailable": "保存されたコンピュート割り当ては利用できません：{{reason}}。Kiloデフォルトまたは別のオプションを選択してください。",
+      "emptyTitle": "利用可能なレビュー用コンピュートオプションがありません",
+      "emptyDescription": "この組織には、コードレビューで利用できる対象のコンピュートオファーがまだありません。",
+      "errorTitle": "コンピュートオプションを読み込めませんでした",
+      "errorDescription": "接続を確認してから、コンピュートオプションを再度読み込んでください。",
+      "noticeUnavailableTitle": "選択したコンピュートは利用できません",
+      "noticeUnavailableDefault": "選択したコンピュート割り当ては利用できません。",
+      "noticeFallbackDefault": "コードレビューはKiloデフォルトのコンピュートで実行されます。",
+      "noticeByocTitle": "コードレビューはお客様のクラウドコンピュートを使用します",
+      "noticeByocBody": "各コードレビューは{{label}}で実行されます。そのコンピュートはクラウドプロバイダーによってアカウントに請求されます。Kiloクレジットはモデルの使用量のみをカバーします。",
+      "noticePricingUnavailableTitle": "Cloud Agentの料金は利用できません",
+      "noticePricingUnavailableBody": "コードレビューはCloud Agentsを使用します。このアカウントのコンピュート請求を確認できませんでした。",
+      "noticePolicyTitle": "コードレビューのコンピュート",
+      "noticePaidTitle": "コードレビューは有料のCloud Agentsを使用します",
+      "noticePaidBody": "各コードレビューは、有料リソースであるCloud Agentコンピュートを使用します。",
+      "noticePaidUsage": "コンピュート使用量：{{rate}}。コンピュートの費用は、モデルの使用量とは別にKiloクレジットに請求されます。",
+      "policyIncluded": "含まれています",
+      "policyRollout": "無料（ロールアウト）"
     }
   },
   "securityAgent": {

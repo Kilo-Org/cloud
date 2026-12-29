@@ -1645,6 +1645,32 @@
       "title": "የተስተካከሉ የግምገማ ክሮችን ይፍቱ",
       "githubSubtitle": "አንድ በኋላ የቀረበ ግምገማ ቀደም ሲል የKilo ግኝት እንደተስተካከለ ሲያረጋግጥ፣ ያንን የግምገማ ክር ይፍቱ። ይህ ወደ pull request የሚያትመውን በእጅ የሚደረግ ግምገማም ያካትታል። መልስ ያላቸው ክሮች፣ ከሌሎች ደራሲያን የመጡ ክሮች እና እርግጠኛ ማስረጃ የሌላቸው ግኝቶች ክፍት ሆነው ይቀራሉ።",
       "gitlabSubtitle": "አንድ በኋላ የቀረበ ግምገማ ቀደም ሲል የKilo ግኝት እንደተስተካከለ ሲያረጋግጥ፣ ያንን የግምገማ ክር ይፍቱ። የሚፈቱት ራስ-ሰር ግምገማዎች ብቻ ናቸው፤ በእጅ የሚደረግ ግምገማ ግን ክፍት ሆነው ይተዋል። መልስ ያላቸው ክሮች፣ ከሌሎች ደራሲያን የመጡ ክሮች እና እርግጠኛ ማስረጃ የሌላቸው ግኝቶች ክፍት ሆነው ይቀራሉ።"
+    },
+    "compute": {
+      "description": "እያንዳንዱ የኮድ ግምገማ የሚሠራበትን ማሽን ይምረጡ። የKilo ነባሪ የተወሰነውን የግምገማ ኮምፒውት ይጠቀማል።",
+      "defaultDescription": "ለእያንዳንዱ ግምገማ የተወሰነውን የግምገማ ኮምፒውት ይጠቀማል።",
+      "reasonKiloHosted": "በKilo የሚስተናገዱ የኮንቴነር መጠኖች ለኮድ ግምገማዎች አይገኙም። የKilo ነባሪን ወይም የBYOC ምደባን ይምረጡ።",
+      "reasonUnsupportedProvider": "ይህ የኮምፒውት አቅራቢ ለኮድ ግምገማዎች አይገኝም። የKilo ነባሪን ወይም የሚደገፍ የBYOC ምደባን ይምረጡ።",
+      "reasonNoLongerOffered": "ይህ የኮምፒውት ምደባ ከእንግዲህ አይቀርብም",
+      "reasonSelectionDisabled": "የኮምፒውት ምርጫ ለዚህ ድርጅት አልነቃም",
+      "savedUnavailable": "የተቀመጠው የኮምፒውት ምደባ አይገኝም፦ {{reason}}። የKilo ነባሪን ወይም ሌላ አማራጭን ይምረጡ።",
+      "emptyTitle": "ምንም የግምገማ ኮምፒውት አማራጮች አይገኙም",
+      "emptyDescription": "ይህ ድርጅት እስካሁን ለኮድ ግምገማዎች ብቁ የኮምፒውት አቅርቦቶች የሉትም።",
+      "errorTitle": "የኮምፒውት አማራጮችን መጫን አልተቻለም",
+      "errorDescription": "ግንኙነትዎን ያረጋግጡ፣ ከዚያ የኮምፒውት አማራጮችን እንደገና ለመጫን ይሞክሩ።",
+      "noticeUnavailableTitle": "የተመረጠው ኮምፒውት አይገኝም",
+      "noticeUnavailableDefault": "የተመረጠው የኮምፒውት ምደባ አይገኝም።",
+      "noticeFallbackDefault": "የኮድ ግምገማዎች በKilo ነባሪ ኮምፒውት ላይ ይሠራሉ።",
+      "noticeByocTitle": "የኮድ ግምገማዎች የእርስዎን የክላውድ ኮምፒውት ይጠቀማሉ",
+      "noticeByocBody": "እያንዳንዱ የኮድ ግምገማ በ{{label}} ላይ ይሠራል። የክላውድ አቅራቢዎ ያንን ኮምፒውት በመለያዎ ላይ ያስከፍላል፤ የKilo ክሬዲቶች የሞዴል አጠቃቀምን ብቻ ይሸፍናሉ።",
+      "noticePricingUnavailableTitle": "የCloud Agent ዋጋ አይገኝም",
+      "noticePricingUnavailableBody": "የኮድ ግምገማዎች Cloud Agents ይጠቀማሉ። የዚህን መለያ የኮምፒውት ክፍያ ማረጋገጥ አልቻልንም።",
+      "noticePolicyTitle": "የኮድ ግምገማ ኮምፒውት",
+      "noticePaidTitle": "የኮድ ግምገማዎች የሚከፈሉ Cloud Agents ይጠቀማሉ",
+      "noticePaidBody": "እያንዳንዱ የኮድ ግምገማ Cloud Agent ኮምፒውትን ይጠቀማል፣ ይህም የሚከፈል ሀብት ነው።",
+      "noticePaidUsage": "የኮምፒውት አጠቃቀም፦ {{rate}}። የኮምፒውት ወጪዎች ከሞዴል አጠቃቀም ለየብቻ በKilo ክሬዲቶችዎ ላይ ይከፈላሉ።",
+      "policyIncluded": "ተካትቷል",
+      "policyRollout": "ክፍያ የለም (ዝርጋታ)"
     }
   },
   "securityAgent": {

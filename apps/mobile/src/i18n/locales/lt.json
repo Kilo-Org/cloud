@@ -1705,6 +1705,32 @@
       "title": "Išspręsti ištaisytas peržiūros gijas",
       "githubSubtitle": "Kai vėlesnė peržiūra patvirtina, kad ankstesnis Kilo radinys ištaisytas, išspręsk tą peržiūros giją. Tai apima ir rankinę peržiūrą, kuri paskelbiama PR. Gijos su atsakymais, kitų autorių gijos ir radiniai be patikimų įrodymų lieka atviros.",
       "gitlabSubtitle": "Kai vėlesnė peržiūra patvirtina, kad ankstesnis Kilo radinys ištaisytas, išspręsk tą peržiūros giją. Gijas išsprendžia tik automatinės peržiūros; rankinė peržiūra jas palieka atviras. Gijos su atsakymais, kitų autorių gijos ir radiniai be patikimų įrodymų lieka atviros."
+    },
+    "compute": {
+      "description": "Pasirink mašiną, kurioje vykdoma kiekviena kodo peržiūra. Kilo numatytasis naudoja skirtąjį peržiūros skaičiavimo išteklių.",
+      "defaultDescription": "Kiekvienai peržiūrai naudoja skirtąjį peržiūros skaičiavimo išteklių.",
+      "reasonKiloHosted": "Kilo talpinamų konteinerių dydžiai negalimi kodo peržiūroms. Pasirink Kilo numatytąjį arba BYOC paskirstymą.",
+      "reasonUnsupportedProvider": "Šis skaičiavimo teikėjas negalimas kodo peržiūroms. Pasirink Kilo numatytąjį arba palaikomą BYOC paskirstymą.",
+      "reasonNoLongerOffered": "Šis skaičiavimo paskirstymas nebeteikiamas",
+      "reasonSelectionDisabled": "Skaičiavimo pasirinkimas šiai organizacijai neįjungtas",
+      "savedUnavailable": "Išsaugotas skaičiavimo paskirstymas nepasiekiamas: {{reason}}. Pasirink Kilo numatytąjį arba kitą parinktį.",
+      "emptyTitle": "Nėra galimų peržiūros skaičiavimo parinkčių",
+      "emptyDescription": "Ši organizacija dar neturi tinkamų skaičiavimo pasiūlymų kodo peržiūroms.",
+      "errorTitle": "Nepavyko įkelti skaičiavimo parinkčių",
+      "errorDescription": "Patikrink ryšį, tada bandyk dar kartą įkelti skaičiavimo parinktis.",
+      "noticeUnavailableTitle": "Pasirinktas skaičiavimas nepasiekiamas",
+      "noticeUnavailableDefault": "Pasirinktas skaičiavimo paskirstymas nepasiekiamas.",
+      "noticeFallbackDefault": "Kodo peržiūros vykdomos naudojant Kilo numatytąjį skaičiavimą.",
+      "noticeByocTitle": "Kodo peržiūros naudoja tavo debesijos skaičiavimo išteklius",
+      "noticeByocBody": "Kiekviena kodo peržiūra vykdoma naudojant {{label}}. Tavo debesijos teikėjas už tuos skaičiavimo išteklius išrašo sąskaitą tavo paskyrai; Kilo kreditai dengia tik modelio naudojimą.",
+      "noticePricingUnavailableTitle": "Cloud Agent kainodara nepasiekiama",
+      "noticePricingUnavailableBody": "Kodo peržiūros naudoja Cloud Agents. Nepavyko patvirtinti šios paskyros skaičiavimo atsiskaitymo.",
+      "noticePolicyTitle": "Kodo peržiūros skaičiavimas",
+      "noticePaidTitle": "Kodo peržiūros naudoja mokamus Cloud Agents",
+      "noticePaidBody": "Kiekviena kodo peržiūra naudoja Cloud Agent skaičiavimo išteklius – mokamą išteklių.",
+      "noticePaidUsage": "Skaičiavimo naudojimas: {{rate}}. Skaičiavimo išlaidos nuskaitomos iš tavo Kilo kreditų atskirai nuo modelio naudojimo.",
+      "policyIncluded": "Įtraukta",
+      "policyRollout": "Be mokesčio (diegimas)"
     }
   },
   "securityAgent": {

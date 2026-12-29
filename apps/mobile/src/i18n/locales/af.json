@@ -1645,6 +1645,32 @@
       "title": "Los hersieningsdrade vir reggestelde bevindings op",
       "githubSubtitle": "Wanneer 'n latere hersiening bevestig dat 'n vroeëre Kilo-bevinding reggestel is, los die hersieningsdraad op. Dit sluit 'n handmatige hersiening in wat na die PR publiseer. Drade met antwoorde, drade van ander outeurs en bevindings sonder sekere bewyse bly oop.",
       "gitlabSubtitle": "Wanneer 'n latere hersiening bevestig dat 'n vroeëre Kilo-bevinding reggestel is, los die hersieningsdraad op. Slegs outomatiese hersienings los drade op; 'n handmatige hersiening laat hulle oop. Drade met antwoorde, drade van ander outeurs en bevindings sonder sekere bewyse bly oop."
+    },
+    "compute": {
+      "description": "Kies die masjien waarop elke kodehersiening uitgevoer word. Kilo-verstek gebruik die toegewyde hersieningsrekenvermoë.",
+      "defaultDescription": "Gebruik die toegewyde hersieningsrekenvermoë vir elke hersiening.",
+      "reasonKiloHosted": "Kilo-gehoste houergroottes is nie vir kodehersienings beskikbaar nie. Kies Kilo-verstek of 'n BYOC-toewysing.",
+      "reasonUnsupportedProvider": "Hierdie rekenvermoëverskaffer is nie vir kodehersienings beskikbaar nie. Kies Kilo-verstek of 'n ondersteunde BYOC-toewysing.",
+      "reasonNoLongerOffered": "Hierdie rekenoewysing word nie meer aangebied nie",
+      "reasonSelectionDisabled": "Keuse van rekenvermoë is nie vir hierdie organisasie geaktiveer nie",
+      "savedUnavailable": "Die gestoorde rekenoewysing is nie beskikbaar nie: {{reason}}. Kies Kilo-verstek of 'n ander opsie.",
+      "emptyTitle": "Geen hersieningsrekenopsies beskikbaar nie",
+      "emptyDescription": "Hierdie organisasie het nog geen geskikte rekenaanbiedinge vir kodehersienings nie.",
+      "errorTitle": "Kon nie rekenopsies laai nie",
+      "errorDescription": "Kontroleer jou verbinding en probeer dan die rekenopsies weer laai.",
+      "noticeUnavailableTitle": "Gekose rekenvermoë is nie beskikbaar nie",
+      "noticeUnavailableDefault": "Die gekose rekenoewysing is nie beskikbaar nie.",
+      "noticeFallbackDefault": "Kodehersienings word op die Kilo-verstekrekenvermoë uitgevoer.",
+      "noticeByocTitle": "Kodehersienings gebruik jou wolkrekenvermoë",
+      "noticeByocBody": "Elke kodehersiening word op {{label}} uitgevoer. Jou wolkverskaffer faktureer daardie rekenvermoë aan jou rekening; Kilo-krediete dek slegs modelgebruik.",
+      "noticePricingUnavailableTitle": "Cloud Agent-pryse is nie beskikbaar nie",
+      "noticePricingUnavailableBody": "Kodehersienings gebruik Cloud Agents. Ons kon nie die rekenvermoë-fakturering vir hierdie rekening verifieer nie.",
+      "noticePolicyTitle": "Kodehersieningsrekenvermoë",
+      "noticePaidTitle": "Kodehersienings gebruik betaalde Cloud Agents",
+      "noticePaidBody": "Elke kodehersiening gebruik Cloud Agent-rekenvermoë, 'n betaalde hulpbron.",
+      "noticePaidUsage": "Rekenvermoëgebruik: {{rate}}. Rekenvermoëkoste word aan jou Kilo-krediete gehef, afsonderlik van modelgebruik.",
+      "policyIncluded": "Ingesluit",
+      "policyRollout": "Geen koste (uitrol)"
     }
   },
   "securityAgent": {

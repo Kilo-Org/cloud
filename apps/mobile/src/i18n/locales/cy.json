@@ -1765,6 +1765,32 @@
       "title": "Datrys edefynnau adolygu sydd wedi'u trwsio",
       "githubSubtitle": "Pan fydd adolygiad diweddarach yn cadarnhau bod canfyddiad Kilo cynharach wedi'i drwsio, datryswch yr edefyn adolygu hwnnw. Mae hyn yn cynnwys adolygiad â llaw sy'n cyhoeddi i'r cais tynnu. Bydd edefynnau gydag atebion, edefynnau gan awduron eraill, a chanfyddiadau heb dystiolaeth bendant yn aros ar agor.",
       "gitlabSubtitle": "Pan fydd adolygiad diweddarach yn cadarnhau bod canfyddiad Kilo cynharach wedi'i drwsio, datryswch yr edefyn adolygu hwnnw. Dim ond adolygiadau awtomatig sy'n datrys edefynnau; mae adolygiad â llaw yn eu gadael ar agor. Bydd edefynnau gydag atebion, edefynnau gan awduron eraill, a chanfyddiadau heb dystiolaeth bendant yn aros ar agor."
+    },
+    "compute": {
+      "description": "Dewiswch y peiriant y mae pob adolygiad cod yn rhedeg arno. Mae rhagosodiad Kilo yn defnyddio'r cyfrifiad adolygu pwrpasol.",
+      "defaultDescription": "Yn defnyddio'r cyfrifiad adolygu pwrpasol ar gyfer pob adolygiad.",
+      "reasonKiloHosted": "Nid yw maint cynwysyddion a gynhelir gan Kilo ar gael ar gyfer adolygiadau cod. Dewiswch ragosodiad Kilo neu ddynamiad BYOC.",
+      "reasonUnsupportedProvider": "Nid yw'r darparwr cyfrifiad hwn ar gael ar gyfer adolygiadau cod. Dewiswch ragosodiad Kilo neu ddynamiad BYOC a gefnogir.",
+      "reasonNoLongerOffered": "Nid yw'r dynamiad cyfrifiad hwn yn cael ei gynnig mwyach",
+      "reasonSelectionDisabled": "Nid yw dewis cyfrifiad wedi'i alluogi ar gyfer y sefydliad hwn",
+      "savedUnavailable": "Nid yw'r dynamiad cyfrifiad a gadwyd ar gael: {{reason}}. Dewiswch ragosodiad Kilo neu opsiwn arall.",
+      "emptyTitle": "Nid oes unrhyw opsiynau cyfrifiad adolygu ar gael",
+      "emptyDescription": "Nid oes gan y sefydliad hwn unrhyw gynigion cyfrifiad cymwys ar gyfer adolygiadau cod eto.",
+      "errorTitle": "Ni ellid llwytho opsiynau cyfrifiad",
+      "errorDescription": "Gwiriwch eich cysylltiad, yna rhowch gynnig ar lwytho'r opsiynau cyfrifiad eto.",
+      "noticeUnavailableTitle": "Nid yw'r cyfrifiad a ddewiswyd ar gael",
+      "noticeUnavailableDefault": "Nid yw'r dynamiad cyfrifiad a ddewiswyd ar gael.",
+      "noticeFallbackDefault": "Mae adolygiadau cod yn rhedeg ar gyfrifiad rhagosodedig Kilo.",
+      "noticeByocTitle": "Mae adolygiadau cod yn defnyddio'ch cyfrifiad cwmwl",
+      "noticeByocBody": "Mae pob adolygiad cod yn rhedeg ar {{label}}. Mae eich darparwr cwmwl yn bilio'r cyfrifiad hwnnw i'ch cyfrif; mae credydau Kilo yn talu am ddefnydd model yn unig.",
+      "noticePricingUnavailableTitle": "Nid yw prisio Asiant Cwmwl ar gael",
+      "noticePricingUnavailableBody": "Mae adolygiadau cod yn defnyddio Asiantau Cwmwl. Ni allem wirio bilio cyfrifiad ar gyfer y cyfrif hwn.",
+      "noticePolicyTitle": "Cyfrifiad adolygu cod",
+      "noticePaidTitle": "Mae adolygiadau cod yn defnyddio Asiantau Cwmwl taledig",
+      "noticePaidBody": "Mae pob adolygiad cod yn defnyddio cyfrifiad Asiant Cwmwl, adnodd taledig.",
+      "noticePaidUsage": "Defnydd cyfrifiad: {{rate}}. Mae costau cyfrifiad yn cael eu codi ar eich credydau Kilo, ar wahân i ddefnydd model.",
+      "policyIncluded": "Wedi'i gynnwys",
+      "policyRollout": "Dim tâl (cyflwyno)"
     }
   },
   "securityAgent": {

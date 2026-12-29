@@ -1083,6 +1083,32 @@
       "title": "Giải quyết các luồng rà soát đã được khắc phục",
       "githubSubtitle": "Khi một lần rà soát sau xác nhận một phát hiện trước đó của Kilo đã được khắc phục, hãy giải quyết luồng rà soát đó. Điều này bao gồm cả rà soát thủ công được đăng lên PR. Các luồng có phản hồi, luồng của tác giả khác và các phát hiện không có bằng chứng chắc chắn sẽ vẫn mở.",
       "gitlabSubtitle": "Khi một lần rà soát sau xác nhận một phát hiện trước đó của Kilo đã được khắc phục, hãy giải quyết luồng rà soát đó. Chỉ rà soát tự động mới giải quyết luồng; rà soát thủ công sẽ để chúng mở. Các luồng có phản hồi, luồng của tác giả khác và các phát hiện không có bằng chứng chắc chắn sẽ vẫn mở."
+    },
+    "compute": {
+      "description": "Chọn máy mà mỗi lần rà soát mã sẽ chạy trên đó. Mặc định của Kilo sử dụng tài nguyên tính toán chuyên dụng cho rà soát.",
+      "defaultDescription": "Sử dụng tài nguyên tính toán chuyên dụng cho rà soát ở mọi lần rà soát.",
+      "reasonKiloHosted": "Kích thước vùng chứa do Kilo lưu trữ không khả dụng cho rà soát mã. Chọn mặc định của Kilo hoặc một phân bổ BYOC.",
+      "reasonUnsupportedProvider": "Nhà cung cấp tài nguyên tính toán này không khả dụng cho rà soát mã. Chọn mặc định của Kilo hoặc một phân bổ BYOC được hỗ trợ.",
+      "reasonNoLongerOffered": "Phân bổ tài nguyên tính toán này không còn được cung cấp",
+      "reasonSelectionDisabled": "Tính năng chọn tài nguyên tính toán chưa được bật cho tổ chức này",
+      "savedUnavailable": "Phân bổ tài nguyên tính toán đã lưu không khả dụng: {{reason}}. Chọn mặc định của Kilo hoặc một tùy chọn khác.",
+      "emptyTitle": "Không có tùy chọn tài nguyên tính toán cho rà soát",
+      "emptyDescription": "Tổ chức này chưa có ưu đãi tài nguyên tính toán đủ điều kiện cho rà soát mã.",
+      "errorTitle": "Không thể tải các tùy chọn tài nguyên tính toán",
+      "errorDescription": "Kiểm tra kết nối của bạn, rồi thử tải lại các tùy chọn tài nguyên tính toán.",
+      "noticeUnavailableTitle": "Tài nguyên tính toán đã chọn không khả dụng",
+      "noticeUnavailableDefault": "Phân bổ tài nguyên tính toán đã chọn không khả dụng.",
+      "noticeFallbackDefault": "Rà soát mã chạy trên tài nguyên tính toán mặc định của Kilo.",
+      "noticeByocTitle": "Rà soát mã sử dụng tài nguyên tính toán đám mây của bạn",
+      "noticeByocBody": "Mỗi lần rà soát mã chạy trên {{label}}. Nhà cung cấp đám mây của bạn tính phí tài nguyên tính toán đó vào tài khoản của bạn; tín dụng Kilo chỉ chi trả cho việc sử dụng mô hình.",
+      "noticePricingUnavailableTitle": "Giá của Cloud Agent không khả dụng",
+      "noticePricingUnavailableBody": "Rà soát mã sử dụng Cloud Agents. Chúng tôi không thể xác minh thanh toán tài nguyên tính toán cho tài khoản này.",
+      "noticePolicyTitle": "Tài nguyên tính toán cho rà soát mã",
+      "noticePaidTitle": "Rà soát mã sử dụng Cloud Agents trả phí",
+      "noticePaidBody": "Mỗi lần rà soát mã sử dụng tài nguyên tính toán của Cloud Agent, một tài nguyên trả phí.",
+      "noticePaidUsage": "Mức sử dụng tài nguyên tính toán: {{rate}}. Chi phí tài nguyên tính toán được tính vào tín dụng Kilo của bạn, tách biệt với việc sử dụng mô hình.",
+      "policyIncluded": "Đã bao gồm",
+      "policyRollout": "Không tính phí (triển khai dần)"
     }
   },
   "securityAgent": {

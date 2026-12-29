@@ -1735,6 +1735,32 @@
       "title": "Réitigh snáithí athbhreithnithe deisithe",
       "githubSubtitle": "Nuair a dhearbhaíonn athbhreithniú níos déanaí go bhfuil toradh Kilo níos luaithe deisithe, réitigh an snáithe athbhreithnithe sin. Cuimsíonn sé seo athbhreithniú láimhe a fhoilsítear chuig an PR. Fanann snáithí a bhfuil freagraí orthu, snáithí ó údair eile, agus torthaí gan fianaise chinnte oscailte.",
       "gitlabSubtitle": "Nuair a dhearbhaíonn athbhreithniú níos déanaí go bhfuil toradh Kilo níos luaithe deisithe, réitigh an snáithe athbhreithnithe sin. Ní réitíonn ach athbhreithnithe uathoibríocha snáithí; fágann athbhreithniú láimhe oscailte iad. Fanann snáithí a bhfuil freagraí orthu, snáithí ó údair eile, agus torthaí gan fianaise chinnte oscailte."
+    },
+    "compute": {
+      "description": "Roghnaigh an meaisín a ritheann gach athbhreithniú cóid air. Úsáideann réamhshocrú Kilo an ríomhaireacht athbhreithnithe thiomnaithe.",
+      "defaultDescription": "Úsáideann sé an ríomhaireacht athbhreithnithe thiomnaithe do gach athbhreithniú.",
+      "reasonKiloHosted": "Níl méideanna coimeádán arna n-óstáil ag Kilo ar fáil do athbhreithnithe cóid. Roghnaigh réamhshocrú Kilo nó leithdháileadh BYOC.",
+      "reasonUnsupportedProvider": "Níl an soláthraí ríomhaireachta seo ar fáil do athbhreithnithe cóid. Roghnaigh réamhshocrú Kilo nó leithdháileadh BYOC tacaithe.",
+      "reasonNoLongerOffered": "Ní thairgtear an leithdháileadh ríomhaireachta seo a thuilleadh",
+      "reasonSelectionDisabled": "Níl roghnú ríomhaireachta cumasaithe don eagraíocht seo",
+      "savedUnavailable": "Níl an leithdháileadh ríomhaireachta sábháilte ar fáil: {{reason}}. Roghnaigh réamhshocrú Kilo nó rogha eile.",
+      "emptyTitle": "Níl aon roghanna ríomhaireachta athbhreithnithe ar fáil",
+      "emptyDescription": "Níl aon tairiscintí ríomhaireachta incháilithe ag an eagraíocht seo do athbhreithnithe cóid fós.",
+      "errorTitle": "Níorbh fhéidir roghanna ríomhaireachta a lódáil",
+      "errorDescription": "Seiceáil do nasc, ansin bain triail as na roghanna ríomhaireachta a lódáil arís.",
+      "noticeUnavailableTitle": "Níl an ríomhaireacht roghnaithe ar fáil",
+      "noticeUnavailableDefault": "Níl an leithdháileadh ríomhaireachta roghnaithe ar fáil.",
+      "noticeFallbackDefault": "Ritheann athbhreithnithe cóid ar réamhshocrú ríomhaireachta Kilo.",
+      "noticeByocTitle": "Úsáideann athbhreithnithe cóid do ríomhaireacht néil",
+      "noticeByocBody": "Ritheann gach athbhreithniú cóid ar {{label}}. Billíonn do sholáthraí néil an ríomhaireacht sin ar do chuntas; ní chlúdaíonn creidmheasanna Kilo ach úsáid samhla.",
+      "noticePricingUnavailableTitle": "Níl praghsáil Gníomhaire Scamall ar fáil",
+      "noticePricingUnavailableBody": "Úsáideann athbhreithnithe cóid Gníomhairí Scamall. Níorbh fhéidir linn billeáil ríomhaireachta a fhíorú don chuntas seo.",
+      "noticePolicyTitle": "Ríomhaireacht athbhreithnithe cóid",
+      "noticePaidTitle": "Úsáideann athbhreithnithe cóid Gníomhairí Scamall íoctha",
+      "noticePaidBody": "Úsáideann gach athbhreithniú cóid ríomhaireacht Gníomhaire Scamall, acmhainn íoctha.",
+      "noticePaidUsage": "Úsáid ríomhaireachta: {{rate}}. Gearrtar costais ríomhaireachta ar do chreidmheasanna Kilo, ar leithligh ó úsáid samhla.",
+      "policyIncluded": "San áireamh",
+      "policyRollout": "Gan táille (rolladh amach)"
     }
   },
   "securityAgent": {

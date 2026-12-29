@@ -1645,6 +1645,32 @@
       "title": "Leysa yfirferðarþræði vegna lagfærðra frávika",
       "githubSubtitle": "Þegar síðari yfirferð staðfestir að fyrra frávik frá Kilo sé lagað er sá yfirferðarþráður leystur. Þetta á einnig við um handvirka yfirferð sem birtist í pull requestinu. Þræðir með svörum, þræðir frá öðrum höfundum og frávik án vissra sönnunargagna haldast opnir.",
       "gitlabSubtitle": "Þegar síðari yfirferð staðfestir að fyrra frávik frá Kilo sé lagað er sá yfirferðarþráður leystur. Aðeins sjálfvirkar yfirferðir leysa þræði; handvirk yfirferð lætur þá vera opna. Þræðir með svörum, þræðir frá öðrum höfundum og frávik án vissra sönnunargagna haldast opnir."
+    },
+    "compute": {
+      "description": "Veldu vélina sem hver kóðarýni keyrir á. Sjálfgefið Kilo notar sérstakt reikniafl fyrir yfirferð.",
+      "defaultDescription": "Notar sérstakt reikniafl fyrir yfirferð við hverja rýni.",
+      "reasonKiloHosted": "Stærðir gáma í hýsingu Kilo eru ekki tiltækar fyrir kóðarýni. Veldu sjálfgefið Kilo eða BYOC-úthlutun.",
+      "reasonUnsupportedProvider": "Þessi reikniaflsveitandi er ekki tiltækur fyrir kóðarýni. Veldu sjálfgefið Kilo eða BYOC-úthlutun sem er studd.",
+      "reasonNoLongerOffered": "Þessi reikniaflsúthlutun er ekki lengur í boði",
+      "reasonSelectionDisabled": "Val á reikniafli er ekki virkt fyrir þessi samtök",
+      "savedUnavailable": "Vistuð reikniaflsúthlutun er ekki tiltæk: {{reason}}. Veldu sjálfgefið Kilo eða annan valkost.",
+      "emptyTitle": "Engir reikniaflsvalkostir fyrir yfirferð eru tiltækir",
+      "emptyDescription": "Þessi samtök hafa ekki enn nein gild reikniaflstilboð fyrir kóðarýni.",
+      "errorTitle": "Ekki tókst að sækja reikniaflsvalkosti",
+      "errorDescription": "Athugaðu tenginguna og reyndu síðan að sækja reikniaflsvalkostina aftur.",
+      "noticeUnavailableTitle": "Valið reikniafl er ekki tiltækt",
+      "noticeUnavailableDefault": "Valin reikniaflsúthlutun er ekki tiltæk.",
+      "noticeFallbackDefault": "Kóðarýni keyra á sjálfgefnu reikniafli Kilo.",
+      "noticeByocTitle": "Kóðarýni notar skýjareikniaflið þitt",
+      "noticeByocBody": "Hver kóðarýni keyrir á {{label}}. Skýjaveitandinn þinn rukkar það reikniafl á reikninginn þinn; Kilo-einingar ná aðeins yfir líkananotkun.",
+      "noticePricingUnavailableTitle": "Verðlagning Cloud Agent er ekki tiltæk",
+      "noticePricingUnavailableBody": "Kóðarýni nota Cloud Agents. Ekki tókst að staðfesta reikniaflsinnheimtu fyrir þennan reikning.",
+      "noticePolicyTitle": "Reikniafl fyrir kóðarýni",
+      "noticePaidTitle": "Kóðarýni nota greidda Cloud Agents",
+      "noticePaidBody": "Hver kóðarýni notar reikniafl Cloud Agent, greidda auðlind.",
+      "noticePaidUsage": "Notkun reikniafls: {{rate}}. Kostnaður vegna reikniafls er dreginn af Kilo-einingunum þínum, aðskilinn frá líkananotkun.",
+      "policyIncluded": "Innifalið",
+      "policyRollout": "Ekkert gjald (útrullun)"
     }
   },
   "securityAgent": {

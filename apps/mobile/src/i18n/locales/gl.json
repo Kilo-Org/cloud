@@ -1645,6 +1645,32 @@
       "title": "Resolver os fíos de revisión corrixidos",
       "githubSubtitle": "Cando unha revisión posterior confirma que un achado anterior de Kilo está corrixido, resolve ese fío de revisión. Isto inclúe unha revisión manual que se publica no PR. Os fíos con respostas, os fíos doutros autores e os achados sen evidencias concluíntes permanecen abertos.",
       "gitlabSubtitle": "Cando unha revisión posterior confirma que un achado anterior de Kilo está corrixido, resolve ese fío de revisión. Só as revisións automáticas resolven os fíos; unha revisión manual déixaos abertos. Os fíos con respostas, os fíos doutros autores e os achados sen evidencias concluíntes permanecen abertos."
+    },
+    "compute": {
+      "description": "Escolle a máquina na que se executa cada revisión de código. A opción predeterminada de Kilo usa a computación dedicada para revisións.",
+      "defaultDescription": "Usa a computación dedicada para revisións en cada revisión.",
+      "reasonKiloHosted": "Os tamaños de contedor aloxados en Kilo non están dispoñibles para as revisións de código. Escolle a opción predeterminada de Kilo ou unha asignación BYOC.",
+      "reasonUnsupportedProvider": "Este provedor de computación non está dispoñible para as revisións de código. Escolle a opción predeterminada de Kilo ou unha asignación BYOC compatible.",
+      "reasonNoLongerOffered": "Esta asignación de computación xa non se ofrece",
+      "reasonSelectionDisabled": "A selección de computación non está activada para esta organización",
+      "savedUnavailable": "A asignación de computación gardada non está dispoñible: {{reason}}. Escolle a opción predeterminada de Kilo ou outra opción.",
+      "emptyTitle": "Non hai opcións de computación para revisións dispoñibles",
+      "emptyDescription": "Esta organización aínda non ten ofertas de computación elixibles para revisións de código.",
+      "errorTitle": "Non se puideron cargar as opcións de computación",
+      "errorDescription": "Comproba a túa conexión e despois tenta cargar de novo as opcións de computación.",
+      "noticeUnavailableTitle": "A computación seleccionada non está dispoñible",
+      "noticeUnavailableDefault": "A asignación de computación seleccionada non está dispoñible.",
+      "noticeFallbackDefault": "As revisións de código execútanse na computación predeterminada de Kilo.",
+      "noticeByocTitle": "As revisións de código usan a túa computación na nube",
+      "noticeByocBody": "Cada revisión de código execútase en {{label}}. O teu provedor na nube factura esa computación á túa conta; os créditos de Kilo cobren só o uso dos modelos.",
+      "noticePricingUnavailableTitle": "Os prezos dos axentes na nube non están dispoñibles",
+      "noticePricingUnavailableBody": "As revisións de código usan axentes na nube. Non puidemos verificar a facturación da computación para esta conta.",
+      "noticePolicyTitle": "Computación para revisións de código",
+      "noticePaidTitle": "As revisións de código usan axentes na nube de pago",
+      "noticePaidBody": "Cada revisión de código usa computación de axente na nube, un recurso de pago.",
+      "noticePaidUsage": "Uso de computación: {{rate}}. Os custos de computación cárganse aos teus créditos de Kilo, por separado do uso dos modelos.",
+      "policyIncluded": "Incluído",
+      "policyRollout": "Sen cargo (despregamento)"
     }
   },
   "securityAgent": {

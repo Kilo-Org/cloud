@@ -1,3 +1,4 @@
+import { type SandboxAllocation } from '@kilocode/app-shared/cloud-agent';
 import {
   CODE_REVIEW_PLATFORM_CAPABILITIES,
   CODE_REVIEW_PLATFORMS,
@@ -121,15 +122,23 @@ type OrgReviewConfig = RouterOutputs['organizations']['reviewAgent']['getReviewC
 // strings. Every other field is shared. The optimistic cache writes keep a
 // single mixed `(number | string)[]` selection (and mixed-id model overrides)
 // for both scopes, so derive the union from the router outputs and widen just
-// those two fields to the form the cache already uses.
+// those two fields to the form the cache already uses. The org-only compute
+// allocation is widened on the personal branch too so a generic optimistic
+// patch merge stays representable; personal saves never forward it.
 type ReviewConfigIdFields = {
   selectedRepositoryIds: (number | string)[];
   repositoryModelOverrides: RepositoryModelOverrideInput[];
 };
 
 export type ReviewConfigData =
-  | (Omit<PersonalReviewConfig, keyof ReviewConfigIdFields | 'actionRequired'> &
-      ReviewConfigIdFields & { actionRequired: CodeReviewActionRequiredState | null })
+  | (Omit<
+      PersonalReviewConfig,
+      keyof ReviewConfigIdFields | 'actionRequired' | 'sandboxAllocation'
+    > &
+      ReviewConfigIdFields & {
+        actionRequired: CodeReviewActionRequiredState | null;
+        sandboxAllocation: SandboxAllocation | null;
+      })
   | (Omit<OrgReviewConfig, keyof ReviewConfigIdFields | 'actionRequired'> &
       ReviewConfigIdFields & { actionRequired: CodeReviewActionRequiredState | null });
 
@@ -143,6 +152,8 @@ export type CouncilConfig = NonNullable<OrgReviewConfig['council']>;
 // them on the org branch only).
 export type ConfigPatch = CodeReviewConfigPatch &
   Partial<{
+    /** Organization-only review compute allocation; `null` clears to Kilo default. */
+    sandboxAllocation: SandboxAllocation | null;
     council: CouncilConfig | null;
     councilEnabledRepositoryIds: (number | string)[];
   }>;

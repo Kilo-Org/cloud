@@ -1705,6 +1705,32 @@
       "title": "Razreši odpravljene niti pregleda",
       "githubSubtitle": "Ko poznejši pregled potrdi, da je prejšnja ugotovitev Kilo odpravljena, razreši to nit pregleda. To vključuje ročni pregled, ki objavi v PR. Niti z odgovori, niti tiste drugih avtorjev ter ugotovitve brez zanesljivih dokazov ostanejo odprte.",
       "gitlabSubtitle": "Ko poznejši pregled potrdi, da je prejšnja ugotovitev Kilo odpravljena, razreši to nit pregleda. Samo samodejni pregledi razrešijo niti; ročni pregled jih pusti odprte. Niti z odgovori, niti tiste drugih avtorjev ter ugotovitve brez zanesljivih dokazov ostanejo odprte."
+    },
+    "compute": {
+      "description": "Izberi stroj, na katerem se izvaja vsak pregled kode. Privzeta možnost Kilo uporablja namenske računalniške vire za preglede.",
+      "defaultDescription": "Za vsak pregled uporablja namenske računalniške vire za preglede.",
+      "reasonKiloHosted": "Velikosti vsebnikov, gostovanih pri Kilo, niso na voljo za preglede kode. Izberi privzeto možnost Kilo ali dodelitev BYOC.",
+      "reasonUnsupportedProvider": "Ta ponudnik računalniških virov ni na voljo za preglede kode. Izberi privzeto možnost Kilo ali podprto dodelitev BYOC.",
+      "reasonNoLongerOffered": "Ta dodelitev računalniških virov ni več na voljo",
+      "reasonSelectionDisabled": "Izbira računalniških virov za to organizacijo ni omogočena",
+      "savedUnavailable": "Shranjena dodelitev računalniških virov ni na voljo: {{reason}}. Izberi privzeto možnost Kilo ali drugo možnost.",
+      "emptyTitle": "Na voljo ni nobene možnosti računalniških virov za preglede",
+      "emptyDescription": "Ta organizacija še nima ustreznih ponudb računalniških virov za preglede kode.",
+      "errorTitle": "Možnosti računalniških virov ni bilo mogoče naložiti",
+      "errorDescription": "Preveri povezavo in nato znova poskusi naložiti možnosti računalniških virov.",
+      "noticeUnavailableTitle": "Izbrani računalniški viri niso na voljo",
+      "noticeUnavailableDefault": "Izbrana dodelitev računalniških virov ni na voljo.",
+      "noticeFallbackDefault": "Pregledi kode se izvajajo na privzetih računalniških virih Kilo.",
+      "noticeByocTitle": "Pregledi kode uporabljajo tvoje računalniške vire v oblaku",
+      "noticeByocBody": "Vsak pregled kode se izvaja na {{label}}. Tvoj ponudnik oblaka te računalniške vire zaračuna na tvoj račun; krediti Kilo pokrivajo samo uporabo modelov.",
+      "noticePricingUnavailableTitle": "Cenik Cloud Agenta ni na voljo",
+      "noticePricingUnavailableBody": "Pregledi kode uporabljajo Cloud Agente. Za ta račun nismo mogli preveriti obračuna računalniških virov.",
+      "noticePolicyTitle": "Računalniški viri za preglede kode",
+      "noticePaidTitle": "Pregledi kode uporabljajo plačljive Cloud Agente",
+      "noticePaidBody": "Vsak pregled kode uporablja računalniške vire Cloud Agenta, ki so plačljiv vir.",
+      "noticePaidUsage": "Uporaba računalniških virov: {{rate}}. Stroški računalniških virov se zaračunajo na tvoje kredite Kilo, ločeno od uporabe modelov.",
+      "policyIncluded": "Vključeno",
+      "policyRollout": "Brezplačno (postopno uvajanje)"
     }
   },
   "securityAgent": {

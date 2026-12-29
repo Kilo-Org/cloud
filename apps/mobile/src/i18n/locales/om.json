@@ -1645,6 +1645,32 @@
       "title": "Firiwwan sakatta'aa sirreeffaman fuuruu",
       "githubSubtitle": "Yeroo sakatta'aan booda jiru argamni Kilo duraa sirreeffameera jedhee mirkaneessu, firiin sakatta'aa sanaa fuurama. Kunis sakatta'a harkaa kan PR irratti maxxanfamu dabalata. Firiwwan deebii qaban, firiwwan barreessitoota biroo irraa dhufan, fi argamoota ragaa mirkaneeffame hin qabne banaa ta'anii hafu.",
       "gitlabSubtitle": "Yeroo sakatta'aan booda jiru argamni Kilo duraa sirreeffameera jedhee mirkaneessu, firiin sakatta'aa sanaa fuurama. Sakatta'awwan ofumaan raawwatan qofatu firiwwan fuuru; sakatta'aan harkaa isaan banaa dhiisa. Firiwwan deebii qaban, firiwwan barreessitoota biroo irraa dhufan, fi argamoota ragaa mirkaneeffame hin qabne banaa ta'anii hafu."
+    },
+    "compute": {
+      "description": "Mishiinii sakatta'a koodii tokkoon tokkoon isaa irratti hojjetu filadhu. Kilo durtii qabeenya kompiitaraa sakatta'aaf adda ta'e fayyadama.",
+      "defaultDescription": "Sakatta'a hundaaf qabeenya kompiitaraa sakatta'aaf adda ta'e fayyadama.",
+      "reasonKiloHosted": "Hammamtaan konteenarii Kilo keessatti keessummeeffame sakatta'awwan koodiif hin argaman. Kilo durtii ykn qooda BYOC filadhu.",
+      "reasonUnsupportedProvider": "Dhiyeessaan qabeenya kompiitaraa kanaa sakatta'awwan koodiif hin argamu. Kilo durtii ykn qooda BYOC deeggaramu filadhu.",
+      "reasonNoLongerOffered": "Qoodni qabeenya kompiitaraa kanaa amma hin dhiyaatu",
+      "reasonSelectionDisabled": "Filannoon qabeenya kompiitaraa dhaabbata kanaaf hin dandeessifamne",
+      "savedUnavailable": "Qoodni qabeenya kompiitaraa kuufame hin argamu: {{reason}}. Kilo durtii ykn filannoo biraa filadhu.",
+      "emptyTitle": "Filannoonni qabeenya kompiitaraa sakatta'aa hin argaman",
+      "emptyDescription": "Dhaabbanni kun sakatta'awwan koodiif ammaaf dhiyeessiiwwan qabeenya kompiitaraa fudhatama qaban hin qabu.",
+      "errorTitle": "Filannoo qabeenya kompiitaraa fe'uun hin danda'amne",
+      "errorDescription": "Walqunnamtii kee ilaali, achiis filannoo qabeenya kompiitaraa irra deebi'ii fe'uu yaali.",
+      "noticeUnavailableTitle": "Qabeenyi kompiitaraa filatame hin argamu",
+      "noticeUnavailableDefault": "Qoodni qabeenya kompiitaraa filatame hin argamu.",
+      "noticeFallbackDefault": "Sakatta'awwan koodii qabeenya kompiitaraa Kilo durtii irratti hojjetu.",
+      "noticeByocTitle": "Sakatta'awwan koodii qabeenya kompiitaraa duumessaa kee fayyadamu",
+      "noticeByocBody": "Sakatta'a koodii tokkoon tokkoon isaa {{label}} irratti hojjeta. Dhiyeessaan duumessaa kee qabeenya kompiitaraa sana herrega keetti kaffalchiisa; kreditiin Kilo faayidaa moodela qofa kafala.",
+      "noticePricingUnavailableTitle": "Gatiin Agantoota Duumessaa hin argamu",
+      "noticePricingUnavailableBody": "Sakatta'awwan koodii Agantoota Duumessaa fayyadamu. Kafaltii qabeenya kompiitaraa herrega kanaaf mirkaneessuu hin dandeenye.",
+      "noticePolicyTitle": "Qabeenya kompiitaraa sakatta'a koodii",
+      "noticePaidTitle": "Sakatta'awwan koodii Agantoota Duumessaa kaffaltii qaban fayyadamu",
+      "noticePaidBody": "Sakatta'a koodii tokkoon tokkoon isaa qabeenya kompiitaraa Agantaa Duumessaa, kan qabeenya kaffaltii qabu, fayyadama.",
+      "noticePaidUsage": "Fayyadama qabeenya kompiitaraa: {{rate}}. Baasiin qabeenya kompiitaraa kreditiin Kilo keetti, faayidaa moodelaa irraa adda ta'ee, kaffalama.",
+      "policyIncluded": "Dabalameera",
+      "policyRollout": "Kaffaltii hin qabu (babal'ina)"
     }
   },
   "securityAgent": {

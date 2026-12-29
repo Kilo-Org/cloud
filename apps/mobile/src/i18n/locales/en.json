@@ -1747,6 +1747,32 @@
         "majority": "Majority",
         "majorityDescription": "Blocks the merge only when most specialists report a critical issue."
       }
+    },
+    "compute": {
+      "description": "Choose the machine each code review runs on. Kilo default uses the dedicated review compute.",
+      "defaultDescription": "Uses the dedicated review compute for every review.",
+      "reasonKiloHosted": "Kilo-hosted container sizes are not available for code reviews. Choose Kilo default or a BYOC allocation.",
+      "reasonUnsupportedProvider": "This compute provider is not available for code reviews. Choose Kilo default or a supported BYOC allocation.",
+      "reasonNoLongerOffered": "This compute allocation is no longer offered",
+      "reasonSelectionDisabled": "Compute selection is not enabled for this organization",
+      "savedUnavailable": "The saved compute allocation is unavailable: {{reason}}. Choose Kilo default or another option.",
+      "emptyTitle": "No review compute options available",
+      "emptyDescription": "This organization has no eligible compute offers for code reviews yet.",
+      "errorTitle": "Could not load compute options",
+      "errorDescription": "Check your connection, then try loading the compute options again.",
+      "noticeUnavailableTitle": "Selected compute is unavailable",
+      "noticeUnavailableDefault": "The selected compute allocation is unavailable.",
+      "noticeFallbackDefault": "Code reviews run on the Kilo default compute.",
+      "noticeByocTitle": "Code reviews use your cloud compute",
+      "noticeByocBody": "Each code review runs on {{label}}. Your cloud provider bills that compute to your account; Kilo credits cover model usage only.",
+      "noticePricingUnavailableTitle": "Cloud Agent pricing is unavailable",
+      "noticePricingUnavailableBody": "Code reviews use Cloud Agents. We could not verify compute billing for this account.",
+      "noticePolicyTitle": "Code review compute",
+      "noticePaidTitle": "Code reviews use paid Cloud Agents",
+      "noticePaidBody": "Each code review uses Cloud Agent compute, a paid resource.",
+      "noticePaidUsage": "Compute usage: {{rate}}. Compute costs are charged to your Kilo credits, separately from model usage.",
+      "policyIncluded": "Included",
+      "policyRollout": "No charge (rollout)"
     }
   },
   "securityAgent": {

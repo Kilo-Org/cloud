@@ -1705,6 +1705,32 @@
       "title": "Vyřešit opravená vlákna kontroly",
       "githubSubtitle": "Když pozdější kontrola potvrdí, že dřívější nález Kilo byl opraven, vyřešte dané vlákno kontroly. To zahrnuje i ruční kontrolu, která se zveřejní v pull requestu. Vlákna s odpověďmi, vlákna od jiných autorů a nálezy bez jednoznačných důkazů zůstanou otevřená.",
       "gitlabSubtitle": "Když pozdější kontrola potvrdí, že dřívější nález Kilo byl opraven, vyřešte dané vlákno kontroly. Vlákna řeší pouze automatické kontroly; ruční kontrola je ponechá otevřená. Vlákna s odpověďmi, vlákna od jiných autorů a nálezy bez jednoznačných důkazů zůstanou otevřená."
+    },
+    "compute": {
+      "description": "Vyberte stroj, na kterém se každá kontrola kódu spustí. Výchozí nastavení Kilo používá vyhrazené výpočetní prostředky pro kontroly.",
+      "defaultDescription": "Pro každou kontrolu používá vyhrazené výpočetní prostředky pro kontroly.",
+      "reasonKiloHosted": "Velikosti kontejnerů hostovaných v Kilo nejsou pro kontroly kódu dostupné. Vyberte výchozí nastavení Kilo nebo alokaci BYOC.",
+      "reasonUnsupportedProvider": "Tento poskytovatel výpočetních prostředků není pro kontroly kódu dostupný. Vyberte výchozí nastavení Kilo nebo podporovanou alokaci BYOC.",
+      "reasonNoLongerOffered": "Tato alokace výpočetních prostředků se již nenabízí",
+      "reasonSelectionDisabled": "Výběr výpočetních prostředků není pro tuto organizaci povolen",
+      "savedUnavailable": "Uložená alokace výpočetních prostředků není dostupná: {{reason}}. Vyberte výchozí nastavení Kilo nebo jinou možnost.",
+      "emptyTitle": "Nejsou k dispozici žádné možnosti výpočetních prostředků pro kontroly",
+      "emptyDescription": "Tato organizace zatím nemá žádné vhodné nabídky výpočetních prostředků pro kontroly kódu.",
+      "errorTitle": "Nepodařilo se načíst možnosti výpočetních prostředků",
+      "errorDescription": "Zkontrolujte připojení a poté zkuste možnosti výpočetních prostředků načíst znovu.",
+      "noticeUnavailableTitle": "Vybrané výpočetní prostředky nejsou dostupné",
+      "noticeUnavailableDefault": "Vybraná alokace výpočetních prostředků není dostupná.",
+      "noticeFallbackDefault": "Kontroly kódu běží na výchozích výpočetních prostředcích Kilo.",
+      "noticeByocTitle": "Kontroly kódu používají vaše cloudové výpočetní prostředky",
+      "noticeByocBody": "Každá kontrola kódu běží na {{label}}. Váš cloudový poskytovatel vám tyto výpočetní prostředky účtuje na účet; kredity Kilo pokrývají pouze využití modelů.",
+      "noticePricingUnavailableTitle": "Ceník Cloud Agent není dostupný",
+      "noticePricingUnavailableBody": "Kontroly kódu používají Cloud Agents. Nepodařilo se ověřit účtování výpočetních prostředků pro tento účet.",
+      "noticePolicyTitle": "Výpočetní prostředky pro kontrolu kódu",
+      "noticePaidTitle": "Kontroly kódu používají placené Cloud Agents",
+      "noticePaidBody": "Každá kontrola kódu využívá výpočetní prostředky Cloud Agent, což je placený zdroj.",
+      "noticePaidUsage": "Využití výpočetních prostředků: {{rate}}. Náklady na výpočetní prostředky se účtují z vašich kreditů Kilo odděleně od využití modelů.",
+      "policyIncluded": "Zahrnuto",
+      "policyRollout": "Bez poplatku (zavádění)"
     }
   },
   "securityAgent": {

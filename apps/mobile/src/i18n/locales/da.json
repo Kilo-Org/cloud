@@ -1645,6 +1645,32 @@
       "title": "Løs rettede gennemgangstråde",
       "githubSubtitle": "Når en senere gennemgang bekræfter, at et tidligere fund fra Kilo er rettet, løses den pågældende gennemgangstråd. Dette omfatter en manuel gennemgang, der offentliggøres på pull requesten. Tråde med svar, tråde fra andre forfattere og fund uden sikkert bevis forbliver åbne.",
       "gitlabSubtitle": "Når en senere gennemgang bekræfter, at et tidligere fund fra Kilo er rettet, løses den pågældende gennemgangstråd. Kun automatiske gennemgange løser tråde; en manuel gennemgang lader dem stå åbne. Tråde med svar, tråde fra andre forfattere og fund uden sikkert bevis forbliver åbne."
+    },
+    "compute": {
+      "description": "Vælg den maskine, hver kodegennemgang kører på. Kilos standard bruger den dedikerede beregning til gennemgange.",
+      "defaultDescription": "Bruger den dedikerede beregning til gennemgange til hver gennemgang.",
+      "reasonKiloHosted": "Kilo-hostede containerdimensioner er ikke tilgængelige for kodegennemgange. Vælg Kilos standard eller en BYOC-allokering.",
+      "reasonUnsupportedProvider": "Denne beregningsudbyder er ikke tilgængelig for kodegennemgange. Vælg Kilos standard eller en understøttet BYOC-allokering.",
+      "reasonNoLongerOffered": "Denne beregningsallokering tilbydes ikke længere",
+      "reasonSelectionDisabled": "Valg af beregning er ikke aktiveret for denne organisation",
+      "savedUnavailable": "Den gemte beregningsallokering er ikke tilgængelig: {{reason}}. Vælg Kilos standard eller en anden mulighed.",
+      "emptyTitle": "Ingen tilgængelige muligheder for gennemgangsberegning",
+      "emptyDescription": "Denne organisation har endnu ingen kvalificerede beregningstilbud til kodegennemgange.",
+      "errorTitle": "Kunne ikke indlæse beregningsmuligheder",
+      "errorDescription": "Kontrollér din forbindelse, og prøv derefter at indlæse beregningsmulighederne igen.",
+      "noticeUnavailableTitle": "Den valgte beregning er ikke tilgængelig",
+      "noticeUnavailableDefault": "Den valgte beregningsallokering er ikke tilgængelig.",
+      "noticeFallbackDefault": "Kodegennemgange kører på Kilos standardberegning.",
+      "noticeByocTitle": "Kodegennemgange bruger din cloudberegning",
+      "noticeByocBody": "Hver kodegennemgang kører på {{label}}. Din cloududbyder fakturerer den beregning til din konto; Kilos kreditter dækker kun modelbrug.",
+      "noticePricingUnavailableTitle": "Priser for Cloud Agents er ikke tilgængelige",
+      "noticePricingUnavailableBody": "Kodegennemgange bruger Cloud Agents. Vi kunne ikke bekræfte beregningsfaktureringen for denne konto.",
+      "noticePolicyTitle": "Beregning til kodegennemgang",
+      "noticePaidTitle": "Kodegennemgange bruger betalte Cloud Agents",
+      "noticePaidBody": "Hver kodegennemgang bruger Cloud Agent-beregning, som er en betalt ressource.",
+      "noticePaidUsage": "Beregningsforbrug: {{rate}}. Beregningsomkostninger opkræves på dine Kilo-kreditter separat fra modelbrug.",
+      "policyIncluded": "Inkluderet",
+      "policyRollout": "Ingen omkostninger (udrulning)"
     }
   },
   "securityAgent": {

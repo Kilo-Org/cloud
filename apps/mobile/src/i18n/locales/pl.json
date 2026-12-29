@@ -1091,6 +1091,32 @@
       "title": "Rozwiązuj wątki recenzji dotyczące naprawionych problemów",
       "githubSubtitle": "Gdy późniejsza recenzja potwierdzi, że wcześniejsze ustalenie Kilo zostało naprawione, rozwiąż ten wątek recenzji. Obejmuje to ręczną recenzję publikowaną w żądaniu ściągnięcia. Wątki z odpowiedziami, wątki innych autorów oraz ustalenia bez pewnych dowodów pozostają otwarte.",
       "gitlabSubtitle": "Gdy późniejsza recenzja potwierdzi, że wcześniejsze ustalenie Kilo zostało naprawione, rozwiąż ten wątek recenzji. Tylko automatyczne recenzje rozwiązują wątki; ręczna recenzja pozostawia je otwarte. Wątki z odpowiedziami, wątki innych autorów oraz ustalenia bez pewnych dowodów pozostają otwarte."
+    },
+    "compute": {
+      "description": "Wybierz maszynę, na której uruchamiany jest każdy przegląd kodu. Domyślne ustawienie Kilo korzysta z dedykowanych zasobów obliczeniowych do przeglądów.",
+      "defaultDescription": "Używa dedykowanych zasobów obliczeniowych do przeglądów dla każdego przeglądu.",
+      "reasonKiloHosted": "Rozmiary kontenerów hostowanych przez Kilo nie są dostępne dla przeglądów kodu. Wybierz domyślne ustawienie Kilo lub alokację BYOC.",
+      "reasonUnsupportedProvider": "Ten dostawca zasobów obliczeniowych nie jest dostępny dla przeglądów kodu. Wybierz domyślne ustawienie Kilo lub obsługiwaną alokację BYOC.",
+      "reasonNoLongerOffered": "Ta alokacja zasobów obliczeniowych nie jest już oferowana",
+      "reasonSelectionDisabled": "Wybór zasobów obliczeniowych nie jest włączony dla tej organizacji",
+      "savedUnavailable": "Zapisana alokacja zasobów obliczeniowych jest niedostępna: {{reason}}. Wybierz domyślne ustawienie Kilo lub inną opcję.",
+      "emptyTitle": "Brak dostępnych opcji zasobów obliczeniowych do przeglądów",
+      "emptyDescription": "Ta organizacja nie ma jeszcze żadnych kwalifikujących się ofert zasobów obliczeniowych do przeglądów kodu.",
+      "errorTitle": "Nie udało się wczytać opcji zasobów obliczeniowych",
+      "errorDescription": "Sprawdź połączenie, a następnie spróbuj ponownie wczytać opcje zasobów obliczeniowych.",
+      "noticeUnavailableTitle": "Wybrane zasoby obliczeniowe są niedostępne",
+      "noticeUnavailableDefault": "Wybrana alokacja zasobów obliczeniowych jest niedostępna.",
+      "noticeFallbackDefault": "Przeglądy kodu działają na domyślnych zasobach obliczeniowych Kilo.",
+      "noticeByocTitle": "Przeglądy kodu korzystają z Twoich zasobów obliczeniowych w chmurze",
+      "noticeByocBody": "Każdy przegląd kodu działa na {{label}}. Twój dostawca chmury rozlicza te zasoby obliczeniowe na Twoim koncie; kredyty Kilo pokrywają wyłącznie korzystanie z modeli.",
+      "noticePricingUnavailableTitle": "Cennik Cloud Agent jest niedostępny",
+      "noticePricingUnavailableBody": "Przeglądy kodu korzystają z Cloud Agents. Nie udało się zweryfikować rozliczeń za zasoby obliczeniowe dla tego konta.",
+      "noticePolicyTitle": "Zasoby obliczeniowe do przeglądów kodu",
+      "noticePaidTitle": "Przeglądy kodu korzystają z płatnych Cloud Agents",
+      "noticePaidBody": "Każdy przegląd kodu korzysta z zasobów obliczeniowych Cloud Agent, czyli płatnego zasobu.",
+      "noticePaidUsage": "Wykorzystanie zasobów obliczeniowych: {{rate}}. Koszty zasobów obliczeniowych są pobierane z Twoich kredytów Kilo, niezależnie od korzystania z modeli.",
+      "policyIncluded": "Wliczone",
+      "policyRollout": "Bez opłat (wdrożenie)"
     }
   },
   "securityAgent": {

@@ -1619,6 +1619,32 @@
       "title": "Selesaikan thread semakan yang telah dibaiki",
       "githubSubtitle": "Apabila semakan kemudian mengesahkan penemuan Kilo terdahulu telah dibaiki, selesaikan thread semakan itu. Ini termasuk semakan manual yang diterbitkan ke PR. Thread yang mempunyai balasan, thread daripada pengarang lain, dan penemuan tanpa bukti yang pasti akan kekal terbuka.",
       "gitlabSubtitle": "Apabila semakan kemudian mengesahkan penemuan Kilo terdahulu telah dibaiki, selesaikan thread semakan itu. Hanya semakan automatik yang menyelesaikan thread; semakan manual membiarkannya terbuka. Thread yang mempunyai balasan, thread daripada pengarang lain, dan penemuan tanpa bukti yang pasti akan kekal terbuka."
+    },
+    "compute": {
+      "description": "Pilih mesin yang digunakan untuk setiap semakan kod. Lalai Kilo menggunakan pengiraan semakan khusus.",
+      "defaultDescription": "Menggunakan pengiraan semakan khusus untuk setiap semakan.",
+      "reasonKiloHosted": "Saiz kontena yang dihoskan oleh Kilo tidak tersedia untuk semakan kod. Pilih lalai Kilo atau peruntukan BYOC.",
+      "reasonUnsupportedProvider": "Penyedia pengiraan ini tidak tersedia untuk semakan kod. Pilih lalai Kilo atau peruntukan BYOC yang disokong.",
+      "reasonNoLongerOffered": "Peruntukan pengiraan ini tidak lagi ditawarkan",
+      "reasonSelectionDisabled": "Pemilihan pengiraan tidak didayakan untuk organisasi ini",
+      "savedUnavailable": "Peruntukan pengiraan yang disimpan tidak tersedia: {{reason}}. Pilih lalai Kilo atau pilihan lain.",
+      "emptyTitle": "Tiada pilihan pengiraan semakan tersedia",
+      "emptyDescription": "Organisasi ini belum mempunyai tawaran pengiraan yang layak untuk semakan kod.",
+      "errorTitle": "Tidak dapat memuatkan pilihan pengiraan",
+      "errorDescription": "Semak sambungan anda, kemudian cuba muatkan pilihan pengiraan sekali lagi.",
+      "noticeUnavailableTitle": "Pengiraan yang dipilih tidak tersedia",
+      "noticeUnavailableDefault": "Peruntukan pengiraan yang dipilih tidak tersedia.",
+      "noticeFallbackDefault": "Semakan kod dijalankan pada pengiraan lalai Kilo.",
+      "noticeByocTitle": "Semakan kod menggunakan pengiraan awan anda",
+      "noticeByocBody": "Setiap semakan kod dijalankan pada {{label}}. Penyedia awan anda mengenakan caj pengiraan itu kepada akaun anda; kredit Kilo hanya meliputi penggunaan model.",
+      "noticePricingUnavailableTitle": "Harga Cloud Agent tidak tersedia",
+      "noticePricingUnavailableBody": "Semakan kod menggunakan Cloud Agent. Kami tidak dapat mengesahkan bil pengiraan untuk akaun ini.",
+      "noticePolicyTitle": "Pengiraan semakan kod",
+      "noticePaidTitle": "Semakan kod menggunakan Cloud Agent berbayar",
+      "noticePaidBody": "Setiap semakan kod menggunakan pengiraan Cloud Agent, iaitu sumber berbayar.",
+      "noticePaidUsage": "Penggunaan pengiraan: {{rate}}. Kos pengiraan dicaj kepada kredit Kilo anda, secara berasingan daripada penggunaan model.",
+      "policyIncluded": "Termasuk",
+      "policyRollout": "Tiada caj (pelancaran)"
     }
   },
   "securityAgent": {

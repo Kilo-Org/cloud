@@ -1083,6 +1083,32 @@
       "title": "Behobene Review-Threads auflösen",
       "githubSubtitle": "Wenn ein späteres Review bestätigt, dass ein früherer Kilo-Befund behoben wurde, wird dieser Review-Thread aufgelöst. Dies gilt auch für ein manuelles Review, das im Pull Request veröffentlicht wird. Threads mit Antworten, Threads von anderen Autoren und Befunde ohne eindeutige Belege bleiben offen.",
       "gitlabSubtitle": "Wenn ein späteres Review bestätigt, dass ein früherer Kilo-Befund behoben wurde, wird dieser Review-Thread aufgelöst. Nur automatische Reviews lösen Threads auf; ein manuelles Review lässt sie offen. Threads mit Antworten, Threads von anderen Autoren und Befunde ohne eindeutige Belege bleiben offen."
+    },
+    "compute": {
+      "description": "Wähle die Maschine, auf der jedes Code-Review läuft. Kilo-Standard nutzt das dedizierte Review-Compute.",
+      "defaultDescription": "Nutzt für jedes Review das dedizierte Review-Compute.",
+      "reasonKiloHosted": "Kilo-gehostete Containergrößen sind für Code-Reviews nicht verfügbar. Wähle Kilo-Standard oder eine BYOC-Zuweisung.",
+      "reasonUnsupportedProvider": "Dieser Compute-Anbieter ist für Code-Reviews nicht verfügbar. Wähle Kilo-Standard oder eine unterstützte BYOC-Zuweisung.",
+      "reasonNoLongerOffered": "Diese Compute-Zuweisung wird nicht mehr angeboten",
+      "reasonSelectionDisabled": "Die Compute-Auswahl ist für diese Organisation nicht aktiviert",
+      "savedUnavailable": "Die gespeicherte Compute-Zuweisung ist nicht verfügbar: {{reason}}. Wähle Kilo-Standard oder eine andere Option.",
+      "emptyTitle": "Keine Review-Compute-Optionen verfügbar",
+      "emptyDescription": "Diese Organisation hat noch keine geeigneten Compute-Angebote für Code-Reviews.",
+      "errorTitle": "Compute-Optionen konnten nicht geladen werden",
+      "errorDescription": "Prüfe deine Verbindung und versuche dann, die Compute-Optionen erneut zu laden.",
+      "noticeUnavailableTitle": "Ausgewähltes Compute ist nicht verfügbar",
+      "noticeUnavailableDefault": "Die ausgewählte Compute-Zuweisung ist nicht verfügbar.",
+      "noticeFallbackDefault": "Code-Reviews laufen auf dem Kilo-Standard-Compute.",
+      "noticeByocTitle": "Code-Reviews nutzen dein Cloud-Compute",
+      "noticeByocBody": "Jedes Code-Review läuft auf {{label}}. Dein Cloud-Anbieter stellt dieses Compute deinem Konto in Rechnung; Kilo-Credits decken nur die Modellnutzung ab.",
+      "noticePricingUnavailableTitle": "Preise für Cloud-Agents sind nicht verfügbar",
+      "noticePricingUnavailableBody": "Code-Reviews nutzen Cloud-Agents. Wir konnten die Compute-Abrechnung für dieses Konto nicht verifizieren.",
+      "noticePolicyTitle": "Code-Review-Compute",
+      "noticePaidTitle": "Code-Reviews nutzen kostenpflichtige Cloud-Agents",
+      "noticePaidBody": "Jedes Code-Review nutzt Cloud-Agent-Compute, eine kostenpflichtige Ressource.",
+      "noticePaidUsage": "Compute-Nutzung: {{rate}}. Compute-Kosten werden deinen Kilo-Credits belastet, getrennt von der Modellnutzung.",
+      "policyIncluded": "Enthalten",
+      "policyRollout": "Keine Kosten (Rollout)"
     }
   },
   "securityAgent": {

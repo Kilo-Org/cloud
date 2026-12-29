@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the Bitbucket overview owns its connection states and config rows in one screen */
 import { type Href } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
@@ -6,6 +7,7 @@ import Animated, { FadeIn, LinearTransition } from 'react-native-reanimated';
 import { EmptyState, StateAction } from '@/components/empty-state';
 import { openModelPicker } from '@/components/agents/model-selector';
 import { BitbucketSetupRecovery } from '@/components/code-reviewer/bitbucket-setup-recovery';
+import { CodeReviewComputeNotice } from '@/components/code-reviewer/compute-notice';
 import {
   buildOverviewRows,
   resolveRowOnPress,
@@ -25,6 +27,7 @@ import { TabScreenScrollView } from '@/components/tab-screen';
 import { bitbucketRepair, classifyBitbucketConnection } from '@/lib/code-reviewer-bitbucket';
 import { bitbucketConnectHref } from '@/lib/bitbucket-connect-navigation';
 import { useBitbucketIntegrationStatus } from '@/lib/hooks/use-bitbucket';
+import { useReviewComputeOffers } from '@/lib/hooks/use-code-reviewer-compute';
 import { PLATFORM_CAPABILITIES } from '@/lib/code-reviewer-config';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { encodeRouteSegment } from '@/lib/route-params';
@@ -70,6 +73,10 @@ export function BitbucketOverview({
   const organizationName = orgBoundary.org?.organizationName;
   const scopeTitle = organizationName ?? t('common.organization');
   const save = useSaveReviewConfig(scope, 'bitbucket');
+  const computeOffers = useReviewComputeOffers({
+    organizationId: scope,
+    repositoryType: 'bitbucket',
+  });
   const { models, isLoading: modelsLoading } = useReviewerModels(scope);
   const { reducedMotion } = useMotionPolicy();
   // The body of the config read has exactly one surface: rows from cache, an
@@ -240,6 +247,11 @@ export function BitbucketOverview({
               },
             });
           },
+          compute: {
+            personal: false,
+            savedAllocation: data.sandboxAllocation ?? null,
+            capabilities: computeOffers.data,
+          },
         });
 
   return (
@@ -261,6 +273,12 @@ export function BitbucketOverview({
               entering={selectReducedMotionEntrance(reducedMotion, FadeIn.duration(200))}
               className="gap-6"
             >
+              <CodeReviewComputeNotice
+                organizationId={scope}
+                repositoryType="bitbucket"
+                allocation={data.sandboxAllocation ?? null}
+              />
+
               {/* The card's role sentence names the same organization the
                   header does, including the header's stand-in, so an
                   unresolved membership name still reads as one sentence. */}

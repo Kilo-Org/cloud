@@ -5863,5 +5863,18 @@
     "jetbrainsSubtitle": "JetBrains IDE માટે Kilo Code પ્લગઇન ઇન્સ્ટોલ કરો.",
     "cliSubtitle": "Kilo CLI ઇન્સ્ટોલ કરો.",
     "allOptions": "બધા ઇન્સ્ટોલ વિકલ્પો જુઓ"
+  },
+  "maintenance": {
+    "title": "જાળવણી વિન્ડો",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "નિર્ધારિત જાળવણી",
+    "inProgress": "જાળવણી ચાલુ છે",
+    "affectedServices": "અસરગ્રસ્ત સેવાઓ: {{services}}",
+    "loading": "જાળવણી વિન્ડો લોડ થઈ રહી છે",
+    "emptyTitle": "કોઈ જાળવણી વિન્ડો નથી",
+    "emptyDescription": "સક્રિય અને નિર્ધારિત જાળવણી વિન્ડો અહીં દેખાશે.",
+    "errorTitle": "જાળવણી વિન્ડો લોડ કરી શકાઈ નથી",
+    "errorDescription": "હાલમાં જાળવણી વિન્ડો લોડ કરી શકાતી નથી. તમારું કનેક્શન તપાસો, પછી ફરી પ્રયાસ કરો.",
+    "dismiss": "જાળવણી સૂચના બંધ કરો"
   }
 }

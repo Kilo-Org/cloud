@@ -5959,5 +5959,18 @@
     "jetbrainsSubtitle": "Instalirajte dodatak Kilo Code za JetBrains IDE-ove.",
     "cliSubtitle": "Instalirajte Kilo CLI.",
     "allOptions": "Prikaži sve mogućnosti instalacije"
+  },
+  "maintenance": {
+    "title": "Prozori održavanja",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Zakazano održavanje",
+    "inProgress": "Održavanje u tijeku",
+    "affectedServices": "Zahvaćene usluge: {{services}}",
+    "loading": "Učitavanje prozora održavanja",
+    "emptyTitle": "Nema prozora održavanja",
+    "emptyDescription": "Ovdje će se prikazati aktivni i zakazani prozori održavanja.",
+    "errorTitle": "Nije moguće učitati prozore održavanja",
+    "errorDescription": "Trenutačno nije moguće učitati prozore održavanja. Provjerite vezu, zatim pokušajte ponovno.",
+    "dismiss": "Odbaci obavijest o održavanju"
   }
 }

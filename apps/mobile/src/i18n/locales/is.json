@@ -5863,5 +5863,18 @@
     "jetbrainsSubtitle": "Settu upp Kilo Code viðbótina fyrir JetBrains IDE.",
     "cliSubtitle": "Settu upp Kilo CLI.",
     "allOptions": "Skoða alla uppsetningarmöguleika"
+  },
+  "maintenance": {
+    "title": "Viðhaldsgluggar",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Áætlað viðhald",
+    "inProgress": "Viðhald í gangi",
+    "affectedServices": "Þjónustur sem verða fyrir áhrifum: {{services}}",
+    "loading": "Hleð viðhaldsgluggum",
+    "emptyTitle": "Engir viðhaldsgluggar",
+    "emptyDescription": "Virkir og áætlaðir viðhaldsgluggar munu birtast hér.",
+    "errorTitle": "Tókst ekki að hlaða viðhaldsgluggum",
+    "errorDescription": "Ekki tókst að hlaða viðhaldsgluggum núna. Athugaðu tenginguna þína og reyndu aftur.",
+    "dismiss": "Loka viðhaldstilkynningu"
   }
 }

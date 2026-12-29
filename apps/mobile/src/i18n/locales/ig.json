@@ -5779,5 +5779,18 @@
     "jetbrainsSubtitle": "Wụnye ngwa mgbakwunye Kilo Code maka JetBrains IDE.",
     "cliSubtitle": "Wụnye Kilo CLI.",
     "allOptions": "Lee nhọrọ nwụnye niile"
+  },
+  "maintenance": {
+    "title": "Windo ndozi",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Ndozi akwadoro",
+    "inProgress": "Ndozi na-aga n'ihu",
+    "affectedServices": "Ọrụ metụtara: {{services}}",
+    "loading": "Na-ebu windo ndozi",
+    "emptyTitle": "Enweghị windo ndozi",
+    "emptyDescription": "Windo ndozi ndị na-arụ ọrụ na ndị akwadoro ga-apụta ebe a.",
+    "errorTitle": "Enweghị ike ibu windo ndozi",
+    "errorDescription": "Enweghị ike ibu windo ndozi ugbu a. Lelee njikọ gị, wee nwaa ọzọ.",
+    "dismiss": "Mechie ọkwa ndozi"
   }
 }

@@ -6247,5 +6247,18 @@
     "jetbrainsSubtitle": "ثبّت إضافة Kilo Code لبيئات تطوير JetBrains.",
     "cliSubtitle": "ثبّت Kilo CLI.",
     "allOptions": "عرض جميع خيارات التثبيت"
+  },
+  "maintenance": {
+    "title": "نوافذ الصيانة",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "صيانة مجدولة",
+    "inProgress": "الصيانة قيد التنفيذ",
+    "affectedServices": "الخدمات المتأثرة: {{services}}",
+    "loading": "جارٍ تحميل نوافذ الصيانة",
+    "emptyTitle": "لا توجد نوافذ صيانة",
+    "emptyDescription": "ستظهر هنا نوافذ الصيانة النشطة والمجدولة.",
+    "errorTitle": "تعذر تحميل نوافذ الصيانة",
+    "errorDescription": "تعذر تحميل نوافذ الصيانة الآن. تحقق من اتصالك، ثم حاول مرة أخرى.",
+    "dismiss": "تجاهل إشعار الصيانة"
   }
 }

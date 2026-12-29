@@ -5959,5 +5959,18 @@
     "jetbrainsSubtitle": "Installa il plugin Kilo Code per gli IDE JetBrains.",
     "cliSubtitle": "Installa Kilo CLI.",
     "allOptions": "Visualizza tutte le opzioni di installazione"
+  },
+  "maintenance": {
+    "title": "Finestre di manutenzione",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Manutenzione pianificata",
+    "inProgress": "Manutenzione in corso",
+    "affectedServices": "Servizi interessati: {{services}}",
+    "loading": "Caricamento delle finestre di manutenzione",
+    "emptyTitle": "Nessuna finestra di manutenzione",
+    "emptyDescription": "Le finestre di manutenzione attive e pianificate verranno visualizzate qui.",
+    "errorTitle": "Impossibile caricare le finestre di manutenzione",
+    "errorDescription": "Impossibile caricare le finestre di manutenzione in questo momento. Controlla la connessione e riprova.",
+    "dismiss": "Chiudi avviso di manutenzione"
   }
 }

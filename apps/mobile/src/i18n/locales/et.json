@@ -5863,5 +5863,18 @@
     "jetbrainsSubtitle": "Paigalda Kilo Code'i plugin JetBrainsi IDE-dele.",
     "cliSubtitle": "Paigalda Kilo CLI.",
     "allOptions": "Vaata kõiki paigaldusvalikuid"
+  },
+  "maintenance": {
+    "title": "Hooldusaknad",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Planeeritud hooldus",
+    "inProgress": "Hooldus käimas",
+    "affectedServices": "Mõjutatud teenused: {{services}}",
+    "loading": "Hooldusakende laadimine",
+    "emptyTitle": "Hooldusaknaid pole",
+    "emptyDescription": "Aktiivsed ja planeeritud hooldusaknad kuvatakse siin.",
+    "errorTitle": "Hooldusaknaid ei õnnestunud laadida",
+    "errorDescription": "Hooldusakende laadimine ei õnnestu praegu. Kontrolli ühendust ja proovi seejärel uuesti.",
+    "dismiss": "Sulge hooldusteade"
   }
 }

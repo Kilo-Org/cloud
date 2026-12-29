@@ -5863,5 +5863,18 @@
     "jetbrainsSubtitle": "Ku rakib plugin-ka Kilo Code ee IDE-yada JetBrains.",
     "cliSubtitle": "Ku rakib Kilo CLI.",
     "allOptions": "Arag dhammaan ikhtiyaarada rakibidda"
+  },
+  "maintenance": {
+    "title": "Waqtiyada dayactirka",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Dayactir qorshaysan",
+    "inProgress": "Dayactirka ayaa socda",
+    "affectedServices": "Adeegyada la saameeyay: {{services}}",
+    "loading": "Soo dejinaya waqtiyada dayactirka",
+    "emptyTitle": "Ma jiraan waqtiyo dayactir ah",
+    "emptyDescription": "Waqtiyada dayactirka ee firfircoon iyo kuwa la qorsheeyay ayaa halkan ka soo muuqan doona.",
+    "errorTitle": "Waqtiyada dayactirka lama soo dejin karin",
+    "errorDescription": "Waqtiyada dayactirka lama soo dejin karo hadda. Hubi xiriirkaaga, kadibna isku day mar kale.",
+    "dismiss": "Ka laabo ogeysiiska dayactirka"
   }
 }

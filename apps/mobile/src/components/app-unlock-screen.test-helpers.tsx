@@ -256,6 +256,9 @@ vi.mock('@/components/launcher-surfaces-mount', () => ({ LauncherSurfacesMount: 
 vi.mock('@/components/agent-briefing/briefing-sync-mount', () => ({
   BriefingSyncMount: () => null,
 }));
+vi.mock('@/components/maintenance/maintenance-notice-mount', () => ({
+  MaintenanceNoticeMount: () => null,
+}));
 vi.mock('@/lib/organization-context', () => ({ OrganizationProvider: 'OrganizationProvider' }));
 vi.mock('@/components/offline-banner', () => ({ OfflineBanner: 'OfflineBanner' }));
 vi.mock('@/lib/query-client-lifecycle', () => ({

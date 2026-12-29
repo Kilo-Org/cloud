@@ -6055,5 +6055,18 @@
     "jetbrainsSubtitle": "Namestite vtičnik Kilo Code za razvojna okolja JetBrains.",
     "cliSubtitle": "Namestite Kilo CLI.",
     "allOptions": "Prikaži vse možnosti namestitve"
+  },
+  "maintenance": {
+    "title": "Vzdrževalna okna",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Načrtovano vzdrževanje",
+    "inProgress": "Vzdrževanje v teku",
+    "affectedServices": "Prizadete storitve: {{services}}",
+    "loading": "Nalaganje vzdrževalnih oken",
+    "emptyTitle": "Ni vzdrževalnih oken",
+    "emptyDescription": "Tukaj bodo prikazana aktivna in načrtovana vzdrževalna okna.",
+    "errorTitle": "Vzdrževalnih oken ni bilo mogoče naložiti",
+    "errorDescription": "Vzdrževalnih oken trenutno ni mogoče naložiti. Preverite povezavo in poskusite znova.",
+    "dismiss": "Zapri obvestilo o vzdrževanju"
   }
 }

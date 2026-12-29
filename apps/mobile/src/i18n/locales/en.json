@@ -5863,5 +5863,18 @@
       "disconnectAll": "Disconnect all",
       "sessions": "SSH sessions"
     }
+  },
+  "maintenance": {
+    "title": "Maintenance windows",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Scheduled maintenance",
+    "inProgress": "Maintenance in progress",
+    "affectedServices": "Affected services: {{services}}",
+    "loading": "Loading maintenance windows",
+    "emptyTitle": "No maintenance windows",
+    "emptyDescription": "Active and scheduled maintenance windows will appear here.",
+    "errorTitle": "Could not load maintenance windows",
+    "errorDescription": "Unable to load maintenance windows right now. Check your connection, then try again.",
+    "dismiss": "Dismiss maintenance notice"
   }
 }

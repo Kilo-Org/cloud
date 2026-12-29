@@ -5863,5 +5863,18 @@
     "jetbrainsSubtitle": "Cài đặt plugin Kilo Code cho các IDE JetBrains.",
     "cliSubtitle": "Cài đặt Kilo CLI.",
     "allOptions": "Xem tất cả tùy chọn cài đặt"
+  },
+  "maintenance": {
+    "title": "Khung bảo trì",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Bảo trì theo lịch",
+    "inProgress": "Đang bảo trì",
+    "affectedServices": "Dịch vụ bị ảnh hưởng: {{services}}",
+    "loading": "Đang tải khung bảo trì",
+    "emptyTitle": "Không có khung bảo trì",
+    "emptyDescription": "Các khung bảo trì đang diễn ra và theo lịch sẽ xuất hiện tại đây.",
+    "errorTitle": "Không thể tải khung bảo trì",
+    "errorDescription": "Không thể tải khung bảo trì ngay bây giờ. Hãy kiểm tra kết nối của bạn, sau đó thử lại.",
+    "dismiss": "Bỏ qua thông báo bảo trì"
   }
 }

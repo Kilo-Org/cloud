@@ -5864,5 +5864,18 @@
     "jetbrainsSubtitle": "JetBrains IDE के लिए Kilo Code प्लगइन इंस्टॉल करें।",
     "cliSubtitle": "Kilo CLI इंस्टॉल करें।",
     "allOptions": "सभी इंस्टॉल विकल्प देखें"
+  },
+  "maintenance": {
+    "title": "रखरखाव विंडो",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "निर्धारित रखरखाव",
+    "inProgress": "रखरखाव जारी है",
+    "affectedServices": "प्रभावित सेवाएँ: {{services}}",
+    "loading": "रखरखाव विंडो लोड हो रही हैं",
+    "emptyTitle": "कोई रखरखाव विंडो नहीं",
+    "emptyDescription": "सक्रिय और निर्धारित रखरखाव विंडो यहाँ दिखाई देंगी।",
+    "errorTitle": "रखरखाव विंडो लोड नहीं हो सकीं",
+    "errorDescription": "अभी रखरखाव विंडो लोड नहीं हो सकीं। अपना कनेक्शन जाँचें, फिर पुनः प्रयास करें।",
+    "dismiss": "रखरखाव सूचना बंद करें"
   }
 }

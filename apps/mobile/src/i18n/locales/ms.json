@@ -5775,5 +5775,18 @@
     "jetbrainsSubtitle": "Pasang pemalam Kilo Code untuk IDE JetBrains.",
     "cliSubtitle": "Pasang Kilo CLI.",
     "allOptions": "Lihat semua pilihan pemasangan"
+  },
+  "maintenance": {
+    "title": "Tetingkap penyelenggaraan",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Penyelenggaraan berjadual",
+    "inProgress": "Penyelenggaraan sedang berjalan",
+    "affectedServices": "Perkhidmatan terjejas: {{services}}",
+    "loading": "Memuatkan tetingkap penyelenggaraan",
+    "emptyTitle": "Tiada tetingkap penyelenggaraan",
+    "emptyDescription": "Tetingkap penyelenggaraan aktif dan berjadual akan dipaparkan di sini.",
+    "errorTitle": "Tidak dapat memuatkan tetingkap penyelenggaraan",
+    "errorDescription": "Tidak dapat memuatkan tetingkap penyelenggaraan sekarang. Semak sambungan anda, kemudian cuba lagi.",
+    "dismiss": "Tutup notis penyelenggaraan"
   }
 }

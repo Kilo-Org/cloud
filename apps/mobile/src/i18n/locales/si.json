@@ -5863,5 +5863,18 @@
     "jetbrainsSubtitle": "JetBrains IDE සඳහා Kilo Code ප්ලගිනය ස්ථාපනය කරන්න.",
     "cliSubtitle": "Kilo CLI ස්ථාපනය කරන්න.",
     "allOptions": "සියලුම ස්ථාපන විකල්ප බලන්න"
+  },
+  "maintenance": {
+    "title": "නඩත්තු කවුළු",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "සැලසුම් කළ නඩත්තුව",
+    "inProgress": "නඩත්තුව සිදුවෙමින් පවතී",
+    "affectedServices": "බලපෑමට ලක් වූ සේවා: {{services}}",
+    "loading": "නඩත්තු කවුළු පූරණය වෙමින්",
+    "emptyTitle": "නඩත්තු කවුළු නොමැත",
+    "emptyDescription": "ක්‍රියාත්මක සහ සැලසුම් කළ නඩත්තු කවුළු මෙහි දිස්වනු ඇත.",
+    "errorTitle": "නඩත්තු කවුළු පූරණය කළ නොහැකි විය",
+    "errorDescription": "දැනට නඩත්තු කවුළු පූරණය කළ නොහැක. ඔබගේ සම්බන්ධතාවය පරීක්ෂා කර, නැවත උත්සාහ කරන්න.",
+    "dismiss": "නඩත්තු දැනුම්දීම ඉවත් කරන්න"
   }
 }

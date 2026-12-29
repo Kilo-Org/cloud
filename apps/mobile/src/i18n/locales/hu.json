@@ -5863,5 +5863,18 @@
     "jetbrainsSubtitle": "Telepítse a Kilo Code plugint a JetBrains IDE-khez.",
     "cliSubtitle": "Telepítse a Kilo CLI-t.",
     "allOptions": "Összes telepítési lehetőség megtekintése"
+  },
+  "maintenance": {
+    "title": "Karbantartási időszakok",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Ütemezett karbantartás",
+    "inProgress": "Karbantartás folyamatban",
+    "affectedServices": "Érintett szolgáltatások: {{services}}",
+    "loading": "Karbantartási időszakok betöltése",
+    "emptyTitle": "Nincsenek karbantartási időszakok",
+    "emptyDescription": "Az aktív és ütemezett karbantartási időszakok itt jelennek meg.",
+    "errorTitle": "Nem sikerült betölteni a karbantartási időszakokat",
+    "errorDescription": "A karbantartási időszakok most nem tölthetők be. Ellenőrizze a kapcsolatát, majd próbálja újra.",
+    "dismiss": "Karbantartási értesítés bezárása"
   }
 }

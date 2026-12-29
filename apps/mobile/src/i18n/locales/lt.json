@@ -6055,5 +6055,18 @@
     "jetbrainsSubtitle": "Įdiekite Kilo Code papildinį JetBrains IDE.",
     "cliSubtitle": "Įdiekite Kilo CLI.",
     "allOptions": "Peržiūrėti visas diegimo parinktis"
+  },
+  "maintenance": {
+    "title": "Priežiūros langai",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Suplanuota priežiūra",
+    "inProgress": "Vyksta priežiūra",
+    "affectedServices": "Paveiktos paslaugos: {{services}}",
+    "loading": "Įkeliami priežiūros langai",
+    "emptyTitle": "Nėra priežiūros langų",
+    "emptyDescription": "Aktyvūs ir suplanuoti priežiūros langai bus rodomi čia.",
+    "errorTitle": "Nepavyko įkelti priežiūros langų",
+    "errorDescription": "Šiuo metu nepavyko įkelti priežiūros langų. Patikrinkite ryšį ir bandykite dar kartą.",
+    "dismiss": "Uždaryti priežiūros pranešimą"
   }
 }

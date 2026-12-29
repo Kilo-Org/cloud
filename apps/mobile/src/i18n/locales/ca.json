@@ -5959,5 +5959,18 @@
     "jetbrainsSubtitle": "Instal·la el connector de Kilo Code per als IDE de JetBrains.",
     "cliSubtitle": "Instal·la la CLI de Kilo.",
     "allOptions": "Mostra totes les opcions d'instal·lació"
+  },
+  "maintenance": {
+    "title": "Finestres de manteniment",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Manteniment programat",
+    "inProgress": "Manteniment en curs",
+    "affectedServices": "Serveis afectats: {{services}}",
+    "loading": "S'estan carregant les finestres de manteniment",
+    "emptyTitle": "No hi ha finestres de manteniment",
+    "emptyDescription": "Les finestres de manteniment actives i programades apareixeran aquí.",
+    "errorTitle": "No s'han pogut carregar les finestres de manteniment",
+    "errorDescription": "No es poden carregar les finestres de manteniment ara mateix. Comprova la connexió i torna-ho a provar.",
+    "dismiss": "Descarta l'avís de manteniment"
   }
 }

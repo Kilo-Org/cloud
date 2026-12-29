@@ -6055,5 +6055,18 @@
     "jetbrainsSubtitle": "Zainstaluj wtyczkę Kilo Code dla środowisk IDE JetBrains.",
     "cliSubtitle": "Zainstaluj Kilo CLI.",
     "allOptions": "Zobacz wszystkie opcje instalacji"
+  },
+  "maintenance": {
+    "title": "Okna serwisowe",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Zaplanowana konserwacja",
+    "inProgress": "Konserwacja w toku",
+    "affectedServices": "Usługi, których dotyczy: {{services}}",
+    "loading": "Ładowanie okien serwisowych",
+    "emptyTitle": "Brak okien serwisowych",
+    "emptyDescription": "Aktywne i zaplanowane okna serwisowe pojawią się tutaj.",
+    "errorTitle": "Nie można załadować okien serwisowych",
+    "errorDescription": "Nie można teraz załadować okien serwisowych. Sprawdź połączenie i spróbuj ponownie.",
+    "dismiss": "Zamknij powiadomienie o konserwacji"
   }
 }

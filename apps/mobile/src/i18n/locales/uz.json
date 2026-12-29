@@ -5863,5 +5863,18 @@
     "jetbrainsSubtitle": "JetBrains IDE'lari uchun Kilo Code plaginini o'rnating.",
     "cliSubtitle": "Kilo CLI'ni o'rnating.",
     "allOptions": "Barcha o'rnatish variantlarini ko'rish"
+  },
+  "maintenance": {
+    "title": "Texnik xizmat oynalari",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Rejalashtirilgan texnik xizmat",
+    "inProgress": "Texnik xizmat davom etmoqda",
+    "affectedServices": "Ta’sirlangan xizmatlar: {{services}}",
+    "loading": "Texnik xizmat oynalari yuklanmoqda",
+    "emptyTitle": "Texnik xizmat oynalari yo‘q",
+    "emptyDescription": "Faol va rejalashtirilgan texnik xizmat oynalari bu yerda ko‘rinadi.",
+    "errorTitle": "Texnik xizmat oynalarini yuklab bo‘lmadi",
+    "errorDescription": "Hozir texnik xizmat oynalarini yuklab bo‘lmaydi. Ulanishni tekshiring, so‘ngra qayta urinib ko‘ring.",
+    "dismiss": "Texnik xizmat bildirishnomasini yopish"
   }
 }

@@ -5863,5 +5863,18 @@
     "jetbrainsSubtitle": "JetBrains IDE साठी Kilo Code प्लगइन इंस्टॉल करा.",
     "cliSubtitle": "Kilo CLI इंस्टॉल करा.",
     "allOptions": "सर्व इंस्टॉल पर्याय पहा"
+  },
+  "maintenance": {
+    "title": "देखभाल विंडो",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "नियोजित देखभाल",
+    "inProgress": "देखभाल सुरू आहे",
+    "affectedServices": "प्रभावित सेवा: {{services}}",
+    "loading": "देखभाल विंडो लोड होत आहेत",
+    "emptyTitle": "देखभाल विंडो नाहीत",
+    "emptyDescription": "सक्रिय आणि नियोजित देखभाल विंडो येथे दिसतील.",
+    "errorTitle": "देखभाल विंडो लोड करता आल्या नाहीत",
+    "errorDescription": "सध्या देखभाल विंडो लोड करता येत नाहीत. तुमचे कनेक्शन तपासा, नंतर पुन्हा प्रयत्न करा.",
+    "dismiss": "देखभाल सूचना बंद करा"
   }
 }

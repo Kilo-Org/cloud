@@ -5863,5 +5863,18 @@
     "jetbrainsSubtitle": "Installeer die Kilo Code-inprop vir JetBrains IDE's.",
     "cliSubtitle": "Installeer die Kilo CLI.",
     "allOptions": "Bekyk alle installasie-opsies"
+  },
+  "maintenance": {
+    "title": "Instandhoudingsvensters",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Geskeduleerde instandhouding",
+    "inProgress": "Instandhouding aan die gang",
+    "affectedServices": "Geaffekteerde dienste: {{services}}",
+    "loading": "Laai instandhoudingsvensters",
+    "emptyTitle": "Geen instandhoudingsvensters nie",
+    "emptyDescription": "Aktiewe en geskeduleerde instandhoudingsvensters sal hier verskyn.",
+    "errorTitle": "Kon nie instandhoudingsvensters laai nie",
+    "errorDescription": "Kan tans nie instandhoudingsvensters laai nie. Kyk jou verbinding na en probeer dan weer.",
+    "dismiss": "Maak instandhoudingskennisgewing toe"
   }
 }

@@ -9,6 +9,7 @@ import { EventServiceProvider } from '@/components/event-service-provider';
 import { PickerLaunchRestoreMount } from '@/components/agents/picker-launch-restore-mount';
 import { BriefingSyncMount } from '@/components/agent-briefing/briefing-sync-mount';
 import { LauncherSurfacesMount } from '@/components/launcher-surfaces-mount';
+import { MaintenanceNoticeMount } from '@/components/maintenance/maintenance-notice-mount';
 import { ScreenErrorBoundary } from '@/components/screen-error-boundary';
 import { SharePayloadNavigator } from '@/components/share/share-payload-navigator';
 import { SshSessionRuntime } from '@/components/ssh/session/ssh-session-runtime';
@@ -159,6 +160,7 @@ export default function AppLayout() {
       <CachePersistenceMount />
       <LeaveSettleMount />
       <BriefingSyncMount />
+      <MaintenanceNoticeMount />
       <ToolSummaryTranslationRetryMount />
       <StorePurchaseRecoveryMount />
       <ForegroundReconciliationMount />
@@ -285,6 +287,14 @@ export default function AppLayout() {
               options={{
                 presentation: 'modal',
                 headerShown: false,
+              }}
+            />
+            <Stack.Screen
+              name="maintenance-notice"
+              options={{
+                presentation: 'modal',
+                headerShown: false,
+                gestureEnabled: false,
               }}
             />
             <Stack.Screen

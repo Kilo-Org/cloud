@@ -5863,5 +5863,18 @@
     "jetbrainsSubtitle": "I-install ang plugin ng Kilo Code para sa mga JetBrains IDE.",
     "cliSubtitle": "I-install ang Kilo CLI.",
     "allOptions": "Tingnan ang lahat ng opsyon sa pag-install"
+  },
+  "maintenance": {
+    "title": "Mga maintenance window",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Naka-iskedyul na maintenance",
+    "inProgress": "Kasalukuyang maintenance",
+    "affectedServices": "Mga apektadong serbisyo: {{services}}",
+    "loading": "Nilo-load ang mga maintenance window",
+    "emptyTitle": "Walang mga maintenance window",
+    "emptyDescription": "Lalabas dito ang mga aktibo at naka-iskedyul na maintenance window.",
+    "errorTitle": "Hindi ma-load ang mga maintenance window",
+    "errorDescription": "Hindi ma-load ang mga maintenance window sa ngayon. Tingnan ang iyong koneksyon, pagkatapos ay subukan muli.",
+    "dismiss": "Isara ang abiso ng maintenance"
   }
 }

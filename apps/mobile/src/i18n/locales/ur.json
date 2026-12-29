@@ -5863,5 +5863,18 @@
     "jetbrainsSubtitle": "JetBrains IDEs کے لیے Kilo Code پلگ ان انسٹال کریں۔",
     "cliSubtitle": "Kilo CLI انسٹال کریں۔",
     "allOptions": "تمام انسٹال آپشنز دیکھیں"
+  },
+  "maintenance": {
+    "title": "دیکھ بھال کی ونڈوز",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "شیڈول شدہ دیکھ بھال",
+    "inProgress": "دیکھ بھال جاری ہے",
+    "affectedServices": "متاثرہ خدمات: {{services}}",
+    "loading": "دیکھ بھال کی ونڈوز لوڈ ہو رہی ہیں",
+    "emptyTitle": "کوئی دیکھ بھال کی ونڈو نہیں",
+    "emptyDescription": "فعال اور شیڈول شدہ دیکھ بھال کی ونڈوز یہاں ظاہر ہوں گی۔",
+    "errorTitle": "دیکھ بھال کی ونڈوز لوڈ نہیں ہو سکیں",
+    "errorDescription": "ابھی دیکھ بھال کی ونڈوز لوڈ نہیں ہو سکیں۔ اپنا کنکشن چیک کریں، پھر دوبارہ کوشش کریں۔",
+    "dismiss": "دیکھ بھال کا نوٹس بند کریں"
   }
 }

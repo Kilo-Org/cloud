@@ -5863,5 +5863,18 @@
     "jetbrainsSubtitle": "JetBrains IDE-ləri üçün Kilo Code plaginini quraşdırın.",
     "cliSubtitle": "Kilo CLI-ni quraşdırın.",
     "allOptions": "Bütün quraşdırma seçimlərinə bax"
+  },
+  "maintenance": {
+    "title": "Texniki xidmət pəncərələri",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Planlı texniki xidmət",
+    "inProgress": "Texniki xidmət davam edir",
+    "affectedServices": "Təsirlənən xidmətlər: {{services}}",
+    "loading": "Texniki xidmət pəncərələri yüklənir",
+    "emptyTitle": "Texniki xidmət pəncərəsi yoxdur",
+    "emptyDescription": "Aktiv və planlı texniki xidmət pəncərələri burada göstəriləcək.",
+    "errorTitle": "Texniki xidmət pəncərələri yüklənə bilmədi",
+    "errorDescription": "Hazırda texniki xidmət pəncərələri yüklənə bilmir. Bağlantınızı yoxlayın, sonra yenidən cəhd edin.",
+    "dismiss": "Texniki xidmət bildirişini bağla"
   }
 }

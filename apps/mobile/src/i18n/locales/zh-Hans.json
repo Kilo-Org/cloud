@@ -5773,5 +5773,18 @@
     "jetbrainsSubtitle": "为 JetBrains IDE 安装 Kilo Code 插件。",
     "cliSubtitle": "安装 Kilo CLI。",
     "allOptions": "查看所有安装选项"
+  },
+  "maintenance": {
+    "title": "维护窗口",
+    "heading": "{{phase}}：{{title}}",
+    "scheduled": "计划维护",
+    "inProgress": "维护进行中",
+    "affectedServices": "受影响的服务：{{services}}",
+    "loading": "正在加载维护窗口",
+    "emptyTitle": "无维护窗口",
+    "emptyDescription": "进行中和已计划的维护窗口将显示在此处。",
+    "errorTitle": "无法加载维护窗口",
+    "errorDescription": "目前无法加载维护窗口。请检查网络连接，然后重试。",
+    "dismiss": "关闭维护通知"
   }
 }

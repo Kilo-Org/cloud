@@ -5863,5 +5863,18 @@
     "jetbrainsSubtitle": "Installera Kilo Code-plugin för JetBrains IDE:er.",
     "cliSubtitle": "Installera Kilo CLI.",
     "allOptions": "Visa alla installationsalternativ"
+  },
+  "maintenance": {
+    "title": "Underhållsfönster",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Planerat underhåll",
+    "inProgress": "Underhåll pågår",
+    "affectedServices": "Berörda tjänster: {{services}}",
+    "loading": "Läser in underhållsfönster",
+    "emptyTitle": "Inga underhållsfönster",
+    "emptyDescription": "Aktiva och planerade underhållsfönster visas här.",
+    "errorTitle": "Det gick inte att läsa in underhållsfönster",
+    "errorDescription": "Det går inte att läsa in underhållsfönster just nu. Kontrollera anslutningen och försök igen.",
+    "dismiss": "Stäng underhållsmeddelande"
   }
 }

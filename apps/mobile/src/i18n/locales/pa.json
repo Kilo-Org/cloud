@@ -5863,5 +5863,18 @@
     "jetbrainsSubtitle": "JetBrains IDEs ਲਈ Kilo Code ਪਲੱਗਇਨ ਇੰਸਟਾਲ ਕਰੋ।",
     "cliSubtitle": "Kilo CLI ਇੰਸਟਾਲ ਕਰੋ।",
     "allOptions": "ਸਾਰੇ ਇੰਸਟਾਲ ਵਿਕਲਪ ਵੇਖੋ"
+  },
+  "maintenance": {
+    "title": "ਰੱਖ-ਰਖਾਅ ਵਿੰਡੋਜ਼",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "ਨਿਰਧਾਰਤ ਰੱਖ-ਰਖਾਅ",
+    "inProgress": "ਰੱਖ-ਰਖਾਅ ਜਾਰੀ ਹੈ",
+    "affectedServices": "ਪ੍ਰਭਾਵਿਤ ਸੇਵਾਵਾਂ: {{services}}",
+    "loading": "ਰੱਖ-ਰਖਾਅ ਵਿੰਡੋਜ਼ ਲੋਡ ਹੋ ਰਹੀਆਂ ਹਨ",
+    "emptyTitle": "ਕੋਈ ਰੱਖ-ਰਖਾਅ ਵਿੰਡੋਜ਼ ਨਹੀਂ",
+    "emptyDescription": "ਸਰਗਰਮ ਅਤੇ ਨਿਰਧਾਰਤ ਰੱਖ-ਰਖਾਅ ਵਿੰਡੋਜ਼ ਇੱਥੇ ਦਿਖਾਈ ਦੇਣਗੀਆਂ।",
+    "errorTitle": "ਰੱਖ-ਰਖਾਅ ਵਿੰਡੋਜ਼ ਲੋਡ ਨਹੀਂ ਹੋ ਸਕੀਆਂ",
+    "errorDescription": "ਇਸ ਸਮੇਂ ਰੱਖ-ਰਖਾਅ ਵਿੰਡੋਜ਼ ਲੋਡ ਨਹੀਂ ਹੋ ਸਕੀਆਂ। ਆਪਣਾ ਕਨੈਕਸ਼ਨ ਜਾਂਚੋ, ਫਿਰ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।",
+    "dismiss": "ਰੱਖ-ਰਖਾਅ ਸੂਚਨਾ ਬੰਦ ਕਰੋ"
   }
 }

@@ -5863,5 +5863,18 @@
     "jetbrainsSubtitle": "ለJetBrains IDEዎች የKilo Code ፕለጊን ይጫኑ።",
     "cliSubtitle": "Kilo CLIን ይጫኑ።",
     "allOptions": "ሁሉንም የመጫኛ አማራጮች ይመልከቱ"
+  },
+  "maintenance": {
+    "title": "የጥገና መስኮቶች",
+    "heading": "{{phase}}፦ {{title}}",
+    "scheduled": "የታቀደ ጥገና",
+    "inProgress": "ጥገና በሂደት ላይ",
+    "affectedServices": "የተጎዱ አገልግሎቶች፦ {{services}}",
+    "loading": "የጥገና መስኮቶችን በመጫን ላይ",
+    "emptyTitle": "ምንም የጥገና መስኮቶች የሉም",
+    "emptyDescription": "ንቁ እና የታቀዱ የጥገና መስኮቶች እዚህ ይታያሉ።",
+    "errorTitle": "የጥገና መስኮቶችን መጫን አልተቻለም",
+    "errorDescription": "አሁን የጥገና መስኮቶችን መጫን አልተቻለም። ግንኙነትዎን ያረጋግጡ፣ ከዚያ እንደገና ይሞክሩ።",
+    "dismiss": "የጥገና ማስታወሻን ዝጋ"
   }
 }

@@ -5863,5 +5863,18 @@
     "jetbrainsSubtitle": "Installeer de Kilo Code-plug-in voor JetBrains IDE's.",
     "cliSubtitle": "Installeer de Kilo CLI.",
     "allOptions": "Alle installatieopties bekijken"
+  },
+  "maintenance": {
+    "title": "Onderhoudsvensters",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Gepland onderhoud",
+    "inProgress": "Onderhoud wordt uitgevoerd",
+    "affectedServices": "Betrokken services: {{services}}",
+    "loading": "Onderhoudsvensters laden",
+    "emptyTitle": "Geen onderhoudsvensters",
+    "emptyDescription": "Actieve en geplande onderhoudsvensters verschijnen hier.",
+    "errorTitle": "Kan onderhoudsvensters niet laden",
+    "errorDescription": "Kan onderhoudsvensters nu niet laden. Controleer je verbinding en probeer het opnieuw.",
+    "dismiss": "Onderhoudsmelding sluiten"
   }
 }

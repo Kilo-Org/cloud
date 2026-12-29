@@ -5959,5 +5959,18 @@
     "jetbrainsSubtitle": "Instalējiet Kilo Code spraudni JetBrains IDE.",
     "cliSubtitle": "Instalējiet Kilo CLI.",
     "allOptions": "Skatīt visas instalēšanas iespējas"
+  },
+  "maintenance": {
+    "title": "Apkopes logi",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Plānotā apkope",
+    "inProgress": "Notiek apkope",
+    "affectedServices": "Ietekmētie pakalpojumi: {{services}}",
+    "loading": "Ielādē apkopes logus",
+    "emptyTitle": "Nav apkopes logu",
+    "emptyDescription": "Šeit parādīsies aktīvie un plānotie apkopes logi.",
+    "errorTitle": "Neizdevās ielādēt apkopes logus",
+    "errorDescription": "Pašlaik nevar ielādēt apkopes logus. Pārbaudiet savienojumu un pēc tam mēģiniet vēlreiz.",
+    "dismiss": "Aizvērt apkopes paziņojumu"
   }
 }

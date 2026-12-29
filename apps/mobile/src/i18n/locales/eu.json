@@ -5863,5 +5863,18 @@
     "jetbrainsSubtitle": "Instalatu Kilo Code plugina JetBrains IDEetarako.",
     "cliSubtitle": "Instalatu Kilo CLI.",
     "allOptions": "Ikusi instalatzeko aukera guztiak"
+  },
+  "maintenance": {
+    "title": "Mantentze-leihoak",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Programatutako mantentzea",
+    "inProgress": "Mantentzea abian da",
+    "affectedServices": "Kaltetutako zerbitzuak: {{services}}",
+    "loading": "Mantentze-leihoak kargatzen",
+    "emptyTitle": "Ez dago mantentze-leihorik",
+    "emptyDescription": "Mantentze-leiho aktiboak eta programatuak hemen agertuko dira.",
+    "errorTitle": "Ezin izan dira mantentze-leihoak kargatu",
+    "errorDescription": "Ezin dira mantentze-leihoak orain kargatu. Egiaztatu konexioa, eta saiatu berriro.",
+    "dismiss": "Baztertu mantentze-oharra"
   }
 }

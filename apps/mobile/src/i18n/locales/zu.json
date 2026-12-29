@@ -5863,5 +5863,18 @@
     "jetbrainsSubtitle": "Faka i-plugin ye-Kilo Code yama-IDE e-JetBrains.",
     "cliSubtitle": "Faka i-Kilo CLI.",
     "allOptions": "Buka zonke izinketho zokufaka"
+  },
+  "maintenance": {
+    "title": "Amawindi okunakekela",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Ukunakekela okuhleliwe",
+    "inProgress": "Ukunakekela kuyaqhubeka",
+    "affectedServices": "Izinsizakalo ezithintekile: {{services}}",
+    "loading": "Kulayishwa amawindi okunakekela",
+    "emptyTitle": "Awekho amawindi okunakekela",
+    "emptyDescription": "Amawindi okunakekela asebenzayo nahleliwe azovela lapha.",
+    "errorTitle": "Kwehlulekile ukulayisha amawindi okunakekela",
+    "errorDescription": "Ayikwazi ukulayisha amawindi okunakekela njengamanje. Hlola uxhumano lwakho, bese uzama futhi.",
+    "dismiss": "Vala isaziso sokunakekela"
   }
 }

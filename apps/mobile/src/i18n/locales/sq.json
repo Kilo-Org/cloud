@@ -5863,5 +5863,18 @@
     "jetbrainsSubtitle": "Instalo shtojcën Kilo Code për IDE-të e JetBrains.",
     "cliSubtitle": "Instalo Kilo CLI.",
     "allOptions": "Shiko të gjitha opsionet e instalimit"
+  },
+  "maintenance": {
+    "title": "Dritaret e mirëmbajtjes",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Mirëmbajtje e planifikuar",
+    "inProgress": "Mirëmbajtje në vazhdim",
+    "affectedServices": "Shërbimet e prekura: {{services}}",
+    "loading": "Po ngarkohen dritaret e mirëmbajtjes",
+    "emptyTitle": "Nuk ka dritare mirëmbajtjeje",
+    "emptyDescription": "Dritaret aktive dhe të planifikuara të mirëmbajtjes do të shfaqen këtu.",
+    "errorTitle": "Nuk mund të ngarkoheshin dritaret e mirëmbajtjes",
+    "errorDescription": "Nuk mund të ngarkohen dritaret e mirëmbajtjes tani. Kontrolloni lidhjen tuaj, pastaj provoni përsëri.",
+    "dismiss": "Hiq njoftimin e mirëmbajtjes"
   }
 }

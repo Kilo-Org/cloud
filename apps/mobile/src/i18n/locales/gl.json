@@ -5863,5 +5863,18 @@
     "jetbrainsSubtitle": "Instala o complemento Kilo Code para os IDE de JetBrains.",
     "cliSubtitle": "Instala a CLI de Kilo.",
     "allOptions": "Ver todas as opcións de instalación"
+  },
+  "maintenance": {
+    "title": "Xanelas de mantemento",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Mantemento programado",
+    "inProgress": "Mantemento en curso",
+    "affectedServices": "Servizos afectados: {{services}}",
+    "loading": "Cargando xanelas de mantemento",
+    "emptyTitle": "Non hai xanelas de mantemento",
+    "emptyDescription": "As xanelas de mantemento activas e programadas aparecerán aquí.",
+    "errorTitle": "Non se puideron cargar as xanelas de mantemento",
+    "errorDescription": "Non se poden cargar as xanelas de mantemento agora mesmo. Comproba a túa conexión e inténtao de novo.",
+    "dismiss": "Descartar o aviso de mantemento"
   }
 }

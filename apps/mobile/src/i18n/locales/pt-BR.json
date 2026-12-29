@@ -6055,5 +6055,18 @@
     "jetbrainsSubtitle": "Instale o plugin Kilo Code para IDEs JetBrains.",
     "cliSubtitle": "Instale a CLI do Kilo.",
     "allOptions": "Ver todas as opções de instalação"
+  },
+  "maintenance": {
+    "title": "Janelas de manutenção",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Manutenção agendada",
+    "inProgress": "Manutenção em andamento",
+    "affectedServices": "Serviços afetados: {{services}}",
+    "loading": "Carregando janelas de manutenção",
+    "emptyTitle": "Nenhuma janela de manutenção",
+    "emptyDescription": "Janelas de manutenção ativas e agendadas aparecerão aqui.",
+    "errorTitle": "Não foi possível carregar as janelas de manutenção",
+    "errorDescription": "Não é possível carregar as janelas de manutenção agora. Verifique sua conexão e tente novamente.",
+    "dismiss": "Dispensar aviso de manutenção"
   }
 }

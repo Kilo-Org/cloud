@@ -5863,5 +5863,18 @@
     "jetbrainsSubtitle": "Asenna Kilo Code -lisäosa JetBrains IDE:ihin.",
     "cliSubtitle": "Asenna Kilo CLI.",
     "allOptions": "Näytä kaikki asennusvaihtoehdot"
+  },
+  "maintenance": {
+    "title": "Huoltoikkunat",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Ajoitettu huolto",
+    "inProgress": "Huolto käynnissä",
+    "affectedServices": "Palvelut, joihin huolto vaikuttaa: {{services}}",
+    "loading": "Ladataan huoltoikkunoita",
+    "emptyTitle": "Ei huoltoikkunoita",
+    "emptyDescription": "Aktiiviset ja ajoitetut huoltoikkunat näkyvät täällä.",
+    "errorTitle": "Huoltoikkunoita ei voitu ladata",
+    "errorDescription": "Huoltoikkunoita ei voida ladata juuri nyt. Tarkista verkkoyhteytesi ja yritä uudelleen.",
+    "dismiss": "Sulje huoltoilmoitus"
   }
 }

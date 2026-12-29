@@ -6151,5 +6151,18 @@
     "jetbrainsSubtitle": "Installa l-plugin Kilo Code għall-IDEs ta' JetBrains.",
     "cliSubtitle": "Installa l-Kilo CLI.",
     "allOptions": "Ara l-għażliet kollha tal-installazzjoni"
+  },
+  "maintenance": {
+    "title": "Twieqi ta' manutenzjoni",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Manutenzjoni skedata",
+    "inProgress": "Manutenzjoni għaddejja",
+    "affectedServices": "Servizzi affettwati: {{services}}",
+    "loading": "Qed jitgħabbew it-twieqi ta' manutenzjoni",
+    "emptyTitle": "L-ebda twieqi ta' manutenzjoni",
+    "emptyDescription": "It-twieqi ta' manutenzjoni attivi u skedati se jidhru hawn.",
+    "errorTitle": "Ma setgħux jitgħabbew it-twieqi ta' manutenzjoni",
+    "errorDescription": "Bħalissa mhux possibbli li jitgħabbew it-twieqi ta' manutenzjoni. Iċċekkja l-konnessjoni tiegħek, imbagħad erġa' prova.",
+    "dismiss": "Agħlaq l-avviż ta' manutenzjoni"
   }
 }

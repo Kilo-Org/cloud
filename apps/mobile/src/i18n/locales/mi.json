@@ -5863,5 +5863,18 @@
     "jetbrainsSubtitle": "Tāuta te mono Kilo Code mō ngā IDE JetBrains.",
     "cliSubtitle": "Tāuta te Kilo CLI.",
     "allOptions": "Tirohia ngā kōwhiringa tāuta katoa"
+  },
+  "maintenance": {
+    "title": "Ngā wā tiaki",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Tiaki kua whakaritea",
+    "inProgress": "Kei te haere tonu te tiaki",
+    "affectedServices": "Ngā ratonga e pāngia ana: {{services}}",
+    "loading": "E uta ana i ngā wā tiaki",
+    "emptyTitle": "Kāore he wā tiaki",
+    "emptyDescription": "Ka puta mai ki konei ngā wā tiaki e hohe ana, me ngā wā kua whakaritea.",
+    "errorTitle": "Kāore i taea te uta i ngā wā tiaki",
+    "errorDescription": "Kāore e taea te uta i ngā wā tiaki i tēnei wā. Tirohia tō hononga, kātahi ka whakamātautau anō.",
+    "dismiss": "Whakakore i te pānui tiaki"
   }
 }

@@ -5863,5 +5863,18 @@
     "jetbrainsSubtitle": "Kilo Code plagiinii JetBrains IDEs irratti galchi.",
     "cliSubtitle": "Kilo CLI galchi.",
     "allOptions": "Filannoowwan galchii hunda ilaali"
+  },
+  "maintenance": {
+    "title": "Yeroowwan suphaa",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Suphaa karoorfame",
+    "inProgress": "Suphaan adeemsa irra jira",
+    "affectedServices": "Tajaajiloota miidhaman: {{services}}",
+    "loading": "Yeroowwan suphaa fe'aa jira",
+    "emptyTitle": "Yeroowwan suphaa hin jiru",
+    "emptyDescription": "Yeroowwan suphaa sochii irra jiran fi karoorfaman asitti mul'atu.",
+    "errorTitle": "Yeroowwan suphaa fe'uu hin dandeenye",
+    "errorDescription": "Yeroo ammaa yeroowwan suphaa fe'uu hin dandeenye. Walitti dhufeenya kee ilaali, sana booda irra deebi'i yaali.",
+    "dismiss": "Hubachiisa suphaa darbi"
   }
 }

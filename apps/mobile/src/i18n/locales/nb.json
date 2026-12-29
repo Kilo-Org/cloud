@@ -5863,5 +5863,18 @@
     "jetbrainsSubtitle": "Installer Kilo Code-tillegget for JetBrains IDE-er.",
     "cliSubtitle": "Installer Kilo CLI.",
     "allOptions": "Se alle installasjonsalternativer"
+  },
+  "maintenance": {
+    "title": "Vedlikeholdsvinduer",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Planlagt vedlikehold",
+    "inProgress": "Vedlikehold pågår",
+    "affectedServices": "Berørte tjenester: {{services}}",
+    "loading": "Laster vedlikeholdsvinduer",
+    "emptyTitle": "Ingen vedlikeholdsvinduer",
+    "emptyDescription": "Aktive og planlagte vedlikeholdsvinduer vises her.",
+    "errorTitle": "Kunne ikke laste inn vedlikeholdsvinduer",
+    "errorDescription": "Kan ikke laste inn vedlikeholdsvinduer akkurat nå. Sjekk tilkoblingen og prøv igjen.",
+    "dismiss": "Lukk vedlikeholdsvarsel"
   }
 }

@@ -5863,5 +5863,18 @@
     "jetbrainsSubtitle": "Shigar da plugin ɗin Kilo Code don JetBrains IDEs.",
     "cliSubtitle": "Shigar da Kilo CLI.",
     "allOptions": "Duba duk zaɓuɓɓukan shigarwa"
+  },
+  "maintenance": {
+    "title": "Lokutan kulawa",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Kulawar da aka tsara",
+    "inProgress": "Ana kulawa a halin yanzu",
+    "affectedServices": "Sabis ɗin da abin ya shafa: {{services}}",
+    "loading": "Ana loda lokutan kulawa",
+    "emptyTitle": "Babu lokutan kulawa",
+    "emptyDescription": "Lokutan kulawa masu aiki da waɗanda aka tsara za su bayyana a nan.",
+    "errorTitle": "An kasa loda lokutan kulawa",
+    "errorDescription": "Ba a iya loda lokutan kulawa a yanzu ba. Duba haɗin yanar gizonka, sannan ka sake gwadawa.",
+    "dismiss": "Rufe sanarwar kulawa"
   }
 }

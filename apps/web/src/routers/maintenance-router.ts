@@ -2,6 +2,7 @@ import 'server-only';
 import { and, asc, eq } from 'drizzle-orm';
 
 import { maintenance_windows } from '@kilocode/db/schema';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
   isMaintenanceWindowActiveAt,
@@ -146,7 +147,7 @@ function toOutputWindow(window: CachedWindow): MaintenanceWindowFields {
  * hidden from users outside an enterprise-plan organization.
  */
 export const maintenanceRouter = createTRPCRouter({
-  active: baseProcedure.query(async ({ ctx }) => {
+  active: baseProcedure.meta({ uts: KILO_API_UTS_SCOPES.profileRead }).query(async ({ ctx }) => {
     const nowMs = Date.now();
     const cached = await getMaintenanceWindowsSnapshot();
     const active = cached.windows.filter(window => isMaintenanceWindowActiveAt(window, nowMs));

@@ -5774,5 +5774,18 @@
     "jetbrainsSubtitle": "JetBrains IDE 用の Kilo Code プラグインをインストールします。",
     "cliSubtitle": "Kilo CLI をインストールします。",
     "allOptions": "すべてのインストールオプションを表示"
+  },
+  "maintenance": {
+    "title": "メンテナンス期間",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "予定されているメンテナンス",
+    "inProgress": "メンテナンス中",
+    "affectedServices": "影響を受けるサービス: {{services}}",
+    "loading": "メンテナンス期間を読み込み中",
+    "emptyTitle": "メンテナンス期間はありません",
+    "emptyDescription": "実施中および予定されているメンテナンス期間がここに表示されます。",
+    "errorTitle": "メンテナンス期間を読み込めませんでした",
+    "errorDescription": "現在、メンテナンス期間を読み込めません。接続を確認してから、もう一度お試しください。",
+    "dismiss": "メンテナンス通知を閉じる"
   }
 }

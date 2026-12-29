@@ -5959,5 +5959,18 @@
     "jetbrainsSubtitle": "התקינו את התוסף Kilo Code עבור סביבות פיתוח JetBrains.",
     "cliSubtitle": "התקינו את Kilo CLI.",
     "allOptions": "הצגת כל אפשרויות ההתקנה"
+  },
+  "maintenance": {
+    "title": "חלונות תחזוקה",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "תחזוקה מתוכננת",
+    "inProgress": "תחזוקה בעיצומה",
+    "affectedServices": "שירותים מושפעים: {{services}}",
+    "loading": "טוען חלונות תחזוקה",
+    "emptyTitle": "אין חלונות תחזוקה",
+    "emptyDescription": "חלונות תחזוקה פעילים ומתוכננים יופיעו כאן.",
+    "errorTitle": "לא ניתן לטעון חלונות תחזוקה",
+    "errorDescription": "לא ניתן לטעון חלונות תחזוקה כרגע. בדוק את החיבור שלך, ואז נסה שוב.",
+    "dismiss": "סגור הודעת תחזוקה"
   }
 }

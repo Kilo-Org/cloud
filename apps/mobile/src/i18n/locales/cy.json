@@ -6247,5 +6247,18 @@
     "jetbrainsSubtitle": "Gosodwch ategyn Kilo Code ar gyfer IDEs JetBrains.",
     "cliSubtitle": "Gosodwch y CLI Kilo.",
     "allOptions": "Gweld yr holl opsiynau gosod"
+  },
+  "maintenance": {
+    "title": "Ffenestri cynnal a chadw",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Cynnal a chadw a drefnwyd",
+    "inProgress": "Cynnal a chadw ar y gweill",
+    "affectedServices": "Gwasanaethau yr effeithir arnynt: {{services}}",
+    "loading": "Yn llwytho ffenestri cynnal a chadw",
+    "emptyTitle": "Dim ffenestri cynnal a chadw",
+    "emptyDescription": "Bydd ffenestri cynnal a chadw gweithredol a drefnwyd yn ymddangos yma.",
+    "errorTitle": "Methwyd llwytho ffenestri cynnal a chadw",
+    "errorDescription": "Methu llwytho ffenestri cynnal a chadw ar hyn o bryd. Gwiriwch eich cysylltiad, yna rhowch gynnig arall arni.",
+    "dismiss": "Diystyru hysbysiad cynnal a chadw"
   }
 }

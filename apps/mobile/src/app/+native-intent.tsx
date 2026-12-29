@@ -483,6 +483,13 @@ export function redirectSystemPath({
     if (sessionChangesReviewFixture) {
       return `/(auth)/session-changes-review-fixture?state=${sessionChangesReviewFixture[1]}`;
     }
+    // Dev-only maintenance notice states (`kiloapp:///dev/maintenance-notice-fixture/<state>`).
+    const maintenanceNoticeFixture =
+      /(?:^|\/)dev\/maintenance-notice-fixture\/(happy|empty|loading|error)\/?$/.exec(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (maintenanceNoticeFixture) {
+      return `/(auth)/maintenance-notice-fixture?state=${maintenanceNoticeFixture[1]}`;
+    }
     // Dev-only Kilo Pass subscription states (`kiloapp:///dev/kilo-pass-fixture/<state>`):
     // each link opens one fixed screen state without a backend.
     const kiloPassFixture =

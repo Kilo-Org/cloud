@@ -5774,5 +5774,18 @@
     "jetbrainsSubtitle": "為 JetBrains IDE 安裝 Kilo Code 外掛。",
     "cliSubtitle": "安裝 Kilo CLI。",
     "allOptions": "查看所有安裝選項"
+  },
+  "maintenance": {
+    "title": "維護時段",
+    "heading": "{{phase}}：{{title}}",
+    "scheduled": "已排程維護",
+    "inProgress": "維護進行中",
+    "affectedServices": "受影響的服務：{{services}}",
+    "loading": "正在載入維護時段",
+    "emptyTitle": "沒有維護時段",
+    "emptyDescription": "進行中和已排程的維護時段會顯示在這裡。",
+    "errorTitle": "無法載入維護時段",
+    "errorDescription": "目前無法載入維護時段。請檢查您的連線，然後再試一次。",
+    "dismiss": "關閉維護通知"
   }
 }

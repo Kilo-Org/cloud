@@ -5777,5 +5777,18 @@
     "jetbrainsSubtitle": "Pasang plugin Kilo Code untuk IDE JetBrains.",
     "cliSubtitle": "Pasang Kilo CLI.",
     "allOptions": "Lihat semua opsi pemasangan"
+  },
+  "maintenance": {
+    "title": "Jendela pemeliharaan",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Pemeliharaan terjadwal",
+    "inProgress": "Pemeliharaan sedang berlangsung",
+    "affectedServices": "Layanan terdampak: {{services}}",
+    "loading": "Memuat jendela pemeliharaan",
+    "emptyTitle": "Tidak ada jendela pemeliharaan",
+    "emptyDescription": "Jendela pemeliharaan aktif dan terjadwal akan muncul di sini.",
+    "errorTitle": "Tidak dapat memuat jendela pemeliharaan",
+    "errorDescription": "Tidak dapat memuat jendela pemeliharaan saat ini. Periksa koneksi Anda, lalu coba lagi.",
+    "dismiss": "Tutup pemberitahuan pemeliharaan"
   }
 }

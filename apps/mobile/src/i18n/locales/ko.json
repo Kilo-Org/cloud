@@ -5772,5 +5772,18 @@
     "jetbrainsSubtitle": "JetBrains IDE용 Kilo Code 플러그인을 설치하세요.",
     "cliSubtitle": "Kilo CLI를 설치하세요.",
     "allOptions": "모든 설치 옵션 보기"
+  },
+  "maintenance": {
+    "title": "유지보수 기간",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "예정된 유지보수",
+    "inProgress": "유지보수 진행 중",
+    "affectedServices": "영향을 받는 서비스: {{services}}",
+    "loading": "유지보수 기간 불러오는 중",
+    "emptyTitle": "유지보수 기간 없음",
+    "emptyDescription": "활성 및 예정된 유지보수 기간이 여기에 표시됩니다.",
+    "errorTitle": "유지보수 기간을 불러올 수 없습니다",
+    "errorDescription": "지금은 유지보수 기간을 불러올 수 없습니다. 연결 상태를 확인한 후 다시 시도해 주세요.",
+    "dismiss": "유지보수 공지 닫기"
   }
 }

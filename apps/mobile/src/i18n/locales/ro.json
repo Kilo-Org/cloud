@@ -5959,5 +5959,18 @@
     "jetbrainsSubtitle": "Instalează pluginul Kilo Code pentru IDE-urile JetBrains.",
     "cliSubtitle": "Instalează Kilo CLI.",
     "allOptions": "Vezi toate opțiunile de instalare"
+  },
+  "maintenance": {
+    "title": "Ferestre de mentenanță",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Mentenanță programată",
+    "inProgress": "Mentenanță în curs",
+    "affectedServices": "Servicii afectate: {{services}}",
+    "loading": "Se încarcă ferestrele de mentenanță",
+    "emptyTitle": "Nicio fereastră de mentenanță",
+    "emptyDescription": "Ferestrele de mentenanță active și programate vor apărea aici.",
+    "errorTitle": "Nu s-au putut încărca ferestrele de mentenanță",
+    "errorDescription": "Nu se pot încărca ferestrele de mentenanță acum. Verifică-ți conexiunea, apoi încearcă din nou.",
+    "dismiss": "Închide notificarea de mentenanță"
   }
 }

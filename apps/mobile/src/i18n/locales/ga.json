@@ -6151,5 +6151,18 @@
     "jetbrainsSubtitle": "Suiteáil breiseán Kilo Code le haghaidh IDEanna JetBrains.",
     "cliSubtitle": "Suiteáil Kilo CLI.",
     "allOptions": "Féach ar gach rogha suiteála"
+  },
+  "maintenance": {
+    "title": "Fuinneoga cothabhála",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Cothabháil sceidealaithe",
+    "inProgress": "Cothabháil ar siúl",
+    "affectedServices": "Seirbhísí lena mbaineann: {{services}}",
+    "loading": "Ag lódáil fuinneoga cothabhála",
+    "emptyTitle": "Gan fuinneoga cothabhála",
+    "emptyDescription": "Beidh fuinneoga cothabhála gníomhacha agus sceidealaithe le feiceáil anseo.",
+    "errorTitle": "Níorbh fhéidir fuinneoga cothabhála a lódáil",
+    "errorDescription": "Ní féidir fuinneoga cothabhála a lódáil faoi láthair. Seiceáil do cheangal, ansin bain triail eile as.",
+    "dismiss": "Dún fógra cothabhála"
   }
 }

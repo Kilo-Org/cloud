@@ -6055,5 +6055,18 @@
     "jetbrainsSubtitle": "Nainštalujte plugin Kilo Code pre JetBrains IDE.",
     "cliSubtitle": "Nainštalujte Kilo CLI.",
     "allOptions": "Zobraziť všetky možnosti inštalácie"
+  },
+  "maintenance": {
+    "title": "Okná údržby",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Naplánovaná údržba",
+    "inProgress": "Prebieha údržba",
+    "affectedServices": "Ovplyvnené služby: {{services}}",
+    "loading": "Načítavajú sa okná údržby",
+    "emptyTitle": "Žiadne okná údržby",
+    "emptyDescription": "Aktívne a naplánované okná údržby sa zobrazia tu.",
+    "errorTitle": "Nepodarilo sa načítať okná údržby",
+    "errorDescription": "Teraz sa nedajú načítať okná údržby. Skontrolujte pripojenie a potom to skúste znova.",
+    "dismiss": "Zavrieť oznámenie o údržbe"
   }
 }

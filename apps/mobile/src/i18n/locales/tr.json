@@ -5863,5 +5863,18 @@
     "jetbrainsSubtitle": "JetBrains IDE'leri için Kilo Code eklentisini yükleyin.",
     "cliSubtitle": "Kilo CLI'yı yükleyin.",
     "allOptions": "Tüm kurulum seçeneklerini görüntüleyin"
+  },
+  "maintenance": {
+    "title": "Bakım pencereleri",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Planlanmış bakım",
+    "inProgress": "Bakım devam ediyor",
+    "affectedServices": "Etkilenen hizmetler: {{services}}",
+    "loading": "Bakım pencereleri yükleniyor",
+    "emptyTitle": "Bakım penceresi yok",
+    "emptyDescription": "Etkin ve planlanmış bakım pencereleri burada görünecek.",
+    "errorTitle": "Bakım pencereleri yüklenemedi",
+    "errorDescription": "Bakım pencereleri şu anda yüklenemiyor. Bağlantınızı kontrol edip tekrar deneyin.",
+    "dismiss": "Bakım bildirimini kapat"
   }
 }

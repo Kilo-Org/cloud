@@ -171,6 +171,13 @@ export const VOICE_NETWORK_CONSENT_KEY_PREFIX = 'voice-network-consent-';
  */
 export const TOUR_COMPLETED_KEY_PREFIX = 'tour-completed-';
 /**
+ * Per-user maintenance notice dismissal signature. Holds the active window-set
+ * key the user last dismissed so the same maintenance notice is not reopened
+ * for that account. Survives sign-out and sign-in like the other per-user
+ * decisions above.
+ */
+export const MAINTENANCE_DISMISSED_KEY_PREFIX = 'maintenance-dismissed-';
+/**
  * Encrypted-KV scope for the durable session-attention ack store (P1-F-48a).
  * Holds one serialized blob of `{ sessionId, raiseId, status, ackedAt,
  * expiresAt }` entries; ids and timestamps only, no secrets.

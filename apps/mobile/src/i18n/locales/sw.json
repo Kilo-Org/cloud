@@ -5863,5 +5863,18 @@
     "jetbrainsSubtitle": "Sakinisha programu-jalizi ya Kilo Code kwa IDE za JetBrains.",
     "cliSubtitle": "Sakinisha Kilo CLI.",
     "allOptions": "Tazama chaguo zote za usakinishaji"
+  },
+  "maintenance": {
+    "title": "Madirisha ya matengenezo",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Matengenezo yaliyopangwa",
+    "inProgress": "Matengenezo yanaendelea",
+    "affectedServices": "Huduma zilizoathirika: {{services}}",
+    "loading": "Inapakia madirisha ya matengenezo",
+    "emptyTitle": "Hakuna madirisha ya matengenezo",
+    "emptyDescription": "Madirisha ya matengenezo yanayoendelea na yaliyopangwa yataonekana hapa.",
+    "errorTitle": "Imeshindwa kupakia madirisha ya matengenezo",
+    "errorDescription": "Imeshindwa kupakia madirisha ya matengenezo kwa sasa. Angalia muunganisho wako, kisha ujaribu tena.",
+    "dismiss": "Ondoa arifa ya matengenezo"
   }
 }

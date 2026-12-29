@@ -5863,5 +5863,18 @@
     "jetbrainsSubtitle": "د JetBrains IDEs لپاره د Kilo Code پلاګین نصب کړئ.",
     "cliSubtitle": "Kilo CLI نصب کړئ.",
     "allOptions": "د نصب ټول اختیارونه وګورئ"
+  },
+  "maintenance": {
+    "title": "د ساتنې وختونه",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "پلان شوې ساتنه",
+    "inProgress": "ساتنه روانه ده",
+    "affectedServices": "اغېزمن شوي خدمتونه: {{services}}",
+    "loading": "د ساتنې وختونه بارېږي",
+    "emptyTitle": "د ساتنې هېڅ وختونه نشته",
+    "emptyDescription": "فعال او پلان شوي د ساتنې وختونه به دلته ښکاره شي.",
+    "errorTitle": "د ساتنې وختونه بار نشو",
+    "errorDescription": "اوس مهال د ساتنې وختونه نه شي بارېدلی. خپل اتصال وګورئ، بیا هڅه وکړئ.",
+    "dismiss": "د ساتنې خبرتیا رد کړئ"
   }
 }

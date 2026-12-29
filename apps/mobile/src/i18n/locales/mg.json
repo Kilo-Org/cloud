@@ -5863,5 +5863,18 @@
     "jetbrainsSubtitle": "Apetraho ny plugin Kilo Code ho an'ny IDE JetBrains.",
     "cliSubtitle": "Apetraho ny Kilo CLI.",
     "allOptions": "Jereo ny safidy fametrahana rehetra"
+  },
+  "maintenance": {
+    "title": "Fe-potoana fikojakojana",
+    "heading": "{{phase}}: {{title}}",
+    "scheduled": "Fikojakojana voalahatra",
+    "inProgress": "Fikojakojana eo am-panaovana",
+    "affectedServices": "Serivisy voakasika: {{services}}",
+    "loading": "Eo am-pakana ny fe-potoana fikojakojana",
+    "emptyTitle": "Tsy misy fe-potoana fikojakojana",
+    "emptyDescription": "Hiseho eto ny fe-potoana fikojakojana mavitrika sy voalahatra.",
+    "errorTitle": "Tsy afaka naka ny fe-potoana fikojakojana",
+    "errorDescription": "Tsy afaka maka ny fe-potoana fikojakojana izao. Hamarino ny fifandraisanao, dia andramo indray.",
+    "dismiss": "Ario ny fampahafantarana fikojakojana"
   }
 }

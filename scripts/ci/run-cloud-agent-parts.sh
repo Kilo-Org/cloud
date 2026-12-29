@@ -259,15 +259,11 @@ if [ "${#lane_rows[@]}" -eq 2 ] && [ "${CLOUD_AGENT_LANES_ACTIVE:-false}" = "tru
   lane_pids=()
   lane_summaries=()
   lane_cancel_code=""
-  outer_cancel() {
+  # Merge whatever lane results exist and record every part that has none.
+  # Runs on the cancellation path, including a second signal that arrives
+  # while the first cancellation is still waiting for lanes to stop.
+  outer_merge_summaries() {
     local signal="$1"
-    local code="$2"
-    if [ -n "$lane_cancel_code" ]; then exit "$lane_cancel_code"; fi
-    lane_cancel_code="$code"
-    for pid in "${lane_pids[@]}"; do
-      kill -TERM -- -"$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
-    done
-    for pid in "${lane_pids[@]}"; do wait "$pid" 2>/dev/null || true; done
     ensure_summary_header
     if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
       for lane_summary in "${lane_summaries[@]}"; do
@@ -280,6 +276,20 @@ if [ "${#lane_rows[@]}" -eq 2 ] && [ "${CLOUD_AGENT_LANES_ACTIVE:-false}" = "tru
         record_part_cancelled "$logical" "$signal"
       fi
     done
+  }
+  outer_cancel() {
+    local signal="$1"
+    local code="$2"
+    if [ -n "$lane_cancel_code" ]; then
+      outer_merge_summaries "$signal"
+      exit "$lane_cancel_code"
+    fi
+    lane_cancel_code="$code"
+    for pid in "${lane_pids[@]}"; do
+      kill -TERM -- -"$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+    done
+    for pid in "${lane_pids[@]}"; do wait "$pid" 2>/dev/null || true; done
+    outer_merge_summaries "$signal"
     exit "$code"
   }
   # A signal during launch must not act before every lane pid and summary is

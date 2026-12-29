@@ -1410,7 +1410,8 @@ function lanedRunnerFixture(t) {
       'shard=$(printf %s "$*" | sed -n \'s/.*--shard=\\([0-9]*\\)\\/48.*/\\1/p\')',
       'echo $$ > "$STUB_DIR/pid-$shard"',
       'echo "start $(date +%s%N) suffix=$CLOUD_AGENT_VITE_CACHE_SUFFIX tmpdir=$TMPDIR" >> "$STUB_DIR/log-$shard"',
-      'sleep "${STUB_SLEEP:-1}"',
+      'if [ -n "$shard" ]; then other=$((3 - shard)); n=0; while [ ! -f "$STUB_DIR/pid-$other" ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((n + 1)); done; fi',
+      'if [ "${STUB_IGNORE_TERM:-}" = "1" ]; then trap "" TERM; while :; do sleep 1; done; else sleep "${STUB_SLEEP:-1}"; fi',
       'if [ "$shard" = "${STUB_VANISH_SHARD:-}" ]; then rm -f "$GITHUB_STEP_SUMMARY"; mkdir "$GITHUB_STEP_SUMMARY"; fi',
       'echo "end $(date +%s%N)" >> "$STUB_DIR/log-$shard"',
       '[ "$shard" = "${STUB_FAIL_SHARD:-}" ] && exit 3',
@@ -1584,15 +1585,60 @@ test('laned runner terminates both process groups on cancellation', async t => {
     await new Promise(resolve => setTimeout(resolve, 50));
   }
   process.kill(child.pid, 'SIGTERM');
+  let timer;
   const code = await Promise.race([
     exited,
-    new Promise(resolve => setTimeout(() => resolve('timeout'), 15000)),
+    new Promise(resolve => {
+      timer = setTimeout(() => resolve('timeout'), 15000);
+    }),
   ]);
+  clearTimeout(timer);
   assert.equal(code, 143);
   for (const shard of [1, 2]) {
     const pid = Number(readFileSync(join(f.dir, `pid-${shard}`), 'utf8'));
     assert.throws(() => process.kill(pid, 0), /ESRCH/, `lane ${shard} child is gone`);
   }
+  const summary = readFileSync(f.summary, 'utf8');
+  assert.match(summary, /`workers-1` \| cancelled \(SIGTERM\)/);
+  assert.match(summary, /`workers-2` \| cancelled \(SIGTERM\)/);
+});
+
+test('a second signal during cancellation still merges lane summaries', async t => {
+  const f = lanedRunnerFixture(t);
+  const child = spawn('bash', [f.script], {
+    cwd: f.repoRoot,
+    env: f.env({ STUB_IGNORE_TERM: '1' }),
+  });
+  t.after(() => {
+    for (const shard of [1, 2]) {
+      try {
+        const pid = Number(readFileSync(join(f.dir, `pid-${shard}`), 'utf8'));
+        process.kill(-pid, 'SIGKILL');
+      } catch {
+        /* already gone */
+      }
+    }
+  });
+  const exited = new Promise(resolve => child.on('exit', code => resolve(code)));
+  const deadline = Date.now() + 15000;
+  while (Date.now() < deadline) {
+    if (existsSync(join(f.dir, 'pid-1')) && existsSync(join(f.dir, 'pid-2'))) break;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  process.kill(child.pid, 'SIGTERM');
+  // Lanes ignore TERM, so the outer cancellation is still waiting when the
+  // second signal lands; it must merge and record before exiting.
+  await new Promise(resolve => setTimeout(resolve, 500));
+  process.kill(child.pid, 'SIGTERM');
+  let timer;
+  const code = await Promise.race([
+    exited,
+    new Promise(resolve => {
+      timer = setTimeout(() => resolve('timeout'), 15000);
+    }),
+  ]);
+  clearTimeout(timer);
+  assert.equal(code, 143);
   const summary = readFileSync(f.summary, 'utf8');
   assert.match(summary, /`workers-1` \| cancelled \(SIGTERM\)/);
   assert.match(summary, /`workers-2` \| cancelled \(SIGTERM\)/);

@@ -102,27 +102,6 @@ export function OrganizationInvoicesCard({ organizationId, timePeriod = 'month' 
     error,
   } = useOrganizationInvoicesPage(organizationId, timePeriod, cursor);
 
-  if (error) {
-    return (
-      <Card>
-        <CardHeader>
-          <CardTitle>Invoices</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <div className="text-destructive text-sm">Failed to load invoices: {error.message}</div>
-        </CardContent>
-      </Card>
-    );
-  }
-
-  const invoices = page?.entries ?? [];
-  const hasMore = page?.hasMore ?? false;
-  const nextCursor = page?.nextCursor ?? null;
-  const showPagination =
-    !isLoading &&
-    page !== undefined &&
-    (previousCursors.length > 0 || hasMore || nextCursor !== null);
-
   const goToNextPage = (nextCursor: string) => {
     setPagination({
       scopeKey,
@@ -139,6 +118,34 @@ export function OrganizationInvoicesCard({ organizationId, timePeriod = 'month' 
       previousCursors: previousCursors.slice(0, -1),
     });
   };
+
+  if (error) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle>Invoices</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="text-destructive text-sm">Failed to load invoices: {error.message}</div>
+          {previousCursors.length > 0 && (
+            <div className="mt-4 flex justify-end gap-2">
+              <Button variant="outline" onClick={goToPreviousPage}>
+                Previous
+              </Button>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    );
+  }
+
+  const invoices = page?.entries ?? [];
+  const hasMore = page?.hasMore ?? false;
+  const nextCursor = page?.nextCursor ?? null;
+  const showPagination =
+    !isLoading &&
+    page !== undefined &&
+    (previousCursors.length > 0 || hasMore || nextCursor !== null);
 
   return (
     <Card>

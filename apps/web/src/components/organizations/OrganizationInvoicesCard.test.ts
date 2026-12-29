@@ -405,5 +405,44 @@ describe('OrganizationInvoicesCard', () => {
       });
       expect(queryInputWithoutCursor().length).toBeGreaterThanOrEqual(3);
     });
+
+    it('offers Previous to return to the previous page when a later page fails', async () => {
+      mockQueryResult = {
+        data: { entries: [invoice({ id: 'in_1' })], hasMore: true, nextCursor: 'cursor_1' },
+        isLoading: false,
+        error: null,
+      };
+      await mount();
+
+      act(() => {
+        reactProps(findButton(container, 'Next')).onClick();
+      });
+      expect(capturedQueryInputs.at(-1)).toEqual({
+        organizationId: 'org_1',
+        period: 'month',
+        cursor: 'cursor_1',
+      });
+
+      mockQueryResult = {
+        data: undefined,
+        isLoading: false,
+        error: new Error('Stripe is unavailable'),
+      };
+      await act(async () => {
+        root?.render(createElement(OrganizationInvoicesCard, { organizationId: 'org_1' }));
+      });
+
+      expect(container.textContent).toContain('Failed to load invoices: Stripe is unavailable');
+      const previousButton = findButton(container, 'Previous');
+      expect(previousButton.disabled).toBe(false);
+
+      act(() => {
+        reactProps(previousButton).onClick();
+      });
+      expect(capturedQueryInputs.at(-1)).toEqual({
+        organizationId: 'org_1',
+        period: 'month',
+      });
+    });
   });
 });

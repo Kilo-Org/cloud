@@ -394,6 +394,13 @@ export function redirectSystemPath({
     if (codeReviewerAutoResolveFixture) {
       return `/(auth)/code-reviewer-auto-resolve-fixture?state=${codeReviewerAutoResolveFixture[1]}`;
     }
+    // Dev-only Review Detail reconnect recovery states
+    // (`kiloapp:///dev/review-detail-reconnect-fixture/<state>`).
+    const reviewDetailReconnectFixture =
+      /(?:^|\/)dev\/review-detail-reconnect-fixture\/(permitted|read-only)\/?$/.exec(path);
+    if (reviewDetailReconnectFixture) {
+      return `/(auth)/review-detail-reconnect-fixture?state=${reviewDetailReconnectFixture[1]}`;
+    }
     // Dev-only BYOK catalog mode states
     // (`kiloapp:///dev/byok-catalog-mode-fixture/<state>`).
     const byokCatalogModeFixture =

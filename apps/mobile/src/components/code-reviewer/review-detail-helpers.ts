@@ -43,14 +43,45 @@ export type ReviewConclusionCopy = {
   namesRecovery: boolean;
 };
 
+const GITLAB_CREDENTIAL_REJECTED_MESSAGE_PREFIX =
+  'GitLab rejected the connected credential while preparing this review of ';
+const GITLAB_CREDENTIAL_REJECTED_MESSAGE_SUFFIX = '. Reconnect the GitLab integration, then retry.';
+const DISPATCH_FAILED_PREFIX = 'Dispatch failed: ';
+
+/**
+ * Whether a stored review error message came from a rejected GitLab
+ * credential. Dispatch persists the message with a `Dispatch failed: ` prefix
+ * while some surfaces store it verbatim, so both forms are accepted; the
+ * repository name must also be non-empty.
+ */
+export function isGitLabReviewCredentialRejectedMessage(
+  message: string | null | undefined
+): boolean {
+  if (!message) {
+    return false;
+  }
+  const detail = message.startsWith(DISPATCH_FAILED_PREFIX)
+    ? message.slice(DISPATCH_FAILED_PREFIX.length)
+    : message;
+  const minimumLength =
+    GITLAB_CREDENTIAL_REJECTED_MESSAGE_PREFIX.length +
+    GITLAB_CREDENTIAL_REJECTED_MESSAGE_SUFFIX.length;
+  return (
+    detail.length > minimumLength &&
+    detail.startsWith(GITLAB_CREDENTIAL_REJECTED_MESSAGE_PREFIX) &&
+    detail.endsWith(GITLAB_CREDENTIAL_REJECTED_MESSAGE_SUFFIX)
+  );
+}
+
 // The conclusion sentence for a failed review, and whether that sentence already
-// carries its next step. Four of the five paths end with their own instruction —
-// an action-required description says what to fix and then to enable Code
-// Reviewer again, and the service-unavailable copy names the moment to retry —
-// so the caller must not print a second instruction under them. Only the generic
-// failure statement has no next step of its own, and it does not promise one
-// either: the caller renders the recovery control and this copy never asks for a
-// retry the screen may not be able to offer.
+// carries its next step. Most paths end with their own instruction — an
+// action-required description says what to fix and then to enable Code Reviewer
+// again, the rejected GitLab credential copy pairs with the reconnect control,
+// and the service-unavailable copy names the moment to retry — so the caller
+// must not print a second instruction under them. Only the generic failure
+// statement has no next step of its own, and it does not promise one either:
+// the caller renders the recovery control and this copy never asks for a retry
+// the screen may not be able to offer.
 export function reviewFailureCopy(
   t: typeof i18n.t,
   errorMessage: string | null,
@@ -58,6 +89,12 @@ export function reviewFailureCopy(
 ): ReviewConclusionCopy {
   if (isCodeReviewActionRequiredReason(terminalReason)) {
     return { message: t(ACTION_REQUIRED_KEYS[terminalReason].description), namesRecovery: true };
+  }
+  if (isGitLabReviewCredentialRejectedMessage(errorMessage)) {
+    return {
+      message: t('codeReviewer.reviewDetail.gitlabCredentialRejected'),
+      namesRecovery: true,
+    };
   }
   if (errorMessage === CODE_REVIEW_DISPATCH_SERVICE_UNAVAILABLE_MESSAGE) {
     return { message: t('codeReviewer.reviewDetail.serviceUnavailable'), namesRecovery: true };

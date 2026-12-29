@@ -107,6 +107,15 @@ const githubAuthorization = vi.hoisted(() => ({
   data: undefined as { connected: boolean } | undefined,
   enabled: [] as (boolean | undefined)[],
 }));
+const gitLabOrganization = vi.hoisted(() => {
+  const roleByOrganizationId: Record<string, string | undefined> = {};
+  return {
+    role: undefined as string | undefined,
+    roleByOrganizationId,
+    calls: [] as (string | undefined)[],
+  };
+});
+const appShellHandoff = vi.hoisted(() => ({ openAppShellHandoff: vi.fn() }));
 const spectatorStream = vi.hoisted(() => ({
   createReviewSpectatorStream: vi.fn(),
 }));
@@ -149,6 +158,7 @@ vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 24, bottom: 34, left: 0, right: 0 }),
 }));
 vi.mock('@/components/ui/icons', () => ({
+  ExternalLink: 'ExternalLink',
   RotateCcw: 'RotateCcw',
   Settings: 'Settings',
   Share: 'Share',
@@ -294,6 +304,22 @@ vi.mock('@/lib/code-reviewer-config', () => ({
   reviewerPlatformLabel: () => 'GitHub',
 }));
 vi.mock('@/lib/external-link', () => ({ openExternalUrl: vi.fn() }));
+vi.mock('@/lib/app-shell-handoff', () => appShellHandoff);
+vi.mock('@/lib/hooks/use-organization-queries', () => ({
+  useOrgBoundary: (organizationIdOverride?: string) => {
+    gitLabOrganization.calls.push(organizationIdOverride);
+    const role =
+      organizationIdOverride != null &&
+      Object.hasOwn(gitLabOrganization.roleByOrganizationId, organizationIdOverride)
+        ? gitLabOrganization.roleByOrganizationId[organizationIdOverride]
+        : gitLabOrganization.role;
+    return {
+      role,
+      org: undefined,
+      isResolving: false,
+    };
+  },
+}));
 vi.mock('@/lib/hooks/use-code-reviews', () => ({
   useReviewDetail: () => detail,
   useCancelReview: () => ({ isPending: false, mutate: vi.fn() }),
@@ -421,6 +447,7 @@ function makeReview(over: Record<string, unknown> = {}) {
     rawIdsRedacted: false,
     manual_config: { agentConfig: { gate_threshold: 'critical' } },
     council_result: null,
+    owned_by_organization_id: null,
     ...over,
   };
 }
@@ -480,6 +507,11 @@ beforeEach(() => {
   routerMock.push.mockClear();
   githubAuthorization.data = undefined;
   githubAuthorization.enabled = [];
+  gitLabOrganization.role = undefined;
+  gitLabOrganization.roleByOrganizationId = {};
+  gitLabOrganization.calls = [];
+  appShellHandoff.openAppShellHandoff.mockReset();
+  appShellHandoff.openAppShellHandoff.mockResolvedValue(undefined);
   vi.mocked(openExternalUrl).mockClear();
   nativePlatform.OS = 'ios';
   appState.listeners.clear();
@@ -809,6 +841,160 @@ describe('ReviewDetailScreen outcome-first order', () => {
     const texts = renderScreen();
     expect(texts).toContain(i18n.t('codeReviewer.actionRequired.byokInvalidKey.description'));
     expect(texts).not.toContain('Raw diagnostic');
+  });
+});
+
+describe('ReviewDetailScreen GitLab credential recovery', () => {
+  const reviewOrganizationId = '00000000-0000-4000-8000-000000000001';
+  const rejectedMessage =
+    'GitLab rejected the connected credential while preparing this review of org/repo. Reconnect the GitLab integration, then retry.';
+
+  it.each([rejectedMessage, `Dispatch failed: ${rejectedMessage}`])(
+    'lets a personal reviewer reconnect GitLab and refreshes the review on return: %s',
+    async errorMessage => {
+      statusHelpers.retriggerable = true;
+      detail.data = {
+        success: true,
+        review: makeReview({ status: 'failed', error_message: errorMessage }),
+        tokenUsage: { input: 0, output: 0 },
+      };
+
+      const texts = renderScreen();
+      expect(texts).toContain(i18n.t('codeReviewer.reviewDetail.gitlabCredentialRejected'));
+      expect(texts).not.toContain(errorMessage);
+      const reconnect = stateActions.rendered.find(
+        action => action.testID === 'review-detail-reconnect-gitlab'
+      );
+      expect(reconnect?.label).toBe(i18n.t('prReview.connect.reconnectTitleGitLab'));
+
+      await act(async () => {
+        reconnect?.onPress?.();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(appShellHandoff.openAppShellHandoff).toHaveBeenCalledWith(
+        { page: 'integration', platform: 'gitlab' },
+        { label: i18n.t('prReview.connect.reconnectTitleGitLab') }
+      );
+      expect(detail.refetch).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each(['owner', 'admin', 'billing_manager'])(
+    'lets an organization %s reconnect GitLab for the review organization',
+    async role => {
+      statusHelpers.retriggerable = true;
+      gitLabOrganization.role = role;
+      detail.data = {
+        success: true,
+        review: makeReview({
+          status: 'failed',
+          error_message: rejectedMessage,
+          owned_by_organization_id: reviewOrganizationId,
+        }),
+        tokenUsage: { input: 0, output: 0 },
+      };
+
+      mountScreen(false, reviewOrganizationId);
+      expect(gitLabOrganization.calls.every(id => id === reviewOrganizationId)).toBe(true);
+      const reconnect = stateActions.rendered.find(
+        action => action.testID === 'review-detail-reconnect-gitlab'
+      );
+      expect(reconnect).toBeDefined();
+
+      await act(async () => {
+        reconnect?.onPress?.();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(appShellHandoff.openAppShellHandoff).toHaveBeenCalledWith(
+        {
+          page: 'integration',
+          platform: 'gitlab',
+          organizationId: reviewOrganizationId,
+        },
+        { label: i18n.t('prReview.connect.reconnectTitleGitLab') }
+      );
+      expect(detail.refetch).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each([
+    ['member', 'member'],
+    ['unresolved role', undefined],
+  ])('shows admin guidance without a reconnect button for an organization %s', (_label, role) => {
+    statusHelpers.retriggerable = true;
+    gitLabOrganization.roleByOrganizationId = {
+      [reviewOrganizationId]: role,
+      '00000000-0000-4000-8000-000000000002': 'owner',
+    };
+    detail.data = {
+      success: true,
+      review: makeReview({
+        status: 'failed',
+        error_message: rejectedMessage,
+        owned_by_organization_id: reviewOrganizationId,
+      }),
+      tokenUsage: { input: 0, output: 0 },
+    };
+
+    const texts = renderScreen();
+    expect(texts).toContain(i18n.t('prReview.connect.reconnectAdminOnlyDescription'));
+    expect(stateActions.rendered.map(action => action.label)).not.toContain(
+      i18n.t('prReview.connect.reconnectTitleGitLab')
+    );
+    expect(appShellHandoff.openAppShellHandoff).not.toHaveBeenCalled();
+  });
+
+  it('does not resolve the role from an unrelated active organization', () => {
+    statusHelpers.retriggerable = true;
+    gitLabOrganization.roleByOrganizationId = {
+      '00000000-0000-4000-8000-000000000002': 'owner',
+    };
+    detail.data = {
+      success: true,
+      review: makeReview({
+        status: 'failed',
+        error_message: rejectedMessage,
+        owned_by_organization_id: reviewOrganizationId,
+      }),
+      tokenUsage: { input: 0, output: 0 },
+    };
+
+    renderScreen();
+
+    expect(gitLabOrganization.calls.every(id => id === reviewOrganizationId)).toBe(true);
+    expect(stateActions.rendered.map(action => action.label)).not.toContain(
+      i18n.t('prReview.connect.reconnectTitleGitLab')
+    );
+  });
+
+  it.each([
+    ['cancelled review', { status: 'cancelled', error_message: rejectedMessage }],
+    [
+      'superseded review',
+      {
+        status: 'failed',
+        terminal_reason: 'superseded',
+        error_message: rejectedMessage,
+      },
+    ],
+    ['unrelated error', { status: 'failed', error_message: 'Raw diagnostic' }],
+  ])('does not offer reconnect recovery for a %s', (_label, review) => {
+    statusHelpers.retriggerable = true;
+    detail.data = {
+      success: true,
+      review: makeReview(review),
+      tokenUsage: { input: 0, output: 0 },
+    };
+
+    const texts = renderScreen();
+    expect(stateActions.rendered.map(action => action.label)).not.toContain(
+      i18n.t('prReview.connect.reconnectTitleGitLab')
+    );
+    expect(texts).not.toContain(i18n.t('prReview.connect.reconnectAdminOnlyDescription'));
   });
 });
 

@@ -136,7 +136,7 @@ describe('impact_advocate_registration_attempts claim index', () => {
 
   it('has no pending schema diff against the latest migration snapshot', async () => {
     const journal = readMigrationJournal();
-    expect(journal.entries.at(-1)?.tag).toBe(MIGRATION_TAG);
+    expect(journal.entries.some(entry => entry.tag === MIGRATION_TAG)).toBe(true);
     expect(await getPendingSchemaDiff(journal)).toEqual([]);
   });
 

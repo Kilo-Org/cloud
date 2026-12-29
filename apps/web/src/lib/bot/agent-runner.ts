@@ -118,6 +118,292 @@ function serializeStep(step: StepResult<ToolSet>, stepNumberOffset: number): Bot
   };
 }
 
+const SUMMARY_CLAUSE_PATTERN =
+  /^(?:(?:give|provide|show)\s+(?:me\s+)?(?:a\s+|an\s+|the\s+)?)?(?:summary|recap|tl;?dr)\b|^(?:summari[sz]e|recap)\b|^(?:explain|describe|review|analy[sz]e)\s+(?:this|the)\s+(?:thread|conversation|discussion|comments?|messages?|chat)\b|^(?:what(?:'s| is| was)\s+(?:the\s+)?(?:summary|recap|tl;?dr)|what\s+happened\b|what(?:'s| is)\s+going\s+on\b)/;
+
+const CODE_VERB_PATTERN =
+  /^(?:fix|implement|add|update|change|modify|refactor|create|make|write|edit|patch|remove|delete|rename|move|replace|rewrite|introduce|build|generate|convert|migrate|upgrade|improve|optimi[sz]e|correct|repair|resolve|address|complete|finish|apply|configure|adjust|revert|merge|rebase|scaffold|bump|pin|extract|split|enable|disable|document|open)\b/;
+
+const ASK_VERB_PATTERN =
+  /^(?:review|audit|analy[sz]e|investigate|inspect|examine|debug|diagnose|trace|evaluate|assess|explain|understand|explore|check|test|read|describe|look\s+(?:into|at|over)|find\s+out|go\s+through|walk\s+through|read\s+through)\b/;
+
+const READ_ONLY_CODE_PATTERN =
+  /^(?:review|audit|analy[sz]e|investigate|inspect|examine|debug|diagnose|trace|evaluate|assess|explain|understand|explore|check|test|read|describe|look\s+(?:into|at|over)|find\s+out|go\s+through|walk\s+through|read\s+through)\b/;
+
+const QUESTION_OR_GREETING_PATTERN =
+  /^(?:what|how|why|who|whom|whose|when|where|which|is|are|was|were|do|does|did|can|could|should|would|will|may|might|have|has|had|hi|hello|hey|thanks|thank\s+you|ok|okay|sure|great|nice|awesome|sounds\s+good|looks\s+good|got\s+it|no\s+problem)\b/;
+
+const NEGATED_CLAUSE_PATTERN =
+  /\b(?:do\s+not|don['’]?t|cannot|can['’]?t|never|no|avoid|skip|not|cancel|stop|refuse|disallow|prevent)\b/;
+
+const EXPLICIT_CODE_MODE_PATTERN = /\b(?:code|coding)[- ](?:mode|session|agent|task|run)\b/;
+
+const SESSION_REQUEST_PATTERN =
+  /^(?:spawn|start|launch|open|begin|run|use|create)\s+(?:(?:a|an|the|new)\s+)?(?:cloud[\s-]agent(?:\s+(?:session|task|run|job))?|agent\s+session|session)\b/;
+
+function stripTriggerDecorations(text: string): string {
+  let result = text.replace(/\r\n?/g, '\n');
+  result = result
+    .split('\n')
+    .filter(line => !/^\s*>/.test(line))
+    .join('\n');
+  result = result.replace(/```[\s\S]*?```/g, ' ');
+  result = result.replace(/`[^`\n]*`/g, ' ');
+  result = result.replace(/"[^"\n]*"/g, ' ');
+  result = result.replace(/(?<![A-Za-z0-9])'[^'\n]*'(?![A-Za-z0-9])/g, ' ');
+  result = result.replace(/^(?:\s*(?:<@[A-Z0-9]+(?:[^>]*)>|@[A-Za-z0-9_.-]+))+/i, ' ');
+  result = result.replace(/^(?:\s*(?:hey|hi|hello)\b[\s,:!-]*)/i, ' ');
+  result = result.replace(/^(?:kilo\s*bot|kilocode|kilo)\b[\s,:!-]*/i, ' ');
+  result = result.replace(/^(?:\s*(?:<@[A-Z0-9]+(?:[^>]*)>|@[A-Za-z0-9_.-]+))+/i, ' ');
+  result = result.replace(/[ \t]+/g, ' ').trim();
+  return result;
+}
+
+function normalizeTriggerClause(rawClause: string): string {
+  let clause = rawClause.trim().toLowerCase();
+  for (let pass = 0; pass < 4; pass++) {
+    const next = clause
+      .replace(/^[^a-z0-9]+/, '')
+      .replace(
+        /^(?:but|however|instead|still|also|now|just|then|quickly|simply|kindly|please|pls|plz)\b[\s,:-]*/,
+        ''
+      )
+      .replace(/^(?:can|could|would|will)\s+you(?:\s+please)?\b[\s,:-]*/, '')
+      .replace(
+        /^(?:go\s+ahead\s+and|help\s+me(?:\s+to)?|i\s+(?:want|need|would\s+like|'d\s+like)\s+you\s+to)\b[\s,:-]*/,
+        ''
+      )
+      .replace(/^[^a-z0-9]+/, '')
+      .trim();
+    if (next === clause) break;
+    clause = next;
+  }
+  return clause.replace(/\bwithout\b.*$/, '').trim();
+}
+
+function isSummaryClause(clause: string): boolean {
+  return SUMMARY_CLAUSE_PATTERN.test(clause);
+}
+
+type TriggerIntent = {
+  allowCode: boolean;
+  allowAsk: boolean;
+};
+
+function evaluateTriggerClause(clause: string, intent: TriggerIntent): void {
+  if (!clause || NEGATED_CLAUSE_PATTERN.test(clause)) return;
+  if (isSummaryClause(clause)) return;
+
+  if (EXPLICIT_CODE_MODE_PATTERN.test(clause)) {
+    const requestsCodeMode =
+      /^(?:spawn|start|launch|open|begin|run|use|create|switch|do|work|execute)\b/.test(clause) &&
+      /\b(?:cloud[\s-]agent|session|agent|mode|run|task)\b/.test(clause);
+    if (requestsCodeMode) {
+      intent.allowCode = true;
+      intent.allowAsk = true;
+      return;
+    }
+  }
+
+  const sessionRequest = clause.match(SESSION_REQUEST_PATTERN);
+  if (sessionRequest) {
+    if (
+      /\b(?:cloud[\s-]agent|agent)\b/.test(clause) &&
+      /\band\s+(?:fix|implement|add|update|change|modify)\b/.test(clause)
+    ) {
+      intent.allowCode = true;
+      intent.allowAsk = true;
+      return;
+    }
+    const remainder = clause.slice(sessionRequest[0].length).trim();
+    if (/^(?:to|for)\s+/.test(remainder)) {
+      const task = remainder.replace(/^(?:to|for)\s+/, '').trim();
+      if (isSummaryClause(task)) return;
+      if (CODE_VERB_PATTERN.test(task) && !/^update\s+me\b/.test(task)) {
+        intent.allowCode = true;
+        intent.allowAsk = true;
+        return;
+      }
+    }
+    if (/\b(?:summar(?:y|i[sz]e)|recap|tl;?dr)\b/.test(remainder)) return;
+    intent.allowAsk = true;
+    return;
+  }
+
+  if (QUESTION_OR_GREETING_PATTERN.test(clause)) return;
+
+  if (CODE_VERB_PATTERN.test(clause)) {
+    if (
+      /^(?:write|create|make|generate|give|provide|add|update|draft|produce)\s+(?:me\s+)?(?:a\s+|an\s+|the\s+)?(?:summary|recap|overview|list|description|explanation|answer|response|tl;?dr)\b/.test(
+        clause
+      )
+    ) {
+      return;
+    }
+    if (/^update\s+me\b/.test(clause)) return;
+    if (
+      /^(?:open)\s+(?!.*\b(?:pr|pull\s+request|mr|merge\s+request|issue|branch|file)\b).*/.test(
+        clause
+      )
+    ) {
+      return;
+    }
+    intent.allowCode = true;
+    intent.allowAsk = true;
+    return;
+  }
+
+  if (ASK_VERB_PATTERN.test(clause)) {
+    const referencesConversation =
+      /^(?:review|analy[sz]e|audit|explain|describe|check|read|test)\b/.test(clause);
+    if (
+      referencesConversation &&
+      /\b(?:this|the)\s+(?:thread|conversation|discussion|comments?|messages?|chat)\b/.test(clause)
+    ) {
+      return;
+    }
+    if (/^run\b/.test(clause) && !/\b(?:tests?|checks?|lint|suite)\b/.test(clause)) return;
+    if (
+      READ_ONLY_CODE_PATTERN.test(clause) &&
+      /\b(?:this|the)\s+(?:thread|conversation|discussion|comments?|messages?|chat)\b/.test(clause)
+    ) {
+      return;
+    }
+    intent.allowAsk = true;
+  }
+}
+
+function evaluateTriggerIntent(triggerText: string): TriggerIntent {
+  const normalized = stripTriggerDecorations(triggerText);
+  const intent: TriggerIntent = { allowCode: false, allowAsk: false };
+  if (!normalized) return intent;
+
+  const primaryClauses = normalized.split(/[,;.!?:\n]+/);
+  for (const primaryClause of primaryClauses) {
+    const clause = normalizeTriggerClause(primaryClause);
+    if (!clause) continue;
+    if (NEGATED_CLAUSE_PATTERN.test(clause)) continue;
+    // A summary request owns its whole sentence: trailing qualifiers such as
+    // "and make it brief" or "and add more detail" describe the summary, not
+    // a separate request to start a session.
+    if (isSummaryClause(clause)) continue;
+    const subclauses = clause.split(/\b(?:and|then)\b/);
+    for (const subclause of subclauses) {
+      evaluateTriggerClause(normalizeTriggerClause(subclause), intent);
+    }
+  }
+  return intent;
+}
+
+function isSummaryTriggerMessage(triggerText: string): boolean {
+  const normalized = stripTriggerDecorations(triggerText).toLowerCase();
+  if (!normalized) return true;
+  const firstClause = normalizeTriggerClause(normalized.split(/[,;.!?:\n]+/)[0] ?? '');
+  return isSummaryClause(firstClause);
+}
+
+function isQuestionTriggerMessage(triggerText: string): boolean {
+  if (/\?/.test(triggerText)) return true;
+  const normalized = stripTriggerDecorations(triggerText).toLowerCase();
+  return /^(?:what|how|why|who|whom|whose|when|where|which|is|are|was|were|do|does|did|can|could|should|would|will|may|might|have|has|had)\b/.test(
+    normalized
+  );
+}
+
+function triggerNamesRepository(triggerText: string, fullName: string): boolean {
+  const escaped = fullName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![A-Za-z0-9_.-])${escaped}(?![A-Za-z0-9_-])`, 'i').test(triggerText);
+}
+
+function classifyTriggerRepositoryText(triggerText: string): {
+  includedText: string;
+  excludedText: string;
+} {
+  const normalized = stripTriggerDecorations(triggerText).toLowerCase();
+  const included: string[] = [];
+  const excluded: string[] = [];
+  for (const primaryClause of normalized.split(/[,;.!?:\n]+/)) {
+    for (const andClause of primaryClause.split(/\b(?:and|then)\b/)) {
+      const [main = '', ...withoutParts] = andClause.split(/\bwithout\b/);
+      const trimmedMain = main.trim();
+      if (trimmedMain) {
+        const negation = NEGATED_CLAUSE_PATTERN.exec(trimmedMain);
+        if (!negation) {
+          included.push(trimmedMain);
+        } else if (negation.index === 0) {
+          excluded.push(trimmedMain);
+        } else {
+          const beforeNegation = trimmedMain
+            .slice(0, negation.index)
+            .replace(/\b(?:but|and|or)\s*$/, '')
+            .trim();
+          if (beforeNegation) included.push(beforeNegation);
+          excluded.push(trimmedMain.slice(negation.index));
+        }
+      }
+      for (const withoutPart of withoutParts) {
+        const trimmed = withoutPart.trim();
+        if (trimmed) excluded.push(trimmed);
+      }
+    }
+  }
+  return { includedText: included.join('\n'), excludedText: excluded.join('\n') };
+}
+
+function authorizeBotCloudAgentSpawn(params: {
+  triggerText: string | null;
+  mode: SpawnCloudAgentInput['mode'];
+  githubRepo?: string;
+  gitlabProject?: string;
+  chatPlatform: string;
+  hasAttachments: boolean;
+  knownRepositoryNames: string[];
+}): string | null {
+  const triggerText = params.triggerText;
+  if (triggerText === null) {
+    return 'I could not verify the triggering message for this request, so I did not start a Cloud Agent session.';
+  }
+
+  const intent = evaluateTriggerIntent(triggerText);
+  if (
+    params.hasAttachments &&
+    !isSummaryTriggerMessage(triggerText) &&
+    isQuestionTriggerMessage(triggerText)
+  ) {
+    intent.allowAsk = true;
+  }
+
+  if (params.mode === 'code') {
+    if (!intent.allowCode) {
+      return 'The triggering message does not request code changes, so I did not start a Cloud Agent session in code mode.';
+    }
+  } else if (!intent.allowAsk) {
+    return 'The triggering message does not request a Cloud Agent session, so I did not start one.';
+  }
+
+  if (params.chatPlatform !== 'github') {
+    const { includedText, excludedText } = classifyTriggerRepositoryText(triggerText);
+    const namedRepositories = params.knownRepositoryNames.filter(name =>
+      triggerNamesRepository(includedText, name)
+    );
+    const excludedRepositories = params.knownRepositoryNames.filter(name =>
+      triggerNamesRepository(excludedText, name)
+    );
+    const target = params.githubRepo ?? params.gitlabProject;
+    if (target && excludedRepositories.some(name => name.toLowerCase() === target.toLowerCase())) {
+      return 'That repository was excluded by the triggering message, so I did not start a Cloud Agent session for it.';
+    }
+    if (namedRepositories.length > 0) {
+      const allowed = namedRepositories.some(name => name.toLowerCase() === target?.toLowerCase());
+      if (!target || !allowed) {
+        return 'That repository was not named in the triggering message, so I did not start a Cloud Agent session for it.';
+      }
+    }
+  }
+
+  return null;
+}
+
 async function buildSystemPrompt(
   botPlatform: BotPlatform,
   platformIntegration: PlatformIntegration,
@@ -140,19 +426,27 @@ async function buildSystemPrompt(
     botPlatform.getConversationContext({ thread, triggerMessage, platformIntegration }),
   ]);
 
-  return composeBotSystemPrompt({
-    platform: botPlatform.platform,
-    documentationUrl: botPlatform.documentationUrl,
-    hasGitHubRepositories: Boolean(githubContext?.repositories),
-    hasGitLabProjects: Boolean(gitlabContext?.repositories),
-    githubRepositoryContext: githubRepo
-      ? `Cloud Agent sessions are bound to this thread's GitHub repository: ${githubRepo}.`
-      : githubContext
-        ? formatGitHubRepositoriesForPrompt(githubContext)
-        : '',
-    gitlabProjectContext: gitlabContext ? formatGitLabRepositoriesForPrompt(gitlabContext) : '',
-    conversationContext,
-  });
+  const knownRepositoryNames = [
+    ...(githubContext?.repositories ?? []).map(repository => repository.full_name),
+    ...(gitlabContext?.repositories ?? []).map(repository => repository.full_name),
+  ].filter(name => typeof name === 'string' && name.length > 0);
+
+  return {
+    instructions: composeBotSystemPrompt({
+      platform: botPlatform.platform,
+      documentationUrl: botPlatform.documentationUrl,
+      hasGitHubRepositories: Boolean(githubContext?.repositories),
+      hasGitLabProjects: Boolean(gitlabContext?.repositories),
+      githubRepositoryContext: githubRepo
+        ? `Cloud Agent sessions are bound to this thread's GitHub repository: ${githubRepo}.`
+        : githubContext
+          ? formatGitHubRepositoriesForPrompt(githubContext)
+          : '',
+      gitlabProjectContext: gitlabContext ? formatGitLabRepositoriesForPrompt(gitlabContext) : '',
+      conversationContext,
+    }),
+    knownRepositoryNames,
+  };
 }
 
 async function pickSummaryModel(modelSlug: string): Promise<string> {
@@ -443,10 +737,17 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
   if (!systemPromptResult.ok) {
     throw systemPromptResult.error;
   }
+  const { instructions: systemInstructions, knownRepositoryNames } = systemPromptResult.value;
+  const trustedTriggerText =
+    completedStepCount > 0
+      ? (params.callbackSourceMessage?.text ?? null)
+      : params.rawMessage
+        ? params.rawMessage.text
+        : (params.callbackSourceMessage?.text ?? params.message.text);
 
   const agent = new ToolLoopAgent({
     model: provider.chatModel(modelSlug),
-    instructions: systemPromptResult.value,
+    instructions: systemInstructions,
     stopWhen: isStepCount(remainingIterations),
     tools: {
       spawnCloudAgentSession: tool({
@@ -462,6 +763,18 @@ This tool returns an acknowledgement immediately. The final Cloud Agent result w
           const spawnArgs: SpawnCloudAgentInput = githubRepo
             ? { githubRepo, prompt: args.prompt, mode: args.mode }
             : args;
+          const refusal = authorizeBotCloudAgentSpawn({
+            triggerText: trustedTriggerText,
+            mode: spawnArgs.mode,
+            githubRepo: spawnArgs.githubRepo,
+            gitlabProject: spawnArgs.gitlabProject,
+            chatPlatform,
+            hasAttachments: (params.attachments?.files.length ?? 0) > 0,
+            knownRepositoryNames,
+          });
+          if (refusal) {
+            return { response: refusal };
+          }
           let resolvedCloudAgentSessionId: string | undefined;
           let resolvedKiloSessionId: string | undefined;
 

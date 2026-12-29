@@ -17,6 +17,7 @@ import { cn } from '@/lib/utils';
 import {
   buildModelListLayout,
   computeVirtualWindowRange,
+  createModelOptionGroupingIndex,
   createModelSearchIndex,
   filterModelSearchIndex,
   groupIndexedModelOptions,
@@ -415,6 +416,10 @@ function ModelComboboxContent({
   removeFavoriteRef.current = removeFavorite;
 
   const searchIndex = useMemo(() => createModelSearchIndex(models), [models]);
+  const groupingIndex = useMemo(
+    () => createModelOptionGroupingIndex(searchIndex, preferredModels),
+    [searchIndex, preferredModels]
+  );
   const pinnedIndex = useMemo(
     () => (pinnedModel ? createModelSearchIndex([pinnedModel]) : EMPTY_SEARCH_INDEX),
     [pinnedModel]
@@ -426,9 +431,9 @@ function ModelComboboxContent({
   const showPinned =
     pinnedModel !== undefined && filterModelSearchIndex(pinnedIndex, search).length > 0;
   const modelLayout = useMemo(() => {
-    const groups = groupIndexedModelOptions(filteredIndex, preferredModels, favoriteIds);
+    const groups = groupIndexedModelOptions(filteredIndex, groupingIndex, favoriteIds);
     return buildModelListLayout(groups);
-  }, [filteredIndex, preferredModels, favoriteIds]);
+  }, [filteredIndex, groupingIndex, favoriteIds]);
   const pinnedOffset = pinnedModel && showPinned ? PINNED_OPTION_HEIGHT : 0;
   const visibleRange = computeVirtualWindowRange(
     modelLayout.entries,

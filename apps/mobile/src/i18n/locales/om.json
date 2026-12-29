@@ -3736,7 +3736,20 @@
       "managedOnWeb": "Karoorri, bakki miseensotaa fi guutuun ofumaan kilo.ai irratti bulchamu.",
       "setupAutoTopUp": "Guutuu ofumaan qindeessi",
       "manageAutoTopUp": "Guutuu ofumaan bulchi",
-      "opensOnWeb": "Weebii irratti bana"
+      "opensOnWeb": "Weebii irratti bana",
+      "seatSubscription": {
+        "title": "Bal'ina maamila",
+        "billingCycle": "Marsaa kaffaltii",
+        "price": "Gatii teessaa",
+        "nextBilling": "Kaffaltii itti aanu",
+        "seatUtilization": "Itti fayyadama teessaa",
+        "cycleAnnual": "Waggaatti",
+        "seatDecreaseScheduled": "Baay'inni teessaa hir'ifamuu karoorfameera",
+        "scheduledBillingCycleChange": "Jijjiiramni marsaa kaffaltii karoorfameera",
+        "switchingToMonthly": "Haaromsa itti aanu irratti kaffaltii ji'aatti jijjiirama",
+        "switchingToAnnual": "Haaromsa itti aanu irratti kaffaltii waggaatti jijjiirama",
+        "emptyDescription": "Dhaabbanni kun hanga ammaatti galmeessii teessumaa hin qabu."
+      }
     },
     "boundary": {
       "backToProfile": "Gara piroofaayiliitti deebi'i",

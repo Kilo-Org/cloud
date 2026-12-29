@@ -3736,7 +3736,20 @@
       "managedOnWeb": "پلان، د غړیتوب ځایونه او اتومات بیا ډکول په kilo.ai کې اداره کېږي.",
       "setupAutoTopUp": "اتومات بیا ډکول تنظیم کړئ",
       "manageAutoTopUp": "اتومات بیا ډکول اداره کړئ",
-      "opensOnWeb": "په وېب کې پرانیستل کېږي"
+      "opensOnWeb": "په وېب کې پرانیستل کېږي",
+      "seatSubscription": {
+        "title": "د ګډون تفصیلات",
+        "billingCycle": "د بلنې دوره",
+        "price": "د څوکۍ بیه",
+        "nextBilling": "راتلونکې بلنه",
+        "seatUtilization": "د څوکیو ګټه اخیستنه",
+        "cycleAnnual": "کلنی",
+        "seatDecreaseScheduled": "د څوکیو شمیر د کمولو لپاره ټاکل شوی",
+        "scheduledBillingCycleChange": "د بلنې دورې بدلون ټاکل شوی",
+        "switchingToMonthly": "د راتلونکي نوي کولو پر مهال میاشتنۍ بلنې ته بدلېږي",
+        "switchingToAnnual": "د راتلونکي نوي کولو پر مهال کلنۍ بلنې ته بدلېږي",
+        "emptyDescription": "دا سازمان تر اوسه د څوکیو ګډون نه لري."
+      }
     },
     "boundary": {
       "backToProfile": "بېرته پروفایل ته ورشئ",

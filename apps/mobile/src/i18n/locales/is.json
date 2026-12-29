@@ -3736,7 +3736,20 @@
       "managedOnWeb": "Áætluninni, notendasætum og sjálfvirkri áfyllingu er stjórnað á kilo.ai.",
       "setupAutoTopUp": "Setja upp sjálfvirka áfyllingu",
       "manageAutoTopUp": "Stjórna sjálfvirkri áfyllingu",
-      "opensOnWeb": "Opnast á vefnum"
+      "opensOnWeb": "Opnast á vefnum",
+      "seatSubscription": {
+        "title": "Áskriftarupplýsingar",
+        "billingCycle": "Innheimtutímabil",
+        "price": "Verð á sæti",
+        "nextBilling": "Næsta innheimta",
+        "seatUtilization": "Nýting sæta",
+        "cycleAnnual": "Árlegt",
+        "seatDecreaseScheduled": "Sætafjöldi áætlaður til lækkunar",
+        "scheduledBillingCycleChange": "Áætluð breyting á innheimtutímabili",
+        "switchingToMonthly": "Skiptir yfir í mánaðarlega innheimtu við næstu endurnýjun",
+        "switchingToAnnual": "Skiptir yfir í árlega innheimtu við næstu endurnýjun",
+        "emptyDescription": "Þetta félag er ekki með sætisáskrift ennþá."
+      }
     },
     "boundary": {
       "backToProfile": "Til baka í prófíl",

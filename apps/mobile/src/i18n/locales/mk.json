@@ -3736,7 +3736,20 @@
       "managedOnWeb": "Планот, местата и автоматското дополнување се управуваат на kilo.ai.",
       "setupAutoTopUp": "Постави автоматско дополнување",
       "manageAutoTopUp": "Управувај со автоматско дополнување",
-      "opensOnWeb": "Се отвора на веб"
+      "opensOnWeb": "Се отвора на веб",
+      "seatSubscription": {
+        "title": "Детали за претплатата",
+        "billingCycle": "Циклус на наплата",
+        "price": "Цена за седиште",
+        "nextBilling": "Следна наплата",
+        "seatUtilization": "Искористеност на седиштата",
+        "cycleAnnual": "Годишно",
+        "seatDecreaseScheduled": "Закажано намалување на бројот на седишта",
+        "scheduledBillingCycleChange": "Закажана промена на циклусот на наплата",
+        "switchingToMonthly": "Премин на месечна наплата при следното обновување",
+        "switchingToAnnual": "Премин на годишна наплата при следното обновување",
+        "emptyDescription": "Оваа организација сѐ уште нема претплата за седишта."
+      }
     },
     "boundary": {
       "backToProfile": "Назад на профилот",

@@ -3874,7 +3874,20 @@
       "managedOnWeb": "Plán, miesta a automatické dobíjanie sa spravujú na kilo.ai.",
       "setupAutoTopUp": "Nastaviť automatické dobíjanie",
       "manageAutoTopUp": "Spravovať automatické dobíjanie",
-      "opensOnWeb": "Otvorí sa na webe"
+      "opensOnWeb": "Otvorí sa na webe",
+      "seatSubscription": {
+        "title": "Podrobnosti predplatného",
+        "billingCycle": "Fakturačné obdobie",
+        "price": "Cena za miesto",
+        "nextBilling": "Ďalšia fakturácia",
+        "seatUtilization": "Využitie miest",
+        "cycleAnnual": "Ročne",
+        "seatDecreaseScheduled": "Počet miest naplánovaný na zníženie",
+        "scheduledBillingCycleChange": "Naplánovaná zmena fakturačného obdobia",
+        "switchingToMonthly": "Prechod na mesačnú fakturáciu pri ďalšom obnovení",
+        "switchingToAnnual": "Prechod na ročnú fakturáciu pri ďalšom obnovení",
+        "emptyDescription": "Táto organizácia zatiaľ nemá predplatné na sedadlá."
+      }
     },
     "boundary": {
       "backToProfile": "Späť na profil",

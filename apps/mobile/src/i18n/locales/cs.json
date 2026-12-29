@@ -3874,7 +3874,20 @@
       "managedOnWeb": "Plán, uživatelská místa a automatické dobití se spravují na kilo.ai.",
       "setupAutoTopUp": "Nastavit automatické dobití",
       "manageAutoTopUp": "Spravovat automatické dobití",
-      "opensOnWeb": "Otevře se na webu"
+      "opensOnWeb": "Otevře se na webu",
+      "seatSubscription": {
+        "title": "Podrobnosti předplatného",
+        "billingCycle": "Fakturační cyklus",
+        "price": "Cena za místo",
+        "nextBilling": "Další fakturace",
+        "seatUtilization": "Využití míst",
+        "cycleAnnual": "Roční",
+        "seatDecreaseScheduled": "Snížení počtu míst je naplánováno",
+        "scheduledBillingCycleChange": "Naplánovaná změna fakturačního cyklu",
+        "switchingToMonthly": "Při příštím obnovení se přepne na měsíční fakturaci",
+        "switchingToAnnual": "Při příštím obnovení se přepne na roční fakturaci",
+        "emptyDescription": "Tato organizace zatím nemá předplatné míst."
+      }
     },
     "boundary": {
       "backToProfile": "Zpět na profil",

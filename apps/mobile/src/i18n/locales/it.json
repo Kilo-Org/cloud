@@ -3797,7 +3797,20 @@
       "managedOnWeb": "Il piano, i posti e la ricarica automatica sono gestiti su kilo.ai.",
       "setupAutoTopUp": "Configura la ricarica automatica",
       "manageAutoTopUp": "Gestisci la ricarica automatica",
-      "opensOnWeb": "Si apre sul web"
+      "opensOnWeb": "Si apre sul web",
+      "seatSubscription": {
+        "title": "Dettagli dell'abbonamento",
+        "billingCycle": "Ciclo di fatturazione",
+        "price": "Prezzo per posto",
+        "nextBilling": "Prossima fatturazione",
+        "seatUtilization": "Utilizzo dei posti",
+        "cycleAnnual": "Annuale",
+        "seatDecreaseScheduled": "Riduzione del numero di posti pianificata",
+        "scheduledBillingCycleChange": "Modifica pianificata del ciclo di fatturazione",
+        "switchingToMonthly": "Passaggio alla fatturazione mensile al prossimo rinnovo",
+        "switchingToAnnual": "Passaggio alla fatturazione annuale al prossimo rinnovo",
+        "emptyDescription": "Questa organizzazione non dispone ancora di un abbonamento per postazioni."
+      }
     },
     "boundary": {
       "backToProfile": "Torna al profilo",

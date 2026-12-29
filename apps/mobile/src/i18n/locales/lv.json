@@ -3805,7 +3805,20 @@
       "managedOnWeb": "Plāns, vietas un automātiskā papildināšana tiek pārvaldīti vietnē kilo.ai.",
       "setupAutoTopUp": "Iestatīt automātisko papildināšanu",
       "manageAutoTopUp": "Pārvaldi automātisko papildināšanu",
-      "opensOnWeb": "Tiek atvērts tīmeklī"
+      "opensOnWeb": "Tiek atvērts tīmeklī",
+      "seatSubscription": {
+        "title": "Abonementa informācija",
+        "billingCycle": "Norēķinu cikls",
+        "price": "Vietas cena",
+        "nextBilling": "Nākamais norēķins",
+        "seatUtilization": "Vietu izmantošana",
+        "cycleAnnual": "Gada",
+        "seatDecreaseScheduled": "Vietu skaits ieplānots samazināt",
+        "scheduledBillingCycleChange": "Ieplānota norēķinu cikla maiņa",
+        "switchingToMonthly": "Pāreja uz ikmēneša norēķiniem pie nākamā atjaunojuma",
+        "switchingToAnnual": "Pāreja uz gada norēķiniem pie nākamā atjaunojuma",
+        "emptyDescription": "Šai organizācijai vēl nav vietu abonementa."
+      }
     },
     "boundary": {
       "backToProfile": "Atpakaļ uz profilu",

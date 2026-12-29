@@ -3736,7 +3736,20 @@
       "managedOnWeb": "ਪਲਾਨ, ਸੀਟਾਂ ਅਤੇ ਆਟੋ ਟੌਪ-ਅੱਪ ਦਾ ਪ੍ਰਬੰਧਨ kilo.ai 'ਤੇ ਕੀਤਾ ਜਾਂਦਾ ਹੈ।",
       "setupAutoTopUp": "ਆਟੋ ਟੌਪ-ਅੱਪ ਸੈੱਟ ਕਰੋ",
       "manageAutoTopUp": "ਆਟੋ ਟੌਪ-ਅੱਪ ਪ੍ਰਬੰਧ ਕਰੋ",
-      "opensOnWeb": "ਵੈੱਬ 'ਤੇ ਖੁੱਲ੍ਹਦਾ ਹੈ"
+      "opensOnWeb": "ਵੈੱਬ 'ਤੇ ਖੁੱਲ੍ਹਦਾ ਹੈ",
+      "seatSubscription": {
+        "title": "ਸਬਸਕ੍ਰਿਪਸ਼ਨ ਵੇਰਵੇ",
+        "billingCycle": "ਬਿਲਿੰਗ ਚੱਕਰ",
+        "price": "ਸੀਟ ਕੀਮਤ",
+        "nextBilling": "ਅਗਲੀ ਬਿਲਿੰਗ",
+        "seatUtilization": "ਸੀਟ ਵਰਤੋਂ",
+        "cycleAnnual": "ਸਾਲਾਨਾ",
+        "seatDecreaseScheduled": "ਸੀਟ ਗਿਣਤੀ ਘਟਾਉਣ ਦੀ ਤਹਿ",
+        "scheduledBillingCycleChange": "ਬਿਲਿੰਗ ਚੱਕਰ ਵਿੱਚ ਨਿਰਧਾਰਤ ਬਦਲਾਅ",
+        "switchingToMonthly": "ਅਗਲੇ ਨਵੀਨੀਕਰਨ 'ਤੇ ਮਹੀਨਾਵਾਰ ਬਿਲਿੰਗ 'ਤੇ ਬਦਲ ਰਹੀ ਹੈ",
+        "switchingToAnnual": "ਅਗਲੇ ਨਵੀਨੀਕਰਨ 'ਤੇ ਸਾਲਾਨਾ ਬਿਲਿੰਗ 'ਤੇ ਬਦਲ ਰਹੀ ਹੈ",
+        "emptyDescription": "ਇਸ ਸੰਸਥਾ ਕੋਲ ਅਜੇ ਤੱਕ ਕੋਈ ਸੀਟ ਸਬਸਕ੍ਰਿਪਸ਼ਨ ਨਹੀਂ ਹੈ।"
+      }
     },
     "boundary": {
       "backToProfile": "ਪ੍ਰੋਫਾਈਲ 'ਤੇ ਵਾਪਸ ਜਾਓ",

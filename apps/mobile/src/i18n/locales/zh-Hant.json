@@ -3666,7 +3666,20 @@
       "managedOnWeb": "套餐、席次和自動儲值是在 kilo.ai 上管理。",
       "setupAutoTopUp": "設定自動儲值",
       "manageAutoTopUp": "管理自動儲值",
-      "opensOnWeb": "在網頁上開啟"
+      "opensOnWeb": "在網頁上開啟",
+      "seatSubscription": {
+        "title": "訂閱詳細資訊",
+        "billingCycle": "帳單週期",
+        "price": "席位價格",
+        "nextBilling": "下次計費",
+        "seatUtilization": "席位使用率",
+        "cycleAnnual": "年繳",
+        "seatDecreaseScheduled": "席位數量已排程減少",
+        "scheduledBillingCycleChange": "已排程的帳單週期變更",
+        "switchingToMonthly": "將於下次續約時切換為月繳計費",
+        "switchingToAnnual": "將於下次續約時切換為年繳計費",
+        "emptyDescription": "此組織尚未擁有席位訂閱。"
+      }
     },
     "boundary": {
       "backToProfile": "返回個人資料",

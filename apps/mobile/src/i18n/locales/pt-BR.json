@@ -3866,7 +3866,20 @@
       "managedOnWeb": "O plano, as licenças e a recarga automática são gerenciados em kilo.ai.",
       "setupAutoTopUp": "Configurar recarga automática",
       "manageAutoTopUp": "Gerenciar recarga automática",
-      "opensOnWeb": "Abre na web"
+      "opensOnWeb": "Abre na web",
+      "seatSubscription": {
+        "title": "Detalhes da assinatura",
+        "billingCycle": "Ciclo de cobrança",
+        "price": "Preço por licença",
+        "nextBilling": "Próxima cobrança",
+        "seatUtilization": "Utilização de licenças",
+        "cycleAnnual": "Anual",
+        "seatDecreaseScheduled": "Quantidade de licenças programada para diminuir",
+        "scheduledBillingCycleChange": "Alteração do ciclo de cobrança agendada",
+        "switchingToMonthly": "Mudança para cobrança mensal na próxima renovação",
+        "switchingToAnnual": "Mudança para cobrança anual na próxima renovação",
+        "emptyDescription": "Esta organização ainda não tem uma assinatura de assentos."
+      }
     },
     "boundary": {
       "backToProfile": "Voltar para o perfil",

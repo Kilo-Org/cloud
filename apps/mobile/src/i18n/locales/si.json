@@ -3736,7 +3736,20 @@
       "managedOnWeb": "සැලැස්ම, සාමාජික ස්ථාන සහ ස්වයංක්‍රීය ටොප්-අප් kilo.ai හි කළමනාකරණය කෙරේ.",
       "setupAutoTopUp": "ස්වයංක්‍රීය ටොප්-අප් සකසන්න",
       "manageAutoTopUp": "ස්වයංක්‍රීය ටොප්-අප් කළමනාකරණය කරන්න",
-      "opensOnWeb": "වෙබයේ විවෘත වේ"
+      "opensOnWeb": "වෙබයේ විවෘත වේ",
+      "seatSubscription": {
+        "title": "දායකත්ව විස්තර",
+        "billingCycle": "බිල්පත් චක්‍රය",
+        "price": "ආසන මිල",
+        "nextBilling": "ඊළඟ බිල්පත් කිරීම",
+        "seatUtilization": "ආසන භාවිතය",
+        "cycleAnnual": "වාර්ෂික",
+        "seatDecreaseScheduled": "ආසන සංඛ්‍යාව අඩු කිරීමට සැලසුම් කර ඇත",
+        "scheduledBillingCycleChange": "බිල්පත් චක්‍ර වෙනසක් සැලසුම් කර ඇත",
+        "switchingToMonthly": "ඊළඟ අලුත් කිරීමේදී මාසික බිල්පත් කිරීමට මාරු වේ",
+        "switchingToAnnual": "ඊළඟ අලුත් කිරීමේදී වාර්ෂික බිල්පත් කිරීමට මාරු වේ",
+        "emptyDescription": "මෙම සංවිධානයට තවමත් ආසන දායකත්වයක් නොමැත."
+      }
     },
     "boundary": {
       "backToProfile": "පැතිකඩට ආපසු යන්න",

@@ -3874,7 +3874,20 @@
       "managedOnWeb": "O plano, os lugares e o carregamento automático são geridos em kilo.ai.",
       "setupAutoTopUp": "Configurar carregamento automático",
       "manageAutoTopUp": "Gerir carregamento automático",
-      "opensOnWeb": "Abre na web"
+      "opensOnWeb": "Abre na web",
+      "seatSubscription": {
+        "title": "Detalhes da subscrição",
+        "billingCycle": "Ciclo de faturação",
+        "price": "Preço por lugar",
+        "nextBilling": "Próxima faturação",
+        "seatUtilization": "Utilização de lugares",
+        "cycleAnnual": "Anual",
+        "seatDecreaseScheduled": "Número de lugares agendado para diminuir",
+        "scheduledBillingCycleChange": "Alteração do ciclo de faturação agendada",
+        "switchingToMonthly": "Mudança para faturação mensal na próxima renovação",
+        "switchingToAnnual": "Mudança para faturação anual na próxima renovação",
+        "emptyDescription": "Esta organização ainda não tem uma subscrição de lugares."
+      }
     },
     "boundary": {
       "backToProfile": "Voltar ao perfil",

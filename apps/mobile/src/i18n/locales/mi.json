@@ -3736,7 +3736,20 @@
       "managedOnWeb": "Ka whakahaerehia te mahere, ngā raihana me te whakakī aunoa i kilo.ai.",
       "setupAutoTopUp": "Whakaritea te whakakī aunoa",
       "manageAutoTopUp": "Whakahaerehia te whakakī aunoa",
-      "opensOnWeb": "Ka tuwhera i te ipurangi"
+      "opensOnWeb": "Ka tuwhera i te ipurangi",
+      "seatSubscription": {
+        "title": "Ngā taipitopito ohaurunga",
+        "billingCycle": "Huringa utu",
+        "price": "Utu nohoanga",
+        "nextBilling": "Te utu e whai ake nei",
+        "seatUtilization": "Te whakamahinga nohoanga",
+        "cycleAnnual": "Ā-tau",
+        "seatDecreaseScheduled": "Kua whakaritea kia heke te maha o ngā nohoanga",
+        "scheduledBillingCycleChange": "He whakarerekētanga huringa utu kua whakaritea",
+        "switchingToMonthly": "Ka huri ki te utu ā-marama hei te whakahoutanga e whai ake nei",
+        "switchingToAnnual": "Ka huri ki te utu ā-tau hei te whakahoutanga e whai ake nei",
+        "emptyDescription": "Kāore ano he oatanga nohoanga a tēnei rōpū."
+      }
     },
     "boundary": {
       "backToProfile": "Hoki ki te kōtaha",

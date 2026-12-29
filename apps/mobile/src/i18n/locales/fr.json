@@ -3797,7 +3797,20 @@
       "managedOnWeb": "La formule, les licences et la recharge automatique sont gérées sur kilo.ai.",
       "setupAutoTopUp": "Configurer la recharge automatique",
       "manageAutoTopUp": "Gérer la recharge automatique",
-      "opensOnWeb": "S'ouvre sur le web"
+      "opensOnWeb": "S'ouvre sur le web",
+      "seatSubscription": {
+        "title": "Détails de l'abonnement",
+        "billingCycle": "Cycle de facturation",
+        "price": "Prix par siège",
+        "nextBilling": "Prochaine facturation",
+        "seatUtilization": "Utilisation des sièges",
+        "cycleAnnual": "Annuel",
+        "seatDecreaseScheduled": "Réduction du nombre de sièges programmée",
+        "scheduledBillingCycleChange": "Changement de cycle de facturation programmé",
+        "switchingToMonthly": "Passage à la facturation mensuelle au prochain renouvellement",
+        "switchingToAnnual": "Passage à la facturation annuelle au prochain renouvellement",
+        "emptyDescription": "Cette organisation ne dispose pas encore d'un abonnement par siège."
+      }
     },
     "boundary": {
       "backToProfile": "Retour au profil",

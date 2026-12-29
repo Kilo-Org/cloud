@@ -3736,7 +3736,20 @@
       "managedOnWeb": "Qorshaha, boosaska iyo ku-shubidda tooska ah waxaa lagu maamulaa kilo.ai.",
       "setupAutoTopUp": "Deji ku-shubid toos ah",
       "manageAutoTopUp": "Maaree ku-shubid toos ah",
-      "opensOnWeb": "Waxay ku furmaysaa webka"
+      "opensOnWeb": "Waxay ku furmaysaa webka",
+      "seatSubscription": {
+        "title": "Faahfaahinta rukunka",
+        "billingCycle": "Wareegga biilasha",
+        "price": "Qiimaha kursiga",
+        "nextBilling": "Biilasha xiga",
+        "seatUtilization": "Isticmaalka kuraasta",
+        "cycleAnnual": "Sannadle",
+        "seatDecreaseScheduled": "Tirada kuraasta ayaa la qorsheeyay inay hoos u dhacdo",
+        "scheduledBillingCycleChange": "Beddelka wareegga biilasha oo la qorsheeyay",
+        "switchingToMonthly": "Waxaa loo wareejinayaa biilasha bille ah marka la cusboonaysiiyo xigta",
+        "switchingToAnnual": "Waxaa loo wareejinayaa biilasha sannadle ah marka la cusboonaysiiyo xigta",
+        "emptyDescription": "Ururkan weli ma laha diiwaangelinta kuraasta."
+      }
     },
     "boundary": {
       "backToProfile": "Ku noqo bogga shakhsiga",

@@ -3736,7 +3736,20 @@
       "managedOnWeb": "Tarif, o'rinlar va avtomatik to'ldirish kilo.ai saytida boshqariladi.",
       "setupAutoTopUp": "Avtomatik to'ldirishni sozlash",
       "manageAutoTopUp": "Avtomatik to'ldirishni boshqarish",
-      "opensOnWeb": "Vebda ochiladi"
+      "opensOnWeb": "Vebda ochiladi",
+      "seatSubscription": {
+        "title": "Obuna tafsilotlari",
+        "billingCycle": "To'lov davri",
+        "price": "O'rin narxi",
+        "nextBilling": "Keyingi to'lov",
+        "seatUtilization": "O'rinlardan foydalanish",
+        "cycleAnnual": "Yillik",
+        "seatDecreaseScheduled": "O'rinlar soni kamayishi rejalashtirilgan",
+        "scheduledBillingCycleChange": "To'lov davri o'zgarishi rejalashtirilgan",
+        "switchingToMonthly": "Keyingi yangilanishda oylik to'lovga o'tiladi",
+        "switchingToAnnual": "Keyingi yangilanishda yillik to'lovga o'tiladi",
+        "emptyDescription": "Bu tashkilotda hali o'rin obunasi yo'q."
+      }
     },
     "boundary": {
       "backToProfile": "Profilga qaytish",

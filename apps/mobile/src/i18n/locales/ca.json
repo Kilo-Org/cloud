@@ -3805,7 +3805,20 @@
       "managedOnWeb": "El pla, les llicències i la recàrrega automàtica es gestionen a kilo.ai.",
       "setupAutoTopUp": "Configura la recàrrega automàtica",
       "manageAutoTopUp": "Gestiona la recàrrega automàtica",
-      "opensOnWeb": "S'obre al web"
+      "opensOnWeb": "S'obre al web",
+      "seatSubscription": {
+        "title": "Detalls de la subscripció",
+        "billingCycle": "Cicle de facturació",
+        "price": "Preu per seient",
+        "nextBilling": "Propera facturació",
+        "seatUtilization": "Utilització de seients",
+        "cycleAnnual": "Anual",
+        "seatDecreaseScheduled": "Disminució del nombre de seients programada",
+        "scheduledBillingCycleChange": "Canvi del cicle de facturació programat",
+        "switchingToMonthly": "Canvi a facturació mensual a la propera renovació",
+        "switchingToAnnual": "Canvi a facturació anual a la propera renovació",
+        "emptyDescription": "Aquesta organització encara no té cap subscripció de seients."
+      }
     },
     "boundary": {
       "backToProfile": "Torna al perfil",

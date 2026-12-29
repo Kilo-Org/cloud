@@ -3736,7 +3736,20 @@
       "managedOnWeb": "طرح، مجوزهای کاربری و شارژ خودکار در kilo.ai مدیریت می‌شوند.",
       "setupAutoTopUp": "راه‌اندازی شارژ خودکار",
       "manageAutoTopUp": "مدیریت شارژ خودکار",
-      "opensOnWeb": "در وب باز می‌شود"
+      "opensOnWeb": "در وب باز می‌شود",
+      "seatSubscription": {
+        "title": "جزئیات اشتراک",
+        "billingCycle": "دوره صورتحساب",
+        "price": "قیمت هر صندلی",
+        "nextBilling": "صورتحساب بعدی",
+        "seatUtilization": "استفاده از صندلی‌ها",
+        "cycleAnnual": "سالانه",
+        "seatDecreaseScheduled": "کاهش تعداد صندلی‌ها برنامه‌ریزی شده است",
+        "scheduledBillingCycleChange": "تغییر دوره صورتحساب برنامه‌ریزی شده",
+        "switchingToMonthly": "در تمدید بعدی به صورتحساب ماهانه تغییر می‌کند",
+        "switchingToAnnual": "در تمدید بعدی به صورتحساب سالانه تغییر می‌کند",
+        "emptyDescription": "این سازمان هنوز اشتراک صندلی ندارد."
+      }
     },
     "boundary": {
       "backToProfile": "بازگشت به پروفایل",

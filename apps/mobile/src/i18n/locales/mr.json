@@ -3736,7 +3736,20 @@
       "managedOnWeb": "प्लॅन, जागा आणि ऑटो टॉप-अप kilo.ai वर व्यवस्थापित केले जातात.",
       "setupAutoTopUp": "ऑटो टॉप-अप सेट करा",
       "manageAutoTopUp": "ऑटो टॉप-अप व्यवस्थापित करा",
-      "opensOnWeb": "वेबवर उघडते"
+      "opensOnWeb": "वेबवर उघडते",
+      "seatSubscription": {
+        "title": "सदस्यता तपशील",
+        "billingCycle": "बिलिंग चक्र",
+        "price": "सीट किंमत",
+        "nextBilling": "पुढील बिलिंग",
+        "seatUtilization": "सीट वापर",
+        "cycleAnnual": "वार्षिक",
+        "seatDecreaseScheduled": "सीट संख्या कमी होण्याची नियोजित आहे",
+        "scheduledBillingCycleChange": "नियोजित बिलिंग चक्र बदल",
+        "switchingToMonthly": "पुढील नूतनीकरणावर मासिक बिलिंगवर स्विच करत आहे",
+        "switchingToAnnual": "पुढील नूतनीकरणावर वार्षिक बिलिंगवर स्विच करत आहे",
+        "emptyDescription": "या संस्थेकडे अद्याप सीट सदस्यता नाही."
+      }
     },
     "boundary": {
       "backToProfile": "प्रोफाइलवर परत जा",

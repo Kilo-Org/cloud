@@ -3736,7 +3736,20 @@
       "managedOnWeb": "Plaani, kasutajakohti ja automaatset täiendamist hallatakse kilo.ai keskkonnas.",
       "setupAutoTopUp": "Seadista automaatne täiendamine",
       "manageAutoTopUp": "Halda automaatset täiendamist",
-      "opensOnWeb": "Avaneb veebis"
+      "opensOnWeb": "Avaneb veebis",
+      "seatSubscription": {
+        "title": "Tellimuse üksikasjad",
+        "billingCycle": "Arveldustsükkel",
+        "price": "Koha hind",
+        "nextBilling": "Järgmine arveldus",
+        "seatUtilization": "Kohtade kasutus",
+        "cycleAnnual": "Aastane",
+        "seatDecreaseScheduled": "Kohtade arvu vähendamine on ajastatud",
+        "scheduledBillingCycleChange": "Arveldustsükli muutmine on ajastatud",
+        "switchingToMonthly": "Järgmisel uuendamisel lülitutakse kuuarveldusele",
+        "switchingToAnnual": "Järgmisel uuendamisel lülitutakse aastasele arveldusele",
+        "emptyDescription": "Sellel organisatsioonil ei ole veel kohtade tellimust."
+      }
     },
     "boundary": {
       "backToProfile": "Tagasi profiilile",

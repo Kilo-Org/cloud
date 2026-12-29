@@ -3736,7 +3736,20 @@
       "managedOnWeb": "Plani, vendet dhe rimbushja automatike menaxhohen në kilo.ai.",
       "setupAutoTopUp": "Konfiguro rimbushjen automatike",
       "manageAutoTopUp": "Menaxho rimbushjen automatike",
-      "opensOnWeb": "Hapet në ueb"
+      "opensOnWeb": "Hapet në ueb",
+      "seatSubscription": {
+        "title": "Detajet e abonimit",
+        "billingCycle": "Cikli i faturimit",
+        "price": "Çmimi për vend",
+        "nextBilling": "Faturimi i radhës",
+        "seatUtilization": "Shfrytëzimi i vendeve",
+        "cycleAnnual": "Vjetor",
+        "seatDecreaseScheduled": "Numri i vendeve është planifikuar të ulet",
+        "scheduledBillingCycleChange": "Ndryshim i planifikuar i ciklit të faturimit",
+        "switchingToMonthly": "Kalimi në faturim mujor në rinovimin e ardhshëm",
+        "switchingToAnnual": "Kalimi në faturim vjetor në rinovimin e ardhshëm",
+        "emptyDescription": "Kjo organizatë nuk ka ende një abonim me vende."
+      }
     },
     "boundary": {
       "backToProfile": "Kthehu te profili",

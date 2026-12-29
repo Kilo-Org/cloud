@@ -3736,7 +3736,20 @@
       "managedOnWeb": "Plan, istifadəçi yerləri və avtomatik artırma kilo.ai ünvanında idarə olunur.",
       "setupAutoTopUp": "Avtomatik artırmanı qur",
       "manageAutoTopUp": "Avtomatik artırmanı idarə et",
-      "opensOnWeb": "Vebdə açılır"
+      "opensOnWeb": "Vebdə açılır",
+      "seatSubscription": {
+        "title": "Abunəlik detalları",
+        "billingCycle": "Ödəniş dövrü",
+        "price": "Yer qiyməti",
+        "nextBilling": "Növbəti ödəniş",
+        "seatUtilization": "Yerlərin istifadəsi",
+        "cycleAnnual": "İllik",
+        "seatDecreaseScheduled": "Yer sayının azaldılması planlaşdırılıb",
+        "scheduledBillingCycleChange": "Ödəniş dövrünün dəyişdirilməsi planlaşdırılıb",
+        "switchingToMonthly": "Növbəti yenilənmədə aylıq ödənişə keçid",
+        "switchingToAnnual": "Növbəti yenilənmədə illik ödənişə keçid",
+        "emptyDescription": "Bu təşkilatın hələ oturacaq abunəliyi yoxdur."
+      }
     },
     "boundary": {
       "backToProfile": "Profilə qayıt",

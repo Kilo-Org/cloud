@@ -3666,7 +3666,20 @@
       "managedOnWeb": "プラン、シート数、自動チャージはkilo.ai で管理されています。",
       "setupAutoTopUp": "自動チャージを設定",
       "manageAutoTopUp": "自動チャージを管理",
-      "opensOnWeb": "Webで開きます"
+      "opensOnWeb": "Webで開きます",
+      "seatSubscription": {
+        "title": "サブスクリプションの詳細",
+        "billingCycle": "請求サイクル",
+        "price": "シート単価",
+        "nextBilling": "次回請求",
+        "seatUtilization": "シート利用率",
+        "cycleAnnual": "年次",
+        "seatDecreaseScheduled": "シート数の削減が予定されています",
+        "scheduledBillingCycleChange": "請求サイクルの変更が予定されています",
+        "switchingToMonthly": "次回の更新時に月次請求に切り替わります",
+        "switchingToAnnual": "次回の更新時に年次請求に切り替わります",
+        "emptyDescription": "この組織にはまだシートサブスクリプションがありません。"
+      }
     },
     "boundary": {
       "backToProfile": "プロフィールに戻る",

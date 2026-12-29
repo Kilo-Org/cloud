@@ -3736,7 +3736,20 @@
       "managedOnWeb": "Жоспар, орындар және автотолықтыру kilo.ai сайтында басқарылады.",
       "setupAutoTopUp": "Автотолықтыруды баптау",
       "manageAutoTopUp": "Автотолықтыруды басқару",
-      "opensOnWeb": "Вебте ашылады"
+      "opensOnWeb": "Вебте ашылады",
+      "seatSubscription": {
+        "title": "Жазылым мәліметтері",
+        "billingCycle": "Төлем циклі",
+        "price": "Орын бағасы",
+        "nextBilling": "Келесі төлем",
+        "seatUtilization": "Орын пайдаланылуы",
+        "cycleAnnual": "Жылдық",
+        "seatDecreaseScheduled": "Орын санын азайту жоспарланған",
+        "scheduledBillingCycleChange": "Төлем циклінің жоспарланған өзгерісі",
+        "switchingToMonthly": "Келесі жаңартуда айлық төлемге ауысу",
+        "switchingToAnnual": "Келесі жаңартуда жылдық төлемге ауысу",
+        "emptyDescription": "Бұл ұйымда әлі орындық жазылымы жоқ."
+      }
     },
     "boundary": {
       "backToProfile": "Профильге оралу",

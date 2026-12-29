@@ -3874,7 +3874,20 @@
       "managedOnWeb": "Planas, vietos ir automatinis papildymas valdomi adresu kilo.ai.",
       "setupAutoTopUp": "Nustatyti automatinį papildymą",
       "manageAutoTopUp": "Tvarkyti automatinį papildymą",
-      "opensOnWeb": "Atidaroma žiniatinklyje"
+      "opensOnWeb": "Atidaroma žiniatinklyje",
+      "seatSubscription": {
+        "title": "Prenumeratos informacija",
+        "billingCycle": "Atsiskaitymo ciklas",
+        "price": "Vietos kaina",
+        "nextBilling": "Kitas atsiskaitymas",
+        "seatUtilization": "Vietų panaudojimas",
+        "cycleAnnual": "Metinis",
+        "seatDecreaseScheduled": "Suplanuotas vietų skaičiaus sumažinimas",
+        "scheduledBillingCycleChange": "Suplanuotas atsiskaitymo ciklo pakeitimas",
+        "switchingToMonthly": "Kito atnaujinimo metu bus pereita prie mėnesinio atsiskaitymo",
+        "switchingToAnnual": "Kito atnaujinimo metu bus pereita prie metinio atsiskaitymo",
+        "emptyDescription": "Ši organizacija dar neturi vietų prenumeratos."
+      }
     },
     "boundary": {
       "backToProfile": "Grįžti į profilį",

@@ -3805,7 +3805,20 @@
       "managedOnWeb": "Planul, locurile și reîncărcarea automată sunt gestionate pe kilo.ai.",
       "setupAutoTopUp": "Configurează reîncărcarea automată",
       "manageAutoTopUp": "Gestionează reîncărcarea automată",
-      "opensOnWeb": "Se deschide pe web"
+      "opensOnWeb": "Se deschide pe web",
+      "seatSubscription": {
+        "title": "Detalii abonament",
+        "billingCycle": "Ciclu de facturare",
+        "price": "Preț pe loc",
+        "nextBilling": "Următoarea facturare",
+        "seatUtilization": "Utilizarea locurilor",
+        "cycleAnnual": "Anual",
+        "seatDecreaseScheduled": "Scădere programată a numărului de locuri",
+        "scheduledBillingCycleChange": "Modificare programată a ciclului de facturare",
+        "switchingToMonthly": "Trecerea la facturare lunară la următoarea reînnoire",
+        "switchingToAnnual": "Trecerea la facturare anuală la următoarea reînnoire",
+        "emptyDescription": "Această organizație nu are încă un abonament pe locuri."
+      }
     },
     "boundary": {
       "backToProfile": "Înapoi la profil",

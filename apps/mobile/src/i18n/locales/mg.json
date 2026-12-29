@@ -3736,7 +3736,20 @@
       "managedOnWeb": "Tantanina ao amin'ny kilo.ai ny drafitra, ny toerana ary ny famenoana ho azy.",
       "setupAutoTopUp": "Alamino ny famenoana ho azy",
       "manageAutoTopUp": "Tantano ny famenoana ho azy",
-      "opensOnWeb": "Misokatra ao amin'ny tranonkala"
+      "opensOnWeb": "Misokatra ao amin'ny tranonkala",
+      "seatSubscription": {
+        "title": "Antsipirian'ny famandrihana",
+        "billingCycle": "Fandaharam-pandefasana faktiora",
+        "price": "Vidin'ny toerana",
+        "nextBilling": "Faktiora manaraka",
+        "seatUtilization": "Fampiasana ny toerana",
+        "cycleAnnual": "Isan-taona",
+        "seatDecreaseScheduled": "Voalamina hampihena ny isan'ny toerana",
+        "scheduledBillingCycleChange": "Voalamina ny fanovana ny fandaharam-pandefasana faktiora",
+        "switchingToMonthly": "Hiova ho faktiora isam-bolana amin'ny fanavaozana manaraka",
+        "switchingToAnnual": "Hiova ho faktiora isan-taona amin'ny fanavaozana manaraka",
+        "emptyDescription": "Mbola tsy manana fisoratana seza ity fikambanana ity."
+      }
     },
     "boundary": {
       "backToProfile": "Miverena amin'ny mombamomba anao",

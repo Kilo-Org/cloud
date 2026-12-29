@@ -4004,7 +4004,20 @@
       "managedOnWeb": "تتم إدارة الخطة والمقاعد والشحن التلقائي على kilo.ai.",
       "setupAutoTopUp": "إعداد الشحن التلقائي",
       "manageAutoTopUp": "إدارة الشحن التلقائي",
-      "opensOnWeb": "يُفتح على الويب"
+      "opensOnWeb": "يُفتح على الويب",
+      "seatSubscription": {
+        "title": "تفاصيل الاشتراك",
+        "billingCycle": "دورة الفوترة",
+        "price": "سعر المقعد",
+        "nextBilling": "الفوترة التالية",
+        "seatUtilization": "استخدام المقاعد",
+        "cycleAnnual": "سنوي",
+        "seatDecreaseScheduled": "من المقرر تقليل عدد المقاعد",
+        "scheduledBillingCycleChange": "تغيير مجدول لدورة الفوترة",
+        "switchingToMonthly": "التبديل إلى الفوترة الشهرية عند التجديد التالي",
+        "switchingToAnnual": "التبديل إلى الفوترة السنوية عند التجديد التالي",
+        "emptyDescription": "ليس لدى هذه المؤسسة اشتراك مقاعد بعد."
+      }
     },
     "boundary": {
       "backToProfile": "العودة إلى الملف الشخصي",

@@ -3736,7 +3736,20 @@
       "managedOnWeb": "Ana sarrafa tsari, gurabe da ƙara kuɗi ta atomatik a kilo.ai.",
       "setupAutoTopUp": "Saita ƙara kuɗi ta atomatik",
       "manageAutoTopUp": "Sarrafa ƙara kuɗi ta atomatik",
-      "opensOnWeb": "Yana buɗewa a yanar gizo"
+      "opensOnWeb": "Yana buɗewa a yanar gizo",
+      "seatSubscription": {
+        "title": "Bayanin biyan kuɗi",
+        "billingCycle": "Zagayen biyan kuɗi",
+        "price": "Farashin kujera",
+        "nextBilling": "Biyan kuɗi na gaba",
+        "seatUtilization": "Amfani da kujeru",
+        "cycleAnnual": "Na shekara",
+        "seatDecreaseScheduled": "An tsara rage yawan kujeru",
+        "scheduledBillingCycleChange": "An tsara canjin zagayen biyan kuɗi",
+        "switchingToMonthly": "Za a sauya zuwa biyan kuɗi na wata a sabuntawa na gaba",
+        "switchingToAnnual": "Za a sauya zuwa biyan kuɗi na shekara a sabuntawa na gaba",
+        "emptyDescription": "Wannan ƙungiyar ba ta da biyan kuɗin kujera tukuna."
+      }
     },
     "boundary": {
       "backToProfile": "Koma zuwa bayanan martaba",

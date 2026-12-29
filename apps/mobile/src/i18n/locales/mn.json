@@ -3736,7 +3736,20 @@
       "managedOnWeb": "Төлөвлөгөө, хэрэглэгчийн эрх болон автомат цэнэглэлт kilo.ai дээр удирдагддаг.",
       "setupAutoTopUp": "Автомат цэнэглэлт тохируулах",
       "manageAutoTopUp": "Автомат цэнэглэлт удирдах",
-      "opensOnWeb": "Вэб дээр нээгдэнэ"
+      "opensOnWeb": "Вэб дээр нээгдэнэ",
+      "seatSubscription": {
+        "title": "Захиалгын дэлгэрэнгүй мэдээлэл",
+        "billingCycle": "Төлбөрийн мөчлөг",
+        "price": "Суудлын үнэ",
+        "nextBilling": "Дараагийн төлбөр",
+        "seatUtilization": "Суудлын ашиглалт",
+        "cycleAnnual": "Жилийн",
+        "seatDecreaseScheduled": "Суудлын тоо буурахаар төлөвлөгдсөн",
+        "scheduledBillingCycleChange": "Төлбөрийн мөчлөгийн төлөвлөсөн өөрчлөлт",
+        "switchingToMonthly": "Дараагийн сунгалтаар сарын төлбөрт шилжинэ",
+        "switchingToAnnual": "Дараагийн сунгалтаар жилийн төлбөрт шилжинэ",
+        "emptyDescription": "Энэ байгууллагад суудлын захиалга хараахан байхгүй байна."
+      }
     },
     "boundary": {
       "backToProfile": "Профайл руу буцах",

@@ -3805,7 +3805,20 @@
       "managedOnWeb": "Planom, korisničkim mjestima i automatskom dopunom upravlja se na kilo.ai.",
       "setupAutoTopUp": "Postavi automatsku dopunu",
       "manageAutoTopUp": "Upravljaj automatskom dopunom",
-      "opensOnWeb": "Otvara se na webu"
+      "opensOnWeb": "Otvara se na webu",
+      "seatSubscription": {
+        "title": "Detalji pretplate",
+        "billingCycle": "Ciklus naplate",
+        "price": "Cijena mjesta",
+        "nextBilling": "Sljedeća naplata",
+        "seatUtilization": "Iskorištenost mjesta",
+        "cycleAnnual": "Godišnje",
+        "seatDecreaseScheduled": "Zakazano smanjenje broja mjesta",
+        "scheduledBillingCycleChange": "Zakazana promjena ciklusa naplate",
+        "switchingToMonthly": "Prelazak na mjesečnu naplatu pri sljedećem obnavljanju",
+        "switchingToAnnual": "Prelazak na godišnju naplatu pri sljedećem obnavljanju",
+        "emptyDescription": "Ova organizacija još nema pretplatu na sjedišta."
+      }
     },
     "boundary": {
       "backToProfile": "Nazad na profil",

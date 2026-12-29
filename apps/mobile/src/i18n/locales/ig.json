@@ -3678,7 +3678,20 @@
       "managedOnWeb": "A na-ejikwa atụmatụ, oghere na mgbakwunye akpaaka na kilo.ai.",
       "setupAutoTopUp": "Hazie mgbakwunye akpaaka",
       "manageAutoTopUp": "Jikwaa mgbakwunye akpaaka",
-      "opensOnWeb": "Na-emepe na weebụ"
+      "opensOnWeb": "Na-emepe na weebụ",
+      "seatSubscription": {
+        "title": "Nkọwa ndebanye aha oche",
+        "billingCycle": "Usoro ịgba ụgwọ",
+        "price": "Ọnụ ahịa oche",
+        "nextBilling": "Ịgba ụgwọ ọzọ",
+        "seatUtilization": "Ojiji oche",
+        "cycleAnnual": "Kwa afọ",
+        "seatDecreaseScheduled": "Akwadoro mbelata ọnụọgụ oche",
+        "scheduledBillingCycleChange": "Mgbanwe usoro ịgba ụgwọ akwadoro",
+        "switchingToMonthly": "Na-agbanwe gaa n'ịgba ụgwọ kwa ọnwa na mmeghari ọzọ",
+        "switchingToAnnual": "Na-agbanwe gaa n'ịgba ụgwọ kwa afọ na mmeghari ọzọ",
+        "emptyDescription": "Òtù a enwebeghị ndebanye aha oche ugbu a."
+      }
     },
     "boundary": {
       "backToProfile": "Laghachi na profaịlụ",

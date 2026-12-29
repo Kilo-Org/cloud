@@ -3736,7 +3736,20 @@
       "managedOnWeb": "Planen, platserna och den automatiska påfyllningen hanteras på kilo.ai.",
       "setupAutoTopUp": "Konfigurera automatisk påfyllning",
       "manageAutoTopUp": "Hantera automatisk påfyllning",
-      "opensOnWeb": "Öppnas på webben"
+      "opensOnWeb": "Öppnas på webben",
+      "seatSubscription": {
+        "title": "Prenumerationsdetaljer",
+        "billingCycle": "Faktureringscykel",
+        "price": "Platspris",
+        "nextBilling": "Nästa fakturering",
+        "seatUtilization": "Platsutnyttjande",
+        "cycleAnnual": "Årligen",
+        "seatDecreaseScheduled": "Antal platser schemalagt att minska",
+        "scheduledBillingCycleChange": "Schemalagd ändring av faktureringscykel",
+        "switchingToMonthly": "Byter till månadsfakturering vid nästa förnyelse",
+        "switchingToAnnual": "Byter till årsfakturering vid nästa förnyelse",
+        "emptyDescription": "Den här organisationen har inget platsabonnemang än."
+      }
     },
     "boundary": {
       "backToProfile": "Tillbaka till profilen",

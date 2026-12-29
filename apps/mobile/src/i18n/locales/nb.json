@@ -3736,7 +3736,20 @@
       "managedOnWeb": "Planen, brukerplassene og automatisk påfylling administreres på kilo.ai.",
       "setupAutoTopUp": "Sett opp automatisk påfylling",
       "manageAutoTopUp": "Administrer automatisk påfylling",
-      "opensOnWeb": "Åpnes på nettet"
+      "opensOnWeb": "Åpnes på nettet",
+      "seatSubscription": {
+        "title": "Abonnementsdetaljer",
+        "billingCycle": "Faktureringssyklus",
+        "price": "Pris per sete",
+        "nextBilling": "Neste fakturering",
+        "seatUtilization": "Seteutnyttelse",
+        "cycleAnnual": "Årlig",
+        "seatDecreaseScheduled": "Antall seter er planlagt redusert",
+        "scheduledBillingCycleChange": "Planlagt endring av faktureringssyklus",
+        "switchingToMonthly": "Bytter til månedlig fakturering ved neste fornyelse",
+        "switchingToAnnual": "Bytter til årlig fakturering ved neste fornyelse",
+        "emptyDescription": "Denne organisasjonen har ikke et seteabonnement ennå."
+      }
     },
     "boundary": {
       "backToProfile": "Tilbake til profil",

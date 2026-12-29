@@ -3736,7 +3736,20 @@
       "managedOnWeb": "Die plan, gebruikersplekke en outomatiese aanvulling word by kilo.ai bestuur.",
       "setupAutoTopUp": "Stel outomatiese aanvulling op",
       "manageAutoTopUp": "Bestuur outomatiese aanvulling",
-      "opensOnWeb": "Maak op die web oop"
+      "opensOnWeb": "Maak op die web oop",
+      "seatSubscription": {
+        "title": "Inskrywingsbesonderhede",
+        "billingCycle": "Faktureringsiklus",
+        "price": "Setelprys",
+        "nextBilling": "Volgende fakturering",
+        "seatUtilization": "Setelbenutting",
+        "cycleAnnual": "Jaarliks",
+        "seatDecreaseScheduled": "Seteltelling geskeduleer om te verminder",
+        "scheduledBillingCycleChange": "Geskeduleerde faktureringsiklusverandering",
+        "switchingToMonthly": "Skakel oor na maandelikse fakturering by die volgende hernuwing",
+        "switchingToAnnual": "Skakel oor na jaarlikse fakturering by die volgende hernuwing",
+        "emptyDescription": "Hierdie organisasie het nog nie 'n sitpleksubskripsie nie."
+      }
     },
     "boundary": {
       "backToProfile": "Terug na profiel",

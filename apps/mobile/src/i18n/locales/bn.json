@@ -3736,7 +3736,20 @@
       "managedOnWeb": "প্ল্যান, সিট এবং অটো টপ-আপ kilo.ai-এ পরিচালিত হয়।",
       "setupAutoTopUp": "অটো টপ-আপ সেট আপ করুন",
       "manageAutoTopUp": "অটো টপ-আপ পরিচালনা করুন",
-      "opensOnWeb": "ওয়েবে খোলে"
+      "opensOnWeb": "ওয়েবে খোলে",
+      "seatSubscription": {
+        "title": "সাবস্ক্রিপশনের বিবরণ",
+        "billingCycle": "বিলিং চক্র",
+        "price": "সিটের মূল্য",
+        "nextBilling": "পরবর্তী বিলিং",
+        "seatUtilization": "সিট ব্যবহার",
+        "cycleAnnual": "বার্ষিক",
+        "seatDecreaseScheduled": "সিট সংখ্যা কমার জন্য নির্ধারিত",
+        "scheduledBillingCycleChange": "নির্ধারিত বিলিং চক্র পরিবর্তন",
+        "switchingToMonthly": "পরবর্তী নবায়নে মাসিক বিলিংয়ে পরিবর্তন হচ্ছে",
+        "switchingToAnnual": "পরবর্তী নবায়নে বার্ষিক বিলিংয়ে পরিবর্তন হচ্ছে",
+        "emptyDescription": "এই সংস্থার এখনও কোনো সিট সাবস্ক্রিপশন নেই।"
+      }
     },
     "boundary": {
       "backToProfile": "প্রোফাইলে ফিরে যান",

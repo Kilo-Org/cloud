@@ -3664,7 +3664,20 @@
       "managedOnWeb": "套餐、席位和自动充值在 kilo.ai 中管理。",
       "setupAutoTopUp": "设置自动充值",
       "manageAutoTopUp": "管理自动充值",
-      "opensOnWeb": "在网页中打开"
+      "opensOnWeb": "在网页中打开",
+      "seatSubscription": {
+        "title": "订阅详情",
+        "billingCycle": "账单周期",
+        "price": "席位价格",
+        "nextBilling": "下次计费",
+        "seatUtilization": "席位利用率",
+        "cycleAnnual": "按年",
+        "seatDecreaseScheduled": "已计划减少席位数量",
+        "scheduledBillingCycleChange": "已安排的账单周期变更",
+        "switchingToMonthly": "将在下次续订时切换为按月计费",
+        "switchingToAnnual": "将在下次续订时切换为按年计费",
+        "emptyDescription": "此组织尚未拥有席位订阅。"
+      }
     },
     "boundary": {
       "backToProfile": "返回个人资料",

@@ -3677,7 +3677,20 @@
       "managedOnWeb": "ແຜນ, ສິດຜູ້ໃຊ້ ແລະ ການເຕີມເງິນອັດຕະໂນມັດຖືກຈັດການທີ່ kilo.ai.",
       "setupAutoTopUp": "ຕັ້ງຄ່າການເຕີມເງິນອັດຕະໂນມັດ",
       "manageAutoTopUp": "ຈັດການການເຕີມເງິນອັດຕະໂນມັດ",
-      "opensOnWeb": "ເປີດໃນເວັບ"
+      "opensOnWeb": "ເປີດໃນເວັບ",
+      "seatSubscription": {
+        "title": "ລາຍລະອຽດການສະໝັກ",
+        "billingCycle": "ວົງຈອນການຮຽກເກັບເງິນ",
+        "price": "ລາຄາບ່ອນນັ່ງ",
+        "nextBilling": "ການຮຽກເກັບເງິນຄັ້ງຕໍ່ໄປ",
+        "seatUtilization": "ການນຳໃຊ້ບ່ອນນັ່ງ",
+        "cycleAnnual": "ປະຈຳປີ",
+        "seatDecreaseScheduled": "ກຳນົດຫຼຸດຈຳນວນບ່ອນນັ່ງ",
+        "scheduledBillingCycleChange": "ການປ່ຽນວົງຈອນການຮຽກເກັບເງິນທີ່ກຳນົດໄວ້",
+        "switchingToMonthly": "ຈະປ່ຽນເປັນການຮຽກເກັບເງິນລາຍເດືອນໃນການຕໍ່ອາຍຸຄັ້ງຕໍ່ໄປ",
+        "switchingToAnnual": "ຈະປ່ຽນເປັນການຮຽກເກັບເງິນປະຈຳປີໃນການຕໍ່ອາຍຸຄັ້ງຕໍ່ໄປ",
+        "emptyDescription": "ອົງກອນນີ້ຍັງບໍ່ມີການສະໝັກໃຊ້ບ່ອນນັ່ງເທື່ອ."
+      }
     },
     "boundary": {
       "backToProfile": "ກັບໄປທີ່ໂປຣໄຟລ໌",

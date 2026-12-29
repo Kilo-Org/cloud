@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- cohesive mounted suite for the billing screen states and navigation */
 import {
   AUTO_TOP_UP_URL,
   bannerAction,
@@ -12,6 +13,7 @@ import {
   queries,
   reads,
   resetBillingQueries,
+  router,
   seatsReadout,
   stateReadout,
   subscriptionReadout,
@@ -96,6 +98,29 @@ describe('OrganizationBillingScreen seats row', () => {
     // Shared readout: the fraction runs inside a left-to-right isolate, so a
     // right-to-left layout cannot mirror either number.
     expect(seatsReadout(renderer)).toBe('\u20663 / 4\u2069');
+    unmount();
+  });
+});
+
+describe('OrganizationBillingScreen seat subscription row', () => {
+  it('opens the seat subscription details for the scoped organization', async () => {
+    const { renderer, unmount } = await mount('org-2');
+
+    const row = renderer.root
+      .findAllByType('ConfigureRow' as never)
+      .find(node => node.props.title === i18n.t('organization.billing.seatSubscription.title'));
+    expect(row).toBeDefined();
+    if (!row) {
+      throw new Error('seat subscription row is missing');
+    }
+
+    await act(() => {
+      handlerOf(row, 'onPress')?.();
+    });
+
+    expect(router.push).toHaveBeenCalledWith(
+      '/(app)/(tabs)/(3_profile)/organization/seat-subscription?org=org-2'
+    );
     unmount();
   });
 });

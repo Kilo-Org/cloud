@@ -164,8 +164,16 @@ test('both queue settings count as one resource alongside two databases', t => {
   }
 });
 
-test('a missing pause status blocks only an update to that queue', t => {
+test('null delivery_paused in state passes when unchanged and known, while unknown still blocks', t => {
   const check = guard(t);
+  const nullUnchanged = check(
+    queueChange(c => {
+      c.before.settings.delivery_paused = null;
+      c.after.settings.delivery_paused = null;
+    })
+  );
+  assert.equal(nullUnchanged.status, 0, nullUnchanged.stderr);
+  assert.match(nullUnchanged.stdout, /demo-pilot-queue settings\.delivery_delay/);
   const omit = c => {
     c.before.settings.delivery_paused = null;
     delete c.after.settings.delivery_paused;
@@ -173,7 +181,7 @@ test('a missing pause status blocks only an update to that queue', t => {
   };
   const missing = check(queueChange(omit));
   assert.equal(missing.status, 1);
-  assert.match(missing.stderr, /demo-pilot-queue.*missing.*delivery_paused/);
+  assert.match(missing.stderr, /demo-pilot-queue.*unknown or sensitive setting/);
   const other = check((_c, _r, data) => omit(data.resource_changes[1].change));
   assert.equal(other.status, 0, other.stderr);
   assert.equal(other.stdout, `${key} ${setting} disabled -> auto\n`);

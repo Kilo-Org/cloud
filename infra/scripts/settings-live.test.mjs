@@ -20,6 +20,8 @@ const cloudflare = {
 plan.configuration = { provider_config: { cloudflare } };
 queue.change.actions = ['update'];
 queue.change.after.settings.delivery_delay = 10;
+queue.change.before.settings.delivery_paused = null;
+queue.change.after.settings.delivery_paused = null;
 const settings = {
   d1_replication: { [db.index]: 'auto' },
   queue_settings: { [queue.index]: { delivery_delay: 10, message_retention_period: 345600 } },
@@ -103,7 +105,8 @@ test('settings check every live target before apply, confirm afterward and verif
       if (fault === 'http') res.statusCode = 503;
       else if (fault === 'json') return res.end('private-sentinel');
       else if (fault === 'binary') fs.appendFileSync(at('tfplan'), 'changed');
-      else if (fault === 'missing') delete result.settings.delivery_paused;
+      else if (fault === 'omitted') delete result.settings.delivery_paused;
+      else if (fault === 'paused') result.settings.delivery_paused = true;
       else if (fault === 'stale' && after)
         return res.end(JSON.stringify({ success: true, result: item.change.before }));
       else if (fault && fault !== 'stale') {
@@ -159,7 +162,8 @@ test('settings check every live target before apply, confirm afterward and verif
       await run(item, error, reads, `Cannot read ${item.index}`);
     await run(item, 'stale', [...written, ...reads], `Cloudflare did not confirm ${item.index}`);
   }
-  await run(queue, 'missing', before, 'outside of IaC: settings.delivery_paused.');
+  await run(queue, 'omitted', verified);
+  await run(queue, 'paused', before, 'outside of IaC: settings.delivery_paused.');
   await run(queue, 'binary', before, 'checked plan changed');
   await run(null, 'lost', written, 'apply not confirmed');
   for (const problem of ['dirty', 'drift'])

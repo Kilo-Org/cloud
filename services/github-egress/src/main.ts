@@ -63,7 +63,7 @@ function main(): void {
     waitUntil: promise => void promise.catch(() => undefined),
   });
 
-  const server = createEgressServer(egress, () => write({ event: 'github_egress_internal_error' }));
+  const server = createEgressServer(egress, write);
   server.on('error', error => {
     const code = (error as NodeJS.ErrnoException).code ?? 'unknown';
     write({

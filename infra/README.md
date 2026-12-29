@@ -150,15 +150,17 @@ The daily check covers only declared resources. Schema, tables and row-level sec
 
 | Provider | Managed in | Not managed there |
 |---|---|---|
-| Cloudflare: D1, R2, KV, Queues, Hyperdrive, zones and Access apps of this repository | `infra/` | Worker code, bindings and custom domains (`services/*/wrangler.jsonc`); R2 lifecycle rules and CORS; Vectorize, Pipelines, Email Routing and Secrets Store |
+| Cloudflare: D1, R2, KV, Queues, Hyperdrive, zones, Access apps and the Bench Access policies | `infra/` | Worker code, bindings and custom domains (`services/*/wrangler.jsonc`); R2 lifecycle rules and CORS; Vectorize, Pipelines, Email Routing and Secrets Store |
 | Cloudflare: resources that an engineer requests | `infra/self-serve/` | Changes and deletes of existing resources |
-| Cloudflare: other zones, DNS records, zone settings, rulesets and Access policies | `Kilo-Org/bouncer`, `infra/cloudflare-private/` and `infra/` | Turnstile widgets and account Logpush jobs: the provider would store their secrets in the state. DNS of `kilo.ai` and `kilocode.ai` is not hosted at Cloudflare. |
+| Cloudflare: other zones, DNS records, zone settings, rulesets and other Access policies | `Kilo-Org/bouncer`, `infra/cloudflare-private/` and `infra/` | Turnstile widgets and account Logpush jobs: the provider would store their secrets in the state. DNS of `kilo.ai` and `kilocode.ai` is not hosted at Cloudflare. |
 | Vercel: projects, domains, crons, team settings | `infra/vercel/` | See [Vercel root](#vercel-root-infravercel) |
-| GitHub: repository settings, rulesets and environments | `Kilo-Org/bouncer`, `infra/github/` | Organization settings; fields that the read-only app cannot read |
-| GCP: APIs, service accounts, Workload Identity pools, KMS, state buckets | `infra/gcp/` | Service account keys: sign-in uses Workload Identity only |
-| GCP: project access, Workload Identity providers, network, virtual machines | `Kilo-Org/bouncer`, `infra/gcp-private/` | Google OAuth clients |
+| GitHub: settings, rulesets and environments of `cloud`, `bouncer`, `byok_lambda` and `kilo-workflow` | `Kilo-Org/bouncer`, `infra/github/` | Other repositories, organization settings, and fields that the read-only app cannot read |
+| GCP project `kilocode`: APIs, service accounts, Workload Identity pools, KMS, state buckets | `infra/gcp/` | Service account keys: never put one in the state; use Workload Identity for a new sign-in |
+| GCP project `kilocode`: project access, Workload Identity providers, network, virtual machines, schedulers, build buckets | `Kilo-Org/bouncer`, `infra/gcp-private/` | Google OAuth clients |
+| GCP projects `kilo-app-expo` (Play Console, Play notifications) and `kilo-app-integrity` | `Kilo-Org/bouncer`, `infra/gcp-private/` | - |
 | GCP: factory services, jobs and runners | Pulumi in `Kilo-Org/kilo-workflow` | - |
-| AWS: BYOK | `Kilo-Org/byok_lambda`, `infra/` | CloudFormation stacks for customer deployments |
+| AWS: BYOK | `Kilo-Org/byok_lambda`, `infra/` | - |
+| AWS: release account for customer deployments, and GitHub egress CI account | CloudFormation: `services/cloud-agent-next/deploy/aws/template.release-account.json` and `services/github-egress/deploy/aws/template.ci-bootstrap.json` | No OpenTofu root and no daily check |
 | Supabase project settings, Axiom, Infisical structure, Stripe webhook endpoints | `Kilo-Org/bouncer`, `infra/{supabase,axiom,infisical,stripe}/` | Stripe catalog and prices; notifiers and API tokens |
 | PostHog, Sentry, Upstash, Stytch | Nothing, by decision of the owner | - |
-| Expo/EAS, Mailgun, WorkOS, app stores, chat and support tools, model providers | Nothing: no official provider | - |
+| Expo/EAS, Mailgun, WorkOS, app stores, chat and support tools, model providers | Nothing | - |

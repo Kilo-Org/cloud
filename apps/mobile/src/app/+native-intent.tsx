@@ -381,6 +381,16 @@ export function redirectSystemPath({
     if (usageFiltersFixture) {
       return `/(auth)/usage-filters-fixture?state=${usageFiltersFixture[1]}`;
     }
+    // Dev-only provider list filter states
+    // (`kiloapp:///dev/provider-filters-fixture/<state>`): each link opens the
+    // Providers tab fixture or one provider-filter-sheet data state.
+    const providerFiltersFixture =
+      /(?:^|\/)dev\/provider-filters-fixture\/(happy|empty|sheet-happy|sheet-loading|sheet-error)\/?$/.exec(
+        path
+      );
+    if (providerFiltersFixture) {
+      return `/(auth)/provider-filters-fixture?state=${providerFiltersFixture[1]}`;
+    }
     // Dev-only usage breakdown states (`kiloapp:///dev/usage-breakdown-fixture/<state>`):
     // each link opens one fixed table state without a backend.
     const usageBreakdown =

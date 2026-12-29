@@ -71,6 +71,7 @@ const openExternal = vi.hoisted(() => vi.fn());
 const openPicker = vi.hoisted(() => vi.fn());
 
 const councilEntry = vi.hoisted(() => ({ available: false }));
+const computeOptions = vi.hoisted(() => ({ data: undefined as unknown }));
 
 /** Every row the screen handed the row primitive, in render order. */
 const configureRows = vi.hoisted(
@@ -192,6 +193,7 @@ vi.mock('@/components/ui/icons', () => ({
   Bot: 'Bot',
   CheckCheck: 'CheckCheck',
   Brain: 'Brain',
+  Cpu: 'Cpu',
   FileSliders: 'FileSliders',
   FolderGit2: 'FolderGit2',
   Gauge: 'Gauge',
@@ -220,6 +222,7 @@ vi.mock('@/components/tab-screen', () => ({
   },
 }));
 vi.mock('@/lib/code-reviewer-config', () => ({
+  isPersonal: (scope: string) => scope === 'personal',
   PLATFORM_CAPABILITIES: {
     github: { label: 'GitHub', reviewMd: true, council: true },
     gitlab: { label: 'GitLab', reviewMd: true, council: true },
@@ -228,6 +231,9 @@ vi.mock('@/lib/code-reviewer-config', () => ({
 }));
 vi.mock('@/lib/hooks/use-reviewer-models', () => ({
   useReviewerModels: () => ({ models: [], isLoading: false }),
+}));
+vi.mock('@/lib/hooks/use-reviewer-compute', () => ({
+  useReviewerComputeOptions: () => ({ data: computeOptions.data }),
 }));
 vi.mock('@/lib/hooks/use-reviewer-council', () => ({
   // The real hook answers the build gate and the org-only rule together; its
@@ -293,6 +299,7 @@ function makeConfig(over: Record<string, unknown> = {}) {
     repositorySelectionMode: 'all',
     selectedRepositoryIds: [],
     excludedBaseBranches: [],
+    sandboxAllocation: null,
     repositoryModelOverrides: [],
     disableReviewMd: false,
     skipBotPullRequests: false,
@@ -422,6 +429,7 @@ beforeEach(() => {
   openExternal.mockClear();
   openPicker.mockClear();
   councilEntry.available = false;
+  computeOptions.data = undefined;
   configureRows.length = 0;
   preferenceRows.length = 0;
 });
@@ -1293,6 +1301,85 @@ describe('PlatformOverviewScreen council entry', () => {
     const renderer = await render('personal', 'github');
 
     expect(councilRow()).toBeUndefined();
+    renderer.unmount();
+  });
+});
+
+describe('PlatformOverviewScreen compute entry', () => {
+  const offeredCapabilities = {
+    enabled: true,
+    options: [
+      {
+        allocation: {
+          provider: { id: 'aws-ec2', account: 'byoc' },
+          instanceType: 'm7i.large',
+        },
+      },
+    ],
+  };
+
+  /** The compute row the screen wired, if it wired one at all. */
+  function computeRow() {
+    return configureRows.find(row => row.title === i18n.t('cloudAgent.compute.title'));
+  }
+
+  it('offers the compute row on an organization with a review-capable offer', async () => {
+    computeOptions.data = offeredCapabilities;
+    config.data = makeConfig();
+
+    const renderer = await render('org-1', 'github');
+    const row = computeRow();
+
+    expect(row).toBeDefined();
+    expect(row?.subtitle).toBe(i18n.t('codeReviewer.compute.defaultLabel'));
+
+    act(() => {
+      row?.onPress?.();
+    });
+
+    expect(routerPush).toHaveBeenCalledWith('/(app)/code-reviewer/org-1/github/compute');
+    renderer.unmount();
+  });
+
+  it('omits the compute row on the personal scope', async () => {
+    computeOptions.data = offeredCapabilities;
+    config.data = makeConfig();
+
+    const renderer = await render('personal', 'github');
+
+    expect(computeRow()).toBeUndefined();
+    renderer.unmount();
+  });
+
+  it('omits the compute row when the organization has nothing offered or saved', async () => {
+    computeOptions.data = {
+      enabled: true,
+      options: [
+        {
+          allocation: {
+            provider: { id: 'cloudflare-containers', account: 'kilo' },
+            instanceType: 'standard-3',
+          },
+        },
+      ],
+    };
+    config.data = makeConfig();
+
+    const renderer = await render('org-1', 'github');
+
+    expect(computeRow()).toBeUndefined();
+    renderer.unmount();
+  });
+
+  it('keeps a saved allocation reachable when no offers remain', async () => {
+    computeOptions.data = { enabled: false, options: [] };
+    config.data = makeConfig({ sandboxAllocation: 'aws-ec2-16g' });
+
+    const renderer = await render('org-1', 'gitlab');
+    const row = computeRow();
+
+    expect(row).toBeDefined();
+    expect(row?.subtitle).toBe('aws-ec2-16g');
     renderer.unmount();
   });
 });

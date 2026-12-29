@@ -1,5 +1,6 @@
 import {
   Brain,
+  Cpu,
   FileSliders,
   FolderGit2,
   Gauge,
@@ -15,6 +16,11 @@ import { i18n } from '@/i18n';
 import { modelLabelFromCatalogue } from '@/lib/auto-model-name';
 import { formatList, formatNumber } from '@/lib/format';
 import { type PLATFORM_CAPABILITIES, type ReviewConfigData } from '@/lib/code-reviewer-config';
+import {
+  type ReviewComputeChoice,
+  reviewComputeOverviewSubtitle,
+  shouldShowReviewComputeRow,
+} from '@/lib/code-reviewer-compute';
 import { focusAreaLabel, GATE_LABEL_KEYS, STYLE_LABEL_KEYS } from '@/lib/code-reviewer-labels';
 import { type ModelOption } from '@/lib/hooks/use-available-models';
 
@@ -46,6 +52,8 @@ export function buildOverviewRows({
   onOpenModelPicker,
   onOpenReviewMemory,
   onOpenCouncil,
+  onOpenCompute,
+  computeChoices,
 }: {
   data: ReviewConfigData;
   capabilities: (typeof PLATFORM_CAPABILITIES)[keyof typeof PLATFORM_CAPABILITIES];
@@ -59,7 +67,14 @@ export function buildOverviewRows({
    * the council route paints the refusal that explains it.
    */
   onOpenCouncil?: () => void;
+  /** Organization-only entry to the compute selection screen. */
+  onOpenCompute?: () => void;
+  computeChoices?: readonly ReviewComputeChoice[];
 }): OverviewRow[] {
+  const savedAllocation = data.sandboxAllocation ?? null;
+  const showCompute =
+    onOpenCompute !== undefined &&
+    shouldShowReviewComputeRow(computeChoices ?? [], savedAllocation);
   return [
     {
       field: 'style',
@@ -136,6 +151,17 @@ export function buildOverviewRows({
               displayCount: formatNumber(data.selectedRepositoryIds.length, i18n.language),
             }),
     },
+    ...(showCompute
+      ? [
+          {
+            field: 'compute',
+            icon: Cpu,
+            title: i18n.t('cloudAgent.compute.title'),
+            subtitle: reviewComputeOverviewSubtitle(computeChoices ?? [], savedAllocation),
+            onPress: onOpenCompute,
+          },
+        ]
+      : []),
     // Council review is an organization entitlement behind a rollout flag. The
     // row is wired on the build gate alone, so the entitlement refusal still
     // has an entry that reaches it and explains the plan. It reports only

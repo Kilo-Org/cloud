@@ -1718,6 +1718,19 @@
       "disconnectTitle": "Isključiti Bitbucket?",
       "disconnectMessage": "Kilo će prestati da pregleda Bitbucket pull zahteve za ovu organizaciju. Možeš ponovo da povežeš u bilo kom trenutku.",
       "disconnectFailed": "Nije moguće isključiti Bitbucket. Pokušaj ponovo."
+    },
+    "compute": {
+      "description": "Izaberi mašinu na kojoj se pokreće svaki pregled koda. Kilo podrazumevano koristi namenske resurse za pregled.",
+      "defaultLabel": "Kilo podrazumevano",
+      "emptyTitle": "Nema opcija za računarske resurse pregleda",
+      "emptyDescription": "Ova organizacija nema dostupne dodele računarskih resursa za preglede koda. Koristi Kilo podrazumevano ili poveži BYOC računarske resurse u podešavanjima Cloud Agent-a.",
+      "reasons": {
+        "kiloHosted": "Veličine kontejnera koje hostuje Kilo nisu dostupne za preglede koda. Izaberi Kilo podrazumevano ili BYOC dodelu.",
+        "unsupportedProvider": "Ovaj provajder računarskih resursa nije dostupan za preglede koda. Izaberi Kilo podrazumevano ili podržanu BYOC dodelu.",
+        "notEnabled": "Izbor računarskih resursa nije omogućen za ovu organizaciju.",
+        "noLongerOffered": "Ova dodela računarskih resursa se više ne nudi."
+      },
+      "savedUnavailable": "Sačuvana dodela računarskih resursa nije dostupna: {{reason}}"
     }
   },
   "securityAgent": {

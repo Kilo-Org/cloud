@@ -95,6 +95,7 @@ type PersonalPatch = {
   }[];
   disableReviewMd?: boolean;
   autoConfigureWebhooks?: boolean;
+  sandboxAllocation?: string | null;
 };
 
 type OrgPatch = PersonalPatch & { organizationId: string };
@@ -666,6 +667,7 @@ describe('useSaveReviewConfig mutationFn payload shape', () => {
     expect(sent).not.toHaveProperty('repositoryModelOverrides');
     expect(sent).not.toHaveProperty('disableReviewMd');
     expect(sent).not.toHaveProperty('autoConfigureWebhooks');
+    expect(sent).not.toHaveProperty('sandboxAllocation');
   });
 
   it('narrow personal selectedRepositoryIds / repositoryModelOverrides to numeric ids and does not include them when absent from the patch', async () => {
@@ -751,9 +753,48 @@ describe('useSaveReviewConfig mutationFn payload shape', () => {
     expect(sent).not.toHaveProperty('selectedRepositoryIds');
     expect(sent).not.toHaveProperty('repositoryModelOverrides');
     expect(sent).not.toHaveProperty('autoConfigureWebhooks');
+    expect(sent).not.toHaveProperty('sandboxAllocation');
     expect(personalPatchMutateMock).not.toHaveBeenCalled();
     expect(personalSaveMutateMock).not.toHaveBeenCalled();
     expect(orgSaveMutateMock).not.toHaveBeenCalled();
+  });
+
+  it('forwards an organization sandbox allocation when the patch sets one', async () => {
+    const opts = getSaveOptions('org_42', 'github');
+
+    await opts.mutationFn?.({ sandboxAllocation: 'aws-ec2-8g' });
+
+    expect(orgPatchMutateMock).toHaveBeenCalledTimes(1);
+    expect(orgPatchMutateMock.mock.calls[0]?.[0]).toEqual({
+      organizationId: 'org_42',
+      platform: 'github',
+      sandboxAllocation: 'aws-ec2-8g',
+    });
+  });
+
+  it('forwards an explicit null organization sandbox allocation when clearing to Kilo default', async () => {
+    const opts = getSaveOptions('org_42', 'bitbucket');
+
+    await opts.mutationFn?.({ sandboxAllocation: null });
+
+    expect(orgPatchMutateMock).toHaveBeenCalledTimes(1);
+    expect(orgPatchMutateMock.mock.calls[0]?.[0]).toEqual({
+      organizationId: 'org_42',
+      platform: 'bitbucket',
+      sandboxAllocation: null,
+    });
+  });
+
+  it('never forwards sandboxAllocation on a personal patch', async () => {
+    const opts = getSaveOptions(PERSONAL_SCOPE, 'github');
+
+    await opts.mutationFn?.({ sandboxAllocation: 'aws-ec2-8g' });
+
+    expect(personalPatchMutateMock).toHaveBeenCalledTimes(1);
+    const sent = personalPatchMutateMock.mock.calls[0]?.[0] as PersonalPatch;
+    expect(sent).toEqual({ platform: 'github' });
+    expect(sent).not.toHaveProperty('sandboxAllocation');
+    expect(orgPatchMutateMock).not.toHaveBeenCalled();
   });
 
   it('does NOT narrow string-id repository overrides for the org path (org schema accepts both)', async () => {

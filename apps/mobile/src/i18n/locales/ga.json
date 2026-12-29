@@ -1780,6 +1780,19 @@
       "disconnectTitle": "An ndícheanglófar Bitbucket?",
       "disconnectMessage": "Stopfaidh Kilo athbhreithniú a dhéanamh ar PRanna Bitbucket don eagraíocht seo. Is féidir leat ceangal arís am ar bith.",
       "disconnectFailed": "Níorbh fhéidir Bitbucket a dhícheangal. Bain triail as arís."
+    },
+    "compute": {
+      "description": "Roghnaigh an meaisín a ritheann gach athbhreithniú cóid air. Úsáideann réamhshocrú Kilo an ríomhaireacht athbhreithnithe thiomnaithe.",
+      "defaultLabel": "Réamhshocrú Kilo",
+      "emptyTitle": "Níl aon roghanna ríomhaireachta athbhreithnithe",
+      "emptyDescription": "Níl aon leithdháiltí ríomhaireachta ar fáil don eagraíocht seo le haghaidh athbhreithnithe cóid. Úsáid réamhshocrú Kilo, nó ceangail ríomhaireacht BYOC i socruithe Cloud Agent.",
+      "reasons": {
+        "kiloHosted": "Níl méideanna coimeádán óstáilte ag Kilo ar fáil le haghaidh athbhreithnithe cóid. Roghnaigh réamhshocrú Kilo nó leithdháileadh BYOC.",
+        "unsupportedProvider": "Níl an soláthraí ríomhaireachta seo ar fáil le haghaidh athbhreithnithe cóid. Roghnaigh réamhshocrú Kilo nó leithdháileadh BYOC tacaithe.",
+        "notEnabled": "Níl roghnú ríomhaireachta cumasaithe don eagraíocht seo.",
+        "noLongerOffered": "Ní thairgtear an leithdháileadh ríomhaireachta seo a thuilleadh."
+      },
+      "savedUnavailable": "Níl an leithdháileadh ríomhaireachta sábháilte ar fáil: {{reason}}"
     }
   },
   "securityAgent": {

@@ -1661,6 +1661,19 @@
       "disconnectTitle": "Wepụ njikọ Bitbucket?",
       "disconnectMessage": "Kilo ga-akwụsị ịnyocha PR Bitbucket maka otu a. Ị nwere ike ijikọ ọzọ n'oge ọ bụla.",
       "disconnectFailed": "Enweghị ike ịwepụ njikọ Bitbucket. Nwaa ọzọ."
+    },
+    "compute": {
+      "description": "Họrọ máshịn nke nyocha koodu ọ bụla na-agba na ya. Ndabara nke Kilo na-eji kọmputa nyocha raara nye.",
+      "defaultLabel": "Ndabara nke Kilo",
+      "emptyTitle": "Enweghị nhọrọ kọmputa nyocha",
+      "emptyDescription": "Otu a enweghị oke kọmputa ọ bụla dị maka nyocha koodu. Jiri ndabara nke Kilo, ma ọ bụ jikọọ kọmputa BYOC na ntọala Cloud Agent.",
+      "reasons": {
+        "kiloHosted": "Nha container nke Kilo na-elekọta adịghị maka nyocha koodu. Họrọ ndabara nke Kilo ma ọ bụ oke BYOC.",
+        "unsupportedProvider": "Onye na-enye kọmputa a adịghị maka nyocha koodu. Họrọ ndabara nke Kilo ma ọ bụ oke BYOC a na-akwado.",
+        "notEnabled": "Agbanyereghị nhọrọ mgbakọ maka otu a.",
+        "noLongerOffered": "A naghị enye oke mgbakọ a ọzọ."
+      },
+      "savedUnavailable": "Oke mgbakọ echekwara adịghị: {{reason}}"
     }
   },
   "securityAgent": {

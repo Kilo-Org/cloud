@@ -145,4 +145,5 @@ export type ConfigPatch = CodeReviewConfigPatch &
   Partial<{
     council: CouncilConfig | null;
     councilEnabledRepositoryIds: (number | string)[];
+    sandboxAllocation: ReviewConfigData['sandboxAllocation'];
   }>;

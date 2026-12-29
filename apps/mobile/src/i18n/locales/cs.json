@@ -1749,6 +1749,19 @@
       "disconnectTitle": "Odpojit Bitbucket?",
       "disconnectMessage": "Kilo přestane pro tuto organizaci kontrolovat pull requesty v Bitbucketu. Kdykoli se můžete znovu připojit.",
       "disconnectFailed": "Bitbucket se nepodařilo odpojit. Zkuste to znovu."
+    },
+    "compute": {
+      "description": "Vyberte stroj, na kterém běží každá kontrola kódu. Výchozí nastavení Kilo používá vyhrazené výpočetní prostředky pro kontroly.",
+      "defaultLabel": "Výchozí nastavení Kilo",
+      "emptyTitle": "Žádné možnosti výpočetních prostředků pro kontroly",
+      "emptyDescription": "Tato organizace nemá pro kontroly kódu k dispozici žádné alokace výpočetních prostředků. Použijte výchozí nastavení Kilo nebo v nastavení Cloud Agent připojte výpočetní prostředky BYOC.",
+      "reasons": {
+        "kiloHosted": "Velikosti kontejnerů hostovaných službou Kilo nejsou pro kontroly kódu k dispozici. Vyberte výchozí nastavení Kilo nebo alokaci BYOC.",
+        "unsupportedProvider": "Tento poskytovatel výpočetních prostředků není pro kontroly kódu dostupný. Vyberte výchozí nastavení Kilo nebo podporovanou alokaci BYOC.",
+        "notEnabled": "Výběr výpočetních prostředků není pro tuto organizaci povolen.",
+        "noLongerOffered": "Tato alokace výpočetních prostředků už není nabízena."
+      },
+      "savedUnavailable": "Uložená alokace výpočetních prostředků není dostupná: {{reason}}"
     }
   },
   "securityAgent": {

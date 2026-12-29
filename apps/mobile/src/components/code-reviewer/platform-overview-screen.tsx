@@ -25,7 +25,12 @@ import { RowGroup } from '@/components/ui/row-group';
 import { renderRowTrailing } from '@/components/ui/row-trailing';
 import { Text } from '@/components/ui/text';
 import { TabScreenScrollView } from '@/components/tab-screen';
-import { PLATFORM_CAPABILITIES, type ReviewerPlatform } from '@/lib/code-reviewer-config';
+import {
+  isPersonal,
+  PLATFORM_CAPABILITIES,
+  type ReviewerPlatform,
+} from '@/lib/code-reviewer-config';
+import { reviewComputeChoicesWithSaved } from '@/lib/code-reviewer-compute';
 import { canConnectProvider } from '@/lib/code-reviewer-status';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
@@ -43,6 +48,7 @@ import {
   useSaveReviewConfig,
   useToggleReviewer,
 } from '@/lib/hooks/use-code-reviewer';
+import { useReviewerComputeOptions } from '@/lib/hooks/use-reviewer-compute';
 import { useCouncilEntryAvailable } from '@/lib/hooks/use-reviewer-council';
 import { useReviewerModels } from '@/lib/hooks/use-reviewer-models';
 import { useReviewerScopeTitle } from '@/lib/hooks/use-reviewer-scope-title';
@@ -66,6 +72,7 @@ export function PlatformOverviewScreen({
   const canEdit = permission.status === 'ready' && permission.canEdit;
   const { hasWebhookSyncWarning } = useGitLabWebhookWarning(scope, platform);
   const { models, isLoading: modelsLoading } = useReviewerModels(scope);
+  const computeOptions = useReviewerComputeOptions(scope, platform);
   const councilEntryAvailable = useCouncilEntryAvailable(scope);
   const { reducedMotion } = useMotionPolicy();
   // The body of the config read has exactly one surface: rows from cache, an
@@ -225,6 +232,14 @@ export function PlatformOverviewScreen({
                   pushField('council');
                 }
               : undefined,
+          onOpenCompute: isPersonal(scope)
+            ? undefined
+            : () => {
+                pushField('compute');
+              },
+          computeChoices: isPersonal(scope)
+            ? undefined
+            : reviewComputeChoicesWithSaved(computeOptions.data, data.sandboxAllocation ?? null),
         });
 
   return (

@@ -1687,6 +1687,19 @@
       "disconnectTitle": "Bitbucket جلا کړئ؟",
       "disconnectMessage": "Kilo به د دې سازمان لپاره د Bitbucket pull requestونو بیاکتنه ودروي. تاسو هر وخت بیا نښلولی شئ.",
       "disconnectFailed": "Bitbucket جلا نه شو. بیا هڅه وکړئ."
+    },
+    "compute": {
+      "description": "هغه ماشین وټاکئ چې هره کوډ بیاکتنه پرې ترسره کېږي. د Kilo ډیفالټ د بیاکتنې ځانګړې کمپیوټ کاروي.",
+      "defaultLabel": "د Kilo ډیفالټ",
+      "emptyTitle": "د بیاکتنې لپاره د کمپیوټ هېڅ اختیار نشته",
+      "emptyDescription": "دې سازمان ته د کوډ بیاکتنو لپاره هېڅ د کمپیوټ تخصیص شتون نلري. د Kilo ډیفالټ وکاروئ، یا په Cloud Agent تنظیماتو کې BYOC کمپیوټ وصل کړئ.",
+      "reasons": {
+        "kiloHosted": "د Kilo لخوا کوربه شوي کانټینر اندازې د کوډ بیاکتنو لپاره شتون نلري. د Kilo ډیفالټ یا د BYOC تخصیص وټاکئ.",
+        "unsupportedProvider": "دا د کمپیوټ چمتو کوونکی د کوډ بیاکتنو لپاره شتون نلري. د Kilo ډیفالټ یا یو ملاتړ شوی د BYOC تخصیص وټاکئ.",
+        "notEnabled": "د دې سازمان لپاره د کمپیوټ ټاکنه فعاله نه ده.",
+        "noLongerOffered": "دا د کمپیوټ تخصیص نور نه وړاندې کېږي."
+      },
+      "savedUnavailable": "د کمپیوټ ذخیره شوی تخصیص شتون نه لري: {{reason}}"
     }
   },
   "securityAgent": {

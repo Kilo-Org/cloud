@@ -1687,6 +1687,19 @@
       "disconnectTitle": "Qhawula i-Bitbucket?",
       "disconnectMessage": "I-Kilo izoyeka ukuhlola izicelo zokudonsa ze-Bitbucket zale nhlangano. Ungaxhuma futhi noma nini.",
       "disconnectFailed": "Akukwazekanga ukuqhawula i-Bitbucket. Zama futhi."
+    },
+    "compute": {
+      "description": "Khetha umshini lapho ukuhlolwa kwekhodi ngakunye kusebenza khona. Okumisiwe kwe-Kilo kusebenzisa ukubala okukhethiwe kokuhlolwa.",
+      "defaultLabel": "Okumisiwe kwe-Kilo",
+      "emptyTitle": "Azikho izinketho zokubala zokuhlolwa",
+      "emptyDescription": "Le nhlangano ayinazo izabelo zokubala ezitholakalayo zokuhlolwa kwekhodi. Sebenzisa okumisiwe kwe-Kilo, noma xhuma ukubala kwe-BYOC kuzilungiselelo ze-Cloud Agent.",
+      "reasons": {
+        "kiloHosted": "Osayizi bamakhonta aphethwe yi-Kilo abatholakali zokuhlolwa kwekhodi. Khetha okumisiwe kwe-Kilo noma isabelo se-BYOC.",
+        "unsupportedProvider": "Lo mhlinzeki wokubala akatholakali zokuhlolwa kwekhodi. Khetha okumisiwe kwe-Kilo noma isabelo se-BYOC esisekelwayo.",
+        "notEnabled": "Ukukhethwa kwesabelo sokubala akuvunyelwe kule nhlangano.",
+        "noLongerOffered": "Lesi sabelo sokubala asisanikezwa."
+      },
+      "savedUnavailable": "Isabelo sokubala esigciniwe asitholakali: {{reason}}"
     }
   },
   "securityAgent": {

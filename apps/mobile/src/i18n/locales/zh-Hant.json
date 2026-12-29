@@ -1120,6 +1120,19 @@
       "disconnectTitle": "中斷 Bitbucket 連線？",
       "disconnectMessage": "Kilo 將停止為此組織審查 Bitbucket 的 PR。你隨時可以重新連線。",
       "disconnectFailed": "無法中斷 Bitbucket 連線。請再試一次。"
+    },
+    "compute": {
+      "description": "選擇每次程式碼審查執行所用的機器。Kilo 的預設值會使用專用的審查運算資源。",
+      "defaultLabel": "Kilo 的預設值",
+      "emptyTitle": "沒有審查運算選項",
+      "emptyDescription": "此組織沒有可用於程式碼審查的運算分配。請使用 Kilo 的預設值，或在 Cloud Agent 設定中連結 BYOC 運算資源。",
+      "reasons": {
+        "kiloHosted": "Kilo 託管的容器大小不適用於程式碼審查。請選擇 Kilo 的預設值或 BYOC 分配。",
+        "unsupportedProvider": "此運算提供者不適用於程式碼審查。請選擇 Kilo 的預設值或受支援的 BYOC 分配。",
+        "notEnabled": "此組織尚未啟用運算選擇。",
+        "noLongerOffered": "此運算配置已不再提供。"
+      },
+      "savedUnavailable": "已儲存的運算配置無法使用：{{reason}}"
     }
   },
   "securityAgent": {

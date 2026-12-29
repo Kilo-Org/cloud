@@ -1687,6 +1687,19 @@
       "disconnectTitle": "Bitbucket ontkoppel?",
       "disconnectMessage": "Kilo sal ophou om Bitbucket-trekkingsversoeke vir hierdie organisasie te hersien. Jy kan enige tyd weer koppel.",
       "disconnectFailed": "Bitbucket kon nie ontkoppel word nie. Probeer weer."
+    },
+    "compute": {
+      "description": "Kies die masjien waarop elke kodehersiening uitgevoer word. Kilo se verstek gebruik die toegewyde hersieningsrekenkrag.",
+      "defaultLabel": "Kilo se verstek",
+      "emptyTitle": "Geen opsies vir hersieningsrekenkrag nie",
+      "emptyDescription": "Hierdie organisasie het geen rekenkragtoekennings vir kodehersienings beskikbaar nie. Gebruik Kilo se verstek of koppel BYOC-rekenkrag in die Cloud Agent-instellings.",
+      "reasons": {
+        "kiloHosted": "Kilo-gehoste houergroottes is nie vir kodehersienings beskikbaar nie. Kies Kilo se verstek of 'n BYOC-toekenning.",
+        "unsupportedProvider": "Hierdie rekenkragverskaffer is nie vir kodehersienings beskikbaar nie. Kies Kilo se verstek of 'n ondersteunde BYOC-toekenning.",
+        "notEnabled": "Rekenkragkeuse is nie vir hierdie organisasie geaktiveer nie.",
+        "noLongerOffered": "Hierdie rekenkragtoewysing word nie meer aangebied nie."
+      },
+      "savedUnavailable": "Die gestoorde rekenkragtoewysing is nie beskikbaar nie: {{reason}}"
     }
   },
   "securityAgent": {

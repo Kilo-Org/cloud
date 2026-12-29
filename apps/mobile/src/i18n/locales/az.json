@@ -1687,6 +1687,19 @@
       "disconnectTitle": "Bitbucket ayırılsın?",
       "disconnectMessage": "Kilo bu təşkilat üçün Bitbucket PR-lərini yoxlamağı dayandıracaq. İstənilən vaxt yenidən qoşa bilərsiniz.",
       "disconnectFailed": "Bitbucket-u ayırmaq mümkün olmadı. Yenidən cəhd edin."
+    },
+    "compute": {
+      "description": "Hər kod yoxlamasının işlədiyi maşını seç. Kilo-nun standartı xüsusi yoxlama hesablamasından istifadə edir.",
+      "defaultLabel": "Kilo-nun standartı",
+      "emptyTitle": "Yoxlama hesablaması seçimləri yoxdur",
+      "emptyDescription": "Bu təşkilatın kod yoxlamaları üçün əlçatan hesablama ayrılmaları yoxdur. Kilo-nun standartından istifadə et və ya Cloud Agent ayarlarında BYOC hesablamasını qoş.",
+      "reasons": {
+        "kiloHosted": "Kilo tərəfindən yerləşdirilən konteyner ölçüləri kod yoxlamaları üçün əlçatan deyil. Kilo-nun standartını və ya BYOC ayrılmasını seç.",
+        "unsupportedProvider": "Bu hesablama provayderi kod yoxlamaları üçün əlçatan deyil. Kilo-nun standartını və ya dəstəklənən BYOC ayrılmasını seç.",
+        "notEnabled": "Bu təşkilat üçün hesablama seçimi aktivləşdirilməyib.",
+        "noLongerOffered": "Bu hesablama ayırması artıq təklif edilmir."
+      },
+      "savedUnavailable": "Saxlanmış hesablama ayırması əlçatan deyil: {{reason}}"
     }
   },
   "securityAgent": {

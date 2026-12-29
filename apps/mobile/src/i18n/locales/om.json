@@ -1687,6 +1687,19 @@
       "disconnectTitle": "Bitbucket walqunnamtii cituu?",
       "disconnectMessage": "Kilo dhaabbata kanaaf PR Bitbucket sakatta'uu dhaaba. Yeroo barbaadde irra deebi'ii walqunnamsiisuu dandeessa.",
       "disconnectFailed": "Walqunnamtii Bitbucket cituun hin danda'amne. Irra deebi'ii yaali."
+    },
+    "compute": {
+      "description": "Mashiinii sakatta'ni koodii tokkoon tokkoon isaa irratti hojjetu filadhu. Durtiin Kilo kompiitii sakatta'aa addaa fayyadama.",
+      "defaultLabel": "Durtii Kilo",
+      "emptyTitle": "Filannoowwan kompiitii sakatta'aa hin jiran",
+      "emptyDescription": "Dhaabbanni kun sakatta'a koodiif ramaddii kompiitii hin qabu. Durtii Kilo fayyadami, ykn qindaa'ina Aajentii Duumessaa keessatti kompiitii BYOC walqabsiisi.",
+      "reasons": {
+        "kiloHosted": "Guddinni kontayinara Kilo keessatti hojjetamu sakatta'a koodiif hin argamu. Durtii Kilo ykn ramaddii BYOC filadhu.",
+        "unsupportedProvider": "Dhiyeessaan kompiitii kun sakatta'a koodiif hin argamu. Durtii Kilo ykn ramaddii BYOC deeggarame filadhu.",
+        "notEnabled": "Filannoon kompiitaraa dhaabbata kanaaf hin dandeessifamne.",
+        "noLongerOffered": "Qoodinsi kompiitaraa kun amma hin dhiyaatu."
+      },
+      "savedUnavailable": "Qoodinsi kompiitaraa kuufame hin argamne: {{reason}}"
     }
   },
   "securityAgent": {

@@ -1660,6 +1660,19 @@
       "disconnectTitle": "Putuskan sambungan Bitbucket?",
       "disconnectMessage": "Kilo akan berhenti menyemak PR Bitbucket untuk organisasi ini. Anda boleh menyambung semula pada bila-bila masa.",
       "disconnectFailed": "Tidak dapat memutuskan sambungan Bitbucket. Cuba lagi."
+    },
+    "compute": {
+      "description": "Pilih mesin yang menjalankan setiap semakan kod. Lalai Kilo menggunakan pengkomputeran semakan khusus.",
+      "defaultLabel": "Lalai Kilo",
+      "emptyTitle": "Tiada pilihan pengkomputeran semakan",
+      "emptyDescription": "Organisasi ini tiada peruntukan pengkomputeran tersedia untuk semakan kod. Gunakan lalai Kilo, atau sambungkan pengkomputeran BYOC dalam tetapan Cloud Agent.",
+      "reasons": {
+        "kiloHosted": "Saiz kontena yang dihoskan Kilo tidak tersedia untuk semakan kod. Pilih lalai Kilo atau peruntukan BYOC.",
+        "unsupportedProvider": "Penyedia pengkomputeran ini tidak tersedia untuk semakan kod. Pilih lalai Kilo atau peruntukan BYOC yang disokong.",
+        "notEnabled": "Pemilihan pengiraan tidak didayakan untuk organisasi ini.",
+        "noLongerOffered": "Peruntukan pengiraan ini tidak lagi ditawarkan."
+      },
+      "savedUnavailable": "Peruntukan pengiraan yang disimpan tidak tersedia: {{reason}}"
     }
   },
   "securityAgent": {

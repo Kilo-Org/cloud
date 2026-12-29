@@ -30,6 +30,7 @@ import { PlatformOverviewSkeleton } from '@/components/code-reviewer/platform-ov
 import { TabScreenScrollView } from '@/components/tab-screen';
 import { bitbucketRepair, classifyBitbucketConnection } from '@/lib/code-reviewer-bitbucket';
 import { bitbucketConnectHref } from '@/lib/bitbucket-connect-navigation';
+import { reviewComputeChoicesWithSaved } from '@/lib/code-reviewer-compute';
 import { useBitbucketIntegrationStatus } from '@/lib/hooks/use-bitbucket';
 import { PLATFORM_CAPABILITIES } from '@/lib/code-reviewer-config';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
@@ -42,6 +43,7 @@ import {
   useSaveReviewConfig,
   type useToggleReviewer,
 } from '@/lib/hooks/use-code-reviewer';
+import { useReviewerComputeOptions } from '@/lib/hooks/use-reviewer-compute';
 import { useReviewerModels } from '@/lib/hooks/use-reviewer-models';
 import { useOrgBoundary } from '@/lib/hooks/use-organization-queries';
 
@@ -78,6 +80,7 @@ export function BitbucketOverview({
   const scopeTitle = organizationName ?? t('common.organization');
   const save = useSaveReviewConfig(scope, 'bitbucket');
   const { models, isLoading: modelsLoading } = useReviewerModels(scope);
+  const computeOptions = useReviewerComputeOptions(scope, 'bitbucket');
   const { reducedMotion } = useMotionPolicy();
   // The body of the config read has exactly one surface: rows from cache, an
   // error with retry, or a loading state -- never the header over an empty
@@ -291,6 +294,13 @@ export function BitbucketOverview({
               },
             });
           },
+          onOpenCompute: () => {
+            pushField('compute');
+          },
+          computeChoices: reviewComputeChoicesWithSaved(
+            computeOptions.data,
+            data.sandboxAllocation ?? null
+          ),
         });
 
   return (

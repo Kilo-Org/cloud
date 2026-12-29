@@ -1687,6 +1687,19 @@
       "disconnectTitle": "Leválasztod a Bitbucketet?",
       "disconnectMessage": "A Kilo ezután nem ellenőrzi a szervezet Bitbucket PR-jeit. Bármikor újra csatlakoztathatod.",
       "disconnectFailed": "Nem sikerült leválasztani a Bitbucketet. Próbáld újra."
+    },
+    "compute": {
+      "description": "Válaszd ki a gépet, amelyen az egyes kódellenőrzések futnak. A Kilo alapértelmezése a dedikált ellenőrzési számítási kapacitást használja.",
+      "defaultLabel": "Kilo alapértelmezése",
+      "emptyTitle": "Nincsenek elérhető ellenőrzési számítási kapacitáslehetőségek",
+      "emptyDescription": "Ennek a szervezetnek nincsenek elérhető számítási kapacitás kiosztásai a kódellenőrzésekhez. Használd a Kilo alapértelmezését, vagy csatlakoztass BYOC számítási kapacitást a Cloud Agent beállításaiban.",
+      "reasons": {
+        "kiloHosted": "A Kilo által üzemeltetett konténerméretek nem érhetők el a kódellenőrzésekhez. Válaszd a Kilo alapértelmezését vagy egy BYOC-kiosztást.",
+        "unsupportedProvider": "Ez a számítási szolgáltató nem érhető el a kódellenőrzésekhez. Válaszd a Kilo alapértelmezését vagy egy támogatott BYOC-kiosztást.",
+        "notEnabled": "A számítási kiosztás kiválasztása nincs engedélyezve ennél a szervezetnél.",
+        "noLongerOffered": "Ez a számítási kiosztás már nem érhető el."
+      },
+      "savedUnavailable": "A mentett számítási kiosztás nem érhető el: {{reason}}"
     }
   },
   "securityAgent": {

@@ -1687,6 +1687,19 @@
       "disconnectTitle": "Momotu a Bitbucket?",
       "disconnectMessage": "Ka whakamutu a Kilo i te arotake i ngā tono kume Bitbucket mō tēnei rōpū. Ka taea e koe te hono anō i ngā wā katoa.",
       "disconnectFailed": "Kāore i taea te momotu i a Bitbucket. Whakamātau anō."
+    },
+    "compute": {
+      "description": "Kōwhiria te mīhini ka whakahaeretia ai ia arotake waehere. Ka whakamahia e te taunoa a Kilo te rorohiko arotake motuhake.",
+      "defaultLabel": "Te taunoa a Kilo",
+      "emptyTitle": "Kāore he kōwhiringa rorohiko arotake",
+      "emptyDescription": "Kāore he tohatanga rorohiko e wātea ana mō ngā arotake waehere i tēnei rōpū. Whakamahia te taunoa a Kilo, hono rānei i te rorohiko BYOC i ngā tautuhinga Cloud Agent.",
+      "reasons": {
+        "kiloHosted": "Kāore ngā rahi ipu e whakahaeretia ana e Kilo e wātea ana mō ngā arotake waehere. Kōwhiria te taunoa a Kilo, tētahi tohatanga BYOC rānei.",
+        "unsupportedProvider": "Kāore tēnei kaiwhakarato rorohiko e wātea ana mō ngā arotake waehere. Kōwhiria te taunoa a Kilo, tētahi tohatanga BYOC e tautokohia ana rānei.",
+        "notEnabled": "Kāore i te whakahohea te kōwhiri tohatoha tātai mō tēnei rōpū.",
+        "noLongerOffered": "Kua kore tēnei tohatoha tātai e tukuna."
+      },
+      "savedUnavailable": "Kāore e wātea ana te tohatoha tātai kua penapenatia: {{reason}}"
     }
   },
   "securityAgent": {

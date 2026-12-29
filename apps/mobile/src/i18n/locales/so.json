@@ -1687,6 +1687,19 @@
       "disconnectTitle": "Ma ka gooyaa Bitbucket?",
       "disconnectMessage": "Kilo waxay joojin doontaa dib-u-eegista codsiyada pull ee Bitbucket ee ururkan. Waad mar kale ku xiriiri kartaa wakhti kasta.",
       "disconnectFailed": "Lama ka gooyn karin Bitbucket. Mar kale isku day."
+    },
+    "compute": {
+      "description": "Dooro mashiinka dib-u-eegis koodh kastaa ku socdo. Caadiga Kilo waxay isticmaashaa xisaabinta dib-u-eegista ee gaarka ah.",
+      "defaultLabel": "Caadiga Kilo",
+      "emptyTitle": "Ma jiraan xulashooyin xisaabinta dib-u-eegista",
+      "emptyDescription": "Ururkan ma laha qaymo xisaabineed oo dib-u-eegis koodhka loo heli karo. Isticmaal caadiga Kilo, ama ku xidh xisaabinta BYOC ee dejinta Cloud Agent.",
+      "reasons": {
+        "kiloHosted": "Baaxadaha weelasha ee ay Kilo martigeliso lama heli karo dib-u-eegis koodhka. Dooro caadiga Kilo ama qayn BYOC ah.",
+        "unsupportedProvider": "Bixiyahan xisaabinta lama heli karo dib-u-eegis koodhka. Dooro caadiga Kilo ama qayn BYOC ah oo la taageero.",
+        "notEnabled": "Xulashada xisaabinta lama hawlgelin ururkan.",
+        "noLongerOffered": "Qoondaynta xisaabintan mar dambe lama bixiyo."
+      },
+      "savedUnavailable": "Qoondaynta xisaabinta ee la kaydiyay lama heli karo: {{reason}}"
     }
   },
   "securityAgent": {

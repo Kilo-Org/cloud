@@ -1749,6 +1749,19 @@
       "disconnectTitle": "Atjungti Bitbucket?",
       "disconnectMessage": "Kilo nustos peržiūrėti šios organizacijos Bitbucket pull užklausas. Galėsi prisijungti iš naujo bet kada.",
       "disconnectFailed": "Nepavyko atjungti Bitbucket. Bandyk dar kartą."
+    },
+    "compute": {
+      "description": "Pasirink mašiną, kurioje vydoma kiekviena kodo peržiūra. Kilo numatytasis variantas naudoja specialiai peržiūroms skirtus skaičiavimo išteklius.",
+      "defaultLabel": "Kilo numatytasis",
+      "emptyTitle": "Nėra peržiūrų skaičiavimo išteklių parinkčių",
+      "emptyDescription": "Ši organizacija neturi kodo peržiūroms prieinamų skaičiavimo išteklių paskirstymų. Naudok Kilo numatytąjį variantą arba prijunk BYOC skaičiavimo išteklius Cloud Agent nustatymuose.",
+      "reasons": {
+        "kiloHosted": "Kilo talpinami konteinerių dydžiai nėra prieinami kodo peržiūroms. Pasirink Kilo numatytąjį variantą arba BYOC paskirstymą.",
+        "unsupportedProvider": "Šis skaičiavimo išteklių teikėjas nėra prieinamas kodo peržiūroms. Pasirink Kilo numatytąjį variantą arba palaikomą BYOC paskirstymą.",
+        "notEnabled": "Skaičiavimo pasirinkimas šiai organizacijai neįjungtas.",
+        "noLongerOffered": "Šis skaičiavimo paskirstymas nebeteikiamas."
+      },
+      "savedUnavailable": "Išsaugotas skaičiavimo paskirstymas nepasiekiamas: {{reason}}"
     }
   },
   "securityAgent": {

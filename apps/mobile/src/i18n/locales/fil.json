@@ -1687,6 +1687,19 @@
       "disconnectTitle": "Idiskonekta ang Bitbucket?",
       "disconnectMessage": "Ititigil ng Kilo ang pagsusuri ng mga pull request sa Bitbucket para sa organisasyong ito. Maaari kang kumonekta muli anumang oras.",
       "disconnectFailed": "Hindi ma-idiskonekta ang Bitbucket. Subukan muli."
+    },
+    "compute": {
+      "description": "Piliin ang makina kung saan tumatakbo ang bawat pagsusuri ng code. Ginagamit ng default ng Kilo ang nakalaang compute para sa pagsusuri.",
+      "defaultLabel": "Default ng Kilo",
+      "emptyTitle": "Walang mga opsyon sa compute para sa pagsusuri",
+      "emptyDescription": "Walang magagamit na alokasyon ng compute ang organisasyong ito para sa mga pagsusuri ng code. Gamitin ang default ng Kilo, o ikonekta ang BYOC compute sa mga setting ng Cloud Agent.",
+      "reasons": {
+        "kiloHosted": "Hindi magagamit ang mga laki ng container na naka-host sa Kilo para sa mga pagsusuri ng code. Piliin ang default ng Kilo o isang alokasyon ng BYOC.",
+        "unsupportedProvider": "Hindi magagamit ang provider ng compute na ito para sa mga pagsusuri ng code. Piliin ang default ng Kilo o isang sinusuportahang alokasyon ng BYOC.",
+        "notEnabled": "Hindi naka-enable ang pagpili ng compute para sa organisasyong ito.",
+        "noLongerOffered": "Hindi na inaalok ang paglaan ng compute na ito."
+      },
+      "savedUnavailable": "Hindi available ang naka-save na paglaan ng compute: {{reason}}"
     }
   },
   "securityAgent": {

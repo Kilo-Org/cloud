@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the overview row builder suite covers every row's copy contract beside the shared config fixtures */
 // The overview focus-areas row labels every stored focus area. A stored area
 // outside REVIEW_FOCUS_AREAS (focus_areas is z.array(z.string()) at every
 // persistence boundary) must render localized fallback copy that still names
@@ -5,6 +6,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { type ReviewComputeChoice } from '@/lib/code-reviewer-compute';
 import { PLATFORM_CAPABILITIES, type ReviewConfigData } from '@/lib/code-reviewer-config';
 import { formatNumber } from '@/lib/format';
 import { type ModelOption } from '@/lib/hooks/use-available-models';
@@ -16,6 +18,7 @@ import { i18n } from '@/i18n';
 // `import typeof` syntax), and the icons are irrelevant to row building.
 vi.mock('@/components/ui/icons', () => ({
   Brain: 'Brain',
+  Cpu: 'Cpu',
   FileSliders: 'FileSliders',
   FolderGit2: 'FolderGit2',
   Gauge: 'Gauge',
@@ -39,6 +42,7 @@ function makeConfig(over: Partial<ReviewConfigData> = {}): ReviewConfigData {
     repositorySelectionMode: 'all',
     selectedRepositoryIds: [],
     excludedBaseBranches: [],
+    sandboxAllocation: null,
     ...over,
   } satisfies Partial<ReviewConfigData>;
   return base as ReviewConfigData;
@@ -91,6 +95,75 @@ describe('buildOverviewRows excluded branches row', () => {
 
   it('names the screen with its own title', () => {
     expect(excludedBranchesRow(makeConfig()).title).toBe('Skipped base branches');
+  });
+});
+
+describe('buildOverviewRows compute row', () => {
+  const offeredChoice: ReviewComputeChoice = {
+    allocation: 'aws-ec2-4g',
+    label: 'AWS EC2 · 2 vCPU · 4 GiB',
+  };
+
+  function computeRow(over: {
+    data?: ReviewConfigData;
+    computeChoices?: readonly ReviewComputeChoice[];
+    onOpenCompute?: () => void;
+  }) {
+    return buildOverviewRows({
+      data: over.data ?? makeConfig(),
+      capabilities,
+      models: [],
+      modelsLoading: false,
+      onOpenModelPicker: () => undefined,
+      computeChoices: over.computeChoices,
+      onOpenCompute: over.onOpenCompute,
+    }).find(candidate => candidate.field === 'compute');
+  }
+
+  it('offers the compute row when an eligible option is offered', () => {
+    const onOpenCompute = vi.fn<() => void>();
+    const row = computeRow({
+      computeChoices: [offeredChoice],
+      onOpenCompute,
+    });
+
+    expect(row?.title).toBe('Compute');
+    expect(row?.subtitle).toBe(i18n.t('codeReviewer.compute.defaultLabel'));
+    expect(row?.onPress).toBe(onOpenCompute);
+  });
+
+  it('omits the compute row when no handler is wired for the scope', () => {
+    expect(computeRow({ computeChoices: [offeredChoice] })).toBeUndefined();
+  });
+
+  it('omits the compute row when nothing is offered and nothing is saved', () => {
+    expect(computeRow({ computeChoices: [], onOpenCompute: vi.fn<() => void>() })).toBeUndefined();
+  });
+
+  it('shows a saved allocation that is no longer offered so it can be cleared', () => {
+    const row = computeRow({
+      data: makeConfig({ sandboxAllocation: 'aws-ec2-16g' }),
+      computeChoices: [
+        {
+          allocation: 'aws-ec2-16g',
+          label: 'aws-ec2-16g',
+          unavailableReason: 'This compute allocation is no longer offered',
+        },
+      ],
+      onOpenCompute: vi.fn<() => void>(),
+    });
+
+    expect(row?.subtitle).toBe('aws-ec2-16g');
+  });
+
+  it('names a saved offered allocation by its label', () => {
+    const row = computeRow({
+      data: makeConfig({ sandboxAllocation: 'aws-ec2-4g' }),
+      computeChoices: [offeredChoice],
+      onOpenCompute: vi.fn<() => void>(),
+    });
+
+    expect(row?.subtitle).toBe('AWS EC2 · 2 vCPU · 4 GiB');
   });
 });
 

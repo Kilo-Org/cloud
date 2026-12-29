@@ -1749,6 +1749,19 @@
       "disconnectTitle": "Odklopim Bitbucket?",
       "disconnectMessage": "Kilo bo prenehal pregledovati pull zahtevke Bitbucketa za to organizacijo. Znova ga lahko povežeš kadar koli.",
       "disconnectFailed": "Bitbucketa ni bilo mogoče odklopiti. Poskusi znova."
+    },
+    "compute": {
+      "description": "Izberi računalnik, na katerem se izvaja vsak pregled kode. Privzeta možnost Kila uporablja namenske računalniške vire za preglede.",
+      "defaultLabel": "Privzeta možnost Kila",
+      "emptyTitle": "Ni možnosti računalniških virov za preglede",
+      "emptyDescription": "Ta organizacija nima na voljo nobenih dodelitev računalniških virov za preglede kode. Uporabi privzeto možnost Kila ali poveži računalniške vire BYOC v nastavitvah Cloud Agenta.",
+      "reasons": {
+        "kiloHosted": "Velikosti vsebnikov, gostene pri Kilu, niso na voljo za preglede kode. Izberi privzeto možnost Kila ali dodelitev BYOC.",
+        "unsupportedProvider": "Ta ponudnik računalniških virov ni na voljo za preglede kode. Izberi privzeto možnost Kila ali podprto dodelitev BYOC.",
+        "notEnabled": "Izbira računalniških virov za to organizacijo ni omogočena.",
+        "noLongerOffered": "Ta dodelitev računalniških virov ni več na voljo."
+      },
+      "savedUnavailable": "Shranjena dodelitev računalniških virov ni na voljo: {{reason}}"
     }
   },
   "securityAgent": {

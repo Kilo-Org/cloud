@@ -1687,6 +1687,19 @@
       "disconnectTitle": "Aftengja Bitbucket?",
       "disconnectMessage": "Kilo hættir að yfirfara Bitbucket-sameiningarbeiðnir fyrir þessi samtök. Þú getur tengt aftur hvenær sem er.",
       "disconnectFailed": "Ekki tókst að aftengja Bitbucket. Reyndu aftur."
+    },
+    "compute": {
+      "description": "Veldu vélina sem hver kóðayfirferð keyrir á. Sjálfgefið í Kilo notar sérstaka reiknigetu fyrir yfirferðir.",
+      "defaultLabel": "Sjálfgefið í Kilo",
+      "emptyTitle": "Engir valkostir fyrir reiknigetu yfirferðar",
+      "emptyDescription": "Þessi samtök hafa enga úthlutun reiknigetu í boði fyrir kóðayfirferðir. Notaðu sjálfgefið í Kilo eða tengdu BYOC-reiknigetu í stillingum Cloud Agent.",
+      "reasons": {
+        "kiloHosted": "Ílátastærðir hjá Kilo eru ekki í boði fyrir kóðayfirferðir. Veldu sjálfgefið í Kilo eða BYOC-úthlutun.",
+        "unsupportedProvider": "Þessi reikniveitandi er ekki í boði fyrir kóðayfirferðir. Veldu sjálfgefið í Kilo eða studda BYOC-úthlutun.",
+        "notEnabled": "Val á reiknigetu er ekki virkt fyrir þessi samtök.",
+        "noLongerOffered": "Þessi úthlutun reiknigetu er ekki lengur í boði."
+      },
+      "savedUnavailable": "Vistuð úthlutun reiknigetu er ekki tiltæk: {{reason}}"
     }
   },
   "securityAgent": {

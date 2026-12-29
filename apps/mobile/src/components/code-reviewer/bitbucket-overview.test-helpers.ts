@@ -182,6 +182,9 @@ vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
 vi.mock('@/lib/hooks/use-reviewer-models', () => ({
   useReviewerModels: () => ({ models: [], isLoading: false }),
 }));
+vi.mock('@/lib/hooks/use-reviewer-compute', () => ({
+  useReviewerComputeOptions: () => ({ data: undefined }),
+}));
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
   useOrgBoundary: (organizationIdOverride?: string) => {
     state.orgBoundaryCalls.push(organizationIdOverride);

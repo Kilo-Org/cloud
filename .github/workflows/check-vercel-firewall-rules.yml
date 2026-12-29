@@ -48,6 +48,9 @@ jobs:
 
     steps:
       - name: Checkout trusted main verifier
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
           BLACKSMITH_VM_ID: ''
@@ -56,17 +59,58 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Checkout trusted main verifier (retry)
+        id: checkout_retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 1
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Report failed verifier checkout
+        if: failure() && steps.checkout_retry.outcome == 'failure'
+        run: |
+          echo "::error::Failed to check out the trusted main firewall verifier after two attempts" >&2
+          exit 1
+
       - name: Setup Node.js
+        id: setup_node
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+
+      - name: Setup Node.js (retry)
+        if: steps.setup_node.outcome == 'failure'
+        timeout-minutes: 1
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
       - name: Extract candidate firewall rule manifest as data
+        timeout-minutes: 1
         env:
           SOURCE_SHA: ${{ inputs.source_sha }}
         run: |
           set -euo pipefail
-          git fetch --depth=1 origin "$SOURCE_SHA"
+          if [[ ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Expected a full commit SHA for the firewall manifest" >&2
+            exit 1
+          fi
+          for attempt in 1 2; do
+            if timeout --kill-after=5s 20s git fetch --depth=1 origin "$SOURCE_SHA"; then
+              break
+            fi
+            if [[ "$attempt" == 2 ]]; then
+              echo "::error::Failed to fetch the candidate firewall manifest after two attempts" >&2
+              exit 1
+            fi
+          done
           git show "${SOURCE_SHA}:packages/web-shared/src/lib/vercel-firewall-rules.json" \
             > "${RUNNER_TEMP}/vercel-firewall-rules.json"
 

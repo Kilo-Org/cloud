@@ -10,36 +10,29 @@ import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
+import { type CodeReviewAnalyticsDashboard } from '@/components/code-reviewer/analytics-helpers';
+import {
+  setCodeReviewerAnalyticsPeriod,
+  setCodeReviewerAnalyticsPlatform,
+} from '@/lib/hooks/use-code-reviewer-analytics-filters';
 import CodeReviewerAnalyticsRoute from './analytics';
 
 type Membership = { organizationId: string; organizationName: string };
 
-type Dashboard = {
-  summary: {
-    trackedReviews: number;
-    totalFindings: number;
-    highImpactChanges: number;
-    estimatedImpactPoints: number;
-  };
-  repositories: {
-    repository: string;
-    trackedPrsOrMrs: number;
-    criticalFindings: number;
-    warningFindings: number;
-    suggestionFindings: number;
-  }[];
-  settings: { enabled: boolean };
-  coverage: {
-    enrolledCompletedReviews: number;
-    captured: number;
-    missing: number;
-    invalid: number;
-    omitted: number;
-  };
+type Dashboard = CodeReviewAnalyticsDashboard;
+
+type DashboardInput = {
+  organizationId: string;
+  platform: string;
+  periodDays: number;
+  repository?: string;
 };
 
 const queries = vi.hoisted(() => ({
   connectivity: 'online' as 'online' | 'offline' | 'unknown',
+  lastDashboardInput: undefined as
+    | { organizationId: string; platform: string; periodDays: number; repository?: string }
+    | undefined,
   organizations: {
     data: [] as Membership[],
     isFetching: false,
@@ -50,6 +43,7 @@ const queries = vi.hoisted(() => ({
     isPending: false,
     isError: false,
     isFetching: false,
+    isPlaceholderData: false,
     fetchStatus: 'idle' as 'fetching' | 'paused' | 'idle',
     error: undefined as unknown,
     refetch: vi.fn<() => Promise<void>>(),
@@ -59,19 +53,46 @@ const queries = vi.hoisted(() => ({
 const dashboard: Dashboard = {
   summary: {
     trackedReviews: 12,
+    trackedPrsOrMrs: 10,
     totalFindings: 34,
+    criticalFindings: 4,
+    warningFindings: 12,
     highImpactChanges: 5,
     estimatedImpactPoints: 120,
   },
   repositories: [],
-  settings: { enabled: true },
+  settings: { enabled: true, canManage: true, platform: 'github' },
   coverage: {
     enrolledCompletedReviews: 13,
     captured: 12,
     missing: 1,
     invalid: 0,
     omitted: 0,
+    capturePercentage: 92.3,
   },
+  repositoryOptions: ['acme/api'],
+  impactBreakdown: {
+    impact: { low: 1, medium: 2, high: 1, unclassified: 0 },
+    complexity: [
+      { value: 'low', count: 1, lowConfidenceCount: 0 },
+      { value: 'medium', count: 2, lowConfidenceCount: 0 },
+      { value: 'high', count: 1, lowConfidenceCount: 0 },
+    ],
+    changeTypes: [{ value: 'bug_fix', count: 4, lowConfidenceCount: 0 }],
+  },
+  modelBreakdown: [
+    {
+      model: 'anthropic/claude-sonnet-4',
+      trackedReviews: 5,
+      totalFindings: 6,
+      criticalFindings: 1,
+      warningFindings: 2,
+      suggestionFindings: 3,
+    },
+  ],
+  findingBreakdown: [{ value: 'correctness', total: 4, critical: 1, warning: 2, suggestion: 1 }],
+  securityBreakdown: [{ value: 'injection', total: 1, critical: 1, warning: 0, suggestion: 0 }],
+  contributors: { capability: 'available', rows: [] },
 };
 
 const denial = { data: { code: 'UNAUTHORIZED', httpStatus: 401 } };
@@ -91,6 +112,7 @@ vi.mock('@/lib/code-reviewer-scope-name', () => ({
 }));
 
 vi.mock('@tanstack/react-query', () => ({
+  keepPreviousData: (previous: unknown) => previous,
   useQuery: (options: { queryKey: readonly unknown[] }) =>
     options.queryKey[0] === 'organizations' ? queries.organizations : queries.dashboard,
 }));
@@ -112,7 +134,12 @@ vi.mock('@/lib/trpc', () => ({
     organizations: { list: { queryOptions: () => ({ queryKey: ['organizations', 'list'] }) } },
     codeReviews: {
       analytics: {
-        getDashboard: { queryOptions: () => ({ queryKey: ['analytics', 'dashboard'] }) },
+        getDashboard: {
+          queryOptions: (input: DashboardInput) => {
+            queries.lastDashboardInput = input;
+            return { queryKey: ['analytics', 'dashboard'] };
+          },
+        },
       },
     },
   }),
@@ -168,17 +195,42 @@ vi.mock('@/components/ui/configure-row', () => ({
   ConfigureRow: (props: { title?: string }) => createElement('ConfigureRowMock', props),
 }));
 
+vi.mock('@/components/code-reviewer/analytics-repository-filter', () => ({
+  AnalyticsRepositoryFilter: (props: {
+    value?: string;
+    options: readonly string[];
+    onChange: (value: string | undefined) => void;
+  }) => createElement('AnalyticsRepositoryFilterMock', props),
+}));
+
+vi.mock('@/components/ui/menu-sheet', () => ({
+  MenuSheet: (props: Record<string, unknown>) => createElement('MenuSheetMock', props),
+}));
+
+vi.mock('@/components/ui/field-select', () => ({
+  FieldSelect: (props: Record<string, unknown>) => createElement('FieldSelectMock', props),
+}));
+
+vi.mock('react-native-svg', () => ({ default: 'Svg', Rect: 'Rect' }));
+
 vi.mock('@/components/ui/text', () => ({
   Text: (props: { children?: ReactNode }) => createElement('TextMock', null, props.children),
 }));
 
 vi.mock('@/components/ui/icons', () => ({
+  ChevronDown: 'ChevronDown',
   FileText: 'FileText',
   GitPullRequest: 'GitPullRequest',
+  Info: 'Info',
   LineChart: 'LineChart',
 }));
 
-vi.mock('react-native', () => ({ View: 'View', useColorScheme: () => 'light' }));
+vi.mock('react-native', () => ({
+  View: 'View',
+  Pressable: 'Pressable',
+  I18nManager: { isRTL: false },
+  useColorScheme: () => 'light',
+}));
 // The route draws the shared skeleton and segmented primitives, whose motion
 // and haptic helpers load Expo native modules Node cannot evaluate (`__DEV__`
 // comes from the Expo runtime). Both are decoration only on this screen.
@@ -208,6 +260,34 @@ function findByType(root: TestRenderer.ReactTestInstance, type: string) {
   return root.findAll(node => typeof node.type === 'string' && node.type === type);
 }
 
+function flattenText(node: unknown): string[] {
+  if (typeof node === 'string' || typeof node === 'number') {
+    return [String(node)];
+  }
+  if (Array.isArray(node)) {
+    return node.flatMap(item => flattenText(item));
+  }
+  return [];
+}
+
+function textStrings(renderer: TestRenderer.ReactTestRenderer): string[] {
+  return findByType(renderer.root, 'TextMock').flatMap(node => flattenText(node.props.children));
+}
+
+function viewLabels(renderer: TestRenderer.ReactTestRenderer): string[] {
+  return findByType(renderer.root, 'View')
+    .map(node => node.props.accessibilityLabel)
+    .filter((label): label is string => typeof label === 'string');
+}
+
+function repositoryFilter(renderer: TestRenderer.ReactTestRenderer) {
+  const filter = findByType(renderer.root, 'AnalyticsRepositoryFilterMock')[0];
+  if (!filter) {
+    throw new Error('repository filter did not render');
+  }
+  return filter;
+}
+
 function segmentedControl(renderer: TestRenderer.ReactTestRenderer, index: number) {
   const control = findByType(renderer.root, 'SegmentedControlMock')[index];
   if (!control) {
@@ -221,13 +301,17 @@ beforeEach(() => {
   queries.organizations.data = [{ organizationId: SCOPE, organizationName: 'Drain Labs' }];
   queries.organizations.isFetching = false;
   queries.organizations.refetch.mockReset();
+  queries.lastDashboardInput = undefined;
   queries.dashboard.data = dashboard;
   queries.dashboard.isPending = false;
   queries.dashboard.isError = false;
   queries.dashboard.isFetching = false;
+  queries.dashboard.isPlaceholderData = false;
   queries.dashboard.fetchStatus = 'idle';
   queries.dashboard.error = undefined;
   queries.dashboard.refetch.mockReset();
+  setCodeReviewerAnalyticsPlatform(SCOPE, 'github');
+  setCodeReviewerAnalyticsPeriod(SCOPE, 30);
   rememberedNames.clear();
 });
 
@@ -512,7 +596,10 @@ describe('CodeReviewerAnalytics period labels', () => {
 
 describe('CodeReviewerAnalytics empty state', () => {
   it('renders a disabled EmptyState naming the platform when analytics is off', () => {
-    queries.dashboard.data = { ...dashboard, settings: { enabled: false, platform: 'github' } };
+    queries.dashboard.data = {
+      ...dashboard,
+      settings: { enabled: false, canManage: true, platform: 'github' },
+    };
     const offRenderer = mountScreen();
 
     const offEmpty = findByType(offRenderer.root, 'EmptyStateMock')[0];
@@ -532,7 +619,10 @@ describe('CodeReviewerAnalytics empty state', () => {
     // Analytics is enabled per platform, so the state names the platform whose
     // setting it renders: the same organization with GitLab off reads as GitLab
     // being off, not the whole organization.
-    queries.dashboard.data = { ...dashboard, settings: { enabled: false, platform: 'gitlab' } };
+    queries.dashboard.data = {
+      ...dashboard,
+      settings: { enabled: false, canManage: true, platform: 'gitlab' },
+    };
     const offGitLabRenderer = mountScreen();
 
     const offGitLabEmpty = findByType(offGitLabRenderer.root, 'EmptyStateMock')[0];
@@ -610,6 +700,325 @@ describe('CodeReviewerAnalytics header', () => {
     // The screen remembers the name the membership read delivered, which is
     // what titles the denial once that membership is lost.
     expect(rememberedNames.get(SCOPE)).toBe('Drain Labs');
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+});
+
+const repositoryRows: Dashboard['repositories'] = [
+  {
+    repository: 'acme/checkout',
+    trackedPrsOrMrs: 4,
+    estimatedImpactPoints: 20,
+    highImpactChanges: 2,
+    criticalFindings: 1,
+    warningFindings: 3,
+    suggestionFindings: 4,
+  },
+  {
+    repository: 'acme/billing',
+    trackedPrsOrMrs: 2,
+    estimatedImpactPoints: 8,
+    highImpactChanges: 1,
+    criticalFindings: 0,
+    warningFindings: 1,
+    suggestionFindings: 2,
+  },
+];
+
+const contributorRows: Dashboard['contributors']['rows'] = [
+  {
+    contributorKey: 'ada',
+    displayName: 'Ada Lovelace',
+    limitedIdentity: false,
+    limitedData: false,
+    trackedPrs: 2,
+    estimatedImpactPoints: 2,
+    highImpactPrs: 0,
+    criticalFindings: 0,
+    warningFindings: 1,
+    suggestionFindings: 1,
+    prsWithoutCriticalFindings: 2,
+  },
+  {
+    contributorKey: 'limited',
+    displayName: '',
+    limitedIdentity: true,
+    limitedData: true,
+    trackedPrs: 9,
+    estimatedImpactPoints: 999,
+    highImpactPrs: 9,
+    criticalFindings: 0,
+    warningFindings: 0,
+    suggestionFindings: 0,
+    prsWithoutCriticalFindings: 9,
+  },
+];
+
+describe('CodeReviewerAnalytics repository filtering', () => {
+  it('omits repository for All repositories and sends a selected repository', () => {
+    const renderer = mountScreen();
+    expect(queries.lastDashboardInput).toEqual({
+      organizationId: SCOPE,
+      platform: 'github',
+      periodDays: 30,
+    });
+    expect(repositoryFilter(renderer).props.options).toEqual(['acme/api']);
+    expect(repositoryFilter(renderer).props.value).toBeUndefined();
+
+    act(() => {
+      (repositoryFilter(renderer).props.onChange as (value: string | undefined) => void)(
+        'acme/api'
+      );
+    });
+    expect(queries.lastDashboardInput).toEqual({
+      organizationId: SCOPE,
+      platform: 'github',
+      periodDays: 30,
+      repository: 'acme/api',
+    });
+    expect(repositoryFilter(renderer).props.value).toBe('acme/api');
+
+    act(() => {
+      (repositoryFilter(renderer).props.onChange as (value: string | undefined) => void)(undefined);
+    });
+    expect(queries.lastDashboardInput).toEqual({
+      organizationId: SCOPE,
+      platform: 'github',
+      periodDays: 30,
+    });
+    expect(repositoryFilter(renderer).props.value).toBeUndefined();
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('drops a selected repository when the platform changes', () => {
+    const renderer = mountScreen();
+    act(() => {
+      (repositoryFilter(renderer).props.onChange as (value: string | undefined) => void)(
+        'acme/api'
+      );
+    });
+    act(() => {
+      (segmentedControl(renderer, 0).props.onChange as (value: string) => void)('gitlab');
+    });
+
+    expect(queries.lastDashboardInput?.platform).toBe('gitlab');
+    expect(queries.lastDashboardInput && 'repository' in queries.lastDashboardInput).toBe(false);
+    expect(repositoryFilter(renderer).props.value).toBeUndefined();
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('keeps a placeholder selection and clears one the settled response no longer offers', () => {
+    const renderer = mountScreen();
+    act(() => {
+      (repositoryFilter(renderer).props.onChange as (value: string | undefined) => void)(
+        'acme/api'
+      );
+    });
+
+    queries.dashboard.isPlaceholderData = true;
+    queries.dashboard.data = { ...dashboard, repositoryOptions: [] };
+    act(() => {
+      (segmentedControl(renderer, 1).props.onChange as (value: string) => void)('7');
+    });
+    expect(queries.lastDashboardInput?.repository).toBe('acme/api');
+    expect(repositoryFilter(renderer).props.value).toBe('acme/api');
+
+    queries.dashboard.isPlaceholderData = false;
+    queries.dashboard.data = { ...dashboard, repositoryOptions: ['other/repo'] };
+    act(() => {
+      (segmentedControl(renderer, 1).props.onChange as (value: string) => void)('90');
+    });
+    expect(queries.lastDashboardInput).toEqual({
+      organizationId: SCOPE,
+      platform: 'github',
+      periodDays: 90,
+    });
+    expect(repositoryFilter(renderer).props.value).toBeUndefined();
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+});
+
+describe('CodeReviewerAnalytics breakdowns', () => {
+  it('hides the model breakdown when empty and shows a single summary line at one model', () => {
+    const single = mountScreen();
+    expect(textStrings(single)).toContain('Code Reviewer model: claude-sonnet-4');
+    expect(textStrings(single)).not.toContain('Findings by model');
+    act(() => {
+      single.unmount();
+    });
+
+    queries.dashboard.data = { ...dashboard, modelBreakdown: [] };
+    const empty = mountScreen();
+    expect(textStrings(empty)).not.toContain('Findings by model');
+    expect(textStrings(empty).some(text => text.startsWith('Code Reviewer model:'))).toBe(false);
+    act(() => {
+      empty.unmount();
+    });
+  });
+
+  it('renders a stacked severity card with legend and spoken summaries for multiple models', () => {
+    queries.dashboard.data = {
+      ...dashboard,
+      modelBreakdown: [
+        ...dashboard.modelBreakdown,
+        {
+          model: 'openai/gpt-5',
+          trackedReviews: 3,
+          totalFindings: 4,
+          criticalFindings: 2,
+          warningFindings: 1,
+          suggestionFindings: 1,
+        },
+      ],
+    };
+    const renderer = mountScreen();
+    const texts = textStrings(renderer);
+    expect(texts).toContain('Findings by model');
+    expect(texts).toContain('Code Reviewer models');
+    expect(texts).toContain('claude-sonnet-4');
+    expect(texts).toContain('gpt-5');
+    expect(texts).toContain('Critical 1 / Warning 2 / Suggestion 3');
+    expect(texts).toContain('Reviews: 5');
+    expect(findByType(renderer.root, 'Svg').length).toBeGreaterThan(0);
+    expect(viewLabels(renderer).some(label => label.includes('total. Critical'))).toBe(true);
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('shows the security concern card only when security classes are present', () => {
+    const withSecurity = mountScreen();
+    expect(textStrings(withSecurity)).toContain('Security concern classes');
+    expect(textStrings(withSecurity)).toContain('Injection');
+    act(() => {
+      withSecurity.unmount();
+    });
+
+    queries.dashboard.data = { ...dashboard, securityBreakdown: [] };
+    const withoutSecurity = mountScreen();
+    expect(textStrings(withoutSecurity)).not.toContain('Security concern classes');
+    expect(textStrings(withoutSecurity)).toContain('Correctness');
+    act(() => {
+      withoutSecurity.unmount();
+    });
+  });
+
+  it('replaces breakdown charts with a no-structured-results state when reviews were enrolled but none captured', () => {
+    queries.dashboard.data = {
+      ...dashboard,
+      coverage: {
+        ...dashboard.coverage,
+        enrolledCompletedReviews: 5,
+        captured: 0,
+        missing: 5,
+        invalid: 0,
+        omitted: 0,
+        capturePercentage: 0,
+      },
+    };
+    const renderer = mountScreen();
+    const texts = textStrings(renderer);
+    expect(texts).toContain('No structured results available');
+    expect(texts).toContain(
+      'Enrolled reviews were completed, but their structured results were missing, invalid, or omitted. Finding and impact metrics are unavailable for this selection.'
+    );
+    expect(texts).not.toContain('Change profile');
+    expect(findByType(renderer.root, 'EmptyStateMock')).toHaveLength(0);
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+});
+
+describe('CodeReviewerAnalytics repository and contributor sections', () => {
+  it('renders detailed repository metrics and keeps limited-data contributors last', () => {
+    queries.dashboard.data = {
+      ...dashboard,
+      repositories: repositoryRows,
+      contributors: { capability: 'available', rows: contributorRows },
+    };
+    const renderer = mountScreen();
+    const texts = textStrings(renderer);
+    expect(texts).toContain('acme/checkout');
+    expect(texts).toContain('acme/billing');
+    expect(texts).toContain('Tracked PRs');
+    expect(texts).toContain('Critical findings');
+    expect(texts).toContain('PR author leaderboard');
+    expect(texts).toContain('Limited data');
+    expect(texts).toContain('Limited identity');
+    expect(texts.indexOf('Ada Lovelace')).toBeLessThan(texts.indexOf('Unknown author'));
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('renders the attribution-unavailable notice instead of the leaderboard on GitLab', () => {
+    queries.dashboard.data = {
+      ...dashboard,
+      repositories: repositoryRows,
+      contributors: { capability: 'available', rows: contributorRows },
+    };
+    setCodeReviewerAnalyticsPlatform(SCOPE, 'gitlab');
+    const renderer = mountScreen();
+    const texts = textStrings(renderer);
+    expect(texts).toContain('Stable merge request author attribution is not available yet.');
+    expect(texts).not.toContain('PR author leaderboard');
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('renders the attribution-unavailable notice when the capability is unavailable', () => {
+    queries.dashboard.data = {
+      ...dashboard,
+      repositories: repositoryRows,
+      contributors: {
+        capability: 'stable_gitlab_author_attribution_unavailable',
+        rows: [],
+      },
+    };
+    const renderer = mountScreen();
+    const texts = textStrings(renderer);
+    expect(texts).toContain('Stable merge request author attribution is not available yet.');
+    expect(texts).not.toContain('PR author leaderboard');
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+});
+
+describe('CodeReviewerAnalytics disabled platform sections', () => {
+  it('hides repository, metric and breakdown sections when analytics is off', () => {
+    queries.dashboard.data = {
+      ...dashboard,
+      repositories: repositoryRows,
+      contributors: { capability: 'available', rows: contributorRows },
+      settings: { enabled: false, canManage: true, platform: 'github' },
+    };
+    const renderer = mountScreen();
+    const texts = textStrings(renderer);
+    expect(findByType(renderer.root, 'AnalyticsRepositoryFilterMock')).toHaveLength(0);
+    expect(texts).not.toContain('Change profile');
+    expect(texts).not.toContain('PR author leaderboard');
+    expect(texts).not.toContain('acme/checkout');
+    expect(findByType(renderer.root, 'EmptyStateMock')).toHaveLength(1);
 
     act(() => {
       renderer.unmount();

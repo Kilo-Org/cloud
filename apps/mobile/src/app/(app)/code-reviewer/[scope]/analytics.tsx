@@ -1,38 +1,24 @@
 import { parseCodeReviewAnalyticsPeriodDays } from '@kilocode/app-shared/code-review';
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { type Href, useLocalSearchParams } from 'expo-router';
-import { type ReactNode } from 'react';
+import { type ReactNode, useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
-import { EmptyState } from '@/components/empty-state';
 import { InvalidRouteState } from '@/components/invalid-route-state';
 import { QueryError } from '@/components/query-error';
 import { ReviewerHeader } from '@/components/code-reviewer/reviewer-header';
 import { ScopeAccessDeniedScreen } from '@/components/organization/scope-access-denied-screen';
-import {
-  AnalyticsSkeleton,
-  MetricCard,
-  PERIOD_OPTIONS,
-  PLATFORM_OPTIONS,
-} from '@/components/code-reviewer/analytics-chrome';
-import { ConfigureRow } from '@/components/ui/configure-row';
-import { FileText, GitPullRequest, LineChart } from '@/components/ui/icons';
-import { RowGroup } from '@/components/ui/row-group';
+import { AnalyticsDashboardView } from '@/components/code-reviewer/analytics-dashboard-view';
+import { PERIOD_OPTIONS, PLATFORM_OPTIONS } from '@/components/code-reviewer/analytics-chrome';
+import { resolveRepositorySelection } from '@/components/code-reviewer/analytics-helpers';
 import { Section } from '@/components/ui/section';
 import { SegmentedControl } from '@/components/ui/segmented-control';
-import { Text } from '@/components/ui/text';
 import { TabScreenScrollView } from '@/components/tab-screen';
-import { i18n } from '@/i18n';
-import { formatNumber } from '@/lib/format';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useCodeReviewerAnalyticsFilters } from '@/lib/hooks/use-code-reviewer-analytics-filters';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
-import {
-  parseReviewerScope,
-  PERSONAL_SCOPE,
-  reviewerPlatformLabel,
-} from '@/lib/code-reviewer-config';
+import { parseReviewerScope, PERSONAL_SCOPE } from '@/lib/code-reviewer-config';
 import { reviewerScopeTitle } from '@/lib/code-reviewer-scope-title';
 import { useReviewerScopeName } from '@/lib/hooks/use-reviewer-scope-title';
 import { classifyOrganizationScopeAccess } from '@/lib/organization-scope-access';
@@ -55,6 +41,26 @@ function AnalyticsScreen({ scope }: Readonly<{ scope: string }>) {
   const trpc = useTRPC();
   const { platform, period, setPlatform, setPeriod } = useCodeReviewerAnalyticsFilters(scope);
 
+  // Repository choices belong to one (organization, platform) view: switching
+  // either drops the previous selection before the next read can reuse it.
+  const scopeKey = `${scope}:${platform}`;
+  const [repositoryState, setRepositoryState] = useState<{
+    scopeKey: string;
+    repository: string | undefined;
+  }>({ scopeKey, repository: undefined });
+  const repository = repositoryState.scopeKey === scopeKey ? repositoryState.repository : undefined;
+  const setRepository = useCallback(
+    (next: string | undefined) => {
+      setRepositoryState({ scopeKey, repository: next });
+    },
+    [scopeKey]
+  );
+  useEffect(() => {
+    setRepositoryState(current =>
+      current.scopeKey === scopeKey ? current : { scopeKey, repository: undefined }
+    );
+  }, [scopeKey]);
+
   // The organization's own name for the header, and the row a denial titles
   // itself with. The route already rejected the personal scope, so this read
   // always has an organization to look up.
@@ -72,13 +78,35 @@ function AnalyticsScreen({ scope }: Readonly<{ scope: string }>) {
     knownScopeName
   );
 
+  const baseDashboardInput = {
+    organizationId: scope,
+    platform,
+    periodDays: period,
+  };
+  const dashboardInput =
+    repository === undefined ? baseDashboardInput : { ...baseDashboardInput, repository };
   const dashboard = useQuery(
-    trpc.codeReviews.analytics.getDashboard.queryOptions({
-      organizationId: scope,
-      platform,
-      periodDays: period,
+    trpc.codeReviews.analytics.getDashboard.queryOptions(dashboardInput, {
+      placeholderData: keepPreviousData,
     })
   );
+
+  // A settled response that does not offer the selected repository means the
+  // selection moved with the period or data set; fall back to All repositories
+  // rather than keeping a filter the dashboard cannot satisfy.
+  useEffect(() => {
+    if (dashboard.data === undefined) {
+      return;
+    }
+    const next = resolveRepositorySelection(
+      repository,
+      dashboard.data.repositoryOptions,
+      dashboard.isPlaceholderData
+    );
+    if (next !== repository) {
+      setRepository(next);
+    }
+  }, [dashboard.data, dashboard.isPlaceholderData, repository, setRepository]);
 
   // A denial is not a failed read: the reader cannot see this organization's
   // analytics at all, so the screen says so with the same surface the platform
@@ -129,8 +157,6 @@ function AnalyticsScreen({ scope }: Readonly<{ scope: string }>) {
     );
   }
 
-  const number = (value: number) => formatNumber(value, i18n.language);
-
   // Cached metrics with a refresh that cannot run: the notice stays mounted
   // while that retry runs and offers Retry only when the read is paused or the
   // error is retryable (`isRetryableTrpcError`); terminal refetch errors omit
@@ -138,12 +164,14 @@ function AnalyticsScreen({ scope }: Readonly<{ scope: string }>) {
   const stale = dashboard.data != null && (dashboard.isError || dashboard.fetchStatus === 'paused');
   const stalePaused = !dashboard.isError && dashboard.fetchStatus === 'paused';
 
-  let body: ReactNode = null;
+  let errorContent: ReactNode = undefined;
+  let staleNotice: ReactNode = undefined;
+  let isLoading = false;
   if (failure) {
     // A paused read names itself offline; a failed one keeps its own tRPC
     // variant and offers Retry only for a retryable code.
     const failedVariant = stalePaused ? 'offline' : trpcErrorVariant(dashboard.error);
-    body = (
+    errorContent = (
       <QueryError
         variant={failedVariant}
         title={
@@ -160,115 +188,21 @@ function AnalyticsScreen({ scope }: Readonly<{ scope: string }>) {
       />
     );
   } else if (readState.body.status === 'loading' || dashboard.data === undefined) {
-    body = <AnalyticsSkeleton />;
-  } else {
-    const { summary, repositories, settings, coverage } = dashboard.data;
-    // Tracked counts only captured results, so the amount the reader's review
-    // list shows but the dashboard does not count is every captured miss: the
-    // capture is missing, its result failed validation, or it was omitted.
-    const uncapturedReviews = coverage.missing + coverage.invalid + coverage.omitted;
-    body = !settings.enabled ? (
-      // Analytics is enabled per platform, so a disabled one is a state, not an
-      // empty dataset: the zero stat cards and the generic empty state would
-      // read as data the organization has none of. One EmptyState names the
-      // platform whose setting is off and says where to turn it on; the
-      // segment controls above stay so the reader can flip to the other
-      // platform without leaving the screen.
-      <EmptyState
-        placement="center"
-        // The scroll body already insets this state by the page gutter.
-        inset="none"
-        icon={LineChart}
-        title={t('codeReviewer.analytics.offTitle', {
-          platform: reviewerPlatformLabel(settings.platform),
-        })}
-        description={t('codeReviewer.analytics.offDescription')}
+    isLoading = true;
+  } else if (stale) {
+    staleNotice = (
+      <QueryError
+        variant={stalePaused ? 'offline' : trpcErrorVariant(dashboard.error)}
+        placement="top"
+        className="px-0 pt-0"
+        title={stalePaused ? t('queryError.offlineTitle') : t('common.somethingWentWrong')}
+        onRetry={
+          stalePaused || isRetryableTrpcError(dashboard.error)
+            ? () => void dashboard.refetch()
+            : undefined
+        }
+        isRetrying={dashboard.isFetching}
       />
-    ) : (
-      <View className="gap-6">
-        {stale ? (
-          <QueryError
-            variant={stalePaused ? 'offline' : trpcErrorVariant(dashboard.error)}
-            placement="top"
-            className="px-0 pt-0"
-            title={stalePaused ? t('queryError.offlineTitle') : t('common.somethingWentWrong')}
-            onRetry={
-              stalePaused || isRetryableTrpcError(dashboard.error)
-                ? () => void dashboard.refetch()
-                : undefined
-            }
-            isRetrying={dashboard.isFetching}
-          />
-        ) : null}
-        <View className="gap-3">
-          <View className="flex-row gap-3">
-            <MetricCard
-              icon={GitPullRequest}
-              label={t('codeReviewer.analytics.trackedReviews')}
-              value={number(summary.trackedReviews)}
-            />
-            <MetricCard
-              icon={FileText}
-              label={t('codeReviewer.analytics.findingsRaised')}
-              value={number(summary.totalFindings)}
-            />
-          </View>
-          <View className="flex-row gap-3">
-            <MetricCard
-              icon={LineChart}
-              label={t('codeReviewer.analytics.highImpactChanges')}
-              value={number(summary.highImpactChanges)}
-            />
-            <MetricCard
-              icon={LineChart}
-              label={t('codeReviewer.analytics.impactPoints')}
-              value={number(summary.estimatedImpactPoints)}
-            />
-          </View>
-          <Text variant="muted" className="text-xs">
-            {t('codeReviewer.analytics.trackedReviewsCaption')}
-          </Text>
-          {/* The line always renders, so a period or platform change never
-          moves the list below it; at zero the count names the problem none. */}
-          <Text variant="muted" className="text-xs">
-            {t('codeReviewer.analytics.trackedReviewsUncounted', {
-              count: uncapturedReviews,
-              displayCount: number(uncapturedReviews),
-              total: coverage.enrolledCompletedReviews,
-              displayTotal: number(coverage.enrolledCompletedReviews),
-            })}
-          </Text>
-        </View>
-
-        {repositories.length === 0 ? (
-          <EmptyState
-            placement="static"
-            icon={LineChart}
-            title={t('codeReviewer.analytics.empty')}
-            description={t('codeReviewer.analytics.emptyDescription')}
-          />
-        ) : (
-          <Section label={t('common.repositories')}>
-            <RowGroup leadingTile>
-              {repositories.map(repository => (
-                <ConfigureRow
-                  key={repository.repository}
-                  icon={GitPullRequest}
-                  title={repository.repository}
-                  subtitle={t('codeReviewer.analytics.repositoryLine', {
-                    reviews: number(repository.trackedPrsOrMrs),
-                    findings: number(
-                      repository.criticalFindings +
-                        repository.warningFindings +
-                        repository.suggestionFindings
-                    ),
-                  })}
-                />
-              ))}
-            </RowGroup>
-          </Section>
-        )}
-      </View>
     );
   }
 
@@ -306,7 +240,15 @@ function AnalyticsScreen({ scope }: Readonly<{ scope: string }>) {
             }}
           />
         </Section>
-        {body}
+        <AnalyticsDashboardView
+          dashboard={errorContent === undefined && !isLoading ? dashboard.data : undefined}
+          error={errorContent}
+          isLoading={isLoading}
+          platform={platform}
+          repository={repository}
+          onRepositoryChange={setRepository}
+          staleNotice={staleNotice}
+        />
       </TabScreenScrollView>
     </View>
   );

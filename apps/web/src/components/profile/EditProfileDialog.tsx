@@ -1,7 +1,6 @@
 'use client';
 
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
-import { useRouter } from 'next/navigation';
 import { useMutation } from '@tanstack/react-query';
 import { Trash2, Upload } from 'lucide-react';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -25,6 +24,13 @@ import Link from 'next/link';
 import { ALLOWED_AVATAR_CONTENT_TYPES } from '@/lib/user/avatar-constraints';
 import { cropAndEncodeAvatar } from './avatar-crop';
 
+export type ProfileUpdatedFields = {
+  display_name?: string;
+  linkedin_url?: string | null;
+  github_url?: string | null;
+  image_url?: string | null;
+};
+
 type EditProfileDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -35,6 +41,7 @@ type EditProfileDialogProps = {
   linkedinUrl: string | null;
   githubUrl: string | null;
   githubLinkedViaOAuth: boolean;
+  onProfileUpdated?: (fields: ProfileUpdatedFields) => void;
 };
 
 const URL_ERROR_MESSAGE = 'URL must start with http:// or https://';
@@ -64,8 +71,8 @@ export function EditProfileDialog({
   linkedinUrl,
   githubUrl,
   githubLinkedViaOAuth,
+  onProfileUpdated,
 }: EditProfileDialogProps) {
-  const router = useRouter();
   const trpc = useTRPC();
   const normalizedImageUrl = normalizeImageUrl(imageUrl);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -92,8 +99,8 @@ export function EditProfileDialog({
     };
   }, []);
 
-  // Reset form state only on closed -> open transitions so `router.refresh()`
-  // after avatar upload/remove does not wipe unsaved edits in the form.
+  // Reset form state only on closed -> open transitions so prop updates while
+  // the dialog is open do not wipe unsaved edits in the form.
   useEffect(() => {
     const opened = open && !wasOpenRef.current;
     wasOpenRef.current = open;
@@ -114,9 +121,13 @@ export function EditProfileDialog({
 
   const updateProfileMutation = useMutation(
     trpc.user.updateProfile.mutationOptions({
-      onSuccess: () => {
+      onSuccess: data => {
         onOpenChange(false);
-        router.refresh();
+        onProfileUpdated?.({
+          display_name: data.display_name,
+          linkedin_url: data.linkedin_url,
+          github_url: data.github_url,
+        });
       },
     })
   );
@@ -127,7 +138,7 @@ export function EditProfileDialog({
         setAvatarUrl(data.image_url);
         setAvatarRemoved(false);
         setAvatarError(null);
-        router.refresh();
+        onProfileUpdated?.({ image_url: data.image_url });
       },
       onError: error => {
         setAvatarError(
@@ -141,11 +152,11 @@ export function EditProfileDialog({
 
   const removeAvatarMutation = useMutation(
     trpc.user.removeAvatar.mutationOptions({
-      onSuccess: () => {
+      onSuccess: data => {
         setAvatarUrl(null);
         setAvatarRemoved(true);
         setAvatarError(null);
-        router.refresh();
+        onProfileUpdated?.({ image_url: data.image_url });
       },
       onError: () => {
         setAvatarError('Failed to remove photo. Please try again.');

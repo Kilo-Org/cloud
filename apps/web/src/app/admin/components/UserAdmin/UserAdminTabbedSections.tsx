@@ -33,7 +33,12 @@ export function UserAdminTabbedSections(
   user: UserDetailProps & { promoCreditCategories: readonly GuiCreditCategory[] }
 ) {
   const searchParams = useSearchParams();
-  const [activeTab, setActiveTab] = useState<Tab>(() => resolveTab(searchParams.get('tab')));
+  const tabParam = searchParams.get('tab');
+  const [activeTab, setActiveTab] = useState<Tab>(() => resolveTab(tabParam));
+
+  useEffect(() => {
+    setActiveTab(resolveTab(tabParam));
+  }, [tabParam]);
 
   useEffect(() => {
     const onPopState = () => {

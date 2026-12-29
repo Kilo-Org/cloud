@@ -331,6 +331,38 @@ describe('UserAdminTabbedSections', () => {
     expect(activeContent()).toBe('billing');
   });
 
+  it('re-syncs the active tab when search params change externally', async () => {
+    root = await renderComponent('?tab=organizations', '');
+    const { UserAdminTabbedSections } = await import('./UserAdminTabbedSections');
+
+    mockSearchParams = new URLSearchParams('tab=kiloclaw');
+    await act(async () => {
+      root?.render(createElement(UserAdminTabbedSections, userProps));
+    });
+    expect(activeTab()).toBe('kiloclaw');
+    expect(activeContent()).toBe('kiloclaw');
+
+    mockSearchParams = new URLSearchParams('');
+    await act(async () => {
+      root?.render(createElement(UserAdminTabbedSections, userProps));
+    });
+    expect(activeTab()).toBe('billing');
+    expect(activeContent()).toBe('billing');
+  });
+
+  it('keeps local tab selection when re-rendered with unchanged search params', async () => {
+    root = await renderComponent('', '');
+    const { UserAdminTabbedSections } = await import('./UserAdminTabbedSections');
+
+    await selectTab('organizations');
+    await act(async () => {
+      root?.render(createElement(UserAdminTabbedSections, userProps));
+    });
+
+    expect(activeTab()).toBe('organizations');
+    expect(activeContent()).toBe('organizations');
+  });
+
   it('ignores invalid tab values', async () => {
     root = await renderComponent('', '');
 

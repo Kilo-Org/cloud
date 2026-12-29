@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next';
 
 import { FormField } from '@/components/ui/form-field';
+import { contentTextDirection } from '@/lib/rtl-text';
 
 /** The three optional prose fields a mode carries. */
 type ModeOptionalField = 'description' | 'whenToUse' | 'customInstructions';
@@ -32,6 +33,7 @@ export function ModeOptionalFields({
       <FormField
         label={t('organization.modes.descriptionLabel')}
         defaultValue={description}
+        style={contentTextDirection(description)}
         disabled={disabled}
         onChangeText={value => {
           onChange('description', value);
@@ -40,6 +42,7 @@ export function ModeOptionalFields({
       <FormField
         label={t('organization.modes.whenToUseLabel')}
         defaultValue={whenToUse}
+        style={contentTextDirection(whenToUse)}
         multiline
         textAlignVertical="top"
         className="min-h-20 leading-[1.25rem]"
@@ -51,6 +54,7 @@ export function ModeOptionalFields({
       <FormField
         label={t('codeReviewer.instructions.title')}
         defaultValue={customInstructions}
+        style={contentTextDirection(customInstructions)}
         multiline
         textAlignVertical="top"
         className="min-h-32 leading-[1.25rem]"

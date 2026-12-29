@@ -30,6 +30,15 @@ describe('designGateFixtureRoute', () => {
     }
   );
 
+  it.each(['list', 'list-empty-custom', 'edit-builtin-default', 'edit-builtin-overridden'])(
+    'routes the organization modes fixture state %s',
+    state => {
+      expect(designGateFixtureRoute(`/dev/org-modes-fixture/${state}`)).toBe(
+        `/(auth)/org-modes-fixture?state=${state}`
+      );
+    }
+  );
+
   it('keeps the existing usage scope and Auto routing fixture routes', () => {
     expect(designGateFixtureRoute('/dev/usage-scope-fixture/org-admin')).toBe(
       '/(auth)/usage-scope-fixture?state=org-admin'

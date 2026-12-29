@@ -4,7 +4,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MODE_SLUG_MAX_LENGTH, modeSlugFromName } from '@kilocode/app-shared/organizations';
 import { ModeForm } from '@/components/organization/mode-form';
-import { type OrgMode, type OrgModeFormDraft } from '@/components/organization/org-mode-form-model';
+import {
+  type OrgMode,
+  type OrgModeFormDraft,
+  resolveOrgModeEntry,
+} from '@/components/organization/org-mode-form-model';
 import { FormField } from '@/components/ui/form-field';
 import { i18n } from '@/i18n';
 import { act, type ReactTestInstance } from '@/test/renderer';
@@ -208,11 +212,16 @@ function layoutField(root: ReactTestInstance, label: string, y: number): void {
 }
 
 function pressSave(root: ReactTestInstance): void {
-  const [button, ...extra] = root.findAll(
-    node => node.type === PRESSABLE && (node.props as WidgetProps).role === 'button'
-  );
-  if (button === undefined || extra.length > 0) {
-    throw new Error(`expected one action button, received ${extra.length + 1}`);
+  const saveLabel = i18n.t('common.save');
+  const button = root
+    .findAll(node => node.type === PRESSABLE && (node.props as WidgetProps).role === 'button')
+    .find(candidate =>
+      candidate
+        .findAll(node => node.type === TEXT)
+        .some(node => (node.props as WidgetProps).children === saveLabel)
+    );
+  if (button === undefined) {
+    throw new Error('the Save button was not rendered');
   }
   const onPress = pressHandler((button.props as WidgetProps).onPress);
   act(() => {
@@ -289,7 +298,19 @@ type DraftBox = { settle: (value: OrgModeFormDraft | null) => void };
  * A form whose draft state the test can settle: the mocked store is a plain
  * object, so swapping it needs a render of the same form instance.
  */
-function DraftHarness({ box, mode }: Readonly<{ box: DraftBox; mode: OrgMode | undefined }>) {
+function DraftHarness({
+  box,
+  mode,
+  isBuiltIn,
+  isOverridden,
+  modes,
+}: Readonly<{
+  box: DraftBox;
+  mode: OrgMode | undefined;
+  isBuiltIn?: boolean;
+  isOverridden?: boolean;
+  modes: readonly OrgMode[];
+}>) {
   const [, setVersion] = useState(0);
   box.settle = value => {
     draft.state = { kind: 'ready', value, save: draft.save, clear: draft.clear };
@@ -297,17 +318,37 @@ function DraftHarness({ box, mode }: Readonly<{ box: DraftBox; mode: OrgMode | u
       setVersion(version => version + 1);
     });
   };
-  return createElement(ModeForm, { organizationId: 'org-1', mode, existingModes });
+  return createElement(ModeForm, {
+    organizationId: 'org-1',
+    mode,
+    isBuiltIn,
+    isOverridden,
+    existingModes: modes,
+  });
 }
 
+type MountModeOptions = Readonly<{
+  isBuiltIn?: boolean;
+  isOverridden?: boolean;
+  existingModes?: readonly OrgMode[];
+}>;
+
 // eslint-disable-next-line typescript-eslint/promise-function-async -- returning the harness promise unchanged
-function mountGatedForm(mode: OrgMode | undefined) {
+function mountGatedForm(mode: OrgMode | undefined, options: MountModeOptions = {}) {
   const box: DraftBox = {
     // Overwritten by the harness on mount; typed as a real body so the lint
     // rule for empty functions stays quiet.
     settle: () => undefined,
   };
-  return renderWithProviders(createElement(DraftHarness, { box, mode })).then(result => ({
+  return renderWithProviders(
+    createElement(DraftHarness, {
+      box,
+      mode,
+      isBuiltIn: options.isBuiltIn,
+      isOverridden: options.isOverridden,
+      modes: options.existingModes ?? existingModes,
+    })
+  ).then(result => ({
     ...result,
     box,
   }));
@@ -618,6 +659,106 @@ describe('ModeForm identifier requirement', () => {
     expect(mutations.create.mutate).toHaveBeenCalledOnce();
     expect(mutations.create.mutate).toHaveBeenCalledWith(
       { name: 'Security Reviewer', slug: 'security-reviewer', config: expect.anything() },
+      expect.anything()
+    );
+
+    unmount();
+  });
+});
+
+describe('ModeForm built-in modes', () => {
+  it('locks name and slug on an unstored built-in and creates the override on Save', async () => {
+    const entry = resolveOrgModeEntry('default-architect', [], 'org-1');
+    if (!entry) {
+      throw new Error('the default architect mode did not resolve');
+    }
+    const { renderer, unmount } = await mountGatedForm(entry.mode, {
+      isBuiltIn: entry.isBuiltIn,
+      isOverridden: entry.isOverridden,
+      existingModes: [],
+    });
+
+    expect(fieldProps(renderer.root, nameLabel).defaultValue).toBe('Architect');
+    expect(fieldProps(renderer.root, nameLabel).disabled).toBe(true);
+    expect(fieldProps(renderer.root, identifierLabel).defaultValue).toBe('architect');
+    expect(fieldProps(renderer.root, identifierLabel).disabled).toBe(true);
+    expect(identifierCaption(renderer.root)).toBe(i18n.t('organization.modes.builtInLockedHint'));
+    expect(
+      renderer.root.findAll(
+        node => node.type === PRESSABLE && (node.props as WidgetProps).role === 'button'
+      )
+    ).toHaveLength(1);
+
+    changeField(renderer.root, roleLabel, 'A custom plan for the organization.');
+    pressSave(renderer.root);
+
+    expect(mutations.create.mutate).toHaveBeenCalledOnce();
+    expect(mutations.create.mutate).toHaveBeenCalledWith(
+      { name: 'Architect', slug: 'architect', config: expect.anything() },
+      expect.anything()
+    );
+    expect(mutations.update.mutate).not.toHaveBeenCalled();
+
+    unmount();
+  });
+
+  it('updates an overridden built-in through the existing row', async () => {
+    const { renderer, unmount } = await mountGatedForm(existingModes[0], {
+      isBuiltIn: true,
+      isOverridden: true,
+    });
+
+    expect(fieldProps(renderer.root, nameLabel).defaultValue).toBe('Architect');
+    expect(fieldProps(renderer.root, identifierLabel).defaultValue).toBe('architect');
+    expect(fieldProps(renderer.root, nameLabel).disabled).toBe(true);
+    expect(fieldProps(renderer.root, identifierLabel).disabled).toBe(true);
+
+    changeField(renderer.root, roleLabel, 'An updated role definition.');
+    pressSave(renderer.root);
+
+    expect(mutations.update.mutate).toHaveBeenCalledOnce();
+    expect(mutations.update.mutate).toHaveBeenCalledWith(
+      {
+        modeId: 'mode-1',
+        name: 'Architect',
+        slug: 'architect',
+        config: expect.anything(),
+      },
+      expect.anything()
+    );
+    expect(mutations.create.mutate).not.toHaveBeenCalled();
+
+    unmount();
+  });
+
+  it('reverts an overridden built-in with preserveRoute', async () => {
+    const { renderer, unmount } = await mountGatedForm(existingModes[0], {
+      isBuiltIn: true,
+      isOverridden: true,
+    });
+
+    pressDelete(renderer.root);
+
+    expect(confirmMock).toHaveBeenCalledOnce();
+    expect(confirmMock.mock.calls[0]?.[0]).toMatchObject({
+      title: i18n.t('organization.modes.revertTitle'),
+      confirmLabel: i18n.t('organization.modes.revertAction'),
+    });
+    expect(mutations.remove.mutate).toHaveBeenCalledExactlyOnceWith(
+      { modeId: 'mode-1', preserveRoute: true },
+      expect.anything()
+    );
+
+    unmount();
+  });
+
+  it('keeps custom mode deletion without preserveRoute', async () => {
+    const { renderer, unmount } = await mountGatedForm(existingModes[0]);
+
+    pressDelete(renderer.root);
+
+    expect(mutations.remove.mutate).toHaveBeenCalledExactlyOnceWith(
+      { modeId: 'mode-1' },
       expect.anything()
     );
 

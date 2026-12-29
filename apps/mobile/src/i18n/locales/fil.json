@@ -1687,6 +1687,13 @@
       "disconnectTitle": "Idiskonekta ang Bitbucket?",
       "disconnectMessage": "Ititigil ng Kilo ang pagsusuri ng mga pull request sa Bitbucket para sa organisasyong ito. Maaari kang kumonekta muli anumang oras.",
       "disconnectFailed": "Hindi ma-idiskonekta ang Bitbucket. Subukan muli."
+    },
+    "compute": {
+      "description": "Piliin ang machine kung saan tumatakbo ang bawat pagsusuri ng code. Ginagamit ng Kilo default ang nakalaang compute para sa pagsusuri.",
+      "loadFailed": "Hindi ma-load ang mga alok ng compute.",
+      "emptyDescription": "Gumagamit ang mga pagsusuri ng code ng nakalaang compute ng Kilo para sa pagsusuri hanggang sa magkaroon ng BYOC allocation na may kakayahang magsagawa ng pagsusuri.",
+      "emptyTitle": "Walang magagamit na BYOC compute",
+      "readOnly": "Tanging mga owner, admin, at billing manager ng organisasyon lang ang maaaring magbago ng compute."
     }
   },
   "securityAgent": {

@@ -1687,6 +1687,13 @@
       "disconnectTitle": "Tenganisha Bitbucket?",
       "disconnectMessage": "Kilo itaacha kukagua maombi ya kuvuta ya Bitbucket kwa shirika hili. Unaweza kuunganisha tena wakati wowote.",
       "disconnectFailed": "Imeshindikana kutenganisha Bitbucket. Jaribu tena."
+    },
+    "compute": {
+      "description": "Chagua mashine ambayo kila ukaguzi wa msimbo unaendeshwa kwayo. Chaguo-msingi la Kilo hutumia kompyuta maalum ya ukaguzi.",
+      "loadFailed": "Imeshindikana kupakia ofa za kompyuta.",
+      "emptyDescription": "Ukaguzi wa msimbo hutumia rasilimali maalum za kompyuta za ukaguzi za Kilo hadi ugawaji wa BYOC wenye uwezo wa kufanya ukaguzi upatikane.",
+      "emptyTitle": "Hakuna rasilimali za kompyuta za BYOC zinazopatikana",
+      "readOnly": "Ni wamiliki wa shirika, wasimamizi, na wasimamizi wa malipo pekee wanaoweza kubadilisha rasilimali za kompyuta."
     }
   },
   "securityAgent": {

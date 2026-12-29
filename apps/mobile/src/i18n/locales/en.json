@@ -1396,6 +1396,13 @@
     }
   },
   "codeReviewer": {
+    "compute": {
+      "description": "Choose the machine each code review runs on. Kilo default uses the dedicated review compute.",
+      "emptyDescription": "Code reviews use Kilo's dedicated review compute until a review-capable BYOC allocation is available.",
+      "emptyTitle": "No BYOC compute available",
+      "loadFailed": "Could not load compute offers.",
+      "readOnly": "Only organization owners, admins, and billing managers can change compute."
+    },
     "focusAreas": {
       "title": "Focus areas",
       "hint": "Leave all unselected to review everything."

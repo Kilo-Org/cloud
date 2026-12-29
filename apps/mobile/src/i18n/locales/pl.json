@@ -1135,6 +1135,13 @@
       "disconnectTitle": "Odłączyć Bitbucket?",
       "disconnectMessage": "Kilo przestanie przeglądać pull requesty w Bitbucket dla tej organizacji. Możesz połączyć ponownie w dowolnym momencie.",
       "disconnectFailed": "Nie udało się odłączyć Bitbucket. Spróbuj ponownie."
+    },
+    "compute": {
+      "description": "Wybierz maszynę, na której uruchamiany jest każdy przegląd kodu. Domyślne ustawienie Kilo korzysta z dedykowanych zasobów obliczeniowych do przeglądów.",
+      "loadFailed": "Nie udało się wczytać ofert zasobów obliczeniowych.",
+      "emptyDescription": "Przeglądy kodu korzystają z dedykowanych zasobów obliczeniowych Kilo przeznaczonych do przeglądów, dopóki nie będzie dostępny przydział BYOC umożliwiający przegląd.",
+      "emptyTitle": "Brak dostępnych zasobów obliczeniowych BYOC",
+      "readOnly": "Tylko właściciele organizacji, administratorzy i osoby zarządzające rozliczeniami mogą zmieniać zasoby obliczeniowe."
     }
   },
   "securityAgent": {

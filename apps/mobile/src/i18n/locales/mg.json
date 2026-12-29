@@ -1687,6 +1687,13 @@
       "disconnectTitle": "Hampifandraisina ve i Bitbucket?",
       "disconnectMessage": "Hijanona tsy hamarina PR Bitbucket ho an'ity fikambanana ity ny Kilo. Afaka mampifandray indray ianao amin'ny fotoana rehetra.",
       "disconnectFailed": "Tsy afaka nanapaka ny fifandraisana Bitbucket. Andramo indray."
+    },
+    "compute": {
+      "description": "Safidio ny milina hiasan'ny fanamarinana kaody tsirairay. Ny Kilo default dia mampiasa ny solosaina fanamarinana natokana.",
+      "loadFailed": "Tsy nety nampidirina ny tolotra solosaina.",
+      "emptyDescription": "Mampiasa ny fikajiana natokan'ny Kilo ho an'ny fanamarinana ny fanamarinana kaody mandra-pisy fizarana BYOC mahavita fanamarinana azo ampiasaina.",
+      "emptyTitle": "Tsy misy fikajiana BYOC azo ampiasaina",
+      "readOnly": "Ny tompon'ny fikambanana, ny mpitantana, ary ny mpitantana ny faktiora ihany no afaka manova ny fikajiana."
     }
   },
   "securityAgent": {

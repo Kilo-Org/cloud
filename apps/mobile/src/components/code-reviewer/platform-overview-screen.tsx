@@ -13,6 +13,7 @@ import {
   resolveRowOnPress,
 } from '@/components/code-reviewer/platform-overview-rows';
 import { ProviderConnectState } from '@/components/code-reviewer/provider-connect-state';
+import { ReviewerComputeSection } from '@/components/code-reviewer/reviewer-compute-section';
 import { ReviewerPreferencesSection } from '@/components/code-reviewer/reviewer-preferences-section';
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { ReviewerErrorScreen } from '@/components/code-reviewer/reviewer-error-screen';
@@ -25,7 +26,11 @@ import { RowGroup } from '@/components/ui/row-group';
 import { renderRowTrailing } from '@/components/ui/row-trailing';
 import { Text } from '@/components/ui/text';
 import { TabScreenScrollView } from '@/components/tab-screen';
-import { PLATFORM_CAPABILITIES, type ReviewerPlatform } from '@/lib/code-reviewer-config';
+import {
+  isPersonal,
+  PLATFORM_CAPABILITIES,
+  type ReviewerPlatform,
+} from '@/lib/code-reviewer-config';
 import { canConnectProvider } from '@/lib/code-reviewer-status';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
@@ -334,6 +339,19 @@ export function PlatformOverviewScreen({
                   />
                 ))}
               </RowGroup>
+
+              {!isPersonal(scope) && (
+                <ReviewerComputeSection
+                  scope={scope}
+                  platform={platform}
+                  savedAllocation={data.sandboxAllocation ?? null}
+                  canEdit={canEdit}
+                  isSaving={save.isPending}
+                  onSave={patch => {
+                    save.mutate(patch);
+                  }}
+                />
+              )}
 
               <ReviewerPreferencesSection
                 platform={platform}

@@ -1096,6 +1096,13 @@
       "disconnectTitle": "Disconnettere Bitbucket?",
       "disconnectMessage": "Kilo smetterà di esaminare le pull request di Bitbucket per questa organizzazione. Puoi riconnettere in qualsiasi momento.",
       "disconnectFailed": "Impossibile disconnettere Bitbucket. Riprova."
+    },
+    "compute": {
+      "description": "Scegli la macchina su cui viene eseguita ogni revisione del codice. L'impostazione predefinita di Kilo usa le risorse di calcolo dedicate per le revisioni.",
+      "loadFailed": "Impossibile caricare le offerte di calcolo.",
+      "emptyDescription": "Le revisioni del codice usano il compute dedicato alle revisioni di Kilo finché non è disponibile un'allocazione BYOC idonea alle revisioni.",
+      "emptyTitle": "Nessun compute BYOC disponibile",
+      "readOnly": "Solo i proprietari dell'organizzazione, gli amministratori e i responsabili della fatturazione possono modificare il compute."
     }
   },
   "securityAgent": {

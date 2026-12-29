@@ -1687,6 +1687,13 @@
       "disconnectTitle": "Bitbucket walqunnamtii cituu?",
       "disconnectMessage": "Kilo dhaabbata kanaaf PR Bitbucket sakatta'uu dhaaba. Yeroo barbaadde irra deebi'ii walqunnamsiisuu dandeessa.",
       "disconnectFailed": "Walqunnamtii Bitbucket cituun hin danda'amne. Irra deebi'ii yaali."
+    },
+    "compute": {
+      "description": "Mashiina sakatta'aan koodii tokkoon tokkoon isaa irratti hojjetu filadhu. Durtii Kilo kompiitarii sakatta'aa addaa fayyadama.",
+      "loadFailed": "Dhiyeessii kompiitarii fe'uun hin danda'amne.",
+      "emptyDescription": "Sakatta'awwan koodii kompiitarii sakatta'aaf adda ta'e kan Kiloo fayyadamu, hanga ramaddiin BYOC sakatta'a danda'u argamutti.",
+      "emptyTitle": "Kompiitariin BYOC hin argamu",
+      "readOnly": "Abbootii dhaabbataa, bulchitoota fi bulchitoota kaffaltii qofatu kompiitarii jijjiiruu danda'u."
     }
   },
   "securityAgent": {

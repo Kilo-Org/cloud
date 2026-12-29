@@ -1687,6 +1687,13 @@
       "disconnectTitle": "Kas katkestada Bitbucketi ühendus?",
       "disconnectMessage": "Kilo lõpetab selle organisatsiooni Bitbucketi tõmbetaotluste ülevaatamise. Saad igal ajal uuesti ühendada.",
       "disconnectFailed": "Bitbucketi ühendust ei õnnestunud katkestada. Proovi uuesti."
+    },
+    "compute": {
+      "description": "Vali masin, millel iga koodiülevaatus käivitub. Kilo vaikevalik kasutab ülevaatuseks ettenähtud arvutusvõimsust.",
+      "loadFailed": "Arvutusressursside pakkumisi ei õnnestunud laadida.",
+      "emptyDescription": "Koodiülevaatused kasutavad Kilo spetsiaalset ülevaatuse arvutusvõimsust, kuni saadaval on ülevaatuseks sobiv BYOC-eraldis.",
+      "emptyTitle": "BYOC-arvutusvõimsus pole saadaval",
+      "readOnly": "Ainult organisatsiooni omanikud, administraatorid ja arveldushaldurid saavad arvutusvõimsust muuta."
     }
   },
   "securityAgent": {

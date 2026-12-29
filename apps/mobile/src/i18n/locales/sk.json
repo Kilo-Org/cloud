@@ -1749,6 +1749,13 @@
       "disconnectTitle": "Odpojiť Bitbucket?",
       "disconnectMessage": "Kilo prestane kontrolovať PR v Bitbuckete pre túto organizáciu. Môžete ho znova pripojiť kedykoľvek.",
       "disconnectFailed": "Nepodarilo sa odpojiť Bitbucket. Skúste to znova."
+    },
+    "compute": {
+      "description": "Vyberte počítač, na ktorom sa spustí každá kontrola kódu. Predvolená možnosť Kilo používa vyhradené výpočtové prostriedky na kontrolu.",
+      "loadFailed": "Nepodarilo sa načítať ponuky výpočtových prostriedkov.",
+      "emptyDescription": "Kontrola kódu používa vyhradený výpočtový výkon Kilo na kontrolu, kým nie je dostupná alokácia BYOC schopná vykonávať kontrolu.",
+      "emptyTitle": "Nie je dostupný žiadny výpočtový výkon BYOC",
+      "readOnly": "Výpočtový výkon môžu zmeniť iba vlastníci organizácie, správcovia a manažéri fakturácie."
     }
   },
   "securityAgent": {

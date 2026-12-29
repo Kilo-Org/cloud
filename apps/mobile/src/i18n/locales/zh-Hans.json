@@ -1120,6 +1120,13 @@
       "disconnectTitle": "断开 Bitbucket？",
       "disconnectMessage": "Kilo 将停止为此组织审查 Bitbucket 拉取请求。你可以随时再次连接。",
       "disconnectFailed": "无法断开 Bitbucket。请重试。"
+    },
+    "compute": {
+      "description": "选择每次代码审查运行所在的机器。Kilo 默认使用专用的审查计算资源。",
+      "loadFailed": "无法加载计算资源选项。",
+      "emptyDescription": "代码审查使用 Kilo 的专用审查计算资源，直到有支持审查的 BYOC 分配可用。",
+      "emptyTitle": "无可用 BYOC 计算资源",
+      "readOnly": "只有组织所有者、管理员和账单管理员可以更改计算资源。"
     }
   },
   "securityAgent": {

@@ -1687,6 +1687,13 @@
       "disconnectTitle": "Bitbucket جلا کړئ؟",
       "disconnectMessage": "Kilo به د دې سازمان لپاره د Bitbucket pull requestونو بیاکتنه ودروي. تاسو هر وخت بیا نښلولی شئ.",
       "disconnectFailed": "Bitbucket جلا نه شو. بیا هڅه وکړئ."
+    },
+    "compute": {
+      "description": "هغه ماشین وټاکئ چې هره کوډ بیاکتنه پرې چلېږي. د Kilo اصلي حالت ځانګړې بیاکتنې کمپیوټ کاروي.",
+      "loadFailed": "د کمپیوټ وړاندیزونه بار نه شول.",
+      "emptyDescription": "د کوډ بیاکتنې د Kilo ځانګړی د بیاکتنې کمپیوټ کاروي تر هغه چې د بیاکتنې وړ BYOC تخصیص شتون ولري.",
+      "emptyTitle": "هېڅ BYOC کمپیوټ نشته",
+      "readOnly": "یوازې د سازمان مالکان، اډمینان او د بیلنګ مدیران کولی شي کمپیوټ بدل کړي."
     }
   },
   "securityAgent": {

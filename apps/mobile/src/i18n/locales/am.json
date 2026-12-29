@@ -1687,6 +1687,13 @@
       "disconnectTitle": "Bitbucketን ማለያየት ይፈልጋሉ?",
       "disconnectMessage": "Kilo ለዚህ ድርጅት የBitbucket PRዎችን መገምገም ያቆማል። በማንኛውም ጊዜ እንደገና ማገናኘት ይችላሉ።",
       "disconnectFailed": "Bitbucketን ማለያየት አልተቻለም። እንደገና ይሞክሩ።"
+    },
+    "compute": {
+      "description": "እያንዳንዱ የኮድ ግምገማ የሚሰራበትን ማሽን ይምረጡ። የKilo ነባሪ ልዩ የግምገማ ኮምፒውትን ይጠቀማል።",
+      "loadFailed": "የኮምፒውት አማራጾችን መጫን አልተቻለም።",
+      "emptyDescription": "የኮድ ግምገማዎች ግምገማ የሚችል የBYOC ምደባ እስኪገኝ ድረስ የKilo የተወሰነ የግምገማ ኮምፒውትን ይጠቀማሉ።",
+      "emptyTitle": "የBYOC ኮምፒውት አይገኝም",
+      "readOnly": "የድርጅት ባለቤቶች፣ አስተዳዳሪዎች እና የክፍያ አስተዳዳሪዎች ብቻ ኮምፒውትን መቀየር ይችላሉ።"
     }
   },
   "securityAgent": {

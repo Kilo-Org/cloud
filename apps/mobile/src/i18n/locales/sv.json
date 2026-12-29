@@ -1687,6 +1687,13 @@
       "disconnectTitle": "Koppla bort Bitbucket?",
       "disconnectMessage": "Kilo kommer att sluta granska Bitbucket pull requests för den här organisationen. Du kan ansluta igen när som helst.",
       "disconnectFailed": "Det gick inte att koppla bort Bitbucket. Försök igen."
+    },
+    "compute": {
+      "description": "Välj den maskin som varje kodgranskning körs på. Kilos standard använder den dedikerade granskningsberäkningen.",
+      "loadFailed": "Kunde inte läsa in beräkningserbjudanden.",
+      "emptyDescription": "Kodgranskningar använder Kilos dedikerade granskningskapacitet tills en BYOC-tilldelning som kan hantera granskningar är tillgänglig.",
+      "emptyTitle": "Ingen BYOC-beräkningskapacitet tillgänglig",
+      "readOnly": "Endast organisationsägare, administratörer och faktureringsansvariga kan ändra beräkningskapacitet."
     }
   },
   "securityAgent": {

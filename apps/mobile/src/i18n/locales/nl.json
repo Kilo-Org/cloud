@@ -1125,6 +1125,13 @@
       "disconnectTitle": "Bitbucket ontkoppelen?",
       "disconnectMessage": "Kilo stopt met het beoordelen van Bitbucket-pull requests voor deze organisatie. Je kunt op elk moment opnieuw koppelen.",
       "disconnectFailed": "Bitbucket kon niet worden ontkoppeld. Probeer het opnieuw."
+    },
+    "compute": {
+      "description": "Kies de machine waarop elke code review draait. De Kilo-standaard gebruikt de speciale compute voor reviews.",
+      "loadFailed": "Kon de compute-opties niet laden.",
+      "emptyDescription": "Codebeoordelingen gebruiken Kilo's eigen rekenkracht voor beoordelingen totdat een BYOC-toewijzing beschikbaar is die beoordelingen ondersteunt.",
+      "emptyTitle": "Geen BYOC-rekenkracht beschikbaar",
+      "readOnly": "Alleen eigenaren, beheerders en factuurbeheerders van de organisatie kunnen de rekenkracht wijzigen."
     }
   },
   "securityAgent": {

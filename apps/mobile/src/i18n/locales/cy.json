@@ -1811,6 +1811,13 @@
       "disconnectTitle": "Datgysylltu Bitbucket?",
       "disconnectMessage": "Bydd Kilo yn stopio adolygu ceisiadau tynnu Bitbucket ar gyfer y sefydliad hwn. Gallwch gysylltu eto ar unrhyw adeg.",
       "disconnectFailed": "Ni ellid datgysylltu Bitbucket. Rhowch gynnig arall."
+    },
+    "compute": {
+      "description": "Dewiswch y peiriant y mae pob adolygiad cod yn rhedeg arno. Mae rhagosodiad Kilo yn defnyddio'r cyfrifiant adolygu pwrpasol.",
+      "loadFailed": "Ni ellid llwytho cynigion cyfrifiant.",
+      "emptyDescription": "Mae adolygiadau cod yn defnyddio cyfrifiad adolygu pwrpasol Kilo nes bod dyraniad BYOC sy'n gallu adolygu ar gael.",
+      "emptyTitle": "Nid oes cyfrifiad BYOC ar gael",
+      "readOnly": "Dim ond perchnogion sefydliadau, gweinyddwyr, a rheolwyr bilio all newid cyfrifiad."
     }
   },
   "securityAgent": {

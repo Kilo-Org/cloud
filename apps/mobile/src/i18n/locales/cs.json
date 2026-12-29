@@ -1749,6 +1749,13 @@
       "disconnectTitle": "Odpojit Bitbucket?",
       "disconnectMessage": "Kilo přestane pro tuto organizaci kontrolovat pull requesty v Bitbucketu. Kdykoli se můžete znovu připojit.",
       "disconnectFailed": "Bitbucket se nepodařilo odpojit. Zkuste to znovu."
+    },
+    "compute": {
+      "description": "Vyberte stroj, na kterém bude každá kontrola kódu probíhat. Výchozí nastavení Kilo používá vyhrazené výpočetní prostředky pro kontroly.",
+      "loadFailed": "Nabídky výpočetních prostředků se nepodařilo načíst.",
+      "emptyDescription": "Kontroly kódu používají vyhrazenou výpočetní kapacitu Kilo pro kontroly, dokud není k dispozici alokace BYOC, která dokáže provádět kontroly.",
+      "emptyTitle": "K dispozici není žádná výpočetní kapacita BYOC",
+      "readOnly": "Výpočetní kapacitu mohou měnit jen vlastníci organizace, správci a fakturační manažeři."
     }
   },
   "securityAgent": {

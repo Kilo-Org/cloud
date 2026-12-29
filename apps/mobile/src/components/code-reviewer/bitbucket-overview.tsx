@@ -18,6 +18,7 @@ import {
 } from '@/components/code-reviewer/platform-overview-rows';
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { QueryError } from '@/components/query-error';
+import { ReviewerComputeSection } from '@/components/code-reviewer/reviewer-compute-section';
 import { ReviewerHeader } from '@/components/code-reviewer/reviewer-header';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -379,6 +380,17 @@ export function BitbucketOverview({
                   />
                 ))}
               </RowGroup>
+
+              <ReviewerComputeSection
+                scope={scope}
+                platform="bitbucket"
+                savedAllocation={data.sandboxAllocation ?? null}
+                canEdit={canEdit}
+                isSaving={save.isPending}
+                onSave={patch => {
+                  save.mutate(patch);
+                }}
+              />
 
               {!canEdit && (
                 <Text className="text-center text-xs text-muted-foreground">

@@ -1660,6 +1660,13 @@
       "disconnectTitle": "Putuskan sambungan Bitbucket?",
       "disconnectMessage": "Kilo akan berhenti menyemak PR Bitbucket untuk organisasi ini. Anda boleh menyambung semula pada bila-bila masa.",
       "disconnectFailed": "Tidak dapat memutuskan sambungan Bitbucket. Cuba lagi."
+    },
+    "compute": {
+      "description": "Pilih mesin untuk menjalankan setiap semakan kod. Lalai Kilo menggunakan pengiraan semakan khusus.",
+      "loadFailed": "Tidak dapat memuatkan tawaran pengiraan.",
+      "emptyDescription": "Semakan kod menggunakan pengkomputeran semakan khusus Kilo sehingga peruntukan BYOC yang mampu menyemak tersedia.",
+      "emptyTitle": "Tiada pengkomputeran BYOC tersedia",
+      "readOnly": "Hanya pemilik organisasi, pentadbir dan pengurus bil boleh menukar pengkomputeran."
     }
   },
   "securityAgent": {

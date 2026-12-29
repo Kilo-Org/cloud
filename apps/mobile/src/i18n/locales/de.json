@@ -1125,6 +1125,13 @@
       "disconnectTitle": "Bitbucket trennen?",
       "disconnectMessage": "Kilo wird keine Bitbucket-Pull-Requests mehr für diese Organisation prüfen. Du kannst die Verbindung jederzeit erneut herstellen.",
       "disconnectFailed": "Bitbucket konnte nicht getrennt werden. Versuche es erneut."
+    },
+    "compute": {
+      "description": "Wähle die Maschine, auf der jede Codeprüfung ausgeführt wird. Die Kilo-Standardeinstellung nutzt die dedizierte Prüf-Compute.",
+      "loadFailed": "Compute-Angebote konnten nicht geladen werden.",
+      "emptyDescription": "Code-Reviews verwenden Kilos dedizierte Review-Compute-Ressourcen, bis eine BYOC-Zuweisung mit Review-Funktion verfügbar ist.",
+      "emptyTitle": "Kein BYOC-Compute verfügbar",
+      "readOnly": "Nur Inhaber, Admins und Abrechnungsmanager der Organisation können das Compute ändern."
     }
   },
   "securityAgent": {

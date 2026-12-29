@@ -1120,6 +1120,13 @@
       "disconnectTitle": "Bitbucketの接続を解除しますか？",
       "disconnectMessage": "Kiloはこの組織のBitbucketプルリクエストのレビューを停止します。いつでも再度接続できます。",
       "disconnectFailed": "Bitbucketの接続を解除できませんでした。もう一度お試しください。"
+    },
+    "compute": {
+      "description": "各コードレビューが実行されるマシンを選択してください。Kiloのデフォルトでは、レビュー専用のコンピュートが使用されます。",
+      "loadFailed": "コンピュートオファーを読み込めませんでした。",
+      "emptyDescription": "レビュー可能なBYOC割り当てが利用可能になるまで、コードレビューはKiloの専用レビューコンピュートを使用します。",
+      "emptyTitle": "利用可能なBYOCコンピュートがありません",
+      "readOnly": "コンピュートを変更できるのは、組織のオーナー、管理者、請求管理者のみです。"
     }
   },
   "securityAgent": {

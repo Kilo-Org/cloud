@@ -1687,6 +1687,13 @@
       "disconnectTitle": "Vil du afbryde Bitbucket?",
       "disconnectMessage": "Kilo stopper med at gennemgå Bitbucket-pull requests for denne organisation. Du kan oprette forbindelse igen når som helst.",
       "disconnectFailed": "Kunne ikke afbryde Bitbucket. Prøv igen."
+    },
+    "compute": {
+      "description": "Vælg den maskine, som hver kodegennemgang kører på. Kilos standard bruger den dedikerede gennemgangsberegning.",
+      "loadFailed": "Kunne ikke indlæse beregningstilbud.",
+      "emptyDescription": "Kodegennemgange bruger Kilos dedikerede compute til gennemgange, indtil en gennemgangsegnet BYOC-tildeling er tilgængelig.",
+      "emptyTitle": "Ingen BYOC-compute tilgængelig",
+      "readOnly": "Kun organisationsejere, administratorer og faktureringsansvarlige kan ændre compute."
     }
   },
   "securityAgent": {

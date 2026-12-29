@@ -1687,6 +1687,13 @@
       "disconnectTitle": "Të shkëputet Bitbucket?",
       "disconnectMessage": "Kilo do të ndalojë shqyrtimin e kërkesave për tërheqje në Bitbucket për këtë organizatë. Mund të lidhesh përsëri në çdo kohë.",
       "disconnectFailed": "Nuk u shkëput Bitbucket. Provo përsëri."
+    },
+    "compute": {
+      "description": "Zgjidh makinën në të cilën ekzekutohet çdo shqyrtim kodi. Parazgjedhja e Kilo përdor llogaritjen e dedikuar të shqyrtimit.",
+      "loadFailed": "Nuk u ngarkuan ofertat e llogaritjes.",
+      "emptyDescription": "Shqyrtimet e kodit përdorin llogaritjen e dedikuar të shqyrtimit të Kilo derisa të jetë i disponueshëm një alokim BYOC i aftë për shqyrtim.",
+      "emptyTitle": "Asnjë llogaritje BYOC nuk është e disponueshme",
+      "readOnly": "Vetëm pronarët e organizatës, administratorët dhe menaxherët e faturimit mund të ndryshojnë llogaritjen."
     }
   },
   "securityAgent": {

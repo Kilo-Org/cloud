@@ -1687,6 +1687,13 @@
       "disconnectTitle": "Aftengja Bitbucket?",
       "disconnectMessage": "Kilo hættir að yfirfara Bitbucket-sameiningarbeiðnir fyrir þessi samtök. Þú getur tengt aftur hvenær sem er.",
       "disconnectFailed": "Ekki tókst að aftengja Bitbucket. Reyndu aftur."
+    },
+    "compute": {
+      "description": "Veldu vélina sem hver yfirferð kóðans keyrir á. Sjálfgefið í Kilo notar sérstaka reiknigetu fyrir yfirferð.",
+      "loadFailed": "Ekki tókst að sækja reiknitilboð.",
+      "emptyDescription": "Kóðarýni notar sérstakt reikniafl Kilo fyrir yfirferðir þar til yfirferðarhæf BYOC-úthlutun er tiltæk.",
+      "emptyTitle": "Ekkert BYOC-reikniafl tiltækt",
+      "readOnly": "Aðeins eigendur, stjórnendur og greiðslustjórar samtakanna geta breytt reikniafli."
     }
   },
   "securityAgent": {

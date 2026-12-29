@@ -1661,6 +1661,13 @@
       "disconnectTitle": "Wepụ njikọ Bitbucket?",
       "disconnectMessage": "Kilo ga-akwụsị ịnyocha PR Bitbucket maka otu a. Ị nwere ike ijikọ ọzọ n'oge ọ bụla.",
       "disconnectFailed": "Enweghị ike ịwepụ njikọ Bitbucket. Nwaa ọzọ."
+    },
+    "compute": {
+      "description": "Họrọ igwe nke nyocha koodu ọ bụla na-agba na ya. Nke ndabara Kilo na-eji ngụkọ nyocha a raara nye.",
+      "loadFailed": "Enweghị ike ibudata nhọrọ ngụkọ.",
+      "emptyDescription": "Nyocha koodu na-eji kọmputa nyocha pụrụ iche nke Kilo ruo mgbe oke BYOC nwere ike ịnyocha dị.",
+      "emptyTitle": "Enweghị kọmputa BYOC dị",
+      "readOnly": "Naanị ndị nwe otu, ndị nchịkwa, na ndị njikwa ụgwọ nwere ike ịgbanwe kọmputa."
     }
   },
   "securityAgent": {

@@ -1687,6 +1687,13 @@
       "disconnectTitle": "Momotu a Bitbucket?",
       "disconnectMessage": "Ka whakamutu a Kilo i te arotake i ngā tono kume Bitbucket mō tēnei rōpū. Ka taea e koe te hono anō i ngā wā katoa.",
       "disconnectFailed": "Kāore i taea te momotu i a Bitbucket. Whakamātau anō."
+    },
+    "compute": {
+      "description": "Kōwhiria te mīhini e whakahaerehia ai ia arotake waehere. Ka whakamahia e te taunoa o Kilo te rorohiko arotake motuhake.",
+      "loadFailed": "Kāore i taea te uta i ngā tuku rorohiko.",
+      "emptyDescription": "Ka whakamahia e ngā arotake waehere te taumahi arotake motuhake a Kilo kia wātea rā anō tētahi tohatoha BYOC e āhei ana ki te arotake.",
+      "emptyTitle": "Kāore he taumahi BYOC e wātea ana",
+      "readOnly": "Ko ngā rangatira rōpū, ngā kaiwhakahaere, me ngā kaiwhakahaere nama anake ka taea te huri i te taumahi."
     }
   },
   "securityAgent": {

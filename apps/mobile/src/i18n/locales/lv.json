@@ -1718,6 +1718,13 @@
       "disconnectTitle": "Atvienot Bitbucket?",
       "disconnectMessage": "Kilo pārtrauks pārskatīt šīs organizācijas Bitbucket pull pieprasījumus. Tu vari atkal izveidot savienojumu jebkurā laikā.",
       "disconnectFailed": "Neizdevās atvienot Bitbucket. Mēģini vēlreiz."
+    },
+    "compute": {
+      "description": "Izvēlies iekārtu, kurā tiek veikta katra koda pārskatīšana. Kilo noklusējums izmanto īpašos pārskatīšanas skaitļošanas resursus.",
+      "loadFailed": "Neizdevās ielādēt skaitļošanas piedāvājumus.",
+      "emptyDescription": "Koda pārskatīšana izmanto Kilo īpašo pārskatīšanas skaitļošanas jaudu, līdz ir pieejams pārskatīšanai piemērots BYOC piešķīrums.",
+      "emptyTitle": "Nav pieejama BYOC skaitļošanas jauda",
+      "readOnly": "Mainīt skaitļošanas jaudu var tikai organizācijas īpašnieki, administratori un norēķinu pārvaldnieki."
     }
   },
   "securityAgent": {

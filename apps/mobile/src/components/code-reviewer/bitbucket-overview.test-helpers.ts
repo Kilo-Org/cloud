@@ -43,6 +43,15 @@ const state = vi.hoisted(() => ({
   motion: { reducedMotion: false },
   orgBoundaryCalls: [] as (string | undefined)[],
   orgBoundary: { resolved: true, resolving: false },
+  save: { isPending: false, mutate: vi.fn() },
+  computeSections: [] as {
+    scope?: string;
+    platform?: string;
+    savedAllocation?: string | null;
+    canEdit?: boolean;
+    isSaving?: boolean;
+    onSave?: (patch: Record<string, unknown>) => void;
+  }[],
 }));
 
 export const config = state.config;
@@ -53,6 +62,8 @@ export const skeletonRenders = state.skeletonRenders;
 export const motion = state.motion;
 export const orgBoundaryCalls = state.orgBoundaryCalls;
 export const orgBoundary = state.orgBoundary;
+export const saveState = state.save;
+export const computeSections = state.computeSections;
 
 vi.mock('react-native', () => ({
   Platform: { OS: 'android' },
@@ -92,6 +103,19 @@ vi.mock('expo-haptics', () => ({ selectionAsync: vi.fn() }));
 vi.mock('@/components/agents/model-selector', () => ({ openModelPicker: vi.fn() }));
 vi.mock('@/components/code-reviewer/bitbucket-setup-recovery', () => ({
   BitbucketSetupRecovery: () => null,
+}));
+vi.mock('@/components/code-reviewer/reviewer-compute-section', () => ({
+  ReviewerComputeSection: (props: {
+    scope?: string;
+    platform?: string;
+    savedAllocation?: string | null;
+    canEdit?: boolean;
+    isSaving?: boolean;
+    onSave?: (patch: Record<string, unknown>) => void;
+  }) => {
+    state.computeSections.push(props);
+    return null;
+  },
 }));
 vi.mock('@/components/code-reviewer/platform-overview-rows', () => ({
   buildOverviewRows: () => [],
@@ -163,7 +187,7 @@ vi.mock('@/lib/hooks/use-code-reviewer', () => ({
     },
     refetch: vi.fn(),
   }),
-  useSaveReviewConfig: () => ({ isPending: false, mutate: vi.fn() }),
+  useSaveReviewConfig: () => ({ isPending: state.save.isPending, mutate: state.save.mutate }),
 }));
 vi.mock('@/lib/hooks/use-bitbucket', () => ({
   useBitbucketIntegrationStatus: () => ({
@@ -207,6 +231,7 @@ export function makeConfig(over: Record<string, unknown> = {}) {
     selectedRepositoryIds: [],
     repositoryModelOverrides: [],
     disableReviewMd: false,
+    sandboxAllocation: null,
     actionRequired: null,
     ...over,
   };
@@ -214,7 +239,7 @@ export function makeConfig(over: Record<string, unknown> = {}) {
 
 const mountedRenderers: TestRenderer.ReactTestRenderer[] = [];
 
-export async function renderScreen() {
+export async function renderScreen(overrides: { canEdit?: boolean } = {}) {
   const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
   // The screen takes live query results; the harness supplies only the fields
   // its body reads, cast once at this boundary.
@@ -222,7 +247,7 @@ export async function renderScreen() {
     scope: 'org_1',
     config,
     toggle: { isPending: false, mutate: vi.fn() },
-    canEdit: true,
+    canEdit: overrides.canEdit ?? true,
     permissionLoading: false,
   } as unknown as Parameters<typeof BitbucketOverview>[0];
   await act(async () => {
@@ -271,4 +296,7 @@ export function resetHarness() {
   queryError.retries = [];
   skeletonRenders.count = 0;
   motion.reducedMotion = false;
+  state.save.isPending = false;
+  state.save.mutate.mockReset();
+  state.computeSections.length = 0;
 }

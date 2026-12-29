@@ -1749,6 +1749,13 @@
       "disconnectTitle": "Odklopim Bitbucket?",
       "disconnectMessage": "Kilo bo prenehal pregledovati pull zahtevke Bitbucketa za to organizacijo. Znova ga lahko povežeš kadar koli.",
       "disconnectFailed": "Bitbucketa ni bilo mogoče odklopiti. Poskusi znova."
+    },
+    "compute": {
+      "description": "Izberi stroj, na katerem se izvaja vsak pregled kode. Privzeta možnost Kilo uporablja namenske računalniške vire za preglede.",
+      "loadFailed": "Ponudb računalniških virov ni bilo mogoče naložiti.",
+      "emptyDescription": "Pregledi kode uporabljajo namenske računalniške vire za preglede v Kilu, dokler ni na voljo alokacija BYOC, ki omogoča preglede.",
+      "emptyTitle": "Ni na voljo računalniških virov BYOC",
+      "readOnly": "Računalniške vire lahko spreminjajo samo lastniki organizacije, skrbniki in upravitelji obračuna."
     }
   },
   "securityAgent": {

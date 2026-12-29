@@ -1687,6 +1687,13 @@
       "disconnectTitle": "Qhawula i-Bitbucket?",
       "disconnectMessage": "I-Kilo izoyeka ukuhlola izicelo zokudonsa ze-Bitbucket zale nhlangano. Ungaxhuma futhi noma nini.",
       "disconnectFailed": "Akukwazekanga ukuqhawula i-Bitbucket. Zama futhi."
+    },
+    "compute": {
+      "description": "Khetha umshini okugijiswa kuwo ukuhlolwa kwekhodi ngakunye. Okuzenzakalelayo kwe-Kilo kusebenzisa ikhomphuyutha yokuhlola emiselwe.",
+      "loadFailed": "Asikwazanga ukulayisha iziphakamiso zekhomphuyutha.",
+      "emptyDescription": "Ukuhlolwa kwekhodi kusebenzisa insiza yokubala yokuhlola ekhethekile ye-Kilo kuze kube khona ukwabiwa kwe-BYOC okukwazi ukuhlola.",
+      "emptyTitle": "Ayikho insiza yokubala ye-BYOC etholakalayo",
+      "readOnly": "Kuphela abanikazi benhlangano, abaphathi, nabaphathi bezokukhokha abangashintsha insiza yokubala."
     }
   },
   "securityAgent": {

@@ -1125,6 +1125,13 @@
       "disconnectTitle": "Bitbucket bağlantısı kesilsin mi?",
       "disconnectMessage": "Kilo bu kuruluş için Bitbucket çekme isteklerini incelemeyi durduracak. İstediğin zaman yeniden bağlanabilirsin.",
       "disconnectFailed": "Bitbucket bağlantısı kesilemedi. Tekrar dene."
+    },
+    "compute": {
+      "description": "Her kod incelemesinin çalıştığı makineyi seç. Kilo varsayılanı, özel inceleme hesaplama kaynağını kullanır.",
+      "loadFailed": "Hesaplama teklifleri yüklenemedi.",
+      "emptyDescription": "Bir incelemeye uygun BYOC tahsisi kullanılabilir hale gelene kadar kod incelemeleri Kilo'nun özel inceleme işlem gücünü kullanır.",
+      "emptyTitle": "Kullanılabilir BYOC işlem gücü yok",
+      "readOnly": "Yalnızca kuruluş sahipleri, yöneticiler ve faturalandırma yöneticileri işlem gücünü değiştirebilir."
     }
   },
   "securityAgent": {

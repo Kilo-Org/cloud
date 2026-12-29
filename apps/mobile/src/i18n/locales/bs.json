@@ -1718,6 +1718,13 @@
       "disconnectTitle": "Prekinuti vezu s Bitbucketom?",
       "disconnectMessage": "Kilo će prestati pregledati Bitbucket pull zahtjeve za ovu organizaciju. Možeš se ponovo povezati u bilo kojem trenutku.",
       "disconnectFailed": "Nije moguće prekinuti vezu s Bitbucketom. Pokušaj ponovo."
+    },
+    "compute": {
+      "description": "Odaberi mašinu na kojoj se pokreće svaki pregled koda. Kilo podrazumijevano koristi namjenske računarske resurse za pregled.",
+      "loadFailed": "Nije moguće učitati ponude računarskih resursa.",
+      "emptyDescription": "Pregledi koda koriste Kilove namjenske računske resurse za preglede dok ne bude dostupna BYOC alokacija koja može obavljati preglede.",
+      "emptyTitle": "Nema dostupnih BYOC računskih resursa",
+      "readOnly": "Samo vlasnici organizacije, administratori i menadžeri naplate mogu mijenjati računske resurse."
     }
   },
   "securityAgent": {

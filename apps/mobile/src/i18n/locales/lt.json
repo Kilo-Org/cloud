@@ -1749,6 +1749,13 @@
       "disconnectTitle": "Atjungti Bitbucket?",
       "disconnectMessage": "Kilo nustos peržiūrėti šios organizacijos Bitbucket pull užklausas. Galėsi prisijungti iš naujo bet kada.",
       "disconnectFailed": "Nepavyko atjungti Bitbucket. Bandyk dar kartą."
+    },
+    "compute": {
+      "description": "Pasirink mašiną, kurioje vyks kiekviena kodo peržiūra. Numatytasis Kilo naudoja peržiūrai skirtus skaičiavimo išteklius.",
+      "loadFailed": "Nepavyko įkelti skaičiavimo pasiūlymų.",
+      "emptyDescription": "Kodo peržiūros naudoja „Kilo“ skirtus peržiūros skaičiavimo išteklius, kol bus prieinamas BYOC paskirstymas, galintis atlikti peržiūras.",
+      "emptyTitle": "Nėra prieinamų BYOC skaičiavimo išteklių",
+      "readOnly": "Tik organizacijos savininkai, administratoriai ir atsiskaitymų valdytojai gali keisti skaičiavimo išteklius."
     }
   },
   "securityAgent": {

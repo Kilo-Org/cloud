@@ -52,6 +52,17 @@ const permission = vi.hoisted(() => ({
 
 const webhookWarning = vi.hoisted(() => ({ shown: false }));
 const saveMutation = vi.hoisted(() => ({ isPending: false, mutate: vi.fn() }));
+const computeSections = vi.hoisted(
+  () =>
+    [] as {
+      scope?: string;
+      platform?: string;
+      savedAllocation?: string | null;
+      canEdit?: boolean;
+      isSaving?: boolean;
+      onSave?: (patch: Record<string, unknown>) => void;
+    }[]
+);
 
 const handoffUrl = vi.hoisted(() =>
   vi.fn((_target: unknown): Promise<string> =>
@@ -151,6 +162,19 @@ vi.mock('@/lib/a11y/announce', () => ({ announceForA11y }));
 vi.mock('@/components/code-reviewer/bitbucket-overview', () => ({
   BitbucketOverview: () => null,
 }));
+vi.mock('@/components/code-reviewer/reviewer-compute-section', () => ({
+  ReviewerComputeSection: (props: {
+    scope?: string;
+    platform?: string;
+    savedAllocation?: string | null;
+    canEdit?: boolean;
+    isSaving?: boolean;
+    onSave?: (patch: Record<string, unknown>) => void;
+  }) => {
+    computeSections.push(props);
+    return null;
+  },
+}));
 vi.mock('@/components/ui/configure-row', () => ({
   // The row primitive is a stub that records what it was handed: this suite
   // asks which rows the screen wires and what a press does, not how a row looks.
@@ -220,6 +244,7 @@ vi.mock('@/components/tab-screen', () => ({
   },
 }));
 vi.mock('@/lib/code-reviewer-config', () => ({
+  isPersonal: (scope: string) => scope === 'personal',
   PLATFORM_CAPABILITIES: {
     github: { label: 'GitHub', reviewMd: true, council: true },
     gitlab: { label: 'GitLab', reviewMd: true, council: true },
@@ -297,6 +322,7 @@ function makeConfig(over: Record<string, unknown> = {}) {
     disableReviewMd: false,
     skipBotPullRequests: false,
     autoResolveFixedThreads: false,
+    sandboxAllocation: null,
     actionRequired: null,
     ...over,
   };
@@ -400,6 +426,7 @@ beforeEach(() => {
   webhookWarning.shown = false;
   saveMutation.isPending = false;
   saveMutation.mutate.mockClear();
+  computeSections.length = 0;
   provider.status = 'connected';
   integrationAccount.login = 'alice';
   connectivity.known = true;
@@ -1293,6 +1320,47 @@ describe('PlatformOverviewScreen council entry', () => {
     const renderer = await render('personal', 'github');
 
     expect(councilRow()).toBeUndefined();
+    renderer.unmount();
+  });
+});
+
+describe('PlatformOverviewScreen compute section', () => {
+  it('does not render the compute section on a personal scope', async () => {
+    config.data = makeConfig({ sandboxAllocation: 'aws-ec2-8g' });
+
+    const renderer = await render('personal', 'github');
+
+    expect(computeSections).toHaveLength(0);
+    renderer.unmount();
+  });
+
+  it('passes the saved allocation to an organization compute section and saves the selection', async () => {
+    config.data = makeConfig({ sandboxAllocation: 'aws-ec2-8g' });
+
+    const renderer = await render('org-1', 'github');
+
+    expect(computeSections.length).toBeGreaterThan(0);
+    const section = computeSections.at(-1);
+    expect(section).toMatchObject({
+      scope: 'org-1',
+      platform: 'github',
+      savedAllocation: 'aws-ec2-8g',
+      canEdit: true,
+    });
+    act(() => {
+      section?.onSave?.({ sandboxAllocation: null });
+    });
+    expect(saveMutation.mutate).toHaveBeenCalledWith({ sandboxAllocation: null });
+    renderer.unmount();
+  });
+
+  it('passes the read-only permission to the compute section', async () => {
+    permission.canEdit = false;
+    config.data = makeConfig();
+
+    const renderer = await render('org-1', 'gitlab');
+
+    expect(computeSections.at(-1)?.canEdit).toBe(false);
     renderer.unmount();
   });
 });

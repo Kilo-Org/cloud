@@ -1687,6 +1687,13 @@
       "disconnectTitle": "Ma ka gooyaa Bitbucket?",
       "disconnectMessage": "Kilo waxay joojin doontaa dib-u-eegista codsiyada pull ee Bitbucket ee ururkan. Waad mar kale ku xiriiri kartaa wakhti kasta.",
       "disconnectFailed": "Lama ka gooyn karin Bitbucket. Mar kale isku day."
+    },
+    "compute": {
+      "description": "Dooro mashiinka dib-u-eegis kasta oo koodhku ku shaqeeyo. Kilo waxay si caadi ah u isticmaashaa xisaabinta dib-u-eegista ee u gaar ah.",
+      "loadFailed": "Lama soo dejin karin xulashooyinka xisaabinta.",
+      "emptyDescription": "Dib-u-eegisyada koodhku waxay isticmaalaan xisaabinta dib-u-eegista gaarka ah ee Kilo ilaa inta la heli karo qoondaynta BYOC ee awood u leh dib-u-eegis.",
+      "emptyTitle": "Ma jiro xisaabin BYOC ah oo la heli karo",
+      "readOnly": "Kaliya milkiilayaasha ururka, maamulayaasha, iyo maareeyayaasha biilasha ayaa beddeli kara xisaabinta."
     }
   },
   "securityAgent": {

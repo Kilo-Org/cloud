@@ -1687,6 +1687,13 @@
       "disconnectTitle": "A cire haɗin Bitbucket?",
       "disconnectMessage": "Kilo zai daina bitar PR na Bitbucket ga wannan ƙungiya. Kana iya sake haɗawa a kowane lokaci.",
       "disconnectFailed": "An kasa cire haɗin Bitbucket. Sake gwadawa."
+    },
+    "compute": {
+      "description": "Zaɓi na'urar da kowace bitar lambar shiri ke gudana a kanta. Tsoho na Kilo yana amfani da keɓaɓɓen lissafin bita.",
+      "loadFailed": "An kasa loda tayin lissafi.",
+      "emptyDescription": "Bitar lambar shiri tana amfani da keɓaɓɓen ƙarfin ƙididdiga na bita na Kilo har sai an sami rabon BYOC mai iya yin bita.",
+      "emptyTitle": "Babu ƙarfin ƙididdiga na BYOC da ke akwai",
+      "readOnly": "Masu mallakar ƙungiya, masu gudanarwa, da masu kula da lissafin kuɗi ne kawai za su iya canza ƙarfin ƙididdiga."
     }
   },
   "securityAgent": {

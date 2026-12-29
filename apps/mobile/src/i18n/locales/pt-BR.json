@@ -1101,6 +1101,13 @@
       "disconnectTitle": "Desconectar o Bitbucket?",
       "disconnectMessage": "O Kilo deixará de revisar pull requests do Bitbucket para esta organização. Você pode conectar novamente a qualquer momento.",
       "disconnectFailed": "Não foi possível desconectar o Bitbucket. Tente novamente."
+    },
+    "compute": {
+      "description": "Escolha a máquina em que cada revisão de código é executada. O padrão do Kilo usa a computação dedicada para revisões.",
+      "loadFailed": "Não foi possível carregar as ofertas de computação.",
+      "emptyDescription": "As revisões de código usam a computação dedicada de revisão do Kilo até que uma alocação BYOC compatível com revisões esteja disponível.",
+      "emptyTitle": "Nenhuma computação BYOC disponível",
+      "readOnly": "Somente proprietários, administradores e gerentes de cobrança da organização podem alterar a computação."
     }
   },
   "securityAgent": {

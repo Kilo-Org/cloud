@@ -1780,6 +1780,13 @@
       "disconnectTitle": "Tiskonnettja Bitbucket?",
       "disconnectMessage": "Kilo se jieqaf jirrevedi pull requests ta' Bitbucket għal din l-organizzazzjoni. Tista' terġa' tqabbad f'kull ħin.",
       "disconnectFailed": "Ma setgħetx tiġi skonnettjata Bitbucket. Erġa' pprova."
+    },
+    "compute": {
+      "description": "Agħżel il-magna li fuqha tiġri kull reviżjoni tal-kodiċi. Il-default ta' Kilo juża l-komputazzjoni ddedikata għar-reviżjoni.",
+      "loadFailed": "Ma setgħux jitgħabbew l-offerti tal-komputazzjoni.",
+      "emptyDescription": "Ir-reviżjonijiet tal-kodiċi jużaw il-komputazzjoni ddedikata għar-reviżjonijiet ta' Kilo sakemm tkun disponibbli allokazzjoni BYOC li tista' tagħmel ir-reviżjonijiet.",
+      "emptyTitle": "M'hemm l-ebda komputazzjoni BYOC disponibbli",
+      "readOnly": "Biss sidien tal-organizzazzjoni, amministraturi, u maniġers tal-ibbilleġġjar jistgħu jibdlu l-komputazzjoni."
     }
   },
   "securityAgent": {

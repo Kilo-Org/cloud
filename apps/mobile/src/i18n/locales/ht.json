@@ -1687,6 +1687,13 @@
       "disconnectTitle": "Dekonekte Bitbucket?",
       "disconnectMessage": "Kilo ap sispann revize demand pull Bitbucket pou òganizasyon sa a. Ou ka konekte ankò nenpòt lè.",
       "disconnectFailed": "Nou pa t ka dekonekte Bitbucket. Eseye ankò."
+    },
+    "compute": {
+      "description": "Chwazi machin chak revizyon kòd ap kouri sou li. Pa defo, Kilo sèvi ak kapasite òdinatè revizyon dedye a.",
+      "loadFailed": "Nou pa t ka chaje ofè kapasite òdinatè yo.",
+      "emptyDescription": "Revizyon kòd yo itilize konput revizyon dedye Kilo a jiskaske yon alokasyon BYOC ki kapab fè revizyon vin disponib.",
+      "emptyTitle": "Pa gen konput BYOC disponib",
+      "readOnly": "Sèlman pwopriyetè òganizasyon yo, admin yo, ak manadjè faktirasyon yo ka chanje konput."
     }
   },
   "securityAgent": {

@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import {
+  computeSections,
   config,
   makeConfig,
   motion,
@@ -19,6 +20,7 @@ import {
   readiness,
   renderScreen,
   resetHarness,
+  saveState,
   skeletonRenders,
   status,
   unmountMountedRenderers,
@@ -229,5 +231,34 @@ describe('BitbucketOverview not-connected state', () => {
     expect(text).not.toContain(i18n.t('prReview.connect.adminOnlyConnectDescription'));
     expect(text).not.toContain('{{');
     expect(connectActions(root)).toHaveLength(0);
+  });
+});
+
+describe('BitbucketOverview compute section', () => {
+  it('passes the saved allocation to the organization compute section and saves a clear', async () => {
+    config.data = makeConfig({ sandboxAllocation: 'aws-ec2-8g' });
+
+    await renderScreen();
+
+    expect(computeSections.length).toBeGreaterThan(0);
+    const section = computeSections.at(-1);
+    expect(section).toMatchObject({
+      scope: 'org_1',
+      platform: 'bitbucket',
+      savedAllocation: 'aws-ec2-8g',
+      canEdit: true,
+    });
+    act(() => {
+      section?.onSave?.({ sandboxAllocation: null });
+    });
+    expect(saveState.mutate).toHaveBeenCalledWith({ sandboxAllocation: null });
+  });
+
+  it('passes the read-only permission to the compute section', async () => {
+    config.data = makeConfig({ sandboxAllocation: 'aws-ec2-8g' });
+
+    await renderScreen({ canEdit: false });
+
+    expect(computeSections.at(-1)?.canEdit).toBe(false);
   });
 });

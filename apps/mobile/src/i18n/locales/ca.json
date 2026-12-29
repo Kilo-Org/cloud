@@ -1718,6 +1718,13 @@
       "disconnectTitle": "Vols desconnectar Bitbucket?",
       "disconnectMessage": "Kilo deixarà de revisar les PR de Bitbucket per a aquesta organització. Pots tornar a connectar en qualsevol moment.",
       "disconnectFailed": "No s'ha pogut desconnectar Bitbucket. Torna-ho a provar."
+    },
+    "compute": {
+      "description": "Tria la màquina en què s'executa cada revisió de codi. L'opció predeterminada de Kilo utilitza el càlcul dedicat per a les revisions.",
+      "loadFailed": "No s'ha pogut carregar les ofertes de càlcul.",
+      "emptyDescription": "Les revisions de codi utilitzen el còmput dedicat de revisió de Kilo fins que hi hagi disponible una assignació BYOC apta per a revisions.",
+      "emptyTitle": "No hi ha còmput BYOC disponible",
+      "readOnly": "Només els propietaris, els administradors i els responsables de facturació de l'organització poden canviar el còmput."
     }
   },
   "securityAgent": {

@@ -1718,6 +1718,13 @@
       "disconnectTitle": "Deconectezi Bitbucket?",
       "disconnectMessage": "Kilo va înceta să revizuiască PR-urile Bitbucket pentru această organizație. Poți reconecta oricând.",
       "disconnectFailed": "Nu s-a putut deconecta Bitbucket. Încearcă din nou."
+    },
+    "compute": {
+      "description": "Alege mașina pe care rulează fiecare revizuire de cod. Opțiunea implicită Kilo folosește calculul dedicat revizuirii.",
+      "loadFailed": "Nu s-au putut încărca ofertele de calcul.",
+      "emptyDescription": "Revizuirile de cod utilizează resursele de calcul dedicate ale Kilo pentru revizuire până când este disponibilă o alocare BYOC capabilă de revizuire.",
+      "emptyTitle": "Nu sunt disponibile resurse de calcul BYOC",
+      "readOnly": "Doar proprietarii, administratorii și managerii de facturare ai organizației pot modifica resursele de calcul."
     }
   },
   "securityAgent": {

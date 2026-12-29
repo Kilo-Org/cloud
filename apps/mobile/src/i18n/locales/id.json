@@ -1120,6 +1120,13 @@
       "disconnectTitle": "Putuskan Bitbucket?",
       "disconnectMessage": "Kilo akan berhenti meninjau pull request Bitbucket untuk organisasi ini. Anda dapat menghubungkan kembali kapan saja.",
       "disconnectFailed": "Tidak dapat memutuskan Bitbucket. Coba lagi."
+    },
+    "compute": {
+      "description": "Pilih mesin tempat setiap tinjauan kode dijalankan. Default Kilo menggunakan komputasi tinjauan khusus.",
+      "loadFailed": "Tidak dapat memuat penawaran komputasi.",
+      "emptyDescription": "Tinjauan kode menggunakan komputasi tinjauan khusus Kilo hingga alokasi BYOC yang mendukung tinjauan tersedia.",
+      "emptyTitle": "Tidak ada komputasi BYOC yang tersedia",
+      "readOnly": "Hanya pemilik organisasi, admin, dan manajer penagihan yang dapat mengubah komputasi."
     }
   },
   "securityAgent": {

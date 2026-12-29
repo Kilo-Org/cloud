@@ -1687,6 +1687,13 @@
       "disconnectTitle": "Deskonektatu Bitbucket?",
       "disconnectMessage": "Kilok erakunde honen Bitbucket pull requestak berrikusteari utziko dio. Edozein unetan konektatu dezakezu berriro.",
       "disconnectFailed": "Ezin izan da Bitbucket deskonektatu. Saiatu berriro."
+    },
+    "compute": {
+      "description": "Aukeratu kode-berrikuspen bakoitza zein makinatan exekutatzen den. Kiloren lehenetsiak berrikuspenerako konputazio dedikatua erabiltzen du.",
+      "loadFailed": "Ezin izan dira konputazio-eskaintzak kargatu.",
+      "emptyDescription": "Kode-berrikuspenek Kiloren berrikuspen-konputazio dedikatua erabiltzen dute, BYOC esleipen berrikuspen-gai bat erabilgarri egon arte.",
+      "emptyTitle": "Ez dago BYOC konputaziorik erabilgarri",
+      "readOnly": "Erakundearen jabeek, administratzaileek eta fakturazio-kudeatzaileek soilik alda dezakete konputazioa."
     }
   },
   "securityAgent": {

@@ -1687,6 +1687,13 @@
       "disconnectTitle": "Bitbucket ayırılsın?",
       "disconnectMessage": "Kilo bu təşkilat üçün Bitbucket PR-lərini yoxlamağı dayandıracaq. İstənilən vaxt yenidən qoşa bilərsiniz.",
       "disconnectFailed": "Bitbucket-u ayırmaq mümkün olmadı. Yenidən cəhd edin."
+    },
+    "compute": {
+      "description": "Hər kod yoxlamasının hansı maşında işləyəcəyini seç. Kilo ilkin olaraq xüsusi yoxlama hesablamasından istifadə edir.",
+      "loadFailed": "Hesablama təkliflərini yükləmək mümkün olmadı.",
+      "emptyDescription": "Kod yoxlamaları yoxlama üçün uyğun BYOC ayrılması mövcud olana qədər Kilo-nun xüsusi yoxlama hesablama resurslarından istifadə edir.",
+      "emptyTitle": "BYOC hesablama resursu mövcud deyil",
+      "readOnly": "Hesablama resurslarını yalnız təşkilat sahibləri, adminlər və ödəniş menecerləri dəyişə bilər."
     }
   },
   "securityAgent": {

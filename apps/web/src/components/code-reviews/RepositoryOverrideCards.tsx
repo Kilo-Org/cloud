@@ -436,14 +436,17 @@ const RepositoryOverrideCardItem = memo(
 
 /**
  * Mounts the interactive card body only once its slot approaches the viewport.
- * The placeholder is identical on the server and during hydration, and an
- * already-mounted card stays mounted so local focus and branch input survive
- * scrolling.
+ * The placeholder is identical on the server and during hydration, keeps the
+ * repository name searchable and focusable for keyboard users, and mounts the
+ * card on focus so offscreen controls stay reachable. An already-mounted card
+ * stays mounted so local focus and branch input survive scrolling.
  */
 function RepositoryOverrideCardSlot(props: RepositoryOverrideCardItemProps) {
   const key = repositoryIdKey(props.card.repositoryId);
   const [mounted, setMounted] = useState(false);
+  const focusOnMountRef = useRef(false);
   const slotRef = useRef<HTMLDivElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (mounted) return;
@@ -466,21 +469,43 @@ function RepositoryOverrideCardSlot(props: RepositoryOverrideCardItemProps) {
     return () => observer.disconnect();
   }, [mounted]);
 
+  useEffect(() => {
+    if (!mounted || !focusOnMountRef.current) return;
+    focusOnMountRef.current = false;
+    cardRef.current?.focus();
+  }, [mounted]);
+
+  const mountFromKeyboard = useCallback(() => {
+    focusOnMountRef.current = true;
+    setMounted(true);
+  }, []);
+
   if (!mounted) {
     return (
       <div
         ref={slotRef}
-        className="rounded-lg"
+        className="bg-surface-inset rounded-lg p-4"
         style={{ minHeight: REPOSITORY_OVERRIDE_CARD_ESTIMATED_HEIGHT }}
         data-repository-override-placeholder={key}
-        aria-hidden="true"
-      />
+      >
+        <button
+          type="button"
+          className="focus-visible:ring-ring/50 font-mono text-sm focus-visible:ring-[3px] focus-visible:outline-none"
+          aria-label={`Show per-repository settings for ${props.card.repoFullName}`}
+          onFocus={mountFromKeyboard}
+          onClick={mountFromKeyboard}
+        >
+          {props.card.repoFullName}
+        </button>
+      </div>
     );
   }
 
   return (
-    <div ref={slotRef} data-repository-override-card={key}>
-      <RepositoryOverrideCardItem {...props} />
+    <div ref={cardRef} tabIndex={-1} data-repository-override-card={key}>
+      <div ref={slotRef} className="rounded-lg">
+        <RepositoryOverrideCardItem {...props} />
+      </div>
     </div>
   );
 }

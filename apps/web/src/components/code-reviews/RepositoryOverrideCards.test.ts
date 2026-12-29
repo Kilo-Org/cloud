@@ -676,6 +676,67 @@ describe('RepositoryOverrideSection', () => {
     }
   });
 
+  it('keeps offscreen placeholders focusable and searchable by repository name', async () => {
+    const manyCards = Array.from({ length: 12 }, (_, index) =>
+      card(index + 100, `acme/repo-${String(index).padStart(3, '0')}`, 'model-a', [])
+    );
+    const globals = globalThis as typeof globalThis & {
+      IntersectionObserver?: typeof IntersectionObserver;
+    };
+    const previousObserver = globals.IntersectionObserver;
+    class MockIntersectionObserver {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+      takeRecords() {
+        return [];
+      }
+    }
+    globals.IntersectionObserver =
+      MockIntersectionObserver as unknown as typeof IntersectionObserver;
+    const focusCalls: Element[] = [];
+    const elementPrototype = (globalThis as typeof globalThis & { HTMLElement: typeof HTMLElement })
+      .HTMLElement.prototype;
+    const originalFocus = elementPrototype.focus;
+    elementPrototype.focus = function focus(this: HTMLElement) {
+      focusCalls.push(this);
+    };
+
+    try {
+      await render(makeProps({ cards: manyCards }));
+
+      const placeholder = container.querySelector<HTMLElement>(
+        '[data-repository-override-placeholder="n:100"]'
+      );
+      expect(placeholder?.textContent).toContain('acme/repo-000');
+      const trigger = placeholder?.querySelector<HTMLButtonElement>('button');
+      expect(trigger?.getAttribute('aria-label')).toContain('acme/repo-000');
+
+      if (!trigger) throw new Error('Placeholder focus trigger missing');
+      await act(async () => {
+        trigger.dispatchEvent(new Event('focusin', { bubbles: true }));
+      });
+      await flush();
+
+      expect(container.querySelectorAll('[data-repository-override-card]')).toHaveLength(1);
+      expect(container.querySelectorAll('[data-repository-override-placeholder]')).toHaveLength(
+        manyCards.length - 1
+      );
+      const mountedCard = container.querySelector<HTMLElement>('[data-repository-override-card]');
+      expect(mountedCard?.getAttribute('tabindex')).toBe('-1');
+      expect(focusCalls).toContain(mountedCard);
+      expect(renderCounts.get('model:model-a')).toBe(1);
+    } finally {
+      elementPrototype.focus = originalFocus;
+      if (previousObserver === undefined) {
+        delete (globals as { IntersectionObserver?: typeof IntersectionObserver })
+          .IntersectionObserver;
+      } else {
+        globals.IntersectionObserver = previousObserver;
+      }
+    }
+  });
+
   it('does not rerender the picker command on scrolls within the mounted window', async () => {
     const manyRepositories = Array.from({ length: 300 }, (_, index) => ({
       id: index + 100,

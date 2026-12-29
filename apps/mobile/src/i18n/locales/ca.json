@@ -2585,7 +2585,12 @@
       "startFreshMessageUnknown": "Això descarta la instantània desada de l'espai de treball, que no s'ha pogut llegir. Es perdran els canvis no confirmats d'aquest espai de treball.",
       "startFreshDone": "S'ha eliminat la instantània de l'espai de treball.",
       "couldNotRemoveSnapshot": "No s'ha pogut eliminar la instantània de l'espai de treball.",
-      "snapshotCaptured": "Instantània de l'espai de treball capturada {{when}}"
+      "snapshotCaptured": "Instantània de l'espai de treball capturada {{when}}",
+      "computeNextStart": "Còmput al proper inici",
+      "computeNextStartNote": "El còmput inclou el temps d'inactivitat fins que s'atura el sandbox. L'ús del model és a part.",
+      "computeIncluded": "Inclòs",
+      "computeNoChargeRollout": "Sense càrrec (desplegament)",
+      "computeUpcoming": "Preu del còmput proper"
     },
     "partRenderer": {
       "updatedFileCount_one": "S'ha actualitzat {{displayCount}} fitxer.",

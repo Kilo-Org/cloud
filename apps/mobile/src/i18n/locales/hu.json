@@ -2535,7 +2535,12 @@
       "startFreshMessageUnknown": "Ez elveti a munkaterület mentett pillanatképét, amelyet nem sikerült beolvasni. A munkaterület nem véglegesített módosításai elvesznek.",
       "startFreshDone": "Munkaterület-pillanatkép eltávolítva.",
       "couldNotRemoveSnapshot": "Nem sikerült eltávolítani a munkaterület-pillanatképet.",
-      "snapshotCaptured": "Munkaterület-pillanatkép rögzítve: {{when}}"
+      "snapshotCaptured": "Munkaterület-pillanatkép rögzítve: {{when}}",
+      "computeNextStart": "Számítás a következő indításkor",
+      "computeNextStartNote": "A számítás magában foglalja a tétlenségi időt a sandbox leállásáig. A modellhasználat külön számolódik.",
+      "computeIncluded": "Beleszámítva",
+      "computeNoChargeRollout": "Díjmentes (bevezetés)",
+      "computeUpcoming": "Várható számítási ár"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fájl frissült.",

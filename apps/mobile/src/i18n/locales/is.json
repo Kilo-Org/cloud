@@ -2535,7 +2535,12 @@
       "startFreshMessageUnknown": "Þetta fleygir vistaðri skyndimynd vinnusvæðisins, sem ekki var hægt að lesa. Breytingar á því vinnusvæði sem hafa ekki verið vistaðar með commit glatast.",
       "startFreshDone": "Skyndimynd vinnusvæðis fjarlægð.",
       "couldNotRemoveSnapshot": "Ekki tókst að fjarlægja skyndimynd vinnusvæðisins.",
-      "snapshotCaptured": "Skyndimynd vinnusvæðis tekin {{when}}"
+      "snapshotCaptured": "Skyndimynd vinnusvæðis tekin {{when}}",
+      "computeNextStart": "Reiknigeta við næstu ræsingu",
+      "computeNextStartNote": "Reiknigeta nær yfir biðtíma þar til sandkassinn stöðvast. Líkananotkun er aðskilin.",
+      "computeIncluded": "Innifalið",
+      "computeNoChargeRollout": "Engin gjaldtaka (útgáfa)",
+      "computeUpcoming": "Væntanlegt verð fyrir reiknigetu"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} skrá var uppfærð.",

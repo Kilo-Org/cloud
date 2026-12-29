@@ -2535,7 +2535,12 @@
       "startFreshMessageUnknown": "See kustutab salvestatud tööruumi hetktõmmise, mida ei õnnestunud lugeda. Selle tööruumi kinnitamata muudatused lähevad kaotsi.",
       "startFreshDone": "Tööruumi hetktõmmis eemaldati.",
       "couldNotRemoveSnapshot": "Tööruumi hetktõmmist ei õnnestunud eemaldada.",
-      "snapshotCaptured": "Tööruumi hetktõmmis jäädvustati {{when}}"
+      "snapshotCaptured": "Tööruumi hetktõmmis jäädvustati {{when}}",
+      "computeNextStart": "Arvutus järgmisel käivitamisel",
+      "computeNextStartNote": "Arvutus hõlmab jõudeaega kuni liivakasti peatamiseni. Mudeli kasutus on eraldi.",
+      "computeIncluded": "Sisaldub",
+      "computeNoChargeRollout": "Tasuta (kasutuselevõtt)",
+      "computeUpcoming": "Tulevane arvutushind"
     },
     "partRenderer": {
       "updatedFileCount_one": "Uuendati {{displayCount}} fail.",

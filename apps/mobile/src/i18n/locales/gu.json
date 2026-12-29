@@ -2535,7 +2535,12 @@
       "startFreshMessageUnknown": "આ સાચવેલો વર્કસ્પેસ સ્નેપશોટ કાઢી નાખશે, જે વાંચી શકાયો નહીં. તે વર્કસ્પેસમાંના કમિટ ન થયેલા ફેરફારો ગુમ થઈ જશે.",
       "startFreshDone": "વર્કસ્પેસ સ્નેપશોટ દૂર કર્યો.",
       "couldNotRemoveSnapshot": "વર્કસ્પેસ સ્નેપશોટ દૂર કરી શકાયો નહીં.",
-      "snapshotCaptured": "વર્કસ્પેસ સ્નેપશોટ {{when}} કેપ્ચર કર્યો"
+      "snapshotCaptured": "વર્કસ્પેસ સ્નેપશોટ {{when}} કેપ્ચર કર્યો",
+      "computeNextStart": "આગલા પ્રારંભે કમ્પ્યુટ",
+      "computeNextStartNote": "કમ્પ્યુટમાં સેન્ડબૉક્સ બંધ થાય ત્યાં સુધીનો નિષ્ક્રિય સમય પણ સામેલ છે. મોડલનો વપરાશ અલગ છે.",
+      "computeIncluded": "સામેલ છે",
+      "computeNoChargeRollout": "કોઈ ચાર્જ નથી (રોલઆઉટ)",
+      "computeUpcoming": "કમ્પ્યુટની આગામી કિંમત"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ફાઇલ અપડેટ થઈ.",

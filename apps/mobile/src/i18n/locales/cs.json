@@ -2635,7 +2635,12 @@
       "startFreshMessageUnknown": "Tímto se zahodí uložený snapshot pracovního prostoru, který nebylo možné načíst. Necommitnuté změny z tohoto pracovního prostoru budou ztraceny.",
       "startFreshDone": "Snapshot pracovního prostoru byl odstraněn.",
       "couldNotRemoveSnapshot": "Snapshot pracovního prostoru se nepodařilo odstranit.",
-      "snapshotCaptured": "Snapshot pracovního prostoru pořízen {{when}}"
+      "snapshotCaptured": "Snapshot pracovního prostoru pořízen {{when}}",
+      "computeNextStart": "Výpočet při příštím spuštění",
+      "computeNextStartNote": "Výpočet zahrnuje dobu nečinnosti až do zastavení sandboxu. Využití modelu je samostatné.",
+      "computeIncluded": "Zahrnuto",
+      "computeNoChargeRollout": "Bez poplatku (zavádění)",
+      "computeUpcoming": "Připravovaná cena výpočtu"
     },
     "partRenderer": {
       "updatedFileCount_one": "Byl aktualizován {{displayCount}} soubor.",

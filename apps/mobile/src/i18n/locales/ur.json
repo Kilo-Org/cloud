@@ -2535,7 +2535,12 @@
       "startFreshMessageUnknown": "اس سے محفوظ کردہ ورک اسپیس اسنیپ شاٹ ختم ہو جائے گا، جسے پڑھا نہیں جا سکا۔ اس ورک اسپیس کی غیر کمٹ شدہ تبدیلیاں ضائع ہو جائیں گی۔",
       "startFreshDone": "ورک اسپیس اسنیپ شاٹ ہٹا دیا گیا۔",
       "couldNotRemoveSnapshot": "ورک اسپیس اسنیپ شاٹ ہٹایا نہیں جا سکا۔",
-      "snapshotCaptured": "ورک اسپیس اسنیپ شاٹ {{when}} لیا گیا"
+      "snapshotCaptured": "ورک اسپیس اسنیپ شاٹ {{when}} لیا گیا",
+      "computeNextStart": "اگلی بار شروع ہونے پر کمپیوٹ",
+      "computeNextStartNote": "کمپیوٹ میں سینڈ باکس کے رکنے تک آئیڈل وقت شامل ہے۔ ماڈل کا استعمال الگ ہے۔",
+      "computeIncluded": "شامل",
+      "computeNoChargeRollout": "کوئی چارج نہیں (رول آؤٹ)",
+      "computeUpcoming": "آنے والی کمپیوٹ قیمت"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} فائل اپ ڈیٹ ہو گئی ہے۔",

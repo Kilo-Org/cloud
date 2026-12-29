@@ -1973,7 +1973,12 @@
       "startFreshMessageUnknown": "Bu işlem, okunamayan kayıtlı çalışma alanı anlık görüntüsünü siler. O çalışma alanındaki commit edilmemiş değişiklikler kaybolur.",
       "startFreshDone": "Çalışma alanı anlık görüntüsü kaldırıldı.",
       "couldNotRemoveSnapshot": "Çalışma alanı anlık görüntüsü kaldırılamadı.",
-      "snapshotCaptured": "Çalışma alanı anlık görüntüsü alındı: {{when}}"
+      "snapshotCaptured": "Çalışma alanı anlık görüntüsü alındı: {{when}}",
+      "computeNextStart": "Sonraki başlatmada işlem ücreti",
+      "computeNextStartNote": "İşlem, korumalı alan durana kadar boşta kalma süresini içerir. Model kullanımı ayrıdır.",
+      "computeIncluded": "Dahil",
+      "computeNoChargeRollout": "Ücret yok (kullanıma sunuluyor)",
+      "computeUpcoming": "Yakında geçerli işlem ücreti"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} dosya güncellendi.",

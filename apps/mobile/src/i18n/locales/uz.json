@@ -2535,7 +2535,12 @@
       "startFreshMessageUnknown": "Bu o‘qib bo‘lmagan saqlangan ish maydoni snapshotini o‘chirib tashlaydi. Ushbu ish maydonidagi commit qilinmagan o‘zgarishlar yo‘qoladi.",
       "startFreshDone": "Ish maydoni snapshoti o‘chirildi.",
       "couldNotRemoveSnapshot": "Ish maydoni snapshotini o‘chirib bo‘lmadi.",
-      "snapshotCaptured": "Ish maydoni snapshoti olindi: {{when}}"
+      "snapshotCaptured": "Ish maydoni snapshoti olindi: {{when}}",
+      "computeNextStart": "Keyingi ishga tushirishda hisoblanadi",
+      "computeNextStartNote": "Hisoblash sandbox to'xtaguncha bo'sh turish vaqtini ham o'z ichiga oladi. Model foydalanishi alohida.",
+      "computeIncluded": "Kiritilgan",
+      "computeNoChargeRollout": "To'lovsiz (rollout)",
+      "computeUpcoming": "Kelgusi hisoblash narxi"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ta fayl yangilandi.",

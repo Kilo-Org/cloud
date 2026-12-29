@@ -2535,7 +2535,12 @@
       "startFreshMessageUnknown": "ئەمە سناپشۆتی پاشەکەوتکراوی شوێنی کار فڕێدەدات، کە نەتوانرا بخوێندرێتەوە. گۆڕانکارییە کۆمیت نەکراوەکانی ئەو شوێنی کارە لەدەست دەچن.",
       "startFreshDone": "سناپشۆتی شوێنی کار لابرا.",
       "couldNotRemoveSnapshot": "نەتوانرا سناپشۆتی شوێنی کار لاببرێت.",
-      "snapshotCaptured": "سناپشۆتی شوێنی کار گیرا {{when}}"
+      "snapshotCaptured": "سناپشۆتی شوێنی کار گیرا {{when}}",
+      "computeNextStart": "کۆمپیوت لە دەستپێکردنی داهاتوو",
+      "computeNextStartNote": "کۆمپیوت کاتی بێکاریشی لەخۆدەگرێت تا ساندبۆکسەکە دەوەستێت. بەکارهێنانی مۆدێل جیاوازە.",
+      "computeIncluded": "لەخۆدراوە",
+      "computeNoChargeRollout": "بێ پارە (ڕۆڵئاوت)",
+      "computeUpcoming": "نرخی کۆمپیوتی داهاتوو"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} پەڕگە نوێ کرایەوە.",

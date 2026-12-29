@@ -1973,7 +1973,12 @@
       "startFreshMessageUnknown": "Dadurch wird der gespeicherte Workspace-Snapshot verworfen, der nicht gelesen werden konnte. Nicht committete Änderungen aus diesem Workspace gehen verloren.",
       "startFreshDone": "Workspace-Snapshot entfernt.",
       "couldNotRemoveSnapshot": "Der Workspace-Snapshot konnte nicht entfernt werden.",
-      "snapshotCaptured": "Workspace-Snapshot {{when}} erstellt"
+      "snapshotCaptured": "Workspace-Snapshot {{when}} erstellt",
+      "computeNextStart": "Compute beim nächsten Start",
+      "computeNextStartNote": "Compute umfasst die Leerlaufzeit bis zum Stopp der Sandbox. Die Modellnutzung wird separat abgerechnet.",
+      "computeIncluded": "Enthalten",
+      "computeNoChargeRollout": "Keine Kosten (Rollout)",
+      "computeUpcoming": "Kommender Compute-Preis"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} Datei wurde aktualisiert.",

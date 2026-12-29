@@ -2535,7 +2535,12 @@
       "startFreshMessageUnknown": "Honek gordetako lan-eremuaren snapshot-a baztertzen du, ezin izan baita irakurri. Lan-eremu horretako commit egin gabeko aldaketak galdu egingo dira.",
       "startFreshDone": "Lan-eremuaren snapshot-a kendu da.",
       "couldNotRemoveSnapshot": "Ezin izan da lan-eremuaren snapshot-a kendu.",
-      "snapshotCaptured": "Lan-eremuaren snapshot-a hartuta: {{when}}"
+      "snapshotCaptured": "Lan-eremuaren snapshot-a hartuta: {{when}}",
+      "computeNextStart": "Konputua hurrengo hasieran",
+      "computeNextStartNote": "Konputuak denbora inaktiboa barne hartzen du sandboxa gelditu arte. Modeloaren erabilera bereizia da.",
+      "computeIncluded": "Sartuta",
+      "computeNoChargeRollout": "Kargurik ez (hedapena)",
+      "computeUpcoming": "Konputuaren hurrengo prezioa"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fitxategi eguneratu da.",

@@ -2535,7 +2535,12 @@
       "startFreshMessageUnknown": "ଏହା ସେଭ୍ ହୋଇଥିବା ୱର୍କସ୍ପେସ୍ ସ୍ନାପସଟକୁ ହଟାଇଦେବ, ଯାହାକୁ ପଢ଼ିହେଲା ନାହିଁ। ସେହି ୱର୍କସ୍ପେସର କମିଟ୍ ହୋଇନଥିବା ପରିବର୍ତ୍ତନଗୁଡ଼ିକ ହଜିଯିବ।",
       "startFreshDone": "ୱର୍କସ୍ପେସ୍ ସ୍ନାପସଟ୍ ହଟାଗଲା।",
       "couldNotRemoveSnapshot": "ୱର୍କସ୍ପେସ୍ ସ୍ନାପସଟ୍ ହଟାଇହେଲା ନାହିଁ।",
-      "snapshotCaptured": "ୱର୍କସ୍ପେସ୍ ସ୍ନାପସଟ୍ {{when}} କ୍ୟାପଚର୍ କରାଗଲା"
+      "snapshotCaptured": "ୱର୍କସ୍ପେସ୍ ସ୍ନାପସଟ୍ {{when}} କ୍ୟାପଚର୍ କରାଗଲା",
+      "computeNextStart": "ପରବର୍ତ୍ତୀ ଆରମ୍ଭରେ କମ୍ପ୍ୟୁଟ୍",
+      "computeNextStartNote": "କମ୍ପ୍ୟୁଟ୍‌ରେ ସ୍ୟାଣ୍ଡବକ୍ସ ବନ୍ଦ ହେବା ପର୍ଯ୍ୟନ୍ତ ନିଷ୍କ୍ରିୟ ସମୟ ଅନ୍ତର୍ଭୁକ୍ତ। ମଡେଲ୍ ବ୍ୟବହାର ଅଲଗା।",
+      "computeIncluded": "ଅନ୍ତର୍ଭୁକ୍ତ",
+      "computeNoChargeRollout": "କୌଣସି ଚାର୍ଜ ନାହିଁ (ରୋଲଆଉଟ୍)",
+      "computeUpcoming": "ଆଗାମୀ କମ୍ପ୍ୟୁଟ୍ ମୂଲ୍ୟ"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}}ଟି ଫାଇଲ୍ ଅଦ୍ୟତନ ହୋଇଛି।",

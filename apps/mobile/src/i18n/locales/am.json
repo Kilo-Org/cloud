@@ -2535,7 +2535,12 @@
       "startFreshMessageUnknown": "ይህ ሊነበብ ያልቻለውን የተቀመጠውን የሥራ ቦታ snapshot ያስወግዳል። በዚያ የሥራ ቦታ ውስጥ commit ያልተደረጉ ለውጦች ይጠፋሉ።",
       "startFreshDone": "የሥራ ቦታ snapshot ተወግዷል።",
       "couldNotRemoveSnapshot": "የሥራ ቦታ snapshotን ማስወገድ አልተቻለም።",
-      "snapshotCaptured": "የሥራ ቦታ snapshot የተወሰደው {{when}}"
+      "snapshotCaptured": "የሥራ ቦታ snapshot የተወሰደው {{when}}",
+      "computeNextStart": "በሚቀጥለው ጅምር ላይ ኮምፒውት",
+      "computeNextStartNote": "ኮምፒውት ሳንድቦክሱ እስኪቆም ድረስ የእረፍት ጊዜን ያካትታል። የሞዴል አጠቃቀም የተለየ ነው።",
+      "computeIncluded": "ተካትቷል",
+      "computeNoChargeRollout": "ክፍያ የለም (ልቀት)",
+      "computeUpcoming": "መጪ የኮምፒውት ዋጋ"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ፋይል ተዘምኗል።",

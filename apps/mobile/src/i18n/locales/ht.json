@@ -2535,7 +2535,12 @@
       "startFreshMessageUnknown": "Sa a ap jete snapshot espas travay ki te sove a, ki pa t kapab li. Chanjman ki pa t komite nan espas travay sa a ap pèdi.",
       "startFreshDone": "Snapshot espas travay la retire.",
       "couldNotRemoveSnapshot": "Pa t kapab retire snapshot espas travay la.",
-      "snapshotCaptured": "Snapshot espas travay kaptire {{when}}"
+      "snapshotCaptured": "Snapshot espas travay kaptire {{when}}",
+      "computeNextStart": "Konputasyon nan pwochen demaraj la",
+      "computeNextStartNote": "Konputasyon an gen ladan tan san aktivite jiskaske sandbox la sispann. Itilizasyon modèl la se separe.",
+      "computeIncluded": "Enkli",
+      "computeNoChargeRollout": "Pa gen frè (deplwaman)",
+      "computeUpcoming": "Pri konputasyon k ap vini"
     },
     "partRenderer": {
       "updatedFileCount_one": "Nou mete {{displayCount}} fichye ajou.",

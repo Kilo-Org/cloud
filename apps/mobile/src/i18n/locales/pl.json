@@ -2021,7 +2021,12 @@
       "startFreshMessageUnknown": "Spowoduje to odrzucenie zapisanego snapshotu obszaru roboczego, którego nie udało się odczytać. Niezatwierdzone zmiany z tego obszaru roboczego zostaną utracone.",
       "startFreshDone": "Usunięto snapshot obszaru roboczego.",
       "couldNotRemoveSnapshot": "Nie udało się usunąć snapshotu obszaru roboczego.",
-      "snapshotCaptured": "Snapshot obszaru roboczego utworzony {{when}}"
+      "snapshotCaptured": "Snapshot obszaru roboczego utworzony {{when}}",
+      "computeNextStart": "Obliczenia przy następnym uruchomieniu",
+      "computeNextStartNote": "Obliczenia obejmują czas bezczynności do zatrzymania piaskownicy. Użycie modelu jest rozliczane osobno.",
+      "computeIncluded": "Wliczone",
+      "computeNoChargeRollout": "Bez opłat (wdrożenie)",
+      "computeUpcoming": "Nadchodząca cena obliczeń"
     },
     "partRenderer": {
       "updatedFileCount_one": "Zaktualizowano {{displayCount}} plik.",

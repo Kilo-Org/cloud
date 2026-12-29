@@ -2535,7 +2535,12 @@
       "startFreshMessageUnknown": "Hii itafuta snapshot ya eneo la kazi iliyohifadhiwa, ambayo haikuweza kusomwa. Mabadiliko ambayo hayajafanyiwa commit kutoka eneo hilo la kazi yatapotea.",
       "startFreshDone": "Snapshot ya eneo la kazi imeondolewa.",
       "couldNotRemoveSnapshot": "Imeshindwa kuondoa snapshot ya eneo la kazi.",
-      "snapshotCaptured": "Snapshot ya eneo la kazi ilinaswa {{when}}"
+      "snapshotCaptured": "Snapshot ya eneo la kazi ilinaswa {{when}}",
+      "computeNextStart": "Kokotoa kunaanza kwenye kuanza ijayo",
+      "computeNextStartNote": "Kokotoa hujumuisha muda wa kutokuwa na shughuli hadi sandbox isimame. Matumizi ya modeli ni tofauti.",
+      "computeIncluded": "Imejumuishwa",
+      "computeNoChargeRollout": "Hakuna malipo (utolewaji)",
+      "computeUpcoming": "Bei ya kokotoa inayokuja"
     },
     "partRenderer": {
       "updatedFileCount_one": "Faili {{displayCount}} imesasishwa.",

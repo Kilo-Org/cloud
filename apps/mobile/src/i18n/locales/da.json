@@ -2535,7 +2535,12 @@
       "startFreshMessageUnknown": "Dette kasserer det gemte snapshot af arbejdsområdet, som ikke kunne læses. Ikke-committede ændringer fra det arbejdsområde går tabt.",
       "startFreshDone": "Snapshot af arbejdsområdet fjernet.",
       "couldNotRemoveSnapshot": "Kunne ikke fjerne snapshottet af arbejdsområdet.",
-      "snapshotCaptured": "Snapshot af arbejdsområdet taget {{when}}"
+      "snapshotCaptured": "Snapshot af arbejdsområdet taget {{when}}",
+      "computeNextStart": "Beregning ved næste start",
+      "computeNextStartNote": "Beregning omfatter inaktiv tid, indtil sandkassen stopper. Modelbrug er separat.",
+      "computeIncluded": "Inkluderet",
+      "computeNoChargeRollout": "Ingen opkrævning (udrulning)",
+      "computeUpcoming": "Kommende beregningspris"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fil er opdateret.",

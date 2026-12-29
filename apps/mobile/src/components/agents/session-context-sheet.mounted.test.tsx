@@ -57,6 +57,11 @@ vi.mock('@/lib/trpc', () => {
       },
       cloudAgentNext: namespace,
       organizations: { cloudAgentNext: namespace },
+      computeBilling: {
+        containerPolicy: {
+          queryOptions: (input: unknown) => ({ queryKey: ['containerPolicy', input] }),
+        },
+      },
     }),
   };
 });

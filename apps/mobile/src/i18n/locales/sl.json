@@ -2635,7 +2635,12 @@
       "startFreshMessageUnknown": "S tem zavržete shranjeni posnetek delovnega prostora, ki ga ni bilo mogoče prebrati. Neuveljavljene spremembe iz tega delovnega prostora bodo izgubljene.",
       "startFreshDone": "Posnetek delovnega prostora je odstranjen.",
       "couldNotRemoveSnapshot": "Posnetka delovnega prostora ni bilo mogoče odstraniti.",
-      "snapshotCaptured": "Posnetek delovnega prostora zajet {{when}}"
+      "snapshotCaptured": "Posnetek delovnega prostora zajet {{when}}",
+      "computeNextStart": "Računanje ob naslednjem zagonu",
+      "computeNextStartNote": "Računanje vključuje čas mirovanja do ustavitve peskovnika. Uporaba modela je ločena.",
+      "computeIncluded": "Vključeno",
+      "computeNoChargeRollout": "Brezplačno (postopno uvajanje)",
+      "computeUpcoming": "Prihajajoča cena računanja"
     },
     "partRenderer": {
       "updatedFileCount_one": "Posodobljena je {{displayCount}} datoteka.",

@@ -1950,7 +1950,12 @@
       "startFreshMessageUnknown": "読み取れなかった保存済みのワークスペースのスナップショットを破棄します。そのワークスペースのコミットされていない変更は失われます。",
       "startFreshDone": "ワークスペースのスナップショットを削除しました。",
       "couldNotRemoveSnapshot": "ワークスペースのスナップショットを削除できませんでした。",
-      "snapshotCaptured": "{{when}}にワークスペースのスナップショットを取得"
+      "snapshotCaptured": "{{when}}にワークスペースのスナップショットを取得",
+      "computeNextStart": "次回開始時に計算",
+      "computeNextStartNote": "コンピュートにはサンドボックスが停止するまでのアイドル時間が含まれます。モデルの使用量は別です。",
+      "computeIncluded": "含む",
+      "computeNoChargeRollout": "無料（ロールアウト中）",
+      "computeUpcoming": "今後のコンピュート料金"
     },
     "partRenderer": {
       "updatedFileCount": "{{displayCount}}件のファイルを更新しました。",

@@ -2535,7 +2535,12 @@
       "startFreshMessageUnknown": "Սա կհեռացնի աշխատանքային տարածքի պահպանված snapshot-ը, որը հնարավոր չեղավ կարդալ։ Այդ աշխատանքային տարածքի չպահպանված (uncommitted) փոփոխությունները կկորչեն։",
       "startFreshDone": "Աշխատանքային տարածքի snapshot-ը հեռացվեց։",
       "couldNotRemoveSnapshot": "Չհաջողվեց հեռացնել աշխատանքային տարածքի snapshot-ը։",
-      "snapshotCaptured": "Աշխատանքային տարածքի snapshot-ը ստեղծվել է {{when}}"
+      "snapshotCaptured": "Աշխատանքային տարածքի snapshot-ը ստեղծվել է {{when}}",
+      "computeNextStart": "Հաշվարկը՝ հաջորդ մեկնարկին",
+      "computeNextStartNote": "Հաշվարկը ներառում է պարապ ժամանակը մինչև ավազարկղի դադարեցումը։ Մոդելի օգտագործումը հաշվարկվում է առանձին։",
+      "computeIncluded": "Ներառված է",
+      "computeNoChargeRollout": "Անվճար (ներդրում)",
+      "computeUpcoming": "Հաշվարկի սպասվող գինը"
     },
     "partRenderer": {
       "updatedFileCount_one": "Թարմացվել է {{displayCount}} ֆայլ։",

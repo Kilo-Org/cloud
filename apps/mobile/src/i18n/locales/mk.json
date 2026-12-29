@@ -2535,7 +2535,12 @@
       "startFreshMessageUnknown": "Ова го отфрла зачуваниот snapshot на работниот простор, кој не можеше да се прочита. Некомитираните промени од тој работен простор ќе се изгубат.",
       "startFreshDone": "Snapshot на работниот простор е отстранет.",
       "couldNotRemoveSnapshot": "Не може да се отстрани snapshot на работниот простор.",
-      "snapshotCaptured": "Snapshot на работниот простор снимен {{when}}"
+      "snapshotCaptured": "Snapshot на работниот простор снимен {{when}}",
+      "computeNextStart": "Се пресметува при следното стартување",
+      "computeNextStartNote": "Пресметката го вклучува времето на неактивност додека песочникот не се запре. Користењето на моделот е одделно.",
+      "computeIncluded": "Вклучено",
+      "computeNoChargeRollout": "Без наплата (воведување)",
+      "computeUpcoming": "Претстојна цена на пресметката"
     },
     "partRenderer": {
       "updatedFileCount_one": "Ажурирана е {{displayCount}} датотека.",

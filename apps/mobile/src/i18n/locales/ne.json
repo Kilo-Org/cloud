@@ -2535,7 +2535,12 @@
       "startFreshMessageUnknown": "यसले सेभ गरिएको कार्यक्षेत्र स्न्यापसट हटाउँछ, जुन पढ्न सकिएन। त्यस कार्यक्षेत्रका कमिट नगरिएका परिवर्तनहरू हराउनेछन्।",
       "startFreshDone": "कार्यक्षेत्र स्न्यापसट हटाइयो।",
       "couldNotRemoveSnapshot": "कार्यक्षेत्र स्न्यापसट हटाउन सकिएन।",
-      "snapshotCaptured": "कार्यक्षेत्र स्न्यापसट {{when}} लिइएको"
+      "snapshotCaptured": "कार्यक्षेत्र स्न्यापसट {{when}} लिइएको",
+      "computeNextStart": "अर्को सुरुवातमा कम्प्युट गरिनेछ",
+      "computeNextStartNote": "कम्प्युटमा स्यान्डबक्स नरोकिएसम्मको निष्क्रिय समय समावेश हुन्छ। मोडेल प्रयोग अलग हुन्छ।",
+      "computeIncluded": "समावेश",
+      "computeNoChargeRollout": "कुनै शुल्क लाग्दैन (रोलआउट)",
+      "computeUpcoming": "आगामी कम्प्युट मूल्य"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} फाइल अद्यावधिक गरियो।",

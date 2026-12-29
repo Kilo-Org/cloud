@@ -2535,7 +2535,12 @@
       "startFreshMessageUnknown": "Itatapon nito ang naka-save na snapshot ng workspace, na hindi mabasa. Mawawala ang mga hindi na-commit na pagbabago mula sa workspace na iyon.",
       "startFreshDone": "Naalis na ang snapshot ng workspace.",
       "couldNotRemoveSnapshot": "Hindi maalis ang snapshot ng workspace.",
-      "snapshotCaptured": "Kinuha ang snapshot ng workspace {{when}}"
+      "snapshotCaptured": "Kinuha ang snapshot ng workspace {{when}}",
+      "computeNextStart": "I-compute sa susunod na pagsisimula",
+      "computeNextStartNote": "Kasama sa compute ang oras na idle hanggang huminto ang sandbox. Hiwalay ang paggamit ng modelo.",
+      "computeIncluded": "Kasama",
+      "computeNoChargeRollout": "Walang singil (rollout)",
+      "computeUpcoming": "Paparating na presyo ng compute"
     },
     "partRenderer": {
       "updatedFileCount_one": "Na-update ang {{displayCount}} na file.",

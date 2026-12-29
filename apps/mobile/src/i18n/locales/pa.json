@@ -2535,7 +2535,12 @@
       "startFreshMessageUnknown": "ਇਹ ਸੰਭਾਲੇ ਗਏ ਵਰਕਸਪੇਸ ਸਨੈਪਸ਼ਾਟ ਨੂੰ ਹਟਾ ਦਿੰਦਾ ਹੈ, ਜਿਸਨੂੰ ਪੜ੍ਹਿਆ ਨਹੀਂ ਜਾ ਸਕਿਆ। ਉਸ ਵਰਕਸਪੇਸ ਦੀਆਂ ਕਮਿਟ ਨਾ ਕੀਤੀਆਂ ਤਬਦੀਲੀਆਂ ਗੁਆਚ ਜਾਣਗੀਆਂ।",
       "startFreshDone": "ਵਰਕਸਪੇਸ ਸਨੈਪਸ਼ਾਟ ਹਟਾਇਆ ਗਿਆ।",
       "couldNotRemoveSnapshot": "ਵਰਕਸਪੇਸ ਸਨੈਪਸ਼ਾਟ ਹਟਾਇਆ ਨਹੀਂ ਜਾ ਸਕਿਆ।",
-      "snapshotCaptured": "ਵਰਕਸਪੇਸ ਸਨੈਪਸ਼ਾਟ {{when}} ਕੈਪਚਰ ਕੀਤਾ ਗਿਆ"
+      "snapshotCaptured": "ਵਰਕਸਪੇਸ ਸਨੈਪਸ਼ਾਟ {{when}} ਕੈਪਚਰ ਕੀਤਾ ਗਿਆ",
+      "computeNextStart": "ਅਗਲੇ ਸ਼ੁਰੂ ਹੋਣ 'ਤੇ ਕੰਪਿਊਟ",
+      "computeNextStartNote": "ਕੰਪਿਊਟ ਵਿੱਚ ਸੈਂਡਬੌਕਸ ਬੰਦ ਹੋਣ ਤੱਕ ਦਾ ਆਈਡਲ ਸਮਾਂ ਵੀ ਸ਼ਾਮਲ ਹੈ। ਮਾਡਲ ਦੀ ਵਰਤੋਂ ਵੱਖਰੀ ਹੈ।",
+      "computeIncluded": "ਸ਼ਾਮਲ ਹੈ",
+      "computeNoChargeRollout": "ਕੋਈ ਖਰਚਾ ਨਹੀਂ (ਰੋਲਆਊਟ)",
+      "computeUpcoming": "ਆਉਣ ਵਾਲੀ ਕੰਪਿਊਟ ਕੀਮਤ"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ਫਾਈਲ ਅੱਪਡੇਟ ਕੀਤੀ ਗਈ ਹੈ।",

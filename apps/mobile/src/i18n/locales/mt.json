@@ -2685,7 +2685,12 @@
       "startFreshMessageUnknown": "Dan jarmi s-snapshot salvat tal-ispazju tax-xogħol, li ma setax jinqara. Il-bidliet mhux ikkommittjati minn dak l-ispazju tax-xogħol jintilfu.",
       "startFreshDone": "Is-snapshot tal-ispazju tax-xogħol tneħħa.",
       "couldNotRemoveSnapshot": "Is-snapshot tal-ispazju tax-xogħol ma setax jitneħħa.",
-      "snapshotCaptured": "Snapshot tal-ispazju tax-xogħol meħud {{when}}"
+      "snapshotCaptured": "Snapshot tal-ispazju tax-xogħol meħud {{when}}",
+      "computeNextStart": "Komputazzjoni mal-bidu li jmiss",
+      "computeNextStartNote": "Il-komputazzjoni tinkludi l-ħin ta' inattività sakemm jieqaf is-sandbox. L-użu tal-mudell hu separat.",
+      "computeIncluded": "Inkluż",
+      "computeNoChargeRollout": "Mingħajr ħlas (rollout)",
+      "computeUpcoming": "Prezz tal-komputazzjoni li ġej"
     },
     "partRenderer": {
       "updatedFileCount_one": "Ġie aġġornat {{displayCount}} fajl.",

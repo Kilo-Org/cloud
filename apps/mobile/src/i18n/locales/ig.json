@@ -2493,7 +2493,12 @@
       "startFreshMessageUnknown": "Nke a ga-ehichapụ snapshot oghere ọrụ e chekwara, nke a na-enweghị ike ịgụ. Mgbanwe a na-emeghị commit n'oghere ọrụ ahụ ga-efu.",
       "startFreshDone": "Ewepụla snapshot oghere ọrụ.",
       "couldNotRemoveSnapshot": "Enweghị ike iwepụ snapshot oghere ọrụ.",
-      "snapshotCaptured": "E weere snapshot oghere ọrụ {{when}}"
+      "snapshotCaptured": "E weere snapshot oghere ọrụ {{when}}",
+      "computeNextStart": "Mgbako na mmalite ọzọ",
+      "computeNextStartNote": "Mgbako gụnyere oge nkwụsị ruo mgbe sandbox kwụsịrị. Ojiji ihe nlereanya dị iche.",
+      "computeIncluded": "Agụnyere",
+      "computeNoChargeRollout": "Enweghị ụgwọ (ntọhapụ)",
+      "computeUpcoming": "Ọnụahịa mgbako na-abịa"
     },
     "partRenderer": {
       "updatedFileCount": "Emelitere faịlụ {{displayCount}}.",

@@ -2535,7 +2535,12 @@
       "startFreshMessageUnknown": "Lokhu kulahla i-snapshot yesikhala sokusebenza egciniwe, engakwazanga ukufundwa. Izinguquko ezingakenziwa commit kuleso sikhala sokusebenza zizolahleka.",
       "startFreshDone": "I-snapshot yesikhala sokusebenza isusiwe.",
       "couldNotRemoveSnapshot": "Akukwazekanga ukususa i-snapshot yesikhala sokusebenza.",
-      "snapshotCaptured": "I-snapshot yesikhala sokusebenza ithathwe {{when}}"
+      "snapshotCaptured": "I-snapshot yesikhala sokusebenza ithathwe {{when}}",
+      "computeNextStart": "Ukubala lapho kuqala okulandelayo",
+      "computeNextStartNote": "Ukubala kufaka isikhathi sokungasebenzi kuze kumiswe isandbox. Ukusetshenziswa kwemodeli kuhlukile.",
+      "computeIncluded": "Kufakiwe",
+      "computeNoChargeRollout": "Akukhokhwa (rollout)",
+      "computeUpcoming": "Intengo yokubala ezayo"
     },
     "partRenderer": {
       "updatedFileCount_one": "Kubuyekezwe ifayela eli-{{displayCount}}.",

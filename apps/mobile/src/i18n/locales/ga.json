@@ -2685,7 +2685,12 @@
       "startFreshMessageUnknown": "Scriosann sé seo an snapshot sábháilte den spás oibre, nárbh fhéidir a léamh. Caillfear athruithe neamhthiomnaithe ón spás oibre sin.",
       "startFreshDone": "Baineadh snapshot an spáis oibre.",
       "couldNotRemoveSnapshot": "Níorbh fhéidir snapshot an spáis oibre a bhaint.",
-      "snapshotCaptured": "Gabhadh snapshot an spáis oibre {{when}}"
+      "snapshotCaptured": "Gabhadh snapshot an spáis oibre {{when}}",
+      "computeNextStart": "Ríomh ag an gcéad tosú eile",
+      "computeNextStartNote": "Cuimsíonn ríomh am díomhaoin go dtí go stopann an bosca gainimh. Tá úsáid na samhla ar leith.",
+      "computeIncluded": "San áireamh",
+      "computeNoChargeRollout": "Gan táille (rolladh amach)",
+      "computeUpcoming": "Praghas ríomha atá le teacht"
     },
     "partRenderer": {
       "updatedFileCount_one": "Nuashonraíodh {{displayCount}} chomhad.",

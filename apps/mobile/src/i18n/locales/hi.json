@@ -1973,7 +1973,12 @@
       "startFreshMessageUnknown": "इससे सहेजा गया वर्कस्पेस स्नैपशॉट हटा दिया जाएगा, जिसे पढ़ा नहीं जा सका। उस वर्कस्पेस के जो बदलाव कमिट नहीं किए गए हैं, वे खो जाएँगे।",
       "startFreshDone": "वर्कस्पेस स्नैपशॉट हटा दिया गया।",
       "couldNotRemoveSnapshot": "वर्कस्पेस स्नैपशॉट हटाया नहीं जा सका।",
-      "snapshotCaptured": "वर्कस्पेस स्नैपशॉट {{when}} कैप्चर किया गया"
+      "snapshotCaptured": "वर्कस्पेस स्नैपशॉट {{when}} कैप्चर किया गया",
+      "computeNextStart": "अगली शुरुआत पर कंप्यूट",
+      "computeNextStartNote": "कंप्यूट में सैंडबॉक्स बंद होने तक का निष्क्रिय समय शामिल है। मॉडल का उपयोग अलग है।",
+      "computeIncluded": "शामिल",
+      "computeNoChargeRollout": "कोई शुल्क नहीं (रोलआउट)",
+      "computeUpcoming": "आने वाली कंप्यूट कीमत"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} फ़ाइल अपडेट की गई",

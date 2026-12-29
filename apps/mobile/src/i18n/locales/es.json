@@ -1997,7 +1997,12 @@
       "startFreshMessageUnknown": "Esto descarta el snapshot guardado del espacio de trabajo, que no se pudo leer. Se perderán los cambios sin confirmar de ese espacio de trabajo.",
       "startFreshDone": "Snapshot del espacio de trabajo eliminado.",
       "couldNotRemoveSnapshot": "No se pudo eliminar el snapshot del espacio de trabajo.",
-      "snapshotCaptured": "Snapshot del espacio de trabajo capturado {{when}}"
+      "snapshotCaptured": "Snapshot del espacio de trabajo capturado {{when}}",
+      "computeNextStart": "Cómputo en el próximo inicio",
+      "computeNextStartNote": "El cómputo incluye el tiempo de inactividad hasta que se detiene el sandbox. El uso del modelo es aparte.",
+      "computeIncluded": "Incluido",
+      "computeNoChargeRollout": "Sin cargo (lanzamiento gradual)",
+      "computeUpcoming": "Próximo precio de cómputo"
     },
     "partRenderer": {
       "updatedFileCount_one": "Se ha actualizado {{displayCount}} archivo.",

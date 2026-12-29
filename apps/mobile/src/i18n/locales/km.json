@@ -2489,7 +2489,12 @@
       "startFreshMessageUnknown": "សកម្មភាពនេះនឹងបោះបង់ Snapshot កន្លែងធ្វើការដែលបានរក្សាទុក ដែលមិនអាចអានបាន។ ការផ្លាស់ប្តូរដែលមិនទាន់ commit ពីកន្លែងធ្វើការនោះនឹងបាត់បង់។",
       "startFreshDone": "បានលុប Snapshot កន្លែងធ្វើការ។",
       "couldNotRemoveSnapshot": "មិនអាចលុប Snapshot កន្លែងធ្វើការបានទេ។",
-      "snapshotCaptured": "Snapshot កន្លែងធ្វើការត្រូវបានចាប់យក {{when}}"
+      "snapshotCaptured": "Snapshot កន្លែងធ្វើការត្រូវបានចាប់យក {{when}}",
+      "computeNextStart": "គណនានៅពេលចាប់ផ្តើមបន្ទាប់",
+      "computeNextStartNote": "ការគណនារួមបញ្ចូលពេលវេលាទំនេរ រហូតដល់ sandbox ឈប់។ ការប្រើប្រាស់ម៉ូដែលគឺដាច់ដោយឡែក។",
+      "computeIncluded": "រួមបញ្ចូល",
+      "computeNoChargeRollout": "គ្មានការគិតថ្លៃ (ការដាក់ឱ្យប្រើ)",
+      "computeUpcoming": "តម្លៃគណនានាពេលខាងមុខ"
     },
     "partRenderer": {
       "updatedFileCount": "បានធ្វើបច្ចុប្បន្នភាពឯកសារ {{displayCount}}។",

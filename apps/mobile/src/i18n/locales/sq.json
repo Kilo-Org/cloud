@@ -2535,7 +2535,12 @@
       "startFreshMessageUnknown": "Kjo heq snapshot-in e ruajtur të hapësirës së punës, i cili nuk mund të lexohej. Ndryshimet pa commit nga ajo hapësirë pune do të humbasin.",
       "startFreshDone": "Snapshot-i i hapësirës së punës u hoq.",
       "couldNotRemoveSnapshot": "Snapshot-i i hapësirës së punës nuk mund të hiqej.",
-      "snapshotCaptured": "Snapshot-i i hapësirës së punës u kap {{when}}"
+      "snapshotCaptured": "Snapshot-i i hapësirës së punës u kap {{when}}",
+      "computeNextStart": "Llogaritja në nisjen e ardhshme",
+      "computeNextStartNote": "Llogaritja përfshin kohën e papunë derisa sandbox-i të ndalet. Përdorimi i modelit llogaritet veçmas.",
+      "computeIncluded": "Përfshirë",
+      "computeNoChargeRollout": "Pa pagesë (lançim)",
+      "computeUpcoming": "Çmimi i ardhshëm i llogaritjes"
     },
     "partRenderer": {
       "updatedFileCount_one": "U përditësua {{displayCount}} skedar.",

@@ -2535,7 +2535,12 @@
       "startFreshMessageUnknown": "Wannan zai watsar da snapshot na wurin aiki da aka adana, wanda ba a iya karanta shi ba. Canje-canjen da ba a commit ba daga wannan wurin aiki za su ɓace.",
       "startFreshDone": "An cire snapshot na wurin aiki.",
       "couldNotRemoveSnapshot": "An kasa cire snapshot na wurin aiki.",
-      "snapshotCaptured": "An ɗauki snapshot na wurin aiki {{when}}"
+      "snapshotCaptured": "An ɗauki snapshot na wurin aiki {{when}}",
+      "computeNextStart": "Yi lissafi a farawa na gaba",
+      "computeNextStartNote": "Lissafi ya haɗa da lokacin rashin aiki har sai sandbox ya tsaya. Amfani da samfurin daban ne.",
+      "computeIncluded": "An haɗa",
+      "computeNoChargeRollout": "Babu caji (fitowa)",
+      "computeUpcoming": "Farashin lissafi mai zuwa"
     },
     "partRenderer": {
       "updatedFileCount_one": "An sabunta fayil {{displayCount}}.",

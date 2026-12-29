@@ -2535,7 +2535,12 @@
       "startFreshMessageUnknown": "Hofafana ny snapshot voatahiry an'ny toerana fiasana, izay tsy afaka novakiana. Ho very ny fanovana tsy mbola voa-commit tao amin'io toerana fiasana io.",
       "startFreshDone": "Voafafa ny snapshot an'ny toerana fiasana.",
       "couldNotRemoveSnapshot": "Tsy afaka nofafana ny snapshot an'ny toerana fiasana.",
-      "snapshotCaptured": "Snapshot an'ny toerana fiasana nalaina {{when}}"
+      "snapshotCaptured": "Snapshot an'ny toerana fiasana nalaina {{when}}",
+      "computeNextStart": "Fikajiana amin'ny fanombohana manaraka",
+      "computeNextStartNote": "Ny fikajiana dia ahitana ny fotoana tsy miasa mandra-pijanona ny sandbox. Ny fampiasana modely dia misaraka.",
+      "computeIncluded": "Tafiditra",
+      "computeNoChargeRollout": "Tsy misy sara (fanaparitahana)",
+      "computeUpcoming": "Vidin'ny fikajiana ho avy"
     },
     "partRenderer": {
       "updatedFileCount_one": "Nohavaozina ny rakitra {{displayCount}}.",

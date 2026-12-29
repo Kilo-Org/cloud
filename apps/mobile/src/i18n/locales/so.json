@@ -2535,7 +2535,12 @@
       "startFreshMessageUnknown": "Tani waxay tuuraysaa snapshot-ka goobta shaqada ee la kaydiyay, kaas oo aan la akhrin karin. Isbeddellada aan la commit-gareyn ee goobtaas shaqo way lumayaan.",
       "startFreshDone": "Snapshot-ka goobta shaqada waa la saaray.",
       "couldNotRemoveSnapshot": "Snapshot-ka goobta shaqada lama saari karin.",
-      "snapshotCaptured": "Snapshot-ka goobta shaqada waxaa la qaaday {{when}}"
+      "snapshotCaptured": "Snapshot-ka goobta shaqada waxaa la qaaday {{when}}",
+      "computeNextStart": "Xisaabinta bilowga xiga",
+      "computeNextStartNote": "Xisaabinta waxaa ku jira waqtiga aan firfircoonayn ilaa sandbox-ku joogsado. Isticmaalka moodeelka waa gooni.",
+      "computeIncluded": "Waa lagu daray",
+      "computeNoChargeRollout": "Lacag la'aan (rollout)",
+      "computeUpcoming": "Qiimaha xisaabinta ee soo socda"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fayl ayaa la cusboonaysiiyay.",

@@ -2535,7 +2535,12 @@
       "startFreshMessageUnknown": "यामुळे जतन केलेला वर्कस्पेस स्नॅपशॉट टाकून दिला जाईल, जो वाचता आला नाही. त्या वर्कस्पेसमधील कमिट न केलेले बदल गमावले जातील.",
       "startFreshDone": "वर्कस्पेस स्नॅपशॉट काढून टाकला.",
       "couldNotRemoveSnapshot": "वर्कस्पेस स्नॅपशॉट काढून टाकता आला नाही.",
-      "snapshotCaptured": "वर्कस्पेस स्नॅपशॉट {{when}} घेतला"
+      "snapshotCaptured": "वर्कस्पेस स्नॅपशॉट {{when}} घेतला",
+      "computeNextStart": "पुढील सुरुवातीला कॉम्प्युट",
+      "computeNextStartNote": "कॉम्प्युटमध्ये सॅंडबॉक्स थांबेपर्यंतची निष्क्रिय वेळ समाविष्ट आहे. मॉडेल वापर वेगळा आहे.",
+      "computeIncluded": "समाविष्ट",
+      "computeNoChargeRollout": "शुल्क नाही (रोलआउट)",
+      "computeUpcoming": "आगामी कॉम्प्युट किंमत"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} फाइल अद्ययावत केली.",

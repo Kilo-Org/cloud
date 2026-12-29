@@ -2585,7 +2585,12 @@
       "startFreshMessageUnknown": "Ovim se odbacuje sačuvani snapshot radnog prostora, koji nije mogao da se pročita. Izmene iz tog radnog prostora koje nisu commit-ovane biće izgubljene.",
       "startFreshDone": "Snapshot radnog prostora je uklonjen.",
       "couldNotRemoveSnapshot": "Uklanjanje snapshot-a radnog prostora nije uspelo.",
-      "snapshotCaptured": "Snapshot radnog prostora snimljen {{when}}"
+      "snapshotCaptured": "Snapshot radnog prostora snimljen {{when}}",
+      "computeNextStart": "Računanje pri sledećem pokretanju",
+      "computeNextStartNote": "Računanje uključuje vreme mirovanja dok se sandbox ne zaustavi. Korišćenje modela se obračunava odvojeno.",
+      "computeIncluded": "Uključeno",
+      "computeNoChargeRollout": "Bez naplate (uvođenje)",
+      "computeUpcoming": "Predstojeća cena računanja"
     },
     "partRenderer": {
       "updatedFileCount_one": "Ažuriran je {{displayCount}} fajl.",

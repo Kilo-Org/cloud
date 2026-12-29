@@ -813,6 +813,9 @@ vi.mock('@/lib/trpc', () => ({
   },
   useTRPC: () => ({
     cloudAgentNext: sandboxTrpc,
+    computeBilling: {
+      containerPolicy: { queryOptions: () => ({}) },
+    },
     organizations: {
       cloudAgentNext: sandboxTrpc,
       list: {

@@ -1973,7 +1973,12 @@
       "startFreshMessageUnknown": "Hiermee wordt de opgeslagen werkruimte-snapshot verwijderd, die niet kon worden gelezen. Niet-gecommitte wijzigingen uit die werkruimte gaan verloren.",
       "startFreshDone": "Werkruimte-snapshot verwijderd.",
       "couldNotRemoveSnapshot": "Kan de werkruimte-snapshot niet verwijderen.",
-      "snapshotCaptured": "Werkruimte-snapshot vastgelegd {{when}}"
+      "snapshotCaptured": "Werkruimte-snapshot vastgelegd {{when}}",
+      "computeNextStart": "Rekenkracht bij volgende start",
+      "computeNextStartNote": "Rekenkracht omvat inactieve tijd totdat de sandbox stopt. Modelgebruik valt hierbuiten.",
+      "computeIncluded": "Inbegrepen",
+      "computeNoChargeRollout": "Geen kosten (uitrol)",
+      "computeUpcoming": "Toekomstige prijs voor rekenkracht"
     },
     "partRenderer": {
       "updatedFileCount_one": "Er is {{displayCount}} bestand bijgewerkt.",

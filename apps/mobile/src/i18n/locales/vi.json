@@ -1973,7 +1973,12 @@
       "startFreshMessageUnknown": "Thao tác này sẽ loại bỏ snapshot không gian làm việc đã lưu, vốn không thể đọc được. Các thay đổi chưa commit trong không gian làm việc đó sẽ bị mất.",
       "startFreshDone": "Đã xóa snapshot không gian làm việc.",
       "couldNotRemoveSnapshot": "Không thể xóa snapshot không gian làm việc.",
-      "snapshotCaptured": "Đã chụp snapshot không gian làm việc {{when}}"
+      "snapshotCaptured": "Đã chụp snapshot không gian làm việc {{when}}",
+      "computeNextStart": "Tính phí ở lần khởi động tiếp theo",
+      "computeNextStartNote": "Tính phí bao gồm thời gian nhàn rỗi cho đến khi sandbox dừng. Việc sử dụng mô hình được tính riêng.",
+      "computeIncluded": "Đã bao gồm",
+      "computeNoChargeRollout": "Không tính phí (triển khai dần)",
+      "computeUpcoming": "Giá tính phí sắp ra mắt"
     },
     "partRenderer": {
       "updatedFileCount_one": "Đã cập nhật {{displayCount}} tệp.",

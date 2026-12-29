@@ -2069,7 +2069,12 @@
       "startFreshMessageUnknown": "سيؤدي هذا إلى تجاهل لقطة مساحة العمل المحفوظة، والتي تعذّرت قراءتها. ستُفقد التغييرات غير المُثبتة (uncommitted) من مساحة العمل تلك.",
       "startFreshDone": "تمت إزالة لقطة مساحة العمل.",
       "couldNotRemoveSnapshot": "تعذّرت إزالة لقطة مساحة العمل.",
-      "snapshotCaptured": "تم التقاط لقطة مساحة العمل {{when}}"
+      "snapshotCaptured": "تم التقاط لقطة مساحة العمل {{when}}",
+      "computeNextStart": "الحوسبة عند البدء التالي",
+      "computeNextStartNote": "تشمل الحوسبة وقت الخمول حتى يتوقف صندوق الرمل. استخدام النموذج منفصل.",
+      "computeIncluded": "مضمّن",
+      "computeNoChargeRollout": "بدون رسوم (إطلاق تدريجي)",
+      "computeUpcoming": "سعر الحوسبة القادم"
     },
     "partRenderer": {
       "updatedFileCount_one": "تم تحديث ملف واحد.",

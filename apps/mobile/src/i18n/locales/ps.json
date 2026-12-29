@@ -2535,7 +2535,12 @@
       "startFreshMessageUnknown": "دا د کاري ځای خوندي شوی سنیپ شاټ لرې کوي، چې لوستل یې نه شول کېدای. د هغه کاري ځای کمېټ نه شوي بدلونونه له منځه ځي.",
       "startFreshDone": "د کاري ځای سنیپ شاټ لرې شو.",
       "couldNotRemoveSnapshot": "د کاري ځای سنیپ شاټ لرې نه شو.",
-      "snapshotCaptured": "د کاري ځای سنیپ شاټ {{when}} اخیستل شوی"
+      "snapshotCaptured": "د کاري ځای سنیپ شاټ {{when}} اخیستل شوی",
+      "computeNextStart": "په راتلونکي پیل کې محاسبه",
+      "computeNextStartNote": "محاسبه تر هغه چې سینډباکس ودرېږي بې کاره وخت هم شاملوي. د ماډل کارول جلا دي.",
+      "computeIncluded": "شامل",
+      "computeNoChargeRollout": "بې لګښت (خپرونه)",
+      "computeUpcoming": "د راتلونکې محاسبې بیه"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} فایل تازه شو.",

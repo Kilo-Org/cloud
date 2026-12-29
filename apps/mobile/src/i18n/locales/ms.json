@@ -2490,7 +2490,12 @@
       "startFreshMessageUnknown": "Tindakan ini membuang syot kilat ruang kerja yang disimpan, yang tidak dapat dibaca. Perubahan yang belum dikomit daripada ruang kerja tersebut akan hilang.",
       "startFreshDone": "Syot kilat ruang kerja telah dialih keluar.",
       "couldNotRemoveSnapshot": "Tidak dapat mengalih keluar syot kilat ruang kerja.",
-      "snapshotCaptured": "Syot kilat ruang kerja ditangkap {{when}}"
+      "snapshotCaptured": "Syot kilat ruang kerja ditangkap {{when}}",
+      "computeNextStart": "Komputasi pada permulaan seterusnya",
+      "computeNextStartNote": "Komputasi termasuk masa melahu sehingga sandbox dihentikan. Penggunaan model adalah berasingan.",
+      "computeIncluded": "Disertakan",
+      "computeNoChargeRollout": "Tiada caj (pelancaran)",
+      "computeUpcoming": "Harga komputasi akan datang"
     },
     "partRenderer": {
       "updatedFileCount": "{{displayCount}} fail telah dikemas kini.",

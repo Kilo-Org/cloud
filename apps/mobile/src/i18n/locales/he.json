@@ -1997,7 +1997,12 @@
       "startFreshMessageUnknown": "פעולה זו מוחקת את תמונת המצב השמורה של סביבת העבודה, שלא ניתן היה לקרוא אותה. שינויים שלא נשמרו ב-commit בסביבת העבודה הזו יאבדו.",
       "startFreshDone": "תמונת המצב של סביבת העבודה הוסרה.",
       "couldNotRemoveSnapshot": "לא ניתן היה להסיר את תמונת המצב של סביבת העבודה.",
-      "snapshotCaptured": "תמונת המצב של סביבת העבודה נלכדה {{when}}"
+      "snapshotCaptured": "תמונת המצב של סביבת העבודה נלכדה {{when}}",
+      "computeNextStart": "מחשוב בהפעלה הבאה",
+      "computeNextStartNote": "המחשוב כולל זמן המתנה עד עצירת ארגז החול. השימוש במודל מחושב בנפרד.",
+      "computeIncluded": "כלול",
+      "computeNoChargeRollout": "ללא חיוב (בהפצה ההדרגתית)",
+      "computeUpcoming": "מחיר המחשוב הקרוב"
     },
     "partRenderer": {
       "updatedFileCount_one": "מספר הקבצים שעודכנו הוא {{displayCount}}.",

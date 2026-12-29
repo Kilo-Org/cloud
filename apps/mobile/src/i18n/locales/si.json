@@ -2535,7 +2535,12 @@
       "startFreshMessageUnknown": "මෙය කියවිය නොහැකි වූ, සුරැකි වැඩබිම් ස්නැප්ෂොට් එක ඉවත දමයි. එම වැඩබිමේ commit නොකළ වෙනස්කම් අහිමි වේ.",
       "startFreshDone": "වැඩබිම් ස්නැප්ෂොට් එක ඉවත් කරන ලදී.",
       "couldNotRemoveSnapshot": "වැඩබිම් ස්නැප්ෂොට් එක ඉවත් කළ නොහැකි විය.",
-      "snapshotCaptured": "වැඩබිම් ස්නැප්ෂොට් එක {{when}} ග්‍රහණය කරන ලදී"
+      "snapshotCaptured": "වැඩබිම් ස්නැප්ෂොට් එක {{when}} ග්‍රහණය කරන ලදී",
+      "computeNextStart": "ඊළඟ ආරම්භයේදී ගණනය",
+      "computeNextStartNote": "ගණනයට සෑන්ඩ්බොක්ස් නතර වන තෙක් නිෂ්ක්‍රීය කාලය ඇතුළත් වේ. මාදිලි භාවිතය වෙනම වේ.",
+      "computeIncluded": "ඇතුළත්",
+      "computeNoChargeRollout": "අයකිරීමක් නැත (රෝල්ආවුට්)",
+      "computeUpcoming": "ඉදිරි ගණනය මිල"
     },
     "partRenderer": {
       "updatedFileCount_one": "ගොනු {{displayCount}} ක් යාවත්කාලීන කර ඇත.",

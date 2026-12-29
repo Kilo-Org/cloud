@@ -7,10 +7,17 @@ import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/dialog';
 import { Text } from '@/components/ui/text';
 import {
+  resolveSandboxComputeRateValue,
+  type SandboxComputeInstance,
+  sandboxComputeInstance,
+  sandboxComputeInstanceLabel,
+  type SandboxComputePolicyStatus,
+  type SandboxComputeRate,
   sandboxDetailText,
   sandboxStatusLabel,
   sandboxStatusSettled,
 } from '@/lib/cloud-environments/sandbox-status-copy';
+import { useComputeRates } from '@/lib/hooks/use-session-compute';
 import { workspaceSnapshotRecoveryOffered } from '@kilocode/app-shared/cloud-agent';
 import { formatDate } from '@/lib/format';
 import { trpcClient, useTRPC } from '@/lib/trpc';
@@ -114,10 +121,20 @@ export function SessionSandboxSection({
     },
   });
 
+  const data = statusQuery.data;
+  const computeInstance = data === undefined ? null : sandboxComputeInstance(data);
+  const computeRates = useComputeRates({ enabled: computeInstance !== null });
+  const policyQuery = useQuery(
+    trpc.computeBilling.containerPolicy.queryOptions(
+      { instance: computeInstance ?? 'standard-3', organizationId },
+      { enabled: computeInstance !== null, retry: false }
+    )
+  );
+
   if (cloudAgentSessionId === null) {
     return null;
   }
-  const data = statusQuery.data;
+  const computePolicy = policyQuery.isError ? undefined : policyQuery.data;
   const detail = data === undefined ? null : sandboxDetailText(data.detailCode, t);
   // The snapshot this failure would discard, from an answer about this failure.
   const recovery = workspaceSnapshotRecoveryOffered({
@@ -179,6 +196,13 @@ export function SessionSandboxSection({
           </Text>
         </>
       )}
+      {computeInstance === null ? null : (
+        <SessionSandboxComputeRateView
+          instance={computeInstance}
+          policy={computePolicy}
+          rates={computeRates.data}
+        />
+      )}
       {recovery === null ? null : (
         <View className="gap-2">
           {capturedLabel === null ? null : (
@@ -192,6 +216,50 @@ export function SessionSandboxSection({
         </View>
       )}
       {dialog}
+    </View>
+  );
+}
+
+type SessionSandboxComputeRateViewProps = Readonly<{
+  instance: SandboxComputeInstance;
+  policy: SandboxComputePolicyStatus | undefined;
+  rates: readonly (SandboxComputeRate & { instance: string })[] | undefined;
+}>;
+
+/**
+ * The next-start compute rate for the observed container sandbox. The
+ * connected section owns the policy and rate reads; the fixture renders this
+ * view with fixed answers for each state.
+ */
+export function SessionSandboxComputeRateView({
+  instance,
+  policy,
+  rates,
+}: SessionSandboxComputeRateViewProps) {
+  const { t } = useTranslation();
+  const rate =
+    rates === undefined
+      ? undefined
+      : (rates.find(candidate => candidate.instance === instance) ?? {
+          hourlyUsd: null,
+          available: false,
+        });
+  return (
+    <View className="gap-1 border-t-[0.5px] border-hair-soft pt-3">
+      <Text className="text-sm font-medium text-foreground">
+        {t('agentChat.environment.computeNextStart')}
+      </Text>
+      <View className="flex-row items-baseline justify-between gap-4">
+        <Text className="text-xs text-muted-foreground">
+          {sandboxComputeInstanceLabel(instance)}
+        </Text>
+        <Text className="text-right text-sm font-semibold text-foreground tabular-nums">
+          {resolveSandboxComputeRateValue(policy, rate)}
+        </Text>
+      </View>
+      <Text className="text-xs text-muted-foreground">
+        {t('agentChat.environment.computeNextStartNote')}
+      </Text>
     </View>
   );
 }

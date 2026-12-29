@@ -1950,7 +1950,12 @@
       "startFreshMessageUnknown": "읽을 수 없는 저장된 작업 공간 스냅샷이 삭제됩니다. 해당 작업 공간의 커밋되지 않은 변경 사항은 사라집니다.",
       "startFreshDone": "작업 공간 스냅샷이 제거되었습니다.",
       "couldNotRemoveSnapshot": "작업 공간 스냅샷을 제거할 수 없습니다.",
-      "snapshotCaptured": "작업 공간 스냅샷 {{when}} 캡처됨"
+      "snapshotCaptured": "작업 공간 스냅샷 {{when}} 캡처됨",
+      "computeNextStart": "다음 시작 시 컴퓨팅",
+      "computeNextStartNote": "컴퓨팅에는 샌드박스가 중지될 때까지의 유휴 시간이 포함됩니다. 모델 사용량은 별도입니다.",
+      "computeIncluded": "포함됨",
+      "computeNoChargeRollout": "무료 (롤아웃)",
+      "computeUpcoming": "예정된 컴퓨팅 가격"
     },
     "partRenderer": {
       "updatedFileCount": "파일 {{displayCount}}개를 업데이트했습니다.",

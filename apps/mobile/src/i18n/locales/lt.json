@@ -2635,7 +2635,12 @@
       "startFreshMessageUnknown": "Bus atmesta išsaugota darbo srities momentinė kopija, kurios nepavyko nuskaityti. Nekomituoti tos darbo srities pakeitimai bus prarasti.",
       "startFreshDone": "Darbo srities momentinė kopija pašalinta.",
       "couldNotRemoveSnapshot": "Nepavyko pašalinti darbo srities momentinės kopijos.",
-      "snapshotCaptured": "Darbo srities momentinė kopija užfiksuota {{when}}"
+      "snapshotCaptured": "Darbo srities momentinė kopija užfiksuota {{when}}",
+      "computeNextStart": "Skaičiavimai kito paleidimo metu",
+      "computeNextStartNote": "Skaičiavimai apima prastovos laiką iki sandbox sustojimo. Modelio naudojimas apskaitomas atskirai.",
+      "computeIncluded": "Įskaičiuota",
+      "computeNoChargeRollout": "Be mokesčio (diegimo metu)",
+      "computeUpcoming": "Būsima skaičiavimų kaina"
     },
     "partRenderer": {
       "updatedFileCount_one": "Atnaujintas {{displayCount}} failas",

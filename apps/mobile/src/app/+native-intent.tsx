@@ -343,6 +343,14 @@ export function redirectSystemPath({
     const sessionCompute = /(?:^|\/)dev\/session-compute-fixture(\?.*)?$/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (sessionCompute) return `/(auth)/session-compute-fixture${sessionCompute[1] ?? ''}`;
+    // Dev-only session sandbox rate states
+    // (`kiloapp:///dev/session-sandbox-rate-fixture?state=loading`, plus `paid`,
+    // `upcoming`, `rollout`, `included` and `unavailable`): the fixture renders
+    // each fixed state without a backend.
+    const sessionSandboxRate = /(?:^|\/)dev\/session-sandbox-rate-fixture(\?.*)?$/.exec(path);
+    if (sessionSandboxRate) {
+      return `/(auth)/session-sandbox-rate-fixture${sessionSandboxRate[1] ?? ''}`;
+    }
     // Dev-only subagent callback card states
     // (`kiloapp:///dev/child-session-callback-fixture/<state>`): the fixture
     // renders the completed, failed, or interrupted card without a backend.

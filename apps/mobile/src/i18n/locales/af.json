@@ -2535,7 +2535,12 @@
       "startFreshMessageUnknown": "Dit gooi die gestoorde werkruimte-snapshot weg, wat nie gelees kon word nie. Veranderinge in daardie werkruimte wat nie gecommit is nie, gaan verlore.",
       "startFreshDone": "Werkruimte-snapshot verwyder.",
       "couldNotRemoveSnapshot": "Kon nie die werkruimte-snapshot verwyder nie.",
-      "snapshotCaptured": "Werkruimte-snapshot geneem {{when}}"
+      "snapshotCaptured": "Werkruimte-snapshot geneem {{when}}",
+      "computeNextStart": "Rekenkrag by volgende begin",
+      "computeNextStartNote": "Rekenkrag sluit ledige tyd in totdat die sandput stop. Modelgebruik is afsonderlik.",
+      "computeIncluded": "Ingesluit",
+      "computeNoChargeRollout": "Geen koste (uitrol)",
+      "computeUpcoming": "Komende prys vir rekenkrag"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} lêer is bygewerk.",

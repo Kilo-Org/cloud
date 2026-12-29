@@ -2495,7 +2495,12 @@
       "startFreshMessageUnknown": "Èyí yóò pa snapshot ibi iṣẹ́ tí a fipamọ́ rẹ́, èyí tí a kò lè kà. Àwọn àyípadà tí a kò tíì commit láti ibi iṣẹ́ náà yóò sọnù.",
       "startFreshDone": "A ti yọ snapshot ibi iṣẹ́ kúrò.",
       "couldNotRemoveSnapshot": "A kò lè yọ snapshot ibi iṣẹ́ kúrò.",
-      "snapshotCaptured": "A ya snapshot ibi iṣẹ́ {{when}}"
+      "snapshotCaptured": "A ya snapshot ibi iṣẹ́ {{when}}",
+      "computeNextStart": "Ìṣirò ní ìbẹ̀rẹ̀ tó ń bọ̀",
+      "computeNextStartNote": "Ìṣirò ní àkókò àìṣiṣẹ́ títí tí sandbox yóò fi dúró. Ìlò àwòṣe yàtọ̀.",
+      "computeIncluded": "Ó wà nínú",
+      "computeNoChargeRollout": "Kò sí owó (ìtànkálẹ̀)",
+      "computeUpcoming": "Iye ìṣirò tó ń bọ̀"
     },
     "partRenderer": {
       "updatedFileCount": "A ti ṣe ìmúdójúìwọ̀n fáìlì {{displayCount}}.",

@@ -1951,7 +1951,12 @@
       "startFreshMessageUnknown": "這會捨棄已儲存的工作區快照，該快照無法讀取。該工作區中未提交的變更將會遺失。",
       "startFreshDone": "已移除工作區快照。",
       "couldNotRemoveSnapshot": "無法移除工作區快照。",
-      "snapshotCaptured": "工作區快照擷取時間：{{when}}"
+      "snapshotCaptured": "工作區快照擷取時間：{{when}}",
+      "computeNextStart": "下次啟動時計算運算費用",
+      "computeNextStartNote": "運算費用包含沙箱停止前的閒置時間。模型使用量另計。",
+      "computeIncluded": "已包含",
+      "computeNoChargeRollout": "不收費（推出期間）",
+      "computeUpcoming": "即將推出的運算價格"
     },
     "partRenderer": {
       "updatedFileCount": "已更新 {{displayCount}} 個檔案。",

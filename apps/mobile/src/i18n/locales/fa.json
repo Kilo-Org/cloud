@@ -2535,7 +2535,12 @@
       "startFreshMessageUnknown": "این کار اسنپ‌شات ذخیره‌شده فضای کاری را که قابل خواندن نبود دور می‌اندازد. تغییرات کامیت‌نشده آن فضای کاری از بین می‌رود.",
       "startFreshDone": "اسنپ‌شات فضای کاری حذف شد.",
       "couldNotRemoveSnapshot": "حذف اسنپ‌شات فضای کاری ممکن نشد.",
-      "snapshotCaptured": "اسنپ‌شات فضای کاری {{when}} گرفته شد"
+      "snapshotCaptured": "اسنپ‌شات فضای کاری {{when}} گرفته شد",
+      "computeNextStart": "محاسبه در شروع بعدی",
+      "computeNextStartNote": "محاسبه شامل زمان بیکاری تا توقف سندباکس است. استفاده از مدل جداگانه است.",
+      "computeIncluded": "شامل شده",
+      "computeNoChargeRollout": "بدون هزینه (راه‌اندازی تدریجی)",
+      "computeUpcoming": "قیمت محاسبه به‌زودی"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} فایل به‌روزرسانی شد.",

@@ -2535,7 +2535,12 @@
       "startFreshMessageUnknown": "Энэ нь уншиж чадаагүй, хадгалагдсан ажлын талбарын snapshot-ыг устгана. Тэр ажлын талбарын commit хийгээгүй өөрчлөлтүүд алга болно.",
       "startFreshDone": "Ажлын талбарын snapshot устгагдлаа.",
       "couldNotRemoveSnapshot": "Ажлын талбарын snapshot-ыг устгаж чадсангүй.",
-      "snapshotCaptured": "Ажлын талбарын snapshot авсан: {{when}}"
+      "snapshotCaptured": "Ажлын талбарын snapshot авсан: {{when}}",
+      "computeNextStart": "Дараагийн эхлэлтэд тооцоолно",
+      "computeNextStartNote": "Тооцоололд sandbox зогсох хүртэлх сул зогсолтын хугацаа багтана. Загварын хэрэглээ тусад нь тооцогдоно.",
+      "computeIncluded": "Багтсан",
+      "computeNoChargeRollout": "Төлбөргүй (нэвтрүүлэлт)",
+      "computeUpcoming": "Удахгүй гарах тооцооллын үнэ"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} файлыг шинэчиллээ.",

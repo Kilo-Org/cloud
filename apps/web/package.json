@@ -22,7 +22,7 @@
     "test": "NODE_ENV=test jest",
     "typecheck": "tsrs --noEmit --checkers ${TSRS_CHECKERS:-1} --tsBuildInfoFile .tsbuildinfo/tsrs.tsbuildinfo",
     "typecheck:watch": "tsrs --noEmit --watch --checkers 1 --tsBuildInfoFile .tsbuildinfo/tsrs.tsbuildinfo",
-    "dependency-cycle-check": "depcruise --config .dependency-cruiser.circular.js --output-type err src",
+    "dependency-cycle-check": "node ../../scripts/check-web-dependency-cycles.mjs",
     "validate": "node ../../scripts/validate.mjs",
     "node": "node",
     "script": "IS_SCRIPT=true tsx --tsconfig tsconfig.scripts.json",

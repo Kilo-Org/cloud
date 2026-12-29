@@ -368,6 +368,11 @@ describe('Analytics Engine data plane', () => {
     ['SELECT lower(b) FROM (SELECT password AS b FROM o11y_api_metrics) AS s', 'lower(b)', true],
     ['SELECT count(session_id) AS c FROM o11y_api_metrics', 'c', false],
     ['SELECT sum(tokens) AS c FROM o11y_api_metrics', 'c', false],
+    ["SELECT properties['blob1'] AS c FROM o11y_api_metrics", 'c', false],
+    ['SELECT arr[1] AS c FROM o11y_api_metrics', 'c', false],
+    ['SELECT arr[-1] AS c FROM o11y_api_metrics', 'c', false],
+    ['SELECT `arr`[1] AS c FROM o11y_api_metrics', 'c', false],
+    ["SELECT properties['password'] AS c FROM o11y_api_metrics", 'c', true],
   ])('redacts %s by the column its output derives from', async (sql, name, redacted) => {
     const fetchImpl = vi.fn<typeof fetch>(async () =>
       Response.json({ meta: [{ name, type: 'UInt64' }], data: [{ [name]: 42 }, { [name]: null }] })

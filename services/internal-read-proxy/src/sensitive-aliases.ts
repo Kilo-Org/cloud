@@ -193,7 +193,11 @@ function readNames(expression: readonly ExpressionToken[]): ReadonlySet<string> 
       } else if (text === ')') {
         closedCall = call;
         call = calls.pop() ?? null;
-      } else if (text === '[' && (previous?.text === ')' || previous?.text === ']')) {
+      } else if (
+        text === '[' &&
+        call !== 'counting' &&
+        (previous?.text === ')' || previous?.text === ']')
+      ) {
         if (bracketIndex(expression, i) === null) return null;
       }
       continue;

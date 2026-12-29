@@ -26,7 +26,7 @@ export function isAllowedAeDataset(value: unknown): value is Dataset {
 
 export type Token =
   | { kind: 'word' | 'identifier' | 'punctuation'; text: string; start?: number; end?: number }
-  | { kind: 'literal'; numericText?: string; start?: number; end?: number };
+  | { kind: 'literal'; text?: string; numericText?: string; start?: number; end?: number };
 
 function quotedEnd(sql: string, start: number, quote: string): number | undefined {
   for (let i = start + 1; i < sql.length; i++) {
@@ -60,7 +60,12 @@ function lex(sql: string): { tokens: Token[]; previewSql: string } | null {
       // A doubled quote stands for one, as in the column name the upstream returns.
       tokens.push(
         char === "'"
-          ? { kind: 'literal', start: i, end }
+          ? {
+              kind: 'literal',
+              text: sql.slice(i + 1, end - 1).replaceAll("''", "'"),
+              start: i,
+              end,
+            }
           : {
               kind: 'identifier',
               text: sql.slice(i + 1, end - 1).replaceAll(char + char, char),
@@ -154,10 +159,30 @@ export function derivedColumns(tokens: readonly Token[]): DerivedColumn[] {
     const cached = converted[index];
     if (cached !== undefined) return cached;
     const token = tokens[index];
-    const mapped: ExpressionToken =
-      token.kind === 'literal'
-        ? { kind: 'other', text: '' }
-        : { kind: token.kind === 'punctuation' ? 'other' : 'name', text: token.text };
+    let mapped: ExpressionToken;
+    if (token.kind === 'literal') {
+      if (token.numericText !== undefined) {
+        mapped = { kind: 'other', text: token.numericText };
+      } else {
+        const inBracket =
+          punctuation(tokens[index - 1]) === '[' && punctuation(tokens[index + 1]) === ']';
+        const firstColumnIfExistsArg =
+          punctuation(tokens[index - 1]) === '(' &&
+          keyword(tokens[index - 2]) === 'COLUMN_IFEXISTS';
+        mapped =
+          inBracket || firstColumnIfExistsArg
+            ? { kind: 'name', text: token.text ?? '', literal: true }
+            : { kind: 'other', text: '' };
+      }
+    } else if (token.kind === 'punctuation') {
+      mapped = { kind: 'other', text: token.text };
+    } else {
+      mapped = {
+        kind: 'name',
+        text: token.text,
+        ...(token.kind === 'identifier' ? { literal: true } : {}),
+      };
+    }
     converted[index] = mapped;
     return mapped;
   };

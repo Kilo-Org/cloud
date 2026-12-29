@@ -148,6 +148,36 @@ describe('sensitive aliases', () => {
       "column_ifexists('safe', '')",
       [name('column_ifexists'), other('('), field('safe'), other(','), other(''), other(')')],
     ],
+    [
+      'dcount(parse_json(message)[k])',
+      [
+        name('dcount'),
+        other('('),
+        name('parse_json'),
+        other('('),
+        name('message'),
+        other(')'),
+        other('['),
+        name('k'),
+        other(']'),
+        other(')'),
+      ],
+    ],
+    [
+      'isempty(r[0][k])',
+      [
+        name('isempty'),
+        other('('),
+        name('r'),
+        other('['),
+        other('0'),
+        other(']'),
+        other('['),
+        name('k'),
+        other(']'),
+        other(')'),
+      ],
+    ],
   ];
   it.each(staticIndexes)('follows static index %s without taint', (_label, expression) => {
     expect(sensitiveDerivedNames([derivedFrom(expression)])).toEqual(new Set());

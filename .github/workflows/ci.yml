@@ -336,9 +336,9 @@ jobs:
           fi
           jq . <<< "$affected"
           groups=$(node scripts/affected-workspaces.mjs --groups <<< "$affected")
-          # extension-ci.yml has no merge_group trigger, so a scoped merge_group
-          # batch that reaches apps/extension keeps the trpc typecheck and lint
-          # rows here.
+          # extension-ci.yml runs on merge_group too, but its tRPC declarations
+          # read the web program: a scoped merge_group batch that reaches
+          # apps/extension keeps the trpc typecheck and lint rows here.
           if [ "${GITHUB_EVENT_NAME:-}" = "merge_group" ] && jq -e '.dirs | index("apps/extension") != null' <<< "$affected" >/dev/null; then
             groups=$(jq -c '{typecheck_groups: ((.typecheck_groups + ["trpc"]) | unique), lint_groups: ((.lint_groups + ["trpc"]) | unique)}' <<< "$groups")
           fi
@@ -4418,11 +4418,11 @@ jobs:
       # other services. Widen a case when a suite starts reading a workspace
       # outside its closure.
       #
-      # The extension row installs and tests only in the merge queue, which
-      # extension-ci.yml does not enter: on a pull request and a main push that
-      # workflow's `verify` runs the same `pnpm --filter kilo-extension test`
-      # behind its own install. The row stays in the matrix so the check keeps
-      # reporting on every run, and a skipped step passes the required `test`.
+      # The extension row installs and tests only in the merge queue: on a
+      # pull request and a main push extension-ci.yml's `verify` runs the
+      # same `pnpm --filter kilo-extension test` behind its own install. The
+      # row stays in the matrix so the check keeps reporting on every run,
+      # and a skipped step passes the required `test`.
       - name: Install dependencies
         if: >-
           !matrix.workspace.bin &&

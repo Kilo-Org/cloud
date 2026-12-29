@@ -3299,6 +3299,39 @@ export const pending_auth_links = pgTable(
 export type PendingAuthLink = typeof pending_auth_links.$inferSelect;
 export type NewPendingAuthLink = typeof pending_auth_links.$inferInsert;
 
+/**
+ * A short-lived, single-use Cloud sign-in code for the Kilo Chaos platform. The raw code is
+ * delivered only through the browser form POST and stored here as its SHA-256 hash. A
+ * successful exchange deletes the row, so concurrent or repeated redemption can succeed once.
+ * The row binds the one-use code to the signing-in subject, registered audience, browser state
+ * and PKCE S256 challenge.
+ */
+export const chaos_auth_codes = pgTable(
+  'chaos_auth_codes',
+  {
+    code_hash: text().primaryKey().notNull(),
+    kilo_user_id: text()
+      .notNull()
+      .references(() => kilocode_users.id, { onDelete: 'cascade' }),
+    audience: text().notNull(),
+    state: text().notNull(),
+    code_challenge: text().notNull(),
+    expires_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+  },
+  table => [
+    index('idx_chaos_auth_codes_kilo_user_id').on(table.kilo_user_id),
+    index('idx_chaos_auth_codes_expires_at').on(table.expires_at),
+    check(
+      'check_chaos_auth_codes_expires_at_future',
+      sql`${table.expires_at} > ${table.created_at}`
+    ),
+  ]
+);
+
+export type ChaosAuthCode = typeof chaos_auth_codes.$inferSelect;
+export type NewChaosAuthCode = typeof chaos_auth_codes.$inferInsert;
+
 export type PaymentMethod = typeof payment_methods.$inferSelect;
 
 export const payment_methods = pgTable(

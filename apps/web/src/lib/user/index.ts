@@ -225,6 +225,7 @@ import {
   github_app_installations,
   provider_oauth_attempts,
   pending_auth_links,
+  chaos_auth_codes,
   uts_auth_import_handoffs,
   uts_account_import_outbox,
   uts_web_authority_versions,
@@ -2654,6 +2655,7 @@ export async function anonymizeCloudUserData(
     })
     .where(eq(platform_bot_grants.kilo_user_id, userId));
   await tx.delete(pending_auth_links).where(eq(pending_auth_links.kilo_user_id, userId));
+  await tx.delete(chaos_auth_codes).where(eq(chaos_auth_codes.kilo_user_id, userId));
   await tx.delete(uts_auth_import_handoffs).where(eq(uts_auth_import_handoffs.user_id, userId));
   await tx.execute(sql`
     INSERT INTO user_data_export_object_deletions (object_key, multipart_upload_id, available_at)

@@ -3771,6 +3771,18 @@
       "uts-feed:revocation.read"
     ]
   },
+  "kilo-chaos.yaml": {
+    "workload": "kilo-chaos",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "worker-binding"
+    },
+    "scopes": [
+      "web:chaos-auth.exchange"
+    ]
+  },
   "kilo-chat.yaml": {
     "workload": "kilo-chat",
     "environments": [

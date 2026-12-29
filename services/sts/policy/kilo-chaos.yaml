@@ -1,0 +1,11 @@
+# The Kilo Chaos platform backend (Kilo-Org/kilo-chaos) exchanges operator sign-in codes at the
+# web app's `/api/chaos-auth/exchange` with its own scoped STS token. Only the `kilo-chaos`
+# workload holds this scope; the web app keeps the Chaos client registration disabled by default
+# until the dedicated audience, backend workload identity and fixed HTTPS callback are approved.
+workload: kilo-chaos
+environments:
+  - production
+identity:
+  kind: worker-binding
+scopes:
+  - web:chaos-auth.exchange

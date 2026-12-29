@@ -101,6 +101,11 @@ vars:
     targets:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
+  CHAOS_AUTH_CALLBACK_ORIGIN:
+    description: Fixed callback origin for the registered Kilo Chaos sign-in client. Empty in production keeps Chaos client registration disabled by default.
+    production: ''
+    targets:
+      - vercel:kilocode-app
   CLAUDE_BILLING_ASSERTION_AUDIENCE:
     description: Production non-secret Vercel config for CLAUDE_BILLING_ASSERTION_AUDIENCE.
     production: https://auth.claude.com

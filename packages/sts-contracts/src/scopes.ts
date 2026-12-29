@@ -1016,6 +1016,13 @@ export function classifyWebHealthResponse(
 export const STS_WEB_PAGES_AUTH_EXCHANGE = stsScope('web', 'pages-auth.exchange');
 
 /**
+ * The Kilo Chaos platform backend exchanges a sign-in code at the web app's
+ * `/api/chaos-auth/exchange` with a token scoped to this exchange. Only the `kilo-chaos`
+ * workload may send it.
+ */
+export const STS_WEB_CHAOS_AUTH_EXCHANGE = stsScope('web', 'chaos-auth.exchange');
+
+/**
  * The same Worker searches or resolves one organization member at
  * `/api/pages-auth/organization-members`. Only the `pages` and `pages-dev` workloads may send it.
  */
@@ -1106,6 +1113,7 @@ export const STS_SCOPE_WORKLOADS = {
   [STS_WEB_KILOCLAW_SCHEDULED_ACTIONS_WRITE.scope]: ['kiloclaw'],
   [STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH.scope]: ['cloudflare-security-sync'],
   [STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE.scope]: ['security-auto-analysis'],
+  [STS_WEB_CHAOS_AUTH_EXCHANGE.scope]: ['kilo-chaos'],
 } as const satisfies Readonly<Record<string, readonly string[]>>;
 
 /**
@@ -1193,6 +1201,7 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   STS_WEB_DISPATCH_HEALTH_READ,
   STS_WEB_PAGES_AUTH_EXCHANGE,
   STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ,
+  STS_WEB_CHAOS_AUTH_EXCHANGE,
   STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
   USAGE_INGEST_CANARY_TOKEN,
   STS_USAGE_PUBLISH,

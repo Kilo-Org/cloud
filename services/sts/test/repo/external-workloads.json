@@ -2,7 +2,8 @@
   "workloads": {
     "bouncer-watch": "Kilo-Org/bouncer",
     "factory": "Kilo-Org/factory",
-    "factory-vault": "Kilo-Org/factory"
+    "factory-vault": "Kilo-Org/factory",
+    "kilo-chaos": "Kilo-Org/kilo-chaos"
   },
   "deploymentNames": {
     "bouncer": "Kilo-Org/bouncer"

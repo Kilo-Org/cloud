@@ -3,7 +3,11 @@ import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { GetWorktreeChangesOutput } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
+import {
+  getWorktreeChangesOutputSchema,
+  type GetWorktreeChangesOutput,
+} from '@kilocode/worker-utils/cloud-agent-worktree-changes';
+import { validateWorktreeChangesOutput } from './worktree-changes';
 import type { useSavedWorktreeChanges as UseSavedWorktreeChanges } from './useSavedWorktreeChanges';
 
 type ReadOptions = { signal?: AbortSignal | null; context?: Record<string, unknown> };
@@ -172,6 +176,37 @@ describe('useSavedWorktreeChanges', () => {
     await settle();
 
     expect(readChanges).not.toHaveBeenCalled();
+  });
+
+  it('validates each network response once before structural sharing', async () => {
+    const parse = jest.spyOn(getWorktreeChangesOutputSchema, 'parse');
+    const safeParse = jest.spyOn(getWorktreeChangesOutputSchema, 'safeParse');
+    try {
+      render('workspace_12345678-1234-4234-9234-123456789abc');
+      await settle();
+      expect(safeParse).toHaveBeenCalledTimes(1);
+      expect(parse).not.toHaveBeenCalled();
+
+      if (!latest) throw new Error('missing hook result');
+      const query = queryClient.getQueryCache().find({ queryKey: latest.queryKey });
+      const queryFn = query?.options.queryFn as unknown as
+        | ((context: { signal?: AbortSignal }) => Promise<GetWorktreeChangesOutput>)
+        | undefined;
+      if (typeof queryFn !== 'function') throw new Error('missing worktree query function');
+      const incoming = saved();
+      readChanges.mockResolvedValueOnce(incoming);
+      const result = await queryFn({ signal: undefined });
+      expect(result).toEqual(incoming);
+      expect(safeParse).toHaveBeenCalledTimes(2);
+      expect(parse).not.toHaveBeenCalled();
+
+      expect(validateWorktreeChangesOutput(result)).toBe(result);
+      expect(safeParse).toHaveBeenCalledTimes(2);
+      expect(parse).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+      safeParse.mockRestore();
+    }
   });
 
   it('shares one canonical worktree entry across sibling chats and invalidates it on refreshToken', async () => {

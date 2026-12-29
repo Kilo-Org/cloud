@@ -542,6 +542,23 @@ describe('redactSensitive', () => {
     );
   });
 
+  it('redacts key=value credentials preceded by comma, colon, and closing delimiters', () => {
+    expect(redactSensitive('status=401,password=hunter2')).toBe('status=401,password=[secret]');
+    expect(redactSensitive('err:token=hunter2')).toBe('err:token=[secret]');
+    expect(redactSensitive('{a=1}api_key=hunter2')).toBe('{a=1}api_key=[secret]');
+    expect(redactSensitive('[info]password=hunter2')).toBe('[info]password=[secret]');
+    expect(redactSensitive('(warn)secret=hunter2')).toBe('(warn)secret=[secret]');
+    expect(redactSensitive('status=401,password=hunter2;token=abc')).toBe(
+      'status=401,password=[secret];token=[secret]'
+    );
+    expect(redactSensitive('{"error":"msg,password=hunter2"}')).toBe(
+      '{"error":"msg,password=[secret]"}'
+    );
+    expect(redactSensitive('https://example.com/?a=1,password=hunter2&b=2')).toBe(
+      'https://example.com/?a=1,password=[secret]&b=2'
+    );
+  });
+
   it('does not let a bare key ending an innocent string desynchronize subsequent credential fields', () => {
     const cases = [
       ['{"error":"invalid token:","password":"hunter2"}', 'hunter2'],

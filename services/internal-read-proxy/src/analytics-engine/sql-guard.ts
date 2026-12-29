@@ -138,7 +138,11 @@ function columnName(token: Token | undefined): string | undefined {
  * list. An alias that is not a plain name is `UNNAMED_COLUMN`. Table aliases are skipped.
  */
 export function derivedColumns(tokens: readonly Token[]): DerivedColumn[] {
-  type Level = { clause: 'select' | 'from' | 'other'; itemStart: number; bufferStart: number };
+  type Level = {
+    clause: 'select' | 'from' | 'cast' | 'other';
+    itemStart: number;
+    bufferStart: number;
+  };
   const columns: DerivedColumn[] = [];
   const levels: Level[] = [];
   const buffer: ExpressionToken[] = [];
@@ -175,8 +179,10 @@ export function derivedColumns(tokens: readonly Token[]): DerivedColumn[] {
     const symbol = punctuation(tokens[i]);
     if (symbol === '(' || symbol === '[') {
       appendToken(i);
+      const parentClause =
+        symbol === '(' && unqualifiedKeyword(tokens, i - 1) === 'CAST' ? 'cast' : 'other';
       levels.push(level);
-      level = { clause: 'other', itemStart: i + 1, bufferStart: buffer.length };
+      level = { clause: parentClause, itemStart: i + 1, bufferStart: buffer.length };
     } else if (symbol === ')' || symbol === ']') {
       endItem(i);
       appendToken(i);
@@ -187,7 +193,7 @@ export function derivedColumns(tokens: readonly Token[]): DerivedColumn[] {
       level.itemStart = i + 1;
       level.bufferStart = buffer.length;
     } else if (word === 'AS') {
-      if (level.clause === 'from') {
+      if (level.clause === 'from' || level.clause === 'cast') {
         appendToken(i);
         continue;
       }

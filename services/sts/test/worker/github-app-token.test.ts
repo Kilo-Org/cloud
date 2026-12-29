@@ -801,8 +801,10 @@ async function flushedDenials(): Promise<Event[]> {
 }
 
 describe('mint', () => {
-  it('mints the pinned inventory grant and refuses writes or other repositories before minting', async () => {
-    const workload = 'ci-infra-bouncer-drift';
+  it.each([
+    ['ci-infra-bouncer-drift', 'bouncer'],
+    ['ci-infra-private-drift', 'infra'],
+  ])('%s mints only the pinned read-only inventory grant', async (workload, repository) => {
     const policy = policyIndex.get('production', workload);
     const grant = policy && githubAppTokenGrant(policy);
     if (!grant) throw new Error('missing inventory grant');
@@ -820,7 +822,7 @@ describe('mint', () => {
         identity: 'github',
         channel: 'http',
         run: {
-          jobWorkflowRef: 'Kilo-Org/bouncer/.github/workflows/infra-drift.yml@refs/heads/main',
+          jobWorkflowRef: `Kilo-Org/${repository}/.github/workflows/infra-drift.yml@refs/heads/main`,
           runId: '1',
         },
       },

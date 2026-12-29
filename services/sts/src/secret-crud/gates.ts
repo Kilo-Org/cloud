@@ -7,15 +7,19 @@ import {
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import type { ManagerEntry } from '../infisical/client';
 import { hasSecretReferenceSyntax } from '../infisical/reference';
-import { bundleFolder, SHARED_FOLDER_PATH, type Policy } from '../policy/schema';
+import {
+  bundleFolder,
+  INFRA_DRIFT_OVERLAP,
+  SHARED_FOLDER_PATH,
+  type Policy,
+} from '../policy/schema';
 
 /**
  * The automated production safety gates (Step 14, S5), run in STS against the live compiled
  * policies. Pure functions over the effective production policies so tests need no Worker:
  * every `policies` argument is already `PolicyIndex.forEnvironment('production')`.
- * Folder ownership is the resolver's own rule: a policy's secrets live exactly at
- * `bundleFolder(policy).path` (`/ci/<w>` for GitHub policies, `/workloads/<w>` otherwise);
- * the two roots are never interchangeable.
+ * A policy that reads another workload's folder cannot authorize writes there.
+ * Every reader still counts when checking references before deletion.
  */
 
 export type GateResult = { ok: true } | { ok: false; reason: SecretCrudRefusalReason };
@@ -41,7 +45,10 @@ function declaresShared(policy: Policy, key: string): boolean {
 
 /** The one production policy whose own folder is exactly `folder`, or undefined. */
 function folderOwner(policies: readonly Policy[], folder: string): Policy | undefined {
-  return policies.find(policy => bundleFolder(policy).path === folder);
+  return policies.find(policy => {
+    const { root, path } = bundleFolder(policy);
+    return path === folder && folder === `${root}/${policy.workload}`;
+  });
 }
 
 /**
@@ -74,7 +81,7 @@ export function checkProductionWriteTarget(
 
 /**
  * Delete gate, policy half: zero references across every effective production policy — for
- * `/shared`, any grant or alias target naming the key; for an own folder, that owner's
+ * `/shared`, any grant or alias target naming the key; for an own folder, all readers'
  * grants and alias names.
  */
 export function checkZeroPolicyRefs(
@@ -91,10 +98,11 @@ export function checkZeroPolicyRefs(
       ? { ok: false, reason: 'still_referenced_in_policy' }
       : OK;
   }
-  const owner = folderOwner(policies, folder);
-  if (owner === undefined) return OK;
-  const aliases = owner.aliases ?? {};
-  return owner.secrets.includes(key) || Object.hasOwn(aliases, key)
+  return policies.some(
+    policy =>
+      bundleFolder(policy).path === folder &&
+      (policy.secrets.includes(key) || Object.hasOwn(policy.aliases ?? {}, key))
+  )
     ? { ok: false, reason: 'still_referenced_in_policy' }
     : OK;
 }
@@ -247,11 +255,14 @@ export function readerWorkloads(
   if (folder === SHARED_SECRET_FOLDER_PATH) {
     return [...new Set([...policies.map(policy => policy.workload), ...historicalWorkloads])];
   }
-  const owner = folderOwner(policies, folder);
-  if (owner !== undefined) return [owner.workload];
-  // No current owner: the folder segment is still the only workload that could have read it.
-  const segment = folder.split('/').filter(Boolean)[1];
-  return segment === undefined ? [] : [segment];
+  const owner = folder.split('/').filter(Boolean)[1];
+  if (owner === undefined) return [];
+  const readers = new Set([owner]);
+  if (folder === `/ci/${INFRA_DRIFT_OVERLAP.owner}`) readers.add(INFRA_DRIFT_OVERLAP.reader);
+  for (const policy of policies) {
+    if (bundleFolder(policy).path === folder) readers.add(policy.workload);
+  }
+  return [...readers];
 }
 
 export function gateForOperation(

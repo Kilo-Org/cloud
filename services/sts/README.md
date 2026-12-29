@@ -1050,9 +1050,11 @@ Infrastructure plan and daily drift jobs (STS environment `production` only, on 
 | `ci-infra-bouncer-apply` | `Kilo-Org/bouncer` | `infra-apply.yml` | `production-infra-apply` | `workflow_dispatch` | read-only | `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_INFISICAL_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY`, `BOUNCER_INFRA_SUPABASE_TOKEN` (own `/ci` folder only) |
 | `ci-infra-byok-apply` | `Kilo-Org/byok_lambda` | `infra-apply.yml` | `production` | `schedule` | none | `KWF_SLACK_ALERT_WEBHOOK_URL` |
 | `ci-infra-bouncer-drift` | `Kilo-Org/bouncer` | `infra-drift.yml` | `infra-drift` | `schedule` | read-only | `KWF_SLACK_ALERT_WEBHOOK_URL`; `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_INFISICAL_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY`, `BOUNCER_INFRA_SUPABASE_TOKEN` (own `/ci` folder only) |
+| `ci-infra-cloud-drift` | `Kilo-Org/infra` | `infra-drift.yml` | `production` | `schedule` | read-only | none |
+| `ci-infra-private-drift` | `Kilo-Org/infra` | `infra-drift.yml` | `infra-drift` | `schedule` | read-only | Same webhook and provider keys as `ci-infra-bouncer-drift`. The four provider keys come only from `/ci/ci-infra-bouncer-drift`. |
 | `ci-kwf-infra-drift` | `Kilo-Org/kilo-workflow` | `infra-drift.yml` | `production` | `schedule`, `workflow_dispatch` | none | `KWF_SLACK_ALERT_WEBHOOK_URL` |
 
-Only the two bouncer infra jobs can request `kilo-infra-github` installation tokens for
+Only the two bouncer infra jobs and `ci-infra-private-drift` can request `kilo-infra-github` installation tokens for
 `cloud`, `bouncer`, `byok_lambda` and `kilo-workflow`. The grant allows repository Administration
 and Actions read and organization Members read. Actions read also grants access to the workflow
 logs and artifacts of all four repositories.

@@ -525,9 +525,9 @@ jobs:
       id-token: write
     uses: ./.github/workflows/cloud-agent-sentry-sourcemaps.yml
     with:
-      admission: ${{ inputs.admission }}
+      admission: ${{ inputs.worker != '' && needs.admit-manual.outputs.admission || inputs.worker == '' && inputs.admission || '' }}
       target_environment: ${{ inputs.target_environment }}
-      source_sha: ${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.source_sha || (inputs.admission == '' && github.sha) || '' }}
+      source_sha: ${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.worker == '' && (inputs.source_sha || (inputs.admission == '' && github.sha)) || '' }}
       manual: ${{ inputs.worker != '' }}
 
   # Manual single-Worker dispatches authorize the operator and select a CI-green
@@ -544,7 +544,8 @@ jobs:
       contents: read
       actions: read
     outputs:
-      source_sha: ${{ steps.select.outputs.source_sha }}
+      source_sha: ${{ steps.deploy_gate_mode.outputs.gate == 'legacy' && steps.select.outputs.source_sha || steps.entry.outputs.source-sha }}
+      admission: ${{ steps.entry.outputs.admission }}
     steps:
       - name: Authorize manual deployment operator
         shell: bash
@@ -606,11 +607,10 @@ jobs:
 
       - name: Select CI-green commit
         id: select
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'legacy' }}
         env:
           GH_TOKEN: ${{ github.token }}
           REQUESTED_SHA: ${{ inputs.source_sha }}
-          DEPLOY_GATE_PATH: ${{ steps.deploy_gate_mode.outputs.gate }}
-          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
         run: |
           set -euo pipefail
           find_latest_successful_main_push() {
@@ -646,15 +646,7 @@ jobs:
             done
           }
 
-          if [ "$DEPLOY_GATE_PATH" = on ]; then
-            if [ -n "$REQUESTED_SHA" ]; then
-              target_sha="$REQUESTED_SHA"
-            else
-              cd .deploy-gate-trusted
-              target_sha=$(node scripts/ci/deploy-candidate.mjs latest)
-            fi
-            [[ "$target_sha" =~ ^[0-9a-f]{40}$ ]] || exit 1
-          elif [ -n "$REQUESTED_SHA" ]; then
+          if [ -n "$REQUESTED_SHA" ]; then
             if [[ ! "$REQUESTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
               echo "::error::source_sha must be a 40-hex commit SHA (got '$REQUESTED_SHA')" >&2
               exit 1
@@ -677,11 +669,15 @@ jobs:
           echo "Admitted CI-green main candidate: \`$target_sha\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Require deploy gate admission
+        id: entry
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
         uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
         with:
           mode: ${{ vars.CI_DEPLOY_GATE }}
-          sha: ${{ steps.select.outputs.source_sha }}
+          select: ${{ inputs.source_sha && 'require' || 'latest' }}
+          issue-admission: ${{ inputs.source_sha != '' }}
+          no-baseline: ${{ inputs.source_sha == '' }}
+          sha: ${{ inputs.source_sha || github.sha }}
 
   # Every deploy job below mints its own deploy token from STS over GitHub OIDC (policy
   # ci-deploy-cloud, which counts limits per run; the dedicated sts, uts, uts-feed, audit-relay,
@@ -730,9 +726,14 @@ jobs:
         env:
           CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
           ADMISSION: ${{ inputs.admission }}
+          SELECTED_ADMISSION: ${{ needs.admit-manual.outputs.admission }}
         run: |
           if [[ -n "${ADMISSION:-}" ]]; then
             echo '::error::Manual Worker deployments cannot use a release admission' >&2
+            exit 1
+          fi
+          if [[ -n "${SELECTED_ADMISSION:-}" && "$CI_DEPLOY_GATE" != enforce ]]; then
+            echo '::error::A release admission is only valid in enforce mode' >&2
             exit 1
           fi
           case "$CI_DEPLOY_GATE" in
@@ -758,6 +759,9 @@ jobs:
         with:
           checkout-path: .deploy-gate-trusted
           mode: ${{ vars.CI_DEPLOY_GATE }}
+          select: validate
+          admission: ${{ needs.admit-manual.outputs.admission }}
+          bound-sha: ${{ needs.admit-manual.outputs.source_sha }}
           sha: ${{ needs.admit-manual.outputs.source_sha }}
 
       - name: Checkout code
@@ -1571,9 +1575,9 @@ jobs:
       id-token: write
     uses: ./.github/workflows/deploy-sts.yml
     with:
-      admission: ${{ inputs.admission }}
+      admission: ${{ inputs.worker != '' && needs.admit-manual.outputs.admission || inputs.worker == '' && inputs.admission || '' }}
       target_environment: ${{ inputs.target_environment }}
-      source_sha: ${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.source_sha || (inputs.admission == '' && github.sha) || '' }}
+      source_sha: ${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.worker == '' && (inputs.source_sha || (inputs.admission == '' && github.sha)) || '' }}
       manual: ${{ inputs.worker == 'services/sts' }}
 
   deploy-uts-sts:
@@ -1594,9 +1598,9 @@ jobs:
       id-token: write
     uses: ./.github/workflows/deploy-uts.yml
     with:
-      admission: ${{ inputs.admission }}
+      admission: ${{ inputs.worker != '' && needs.admit-manual.outputs.admission || inputs.worker == '' && inputs.admission || '' }}
       target_environment: ${{ inputs.target_environment }}
-      source_sha: ${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.source_sha || (inputs.admission == '' && github.sha) || '' }}
+      source_sha: ${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.worker == '' && (inputs.source_sha || (inputs.admission == '' && github.sha)) || '' }}
       manual: ${{ inputs.worker == 'services/uts' }}
 
   # uts-feed binds the uts mint Worker, so when both are selected the feed deploy waits for uts.
@@ -1618,9 +1622,9 @@ jobs:
       id-token: write
     uses: ./.github/workflows/deploy-uts-feed.yml
     with:
-      admission: ${{ inputs.admission }}
+      admission: ${{ inputs.worker != '' && needs.admit-manual.outputs.admission || inputs.worker == '' && inputs.admission || '' }}
       target_environment: ${{ inputs.target_environment }}
-      source_sha: ${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.source_sha || (inputs.admission == '' && github.sha) || '' }}
+      source_sha: ${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.worker == '' && (inputs.source_sha || (inputs.admission == '' && github.sha)) || '' }}
       manual: ${{ inputs.worker == 'services/uts-feed' }}
 
   deploy-audit-relay-sts:
@@ -1641,9 +1645,9 @@ jobs:
       id-token: write
     uses: ./.github/workflows/deploy-audit-relay.yml
     with:
-      admission: ${{ inputs.admission }}
+      admission: ${{ inputs.worker != '' && needs.admit-manual.outputs.admission || inputs.worker == '' && inputs.admission || '' }}
       target_environment: ${{ inputs.target_environment }}
-      source_sha: ${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.source_sha || (inputs.admission == '' && github.sha) || '' }}
+      source_sha: ${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.worker == '' && (inputs.source_sha || (inputs.admission == '' && github.sha)) || '' }}
       manual: ${{ inputs.worker == 'services/audit-relay' }}
 
   deploy-internal-read-proxy-sts:
@@ -1664,9 +1668,9 @@ jobs:
       id-token: write
     uses: ./.github/workflows/deploy-internal-read-proxy.yml
     with:
-      admission: ${{ inputs.admission }}
+      admission: ${{ inputs.worker != '' && needs.admit-manual.outputs.admission || inputs.worker == '' && inputs.admission || '' }}
       target_environment: ${{ inputs.target_environment }}
-      source_sha: ${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.source_sha || (inputs.admission == '' && github.sha) || '' }}
+      source_sha: ${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.worker == '' && (inputs.source_sha || (inputs.admission == '' && github.sha)) || '' }}
       manual: ${{ inputs.worker == 'services/internal-read-proxy' }}
 
   # A cloud-agent-next deploy that waits for a selected session prerequisite runs in
@@ -1691,7 +1695,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/deploy-cloud-agent-next.yml
     with:
-      admission: ${{ inputs.admission }}
+      admission: ${{ inputs.worker != '' && needs.admit-manual.outputs.admission || inputs.worker == '' && inputs.admission || '' }}
       target_environment: ${{ inputs.target_environment }}
-      source_sha: ${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.source_sha || (inputs.admission == '' && github.sha) || '' }}
+      source_sha: ${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.worker == '' && (inputs.source_sha || (inputs.admission == '' && github.sha)) || '' }}
       manual: ${{ inputs.worker == 'services/cloud-agent-next' }}

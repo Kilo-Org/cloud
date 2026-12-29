@@ -48,7 +48,7 @@ import {
   type EnvironmentResponse,
 } from '@kilocode/cloud-agent-profile';
 import { TRPCError } from '@trpc/server';
-import { and, desc, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
 import pLimit from 'p-limit';
 import * as z from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -114,6 +114,12 @@ const TRIGGER_WRITE_ROLES: readonly OrganizationRole[] = ORGANIZATION_SESSION_AC
 // execution-identity endpoint. The cap keeps that fallback from turning one
 // query into an unbounded burst.
 const TRIGGER_EDITABILITY_CONCURRENCY = 4;
+
+// One page of triggers bounds the database read, the wire payload, and the
+// execution-identity batch lookup; keeping the default at the worker client's
+// batch size means an editability read resolves one page in one worker call.
+const TRIGGER_LIST_DEFAULT_LIMIT = 100;
+const TRIGGER_LIST_MAX_LIMIT = 100;
 
 export const WebhookTriggerCreateInput = z
   .object({
@@ -919,6 +925,13 @@ export const webhookTriggersRouter = createTRPCRouter({
         targetType: webhookTriggerTargetSchema.optional(),
         activationMode: z.enum(['webhook', 'scheduled']).optional(),
         withEditability: z.boolean().optional(),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(TRIGGER_LIST_MAX_LIMIT)
+          .default(TRIGGER_LIST_DEFAULT_LIMIT),
+        offset: z.number().int().min(0).default(0),
       })
     )
     .query(async ({ ctx, input }) => {
@@ -961,7 +974,11 @@ export const webhookTriggersRouter = createTRPCRouter({
         })
         .from(cloud_agent_webhook_triggers)
         .where(whereClause)
-        .orderBy(cloud_agent_webhook_triggers.created_at);
+        // The id tie-breaker makes offset pagination deterministic when two
+        // triggers share a created_at timestamp.
+        .orderBy(asc(cloud_agent_webhook_triggers.created_at), asc(cloud_agent_webhook_triggers.id))
+        .limit(input.limit)
+        .offset(input.offset);
 
       const rows = triggers.map(trigger => ({
         ...trigger,

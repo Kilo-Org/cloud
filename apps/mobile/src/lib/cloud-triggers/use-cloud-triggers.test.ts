@@ -26,6 +26,7 @@ vi.mock('@tanstack/react-query', () => ({
     capturedMutations.push(options);
     return options;
   },
+  useInfiniteQuery: vi.fn(),
   useQuery: vi.fn(),
   useQueryClient: () => queryClientMock,
 }));
@@ -39,6 +40,11 @@ vi.mock('react-native', () => ({
 }));
 
 vi.mock('@/lib/trpc', () => ({
+  trpcClient: {
+    webhookTriggers: {
+      list: { query: vi.fn() },
+    },
+  },
   useTRPC: () => ({
     webhookTriggers: {
       list: {

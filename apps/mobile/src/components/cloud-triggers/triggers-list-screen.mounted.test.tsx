@@ -10,51 +10,37 @@
  * accessible node, and the press beside it opens the trigger's detail screen.
  */
 
-import { createElement, type ElementType } from 'react';
+import { createElement, type ElementType, Fragment, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import { TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { triggerDetailHref } from '@/lib/cloud-triggers/trigger-routes';
+import { type CloudTriggerListRow } from '@/lib/cloud-triggers/trigger-draft';
 import { act, type ReactTestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
 import { TriggersListScreen } from './triggers-list-screen';
 
-const rows = [
-  {
-    id: 'row-a',
-    triggerId: 'trigger-a',
-    targetType: 'cloud_agent' as const,
-    githubRepo: 'owner/repo',
+const rows: CloudTriggerListRow[] = (['a', 'b'] as const).map(suffix => {
+  const isFirst = suffix === 'a';
+  return {
+    id: `row-${suffix}`,
+    triggerId: `trigger-${suffix}`,
+    targetType: 'cloud_agent',
+    githubRepo: isFirst ? 'owner/repo' : null,
     kiloclawInstanceId: null,
-    isActive: true,
-    activationMode: 'webhook' as const,
-    cronExpression: null,
-    cronTimezone: null,
-    createdAt: '2026-01-01T00:00:00.000Z',
-    updatedAt: '2026-01-01T00:00:00.000Z',
-    inboundUrl: 'https://Inbound.example/trigger-a',
-    canEdit: true,
-    canEditReason: null,
-  },
-  {
-    id: 'row-b',
-    triggerId: 'trigger-b',
-    targetType: 'cloud_agent' as const,
-    githubRepo: null,
-    kiloclawInstanceId: null,
-    isActive: false,
-    activationMode: 'scheduled' as const,
-    cronExpression: '0 9 * * *',
-    cronTimezone: 'UTC',
-    createdAt: '2026-01-02T00:00:00.000Z',
-    updatedAt: '2026-01-02T00:00:00.000Z',
-    inboundUrl: 'https://Inbound.example/trigger-b',
-    canEdit: false,
-    canEditReason: 'creator_run' as const,
-  },
-];
+    isActive: isFirst,
+    activationMode: isFirst ? 'webhook' : 'scheduled',
+    cronExpression: isFirst ? null : '0 9 * * *',
+    cronTimezone: isFirst ? null : 'UTC',
+    createdAt: `2026-01-0${isFirst ? '1' : '2'}T00:00:00.000Z`,
+    updatedAt: `2026-01-0${isFirst ? '1' : '2'}T00:00:00.000Z`,
+    inboundUrl: `https://Inbound.example/trigger-${suffix}`,
+    canEdit: isFirst,
+    canEditReason: isFirst ? null : 'creator_run',
+  };
+});
 
 const copyWebhookUrl = vi.hoisted(() => vi.fn());
 const router = vi.hoisted(() => ({ push: vi.fn() }));
@@ -62,6 +48,44 @@ const setActive = vi.hoisted(() => ({
   isPending: false,
   variables: { triggerId: 'trigger-a' },
   mutate: vi.fn(),
+}));
+const listState = vi.hoisted(() => ({
+  isPending: false,
+  isError: false,
+  isFetching: false,
+  isFetchingNextPage: false,
+  isFetchNextPageError: false,
+  hasNextPage: false,
+  data: undefined as { pages: unknown[][]; pageParams: number[] } | undefined,
+  refetch: vi.fn(),
+  fetchNextPage: vi.fn(),
+}));
+listState.data = { pages: [rows], pageParams: [0] };
+
+// The live list renders through FlashList v2. This stub renders the header,
+// every row through the screen's `renderItem`, and the footer, standing in for
+// the native list without a DOM.
+vi.mock('@shopify/flash-list', () => ({
+  FlashList: (props: {
+    data: CloudTriggerListRow[];
+    renderItem: (entry: { item: CloudTriggerListRow; index: number }) => ReactNode;
+    keyExtractor: (item: CloudTriggerListRow) => string;
+    ListHeaderComponent?: ReactNode;
+    ListFooterComponent?: ReactNode;
+  }) =>
+    createElement(
+      'FlashList',
+      props,
+      props.ListHeaderComponent,
+      props.data.map((item, index) =>
+        createElement(
+          Fragment,
+          { key: props.keyExtractor(item) },
+          props.renderItem({ item, index })
+        )
+      ),
+      props.ListFooterComponent
+    ),
 }));
 
 vi.mock('react-native', () => ({
@@ -90,13 +114,7 @@ vi.mock('@/lib/hooks/use-organization-queries', () => ({
 }));
 vi.mock('@/lib/cloud-triggers/copy-webhook-url', () => ({ copyWebhookUrl }));
 vi.mock('@/lib/cloud-triggers/use-cloud-triggers', () => ({
-  useCloudTriggers: () => ({
-    isPending: false,
-    isError: false,
-    isFetching: false,
-    data: rows,
-    refetch: vi.fn(),
-  }),
+  useCloudTriggers: () => listState,
   useTriggerMutations: () => ({
     setActive,
   }),
@@ -106,7 +124,11 @@ vi.mock('@/components/organization/organization-boundary', () => ({
 }));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
-vi.mock('@/components/tab-screen', () => ({ TabScreenScrollView: 'ScrollView' }));
+vi.mock('@/components/tab-screen', () => ({
+  TAB_SCREEN_TRAILING_GAP: 16,
+  TabScreenScrollView: 'ScrollView',
+  useTabScreenFrame: () => ({ frameStyle: {}, measureFrame: vi.fn() }),
+}));
 vi.mock('@/components/empty-state', () => ({
   EmptyState: 'EmptyState',
   StateAction: 'StateAction',
@@ -123,8 +145,14 @@ vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/switch', () => ({ Switch: 'Switch' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/section', () => ({ Section: 'Section' }));
-vi.mock('@/components/ui/row-group', () => ({ RowGroup: 'RowGroup' }));
+vi.mock('@/components/ui/row-group', () => ({
+  RowGroup: 'RowGroup',
+  RowGroupItem: 'RowGroupItem',
+  rowGroupPosition: ({ first, last }: { first: boolean; last: boolean }) =>
+    ['middle', 'last', 'first', 'only'][Number(first) * 2 + Number(last)],
+}));
 vi.mock('@/components/ui/row-skeleton', () => ({ RowSkeleton: 'RowSkeleton' }));
+vi.mock('@/components/ui/refresh-control', () => ({ RefreshControl: 'RefreshControl' }));
 vi.mock('@/components/ui/icon-tile', () => ({ IconTile: 'IconTile' }));
 vi.mock('@/components/ui/row-chevron', () => ({ RowChevron: 'RowChevron' }));
 vi.mock('@/lib/font-scale/system-font-scale-context', async importOriginal => ({
@@ -145,28 +173,37 @@ async function mount(): Promise<ReactTestRenderer['root']> {
   return view.renderer.root;
 }
 
+const pressables = (root: ReactTestRenderer['root']) =>
+  root.findAllByType(PRESSABLE).filter(node => typeof node.props.onPress === 'function');
+
 afterEach(() => {
   act(() => renderer?.unmount());
   renderer = undefined;
   copyWebhookUrl.mockClear();
   router.push.mockClear();
   setActive.mutate.mockClear();
+  listState.isPending = false;
+  listState.isError = false;
+  listState.isFetching = false;
+  listState.isFetchingNextPage = false;
+  listState.isFetchNextPageError = false;
+  listState.hasNextPage = false;
+  listState.data = { pages: [rows], pageParams: [0] };
+  listState.refetch.mockClear();
+  listState.fetchNextPage.mockClear();
 });
 
 describe('TriggersListScreen rows', () => {
   it('shows the inbound URL and its copy control for a webhook trigger only', async () => {
     const root = await mount();
-    const texts = root.findAll(node => Object.is(node.type, TEXT));
+    const texts = root.findAllByType(TEXT);
     const shown = texts.map(node => node.props.children);
 
     expect(shown).toContain('https://Inbound.example/trigger-a');
     expect(shown).not.toContain('https://Inbound.example/trigger-b');
 
-    const copyControls = root.findAll(
-      node =>
-        Object.is(node.type, PRESSABLE) &&
-        String(node.props.accessibilityLabel ?? '').includes('Copy link for trigger-a') &&
-        typeof node.props.onPress === 'function'
+    const copyControls = pressables(root).filter(node =>
+      String(node.props.accessibilityLabel ?? '').includes('Copy link for trigger-a')
     );
     expect(copyControls).toHaveLength(1);
     const [copyControl] = copyControls;
@@ -197,7 +234,7 @@ describe('TriggersListScreen rows', () => {
 
   it('disables the active switch on a row the viewer cannot write', async () => {
     const root = await mount();
-    const switches = root.findAll(node => Object.is(node.type, SWITCH));
+    const switches = root.findAllByType(SWITCH);
     expect(switches.map(node => node.props.disabled)).toEqual([false, true]);
     expect(switches.map(node => node.props.value)).toEqual([true, false]);
   });
@@ -206,12 +243,10 @@ describe('TriggersListScreen rows', () => {
     const root = await mount();
     // The row presses carry their trigger id; the copy control below a webhook
     // row is a pressable of its own and is not one of them.
-    const presses = root.findAll(
-      node =>
-        Object.is(node.type, PRESSABLE) &&
-        /^trigger-[ab]$/.test(String(node.props.accessibilityLabel ?? ''))
+    const presses = pressables(root).filter(node =>
+      /^trigger-[ab]$/.test(String(node.props.accessibilityLabel ?? ''))
     );
-    const switches = root.findAll(node => Object.is(node.type, SWITCH));
+    const switches = root.findAllByType(SWITCH);
 
     expect(presses).toHaveLength(2);
     expect(switches).toHaveLength(2);
@@ -227,9 +262,7 @@ describe('TriggersListScreen rows', () => {
 
   it('opens the trigger from the press beside the switch', async () => {
     const root = await mount();
-    const press = root
-      .findAll(node => Object.is(node.type, PRESSABLE))
-      .find(node => node.props.accessibilityLabel === 'trigger-a');
+    const press = pressables(root).find(node => node.props.accessibilityLabel === 'trigger-a');
     if (!press) {
       throw new Error('missing the row press for trigger-a');
     }
@@ -241,9 +274,63 @@ describe('TriggersListScreen rows', () => {
     expect(router.push).toHaveBeenCalledWith(triggerDetailHref('trigger-a', undefined));
   });
 
+  it('renders the loaded rows through FlashList grouped cells, not an eager group', async () => {
+    const root = await mount();
+    const list = root.find(node => Object.is(node.type, 'FlashList'));
+
+    expect(list.props.data).toHaveLength(rows.length);
+    expect(root.findAllByType('RowGroup' as ElementType)).toEqual([]);
+    expect(
+      root.findAllByType('RowGroupItem' as ElementType).map(node => node.props.position)
+    ).toEqual(['first', 'last']);
+  });
+
+  it('requests the next page at the end only while no next-page error blocks it', async () => {
+    listState.hasNextPage = true;
+    const root = await mount();
+    const list = root.find(node => Object.is(node.type, 'FlashList'));
+
+    act(() => {
+      (list.props.onEndReached as () => void)();
+    });
+    expect(listState.fetchNextPage).toHaveBeenCalledTimes(1);
+
+    listState.isFetchNextPageError = true;
+    listState.fetchNextPage.mockClear();
+    act(() => {
+      (list.props.onEndReached as () => void)();
+    });
+    expect(listState.fetchNextPage).not.toHaveBeenCalled();
+  });
+
+  it('reserves a skeleton row in the footer while the next page loads', async () => {
+    listState.hasNextPage = true;
+    listState.isFetchingNextPage = true;
+    const root = await mount();
+
+    expect(root.findAllByType('RowSkeleton' as ElementType)).toHaveLength(1);
+  });
+
+  it('retries a failed next page only from the explicit footer action', async () => {
+    listState.hasNextPage = true;
+    listState.isFetchNextPageError = true;
+    const root = await mount();
+    const retry = root
+      .findAllByType('Button' as ElementType)
+      .find(node => typeof node.props.onPress === 'function');
+    if (!retry) {
+      throw new Error('missing the next-page retry control');
+    }
+
+    act(() => {
+      (retry.props.onPress as () => void)();
+    });
+    expect(listState.fetchNextPage).toHaveBeenCalledTimes(1);
+  });
+
   it('names each switch after its trigger and sends its flip to the mutation', async () => {
     const root = await mount();
-    const switches = root.findAll(node => Object.is(node.type, SWITCH));
+    const switches = root.findAllByType(SWITCH);
     const labels = switches.map(node => node.props.accessibilityLabel as string);
 
     expect(labels[0]).toBe('Trigger active: trigger-a');
@@ -253,10 +340,8 @@ describe('TriggersListScreen rows', () => {
     }
 
     // Only the webhook row has a copy control; it names its own trigger too.
-    const copyButtons = root.findAll(
-      node =>
-        Object.is(node.type, PRESSABLE) &&
-        String(node.props.accessibilityLabel ?? '').startsWith('Copy link for ')
+    const copyButtons = pressables(root).filter(node =>
+      String(node.props.accessibilityLabel ?? '').startsWith('Copy link for ')
     );
     expect(copyButtons).toHaveLength(1);
     expect(copyButtons[0]?.props.accessibilityLabel).toBe('Copy link for trigger-a');

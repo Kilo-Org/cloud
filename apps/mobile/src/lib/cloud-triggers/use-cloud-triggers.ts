@@ -7,7 +7,13 @@
  * the detail screen never disagree about what a trigger is.
  */
 
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  type InfiniteData,
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 
 import { i18n } from '@/i18n';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
@@ -15,7 +21,7 @@ import {
   isLatestMutationGeneration,
   nextMutationGeneration,
 } from '@/lib/hooks/mutation-generations';
-import { useTRPC } from '@/lib/trpc';
+import { trpcClient, useTRPC } from '@/lib/trpc';
 
 import { type CloudTriggerListRow } from './trigger-draft';
 
@@ -24,25 +30,42 @@ function triggerScope(organizationId: string | undefined): { organizationId?: st
   return organizationId === undefined ? {} : { organizationId };
 }
 
+/** Rows requested per page; the server accepts the same bound. */
+export const CLOUD_TRIGGER_LIST_PAGE_SIZE = 50;
+
 /**
  * The list input. Every screen here manages the Cloud Agent target only, so a
  * legacy KiloClaw trigger is never listed as a row this form cannot save. The
  * rows also ask whether this viewer may write each one: the list paints a
  * switch per row, and a row the server would refuse must not offer it.
  */
-function triggerListInput(organizationId: string | undefined) {
+function triggerListInput(organizationId: string | undefined, offset: number) {
   return {
     ...triggerScope(organizationId),
     targetType: 'cloud_agent' as const,
     withEditability: true,
+    limit: CLOUD_TRIGGER_LIST_PAGE_SIZE,
+    offset,
   };
 }
 
 export function useCloudTriggers(organizationId: string | undefined, enabled: boolean) {
   const trpc = useTRPC();
-  return useQuery(
-    trpc.webhookTriggers.list.queryOptions(triggerListInput(organizationId), { enabled })
-  );
+  // The procedure pages by offset, so the query is built explicitly rather than
+  // through `infiniteQueryOptions`, which injects a `cursor` input this schema
+  // does not read. The key keeps the `webhookTriggers.list` prefix so writes
+  // that invalidate the path still settle every retained page.
+  return useInfiniteQuery({
+    queryKey: trpc.webhookTriggers.list.queryKey(triggerListInput(organizationId, 0)),
+    initialPageParam: 0,
+    queryFn: ({ pageParam, signal }) =>
+      trpcClient.webhookTriggers.list.query(triggerListInput(organizationId, pageParam), {
+        signal,
+      }),
+    getNextPageParam: (lastPage, _pages, lastPageParam) =>
+      lastPage.length < CLOUD_TRIGGER_LIST_PAGE_SIZE ? undefined : lastPageParam + lastPage.length,
+    enabled,
+  });
 }
 
 export function useCloudTrigger(
@@ -88,7 +111,7 @@ export function useTriggerMutations(triggerId: string | null, organizationId: st
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const scope = triggerScope(organizationId);
-  const listKey = trpc.webhookTriggers.list.queryKey(triggerListInput(organizationId));
+  const listKey = trpc.webhookTriggers.list.queryKey(triggerListInput(organizationId, 0));
   // One key per list, so a rollback knows whether a newer toggle has landed since.
   const listGenerationKey = `webhook-triggers-list:${organizationId ?? 'personal'}`;
 
@@ -101,13 +124,20 @@ export function useTriggerMutations(triggerId: string | null, organizationId: st
       onMutate: async input => {
         await queryClient.cancelQueries({ queryKey: listKey });
         const generation = nextMutationGeneration(listGenerationKey);
-        const previous = queryClient.getQueryData<CloudTriggerListRow[]>(listKey);
-        queryClient.setQueryData<CloudTriggerListRow[]>(listKey, rows =>
-          rows?.map(row =>
-            row.triggerId === input.triggerId
-              ? { ...row, isActive: input.isActive ?? row.isActive }
-              : row
-          )
+        const previous = queryClient.getQueryData<InfiniteData<CloudTriggerListRow[]>>(listKey);
+        queryClient.setQueryData<InfiniteData<CloudTriggerListRow[]>>(listKey, data =>
+          data === undefined
+            ? undefined
+            : {
+                ...data,
+                pages: data.pages.map(page =>
+                  page.map(row =>
+                    row.triggerId === input.triggerId
+                      ? { ...row, isActive: input.isActive ?? row.isActive }
+                      : row
+                  )
+                ),
+              }
         );
         return { generation, previous };
       },
@@ -119,7 +149,7 @@ export function useTriggerMutations(triggerId: string | null, organizationId: st
           isLatestMutationGeneration(listGenerationKey, context.generation) &&
           context.previous !== undefined
         ) {
-          queryClient.setQueryData(listKey, context.previous);
+          queryClient.setQueryData<InfiniteData<CloudTriggerListRow[]>>(listKey, context.previous);
         }
         announcingToast.error(error.message);
       },

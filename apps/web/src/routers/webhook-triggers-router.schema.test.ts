@@ -98,6 +98,8 @@ const mockSelectKilocodeUser = jest.fn<() => Promise<Array<Record<string, unknow
 const mockSelectOutboxMarker = jest.fn<() => Promise<Array<Record<string, unknown>>>>();
 const mockFindAdmin = jest.fn<() => Promise<Partial<User> | undefined>>();
 const mockSelectWhere = jest.fn<(condition?: SQL) => Promise<Array<Record<string, unknown>>>>();
+const mockSelectLimit = jest.fn<(limit: number) => void>();
+const mockSelectOffset = jest.fn<(offset: number) => void>();
 const mockSelectV1Sessions = jest.fn<() => Promise<Array<Record<string, unknown>>>>(() =>
   Promise.resolve([])
 );
@@ -140,7 +142,16 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => {
           else if (table === external_side_effect_outbox) result = mockSelectOutboxMarker();
           else result = mockSelectWhere(condition);
           const builder = {
-            limit: () => result,
+            limit: (value: number) => {
+              mockSelectLimit(value);
+              return {
+                offset: (offset: number) => {
+                  mockSelectOffset(offset);
+                  return result;
+                },
+                then: result.then.bind(result),
+              };
+            },
             // `orderBy` keeps the chain: the owner/tenant-scoped manifest lookup orders before
             // it limits, and the suite must model that builder shape.
             orderBy: () => builder,
@@ -3246,6 +3257,50 @@ describe('webhook trigger list editability', () => {
     expect(mockGetWorkerTrigger).toHaveBeenCalledTimes(2);
     expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
     expect(rows[1]).toMatchObject({ canEdit: false, canEditReason: 'creator_run' });
+  });
+
+  it('bounds each list read to the default page size and start offset', async () => {
+    await createCaller({ user }).list({});
+
+    expect(mockSelectLimit).toHaveBeenCalledWith(100);
+    expect(mockSelectOffset).toHaveBeenCalledWith(0);
+  });
+
+  it('passes explicit pagination bounds and resolves editability only for the returned page', async () => {
+    mockSelectWhere.mockResolvedValue([
+      listRow,
+      { ...listRow, id: '00000000-0000-4000-8000-000000000004', triggerId: 'other-trigger' },
+    ]);
+    mockGetOrgWorkerTriggerExecutionUserIds.mockResolvedValue({
+      supported: true,
+      executionUserIds: new Map([
+        ['trigger-id', null],
+        ['other-trigger', null],
+      ]),
+    });
+
+    const rows = await createCaller({ user }).list({
+      organizationId,
+      withEditability: true,
+      limit: 25,
+      offset: 50,
+    });
+
+    expect(mockSelectLimit).toHaveBeenCalledWith(25);
+    expect(mockSelectOffset).toHaveBeenCalledWith(50);
+    expect(mockGetOrgWorkerTriggerExecutionUserIds).toHaveBeenCalledWith(organizationId, [
+      'trigger-id',
+      'other-trigger',
+    ]);
+    expect(rows).toHaveLength(2);
+  });
+
+  it('rejects limit and offset values outside the bounded contract', async () => {
+    const caller = createCaller({ user });
+
+    await expect(caller.list({ limit: 0 })).rejects.toThrow();
+    await expect(caller.list({ limit: 101 })).rejects.toThrow();
+    await expect(caller.list({ offset: -1 })).rejects.toThrow();
   });
 
   it('marks a personal row writable without reading the worker', async () => {

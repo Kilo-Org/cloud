@@ -1046,7 +1046,14 @@ export function CodeReviewJobsCard({
 
                   {/* Streaming View (Expanded) */}
                   {isExpanded && canShowStream && (
-                    <CodeReviewStreamView reviewId={review.id} onComplete={handleStreamComplete} />
+                    <CodeReviewStreamView
+                      reviewId={review.id}
+                      reviewStatusHint={review.status}
+                      agentVersionHint={review.agent_version}
+                      organizationIdHint={review.owned_by_organization_id ?? undefined}
+                      isOrganizationReviewHint={Boolean(review.owned_by_organization_id)}
+                      onComplete={handleStreamComplete}
+                    />
                   )}
                 </div>
               );

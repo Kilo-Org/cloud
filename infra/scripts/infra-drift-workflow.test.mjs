@@ -103,7 +103,7 @@ test('drift job isolates each root and writes root, state, and counts to one sum
   assert.equal(plan.includes('plan-report.mjs apply'), false);
   assert.match(
     plan,
-    /CLOUDFLARE_API_TOKEN="\$cloudflare_token" timeout 180s node infra\/scripts\/inventory\.mjs --plan "\$plan_dir\/tfplan\.json" --self-serve infra\/self-serve\/resources\.auto\.tfvars\.json --retention infra\/r2-retention\.json/
+    /CLOUDFLARE_API_TOKEN="\$cloudflare_token" timeout 180s node infra\/scripts\/inventory\.mjs --plan "\$plan_dir\/tfplan\.json" --self-serve infra\/self-serve\/resources\.auto\.tfvars\.json/
   );
   assert.ok(
     plan.indexOf('inventory.mjs') < plan.indexOf('rm -rf -- "$plan_dir"'),
@@ -146,6 +146,7 @@ test('notify job has no cloud credentials, no artifact actions, and logs drift p
   assert.match(notifyStep, /--summary "\$DRIFT_SUMMARY"/);
   assert.match(notifyStep, /--result "\$DRIFT_RESULT"/);
   assert.match(notifyStep, /--webhook-env DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL/);
+  assert.match(notifyStep, /--inventory-required true/);
   assert.match(notifyStep, /drift-notify\.mjs/);
 });
 

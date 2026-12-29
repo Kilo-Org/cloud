@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /** Posts one Slack message when any infra drift root is not clean or the drift job did not succeed. */
 const COUNTS = /^import=\d+ create=\d+ update=\d+ delete=\d+ replace=\d+ forget=\d+ move=\d+$/;
-const OPTIONS = 'label roots summary result webhook-env'.split(' ');
+const OPTIONS = 'label roots summary result webhook-env inventory-required'.split(' ');
 
 function parseArgs(argv) {
   const o = {};
@@ -14,6 +14,8 @@ function parseArgs(argv) {
   }
   if (!/^[A-Za-z0-9_.-]{1,64}$/.test(o.label || '')) throw new Error('--label is required');
   if (!/^[A-Z][A-Z0-9_]*$/.test(o['webhook-env'] || '')) throw new Error('Invalid --webhook-env');
+  if (o['inventory-required'] !== undefined && o['inventory-required'] !== 'true')
+    throw new Error('Invalid --inventory-required');
   return o;
 }
 
@@ -121,7 +123,7 @@ async function main() {
   const result = o.result || 'unknown';
   if (!/^[a-z]+$/.test(result)) throw new Error('Invalid --result');
   const lines = parseSummary(o.summary, roots);
-  const inventory = parseInventory(o.summary);
+  const inventory = o['inventory-required'] === 'true' ? parseInventory(o.summary) : [];
   const clean = lines.every(l => l.state === 'clean') && inventory.every(l => l.state === 'clean');
   if (result === 'success' && clean) return;
   const webhook = webhookUrl(process.env[o['webhook-env']] || '', test);

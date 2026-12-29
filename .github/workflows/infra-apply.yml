@@ -154,7 +154,7 @@ jobs:
             inventory_code=0
             if [ "$root" = "infra" ]; then
               set +e
-              CLOUDFLARE_API_TOKEN="$cloudflare_token" timeout 180s node infra/scripts/inventory.mjs --plan "$plan_dir/tfplan.json" --self-serve infra/self-serve/resources.auto.tfvars.json --retention infra/r2-retention.json > "$inventory_report"
+              CLOUDFLARE_API_TOKEN="$cloudflare_token" timeout 180s node infra/scripts/inventory.mjs --plan "$plan_dir/tfplan.json" --self-serve infra/self-serve/resources.auto.tfvars.json > "$inventory_report"
               inventory_code=$?
               set -e
               cat "$inventory_report"
@@ -236,6 +236,7 @@ jobs:
             --roots "$INFRA_DRIFT_ROOTS" \
             --summary "$DRIFT_SUMMARY" \
             --result "$DRIFT_RESULT" \
+            --inventory-required true \
             --webhook-env DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL
 
   apply:

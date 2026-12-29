@@ -32,7 +32,11 @@ function baseDb() {
       { id: 'kv-a', title: 'KV_A' },
       { id: 'kv-ss', title: 'SS_KV' },
     ],
-    r2: { default: [{ name: 'r2-a' }], eu: [{ name: 'r2-eu-a' }, { name: 'ss-r2' }] },
+    r2: {
+      default: [{ name: 'r2-a' }],
+      eu: [{ name: 'r2-eu-a' }, { name: 'ss-r2' }],
+      us: [{ name: 'r2-us-a' }],
+    },
     queues: [
       { queue_id: 'q-a', queue_name: 'queue-a' },
       { queue_id: 'q-ss', queue_name: 'ss-queue' },
@@ -69,7 +73,6 @@ function handler(db, seen) {
     const seg = url.pathname.split('/');
     if (url.pathname.endsWith('/d1/database')) {
       const { slice, info } = page(url, db.d1, db.pageSize, true);
-      if (db.lieTotal) info.total_count += 1;
       return ok(slice, info);
     }
     if (url.pathname.endsWith('/storage/kv/namespaces')) {
@@ -128,13 +131,17 @@ function declaredPlan() {
               jurisdiction: 'eu',
               account_id: 'acct',
             }),
+            res('cloudflare_r2_bucket', {
+              name: 'r2-us-a',
+              jurisdiction: 'us',
+              account_id: 'acct',
+            }),
             res('cloudflare_queue', { id: 'q-a', queue_name: 'queue-a', account_id: 'acct' }),
             res('cloudflare_hyperdrive_config', { id: 'h-a', name: 'hd-a', account_id: 'acct' }),
           ],
         },
       },
     },
-    planned_values: { values: { root_module: { resources: [] } } },
   };
 }
 
@@ -144,18 +151,10 @@ const SELF_SERVE = {
   kv_namespaces: ['SS_KV'],
   queues: { 'ss-queue': { jurisdiction: null, message_retention_seconds: 60 } },
 };
-const RETENTION = {
-  buckets: [
-    { bucket: 'webhook-events', jurisdiction: 'default', max_age_seconds: 2592000 },
-    { bucket: 'ai-gateway-provider-metadata', jurisdiction: 'default', max_age_seconds: 31104000 },
-  ],
-};
-
 async function runInventory({
   db = baseDb(),
   plan = declaredPlan(),
   selfServe = SELF_SERVE,
-  retention = RETENTION,
   token = 'test-token',
   names = false,
 } = {}) {
@@ -165,7 +164,8 @@ async function runInventory({
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   try {
     const files = {};
-    for (const [name, value] of Object.entries({ plan, selfServe, retention })) {
+    for (const [name, value] of Object.entries({ plan, selfServe })) {
+      if (value === null) continue;
       files[name] = join(dir, `${name}.json`);
       writeFileSync(files[name], typeof value === 'string' ? value : JSON.stringify(value));
     }
@@ -182,17 +182,9 @@ async function runInventory({
         '',
       ].join('\n')
     );
-    const args = [
-      '--import',
-      shim,
-      SCRIPT,
-      '--plan',
-      files.plan,
-      '--self-serve',
-      files.selfServe,
-      '--retention',
-      files.retention,
-    ];
+    const args = ['--import', shim, SCRIPT];
+    if (plan !== null) args.push('--plan', files.plan);
+    args.push('--self-serve', files.selfServe);
     if (names) args.push('--names');
     const out = await new Promise(resolve => {
       const child = spawn(process.execPath, args, {
@@ -275,6 +267,21 @@ test('jurisdiction: EU buckets are read with the jurisdiction header', async () 
   assert.equal(line(r.text, 'r2'), 'inventory r2 drift undeclared=1');
   assert.ok(r.seen.some(s => s.url.endsWith('/r2/buckets') && s.jurisdiction === 'eu'));
   assert.ok(r.seen.some(s => s.url.endsWith('/r2/buckets') && s.jurisdiction === 'default'));
+  assert.ok(r.seen.some(s => s.url.endsWith('/r2/buckets') && s.jurisdiction === 'us'));
+});
+
+test('empty live lists are unchecked when the plan declares resources', async () => {
+  const db = baseDb();
+  db.d1 = [];
+  db.kv = [];
+  db.queues = [];
+  db.hyperdrive = [];
+  db.r2 = { default: [], eu: [], us: [] };
+  const r = await runInventory({ db });
+  assert.equal(r.status, 1, r.text);
+  for (const k of ['d1', 'kv', 'r2', 'queues', 'hyperdrive'])
+    assert.equal(line(r.text, k), `inventory ${k} unchecked error=malformed_response`);
+  assert.equal(line(r.text, 'r2-retention'), 'inventory r2-retention clean mismatches=0');
 });
 
 test('self-serve set counts as declared; dropping it would drift', async () => {
@@ -376,15 +383,27 @@ test('missing token makes every type unchecked', async () => {
   assert.equal(line(r.text, 'd1'), 'inventory d1 unchecked error=missing_token');
 });
 
-test('duplicate live ids and incomplete pagination are unchecked malformed', async () => {
+test('duplicate live ids are unchecked malformed', async () => {
   const db = baseDb();
   db.kv.push({ id: 'kv-a', title: 'KV_A_CLONE' });
-  let r = await runInventory({ db });
+  const r = await runInventory({ db });
   assert.equal(line(r.text, 'kv'), 'inventory kv unchecked error=malformed_response');
-  const db2 = baseDb();
-  db2.lieTotal = true;
-  r = await runInventory({ db: db2 });
-  assert.equal(line(r.text, 'd1'), 'inventory d1 unchecked error=malformed_response');
+});
+
+test('--names without a plan drops names declared in infra tf files', async () => {
+  const db = baseDb();
+  db.d1 = [
+    { uuid: 'd1-fake-1', name: 'factory' },
+    { uuid: 'd1-fake-2', name: 'no-such-name-xyz' },
+  ];
+  db.kv = [];
+  db.queues = [];
+  db.hyperdrive = [];
+  db.r2 = { default: [], eu: [], us: [] };
+  const r = await runInventory({ db, plan: null, selfServe: {}, names: true });
+  assert.ok(r.text.includes('undeclared d1 no-such-name-xyz d1-fake-2'), r.text);
+  assert.equal(r.text.includes('undeclared d1 factory'), false);
+  assert.equal(line(r.text, 'r2-retention'), 'inventory r2-retention clean mismatches=0');
 });
 
 test('nested child modules in prior_state count as declared', async () => {

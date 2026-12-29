@@ -56,7 +56,7 @@ The schedule deliberately has no deduplication: while any root is not clean or t
 
 ### Unmanaged-resource inventory
 
-For the `infra` root only, the same scheduled run compares the live Cloudflare account with the saved plan (`tfplan.json`, before the plan folder is deleted) and the self-serve requests in `infra/self-serve/resources.auto.tfvars.json`. It covers D1, KV, R2 buckets (default and EU jurisdictions), Queues and Hyperdrive, plus the two R2 retention rules in `infra/r2-retention.json` (`webhook-events`: 30 days, `ai-gateway-provider-metadata`: 360 days). Every live resource is either declared or reported. The Slack message gains one fixed line per type with only a state and a count; an unreadable, denied, incomplete or malformed check is `unchecked` and fails the job, never clean. No resource name or ID enters the log, job output or Slack message.
+For the `infra` root only, the same scheduled run compares the live Cloudflare account with the saved plan (`tfplan.json`, before the plan folder is deleted) and the self-serve requests in `infra/self-serve/resources.auto.tfvars.json`. It covers D1, KV, R2 buckets (default, EU and US jurisdictions; the fedramp jurisdictions refuse this token, so buckets there are not reported), Queues and Hyperdrive, plus the two R2 retention rules (`webhook-events`: 30 days, `ai-gateway-provider-metadata`: 360 days). Every live resource is either declared or reported. The Slack message gains one fixed line per type with only a state and a count; an unreadable, denied, incomplete or malformed check is `unchecked` and fails the job, never clean. No resource name or ID enters the log, job output or Slack message.
 
 To find the name behind a count, run locally with your own read login (never in CI logs):
 
@@ -64,7 +64,7 @@ To find the name behind a count, run locally with your own read login (never in 
 CLOUDFLARE_API_TOKEN=<own-read-token> CLOUDFLARE_ACCOUNT_ID=<account id from infra/variables.tf> node infra/scripts/inventory.mjs --names --self-serve infra/self-serve/resources.auto.tfvars.json
 ```
 
-Without `--plan`, nothing counts as declared from a plan, so `--names` lists every live resource; compare those names with the lists in `infra/cloudflare_*.tf`. Self-serve requests match by name (their IDs live in a separate state this job does not read), so a hand-made resource reusing a requested name would not be flagged.
+Without `--plan`, `--names` drops every name declared in `infra/*.tf`, so only extras remain; this local mode matches by name. Self-serve requests also match by name (their IDs live in a separate state this job does not read), so a hand-made resource reusing a requested name would not be flagged.
 
 ## Change a Cloudflare setting
 

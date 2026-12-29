@@ -129,19 +129,10 @@ function run(args, env = {}) {
   });
 }
 
-function webhookArgs(rootList, text, result = 'success') {
-  return [
-    '--label',
-    'cloud',
-    '--roots',
-    rootList,
-    '--summary',
-    text,
-    '--result',
-    result,
-    '--webhook-env',
-    'TEST_WEBHOOK',
-  ];
+function webhookArgs(rootList, text, result = 'success', inventoryRequired = true) {
+  const args = ['--label', 'cloud', '--roots', rootList, '--summary', text, '--result', result];
+  if (inventoryRequired) args.push('--inventory-required', 'true');
+  return [...args, '--webhook-env', 'TEST_WEBHOOK'];
 }
 
 function slackTexts(requests) {
@@ -165,6 +156,20 @@ test('clean run is silent and does not fetch the webhook', async () => {
       const result = await run(webhookArgs(ROOTS, text), {
         TEST_WEBHOOK: `${base}/services/hook`,
       });
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(requests.length, 0);
+    }
+  );
+});
+
+test('without --inventory-required, clean roots stay silent even with no inventory lines', async () => {
+  await withServer(
+    (request, res) => reply(res, 200),
+    async (base, requests) => {
+      const result = await run(
+        webhookArgs('infra/gcp', line('infra/gcp', 'clean'), 'success', false),
+        { TEST_WEBHOOK: `${base}/services/hook` }
+      );
       assert.equal(result.status, 0, result.stderr);
       assert.equal(requests.length, 0);
     }

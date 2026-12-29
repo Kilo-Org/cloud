@@ -1,4 +1,4 @@
-import type { SecretUnavailableReason } from '@kilocode/secrets-client';
+import { isSecretUnavailableReason, type SecretUnavailableReason } from '@kilocode/sts-contracts';
 import { claimReportWindow } from '@kilocode/web-shared/lib/ai-gateway/report-window';
 
 /**
@@ -7,17 +7,6 @@ import { claimReportWindow } from '@kilocode/web-shared/lib/ai-gateway/report-wi
  * `load` for a transport module that did not load, and `transport` for anything else.
  */
 export type StsSecretReadFailureReason = SecretUnavailableReason | 'config' | 'load' | 'transport';
-
-const CLIENT_REASONS: Record<SecretUnavailableReason, true> = {
-  missing: true,
-  not_granted: true,
-  denied: true,
-  unavailable: true,
-};
-
-function isClientReason(value: unknown): value is SecretUnavailableReason {
-  return typeof value === 'string' && Object.hasOwn(CLIENT_REASONS, value);
-}
 
 /** A deployment that cannot read from STS as configured: no STS environment, or a wrong issuer. */
 export class StsSecretReadConfigError extends Error {
@@ -72,7 +61,7 @@ export function stsSecretReadFailureReason(error: unknown): StsSecretReadFailure
     const carried = failureMarks().get(error);
     if (carried !== undefined) return carried;
   }
-  if (error instanceof Error && 'reason' in error && isClientReason(error.reason)) {
+  if (error instanceof Error && 'reason' in error && isSecretUnavailableReason(error.reason)) {
     return error.reason;
   }
   return 'transport';

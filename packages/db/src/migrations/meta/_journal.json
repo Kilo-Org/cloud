@@ -4306,6 +4306,13 @@
       "when": 1798467464954,
       "tag": "0614_byok_api_keys_user_provider_created_at_index",
       "breakpoints": true
+    },
+    {
+      "idx": 615,
+      "version": "7",
+      "when": 1798468464954,
+      "tag": "0615_organization_audit_logs_org_created_at_index",
+      "breakpoints": true
     }
   ]
 }

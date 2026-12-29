@@ -5120,7 +5120,24 @@
     "activeUsers": "فعال کاروونکي",
     "activeBots": "فعال بوټان",
     "activeBotsCount_one": "+ {{displayCount}} بوټ",
-    "activeBotsCount_other": "+ {{displayCount}} بوټان"
+    "activeBotsCount_other": "+ {{displayCount}} بوټان",
+    "featureAdoption": {
+      "title": "د ځانګړنو منل",
+      "description": "وګورئ کومې د سازمان ځانګړنې تنظیم شوې یا کارول شوې دي.",
+      "featuresAdopted": "منل شوې ځانګړنې",
+      "progressA11y": "{{percent}}% ځانګړنې منل شوې",
+      "emptyTitle": "تر اوسه د ځانګړنو د منلو معلومات نشته",
+      "emptyDescription": "د منلو جزئیات هغه وخت ښکاري چې سازمان یوه Enterprise ځانګړنه تنظیم کړي یا کاروي.",
+      "notEnabled": "نه فعال شوی",
+      "notUsed": "نه کارول شوی",
+      "sourceControlTitle": "د سرچینې کنټرول",
+      "sourceControlDescription": "GitHub یا GitLab سره وصل کړئ ترڅو د کوډ زېرمې او د پراختیا کاري بهیرونه Kilo ته راوړئ.",
+      "codeReviewerDescription": "د AI په مرسته د pull request یا merge request بیاکتنې چل کړئ.",
+      "securityAgentDescription": "د کوډ زېرمو څارنه وکړئ ترڅو امنیتي موندنې او د سمون فرصتونه ومومئ.",
+      "teamWorkflowTitle": "د ټیم کاري بهیر",
+      "teamWorkflowDescription": "Slack، Discord یا Linear سره وصل کړئ ترڅو Kilo ستاسو د ټیم کاري بهیر ته راوړئ.",
+      "cloudAgentDescription": "د سازمان د پراختیا کار لپاره د Cloud Agent سېشن پیل کړئ."
+    }
   },
   "integrations": {
     "title": "ادغامونه",

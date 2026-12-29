@@ -5120,7 +5120,24 @@
     "activeUsers": "Aktiva användare",
     "activeBots": "Aktiva botar",
     "activeBotsCount_one": "+{{displayCount}} bot",
-    "activeBotsCount_other": "+ {{displayCount}} botar"
+    "activeBotsCount_other": "+ {{displayCount}} botar",
+    "featureAdoption": {
+      "title": "Funktionsinförande",
+      "description": "Se vilka organisationsfunktioner som är konfigurerade eller har använts.",
+      "featuresAdopted": "införda funktioner",
+      "progressA11y": "{{percent}} % av funktionerna införda",
+      "emptyTitle": "Inga data om funktionsinförande ännu",
+      "emptyDescription": "Information om införande visas när organisationen konfigurerar eller använder en Enterprise-funktion.",
+      "notEnabled": "Inte aktiverad",
+      "notUsed": "Inte använd",
+      "sourceControlTitle": "Källkodshantering",
+      "sourceControlDescription": "Anslut GitHub eller GitLab för att föra in lagringsplatser och utvecklingsflöden i Kilo.",
+      "codeReviewerDescription": "Kör AI-assisterade granskningar av pull requests eller merge requests.",
+      "securityAgentDescription": "Övervaka lagringsplatser för säkerhetsfynd och åtgärdsmöjligheter.",
+      "teamWorkflowTitle": "Teamarbetsflöde",
+      "teamWorkflowDescription": "Anslut Slack, Discord eller Linear för att föra in Kilo i teamets arbetsflöde.",
+      "cloudAgentDescription": "Starta en Cloud Agent-session för organisationens utvecklingsarbete."
+    }
   },
   "integrations": {
     "title": "Integrationer",

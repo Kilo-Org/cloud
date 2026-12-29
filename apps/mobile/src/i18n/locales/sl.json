@@ -5312,7 +5312,24 @@
     "activeBotsCount_one": "+ {{displayCount}} robot",
     "activeBotsCount_two": "+ {{displayCount}} robota",
     "activeBotsCount_few": "+ {{displayCount}} roboti",
-    "activeBotsCount_other": "+ {{displayCount}} robotov"
+    "activeBotsCount_other": "+ {{displayCount}} robotov",
+    "featureAdoption": {
+      "title": "Uvajanje funkcij",
+      "description": "Poglejte, katere funkcije organizacije so konfigurirane ali so bile uporabljene.",
+      "featuresAdopted": "uvedene funkcije",
+      "progressA11y": "{{percent}} % funkcij je uvedenih",
+      "emptyTitle": "Podatkov o uvajanju funkcij še ni",
+      "emptyDescription": "Podrobnosti o uvajanju se prikažejo, ko organizacija konfigurira ali uporabi funkcijo Enterprise.",
+      "notEnabled": "Ni omogočeno",
+      "notUsed": "Ni uporabljeno",
+      "sourceControlTitle": "Nadzor različic",
+      "sourceControlDescription": "Povežite GitHub ali GitLab, da v Kilo vključite repozitorije in razvojne poteke dela.",
+      "codeReviewerDescription": "Izvajajte preglede s pomočjo umetne inteligence za zahteve za povlek ali zahteve za združitev.",
+      "securityAgentDescription": "Spremljajte repozitorije za varnostne ugotovitve in priložnosti za odpravo.",
+      "teamWorkflowTitle": "Ekipni potek dela",
+      "teamWorkflowDescription": "Povežite Slack, Discord ali Linear, da Kilo vključite v potek dela svoje ekipe.",
+      "cloudAgentDescription": "Začnite sejo Cloud Agent za razvojno delo organizacije."
+    }
   },
   "integrations": {
     "title": "Integracije",

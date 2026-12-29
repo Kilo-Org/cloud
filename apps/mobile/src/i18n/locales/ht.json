@@ -5120,7 +5120,24 @@
     "activeUsers": "Itilizatè aktif",
     "activeBots": "Bòt aktif",
     "activeBotsCount_one": "+ {{displayCount}} bòt",
-    "activeBotsCount_other": "+ {{displayCount}} bòt"
+    "activeBotsCount_other": "+ {{displayCount}} bòt",
+    "featureAdoption": {
+      "title": "Adopsyon fonksyon",
+      "description": "Wè ki fonksyon òganizasyon an ki konfigire oswa ki te itilize.",
+      "featuresAdopted": "fonksyon adopte",
+      "progressA11y": "{{percent}}% nan fonksyon yo adopte",
+      "emptyTitle": "Poko gen done adopsyon fonksyon",
+      "emptyDescription": "Detay adopsyon yo ap parèt lè òganizasyon an konfigire oswa itilize yon fonksyon Enterprise.",
+      "notEnabled": "Pa aktive",
+      "notUsed": "Pa itilize",
+      "sourceControlTitle": "Kontwòl sous",
+      "sourceControlDescription": "Konekte GitHub oswa GitLab pou mennen depo ak workflow devlopman nan Kilo.",
+      "codeReviewerDescription": "Fè revizyon ak èd AI sou pull requests oswa merge requests.",
+      "securityAgentDescription": "Siveye depo yo pou Security Findings ak opòtinite pou korije.",
+      "teamWorkflowTitle": "Workflow ekip",
+      "teamWorkflowDescription": "Konekte Slack, Discord, oswa Linear pou mennen Kilo nan workflow ekip ou a.",
+      "cloudAgentDescription": "Kòmanse yon sesyon Cloud Agent pou travay devlopman òganizasyon an."
+    }
   },
   "integrations": {
     "title": "Entegrasyon",

@@ -5120,7 +5120,24 @@
     "activeUsers": "Aktiv istifadəçilər",
     "activeBots": "Aktiv botlar",
     "activeBotsCount_one": "+ {{displayCount}} ədəd bot",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "featureAdoption": {
+      "title": "Funksiya mənimsənilməsi",
+      "description": "Təşkilat funksiyalarından hansılarının konfiqurasiya edildiyini və ya istifadə olunduğunu görün.",
+      "featuresAdopted": "mənimsənilmiş funksiyalar",
+      "progressA11y": "Funksiyaların {{percent}}%-i mənimsənilib",
+      "emptyTitle": "Hələ funksiya mənimsənilməsi məlumatı yoxdur",
+      "emptyDescription": "Mənimsənilmə təfərrüatları təşkilat Enterprise funksiyasını konfiqurasiya etdikdə və ya istifadə etdikdə görünür.",
+      "notEnabled": "Aktiv deyil",
+      "notUsed": "İstifadə olunmayıb",
+      "sourceControlTitle": "Mənbə nəzarəti",
+      "sourceControlDescription": "Repozitoriyaları və inkişaf iş axınlarını Kilo-ya gətirmək üçün GitHub və ya GitLab-ı qoşun.",
+      "codeReviewerDescription": "Pull request və ya merge request-lər üzərində AI dəstəkli baxışlar aparın.",
+      "securityAgentDescription": "Repozitoriyaları Təhlükəsizlik tapıntıları və aradan qaldırma imkanları üçün izləyin.",
+      "teamWorkflowTitle": "Komanda iş axını",
+      "teamWorkflowDescription": "Kilo-nu komanda iş axınınıza gətirmək üçün Slack, Discord və ya Linear-ı qoşun.",
+      "cloudAgentDescription": "Təşkilatın inkişaf işləri üçün Cloud Agent sessiyasına başlayın."
+    }
   },
   "integrations": {
     "title": "İnteqrasiyalar",

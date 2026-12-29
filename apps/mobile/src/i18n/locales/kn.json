@@ -5120,7 +5120,24 @@
     "activeUsers": "ಸಕ್ರಿಯ ಬಳಕೆದಾರರು",
     "activeBots": "ಸಕ್ರಿಯ ಬಾಟ್‌ಗಳು",
     "activeBotsCount_one": "+ {{displayCount}} ಬಾಟ್",
-    "activeBotsCount_other": "+ {{displayCount}} ಬಾಟ್‌ಗಳು"
+    "activeBotsCount_other": "+ {{displayCount}} ಬಾಟ್‌ಗಳು",
+    "featureAdoption": {
+      "title": "ವೈಶಿಷ್ಟ್ಯ ದತ್ತು",
+      "description": "ಯಾವ ಸಂಸ್ಥೆಯ ವೈಶಿಷ್ಟ್ಯಗಳನ್ನು ಕಾನ್ಫಿಗರ್ ಮಾಡಲಾಗಿದೆ ಅಥವಾ ಬಳಸಲಾಗಿದೆ ಎಂಬುದನ್ನು ನೋಡಿ.",
+      "featuresAdopted": "ದತ್ತು ಪಡೆದ ವೈಶಿಷ್ಟ್ಯಗಳು",
+      "progressA11y": "{{percent}}% ವೈಶಿಷ್ಟ್ಯಗಳನ್ನು ದತ್ತು ಪಡೆಯಲಾಗಿದೆ",
+      "emptyTitle": "ಇನ್ನೂ ವೈಶಿಷ್ಟ್ಯ ದತ್ತು ಡೇಟಾ ಇಲ್ಲ",
+      "emptyDescription": "ಸಂಸ್ಥೆಯು ಎಂಟರ್‌ಪ್ರೈಸ್ ವೈಶಿಷ್ಟ್ಯವನ್ನು ಕಾನ್ಫಿಗರ್ ಮಾಡಿದಾಗ ಅಥವಾ ಬಳಸಿದಾಗ ದತ್ತು ವಿವರಗಳು ಕಾಣಿಸಿಕೊಳ್ಳುತ್ತವೆ.",
+      "notEnabled": "ಸಕ್ರಿಯಗೊಳಿಸಿಲ್ಲ",
+      "notUsed": "ಬಳಸಿಲ್ಲ",
+      "sourceControlTitle": "ಮೂಲ ನಿಯಂತ್ರಣ",
+      "sourceControlDescription": "ರೆಪೊಸಿಟರಿಗಳು ಮತ್ತು ಅಭಿವೃದ್ಧಿ ವರ್ಕ್‌ಫ್ಲೋಗಳನ್ನು Kilo ಗೆ ತರಲು GitHub ಅಥವಾ GitLab ಅನ್ನು ಸಂಪರ್ಕಿಸಿ.",
+      "codeReviewerDescription": "ಪುಲ್ ರಿಕ್ವೆಸ್ಟ್‌ಗಳು ಅಥವಾ ಮರ್ಜ್ ರಿಕ್ವೆಸ್ಟ್‌ಗಳಲ್ಲಿ AI ಸಹಾಯದ ವಿಮರ್ಶೆಗಳನ್ನು ನಡೆಸಿ.",
+      "securityAgentDescription": "ಭದ್ರತಾ ಶೋಧನೆಗಳು ಮತ್ತು ಪರಿಹಾರ ಅವಕಾಶಗಳಿಗಾಗಿ ರೆಪೊಸಿಟರಿಗಳನ್ನು ಮೇಲ್ವಿಚಾರಣೆ ಮಾಡಿ.",
+      "teamWorkflowTitle": "ತಂಡದ ವರ್ಕ್‌ಫ್ಲೋ",
+      "teamWorkflowDescription": "Kilo ಅನ್ನು ನಿಮ್ಮ ತಂಡದ ವರ್ಕ್‌ಫ್ಲೋಗೆ ತರಲು Slack, Discord ಅಥವಾ Linear ಅನ್ನು ಸಂಪರ್ಕಿಸಿ.",
+      "cloudAgentDescription": "ಸಂಸ್ಥೆಯ ಅಭಿವೃದ್ಧಿ ಕೆಲಸಕ್ಕಾಗಿ Cloud Agent ಸೆಷನ್ ಪ್ರಾರಂಭಿಸಿ."
+    }
   },
   "integrations": {
     "title": "ಏಕೀಕರಣಗಳು",

@@ -5120,7 +5120,24 @@
     "activeUsers": "ንቁ ተጠቃሚዎች",
     "activeBots": "ንቁ ቦቶች",
     "activeBotsCount_one": "+ {{displayCount}} ቦት",
-    "activeBotsCount_other": "+ {{displayCount}} ቦቶች"
+    "activeBotsCount_other": "+ {{displayCount}} ቦቶች",
+    "featureAdoption": {
+      "title": "የባህሪያት ጉዲግቦ",
+      "description": "የትኞቹ የድርጅት ባህሪያት እንደተዋቀሩ ወይም ጥቅም ላይ እንደዋሉ ይመልከቱ።",
+      "featuresAdopted": "የተቀበሉ ባህሪያት",
+      "progressA11y": "{{percent}}% የባህሪያት ጉዲግቦ",
+      "emptyTitle": "እስካሁን የባህሪ ጉዲግቦ ውሂብ የለም",
+      "emptyDescription": "ድርጅቱ የኢንተርፕራይዝ ባህሪ ሲያዋቅር ወይም ሲጠቀምበት የጉዲግቦ ዝርዝሮች ይታያሉ።",
+      "notEnabled": "አልተነቃም",
+      "notUsed": "አልተጠቀመም",
+      "sourceControlTitle": "የምንጭ ቁጥጥር",
+      "sourceControlDescription": "ማከማቻዎችንና የልማት የሥራ ፍሰቶችን ወደ Kilo ለማምጣት GitHub ወይም GitLabን ያገናኙ።",
+      "codeReviewerDescription": "በpull requests ወይም merge requests ላይ በAI የተደገፉ ግምገማዎችን ያካሂዱ።",
+      "securityAgentDescription": "ማከማቻዎችን ለደህንነት ግኝቶችና የማስተካከያ እድሎች ይከታተሉ።",
+      "teamWorkflowTitle": "የቡድን የሥራ ፍሰት",
+      "teamWorkflowDescription": "Kiloን ወደ ቡድንዎ የሥራ ፍሰት ለማምጣት Slack፣ Discord ወይም Linearን ያገናኙ።",
+      "cloudAgentDescription": "ለድርጅት ልማት ሥራ የCloud Agent ክፍለ ጊዜ ይጀምሩ።"
+    }
   },
   "integrations": {
     "title": "ውህደቶች",

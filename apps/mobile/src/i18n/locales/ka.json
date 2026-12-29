@@ -5120,7 +5120,24 @@
     "activeUsers": "აქტიური მომხმარებლები",
     "activeBots": "აქტიური ბოტები",
     "activeBotsCount_one": "+ {{displayCount}} ბოტი",
-    "activeBotsCount_other": "+ {{displayCount}} ბოტი"
+    "activeBotsCount_other": "+ {{displayCount}} ბოტი",
+    "featureAdoption": {
+      "title": "ფუნქციების დანერგვა",
+      "description": "ნახეთ, რომელი ორგანიზაციის ფუნქციებია კონფიგურირებული ან გამოყენებული.",
+      "featuresAdopted": "დანერგილი ფუნქცია",
+      "progressA11y": "დანერგილია ფუნქციების {{percent}}%",
+      "emptyTitle": "ფუნქციების დანერგვის მონაცემები ჯერ არ არის",
+      "emptyDescription": "დანერგვის დეტალები გამოჩნდება მას შემდეგ, რაც ორგანიზაცია კონფიგურირებს ან გამოიყენებს Enterprise ფუნქციას.",
+      "notEnabled": "ჩართული არ არის",
+      "notUsed": "არ გამოიყენება",
+      "sourceControlTitle": "წყაროს კონტროლი",
+      "sourceControlDescription": "დააკავშირეთ GitHub ან GitLab, რათა რეპოზიტორიები და დეველოპმენტის სამუშაო ნაკადები Kilo-ში შემოიტანოთ.",
+      "codeReviewerDescription": "გაუშვით AI-ის მხარდაჭერილი მიმოხილვები pull request-ებზე ან merge request-ებზე.",
+      "securityAgentDescription": "თვალყური ადევნეთ რეპოზიტორიებს უსაფრთხოების აღმოჩენებისა და გამოსწორების შესაძლებლობებისთვის.",
+      "teamWorkflowTitle": "გუნდის სამუშაო ნაკადი",
+      "teamWorkflowDescription": "დააკავშირეთ Slack, Discord ან Linear, რათა Kilo თქვენს გუნდის სამუშაო ნაკადში ჩართოთ.",
+      "cloudAgentDescription": "დაიწყეთ Cloud Agent-ის სესია ორგანიზაციის დეველოპმენტის სამუშაოსთვის."
+    }
   },
   "integrations": {
     "title": "ინტეგრაციები",

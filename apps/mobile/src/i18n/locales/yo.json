@@ -5038,7 +5038,24 @@
     "unattributed": "A kò fi mọ́",
     "activeUsers": "Àwọn olùlò tí ń ṣiṣẹ́",
     "activeBots": "Àwọn bọ́ọ̀tì tí ń ṣiṣẹ́",
-    "activeBotsCount_other": "+ {{displayCount}} bọ́ọ̀tì"
+    "activeBotsCount_other": "+ {{displayCount}} bọ́ọ̀tì",
+    "featureAdoption": {
+      "title": "Ìgbàwọlé ẹ̀yà",
+      "description": "Wo àwọn ẹ̀yà àjọ tí a ti ṣètò tàbí tí a ti lò.",
+      "featuresAdopted": "àwọn ẹ̀yà tí a gbàwọlé",
+      "progressA11y": "{{percent}}% lára àwọn ẹ̀yà tí a gbàwọlé",
+      "emptyTitle": "Kò tíì sí dátà ìgbàwọlé ẹ̀yà",
+      "emptyDescription": "Àwọn àlàyé ìgbàwọlé yóò hàn bí àjọ bá ti ṣètò tàbí lo ẹ̀yà Enterprise kan.",
+      "notEnabled": "Kò tíì ṣí",
+      "notUsed": "Kò tíì lò",
+      "sourceControlTitle": "Ìṣàkóso orísun",
+      "sourceControlDescription": "So GitHub tàbí GitLab pọ̀ láti mú àwọn ibi ìkópamọ́ àti àwọn ìṣàn iṣẹ́ ìdàgbàsókè wọ Kilo.",
+      "codeReviewerDescription": "Ṣe àyẹ̀wò tí AI ṣèrànwọ́ lórí àwọn ìbéèrè fífà tàbí ìbéèrè àkópọ̀.",
+      "securityAgentDescription": "Máa ṣọ́ àwọn ibi ìkópamọ́ fún àwọn Ìṣàwárí Ààbò àti àwọn àǹfààní àtúnṣe.",
+      "teamWorkflowTitle": "Ìṣàn iṣẹ́ ẹgbẹ́",
+      "teamWorkflowDescription": "So Slack, Discord, tàbí Linear pọ̀ láti mú Kilo wọ ìṣàn iṣẹ́ ẹgbẹ́ rẹ.",
+      "cloudAgentDescription": "Bẹ̀rẹ̀ ìpàdé Cloud Agent fún iṣẹ́ ìdàgbàsókè àjọ."
+    }
   },
   "integrations": {
     "title": "Àwọn Ìsopọ̀",

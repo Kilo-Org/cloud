@@ -5120,7 +5120,24 @@
     "activeUsers": "Aktive brukere",
     "activeBots": "Aktive boter",
     "activeBotsCount_one": "+ {{displayCount}} robot",
-    "activeBotsCount_other": "+ {{displayCount}} boter"
+    "activeBotsCount_other": "+ {{displayCount}} boter",
+    "featureAdoption": {
+      "title": "Funksjonsadopsjon",
+      "description": "Se hvilke organisasjonsfunksjoner som er konfigurert eller har vært brukt.",
+      "featuresAdopted": "funksjoner tatt i bruk",
+      "progressA11y": "{{percent}} % av funksjonene er tatt i bruk",
+      "emptyTitle": "Ingen data om funksjonsadopsjon ennå",
+      "emptyDescription": "Detaljer om adopsjon vises når organisasjonen konfigurerer eller bruker en Enterprise-funksjon.",
+      "notEnabled": "Ikke aktivert",
+      "notUsed": "Ikke brukt",
+      "sourceControlTitle": "Kildekontroll",
+      "sourceControlDescription": "Koble til GitHub eller GitLab for å få repositorier og utviklingsarbeidsflyter inn i Kilo.",
+      "codeReviewerDescription": "Kjør AI-assisterte gjennomganger av pull-forespørsler eller merge-forespørsler.",
+      "securityAgentDescription": "Overvåk repositorier for sikkerhetsfunn og muligheter for utbedring.",
+      "teamWorkflowTitle": "Teamarbeidsflyt",
+      "teamWorkflowDescription": "Koble til Slack, Discord eller Linear for å få Kilo inn i teamets arbeidsflyt.",
+      "cloudAgentDescription": "Start en Cloud Agent-økt for organisasjonens utviklingsarbeid."
+    }
   },
   "integrations": {
     "title": "Integrasjoner",

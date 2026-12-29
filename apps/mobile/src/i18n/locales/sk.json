@@ -5312,7 +5312,24 @@
     "activeBotsCount_one": "+ {{displayCount}} robot",
     "activeBotsCount_few": "+ {{displayCount}} roboti",
     "activeBotsCount_many": "+ {{displayCount}} robota",
-    "activeBotsCount_other": "+ {{displayCount}} robotov"
+    "activeBotsCount_other": "+ {{displayCount}} robotov",
+    "featureAdoption": {
+      "title": "Osvojenie funkcií",
+      "description": "Zistite, ktoré funkcie organizácie sú nakonfigurované alebo sa používali.",
+      "featuresAdopted": "osvojené funkcie",
+      "progressA11y": "{{percent}} % osvojených funkcií",
+      "emptyTitle": "Zatiaľ žiadne údaje o osvojení funkcií",
+      "emptyDescription": "Podrobnosti o osvojení sa zobrazia, keď organizácia nakonfiguruje alebo použije funkciu Enterprise.",
+      "notEnabled": "Nie je povolené",
+      "notUsed": "Nepoužíva sa",
+      "sourceControlTitle": "Správa zdrojového kódu",
+      "sourceControlDescription": "Pripojte GitHub alebo GitLab, čím do Kilo vnesiete repozitáre a vývojové postupy.",
+      "codeReviewerDescription": "Spúšťajte recenzie s podporou AI na pull requestoch alebo merge requestoch.",
+      "securityAgentDescription": "Monitorujte repozitáre z hľadiska bezpečnostných nálezov a príležitostí na nápravu.",
+      "teamWorkflowTitle": "Tímový pracovný postup",
+      "teamWorkflowDescription": "Pripojte Slack, Discord alebo Linear, aby ste Kilo vniesli do pracovného postupu tímu.",
+      "cloudAgentDescription": "Spustite reláciu Cloud Agent pre vývojovú prácu organizácie."
+    }
   },
   "integrations": {
     "title": "Integrácie",

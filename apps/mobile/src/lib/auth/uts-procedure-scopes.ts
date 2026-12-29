@@ -338,6 +338,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'organizations.seats': KILO_API_UTS_SCOPES.organizationsRead,
   'organizations.settings.getGatewaySettings': KILO_API_UTS_SCOPES.organizationsRead,
   'organizations.settings.listAvailableModels': KILO_API_UTS_SCOPES.organizationsRead,
+  'organizations.usageDetails.getFeatureAdoption': KILO_API_UTS_SCOPES.organizationsRead,
   'organizations.usageStats': KILO_API_UTS_SCOPES.organizationsRead,
   'organizations.withMembers': KILO_API_UTS_SCOPES.organizationsRead,
   'platformIntegrations.listSetupStatus': KILO_API_UTS_SCOPES.organizationsRead,

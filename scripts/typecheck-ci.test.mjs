@@ -13,10 +13,12 @@ import {
   readFileSync,
   readlinkSync,
   rmSync,
+  statfsSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix } from 'node:path';
 import test from 'node:test';
@@ -35,6 +37,7 @@ import {
   selectGroups,
 } from './affected-workspaces.mjs';
 import {
+  PRIVATE_POSTGRES_MAX_CONNECTIONS,
   archiveRedirectTarget,
   fetchArchiveBytes,
   startPrivatePostgres,
@@ -6051,6 +6054,96 @@ test(
     } finally {
       await session.stop();
     }
+  }
+);
+
+function freeLoopbackPort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.once('error', reject);
+    server.listen({ host: '127.0.0.1', port: 0 }, () => {
+      const { port } = server.address();
+      server.close(error => (error ? reject(error) : resolve(port)));
+    });
+  });
+}
+
+test(
+  'startPrivatePostgres appends the private server configuration',
+  platformTestOptions,
+  async t => {
+    const parent = mkdtempSync(join(tmpdir(), 'private-postgres-config-'));
+    const rootBase = join(parent, "root's dir");
+    t.after(() => rmSync(parent, { recursive: true, force: true }));
+    const port = await freeLoopbackPort();
+    const archive = stubPostgresArchive();
+    const expectedIntegrity = `sha512-${createHash('sha512').update(archive).digest('base64')}`;
+    const session = await startPrivatePostgres({
+      port,
+      rootBase,
+      log: () => {},
+      fetchArchive: async () => archive,
+      expectedIntegrity,
+    });
+    try {
+      const conf = readFileSync(join(session.dataDir, 'postgresql.conf'), 'utf8');
+      const socketDir = join(session.dir, 'socket');
+      const escapedSocketDir = socketDir.replaceAll("'", "''");
+      let compactShm;
+      try {
+        const stats = statfsSync('/dev/shm');
+        compactShm = Number(stats.bsize) * Number(stats.blocks) < 512 * 1024 * 1024;
+      } catch {
+        compactShm = true;
+      }
+      const expected = [
+        '# Kilo private CI postgres',
+        `listen_addresses = '127.0.0.1'`,
+        `port = ${port}`,
+        `max_connections = ${PRIVATE_POSTGRES_MAX_CONNECTIONS}`,
+        `unix_socket_directories = '${escapedSocketDir}'`,
+        `password_encryption = 'scram-sha-256'`,
+        ...(compactShm ? [`dynamic_shared_memory_type = 'mmap'`] : []),
+      ].join('\n');
+      assert.ok(
+        conf.includes(`\n${expected}\n`),
+        `postgresql.conf contains the private server configuration block:\n${conf}`
+      );
+      assert.notEqual(escapedSocketDir, socketDir, 'socket path contains a single quote');
+    } finally {
+      await session.stop();
+    }
+  }
+);
+
+test(
+  'startPrivatePostgres rejects an occupied loopback port before fetching or creating directories',
+  platformTestOptions,
+  async t => {
+    const server = net.createServer();
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen({ host: '127.0.0.1', port: 0 }, resolve);
+    });
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    const { port } = server.address();
+    const rootBase = join(tmpdir(), `private-postgres-occupied-${process.pid}-${Date.now()}`);
+    t.after(() => rmSync(rootBase, { recursive: true, force: true }));
+    let fetched = false;
+    await assert.rejects(
+      startPrivatePostgres({
+        port,
+        rootBase,
+        log: () => {},
+        fetchArchive: async () => {
+          fetched = true;
+          return Buffer.alloc(0);
+        },
+      }),
+      new RegExp(`private postgres: port ${port} is already in use`)
+    );
+    assert.equal(fetched, false, 'no archive is fetched when the port is occupied');
+    assert.equal(existsSync(rootBase), false, 'no directory is created when the port is occupied');
   }
 );
 

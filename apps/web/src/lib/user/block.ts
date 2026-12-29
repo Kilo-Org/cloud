@@ -27,6 +27,7 @@ import {
   runHeldWebAuthorityMutation,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { evictBotInferenceTokens } from '@/lib/bot/inference-token-cache';
+import { invalidateAccountDeduplicationCache } from '@/lib/admin/account-deduplication';
 export const ACCOUNT_BLOCK_BATCH_SIZE = 1000;
 export const unblockedUserCondition = unblockedAccountSql();
 
@@ -90,6 +91,7 @@ async function blockHeldUser(params: {
       },
     })) ?? false;
   if (blocked) {
+    invalidateAccountDeduplicationCache();
     for (const sessionId of revokedDeviceSessionIds) invalidateDeviceSession(sessionId);
     invalidateDeviceSessionsForUser(params.kiloUserId);
     invalidateOpenAiChatGptConnectorCache(params.kiloUserId);
@@ -303,7 +305,10 @@ async function runBlockUsers(
       invalidateOpenAiChatGptConnectorCache(blockedId);
       evictBotInferenceTokens({ subject: blockedId });
     }
-    if (blockedIds.length > 0) onCommitted?.([...blockedIds]);
+    if (blockedIds.length > 0) {
+      invalidateAccountDeduplicationCache();
+      onCommitted?.([...blockedIds]);
+    }
     for (const heldId of deferredHeldIds) {
       const blocked = await blockHeldUser({
         where: sql`${params.where} AND ${eq(kilocode_users.id, heldId)}`,

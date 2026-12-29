@@ -18,6 +18,43 @@ import {
   listKFactoryConfigurationsForOwner,
 } from '@/lib/kfactory/runtime';
 
+const ERROR_TOKEN_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,31}$/;
+const MAX_ERROR_CAUSE_DEPTH = 5;
+
+function boundedErrorToken(value: unknown): string | null {
+  if (typeof value !== 'string' || !ERROR_TOKEN_PATTERN.test(value)) return null;
+  return value;
+}
+
+function boundedErrorCode(error: unknown): string | null {
+  let current: unknown = error;
+  for (let depth = 0; depth < MAX_ERROR_CAUSE_DEPTH; depth++) {
+    if (current === null || typeof current !== 'object') return null;
+    const candidate = current as { code?: unknown; cause?: unknown };
+    const code = boundedErrorToken(candidate.code);
+    if (code !== null) return code;
+    current = candidate.cause;
+  }
+  return null;
+}
+
+function logStorageUnavailable(
+  operation: 'list_configurations' | 'create_configuration',
+  error: unknown
+) {
+  const errorName =
+    error instanceof Error ? (boundedErrorToken(error.name) ?? 'Error') : 'UnknownError';
+  console.error(
+    JSON.stringify({
+      event: 'kfactory.configurations.unavailable',
+      route: '/api/kfactory/configurations',
+      operation,
+      errorName,
+      errorCode: boundedErrorCode(error),
+    })
+  );
+}
+
 export function HEAD(): Response {
   return kfactoryHeadNotAllowed('GET, POST, OPTIONS');
 }
@@ -29,8 +66,8 @@ export async function GET(request: Request): Promise<Response> {
   try {
     const configurations = await listKFactoryConfigurationsForOwner(admission.ownerId);
     return kfactoryJsonResponse({ configurations });
-  } catch {
-    console.warn('KFactory configurations read unavailable');
+  } catch (error) {
+    logStorageUnavailable('list_configurations', error);
     return kfactoryErrorResponse(503, 'unavailable');
   }
 }
@@ -78,8 +115,8 @@ export async function POST(request: Request): Promise<Response> {
     return kfactoryJsonResponse(result.response, {
       status: result.status === 'applied' ? 201 : 200,
     });
-  } catch {
-    console.warn('KFactory configuration write unavailable');
+  } catch (error) {
+    logStorageUnavailable('create_configuration', error);
     return kfactoryErrorResponse(503, 'unavailable');
   }
 }

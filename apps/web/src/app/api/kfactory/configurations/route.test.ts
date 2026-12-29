@@ -90,6 +90,13 @@ async function expectErrorResponse(response: Response, status: number, error: st
   await expect(response.json()).resolves.toEqual({ error });
 }
 
+function loggedRecord(consoleError: jest.SpiedFunction<typeof console.error>) {
+  expect(consoleError).toHaveBeenCalledTimes(1);
+  const raw = consoleError.mock.calls[0]?.[0];
+  expect(typeof raw).toBe('string');
+  return { raw: raw as string, record: JSON.parse(raw as string) as Record<string, unknown> };
+}
+
 describe('KFactory configuration routes', () => {
   beforeEach(() => {
     jest.resetAllMocks();
@@ -157,16 +164,31 @@ describe('KFactory configuration routes', () => {
     expect(mockListKFactoryConfigurationsForOwner).toHaveBeenCalledWith(ownerId);
   });
 
-  it('returns 503 with a fixed warning on list failure without leaking details', async () => {
+  it('emits bounded attribution on list failure without leaking details', async () => {
+    const rawDetail = 'private-storage-detail-value';
     mockListKFactoryConfigurationsForOwner.mockRejectedValue(
-      new Error('postgres://secret-host/factory?password=secret')
+      Object.assign(new Error(rawDetail), { code: 'E_REDIS_DOWN' })
     );
-    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     const { GET } = await collectionRoute();
     const response = await GET(jsonRequest(`https://example.com/api/kfactory/configurations`));
     await expectErrorResponse(response, 503, 'unavailable');
-    expect(warn).toHaveBeenCalledWith('KFactory configurations read unavailable');
-    expect(JSON.stringify(warn.mock.calls)).not.toContain('secret');
+    const { raw, record } = loggedRecord(errorLog);
+    expect(record).toEqual({
+      event: 'kfactory.configurations.unavailable',
+      route: '/api/kfactory/configurations',
+      operation: 'list_configurations',
+      errorName: 'Error',
+      errorCode: 'E_REDIS_DOWN',
+    });
+    expect(Object.keys(record).sort()).toEqual([
+      'errorCode',
+      'errorName',
+      'event',
+      'operation',
+      'route',
+    ]);
+    expect(raw).not.toContain(rawDetail);
   });
 
   it('validates create keys bodies and payload limits before storage', async () => {
@@ -537,9 +559,12 @@ describe('KFactory configuration routes', () => {
     );
   });
 
-  it('maps create storage failures to 503 without storage details', async () => {
-    mockCreateKFactoryConfigurationForOwner.mockRejectedValue(new Error('private blob URL secret'));
-    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  it('maps create storage failures to 503 with bounded cause-code attribution', async () => {
+    const rawDetail = 'private-blob-url-detail';
+    mockCreateKFactoryConfigurationForOwner.mockRejectedValue(
+      Object.assign(new Error(rawDetail), { cause: { code: 'E_BLOB_DOWN' } })
+    );
+    const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     const { POST } = await collectionRoute();
     const response = await POST(
       jsonRequest('https://example.com/api/kfactory/configurations', {
@@ -548,8 +573,49 @@ describe('KFactory configuration routes', () => {
       })
     );
     await expectErrorResponse(response, 503, 'unavailable');
-    expect(warn).toHaveBeenCalledWith('KFactory configuration write unavailable');
-    expect(JSON.stringify(warn.mock.calls)).not.toContain('secret');
+    const { raw, record } = loggedRecord(errorLog);
+    expect(record).toEqual({
+      event: 'kfactory.configurations.unavailable',
+      route: '/api/kfactory/configurations',
+      operation: 'create_configuration',
+      errorName: 'Error',
+      errorCode: 'E_BLOB_DOWN',
+    });
+    expect(raw).not.toContain(rawDetail);
+  });
+
+  it('bounds error names and codes and normalizes non-Error throws', async () => {
+    const rawDetail = 'sensitive-unbounded-value';
+    mockListKFactoryConfigurationsForOwner.mockRejectedValueOnce(
+      Object.assign(new Error(rawDetail), { name: rawDetail, code: rawDetail })
+    );
+    mockListKFactoryConfigurationsForOwner.mockRejectedValueOnce(rawDetail);
+    const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { GET } = await collectionRoute();
+    const url = 'https://example.com/api/kfactory/configurations';
+
+    await expectErrorResponse(await GET(jsonRequest(url)), 503, 'unavailable');
+    let logged = loggedRecord(errorLog);
+    expect(logged.record).toEqual({
+      event: 'kfactory.configurations.unavailable',
+      route: '/api/kfactory/configurations',
+      operation: 'list_configurations',
+      errorName: 'Error',
+      errorCode: null,
+    });
+    expect(logged.raw).not.toContain(rawDetail);
+
+    errorLog.mockClear();
+    await expectErrorResponse(await GET(jsonRequest(url)), 503, 'unavailable');
+    logged = loggedRecord(errorLog);
+    expect(logged.record).toEqual({
+      event: 'kfactory.configurations.unavailable',
+      route: '/api/kfactory/configurations',
+      operation: 'list_configurations',
+      errorName: 'UnknownError',
+      errorCode: null,
+    });
+    expect(logged.raw).not.toContain(rawDetail);
   });
 
   it('reads one configuration for the admitted owner and hides missing or invalid IDs', async () => {

@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { checkCounts, client, closingQuery, compare } from './deploy-reader-probe.mjs';
+import { setTimeout as delay } from 'node:timers/promises';
+import {
+  cancellations,
+  checkCounts,
+  client,
+  closingQuery,
+  closure,
+  compare,
+  discoverMain,
+  walkExtent,
+} from './deploy-reader-probe.mjs';
 
 const tip = 'a'.repeat(40);
 const gap = 'b'.repeat(40);
@@ -37,8 +47,7 @@ function fixture() {
 test('single closing query covers each exact position including the gap', () => {
   const f = fixture();
   const compareWindow = () => compare(f, [tip, gap], workflow, [run]);
-  assert.deepEqual(compareWindow(), { matches: 1, gaps: 1, cancelled: 1 });
-  const positions = Array.from({ length: 301 }, (_, i) => i.toString(16).padStart(40, '0'));
+  assert.deepEqual(compareWindow(), { matches: 1, gaps: 1, cancelled: 1, activeChanges: 0 });
   const query = closingQuery(positions);
   for (const sha of positions) assert.ok(query.includes(sha));
   assert.throws(() => closingQuery([...positions, gap]), /invalid-commit/);
@@ -87,6 +96,182 @@ test('single closing query covers each exact position including the gap', () => 
       String(breakWindow)
     );
   }
+});
+
+const positions = Array.from({ length: 301 }, (_, i) => i.toString(16).padStart(40, '0'));
+
+test('a red at 27 cannot be reported as a measured 60 or 140 commit walk', () => {
+  for (const back of [60, 140]) {
+    const result = walkExtent(back, positions, positions[back], {
+      kind: 'held',
+      sha: positions[27],
+    });
+    assert.equal(result.stoppedAt, 27);
+    assert.equal(result.reachedBaseline, false);
+    assert.equal(result.measurement, `NOT MEASURED at ${back}`);
+    assert.equal(result.projectedWithOneActiveAndRestSuperseded, back === 60 ? 194 : 434);
+  }
+  const full = walkExtent(20, positions, positions[20], {
+    kind: 'held',
+    reason: 'no-admitted-sha-on-main-first-parent-chain',
+  });
+  assert.equal(full.stoppedAt, 20);
+  assert.equal(full.reachedBaseline, true);
+  assert.equal(full.measurement, 'MEASURED at 20');
+  assert.equal(full.projectedWithOneActiveAndRestSuperseded, undefined);
+});
+
+test('a 54-suite commit includes the last CI receipt and tolerates in-flight movement', async () => {
+  const data = fixture();
+  const foreign = Array.from({ length: 53 }, (_, index) => ({
+    id: 's' + index,
+    workflowRun: { id: 'r' + index, event: 'push', workflow: { id: 'foreign' } },
+  }));
+  const suites = [...foreign, { ...data.suite, status: 'QUEUED', conclusion: null }];
+  const http = client('fixture', {}, false, async (_, options) => {
+    const query = JSON.parse(options.body).query;
+    const limit = Number(query.match(/checkSuites\(first:(\d+)/)[1]);
+    const nodes = suites.slice(0, limit);
+    data.repository.c0.checkSuites = {
+      nodes,
+      totalCount: suites.length,
+      pageInfo: { hasNextPage: nodes.length < suites.length },
+    };
+    data.repository.ref.target.oid = gap;
+    return response('graphql', { data: { ...data, rateLimit: { cost: 1 } } });
+  });
+  const result = await closure(
+    http,
+    [tip],
+    { workflow, runs: [{ ...run, status: 'waiting', conclusion: null }] },
+    false
+  );
+  assert.equal(result.complete, true);
+  assert.equal(result.tipMoved, true);
+  assert.equal(result.activeChanges, 1);
+  assert.equal(result.matches, 1);
+});
+
+test('paged coverage measures every position and a separate tip read, never accepts partial pages', async () => {
+  for (const broken of ['none', 'page', 'tip']) {
+    const observed = [];
+    const http = client('fixture', {}, false, async (_, options) => {
+      const query = JSON.parse(options.body).query;
+      const shas = [...query.matchAll(/object\(oid:"([0-9a-f]+)"/g)].map(m => m[1]);
+      if (!shas.length && broken === 'tip') return response('graphql', {}, 504);
+      const repository = { ref: { target: { oid: shas.length ? positions[0] : gap } } };
+      for (const [i, oid] of shas.entries()) {
+        observed.push(oid);
+        repository['c' + i] = {
+          oid,
+          checkSuites: {
+            nodes: [],
+            totalCount: 0,
+            pageInfo: { hasNextPage: broken === 'page' && observed.length === 51 },
+          },
+        };
+      }
+      return response('graphql', { data: { repository, rateLimit: { cost: 2 } } });
+    });
+    const row = await closure(http, positions, { workflow, runs: [] }, true);
+    assert.equal(row.complete, broken === 'none');
+    assert.equal(row.calls.at(-1).refetch, true);
+    if (broken === 'tip') {
+      assert.equal(row.calls.at(-1).http, 504);
+      assert.equal(row.cost, null);
+    } else if (broken === 'none') {
+      assert.deepEqual(observed, positions);
+      assert.equal(row.tipMoved, true);
+      assert.equal(row.requests, 8);
+      assert.equal(row.cost, 16);
+      assert.equal(row.gaps, 301);
+      assert.deepEqual(
+        row.calls.slice(0, -1).map(c => c.positions),
+        [50, 50, 50, 50, 50, 50, 1]
+      );
+    }
+  }
+});
+
+const ci = { ...workflow, id: 21, path: '.github/workflows/ci.yml' };
+const repository = { full_name: 'Kilo-Org/cloud' };
+const mainRun = {
+  ...run,
+  id: 1,
+  workflow_id: ci.id,
+  path: ci.path,
+  repository,
+  head_repository: repository,
+  event: 'push',
+  head_branch: 'main',
+};
+
+test('a new main push retries discovery once using a new Git chain', async () => {
+  const http = {
+    deadline: Infinity,
+    rest: async path =>
+      path.endsWith('ci.yml') ? ci : { total_count: 1, workflow_runs: [mainRun] },
+  };
+  let walks = 0;
+  const report = {};
+  const data = await discoverMain(http, report, () => (walks++ ? [tip, ...positions] : positions));
+  assert.equal(report.discoveryRestarts, 1);
+  assert.equal(data.chain[0], tip);
+  walks = 0;
+  await assert.rejects(
+    discoverMain(http, {}, () => {
+      walks++;
+      return positions;
+    }),
+    /main-changed/
+  );
+  assert.equal(walks, 2);
+});
+
+test('the 100th cancelled suite can provide the only zero-job sample', async () => {
+  const rows = Array.from({ length: 100 }, (_, i) => ({
+    ...mainRun,
+    id: i + 1,
+    node_id: 'r' + i,
+    check_suite_node_id: 's' + i,
+  }));
+  const report = { cancellations: {} };
+  const http = {
+    rest: async path => {
+      if (path.includes('status=cancelled')) return { total_count: 100, workflow_runs: rows };
+      const jobs = path.includes('/100/')
+        ? []
+        : [{ id: 2, run_id: 1, run_attempt: 1, head_sha: tip, runner_id: 1, steps: [] }];
+      return { total_count: jobs.length, jobs };
+    },
+    graph: async (_, params) => ({
+      nodes: params.ids.map((id, i) => ({
+        id,
+        commit: { oid: tip },
+        workflowRun: { id: rows[i].node_id, runAttempt: 1 },
+        checkRuns: { totalCount: i === 99 ? 0 : 1 },
+      })),
+    }),
+  };
+  await cancellations(http, report, { path: 'runs?', workflow: ci });
+  assert.deepEqual(report.cancellations.samples, [
+    { jobs: 0, checks: 0, started: false },
+    { jobs: 1, checks: 1, started: true },
+  ]);
+});
+
+test('the 15-second per-request deadline aborts a hung fetch', async t => {
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  let requested;
+  t.mock.method(AbortSignal, 'timeout', ms => {
+    requested = ms;
+    return timeout(1);
+  });
+  const http = client('fixture', {}, false, async (_, options) =>
+    delay(1000, null, { signal: options.signal })
+  );
+  await assert.rejects(http.graph('query', {}, {}), /request-timeout/);
+  assert.equal(requested, 15_000);
 });
 
 test('a zero check count requires the exact linked attempt, not a missing suite or field', () => {

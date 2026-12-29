@@ -161,6 +161,26 @@ async function measuredReader(cap) {
   return import('data:text/javascript;base64,' + Buffer.from(measured).toString('base64'));
 }
 
+export function walkExtent(back, chain, baseline, decision) {
+  const actualBaselineDistance = chain.indexOf(baseline);
+  const stoppedAt = decision.sha
+    ? chain.indexOf(decision.sha)
+    : decision.reason === 'no-admitted-sha-on-main-first-parent-chain'
+      ? actualBaselineDistance
+      : null;
+  const reachedBaseline = actualBaselineDistance >= 0 && stoppedAt === actualBaselineDistance;
+  const measured = reachedBaseline && stoppedAt === back;
+  return {
+    actualBaselineDistance: actualBaselineDistance < 0 ? null : actualBaselineDistance,
+    stoppedAt: stoppedAt < 0 ? null : stoppedAt,
+    reachedBaseline,
+    measurement: `${measured ? 'MEASURED' : 'NOT MEASURED'} at ${back}`,
+    projectedWithOneActiveAndRestSuperseded: measured
+      ? undefined
+      : 4 + 2 * (back + 1) + 9 + (back - 1),
+  };
+}
+
 async function latest(http, report, back, chain, ordinary) {
   const cap = back === 140 ? 600 : 300;
   const reader = await measuredReader(cap);
@@ -213,7 +233,7 @@ async function latest(http, report, back, chain, ordinary) {
     if (decision.kind === 'admitted')
       row.admittedDistance = evidence.firstParentChain.indexOf(decision.sha);
     else row.reason = decision.reason;
-    row.actualBaselineDistance = evidence.firstParentChain.indexOf(chain[back]);
+    Object.assign(row, walkExtent(back, evidence.firstParentChain, chain[back], decision));
     const distance = evidence.firstParentChain.findIndex(sha => ordinary.has(sha));
     if (distance >= 0) row.ordinarySuccessDistance = distance;
   } catch (error) {
@@ -234,11 +254,13 @@ async function latest(http, report, back, chain, ordinary) {
       const distance = chain.findIndex(sha => ordinary.has(sha));
       if (distance >= 0) row.ordinarySuccessDistance = distance;
     }
-    if (row.result === 'error') {
-      const previous = report.latest.findLast(r => r !== row && r.result !== 'error');
+    if (row.result === 'error') Object.assign(row, walkExtent(back, [], chain[back], row));
+    if (!row.reachedBaseline || row.stoppedAt !== back) {
+      const previous = report.latest.findLast(
+        r => r !== row && r.reachedBaseline && r.stoppedAt === r.back
+      );
       if (previous)
         row.linearProjection = Math.ceil((previous.rest * (back + 1)) / (previous.back + 1));
-      row.projectedWithOneActiveAndRestSuperseded = 4 + 2 * (back + 1) + 9 + (back - 1);
     }
   }
 }
@@ -305,6 +327,9 @@ async function discovery(http, chain) {
   throw new ProbeError('discovery-window-incomplete');
 }
 
+// https://api.github.com/apps/github-actions
+const githubActionsAppId = 15368;
+
 export function closingQuery(shas) {
   check(
     shas.length > 0 &&
@@ -317,8 +342,8 @@ export function closingQuery(shas) {
     ref(qualifiedName:"refs/heads/main"){target{oid}}
     ${shas.map((sha, i) => `c${i}:object(oid:"${sha}"){... on Commit {...Evidence}}`).join('\n')}
   }} fragment Evidence on Commit {
-    oid checkSuites(first:50){ totalCount pageInfo{hasNextPage} nodes{
-      id app{slug} branch{name} status conclusion workflowRun{id event runAttempt workflow{id}}
+    oid checkSuites(first:100,filterBy:{appId:${githubActionsAppId}}){ totalCount pageInfo{hasNextPage} nodes{
+      id branch{name} status conclusion workflowRun{id event runAttempt workflow{id}}
     }}
   }`;
 }
@@ -333,6 +358,7 @@ export function compare(data, shas, workflow, runs, requireTip = true) {
   );
   let gaps = 0,
     cancelled = 0,
+    activeChanges = 0,
     matches = 0;
   for (const [i, sha] of shas.entries()) {
     const commit = repository['c' + i];
@@ -348,10 +374,7 @@ export function compare(data, shas, workflow, runs, requireTip = true) {
     for (const suite of suites.nodes) {
       check(nodeId(suite?.id), 'invalid-suite-id');
       const run = suite.workflowRun;
-      if (!run) {
-        check(suite.app?.slug && suite.app.slug !== 'github-actions', 'inaccessible-workflow-run');
-        continue;
-      }
+      check(run, 'inaccessible-workflow-run');
       check(
         nodeId(run.workflow?.id) && nodeId(run.id) && typeof run.event === 'string',
         'incomplete-graphql-identity'
@@ -367,11 +390,23 @@ export function compare(data, shas, workflow, runs, requireTip = true) {
           run.runAttempt === rest.run_attempt,
         'rest-graphql-membership-mismatch'
       );
-      check(
-        suite.status === rest.status.toUpperCase() &&
-          suite.conclusion === (rest.conclusion === null ? null : rest.conclusion.toUpperCase()),
-        'rest-graphql-verdict-mismatch'
-      );
+      const status = rest.status.toUpperCase();
+      const conclusion = rest.conclusion === null ? null : rest.conclusion.toUpperCase();
+      for (const [state, verdict] of [
+        [status, conclusion],
+        [suite.status, suite.conclusion],
+      ]) {
+        check(
+          state === 'COMPLETED'
+            ? typeof verdict === 'string' && verdict.length > 0
+            : ['QUEUED', 'IN_PROGRESS', 'PENDING', 'WAITING', 'REQUESTED'].includes(state) &&
+                verdict === null,
+          'invalid-verdict'
+        );
+      }
+      if (status === 'COMPLETED' && suite.status === 'COMPLETED')
+        check(suite.conclusion === conclusion, 'rest-graphql-verdict-mismatch');
+      else if (status !== suite.status) activeChanges++;
       expected.delete(run.id);
       found = true;
       matches++;
@@ -380,7 +415,7 @@ export function compare(data, shas, workflow, runs, requireTip = true) {
     if (!found) gaps++;
   }
   check(expected.size === 0, 'missing-graphql-run');
-  return { matches, gaps, cancelled };
+  return { matches, gaps, cancelled, activeChanges };
 }
 
 const checkQuery = `query($ids:[ID!]!){rateLimit{cost} nodes(ids:$ids){... on CheckSuite{
@@ -417,6 +452,58 @@ async function measure(row, fn) {
   }
 }
 
+const tipQuery = `query { rateLimit { cost } repository(owner:"Kilo-Org",name:"cloud") {
+  ref(qualifiedName:"refs/heads/main"){target{oid}}
+}}`;
+
+export async function closure(http, shas, found, paged) {
+  const start = performance.now();
+  const calls = [];
+  const row = {
+    size: shas.length,
+    form: paged ? 'paged' : 'single',
+    matches: 0,
+    gaps: 0,
+    cancelled: 0,
+    activeChanges: 0,
+    tipMoved: false,
+  };
+  const pageSize = paged ? 50 : shas.length;
+  const query = async (text, call) => {
+    calls.push(call);
+    const data = await http.graph(text, {}, call);
+    const tip = data?.repository?.ref?.target?.oid;
+    check(isSha(tip), 'inaccessible-main-ref');
+    call.tipMoved = tip !== shas[0];
+    row.tipMoved ||= call.tipMoved;
+    return data;
+  };
+  for (let offset = 0; offset < shas.length; offset += pageSize) {
+    const page = shas.slice(offset, offset + pageSize);
+    const call = { offset, positions: page.length };
+    await measure(call, async () => {
+      const data = await query(closingQuery(page), call);
+      const counts = compare(data, page, found.workflow, found.runs, false);
+      for (const field of Object.keys(counts)) row[field] += counts[field];
+    });
+    if (!call.complete) break;
+  }
+  if (paged) {
+    const tip = { refetch: true };
+    await measure(tip, async () => {
+      await query(tipQuery, tip);
+    });
+  }
+  row.seconds = elapsed(start);
+  row.requests = calls.filter(call => call.seconds !== undefined).length;
+  row.cost = calls.every(c => c.cost !== undefined)
+    ? calls.reduce((sum, c) => sum + c.cost, 0)
+    : null;
+  row.complete = calls.every(c => c.complete);
+  row.calls = calls;
+  return row;
+}
+
 async function permissions(http, sample) {
   const result = { suites: {}, checks: {} };
   const shas = sample.map(r => r.head_sha);
@@ -447,11 +534,10 @@ async function permissions(http, sample) {
   return result;
 }
 
-async function cancellations(http, report, discovery) {
+export async function cancellations(http, report, discovery) {
   const body = await http.rest(discovery.path + '&status=cancelled', 'cancelledRuns');
-  const candidates = list(body, 'workflow_runs', 100)
-    .filter(r => r.run_attempt === 1)
-    .slice(0, 50);
+  const candidates = list(body, 'workflow_runs', 100).filter(r => r.run_attempt === 1);
+  report.cancellations.eligible = candidates.length;
   for (const run of candidates) {
     validateRun(run, discovery.workflow);
     check(run.conclusion === 'cancelled', 'unexpected-cancellation');
@@ -521,12 +607,29 @@ async function cancellations(http, report, discovery) {
   return {};
 }
 
+export async function discoverMain(http, report, readChain = firstParentChainFromGit) {
+  report.initialGitSeconds = 0;
+  report.discoveryRestarts = 0;
+  for (;;) {
+    const start = performance.now();
+    const chain = readChain(process.cwd(), Math.min(http.deadline, start + 45_000));
+    report.initialGitSeconds += elapsed(start);
+    check(chain.length >= 301, 'short-main-history');
+    try {
+      return { chain, found: await discovery(http, chain) };
+    } catch (error) {
+      if (
+        report.discoveryRestarts ||
+        !['main-changed-during-discovery', 'unstable-rest-pagination'].includes(reason(error))
+      )
+        throw error;
+      report.discoveryRestarts++;
+    }
+  }
+}
+
 async function runMain(http, report) {
-  const start = performance.now();
-  const chain = firstParentChainFromGit(process.cwd(), Math.min(http.deadline, start + 45_000));
-  report.initialGitSeconds = elapsed(start);
-  check(chain.length >= 301, 'short-main-history');
-  const found = await discovery(http, chain);
+  const { chain, found } = await discoverMain(http, report);
   const ordinary = new Set(found.runs.filter(r => r.conclusion === 'success').map(r => r.head_sha));
   const newest = chain.findIndex(sha => ordinary.has(sha));
   report.newestOrdinarySuccessAtDiscovery = newest < 0 ? null : newest;
@@ -543,13 +646,12 @@ async function runMain(http, report) {
   appendFileSync(process.env.GITHUB_OUTPUT, `sample=${JSON.stringify({ sample, access })}\n`);
   report.closures = [];
   for (const size of sizes) {
-    const row = { size };
-    report.closures.push(row);
     const shas = chain.slice(0, size);
-    await measure(row, async () =>
-      compare(await http.graph(closingQuery(shas), {}, row), shas, found.workflow, found.runs)
-    );
+    for (const paged of [false, true])
+      report.closures.push(await closure(http, shas, found, paged));
   }
+  report.closuresWithMovedTip = report.closures.filter(row => row.tipMoved).length;
+  report.closuresWithActiveChanges = report.closures.filter(row => row.activeChanges > 0).length;
   report.cancellations = {};
   await measure(report.cancellations, () => cancellations(http, report, found));
   report.latest = [];

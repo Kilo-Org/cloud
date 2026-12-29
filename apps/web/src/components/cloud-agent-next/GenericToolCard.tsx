@@ -131,27 +131,16 @@ function getDuration(state: ToolPart['state']): number | undefined {
   return undefined;
 }
 
-export function GenericToolCard({ toolPart }: GenericToolCardProps) {
+function GenericToolCardContent({ toolPart }: GenericToolCardProps) {
   const state = toolPart.state;
   const args = getToolArguments(toolPart);
   const output = state.status === 'completed' ? state.output : '';
   const hasOutput = /\S/.test(output);
   const formattedOutput = hasOutput ? formatJson(output) : undefined;
-  const duration = getDuration(state);
   const attachments = state.status === 'completed' ? state.attachments : undefined;
 
   return (
-    <ToolCardShell
-      icon={Plug}
-      title={getToolDisplayName(toolPart)}
-      subtitle={getArgumentSummary(args)}
-      status={state.status}
-      badge={
-        duration !== undefined ? (
-          <span className="text-muted-foreground shrink-0 text-xs">{formatDuration(duration)}</span>
-        ) : undefined
-      }
-    >
+    <>
       {args && Object.keys(args).length > 0 && (
         <ToolCodeBlock content={JSON.stringify(args, null, 2)} label="Arguments" />
       )}
@@ -209,6 +198,28 @@ export function GenericToolCard({ toolPart }: GenericToolCardProps) {
       {state.status === 'pending' && (
         <div className="text-muted-foreground text-xs">Waiting...</div>
       )}
+    </>
+  );
+}
+
+export function GenericToolCard({ toolPart }: GenericToolCardProps) {
+  const state = toolPart.state;
+  const args = getToolArguments(toolPart);
+  const duration = getDuration(state);
+
+  return (
+    <ToolCardShell
+      icon={Plug}
+      title={getToolDisplayName(toolPart)}
+      subtitle={getArgumentSummary(args)}
+      status={state.status}
+      badge={
+        duration !== undefined ? (
+          <span className="text-muted-foreground shrink-0 text-xs">{formatDuration(duration)}</span>
+        ) : undefined
+      }
+    >
+      <GenericToolCardContent toolPart={toolPart} />
     </ToolCardShell>
   );
 }

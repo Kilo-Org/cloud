@@ -38,8 +38,9 @@ export type BlockUserParams = {
   /**
    * Run inside an existing transaction; defaults to a new transaction. A
    * caller-owned transaction commits later and must, after commit, invalidate
-   * the user's connector cache and bot inference tokens and call
-   * `scheduleDeviceSessionRealtimeClose` to drop cached device sessions.
+   * the account deduplication cache, the user's connector cache and bot
+   * inference tokens, and call `scheduleDeviceSessionRealtimeClose` to drop
+   * cached device sessions.
    */
   dbOrTx?: DrizzleTransaction;
 };
@@ -149,7 +150,10 @@ type BlockUsersParams = {
   blockedByKiloUserId?: string | null;
   /** Share the original timestamp across batches in a single admin operation. */
   blockedAt?: string;
-  /** A caller-owned transaction commits later; the caller invalidates caches and tokens after commit. */
+  /**
+   * A caller-owned transaction commits later; the caller invalidates the
+   * account deduplication cache, caches, and tokens after commit.
+   */
   tx?: DrizzleTransaction;
 };
 

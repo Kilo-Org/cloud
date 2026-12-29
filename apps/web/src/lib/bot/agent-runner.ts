@@ -280,13 +280,16 @@ const NEGATED_REQUEST_PATTERN =
   /^(?:(?:make|be)\s+sure\s+(?:that\s+)?(?:(?:we|i|you|they|it)\s+)?(?:not\s+to|do\s+not|don['’]?t|never|to\s+not)(?![-_\w])|(?:ensure|make\s+sure|confirm|verify)\s+(?:that\s+)?(?:(?:we|i|you|they|it)\s+)?(?:do\s+not|don['’]?t|never|not)(?![-_\w])|(?:make|be)\s+sure\s+(?:that\s+)?nothing\s+(?:is|gets|will\s+be)\s+(?:changed|modified|edited|deleted|removed|touched)\b|(?:ensure|confirm|verify)\s+(?:that\s+)?nothing\s+(?:is|gets|will\s+be)\s+(?:changed|modified|edited|deleted|removed|touched)\b|(?:should|shall|must|would|could|can|will|do|does|did)\s+(?:(?:we|i|you|they|it|he|she)\s+)?(?:not|never|avoid|skip|refuse)(?![-_\w])|not\s+to\s+(?:change|modify|fix|edit|write|create|add|update|delete|remove|use|start|spawn|launch|run|touch|make|apply|implement|do)(?![-_\w]))/;
 
 const META_CHANGE_NEGATION_PATTERN =
-  /^(?:avoid|avoiding|prevent|preventing|skip|skipping|stop|stopping|cancel|canceling|cancelling|refuse|refusing)\s+(?:to\s+)?(?:(?:any|the|a|an|all|further|unnecessary)\s+)*(?:making|using|starting|spawning|launching|changing|modifying|editing|fixing|creating|opening|running|executing|applying|touching|deleting|removing|altering|affecting|updating|refactoring|migrating|rewriting|renaming|moving|changes?|updates?|edits?|modifications?|refactors?|migrations?|renames?|rewrites?|deletions?|removals?|additions?|creations?|fixes?)(?![-_\w])\b/;
+  /^(?:avoid|avoiding|prevent|preventing|skip|skipping|stop|stopping|cancel|canceling|cancelling|refuse|refusing)\s+(?:to\s+)?(?:(?:any|the|a|an|all|further|unnecessary)\s+)*((?:making|using|starting|spawning|launching|changing|modifying|editing|fixing|creating|opening|running|executing|applying|touching|deleting|removing|altering|affecting|updating|refactoring|migrating|rewriting|renaming|moving|changes?|updates?|edits?|modifications?|refactors?|migrations?|renames?|rewrites?|deletions?|removals?|additions?|creations?|fixes?))(?![-_\w])\b/;
+
+const META_CHANGE_STRUCTURAL_VERB_PATTERN =
+  /^(?:making|changing|modifying|editing|updating|refactoring|migrating|rewriting|renaming|moving|altering|affecting|applying|touching|changes?|updates?|edits?|modifications?|refactors?|migrations?|renames?|rewrites?)$/;
 
 const META_CHANGE_HEDGE_PATTERN =
   /\b(?:if|when|whenever|where)\s+(?:possible|needed|necessary|appropriate|convenient|applicable|you\s+can|we\s+can)\b/;
 
 const CONDITIONAL_CODE_TASK_PATTERN =
-  /\b(?:when|whenever|while|after|before|if)\s+(?:(?:the|a|an|this|that|these|those|our|your|its|their|my|we|you|they|it|he|she)\s+)?[a-z][a-z0-9_-]*\s+(?:fails?|failed|throws?|threw|errors?|errored|crashes?|crashed|breaks?|broke|exists?|returns?|returned|succeeds?|succeeded|loads?|runs?|completes?|starts?|stops?|is|are|was|were|has|have|had|does|do|did|can|cannot|could|will|would|gets?|got|receives?|sends?|happens?|occurs?|changes?|appears?|shows?|renders?)\b/;
+  /\b(?:when|whenever|while|after|before|if)\s+(?:(?:the|a|an|this|that|these|those|our|your|its|their|my|we|you|they|it|he|she)\s+)?[a-z][a-z0-9_-]*\s+(?:fails?|failed|throws?|threw|errors?|errored|crashes?|crashed|breaks?|broke|exists?|returns?|returned|succeeds?|succeeded|loads?|runs?|completes?|starts?|stops?|gets?|got|receives?|sends?|happens?|occurs?|changes?|appears?|shows?|renders?)\b/;
 
 const SESSION_LAUNCH_TARGET_SOURCE =
   '(?:cloud[\\s-]agent(?:\\s+(?:session|task|run|job))?|agent\\s+session|agent|session|code[\\s-]*mode)';
@@ -409,14 +412,21 @@ const REPOSITORY_EXCLUSION_BRIDGE_WORDS = new Set([
 
 const REPOSITORY_WEAK_EXCLUSION_BRIDGE_WORDS = new Set(['work', 'working', 'only', 'just']);
 
+const REPOSITORY_WEAK_EXCLUSION_KEYWORD_PATTERN =
+  /^(?:not|do\s+not|don['’]?t|cannot|can['’]?t|never)$/;
+
 const SENTENCE_BOUNDARY_PATTERN = /[,;:!?\n]+|\.(?=\s|$)/;
 const REPOSITORY_CLAUSE_BOUNDARY_PATTERN = /[;:!?\n]+|\.(?=\s|$)/;
 
 const EXPLICIT_CODE_MODE_PATTERN = /\b(?:code|coding)[- ](?:mode|session|agent|task|run)\b/;
 
 const DECLARATIVE_CODE_MODE_PATTERN = new RegExp(
-  `${EXPLICIT_CODE_MODE_PATTERN.source}\\s+(?:is|are|was|were|has|have|had|does|did|broke|breaks?|failed|fails?|crash(?:es|ed)?|caused?|causes?|returns?|throws?|made|makes?)\\b`
+  `${EXPLICIT_CODE_MODE_PATTERN.source}\\s+(?:is|are|was|were|has|have|had|does|did|broke|breaks?|failed|fails?|crash(?:es|ed)?|caused?|causes?|returns?|throws?|made|makes?)\\b`,
+  'g'
 );
+
+const SUBORDINATE_CODE_MODE_PREFIX_PATTERN =
+  /\b(?:when|whenever|where|if|while|after|before|until|unless|because|since|though|although|whether|that)\b[^,;]*$/;
 
 const SESSION_REQUEST_PATTERN =
   /^(?:spawn|start|launch|open|begin|run|use|create)\s+(?:(?:a|an|the|new)\s+)?(?:cloud[\s-]agent(?:\s+(?:session|task|run|job))?|agent\s+session|session)\b/;
@@ -485,9 +495,20 @@ function normalizeTaskText(task: string): string {
   return normalizeTriggerClause(withoutConjunction);
 }
 
+function isDeclarativeCodeModeStatement(clause: string): boolean {
+  DECLARATIVE_CODE_MODE_PATTERN.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = DECLARATIVE_CODE_MODE_PATTERN.exec(clause))) {
+    const prefix = clause.slice(0, match.index);
+    if (SUBORDINATE_CODE_MODE_PREFIX_PATTERN.test(prefix)) continue;
+    return true;
+  }
+  return false;
+}
+
 function isCodeVerbClause(clause: string): boolean {
   if (hasNegatedRequest(clause)) return false;
-  if (DECLARATIVE_CODE_MODE_PATTERN.test(clause)) return false;
+  if (isDeclarativeCodeModeStatement(clause)) return false;
   if (/^update\s+me\b/.test(clause)) return false;
   if (/^return\s+values?\b/.test(clause)) return false;
   if (
@@ -708,6 +729,7 @@ function triggerHasSummaryRequest(normalizedText: string): boolean {
 function hasMetaChangeProhibition(clause: string): boolean {
   const match = clause.match(META_CHANGE_NEGATION_PATTERN);
   if (!match) return false;
+  if (META_CHANGE_STRUCTURAL_VERB_PATTERN.test(match[1] ?? '')) return true;
   const remainder = clause.slice(match[0].length);
   if (!/\b(?:when|whenever|if|while|after|before)\b/.test(remainder)) return true;
   if (META_CHANGE_HEDGE_PATTERN.test(remainder)) return true;
@@ -739,7 +761,7 @@ function isQuestionClause(clause: string): boolean {
 
 function isExplicitCodeModeRequest(clause: string): boolean {
   if (!EXPLICIT_CODE_MODE_PATTERN.test(clause)) return false;
-  if (DECLARATIVE_CODE_MODE_PATTERN.test(clause)) return false;
+  if (isDeclarativeCodeModeStatement(clause)) return false;
   if (
     /^(?:spawn|start|launch|open|begin|run|use|create|switch|work|execute|continue|proceed)\b/.test(
       clause
@@ -914,12 +936,14 @@ function stripRepositoryBridgeChars(value: string): string {
 }
 
 function isRepositoryExclusionBridge(bridge: string, keywordText: string): boolean {
+  const normalizedKeyword = keywordText.toLowerCase().trim();
+  const appliesWeakRestriction = REPOSITORY_WEAK_EXCLUSION_KEYWORD_PATTERN.test(normalizedKeyword);
   const parts = bridge.toLowerCase().split(/\s+/).filter(Boolean);
   for (const part of parts) {
     const word = stripRepositoryBridgeChars(part);
     if (!word) continue;
     if (!REPOSITORY_EXCLUSION_BRIDGE_WORDS.has(word)) return false;
-    if (keywordText === 'not' && REPOSITORY_WEAK_EXCLUSION_BRIDGE_WORDS.has(word)) {
+    if (appliesWeakRestriction && REPOSITORY_WEAK_EXCLUSION_BRIDGE_WORDS.has(word)) {
       return false;
     }
   }
@@ -945,7 +969,10 @@ function isRepositoryListSeparator(segment: string): boolean {
 
 function isRepositoryPostfixListPrefix(prefix: string): boolean {
   const remaining = stripRepositoryBridgeChars(prefix.toLowerCase())
-    .replace(/^(?:(?:the|a|an|all|both|these|those|our|your|any|some|only|just)\b[\s,:-]*)+/, '')
+    .replace(
+      /^(?:(?:(?:all|both)\s+of\b|(?:the|a|an|all|both|these|those|our|your|any|some|only|just)\b)[\s,:-]*)+/,
+      ''
+    )
     .trim();
   return remaining.length === 0;
 }

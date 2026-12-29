@@ -1315,6 +1315,10 @@ describe('trigger message intent authorization', () => {
     `Don't break tests, fix the bug in ${otherRepository}`,
     `Tests are not working on ${otherRepository}, fix them`,
     `Fix the bug, not only in ${otherRepository}`,
+    `Tests don't work on ${otherRepository}, fix them`,
+    `Tests cannot work on ${otherRepository}, fix them`,
+    `Tests can't work in ${otherRepository}, fix them`,
+    `Tests never work on ${otherRepository}, fix them`,
   ])('allows a repository named after non-exclusion wording on slack: %s', async text => {
     const params = setTriggerText(runParams('slack'), text);
     toolInput = { prompt: 'Fix the bug', mode: 'code', githubRepo: otherRepository };
@@ -1999,6 +2003,8 @@ describe('trigger message intent authorization', () => {
     `Fix the bug; ${otherRepository}, ${threadRepository} excluded`,
     `Fix the bug; ${otherRepository}, ${threadRepository}, and ${gitlabProject} excluded`,
     `Fix the bug; ${otherRepository}, ${threadRepository} and ${gitlabProject} excluded`,
+    `Fix the bug; all of ${otherRepository} and ${threadRepository} are excluded`,
+    `Fix the bug; both of ${otherRepository} and ${threadRepository} are excluded`,
   ])('refuses a coordinated postfix exclusion list on slack: %s', async text => {
     for (const target of [otherRepository, threadRepository]) {
       const params = setTriggerText(runParams('slack'), text);
@@ -2124,6 +2130,9 @@ describe('trigger message intent authorization', () => {
     'Avoid updates to the public schema',
     'Avoid changing the API if possible',
     'Prevent modifying the config when running tests',
+    'Avoid changing the API if it is possible',
+    'Prevent modifying the config when tests fail',
+    'Avoid changing the API when the user is not logged in',
   ])('refuses requests with negation in a later clause: %s', async text => {
     for (const mode of ['ask', 'code'] as const) {
       const params = setTriggerText(runParams('github'), text);
@@ -2377,6 +2386,19 @@ describe('trigger message intent authorization', () => {
       expectNoLaunchSideEffects(params);
     }
   );
+
+  it.each([
+    'Fix the bug when code mode is enabled',
+    'Fix the bug where code mode crashes',
+    'Add a test for when code mode fails',
+  ])('allows imperative requests with a code-mode condition clause: %s', async text => {
+    const params = setTriggerText(runParams('github'), text);
+    toolInput = { prompt: text, mode: 'code' };
+
+    const result = await runBotAgent(params);
+
+    expect(result.startedCloudAgentSession).toBe(true);
+  });
 
   it.each(['The login fix in code-mode branch is broken', 'The fix in code mode broke the tests'])(
     'refuses declarative statements mentioning code mode: %s',

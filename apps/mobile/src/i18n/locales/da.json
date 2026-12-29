@@ -1633,6 +1633,14 @@
       "title": "Løs rettede gennemgangstråde",
       "githubSubtitle": "Når en senere gennemgang bekræfter, at et tidligere fund fra Kilo er rettet, løses den pågældende gennemgangstråd. Dette omfatter en manuel gennemgang, der offentliggøres på pull requesten. Tråde med svar, tråde fra andre forfattere og fund uden sikkert bevis forbliver åbne.",
       "gitlabSubtitle": "Når en senere gennemgang bekræfter, at et tidligere fund fra Kilo er rettet, løses den pågældende gennemgangstråd. Kun automatiske gennemgange løser tråde; en manuel gennemgang lader dem stå åbne. Tråde med svar, tråde fra andre forfattere og fund uden sikkert bevis forbliver åbne."
+    },
+    "compute": {
+      "choose": "Vælg beregningstildeling",
+      "disabledReason": "Valg af beregningstildeling er ikke aktiveret for denne organisation",
+      "noLongerOffered": "Denne beregningstildeling tilbydes ikke længere",
+      "kiloHostedReason": "Containerstørrelser hostet af Kilo er ikke tilgængelige til kodegennemgange. Vælg Kilos standard eller en BYOC-tildeling.",
+      "unsupportedProviderReason": "Denne beregningsudbyder er ikke tilgængelig til kodegennemgange. Vælg Kilos standard eller en understøttet BYOC-tildeling.",
+      "savedUnavailableNotice": "Den gemte tildeling af beregningsressourcer er ikke tilgængelig. Vælg Kilos standardindstilling eller en anden mulighed, og gem derefter."
     }
   },
   "securityAgent": {

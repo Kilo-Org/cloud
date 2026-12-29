@@ -1633,6 +1633,14 @@
       "title": "Rezoud fil revizyon ki korije yo",
       "githubSubtitle": "Lè yon revizyon ki vin apre konfime yon konsta Kilo ki pi bonè fin korije, rezoud fil revizyon sa a. Sa gen ladan yon revizyon manyèl ki pibliye nan PR la. Fil ki gen repons, fil ki soti nan lòt otè, ak konsta ki pa gen prèv ki sèten rete ouvè.",
       "gitlabSubtitle": "Lè yon revizyon ki vin apre konfime yon konsta Kilo ki pi bonè fin korije, rezoud fil revizyon sa a. Se sèlman revizyon otomatik ki rezoud fil yo; yon revizyon manyèl kite yo ouvè. Fil ki gen repons, fil ki soti nan lòt otè, ak konsta ki pa gen prèv ki sèten rete ouvè."
+    },
+    "compute": {
+      "choose": "Alokasyon konputasyon",
+      "disabledReason": "Seleksyon konputasyon pa aktive pou òganizasyon sa a",
+      "noLongerOffered": "Alokasyon konputasyon sa a pa ofri ankò",
+      "kiloHostedReason": "Gwosè kontenè ki ebèje pa Kilo yo pa disponib pou revizyon kòd yo. Chwazi default Kilo a oswa yon alokasyon BYOC.",
+      "unsupportedProviderReason": "Founisè konputasyon sa a pa disponib pou revizyon kòd yo. Chwazi default Kilo a oswa yon alokasyon BYOC ki sipòte.",
+      "savedUnavailableNotice": "Alokasyon konpitè ki anrejistre a pa disponib. Chwazi valè default Kilo a oswa yon lòt opsyon, epi anrejistre."
     }
   },
   "securityAgent": {

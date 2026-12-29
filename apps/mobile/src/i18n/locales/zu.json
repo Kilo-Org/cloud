@@ -1633,6 +1633,14 @@
       "title": "Xazulula imicu yokuhlola elungisiwe",
       "githubSubtitle": "Uma ukuhlolwa kwakamuva kuqinisekisa ukuthi okutholakele kwe-Kilo kwangaphambili sekulungisiwe, xazulula leyo micu yokuhlola. Lokhu kufaka ukuhlolwa okwenziwe ngesandla okushicilela ku-PR. Imicu enezimpendulo, imicu evela kwabanye ababhali, kanye nokutholakele okungenabufakazi obuqinisekile kuhlala kuvuliwe.",
       "gitlabSubtitle": "Uma ukuhlolwa kwakamuva kuqinisekisa ukuthi okutholakele kwe-Kilo kwangaphambili sekulungisiwe, xazulula leyo micu yokuhlola. Ukuphela kokuhlolwa okuzenzakalelayo okuxazulula imicu; ukuhlolwa okwenziwe ngesandla kuzishiya zivuliwe. Imicu enezimpendulo, imicu evela kwabanye ababhali, kanye nokutholakele okungenabufakazi obuqinisekile kuhlala kuvuliwe."
+    },
+    "compute": {
+      "choose": "Isabelo sekhompyutha",
+      "disabledReason": "Ukukhethwa kwekhompyutha akukuvunyelwe kule nhlangano",
+      "noLongerOffered": "Lesi sabelo sekhompyutha asisanikezwa",
+      "kiloHostedReason": "Osayizi bekhonteyina abanjwe yi-Kilo abatholakali ekuhloleni kwekhodi. Khetha okuzenzakalelayo kwe-Kilo noma isabelo se-BYOC.",
+      "unsupportedProviderReason": "Lo mhlinzeki wekhompyutha akatholakali ekuhloleni kwekhodi. Khetha okuzenzakalelayo kwe-Kilo noma isabelo se-BYOC esisekelwayo.",
+      "savedUnavailableNotice": "Isabelo sekhompyutha esigciniwe asitholakali. Khetha okuzenzakalelayo kwe-Kilo noma enye inketho, bese ugcina."
     }
   },
   "securityAgent": {

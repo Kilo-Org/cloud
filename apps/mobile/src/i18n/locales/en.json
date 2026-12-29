@@ -1378,6 +1378,14 @@
     }
   },
   "codeReviewer": {
+    "compute": {
+      "choose": "Compute allocation",
+      "disabledReason": "Compute selection is not enabled for this organization",
+      "noLongerOffered": "This compute allocation is no longer offered",
+      "kiloHostedReason": "Kilo-hosted container sizes are not available for code reviews. Choose Kilo default or a BYOC allocation.",
+      "unsupportedProviderReason": "This compute provider is not available for code reviews. Choose Kilo default or a supported BYOC allocation.",
+      "savedUnavailableNotice": "The saved compute allocation is unavailable. Choose Kilo default or another option, then save."
+    },
     "focusAreas": {
       "title": "Focus areas",
       "hint": "Leave all unselected to review everything."

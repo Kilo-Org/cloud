@@ -1609,6 +1609,14 @@
       "title": "Yí àwọn ẹ̀ka àtúnyẹ̀wò tí a ti ṣàtúnṣe yanjú",
       "githubSubtitle": "Nígbà tí àtúnyẹ̀wò tó tẹ̀lé bá jẹ́rìí pé a ti ṣàtúnṣe àbùkù Kilo kan tẹ́lẹ̀, yí ẹ̀ka àtúnyẹ̀wò yẹn yanjú. Èyí ní àtúnyẹ̀wò afọwọ́ṣe tí ń gbé jáde sí PR. Àwọn ẹ̀ka tí ó ní àwọn ìdáhùn, àwọn ẹ̀ka láti ọ̀dọ̀ àwọn olùkọ̀wé mìíràn, àti àwọn àbùkù láìsí ẹ̀rí tó dánilójú wà ní ṣíṣí.",
       "gitlabSubtitle": "Nígbà tí àtúnyẹ̀wò tó tẹ̀lé bá jẹ́rìí pé a ti ṣàtúnṣe àbùkù Kilo kan tẹ́lẹ̀, yí ẹ̀ka àtúnyẹ̀wò yẹn yanjú. Àwọn àtúnyẹ̀wò aládàáṣiṣẹ́ nìkan ló máa ń yí àwọn ẹ̀ka yanjú; àtúnyẹ̀wò afọwọ́ṣe ń fi wọ́n sílẹ̀ ní ṣíṣí. Àwọn ẹ̀ka tí ó ní àwọn ìdáhùn, àwọn ẹ̀ka láti ọ̀dọ̀ àwọn olùkọ̀wé mìíràn, àti àwọn àbùkù láìsí ẹ̀rí tó dánilójú wà ní ṣíṣí."
+    },
+    "compute": {
+      "choose": "Ìpín ìṣirò",
+      "disabledReason": "A kò ti ìmúṣẹ́ ìyàn ìṣirò fún ẹgbẹ́ yìí",
+      "noLongerOffered": "A kò tún ń pèsè ìpín ìṣirò yìí mọ́",
+      "kiloHostedReason": "Àwọn ìwọ̀n àpótí tí Kilo ń gbà kò sí fún àwọn àtúnyẹ̀wò kóòdù. Yan Kilo àìpẹ́ tàbí ìpín BYOC.",
+      "unsupportedProviderReason": "Olùpèsè ìṣirò yìí kò sí fún àwọn àtúnyẹ̀wò kóòdù. Yan Kilo àìpẹ́ tàbí ìpín BYOC tí a ń gbà.",
+      "savedUnavailableNotice": "Ìpín ìṣirò tí a fi pamọ́ kò wà. Yan ìpilẹ̀ Kilo tàbí àṣàyàn mìíràn, lẹ́yìn náà fi pamọ́."
     }
   },
   "securityAgent": {

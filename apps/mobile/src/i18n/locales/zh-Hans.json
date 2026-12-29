@@ -1067,6 +1067,14 @@
       "title": "解决已修复的审查线程",
       "githubSubtitle": "当后续审查确认 Kilo 早先发现的问题已修复时，解决该审查线程。这也包括发布到 PR 的手动审查。带有回复的线程、其他作者发起的线程以及缺乏确切证据的问题将保持未解决。",
       "gitlabSubtitle": "当后续审查确认 Kilo 早先发现的问题已修复时，解决该审查线程。只有自动审查会解决线程；手动审查会让线程保持未解决。带有回复的线程、其他作者发起的线程以及缺乏确切证据的问题将保持未解决。"
+    },
+    "compute": {
+      "choose": "计算资源分配",
+      "disabledReason": "此组织未启用计算资源选择",
+      "noLongerOffered": "此计算资源分配不再提供",
+      "kiloHostedReason": "代码审查不支持 Kilo 托管的容器规格。请选择 Kilo 默认或 BYOC 分配。",
+      "unsupportedProviderReason": "此计算提供商不适用于代码审查。请选择 Kilo 默认或受支持的 BYOC 分配。",
+      "savedUnavailableNotice": "已保存的计算资源分配不可用。请选择 Kilo 默认配置或其他选项，然后保存。"
     }
   },
   "securityAgent": {

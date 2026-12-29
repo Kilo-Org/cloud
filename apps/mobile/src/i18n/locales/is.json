@@ -1633,6 +1633,14 @@
       "title": "Leysa yfirferðarþræði vegna lagfærðra frávika",
       "githubSubtitle": "Þegar síðari yfirferð staðfestir að fyrra frávik frá Kilo sé lagað er sá yfirferðarþráður leystur. Þetta á einnig við um handvirka yfirferð sem birtist í pull requestinu. Þræðir með svörum, þræðir frá öðrum höfundum og frávik án vissra sönnunargagna haldast opnir.",
       "gitlabSubtitle": "Þegar síðari yfirferð staðfestir að fyrra frávik frá Kilo sé lagað er sá yfirferðarþráður leystur. Aðeins sjálfvirkar yfirferðir leysa þræði; handvirk yfirferð lætur þá vera opna. Þræðir með svörum, þræðir frá öðrum höfundum og frávik án vissra sönnunargagna haldast opnir."
+    },
+    "compute": {
+      "choose": "Velja reikniaflsúthlutun",
+      "disabledReason": "Val á reikniafli er ekki virkt fyrir þessi samtök",
+      "noLongerOffered": "Þessi reikniaflsúthlutun er ekki lengur í boði",
+      "kiloHostedReason": "Stærðir íláta í hýsingu Kilo eru ekki í boði fyrir kóðarýni. Veldu sjálfgefið Kilo eða BYOC-súthlutun.",
+      "unsupportedProviderReason": "Þessi reikniaflsveitandi er ekki í boði fyrir kóðarýni. Veldu sjálfgefið Kilo eða studda BYOC-súthlutun.",
+      "savedUnavailableNotice": "Vistuð reikniaflsúthlutun er ekki tiltæk. Veldu sjálfgefna úthlutun Kilo eða annan valkost og vistaðu síðan."
     }
   },
   "securityAgent": {

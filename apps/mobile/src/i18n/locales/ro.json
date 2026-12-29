@@ -1663,6 +1663,14 @@
       "title": "Rezolvă firele de discuție ale revizuirilor remediate",
       "githubSubtitle": "Când o revizuire ulterioară confirmă că o constatare anterioară Kilo a fost remediată, rezolvă firul de discuție al revizuirii respective. Aceasta include o revizuire manuală care publică pe pull request. Firele de discuție cu răspunsuri, firele de discuție ale altor autori și constatările fără dovezi certe rămân deschise.",
       "gitlabSubtitle": "Când o revizuire ulterioară confirmă că o constatare anterioară Kilo a fost remediată, rezolvă firul de discuție al revizuirii respective. Doar revizuirile automate rezolvă firele de discuție; o revizuire manuală le lasă deschise. Firele de discuție cu răspunsuri, firele de discuție ale altor autori și constatările fără dovezi certe rămân deschise."
+    },
+    "compute": {
+      "choose": "Alocare de calcul",
+      "disabledReason": "Selecția alocării de calcul nu este activată pentru această organizație",
+      "noLongerOffered": "Această alocare de calcul nu mai este disponibilă",
+      "kiloHostedReason": "Dimensiunile containerelor găzduite de Kilo nu sunt disponibile pentru revizuirile de cod. Alege valoarea implicită Kilo sau o alocare BYOC.",
+      "unsupportedProviderReason": "Acest furnizor de calcul nu este disponibil pentru revizuirile de cod. Alege valoarea implicită Kilo sau o alocare BYOC acceptată.",
+      "savedUnavailableNotice": "Alocarea de calcul salvată nu este disponibilă. Alege valoarea implicită Kilo sau altă opțiune, apoi salvează."
     }
   },
   "securityAgent": {

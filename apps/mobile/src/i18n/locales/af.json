@@ -1633,6 +1633,14 @@
       "title": "Los hersieningsdrade vir reggestelde bevindings op",
       "githubSubtitle": "Wanneer 'n latere hersiening bevestig dat 'n vroeëre Kilo-bevinding reggestel is, los die hersieningsdraad op. Dit sluit 'n handmatige hersiening in wat na die PR publiseer. Drade met antwoorde, drade van ander outeurs en bevindings sonder sekere bewyse bly oop.",
       "gitlabSubtitle": "Wanneer 'n latere hersiening bevestig dat 'n vroeëre Kilo-bevinding reggestel is, los die hersieningsdraad op. Slegs outomatiese hersienings los drade op; 'n handmatige hersiening laat hulle oop. Drade met antwoorde, drade van ander outeurs en bevindings sonder sekere bewyse bly oop."
+    },
+    "compute": {
+      "choose": "Kies berekeningstoewysing",
+      "disabledReason": "Berekeningkeuse is nie vir hierdie organisasie geaktiveer nie",
+      "noLongerOffered": "Hierdie berekeningstoewysing word nie meer aangebied nie",
+      "kiloHostedReason": "Kilo-gehoste houergroottes is nie vir kodehersienings beskikbaar nie. Kies Kilo-verstek of 'n BYOC-toewysing.",
+      "unsupportedProviderReason": "Hierdie berekeningsverskaffer is nie vir kodehersienings beskikbaar nie. Kies Kilo-verstek of 'n ondersteunde BYOC-toewysing.",
+      "savedUnavailableNotice": "Die gestoorde berekeningstoewysing is nie beskikbaar nie. Kies Kilo se verstek of 'n ander opsie en stoor dan."
     }
   },
   "securityAgent": {

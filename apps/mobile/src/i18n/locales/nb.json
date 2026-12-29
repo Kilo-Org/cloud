@@ -1633,6 +1633,14 @@
       "title": "Løs opp rettede gjennomgangstråder",
       "githubSubtitle": "Når en senere gjennomgang bekrefter at et tidligere Kilo-funn er rettet, løses den gjennomgangstråden opp. Dette inkluderer en manuell gjennomgang som publiseres til pull-forespørselen. Tråder med svar, tråder fra andre forfattere og funn uten sikre bevis forblir åpne.",
       "gitlabSubtitle": "Når en senere gjennomgang bekrefter at et tidligere Kilo-funn er rettet, løses den gjennomgangstråden opp. Bare automatiske gjennomganger løser opp tråder; en manuell gjennomgang lar dem stå åpne. Tråder med svar, tråder fra andre forfattere og funn uten sikre bevis forblir åpne."
+    },
+    "compute": {
+      "choose": "Datakrafttildeling",
+      "disabledReason": "Valg av datakraft er ikke aktivert for denne organisasjonen",
+      "noLongerOffered": "Denne datakrafttildelingen tilbys ikke lenger",
+      "kiloHostedReason": "Kilo-hostede containerstørrelser er ikke tilgjengelige for kodegjennomgang. Velg Kilo-standard eller en BYOC-tildeling.",
+      "unsupportedProviderReason": "Denne datakraftleverandøren er ikke tilgjengelig for kodegjennomgang. Velg Kilo-standard eller en støttet BYOC-tildeling.",
+      "savedUnavailableNotice": "Den lagrede tildelingen av beregningsressurser er utilgjengelig. Velg Kilo-standard eller et annet alternativ, og lagre deretter."
     }
   },
   "securityAgent": {

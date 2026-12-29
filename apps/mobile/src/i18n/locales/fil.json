@@ -1633,6 +1633,14 @@
       "title": "Lutasin ang mga naayos na thread ng pagsusuri",
       "githubSubtitle": "Kapag kinumpirma ng susunod na pagsusuri na naayos na ang naunang natukoy na isyu ng Kilo, lutasin ang thread ng pagsusuring iyon. Kasama rito ang manu-manong pagsusuri na inilalathala sa pull request. Mananatiling bukas ang mga thread na may mga tugon, mga thread mula sa iba pang may-akda, at mga natukoy na isyu na walang tiyak na ebidensya.",
       "gitlabSubtitle": "Kapag kinumpirma ng susunod na pagsusuri na naayos na ang naunang natukoy na isyu ng Kilo, lutasin ang thread ng pagsusuring iyon. Tanging awtomatikong pagsusuri ang naglulutas ng mga thread; hinahayaan ng manu-manong pagsusuri na manatiling bukas ang mga ito. Mananatiling bukas ang mga thread na may mga tugon, mga thread mula sa iba pang may-akda, at mga natukoy na isyu na walang tiyak na ebidensya."
+    },
+    "compute": {
+      "choose": "Alokasyon ng compute",
+      "disabledReason": "Hindi pinagagana ang pagpili ng compute para sa organisasyong ito",
+      "noLongerOffered": "Hindi na inaalok ang alokasyon ng compute na ito",
+      "kiloHostedReason": "Hindi available ang mga laki ng container na naka-host sa Kilo para sa mga pagsusuri ng code. Pumili ng default ng Kilo o ng alokasyon ng BYOC.",
+      "unsupportedProviderReason": "Hindi available ang provider ng compute na ito para sa mga pagsusuri ng code. Pumili ng default ng Kilo o ng sinusuportahang alokasyon ng BYOC.",
+      "savedUnavailableNotice": "Hindi magagamit ang naka-save na inilaang compute. Piliin ang default ng Kilo o iba pang opsyon, pagkatapos ay i-save."
     }
   },
   "securityAgent": {

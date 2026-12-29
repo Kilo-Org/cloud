@@ -1607,6 +1607,14 @@
       "title": "Selesaikan thread semakan yang telah dibaiki",
       "githubSubtitle": "Apabila semakan kemudian mengesahkan penemuan Kilo terdahulu telah dibaiki, selesaikan thread semakan itu. Ini termasuk semakan manual yang diterbitkan ke PR. Thread yang mempunyai balasan, thread daripada pengarang lain, dan penemuan tanpa bukti yang pasti akan kekal terbuka.",
       "gitlabSubtitle": "Apabila semakan kemudian mengesahkan penemuan Kilo terdahulu telah dibaiki, selesaikan thread semakan itu. Hanya semakan automatik yang menyelesaikan thread; semakan manual membiarkannya terbuka. Thread yang mempunyai balasan, thread daripada pengarang lain, dan penemuan tanpa bukti yang pasti akan kekal terbuka."
+    },
+    "compute": {
+      "choose": "Alokasi pengkomputeran",
+      "disabledReason": "Pemilihan pengkomputeran tidak didayakan untuk organisasi ini",
+      "noLongerOffered": "Alokasi pengkomputeran ini tidak lagi ditawarkan",
+      "kiloHostedReason": "Saiz kontena yang dihoskan Kilo tidak tersedia untuk semakan kod. Pilih Lalai Kilo atau alokasi BYOC.",
+      "unsupportedProviderReason": "Pembekal pengkomputeran ini tidak tersedia untuk semakan kod. Pilih Lalai Kilo atau alokasi BYOC yang disokong.",
+      "savedUnavailableNotice": "Peruntukan pengiraan yang disimpan tidak tersedia. Pilih lalai Kilo atau pilihan lain, kemudian simpan."
     }
   },
   "securityAgent": {

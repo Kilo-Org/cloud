@@ -1693,6 +1693,14 @@
       "title": "Vyřešit opravená vlákna kontroly",
       "githubSubtitle": "Když pozdější kontrola potvrdí, že dřívější nález Kilo byl opraven, vyřešte dané vlákno kontroly. To zahrnuje i ruční kontrolu, která se zveřejní v pull requestu. Vlákna s odpověďmi, vlákna od jiných autorů a nálezy bez jednoznačných důkazů zůstanou otevřená.",
       "gitlabSubtitle": "Když pozdější kontrola potvrdí, že dřívější nález Kilo byl opraven, vyřešte dané vlákno kontroly. Vlákna řeší pouze automatické kontroly; ruční kontrola je ponechá otevřená. Vlákna s odpověďmi, vlákna od jiných autorů a nálezy bez jednoznačných důkazů zůstanou otevřená."
+    },
+    "compute": {
+      "choose": "Alokace výpočetních prostředků",
+      "disabledReason": "Výběr výpočetních prostředků není pro tuto organizaci povolen",
+      "noLongerOffered": "Tato alokace výpočetních prostředků již není nabízena",
+      "kiloHostedReason": "Velikosti kontejnerů hostovaných službou Kilo nejsou pro kontroly kódu dostupné. Zvolte výchozí možnost Kilo nebo alokaci BYOC.",
+      "unsupportedProviderReason": "Tento poskytovatel výpočetních prostředků není pro kontroly kódu dostupný. Zvolte výchozí možnost Kilo nebo podporovanou alokaci BYOC.",
+      "savedUnavailableNotice": "Uložené přiřazení výpočetního výkonu není k dispozici. Zvolte výchozí nastavení Kilo nebo jinou možnost a poté uložte."
     }
   },
   "securityAgent": {

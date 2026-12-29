@@ -1633,6 +1633,14 @@
       "title": "Markera åtgärdade granskningstrådar som lösta",
       "githubSubtitle": "När en senare granskning bekräftar att ett tidigare fynd från Kilo har åtgärdats markerar du granskningstråden som löst. Detta gäller även en manuell granskning som publiceras till pull requesten. Trådar med svar, trådar från andra författare och fynd utan säker bevisning förblir öppna.",
       "gitlabSubtitle": "När en senare granskning bekräftar att ett tidigare fynd från Kilo har åtgärdats markerar du granskningstråden som löst. Endast automatiska granskningar markerar trådar som lösta; en manuell granskning lämnar dem öppna. Trådar med svar, trådar från andra författare och fynd utan säker bevisning förblir öppna."
+    },
+    "compute": {
+      "choose": "Beräkningsallokering",
+      "disabledReason": "Beräkningsval är inte aktiverat för den här organisationen",
+      "noLongerOffered": "Den här beräkningsallokeringen erbjuds inte längre",
+      "kiloHostedReason": "Containerstorlekar som hanteras av Kilo är inte tillgängliga för kodgranskningar. Välj Kilos standard eller en BYOC-allokering.",
+      "unsupportedProviderReason": "Den här beräkningsleverantören är inte tillgänglig för kodgranskningar. Välj Kilos standard eller en BYOC-allokering som stöds.",
+      "savedUnavailableNotice": "Den sparade beräkningsallokeringen är inte tillgänglig. Välj Kilo-standard eller ett annat alternativ och spara sedan."
     }
   },
   "securityAgent": {

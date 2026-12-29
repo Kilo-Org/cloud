@@ -1071,6 +1071,14 @@
       "title": "Reviewthreads voor opgeloste bevindingen als opgelost markeren",
       "githubSubtitle": "Wanneer een latere review bevestigt dat een eerdere bevinding van Kilo is opgelost, wordt die reviewthread als opgelost gemarkeerd. Dit geldt ook voor een handmatige review die op de pull request wordt gepubliceerd. Threads met antwoorden, threads van andere auteurs en bevindingen zonder zeker bewijs blijven open.",
       "gitlabSubtitle": "Wanneer een latere review bevestigt dat een eerdere bevinding van Kilo is opgelost, wordt die reviewthread als opgelost gemarkeerd. Alleen automatische reviews lossen threads op; een handmatige review laat ze open. Threads met antwoorden, threads van andere auteurs en bevindingen zonder zeker bewijs blijven open."
+    },
+    "compute": {
+      "choose": "Computertoewijzing",
+      "disabledReason": "Computerselectie is niet ingeschakeld voor deze organisatie",
+      "noLongerOffered": "Deze computertoewijzing wordt niet meer aangeboden",
+      "kiloHostedReason": "Kilo-gehoste containergroottes zijn niet beschikbaar voor codebeoordelingen. Kies Kilo-standaard of een BYOC-toewijzing.",
+      "unsupportedProviderReason": "Deze computeprovider is niet beschikbaar voor codebeoordelingen. Kies Kilo-standaard of een ondersteunde BYOC-toewijzing.",
+      "savedUnavailableNotice": "De opgeslagen compute-toewijzing is niet beschikbaar. Kies de Kilo-standaard of een andere optie en sla daarna op."
     }
   },
   "securityAgent": {

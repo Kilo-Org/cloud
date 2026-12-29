@@ -1633,6 +1633,14 @@
       "title": "Resolver os fíos de revisión corrixidos",
       "githubSubtitle": "Cando unha revisión posterior confirma que un achado anterior de Kilo está corrixido, resolve ese fío de revisión. Isto inclúe unha revisión manual que se publica no PR. Os fíos con respostas, os fíos doutros autores e os achados sen evidencias concluíntes permanecen abertos.",
       "gitlabSubtitle": "Cando unha revisión posterior confirma que un achado anterior de Kilo está corrixido, resolve ese fío de revisión. Só as revisións automáticas resolven os fíos; unha revisión manual déixaos abertos. Os fíos con respostas, os fíos doutros autores e os achados sen evidencias concluíntes permanecen abertos."
+    },
+    "compute": {
+      "choose": "Asignación de computación",
+      "disabledReason": "A selección de computación non está activada para esta organización",
+      "noLongerOffered": "Esta asignación de computación xa non se ofrece",
+      "kiloHostedReason": "Os tamaños de contedor aloxados por Kilo non están dispoñibles para as revisións de código. Escolle a asignación predeterminada de Kilo ou unha asignación BYOC.",
+      "unsupportedProviderReason": "Este provedor de computación non está dispoñible para as revisións de código. Escolle a asignación predeterminada de Kilo ou unha asignación BYOC compatible.",
+      "savedUnavailableNotice": "A asignación de computación gardada non está dispoñible. Escolle a opción predeterminada de Kilo ou outra opción e despois garda."
     }
   },
   "securityAgent": {

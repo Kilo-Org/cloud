@@ -1071,6 +1071,14 @@
       "title": "Düzeltilen inceleme dizilerini çöz",
       "githubSubtitle": "Sonraki bir inceleme, önceki bir Kilo bulgusunun düzeltildiğini doğruladığında o inceleme dizisini çöz. Buna PR'a yayımlanan manuel incelemeler de dahildir. Yanıt içeren diziler, diğer yazarlardan gelen diziler ve kesin kanıtı olmayan bulgular açık kalır.",
       "gitlabSubtitle": "Sonraki bir inceleme, önceki bir Kilo bulgusunun düzeltildiğini doğruladığında o inceleme dizisini çöz. Dizileri yalnızca otomatik incelemeler çözer; manuel bir inceleme bunları açık bırakır. Yanıt içeren diziler, diğer yazarlardan gelen diziler ve kesin kanıtı olmayan bulgular açık kalır."
+    },
+    "compute": {
+      "choose": "İşlem tahsisi",
+      "disabledReason": "İşlem seçimi bu kuruluş için etkinleştirilmedi",
+      "noLongerOffered": "Bu işlem tahsisi artık sunulmuyor",
+      "kiloHostedReason": "Kilo tarafından barındırılan kapsayıcı boyutları kod incelemeleri için kullanılamıyor. Kilo varsayılanını veya bir BYOC tahsisini seç.",
+      "unsupportedProviderReason": "Bu işlem sağlayıcısı kod incelemeleri için kullanılamıyor. Kilo varsayılanını veya desteklenen bir BYOC tahsisini seç.",
+      "savedUnavailableNotice": "Kayıtlı hesaplama tahsisi kullanılamıyor. Kilo varsayılanını veya başka bir seçeneği seç, ardından kaydet."
     }
   },
   "securityAgent": {

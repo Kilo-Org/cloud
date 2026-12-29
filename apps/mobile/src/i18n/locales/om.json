@@ -1633,6 +1633,14 @@
       "title": "Firiwwan sakatta'aa sirreeffaman fuuruu",
       "githubSubtitle": "Yeroo sakatta'aan booda jiru argamni Kilo duraa sirreeffameera jedhee mirkaneessu, firiin sakatta'aa sanaa fuurama. Kunis sakatta'a harkaa kan PR irratti maxxanfamu dabalata. Firiwwan deebii qaban, firiwwan barreessitoota biroo irraa dhufan, fi argamoota ragaa mirkaneeffame hin qabne banaa ta'anii hafu.",
       "gitlabSubtitle": "Yeroo sakatta'aan booda jiru argamni Kilo duraa sirreeffameera jedhee mirkaneessu, firiin sakatta'aa sanaa fuurama. Sakatta'awwan ofumaan raawwatan qofatu firiwwan fuuru; sakatta'aan harkaa isaan banaa dhiisa. Firiwwan deebii qaban, firiwwan barreessitoota biroo irraa dhufan, fi argamoota ragaa mirkaneeffame hin qabne banaa ta'anii hafu."
+    },
+    "compute": {
+      "choose": "Qoodinsa kompiitaraa",
+      "disabledReason": "Filannoon kompiitaraa dhaabbata kanaaf hin eeyyamamne",
+      "noLongerOffered": "Qoodinsi kompiitaraa kun amma hin dhiyaatu",
+      "kiloHostedReason": "Guddinni konteenara Kilo keessatti kennaman sakatta'a koodiif hin argaman. Kilo durtii ykn qoodinsa BYOC filadhu.",
+      "unsupportedProviderReason": "Dhiyeessaan kompiitaraa kun sakatta'a koodiif hin argamu. Kilo durtii ykn qoodinsa BYOC deeggarame filadhu.",
+      "savedUnavailableNotice": "Qoodinsi kompiitara kuufame hin argamu. Kilo durtii ykn filannoo biraa filadhu, achiis olkaa'i."
     }
   },
   "securityAgent": {

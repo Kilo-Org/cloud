@@ -1079,6 +1079,14 @@
       "title": "Rozwiązuj wątki recenzji dotyczące naprawionych problemów",
       "githubSubtitle": "Gdy późniejsza recenzja potwierdzi, że wcześniejsze ustalenie Kilo zostało naprawione, rozwiąż ten wątek recenzji. Obejmuje to ręczną recenzję publikowaną w żądaniu ściągnięcia. Wątki z odpowiedziami, wątki innych autorów oraz ustalenia bez pewnych dowodów pozostają otwarte.",
       "gitlabSubtitle": "Gdy późniejsza recenzja potwierdzi, że wcześniejsze ustalenie Kilo zostało naprawione, rozwiąż ten wątek recenzji. Tylko automatyczne recenzje rozwiązują wątki; ręczna recenzja pozostawia je otwarte. Wątki z odpowiedziami, wątki innych autorów oraz ustalenia bez pewnych dowodów pozostają otwarte."
+    },
+    "compute": {
+      "choose": "Przydział mocy obliczeniowej",
+      "disabledReason": "Wybór mocy obliczeniowej nie jest włączony dla tej organizacji",
+      "noLongerOffered": "Ten przydział mocy obliczeniowej nie jest już oferowany",
+      "kiloHostedReason": "Rozmiary kontenerów hostowanych przez Kilo nie są dostępne dla przeglądów kodu. Wybierz domyślne Kilo lub przydział BYOC.",
+      "unsupportedProviderReason": "Ten dostawca mocy obliczeniowej nie jest dostępny dla przeglądów kodu. Wybierz domyślne Kilo lub obsługiwany przydział BYOC.",
+      "savedUnavailableNotice": "Zapisany przydział mocy obliczeniowej jest niedostępny. Wybierz opcję domyślną Kilo lub inną opcję, a następnie zapisz."
     }
   },
   "securityAgent": {

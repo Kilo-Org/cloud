@@ -1723,6 +1723,14 @@
       "title": "Issolvi t-threads tar-reviżjoni li ġew irranġati",
       "githubSubtitle": "Meta reviżjoni aktar tard tikkonferma li sejba preċedenti ta' Kilo ġiet irranġata, issolvi dak it-thread tar-reviżjoni. Dan jinkludi reviżjoni manwali li tippubblika fuq il-pull request. Threads b'replajs, threads minn awturi oħra, u sejbiet mingħajr evidenza ċerta jibqgħu miftuħa.",
       "gitlabSubtitle": "Meta reviżjoni aktar tard tikkonferma li sejba preċedenti ta' Kilo ġiet irranġata, issolvi dak it-thread tar-reviżjoni. Huma biss reviżjonijiet awtomatiċi li jsolvu t-threads; reviżjoni manwali tħallihom miftuħa. Threads b'replajs, threads minn awturi oħra, u sejbiet mingħajr evidenza ċerta jibqgħu miftuħa."
+    },
+    "compute": {
+      "choose": "Allokazzjoni tal-komputazzjoni",
+      "disabledReason": "L-għażla tal-komputazzjoni mhix attivata għal din l-organizzazzjoni",
+      "noLongerOffered": "Din l-allokazzjoni tal-komputazzjoni m'għadhiex offruta",
+      "kiloHostedReason": "Id-daqsijiet tal-kontenitur ospitati minn Kilo mhumiex disponibbli għar-reviżjonijiet tal-kodiċi. Agħżel il-default ta' Kilo jew allokazzjoni BYOC.",
+      "unsupportedProviderReason": "Dan il-fornitur tal-komputazzjoni mhuwiex disponibbli għar-reviżjonijiet tal-kodiċi. Agħżel il-default ta' Kilo jew allokazzjoni BYOC appoġġjata.",
+      "savedUnavailableNotice": "L-allokazzjoni tal-kompjuters maħżuna mhix disponibbli. Agħżel il-default ta' Kilo jew għażla oħra, imbagħad issejvja."
     }
   },
   "securityAgent": {

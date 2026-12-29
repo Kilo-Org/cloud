@@ -1041,6 +1041,14 @@
       "title": "Risolvi i thread di revisione corretti",
       "githubSubtitle": "Quando una revisione successiva conferma che una precedente segnalazione di Kilo è stata risolta, risolvi quel thread di revisione. Questo include una revisione manuale pubblicata sulla pull request. I thread con risposte, i thread di altri autori e le segnalazioni senza prove certe restano aperti.",
       "gitlabSubtitle": "Quando una revisione successiva conferma che una precedente segnalazione di Kilo è stata risolta, risolvi quel thread di revisione. Solo le revisioni automatiche risolvono i thread; una revisione manuale li lascia aperti. I thread con risposte, i thread di altri autori e le segnalazioni senza prove certe restano aperti."
+    },
+    "compute": {
+      "choose": "Allocazione di calcolo",
+      "disabledReason": "La selezione dell'allocazione di calcolo non è abilitata per questa organizzazione",
+      "noLongerOffered": "Questa allocazione di calcolo non viene più offerta",
+      "kiloHostedReason": "Le dimensioni dei container ospitati da Kilo non sono disponibili per le revisioni del codice. Scegli l'impostazione predefinita di Kilo o un'allocazione BYOC.",
+      "unsupportedProviderReason": "Questo provider di calcolo non è disponibile per le revisioni del codice. Scegli l'impostazione predefinita di Kilo o un'allocazione BYOC supportata.",
+      "savedUnavailableNotice": "L'allocazione di calcolo salvata non è disponibile. Scegli Kilo predefinito o un'altra opzione, quindi salva."
     }
   },
   "securityAgent": {

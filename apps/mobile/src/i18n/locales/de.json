@@ -1071,6 +1071,14 @@
       "title": "Behobene Review-Threads auflösen",
       "githubSubtitle": "Wenn ein späteres Review bestätigt, dass ein früherer Kilo-Befund behoben wurde, wird dieser Review-Thread aufgelöst. Dies gilt auch für ein manuelles Review, das im Pull Request veröffentlicht wird. Threads mit Antworten, Threads von anderen Autoren und Befunde ohne eindeutige Belege bleiben offen.",
       "gitlabSubtitle": "Wenn ein späteres Review bestätigt, dass ein früherer Kilo-Befund behoben wurde, wird dieser Review-Thread aufgelöst. Nur automatische Reviews lösen Threads auf; ein manuelles Review lässt sie offen. Threads mit Antworten, Threads von anderen Autoren und Befunde ohne eindeutige Belege bleiben offen."
+    },
+    "compute": {
+      "choose": "Compute-Zuteilung",
+      "disabledReason": "Die Compute-Auswahl ist für diese Organisation nicht aktiviert",
+      "noLongerOffered": "Diese Compute-Zuteilung wird nicht mehr angeboten",
+      "kiloHostedReason": "Von Kilo gehostete Containergrößen sind für Code-Reviews nicht verfügbar. Wähle Kilo-Standard oder eine BYOC-Zuteilung.",
+      "unsupportedProviderReason": "Dieser Compute-Anbieter ist für Code-Reviews nicht verfügbar. Wähle Kilo-Standard oder eine unterstützte BYOC-Zuteilung.",
+      "savedUnavailableNotice": "Die gespeicherte Rechenressourcen-Zuweisung ist nicht verfügbar. Wähle den Kilo-Standard oder eine andere Option und speichere dann."
     }
   },
   "securityAgent": {

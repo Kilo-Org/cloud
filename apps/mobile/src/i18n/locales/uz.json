@@ -1633,6 +1633,14 @@
       "title": "Tuzatilgan ko'rib chiqish mavzularini hal qilish",
       "githubSubtitle": "Keyingi ko'rib chiqish avvalgi Kilo topilmasi tuzatilganini tasdiqlasa, o'sha ko'rib chiqish mavzusini hal qiling. Bunga PRga natija joylashtiradigan qo'lda ko'rib chiqish ham kiradi. Javob yozilgan mavzular, boshqa mualliflarning mavzulari va aniq dalilsiz topilmalar ochiq qoladi.",
       "gitlabSubtitle": "Keyingi ko'rib chiqish avvalgi Kilo topilmasi tuzatilganini tasdiqlasa, o'sha ko'rib chiqish mavzusini hal qiling. Faqat avtomatik ko'rib chiqishlar mavzularni hal qiladi; qo'lda ko'rib chiqish ularni ochiq qoldiradi. Javob yozilgan mavzular, boshqa mualliflarning mavzulari va aniq dalilsiz topilmalar ochiq qoladi."
+    },
+    "compute": {
+      "choose": "Hisoblash resurslari taqsimoti",
+      "disabledReason": "Bu tashkilot uchun hisoblash resurslarini tanlash yoqilmagan",
+      "noLongerOffered": "Bu hisoblash resursi taqsimoti endi taklif etilmaydi",
+      "kiloHostedReason": "Kilo tomonidan joylashtirilgan konteyner o'lchamlari kodni ko'rib chiqish uchun mavjud emas. Kilo standartini yoki BYOC taqsimotini tanlang.",
+      "unsupportedProviderReason": "Bu hisoblash provayderi kodni ko'rib chiqish uchun mavjud emas. Kilo standartini yoki qo'llab-quvvatlanadigan BYOC taqsimotini tanlang.",
+      "savedUnavailableNotice": "Saqlangan hisoblash resurslari taqsimoti mavjud emas. Kilo standarti yoki boshqa variantni tanlab, so'ng saqlang."
     }
   },
   "securityAgent": {

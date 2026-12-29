@@ -1753,6 +1753,14 @@
       "title": "Datrys edefynnau adolygu sydd wedi'u trwsio",
       "githubSubtitle": "Pan fydd adolygiad diweddarach yn cadarnhau bod canfyddiad Kilo cynharach wedi'i drwsio, datryswch yr edefyn adolygu hwnnw. Mae hyn yn cynnwys adolygiad â llaw sy'n cyhoeddi i'r cais tynnu. Bydd edefynnau gydag atebion, edefynnau gan awduron eraill, a chanfyddiadau heb dystiolaeth bendant yn aros ar agor.",
       "gitlabSubtitle": "Pan fydd adolygiad diweddarach yn cadarnhau bod canfyddiad Kilo cynharach wedi'i drwsio, datryswch yr edefyn adolygu hwnnw. Dim ond adolygiadau awtomatig sy'n datrys edefynnau; mae adolygiad â llaw yn eu gadael ar agor. Bydd edefynnau gydag atebion, edefynnau gan awduron eraill, a chanfyddiadau heb dystiolaeth bendant yn aros ar agor."
+    },
+    "compute": {
+      "choose": "Dyraniad cyfrifiadura",
+      "disabledReason": "Nid yw dewis cyfrifiadura wedi'i alluogi ar gyfer y sefydliad hwn",
+      "noLongerOffered": "Nid yw'r dyraniad cyfrifiadura hwn yn cael ei gynnig mwyach",
+      "kiloHostedReason": "Nid yw meintiau cynhwysydd a gynhelir gan Kilo ar gael ar gyfer adolygiadau cod. Dewiswch Kilo diofyn neu ddyraniad BYOC.",
+      "unsupportedProviderReason": "Nid yw'r darparwr cyfrifiadura hwn ar gael ar gyfer adolygiadau cod. Dewiswch Kilo diofyn neu ddyraniad BYOC a gefnogir.",
+      "savedUnavailableNotice": "Nid yw'r dyraniad cyfrifo a gadwyd ar gael. Dewiswch Kilo diofyn neu opsiwn arall, yna cadwch."
     }
   },
   "securityAgent": {

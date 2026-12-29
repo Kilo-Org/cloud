@@ -1723,6 +1723,14 @@
       "title": "Réitigh snáithí athbhreithnithe deisithe",
       "githubSubtitle": "Nuair a dhearbhaíonn athbhreithniú níos déanaí go bhfuil toradh Kilo níos luaithe deisithe, réitigh an snáithe athbhreithnithe sin. Cuimsíonn sé seo athbhreithniú láimhe a fhoilsítear chuig an PR. Fanann snáithí a bhfuil freagraí orthu, snáithí ó údair eile, agus torthaí gan fianaise chinnte oscailte.",
       "gitlabSubtitle": "Nuair a dhearbhaíonn athbhreithniú níos déanaí go bhfuil toradh Kilo níos luaithe deisithe, réitigh an snáithe athbhreithnithe sin. Ní réitíonn ach athbhreithnithe uathoibríocha snáithí; fágann athbhreithniú láimhe oscailte iad. Fanann snáithí a bhfuil freagraí orthu, snáithí ó údair eile, agus torthaí gan fianaise chinnte oscailte."
+    },
+    "compute": {
+      "choose": "Leithdháileadh ríomhaireachta",
+      "disabledReason": "Níl roghnú ríomhaireachta cumasaithe don eagraíocht seo",
+      "noLongerOffered": "Ní thairgtear an leithdháileadh ríomhaireachta seo a thuilleadh",
+      "kiloHostedReason": "Níl méideanna coimeádán arna óstáil ag Kilo ar fáil le haghaidh athbhreithnithe cóid. Roghnaigh réamhshocrú Kilo nó leithdháileadh BYOC.",
+      "unsupportedProviderReason": "Níl an soláthraí ríomhaireachta seo ar fáil le haghaidh athbhreithnithe cóid. Roghnaigh réamhshocrú Kilo nó leithdháileadh BYOC tacaithe.",
+      "savedUnavailableNotice": "Níl an leithdháileadh ríomh acmhainne sábháilte ar fáil. Roghnaigh réamhshocrú Kilo nó rogha eile, ansin sábháil."
     }
   },
   "securityAgent": {

@@ -1067,6 +1067,14 @@
       "title": "Selesaikan utas tinjauan yang sudah diperbaiki",
       "githubSubtitle": "Saat tinjauan berikutnya mengonfirmasi bahwa temuan Kilo sebelumnya sudah diperbaiki, selesaikan utas tinjauan tersebut. Ini mencakup tinjauan manual yang dipublikasikan ke pull request. Utas yang memiliki balasan, utas dari penulis lain, dan temuan tanpa bukti yang pasti akan tetap terbuka.",
       "gitlabSubtitle": "Saat tinjauan berikutnya mengonfirmasi bahwa temuan Kilo sebelumnya sudah diperbaiki, selesaikan utas tinjauan tersebut. Hanya tinjauan otomatis yang menyelesaikan utas; tinjauan manual membiarkannya tetap terbuka. Utas yang memiliki balasan, utas dari penulis lain, dan temuan tanpa bukti yang pasti akan tetap terbuka."
+    },
+    "compute": {
+      "choose": "Alokasi komputasi",
+      "disabledReason": "Pemilihan komputasi tidak diaktifkan untuk organisasi ini",
+      "noLongerOffered": "Alokasi komputasi ini tidak lagi ditawarkan",
+      "kiloHostedReason": "Ukuran kontainer yang dihosting Kilo tidak tersedia untuk tinjauan kode. Pilih default Kilo atau alokasi BYOC.",
+      "unsupportedProviderReason": "Penyedia komputasi ini tidak tersedia untuk tinjauan kode. Pilih default Kilo atau alokasi BYOC yang didukung.",
+      "savedUnavailableNotice": "Alokasi komputasi yang tersimpan tidak tersedia. Pilih default Kilo atau opsi lain, lalu simpan."
     }
   },
   "securityAgent": {

@@ -1633,6 +1633,14 @@
       "title": "Ebatzi konpondutako berrikuspen-hariak",
       "githubSubtitle": "Beranduagoko berrikuspen batek Kilo-ren aurreko aurkikuntza bat konponduta dagoela baieztatzen duenean, ebatzi berrikuspen-hari hori. Honek PRan argitaratzen duen eskuzko berrikuspena ere barne hartzen du. Erantzunak dituzten hariak, beste egile batzuen hariak eta ebidentzia ziurrik gabeko aurkikuntzak irekita jarraitzen dute.",
       "gitlabSubtitle": "Beranduagoko berrikuspen batek Kilo-ren aurreko aurkikuntza bat konponduta dagoela baieztatzen duenean, ebatzi berrikuspen-hari hori. Berrikuspen automatikoek soilik ebazten dituzte hariak; eskuzko berrikuspen batek irekita uzten ditu. Erantzunak dituzten hariak, beste egile batzuen hariak eta ebidentzia ziurrik gabeko aurkikuntzak irekita jarraitzen dute."
+    },
+    "compute": {
+      "choose": "Konputazio-esleipena",
+      "disabledReason": "Konputazio-hautaketa ez dago gaituta erakunde honentzat",
+      "noLongerOffered": "Konputazio-esleipen hau ez da jada eskaintzen",
+      "kiloHostedReason": "Kilo-k ostatatutako edukiontzi-tamainak ez daude erabilgarri kode-berrikuspenetarako. Aukeratu Kiloren lehenetsia edo BYOC esleipen bat.",
+      "unsupportedProviderReason": "Konputazio-hornitzaile hau ez dago erabilgarri kode-berrikuspenetarako. Aukeratu Kiloren lehenetsia edo onartutako BYOC esleipen bat.",
+      "savedUnavailableNotice": "Gordetako konputazio-esleipena ez dago erabilgarri. Aukeratu Kilo lehenetsia edo beste aukera bat, eta gero gorde."
     }
   },
   "securityAgent": {

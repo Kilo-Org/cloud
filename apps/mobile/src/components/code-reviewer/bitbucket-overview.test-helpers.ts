@@ -115,6 +115,11 @@ vi.mock('@/components/tab-screen', () => ({
 }));
 vi.mock('@/components/ui/button', () => ({ Button: () => null }));
 vi.mock('@/components/ui/configure-row', () => ({ ConfigureRow: () => null }));
+vi.mock('@/components/ui/choice-row', () => ({ ChoiceRow: () => null }));
+vi.mock('@/components/ui/sheet', () => ({
+  Sheet: (props: { children?: unknown }) => props.children,
+}));
+vi.mock('@/components/sheet-header', () => ({ SheetHeader: () => null }));
 vi.mock('@/components/ui/skeleton', () => ({
   Skeleton: () => {
     state.skeletonRenders.count += 1;
@@ -169,6 +174,9 @@ vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
 }));
 vi.mock('@/lib/hooks/use-reviewer-models', () => ({
   useReviewerModels: () => ({ models: [], isLoading: false }),
+}));
+vi.mock('@/lib/hooks/use-review-compute-options', () => ({
+  useReviewComputeOptions: () => ({ data: undefined, isError: false, isFetching: false }),
 }));
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
   useOrgBoundary: (organizationIdOverride?: string) => {

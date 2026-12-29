@@ -1693,6 +1693,14 @@
       "title": "Išspręsti ištaisytas peržiūros gijas",
       "githubSubtitle": "Kai vėlesnė peržiūra patvirtina, kad ankstesnis Kilo radinys ištaisytas, išspręsk tą peržiūros giją. Tai apima ir rankinę peržiūrą, kuri paskelbiama PR. Gijos su atsakymais, kitų autorių gijos ir radiniai be patikimų įrodymų lieka atviros.",
       "gitlabSubtitle": "Kai vėlesnė peržiūra patvirtina, kad ankstesnis Kilo radinys ištaisytas, išspręsk tą peržiūros giją. Gijas išsprendžia tik automatinės peržiūros; rankinė peržiūra jas palieka atviras. Gijos su atsakymais, kitų autorių gijos ir radiniai be patikimų įrodymų lieka atviros."
+    },
+    "compute": {
+      "choose": "Pasirinkti skaičiavimo paskirstymą",
+      "disabledReason": "Šiai organizacijai skaičiavimo išteklių pasirinkimas neįjungtas",
+      "noLongerOffered": "Šis skaičiavimo išteklių paskirstymas nebeteikiamas",
+      "kiloHostedReason": "Kilo talpinami konteinerių dydžiai neprieinami kodo peržiūroms. Pasirink Kilo numatytąjį arba BYOC paskirstymą.",
+      "unsupportedProviderReason": "Šis skaičiavimo teikėjas neprieinamas kodo peržiūroms. Pasirink Kilo numatytąjį arba palaikomą BYOC paskirstymą.",
+      "savedUnavailableNotice": "Išsaugotas skaičiavimo išteklių paskirstymas nepasiekiamas. Pasirinkite Kilo numatytąjį arba kitą parinktį, tada išsaugokite."
     }
   },
   "securityAgent": {

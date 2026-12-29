@@ -1041,6 +1041,14 @@
       "title": "Résoudre les fils de discussion de revue corrigés",
       "githubSubtitle": "Lorsqu'une revue ultérieure confirme qu'un signalement antérieur de Kilo est corrigé, résolvez ce fil de discussion de revue. Cela inclut une revue manuelle qui publie sur la PR. Les fils de discussion avec des réponses, ceux d'autres auteurs et les signalements sans preuve certaine restent ouverts.",
       "gitlabSubtitle": "Lorsqu'une revue ultérieure confirme qu'un signalement antérieur de Kilo est corrigé, résolvez ce fil de discussion de revue. Seules les revues automatiques résolvent les fils de discussion ; une revue manuelle les laisse ouverts. Les fils de discussion avec des réponses, ceux d'autres auteurs et les signalements sans preuve certaine restent ouverts."
+    },
+    "compute": {
+      "choose": "Allocation de calcul",
+      "disabledReason": "La sélection de l'allocation de calcul n'est pas activée pour cette organisation",
+      "noLongerOffered": "Cette allocation de calcul n'est plus proposée",
+      "kiloHostedReason": "Les tailles de conteneur hébergées par Kilo ne sont pas disponibles pour les revues de code. Choisissez l'allocation par défaut de Kilo ou une allocation BYOC.",
+      "unsupportedProviderReason": "Ce fournisseur de calcul n'est pas disponible pour les revues de code. Choisissez l'allocation par défaut de Kilo ou une allocation BYOC prise en charge.",
+      "savedUnavailableNotice": "L'allocation de calcul enregistrée n'est pas disponible. Choisissez la valeur par défaut de Kilo ou une autre option, puis enregistrez."
     }
   },
   "securityAgent": {

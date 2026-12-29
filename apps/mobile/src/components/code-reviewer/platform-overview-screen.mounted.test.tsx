@@ -71,10 +71,33 @@ const openExternal = vi.hoisted(() => vi.fn());
 const openPicker = vi.hoisted(() => vi.fn());
 
 const councilEntry = vi.hoisted(() => ({ available: false }));
+const reviewComputeOffers = vi.hoisted(() => ({
+  data: undefined as unknown,
+  isError: false,
+  isFetching: false,
+  calls: [] as (readonly [string, string])[],
+}));
+const choiceRows = vi.hoisted(
+  () =>
+    [] as {
+      label?: string;
+      description?: string;
+      selected?: boolean;
+      disabled?: boolean;
+      onPress?: () => void;
+    }[]
+);
+const sheetVisibility = vi.hoisted(() => [] as boolean[]);
 
 /** Every row the screen handed the row primitive, in render order. */
 const configureRows = vi.hoisted(
-  () => [] as { title?: string; subtitle?: string; onPress?: () => void }[]
+  () =>
+    [] as {
+      title?: string;
+      subtitle?: string;
+      disabled?: boolean;
+      onPress?: () => void;
+    }[]
 );
 
 /** Every preference row the screen handed the switch primitive, in render order. */
@@ -99,6 +122,7 @@ vi.mock('react-native', () => ({
   Platform: { OS: 'ios' },
   useColorScheme: () => 'light',
   View: 'View',
+  ScrollView: 'ScrollView',
   Switch: 'Switch',
   Pressable: 'Pressable',
   ActivityIndicator: 'ActivityIndicator',
@@ -154,10 +178,36 @@ vi.mock('@/components/code-reviewer/bitbucket-overview', () => ({
 vi.mock('@/components/ui/configure-row', () => ({
   // The row primitive is a stub that records what it was handed: this suite
   // asks which rows the screen wires and what a press does, not how a row looks.
-  ConfigureRow: (props: { title?: string; subtitle?: string; onPress?: () => void }) => {
+  ConfigureRow: (props: {
+    title?: string;
+    subtitle?: string;
+    disabled?: boolean;
+    onPress?: () => void;
+  }) => {
     configureRows.push(props);
     return null;
   },
+}));
+vi.mock('@/components/ui/choice-row', () => ({
+  ChoiceRow: (props: {
+    label?: string;
+    description?: string;
+    selected?: boolean;
+    disabled?: boolean;
+    onPress?: () => void;
+  }) => {
+    choiceRows.push(props);
+    return null;
+  },
+}));
+vi.mock('@/components/ui/sheet', () => ({
+  Sheet: (props: { visible: boolean; children?: unknown }) => {
+    sheetVisibility.push(props.visible);
+    return props.visible ? props.children : null;
+  },
+}));
+vi.mock('@/components/sheet-header', () => ({
+  SheetHeader: (props: { title: string }) => props.title,
 }));
 vi.mock('@/components/icons/github-icon', () => ({ GitHubIcon: 'GitHubIcon' }));
 vi.mock('@/components/platform-error-screen', () => ({
@@ -192,6 +242,7 @@ vi.mock('@/components/ui/icons', () => ({
   Bot: 'Bot',
   CheckCheck: 'CheckCheck',
   Brain: 'Brain',
+  Cpu: 'Cpu',
   FileSliders: 'FileSliders',
   FolderGit2: 'FolderGit2',
   Gauge: 'Gauge',
@@ -220,10 +271,21 @@ vi.mock('@/components/tab-screen', () => ({
   },
 }));
 vi.mock('@/lib/code-reviewer-config', () => ({
+  isPersonal: (scope: string) => scope === 'personal',
   PLATFORM_CAPABILITIES: {
     github: { label: 'GitHub', reviewMd: true, council: true },
     gitlab: { label: 'GitLab', reviewMd: true, council: true },
     bitbucket: { label: 'Bitbucket', reviewMd: false, council: false },
+  },
+}));
+vi.mock('@/lib/hooks/use-review-compute-options', () => ({
+  useReviewComputeOptions: (organizationId: string, platform: string) => {
+    reviewComputeOffers.calls.push([organizationId, platform]);
+    return {
+      data: reviewComputeOffers.data,
+      isError: reviewComputeOffers.isError,
+      isFetching: reviewComputeOffers.isFetching,
+    };
   },
 }));
 vi.mock('@/lib/hooks/use-reviewer-models', () => ({
@@ -423,6 +485,12 @@ beforeEach(() => {
   councilEntry.available = false;
   configureRows.length = 0;
   preferenceRows.length = 0;
+  reviewComputeOffers.data = undefined;
+  reviewComputeOffers.isError = false;
+  reviewComputeOffers.isFetching = false;
+  reviewComputeOffers.calls.length = 0;
+  choiceRows.length = 0;
+  sheetVisibility.length = 0;
 });
 
 describe('PlatformOverviewScreen provider status gating', () => {
@@ -1293,5 +1361,155 @@ describe('PlatformOverviewScreen council entry', () => {
 
     expect(councilRow()).toBeUndefined();
     renderer.unmount();
+  });
+});
+
+const AWS_4G_OPTION = {
+  allocation: {
+    provider: { id: 'aws-ec2', account: 'byoc' },
+    instanceType: 'c7i.large',
+  },
+};
+
+const CLOUDFLARE_OPTION = {
+  allocation: {
+    provider: { id: 'cloudflare-containers', account: 'kilo' },
+    instanceType: 'standard-3',
+  },
+};
+
+describe('PlatformOverviewScreen organization review compute', () => {
+  function computeRow() {
+    return configureRows.find(row => row.title === i18n.t('codeReviewer.compute.choose'));
+  }
+
+  async function openComputeSheet(): Promise<void> {
+    await act(() => {
+      computeRow()?.onPress?.();
+    });
+  }
+
+  it('queries review offers for an organization and shows the compute row', async () => {
+    config.data = makeConfig({ sandboxAllocation: null });
+    reviewComputeOffers.data = { enabled: true, options: [AWS_4G_OPTION] };
+
+    const renderer = await render('org-1', 'github');
+
+    expect(reviewComputeOffers.calls).toContainEqual(['org-1', 'github']);
+    expect(computeRow()?.subtitle).toBe(
+      i18n.t('organization.auditLog.detail.dataCollection.followSetting')
+    );
+    renderer.unmount();
+  });
+
+  it('never queries offers or renders compute for a personal scope', async () => {
+    config.data = makeConfig({ sandboxAllocation: null });
+    reviewComputeOffers.data = { enabled: true, options: [AWS_4G_OPTION] };
+
+    const renderer = await render('personal', 'github');
+
+    expect(reviewComputeOffers.calls).toEqual([]);
+    expect(computeRow()).toBeUndefined();
+    renderer.unmount();
+  });
+
+  it('renders nothing when offers fail or no review-capable allocation is offered', async () => {
+    config.data = makeConfig({ sandboxAllocation: null });
+    reviewComputeOffers.isError = true;
+
+    const failed = await render('org-1', 'github');
+    expect(computeRow()).toBeUndefined();
+    failed.unmount();
+
+    configureRows.length = 0;
+    reviewComputeOffers.isError = false;
+    reviewComputeOffers.data = { enabled: true, options: [CLOUDFLARE_OPTION] };
+
+    const unoffered = await render('org-1', 'github');
+    expect(computeRow()).toBeUndefined();
+    unoffered.unmount();
+  });
+
+  it('saves the selected allocation and clears to null from the sheet', async () => {
+    config.data = makeConfig({ sandboxAllocation: null });
+    reviewComputeOffers.data = { enabled: true, options: [AWS_4G_OPTION] };
+
+    const renderer = await render('org-1', 'github');
+    await openComputeSheet();
+
+    const awsChoice = choiceRows.find(row => row.label === 'AWS EC2 · 2 vCPU / 4 GiB');
+    expect(awsChoice?.selected).toBe(false);
+
+    await act(() => {
+      awsChoice?.onPress?.();
+    });
+
+    expect(saveMutation.mutate).toHaveBeenCalledWith({ sandboxAllocation: 'aws-ec2-4g' });
+    renderer.unmount();
+
+    saveMutation.mutate.mockClear();
+    configureRows.length = 0;
+    choiceRows.length = 0;
+    config.data = makeConfig({ sandboxAllocation: 'aws-ec2-4g' });
+
+    const selectedRenderer = await render('org-1', 'github');
+    await openComputeSheet();
+
+    const defaultChoice = choiceRows.find(
+      row => row.label === i18n.t('organization.auditLog.detail.dataCollection.followSetting')
+    );
+    await act(() => {
+      defaultChoice?.onPress?.();
+    });
+
+    expect(saveMutation.mutate).toHaveBeenCalledWith({ sandboxAllocation: null });
+    selectedRenderer.unmount();
+  });
+
+  it('surfaces a saved unavailable allocation with its reason and disables it', async () => {
+    config.data = makeConfig({ sandboxAllocation: 'aws-ec2-4g' });
+    reviewComputeOffers.data = {
+      enabled: true,
+      options: [
+        {
+          ...AWS_4G_OPTION,
+          unavailableReason: 'Connect AWS BYOC in Cloud Agent settings to use AWS compute',
+        },
+      ],
+    };
+
+    const renderer = await render('org-1', 'github');
+    const texts = collectText(renderer.toJSON());
+
+    expect(
+      texts.some(
+        text =>
+          typeof text === 'string' && text.includes('The saved compute allocation is unavailable.')
+      )
+    ).toBe(true);
+
+    await openComputeSheet();
+    const awsChoice = choiceRows.find(row => row.label === 'AWS EC2 · 2 vCPU / 4 GiB');
+    expect(awsChoice?.disabled).toBe(true);
+    expect(awsChoice?.description).toContain('AWS BYOC');
+    renderer.unmount();
+  });
+
+  it('disables the compute row read-only and while a save is pending', async () => {
+    config.data = makeConfig({ sandboxAllocation: null });
+    reviewComputeOffers.data = { enabled: true, options: [AWS_4G_OPTION] };
+    permission.canEdit = false;
+
+    const readOnly = await render('org-1', 'github');
+    expect(computeRow()?.disabled).toBe(true);
+    readOnly.unmount();
+
+    configureRows.length = 0;
+    permission.canEdit = true;
+    saveMutation.isPending = true;
+
+    const saving = await render('org-1', 'github');
+    expect(computeRow()?.disabled).toBe(true);
+    saving.unmount();
   });
 });

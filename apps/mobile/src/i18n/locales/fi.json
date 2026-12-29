@@ -1633,6 +1633,14 @@
       "title": "Ratkaise korjatut katselmointisäikeet",
       "githubSubtitle": "Kun myöhempi katselmointi vahvistaa, että aiempi Kilon havainto on korjattu, ratkaise kyseinen katselmointisäie. Tämä koskee myös manuaalista katselmointia, joka julkaistaan PR:ään. Säikeet, joihin on vastattu, muiden tekijöiden säikeet ja havainnot ilman varmaa näyttöä jäävät avoimiksi.",
       "gitlabSubtitle": "Kun myöhempi katselmointi vahvistaa, että aiempi Kilon havainto on korjattu, ratkaise kyseinen katselmointisäie. Vain automaattiset katselmoinnit ratkaisevat säikeitä; manuaalinen katselmointi jättää ne avoimiksi. Säikeet, joihin on vastattu, muiden tekijöiden säikeet ja havainnot ilman varmaa näyttöä jäävät avoimiksi."
+    },
+    "compute": {
+      "choose": "Valitse laskentakiintiö",
+      "disabledReason": "Laskentakiintiön valinta ei ole käytössä tässä organisaatiossa",
+      "noLongerOffered": "Tätä laskentakiintiötä ei enää tarjota",
+      "kiloHostedReason": "Kilon ylläpitämät konttikoot eivät ole saatavilla koodikatselmointeihin. Valitse Kilo-oletus tai BYOC-kiintiö.",
+      "unsupportedProviderReason": "Tämä laskentapalveluntarjoaja ei ole saatavilla koodikatselmointeihin. Valitse Kilo-oletus tai tuettu BYOC-kiintiö.",
+      "savedUnavailableNotice": "Tallennettu laskentakiintiö ei ole käytettävissä. Valitse Kilon oletus tai toinen vaihtoehto ja tallenna sitten."
     }
   },
   "securityAgent": {

@@ -1633,6 +1633,14 @@
       "title": "Lahenda parandatud ülevaatuse lõimed",
       "githubSubtitle": "Kui hilisem ülevaatus kinnitab, et varasem Kilo leid on parandatud, lahenda see ülevaatuse lõim. See hõlmab ka käsitsi tehtud ülevaatust, mis avaldatakse PR-i juurde. Vastustega lõimed, teiste autorite lõimed ja leiud, mille kohta puuduvad kindlad tõendid, jäävad avatuks.",
       "gitlabSubtitle": "Kui hilisem ülevaatus kinnitab, et varasem Kilo leid on parandatud, lahenda see ülevaatuse lõim. Lõimi lahendavad ainult automaatsed ülevaatused; käsitsi tehtud ülevaatus jätab need avatuks. Vastustega lõimed, teiste autorite lõimed ja leiud, mille kohta puuduvad kindlad tõendid, jäävad avatuks."
+    },
+    "compute": {
+      "choose": "Vali arvutusressurss",
+      "disabledReason": "Arvutusressursi valik ei ole sellele organisatsioonile lubatud",
+      "noLongerOffered": "Seda arvutusressursi eraldamist enam ei pakuta",
+      "kiloHostedReason": "Kilo majutatud konteinerisuurused ei ole koodiülevaatuste jaoks saadaval. Vali Kilo vaikeväärtus või BYOC-eraldamine.",
+      "unsupportedProviderReason": "See arvutusteenuse pakkuja ei ole koodiülevaatuste jaoks saadaval. Vali Kilo vaikeväärtus või toetatud BYOC-eraldamine.",
+      "savedUnavailableNotice": "Salvestatud arvutusvõimsuse eraldis ei ole saadaval. Vali Kilo vaikeväärtus või mõni muu valik, seejärel salvesta."
     }
   },
   "securityAgent": {

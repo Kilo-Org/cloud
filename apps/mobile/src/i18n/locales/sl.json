@@ -1693,6 +1693,14 @@
       "title": "Razreši odpravljene niti pregleda",
       "githubSubtitle": "Ko poznejši pregled potrdi, da je prejšnja ugotovitev Kilo odpravljena, razreši to nit pregleda. To vključuje ročni pregled, ki objavi v PR. Niti z odgovori, niti tiste drugih avtorjev ter ugotovitve brez zanesljivih dokazov ostanejo odprte.",
       "gitlabSubtitle": "Ko poznejši pregled potrdi, da je prejšnja ugotovitev Kilo odpravljena, razreši to nit pregleda. Samo samodejni pregledi razrešijo niti; ročni pregled jih pusti odprte. Niti z odgovori, niti tiste drugih avtorjev ter ugotovitve brez zanesljivih dokazov ostanejo odprte."
+    },
+    "compute": {
+      "choose": "Dodelitev računalniških virov",
+      "disabledReason": "Izbira računalniških virov za to organizacijo ni omogočena",
+      "noLongerOffered": "Ta dodelitev računalniških virov ni več na voljo",
+      "kiloHostedReason": "Velikosti vsebnikov, ki jih gosti Kilo, niso na voljo za preglede kode. Izberi privzeto Kilo ali dodelitev BYOC.",
+      "unsupportedProviderReason": "Ta ponudnik računalniških virov ni na voljo za preglede kode. Izberi privzeto Kilo ali podprto dodelitev BYOC.",
+      "savedUnavailableNotice": "Shranjena dodelitev računalniških virov ni na voljo. Izberi privzeto možnost Kilo ali drugo možnost, nato shrani."
     }
   },
   "securityAgent": {

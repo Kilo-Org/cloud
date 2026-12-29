@@ -1633,6 +1633,14 @@
       "title": "Düzəldilmiş yoxlama müzakirələrini həll et",
       "githubSubtitle": "Sonrakı yoxlama əvvəlki Kilo tapıntısının düzəldildiyini təsdiqlədikdə, həmin yoxlama müzakirəsini həll et. Buraya PR-ə dərc edən əl ilə yoxlama da daxildir. Cavabları olan müzakirələr, digər müəlliflərin müzakirələri və dəqiq sübutu olmayan tapıntılar açıq qalır.",
       "gitlabSubtitle": "Sonrakı yoxlama əvvəlki Kilo tapıntısının düzəldildiyini təsdiqlədikdə, həmin yoxlama müzakirəsini həll et. Yalnız avtomatik yoxlamalar müzakirələri həll edir; əl ilə yoxlama onları açıq saxlayır. Cavabları olan müzakirələr, digər müəlliflərin müzakirələri və dəqiq sübutu olmayan tapıntılar açıq qalır."
+    },
+    "compute": {
+      "choose": "Hesablama ayırması",
+      "disabledReason": "Bu təşkilat üçün hesablama seçimi aktiv deyil",
+      "noLongerOffered": "Bu hesablama ayırması artıq təklif edilmir",
+      "kiloHostedReason": "Kilo-da host edilən konteyner ölçüləri kod yoxlamaları üçün mövcud deyil. Kilo standartını və ya BYOC ayırmasını seçin.",
+      "unsupportedProviderReason": "Bu hesablama provayderi kod yoxlamaları üçün mövcud deyil. Kilo standartını və ya dəstəklənən BYOC ayırmasını seçin.",
+      "savedUnavailableNotice": "Yadda saxlanmış hesablama ayrılması əlçatan deyil. Kilo defoltunu və ya başqa seçimi seçin, sonra yadda saxlayın."
     }
   },
   "securityAgent": {

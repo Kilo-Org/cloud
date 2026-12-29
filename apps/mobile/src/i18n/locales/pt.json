@@ -1693,6 +1693,14 @@
       "title": "Resolver threads de revisão corrigidas",
       "githubSubtitle": "Quando uma revisão posterior confirma que uma ocorrência anterior do Kilo foi corrigida, resolve essa thread de revisão. Isto inclui uma revisão manual que publica no pull request. Threads com respostas, threads de outros autores e ocorrências sem evidência certa permanecem abertas.",
       "gitlabSubtitle": "Quando uma revisão posterior confirma que uma ocorrência anterior do Kilo foi corrigida, resolve essa thread de revisão. Apenas as revisões automáticas resolvem threads; uma revisão manual deixa-as abertas. Threads com respostas, threads de outros autores e ocorrências sem evidência certa permanecem abertas."
+    },
+    "compute": {
+      "choose": "Alocação de computação",
+      "disabledReason": "A seleção de computação não está ativada para esta organização",
+      "noLongerOffered": "Esta alocação de computação já não é disponibilizada",
+      "kiloHostedReason": "Os tamanhos de contentor alojados pelo Kilo não estão disponíveis para revisões de código. Escolhe a predefinição do Kilo ou uma alocação BYOC.",
+      "unsupportedProviderReason": "Este fornecedor de computação não está disponível para revisões de código. Escolhe a predefinição do Kilo ou uma alocação BYOC suportada.",
+      "savedUnavailableNotice": "A alocação de computação guardada não está disponível. Escolhe a predefinição do Kilo ou outra opção e guarda."
     }
   },
   "securityAgent": {

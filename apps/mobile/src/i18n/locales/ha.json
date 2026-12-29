@@ -1633,6 +1633,14 @@
       "title": "Warware zaren bita da aka gyara",
       "githubSubtitle": "Lokacin da wani bita na baya ya tabbatar da an gyara wani abu da Kilo ya gano a baya, warware wannan zaren bita. Wannan ya haɗa da bita na hannu da ke bugawa zuwa buƙatar ja. Zaren da ke da amsoshi, zaren daga wasu marubuta, da abubuwan da aka gano ba tare da tabbataccen shaida ba suna kasancewa a buɗe.",
       "gitlabSubtitle": "Lokacin da wani bita na baya ya tabbatar da an gyara wani abu da Kilo ya gano a baya, warware wannan zaren bita. Bita ta atomatik ne kawai ke warware zaren; bita na hannu yana barin su a buɗe. Zaren da ke da amsoshi, zaren daga wasu marubuta, da abubuwan da aka gano ba tare da tabbataccen shaida ba suna kasancewa a buɗe."
+    },
+    "compute": {
+      "choose": "Zaɓi rarraba ƙarfin lissafi",
+      "disabledReason": "Ba a kunna zaɓin ƙarfin lissafi ba don wannan ƙungiyar",
+      "noLongerOffered": "Ba a sake bayar da wannan rarraba ƙarfin lissafi ba",
+      "kiloHostedReason": "Girman kwantena da Kilo ke ɗaukar nauyi ba su samuwa don bitar lambar shiri. Zaɓi tsoho na Kilo ko rarraba BYOC.",
+      "unsupportedProviderReason": "Wannan mai bayar da ƙarfin lissafi baya samuwa don bitar lambar shiri. Zaɓi tsoho na Kilo ko rarraba BYOC da ake tallafawa.",
+      "savedUnavailableNotice": "Rarraba aikin kwamfuta da aka adana ba ya samuwa. Zaɓi tsoho na Kilo ko wata zaɓi, sannan ka adana."
     }
   },
   "securityAgent": {

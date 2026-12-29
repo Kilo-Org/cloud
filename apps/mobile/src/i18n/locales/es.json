@@ -1075,6 +1075,14 @@
       "title": "Resolver hilos de revisión corregidos",
       "githubSubtitle": "Cuando una revisión posterior confirma que un hallazgo anterior de Kilo se ha corregido, resuelve ese hilo de revisión. Esto incluye una revisión manual que se publica en el PR. Los hilos con respuestas, los hilos de otros autores y los hallazgos sin pruebas concluyentes permanecen abiertos.",
       "gitlabSubtitle": "Cuando una revisión posterior confirma que un hallazgo anterior de Kilo se ha corregido, resuelve ese hilo de revisión. Solo las revisiones automáticas resuelven hilos; una revisión manual los deja abiertos. Los hilos con respuestas, los hilos de otros autores y los hallazgos sin pruebas concluyentes permanecen abiertos."
+    },
+    "compute": {
+      "choose": "Asignación de cómputo",
+      "disabledReason": "La selección de cómputo no está habilitada para esta organización",
+      "noLongerOffered": "Esta asignación de cómputo ya no se ofrece",
+      "kiloHostedReason": "Los tamaños de contenedor alojados en Kilo no están disponibles para las revisiones de código. Elige el predeterminado de Kilo o una asignación BYOC.",
+      "unsupportedProviderReason": "Este proveedor de cómputo no está disponible para las revisiones de código. Elige el predeterminado de Kilo o una asignación BYOC compatible.",
+      "savedUnavailableNotice": "La asignación de cómputo guardada no está disponible. Elige el valor predeterminado de Kilo u otra opción y, luego, guarda."
     }
   },
   "securityAgent": {

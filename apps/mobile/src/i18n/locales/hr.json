@@ -1663,6 +1663,14 @@
       "title": "Riješi ispravljene niti pregleda",
       "githubSubtitle": "Kada kasniji pregled potvrdi da je raniji Kilo nalaz ispravljen, riješi tu nit pregleda. To uključuje ručni pregled koji se objavljuje na PR. Niti s odgovorima, niti drugih autora i nalazi bez sigurnih dokaza ostaju otvoreni.",
       "gitlabSubtitle": "Kada kasniji pregled potvrdi da je raniji Kilo nalaz ispravljen, riješi tu nit pregleda. Samo automatski pregledi rješavaju niti; ručni pregled ostavlja ih otvorenima. Niti s odgovorima, niti drugih autora i nalazi bez sigurnih dokaza ostaju otvoreni."
+    },
+    "compute": {
+      "choose": "Dodjela računalnih resursa",
+      "disabledReason": "Odabir računalnih resursa nije omogućen za ovu organizaciju",
+      "noLongerOffered": "Ova dodjela računalnih resursa više nije dostupna",
+      "kiloHostedReason": "Veličine kontejnera koje hostira Kilo nisu dostupne za preglede koda. Odaberi zadanu Kilo opciju ili BYOC dodjelu.",
+      "unsupportedProviderReason": "Ovaj pružatelj računalnih resursa nije dostupan za preglede koda. Odaberi zadanu Kilo opciju ili podržanu BYOC dodjelu.",
+      "savedUnavailableNotice": "Spremljena dodjela računalnih resursa nije dostupna. Odaberi Kilo zadanu ili drugu opciju, a zatim spremi."
     }
   },
   "securityAgent": {

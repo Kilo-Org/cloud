@@ -1663,6 +1663,14 @@
       "title": "Resol els fils de revisió corregits",
       "githubSubtitle": "Quan una revisió posterior confirma que una incidència anterior de Kilo s'ha corregit, resol aquell fil de revisió. Això inclou una revisió manual que es publica a la PR. Els fils amb respostes, els fils d'altres autors i les incidències sense proves concloents es mantenen oberts.",
       "gitlabSubtitle": "Quan una revisió posterior confirma que una incidència anterior de Kilo s'ha corregit, resol aquell fil de revisió. Només les revisions automàtiques resolen els fils; una revisió manual els deixa oberts. Els fils amb respostes, els fils d'altres autors i les incidències sense proves concloents es mantenen oberts."
+    },
+    "compute": {
+      "choose": "Assignació de càlcul",
+      "disabledReason": "La selecció de càlcul no està habilitada per a aquesta organització",
+      "noLongerOffered": "Aquesta assignació de càlcul ja no s'ofereix",
+      "kiloHostedReason": "Les mides de contenidor allotjades per Kilo no estan disponibles per a les revisions de codi. Tria el valor predeterminat de Kilo o una assignació BYOC.",
+      "unsupportedProviderReason": "Aquest proveïdor de càlcul no està disponible per a les revisions de codi. Tria el valor predeterminat de Kilo o una assignació BYOC compatible.",
+      "savedUnavailableNotice": "L'assignació de càlcul desada no està disponible. Tria el valor per defecte de Kilo o una altra opció i desa."
     }
   },
   "securityAgent": {

@@ -1633,6 +1633,14 @@
       "title": "Zgjidh fijet e shqyrtimit të rregulluara",
       "githubSubtitle": "Kur një shqyrtim i mëvonshëm konfirmon se një gjetje e mëparshme e Kilo është rregulluar, zgjidh atë fije shqyrtimi. Kjo përfshin një shqyrtim manual që publikon në PR. Fijet me përgjigje, fijet nga autorë të tjerë dhe gjetjet pa prova të sigurta mbeten të hapura.",
       "gitlabSubtitle": "Kur një shqyrtim i mëvonshëm konfirmon se një gjetje e mëparshme e Kilo është rregulluar, zgjidh atë fije shqyrtimi. Vetëm shqyrtimet automatike zgjidhin fijet; një shqyrtim manual i lë ato të hapura. Fijet me përgjigje, fijet nga autorë të tjerë dhe gjetjet pa prova të sigurta mbeten të hapura."
+    },
+    "compute": {
+      "choose": "Zgjidh alokimin e llogaritjes",
+      "disabledReason": "Zgjedhja e llogaritjes nuk është e aktivizuar për këtë organizatë",
+      "noLongerOffered": "Ky alokim i llogaritjes nuk ofrohet më",
+      "kiloHostedReason": "Madhësitë e kontejnerëve të strehuara nga Kilo nuk janë të disponueshme për shqyrtime kodi. Zgjidh parazgjedhjen e Kilo ose një alokim BYOC.",
+      "unsupportedProviderReason": "Ky ofrues i llogaritjes nuk është i disponueshëm për shqyrtime kodi. Zgjidh parazgjedhjen e Kilo ose një alokim BYOC të mbështetur.",
+      "savedUnavailableNotice": "Alokimi i ruajtur i llogaritjes nuk është i disponueshëm. Zgjidh parazgjedhjen e Kilo ose një opsion tjetër, pastaj ruaj."
     }
   },
   "securityAgent": {

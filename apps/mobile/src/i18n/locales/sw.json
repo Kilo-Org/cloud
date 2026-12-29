@@ -1633,6 +1633,14 @@
       "title": "Tatua nyuzi za ukaguzi zilizorekebishwa",
       "githubSubtitle": "Wakati ukaguzi wa baadaye unathibitisha kuwa tatizo la awali la Kilo limerekebishwa, tatua uzi huo wa ukaguzi. Hii inajumuisha ukaguzi wa mkono unaochapisha kwenye ombi la kuvuta. Nyuzi zenye majibu, nyuzi kutoka kwa waandishi wengine, na matatizo yasiyo na ushahidi wa uhakika hubaki wazi.",
       "gitlabSubtitle": "Wakati ukaguzi wa baadaye unathibitisha kuwa tatizo la awali la Kilo limerekebishwa, tatua uzi huo wa ukaguzi. Ukaguzi wa kiotomatiki pekee hutatua nyuzi; ukaguzi wa mkono huacha nyuzi wazi. Nyuzi zenye majibu, nyuzi kutoka kwa waandishi wengine, na matatizo yasiyo na ushahidi wa uhakika hubaki wazi."
+    },
+    "compute": {
+      "choose": "Ugawaji wa kompyuta",
+      "disabledReason": "Uteuzi wa kompyuta haujaruhusiwa kwa shirika hili",
+      "noLongerOffered": "Ugawaji huu wa kompyuta hautolewi tena",
+      "kiloHostedReason": "Ukubwa wa kontena zinazohifadhiwa na Kilo haupatikani kwa ukaguzi wa msimbo. Chagua chaguo-msingi la Kilo au ugawaji wa BYOC.",
+      "unsupportedProviderReason": "Mtoa huduma huyu wa kompyuta hapatikani kwa ukaguzi wa msimbo. Chagua chaguo-msingi la Kilo au ugawaji wa BYOC unaoungwa mkono.",
+      "savedUnavailableNotice": "Ugawaji wa kompyuta uliohifadhiwa haupatikani. Chagua chaguo-msingi la Kilo au chaguo lingine, kisha hifadhi."
     }
   },
   "securityAgent": {

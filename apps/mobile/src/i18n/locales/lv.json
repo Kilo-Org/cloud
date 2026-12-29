@@ -1663,6 +1663,14 @@
       "title": "Atrisināt izlabotos pārskatīšanas pavedienus",
       "githubSubtitle": "Ja vēlāka pārskatīšana apstiprina, ka iepriekšējais Kilo konstatējums ir izlabots, atrisini šo pārskatīšanas pavedienu. Tas ietver arī manuālu pārskatīšanu, kas publicē PR. Pavedieni ar atbildēm, citu autoru pavedieni un konstatējumi bez drošiem pierādījumiem paliek atvērti.",
       "gitlabSubtitle": "Ja vēlāka pārskatīšana apstiprina, ka iepriekšējais Kilo konstatējums ir izlabots, atrisini šo pārskatīšanas pavedienu. Tikai automātiskas pārskatīšanas atrisina pavedienus; manuāla pārskatīšana atstāj tos atvērtus. Pavedieni ar atbildēm, citu autoru pavedieni un konstatējumi bez drošiem pierādījumiem paliek atvērti."
+    },
+    "compute": {
+      "choose": "Skaitļošanas piešķīrums",
+      "disabledReason": "Šai organizācijai nav iespējota skaitļošanas izvēle",
+      "noLongerOffered": "Šis skaitļošanas piešķīrums vairs netiek piedāvāts",
+      "kiloHostedReason": "Kilo hostētie konteineru izmēri nav pieejami koda pārskatīšanai. Izvēlies Kilo noklusējumu vai BYOC piešķīrumu.",
+      "unsupportedProviderReason": "Šis skaitļošanas nodrošinātājs nav pieejams koda pārskatīšanai. Izvēlies Kilo noklusējumu vai atbalstītu BYOC piešķīrumu.",
+      "savedUnavailableNotice": "Saglabātais skaitļošanas resursu piešķīrums nav pieejams. Izvēlies Kilo noklusējumu vai citu opciju, pēc tam saglabā."
     }
   },
   "securityAgent": {

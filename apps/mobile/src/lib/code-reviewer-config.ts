@@ -136,6 +136,9 @@ export type ReviewConfigData =
 /** The council config a `getReviewConfig` read returns (organizations only). */
 export type CouncilConfig = NonNullable<OrgReviewConfig['council']>;
 
+/** The stored compute allocation an organization review config can carry. */
+export type ReviewSandboxAllocation = NonNullable<OrgReviewConfig['sandboxAllocation']>;
+
 // The save/optimistic-cache patch. The mobile patch fields come from the
 // shared app-shared contract so the personal and org save paths cannot drift
 // apart; the council fields are the org-only ones the org PATCH procedure
@@ -145,4 +148,5 @@ export type ConfigPatch = CodeReviewConfigPatch &
   Partial<{
     council: CouncilConfig | null;
     councilEnabledRepositoryIds: (number | string)[];
+    sandboxAllocation: ReviewSandboxAllocation | null;
   }>;

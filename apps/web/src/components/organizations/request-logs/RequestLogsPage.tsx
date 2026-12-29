@@ -74,6 +74,8 @@ function columnsFor(scope: RequestLogsScope) {
 
 const FILTER_DEBOUNCE_MS = 300;
 
+const REQUEST_LOGS_STALE_TIME_MS = 60_000;
+
 const AUTO_MODEL_OPTIONS = [
   {
     value: AUTO_ROUTER_MODEL_IDS.efficient,
@@ -285,10 +287,12 @@ function RequestsTab({
       userId: filters.userId ?? undefined,
       ...listFilters,
     }),
+    staleTime: REQUEST_LOGS_STALE_TIME_MS,
     enabled: enabled && scope.kind === 'organization',
   });
   const personalLogsQuery = useQuery({
     ...trpc.requestLogs.list.queryOptions(listFilters),
+    staleTime: REQUEST_LOGS_STALE_TIME_MS,
     enabled: enabled && scope.kind === 'personal',
   });
   const logsQuery = scope.kind === 'organization' ? organizationLogsQuery : personalLogsQuery;
@@ -475,6 +479,18 @@ export function RequestLogsPage({ scope }: { scope: RequestLogsScope }) {
   const enkryptEnabled = scope.kind === 'organization' && scope.enkryptEnabled;
   const tabParam = searchParams.get('tab');
   const activeTab = tabParam === 'enkrypt' && enkryptEnabled ? 'enkrypt' : 'requests';
+  const [visitedTabs, setVisitedTabs] = useState<{
+    requests: boolean;
+    enkrypt: boolean;
+  }>(() => ({
+    requests: activeTab === 'requests',
+    enkrypt: activeTab === 'enkrypt',
+  }));
+  useEffect(() => {
+    setVisitedTabs(current => (current[activeTab] ? current : { ...current, [activeTab]: true }));
+  }, [activeTab]);
+  const showRequestsTab = activeTab === 'requests' || visitedTabs.requests;
+  const showEnkryptTab = enkryptEnabled && (activeTab === 'enkrypt' || visitedTabs.enkrypt);
   const filters: RequestFilters = {
     startTime: parseStartParam(searchParams.get('start')),
     userId: searchParams.get('user') || null,
@@ -526,9 +542,23 @@ export function RequestLogsPage({ scope }: { scope: RequestLogsScope }) {
             <TabsTrigger value="requests">Requests</TabsTrigger>
             {enkryptEnabled && <TabsTrigger value="enkrypt">Enkrypt</TabsTrigger>}
           </TabsList>
-          <TabsContent value="requests">{requestsTab}</TabsContent>
-          {enkryptEnabled && (
-            <TabsContent value="enkrypt">
+          {showRequestsTab && (
+            <TabsContent
+              value="requests"
+              forceMount
+              hidden={activeTab !== 'requests'}
+              data-state={activeTab === 'requests' ? 'active' : 'inactive'}
+            >
+              {requestsTab}
+            </TabsContent>
+          )}
+          {showEnkryptTab && (
+            <TabsContent
+              value="enkrypt"
+              forceMount
+              hidden={activeTab !== 'enkrypt'}
+              data-state={activeTab === 'enkrypt' ? 'active' : 'inactive'}
+            >
               <EnkryptUsageTab
                 organizationId={scope.organizationId}
                 filters={parseEnkryptFilters(searchParams)}

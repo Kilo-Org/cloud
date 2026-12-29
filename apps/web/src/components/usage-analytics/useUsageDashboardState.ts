@@ -161,12 +161,17 @@ export function useUsageDashboardState(defaultState?: Partial<DashboardState>): 
     serializeFiltersToParams(params, state.filters);
 
     const queryString = params.toString();
-    requestedQueries.current.add(queryString);
-    lastRequestedQuery.current = queryString;
     const url = new URL(window.location.origin + window.location.pathname);
     if (queryString) url.search = queryString;
 
-    window.history.replaceState(window.history.state, '', url.toString());
+    try {
+      window.history.replaceState(window.history.state, '', url.toString());
+      requestedQueries.current.add(queryString);
+      lastRequestedQuery.current = queryString;
+    } catch {
+      // History updates can be rejected (e.g. rate limits or sandboxed
+      // environments); keep the in-memory dashboard state working.
+    }
     // searchParams intentionally excluded: the effect overwrites every relevant
     // key from `state` anyway, so stale searchParams never produces incorrect
     // output and including it would cause spurious re-runs after replaceState.

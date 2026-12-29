@@ -255,4 +255,24 @@ describe('useUsageDashboardState account filter persistence', () => {
     ).toBe('people');
     expect(mockRouterReplace).not.toHaveBeenCalled();
   });
+
+  it('keeps state updates working when history.replaceState throws', () => {
+    const current = renderHook({ orgScope: 'org-1' });
+    mockReplaceState.mockImplementationOnce(() => {
+      throw new Error('SecurityError');
+    });
+
+    act(() => {
+      current().setState({ accountFilter: 'people' });
+    });
+    expect(current().state.accountFilter).toBe('people');
+
+    act(() => {
+      current().setState({ accountFilter: 'bots' });
+    });
+    expect(current().state.accountFilter).toBe('bots');
+    expect(
+      new URL(String(mockReplaceState.mock.calls.at(-1)?.[2] ?? '')).searchParams.get('accounts')
+    ).toBe('bots');
+  });
 });

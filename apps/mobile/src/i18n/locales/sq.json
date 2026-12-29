@@ -1650,7 +1650,7 @@
     },
     "excludedBranches": {
       "title": "Degët bazë të anashkaluara",
-      "hint": "Shqyrtuesi i kodit nuk do t'i shqyrtojë automatikisht kërkesat për bashkim nga këto degë në asnjë depo. Emrat janë të saktë dhe të ndjeshëm ndaj madhësisë së shkronjave.",
+      "hint": "Shqyrtuesi i kodit nuk i shqyrton automatikisht PR-të nga këto degë në asnjë depo. Përdor emra të saktë, duke dalluar shkronjat e mëdha dhe të vogla. Mund të nisësh ende shqyrtime dhe riprovime manualisht. Shqyrtimet e anashkaluara nuk krijojnë një kontroll Kilo. Kjo mund të bllokojë bashkimin nëse kontrolli kërkohet.",
       "fieldLabel": "Emri i degës",
       "placeholder": "emri-i-degës",
       "listLabel": "Degët e anashkaluara",
@@ -1660,7 +1660,13 @@
       "invalid": "Përdor një emër dege prej 1-255 karakteresh, pa hapësira ose karaktere kontrolli.",
       "limit": "Mund të anashkalosh deri në {{max}} degë në të gjitha depot.",
       "count_one": "{{displayCount}} degë",
-      "count_other": "{{displayCount}} degë"
+      "count_other": "{{displayCount}} degë",
+      "repoTitle": "Degët e anashkaluara sipas depove",
+      "repoDescription": "Shto degë bazë shtesë të anashkaluara për depo individuale. Zërat e ruajtur mbeten të redaktueshëm edhe kur një depo nuk është e zgjedhur.",
+      "repoHint": "Shton në listën globale të anashkalimeve. Anashkalimet globale vazhdojnë të zbatohen për këtë depo.",
+      "repoRowHint": "Redakto degët e anashkaluara për {{repository}}",
+      "repoLimit": "Mund të përdorësh anashkalimin e degëve për deri në {{max}} depo individuale.",
+      "repoBranchLimit": "Mund të anashkalosh deri në {{max}} degë për çdo depo."
     }
   },
   "securityAgent": {

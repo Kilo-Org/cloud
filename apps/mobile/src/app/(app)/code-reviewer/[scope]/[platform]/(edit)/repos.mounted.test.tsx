@@ -49,6 +49,7 @@ const state = vi.hoisted(() => ({
     fetchStatus: 'idle' as string,
     refetch: vi.fn(),
   },
+  saveMutate: vi.fn(),
   queryErrorProps: [] as { variant?: string; onRetry?: () => void; isRetrying?: boolean }[],
   readinessEnabled: [] as boolean[],
   rowRenderCount: 0,
@@ -243,7 +244,8 @@ vi.mock('@/lib/hooks/use-code-reviewer', () => ({
   PERSONAL_SCOPE: 'personal',
   isPersonal: (scope: string) => scope === 'personal',
   useReviewConfig: () => state.config,
-  useSaveReviewConfig: () => ({ mutate: vi.fn() }),
+  useReviewConfigCacheReader: () => () => state.config.data,
+  useSaveReviewConfig: () => ({ mutate: state.saveMutate }),
   useGitHubRepositories: () => ({
     isLoading: state.reposLoading,
     // A paused read is pending with nothing in flight, so the mock reports the
@@ -328,6 +330,10 @@ vi.mock('@/lib/hooks/use-reviewer-models', () => ({
 vi.mock('@/components/code-reviewer/repository-model-overrides', () => ({
   RepositoryModelOverrides: 'RepositoryModelOverrides',
 }));
+vi.mock('@/components/code-reviewer/repository-excluded-branches-sheet', () => ({
+  RepositoryExcludedBranches: 'RepositoryExcludedBranches',
+  RepositoryExcludedBranchesSheet: 'RepositoryExcludedBranchesSheet',
+}));
 // The screen's busy states draw the shared ActivityIndicator, whose
 // reduced-motion read loads `expo-battery` and the Expo runtime with it; Node
 // has no `__DEV__` for that module.
@@ -410,11 +416,110 @@ beforeEach(() => {
   state.config.isFetching = false;
   state.config.fetchStatus = 'idle';
   state.config.refetch.mockReset();
+  state.saveMutate.mockReset();
   state.queryErrorProps = [];
   state.readinessEnabled = [];
   state.rowRenderCount = 0;
   state.tickerNow = 0;
   state.tickerListeners.clear();
+});
+
+describe('per-repository skipped base branches', () => {
+  it('keeps saved entries visible in selected mode and passes them to the section', async () => {
+    state.config.data = {
+      repositorySelectionMode: 'selected',
+      selectedRepositoryIds: [REPOSITORIES[0]?.id],
+      repositoryExcludedBaseBranches: [
+        { repositoryId: 'saved-deselected', repoFullName: 'acme/saved', branches: ['release'] },
+      ],
+    };
+    const { renderer, unmount } = await renderWithProviders(createElement(ReposRoute));
+
+    await waitFor(
+      () =>
+        renderer.root.findAll(node => String(node.type) === 'RepositoryExcludedBranches').length > 0
+    );
+
+    const section = renderer.root.find(node => String(node.type) === 'RepositoryExcludedBranches');
+    expect(section.props.repositories).toEqual([
+      { id: REPOSITORIES[0]?.id, fullName: 'acme/acme-repo-1' },
+      { id: 'saved-deselected', fullName: 'acme/saved' },
+    ]);
+    expect(section.props.entries).toEqual([
+      { repositoryId: 'saved-deselected', repoFullName: 'acme/saved', branches: ['release'] },
+    ]);
+    unmount();
+  });
+
+  it('keeps saved entries visible in all-repositories mode and reads the latest committed list', async () => {
+    state.config.data = {
+      repositorySelectionMode: 'all',
+      selectedRepositoryIds: [],
+      repositoryExcludedBaseBranches: [
+        { repositoryId: 7000001, repoFullName: 'acme/acme-repo-1', branches: ['release'] },
+      ],
+    };
+    const { renderer, unmount } = await renderWithProviders(createElement(ReposRoute));
+
+    await waitFor(
+      () =>
+        renderer.root.findAll(node => String(node.type) === 'RepositoryExcludedBranches').length > 0
+    );
+    const section = renderer.root.find(node => String(node.type) === 'RepositoryExcludedBranches');
+    expect(section.props.repositories).toEqual(
+      REPOSITORIES.map(repository => ({ id: repository.id, fullName: repository.fullName }))
+    );
+
+    act(() => {
+      (section.props.onOpen as (repository: { id: number; fullName: string }) => void)({
+        id: 7000001,
+        fullName: 'acme/acme-repo-1',
+      });
+    });
+    const sheet = () =>
+      renderer.root.find(node => String(node.type) === 'RepositoryExcludedBranchesSheet');
+    expect(sheet().props.branches).toEqual(['release']);
+
+    act(() => {
+      (sheet().props.onAdd as (branch: string) => void)('develop');
+    });
+    expect(state.saveMutate).toHaveBeenLastCalledWith({
+      repositoryExcludedBaseBranches: [
+        {
+          repositoryId: 7000001,
+          repoFullName: 'acme/acme-repo-1',
+          branches: ['release', 'develop'],
+        },
+      ],
+    });
+
+    // A second edit reads the cache snapshot committed by the first, not the
+    // stale render snapshot the sheet closure captured.
+    state.config.data = {
+      repositorySelectionMode: 'all',
+      selectedRepositoryIds: [],
+      repositoryExcludedBaseBranches: [
+        {
+          repositoryId: 7000001,
+          repoFullName: 'acme/acme-repo-1',
+          branches: ['release', 'develop'],
+        },
+      ],
+    };
+    act(() => {
+      (sheet().props.onAdd as (branch: string) => void)('hotfix');
+    });
+    expect(state.saveMutate).toHaveBeenLastCalledWith({
+      repositoryExcludedBaseBranches: [
+        {
+          repositoryId: 7000001,
+          repoFullName: 'acme/acme-repo-1',
+          branches: ['release', 'develop', 'hotfix'],
+        },
+      ],
+    });
+    unmount();
+  });
 });
 
 describe('repository picker resync affordance', () => {

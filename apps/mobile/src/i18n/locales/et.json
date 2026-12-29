@@ -1650,7 +1650,7 @@
     },
     "excludedBranches": {
       "title": "Vahele jäetud baasharud",
-      "hint": "Koodiülevaataja ei vaata automaatselt üle PR-e nendest harudest üheski hoidlas. Nimed on täpsed ja tõstutundlikud.",
+      "hint": "Koodiülevaataja ei vaata automaatselt üle tõmbetaotlusi nendest harudest üheski hoidlas. Kasuta täpseid, tõstutundlikke nimesid. Saad ülevaatusi ja korduskatseid siiski käsitsi käivitada. Vahele jäetud ülevaatused ei loo Kilo kontrolli. See võib takistada ühendamist, kui kontroll on nõutud.",
       "fieldLabel": "Haru nimi",
       "placeholder": "haru-nimi",
       "listLabel": "Vahele jäetud harud",
@@ -1660,7 +1660,13 @@
       "invalid": "Kasuta haru nime pikkusega 1–255 tähemärki, ilma tühikute ja juhtimismärkideta.",
       "limit": "Saad vahele jätta kuni {{max}} haru kõikides hoidlates.",
       "count_one": "{{displayCount}} haru",
-      "count_other": "{{displayCount}} haru"
+      "count_other": "{{displayCount}} haru",
+      "repoTitle": "Vahele jäetud harud hoidlate kaupa",
+      "repoDescription": "Lisa üksikutele hoidlatele täiendavaid vahele jäetavaid baasharusid. Salvestatud kirjed jäävad muudetavaks ka siis, kui hoidla pole valitud.",
+      "repoHint": "Lisab üldisesse vahelejätmiste loendisse. Üldised vahelejätmised kehtivad endiselt ka sellele hoidlale.",
+      "repoRowHint": "Muuda hoidla {{repository}} vahele jäetud harusid",
+      "repoLimit": "Saad harude vahelejätmist kasutada kuni {{max}} üksiku hoidla puhul.",
+      "repoBranchLimit": "Saad iga hoidla kohta vahele jätta kuni {{max}} haru."
     }
   },
   "securityAgent": {

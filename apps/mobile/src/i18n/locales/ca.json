@@ -1680,7 +1680,7 @@
     },
     "excludedBranches": {
       "title": "Branques base omeses",
-      "hint": "El Revisor de codi no revisarà automàticament les PR d'aquestes branques a cap repositori. Els noms han de coincidir exactament i distingeixen majúscules i minúscules.",
+      "hint": "El Revisor de codi no revisa automàticament les PR d'aquestes branques a cap repositori. Utilitza noms exactes i que distingeixin majúscules i minúscules. Encara pots iniciar revisions i reintents manualment. Les revisions omeses no creen cap comprovació de Kilo. Això pot bloquejar la fusió si la comprovació és obligatòria.",
       "fieldLabel": "Nom de la branca",
       "placeholder": "nom-de-la-branca",
       "listLabel": "Branques omeses",
@@ -1691,7 +1691,13 @@
       "limit": "Pots ometre fins a {{max}} branques en tots els repositoris.",
       "count_one": "{{displayCount}} branca",
       "count_many": "{{displayCount}} branques",
-      "count_other": "{{displayCount}} branques"
+      "count_other": "{{displayCount}} branques",
+      "repoTitle": "Branques omeses per repositori",
+      "repoDescription": "Afegeix branques base omeses addicionals per a repositoris individuals. Les entrades desades continuen sent editables fins i tot quan no se selecciona un repositori.",
+      "repoHint": "S'afegeix a la llista global de branques omeses. Les branques omeses globalment continuen aplicant-se a aquest repositori.",
+      "repoRowHint": "Edita les branques omeses per a {{repository}}",
+      "repoLimit": "Pots utilitzar Omet branques per a un màxim de {{max}} repositoris individuals.",
+      "repoBranchLimit": "Pots ometre fins a {{max}} branques per repositori."
     }
   },
   "securityAgent": {

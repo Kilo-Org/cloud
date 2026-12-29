@@ -1650,7 +1650,7 @@
     },
     "excludedBranches": {
       "title": "Kihagyott alapágak",
-      "hint": "A Kódellenőrző egyetlen kódtárban sem ellenőrzi automatikusan az ezekből az ágakból érkező pull requesteket. A nevek pontos egyezést igényelnek, és kis- és nagybetűérzékenyek.",
+      "hint": "A Kódellenőrző egyetlen kódtárban sem ellenőrzi automatikusan az ezekből az ágakból érkező pull requesteket. Pontos, kis- és nagybetűre érzékeny neveket használj. Az ellenőrzéseket és az újrapróbálásokat továbbra is manuálisan indíthatod. A kihagyott ellenőrzések nem hoznak létre Kilo-ellenőrzést. Ez blokkolhatja az összevonást, ha az ellenőrzés kötelező.",
       "fieldLabel": "Ág neve",
       "placeholder": "ág-neve",
       "listLabel": "Kihagyott ágak",
@@ -1660,7 +1660,13 @@
       "invalid": "Használj 1-255 karakteres ágnevet szóköz és vezérlőkarakter nélkül.",
       "limit": "Legfeljebb {{max}} ágat hagyhatsz ki az összes kódtárban.",
       "count_one": "{{displayCount}} ág",
-      "count_other": "{{displayCount}} ág"
+      "count_other": "{{displayCount}} ág",
+      "repoTitle": "Kódtáranként kihagyott ágak",
+      "repoDescription": "Adj további kihagyott alapágakat az egyes kódtárakhoz. A mentett bejegyzések akkor is szerkeszthetők maradnak, ha egy kódtár nincs kijelölve.",
+      "repoHint": "Hozzáadja a globális kihagyási listához. A globális kihagyások továbbra is érvényesek erre a kódtárra.",
+      "repoRowHint": "{{repository}} kihagyott ágainak szerkesztése",
+      "repoLimit": "Legfeljebb {{max}} egyedi kódtárnál használhatod az Ágak kihagyása funkciót.",
+      "repoBranchLimit": "Kódtáranként legfeljebb {{max}} ágat hagyhatsz ki."
     }
   },
   "securityAgent": {

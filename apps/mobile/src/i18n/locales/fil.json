@@ -1650,7 +1650,7 @@
     },
     "excludedBranches": {
       "title": "Mga nilaktawang base branch",
-      "hint": "Hindi awtomatikong susuriin ng Tagasuri ng code ang mga pull request mula sa mga branch na ito sa anumang repository. Eksakto ang mga pangalan at case-sensitive.",
+      "hint": "Hindi awtomatikong sinusuri ng Tagasuri ng code ang mga pull request mula sa mga branch na ito sa alinmang repository. Gumamit ng eksakto at case-sensitive na mga pangalan. Maaari ka pa ring magsimula ng mga pagsusuri at muling pagsubok nang manu-mano. Ang mga nilaktawang pagsusuri ay hindi gumagawa ng Kilo check. Maaari nitong harangan ang pag-merge kung kinakailangan ang check.",
       "fieldLabel": "Pangalan ng branch",
       "placeholder": "pangalan-ng-branch",
       "listLabel": "Mga nilaktawang branch",
@@ -1660,7 +1660,13 @@
       "invalid": "Gumamit ng pangalan ng branch na may 1-255 character at walang whitespace o control character.",
       "limit": "Maaari mong laktawan ang hanggang {{max}} branch sa lahat ng repository.",
       "count_one": "{{displayCount}} sangay",
-      "count_other": "{{displayCount}} branch"
+      "count_other": "{{displayCount}} branch",
+      "repoTitle": "Mga nilaktawang branch ayon sa repository",
+      "repoDescription": "Magdagdag ng karagdagang nilaktawang base branch para sa mga indibidwal na repository. Nananatiling nae-edit ang mga naka-save na entry kahit walang napiling repository.",
+      "repoHint": "Idinaragdag ito sa global na listahan ng skip. Nalalapat pa rin ang mga global na skip sa repository na ito.",
+      "repoRowHint": "I-edit ang mga nilaktawang branch para sa {{repository}}",
+      "repoLimit": "Magagamit mo ang Skip branches para sa hanggang {{max}} indibidwal na repository.",
+      "repoBranchLimit": "Maaari kang mag-skip ng hanggang {{max}} branch sa bawat repository."
     }
   },
   "securityAgent": {

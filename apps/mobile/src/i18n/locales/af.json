@@ -1650,7 +1650,7 @@
     },
     "excludedBranches": {
       "title": "Oorgeslane basistakke",
-      "hint": "Kodehersiener sal nie outomaties pull-versoeke van hierdie takke in enige bewaarplek hersien nie. Name is presies en hooflettersensitief.",
+      "hint": "Kodehersiener hersien nie outomaties trekversoeke vanaf hierdie takke in enige bewaarplek nie. Gebruik presiese, hoofletter- en kleinsensitiewe name. Jy kan steeds hersienings en herprobeerslae handmatig begin. Oorgeslane hersienings skep nie 'n Kilo-kontrole nie. Dit kan samevoeging blokkeer as die kontrole vereis word.",
       "fieldLabel": "Taknaam",
       "placeholder": "tak-naam",
       "listLabel": "Oorgeslane takke",
@@ -1660,7 +1660,13 @@
       "invalid": "Gebruik 'n taknaam van 1-255 karakters sonder spasies of beheertekens.",
       "limit": "Jy kan tot {{max}} takke oor alle bewaarplekke heen oorslaan.",
       "count_one": "{{displayCount}} tak",
-      "count_other": "{{displayCount}} takke"
+      "count_other": "{{displayCount}} takke",
+      "repoTitle": "Oorgeslane takke per bewaarplek",
+      "repoDescription": "Voeg ekstra oorgeslane basistakke vir individuele bewaarplekke by. Gestoorde inskrywings bly redigeerbaar selfs wanneer 'n bewaarplek nie gekies is nie.",
+      "repoHint": "Voeg by die globale oorslaanlys. Globale oorslaanreëls geld steeds vir hierdie bewaarplek.",
+      "repoRowHint": "Redigeer oorgeslane takke vir {{repository}}",
+      "repoLimit": "Jy kan 'Slaan takke oor' vir tot {{max}} individuele bewaarplekke gebruik.",
+      "repoBranchLimit": "Jy kan tot {{max}} takke per bewaarplek oorslaan."
     }
   },
   "securityAgent": {

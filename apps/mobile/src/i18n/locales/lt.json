@@ -1710,7 +1710,7 @@
     },
     "excludedBranches": {
       "title": "Praleistos bazinės šakos",
-      "hint": "Kodo peržiūrėtojas automatiškai neperžiūrės PR iš šių šakų jokioje saugykloje. Pavadinimai tikslūs ir skiriasi didžiosios bei mažosios raidės.",
+      "hint": "Kodo peržiūra automatiškai neperžiūri PR iš šių šakų jokioje saugykloje. Naudok tikslius, didžiosios ir mažosios raidės jautrius pavadinimus. Vis tiek gali pradėti peržiūras ir pakartojimus rankiniu būdu. Praleistos peržiūros nesukuria Kilo patikros. Tai gali užblokuoti sujungimą, jei patikra yra privaloma.",
       "fieldLabel": "Šakos pavadinimas",
       "placeholder": "šakos-pavadinimas",
       "listLabel": "Praleistos šakos",
@@ -1722,7 +1722,13 @@
       "count_one": "{{displayCount}} šaka",
       "count_few": "{{displayCount}} šakos",
       "count_many": "{{displayCount}} šakų",
-      "count_other": "{{displayCount}} šakų"
+      "count_other": "{{displayCount}} šakų",
+      "repoTitle": "Praleistos šakos pagal saugyklą",
+      "repoDescription": "Pridėk papildomų praleistų bazinių šakų atskiroms saugykloms. Išsaugoti įrašai lieka redaguojami, net jei saugykla nepasirinkta.",
+      "repoHint": "Pridedama prie bendro praleidimo sąrašo. Bendri praleidimai vis tada taikomi šiai saugyklai.",
+      "repoRowHint": "Redaguoti praleistas šakas saugyklai {{repository}}",
+      "repoLimit": "„Praleisti šakas“ galima naudoti iki {{max}} atskirų saugyklų.",
+      "repoBranchLimit": "Galima praleisti iki {{max}} šakų vienoje saugykloje."
     }
   },
   "securityAgent": {

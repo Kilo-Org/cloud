@@ -1680,7 +1680,7 @@
     },
     "excludedBranches": {
       "title": "Izlaistie bāzes atzari",
-      "hint": "Koda pārskatītājs automātiski nepārskatīs pull pieprasījumus no šiem atzariem nevienā repozitorijā. Nosaukumi ir precīzi un reģistrjutīgi.",
+      "hint": "Koda pārskatītājs automātiski nepārskata PR no šiem zariem nevienā repozitorijā. Izmanto precīzus, reģistrjutīgus nosaukumus. Pārskatīšanas un atkārtošanu joprojām vari sākt manuāli. Izlaistas pārskatīšanas neizveido Kilo pārbaudi. Tas var bloķēt apvienošanu, ja šī pārbaude ir obligāta.",
       "fieldLabel": "Atzara nosaukums",
       "placeholder": "atzara-nosaukums",
       "listLabel": "Izlaistie atzari",
@@ -1691,7 +1691,13 @@
       "limit": "Visos repozitorijos var izlaist līdz {{max}} atzariem.",
       "count_zero": "{{displayCount}} atzari",
       "count_one": "{{displayCount}} atzars",
-      "count_other": "{{displayCount}} atzari"
+      "count_other": "{{displayCount}} atzari",
+      "repoTitle": "Izlaistie zari pēc repozitorija",
+      "repoDescription": "Pievieno papildu izlaistus bāzes zarus atsevišķiem repozitorijiem. Saglabātie ieraksti paliek rediģējami arī tad, ja repozitorijs nav atlasīts.",
+      "repoHint": "Papildina globālo izlaisto zaru sarakstu. Globālie izlaistie zari joprojām attiecas uz šo repozitoriju.",
+      "repoRowHint": "Rediģēt izlaistos zarus repozitorijam {{repository}}",
+      "repoLimit": "Funkciju Izlaist zarus vari izmantot līdz {{max}} atsevišķiem repozitorijiem.",
+      "repoBranchLimit": "Katrā repozitorijā vari izlaist līdz {{max}} zariem."
     }
   },
   "securityAgent": {

@@ -1650,7 +1650,7 @@
     },
     "excludedBranches": {
       "title": "Dameewwan bu'uuraa darbaman",
-      "hint": "Sakattaan Koodii kuusaa koodii kamiyyuu keessatti PR dameewwan kana irraa dhufan ofumaan hin sakatta'u. Maqoonni sirrii ta'uu fi qubee guddaa fi xiqqaa adda baasuu qabu.",
+      "hint": "Qorataan Koodii kuusaa koodii kamiyyuu keessatti gaaffii dhiyeessii dameewwan kana irraa dhufu ofumaan hin sakatta'u. Maqaa sirrii, qubee guddaa fi xiqqaa adda baasu fayyadami. Sakatta'awwan fi irra deebiin yaaluu harkaan jalqabuu dandeessa. Sakatta'awwan darban Kilo check hin uuman. Yoo check kun barbaachisaa ta'e, kun walitti makuu dhorkuu danda'a.",
       "fieldLabel": "Maqaa damee",
       "placeholder": "maqaa-damee",
       "listLabel": "Dameewwan darbaman",
@@ -1660,7 +1660,13 @@
       "invalid": "Maqaa damee qubee 1-255 qabu, iddoo duwwaa fi qubee to'annoo hin qabne fayyadami.",
       "limit": "Kuusaawwan koodii hunda keessatti dameewwan hanga {{max}} darbuu dandeessa.",
       "count_one": "{{displayCount}} damee",
-      "count_other": "{{displayCount}} dameewwan"
+      "count_other": "{{displayCount}} dameewwan",
+      "repoTitle": "Dameewwan darban kuusaa koodiitiin",
+      "repoDescription": "Kuusaawwan koodii dhuunfaa tokko tokkoof dameewwan bu'uuraa darban dabalataa dabaluu. Galmeewwan kuufaman yoo kuusaan koodii hin filatamne illee fooyya'uu danda'u.",
+      "repoHint": "Tarree darbuu waliigalaa irratti dabala. Darbi waliigalaa kuusaa koodii kana irrattis ni raawwata.",
+      "repoRowHint": "Dameewwan darban kan {{repository}} gulaali",
+      "repoLimit": "Dameewwan darbuu hanga kuusaawwan koodii dhuunfaa {{max}}tti fayyadamuu dandeessa.",
+      "repoBranchLimit": "Kuusaa koodii tokkoon tokkoon isaa hanga dameewwan {{max}} darbuu dandeessa."
     }
   },
   "securityAgent": {

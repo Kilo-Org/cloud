@@ -1650,7 +1650,7 @@
     },
     "excludedBranches": {
       "title": "Branch baz ki sote yo",
-      "hint": "Revizè kòd la p ap revize otomatikman demann pull ki soti nan branch sa yo nan nenpòt depo. Non yo egzak epi yo sansibl a kas.",
+      "hint": "Revizè kòd la pa revize otomatikman demann pull request ki soti nan branch sa yo nan okenn depo. Itilize non egzak, ki sansib a majiskil ak miniskil. Ou ka toujou kòmanse revizyon ak eseye ankò manyèlman. Revizyon ki sote yo pa kreye okenn chèk Kilo. Sa ka bloke fizyon an si chèk la obligatwa.",
       "fieldLabel": "Non branch la",
       "placeholder": "non-branch",
       "listLabel": "Branch ki sote yo",
@@ -1660,7 +1660,13 @@
       "invalid": "Sèvi ak yon non branch ki gen 1-255 karaktè san espas vid ni karaktè kontwòl.",
       "limit": "Ou ka sote jiska {{max}} branch nan tout depo yo.",
       "count_one": "{{displayCount}} ramo",
-      "count_other": "{{displayCount}} branch yo"
+      "count_other": "{{displayCount}} branch yo",
+      "repoTitle": "Branch ki sote yo pa depo",
+      "repoDescription": "Ajoute branch baz siplemantè ki dwe sote pou depo endividyèl yo. Antre ki anrejistre yo rete modifikab menm lè yon depo pa seleksyone.",
+      "repoHint": "Sa ajoute nan lis sote global la. Sote global yo toujou aplike pou depo sa a.",
+      "repoRowHint": "Modifye branch ki sote yo pou {{repository}}",
+      "repoLimit": "Ou ka itilize opsyon Sote branch yo pou jiska {{max}} depo endividyèl.",
+      "repoBranchLimit": "Ou ka sote jiska {{max}} branch pou chak depo."
     }
   },
   "securityAgent": {

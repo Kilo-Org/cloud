@@ -1710,7 +1710,7 @@
     },
     "excludedBranches": {
       "title": "Vynechané základné vetvy",
-      "hint": "Kontrola kódu nebude automaticky kontrolovať pull requesty z týchto vetiev v žiadnom repozitári. Názvy musia presne zodpovedať a rozlišujú veľké a malé písmená.",
+      "hint": "Recenzent kódu automaticky nekontroluje PR z týchto vetiev v žiadnom repozitári. Použite presné názvy rozlišujúce veľké a malé písmená. Kontroly a opakovania stále môžete spustiť manuálne. Preskočené kontroly nevytvoria kontrolu Kilo. Ak je kontrola vyžadovaná, môže to zablokovať zlúčenie.",
       "fieldLabel": "Názov vetvy",
       "placeholder": "nazov-vetvy",
       "listLabel": "Vynechané vetvy",
@@ -1722,7 +1722,13 @@
       "count_one": "{{displayCount}} vetva",
       "count_few": "{{displayCount}} vetvy",
       "count_many": "{{displayCount}} vetiev",
-      "count_other": "{{displayCount}} vetvy"
+      "count_other": "{{displayCount}} vetvy",
+      "repoTitle": "Preskočené vetvy podľa repozitára",
+      "repoDescription": "Pridať ďalšie preskočené základné vetvy pre jednotlivé repozitáre. Uložené položky zostávajú upraviteľné, aj keď nie je vybraný žiadny repozitár.",
+      "repoHint": "Pridáva do globálneho zoznamu preskočených vetiev. Globálne preskočenia sa stále vzťahujú na tento repozitár.",
+      "repoRowHint": "Upraviť preskočené vetvy pre {{repository}}",
+      "repoLimit": "Funkciu Preskočiť vetvy môžete použiť až pre {{max}} jednotlivých repozitárov.",
+      "repoBranchLimit": "V každom repozitári môžete preskočiť až {{max}} vetiev."
     }
   },
   "securityAgent": {

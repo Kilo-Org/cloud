@@ -1084,7 +1084,7 @@
     },
     "excludedBranches": {
       "title": "已跳過的基礎分支",
-      "hint": "Code Reviewer 不會自動審查任何存放庫中來自這些分支的 PR。名稱必須完全相符，並區分大小寫。",
+      "hint": "Code Reviewer 不會在任何存放庫中自動審查來自這些分支的 PR。請使用完全相符且區分大小寫的名稱。你仍可手動開始審查和重試。略過的審查不會建立 Kilo 檢查。如果此檢查為必要項目，可能會封鎖合併。",
       "fieldLabel": "分支名稱",
       "placeholder": "請輸入分支名稱",
       "listLabel": "已跳過的分支",
@@ -1093,7 +1093,13 @@
       "emptyTitle": "沒有已跳過的分支",
       "invalid": "請使用 1-255 個字元的分支名稱，且不得包含空白或控制字元。",
       "limit": "您最多可跳過 {{max}} 個分支，涵蓋所有存放庫。",
-      "count_other": "{{displayCount}} 個分支"
+      "count_other": "{{displayCount}} 個分支",
+      "repoTitle": "各存放庫略過的分支",
+      "repoDescription": "為個別存放庫新增額外略過的基底分支。即使未選取存放庫，已儲存的項目仍可編輯。",
+      "repoHint": "新增至全域略過清單。全域略過設定仍適用於此存放庫。",
+      "repoRowHint": "編輯 {{repository}} 的略過分支",
+      "repoLimit": "最多可為 {{max}} 個個別存放庫使用「略過分支」。",
+      "repoBranchLimit": "每個存放庫最多可略過 {{max}} 個分支。"
     }
   },
   "securityAgent": {

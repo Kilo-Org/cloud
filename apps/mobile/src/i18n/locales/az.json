@@ -1650,7 +1650,7 @@
     },
     "excludedBranches": {
       "title": "Atlanılan əsas budaqlar",
-      "hint": "Kod yoxlayıcısı heç bir repozitoriyada bu budaqlardan gələn PR-ləri avtomatik yoxlamayacaq. Adlar dəqiqdir və böyük-kiçik hərfə həssasdır.",
+      "hint": "Kod yoxlayıcısı heç bir repozitoriyada bu budaqlardan gələn PR-ləri avtomatik yoxlamır. Dəqiq, hərf böyüklüyünə həssas adlardan istifadə et. Yenə də yoxlamaları və təkrar cəhdləri əl ilə başlada bilərsən. Atlanan yoxlamalar Kilo yoxlaması yaratmır. Əgər yoxlama tələb olunursa, bu, birləşdirməni bloklaya bilər.",
       "fieldLabel": "Budaq adı",
       "placeholder": "budaq-adı",
       "listLabel": "Atlanılan budaqlar",
@@ -1660,7 +1660,13 @@
       "invalid": "Boşluq və idarəetmə simvolları olmadan 1-255 simvolluq budaq adı istifadə et.",
       "limit": "Bütün repozitoriyalar üzrə ən çox {{max}} budağı atlaya bilərsən.",
       "count_one": "{{displayCount}} budaq",
-      "count_other": "{{displayCount}} budaq"
+      "count_other": "{{displayCount}} budaq",
+      "repoTitle": "Repozitoriyaya görə atlanan budaqlar",
+      "repoDescription": "Ayrı-ayrı repozitoriyalar üçün əlavə atlanan əsas budaqlar əlavə et. Saxlanılmış qeydlər repozitoriya seçilməsə belə redaktə edilə bilən qalır.",
+      "repoHint": "Qlobal atlama siyahısına əlavə edir. Qlobal atlamalar yenə də bu repozitoriyaya tətbiq olunur.",
+      "repoRowHint": "{{repository}} üçün atlanan budaqları redaktə et",
+      "repoLimit": "Budaqları atla funksiyasından ən çox {{max}} ayrı repozitoriya üçün istifadə edə bilərsən.",
+      "repoBranchLimit": "Hər repozitoriyada ən çox {{max}} budaq ata bilərsən."
     }
   },
   "securityAgent": {

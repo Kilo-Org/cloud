@@ -1624,7 +1624,7 @@
     },
     "excludedBranches": {
       "title": "Cabang asas yang dilangkau",
-      "hint": "Penyemak kod tidak akan menyemak permintaan tarik daripada cabang ini secara automatik dalam mana-mana repositori. Nama adalah tepat dan peka huruf besar-kecil.",
+      "hint": "Penyemak Kod tidak menyemak PR daripada cawangan ini secara automatik dalam mana-mana repositori. Gunakan nama yang tepat dan sensitif huruf besar-kecil. Anda masih boleh memulakan semakan dan cubaan semula secara manual. Semakan yang dilangkau tidak mencipta semakan Kilo. Ini boleh menyekat penggabungan jika semakan itu diperlukan.",
       "fieldLabel": "Nama cabang",
       "placeholder": "nama-cabang",
       "listLabel": "Cabang yang dilangkau",
@@ -1633,7 +1633,13 @@
       "emptyTitle": "Tiada cabang dilangkau",
       "invalid": "Gunakan nama cabang 1-255 aksara tanpa ruang kosong atau aksara kawalan.",
       "limit": "Anda boleh melangkau sehingga {{max}} cabang dalam semua repositori.",
-      "count_other": "{{displayCount}} cabang"
+      "count_other": "{{displayCount}} cabang",
+      "repoTitle": "Cawangan yang dilangkau mengikut repositori",
+      "repoDescription": "Tambahkan cawangan asas tambahan yang dilangkau untuk repositori individu. Entri yang disimpan kekal boleh disunting walaupun repositori tidak dipilih.",
+      "repoHint": "Ditambah pada senarai langkau global. Langkau global masih terpakai untuk repositori ini.",
+      "repoRowHint": "Sunting cawangan yang dilangkau untuk {{repository}}",
+      "repoLimit": "Anda boleh menggunakan Langkau cawangan untuk sehingga {{max}} repositori individu.",
+      "repoBranchLimit": "Anda boleh melangkau sehingga {{max}} cawangan bagi setiap repositori."
     }
   },
   "securityAgent": {

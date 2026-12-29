@@ -1770,7 +1770,7 @@
     },
     "excludedBranches": {
       "title": "Canghennau sylfaen wedi'u hepgor",
-      "hint": "Ni fydd yr Adolygydd cod yn adolygu ceisiadau tynnu o'r canghennau hyn yn awtomatig mewn unrhyw ystorfa. Mae'r enwau'n union ac yn sensitif i achos.",
+      "hint": "Nid yw'r Adolygydd cod yn adolygu ceisiadau tynnu o'r canghennau hyn yn awtomatig mewn unrhyw ystorfa. Defnyddiwch enwau union, sy'n sensitif i lythyren fawr a bach. Gallwch chi dal i ddechrau adolygiadau a rhoi cynnig arall arnynt â llaw. Nid yw adolygiadau wedi'u hepgor yn creu gwiriad Kilo. Gall hyn rwystro uno os oes angen y gwiriad.",
       "fieldLabel": "Enw cangen",
       "placeholder": "enw-cangen",
       "listLabel": "Canghennau wedi'u hepgor",
@@ -1784,7 +1784,13 @@
       "count_two": "{{displayCount}} o ganghennau",
       "count_few": "{{displayCount}} o ganghennau",
       "count_many": "{{displayCount}} o ganghennau",
-      "count_other": "{{displayCount}} o ganghennau"
+      "count_other": "{{displayCount}} o ganghennau",
+      "repoTitle": "Canghennau wedi'u hepgor fesul ystorfa",
+      "repoDescription": "Ychwanegwch ganghennau sylfaen wedi'u hepgor ychwanegol ar gyfer ystorfeydd unigol. Mae cofnodion a gadwyd yn parhau i gael eu golygu hyd yn oed pan nad yw ystorfa wedi'i dewis.",
+      "repoHint": "Yn ychwanegu at y rhestr hepgor fyd-eang. Mae hepgoriadau byd-eang yn dal i fod yn berthnasol i'r ystorfa hon.",
+      "repoRowHint": "Golygu canghennau wedi'u hepgor ar gyfer {{repository}}",
+      "repoLimit": "Gallwch ddefnyddio Hepgor canghennau ar gyfer hyd at {{max}} ystorfa unigol.",
+      "repoBranchLimit": "Gallwch hepgor hyd at {{max}} cangen fesul ystorfa."
     }
   },
   "securityAgent": {

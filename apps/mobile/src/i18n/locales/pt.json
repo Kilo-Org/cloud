@@ -1710,7 +1710,7 @@
     },
     "excludedBranches": {
       "title": "Ramos de base ignorados",
-      "hint": "O Revisor de código não revê automaticamente pull requests destes ramos em nenhum repositório. Os nomes são exatos e sensíveis a maiúsculas e minúsculas.",
+      "hint": "O Revisor de código não revê automaticamente PRs destes ramos em nenhum repositório. Usa nomes exatos, com distinção entre maiúsculas e minúsculas. Ainda podes iniciar revisões e repetições manualmente. As revisões ignoradas não criam uma verificação do Kilo. Isto pode bloquear a fusão se a verificação for obrigatória.",
       "fieldLabel": "Nome do ramo",
       "placeholder": "nome-do-ramo",
       "listLabel": "Ramos ignorados",
@@ -1722,7 +1722,13 @@
       "count_one": "{{displayCount}} ramo",
       "count_many": "{{displayCount}} ramos",
       "count_other": "{{displayCount}} ramos",
-      "count_zero": "{{displayCount}} ramos"
+      "count_zero": "{{displayCount}} ramos",
+      "repoTitle": "Ramos ignorados por repositório",
+      "repoDescription": "Adiciona ramos de base ignorados adicionais para repositórios individuais. As entradas guardadas continuam editáveis mesmo quando um repositório não está selecionado.",
+      "repoHint": "Adiciona à lista global de exclusões. As exclusões globais continuam a aplicar-se a este repositório.",
+      "repoRowHint": "Editar ramos ignorados para {{repository}}",
+      "repoLimit": "Podes usar Ignorar ramos para até {{max}} repositórios individuais.",
+      "repoBranchLimit": "Podes ignorar até {{max}} ramos por repositório."
     }
   },
   "securityAgent": {

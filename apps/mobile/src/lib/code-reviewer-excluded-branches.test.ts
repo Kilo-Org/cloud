@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
+import { type ConfigPatch } from './code-reviewer-config';
 import {
+  decideExcludedBranchAdd,
   decideGlobalExcludedBranchAdd,
   MAX_EXCLUDED_BASE_BRANCHES,
+  MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY,
+  MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES,
+  mergeOverridableAndExcludedRepositories,
+  repositoryExcludedBranchesHandlers,
 } from './code-reviewer-excluded-branches';
 
 describe('decideGlobalExcludedBranchAdd', () => {
@@ -78,5 +84,227 @@ describe('decideGlobalExcludedBranchAdd', () => {
       accepted: false,
       silent: true,
     });
+  });
+});
+
+describe('decideExcludedBranchAdd', () => {
+  const atRepositoryBranchCap = Array.from(
+    { length: MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY },
+    (_, index) => `b${index}`
+  );
+
+  it('validates the name before checking repository limits', () => {
+    expect(
+      decideExcludedBranchAdd({
+        value: 'bad branch',
+        scope: 'repository',
+        existingBranches: atRepositoryBranchCap,
+        createsRepositoryEntry: false,
+        repositoryEntryCount: MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES,
+      })
+    ).toEqual({ accepted: false, silent: false, error: 'invalid' });
+  });
+
+  it('treats blank and duplicate repository branches as silent before the limits', () => {
+    expect(
+      decideExcludedBranchAdd({
+        value: '   ',
+        scope: 'repository',
+        existingBranches: atRepositoryBranchCap,
+        createsRepositoryEntry: false,
+        repositoryEntryCount: MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES,
+      })
+    ).toEqual({ accepted: false, silent: true });
+    expect(
+      decideExcludedBranchAdd({
+        value: 'b0',
+        scope: 'repository',
+        existingBranches: atRepositoryBranchCap,
+        createsRepositoryEntry: false,
+        repositoryEntryCount: MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES,
+      })
+    ).toEqual({ accepted: false, silent: true });
+  });
+
+  it('caps each repository list at 100 branches', () => {
+    expect(
+      decideExcludedBranchAdd({
+        value: 'another',
+        scope: 'repository',
+        existingBranches: atRepositoryBranchCap,
+        createsRepositoryEntry: false,
+        repositoryEntryCount: 1,
+      })
+    ).toEqual({ accepted: false, silent: false, error: 'limit' });
+    expect(
+      decideExcludedBranchAdd({
+        value: 'another',
+        scope: 'repository',
+        existingBranches: atRepositoryBranchCap.slice(0, -1),
+        createsRepositoryEntry: false,
+        repositoryEntryCount: 1,
+      })
+    ).toEqual({ accepted: true, branch: 'another' });
+  });
+
+  it('caps new repository entries at 1000 when the first branch is added', () => {
+    expect(
+      decideExcludedBranchAdd({
+        value: 'release',
+        scope: 'repository',
+        existingBranches: [],
+        createsRepositoryEntry: true,
+        repositoryEntryCount: MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES,
+      })
+    ).toEqual({ accepted: false, silent: false, error: 'limit' });
+    expect(
+      decideExcludedBranchAdd({
+        value: 'release',
+        scope: 'repository',
+        existingBranches: [],
+        createsRepositoryEntry: true,
+        repositoryEntryCount: MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES - 1,
+      })
+    ).toEqual({ accepted: true, branch: 'release' });
+  });
+
+  it('does not enforce the repository-entry cap for an existing repository entry', () => {
+    expect(
+      decideExcludedBranchAdd({
+        value: 'develop',
+        scope: 'repository',
+        existingBranches: ['release'],
+        createsRepositoryEntry: false,
+        repositoryEntryCount: MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES,
+      })
+    ).toEqual({ accepted: true, branch: 'develop' });
+  });
+});
+
+describe('repositoryExcludedBranchesHandlers', () => {
+  function setup(initial: Parameters<typeof repositoryExcludedBranchesHandlers>[0]) {
+    const saves: ConfigPatch[] = [];
+    const handlers = repositoryExcludedBranchesHandlers(initial, patch => {
+      saves.push(patch);
+    });
+    return { handlers, saves };
+  }
+
+  it('adds a new repository entry while preserving existing entries', () => {
+    const { handlers, saves } = setup([
+      { repositoryId: 17, repoFullName: 'acme/api', branches: ['release'] },
+    ]);
+
+    handlers.add(18, 'acme/docs', 'develop');
+
+    expect(saves).toEqual([
+      {
+        repositoryExcludedBaseBranches: [
+          { repositoryId: 17, repoFullName: 'acme/api', branches: ['release'] },
+          { repositoryId: 18, repoFullName: 'acme/docs', branches: ['develop'] },
+        ],
+      },
+    ]);
+  });
+
+  it('keeps exact typed repository ids distinct and refreshes the live display name', () => {
+    const { handlers, saves } = setup([
+      { repositoryId: 17, repoFullName: 'acme/numeric', branches: ['release'] },
+      { repositoryId: '17', repoFullName: 'acme/stale', branches: ['develop'] },
+    ]);
+
+    handlers.add('17', 'acme/string-live', 'hotfix');
+
+    const saved = saves[0]?.repositoryExcludedBaseBranches ?? [];
+    expect(saved).toEqual([
+      { repositoryId: 17, repoFullName: 'acme/numeric', branches: ['release'] },
+      { repositoryId: '17', repoFullName: 'acme/string-live', branches: ['develop', 'hotfix'] },
+    ]);
+  });
+
+  it('drops a repository entry when removing its last branch', () => {
+    const { handlers, saves } = setup([
+      { repositoryId: 17, repoFullName: 'acme/api', branches: ['release'] },
+      { repositoryId: 18, repoFullName: 'acme/docs', branches: ['develop'] },
+    ]);
+
+    handlers.remove(17, 'acme/api', 'release');
+
+    const saved = saves[0]?.repositoryExcludedBaseBranches ?? [];
+    expect(saved).toEqual([{ repositoryId: 18, repoFullName: 'acme/docs', branches: ['develop'] }]);
+    expect(saved.some(entry => entry.repositoryId === 17)).toBe(false);
+  });
+
+  it('keeps the entry when other branches remain after a removal', () => {
+    const { handlers, saves } = setup([
+      { repositoryId: '17', repoFullName: 'acme/string', branches: ['release', 'production'] },
+    ]);
+
+    handlers.remove('17', 'acme/string-live', 'release');
+
+    expect(saves).toEqual([
+      {
+        repositoryExcludedBaseBranches: [
+          { repositoryId: '17', repoFullName: 'acme/string-live', branches: ['production'] },
+        ],
+      },
+    ]);
+  });
+
+  it('does not duplicate an existing branch and still refreshes the display name', () => {
+    const { handlers, saves } = setup([
+      { repositoryId: 17, repoFullName: 'acme/stale', branches: ['release'] },
+    ]);
+
+    handlers.add(17, 'acme/live', 'release');
+
+    expect(saves).toEqual([
+      {
+        repositoryExcludedBaseBranches: [
+          { repositoryId: 17, repoFullName: 'acme/live', branches: ['release'] },
+        ],
+      },
+    ]);
+  });
+});
+
+describe('mergeOverridableAndExcludedRepositories', () => {
+  it('keeps saved entries visible when deselected and uses live provider names', () => {
+    const merged = mergeOverridableAndExcludedRepositories(
+      [{ id: 17, fullName: 'acme/api' }],
+      [
+        { repositoryId: '17', repoFullName: 'acme/stale', branches: ['release'] },
+        { repositoryId: 99, repoFullName: 'acme/saved-only', branches: ['develop'] },
+      ],
+      [
+        { id: 17, fullName: 'acme/api-live' },
+        { id: '17', fullName: 'acme/string-live' },
+      ]
+    );
+
+    expect(merged).toEqual([
+      { id: 17, fullName: 'acme/api-live' },
+      { id: '17', fullName: 'acme/string-live' },
+      { id: 99, fullName: 'acme/saved-only' },
+    ]);
+  });
+
+  it('includes every saved entry in all-repositories mode without duplicating typed ids', () => {
+    const merged = mergeOverridableAndExcludedRepositories(
+      [
+        { id: 1, fullName: 'acme/one' },
+        { id: '1', fullName: 'acme/one-string' },
+      ],
+      [
+        { repositoryId: 1, repoFullName: 'acme/stale', branches: ['release'] },
+        { repositoryId: 2, repoFullName: 'acme/two', branches: ['develop'] },
+      ]
+    );
+
+    expect(merged).toEqual([
+      { id: 1, fullName: 'acme/one' },
+      { id: '1', fullName: 'acme/one-string' },
+      { id: 2, fullName: 'acme/two' },
+    ]);
   });
 });

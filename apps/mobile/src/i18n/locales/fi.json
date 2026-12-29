@@ -1650,7 +1650,7 @@
     },
     "excludedBranches": {
       "title": "Ohitetut perushaarat",
-      "hint": "Koodikatselmoija ei katselmoi automaattisesti pull-pyyntöjä näistä perushaaroista missään koodivarastossa. Nimien on oltava täsmälleen samat, ja kirjainkoko on merkitsevä.",
+      "hint": "Koodikatselmoija ei katselmoi automaattisesti näistä haaroista tulevia vetopyyntöjä missään koodivarastossa. Käytä tarkkoja, kirjainkoon huomioivia nimiä. Voit silti aloittaa katselmoinnit ja uudelleenyritykset manuaalisesti. Ohitetut katselmoinnit eivät luo Kilo-tarkistusta. Tämä voi estää yhdistämisen, jos tarkistus on pakollinen.",
       "fieldLabel": "Haaran nimi",
       "placeholder": "haaran-nimi",
       "listLabel": "Ohitetut haarat",
@@ -1660,7 +1660,13 @@
       "invalid": "Käytä 1–255 merkin pituista haaran nimeä, jossa ei ole välilyöntejä tai ohjausmerkkejä.",
       "limit": "Voit ohittaa enintään {{max}} haaraa kaikissa koodivarastoissa.",
       "count_one": "{{displayCount}} haara",
-      "count_other": "{{displayCount}} haaraa"
+      "count_other": "{{displayCount}} haaraa",
+      "repoTitle": "Ohitetut haarat koodivarastoittain",
+      "repoDescription": "Lisää ylimääräisiä ohitettavia perushaaroja yksittäisille koodivarastoille. Tallennetut merkinnät pysyvät muokattavina, vaikka koodivarastoa ei ole valittu.",
+      "repoHint": "Lisätään yleiseen ohitusluetteloon. Yleiset ohitukset koskevat edelleen tätä koodivarastoa.",
+      "repoRowHint": "Muokkaa kohteen {{repository}} ohitettuja haaroja",
+      "repoLimit": "Voit käyttää Ohita haarat -toimintoa enintään {{max}} yksittäisessä koodivarastossa.",
+      "repoBranchLimit": "Voit ohittaa enintään {{max}} haaraa koodivarastoa kohden."
     }
   },
   "securityAgent": {

@@ -1710,7 +1710,7 @@
     },
     "excludedBranches": {
       "title": "Přeskočené základní větve",
-      "hint": "Kontrola kódu nebude automaticky kontrolovat pull requesty z těchto větví v žádném repozitáři. Názvy musí přesně odpovídat a rozlišují se velká a malá písmena.",
+      "hint": "Recenzent kódu automaticky nekontroluje pull requesty z těchto větví v žádném repozitáři. Používejte přesné názvy a dbejte na velikost písmen. Kontroly a opakování můžete stále spouštět ručně. Přeskočené kontroly nevytvářejí kontrolu Kilo. To může zablokovat sloučení, pokud je kontrola vyžadována.",
       "fieldLabel": "Název větve",
       "placeholder": "nazev-vetve",
       "listLabel": "Přeskočené větve",
@@ -1722,7 +1722,13 @@
       "count_one": "{{displayCount}} větev",
       "count_few": "{{displayCount}} větve",
       "count_many": "{{displayCount}} větví",
-      "count_other": "{{displayCount}} větví"
+      "count_other": "{{displayCount}} větví",
+      "repoTitle": "Přeskočené větve podle repozitáře",
+      "repoDescription": "Přidejte další přeskočené základní větve pro jednotlivé repozitáře. Uložené položky zůstanou upravitelné, i když není vybrán žádný repozitář.",
+      "repoHint": "Přidá se do globálního seznamu přeskočení. Globální přeskočení stále platí i pro tento repozitář.",
+      "repoRowHint": "Upravit přeskočené větve pro {{repository}}",
+      "repoLimit": "Funkci Přeskočit větve můžete použít až pro {{max}} jednotlivých repozitářů.",
+      "repoBranchLimit": "V každém repozitáři můžete přeskočit až {{max}} větví."
     }
   },
   "securityAgent": {

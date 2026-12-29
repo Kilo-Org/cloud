@@ -1650,7 +1650,7 @@
     },
     "excludedBranches": {
       "title": "Rassan tushe da aka tsallake",
-      "hint": "Mai bitar lambar shiri ba zai yi bitar buƙatun ja daga waɗannan rassan ta atomatik ba a kowace ma'ajiya. Sunaye daidai suke kuma ana bambanta manyan da ƙananan haruffa.",
+      "hint": "Mai bitar lambar shiri ba ya yin bitar buƙatun ja daga waɗannan rassoshin a kowace ma'ajiya ta atomatik. Yi amfani da sunaye daidai, masu bambance manyan da ƙananan haruffa. Har yanzu kana iya fara bita da sake gwadawa da hannu. Bitar da aka tsallake ba sa ƙirƙirar dubawar Kilo. Wannan na iya hana haɗawa idan ana buƙatar dubawar.",
       "fieldLabel": "Sunan reshe",
       "placeholder": "sunan-reshe",
       "listLabel": "Rassan da aka tsallake",
@@ -1660,7 +1660,13 @@
       "invalid": "Yi amfani da sunan reshe mai haruffa 1-255 ba tare da sarari ko haruffan sarrafawa ba.",
       "limit": "Za ka iya tsallake har zuwa {{max}} rassan a cikin dukan ma'ajiyoyi.",
       "count_one": "{{displayCount}} reshe",
-      "count_other": "{{displayCount}} rassan"
+      "count_other": "{{displayCount}} rassan",
+      "repoTitle": "Rassoshin da aka tsallake ta ma'ajiya",
+      "repoDescription": "Ƙara ƙarin rassoshin tushe da aka tsallake ga ɗaiɗaun ma'ajiyoyi. Abubuwan da aka adana suna kasancewa ana iya gyara su ko da ba a zaɓi ma'ajiya ba.",
+      "repoHint": "Yana ƙarawa cikin jerin tsallakewa na gaba ɗaya. Tsallakewa na gaba ɗaya har yanzu suna aiki ga wannan ma'ajiya.",
+      "repoRowHint": "Gyara rassoshin da aka tsallake don {{repository}}",
+      "repoLimit": "Kana iya amfani da Tsallake rassa don har zuwa {{max}} ɗaiɗaun ma'ajiyoyi.",
+      "repoBranchLimit": "Kana iya tsallake har zuwa {{max}} rassa a kowace ma'ajiya."
     }
   },
   "securityAgent": {

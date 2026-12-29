@@ -1088,7 +1088,7 @@
     },
     "excludedBranches": {
       "title": "Overgeslagen basisvertakkingen",
-      "hint": "Code Reviewer beoordeelt pull requests van deze vertakkingen in geen enkele repository automatisch. Namen zijn exact en hoofdlettergevoelig.",
+      "hint": "Code Reviewer beoordeelt niet automatisch pull requests van deze branches in welke repository dan ook. Gebruik exacte, hoofdlettergevoelige namen. Je kunt nog steeds handmatig reviews en nieuwe pogingen starten. Overgeslagen reviews maken geen Kilo-check aan. Dit kan samenvoegen blokkeren als de check verplicht is.",
       "fieldLabel": "Vertakkingsnaam",
       "placeholder": "branchnaam",
       "listLabel": "Overgeslagen vertakkingen",
@@ -1098,7 +1098,13 @@
       "invalid": "Gebruik een vertakkingsnaam van 1-255 tekens zonder witruimtetekens of besturingstekens.",
       "limit": "Je kunt maximaal {{max}} vertakkingen overslaan in alle repositories.",
       "count_one": "{{displayCount}} vertakking",
-      "count_other": "{{displayCount}} vertakkingen"
+      "count_other": "{{displayCount}} vertakkingen",
+      "repoTitle": "Overgeslagen branches per repository",
+      "repoDescription": "Voeg extra overgeslagen basisbranches toe voor afzonderlijke repositories. Opgeslagen items blijven bewerkbaar, zelfs als een repository niet is geselecteerd.",
+      "repoHint": "Voegt toe aan de globale overslaanlijst. Globale skips blijven van toepassing op deze repository.",
+      "repoRowHint": "Overgeslagen branches bewerken voor {{repository}}",
+      "repoLimit": "Je kunt 'Branches overslaan' gebruiken voor maximaal {{max}} afzonderlijke repositories.",
+      "repoBranchLimit": "Je kunt maximaal {{max}} branches per repository overslaan."
     }
   },
   "securityAgent": {

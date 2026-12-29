@@ -1680,7 +1680,7 @@
     },
     "excludedBranches": {
       "title": "Preskočene osnovne grane",
-      "hint": "Recenzent koda neće automatski pregledati pull zahteve sa ovih grana ni u jednom repozitorijumu. Nazivi su tačni i razlikuju mala i velika slova.",
+      "hint": "Pregledač koda ne pregleda automatski pull zahteve sa ovih grana ni u jednom repozitorijumu. Koristi tačne nazive, uz razlikovanje velikih i malih slova. I dalje možeš ručno da pokreneš preglede i ponovne pokušaje. Preskočeni pregledi ne prave Kilo proveru. To može da blokira spajanje ako je provera obavezna.",
       "fieldLabel": "Naziv grane",
       "placeholder": "naziv-grane",
       "listLabel": "Preskočene grane",
@@ -1691,7 +1691,13 @@
       "limit": "Možeš preskočiti do {{max}} grana u svim repozitorijumima.",
       "count_one": "{{displayCount}} grana",
       "count_few": "{{displayCount}} grane",
-      "count_other": "{{displayCount}} grana"
+      "count_other": "{{displayCount}} grana",
+      "repoTitle": "Preskočene grane po repozitorijumu",
+      "repoDescription": "Dodaj dodatne preskočene osnovne grane za pojedinačne repozitorijume. Sačuvani unosi ostaju izmenljivi čak i kada repozitorijum nije izabran.",
+      "repoHint": "Dodaje se na globalnu listu preskakanja. Globalna preskakanja i dalje važe za ovaj repozitorijum.",
+      "repoRowHint": "Izmeni preskočene grane za {{repository}}",
+      "repoLimit": "Možeš da koristiš Preskakanje grana za najviše {{max}} pojedinačnih repozitorijuma.",
+      "repoBranchLimit": "Možeš da preskočiš najviše {{max}} grana po repozitorijumu."
     }
   },
   "securityAgent": {

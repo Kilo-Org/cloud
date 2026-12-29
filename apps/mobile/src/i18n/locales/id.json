@@ -1084,7 +1084,7 @@
     },
     "excludedBranches": {
       "title": "Cabang dasar yang dilewati",
-      "hint": "Code Reviewer tidak akan otomatis meninjau pull request dari cabang ini di repositori mana pun. Nama harus sama persis dan peka huruf besar/kecil.",
+      "hint": "Code Reviewer tidak meninjau pull request dari cabang ini secara otomatis di repositori mana pun. Gunakan nama yang persis dan peka huruf besar-kecil. Kamu tetap dapat memulai tinjauan dan percobaan ulang secara manual. Tinjauan yang dilewati tidak membuat pemeriksaan Kilo. Hal ini dapat menghalangi penggabungan jika pemeriksaan tersebut diwajibkan.",
       "fieldLabel": "Nama cabang",
       "placeholder": "nama-cabang",
       "listLabel": "Cabang yang dilewati",
@@ -1093,7 +1093,13 @@
       "emptyTitle": "Tidak ada cabang yang dilewati",
       "invalid": "Gunakan nama cabang sepanjang 1-255 karakter tanpa spasi atau karakter kontrol.",
       "limit": "Kamu dapat melewati hingga {{max}} cabang di semua repositori.",
-      "count_other": "{{displayCount}} cabang"
+      "count_other": "{{displayCount}} cabang",
+      "repoTitle": "Cabang yang dilewati per repositori",
+      "repoDescription": "Tambahkan cabang dasar tambahan yang dilewati untuk masing-masing repositori. Entri yang disimpan tetap dapat diedit meskipun suatu repositori tidak dipilih.",
+      "repoHint": "Menambahkan ke daftar lewati global. Daftar lewati global tetap berlaku untuk repositori ini.",
+      "repoRowHint": "Edit cabang yang dilewati untuk {{repository}}",
+      "repoLimit": "Kamu dapat menggunakan Skip branches untuk hingga {{max}} repositori individual.",
+      "repoBranchLimit": "Kamu dapat melewati hingga {{max}} cabang per repositori."
     }
   },
   "securityAgent": {

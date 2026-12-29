@@ -1650,7 +1650,7 @@
     },
     "excludedBranches": {
       "title": "Matawi ya msingi yaliyorukwa",
-      "hint": "Mkaguzi wa msimbo hatakagua kiotomatiki PR kutoka kwenye matawi haya katika hazina yoyote. Majina ni halisi na yanazingatia herufi kubwa na ndogo.",
+      "hint": "Mkaguzi wa msimbo hakagui PR kiotomatiki kutoka kwa matawi haya katika hazina yoyote. Tumia majina halisi, yanayotofautisha herufi kubwa na ndogo. Bado unaweza kuanzisha ukaguzi na kujaribu tena mwenyewe. Ukaguzi uliorukwa hauundi ukaguzi wa Kilo. Hili linaweza kuzuia kuunganisha ikiwa ukaguzi unahitajika.",
       "fieldLabel": "Jina la tawi",
       "placeholder": "jina-la-tawi",
       "listLabel": "Matawi yaliyorukwa",
@@ -1660,7 +1660,13 @@
       "invalid": "Tumia jina la tawi lenye vibambo 1-255 bila nafasi au vibambo vya kudhibiti.",
       "limit": "Unaweza kuruka hadi {{max}} matawi katika hazina zote.",
       "count_one": "tawi {{displayCount}}",
-      "count_other": "matawi {{displayCount}}"
+      "count_other": "matawi {{displayCount}}",
+      "repoTitle": "Matawi yaliyorukwa kwa hazina",
+      "repoDescription": "Ongeza matawi ya msingi ya ziada yaliyorukwa kwa hazina mahususi. Maingizo yaliyohifadhiwa yanaendelea kuhaririwa hata hazina isipochaguliwa.",
+      "repoHint": "Huongeza kwenye orodha ya jumla ya kuruka. Kuruka kwa jumla bado kunatumika kwa hazina hii.",
+      "repoRowHint": "Hariri matawi yaliyorukwa kwa {{repository}}",
+      "repoLimit": "Unaweza kutumia Ruka matawi kwa hazina mahususi hadi {{max}}.",
+      "repoBranchLimit": "Unaweza kuruka hadi {{max}} matawi kwa kila hazina."
     }
   },
   "securityAgent": {

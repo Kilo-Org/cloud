@@ -1625,7 +1625,7 @@
     },
     "excludedBranches": {
       "title": "Alaka ntọala ndị e leghaara anya",
-      "hint": "Onye nyocha koodu agaghị enyocha arịrịọ PR sitere na alaka ndị a na-akpaghị aka n'ebe nchekwa ọ bụla. Aha ndị ahụ ga-adaba kpọmkwem, a na-elekwa mkpụrụedemede ukwu na nta anya.",
+      "hint": "Onye nyocha koodu anaghị enyocha PR sitere na alaka ndị a na ebe nchekwa ọ bụla na-akpaghị aka. Jiri aha ndị kpọmkwem na-adabere n'okwu ukwu na obere mkpụrụ edemede. Ị ka nwere ike ịmalite nyocha na nwagharị n'aka. Nyocha ndị ewepụrụ anaghị emepụta nlele Kilo. Nke a nwere ike igbochi ijikọ ma ọ bụrụ na achọrọ nlele ahụ.",
       "fieldLabel": "Aha alaka",
       "placeholder": "aha-alaka",
       "listLabel": "Alaka ndị e leghaara anya",
@@ -1634,7 +1634,13 @@
       "emptyTitle": "Enweghị alaka e leghaara anya",
       "invalid": "Jiri aha alaka nke nwere mkpụrụedemede 1-255 na-enweghị oghere ma ọ bụ mkpụrụedemede njikwa.",
       "limit": "Ị nwere ike ileghara alaka ruo {{max}} anya n'ebe nchekwa niile.",
-      "count_other": "{{displayCount}} alaka"
+      "count_other": "{{displayCount}} alaka",
+      "repoTitle": "Alaka ndị ewepụrụ site n'ebe nchekwa",
+      "repoDescription": "Tinye alaka ntọala ndị ọzọ ewepụrụ maka ebe nchekwa n'otu n'otu. Ntinye ndị echekwara na-anọgide na-edozi ọbụna mgbe ahọpụtabeghị ebe nchekwa.",
+      "repoHint": "Na-agbakwunye na ndepụta ewepụrụ nke ụwa niile. Ndị ewepụrụ n'ụwa niile ka na-emetụta ebe nchekwa a.",
+      "repoRowHint": "Dezie alaka ndị ewepụrụ maka {{repository}}",
+      "repoLimit": "Ị nwere ike iji Wepụ alaka maka ihe ruru {{max}} ebe nchekwa n'otu n'otu.",
+      "repoBranchLimit": "Ị nwere ike iwepụ ihe ruru {{max}} alaka n'ebe nchekwa ọ bụla."
     }
   },
   "securityAgent": {

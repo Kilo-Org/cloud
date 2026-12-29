@@ -1650,7 +1650,7 @@
     },
     "excludedBranches": {
       "title": "Laamaha saldhigga ee la booday",
-      "hint": "Dib-u-eegaha koodhka si otomaatig ah uma dib-u-eegayo codsiyada PR ee ka yimaada laamahan kayd kasta. Magacyadu waa sax yihiin oo xarfaha waaweyn iyo yaryar waa la kala soocaa.",
+      "hint": "Dib-u-eegaha koodhka si otomaatig ah uma dib-u-eego codsiyada isku-daridda ee ka imanaya laamahan kayd kasta. Isticmaal magacyo sax ah oo xasaasi u ah xarfaha waaweyn iyo yaryar. Weli waad bilaabi kartaa dib-u-eegisyo iyo isku-dayo gacanta. Dib-u-eegisyada la booday ma abuuraan hubin Kilo. Tani waxay xannibi kartaa isku-daridda haddii hubintu loo baahan yahay.",
       "fieldLabel": "Magaca laanta",
       "placeholder": "magaca-laanta",
       "listLabel": "Laamaha la booday",
@@ -1660,7 +1660,13 @@
       "invalid": "Isticmaal magaca laanta oo ka kooban 1-255 xaraf oo aan lahayn boos bannaan ama xarfo kontorool.",
       "limit": "Waxaad boodi kartaa ilaa {{max}} laamo dhammaan kaydadka.",
       "count_one": "{{displayCount}} laan",
-      "count_other": "{{displayCount}} laamo"
+      "count_other": "{{displayCount}} laamo",
+      "repoTitle": "Laamaha la booday ee kayd kasta",
+      "repoDescription": "Ku dar laamo sal ah oo dheeraad ah oo la booday kaydad gaar ah. Gelinta la kaydiyay waa la tafatiri karaa xitaa marka kayd aan la dooran.",
+      "repoHint": "Waxay ku darsataa liiska boodidda ee guud. Boodidda guud weli waxay khuseysaa kaydkan.",
+      "repoRowHint": "Tafatir laamaha la booday ee {{repository}}",
+      "repoLimit": "Waxaad isticmaali kartaa Bood laamaha ilaa {{max}} kayd oo gaar ah.",
+      "repoBranchLimit": "Waxaad boodi kartaa ilaa {{max}} laamood kayd kasta."
     }
   },
   "securityAgent": {

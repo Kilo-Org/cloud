@@ -1096,7 +1096,7 @@
     },
     "excludedBranches": {
       "title": "Pominięte gałęzie bazowe",
-      "hint": "Recenzent kodu nie będzie automatycznie przeglądać żądań ściągnięcia z tych gałęzi w żadnym repozytorium. Nazwy muszą być dokładne i uwzględniać wielkość liter.",
+      "hint": "Recenzent kodu nie przegląda automatycznie pull requestów z tych gałęzi w żadnym repozytorium. Używaj dokładnych nazw, z uwzględnieniem wielkości liter. Nadal możesz ręcznie rozpoczynać przeglądy i ponawiać je. Pominięte przeglądy nie tworzą kontroli Kilo. Może to zablokować scalenie, jeśli kontrola jest wymagana.",
       "fieldLabel": "Nazwa gałęzi",
       "placeholder": "nazwa-gałęzi",
       "listLabel": "Pominięte gałęzie",
@@ -1108,7 +1108,13 @@
       "count_one": "{{displayCount}} gałąź",
       "count_few": "{{displayCount}} gałęzie",
       "count_many": "{{displayCount}} gałęzi",
-      "count_other": "{{displayCount}} gałęzi"
+      "count_other": "{{displayCount}} gałęzi",
+      "repoTitle": "Pominięte gałęzie według repozytorium",
+      "repoDescription": "Dodaj dodatkowe pominięte gałęzie bazowe dla poszczególnych repozytoriów. Zapisane wpisy pozostają edytowalne, nawet gdy repozytorium nie jest wybrane.",
+      "repoHint": "Dodaje do globalnej listy pominięć. Globalne pominięcia nadal obowiązują w tym repozytorium.",
+      "repoRowHint": "Edytuj pominięte gałęzie dla {{repository}}",
+      "repoLimit": "Funkcję Pomijanie gałęzi możesz używać dla maksymalnie {{max}} pojedynczych repozytoriów.",
+      "repoBranchLimit": "Możesz pominąć maksymalnie {{max}} gałęzi na repozytorium."
     }
   },
   "securityAgent": {

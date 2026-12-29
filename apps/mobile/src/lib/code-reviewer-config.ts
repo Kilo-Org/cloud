@@ -7,6 +7,7 @@ import {
   codeReviewPlatformLabel,
   isPersonalReviewPlatform,
   type PersonalReviewPlatform,
+  type RepositoryExcludedBaseBranchesInput,
   type RepositoryModelOverrideInput,
 } from '@kilocode/app-shared/code-review';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
@@ -119,12 +120,14 @@ type OrgReviewConfig = RouterOutputs['organizations']['reviewAgent']['getReviewC
 // The two getReviewConfig outputs differ only in their id-carrying fields:
 // personal GitHub/GitLab ids are numeric, while org Bitbucket ids are UUID
 // strings. Every other field is shared. The optimistic cache writes keep a
-// single mixed `(number | string)[]` selection (and mixed-id model overrides)
-// for both scopes, so derive the union from the router outputs and widen just
-// those two fields to the form the cache already uses.
+// single mixed `(number | string)[]` selection, model overrides, and
+// per-repository skipped branch entries for both scopes, so derive the union
+// from the router outputs and widen just those fields to the form the cache
+// already uses.
 type ReviewConfigIdFields = {
   selectedRepositoryIds: (number | string)[];
   repositoryModelOverrides: RepositoryModelOverrideInput[];
+  repositoryExcludedBaseBranches: RepositoryExcludedBaseBranchesInput[];
 };
 
 export type ReviewConfigData =

@@ -1740,7 +1740,7 @@
     },
     "excludedBranches": {
       "title": "Fergħat bażi li nqabżu",
-      "hint": "Ir-Reviżur tal-kodiċi mhux se jirrevedi awtomatikament talbiet pull minn dawn il-fergħat f'ebda repożitorju. L-ismijiet iridu jkunu eżatti u huma sensittivi għall-karattri kbar u żgħar.",
+      "hint": "Ir-Reviżur tal-kodiċi ma jirrevedix awtomatikament talbiet pull minn dawn il-fergħat f'ebda repożitorju. Uża ismijiet eżatti u sensittivi għall-kaxxa. Xorta waħda tista' tibda reviżjonijiet u erġa' pprova manwalment. Reviżjonijiet li jinqabżu ma joħolqux kontroll ta' Kilo. Dan jista' jblokka l-għaqda jekk il-kontroll ikun meħtieġ.",
       "fieldLabel": "Isem il-fergħa",
       "placeholder": "isem-il-fergħa",
       "listLabel": "Fergħat li nqabżu",
@@ -1753,7 +1753,13 @@
       "count_two": "{{displayCount}} fergħat",
       "count_few": "{{displayCount}} fergħat",
       "count_many": "{{displayCount}} fergħat",
-      "count_other": "{{displayCount}} fergħat"
+      "count_other": "{{displayCount}} fergħat",
+      "repoTitle": "Fergħat li jinqabżu skont ir-repożitorju",
+      "repoDescription": "Żid fergħat bażi li jinqabżu għal repożitorji individwali. L-entrati ssejvjati jibqgħu editabbli anke meta repożitorju ma jkunx magħżul.",
+      "repoHint": "Iżid mal-lista globali ta' fergħat li jinqabżu. Il-qbiż globali xorta japplika għal dan ir-repożitorju.",
+      "repoRowHint": "Editja l-fergħat li jinqabżu għal {{repository}}",
+      "repoLimit": "Tista' tuża l-għażla Fergħat li jinqabżu għal sa {{max}} repożitorji individwali.",
+      "repoBranchLimit": "Tista' taqbeż sa {{max}} fergħat għal kull repożitorju."
     }
   },
   "securityAgent": {

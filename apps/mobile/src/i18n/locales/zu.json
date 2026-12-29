@@ -1650,7 +1650,7 @@
     },
     "excludedBranches": {
       "title": "Amagatsha ayisisekelo ashiwe",
-      "hint": "Umhloli wekhodi ngeke ahlole ngokuzenzakalelayo ama-PR avela kula magatsha kunoma yisiphi isinqolobane sekhodi. Amagama anembile futhi anaka ushalofu.",
+      "hint": "Umhloli Wekhodi akazihloli ngokuzenzakalelayo izicelo ze-PR ezivela kula magatsha kunoma yisiphi isinqolobane sekhodi. Sebenzisa amagama anembile, ahlukanisa izinhlamvu ezinkulu nezincane. Usengaqala ukuhlola nokuphinda uzame ngesandla. Ukuhlola okweqiwe akudali isheke le-Kilo. Lokhu kungavimba ukuhlanganisa uma isheke lidingeka.",
       "fieldLabel": "Igama legatsha",
       "placeholder": "igama-legatsha",
       "listLabel": "Amagatsha ashiwe",
@@ -1660,7 +1660,13 @@
       "invalid": "Sebenzisa igama legatsha elinezinhlamvu ezingu-1-255 futhi elingenazo izikhala noma izinhlamvu zokulawula.",
       "limit": "Ungashiya amagatsha angafika ku-{{max}} kuzo zonke izinqolobane zekhodi.",
       "count_one": "{{displayCount}} igatsha",
-      "count_other": "{{displayCount}} amagatsha"
+      "count_other": "{{displayCount}} amagatsha",
+      "repoTitle": "Amagatsha eqiwe ngesinqolobane sekhodi",
+      "repoDescription": "Engeza amagatsha ayisisekelo eqiwe engeziwe ezinqolobaneni zekhodi ngazinye. Okufakiwe okugciniwe kuhlala kukwazi ukuhlelwa ngisho noma isinqolobane sekhodi singakhethwanga.",
+      "repoHint": "Kunezela ohlwini lokweqa lomhlaba wonke. Ukweqa komhlaba wonke kusasebenza kulesi siqolobane sekhodi.",
+      "repoRowHint": "Hlela amagatsha eqiwe enqolobaneni yekhodi {{repository}}",
+      "repoLimit": "Ungasebenzisa Ukweqa amagatsha ezinqolobaneni zekhodi ezingafika ku-{{max}} ngazinye.",
+      "repoBranchLimit": "Ungaqa amagatsha angafika ku-{{max}} enqolobaneni yekhodi ngayinye."
     }
   },
   "securityAgent": {

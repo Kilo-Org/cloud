@@ -1650,7 +1650,7 @@
     },
     "excludedBranches": {
       "title": "O'tkazib yuborilgan asosiy tarmoqlar",
-      "hint": "Kod tekshiruvchisi har qanday repozitoriyada ushbu tarmoqlardan kelgan PRlarni avtomatik ravishda ko'rib chiqmaydi. Nomlar aniq va katta-kichik harflarga sezgir.",
+      "hint": "Kod tekshiruvchisi hech qanday repozitoriyada ushbu tarmoqlardan kelgan PR'larni avtomatik ravishda ko‘rib chiqmaydi. Katta-kichik harflarga sezgir aniq nomlardan foydalaning. Siz hali ham ko‘rib chiqishlarni va qayta urinishlarni qo‘lda boshlashingiz mumkin. O‘tkazib yuborilgan ko‘rib chiqishlar Kilo tekshiruvini yaratmaydi. Agar tekshiruv talab qilinsa, bu birlashtirishni bloklashi mumkin.",
       "fieldLabel": "Tarmoq nomi",
       "placeholder": "tarmoq-nomi",
       "listLabel": "O'tkazib yuborilgan tarmoqlar",
@@ -1660,7 +1660,13 @@
       "invalid": "Bo'shliq yoki boshqaruv belgilarisiz 1-255 ta belgidan iborat tarmoq nomidan foydalaning.",
       "limit": "Barcha repozitoriyalarda jami {{max}} ta tarmoqni o'tkazib yuborish mumkin.",
       "count_one": "{{displayCount}} ta tarmoq",
-      "count_other": "{{displayCount}} ta tarmoq"
+      "count_other": "{{displayCount}} ta tarmoq",
+      "repoTitle": "Repozitoriya bo‘yicha o‘tkazib yuborilgan tarmoqlar",
+      "repoDescription": "Alohida repozitoriyalar uchun qo‘shimcha o‘tkazib yuboriladigan asosiy tarmoqlarni qo‘shing. Saqlangan yozuvlar repozitoriya tanlanmagan bo‘lsa ham tahrirlanishi mumkin bo‘lib qoladi.",
+      "repoHint": "Umumiy o‘tkazib yuborish ro‘yxatiga qo‘shadi. Umumiy o‘tkazib yuborishlar bu repozitoriyaga ham qo‘llaniladi.",
+      "repoRowHint": "{{repository}} uchun o‘tkazib yuborilgan tarmoqlarni tahrirlash",
+      "repoLimit": "Siz {{max}} ta alohida repozitoriyagacha Tarmoqlarni o‘tkazib yuborish xususiyatidan foydalanishingiz mumkin.",
+      "repoBranchLimit": "Har bir repozitoriyada {{max}} tagacha tarmoqni o‘tkazib yuborishingiz mumkin."
     }
   },
   "securityAgent": {

@@ -1088,7 +1088,7 @@
     },
     "excludedBranches": {
       "title": "Übersprungene Basis-Branches",
-      "hint": "Code Reviewer prüft in keinem Repository automatisch Pull Requests von diesen Branches. Die Namen sind exakt und unterscheiden Groß- und Kleinschreibung.",
+      "hint": "Der Code Reviewer prüft Pull Requests von diesen Branches in keinem Repository automatisch. Verwende exakte Namen mit korrekter Groß- und Kleinschreibung. Du kannst Reviews und Wiederholungsläufe weiterhin manuell starten. Übersprungene Prüfungen erzeugen keinen Kilo-Check. Dies kann das Zusammenführen blockieren, wenn der Check erforderlich ist.",
       "fieldLabel": "Branch-Name",
       "placeholder": "Branch-Name",
       "listLabel": "Übersprungene Branches",
@@ -1098,7 +1098,13 @@
       "invalid": "Verwende einen Branch-Namen mit 1-255 Zeichen ohne Leerzeichen oder Steuerzeichen.",
       "limit": "Du kannst über alle Repositories hinweg bis zu {{max}} Branches überspringen.",
       "count_one": "{{displayCount}} Branch",
-      "count_other": "{{displayCount}} Branches"
+      "count_other": "{{displayCount}} Branches",
+      "repoTitle": "Übersprungene Branches pro Repository",
+      "repoDescription": "Füge zusätzliche übersprungene Basis-Branches für einzelne Repositorys hinzu. Gespeicherte Einträge bleiben bearbeitbar, auch wenn ein Repository nicht ausgewählt ist.",
+      "repoHint": "Fügt zur globalen Liste übersprungener Branches hinzu. Globale Überspringungen gelten weiterhin für dieses Repository.",
+      "repoRowHint": "Übersprungene Branches für {{repository}} bearbeiten",
+      "repoLimit": "Du kannst die Funktion „Branches überspringen“ für bis zu {{max}} einzelne Repositorys verwenden.",
+      "repoBranchLimit": "Du kannst pro Repository bis zu {{max}} Branches überspringen."
     }
   },
   "securityAgent": {

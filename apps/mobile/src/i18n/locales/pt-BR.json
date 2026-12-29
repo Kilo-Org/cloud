@@ -1062,7 +1062,7 @@
     },
     "excludedBranches": {
       "title": "Ramificações base ignoradas",
-      "hint": "O Code Reviewer não revisará automaticamente PRs dessas ramificações em nenhum repositório. Os nomes são exatos e diferenciam maiúsculas de minúsculas.",
+      "hint": "O Code Reviewer não revisa automaticamente pull requests desses branches em nenhum repositório. Use nomes exatos, com diferenciação de maiúsculas e minúsculas. Você ainda pode iniciar revisões e novas tentativas manualmente. Revisões ignoradas não criam uma verificação do Kilo. Isso pode bloquear a mesclagem se a verificação for obrigatória.",
       "fieldLabel": "Nome da ramificação",
       "placeholder": "nome-da-ramificação",
       "listLabel": "Ramificações ignoradas",
@@ -1074,7 +1074,13 @@
       "count_one": "{{displayCount}} ramificação",
       "count_many": "{{displayCount}} ramificações",
       "count_other": "{{displayCount}} ramificações",
-      "count_zero": "{{displayCount}} ramificações"
+      "count_zero": "{{displayCount}} ramificações",
+      "repoTitle": "Branches ignorados por repositório",
+      "repoDescription": "Adicione branches base ignorados extras para repositórios individuais. As entradas salvas continuam editáveis mesmo quando um repositório não está selecionado.",
+      "repoHint": "Adiciona à lista global de branches ignorados. Os branches ignorados globalmente ainda se aplicam a este repositório.",
+      "repoRowHint": "Editar branches ignorados de {{repository}}",
+      "repoLimit": "Você pode usar Ignorar branches para até {{max}} repositórios individuais.",
+      "repoBranchLimit": "Você pode ignorar até {{max}} branches por repositório."
     }
   },
   "securityAgent": {

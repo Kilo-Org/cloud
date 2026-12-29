@@ -1650,7 +1650,7 @@
     },
     "excludedBranches": {
       "title": "Sampana fototra tsy tafiditra",
-      "hint": "Tsy hanamarina ho azy ny PR avy amin'ireo sampana ireo ao amin'ny tahirin-kaody rehetra ny Mpandinika kaody. Marina ary mifanaraka amin'ny litera lehibe sy kely ny anarana.",
+      "hint": "Tsy mandinika ho azy ny fangatahana PR avy amin'ireo sampana ireo ao amin'ny tahirin-kaody rehetra ny Mpandinika kaody. Ampiasao ny anarana marina, mitovy litera lehibe sy kely. Mbola azonao atomboka amin'ny tanana ny fanamarinana sy ny fanandramana indray. Tsy mamorona fanamarinana Kilo ny fanamarinana tsy dinihina. Mety hanakana ny fampiraisana izany raha takiana ilay fanamarinana.",
       "fieldLabel": "Anaran'ny sampana",
       "placeholder": "anaran'ny-sampana",
       "listLabel": "Sampana tsy tafiditra",
@@ -1660,7 +1660,13 @@
       "invalid": "Ampiasao anarana sampana misy litera 1-255 tsy misy elanelana na tarehintsoratra fanaraha-maso.",
       "limit": "Azonao atao ny manilika sampana hatramin'ny {{max}} ao amin'ny tahirin-kaody rehetra.",
       "count_one": "{{displayCount}} sampana",
-      "count_other": "{{displayCount}} sampana"
+      "count_other": "{{displayCount}} sampana",
+      "repoTitle": "Sampana tsy dinihina isaky ny tahirin-kaody",
+      "repoDescription": "Ampio sampana fototra tsy dinihina ho an'ny tahirin-kaody tsirairay. Mbola azo ovaina foana ireo voatahiry na dia tsy voafidy aza ny tahirin-kaody.",
+      "repoHint": "Manampy ao amin'ny lisitra maneran-tany tsy hojerena izany. Mbola mihatra amin'ity tahirin-kaody ity ny tsy hojerena maneran-tany.",
+      "repoRowHint": "Ovay ny sampana tsy dinihina ho an'ny {{repository}}",
+      "repoLimit": "Azonao ampiasaina amin'ny tahirin-kaody tsirairay hatramin'ny {{max}} ny Sampana tsy hojerena.",
+      "repoBranchLimit": "Azonao tsy hojerena hatramin'ny {{max}} sampana isaky ny tahirin-kaody."
     }
   },
   "securityAgent": {

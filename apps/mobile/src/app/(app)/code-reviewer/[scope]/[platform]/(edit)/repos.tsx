@@ -1,7 +1,11 @@
-import { type RepositoryModelOverrideInput } from '@kilocode/app-shared/code-review';
+/* eslint-disable max-lines -- repository selection and settings screen keeps its state bodies and footer composition together */
+import {
+  type RepositoryExcludedBaseBranchesInput,
+  type RepositoryModelOverrideInput,
+} from '@kilocode/app-shared/code-review';
 import { type Href } from 'expo-router';
 import { FolderGit2, ShieldCheck } from '@/components/ui/icons';
-import { type ReactNode, useMemo } from 'react';
+import { type ReactNode, useMemo, useState } from 'react';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
@@ -31,12 +35,22 @@ import { BitbucketRepositoriesState } from '@/components/code-reviewer/bitbucket
 import { classifyBitbucketConnection } from '@/lib/code-reviewer-bitbucket';
 import { repositoryModelOverrideHandlers } from '@/lib/code-reviewer-repo-models';
 import {
+  mergeOverridableAndExcludedRepositories,
+  repositoryExcludedBranchesHandlers,
+  type RepositoryExclusionTarget,
+} from '@/lib/code-reviewer-excluded-branches';
+import {
+  RepositoryExcludedBranches,
+  RepositoryExcludedBranchesSheet,
+} from '@/components/code-reviewer/repository-excluded-branches-sheet';
+import {
   isPersonal,
   useBitbucketIntegrationStatus,
   useBitbucketReadiness,
   useGitHubRepositories,
   useGitLabRepositories,
   useReviewConfig,
+  useReviewConfigCacheReader,
   useSaveReviewConfig,
 } from '@/lib/hooks/use-code-reviewer';
 import { useRepositoryAccessSync } from '@/lib/hooks/use-repository-access-sync';
@@ -50,6 +64,8 @@ const EMPTY_REPOSITORY_ROWS: RepositoryRow[] = [];
 const EMPTY_SELECTED_IDS: readonly (number | string)[] = [];
 const EMPTY_OVERRIDABLE_REPOSITORIES: readonly OverridableRepository[] = [];
 const EMPTY_MODEL_OVERRIDES: RepositoryModelOverrideInput[] = [];
+const EMPTY_EXCLUDED_BRANCHES: RepositoryExcludedBaseBranchesInput[] = [];
+const EMPTY_BRANCH_NAMES: readonly string[] = [];
 
 export default function ReposRoute() {
   const params = useReviewerRouteParams();
@@ -65,6 +81,9 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
   const { data } = config;
   const configFailure = queryBodyFailure(configBody, config.isFetching);
   const save = useSaveReviewConfig(scope, platform);
+  const readConfig = useReviewConfigCacheReader(scope, platform);
+  const [exclusionSheetRepository, setExclusionSheetRepository] =
+    useState<RepositoryExclusionTarget | null>(null);
   const toggleRepo = useRepoSelectionToggle(scope, platform);
   const { models, isLoading: modelsLoading } = useReviewerModels(scope);
   const { t } = useTranslation();
@@ -306,6 +325,50 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
     () => repositoryModelOverrideHandlers(repositoryModelOverrides, save.mutate),
     [repositoryModelOverrides, save.mutate]
   );
+  const repositoryExcludedBaseBranches =
+    data?.repositoryExcludedBaseBranches ?? EMPTY_EXCLUDED_BRANCHES;
+  const exclusionBaseRepositories = useMemo<readonly RepositoryExclusionTarget[]>(
+    () =>
+      rowsBody
+        ? overridableRepositories
+        : repoRows.map(repo => ({ id: repo.id, fullName: repo.fullName })),
+    [rowsBody, overridableRepositories, repoRows]
+  );
+  const excludedBranchRepositories = useMemo(
+    () =>
+      mergeOverridableAndExcludedRepositories(
+        exclusionBaseRepositories,
+        repositoryExcludedBaseBranches,
+        repoRows
+      ),
+    [exclusionBaseRepositories, repositoryExcludedBaseBranches, repoRows]
+  );
+  // Read the latest committed config at call time so consecutive adds/removes
+  // inside the sheet build on the latest list instead of a stale render snapshot.
+  const currentExcludedBranches = () =>
+    readConfig()?.repositoryExcludedBaseBranches ??
+    data?.repositoryExcludedBaseBranches ??
+    EMPTY_EXCLUDED_BRANCHES;
+  const addExcludedBranch = (repository: RepositoryExclusionTarget, branch: string) => {
+    repositoryExcludedBranchesHandlers(currentExcludedBranches(), save.mutate).add(
+      repository.id,
+      repository.fullName,
+      branch
+    );
+  };
+  const removeExcludedBranch = (repository: RepositoryExclusionTarget, branch: string) => {
+    repositoryExcludedBranchesHandlers(currentExcludedBranches(), save.mutate).remove(
+      repository.id,
+      repository.fullName,
+      branch
+    );
+  };
+  const exclusionSheetEntry = exclusionSheetRepository
+    ? repositoryExcludedBaseBranches.find(
+        entry => entry.repositoryId === exclusionSheetRepository.id
+      )
+    : undefined;
+  const exclusionSheetBranches = exclusionSheetEntry?.branches ?? EMPTY_BRANCH_NAMES;
 
   const listFooter = (
     <>
@@ -331,6 +394,14 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
           disabled={save.isPending}
           onSet={handleSetRepositoryOverride}
           onRemove={handleRemoveRepositoryOverride}
+        />
+      )}
+      {excludedBranchRepositories.length > 0 && (
+        <RepositoryExcludedBranches
+          repositories={excludedBranchRepositories}
+          entries={repositoryExcludedBaseBranches}
+          disabled={configDisabled}
+          onOpen={setExclusionSheetRepository}
         />
       )}
       <View style={{ height: TAB_SCREEN_TRAILING_GAP }} pointerEvents="none" />
@@ -363,6 +434,24 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
           }
           style={frameStyle}
           onLayout={measureFrame}
+        />
+      )}
+      {exclusionSheetRepository && (
+        <RepositoryExcludedBranchesSheet
+          visible
+          repository={exclusionSheetRepository}
+          branches={exclusionSheetBranches}
+          repositoryEntryCount={repositoryExcludedBaseBranches.length}
+          disabled={save.isPending || configDisabled}
+          onAdd={branch => {
+            addExcludedBranch(exclusionSheetRepository, branch);
+          }}
+          onRemove={branch => {
+            removeExcludedBranch(exclusionSheetRepository, branch);
+          }}
+          onClose={() => {
+            setExclusionSheetRepository(null);
+          }}
         />
       )}
     </View>

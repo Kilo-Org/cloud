@@ -1650,7 +1650,7 @@
     },
     "excludedBranches": {
       "title": "Udeladte basisgrene",
-      "hint": "Kodegennemgangen gennemgår ikke automatisk pull requests fra disse grene i nogen kodelagre. Navne er præcise og versalfølsomme.",
+      "hint": "Kodegennemgang gennemgår ikke automatisk pull requests fra disse grene i noget kodelager. Brug præcise navne, hvor der skelnes mellem store og små bogstaver. Du kan stadig starte gennemgange og nye forsøg manuelt. Sprungne gennemgange opretter ikke en Kilo-kontrol. Dette kan blokere fletning, hvis kontrollen er påkrævet.",
       "fieldLabel": "Grennavn",
       "placeholder": "grennavn",
       "listLabel": "Udeladte grene",
@@ -1660,7 +1660,13 @@
       "invalid": "Brug et grennavn på 1-255 tegn uden mellemrum eller kontroltegn.",
       "limit": "Du kan udelade op til {{max}} grene på tværs af alle kodelagre.",
       "count_one": "{{displayCount}} gren",
-      "count_other": "{{displayCount}} grene"
+      "count_other": "{{displayCount}} grene",
+      "repoTitle": "Grene, der springes over, pr. kodelager",
+      "repoDescription": "Tilføj ekstra basisgrene, der skal springes over, for enkelte kodelagre. Gemte poster forbliver redigerbare, selv når et kodelager ikke er valgt.",
+      "repoHint": "Føjes til den globale liste over grene, der springes over. Globale spring-over-regler gælder stadig for dette kodelager.",
+      "repoRowHint": "Redigér grene, der springes over, for {{repository}}",
+      "repoLimit": "Du kan bruge funktionen Spring grene over til op til {{max}} enkelte kodelagre.",
+      "repoBranchLimit": "Du kan springe op til {{max}} grene over pr. kodelager."
     }
   },
   "securityAgent": {

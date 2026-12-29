@@ -1058,7 +1058,7 @@
     },
     "excludedBranches": {
       "title": "Branches de base ignorées",
-      "hint": "Code Reviewer n'examinera pas automatiquement les PR provenant de ces branches dans aucun dépôt. Les noms sont exacts et sensibles à la casse.",
+      "hint": "Le réviseur de code n'examine pas automatiquement les pull requests issues de ces branches dans aucun dépôt. Utilisez des noms exacts, sensibles à la casse. Vous pouvez toujours lancer des revues et des nouvelles tentatives manuellement. Les revues ignorées ne créent pas de contrôle Kilo. Cela peut bloquer la fusion si le contrôle est requis.",
       "fieldLabel": "Nom de la branche",
       "placeholder": "nom-branche",
       "listLabel": "Branches ignorées",
@@ -1069,7 +1069,13 @@
       "limit": "Vous pouvez ignorer jusqu'à {{max}} branches dans tous les dépôts.",
       "count_one": "{{displayCount}} branche ignorée",
       "count_many": "{{displayCount}} branches ignorées",
-      "count_other": "{{displayCount}} branches ignorées"
+      "count_other": "{{displayCount}} branches ignorées",
+      "repoTitle": "Branches ignorées par dépôt",
+      "repoDescription": "Ajoutez des branches de base ignorées supplémentaires pour des dépôts individuels. Les entrées enregistrées restent modifiables même lorsqu'un dépôt n'est pas sélectionné.",
+      "repoHint": "S'ajoute à la liste d'exclusion globale. Les exclusions globales s'appliquent toujours à ce dépôt.",
+      "repoRowHint": "Modifier les branches ignorées pour {{repository}}",
+      "repoLimit": "Vous pouvez utiliser Ignorer les branches pour un maximum de {{max}} dépôts individuels.",
+      "repoBranchLimit": "Vous pouvez ignorer jusqu'à {{max}} branches par dépôt."
     }
   },
   "securityAgent": {

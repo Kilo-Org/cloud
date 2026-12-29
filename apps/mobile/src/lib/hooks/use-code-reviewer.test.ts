@@ -93,6 +93,11 @@ type PersonalPatch = {
     modelSlug: string;
     thinkingEffort?: string | null;
   }[];
+  repositoryExcludedBaseBranches?: {
+    repositoryId: number | string;
+    repoFullName: string;
+    branches: string[];
+  }[];
   disableReviewMd?: boolean;
   autoConfigureWebhooks?: boolean;
 };
@@ -709,6 +714,56 @@ describe('useSaveReviewConfig mutationFn payload shape', () => {
     // An empty array would still be a real edit that could clobber stored
     // values — the hook must not silently synthesize one.
     expect(sent).not.toHaveProperty('selectedRepositoryIds');
+    expect(sent).not.toHaveProperty('repositoryModelOverrides');
+    expect(sent).not.toHaveProperty('repositoryExcludedBaseBranches');
+  });
+
+  it('narrows personal repositoryExcludedBaseBranches to numeric ids and keeps exact typed equality', async () => {
+    const opts = getSaveOptions(PERSONAL_SCOPE, 'github');
+
+    const patch = {
+      reviewStyle: 'strict' as const,
+      repositoryExcludedBaseBranches: [
+        { repositoryId: 17, repoFullName: 'acme/api', branches: ['release'] },
+        { repositoryId: '17', repoFullName: 'acme/string-same-digits', branches: ['develop'] },
+        { repositoryId: 'bitbucket-uuid', repoFullName: 'acme/bb', branches: ['hotfix'] },
+      ],
+    };
+    await opts.mutationFn?.(patch);
+
+    const sent = personalPatchMutateMock.mock.calls[0]?.[0] as PersonalPatch;
+    expect(sent).toEqual({
+      platform: 'github',
+      reviewStyle: 'strict',
+      repositoryExcludedBaseBranches: [
+        { repositoryId: 17, repoFullName: 'acme/api', branches: ['release'] },
+      ],
+    });
+    expect(sent.repositoryExcludedBaseBranches).toHaveLength(1);
+  });
+
+  it('does not inject repositoryExcludedBaseBranches when the patch omits it', async () => {
+    const opts = getSaveOptions(PERSONAL_SCOPE, 'github');
+
+    await opts.mutationFn?.({ focusAreas: ['security'] });
+
+    const sent = personalPatchMutateMock.mock.calls[0]?.[0] as PersonalPatch;
+    expect(sent).toEqual({ platform: 'github', focusAreas: ['security'] });
+    expect(sent).not.toHaveProperty('repositoryExcludedBaseBranches');
+  });
+
+  it('forwards mixed repositoryExcludedBaseBranches verbatim for the org path', async () => {
+    const opts = getSaveOptions('org_42', 'bitbucket');
+
+    const entries = [
+      { repositoryId: 17, repoFullName: 'acme/api', branches: ['release'] },
+      { repositoryId: '17', repoFullName: 'acme/string', branches: ['develop'] },
+      { repositoryId: 'bitbucket-uuid-1', repoFullName: 'acme/bb', branches: ['hotfix'] },
+    ];
+    await opts.mutationFn?.({ repositoryExcludedBaseBranches: entries });
+
+    const sent = orgPatchMutateMock.mock.calls[0]?.[0] as OrgPatch;
+    expect(sent.repositoryExcludedBaseBranches).toEqual(entries);
     expect(sent).not.toHaveProperty('repositoryModelOverrides');
   });
 

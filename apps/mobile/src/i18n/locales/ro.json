@@ -1680,7 +1680,7 @@
     },
     "excludedBranches": {
       "title": "Ramuri de bază omise",
-      "hint": "Recenzorul de cod nu va revizui automat PR-urile din aceste ramuri în niciun depozit. Numele sunt exacte și sensibile la majuscule.",
+      "hint": "Recenzorul de cod nu revizuiește automat cererile de pull request din aceste ramuri în niciun depozit. Folosește nume exacte, sensibile la majuscule. Poți porni în continuare revizuirile și reîncercările manual. Revizuirile omise nu creează o verificare Kilo. Acest lucru poate bloca îmbinarea dacă verificarea este obligatorie.",
       "fieldLabel": "Numele ramurii",
       "placeholder": "nume-ramură",
       "listLabel": "Ramuri omise",
@@ -1691,7 +1691,13 @@
       "limit": "Poți omite până la {{max}} ramuri în toate depozitele.",
       "count_one": "{{displayCount}} ramură",
       "count_few": "{{displayCount}} ramuri",
-      "count_other": "{{displayCount}} de ramuri"
+      "count_other": "{{displayCount}} de ramuri",
+      "repoTitle": "Ramuri omise pe depozit",
+      "repoDescription": "Adaugă ramuri de bază omise suplimentare pentru depozite individuale. Intrările salvate rămân editabile chiar dacă un depozit nu este selectat.",
+      "repoHint": "Se adaugă la lista globală de ramuri omise. Ramurile omise la nivel global se aplică în continuare acestui depozit.",
+      "repoRowHint": "Editează ramurile omise pentru {{repository}}",
+      "repoLimit": "Poți folosi Ramuri omise pentru cel mult {{max}} depozite individuale.",
+      "repoBranchLimit": "Poți omite până la {{max}} ramuri pe depozit."
     }
   },
   "securityAgent": {

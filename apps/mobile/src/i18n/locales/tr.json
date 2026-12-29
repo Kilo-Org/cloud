@@ -1088,7 +1088,7 @@
     },
     "excludedBranches": {
       "title": "Atlanan temel dallar",
-      "hint": "Code Reviewer, herhangi bir depoda bu dallardan gelen pull request'leri otomatik olarak incelemez. Adlar tam ve büyük/küçük harfe duyarlıdır.",
+      "hint": "Kod İnceleyici, herhangi bir depoda bu dallardan gelen çekme isteklerini otomatik olarak incelemez. Tam ve büyük/küçük harfe duyarlı adlar kullan. İncelemeleri ve yeniden denemeleri yine de elle başlatabilirsin. Atlanan incelemeler bir Kilo kontrolü oluşturmaz. Kontrol zorunluysa bu, birleştirmeyi engelleyebilir.",
       "fieldLabel": "Dal adı",
       "placeholder": "dal-adı",
       "listLabel": "Atlanan dallar",
@@ -1098,7 +1098,13 @@
       "invalid": "Boşluk veya kontrol karakteri içermeyen 1-255 karakterlik bir dal adı kullan.",
       "limit": "Tüm depolar genelinde en fazla {{max}} dal atlayabilirsin.",
       "count_one": "{{displayCount}} dal",
-      "count_other": "{{displayCount}} dal"
+      "count_other": "{{displayCount}} dal",
+      "repoTitle": "Depoya göre atlanan dallar",
+      "repoDescription": "Tekil depolar için ek atlanan temel dallar ekle. Kaydedilen girişler, bir depo seçili olmasa bile düzenlenebilir kalır.",
+      "repoHint": "Genel atlama listesine ekler. Genel atlamalar bu depo için yine de geçerlidir.",
+      "repoRowHint": "{{repository}} için atlanan dalları düzenle",
+      "repoLimit": "Dalları atla özelliğini en fazla {{max}} ayrı depo için kullanabilirsin.",
+      "repoBranchLimit": "Depo başına en fazla {{max}} dal atlayabilirsin."
     }
   },
   "securityAgent": {

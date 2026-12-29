@@ -1650,7 +1650,7 @@
     },
     "excludedBranches": {
       "title": "Ngā peka tūāpapa kua whakakorehia",
-      "hint": "Kāore te Kaiarotake waehere e arotake aunoa i ngā tono tōia mai i ēnei peka i tētahi pūranga. He tika tonu ngā ingoa, ā, ka aro ki te pūrua.",
+      "hint": "Kāore te Kaiarotake waehere e arotake aunoa i ngā tono kume mai i ēnei peka i tētahi pūranga. Whakamahia ngā ingoa tika, e aro ana ki te kēhi. Ka taea tonu e koe te tīmata ā-ringa i ngā arotake me ngā whakamātau anō. Kāore ngā arotake kua pekehia e hanga i tētahi whakamātautau Kilo. Ka taea tēnei te aukati i te hanumi mēnā e hiahiatia ana te whakamātautau.",
       "fieldLabel": "Ingoa peka",
       "placeholder": "ingoa-peka",
       "listLabel": "Ngā peka kua whakakorehia",
@@ -1660,7 +1660,13 @@
       "invalid": "Whakamahia he ingoa peka 1-255 pūāhua, kāore he mokowā, he pūāhua whakahaere rānei.",
       "limit": "Ka taea e koe te whakakore kia {{max}} peka puta noa i ngā pūranga katoa.",
       "count_one": "{{displayCount}} peka",
-      "count_other": "{{displayCount}} peka"
+      "count_other": "{{displayCount}} peka",
+      "repoTitle": "Ngā peka kua pekehia mō ia pūranga",
+      "repoDescription": "Tāpiri atu ngā peka taketake kua pekehia mō ngā pūranga takitahi. Ka noho tonu ngā tāurunga kua tiakina kia taea te whakatika ahakoa kāore tētahi pūranga i kōwhiria.",
+      "repoHint": "Ka tāpiri atu ki te rārangi peke whānui. Ka pā tonu ngā pekenga whānui ki tēnei pūranga.",
+      "repoRowHint": "Whakatikahia ngā peka kua pekehia mō {{repository}}",
+      "repoLimit": "Ka taea e koe te whakamahi i te Peke peka mō ngā pūranga takitahi kia tae atu ki te {{max}}.",
+      "repoBranchLimit": "Ka taea e koe te peke kia tae atu ki te {{max}} peka mā ia pūranga."
     }
   },
   "securityAgent": {

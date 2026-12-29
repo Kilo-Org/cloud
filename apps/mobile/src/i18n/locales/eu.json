@@ -1650,7 +1650,7 @@
     },
     "excludedBranches": {
       "title": "Saltatutako oinarrizko adarrak",
-      "hint": "Kode-berrikusleak ez ditu automatikoki berrikusiko adar hauetatik datozen pull requestak inongo biltegitan. Izenak zehatzak dira eta maiuskula/minuskulak bereizten dituzte.",
+      "hint": "Kode-berrikusleak ez ditu automatikoki berrikusten adar horietako PRak inongo biltegitan. Erabili izen zehatzak, maiuskula eta minuskulak bereizita. Oraindik ere eskuz has ditzakezu berrikuspenak eta berriro saiakerak. Saltatutako berrikuspenek ez dute Kilo egiaztapenik sortzen. Horrek bateratzea blokea dezake egiaztapena beharrezkoa bada.",
       "fieldLabel": "Adarraren izena",
       "placeholder": "adar-izena",
       "listLabel": "Saltatutako adarrak",
@@ -1660,7 +1660,13 @@
       "invalid": "Erabili 1-255 karaktereko adar-izena, zuriunerik eta kontrol-karaktererik gabe.",
       "limit": "Gehienez {{max}} adar saltatu ditzakezu biltegi guztietan.",
       "count_one": "{{displayCount}} adar",
-      "count_other": "{{displayCount}} adar"
+      "count_other": "{{displayCount}} adar",
+      "repoTitle": "Saltatutako adarrak biltegika",
+      "repoDescription": "Gehitu oinarrizko adar saltatu gehigarriak biltegi bakoitzeko. Gordetako sarrerak editagarriak izaten jarraitzen dute biltegia hautatuta ez dagoenean ere.",
+      "repoHint": "Saltatze-zerrenda globalera gehitzen du. Saltatze globalek biltegi honetan ere aplikatzen jarraitzen dute.",
+      "repoRowHint": "Editatu {{repository}} biltegiaren saltatutako adarrak",
+      "repoLimit": "Saltatu adarrak erabil dezakezu gehienez {{max}} banakako biltegitan.",
+      "repoBranchLimit": "Biltegi bakoitzeko gehienez {{max}} adar salta ditzakezu."
     }
   },
   "securityAgent": {

@@ -1092,7 +1092,7 @@
     },
     "excludedBranches": {
       "title": "Ramas base omitidas",
-      "hint": "El Revisor de código no revisará automáticamente las solicitudes de extracción de estas ramas en ningún repositorio. Los nombres distinguen mayúsculas y minúsculas y deben coincidir exactamente.",
+      "hint": "El Revisor de código no revisa automáticamente las pull requests de estas ramas en ningún repositorio. Usa nombres exactos y sensibles a mayúsculas y minúsculas. Aún puedes iniciar revisiones y reintentos manualmente. Las revisiones omitidas no crean una comprobación de Kilo. Esto puede bloquear la fusión si la comprobación es obligatoria.",
       "fieldLabel": "Nombre de la rama",
       "placeholder": "nombre-de-rama",
       "listLabel": "Ramas omitidas",
@@ -1103,7 +1103,13 @@
       "limit": "Puedes omitir hasta {{max}} ramas en todos los repositorios.",
       "count_one": "{{displayCount}} rama",
       "count_many": "{{displayCount}} ramas",
-      "count_other": "{{displayCount}} ramas"
+      "count_other": "{{displayCount}} ramas",
+      "repoTitle": "Ramas omitidas por repositorio",
+      "repoDescription": "Añade ramas base omitidas adicionales para repositorios individuales. Las entradas guardadas siguen siendo editables aunque no se seleccione un repositorio.",
+      "repoHint": "Se añade a la lista global de omisiones. Las omisiones globales siguen aplicándose a este repositorio.",
+      "repoRowHint": "Edita las ramas omitidas para {{repository}}",
+      "repoLimit": "Puedes usar Omitir ramas para hasta {{max}} repositorios individuales.",
+      "repoBranchLimit": "Puedes omitir hasta {{max}} ramas por repositorio."
     }
   },
   "securityAgent": {

@@ -1650,7 +1650,7 @@
     },
     "excludedBranches": {
       "title": "Grunngreinar sem sleppt er",
-      "hint": "Kóðarýni yfirfer ekki sjálfkrafa pull-beiðnir frá þessum greinum í neinni geymslu. Nöfnin verða að vera nákvæm og greina háð stafstærð.",
+      "hint": "Kóðarýni yfirfer ekki sjálfkrafa PR frá þessum greinum í neinni geymslu. Notaðu nákvæm nöfn, með tilliti til há- og lágstafa. Þú getur samt hafið yfirferðir og endurtilraunir handvirkt. Yfirferðir sem eru sleppt búa ekki til Kilo-athugun. Þetta getur hindrað sameiningu ef athugunar er krafist.",
       "fieldLabel": "Heiti greinar",
       "placeholder": "heiti-greinar",
       "listLabel": "Greinar sem sleppt er",
@@ -1660,7 +1660,13 @@
       "invalid": "Notaðu heiti greinar með 1-255 stöfum án bilstafa eða stýristafna.",
       "limit": "Þú getur sleppt allt að {{max}} greinum í öllum geymslum.",
       "count_one": "{{displayCount}} grein",
-      "count_other": "{{displayCount}} greinar"
+      "count_other": "{{displayCount}} greinar",
+      "repoTitle": "Greinar sem eru sleppt eftir geymslu",
+      "repoDescription": "Bættu við aukagrunngreinum sem eru sleppt fyrir einstakar geymslur. Vistaðar færslur eru áfram breytanlegar jafnvel þótt geymsla sé ekki valin.",
+      "repoHint": "Bætist við altæka sleppilistann. Altækar sleppingar gilda áfram fyrir þessa geymslu.",
+      "repoRowHint": "Breyta slepptum greinum fyrir {{repository}}",
+      "repoLimit": "Þú getur notað Sleppa greinum fyrir allt að {{max}} einstakar geymslur.",
+      "repoBranchLimit": "Þú getur sleppt allt að {{max}} greinum á hverri geymslu."
     }
   },
   "securityAgent": {

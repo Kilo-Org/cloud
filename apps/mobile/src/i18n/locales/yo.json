@@ -1626,7 +1626,7 @@
     },
     "excludedBranches": {
       "title": "Àwọn ẹ̀ka ìpìlẹ̀ tí a fò",
-      "hint": "Olùṣàyẹ̀wò Kóòdù kò ní ṣe àtúnyẹ̀wò àwọn ìbéèrè ìfàwọlé láti inú àwọn ẹ̀ka wọ̀nyí ní ibi ìpamọ́ kóòdù kankan lọ́nà aládàáṣiṣẹ́. Àwọn orúkọ gbọdọ̀ bára mu ní déédé, a sì máa ń fi ìyàtọ̀ láàrin lẹ́tà ńlá àti kékeré ṣe.",
+      "hint": "Olùṣàyẹ̀wò Kóòdù kì í ṣàtúnyẹ̀wò àwọn ìbéèrè fà láti àwọn ẹ̀ka wọ̀nyí lọ́nà aládàáṣiṣẹ́ ní ibi ìpamọ́ èyíkéyìí. Lo àwọn orúkọ tó péye, tí ó ní ìtẹ̀mọ́ fún ọ̀rọ̀ ńlá àti kékeré. O ṣì lè bẹ̀rẹ̀ àwọn àtúnyẹ̀wò àti àwọn àtúngbìyànjú pẹ̀lú ọwọ́. Àwọn àtúnyẹ̀wò tí a fojú fo kì í dá ìṣàyẹ̀wò Kilo. Èyí lè dènà mímúpapọ̀ bí ìṣàyẹ̀wò náà bá jẹ́ dandan.",
       "fieldLabel": "Orúkọ ẹ̀ka",
       "placeholder": "orúkọ-ẹ̀ka",
       "listLabel": "Àwọn ẹ̀ka tí a fò",
@@ -1635,7 +1635,13 @@
       "emptyTitle": "Kò sí ẹ̀ka tí a fò",
       "invalid": "Lo orúkọ ẹ̀ka tó ní àwọn àmì 1-255 láìsí àlàfo tàbí àwọn àmì ìṣàkóso.",
       "limit": "O lè fò tó {{max}} ẹ̀ka ní gbogbo àwọn ibi ìpamọ́.",
-      "count_other": "{{displayCount}} ẹ̀ka"
+      "count_other": "{{displayCount}} ẹ̀ka",
+      "repoTitle": "Àwọn ẹ̀ka tí a fojú fo fún ibi ìpamọ́",
+      "repoDescription": "Fi àwọn ẹ̀ka ìpìlẹ̀ àfikún tí a fojú fo kún fún àwọn ibi ìpamọ́ kọ̀ọ̀kan. Àwọn ìkọsílẹ̀ tí a ti fipamọ́ ṣì wà ní àtúnṣe rẹ̀ kódà nígbà tí a kò bá yan ibi ìpamọ́.",
+      "repoHint": "Ó ń fi kún àkójọ fífo àgbáyé. Àwọn fífo àgbáyé ṣì kan ibi ìpamọ́ yìí.",
+      "repoRowHint": "Ṣàtúnṣe àwọn ẹ̀ka tí a fojú fo fún {{repository}}",
+      "repoLimit": "O lè lo Fífo àwọn ẹ̀ka fún àwọn ibi ìpamọ́ kọ̀ọ̀kan tí ó tó {{max}}.",
+      "repoBranchLimit": "O lè fojú fo ó tó {{max}} ẹ̀ka fún ibi ìpamọ́ kọ̀ọ̀kan."
     }
   },
   "securityAgent": {

@@ -19,9 +19,12 @@ import {
   TOUCH_TARGET_CLASS,
 } from '@/lib/a11y/tap-target';
 import {
+  decideExcludedBranchAdd,
   decideGlobalExcludedBranchAdd,
   type ExcludedBranchAddError,
   MAX_EXCLUDED_BASE_BRANCHES,
+  MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY,
+  MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES,
 } from '@/lib/code-reviewer-excluded-branches';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { cn } from '@/lib/utils';
@@ -48,11 +51,15 @@ export function ExcludedBranchesSkeleton() {
 export function ExcludedBranchesEditor({
   branches,
   disabled = false,
+  scope = 'global',
+  repositoryEntryCount = 0,
   onAdd,
   onRemove,
 }: Readonly<{
   branches: readonly string[];
   disabled?: boolean;
+  scope?: 'global' | 'repository';
+  repositoryEntryCount?: number;
   onAdd: (branch: string) => void;
   onRemove: (branch: string) => void;
 }>) {
@@ -76,10 +83,19 @@ export function ExcludedBranchesEditor({
     if (disabled) {
       return;
     }
-    const decision = decideGlobalExcludedBranchAdd({
-      value: draftRef.current,
-      existingBranches: branches,
-    });
+    const decision =
+      scope === 'global'
+        ? decideGlobalExcludedBranchAdd({
+            value: draftRef.current,
+            existingBranches: branches,
+          })
+        : decideExcludedBranchAdd({
+            value: draftRef.current,
+            scope,
+            existingBranches: branches,
+            createsRepositoryEntry: branches.length === 0,
+            repositoryEntryCount,
+          });
     if (decision.accepted) {
       onAdd(decision.branch);
       clearInput();
@@ -96,12 +112,31 @@ export function ExcludedBranchesEditor({
   if (error === 'invalid') {
     errorMessage = t('codeReviewer.excludedBranches.invalid');
   } else if (error === 'limit') {
-    errorMessage = t('codeReviewer.excludedBranches.limit', { max: MAX_EXCLUDED_BASE_BRANCHES });
+    if (scope === 'global') {
+      errorMessage = t('codeReviewer.excludedBranches.limit', { max: MAX_EXCLUDED_BASE_BRANCHES });
+    } else if (
+      branches.length === 0 &&
+      repositoryEntryCount >= MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES
+    ) {
+      errorMessage = t('codeReviewer.excludedBranches.repoLimit', {
+        max: MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES,
+      });
+    } else {
+      errorMessage = t('codeReviewer.excludedBranches.repoBranchLimit', {
+        max: MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY,
+      });
+    }
   }
 
   return (
     <View className="gap-6">
-      <Text variant="muted">{t('codeReviewer.excludedBranches.hint')}</Text>
+      <Text variant="muted">
+        {t(
+          scope === 'global'
+            ? 'codeReviewer.excludedBranches.hint'
+            : 'codeReviewer.excludedBranches.repoHint'
+        )}
+      </Text>
       {disabled ? (
         <Text variant="caption">{t('securityAgent.sla.permissionNote')}</Text>
       ) : (

@@ -1650,7 +1650,7 @@
     },
     "excludedBranches": {
       "title": "Basisgrener som hoppes over",
-      "hint": "Kodegjennomgangen vil ikke automatisk gjennomgå pull requests fra disse grenene i noen kodelager. Navnene må være nøyaktige og skiller mellom store og små bokstaver.",
+      "hint": "Kodeanmelderen gjennomgår ikke automatisk pull-forespørsler fra disse grenene i noe kodelager. Bruk nøyaktige navn der store og små bokstaver skilles. Du kan fortsatt starte gjennomganger og nye forsøk manuelt. Gjennomganger som hoppes over oppretter ikke en Kilo-sjekk. Dette kan blokkere sammenslåing hvis sjekken er påkrevd.",
       "fieldLabel": "Grennavn",
       "placeholder": "grennavn",
       "listLabel": "Grener som hoppes over",
@@ -1660,7 +1660,13 @@
       "invalid": "Bruk et grennavn på 1-255 tegn uten mellomrom eller kontrolltegn.",
       "limit": "Du kan hoppe over opptil {{max}} grener på tvers av alle kodelagre.",
       "count_one": "{{displayCount}} gren",
-      "count_other": "{{displayCount}} grener"
+      "count_other": "{{displayCount}} grener",
+      "repoTitle": "Hopp over grener per kodelager",
+      "repoDescription": "Legg til ekstra basisgrener som skal hoppes over, for enkelte kodelagere. Lagrede oppføringer forblir redigerbare selv når et kodelager ikke er valgt.",
+      "repoHint": "Legges til den globale hopp-over-listen. Globale hopp-over gjelder fortsatt for dette kodelageret.",
+      "repoRowHint": "Rediger grener som hoppes over for {{repository}}",
+      "repoLimit": "Du kan bruke Hopp over grener for opptil {{max}} enkelte kodelagere.",
+      "repoBranchLimit": "Du kan hoppe over opptil {{max}} grener per kodelager."
     }
   },
   "securityAgent": {

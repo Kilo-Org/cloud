@@ -1740,7 +1740,7 @@
     },
     "excludedBranches": {
       "title": "Brainsí bonn scipeáilte",
-      "hint": "Ní dhéanfaidh an tAthbhreithneoir cóid athbhreithniú uathoibríoch ar iarratais tarraingthe ó na brainsí seo in aon stór. Tá na hainmneacha cruinn agus cás-íogair.",
+      "hint": "Ní dhéanann an tAthbhreithneoir cóid athbhreithniú uathoibríoch ar iarratais tarraingthe ó na brainsí seo in aon stór. Úsáid ainmneacha cruinne, cás-íogair. Is féidir leat athbhreithnithe agus iarrachtaí arís a thosú de láimh fós. Ní chruthaíonn athbhreithnithe scioptha seiceáil Kilo. Féadfaidh sé seo cumasc a chosc má theastaíonn an tseiceáil.",
       "fieldLabel": "Ainm an bhrainse",
       "placeholder": "ainm-an-bhrainse",
       "listLabel": "Brainsí scipeáilte",
@@ -1753,7 +1753,13 @@
       "count_two": "{{displayCount}} bhrainse",
       "count_few": "{{displayCount}} bhrainse",
       "count_many": "{{displayCount}} mbrainse",
-      "count_other": "{{displayCount}} brainsí"
+      "count_other": "{{displayCount}} brainsí",
+      "repoTitle": "Brainsí scioptha de réir stóir",
+      "repoDescription": "Cuir brainsí bonn scioptha breise leis le haghaidh stórtha aonair. Fanann iontrálacha sábháilte in-eagarthóireacht fiú nuair nach bhfuil stór roghnaithe.",
+      "repoHint": "Cuireann sé seo leis an liosta scioptha domhanda. Bíonn scioptha domhanda i bhfeidhm don stór seo fós.",
+      "repoRowHint": "Cuir brainsí scioptha in eagar le haghaidh {{repository}}",
+      "repoLimit": "Is féidir leat Brainsí scioptha a úsáid do suas le {{max}} stór aonair.",
+      "repoBranchLimit": "Is féidir leat suas le {{max}} brainse a scipeáil in aghaidh an stóir."
     }
   },
   "securityAgent": {

@@ -1650,7 +1650,7 @@
     },
     "excludedBranches": {
       "title": "Överhoppade basgrenar",
-      "hint": "Code Reviewer granskar inte automatiskt pull requests från dessa grenar i något kodarkiv. Namnen är exakta och skiftlägeskänsliga.",
+      "hint": "Code Reviewer granskar inte automatiskt pull-förfrågningar från dessa grenar i något kodarkiv. Använd exakta, skiftlägeskänsliga namn. Du kan fortfarande starta granskningar och omförsök manuellt. Överhoppade granskningar skapar ingen Kilo-kontroll. Detta kan blockera sammanfogning om kontrollen krävs.",
       "fieldLabel": "Grennamn",
       "placeholder": "grennamn",
       "listLabel": "Överhoppade grenar",
@@ -1660,7 +1660,13 @@
       "invalid": "Använd ett grennamn på 1–255 tecken utan blanksteg eller styrtecken.",
       "limit": "Du kan hoppa över upp till {{max}} grenar totalt i alla kodarkiv.",
       "count_one": "{{displayCount}} gren",
-      "count_other": "{{displayCount}} grenar"
+      "count_other": "{{displayCount}} grenar",
+      "repoTitle": "Överhoppade grenar per kodarkiv",
+      "repoDescription": "Lägg till extra överhoppade basgrenar för enskilda kodarkiv. Sparade poster förblir redigerbara även när ett kodarkiv inte är valt.",
+      "repoHint": "Läggs till i den globala hopplistan. Globala överhoppningar gäller fortfarande för detta kodarkiv.",
+      "repoRowHint": "Redigera överhoppade grenar för {{repository}}",
+      "repoLimit": "Du kan använda Hoppa över grenar för upp till {{max}} enskilda kodarkiv.",
+      "repoBranchLimit": "Du kan hoppa över upp till {{max}} grenar per kodarkiv."
     }
   },
   "securityAgent": {

@@ -1058,7 +1058,7 @@
     },
     "excludedBranches": {
       "title": "Rami base ignorati",
-      "hint": "Code Reviewer non revisionerà automaticamente le pull request da questi rami in qualsiasi repository. I nomi sono esatti e distinguono tra maiuscole e minuscole.",
+      "hint": "Code Reviewer non esamina automaticamente le pull request da questi rami in nessun repository. Usa nomi esatti, con distinzione tra maiuscole e minuscole. Puoi comunque avviare revisioni e nuovi tentativi manualmente. Le revisioni saltate non creano un controllo Kilo. Questo può bloccare l'unione se il controllo è obbligatorio.",
       "fieldLabel": "Nome del ramo",
       "placeholder": "nome-ramo",
       "listLabel": "Rami ignorati",
@@ -1069,7 +1069,13 @@
       "limit": "Puoi ignorare fino a {{max}} rami in tutti i repository.",
       "count_one": "{{displayCount}} ramo",
       "count_many": "{{displayCount}} rami",
-      "count_other": "{{displayCount}} rami"
+      "count_other": "{{displayCount}} rami",
+      "repoTitle": "Rami saltati per repository",
+      "repoDescription": "Aggiungi rami di base saltati aggiuntivi per singoli repository. Le voci salvate restano modificabili anche quando un repository non è selezionato.",
+      "repoHint": "Si aggiunge all'elenco globale dei rami saltati. I salti globali si applicano comunque a questo repository.",
+      "repoRowHint": "Modifica i rami saltati per {{repository}}",
+      "repoLimit": "Puoi usare l'opzione Salta rami per un massimo di {{max}} singoli repository.",
+      "repoBranchLimit": "Puoi saltare fino a {{max}} rami per repository."
     }
   },
   "securityAgent": {

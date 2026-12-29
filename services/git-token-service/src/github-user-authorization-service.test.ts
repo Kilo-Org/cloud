@@ -96,6 +96,7 @@ vi.mock('@kilocode/db/client', () => ({
               database.tokenSelects += 1;
             }
             if (table === kilocode_users) {
+              if (database.accountBlocked) return [];
               const row: Record<string, unknown> = {
                 blockedReason: null,
                 deletionRequestedAt: null,
@@ -755,6 +756,43 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
         headers: expect.objectContaining({ Authorization: 'Bearer refreshed-access' }),
       })
     );
+  });
+
+  it('does not return a refreshed token when the account becomes suspended during refresh', async () => {
+    const row = makeRow();
+    row.access_token_expires_at = new Date(Date.now() - 1000).toISOString();
+    const refreshedRow = {
+      ...makeRow(activePublicKey, 'active', {
+        access: 'refreshed-access',
+        refresh: 'refreshed-refresh',
+      }),
+      credential_version: 2,
+      access_token_expires_at: new Date(Date.now() + 3600 * 1000).toISOString(),
+      refresh_token_expires_at: new Date(Date.now() + 7200 * 1000).toISOString(),
+    };
+    database.rows = [row];
+    database.updatedRow = refreshedRow;
+    const fetchMock = vi.fn().mockImplementationOnce(async () => {
+      database.accountBlocked = true;
+      // The outer query already recorded its availability condition; only this
+      // post-refresh check should see the newly suspended account.
+      database.accountConditions = [];
+      return Response.json({
+        access_token: 'refreshed-access',
+        expires_in: 3600,
+        refresh_token: 'refreshed-refresh',
+        refresh_token_expires_in: 7200,
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await makeService().selectUserAuthorization({
+      userId: 'user_1',
+      githubRepo: 'acme/repo',
+    });
+
+    expect(result).toEqual({ selected: false, reason: 'no_user_authorization' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('classifies wrong-scope envelope material without exposing crypto details', async () => {

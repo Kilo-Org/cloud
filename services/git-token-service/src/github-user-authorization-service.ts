@@ -133,6 +133,18 @@ function availableKiloAccount(db: Pick<WorkerDb, 'select'>, userId: string) {
   );
 }
 
+async function isKiloAccountAvailable(
+  db: Pick<WorkerDb, 'select'>,
+  userId: string
+): Promise<boolean> {
+  const [account] = await db
+    .select({ id: kilocode_users.id })
+    .from(kilocode_users)
+    .where(and(eq(kilocode_users.id, userId), availableAccountCondition()))
+    .limit(1);
+  return account !== undefined;
+}
+
 export type GitHubRepoPushPermissionCache = {
   get(key: string): boolean;
   getRepository(key: string): GitHubProbedRepositoryMetadata | undefined;
@@ -283,6 +295,13 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
         }
         if (typeof refreshResult === 'object') {
           if (refreshResult.authorization.revoked_at) {
+            this.invalidateCredentialCaches(authorization.id);
+            return { selected: false, reason: 'no_user_authorization' };
+          }
+          // The refresh row was updated with `revoked_at IS NULL`, so re-check
+          // account availability after the in-flight refresh before releasing
+          // its access token.
+          if (!(await isKiloAccountAvailable(db, params.userId))) {
             this.invalidateCredentialCaches(authorization.id);
             return { selected: false, reason: 'no_user_authorization' };
           }

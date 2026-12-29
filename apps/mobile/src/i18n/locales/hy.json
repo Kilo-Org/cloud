@@ -5080,7 +5080,14 @@
     "activeUsers": "Ակտիվ օգտվողներ",
     "activeBots": "Ակտիվ բոտեր",
     "activeBotsCount_one": "+ {{displayCount}} բոտ",
-    "activeBotsCount_other": "+ {{displayCount}} բոտ"
+    "activeBotsCount_other": "+ {{displayCount}} բոտ",
+    "costBasis": {
+      "picker": "Արժեքի հիմք",
+      "billed": "Հաշվարկված արժեք",
+      "market": "Շուկայական գնահատում",
+      "estMarketCost": "Մոտավոր շուկայական արժեք",
+      "avgMarketPerRequest": "Միջին շուկայական / հարցում"
+    }
   },
   "integrations": {
     "title": "Ինտեգրումներ",

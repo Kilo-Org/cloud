@@ -5080,7 +5080,14 @@
     "activeUsers": "ସକ୍ରିୟ ବ୍ୟବହାରକାରୀ",
     "activeBots": "ସକ୍ରିୟ ବଟ୍",
     "activeBotsCount_one": "+ {{displayCount}} ବଟ୍",
-    "activeBotsCount_other": "+ {{displayCount}} ବଟ୍"
+    "activeBotsCount_other": "+ {{displayCount}} ବଟ୍",
+    "costBasis": {
+      "picker": "ଖର୍ଚ୍ଚ ଆଧାର",
+      "billed": "ବିଲ୍ କରାଯାଇଥିବା ଖର୍ଚ୍ଚ",
+      "market": "ବଜାର ଅନୁମାନ",
+      "estMarketCost": "ଅନୁମାନିତ ବଜାର ଖର୍ଚ୍ଚ",
+      "avgMarketPerRequest": "ହାରାହାରି ବଜାର / ଅନୁରୋଧ"
+    }
   },
   "integrations": {
     "title": "ଇଣ୍ଟିଗ୍ରେସନ୍",

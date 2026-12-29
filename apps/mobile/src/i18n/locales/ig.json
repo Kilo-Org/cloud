@@ -4997,7 +4997,14 @@
     "unattributed": "Ekenyeghị",
     "activeUsers": "Ndị ọrụ na-arụ ọrụ",
     "activeBots": "Bọt ndị na-arụ ọrụ",
-    "activeBotsCount_other": "+ {{displayCount}} bọt"
+    "activeBotsCount_other": "+ {{displayCount}} bọt",
+    "costBasis": {
+      "picker": "Ntọala ọnụahịa",
+      "billed": "Ụgwọ a na-akwụ",
+      "market": "Atụmatụ ahịa",
+      "estMarketCost": "Atụmatụ ụgwọ ahịa",
+      "avgMarketPerRequest": "Nkezi ahịa / arịrịọ"
+    }
   },
   "integrations": {
     "title": "Njikọ",

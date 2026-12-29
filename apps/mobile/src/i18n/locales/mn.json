@@ -5080,7 +5080,14 @@
     "activeUsers": "Идэвхтэй хэрэглэгчид",
     "activeBots": "Идэвхтэй ботууд",
     "activeBotsCount_one": "+ {{displayCount}} бот",
-    "activeBotsCount_other": "+ {{displayCount}} бот"
+    "activeBotsCount_other": "+ {{displayCount}} бот",
+    "costBasis": {
+      "picker": "Зардлын суурь",
+      "billed": "Нэхэмжилсэн зардал",
+      "market": "Зах зээлийн тооцоо",
+      "estMarketCost": "Тооц. зах зээлийн зардал",
+      "avgMarketPerRequest": "Дундаж зах зээл / хүсэлт"
+    }
   },
   "integrations": {
     "title": "Интеграцууд",

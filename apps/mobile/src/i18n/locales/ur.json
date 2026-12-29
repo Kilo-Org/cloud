@@ -5080,7 +5080,14 @@
     "activeUsers": "فعال صارفین",
     "activeBots": "فعال بوٹس",
     "activeBotsCount_one": "+ {{displayCount}} بوٹ",
-    "activeBotsCount_other": "+ {{displayCount}} بوٹس"
+    "activeBotsCount_other": "+ {{displayCount}} بوٹس",
+    "costBasis": {
+      "picker": "لاگت کی بنیاد",
+      "billed": "بل شدہ لاگت",
+      "market": "مارکیٹ تخمینہ",
+      "estMarketCost": "متوقع مارکیٹ لاگت",
+      "avgMarketPerRequest": "اوسط مارکیٹ / درخواست"
+    }
   },
   "integrations": {
     "title": "انٹیگریشنز",

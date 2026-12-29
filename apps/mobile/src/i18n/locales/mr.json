@@ -5080,7 +5080,14 @@
     "activeUsers": "सक्रिय वापरकर्ते",
     "activeBots": "सक्रिय बॉट",
     "activeBotsCount_one": "+ {{displayCount}} बॉट",
-    "activeBotsCount_other": "+ {{displayCount}} बॉट्स"
+    "activeBotsCount_other": "+ {{displayCount}} बॉट्स",
+    "costBasis": {
+      "picker": "खर्चाचा आधार",
+      "billed": "बिल केलेला खर्च",
+      "market": "बाजार अंदाज",
+      "estMarketCost": "अंदाजित बाजार खर्च",
+      "avgMarketPerRequest": "सरासरी बाजार / विनंती"
+    }
   },
   "integrations": {
     "title": "इंटिग्रेशन्स",

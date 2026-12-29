@@ -5175,7 +5175,14 @@
     "activeBots": "Roboți activi",
     "activeBotsCount_one": "+ {{displayCount}} robot",
     "activeBotsCount_few": "+ {{displayCount}} roboți",
-    "activeBotsCount_other": "+ {{displayCount}} roboți"
+    "activeBotsCount_other": "+ {{displayCount}} roboți",
+    "costBasis": {
+      "picker": "Bază de cost",
+      "billed": "Cost facturat",
+      "market": "Estimare de piață",
+      "estMarketCost": "Cost de piață estimat",
+      "avgMarketPerRequest": "Medie piață / cerere"
+    }
   },
   "integrations": {
     "title": "Integrări",

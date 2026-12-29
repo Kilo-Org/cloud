@@ -5080,7 +5080,14 @@
     "activeUsers": "Aktiivsed kasutajad",
     "activeBots": "Aktiivsed robotid",
     "activeBotsCount_one": "+ {{displayCount}} robot",
-    "activeBotsCount_other": "+ {{displayCount}} robotit"
+    "activeBotsCount_other": "+ {{displayCount}} robotit",
+    "costBasis": {
+      "picker": "Kulubaas",
+      "billed": "Arveldatud kulu",
+      "market": "Turuhinnang",
+      "estMarketCost": "Hinnanguline turukulu",
+      "avgMarketPerRequest": "Keskm. turg / päring"
+    }
   },
   "integrations": {
     "title": "Integratsioonid",

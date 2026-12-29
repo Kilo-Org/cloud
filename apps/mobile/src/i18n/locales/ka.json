@@ -5080,7 +5080,14 @@
     "activeUsers": "აქტიური მომხმარებლები",
     "activeBots": "აქტიური ბოტები",
     "activeBotsCount_one": "+ {{displayCount}} ბოტი",
-    "activeBotsCount_other": "+ {{displayCount}} ბოტი"
+    "activeBotsCount_other": "+ {{displayCount}} ბოტი",
+    "costBasis": {
+      "picker": "ღირებულების საფუძველი",
+      "billed": "დარიცხული ღირებულება",
+      "market": "საბაზრო შეფასება",
+      "estMarketCost": "სავ. საბაზრო ღირებულება",
+      "avgMarketPerRequest": "საშ. საბაზრო ღირებულება / მოთხ"
+    }
   },
   "integrations": {
     "title": "ინტეგრაციები",

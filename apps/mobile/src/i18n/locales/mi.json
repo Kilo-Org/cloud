@@ -5080,7 +5080,14 @@
     "activeUsers": "Ngā kaiwhakamahi hohe",
     "activeBots": "Ngā karetao hohe",
     "activeBotsCount_one": "+ {{displayCount}} karetao",
-    "activeBotsCount_other": "+ {{displayCount}} karetao"
+    "activeBotsCount_other": "+ {{displayCount}} karetao",
+    "costBasis": {
+      "picker": "Pūtake utu",
+      "billed": "Utu kua pirea",
+      "market": "Whakatau tata mākete",
+      "estMarketCost": "Utu mākete whakatau tata",
+      "avgMarketPerRequest": "Toharite mākete / tono"
+    }
   },
   "integrations": {
     "title": "Ngā Tūhononga",

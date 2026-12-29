@@ -5365,7 +5365,14 @@
     "activeBotsCount_two": "+ {{displayCount}} bhot",
     "activeBotsCount_few": "+ {{displayCount}} bhot",
     "activeBotsCount_many": "+ {{displayCount}} mbot",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "costBasis": {
+      "picker": "Bunús an chostais",
+      "billed": "Costas muirearaithe",
+      "market": "Meastachán margaidh",
+      "estMarketCost": "Meast. costas margaidh",
+      "avgMarketPerRequest": "Meánmhargadh / iarratas"
+    }
   },
   "integrations": {
     "title": "Comhtháthuithe",

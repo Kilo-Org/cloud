@@ -5175,7 +5175,14 @@
     "activeBots": "Aktivni botovi",
     "activeBotsCount_one": "+ {{displayCount}} dodatni bot",
     "activeBotsCount_few": "+ {{displayCount}} bota",
-    "activeBotsCount_other": "+ {{displayCount}} botova"
+    "activeBotsCount_other": "+ {{displayCount}} botova",
+    "costBasis": {
+      "picker": "Osnova obračuna troškova",
+      "billed": "Fakturisani trošak",
+      "market": "Tržišna procjena",
+      "estMarketCost": "Proc. tržišni trošak",
+      "avgMarketPerRequest": "Prosj. tržišni trošak / zahtjev"
+    }
   },
   "integrations": {
     "title": "Integracije",

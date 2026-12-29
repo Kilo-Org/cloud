@@ -5270,7 +5270,14 @@
     "activeBotsCount_one": "+ {{displayCount}} бот",
     "activeBotsCount_few": "+ {{displayCount}} бота",
     "activeBotsCount_many": "+ {{displayCount}} ботов",
-    "activeBotsCount_other": "+ {{displayCount}} ботов"
+    "activeBotsCount_other": "+ {{displayCount}} ботов",
+    "costBasis": {
+      "picker": "База расчёта стоимости",
+      "billed": "Стоимость по счёту",
+      "market": "Рыночная оценка",
+      "estMarketCost": "Оцен. рыночная стоимость",
+      "avgMarketPerRequest": "Ср. рыночная стоимость / запрос"
+    }
   },
   "integrations": {
     "title": "Интеграции",

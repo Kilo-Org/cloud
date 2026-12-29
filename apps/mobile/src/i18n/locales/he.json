@@ -5175,7 +5175,14 @@
     "activeBots": "בוטים פעילים",
     "activeBotsCount_one": "+ {{displayCount}} בוט",
     "activeBotsCount_two": "+ {{displayCount}} בוטים",
-    "activeBotsCount_other": "+ {{displayCount}} בוטים"
+    "activeBotsCount_other": "+ {{displayCount}} בוטים",
+    "costBasis": {
+      "picker": "בסיס עלות",
+      "billed": "עלות מחויבת",
+      "market": "הערכת שוק",
+      "estMarketCost": "עלות שוק משוערת",
+      "avgMarketPerRequest": "ממוצע שוק / בקשה"
+    }
   },
   "integrations": {
     "title": "אינטגרציות",

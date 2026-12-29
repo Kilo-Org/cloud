@@ -5270,7 +5270,14 @@
     "activeBotsCount_one": "+ {{displayCount}} бот",
     "activeBotsCount_few": "+ {{displayCount}} боти",
     "activeBotsCount_many": "+ {{displayCount}} ботів",
-    "activeBotsCount_other": "+ {{displayCount}} бота"
+    "activeBotsCount_other": "+ {{displayCount}} бота",
+    "costBasis": {
+      "picker": "База вартості",
+      "billed": "Виставлена вартість",
+      "market": "Ринкова оцінка",
+      "estMarketCost": "Оцін. ринкова вартість",
+      "avgMarketPerRequest": "Сер. ринкова / запит"
+    }
   },
   "integrations": {
     "title": "Інтеграції",

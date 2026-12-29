@@ -4992,7 +4992,14 @@
     "unattributed": "未歸屬",
     "activeUsers": "活躍使用者",
     "activeBots": "活躍機器人",
-    "activeBotsCount_other": "+ {{displayCount}} 個機器人"
+    "activeBotsCount_other": "+ {{displayCount}} 個機器人",
+    "costBasis": {
+      "picker": "費用基準",
+      "billed": "計費費用",
+      "market": "市場估值",
+      "estMarketCost": "預估市場費用",
+      "avgMarketPerRequest": "平均市場費用 / 請求"
+    }
   },
   "integrations": {
     "title": "整合",

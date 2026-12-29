@@ -5080,7 +5080,14 @@
     "activeUsers": "செயலில் உள்ள பயனர்கள்",
     "activeBots": "செயலில் உள்ள போட்கள்",
     "activeBotsCount_one": "+ {{displayCount}} போட்",
-    "activeBotsCount_other": "+ {{displayCount}} போட்கள்"
+    "activeBotsCount_other": "+ {{displayCount}} போட்கள்",
+    "costBasis": {
+      "picker": "செலவு அடிப்படை",
+      "billed": "பில் செய்யப்பட்ட செலவு",
+      "market": "சந்தை மதிப்பீடு",
+      "estMarketCost": "மதிப்பிடப்பட்ட சந்தை செலவு",
+      "avgMarketPerRequest": "சராசரி சந்தை / கோரிக்கை"
+    }
   },
   "integrations": {
     "title": "ஒருங்கிணைப்புகள்",

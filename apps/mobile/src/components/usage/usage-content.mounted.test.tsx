@@ -717,6 +717,100 @@ describe('UsageContent detailed breakdown entry', () => {
   });
 });
 
+describe('UsageContent cost basis', () => {
+  const costBasisControl = (
+    renderer: Awaited<ReturnType<typeof renderWithProviders>>['renderer']
+  ) =>
+    renderer.root.find(
+      node =>
+        Object.is(node.type, 'SegmentedControl') &&
+        node.props.accessibilityLabel === i18n.t('usage.costBasis.picker')
+    );
+
+  it('defaults to billed cost and switches tiles, metric and hook input to market', async () => {
+    usage.calls = [];
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+    const picker = costBasisControl(renderer);
+    expect(picker.props.value).toBe('cost');
+    expect((picker.props.options as { label: string }[]).map(option => option.label)).toEqual([
+      i18n.t('usage.costBasis.billed'),
+      i18n.t('usage.costBasis.market'),
+    ]);
+    expect(usage.calls.at(-1)?.[5]).toBe('cost');
+    expect(accessibleTileLabels(renderer)).toEqual([
+      'Cost, \u2066$5\u2069',
+      'Requests, 12',
+      `Tokens, compact:2400, ${DETAIL}`,
+      'Avg cost / req, \u2066$0.0025\u2069',
+    ]);
+
+    act(() => {
+      (picker.props.onChange as (value: string) => void)('market');
+    });
+
+    expect(usage.calls.at(-1)?.[5]).toBe('market');
+    expect(accessibleTileLabels(renderer)).toEqual([
+      'Est. market cost, \u2066$5\u2069',
+      'Requests, 12',
+      `Tokens, compact:2400, ${DETAIL}`,
+      'Avg market / req, \u2066$0.0025\u2069',
+    ]);
+    const metricPicker = renderer.root.find(
+      node =>
+        Object.is(node.type, 'SegmentedControl') &&
+        node.props.accessibilityLabel === i18n.t('usage.metricPicker')
+    );
+    const costOption = (metricPicker.props.options as { value: string; label: string }[]).find(
+      option => option.value === 'cost'
+    );
+    expect(costOption?.label).toBe(i18n.t('usage.costBasis.estMarketCost'));
+    expect(renderer.root.findByType('UsageBarChart').props.accessibilityLabel).toBe(
+      i18n.t('usage.chartA11y', { metric: i18n.t('usage.costBasis.estMarketCost') })
+    );
+    expect(renderer.root.findByType('UsageFilterSheet').props.costSource).toBe('market');
+    unmount();
+  });
+
+  it('hides the cost basis selector on compute charges and preserves the selection', async () => {
+    usage.calls = [];
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+    const viewTabs = renderer.root.find(
+      node =>
+        Object.is(node.type, 'SegmentedControl') &&
+        node.props.accessibilityLabel === i18n.t('usage.viewPicker')
+    );
+    const picker = costBasisControl(renderer);
+    act(() => {
+      (picker.props.onChange as (value: string) => void)('market');
+    });
+    act(() => {
+      (viewTabs.props.onChange as (value: string) => void)('compute');
+    });
+    expect(
+      renderer.root.findAll(
+        node =>
+          Object.is(node.type, 'SegmentedControl') &&
+          node.props.accessibilityLabel === i18n.t('usage.costBasis.picker')
+      )
+    ).toHaveLength(0);
+    expect(usage.calls.at(-1)?.[5]).toBe('market');
+    expect(usage.calls.at(-1)?.[4]).toBe(false);
+
+    act(() => {
+      (viewTabs.props.onChange as (value: string) => void)('usage');
+    });
+    const restored = costBasisControl(renderer);
+    expect(restored.props.value).toBe('market');
+    expect(usage.calls.at(-1)?.[5]).toBe('market');
+    expect(usage.calls.at(-1)?.[4]).toBe(true);
+    unmount();
+  });
+});
+
 describe('UsageContent view switcher', () => {
   it('shows the select-one-organization notice instead of compute charges for all organizations', async () => {
     usage.calls = [];

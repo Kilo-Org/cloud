@@ -4990,7 +4990,14 @@
     "unattributed": "귀속되지 않음",
     "activeUsers": "활성 사용자",
     "activeBots": "활성 봇",
-    "activeBotsCount_other": "+ {{displayCount}}개 봇"
+    "activeBotsCount_other": "+ {{displayCount}}개 봇",
+    "costBasis": {
+      "picker": "비용 기준",
+      "billed": "청구 비용",
+      "market": "시장 추정치",
+      "estMarketCost": "추정 시장 비용",
+      "avgMarketPerRequest": "요청당 평균 시장 비용"
+    }
   },
   "integrations": {
     "title": "연동",

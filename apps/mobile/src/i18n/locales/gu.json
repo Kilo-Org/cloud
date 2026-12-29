@@ -5080,7 +5080,14 @@
     "activeUsers": "સક્રિય વપરાશકર્તાઓ",
     "activeBots": "સક્રિય બોટ્સ",
     "activeBotsCount_one": "+ {{displayCount}} બોટ",
-    "activeBotsCount_other": "+ {{displayCount}} બોટ્સ"
+    "activeBotsCount_other": "+ {{displayCount}} બોટ્સ",
+    "costBasis": {
+      "picker": "ખર્ચનો આધાર",
+      "billed": "બિલ કરેલ ખર્ચ",
+      "market": "માર્કેટ અંદાજ",
+      "estMarketCost": "અંદાજિત માર્કેટ ખર્ચ",
+      "avgMarketPerRequest": "સરેરાશ માર્કેટ / વિનંતી"
+    }
   },
   "integrations": {
     "title": "ઇન્ટિગ્રેશન્સ",

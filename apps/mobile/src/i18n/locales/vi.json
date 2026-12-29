@@ -5080,7 +5080,14 @@
     "activeUsers": "Người dùng đang hoạt động",
     "activeBots": "Bot đang hoạt động",
     "activeBotsCount_other": "+ {{displayCount}} bot đang hoạt động",
-    "activeBotsCount_one": "+ {{displayCount}} bot đang hoạt động"
+    "activeBotsCount_one": "+ {{displayCount}} bot đang hoạt động",
+    "costBasis": {
+      "picker": "Cơ sở chi phí",
+      "billed": "Chi phí hóa đơn",
+      "market": "Ước tính thị trường",
+      "estMarketCost": "Chi phí thị trường ước tính",
+      "avgMarketPerRequest": "Chi phí thị trường TB / yêu cầu"
+    }
   },
   "integrations": {
     "title": "Tích hợp",

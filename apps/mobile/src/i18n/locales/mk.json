@@ -5080,7 +5080,14 @@
     "activeUsers": "Активни корисници",
     "activeBots": "Активни ботови",
     "activeBotsCount_one": "+ {{displayCount}} бот",
-    "activeBotsCount_other": "+ {{displayCount}} ботови"
+    "activeBotsCount_other": "+ {{displayCount}} ботови",
+    "costBasis": {
+      "picker": "Основа на трошок",
+      "billed": "Наплатен трошок",
+      "market": "Пазарна проценка",
+      "estMarketCost": "Проц. пазарен трошок",
+      "avgMarketPerRequest": "Прос. пазарен / барање"
+    }
   },
   "integrations": {
     "title": "Интеграции",

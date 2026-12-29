@@ -4993,7 +4993,14 @@
     "unattributed": "ไม่ได้ระบุ",
     "activeUsers": "ผู้ใช้ที่ใช้งานอยู่",
     "activeBots": "บอทที่ใช้งานอยู่",
-    "activeBotsCount_other": "+ {{displayCount}} บอท"
+    "activeBotsCount_other": "+ {{displayCount}} บอท",
+    "costBasis": {
+      "picker": "เกณฑ์ค่าใช้จ่าย",
+      "billed": "ค่าใช้จ่ายที่เรียกเก็บ",
+      "market": "ประมาณการตลาด",
+      "estMarketCost": "ค่าใช้จ่ายตลาดโดยประมาณ",
+      "avgMarketPerRequest": "ตลาดเฉลี่ย/คำขอ"
+    }
   },
   "integrations": {
     "title": "การเชื่อมต่อ",

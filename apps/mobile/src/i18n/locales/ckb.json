@@ -5080,7 +5080,14 @@
     "activeUsers": "بەکارهێنەرانی چالاک",
     "activeBots": "بۆتەکانی چالاک",
     "activeBotsCount_one": "+ {{displayCount}} بۆت",
-    "activeBotsCount_other": "+ {{displayCount}} بۆت"
+    "activeBotsCount_other": "+ {{displayCount}} بۆت",
+    "costBasis": {
+      "picker": "بنەمای تێچوو",
+      "billed": "تێچووی پسووڵەکراو",
+      "market": "خەمڵاندنی بازاڕ",
+      "estMarketCost": "تێچووی خەمڵێنراوی بازاڕ",
+      "avgMarketPerRequest": "تێکڕای بازاڕ / داواکاری"
+    }
   },
   "integrations": {
     "title": "یەکخستنەکان",

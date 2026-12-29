@@ -5080,7 +5080,14 @@
     "activeUsers": "فعال کاروونکي",
     "activeBots": "فعال بوټان",
     "activeBotsCount_one": "+ {{displayCount}} بوټ",
-    "activeBotsCount_other": "+ {{displayCount}} بوټان"
+    "activeBotsCount_other": "+ {{displayCount}} بوټان",
+    "costBasis": {
+      "picker": "د لګښت بنسټ",
+      "billed": "بل شوی لګښت",
+      "market": "د بازار اټکل",
+      "estMarketCost": "د بازار اټکل شوی لګښت",
+      "avgMarketPerRequest": "اوسط بازار / غوښتنه"
+    }
   },
   "integrations": {
     "title": "ادغامونه",

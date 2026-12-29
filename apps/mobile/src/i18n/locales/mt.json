@@ -5365,7 +5365,14 @@
     "activeBotsCount_two": "+ {{displayCount}} botijiet",
     "activeBotsCount_few": "+ {{displayCount}} botijiet",
     "activeBotsCount_many": "+ {{displayCount}} bot",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "costBasis": {
+      "picker": "Bażi tal-ispiża",
+      "billed": "Spiża fatturata",
+      "market": "Stima tas-suq",
+      "estMarketCost": "Spiża stmata tas-suq",
+      "avgMarketPerRequest": "Medja tas-suq / talba"
+    }
   },
   "integrations": {
     "title": "Integrazzjonijiet",

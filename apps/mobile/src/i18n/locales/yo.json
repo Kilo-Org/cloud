@@ -4999,7 +4999,14 @@
     "unattributed": "A kò fi mọ́",
     "activeUsers": "Àwọn olùlò tí ń ṣiṣẹ́",
     "activeBots": "Àwọn bọ́ọ̀tì tí ń ṣiṣẹ́",
-    "activeBotsCount_other": "+ {{displayCount}} bọ́ọ̀tì"
+    "activeBotsCount_other": "+ {{displayCount}} bọ́ọ̀tì",
+    "costBasis": {
+      "picker": "Ìpìlẹ̀ iye owó",
+      "billed": "Iye owó tí a san",
+      "market": "Àfojúsùn ọjà",
+      "estMarketCost": "Iye owó ọjà àfojúsùn",
+      "avgMarketPerRequest": "Ọjà àpapọ̀ / ìbéèrè"
+    }
   },
   "integrations": {
     "title": "Àwọn Ìsopọ̀",

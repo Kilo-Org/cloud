@@ -1,5 +1,9 @@
 import { useQuery } from '@tanstack/react-query';
-import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
+import {
+  type inferRouterInputs,
+  type inferRouterOutputs,
+  type MobileRouter,
+} from '@kilocode/trpc/mobile';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import {
@@ -34,6 +38,11 @@ export type UsageTableRow = UsageTable['rows'][number];
 
 /** The three metrics the screen charts; the summary covers the rest. */
 export type UsageMetric = 'cost' | 'requests' | 'tokens';
+
+/** The cost basis the usage queries read: billed cost or market estimate. */
+export type UsageCostSource = NonNullable<
+  inferRouterInputs<MobileRouter>['usageAnalytics']['getDashboard']['costSource']
+>;
 
 const COVERAGE_STALE_MS = 5 * 60 * 1000;
 
@@ -194,13 +203,14 @@ function useUsageCoverage(scope: UsageScope, window: UsageWindow, enabled = true
  * is built yet) is likely missing from the totals; the daily series then leaves
  * the uncovered days out instead of filling them with zero.
  */
-// eslint-disable-next-line max-params -- the optional activeFilters and enabled arguments preserve the existing call contract
+// eslint-disable-next-line max-params -- the optional activeFilters, enabled and costSource arguments preserve the existing call contract
 export function useUsageAnalytics(
   scope: UsageScope,
   range: UsageRange,
   metric: UsageMetric,
   activeFilters?: UsageFilters,
-  enabled = true
+  enabled = true,
+  costSource: UsageCostSource = 'cost'
 ) {
   const trpc = useTRPC();
   const { window, filters } = useUsageFiltersContext(scope, range, activeFilters);
@@ -210,6 +220,7 @@ export function useUsageAnalytics(
     ...trpc.usageAnalytics.getDashboard.queryOptions({
       ...filters,
       metric,
+      costSource,
       modelLimit: 10,
       featureLimit: 20,
       projectLimit: 10,
@@ -322,12 +333,13 @@ export function useUsageTable(
  * only while the filter sheet is open and deliberately leaves the active
  * dimension filters off the input so sibling values remain selectable.
  */
-// eslint-disable-next-line max-params -- the scope, range, dimension and enabled flag are independent query inputs
+// eslint-disable-next-line max-params -- the scope, range, dimension, enabled flag and cost basis are independent query inputs
 export function useUsageFilterSuggestions(
   scope: UsageScope,
   range: UsageRange,
   dimension: UsageDimension,
-  enabled: boolean
+  enabled: boolean,
+  costSource: UsageCostSource = 'cost'
 ) {
   const trpc = useTRPC();
   const { filters } = useUsageFiltersContext(scope, range);
@@ -336,6 +348,7 @@ export function useUsageFilterSuggestions(
       ...filters,
       dimension,
       metric: 'cost',
+      costSource,
       limit: 100,
     }),
     ...SETTLE_WHILE_OFFLINE,

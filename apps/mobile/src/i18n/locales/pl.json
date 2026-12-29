@@ -5270,7 +5270,14 @@
     "activeBotsCount_one": "+ {{displayCount}} aktywny bot",
     "activeBotsCount_few": "+ {{displayCount}} boty",
     "activeBotsCount_many": "+ {{displayCount}} botów",
-    "activeBotsCount_other": "+ {{displayCount}} bota"
+    "activeBotsCount_other": "+ {{displayCount}} bota",
+    "costBasis": {
+      "picker": "Podstawa kosztu",
+      "billed": "Koszt rozliczony",
+      "market": "Szacunek rynkowy",
+      "estMarketCost": "Szac. koszt rynkowy",
+      "avgMarketPerRequest": "Śr. rynkowy / żądanie"
+    }
   },
   "integrations": {
     "title": "Integracje",

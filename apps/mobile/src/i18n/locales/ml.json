@@ -5080,7 +5080,14 @@
     "activeUsers": "സജീവ ഉപയോക്താക്കൾ",
     "activeBots": "സജീവ ബോട്ടുകൾ",
     "activeBotsCount_one": "+ {{displayCount}} ബോട്ട്",
-    "activeBotsCount_other": "+ {{displayCount}} ബോട്ടുകൾ"
+    "activeBotsCount_other": "+ {{displayCount}} ബോട്ടുകൾ",
+    "costBasis": {
+      "picker": "ചെലവ് അടിസ്ഥാനം",
+      "billed": "ബിൽ ചെയ്ത ചെലവ്",
+      "market": "മാർക്കറ്റ് കണക്ക്",
+      "estMarketCost": "കണക്കാക്കിയ മാർക്കറ്റ് ചെലവ്",
+      "avgMarketPerRequest": "ശരാശരി മാർക്കറ്റ് / അഭ്യർത്ഥന"
+    }
   },
   "integrations": {
     "title": "ഇന്റഗ്രേഷനുകൾ",

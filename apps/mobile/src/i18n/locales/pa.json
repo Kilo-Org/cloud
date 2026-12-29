@@ -5080,7 +5080,14 @@
     "activeUsers": "ਸਰਗਰਮ ਵਰਤੋਂਕਾਰ",
     "activeBots": "ਸਰਗਰਮ ਬੋਟ",
     "activeBotsCount_one": "+ {{displayCount}} ਬੋਟ",
-    "activeBotsCount_other": "+ {{displayCount}} ਬੋਟ"
+    "activeBotsCount_other": "+ {{displayCount}} ਬੋਟ",
+    "costBasis": {
+      "picker": "ਲਾਗਤ ਅਧਾਰ",
+      "billed": "ਬਿਲ ਕੀਤੀ ਲਾਗਤ",
+      "market": "ਬਾਜ਼ਾਰ ਅਨੁਮਾਨ",
+      "estMarketCost": "ਅੰਦਾਜ਼ਨ ਬਾਜ਼ਾਰ ਲਾਗਤ",
+      "avgMarketPerRequest": "ਔਸਤ ਬਾਜ਼ਾਰ / ਬੇਨਤੀ"
+    }
   },
   "integrations": {
     "title": "ਇੰਟੀਗ੍ਰੇਸ਼ਨ",

@@ -5080,7 +5080,14 @@
     "activeUsers": "Aktiv istifadəçilər",
     "activeBots": "Aktiv botlar",
     "activeBotsCount_one": "+ {{displayCount}} ədəd bot",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "costBasis": {
+      "picker": "Xərc bazası",
+      "billed": "Fakturalanmış xərc",
+      "market": "Bazar təxmini",
+      "estMarketCost": "Təxmini bazar xərci",
+      "avgMarketPerRequest": "Orta bazar / sorğu"
+    }
   },
   "integrations": {
     "title": "İnteqrasiyalar",

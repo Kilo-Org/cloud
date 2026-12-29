@@ -5080,7 +5080,14 @@
     "activeUsers": "Aktiva användare",
     "activeBots": "Aktiva botar",
     "activeBotsCount_one": "+{{displayCount}} bot",
-    "activeBotsCount_other": "+ {{displayCount}} botar"
+    "activeBotsCount_other": "+ {{displayCount}} botar",
+    "costBasis": {
+      "picker": "Kostnadsbas",
+      "billed": "Fakturerad kostnad",
+      "market": "Marknadsuppskattning",
+      "estMarketCost": "Uppsk. marknadskostnad",
+      "avgMarketPerRequest": "Snitt marknad / begäran"
+    }
   },
   "integrations": {
     "title": "Integrationer",

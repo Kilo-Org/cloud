@@ -5080,7 +5080,14 @@
     "activeUsers": "Aktiiviset käyttäjät",
     "activeBots": "Aktiiviset botit",
     "activeBotsCount_one": "+ {{displayCount}} botti",
-    "activeBotsCount_other": "+ {{displayCount}} bottia"
+    "activeBotsCount_other": "+ {{displayCount}} bottia",
+    "costBasis": {
+      "picker": "Kustannusperuste",
+      "billed": "Laskutettu kustannus",
+      "market": "Markkina-arvio",
+      "estMarketCost": "Arvioitu markkinakustannus",
+      "avgMarketPerRequest": "Markkinakeskiarvo / pyyntö"
+    }
   },
   "integrations": {
     "title": "Integraatiot",

@@ -5460,7 +5460,14 @@
     "activeBotsCount_two": "+ {{displayCount}} بوتان",
     "activeBotsCount_few": "+ {{displayCount}} بوتات",
     "activeBotsCount_many": "+ {{displayCount}} بوتًا",
-    "activeBotsCount_other": "+ {{displayCount}} بوت"
+    "activeBotsCount_other": "+ {{displayCount}} بوت",
+    "costBasis": {
+      "picker": "أساس التكلفة",
+      "billed": "التكلفة المفوترة",
+      "market": "تقدير السوق",
+      "estMarketCost": "التكلفة السوقية التقديرية",
+      "avgMarketPerRequest": "متوسط السوق / طلب"
+    }
   },
   "integrations": {
     "title": "التكاملات",

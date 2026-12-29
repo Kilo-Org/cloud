@@ -689,6 +689,49 @@ describe('UsageFilterSheetView states', () => {
 });
 
 describe('UsageFilterSheet connected search state', () => {
+  it('forwards the selected cost basis to the suggestion query', async () => {
+    vi.mocked(useUsageFilterSuggestions).mockReturnValue({
+      keys: [],
+      isLoading: false,
+      isFetching: false,
+      error: null,
+      refetch: vi.fn((): void => undefined),
+    });
+    const connectedProps = {
+      visible: true,
+      onClose: vi.fn(),
+      scope: PERSONAL,
+      range: '7d' as const,
+      filters: clearUsageFilters(),
+      onAddFilter: vi.fn(),
+    };
+    const ui = await renderWithProviders(createElement(UsageFilterSheet, connectedProps));
+    expect(vi.mocked(useUsageFilterSuggestions)).toHaveBeenLastCalledWith(
+      PERSONAL,
+      '7d',
+      'feature',
+      true,
+      'cost'
+    );
+    act(() => {
+      ui.renderer.update(
+        createElement(
+          QueryClientProvider,
+          { client: ui.queryClient },
+          createElement(UsageFilterSheet, { ...connectedProps, costSource: 'market' })
+        )
+      );
+    });
+    expect(vi.mocked(useUsageFilterSuggestions)).toHaveBeenLastCalledWith(
+      PERSONAL,
+      '7d',
+      'feature',
+      true,
+      'market'
+    );
+    ui.unmount();
+  });
+
   it('clears the search query when the sheet closes', async () => {
     vi.mocked(useUsageFilterSuggestions).mockReturnValue({
       keys: ['code-review', 'slack'],

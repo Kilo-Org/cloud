@@ -30,6 +30,15 @@ describe('designGateFixtureRoute', () => {
     }
   );
 
+  it.each(['billed', 'market', 'loading', 'empty', 'error'])(
+    'routes the usage cost basis fixture state %s',
+    state => {
+      expect(designGateFixtureRoute(`/dev/usage-cost-basis-fixture/${state}`)).toBe(
+        `/(auth)/usage-cost-basis-fixture?state=${state}`
+      );
+    }
+  );
+
   it('keeps the existing usage scope and Auto routing fixture routes', () => {
     expect(designGateFixtureRoute('/dev/usage-scope-fixture/org-admin')).toBe(
       '/(auth)/usage-scope-fixture?state=org-admin'

@@ -5080,7 +5080,14 @@
     "activeUsers": "Ενεργοί χρήστες",
     "activeBots": "Ενεργά μποτ",
     "activeBotsCount_one": "+ {{displayCount}} μποτ",
-    "activeBotsCount_other": "+ {{displayCount}} μποτ"
+    "activeBotsCount_other": "+ {{displayCount}} μποτ",
+    "costBasis": {
+      "picker": "Βάση κόστους",
+      "billed": "Χρεωμένο κόστος",
+      "market": "Εκτίμηση αγοράς",
+      "estMarketCost": "Εκτ. κόστος αγοράς",
+      "avgMarketPerRequest": "Μέσο κόστος αγοράς / αίτημα"
+    }
   },
   "integrations": {
     "title": "Ενσωματώσεις",

@@ -5080,7 +5080,14 @@
     "activeUsers": "Mga aktibong user",
     "activeBots": "Mga aktibong bot",
     "activeBotsCount_one": "+ {{displayCount}} na bot",
-    "activeBotsCount_other": "+ {{displayCount}} mga bot"
+    "activeBotsCount_other": "+ {{displayCount}} mga bot",
+    "costBasis": {
+      "picker": "Batayan ng gastos",
+      "billed": "Sinisingil na gastos",
+      "market": "Tantya sa market",
+      "estMarketCost": "Tantyang gastos sa market",
+      "avgMarketPerRequest": "Avg na market / kahilingan"
+    }
   },
   "integrations": {
     "title": "Mga Integration",

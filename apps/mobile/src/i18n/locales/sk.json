@@ -5270,7 +5270,14 @@
     "activeBotsCount_one": "+ {{displayCount}} robot",
     "activeBotsCount_few": "+ {{displayCount}} roboti",
     "activeBotsCount_many": "+ {{displayCount}} robota",
-    "activeBotsCount_other": "+ {{displayCount}} robotov"
+    "activeBotsCount_other": "+ {{displayCount}} robotov",
+    "costBasis": {
+      "picker": "Základ nákladov",
+      "billed": "Fakturované náklady",
+      "market": "Trhový odhad",
+      "estMarketCost": "Odhad. trhové náklady",
+      "avgMarketPerRequest": "Priem. trhové náklady / požiadavka"
+    }
   },
   "integrations": {
     "title": "Integrácie",

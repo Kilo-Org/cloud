@@ -14,6 +14,7 @@ import { LineChart, Rows3, X } from '@/components/ui/icons';
 import { RowGroup } from '@/components/ui/row-group';
 import { formatCalendarDate } from '@/lib/format';
 import {
+  type UsageCostSource,
   type UsageMetric,
   type UsageScope,
   useUsageAnalytics,
@@ -65,6 +66,11 @@ const METRIC_OPTIONS = [
   { value: 'tokens', labelKey: 'codeReviewer.reviewDetail.tokens' },
 ] as const;
 
+const COST_BASIS_OPTIONS = [
+  { value: 'cost', labelKey: 'usage.costBasis.billed' },
+  { value: 'market', labelKey: 'usage.costBasis.market' },
+] as const;
+
 /**
  * The usage screen's body for one scope. Totals, a daily chart and the cost
  * leaders per model, feature and project — plus per user for an org-wide
@@ -81,6 +87,7 @@ export function UsageContent({
   const { t, i18n } = useTranslation();
   const [range, setRange] = useState<UsageRange>(DEFAULT_USAGE_RANGE);
   const [metric, setMetric] = useState<UsageMetric>('cost');
+  const [costSource, setCostSource] = useState<UsageCostSource>('cost');
   const [view, setView] = useState<UsageView>('usage');
   const [filters, setFilters] = useState<UsageFilters>(EMPTY_USAGE_FILTERS);
   const [filtersScopeKey, setFiltersScopeKey] = useState(() => usageScopeKey(scope));
@@ -97,7 +104,14 @@ export function UsageContent({
   const allowsUserFilters = dimensionsForScope(scope).includes('user');
   const activeFilters =
     scopeChanged || !allowsUserFilters ? clearUsageUserFilters(filters) : filters;
-  const usage = useUsageAnalytics(scope, range, metric, activeFilters, view === 'usage');
+  const usage = useUsageAnalytics(
+    scope,
+    range,
+    metric,
+    activeFilters,
+    view === 'usage',
+    costSource
+  );
   const hasFilters = hasActiveUsageFilters(activeFilters);
   const clearAllFilters = () => {
     setFilters(clearUsageFilters());
@@ -119,9 +133,16 @@ export function UsageContent({
     value: option.value,
     label: t(option.labelKey),
   }));
-  const metricOptions = METRIC_OPTIONS.map(option => ({
+  const costBasisOptions = COST_BASIS_OPTIONS.map(option => ({
     value: option.value,
     label: t(option.labelKey),
+  }));
+  const metricOptions = METRIC_OPTIONS.map(option => ({
+    value: option.value,
+    label:
+      option.value === 'cost' && costSource === 'market'
+        ? t('usage.costBasis.estMarketCost')
+        : t(option.labelKey),
   }));
   const metricLabel = metricOptions.find(option => option.value === metric)?.label ?? '';
 
@@ -176,6 +197,14 @@ export function UsageContent({
           onChange={setRange}
           accessibilityLabel={t('usage.rangePicker')}
         />
+        {view === 'usage' && (
+          <SegmentedControl
+            options={costBasisOptions}
+            value={costSource}
+            onChange={setCostSource}
+            accessibilityLabel={t('usage.costBasis.picker')}
+          />
+        )}
         {view === 'usage' && showHistoryNotice && (
           <Text variant="caption">
             {usage.coverageStart === null
@@ -256,7 +285,11 @@ export function UsageContent({
 
           {!loading && !failed && summary !== undefined && !empty && (
             <>
-              <UsageSummaryTiles summary={summary} showActiveUsers={showActiveUsers} />
+              <UsageSummaryTiles
+                summary={summary}
+                showActiveUsers={showActiveUsers}
+                costSource={costSource}
+              />
 
               <View className="gap-3">
                 <SegmentedControl
@@ -335,6 +368,7 @@ export function UsageContent({
         scope={scope}
         range={range}
         filters={activeFilters}
+        costSource={costSource}
         onClose={() => {
           setFilterSheetOpen(false);
         }}

@@ -5270,7 +5270,14 @@
     "activeBotsCount_one": "+ {{displayCount}} бот",
     "activeBotsCount_few": "+ {{displayCount}} боты",
     "activeBotsCount_many": "+ {{displayCount}} ботаў",
-    "activeBotsCount_other": "+ {{displayCount}} бота"
+    "activeBotsCount_other": "+ {{displayCount}} бота",
+    "costBasis": {
+      "picker": "База кошту",
+      "billed": "Кошт па рахунку",
+      "market": "Рынкавая ацэнка",
+      "estMarketCost": "Прыбл. рынкавы кошт",
+      "avgMarketPerRequest": "Сяр. рынкавы / запыт"
+    }
   },
   "integrations": {
     "title": "Інтэграцыі",

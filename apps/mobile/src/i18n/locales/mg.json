@@ -5080,7 +5080,14 @@
     "activeUsers": "Mpampiasa mavitrika",
     "activeBots": "Bota mavitrika",
     "activeBotsCount_one": "+ {{displayCount}} bota",
-    "activeBotsCount_other": "+ {{displayCount}} bota"
+    "activeBotsCount_other": "+ {{displayCount}} bota",
+    "costBasis": {
+      "picker": "Fototry ny sara",
+      "billed": "Sara naloa",
+      "market": "Tombantombana amin'ny tsena",
+      "estMarketCost": "Tombantombana ny sara amin'ny tsena",
+      "avgMarketPerRequest": "Antonony amin'ny tsena / fangatahana"
+    }
   },
   "integrations": {
     "title": "Fampifandraisana",

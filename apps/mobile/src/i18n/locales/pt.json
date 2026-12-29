@@ -5270,7 +5270,14 @@
     "activeBotsCount_one": "+ {{displayCount}} bot ativo",
     "activeBotsCount_many": "+ {{displayCount}} bots ativos",
     "activeBotsCount_other": "+ {{displayCount}} bots ativos",
-    "activeBotsCount_zero": "+ {{displayCount}} bots ativos"
+    "activeBotsCount_zero": "+ {{displayCount}} bots ativos",
+    "costBasis": {
+      "picker": "Base de custo",
+      "billed": "Custo faturado",
+      "market": "Estimativa de mercado",
+      "estMarketCost": "Custo est. de mercado",
+      "avgMarketPerRequest": "Média de mercado / pedido"
+    }
   },
   "integrations": {
     "title": "Integrações",

@@ -5175,7 +5175,14 @@
     "activeBots": "Aktīvie boti",
     "activeBotsCount_zero": "+ {{displayCount}} botu",
     "activeBotsCount_one": "+ {{displayCount}} bots",
-    "activeBotsCount_other": "+ {{displayCount}} boti"
+    "activeBotsCount_other": "+ {{displayCount}} boti",
+    "costBasis": {
+      "picker": "Izmaksu pamats",
+      "billed": "Fakturētās izmaksas",
+      "market": "Tirgus aplēse",
+      "estMarketCost": "Aplēstās tirgus izmaksas",
+      "avgMarketPerRequest": "Vid. tirgus / piepr"
+    }
   },
   "integrations": {
     "title": "Integrācijas",

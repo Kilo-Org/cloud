@@ -5270,7 +5270,14 @@
     "activeBotsCount_one": "+ {{displayCount}} botas",
     "activeBotsCount_few": "+ {{displayCount}} botai",
     "activeBotsCount_many": "+ {{displayCount}} botų",
-    "activeBotsCount_other": "+ {{displayCount}} botų"
+    "activeBotsCount_other": "+ {{displayCount}} botų",
+    "costBasis": {
+      "picker": "Išlaidų pagrindas",
+      "billed": "Faktinės išlaidos",
+      "market": "Rinkos įvertis",
+      "estMarketCost": "Įvertinta rinkos kaina",
+      "avgMarketPerRequest": "Vid. rinkos kaina / užkl"
+    }
   },
   "integrations": {
     "title": "Integracijos",

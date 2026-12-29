@@ -5082,7 +5082,14 @@
     "activeUsers": "క్రియాశీల వినియోగదారులు",
     "activeBots": "క్రియాశీల బాట్‌లు",
     "activeBotsCount_one": "+ {{displayCount}} బాట్",
-    "activeBotsCount_other": "+ {{displayCount}} బాట్‌లు"
+    "activeBotsCount_other": "+ {{displayCount}} బాట్‌లు",
+    "costBasis": {
+      "picker": "ఖర్చు ఆధారం",
+      "billed": "బిల్ చేసిన ఖర్చు",
+      "market": "మార్కెట్ అంచనా",
+      "estMarketCost": "అంచనా మార్కెట్ ఖర్చు",
+      "avgMarketPerRequest": "సగటు మార్కెట్ / అభ్యర్థన"
+    }
   },
   "integrations": {
     "title": "ఇంటిగ్రేషన్‌లు",

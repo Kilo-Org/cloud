@@ -5080,7 +5080,14 @@
     "activeUsers": "کاربران فعال",
     "activeBots": "ربات‌های فعال",
     "activeBotsCount_one": "+ {{displayCount}} ربات",
-    "activeBotsCount_other": "+ {{displayCount}} ربات"
+    "activeBotsCount_other": "+ {{displayCount}} ربات",
+    "costBasis": {
+      "picker": "مبنای هزینه",
+      "billed": "هزینه صورت‌حساب‌شده",
+      "market": "برآورد بازار",
+      "estMarketCost": "برآورد هزینه بازار",
+      "avgMarketPerRequest": "میانگین بازار / درخواست"
+    }
   },
   "integrations": {
     "title": "یکپارچه‌سازی‌ها",

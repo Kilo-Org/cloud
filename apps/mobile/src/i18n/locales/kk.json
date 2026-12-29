@@ -5080,7 +5080,14 @@
     "activeUsers": "Белсенді пайдаланушылар",
     "activeBots": "Белсенді боттар",
     "activeBotsCount_one": "+ {{displayCount}} бот",
-    "activeBotsCount_other": "+ {{displayCount}} бот"
+    "activeBotsCount_other": "+ {{displayCount}} бот",
+    "costBasis": {
+      "picker": "Құн негізі",
+      "billed": "Есептелген құн",
+      "market": "Нарықтық бағалау",
+      "estMarketCost": "Болж. нарықтық құн",
+      "avgMarketPerRequest": "Орт. нарық / сұрау"
+    }
   },
   "integrations": {
     "title": "Интеграциялар",

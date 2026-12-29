@@ -4993,7 +4993,14 @@
     "unattributed": "Tidak dikaitkan",
     "activeUsers": "Pengguna aktif",
     "activeBots": "Bot aktif",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "costBasis": {
+      "picker": "Asas kos",
+      "billed": "Kos dibilkan",
+      "market": "Anggaran pasaran",
+      "estMarketCost": "Anggaran kos pasaran",
+      "avgMarketPerRequest": "Purata pasaran / permintaan"
+    }
   },
   "integrations": {
     "title": "Integrasi",

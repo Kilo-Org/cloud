@@ -5080,7 +5080,14 @@
     "activeUsers": "ක්‍රියාකාරී පරිශීලකයින්",
     "activeBots": "ක්‍රියාකාරී බොට්ස්",
     "activeBotsCount_one": "+ {{displayCount}} බොට්",
-    "activeBotsCount_other": "+ {{displayCount}} බොට්ස්"
+    "activeBotsCount_other": "+ {{displayCount}} බොට්ස්",
+    "costBasis": {
+      "picker": "පිරිවැය පදනම",
+      "billed": "බිල් කළ පිරිවැය",
+      "market": "වෙළඳපොළ ඇස්තමේන්තුව",
+      "estMarketCost": "ඇස්ත. වෙළඳපොළ පිරිවැය",
+      "avgMarketPerRequest": "සාමාන්‍ය වෙළඳපොළ / ඉල්ලීම"
+    }
   },
   "integrations": {
     "title": "ඒකාබද්ධ කිරීම්",

@@ -5080,7 +5080,14 @@
     "activeUsers": "Aktív felhasználók",
     "activeBots": "Aktív botok",
     "activeBotsCount_one": "+ {{displayCount}} db bot",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "costBasis": {
+      "picker": "Költségalap",
+      "billed": "Számlázott költség",
+      "market": "Piaci becslés",
+      "estMarketCost": "Becsült piaci költség",
+      "avgMarketPerRequest": "Átl. piaci / kérés"
+    }
   },
   "integrations": {
     "title": "Integrációk",

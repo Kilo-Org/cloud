@@ -4996,7 +4996,14 @@
     "unattributed": "ບໍ່ໄດ້ລະບຸ",
     "activeUsers": "ຜູ້ໃຊ້ທີ່ເຄື່ອນໄຫວ",
     "activeBots": "ບອດທີ່ເຄື່ອນໄຫວ",
-    "activeBotsCount_other": "+ {{displayCount}} ບອດ"
+    "activeBotsCount_other": "+ {{displayCount}} ບອດ",
+    "costBasis": {
+      "picker": "ພື້ນຖານຄ່າໃຊ້ຈ່າຍ",
+      "billed": "ຄ່າໃຊ້ຈ່າຍທີ່ອອກບິນ",
+      "market": "ການຄາດຄະເນຕະຫຼາດ",
+      "estMarketCost": "ຄ່າໃຊ້ຈ່າຍຕະຫຼາດຄາດຄະເນ",
+      "avgMarketPerRequest": "ຄ່າຕະຫຼາດສະເລ່ຍ / ຄຳຂໍ"
+    }
   },
   "integrations": {
     "title": "ການເຊື່ອມໂຍງ",

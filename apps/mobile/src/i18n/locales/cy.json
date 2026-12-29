@@ -5460,7 +5460,14 @@
     "activeBotsCount_two": "+ {{displayCount}} botiau gweithgar",
     "activeBotsCount_few": "+ {{displayCount}} botiau gweithgar",
     "activeBotsCount_many": "+ {{displayCount}} botiau gweithgar",
-    "activeBotsCount_other": "+ {{displayCount}} botiau gweithgar"
+    "activeBotsCount_other": "+ {{displayCount}} botiau gweithgar",
+    "costBasis": {
+      "picker": "Sail cost",
+      "billed": "Cost bil",
+      "market": "Amcangyfrif y farchnad",
+      "estMarketCost": "Amcangyfrif cost y farchnad",
+      "avgMarketPerRequest": "Cyfartalog marchnad / cais"
+    }
   },
   "integrations": {
     "title": "Integreiddiadau",

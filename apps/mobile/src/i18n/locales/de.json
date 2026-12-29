@@ -5080,7 +5080,14 @@
     "activeUsers": "Aktive Nutzer",
     "activeBots": "Aktive Bots",
     "activeBotsCount_one": "+ {{displayCount}} Bot",
-    "activeBotsCount_other": "+ {{displayCount}} Bots"
+    "activeBotsCount_other": "+ {{displayCount}} Bots",
+    "costBasis": {
+      "picker": "Kostenbasis",
+      "billed": "Abgerechnete Kosten",
+      "market": "Marktschätzung",
+      "estMarketCost": "Geschätzte Marktkosten",
+      "avgMarketPerRequest": "Ø Markt/Anfrage"
+    }
   },
   "integrations": {
     "title": "Integrationen",

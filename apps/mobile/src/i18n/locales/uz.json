@@ -5080,7 +5080,14 @@
     "activeUsers": "Faol foydalanuvchilar",
     "activeBots": "Faol botlar",
     "activeBotsCount_one": "+ {{displayCount}} ta bot",
-    "activeBotsCount_other": "+ {{displayCount}} ta bot"
+    "activeBotsCount_other": "+ {{displayCount}} ta bot",
+    "costBasis": {
+      "picker": "Xarajat asosi",
+      "billed": "Hisoblangan xarajat",
+      "market": "Bozor taxmini",
+      "estMarketCost": "Taxminiy bozor xarajati",
+      "avgMarketPerRequest": "O'rt. bozor / so'rov"
+    }
   },
   "integrations": {
     "title": "Integratsiyalar",

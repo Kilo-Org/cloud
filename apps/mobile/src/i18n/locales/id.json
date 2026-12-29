@@ -4995,7 +4995,14 @@
     "unattributed": "Belum ditetapkan",
     "activeUsers": "Pengguna aktif",
     "activeBots": "Bot aktif",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "costBasis": {
+      "picker": "Dasar biaya",
+      "billed": "Biaya ditagihkan",
+      "market": "Estimasi pasar",
+      "estMarketCost": "Estimasi biaya pasar",
+      "avgMarketPerRequest": "Rata-rata pasar / permintaan"
+    }
   },
   "integrations": {
     "title": "Integrasi",

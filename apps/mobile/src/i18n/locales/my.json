@@ -4997,7 +4997,14 @@
     "unattributed": "မသတ်မှတ်ထားသော",
     "activeUsers": "တက်ကြွ အသုံးပြုသူများ",
     "activeBots": "တက်ကြွ ဘော့များ",
-    "activeBotsCount_other": "+ {{displayCount}} ဘော့များ"
+    "activeBotsCount_other": "+ {{displayCount}} ဘော့များ",
+    "costBasis": {
+      "picker": "ကုန်ကျစရိတ် အခြေခံ",
+      "billed": "ငွေတောင်းခံ ကုန်ကျစရိတ်",
+      "market": "စျေးကွက် ခန့်မှန်းချက်",
+      "estMarketCost": "ခန့်မှန်း စျေးကွက် ကုန်ကျစရိတ်",
+      "avgMarketPerRequest": "ပျမ်းမျှ စျေးကွက်/တောင်းဆိုမှု"
+    }
   },
   "integrations": {
     "title": "ပေါင်းစပ်မှုများ",

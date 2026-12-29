@@ -4991,7 +4991,14 @@
     "unattributed": "未归属",
     "activeUsers": "活跃用户",
     "activeBots": "活跃机器人",
-    "activeBotsCount_other": "+ {{displayCount}} 个机器人"
+    "activeBotsCount_other": "+ {{displayCount}} 个机器人",
+    "costBasis": {
+      "picker": "费用基准",
+      "billed": "已计费费用",
+      "market": "市场估算",
+      "estMarketCost": "预估市场费用",
+      "avgMarketPerRequest": "平均市场费用/请求"
+    }
   },
   "integrations": {
     "title": "集成",

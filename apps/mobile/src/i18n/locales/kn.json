@@ -5080,7 +5080,14 @@
     "activeUsers": "ಸಕ್ರಿಯ ಬಳಕೆದಾರರು",
     "activeBots": "ಸಕ್ರಿಯ ಬಾಟ್‌ಗಳು",
     "activeBotsCount_one": "+ {{displayCount}} ಬಾಟ್",
-    "activeBotsCount_other": "+ {{displayCount}} ಬಾಟ್‌ಗಳು"
+    "activeBotsCount_other": "+ {{displayCount}} ಬಾಟ್‌ಗಳು",
+    "costBasis": {
+      "picker": "ವೆಚ್ಚದ ಆಧಾರ",
+      "billed": "ಬಿಲ್ ಮಾಡಿದ ವೆಚ್ಚ",
+      "market": "ಮಾರುಕಟ್ಟೆ ಅಂದಾಜು",
+      "estMarketCost": "ಅಂದಾಜು ಮಾರುಕಟ್ಟೆ ವೆಚ್ಚ",
+      "avgMarketPerRequest": "ಸರಾಸರಿ ಮಾರುಕಟ್ಟೆ / ವಿನಂತಿ"
+    }
   },
   "integrations": {
     "title": "ಏಕೀಕರಣಗಳು",

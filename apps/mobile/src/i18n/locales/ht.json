@@ -5080,7 +5080,14 @@
     "activeUsers": "Itilizatè aktif",
     "activeBots": "Bòt aktif",
     "activeBotsCount_one": "+ {{displayCount}} bòt",
-    "activeBotsCount_other": "+ {{displayCount}} bòt"
+    "activeBotsCount_other": "+ {{displayCount}} bòt",
+    "costBasis": {
+      "picker": "Baz depans",
+      "billed": "Depans factire",
+      "market": "Estime mache",
+      "estMarketCost": "Est. depans mache",
+      "avgMarketPerRequest": "Mwayen mache / demann"
+    }
   },
   "integrations": {
     "title": "Entegrasyon",

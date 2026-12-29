@@ -5270,7 +5270,14 @@
     "activeBotsCount_one": "+ {{displayCount}} robô",
     "activeBotsCount_many": "+ {{displayCount}} robôs",
     "activeBotsCount_other": "+ {{displayCount}} robôs",
-    "activeBotsCount_zero": "+ {{displayCount}} robôs"
+    "activeBotsCount_zero": "+ {{displayCount}} robôs",
+    "costBasis": {
+      "picker": "Base de custo",
+      "billed": "Custo cobrado",
+      "market": "Estimativa de mercado",
+      "estMarketCost": "Custo de mercado estimado",
+      "avgMarketPerRequest": "Média de mercado / solic"
+    }
   },
   "integrations": {
     "title": "Integrações",

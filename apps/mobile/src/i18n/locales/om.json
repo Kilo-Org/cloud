@@ -5080,7 +5080,14 @@
     "activeUsers": "Fayyadamtoota hojiirra jiran",
     "activeBots": "Bootoota hojiirra jiran",
     "activeBotsCount_one": "+ {{displayCount}} bootii",
-    "activeBotsCount_other": "+ {{displayCount}} bootoota"
+    "activeBotsCount_other": "+ {{displayCount}} bootoota",
+    "costBasis": {
+      "picker": "Bu'uura baasii",
+      "billed": "Baasii kaffalame",
+      "market": "Tilmaama gabaa",
+      "estMarketCost": "Baasii gabaa tilmaamame",
+      "avgMarketPerRequest": "Gabaa giddugaleessaa / gaaffii"
+    }
   },
   "integrations": {
     "title": "Walitti hidhamiinsota",

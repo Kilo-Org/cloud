@@ -5175,7 +5175,14 @@
     "activeBots": "Bots actius",
     "activeBotsCount_one": "+ {{displayCount}} robot",
     "activeBotsCount_many": "+ {{displayCount}} robots",
-    "activeBotsCount_other": "+ {{displayCount}} robots"
+    "activeBotsCount_other": "+ {{displayCount}} robots",
+    "costBasis": {
+      "picker": "Base del cost",
+      "billed": "Cost facturat",
+      "market": "Estimació de mercat",
+      "estMarketCost": "Cost de mercat estimat",
+      "avgMarketPerRequest": "Mercat mitjà / sol·licitud"
+    }
   },
   "integrations": {
     "title": "Integracions",

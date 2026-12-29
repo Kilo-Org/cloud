@@ -5080,7 +5080,14 @@
     "activeUsers": "Masu amfani masu aiki",
     "activeBots": "Robots masu aiki",
     "activeBotsCount_one": "+ {{displayCount}} robot",
-    "activeBotsCount_other": "+ {{displayCount}} robots"
+    "activeBotsCount_other": "+ {{displayCount}} robots",
+    "costBasis": {
+      "picker": "Tushen farashi",
+      "billed": "Farashin da aka caji",
+      "market": "Ƙiyasin kasuwa",
+      "estMarketCost": "Ƙiyasin farashin kasuwa",
+      "avgMarketPerRequest": "Matsakaicin kasuwa / buƙata"
+    }
   },
   "integrations": {
     "title": "Haɗe-haɗe",

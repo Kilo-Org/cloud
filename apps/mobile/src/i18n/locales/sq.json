@@ -5080,7 +5080,14 @@
     "activeUsers": "Përdorues aktivë",
     "activeBots": "Botë aktivë",
     "activeBotsCount_one": "+ {{displayCount}} botë",
-    "activeBotsCount_other": "+ {{displayCount}} botë"
+    "activeBotsCount_other": "+ {{displayCount}} botë",
+    "costBasis": {
+      "picker": "Baza e kostos",
+      "billed": "Kosto e faturuar",
+      "market": "Vlerësimi i tregut",
+      "estMarketCost": "Kosto e vlerësuar e tregut",
+      "avgMarketPerRequest": "Mesatare tregu / kërkesë"
+    }
   },
   "integrations": {
     "title": "Integrimet",

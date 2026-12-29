@@ -4992,7 +4992,14 @@
     "unattributed": "未帰属",
     "activeUsers": "アクティブユーザー",
     "activeBots": "アクティブボット",
-    "activeBotsCount_other": "+ {{displayCount}}ボット"
+    "activeBotsCount_other": "+ {{displayCount}}ボット",
+    "costBasis": {
+      "picker": "コスト基準",
+      "billed": "請求コスト",
+      "market": "市場見積",
+      "estMarketCost": "推定市場コスト",
+      "avgMarketPerRequest": "平均市場コスト/リクエスト"
+    }
   },
   "integrations": {
     "title": "連携",

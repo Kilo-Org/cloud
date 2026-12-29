@@ -5080,7 +5080,14 @@
     "activeUsers": "ንቁ ተጠቃሚዎች",
     "activeBots": "ንቁ ቦቶች",
     "activeBotsCount_one": "+ {{displayCount}} ቦት",
-    "activeBotsCount_other": "+ {{displayCount}} ቦቶች"
+    "activeBotsCount_other": "+ {{displayCount}} ቦቶች",
+    "costBasis": {
+      "picker": "የወጪ መሠረት",
+      "billed": "የተከፈለ ወጪ",
+      "market": "የገበያ ግምት",
+      "estMarketCost": "ግምታዊ የገበያ ወጪ",
+      "avgMarketPerRequest": "አማካይ የገበያ / ጥያቄ"
+    }
   },
   "integrations": {
     "title": "ውህደቶች",

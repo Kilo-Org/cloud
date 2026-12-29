@@ -5080,7 +5080,14 @@
     "activeUsers": "সক্রিয় ব্যবহারকারী",
     "activeBots": "সক্রিয় বট",
     "activeBotsCount_one": "+ {{displayCount}} বট",
-    "activeBotsCount_other": "+ {{displayCount}} বট"
+    "activeBotsCount_other": "+ {{displayCount}} বট",
+    "costBasis": {
+      "picker": "খরচের ভিত্তি",
+      "billed": "বিল করা খরচ",
+      "market": "বাজারের আনুমানিক",
+      "estMarketCost": "আনুমানিক বাজার খরচ",
+      "avgMarketPerRequest": "গড় বাজার / অনুরোধ"
+    }
   },
   "integrations": {
     "title": "ইন্টিগ্রেশন",

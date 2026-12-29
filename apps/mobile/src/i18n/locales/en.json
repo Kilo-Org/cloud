@@ -5030,6 +5030,13 @@
     },
     "metricPicker": "Chart metric",
     "chartA11y": "{{metric}} per day",
+    "costBasis": {
+      "picker": "Cost basis",
+      "billed": "Billed cost",
+      "market": "Market estimate",
+      "estMarketCost": "Est. market cost",
+      "avgMarketPerRequest": "Avg market / req"
+    },
     "avgCostPerRequest": "Avg cost / req",
     "activeUsers": "Active users",
     "activeBots": "Active bots",

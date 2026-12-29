@@ -1,4 +1,5 @@
 const USAGE_SCOPE_FIXTURE = /dev\/usage-scope-fixture\/([^/?#]+)/;
+const USAGE_COST_BASIS_FIXTURE = /(?:^|\/)dev\/usage-cost-basis-fixture\/([^/?#]+)\/?$/;
 const ORG_AUTO_ROUTING_FIXTURE = /dev\/org-auto-routing-fixture\/([^/?#]+)/;
 const BYOK_CATALOG_MODE_FIXTURE = /(?:^|\/)dev\/byok-catalog-mode-fixture\/([^/?#]+)\/?$/;
 const BYOK_KILO_CREDITS_FALLBACK_FIXTURE =
@@ -15,6 +16,10 @@ export function designGateFixtureRoute(path: string): string | null {
   const usageScope = USAGE_SCOPE_FIXTURE.exec(path);
   if (usageScope) {
     return `/(auth)/usage-scope-fixture?state=${usageScope[1]}`;
+  }
+  const usageCostBasis = USAGE_COST_BASIS_FIXTURE.exec(path);
+  if (usageCostBasis) {
+    return `/(auth)/usage-cost-basis-fixture?state=${usageCostBasis[1]}`;
   }
   const orgAutoRoute = ORG_AUTO_ROUTING_FIXTURE.exec(path);
   if (orgAutoRoute) {

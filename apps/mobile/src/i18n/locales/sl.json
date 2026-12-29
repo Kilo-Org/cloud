@@ -5270,7 +5270,14 @@
     "activeBotsCount_one": "+ {{displayCount}} robot",
     "activeBotsCount_two": "+ {{displayCount}} robota",
     "activeBotsCount_few": "+ {{displayCount}} roboti",
-    "activeBotsCount_other": "+ {{displayCount}} robotov"
+    "activeBotsCount_other": "+ {{displayCount}} robotov",
+    "costBasis": {
+      "picker": "Osnova stroškov",
+      "billed": "Zaračunani strošek",
+      "market": "Tržna ocena",
+      "estMarketCost": "Ocenjeni tržni strošek",
+      "avgMarketPerRequest": "Povp. tržni strošek / zahtevo"
+    }
   },
   "integrations": {
     "title": "Integracije",

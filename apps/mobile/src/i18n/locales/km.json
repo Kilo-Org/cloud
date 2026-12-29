@@ -4992,7 +4992,14 @@
     "unattributed": "មិនបានកំណត់ប្រភព",
     "activeUsers": "អ្នកប្រើប្រាស់សកម្ម",
     "activeBots": "បុតសកម្ម",
-    "activeBotsCount_other": "+ {{displayCount}} បុត"
+    "activeBotsCount_other": "+ {{displayCount}} បុត",
+    "costBasis": {
+      "picker": "មូលដ្ឋានចំណាយ",
+      "billed": "ចំណាយតាមវិក្កយបត្រ",
+      "market": "ការប៉ាន់ស្មានទីផ្សារ",
+      "estMarketCost": "ចំណាយទីផ្សារប៉ាន់ស្មាន",
+      "avgMarketPerRequest": "ទីផ្សារមធ្យម / សំណើ"
+    }
   },
   "integrations": {
     "title": "ការរួមបញ្ចូល",

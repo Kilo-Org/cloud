@@ -5080,7 +5080,14 @@
     "activeUsers": "Erabiltzaile aktiboak",
     "activeBots": "Bot aktiboak",
     "activeBotsCount_one": "+ {{displayCount}} bot bat",
-    "activeBotsCount_other": "+ {{displayCount}} botak"
+    "activeBotsCount_other": "+ {{displayCount}} botak",
+    "costBasis": {
+      "picker": "Kostu-oinarria",
+      "billed": "Fakturatutako kostua",
+      "market": "Merkatu-estimazioa",
+      "estMarketCost": "Merkatu-kostu estimatua",
+      "avgMarketPerRequest": "Merkatu-ertaina / eskaera"
+    }
   },
   "integrations": {
     "title": "Integrazioak",

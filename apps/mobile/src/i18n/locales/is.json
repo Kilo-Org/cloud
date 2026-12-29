@@ -5080,7 +5080,14 @@
     "activeUsers": "Virkir notendur",
     "activeBots": "Virkir bótar",
     "activeBotsCount_one": "+ {{displayCount}} bót",
-    "activeBotsCount_other": "+ {{displayCount}} bótar"
+    "activeBotsCount_other": "+ {{displayCount}} bótar",
+    "costBasis": {
+      "picker": "Kostnaðargrundvöllur",
+      "billed": "Reikningsfærður kostnaður",
+      "market": "Markaðsáætlun",
+      "estMarketCost": "Áætl. markaðskostnaður",
+      "avgMarketPerRequest": "Meðalmarkaðskostn. / beiðni"
+    }
   },
   "integrations": {
     "title": "Samþættingar",

@@ -230,12 +230,20 @@ function SuggestionProbe({
   dimension,
   enabled,
   holder,
+  costSource = 'cost',
 }: {
   dimension: 'feature' | 'model';
   enabled: boolean;
   holder?: { current: ReturnType<typeof useUsageFilterSuggestions> | undefined };
+  costSource?: 'cost' | 'market';
 }) {
-  const result = useUsageFilterSuggestions(probeScope.current, '7d', dimension, enabled);
+  const result = useUsageFilterSuggestions(
+    probeScope.current,
+    '7d',
+    dimension,
+    enabled,
+    costSource
+  );
   if (holder) {
     holder.current = result;
   }
@@ -246,12 +254,21 @@ function Probe({
   holder,
   range = '7d',
   enabled = true,
+  costSource = 'cost',
 }: {
   holder: { current: ProbeState | undefined };
   range?: '7d' | '30d' | '90d';
   enabled?: boolean;
+  costSource?: 'cost' | 'market';
 }) {
-  const usage = useUsageAnalytics(probeScope.current, range, 'cost', undefined, enabled);
+  const usage = useUsageAnalytics(
+    probeScope.current,
+    range,
+    'cost',
+    undefined,
+    enabled,
+    costSource
+  );
   holder.current = {
     summary: usage.summary,
     summaryError: usage.summaryError,
@@ -494,6 +511,41 @@ describe('useUsageAnalytics enabled gating', () => {
     await settle();
     expect(state.requests.dashboard).toBe(2);
     expect(state.coverage.inputs).toHaveLength(2);
+  });
+});
+
+describe('useUsageAnalytics cost basis', () => {
+  it('defaults the dashboard and suggestion queries to billed cost', async () => {
+    await mountProbe();
+    expect(state.inputs.dashboard[0]).toMatchObject({ costSource: 'cost' });
+
+    const { unmount } = await renderWithProviders(
+      createElement(SuggestionProbe, { dimension: 'model', enabled: true })
+    );
+    mountedRenderers.push({ unmount });
+    await settle();
+    expect(state.inputs.models.at(-1)).toMatchObject({ costSource: 'cost' });
+  });
+
+  it('forwards market estimate to the dashboard and suggestion queries', async () => {
+    const holder: { current: ProbeState | undefined } = { current: undefined };
+    const { unmount } = await renderWithProviders(
+      createElement(Probe, { holder, costSource: 'market' })
+    );
+    mountedRenderers.push({ unmount });
+    await settle();
+    expect(state.inputs.dashboard[0]).toMatchObject({ costSource: 'market' });
+
+    const suggestion = await renderWithProviders(
+      createElement(SuggestionProbe, {
+        dimension: 'model',
+        enabled: true,
+        costSource: 'market',
+      })
+    );
+    mountedRenderers.push({ unmount: suggestion.unmount });
+    await settle();
+    expect(state.inputs.models.at(-1)).toMatchObject({ costSource: 'market' });
   });
 });
 

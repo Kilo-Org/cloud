@@ -5080,7 +5080,14 @@
     "activeUsers": "सक्रिय प्रयोगकर्ताहरू",
     "activeBots": "सक्रिय बोटहरू",
     "activeBotsCount_one": "+ {{displayCount}} बोट",
-    "activeBotsCount_other": "+ {{displayCount}} बोटहरू"
+    "activeBotsCount_other": "+ {{displayCount}} बोटहरू",
+    "costBasis": {
+      "picker": "लागत आधार",
+      "billed": "बिल गरिएको लागत",
+      "market": "बजार अनुमान",
+      "estMarketCost": "अनुमानित बजार लागत",
+      "avgMarketPerRequest": "औसत बजार / अनुरोध"
+    }
   },
   "integrations": {
     "title": "एकीकरणहरू",

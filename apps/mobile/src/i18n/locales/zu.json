@@ -5080,7 +5080,14 @@
     "activeUsers": "Abasebenzisi abakhuthele",
     "activeBots": "Amabhothi akhuthele",
     "activeBotsCount_one": "+ {{displayCount}} ibhothi",
-    "activeBotsCount_other": "+ {{displayCount}} amabhothi"
+    "activeBotsCount_other": "+ {{displayCount}} amabhothi",
+    "costBasis": {
+      "picker": "Isisekelo sezindleko",
+      "billed": "Izindleko ezikhokhiwe",
+      "market": "Isilinganiso semakethe",
+      "estMarketCost": "Izindleko ezilinganiselwe zemakethe",
+      "avgMarketPerRequest": "Isimaphakathi semakethe / isicelo"
+    }
   },
   "integrations": {
     "title": "Ukuhlanganiswa",

@@ -5080,7 +5080,14 @@
     "activeUsers": "Watumiaji amilifu",
     "activeBots": "Boti amilifu",
     "activeBotsCount_one": "+ {{displayCount}} boti",
-    "activeBotsCount_other": "+ {{displayCount}} boti"
+    "activeBotsCount_other": "+ {{displayCount}} boti",
+    "costBasis": {
+      "picker": "Msingi wa gharama",
+      "billed": "Gharama iliyotozwa",
+      "market": "Makadirio ya soko",
+      "estMarketCost": "Gharama ya soko inayokadiriwa",
+      "avgMarketPerRequest": "Wastani wa soko / ombi"
+    }
   },
   "integrations": {
     "title": "Miunganisho",

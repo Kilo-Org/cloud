@@ -5080,7 +5080,14 @@
     "activeUsers": "Aktiewe gebruikers",
     "activeBots": "Aktiewe botte",
     "activeBotsCount_one": "+ nog {{displayCount}} bot",
-    "activeBotsCount_other": "+ nog {{displayCount}} botte"
+    "activeBotsCount_other": "+ nog {{displayCount}} botte",
+    "costBasis": {
+      "picker": "Kostebasis",
+      "billed": "Gefaktureerde koste",
+      "market": "Marktskatting",
+      "estMarketCost": "Gesk. markkoste",
+      "avgMarketPerRequest": "Gem. mark / versoek"
+    }
   },
   "integrations": {
     "title": "Integrasies",

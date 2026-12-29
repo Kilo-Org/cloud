@@ -5080,7 +5080,14 @@
     "activeUsers": "Isticmaalayaasha firfircoon",
     "activeBots": "Botyada firfircoon",
     "activeBotsCount_one": "+ {{displayCount}} botka",
-    "activeBotsCount_other": "+ {{displayCount}} botyo"
+    "activeBotsCount_other": "+ {{displayCount}} botyo",
+    "costBasis": {
+      "picker": "Salka kharashka",
+      "billed": "Kharashka la biilay",
+      "market": "Qiyaasta suuqa",
+      "estMarketCost": "Qiyaasta kharashka suuqa",
+      "avgMarketPerRequest": "Celceliska suuqa / codsi"
+    }
   },
   "integrations": {
     "title": "Isku-xidhka",

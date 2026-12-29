@@ -1,14 +1,15 @@
+/* eslint-disable max-lines -- one screen file owns the window header, filter controls, body states and connected state */
+import { DateTimePicker } from '@expo/ui/community/datetime-picker';
 import {
   canManageOrganizationBilling,
   REQUEST_LOGS_LIMIT,
 } from '@kilocode/app-shared/organizations';
 import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
-import { type ReactNode, useCallback, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { View, type ViewStyle } from 'react-native';
+import { Platform, View, type ViewStyle } from 'react-native';
 
-import { EmptyState } from '@/components/empty-state';
-import { canStepOlderTo, WINDOW_MS } from '@/components/organization/request-log-window';
+import { EmptyState, StateAction } from '@/components/empty-state';
 import { OrganizationBoundary } from '@/components/organization/organization-boundary';
 import { PermissionDenied } from '@/components/organization/permission-denied';
 import { RequestLogRow } from '@/components/organization/request-log-row';
@@ -22,14 +23,19 @@ import {
   DirectionalArrowRight,
   DirectionalLogs,
 } from '@/components/ui/directional-icons';
+import { Clock, SlidersHorizontal, X } from '@/components/ui/icons';
 import { RefreshControl } from '@/components/ui/refresh-control';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
-import { isolateBidiText } from '@/lib/bidi';
+import { isolateBidiText, isolateLtrBidiText } from '@/lib/bidi';
 import { formatClockTime, formatDate } from '@/lib/format';
 import { useManualRefresh } from '@/lib/hooks/use-manual-refresh';
-import { type OrgRequestLogEntry, useOrgRequestLogs } from '@/lib/hooks/use-org-billing-queries';
-import { useOrgBoundary } from '@/lib/hooks/use-organization-queries';
+import {
+  type OrgRequestLogEntry,
+  type OrgRequestLogFilters,
+  useOrgRequestLogs,
+} from '@/lib/hooks/use-org-billing-queries';
+import { useOrgBoundary, useOrgWithMembers } from '@/lib/hooks/use-organization-queries';
 import { useMutedDisabledInk, useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { ORGANIZATION_HUB_PATH } from '@/lib/organization-navigation';
 import {
@@ -40,6 +46,25 @@ import {
 } from '@/lib/query/read-failure-variant';
 import { useSideInsetStyle } from '@/lib/screen-insets';
 import { cn } from '@/lib/utils';
+import {
+  canStepOlderTo,
+  clampWindowEndMs,
+  isWindowAtAnchor,
+  mergePickedDate,
+  mergePickedTime,
+  requestLogDateLocale,
+  WINDOW_MS,
+} from './request-log-window';
+import { RequestLogFiltersSheet } from './request-log-filters-sheet';
+import {
+  type ActiveRequestLogFilter,
+  activeRequestLogFilters,
+  clearRequestLogFilters,
+  removeRequestLogFilter,
+  type RequestLogFilterKey,
+  requestLogFilterValueLabelKey,
+  requestLogMemberLabelMap,
+} from './request-log-filters';
 
 /**
  * The server caps one window at `REQUEST_LOGS_LIMIT` rows over the shared
@@ -59,12 +84,14 @@ const WINDOW_DATE = { weekday: 'short', month: 'short', day: 'numeric' } as cons
 
 const RowSeparator = () => <View className="h-3" />;
 
+const EMPTY_REQUEST_LOG_FILTERS: OrgRequestLogFilters = {};
+
 /**
  * The body one window paints. A window keeps the rows it already holds while a
  * refetch runs, so only a window with no data at all reads as loading or as a
  * failure; every outcome that leaves no rows to show names its own recovery.
  */
-type RequestLogsBody =
+export type RequestLogsBody =
   | Readonly<{ kind: 'loading' }>
   | Readonly<{ kind: 'list'; rows: readonly OrgRequestLogEntry[]; truncated: boolean }>
   | Readonly<{ kind: 'empty' }>
@@ -93,37 +120,61 @@ function requestLogsBody(
   };
 }
 
+type DateJumpState =
+  | Readonly<{ kind: 'closed' }>
+  | Readonly<{ kind: 'ios'; valueMs: number }>
+  | Readonly<{ kind: 'android-date' }>
+  | Readonly<{ kind: 'android-time'; valueMs: number }>;
+
+type OrganizationRequestLogsViewProps = Readonly<{
+  windowEndMs: number;
+  anchorMs: number;
+  filters: OrgRequestLogFilters;
+  memberLabels: ReadonlyMap<string, string>;
+  body: RequestLogsBody;
+  isFetching: boolean;
+  onRetry: () => void;
+  refreshing: boolean;
+  onRefresh: () => void;
+  onStepOlder: () => void;
+  onStepNewer: () => void;
+  onJumpToWindowEnd: (windowEndMs: number) => void;
+  onResetToNow: () => void;
+  onOpenFilters: () => void;
+  onRemoveFilter: (key: RequestLogFilterKey) => void;
+  onClearFilters: () => void;
+}>;
+
 /**
- * The organization's request logs, read-only.
- *
- * The web page is the same table over `organizations.requestLogs.list`, which
- * answers the newest `REQUEST_LOGS_LIMIT` gateway requests from the shared
- * window before a start time.
- * This screen turns that window into the phone's paging control — one step per
- * hour, backwards from now — and keeps the table's own fields on each row:
- * time, user, model, provider, cost, input and output tokens, and whether the
- * request used the user's own key.
- *
- * It carries the web page's gate, the billing role, and repeats it to itself
- * because a deep link can reach the screen without the row that opens it.
+ * The request-logs screen's visual surface. Kept separate from the connected
+ * screen so the design-gate fixture renders real states without a backend.
  */
-export function OrganizationRequestLogsScreen() {
+export function OrganizationRequestLogsView({
+  windowEndMs,
+  anchorMs,
+  filters,
+  memberLabels,
+  body,
+  isFetching,
+  onRetry,
+  refreshing,
+  onRefresh,
+  onStepOlder,
+  onStepNewer,
+  onJumpToWindowEnd,
+  onResetToNow,
+  onOpenFilters,
+  onRemoveFilter,
+  onClearFilters,
+}: OrganizationRequestLogsViewProps) {
   const { t } = useTranslation();
   const sideInsetStyle = useSideInsetStyle();
-  const { organizationId, role, org, isResolving } = useOrgBoundary();
-  // The window's newest end. The anchor is captured once, so "Newer" has a
-  // fixed edge to return to instead of sliding with the clock.
-  const [anchorMs] = useState(() => Date.now());
-  const [windowEndMs, setWindowEndMs] = useState(anchorMs);
   const colors = useThemeColors();
   const mutedDisabledInk = useMutedDisabledInk();
-  const allowed = canManageOrganizationBilling(role);
-  const logs = useOrgRequestLogs(organizationId, new Date(windowEndMs).toISOString(), allowed);
   const paddingBottom = useTabBarBottomPadding();
-  const body = requestLogsBody(logs.data, logs.error);
-  // The screen's own read can be pulled in place, and a failed pull is
-  // announced: the inert reduced-motion indicator cannot say it.
-  const [refreshing, onRefresh] = useManualRefresh(logs.refetch, t('common.couldNotRefresh'));
+  const [dateJump, setDateJump] = useState<DateJumpState>({ kind: 'closed' });
+  const activeFilters = useMemo(() => activeRequestLogFilters(filters), [filters]);
+  const dateLocale = requestLogDateLocale(i18n.language);
 
   // `RequestLogRow` is memoized at module scope, so one identity across data
   // updates keeps every unchanged row from re-rendering.
@@ -132,35 +183,42 @@ export function OrganizationRequestLogsScreen() {
     []
   );
 
-  if (isResolving || organizationId == null || org == null) {
-    return (
-      <OrganizationBoundary
-        title={t('organization.settingsOnWeb.requestLogs')}
-        backFallback={ORGANIZATION_HUB_PATH}
-      />
-    );
-  }
-
-  if (!allowed) {
-    return (
-      <View className="flex-1 bg-background">
-        <ScreenHeader
-          title={t('organization.settingsOnWeb.requestLogs')}
-          backFallback={ORGANIZATION_HUB_PATH}
-        />
-        <PermissionDenied
-          description={t('organization.requestLogs.permissionDenied')}
-          showBack={false}
-        />
-      </View>
-    );
-  }
-
   const windowStart = new Date(windowEndMs - WINDOW_MS);
   const windowEnd = new Date(windowEndMs);
   const canStepOlder = canStepOlderTo(windowEndMs - WINDOW_MS, anchorMs);
   const canStepNewer = windowEndMs < anchorMs;
+  const showResetToNow = !isWindowAtAnchor(windowEndMs, anchorMs);
   const refreshControl = <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />;
+
+  const filterValueLabel = (filter: ActiveRequestLogFilter): string => {
+    const labelKey = requestLogFilterValueLabelKey(filter);
+    if (labelKey !== null) {
+      return t(labelKey);
+    }
+    if (filter.key === 'userId') {
+      return memberLabels.get(filter.value) ?? isolateLtrBidiText(filter.value);
+    }
+    return isolateLtrBidiText(filter.value);
+  };
+
+  const closeDateJump = () => {
+    setDateJump(current => (current.kind === 'closed' ? current : { kind: 'closed' }));
+  };
+
+  const jumpToNow = () => {
+    closeDateJump();
+    onResetToNow();
+  };
+
+  const stepOlder = () => {
+    closeDateJump();
+    onStepOlder();
+  };
+
+  const stepNewer = () => {
+    closeDateJump();
+    onStepNewer();
+  };
 
   // One body per outcome. Each outcome names its own recovery, and a refusal
   // carries none: asking again returns the same verdict.
@@ -186,12 +244,28 @@ export function OrganizationRequestLogsScreen() {
                 ? t('organization.requestLogs.loadError')
                 : undefined
             }
-            onRetry={readFailureKindIsRetryable(failure) ? () => void logs.refetch() : undefined}
-            isRetrying={logs.isFetching}
+            onRetry={readFailureKindIsRetryable(failure) ? onRetry : undefined}
+            isRetrying={isFetching}
           />
         );
       }
       case 'empty': {
+        if (activeFilters.length > 0) {
+          return (
+            <EmptyState
+              placement="top"
+              inset="gutter"
+              compact
+              className="pt-6"
+              icon={DirectionalLogs}
+              title={t('organization.requestLogs.emptyFilteredTitle')}
+              description={t('organization.requestLogs.emptyFilteredDescription')}
+              action={
+                <StateAction icon={X} label={t('common.clearFilters')} onPress={onClearFilters} />
+              }
+            />
+          );
+        }
         return (
           <EmptyState
             placement="top"
@@ -256,16 +330,14 @@ export function OrganizationRequestLogsScreen() {
         title={t('organization.settingsOnWeb.requestLogs')}
         backFallback={ORGANIZATION_HUB_PATH}
       />
-      {/* The window the rows below belong to, and the only filter the phone
-          needs: the procedure answers one hour at a time, so moving the window
-          is both the time range and the paging. The hint states the window's
-          one rule in place, and it never changes, so no row moves when a
-          window loads. */}
+      {/* The window the rows below belong to, plus the date/time jump and
+          filter controls. The hint states the window's one rule in place, and
+          it never changes, so no row moves when a window loads. */}
       <View style={sideInsetStyle}>
         <View className="gap-2 px-4 pt-3">
           <View className="gap-0.5">
             <Text className="text-sm font-medium text-foreground">
-              {formatDate(windowStart, i18n.language, WINDOW_DATE)}
+              {formatDate(windowStart, dateLocale, WINDOW_DATE)}
             </Text>
             {/* Each time is isolated on its own, so the AM/PM marker it carries
                 stays beside its own clock, and the join is the catalog's, so a
@@ -273,8 +345,8 @@ export function OrganizationRequestLogsScreen() {
                 instead of one reversed run. */}
             <Text variant="caption" className="tabular-nums">
               {t('common.timeRange', {
-                start: isolateBidiText(formatClockTime(windowStart, i18n.language)),
-                end: isolateBidiText(formatClockTime(windowEnd, i18n.language)),
+                start: isolateBidiText(formatClockTime(windowStart, dateLocale)),
+                end: isolateBidiText(formatClockTime(windowEnd, dateLocale)),
               })}
             </Text>
           </View>
@@ -287,9 +359,7 @@ export function OrganizationRequestLogsScreen() {
               size="sm"
               className={cn('flex-1', !canStepOlder && 'bg-muted opacity-100')}
               disabled={!canStepOlder}
-              onPress={() => {
-                setWindowEndMs(current => current - WINDOW_MS);
-              }}
+              onPress={stepOlder}
               accessibilityLabel={t('organization.requestLogs.older')}
             >
               <DirectionalArrowLeft
@@ -305,9 +375,7 @@ export function OrganizationRequestLogsScreen() {
               size="sm"
               className={cn('flex-1', !canStepNewer && 'bg-muted opacity-100')}
               disabled={!canStepNewer}
-              onPress={() => {
-                setWindowEndMs(current => Math.min(current + WINDOW_MS, anchorMs));
-              }}
+              onPress={stepNewer}
               accessibilityLabel={t('organization.requestLogs.newer')}
             >
               <Text className={canStepNewer ? undefined : 'text-muted-foreground'}>
@@ -319,6 +387,165 @@ export function OrganizationRequestLogsScreen() {
               />
             </Button>
           </View>
+          <View className="flex-row items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              className="flex-1"
+              testID="request-logs-jump-to-time"
+              accessibilityLabel={t('organization.requestLogs.jumpToTime')}
+              onPress={() => {
+                if (Platform.OS === 'ios') {
+                  setDateJump({ kind: 'ios', valueMs: windowEndMs });
+                } else {
+                  setDateJump({ kind: 'android-date' });
+                }
+              }}
+            >
+              <Clock size={16} color={colors.foreground} />
+              <Text numberOfLines={1}>{t('organization.requestLogs.jumpToTime')}</Text>
+            </Button>
+            {showResetToNow ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                testID="request-logs-jump-to-now"
+                accessibilityLabel={t('organization.requestLogs.jumpToNow')}
+                onPress={jumpToNow}
+              >
+                <Text>{t('organization.requestLogs.jumpToNow')}</Text>
+              </Button>
+            ) : null}
+          </View>
+          {dateJump.kind === 'ios' ? (
+            <View className="gap-2">
+              <DateTimePicker
+                value={new Date(dateJump.valueMs)}
+                mode="datetime"
+                display="spinner"
+                locale={i18n.language}
+                onValueChange={(_event, date) => {
+                  setDateJump({ kind: 'ios', valueMs: date.getTime() });
+                }}
+                onDismiss={() => {
+                  setDateJump(current => (current.kind === 'ios' ? { kind: 'closed' } : current));
+                }}
+              />
+              <View className="flex-row gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="flex-1"
+                  testID="request-logs-date-jump-cancel"
+                  onPress={() => {
+                    setDateJump({ kind: 'closed' });
+                  }}
+                >
+                  <Text>{t('common.cancel')}</Text>
+                </Button>
+                <Button
+                  variant="default"
+                  size="sm"
+                  className="flex-1"
+                  testID="request-logs-date-jump-apply"
+                  onPress={() => {
+                    const next = clampWindowEndMs(dateJump.valueMs, anchorMs);
+                    setDateJump({ kind: 'closed' });
+                    onJumpToWindowEnd(next);
+                  }}
+                >
+                  <Text>{t('common.done')}</Text>
+                </Button>
+              </View>
+            </View>
+          ) : null}
+          {dateJump.kind === 'android-date' ? (
+            <DateTimePicker
+              value={new Date(windowEndMs)}
+              mode="date"
+              display="default"
+              locale={i18n.language}
+              positiveButton={{ label: t('common.done') }}
+              negativeButton={{ label: t('common.cancel') }}
+              onValueChange={(_event, date) => {
+                setDateJump({ kind: 'android-time', valueMs: mergePickedDate(windowEndMs, date) });
+              }}
+              onDismiss={() => {
+                setDateJump(current =>
+                  current.kind === 'android-date' ? { kind: 'closed' } : current
+                );
+              }}
+            />
+          ) : null}
+          {dateJump.kind === 'android-time' ? (
+            <DateTimePicker
+              value={new Date(dateJump.valueMs)}
+              mode="time"
+              display="default"
+              locale={i18n.language}
+              positiveButton={{ label: t('common.done') }}
+              negativeButton={{ label: t('common.cancel') }}
+              onValueChange={(_event, date) => {
+                const next = clampWindowEndMs(mergePickedTime(dateJump.valueMs, date), anchorMs);
+                setDateJump({ kind: 'closed' });
+                onJumpToWindowEnd(next);
+              }}
+              onDismiss={() => {
+                setDateJump(current =>
+                  current.kind === 'android-time' ? { kind: 'closed' } : current
+                );
+              }}
+            />
+          ) : null}
+          <View className="flex-row flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              testID="request-logs-open-filters"
+              accessibilityLabel={t('organization.requestLogs.filters.open')}
+              onPress={onOpenFilters}
+            >
+              <SlidersHorizontal size={16} color={colors.foreground} />
+              <Text>{t('organization.requestLogs.filters.open')}</Text>
+            </Button>
+            {activeFilters.length > 0 ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                testID="request-logs-clear-filters"
+                onPress={onClearFilters}
+              >
+                <Text>{t('common.clearFilters')}</Text>
+              </Button>
+            ) : null}
+          </View>
+          {activeFilters.length > 0 ? (
+            <View
+              className="flex-row flex-wrap items-center gap-2"
+              accessibilityLabel={t('organization.requestLogs.filters.active')}
+            >
+              {activeFilters.map(filter => {
+                const label = `${t(filter.labelKey)}: ${filterValueLabel(filter)}`;
+                return (
+                  <Button
+                    key={filter.key}
+                    variant="secondary"
+                    size="sm"
+                    accessibilityLabel={t('organization.requestLogs.filters.remove', {
+                      filter: label,
+                    })}
+                    testID={`request-log-filter-chip-${filter.key}`}
+                    onPress={() => {
+                      onRemoveFilter(filter.key);
+                    }}
+                  >
+                    <Text numberOfLines={1}>{label}</Text>
+                    <X size={14} color={colors.secondaryForeground} />
+                  </Button>
+                );
+              })}
+            </View>
+          ) : null}
         </View>
       </View>
       {bodyPulls ? (
@@ -340,5 +567,149 @@ export function OrganizationRequestLogsScreen() {
         </View>
       )}
     </View>
+  );
+}
+
+/**
+ * The organization's request logs, read-only.
+ *
+ * The web page is the same table over `organizations.requestLogs.list`, which
+ * answers the newest `REQUEST_LOGS_LIMIT` gateway requests from the shared
+ * window before a start time.
+ * This screen turns that window into the phone's paging and date/time
+ * controls, filters it with the procedure's own filter contract, and keeps the
+ * table's fields on each row: time, user, model, provider, cost, input and
+ * output tokens, and whether the request used the user's own key.
+ *
+ * It carries the web page's gate, the billing role, and repeats it to itself
+ * because a deep link can reach the screen without the row that opens it.
+ */
+export function OrganizationRequestLogsScreen() {
+  const { t } = useTranslation();
+  const { organizationId, role, org, isResolving } = useOrgBoundary();
+  // The window's newest end. The anchor is captured once, so "Newer" has a
+  // fixed edge to return to instead of sliding with the clock.
+  const [anchorMs] = useState(() => Date.now());
+  const [windowEndMs, setWindowEndMs] = useState(anchorMs);
+  const [filterState, setFilterState] = useState<{
+    organizationId: string | null;
+    filters: OrgRequestLogFilters;
+  }>(() => ({ organizationId, filters: clearRequestLogFilters() }));
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const previousOrganizationId = useRef(organizationId);
+  const filters =
+    filterState.organizationId === organizationId ? filterState.filters : EMPTY_REQUEST_LOG_FILTERS;
+  const filtersVisible = filtersOpen && filterState.organizationId === organizationId;
+  const allowed = canManageOrganizationBilling(role);
+  const logs = useOrgRequestLogs(
+    organizationId,
+    new Date(windowEndMs).toISOString(),
+    allowed,
+    filters
+  );
+  // The screen's own read can be pulled in place, and a failed pull is
+  // announced: the inert reduced-motion indicator cannot say it.
+  const [refreshing, onRefresh] = useManualRefresh(logs.refetch, t('common.couldNotRefresh'));
+  const membersQuery = useOrgWithMembers(
+    allowed && filters.userId !== undefined ? organizationId : null
+  );
+  const memberLabels = useMemo(
+    () => requestLogMemberLabelMap(membersQuery.data?.members),
+    [membersQuery.data]
+  );
+  const body = requestLogsBody(logs.data, logs.error);
+
+  useEffect(() => {
+    if (previousOrganizationId.current === organizationId) {
+      return;
+    }
+    previousOrganizationId.current = organizationId;
+    setFilterState({ organizationId, filters: clearRequestLogFilters() });
+    setFiltersOpen(false);
+  }, [organizationId]);
+
+  if (isResolving || organizationId == null || org == null) {
+    return (
+      <OrganizationBoundary
+        title={t('organization.settingsOnWeb.requestLogs')}
+        backFallback={ORGANIZATION_HUB_PATH}
+      />
+    );
+  }
+
+  if (!allowed) {
+    return (
+      <View className="flex-1 bg-background">
+        <ScreenHeader
+          title={t('organization.settingsOnWeb.requestLogs')}
+          backFallback={ORGANIZATION_HUB_PATH}
+        />
+        <PermissionDenied
+          description={t('organization.requestLogs.permissionDenied')}
+          showBack={false}
+        />
+      </View>
+    );
+  }
+
+  return (
+    <>
+      <OrganizationRequestLogsView
+        key={organizationId}
+        windowEndMs={windowEndMs}
+        anchorMs={anchorMs}
+        filters={filters}
+        memberLabels={memberLabels}
+        body={body}
+        isFetching={logs.isFetching}
+        onRetry={() => {
+          void logs.refetch();
+        }}
+        refreshing={refreshing}
+        onRefresh={onRefresh}
+        onStepOlder={() => {
+          setWindowEndMs(current => clampWindowEndMs(current - WINDOW_MS, anchorMs));
+        }}
+        onStepNewer={() => {
+          setWindowEndMs(current => clampWindowEndMs(current + WINDOW_MS, anchorMs));
+        }}
+        onJumpToWindowEnd={next => {
+          setWindowEndMs(clampWindowEndMs(next, anchorMs));
+        }}
+        onResetToNow={() => {
+          setWindowEndMs(anchorMs);
+        }}
+        onOpenFilters={() => {
+          setFiltersOpen(true);
+        }}
+        onRemoveFilter={key => {
+          setFilterState(current => ({
+            organizationId,
+            filters: removeRequestLogFilter(
+              current.organizationId === organizationId
+                ? current.filters
+                : EMPTY_REQUEST_LOG_FILTERS,
+              key
+            ),
+          }));
+        }}
+        onClearFilters={() => {
+          setFilterState({ organizationId, filters: clearRequestLogFilters() });
+        }}
+      />
+      <RequestLogFiltersSheet
+        key={organizationId}
+        visible={filtersVisible}
+        organizationId={organizationId}
+        filters={filters}
+        onApply={next => {
+          setFilterState({ organizationId, filters: next });
+          setFiltersOpen(false);
+        }}
+        onClose={() => {
+          setFiltersOpen(false);
+        }}
+      />
+    </>
   );
 }

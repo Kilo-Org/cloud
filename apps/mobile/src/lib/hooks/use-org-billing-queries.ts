@@ -1,12 +1,26 @@
-import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
+import {
+  type inferRouterInputs,
+  type inferRouterOutputs,
+  type MobileRouter,
+} from '@kilocode/trpc/mobile';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
 
+import { toRequestLogQueryFilters } from '@/components/organization/request-log-filters';
 import { hasRetentionBudget, withInfiniteRetention } from '@/lib/query/infinite-retention';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 
+type RouterInputs = inferRouterInputs<MobileRouter>;
 type RouterOutputs = inferRouterOutputs<MobileRouter>;
+
+/**
+ * The organization request-log list input and its filter fragment, derived
+ * from the mobile tRPC router so the screen's filters follow the procedure's
+ * own contract.
+ */
+export type OrgRequestLogListInput = RouterInputs['organizations']['requestLogs']['list'];
+export type OrgRequestLogFilters = Omit<OrgRequestLogListInput, 'organizationId' | 'startTime'>;
 
 /**
  * The organization's seat subscription. `enabled` must be the billing role's
@@ -110,18 +124,23 @@ export type OrgRequestLogEntry = RouterOutputs['organizations']['requestLogs']['
  * (`REQUEST_LOGS_LIMIT` and `REQUEST_LOGS_WINDOW_HOURS` in apps/web), so the
  * window end is this screen's paging control: every end time is its own query
  * key, and stepping to another hour asks the server instead of filtering a page
- * the app already holds. `enabled` must be the billing role's own verdict,
- * because the procedure refuses every other role rather than answering emptily.
+ * the app already holds. The optional filters omit every empty field, so an
+ * unfiltered read keeps the exact query key it had before filters existed.
+ * `enabled` must be the billing role's own verdict, because the procedure
+ * refuses every other role rather than answering emptily.
  */
+// eslint-disable-next-line max-params -- keeps the existing positional API and adds optional filters
 export function useOrgRequestLogs(
   organizationId: string | null,
   startTime: string,
-  enabled: boolean
+  enabled: boolean,
+  filters?: OrgRequestLogFilters
 ) {
   const trpc = useTRPC();
+  const queryFilters = filters === undefined ? {} : toRequestLogQueryFilters(filters);
   return useQuery(
     trpc.organizations.requestLogs.list.queryOptions(
-      { organizationId: organizationId ?? '', startTime },
+      { organizationId: organizationId ?? '', startTime, ...queryFilters },
       // A paused first read leaves the window skeleton with no retry: the read
       // neither answers nor fails while the online manager holds the device
       // offline. It settles instead, and the reconnect refetch comes with it.

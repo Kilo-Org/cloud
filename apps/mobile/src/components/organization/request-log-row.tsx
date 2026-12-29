@@ -11,16 +11,19 @@ import { formatClockTime, formatNumber, formatPrefixedUsd, UNMEASURED_VALUE } fr
 import { type OrgRequestLogEntry } from '@/lib/hooks/use-org-billing-queries';
 import { parseTimestamp } from '@/lib/utils';
 
+import { requestLogDateLocale } from './request-log-window';
+
 /** The name the web table prints for a request's user, with its own fallbacks. */
 export const RequestLogRow = memo(function RequestLogRow({
   entry,
 }: Readonly<{ entry: OrgRequestLogEntry }>) {
   const { t } = useTranslation();
   const locale = i18n.language;
+  const dateLocale = requestLogDateLocale(locale);
   const created = parseTimestamp(entry.created_at);
   const time = Number.isNaN(created.getTime())
     ? UNMEASURED_VALUE
-    : formatClockTime(created, locale);
+    : formatClockTime(created, dateLocale);
   // Six fraction digits, as the web table prints a request's cost: a gateway
   // request can cost less than a cent, and two digits would round it to zero.
   const cost = formatPrefixedUsd(fromMicrodollars(entry.cost_microdollars), locale, {

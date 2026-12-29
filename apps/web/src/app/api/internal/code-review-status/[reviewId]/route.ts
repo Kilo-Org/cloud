@@ -1020,7 +1020,9 @@ function getGitLabStatusDescription(
     return getCodeReviewActionRequiredCopy(actionRequiredReason).gitlabDescription;
   }
   if (reviewStatus === 'failed') {
-    const terminalReasonCopy = getCodeReviewTerminalReasonCopy(terminalReason);
+    const terminalReasonCopy = getCodeReviewTerminalReasonCopy(terminalReason, {
+      platform: PLATFORM.GITLAB,
+    });
     if (terminalReasonCopy) return terminalReasonCopy.checkSummary;
   }
   // Fixed sentence, never the callback text: a commit status renders on the merge
@@ -3305,7 +3307,8 @@ export async function POST(
           terminalReason !== 'review_summary_not_published' &&
           !getActionRequiredTerminalReason(terminalReason, errorMessage) &&
           !isBillingCodeReviewTerminalReason(terminalReason, errorMessage)
-        ? (getCodeReviewTerminalReasonCopy(terminalReason)?.summaryBody ?? null)
+        ? (getCodeReviewTerminalReasonCopy(terminalReason, { platform: reviewPlatform })
+            ?.summaryBody ?? null)
         : null;
 
     if (integration && failureSummaryNotice) {

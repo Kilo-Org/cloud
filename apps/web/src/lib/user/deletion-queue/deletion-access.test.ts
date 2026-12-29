@@ -13,6 +13,7 @@ import {
   user_push_tokens,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import {
   isDeviceSessionActive,
@@ -63,7 +64,7 @@ describe('disableUserAccessForDeletion', () => {
       .returning();
     const nowIso = new Date().toISOString();
 
-    await db.transaction(tx =>
+    await withWebAuthorityWriter(tx =>
       disableUserAccessForDeletion(tx, {
         userId: user.id,
         requestedByKiloUserId: actor.id,
@@ -125,7 +126,7 @@ describe('disableUserAccessForDeletion', () => {
       },
     ]);
 
-    await db.transaction(tx =>
+    await withWebAuthorityWriter(tx =>
       disableUserAccessForDeletion(tx, {
         userId: user.id,
         requestedByKiloUserId: actor.id,
@@ -201,7 +202,7 @@ describe('disableUserAccessForDeletion', () => {
     expect(await isDeviceSessionActive(session!.id, user.id, async () => true)).toBe(true);
 
     let invalidateAfterCommit: (() => void) | undefined;
-    await db.transaction(async tx => {
+    await withWebAuthorityWriter(async tx => {
       invalidateAfterCommit = await disableUserAccessForDeletion(tx, {
         userId: user.id,
         requestedByKiloUserId: actor.id,
@@ -249,7 +250,7 @@ describe('disableUserAccessForDeletion', () => {
     resetOpenAiChatGptConnectorCacheForTest();
     let invalidateAfterCommit: (() => void) | undefined;
 
-    await db.transaction(async tx => {
+    await withWebAuthorityWriter(async tx => {
       invalidateAfterCommit = await disableUserAccessForDeletion(tx, {
         userId: user.id,
         requestedByKiloUserId: actor.id,
@@ -317,7 +318,7 @@ describe('disableUserAccessForDeletion', () => {
       );
 
       let invalidateAfterCommit: (() => void) | undefined;
-      await db.transaction(async tx => {
+      await withWebAuthorityWriter(async tx => {
         invalidateAfterCommit = await disableUserAccessForDeletion(tx, {
           userId: user.id,
           requestedByKiloUserId: actor.id,

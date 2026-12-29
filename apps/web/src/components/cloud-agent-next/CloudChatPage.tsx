@@ -93,6 +93,7 @@ import { QuestionToolCard } from './QuestionToolCard';
 import { QuestionContextProvider } from './QuestionContext';
 import { PermissionCard, PermissionContextProvider } from './PermissionCard';
 import { useEnvironmentSetupRunBySession } from '@/hooks/useEnvironmentSetupRuns';
+import { deriveSetupRunLiveState } from '@/lib/cloud-agent/environment-setup/live-state';
 import { EnvironmentSetupRequestNotice } from './EnvironmentSetupRequestNotice';
 import { EnvironmentSetupRunCard } from './EnvironmentSetupRunCard';
 import { PermissionUnreadableNotice } from './PermissionUnreadableNotice';
@@ -352,11 +353,35 @@ export default function CloudChatPage({
   const sessionId = useAtomValue(manager.atoms.sessionId);
   // The notice is this chat's own ticket refusal, never another chat's.
   const streamTicketAuthRequired = useStreamTicketAuthRequired(sessionId);
-  const setupRunQuery = useEnvironmentSetupRunBySession(sessionId, { organizationId });
   const activity = useAtomValue(manager.atoms.activity);
   const cloudStatus = useAtomValue(manager.atoms.cloudStatus);
-  const startFailed = cloudStatus?.type === 'error';
   const preparationAttempts = useAtomValue(manager.atoms.preparationAttempts);
+  const agentStatus = useAtomValue(manager.atoms.agentStatus);
+  const activeSessionType = useAtomValue(manager.atoms.activeSessionType);
+  const setupRunLiveState = useMemo(
+    () =>
+      deriveSetupRunLiveState({
+        activeSessionType,
+        isReplayingLiveHistory,
+        activity,
+        agentStatus,
+        cloudStatus,
+        preparationAttempts,
+      }),
+    [
+      activeSessionType,
+      isReplayingLiveHistory,
+      activity,
+      agentStatus,
+      cloudStatus,
+      preparationAttempts,
+    ]
+  );
+  const setupRunQuery = useEnvironmentSetupRunBySession(sessionId, {
+    organizationId,
+    liveState: setupRunLiveState,
+  });
+  const startFailed = cloudStatus?.type === 'error';
   const commits = useAtomValue(manager.atoms.commits);
   const activeQuestion = useAtomValue(manager.atoms.activeQuestion);
   const activePermission = useAtomValue(manager.atoms.activePermission);
@@ -373,7 +398,6 @@ export default function CloudChatPage({
   const contextUsage = useAtomValue(manager.atoms.contextUsage);
   const getChildMessages = useAtomValue(manager.atoms.childMessages);
   const fetchedSessionData = useAtomValue(manager.atoms.fetchedSessionData);
-  const activeSessionType = useAtomValue(manager.atoms.activeSessionType);
   const remoteModelState = useAtomValue(manager.atoms.remoteModelState);
   const observedModel = useAtomValue(manager.atoms.observedModel);
   const remoteModelOverride = useAtomValue(manager.atoms.remoteModelOverride);

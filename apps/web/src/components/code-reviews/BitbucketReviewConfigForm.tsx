@@ -175,6 +175,17 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
     []
   );
 
+  const serverConfig = useMemo(
+    () => (configQuery.data ? toFormConfig(configQuery.data) : null),
+    [configQuery.data, toFormConfig]
+  );
+  const serverConfigFingerprint = useMemo(
+    () => (serverConfig ? configFingerprint(serverConfig) : null),
+    [serverConfig]
+  );
+  const draftFingerprint = useMemo(() => configFingerprint(draft), [draft]);
+  const baselineFingerprint = useMemo(() => configFingerprint(baseline), [baseline]);
+
   const applyServerConfig = useCallback(
     (data: NonNullable<typeof configQuery.data>) => {
       if (data.customInstructions?.trim()) {
@@ -202,11 +213,10 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
       setManualReviewUrl('');
       setManualReviewError(null);
     }
-    if (!configQuery.data) return;
-    const nextFingerprint = configFingerprint(toFormConfig(configQuery.data));
-    if (syncedConfigFingerprint.current === nextFingerprint) return;
+    if (!configQuery.data || !serverConfig || serverConfigFingerprint === null) return;
+    if (syncedConfigFingerprint.current === serverConfigFingerprint) return;
     applyServerConfig(configQuery.data);
-  }, [applyServerConfig, configQuery.data, organizationId, toFormConfig]);
+  }, [applyServerConfig, configQuery.data, organizationId, serverConfig, serverConfigFingerprint]);
 
   // A stored repository selection or reasoning level that the current cache or
   // model does not offer is surfaced as a notice. The draft keeps the stored
@@ -276,6 +286,29 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
     [listedRepositoryIds]
   );
 
+  const mergedRepositoryBranchEntries = useMemo(
+    () => mergeRepositoryBranchEntries(draft.repositoryExcludedBaseBranches),
+    [draft.repositoryExcludedBaseBranches]
+  );
+  const branchEntriesById = useMemo(
+    () =>
+      new Map(
+        mergedRepositoryBranchEntries.map(entry => [
+          repositoryIdKey(entry.repositoryId),
+          entry.branches,
+        ])
+      ),
+    [mergedRepositoryBranchEntries]
+  );
+  const modelOverridesByRepositoryId = useMemo(() => {
+    const overrides = new Map<string, StoredRepositoryModelOverride>();
+    for (const override of draft.repositoryModelOverrides) {
+      const key = repositoryIdKey(override.repositoryId);
+      if (!overrides.has(key)) overrides.set(key, override);
+    }
+    return overrides;
+  }, [draft.repositoryModelOverrides]);
+
   // Cards come from the saved per-repository settings plus the repositories added in
   // this session. The review scope is not an input, so a scope edit can never add
   // or drop a saved override.
@@ -301,17 +334,8 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
       }
     );
 
-    const branchEntriesById = new Map(
-      mergeRepositoryBranchEntries(draft.repositoryExcludedBaseBranches).map(entry => [
-        repositoryIdKey(entry.repositoryId),
-        entry.branches,
-      ])
-    );
-
     return cards.map((card): RepositoryOverrideCardState => {
-      const override = draft.repositoryModelOverrides.find(
-        candidate => repositoryIdKey(candidate.repositoryId) === repositoryIdKey(card.repositoryId)
-      );
+      const override = modelOverridesByRepositoryId.get(repositoryIdKey(card.repositoryId));
       return {
         ...card,
         override: override ?? null,
@@ -320,20 +344,19 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
       };
     });
   }, [
+    branchEntriesById,
     draft.repositoryExcludedBaseBranches,
     draft.repositoryModelOverrides,
     draft.selectedRepositoryIds,
     draftRepositories,
+    modelOverridesByRepositoryId,
     readinessQuery.data?.repositoryCache.status,
     repositoryOptions,
   ]);
 
   const repositoryBranchEntryCount = useMemo(
-    () =>
-      mergeRepositoryBranchEntries(draft.repositoryExcludedBaseBranches).filter(
-        entry => entry.branches.length > 0
-      ).length,
-    [draft.repositoryExcludedBaseBranches]
+    () => mergedRepositoryBranchEntries.filter(entry => entry.branches.length > 0).length,
+    [mergedRepositoryBranchEntries]
   );
 
   const handleAddOverrideRepository = useCallback(
@@ -546,7 +569,7 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
 
   const readiness = readinessQuery.data;
   const isEnabled = configQuery.data?.isEnabled ?? false;
-  const isDirty = configFingerprint(draft) !== configFingerprint(baseline);
+  const isDirty = draftFingerprint !== baselineFingerprint;
   const hasRepositories = draft.selectedRepositoryIds.length > 0;
   const hasUnavailableRepositories = unavailableRepositoryIds.length > 0;
   const canEnable =

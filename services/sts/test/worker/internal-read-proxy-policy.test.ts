@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  INTERNAL_READ_PROXY_PRODUCTION_ALIASES,
+  INTERNAL_READ_PROXY_SECRET_NAMES,
+} from '@kilocode/sts-contracts';
+import {
   acceptFolderRead,
   resolveWorkloadSecrets,
   sharedReferenceTargets,
@@ -10,25 +14,8 @@ import { bundleFolder, policyFileProblems } from '../../src/policy/schema';
 
 const PATH = '/workloads/internal-read-proxy';
 
-const SECRETS = [
-  'IRP_AXIOM_QUERY_TOKEN',
-  'IRP_SENTRY_READ_TOKEN',
-  'IRP_POSTHOG_READ_TOKEN',
-  'IRP_R2_ACCESS_KEY_ID',
-  'IRP_R2_SECRET_ACCESS_KEY',
-  'IRP_CF_AE_READ_TOKEN',
-  'IRP_CF_BILLING_READ_TOKEN',
-  'IRP_CF_PPROF_READ_TOKEN',
-  'IRP_VERCEL_BILLING_TOKEN',
-  'IRP_AWS_COST_ACCESS_KEY_ID',
-  'IRP_AWS_COST_SECRET_ACCESS_KEY',
-  'IRP_AXIOM_AUDIT_READ_TOKEN',
-  'IRP_PYLON_READ_TOKEN',
-  'IRP_DO_RPC_HMAC_KEY',
-  'IRP_DO_RPC_HMAC_KEY_PREVIOUS',
-];
-
-const ALIASES = { IRP_PYLON_READ_TOKEN: 'PYLON_API_KEY' } as const;
+const SECRETS = INTERNAL_READ_PROXY_SECRET_NAMES;
+const ALIASES = INTERNAL_READ_PROXY_PRODUCTION_ALIASES;
 
 function row(path: string, name: string, value: string) {
   return { path, name, value, id: `${path}/${name}`, version: 1 };

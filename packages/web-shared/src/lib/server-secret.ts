@@ -1,6 +1,10 @@
 import 'server-only';
 
-import type { SecretUnavailableReason } from '@kilocode/secrets-client';
+import {
+  isSecretUnavailableReason,
+  SECRET_UNAVAILABLE_RETRYABLE,
+  type SecretUnavailableReason,
+} from '@kilocode/sts-contracts';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { reportStsSecretReadFailure } from '@kilocode/web-shared/lib/sts-secret-read-failure';
 
@@ -84,23 +88,6 @@ export async function readServerSecrets(names: readonly string[]): Promise<strin
 }
 
 const MAX_SECRET_ERROR_CAUSE_DEPTH = 8;
-const SECRET_UNAVAILABLE_REASONS: readonly SecretUnavailableReason[] = [
-  'missing',
-  'not_granted',
-  'denied',
-  'unavailable',
-];
-const NON_RETRYABLE_SECRET_REASONS: ReadonlySet<SecretUnavailableReason> = new Set([
-  'missing',
-  'not_granted',
-  'denied',
-]);
-
-function isSecretUnavailableReason(value: unknown): value is SecretUnavailableReason {
-  return (
-    typeof value === 'string' && (SECRET_UNAVAILABLE_REASONS as readonly string[]).includes(value)
-  );
-}
 
 /**
  * Walks `error` and its `cause` chain (bounded, in case a chain has a cycle) to find the
@@ -141,9 +128,8 @@ export function isRetryableSecretUnavailableError(error: unknown): boolean {
   if (secret === undefined) return false;
   const { retryable, reason } = secret as { retryable?: unknown; reason?: unknown };
   if (retryable === false) return false;
-  if (isSecretUnavailableReason(reason) && NON_RETRYABLE_SECRET_REASONS.has(reason)) return false;
-  if (retryable === true) return true;
-  return reason === 'unavailable';
+  if (isSecretUnavailableReason(reason)) return SECRET_UNAVAILABLE_RETRYABLE[reason];
+  return retryable === true;
 }
 
 /** How long a caller waits after a failed secret read before it tries again, in seconds. */

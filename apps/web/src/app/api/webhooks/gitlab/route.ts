@@ -271,6 +271,16 @@ export async function POST(request: NextRequest) {
           });
         } catch (error) {
           logExceptInTest('Error updating webhook event:', error);
+          captureException(error, {
+            tags: { source: 'gitlab_webhook_event_update' },
+            extra: {
+              event_id: logResult.webhookEvent.id,
+              event_created_at: logResult.webhookEvent.createdAt,
+              event_type: eventType,
+              event_action: action,
+              integration_id: integration.id,
+            },
+          });
         }
       }
 

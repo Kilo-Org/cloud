@@ -10,6 +10,7 @@ import {
 import type { StoredModelsByProvider, OrganizationSettings } from '@kilocode/db/schema-types';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
+import { signedInUser } from '../uts/session';
 
 const providerAlpha = 'e2e-alpha';
 const providerBeta = 'e2e-beta';
@@ -74,8 +75,7 @@ async function withOrganization(
   settings: OrganizationSettings,
   run: (organizationId: string) => Promise<void>
 ) {
-  const response = await page.request.get('/api/auth/session');
-  const { kiloUserId } = z.object({ kiloUserId: z.string() }).parse(await response.json());
+  const { id: kiloUserId } = await signedInUser(page.request);
   const organizationId = randomUUID();
   try {
     await getDb().insert(organizations).values({

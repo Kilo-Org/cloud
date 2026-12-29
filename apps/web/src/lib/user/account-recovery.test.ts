@@ -108,7 +108,7 @@ beforeEach(() => {
 
 async function withAuthority<T>(work: () => Promise<T>) {
   const previous = process.env;
-  process.env = { ...previous, UTS_BROWSER_SESSIONS: 'on', UTS_WEB_AUTHORITY_HOLD: 'on' };
+  process.env = { ...previous, UTS_BROWSER_SESSIONS: 'on' };
   try {
     return await work();
   } finally {

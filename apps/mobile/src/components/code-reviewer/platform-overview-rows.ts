@@ -3,6 +3,7 @@ import {
   FileSliders,
   FolderGit2,
   Gauge,
+  GitBranch,
   type LucideIcon,
   MessageSquareText,
   ScrollText,
@@ -93,6 +94,18 @@ export function buildOverviewRows({
       subtitle: data.customInstructions?.trim()
         ? i18n.t('codeReviewer.overview.set')
         : i18n.t('codeReviewer.overview.notSet'),
+    },
+    {
+      field: 'excluded-branches',
+      icon: GitBranch,
+      title: i18n.t('codeReviewer.excludedBranches.title'),
+      subtitle:
+        data.excludedBaseBranches.length > 0
+          ? i18n.t('codeReviewer.excludedBranches.count', {
+              count: data.excludedBaseBranches.length,
+              displayCount: formatNumber(data.excludedBaseBranches.length, i18n.language),
+            })
+          : i18n.t('codeReviewer.overview.notSet'),
     },
     {
       field: 'model',

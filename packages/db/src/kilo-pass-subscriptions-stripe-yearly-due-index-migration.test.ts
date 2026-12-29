@@ -17,12 +17,12 @@ import {
   readSnapshot,
 } from './__tests__/migration-test-helpers';
 
-const MIGRATION_TAG = '0614_kilo_pass_subscriptions_stripe_yearly_due_index';
+const MIGRATION_TAG = '0629_kilo_pass_subscriptions_stripe_yearly_due_index';
 const TABLE_NAME = 'kilo_pass_subscriptions';
 const INDEX_NAME = 'IDX_kilo_pass_subscriptions_stripe_yearly_due';
 const INDEX_WHERE = `"kilo_pass_subscriptions"."cadence" = 'yearly' AND "kilo_pass_subscriptions"."status" IN ('active', 'paused') AND "kilo_pass_subscriptions"."payment_provider" = 'stripe' AND "kilo_pass_subscriptions"."stripe_subscription_id" IS NOT NULL AND "kilo_pass_subscriptions"."next_yearly_issue_at" IS NOT NULL`;
-const PREVIOUS_TAG = '0613_cli_sessions_user_ordering_indexes';
-const PREVIOUS_WHEN = 1798466464954;
+const PREVIOUS_TAG = '0628_security_findings_owner_status_indexes';
+const PREVIOUS_WHEN = 1798481464954;
 
 type IndexColumn = { name: string; order: string; nulls: string };
 type DeclaredIndex = {
@@ -360,7 +360,7 @@ describe('kilo_pass_subscriptions stripe yearly due partial index', () => {
     const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
     expect(entry).toBeDefined();
     if (!entry) throw new Error('missing journal entry');
-    expect(entry.idx).toBe(614);
+    expect(entry.idx).toBe(629);
     expect(entry.when).toBeGreaterThan(PREVIOUS_WHEN);
     const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
     if (!previous) throw new Error('missing previous journal entry');
@@ -372,7 +372,7 @@ describe('kilo_pass_subscriptions stripe yearly due partial index', () => {
     const previousSnapshot = readSnapshot<Snapshot>(previous.idx);
     expect(previousSnapshot.tables[`public.${TABLE_NAME}`]?.indexes[INDEX_NAME]).toBeUndefined();
     const currentSnapshot = readSnapshot<Snapshot>(entry.idx);
-    expect(currentSnapshot.id).toBe('00000000-0000-4000-8000-000000000614');
+    expect(currentSnapshot.id).toBe('00000000-0000-4000-8000-000000000629');
     expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
     expect(currentSnapshot.tables[`public.${TABLE_NAME}`]?.indexes[INDEX_NAME]).toEqual({
       name: INDEX_NAME,

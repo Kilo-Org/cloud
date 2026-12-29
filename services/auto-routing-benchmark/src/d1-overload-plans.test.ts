@@ -1404,6 +1404,95 @@ describe('D1 overload surfacing', () => {
       warn.mockRestore();
     }
   });
+
+  it('emits one structured event for a generic 500 with the registered route', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const response = await errorApp('/admin/runs/:runId/cancel', new TypeError('boom')).request(
+        '/admin/runs/org_sensitive_owner_98765/cancel'
+      );
+      expect(response.status).toBe(500);
+      expect(await response.json()).toEqual({ error: 'Internal server error' });
+
+      expect(error).toHaveBeenCalledOnce();
+      const event = JSON.parse(String(error.mock.calls[0]?.[0])) as Record<string, unknown>;
+      expect(event).toMatchObject({
+        event: 'benchmark_unhandled_error',
+        route: '/admin/runs/:runId/cancel',
+        status_code: 500,
+        error_class: 'TypeError',
+        error_code: null,
+        error: 'boom',
+      });
+      expect(JSON.stringify(event)).not.toContain('org_sensitive_owner_98765');
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it('classifies a D1 driver fault and keeps the query and bound values redacted', async () => {
+    class DrizzleQueryError extends Error {}
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const fault = new DrizzleQueryError(
+        'Failed query: select * from benchmark_runs where owner_id = ?\nparams: org_sensitive_owner_98765',
+        { cause: new Error('D1_ERROR: no such column: owner_id') }
+      );
+      const response = await errorApp('/admin/config', fault).request('/admin/config');
+      expect(response.status).toBe(500);
+      expect(await response.json()).toEqual({ error: 'Internal server error' });
+
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('"event":"benchmark_d1_error"'));
+      expect(error).toHaveBeenCalledOnce();
+      const event = JSON.parse(String(error.mock.calls[0]?.[0])) as Record<string, unknown>;
+      expect(event).toMatchObject({
+        event: 'benchmark_unhandled_error',
+        route: '/admin/config',
+        status_code: 500,
+        error_class: 'DrizzleQueryError',
+        error_code: 'D1_ERROR',
+        error: 'Database query failed (D1_ERROR)',
+      });
+      expect(event.stack).toBeUndefined();
+      const output = JSON.stringify(event);
+      expect(output).not.toContain('org_sensitive_owner_98765');
+      expect(output).not.toContain('benchmark_runs');
+    } finally {
+      error.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
+  it('bounds custom error classes and ignores custom error codes', async () => {
+    class UpstreamProviderError extends Error {
+      code = 'CUSTOM_SQLITE_CODE';
+    }
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const response = await errorApp(
+        '/admin/config',
+        new UpstreamProviderError('provider rejected request')
+      ).request('/admin/config');
+      expect(response.status).toBe(500);
+
+      expect(error).toHaveBeenCalledOnce();
+      const event = JSON.parse(String(error.mock.calls[0]?.[0])) as Record<string, unknown>;
+      expect(event).toMatchObject({
+        event: 'benchmark_unhandled_error',
+        route: '/admin/config',
+        status_code: 500,
+        error_class: 'UnknownError',
+        error_code: null,
+        error: 'provider rejected request',
+      });
+      const output = JSON.stringify(event);
+      expect(output).not.toContain('UpstreamProviderError');
+      expect(output).not.toContain('CUSTOM_SQLITE_CODE');
+    } finally {
+      error.mockRestore();
+    }
+  });
 });
 
 function dispatchEnv(db: D1Database): Env {

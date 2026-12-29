@@ -38,7 +38,7 @@ dynamic:
     zones:
       - kiloapps.io # audit-relay.kiloapps.io is its custom domain
     intendedScripts: [audit-relay]
-    scriptTags: { audit-relay: '154c59e51d944e0bbd17e07a3eb5e334' }
+    scriptTags: reserved
     # audit-relay.kiloapps.io is a Custom Domain, not a route pattern: the deploy attaches no route.
     intendedRoutes: []
     ttlSeconds: 3600

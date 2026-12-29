@@ -9,6 +9,7 @@ import {
   type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { captureException } from '@sentry/nextjs';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import {
   loadEffectiveMembershipRows,
@@ -25,7 +26,44 @@ import { getUsageCoverage } from '@/lib/usage-analytics/coverage';
 import { readProfileUsage, type ProfileUsageScope } from '@/lib/profile-usage';
 import { getDateThreshold, type Period } from '@/routers/user-router';
 
+const ROUTE = '/api/profile/usage';
+const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+const ERROR_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+
 const refusalHeaders = { 'Cache-Control': 'no-store' };
+
+function sanitizedErrorName(error: unknown): string {
+  if (!(error instanceof Error)) return 'NonError';
+  return ERROR_NAME_PATTERN.test(error.name) ? error.name : 'Error';
+}
+
+function rawErrorCode(error: unknown): unknown {
+  if (typeof error !== 'object' || error === null) return undefined;
+  if ('code' in error && error.code !== undefined) return error.code;
+  const cause = 'cause' in error ? error.cause : undefined;
+  if (typeof cause === 'object' && cause !== null && 'code' in cause) return cause.code;
+  return undefined;
+}
+
+function sanitizedErrorCode(error: unknown): string | undefined {
+  const code = rawErrorCode(error);
+  if (code === undefined || code === null) return undefined;
+  return typeof code === 'string' && ERROR_CODE_PATTERN.test(code) ? code : 'Unknown';
+}
+
+function reportScopeLookupError(error: unknown, operation: string): void {
+  const errorCode = sanitizedErrorCode(error);
+  console.error(
+    JSON.stringify({
+      event: 'profile.usage.scope_lookup_error',
+      route: ROUTE,
+      operation,
+      errorName: sanitizedErrorName(error),
+      ...(errorCode !== undefined && { errorCode }),
+    })
+  );
+  captureException(error, { tags: { route: ROUTE, operation } });
+}
 
 function refusal(error: string, status: number) {
   return NextResponse.json({ error }, { status, headers: refusalHeaders });
@@ -99,7 +137,8 @@ export async function GET(request: NextRequest) {
       let memberships: { organizationId: string }[];
       try {
         memberships = await loadEffectiveMembershipRowsForUser(user.id);
-      } catch {
+      } catch (error) {
+        reportScopeLookupError(error, 'load_user_memberships');
         return refusal('Organization membership is unavailable', 503);
       }
       const organizationIds = [
@@ -111,7 +150,8 @@ export async function GET(request: NextRequest) {
       } else {
         try {
           policies = await resolveEffectiveOrganizationSsoPolicies(organizationIds);
-        } catch {
+        } catch (error) {
+          reportScopeLookupError(error, 'resolve_organization_sso_policies');
           return refusal('Organization SSO policy is unavailable', 503);
         }
       }
@@ -136,7 +176,8 @@ export async function GET(request: NextRequest) {
     let memberships: { organizationId: string }[];
     try {
       memberships = await loadEffectiveMembershipRows(user.id, viewType);
-    } catch {
+    } catch (error) {
+      reportScopeLookupError(error, 'load_organization_membership');
       return refusal('Organization membership is unavailable', 503);
     }
     if (memberships.length === 0) return refusal('Access denied', 403);
@@ -144,7 +185,8 @@ export async function GET(request: NextRequest) {
     let policy: EffectiveOrganizationSsoPolicy;
     try {
       policy = await resolveEffectiveOrganizationSsoPolicy(viewType);
-    } catch {
+    } catch (error) {
+      reportScopeLookupError(error, 'resolve_organization_sso_policy');
       return refusal('Organization SSO policy is unavailable', 503);
     }
     if (!admitsSsoPolicy(policy, ssoProof)) return refusal('sso_required', 403);

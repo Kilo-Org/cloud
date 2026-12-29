@@ -1,0 +1,1281 @@
+{
+  "_generated": {
+    "method": "gh api graphql introspection (__type fields, named return types and arguments of selectable fields)",
+    "date": "2026-12-29",
+    "command": "node scripts/ci/fixtures/introspect-graphql-fields.mjs",
+    "types": [
+      "Query",
+      "RateLimit",
+      "Repository",
+      "Ref",
+      "GitObject",
+      "Commit",
+      "CheckSuiteConnection",
+      "CheckSuite",
+      "CheckRunConnection",
+      "WorkflowRun",
+      "Workflow",
+      "PageInfo",
+      "Node"
+    ]
+  },
+  "types": {
+    "Query": {
+      "kind": "OBJECT",
+      "fields": [
+        {
+          "name": "_entities",
+          "type": "_Entity"
+        },
+        {
+          "name": "codeOfConduct",
+          "type": "CodeOfConduct"
+        },
+        {
+          "name": "codesOfConduct",
+          "type": "CodeOfConduct"
+        },
+        {
+          "name": "enterprise",
+          "type": "Enterprise"
+        },
+        {
+          "name": "enterpriseAdministratorInvitation",
+          "type": "EnterpriseAdministratorInvitation"
+        },
+        {
+          "name": "enterpriseAdministratorInvitationByToken",
+          "type": "EnterpriseAdministratorInvitation"
+        },
+        {
+          "name": "enterpriseMemberInvitation",
+          "type": "EnterpriseMemberInvitation"
+        },
+        {
+          "name": "enterpriseMemberInvitationByToken",
+          "type": "EnterpriseMemberInvitation"
+        },
+        {
+          "name": "id",
+          "type": "ID"
+        },
+        {
+          "name": "license",
+          "type": "License"
+        },
+        {
+          "name": "licenses",
+          "type": "License"
+        },
+        {
+          "name": "marketplaceCategories",
+          "type": "MarketplaceCategory"
+        },
+        {
+          "name": "marketplaceCategory",
+          "type": "MarketplaceCategory"
+        },
+        {
+          "name": "marketplaceListing",
+          "type": "MarketplaceListing"
+        },
+        {
+          "name": "marketplaceListings",
+          "type": "MarketplaceListingConnection"
+        },
+        {
+          "name": "meta",
+          "type": "GitHubMetadata"
+        },
+        {
+          "name": "node",
+          "type": "Node",
+          "args": ["id"]
+        },
+        {
+          "name": "nodes",
+          "type": "Node",
+          "args": ["ids"]
+        },
+        {
+          "name": "organization",
+          "type": "Organization"
+        },
+        {
+          "name": "rateLimit",
+          "type": "RateLimit",
+          "args": ["dryRun"]
+        },
+        {
+          "name": "relay",
+          "type": "Query"
+        },
+        {
+          "name": "repository",
+          "type": "Repository",
+          "args": ["owner", "name", "followRenames"]
+        },
+        {
+          "name": "repositoryOwner",
+          "type": "RepositoryOwner"
+        },
+        {
+          "name": "resource",
+          "type": "UniformResourceLocatable"
+        },
+        {
+          "name": "search",
+          "type": "SearchResultItemConnection"
+        },
+        {
+          "name": "securityAdvisories",
+          "type": "SecurityAdvisoryConnection"
+        },
+        {
+          "name": "securityAdvisory",
+          "type": "SecurityAdvisory"
+        },
+        {
+          "name": "securityVulnerabilities",
+          "type": "SecurityVulnerabilityConnection"
+        },
+        {
+          "name": "sponsorables",
+          "type": "SponsorableItemConnection"
+        },
+        {
+          "name": "topic",
+          "type": "Topic"
+        },
+        {
+          "name": "user",
+          "type": "User"
+        },
+        {
+          "name": "viewer",
+          "type": "User"
+        }
+      ]
+    },
+    "RateLimit": {
+      "kind": "OBJECT",
+      "fields": [
+        {
+          "name": "cost",
+          "type": "Int"
+        },
+        {
+          "name": "limit",
+          "type": "Int"
+        },
+        {
+          "name": "nodeCount",
+          "type": "Int"
+        },
+        {
+          "name": "remaining",
+          "type": "Int"
+        },
+        {
+          "name": "resetAt",
+          "type": "DateTime"
+        },
+        {
+          "name": "used",
+          "type": "Int"
+        }
+      ]
+    },
+    "Repository": {
+      "kind": "OBJECT",
+      "fields": [
+        {
+          "name": "allowUpdateBranch",
+          "type": "Boolean"
+        },
+        {
+          "name": "archivedAt",
+          "type": "DateTime"
+        },
+        {
+          "name": "assignableUsers",
+          "type": "UserConnection"
+        },
+        {
+          "name": "autoMergeAllowed",
+          "type": "Boolean"
+        },
+        {
+          "name": "branchProtectionRules",
+          "type": "BranchProtectionRuleConnection"
+        },
+        {
+          "name": "codeOfConduct",
+          "type": "CodeOfConduct"
+        },
+        {
+          "name": "codeowners",
+          "type": "RepositoryCodeowners"
+        },
+        {
+          "name": "collaborators",
+          "type": "RepositoryCollaboratorConnection"
+        },
+        {
+          "name": "commitComments",
+          "type": "CommitCommentConnection"
+        },
+        {
+          "name": "contactLinks",
+          "type": "RepositoryContactLink"
+        },
+        {
+          "name": "contributingGuidelines",
+          "type": "ContributingGuidelines"
+        },
+        {
+          "name": "createdAt",
+          "type": "DateTime"
+        },
+        {
+          "name": "databaseId",
+          "type": "Int"
+        },
+        {
+          "name": "defaultBranchRef",
+          "type": "Ref"
+        },
+        {
+          "name": "deleteBranchOnMerge",
+          "type": "Boolean"
+        },
+        {
+          "name": "dependencyGraphManifests",
+          "type": "DependencyGraphManifestConnection"
+        },
+        {
+          "name": "deployKeys",
+          "type": "DeployKeyConnection"
+        },
+        {
+          "name": "deployments",
+          "type": "DeploymentConnection"
+        },
+        {
+          "name": "description",
+          "type": "String"
+        },
+        {
+          "name": "descriptionHTML",
+          "type": "HTML"
+        },
+        {
+          "name": "discussion",
+          "type": "Discussion"
+        },
+        {
+          "name": "discussionCategories",
+          "type": "DiscussionCategoryConnection"
+        },
+        {
+          "name": "discussionCategory",
+          "type": "DiscussionCategory"
+        },
+        {
+          "name": "discussions",
+          "type": "DiscussionConnection"
+        },
+        {
+          "name": "diskUsage",
+          "type": "Int"
+        },
+        {
+          "name": "environment",
+          "type": "Environment"
+        },
+        {
+          "name": "environments",
+          "type": "EnvironmentConnection"
+        },
+        {
+          "name": "forkCount",
+          "type": "Int"
+        },
+        {
+          "name": "forkingAllowed",
+          "type": "Boolean"
+        },
+        {
+          "name": "forks",
+          "type": "RepositoryConnection"
+        },
+        {
+          "name": "fullDatabaseId",
+          "type": "BigInt"
+        },
+        {
+          "name": "fundingLinks",
+          "type": "FundingLink"
+        },
+        {
+          "name": "hasDiscussionsEnabled",
+          "type": "Boolean"
+        },
+        {
+          "name": "hasIssuesEnabled",
+          "type": "Boolean"
+        },
+        {
+          "name": "hasProjectsEnabled",
+          "type": "Boolean"
+        },
+        {
+          "name": "hasPullRequestsEnabled",
+          "type": "Boolean"
+        },
+        {
+          "name": "hasSponsorshipsEnabled",
+          "type": "Boolean"
+        },
+        {
+          "name": "hasVulnerabilityAlertsEnabled",
+          "type": "Boolean"
+        },
+        {
+          "name": "hasWikiEnabled",
+          "type": "Boolean"
+        },
+        {
+          "name": "homepageUrl",
+          "type": "URI"
+        },
+        {
+          "name": "id",
+          "type": "ID"
+        },
+        {
+          "name": "interactionAbility",
+          "type": "RepositoryInteractionAbility"
+        },
+        {
+          "name": "isArchived",
+          "type": "Boolean"
+        },
+        {
+          "name": "isBlankIssuesEnabled",
+          "type": "Boolean"
+        },
+        {
+          "name": "isDisabled",
+          "type": "Boolean"
+        },
+        {
+          "name": "isEmpty",
+          "type": "Boolean"
+        },
+        {
+          "name": "isFork",
+          "type": "Boolean"
+        },
+        {
+          "name": "isInOrganization",
+          "type": "Boolean"
+        },
+        {
+          "name": "isLocked",
+          "type": "Boolean"
+        },
+        {
+          "name": "isMirror",
+          "type": "Boolean"
+        },
+        {
+          "name": "isPrivate",
+          "type": "Boolean"
+        },
+        {
+          "name": "isSecurityPolicyEnabled",
+          "type": "Boolean"
+        },
+        {
+          "name": "isTemplate",
+          "type": "Boolean"
+        },
+        {
+          "name": "isUserConfigurationRepository",
+          "type": "Boolean"
+        },
+        {
+          "name": "issue",
+          "type": "Issue"
+        },
+        {
+          "name": "issueCreationPolicy",
+          "type": "IssueCreationPolicy"
+        },
+        {
+          "name": "issueFields",
+          "type": "IssueFieldsConnection"
+        },
+        {
+          "name": "issueOrPullRequest",
+          "type": "IssueOrPullRequest"
+        },
+        {
+          "name": "issueTemplates",
+          "type": "IssueTemplate"
+        },
+        {
+          "name": "issueType",
+          "type": "IssueType"
+        },
+        {
+          "name": "issueTypes",
+          "type": "IssueTypeConnection"
+        },
+        {
+          "name": "issues",
+          "type": "IssueConnection"
+        },
+        {
+          "name": "label",
+          "type": "Label"
+        },
+        {
+          "name": "labels",
+          "type": "LabelConnection"
+        },
+        {
+          "name": "languages",
+          "type": "LanguageConnection"
+        },
+        {
+          "name": "latestRelease",
+          "type": "Release"
+        },
+        {
+          "name": "licenseInfo",
+          "type": "License"
+        },
+        {
+          "name": "lockReason",
+          "type": "RepositoryLockReason"
+        },
+        {
+          "name": "mentionableUsers",
+          "type": "UserConnection"
+        },
+        {
+          "name": "mergeCommitAllowed",
+          "type": "Boolean"
+        },
+        {
+          "name": "mergeCommitMessage",
+          "type": "MergeCommitMessage"
+        },
+        {
+          "name": "mergeCommitTitle",
+          "type": "MergeCommitTitle"
+        },
+        {
+          "name": "mergeQueue",
+          "type": "MergeQueue"
+        },
+        {
+          "name": "milestone",
+          "type": "Milestone"
+        },
+        {
+          "name": "milestones",
+          "type": "MilestoneConnection"
+        },
+        {
+          "name": "mirrorUrl",
+          "type": "URI"
+        },
+        {
+          "name": "name",
+          "type": "String"
+        },
+        {
+          "name": "nameWithOwner",
+          "type": "String"
+        },
+        {
+          "name": "object",
+          "type": "GitObject",
+          "args": ["oid", "expression"]
+        },
+        {
+          "name": "openGraphImageUrl",
+          "type": "URI"
+        },
+        {
+          "name": "owner",
+          "type": "RepositoryOwner"
+        },
+        {
+          "name": "packages",
+          "type": "PackageConnection"
+        },
+        {
+          "name": "parent",
+          "type": "Repository"
+        },
+        {
+          "name": "pinnedDiscussions",
+          "type": "PinnedDiscussionConnection"
+        },
+        {
+          "name": "pinnedEnvironments",
+          "type": "PinnedEnvironmentConnection"
+        },
+        {
+          "name": "pinnedIssueFields",
+          "type": "IssueFieldsConnection"
+        },
+        {
+          "name": "pinnedIssues",
+          "type": "PinnedIssueConnection"
+        },
+        {
+          "name": "planFeatures",
+          "type": "RepositoryPlanFeatures"
+        },
+        {
+          "name": "planningStatuses",
+          "type": "PlanningStatusConnection"
+        },
+        {
+          "name": "primaryLanguage",
+          "type": "Language"
+        },
+        {
+          "name": "projectV2",
+          "type": "ProjectV2"
+        },
+        {
+          "name": "projectsResourcePath",
+          "type": "URI"
+        },
+        {
+          "name": "projectsUrl",
+          "type": "URI"
+        },
+        {
+          "name": "projectsV2",
+          "type": "ProjectV2Connection"
+        },
+        {
+          "name": "pullRequest",
+          "type": "PullRequest"
+        },
+        {
+          "name": "pullRequestCreationCapConfig",
+          "type": "PullRequestCreationCapConfig"
+        },
+        {
+          "name": "pullRequestCreationPolicy",
+          "type": "PullRequestCreationPolicy"
+        },
+        {
+          "name": "pullRequestTemplates",
+          "type": "PullRequestTemplate"
+        },
+        {
+          "name": "pullRequests",
+          "type": "PullRequestConnection"
+        },
+        {
+          "name": "pushedAt",
+          "type": "DateTime"
+        },
+        {
+          "name": "rebaseMergeAllowed",
+          "type": "Boolean"
+        },
+        {
+          "name": "recentProjects",
+          "type": "ProjectV2Connection"
+        },
+        {
+          "name": "ref",
+          "type": "Ref",
+          "args": ["qualifiedName"]
+        },
+        {
+          "name": "refs",
+          "type": "RefConnection"
+        },
+        {
+          "name": "release",
+          "type": "Release"
+        },
+        {
+          "name": "releases",
+          "type": "ReleaseConnection"
+        },
+        {
+          "name": "repositoryCopilotCodeReviewSettings",
+          "type": "RepositoryCopilotCodeReviewSettings"
+        },
+        {
+          "name": "repositoryCustomPropertyValue",
+          "type": "RepositoryCustomPropertyValue"
+        },
+        {
+          "name": "repositoryCustomPropertyValues",
+          "type": "RepositoryCustomPropertyValueConnection"
+        },
+        {
+          "name": "repositoryTopics",
+          "type": "RepositoryTopicConnection"
+        },
+        {
+          "name": "resourcePath",
+          "type": "URI"
+        },
+        {
+          "name": "ruleset",
+          "type": "RepositoryRuleset"
+        },
+        {
+          "name": "rulesets",
+          "type": "RepositoryRulesetConnection"
+        },
+        {
+          "name": "securityPolicyUrl",
+          "type": "URI"
+        },
+        {
+          "name": "shortDescriptionHTML",
+          "type": "HTML"
+        },
+        {
+          "name": "squashMergeAllowed",
+          "type": "Boolean"
+        },
+        {
+          "name": "squashMergeCommitMessage",
+          "type": "SquashMergeCommitMessage"
+        },
+        {
+          "name": "squashMergeCommitTitle",
+          "type": "SquashMergeCommitTitle"
+        },
+        {
+          "name": "sshUrl",
+          "type": "GitSSHRemote"
+        },
+        {
+          "name": "stargazerCount",
+          "type": "Int"
+        },
+        {
+          "name": "stargazers",
+          "type": "StargazerConnection"
+        },
+        {
+          "name": "submodules",
+          "type": "SubmoduleConnection"
+        },
+        {
+          "name": "suggestedActors",
+          "type": "ActorConnection"
+        },
+        {
+          "name": "tempCloneToken",
+          "type": "String"
+        },
+        {
+          "name": "templateRepository",
+          "type": "Repository"
+        },
+        {
+          "name": "updatedAt",
+          "type": "DateTime"
+        },
+        {
+          "name": "url",
+          "type": "URI"
+        },
+        {
+          "name": "usesCustomOpenGraphImage",
+          "type": "Boolean"
+        },
+        {
+          "name": "viewerCanAdminister",
+          "type": "Boolean"
+        },
+        {
+          "name": "viewerCanCreateIssues",
+          "type": "Boolean"
+        },
+        {
+          "name": "viewerCanSeeIssueFields",
+          "type": "Boolean"
+        },
+        {
+          "name": "viewerCanSubscribe",
+          "type": "Boolean"
+        },
+        {
+          "name": "viewerCanUpdateTopics",
+          "type": "Boolean"
+        },
+        {
+          "name": "viewerContentWarning",
+          "type": "ContentWarning"
+        },
+        {
+          "name": "viewerDefaultCommitEmail",
+          "type": "String"
+        },
+        {
+          "name": "viewerDefaultMergeMethod",
+          "type": "PullRequestMergeMethod"
+        },
+        {
+          "name": "viewerHasStarred",
+          "type": "Boolean"
+        },
+        {
+          "name": "viewerPermission",
+          "type": "RepositoryPermission"
+        },
+        {
+          "name": "viewerPossibleCommitEmails",
+          "type": "String"
+        },
+        {
+          "name": "viewerSubscription",
+          "type": "SubscriptionState"
+        },
+        {
+          "name": "visibility",
+          "type": "RepositoryVisibility"
+        },
+        {
+          "name": "vulnerabilityAlert",
+          "type": "RepositoryVulnerabilityAlert"
+        },
+        {
+          "name": "vulnerabilityAlerts",
+          "type": "RepositoryVulnerabilityAlertConnection"
+        },
+        {
+          "name": "watchers",
+          "type": "UserConnection"
+        },
+        {
+          "name": "webCommitSignoffRequired",
+          "type": "Boolean"
+        }
+      ]
+    },
+    "Ref": {
+      "kind": "OBJECT",
+      "fields": [
+        {
+          "name": "associatedPullRequests",
+          "type": "PullRequestConnection"
+        },
+        {
+          "name": "branchProtectionRule",
+          "type": "BranchProtectionRule"
+        },
+        {
+          "name": "compare",
+          "type": "Comparison"
+        },
+        {
+          "name": "id",
+          "type": "ID"
+        },
+        {
+          "name": "name",
+          "type": "String"
+        },
+        {
+          "name": "prefix",
+          "type": "String"
+        },
+        {
+          "name": "refUpdateRule",
+          "type": "RefUpdateRule"
+        },
+        {
+          "name": "repository",
+          "type": "Repository"
+        },
+        {
+          "name": "rules",
+          "type": "RepositoryRuleConnection"
+        },
+        {
+          "name": "target",
+          "type": "GitObject"
+        }
+      ]
+    },
+    "GitObject": {
+      "kind": "INTERFACE",
+      "fields": [
+        {
+          "name": "abbreviatedOid",
+          "type": "String"
+        },
+        {
+          "name": "commitResourcePath",
+          "type": "URI"
+        },
+        {
+          "name": "commitUrl",
+          "type": "URI"
+        },
+        {
+          "name": "id",
+          "type": "ID"
+        },
+        {
+          "name": "oid",
+          "type": "GitObjectID"
+        },
+        {
+          "name": "repository",
+          "type": "Repository"
+        }
+      ]
+    },
+    "Commit": {
+      "kind": "OBJECT",
+      "fields": [
+        {
+          "name": "abbreviatedOid",
+          "type": "String"
+        },
+        {
+          "name": "additions",
+          "type": "Int"
+        },
+        {
+          "name": "associatedPullRequests",
+          "type": "PullRequestConnection"
+        },
+        {
+          "name": "author",
+          "type": "GitActor"
+        },
+        {
+          "name": "authoredByCommitter",
+          "type": "Boolean"
+        },
+        {
+          "name": "authoredDate",
+          "type": "DateTime"
+        },
+        {
+          "name": "authors",
+          "type": "GitActorConnection"
+        },
+        {
+          "name": "blame",
+          "type": "Blame"
+        },
+        {
+          "name": "changedFilesIfAvailable",
+          "type": "Int"
+        },
+        {
+          "name": "checkSuites",
+          "type": "CheckSuiteConnection",
+          "args": ["after", "before", "first", "last", "filterBy"]
+        },
+        {
+          "name": "comments",
+          "type": "CommitCommentConnection"
+        },
+        {
+          "name": "commitResourcePath",
+          "type": "URI"
+        },
+        {
+          "name": "commitUrl",
+          "type": "URI"
+        },
+        {
+          "name": "committedDate",
+          "type": "DateTime"
+        },
+        {
+          "name": "committedViaWeb",
+          "type": "Boolean"
+        },
+        {
+          "name": "committer",
+          "type": "GitActor"
+        },
+        {
+          "name": "deletions",
+          "type": "Int"
+        },
+        {
+          "name": "deployments",
+          "type": "DeploymentConnection"
+        },
+        {
+          "name": "file",
+          "type": "TreeEntry"
+        },
+        {
+          "name": "history",
+          "type": "CommitHistoryConnection"
+        },
+        {
+          "name": "id",
+          "type": "ID"
+        },
+        {
+          "name": "message",
+          "type": "String"
+        },
+        {
+          "name": "messageBody",
+          "type": "String"
+        },
+        {
+          "name": "messageBodyHTML",
+          "type": "HTML"
+        },
+        {
+          "name": "messageHeadline",
+          "type": "String"
+        },
+        {
+          "name": "messageHeadlineHTML",
+          "type": "HTML"
+        },
+        {
+          "name": "oid",
+          "type": "GitObjectID"
+        },
+        {
+          "name": "onBehalfOf",
+          "type": "Organization"
+        },
+        {
+          "name": "parents",
+          "type": "CommitConnection"
+        },
+        {
+          "name": "repository",
+          "type": "Repository"
+        },
+        {
+          "name": "resourcePath",
+          "type": "URI"
+        },
+        {
+          "name": "signature",
+          "type": "GitSignature"
+        },
+        {
+          "name": "status",
+          "type": "Status"
+        },
+        {
+          "name": "statusCheckRollup",
+          "type": "StatusCheckRollup"
+        },
+        {
+          "name": "submodules",
+          "type": "SubmoduleConnection"
+        },
+        {
+          "name": "tarballUrl",
+          "type": "URI"
+        },
+        {
+          "name": "tree",
+          "type": "Tree"
+        },
+        {
+          "name": "treeResourcePath",
+          "type": "URI"
+        },
+        {
+          "name": "treeUrl",
+          "type": "URI"
+        },
+        {
+          "name": "url",
+          "type": "URI"
+        },
+        {
+          "name": "viewerCanSubscribe",
+          "type": "Boolean"
+        },
+        {
+          "name": "viewerSubscription",
+          "type": "SubscriptionState"
+        },
+        {
+          "name": "zipballUrl",
+          "type": "URI"
+        }
+      ]
+    },
+    "CheckSuiteConnection": {
+      "kind": "OBJECT",
+      "fields": [
+        {
+          "name": "edges",
+          "type": "CheckSuiteEdge"
+        },
+        {
+          "name": "nodes",
+          "type": "CheckSuite"
+        },
+        {
+          "name": "pageInfo",
+          "type": "PageInfo"
+        },
+        {
+          "name": "totalCount",
+          "type": "Int"
+        }
+      ]
+    },
+    "CheckSuite": {
+      "kind": "OBJECT",
+      "fields": [
+        {
+          "name": "app",
+          "type": "App"
+        },
+        {
+          "name": "branch",
+          "type": "Ref"
+        },
+        {
+          "name": "checkRuns",
+          "type": "CheckRunConnection",
+          "args": ["after", "before", "first", "last", "filterBy"]
+        },
+        {
+          "name": "commit",
+          "type": "Commit"
+        },
+        {
+          "name": "conclusion",
+          "type": "CheckConclusionState"
+        },
+        {
+          "name": "createdAt",
+          "type": "DateTime"
+        },
+        {
+          "name": "creator",
+          "type": "User"
+        },
+        {
+          "name": "databaseId",
+          "type": "Int"
+        },
+        {
+          "name": "id",
+          "type": "ID"
+        },
+        {
+          "name": "matchingPullRequests",
+          "type": "PullRequestConnection"
+        },
+        {
+          "name": "push",
+          "type": "Push"
+        },
+        {
+          "name": "repository",
+          "type": "Repository"
+        },
+        {
+          "name": "resourcePath",
+          "type": "URI"
+        },
+        {
+          "name": "status",
+          "type": "CheckStatusState"
+        },
+        {
+          "name": "updatedAt",
+          "type": "DateTime"
+        },
+        {
+          "name": "url",
+          "type": "URI"
+        },
+        {
+          "name": "workflowRun",
+          "type": "WorkflowRun"
+        }
+      ]
+    },
+    "CheckRunConnection": {
+      "kind": "OBJECT",
+      "fields": [
+        {
+          "name": "edges",
+          "type": "CheckRunEdge"
+        },
+        {
+          "name": "nodes",
+          "type": "CheckRun"
+        },
+        {
+          "name": "pageInfo",
+          "type": "PageInfo"
+        },
+        {
+          "name": "totalCount",
+          "type": "Int"
+        }
+      ]
+    },
+    "WorkflowRun": {
+      "kind": "OBJECT",
+      "fields": [
+        {
+          "name": "checkSuite",
+          "type": "CheckSuite"
+        },
+        {
+          "name": "createdAt",
+          "type": "DateTime"
+        },
+        {
+          "name": "databaseId",
+          "type": "Int"
+        },
+        {
+          "name": "deploymentReviews",
+          "type": "DeploymentReviewConnection"
+        },
+        {
+          "name": "displayTitle",
+          "type": "String"
+        },
+        {
+          "name": "event",
+          "type": "String"
+        },
+        {
+          "name": "file",
+          "type": "WorkflowRunFile"
+        },
+        {
+          "name": "id",
+          "type": "ID"
+        },
+        {
+          "name": "pendingDeploymentRequests",
+          "type": "DeploymentRequestConnection"
+        },
+        {
+          "name": "resourcePath",
+          "type": "URI"
+        },
+        {
+          "name": "runAttempt",
+          "type": "Int"
+        },
+        {
+          "name": "runNumber",
+          "type": "Int"
+        },
+        {
+          "name": "updatedAt",
+          "type": "DateTime"
+        },
+        {
+          "name": "url",
+          "type": "URI"
+        },
+        {
+          "name": "workflow",
+          "type": "Workflow"
+        }
+      ]
+    },
+    "Workflow": {
+      "kind": "OBJECT",
+      "fields": [
+        {
+          "name": "createdAt",
+          "type": "DateTime"
+        },
+        {
+          "name": "databaseId",
+          "type": "Int"
+        },
+        {
+          "name": "id",
+          "type": "ID"
+        },
+        {
+          "name": "name",
+          "type": "String"
+        },
+        {
+          "name": "resourcePath",
+          "type": "URI"
+        },
+        {
+          "name": "runs",
+          "type": "WorkflowRunConnection"
+        },
+        {
+          "name": "state",
+          "type": "WorkflowState"
+        },
+        {
+          "name": "updatedAt",
+          "type": "DateTime"
+        },
+        {
+          "name": "url",
+          "type": "URI"
+        }
+      ]
+    },
+    "PageInfo": {
+      "kind": "OBJECT",
+      "fields": [
+        {
+          "name": "endCursor",
+          "type": "String"
+        },
+        {
+          "name": "hasNextPage",
+          "type": "Boolean"
+        },
+        {
+          "name": "hasPreviousPage",
+          "type": "Boolean"
+        },
+        {
+          "name": "startCursor",
+          "type": "String"
+        }
+      ]
+    },
+    "Node": {
+      "kind": "INTERFACE",
+      "fields": [
+        {
+          "name": "id",
+          "type": "ID"
+        }
+      ]
+    }
+  }
+}

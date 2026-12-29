@@ -170,7 +170,22 @@ async function runInventory({
       files[name] = join(dir, `${name}.json`);
       writeFileSync(files[name], typeof value === 'string' ? value : JSON.stringify(value));
     }
+    const shim = join(dir, 'fetch-shim.mjs');
+    writeFileSync(
+      shim,
+      [
+        'const base = process.env.TEST_API_BASE;',
+        'const realFetch = globalThis.fetch;',
+        'globalThis.fetch = (input, init) => {',
+        '  const u = new URL(input);',
+        '  return realFetch(base + u.pathname + u.search, init);',
+        '};',
+        '',
+      ].join('\n')
+    );
     const args = [
+      '--import',
+      shim,
       SCRIPT,
       '--plan',
       files.plan,
@@ -180,13 +195,16 @@ async function runInventory({
       files.exceptions,
       '--retention',
       files.retention,
-      '--api-base',
-      `http://127.0.0.1:${server.address().port}`,
     ];
     if (names) args.push('--names');
     const out = await new Promise(resolve => {
       const child = spawn(process.execPath, args, {
-        env: { ...process.env, CLOUDFLARE_API_TOKEN: token, CLOUDFLARE_ACCOUNT_ID: 'acct' },
+        env: {
+          ...process.env,
+          CLOUDFLARE_API_TOKEN: token,
+          CLOUDFLARE_ACCOUNT_ID: 'acct',
+          TEST_API_BASE: `http://127.0.0.1:${server.address().port}`,
+        },
       });
       let text = '';
       const timer = setTimeout(() => child.kill('SIGKILL'), 30000);
@@ -298,6 +316,36 @@ test('retention: shorter or conflicting earlier deletion is a mismatch', async (
   });
   r = await runInventory({ db: db2 });
   assert.equal(line(r.text, 'r2-retention'), 'inventory r2-retention drift mismatches=1');
+});
+
+test('retention: earlier deletion for a prefix or by date is a mismatch, multipart abort is not', async () => {
+  const db = baseDb();
+  db.lifecycle['webhook-events'].push({
+    id: 'rule-prefix',
+    enabled: true,
+    conditions: { prefix: 'events/' },
+    deleteObjectsTransition: { condition: { type: 'Age', maxAge: 3600 } },
+  });
+  let r = await runInventory({ db });
+  assert.equal(line(r.text, 'r2-retention'), 'inventory r2-retention drift mismatches=1');
+  const db2 = baseDb();
+  db2.lifecycle['webhook-events'].push({
+    id: 'rule-date',
+    enabled: true,
+    conditions: { prefix: '' },
+    deleteObjectsTransition: { condition: { type: 'Date', date: '2030-01-01T00:00:00Z' } },
+  });
+  r = await runInventory({ db: db2 });
+  assert.equal(line(r.text, 'r2-retention'), 'inventory r2-retention drift mismatches=1');
+  const db3 = baseDb();
+  db3.lifecycle['webhook-events'].push({
+    id: 'rule-abort',
+    enabled: true,
+    conditions: { prefix: '' },
+    abortMultipartUploadTransition: { condition: { type: 'Age', maxAge: 3600 } },
+  });
+  r = await runInventory({ db: db3 });
+  assert.equal(line(r.text, 'r2-retention'), 'inventory r2-retention clean mismatches=0');
 });
 
 test('retention: missing lifecycle rules are a mismatch', async () => {

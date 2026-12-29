@@ -64,7 +64,7 @@ To find the name behind a count, run locally with your own read login (never in 
 CLOUDFLARE_API_TOKEN=<own-read-token> CLOUDFLARE_ACCOUNT_ID=<account id from infra/variables.tf> node infra/scripts/inventory.mjs --names --self-serve infra/self-serve/resources.auto.tfvars.json
 ```
 
-Without `--plan`, nothing counts as declared from a plan, so `--names` lists every live resource; compare those names with the lists in `infra/cloudflare_*.tf`. An exception is the SHA-256 of `type:id` (for R2: `r2:<jurisdiction>:<name>`) with a `reason` and an `owner`; add one only for a resource whose owner and origin are known, and name anything unexplained instead of excepting it.
+Without `--plan`, nothing counts as declared from a plan, so `--names` lists every live resource; compare those names with the lists in `infra/cloudflare_*.tf`. Self-serve requests match by name (their IDs live in a separate state this job does not read), so a hand-made resource reusing a requested name would not be flagged. An exception is the SHA-256 of `type:id` (for R2: `r2:<jurisdiction>:<name>`) with a `reason` and an `owner`; add one only for a resource whose owner and origin are known.
 
 ## Change a Cloudflare setting
 

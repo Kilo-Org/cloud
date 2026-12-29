@@ -103,7 +103,7 @@ test('drift job isolates each root and writes root, state, and counts to one sum
   assert.equal(plan.includes('plan-report.mjs apply'), false);
   assert.match(
     plan,
-    /CLOUDFLARE_API_TOKEN="\$cloudflare_token" node infra\/scripts\/inventory\.mjs --plan "\$plan_dir\/tfplan\.json" --self-serve infra\/self-serve\/resources\.auto\.tfvars\.json --exceptions infra\/inventory-exceptions\.json --retention infra\/r2-retention\.json/
+    /CLOUDFLARE_API_TOKEN="\$cloudflare_token" timeout 180s node infra\/scripts\/inventory\.mjs --plan "\$plan_dir\/tfplan\.json" --self-serve infra\/self-serve\/resources\.auto\.tfvars\.json --exceptions infra\/inventory-exceptions\.json --retention infra\/r2-retention\.json/
   );
   assert.ok(
     plan.indexOf('inventory.mjs') < plan.indexOf('rm -rf -- "$plan_dir"'),

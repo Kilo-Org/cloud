@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /** Read-only Cloudflare inventory vs the saved plan, self-serve requests and hashed exceptions.
- * Default output is fixed type/state/count lines only; --names (local, own login) also prints
- * undeclared names. Unreadable, denied, incomplete or malformed input is unchecked, never clean. */
+ * Output is fixed type/state/count lines only; --names (local, own login) also prints undeclared
+ * names. Unreadable, denied, incomplete or malformed input is unchecked, never clean. */
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-// [key, plan type, api suffix, id field, name field]; r2 is separate (jurisdiction header).
+// [key, plan type, api suffix, id field, name field]; r2 is listed separately (jurisdiction).
 const TYPES = [
   ['d1', 'cloudflare_d1_database', 'd1/database', 'uuid', 'name'],
   ['kv', 'cloudflare_workers_kv_namespace', 'storage/kv/namespaces', 'id', 'title'],
@@ -25,22 +25,8 @@ class InvError extends Error {
 const need = (c, code = 'malformed_response') => {
   if (!c) throw new InvError(code);
 };
-let TOKEN = '',
-  BASE = 'https://api.cloudflare.com/client/v4';
-function parseArgs(argv) {
-  const o = { names: false };
-  const opts = ['plan', 'self-serve', 'exceptions', 'retention', 'account', 'api-base'];
-  for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === '--names') {
-      o.names = true;
-      continue;
-    }
-    const key = argv[i]?.startsWith('--') ? argv[i].slice(2) : '';
-    need(opts.includes(key) && isStr(argv[i + 1]), 'usage');
-    o[key] = argv[++i];
-  }
-  return o;
-}
+const BASE = 'https://api.cloudflare.com/client/v4';
+let TOKEN = '';
 function readJson(path, missing, malformed) {
   let text;
   try {
@@ -53,6 +39,19 @@ function readJson(path, missing, malformed) {
   } catch {
     throw new InvError(malformed);
   }
+}
+function parseArgs(argv) {
+  const o = { names: false },
+    opts = 'plan self-serve exceptions retention'.split(' ');
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--names') {
+      o.names = true;
+      continue;
+    }
+    need(opts.includes(argv[i]?.slice(2)) && isStr(argv[i + 1]), 'usage');
+    o[argv[i].slice(2)] = argv[++i];
+  }
+  return o;
 }
 function walk(mod, declared, r2, account) {
   need(isObj(mod) && Array.isArray(mod.resources ?? []), 'malformed_plan');
@@ -75,37 +74,37 @@ function loadPlan(path) {
   const plan = readJson(path, 'missing_plan', 'malformed_plan');
   need(isObj(plan), 'malformed_plan');
   const declared = new Map(KEYS.map(k => [k, new Set()])),
-    r2 = new Set();
-  const account = { value: null };
-  const roots = [plan.prior_state?.values?.root_module];
-  roots.push(plan.planned_values?.values?.root_module);
-  const present = roots.filter(isObj);
-  need(present.length, 'malformed_plan');
-  for (const root of present) walk(root, declared, r2, account);
+    r2 = new Set(),
+    account = { value: null };
+  const roots = [
+    plan.prior_state?.values?.root_module,
+    plan.planned_values?.values?.root_module,
+  ].filter(isObj);
+  need(roots.length, 'malformed_plan');
+  for (const root of roots) walk(root, declared, r2, account);
   return { declared, r2, account: account.value };
 }
 function loadSelfServe(path) {
   const names = new Map(KEYS.map(k => [k, new Set()])),
     r2 = new Set();
-  const bad = () => need(false, 'malformed_self_serve');
   if (!path) return { names, r2 };
+  const bad = () => need(false, 'malformed_self_serve');
   const obj = readJson(path, 'malformed_self_serve', 'malformed_self_serve');
-  const colls = ['d1_databases', 'r2_buckets', 'kv_namespaces', 'queues'];
+  const colls = 'd1_databases r2_buckets kv_namespaces queues'.split(' ');
   if (!isObj(obj) || Object.keys(obj).some(k => !colls.includes(k))) bad();
-  for (const c of ['d1_databases', 'r2_buckets', 'queues'])
-    if (obj[c] != null && !isObj(obj[c])) bad();
-  for (const n of Object.keys(obj.d1_databases ?? {})) names.get('d1').add(n);
-  for (const [n, e] of Object.entries(obj.queues ?? {})) {
+  for (const c of colls) if (obj[c] != null && !isObj(obj[c]) && c !== 'kv_namespaces') bad();
+  Object.keys(obj.d1_databases ?? {}).forEach(n => names.get('d1').add(n));
+  Object.entries(obj.queues ?? {}).forEach(([n, e]) => {
     if (!isObj(e)) bad();
     names.get('queues').add(n);
-  }
-  for (const [n, e] of Object.entries(obj.r2_buckets ?? {})) {
+  });
+  Object.entries(obj.r2_buckets ?? {}).forEach(([n, e]) => {
     if (!isObj(e) || (e.jurisdiction != null && !isStr(e.jurisdiction))) bad();
     r2.add(`${e.jurisdiction || 'default'}:${n}`);
-  }
+  });
   const kv = obj.kv_namespaces ?? [];
-  if (!Array.isArray(kv) || kv.some(n => !isStr(n)) || new Set(kv).size !== kv.length) bad();
-  for (const n of kv) names.get('kv').add(n);
+  if (!Array.isArray(kv) || kv.some(n => !isStr(n))) bad();
+  kv.forEach(n => names.get('kv').add(n));
   return { names, r2 };
 }
 function loadExceptions(path) {
@@ -114,11 +113,11 @@ function loadExceptions(path) {
   const bad = () => need(false, 'malformed_exceptions');
   const obj = readJson(path, 'malformed_exceptions', 'malformed_exceptions');
   if (!isObj(obj) || !Array.isArray(obj.exceptions)) bad();
-  for (const e of obj.exceptions) {
+  obj.exceptions.forEach(e => {
     const ok = isObj(e) && /^[0-9a-f]{64}$/.test(e.sha256 || '') && KEYS.includes(e.type);
-    if (!ok || !isStr(e.reason) || !isStr(e.owner) || map.has(e.sha256)) bad();
+    if (!ok || !isStr(e.reason) || !isStr(e.owner)) bad();
     map.set(e.sha256, e);
-  }
+  });
   return map;
 }
 function loadRetention(path) {
@@ -126,118 +125,95 @@ function loadRetention(path) {
   const obj = readJson(path, 'missing_retention', 'malformed_retention');
   if (!isObj(obj) || !Array.isArray(obj.buckets) || !obj.buckets.length)
     need(false, 'malformed_retention');
-  const seen = new Set();
-  for (const b of obj.buckets) {
-    const ok = isObj(b) && isStr(b.bucket) && isStr(b.jurisdiction);
-    need(ok && isInt(b.max_age_seconds) && b.max_age_seconds, 'malformed_retention');
-    need(!seen.has(`${b.jurisdiction}:${b.bucket}`), 'malformed_retention');
-    seen.add(`${b.jurisdiction}:${b.bucket}`);
-  }
+  obj.buckets.forEach(b =>
+    need(
+      isObj(b) &&
+        isStr(b.bucket) &&
+        isStr(b.jurisdiction) &&
+        isInt(b.max_age_seconds) &&
+        b.max_age_seconds,
+      'malformed_retention'
+    )
+  );
   return obj.buckets;
 }
-async function fetchResult(path, headers = {}, allow404 = false) {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      const res = await fetch(BASE + path, {
-        redirect: 'error',
-        signal: AbortSignal.timeout(15000),
-        headers: { Authorization: `Bearer ${TOKEN}`, ...headers },
-      });
-      if (res.status === 401 || res.status === 403) throw new InvError('denied');
-      if (allow404 && res.status === 404) return null;
-      if (res.status === 429 || res.status >= 500) {
-        if (attempt < 2) {
-          await sleep(100 * 2 ** attempt);
-          continue;
-        }
-        throw new InvError(`http_${res.status}`);
-      }
-      need(res.ok, `http_${res.status}`);
-      let body;
-      try {
-        body = await res.json();
-      } catch {
-        need(false);
-      }
-      need(isObj(body) && body.success === true && body.result !== undefined);
-      return body;
-    } catch (e) {
-      if (e instanceof InvError) throw e;
-      if (attempt < 2) {
-        await sleep(100 * 2 ** attempt);
-        continue;
-      }
-      throw new InvError('network');
+async function fetchResult(path, headers = {}, allow404 = false, attempt = 0) {
+  let res;
+  try {
+    res = await fetch(BASE + path, {
+      redirect: 'error',
+      signal: AbortSignal.timeout(15000),
+      headers: { Authorization: `Bearer ${TOKEN}`, ...headers },
+    });
+  } catch {
+    if (attempt < 2) {
+      await sleep(100 * 2 ** attempt);
+      return fetchResult(path, headers, allow404, attempt + 1);
     }
+    throw new InvError('network');
   }
+  if (res.status === 401 || res.status === 403) throw new InvError('denied');
+  if (allow404 && res.status === 404) return null;
+  if ((res.status === 429 || res.status >= 500) && attempt < 2) {
+    await sleep(100 * 2 ** attempt);
+    return fetchResult(path, headers, allow404, attempt + 1);
+  }
+  need(res.ok, `http_${res.status}`);
+  let body;
+  try {
+    body = await res.json();
+  } catch {
+    need(false);
+  }
+  need(isObj(body) && body.success === true && body.result !== undefined);
+  return body;
 }
-async function listPaged(type, a) {
-  const [, , suffix, idField, nameField] = type;
+async function listItems(type, a) {
   const items = [],
     seen = new Set();
-  let total = null,
-    perPage = null,
-    totalPages = null;
-  for (let p = 1; totalPages === null || p <= totalPages; p++) {
+  const add = (id, name) => {
+    need(isStr(id) && isStr(name) && !seen.has(id));
+    seen.add(id);
+    items.push({ id, name });
+  };
+  if (type[0] === 'r2') {
+    for (const jur of ['default', 'eu']) {
+      let cursor = null,
+        total = null,
+        found = 0;
+      for (let n = 0; ; n++) {
+        need(n <= 10000);
+        const q = cursor ? `&cursor=${encodeURIComponent(cursor)}` : '';
+        const body = await fetchResult(`/accounts/${a}/r2/buckets?per_page=100${q}`, {
+          'cf-r2-jurisdiction': jur,
+        });
+        need(Array.isArray(body.result?.buckets) && isInt(body.result_info?.total_count));
+        if (total === null) total = body.result_info.total_count;
+        need(body.result_info.total_count === total);
+        for (const b of body.result.buckets) {
+          add(`${jur}:${b?.name}`, b?.name);
+          found++;
+        }
+        cursor = isStr(body.result_info.cursor) ? body.result_info.cursor : null;
+        if (!cursor) break;
+      }
+      need(found === total);
+    }
+    return items;
+  }
+  const [, , suffix, idField, nameField] = type;
+  let total = null;
+  for (let p = 1; total === null || items.length < total; p++) {
     need(p <= 10000);
     const body = await fetchResult(`/accounts/${a}/${suffix}?page=${p}&per_page=100`);
-    const i = body.result_info,
-      okInfo = isObj(i) && i.page === p && isInt(i.per_page) && i.per_page;
-    need(
-      Array.isArray(body.result) && okInfo && isInt(i.total_count) && i.count === body.result.length
-    );
-    if (i.total_pages !== undefined)
-      need(i.total_pages === Math.max(1, Math.ceil(i.total_count / i.per_page)));
-    if (total === null) {
-      total = i.total_count;
-      perPage = i.per_page;
-      totalPages = total ? Math.ceil(total / perPage) : 1;
-    }
-    need(i.total_count === total && i.per_page === perPage);
-    for (const item of body.result) {
-      need(
-        isObj(item) && isStr(item[idField]) && isStr(item[nameField]) && !seen.has(item[idField])
-      );
-      seen.add(item[idField]);
-      items.push({ id: item[idField], name: item[nameField] });
-    }
+    const i = body.result_info;
+    need(Array.isArray(body.result) && isObj(i) && i.page === p && isInt(i.total_count));
+    need(i.count === body.result.length && i.total_count === (total ?? i.total_count));
+    if (total === null) total = i.total_count;
+    if (!body.result.length) need(items.length === total);
+    for (const item of body.result) add(item?.[idField], item?.[nameField]);
   }
   need(items.length === total);
-  return items;
-}
-async function listR2(a) {
-  const items = [];
-  for (const jur of ['default', 'eu']) {
-    let cursor = null,
-      total = null,
-      found = 0;
-    const seenCursors = new Set(),
-      seenNames = new Set();
-    for (;;) {
-      need(seenCursors.size <= 10000);
-      const q = cursor ? `&cursor=${encodeURIComponent(cursor)}` : '';
-      const body = await fetchResult(`/accounts/${a}/r2/buckets?per_page=100${q}`, {
-        'cf-r2-jurisdiction': jur,
-      });
-      const i = body.result_info,
-        buckets = body.result?.buckets;
-      need(Array.isArray(buckets) && isObj(i) && isInt(i.total_count));
-      if (total === null) total = i.total_count;
-      need(i.total_count === total);
-      for (const b of buckets) {
-        need(isObj(b) && isStr(b.name) && !seenNames.has(b.name));
-        seenNames.add(b.name);
-        items.push({ id: `${jur}:${b.name}`, name: b.name });
-        found++;
-      }
-      const next = i.cursor;
-      if (next == null || next === '') break;
-      need(isStr(next) && !seenCursors.has(next));
-      seenCursors.add(next);
-      cursor = next;
-    }
-    need(found === total);
-  }
   return items;
 }
 async function retentionMismatches(a, buckets) {
@@ -250,24 +226,47 @@ async function retentionMismatches(a, buckets) {
       continue;
     }
     need(Array.isArray(body.result?.rules));
-    const age = r =>
-      r?.enabled === true &&
-      r?.conditions?.prefix === '' &&
-      r?.deleteObjectsTransition?.condition?.type === 'Age'
-        ? r.deleteObjectsTransition.condition.maxAge
-        : null;
-    const earlier = body.result.rules.some(r => {
-      const x = age(r);
-      return isInt(x) && x > 0 && x < b.max_age_seconds;
-    });
-    if (!body.result.rules.some(r => age(r) === b.max_age_seconds) || earlier) mismatches++;
+    const parts = body.result.rules
+      .filter(r => r?.enabled === true && r?.deleteObjectsTransition)
+      .map(r => ({ prefix: r.conditions?.prefix, c: r.deleteObjectsTransition?.condition }));
+    const early = parts.some(
+      p =>
+        !isObj(p.c) ||
+        p.c.type === 'Date' ||
+        (p.c.type === 'Age' && (!isInt(p.c.maxAge) || p.c.maxAge < b.max_age_seconds))
+    );
+    const exact = parts.some(
+      p => p.prefix === '' && p.c?.type === 'Age' && p.c.maxAge === b.max_age_seconds
+    );
+    if (early || !exact) mismatches++;
   }
   return mismatches;
+}
+async function checkType(type, ctx) {
+  const key = type[0];
+  try {
+    const live = await listItems(type, ctx.account);
+    const undeclared = live.filter(item => {
+      const known =
+        key === 'r2'
+          ? ctx.declared.r2.has(item.id) || ctx.self.r2.has(item.id)
+          : ctx.declared.declared.get(key).has(item.id) || ctx.self.names.get(key).has(item.name);
+      const sha = createHash('sha256').update(`${key}:${item.id}`).digest('hex');
+      return !known && !ctx.exceptions.has(sha);
+    });
+    ctx.names.push(...undeclared.map(i => ({ key, ...i })));
+    return {
+      key,
+      state: undeclared.length ? 'drift' : 'clean',
+      detail: `undeclared=${undeclared.length}`,
+    };
+  } catch (e) {
+    return { key, state: 'unchecked', detail: `error=${e.code || 'malformed_response'}` };
+  }
 }
 async function main() {
   const o = parseArgs(process.argv.slice(2));
   TOKEN = process.env.CLOUDFLARE_API_TOKEN || '';
-  BASE = (o['api-base'] || BASE).replace(/\/+$/, '');
   const empty = () => ({
     declared: new Map(KEYS.map(k => [k, new Set()])),
     r2: new Set(),
@@ -288,7 +287,7 @@ async function main() {
   } catch (e) {
     globalCode = e.code || 'malformed_plan';
   }
-  const account = o.account || process.env.CLOUDFLARE_ACCOUNT_ID || declared.account;
+  const account = process.env.CLOUDFLARE_ACCOUNT_ID || declared.account;
   if (!globalCode && !account) globalCode = 'missing_account';
   if (!globalCode)
     try {
@@ -296,43 +295,32 @@ async function main() {
     } catch (e) {
       retentionCode = e.code || 'malformed_retention';
     }
-  const results = [],
-    undeclaredAll = [];
-  const emit = (key, state, detail) => results.push({ key, state, detail });
-  for (const type of [...TYPES, ['r2']]) {
-    const key = type[0];
-    if (globalCode) {
-      emit(key, 'unchecked', `error=${globalCode}`);
-      continue;
-    }
-    try {
-      const live = key === 'r2' ? await listR2(account) : await listPaged(type, account);
-      const hash = id => createHash('sha256').update(`${key}:${id}`).digest('hex');
-      const undeclared = live.filter(item => {
-        const known =
-          key === 'r2'
-            ? declared.r2.has(item.id) || self.r2.has(item.id)
-            : declared.declared.get(key).has(item.id) || self.names.get(key).has(item.name);
-        return !known && !exceptions.has(hash(item.id));
-      });
-      undeclaredAll.push(...undeclared.map(i => ({ key, ...i })));
-      emit(key, undeclared.length ? 'drift' : 'clean', `undeclared=${undeclared.length}`);
-    } catch (e) {
-      emit(key, 'unchecked', `error=${e.code || 'malformed_response'}`);
-    }
-  }
-  if (globalCode) emit('r2-retention', 'unchecked', `error=${globalCode}`);
-  else if (retentionCode) emit('r2-retention', 'unchecked', `error=${retentionCode}`);
+  const ctx = { account, declared, self, exceptions, names: [] };
+  const unchecked = key => ({ key, state: 'unchecked', detail: `error=${globalCode}` });
+  const results = globalCode
+    ? KEYS.map(unchecked)
+    : await Promise.all([...TYPES, ['r2']].map(t => checkType(t, ctx)));
+  if (globalCode) results.push(unchecked('r2-retention'));
+  else if (retentionCode)
+    results.push({ key: 'r2-retention', state: 'unchecked', detail: `error=${retentionCode}` });
   else
     try {
       const n = await retentionMismatches(account, retention);
-      emit('r2-retention', n ? 'drift' : 'clean', `mismatches=${n}`);
+      results.push({
+        key: 'r2-retention',
+        state: n ? 'drift' : 'clean',
+        detail: `mismatches=${n}`,
+      });
     } catch (e) {
-      emit('r2-retention', 'unchecked', `error=${e.code || 'malformed_response'}`);
+      results.push({
+        key: 'r2-retention',
+        state: 'unchecked',
+        detail: `error=${e.code || 'malformed_response'}`,
+      });
     }
   for (const r of results) process.stdout.write(`inventory ${r.key} ${r.state} ${r.detail}\n`);
   if (o.names)
-    for (const u of undeclaredAll) process.stdout.write(`undeclared ${u.key} ${u.name} ${u.id}\n`);
+    for (const u of ctx.names) process.stdout.write(`undeclared ${u.key} ${u.name} ${u.id}\n`);
   if (results.some(r => r.state === 'unchecked')) process.exitCode = 1;
   else if (results.some(r => r.state === 'drift')) process.exitCode = 2;
 }

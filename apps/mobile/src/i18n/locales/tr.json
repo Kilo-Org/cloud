@@ -2147,7 +2147,11 @@
         "options": "Seçenekler"
       },
       "fileDiagnostics": "Dosya tanılamaları",
-      "diagnosticError": "Hata"
+      "diagnosticError": "Hata",
+      "loadingFullOutput": "Önizleme gösteriliyor. Tam çıktı yükleniyor…",
+      "fullOutputUnavailable": "Tam çıktı artık kullanılamıyor. Önizleme gösteriliyor.",
+      "fullOutputTooLarge": "Tam çıktı burada gösterilemeyecek kadar büyük. Önizleme gösteriliyor.",
+      "fullOutputFailed": "Tam çıktı yüklenemedi. Önizleme gösteriliyor."
     },
     "messageErrorBoundary": {
       "failedToRender": "İçerik görüntülenemedi."
@@ -2614,6 +2618,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Sonuç kısaltıldı."
+    },
+    "runtimeContinuation": {
+      "title": "Otomatik olarak devam ettirildi",
+      "interrupted": "Önceki yanıt kesintiye uğradı.",
+      "restarted": "Aracı çalışırken sunucu yeniden başlatıldı.",
+      "output-limit": "Yanıt, çıktı token sınırına ulaştı."
     }
   },
   "bootstrap": {
@@ -5288,7 +5298,10 @@
         "authHeaderRequired": "Başlık adını girin.",
         "authSecretRequired": "Paylaşılan gizli anahtarı girin.",
         "authSecretTooShort": "En az 16 karakter kullanın."
-      }
+      },
+      "skipIfRunning": "Önceki bir çalıştırma hâlâ sürüyorsa atla",
+      "skipIfRunningDescriptionWebhook": "Bir çalıştırma sürerken web kancası istekleri onaylanır ve atlanır.",
+      "skipIfRunningDescriptionScheduled": "Geçerli çalıştırma tamamlanana kadar zamanlanmış çalıştırmalar atlanır."
     }
   },
   "sessionShare": {

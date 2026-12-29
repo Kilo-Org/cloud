@@ -35,22 +35,6 @@ export function useOrganizationWithMembers(id: string, options?: { enabled?: boo
   );
 }
 
-export function useOrganizationChildren(id: string) {
-  const trpc = useTRPC();
-  return useQuery(
-    trpc.organizations.childOrganizations.queryOptions(
-      { organizationId: id },
-      {
-        trpc: {
-          context: {
-            skipBatch: true,
-          },
-        },
-      }
-    )
-  );
-}
-
 export { useSubOrganizationUsage } from '@/components/usage-analytics/hooks';
 
 export function useSubOrganizationOverview(id: string, options?: { enabled?: boolean }) {
@@ -174,9 +158,19 @@ export function useOrganizationUsageStats(organizationId: string) {
   return useQuery(trpc.organizations.usageStats.queryOptions({ organizationId }));
 }
 
-export function useOrganizationInvoices(organizationId: string, timePeriod: TimePeriod = 'year') {
+export function useOrganizationInvoicesPage(
+  organizationId: string,
+  timePeriod: TimePeriod = 'year',
+  cursor?: string
+) {
   const trpc = useTRPC();
-  return useQuery(trpc.organizations.invoices.queryOptions({ organizationId, period: timePeriod }));
+  return useQuery(
+    trpc.organizations.invoicesPage.queryOptions({
+      organizationId,
+      period: timePeriod,
+      ...(cursor === undefined ? {} : { cursor }),
+    })
+  );
 }
 
 /// MUTATIONS ///

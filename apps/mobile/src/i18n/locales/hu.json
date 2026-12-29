@@ -2709,7 +2709,11 @@
         "options": "Lehetőségek"
       },
       "fileDiagnostics": "Fájldiagnosztika",
-      "diagnosticError": "Hiba"
+      "diagnosticError": "Hiba",
+      "loadingFullOutput": "Előnézet látható. A teljes kimenet betöltése…",
+      "fullOutputUnavailable": "A teljes kimenet már nem érhető el. Előnézet látható.",
+      "fullOutputTooLarge": "A teljes kimenet túl nagy ahhoz, hogy itt megjelenjen. Előnézet látható.",
+      "fullOutputFailed": "Nem sikerült betölteni a teljes kimenetet. Előnézet látható."
     },
     "messageErrorBoundary": {
       "failedToRender": "Nem sikerült megjeleníteni a tartalmat."
@@ -3176,6 +3180,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Az eredmény csonkolva."
+    },
+    "runtimeContinuation": {
+      "title": "Automatikus folytatás",
+      "interrupted": "Az előző válasz megszakadt.",
+      "restarted": "A kiszolgáló újraindult, miközben az ügynök dolgozott.",
+      "output-limit": "A válasz elérte a kimeneti tokenkorlátot."
     }
   },
   "bootstrap": {
@@ -5288,7 +5298,10 @@
         "authHeaderRequired": "Adja meg a fejléc nevét.",
         "authSecretRequired": "Adja meg a megosztott titkot.",
         "authSecretTooShort": "Használjon legalább 16 karaktert."
-      }
+      },
+      "skipIfRunning": "Kihagyás, ha egy korábbi futtatás még folyamatban van",
+      "skipIfRunningDescriptionWebhook": "Amíg egy futtatás folyamatban van, a webhookkérések nyugtázásra és kihagyásra kerülnek.",
+      "skipIfRunningDescriptionScheduled": "Az ütemezett futtatások kimaradnak, amíg az aktuális futtatás be nem fejeződik."
     }
   },
   "sessionShare": {

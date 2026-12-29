@@ -2709,7 +2709,11 @@
         "options": "විකල්ප"
       },
       "fileDiagnostics": "ගොනු රෝග විනිශ්චය",
-      "diagnosticError": "දෝෂය"
+      "diagnosticError": "දෝෂය",
+      "loadingFullOutput": "පෙරදසුනක් පෙන්වමින්. සම්පූර්ණ ප්‍රතිදානය පූරණය වෙමින්…",
+      "fullOutputUnavailable": "සම්පූර්ණ ප්‍රතිදානය තවදුරටත් ලබා ගත නොහැක. පෙරදසුනක් පෙන්වමින්.",
+      "fullOutputTooLarge": "මෙහි පෙන්වීමට සම්පූර්ණ ප්‍රතිදානය ඉතා විශාලයි. පෙරදසුනක් පෙන්වමින්.",
+      "fullOutputFailed": "සම්පූර්ණ ප්‍රතිදානය පූරණය කළ නොහැකි විය. පෙරදසුනක් පෙන්වමින්."
     },
     "messageErrorBoundary": {
       "failedToRender": "අන්තර්ගතය පෙන්විය නොහැකි විය."
@@ -3176,6 +3180,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ප්‍රතිඵලය කෙටි කරන ලදී."
+    },
+    "runtimeContinuation": {
+      "title": "ස්වයංක්‍රීයව දිගටම කරගෙන ගියා",
+      "interrupted": "පෙර ප්‍රතිචාරය බාධා විය.",
+      "restarted": "ඒජන්තයා වැඩ කරමින් සිටියදී සේවාදායකය නැවත ආරම්භ විය.",
+      "output-limit": "ප්‍රතිචාරය ප්‍රතිදාන ටෝකන් සීමාවට ළඟා විය."
     }
   },
   "bootstrap": {
@@ -5288,7 +5298,10 @@
         "authHeaderRequired": "ශීර්ෂ නම ඇතුළත් කරන්න෴",
         "authSecretRequired": "හවුල් රහස ඇතුළත් කරන්න෴",
         "authSecretTooShort": "අවම වශයෙන් අක්ෂර 16ක් භාවිත කරන්න෴"
-      }
+      },
+      "skipIfRunning": "පෙර ධාවනයක් තවමත් සිදුවෙමින් පවතී නම් මඟ හරින්න",
+      "skipIfRunningDescriptionWebhook": "ධාවනයක් සිදුවෙමින් පවතින අතරතුර වෙබ්හුක් ඉල්ලීම් පිළිගෙන මඟ හරිනු ලැබේ.",
+      "skipIfRunningDescriptionScheduled": "වත්මන් ධාවනය අවසන් වන තෙක් කාලසටහන් ධාවන මඟ හරිනු ලැබේ."
     }
   },
   "sessionShare": {

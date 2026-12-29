@@ -2660,7 +2660,11 @@
         "options": "ជម្រើស"
       },
       "fileDiagnostics": "ការធ្វើរោគវិនិច្ឆ័យឯកសារ",
-      "diagnosticError": "កំហុស"
+      "diagnosticError": "កំហុស",
+      "loadingFullOutput": "កំពុងបង្ហាញការមើលជាមុន។ កំពុងផ្ទុកលទ្ធផលពេញលេញ…",
+      "fullOutputUnavailable": "លទ្ធផលពេញលេញលែងមានទៀតហើយ។ កំពុងបង្ហាញការមើលជាមុន។",
+      "fullOutputTooLarge": "លទ្ធផលពេញលេញធំពេកមិនអាចបង្ហាញនៅទីនេះបានទេ។ កំពុងបង្ហាញការមើលជាមុន។",
+      "fullOutputFailed": "មិនអាចផ្ទុកលទ្ធផលពេញលេញបានទេ។ កំពុងបង្ហាញការមើលជាមុន។"
     },
     "messageErrorBoundary": {
       "failedToRender": "មិនអាចបង្ហាញមាតិកាបានទេ។"
@@ -3121,6 +3125,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "លទ្ធផលត្រូវបានកាត់ខ្លី។"
+    },
+    "runtimeContinuation": {
+      "title": "បន្តដោយស្វ័យប្រវត្តិ",
+      "interrupted": "ការឆ្លើយតបមុនត្រូវបានរំខាន។",
+      "restarted": "ម៉ាស៊ីនមេបានចាប់ផ្តើមឡើងវិញ ខណៈពេលដែលភ្នាក់ងារកំពុងធ្វើការ។",
+      "output-limit": "ការឆ្លើយតបបានឈានដល់ដែនកំណត់ថូខេននៃលទ្ធផល។"
     }
   },
   "bootstrap": {
@@ -5199,7 +5209,10 @@
         "authHeaderRequired": "សូមបញ្ចូលឈ្មោះបឋមកថា។",
         "authSecretRequired": "សូមបញ្ចូលសម្ងាត់រួម។",
         "authSecretTooShort": "ប្រើយ៉ាងតិច 16 តួអក្សរ។"
-      }
+      },
+      "skipIfRunning": "រំលងប្រសិនបើការដំណើរការមុននៅតែកំពុងដំណើរការ",
+      "skipIfRunningDescriptionWebhook": "សំណើវេបហុកត្រូវបានទទួលស្គាល់ ហើយរំលង ខណៈពេលដែលការដំណើរការមួយកំពុងដំណើរការ។",
+      "skipIfRunningDescriptionScheduled": "ការដំណើរការតាមកាលវិភាគត្រូវបានរំលង រហូតដល់ការដំណើរការបច្ចុប្បន្នបញ្ចប់។"
     }
   },
   "sessionShare": {

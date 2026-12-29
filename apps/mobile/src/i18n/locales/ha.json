@@ -2709,7 +2709,11 @@
         "options": "Zaɓuɓɓuka"
       },
       "fileDiagnostics": "Binciken fayil",
-      "diagnosticError": "Kuskure"
+      "diagnosticError": "Kuskure",
+      "loadingFullOutput": "Ana nuna samfoti. Ana loda cikakken fitarwa…",
+      "fullOutputUnavailable": "Cikakken fitarwa ba ya samuwa kuma. Ana nuna samfoti.",
+      "fullOutputTooLarge": "Cikakken fitarwa ya yi girma don a nuna shi a nan. Ana nuna samfoti.",
+      "fullOutputFailed": "An kasa loda cikakken fitarwa. Ana nuna samfoti."
     },
     "messageErrorBoundary": {
       "failedToRender": "An kasa nuna abubuwan da ke ciki."
@@ -3176,6 +3180,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "An yanke sakamakon."
+    },
+    "runtimeContinuation": {
+      "title": "An ci gaba ta atomatik",
+      "interrupted": "An katse amsar da ta gabata.",
+      "restarted": "Sabar ta sake farawa yayin da wakilin ke aiki.",
+      "output-limit": "Amsar ta kai iyakar token ɗin fitarwa."
     }
   },
   "bootstrap": {
@@ -5288,7 +5298,10 @@
         "authHeaderRequired": "Shigar da sunan kanun.",
         "authSecretRequired": "Shigar da sirrin da aka raba.",
         "authSecretTooShort": "Yi amfani da aƙalla haruffa 16."
-      }
+      },
+      "skipIfRunning": "Tsallake idan gudanarwar baya tana kan aiwatarwa",
+      "skipIfRunningDescriptionWebhook": "Ana karɓar buƙatun kiran yanar gizo kuma ana tsallake su yayin da gudanarwa take kan aiwatarwa.",
+      "skipIfRunningDescriptionScheduled": "Ana tsallake gudanarwar da aka jadawalta har sai gudanarwar yanzu ta ƙare."
     }
   },
   "sessionShare": {

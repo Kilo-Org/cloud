@@ -2147,7 +2147,11 @@
         "options": "Opties"
       },
       "fileDiagnostics": "Bestandsdiagnose",
-      "diagnosticError": "Fout"
+      "diagnosticError": "Fout",
+      "loadingFullOutput": "Voorvertoning wordt weergegeven. Volledige uitvoer laden…",
+      "fullOutputUnavailable": "De volledige uitvoer is niet meer beschikbaar. Voorvertoning wordt weergegeven.",
+      "fullOutputTooLarge": "De volledige uitvoer is te groot om hier weer te geven. Voorvertoning wordt weergegeven.",
+      "fullOutputFailed": "De volledige uitvoer kon niet worden geladen. Voorvertoning wordt weergegeven."
     },
     "messageErrorBoundary": {
       "failedToRender": "De inhoud kon niet worden weergegeven."
@@ -2614,6 +2618,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultaat afgekapt."
+    },
+    "runtimeContinuation": {
+      "title": "Automatisch voortgezet",
+      "interrupted": "Het vorige antwoord is onderbroken.",
+      "restarted": "De server is opnieuw opgestart terwijl de agent bezig was.",
+      "output-limit": "Het antwoord heeft de limiet voor uitvoertokens bereikt."
     }
   },
   "bootstrap": {
@@ -5288,7 +5298,10 @@
         "authHeaderRequired": "Voer de headernaam in.",
         "authSecretRequired": "Voer het gedeelde geheim in.",
         "authSecretTooShort": "Gebruik minstens 16 tekens."
-      }
+      },
+      "skipIfRunning": "Overslaan als een vorige uitvoering nog bezig is",
+      "skipIfRunningDescriptionWebhook": "Webhookverzoeken worden bevestigd en overgeslagen terwijl een uitvoering bezig is.",
+      "skipIfRunningDescriptionScheduled": "Geplande uitvoeringen worden overgeslagen totdat de huidige uitvoering is afgerond."
     }
   },
   "sessionShare": {

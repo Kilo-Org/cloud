@@ -20,6 +20,9 @@ const cloudflare = {
 plan.configuration = { provider_config: { cloudflare } };
 queue.change.actions = ['update'];
 queue.change.after.settings.delivery_delay = 10;
+queue.change.before.settings.delivery_paused = null;
+delete queue.change.after.settings.delivery_paused;
+queue.change.after_unknown.settings = { delivery_paused: true };
 const settings = {
   d1_replication: { [db.index]: 'auto' },
   queue_settings: { [queue.index]: { delivery_delay: 10, message_retention_period: 345600 } },
@@ -35,8 +38,9 @@ case "$1" in
     curl -qfsS --noproxy '*' -X PUT "$LOCAL/write" ;;
   plan)
     [[ -z \${CLOUDFLARE_API_TOKEN:-} && $TF_CLI_ARGS_plan == -refresh=false ]] || exit 2
-    curl -qfsS --noproxy '*' "$LOCAL/verify" ;;
-  show) echo '{"format_version":"1.2","resource_changes":[]}' ;;
+    exit_code=$(curl -qfsS --noproxy '*' "$LOCAL/verify")
+    exit "$exit_code" ;;
+  show) curl -qfsS --noproxy '*' "$LOCAL/show" ;;
   init) ;;
   *) exit 2 ;;
 esac
@@ -79,10 +83,15 @@ test('settings check every live target before apply, confirm afterward and verif
       events.push('write');
       return fault === 'lost' ? res.destroy() : res.end();
     }
+    if (req.url === '/show') {
+      return res.end(
+        fault === 'drift' ? JSON.stringify(plan) : '{"format_version":"1.2","resource_changes":[]}'
+      );
+    }
     if (req.url === '/verify') {
       events.push('verify');
       res.statusCode = fault === 'dirty' ? 500 : 200;
-      return res.end();
+      return res.end(fault === 'drift' ? '2' : '0');
     }
     const item = targets.get(req.url);
     if (!item || req.method !== 'GET' || req.headers.authorization !== 'Bearer synthetic')
@@ -97,7 +106,8 @@ test('settings check every live target before apply, confirm afterward and verif
       if (fault === 'http') res.statusCode = 503;
       else if (fault === 'json') return res.end('private-sentinel');
       else if (fault === 'binary') fs.appendFileSync(at('tfplan'), 'changed');
-      else if (fault === 'missing') delete result.settings.delivery_paused;
+      else if (fault === 'omitted') delete result.settings.delivery_paused;
+      else if (fault === 'paused') result.settings.delivery_paused = true;
       else if (fault === 'stale' && after)
         return res.end(JSON.stringify({ success: true, result: item.change.before }));
       else if (fault && fault !== 'stale') {
@@ -153,8 +163,10 @@ test('settings check every live target before apply, confirm afterward and verif
       await run(item, error, reads, `Cannot read ${item.index}`);
     await run(item, 'stale', [...written, ...reads], `Cloudflare did not confirm ${item.index}`);
   }
-  await run(queue, 'missing', before, 'outside of IaC: settings.delivery_paused.');
+  await run(queue, 'omitted', verified);
+  await run(queue, 'paused', before, 'outside of IaC: settings.delivery_paused.');
   await run(queue, 'binary', before, 'checked plan changed');
   await run(null, 'lost', written, 'apply not confirmed');
-  await run(null, 'dirty', verified, 'verification plan is not clean');
+  for (const problem of ['dirty', 'drift'])
+    await run(null, problem, verified, 'verification plan is not clean');
 });

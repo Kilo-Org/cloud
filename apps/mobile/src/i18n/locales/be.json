@@ -2817,7 +2817,11 @@
         "options": "Варыянты"
       },
       "fileDiagnostics": "Дыягностыка файлаў",
-      "diagnosticError": "Памылка"
+      "diagnosticError": "Памылка",
+      "loadingFullOutput": "Паказваецца папярэдні прагляд. Загружаецца поўны вывад…",
+      "fullOutputUnavailable": "Поўны вывад больш недаступны. Паказваецца папярэдні прагляд.",
+      "fullOutputTooLarge": "Поўны вывад занадта вялікі, каб паказаць яго тут. Паказваецца папярэдні прагляд.",
+      "fullOutputFailed": "Не ўдалося загрузіць поўны вывад. Паказваецца папярэдні прагляд."
     },
     "messageErrorBoundary": {
       "failedToRender": "Не ўдалося адлюстраваць змесціва."
@@ -3300,6 +3304,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Вынік абрэзаны."
+    },
+    "runtimeContinuation": {
+      "title": "Працягнута аўтаматычна",
+      "interrupted": "Папярэдні адказ быў перарваны.",
+      "restarted": "Сервер перазапусціўся, пакуль агент працаваў.",
+      "output-limit": "Адказ дасягнуў ліміту токенаў вываду."
     }
   },
   "bootstrap": {
@@ -5480,7 +5490,10 @@
         "authHeaderRequired": "Увядзіце назву загалоўка.",
         "authSecretRequired": "Увядзіце агульны сакрэт.",
         "authSecretTooShort": "Не менш за 16 сімвалаў."
-      }
+      },
+      "skipIfRunning": "Прапускаць, калі папярэдні запуск яшчэ выконваецца",
+      "skipIfRunningDescriptionWebhook": "Запыты вэбхука пацвярджаюцца і прапускаюцца, пакуль запуск яшчэ выконваецца.",
+      "skipIfRunningDescriptionScheduled": "Запускі па раскладзе прапускаюцца, пакуль бягучы запуск не завершыцца."
     }
   },
   "sessionShare": {

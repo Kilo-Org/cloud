@@ -2763,7 +2763,11 @@
         "options": "Opțiuni"
       },
       "fileDiagnostics": "Diagnostice fișiere",
-      "diagnosticError": "Eroare"
+      "diagnosticError": "Eroare",
+      "loadingFullOutput": "Se afișează o previzualizare. Se încarcă rezultatul complet…",
+      "fullOutputUnavailable": "Rezultatul complet nu mai este disponibil. Se afișează o previzualizare.",
+      "fullOutputTooLarge": "Rezultatul complet este prea mare pentru a fi afișat aici. Se afișează o previzualizare.",
+      "fullOutputFailed": "Nu s-a putut încărca rezultatul complet. Se afișează o previzualizare."
     },
     "messageErrorBoundary": {
       "failedToRender": "Nu s-a putut afișa conținutul."
@@ -3238,6 +3242,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat trunchiat."
+    },
+    "runtimeContinuation": {
+      "title": "Continuat automat",
+      "interrupted": "Răspunsul anterior a fost întrerupt.",
+      "restarted": "Serverul a repornit în timp ce agentul lucra.",
+      "output-limit": "Răspunsul a atins limita de tokeni de ieșire."
     }
   },
   "bootstrap": {
@@ -5384,7 +5394,10 @@
         "authHeaderRequired": "Introdu numele antetului.",
         "authSecretRequired": "Introdu secretul partajat.",
         "authSecretTooShort": "Folosește cel puțin 16 caractere."
-      }
+      },
+      "skipIfRunning": "Omite dacă o rulare anterioară este încă în desfășurare",
+      "skipIfRunningDescriptionWebhook": "Cererile webhook sunt confirmate și omise cât timp o rulare este în desfășurare.",
+      "skipIfRunningDescriptionScheduled": "Rulările programate sunt omise până când rularea curentă se încheie."
     }
   },
   "sessionShare": {

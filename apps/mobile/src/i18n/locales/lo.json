@@ -2664,7 +2664,11 @@
         "options": "ຕົວເລືອກ"
       },
       "fileDiagnostics": "ການວິນິໄສໄຟລ໌",
-      "diagnosticError": "ຂໍ້ຜິດພາດ"
+      "diagnosticError": "ຂໍ້ຜິດພາດ",
+      "loadingFullOutput": "ກຳລັງສະແດງຕົວຢ່າງ. ກຳລັງໂຫຼດຜົນລັບທັງໝົດ…",
+      "fullOutputUnavailable": "ຜົນລັບທັງໝົດບໍ່ມີໃຫ້ໃຊ້ແລ້ວ. ກຳລັງສະແດງຕົວຢ່າງ.",
+      "fullOutputTooLarge": "ຜົນລັບທັງໝົດໃຫຍ່ເກີນໄປທີ່ຈະສະແດງຢູ່ນີ້. ກຳລັງສະແດງຕົວຢ່າງ.",
+      "fullOutputFailed": "ບໍ່ສາມາດໂຫຼດຜົນລັບທັງໝົດໄດ້. ກຳລັງສະແດງຕົວຢ່າງ."
     },
     "messageErrorBoundary": {
       "failedToRender": "ບໍ່ສາມາດສະແດງເນື້ອໃນໄດ້."
@@ -3124,6 +3128,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ຜົນໄດ້ຮັບຖືກຕັດຫຍໍ້."
+    },
+    "runtimeContinuation": {
+      "title": "ສືບຕໍ່ອັດຕະໂນມັດ",
+      "interrupted": "ການຕອບສະໜອງກ່ອນໜ້າຖືກຂັດຈັງຫວະ.",
+      "restarted": "ເຊີບເວີໄດ້ເລີ່ມຕົ້ນໃໝ່ຂະນະທີ່ຕົວແທນກຳລັງເຮັດວຽກ.",
+      "output-limit": "ການຕອບສະໜອງຮອດຂີດຈຳກັດໂທເຄັນຜົນລັບ."
     }
   },
   "bootstrap": {
@@ -5203,7 +5213,10 @@
         "authHeaderRequired": "ປ້ອນຊື່ຫົວຂໍ້.",
         "authSecretRequired": "ປ້ອນຄວາມລັບທີ່ແບ່ງປັນ.",
         "authSecretTooShort": "ໃຊ້ຢ່າງໜ້ອຍ 16 ຕົວອັກສອນ."
-      }
+      },
+      "skipIfRunning": "ຂ້າມຖ້າການຣັນກ່ອນໜ້າຍັງດຳເນີນຢູ່",
+      "skipIfRunningDescriptionWebhook": "ຄຳຂໍເວັບຮຸກຈະຖືກຕອບຮັບ ແລະ ຂ້າມໄປໃນຂະນະທີ່ມີການຣັນດຳເນີນຢູ່.",
+      "skipIfRunningDescriptionScheduled": "ການຣັນຕາມຕາຕະລາງຈະຖືກຂ້າມຈົນກວ່າການຣັນປັດຈຸບັນຈະສຳເລັດ."
     }
   },
   "sessionShare": {

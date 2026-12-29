@@ -1313,6 +1313,22 @@ describe('PlatformOverviewScreen compute entry', () => {
     renderer.unmount();
   });
 
+  it('keeps a saved allocation row while compute offers are unavailable', async () => {
+    computeEntry.data = undefined;
+    config.data = makeConfig({ sandboxAllocation: 'aws-ec2-8g' });
+
+    const renderer = await render('org-1', 'github');
+    const row = computeRow();
+
+    expect(row).toBeDefined();
+    expect(row?.subtitle).toBe(isolateLtrBidiText('aws-ec2-8g'));
+    act(() => {
+      row?.onPress?.();
+    });
+    expect(routerPush).toHaveBeenCalledWith('/(app)/code-reviewer/org-1/github/compute');
+    renderer.unmount();
+  });
+
   it('omits the row for an organization with no review compute offers', async () => {
     computeEntry.data = { enabled: true, options: [] };
     config.data = makeConfig({ sandboxAllocation: null });

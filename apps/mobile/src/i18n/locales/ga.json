@@ -2871,7 +2871,11 @@
         "options": "Roghanna"
       },
       "fileDiagnostics": "Diagnóisic comhaid",
-      "diagnosticError": "Earráid"
+      "diagnosticError": "Earráid",
+      "loadingFullOutput": "Tá réamhamharc á thaispeáint. Ag lódáil an aschuir iomláin…",
+      "fullOutputUnavailable": "Níl an t-aschur iomlán ar fáil a thuilleadh. Tá réamhamharc á thaispeáint.",
+      "fullOutputTooLarge": "Tá an t-aschur iomlán rómhór le taispeáint anseo. Tá réamhamharc á thaispeáint.",
+      "fullOutputFailed": "Níorbh fhéidir an t-aschur iomlán a lódáil. Tá réamhamharc á thaispeáint."
     },
     "messageErrorBoundary": {
       "failedToRender": "Níorbh fhéidir an t-ábhar a thaispeáint."
@@ -3362,6 +3366,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Toradh giorraithe."
+    },
+    "runtimeContinuation": {
+      "title": "Leanadh ar aghaidh go huathoibríoch",
+      "interrupted": "Cuireadh isteach ar an bhfreagra roimhe seo.",
+      "restarted": "D'atosaigh an freastalaí fad a bhí an gníomhaire ag obair.",
+      "output-limit": "Shroich an freagra teorainn na gcomharthaí aschuir."
     }
   },
   "bootstrap": {
@@ -5576,7 +5586,10 @@
         "authHeaderRequired": "Cuir isteach ainm an cheanntáisc.",
         "authSecretRequired": "Cuir isteach an rún comhroinnte.",
         "authSecretTooShort": "Úsáid 16 charachtar ar a laghad."
-      }
+      },
+      "skipIfRunning": "Scipeáil má tá rith roimhe seo fós ar siúl",
+      "skipIfRunningDescriptionWebhook": "Admhaítear iarratais chrúca gréasáin agus scipeáiltear iad fad is atá rith ar siúl.",
+      "skipIfRunningDescriptionScheduled": "Scipeáiltear ritheanna sceidealaithe go dtí go gcríochnóidh an rith reatha."
     }
   },
   "sessionShare": {

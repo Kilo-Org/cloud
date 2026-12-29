@@ -55,7 +55,7 @@ vi.mock('@/components/ui/icons', () => ({
   Terminal: 'Terminal',
 }));
 
-function makeToolPart(tool: string, state: ToolPart['state']): ToolPart {
+function makeToolPart(tool: string, state: ToolPart['state'], cloudDetail?: unknown): ToolPart {
   return {
     id: 'part-1',
     sessionID: 'session-1',
@@ -64,6 +64,17 @@ function makeToolPart(tool: string, state: ToolPart['state']): ToolPart {
     callID: 'call-1',
     tool,
     state,
+    ...(cloudDetail === undefined ? {} : { cloudDetail }),
+  } as unknown as ToolPart;
+}
+
+function previewMarker(omitted: string[]) {
+  return {
+    version: 1,
+    revision: 3,
+    omitted,
+    omittedCount: omitted.length,
+    omittedBytes: 2048,
   };
 }
 
@@ -268,6 +279,25 @@ describe('getToolDisplay mapping', () => {
       title: 'patch',
       subtitle: '2 files',
     });
+  });
+
+  it('labels a previewed patch from the marker summary paths when patchText is shortened', () => {
+    const patchText = '*** Begin Patch\n*** Update File: src/a.ts\n@@\n+partial';
+    const part = makeToolPart('apply_patch', completed({ patchText }), {
+      ...previewMarker(['input.patchText']),
+      summary: { paths: ['src/a.ts', 'src/b.ts'] },
+    });
+    expect(getDisplay(part)).toEqual({ title: 'patch', subtitle: '2 files' });
+  });
+
+  it('does not count a moved file destination from the marker summary as a second file', () => {
+    const patchText =
+      '*** Begin Patch\n*** Update File: src/a.ts\n*** Move to: src/b.ts\n@@\n+partial';
+    const part = makeToolPart('apply_patch', completed({ patchText }), {
+      ...previewMarker(['input.patchText']),
+      summary: { paths: ['src/a.ts', 'src/b.ts'] },
+    });
+    expect(getDisplay(part)).toEqual({ title: 'patch', subtitle: 'a.ts' });
   });
 
   it('maps websearch, codesearch, and webfetch from query or url', () => {
@@ -480,6 +510,42 @@ describe('getToolDisplay badge rules', () => {
     expect(
       getDisplay(makeToolPart('glob', completed({ pattern: '**/*.ts' }, 'a.ts\n\nb.ts\n'))).badge
     ).toBe('2 files');
+  });
+
+  it('marks a glob badge as a lower bound when preview input shortened the output', () => {
+    const part = makeToolPart(
+      'glob',
+      completed({ pattern: '**/*.ts' }, 'a.ts\nb.ts'),
+      previewMarker(['output'])
+    );
+    expect(getDisplay(part).badge).toBe('2+ files');
+    const metadataOnly = makeToolPart(
+      'glob',
+      completed({ pattern: '**/*.ts' }, 'a.ts\nb.ts'),
+      previewMarker(['metadata.extra'])
+    );
+    expect(getDisplay(metadataOnly).badge).toBe('2 files');
+    const contentOmitted = makeToolPart(
+      'glob',
+      completed({ pattern: '**/*.ts' }, 'a.ts\nb.ts'),
+      previewMarker(['content.0.text'])
+    );
+    expect(getDisplay(contentOmitted).badge).toBe('2+ files');
+  });
+
+  it('marks a grep badge as a lower bound when preview input shortened the output', () => {
+    const part = makeToolPart(
+      'grep',
+      completed({ pattern: 'x' }, 'a.ts:1\nb.ts:2'),
+      previewMarker(['output'])
+    );
+    expect(getDisplay(part).badge).toBe('2+ matches');
+    const contentOmitted = makeToolPart(
+      'grep',
+      completed({ pattern: 'x' }, 'a.ts:1\nb.ts:2'),
+      previewMarker(['content.0.text'])
+    );
+    expect(getDisplay(contentOmitted).badge).toBe('2+ matches');
   });
 
   it('omits the glob badge without completed output', () => {

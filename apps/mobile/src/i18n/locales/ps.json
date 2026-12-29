@@ -2709,7 +2709,11 @@
         "options": "اختیارونه"
       },
       "fileDiagnostics": "د فایل تشخیص",
-      "diagnosticError": "تېروتنه"
+      "diagnosticError": "تېروتنه",
+      "loadingFullOutput": "یوه مخکتنه ښودل کېږي. بشپړه پایله بار کېږي…",
+      "fullOutputUnavailable": "بشپړه پایله نوره د لاسرسي وړ نه ده. یوه مخکتنه ښودل کېږي.",
+      "fullOutputTooLarge": "بشپړه پایله دلته د ښودلو لپاره ډېره لویه ده. یوه مخکتنه ښودل کېږي.",
+      "fullOutputFailed": "بشپړه پایله بار نه شوه. یوه مخکتنه ښودل کېږي."
     },
     "messageErrorBoundary": {
       "failedToRender": "منځپانګه ونه ښودل شوه."
@@ -3176,6 +3180,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "پایله لنډه شوه."
+    },
+    "runtimeContinuation": {
+      "title": "په اتومات ډول دوام شو",
+      "interrupted": "مخکینی ځواب پرې شو.",
+      "restarted": "کله چې ایجینټ کار کاوه، سرور بیا پیل شو.",
+      "output-limit": "ځواب د وتلو ټوکنونو حد ته ورسېد."
     }
   },
   "bootstrap": {
@@ -5288,7 +5298,10 @@
         "authHeaderRequired": "د سرلیک نوم ولیکئ.",
         "authSecretRequired": "ګډ راز ولیکئ.",
         "authSecretTooShort": "لږ تر لږه 16 توري وکاروئ."
-      }
+      },
+      "skipIfRunning": "که پخوانی چل لا هم روان وي، پرېږدئ",
+      "skipIfRunningDescriptionWebhook": "د ویب‌هوک غوښتنې د یو چل په جریان کې تاییدېږي او پرېښودل کېږي.",
+      "skipIfRunningDescriptionScheduled": "مهالویز چلونه تر هغه وخته پرېښودل کېږي چې اوسنی چل پای ته ورسېږي."
     }
   },
   "sessionShare": {

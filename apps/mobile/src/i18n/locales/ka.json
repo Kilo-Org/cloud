@@ -2709,7 +2709,11 @@
         "options": "ვარიანტები"
       },
       "fileDiagnostics": "ფაილის დიაგნოსტიკა",
-      "diagnosticError": "შეცდომა"
+      "diagnosticError": "შეცდომა",
+      "loadingFullOutput": "ნაჩვენებია გადახედვა. სრული გამოტანა იტვირთება…",
+      "fullOutputUnavailable": "სრული გამოტანა აღარ არის ხელმისაწვდომი. ნაჩვენებია გადახედვა.",
+      "fullOutputTooLarge": "სრული გამოტანა აქ საჩვენებლად ზედმეტად დიდია. ნაჩვენებია გადახედვა.",
+      "fullOutputFailed": "სრული გამოტანის ჩატვირთვა ვერ მოხერხდა. ნაჩვენებია გადახედვა."
     },
     "messageErrorBoundary": {
       "failedToRender": "შიგთავსის ჩვენება ვერ მოხერხდა."
@@ -3176,6 +3180,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "შედეგი შეკვეცილია."
+    },
+    "runtimeContinuation": {
+      "title": "ავტომატურად გაგრძელდა",
+      "interrupted": "წინა პასუხი შეწყდა.",
+      "restarted": "აგენტის მუშაობისას სერვერი გადატვირთა.",
+      "output-limit": "პასუხმა გამოტანის ტოკენების ლიმიტს მიაღწია."
     }
   },
   "bootstrap": {
@@ -5288,7 +5298,10 @@
         "authHeaderRequired": "შეიყვანეთ ჰედერის სახელი.",
         "authSecretRequired": "შეიყვანეთ საერთო საიდუმლო.",
         "authSecretTooShort": "გამოიყენეთ მინიმუმ 16 სიმბოლო."
-      }
+      },
+      "skipIfRunning": "გამოტოვება, თუ წინა გაშვება ჯერ კიდევ მიმდინარეობს",
+      "skipIfRunningDescriptionWebhook": "ვებჰუკის მოთხოვნები დადასტურდება და გამოტოვდება გაშვების მიმდინარეობისას.",
+      "skipIfRunningDescriptionScheduled": "დაგეგმილი გაშვებები გამოტოვდება, სანამ მიმდინარე გაშვება დასრულდება."
     }
   },
   "sessionShare": {

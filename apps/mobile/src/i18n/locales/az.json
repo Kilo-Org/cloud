@@ -2709,7 +2709,11 @@
         "options": "Seçimlər"
       },
       "fileDiagnostics": "Fayl diaqnostikası",
-      "diagnosticError": "Xəta"
+      "diagnosticError": "Xəta",
+      "loadingFullOutput": "Önizləmə göstərilir. Tam çıxış yüklənir…",
+      "fullOutputUnavailable": "Tam çıxış artıq əlçatan deyil. Önizləmə göstərilir.",
+      "fullOutputTooLarge": "Tam çıxışı burada göstərmək üçün çox böyükdür. Önizləmə göstərilir.",
+      "fullOutputFailed": "Tam çıxışı yükləmək mümkün olmadı. Önizləmə göstərilir."
     },
     "messageErrorBoundary": {
       "failedToRender": "Məzmunu göstərmək mümkün olmadı."
@@ -3176,6 +3180,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Nəticə qısaldıldı."
+    },
+    "runtimeContinuation": {
+      "title": "Avtomatik davam etdirildi",
+      "interrupted": "Əvvəlki cavab yarıda kəsildi.",
+      "restarted": "Agent işləyərkən server yenidən işə salındı.",
+      "output-limit": "Cavab çıxış token limitinə çatdı."
     }
   },
   "bootstrap": {
@@ -5288,7 +5298,10 @@
         "authHeaderRequired": "Başlıq adını daxil edin.",
         "authSecretRequired": "Ortaq sirri daxil edin.",
         "authSecretTooShort": "Ən azı 16 simvol istifadə edin."
-      }
+      },
+      "skipIfRunning": "Əvvəlki icra hələ davam edirsə, atla",
+      "skipIfRunningDescriptionWebhook": "İcra davam edərkən vebhuk sorğuları təsdiqlənir və atlanır.",
+      "skipIfRunningDescriptionScheduled": "Cari icra bitənə qədər cədvəl üzrə icralar atlanır."
     }
   },
   "sessionShare": {

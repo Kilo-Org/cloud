@@ -52,6 +52,11 @@ const REVIEW: Review = {
 };
 
 const mockListState: ListState = { isLoading: false, data: undefined };
+const mockOrganizationModelsCalls: Array<{
+  organizationId?: string;
+  audience?: string;
+  enabled?: boolean;
+}> = [];
 const mockInvalidateQueries = jest.fn<(...args: unknown[]) => Promise<void>>();
 const mockQueryClient = {
   invalidateQueries: (...args: unknown[]) => mockInvalidateQueries(...args),
@@ -115,11 +120,14 @@ jest.mock('next/link', () => ({
 }));
 
 jest.mock('@/components/cloud-agent/hooks/useOrganizationModels', () => ({
-  useOrganizationModels: () => ({
-    modelOptions: [{ id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', variants: [] }],
-    isLoadingModels: false,
-    defaultModel: undefined,
-  }),
+  useOrganizationModels: (organizationId?: string, audience?: string, enabled?: boolean) => {
+    mockOrganizationModelsCalls.push({ organizationId, audience, enabled });
+    return {
+      modelOptions: [{ id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', variants: [] }],
+      isLoadingModels: false,
+      defaultModel: undefined,
+    };
+  },
 }));
 
 jest.mock('posthog-js/react', () => ({ useFeatureFlagEnabled: () => false }));
@@ -310,6 +318,7 @@ describe('CodeReviewJobsCard', () => {
     jest.useFakeTimers();
     jest.clearAllMocks();
     mockStreamState.onComplete = undefined;
+    mockOrganizationModelsCalls.length = 0;
     dom = installDom();
     ({ createRoot } = await import('react-dom/client'));
     ({ CodeReviewJobsCard: Component } = await import('./CodeReviewJobsCard'));
@@ -484,6 +493,27 @@ describe('CodeReviewJobsCard', () => {
       expect(dialog?.textContent).toContain(urlLabel);
     }
   );
+
+  it('gates the shared-services model catalog on the manual-review dialog', async () => {
+    await render('github', emptyState, 'org-1');
+    expect(mockOrganizationModelsCalls.at(-1)).toEqual({
+      organizationId: 'org-1',
+      audience: 'shared_services',
+      enabled: false,
+    });
+
+    const newJobButton = findButton(dom.container, 'New job');
+    if (!newJobButton) throw new Error('New job button missing');
+    await act(async () => {
+      newJobButton.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+    });
+    await flush();
+    expect(mockOrganizationModelsCalls.at(-1)).toEqual({
+      organizationId: 'org-1',
+      audience: 'shared_services',
+      enabled: true,
+    });
+  });
 
   it('invalidates the personal list query on stream completion without reloading the page', async () => {
     const reload = jest.fn();

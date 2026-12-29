@@ -2709,7 +2709,11 @@
         "options": "ବିକଳ୍ପ"
       },
       "fileDiagnostics": "ଫାଇଲ୍ ଡାଇଗ୍ନୋଷ୍ଟିକ୍ସ",
-      "diagnosticError": "ତ୍ରୁଟି"
+      "diagnosticError": "ତ୍ରୁଟି",
+      "loadingFullOutput": "ପ୍ରିଭ୍ୟୁ ଦେଖାଯାଉଛି। ସମ୍ପୂର୍ଣ୍ଣ ଆଉଟପୁଟ୍ ଲୋଡ୍ ହେଉଛି…",
+      "fullOutputUnavailable": "ସମ୍ପୂର୍ଣ୍ଣ ଆଉଟପୁଟ୍ ଆଉ ଉପଲବ୍ଧ ନାହିଁ। ପ୍ରିଭ୍ୟୁ ଦେଖାଯାଉଛି।",
+      "fullOutputTooLarge": "ସମ୍ପୂର୍ଣ୍ଣ ଆଉଟପୁଟ୍ ଏଠାରେ ଦେଖାଇବା ପାଇଁ ବହୁତ ବଡ଼। ପ୍ରିଭ୍ୟୁ ଦେଖାଯାଉଛି।",
+      "fullOutputFailed": "ସମ୍ପୂର୍ଣ୍ଣ ଆଉଟପୁଟ୍ ଲୋଡ୍ ହୋଇପାରିଲା ନାହିଁ। ପ୍ରିଭ୍ୟୁ ଦେଖାଯାଉଛି।"
     },
     "messageErrorBoundary": {
       "failedToRender": "ବିଷୟବସ୍ତୁ ଦେଖାଇ ହେଲା ନାହିଁ।"
@@ -3176,6 +3180,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ଫଳାଫଳ ଛୋଟ କରାଯାଇଛି।"
+    },
+    "runtimeContinuation": {
+      "title": "ସ୍ୱୟଂଚାଳିତ ଭାବରେ ଜାରି ରଖାଗଲା",
+      "interrupted": "ପୂର୍ବ ପ୍ରତିକ୍ରିୟା ବାଧାପ୍ରାପ୍ତ ହୋଇଥିଲା।",
+      "restarted": "ଏଜେଣ୍ଟ କାମ କରୁଥିବା ସମୟରେ ସର୍ଭର ପୁନଃ ଆରମ୍ଭ ହୋଇଥିଲା।",
+      "output-limit": "ପ୍ରତିକ୍ରିୟା ଆଉଟପୁଟ୍ ଟୋକେନ୍ ସୀମାରେ ପହଞ୍ଚିଗଲା।"
     }
   },
   "bootstrap": {
@@ -5288,7 +5298,10 @@
         "authHeaderRequired": "ହେଡର ନାମ ଦିଅନ୍ତୁ।",
         "authSecretRequired": "ଅଂଶୀଦାର ଗୁପ୍ତ କୋଡ୍ ଦିଅନ୍ତୁ।",
         "authSecretTooShort": "ଅତିକମରେ ୧୬ଟି ଅକ୍ଷର ବ୍ୟବହାର କରନ୍ତୁ।"
-      }
+      },
+      "skipIfRunning": "ପୂର୍ବ ରନ୍ ଏବେ ବି ଚାଲୁ ଥିଲେ ଛାଡ଼ନ୍ତୁ",
+      "skipIfRunningDescriptionWebhook": "ରନ୍ ଚାଲୁ ଥିବା ସମୟରେ ୱେବହୁକ୍ ଅନୁରୋଧଗୁଡ଼ିକ ସ୍ୱୀକୃତ ହୋଇ ଛାଡ଼ି ଦିଆଯାଏ।",
+      "skipIfRunningDescriptionScheduled": "ବର୍ତ୍ତମାନର ରନ୍ ସମାପ୍ତ ହେବା ପର୍ଯ୍ୟନ୍ତ ନିର୍ଧାରିତ ରନ୍‌ଗୁଡ଼ିକ ଛାଡ଼ି ଦିଆଯାଏ।"
     }
   },
   "sessionShare": {

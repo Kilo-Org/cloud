@@ -144,6 +144,21 @@ describe('reviewComputeSavedNotice', () => {
     );
   });
 
+  it('terminates a server reason with no trailing punctuation before the next sentence', () => {
+    const choices = buildReviewComputeChoices(
+      capabilities({
+        options: [{ ...AWS_4G, unavailableReason: 'AWS compute setup is not ready' }],
+      }),
+      'aws-ec2-4g'
+    );
+
+    expect(reviewComputeSavedNotice(choices, 'aws-ec2-4g')).toBe(
+      i18n.t('codeReviewer.compute.savedUnavailableNotice', {
+        reason: isolateBidiText('AWS compute setup is not ready.'),
+      })
+    );
+  });
+
   it('reports a saved-but-unoffered allocation as no longer offered', () => {
     const choices = buildReviewComputeChoices(capabilities(), 'aws-ec2-8g');
 
@@ -168,5 +183,9 @@ describe('headingWithoutTrailingStop', () => {
     expect(headingWithoutTrailingStop('تعذّر التحميل.')).toBe('تعذّر التحميل');
     expect(headingWithoutTrailingStop('تعذّر التحميل۔')).toBe('تعذّر التحميل');
     expect(headingWithoutTrailingStop('无法加载。')).toBe('无法加载');
+    expect(headingWithoutTrailingStop('लोड नहीं हो सका।')).toBe('लोड नहीं हो सका');
+    expect(headingWithoutTrailingStop('Չհաջողվեց բեռնել։')).toBe('Չհաջողվեց բեռնել');
+    expect(headingWithoutTrailingStop('መጫን አልተሳካም።')).toBe('መጫን አልተሳካም');
+    expect(headingWithoutTrailingStop('ဖွင့်၍မရပါ။')).toBe('ဖွင့်၍မရပါ');
   });
 });

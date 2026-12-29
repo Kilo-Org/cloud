@@ -2709,7 +2709,11 @@
         "options": "بژاردەکان"
       },
       "fileDiagnostics": "پشکنینەکانی فایل",
-      "diagnosticError": "هەڵە"
+      "diagnosticError": "هەڵە",
+      "loadingFullOutput": "پێشبینین پیشان دەدرێت. دەرچووی تەواو بار دەکرێت…",
+      "fullOutputUnavailable": "دەرچووی تەواو چیتر بەردەست نییە. پێشبینین پیشان دەدرێت.",
+      "fullOutputTooLarge": "دەرچووی تەواو زۆر گەورەیە بۆ ئەوەی لێرە پیشان بدرێت. پێشبینین پیشان دەدرێت.",
+      "fullOutputFailed": "نەتوانرا دەرچووی تەواو بار بکرێت. پێشبینین پیشان دەدرێت."
     },
     "messageErrorBoundary": {
       "failedToRender": "نەتوانرا ناوەڕۆکەکە نیشان بدرێت."
@@ -3176,6 +3180,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ئەنجامەکە کورتکرایەوە."
+    },
+    "runtimeContinuation": {
+      "title": "بە شێوەیەکی خۆکار بەردەوامبوو",
+      "interrupted": "وەڵامی پێشوو پچڕا.",
+      "restarted": "سێرڤەرەکە لە کاتی کارکردنی ئەجێنتەکەدا دووبارە دەستپێکرایەوە.",
+      "output-limit": "وەڵامەکە گەیشتە سنووری تۆکنی دەرچوون."
     }
   },
   "bootstrap": {
@@ -5288,7 +5298,10 @@
         "authHeaderRequired": "ناوی هێدەر بنووسە۔",
         "authSecretRequired": "نهێنیی هاوبەش بنووسە۔",
         "authSecretTooShort": "کەمترین 16 پیت بەکاربهێنە۔"
-      }
+      },
+      "skipIfRunning": "پەڕاندن ئەگەر ڕاکردنێکی پێشوو هێشتا بەڕێوەدەچێت",
+      "skipIfRunningDescriptionWebhook": "کاتێک ڕاکردنێک بەڕێوەدەچێت، داواکارییەکانی وێبهووک وەڵام دەدرێنەوە و پەڕێنرێنەوە.",
+      "skipIfRunningDescriptionScheduled": "ڕاکردنە خشتەییەکان پەڕێنرێنەوە تا ڕاکردنی ئێستا تەواو دەبێت."
     }
   },
   "sessionShare": {

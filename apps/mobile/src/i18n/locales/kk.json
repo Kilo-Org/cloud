@@ -2709,7 +2709,11 @@
         "options": "Нұсқалар"
       },
       "fileDiagnostics": "Файл диагностикасы",
-      "diagnosticError": "Қате"
+      "diagnosticError": "Қате",
+      "loadingFullOutput": "Алдын ала қарау көрсетілуде. Толық шығыс жүктелуде…",
+      "fullOutputUnavailable": "Толық шығыс енді қолжетімсіз. Алдын ала қарау көрсетілуде.",
+      "fullOutputTooLarge": "Толық шығыс мұнда көрсету үшін тым үлкен. Алдын ала қарау көрсетілуде.",
+      "fullOutputFailed": "Толық шығысты жүктеу мүмкін болмады. Алдын ала қарау көрсетілуде."
     },
     "messageErrorBoundary": {
       "failedToRender": "Мазмұнды көрсету мүмкін болмады."
@@ -3176,6 +3180,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Нәтиже қысқартылды."
+    },
+    "runtimeContinuation": {
+      "title": "Автоматты түрде жалғастырылды",
+      "interrupted": "Алдыңғы жауап үзілді.",
+      "restarted": "Агент жұмыс істеп жатқанда сервер қайта іске қосылды.",
+      "output-limit": "Жауап шығыс токендерінің шегіне жетті."
     }
   },
   "bootstrap": {
@@ -5288,7 +5298,10 @@
         "authHeaderRequired": "Тақырыпша атауын енгізіңіз.",
         "authSecretRequired": "Ортақ құпияны енгізіңіз.",
         "authSecretTooShort": "Кемінде 16 таңба пайдаланыңыз."
-      }
+      },
+      "skipIfRunning": "Алдыңғы іске қосу әлі жүріп жатса, өткізіп жіберу",
+      "skipIfRunningDescriptionWebhook": "Іске қосу жүріп жатқанда вебхук сұраулары расталып, өткізіп жіберіледі.",
+      "skipIfRunningDescriptionScheduled": "Ағымдағы іске қосу аяқталғанша кесте бойынша іске қосулар өткізіп жіберіледі."
     }
   },
   "sessionShare": {

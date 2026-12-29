@@ -187,6 +187,7 @@ function choiceRows(renderer: TestRenderer.ReactTestRenderer) {
           description?: string;
           selected?: boolean;
           disabled?: boolean;
+          busy?: boolean;
           onPress?: () => void;
         }
     );
@@ -240,6 +241,13 @@ describe('ComputeScreen read states', () => {
     const renderer = await mount();
 
     expect(renderer.root.findAll(node => String(node.type) === 'RowSkeleton')).toHaveLength(3);
+    expect(
+      renderer.root.findAll(
+        node =>
+          String(node.type) === 'Text' &&
+          node.props.children === i18n.t('codeReviewer.compute.description')
+      )
+    ).toHaveLength(1);
     expect(choiceRows(renderer)).toEqual([]);
     renderer.unmount();
   });
@@ -316,6 +324,37 @@ describe('ComputeScreen selection and save', () => {
 
     expect(state.save.mutateAsync).toHaveBeenCalledWith({ sandboxAllocation: null });
     expect(state.popBack).toHaveBeenCalledTimes(1);
+    renderer.unmount();
+  });
+
+  it('keeps the ready view while clearing the only saved allocation', async () => {
+    state.config.data = makeConfig('aws-ec2-8g');
+    state.offers.data = { enabled: true, options: [] };
+    let resolveSave: ((value: unknown) => void) | undefined = undefined;
+    state.save.mutateAsync.mockImplementationOnce(() => {
+      // The mutation writes the optimistic null into the config cache first.
+      state.config.data = makeConfig(null);
+      return new Promise(resolve => {
+        resolveSave = resolve;
+      });
+    });
+
+    const renderer = await mount();
+    await act(async () => {
+      rowByLabel(renderer, i18n.t('codeReviewer.compute.defaultOption')).onPress?.();
+      await Promise.resolve();
+      renderer.update(createElement(ComputeScreen, { scope: 'org-1', platform: 'github' }));
+    });
+
+    expect(renderer.root.findAll(node => String(node.type) === 'EmptyState')).toHaveLength(0);
+    const defaultRow = rowByLabel(renderer, i18n.t('codeReviewer.compute.defaultOption'));
+    expect(defaultRow.selected).toBe(true);
+    expect(defaultRow.busy).toBe(true);
+
+    await act(async () => {
+      resolveSave?.({ success: true });
+      await Promise.resolve();
+    });
     renderer.unmount();
   });
 

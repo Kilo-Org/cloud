@@ -2709,7 +2709,11 @@
         "options": "Opsyon"
       },
       "fileDiagnostics": "Dyagnostik fichye",
-      "diagnosticError": "Erè"
+      "diagnosticError": "Erè",
+      "loadingFullOutput": "N ap montre yon apèsi. N ap chaje tout rezilta a…",
+      "fullOutputUnavailable": "Tout rezilta a pa disponib ankò. N ap montre yon apèsi.",
+      "fullOutputTooLarge": "Tout rezilta a twò gwo pou montre isit la. N ap montre yon apèsi.",
+      "fullOutputFailed": "Nou pa t ka chaje tout rezilta a. N ap montre yon apèsi."
     },
     "messageErrorBoundary": {
       "failedToRender": "Nou pa t ka afiche kontni an."
@@ -3176,6 +3180,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezilta a koupe."
+    },
+    "runtimeContinuation": {
+      "title": "Kontinye otomatikman",
+      "interrupted": "Repons anvan an te entèwonpi.",
+      "restarted": "Sèvè a te rekòmanse pandan ajan an t ap travay.",
+      "output-limit": "Repons lan te rive nan limit token nan sorti a."
     }
   },
   "bootstrap": {
@@ -5288,7 +5298,10 @@
         "authHeaderRequired": "Antre non antèt la.",
         "authSecretRequired": "Antre sekrè pataje a.",
         "authSecretTooShort": "Sèvi ak omwen 16 karaktè."
-      }
+      },
+      "skipIfRunning": "Sote si yon egzekisyon anvan an toujou ap fèt",
+      "skipIfRunningDescriptionWebhook": "Yo konfime demann wèbhuk yo epi yo sote yo pandan yon egzekisyon ap fèt.",
+      "skipIfRunningDescriptionScheduled": "Egzekisyon pwograme yo sote jiskaske egzekisyon aktyèl la fini."
     }
   },
   "sessionShare": {

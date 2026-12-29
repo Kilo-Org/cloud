@@ -2147,7 +2147,11 @@
         "options": "Tùy chọn"
       },
       "fileDiagnostics": "Chẩn đoán tệp",
-      "diagnosticError": "Lỗi"
+      "diagnosticError": "Lỗi",
+      "loadingFullOutput": "Đang hiển thị bản xem trước. Đang tải toàn bộ đầu ra…",
+      "fullOutputUnavailable": "Toàn bộ đầu ra không còn khả dụng. Đang hiển thị bản xem trước.",
+      "fullOutputTooLarge": "Toàn bộ đầu ra quá lớn để hiển thị tại đây. Đang hiển thị bản xem trước.",
+      "fullOutputFailed": "Không thể tải toàn bộ đầu ra. Đang hiển thị bản xem trước."
     },
     "messageErrorBoundary": {
       "failedToRender": "Không thể hiển thị nội dung."
@@ -2614,6 +2618,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Kết quả đã bị cắt ngắn."
+    },
+    "runtimeContinuation": {
+      "title": "Đã tự động tiếp tục",
+      "interrupted": "Phản hồi trước đã bị gián đoạn.",
+      "restarted": "Máy chủ đã khởi động lại trong khi tác nhân đang làm việc.",
+      "output-limit": "Phản hồi đã đạt giới hạn token đầu ra."
     }
   },
   "bootstrap": {
@@ -5288,7 +5298,10 @@
         "authHeaderRequired": "Nhập tên tiêu đề.",
         "authSecretRequired": "Nhập bí mật chia sẻ.",
         "authSecretTooShort": "Dùng ít nhất 16 ký tự."
-      }
+      },
+      "skipIfRunning": "Bỏ qua nếu lần chạy trước đó vẫn đang diễn ra",
+      "skipIfRunningDescriptionWebhook": "Các yêu cầu webhook được xác nhận và bỏ qua trong khi một lần chạy đang diễn ra.",
+      "skipIfRunningDescriptionScheduled": "Các lần chạy theo lịch sẽ bị bỏ qua cho đến khi lần chạy hiện tại kết thúc."
     }
   },
   "sessionShare": {

@@ -43,6 +43,7 @@ const state = vi.hoisted(() => ({
   motion: { reducedMotion: false },
   orgBoundaryCalls: [] as (string | undefined)[],
   orgBoundary: { resolved: true, resolving: false },
+  overviewRowsArgs: null as Record<string, unknown> | null,
 }));
 
 export const config = state.config;
@@ -53,6 +54,14 @@ export const skeletonRenders = state.skeletonRenders;
 export const motion = state.motion;
 export const orgBoundaryCalls = state.orgBoundaryCalls;
 export const orgBoundary = state.orgBoundary;
+export const overviewRowsArgs = {
+  get current() {
+    return state.overviewRowsArgs;
+  },
+  reset() {
+    state.overviewRowsArgs = null;
+  },
+};
 
 vi.mock('react-native', () => ({
   Platform: { OS: 'android' },
@@ -94,7 +103,10 @@ vi.mock('@/components/code-reviewer/bitbucket-setup-recovery', () => ({
   BitbucketSetupRecovery: () => null,
 }));
 vi.mock('@/components/code-reviewer/platform-overview-rows', () => ({
-  buildOverviewRows: () => [],
+  buildOverviewRows: (props: Record<string, unknown>) => {
+    state.overviewRowsArgs = props;
+    return [];
+  },
   resolveRowOnPress: () => undefined,
 }));
 vi.mock('@/components/centered-state', () => ({
@@ -273,6 +285,7 @@ export function resetHarness() {
   status.error = undefined;
   status.refetch.mockReset();
   orgBoundaryCalls.length = 0;
+  state.overviewRowsArgs = null;
   orgBoundary.resolved = true;
   orgBoundary.resolving = false;
   state.connectivity.known = true;

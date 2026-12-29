@@ -2709,7 +2709,11 @@
         "options": "ਵਿਕਲਪ"
       },
       "fileDiagnostics": "ਫ਼ਾਈਲ ਡਾਇਗਨੋਸਟਿਕਸ",
-      "diagnosticError": "ਗਲਤੀ"
+      "diagnosticError": "ਗਲਤੀ",
+      "loadingFullOutput": "ਪੂਰਵ-ਝਲਕ ਦਿਖਾਈ ਜਾ ਰਹੀ ਹੈ। ਪੂਰਾ ਆਊਟਪੁੱਟ ਲੋਡ ਕੀਤਾ ਜਾ ਰਿਹਾ ਹੈ…",
+      "fullOutputUnavailable": "ਪੂਰਾ ਆਊਟਪੁੱਟ ਹੁਣ ਉਪਲਬਧ ਨਹੀਂ ਹੈ। ਪੂਰਵ-ਝਲਕ ਦਿਖਾਈ ਜਾ ਰਹੀ ਹੈ।",
+      "fullOutputTooLarge": "ਪੂਰਾ ਆਊਟਪੁੱਟ ਇੱਥੇ ਦਿਖਾਉਣ ਲਈ ਬਹੁਤ ਵੱਡਾ ਹੈ। ਪੂਰਵ-ਝਲਕ ਦਿਖਾਈ ਜਾ ਰਹੀ ਹੈ।",
+      "fullOutputFailed": "ਪੂਰਾ ਆਊਟਪੁੱਟ ਲੋਡ ਨਹੀਂ ਕੀਤਾ ਜਾ ਸਕਿਆ। ਪੂਰਵ-ਝਲਕ ਦਿਖਾਈ ਜਾ ਰਹੀ ਹੈ।"
     },
     "messageErrorBoundary": {
       "failedToRender": "ਸਮੱਗਰੀ ਨਹੀਂ ਦਿਖਾਈ ਜਾ ਸਕੀ।"
@@ -3176,6 +3180,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ਨਤੀਜਾ ਛੋਟਾ ਕੀਤਾ ਗਿਆ।"
+    },
+    "runtimeContinuation": {
+      "title": "ਆਪਣੇ ਆਪ ਜਾਰੀ ਰੱਖਿਆ ਗਿਆ",
+      "interrupted": "ਪਿਛਲੇ ਜਵਾਬ ਵਿੱਚ ਵਿਘਨ ਪਿਆ ਸੀ।",
+      "restarted": "ਸਰਵਰ ਮੁੜ ਸ਼ੁਰੂ ਹੋ ਗਿਆ ਜਦੋਂ ਏਜੰਟ ਕੰਮ ਕਰ ਰਿਹਾ ਸੀ।",
+      "output-limit": "ਜਵਾਬ ਆਊਟਪੁੱਟ ਟੋਕਨ ਸੀਮਾ ਤੱਕ ਪਹੁੰਚ ਗਿਆ।"
     }
   },
   "bootstrap": {
@@ -5288,7 +5298,10 @@
         "authHeaderRequired": "ਹੈਡਰ ਨਾਮ ਦਰਜ ਕਰੋ।",
         "authSecretRequired": "ਸਾਂਝਾ ਗੁਪਤ ਮੁੱਲ ਦਰਜ ਕਰੋ।",
         "authSecretTooShort": "ਘੱਟੋ-ਘੱਟ 16 ਅੱਖਰ ਵਰਤੋ।"
-      }
+      },
+      "skipIfRunning": "ਜੇ ਪਿਛਲਾ ਰਨ ਅਜੇ ਵੀ ਚੱਲ ਰਿਹਾ ਹੈ ਤਾਂ ਛੱਡੋ",
+      "skipIfRunningDescriptionWebhook": "ਰਨ ਚੱਲ ਰਹੇ ਹੋਣ ਦੌਰਾਨ ਵੈਬਹੁੱਕ ਬੇਨਤੀਆਂ ਦੀ ਪੁਸ਼ਟੀ ਕੀਤੀ ਜਾਂਦੀ ਹੈ ਅਤੇ ਉਹਨਾਂ ਨੂੰ ਛੱਡ ਦਿੱਤਾ ਜਾਂਦਾ ਹੈ।",
+      "skipIfRunningDescriptionScheduled": "ਮੌਜੂਦਾ ਰਨ ਖ਼ਤਮ ਹੋਣ ਤੱਕ ਸਮਾਂ-ਸੂਚੀ ਵਾਲੇ ਰਨ ਛੱਡ ਦਿੱਤੇ ਜਾਂਦੇ ਹਨ।"
     }
   },
   "sessionShare": {

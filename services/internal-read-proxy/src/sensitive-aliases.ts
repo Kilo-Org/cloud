@@ -44,7 +44,7 @@ const CALL_KINDS: Record<string, 'counting' | 'numeric'> = {
 };
 /** LLM usage columns (`inputTokens`, `usage.total_tokens`) are measurements, not credentials. */
 const USAGE_MEASURE_RE =
-  /(?:input|output|prompt|completion|total|cached?|reasoning|usage)[a-z_.]*tokens$/i;
+  /^(?:usage[_.]?)?(?:(?:total_?)?(?:(?:input|output|prompt|completion|total|cached?|reasoning|(?:cache_?(?:read|write|hit|creation)|(?:un)?cached)(?:_?(?:input|output))?)|usage)_?tokens)$/i;
 const TOKENS_SUFFIX_RE = /tokens$/i;
 
 type CallKind = 'counting' | 'numeric' | null;

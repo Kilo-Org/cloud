@@ -2817,7 +2817,11 @@
         "options": "Možnosti"
       },
       "fileDiagnostics": "Diagnostika súboru",
-      "diagnosticError": "Chyba"
+      "diagnosticError": "Chyba",
+      "loadingFullOutput": "Zobrazuje sa náhľad. Načítava sa celý výstup…",
+      "fullOutputUnavailable": "Celý výstup už nie je dostupný. Zobrazuje sa náhľad.",
+      "fullOutputTooLarge": "Celý výstup je príliš veľký, aby sa tu zobrazil. Zobrazuje sa náhľad.",
+      "fullOutputFailed": "Celý výstup sa nepodarilo načítať. Zobrazuje sa náhľad."
     },
     "messageErrorBoundary": {
       "failedToRender": "Obsah sa nepodarilo zobraziť."
@@ -3300,6 +3304,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Výsledok bol skrátený."
+    },
+    "runtimeContinuation": {
+      "title": "Automatické pokračovanie",
+      "interrupted": "Predchádzajúca odpoveď bola prerušená.",
+      "restarted": "Server sa reštartoval počas práce agenta.",
+      "output-limit": "Odpoveď dosiahla limit výstupných tokenov."
     }
   },
   "bootstrap": {
@@ -5480,7 +5490,10 @@
         "authHeaderRequired": "Zadajte názov hlavičky.",
         "authSecretRequired": "Zadajte zdieľané tajomstvo.",
         "authSecretTooShort": "Použite aspoň 16 znakov."
-      }
+      },
+      "skipIfRunning": "Preskočiť, ak predchádzajúce spustenie stále prebieha",
+      "skipIfRunningDescriptionWebhook": "Požiadavky webhooku sa potvrdia a preskočia, kým prebieha spustenie.",
+      "skipIfRunningDescriptionScheduled": "Plánované spustenia sa preskakujú, kým sa aktuálne spustenie neskončí."
     }
   },
   "sessionShare": {

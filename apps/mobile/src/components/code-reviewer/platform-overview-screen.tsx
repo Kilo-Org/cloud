@@ -210,10 +210,11 @@ export function PlatformOverviewScreen({
   };
 
   const savedAllocation = data?.sandboxAllocation ?? null;
-  const computeChoices =
-    !isPersonal(scope) && compute.data !== undefined
-      ? buildReviewComputeChoices(compute.data, savedAllocation)
-      : [];
+  const computeChoices = !isPersonal(scope)
+    ? buildReviewComputeChoices(compute.data, savedAllocation)
+    : [];
+  const showComputeRow =
+    !isPersonal(scope) && (computeChoices.length > 0 || savedAllocation !== null);
   const rows =
     data == null
       ? null
@@ -237,16 +238,14 @@ export function PlatformOverviewScreen({
                   pushField('council');
                 }
               : undefined,
-          onOpenCompute:
-            computeChoices.length > 0
-              ? () => {
-                  pushField('compute');
-                }
-              : undefined,
-          computeSubtitle:
-            computeChoices.length > 0
-              ? reviewComputeCurrentLabel(computeChoices, savedAllocation)
-              : undefined,
+          onOpenCompute: showComputeRow
+            ? () => {
+                pushField('compute');
+              }
+            : undefined,
+          computeSubtitle: showComputeRow
+            ? reviewComputeCurrentLabel(computeChoices, savedAllocation)
+            : undefined,
         });
 
   return (

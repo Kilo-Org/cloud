@@ -104,13 +104,16 @@ export function ComputeScreenView({
     return (
       <View className="flex-1 bg-background">
         <ReviewerHeader title={title} subtitle={subtitle} />
-        <View className={SCREEN_BODY_CLASS}>
-          <RowGroup>
-            <RowSkeleton subtitle />
-            <RowSkeleton subtitle />
-            <RowSkeleton subtitle />
-          </RowGroup>
-        </View>
+        <TabScreenScrollView className="flex-1" contentContainerClassName={SCREEN_BODY_CLASS}>
+          <Text variant="muted">{t('codeReviewer.compute.description')}</Text>
+          <RadioGroup label={title}>
+            <RowGroup>
+              <RowSkeleton />
+              <RowSkeleton />
+              <RowSkeleton />
+            </RowGroup>
+          </RadioGroup>
+        </TabScreenScrollView>
       </View>
     );
   }
@@ -269,7 +272,7 @@ function OrgComputeScreen({
 
   const savedAllocation = configData.sandboxAllocation ?? null;
   const choices = buildReviewComputeChoices(capabilities, savedAllocation);
-  if (choices.length === 0 && savedAllocation === null) {
+  if (choices.length === 0 && savedAllocation === null && pending === null) {
     return <ComputeScreenView subtitle={scopeTitle} body={{ kind: 'empty' }} />;
   }
   const notice = reviewComputeSavedNotice(choices, savedAllocation);

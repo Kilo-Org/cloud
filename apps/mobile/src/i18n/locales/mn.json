@@ -2709,7 +2709,11 @@
         "options": "Сонголтууд"
       },
       "fileDiagnostics": "Файлын оношилгоо",
-      "diagnosticError": "Алдаа"
+      "diagnosticError": "Алдаа",
+      "loadingFullOutput": "Урьдчилсан харагдацыг харуулж байна. Бүрэн гаралтыг ачаалж байна…",
+      "fullOutputUnavailable": "Бүрэн гаралт цаашид боломжгүй байна. Урьдчилсан харагдацыг харуулж байна.",
+      "fullOutputTooLarge": "Бүрэн гаралт энд харуулахад хэт том байна. Урьдчилсан харагдацыг харуулж байна.",
+      "fullOutputFailed": "Бүрэн гаралтыг ачаалж чадсангүй. Урьдчилсан харагдацыг харуулж байна."
     },
     "messageErrorBoundary": {
       "failedToRender": "Агуулгыг харуулж чадсангүй."
@@ -3176,6 +3180,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Үр дүн таслагдсан."
+    },
+    "runtimeContinuation": {
+      "title": "Автоматаар үргэлжилсэн",
+      "interrupted": "Өмнөх хариу тасалдсан.",
+      "restarted": "Агент ажиллаж байх үед сервер дахин ачаалсан.",
+      "output-limit": "Хариу гаралтын токены хязгаарт хүрсэн."
     }
   },
   "bootstrap": {
@@ -5288,7 +5298,10 @@
         "authHeaderRequired": "Толгойн нэрийг оруулна уу.",
         "authSecretRequired": "Хуваалцсан нууцыг оруулна уу.",
         "authSecretTooShort": "Дор хаяж 16 тэмдэгт ашиглана уу."
-      }
+      },
+      "skipIfRunning": "Өмнөх ажиллуулалт үргэлжилж байвал алгасах",
+      "skipIfRunningDescriptionWebhook": "Ажиллуулалт үргэлжилж байх үед вебхук хүсэлтүүдийг хүлээн авч, алгасна.",
+      "skipIfRunningDescriptionScheduled": "Одоогийн ажиллуулалт дуустал хуваарьт ажиллуулалтууд алгасагдана."
     }
   },
   "sessionShare": {

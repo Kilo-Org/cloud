@@ -2709,7 +2709,11 @@
         "options": "Chaguo"
       },
       "fileDiagnostics": "Uchunguzi wa faili",
-      "diagnosticError": "Hitilafu"
+      "diagnosticError": "Hitilafu",
+      "loadingFullOutput": "Inaonyesha onyesho la awali. Inapakia matokeo kamili…",
+      "fullOutputUnavailable": "Matokeo kamili hayapatikani tena. Inaonyesha onyesho la awali.",
+      "fullOutputTooLarge": "Matokeo kamili ni makubwa mno kuonyeshwa hapa. Inaonyesha onyesho la awali.",
+      "fullOutputFailed": "Imeshindikana kupakia matokeo kamili. Inaonyesha onyesho la awali."
     },
     "messageErrorBoundary": {
       "failedToRender": "Imeshindikana kuonyesha maudhui."
@@ -3176,6 +3180,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Matokeo yamekatwa."
+    },
+    "runtimeContinuation": {
+      "title": "Imeendelea kiotomatiki",
+      "interrupted": "Jibu lililotangulia lilikatika.",
+      "restarted": "Seva ilianzishwa upya wakati wakala alikuwa akifanya kazi.",
+      "output-limit": "Jibu limefikia kikomo cha tokeni za matokeo."
     }
   },
   "bootstrap": {
@@ -5288,7 +5298,10 @@
         "authHeaderRequired": "Weka jina la kichwa.",
         "authSecretRequired": "Weka siri inayoshirikiwa.",
         "authSecretTooShort": "Tumia angalau herufi 16."
-      }
+      },
+      "skipIfRunning": "Ruka ikiwa utekelezaji wa awali bado unaendelea",
+      "skipIfRunningDescriptionWebhook": "Maombi ya ndoano ya wavuti hupokelewa na kurukwa wakati utekelezaji unaendelea.",
+      "skipIfRunningDescriptionScheduled": "Utekelezaji ulioratibiwa hurukwa hadi utekelezaji wa sasa uishe."
     }
   },
   "sessionShare": {

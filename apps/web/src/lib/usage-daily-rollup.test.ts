@@ -2,6 +2,8 @@ import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
 import { asc, eq, sql } from 'drizzle-orm';
 
 import {
+  leaderboard_usage_daily,
+  leaderboard_usage_daily_days,
   usage_daily,
   usage_daily_days,
   usage_hourly_hours,
@@ -9,7 +11,6 @@ import {
   usage_model,
 } from '@kilocode/db/schema';
 import { cleanupDbForTest, db, type DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
-import { LEADERBOARD_WINDOW_USAGE_REDIS_KEY } from '@kilocode/web-shared/lib/redis-keys';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { insertUsageHourly } from '@/tests/helpers/usage-hourly.helper';
 import {
@@ -24,49 +25,7 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/utils.server'),
   errorExceptInTest: jest.fn(),
   logExceptInTest: jest.fn(),
-  warnExceptInTest: jest.fn(),
 }));
-
-type RollupRedisMock = {
-  store: Map<string, string>;
-  deleted: string[];
-};
-
-jest.mock('@kilocode/web-shared/lib/redis', () => {
-  const globalState = globalThis as typeof globalThis & {
-    __usageDailyRollupRedisMock?: RollupRedisMock;
-  };
-  const state = (globalState.__usageDailyRollupRedisMock ??= {
-    store: new Map<string, string>(),
-    deleted: [],
-  });
-  return {
-    getRedisClient: async () => ({
-      get: async (key: string) => state.store.get(key) ?? null,
-      set: async (key: string, value: string) => {
-        state.store.set(key, value);
-        return 'OK';
-      },
-      del: async (key: string) => {
-        state.deleted.push(key);
-        state.store.delete(key);
-        return 1;
-      },
-    }),
-  };
-});
-
-function getMockRollupRedis(): RollupRedisMock {
-  const state = (
-    globalThis as typeof globalThis & {
-      __usageDailyRollupRedisMock?: RollupRedisMock;
-    }
-  ).__usageDailyRollupRedisMock;
-  if (!state) throw new Error('Redis test double was not initialized');
-  return state;
-}
-
-const mockRollupRedis = getMockRollupRedis();
 
 const BUILT_AT = '2026-11-12T00:00:00.000Z';
 const LATER_BUILT_AT = '2026-11-12T01:00:00.000Z';
@@ -134,8 +93,6 @@ function jumpClockForward(ms: number) {
 
 describe('usage daily rollup', () => {
   beforeEach(async () => {
-    mockRollupRedis.store.clear();
-    mockRollupRedis.deleted.length = 0;
     await cleanupDbForTest();
   });
 
@@ -349,6 +306,102 @@ describe('usage daily rollup', () => {
 
     expect((await dailyRows()).map(row => row.inputTokens)).toEqual([5]);
     expect(await recordedDays()).toEqual([{ day, rows: 1, hoursBuiltAt: BUILT_AT }]);
+  });
+
+  describe('leaderboard_usage_daily', () => {
+    const day = '2026-11-10';
+
+    async function leaderboardRows() {
+      const rows = await db
+        .select({
+          model: usage_model.usage_model,
+          isUserByok: leaderboard_usage_daily.is_user_byok,
+          inputTokens: leaderboard_usage_daily.input_tokens,
+          outputTokens: leaderboard_usage_daily.output_tokens,
+          cacheHitTokens: leaderboard_usage_daily.cache_hit_tokens,
+          cost: leaderboard_usage_daily.cost_microdollars,
+          requestCount: leaderboard_usage_daily.request_count,
+          errorCount: leaderboard_usage_daily.error_count,
+        })
+        .from(leaderboard_usage_daily)
+        .leftJoin(
+          usage_model,
+          eq(usage_model.usage_model_id, leaderboard_usage_daily.requested_model_id)
+        )
+        .orderBy(asc(usage_model.usage_model), asc(leaderboard_usage_daily.is_user_byok));
+      return rows;
+    }
+
+    test('sums a day across users, organizations and free usage, and keeps BYOK apart', async () => {
+      await recordDay(day);
+      const usage = {
+        hour: hourOf(day, 3),
+        model: 'acme/model',
+        requestedModel: 'acme/model',
+        inputTokens: 10,
+        outputTokens: 5,
+        cacheHitTokens: 4,
+        cost: 3,
+        requestCount: 2,
+        errorCount: 1,
+      };
+      await insertUsageHourly({ ...usage, userNumericId: 1 });
+      await insertUsageHourly({ ...usage, userNumericId: 2, organizationNumericId: 7 });
+      await insertUsageHourly({ ...usage, userNumericId: 2, isFree: true });
+      await insertUsageHourly({ ...usage, userNumericId: 1, isUserByok: true });
+
+      await rebuildUsageDailyDay(day, { db });
+
+      const one = { model: 'acme/model', isUserByok: true };
+      expect(await leaderboardRows()).toEqual([
+        {
+          ...one,
+          isUserByok: false,
+          inputTokens: 30,
+          outputTokens: 15,
+          cacheHitTokens: 12,
+          cost: 9,
+          requestCount: 6,
+          errorCount: 3,
+        },
+        {
+          ...one,
+          inputTokens: 10,
+          outputTokens: 5,
+          cacheHitTokens: 4,
+          cost: 3,
+          requestCount: 2,
+          errorCount: 1,
+        },
+      ]);
+    });
+
+    test('replaces a day that is built again', async () => {
+      await recordDay(day);
+      await insertUsageHourly({ hour: hourOf(day, 3), requestedModel: 'acme/a', inputTokens: 5 });
+      await rebuildUsageDailyDay(day, { db });
+      await insertUsageHourly({ hour: hourOf(day, 4), requestedModel: 'acme/a', inputTokens: 6 });
+
+      await rebuildUsageDailyDay(day, { db });
+
+      expect(await leaderboardRows()).toMatchObject([{ model: 'acme/a', inputTokens: 11 }]);
+    });
+
+    test('has the day built again when it is missing or from another daily build', async () => {
+      await recordDay(day);
+      await rebuildUsageDailyDay(day, { db });
+      expect(await usageDailyDaysToBuild(db)).toEqual([]);
+
+      await db.execute(sql`UPDATE usage_daily_days SET built_at = built_at + interval '1 second'`);
+      expect(await usageDailyDaysToBuild(db)).toEqual([day]);
+      await rebuildUsageDailyDay(day, { db });
+      expect(await usageDailyDaysToBuild(db)).toEqual([]);
+
+      await db
+        .delete(leaderboard_usage_daily_days)
+        .where(eq(leaderboard_usage_daily_days.day, day));
+      expect(await usageDailyDaysToBuild(db)).toEqual([day]);
+    });
   });
 
   describe('which days are to build', () => {
@@ -595,29 +648,6 @@ describe('usage daily rollup', () => {
 
     expect(await dailyRows()).toEqual(built);
     expect(await recordedDays()).toEqual([{ day, rows: 2, hoursBuiltAt: BUILT_AT }]);
-  });
-
-  test('invalidates the shared leaderboard window cache when it builds days', async () => {
-    const day = '2026-11-10';
-    await recordDay(day);
-    await insertUsageHourly({ hour: hourOf(day, 3), userNumericId: 1, inputTokens: 5 });
-    mockRollupRedis.store.set(LEADERBOARD_WINDOW_USAGE_REDIS_KEY, 'stale');
-
-    const summary = await buildUsageDailyDays({ db, deadline: Date.now() + 60_000 });
-
-    expect(summary.built.map(build => build.day)).toEqual([day]);
-    expect(mockRollupRedis.deleted).toEqual([LEADERBOARD_WINDOW_USAGE_REDIS_KEY]);
-    expect(mockRollupRedis.store.has(LEADERBOARD_WINDOW_USAGE_REDIS_KEY)).toBe(false);
-  });
-
-  test('does not invalidate the shared leaderboard window cache when no days are built', async () => {
-    mockRollupRedis.store.set(LEADERBOARD_WINDOW_USAGE_REDIS_KEY, 'kept');
-
-    const summary = await buildUsageDailyDays({ db, deadline: Date.now() + 60_000 });
-
-    expect(summary.built).toEqual([]);
-    expect(mockRollupRedis.deleted).toEqual([]);
-    expect(mockRollupRedis.store.get(LEADERBOARD_WINDOW_USAGE_REDIS_KEY)).toBe('kept');
   });
 
   test('concurrent rebuilds of the same day leave one copy of its rows', async () => {

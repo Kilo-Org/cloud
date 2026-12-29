@@ -2120,7 +2120,11 @@
         "options": "선택지"
       },
       "fileDiagnostics": "파일 진단",
-      "diagnosticError": "오류"
+      "diagnosticError": "오류",
+      "loadingFullOutput": "미리보기를 표시 중입니다. 전체 출력을 불러오는 중…",
+      "fullOutputUnavailable": "전체 출력을 더 이상 사용할 수 없습니다. 미리보기를 표시 중입니다.",
+      "fullOutputTooLarge": "전체 출력이 너무 커서 여기에 표시할 수 없습니다. 미리보기를 표시 중입니다.",
+      "fullOutputFailed": "전체 출력을 불러오지 못했습니다. 미리보기를 표시 중입니다."
     },
     "messageErrorBoundary": {
       "failedToRender": "내용을 표시하지 못했습니다."
@@ -2580,6 +2584,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "결과가 잘렸습니다."
+    },
+    "runtimeContinuation": {
+      "title": "자동으로 계속됨",
+      "interrupted": "이전 응답이 중단되었습니다.",
+      "restarted": "에이전트가 작업하는 동안 서버가 재시작되었습니다.",
+      "output-limit": "응답이 출력 토큰 한도에 도달했습니다."
     }
   },
   "bootstrap": {
@@ -5197,7 +5207,10 @@
         "authHeaderRequired": "헤더 이름을 입력하세요.",
         "authSecretRequired": "공유 시크릿을 입력하세요.",
         "authSecretTooShort": "16자 이상 사용하세요."
-      }
+      },
+      "skipIfRunning": "이전 실행이 진행 중이면 건너뛰기",
+      "skipIfRunningDescriptionWebhook": "실행이 진행 중인 동안 웹훅 요청은 접수된 후 건너뜁니다.",
+      "skipIfRunningDescriptionScheduled": "현재 실행이 끝날 때까지 예약 실행은 건너뜁니다."
     }
   },
   "sessionShare": {

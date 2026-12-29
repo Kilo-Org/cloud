@@ -37,14 +37,6 @@ type ResumeState = {
   done: boolean;
 };
 
-/** The rendered element carrying `messageId`, when it is in the DOM. */
-function findMessageElement(container: HTMLElement, messageId: string): HTMLElement | null {
-  for (const element of container.querySelectorAll<HTMLElement>('[data-message-id]')) {
-    if (element.dataset.messageId === messageId) return element;
-  }
-  return null;
-}
-
 /**
  * The scroll target for a resolved anchor: the first of the anchor's candidate
  * ids that is in the DOM. A group can render no element at all — an
@@ -57,8 +49,17 @@ function findAnchorElement(
   container: HTMLElement,
   selectorIds: readonly string[]
 ): HTMLElement | null {
+  if (selectorIds.length === 0) return null;
+
+  const elementsById = new Map<string, HTMLElement>();
+  for (const element of container.querySelectorAll<HTMLElement>('[data-message-id]')) {
+    const messageId = element.dataset.messageId;
+    if (messageId !== undefined && !elementsById.has(messageId)) {
+      elementsById.set(messageId, element);
+    }
+  }
   for (const selectorId of selectorIds) {
-    const element = findMessageElement(container, selectorId);
+    const element = elementsById.get(selectorId);
     if (element) return element;
   }
   return null;
@@ -109,6 +110,11 @@ export function useCloudThreadScroll({
   const olderArrivalNewestKeyRef = useRef<string | null>(null);
   const [olderArrivalAnnouncement, setOlderArrivalAnnouncement] = useState('');
   const resumeStateRef = useRef<ResumeState | null>(null);
+  const combinedResumeMessagesRef = useRef<{
+    staticMessages: StoredMessage[];
+    dynamicMessages: StoredMessage[];
+    messages: StoredMessage[];
+  } | null>(null);
 
   const setTranscriptFollow = useCallback(
     (follow: boolean) => setChatUI({ shouldAutoScroll: follow }),
@@ -120,6 +126,7 @@ export function useCloudThreadScroll({
     const resumeState = resumeStateRef.current;
     if (resumeState && !resumeState.done) {
       resumeState.done = true;
+      combinedResumeMessagesRef.current = null;
     }
   }, []);
   const {
@@ -198,6 +205,7 @@ export function useCloudThreadScroll({
     olderArrivalInitializedRef.current = false;
     olderArrivalCountRef.current = 0;
     olderArrivalNewestKeyRef.current = null;
+    combinedResumeMessagesRef.current = null;
     setOlderArrivalAnnouncement('');
     setShowScrollButton(false);
   }, [
@@ -306,7 +314,10 @@ export function useCloudThreadScroll({
     const state: ResumeState =
       previous && previous.key === key ? previous : { key, attempts: 0, done: false };
     resumeStateRef.current = state;
-    if (state.done) return;
+    if (state.done) {
+      combinedResumeMessagesRef.current = null;
+      return;
+    }
 
     // The resume owns the scroll for this view: pause auto-scroll now, and
     // cancel anything already scheduled, so neither an in-flight frame nor the
@@ -315,14 +326,36 @@ export function useCloudThreadScroll({
     setFollow(false);
     cancelScheduledAutoScroll();
 
+    // The page the resume requested is still in flight. Wait for it to land
+    // without regrouping the transcript or scanning the DOM; the status change
+    // reruns this effect once the page resolves or fails.
+    if (isLoadingOlderMessages && state.attempts > 0) return;
+
     // The snapshot for this session has not painted yet; wait for its commit.
     if (staticMessages.length === 0 && dynamicMessages.length === 0 && !hasOlderMessages) return;
+
+    const cachedMessages = combinedResumeMessagesRef.current;
+    let combinedMessages: StoredMessage[];
+    if (
+      cachedMessages &&
+      cachedMessages.staticMessages === staticMessages &&
+      cachedMessages.dynamicMessages === dynamicMessages
+    ) {
+      combinedMessages = cachedMessages.messages;
+    } else {
+      combinedMessages = [...staticMessages, ...dynamicMessages];
+      combinedResumeMessagesRef.current = {
+        staticMessages,
+        dynamicMessages,
+        messages: combinedMessages,
+      };
+    }
 
     // Group exactly as the transcript renders (same preparation rows and commit
     // anchors), or the anchor resolves against boundaries the renderer does not
     // have and lands on an earlier rendered group.
     const anchor = resumeAnchorForTranscript(
-      [...staticMessages, ...dynamicMessages],
+      combinedMessages,
       preparationByMessageId,
       commitsAfterMessage,
       anchorMessageIdFromParams
@@ -343,6 +376,7 @@ export function useCloudThreadScroll({
 
     if (step === 'scroll' && element && container) {
       state.done = true;
+      combinedResumeMessagesRef.current = null;
       scrollToProgrammaticPosition(element.offsetTop);
       return;
     }
@@ -357,6 +391,7 @@ export function useCloudThreadScroll({
       setFollow(true);
       scheduleScrollToBottom();
       state.done = true;
+      combinedResumeMessagesRef.current = null;
       return;
     }
 
@@ -390,6 +425,7 @@ export function useCloudThreadScroll({
     (previous: ResumeState | null) => {
       if (!sendTakesOverResume(previous, resumeStateRef.current)) return;
       if (previous) previous.done = true;
+      combinedResumeMessagesRef.current = null;
       setFollow(true);
       scheduleScrollToBottom();
     },

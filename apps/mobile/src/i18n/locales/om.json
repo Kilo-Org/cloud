@@ -2709,7 +2709,11 @@
         "options": "Filannoo"
       },
       "fileDiagnostics": "Qorannoo faayilii",
-      "diagnosticError": "Dogoggora"
+      "diagnosticError": "Dogoggora",
+      "loadingFullOutput": "Dur'argii agarsiisaa jira. Bu'aa guutuu fe'aa jira…",
+      "fullOutputUnavailable": "Bu'aan guutuun amma hin argamu. Dur'argii agarsiisaa jira.",
+      "fullOutputTooLarge": "Bu'aan guutuun asitti agarsiisuuf baay'ee guddaa dha. Dur'argii agarsiisaa jira.",
+      "fullOutputFailed": "Bu'aa guutuu fe'uu hin danda'amne. Dur'argii agarsiisaa jira."
     },
     "messageErrorBoundary": {
       "failedToRender": "Qabiyyee agarsiisuu hin danda'amne."
@@ -3176,6 +3180,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Bu'aan gabaabfame."
+    },
+    "runtimeContinuation": {
+      "title": "Ofumaan itti fufame",
+      "interrupted": "Deebiin duraanii addaan citeera.",
+      "restarted": "Sarvariin agjentiin hojii irra jiraa ta'ee irra deebi'ee jalqabe.",
+      "output-limit": "Deebiin daangaa tokenii bahaa gahate."
     }
   },
   "bootstrap": {
@@ -5288,7 +5298,10 @@
         "authHeaderRequired": "Maqaa sararaa galchi.",
         "authSecretRequired": "Iccitii waliif qoodame galchi.",
         "authSecretTooShort": "Yoo xiqqaate mallattoo 16 fayyadami."
-      }
+      },
+      "skipIfRunning": "Yoo hojii duraanii ammallee adeemsa irra jira ta'e darbi",
+      "skipIfRunningDescriptionWebhook": "Gaaffiiwwan weebhuukii yeroo hojii adeemsa irra jiru fudhatamaniitii darbamu.",
+      "skipIfRunningDescriptionScheduled": "Hojiiwwan sagantaa hanga hojii ammaa xumuramuutti darbamu."
     }
   },
   "sessionShare": {

@@ -2709,7 +2709,11 @@
         "options": "Valgmuligheder"
       },
       "fileDiagnostics": "Fildiagnostik",
-      "diagnosticError": "Fejl"
+      "diagnosticError": "Fejl",
+      "loadingFullOutput": "Viser en forhåndsvisning. Indlæser det fulde output…",
+      "fullOutputUnavailable": "Det fulde output er ikke længere tilgængeligt. Viser en forhåndsvisning.",
+      "fullOutputTooLarge": "Det fulde output er for stort til at vise her. Viser en forhåndsvisning.",
+      "fullOutputFailed": "Kunne ikke indlæse det fulde output. Viser en forhåndsvisning."
     },
     "messageErrorBoundary": {
       "failedToRender": "Kunne ikke vise indholdet."
@@ -3176,6 +3180,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultatet er afkortet."
+    },
+    "runtimeContinuation": {
+      "title": "Fortsat automatisk",
+      "interrupted": "Det forrige svar blev afbrudt.",
+      "restarted": "Serveren blev genstartet, mens agenten arbejdede.",
+      "output-limit": "Svaret nåede grænsen for output-tokens."
     }
   },
   "bootstrap": {
@@ -5288,7 +5298,10 @@
         "authHeaderRequired": "Indtast headernavnet.",
         "authSecretRequired": "Indtast den delte hemmelighed.",
         "authSecretTooShort": "Brug mindst 16 tegn."
-      }
+      },
+      "skipIfRunning": "Spring over, hvis en tidligere kørsel stadig er i gang",
+      "skipIfRunningDescriptionWebhook": "Webhook-anmodninger kvitteres og springes over, mens en kørsel er i gang.",
+      "skipIfRunningDescriptionScheduled": "Planlagte kørsler springes over, indtil den aktuelle kørsel er færdig."
     }
   },
   "sessionShare": {

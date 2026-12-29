@@ -439,10 +439,17 @@ export async function getAdminCreditTransactionsForUserPage(
   };
 }
 
+export const ADMIN_ORG_CREDIT_TRANSACTIONS_DEFAULT_LIMIT = 10;
+
 export async function getAdminCreditTransactionsForOrganization(
-  organizationId: Organization['id']
+  organizationId: Organization['id'],
+  options: { limit?: number } = {}
 ) {
-  const transactions = await db
+  const limit = options.limit ?? ADMIN_ORG_CREDIT_TRANSACTIONS_DEFAULT_LIMIT;
+
+  // Bound the base table scan first, then join the creator only for the
+  // selected rows so join work stays O(limit) instead of O(history).
+  const pageRows = db
     .select({
       id: credit_transactions.id,
       amount_microdollars: credit_transactions.amount_microdollars,
@@ -457,25 +464,60 @@ export async function getAdminCreditTransactionsForOrganization(
       expiry_date: credit_transactions.expiry_date,
       created_at: credit_transactions.created_at,
       created_by_kilo_user_id: credit_transactions.created_by_kilo_user_id,
-      created_by_user_name: kilocode_users.google_user_name,
-      created_by_user_email: kilocode_users.google_user_email,
     })
     .from(credit_transactions)
-    .leftJoin(kilocode_users, eq(credit_transactions.created_by_kilo_user_id, kilocode_users.id))
     .where(
       and(
         eq(credit_transactions.organization_id, organizationId),
         excludeOrganizationConsumptionTransactionsSql(credit_transactions.credit_category)
       )
     )
-    .orderBy(desc(credit_transactions.created_at))
-    .limit(100);
+    .orderBy(desc(credit_transactions.created_at), desc(credit_transactions.id))
+    .limit(limit)
+    .as('credit_transactions_page');
 
-  return transactions.map(transaction => ({
-    ...transaction,
-    created_at: new Date(transaction.created_at).toISOString(),
-    expiry_date: transaction.expiry_date ? new Date(transaction.expiry_date).toISOString() : null,
-  }));
+  const [transactions, countRows] = await Promise.all([
+    db
+      .select({
+        id: pageRows.id,
+        amount_microdollars: pageRows.amount_microdollars,
+        expiration_baseline_microdollars_used: pageRows.expiration_baseline_microdollars_used,
+        is_free: pageRows.is_free,
+        paid_credit_policy: pageRows.paid_credit_policy,
+        credit_source: pageRows.credit_source,
+        description: pageRows.description,
+        stripe_payment_id: pageRows.stripe_payment_id,
+        credit_category: pageRows.credit_category,
+        expiry_date: pageRows.expiry_date,
+        created_at: pageRows.created_at,
+        created_by_kilo_user_id: pageRows.created_by_kilo_user_id,
+        created_by_user_name: kilocode_users.google_user_name,
+        created_by_user_email: kilocode_users.google_user_email,
+      })
+      .from(pageRows)
+      .leftJoin(kilocode_users, eq(pageRows.created_by_kilo_user_id, kilocode_users.id))
+      .orderBy(desc(pageRows.created_at), desc(pageRows.id)),
+    db
+      .select({
+        total_count: sql<number>`count(*)::int`,
+      })
+      .from(credit_transactions)
+      .where(
+        and(
+          eq(credit_transactions.organization_id, organizationId),
+          excludeOrganizationConsumptionTransactionsSql(credit_transactions.credit_category)
+        )
+      ),
+  ]);
+
+  return {
+    transactions: transactions.map(transaction => ({
+      ...transaction,
+      created_at: new Date(transaction.created_at).toISOString(),
+      expiry_date: transaction.expiry_date ? new Date(transaction.expiry_date).toISOString() : null,
+    })),
+    total_count: Number(countRows[0]?.total_count ?? 0),
+  };
 }
 
 function paidOrganizationCondition(organizationIds: readonly Organization['id'][]) {

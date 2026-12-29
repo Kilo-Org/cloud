@@ -2709,7 +2709,11 @@
         "options": "Pagpipilian"
       },
       "fileDiagnostics": "Mga diagnostic ng file",
-      "diagnosticError": "Error"
+      "diagnosticError": "Error",
+      "loadingFullOutput": "Nagpapakita ng preview. Naglo-load ng buong output…",
+      "fullOutputUnavailable": "Hindi na available ang buong output. Nagpapakita ng preview.",
+      "fullOutputTooLarge": "Sobrang laki ng buong output para ipakita dito. Nagpapakita ng preview.",
+      "fullOutputFailed": "Hindi ma-load ang buong output. Nagpapakita ng preview."
     },
     "messageErrorBoundary": {
       "failedToRender": "Hindi maipakita ang nilalaman."
@@ -3176,6 +3180,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Pinaikli ang resulta."
+    },
+    "runtimeContinuation": {
+      "title": "Awtomatikong nagpatuloy",
+      "interrupted": "Naputol ang naunang tugon.",
+      "restarted": "Nag-restart ang server habang nagtatrabaho ang agent.",
+      "output-limit": "Naabot ng tugon ang limitasyon ng output token."
     }
   },
   "bootstrap": {
@@ -5288,7 +5298,10 @@
         "authHeaderRequired": "Ilagay ang pangalan ng header.",
         "authSecretRequired": "Ilagay ang pinagsasaluhang sekreto.",
         "authSecretTooShort": "Gumamit ng hindi bababa sa 16 na karakter."
-      }
+      },
+      "skipIfRunning": "Laktawan kung may naunang pagtakbo pang isinasagawa",
+      "skipIfRunningDescriptionWebhook": "Kinikilala at nilalaktawan ang mga kahilingan ng webhook habang isinasagawa ang isang pagtakbo.",
+      "skipIfRunningDescriptionScheduled": "Nilalaktawan ang mga naka-iskedyul na pagtakbo hanggang matapos ang kasalukuyang pagtakbo."
     }
   },
   "sessionShare": {

@@ -2763,7 +2763,11 @@
         "options": "Iespējas"
       },
       "fileDiagnostics": "Faila diagnostika",
-      "diagnosticError": "Kļūda"
+      "diagnosticError": "Kļūda",
+      "loadingFullOutput": "Tiek rādīts priekšskatījums. Notiek pilnās izvades ielāde…",
+      "fullOutputUnavailable": "Pilnā izvade vairs nav pieejama. Tiek rādīts priekšskatījums.",
+      "fullOutputTooLarge": "Pilnā izvade ir pārāk liela, lai to parādītu šeit. Tiek rādīts priekšskatījums.",
+      "fullOutputFailed": "Neizdevās ielādēt pilno izvadi. Tiek rādīts priekšskatījums."
     },
     "messageErrorBoundary": {
       "failedToRender": "Neizdevās attēlot saturu."
@@ -3238,6 +3242,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultāts saīsināts."
+    },
+    "runtimeContinuation": {
+      "title": "Turpināts automātiski",
+      "interrupted": "Iepriekšējā atbilde tika pārtraukta.",
+      "restarted": "Serveris restartējās, kamēr aģents strādāja.",
+      "output-limit": "Atbilde sasniedza izvades tokenu ierobežojumu."
     }
   },
   "bootstrap": {
@@ -5384,7 +5394,10 @@
         "authHeaderRequired": "Ievadiet galvenes nosaukumu.",
         "authSecretRequired": "Ievadiet koplietoto noslēpumu.",
         "authSecretTooShort": "Izmantojiet vismaz 16 rakstzīmes."
-      }
+      },
+      "skipIfRunning": "Izlaist, ja iepriekšējā palaišana vēl notiek",
+      "skipIfRunningDescriptionWebhook": "Tīmekļa āķa pieprasījumi tiek apstiprināti un izlaisti, kamēr notiek palaišana.",
+      "skipIfRunningDescriptionScheduled": "Palaišanas pēc grafika tiek izlaistas, līdz pašreizējā palaišana beidzas."
     }
   },
   "sessionShare": {

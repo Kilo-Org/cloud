@@ -2663,7 +2663,11 @@
         "options": "Nhọrọ"
       },
       "fileDiagnostics": "Nnyocha faịlụ",
-      "diagnosticError": "Njehie"
+      "diagnosticError": "Njehie",
+      "loadingFullOutput": "Na-egosi nlele. Na-ebudata mmepụta zuru oke…",
+      "fullOutputUnavailable": "Mmepụta zuru oke adịkwaghị. Na-egosi nlele.",
+      "fullOutputTooLarge": "Mmepụta zuru oke buru ibu karịa ka a ga-egosi ya ebe a. Na-egosi nlele.",
+      "fullOutputFailed": "Enweghị ike ibudata mmepụta zuru oke. Na-egosi nlele."
     },
     "messageErrorBoundary": {
       "failedToRender": "Enweghị ike igosi ọdịnaya ahụ."
@@ -3123,6 +3127,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Ebelatara nsonaazụ ya."
+    },
+    "runtimeContinuation": {
+      "title": "Ọ gara n'ihu na-akpaghị aka",
+      "interrupted": "Akwụsịrị nzaghachi gara aga.",
+      "restarted": "Sava ahụ maliteghachiri mgbe onye nnọchite ahụ na-arụ ọrụ.",
+      "output-limit": "Nzaghachi ahụ ruru oke token mmepụta."
     }
   },
   "bootstrap": {
@@ -5204,7 +5214,10 @@
         "authHeaderRequired": "Tinye aha isi.",
         "authSecretRequired": "Tinye nzuzo nkekọrịta.",
         "authSecretTooShort": "Jiri opekata mpe mkpụrụedemede 16."
-      }
+      },
+      "skipIfRunning": "Wụpụ ma ọ bụrụ na ọsọ gara aga ka na-aga n'ihu",
+      "skipIfRunningDescriptionWebhook": "A na-anabata ma na-ewepụ arịrịọ webhook mgbe ọsọ na-aga n'ihu.",
+      "skipIfRunningDescriptionScheduled": "A na-ewepụ ọsọ ndị a haziri ruo mgbe ọsọ ugbu a gwụchara."
     }
   },
   "sessionShare": {

@@ -2660,7 +2660,11 @@
         "options": "Pilihan"
       },
       "fileDiagnostics": "Diagnostik fail",
-      "diagnosticError": "Ralat"
+      "diagnosticError": "Ralat",
+      "loadingFullOutput": "Menunjukkan pratonton. Memuatkan output penuh…",
+      "fullOutputUnavailable": "Output penuh tidak lagi tersedia. Menunjukkan pratonton.",
+      "fullOutputTooLarge": "Output penuh terlalu besar untuk dipaparkan di sini. Menunjukkan pratonton.",
+      "fullOutputFailed": "Tidak dapat memuatkan output penuh. Menunjukkan pratonton."
     },
     "messageErrorBoundary": {
       "failedToRender": "Gagal memaparkan kandungan."
@@ -3121,6 +3125,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Keputusan dipotong."
+    },
+    "runtimeContinuation": {
+      "title": "Diteruskan secara automatik",
+      "interrupted": "Respons sebelumnya telah terganggu.",
+      "restarted": "Pelayan dimulakan semula semasa ejen sedang bekerja.",
+      "output-limit": "Respons telah mencapai had token output."
     }
   },
   "bootstrap": {
@@ -5200,7 +5210,10 @@
         "authHeaderRequired": "Masukkan nama pengepala.",
         "authSecretRequired": "Masukkan rahsia dikongsi.",
         "authSecretTooShort": "Gunakan sekurang-kurangnya 16 aksara."
-      }
+      },
+      "skipIfRunning": "Langkau jika larian sebelumnya masih berjalan",
+      "skipIfRunningDescriptionWebhook": "Permintaan webhook diakui dan dilangkau semasa larian sedang berjalan.",
+      "skipIfRunningDescriptionScheduled": "Larian berjadual dilangkau sehingga larian semasa selesai."
     }
   },
   "sessionShare": {

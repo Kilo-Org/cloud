@@ -2665,7 +2665,11 @@
         "options": "Àwọn àṣàyàn"
       },
       "fileDiagnostics": "Ìwádìí fáìlì",
-      "diagnosticError": "Àṣìṣe"
+      "diagnosticError": "Àṣìṣe",
+      "loadingFullOutput": "Ń fi àwòtẹ́lẹ̀ hàn. Ń gbé ìjáde kíkún wọlé…",
+      "fullOutputUnavailable": "Ìjáde kíkún kò sí mọ́. Ń fi àwòtẹ́lẹ̀ hàn.",
+      "fullOutputTooLarge": "Ìjáde kíkún tóbí jù lọ láti fi hàn níbí. Ń fi àwòtẹ́lẹ̀ hàn.",
+      "fullOutputFailed": "A kò lè gbé ìjáde kíkún wọlé. Ń fi àwòtẹ́lẹ̀ hàn."
     },
     "messageErrorBoundary": {
       "failedToRender": "A kò lè fi àkóónú hàn."
@@ -3126,6 +3130,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "A ti gé àbájáde náà kúrú."
+    },
+    "runtimeContinuation": {
+      "title": "A tẹ̀síwájú fúnra rẹ̀",
+      "interrupted": "A dá ìdáhùn tó ṣáájú náà dúró ní àárín.",
+      "restarted": "Sébà náà tún bẹ̀rẹ̀ nígbà tí agent náà ń ṣiṣẹ́.",
+      "output-limit": "Ìdáhùn náà dé ààlà tọ́kèn ìjáde."
     }
   },
   "bootstrap": {
@@ -5206,7 +5216,10 @@
         "authHeaderRequired": "Tẹ orúkọ àkọlé náà.",
         "authSecretRequired": "Tẹ àṣírí tí a pín náà.",
         "authSecretTooShort": "Lo ó kéré tó 16 lẹ́tà."
-      }
+      },
+      "skipIfRunning": "Fò ó kọjá bí ìṣiṣẹ́ ìṣáájú kan bá ṣì ń lọ",
+      "skipIfRunningDescriptionWebhook": "A ń gbà àwọn ìbéèrè wẹ́ẹ̀bùhóòkù tán, a sì ń fò wọ́n kọjá nígbà tí ìṣiṣẹ́ kan bá ń lọ.",
+      "skipIfRunningDescriptionScheduled": "A ń fò àwọn ìṣiṣẹ́ ìtòlẹ́sẹẹsẹ kọjá títí di ìgbà tí ìṣiṣẹ́ lọ́wọ́lọ́wọ́ bá parí."
     }
   },
   "sessionShare": {

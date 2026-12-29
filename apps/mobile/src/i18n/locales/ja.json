@@ -2120,7 +2120,11 @@
         "options": "選択肢"
       },
       "fileDiagnostics": "ファイル診断",
-      "diagnosticError": "エラー"
+      "diagnosticError": "エラー",
+      "loadingFullOutput": "プレビューを表示しています。出力全体を読み込み中…",
+      "fullOutputUnavailable": "出力全体は利用できなくなりました。プレビューを表示しています。",
+      "fullOutputTooLarge": "出力全体が大きすぎるため、ここには表示できません。プレビューを表示しています。",
+      "fullOutputFailed": "出力全体を読み込めませんでした。プレビューを表示しています。"
     },
     "messageErrorBoundary": {
       "failedToRender": "コンテンツを表示できませんでした。"
@@ -2580,6 +2584,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "結果は切り捨てられました。"
+    },
+    "runtimeContinuation": {
+      "title": "自動的に続行されました",
+      "interrupted": "前回の応答は中断されました。",
+      "restarted": "エージェントの処理中にサーバーが再起動しました。",
+      "output-limit": "応答が出力トークンの上限に達しました。"
     }
   },
   "bootstrap": {
@@ -5199,7 +5209,10 @@
         "authHeaderRequired": "ヘッダー名を入力してください。",
         "authSecretRequired": "共有シークレットを入力してください。",
         "authSecretTooShort": "16文字以上使用してください。"
-      }
+      },
+      "skipIfRunning": "前の実行がまだ進行中の場合はスキップ",
+      "skipIfRunningDescriptionWebhook": "実行が進行中の間、ウェブフックリクエストは確認応答され、スキップされます。",
+      "skipIfRunningDescriptionScheduled": "スケジュール実行は、現在の実行が完了するまでスキップされます。"
     }
   },
   "sessionShare": {

@@ -271,12 +271,14 @@ export function reviewComputeSavedNotice(
   if (saved?.unavailableReason === undefined) {
     return null;
   }
+  const reason = saved.unavailableReason.trimEnd();
+  const sentence = /[.!?۔।։።။！？…]+$/u.test(reason) ? reason : `${reason}.`;
   return i18n.t('codeReviewer.compute.savedUnavailableNotice', {
-    reason: isolateBidiText(saved.unavailableReason),
+    reason: isolateBidiText(sentence),
   });
 }
 
 /** Error headings are titles, not sentences: drop a catalog's terminal stop. */
 export function headingWithoutTrailingStop(text: string): string {
-  return text.replace(/[.۔。]+$/u, '');
+  return text.replace(/[.۔。।։።။]+$/u, '');
 }

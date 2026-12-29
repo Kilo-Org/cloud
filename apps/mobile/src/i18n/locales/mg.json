@@ -2709,7 +2709,11 @@
         "options": "Safidy"
       },
       "fileDiagnostics": "Diagnostika ny rakitra",
-      "diagnosticError": "Hadisoana"
+      "diagnosticError": "Hadisoana",
+      "loadingFullOutput": "Mampiseho topi-maso. Eo am-pakana ny vokatra feno…",
+      "fullOutputUnavailable": "Tsy azo intsony ny vokatra feno. Mampiseho topi-maso.",
+      "fullOutputTooLarge": "Lehibe loatra ny vokatra feno ka tsy azo aseho eto. Mampiseho topi-maso.",
+      "fullOutputFailed": "Tsy voaray ny vokatra feno. Mampiseho topi-maso."
     },
     "messageErrorBoundary": {
       "failedToRender": "Tsy nahomby ny fampisehoana ny votoaty."
@@ -3176,6 +3180,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Voafetra ny valiny."
+    },
+    "runtimeContinuation": {
+      "title": "Notohizana ho azy",
+      "interrupted": "Notapahina ny valiny teo aloha.",
+      "restarted": "Namerina niasa ny mpizara raha mbola niasa ny agent.",
+      "output-limit": "Nahatratra ny fetran'ny token mivoaka ny valiny."
     }
   },
   "bootstrap": {
@@ -5288,7 +5298,10 @@
         "authHeaderRequired": "Ampidiro ny anaran'ny lohateny.",
         "authSecretRequired": "Ampidiro ny tsiambaratelo zaraina.",
         "authSecretTooShort": "Mampiasà farafahakeliny 16 tarehintsoratra."
-      }
+      },
+      "skipIfRunning": "Tsy ataovy raha mbola mandeha ny fanatanterahana teo aloha",
+      "skipIfRunningDescriptionWebhook": "Ekena ary tsy tanterahina ny fangatahana Webhook raha mbola mandeha ny fanatanterahana.",
+      "skipIfRunningDescriptionScheduled": "Tsy tanterahina ny fanatanterahana voalahatra mandra-pahavitan'ny fanatanterahana ankehitriny."
     }
   },
   "sessionShare": {

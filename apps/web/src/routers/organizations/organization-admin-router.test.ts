@@ -1276,13 +1276,61 @@ describe('organization admin router', () => {
       });
 
       const caller = await createSessionCallerForUser(adminWithoutCreditAccess.id);
-      const [transaction] = await caller.organizations.admin.creditTransactions({
+      const result = await caller.organizations.admin.creditTransactions({
         organizationId: testOrganization.id,
       });
+      const [transaction] = result.transactions;
 
+      expect(result.total_count).toBe(1);
       expect(transaction.created_by_kilo_user_id).toBe(adminUser.id);
       expect(transaction.created_by_user_name).toBe(adminUser.google_user_name);
       expect(transaction.created_by_user_email).toBe(adminUser.google_user_email);
+    });
+
+    it('returns at most the rendered window and total_count excluding consumption rows', async () => {
+      await db
+        .delete(credit_transactions)
+        .where(eq(credit_transactions.organization_id, testOrganization.id));
+
+      const visibleRows = Array.from({ length: 12 }, (_, index) => ({
+        kilo_user_id: adminUser.id,
+        created_by_kilo_user_id: adminUser.id,
+        organization_id: testOrganization.id,
+        amount_microdollars: 1_000_000 + index,
+        is_free: true,
+        credit_category: 'grant',
+        created_at: new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString(),
+      }));
+      const hiddenRows = Array.from({ length: 2 }, (_, index) => ({
+        kilo_user_id: adminUser.id,
+        organization_id: testOrganization.id,
+        amount_microdollars: -500,
+        is_free: false,
+        credit_category: `kpo:consumption:ai-gateway:request-${index}`,
+        created_at: new Date(Date.UTC(2026, 1, 1, 0, 0, index)).toISOString(),
+      }));
+      await db.insert(credit_transactions).values([...visibleRows, ...hiddenRows]);
+
+      const caller = await createSessionCallerForUser(adminWithoutCreditAccess.id);
+      const result = await caller.organizations.admin.creditTransactions({
+        organizationId: testOrganization.id,
+      });
+
+      expect(result.transactions).toHaveLength(10);
+      expect(result.total_count).toBe(12);
+      expect(result.transactions[0].amount_microdollars).toBe(1_000_011);
+      expect(
+        result.transactions.every(
+          transaction => !transaction.credit_category?.startsWith('kpo:consumption:')
+        )
+      ).toBe(true);
+
+      const limited = await caller.organizations.admin.creditTransactions({
+        organizationId: testOrganization.id,
+        limit: 5,
+      });
+      expect(limited.transactions).toHaveLength(5);
+      expect(limited.total_count).toBe(12);
     });
   });
 

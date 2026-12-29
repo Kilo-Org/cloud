@@ -2709,7 +2709,11 @@
         "options": "اختیارات"
       },
       "fileDiagnostics": "فائل کی تشخیص",
-      "diagnosticError": "خرابی"
+      "diagnosticError": "خرابی",
+      "loadingFullOutput": "پیش نظارہ دکھایا جا رہا ہے۔ مکمل آؤٹ پٹ لوڈ ہو رہا ہے…",
+      "fullOutputUnavailable": "مکمل آؤٹ پٹ اب دستیاب نہیں ہے۔ پیش نظارہ دکھایا جا رہا ہے۔",
+      "fullOutputTooLarge": "مکمل آؤٹ پٹ یہاں دکھانے کے لیے بہت بڑا ہے۔ پیش نظارہ دکھایا جا رہا ہے۔",
+      "fullOutputFailed": "مکمل آؤٹ پٹ لوڈ نہیں ہو سکا۔ پیش نظارہ دکھایا جا رہا ہے۔"
     },
     "messageErrorBoundary": {
       "failedToRender": "مواد دکھایا نہیں جا سکا۔"
@@ -3176,6 +3180,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "نتیجہ کاٹ دیا گیا۔"
+    },
+    "runtimeContinuation": {
+      "title": "خودکار طور پر جاری رکھا گیا",
+      "interrupted": "پچھلا جواب منقطع ہو گیا تھا۔",
+      "restarted": "ایجنٹ کے کام کرتے ہوئے سرور دوبارہ شروع ہو گیا۔",
+      "output-limit": "جواب آؤٹ پٹ ٹوکن کی حد تک پہنچ گیا۔"
     }
   },
   "bootstrap": {
@@ -5288,7 +5298,10 @@
         "authHeaderRequired": "ہیڈر کا نام درج کریں۔",
         "authSecretRequired": "مشترکہ سیکرٹ درج کریں۔",
         "authSecretTooShort": "کم از کم 16 حروف استعمال کریں۔"
-      }
+      },
+      "skipIfRunning": "اگر پچھلا رن ابھی جاری ہو تو نظر انداز کریں",
+      "skipIfRunningDescriptionWebhook": "رن جاری ہونے کے دوران ویب ہک درخواستوں کی تصدیق کر کے انہیں نظر انداز کر دیا جاتا ہے۔",
+      "skipIfRunningDescriptionScheduled": "موجودہ رن مکمل ہونے تک شیڈول شدہ رنز نظر انداز کیے جاتے ہیں۔"
     }
   },
   "sessionShare": {

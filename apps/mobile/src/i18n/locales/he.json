@@ -2175,7 +2175,11 @@
         "options": "אפשרויות"
       },
       "fileDiagnostics": "אבחון קבצים",
-      "diagnosticError": "שגיאה"
+      "diagnosticError": "שגיאה",
+      "loadingFullOutput": "מציג תצוגה מקדימה. טוען את הפלט המלא…",
+      "fullOutputUnavailable": "הפלט המלא אינו זמין עוד. מציג תצוגה מקדימה.",
+      "fullOutputTooLarge": "הפלט המלא גדול מדי להצגה כאן. מציג תצוגה מקדימה.",
+      "fullOutputFailed": "לא ניתן היה לטעון את הפלט המלא. מציג תצוגה מקדימה."
     },
     "messageErrorBoundary": {
       "failedToRender": "לא ניתן היה להציג את התוכן."
@@ -2650,6 +2654,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "התוצאה קוצרה."
+    },
+    "runtimeContinuation": {
+      "title": "המשך אוטומטי",
+      "interrupted": "התגובה הקודמת נקטעה.",
+      "restarted": "השרת הופעל מחדש בזמן שהסוכן עבד.",
+      "output-limit": "התגובה הגיעה למגבלת טוקני הפלט."
     }
   },
   "bootstrap": {
@@ -5384,7 +5394,10 @@
         "authHeaderRequired": "הזינו את שם הכותרת.",
         "authSecretRequired": "הזינו את הסוד המשותף.",
         "authSecretTooShort": "השתמשו בלפחות 16 תווים."
-      }
+      },
+      "skipIfRunning": "דלג אם הרצה קודמת עדיין מתבצעת",
+      "skipIfRunningDescriptionWebhook": "בקשות וובהוק מאושרות ומדולגות בזמן שהרצה מתבצעת.",
+      "skipIfRunningDescriptionScheduled": "הרצות מתוזמנות מדולגות עד שההרצה הנוכחית מסתיימת."
     }
   },
   "sessionShare": {

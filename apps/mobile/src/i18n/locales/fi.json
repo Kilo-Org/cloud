@@ -2709,7 +2709,11 @@
         "options": "Vaihtoehdot"
       },
       "fileDiagnostics": "Tiedoston diagnostiikka",
-      "diagnosticError": "Virhe"
+      "diagnosticError": "Virhe",
+      "loadingFullOutput": "Näytetään esikatselu. Ladataan koko tulostetta…",
+      "fullOutputUnavailable": "Koko tuloste ei ole enää saatavilla. Näytetään esikatselu.",
+      "fullOutputTooLarge": "Koko tuloste on liian suuri näytettäväksi tässä. Näytetään esikatselu.",
+      "fullOutputFailed": "Koko tulostetta ei voitu ladata. Näytetään esikatselu."
     },
     "messageErrorBoundary": {
       "failedToRender": "Sisällön näyttäminen epäonnistui."
@@ -3176,6 +3180,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Tulos katkaistu."
+    },
+    "runtimeContinuation": {
+      "title": "Jatkettiin automaattisesti",
+      "interrupted": "Edellinen vastaus keskeytettiin.",
+      "restarted": "Palvelin käynnistyi uudelleen agentin työskennellessä.",
+      "output-limit": "Vastaus saavutti tulostustokenien rajan."
     }
   },
   "bootstrap": {
@@ -5288,7 +5298,10 @@
         "authHeaderRequired": "Anna otsakkeen nimi.",
         "authSecretRequired": "Anna jaettu salaisuus.",
         "authSecretTooShort": "Käytä vähintään 16 merkkiä."
-      }
+      },
+      "skipIfRunning": "Ohita, jos edellinen ajo on vielä käynnissä",
+      "skipIfRunningDescriptionWebhook": "Verkkokoukkupyynnöt kuitataan ja ohitetaan, kun ajo on käynnissä.",
+      "skipIfRunningDescriptionScheduled": "Ajastetut ajot ohitetaan, kunnes nykyinen ajo päättyy."
     }
   },
   "sessionShare": {

@@ -67,6 +67,7 @@ export type TriggerDraft = Readonly<{
   bodySchemaJson: string;
   autoCommit: boolean;
   condenseOnComplete: boolean;
+  skipIfRunning: boolean;
   active: boolean;
   authEnabled: boolean;
   authHeader: string;
@@ -131,6 +132,7 @@ export function createTriggerDraft(timezone: string): TriggerDraft {
     bodySchemaJson: '',
     autoCommit: false,
     condenseOnComplete: false,
+    skipIfRunning: false,
     active: true,
     authEnabled: false,
     authHeader: '',
@@ -170,6 +172,7 @@ export function triggerDraftFromDetail(detail: CloudTriggerDetail): TriggerDraft
     bodySchemaJson: detail.bodySchema ? JSON.stringify(detail.bodySchema, null, 2) : '',
     autoCommit: detail.autoCommit ?? false,
     condenseOnComplete: detail.condenseOnComplete ?? false,
+    skipIfRunning: detail.skipIfRunning ?? false,
     active: detail.isActive,
     authEnabled: detail.webhookAuthConfigured,
     authHeader: detail.webhookAuthHeader ?? '',
@@ -288,6 +291,7 @@ export function buildCreateInput(
     ...(!isScheduled && bodySchema !== null ? { bodySchema } : {}),
     autoCommit: draft.autoCommit,
     condenseOnComplete: draft.condenseOnComplete,
+    skipIfRunning: draft.skipIfRunning,
     ...(!isScheduled && draft.authEnabled
       ? { webhookAuth: { header: authHeader, secret: authSecret } }
       : {}),
@@ -334,6 +338,7 @@ export function buildUpdateInput(
     ...(!isScheduled ? { bodySchema } : {}),
     autoCommit: draft.autoCommit,
     condenseOnComplete: draft.condenseOnComplete,
+    skipIfRunning: draft.skipIfRunning,
     isActive: draft.active,
     ...(isScheduled ? { cronExpression: draft.cron.trim(), cronTimezone: draft.timezone } : {}),
     ...webhookAuth,

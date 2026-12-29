@@ -2763,7 +2763,11 @@
         "options": "Opcions"
       },
       "fileDiagnostics": "Diagnòstics del fitxer",
-      "diagnosticError": "Error"
+      "diagnosticError": "Error",
+      "loadingFullOutput": "S'està mostrant una previsualització. S'està carregant la sortida completa…",
+      "fullOutputUnavailable": "La sortida completa ja no està disponible. S'està mostrant una previsualització.",
+      "fullOutputTooLarge": "La sortida completa és massa gran per mostrar-la aquí. S'està mostrant una previsualització.",
+      "fullOutputFailed": "No s'ha pogut carregar la sortida completa. S'està mostrant una previsualització."
     },
     "messageErrorBoundary": {
       "failedToRender": "No s'ha pogut mostrar el contingut."
@@ -3238,6 +3242,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultat truncat."
+    },
+    "runtimeContinuation": {
+      "title": "S'ha continuat automàticament",
+      "interrupted": "La resposta anterior es va interrompre.",
+      "restarted": "El servidor es va reiniciar mentre l'agent estava treballant.",
+      "output-limit": "La resposta ha arribat al límit de tokens de sortida."
     }
   },
   "bootstrap": {
@@ -5384,7 +5394,10 @@
         "authHeaderRequired": "Introdueix el nom de la capçalera.",
         "authSecretRequired": "Introdueix el secret compartit.",
         "authSecretTooShort": "Utilitza almenys 16 caràcters."
-      }
+      },
+      "skipIfRunning": "Omet si una execució anterior encara està en curs",
+      "skipIfRunningDescriptionWebhook": "Les sol·licituds de ganxo web es confirmen i s'ometen mentre una execució està en curs.",
+      "skipIfRunningDescriptionScheduled": "Les execucions programades s'ometen fins que finalitzi l'execució actual."
     }
   },
   "sessionShare": {

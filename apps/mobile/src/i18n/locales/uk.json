@@ -2203,7 +2203,11 @@
         "options": "Варіанти"
       },
       "fileDiagnostics": "Діагностика файлу",
-      "diagnosticError": "Помилка"
+      "diagnosticError": "Помилка",
+      "loadingFullOutput": "Показано попередній перегляд. Завантажуємо повний вивід…",
+      "fullOutputUnavailable": "Повний вивід більше недоступний. Показано попередній перегляд.",
+      "fullOutputTooLarge": "Повний вивід завеликий для показу тут. Показано попередній перегляд.",
+      "fullOutputFailed": "Не вдалося завантажити повний вивід. Показано попередній перегляд."
     },
     "messageErrorBoundary": {
       "failedToRender": "Не вдалося відобразити вміст."
@@ -2686,6 +2690,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Результат обрізано."
+    },
+    "runtimeContinuation": {
+      "title": "Продовжено автоматично",
+      "interrupted": "Попередню відповідь було перервано.",
+      "restarted": "Сервер перезапустився, поки агент працював.",
+      "output-limit": "Відповідь досягла ліміту токенів виводу."
     }
   },
   "bootstrap": {
@@ -5480,7 +5490,10 @@
         "authHeaderRequired": "Введіть назву заголовка.",
         "authSecretRequired": "Введіть спільний секрет.",
         "authSecretTooShort": "Використовуйте щонайменше 16 символів."
-      }
+      },
+      "skipIfRunning": "Пропускати, якщо попередній запуск ще виконується",
+      "skipIfRunningDescriptionWebhook": "Запити вебхука підтверджуються й пропускаються, поки виконується запуск.",
+      "skipIfRunningDescriptionScheduled": "Запуски за розкладом пропускаються, доки поточний запуск не завершиться."
     }
   },
   "sessionShare": {

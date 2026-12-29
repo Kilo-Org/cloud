@@ -2709,7 +2709,11 @@
         "options": "Izinketho"
       },
       "fileDiagnostics": "Ukuxilonga amafayela",
-      "diagnosticError": "Iphutha"
+      "diagnosticError": "Iphutha",
+      "loadingFullOutput": "Kuboniswa isibonakaliso. Kulayisha okukhiphayo okugcwele…",
+      "fullOutputUnavailable": "Okukhiphayo okugcwele akusatholakali. Kuboniswa isibonakaliso.",
+      "fullOutputTooLarge": "Okukhiphayo okugcwele kukhulu kakhulu ukuthi kungaboniswa lapha. Kuboniswa isibonakaliso.",
+      "fullOutputFailed": "Asikwazanga ukulayisha okukhiphayo okugcwele. Kuboniswa isibonakaliso."
     },
     "messageErrorBoundary": {
       "failedToRender": "Asikwazanga ukubonisa okuqukethwe."
@@ -3176,6 +3180,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Umphumela unqanyuliwe."
+    },
+    "runtimeContinuation": {
+      "title": "Kuqhubekile ngokuzenzakalelayo",
+      "interrupted": "Impendulo yangaphambilini yaphazanyiswa.",
+      "restarted": "Iseva yaqala kabusha ngenkathi i-agent isebenza.",
+      "output-limit": "Impendulo ifinyelele umkhawulo wamathokheni okukhiphayo."
     }
   },
   "bootstrap": {
@@ -5288,7 +5298,10 @@
         "authHeaderRequired": "Faka igama leheda.",
         "authSecretRequired": "Faka imfihlo eyabiwe.",
         "authSecretTooShort": "Sebenzisa okungenani izinhlamvu eziyi-16."
-      }
+      },
+      "skipIfRunning": "Yeqa uma ukusebenza kwangaphambilini kusaqhubeka",
+      "skipIfRunningDescriptionWebhook": "Izicelo ze-webhook ziyamukelwa futhi ziyeqwa uma ukusebenza kusaqhubeka.",
+      "skipIfRunningDescriptionScheduled": "Ukusebenza okuhleliwe kuyeqwa kuze kuphele ukusebenza kwamanje."
     }
   },
   "sessionShare": {

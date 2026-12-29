@@ -2709,7 +2709,11 @@
         "options": "گزینه‌ها"
       },
       "fileDiagnostics": "تشخیص‌های فایل",
-      "diagnosticError": "خطا"
+      "diagnosticError": "خطا",
+      "loadingFullOutput": "در حال نمایش پیش‌نمایش. در حال بارگذاری خروجی کامل…",
+      "fullOutputUnavailable": "خروجی کامل دیگر در دسترس نیست. در حال نمایش پیش‌نمایش.",
+      "fullOutputTooLarge": "خروجی کامل برای نمایش در اینجا بیش از حد بزرگ است. در حال نمایش پیش‌نمایش.",
+      "fullOutputFailed": "بارگذاری خروجی کامل ممکن نشد. در حال نمایش پیش‌نمایش."
     },
     "messageErrorBoundary": {
       "failedToRender": "نمایش محتوا ممکن نشد."
@@ -3176,6 +3180,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "نتیجه کوتاه شد."
+    },
+    "runtimeContinuation": {
+      "title": "به‌صورت خودکار ادامه یافت",
+      "interrupted": "پاسخ قبلی قطع شد.",
+      "restarted": "سرور هنگام کار ایجنت راه‌اندازی مجدد شد.",
+      "output-limit": "پاسخ به محدودیت توکن خروجی رسید."
     }
   },
   "bootstrap": {
@@ -5288,7 +5298,10 @@
         "authHeaderRequired": "نام سرآیند را وارد کنید.",
         "authSecretRequired": "راز مشترک را وارد کنید.",
         "authSecretTooShort": "دست‌کم ۱۶ نویسه استفاده کنید."
-      }
+      },
+      "skipIfRunning": "در صورت در حال انجام بودن اجرای قبلی، نادیده گرفته شود",
+      "skipIfRunningDescriptionWebhook": "هنگام در حال انجام بودن یک اجرا، درخواست‌های وب‌هوک تأیید شده و نادیده گرفته می‌شوند.",
+      "skipIfRunningDescriptionScheduled": "اجراهای زمان‌بندی‌شده تا پایان اجرای فعلی نادیده گرفته می‌شوند."
     }
   },
   "sessionShare": {

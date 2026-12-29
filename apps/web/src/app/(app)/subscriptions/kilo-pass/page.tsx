@@ -55,9 +55,6 @@ export default async function KiloPassSubscriptionPage() {
         queryClient.query(trpc.kiloPass.getState.queryOptions()),
         queryClient.query(trpc.kiloPass.getCreditHistory.queryOptions({})),
       ];
-      if (providerManagement.canUseScheduledChanges) {
-        queries.push(queryClient.query(trpc.kiloPass.getScheduledChange.queryOptions()));
-      }
       if (providerManagement.canViewBillingHistory) {
         queries.push(queryClient.query(trpc.kiloPass.getBillingHistory.queryOptions({})));
       }

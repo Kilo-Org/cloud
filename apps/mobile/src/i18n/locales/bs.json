@@ -2763,7 +2763,11 @@
         "options": "Opcije"
       },
       "fileDiagnostics": "Dijagnostika datoteke",
-      "diagnosticError": "Greška"
+      "diagnosticError": "Greška",
+      "loadingFullOutput": "Prikazuje se pregled. Učitava se cijeli izlaz…",
+      "fullOutputUnavailable": "Cijeli izlaz više nije dostupan. Prikazuje se pregled.",
+      "fullOutputTooLarge": "Cijeli izlaz je prevelik za prikaz ovdje. Prikazuje se pregled.",
+      "fullOutputFailed": "Nije moguće učitati cijeli izlaz. Prikazuje se pregled."
     },
     "messageErrorBoundary": {
       "failedToRender": "Nije moguće prikazati sadržaj."
@@ -3238,6 +3242,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat je skraćen."
+    },
+    "runtimeContinuation": {
+      "title": "Automatski nastavljeno",
+      "interrupted": "Prethodni odgovor je prekinut.",
+      "restarted": "Server se ponovo pokrenuo dok je agent radio.",
+      "output-limit": "Odgovor je dostigao ograničenje izlaznih tokena."
     }
   },
   "bootstrap": {
@@ -5384,7 +5394,10 @@
         "authHeaderRequired": "Unesite naziv zaglavlja.",
         "authSecretRequired": "Unesite dijeljenu tajnu.",
         "authSecretTooShort": "Koristite najmanje 16 znakova."
-      }
+      },
+      "skipIfRunning": "Preskoči ako je prethodno pokretanje još u toku",
+      "skipIfRunningDescriptionWebhook": "Webhook zahtjevi se potvrđuju i preskaču dok je pokretanje u toku.",
+      "skipIfRunningDescriptionScheduled": "Zakazana pokretanja se preskaču dok se trenutno pokretanje ne završi."
     }
   },
   "sessionShare": {

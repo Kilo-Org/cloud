@@ -2709,7 +2709,11 @@
         "options": "বিকল্প"
       },
       "fileDiagnostics": "ফাইল ডায়াগনস্টিকস",
-      "diagnosticError": "ত্রুটি"
+      "diagnosticError": "ত্রুটি",
+      "loadingFullOutput": "প্রিভিউ দেখানো হচ্ছে। সম্পূর্ণ আউটপুট লোড হচ্ছে…",
+      "fullOutputUnavailable": "সম্পূর্ণ আউটপুট আর উপলভ্য নয়। প্রিভিউ দেখানো হচ্ছে।",
+      "fullOutputTooLarge": "সম্পূর্ণ আউটপুট এখানে দেখানোর জন্য খুব বড়। প্রিভিউ দেখানো হচ্ছে।",
+      "fullOutputFailed": "সম্পূর্ণ আউটপুট লোড করা যায়নি। প্রিভিউ দেখানো হচ্ছে।"
     },
     "messageErrorBoundary": {
       "failedToRender": "বিষয়বস্তু দেখানো যায়নি।"
@@ -3176,6 +3180,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ফলাফল সংক্ষিপ্ত করা হয়েছে।"
+    },
+    "runtimeContinuation": {
+      "title": "স্বয়ংক্রিয়ভাবে চালিয়ে যাওয়া হয়েছে",
+      "interrupted": "আগের উত্তরটি বাধাগ্রস্ত হয়েছিল।",
+      "restarted": "এজেন্ট কাজ করার সময় সার্ভার পুনরায় চালু হয়েছিল।",
+      "output-limit": "উত্তরটি আউটপুট টোকেন সীমায় পৌঁছেছে।"
     }
   },
   "bootstrap": {
@@ -5288,7 +5298,10 @@
         "authHeaderRequired": "হেডারের নাম লিখুন।",
         "authSecretRequired": "শেয়ারড সিক্রেট লিখুন।",
         "authSecretTooShort": "কমপক্ষে ১৬ অক্ষর ব্যবহার করুন।"
-      }
+      },
+      "skipIfRunning": "আগের কোনো চালনা এখনও চলমান থাকলে এড়িয়ে যান",
+      "skipIfRunningDescriptionWebhook": "একটি চালনা চলমান থাকাকালীন ওয়েবহুক অনুরোধগুলো স্বীকার করা হয় এবং এড়িয়ে যাওয়া হয়।",
+      "skipIfRunningDescriptionScheduled": "বর্তমান চালনা শেষ না হওয়া পর্যন্ত সময়সূচিবদ্ধ চালনাগুলো এড়িয়ে যাওয়া হয়।"
     }
   },
   "sessionShare": {

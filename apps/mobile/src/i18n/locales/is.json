@@ -2709,7 +2709,11 @@
         "options": "Valkostir"
       },
       "fileDiagnostics": "Villugreining skráar",
-      "diagnosticError": "Villa"
+      "diagnosticError": "Villa",
+      "loadingFullOutput": "Sýnir forskoðun. Hleður fullu úttaki…",
+      "fullOutputUnavailable": "Fullt úttak er ekki lengur tiltækt. Sýnir forskoðun.",
+      "fullOutputTooLarge": "Fullt úttak er of stórt til að sýna hér. Sýnir forskoðun.",
+      "fullOutputFailed": "Ekki tókst að hlaða fullu úttaki. Sýnir forskoðun."
     },
     "messageErrorBoundary": {
       "failedToRender": "Ekki tókst að birta efnið."
@@ -3176,6 +3180,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Niðurstaðan var styfð."
+    },
+    "runtimeContinuation": {
+      "title": "Hélt áfram sjálfkrafa",
+      "interrupted": "Fyrri svörun var rofin.",
+      "restarted": "Þjónninn var endurræstur meðan umboðsmaðurinn var að vinna.",
+      "output-limit": "Svörunin náði úttakstáknmörkum."
     }
   },
   "bootstrap": {
@@ -5288,7 +5298,10 @@
         "authHeaderRequired": "Sláðu inn heiti hauss.",
         "authSecretRequired": "Sláðu inn sameiginlega leyndarmálið.",
         "authSecretTooShort": "Notaðu að minnsta kosti 16 stafi."
-      }
+      },
+      "skipIfRunning": "Sleppa ef fyrri keyrsla er enn í gangi",
+      "skipIfRunningDescriptionWebhook": "Vefkrókarbéðnum er svarað og þeim sleppt á meðan keyrsla er í gangi.",
+      "skipIfRunningDescriptionScheduled": "Tímasettum keyrslum er sleppt þar til núverandi keyrslu lýkur."
     }
   },
   "sessionShare": {

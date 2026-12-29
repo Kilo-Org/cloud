@@ -40,6 +40,7 @@ export function extractFraudAndProjectHeaders(request: NextRequest) {
  */
 function untrustedProjectId(header: string | null): string | null {
   const projectId = normalizeProjectId(header);
+  if (projectId?.includes('\u0000')) return null;
   if (projectId?.startsWith(`${BENCHMARK_PROJECT_PREFIX} `)) return null;
   return projectId;
 }

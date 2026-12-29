@@ -2141,7 +2141,11 @@
         "options": "Opzioni"
       },
       "fileDiagnostics": "Diagnostica dei file",
-      "diagnosticError": "Errore"
+      "diagnosticError": "Errore",
+      "loadingFullOutput": "Visualizzazione dell'anteprima. Caricamento dell'output completo…",
+      "fullOutputUnavailable": "L'output completo non è più disponibile. Visualizzazione dell'anteprima.",
+      "fullOutputTooLarge": "L'output completo è troppo grande per essere mostrato qui. Visualizzazione dell'anteprima.",
+      "fullOutputFailed": "Impossibile caricare l'output completo. Visualizzazione dell'anteprima."
     },
     "messageErrorBoundary": {
       "failedToRender": "Impossibile visualizzare il contenuto."
@@ -2616,6 +2620,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Risultato troncato."
+    },
+    "runtimeContinuation": {
+      "title": "Continuato automaticamente",
+      "interrupted": "La risposta precedente è stata interrotta.",
+      "restarted": "Il server è stato riavviato mentre l'agente stava lavorando.",
+      "output-limit": "La risposta ha raggiunto il limite di token di output."
     }
   },
   "bootstrap": {
@@ -5384,7 +5394,10 @@
         "authHeaderRequired": "Inserisci il nome dell'intestazione.",
         "authSecretRequired": "Inserisci il segreto condiviso.",
         "authSecretTooShort": "Usa almeno 16 caratteri."
-      }
+      },
+      "skipIfRunning": "Salta se un'esecuzione precedente è ancora in corso",
+      "skipIfRunningDescriptionWebhook": "Le richieste webhook vengono confermate e saltate mentre un'esecuzione è in corso.",
+      "skipIfRunningDescriptionScheduled": "Le esecuzioni pianificate vengono saltate finché l'esecuzione corrente non termina."
     }
   },
   "sessionShare": {

@@ -2822,7 +2822,11 @@
         "options": "Options"
       },
       "fileDiagnostics": "File diagnostics",
-      "diagnosticError": "Error"
+      "diagnosticError": "Error",
+      "loadingFullOutput": "Showing a preview. Loading the full output…",
+      "fullOutputUnavailable": "The full output is no longer available. Showing a preview.",
+      "fullOutputTooLarge": "The full output is too large to show here. Showing a preview.",
+      "fullOutputFailed": "Couldn’t load the full output. Showing a preview."
     },
     "messageErrorBoundary": {
       "failedToRender": "Failed to render content"
@@ -3015,6 +3019,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Result truncated."
+    },
+    "runtimeContinuation": {
+      "title": "Continued automatically",
+      "interrupted": "The previous response was interrupted.",
+      "restarted": "The server restarted while the agent was working.",
+      "output-limit": "The response reached the output token limit."
     },
     "childSessionSheet": {
       "couldNotLoad": "Could not load subagent session",
@@ -5271,6 +5281,9 @@
       "authSecretCreator": "Use at least 16 characters when the trigger runs as its creator.",
       "autoCommit": "Commit changes when the run finishes",
       "condenseOnComplete": "Condense the context when the run finishes",
+      "skipIfRunning": "Skip if a previous run is still in progress",
+      "skipIfRunningDescriptionWebhook": "Webhook requests are acknowledged and skipped while a run is in progress.",
+      "skipIfRunningDescriptionScheduled": "Scheduled runs are skipped until the current run finishes.",
       "activeTitle": "Trigger active",
       "activeSwitchA11y": "Trigger active: {{name}}",
       "copyLinkA11y": "Copy link for {{name}}",

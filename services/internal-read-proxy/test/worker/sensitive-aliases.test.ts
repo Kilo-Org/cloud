@@ -73,4 +73,41 @@ describe('sensitive aliases', () => {
     expect(isSensitiveOutputColumn('123', new Set(['123']))).toBe(true);
     expect(isSensitiveOutputColumn('123', new Set(['']))).toBe(false);
   });
+
+  it.each([
+    'total_refresh_tokens',
+    'total_access_tokens',
+    'secret_total_tokens',
+    'auth_input_tokens',
+    'api_key_total_tokens',
+    'session_usage_tokens',
+    'usage.refresh_tokens',
+    'totalRefreshTokens',
+    'cache_secret_tokens',
+  ])('treats sensitive %s columns as tainting their aliases', source => {
+    expect(sensitiveDerivedNames([column('c', source)])).toEqual(new Set(['c']));
+  });
+
+  it.each([
+    'inputTokens',
+    'outputTokens',
+    'promptTokens',
+    'completionTokens',
+    'totalTokens',
+    'cachedTokens',
+    'cacheTokens',
+    'reasoningTokens',
+    'usageTokens',
+    'usage.total_tokens',
+    'total_input_tokens',
+    'total_output_tokens',
+    'cache_write_tokens',
+    'cache_hit_tokens',
+    'cache_read_input_tokens',
+    'cache_creation_input_tokens',
+    'cachedInputTokens',
+    'uncachedInputTokens',
+  ])('leaves legitimate usage measurement %s untainted', source => {
+    expect(sensitiveDerivedNames([column('c', source)])).toEqual(new Set());
+  });
 });

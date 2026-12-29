@@ -2120,7 +2120,11 @@
         "options": "选项"
       },
       "fileDiagnostics": "文件诊断",
-      "diagnosticError": "错误"
+      "diagnosticError": "错误",
+      "loadingFullOutput": "当前显示预览。正在加载完整输出…",
+      "fullOutputUnavailable": "完整输出已不可用。当前显示预览。",
+      "fullOutputTooLarge": "完整输出过大，无法在此显示。当前显示预览。",
+      "fullOutputFailed": "无法加载完整输出。当前显示预览。"
     },
     "messageErrorBoundary": {
       "failedToRender": "无法显示内容。"
@@ -2580,6 +2584,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "结果已截断。"
+    },
+    "runtimeContinuation": {
+      "title": "已自动继续",
+      "interrupted": "上一条回复被中断。",
+      "restarted": "代理工作期间服务器已重启。",
+      "output-limit": "回复已达到输出 token 上限。"
     }
   },
   "bootstrap": {
@@ -5198,7 +5208,10 @@
         "authHeaderRequired": "请输入请求头名称。",
         "authSecretRequired": "请输入共享密钥。",
         "authSecretTooShort": "请使用至少 16 个字符。"
-      }
+      },
+      "skipIfRunning": "如果上一次运行仍在进行，则跳过",
+      "skipIfRunningDescriptionWebhook": "运行进行期间，Webhook 请求会被确认并跳过。",
+      "skipIfRunningDescriptionScheduled": "在当前运行完成之前，计划运行会被跳过。"
     }
   },
   "sessionShare": {

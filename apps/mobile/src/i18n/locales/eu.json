@@ -2709,7 +2709,11 @@
         "options": "Aukerak"
       },
       "fileDiagnostics": "Fitxategi-diagnostikoak",
-      "diagnosticError": "Errorea"
+      "diagnosticError": "Errorea",
+      "loadingFullOutput": "Aurrebista bat erakusten. Irteera osoa kargatzen…",
+      "fullOutputUnavailable": "Irteera osoa jada ez dago erabilgarri. Aurrebista bat erakusten.",
+      "fullOutputTooLarge": "Irteera osoa handiegia da hemen erakusteko. Aurrebista bat erakusten.",
+      "fullOutputFailed": "Ezin izan da irteera osoa kargatu. Aurrebista bat erakusten."
     },
     "messageErrorBoundary": {
       "failedToRender": "Ezin izan da edukia bistaratu."
@@ -3176,6 +3180,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Emaitza moztu da."
+    },
+    "runtimeContinuation": {
+      "title": "Automatikoki jarraitu da",
+      "interrupted": "Aurreko erantzuna eten egin zen.",
+      "restarted": "Zerbitzaria berrabiarazi zen agentea lanean ari zen bitartean.",
+      "output-limit": "Erantzunak irteerako token-mugara iritsi da."
     }
   },
   "bootstrap": {
@@ -5288,7 +5298,10 @@
         "authHeaderRequired": "Sartu goiburuaren izena.",
         "authSecretRequired": "Sartu sekretu partekatua.",
         "authSecretTooShort": "Erabili gutxienez 16 karaktere."
-      }
+      },
+      "skipIfRunning": "Saltatu aurreko exekuzio bat oraindik abian bada",
+      "skipIfRunningDescriptionWebhook": "Webhook eskaerak jasotzat ematen dira eta saltatzen dira exekuzio bat abian den bitartean.",
+      "skipIfRunningDescriptionScheduled": "Programatutako exekuzioak saltatzen dira uneko exekuzioa amaitu arte."
     }
   },
   "sessionShare": {

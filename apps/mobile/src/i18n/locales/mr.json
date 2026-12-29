@@ -2709,7 +2709,11 @@
         "options": "पर्याय"
       },
       "fileDiagnostics": "फाइल डायग्नोस्टिक्स",
-      "diagnosticError": "त्रुटी"
+      "diagnosticError": "त्रुटी",
+      "loadingFullOutput": "पूर्वावलोकन दाखवत आहे. संपूर्ण आउटपुट लोड होत आहे…",
+      "fullOutputUnavailable": "संपूर्ण आउटपुट आता उपलब्ध नाही. पूर्वावलोकन दाखवत आहे.",
+      "fullOutputTooLarge": "संपूर्ण आउटपुट येथे दाखवण्यासाठी खूप मोठे आहे. पूर्वावलोकन दाखवत आहे.",
+      "fullOutputFailed": "संपूर्ण आउटपुट लोड करता आले नाही. पूर्वावलोकन दाखवत आहे."
     },
     "messageErrorBoundary": {
       "failedToRender": "मजकूर किंवा इतर सामग्री दाखवता आली नाही."
@@ -3176,6 +3180,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "निकाल छोटा केला."
+    },
+    "runtimeContinuation": {
+      "title": "स्वयंचलितपणे सुरू ठेवले",
+      "interrupted": "मागील प्रतिसाद खंडित झाला.",
+      "restarted": "एजंट काम करत असताना सर्व्हर पुन्हा सुरू झाला.",
+      "output-limit": "प्रतिसाद आउटपुट टोकन मर्यादेपर्यंत पोहोचला."
     }
   },
   "bootstrap": {
@@ -5288,7 +5298,10 @@
         "authHeaderRequired": "हेडर नाव प्रविष्ट करा.",
         "authSecretRequired": "सामायिक सीक्रेट प्रविष्ट करा.",
         "authSecretTooShort": "कमीत कमी 16 अक्षरे वापरा."
-      }
+      },
+      "skipIfRunning": "पूर्वीचा रन अजून सुरू असल्यास वगळा",
+      "skipIfRunningDescriptionWebhook": "रन सुरू असताना वेबहूक विनंत्या स्वीकारून वगळल्या जातात.",
+      "skipIfRunningDescriptionScheduled": "सध्याचा रन पूर्ण होईपर्यंत शेड्यूल केलेले रन वगळले जातात."
     }
   },
   "sessionShare": {

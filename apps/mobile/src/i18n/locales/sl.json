@@ -2817,7 +2817,11 @@
         "options": "Možnosti"
       },
       "fileDiagnostics": "Diagnostika datotek",
-      "diagnosticError": "Napaka"
+      "diagnosticError": "Napaka",
+      "loadingFullOutput": "Prikazan je predogled. Nalaganje celotnega izhoda…",
+      "fullOutputUnavailable": "Celotni izhod ni več na voljo. Prikazan je predogled.",
+      "fullOutputTooLarge": "Celotni izhod je prevelik za prikaz tukaj. Prikazan je predogled.",
+      "fullOutputFailed": "Celotnega izhoda ni bilo mogoče naložiti. Prikazan je predogled."
     },
     "messageErrorBoundary": {
       "failedToRender": "Vsebine ni bilo mogoče prikazati."
@@ -3300,6 +3304,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat je skrajšan."
+    },
+    "runtimeContinuation": {
+      "title": "Samodejno nadaljevano",
+      "interrupted": "Prejšnji odziv je bil prekinjen.",
+      "restarted": "Strežnik se je znova zagnal, medtem ko je agent deloval.",
+      "output-limit": "Odziv je dosegel omejitev izhodnih žetonov."
     }
   },
   "bootstrap": {
@@ -5480,7 +5490,10 @@
         "authHeaderRequired": "Vnesite ime zaglavja.",
         "authSecretRequired": "Vnesite skupno skrivnost.",
         "authSecretTooShort": "Uporabite vsaj 16 znakov."
-      }
+      },
+      "skipIfRunning": "Preskoči, če prejšnje izvajanje še poteka",
+      "skipIfRunningDescriptionWebhook": "Med potekom izvajanja se zahteve spletnega kavlja potrdijo in preskočijo.",
+      "skipIfRunningDescriptionScheduled": "Načrtovana izvajanja se preskočijo, dokler trenutno izvajanje ni končano."
     }
   },
   "sessionShare": {

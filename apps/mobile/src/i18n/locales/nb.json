@@ -2709,7 +2709,11 @@
         "options": "Alternativer"
       },
       "fileDiagnostics": "Fildiagnostikk",
-      "diagnosticError": "Feil"
+      "diagnosticError": "Feil",
+      "loadingFullOutput": "Viser en forhåndsvisning. Laster inn fullt utdata…",
+      "fullOutputUnavailable": "Fullt utdata er ikke lenger tilgjengelig. Viser en forhåndsvisning.",
+      "fullOutputTooLarge": "Fullt utdata er for stort til å vises her. Viser en forhåndsvisning.",
+      "fullOutputFailed": "Kunne ikke laste inn fullt utdata. Viser en forhåndsvisning."
     },
     "messageErrorBoundary": {
       "failedToRender": "Kunne ikke vise innholdet."
@@ -3176,6 +3180,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultatet er avkortet."
+    },
+    "runtimeContinuation": {
+      "title": "Fortsetter automatisk",
+      "interrupted": "Det forrige svaret ble avbrutt.",
+      "restarted": "Serveren ble startet på nytt mens agenten arbeidet.",
+      "output-limit": "Svaret nådde grensen for utdatatokens."
     }
   },
   "bootstrap": {
@@ -5288,7 +5298,10 @@
         "authHeaderRequired": "Skriv inn headernavnet.",
         "authSecretRequired": "Skriv inn den delte hemmeligheten.",
         "authSecretTooShort": "Bruk minst 16 tegn."
-      }
+      },
+      "skipIfRunning": "Hopp over hvis en tidligere kjøring fortsatt pågår",
+      "skipIfRunningDescriptionWebhook": "Webhook-forespørsler bekreftes og hoppes over mens en kjøring pågår.",
+      "skipIfRunningDescriptionScheduled": "Planlagte kjøringer hoppes over til den gjeldende kjøringen er fullført."
     }
   },
   "sessionShare": {

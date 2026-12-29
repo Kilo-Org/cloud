@@ -1,6 +1,7 @@
 'use client';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
+import { clearCachedAwsLaunchInstructions } from '@/components/cloud-agent-next/settings/aws-launch-instructions-cache';
 import { useInvalidateCloudAgentSettings } from './useCloudAgentSettings';
 
 export function useAwsComputeData(organizationId?: string) {
@@ -27,7 +28,10 @@ export function useAwsComputeData(organizationId?: string) {
       organizationId !== undefined
         ? client.organizations.awsCompute.prepare.mutate({ organizationId, accountId })
         : client.awsCompute.prepare.mutate({ accountId }),
-    onSuccess: invalidate,
+    onSuccess: async () => {
+      clearCachedAwsLaunchInstructions(cache, organizationId);
+      await invalidate();
+    },
   });
   const instructions = useMutation({
     mutationKey: [...statusOptions.queryKey, 'instructions'],
@@ -72,6 +76,7 @@ export function useAwsComputeData(organizationId?: string) {
           })
         : client.awsCompute.discardDraft.mutate({ generation }),
     onSuccess: async () => {
+      clearCachedAwsLaunchInstructions(cache, organizationId);
       instructions.reset();
       prepare.reset();
       validate.reset();
@@ -86,6 +91,7 @@ export function useAwsComputeData(organizationId?: string) {
         ? client.organizations.awsCompute.disconnect.mutate({ organizationId })
         : client.awsCompute.disconnect.mutate(),
     onSuccess: async () => {
+      clearCachedAwsLaunchInstructions(cache, organizationId);
       instructions.reset();
       prepare.reset();
       validate.reset();

@@ -2709,7 +2709,11 @@
         "options": "Opcións"
       },
       "fileDiagnostics": "Diagnósticos do ficheiro",
-      "diagnosticError": "Erro"
+      "diagnosticError": "Erro",
+      "loadingFullOutput": "Mostrando unha vista previa. Cargando a saída completa…",
+      "fullOutputUnavailable": "A saída completa xa non está dispoñible. Mostrando unha vista previa.",
+      "fullOutputTooLarge": "A saída completa é demasiado grande para mostrala aquí. Mostrando unha vista previa.",
+      "fullOutputFailed": "Non se puido cargar a saída completa. Mostrando unha vista previa."
     },
     "messageErrorBoundary": {
       "failedToRender": "Non se puido mostrar o contido."
@@ -3176,6 +3180,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultado truncado."
+    },
+    "runtimeContinuation": {
+      "title": "Continuada automaticamente",
+      "interrupted": "A resposta anterior foi interrompida.",
+      "restarted": "O servidor reiniciouse mentres o agente estaba a traballar.",
+      "output-limit": "A resposta acadou o límite de tokens de saída."
     }
   },
   "bootstrap": {
@@ -5288,7 +5298,10 @@
         "authHeaderRequired": "Introduce o nome da cabeceira.",
         "authSecretRequired": "Introduce o segredo compartido.",
         "authSecretTooShort": "Usa polo menos 16 caracteres."
-      }
+      },
+      "skipIfRunning": "Omitir se unha execución anterior aínda está en curso",
+      "skipIfRunningDescriptionWebhook": "As solicitudes de webhook confírmase e omítense mentres hai unha execución en curso.",
+      "skipIfRunningDescriptionScheduled": "As execucións programadas omítense ata que remate a execución actual."
     }
   },
   "sessionShare": {

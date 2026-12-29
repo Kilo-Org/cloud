@@ -2709,7 +2709,11 @@
         "options": "Keuses"
       },
       "fileDiagnostics": "Lêerdiagnostiek",
-      "diagnosticError": "Fout"
+      "diagnosticError": "Fout",
+      "loadingFullOutput": "Voorskou word gewys. Die volle uitset word gelaai…",
+      "fullOutputUnavailable": "Die volle uitset is nie meer beskikbaar nie. Voorskou word gewys.",
+      "fullOutputTooLarge": "Die volle uitset is te groot om hier te wys. Voorskou word gewys.",
+      "fullOutputFailed": "Die volle uitset kon nie gelaai word nie. Voorskou word gewys."
     },
     "messageErrorBoundary": {
       "failedToRender": "Die inhoud kon nie vertoon word nie."
@@ -3176,6 +3180,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultaat is afgekap."
+    },
+    "runtimeContinuation": {
+      "title": "Outomaties voortgesit",
+      "interrupted": "Die vorige antwoord is onderbreek.",
+      "restarted": "Die bediener het herbegin terwyl die agent besig was.",
+      "output-limit": "Die antwoord het die uitset-tokenlimiet bereik."
     }
   },
   "bootstrap": {
@@ -5288,7 +5298,10 @@
         "authHeaderRequired": "Voer die opskrifnaam in.",
         "authSecretRequired": "Voer die gedeelde geheim in.",
         "authSecretTooShort": "Gebruik minstens 16 karakters."
-      }
+      },
+      "skipIfRunning": "Slaan oor as ’n vorige lopie nog aan die gang is",
+      "skipIfRunningDescriptionWebhook": "Webhaakversoeke word erken en oorgeslaan terwyl ’n lopie aan die gang is.",
+      "skipIfRunningDescriptionScheduled": "Geskeduleerde lopies word oorgeslaan totdat die huidige lopie klaar is."
     }
   },
   "sessionShare": {

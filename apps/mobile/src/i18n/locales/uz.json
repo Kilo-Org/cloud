@@ -2709,7 +2709,11 @@
         "options": "Variantlar"
       },
       "fileDiagnostics": "Fayl diagnostikasi",
-      "diagnosticError": "Xato"
+      "diagnosticError": "Xato",
+      "loadingFullOutput": "Oldindan ko'rish ko'rsatilmoqda. To'liq chiqish yuklanmoqda…",
+      "fullOutputUnavailable": "To'liq chiqish endi mavjud emas. Oldindan ko'rish ko'rsatilmoqda.",
+      "fullOutputTooLarge": "To'liq chiqish bu yerda ko'rsatish uchun juda katta. Oldindan ko'rish ko'rsatilmoqda.",
+      "fullOutputFailed": "To'liq chiqishni yuklab bo'lmadi. Oldindan ko'rish ko'rsatilmoqda."
     },
     "messageErrorBoundary": {
       "failedToRender": "Mazmunni ko'rsatib bo'lmadi."
@@ -3176,6 +3180,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Natija qisqartirildi."
+    },
+    "runtimeContinuation": {
+      "title": "Avtomatik davom ettirildi",
+      "interrupted": "Oldingi javob to'xtatildi.",
+      "restarted": "Agent ishlayotgan paytda server qayta ishga tushdi.",
+      "output-limit": "Javob chiqish tokenlari chegarasiga yetdi."
     }
   },
   "bootstrap": {
@@ -5288,7 +5298,10 @@
         "authHeaderRequired": "Sarlavha nomini kiriting.",
         "authSecretRequired": "Umumiy sirni kiriting.",
         "authSecretTooShort": "Kamida 16 ta belgidan foydalaning."
-      }
+      },
+      "skipIfRunning": "Oldingi ishga tushirish hali davom etayotgan boʻlsa, oʻtkazib yuborish",
+      "skipIfRunningDescriptionWebhook": "Ishga tushirish davom etayotganda vebhook soʻrovlari qabul qilinadi va oʻtkazib yuboriladi.",
+      "skipIfRunningDescriptionScheduled": "Joriy ishga tushirish tugaguniga qadar jadval boʻyicha ishga tushirishlar oʻtkazib yuboriladi."
     }
   },
   "sessionShare": {

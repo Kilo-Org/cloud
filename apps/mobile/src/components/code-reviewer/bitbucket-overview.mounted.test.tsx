@@ -9,12 +9,14 @@ import { act, type TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { isolateLtrBidiText } from '@/lib/bidi';
 import {
   config,
   makeConfig,
   motion,
   orgBoundary,
   orgBoundaryCalls,
+  overviewRowsArgs,
   queryError,
   readiness,
   renderScreen,
@@ -99,6 +101,19 @@ describe('BitbucketOverview Automatic reviews workspace line', () => {
     const renderer = await renderScreen();
 
     expect(accountLines(renderer)).toEqual([]);
+  });
+});
+
+describe('BitbucketOverview compute row', () => {
+  it('keeps a saved allocation row reachable while compute offers are unavailable', async () => {
+    config.data = makeConfig({ sandboxAllocation: 'aws-ec2-8g' });
+
+    await renderScreen();
+    const args = overviewRowsArgs.current;
+
+    expect(args).not.toBeNull();
+    expect(args?.onOpenCompute).toBeTypeOf('function');
+    expect(args?.computeSubtitle).toBe(isolateLtrBidiText('aws-ec2-8g'));
   });
 });
 

@@ -1,5 +1,7 @@
 import { accessSync, constants, existsSync, statfsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { defineConfig } from 'vitest/config';
 import { pgCjsDependenciesPlugin } from './test/helpers/pg-cjs-plugin.js';
@@ -15,12 +17,20 @@ function resolveWarmCacheDir(): string | undefined {
     accessSync(WARM_VITE_CACHE_ROOT, constants.W_OK);
     const fsStats = statfsSync(WARM_VITE_CACHE_ROOT);
     if (fsStats.blocks > 0 && fsStats.bavail / fsStats.blocks <= 0.2) return undefined;
-    return `${WARM_VITE_CACHE_ROOT}/vite-cloud-agent-next`;
+    // Laned rows run two Vitest processes in one job; each lane gets its own
+    // cache root so concurrent dep-optimizer writes never share a directory.
+    return `${WARM_VITE_CACHE_ROOT}/vite-cloud-agent-next${process.env.CLOUD_AGENT_VITE_CACHE_SUFFIX ?? ''}`;
   } catch {
     return undefined;
   }
 }
 const warmCacheDir = resolveWarmCacheDir();
+// A laned row must never fall back to the shared default cacheDir: when the
+// warm root is unusable, each lane still gets its own cache under TMPDIR.
+const viteCacheSuffix = process.env.CLOUD_AGENT_VITE_CACHE_SUFFIX ?? '';
+const lanedCacheDir =
+  warmCacheDir ??
+  (viteCacheSuffix === '' ? undefined : join(tmpdir(), `vite-cloud-agent-next${viteCacheSuffix}`));
 
 // `test/test-worker.ts` loads the uts-feed Worker's own `FeedReader` source by
 // relative path so the integration suite binds the real feed entrypoint. That
@@ -92,7 +102,7 @@ const GIT_COMMIT_SIGNER_STUB = `
 // Integration tests - run in Cloudflare Workers runtime via Miniflare
 // Use cloudflare:test utilities: env, runInDurableObject, createMessageBatch, etc.
 export default defineConfig({
-  ...(warmCacheDir ? { cacheDir: warmCacheDir } : {}),
+  ...(lanedCacheDir ? { cacheDir: lanedCacheDir } : {}),
   resolve: {
     alias: utsFeedWorkspaceAliases,
   },

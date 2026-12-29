@@ -99,7 +99,7 @@ const config: Config = {
   ],
   modulePathIgnorePatterns: ['<rootDir>/../../.worktrees/'],
   transformIgnorePatterns: [
-    'node_modules/.pnpm/(?!(@assistant-ui|assistant-cloud|assistant-stream|radix-ui|zustand|safe-content-frame|nanoid@|@pierre\\+diffs|@octokit|universal-user-agent|universal-github-app-jwt|before-after-hook|bottleneck|p-limit|yocto-queue|jose@|ai@|@ai-sdk|@standard-schema|@workflow|eventsource-parser|cbor2|@cto\\.af|asn1js@|@peculiar\\+asn1-schema|@peculiar\\+asn1-x509|@peculiar\\+utils|htmlparser2@|domhandler@|domutils@|dom-serializer@|domelementtype@|entities@|@linear\\+sdk@|archiver@|zip-stream@|compress-commons@|crc32-stream@|is-stream@))',
+    'node_modules/.pnpm/(?!(@assistant-ui|assistant-cloud|assistant-stream|radix-ui|zustand|safe-content-frame|nanoid@|@pierre\\+diffs|@octokit|universal-user-agent|universal-github-app-jwt|before-after-hook|bottleneck|p-limit|yocto-queue|jose@|ai@|@ai-sdk|@standard-schema|@workflow|eventsource-parser|cbor2|@cto\\.af|asn1js@|uuid@|@peculiar\\+asn1-schema|@peculiar\\+asn1-x509|@peculiar\\+utils|htmlparser2@|domhandler@|domutils@|dom-serializer@|domelementtype@|entities@|@linear\\+sdk@|archiver@|zip-stream@|compress-commons@|crc32-stream@|is-stream@))',
   ],
 
   // Parallel execution configuration

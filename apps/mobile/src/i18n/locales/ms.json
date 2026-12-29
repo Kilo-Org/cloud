@@ -5242,7 +5242,17 @@
     "autoRoutingModeDescription": "Pilih Ketepatan terbaik bagi setiap dolar, Ketepatan terbaik atau Paling murah, atau warisi mod setiap ahli.",
     "customRoutersTitle": "Penghala tersuai",
     "customRoutersDescription": "Halakan permintaan merentas kumpulan model pilihan anda, dengan status entri dan kemajuan penanda aras.",
-    "openAutoRouting": "Buka penghalaan automatik"
+    "openAutoRouting": "Buka penghalaan automatik",
+    "modelDetailsAction": "Butiran model untuk {{model}}",
+    "modelId": "ID Model",
+    "contextLength": "Panjang konteks",
+    "inputModalities": "Modaliti input",
+    "outputModalities": "Modaliti output",
+    "retiresOn": "Ditarik balik",
+    "referencePricing": "Harga rujukan",
+    "referencePricingNote": "Kadar katalog rujukan setiap juta token. Bil organisasi anda mungkin berbeza.",
+    "priceVaries": "Berbeza-beza",
+    "pricePerMillion": "{{price}}/1J token"
   },
   "settingsSearch": {
     "placeholder": "Cari keutamaan",

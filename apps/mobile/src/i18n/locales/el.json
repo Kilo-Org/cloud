@@ -5328,7 +5328,17 @@
     "autoRoutingModeDescription": "Επιλέξτε Καλύτερη ακρίβεια ανά δολάριο, Καλύτερη ακρίβεια ή Φθηνότερο, ή κληρονομήστε τη λειτουργία κάθε μέλους.",
     "customRoutersTitle": "Προσαρμοσμένοι δρομολογητές",
     "customRoutersDescription": "Δρομολογήστε αιτήματα σε ένα σύνολο μοντέλων που επιλέγετε, με κατάσταση καταχώρισης και πρόοδο συγκριτικής αξιολόγησης.",
-    "openAutoRouting": "Άνοιγμα Αυτόματης δρομολόγησης"
+    "openAutoRouting": "Άνοιγμα Αυτόματης δρομολόγησης",
+    "modelDetailsAction": "Λεπτομέρειες μοντέλου για {{model}}",
+    "modelId": "ID μοντέλου",
+    "contextLength": "Μήκος περιβάλλοντος",
+    "inputModalities": "Τύποι εισόδου",
+    "outputModalities": "Τύποι εξόδου",
+    "retiresOn": "Αποσύρεται",
+    "referencePricing": "Τιμολόγηση αναφοράς",
+    "referencePricingNote": "Τιμές καταλόγου αναφοράς ανά εκατομμύριο tokens. Ο λογαριασμός του οργανισμού σας ενδέχεται να διαφέρει.",
+    "priceVaries": "Ποικίλλει",
+    "pricePerMillion": "{{price}}/1 εκατ. tokens"
   },
   "settingsSearch": {
     "placeholder": "Αναζήτηση προτιμήσεων",

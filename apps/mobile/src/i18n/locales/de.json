@@ -5328,7 +5328,17 @@
     "autoRoutingModeDescription": "Wähle Beste Genauigkeit pro Dollar, Beste Genauigkeit oder Günstigste, oder übernimm den Modus jedes Mitglieds.",
     "customRoutersTitle": "Benutzerdefinierte Router",
     "customRoutersDescription": "Leite Anfragen über einen Pool selbst gewählter Modelle weiter, mit Eintragsstatus und Benchmark-Fortschritt.",
-    "openAutoRouting": "Auto-Routing öffnen"
+    "openAutoRouting": "Auto-Routing öffnen",
+    "modelDetailsAction": "Modelldetails für {{model}}",
+    "modelId": "Modell-ID",
+    "contextLength": "Kontextlänge",
+    "inputModalities": "Eingabemodalitäten",
+    "outputModalities": "Ausgabemodalitäten",
+    "retiresOn": "Wird eingestellt",
+    "referencePricing": "Referenzpreise",
+    "referencePricingNote": "Referenztarife des Katalogs pro Million Tokens. Die Abrechnung deiner Organisation kann abweichen.",
+    "priceVaries": "Variiert",
+    "pricePerMillion": "{{price}}/1 Mio. Tokens"
   },
   "settingsSearch": {
     "placeholder": "Einstellungen suchen",

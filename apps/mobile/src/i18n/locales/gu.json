@@ -5328,7 +5328,17 @@
     "autoRoutingModeDescription": "શ્રેષ્ઠ ચોકસાઈ પ્રતિ ડોલર, શ્રેષ્ઠ ચોકસાઈ અથવા સૌથી સસ્તું પસંદ કરો, અથવા દરેક સભ્યનો મોડ વારસામાં લો.",
     "customRoutersTitle": "કસ્ટમ રાઉટર્સ",
     "customRoutersDescription": "તમે પસંદ કરો તે મોડેલોના પૂલમાં વિનંતીઓ રૂટ કરો, એન્ટ્રી સ્ટેટસ અને બેન્ચમાર્ક પ્રગતિ સાથે.",
-    "openAutoRouting": "ઓટો રૂટિંગ ખોલો"
+    "openAutoRouting": "ઓટો રૂટિંગ ખોલો",
+    "modelDetailsAction": "{{model}} માટે મોડેલ વિગતો",
+    "modelId": "મોડેલ ID",
+    "contextLength": "સંદર્ભ લંબાઈ",
+    "inputModalities": "ઇનપુટ મોડાલિટીઝ",
+    "outputModalities": "આઉટપુટ મોડાલિટીઝ",
+    "retiresOn": "રિટાયર થાય છે",
+    "referencePricing": "સંદર્ભ કિંમત",
+    "referencePricingNote": "પ્રતિ મિલિયન ટોકન માટે સંદર્ભ કેટલોગ દરો. તમારી સંસ્થાનું બિલ અલગ હોઈ શકે છે.",
+    "priceVaries": "બદલાય છે",
+    "pricePerMillion": "{{price}}/1M ટોકન"
   },
   "settingsSearch": {
     "placeholder": "પસંદગીઓ શોધો",

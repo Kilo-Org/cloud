@@ -5239,7 +5239,17 @@
     "autoRoutingModeDescription": "달러당 최고 정확도, 최고 정확도 또는 최저 비용을 선택하거나 각 구성원의 모드를 상속하세요.",
     "customRoutersTitle": "사용자 지정 라우터",
     "customRoutersDescription": "선택한 모델 풀을 통해 요청을 라우팅하고 항목 상태와 벤치마크 진행 상황을 확인할 수 있습니다",
-    "openAutoRouting": "자동 라우팅 열기"
+    "openAutoRouting": "자동 라우팅 열기",
+    "modelDetailsAction": "{{model}}의 모델 세부 정보",
+    "modelId": "모델 ID",
+    "contextLength": "컨텍스트 길이",
+    "inputModalities": "입력 모달리티",
+    "outputModalities": "출력 모달리티",
+    "retiresOn": "지원 종료",
+    "referencePricing": "참고 가격",
+    "referencePricingNote": "백만 토큰당 참고 카탈로그 요금입니다. 조직의 청구 금액은 다를 수 있습니다.",
+    "priceVaries": "변동",
+    "pricePerMillion": "{{price}}/100만 토큰"
   },
   "settingsSearch": {
     "placeholder": "환경설정 검색",

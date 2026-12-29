@@ -52,6 +52,11 @@ type KvRowProps = {
   /** Extra classes for the value text only (e.g. `uppercase` for a status readout). */
   valueClassName?: string;
   /**
+   * Place the value under the label instead of sharing its line, so a long or
+   * mixed-script value keeps the row's full width instead of truncating.
+   */
+  stackValue?: boolean;
+  /**
    * Replaces the spoken label of the value node (e.g. a masked amount speaks
    * "Balance hidden" instead of the hidden characters).
    */
@@ -127,6 +132,7 @@ export function KvRow({
   selectable,
   caption,
   valueClassName,
+  stackValue = false,
   valueAccessibilityLabel,
   valueDirection,
   valueEllipsizeMode,
@@ -144,7 +150,7 @@ export function KvRow({
   // the label held its natural width and the value was cut to a few letters
   // ("$50.00" and "None yet" at the largest Android font). The value moves
   // under the label, where both have the row's full width.
-  const stacked = useIsLargeFontScale();
+  const stacked = useIsLargeFontScale() || stackValue;
   const labelShrinks = stacked || labelShrink;
   const labelNode = (
     <View
@@ -198,7 +204,7 @@ export function KvRow({
         hitSlop={hitSlop}
       >
         {labelNode}
-        <View className="mt-0.5 items-start">{valueNode}</View>
+        <View className="mt-0.5 w-full items-start">{valueNode}</View>
       </RowFrame>
     );
   }

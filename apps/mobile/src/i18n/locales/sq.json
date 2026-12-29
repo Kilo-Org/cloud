@@ -5328,7 +5328,17 @@
     "autoRoutingModeDescription": "Zgjidhni Saktësia më e mirë për dollar, Saktësia më e mirë ose Më e lira, ose trashëgoni mënyrën e secilit anëtar.",
     "customRoutersTitle": "Rrugëzues të personalizuar",
     "customRoutersDescription": "Rrugëzoni kërkesat nëpër një grup modelesh që zgjidhni, me statusin e hyrjes dhe progresin e benchmark-ut.",
-    "openAutoRouting": "Hap Rrugëzimin automatik"
+    "openAutoRouting": "Hap Rrugëzimin automatik",
+    "modelDetailsAction": "Detajet e modelit për {{model}}",
+    "modelId": "ID e modelit",
+    "contextLength": "Gjatësia e kontekstit",
+    "inputModalities": "Modalitetet e hyrjes",
+    "outputModalities": "Modalitetet e daljes",
+    "retiresOn": "Tërhiqet",
+    "referencePricing": "Çmimi i referencës",
+    "referencePricingNote": "Tarifat e katalogut të referencës për milion tokenë. Fatura e organizatës tuaj mund të ndryshojë.",
+    "priceVaries": "Ndryshon",
+    "pricePerMillion": "{{price}}/1M tokenë"
   },
   "settingsSearch": {
     "placeholder": "Kërkim preferencash",

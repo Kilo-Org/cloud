@@ -5328,7 +5328,17 @@
     "autoRoutingModeDescription": "Piliin ang pinakamahusay na katumpakan bawat dolyar, pinakamahusay na katumpakan, o pinakamura, o manahin ang mode ng bawat miyembro.",
     "customRoutersTitle": "Mga custom na router",
     "customRoutersDescription": "I-route ang mga request sa isang pool ng mga modelong pipiliin mo, kasama ang status ng entry at progreso ng benchmark.",
-    "openAutoRouting": "Buksan ang Awtomatikong pag-route"
+    "openAutoRouting": "Buksan ang Awtomatikong pag-route",
+    "modelDetailsAction": "Mga detalye ng modelo para sa {{model}}",
+    "modelId": "ID ng modelo",
+    "contextLength": "Haba ng context",
+    "inputModalities": "Mga modality ng input",
+    "outputModalities": "Mga modality ng output",
+    "retiresOn": "Mag-eexpire",
+    "referencePricing": "Reference na pagpepresyo",
+    "referencePricingNote": "Mga rate ng reference catalog bawat milyong token. Maaaring magkaiba ang bill ng organisasyon mo.",
+    "priceVaries": "Nag-iiba",
+    "pricePerMillion": "{{price}}/1M token"
   },
   "settingsSearch": {
     "placeholder": "Maghanap sa mga kagustuhan",

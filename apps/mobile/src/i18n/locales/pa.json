@@ -5328,7 +5328,17 @@
     "autoRoutingModeDescription": "ਪ੍ਰਤੀ ਡਾਲਰ ਸਭ ਤੋਂ ਵਧੀਆ ਸ਼ੁੱਧਤਾ, ਸਭ ਤੋਂ ਵਧੀਆ ਸ਼ੁੱਧਤਾ, ਜਾਂ ਸਭ ਤੋਂ ਸਸਤਾ ਚੁਣੋ, ਜਾਂ ਹਰ ਮੈਂਬਰ ਦਾ ਮੋਡ ਅਪਣਾਓ।",
     "customRoutersTitle": "ਕਸਟਮ ਰਾਊਟਰ",
     "customRoutersDescription": "ਤੁਹਾਡੇ ਚੁਣੇ ਮਾਡਲਾਂ ਦੇ ਪੂਲ ਵਿੱਚ ਬੇਨਤੀਆਂ ਰੂਟ ਕਰੋ, ਜਿਸ ਵਿੱਚ ਐਂਟਰੀ ਸਥਿਤੀ ਅਤੇ ਬੈਂਚਮਾਰਕ ਪ੍ਰਗਤੀ ਸ਼ਾਮਲ ਹੈ।",
-    "openAutoRouting": "ਆਟੋ ਰੂਟਿੰਗ ਖੋਲ੍ਹੋ"
+    "openAutoRouting": "ਆਟੋ ਰੂਟਿੰਗ ਖੋਲ੍ਹੋ",
+    "modelDetailsAction": "{{model}} ਲਈ ਮਾਡਲ ਵੇਰਵੇ",
+    "modelId": "ਮਾਡਲ ID",
+    "contextLength": "ਸੰਦਰਭ ਲੰਬਾਈ",
+    "inputModalities": "ਇਨਪੁਟ ਮੋਡਾਲਿਟੀਆਂ",
+    "outputModalities": "ਆਊਟਪੁਟ ਮੋਡਾਲਿਟੀਆਂ",
+    "retiresOn": "ਖਤਮ ਹੁੰਦਾ ਹੈ",
+    "referencePricing": "ਸੰਦਰਭ ਕੀਮਤ",
+    "referencePricingNote": "ਪ੍ਰਤੀ ਮਿਲੀਅਨ ਟੋਕਨ ਸੰਦਰਭ ਕੈਟਾਲਾਗ ਦਰਾਂ। ਤੁਹਾਡੇ ਸੰਗਠਨ ਦਾ ਬਿੱਲ ਵੱਖਰਾ ਹੋ ਸਕਦਾ ਹੈ।",
+    "priceVaries": "ਵੱਖ-ਵੱਖ",
+    "pricePerMillion": "{{price}}/1M ਟੋਕਨ"
   },
   "settingsSearch": {
     "placeholder": "ਤਰਜੀਹਾਂ ਦੀ ਖੋਜ",

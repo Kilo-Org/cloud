@@ -5704,7 +5704,17 @@
     "autoRoutingModeDescription": "اختر Best accuracy per dollar أو Best accuracy أو Cheapest، أو ورّث وضع كل عضو.",
     "customRoutersTitle": "الموجّهات المخصصة",
     "customRoutersDescription": "وجّه الطلبات عبر مجموعة من النماذج تختارها، مع حالة الإدخال وتقدّم القياس المرجعي.",
-    "openAutoRouting": "فتح التوجيه التلقائي"
+    "openAutoRouting": "فتح التوجيه التلقائي",
+    "modelDetailsAction": "تفاصيل النموذج لـ {{model}}",
+    "modelId": "معرّف النموذج",
+    "contextLength": "طول السياق",
+    "inputModalities": "أنماط الإدخال",
+    "outputModalities": "أنماط الإخراج",
+    "retiresOn": "يتوقف في",
+    "referencePricing": "أسعار مرجعية",
+    "referencePricingNote": "أسعار الكتالوج المرجعية لكل مليون رمز. قد تختلف فاتورة مؤسستك.",
+    "priceVaries": "يختلف",
+    "pricePerMillion": "{{price}}/مليون رمز"
   },
   "settingsSearch": {
     "placeholder": "البحث في الإعدادات",

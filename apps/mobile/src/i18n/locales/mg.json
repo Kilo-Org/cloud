@@ -5328,7 +5328,17 @@
     "autoRoutingModeDescription": "Safidio ny Fahitsiana tsara indrindra isaky ny dolara, Fahitsiana tsara indrindra, na Mora indrindra, na mandova ny fomba an'ny mpikambana tsirairay.",
     "customRoutersTitle": "Lalana namboarina",
     "customRoutersDescription": "Ampandehano ny fangatahana amin'ny vondron'ny modely nofidinao, miaraka amin'ny satahidin'ny fidirana sy ny fandrosoan'ny benchmark.",
-    "openAutoRouting": "Sokafy ny fandefasana mandeha ho azy"
+    "openAutoRouting": "Sokafy ny fandefasana mandeha ho azy",
+    "modelDetailsAction": "Mombamomba ny modely ho an'ny {{model}}",
+    "modelId": "ID-n'ny modely",
+    "contextLength": "Halavan'ny konteksta",
+    "inputModalities": "Karazana fampidirana",
+    "outputModalities": "Karazana famoahana",
+    "retiresOn": "Misotra",
+    "referencePricing": "Vidiny fanondroana",
+    "referencePricingNote": "Ny saran'ny katalaogin'ny fanondro isaky ny tapitrisa tokena. Mety tsy hitovy amin'izany ny faktioran'ny fikambananao.",
+    "priceVaries": "Miovaova",
+    "pricePerMillion": "{{price}}/1 tapitrisa tokena"
   },
   "settingsSearch": {
     "placeholder": "Karohy ny safidy",

@@ -60,10 +60,17 @@ primitiveText.set(createElement);
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ mutedForeground: '#8A8680' }),
 }));
-vi.mock('@/lib/rtl-text', () => ({
-  LTR_TEXT_DIRECTION: { direction: 'ltr', writingDirection: 'ltr' },
-  RTL_WRITING_DIRECTION: { writingDirection: 'rtl' },
-}));
+vi.mock('@/lib/rtl-text', () => {
+  const ltr: { direction: 'ltr'; writingDirection: 'ltr'; textAlign?: 'right' } = {
+    direction: 'ltr',
+    writingDirection: 'ltr',
+  };
+  return {
+    LTR_TEXT_DIRECTION: ltr,
+    RTL_WRITING_DIRECTION: { writingDirection: 'rtl' },
+    ltrValueTextStyle: () => (i18nManager.isRTL ? { ...ltr, textAlign: 'right' } : ltr),
+  };
+});
 
 // The merged suite keeps the row's real class merge (`cn`) for the face and
 // status cases, and the harness renderer resolves the value style itself.

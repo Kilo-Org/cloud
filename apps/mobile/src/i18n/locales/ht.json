@@ -5328,7 +5328,17 @@
     "autoRoutingModeDescription": "Chwazi Pi bon presizyon pou chak dola, Pi bon presizyon, oswa Pi bon mache, oswa eritye mòd chak manm.",
     "customRoutersTitle": "Woutè pèsonalize",
     "customRoutersDescription": "Dirije demann yo atravè yon gwoup modèl ou chwazi, ak estati antre ak pwogrè benchmark.",
-    "openAutoRouting": "Louvri woutaj otomatik"
+    "openAutoRouting": "Louvri woutaj otomatik",
+    "modelDetailsAction": "Detay modèl pou {{model}}",
+    "modelId": "ID modèl",
+    "contextLength": "Longè kontèks",
+    "inputModalities": "Modalite antre",
+    "outputModalities": "Modalite sòti",
+    "retiresOn": "Retire",
+    "referencePricing": "Pri referans",
+    "referencePricingNote": "To katalòg referans yo pou chak milyon token. Fakti òganizasyon w lan ka diferan.",
+    "priceVaries": "Ka varye",
+    "pricePerMillion": "{{price}}/1M token"
   },
   "settingsSearch": {
     "placeholder": "Non preferans lan",

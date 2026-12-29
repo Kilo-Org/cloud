@@ -5328,7 +5328,17 @@
     "autoRoutingModeDescription": "Dolar başına en iyi doğruluk, En iyi doğruluk veya En ucuz seçeneğini belirleyin ya da her üyenin modunu devralın.",
     "customRoutersTitle": "Özel yönlendiriciler",
     "customRoutersDescription": "Seçtiğiniz model havuzu genelinde istekleri yönlendirin; giriş durumu ve kıyaslama ilerlemesi ile birlikte.",
-    "openAutoRouting": "Otomatik yönlendirmeyi aç"
+    "openAutoRouting": "Otomatik yönlendirmeyi aç",
+    "modelDetailsAction": "{{model}} için model ayrıntıları",
+    "modelId": "Model kimliği",
+    "contextLength": "Bağlam uzunluğu",
+    "inputModalities": "Giriş modaliteleri",
+    "outputModalities": "Çıkış modaliteleri",
+    "retiresOn": "Kullanımdan kalkma",
+    "referencePricing": "Referans fiyatlandırma",
+    "referencePricingNote": "Milyon token başına referans katalog ücretleri. Kuruluşunuzun faturası farklı olabilir.",
+    "priceVaries": "Değişken",
+    "pricePerMillion": "{{price}}/1 milyon token"
   },
   "settingsSearch": {
     "placeholder": "Tercih ara",

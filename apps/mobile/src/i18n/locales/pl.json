@@ -5516,7 +5516,17 @@
     "autoRoutingModeDescription": "Wybierz opcję Najlepsza dokładność na dolara, Najlepsza dokładność lub Najtaniej, albo dziedzicz tryb każdego członka.",
     "customRoutersTitle": "Niestandardowe routery",
     "customRoutersDescription": "Kieruj żądania przez wybraną pulę modeli, ze statusem wpisów i postępem benchmarku.",
-    "openAutoRouting": "Otwórz automatyczne kierowanie"
+    "openAutoRouting": "Otwórz automatyczne kierowanie",
+    "modelDetailsAction": "Szczegóły modelu {{model}}",
+    "modelId": "Identyfikator modelu",
+    "contextLength": "Długość kontekstu",
+    "inputModalities": "Modalności wejściowe",
+    "outputModalities": "Modalności wyjściowe",
+    "retiresOn": "Wycofanie",
+    "referencePricing": "Ceny referencyjne",
+    "referencePricingNote": "Referencyjne stawki katalogowe za milion tokenów. Rachunek Twojej organizacji może się różnić.",
+    "priceVaries": "Zmienna",
+    "pricePerMillion": "{{price}}/1 mln tokenów"
   },
   "settingsSearch": {
     "placeholder": "Szukaj w preferencjach",

@@ -5516,7 +5516,17 @@
     "autoRoutingModeDescription": "Vyberte Najlepšia presnosť za dolár, Najlepšia presnosť alebo Najlacnejšie, prípadne zdediť režim každého člena.",
     "customRoutersTitle": "Vlastné smerovače",
     "customRoutersDescription": "Smerujte požiadavky naprieč súborom modelov, ktorý si vyberiete, so stavom položiek a priebehom benchmarku.",
-    "openAutoRouting": "Otvoriť Automatické smerovanie"
+    "openAutoRouting": "Otvoriť Automatické smerovanie",
+    "modelDetailsAction": "Detaily modelu pre {{model}}",
+    "modelId": "ID modelu",
+    "contextLength": "Dĺžka kontextu",
+    "inputModalities": "Vstupné modality",
+    "outputModalities": "Výstupné modality",
+    "retiresOn": "Vyradí sa",
+    "referencePricing": "Referenčné ceny",
+    "referencePricingNote": "Referenčné sadzby katalógu za milión tokenov. Faktúra vašej organizácie sa môže líšiť.",
+    "priceVaries": "Líši sa",
+    "pricePerMillion": "{{price}}/1 mil. tokenov"
   },
   "settingsSearch": {
     "placeholder": "Hľadať predvoľby",

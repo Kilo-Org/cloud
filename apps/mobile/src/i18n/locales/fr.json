@@ -5422,7 +5422,17 @@
     "autoRoutingModeDescription": "Choisissez Meilleure précision par dollar, Meilleure précision ou Le moins cher, ou héritez du mode de chaque membre.",
     "customRoutersTitle": "Routeurs personnalisés",
     "customRoutersDescription": "Acheminez les requêtes sur un ensemble de modèles que vous choisissez, avec l'état des entrées et la progression des benchmarks.",
-    "openAutoRouting": "Ouvrir le routage automatique"
+    "openAutoRouting": "Ouvrir le routage automatique",
+    "modelDetailsAction": "Détails du modèle pour {{model}}",
+    "modelId": "ID du modèle",
+    "contextLength": "Longueur du contexte",
+    "inputModalities": "Modalités d'entrée",
+    "outputModalities": "Modalités de sortie",
+    "retiresOn": "Retiré le",
+    "referencePricing": "Tarification de référence",
+    "referencePricingNote": "Tarifs du catalogue de référence par million de tokens. La facture de votre organisation peut différer.",
+    "priceVaries": "Variable",
+    "pricePerMillion": "{{price}}/1 M tokens"
   },
   "settingsSearch": {
     "placeholder": "Rechercher une préférence",

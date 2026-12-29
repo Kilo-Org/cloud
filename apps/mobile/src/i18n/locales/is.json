@@ -5328,7 +5328,17 @@
     "autoRoutingModeDescription": "Veldu Besta nákvæmni á dollar, Besta nákvæmni eða Ódýrasta, eða erfa ham hvers meðlims.",
     "customRoutersTitle": "Sérsniðnir beinar",
     "customRoutersDescription": "Beindu beiðnum yfir safn líkana sem þú velur, með stöðu atriða og framvindu viðmiðunarprófana.",
-    "openAutoRouting": "Opna sjálfvirka leiðslu"
+    "openAutoRouting": "Opna sjálfvirka leiðslu",
+    "modelDetailsAction": "Líkanaupplýsingar fyrir {{model}}",
+    "modelId": "Líkanakenni",
+    "contextLength": "Samhengislengd",
+    "inputModalities": "Inntaksgerðir",
+    "outputModalities": "Úttaksgerðir",
+    "retiresOn": "Hættir",
+    "referencePricing": "Viðmiðunarverð",
+    "referencePricingNote": "Viðmiðunarverð í skránni á hverja milljón tákn. Reikningur samtakanna þinna getur verið annar.",
+    "priceVaries": "Breytilegt",
+    "pricePerMillion": "{{price}}/1M tákn"
   },
   "settingsSearch": {
     "placeholder": "Leita að kjörstillingum",

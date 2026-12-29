@@ -5328,7 +5328,17 @@
     "autoRoutingModeDescription": "Válassza a Legjobb pontosság dolláronként, a Legjobb pontosság vagy a Legolcsóbb lehetőséget, illetve örökölje az egyes tagok módját.",
     "customRoutersTitle": "Egyéni útválasztók",
     "customRoutersDescription": "Irányítsa a kéréseket az Ön által választott modellek készletén keresztül, belépési állapottal és benchmark-előrehaladással.",
-    "openAutoRouting": "Automatikus útvonalválasztás megnyitása"
+    "openAutoRouting": "Automatikus útvonalválasztás megnyitása",
+    "modelDetailsAction": "{{model}} modell részletei",
+    "modelId": "Modellazonosító",
+    "contextLength": "Kontextushossz",
+    "inputModalities": "Bemeneti modalitások",
+    "outputModalities": "Kimeneti modalitások",
+    "retiresOn": "Kivezetés",
+    "referencePricing": "Referenciaárazás",
+    "referencePricingNote": "A katalógus referenciaárai millió tokenenként értendők. A szervezet számlája ettől eltérhet.",
+    "priceVaries": "Változó",
+    "pricePerMillion": "{{price}}/1M token"
   },
   "settingsSearch": {
     "placeholder": "Beállítások keresése",

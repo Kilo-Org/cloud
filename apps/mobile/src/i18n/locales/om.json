@@ -5328,7 +5328,17 @@
     "autoRoutingModeDescription": "Qulqullina dollarii tokkoof caalaa, Qulqullina caalaa, yookaan Kan caalaa rakatu filadhu, yookaan haala miseensa hunda dhaali.",
     "customRoutersTitle": "Kallattiiwwan addaa",
     "customRoutersDescription": "Gaaffiiwwan moodeloota filatte tuuta keessa kallatti, haala seensaa fi adeemsa benchmark waliin.",
-    "openAutoRouting": "Kallattii ofumaa bani"
+    "openAutoRouting": "Kallattii ofumaa bani",
+    "modelDetailsAction": "Odeeffannoo moodelaa {{model}}",
+    "modelId": "ID moodelaa",
+    "contextLength": "Dheerina kontekstii",
+    "inputModalities": "Gosa galtee",
+    "outputModalities": "Gosa ba'aa",
+    "retiresOn": "Yeroo sooramu",
+    "referencePricing": "Gatii wabii",
+    "referencePricingNote": "Gatiin kaataalogii wabii token miliyoona tokkoof. Kaffaltiin dhaabbata keessanii garaagara ta'uu danda'a.",
+    "priceVaries": "Garaagara",
+    "pricePerMillion": "{{price}}/token miliyoona 1"
   },
   "settingsSearch": {
     "placeholder": "Barbaacha filannoowwanii",

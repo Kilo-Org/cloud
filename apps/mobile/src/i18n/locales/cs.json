@@ -5516,7 +5516,17 @@
     "autoRoutingModeDescription": "Zvolte Nejlepší přesnost za cenu, Nejvyšší přesnost nebo Nejlevnější, anebo převezměte režim každého člena.",
     "customRoutersTitle": "Vlastní směrovače",
     "customRoutersDescription": "Směrujte požadavky přes fond modelů, který si zvolíte, se stavem jednotlivých položek a průběhem benchmarků.",
-    "openAutoRouting": "Otevřít automatické směrování"
+    "openAutoRouting": "Otevřít automatické směrování",
+    "modelDetailsAction": "Podrobnosti modelu {{model}}",
+    "modelId": "ID modelu",
+    "contextLength": "Délka kontextu",
+    "inputModalities": "Vstupní modality",
+    "outputModalities": "Výstupní modality",
+    "retiresOn": "Vyřazení",
+    "referencePricing": "Referenční ceny",
+    "referencePricingNote": "Referenční sazby katalogu za milion tokenů. Fakturace vaší organizace se může lišit.",
+    "priceVaries": "Různé",
+    "pricePerMillion": "{{price}}/1 mil. tokenů"
   },
   "settingsSearch": {
     "placeholder": "Hledat předvolby",

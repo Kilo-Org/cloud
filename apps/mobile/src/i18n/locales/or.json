@@ -5328,7 +5328,17 @@
     "autoRoutingModeDescription": "ପ୍ରତି ଡଲାରରେ ସର୍ବୋତ୍ତମ ସଠିକତା, ସର୍ବୋତ୍ତମ ସଠିକତା, କିମ୍ବା ସବୁଠାରୁ ସସ୍ତା ବାଛନ୍ତୁ, କିମ୍ବା ପ୍ରତ୍ୟେକ ସଦସ୍ୟଙ୍କ ମୋଡ୍ ଉତ୍ତରାଧିକାର କରନ୍ତୁ।",
     "customRoutersTitle": "କଷ୍ଟମ ରାଉଟରଗୁଡ଼ିକ",
     "customRoutersDescription": "ଆପଣ ବାଛିଥିବା ମଡେଲଗୁଡ଼ିକର ପୁଲ୍ ମଧ୍ୟରେ ଅନୁରୋଧଗୁଡ଼ିକୁ ରୁଟ୍ କରନ୍ତୁ, ପ୍ରବେଶ ସ୍ଥିତି ଏବଂ ବେଞ୍ଚମାର୍କ ପ୍ରଗତି ସହିତ।",
-    "openAutoRouting": "ଅଟୋ ରାଉଟିଂ ଖୋଲନ୍ତୁ"
+    "openAutoRouting": "ଅଟୋ ରାଉଟିଂ ଖୋଲନ୍ତୁ",
+    "modelDetailsAction": "{{model}} ପାଇଁ ମଡେଲ ବିବରଣୀ",
+    "modelId": "ମଡେଲ ID",
+    "contextLength": "କଣ୍ଟେକ୍ସଟ ଲମ୍ବ",
+    "inputModalities": "ଇନପୁଟ ମୋଡାଲିଟିଗୁଡ଼ିକ",
+    "outputModalities": "ଆଉଟପୁଟ ମୋଡାଲିଟିଗୁଡ଼ିକ",
+    "retiresOn": "ଅବସର ପ୍ରାପ୍ତି",
+    "referencePricing": "ସନ୍ଦର୍ଭ ମୂଲ୍ୟ",
+    "referencePricingNote": "ପ୍ରତି ମିଲିୟନ ଟୋକେନ ପାଇଁ ସନ୍ଦର୍ଭ କାଟାଲଗ ଦର। ଆପଣଙ୍କ ସଂସ୍ଥାର ବିଲ୍ ଭିନ୍ନ ହୋଇପାରେ।",
+    "priceVaries": "ଭିନ୍ନ ହୁଏ",
+    "pricePerMillion": "{{price}}/1M ଟୋକେନ"
   },
   "settingsSearch": {
     "placeholder": "ପସନ୍ଦ ଖୋଜନ୍ତୁ",

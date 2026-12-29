@@ -5328,7 +5328,17 @@
     "autoRoutingModeDescription": "Välj Bästa noggrannhet per dollar, Bästa noggrannhet eller Billigast, eller ärv varje medlems läge.",
     "customRoutersTitle": "Anpassade routrar",
     "customRoutersDescription": "Dirigera begäranden över en pool med modeller som du väljer, med status för poster och benchmark-framsteg.",
-    "openAutoRouting": "Öppna Autorouting"
+    "openAutoRouting": "Öppna Autorouting",
+    "modelDetailsAction": "Modelldetaljer för {{model}}",
+    "modelId": "Modell-ID",
+    "contextLength": "Kontextlängd",
+    "inputModalities": "Indatamodaliteter",
+    "outputModalities": "Utdatamodaliteter",
+    "retiresOn": "Avvecklas",
+    "referencePricing": "Referensprissättning",
+    "referencePricingNote": "Referenskatalogpriser per miljon tokens. Din organisations faktura kan avvika.",
+    "priceVaries": "Varierar",
+    "pricePerMillion": "{{price}}/1 miljon tokens"
   },
   "settingsSearch": {
     "placeholder": "Sök inställningar",

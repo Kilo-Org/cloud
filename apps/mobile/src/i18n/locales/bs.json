@@ -5422,7 +5422,17 @@
     "autoRoutingModeDescription": "Odaberite najbolju tačnost po dolaru, najbolju tačnost ili najjeftinije, ili naslijedite način usmjeravanja svakog člana.",
     "customRoutersTitle": "Prilagođeni ruteri",
     "customRoutersDescription": "Usmjeravajte zahtjeve kroz skup modela koji odaberete, sa statusom stavke i napretkom benchmarka.",
-    "openAutoRouting": "Otvori automatsko usmjeravanje"
+    "openAutoRouting": "Otvori automatsko usmjeravanje",
+    "modelDetailsAction": "Detalji modela za {{model}}",
+    "modelId": "ID modela",
+    "contextLength": "Dužina konteksta",
+    "inputModalities": "Ulazne modalnosti",
+    "outputModalities": "Izlazne modalnosti",
+    "retiresOn": "Prestaje",
+    "referencePricing": "Referentne cijene",
+    "referencePricingNote": "Referentne stope kataloga po milion tokena. Račun vaše organizacije može se razlikovati.",
+    "priceVaries": "Varira",
+    "pricePerMillion": "{{price}}/1M tokena"
   },
   "settingsSearch": {
     "placeholder": "Pretraga postavki",

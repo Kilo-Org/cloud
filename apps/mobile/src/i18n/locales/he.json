@@ -5422,7 +5422,17 @@
     "autoRoutingModeDescription": "בחר את הדיוק הטוב ביותר לכל דולר, הדיוק הטוב ביותר או הזול ביותר, או ירש את המצב של כל חבר.",
     "customRoutersTitle": "נתבים מותאמים אישית",
     "customRoutersDescription": "נתב בקשות דרך מאגר מודלים שבחרת, עם סטטוס כניסה והתקדמות בנצ'מרק.",
-    "openAutoRouting": "פתח ניתוב אוטומטי"
+    "openAutoRouting": "פתח ניתוב אוטומטי",
+    "modelDetailsAction": "פרטי מודל עבור {{model}}",
+    "modelId": "מזהה מודל",
+    "contextLength": "אורך הקשר",
+    "inputModalities": "מודאליות קלט",
+    "outputModalities": "מודאליות פלט",
+    "retiresOn": "יוצא משימוש",
+    "referencePricing": "תמחור ייחוס",
+    "referencePricingNote": "תעריפי קטלוג ייחוס למיליון טוקנים. החשבון של הארגון שלך עשוי להיות שונה.",
+    "priceVaries": "משתנה",
+    "pricePerMillion": "{{price}}/1M טוקנים"
   },
   "settingsSearch": {
     "placeholder": "חיפוש העדפות",

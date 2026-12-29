@@ -5328,7 +5328,17 @@
     "autoRoutingModeDescription": "Изберете Најдобра точност по долар, Најдобра точност или Најевтино, или наследете го режимот на секој член.",
     "customRoutersTitle": "Прилагодени рутери",
     "customRoutersDescription": "Насочувајте барања низ група модели што ја избирате, со статус на ставките и напредок на бенчмаркот.",
-    "openAutoRouting": "Отвори автоматско насочување"
+    "openAutoRouting": "Отвори автоматско насочување",
+    "modelDetailsAction": "Детали за моделот {{model}}",
+    "modelId": "ID на модел",
+    "contextLength": "Должина на контекст",
+    "inputModalities": "Влезни модалности",
+    "outputModalities": "Излезни модалности",
+    "retiresOn": "Се повлекува",
+    "referencePricing": "Референтни цени",
+    "referencePricingNote": "Референтни стапки од каталогот на милион токени. Сметката на вашата организација може да се разликува.",
+    "priceVaries": "Варира",
+    "pricePerMillion": "{{price}}/1M токени"
   },
   "settingsSearch": {
     "placeholder": "Пребарување поставки",

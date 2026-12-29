@@ -5242,7 +5242,17 @@
     "autoRoutingModeDescription": "เลือกความแม่นยำสูงสุดต่อค่าใช้จ่าย, ความแม่นยำสูงสุด หรือประหยัดที่สุด หรือสืบทอดโหมดของสมาชิกแต่ละราย",
     "customRoutersTitle": "เราเตอร์กำหนดเอง",
     "customRoutersDescription": "กำหนดเส้นทางคำขอผ่านกลุ่มโมเดลที่คุณเลือก พร้อมสถานะรายการและความคืบหน้าของการทดสอบประสิทธิภาพ",
-    "openAutoRouting": "เปิดการกำหนดเส้นทางอัตโนมัติ"
+    "openAutoRouting": "เปิดการกำหนดเส้นทางอัตโนมัติ",
+    "modelDetailsAction": "รายละเอียดโมเดลสำหรับ {{model}}",
+    "modelId": "ID โมเดล",
+    "contextLength": "ความยาวบริบท",
+    "inputModalities": "รูปแบบอินพุต",
+    "outputModalities": "รูปแบบเอาต์พุต",
+    "retiresOn": "เลิกใช้งาน",
+    "referencePricing": "ราคาอ้างอิง",
+    "referencePricingNote": "อัตราอ้างอิงในแค็ตตาล็อกต่อหนึ่งล้านโทเค็น ค่าใช้จ่ายขององค์กรคุณอาจแตกต่างออกไป",
+    "priceVaries": "แตกต่างกัน",
+    "pricePerMillion": "{{price}}/1 ล้านโทเค็น"
   },
   "settingsSearch": {
     "placeholder": "ค้นหาการตั้งค่า",

@@ -5610,7 +5610,17 @@
     "autoRoutingModeDescription": "Roghnaigh An cruinneas is fearr in aghaidh an dollar, An cruinneas is fearr, nó Is saoire, nó glac le mód gach comhalta mar oidhreacht.",
     "customRoutersTitle": "Ródóirí saincheaptha",
     "customRoutersDescription": "Ródáil iarratais ar fud comhthiomsaithe samhlacha a roghnaíonn tú, le stádas iontrála agus dul chun cinn tagarmharcála.",
-    "openAutoRouting": "Oscail Ródú uathoibríoch"
+    "openAutoRouting": "Oscail Ródú uathoibríoch",
+    "modelDetailsAction": "Sonraí samhla do {{model}}",
+    "modelId": "Aitheantas samhla",
+    "contextLength": "Fad comhthéacs",
+    "inputModalities": "Módúlachtaí ionchuir",
+    "outputModalities": "Módúlachtaí aschuir",
+    "retiresOn": "Dul ar scor",
+    "referencePricing": "Praghsáil tagartha",
+    "referencePricingNote": "Rátaí catalóige tagartha in aghaidh an mhilliúin comhartha. Féadfaidh bille d'eagraíocht a bheith difriúil.",
+    "priceVaries": "Athraíonn sé",
+    "pricePerMillion": "{{price}}/1M comhartha"
   },
   "settingsSearch": {
     "placeholder": "Cuardach roghanna",

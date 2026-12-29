@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- list search, framing and the model details affordance share one mounted suite. */
 import { createElement, Fragment } from 'react';
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -5,7 +6,8 @@ import { act, type ReactTestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 import { i18n } from '@/i18n';
 import { TAB_SCREEN_TRAILING_GAP } from '@/components/tab-screen';
-import { type ModelRow, modelRowNote } from '@/lib/organization/model-access';
+import { type AvailableModel, type ModelRow, modelRowNote } from '@/lib/organization/model-access';
+import { indexAvailableModelsById } from '@/lib/organization/model-details';
 
 import { ModelAllowList, ProviderAllowList } from './model-access-lists';
 
@@ -83,11 +85,18 @@ vi.mock('@/components/ui/search-field', () => ({ SearchField: 'SearchField' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/filter-chip', () => ({ FilterChip: 'FilterChip' }));
-vi.mock('@/components/ui/icons', () => ({ SearchX: 'SearchX' }));
+vi.mock('@/components/ui/icons', () => ({ Info: 'Info', SearchX: 'SearchX' }));
 vi.mock('@/components/ui/preference-row', () => ({ PreferenceRow: 'PreferenceRow' }));
 vi.mock('@/components/ui/row-group', () => ({
   RowGroupItem: 'RowGroupItem',
   rowGroupPosition: () => 'only',
+}));
+vi.mock('@/components/ui/row-trailing', () => ({ RowIconAction: 'RowIconAction' }));
+vi.mock('@/lib/hooks/use-theme-colors', () => ({
+  useThemeColors: () => ({ mutedForeground: '#000000' }),
+}));
+vi.mock('@/components/organization/model-details-sheet', () => ({
+  ModelDetailsSheet: 'ModelDetailsSheet',
 }));
 vi.mock('@/components/empty-state', () => ({ EmptyState: 'EmptyState' }));
 // The no-match state nests a surface so it can drop the reserve the screen's
@@ -111,9 +120,33 @@ async function mount(providers: readonly string[], names: Readonly<Record<string
 
 const MODELS = [{ id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4' }];
 
+function availableModel(id: string): AvailableModel {
+  return {
+    id,
+    name: id,
+    created: 0,
+    description: 'Details',
+    architecture: { input_modalities: ['text'], output_modalities: ['text'], tokenizer: 'test' },
+    top_provider: { is_moderated: false },
+    pricing: { prompt: '0.000003', completion: '0.000015' },
+    context_length: 200000,
+  };
+}
+
 /** The model list alone, over the rows a case names. */
-async function mountModelList(models: readonly ModelRow[]) {
-  const view = await renderWithProviders(createElement(ModelAllowList, { ...LIST_PROPS, models }));
+async function mountModelList(
+  models: readonly ModelRow[],
+  availableModels?: ReadonlyMap<string, AvailableModel>,
+  overrides: Readonly<{ disabled?: boolean }> = {}
+) {
+  const view = await renderWithProviders(
+    createElement(ModelAllowList, {
+      ...LIST_PROPS,
+      disabled: overrides.disabled ?? false,
+      models,
+      ...(availableModels === undefined ? {} : { availableModels }),
+    })
+  );
   renderer = view.renderer;
   return view.renderer.root;
 }
@@ -350,6 +383,70 @@ describe('ModelAllowList rows', () => {
     // not cost the row its retirement date.
     expect(rows(root)).toEqual([{ title: 'fixture-anthropic/model', subtitle: undefined }]);
     expect(root.findByType('PreferenceRow' as never).props.note).toBe(modelRowNote(model, i18n.t));
+  });
+});
+
+describe('ModelAllowList details affordance', () => {
+  it('shows an info action only for rows with available metadata and opens the sheet', async () => {
+    const metadata = availableModel('anthropic/claude:free');
+    const root = await mountModelList(
+      [
+        { id: 'anthropic/claude', name: 'Claude' },
+        { id: 'other/model', name: 'Other' },
+      ],
+      indexAvailableModelsById([metadata])
+    );
+    const [withDetails, withoutDetails] = root.findAllByType('PreferenceRow' as never);
+    expect(withoutDetails?.props.trailing).toBeUndefined();
+    const action = withDetails?.props.trailing as {
+      type: unknown;
+      props: {
+        label: unknown;
+        disabled: unknown;
+        children: { type: unknown };
+        onPress: () => void;
+      };
+    };
+    expect(action.type).toBe('RowIconAction');
+    expect(action.props.label).toBe(
+      i18n.t('organizationModelAccess.modelDetailsAction', { model: 'Claude' })
+    );
+    expect(action.props.disabled).toBeUndefined();
+    expect(action.props.children.type).toBe('Info');
+    act(() => {
+      action.props.onPress();
+    });
+    expect(root.findByType('ModelDetailsSheet' as never).props).toMatchObject({
+      visible: true,
+      model: metadata,
+    });
+  });
+
+  it.each([
+    { label: 'a read-only list', row: { id: 'openai/gpt', name: 'GPT' }, disabled: true },
+    {
+      label: 'an exempt model',
+      row: { id: 'openai/gpt', name: 'GPT', exempt: true },
+      disabled: false,
+    },
+  ])('keeps the info action enabled for $label', async ({ row, disabled }) => {
+    const metadata = availableModel('openai/gpt');
+    const root = await mountModelList([row], indexAvailableModelsById([metadata]), {
+      disabled,
+    });
+    const preference = root.findByType('PreferenceRow' as never);
+    expect(preference.props.disabled).toBe(true);
+    const action = preference.props.trailing as {
+      props: { disabled: unknown; onPress: () => void };
+    };
+    expect(action.props.disabled).toBeUndefined();
+    act(() => {
+      action.props.onPress();
+    });
+    expect(root.findByType('ModelDetailsSheet' as never).props).toMatchObject({
+      visible: true,
+      model: metadata,
+    });
   });
 });
 

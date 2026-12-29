@@ -5248,7 +5248,17 @@
     "autoRoutingModeDescription": "Yan Dára jùlọ ní ìtẹ́lọ́rùn fún dọ́là kan, Ìtẹ́lọ́rùn tó dára jùlọ, tàbí Tó kéré jùlọ ní owó, tàbí jogún ipò ọmọ ẹgbẹ́ kọ̀ọ̀kan.",
     "customRoutersTitle": "Àwọn olùtọ́sọ́nà aṣa",
     "customRoutersDescription": "Tọ́ àwọn ìbéèrè kọjá àkójọ àwọn àwòṣe tí o yan, pẹ̀lú ipò ìwọlé àti ìtẹ̀síwájú benchmark.",
-    "openAutoRouting": "Ṣí ìtọ́sọ́nà aládàáṣe"
+    "openAutoRouting": "Ṣí ìtọ́sọ́nà aládàáṣe",
+    "modelDetailsAction": "Àwọn kúlẹ̀kúlẹ̀ àwòṣe fún {{model}}",
+    "modelId": "ID àwòṣe",
+    "contextLength": "Gígùn àyíká ọ̀rọ̀",
+    "inputModalities": "Àwọn ọ̀nà ìtẹ́wọ́gbà",
+    "outputModalities": "Àwọn ọ̀nà ìjáde",
+    "retiresOn": "Yóò fẹ̀yìntì",
+    "referencePricing": "Iye owó ìtọ́kasí",
+    "referencePricingNote": "Àwọn ìwọ̀n ìtọ́kasí àkójọ fún mílíọ̀nù àwọn tọ́kẹ́nì kọ̀ọ̀kan. Ìdíyelé àjọ rẹ lè yàtọ̀.",
+    "priceVaries": "Ó yàtọ̀",
+    "pricePerMillion": "{{price}}/1M àwọn tọ́kẹ́nì"
   },
   "settingsSearch": {
     "placeholder": "Ṣàwárí àwọn ààyò",

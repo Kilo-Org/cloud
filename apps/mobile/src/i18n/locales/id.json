@@ -5244,7 +5244,17 @@
     "autoRoutingModeDescription": "Pilih Akurasi terbaik per dolar, Akurasi terbaik, atau Termurah, atau warisi mode setiap anggota.",
     "customRoutersTitle": "Perute kustom",
     "customRoutersDescription": "Rutekan permintaan melalui kumpulan model yang Anda pilih, dengan status entri dan kemajuan benchmark.",
-    "openAutoRouting": "Buka Perutean otomatis"
+    "openAutoRouting": "Buka Perutean otomatis",
+    "modelDetailsAction": "Detail model untuk {{model}}",
+    "modelId": "ID Model",
+    "contextLength": "Panjang konteks",
+    "inputModalities": "Modalitas input",
+    "outputModalities": "Modalitas output",
+    "retiresOn": "Dihentikan",
+    "referencePricing": "Harga referensi",
+    "referencePricingNote": "Tarif katalog referensi per juta token. Tagihan organisasi Anda mungkin berbeda.",
+    "priceVaries": "Bervariasi",
+    "pricePerMillion": "{{price}}/1 juta token"
   },
   "settingsSearch": {
     "placeholder": "Cari preferensi",

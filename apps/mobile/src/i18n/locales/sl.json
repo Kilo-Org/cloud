@@ -5516,7 +5516,17 @@
     "autoRoutingModeDescription": "Izberite med možnostmi Najboljša natančnost na dolar, Najboljša natančnost in Najcenejše ali podedujte način posameznega člana.",
     "customRoutersTitle": "Usmerjevalniki po meri",
     "customRoutersDescription": "Usmerjajte zahteve prek nabora modelov, ki ga izberete, s statusom vnosa in napredkom primerjalnega testiranja.",
-    "openAutoRouting": "Odpri samodejno usmerjanje"
+    "openAutoRouting": "Odpri samodejno usmerjanje",
+    "modelDetailsAction": "Podrobnosti modela za {{model}}",
+    "modelId": "ID modela",
+    "contextLength": "Dolžina konteksta",
+    "inputModalities": "Vhodne modalitete",
+    "outputModalities": "Izhodne modalitete",
+    "retiresOn": "Umik",
+    "referencePricing": "Referenčne cene",
+    "referencePricingNote": "Referenčne cene kataloga na milijon žetonov. Račun vaše organizacije se lahko razlikuje.",
+    "priceVaries": "Različno",
+    "pricePerMillion": "{{price}}/1 milijon žetonov"
   },
   "settingsSearch": {
     "placeholder": "Iskanje nastavitev",

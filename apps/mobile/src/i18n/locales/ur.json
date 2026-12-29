@@ -5328,7 +5328,17 @@
     "autoRoutingModeDescription": "فی ڈالر بہترین درستگی، بہترین درستگی، یا سب سے سستا منتخب کریں، یا ہر رکن کا موڈ وراثت میں لیں۔",
     "customRoutersTitle": "حسب ضرورت روٹرز",
     "customRoutersDescription": "آپ کے منتخب کردہ ماڈلز کے پول میں درخواستیں روٹ کریں، انٹری اسٹیٹس اور بینچ مارک کی پیش رفت کے ساتھ۔",
-    "openAutoRouting": "خودکار روٹنگ کھولیں"
+    "openAutoRouting": "خودکار روٹنگ کھولیں",
+    "modelDetailsAction": "{{model}} کے لیے ماڈل کی تفصیلات",
+    "modelId": "ماڈل آئی ڈی",
+    "contextLength": "سیاق و سباق کی لمبائی",
+    "inputModalities": "ان پٹ موڈیلٹیز",
+    "outputModalities": "آؤٹ پٹ موڈیلٹیز",
+    "retiresOn": "ریٹائر ہوتا ہے",
+    "referencePricing": "حوالہ جاتی قیمت",
+    "referencePricingNote": "حوالہ کیٹلاگ کی شرح فی ملین ٹوکنز۔ آپ کی تنظیم کا بل مختلف ہو سکتا ہے۔",
+    "priceVaries": "مختلف",
+    "pricePerMillion": "{{price}}/1M ٹوکنز"
   },
   "settingsSearch": {
     "placeholder": "ترجیحات کی تلاش",

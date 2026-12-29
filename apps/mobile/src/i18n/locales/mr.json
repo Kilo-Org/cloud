@@ -5328,7 +5328,17 @@
     "autoRoutingModeDescription": "सर्वोत्तम अचूकता प्रति डॉलर, सर्वोत्तम अचूकता किंवा सर्वात स्वस्त निवडा, किंवा प्रत्येक सदस्याचा मोड इनहेरिट करा.",
     "customRoutersTitle": "सानुकूल राउटर",
     "customRoutersDescription": "तुम्ही निवडलेल्या मॉडेलच्या पूलमध्ये विनंत्या राउट करा, एंट्री स्थिती आणि बेंचमार्क प्रगतीसह.",
-    "openAutoRouting": "ऑटो राउटिंग उघडा"
+    "openAutoRouting": "ऑटो राउटिंग उघडा",
+    "modelDetailsAction": "{{model}} साठी मॉडेल तपशील",
+    "modelId": "मॉडेल ID",
+    "contextLength": "संदर्भ लांबी",
+    "inputModalities": "इनपुट मोडॅलिटी",
+    "outputModalities": "आउटपुट मोडॅलिटी",
+    "retiresOn": "निवृत्त होते",
+    "referencePricing": "संदर्भ किंमत",
+    "referencePricingNote": "प्रति दशलक्ष टोकन संदर्भ कॅटलॉग दर. तुमच्या संस्थेचे बिल वेगळे असू शकते.",
+    "priceVaries": "बदलते",
+    "pricePerMillion": "{{price}}/1M टोकन"
   },
   "settingsSearch": {
     "placeholder": "प्राधान्यांचा शोध",

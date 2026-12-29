@@ -5328,7 +5328,17 @@
     "autoRoutingModeDescription": "Kōwhiria te Tika Pai mō ia Tāra, te Tika Pai, te Utu Iti Rawa rānei, ka whakamahi rānei i te aratau a ia mema.",
     "customRoutersTitle": "Ngā arataki ritenga",
     "customRoutersDescription": "Aratakina ngā tono puta noa i tētahi kohinga tauira e kōwhiria ana e koe, me te tūnga o te urunga me te ahunga whakamua o te inenga tohu.",
-    "openAutoRouting": "Whakatuwhera i te Arataki aunoa"
+    "openAutoRouting": "Whakatuwhera i te Arataki aunoa",
+    "modelDetailsAction": "Ngā taipitopito tauira mō {{model}}",
+    "modelId": "ID tauira",
+    "contextLength": "Roa horopaki",
+    "inputModalities": "Ngā āhuatanga whakauru",
+    "outputModalities": "Ngā āhuatanga whakaputa",
+    "retiresOn": "Ka whakamutua",
+    "referencePricing": "Utu tohutoro",
+    "referencePricingNote": "Ngā reiti putumōhio tohutoro mō ia miriona tohu. Ka rerekē pea te pire a tō whakahaere.",
+    "priceVaries": "Ka rerekē",
+    "pricePerMillion": "{{price}}/1M tohu"
   },
   "settingsSearch": {
     "placeholder": "Rapua ngā manakohanga",

@@ -5328,7 +5328,17 @@
     "autoRoutingModeDescription": "ಪ್ರತಿ ಡಾಲರ್‌ಗೆ ಅತ್ಯುತ್ತಮ ನಿಖರತೆ, ಅತ್ಯುತ್ತಮ ನಿಖರತೆ ಅಥವಾ ಅತ್ಯಂತ ಅಗ್ಗದದನ್ನು ಆಯ್ಕೆಮಾಡಿ ಅಥವಾ ಪ್ರತಿ ಸದಸ್ಯರ ಮೋಡ್‌ನ್ನು ಆನುವಂಶಿಕವಾಗಿ ಪಡೆಯಿರಿ.",
     "customRoutersTitle": "ಕಸ್ಟಮ್ ರೌಟರ್‌ಗಳು",
     "customRoutersDescription": "ನೀವು ಆಯ್ಕೆಮಾಡುವ ಮಾದರಿಗಳ ಪೂಲ್‌ನಾದ್ಯಂತ ವಿನಂತಿಗಳನ್ನು ಮಾರ್ಗನಿರ್ದೇಶಿಸಿ, ಎಂಟ್ರಿ ಸ್ಥಿತಿ ಮತ್ತು ಬೆಂಚ್‌ಮಾರ್ಕ್ ಪ್ರಗತಿಯೊಂದಿಗೆ.",
-    "openAutoRouting": "ಸ್ವಯಂ ಮಾರ್ಗನಿರ್ದೇಶನ ತೆರೆಯಿರಿ"
+    "openAutoRouting": "ಸ್ವಯಂ ಮಾರ್ಗನಿರ್ದೇಶನ ತೆರೆಯಿರಿ",
+    "modelDetailsAction": "{{model}} ನ ಮಾದರಿ ವಿವರಗಳು",
+    "modelId": "ಮಾದರಿ ID",
+    "contextLength": "ಸಂದರ್ಭ ಉದ್ದ",
+    "inputModalities": "ಇನ್‌ಪುಟ್ ಮೋಡಾಲಿಟಿಗಳು",
+    "outputModalities": "ಔಟ್‌ಪುಟ್ ಮೋಡಾಲಿಟಿಗಳು",
+    "retiresOn": "ನಿವೃತ್ತಿಯಾಗುತ್ತದೆ",
+    "referencePricing": "ಉಲ್ಲೇಖ ಬೆಲೆ",
+    "referencePricingNote": "ಪ್ರತಿ ಮಿಲಿಯನ್ ಟೋಕನ್‌ಗಳಿಗೆ ಉಲ್ಲೇಖ ಕ್ಯಾಟಲಾಗ್ ದರಗಳು. ನಿಮ್ಮ ಸಂಸ್ಥೆಯ ಬಿಲ್ ಭಿನ್ನವಾಗಿರಬಹುದು.",
+    "priceVaries": "ಬದಲಾಗುತ್ತದೆ",
+    "pricePerMillion": "{{price}}/1M ಟೋಕನ್‌ಗಳು"
   },
   "settingsSearch": {
     "placeholder": "ಆದ್ಯತೆಗಳನ್ನು ಹುಡುಕಿ",

@@ -335,6 +335,25 @@ describe('ModelAccessForm work reuse', () => {
   });
 });
 
+describe('ModelAccessForm model details', () => {
+  it('passes available model metadata indexed by normalized id to the model list', () => {
+    const metadata: AvailableModel = {
+      ...availableModel('anthropic/claude:free', ['anthropic']),
+      description: 'Claude details',
+      context_length: 200000,
+      pricing: { prompt: '0.000003', completion: '0.000015' },
+    };
+    const root = render(undefined, { models: [metadata] });
+
+    const availableModels = list(root, 'ModelAllowList').props.availableModels as ReadonlyMap<
+      string,
+      AvailableModel
+    >;
+    expect(availableModels.get('anthropic/claude')).toBe(metadata);
+    expect(availableModels.has('anthropic/claude:free')).toBe(false);
+  });
+});
+
 describe('ModelAccessForm save', () => {
   it('persists and sends an explicit bulk disable for an unseen model even though it starts off', async () => {
     const root = render(undefined, {

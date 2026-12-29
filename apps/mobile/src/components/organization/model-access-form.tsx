@@ -40,6 +40,7 @@ import {
   providerDataNotice,
   rebaseForm,
 } from '@/lib/organization/model-access-form-state';
+import { indexAvailableModelsById } from '@/lib/organization/model-details';
 import { orgModelAccessFormDraftKey } from '@/lib/persist/drafts';
 import { useFormDraft } from '@/lib/persist/use-form-draft';
 
@@ -170,6 +171,7 @@ export function ModelAccessForm({
       preparedModels,
     };
   }, [catalog, models, providerAllowList, modelAllowList, modelDenyList, disableNewModels]);
+  const availableModelsById = useMemo(() => indexAvailableModelsById(models), [models]);
   const {
     syncedKey: serverKey,
     providers,
@@ -470,6 +472,7 @@ export function ModelAccessForm({
       {tab === 'models' ? (
         <ModelAllowList
           models={rows}
+          availableModels={availableModelsById}
           draft={draft}
           onChange={onDraftChange}
           disabled={!canEdit || saving}

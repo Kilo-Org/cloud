@@ -5328,7 +5328,17 @@
     "autoRoutingModeDescription": "د هر ډالر لپاره غوره دقت، غوره دقت، یا تر ټولو ارزانه وټاکئ، یا د هر غړي حالت په میراث واخلئ.",
     "customRoutersTitle": "ځانګړي روټرونه",
     "customRoutersDescription": "غوښتنې د هغو ماډلونو په یوه ټولګه کې چې تاسو ټاکئ لارښوونه کړئ، د ننوتلو حالت او د بنچمارک پرمختګ سره.",
-    "openAutoRouting": "اتوماتیک لارښوونه پرانیزئ"
+    "openAutoRouting": "اتوماتیک لارښوونه پرانیزئ",
+    "modelDetailsAction": "د {{model}} ماډل توضیحات",
+    "modelId": "د ماډل ID",
+    "contextLength": "د کانتکست اوږدوالی",
+    "inputModalities": "د ننوتلو ډولونه",
+    "outputModalities": "د وتلو ډولونه",
+    "retiresOn": "له کاره وتل",
+    "referencePricing": "مرجعي بیې",
+    "referencePricingNote": "د کتلاګ مرجعي نرخونه د هر ملیون ټوکن لپاره. ستاسو د سازمان بیل ممکن توپیر ولري.",
+    "priceVaries": "توپیر لري",
+    "pricePerMillion": "{{price}}/1M ټوکن"
   },
   "settingsSearch": {
     "placeholder": "د غوره توبونو لټون",

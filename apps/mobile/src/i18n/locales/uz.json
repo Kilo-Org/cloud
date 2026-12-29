@@ -5328,7 +5328,17 @@
     "autoRoutingModeDescription": "Har bir dollar uchun eng yuqori aniqlik, Eng yuqori aniqlik yoki Eng arzonni tanlang yoki har bir a'zoning rejimini meros qilib oling.",
     "customRoutersTitle": "Maxsus yo'naltiruvchilar",
     "customRoutersDescription": "Siz tanlagan modellar to'plami bo'ylab so'rovlarni yo'naltiring, kirish holati va benchmark jarayoni bilan.",
-    "openAutoRouting": "Avtomatik yo'naltirishni ochish"
+    "openAutoRouting": "Avtomatik yo'naltirishni ochish",
+    "modelDetailsAction": "{{model}} modeli tafsilotlari",
+    "modelId": "Model ID",
+    "contextLength": "Kontekst uzunligi",
+    "inputModalities": "Kirish modalitalari",
+    "outputModalities": "Chiqish modalitalari",
+    "retiresOn": "Xizmatdan chiqadi",
+    "referencePricing": "Namunaviy narxlar",
+    "referencePricingNote": "Bir million token uchun katalogdagi namunaviy tariflar. Tashkilotingiz to'lovi farq qilishi mumkin.",
+    "priceVaries": "Farq qiladi",
+    "pricePerMillion": "{{price}}/1M token"
   },
   "settingsSearch": {
     "placeholder": "Sozlamalarni qidirish",

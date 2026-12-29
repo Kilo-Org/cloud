@@ -1,7 +1,7 @@
 import { type TextProps } from 'react-native';
 
 import { Text } from '@/components/ui/text';
-import { LTR_TEXT_DIRECTION } from '@/lib/rtl-text';
+import { ltrValueTextStyle } from '@/lib/rtl-text';
 import { cn } from '@/lib/utils';
 
 /** How a clamped line ends: the RN text `ellipsizeMode`. */
@@ -68,17 +68,21 @@ export function RowValue({
   if (selectable) {
     lineLimit = undefined;
   }
+  let effectiveEllipsizeMode: RowEllipsizeMode | undefined = undefined;
+  if (lineLimit !== undefined) {
+    effectiveEllipsizeMode = below ? 'tail' : ellipsizeMode;
+  }
   return (
     <Text
       variant={face === 'mono' ? 'mono' : 'default'}
       selectable={selectable}
       accessibilityLabel={accessibilityLabel}
       numberOfLines={lineLimit}
-      ellipsizeMode={lineLimit === undefined ? undefined : ellipsizeMode}
-      style={direction === 'ltr' ? LTR_TEXT_DIRECTION : undefined}
+      ellipsizeMode={effectiveEllipsizeMode}
+      style={direction === 'ltr' ? ltrValueTextStyle() : undefined}
       className={cn(
         'min-w-0 text-[13px]',
-        !below && 'text-right',
+        below ? 'w-full' : 'text-right',
         shrink ? 'shrink' : 'shrink-0',
         face === 'numeric' && 'tabular-nums',
         ROW_VALUE_TONE[tone],

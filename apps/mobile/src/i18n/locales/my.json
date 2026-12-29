@@ -5246,7 +5246,17 @@
     "autoRoutingModeDescription": "Best accuracy per dollar၊ Best accuracy သို့မဟုတ် Cheapest ကို ရွေးချယ်ပါ၊ သို့မဟုတ် အဖွဲ့ဝင်တစ်ဦးစီ၏ မုဒ်ကို အမွေဆက်ခံပါ။",
     "customRoutersTitle": "စိတ်ကြိုက် လမ်းကြောင်းပေးစနစ်များ",
     "customRoutersDescription": "သင်ရွေးချယ်ထားသော မော်ဒယ်အစုတစ်ခုအတွင်း တောင်းဆိုမှုများကို လမ်းကြောင်းပေးပြီး ထည့်သွင်းမှုအခြေအနေနှင့် ဘင်ချ်မာ့ခ် တိုးတက်မှုကို ကြည့်ရှုပါ။",
-    "openAutoRouting": "အလိုအလျောက် လမ်းကြောင်းပေးခြင်းကို ဖွင့်ရန်"
+    "openAutoRouting": "အလိုအလျောက် လမ်းကြောင်းပေးခြင်းကို ဖွင့်ရန်",
+    "modelDetailsAction": "{{model}} အတွက် မော်ဒယ်အသေးစိတ်",
+    "modelId": "မော်ဒယ် ID",
+    "contextLength": "ဆက်စပ်အကြောင်းအရာ အရှည်",
+    "inputModalities": "ထည့်သွင်းမှုပုံစံများ",
+    "outputModalities": "ထုတ်ပေးမှုပုံစံများ",
+    "retiresOn": "ရုပ်သိမ်းမည့်ရက်",
+    "referencePricing": "ရည်ညွှန်းစျေးနှုန်း",
+    "referencePricingNote": "တစ်သန်းတိုကင်အတွက် ရည်ညွှန်းကတ်တလောက် နှုန်းထားများ။ သင်၏အဖွဲ့အစည်း၏ ငွေတောင်းခံလွှာ ကွာခြားနိုင်သည်။",
+    "priceVaries": "ကွဲပြားသည်",
+    "pricePerMillion": "{{price}}/1M တိုကင်"
   },
   "settingsSearch": {
     "placeholder": "ဆက်တင်များ ရှာရန်",

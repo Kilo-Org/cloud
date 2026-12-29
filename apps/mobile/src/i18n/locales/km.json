@@ -5241,7 +5241,17 @@
     "autoRoutingModeDescription": "ជ្រើសរើសរវាង ភាពត្រឹមត្រូវល្អបំផុតក្នុងមួយដុល្លារ ភាពត្រឹមត្រូវល្អបំផុត ឬតម្លៃថោកបំផុត ឬបន្តរបៀបរបស់សមាជិកម្នាក់ៗ។",
     "customRoutersTitle": "រ៉ោតទ័រផ្ទាល់ខ្លួន",
     "customRoutersDescription": "បញ្ជូនសំណើតាមរយៈក្រុមម៉ូដែលដែលអ្នកជ្រើសរើស ជាមួយស្ថានភាពធាតុ និងវឌ្ឍនភាពបេនឆ៍ម៉ាក។",
-    "openAutoRouting": "បើកការបង្វែរស្វ័យប្រវត្តិ"
+    "openAutoRouting": "បើកការបង្វែរស្វ័យប្រវត្តិ",
+    "modelDetailsAction": "ព័ត៌មានលម្អិតម៉ូដែលសម្រាប់ {{model}}",
+    "modelId": "ID ម៉ូដែល",
+    "contextLength": "ប្រវែងបរិបទ",
+    "inputModalities": "ម៉ូឌាលីតេបញ្ចូល",
+    "outputModalities": "ម៉ូឌាលីតេបញ្ចេញ",
+    "retiresOn": "ចូលនិវត្តន៍",
+    "referencePricing": "តម្លៃយោង",
+    "referencePricingNote": "អត្រាកាតាឡុកយោងក្នុងមួយលានតូខេន។ វិក្កយបត្ររបស់អង្គការអ្នកអាចខុសគ្នា។",
+    "priceVaries": "ប្រែប្រួល",
+    "pricePerMillion": "{{price}}/1M តូខេន"
   },
   "settingsSearch": {
     "placeholder": "ស្វែងរកចំណូលចិត្ត",

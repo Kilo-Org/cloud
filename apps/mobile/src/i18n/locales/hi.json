@@ -5329,7 +5329,17 @@
     "autoRoutingModeDescription": "प्रति डॉलर सर्वश्रेष्ठ सटीकता, सर्वश्रेष्ठ सटीकता, या सबसे सस्ता चुनें, या प्रत्येक सदस्य का मोड इनहेरिट करें।",
     "customRoutersTitle": "कस्टम राउटर",
     "customRoutersDescription": "आपके चुने गए मॉडलों के पूल में अनुरोध रूट करें, जिसमें एंट्री स्थिति और बेंचमार्क प्रगति शामिल है।",
-    "openAutoRouting": "ऑटो रूटिंग खोलें"
+    "openAutoRouting": "ऑटो रूटिंग खोलें",
+    "modelDetailsAction": "{{model}} के लिए मॉडल विवरण",
+    "modelId": "मॉडल ID",
+    "contextLength": "कॉन्टेक्स्ट लंबाई",
+    "inputModalities": "इनपुट मोडालिटी",
+    "outputModalities": "आउटपुट मोडालिटी",
+    "retiresOn": "रिटायर होगा",
+    "referencePricing": "संदर्भ मूल्य निर्धारण",
+    "referencePricingNote": "प्रति मिलियन टोकन के लिए संदर्भ कैटलॉग दरें। आपके संगठन का बिल अलग हो सकता है।",
+    "priceVaries": "अलग-अलग",
+    "pricePerMillion": "{{price}}/1M टोकन"
   },
   "settingsSearch": {
     "placeholder": "सेटिंग्स में खोजें",

@@ -5328,7 +5328,17 @@
     "autoRoutingModeDescription": "Kies Beste nauwkeurigheid per dollar, Beste nauwkeurigheid of Goedkoopste, of neem de modus van elk lid over.",
     "customRoutersTitle": "Aangepaste routers",
     "customRoutersDescription": "Routeer verzoeken over een pool van modellen die je kiest, met de status van vermeldingen en de voortgang van benchmarks.",
-    "openAutoRouting": "Automatische routering openen"
+    "openAutoRouting": "Automatische routering openen",
+    "modelDetailsAction": "Modeldetails voor {{model}}",
+    "modelId": "Model-ID",
+    "contextLength": "Contextlengte",
+    "inputModalities": "Invoermodaliteiten",
+    "outputModalities": "Uitvoermodaliteiten",
+    "retiresOn": "Buiten gebruik op",
+    "referencePricing": "Referentieprijzen",
+    "referencePricingNote": "Referentietarieven uit de catalogus per miljoen tokens. De factuur van uw organisatie kan afwijken.",
+    "priceVaries": "Varieert",
+    "pricePerMillion": "{{price}}/1 mln tokens"
   },
   "settingsSearch": {
     "placeholder": "Voorkeuren zoeken",

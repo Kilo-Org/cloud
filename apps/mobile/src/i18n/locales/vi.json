@@ -5328,7 +5328,17 @@
     "autoRoutingModeDescription": "Chọn Độ chính xác tốt nhất trên mỗi đô la, Độ chính xác tốt nhất hoặc Rẻ nhất, hoặc kế thừa chế độ của từng thành viên.",
     "customRoutersTitle": "Bộ định tuyến tùy chỉnh",
     "customRoutersDescription": "Định tuyến yêu cầu qua một nhóm mô hình bạn chọn, kèm trạng thái từng mục và tiến độ benchmark.",
-    "openAutoRouting": "Mở Định tuyến tự động"
+    "openAutoRouting": "Mở Định tuyến tự động",
+    "modelDetailsAction": "Chi tiết mô hình cho {{model}}",
+    "modelId": "ID mô hình",
+    "contextLength": "Độ dài ngữ cảnh",
+    "inputModalities": "Phương thức đầu vào",
+    "outputModalities": "Phương thức đầu ra",
+    "retiresOn": "Ngày ngừng",
+    "referencePricing": "Giá tham khảo",
+    "referencePricingNote": "Đơn giá danh mục tham khảo trên mỗi triệu token. Hóa đơn của tổ chức bạn có thể khác.",
+    "priceVaries": "Khác nhau",
+    "pricePerMillion": "{{price}}/1 triệu token"
   },
   "settingsSearch": {
     "placeholder": "Tìm tùy chọn",

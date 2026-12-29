@@ -5330,7 +5330,17 @@
     "autoRoutingModeDescription": "డాలర్కు ఉత్తమ ఖచ్చితత్వం, ఉత్తమ ఖచ్చితత్వం లేదా చౌకైనది ఎంచుకోండి, లేదా ప్రతి సభ్యుడి మోడ్ను వారసత్వంగా స్వీకరించండి.",
     "customRoutersTitle": "కస్టమ్ రూటర్లు",
     "customRoutersDescription": "మీరు ఎంచుకున్న మోడల్ల సమూహం అంతటా అభ్యర్థనలను రూట్ చేయండి, ఎంట్రీ స్థితి మరియు బెంచ్మార్క్ పురోగతితో.",
-    "openAutoRouting": "ఆటో రూటింగ్ తెరవండి"
+    "openAutoRouting": "ఆటో రూటింగ్ తెరవండి",
+    "modelDetailsAction": "{{model}} కోసం మోడల్ వివరాలు",
+    "modelId": "మోడల్ ID",
+    "contextLength": "కాంటెక్స్ట్ పొడవు",
+    "inputModalities": "ఇన్‌పుట్ మోడాలిటీలు",
+    "outputModalities": "అవుట్‌పుట్ మోడాలిటీలు",
+    "retiresOn": "రిటైర్ అవుతుంది",
+    "referencePricing": "సూచన ధర",
+    "referencePricingNote": "ప్రతి మిలియన్ టోకెన్లకు సూచన కేటలాగ్ రేట్లు. మీ సంస్థ బిల్లు భిన్నంగా ఉండవచ్చు.",
+    "priceVaries": "మారుతుంది",
+    "pricePerMillion": "{{price}}/1M టోకెన్లు"
   },
   "settingsSearch": {
     "placeholder": "ప్రాధాన్యతల కోసం శోధన",

@@ -5516,7 +5516,17 @@
     "autoRoutingModeDescription": "Выберите «Лучшая точность за доллар», «Лучшая точность» или «Самый дешёвый», либо наследуйте режим каждого участника.",
     "customRoutersTitle": "Пользовательские маршрутизаторы",
     "customRoutersDescription": "Маршрутизируйте запросы по пулу выбранных вами моделей, отслеживая статус записей и прогресс бенчмарков.",
-    "openAutoRouting": "Открыть автомаршрутизацию"
+    "openAutoRouting": "Открыть автомаршрутизацию",
+    "modelDetailsAction": "Сведения о модели {{model}}",
+    "modelId": "ID модели",
+    "contextLength": "Длина контекста",
+    "inputModalities": "Входные модальности",
+    "outputModalities": "Выходные модальности",
+    "retiresOn": "Снимается с поддержки",
+    "referencePricing": "Справочные цены",
+    "referencePricingNote": "Справочные тарифы каталога за миллион токенов. Счёт вашей организации может отличаться.",
+    "priceVaries": "Различается",
+    "pricePerMillion": "{{price}} за 1 млн токенов"
   },
   "settingsSearch": {
     "placeholder": "Поиск настроек",

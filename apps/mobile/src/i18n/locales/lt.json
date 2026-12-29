@@ -5516,7 +5516,17 @@
     "autoRoutingModeDescription": "Pasirinkite „Geriausias tikslumas už dolerį“, „Geriausias tikslumas“ arba „Pigiausias“, arba paveldėkite kiekvieno nario režimą.",
     "customRoutersTitle": "Pasirinktiniai maršrutizatoriai",
     "customRoutersDescription": "Nukreipkite užklausas per jūsų pasirinktą modelių telkinį, matydami įrašų būseną ir našumo testų eigą.",
-    "openAutoRouting": "Atidaryti automatinį maršrutizavimą"
+    "openAutoRouting": "Atidaryti automatinį maršrutizavimą",
+    "modelDetailsAction": "Išsami informacija apie modelį {{model}}",
+    "modelId": "Modelio ID",
+    "contextLength": "Konteksto ilgis",
+    "inputModalities": "Įvesties modalumai",
+    "outputModalities": "Išvesties modalumai",
+    "retiresOn": "Baigiamas naudoti",
+    "referencePricing": "Orientacinės kainos",
+    "referencePricingNote": "Katalogo orientaciniai įkainiai už milijoną žetonų. Jūsų organizacijos sąskaita gali skirtis.",
+    "priceVaries": "Skiriasi",
+    "pricePerMillion": "{{price}}/1 mln. žetonų"
   },
   "settingsSearch": {
     "placeholder": "Nuostatų paieška",

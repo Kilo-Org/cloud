@@ -5328,7 +5328,17 @@
     "autoRoutingModeDescription": "بهترین دقت به ازای هر دلار، بهترین دقت یا ارزان‌ترین را انتخاب کنید، یا حالت هر عضو را به ارث ببرید.",
     "customRoutersTitle": "مسیریاب‌های سفارشی",
     "customRoutersDescription": "درخواست‌ها را در میان مجموعه‌ای از مدل‌های انتخابی شما مسیریابی کنید، همراه با وضعیت ورودی و پیشرفت بنچمارک.",
-    "openAutoRouting": "باز کردن مسیریابی خودکار"
+    "openAutoRouting": "باز کردن مسیریابی خودکار",
+    "modelDetailsAction": "جزئیات مدل برای {{model}}",
+    "modelId": "شناسه مدل",
+    "contextLength": "طول زمینه",
+    "inputModalities": "انواع ورودی",
+    "outputModalities": "انواع خروجی",
+    "retiresOn": "تاریخ بازنشستگی",
+    "referencePricing": "قیمت‌گذاری مرجع",
+    "referencePricingNote": "نرخ‌های کاتالوگ مرجع به ازای هر میلیون توکن. صورت‌حساب سازمان شما ممکن است متفاوت باشد.",
+    "priceVaries": "متغیر",
+    "pricePerMillion": "{{price}}/۱ میلیون توکن"
   },
   "settingsSearch": {
     "placeholder": "جست‌وجوی تنظیمات دلخواه",

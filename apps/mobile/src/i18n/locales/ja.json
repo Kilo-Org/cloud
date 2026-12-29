@@ -5241,7 +5241,17 @@
     "autoRoutingModeDescription": "「コストあたりの最高精度」「最高精度」「最安」から選択するか、各メンバーのモードを継承します。",
     "customRoutersTitle": "カスタムルーター",
     "customRoutersDescription": "選択したモデルのプール全体にリクエストをルーティングし、エントリーのステータスとベンチマークの進捗を表示します。",
-    "openAutoRouting": "自動ルーティングを開く"
+    "openAutoRouting": "自動ルーティングを開く",
+    "modelDetailsAction": "{{model}}のモデル詳細",
+    "modelId": "モデルID",
+    "contextLength": "コンテキスト長",
+    "inputModalities": "入力モダリティ",
+    "outputModalities": "出力モダリティ",
+    "retiresOn": "廃止",
+    "referencePricing": "参考価格",
+    "referencePricingNote": "100万トークンあたりのカタログ参考料金です。組織の請求額は異なる場合があります。",
+    "priceVaries": "変動",
+    "pricePerMillion": "{{price}}/100万トークン"
   },
   "settingsSearch": {
     "placeholder": "設定を検索",

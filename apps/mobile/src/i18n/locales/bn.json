@@ -5328,7 +5328,17 @@
     "autoRoutingModeDescription": "প্রতি ডলারে সর্বোচ্চ নির্ভুলতা, সর্বোচ্চ নির্ভুলতা, বা সবচেয়ে সস্তা বেছে নিন, অথবা প্রতিটি সদস্যের মোড ইনহেরিট করুন।",
     "customRoutersTitle": "কাস্টম রাউটার",
     "customRoutersDescription": "আপনি যে মডেলগুলো বেছে নেন তার পুলের মধ্যে অনুরোধ রাউট করুন, এন্ট্রি স্ট্যাটাস ও বেঞ্চমার্কের অগ্রগতি সহ।",
-    "openAutoRouting": "অটো রাউটিং খুলুন"
+    "openAutoRouting": "অটো রাউটিং খুলুন",
+    "modelDetailsAction": "{{model}}-এর মডেল বিবরণ",
+    "modelId": "মডেল আইডি",
+    "contextLength": "কনটেক্সট দৈর্ঘ্য",
+    "inputModalities": "ইনপুট মডালিটি",
+    "outputModalities": "আউটপুট মডালিটি",
+    "retiresOn": "অবসর হবে",
+    "referencePricing": "রেফারেন্স মূল্য",
+    "referencePricingNote": "প্রতি মিলিয়ন টোকেনের রেফারেন্স ক্যাটালগ হার। আপনার প্রতিষ্ঠানের বিল ভিন্ন হতে পারে।",
+    "priceVaries": "পরিবর্তিত",
+    "pricePerMillion": "{{price}}/১ মিলিয়ন টোকেন"
   },
   "settingsSearch": {
     "placeholder": "সেটিংস খুঁজুন",

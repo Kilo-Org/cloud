@@ -5704,7 +5704,17 @@
     "autoRoutingModeDescription": "Dewiswch Y cywirdeb gorau fesul doler, Y cywirdeb gorau, neu Y rhataf, neu etifeddwch fodd pob aelod.",
     "customRoutersTitle": "Llwywyr personol",
     "customRoutersDescription": "Llwybrwch geisiadau ar draws cronfa o fodelau rydych yn eu dewis, gyda statws y cofnod a chynnydd meincnod.",
-    "openAutoRouting": "Agor Llwybro awtomatig"
+    "openAutoRouting": "Agor Llwybro awtomatig",
+    "modelDetailsAction": "Manylion model ar gyfer {{model}}",
+    "modelId": "ID model",
+    "contextLength": "Hyd y cyd-destun",
+    "inputModalities": "Moddau mewnbwn",
+    "outputModalities": "Moddau allbwn",
+    "retiresOn": "Daw i ben",
+    "referencePricing": "Prisio cyfeirio",
+    "referencePricingNote": "Cyfraddau catalog cyfeirio fesul miliwn o tokenau. Gall bil eich sefydliad fod yn wahanol.",
+    "priceVaries": "Yn amrywio",
+    "pricePerMillion": "{{price}}/1M o tokenau"
   },
   "settingsSearch": {
     "placeholder": "Chwilio am ddewisiadau",

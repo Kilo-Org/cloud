@@ -5422,7 +5422,17 @@
     "autoRoutingModeDescription": "Izvēlieties Labākā precizitāte par dolāru, Labākā precizitāte vai Lētākais, vai pārmantojiet katra dalībnieka režīmu.",
     "customRoutersTitle": "Pielāgotie maršrutētāji",
     "customRoutersDescription": "Maršrutējiet pieprasījumus pa jūsu izvēlētu modeļu kopu, redzot ieraksta statusu un etalonēšanas progresu.",
-    "openAutoRouting": "Atvērt automātisko maršrutēšanu"
+    "openAutoRouting": "Atvērt automātisko maršrutēšanu",
+    "modelDetailsAction": "Informācija par modeli {{model}}",
+    "modelId": "Modeļa ID",
+    "contextLength": "Konteksta garums",
+    "inputModalities": "Ievades modalitātes",
+    "outputModalities": "Izvades modalitātes",
+    "retiresOn": "Beidz darbību",
+    "referencePricing": "Atsauces cenas",
+    "referencePricingNote": "Atsauces kataloga likmes par miljonu marķieru. Jūsu organizācijas rēķins var atšķirties.",
+    "priceVaries": "Atšķiras",
+    "pricePerMillion": "{{price}}/1 milj. marķieru"
   },
   "settingsSearch": {
     "placeholder": "Iestatījumu meklēšana",

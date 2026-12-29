@@ -403,6 +403,13 @@ export function redirectSystemPath({
     if (byokCatalogModeFixture) {
       return `/(auth)/byok-catalog-mode-fixture?state=${byokCatalogModeFixture[1]}`;
     }
+    // Dev-only organization model details states
+    // (`kiloapp:///dev/org-model-details-fixture/<state>`).
+    const orgModelDetailsFixture =
+      /(?:^|\/)dev\/org-model-details-fixture\/(happy|sparse|long|rows)\/?$/.exec(path);
+    if (orgModelDetailsFixture) {
+      return `/(auth)/org-model-details-fixture?state=${orgModelDetailsFixture[1]}`;
+    }
     // Dev-only design-gate fixture states (`dev/usage-scope-fixture/<state>`,
     // `dev/org-auto-routing-fixture/<state>`,
     // `dev/byok-kilo-credits-fallback-fixture/<state>` and

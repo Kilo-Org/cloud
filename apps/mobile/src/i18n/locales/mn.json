@@ -5328,7 +5328,17 @@
     "autoRoutingModeDescription": "Доллар тутамд хамгийн сайн нарийвчлал, Хамгийн сайн нарийвчлал эсвэл Хамгийн хямдыг сонгох, эсвэл гишүүн бүрийн горимыг өвлөх.",
     "customRoutersTitle": "Захиалгат чиглүүлэлтүүд",
     "customRoutersDescription": "Таны сонгосон загварын сангаас хүсэлтүүдийг чиглүүлж, оруулгын төлөв болон жишиг үнэлгээний явцыг харуулна.",
-    "openAutoRouting": "Автомат чиглүүлэлтийг нээх"
+    "openAutoRouting": "Автомат чиглүүлэлтийг нээх",
+    "modelDetailsAction": "{{model}} загварын дэлгэрэнгүй мэдээлэл",
+    "modelId": "Загварын ID",
+    "contextLength": "Контекстийн урт",
+    "inputModalities": "Оролтын төрлүүд",
+    "outputModalities": "Гаралтын төрлүүд",
+    "retiresOn": "Хүчингүй болно",
+    "referencePricing": "Жишиг үнэ",
+    "referencePricingNote": "Сая токен тутамд ногдох жишиг каталогийн үнэ. Танай байгууллагын нэхэмжлэх өөр байж болно.",
+    "priceVaries": "Хувьсах",
+    "pricePerMillion": "{{price}}/1 сая токен"
   },
   "settingsSearch": {
     "placeholder": "Тохиргоо хайх",

@@ -5422,7 +5422,17 @@
     "autoRoutingModeDescription": "Tria Millor precisió per dòlar, Millor precisió o El més barat, o hereta el mode de cada membre.",
     "customRoutersTitle": "Encaminadors personalitzats",
     "customRoutersDescription": "Encamina les sol·licituds a través d'un conjunt de models que triïs, amb l'estat de l'entrada i el progrés del benchmark.",
-    "openAutoRouting": "Obre l'encaminament automàtic"
+    "openAutoRouting": "Obre l'encaminament automàtic",
+    "modelDetailsAction": "Detalls del model per a {{model}}",
+    "modelId": "ID del model",
+    "contextLength": "Longitud del context",
+    "inputModalities": "Modalitats d'entrada",
+    "outputModalities": "Modalitats de sortida",
+    "retiresOn": "Es retira",
+    "referencePricing": "Preus de referència",
+    "referencePricingNote": "Tarifes del catàleg de referència per milió de tokens. La factura de la teva organització pot variar.",
+    "priceVaries": "Variable",
+    "pricePerMillion": "{{price}}/1 M de tokens"
   },
   "settingsSearch": {
     "placeholder": "Cerca a les preferències",

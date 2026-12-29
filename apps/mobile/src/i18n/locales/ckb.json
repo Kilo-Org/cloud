@@ -5328,7 +5328,17 @@
     "autoRoutingModeDescription": "باشترین وردی بۆ هەر دۆلارێک، باشترین وردی، یان هەرزانیترین هەڵبژێرە، یان شێوازی هەر ئەندامێک بەمێرە.",
     "customRoutersTitle": "ڕاوتەرە تایبەتەکان",
     "customRoutersDescription": "داواکارییەکان بەسەر کۆمەڵێک مۆدێل کە هەڵدەبژێریت ئاڕاستە بکە، لەگەڵ دۆخی چوونەژوورەوە و پێشکەوتنی پێوەر.",
-    "openAutoRouting": "کردنەوەی ئاڕاستەکردنی خۆکار"
+    "openAutoRouting": "کردنەوەی ئاڕاستەکردنی خۆکار",
+    "modelDetailsAction": "وردەکارییەکانی مۆدێل بۆ {{model}}",
+    "modelId": "ناسنامەی مۆدێل",
+    "contextLength": "درێژی کۆنتێکست",
+    "inputModalities": "شێوازەکانی ئینپوت",
+    "outputModalities": "شێوازەکانی ئاوتپوت",
+    "retiresOn": "خانەنشین دەبێت",
+    "referencePricing": "نرخی سەرچاوە",
+    "referencePricingNote": "نرخی کاتالۆگی سەرچاوە بۆ هەر ملیۆنێک تۆکن. پسوولەی ڕێکخراوەکەت لەوانەیە جیاواز بێت.",
+    "priceVaries": "دەگۆڕێت",
+    "pricePerMillion": "{{price}}/1M تۆکن"
   },
   "settingsSearch": {
     "placeholder": "گەڕان بەدوای ڕێکخستنەکاندا",

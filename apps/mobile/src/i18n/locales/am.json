@@ -5328,7 +5328,17 @@
     "autoRoutingModeDescription": "በዶላር ምርጥ ትክክለኛነትን፣ ምርጥ ትክክለኛነትን ወይም በጣም ርካሽን ይምረጡ፣ ወይም የእያንዳንዱን አባል ሁነታ ይውረሱ።",
     "customRoutersTitle": "ብጁ ራውተሮች",
     "customRoutersDescription": "ጥያቄዎችን በመረጡት የሞዴሎች ስብስብ ላይ ያዘዋውሩ፣ ከመግቢያ ሁኔታ እና ከቤንችማርክ ሂደት ጋር።",
-    "openAutoRouting": "ራስ-ሰር ማዘዋወርን ክፈት"
+    "openAutoRouting": "ራስ-ሰር ማዘዋወርን ክፈት",
+    "modelDetailsAction": "የ{{model}} ሞዴል ዝርዝሮች",
+    "modelId": "የሞዴል መታወቂያ",
+    "contextLength": "የአውድ ርዝመት",
+    "inputModalities": "የግብዓት ሁነታዎች",
+    "outputModalities": "የውጤት ሁነታዎች",
+    "retiresOn": "የሚወገድበት",
+    "referencePricing": "የማጣቀሻ ዋጋ",
+    "referencePricingNote": "የማጣቀሻ ካታሎግ ዋጋዎች በአንድ ሚሊዮን ቶከኖች። የድርጅትዎ ሂሳብ ሊለያይ ይችላል።",
+    "priceVaries": "ይለያያል",
+    "pricePerMillion": "{{price}}/1M ቶከኖች"
   },
   "settingsSearch": {
     "placeholder": "የምርጫዎች ፍለጋ",

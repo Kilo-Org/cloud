@@ -5328,7 +5328,17 @@
     "autoRoutingModeDescription": "Dollar başına ən yaxşı dəqiqlik, Ən yaxşı dəqiqlik və ya Ən ucuz variantını seçin və ya hər bir üzvün rejimini miras alın.",
     "customRoutersTitle": "Fərdi marşrutlaşdırıcılar",
     "customRoutersDescription": "Giriş statusu və benchmark irəliləyişi ilə birlikdə sorğuları seçdiyiniz model hovuzu üzrə yönləndirin.",
-    "openAutoRouting": "Avtomatik yönləndirməni aç"
+    "openAutoRouting": "Avtomatik yönləndirməni aç",
+    "modelDetailsAction": "{{model}} üçün model təfərrüatları",
+    "modelId": "Model ID",
+    "contextLength": "Kontekst uzunluğu",
+    "inputModalities": "Giriş modalitiləri",
+    "outputModalities": "Çıxış modalitiləri",
+    "retiresOn": "İstifadədən çıxır",
+    "referencePricing": "İstinad qiymətləri",
+    "referencePricingNote": "Milyon token üçün istinad kataloq tarifləri. Təşkilatınızın hesabı fərqli ola bilər.",
+    "priceVaries": "Dəyişir",
+    "pricePerMillion": "{{price}}/1M token"
   },
   "settingsSearch": {
     "placeholder": "Seçim axtarışı",

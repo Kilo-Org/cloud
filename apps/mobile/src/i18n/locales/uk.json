@@ -5516,7 +5516,17 @@
     "autoRoutingModeDescription": "Виберіть «Найкраща точність за долар», «Найкраща точність» або «Найдешевше» чи успадкуйте режим кожного учасника.",
     "customRoutersTitle": "Користувацькі маршрутизатори",
     "customRoutersDescription": "Маршрутизуйте запити через пул моделей, який ви вибрали, зі статусом запису та прогресом бенчмарків.",
-    "openAutoRouting": "Відкрити автоматичну маршрутизацію"
+    "openAutoRouting": "Відкрити автоматичну маршрутизацію",
+    "modelDetailsAction": "Деталі моделі для {{model}}",
+    "modelId": "ID моделі",
+    "contextLength": "Довжина контексту",
+    "inputModalities": "Вхідні модальності",
+    "outputModalities": "Вихідні модальності",
+    "retiresOn": "Вилучення",
+    "referencePricing": "Довідкові ціни",
+    "referencePricingNote": "Довідкові тарифи каталогу за мільйон токенів. Рахунок вашої організації може відрізнятися.",
+    "priceVaries": "Різниться",
+    "pricePerMillion": "{{price}}/1 млн токенів"
   },
   "settingsSearch": {
     "placeholder": "Пошук налаштувань",

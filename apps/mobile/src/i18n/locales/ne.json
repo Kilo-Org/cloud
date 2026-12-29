@@ -5328,7 +5328,17 @@
     "autoRoutingModeDescription": "प्रति डलर उत्कृष्ट शुद्धता, उत्कृष्ट शुद्धता, वा सबैभन्दा सस्तो छनोट गर्नुहोस्, वा प्रत्येक सदस्यको मोड इनहेरिट गर्नुहोस्।",
     "customRoutersTitle": "कस्टम राउटरहरू",
     "customRoutersDescription": "तपाईंले छनोट गरेका मोडेलहरूको पूलभरि अनुरोधहरू रुट गर्नुहोस्, प्रविष्टि स्थिति र बेन्चमार्क प्रगतिसहित।",
-    "openAutoRouting": "स्वचालित रुटिङ खोल्नुहोस्"
+    "openAutoRouting": "स्वचालित रुटिङ खोल्नुहोस्",
+    "modelDetailsAction": "{{model}} का लागि मोडेल विवरण",
+    "modelId": "मोडेल ID",
+    "contextLength": "सन्दर्भ लम्बाइ",
+    "inputModalities": "इनपुट मोडालिटीहरू",
+    "outputModalities": "आउटपुट मोडालिटीहरू",
+    "retiresOn": "अवकाश हुन्छ",
+    "referencePricing": "सन्दर्भ मूल्य निर्धारण",
+    "referencePricingNote": "प्रति मिलियन टोकनका सन्दर्भ क्याटलग दरहरू। तपाईंको संस्थाको बिल फरक हुन सक्छ।",
+    "priceVaries": "फरक हुन्छ",
+    "pricePerMillion": "{{price}}/1M टोकन"
   },
   "settingsSearch": {
     "placeholder": "रुचिहरूको खोजी",

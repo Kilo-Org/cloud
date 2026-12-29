@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- catalog search and the model details affordance share one list contract */
 import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
 import { type ReactNode, useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -5,15 +6,19 @@ import { View, type ViewStyle } from 'react-native';
 
 import { EmptyState } from '@/components/empty-state';
 import { StateSurface } from '@/components/centered-state-surface';
+import { ModelDetailsSheet } from '@/components/organization/model-details-sheet';
 import { Button } from '@/components/ui/button';
 import { FilterChip } from '@/components/ui/filter-chip';
-import { SearchX } from '@/components/ui/icons';
+import { Info, SearchX } from '@/components/ui/icons';
 import { PreferenceRow } from '@/components/ui/preference-row';
 import { RowGroupItem, rowGroupPosition } from '@/components/ui/row-group';
+import { RowIconAction } from '@/components/ui/row-trailing';
 import { SearchField } from '@/components/ui/search-field';
 import { Text } from '@/components/ui/text';
 import { TAB_SCREEN_TRAILING_GAP, useTabScreenFrame } from '@/components/tab-screen';
+import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import {
+  type AvailableModel,
   matchesPreparedSearch,
   type ModelAccessDraft,
   type ModelRow,
@@ -236,18 +241,23 @@ export function ProviderAllowList({
  */
 export function ModelAllowList({
   models,
+  availableModels,
   draft,
   onChange,
   disabled,
 }: Readonly<{
   models: readonly ModelRow[];
+  /** Metadata by bare model id, for the rows that carry a details affordance. */
+  availableModels?: ReadonlyMap<string, AvailableModel>;
   draft: ModelAccessDraft;
   onChange: (next: ModelAccessDraft) => void;
   disabled: boolean;
 }>) {
   const { t } = useTranslation();
+  const colors = useThemeColors();
   const [search, setSearch] = useState('');
   const [deniedOnly, setDeniedOnly] = useState(false);
+  const [detailsModel, setDetailsModel] = useState<AvailableModel | null>(null);
   const { frameStyle, measureFrame } = useTabScreenFrame();
   const enabled = useMemo(() => new Set(draft.modelAllowList), [draft.modelAllowList]);
   const searchableModels = useMemo(
@@ -269,25 +279,41 @@ export function ModelAllowList({
   const shownIds = shown.filter(model => !model.exempt).map(model => model.id);
 
   const renderItem = useCallback(
-    ({ item, index }: ListRenderItemInfo<ModelRow>) => (
-      <RowGroupItem
-        position={rowGroupPosition({ first: index === 0, last: index === shown.length - 1 })}
-      >
-        <PreferenceRow
-          title={item.name}
-          subtitle={item.id === item.name ? undefined : item.id}
-          note={modelRowNote(item, t)}
-          value={item.exempt === true || enabled.has(item.id)}
-          disabled={disabled || item.exempt === true}
-          onValueChange={next => {
-            if (!disabled && !item.exempt) {
-              onChange(toggleModel(draft, item.id, next));
+    ({ item, index }: ListRenderItemInfo<ModelRow>) => {
+      const details = availableModels?.get(item.id);
+      return (
+        <RowGroupItem
+          position={rowGroupPosition({ first: index === 0, last: index === shown.length - 1 })}
+        >
+          <PreferenceRow
+            title={item.name}
+            subtitle={item.id === item.name ? undefined : item.id}
+            note={modelRowNote(item, t)}
+            value={item.exempt === true || enabled.has(item.id)}
+            disabled={disabled || item.exempt === true}
+            trailing={
+              details === undefined ? undefined : (
+                <RowIconAction
+                  label={t('organizationModelAccess.modelDetailsAction', { model: item.name })}
+                  testID={`model-details-${item.id}`}
+                  onPress={() => {
+                    setDetailsModel(details);
+                  }}
+                >
+                  <Info size={16} color={colors.mutedForeground} />
+                </RowIconAction>
+              )
             }
-          }}
-        />
-      </RowGroupItem>
-    ),
-    [draft, disabled, enabled, onChange, shown.length, t]
+            onValueChange={next => {
+              if (!disabled && !item.exempt) {
+                onChange(toggleModel(draft, item.id, next));
+              }
+            }}
+          />
+        </RowGroupItem>
+      );
+    },
+    [availableModels, colors.mutedForeground, draft, disabled, enabled, onChange, shown.length, t]
   );
 
   const emptyLabel = (() => {
@@ -301,61 +327,70 @@ export function ModelAllowList({
   })();
 
   return (
-    // The frame reserves the tab-bar band, or the IME band while the keyboard
-    // is up, so a filtered result's empty state stays above the keyboard. The
-    // IME band replaces the tab-bar band rather than stacking on it.
-    <View className="flex-1" style={frameStyle} onLayout={measureFrame}>
-      <FlashList
-        data={shown}
-        keyExtractor={model => model.id}
-        renderItem={renderItem}
-        style={listStyle}
-        contentContainerClassName="px-4"
-        contentContainerStyle={listContentStyle}
-        keyboardShouldPersistTaps="handled"
-        ListHeaderComponent={
-          <ListHeader
-            description={t('organizationModelAccess.modelsDescription')}
-            searchPlaceholder={t('common.searchModels')}
-            search={search}
-            onSearchChange={setSearch}
-            filter={
-              <FilterChip
-                label={t('organizationModelAccess.modelsDeniedOnly')}
-                selected={deniedOnly}
-                onPress={() => {
-                  setDeniedOnly(current => !current);
-                }}
-              />
-            }
-            bulk={
-              <>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={disabled || shownIds.length === 0}
+    <>
+      {/* The frame reserves the tab-bar band, or the IME band while the keyboard
+        is up, so a filtered result's empty state stays above the keyboard. The
+        IME band replaces the tab-bar band rather than stacking on it. */}
+      <View className="flex-1" style={frameStyle} onLayout={measureFrame}>
+        <FlashList
+          data={shown}
+          keyExtractor={model => model.id}
+          renderItem={renderItem}
+          style={listStyle}
+          contentContainerClassName="px-4"
+          contentContainerStyle={listContentStyle}
+          keyboardShouldPersistTaps="handled"
+          ListHeaderComponent={
+            <ListHeader
+              description={t('organizationModelAccess.modelsDescription')}
+              searchPlaceholder={t('common.searchModels')}
+              search={search}
+              onSearchChange={setSearch}
+              filter={
+                <FilterChip
+                  label={t('organizationModelAccess.modelsDeniedOnly')}
+                  selected={deniedOnly}
                   onPress={() => {
-                    onChange(setModelsAllowed(draft, shownIds, true));
+                    setDeniedOnly(current => !current);
                   }}
-                >
-                  <Text>{t('organizationModelAccess.allowAllShown')}</Text>
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={disabled || shownIds.length === 0}
-                  onPress={() => {
-                    onChange(setModelsAllowed(draft, shownIds, false));
-                  }}
-                >
-                  <Text>{t('organizationModelAccess.denyAllShown')}</Text>
-                </Button>
-              </>
-            }
-          />
-        }
-        ListEmptyComponent={<NoMatch label={emptyLabel} />}
+                />
+              }
+              bulk={
+                <>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={disabled || shownIds.length === 0}
+                    onPress={() => {
+                      onChange(setModelsAllowed(draft, shownIds, true));
+                    }}
+                  >
+                    <Text>{t('organizationModelAccess.allowAllShown')}</Text>
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={disabled || shownIds.length === 0}
+                    onPress={() => {
+                      onChange(setModelsAllowed(draft, shownIds, false));
+                    }}
+                  >
+                    <Text>{t('organizationModelAccess.denyAllShown')}</Text>
+                  </Button>
+                </>
+              }
+            />
+          }
+          ListEmptyComponent={<NoMatch label={emptyLabel} />}
+        />
+      </View>
+      <ModelDetailsSheet
+        visible={detailsModel !== null}
+        model={detailsModel}
+        onClose={() => {
+          setDetailsModel(null);
+        }}
       />
-    </View>
+    </>
   );
 }

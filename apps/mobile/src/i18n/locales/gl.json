@@ -5328,7 +5328,17 @@
     "autoRoutingModeDescription": "Escolle Mellor precisión por dólar, Mellor precisión ou Máis barato, ou herda o modo de cada membro.",
     "customRoutersTitle": "Encamiñadores personalizados",
     "customRoutersDescription": "Encamiña solicitudes entre un conxunto de modelos que escollas, con estado da entrada e progreso do benchmark.",
-    "openAutoRouting": "Abrir encamiñamento automático"
+    "openAutoRouting": "Abrir encamiñamento automático",
+    "modelDetailsAction": "Detalles do modelo para {{model}}",
+    "modelId": "ID do modelo",
+    "contextLength": "Lonxitude do contexto",
+    "inputModalities": "Modalidades de entrada",
+    "outputModalities": "Modalidades de saída",
+    "retiresOn": "Retírase",
+    "referencePricing": "Prezos de referencia",
+    "referencePricingNote": "Tarifas de referencia do catálogo por millón de tokens. A factura da túa organización pode ser diferente.",
+    "priceVaries": "Varía",
+    "pricePerMillion": "{{price}}/1 millón de tokens"
   },
   "settingsSearch": {
     "placeholder": "Buscar preferencias",

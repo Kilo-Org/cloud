@@ -5516,7 +5516,17 @@
     "autoRoutingModeDescription": "Выберыце «Найлепшая дакладнасць за долар», «Найлепшая дакладнасць» або «Найтаннейшы» ці пераймайце рэжым кожнага ўдзельніка.",
     "customRoutersTitle": "Уласныя маршрутызатары",
     "customRoutersDescription": "Накіроўвайце запыты праз пул абраных вамі мадэляў са статусам запісаў і прагрэсам бенчмаркаў.",
-    "openAutoRouting": "Адкрыць аўтаматычную маршрутызацыю"
+    "openAutoRouting": "Адкрыць аўтаматычную маршрутызацыю",
+    "modelDetailsAction": "Падрабязнасці мадэлі {{model}}",
+    "modelId": "ID мадэлі",
+    "contextLength": "Даўжыня кантэксту",
+    "inputModalities": "Уваходныя модальнасці",
+    "outputModalities": "Выхадныя модальнасці",
+    "retiresOn": "Выводзіцца",
+    "referencePricing": "Даведачны кошт",
+    "referencePricingNote": "Даведачныя тарыфы каталога за мільён токенаў. Кошт для вашай арганізацыі можа адрознівацца.",
+    "priceVaries": "Розны",
+    "pricePerMillion": "{{price}}/1 млн токенаў"
   },
   "settingsSearch": {
     "placeholder": "Пошук налад",

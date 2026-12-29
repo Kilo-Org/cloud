@@ -5328,7 +5328,17 @@
     "autoRoutingModeDescription": "Vali parim täpsus dollari kohta, parim täpsus või soodsaim, või päranda iga liikme režiim.",
     "customRoutersTitle": "Kohandatud marsruutijad",
     "customRoutersDescription": "Suuna päringud sinu valitud mudelite kogumile, koos kirje oleku ja võrdlustesti edenemisega.",
-    "openAutoRouting": "Ava automaatne marsruutimine"
+    "openAutoRouting": "Ava automaatne marsruutimine",
+    "modelDetailsAction": "{{model}} mudeli üksikasjad",
+    "modelId": "Mudeli ID",
+    "contextLength": "Konteksti pikkus",
+    "inputModalities": "Sisendmodaalsused",
+    "outputModalities": "Väljundmodaalsused",
+    "retiresOn": "Aegub",
+    "referencePricing": "Viitehinnastus",
+    "referencePricingNote": "Viitekataloogi hinnad miljoni tokeni kohta. Sinu organisatsiooni arve võib erineda.",
+    "priceVaries": "Muutuv",
+    "pricePerMillion": "{{price}}/1 mln tokenit"
   },
   "settingsSearch": {
     "placeholder": "Eelistuste otsing",

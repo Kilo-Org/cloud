@@ -4,6 +4,7 @@ import { useColorScheme, View } from 'react-native';
 import { ActivityIndicator } from '@/components/ui/activity-indicator';
 import { type LucideProps } from '@/components/ui/icons';
 import { RowFrame } from '@/components/ui/row-frame';
+import { renderRowTrailing, type RowTrailingSpec } from '@/components/ui/row-trailing';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
 import { formatList } from '@/lib/format';
@@ -59,6 +60,12 @@ type PreferenceRowProps = Readonly<{
   accessibilityLabel?: string;
   /** Test handle for the row's own container, for native E2E scripts. */
   testID?: string;
+  /**
+   * An extra control beside the switch, e.g. a details action. It keeps its own
+   * enabled state when the switch is disabled, and the switch stays the row's
+   * own toggle.
+   */
+  trailing?: ReactNode;
 }>;
 
 /** Switch row shaped like the Notifications category row. */
@@ -76,6 +83,7 @@ export function PreferenceRow({
   resolveValue,
   accessibilityLabel,
   testID,
+  trailing,
 }: PreferenceRowProps) {
   const colors = useThemeColors();
   const isDark = useColorScheme() === 'dark';
@@ -172,6 +180,31 @@ export function PreferenceRow({
       );
   }
 
+  const switchTrailing: RowTrailingSpec = {
+    kind: 'switch',
+    value,
+    onValueChange: flip,
+    disabled,
+    thumbColor: switchColors?.thumbColor,
+    trackColor: switchColors?.trackColor,
+    accessibilityLabel: spokenLabel,
+    accessibilityHint: subtitle,
+    accessibilityState: { disabled, busy, checked: value },
+  };
+  const rowTrailing: RowTrailingSpec =
+    trailing === undefined
+      ? switchTrailing
+      : {
+          kind: 'node',
+          target: true,
+          node: (
+            <View className="flex-row items-center gap-5">
+              {trailing}
+              {renderRowTrailing(switchTrailing)}
+            </View>
+          ),
+        };
+
   return (
     <RowFrame
       testID={testID}
@@ -186,17 +219,7 @@ export function PreferenceRow({
           <ActivityIndicator size="small" color={colors.mutedForeground} />
         ) : undefined
       }
-      trailing={{
-        kind: 'switch',
-        value,
-        onValueChange: flip,
-        disabled,
-        thumbColor: switchColors?.thumbColor,
-        trackColor: switchColors?.trackColor,
-        accessibilityLabel: spokenLabel,
-        accessibilityHint: subtitle,
-        accessibilityState: { disabled, busy, checked: value },
-      }}
+      trailing={rowTrailing}
       onPress={pressRow}
       disabled={disabled}
     >

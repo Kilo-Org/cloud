@@ -5246,7 +5246,17 @@
     "autoRoutingModeDescription": "Họrọ Nkenke kachasị mma kwa dollar, Nkenke kachasị mma, ma ọ bụ Kachasị ọnụ ala, ma ọ bụ keta ụdị onye otu ọ bụla.",
     "customRoutersTitle": "Rọta ahaziri ahazi",
     "customRoutersDescription": "Na-ebuga arịrịọ n'ofe otu ihe nlere ị họọrọ, yana ọnọdụ ntinye na ọganihu benchmark.",
-    "openAutoRouting": "Mepee Ntụgharị ụzọ akpaaka"
+    "openAutoRouting": "Mepee Ntụgharị ụzọ akpaaka",
+    "modelDetailsAction": "Nkọwa ihe nlere maka {{model}}",
+    "modelId": "ID ihe nlere",
+    "contextLength": "Ogologo ọnọdụ",
+    "inputModalities": "Ụdị ntinye",
+    "outputModalities": "Ụdị mmepụta",
+    "retiresOn": "Na-apụ n'ọrụ",
+    "referencePricing": "Ntụaka ọnụ ahịa",
+    "referencePricingNote": "Ọnụego katalọgụ ntụaka kwa nde token. Ụgwọ nke nzukọ gị nwere ike ịdị iche.",
+    "priceVaries": "Na-adị iche",
+    "pricePerMillion": "{{price}}/1M token"
   },
   "settingsSearch": {
     "placeholder": "Chọọ Mmasị",

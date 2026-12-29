@@ -5328,7 +5328,17 @@
     "autoRoutingModeDescription": "Velg Beste nøyaktighet per dollar, Beste nøyaktighet eller Billigst, eller arv hvert medlems modus.",
     "customRoutersTitle": "Egendefinerte rutere",
     "customRoutersDescription": "Rut forespørsler på tvers av en pool med modeller du velger, med status for oppføringer og fremdrift for benchmark.",
-    "openAutoRouting": "Åpne Automatisk ruting"
+    "openAutoRouting": "Åpne Automatisk ruting",
+    "modelDetailsAction": "Modelldetaljer for {{model}}",
+    "modelId": "Modell-ID",
+    "contextLength": "Kontekstlengde",
+    "inputModalities": "Inndatamodaliteter",
+    "outputModalities": "Utdatamodaliteter",
+    "retiresOn": "Pensjoneres",
+    "referencePricing": "Referanseprising",
+    "referencePricingNote": "Referansekatalogens priser per million tokens. Fakturaen for organisasjonen din kan avvike.",
+    "priceVaries": "Varierer",
+    "pricePerMillion": "{{price}} per 1 mill. tokens"
   },
   "settingsSearch": {
     "placeholder": "Søk etter innstillinger…",

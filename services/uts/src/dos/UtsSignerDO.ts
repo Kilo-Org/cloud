@@ -217,6 +217,23 @@ function wakeAt(state: SignerState, oidc: SignerState): number {
   return Math.min(nextChangeAt(state), nextChangeAt(oidc));
 }
 
+/** Resolves true when `promise` settles before `deadlineAt`, false on timeout. */
+function settlesByDeadline(promise: Promise<unknown>, deadlineAt: number): Promise<boolean> {
+  const remainingMs = deadlineAt - Date.now();
+  if (remainingMs <= 0) return Promise.resolve(false);
+  return new Promise(resolve => {
+    const finish = (settled: boolean) => {
+      clearTimeout(timer);
+      resolve(settled);
+    };
+    const timer = setTimeout(() => finish(false), remainingMs);
+    void promise.then(
+      () => finish(true),
+      () => finish(true)
+    );
+  });
+}
+
 /** Applies the due changes of the token keys; a new next key is an `ML-DSA-87` token key. */
 function advanceTokenKeys(state: SignerState, now: number): Promise<Advanced> {
   return advance(state, now, () => generateSigningKey(state.signer));
@@ -322,8 +339,12 @@ export class UtsSignerDO extends DurableObject<Env> {
    * refused object answers `misconfigured`; a rejected token answers `refused: unauthorized`; an
    * unavailable auth gate answers `unavailable`. A verified caller gets `null` and proceeds.
    */
-  async #authorize(method: string, auth?: string): Promise<GateFailure | null> {
-    const phase = this.#phase.status === 'unloaded' ? await this.#ensureLoaded() : this.#phase;
+  async #authorize(
+    method: string,
+    auth?: string,
+    deadlineAt?: number
+  ): Promise<GateFailure | null> {
+    const phase = await this.#waitForPhase(deadlineAt);
     if (phase.status === 'unloaded') return { status: 'unavailable' };
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
     const gate = await verifyDoRpcAuth(
@@ -335,7 +356,9 @@ export class UtsSignerDO extends DurableObject<Env> {
         method,
         object: signerRpcIdentity(this.#config, phase.state.signer),
       },
-      auth
+      auth,
+      Date.now(),
+      deadlineAt
     );
     if (gate.mode === 'verified') return null;
     if (gate.mode === 'refused') return { status: 'refused', reason: 'unauthorized' };
@@ -391,8 +414,8 @@ export class UtsSignerDO extends DurableObject<Env> {
    * key. Each set passes the check `sign` applies, and one refused set refuses the whole batch, so a
    * mint gets every token or none.
    */
-  async signMany(claims: unknown, auth?: string): Promise<SignManyResult> {
-    const denied = await this.#authorize('signMany', auth);
+  async signMany(claims: unknown, auth?: string, deadlineAt?: number): Promise<SignManyResult> {
+    const denied = await this.#authorize('signMany', auth, deadlineAt);
     if (denied !== null) return denied;
     const admitted = this.#admitBatch(claims);
     if (!Array.isArray(admitted)) return admitted;
@@ -412,9 +435,10 @@ export class UtsSignerDO extends DurableObject<Env> {
   async signIdToken(
     claims: unknown,
     auth?: string,
-    options?: RelyingPartySignOptions
+    options?: RelyingPartySignOptions,
+    deadlineAt?: number
   ): Promise<SignResult> {
-    return await this.#signRelyingPartyToken(ID_TOKEN, claims, auth, options);
+    return await this.#signRelyingPartyToken(ID_TOKEN, claims, auth, options, deadlineAt);
   }
 
   /**
@@ -430,9 +454,10 @@ export class UtsSignerDO extends DurableObject<Env> {
     claims: unknown,
     idTokenClaims: unknown,
     auth?: string,
-    options?: RelyingPartySignOptions
+    options?: RelyingPartySignOptions,
+    deadlineAt?: number
   ): Promise<SignManyWithIdTokenResult> {
-    const denied = await this.#authorize('signManyWithIdToken', auth);
+    const denied = await this.#authorize('signManyWithIdToken', auth, deadlineAt);
     if (denied !== null) return denied;
     const admitted = this.#admitBatch(claims);
     if (!Array.isArray(admitted)) return admitted;
@@ -472,18 +497,20 @@ export class UtsSignerDO extends DurableObject<Env> {
   async signLogoutToken(
     claims: unknown,
     auth?: string,
-    options?: RelyingPartySignOptions
+    options?: RelyingPartySignOptions,
+    deadlineAt?: number
   ): Promise<SignResult> {
-    return await this.#signRelyingPartyToken(LOGOUT_TOKEN, claims, auth, options);
+    return await this.#signRelyingPartyToken(LOGOUT_TOKEN, claims, auth, options, deadlineAt);
   }
 
   async #signRelyingPartyToken<Claims extends RelyingPartyClaims>(
     kind: RelyingPartyTokenKind<Claims>,
     claims: unknown,
     auth: string | undefined,
-    options: RelyingPartySignOptions | undefined
+    options: RelyingPartySignOptions | undefined,
+    deadlineAt?: number
   ): Promise<SignResult> {
-    const denied = await this.#authorize(kind.method, auth);
+    const denied = await this.#authorize(kind.method, auth, deadlineAt);
     if (denied !== null) return denied;
     const admission = this.#admitToken(claims, Math.floor(Date.now() / 1000), kind);
     if (admission.status === 'refused') return admission;
@@ -721,6 +748,37 @@ export class UtsSignerDO extends DurableObject<Env> {
   /** The phase once loading is done; loading always finishes before a call runs. */
   #settled(): Settled {
     if (this.#phase.status === 'unloaded') throw new Error('signer state is not loaded');
+    return this.#phase;
+  }
+
+  /**
+   * Waits for loading only until the caller's deadline. A leader whose deadline expires leaves the
+   * shared load attempt alive through `waitUntil`; a timed-out follower is removed from the waiter
+   * list. An already-elapsed deadline starts no storage I/O.
+   */
+  async #waitForPhase(deadlineAt?: number): Promise<Phase> {
+    if (this.#phase.status !== 'unloaded') return this.#phase;
+    const boundedDeadlineAt =
+      deadlineAt !== undefined && Number.isFinite(deadlineAt) ? deadlineAt : null;
+    if (boundedDeadlineAt !== null && boundedDeadlineAt <= Date.now()) return this.#phase;
+    if (this.#loading) {
+      const waiter = Promise.withResolvers<void>();
+      this.#loadWaiters.push(waiter.resolve);
+      if (boundedDeadlineAt === null) {
+        await waiter.promise;
+      } else if (!(await settlesByDeadline(waiter.promise, boundedDeadlineAt))) {
+        this.#loadWaiters = this.#loadWaiters.filter(resolve => resolve !== waiter.resolve);
+      }
+      return this.#phase;
+    }
+    const load = this.#ensureLoaded();
+    if (boundedDeadlineAt === null) {
+      await load;
+      return this.#phase;
+    }
+    if (!(await settlesByDeadline(load, boundedDeadlineAt))) {
+      this.ctx.waitUntil(load);
+    }
     return this.#phase;
   }
 

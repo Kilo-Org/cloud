@@ -25,8 +25,10 @@ import {
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import type { z } from 'zod';
 import {
+  BucketCache,
   KEYS_READ_TIMEOUT_MS,
   UTS_FEED_DO_CLASS,
+  cacheFingerprint,
   doRpcAuthParam,
   doRpcSecretSource,
   feedRpcIdentity,
@@ -99,68 +101,8 @@ type Prepared =
 
 const AUTH_CACHE_MAX_ENTRIES = 64;
 
-/** A bounded LRU map whose entries carry an absolute expiry and are invalidated explicitly. */
-class BucketCache<T> {
-  readonly #entries = new Map<string, { value: T; expiresAt: number }>();
-  #generation = 0;
-
-  constructor(readonly maxEntries: number) {}
-
-  /** The current invalidation generation; captures prevent in-flight writes after a clear. */
-  get generation(): number {
-    return this.#generation;
-  }
-
-  get(key: string, nowMs: number): T | undefined {
-    const entry = this.#entries.get(key);
-    if (entry === undefined) return undefined;
-    if (entry.expiresAt <= nowMs) {
-      this.#entries.delete(key);
-      return undefined;
-    }
-    this.#entries.delete(key);
-    this.#entries.set(key, entry);
-    return entry.value;
-  }
-
-  set(
-    key: string,
-    value: T,
-    expiresAt: number,
-    generation: number,
-    nowMs: number = Date.now()
-  ): void {
-    if (generation !== this.#generation || expiresAt <= nowMs) return;
-    this.#entries.delete(key);
-    this.#entries.set(key, { value, expiresAt });
-    while (this.#entries.size > this.maxEntries) {
-      const oldest = this.#entries.keys().next().value;
-      if (oldest === undefined) break;
-      this.#entries.delete(oldest);
-    }
-  }
-
-  invalidate(): void {
-    this.#generation += 1;
-    this.#entries.clear();
-  }
-}
-
 const feedProofAdmissions = new BucketCache<true>(AUTH_CACHE_MAX_ENTRIES);
 const doRpcTokens = new BucketCache<string>(AUTH_CACHE_MAX_ENTRIES);
-
-const encoder = new TextEncoder();
-
-/**
- * A collision-free cache fingerprint of the given parts. The map keys hold only this digest, never
- * a plaintext secret or proof, and JSON encoding prevents delimiter collisions between parts.
- */
-async function cacheFingerprint(parts: readonly string[]): Promise<string> {
-  const digest = new Uint8Array(
-    await crypto.subtle.digest('SHA-256', encoder.encode(JSON.stringify(parts)))
-  );
-  return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
-}
 
 /** Explicit invalidation for the feed-read admission and DO token caches. */
 export function invalidateFeedReadsAuthCaches(): void {

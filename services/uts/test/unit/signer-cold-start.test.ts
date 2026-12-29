@@ -32,6 +32,7 @@ vi.mock('cloudflare:durable-objects', () => ({
 }));
 
 const { UtsSignerDO, SIGNER_ALARM_RETRY_MS } = await import('../../src/dos/UtsSignerDO');
+const { mintDoRpcAuth, signerRpcIdentity } = await import('../../src/dos/rpc-auth');
 
 const STATE_KEY = 'signer-state';
 const SIGNER_ID = 'production:signer:00';
@@ -76,6 +77,7 @@ class FakeStorage {
   getAlarmCalls = 0;
   transactionCalls = 0;
   beforeTransaction: (() => Promise<void>) | null = null;
+  beforeGet: ((keys: string | string[]) => Promise<void>) | null = null;
   #keyReadResolved = false;
   readonly #getFaults = new Map<string, Error[]>();
   readonly #transactionFaults: Error[] = [];
@@ -109,6 +111,7 @@ class FakeStorage {
   async get(keys: string | string[]): Promise<unknown> {
     const list = Array.isArray(keys) ? keys : [keys];
     this.getArgs.push(list);
+    if (this.beforeGet !== null) await this.beforeGet(keys);
     if (Array.isArray(keys)) {
       await Promise.resolve();
       for (const key of keys) {
@@ -176,7 +179,7 @@ class FakeStorage {
   }
 }
 
-function makeEnv(): Env {
+function makeEnv(extra: Record<string, unknown> = {}): Env {
   return {
     UTS_ENVIRONMENT: 'production',
     DO_JURISDICTION: 'eu',
@@ -189,13 +192,15 @@ function makeEnv(): Env {
         idFromName: (name: string) => objectId(name),
       }),
     },
+    ...extra,
   } as unknown as Env;
 }
 
-async function start(
+function createInstance(
   storage: FakeStorage,
-  id: string | TestObjectId = SIGNER_ID
-): Promise<InstanceType<typeof UtsSignerDO>> {
+  id: string | TestObjectId = SIGNER_ID,
+  env = makeEnv()
+) {
   let loaded: Promise<void> = Promise.resolve();
   const background: Promise<unknown>[] = [];
   const ctx = {
@@ -209,7 +214,16 @@ async function start(
       background.push(promise);
     },
   };
-  const instance = new UtsSignerDO(ctx as unknown as DurableObjectState, makeEnv());
+  const instance = new UtsSignerDO(ctx as unknown as DurableObjectState, env);
+  return { instance, loaded, background };
+}
+
+async function start(
+  storage: FakeStorage,
+  id: string | TestObjectId = SIGNER_ID,
+  env = makeEnv()
+): Promise<InstanceType<typeof UtsSignerDO>> {
+  const { instance, loaded, background } = createInstance(storage, id, env);
   await loaded;
   await Promise.all(background);
   return instance;
@@ -854,5 +868,92 @@ describe('UtsSignerDO cold start', () => {
       expect(storage.transactionCalls).toBe(0);
       expect(storage.data.size).toBe(0);
     }
+  });
+
+  it('returns unavailable without starting storage I/O when the caller deadline has already elapsed', async () => {
+    const storage = new FakeStorage();
+    storage.failNextGet(STATE_KEY, 1);
+    const instance = await start(storage);
+    const getsBefore = storage.getArgs.length;
+    const transactionsBefore = storage.transactionCalls;
+
+    await expect(instance.signMany([{}], undefined, Date.now() - 1)).resolves.toEqual({
+      status: 'unavailable',
+    });
+    expect(storage.getArgs).toHaveLength(getsBefore);
+    expect(storage.transactionCalls).toBe(transactionsBefore);
+  });
+
+  it('bounds cold-start loading by the caller deadline while keeping the shared load alive', async () => {
+    const now = Date.now();
+    const state = await stateAt(now);
+    const storage = new FakeStorage();
+    await seed(storage, state);
+    storage.alarm = nextChangeAt(state);
+    storage.failNextGet(STATE_KEY, 1);
+    const { instance, loaded, background } = createInstance(storage);
+    await loaded;
+    await Promise.all(background);
+    // The initial constructor load failed transiently, leaving the signer unloaded.
+    expect(storage.transactionCalls).toBe(0);
+
+    const entered = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    storage.beforeGet = async keys => {
+      if (!Array.isArray(keys)) return;
+      entered.resolve();
+      await gate.promise;
+    };
+
+    vi.useFakeTimers();
+    try {
+      const deadlineAt = Date.now() + 50;
+      const leader = instance.signMany([{}], undefined, deadlineAt);
+      await entered.promise;
+      const follower = instance.signIdToken({}, undefined, undefined, deadlineAt);
+      await Promise.resolve();
+
+      await vi.advanceTimersByTimeAsync(50);
+      await expect(leader).resolves.toEqual({ status: 'unavailable' });
+      await expect(follower).resolves.toEqual({ status: 'unavailable' });
+      const batchReads = () => storage.getArgs.filter(keys => keys.includes(STATE_KEY)).length;
+      expect(batchReads()).toBe(2);
+
+      gate.resolve();
+      await Promise.all(background);
+      storage.beforeGet = null;
+      await expect(instance.publicKeys()).resolves.toEqual({
+        status: 'refused',
+        reason: 'unauthorized',
+      });
+      expect(batchReads()).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('forwards the caller deadline to DO RPC auth verification on a loaded signer', async () => {
+    const now = Date.now();
+    const state = await stateAt(now);
+    const storage = new FakeStorage();
+    await seed(storage, state);
+    storage.alarm = nextChangeAt(state);
+    const env = makeEnv({ UTS_DO_RPC_HMAC_KEY: 'cold-start-rpc-auth-fixture-key-01' });
+    const instance = await start(storage, SIGNER_ID, env);
+    const authConfig = { environment: 'production' as const, jurisdiction: 'eu' as const };
+    const minted = await mintDoRpcAuth(env, authConfig, undefined, {
+      class: 'UtsSignerDO',
+      method: 'signMany',
+      object: signerRpcIdentity(authConfig, 0),
+    });
+    if (minted.status !== 'token') throw new Error(`mint answered ${minted.status}`);
+
+    await expect(instance.signMany([{}], minted.token, Date.now() - 1)).resolves.toEqual({
+      status: 'unavailable',
+    });
+    await expect(instance.signMany([{}])).resolves.toEqual({
+      status: 'refused',
+      reason: 'unauthorized',
+    });
   });
 });

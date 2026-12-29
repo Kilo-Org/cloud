@@ -8049,6 +8049,13 @@ export const cloud_agent_code_reviews = pgTable(
       .on(table.owned_by_user_id, table.created_at.desc().nullsFirst())
       .concurrently()
       .where(sql`${table.owned_by_user_id} IS NOT NULL`),
+    // Partial owner/platform/status index: code review analytics scans one
+    // organization's completed reviews on a platform before joining attempts,
+    // so serve those equality predicates without indexing personal reviews.
+    index('idx_cloud_agent_code_reviews_org_platform_status')
+      .on(table.owned_by_organization_id, table.platform, table.status)
+      .concurrently()
+      .where(sql`${table.owned_by_organization_id} IS NOT NULL`),
     // Indexes for session and status lookups
     index('idx_cloud_agent_code_reviews_session_id').on(table.session_id),
     index('idx_cloud_agent_code_reviews_cli_session_id').on(table.cli_session_id),

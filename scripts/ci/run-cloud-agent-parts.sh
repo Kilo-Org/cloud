@@ -284,9 +284,9 @@ if [ "${#lane_rows[@]}" -eq 2 ] && [ "${CLOUD_AGENT_LANES_ACTIVE:-false}" = "tru
   }
   # A signal during launch must not act before every lane pid and summary is
   # registered, or it can miss a detached lane; record it and act below.
-  lane_cancel_requested=""
-  trap 'lane_cancel_requested="SIGINT 130"' INT
-  trap 'lane_cancel_requested="SIGTERM 143"' TERM
+  lane_cancel_requested=()
+  trap 'lane_cancel_requested=(SIGINT 130)' INT
+  trap 'lane_cancel_requested=(SIGTERM 143)' TERM
   lane_index=0
   for lane_row in "${lane_rows[@]}"; do
     lane_tmp="${RUNNER_TEMP:-/tmp}/cloud-agent-lane-$$-${lane_index}"
@@ -310,7 +310,7 @@ if [ "${#lane_rows[@]}" -eq 2 ] && [ "${CLOUD_AGENT_LANES_ACTIVE:-false}" = "tru
   done
   trap 'outer_cancel SIGINT 130' INT
   trap 'outer_cancel SIGTERM 143' TERM
-  if [ -n "$lane_cancel_requested" ]; then outer_cancel $lane_cancel_requested; fi
+  if [ "${#lane_cancel_requested[@]}" -gt 0 ]; then outer_cancel "${lane_cancel_requested[@]}"; fi
   lane_failed=0
   for pid in "${lane_pids[@]}"; do
     wait "$pid" || lane_failed=1
@@ -325,7 +325,7 @@ if [ "${#lane_rows[@]}" -eq 2 ] && [ "${CLOUD_AGENT_LANES_ACTIVE:-false}" = "tru
   recorded=$(sed -n 's/| cloud-agent-next ([^)]*) | .\(workers-[0-9][0-9]*\).*/\1/p' "${lane_summaries[@]}" 2>/dev/null < /dev/null | sort)
   expected=$(printf '%s\n' "${logical_parts[@]}" | sort)
   if [ "$recorded" != "$expected" ]; then
-    echo "::error::laned Cloud Agent row '$row' is missing terminal results (recorded: $(echo $recorded))" >&2
+    echo "::error::laned Cloud Agent row '$row' is missing terminal results (recorded: $(printf '%s' "$recorded" | tr '\n' ' '))" >&2
     lane_failed=1
   fi
   exit "$lane_failed"

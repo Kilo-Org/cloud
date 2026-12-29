@@ -672,7 +672,7 @@ describe('GitLabOAuthCredentialRefresher', () => {
         access_token_expires_at: '2026-07-13T13:00:00.000Z',
       },
     });
-    const state = installDatabase([candidate, winner]);
+    const state = installDatabase([candidate, candidate, winner]);
     const crypto = new GitLabCredentialCrypto({});
     stubSeals(crypto);
     // Every unwrap answers the winner's token: the candidate's secrets are opened before
@@ -714,7 +714,7 @@ describe('GitLabOAuthCredentialRefresher', () => {
         access_token_expires_at: '2026-07-13T13:00:00.000Z',
       },
     });
-    const state = installDatabase([candidate, winner]);
+    const state = installDatabase([candidate, candidate, winner]);
     const crypto = new GitLabCredentialCrypto({});
     stubSeals(crypto);
     vi.spyOn(crypto, 'decrypt').mockResolvedValue({

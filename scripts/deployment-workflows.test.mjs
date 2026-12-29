@@ -2259,6 +2259,39 @@ test('manual Worker and egress entries bind the selected source through same-att
   });
 });
 
+test('production egress checks out and verifies the caller source without an entry output', () => {
+  withReleaseReplay(({ github, target, resolve }) => {
+    const { build } = workflow('deploy-github-egress').jobs;
+    const context = { github, inputs: { source_sha: target }, steps: { entry: { outputs: {} } } };
+    assert.notEqual(github.sha, target);
+    const checkout = build.steps.find(step => step.name === 'Checkout code');
+    const ancestry = build.steps.find(step => step.id === 'resolve');
+    assert.equal(resolve(checkout.with.ref, context), target, 'production checkout');
+    assert.equal(resolve(ancestry.env.SOURCE_SHA, context), target, 'production ancestry');
+  });
+});
+
+test('manual Worker and egress classifiers refuse inherited admissions outside enforcement', () => {
+  withReleaseReplay(({ fields, run, data }) => {
+    for (const [job, upstream] of [
+      [workers.jobs['deploy-manual-sts'], 'admit-manual'],
+      [workflow('deploy-github-egress').jobs.deploy, 'build'],
+    ]) {
+      const [classifier] = classifySteps(job);
+      for (const mode of ['', 'off', 'shadow', 'hold', 'enforce']) {
+        const env = fields(classifier.env, {
+          vars: { CI_DEPLOY_GATE: mode },
+          inputs: { admission: '' },
+          needs: { [upstream]: { outputs: { admission: 'selected' } } },
+        });
+        const result = run(classifier.run, env);
+        assert.equal(result.status, mode === 'enforce' ? 0 : 1, `${upstream}/${mode}`);
+        assert.deepEqual(data(), mode === 'enforce' ? { gate: 'on' } : {});
+      }
+    }
+  });
+});
+
 test('manual Worker deployment rejects an external admission before selection or deployment', () => {
   assert.ok([workers.jobs['deploy-manual-sts'].needs].flat().includes('admit-manual'));
   for (const id of ['admit-manual', 'deploy-manual-sts']) {

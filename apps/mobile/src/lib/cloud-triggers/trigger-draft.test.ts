@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the draft fixtures and payload cases share one setup. */
 import { describe, expect, expectTypeOf, it } from 'vitest';
 
 import { triggerNameProblem } from '@kilocode/app-shared/utils';
@@ -87,6 +88,28 @@ describe('withRunAsCreator', () => {
     expect(withRunAsCreator(webhookDraft({ profileId: 'org-profile' }), false).profileId).toBe(
       'org-profile'
     );
+  });
+});
+
+describe('skipIfRunning', () => {
+  it('starts a new draft off and seeds an existing trigger from its stored setting', () => {
+    expect(createTriggerDraft(TIME_ZONE).skipIfRunning).toBe(false);
+    expect(triggerDraftFromDetail(detail({ skipIfRunning: true })).skipIfRunning).toBe(true);
+    expect(triggerDraftFromDetail(detail()).skipIfRunning).toBe(false);
+  });
+
+  it('carries the setting in create and update payloads, including turning it off', () => {
+    const enabled = webhookDraft({ skipIfRunning: true });
+    expect(buildCreateInput(enabled, undefined)).toMatchObject({ skipIfRunning: true });
+    expect(
+      buildUpdateInput(enabled, { triggerId: 'nightly-deps', authConfigured: false })
+    ).toMatchObject({ skipIfRunning: true });
+
+    const disabled = webhookDraft({ skipIfRunning: false });
+    expect(buildCreateInput(disabled, undefined)).toMatchObject({ skipIfRunning: false });
+    expect(
+      buildUpdateInput(disabled, { triggerId: 'nightly-deps', authConfigured: false })
+    ).toMatchObject({ skipIfRunning: false });
   });
 });
 
@@ -205,6 +228,7 @@ describe('buildCreateInput', () => {
       bodySchema: { type: 'object' },
       autoCommit: true,
       condenseOnComplete: false,
+      skipIfRunning: false,
       webhookAuth: { header: 'x-secret', secret: 'super-secret-value' },
     });
   });

@@ -2,6 +2,8 @@ import {
   CREDIT_CATEGORY_STATS_CACHE_TTL_MS,
   getCachedCreditCategoryStats,
   invalidateCreditCategoryStatsCache,
+  PAID_CREDIT_CATEGORY_KEY,
+  toGuiCreditCategoryStatistics,
   type CreditCategoryAggregateStats,
 } from './credit-category-stats';
 
@@ -206,6 +208,88 @@ describe('credit category stats cache', () => {
     await expect(newerPromise).resolves.toEqual([PAID_CATEGORY]);
     expect(newerLoader).toHaveBeenCalledTimes(1);
     expect(fallbackLoader).not.toHaveBeenCalled();
+  });
+
+  it('reuses a fresh all-categories cache entry for default keyed reads without caching a duplicate key', async () => {
+    const allLoader = jest.fn(async () => [
+      ALL_CATEGORIES,
+      PAID_CATEGORY,
+      OTHER_CATEGORY,
+      LITERAL_ALL_CATEGORY,
+    ]);
+
+    await expect(getCachedCreditCategoryStats(null, allLoader)).resolves.toEqual([
+      ALL_CATEGORIES,
+      PAID_CATEGORY,
+      OTHER_CATEGORY,
+      LITERAL_ALL_CATEGORY,
+    ]);
+
+    await expect(getCachedCreditCategoryStats(PAID_CREDIT_CATEGORY_KEY)).resolves.toEqual([
+      ALL_CATEGORIES,
+    ]);
+    await expect(getCachedCreditCategoryStats('paid')).resolves.toEqual([PAID_CATEGORY]);
+    await expect(getCachedCreditCategoryStats('all')).resolves.toEqual([LITERAL_ALL_CATEGORY]);
+    await expect(getCachedCreditCategoryStats('unknown')).resolves.toEqual([]);
+    expect(allLoader).toHaveBeenCalledTimes(1);
+
+    // The fallback read must not have written a keyed entry that shadows custom loaders.
+    const customLoader = jest.fn(async () => [OTHER_CATEGORY]);
+    await expect(getCachedCreditCategoryStats('paid', customLoader)).resolves.toEqual([
+      OTHER_CATEGORY,
+    ]);
+    expect(customLoader).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not extend the all-categories TTL when serving a keyed fallback read', async () => {
+    let now = 1_000_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+
+    try {
+      const allLoader = jest.fn(async () => [ALL_CATEGORIES, PAID_CATEGORY]);
+
+      await expect(getCachedCreditCategoryStats(null, allLoader)).resolves.toEqual([
+        ALL_CATEGORIES,
+        PAID_CATEGORY,
+      ]);
+
+      now += CREDIT_CATEGORY_STATS_CACHE_TTL_MS - 1;
+      await expect(getCachedCreditCategoryStats('paid')).resolves.toEqual([PAID_CATEGORY]);
+
+      now += 1;
+      await expect(getCachedCreditCategoryStats(null, allLoader)).resolves.toEqual([
+        ALL_CATEGORIES,
+        PAID_CATEGORY,
+      ]);
+      expect(allLoader).toHaveBeenCalledTimes(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('maps aggregate rows into the GUI statistics payload shared by the API and page', () => {
+    const paid = toGuiCreditCategoryStatistics(makeStats(null), undefined);
+    expect(paid).toEqual(
+      expect.objectContaining({
+        credit_category: PAID_CREDIT_CATEGORY_KEY,
+        adminUI_label: 'Paid Credits',
+        description: 'Credits purchased by users',
+        first_used_at: null,
+        last_used_at: null,
+      })
+    );
+
+    const promo = toGuiCreditCategoryStatistics(
+      { ...makeStats('promo'), first_used_at: '2026-01-01T00:00:00.000Z' },
+      { credit_category: 'promo', adminUI_label: 'Promo Credits', is_idempotent: true }
+    );
+    expect(promo).toEqual(
+      expect.objectContaining({
+        credit_category: 'promo',
+        adminUI_label: 'Promo Credits',
+        first_used_at: new Date('2026-01-01T00:00:00.000Z'),
+      })
+    );
   });
 
   it('does not cache in-flight loads started before keyed invalidation', async () => {

@@ -370,7 +370,9 @@
       "linkAnother": "আরেকটি প্রোভাইডার লিংক করুন",
       "linkAnotherSubtitle": "kilo.ai-তে সংযুক্ত অ্যাকাউন্টের পেজ খোলে",
       "emptyTitle": "কোনো সাইন-ইন পদ্ধতি নেই",
-      "emptyDescription": "সাইন ইন করতে একটি প্রোভাইডার লিংক করুন।"
+      "emptyDescription": "সাইন ইন করতে একটি প্রোভাইডার লিংক করুন।",
+      "manageConnectedApps": "সংযুক্ত অ্যাপগুলো পরিচালনা করুন",
+      "manageConnectedAppsSubtitle": "আপনার অ্যাকাউন্টের সাথে সংযুক্ত তৃতীয় পক্ষের অ্যাপগুলো পর্যালোচনা করুন"
     },
     "providerKeys": {
       "title": "প্রোভাইডার কী",
@@ -451,7 +453,23 @@
         "loadFailed": "এই সেটিং লোড করা যায়নি।",
         "personalDescriptionEnabled": "আপনার BYOK কী, ChatGPT সংযোগ বা Claude লিঙ্ক যেসব অনুরোধ সার্ভ করতে পারে না (রেট লিমিটেড, কোটার বাইরে বা ব্যর্থ), সেগুলো Kilo-র নিজস্ব প্রোভাইডারে চলতে থাকে এবং আপনার Kilo ক্রেডিটে চার্জ করা হয়।",
         "personalDescriptionDisabled": "আপনার BYOK কী, ChatGPT সংযোগ বা Claude লিঙ্ক যেসব অনুরোধ সার্ভ করতে পারে না (রেট লিমিটেড, কোটার বাইরে বা ব্যর্থ), সেগুলো বরং একটি ত্রুটিসহ ব্যর্থ হয়। সেগুলোর জন্য আপনার Kilo ক্রেডিট কখনোই ব্যবহার করা হয় না।"
-      }
+      },
+      "catalogMode": {
+        "title": "Kilo ক্যাটালগ মডেল আইডি ব্যবহার করুন",
+        "enableTitle": "{{provider}} কী-এর জন্য Kilo ক্যাটালগ মডেল আইডি ব্যবহার করবেন?",
+        "enableMessage": "এই কী-এর মাধ্যমে Kilo ক্যাটালগ মডেল যেমন moonshotai/kimi-k2.6 পরিবেশন করা হবে, এবং {{prefix}} দিয়ে শুরু হওয়া মডেল আইডি এটির সাথে আর কাজ করবে না। ক্যাটালগ আইডি ছাড়া মডেলগুলো আর এই কী-এর মাধ্যমে উপলব্ধ থাকবে না।",
+        "enableConfirm": "ক্যাটালগ মডেল আইডি ব্যবহার করুন",
+        "disableTitle": "{{provider}} কী-এর জন্য প্রোভাইডার মডেল আইডি ব্যবহার করবেন?",
+        "disableMessage": "এই কী আর Kilo ক্যাটালগ মডেল পরিবেশন করবে না এবং এর বদলে {{prefix}} দিয়ে শুরু হওয়া মডেল আইডি পরিবেশন করবে।",
+        "disableOrgMessage": "এই কী আর Kilo ক্যাটালগ মডেল পরিবেশন করবে না এবং এর বদলে {{prefix}} দিয়ে শুরু হওয়া মডেল আইডি পরিবেশন করবে। এই কী-এর মাধ্যমে অনুরোধে আর সংস্থার মডেল ও প্রোভাইডার বিধিনিষেধ প্রযোজ্য হবে না।",
+        "disableConfirm": "প্রোভাইডার মডেল আইডি ব্যবহার করুন",
+        "enabled": "কী এখন Kilo ক্যাটালগ মডেল আইডি পরিবেশন করছে",
+        "disabled": "কী এখন প্রোভাইডার মডেল আইডি পরিবেশন করছে"
+      },
+      "priority": "অগ্রাধিকার {{position}}",
+      "moveUp": "{{provider}} কে উপরে সরান",
+      "moveDown": "{{provider}} কে নিচে সরান",
+      "reordered": "{{provider}} কে {{total}}-এর মধ্যে {{position}} অগ্রাধিকারে সরানো হয়েছে।"
     },
     "dataExport": {
       "title": "আপনার ডেটা",
@@ -1633,6 +1651,42 @@
       "title": "ঠিক করা পর্যালোচনা থ্রেড সমাধান করুন",
       "githubSubtitle": "পরবর্তী কোনো পর্যালোচনা নিশ্চিত করলে যে Kilo-এর আগের কোনো ত্রুটি ঠিক করা হয়েছে, সেই পর্যালোচনা থ্রেডটি সমাধান করুন। এর মধ্যে এমন ম্যানুয়াল পর্যালোচনাও অন্তর্ভুক্ত যা পুল রিকোয়েস্টে প্রকাশিত হয়। উত্তরসহ থ্রেড, অন্য লেখকের থ্রেড এবং নিশ্চিত প্রমাণ ছাড়া ত্রুটি খোলা থাকে।",
       "gitlabSubtitle": "পরবর্তী কোনো পর্যালোচনা নিশ্চিত করলে যে Kilo-এর আগের কোনো ত্রুটি ঠিক করা হয়েছে, সেই পর্যালোচনা থ্রেডটি সমাধান করুন। শুধু স্বয়ংক্রিয় পর্যালোচনা থ্রেড সমাধান করে; ম্যানুয়াল পর্যালোচনা সেগুলো খোলা রাখে। উত্তরসহ থ্রেড, অন্য লেখকের থ্রেড এবং নিশ্চিত প্রমাণ ছাড়া ত্রুটি খোলা থাকে।"
+    },
+    "excludedBranches": {
+      "title": "এড়ানো বেস ব্রাঞ্চ",
+      "hint": "কোড পর্যালোচক কোনো রিপোজিটরিতেই এই ব্রাঞ্চগুলো থেকে আসা পুল রিকোয়েস্ট স্বয়ংক্রিয়ভাবে পর্যালোচনা করবে না। নামগুলো হুবহু এক হতে হবে এবং কেস-সেনসিটিভ হতে হবে।",
+      "fieldLabel": "ব্রাঞ্চের নাম",
+      "placeholder": "ব্রাঞ্চ-নাম",
+      "listLabel": "এড়ানো ব্রাঞ্চ",
+      "add": "যোগ করুন",
+      "remove": "{{branch}} সরান",
+      "emptyTitle": "এড়ানো কোনো ব্রাঞ্চ নেই",
+      "invalid": "হোয়াইটস্পেস বা কন্ট্রোল অক্ষর ছাড়া 1-255 অক্ষরের ব্রাঞ্চের নাম ব্যবহার করুন।",
+      "limit": "আপনি সব রিপোজিটরি মিলিয়ে সর্বোচ্চ {{max}}টি ব্রাঞ্চ এড়াতে পারেন।",
+      "count_one": "{{displayCount}}টি ব্রাঞ্চ",
+      "count_other": "{{displayCount}}টি ব্রাঞ্চ"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket সংযোগ",
+      "attentionTitle": "Bitbucket অ্যাক্সেসে মনোযোগ প্রয়োজন",
+      "attentionOverviewDescription": "রিপোজিটরি উপলব্ধ হওয়ার আগে এই Bitbucket সংযোগে মনোযোগ প্রয়োজন।",
+      "reconnectDescription": "Bitbucket OAuth সংযোগটি তার বর্তমান ক্রেডেনশিয়াল ব্যবহার করতে পারছে না। Kilo থেকে Bitbucket বিচ্ছিন্ন করুন, তারপর OAuth দিয়ে আবার সংযোগ করুন।",
+      "readOnlyTitle": "রিড-ওনলি সংস্থা ইন্টিগ্রেশন",
+      "readOnlyWorkspaceSelection": "আপনি Bitbucket সংযোগটি দেখতে পারবেন। রিপোজিটরির অ্যাক্সেস উপলব্ধ হওয়ার আগে একজন সংস্থার মালিক বা বিলিং ম্যানেজারকে একটি ওয়ার্কস্পেস বেছে নিতে হবে।",
+      "readOnlyReconnect": "আপনি Bitbucket সংযোগটি দেখতে পারবেন। একজন সংস্থার মালিক বা বিলিং ম্যানেজারকে Bitbucket বিচ্ছিন্ন করে OAuth দিয়ে আবার সংযোগ করতে হবে।",
+      "waitingOtherUserTitle": "ওয়ার্কস্পেস নির্বাচন অন্য একজন ব্যবহারকারীর জন্য অপেক্ষা করছে",
+      "waitingOtherUserDescription": "শুধু যে ব্যবহারকারী Bitbucket সংযুক্ত করেছেন তিনিই ওয়ার্কস্পেস বেছে নিতে পারবেন। রিপোজিটরির অ্যাক্সেস উপলব্ধ হওয়ার আগে তাদের সেটি নির্বাচন করতে বলুন।",
+      "noWorkspacesTitle": "কোনো Bitbucket ওয়ার্কস্পেস উপলব্ধ নেই",
+      "noWorkspacesDescription": "Bitbucket বিচ্ছিন্ন করুন, তারপর এমন একটি অ্যাকাউন্ট দিয়ে আবার OAuth সংযোগ করুন যা ওয়ার্কস্পেসে অ্যাক্সেস করতে পারে।",
+      "chooseWorkspaceTitle": "ওয়ার্কস্পেস বাছাই করুন",
+      "chooseWorkspaceDescription": "এই Kilo সংস্থার ব্যবহারের জন্য Bitbucket ওয়ার্কস্পেসটি নির্বাচন করুন।",
+      "workspaceGroupLabel": "Bitbucket ওয়ার্কস্পেস",
+      "selectWorkspace": "ওয়ার্কস্পেস নির্বাচন করুন",
+      "selectFailed": "Bitbucket ওয়ার্কস্পেস নির্বাচন করা যায়নি। আবার চেষ্টা করুন।",
+      "manageConnection": "সংযোগ পরিচালনা করুন",
+      "disconnectTitle": "Bitbucket বিচ্ছিন্ন করবেন?",
+      "disconnectMessage": "Kilo এই সংস্থার জন্য Bitbucket পুল রিকোয়েস্ট পর্যালোচনা করা বন্ধ করে দেবে। আপনি যেকোনো সময় আবার সংযোগ করতে পারবেন।",
+      "disconnectFailed": "Bitbucket বিচ্ছিন্ন করা যায়নি। আবার চেষ্টা করুন।"
     }
   },
   "securityAgent": {
@@ -2394,7 +2448,11 @@
       "manualOverrides": "ম্যানুয়াল ওভাররাইড",
       "openSettingsToReview": "পর্যালোচনা করতে সেটিংস খুলুন",
       "profileSelection": "প্রোফাইল নির্বাচন",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "ফ্রি মডেল উপলভ্য",
+      "eligibilityLimitedDescription": "আপনার ব্যালেন্স {{balance}}। সব মডেল ব্যবহার করতে Cloud Agent-এর ন্যূনতম {{minimum}} প্রয়োজন; ফ্রি এবং নিজের কী-সহ (BYOK) মডেল ব্যবহারযোগ্য থাকবে।",
+      "limitedAccessModelBlocked": "নির্বাচিত মডেলের জন্য ক্রেডিট প্রয়োজন। শুরু করতে একটি ফ্রি বা BYOK মডেল বেছে নিন।",
+      "limitedAccessPinnedModelBlocked": "এই এজেন্টটি একটি পেইড মডেল ব্যবহার করে। শুরু করতে একটি ফ্রি বা BYOK মডেল বা অন্য একটি এজেন্ট বেছে নিন।"
     },
     "environment": {
       "loadingEnvironments": "পরিবেশ লোড হচ্ছে",
@@ -2482,7 +2540,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}}টি ফাইল আপডেট হয়েছে।",
       "updatedFileCount": "{{displayCount}}টি ফাইল আপডেট হয়েছে।",
-      "updatedFileCount_other": "{{displayCount}}টি ফাইল আপডেট হয়েছে।"
+      "updatedFileCount_other": "{{displayCount}}টি ফাইল আপডেট হয়েছে।",
+      "subtask": "উপকাজ",
+      "subtaskPrompt": "প্রম্পট: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} টুল, {{status}}",
@@ -2629,7 +2689,13 @@
         "header": "শিরোনাম",
         "question": "প্রশ্ন",
         "options": "বিকল্প"
-      }
+      },
+      "fileDiagnostics": "ফাইল ডায়াগনস্টিকস",
+      "diagnosticError": "ত্রুটি",
+      "loadingFullOutput": "প্রিভিউ দেখানো হচ্ছে। সম্পূর্ণ আউটপুট লোড হচ্ছে…",
+      "fullOutputUnavailable": "সম্পূর্ণ আউটপুট আর উপলভ্য নয়। প্রিভিউ দেখানো হচ্ছে।",
+      "fullOutputTooLarge": "সম্পূর্ণ আউটপুট এখানে দেখানোর জন্য খুব বড়। প্রিভিউ দেখানো হচ্ছে।",
+      "fullOutputFailed": "সম্পূর্ণ আউটপুট লোড করা যায়নি। প্রিভিউ দেখানো হচ্ছে।"
     },
     "messageErrorBoundary": {
       "failedToRender": "বিষয়বস্তু দেখানো যায়নি।"
@@ -3096,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ফলাফল সংক্ষিপ্ত করা হয়েছে।"
+    },
+    "runtimeContinuation": {
+      "title": "স্বয়ংক্রিয়ভাবে চালিয়ে যাওয়া হয়েছে",
+      "interrupted": "আগের উত্তরটি বাধাগ্রস্ত হয়েছিল।",
+      "restarted": "এজেন্ট কাজ করার সময় সার্ভার পুনরায় চালু হয়েছিল।",
+      "output-limit": "উত্তরটি আউটপুট টোকেন সীমায় পৌঁছেছে।"
     }
   },
   "bootstrap": {
@@ -5054,7 +5126,28 @@
     },
     "topProjects": "শীর্ষ প্রকল্প",
     "topUsers": "শীর্ষ ব্যবহারকারী",
-    "unattributed": "অনির্ধারিত"
+    "unattributed": "অনির্ধারিত",
+    "activeUsers": "সক্রিয় ব্যবহারকারী",
+    "activeBots": "সক্রিয় বট",
+    "activeBotsCount_one": "+ {{displayCount}} বট",
+    "activeBotsCount_other": "+ {{displayCount}} বট",
+    "featureAdoption": {
+      "title": "ফিচার গ্রহণ",
+      "description": "সংস্থার কোন ফিচারগুলো কনফিগার করা হয়েছে বা ব্যবহার করা হয়েছে তা দেখুন।",
+      "featuresAdopted": "ফিচার গৃহীত",
+      "progressA11y": "{{percent}}% ফিচার গৃহীত হয়েছে",
+      "emptyTitle": "এখনও কোনো ফিচার গ্রহণের তথ্য নেই",
+      "emptyDescription": "সংস্থা কোনো এন্টারপ্রাইজ ফিচার কনফিগার বা ব্যবহার করলে গ্রহণের বিস্তারিত দেখা যাবে।",
+      "notEnabled": "সক্রিয় করা হয়নি",
+      "notUsed": "ব্যবহার করা হয়নি",
+      "sourceControlTitle": "সোর্স কন্ট্রোল",
+      "sourceControlDescription": "Kilo-তে রিপোজিটরি ও ডেভেলপমেন্ট ওয়ার্কফ্লো আনতে GitHub বা GitLab সংযুক্ত করুন।",
+      "codeReviewerDescription": "পুল রিকোয়েস্ট বা মার্জ রিকোয়েস্টে AI সহায়িত রিভিউ চালান।",
+      "securityAgentDescription": "রিপোজিটরিগুলোতে Security Findings ও প্রতিকারের সুযোগ পর্যবেক্ষণ করুন।",
+      "teamWorkflowTitle": "টিম ওয়ার্কফ্লো",
+      "teamWorkflowDescription": "Kilo-কে আপনার টিম ওয়ার্কফ্লোতে আনতে Slack, Discord, বা Linear সংযুক্ত করুন।",
+      "cloudAgentDescription": "সংস্থার ডেভেলপমেন্ট কাজের জন্য একটি Cloud Agent সেশন শুরু করুন।"
+    }
   },
   "integrations": {
     "title": "ইন্টিগ্রেশন",
@@ -5187,7 +5280,10 @@
         "authHeaderRequired": "হেডারের নাম লিখুন।",
         "authSecretRequired": "শেয়ারড সিক্রেট লিখুন।",
         "authSecretTooShort": "কমপক্ষে ১৬ অক্ষর ব্যবহার করুন।"
-      }
+      },
+      "skipIfRunning": "আগের কোনো চালনা এখনও চলমান থাকলে এড়িয়ে যান",
+      "skipIfRunningDescriptionWebhook": "একটি চালনা চলমান থাকাকালীন ওয়েবহুক অনুরোধগুলো স্বীকার করা হয় এবং এড়িয়ে যাওয়া হয়।",
+      "skipIfRunningDescriptionScheduled": "বর্তমান চালনা শেষ না হওয়া পর্যন্ত সময়সূচিবদ্ধ চালনাগুলো এড়িয়ে যাওয়া হয়।"
     }
   },
   "sessionShare": {

@@ -1,4 +1,5 @@
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   cloud_agent_environments,
   organizations,
@@ -262,7 +263,7 @@ describe('provider OAuth attempts', () => {
       provider: 'slack',
       state: 'personal-delete',
     });
-    await db.transaction(tx => anonymizeCloudUserData(tx, personal.id));
+    await withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, personal.id));
     await expect(
       db
         .select()

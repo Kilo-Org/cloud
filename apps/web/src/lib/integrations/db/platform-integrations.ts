@@ -1268,6 +1268,35 @@ export async function getAllIntegrationsForOwner(owner: Owner) {
 }
 
 /**
+ * Gets the columns needed to authorize a GitLab project for an owner.
+ *
+ * The platform and health predicates stay in SQL so the query matches the
+ * `(owned_by_user_id, platform)` / `(owned_by_organization_id, platform)`
+ * composite indexes and never returns unhealthy rows. Projecting only the
+ * health state and metadata avoids detoasting unused JSONB and array columns.
+ */
+export async function getGitLabAuthorizationRowsForOwner(owner: Owner) {
+  return db
+    .select({
+      id: platform_integrations.id,
+      platform: platform_integrations.platform,
+      integration_status: platform_integrations.integration_status,
+      suspended_at: platform_integrations.suspended_at,
+      auth_invalid_at: platform_integrations.auth_invalid_at,
+      github_disconnected_at: platform_integrations.github_disconnected_at,
+      metadata: platform_integrations.metadata,
+    })
+    .from(platform_integrations)
+    .where(
+      and(
+        ownerCondition(owner),
+        eq(platform_integrations.platform, PLATFORM.GITLAB),
+        platformIntegrationHealthSql()
+      )
+    );
+}
+
+/**
  * Gets only the scalar columns needed to derive setup statuses for an owner,
  * avoiding TOAST reads and JSONB deserialization of unused integration blobs.
  *

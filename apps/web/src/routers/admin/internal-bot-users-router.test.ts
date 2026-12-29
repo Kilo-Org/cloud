@@ -55,6 +55,7 @@ const mockBlockUser = jest.fn<(params: unknown) => Promise<boolean>>(async () =>
   return true;
 });
 const mockEvictBotInferenceTokens = jest.fn<(filter: unknown) => void>();
+const mockInvalidateAccountDeduplicationCache = jest.fn<() => void>();
 const mockScheduleRealtimeClose = jest.fn<(params: unknown) => Promise<void>>(async () => {
   callOrder.push('realtimeClose');
 });
@@ -137,6 +138,10 @@ jest.doMock('@/lib/user/block', () => ({
 jest.doMock('@/lib/bot/inference-token-cache', () => ({
   ...jest.requireActual<object>('@/lib/bot/inference-token-cache'),
   evictBotInferenceTokens: mockEvictBotInferenceTokens,
+}));
+
+jest.doMock('@/lib/admin/account-deduplication', () => ({
+  invalidateAccountDeduplicationCache: mockInvalidateAccountDeduplicationCache,
 }));
 
 jest.doMock('@/lib/user/session-revocation', () => ({
@@ -696,6 +701,7 @@ describe('admin internal bot users: remove', () => {
     mockRevokeReadProxy.mockReset().mockImplementation(async () => {
       callOrder.push('revokeReadProxy');
     });
+    mockInvalidateAccountDeduplicationCache.mockReset();
     mockWebAuthorityEnabled.mockReset().mockReturnValue(true);
     mockTxUpdateTables.length = 0;
     mockTxUpdateSet.mockClear();
@@ -749,6 +755,7 @@ describe('admin internal bot users: remove', () => {
     expect(mockEvictBotInferenceTokens).toHaveBeenCalledWith({
       subject: 'bot-internal-kwf-security-janitors',
     });
+    expect(mockInvalidateAccountDeduplicationCache).toHaveBeenCalledTimes(1);
     expect(mockScheduleRealtimeClose).toHaveBeenCalledWith({
       kiloUserId: 'bot-internal-kwf-security-janitors',
     });
@@ -866,6 +873,7 @@ describe('admin internal bot users: remove', () => {
     });
     expect(mockTxUpdateWhere).not.toHaveBeenCalled();
     expect(mockEnqueueUserAuthority).not.toHaveBeenCalled();
+    expect(mockInvalidateAccountDeduplicationCache).not.toHaveBeenCalled();
     expect(mockScheduleRealtimeClose).not.toHaveBeenCalled();
   });
 

@@ -29,7 +29,7 @@ import {
 import { useTRPC } from '@/lib/trpc/utils';
 import { cn } from '@/lib/utils';
 import { CodingPlanProviderIcon } from './CodingPlanProviderIcon';
-import { CodingPlanUsage } from './CodingPlanUsage';
+import { CodingPlanUsageView, type CodingPlanUsageViewState } from './CodingPlanUsage';
 import {
   getCodingPlanAccessNoticeVariant,
   getCodingPlanPurchaseBlocker,
@@ -88,6 +88,33 @@ export function CodingPlansGroup({
   const visibleSubscriptions = subscriptions.filter(
     subscription => !isCodingPlanTerminal(subscription.status) || showTerminal
   );
+  const usageEligibleSubscriptionIds = Array.from(
+    new Set(
+      visibleSubscriptions
+        .filter(subscription => subscription.canQueryUsage)
+        .map(subscription => subscription.id)
+    )
+  ).sort();
+  const usageBatchQuery = useQuery({
+    ...trpc.codingPlans.getUsageBatch.queryOptions({
+      subscriptionIds: usageEligibleSubscriptionIds,
+    }),
+    enabled: usageEligibleSubscriptionIds.length > 0,
+  });
+
+  function getUsageViewState(subscriptionId: string): CodingPlanUsageViewState {
+    if (usageBatchQuery.isLoading) {
+      return { status: 'loading' };
+    }
+    if (usageBatchQuery.isError || !usageBatchQuery.data) {
+      return { status: 'error' };
+    }
+    const entry = usageBatchQuery.data[subscriptionId];
+    if (!entry?.ok) {
+      return { status: 'error' };
+    }
+    return { status: 'ready', windows: entry.data.subscription.windows };
+  }
 
   const subscribeMutation = useMutation(
     trpc.codingPlans.subscribe.mutationOptions({
@@ -216,7 +243,10 @@ export function CodingPlansGroup({
                   warningTone={needsAttention ? 'warning' : undefined}
                   supplementalContent={
                     subscription.canQueryUsage ? (
-                      <CodingPlanUsage subscriptionId={subscription.id} variant="compact" />
+                      <CodingPlanUsageView
+                        variant="compact"
+                        state={getUsageViewState(subscription.id)}
+                      />
                     ) : undefined
                   }
                 />

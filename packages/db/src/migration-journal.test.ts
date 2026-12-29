@@ -70,8 +70,8 @@ describe('migration journal', () => {
     ]);
   });
 
-  it('keeps the external side-effect outbox partial index migration retry-safe', () => {
-    const migrationTag = '0613_external_side_effect_outbox_partial_indexes';
+  it('keeps the external side-effect outbox retention index migration retry-safe', () => {
+    const migrationTag = '0634_external_side_effect_outbox_retention_indexes';
     const journalPath = path.join(__dirname, 'migrations', 'meta', '_journal.json');
     const journal = JSON.parse(fs.readFileSync(journalPath, 'utf-8')) as {
       entries: { idx: number; when: number; tag: string }[];
@@ -81,7 +81,7 @@ describe('migration journal', () => {
     if (!entry) throw new Error('missing journal entry');
     const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
     if (!previous) throw new Error('missing previous journal entry');
-    expect(entry.idx).toBe(613);
+    expect(entry.idx).toBe(634);
     expect(entry.when).toBeGreaterThan(previous.when);
 
     const migrationPath = path.join(__dirname, 'migrations', `${migrationTag}.sql`);
@@ -98,8 +98,6 @@ describe('migration journal', () => {
       'CREATE INDEX CONCURRENTLY "IDX_external_side_effect_outbox_delivered_purge" ON "external_side_effect_outbox" USING btree ("delivered_at") WHERE "external_side_effect_outbox"."status" = \'delivered\';',
       'DROP INDEX CONCURRENTLY IF EXISTS "IDX_external_side_effect_outbox_failed_purge";',
       'CREATE INDEX CONCURRENTLY "IDX_external_side_effect_outbox_failed_purge" ON "external_side_effect_outbox" USING btree ("created_at") WHERE "external_side_effect_outbox"."status" = \'failed\';',
-      'DROP INDEX CONCURRENTLY IF EXISTS "IDX_external_side_effect_outbox_pending_operation_created_at_id";',
-      'CREATE INDEX CONCURRENTLY "IDX_external_side_effect_outbox_pending_operation_created_at_id" ON "external_side_effect_outbox" USING btree ("operation","created_at","id") WHERE "external_side_effect_outbox"."status" = \'pending\';',
       'RESET lock_timeout;',
       'RESET statement_timeout;',
       'BEGIN;',

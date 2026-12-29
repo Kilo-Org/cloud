@@ -371,7 +371,9 @@
       "linkAnother": "Poveži drugog pružaoca",
       "linkAnotherSubtitle": "Otvara stranicu povezanih naloga na kilo.ai",
       "emptyTitle": "Nema načina prijave",
-      "emptyDescription": "Poveži pružaoca da bi ga koristio za prijavu."
+      "emptyDescription": "Poveži pružaoca da bi ga koristio za prijavu.",
+      "manageConnectedApps": "Upravljaj povezanim aplikacijama",
+      "manageConnectedAppsSubtitle": "Pregledaj aplikacije trećih strana povezane s tvojim nalogom"
     },
     "providerKeys": {
       "title": "Ključevi pružalaca",
@@ -452,7 +454,23 @@
         "loadFailed": "Ova postavka nije mogla biti učitana.",
         "personalDescriptionEnabled": "Zahtjevi koje tvoji BYOK ključevi, ChatGPT veza ili Claude veza ne mogu obraditi (zbog ograničenja brzine, iscrpljene kvote ili greške) nastavljaju se preko vlastitih Kilo provajdera i naplaćuju se na teret tvojih Kilo kredita.",
         "personalDescriptionDisabled": "Zahtjevi koje tvoji BYOK ključevi, ChatGPT veza ili Claude veza ne mogu obraditi (zbog ograničenja brzine, iscrpljene kvote ili greške) umjesto toga završavaju greškom. Tvoji Kilo krediti se nikada ne koriste za njih."
-      }
+      },
+      "catalogMode": {
+        "title": "Koristi ID-ove modela iz Kilo kataloga",
+        "enableTitle": "Koristiti ID-ove modela iz Kilo kataloga za ključ {{provider}}?",
+        "enableMessage": "Ključ će servirati Kilo katalog modele kao što je moonshotai/kimi-k2.6, a ID-ovi modela koji počinju s {{prefix}} prestaju raditi s njim. Modeli bez kataloškog ID-a više nisu dostupni putem ovog ključa.",
+        "enableConfirm": "Koristi kataloške ID-ove modela",
+        "disableTitle": "Koristiti ID-ove modela provajdera za ključ {{provider}}?",
+        "disableMessage": "Ključ će prestati servirati Kilo katalog modele i umjesto toga servirati ID-ove modela koji počinju s {{prefix}}.",
+        "disableOrgMessage": "Ključ će prestati servirati Kilo katalog modele i umjesto toga servirati ID-ove modela koji počinju s {{prefix}}. Ograničenja organizacije za modele i provajdere više se ne primjenjuju na zahtjeve putem ovog ključa.",
+        "disableConfirm": "Koristi ID-ove modela provajdera",
+        "enabled": "Ključ sada servira ID-ove modela iz Kilo kataloga",
+        "disabled": "Ključ sada servira ID-ove modela provajdera"
+      },
+      "priority": "Prioritet {{position}}",
+      "moveUp": "Pomjeri {{provider}} gore",
+      "moveDown": "Pomjeri {{provider}} dolje",
+      "reordered": "{{provider}} je pomjeren na prioritet {{position}} od {{total}}."
     },
     "dataExport": {
       "title": "Tvoji podaci",
@@ -1663,6 +1681,43 @@
       "title": "Riješi ispravljene niti pregleda",
       "githubSubtitle": "Kada kasniji pregled potvrdi da je raniji Kilo nalaz ispravljen, riješi tu nit pregleda. To uključuje ručni pregled koji se objavljuje na PR. Niti s odgovorima, niti drugih autora i nalazi bez sigurnih dokaza ostaju otvoreni.",
       "gitlabSubtitle": "Kada kasniji pregled potvrdi da je raniji Kilo nalaz ispravljen, riješi tu nit pregleda. Samo automatski pregledi rješavaju niti; ručni pregled ih ostavlja otvorenim. Niti s odgovorima, niti drugih autora i nalazi bez sigurnih dokaza ostaju otvoreni."
+    },
+    "excludedBranches": {
+      "title": "Preskočene osnovne grane",
+      "hint": "Code Reviewer neće automatski pregledati pull requestove s ovih grana ni u jednom repozitoriju. Nazivi su tačni i razlikuju velika i mala slova.",
+      "fieldLabel": "Naziv grane",
+      "placeholder": "naziv-grane",
+      "listLabel": "Preskočene grane",
+      "add": "Dodaj",
+      "remove": "Ukloni {{branch}}",
+      "emptyTitle": "Nema preskočenih grana",
+      "invalid": "Koristi naziv grane od 1 do 255 znakova bez razmaka ili kontrolnih znakova.",
+      "limit": "Možeš preskočiti do {{max}} grana u svim repozitorijima.",
+      "count_one": "{{displayCount}} grana",
+      "count_few": "{{displayCount}} grane",
+      "count_other": "{{displayCount}} grana"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket veza",
+      "attentionTitle": "Bitbucket pristup zahtijeva pažnju",
+      "attentionOverviewDescription": "Ova Bitbucket veza zahtijeva pažnju prije nego što repozitoriji budu dostupni.",
+      "reconnectDescription": "Bitbucket OAuth veza ne može koristiti trenutne akreditive. Prekini vezu s Bitbucketom iz Kilo-a, zatim ga ponovo poveži putem OAuth-a.",
+      "readOnlyTitle": "Integracija organizacije samo za čitanje",
+      "readOnlyWorkspaceSelection": "Možeš vidjeti Bitbucket vezu. Vlasnik organizacije ili menadžer naplate mora odabrati radni prostor prije nego što pristup repozitorijima bude dostupan.",
+      "readOnlyReconnect": "Možeš vidjeti Bitbucket vezu. Vlasnik organizacije ili menadžer naplate mora prekinuti vezu s Bitbucketom i ponovo ga povezati putem OAuth-a.",
+      "waitingOtherUserTitle": "Odabir radnog prostora čeka drugog korisnika",
+      "waitingOtherUserDescription": "Samo korisnik koji je povezao Bitbucket može odabrati radni prostor. Zamoli ga da ga odabere prije nego što pristup repozitorijima bude dostupan.",
+      "noWorkspacesTitle": "Nema dostupnih Bitbucket radnih prostora",
+      "noWorkspacesDescription": "Prekini vezu s Bitbucketom, zatim ponovo poveži OAuth s računom koji može pristupiti radnom prostoru.",
+      "chooseWorkspaceTitle": "Odaberi radni prostor",
+      "chooseWorkspaceDescription": "Odaberi Bitbucket radni prostor koji ova Kilo organizacija treba koristiti.",
+      "workspaceGroupLabel": "Bitbucket radni prostor",
+      "selectWorkspace": "Odaberi radni prostor",
+      "selectFailed": "Nije moguće odabrati Bitbucket radni prostor. Pokušaj ponovo.",
+      "manageConnection": "Upravljaj vezom",
+      "disconnectTitle": "Prekinuti vezu s Bitbucketom?",
+      "disconnectMessage": "Kilo će prestati pregledati Bitbucket pull zahtjeve za ovu organizaciju. Možeš se ponovo povezati u bilo kojem trenutku.",
+      "disconnectFailed": "Nije moguće prekinuti vezu s Bitbucketom. Pokušaj ponovo."
     }
   },
   "securityAgent": {
@@ -2443,7 +2498,11 @@
       "manualOverrides": "Ručno nadjačavanje",
       "openSettingsToReview": "Otvorite Postavke za pregled",
       "profileSelection": "Izbor profila",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Besplatni modeli dostupni",
+      "eligibilityLimitedDescription": "Tvoj saldo je {{balance}}. Cloud Agent zahtijeva minimalno {{minimum}} za korištenje svih modela; besplatni modeli i modeli s vlastitim ključem ostaju dostupni.",
+      "limitedAccessModelBlocked": "Odabrani model zahtijeva kredite. Odaberi besplatan model ili BYOK model za početak.",
+      "limitedAccessPinnedModelBlocked": "Ovaj agent koristi plaćeni model. Odaberi besplatan model ili BYOK model ili drugog agenta za početak."
     },
     "environment": {
       "loadingEnvironments": "Učitavanje okruženja",
@@ -2532,7 +2591,9 @@
       "updatedFileCount_one": "Ažurirana je {{displayCount}} datoteka.",
       "updatedFileCount": "Ažurirano je {{displayCount}} datoteka.",
       "updatedFileCount_other": "Ažurirano je {{displayCount}} datoteka.",
-      "updatedFileCount_few": "Ažurirane su {{displayCount}} datoteke."
+      "updatedFileCount_few": "Ažurirane su {{displayCount}} datoteke.",
+      "subtask": "Podzadatak",
+      "subtaskPrompt": "Upit: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Alat {{label}}, {{status}}",
@@ -2682,7 +2743,13 @@
         "header": "Naslov",
         "question": "Pitanje",
         "options": "Opcije"
-      }
+      },
+      "fileDiagnostics": "Dijagnostika datoteke",
+      "diagnosticError": "Greška",
+      "loadingFullOutput": "Prikazuje se pregled. Učitava se cijeli izlaz…",
+      "fullOutputUnavailable": "Cijeli izlaz više nije dostupan. Prikazuje se pregled.",
+      "fullOutputTooLarge": "Cijeli izlaz je prevelik za prikaz ovdje. Prikazuje se pregled.",
+      "fullOutputFailed": "Nije moguće učitati cijeli izlaz. Prikazuje se pregled."
     },
     "messageErrorBoundary": {
       "failedToRender": "Nije moguće prikazati sadržaj."
@@ -3157,6 +3224,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat je skraćen."
+    },
+    "runtimeContinuation": {
+      "title": "Automatski nastavljeno",
+      "interrupted": "Prethodni odgovor je prekinut.",
+      "restarted": "Server se ponovo pokrenuo dok je agent radio.",
+      "output-limit": "Odgovor je dostigao ograničenje izlaznih tokena."
     }
   },
   "bootstrap": {
@@ -5148,7 +5221,29 @@
     },
     "topProjects": "Najčešći projekti",
     "topUsers": "Najčešći korisnici",
-    "unattributed": "Nedodijeljeno"
+    "unattributed": "Nedodijeljeno",
+    "activeUsers": "Aktivni korisnici",
+    "activeBots": "Aktivni botovi",
+    "activeBotsCount_one": "+ {{displayCount}} dodatni bot",
+    "activeBotsCount_few": "+ {{displayCount}} bota",
+    "activeBotsCount_other": "+ {{displayCount}} botova",
+    "featureAdoption": {
+      "title": "Usvajanje funkcija",
+      "description": "Pogledajte koje su funkcije organizacije konfigurisane ili korištene.",
+      "featuresAdopted": "usvojene funkcije",
+      "progressA11y": "{{percent}}% usvojenih funkcija",
+      "emptyTitle": "Još nema podataka o usvajanju funkcija",
+      "emptyDescription": "Detalji usvajanja pojavljuju se kada organizacija konfiguriše ili koristi Enterprise funkciju.",
+      "notEnabled": "Nije omogućeno",
+      "notUsed": "Nije korišteno",
+      "sourceControlTitle": "Kontrola izvornog koda",
+      "sourceControlDescription": "Povežite GitHub ili GitLab da biste u Kilo uveli repozitorije i razvojne tokove rada.",
+      "codeReviewerDescription": "Pokrenite preglede uz pomoć AI-a na pull requestovima ili merge requestovima.",
+      "securityAgentDescription": "Nadzirite repozitorije radi sigurnosnih nalaza i mogućnosti otklanjanja.",
+      "teamWorkflowTitle": "Timski tok rada",
+      "teamWorkflowDescription": "Povežite Slack, Discord ili Linear da biste Kilo uveli u tok rada svog tima.",
+      "cloudAgentDescription": "Pokrenite sesiju Cloud Agent za razvojni rad organizacije."
+    }
   },
   "integrations": {
     "title": "Integracije",
@@ -5281,7 +5376,10 @@
         "authHeaderRequired": "Unesite naziv zaglavlja.",
         "authSecretRequired": "Unesite dijeljenu tajnu.",
         "authSecretTooShort": "Koristite najmanje 16 znakova."
-      }
+      },
+      "skipIfRunning": "Preskoči ako je prethodno pokretanje još u toku",
+      "skipIfRunningDescriptionWebhook": "Webhook zahtjevi se potvrđuju i preskaču dok je pokretanje u toku.",
+      "skipIfRunningDescriptionScheduled": "Zakazana pokretanja se preskaču dok se trenutno pokretanje ne završi."
     }
   },
   "sessionShare": {

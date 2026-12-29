@@ -157,6 +157,7 @@ describe('cloud_agent_code_reviews owner created_at indexes', () => {
       'idx_cloud_agent_code_reviews_user_in_flight',
       ORG_INDEX_NAME,
       USER_INDEX_NAME,
+      'idx_cloud_agent_code_reviews_org_platform_status',
       'idx_cloud_agent_code_reviews_session_id',
       'idx_cloud_agent_code_reviews_cli_session_id',
       'idx_cloud_agent_code_reviews_status',
@@ -167,6 +168,7 @@ describe('cloud_agent_code_reviews owner created_at indexes', () => {
       'idx_cloud_agent_code_reviews_completed_at',
       'idx_cloud_agent_code_reviews_started_at',
       'idx_cloud_agent_code_reviews_started_at_effective',
+      'idx_cloud_agent_code_reviews_non_terminal_activity_at',
       'idx_cloud_agent_code_reviews_terminal_missing_completed_at',
     ]);
 
@@ -203,6 +205,15 @@ describe('cloud_agent_code_reviews owner created_at indexes', () => {
       concurrently: true,
       where: {
         sql: `"cloud_agent_code_reviews"."owned_by_user_id" IS NOT NULL AND "cloud_agent_code_reviews"."status" IN ('pending', 'queued', 'running')`,
+        params: [],
+      },
+    });
+    expect(indexes.get('idx_cloud_agent_code_reviews_org_platform_status')).toEqual({
+      columns: [asc('owned_by_organization_id'), asc('platform'), asc('status')],
+      unique: false,
+      concurrently: true,
+      where: {
+        sql: `"cloud_agent_code_reviews"."owned_by_organization_id" IS NOT NULL`,
         params: [],
       },
     });

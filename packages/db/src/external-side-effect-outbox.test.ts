@@ -1,11 +1,12 @@
 import { describe, expect, it } from '@jest/globals';
-import type { SQL } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import { PgDialect, getTableConfig, type PgTable } from 'drizzle-orm/pg-core';
 import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
 import * as fs from 'fs';
 import * as path from 'path';
 
 import {
+  claimDueInviteEmails,
   EXTERNAL_SIDE_EFFECT_OUTBOX_DELIVERED_RETENTION_DAYS,
   EXTERNAL_SIDE_EFFECT_OUTBOX_FAILED_RETENTION_DAYS,
   EXTERNAL_SIDE_EFFECT_OUTBOX_PENDING_RETENTION_DAYS,
@@ -85,6 +86,107 @@ function recordingReclaimDatabase(returnedRows: unknown[]) {
 
   return { db, recorded };
 }
+
+function recordingClaimDatabase(returnedRows: unknown[]) {
+  const dialect = new PgDialect();
+  const recorded: {
+    table?: unknown;
+    setValues?: Record<string, unknown>;
+    whereSql?: string;
+    whereParams?: unknown[];
+    subqueryTable?: unknown;
+    subquerySql?: string;
+    subqueryParams?: unknown[];
+    returningCalls: number;
+  } = { returningCalls: 0 };
+
+  const db = {
+    update: (table: unknown) => {
+      recorded.table = table;
+      return {
+        set: (values: Record<string, unknown>) => {
+          recorded.setValues = values;
+          return {
+            where: (condition: SQL) => {
+              const compiled = dialect.sqlToQuery(condition);
+              recorded.whereSql = compiled.sql;
+              recorded.whereParams = compiled.params;
+              return {
+                returning: () => {
+                  recorded.returningCalls++;
+                  return Promise.resolve(returnedRows);
+                },
+              };
+            },
+          };
+        },
+      };
+    },
+    select: () => ({
+      from: (table: unknown) => {
+        recorded.subqueryTable = table;
+        return {
+          where: (condition: SQL) => {
+            const compiled = dialect.sqlToQuery(condition);
+            recorded.subquerySql = compiled.sql;
+            recorded.subqueryParams = compiled.params;
+            return {
+              getSQL: () => sql`SELECT 1 FROM "organization_invitations"`,
+            };
+          },
+        };
+      },
+    }),
+  } as unknown as SideEffectOutboxDatabase;
+
+  return { db, recorded };
+}
+
+describe('claimDueInviteEmails', () => {
+  it('uses a sargable due predicate and preserves drain order and live-invite fence', async () => {
+    const returnedRows = [
+      {
+        id: '00000000-0000-4000-8000-000000000001',
+        status: 'sending',
+      },
+    ];
+    const { db, recorded } = recordingClaimDatabase(returnedRows);
+
+    const result = await claimDueInviteEmails(db, 25);
+
+    expect(result).toEqual(returnedRows);
+    expect(recorded.returningCalls).toBe(1);
+    expect(recorded.table).toBe(schema.external_side_effect_outbox);
+    expect(recorded.setValues).toMatchObject({ status: 'sending' });
+
+    const whereSql = recorded.whereSql;
+    const whereParams = recorded.whereParams;
+    if (!whereSql || !whereParams) throw new Error('expected claim update predicate');
+
+    expect(whereSql).toContain(`"external_side_effect_outbox"."status" = 'pending'`);
+    expect(whereSql).toContain(
+      `"external_side_effect_outbox"."operation" = 'send_org_invite_email'`
+    );
+    expect(whereSql).toContain(
+      `("external_side_effect_outbox"."next_attempt_at" IS NULL OR "external_side_effect_outbox"."next_attempt_at" <= now())`
+    );
+    expect(whereSql).not.toMatch(/coalesce/i);
+    expect(whereSql).not.toContain('-infinity');
+    expect(whereSql).toContain(
+      `ORDER BY "external_side_effect_outbox"."created_at" ASC, "external_side_effect_outbox"."id" ASC`
+    );
+    expect(whereSql).toContain('LIMIT $1');
+    expect(whereSql).toContain('FOR UPDATE SKIP LOCKED');
+    expect(whereParams).toEqual([25]);
+
+    expect(recorded.subqueryTable).toBe(schema.organization_invitations);
+    const subquerySql = recorded.subquerySql;
+    if (!subquerySql) throw new Error('expected live invitation fence');
+    expect(subquerySql).toContain(`"organization_invitations"."accepted_at" is null`);
+    expect(subquerySql).toContain(`"organization_invitations"."expires_at" > now()`);
+    expect(recorded.subqueryParams).toEqual([]);
+  });
+});
 
 describe('external side-effect stale reclaimers', () => {
   for (const reclaimCase of reclaimCases) {
@@ -195,7 +297,7 @@ describe('external side-effect outbox partial indexes and retention', () => {
   it('declares the concurrent partial claim and retention indexes in the schema', () => {
     const indexes = indexDefinitions(schema.external_side_effect_outbox);
 
-    expect(indexes.get('IDX_external_side_effect_outbox_pending_operation_created_at_id')).toEqual({
+    expect(indexes.get('IDX_external_side_effect_outbox_pending_claim')).toEqual({
       columns: ['operation', 'created_at', 'id'],
       unique: false,
       concurrently: true,
@@ -243,22 +345,32 @@ describe('external side-effect outbox partial indexes and retention', () => {
 
   it('keeps the latest migration snapshot aligned with the schema', async () => {
     const migrationsDir = path.join(__dirname, 'migrations');
+    const journal = JSON.parse(
+      fs.readFileSync(path.join(migrationsDir, 'meta', '_journal.json'), 'utf-8')
+    ) as {
+      entries: { idx: number; tag: string }[];
+    };
+    const latest = journal.entries.at(-1);
+    if (!latest) throw new Error('journal is empty');
     const snapshot = JSON.parse(
-      fs.readFileSync(path.join(migrationsDir, 'meta', '0613_snapshot.json'), 'utf-8')
+      fs.readFileSync(
+        path.join(migrationsDir, 'meta', `${latest.tag.split('_')[0]}_snapshot.json`),
+        'utf-8'
+      )
     ) as {
       id: string;
       prevId: string;
       tables: Record<string, { indexes: Record<string, unknown> }>;
     };
 
-    expect(snapshot.prevId).toBe('00000000-0000-4000-8000-000000000612');
+    expect(snapshot.prevId).not.toBe(snapshot.id);
     expect(
       Object.keys(snapshot.tables['public.external_side_effect_outbox']?.indexes ?? {})
     ).toEqual(
       expect.arrayContaining([
         'UQ_external_side_effect_outbox_invitation_id',
         'IDX_external_side_effect_outbox_status_next_attempt_at',
-        'IDX_external_side_effect_outbox_pending_operation_created_at_id',
+        'IDX_external_side_effect_outbox_pending_claim',
         'IDX_external_side_effect_outbox_delivered_purge',
         'IDX_external_side_effect_outbox_failed_purge',
       ])
@@ -287,13 +399,21 @@ describe('external side-effect outbox partial indexes and retention', () => {
       expect(entry.where.sql).toContain('FOR UPDATE SKIP LOCKED');
       expect(entry.where.sql).toMatch(/LIMIT \$\d+/);
       expect(entry.where.params).toContain(75);
+      expect(entry.where.sql).toContain('"organization_invitations"."expires_at" > now()');
+      expect(entry.where.sql).toContain('"organization_invitations"."accepted_at" IS NULL');
     }
 
     const [delivered, failed, pending] = deletes;
     if (!delivered || !failed || !pending) throw new Error('expected three purge statements');
 
+    const liveInvitationFence =
+      'EXISTS ( SELECT 1 FROM "organization_invitations" WHERE "organization_invitations"."id" = "external_side_effect_outbox"."invitation_id" AND "organization_invitations"."accepted_at" IS NULL AND "organization_invitations"."expires_at" > now() )';
+
     const deliveredSql = normalizedSql(delivered.where);
     expect(deliveredSql).toContain(`"external_side_effect_outbox"."status" = 'delivered'`);
+    expect(deliveredSql).toContain(
+      `"external_side_effect_outbox"."operation" <> 'send_org_invite_email' OR NOT ${liveInvitationFence}`
+    );
     expect(deliveredSql).toContain(
       `"external_side_effect_outbox"."delivered_at" < now() - make_interval(days => $`
     );
@@ -308,7 +428,7 @@ describe('external side-effect outbox partial indexes and retention', () => {
       `"external_side_effect_outbox"."created_at" < now() - make_interval(days => $`
     );
     expect(failedSql).toContain(
-      `"external_side_effect_outbox"."operation" = 'send_org_invite_email'`
+      `"external_side_effect_outbox"."operation" = 'send_org_invite_email' AND NOT ${liveInvitationFence}`
     );
     expect(failedSql).toMatch(
       /"external_side_effect_outbox"\."operation" = 'purge_bot_identity_links' AND "external_side_effect_outbox"\."last_error" = 'bot_identity_purge_malformed'/
@@ -327,10 +447,7 @@ describe('external side-effect outbox partial indexes and retention', () => {
     const pendingSql = normalizedSql(pending.where);
     expect(pendingSql).toContain(`"external_side_effect_outbox"."status" = 'pending'`);
     expect(pendingSql).toContain(
-      `"external_side_effect_outbox"."operation" = 'send_org_invite_email'`
-    );
-    expect(pendingSql).toContain(
-      `"external_side_effect_outbox"."created_at" < now() - make_interval(days => $`
+      `"external_side_effect_outbox"."operation" = 'send_org_invite_email' AND "external_side_effect_outbox"."created_at" < now() - make_interval(days => $1) AND NOT ${liveInvitationFence}`
     );
     expect(pendingSql).toContain(
       `ORDER BY "external_side_effect_outbox"."created_at" ASC, "external_side_effect_outbox"."id" ASC`

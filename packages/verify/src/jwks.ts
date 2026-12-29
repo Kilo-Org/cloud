@@ -485,9 +485,13 @@ function jittered(ms: number): number {
  * One issuer's key set, shared by every request in the isolate. State is plain data (see
  * `flight.ts`); concurrent refreshes merge into one fetch.
  */
-export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetCache {
+export function createKeySetCache(
+  source: JwksSource,
+  kind: KeySetKind,
+  maxWaiters?: number
+): KeySetCache {
   /** Bounds requests polling another request's fetch; excess answers retryable unavailability. */
-  const waiters = new WaiterGate();
+  const waiters = new WaiterGate(maxWaiters);
   let set: KeySet | null = null;
   let refresh: Refresh = { state: 'idle' };
   /**

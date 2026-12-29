@@ -370,7 +370,9 @@
       "linkAnother": "आणखी एक प्रदाता लिंक करा",
       "linkAnotherSubtitle": "kilo.ai वर जोडलेल्या खात्यांचे पेज उघडते",
       "emptyTitle": "साइन-इन पद्धती नाहीत",
-      "emptyDescription": "साइन इन करण्यासाठी प्रदाता लिंक करा."
+      "emptyDescription": "साइन इन करण्यासाठी प्रदाता लिंक करा.",
+      "manageConnectedApps": "जोडलेली अॅप्स व्यवस्थापित करा",
+      "manageConnectedAppsSubtitle": "तुमच्या खात्याशी जोडलेली तृतीय-पक्ष अॅप्स तपासा"
     },
     "providerKeys": {
       "title": "प्रदाता की",
@@ -451,7 +453,23 @@
         "loadFailed": "हे सेटिंग लोड करता आले नाही.",
         "personalDescriptionEnabled": "तुमच्या BYOK की, ChatGPT कनेक्शन किंवा Claude लिंक ज्या विनंत्या पूर्ण करू शकत नाहीत (रेट-मर्यादित, कोटा संपलेला किंवा अयशस्वी), त्या Kilo च्या स्वतःच्या प्रदात्यांवर सुरू राहतात आणि त्यांचे शुल्क तुमच्या Kilo क्रेडिटमधून आकारले जाते.",
         "personalDescriptionDisabled": "तुमच्या BYOK की, ChatGPT कनेक्शन किंवा Claude लिंक ज्या विनंत्या पूर्ण करू शकत नाहीत (रेट-मर्यादित, कोटा संपलेला किंवा अयशस्वी), त्या त्याऐवजी त्रुटीसह अयशस्वी होतात. त्यांच्यासाठी तुमचे Kilo क्रेडिट कधीही वापरले जात नाहीत."
-      }
+      },
+      "catalogMode": {
+        "title": "Kilo कॅटलॉग मॉडेल ID वापरा",
+        "enableTitle": "{{provider}} की साठी Kilo कॅटलॉग मॉडेल ID वापरायचे?",
+        "enableMessage": "ही की moonshotai/kimi-k2.6 सारखी Kilo कॅटलॉग मॉडेल्स देईल, आणि {{prefix}} ने सुरू होणाऱ्या मॉडेल ID या कीसह काम करणे थांबवतील. कॅटलॉग ID नसलेली मॉडेल्स या कीद्वारे यापुढे उपलब्ध नाहीत.",
+        "enableConfirm": "कॅटलॉग मॉडेल ID वापरा",
+        "disableTitle": "{{provider}} की साठी प्रदात्याची मॉडेल ID वापरायची?",
+        "disableMessage": "ही की Kilo कॅटलॉग मॉडेल्स देणे थांबवेल आणि त्याऐवजी {{prefix}} ने सुरू होणाऱ्या मॉडेल ID देईल.",
+        "disableOrgMessage": "ही की Kilo कॅटलॉग मॉडेल्स देणे थांबवेल आणि त्याऐवजी {{prefix}} ने सुरू होणाऱ्या मॉडेल ID देईल. संस्थेचे मॉडेल आणि प्रदाता निर्बंध या कीद्वारे येणाऱ्या विनंत्यांना यापुढे लागू होणार नाहीत.",
+        "disableConfirm": "प्रदात्याची मॉडेल ID वापरा",
+        "enabled": "की आता Kilo कॅटलॉग मॉडेल ID देते",
+        "disabled": "की आता प्रदात्याची मॉडेल ID देते"
+      },
+      "priority": "प्राधान्य {{position}}",
+      "moveUp": "{{provider}} वर हलवा",
+      "moveDown": "{{provider}} खाली हलवा",
+      "reordered": "{{provider}} ला {{total}} पैकी प्राधान्य {{position}} वर हलवले."
     },
     "dataExport": {
       "title": "तुमचा डेटा",
@@ -1633,6 +1651,42 @@
       "title": "दुरुस्त झालेले पुनरावलोकन थ्रेड निराकरण करा",
       "githubSubtitle": "जेव्हा नंतरचे पुनरावलोकन पुष्टी करते की आधीचा Kilo निष्कर्ष दुरुस्त झाला आहे, तेव्हा तो पुनरावलोकन थ्रेड निराकरण करा. यामध्ये पुल रिक्वेस्टवर प्रकाशित करणारे मॅन्युअल पुनरावलोकन देखील समाविष्ट आहे. उत्तरे असलेले थ्रेड, इतर लेखकांचे थ्रेड आणि निश्चित पुराव्याशिवाय निष्कर्ष खुले राहतात.",
       "gitlabSubtitle": "जेव्हा नंतरचे पुनरावलोकन पुष्टी करते की आधीचा Kilo निष्कर्ष दुरुस्त झाला आहे, तेव्हा तो पुनरावलोकन थ्रेड निराकरण करा. फक्त स्वयंचलित पुनरावलोकने थ्रेड निराकरण करतात; मॅन्युअल पुनरावलोकन त्यांना खुले ठेवते. उत्तरे असलेले थ्रेड, इतर लेखकांचे थ्रेड आणि निश्चित पुराव्याशिवाय निष्कर्ष खुले राहतात."
+    },
+    "excludedBranches": {
+      "title": "वगळलेल्या बेस ब्रँच",
+      "hint": "कोड पुनरावलोकक कोणत्याही रिपॉझिटरीमध्ये या ब्रँचमधून येणाऱ्या पुल विनंत्या स्वयंचलितपणे पुनरावलोकन करणार नाही. नावे अचूक आणि केस-सेन्सिटिव्ह आहेत.",
+      "fieldLabel": "ब्रँचचे नाव",
+      "placeholder": "ब्रँच-नाव",
+      "listLabel": "वगळलेल्या ब्रँच",
+      "add": "जोडा",
+      "remove": "{{branch}} काढा",
+      "emptyTitle": "वगळलेल्या ब्रँच नाहीत",
+      "invalid": "1-255 वर्णांचे ब्रँचचे नाव वापरा, त्यात रिक्त जागा किंवा नियंत्रण वर्ण नसावेत.",
+      "limit": "तुम्ही सर्व रिपॉझिटरींमध्ये जास्तीत जास्त {{max}} ब्रँच वगळू शकता.",
+      "count_one": "{{displayCount}} ब्रँच",
+      "count_other": "{{displayCount}} ब्रँच"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket कनेक्शन",
+      "attentionTitle": "Bitbucket प्रवेशाकडे लक्ष देणे आवश्यक आहे",
+      "attentionOverviewDescription": "रिपॉझिटरी उपलब्ध होण्यापूर्वी या Bitbucket कनेक्शनकडे लक्ष देणे आवश्यक आहे.",
+      "reconnectDescription": "Bitbucket OAuth कनेक्शन त्याचे सध्याचे क्रेडेन्शियल वापरू शकत नाही. Kilo मधून Bitbucket डिस्कनेक्ट करा, नंतर ते OAuth सह पुन्हा कनेक्ट करा.",
+      "readOnlyTitle": "फक्त वाचनासाठी संस्था इंटिग्रेशन",
+      "readOnlyWorkspaceSelection": "तुम्ही Bitbucket कनेक्शन पाहू शकता. रिपॉझिटरी प्रवेश उपलब्ध होण्यापूर्वी संस्थेच्या मालकाने किंवा बिलिंग व्यवस्थापकाने वर्कस्पेस निवडणे आवश्यक आहे.",
+      "readOnlyReconnect": "तुम्ही Bitbucket कनेक्शन पाहू शकता. संस्थेच्या मालकाने किंवा बिलिंग व्यवस्थापकाने Bitbucket डिस्कनेक्ट करून ते OAuth सह पुन्हा कनेक्ट करणे आवश्यक आहे.",
+      "waitingOtherUserTitle": "वर्कस्पेस निवड दुसऱ्या वापरकर्त्याची प्रतीक्षा करत आहे",
+      "waitingOtherUserDescription": "फक्त Bitbucket कनेक्ट केलेला वापरकर्ता वर्कस्पेस निवडू शकतो. रिपॉझिटरी प्रवेश उपलब्ध होण्यापूर्वी त्यांना ती निवडण्यास सांगा.",
+      "noWorkspacesTitle": "कोणतेही Bitbucket वर्कस्पेस उपलब्ध नाहीत",
+      "noWorkspacesDescription": "Bitbucket डिस्कनेक्ट करा, नंतर वर्कस्पेसमध्ये प्रवेश असलेल्या खात्यासह OAuth पुन्हा कनेक्ट करा.",
+      "chooseWorkspaceTitle": "वर्कस्पेस निवडा",
+      "chooseWorkspaceDescription": "या Kilo संस्थेने वापरावे असा Bitbucket वर्कस्पेस निवडा.",
+      "workspaceGroupLabel": "Bitbucket वर्कस्पेस",
+      "selectWorkspace": "वर्कस्पेस निवडा",
+      "selectFailed": "Bitbucket वर्कस्पेस निवडता आले नाही. पुन्हा प्रयत्न करा.",
+      "manageConnection": "कनेक्शन व्यवस्थापित करा",
+      "disconnectTitle": "Bitbucket डिस्कनेक्ट करायचे?",
+      "disconnectMessage": "Kilo या संस्थेसाठी Bitbucket पुल रिक्वेस्टचे पुनरावलोकन करणे थांबवेल. तुम्ही कधीही पुन्हा कनेक्ट करू शकता.",
+      "disconnectFailed": "Bitbucket डिस्कनेक्ट करता आले नाही. पुन्हा प्रयत्न करा."
     }
   },
   "securityAgent": {
@@ -2394,7 +2448,11 @@
       "manualOverrides": "मॅन्युअल अधिलिखित",
       "openSettingsToReview": "पुनरावलोकन करण्यासाठी सेटिंग्ज उघडा",
       "profileSelection": "प्रोफाइल निवड",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "मोफत मॉडेल उपलब्ध आहेत",
+      "eligibilityLimitedDescription": "तुमची शिल्लक {{balance}} आहे. सर्व मॉडेल वापरण्यासाठी Cloud Agent ला किमान {{minimum}} आवश्यक आहे; मोफत आणि BYOK मॉडेल उपलब्ध राहतील.",
+      "limitedAccessModelBlocked": "निवडलेल्या मॉडेलला क्रेडिट आवश्यक आहेत. सुरू करण्यासाठी मोफत किंवा BYOK मॉडेल निवडा.",
+      "limitedAccessPinnedModelBlocked": "हा एजंट सशुल्क मॉडेल वापरतो. सुरू करण्यासाठी मोफत किंवा BYOK मॉडेल किंवा दुसरा एजंट निवडा."
     },
     "environment": {
       "loadingEnvironments": "कार्यपरिसर लोड होत आहेत",
@@ -2482,7 +2540,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} फाइल अद्ययावत केली.",
       "updatedFileCount": "{{displayCount}} फाइल्स अद्ययावत केल्या.",
-      "updatedFileCount_other": "{{displayCount}} फाइल्स अद्ययावत केल्या."
+      "updatedFileCount_other": "{{displayCount}} फाइल्स अद्ययावत केल्या.",
+      "subtask": "उपकार्य",
+      "subtaskPrompt": "प्रॉम्प्ट: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} साधन, {{status}}",
@@ -2629,7 +2689,13 @@
         "header": "शीर्षक",
         "question": "प्रश्न",
         "options": "पर्याय"
-      }
+      },
+      "fileDiagnostics": "फाइल डायग्नोस्टिक्स",
+      "diagnosticError": "त्रुटी",
+      "loadingFullOutput": "पूर्वावलोकन दाखवत आहे. संपूर्ण आउटपुट लोड होत आहे…",
+      "fullOutputUnavailable": "संपूर्ण आउटपुट आता उपलब्ध नाही. पूर्वावलोकन दाखवत आहे.",
+      "fullOutputTooLarge": "संपूर्ण आउटपुट येथे दाखवण्यासाठी खूप मोठे आहे. पूर्वावलोकन दाखवत आहे.",
+      "fullOutputFailed": "संपूर्ण आउटपुट लोड करता आले नाही. पूर्वावलोकन दाखवत आहे."
     },
     "messageErrorBoundary": {
       "failedToRender": "मजकूर किंवा इतर सामग्री दाखवता आली नाही."
@@ -3096,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "निकाल छोटा केला."
+    },
+    "runtimeContinuation": {
+      "title": "स्वयंचलितपणे सुरू ठेवले",
+      "interrupted": "मागील प्रतिसाद खंडित झाला.",
+      "restarted": "एजंट काम करत असताना सर्व्हर पुन्हा सुरू झाला.",
+      "output-limit": "प्रतिसाद आउटपुट टोकन मर्यादेपर्यंत पोहोचला."
     }
   },
   "bootstrap": {
@@ -5054,7 +5126,28 @@
     },
     "topProjects": "आघाडीचे प्रकल्प",
     "topUsers": "आघाडीचे वापरकर्ते",
-    "unattributed": "श्रेय न दिलेले"
+    "unattributed": "श्रेय न दिलेले",
+    "activeUsers": "सक्रिय वापरकर्ते",
+    "activeBots": "सक्रिय बॉट",
+    "activeBotsCount_one": "+ {{displayCount}} बॉट",
+    "activeBotsCount_other": "+ {{displayCount}} बॉट्स",
+    "featureAdoption": {
+      "title": "वैशिष्ट्य स्वीकृती",
+      "description": "संस्थेची कोणती वैशिष्ट्ये कॉन्फिगर केलेली आहेत किंवा वापरली गेली आहेत ते पहा.",
+      "featuresAdopted": "स्वीकारलेली वैशिष्ट्ये",
+      "progressA11y": "{{percent}}% वैशिष्ट्ये स्वीकारली",
+      "emptyTitle": "अद्याप वैशिष्ट्य स्वीकृतीचा डेटा नाही",
+      "emptyDescription": "संस्थेने एंटरप्राइझ वैशिष्ट्य कॉन्फिगर केले किंवा वापरले की स्वीकृतीचे तपशील दिसतात.",
+      "notEnabled": "सक्षम केलेले नाही",
+      "notUsed": "वापरलेले नाही",
+      "sourceControlTitle": "स्रोत नियंत्रण",
+      "sourceControlDescription": "रेपॉझिटरीज आणि विकास कार्यप्रवाह Kilo मध्ये आणण्यासाठी GitHub किंवा GitLab कनेक्ट करा.",
+      "codeReviewerDescription": "पुल रिक्वेस्ट किंवा मर्ज रिक्वेस्टवर AI-सहाय्यित रिव्ह्यू चालवा.",
+      "securityAgentDescription": "सुरक्षा निष्कर्ष आणि निवारण संधींसाठी रेपॉझिटरीजचे निरीक्षण करा.",
+      "teamWorkflowTitle": "टीम कार्यप्रवाह",
+      "teamWorkflowDescription": "Kilo तुमच्या टीम कार्यप्रवाहात आणण्यासाठी Slack, Discord, किंवा Linear कनेक्ट करा.",
+      "cloudAgentDescription": "संस्थेच्या विकास कामासाठी Cloud Agent सत्र सुरू करा."
+    }
   },
   "integrations": {
     "title": "इंटिग्रेशन्स",
@@ -5187,7 +5280,10 @@
         "authHeaderRequired": "हेडर नाव प्रविष्ट करा.",
         "authSecretRequired": "सामायिक सीक्रेट प्रविष्ट करा.",
         "authSecretTooShort": "कमीत कमी 16 अक्षरे वापरा."
-      }
+      },
+      "skipIfRunning": "पूर्वीचा रन अजून सुरू असल्यास वगळा",
+      "skipIfRunningDescriptionWebhook": "रन सुरू असताना वेबहूक विनंत्या स्वीकारून वगळल्या जातात.",
+      "skipIfRunningDescriptionScheduled": "सध्याचा रन पूर्ण होईपर्यंत शेड्यूल केलेले रन वगळले जातात."
     }
   },
   "sessionShare": {

@@ -1,0 +1,390 @@
+#!/usr/bin/env node
+// Pack the expanded workspace-test matrix into bounded physical jobs.
+// Input is the final expanded logical matrix (never regenerated here).
+// Fixed budget: at most 18 bins, 9 members per bin, 2 concurrent commands
+// per bin on warm runners (1 on vendor fallback). Concurrency is a fixed
+// constant, never derived from the host CPU count: a bin budgets 8 GiB per
+// active workspace process tree (2 x 8 GiB + 5 GiB parent/pnpm overhead
+// within 21 GiB) and stays far below the 2048 container process limit
+// because each member also caps its own Vitest workers (fixed cap 4, lower
+// where a workspace config demands it).
+import { readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+export const MAX_BINS = 18;
+export const MAX_MEMBERS_PER_BIN = 9;
+export const PACKED_CONCURRENCY = 2;
+export const VENDOR_CONCURRENCY = 1;
+export const TARGET_LANE_SECONDS = 70;
+export const MIN_PACKED_ROWS = 10;
+export const UNKNOWN_WEIGHT_SECONDS = 45;
+export const PACKED_TIMEOUT_MINUTES = 30;
+export const MEMBER_TIMEOUT_MINUTES = 8;
+
+export const SPECIAL_SUITES = {
+  'cloudflare-sts': ['mint', ...range('rest-', 12), ...range('node-', 2)],
+  'cloudflare-uts': [...range('shard-', 12), 'repo-script'],
+  'auto-routing-benchmark': [...range('vitest-', 4), 'deploy', 'python'],
+  'kilo-chat': range('shard-', 3),
+  'kilo-extension': range('shard-', 2),
+  'cloudflare-session-sync': ['shard-1', 'shard-2', 'scripts'],
+};
+function range(prefix, count) {
+  return Array.from({ length: count }, (_, i) => `${prefix}${i + 1}`);
+}
+
+const ALWAYS_ISOLATED = new Set([
+  '@kilocode/harness-sdk',
+  '@kilocode/github-egress',
+  'kilo-mcp',
+  'kilo-extension',
+]);
+
+// Rows whose measured wall time at the packed worker cap exceeds the lane
+// target stay in their own legacy job. Measured at cap 4 on a 16-vCPU
+// merge-pool-shaped host: cloudflare-uts#repo-script 90s (cap 2: 174s).
+// Every other measured heavy row is at most 51s at cap 4.
+export const UNPACKED_CAPPED = new Set(['cloudflare-uts#repo-script']);
+
+// Measured successful command-step durations (seconds) from the broad run.
+export const WEIGHTS = {};
+{
+  const put = (name, suite, seconds) => (WEIGHTS[suite ? `${name}#${suite}` : name] = seconds);
+  put('cloudflare-sts', 'mint', 61);
+  [29, 58, 68, 36, 52, 60, 59, 31, 33, 39, 59, 22].forEach((s, i) =>
+    put('cloudflare-sts', `rest-${i + 1}`, s)
+  );
+  [41, 46].forEach((s, i) => put('cloudflare-sts', `node-${i + 1}`, s));
+  [53, 27, 40, 40, 34, 61, 32, 40, 32, 44, 49, 23].forEach((s, i) =>
+    put('cloudflare-uts', `shard-${i + 1}`, s)
+  );
+  put('cloudflare-uts', 'repo-script', 90);
+  [54, 48, 63, 21].forEach((s, i) => put('auto-routing-benchmark', `vitest-${i + 1}`, s));
+  put('auto-routing-benchmark', 'deploy', 59);
+  [50, 55, 34].forEach((s, i) => put('kilo-chat', `shard-${i + 1}`, s));
+  put('cloudflare-session-sync', 'shard-1', 48);
+  put('cloudflare-session-sync', 'shard-2', 49);
+  put('cloudflare-session-sync', 'scripts', 14);
+  for (const [name, s] of Object.entries({
+    '@kilocode/db': 35,
+    '@kilocode/cloud-agent-profile': 13,
+    'event-service': 31,
+    'cloudflare-ai-attribution': 5,
+    '@kilocode/worker-utils': 12,
+    'cloudflare-audit-relay': 31,
+    'kilo-code-review-worker': 39,
+    'container-usage-meter': 5,
+    'auto-routing': 21,
+    'cloudflare-gmail-push': 6,
+    'cloudflare-git-token-service': 34,
+    'cloudflare-internal-read-proxy': 51,
+    'kiloclaw-billing': 11,
+    'cloudflare-model-eval-ingest': 6,
+    kiloclaw: 24,
+    'cloudflare-o11y': 35,
+    notifications: 40,
+    'github-app-relay': 24,
+    '@kilocode/sandbox-egress': 10,
+    'cloudflare-security-auto-analysis': 18,
+    'kiloclaw-inbound-email': 4,
+    'cloudflare-security-sync': 6,
+    'cloudflare-session-ingest': 24,
+    'cloudflare-models-health-check': 2,
+    'cloudflare-scim-sync': 3,
+    'cloudflare-usage-ingest': 24,
+    'user-data-export': 6,
+    'cloudflare-uts-feed': 16,
+    'cloudflare-webhook-agent-ingest': 13,
+    'cloudflare-web-health-check': 2,
+    // Rows first seen in a full run (step durations from that run).
+    '@kiloclaw/kilo-chat': 33,
+    '@kiloclaw/kiloclaw-customizer': 3,
+    '@kiloclaw/kiloclaw-morning-briefing': 1,
+    '@kilocode/ai-gateway-secure-proxy-contracts': 1,
+    '@kilocode/app-shared': 3,
+    '@kilocode/auto-routing-contracts': 4,
+    '@kilocode/cloud-agent-sdk': 7,
+    '@kilocode/container-usage': 1,
+    '@kilocode/encryption': 4,
+    '@kilocode/env-config': 3,
+    '@kilocode/event-service': 2,
+    '@kilocode/github-egress': 20,
+    '@kilocode/github-egress-client': 5,
+    '@kilocode/harness-sdk': 31,
+    '@kilocode/kilo-chat': 2,
+    '@kilocode/kilo-chat-hooks': 2,
+    '@kilocode/kiloclaw-instance-tiers': 1,
+    '@kilocode/kiloclaw-secret-catalog': 2,
+    '@kilocode/notifications': 2,
+    '@kilocode/organization-entitlement': 1,
+    '@kilocode/sandbox': 5,
+    '@kilocode/secrets-client': 23,
+    '@kilocode/service-token-client': 13,
+    '@kilocode/sts-contracts': 5,
+    '@kilocode/usage-contracts': 1,
+    '@kilocode/uts-contracts': 3,
+    '@kilocode/verify': 18,
+    '@kilocode/worker-uts-auth': 3,
+    'ai-gateway-secure-proxy': 2,
+    'kilo-mcp': 28,
+    pages: 2,
+    'pages-output': 1,
+    'pages-prod': 1,
+  }))
+    put(name, null, s);
+}
+
+export function logicalId(member) {
+  return member.suite ? `${member.name}#${member.suite}` : member.name;
+}
+export function weightFor(member) {
+  return WEIGHTS[logicalId(member)] ?? UNKNOWN_WEIGHT_SECONDS;
+}
+
+// Typed logical command for a member; identical to the legacy workflow steps.
+// Returns an argv array (no shell). `scriptsFiles` is injectable for tests.
+export function commandFor(member, scriptsFiles = null) {
+  const { name, suite } = member;
+  const shard = prefix => Number(suite.slice(prefix.length));
+  if (name === 'cloudflare-sts') {
+    if (suite === 'mint')
+      return [
+        'pnpm',
+        '--filter',
+        name,
+        'run',
+        'test:workers',
+        'test/worker/mint-core.test.ts',
+        'test/worker/mint-policy.test.ts',
+        'test/worker/mint-ci.test.ts',
+        'test/worker/mint-refusals.test.ts',
+      ];
+    if (suite?.startsWith('rest-'))
+      return [
+        'pnpm',
+        '--filter',
+        name,
+        'run',
+        'test:workers',
+        '--exclude',
+        'test/worker/mint-*.test.ts',
+        `--shard=${shard('rest-')}/12`,
+      ];
+    if (suite?.startsWith('node-'))
+      return ['pnpm', '--filter', name, 'run', 'test:node', `--shard=${shard('node-')}/2`];
+  }
+  if (name === 'cloudflare-uts') {
+    if (suite?.startsWith('shard-'))
+      return ['pnpm', '--filter', name, 'run', 'test:workers', `--shard=${shard('shard-')}/12`];
+    if (suite === 'repo-script')
+      return [
+        'pnpm',
+        '--filter',
+        name,
+        'exec',
+        'vitest',
+        'run',
+        '--config',
+        'vitest.node.config.ts',
+        '--project',
+        'unit',
+        '--project',
+        'repo',
+        '--project',
+        'script',
+      ];
+  }
+  if (name === 'auto-routing-benchmark') {
+    if (suite?.startsWith('vitest-'))
+      return ['pnpm', '--filter', name, 'exec', 'vitest', 'run', `--shard=${shard('vitest-')}/4`];
+    if (suite === 'deploy') return ['pnpm', '--filter', name, 'run', 'test:deploy'];
+  }
+  if (name === 'kilo-chat' && suite?.startsWith('shard-'))
+    return ['pnpm', '--filter', name, 'exec', 'vitest', 'run', `--shard=${shard('shard-')}/3`];
+  if (name === 'cloudflare-session-sync') {
+    if (suite?.startsWith('shard-'))
+      return ['pnpm', '--filter', name, 'exec', 'vitest', 'run', `--shard=${shard('shard-')}/2`];
+    if (suite === 'scripts') {
+      const files = scriptsFiles ?? defaultSessionSyncScripts();
+      if (files.length === 0)
+        throw new Error('cloudflare-session-sync#scripts matched no script test files');
+      return ['node', '--test', ...files];
+    }
+  }
+  if (suite) throw new Error(`no packed command for ${logicalId(member)}`);
+  return ['pnpm', '--filter', name, 'test'];
+}
+function defaultSessionSyncScripts() {
+  try {
+    return readdirSync('services/session-sync/scripts')
+      .filter(f => f.endsWith('.test.mjs'))
+      .sort()
+      .map(f => `services/session-sync/scripts/${f}`);
+  } catch {
+    return [];
+  }
+}
+
+const ROW_KEYS = new Set(['name', 'dir', 'runner', 'suite', 'fast']);
+export function validateRows(rows) {
+  if (!Array.isArray(rows)) throw new Error('workspace matrix is not an array');
+  const seen = new Set();
+  for (const row of rows) {
+    if (!row || typeof row !== 'object' || Array.isArray(row))
+      throw new Error('malformed workspace row');
+    for (const key of Object.keys(row))
+      if (!ROW_KEYS.has(key)) throw new Error(`unexpected field ${key} in workspace row`);
+    if (typeof row.name !== 'string' || !row.name) throw new Error('workspace row missing name');
+    if (
+      typeof row.dir !== 'string' ||
+      !row.dir ||
+      row.dir.startsWith('/') ||
+      row.dir.includes('..')
+    )
+      throw new Error(`workspace row ${row.name} has invalid dir`);
+    if (typeof row.runner !== 'string' || !row.runner)
+      throw new Error(`workspace row ${row.name} missing runner`);
+    if (row.suite !== undefined && (typeof row.suite !== 'string' || !row.suite))
+      throw new Error(`workspace row ${row.name} has invalid suite`);
+    if (row.fast !== undefined && row.fast !== true)
+      throw new Error(`workspace row ${row.name} has invalid fast`);
+    const id = logicalId(row);
+    if (seen.has(id)) throw new Error(`duplicate logical workspace row ${id}`);
+    seen.add(id);
+  }
+  return rows;
+}
+
+export function isPackable(member, ctx = {}) {
+  if (member.fast) return false;
+  if (member.suite === 'python') return false;
+  if (ALWAYS_ISOLATED.has(member.name)) return false;
+  if (member.name === 'cloudflare-session-ingest' && ctx.heartbeatResponsible) return false;
+  if (UNPACKED_CAPPED.has(logicalId(member))) return false;
+  const suites = SPECIAL_SUITES[member.name];
+  if (suites) {
+    if (!member.suite || !suites.includes(member.suite)) return false;
+  } else if (member.suite) return false;
+  const runners = [ctx.runnerMedium, ctx.runnerDefault].filter(Boolean);
+  if (runners.length && !runners.includes(member.runner)) return false;
+  try {
+    commandFor(member, ['services/session-sync/scripts/x.test.mjs']);
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+export function packingEnabled(env = process.env, warn = () => {}) {
+  const value = env.CI_PACK_TESTS ?? '';
+  if (value !== '' && value !== 'on' && value !== 'off') {
+    warn(`invalid CI_PACK_TESTS=${value}; using legacy matrix`);
+    return false;
+  }
+  if (value !== 'on') return false;
+  // Full mode (the enforcing main-push deploy gate) always runs the legacy
+  // matrix: the full inventory and verdict name the unpacked workspace steps.
+  if (env.FORCE_FULL === 'true') return false;
+  return env.GITHUB_EVENT_NAME === 'pull_request' || env.GITHUB_EVENT_NAME === 'merge_group';
+}
+
+export function packMatrix(
+  rows,
+  {
+    enabled = false,
+    runnerMedium = 'blacksmith-4vcpu-ubuntu-2404',
+    runnerDefault = 'blacksmith-2vcpu-ubuntu-2404',
+    heartbeatResponsible = false,
+    minPackedRows = MIN_PACKED_ROWS,
+  } = {}
+) {
+  validateRows(rows);
+  if (!enabled || rows.length === 0) return { matrix: rows, expected: {} };
+  const ctx = { runnerMedium, runnerDefault, heartbeatResponsible };
+  const eligible = rows.filter(r => isPackable(r, ctx));
+  const isolated = rows.filter(r => !isPackable(r, ctx));
+  // Small selections keep their parallel legacy jobs: below this many
+  // eligible rows the saved registrations rarely repay the longer lane.
+  if (eligible.length < minPackedRows) return { matrix: rows, expected: {} };
+  const total = eligible.reduce((a, m) => a + weightFor(m), 0);
+  const perWorkspace = new Map();
+  for (const m of eligible)
+    perWorkspace.set(m.name, (perWorkspace.get(m.name) ?? 0) + weightFor(m));
+  const largestWorkspace = Math.max(...perWorkspace.values());
+  const binCount = Math.min(
+    MAX_BINS,
+    Math.max(
+      Math.ceil(total / (2 * TARGET_LANE_SECONDS)),
+      Math.ceil(largestWorkspace / TARGET_LANE_SECONDS),
+      Math.ceil(eligible.length / MAX_MEMBERS_PER_BIN),
+      1
+    )
+  );
+  if (binCount * MAX_MEMBERS_PER_BIN < eligible.length)
+    throw new Error('eligible rows exceed packed bin capacity');
+  const bins = Array.from({ length: binCount }, () => ({ members: [], loads: [0, 0] }));
+  const sorted = [...eligible].sort(
+    (a, b) =>
+      weightFor(b) - weightFor(a) ||
+      (logicalId(a) < logicalId(b) ? -1 : logicalId(a) > logicalId(b) ? 1 : 0)
+  );
+  for (const member of sorted) {
+    const lanes = [];
+    bins.forEach((bin, bi) => {
+      for (let lane = 0; lane < 2; lane++) lanes.push({ bi, lane, load: bin.loads[lane] });
+    });
+    lanes.sort((a, b) => a.load - b.load || a.bi - b.bi || a.lane - b.lane);
+    const choice = lanes.find(({ bi, lane }) => {
+      const bin = bins[bi];
+      if (bin.members.length >= MAX_MEMBERS_PER_BIN) return false;
+      return !bin.members.some(m => m.name === member.name && m.lane !== lane);
+    });
+    if (!choice)
+      throw new Error(`no lane can take ${logicalId(member)} without same-workspace parallelism`);
+    bins[choice.bi].members.push({ ...member, lane: choice.lane });
+    bins[choice.bi].loads[choice.lane] += weightFor(member);
+  }
+  const usedBins = bins.filter(b => b.members.length > 0);
+  const packed = usedBins.map((bin, i) => ({
+    name: `packed-${String(i + 1).padStart(2, '0')}`,
+    runner: runnerMedium,
+    bin: i + 1,
+    members: bin.members,
+    predictedSeconds: Math.max(...bin.loads),
+  }));
+  // predictedSeconds is a planner aid; the workflow matrix keeps it harmless.
+  const matrix = [...packed, ...isolated];
+  const flat = matrix.flatMap(r => (r.bin ? r.members.map(({ lane: _lane, ...m }) => m) : [r]));
+  const canon = list =>
+    list.map(m => JSON.stringify(Object.fromEntries(Object.entries(m).sort()))).sort();
+  if (JSON.stringify(canon(flat)) !== JSON.stringify(canon(rows)))
+    throw new Error('packed plan does not preserve the logical matrix multiset');
+  const expected = {};
+  for (const row of packed)
+    expected[`bin_${String(row.bin).padStart(2, '0')}`] = row.members.map(logicalId).join(',');
+  return { matrix, expected, bins: packed };
+}
+
+export function planFromEnv(rows, env = process.env, warn = m => console.error(`::warning::${m}`)) {
+  return packMatrix(rows, {
+    enabled: packingEnabled(env, warn),
+    runnerMedium: env.RUNNER_MEDIUM || 'blacksmith-4vcpu-ubuntu-2404',
+    runnerDefault: env.RUNNER_DEFAULT || 'blacksmith-2vcpu-ubuntu-2404',
+    heartbeatResponsible: env.TEST_SCRIPTS_DB !== 'true' && env.DATA_SESSION_INGEST !== 'true',
+  });
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  let input = '';
+  process.stdin.setEncoding('utf8');
+  for await (const chunk of process.stdin) input += chunk;
+  try {
+    const { matrix, expected } = planFromEnv(JSON.parse(input || '[]'));
+    process.stdout.write(
+      `matrix=${JSON.stringify(matrix)}\nexpected=${JSON.stringify(expected)}\n`
+    );
+  } catch (error) {
+    console.error(`::error::pack-selected-tests: ${error.message}`);
+    process.exit(1);
+  }
+}

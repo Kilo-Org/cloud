@@ -144,6 +144,8 @@ describe('cli_sessions fork and organization cloud-agent partial indexes', () =>
       CLI_ORG_INDEX,
       'IDX_cli_sessions_user_updated',
       'IDX_cli_sessions_user_created',
+      'IDX_cli_sessions_user_updated_session',
+      'IDX_cli_sessions_user_created_session',
       'idx_cli_sessions_forked_from',
       'idx_cli_sessions_parent_session_id',
     ]);

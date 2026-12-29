@@ -422,7 +422,7 @@ audit row. It mints only scopes the registry allows `kilo-cli`.
 | `GET`/`POST` `/userinfo` | OIDC Core 5.3; requires `Authorization: Bearer` with a `uts`-audience access token carrying `uts:openid` or `uts:openid.email`, issued to an active third-party client and live grant family; one read-only statement also checks the account is active and not revoked, the family/client are active and unexpired, and the signing key is live; `uts:openid` returns only `sub`, while `uts:openid.email` adds `email` and `email_verified` (true only when a sign-in method proved the primary address), with no profile claims; refused calls are rate-limited per writer and reads per account (`120/min` each per isolate); `405` for other methods, `503` without `IDENTITY_STORE`, CORS for GET/POST | `handleUserinfo`, `identityStoreUserinfo` (`src/oauth/userinfo.ts`) |
 | `GET`/`HEAD`/`POST` `/logout` | OIDC RP-Initiated Logout 1.0: accepts `id_token_hint`, `client_id`, `post_logout_redirect_uri`, `state`; `post_logout_redirect_uri` fails closed unless registered for the named client (CIMD `post_logout_redirect_uris`, else `redirect_uris`, or a pre-registered id's loopback callback), and a hint/client mismatch is refused with a page, never a redirect; a GET with a session cookie shows a same-origin confirmation form carrying a session-bound `logout_binding`, and a cross-site POST turns into a GET; an accepted POST ends the browser session, publishes feed entries, clears the cookie, and kicks immediate Back-Channel Logout `logout+jwt` delivery; without a session, first-party and pre-registered client returns redirect, while discovered client returns show the signed-out page; `405` for other methods | `handleEndSession` (`src/oauth/end-session.ts`) |
 
-A registered public first-party client may authorize up to 48 of its registered scopes through
+A registered public first-party client may authorize up to 64 of its registered scopes through
 `/authorize` or `/device_authorization`. The browser authorization still holds at most eight
 audiences. A device authorization has no organization selector, so it refuses scopes that require
 an organization. Third-party and confidential Web authorizations keep their eight-scope cap.
@@ -2011,7 +2011,7 @@ briefly report `exists: false`; let it catch up instead of treating `false` as p
 again. Stop on `email_taken` or `identity_taken`: an existing native UTS account is not merged,
 renamed, or reassigned. On an unknown write outcome use the read check before trying again.
 
-To stop scheduled imports, disable the Web drain (`UTS_ACCOUNT_IMPORT_DRAIN`); disabling the drain
+To stop scheduled imports, stop the Web `uts-account-import` cron dispatch; stopping the drain
 does not stop manual superadmin imports. To stop manual imports as well, revert the `web` STS
 grants (`uts:accounts.import` / `uts:accounts.read`) and UTS caller admission (or disable admin
 access). Stopping imports does not undo an import already committed or revoke already-issued
@@ -2128,7 +2128,7 @@ included, to the bulk writer: it requires the provider list to parse and a fresh
 both before and after reconciliation regardless of outcome, including `already_imported` replays.
 If readiness expires after reconciliation, it rolls back and returns `not_ready`. Unsetting the
 receiver alone therefore does not pause a running Web drain: stop Web dispatch
-(`UTS_ACCOUNT_IMPORT_DRAIN`) first, which stops the
+(the `uts-account-import` cron) first, which stops the
 scheduled partner of the on-demand sign-in route, then turn the receiver off. Stopping the receiver
 does not reverse already committed imports, and pausing the drain does not fence an
 in-flight send.
@@ -2780,8 +2780,8 @@ grants, each verified under the policy issuer's JWKS:
   `repo:owner@ownerId/name@repoId:`; IDs in the subject must equal the pinned `repository_owner_id`
   and `repository_id` claims.
 - **Algorithms.** `ML-DSA-87` and the RSA, ECDSA and EdDSA algorithms verify. An algorithm outside
-  CNSA (such as `RS256`, `ES256` or `EdDSA`) logs `uts.oidc.legacy_alg_used` with the algorithm and
-  issuer.
+  CNSA (such as `RS256`, `ES256` or `EdDSA`) logs `uts.oidc.legacy_alg_used` with the algorithm
+  only.
 - **Audit.** `ai.kilo.uts.token.issued` is written after the signer returned the token and before
   the answer; if the row cannot be written, no token leaves UTS. A token whose signature verified but
   that policy, scope, revocation or replay refused writes `ai.kilo.uts.token.denied`, at most once

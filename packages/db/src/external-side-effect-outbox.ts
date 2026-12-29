@@ -141,7 +141,7 @@ export async function claimDueInviteEmails(
       FROM ${external_side_effect_outbox}
       WHERE ${external_side_effect_outbox.status} = 'pending'
         AND ${external_side_effect_outbox.operation} = 'send_org_invite_email'
-        AND coalesce(${external_side_effect_outbox.next_attempt_at}, '-infinity'::timestamptz) <= now()
+        AND (${external_side_effect_outbox.next_attempt_at} IS NULL OR ${external_side_effect_outbox.next_attempt_at} <= now())
         AND ${exists(
           database
             .select({ one: sql`1` })
@@ -509,9 +509,12 @@ export type ExternalSideEffectOutboxPurgeResult = {
  * - deletes stale `pending` `send_org_invite_email` rows older than
  *   `EXTERNAL_SIDE_EFFECT_OUTBOX_PENDING_RETENTION_DAYS` by `created_at`.
  *
- * Retryable non-malformed failed and pending erasure rows are never deleted so
- * GDPR/account/organization deletion retries stay durable. Every branch is
- * locked with `FOR UPDATE SKIP LOCKED` and bounded by the clamped limit.
+ * Invite rows whose invitation is still live are never deleted, so a long-lived
+ * invitation keeps its delivery status and resend row even past the retention
+ * window. Retryable non-malformed failed and pending erasure rows are never
+ * deleted so GDPR/account/organization deletion retries stay durable. Every
+ * branch is locked with `FOR UPDATE SKIP LOCKED` and bounded by the clamped
+ * limit.
  */
 export async function purgeExpiredExternalSideEffectOutbox(
   database: SideEffectOutboxDatabase,
@@ -532,6 +535,10 @@ export async function purgeExpiredExternalSideEffectOutbox(
         FROM ${external_side_effect_outbox}
         WHERE ${external_side_effect_outbox.status} = 'delivered'
           AND ${external_side_effect_outbox.delivered_at} < now() - make_interval(days => ${EXTERNAL_SIDE_EFFECT_OUTBOX_DELIVERED_RETENTION_DAYS})
+          AND (
+            ${external_side_effect_outbox.operation} <> 'send_org_invite_email'
+            OR NOT ${liveInvitationExistsSql()}
+          )
         ORDER BY ${external_side_effect_outbox.delivered_at} ASC, ${external_side_effect_outbox.id} ASC
         LIMIT ${boundedLimit}
         FOR UPDATE SKIP LOCKED
@@ -548,7 +555,10 @@ export async function purgeExpiredExternalSideEffectOutbox(
         WHERE ${external_side_effect_outbox.status} = 'failed'
           AND ${external_side_effect_outbox.created_at} < now() - make_interval(days => ${EXTERNAL_SIDE_EFFECT_OUTBOX_FAILED_RETENTION_DAYS})
           AND (
-            ${external_side_effect_outbox.operation} = 'send_org_invite_email'
+            (
+              ${external_side_effect_outbox.operation} = 'send_org_invite_email'
+              AND NOT ${liveInvitationExistsSql()}
+            )
             OR (
               ${external_side_effect_outbox.operation} = 'purge_bot_identity_links'
               AND ${external_side_effect_outbox.last_error} = 'bot_identity_purge_malformed'
@@ -578,6 +588,7 @@ export async function purgeExpiredExternalSideEffectOutbox(
         WHERE ${external_side_effect_outbox.status} = 'pending'
           AND ${external_side_effect_outbox.operation} = 'send_org_invite_email'
           AND ${external_side_effect_outbox.created_at} < now() - make_interval(days => ${EXTERNAL_SIDE_EFFECT_OUTBOX_PENDING_RETENTION_DAYS})
+          AND NOT ${liveInvitationExistsSql()}
         ORDER BY ${external_side_effect_outbox.created_at} ASC, ${external_side_effect_outbox.id} ASC
         LIMIT ${boundedLimit}
         FOR UPDATE SKIP LOCKED

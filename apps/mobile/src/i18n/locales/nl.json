@@ -370,7 +370,9 @@
       "linkAnother": "Nog een provider koppelen",
       "linkAnotherSubtitle": "Opent de pagina met gekoppelde accounts op kilo.ai",
       "emptyTitle": "Geen aanmeldmethoden",
-      "emptyDescription": "Koppel een provider om je ermee aan te melden."
+      "emptyDescription": "Koppel een provider om je ermee aan te melden.",
+      "manageConnectedApps": "Gekoppelde apps beheren",
+      "manageConnectedAppsSubtitle": "Bekijk apps van derden die aan je account zijn gekoppeld"
     },
     "providerKeys": {
       "title": "Providersleutels",
@@ -451,7 +453,23 @@
         "loadFailed": "Deze instelling kon niet worden geladen.",
         "personalDescriptionEnabled": "Verzoeken die je BYOK-sleutels, ChatGPT-verbinding of Claude-koppeling niet kunnen afhandelen (snelheidslimiet, quotum overschreden of storing), worden afgehandeld via Kilo's eigen providers en in rekening gebracht op je Kilo-tegoed.",
         "personalDescriptionDisabled": "Verzoeken die je BYOK-sleutels, ChatGPT-verbinding of Claude-koppeling niet kunnen afhandelen (snelheidslimiet, quotum overschreden of storing), mislukken in plaats daarvan met een fout. Je Kilo-tegoed wordt er nooit voor gebruikt."
-      }
+      },
+      "catalogMode": {
+        "title": "Kilo-catalogusmodel-ID's gebruiken",
+        "enableTitle": "Kilo-catalogusmodel-ID's gebruiken voor de sleutel van {{provider}}?",
+        "enableMessage": "De sleutel levert dan Kilo-catalogusmodellen zoals moonshotai/kimi-k2.6, en model-ID's die beginnen met {{prefix}} werken niet meer met deze sleutel. Modellen zonder catalogus-ID zijn niet langer beschikbaar via deze sleutel.",
+        "enableConfirm": "Catalogusmodel-ID's gebruiken",
+        "disableTitle": "Provider-model-ID's gebruiken voor de sleutel van {{provider}}?",
+        "disableMessage": "De sleutel levert geen Kilo-catalogusmodellen meer, maar model-ID's die beginnen met {{prefix}}.",
+        "disableOrgMessage": "De sleutel levert geen Kilo-catalogusmodellen meer, maar model-ID's die beginnen met {{prefix}}. Organisatie- en providerbeperkingen voor modellen gelden niet langer voor aanvragen via deze sleutel.",
+        "disableConfirm": "Provider-model-ID's gebruiken",
+        "enabled": "Sleutel levert nu Kilo-catalogusmodel-ID's",
+        "disabled": "Sleutel levert nu provider-model-ID's"
+      },
+      "priority": "Prioriteit {{position}}",
+      "moveUp": "{{provider}} omhoog verplaatsen",
+      "moveDown": "{{provider}} omlaag verplaatsen",
+      "reordered": "{{provider}} verplaatst naar prioriteit {{position}} van {{total}}."
     },
     "dataExport": {
       "title": "Je gegevens",
@@ -1071,6 +1089,42 @@
       "title": "Reviewthreads voor opgeloste bevindingen als opgelost markeren",
       "githubSubtitle": "Wanneer een latere review bevestigt dat een eerdere bevinding van Kilo is opgelost, wordt die reviewthread als opgelost gemarkeerd. Dit geldt ook voor een handmatige review die op de pull request wordt gepubliceerd. Threads met antwoorden, threads van andere auteurs en bevindingen zonder zeker bewijs blijven open.",
       "gitlabSubtitle": "Wanneer een latere review bevestigt dat een eerdere bevinding van Kilo is opgelost, wordt die reviewthread als opgelost gemarkeerd. Alleen automatische reviews lossen threads op; een handmatige review laat ze open. Threads met antwoorden, threads van andere auteurs en bevindingen zonder zeker bewijs blijven open."
+    },
+    "excludedBranches": {
+      "title": "Overgeslagen basisvertakkingen",
+      "hint": "Code Reviewer beoordeelt pull requests van deze vertakkingen in geen enkele repository automatisch. Namen zijn exact en hoofdlettergevoelig.",
+      "fieldLabel": "Vertakkingsnaam",
+      "placeholder": "branchnaam",
+      "listLabel": "Overgeslagen vertakkingen",
+      "add": "Toevoegen",
+      "remove": "{{branch}} verwijderen",
+      "emptyTitle": "Geen overgeslagen vertakkingen",
+      "invalid": "Gebruik een vertakkingsnaam van 1-255 tekens zonder witruimtetekens of besturingstekens.",
+      "limit": "Je kunt maximaal {{max}} vertakkingen overslaan in alle repositories.",
+      "count_one": "{{displayCount}} vertakking",
+      "count_other": "{{displayCount}} vertakkingen"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket-verbinding",
+      "attentionTitle": "Bitbucket-toegang heeft aandacht nodig",
+      "attentionOverviewDescription": "Deze Bitbucket-verbinding heeft aandacht nodig voordat repositories beschikbaar zijn.",
+      "reconnectDescription": "De Bitbucket OAuth-verbinding kan de huidige referentie niet gebruiken. Ontkoppel Bitbucket van Kilo en koppel het opnieuw met OAuth.",
+      "readOnlyTitle": "Alleen-lezen-integratie voor de organisatie",
+      "readOnlyWorkspaceSelection": "Je kunt de Bitbucket-verbinding bekijken. Een organisatie-eigenaar of factuurbeheerder moet een werkruimte kiezen voordat toegang tot repositories beschikbaar is.",
+      "readOnlyReconnect": "Je kunt de Bitbucket-verbinding bekijken. Een organisatie-eigenaar of factuurbeheerder moet Bitbucket ontkoppelen en het opnieuw met OAuth koppelen.",
+      "waitingOtherUserTitle": "Werkruimtekeuze wacht op een andere gebruiker",
+      "waitingOtherUserDescription": "Alleen de gebruiker die Bitbucket heeft gekoppeld, kan de werkruimte kiezen. Vraag die gebruiker om de werkruimte te selecteren voordat toegang tot repositories beschikbaar is.",
+      "noWorkspacesTitle": "Geen Bitbucket-werkruimten beschikbaar",
+      "noWorkspacesDescription": "Ontkoppel Bitbucket en koppel OAuth opnieuw met een account dat toegang heeft tot de werkruimte.",
+      "chooseWorkspaceTitle": "Werkruimte kiezen",
+      "chooseWorkspaceDescription": "Selecteer de Bitbucket-werkruimte die deze Kilo-organisatie moet gebruiken.",
+      "workspaceGroupLabel": "Bitbucket-werkruimte",
+      "selectWorkspace": "Werkruimte selecteren",
+      "selectFailed": "De Bitbucket-werkruimte kon niet worden geselecteerd. Probeer het opnieuw.",
+      "manageConnection": "Verbinding beheren",
+      "disconnectTitle": "Bitbucket ontkoppelen?",
+      "disconnectMessage": "Kilo stopt met het beoordelen van Bitbucket-pull requests voor deze organisatie. Je kunt op elk moment opnieuw koppelen.",
+      "disconnectFailed": "Bitbucket kon niet worden ontkoppeld. Probeer het opnieuw."
     }
   },
   "securityAgent": {
@@ -1832,7 +1886,11 @@
       "manualOverrides": "Handmatige overschrijvingen",
       "openSettingsToReview": "Open Instellingen om te bekijken",
       "profileSelection": "Profiel selectie",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Gratis modellen beschikbaar",
+      "eligibilityLimitedDescription": "Je saldo is {{balance}}. Cloud Agent heeft minimaal {{minimum}} nodig om alle modellen te gebruiken; gratis en BYOK-modellen blijven beschikbaar.",
+      "limitedAccessModelBlocked": "Het geselecteerde model vereist tegoed. Kies een gratis of BYOK-model om te starten.",
+      "limitedAccessPinnedModelBlocked": "Deze agent gebruikt een betaald model. Kies een gratis of BYOK-model of een andere agent om te starten."
     },
     "environment": {
       "loadingEnvironments": "Omgevingen laden",
@@ -1920,7 +1978,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Er is {{displayCount}} bestand bijgewerkt.",
       "updatedFileCount": "{{displayCount}} bestanden zijn bijgewerkt.",
-      "updatedFileCount_other": "{{displayCount}} bestanden zijn bijgewerkt."
+      "updatedFileCount_other": "{{displayCount}} bestanden zijn bijgewerkt.",
+      "subtask": "Subtaak",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Tool {{label}}, {{status}}",
@@ -2067,7 +2127,13 @@
         "header": "Kop",
         "question": "Vraag",
         "options": "Opties"
-      }
+      },
+      "fileDiagnostics": "Bestandsdiagnose",
+      "diagnosticError": "Fout",
+      "loadingFullOutput": "Voorvertoning wordt weergegeven. Volledige uitvoer laden…",
+      "fullOutputUnavailable": "De volledige uitvoer is niet meer beschikbaar. Voorvertoning wordt weergegeven.",
+      "fullOutputTooLarge": "De volledige uitvoer is te groot om hier weer te geven. Voorvertoning wordt weergegeven.",
+      "fullOutputFailed": "De volledige uitvoer kon niet worden geladen. Voorvertoning wordt weergegeven."
     },
     "messageErrorBoundary": {
       "failedToRender": "De inhoud kon niet worden weergegeven."
@@ -2534,6 +2600,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultaat afgekapt."
+    },
+    "runtimeContinuation": {
+      "title": "Automatisch voortgezet",
+      "interrupted": "Het vorige antwoord is onderbroken.",
+      "restarted": "De server is opnieuw opgestart terwijl de agent bezig was.",
+      "output-limit": "Het antwoord heeft de limiet voor uitvoertokens bereikt."
     }
   },
   "bootstrap": {
@@ -5054,7 +5126,28 @@
     },
     "topProjects": "Topprojecten",
     "topUsers": "Topgebruikers",
-    "unattributed": "Niet toegewezen"
+    "unattributed": "Niet toegewezen",
+    "activeUsers": "Actieve gebruikers",
+    "activeBots": "Actieve bots",
+    "activeBotsCount_one": "+ {{displayCount}} actieve bot",
+    "activeBotsCount_other": "+ {{displayCount}} actieve bots",
+    "featureAdoption": {
+      "title": "Functieadoptie",
+      "description": "Bekijk welke organisatiefuncties zijn geconfigureerd of gebruikt.",
+      "featuresAdopted": "geadopteerde functies",
+      "progressA11y": "{{percent}}% van de functies geadopteerd",
+      "emptyTitle": "Nog geen functieadoptiegegevens",
+      "emptyDescription": "Adoptiedetails verschijnen zodra de organisatie een Enterprisefunctie configureert of gebruikt.",
+      "notEnabled": "Niet ingeschakeld",
+      "notUsed": "Niet gebruikt",
+      "sourceControlTitle": "Broncodebeheer",
+      "sourceControlDescription": "Verbind GitHub of GitLab om repositories en ontwikkelworkflows in Kilo te brengen.",
+      "codeReviewerDescription": "Voer AI-ondersteunde reviews uit op pull requests of merge requests.",
+      "securityAgentDescription": "Bewaak repositories op beveiligingsbevindingen en herstelmogelijkheden.",
+      "teamWorkflowTitle": "Teamworkflow",
+      "teamWorkflowDescription": "Verbind Slack, Discord of Linear om Kilo in je teamworkflow te brengen.",
+      "cloudAgentDescription": "Start een Cloud Agent-sessie voor ontwikkelingstaken van de organisatie."
+    }
   },
   "integrations": {
     "title": "Integraties",
@@ -5187,7 +5280,10 @@
         "authHeaderRequired": "Voer de headernaam in.",
         "authSecretRequired": "Voer het gedeelde geheim in.",
         "authSecretTooShort": "Gebruik minstens 16 tekens."
-      }
+      },
+      "skipIfRunning": "Overslaan als een vorige uitvoering nog bezig is",
+      "skipIfRunningDescriptionWebhook": "Webhookverzoeken worden bevestigd en overgeslagen terwijl een uitvoering bezig is.",
+      "skipIfRunningDescriptionScheduled": "Geplande uitvoeringen worden overgeslagen totdat de huidige uitvoering is afgerond."
     }
   },
   "sessionShare": {

@@ -370,7 +370,9 @@
       "linkAnother": "Tengja aðra þjónustuveitu",
       "linkAnotherSubtitle": "Opnar síðu tengdra reikninga á kilo.ai",
       "emptyTitle": "Engar innskráningarleiðir",
-      "emptyDescription": "Tengdu þjónustuveitu til að skrá þig inn með henni."
+      "emptyDescription": "Tengdu þjónustuveitu til að skrá þig inn með henni.",
+      "manageConnectedApps": "Stjórna tengdum forritum",
+      "manageConnectedAppsSubtitle": "Skoðaðu forrit frá þriðja aðila sem tengd eru reikningnum þínum"
     },
     "providerKeys": {
       "title": "Lyklar þjónustuveitna",
@@ -451,7 +453,23 @@
         "loadFailed": "Ekki tókst að hlaða þessari stillingu.",
         "personalDescriptionEnabled": "Beiðnir sem BYOK-lyklarnir þínir, ChatGPT-tengingin eða Claude-tengillinn geta ekki þjónað (þegar hraði er takmarkaður, kvóti uppurinn eða þjónustan bilar) halda áfram á eigin veitum Kilo og eru gjaldfærðar á Kilo-inneignina þína.",
         "personalDescriptionDisabled": "Beiðnir sem BYOK-lyklarnir þínir, ChatGPT-tengingin eða Claude-tengillinn geta ekki þjónað (þegar hraði er takmarkaður, kvóti uppurinn eða þjónustan bilar) mistakast með villu í staðinn. Kilo-inneignin þín er aldrei notuð fyrir þær."
-      }
+      },
+      "catalogMode": {
+        "title": "Nota auðkenni líkana úr skrá Kilo",
+        "enableTitle": "Nota auðkenni líkana úr skrá Kilo fyrir {{provider}} lykilinn?",
+        "enableMessage": "Lykillinn mun þjóna líkönum úr skrá Kilo, svo sem moonshotai/kimi-k2.6, og líkanaauðkenni sem byrja á {{prefix}} hætta að virka með honum. Líkön án auðkennis úr skrá eru ekki lengur tiltæk í gegnum þennan lykil.",
+        "enableConfirm": "Nota auðkenni líkana úr skrá",
+        "disableTitle": "Nota líkanaauðkenni þjónustuveitanda fyrir {{provider}} lykilinn?",
+        "disableMessage": "Lykillinn hættir að þjóna líkönum úr skrá Kilo og þjónar í staðinn líkanaauðkennum sem byrja á {{prefix}}.",
+        "disableOrgMessage": "Lykillinn hættir að þjóna líkönum úr skrá Kilo og þjónar í staðinn líkanaauðkennum sem byrja á {{prefix}}. Takmarkanir félagsins á líkönum og þjónustuveitendum gilda ekki lengur fyrir beiðnir í gegnum þennan lykil.",
+        "disableConfirm": "Nota líkanaauðkenni þjónustuveitanda",
+        "enabled": "Lykillinn þjónar nú auðkennum líkana úr skrá Kilo",
+        "disabled": "Lykillinn þjónar nú líkanaauðkennum þjónustuveitanda"
+      },
+      "priority": "Forgangur {{position}}",
+      "moveUp": "Færa {{provider}} upp",
+      "moveDown": "Færa {{provider}} niður",
+      "reordered": "{{provider}} færðist í forgang {{position}} af {{total}}."
     },
     "dataExport": {
       "title": "Gögnin þín",
@@ -1633,6 +1651,42 @@
       "title": "Leysa yfirferðarþræði vegna lagfærðra frávika",
       "githubSubtitle": "Þegar síðari yfirferð staðfestir að fyrra frávik frá Kilo sé lagað er sá yfirferðarþráður leystur. Þetta á einnig við um handvirka yfirferð sem birtist í pull requestinu. Þræðir með svörum, þræðir frá öðrum höfundum og frávik án vissra sönnunargagna haldast opnir.",
       "gitlabSubtitle": "Þegar síðari yfirferð staðfestir að fyrra frávik frá Kilo sé lagað er sá yfirferðarþráður leystur. Aðeins sjálfvirkar yfirferðir leysa þræði; handvirk yfirferð lætur þá vera opna. Þræðir með svörum, þræðir frá öðrum höfundum og frávik án vissra sönnunargagna haldast opnir."
+    },
+    "excludedBranches": {
+      "title": "Grunngreinar sem sleppt er",
+      "hint": "Kóðarýni yfirfer ekki sjálfkrafa pull-beiðnir frá þessum greinum í neinni geymslu. Nöfnin verða að vera nákvæm og greina háð stafstærð.",
+      "fieldLabel": "Heiti greinar",
+      "placeholder": "heiti-greinar",
+      "listLabel": "Greinar sem sleppt er",
+      "add": "Bæta við",
+      "remove": "Fjarlægja {{branch}}",
+      "emptyTitle": "Engar greinar eru sleppt",
+      "invalid": "Notaðu heiti greinar með 1-255 stöfum án bilstafa eða stýristafna.",
+      "limit": "Þú getur sleppt allt að {{max}} greinum í öllum geymslum.",
+      "count_one": "{{displayCount}} grein",
+      "count_other": "{{displayCount}} greinar"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket-tenging",
+      "attentionTitle": "Bitbucket-aðgangur þarf athygli",
+      "attentionOverviewDescription": "Þessi Bitbucket-tenging þarf athygli áður en geymslur verða tiltækar.",
+      "reconnectDescription": "OAuth-tengingin við Bitbucket getur ekki notað núverandi auðkenni. Aftengdu Bitbucket frá Kilo og tengdu það svo aftur með OAuth.",
+      "readOnlyTitle": "Samtenging samtaka með lesaðgangi",
+      "readOnlyWorkspaceSelection": "Þú getur skoðað Bitbucket-tenginguna. Eigandi samtakanna eða reikningsstjóri verður að velja vinnusvæði áður en aðgangur að geymslum verður tiltækur.",
+      "readOnlyReconnect": "Þú getur skoðað Bitbucket-tenginguna. Eigandi samtakanna eða reikningsstjóri verður að aftengja Bitbucket og tengja það aftur með OAuth.",
+      "waitingOtherUserTitle": "Val á vinnusvæði bíður eftir öðrum notanda",
+      "waitingOtherUserDescription": "Aðeins notandinn sem tengdi Bitbucket getur valið vinnusvæðið. Biddu hann um að velja það áður en aðgangur að geymslum verður tiltækur.",
+      "noWorkspacesTitle": "Engin Bitbucket-vinnusvæði tiltæk",
+      "noWorkspacesDescription": "Aftengdu Bitbucket og tengdu svo OAuth aftur með reikningi sem hefur aðgang að vinnusvæðinu.",
+      "chooseWorkspaceTitle": "Veldu vinnusvæði",
+      "chooseWorkspaceDescription": "Veldu Bitbucket-vinnusvæðið sem þessi Kilo-samtök eiga að nota.",
+      "workspaceGroupLabel": "Bitbucket-vinnusvæði",
+      "selectWorkspace": "Veldu vinnusvæði",
+      "selectFailed": "Ekki tókst að velja Bitbucket-vinnusvæðið. Reyndu aftur.",
+      "manageConnection": "Stjórna tengingu",
+      "disconnectTitle": "Aftengja Bitbucket?",
+      "disconnectMessage": "Kilo hættir að yfirfara Bitbucket-sameiningarbeiðnir fyrir þessi samtök. Þú getur tengt aftur hvenær sem er.",
+      "disconnectFailed": "Ekki tókst að aftengja Bitbucket. Reyndu aftur."
     }
   },
   "securityAgent": {
@@ -2394,7 +2448,11 @@
       "manualOverrides": "Handvirkar yfirfærslur",
       "openSettingsToReview": "Opnaðu Stillingar til að skoða",
       "profileSelection": "Prófílval",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Ókeypis líkön tiltæk",
+      "eligibilityLimitedDescription": "Inneignin þín er {{balance}}. Cloud Agent þarf að minnsta kosti {{minimum}} til að nota öll líkön; ókeypis líkön og BYOK-líkön (með eigin lykli) eru áfram tiltæk.",
+      "limitedAccessModelBlocked": "Valda líkanið þarf inneign. Veldu ókeypis líkan eða BYOK-líkan til að byrja.",
+      "limitedAccessPinnedModelBlocked": "Þessi umboðsmaður notar greitt líkan. Veldu ókeypis líkan eða BYOK-líkan eða annan umboðsmann til að byrja."
     },
     "environment": {
       "loadingEnvironments": "Hleður umhverfum",
@@ -2482,7 +2540,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} skrá var uppfærð.",
       "updatedFileCount": "{{displayCount}} skrár voru uppfærðar.",
-      "updatedFileCount_other": "{{displayCount}} skrár voru uppfærðar."
+      "updatedFileCount_other": "{{displayCount}} skrár voru uppfærðar.",
+      "subtask": "Undirverkefni",
+      "subtaskPrompt": "Beiðni: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "tól: {{label}}, {{status}}",
@@ -2629,7 +2689,13 @@
         "header": "Fyrirsögn",
         "question": "Spurning",
         "options": "Valkostir"
-      }
+      },
+      "fileDiagnostics": "Villugreining skráar",
+      "diagnosticError": "Villa",
+      "loadingFullOutput": "Sýnir forskoðun. Hleður fullu úttaki…",
+      "fullOutputUnavailable": "Fullt úttak er ekki lengur tiltækt. Sýnir forskoðun.",
+      "fullOutputTooLarge": "Fullt úttak er of stórt til að sýna hér. Sýnir forskoðun.",
+      "fullOutputFailed": "Ekki tókst að hlaða fullu úttaki. Sýnir forskoðun."
     },
     "messageErrorBoundary": {
       "failedToRender": "Ekki tókst að birta efnið."
@@ -3096,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Niðurstaðan var styfð."
+    },
+    "runtimeContinuation": {
+      "title": "Hélt áfram sjálfkrafa",
+      "interrupted": "Fyrri svörun var rofin.",
+      "restarted": "Þjónninn var endurræstur meðan umboðsmaðurinn var að vinna.",
+      "output-limit": "Svörunin náði úttakstáknmörkum."
     }
   },
   "bootstrap": {
@@ -5054,7 +5126,28 @@
     },
     "topProjects": "Mest notuðu verkefni",
     "topUsers": "Mest notuðu notendur",
-    "unattributed": "Óúthlutað"
+    "unattributed": "Óúthlutað",
+    "activeUsers": "Virkir notendur",
+    "activeBots": "Virkir bótar",
+    "activeBotsCount_one": "+ {{displayCount}} bót",
+    "activeBotsCount_other": "+ {{displayCount}} bótar",
+    "featureAdoption": {
+      "title": "Innleiðing eiginleika",
+      "description": "Sjáðu hvaða eiginleikar fyrirtækisins eru stilltir eða hafa verið notaðir.",
+      "featuresAdopted": "eiginleikar innleiddir",
+      "progressA11y": "{{percent}}% af eiginleikum innleiddir",
+      "emptyTitle": "Engin gögn um innleiðingu eiginleika enn",
+      "emptyDescription": "Upplýsingar um innleiðingu birtast þegar fyrirtækið stillir eða notar Enterprise-eiginleika.",
+      "notEnabled": "Ekki virkjaður",
+      "notUsed": "Ekki notaður",
+      "sourceControlTitle": "Stjórnun frumkóða",
+      "sourceControlDescription": "Tengdu GitHub eða GitLab til að færa geymslur og þróunarflæði inn í Kilo.",
+      "codeReviewerDescription": "Keyrðu kóðarýni með aðstoð gervigreindar á pull-beiðnum eða merge-beiðnum.",
+      "securityAgentDescription": "Fylgstu með geymslum fyrir öryggisvandamálum og tækifærum til úrbóta.",
+      "teamWorkflowTitle": "Teymisvinnuflæði",
+      "teamWorkflowDescription": "Tengdu Slack, Discord eða Linear til að færa Kilo inn í vinnuflæði teymisins þíns.",
+      "cloudAgentDescription": "Byrjaðu lotu Cloud Agent fyrir þróunarvinnu fyrirtækisins."
+    }
   },
   "integrations": {
     "title": "Samþættingar",
@@ -5187,7 +5280,10 @@
         "authHeaderRequired": "Sláðu inn heiti hauss.",
         "authSecretRequired": "Sláðu inn sameiginlega leyndarmálið.",
         "authSecretTooShort": "Notaðu að minnsta kosti 16 stafi."
-      }
+      },
+      "skipIfRunning": "Sleppa ef fyrri keyrsla er enn í gangi",
+      "skipIfRunningDescriptionWebhook": "Vefkrókarbéðnum er svarað og þeim sleppt á meðan keyrsla er í gangi.",
+      "skipIfRunningDescriptionScheduled": "Tímasettum keyrslum er sleppt þar til núverandi keyrslu lýkur."
     }
   },
   "sessionShare": {

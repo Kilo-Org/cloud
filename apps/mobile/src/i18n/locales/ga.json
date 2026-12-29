@@ -373,7 +373,9 @@
       "linkAnother": "Nasc soláthraí eile",
       "linkAnotherSubtitle": "Osclaíonn sé leathanach na gcuntas nasctha ar kilo.ai",
       "emptyTitle": "Níl aon mhodh sínithe isteach ann",
-      "emptyDescription": "Nasc soláthraí chun síniú isteach leis."
+      "emptyDescription": "Nasc soláthraí chun síniú isteach leis.",
+      "manageConnectedApps": "Bainistigh aipeanna nasctha",
+      "manageConnectedAppsSubtitle": "Athbhreithnigh aipeanna tríú páirtí atá nasctha le do chuntas"
     },
     "providerKeys": {
       "title": "Eochracha soláthraí",
@@ -454,7 +456,23 @@
         "loadFailed": "Níorbh fhéidir an socrú seo a lódáil.",
         "personalDescriptionEnabled": "Leanann iarratais nach féidir le d'eochracha BYOK, le do nasc ChatGPT nó le do nasc Claude freastal orthu (teorainn ráta orthu, cuóta ídithe, nó ag teip) ar aghaidh ar sholáthraithe Kilo féin agus gearrtar ar do chreidmheasanna Kilo iad.",
         "personalDescriptionDisabled": "Teipeann ar iarratais nach féidir le d'eochracha BYOK, le do nasc ChatGPT nó le do nasc Claude freastal orthu (teorainn ráta orthu, cuóta ídithe, nó ag teip) le hearráid ina ionad. Ní úsáidtear do chreidmheasanna Kilo riamh ina gcomhair."
-      }
+      },
+      "catalogMode": {
+        "title": "Úsáid IDí samhail chatalóige Kilo",
+        "enableTitle": "An úsáidfidh tú IDí samhail chatalóige Kilo don eochair {{provider}}?",
+        "enableMessage": "Freastalóidh an eochair ar shamhlacha chatalóige Kilo cosúil le moonshotai/kimi-k2.6, agus stopfaidh IDí samhail a thosaíonn le {{prefix}} ag obair léi. Níl samhlacha gan ID catalóige ar fáil a thuilleadh tríd an eochair seo.",
+        "enableConfirm": "Úsáid IDí samhail chatalóige",
+        "disableTitle": "An úsáidfidh tú IDí samhail soláthóra don eochair {{provider}}?",
+        "disableMessage": "Stopfaidh an eochair ag freastal ar shamhlacha chatalóige Kilo agus freastalóidh sí ar IDí samhail a thosaíonn le {{prefix}} ina ionad.",
+        "disableOrgMessage": "Stopfaidh an eochair ag freastal ar shamhlacha chatalóige Kilo agus freastalóidh sí ar IDí samhail a thosaíonn le {{prefix}} ina ionad. Ní bheidh srianta samhla agus soláthóra na heagraíochta i bhfeidhm a thuilleadh ar iarratais tríd an eochair seo.",
+        "disableConfirm": "Úsáid IDí samhail soláthóra",
+        "enabled": "Freastalaíonn an eochair anois ar IDí samhail chatalóige Kilo",
+        "disabled": "Freastalaíonn an eochair anois ar IDí samhail soláthóra"
+      },
+      "priority": "Tosaíocht {{position}}",
+      "moveUp": "Bog {{provider}} suas",
+      "moveDown": "Bog {{provider}} síos",
+      "reordered": "Bogadh {{provider}} chuig tosaíocht {{position}} de {{total}}."
     },
     "dataExport": {
       "title": "Do chuid sonraí",
@@ -1723,6 +1741,45 @@
       "title": "Réitigh snáithí athbhreithnithe deisithe",
       "githubSubtitle": "Nuair a dhearbhaíonn athbhreithniú níos déanaí go bhfuil toradh Kilo níos luaithe deisithe, réitigh an snáithe athbhreithnithe sin. Cuimsíonn sé seo athbhreithniú láimhe a fhoilsítear chuig an PR. Fanann snáithí a bhfuil freagraí orthu, snáithí ó údair eile, agus torthaí gan fianaise chinnte oscailte.",
       "gitlabSubtitle": "Nuair a dhearbhaíonn athbhreithniú níos déanaí go bhfuil toradh Kilo níos luaithe deisithe, réitigh an snáithe athbhreithnithe sin. Ní réitíonn ach athbhreithnithe uathoibríocha snáithí; fágann athbhreithniú láimhe oscailte iad. Fanann snáithí a bhfuil freagraí orthu, snáithí ó údair eile, agus torthaí gan fianaise chinnte oscailte."
+    },
+    "excludedBranches": {
+      "title": "Brainsí bonn scipeáilte",
+      "hint": "Ní dhéanfaidh an tAthbhreithneoir cóid athbhreithniú uathoibríoch ar iarratais tarraingthe ó na brainsí seo in aon stór. Tá na hainmneacha cruinn agus cás-íogair.",
+      "fieldLabel": "Ainm an bhrainse",
+      "placeholder": "ainm-an-bhrainse",
+      "listLabel": "Brainsí scipeáilte",
+      "add": "Cuir",
+      "remove": "Bain {{branch}}",
+      "emptyTitle": "Níl aon bhrainse scipeáilte",
+      "invalid": "Úsáid ainm brainse de 1-255 carachtar gan aon spás bán ná carachtair rialaithe.",
+      "limit": "Is féidir leat suas le {{max}} brainsí a scipeáil ar fud gach stóir.",
+      "count_one": "{{displayCount}} brainse",
+      "count_two": "{{displayCount}} bhrainse",
+      "count_few": "{{displayCount}} bhrainse",
+      "count_many": "{{displayCount}} mbrainse",
+      "count_other": "{{displayCount}} brainsí"
+    },
+    "bitbucketOAuth": {
+      "title": "Nasc Bitbucket",
+      "attentionTitle": "Tá aird de dhíth ar rochtain Bitbucket",
+      "attentionOverviewDescription": "Tá aird de dhíth ar an nasc Bitbucket seo sula mbeidh stórtha ar fáil.",
+      "reconnectDescription": "Ní féidir leis an nasc Bitbucket OAuth a dhintiúr reatha a úsáid. Dícheangail Bitbucket ó Kilo, ansin ceangail arís é le OAuth.",
+      "readOnlyTitle": "Comhtháthú eagraíochta inléite amháin",
+      "readOnlyWorkspaceSelection": "Is féidir leat an nasc Bitbucket a fheiceáil. Caithfidh úinéir eagraíochta nó bainisteoir billeála spás oibre a roghnú sula mbeidh rochtain ar stórtha ar fáil.",
+      "readOnlyReconnect": "Is féidir leat an nasc Bitbucket a fheiceáil. Caithfidh úinéir eagraíochta nó bainisteoir billeála Bitbucket a dhícheangal agus é a cheangal arís le OAuth.",
+      "waitingOtherUserTitle": "Tá roghnú an spáis oibre ag fanacht le húsáideoir eile",
+      "waitingOtherUserDescription": "Ní féidir ach leis an úsáideoir a cheangail Bitbucket an spás oibre a roghnú. Iarr ar an úsáideoir sin é a roghnú sula mbeidh rochtain ar stórtha ar fáil.",
+      "noWorkspacesTitle": "Níl aon spásanna oibre Bitbucket ar fáil",
+      "noWorkspacesDescription": "Dícheangail Bitbucket, ansin ceangail OAuth arís le cuntas ar féidir leis rochtain a fháil ar an spás oibre.",
+      "chooseWorkspaceTitle": "Roghnaigh spás oibre",
+      "chooseWorkspaceDescription": "Roghnaigh an spás oibre Bitbucket ba cheart don eagraíocht Kilo seo a úsáid.",
+      "workspaceGroupLabel": "Spás oibre Bitbucket",
+      "selectWorkspace": "Roghnaigh spás oibre",
+      "selectFailed": "Níorbh fhéidir spás oibre Bitbucket a roghnú. Bain triail as arís.",
+      "manageConnection": "Bainistigh an nasc",
+      "disconnectTitle": "An ndícheanglófar Bitbucket?",
+      "disconnectMessage": "Stopfaidh Kilo athbhreithniú a dhéanamh ar PRanna Bitbucket don eagraíocht seo. Is féidir leat ceangal arís am ar bith.",
+      "disconnectFailed": "Níorbh fhéidir Bitbucket a dhícheangal. Bain triail as arís."
     }
   },
   "securityAgent": {
@@ -2541,7 +2598,11 @@
       "manualOverrides": "Sáruithe láimhe",
       "openSettingsToReview": "Oscail Socruithe chun athbhreithniú a dhéanamh",
       "profileSelection": "Roghnú próifíle",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Tá samhlacha saor in aisce ar fáil",
+      "eligibilityLimitedDescription": "Is é {{balance}} d'iarmhéid. Teastaíonn {{minimum}} ar a laghad ó Cloud Agent chun gach samhail a úsáid; fanann samhlacha saor in aisce agus samhlacha BYOK ar fáil.",
+      "limitedAccessModelBlocked": "Teastaíonn creidmheasanna ón tsamhail roghnaithe. Roghnaigh samhail saor in aisce nó BYOK chun tosú.",
+      "limitedAccessPinnedModelBlocked": "Úsáideann an gníomhaire seo samhail íoctha. Roghnaigh samhail saor in aisce nó BYOK nó gníomhaire eile chun tosú."
     },
     "environment": {
       "loadingEnvironments": "Timpeallachtaí á lódáil",
@@ -2632,7 +2693,9 @@
       "updatedFileCount_other": "Nuashonraíodh {{displayCount}} comhad.",
       "updatedFileCount_two": "Nuashonraíodh {{displayCount}} chomhad.",
       "updatedFileCount_few": "Nuashonraíodh {{displayCount}} chomhad.",
-      "updatedFileCount_many": "Nuashonraíodh {{displayCount}} gcomhad."
+      "updatedFileCount_many": "Nuashonraíodh {{displayCount}} gcomhad.",
+      "subtask": "Fotasc",
+      "subtaskPrompt": "Leid: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "uirlis {{label}}, {{status}}",
@@ -2788,7 +2851,13 @@
         "header": "Ceannteideal",
         "question": "Ceist",
         "options": "Roghanna"
-      }
+      },
+      "fileDiagnostics": "Diagnóisic comhaid",
+      "diagnosticError": "Earráid",
+      "loadingFullOutput": "Tá réamhamharc á thaispeáint. Ag lódáil an aschuir iomláin…",
+      "fullOutputUnavailable": "Níl an t-aschur iomlán ar fáil a thuilleadh. Tá réamhamharc á thaispeáint.",
+      "fullOutputTooLarge": "Tá an t-aschur iomlán rómhór le taispeáint anseo. Tá réamhamharc á thaispeáint.",
+      "fullOutputFailed": "Níorbh fhéidir an t-aschur iomlán a lódáil. Tá réamhamharc á thaispeáint."
     },
     "messageErrorBoundary": {
       "failedToRender": "Níorbh fhéidir an t-ábhar a thaispeáint."
@@ -3279,6 +3348,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Toradh giorraithe."
+    },
+    "runtimeContinuation": {
+      "title": "Leanadh ar aghaidh go huathoibríoch",
+      "interrupted": "Cuireadh isteach ar an bhfreagra roimhe seo.",
+      "restarted": "D'atosaigh an freastalaí fad a bhí an gníomhaire ag obair.",
+      "output-limit": "Shroich an freagra teorainn na gcomharthaí aschuir."
     }
   },
   "bootstrap": {
@@ -5336,7 +5411,31 @@
     },
     "topProjects": "Tionscadail is mó úsáid",
     "topUsers": "Úsáideoirí is mó úsáid",
-    "unattributed": "Neamhshannta"
+    "unattributed": "Neamhshannta",
+    "activeUsers": "Úsáideoirí gníomhacha",
+    "activeBots": "Botanna gníomhacha",
+    "activeBotsCount_one": "+ {{displayCount}} bhot",
+    "activeBotsCount_two": "+ {{displayCount}} bhot",
+    "activeBotsCount_few": "+ {{displayCount}} bhot",
+    "activeBotsCount_many": "+ {{displayCount}} mbot",
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "featureAdoption": {
+      "title": "Glacadh gnéithe",
+      "description": "Féach cé na gnéithe eagraíochta atá cumraithe nó a úsáideadh.",
+      "featuresAdopted": "gnéithe glactha",
+      "progressA11y": "{{percent}}% de na gnéithe glactha",
+      "emptyTitle": "Níl aon sonraí faoi ghlacadh gnéithe fós",
+      "emptyDescription": "Taispeánfar sonraí glactha nuair a chumraíonn an eagraíocht gné Fiontar nó nuair a úsáideann sí í.",
+      "notEnabled": "Gan chumasú",
+      "notUsed": "Gan úsáid",
+      "sourceControlTitle": "Rialú foinse",
+      "sourceControlDescription": "Ceangail GitHub nó GitLab chun stórais agus sreafaí oibre forbartha a thabhairt isteach i Kilo.",
+      "codeReviewerDescription": "Rith athbhreithnithe le cúnamh AI ar iarratais tarraingthe nó ar iarratais cumaisc.",
+      "securityAgentDescription": "Déan monatóireacht ar stórais le haghaidh Sonruithe Slándála agus deiseanna leasúcháin.",
+      "teamWorkflowTitle": "Sreabhadh oibre foirne",
+      "teamWorkflowDescription": "Ceangail Slack, Discord, nó Linear chun Kilo a thabhairt isteach i sreabhadh oibre do fhoirne.",
+      "cloudAgentDescription": "Tosaigh seisiún Gníomhaire Néil le haghaidh oibre forbartha na heagraíochta."
+    }
   },
   "integrations": {
     "title": "Comhtháthuithe",
@@ -5469,7 +5568,10 @@
         "authHeaderRequired": "Cuir isteach ainm an cheanntáisc.",
         "authSecretRequired": "Cuir isteach an rún comhroinnte.",
         "authSecretTooShort": "Úsáid 16 charachtar ar a laghad."
-      }
+      },
+      "skipIfRunning": "Scipeáil má tá rith roimhe seo fós ar siúl",
+      "skipIfRunningDescriptionWebhook": "Admhaítear iarratais chrúca gréasáin agus scipeáiltear iad fad is atá rith ar siúl.",
+      "skipIfRunningDescriptionScheduled": "Scipeáiltear ritheanna sceidealaithe go dtí go gcríochnóidh an rith reatha."
     }
   },
   "sessionShare": {

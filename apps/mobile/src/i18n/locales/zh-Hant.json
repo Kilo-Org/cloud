@@ -369,7 +369,9 @@
       "linkAnother": "連結其他供應商",
       "linkAnotherSubtitle": "開啟 kilo.ai 上的已連結帳戶頁面",
       "emptyTitle": "沒有登入方式",
-      "emptyDescription": "連結供應商後即可用它登入。"
+      "emptyDescription": "連結供應商後即可用它登入。",
+      "manageConnectedApps": "管理已連結的應用程式",
+      "manageConnectedAppsSubtitle": "檢視連結至你帳戶的第三方應用程式"
     },
     "providerKeys": {
       "title": "供應商金鑰",
@@ -450,7 +452,23 @@
         "loadFailed": "無法載入此設定。",
         "personalDescriptionEnabled": "你的 BYOK 金鑰、ChatGPT 連線或 Claude 連結無法處理的請求（受到速率限制、額度用盡或失敗）會改由 Kilo 自家的供應商繼續處理，並計入你的 Kilo 點數。",
         "personalDescriptionDisabled": "你的 BYOK 金鑰、ChatGPT 連線或 Claude 連結無法處理的請求（受到速率限制、額度用盡或失敗）會改為回傳錯誤。你的 Kilo 點數永遠不會用於這些請求。"
-      }
+      },
+      "catalogMode": {
+        "title": "使用 Kilo 目錄模型 ID",
+        "enableTitle": "要為 {{provider}} 金鑰使用 Kilo 目錄模型 ID 嗎？",
+        "enableMessage": "此金鑰將提供 Kilo 目錄模型（例如 moonshotai/kimi-k2.6），而以 {{prefix}} 開頭的模型 ID 將不再適用。沒有目錄 ID 的模型將無法再透過此金鑰使用。",
+        "enableConfirm": "使用目錄模型 ID",
+        "disableTitle": "要為 {{provider}} 金鑰使用供應商模型 ID 嗎？",
+        "disableMessage": "此金鑰將停止提供 Kilo 目錄模型，改為提供以 {{prefix}} 開頭的模型 ID。",
+        "disableOrgMessage": "此金鑰將停止提供 Kilo 目錄模型，改為提供以 {{prefix}} 開頭的模型 ID。組織的模型與供應商限制將不再套用於透過此金鑰發出的請求。",
+        "disableConfirm": "使用供應商模型 ID",
+        "enabled": "金鑰現在提供 Kilo 目錄模型 ID",
+        "disabled": "金鑰現在提供供應商模型 ID"
+      },
+      "priority": "優先順序 {{position}}",
+      "moveUp": "將 {{provider}} 上移",
+      "moveDown": "將 {{provider}} 下移",
+      "reordered": "{{provider}} 已移至第 {{position}} 個優先順序（共 {{total}} 個）。"
     },
     "dataExport": {
       "title": "你的資料",
@@ -1067,6 +1085,41 @@
       "title": "解決已修正的審查討論串",
       "githubSubtitle": "當後續審查確認先前的 Kilo 發現項目已修正時，解決該審查討論串。這包括會發佈至 PR 的手動審查。含有回覆的討論串、其他作者建立的討論串，以及缺乏確定證據的發現項目，都會保持開啟狀態。",
       "gitlabSubtitle": "當後續審查確認先前的 Kilo 發現項目已修正時，解決該審查討論串。只有自動審查會解決討論串；手動審查會讓討論串保持開啟。含有回覆的討論串、其他作者建立的討論串，以及缺乏確定證據的發現項目，都會保持開啟狀態。"
+    },
+    "excludedBranches": {
+      "title": "已跳過的基礎分支",
+      "hint": "Code Reviewer 不會自動審查任何存放庫中來自這些分支的 PR。名稱必須完全相符，並區分大小寫。",
+      "fieldLabel": "分支名稱",
+      "placeholder": "請輸入分支名稱",
+      "listLabel": "已跳過的分支",
+      "add": "新增",
+      "remove": "移除 {{branch}}",
+      "emptyTitle": "沒有已跳過的分支",
+      "invalid": "請使用 1-255 個字元的分支名稱，且不得包含空白或控制字元。",
+      "limit": "您最多可跳過 {{max}} 個分支，涵蓋所有存放庫。",
+      "count_other": "{{displayCount}} 個分支"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket 連線",
+      "attentionTitle": "Bitbucket 存取權限需要注意",
+      "attentionOverviewDescription": "此 Bitbucket 連線需要先處理，才能使用存放庫。",
+      "reconnectDescription": "Bitbucket OAuth 連線無法使用目前的憑證。請從 Kilo 中斷 Bitbucket 連線，然後再以 OAuth 重新連線。",
+      "readOnlyTitle": "唯讀組織整合",
+      "readOnlyWorkspaceSelection": "你可以檢視 Bitbucket 連線。組織擁有者或帳單管理員必須選擇工作區，才能使用存放庫。",
+      "readOnlyReconnect": "你可以檢視 Bitbucket 連線。組織擁有者或帳單管理員必須中斷 Bitbucket 連線，並再以 OAuth 重新連線。",
+      "waitingOtherUserTitle": "工作區選擇正等待其他使用者",
+      "waitingOtherUserDescription": "只有連結 Bitbucket 的使用者可以選擇工作區。請對方先選擇工作區，才能使用存放庫。",
+      "noWorkspacesTitle": "沒有可用的 Bitbucket 工作區",
+      "noWorkspacesDescription": "請中斷 Bitbucket 連線，然後使用可存取該工作區的帳戶重新以 OAuth 連線。",
+      "chooseWorkspaceTitle": "選擇工作區",
+      "chooseWorkspaceDescription": "選取此 Kilo 組織應使用的 Bitbucket 工作區。",
+      "workspaceGroupLabel": "Bitbucket 工作區",
+      "selectWorkspace": "選取工作區",
+      "selectFailed": "無法選取 Bitbucket 工作區。請再試一次。",
+      "manageConnection": "管理連線",
+      "disconnectTitle": "中斷 Bitbucket 連線？",
+      "disconnectMessage": "Kilo 將停止為此組織審查 Bitbucket 的 PR。你隨時可以重新連線。",
+      "disconnectFailed": "無法中斷 Bitbucket 連線。請再試一次。"
     }
   },
   "securityAgent": {
@@ -1811,7 +1864,11 @@
       "manualOverrides": "手動超控",
       "openSettingsToReview": "打開設定進行查看",
       "profileSelection": "型材選擇",
-      "profileLayerAccessibility": "{{label}}：{{detail}}"
+      "profileLayerAccessibility": "{{label}}：{{detail}}",
+      "eligibilityLimitedTitle": "免費模型可用",
+      "eligibilityLimitedDescription": "你的餘額為 {{balance}}。Cloud Agent 需要至少 {{minimum}} 才能使用所有模型；免費及自備金鑰（BYOK）模型仍可使用。",
+      "limitedAccessModelBlocked": "所選模型需要點數。請選擇免費或 BYOK 模型以開始。",
+      "limitedAccessPinnedModelBlocked": "此代理使用付費模型。請選擇免費或 BYOK 模型，或選擇其他代理以開始。"
     },
     "environment": {
       "loadingEnvironments": "正在載入環境",
@@ -1898,7 +1955,9 @@
     },
     "partRenderer": {
       "updatedFileCount": "已更新 {{displayCount}} 個檔案。",
-      "updatedFileCount_other": "已更新 {{displayCount}} 個檔案。"
+      "updatedFileCount_other": "已更新 {{displayCount}} 個檔案。",
+      "subtask": "子任務",
+      "subtaskPrompt": "提示詞：{{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} 工具，{{status}}",
@@ -2042,7 +2101,13 @@
         "header": "標題",
         "question": "問題",
         "options": "選項"
-      }
+      },
+      "fileDiagnostics": "檔案診斷",
+      "diagnosticError": "錯誤",
+      "loadingFullOutput": "目前顯示預覽。正在載入完整輸出…",
+      "fullOutputUnavailable": "完整輸出已無法取得。目前顯示預覽。",
+      "fullOutputTooLarge": "完整輸出過大，無法在此顯示。目前顯示預覽。",
+      "fullOutputFailed": "無法載入完整輸出。目前顯示預覽。"
     },
     "messageErrorBoundary": {
       "failedToRender": "無法顯示內容。"
@@ -2502,6 +2567,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "結果已截斷。"
+    },
+    "runtimeContinuation": {
+      "title": "已自動繼續",
+      "interrupted": "先前的回應已中斷。",
+      "restarted": "代理程式運作期間伺服器已重新啟動。",
+      "output-limit": "回應已達到輸出 token 上限。"
     }
   },
   "bootstrap": {
@@ -4967,7 +5038,27 @@
     },
     "topProjects": "最常用專案",
     "topUsers": "最常使用者",
-    "unattributed": "未歸屬"
+    "unattributed": "未歸屬",
+    "activeUsers": "活躍使用者",
+    "activeBots": "活躍機器人",
+    "activeBotsCount_other": "+ {{displayCount}} 個機器人",
+    "featureAdoption": {
+      "title": "功能採用",
+      "description": "查看哪些組織功能已設定或曾使用。",
+      "featuresAdopted": "已採用功能",
+      "progressA11y": "{{percent}}% 的功能已採用",
+      "emptyTitle": "尚無功能採用資料",
+      "emptyDescription": "組織設定或使用 Enterprise 功能後，就會顯示採用詳情。",
+      "notEnabled": "未啟用",
+      "notUsed": "未使用",
+      "sourceControlTitle": "原始碼控制",
+      "sourceControlDescription": "連結 GitHub 或 GitLab，將儲存庫與開發工作流程帶入 Kilo。",
+      "codeReviewerDescription": "對提取要求或合併要求執行 AI 輔助審查。",
+      "securityAgentDescription": "監控儲存庫以找出安全性發現項目與修復機會。",
+      "teamWorkflowTitle": "團隊工作流程",
+      "teamWorkflowDescription": "連結 Slack、Discord 或 Linear，將 Kilo 帶入你的團隊工作流程。",
+      "cloudAgentDescription": "為組織開發工作啟動 Cloud Agent 工作階段。"
+    }
   },
   "integrations": {
     "title": "整合",
@@ -5100,7 +5191,10 @@
         "authHeaderRequired": "請輸入標頭名稱。",
         "authSecretRequired": "請輸入共用密鑰。",
         "authSecretTooShort": "請使用至少 16 個字元。"
-      }
+      },
+      "skipIfRunning": "若先前的執行仍在進行中，則跳過",
+      "skipIfRunningDescriptionWebhook": "執行進行期間，網路鉤子請求會收到確認回應並被跳過。",
+      "skipIfRunningDescriptionScheduled": "排程執行會被跳過，直到目前的執行完成。"
     }
   },
   "sessionShare": {

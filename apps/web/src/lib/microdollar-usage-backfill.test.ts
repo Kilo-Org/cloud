@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import timers from 'node:timers/promises';
 import { beforeEach, describe, expect, test } from '@jest/globals';
 import { eq, sql } from 'drizzle-orm';
 import { deleteUsageRows, mirrorInsertedUsage } from '@kilocode/db/microdollar-usage-v2';
@@ -646,6 +647,65 @@ describe('backfillUsageBatch', () => {
     expect(await runUsageBackfill(db)).toMatchObject({ status: 'complete', inserted: 1 });
   });
 
+  test.each([
+    { probeMs: 2_500, expiresAt: 90_000, batches: 101, status: 'budget' },
+    { probeMs: 2_500, expiresAt: 90_000, batches: 6, status: 'budget', intervalMs: 10_000 },
+    { probeMs: 500, expiresAt: 90_000, batches: 113, status: 'budget' },
+    { probeMs: 4_000, expiresAt: 90_000, batches: 92, status: 'budget' },
+    // The second pass ends exactly at the start of the final 20s window.
+    { probeMs: 9_000, expiresAt: 90_000, batches: 80, status: 'budget', checks: 2 },
+    { probeMs: 2_500, expiresAt: 48_000, batches: 81, status: 'unsafe' },
+    { probeMs: 2_500, expiresAt: 51_000, batches: 87, status: 'budget' },
+  ])(
+    'fits $batches paced batches through $probeMs ms probes with evidence expiring at $expiresAt ms',
+    async ({ probeMs, expiresAt, batches, status, checks = 3, intervalMs = 500 }) => {
+      await db.execute(sql`UPDATE microdollar_usage_v2_backfill SET interval_ms = ${intervalMs}`);
+      let now = 0;
+      const starts: number[] = [];
+      let checkedAt = -Infinity;
+      const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+      const sleep = jest.spyOn(timers, 'setTimeout').mockImplementation(async (ms = 0) => {
+        now += ms;
+      });
+      const transaction = jest.spyOn(db, 'transaction').mockImplementation(async () => {
+        expect(now - checkedAt).toBeLessThan(20_000);
+        starts.push(now);
+        now += 275;
+        return { status: 'copied', scanned: 500, inserted: 500, metadata_fallbacks: 0 };
+      });
+      jest.mocked(ingestSafety).mockImplementation(async (_, deadline) => {
+        if (now + 8_000 > deadline) return { stop: 'budget' };
+        if (now >= expiresAt) return { stop: 'ingest_stale', expiresAt };
+        now += probeMs / 2;
+        return { stop: null, expiresAt };
+      });
+      jest
+        .mocked(collectReplicationHealth)
+        .mockReset()
+        .mockImplementation(async () => {
+          now += probeMs / 2;
+          checkedAt = now;
+          return healthyReplicas();
+        });
+      try {
+        const result = await runUsageBackfill(db, { ...createBackfillTelemetry(), log: jest.fn() });
+        expect(result).toMatchObject({ status, batches });
+        if (status === 'unsafe') expect(result).toMatchObject({ stop: 'ingest_stale' });
+        expect(collectReplicationHealth).toHaveBeenCalledTimes(checks);
+        const limit = Math.min(RUN_BUDGET_MS, expiresAt);
+        expect(starts.at(-1)).toBeGreaterThanOrEqual(limit - intervalMs);
+        expect(starts.at(-1)).toBeLessThan(limit);
+        expect(starts.every((start, i) => i === 0 || start - starts[i - 1] >= intervalMs)).toBe(
+          true
+        );
+      } finally {
+        transaction.mockRestore();
+        sleep.mockRestore();
+        clock.mockRestore();
+      }
+    }
+  );
+
   test('logs replication, vacuum and batch progress on the first healthy tick', async () => {
     jest.mocked(collectReplicationHealth).mockResolvedValue(healthyReplicas());
     await db.insert(microdollar_usage).values(usage());
@@ -711,7 +771,7 @@ describe('backfillUsageBatch', () => {
     expect(events).toHaveBeenCalledWith('start', {
       batchRows: 500,
       minStartIntervalMs: 1000,
-      maxBatches: 50,
+      maxBatches: 58,
     });
   });
 

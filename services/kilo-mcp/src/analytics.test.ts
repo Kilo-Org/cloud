@@ -446,8 +446,19 @@ describe('classifyToolError', () => {
     ).toBe('internal_error');
   });
 
-  it('classifies a plain Error by its name', () => {
-    expect(classifyToolError(new Error('boom'))).toBe('Error');
+  it('classifies a plain Error as internal_error', () => {
+    expect(classifyToolError(new Error('boom'))).toBe('internal_error');
+  });
+
+  it('classifies custom Error subclasses to a bounded error class', () => {
+    class SensitiveRuntimeFailureError extends Error {}
+    SensitiveRuntimeFailureError.prototype.name = 'SensitiveRuntimeFailureError';
+    const subclass = new SensitiveRuntimeFailureError('secret detail');
+    expect(classifyToolError(subclass)).toBe('internal_error');
+
+    const arbitraryName = new Error('secret detail');
+    arbitraryName.name = 'CustomerSpecificFailure';
+    expect(classifyToolError(arbitraryName)).toBe('internal_error');
   });
 
   it('classifies a non-error value as unknown', () => {
@@ -604,6 +615,39 @@ describe('createMcpAnalytics failure paths never throw', () => {
 });
 
 describe('createMcpAnalytics transport and gating', () => {
+  it('captures only allowlisted error classes for custom Error subclasses', async () => {
+    class SensitiveRuntimeFailureError extends Error {}
+    SensitiveRuntimeFailureError.prototype.name = 'SensitiveRuntimeFailureError';
+    const error = new SensitiveRuntimeFailureError('secret runtime detail');
+    const errorClass = classifyToolError(error);
+
+    const fetchImpl = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }));
+    const { ctx, promises } = makeCtx();
+    const analytics = createMcpAnalytics({
+      env: { NEXT_PUBLIC_POSTHOG_KEY: API_KEY },
+      ctx,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      log: () => {},
+    });
+
+    analytics.toolCalled({
+      identity,
+      tool: 'call',
+      success: false,
+      errorClass,
+      latencyMs: 5,
+    });
+    await Promise.all(promises);
+
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const [, init] = fetchImpl.mock.calls[0] ?? [];
+    const body = JSON.parse(String(init?.body)) as { properties: Record<string, unknown> };
+    expect(body.properties['errorClass']).toBe('internal_error');
+    expect(body.properties['errorClass']).not.toBe('SensitiveRuntimeFailureError');
+    expect(JSON.stringify(body)).not.toContain('SensitiveRuntimeFailureError');
+    expect(JSON.stringify(body)).not.toContain('secret runtime detail');
+  });
+
   it('logs the decisive line but does not fetch when the key is unset or empty', () => {
     const fetchImpl = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }));
     const log = vi.fn();

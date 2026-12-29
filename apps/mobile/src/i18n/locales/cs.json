@@ -372,7 +372,9 @@
       "linkAnother": "Propojit dalšího poskytovatele",
       "linkAnotherSubtitle": "Otevře stránku propojených účtů na kilo.ai",
       "emptyTitle": "Žádné způsoby přihlášení",
-      "emptyDescription": "Propojte poskytovatele, abyste se přes něj mohli přihlašovat."
+      "emptyDescription": "Propojte poskytovatele, abyste se přes něj mohli přihlašovat.",
+      "manageConnectedApps": "Spravovat propojené aplikace",
+      "manageConnectedAppsSubtitle": "Zkontrolovat aplikace třetích stran propojené s vaším účtem"
     },
     "providerKeys": {
       "title": "Klíče poskytovatelů",
@@ -453,7 +455,23 @@
         "loadFailed": "Toto nastavení se nepodařilo načíst.",
         "personalDescriptionEnabled": "Požadavky, které vaše klíče BYOK, připojení ChatGPT nebo propojení Claude nedokážou obsloužit (omezení rychlosti, vyčerpaná kvóta nebo selhání), pokračují u vlastních poskytovatelů Kilo a jsou účtovány na vaše kredity Kilo.",
         "personalDescriptionDisabled": "Požadavky, které vaše klíče BYOK, připojení ChatGPT nebo propojení Claude nedokážou obsloužit (omezení rychlosti, vyčerpaná kvóta nebo selhání), místo toho selžou s chybou. Vaše kredity Kilo se na ně nikdy nepoužijí."
-      }
+      },
+      "catalogMode": {
+        "title": "Používat ID modelů z katalogu Kilo",
+        "enableTitle": "Používat ID modelů z katalogu Kilo pro klíč {{provider}}?",
+        "enableMessage": "Klíč bude poskytovat modely z katalogu Kilo, například moonshotai/kimi-k2.6, a ID modelů začínající na {{prefix}} s ním přestanou fungovat. Modely bez katalogového ID už nebudou přes tento klíč dostupné.",
+        "enableConfirm": "Používat ID modelů z katalogu",
+        "disableTitle": "Používat ID modelů poskytovatele pro klíč {{provider}}?",
+        "disableMessage": "Klíč přestane poskytovat modely z katalogu Kilo a bude místo toho poskytovat ID modelů začínající na {{prefix}}.",
+        "disableOrgMessage": "Klíč přestane poskytovat modely z katalogu Kilo a bude místo toho poskytovat ID modelů začínající na {{prefix}}. Omezení modelů a poskytovatelů organizace se už na požadavky přes tento klíč nevztahují.",
+        "disableConfirm": "Používat ID modelů poskytovatele",
+        "enabled": "Klíč nyní poskytuje ID modelů z katalogu Kilo",
+        "disabled": "Klíč nyní poskytuje ID modelů poskytovatele"
+      },
+      "priority": "Priorita {{position}}",
+      "moveUp": "Přesunout {{provider}} nahoru",
+      "moveDown": "Přesunout {{provider}} dolů",
+      "reordered": "{{provider}} přesunuto na prioritu {{position}} z {{total}}."
     },
     "dataExport": {
       "title": "Vaše data",
@@ -1693,6 +1711,44 @@
       "title": "Vyřešit opravená vlákna kontroly",
       "githubSubtitle": "Když pozdější kontrola potvrdí, že dřívější nález Kilo byl opraven, vyřešte dané vlákno kontroly. To zahrnuje i ruční kontrolu, která se zveřejní v pull requestu. Vlákna s odpověďmi, vlákna od jiných autorů a nálezy bez jednoznačných důkazů zůstanou otevřená.",
       "gitlabSubtitle": "Když pozdější kontrola potvrdí, že dřívější nález Kilo byl opraven, vyřešte dané vlákno kontroly. Vlákna řeší pouze automatické kontroly; ruční kontrola je ponechá otevřená. Vlákna s odpověďmi, vlákna od jiných autorů a nálezy bez jednoznačných důkazů zůstanou otevřená."
+    },
+    "excludedBranches": {
+      "title": "Přeskočené základní větve",
+      "hint": "Kontrola kódu nebude automaticky kontrolovat pull requesty z těchto větví v žádném repozitáři. Názvy musí přesně odpovídat a rozlišují se velká a malá písmena.",
+      "fieldLabel": "Název větve",
+      "placeholder": "nazev-vetve",
+      "listLabel": "Přeskočené větve",
+      "add": "Přidat",
+      "remove": "Odebrat {{branch}}",
+      "emptyTitle": "Žádné přeskočené větve",
+      "invalid": "Použijte název větve o délce 1–255 znaků bez mezer a řídicích znaků.",
+      "limit": "Můžete přeskočit až {{max}} větví ve všech repozitářích.",
+      "count_one": "{{displayCount}} větev",
+      "count_few": "{{displayCount}} větve",
+      "count_many": "{{displayCount}} větví",
+      "count_other": "{{displayCount}} větví"
+    },
+    "bitbucketOAuth": {
+      "title": "Připojení k Bitbucketu",
+      "attentionTitle": "Přístup k Bitbucketu vyžaduje pozornost",
+      "attentionOverviewDescription": "Toto připojení k Bitbucketu vyžaduje pozornost, než budou repozitáře dostupné.",
+      "reconnectDescription": "Připojení Bitbucketu přes OAuth nemůže použít aktuální přihlašovací údaje. Odpojte Bitbucket od Kilo a poté ho znovu připojte přes OAuth.",
+      "readOnlyTitle": "Integrace organizace jen pro čtení",
+      "readOnlyWorkspaceSelection": "Připojení k Bitbucketu můžete zobrazit. Vlastník organizace nebo správce fakturace musí vybrat pracovní prostor, než bude přístup k repozitářům dostupný.",
+      "readOnlyReconnect": "Připojení k Bitbucketu můžete zobrazit. Vlastník organizace nebo správce fakturace musí odpojit Bitbucket a znovu ho připojit přes OAuth.",
+      "waitingOtherUserTitle": "Výběr pracovního prostoru čeká na jiného uživatele",
+      "waitingOtherUserDescription": "Pracovní prostor může vybrat jen uživatel, který připojil Bitbucket. Požádejte ho, aby ho vybral, než bude přístup k repozitářům dostupný.",
+      "noWorkspacesTitle": "Nejsou dostupné žádné pracovní prostory Bitbucketu",
+      "noWorkspacesDescription": "Odpojte Bitbucket a poté znovu připojte OAuth s účtem, který má přístup k pracovnímu prostoru.",
+      "chooseWorkspaceTitle": "Vyberte pracovní prostor",
+      "chooseWorkspaceDescription": "Vyberte pracovní prostor Bitbucketu, který má tato organizace Kilo používat.",
+      "workspaceGroupLabel": "Pracovní prostor Bitbucketu",
+      "selectWorkspace": "Vybrat pracovní prostor",
+      "selectFailed": "Pracovní prostor Bitbucketu se nepodařilo vybrat. Zkuste to znovu.",
+      "manageConnection": "Spravovat připojení",
+      "disconnectTitle": "Odpojit Bitbucket?",
+      "disconnectMessage": "Kilo přestane pro tuto organizaci kontrolovat pull requesty v Bitbucketu. Kdykoli se můžete znovu připojit.",
+      "disconnectFailed": "Bitbucket se nepodařilo odpojit. Zkuste to znovu."
     }
   },
   "securityAgent": {
@@ -2492,7 +2548,11 @@
       "manualOverrides": "Ruční přepsání",
       "openSettingsToReview": "Pro kontrolu otevřete Nastavení",
       "profileSelection": "Výběr profilu",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "K dispozici jsou bezplatné modely",
+      "eligibilityLimitedDescription": "Váš zůstatek je {{balance}}. Cloud Agent vyžaduje minimálně {{minimum}} k používání všech modelů; modely zdarma a modely BYOK zůstávají dostupné.",
+      "limitedAccessModelBlocked": "Vybraný model vyžaduje kredity. Pro spuštění vyberte model zdarma nebo BYOK.",
+      "limitedAccessPinnedModelBlocked": "Tento agent používá placený model. Pro spuštění vyberte model zdarma nebo BYOK, případně jiného agenta."
     },
     "environment": {
       "loadingEnvironments": "Načítání prostředí",
@@ -2582,7 +2642,9 @@
       "updatedFileCount": "Bylo aktualizováno {{displayCount}} souborů.",
       "updatedFileCount_other": "Bylo aktualizováno {{displayCount}} souborů.",
       "updatedFileCount_few": "Byly aktualizovány {{displayCount}} soubory.",
-      "updatedFileCount_many": "Bylo aktualizováno {{displayCount}} souboru."
+      "updatedFileCount_many": "Bylo aktualizováno {{displayCount}} souboru.",
+      "subtask": "Podúkol",
+      "subtaskPrompt": "Zadání: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Nástroj {{label}}, {{status}}",
@@ -2735,7 +2797,13 @@
         "header": "Nadpis",
         "question": "Otázka",
         "options": "Možnosti"
-      }
+      },
+      "fileDiagnostics": "Diagnostika souboru",
+      "diagnosticError": "Chyba",
+      "loadingFullOutput": "Zobrazuje se náhled. Načítá se celý výstup…",
+      "fullOutputUnavailable": "Celý výstup už není dostupný. Zobrazuje se náhled.",
+      "fullOutputTooLarge": "Celý výstup je příliš velký na zobrazení zde. Zobrazuje se náhled.",
+      "fullOutputFailed": "Celý výstup se nepodařilo načíst. Zobrazuje se náhled."
     },
     "messageErrorBoundary": {
       "failedToRender": "Obsah se nepodařilo zobrazit."
@@ -3218,6 +3286,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Výsledek byl zkrácen."
+    },
+    "runtimeContinuation": {
+      "title": "Pokračováno automaticky",
+      "interrupted": "Předchozí odpověď byla přerušena.",
+      "restarted": "Server se restartoval, zatímco agent pracoval.",
+      "output-limit": "Odpověď dosáhla limitu výstupních tokenů."
     }
   },
   "bootstrap": {
@@ -5242,7 +5316,30 @@
     },
     "topProjects": "Nejpoužívanější projekty",
     "topUsers": "Nejpoužívanější uživatelé",
-    "unattributed": "Nepřiřazeno"
+    "unattributed": "Nepřiřazeno",
+    "activeUsers": "Aktivní uživatelé",
+    "activeBots": "Aktivní boti",
+    "activeBotsCount_one": "+ {{displayCount}} robot",
+    "activeBotsCount_few": "+ {{displayCount}} boti",
+    "activeBotsCount_many": "+ {{displayCount}} bota",
+    "activeBotsCount_other": "+ {{displayCount}} botů",
+    "featureAdoption": {
+      "title": "Adopce funkcí",
+      "description": "Zobrazte, které funkce organizace jsou nakonfigurovány nebo byly použity.",
+      "featuresAdopted": "adoptované funkce",
+      "progressA11y": "{{percent}} % adoptovaných funkcí",
+      "emptyTitle": "Zatím žádná data o adopci funkcí",
+      "emptyDescription": "Podrobnosti o adopci se zobrazí, jakmile organizace nakonfiguruje nebo použije funkci Enterprise.",
+      "notEnabled": "Není povoleno",
+      "notUsed": "Nepoužito",
+      "sourceControlTitle": "Správa zdrojového kódu",
+      "sourceControlDescription": "Připojte GitHub nebo GitLab a přeneste repozitáře a vývojové pracovní postupy do Kilo.",
+      "codeReviewerDescription": "Spouštějte revize s podporou AI u pull requestů nebo merge requestů.",
+      "securityAgentDescription": "Monitorujte repozitáře na Security Findings a možnosti nápravy.",
+      "teamWorkflowTitle": "Týmový pracovní postup",
+      "teamWorkflowDescription": "Připojte Slack, Discord nebo Linear a přeneste Kilo do svého týmového pracovního postupu.",
+      "cloudAgentDescription": "Spusťte relaci Cloud Agent pro vývojovou práci organizace."
+    }
   },
   "integrations": {
     "title": "Integrace",
@@ -5375,7 +5472,10 @@
         "authHeaderRequired": "Zadejte název hlavičky.",
         "authSecretRequired": "Zadejte sdílené tajemství.",
         "authSecretTooShort": "Použijte alespoň 16 znaků."
-      }
+      },
+      "skipIfRunning": "Přeskočit, pokud předchozí spuštění stále probíhá",
+      "skipIfRunningDescriptionWebhook": "Požadavky webhooku jsou během probíhajícího spuštění potvrzeny a přeskočeny.",
+      "skipIfRunningDescriptionScheduled": "Plánovaná spuštění jsou přeskočena, dokud aktuální spuštění neskončí."
     }
   },
   "sessionShare": {

@@ -1,11 +1,18 @@
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { test, expect } from '@chromatic-com/playwright';
-import type { Page } from '@playwright/test';
+import type { APIRequestContext, Page } from '@playwright/test';
+import { utsEndPreparedResponseSchema } from '@/lib/auth/uts-end-contract';
+import {
+  PASSKEY_BROWSER_SESSION_CURRENT,
+  PASSKEY_WEB_SIGN_IN_HEADER,
+} from '@/lib/auth/passkey-browser-session';
+import { createE2eUser, signInAs } from '../uts/session';
 
 /**
- * Passkey sign-in and passkey management, end to end against the repo's own
- * dev server.
+ * Passkey enrollment and passkey authentication, end to end against the repo's own
+ * dev server. A browser signs in at UTS, so here a passkey confirms the current browser session
+ * or gives a native client its sign-in ticket.
  *
  * The authenticator is the browser's own platform authenticator: a CDP virtual
  * authenticator is installed on the page, so the proof needs no phone, no
@@ -16,7 +23,6 @@ import type { Page } from '@playwright/test';
 
 const AUTHENTICATE_ROUTE = '/api/auth/passkey/authenticate';
 const REGISTER_ROUTE = '/api/auth/passkey/register';
-const SIGN_IN_PATH = '/users/sign_in?signup=true';
 const PASSKEY_CODE_SUBJECT = 'Your Kilo code to add a passkey';
 // The web server runs in apps/web and writes to the workspace root's outbox.
 const OUTBOX_DIRECTORY = path.resolve(process.cwd(), '..', '..', 'dev', 'logs', 'emails');
@@ -50,13 +56,10 @@ async function readEnrollmentCode(email: string, sentAfterMs: number): Promise<s
 }
 
 /** The browser's platform authenticator, provisioned with a resident passkey. */
-async function installVirtualAuthenticator(page: Page): Promise<{
-  authenticatorId: string;
-  clearCredentials: () => Promise<void>;
-}> {
+async function installVirtualAuthenticator(page: Page): Promise<void> {
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('WebAuthn.enable');
-  const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', {
+  await cdp.send('WebAuthn.addVirtualAuthenticator', {
     options: {
       protocol: 'ctap2',
       transport: 'internal',
@@ -66,55 +69,50 @@ async function installVirtualAuthenticator(page: Page): Promise<{
       automaticPresenceSimulation: true,
     },
   });
-  return {
-    authenticatorId,
-    clearCredentials: async () => {
-      await cdp.send('WebAuthn.clearCredentials', { authenticatorId });
-    },
-  };
 }
 
-async function sessionEmail(page: Page): Promise<string | undefined> {
-  const session = (await page.request
-    .get('/api/auth/session')
-    .then(response => response.json())) as { user?: { email?: string } } | null;
-  return session?.user?.email;
-}
-
-/**
- * What `signOut({ redirect: false })` from `next-auth/react` does: the
- * CSRF-protected sign-out POST, which clears the session cookie in place.
- */
-async function signOut(page: Page): Promise<void> {
-  await page.evaluate(async () => {
-    const csrf = (await fetch('/api/auth/csrf').then(response => response.json())) as {
-      csrfToken: string;
-    };
-    await fetch('/api/auth/signout', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ csrfToken: csrf.csrfToken, json: 'true' }).toString(),
-    });
+/** The app's own two-step sign-out: a receipt for this session, then its commit. */
+async function signOut(request: APIRequestContext, origin: string): Promise<void> {
+  const prepared = await request.post('/api/auth/uts/end', {
+    headers: { origin },
+    data: { action: 'prepare', revokeAllBrowsers: false },
   });
+  expect(prepared.status()).toBe(200);
+  const { receipt } = utsEndPreparedResponseSchema.parse(await prepared.json());
+  const committed = await request.post('/api/auth/uts/end', {
+    headers: { origin },
+    data: { action: 'commit', receipt },
+  });
+  expect(await committed.json()).toEqual({ status: 'ended' });
 }
 
-/** The JSON the browser's credential API returns for `navigator.credentials.get()`. */
-type AssertionJson = {
-  id: string;
-  rawId: string;
-  type: string;
-  response: { clientDataJSON: string; authenticatorData: string; signature: string };
-  clientExtensionResults: Record<string, unknown>;
+type AuthenticationOptions = {
+  challengeId: string;
+  options: PublicKeyCredentialRequestOptionsJSON;
 };
 
-test('sign in with a passkey, and refuse a replayed or wrong challenge', async ({
-  page,
-}, testInfo) => {
-  const authenticator = await installVirtualAuthenticator(page);
-  const testEmail = await sessionEmail(page);
-  expect(testEmail).toBeTruthy();
+/** Signs `options` with the page's passkey: the JSON of `navigator.credentials.get()`. */
+async function signAssertion(page: Page, options: PublicKeyCredentialRequestOptionsJSON) {
+  return page.evaluate(async optionsJson => {
+    const credential = await navigator.credentials.get({
+      publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(optionsJson),
+    });
+    return (credential as PublicKeyCredential).toJSON();
+  }, options);
+}
 
-  // (2) Add a passkey from Connected Accounts and show the row.
+test('authenticate with a passkey, and refuse a replayed or wrong challenge', async ({
+  page,
+  playwright,
+  baseURL,
+}, testInfo) => {
+  if (!baseURL) throw new Error('Playwright baseURL is required');
+  // This test signs out, which ends the session at UTS, so it never uses the shared one.
+  const testEmail = await createE2eUser('test-e2e-passkey');
+  await signInAs(page.context(), testEmail);
+  await installVirtualAuthenticator(page);
+
+  // (1) Add a passkey from Connected Accounts and show the row.
   await page.goto('/connected-accounts');
   await expect(page.getByText('No passkeys yet')).toBeVisible();
 
@@ -122,6 +120,7 @@ test('sign in with a passkey, and refuse a replayed or wrong challenge', async (
   // as a bad request: it names a credential but no attestation object, so no
   // ceremony runs and nothing is stored.
   const malformedAttestation = await page.request.post(REGISTER_ROUTE, {
+    headers: { origin: baseURL },
     data: {
       action: 'verify',
       challengeId: '11111111-1111-4111-8111-111111111111',
@@ -138,9 +137,9 @@ test('sign in with a passkey, and refuse a replayed or wrong challenge', async (
     timeout: 30_000,
   });
   await expect
-    .poll(() => readEnrollmentCode(testEmail ?? '', sentAfter), { timeout: 30_000 })
+    .poll(() => readEnrollmentCode(testEmail, sentAfter), { timeout: 30_000 })
     .not.toBeNull();
-  const code = await readEnrollmentCode(testEmail ?? '', sentAfter);
+  const code = await readEnrollmentCode(testEmail, sentAfter);
   if (!code) throw new Error('the enrollment code email was not captured');
   await page.screenshot({ path: testInfo.outputPath('passkey-code-step.png'), fullPage: true });
   await dialog.getByLabel('Code').fill(code);
@@ -151,82 +150,84 @@ test('sign in with a passkey, and refuse a replayed or wrong challenge', async (
   await expect(rows.first()).toContainText('Added');
   await page.screenshot({ path: testInfo.outputPath('passkey-row.png'), fullPage: true });
 
-  // (3) Sign out.
-  await signOut(page);
-  expect(await sessionEmail(page)).toBeFalsy();
-
-  // (4) Sign in with the passkey and land signed in.
-  const verifyBodies: { challengeId: string; response: AssertionJson }[] = [];
-  page.on('request', request => {
-    if (request.method() !== 'POST' || !request.url().includes(AUTHENTICATE_ROUTE)) return;
-    const body = request.postDataJSON() as { action?: string } | null;
-    if (body?.action === 'verify') {
-      verifyBodies.push(body as { challengeId: string; response: AssertionJson });
-    }
+  // (2) A signed-in browser confirms its current session, and gets no ticket.
+  const authenticateInBrowser = (data: unknown) =>
+    page.request.post(AUTHENTICATE_ROUTE, {
+      headers: { origin: baseURL, [PASSKEY_WEB_SIGN_IN_HEADER]: '1' },
+      data,
+    });
+  const browserOptions = await authenticateInBrowser({ action: 'options' });
+  expect(browserOptions.status()).toBe(200);
+  const browserChallenge = (await browserOptions.json()) as AuthenticationOptions;
+  const confirmed = await authenticateInBrowser({
+    action: 'verify',
+    challengeId: browserChallenge.challengeId,
+    response: await signAssertion(page, browserChallenge.options),
   });
+  expect(confirmed.status()).toBe(200);
+  const { receipt, ...confirmation } = (await confirmed.json()) as { receipt: string };
+  expect(confirmation).toEqual({ outcome: PASSKEY_BROWSER_SESSION_CURRENT });
+  const continued = await authenticateInBrowser({ action: 'continue', receipt });
+  expect(await continued.json()).toEqual({ outcome: PASSKEY_BROWSER_SESSION_CURRENT });
+  expect((await authenticateInBrowser({ action: 'continue', receipt })).status()).toBe(409);
 
-  await page.goto(SIGN_IN_PATH);
-  await page.getByRole('button', { name: 'Sign in with a passkey' }).click();
-  await page.waitForURL(url => !url.pathname.startsWith('/users/sign_in'), { timeout: 30_000 });
-  await expect.poll(() => sessionEmail(page), { timeout: 30_000 }).toBe(testEmail);
-  // The callback route redirects once more before the app shell renders; wait
-  // for the signed-in layout so the capture is the landing screen, not the
-  // intermediate "Continuing" spinner.
-  await page.waitForURL(url => !url.pathname.startsWith('/users/'), { timeout: 30_000 });
-  await expect(page.getByRole('navigation', { name: 'breadcrumb' })).toBeVisible({
-    timeout: 30_000,
+  // (3) A native client, which has no cookies, gets a ticket. The same assertion is usable
+  // exactly once, and an assertion signed for another challenge is refused.
+  const native = await playwright.request.newContext({
+    baseURL,
+    storageState: { cookies: [], origins: [] },
   });
-  await page.screenshot({ path: testInfo.outputPath('signed-in.png'), fullPage: true });
+  try {
+    const authenticate = (data: unknown) => native.post(AUTHENTICATE_ROUTE, { data });
+    const nativeOptions = async () => {
+      const response = await authenticate({ action: 'options' });
+      expect(response.status()).toBe(200);
+      return (await response.json()) as AuthenticationOptions;
+    };
+    const { challengeId, options } = await nativeOptions();
+    const response = await signAssertion(page, options);
+    const captured = { action: 'verify', challengeId, response };
+    const verified = await authenticate(captured);
+    expect(verified.status()).toBe(200);
+    expect(await verified.json()).toEqual({ ticket: expect.any(String) });
+    expect((await authenticate(captured)).status()).toBe(401);
+    expect((await authenticate(captured)).status()).toBe(401);
 
-  // (5) The same assertion is usable exactly once, and an assertion signed for
-  // another challenge is refused.
-  expect(verifyBodies).toHaveLength(1);
-  const captured = verifyBodies[0];
+    // The same well-formed assertion, signed for the previous challenge.
+    const next = await nativeOptions();
+    const wrongChallenge = await authenticate({ ...captured, challengeId: next.challengeId });
+    expect(wrongChallenge.status()).toBe(401);
 
-  const firstReplay = await page.request.post(AUTHENTICATE_ROUTE, { data: captured });
-  expect(firstReplay.status()).toBe(401);
-  const secondReplay = await page.request.post(AUTHENTICATE_ROUTE, { data: captured });
-  expect(secondReplay.status()).toBe(401);
+    // A body that is not a WebAuthn assertion is a bad request, not a refusal.
+    // The inner response alone has no credential id, so it never reaches the
+    // verifier.
+    const malformed = await authenticate({
+      action: 'verify',
+      challengeId: next.challengeId,
+      response: response.response,
+    });
+    expect(malformed.status()).toBe(400);
+  } finally {
+    await native.dispose();
+  }
 
-  const optionsResponse = await page.request.post(AUTHENTICATE_ROUTE, {
-    data: { action: 'options' },
-  });
-  expect(optionsResponse.ok()).toBe(true);
-  const { challengeId } = (await optionsResponse.json()) as { challengeId: string };
-
-  // The same well-formed assertion, signed for the previous challenge.
-  const wrongChallenge = await page.request.post(AUTHENTICATE_ROUTE, {
-    data: { ...captured, challengeId },
-  });
-  expect(wrongChallenge.status()).toBe(401);
-
-  // A body that is not a WebAuthn assertion is a bad request, not a refusal.
-  // The inner response alone has no credential id, so it never reaches the
-  // verifier.
-  const malformed = await page.request.post(AUTHENTICATE_ROUTE, {
-    data: { action: 'verify', challengeId, response: captured.response.response },
-  });
-  expect(malformed.status()).toBe(400);
-
-  // (1) A device that holds no passkey at all: the ceremony is refused without
-  // a crash, the refusal is retryable, and no provider is lost.
-  await signOut(page);
-  await authenticator.clearCredentials();
-  await page.goto(SIGN_IN_PATH);
-  const passkeyButton = page.getByRole('button', { name: 'Sign in with a passkey' });
-  await expect(passkeyButton).toBeVisible();
-  await passkeyButton.click();
-  await expect(page.getByText('Sign-in was cancelled or could not start. Try again.')).toBeVisible({
-    timeout: 30_000,
-  });
-  await expect(passkeyButton).toBeEnabled();
-  await expect(page.getByRole('button', { name: 'Continue with Email' })).toBeVisible();
+  // (4) After sign-out the browser has no session for a passkey to confirm.
+  expect((await page.request.get('/api/auth/uts/session')).status()).toBe(200);
+  await signOut(page.request, baseURL);
+  expect((await page.request.get('/api/auth/uts/session')).status()).toBe(401);
+  const signedOut = await authenticateInBrowser({ action: 'options' });
+  expect(signedOut.status()).toBe(409);
+  expect(await signedOut.json()).toEqual({ error: 'browser_session_ended' });
 });
 
-test('refuse a passkey enrollment without an emailed code', async ({ page }) => {
+test('refuse a passkey enrollment without an emailed code', async ({ page, baseURL }) => {
+  if (!baseURL) throw new Error('Playwright baseURL is required');
   await page.goto('/connected-accounts');
 
-  const options = await page.request.post(REGISTER_ROUTE, { data: { action: 'options' } });
+  const options = await page.request.post(REGISTER_ROUTE, {
+    headers: { origin: baseURL },
+    data: { action: 'options' },
+  });
   expect(options.status()).toBe(401);
   expect(await options.json()).toEqual({ error: 'EMAIL_CODE_REQUIRED' });
 });

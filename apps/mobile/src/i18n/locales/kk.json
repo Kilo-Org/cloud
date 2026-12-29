@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Нәтиже қысқартылды."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Кодты шолу пікірі",
+      "accessibilityLabel": "Кодты шолу пікірі, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Агентке жіберілген шолудың тек оқуға арналған мәліметтері.",
+      "overallComment": "Жалпы пікір",
+      "rangeSingle": "Жол {{line}}",
+      "rangeMultiple": "Жолдар {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} файл",
+      "fileCount_other": "{{count}} файл",
+      "commentCount_one": "{{count}} пікір",
+      "commentCount_other": "{{count}} пікір",
+      "sheetTitle_other": "Кодты шолу пікірі ({{count}})",
+      "sheetTitle_one": "Код шолуы бойынша кері байланыс ({{count}})"
     }
   },
   "bootstrap": {

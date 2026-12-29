@@ -3120,6 +3120,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ఫలితం కత్తిరించబడింది."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "కోడ్ సమీక్ష ఫీడ్‌బ్యాక్",
+      "accessibilityLabel": "కోడ్ సమీక్ష ఫీడ్‌బ్యాక్, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "ఏజెంట్‌కు పంపిన సమీక్ష నుండి చదవడం మాత్రమే సాధ్యమయ్యే వివరాలు.",
+      "overallComment": "మొత్తం వ్యాఖ్య",
+      "rangeSingle": "లైన్ {{line}}",
+      "rangeMultiple": "లైన్లు {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} ఫైల్",
+      "fileCount_other": "{{count}} ఫైల్‌లు",
+      "commentCount_one": "{{count}} వ్యాఖ్య",
+      "commentCount_other": "{{count}} వ్యాఖ్యలు",
+      "sheetTitle_other": "కోడ్ సమీక్ష ఫీడ్‌బ్యాక్ ({{count}})",
+      "sheetTitle_one": "కోడ్ సమీక్ష ఫీడ్‌బ్యాక్ ({{count}})"
     }
   },
   "bootstrap": {

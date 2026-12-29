@@ -3179,6 +3179,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultat truncat."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Comentaris de la revisió de codi",
+      "accessibilityLabel": "Comentaris de la revisió de codi, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Detalls de només lectura de la revisió enviada a l'agent.",
+      "overallComment": "Comentari general",
+      "rangeSingle": "Línia {{line}}",
+      "rangeMultiple": "Línies {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} fitxer",
+      "fileCount_many": "{{count}} fitxers",
+      "fileCount_other": "{{count}} fitxers",
+      "commentCount_one": "{{count}} comentari",
+      "commentCount_many": "{{count}} comentaris",
+      "commentCount_other": "{{count}} comentaris",
+      "sheetTitle_many": "Comentaris de la revisió de codi ({{count}})",
+      "sheetTitle_other": "Comentaris de la revisió de codi ({{count}})",
+      "sheetTitle_one": "Comentaris de la revisió de codi ({{count}})"
     }
   },
   "bootstrap": {

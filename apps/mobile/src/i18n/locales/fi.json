@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Tulos katkaistu."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Koodikatselmoinnin palaute",
+      "accessibilityLabel": "Koodikatselmoinnin palaute, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Vain luku -tiedot katselmoinnista, joka lähetettiin agentille.",
+      "overallComment": "Yleinen kommentti",
+      "rangeSingle": "Rivi {{line}}",
+      "rangeMultiple": "Rivit {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} tiedosto",
+      "fileCount_other": "{{count}} tiedostoa",
+      "commentCount_one": "{{count}} kommentti",
+      "commentCount_other": "{{count}} kommenttia",
+      "sheetTitle_other": "Koodikatselmoinnin palaute ({{count}})",
+      "sheetTitle_one": "Koodikatselmoinnin palaute ({{count}})"
     }
   },
   "bootstrap": {

@@ -3301,6 +3301,30 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Toradh giorraithe."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Aiseolas ar athbhreithniú cód",
+      "accessibilityLabel": "Aiseolas ar athbhreithniú cód, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Sonraí inléite amháin ón athbhreithniú a seoladh chuig an ngníomhaire.",
+      "overallComment": "Trácht foriomlán",
+      "rangeSingle": "Líne {{line}}",
+      "rangeMultiple": "Línte {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} comhad",
+      "fileCount_two": "{{count}} chomhad",
+      "fileCount_few": "{{count}} chomhad",
+      "fileCount_many": "{{count}} gcomhad",
+      "fileCount_other": "{{count}} comhad",
+      "commentCount_one": "{{count}} trácht",
+      "commentCount_two": "{{count}} thrácht",
+      "commentCount_few": "{{count}} thrácht",
+      "commentCount_many": "{{count}} dtrácht",
+      "commentCount_other": "{{count}} trácht",
+      "sheetTitle_two": "Aiseolas ar athbhreithniú cód ({{count}})",
+      "sheetTitle_few": "Aiseolas ar athbhreithniú cód ({{count}})",
+      "sheetTitle_many": "Aiseolas ar athbhreithniú cód ({{count}})",
+      "sheetTitle_other": "Aiseolas ar athbhreithniú cód ({{count}})",
+      "sheetTitle_one": "Aiseolas ar athbhreithniú cóid ({{count}})"
     }
   },
   "bootstrap": {

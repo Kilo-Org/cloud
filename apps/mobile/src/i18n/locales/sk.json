@@ -3240,6 +3240,27 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Výsledok bol skrátený."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Spätná väzba z recenzie kódu",
+      "accessibilityLabel": "Spätná väzba z recenzie kódu, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Podrobnosti iba na čítanie z recenzie odoslanej agentovi.",
+      "overallComment": "Celkový komentár",
+      "rangeSingle": "Riadok {{line}}",
+      "rangeMultiple": "Riadky {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} súbor",
+      "fileCount_few": "{{count}} súbory",
+      "fileCount_many": "{{count}} súboru",
+      "fileCount_other": "{{count}} súborov",
+      "commentCount_one": "{{count}} komentár",
+      "commentCount_few": "{{count}} komentáre",
+      "commentCount_many": "{{count}} komentára",
+      "commentCount_other": "{{count}} komentárov",
+      "sheetTitle_few": "Spätná väzba z recenzie kódu ({{count}})",
+      "sheetTitle_many": "Spätná väzba z recenzie kódu ({{count}})",
+      "sheetTitle_other": "Spätná väzba z recenzie kódu ({{count}})",
+      "sheetTitle_one": "Spätná väzba z kontroly kódu ({{count}})"
     }
   },
   "bootstrap": {

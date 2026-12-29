@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Umphumela unqanyuliwe."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Impendulo yokubuyekezwa kwekhodi",
+      "accessibilityLabel": "Impendulo yokubuyekezwa kwekhodi, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Imininingwane engafundwa kuphela evela ekubuyekezweni eyathunyelwa ku-agent.",
+      "overallComment": "Iphawulo eliphelele",
+      "rangeSingle": "Umugqa {{line}}",
+      "rangeMultiple": "Imigqa {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} ifayela",
+      "fileCount_other": "{{count}} amafayela",
+      "commentCount_one": "{{count}} iphawulo",
+      "commentCount_other": "{{count}} amaphawulo",
+      "sheetTitle_other": "Impendulo yokubuyekezwa kwekhodi ({{count}})",
+      "sheetTitle_one": "Ukuphawula kokubuyekezwa kwekhodi ({{count}})"
     }
   },
   "bootstrap": {

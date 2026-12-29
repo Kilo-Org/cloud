@@ -3066,6 +3066,18 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Ebelatara nsonaazụ ya."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Nzaghachi nyocha koodu",
+      "accessibilityLabel": "Nzaghachi nyocha koodu, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Nkọwa naanị ịgụ sitere na nyocha ezigara agent.",
+      "overallComment": "Nkwupụta n'ozuzu",
+      "rangeSingle": "Ahịrị {{line}}",
+      "rangeMultiple": "Ahịrị {{startLine}}–{{endLine}}",
+      "fileCount_other": "faịlụ {{count}}",
+      "commentCount_other": "nkwupụta {{count}}",
+      "sheetTitle_other": "Nzaghachi nyocha koodu ({{count}})"
     }
   },
   "bootstrap": {

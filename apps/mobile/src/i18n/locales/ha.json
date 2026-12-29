@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "An yanke sakamakon."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Martanin bitar lambar",
+      "accessibilityLabel": "Martanin bitar lambar, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Bayanai masu karantawa kawai daga bitar da aka aika wa wakili.",
+      "overallComment": "Babban sharhi",
+      "rangeSingle": "Layi {{line}}",
+      "rangeMultiple": "Layukan {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} fayil",
+      "fileCount_other": "{{count}} fayiloli",
+      "commentCount_one": "{{count}} sharhi",
+      "commentCount_other": "{{count}} sharhi",
+      "sheetTitle_other": "Martanin bitar lambar ({{count}})",
+      "sheetTitle_one": "Martanin bitar code ({{count}})"
     }
   },
   "bootstrap": {

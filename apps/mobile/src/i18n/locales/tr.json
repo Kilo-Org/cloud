@@ -2556,6 +2556,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Sonuç kısaltıldı."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Kod incelemesi geri bildirimi",
+      "accessibilityLabel": "Kod incelemesi geri bildirimi, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Ajana gönderilen incelemenin salt okunur ayrıntıları.",
+      "overallComment": "Genel yorum",
+      "rangeSingle": "Satır {{line}}",
+      "rangeMultiple": "Satırlar {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} dosya",
+      "fileCount_other": "{{count}} dosya",
+      "commentCount_one": "{{count}} yorum",
+      "commentCount_other": "{{count}} yorum",
+      "sheetTitle_other": "Kod incelemesi geri bildirimi ({{count}})",
+      "sheetTitle_one": "Kod incelemesi geri bildirimi ({{count}})"
     }
   },
   "bootstrap": {

@@ -3179,6 +3179,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat trunchiat."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Feedback pentru revizuirea codului",
+      "accessibilityLabel": "Feedback pentru revizuirea codului, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Detalii doar pentru citire din revizuirea trimisă agentului.",
+      "overallComment": "Comentariu general",
+      "rangeSingle": "Linia {{line}}",
+      "rangeMultiple": "Liniile {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} fișier",
+      "fileCount_few": "{{count}} fișiere",
+      "fileCount_other": "{{count}} de fișiere",
+      "commentCount_one": "{{count}} comentariu",
+      "commentCount_few": "{{count}} comentarii",
+      "commentCount_other": "{{count}} de comentarii",
+      "sheetTitle_few": "Feedback pentru revizuirea codului ({{count}})",
+      "sheetTitle_other": "Feedback pentru revizuirea codului ({{count}})",
+      "sheetTitle_one": "Feedback pentru revizuirea codului ({{count}})"
     }
   },
   "bootstrap": {

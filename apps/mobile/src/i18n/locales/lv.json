@@ -3179,6 +3179,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultāts saīsināts."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Koda apskata atsauksmes",
+      "accessibilityLabel": "Koda apskata atsauksmes, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Tikai lasāma informācija no apskata, kas nosūtīts aģentam.",
+      "overallComment": "Vispārīgs komentārs",
+      "rangeSingle": "Rinda {{line}}",
+      "rangeMultiple": "Rindas {{startLine}}–{{endLine}}",
+      "fileCount_zero": "{{count}} failu",
+      "fileCount_one": "{{count}} fails",
+      "fileCount_other": "{{count}} faili",
+      "commentCount_zero": "{{count}} komentāru",
+      "commentCount_one": "{{count}} komentārs",
+      "commentCount_other": "{{count}} komentāri",
+      "sheetTitle_zero": "Koda apskata atsauksmes ({{count}})",
+      "sheetTitle_other": "Koda apskata atsauksmes ({{count}})",
+      "sheetTitle_one": "Koda pārskatīšanas atsauksme ({{count}})"
     }
   },
   "bootstrap": {

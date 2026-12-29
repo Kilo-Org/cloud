@@ -3064,6 +3064,18 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ผลลัพธ์ถูกตัดทอน"
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "ข้อเสนอแนะการรีวิวโค้ด",
+      "accessibilityLabel": "ข้อเสนอแนะการรีวิวโค้ด, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "รายละเอียดแบบอ่านอย่างเดียวจากรีวิวที่ส่งไปยังเอเจนต์",
+      "overallComment": "ความคิดเห็นโดยรวม",
+      "rangeSingle": "บรรทัด {{line}}",
+      "rangeMultiple": "บรรทัด {{startLine}}–{{endLine}}",
+      "fileCount_other": "{{count}} ไฟล์",
+      "commentCount_other": "{{count}} ความคิดเห็น",
+      "sheetTitle_other": "ข้อเสนอแนะการรีวิวโค้ด ({{count}})"
     }
   },
   "bootstrap": {

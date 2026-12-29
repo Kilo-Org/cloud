@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Pinaikli ang resulta."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Feedback sa pagsusuri ng code",
+      "accessibilityLabel": "Feedback sa pagsusuri ng code, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Mga detalyeng mababasa lang mula sa pagsusuring ipinadala sa agent.",
+      "overallComment": "Pangkalahatang komento",
+      "rangeSingle": "Linya {{line}}",
+      "rangeMultiple": "Mga linya {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} talaksan",
+      "fileCount_other": "{{count}} mga talaksan",
+      "commentCount_one": "{{count}} komento",
+      "commentCount_other": "{{count}} mga komento",
+      "sheetTitle_other": "Feedback sa pagsusuri ng code ({{count}})",
+      "sheetTitle_one": "Feedback sa pagsusuri ng code ({{count}})"
     }
   },
   "bootstrap": {

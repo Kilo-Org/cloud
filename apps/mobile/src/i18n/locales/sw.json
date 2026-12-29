@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Matokeo yamekatwa."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Maoni ya ukaguzi wa msimbo",
+      "accessibilityLabel": "Maoni ya ukaguzi wa msimbo, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Maelezo ya kusoma tu kutoka kwa ukaguzi uliotumwa kwa wakala.",
+      "overallComment": "Maoni ya jumla",
+      "rangeSingle": "Mstari {{line}}",
+      "rangeMultiple": "Mistari {{startLine}}–{{endLine}}",
+      "fileCount_one": "Faili {{count}}",
+      "fileCount_other": "Faili {{count}}",
+      "commentCount_one": "Maoni {{count}}",
+      "commentCount_other": "Maoni {{count}}",
+      "sheetTitle_other": "Maoni ya ukaguzi wa msimbo ({{count}})",
+      "sheetTitle_one": "Maoni ya ukaguzi wa msimbo ({{count}})"
     }
   },
   "bootstrap": {

@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ਨਤੀਜਾ ਛੋਟਾ ਕੀਤਾ ਗਿਆ।"
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "ਕੋਡ ਸਮੀਖਿਆ ਫੀਡਬੈਕ",
+      "accessibilityLabel": "ਕੋਡ ਸਮੀਖਿਆ ਫੀਡਬੈਕ, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "ਏਜੰਟ ਨੂੰ ਭੇਜੀ ਗਈ ਸਮੀਖਿਆ ਤੋਂ ਸਿਰਫ਼ ਪੜ੍ਹਨ ਯੋਗ ਵੇਰਵੇ।",
+      "overallComment": "ਸਮੁੱਚੀ ਟਿੱਪਣੀ",
+      "rangeSingle": "ਲਾਈਨ {{line}}",
+      "rangeMultiple": "ਲਾਈਨਾਂ {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} ਫਾਈਲ",
+      "fileCount_other": "{{count}} ਫਾਈਲਾਂ",
+      "commentCount_one": "{{count}} ਟਿੱਪਣੀ",
+      "commentCount_other": "{{count}} ਟਿੱਪਣੀਆਂ",
+      "sheetTitle_other": "ਕੋਡ ਸਮੀਖਿਆ ਫੀਡਬੈਕ ({{count}})",
+      "sheetTitle_one": "ਕੋਡ ਸਮੀਖਿਆ ਫੀਡਬੈਕ ({{count}})"
     }
   },
   "bootstrap": {

@@ -2591,6 +2591,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultado truncado."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Comentarios de revisión de código",
+      "accessibilityLabel": "Comentarios de revisión de código, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Detalles de solo lectura de la revisión enviada al agente.",
+      "overallComment": "Comentario general",
+      "rangeSingle": "Línea {{line}}",
+      "rangeMultiple": "Líneas {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} archivo",
+      "fileCount_many": "{{count}} archivos",
+      "fileCount_other": "{{count}} archivos",
+      "commentCount_one": "{{count}} comentario",
+      "commentCount_many": "{{count}} comentarios",
+      "commentCount_other": "{{count}} comentarios",
+      "sheetTitle_many": "Comentarios de revisión de código ({{count}})",
+      "sheetTitle_other": "Comentarios de revisión de código ({{count}})",
+      "sheetTitle_one": "Comentarios de revisión de código ({{count}})"
     }
   },
   "bootstrap": {

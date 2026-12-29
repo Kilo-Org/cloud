@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Natija qisqartirildi."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Kodni ko'rib chiqish bo'yicha fikr-mulohaza",
+      "accessibilityLabel": "Kodni ko'rib chiqish bo'yicha fikr-mulohaza, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Agentga yuborilgan ko'rib chiqish bo'yicha faqat o'qish uchun tafsilotlar.",
+      "overallComment": "Umumiy izoh",
+      "rangeSingle": "{{line}}-qator",
+      "rangeMultiple": "{{startLine}}–{{endLine}}-qatorlar",
+      "fileCount_one": "{{count}} ta fayl",
+      "fileCount_other": "{{count}} ta fayl",
+      "commentCount_one": "{{count}} ta izoh",
+      "commentCount_other": "{{count}} ta izoh",
+      "sheetTitle_other": "Kodni ko'rib chiqish bo'yicha fikr-mulohaza ({{count}})",
+      "sheetTitle_one": "Kodni ko'rib chiqish fikr-mulohazalari ({{count}})"
     }
   },
   "bootstrap": {

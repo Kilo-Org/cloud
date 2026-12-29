@@ -1,6 +1,7 @@
 /* eslint-disable max-lines -- the transcript element-tree suite asserts this component's unrendered tree, so splitting the failure footer behind a component boundary would hide every assertion's target */
-import { memo, useCallback, useMemo } from 'react';
+import { memo, type ReactNode, useCallback, useMemo } from 'react';
 import { type Part, type PreparationAttempt, type StoredMessage } from '@kilocode/cloud-agent-sdk';
+import { parseWorktreeReviewMessage } from '@kilocode/app-shared/worktree-review';
 import { AlertCircle, Clock } from '@/components/ui/icons';
 import { type AccessibilityActionEvent, Platform, Pressable, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
@@ -43,6 +44,7 @@ import {
 } from './child-session-callback';
 import { ChildSessionCallbackCard } from './child-session-callback-card';
 import { type OpenChildSession } from './child-session-section';
+import { WorktreeReviewMessageCard } from './worktree-review-message-card';
 
 /** Restore keeps the platform minimum target despite the compact button size. */
 const QUEUED_CONTROL_MIN_HEIGHT = Platform.OS === 'android' ? 'min-h-12' : 'min-h-11';
@@ -194,6 +196,13 @@ function MessageBubbleImpl({
   const callbackCopyText = useMemo(
     () => (childSessionCallback ? childSessionCallbackCopyText(childSessionCallback) : undefined),
     [childSessionCallback]
+  );
+  // A worktree review is a serialized user message from the mobile review flow.
+  // Child-session callbacks keep precedence, and malformed review text falls
+  // back to ordinary markdown rendering.
+  const worktreeReview = useMemo(
+    () => (isUser && !childSessionCallback ? parseWorktreeReviewMessage(userTextContent) : null),
+    [childSessionCallback, isUser, userTextContent]
   );
   // Copy message offers only the message's own text, so a reasoning-only or
   // tool-only row exposes no copy action. A callback row exposes it only when
@@ -418,44 +427,71 @@ function MessageBubbleImpl({
     // own predicate answers for the bubble: a row whose parts render nothing —
     // or whose only part is the server's synthetic context wrapper — draws no
     // bubble, and must not leave the empty strip around it.
-    const drawsBubble = childSessionCallback !== null || userBubbleRendersContent(parts);
+    const drawsBubble =
+      childSessionCallback !== null || worktreeReview !== null || userBubbleRendersContent(parts);
     const drawsControls = hasBadgeSlot === true || onRestoreQueued !== undefined;
-    const callbackBubble = childSessionCallback ? (
-      <View className="items-end gap-1">
-        <ChildSessionCallbackCard
-          callback={childSessionCallback}
-          onOpenChildSession={onOpenChildSession}
-        />
-        {fileParts.length > 0 ? (
-          <Bubble side="user">
-            <InMessageBubbleContext.Provider value>
-              {fileParts.map(part => (
-                <FilePartRenderer
-                  key={part.id}
-                  part={part}
-                  onLongPress={onLongPressDetails ? handleLongPress : undefined}
-                />
-              ))}
-            </InMessageBubbleContext.Provider>
-          </Bubble>
-        ) : null}
-      </View>
-    ) : (
-      <Bubble side="user">
-        <InMessageBubbleContext.Provider value>
-          {userTextContent ? (
-            <ChatMarkdownText value={userTextContent} variant="user" selectable={false} />
+    let callbackBubble: ReactNode = null;
+    if (childSessionCallback) {
+      callbackBubble = (
+        <View className="items-end gap-1">
+          <ChildSessionCallbackCard
+            callback={childSessionCallback}
+            onOpenChildSession={onOpenChildSession}
+          />
+          {fileParts.length > 0 ? (
+            <Bubble side="user">
+              <InMessageBubbleContext.Provider value>
+                {fileParts.map(part => (
+                  <FilePartRenderer
+                    key={part.id}
+                    part={part}
+                    onLongPress={onLongPressDetails ? handleLongPress : undefined}
+                  />
+                ))}
+              </InMessageBubbleContext.Provider>
+            </Bubble>
           ) : null}
-          {fileParts.map(part => (
-            <FilePartRenderer
-              key={part.id}
-              part={part}
-              onLongPress={onLongPressDetails ? handleLongPress : undefined}
-            />
-          ))}
-        </InMessageBubbleContext.Provider>
-      </Bubble>
-    );
+        </View>
+      );
+    } else if (worktreeReview) {
+      callbackBubble = (
+        <View className="items-end gap-1">
+          <Bubble side="user">
+            <WorktreeReviewMessageCard review={worktreeReview} />
+          </Bubble>
+          {fileParts.length > 0 ? (
+            <Bubble side="user">
+              <InMessageBubbleContext.Provider value>
+                {fileParts.map(part => (
+                  <FilePartRenderer
+                    key={part.id}
+                    part={part}
+                    onLongPress={onLongPressDetails ? handleLongPress : undefined}
+                  />
+                ))}
+              </InMessageBubbleContext.Provider>
+            </Bubble>
+          ) : null}
+        </View>
+      );
+    } else {
+      callbackBubble = (
+        <Bubble side="user">
+          <InMessageBubbleContext.Provider value>
+            {userTextContent ? (
+              <ChatMarkdownText value={userTextContent} variant="user" selectable={false} />
+            ) : null}
+            {fileParts.map(part => (
+              <FilePartRenderer
+                key={part.id}
+                part={part}
+                onLongPress={onLongPressDetails ? handleLongPress : undefined}
+              />
+            ))}
+          </InMessageBubbleContext.Provider>
+        </Bubble>
+      );
+    }
 
     return (
       <View>

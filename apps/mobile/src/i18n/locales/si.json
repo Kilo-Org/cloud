@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ප්‍රතිඵලය කෙටි කරන ලදී."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "කේත සමාලෝචන ප්‍රතිපෝෂණය",
+      "accessibilityLabel": "කේත සමාලෝචන ප්‍රතිපෝෂණය, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "ඒජන්ට් වෙත යවන ලද සමාලෝචනයේ කියවීමට පමණක් වන විස්තර.",
+      "overallComment": "සමස්ත අදහස",
+      "rangeSingle": "පේළිය {{line}}",
+      "rangeMultiple": "පේළි {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} ගොනුව",
+      "fileCount_other": "{{count}} ගොනු",
+      "commentCount_one": "{{count}} අදහස",
+      "commentCount_other": "{{count}} අදහස්",
+      "sheetTitle_other": "කේත සමාලෝචන ප්‍රතිපෝෂණය ({{count}})",
+      "sheetTitle_one": "කේත සමාලෝචන ප්‍රතිපෝෂණය ({{count}})"
     }
   },
   "bootstrap": {

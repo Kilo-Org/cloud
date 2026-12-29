@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Արդյունքը կրճատվել է։"
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Կոդի վերանայման արձագանք",
+      "accessibilityLabel": "Կոդի վերանայման արձագանք, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Միայն կարդալու մանրամասներ գործակալին ուղարկված վերանայումից։",
+      "overallComment": "Ընդհանուր մեկնաբանություն",
+      "rangeSingle": "Տող {{line}}",
+      "rangeMultiple": "Տողեր {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} ֆայլ",
+      "fileCount_other": "{{count}} ֆայլ",
+      "commentCount_one": "{{count}} մեկնաբանություն",
+      "commentCount_other": "{{count}} մեկնաբանություն",
+      "sheetTitle_other": "Կոդի վերանայման արձագանք ({{count}})",
+      "sheetTitle_one": "Կոդի վերանայման արձագանք ({{count}})"
     }
   },
   "bootstrap": {

@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Az eredmény csonkolva."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Kódellenőrzési visszajelzés",
+      "accessibilityLabel": "Kódellenőrzési visszajelzés, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Csak olvasható részletek az ügynöknek küldött ellenőrzésből.",
+      "overallComment": "Általános megjegyzés",
+      "rangeSingle": "{{line}}. sor",
+      "rangeMultiple": "{{startLine}}–{{endLine}}. sor",
+      "fileCount_one": "{{count}} fájl",
+      "fileCount_other": "{{count}} fájl",
+      "commentCount_one": "{{count}} megjegyzés",
+      "commentCount_other": "{{count}} megjegyzés",
+      "sheetTitle_other": "Kódellenőrzési visszajelzés ({{count}})",
+      "sheetTitle_one": "Kódellenőrzési visszajelzés ({{count}})"
     }
   },
   "bootstrap": {

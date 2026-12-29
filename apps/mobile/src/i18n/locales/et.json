@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Tulemus on kärbitud."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Koodi ülevaatuse tagasiside",
+      "accessibilityLabel": "Koodi ülevaatuse tagasiside, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Ainult lugemiseks mõeldud üksikasjad agendile saadetud ülevaatusest.",
+      "overallComment": "Üldine kommentaar",
+      "rangeSingle": "Rida {{line}}",
+      "rangeMultiple": "Read {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} fail",
+      "fileCount_other": "{{count}} faili",
+      "commentCount_one": "{{count}} kommentaar",
+      "commentCount_other": "{{count}} kommentaari",
+      "sheetTitle_other": "Koodi ülevaatuse tagasiside ({{count}})",
+      "sheetTitle_one": "Koodi ülevaatamise tagasiside ({{count}})"
     }
   },
   "bootstrap": {

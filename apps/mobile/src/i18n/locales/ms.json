@@ -3064,6 +3064,18 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Keputusan dipotong."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Maklum balas semakan kod",
+      "accessibilityLabel": "Maklum balas semakan kod, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Butiran bacaan sahaja daripada semakan yang dihantar kepada ejen.",
+      "overallComment": "Komen keseluruhan",
+      "rangeSingle": "Baris {{line}}",
+      "rangeMultiple": "Baris {{startLine}}–{{endLine}}",
+      "fileCount_other": "{{count}} fail",
+      "commentCount_other": "{{count}} komen",
+      "sheetTitle_other": "Maklum balas semakan kod ({{count}})"
     }
   },
   "bootstrap": {

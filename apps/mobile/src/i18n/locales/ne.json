@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "नतिजा छोट्याइयो।"
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "कोड समीक्षा प्रतिक्रिया",
+      "accessibilityLabel": "कोड समीक्षा प्रतिक्रिया, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "एजेन्टलाई पठाइएको समीक्षाका पढ्न मात्र मिल्ने विवरणहरू।",
+      "overallComment": "समग्र टिप्पणी",
+      "rangeSingle": "पङ्क्ति {{line}}",
+      "rangeMultiple": "पङ्क्तिहरू {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} फाइल",
+      "fileCount_other": "{{count}} फाइल",
+      "commentCount_one": "{{count}} टिप्पणी",
+      "commentCount_other": "{{count}} टिप्पणी",
+      "sheetTitle_other": "कोड समीक्षा प्रतिक्रिया ({{count}})",
+      "sheetTitle_one": "कोड समीक्षा प्रतिक्रिया ({{count}})"
     }
   },
   "bootstrap": {

@@ -2556,6 +2556,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Ergebnis gekürzt."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Code-Review-Feedback",
+      "accessibilityLabel": "Code-Review-Feedback, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Schreibgeschützte Details aus dem Review, das an den Agenten gesendet wurde.",
+      "overallComment": "Gesamtkommentar",
+      "rangeSingle": "Zeile {{line}}",
+      "rangeMultiple": "Zeilen {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} Datei",
+      "fileCount_other": "{{count}} Dateien",
+      "commentCount_one": "{{count}} Kommentar",
+      "commentCount_other": "{{count}} Kommentare",
+      "sheetTitle_other": "Code-Review-Feedback ({{count}})",
+      "sheetTitle_one": "Code-Review-Feedback ({{count}})"
     }
   },
   "bootstrap": {

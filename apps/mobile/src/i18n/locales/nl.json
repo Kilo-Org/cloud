@@ -2556,6 +2556,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultaat afgekapt."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Feedback op code review",
+      "accessibilityLabel": "Feedback op code review, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Alleen-lezen details van de review die naar de agent is gestuurd.",
+      "overallComment": "Algemene opmerking",
+      "rangeSingle": "Regel {{line}}",
+      "rangeMultiple": "Regels {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} bestand",
+      "fileCount_other": "{{count}} bestanden",
+      "commentCount_one": "{{count}} opmerking",
+      "commentCount_other": "{{count}} opmerkingen",
+      "sheetTitle_other": "Feedback op code review ({{count}})",
+      "sheetTitle_one": "Code review-feedback ({{count}})"
     }
   },
   "bootstrap": {

@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "முடிவு துண்டிக்கப்பட்டது."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "குறியீடு மதிப்பாய்வு பின்னூட்டம்",
+      "accessibilityLabel": "குறியீடு மதிப்பாய்வு பின்னூட்டம், {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "முகவருக்கு அனுப்பப்பட்ட மதிப்பாய்வின் படிக்க மட்டுமே உள்ள விவரங்கள்.",
+      "overallComment": "ஒட்டுமொத்த கருத்து",
+      "rangeSingle": "வரி {{line}}",
+      "rangeMultiple": "வரிகள் {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} கோப்பு",
+      "fileCount_other": "{{count}} கோப்புகள்",
+      "commentCount_one": "{{count}} கருத்து",
+      "commentCount_other": "{{count}} கருத்துகள்",
+      "sheetTitle_other": "குறியீடு மதிப்பாய்வு பின்னூட்டம் ({{count}})",
+      "sheetTitle_one": "குறியீடு மதிப்பாய்வுக் கருத்து ({{count}})"
     }
   },
   "bootstrap": {

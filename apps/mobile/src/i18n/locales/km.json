@@ -3064,6 +3064,18 @@
     },
     "childSessionCallback": {
       "resultTruncated": "លទ្ធផលត្រូវបានកាត់ខ្លី។"
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "មតិយោបល់ពីការពិនិត្យកូដ",
+      "accessibilityLabel": "មតិយោបល់ពីការពិនិត្យកូដ, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "ព័ត៌មានលម្អិតដែលអាចអានបានតែប៉ុណ្ណោះពីការពិនិត្យដែលបានផ្ញើទៅភ្នាក់ងារ។",
+      "overallComment": "មតិយោបល់រួម",
+      "rangeSingle": "បន្ទាត់ {{line}}",
+      "rangeMultiple": "បន្ទាត់ {{startLine}}–{{endLine}}",
+      "fileCount_other": "{{count}} ឯកសារ",
+      "commentCount_other": "{{count}} មតិយោបល់",
+      "sheetTitle_other": "មតិយោបល់ពីការពិនិត្យកូដ ({{count}})"
     }
   },
   "bootstrap": {

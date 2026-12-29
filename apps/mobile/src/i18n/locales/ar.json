@@ -2696,6 +2696,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "تم اقتطاع النتيجة."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "ملاحظات مراجعة الكود",
+      "accessibilityLabel": "ملاحظات مراجعة الكود، {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "تفاصيل للقراءة فقط من المراجعة المرسلة إلى الوكيل.",
+      "overallComment": "التعليق العام",
+      "rangeSingle": "السطر {{line}}",
+      "rangeMultiple": "الأسطر {{startLine}}–{{endLine}}",
+      "fileCount_zero": "{{count}} ملفات",
+      "fileCount_one": "{{count}} ملف",
+      "fileCount_two": "{{count}} ملفان",
+      "fileCount_few": "{{count}} ملفات",
+      "fileCount_many": "{{count}} ملفًا",
+      "fileCount_other": "{{count}} ملف",
+      "commentCount_zero": "{{count}} تعليقات",
+      "commentCount_one": "{{count}} تعليق",
+      "commentCount_two": "{{count}} تعليقان",
+      "commentCount_few": "{{count}} تعليقات",
+      "commentCount_many": "{{count}} تعليقًا",
+      "commentCount_other": "{{count}} تعليق",
+      "sheetTitle_zero": "ملاحظات مراجعة الكود ({{count}})",
+      "sheetTitle_two": "ملاحظات مراجعة الكود ({{count}})",
+      "sheetTitle_few": "ملاحظات مراجعة الكود ({{count}})",
+      "sheetTitle_many": "ملاحظات مراجعة الكود ({{count}})",
+      "sheetTitle_other": "ملاحظات مراجعة الكود ({{count}})",
+      "sheetTitle_one": "ملاحظات مراجعة الكود ({{count}})"
     }
   },
   "bootstrap": {

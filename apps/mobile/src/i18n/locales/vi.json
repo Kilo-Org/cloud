@@ -2556,6 +2556,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Kết quả đã bị cắt ngắn."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Phản hồi đánh giá mã",
+      "accessibilityLabel": "Phản hồi đánh giá mã, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Chi tiết chỉ đọc từ bản đánh giá đã gửi cho tác nhân.",
+      "overallComment": "Nhận xét chung",
+      "rangeSingle": "Dòng {{line}}",
+      "rangeMultiple": "Các dòng {{startLine}}–{{endLine}}",
+      "fileCount_other": "{{count}} tệp",
+      "commentCount_other": "{{count}} nhận xét",
+      "sheetTitle_other": "Phản hồi đánh giá mã ({{count}})",
+      "fileCount_one": "{{count}} tệp",
+      "commentCount_one": "{{count}} nhận xét",
+      "sheetTitle_one": "Phản hồi đánh giá mã ({{count}})"
     }
   },
   "bootstrap": {

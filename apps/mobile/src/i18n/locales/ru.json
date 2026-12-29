@@ -2626,6 +2626,27 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Результат обрезан."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Отзыв о проверке кода",
+      "accessibilityLabel": "Отзыв о проверке кода, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Подробности проверки, отправленной агенту, только для чтения.",
+      "overallComment": "Общий комментарий",
+      "rangeSingle": "Строка {{line}}",
+      "rangeMultiple": "Строки {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} файл",
+      "fileCount_few": "{{count}} файла",
+      "fileCount_many": "{{count}} файлов",
+      "fileCount_other": "{{count}} файла",
+      "commentCount_one": "{{count}} комментарий",
+      "commentCount_few": "{{count}} комментария",
+      "commentCount_many": "{{count}} комментариев",
+      "commentCount_other": "{{count}} комментария",
+      "sheetTitle_few": "Отзыв о проверке кода ({{count}})",
+      "sheetTitle_many": "Отзыв о проверке кода ({{count}})",
+      "sheetTitle_other": "Отзыв о проверке кода ({{count}})",
+      "sheetTitle_one": "Отзыв о проверке кода ({{count}})"
     }
   },
   "bootstrap": {

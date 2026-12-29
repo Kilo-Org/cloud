@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "પરિણામ કાપી નાખવામાં આવ્યું."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "કોડ સમીક્ષા પ્રતિસાદ",
+      "accessibilityLabel": "કોડ સમીક્ષા પ્રતિસાદ, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "એજન્ટને મોકલવામાં આવેલી સમીક્ષાની માત્ર વાંચી શકાય તેવી વિગતો.",
+      "overallComment": "સમગ્ર ટિપ્પણી",
+      "rangeSingle": "લાઇન {{line}}",
+      "rangeMultiple": "લાઇન {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} ફાઇલ",
+      "fileCount_other": "{{count}} ફાઇલો",
+      "commentCount_one": "{{count}} ટિપ્પણી",
+      "commentCount_other": "{{count}} ટિપ્પણીઓ",
+      "sheetTitle_other": "કોડ સમીક્ષા પ્રતિસાદ ({{count}})",
+      "sheetTitle_one": "કોડ સમીક્ષાનો પ્રતિસાદ ({{count}})"
     }
   },
   "bootstrap": {

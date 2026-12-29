@@ -2626,6 +2626,27 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Результат обрізано."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Відгук про перевірку коду",
+      "accessibilityLabel": "Відгук про перевірку коду, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Деталі перевірки, надісланої агенту, доступні лише для читання.",
+      "overallComment": "Загальний коментар",
+      "rangeSingle": "Рядок {{line}}",
+      "rangeMultiple": "Рядки {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} файл",
+      "fileCount_few": "{{count}} файли",
+      "fileCount_many": "{{count}} файлів",
+      "fileCount_other": "{{count}} файлу",
+      "commentCount_one": "{{count}} коментар",
+      "commentCount_few": "{{count}} коментарі",
+      "commentCount_many": "{{count}} коментарів",
+      "commentCount_other": "{{count}} коментаря",
+      "sheetTitle_few": "Відгук про перевірку коду ({{count}})",
+      "sheetTitle_many": "Відгук про перевірку коду ({{count}})",
+      "sheetTitle_other": "Відгук про перевірку коду ({{count}})",
+      "sheetTitle_one": "Відгук про перевірку коду ({{count}})"
     }
   },
   "bootstrap": {

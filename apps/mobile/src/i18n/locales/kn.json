@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ಫಲಿತಾಂಶವನ್ನು ಮೊಟಕುಗೊಳಿಸಲಾಗಿದೆ."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "ಕೋಡ್ ವಿಮರ್ಶೆ ಪ್ರತಿಕ್ರಿಯೆ",
+      "accessibilityLabel": "ಕೋಡ್ ವಿಮರ್ಶೆ ಪ್ರತಿಕ್ರಿಯೆ, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "ಏಜೆಂಟ್‌ಗೆ ಕಳುಹಿಸಲಾದ ವಿಮರ್ಶೆಯಿಂದ ಓದಲು ಮಾತ್ರ ಸಾಧ್ಯವಿರುವ ವಿವರಗಳು.",
+      "overallComment": "ಒಟ್ಟಾರೆ ಕಾಮೆಂಟ್",
+      "rangeSingle": "ಸಾಲು {{line}}",
+      "rangeMultiple": "ಸಾಲುಗಳು {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} ಫೈಲ್",
+      "fileCount_other": "{{count}} ಫೈಲ್‌ಗಳು",
+      "commentCount_one": "{{count}} ಕಾಮೆಂಟ್",
+      "commentCount_other": "{{count}} ಕಾಮೆಂಟ್‌ಗಳು",
+      "sheetTitle_other": "ಕೋಡ್ ವಿಮರ್ಶೆ ಪ್ರತಿಕ್ರಿಯೆ ({{count}})",
+      "sheetTitle_one": "ಕೋಡ್ ವಿಮರ್ಶೆ ಪ್ರತಿಕ್ರಿಯೆ ({{count}})"
     }
   },
   "bootstrap": {

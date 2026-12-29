@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Το αποτέλεσμα περικόπηκε."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Σχόλια ελέγχου κώδικα",
+      "accessibilityLabel": "Σχόλια ελέγχου κώδικα, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Λεπτομέρειες μόνο για ανάγνωση από τον έλεγχο που στάλθηκε στον πράκτορα.",
+      "overallComment": "Γενικό σχόλιο",
+      "rangeSingle": "Γραμμή {{line}}",
+      "rangeMultiple": "Γραμμές {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} αρχείο",
+      "fileCount_other": "{{count}} αρχεία",
+      "commentCount_one": "{{count}} σχόλιο",
+      "commentCount_other": "{{count}} σχόλια",
+      "sheetTitle_other": "Σχόλια ελέγχου κώδικα ({{count}})",
+      "sheetTitle_one": "Σχόλια αναθεώρησης κώδικα ({{count}})"
     }
   },
   "bootstrap": {

@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Nəticə qısaldıldı."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Kod baxışı rəyi",
+      "accessibilityLabel": "Kod baxışı rəyi, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Agentə göndərilən baxışdan yalnız oxuna bilən təfərrüatlar.",
+      "overallComment": "Ümumi şərh",
+      "rangeSingle": "Sətir {{line}}",
+      "rangeMultiple": "Sətirlər {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} fayl",
+      "fileCount_other": "{{count}} fayl",
+      "commentCount_one": "{{count}} şərh",
+      "commentCount_other": "{{count}} şərh",
+      "sheetTitle_other": "Kod baxışı rəyi ({{count}})",
+      "sheetTitle_one": "Kod icmalı rəyi ({{count}})"
     }
   },
   "bootstrap": {

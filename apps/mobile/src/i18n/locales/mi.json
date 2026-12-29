@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Kua tapahia te hua."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Urupare arotake waehere",
+      "accessibilityLabel": "Urupare arotake waehere, {{summary}}",
+      "summary": "{{files}}, {{comments}}",
+      "description": "Ngā taipitopito pānui anake mai i te arotake i tukuna ki te kaiāwhina.",
+      "overallComment": "Kōrero whānui",
+      "rangeSingle": "Rārangi {{line}}",
+      "rangeMultiple": "Ngā rārangi {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} kōnae",
+      "fileCount_other": "{{count}} kōnae",
+      "commentCount_one": "{{count}} kōrero",
+      "commentCount_other": "{{count}} kōrero",
+      "sheetTitle_other": "Urupare arotake waehere ({{count}})",
+      "sheetTitle_one": "Urupare arotake waehere ({{count}})"
     }
   },
   "bootstrap": {

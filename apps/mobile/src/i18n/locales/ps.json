@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "پایله لنډه شوه."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "د کوډ بیاکتنې فیډبک",
+      "accessibilityLabel": "د کوډ بیاکتنې فیډبک، {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "د ایجینټ ته لېږل شوې بیاکتنې څخه یوازې د لوستلو وړ جزیات.",
+      "overallComment": "عمومي تبصره",
+      "rangeSingle": "کرښه {{line}}",
+      "rangeMultiple": "کرښې {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} فایل",
+      "fileCount_other": "{{count}} فایلونه",
+      "commentCount_one": "{{count}} تبصره",
+      "commentCount_other": "{{count}} تبصرې",
+      "sheetTitle_other": "د کوډ بیاکتنې فیډبک ({{count}})",
+      "sheetTitle_one": "د کوډ بیاکتنې نظرونه ({{count}})"
     }
   },
   "bootstrap": {

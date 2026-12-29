@@ -1,4 +1,5 @@
 import { type StoredMessage } from '@kilocode/cloud-agent-sdk';
+import { serializeWorktreeReview } from '@kilocode/app-shared/worktree-review';
 import type * as React from 'react';
 import { type AccessibilityActionEvent } from 'react-native';
 import type * as ReactI18next from 'react-i18next';
@@ -55,6 +56,9 @@ vi.mock('./file-part-renderer', () => ({ FilePartRenderer: 'FilePartRenderer' })
 vi.mock('./part-renderer', () => ({ PartRenderer: 'PartRenderer' }));
 vi.mock('./child-session-callback-card', () => ({
   ChildSessionCallbackCard: 'ChildSessionCallbackCard',
+}));
+vi.mock('./worktree-review-message-card', () => ({
+  WorktreeReviewMessageCard: 'WorktreeReviewMessageCard',
 }));
 vi.mock('./preparation-group', () => ({ PreparationGroup: 'PreparationGroup' }));
 // The condensed-row module pulls `fixed-part-row` → `activity-indicator` →
@@ -223,6 +227,63 @@ describe('MessageBubble child session callback copy', () => {
     // eslint-disable-next-line new-cap
     const tree = MessageBubble.type({ message });
     expect(findElementByType(tree, 'View', isActionsOverlayProps)).toBeNull();
+  });
+});
+
+describe('MessageBubble worktree review copy', () => {
+  it('copies the raw serialized review message like any other user text', async () => {
+    const serialized = serializeWorktreeReview(
+      [
+        {
+          id: 'fixture-review-comment',
+          anchor: {
+            capture: {
+              userId: 'fixture-user',
+              organizationId: undefined,
+              workspaceScope: 'worktree:fixture',
+              sourceCloudAgentSessionId: '00000000-0000-4000-8000-000000000001',
+              revision: 1,
+              capturedAt: '2026-11-12T10:00:00.000Z',
+              comparison: { baseRef: 'main', mergeBase: 'a'.repeat(40), head: 'b'.repeat(40) },
+            },
+            path: 'src/app.ts',
+            range: { side: 'additions', startLine: 2, endLine: 2 },
+            quote: {
+              source: 'saved-patch',
+              lines: [{ lineNumber: 2, kind: 'addition', text: 'const b = 3;' }],
+            },
+          },
+          text: 'Use the shared helper.',
+        },
+      ],
+      { overall: 'Keep the boundary small.' }
+    );
+    if (!serialized.ok) {
+      throw new Error(serialized.error);
+    }
+    const message = userMessage('worktree-review-copy');
+    message.parts = [
+      {
+        id: 'worktree-review-copy-text',
+        sessionID: 'ses_1',
+        messageID: message.info.id,
+        type: 'text',
+        text: serialized.value,
+      },
+    ] as typeof message.parts;
+    const { MessageBubble } = await import('./message-bubble');
+    // eslint-disable-next-line new-cap
+    const tree = MessageBubble.type({ message });
+    const host = findElementByType(tree, 'View', isActionsOverlayProps);
+    const exposed = host?.props.accessibilityActions as { name: string }[];
+    expect(exposed.map(action => action.name)).toEqual(['copy']);
+    clipboard.text = 'unchanged';
+    const invoke = host?.props.onAccessibilityAction as (
+      event: Pick<AccessibilityActionEvent, 'nativeEvent'>
+    ) => void;
+    invoke({ nativeEvent: { actionName: 'copy' } });
+    await Promise.resolve();
+    expect(clipboard.text).toBe(serialized.value);
   });
 });
 

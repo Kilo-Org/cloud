@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Резултатот е скратен."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Повратни информации од преглед на код",
+      "accessibilityLabel": "Повратни информации од преглед на код, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Детали само за читање од прегледот испратен до агентот.",
+      "overallComment": "Општ коментар",
+      "rangeSingle": "Ред {{line}}",
+      "rangeMultiple": "Редови {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} датотека",
+      "fileCount_other": "{{count}} датотеки",
+      "commentCount_one": "{{count}} коментар",
+      "commentCount_other": "{{count}} коментари",
+      "sheetTitle_other": "Повратни информации од преглед на код ({{count}})",
+      "sheetTitle_one": "Повратни информации од преглед на кодот ({{count}})"
     }
   },
   "bootstrap": {

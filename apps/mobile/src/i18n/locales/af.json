@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultaat is afgekap."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Terugvoer oor kodebeoordeling",
+      "accessibilityLabel": "Terugvoer oor kodebeoordeling, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Lees-alleen besonderhede van die beoordeling wat aan die agent gestuur is.",
+      "overallComment": "Algehele kommentaar",
+      "rangeSingle": "Reël {{line}}",
+      "rangeMultiple": "Reëls {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} lêer",
+      "fileCount_other": "{{count}} lêers",
+      "commentCount_one": "{{count}} kommentaar",
+      "commentCount_other": "{{count}} kommentare",
+      "sheetTitle_other": "Terugvoer oor kodebeoordeling ({{count}})",
+      "sheetTitle_one": "Kode-oorsig terugvoer ({{count}})"
     }
   },
   "bootstrap": {

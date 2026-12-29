@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultatet avkortades."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Kodgranskningsfeedback",
+      "accessibilityLabel": "Kodgranskningsfeedback, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Skrivskyddade detaljer från granskningen som skickades till agenten.",
+      "overallComment": "Övergripande kommentar",
+      "rangeSingle": "Rad {{line}}",
+      "rangeMultiple": "Rader {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} fil",
+      "fileCount_other": "{{count}} filer",
+      "commentCount_one": "{{count}} kommentar",
+      "commentCount_other": "{{count}} kommentarer",
+      "sheetTitle_other": "Kodgranskningsfeedback ({{count}})",
+      "sheetTitle_one": "Kodgranskningsfeedback ({{count}})"
     }
   },
   "bootstrap": {

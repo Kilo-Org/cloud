@@ -3240,6 +3240,27 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Výsledek byl zkrácen."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Zpětná vazba ke kontrole kódu",
+      "accessibilityLabel": "Zpětná vazba ke kontrole kódu, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Podrobnosti pouze pro čtení z kontroly odeslané agentovi.",
+      "overallComment": "Celkový komentář",
+      "rangeSingle": "Řádek {{line}}",
+      "rangeMultiple": "Řádky {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} soubor",
+      "fileCount_few": "{{count}} soubory",
+      "fileCount_many": "{{count}} souboru",
+      "fileCount_other": "{{count}} souborů",
+      "commentCount_one": "{{count}} komentář",
+      "commentCount_few": "{{count}} komentáře",
+      "commentCount_many": "{{count}} komentáře",
+      "commentCount_other": "{{count}} komentářů",
+      "sheetTitle_few": "Zpětná vazba ke kontrole kódu ({{count}})",
+      "sheetTitle_many": "Zpětná vazba ke kontrole kódu ({{count}})",
+      "sheetTitle_other": "Zpětná vazba ke kontrole kódu ({{count}})",
+      "sheetTitle_one": "Zpětná vazba k revizi kódu ({{count}})"
     }
   },
   "bootstrap": {

@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultatet er afkortet."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Feedback på kodegennemgang",
+      "accessibilityLabel": "Feedback på kodegennemgang, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Skrivebeskyttede detaljer fra gennemgangen, der blev sendt til agenten.",
+      "overallComment": "Samlet kommentar",
+      "rangeSingle": "Linje {{line}}",
+      "rangeMultiple": "Linjer {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} fil",
+      "fileCount_other": "{{count}} filer",
+      "commentCount_one": "{{count}} kommentar",
+      "commentCount_other": "{{count}} kommentarer",
+      "sheetTitle_other": "Feedback på kodegennemgang ({{count}})",
+      "sheetTitle_one": "Feedback fra kodegennemgang ({{count}})"
     }
   },
   "bootstrap": {

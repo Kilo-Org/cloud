@@ -2525,6 +2525,18 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Hasil dipotong."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Umpan balik tinjauan kode",
+      "accessibilityLabel": "Umpan balik tinjauan kode, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Detail hanya baca dari tinjauan yang dikirim ke agen.",
+      "overallComment": "Komentar keseluruhan",
+      "rangeSingle": "Baris {{line}}",
+      "rangeMultiple": "Baris {{startLine}}–{{endLine}}",
+      "fileCount_other": "{{count}} file",
+      "commentCount_other": "{{count}} komentar",
+      "sheetTitle_other": "Umpan balik tinjauan kode ({{count}})"
     }
   },
   "bootstrap": {

@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Natiijada waa la gaabiyay."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Jawaab celinta dib-u-eegista koodka",
+      "accessibilityLabel": "Jawaab celinta dib-u-eegista koodka, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Faahfaahin la akhrin karo oo keliya oo ka timid dib-u-eegista loo diray wakiilka.",
+      "overallComment": "Faallo guud",
+      "rangeSingle": "Sadar {{line}}",
+      "rangeMultiple": "Sadarrada {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} fayl",
+      "fileCount_other": "{{count}} faylal",
+      "commentCount_one": "{{count}} faallo",
+      "commentCount_other": "{{count}} faallooyin",
+      "sheetTitle_other": "Jawaab celinta dib-u-eegista koodka ({{count}})",
+      "sheetTitle_one": "Jawaab-celinta dib u eegista koodka ({{count}})"
     }
   },
   "bootstrap": {

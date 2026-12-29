@@ -3301,6 +3301,30 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Ir-riżultat imqassar."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Feedback tar-reviżjoni tal-kodiċi",
+      "accessibilityLabel": "Feedback tar-reviżjoni tal-kodiċi, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Dettalji għall-qari biss mir-reviżjoni mibgħuta lill-aġent.",
+      "overallComment": "Kumment ġenerali",
+      "rangeSingle": "Linja {{line}}",
+      "rangeMultiple": "Linji {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} fajl",
+      "fileCount_two": "{{count}} fajls",
+      "fileCount_few": "{{count}} fajls",
+      "fileCount_many": "{{count}} fajls",
+      "fileCount_other": "{{count}} fajls",
+      "commentCount_one": "{{count}} kumment",
+      "commentCount_two": "{{count}} kummenti",
+      "commentCount_few": "{{count}} kummenti",
+      "commentCount_many": "{{count}} kummenti",
+      "commentCount_other": "{{count}} kummenti",
+      "sheetTitle_two": "Feedback tar-reviżjoni tal-kodiċi ({{count}})",
+      "sheetTitle_few": "Feedback tar-reviżjoni tal-kodiċi ({{count}})",
+      "sheetTitle_many": "Feedback tar-reviżjoni tal-kodiċi ({{count}})",
+      "sheetTitle_other": "Feedback tar-reviżjoni tal-kodiċi ({{count}})",
+      "sheetTitle_one": "Feedback tar-reviżjoni tal-kodiċi ({{count}})"
     }
   },
   "bootstrap": {

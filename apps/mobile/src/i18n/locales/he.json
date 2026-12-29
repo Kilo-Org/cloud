@@ -2591,6 +2591,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "התוצאה קוצרה."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "משוב על סקירת קוד",
+      "accessibilityLabel": "משוב על סקירת קוד, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "פרטים לקריאה בלבד מהסקירה שנשלחה לסוכן.",
+      "overallComment": "הערה כללית",
+      "rangeSingle": "שורה {{line}}",
+      "rangeMultiple": "שורות {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} קובץ",
+      "fileCount_two": "{{count}} קבצים",
+      "fileCount_other": "{{count}} קבצים",
+      "commentCount_one": "{{count}} הערה",
+      "commentCount_two": "{{count}} הערות",
+      "commentCount_other": "{{count}} הערות",
+      "sheetTitle_two": "משוב על סקירת קוד ({{count}})",
+      "sheetTitle_other": "משוב על סקירת קוד ({{count}})",
+      "sheetTitle_one": "משוב על סקירת קוד ({{count}})"
     }
   },
   "bootstrap": {

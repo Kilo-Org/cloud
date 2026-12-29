@@ -2523,6 +2523,18 @@
     },
     "childSessionCallback": {
       "resultTruncated": "결과가 잘렸습니다."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "코드 리뷰 피드백",
+      "accessibilityLabel": "코드 리뷰 피드백, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "에이전트에 전송된 리뷰의 읽기 전용 세부 정보입니다.",
+      "overallComment": "전체 코멘트",
+      "rangeSingle": "{{line}}행",
+      "rangeMultiple": "{{startLine}}–{{endLine}}행",
+      "fileCount_other": "파일 {{count}}개",
+      "commentCount_other": "코멘트 {{count}}개",
+      "sheetTitle_other": "코드 리뷰 피드백 ({{count}})"
     }
   },
   "bootstrap": {

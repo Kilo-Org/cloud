@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ফলাফল সংক্ষিপ্ত করা হয়েছে।"
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "কোড রিভিউ ফিডব্যাক",
+      "accessibilityLabel": "কোড রিভিউ ফিডব্যাক, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "এজেন্টকে পাঠানো রিভিউয়ের শুধু পড়ার বিস্তারিত।",
+      "overallComment": "সামগ্রিক মন্তব্য",
+      "rangeSingle": "লাইন {{line}}",
+      "rangeMultiple": "লাইন {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}}টি ফাইল",
+      "fileCount_other": "{{count}}টি ফাইল",
+      "commentCount_one": "{{count}}টি মন্তব্য",
+      "commentCount_other": "{{count}}টি মন্তব্য",
+      "sheetTitle_other": "কোড রিভিউ ফিডব্যাক ({{count}})",
+      "sheetTitle_one": "কোড রিভিউ ফিডব্যাক ({{count}})"
     }
   },
   "bootstrap": {

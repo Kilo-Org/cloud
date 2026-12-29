@@ -3240,6 +3240,27 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat je skrajšan."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Povratne informacije o pregledu kode",
+      "accessibilityLabel": "Povratne informacije o pregledu kode, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Podrobnosti samo za branje iz pregleda, poslanega agentu.",
+      "overallComment": "Splošni komentar",
+      "rangeSingle": "Vrstica {{line}}",
+      "rangeMultiple": "Vrstice {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} datoteka",
+      "fileCount_two": "{{count}} datoteki",
+      "fileCount_few": "{{count}} datoteke",
+      "fileCount_other": "{{count}} datotek",
+      "commentCount_one": "{{count}} komentar",
+      "commentCount_two": "{{count}} komentarja",
+      "commentCount_few": "{{count}} komentarji",
+      "commentCount_other": "{{count}} komentarjev",
+      "sheetTitle_two": "Povratne informacije o pregledu kode ({{count}})",
+      "sheetTitle_few": "Povratne informacije o pregledu kode ({{count}})",
+      "sheetTitle_other": "Povratne informacije o pregledu kode ({{count}})",
+      "sheetTitle_one": "Povratne informacije o pregledu kode ({{count}})"
     }
   },
   "bootstrap": {

@@ -3068,6 +3068,18 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ရလဒ်ကို ဖြတ်တောက်ထားပါသည်။"
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "ကုဒ်သုံးသပ်ချက် တုံ့ပြန်ချက်",
+      "accessibilityLabel": "ကုဒ်သုံးသပ်ချက် တုံ့ပြန်ချက်၊ {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "အေးဂျင့်ထံ ပေးပို့ထားသော သုံးသပ်ချက်မှ ဖတ်ရှုရုံသာ အသေးစိတ်အချက်များ။",
+      "overallComment": "ခြုံငုံမှတ်ချက်",
+      "rangeSingle": "မျဉ်းကြောင်း {{line}}",
+      "rangeMultiple": "မျဉ်းကြောင်းများ {{startLine}}–{{endLine}}",
+      "fileCount_other": "ဖိုင် {{count}} ခု",
+      "commentCount_other": "မှတ်ချက် {{count}} ခု",
+      "sheetTitle_other": "ကုဒ်သုံးသပ်ချက် တုံ့ပြန်ချက် ({{count}})"
     }
   },
   "bootstrap": {

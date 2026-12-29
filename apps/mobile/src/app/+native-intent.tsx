@@ -434,6 +434,13 @@ export function redirectSystemPath({
     if (sessionChangesReviewFixture) {
       return `/(auth)/session-changes-review-fixture?state=${sessionChangesReviewFixture[1]}`;
     }
+    // Dev-only worktree review message card states
+    // (`kiloapp:///dev/worktree-review-message-fixture/<state>`).
+    const worktreeReviewMessageFixture =
+      /(?:^|\/)dev\/worktree-review-message-fixture\/(card|sheet|no-overall)\/?$/.exec(path);
+    if (worktreeReviewMessageFixture) {
+      return `/(auth)/worktree-review-message-fixture?state=${worktreeReviewMessageFixture[1]}`;
+    }
     // Dev-only Kilo Pass subscription states (`kiloapp:///dev/kilo-pass-fixture/<state>`):
     // each link opens one fixed screen state without a backend.
     const kiloPassFixture =

@@ -3240,6 +3240,27 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultado truncado."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Comentários da revisão de código",
+      "accessibilityLabel": "Comentários da revisão de código, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Detalhes apenas de leitura da revisão enviada ao agente.",
+      "overallComment": "Comentário geral",
+      "rangeSingle": "Linha {{line}}",
+      "rangeMultiple": "Linhas {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} ficheiro",
+      "fileCount_many": "{{count}} ficheiros",
+      "fileCount_other": "{{count}} ficheiros",
+      "commentCount_one": "{{count}} comentário",
+      "commentCount_many": "{{count}} comentários",
+      "commentCount_other": "{{count}} comentários",
+      "sheetTitle_many": "Comentários da revisão de código ({{count}})",
+      "sheetTitle_other": "Comentários da revisão de código ({{count}})",
+      "sheetTitle_one": "Comentários da revisão de código ({{count}})",
+      "fileCount_zero": "{{count}} ficheiros",
+      "commentCount_zero": "{{count}} comentários",
+      "sheetTitle_zero": "Comentários da revisão de código ({{count}})"
     }
   },
   "bootstrap": {

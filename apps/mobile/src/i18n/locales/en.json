@@ -2983,6 +2983,21 @@
       "assistantMessage": "Assistant message",
       "longPressHint": "Long press for message details"
     },
+    "worktreeReviewMessage": {
+      "cardTitle": "Code review feedback",
+      "accessibilityLabel": "Code review feedback, {{summary}}",
+      "fileCount_one": "{{count}} file",
+      "fileCount_other": "{{count}} files",
+      "commentCount_one": "{{count}} comment",
+      "commentCount_other": "{{count}} comments",
+      "summary": "{{files}} · {{comments}}",
+      "sheetTitle_one": "Code review feedback ({{count}})",
+      "sheetTitle_other": "Code review feedback ({{count}})",
+      "description": "Read-only details from the review sent to the agent.",
+      "overallComment": "Overall comment",
+      "rangeSingle": "Line {{line}}",
+      "rangeMultiple": "Lines {{startLine}}–{{endLine}}"
+    },
     "olderMessages": {
       "arrived": "Earlier messages loaded",
       "retryHint": "Reattempts the older-messages load for this session.",

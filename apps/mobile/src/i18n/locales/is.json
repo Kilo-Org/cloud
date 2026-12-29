@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Niðurstaðan var styfð."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Endurgjöf úr kóðarýni",
+      "accessibilityLabel": "Endurgjöf úr kóðarýni, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Skrifvarin atriði úr rýninni sem send var umboðsmanninum.",
+      "overallComment": "Heildarathugasemd",
+      "rangeSingle": "Lína {{line}}",
+      "rangeMultiple": "Línur {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} skrá",
+      "fileCount_other": "{{count}} skrár",
+      "commentCount_one": "{{count}} athugasemd",
+      "commentCount_other": "{{count}} athugasemdir",
+      "sheetTitle_other": "Endurgjöf úr kóðarýni ({{count}})",
+      "sheetTitle_one": "Athugasemdir við kóðarýni ({{count}})"
     }
   },
   "bootstrap": {

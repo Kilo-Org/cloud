@@ -3240,6 +3240,27 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultatas sutrumpintas."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Kodo peržiūros atsiliepimai",
+      "accessibilityLabel": "Kodo peržiūros atsiliepimai, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Tik skaitoma informacija iš agentui išsiųstos peržiūros.",
+      "overallComment": "Bendras komentaras",
+      "rangeSingle": "Eilutė {{line}}",
+      "rangeMultiple": "Eilutės {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} failas",
+      "fileCount_few": "{{count}} failai",
+      "fileCount_many": "{{count}} failų",
+      "fileCount_other": "{{count}} failo",
+      "commentCount_one": "{{count}} komentaras",
+      "commentCount_few": "{{count}} komentarai",
+      "commentCount_many": "{{count}} komentarų",
+      "commentCount_other": "{{count}} komentaro",
+      "sheetTitle_few": "Kodo peržiūros atsiliepimai ({{count}})",
+      "sheetTitle_many": "Kodo peržiūros atsiliepimai ({{count}})",
+      "sheetTitle_other": "Kodo peržiūros atsiliepimai ({{count}})",
+      "sheetTitle_one": "Kodo peržiūros atsiliepimai ({{count}})"
     }
   },
   "bootstrap": {

@@ -2592,6 +2592,27 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultado truncado."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Feedback da revisão de código",
+      "accessibilityLabel": "Feedback da revisão de código, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Detalhes somente para leitura da revisão enviada ao agente.",
+      "overallComment": "Comentário geral",
+      "rangeSingle": "Linha {{line}}",
+      "rangeMultiple": "Linhas {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} arquivo",
+      "fileCount_many": "{{count}} arquivos",
+      "fileCount_other": "{{count}} arquivos",
+      "commentCount_one": "{{count}} comentário",
+      "commentCount_many": "{{count}} comentários",
+      "commentCount_other": "{{count}} comentários",
+      "sheetTitle_many": "Feedback da revisão de código ({{count}})",
+      "sheetTitle_other": "Feedback da revisão de código ({{count}})",
+      "sheetTitle_one": "Feedback da revisão de código ({{count}})",
+      "fileCount_zero": "{{count}} arquivos",
+      "commentCount_zero": "{{count}} comentários",
+      "sheetTitle_zero": "Feedback da revisão de código ({{count}})"
     }
   },
   "bootstrap": {

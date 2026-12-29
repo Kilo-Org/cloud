@@ -3240,6 +3240,27 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Вынік абрэзаны."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Водгук пра агляд кода",
+      "accessibilityLabel": "Водгук пра агляд кода, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Падрабязнасці агляду, адпраўленага агенту, толькі для чытання.",
+      "overallComment": "Агульны каментар",
+      "rangeSingle": "Радок {{line}}",
+      "rangeMultiple": "Радкі {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} файл",
+      "fileCount_few": "{{count}} файлы",
+      "fileCount_many": "{{count}} файлаў",
+      "fileCount_other": "{{count}} файла",
+      "commentCount_one": "{{count}} каментар",
+      "commentCount_few": "{{count}} каментары",
+      "commentCount_many": "{{count}} каментароў",
+      "commentCount_other": "{{count}} каментара",
+      "sheetTitle_few": "Водгук пра агляд кода ({{count}})",
+      "sheetTitle_many": "Водгук пра агляд кода ({{count}})",
+      "sheetTitle_other": "Водгук пра агляд кода ({{count}})",
+      "sheetTitle_one": "Водгук пра агляд кода ({{count}})"
     }
   },
   "bootstrap": {

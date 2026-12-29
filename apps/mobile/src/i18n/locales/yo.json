@@ -3069,6 +3069,18 @@
     },
     "childSessionCallback": {
       "resultTruncated": "A ti gé àbájáde náà kúrú."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Èsì àyẹ̀wò kóòdù",
+      "accessibilityLabel": "Èsì àyẹ̀wò kóòdù, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Àwọn àlàyé kíkà nìkan láti inú àyẹ̀wò tí a fi ránṣẹ́ sí aṣojú náà.",
+      "overallComment": "Ìwí gbogbogbò",
+      "rangeSingle": "Ìlà {{line}}",
+      "rangeMultiple": "Àwọn ìlà {{startLine}}–{{endLine}}",
+      "fileCount_other": "{{count}} fáìlì",
+      "commentCount_other": "{{count}} ọ̀rọ̀-ìwí",
+      "sheetTitle_other": "Èsì àyẹ̀wò kóòdù ({{count}})"
     }
   },
   "bootstrap": {

@@ -3362,6 +3362,33 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Canlyniad wedi'i dorri."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Adborth adolygiad cod",
+      "accessibilityLabel": "Adborth adolygiad cod, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Manylion darllen yn unig o'r adolygiad a anfonwyd at yr asiant.",
+      "overallComment": "Sylw cyffredinol",
+      "rangeSingle": "Llinell {{line}}",
+      "rangeMultiple": "Llinellau {{startLine}}–{{endLine}}",
+      "fileCount_zero": "{{count}} ffeil",
+      "fileCount_one": "{{count}} ffeil",
+      "fileCount_two": "{{count}} ffeil",
+      "fileCount_few": "{{count}} ffeil",
+      "fileCount_many": "{{count}} ffeil",
+      "fileCount_other": "{{count}} ffeil",
+      "commentCount_zero": "{{count}} sylw",
+      "commentCount_one": "{{count}} sylw",
+      "commentCount_two": "{{count}} sylw",
+      "commentCount_few": "{{count}} sylw",
+      "commentCount_many": "{{count}} sylw",
+      "commentCount_other": "{{count}} sylw",
+      "sheetTitle_zero": "Adborth adolygiad cod ({{count}})",
+      "sheetTitle_two": "Adborth adolygiad cod ({{count}})",
+      "sheetTitle_few": "Adborth adolygiad cod ({{count}})",
+      "sheetTitle_many": "Adborth adolygiad cod ({{count}})",
+      "sheetTitle_other": "Adborth adolygiad cod ({{count}})",
+      "sheetTitle_one": "Adborth adolygiad cod ({{count}})"
     }
   },
   "bootstrap": {

@@ -2556,6 +2556,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "परिणाम छोटा कर दिया गया।"
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "कोड समीक्षा फ़ीडबैक",
+      "accessibilityLabel": "कोड समीक्षा फ़ीडबैक, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "एजेंट को भेजी गई समीक्षा का केवल-पढ़ने योग्य विवरण।",
+      "overallComment": "समग्र टिप्पणी",
+      "rangeSingle": "पंक्ति {{line}}",
+      "rangeMultiple": "पंक्तियाँ {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} फ़ाइल",
+      "fileCount_other": "{{count}} फ़ाइलें",
+      "commentCount_one": "{{count}} टिप्पणी",
+      "commentCount_other": "{{count}} टिप्पणियाँ",
+      "sheetTitle_other": "कोड समीक्षा फ़ीडबैक ({{count}})",
+      "sheetTitle_one": "कोड समीक्षा फ़ीडबैक ({{count}})"
     }
   },
   "bootstrap": {

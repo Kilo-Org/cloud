@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ئەنجامەکە کورتکرایەوە."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "فیدباکی پێداچوونەوەی کۆد",
+      "accessibilityLabel": "فیدباکی پێداچوونەوەی کۆد، {{summary}}",
+      "summary": "{{files}}، {{comments}}",
+      "description": "وردەکارییەکانی تەنها خوێندنەوە لە پێداچوونەوەکەوە کە بۆ ئەجێنتەکە نێردراوە.",
+      "overallComment": "کۆمێنتی گشتی",
+      "rangeSingle": "دێڕی {{line}}",
+      "rangeMultiple": "دێڕەکانی {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} فایل",
+      "fileCount_other": "{{count}} فایل",
+      "commentCount_one": "{{count}} کۆمێنت",
+      "commentCount_other": "{{count}} کۆمێنت",
+      "sheetTitle_other": "فیدباکی پێداچوونەوەی کۆد ({{count}})",
+      "sheetTitle_one": "فیدباکی پێداچوونەوەی کۆد ({{count}})"
     }
   },
   "bootstrap": {

@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "निकाल छोटा केला."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "कोड रिव्ह्यू अभिप्राय",
+      "accessibilityLabel": "कोड रिव्ह्यू अभिप्राय, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "एजंटला पाठवलेल्या रिव्ह्यूमधील केवळ वाचता येणारे तपशील.",
+      "overallComment": "एकूण टिप्पणी",
+      "rangeSingle": "ओळ {{line}}",
+      "rangeMultiple": "ओळी {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} फाइल",
+      "fileCount_other": "{{count}} फाइल्स",
+      "commentCount_one": "{{count}} टिप्पणी",
+      "commentCount_other": "{{count}} टिप्पण्या",
+      "sheetTitle_other": "कोड रिव्ह्यू अभिप्राय ({{count}})",
+      "sheetTitle_one": "कोड पुनरावलोकन अभिप्राय ({{count}})"
     }
   },
   "bootstrap": {

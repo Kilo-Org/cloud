@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ଫଳାଫଳ ଛୋଟ କରାଯାଇଛି।"
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "କୋଡ୍ ସମୀକ୍ଷା ଫିଡବ୍ୟାକ୍",
+      "accessibilityLabel": "କୋଡ୍ ସମୀକ୍ଷା ଫିଡବ୍ୟାକ୍, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "ଏଜେଣ୍ଟକୁ ପଠାଯାଇଥିବା ସମୀକ୍ଷାର କେବଳ-ପଠନୀୟ ବିବରଣୀ।",
+      "overallComment": "ସାମଗ୍ରିକ ମନ୍ତବ୍ୟ",
+      "rangeSingle": "ଲାଇନ୍ {{line}}",
+      "rangeMultiple": "ଲାଇନ୍ {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} ଫାଇଲ୍",
+      "fileCount_other": "{{count}} ଫାଇଲ୍",
+      "commentCount_one": "{{count}} ମନ୍ତବ୍ୟ",
+      "commentCount_other": "{{count}} ମନ୍ତବ୍ୟ",
+      "sheetTitle_other": "କୋଡ୍ ସମୀକ୍ଷା ଫିଡବ୍ୟାକ୍ ({{count}})",
+      "sheetTitle_one": "କୋଡ୍ ସମୀକ୍ଷା ମତାମତ ({{count}})"
     }
   },
   "bootstrap": {

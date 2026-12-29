@@ -2523,6 +2523,18 @@
     },
     "childSessionCallback": {
       "resultTruncated": "结果已截断。"
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "代码审查反馈",
+      "accessibilityLabel": "代码审查反馈，{{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "发送给智能体的审查的只读详情。",
+      "overallComment": "总体评论",
+      "rangeSingle": "第 {{line}} 行",
+      "rangeMultiple": "第 {{startLine}}–{{endLine}} 行",
+      "fileCount_other": "{{count}} 个文件",
+      "commentCount_other": "{{count}} 条评论",
+      "sheetTitle_other": "代码审查反馈（{{count}}）"
     }
   },
   "bootstrap": {

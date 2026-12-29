@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Bu'aan gabaabfame."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Yaada gamaaggama koodii",
+      "accessibilityLabel": "Yaada gamaaggama koodii, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Ibsa dubbisuu qofa kan gamaaggama gara agentii ergame irraa dhufe.",
+      "overallComment": "Yaada waliigalaa",
+      "rangeSingle": "Sarara {{line}}",
+      "rangeMultiple": "Sararawwan {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} faayilii",
+      "fileCount_other": "{{count}} faayiliiwwan",
+      "commentCount_one": "{{count}} yaada",
+      "commentCount_other": "{{count}} yaadawwan",
+      "sheetTitle_other": "Yaada gamaaggama koodii ({{count}})",
+      "sheetTitle_one": "Yaada gamaaggama koodii ({{count}})"
     }
   },
   "bootstrap": {

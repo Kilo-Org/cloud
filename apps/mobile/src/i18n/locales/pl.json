@@ -2626,6 +2626,27 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Wynik został obcięty."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Opinia z przeglądu kodu",
+      "accessibilityLabel": "Opinia z przeglądu kodu, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Szczegóły tylko do odczytu z przeglądu wysłanego do agenta.",
+      "overallComment": "Ogólny komentarz",
+      "rangeSingle": "Linia {{line}}",
+      "rangeMultiple": "Linie {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} plik",
+      "fileCount_few": "{{count}} pliki",
+      "fileCount_many": "{{count}} plików",
+      "fileCount_other": "{{count}} pliku",
+      "commentCount_one": "{{count}} komentarz",
+      "commentCount_few": "{{count}} komentarze",
+      "commentCount_many": "{{count}} komentarzy",
+      "commentCount_other": "{{count}} komentarza",
+      "sheetTitle_few": "Opinia z przeglądu kodu ({{count}})",
+      "sheetTitle_many": "Opinia z przeglądu kodu ({{count}})",
+      "sheetTitle_other": "Opinia z przeglądu kodu ({{count}})",
+      "sheetTitle_one": "Opinie z przeglądu kodu ({{count}})"
     }
   },
   "bootstrap": {

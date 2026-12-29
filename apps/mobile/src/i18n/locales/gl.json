@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultado truncado."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Comentarios da revisión de código",
+      "accessibilityLabel": "Comentarios da revisión de código, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Detalles de só lectura da revisión enviada ao axente.",
+      "overallComment": "Comentario xeral",
+      "rangeSingle": "Liña {{line}}",
+      "rangeMultiple": "Liñas {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} ficheiro",
+      "fileCount_other": "{{count}} ficheiros",
+      "commentCount_one": "{{count}} comentario",
+      "commentCount_other": "{{count}} comentarios",
+      "sheetTitle_other": "Comentarios da revisión de código ({{count}})",
+      "sheetTitle_one": "Comentarios da revisión de código ({{count}})"
     }
   },
   "bootstrap": {

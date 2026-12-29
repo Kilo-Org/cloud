@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "შედეგი შეკვეცილია."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "კოდის მიმოხილვის გამოხმაურება",
+      "accessibilityLabel": "კოდის მიმოხილვის გამოხმაურება, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "აგენტისთვის გაგზავნილი მიმოხილვის მხოლოდ სანახავი დეტალები.",
+      "overallComment": "ზოგადი კომენტარი",
+      "rangeSingle": "ხაზი {{line}}",
+      "rangeMultiple": "ხაზები {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} ფაილი",
+      "fileCount_other": "{{count}} ფაილი",
+      "commentCount_one": "{{count}} კომენტარი",
+      "commentCount_other": "{{count}} კომენტარი",
+      "sheetTitle_other": "კოდის მიმოხილვის გამოხმაურება ({{count}})",
+      "sheetTitle_one": "კოდის მიმოხილვის უკუკავშირი ({{count}})"
     }
   },
   "bootstrap": {

@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ውጤቱ ተቆርጧል።"
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "የኮድ ግምገማ ግብረመልስ",
+      "accessibilityLabel": "የኮድ ግምገማ ግብረመልስ፣ {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "ወደ ኤጀንቱ ከተላከው ግምገማ የተገኙ ማንበብ ብቻ የሚቻሉ ዝርዝሮች።",
+      "overallComment": "አጠቃላይ አስተያየት",
+      "rangeSingle": "መስመር {{line}}",
+      "rangeMultiple": "መስመሮች {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} ፋይል",
+      "fileCount_other": "{{count}} ፋይሎች",
+      "commentCount_one": "{{count}} አስተያየት",
+      "commentCount_other": "{{count}} አስተያየቶች",
+      "sheetTitle_other": "የኮድ ግምገማ ግብረመልስ ({{count}})",
+      "sheetTitle_one": "የኮድ ግምገማ ግብረመልስ ({{count}})"
     }
   },
   "bootstrap": {

@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultati u shkurtua."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Komentet e rishikimit të kodit",
+      "accessibilityLabel": "Komentet e rishikimit të kodit, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Detaje vetëm për lexim nga rishikimi i dërguar agjentit.",
+      "overallComment": "Komenti i përgjithshëm",
+      "rangeSingle": "Rreshti {{line}}",
+      "rangeMultiple": "Rreshtat {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} skedar",
+      "fileCount_other": "{{count}} skedarë",
+      "commentCount_one": "{{count}} koment",
+      "commentCount_other": "{{count}} komente",
+      "sheetTitle_other": "Komentet e rishikimit të kodit ({{count}})",
+      "sheetTitle_one": "Komentet e rishikimit të kodit ({{count}})"
     }
   },
   "bootstrap": {

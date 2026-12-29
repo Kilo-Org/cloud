@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Үр дүн таслагдсан."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Кодын хяналтын санал",
+      "accessibilityLabel": "Кодын хяналтын санал, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Агент руу илгээсэн хяналтын дэлгэрэнгүй мэдээллийг зөвхөн уншина.",
+      "overallComment": "Ерөнхий сэтгэгдэл",
+      "rangeSingle": "Мөр {{line}}",
+      "rangeMultiple": "Мөрүүд {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} файл",
+      "fileCount_other": "{{count}} файл",
+      "commentCount_one": "{{count}} сэтгэгдэл",
+      "commentCount_other": "{{count}} сэтгэгдэл",
+      "sheetTitle_other": "Кодын хяналтын санал ({{count}})",
+      "sheetTitle_one": "Кодын хяналтын санал ({{count}})"
     }
   },
   "bootstrap": {

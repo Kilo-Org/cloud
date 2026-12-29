@@ -6,6 +6,7 @@ import {
   type StoredMessage,
   type ToolPart,
 } from '@kilocode/cloud-agent-sdk';
+import { serializeWorktreeReview } from '@kilocode/app-shared/worktree-review';
 import { readKilo2Messages } from '@kilocode/cloud-agent-sdk/kilo2-source-messages';
 import type * as React from 'react';
 
@@ -135,6 +136,9 @@ vi.mock('./part-renderer', () => ({
 }));
 vi.mock('./child-session-callback-card', () => ({
   ChildSessionCallbackCard: 'ChildSessionCallbackCard',
+}));
+vi.mock('./worktree-review-message-card', () => ({
+  WorktreeReviewMessageCard: 'WorktreeReviewMessageCard',
 }));
 vi.mock('./preparation-group', () => ({
   PreparationGroup: 'PreparationGroup',
@@ -1309,6 +1313,56 @@ function childCallbackMessage(id: string, data: Record<string, unknown>): Stored
   return message;
 }
 
+function worktreeReviewText(overall?: string): string {
+  const result = serializeWorktreeReview(
+    [
+      {
+        id: 'fixture-review-comment',
+        anchor: {
+          capture: {
+            userId: 'fixture-user',
+            organizationId: undefined,
+            workspaceScope: 'worktree:fixture',
+            sourceCloudAgentSessionId: '00000000-0000-4000-8000-000000000001',
+            revision: 1,
+            capturedAt: '2026-11-12T10:00:00.000Z',
+            comparison: { baseRef: 'main', mergeBase: 'a'.repeat(40), head: 'b'.repeat(40) },
+          },
+          path: 'src/app.ts',
+          range: { side: 'additions', startLine: 2, endLine: 3 },
+          quote: {
+            source: 'saved-patch',
+            lines: [
+              { lineNumber: 2, kind: 'addition', text: 'const b = 3;\n' },
+              { lineNumber: 3, kind: 'addition', text: 'const c = 4;' },
+            ],
+          },
+        },
+        text: 'Use the shared helper.',
+      },
+    ],
+    { overall }
+  );
+  if (!result.ok) {
+    throw new Error(result.error);
+  }
+  return result.value;
+}
+
+function worktreeReviewMessage(id: string, overall?: string): StoredMessage {
+  const message = userMessage(id);
+  message.parts = [
+    {
+      id: `${id}-text`,
+      sessionID: 'ses_1',
+      messageID: id,
+      type: 'text',
+      text: worktreeReviewText(overall),
+    },
+  ] as typeof message.parts;
+  return message;
+}
+
 describe('MessageBubble child session callbacks', () => {
   it('renders a completion callback as a structured card instead of a user bubble', async () => {
     const actual = await vi.importActual<typeof PartTypes>('./part-types');
@@ -1453,6 +1507,94 @@ describe('MessageBubble child session callbacks', () => {
       }
       (copy.props.onPress as () => void)();
       expect(onCopyToComposer).toHaveBeenCalledWith(expected);
+    } finally {
+      vi.mocked(isTextPart).mockReturnValue(false);
+    }
+  });
+});
+
+describe('MessageBubble worktree review messages', () => {
+  it('renders a serialized review as a structured card inside the user bubble', async () => {
+    const actual = await vi.importActual<typeof PartTypes>('./part-types');
+    const { isTextPart } = await import('./part-types');
+    vi.mocked(isTextPart).mockImplementation(actual.isTextPart);
+    try {
+      const message = worktreeReviewMessage('m-worktree-review', 'Keep the boundary small.');
+      const tree = await renderBubbleWithHandlers(message);
+      const { Bubble: MockBubble } = await import('@/components/ui/bubble');
+
+      const card = findElementByType(tree, 'WorktreeReviewMessageCard');
+      expect(card).not.toBeNull();
+      expect(card?.props.review).toMatchObject({
+        overall: 'Keep the boundary small.',
+        comments: [
+          {
+            id: 'fixture-review-comment',
+            anchor: { path: 'src/app.ts', range: { startLine: 2, endLine: 3 } },
+            text: 'Use the shared helper.',
+          },
+        ],
+      });
+      const bubble = findElementByTypeFn(tree, MockBubble);
+      expect(bubble?.props.side).toBe('user');
+      expect(findText(tree, text => text.includes('Please address the following worktree'))).toBe(
+        false
+      );
+    } finally {
+      vi.mocked(isTextPart).mockReturnValue(false);
+    }
+  });
+
+  it('falls back to the ordinary user bubble for malformed worktree review text', async () => {
+    const actual = await vi.importActual<typeof PartTypes>('./part-types');
+    const { isTextPart } = await import('./part-types');
+    vi.mocked(isTextPart).mockImplementation(actual.isTextPart);
+    try {
+      const message = userMessage('m-worktree-malformed');
+      message.parts = [
+        {
+          id: 'm-worktree-malformed-text',
+          sessionID: 'ses_1',
+          messageID: 'm-worktree-malformed',
+          type: 'text',
+          text: `${worktreeReviewText()} trailing text`,
+        },
+      ] as typeof message.parts;
+
+      const tree = await renderBubbleWithHandlers(message);
+      const { Bubble: MockBubble } = await import('@/components/ui/bubble');
+
+      expect(findElementByType(tree, 'WorktreeReviewMessageCard')).toBeNull();
+      expect(findElementByTypeFn(tree, MockBubble)).not.toBeNull();
+    } finally {
+      vi.mocked(isTextPart).mockReturnValue(false);
+    }
+  });
+
+  it('keeps raw review text for Copy to composer', async () => {
+    const actual = await vi.importActual<typeof PartTypes>('./part-types');
+    const { isTextPart } = await import('./part-types');
+    vi.mocked(isTextPart).mockImplementation(actual.isTextPart);
+    try {
+      const raw = worktreeReviewText('Keep the boundary small.');
+      const message = worktreeReviewMessage('m-worktree-copy', 'Keep the boundary small.');
+      const onCopyToComposer = vi.fn<(text: string) => void>();
+      const tree = await renderBubbleWithHandlers(message, {
+        deliveryState: { status: 'failed', error: 'nope', reason: 'exhausted' },
+        onCopyToComposer,
+      });
+
+      const copy = findElementByType(
+        tree,
+        'Button',
+        p => p.accessibilityLabel === 'Copy to composer'
+      );
+      expect(copy).not.toBeNull();
+      if (!copy) {
+        throw new Error('expected Copy to composer button');
+      }
+      (copy.props.onPress as () => void)();
+      expect(onCopyToComposer).toHaveBeenCalledWith(raw);
     } finally {
       vi.mocked(isTextPart).mockReturnValue(false);
     }

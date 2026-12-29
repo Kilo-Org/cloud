@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "نتیجہ کاٹ دیا گیا۔"
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "کوڈ ریویو فیڈبیک",
+      "accessibilityLabel": "کوڈ ریویو فیڈبیک، {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "ایجنٹ کو بھیجے گئے ریویو کی تفصیلات، صرف پڑھنے کے لیے۔",
+      "overallComment": "مجموعی تبصرہ",
+      "rangeSingle": "لائن {{line}}",
+      "rangeMultiple": "لائنز {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} فائل",
+      "fileCount_other": "{{count}} فائلیں",
+      "commentCount_one": "{{count}} تبصرہ",
+      "commentCount_other": "{{count}} تبصرے",
+      "sheetTitle_other": "کوڈ ریویو فیڈبیک ({{count}})",
+      "sheetTitle_one": "کوڈ ریویو فیڈبیک ({{count}})"
     }
   },
   "bootstrap": {

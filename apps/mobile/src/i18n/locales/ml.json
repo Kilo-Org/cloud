@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ഫലം വെട്ടിച്ചുരുക്കി."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "കോഡ് റിവ്യൂ ഫീഡ്ബാക്ക്",
+      "accessibilityLabel": "കോഡ് റിവ്യൂ ഫീഡ്ബാക്ക്, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "ഏജന്റിന് അയച്ച റിവ്യൂവിൽ നിന്നുള്ള വായിക്കാൻ മാത്രമുള്ള വിശദാംശങ്ങൾ.",
+      "overallComment": "മൊത്തത്തിലുള്ള അഭിപ്രായം",
+      "rangeSingle": "വരി {{line}}",
+      "rangeMultiple": "വരികൾ {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} ഫയൽ",
+      "fileCount_other": "{{count}} ഫയലുകൾ",
+      "commentCount_one": "{{count}} അഭിപ്രായം",
+      "commentCount_other": "{{count}} അഭിപ്രായങ്ങൾ",
+      "sheetTitle_other": "കോഡ് റിവ്യൂ ഫീഡ്ബാക്ക് ({{count}})",
+      "sheetTitle_one": "കോഡ് റിവ്യൂ ഫീഡ്ബാക്ക് ({{count}})"
     }
   },
   "bootstrap": {

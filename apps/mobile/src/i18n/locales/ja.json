@@ -2523,6 +2523,18 @@
     },
     "childSessionCallback": {
       "resultTruncated": "結果は切り捨てられました。"
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "コードレビューのフィードバック",
+      "accessibilityLabel": "コードレビューのフィードバック、{{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "エージェントに送信されたレビューの読み取り専用の詳細。",
+      "overallComment": "全体のコメント",
+      "rangeSingle": "{{line}}行目",
+      "rangeMultiple": "{{startLine}}～{{endLine}}行目",
+      "fileCount_other": "{{count}}ファイル",
+      "commentCount_other": "{{count}}件のコメント",
+      "sheetTitle_other": "コードレビューのフィードバック（{{count}}）"
     }
   },
   "bootstrap": {

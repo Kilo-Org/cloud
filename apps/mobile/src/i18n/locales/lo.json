@@ -3067,6 +3067,18 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ຜົນໄດ້ຮັບຖືກຕັດຫຍໍ້."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "ຄຳຄິດເຫັນການກວດສອບໂຄດ",
+      "accessibilityLabel": "ຄຳຄິດເຫັນການກວດສອບໂຄດ, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "ລາຍລະອຽດແບບອ່ານໄດ້ຢ່າງດຽວຈາກການກວດສອບທີ່ສົ່ງໃຫ້ເອເຈນ.",
+      "overallComment": "ຄຳຄິດເຫັນລວມ",
+      "rangeSingle": "ແຖວທີ {{line}}",
+      "rangeMultiple": "ແຖວທີ {{startLine}}–{{endLine}}",
+      "fileCount_other": "{{count}} ໄຟລ໌",
+      "commentCount_other": "{{count}} ຄຳຄິດເຫັນ",
+      "sheetTitle_other": "ຄຳຄິດເຫັນການກວດສອບໂຄດ ({{count}})"
     }
   },
   "bootstrap": {

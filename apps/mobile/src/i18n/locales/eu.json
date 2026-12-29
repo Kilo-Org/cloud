@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Emaitza moztu da."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Kode berrikuspenaren feedbacka",
+      "accessibilityLabel": "Kode berrikuspenaren feedbacka, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Agenteak jasotako berrikuspenaren xehetasunak, irakurtzeko soilik.",
+      "overallComment": "Iruzkin orokorra",
+      "rangeSingle": "{{line}}. lerroa",
+      "rangeMultiple": "{{startLine}}–{{endLine}} lerroak",
+      "fileCount_one": "{{count}} fitxategi",
+      "fileCount_other": "{{count}} fitxategi",
+      "commentCount_one": "{{count}} iruzkin",
+      "commentCount_other": "{{count}} iruzkin",
+      "sheetTitle_other": "Kode berrikuspenaren feedbacka ({{count}})",
+      "sheetTitle_one": "Kode berrikuspenaren feedbacka ({{count}})"
     }
   },
   "bootstrap": {

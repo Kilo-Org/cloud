@@ -2524,6 +2524,18 @@
     },
     "childSessionCallback": {
       "resultTruncated": "結果已截斷。"
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "程式碼審查回饋",
+      "accessibilityLabel": "程式碼審查回饋，{{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "傳送給代理程式的審查詳細資料（唯讀）。",
+      "overallComment": "整體意見",
+      "rangeSingle": "第 {{line}} 行",
+      "rangeMultiple": "第 {{startLine}}–{{endLine}} 行",
+      "fileCount_other": "{{count}} 個檔案",
+      "commentCount_other": "{{count}} 則意見",
+      "sheetTitle_other": "程式碼審查回饋（{{count}}）"
     }
   },
   "bootstrap": {

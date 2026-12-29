@@ -3118,6 +3118,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Voafetra ny valiny."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Hevitra momba ny fanamarinana kaody",
+      "accessibilityLabel": "Hevitra momba ny fanamarinana kaody, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Antsipiriany azo vakina ihany avy amin'ny fanamarinana nalefa tany amin'ny mpandraharaha.",
+      "overallComment": "Hevitra ankapobeny",
+      "rangeSingle": "Andalana {{line}}",
+      "rangeMultiple": "Andalana {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} rakitra",
+      "fileCount_other": "{{count}} rakitra",
+      "commentCount_one": "{{count}} hevitra",
+      "commentCount_other": "{{count}} hevitra",
+      "sheetTitle_other": "Hevitra momba ny fanamarinana kaody ({{count}})",
+      "sheetTitle_one": "Hevitra momba ny fanamarinana ny kaody ({{count}})"
     }
   },
   "bootstrap": {

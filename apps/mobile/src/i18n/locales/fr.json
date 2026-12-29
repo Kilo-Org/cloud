@@ -2483,6 +2483,24 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Résultat tronqué."
+    },
+    "worktreeReviewMessage": {
+      "cardTitle": "Retours sur la revue de code",
+      "accessibilityLabel": "Retours sur la revue de code, {{summary}}",
+      "summary": "{{files}} · {{comments}}",
+      "description": "Détails en lecture seule de la revue envoyée à l'agent.",
+      "overallComment": "Commentaire général",
+      "rangeSingle": "Ligne {{line}}",
+      "rangeMultiple": "Lignes {{startLine}}–{{endLine}}",
+      "fileCount_one": "{{count}} fichier",
+      "fileCount_many": "{{count}} fichiers",
+      "fileCount_other": "{{count}} fichiers",
+      "commentCount_one": "{{count}} commentaire",
+      "commentCount_many": "{{count}} commentaires",
+      "commentCount_other": "{{count}} commentaires",
+      "sheetTitle_many": "Retours sur la revue de code ({{count}})",
+      "sheetTitle_other": "Retours sur la revue de code ({{count}})",
+      "sheetTitle_one": "Retour de revue de code ({{count}})"
     }
   },
   "bootstrap": {

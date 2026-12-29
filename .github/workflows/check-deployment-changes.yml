@@ -136,7 +136,7 @@ jobs:
           }
 
           run_deploy_gate() {
-            local answer status attempt
+            local answer status attempt reason
             for attempt in 1 2 3; do
               status=0
               answer=$(node scripts/ci/deploy-candidate.mjs --entry latest "$@") || status=$?
@@ -146,8 +146,10 @@ jobs:
             if [[ "$status" == 0 && "$answer" =~ ^[0-9a-f]{40}$ ]]; then
               target_sha="$answer"
               return 0
-            elif [[ "$status" == 1 && "$GITHUB_EVENT_NAME" == schedule ]] &&
-              jq -serf scripts/ci/deploy-hold.jq <<< "$answer" >/dev/null; then
+            elif [[ "$status" == 1 ]] &&
+              reason=$(jq -serf scripts/ci/deploy-hold.jq <<< "$answer") &&
+              [[ "$GITHUB_EVENT_NAME" == schedule ||
+                 ( "$GITHUB_EVENT_NAME" == workflow_dispatch && "$CI_DEPLOY_GATE" == enforce && "$reason" == no-new-admitted-commit ) ]]; then
               skip_deploy
             fi
             echo "::error::Deploy gate refused or returned invalid evidence (status $status)" >&2

@@ -47,7 +47,9 @@ import {
   parseGitHubOwnerRepo,
   parseGitHubPrUrl,
   projectAssociatedPr,
+  resumeTargetSessionFields,
 } from '@/routers/cli-sessions-v2-router';
+import * as sessionSyncSummaries from '@/lib/cloud-agent/session-sync-summaries';
 import type {
   fetchSessionDiff as FetchSessionDiffType,
   fetchSessionMessagesPage as FetchSessionMessagesPageType,
@@ -204,6 +206,21 @@ jest.mock('@/lib/auth/interactive-session-ingest', () => {
     ...actual,
     sessionIngestUserCredential: jest.fn(
       actual.sessionIngestUserCredential as (...args: unknown[]) => unknown
+    ),
+  };
+});
+
+// SWC compiles ESM exports as non-configurable, so individual tests replace
+// these wrappers instead of spying on the module namespace.
+jest.mock('@/lib/cloud-agent/session-sync-summaries', () => {
+  const actual: Record<string, unknown> = jest.requireActual(
+    '@/lib/cloud-agent/session-sync-summaries'
+  );
+  return {
+    ...actual,
+    hostedSummariesConfigured: jest.fn(actual.hostedSummariesConfigured as () => boolean),
+    lookupHostedSessionSummary: jest.fn(
+      actual.lookupHostedSessionSummary as (...args: unknown[]) => unknown
     ),
   };
 });
@@ -3571,6 +3588,82 @@ describe('cli-sessions-v2-router', () => {
       } finally {
         fetchSpy.mockRestore();
       }
+    });
+
+    it('getResumeTarget selects only the identity and tenant columns and returns only the target ids', async () => {
+      expect(Object.keys(resumeTargetSessionFields)).toEqual([
+        'session_id',
+        'kilo_user_id',
+        'organization_id',
+        'cloud_agent_session_id',
+      ]);
+
+      const caller = await createCallerForUser(regularUser.id);
+      const target = await caller.cliSessionsV2.getResumeTarget({
+        session_id: organizationSessionId,
+      });
+
+      expect(target).toEqual({
+        session_id: organizationSessionId,
+        organization_id: testOrganization.id,
+      });
+      expect(Object.keys(target).sort()).toEqual(['organization_id', 'session_id']);
+    });
+
+    it('getResumeTarget preserves NOT_FOUND, UNAUTHORIZED and tenant refusals', async () => {
+      const caller = await createCallerForUser(regularUser.id);
+      await expect(
+        caller.cliSessionsV2.getResumeTarget({ session_id: 'ses_never_ingested_unknown_id' })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+      const otherCaller = await createCallerForUser(otherUser.id);
+      await expect(
+        otherCaller.cliSessionsV2.getResumeTarget({ session_id: organizationSessionId })
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+
+      const wrongTenant = cliSessionsV2Router.createCaller({
+        user: regularUser,
+        userBearerFamily: 'uts',
+        signedOrganizationId: crypto.randomUUID(),
+      });
+      await expect(
+        wrongTenant.getResumeTarget({ session_id: organizationSessionId })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    });
+
+    it('getResumeTarget resolves an owned hosted summary without a legacy row', async () => {
+      const hostedSessionId = 'ses_hosted_resume_target_1234';
+      const organizationId = testOrganization.id;
+      const configured = jest.mocked(sessionSyncSummaries.hostedSummariesConfigured);
+      configured.mockReturnValueOnce(true);
+      const lookup = jest.mocked(sessionSyncSummaries.lookupHostedSessionSummary);
+      lookup.mockResolvedValueOnce({
+        ok: true,
+        value: {
+          sessionID: hostedSessionId,
+          tenant: { type: 'organization', id: organizationId },
+          title: null,
+          status: null,
+          statusUpdatedAt: null,
+          createdAt: 0,
+          updatedAt: 0,
+          lastActivityAt: 0,
+          cloudAgentSessionId: 'workspace_hosted_resume_target',
+          createdOnPlatform: 'cloud-agent',
+        },
+      });
+
+      const caller = await createCallerForUser(regularUser.id);
+      await expect(
+        caller.cliSessionsV2.getResumeTarget({ session_id: hostedSessionId })
+      ).resolves.toEqual({
+        session_id: hostedSessionId,
+        organization_id: organizationId,
+      });
+      expect(lookup).toHaveBeenCalledWith(
+        { userId: regularUser.id, organizationId: null },
+        { sessionId: hostedSessionId }
+      );
     });
   });
 

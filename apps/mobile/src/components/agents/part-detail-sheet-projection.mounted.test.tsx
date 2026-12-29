@@ -25,6 +25,16 @@ vi.mock('./tool-list-model', async importOriginal => {
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ background: '#000' }),
 }));
+vi.mock('@/lib/trpc', () => ({
+  trpcClient: {
+    cloudAgentNext: { getSessionToolPartDetail: { query: vi.fn() } },
+    organizations: { cloudAgentNext: { getSessionToolPartDetail: { query: vi.fn() } } },
+  },
+  useTRPC: () => ({}),
+}));
+vi.mock('@/components/ui/activity-indicator', () => ({ ActivityIndicator: 'ActivityIndicator' }));
+vi.mock('@/components/ui/accessible-status', () => ({ AccessibleStatus: 'AccessibleStatus' }));
+vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 const scrollMock = vi.hoisted(() => ({
   scrollToEnd: vi.fn<(params?: { animated?: boolean }) => void>(),
 }));

@@ -465,7 +465,11 @@
         "disableConfirm": "Whakamahia ngā ID tauira o te kaiwhakarato",
         "enabled": "Ka mahi te kī ki ngā ID tauira o te rārangi Kilo ināianei",
         "disabled": "Ka mahi te kī ki ngā ID tauira o te kaiwhakarato ināianei"
-      }
+      },
+      "priority": "Tūnga matua {{position}}",
+      "moveUp": "Nekehia a {{provider}} ki runga",
+      "moveDown": "Nekehia a {{provider}} ki raro",
+      "reordered": "Kua nekehia a {{provider}} ki te tūnga matua {{position}} o {{total}}."
     },
     "dataExport": {
       "title": "Ō raraunga",
@@ -1661,6 +1665,28 @@
       "limit": "Ka taea e koe te whakakore kia {{max}} peka puta noa i ngā pūranga katoa.",
       "count_one": "{{displayCount}} peka",
       "count_other": "{{displayCount}} peka"
+    },
+    "bitbucketOAuth": {
+      "title": "Hononga Bitbucket",
+      "attentionTitle": "Me aro ki te uru Bitbucket",
+      "attentionOverviewDescription": "Me aro ki tēnei hononga Bitbucket kia wātea ai ngā pūranga.",
+      "reconnectDescription": "Kāore e taea e te hononga OAuth Bitbucket te whakamahi i tana tohu whakamana o nāianei. Momotu a Bitbucket mai i Kilo, kātahi ka hono anō mā te OAuth.",
+      "readOnlyTitle": "Whakaurunga rōpū pānui anake",
+      "readOnlyWorkspaceSelection": "Ka taea e koe te tiro i te hononga Bitbucket. Me kōwhiri te rangatira rōpū, te kaiwhakahaere nama rānei i tētahi mokowāmahi kia wātea ai te uru ki ngā pūranga.",
+      "readOnlyReconnect": "Ka taea e koe te tiro i te hononga Bitbucket. Me momotu te rangatira rōpū, te kaiwhakahaere nama rānei i a Bitbucket, ā, ka hono anō mā te OAuth.",
+      "waitingOtherUserTitle": "Kei te tatari te kōwhiringa mokowāmahi ki tētahi atu kaiwhakamahi",
+      "waitingOtherUserDescription": "Ko te kaiwhakamahi nāna i hono a Bitbucket anake ka taea te kōwhiri i te mokowāmahi. Me tono ki a ia kia kōwhiria kia wātea ai te uru ki ngā pūranga.",
+      "noWorkspacesTitle": "Kāore he mokowāmahi Bitbucket e wātea ana",
+      "noWorkspacesDescription": "Momotu a Bitbucket, kātahi ka hono anō i te OAuth me tētahi pūkete ka taea te uru ki te mokowāmahi.",
+      "chooseWorkspaceTitle": "Kōwhiria te mokowāmahi",
+      "chooseWorkspaceDescription": "Kōwhiria te mokowāmahi Bitbucket hei whakamahi mā tēnei rōpū Kilo.",
+      "workspaceGroupLabel": "Mokowāmahi Bitbucket",
+      "selectWorkspace": "Kōwhiria te mokowāmahi",
+      "selectFailed": "Kāore i taea te kōwhiri i te mokowāmahi Bitbucket. Whakamātau anō.",
+      "manageConnection": "Whakahaeretia te hononga",
+      "disconnectTitle": "Momotu a Bitbucket?",
+      "disconnectMessage": "Ka whakamutu a Kilo i te arotake i ngā tono kume Bitbucket mō tēnei rōpū. Ka taea e koe te hono anō i ngā wā katoa.",
+      "disconnectFailed": "Kāore i taea te momotu i a Bitbucket. Whakamātau anō."
     }
   },
   "securityAgent": {
@@ -2665,7 +2691,11 @@
         "options": "Kōwhiringa"
       },
       "fileDiagnostics": "Ngā tātaritanga kōnae",
-      "diagnosticError": "Hapa"
+      "diagnosticError": "Hapa",
+      "loadingFullOutput": "E whakaatu ana i tētahi arokite. Kei te uta i te putanga katoa…",
+      "fullOutputUnavailable": "Kua kore e wātea te putanga katoa. E whakaatu ana i tētahi arokite.",
+      "fullOutputTooLarge": "He rahi rawa te putanga katoa hei whakaatu i konei. E whakaatu ana i tētahi arokite.",
+      "fullOutputFailed": "Kāore i taea te uta i te putanga katoa. E whakaatu ana i tētahi arokite."
     },
     "messageErrorBoundary": {
       "failedToRender": "Kāore i taea te whakaatu i ngā ihirangi"
@@ -5100,7 +5130,24 @@
     "activeUsers": "Ngā kaiwhakamahi hohe",
     "activeBots": "Ngā karetao hohe",
     "activeBotsCount_one": "+ {{displayCount}} karetao",
-    "activeBotsCount_other": "+ {{displayCount}} karetao"
+    "activeBotsCount_other": "+ {{displayCount}} karetao",
+    "featureAdoption": {
+      "title": "Whakaurunga āhuatanga",
+      "description": "Tirohia ngā āhuatanga o te whakahaere kua whirihoratia, kua whakamahia rānei.",
+      "featuresAdopted": "ngā āhuatanga kua whakaurua",
+      "progressA11y": "{{percent}}% o ngā āhuatanga kua whakaurua",
+      "emptyTitle": "Kāore anō he raraunga mō te whakaurunga āhuatanga",
+      "emptyDescription": "Ka puta ngā taipitopito whakaurunga ina whirihora, ina whakamahi rānei te whakahaere i tētahi āhuatanga Enterprise.",
+      "notEnabled": "Kāore i whakahohea",
+      "notUsed": "Kāore i whakamahia",
+      "sourceControlTitle": "Whakahaere waehere puna",
+      "sourceControlDescription": "Honoa a GitHub, a GitLab rānei kia mauria mai ai ngā pātaka me ngā rerenga mahi whanaketanga ki roto i a Kilo.",
+      "codeReviewerDescription": "Whakahaerehia ngā arotake āwhina AI i ngā tono kumea, i ngā tono hanumi rānei.",
+      "securityAgentDescription": "Aroturukitia ngā pātaka mō ngā Kitenga Haumarutanga me ngā whai wāhi whakatikatika.",
+      "teamWorkflowTitle": "Rerenga mahi rōpū",
+      "teamWorkflowDescription": "Honoa a Slack, Discord, Linear rānei kia mauria ai a Kilo ki tō rerenga mahi rōpū.",
+      "cloudAgentDescription": "Tīmatahia he wātū Cloud Agent mō ngā mahi whanaketanga a te whakahaere."
+    }
   },
   "integrations": {
     "title": "Ngā Tūhononga",
@@ -5233,7 +5280,10 @@
         "authHeaderRequired": "Whakaurua te ingoa pane.",
         "authSecretRequired": "Whakaurua te muna tiritahi.",
         "authSecretTooShort": "Whakamahia kia 16 ngā pūāhua neke atu."
-      }
+      },
+      "skipIfRunning": "Tīpoka mena kei te haere tonu tētahi rerenga o mua",
+      "skipIfRunningDescriptionWebhook": "Ka whakaaetia, ka tīpokahia ngā tono hononga tukutuku i te wā e haere tonu ana tētahi rerenga.",
+      "skipIfRunningDescriptionScheduled": "Ka tīpokahia ngā rerenga kua hōtaka kia mutu rā anō te rerenga o nāianei."
     }
   },
   "sessionShare": {

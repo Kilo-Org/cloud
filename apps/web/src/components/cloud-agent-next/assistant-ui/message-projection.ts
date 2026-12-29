@@ -4,6 +4,7 @@ import type {
   PreparationAttempt,
   SessionCommit,
 } from '@kilocode/cloud-agent-sdk';
+import { isSnapshotProgressPart } from '@kilocode/cloud-agent-sdk/part-utils';
 import { isAssistantInterruptError } from '../message-error';
 import {
   canGroupConversationMessages,
@@ -21,13 +22,15 @@ import {
 import {
   groupAssistantParts,
   groupConsecutiveAssistantMessages,
-  summarizeAgentWork,
 } from '../shared-transcript-presentation';
 import { getToolActivity } from '../toolCardUtils';
 import { reconcileGroupIdentities, type TranscriptGroupIdentity } from './group-identity';
+import { getCloudPartPrefixLookup, registerIncrementalCloudPartLookup } from './cloud-part-index';
 import type {
   CloudMessagePresentation,
+  CloudPartPresentation,
   CloudProjectedMessage,
+  CloudProjectedSegment,
   CloudProjectionInput,
 } from './presentation-types';
 
@@ -38,6 +41,8 @@ const noSending: ReadonlySet<string> = new Set();
 const emptyPreparations: readonly PreparationAttempt[] = [];
 const emptyCommits: readonly SessionCommit[] = [];
 type ContentPart = Exclude<ThreadMessageLike['content'], string>[number];
+type AssistantInfo = Extract<StoredMessage['info'], { role: 'assistant' }>;
+type TextPart = Extract<Part, { type: 'text' }>;
 
 type CachedMessageGroup = {
   sources: StoredMessage[];
@@ -136,6 +141,40 @@ function adjustUnresolvedParent(
   }
 }
 
+function sameAssistantMessageInfo(left: AssistantInfo, right: AssistantInfo): boolean {
+  return (
+    left === right ||
+    (left.id === right.id &&
+      left.sessionID === right.sessionID &&
+      left.parentID === right.parentID &&
+      left.time.created === right.time.created &&
+      left.time.completed === right.time.completed &&
+      left.error === right.error)
+  );
+}
+
+function incrementalTextPart(
+  oldLast: StoredMessage,
+  newLast: StoredMessage
+): { oldPart: TextPart; newPart: TextPart } | undefined {
+  if (oldLast === newLast) return undefined;
+  if (oldLast.info.role !== 'assistant' || newLast.info.role !== 'assistant') return undefined;
+  if (!sameAssistantMessageInfo(oldLast.info, newLast.info)) return undefined;
+  const oldParts = oldLast.parts;
+  const newParts = newLast.parts;
+  if (oldParts.length === 0 || newParts.length !== oldParts.length) return undefined;
+  const lastIndex = newParts.length - 1;
+  for (let index = 0; index < lastIndex; index++) {
+    if (oldParts[index] !== newParts[index]) return undefined;
+  }
+  const oldPart = oldParts[lastIndex];
+  const newPart = newParts[lastIndex];
+  if (!oldPart || !newPart || oldPart === newPart) return undefined;
+  if (oldPart.type !== 'text' || newPart.type !== 'text') return undefined;
+  if (oldPart.id !== newPart.id) return undefined;
+  return { oldPart, newPart };
+}
+
 /** One projector per transcript. Cache rows, never canonical SDK state. */
 export function createCloudMessageProjector(options?: {
   groupingMode?: CloudProjectionInput['groupingMode'];
@@ -171,12 +210,129 @@ export function createCloudMessageProjector(options?: {
     const projectGroup = (
       sources: StoredMessage[],
       id: string,
-      cached: CloudProjectedMessage | undefined
+      cached: CloudProjectedMessage | undefined,
+      allowIncremental = true
     ): CloudProjectedMessage => {
       const first = sources[0];
       const last = sources.at(-1);
       if (!first || !last) {
         throw new Error('Cannot project an empty message group');
+      }
+      const old = cached?.presentation;
+      if (
+        allowIncremental &&
+        cached &&
+        old &&
+        !modeChanged &&
+        input.isStreaming === previousIsStreaming &&
+        !sameSources(old.sources, sources)
+      ) {
+        const incremental = ((): CloudProjectedMessage | undefined => {
+          if (!cached || !old) return;
+          if (cached.message.id !== id) return;
+          if (old.sources.length === 0 || sources.length !== old.sources.length) return;
+          for (let index = 0; index < sources.length - 1; index++) {
+            if (sources[index] !== old.sources[index]) return;
+          }
+          const oldLast = old.sources[old.sources.length - 1];
+          const newLast = sources[sources.length - 1];
+          if (!oldLast || !newLast) return;
+          const replacement = incrementalTextPart(oldLast, newLast);
+          if (!replacement) return;
+          const { oldPart, newPart } = replacement;
+          const newInfo = newLast.info;
+          if (newInfo.role !== 'assistant') return;
+          if (old.error !== newInfo.error) return;
+          if (getVisibleAssistantParts([newPart]).length !== 1) return;
+          if (segmentMode === 'shared' && isSnapshotProgressPart(newPart)) return;
+          if (old.visibleParts.at(-1) !== oldPart) return;
+          const oldLastSegment = old.segments.at(-1);
+          if (!oldLastSegment || oldLastSegment.type !== 'chat') return;
+          if (oldLastSegment.parts.at(-1) !== oldPart) return;
+          if (oldLastSegment.partIndices.at(-1) !== old.visibleParts.length - 1) return;
+          const oldLastWrapper = old.parts.at(-1);
+          if (
+            !oldLastWrapper ||
+            oldLastWrapper.source !== oldPart ||
+            oldLastWrapper.id !== oldPart.id
+          ) {
+            return;
+          }
+          const oldContent = cached.message.content;
+          if (typeof oldContent === 'string' || oldContent.length !== old.visibleParts.length) {
+            return;
+          }
+          const streaming = input.isStreaming && isMessageStreaming(newLast);
+          if (streaming !== old.isStreaming) return;
+
+          const firstId = old.id;
+          const deliveryState = pending.get(firstId);
+          const isSending = sending.has(firstId);
+          const anchoredPreparations = preparations.get(firstId) ?? emptyPreparations;
+          const anchoredCommits = commits.get(newInfo.id) ?? emptyCommits;
+          const newWrapper: CloudPartPresentation = {
+            id: newPart.id,
+            messageId: newInfo.id,
+            source: newPart,
+          };
+          const prefixLength = old.parts.length - 1;
+          const nextParts = old.parts.slice();
+          nextParts[prefixLength] = newWrapper;
+          const prefixLookup = getCloudPartPrefixLookup(old.parts, prefixLength);
+          registerIncrementalCloudPartLookup(nextParts, prefixLookup, prefixLength, newWrapper);
+
+          const nextVisible = old.visibleParts.slice();
+          nextVisible[nextVisible.length - 1] = newPart;
+
+          const nextSegmentParts = oldLastSegment.parts.slice();
+          nextSegmentParts[nextSegmentParts.length - 1] = newPart;
+          const nextLastSegment: CloudProjectedSegment = {
+            ...oldLastSegment,
+            parts: nextSegmentParts,
+          };
+          const nextSegments = old.segments.slice();
+          nextSegments[nextSegments.length - 1] = nextLastSegment;
+
+          const partStreaming = streaming && isPartStreaming(newPart);
+          const cachedPart = partsCache.get(newPart);
+          let content: ContentPart;
+          if (cachedPart?.streaming === partStreaming) {
+            content = cachedPart.content;
+          } else {
+            content = projectPart(newPart, partStreaming);
+            partsCache.set(newPart, { streaming: partStreaming, content });
+          }
+          const nextContent = oldContent.slice();
+          nextContent[nextContent.length - 1] = content;
+
+          const presentation: CloudMessagePresentation = {
+            id: old.id,
+            messageIds: old.messageIds,
+            sources,
+            parts: nextParts,
+            visibleParts: nextVisible,
+            segments: nextSegments,
+            displayTimestamp: newInfo.time.created,
+            isStreaming: streaming,
+            ...(newInfo.error !== undefined ? { error: newInfo.error } : {}),
+            deliveryState,
+            isSending,
+            preparations: anchoredPreparations,
+            commits: anchoredCommits,
+          };
+          return {
+            presentation,
+            message: {
+              id,
+              role: cached.message.role,
+              createdAt: new Date(newInfo.time.created),
+              content: nextContent,
+              status: messageStatus(newLast, streaming, newInfo.error),
+              metadata: { custom: { cloud: presentation } },
+            },
+          };
+        })();
+        if (incremental) return incremental;
       }
       const streaming = input.isStreaming && isMessageStreaming(last);
       const error = isAssistantMessage(last.info) ? last.info.error : undefined;
@@ -184,7 +340,6 @@ export function createCloudMessageProjector(options?: {
       const isSending = sending.has(first.info.id);
       const anchoredPreparations = preparations.get(first.info.id) ?? emptyPreparations;
       const anchoredCommits = commits.get(last.info.id) ?? emptyCommits;
-      const old = cached?.presentation;
       if (
         cached &&
         old &&
@@ -212,7 +367,7 @@ export function createCloudMessageProjector(options?: {
       const visible =
         first.info.role === 'assistant' ? getVisibleAssistantParts(sourceParts) : sourceParts;
       const visiblePartIndices = new Map(visible.map((part, index) => [part, index]));
-      const segments = groupAssistantParts(visible, segmentMode);
+      const segments = groupAssistantParts(visible, segmentMode, streaming);
       const segmentIds = reconcileGroupIdentities(
         segments.map(segment => segment.parts.map(part => part.id)),
         (modeChanged ? [] : old?.segments)?.map(segment => ({
@@ -241,14 +396,12 @@ export function createCloudMessageProjector(options?: {
               ? segment.parts.findLast(isPartStreaming)
               : undefined;
           const working = activePart !== undefined;
-          const summary = working ? summarizeAgentWork(segment.parts, true) : segment.summary;
           return {
             ...segment,
             id,
             partIndices,
             scrollAnchorIds: segment.parts.map(part => part.id),
             working,
-            summary,
             activity: activePart
               ? activePart.type === 'tool'
                 ? getToolActivity(activePart)
@@ -327,7 +480,7 @@ export function createCloudMessageProjector(options?: {
         if (!first || !last) continue;
         const identity = identities[index];
         const id = identity?.id ?? first.info.id;
-        const row = projectGroup(sources, id, previousRows.get(id));
+        const row = projectGroup(sources, id, previousRows.get(id), false);
         rows.push(row);
         nextRows.set(id, row);
         nextGroups.push({
@@ -413,6 +566,44 @@ export function createCloudMessageProjector(options?: {
       }
       addedIds.push(id);
       addedIdSet.add(id);
+    }
+
+    if (
+      newLength === oldLength &&
+      oldLength > 0 &&
+      firstDiff === oldLength - 1 &&
+      previousGroups.length > 0
+    ) {
+      const previousLastMessage = previousMessages[oldLength - 1];
+      const newLastMessage = messages[oldLength - 1];
+      const lastGroup = previousGroups[previousGroups.length - 1];
+      const previousLastSource = lastGroup?.sources[lastGroup.sources.length - 1];
+      if (
+        previousLastMessage &&
+        newLastMessage &&
+        lastGroup &&
+        previousLastSource === previousLastMessage &&
+        lastGroup.endIndex === oldLength &&
+        incrementalTextPart(previousLastMessage, newLastMessage) &&
+        newLastMessage.info.id === previousLastMessage.info.id
+      ) {
+        const nextSources = lastGroup.sources.slice();
+        nextSources[nextSources.length - 1] = newLastMessage;
+        const nextRow = projectGroup(nextSources, lastGroup.identityId, lastGroup.row);
+        const updatedGroup: CachedMessageGroup = {
+          ...lastGroup,
+          sources: nextSources,
+          row: nextRow,
+        };
+        const nextGroups = previousGroups.slice(0, -1);
+        nextGroups.push(updatedGroup);
+        const nextRows = new Map(previousRows);
+        nextRows.set(updatedGroup.identityId, nextRow);
+        previousMessages[oldLength - 1] = newLastMessage;
+        previousGroups = nextGroups;
+        previousRows = nextRows;
+        return nextGroups.map(group => group.row);
+      }
     }
 
     let startGroupIndex: number;

@@ -486,6 +486,10 @@
       "description": "Requests through these keys are billed to your provider account instead of your Kilo balance.",
       "orgDescription": "These keys are shared with everyone in the organization and billed to its provider accounts.",
       "viewOnly": "Only an organization owner, admin, or billing manager can change its keys.",
+      "priority": "Priority {{position}}",
+      "moveUp": "Move {{provider}} up",
+      "moveDown": "Move {{provider}} down",
+      "reordered": "{{provider}} moved to priority {{position}} of {{total}}.",
       "kiloCreditsFallback": {
         "title": "Fall back to Kilo credits",
         "descriptionEnabled": "Requests that the organization's BYOK keys, members' ChatGPT connections or Claude link cannot serve (rate limited, out of quota, or failing) continue on Kilo's own providers and are charged to the organization's Kilo credits.",
@@ -1596,6 +1600,28 @@
       "scopes": "Account: read · Repositories: read/write · Pull requests: read · Webhooks: read/write",
       "tokenPlaceholder": "Workspace access token",
       "tokenRefused": "Bitbucket did not accept this workspace token. Check that it has the scopes above, then try again."
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket connection",
+      "attentionTitle": "Bitbucket access needs attention",
+      "attentionOverviewDescription": "This Bitbucket connection needs attention before repositories are available.",
+      "reconnectDescription": "The Bitbucket OAuth connection cannot use its current credential. Disconnect Bitbucket from Kilo, then connect it again with OAuth.",
+      "readOnlyTitle": "Read-only organization integration",
+      "readOnlyWorkspaceSelection": "You can view the Bitbucket connection. An organization owner or billing manager must choose a workspace before repository access is available.",
+      "readOnlyReconnect": "You can view the Bitbucket connection. An organization owner or billing manager must disconnect Bitbucket and connect it again with OAuth.",
+      "waitingOtherUserTitle": "Workspace selection is waiting on another user",
+      "waitingOtherUserDescription": "Only the user who connected Bitbucket can choose the workspace. Ask them to select it before repository access is available.",
+      "noWorkspacesTitle": "No Bitbucket workspaces available",
+      "noWorkspacesDescription": "Disconnect Bitbucket, then connect OAuth again with an account that can access the workspace.",
+      "chooseWorkspaceTitle": "Choose workspace",
+      "chooseWorkspaceDescription": "Select the Bitbucket workspace this Kilo organization should use.",
+      "workspaceGroupLabel": "Bitbucket workspace",
+      "selectWorkspace": "Select workspace",
+      "selectFailed": "Could not select the Bitbucket workspace. Try again.",
+      "manageConnection": "Manage connection",
+      "disconnectTitle": "Disconnect Bitbucket?",
+      "disconnectMessage": "Kilo will stop reviewing Bitbucket pull requests for this organization. You can connect again at any time.",
+      "disconnectFailed": "Could not disconnect Bitbucket. Try again."
     },
     "scopeList": {
       "personalStillAvailable": "Personal repositories are still available below.",
@@ -2778,7 +2804,11 @@
         "options": "Options"
       },
       "fileDiagnostics": "File diagnostics",
-      "diagnosticError": "Error"
+      "diagnosticError": "Error",
+      "loadingFullOutput": "Showing a preview. Loading the full output…",
+      "fullOutputUnavailable": "The full output is no longer available. Showing a preview.",
+      "fullOutputTooLarge": "The full output is too large to show here. Showing a preview.",
+      "fullOutputFailed": "Couldn’t load the full output. Showing a preview."
     },
     "messageErrorBoundary": {
       "failedToRender": "Failed to render content"
@@ -5036,6 +5066,23 @@
     "personalTitle": "Personal usage",
     "orgTitle": "Organization usage",
     "entrySubtitle": "Spend, requests, and tokens",
+    "featureAdoption": {
+      "title": "Feature adoption",
+      "description": "See which organization features are configured or have been used.",
+      "featuresAdopted": "features adopted",
+      "progressA11y": "{{percent}}% of features adopted",
+      "emptyTitle": "No feature adoption data yet",
+      "emptyDescription": "Adoption details appear once the organization configures or uses an Enterprise feature.",
+      "notEnabled": "Not enabled",
+      "notUsed": "Not used",
+      "sourceControlTitle": "Source control",
+      "sourceControlDescription": "Connect GitHub or GitLab to bring repositories and development workflows into Kilo.",
+      "codeReviewerDescription": "Run AI assisted reviews on pull requests or merge requests.",
+      "securityAgentDescription": "Monitor repositories for Security Findings and remediation opportunities.",
+      "teamWorkflowTitle": "Team workflow",
+      "teamWorkflowDescription": "Connect Slack, Discord, or Linear to bring Kilo into your team workflow.",
+      "cloudAgentDescription": "Start a Cloud Agent session for organization development work."
+    },
     "rangePicker": "Time range",
     "range90d": "90 days",
     "viewPicker": "Usage view",
@@ -5216,6 +5263,9 @@
       "authSecretCreator": "Use at least 16 characters when the trigger runs as its creator.",
       "autoCommit": "Commit changes when the run finishes",
       "condenseOnComplete": "Condense the context when the run finishes",
+      "skipIfRunning": "Skip if a previous run is still in progress",
+      "skipIfRunningDescriptionWebhook": "Webhook requests are acknowledged and skipped while a run is in progress.",
+      "skipIfRunningDescriptionScheduled": "Scheduled runs are skipped until the current run finishes.",
       "activeTitle": "Trigger active",
       "activeSwitchA11y": "Trigger active: {{name}}",
       "copyLinkA11y": "Copy link for {{name}}",

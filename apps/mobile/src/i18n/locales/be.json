@@ -467,7 +467,11 @@
         "disableConfirm": "Выкарыстоўваць ідэнтыфікатары мадэляў пастаўшчыка",
         "enabled": "Ключ цяпер абслугоўвае ідэнтыфікатары мадэляў з каталога Kilo",
         "disabled": "Ключ цяпер абслугоўвае ідэнтыфікатары мадэляў пастаўшчыка"
-      }
+      },
+      "priority": "Прыярытэт {{position}}",
+      "moveUp": "Перамясціць {{provider}} вышэй",
+      "moveDown": "Перамясціць {{provider}} ніжэй",
+      "reordered": "{{provider}} перамешчаны на прыярытэт {{position}} з {{total}}."
     },
     "dataExport": {
       "title": "Вашы даныя",
@@ -1723,6 +1727,28 @@
       "count_few": "{{displayCount}} галіны",
       "count_many": "{{displayCount}} галін",
       "count_other": "{{displayCount}} галіны"
+    },
+    "bitbucketOAuth": {
+      "title": "Падключэнне Bitbucket",
+      "attentionTitle": "Доступ Bitbucket патрабуе ўвагі",
+      "attentionOverviewDescription": "Гэта падключэнне Bitbucket патрабуе ўвагі, перш чым рэпазіторыі стануць даступныя.",
+      "reconnectDescription": "Падключэнне Bitbucket OAuth не можа выкарыстоўваць бягучыя ўліковыя даныя. Адключыце Bitbucket ад Kilo, затым падключыце яго зноў праз OAuth.",
+      "readOnlyTitle": "Інтэграцыя арганізацыі ў рэжыме толькі чытання",
+      "readOnlyWorkspaceSelection": "Вы можаце праглядаць падключэнне Bitbucket. Уладальнік арганізацыі або менеджар па білінгу павінен выбраць працоўную прастору, перш чым доступ да рэпазіторыяў стане даступны.",
+      "readOnlyReconnect": "Вы можаце праглядаць падключэнне Bitbucket. Уладальнік арганізацыі або менеджар па білінгу павінен адключыць Bitbucket і падключыць яго зноў праз OAuth.",
+      "waitingOtherUserTitle": "Выбар працоўнай прасторы чакае іншага карыстальніка",
+      "waitingOtherUserDescription": "Толькі карыстальнік, які падключыў Bitbucket, можа выбраць працоўную прастору. Папрасіце гэтага карыстальніка выбраць яе, каб доступ да рэпазіторыяў стаў даступны.",
+      "noWorkspacesTitle": "Няма даступных працоўных прастор Bitbucket",
+      "noWorkspacesDescription": "Адключыце Bitbucket, затым зноў падключыце OAuth з уліковым запісам, які мае доступ да працоўнай прасторы.",
+      "chooseWorkspaceTitle": "Выберыце працоўную прастору",
+      "chooseWorkspaceDescription": "Выберыце працоўную прастору Bitbucket, якую павінна выкарыстоўваць гэта арганізацыя Kilo.",
+      "workspaceGroupLabel": "Працоўная прастора Bitbucket",
+      "selectWorkspace": "Выбраць працоўную прастору",
+      "selectFailed": "Не ўдалося выбраць працоўную прастору Bitbucket. Паспрабуйце яшчэ раз.",
+      "manageConnection": "Кіраваць падключэннем",
+      "disconnectTitle": "Адключыць Bitbucket?",
+      "disconnectMessage": "Kilo спыніць правяраць pull-запыты Bitbucket для гэтай арганізацыі. Вы можаце падключыцца зноў у любы час.",
+      "disconnectFailed": "Не ўдалося адключыць Bitbucket. Паспрабуйце яшчэ раз."
     }
   },
   "securityAgent": {
@@ -2773,7 +2799,11 @@
         "options": "Варыянты"
       },
       "fileDiagnostics": "Дыягностыка файлаў",
-      "diagnosticError": "Памылка"
+      "diagnosticError": "Памылка",
+      "loadingFullOutput": "Паказваецца папярэдні прагляд. Загружаецца поўны вывад…",
+      "fullOutputUnavailable": "Поўны вывад больш недаступны. Паказваецца папярэдні прагляд.",
+      "fullOutputTooLarge": "Поўны вывад занадта вялікі, каб паказаць яго тут. Паказваецца папярэдні прагляд.",
+      "fullOutputFailed": "Не ўдалося загрузіць поўны вывад. Паказваецца папярэдні прагляд."
     },
     "messageErrorBoundary": {
       "failedToRender": "Не ўдалося адлюстраваць змесціва."
@@ -5292,7 +5322,24 @@
     "activeBotsCount_one": "+ {{displayCount}} бот",
     "activeBotsCount_few": "+ {{displayCount}} боты",
     "activeBotsCount_many": "+ {{displayCount}} ботаў",
-    "activeBotsCount_other": "+ {{displayCount}} бота"
+    "activeBotsCount_other": "+ {{displayCount}} бота",
+    "featureAdoption": {
+      "title": "Асваенне функцый",
+      "description": "Паглядзіце, якія функцыі арганізацыі настроены або ўжо выкарыстоўваліся.",
+      "featuresAdopted": "асвоена функцый",
+      "progressA11y": "{{percent}}% функцый асвоена",
+      "emptyTitle": "Даных пра асваенне функцый пакуль няма",
+      "emptyDescription": "Падрабязнасці асваення з'явяцца пасля таго, як арганізацыя настроіць або выкарыстае функцыю Enterprise.",
+      "notEnabled": "Не ўключана",
+      "notUsed": "Не выкарыстоўвалася",
+      "sourceControlTitle": "Кантроль версій",
+      "sourceControlDescription": "Падключыце GitHub або GitLab, каб дадаць рэпазіторыі і працэсы распрацоўкі ў Kilo.",
+      "codeReviewerDescription": "Запускайце рэцэнзіі з дапамогай AI для pull-запытаў або merge-запытаў.",
+      "securityAgentDescription": "Сачыце за рэпазіторыямі на прадмет Security Findings і магчымасцей іх выпраўлення.",
+      "teamWorkflowTitle": "Працэс каманды",
+      "teamWorkflowDescription": "Падключыце Slack, Discord або Linear, каб дадаць Kilo у працэс вашай каманды.",
+      "cloudAgentDescription": "Запусціце сесію Cloud Agent для працы над распрацоўкай арганізацыі."
+    }
   },
   "integrations": {
     "title": "Інтэграцыі",
@@ -5425,7 +5472,10 @@
         "authHeaderRequired": "Увядзіце назву загалоўка.",
         "authSecretRequired": "Увядзіце агульны сакрэт.",
         "authSecretTooShort": "Не менш за 16 сімвалаў."
-      }
+      },
+      "skipIfRunning": "Прапускаць, калі папярэдні запуск яшчэ выконваецца",
+      "skipIfRunningDescriptionWebhook": "Запыты вэбхука пацвярджаюцца і прапускаюцца, пакуль запуск яшчэ выконваецца.",
+      "skipIfRunningDescriptionScheduled": "Запускі па раскладзе прапускаюцца, пакуль бягучы запуск не завершыцца."
     }
   },
   "sessionShare": {

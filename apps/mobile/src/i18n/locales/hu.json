@@ -465,7 +465,11 @@
         "disableConfirm": "Szolgáltatói modellazonosítók használata",
         "enabled": "A kulcs mostantól Kilo-katalógus modellazonosítókat szolgál ki",
         "disabled": "A kulcs mostantól szolgáltatói modellazonosítókat szolgál ki"
-      }
+      },
+      "priority": "{{position}}. prioritás",
+      "moveUp": "{{provider}} mozgatása feljebb",
+      "moveDown": "{{provider}} mozgatása lejjebb",
+      "reordered": "{{provider}} mostantól a {{position}}. prioritás a {{total}} közül."
     },
     "dataExport": {
       "title": "Az adataid",
@@ -1661,6 +1665,28 @@
       "limit": "Legfeljebb {{max}} ágat hagyhatsz ki az összes kódtárban.",
       "count_one": "{{displayCount}} ág",
       "count_other": "{{displayCount}} ág"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket-kapcsolat",
+      "attentionTitle": "A Bitbucket-hozzáférés figyelmet igényel",
+      "attentionOverviewDescription": "Ez a Bitbucket-kapcsolat figyelmet igényel, mielőtt a kódtárak elérhetők lennének.",
+      "reconnectDescription": "A Bitbucket OAuth-kapcsolat nem tudja használni a jelenlegi hitelesítő adatát. Válaszd le a Bitbucketet a Kilo-ból, majd csatlakoztasd újra OAuth használatával.",
+      "readOnlyTitle": "Csak olvasható szervezeti integráció",
+      "readOnlyWorkspaceSelection": "Megtekintheted a Bitbucket-kapcsolatot. A kódtár-hozzáférés elérhetővé válása előtt egy szervezettulajdonosnak vagy számlázási kezelőnek munkaterületet kell választania.",
+      "readOnlyReconnect": "Megtekintheted a Bitbucket-kapcsolatot. Egy szervezettulajdonosnak vagy számlázási kezelőnek le kell választania a Bitbucketet, és újra csatlakoztatnia kell OAuth használatával.",
+      "waitingOtherUserTitle": "A munkaterület kiválasztása egy másik felhasználóra vár",
+      "waitingOtherUserDescription": "Csak az a felhasználó választhatja ki a munkaterületet, aki csatlakoztatta a Bitbucketet. Kérd meg, hogy válassza ki, mielőtt a kódtár-hozzáférés elérhetővé válik.",
+      "noWorkspacesTitle": "Nem érhetők el Bitbucket-munkaterületek",
+      "noWorkspacesDescription": "Válaszd le a Bitbucketet, majd csatlakoztasd újra OAuth használatával egy olyan fiókkal, amely hozzáfér a munkaterülethez.",
+      "chooseWorkspaceTitle": "Válassz munkaterületet",
+      "chooseWorkspaceDescription": "Válaszd ki azt a Bitbucket-munkaterületet, amelyet ennek a Kilo-szervezetnek használnia kell.",
+      "workspaceGroupLabel": "Bitbucket-munkaterület",
+      "selectWorkspace": "Munkaterület kiválasztása",
+      "selectFailed": "Nem sikerült kiválasztani a Bitbucket-munkaterületet. Próbáld újra.",
+      "manageConnection": "Kapcsolat kezelése",
+      "disconnectTitle": "Leválasztod a Bitbucketet?",
+      "disconnectMessage": "A Kilo ezután nem ellenőrzi a szervezet Bitbucket PR-jeit. Bármikor újra csatlakoztathatod.",
+      "disconnectFailed": "Nem sikerült leválasztani a Bitbucketet. Próbáld újra."
     }
   },
   "securityAgent": {
@@ -2665,7 +2691,11 @@
         "options": "Lehetőségek"
       },
       "fileDiagnostics": "Fájldiagnosztika",
-      "diagnosticError": "Hiba"
+      "diagnosticError": "Hiba",
+      "loadingFullOutput": "Előnézet látható. A teljes kimenet betöltése…",
+      "fullOutputUnavailable": "A teljes kimenet már nem érhető el. Előnézet látható.",
+      "fullOutputTooLarge": "A teljes kimenet túl nagy ahhoz, hogy itt megjelenjen. Előnézet látható.",
+      "fullOutputFailed": "Nem sikerült betölteni a teljes kimenetet. Előnézet látható."
     },
     "messageErrorBoundary": {
       "failedToRender": "Nem sikerült megjeleníteni a tartalmat."
@@ -5100,7 +5130,24 @@
     "activeUsers": "Aktív felhasználók",
     "activeBots": "Aktív botok",
     "activeBotsCount_one": "+ {{displayCount}} db bot",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "featureAdoption": {
+      "title": "Funkciók bevezetése",
+      "description": "Nézd meg, mely szervezeti funkciók vannak konfigurálva, vagy melyeket használtak már.",
+      "featuresAdopted": "bevezetett funkció",
+      "progressA11y": "{{percent}}% funkció bevezetve",
+      "emptyTitle": "Még nincs adat a funkciók bevezetéséről",
+      "emptyDescription": "A bevezetési részletek akkor jelennek meg, ha a szervezet konfigurál vagy használ egy Enterprise-funkciót.",
+      "notEnabled": "Nincs engedélyezve",
+      "notUsed": "Nincs használatban",
+      "sourceControlTitle": "Verziókezelés",
+      "sourceControlDescription": "Kapcsold össze a GitHubot vagy a GitLabot, hogy a tárolókat és a fejlesztési munkafolyamatokat behozd a Kilo alkalmazásba.",
+      "codeReviewerDescription": "Futtass AI-támogatott átvizsgálásokat pull requesteken vagy merge requesteken.",
+      "securityAgentDescription": "Figyeld a tárolókat biztonsági találatok és javítási lehetőségek szempontjából.",
+      "teamWorkflowTitle": "Csapatmunkafolyamat",
+      "teamWorkflowDescription": "Kapcsold össze a Slacket, a Discordot vagy a Lineart, hogy a Kilo bekerüljön a csapatod munkafolyamatába.",
+      "cloudAgentDescription": "Indíts egy Cloud Agent-munkamenetet a szervezeti fejlesztési munkához."
+    }
   },
   "integrations": {
     "title": "Integrációk",
@@ -5233,7 +5280,10 @@
         "authHeaderRequired": "Adja meg a fejléc nevét.",
         "authSecretRequired": "Adja meg a megosztott titkot.",
         "authSecretTooShort": "Használjon legalább 16 karaktert."
-      }
+      },
+      "skipIfRunning": "Kihagyás, ha egy korábbi futtatás még folyamatban van",
+      "skipIfRunningDescriptionWebhook": "Amíg egy futtatás folyamatban van, a webhookkérések nyugtázásra és kihagyásra kerülnek.",
+      "skipIfRunningDescriptionScheduled": "Az ütemezett futtatások kimaradnak, amíg az aktuális futtatás be nem fejeződik."
     }
   },
   "sessionShare": {

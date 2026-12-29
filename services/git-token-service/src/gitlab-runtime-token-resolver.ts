@@ -3,6 +3,7 @@ import { isValidGitLabRepositoryUrl } from '@kilocode/worker-utils/gitlab-url';
 import type { GitLabCredentialService } from './gitlab-credential-service.js';
 import {
   matchGitLabRepositoryToIntegration,
+  type AuthorizedGitLabIntegration,
   type GitLabLookupService,
   type GitLabRepositoryMatch,
 } from './gitlab-lookup-service.js';
@@ -31,9 +32,22 @@ export type GetGitLabTokenResult = GetGitLabTokenSuccess | GetGitLabTokenFailure
 type GitLabCredentialResolver = Pick<GitLabCredentialService, 'getCredential'> & {
   hasProjectCredentialCandidates?(
     actor: { userId: string; orgId?: string },
-    integrationId: string
+    integrationId: string,
+    authorizedIntegration?: AuthorizedGitLabIntegration
   ): Promise<boolean>;
 };
+
+function toAuthorizedIntegration(
+  integration: AuthorizedGitLabIntegration
+): AuthorizedGitLabIntegration {
+  return {
+    integrationId: integration.integrationId,
+    integrationType: integration.integrationType,
+    accountId: integration.accountId,
+    accountLogin: integration.accountLogin,
+    metadata: integration.metadata,
+  };
+}
 
 type GitLabRuntimeTokenDependencies = {
   lookupService: Pick<
@@ -261,9 +275,16 @@ async function evaluateGitLabProjectTokenCandidate(
   cache: GitLabProjectIdCache,
   timeoutMs: number
 ): Promise<GitLabCandidateEvaluation> {
+  const authorizedIntegration = toAuthorizedIntegration(match);
   if (resolver.hasProjectCredentialCandidates) {
     try {
-      if (!(await resolver.hasProjectCredentialCandidates(params, match.integrationId))) {
+      if (
+        !(await resolver.hasProjectCredentialCandidates(
+          params,
+          match.integrationId,
+          authorizedIntegration
+        ))
+      ) {
         cache.invalidateIntegration(match.integrationId);
         return { status: 'ruled_out' };
       }
@@ -275,10 +296,15 @@ async function evaluateGitLabProjectTokenCandidate(
     }
   }
 
-  const integrationCredential = await resolver.getCredential(params, {
-    credential: 'integration',
-    integrationId: match.integrationId,
-  });
+  const integrationCredential = await resolver.getCredential(
+    params,
+    {
+      credential: 'integration',
+      integrationId: match.integrationId,
+    },
+    undefined,
+    { authorizedIntegration }
+  );
   if (integrationCredential.status !== 'available') {
     if (
       integrationCredential.status === 'reconnect_required' ||
@@ -302,11 +328,16 @@ async function evaluateGitLabProjectTokenCandidate(
   );
   if (projectId === null) return { status: 'lookup_failed' };
 
-  const projectCredential = await resolver.getCredential(params, {
-    credential: 'project-exact',
-    integrationId: match.integrationId,
-    projectId: String(projectId),
-  });
+  const projectCredential = await resolver.getCredential(
+    params,
+    {
+      credential: 'project-exact',
+      integrationId: match.integrationId,
+      projectId: String(projectId),
+    },
+    undefined,
+    { authorizedIntegration }
+  );
   if (projectCredential.status !== 'available') {
     return projectCredential.status === 'not_connected'
       ? { status: 'ruled_out' }
@@ -351,10 +382,15 @@ export async function resolveGitLabRuntimeToken(
   if (params.createdOnPlatform !== 'code-review') {
     const integration = await dependencies.lookupService.findGitLabIntegration(params);
     if (!integration.success) return integration;
-    const credential = await dependencies.credentialResolver.getCredential(params, {
-      credential: 'integration',
-      integrationId: integration.integrationId,
-    });
+    const credential = await dependencies.credentialResolver.getCredential(
+      params,
+      {
+        credential: 'integration',
+        integrationId: integration.integrationId,
+      },
+      undefined,
+      { authorizedIntegration: toAuthorizedIntegration(integration) }
+    );
     if (credential.status !== 'available') return mapCredentialFailure(credential.status);
     return {
       success: true,

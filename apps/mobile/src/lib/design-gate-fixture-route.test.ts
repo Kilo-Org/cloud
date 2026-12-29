@@ -48,6 +48,15 @@ describe('designGateFixtureRoute', () => {
     }
   );
 
+  it.each(['webhook-off', 'webhook-on', 'scheduled-on', 'edit-on'])(
+    'routes the trigger skip-if-running fixture state %s',
+    state => {
+      expect(designGateFixtureRoute(`/dev/trigger-skip-if-running-fixture/${state}`)).toBe(
+        `/(auth)/trigger-skip-if-running-fixture?state=${state}`
+      );
+    }
+  );
+
   it('keeps the existing usage scope and Auto routing fixture routes', () => {
     expect(designGateFixtureRoute('/dev/usage-scope-fixture/org-admin')).toBe(
       '/(auth)/usage-scope-fixture?state=org-admin'

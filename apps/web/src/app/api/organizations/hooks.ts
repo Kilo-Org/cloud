@@ -16,6 +16,7 @@ import {
   accountQueryRetryDelay,
   retryTransientAccountQuery,
 } from '@/components/profile/account-query-retry';
+import { useOrganizationTrialStatusHydrated } from '@/components/organizations/organization-trial-status-hydration';
 
 export function useOrganizationWithMembers(id: string, options?: { enabled?: boolean }) {
   const trpc = useTRPC();
@@ -24,22 +25,6 @@ export function useOrganizationWithMembers(id: string, options?: { enabled?: boo
       { organizationId: id },
       {
         ...options,
-        trpc: {
-          context: {
-            skipBatch: true,
-          },
-        },
-      }
-    )
-  );
-}
-
-export function useOrganizationChildren(id: string) {
-  const trpc = useTRPC();
-  return useQuery(
-    trpc.organizations.childOrganizations.queryOptions(
-      { organizationId: id },
-      {
         trpc: {
           context: {
             skipBatch: true,
@@ -173,9 +158,19 @@ export function useOrganizationUsageStats(organizationId: string) {
   return useQuery(trpc.organizations.usageStats.queryOptions({ organizationId }));
 }
 
-export function useOrganizationInvoices(organizationId: string, timePeriod: TimePeriod = 'year') {
+export function useOrganizationInvoicesPage(
+  organizationId: string,
+  timePeriod: TimePeriod = 'year',
+  cursor?: string
+) {
   const trpc = useTRPC();
-  return useQuery(trpc.organizations.invoices.queryOptions({ organizationId, period: timePeriod }));
+  return useQuery(
+    trpc.organizations.invoicesPage.queryOptions({
+      organizationId,
+      period: timePeriod,
+      ...(cursor === undefined ? {} : { cursor }),
+    })
+  );
 }
 
 /// MUTATIONS ///
@@ -859,11 +854,12 @@ export function useOrganizationAIAdoptionTimeseries(
 
 export function useOrganizationTrial(organizationId: string, options?: { enabled?: boolean }) {
   const trpc = useTRPC();
+  const trialStatusHydrated = useOrganizationTrialStatusHydrated();
   return useQuery(
     trpc.organizations.trialStatus.queryOptions(
       { organizationId },
       {
-        enabled: options?.enabled,
+        enabled: trialStatusHydrated && (options?.enabled ?? true),
         trpc: {
           context: {
             skipBatch: true,

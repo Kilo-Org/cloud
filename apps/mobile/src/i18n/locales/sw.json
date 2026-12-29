@@ -465,7 +465,11 @@
         "disableConfirm": "Tumia vitambulisho vya modeli vya mtoa huduma",
         "enabled": "Ufunguo sasa unatumikia vitambulisho vya modeli vya katalogi ya Kilo",
         "disabled": "Ufunguo sasa unatumikia vitambulisho vya modeli vya mtoa huduma"
-      }
+      },
+      "priority": "Kipaumbele {{position}}",
+      "moveUp": "Sogeza {{provider}} juu",
+      "moveDown": "Sogeza {{provider}} chini",
+      "reordered": "{{provider}} imesogezwa hadi kipaumbele {{position}} kati ya {{total}}."
     },
     "dataExport": {
       "title": "Data yako",
@@ -1661,6 +1665,28 @@
       "limit": "Unaweza kuruka hadi {{max}} matawi katika hazina zote.",
       "count_one": "tawi {{displayCount}}",
       "count_other": "matawi {{displayCount}}"
+    },
+    "bitbucketOAuth": {
+      "title": "Muunganisho wa Bitbucket",
+      "attentionTitle": "Ufikiaji wa Bitbucket unahitaji uangalizi",
+      "attentionOverviewDescription": "Muunganisho huu wa Bitbucket unahitaji uangalizi kabla ya hazina kupatikana.",
+      "reconnectDescription": "Muunganisho wa Bitbucket OAuth hauwezi kutumia kitambulisho chake cha sasa. Tenganisha Bitbucket na Kilo, kisha iunganishe tena kwa OAuth.",
+      "readOnlyTitle": "Muunganisho wa shirika wa kusoma tu",
+      "readOnlyWorkspaceSelection": "Unaweza kuona muunganisho wa Bitbucket. Mmiliki wa shirika au msimamizi wa malipo lazima achague nafasi ya kazi kabla ya ufikiaji wa hazina kupatikana.",
+      "readOnlyReconnect": "Unaweza kuona muunganisho wa Bitbucket. Mmiliki wa shirika au msimamizi wa malipo lazima atenganishe Bitbucket na kuiunganisha tena kwa OAuth.",
+      "waitingOtherUserTitle": "Uchaguzi wa nafasi ya kazi unasubiri mtumiaji mwingine",
+      "waitingOtherUserDescription": "Ni mtumiaji pekee aliyeunganisha Bitbucket anayeweza kuchagua nafasi ya kazi. Mwombe aichague kabla ya ufikiaji wa hazina kupatikana.",
+      "noWorkspacesTitle": "Hakuna nafasi za kazi za Bitbucket zinazopatikana",
+      "noWorkspacesDescription": "Tenganisha Bitbucket, kisha unganisha tena OAuth kwa akaunti inayoweza kufikia nafasi ya kazi.",
+      "chooseWorkspaceTitle": "Chagua nafasi ya kazi",
+      "chooseWorkspaceDescription": "Chagua nafasi ya kazi ya Bitbucket ambayo shirika hili la Kilo linapaswa kutumia.",
+      "workspaceGroupLabel": "Nafasi ya kazi ya Bitbucket",
+      "selectWorkspace": "Chagua nafasi ya kazi",
+      "selectFailed": "Imeshindikana kuchagua nafasi ya kazi ya Bitbucket. Jaribu tena.",
+      "manageConnection": "Simamia muunganisho",
+      "disconnectTitle": "Tenganisha Bitbucket?",
+      "disconnectMessage": "Kilo itaacha kukagua maombi ya kuvuta ya Bitbucket kwa shirika hili. Unaweza kuunganisha tena wakati wowote.",
+      "disconnectFailed": "Imeshindikana kutenganisha Bitbucket. Jaribu tena."
     }
   },
   "securityAgent": {
@@ -2665,7 +2691,11 @@
         "options": "Chaguo"
       },
       "fileDiagnostics": "Uchunguzi wa faili",
-      "diagnosticError": "Hitilafu"
+      "diagnosticError": "Hitilafu",
+      "loadingFullOutput": "Inaonyesha onyesho la awali. Inapakia matokeo kamili…",
+      "fullOutputUnavailable": "Matokeo kamili hayapatikani tena. Inaonyesha onyesho la awali.",
+      "fullOutputTooLarge": "Matokeo kamili ni makubwa mno kuonyeshwa hapa. Inaonyesha onyesho la awali.",
+      "fullOutputFailed": "Imeshindikana kupakia matokeo kamili. Inaonyesha onyesho la awali."
     },
     "messageErrorBoundary": {
       "failedToRender": "Imeshindikana kuonyesha maudhui."
@@ -5100,7 +5130,24 @@
     "activeUsers": "Watumiaji amilifu",
     "activeBots": "Boti amilifu",
     "activeBotsCount_one": "+ {{displayCount}} boti",
-    "activeBotsCount_other": "+ {{displayCount}} boti"
+    "activeBotsCount_other": "+ {{displayCount}} boti",
+    "featureAdoption": {
+      "title": "Kupitishwa kwa vipengele",
+      "description": "Tazama ni vipengele gani vya shirika vilivyowekwa au vilivyotumika.",
+      "featuresAdopted": "vipengele vilivyopitishwa",
+      "progressA11y": "{{percent}}% ya vipengele vimepitishwa",
+      "emptyTitle": "Hakuna data ya kupitishwa kwa vipengele bado",
+      "emptyDescription": "Maelezo ya kupitishwa yanaonekana mara shirika linapoweka au kutumia kipengele cha Enterprise.",
+      "notEnabled": "Hakijawashwa",
+      "notUsed": "Hakijatumika",
+      "sourceControlTitle": "Udhibiti wa vyanzo",
+      "sourceControlDescription": "Unganisha GitHub au GitLab ili kuleta repositori na mitiririko ya kazi ya uendelezaji ndani ya Kilo.",
+      "codeReviewerDescription": "Endesha ukaguzi unaosaidiwa na AI kwenye maombi ya kuvuta au maombi ya kuunganisha.",
+      "securityAgentDescription": "Fuatilia repositori kwa Ugunduzi wa Usalama na fursa za kurekebisha.",
+      "teamWorkflowTitle": "Mtiririko wa kazi wa timu",
+      "teamWorkflowDescription": "Unganisha Slack, Discord, au Linear ili kuleta Kilo katika mtiririko wa kazi wa timu yako.",
+      "cloudAgentDescription": "Anzisha kikao cha Wakala wa Wingu kwa kazi ya uendelezaji ya shirika."
+    }
   },
   "integrations": {
     "title": "Miunganisho",
@@ -5233,7 +5280,10 @@
         "authHeaderRequired": "Weka jina la kichwa.",
         "authSecretRequired": "Weka siri inayoshirikiwa.",
         "authSecretTooShort": "Tumia angalau herufi 16."
-      }
+      },
+      "skipIfRunning": "Ruka ikiwa utekelezaji wa awali bado unaendelea",
+      "skipIfRunningDescriptionWebhook": "Maombi ya ndoano ya wavuti hupokelewa na kurukwa wakati utekelezaji unaendelea.",
+      "skipIfRunningDescriptionScheduled": "Utekelezaji ulioratibiwa hurukwa hadi utekelezaji wa sasa uishe."
     }
   },
   "sessionShare": {

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- Direct-invocation card tests share one renderer harness. */
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -288,6 +289,66 @@ describe('PatchToolCardBody — preview routing', () => {
       el => (el.props as { value?: unknown }).value === 'something went wrong'
     );
     expect(errorInputs).toHaveLength(1);
+  });
+
+  it('renders marker summary paths and a truncation notice for a previewed patch', () => {
+    buildToolPatchModel.mockReturnValue(null);
+    const part = makePatchPart({
+      patchText: '*** Begin Patch\n*** Update File: src/a.ts',
+      status: 'error',
+      error: 'patch failed',
+    });
+    Object.defineProperty(part, 'cloudDetail', {
+      value: {
+        version: 1,
+        revision: 2,
+        omitted: ['input.patchText'],
+        omittedCount: 1,
+        omittedBytes: 4096,
+        summary: { paths: ['src/a.ts', 'src/b.ts'] },
+      },
+      enumerable: true,
+    });
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = PatchToolCardBody({ part }) as unknown as React.ReactElement;
+    expect(findByType(root, 'GenericToolCardBody')).toHaveLength(0);
+    expect(findByType(root, 'ToolPatchPreview')).toHaveLength(0);
+    const texts = findByType(root, 'Text').map(el => (el.props as { children?: unknown }).children);
+    expect(texts).toContain('src/a.ts');
+    expect(texts).toContain('src/b.ts');
+    const truncation = findByType(root, 'Text').filter(
+      el => (el.props as { children?: unknown }).children === 'common.truncated'
+    );
+    expect(truncation).toHaveLength(1);
+    const truncationProps = truncation[0]?.props as { accessibilityLabel?: unknown } | undefined;
+    expect(truncationProps?.accessibilityLabel).toBe('common.contentTruncated');
+    const errorInputs = findByType(root, 'TextInput').filter(
+      el => (el.props as { value?: unknown }).value === 'patch failed'
+    );
+    expect(errorInputs).toHaveLength(1);
+  });
+
+  it('lists one row for a moved file named by marker summary paths', () => {
+    buildToolPatchModel.mockReturnValue(null);
+    const part = makePatchPart({
+      patchText: '*** Begin Patch\n*** Update File: src/a.ts\n*** Move to: src/b.ts\n@@\n+partial',
+    });
+    Object.defineProperty(part, 'cloudDetail', {
+      value: {
+        version: 1,
+        revision: 2,
+        omitted: ['input.patchText'],
+        omittedCount: 1,
+        omittedBytes: 4096,
+        summary: { paths: ['src/a.ts', 'src/b.ts'] },
+      },
+      enumerable: true,
+    });
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = PatchToolCardBody({ part }) as unknown as React.ReactElement;
+    const texts = findByType(root, 'Text').map(el => (el.props as { children?: unknown }).children);
+    expect(texts).toContain('src/a.ts');
+    expect(texts).not.toContain('src/b.ts');
   });
 
   it('leaves the single error line to the generic body for garbage input (no duplication)', () => {

@@ -467,7 +467,11 @@
         "disableConfirm": "Uporabi ID-je modelov ponudnika",
         "enabled": "Ključ zdaj omogoča ID-je modelov iz kataloga Kilo",
         "disabled": "Ključ zdaj omogoča ID-je modelov ponudnika"
-      }
+      },
+      "priority": "Prioriteta {{position}}",
+      "moveUp": "Premakni {{provider}} navzgor",
+      "moveDown": "Premakni {{provider}} navzdol",
+      "reordered": "{{provider}} premaknjen na prioriteto {{position}} od {{total}}."
     },
     "dataExport": {
       "title": "Tvoji podatki",
@@ -1723,6 +1727,28 @@
       "count_two": "{{displayCount}} veji",
       "count_few": "{{displayCount}} veje",
       "count_other": "{{displayCount}} vej"
+    },
+    "bitbucketOAuth": {
+      "title": "Povezava z Bitbucketom",
+      "attentionTitle": "Dostop do Bitbucketa zahteva pozornost",
+      "attentionOverviewDescription": "Ta povezava z Bitbucketom zahteva pozornost, preden bodo skladišča na voljo.",
+      "reconnectDescription": "Povezava Bitbucket OAuth ne more uporabiti svoje trenutne poverilnice. Odklopi Bitbucket od Kilo, nato ga znova poveži z OAuth.",
+      "readOnlyTitle": "Integracija organizacije samo za branje",
+      "readOnlyWorkspaceSelection": "Povezavo z Bitbucketom lahko ogledaš. Lastnik organizacije ali upravitelj obračuna mora izbrati delovni prostor, preden bo dostop do skladišč na voljo.",
+      "readOnlyReconnect": "Povezavo z Bitbucketom lahko ogledaš. Lastnik organizacije ali upravitelj obračuna mora odklopiti Bitbucket in ga znova povezati z OAuth.",
+      "waitingOtherUserTitle": "Izbiranje delovnega prostora čaka drugega uporabnika",
+      "waitingOtherUserDescription": "Delovni prostor lahko izbere samo uporabnik, ki je povezal Bitbucket. Prosi ga, naj ga izbere, preden bo dostop do skladišč na voljo.",
+      "noWorkspacesTitle": "Na voljo ni nobenega delovnega prostora Bitbucket",
+      "noWorkspacesDescription": "Odklopi Bitbucket, nato znova poveži OAuth z računom, ki ima dostop do delovnega prostora.",
+      "chooseWorkspaceTitle": "Izberi delovni prostor",
+      "chooseWorkspaceDescription": "Izberi delovni prostor Bitbucket, ki naj ga uporablja ta organizacija Kilo.",
+      "workspaceGroupLabel": "Delovni prostor Bitbucket",
+      "selectWorkspace": "Izberi delovni prostor",
+      "selectFailed": "Delovnega prostora Bitbucket ni bilo mogoče izbrati. Poskusi znova.",
+      "manageConnection": "Upravljaj povezavo",
+      "disconnectTitle": "Odklopim Bitbucket?",
+      "disconnectMessage": "Kilo bo prenehal pregledovati pull zahtevke Bitbucketa za to organizacijo. Znova ga lahko povežeš kadar koli.",
+      "disconnectFailed": "Bitbucketa ni bilo mogoče odklopiti. Poskusi znova."
     }
   },
   "securityAgent": {
@@ -2773,7 +2799,11 @@
         "options": "Možnosti"
       },
       "fileDiagnostics": "Diagnostika datotek",
-      "diagnosticError": "Napaka"
+      "diagnosticError": "Napaka",
+      "loadingFullOutput": "Prikazan je predogled. Nalaganje celotnega izhoda…",
+      "fullOutputUnavailable": "Celotni izhod ni več na voljo. Prikazan je predogled.",
+      "fullOutputTooLarge": "Celotni izhod je prevelik za prikaz tukaj. Prikazan je predogled.",
+      "fullOutputFailed": "Celotnega izhoda ni bilo mogoče naložiti. Prikazan je predogled."
     },
     "messageErrorBoundary": {
       "failedToRender": "Vsebine ni bilo mogoče prikazati."
@@ -5292,7 +5322,24 @@
     "activeBotsCount_one": "+ {{displayCount}} robot",
     "activeBotsCount_two": "+ {{displayCount}} robota",
     "activeBotsCount_few": "+ {{displayCount}} roboti",
-    "activeBotsCount_other": "+ {{displayCount}} robotov"
+    "activeBotsCount_other": "+ {{displayCount}} robotov",
+    "featureAdoption": {
+      "title": "Uvajanje funkcij",
+      "description": "Poglejte, katere funkcije organizacije so konfigurirane ali so bile uporabljene.",
+      "featuresAdopted": "uvedene funkcije",
+      "progressA11y": "{{percent}} % funkcij je uvedenih",
+      "emptyTitle": "Podatkov o uvajanju funkcij še ni",
+      "emptyDescription": "Podrobnosti o uvajanju se prikažejo, ko organizacija konfigurira ali uporabi funkcijo Enterprise.",
+      "notEnabled": "Ni omogočeno",
+      "notUsed": "Ni uporabljeno",
+      "sourceControlTitle": "Nadzor različic",
+      "sourceControlDescription": "Povežite GitHub ali GitLab, da v Kilo vključite repozitorije in razvojne poteke dela.",
+      "codeReviewerDescription": "Izvajajte preglede s pomočjo umetne inteligence za zahteve za povlek ali zahteve za združitev.",
+      "securityAgentDescription": "Spremljajte repozitorije za varnostne ugotovitve in priložnosti za odpravo.",
+      "teamWorkflowTitle": "Ekipni potek dela",
+      "teamWorkflowDescription": "Povežite Slack, Discord ali Linear, da Kilo vključite v potek dela svoje ekipe.",
+      "cloudAgentDescription": "Začnite sejo Cloud Agent za razvojno delo organizacije."
+    }
   },
   "integrations": {
     "title": "Integracije",
@@ -5425,7 +5472,10 @@
         "authHeaderRequired": "Vnesite ime zaglavja.",
         "authSecretRequired": "Vnesite skupno skrivnost.",
         "authSecretTooShort": "Uporabite vsaj 16 znakov."
-      }
+      },
+      "skipIfRunning": "Preskoči, če prejšnje izvajanje še poteka",
+      "skipIfRunningDescriptionWebhook": "Med potekom izvajanja se zahteve spletnega kavlja potrdijo in preskočijo.",
+      "skipIfRunningDescriptionScheduled": "Načrtovana izvajanja se preskočijo, dokler trenutno izvajanje ni končano."
     }
   },
   "sessionShare": {

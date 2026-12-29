@@ -528,6 +528,7 @@ describe('pending sign-ups', () => {
         checkedAccountId: accountId,
         checkedDomain: primaryEmail.slice(primaryEmail.lastIndexOf('@') + 1).toLowerCase(),
         required: false,
+        liveAuthority: async () => ({ outcome: 'not_found' as const }),
       });
       const contender = second.completeSignUp(completion(id, cookieHash, accountId));
       await waitUntilBlocked(secondPid);

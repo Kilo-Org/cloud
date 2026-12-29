@@ -465,7 +465,11 @@
         "disableConfirm": "வழங்குநர் மாதிரி IDகளைப் பயன்படுத்தவும்",
         "enabled": "விசை இப்போது Kilo பட்டியல் மாதிரி IDகளை வழங்குகிறது",
         "disabled": "விசை இப்போது வழங்குநர் மாதிரி IDகளை வழங்குகிறது"
-      }
+      },
+      "priority": "முன்னுரிமை {{position}}",
+      "moveUp": "{{provider}} ஐ மேலே நகர்த்தவும்",
+      "moveDown": "{{provider}} ஐ கீழே நகர்த்தவும்",
+      "reordered": "{{provider}} {{total}} இல் முன்னுரிமை {{position}} க்கு நகர்த்தப்பட்டது."
     },
     "dataExport": {
       "title": "உங்கள் தரவு",
@@ -1661,6 +1665,28 @@
       "limit": "எல்லாக் களஞ்சியங்களிலும் {{max}} கிளைகள் வரை தவிர்க்கலாம்.",
       "count_one": "{{displayCount}} கிளை",
       "count_other": "{{displayCount}} கிளைகள்"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket இணைப்பு",
+      "attentionTitle": "Bitbucket அணுகலுக்கு கவனம் தேவை",
+      "attentionOverviewDescription": "களஞ்சியங்கள் கிடைக்கும் முன் இந்த Bitbucket இணைப்புக்கு கவனம் தேவை.",
+      "reconnectDescription": "Bitbucket OAuth இணைப்பு அதன் தற்போதைய சான்றைப் பயன்படுத்த முடியாது. Kilo-விலிருந்து Bitbucket இணைப்பைத் துண்டித்து, பிறகு OAuth மூலம் மீண்டும் இணைக்கவும்.",
+      "readOnlyTitle": "படிக்க மட்டும் நிறுவன ஒருங்கிணைப்பு",
+      "readOnlyWorkspaceSelection": "நீங்கள் Bitbucket இணைப்பைப் பார்க்க முடியும். களஞ்சிய அணுகல் கிடைக்கும் முன் நிறுவன உரிமையாளர் அல்லது பில்லிங் மேலாளர் ஒரு பணியிடத்தைத் தேர்ந்தெடுக்க வேண்டும்.",
+      "readOnlyReconnect": "நீங்கள் Bitbucket இணைப்பைப் பார்க்க முடியும். நிறுவன உரிமையாளர் அல்லது பில்லிங் மேலாளர் Bitbucket இணைப்பைத் துண்டித்து, OAuth மூலம் மீண்டும் இணைக்க வேண்டும்.",
+      "waitingOtherUserTitle": "பணியிடத் தேர்வு மற்றொரு பயனருக்காகக் காத்திருக்கிறது",
+      "waitingOtherUserDescription": "Bitbucket-ஐ இணைத்த பயனர் மட்டுமே பணியிடத்தைத் தேர்ந்தெடுக்க முடியும். களஞ்சிய அணுகல் கிடைக்கும் முன் அதைத் தேர்ந்தெடுக்க அவரிடம் கேளுங்கள்.",
+      "noWorkspacesTitle": "Bitbucket பணியிடங்கள் எதுவும் கிடைக்கவில்லை",
+      "noWorkspacesDescription": "Bitbucket இணைப்பைத் துண்டித்து, பணியிடத்தை அணுகக்கூடிய கணக்குடன் OAuth-ஐ மீண்டும் இணைக்கவும்.",
+      "chooseWorkspaceTitle": "பணியிடத்தைத் தேர்ந்தெடுக்கவும்",
+      "chooseWorkspaceDescription": "இந்த Kilo நிறுவனம் பயன்படுத்த வேண்டிய Bitbucket பணியிடத்தைத் தேர்ந்தெடுக்கவும்.",
+      "workspaceGroupLabel": "Bitbucket பணியிடம்",
+      "selectWorkspace": "பணியிடத்தைத் தேர்ந்தெடுக்கவும்",
+      "selectFailed": "Bitbucket பணியிடத்தைத் தேர்ந்தெடுக்க முடியவில்லை. மீண்டும் முயற்சிக்கவும்.",
+      "manageConnection": "இணைப்பை நிர்வகிக்கவும்",
+      "disconnectTitle": "Bitbucket இணைப்பைத் துண்டிக்கவா?",
+      "disconnectMessage": "இந்த நிறுவனத்திற்கான Bitbucket PR-களை Kilo மதிப்பாய்வு செய்வதை நிறுத்தும். எப்போது வேண்டுமானாலும் மீண்டும் இணைக்கலாம்.",
+      "disconnectFailed": "Bitbucket இணைப்பைத் துண்டிக்க முடியவில்லை. மீண்டும் முயற்சிக்கவும்."
     }
   },
   "securityAgent": {
@@ -2665,7 +2691,11 @@
         "options": "விருப்பங்கள்"
       },
       "fileDiagnostics": "கோப்பு நோயறிதல்",
-      "diagnosticError": "பிழை"
+      "diagnosticError": "பிழை",
+      "loadingFullOutput": "முன்னோட்டம் காட்டப்படுகிறது. முழு வெளியீடு ஏற்றப்படுகிறது…",
+      "fullOutputUnavailable": "முழு வெளியீடு இனி கிடைக்கவில்லை. முன்னோட்டம் காட்டப்படுகிறது.",
+      "fullOutputTooLarge": "இங்கே காட்ட முழு வெளியீடு மிகப் பெரியது. முன்னோட்டம் காட்டப்படுகிறது.",
+      "fullOutputFailed": "முழு வெளியீட்டை ஏற்ற முடியவில்லை. முன்னோட்டம் காட்டப்படுகிறது."
     },
     "messageErrorBoundary": {
       "failedToRender": "உள்ளடக்கத்தைக் காட்ட முடியவில்லை."
@@ -5100,7 +5130,24 @@
     "activeUsers": "செயலில் உள்ள பயனர்கள்",
     "activeBots": "செயலில் உள்ள போட்கள்",
     "activeBotsCount_one": "+ {{displayCount}} போட்",
-    "activeBotsCount_other": "+ {{displayCount}} போட்கள்"
+    "activeBotsCount_other": "+ {{displayCount}} போட்கள்",
+    "featureAdoption": {
+      "title": "அம்ச ஏற்பு",
+      "description": "நிறுவனத்தின் எந்த அம்சங்கள் கட்டமைக்கப்பட்டுள்ளன அல்லது பயன்படுத்தப்பட்டுள்ளன என்பதைப் பார்க்கவும்.",
+      "featuresAdopted": "ஏற்கப்பட்ட அம்சங்கள்",
+      "progressA11y": "அம்சங்களில் {{percent}}% ஏற்கப்பட்டுள்ளன",
+      "emptyTitle": "அம்ச ஏற்புத் தரவு இன்னும் இல்லை",
+      "emptyDescription": "நிறுவனம் ஒரு எண்டர்பிரைஸ் அம்சத்தைக் கட்டமைத்தாலோ பயன்படுத்தினாலோ ஏற்பு விவரங்கள் தோன்றும்.",
+      "notEnabled": "இயக்கப்படவில்லை",
+      "notUsed": "பயன்படுத்தப்படவில்லை",
+      "sourceControlTitle": "மூலக் கட்டுப்பாடு",
+      "sourceControlDescription": "களஞ்சியங்களையும் மேம்பாட்டுப் பணிப்பாய்வுகளையும் Kilo-வுக்குள் கொண்டுவர GitHub அல்லது GitLab-ஐ இணைக்கவும்.",
+      "codeReviewerDescription": "இழு கோரிக்கைகள் அல்லது இணைப்புக் கோரிக்கைகளில் AI உதவியுடன் மதிப்பாய்வுகளை இயக்கவும்.",
+      "securityAgentDescription": "பாதுகாப்புக் கண்டுபிடிப்புகள் மற்றும் தீர்வு வாய்ப்புகளுக்காகக் களஞ்சியங்களைக் கண்காணிக்கவும்.",
+      "teamWorkflowTitle": "குழுப் பணிப்பாய்வு",
+      "teamWorkflowDescription": "Kilo-வை உங்கள் குழுப் பணிப்பாய்வுக்குள் கொண்டுவர Slack, Discord அல்லது Linear-ஐ இணைக்கவும்.",
+      "cloudAgentDescription": "நிறுவன மேம்பாட்டுப் பணிகளுக்காக Cloud Agent அமர்வைத் தொடங்கவும்."
+    }
   },
   "integrations": {
     "title": "ஒருங்கிணைப்புகள்",
@@ -5233,7 +5280,10 @@
         "authHeaderRequired": "தலைப்பின் பெயரை உள்ளிடவும்.",
         "authSecretRequired": "பகிரப்பட்ட ரகசியத்தை உள்ளிடவும்.",
         "authSecretTooShort": "குறைந்தது 16 எழுத்துகளைப் பயன்படுத்தவும்."
-      }
+      },
+      "skipIfRunning": "முந்தைய இயக்கம் இன்னும் நடந்துகொண்டிருந்தால் தவிர்க்கவும்",
+      "skipIfRunningDescriptionWebhook": "இயக்கம் நடந்துகொண்டிருக்கும்போது வெப்ஹூக் கோரிக்கைகள் ஏற்கப்பட்டு தவிர்க்கப்படும்.",
+      "skipIfRunningDescriptionScheduled": "தற்போதைய இயக்கம் முடியும் வரை அட்டவணை இயக்கங்கள் தவிர்க்கப்படும்."
     }
   },
   "sessionShare": {

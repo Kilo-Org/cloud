@@ -465,7 +465,11 @@
         "disableConfirm": "ناسنامەکانی مۆدێلی دابینکەر بەکاربهێنە",
         "enabled": "کلیلەکە ئێستا خزمەتی ناسنامەکانی مۆدێلی کەتەلۆگی Kilo دەکات",
         "disabled": "کلیلەکە ئێستا خزمەتی ناسنامەکانی مۆدێلی دابینکەر دەکات"
-      }
+      },
+      "priority": "پێشینە {{position}}",
+      "moveUp": "{{provider}} بجووڵێنە بۆ سەرەوە",
+      "moveDown": "{{provider}} بجووڵێنە بۆ خوارەوە",
+      "reordered": "{{provider}} گوازرایەوە بۆ پێشینەی {{position}} لە {{total}}."
     },
     "dataExport": {
       "title": "داتاکانت",
@@ -1661,6 +1665,28 @@
       "limit": "دەتوانیت تا {{max}} لق لە هەموو کۆگاکاندا بپەڕێنیتەوە.",
       "count_one": "{{displayCount}} لق",
       "count_other": "{{displayCount}} لق"
+    },
+    "bitbucketOAuth": {
+      "title": "پەیوەندی Bitbucket",
+      "attentionTitle": "دەستگەیشتن بە Bitbucket پێویستی بە سەرنجە",
+      "attentionOverviewDescription": "ئەم پەیوەندییەی Bitbucket پێویستی بە سەرنجە پێش ئەوەی کۆگاکان بەردەست بن.",
+      "reconnectDescription": "پەیوەندی OAuth ی Bitbucket ناتوانێت بڕوانامەی ئێستای خۆی بەکاربهێنێت. پەیوەندی Bitbucket لە Kilo بپچڕێنە، پاشان دووبارە بە OAuth پەیوەندی بکە.",
+      "readOnlyTitle": "یەکخستنی ڕێکخراو بە تەنها خوێندنەوە",
+      "readOnlyWorkspaceSelection": "دەتوانیت پەیوەندیی Bitbucket ببینیت. پێویستە خاوەنی ڕێکخراو یان بەڕێوەبەری خەرجی بۆشایی کارێک هەڵبژێرێت پێش ئەوەی دەستگەیشتن بە کۆگاکان بەردەست بێت.",
+      "readOnlyReconnect": "دەتوانیت پەیوەندیی Bitbucket ببینیت. پێویستە خاوەنی ڕێکخراو یان بەڕێوەبەری خەرجی پەیوەندی Bitbucket بپچڕێنێت و دووبارە بە OAuth پەیوەندی بکات.",
+      "waitingOtherUserTitle": "هەڵبژاردنی بۆشایی کار چاوەڕوانی بەکارهێنەرێکی ترە",
+      "waitingOtherUserDescription": "تەنها ئەو بەکارهێنەرەی کە Bitbucket ی بەستووە دەتوانێت بۆشایی کار هەڵبژێرێت. داوای لێبکە هەڵیبژێرێت پێش ئەوەی دەستگەیشتن بە کۆگاکان بەردەست بێت.",
+      "noWorkspacesTitle": "هیچ بۆشایی کارێکی Bitbucket بەردەست نییە",
+      "noWorkspacesDescription": "پەیوەندی Bitbucket بپچڕێنە، پاشان دووبارە OAuth ببەستە بە هەژمارێک کە دەتوانێت دەستگەیشتن بە بۆشایی کار هەبێت.",
+      "chooseWorkspaceTitle": "بۆشایی کار هەڵبژێرە",
+      "chooseWorkspaceDescription": "ئەو بۆشایی کارەی Bitbucket هەڵبژێرە کە ئەم ڕێکخراوەی Kilo دەبێت بەکاریبهێنێت.",
+      "workspaceGroupLabel": "بۆشایی کاری Bitbucket",
+      "selectWorkspace": "بۆشایی کار هەڵبژێرە",
+      "selectFailed": "نەتوانرا بۆشایی کاری Bitbucket هەڵبژێردرێت. دووبارە هەوڵبدە.",
+      "manageConnection": "پەیوەندی بەڕێوە ببە",
+      "disconnectTitle": "پەیوەندی Bitbucket بپچڕێنرێت؟",
+      "disconnectMessage": "Kilo پێداچوونەوە بە داواکارییەکانی هێنانی Bitbucket بۆ ئەم ڕێکخراوە دەوەستێنێت. دەتوانیت هەر کاتێک دووبارە پەیوەندی بکەیت.",
+      "disconnectFailed": "نەتوانرا پەیوەندی Bitbucket بپچڕێنرێت. دووبارە هەوڵبدە."
     }
   },
   "securityAgent": {
@@ -2665,7 +2691,11 @@
         "options": "بژاردەکان"
       },
       "fileDiagnostics": "پشکنینەکانی فایل",
-      "diagnosticError": "هەڵە"
+      "diagnosticError": "هەڵە",
+      "loadingFullOutput": "پێشبینین پیشان دەدرێت. دەرچووی تەواو بار دەکرێت…",
+      "fullOutputUnavailable": "دەرچووی تەواو چیتر بەردەست نییە. پێشبینین پیشان دەدرێت.",
+      "fullOutputTooLarge": "دەرچووی تەواو زۆر گەورەیە بۆ ئەوەی لێرە پیشان بدرێت. پێشبینین پیشان دەدرێت.",
+      "fullOutputFailed": "نەتوانرا دەرچووی تەواو بار بکرێت. پێشبینین پیشان دەدرێت."
     },
     "messageErrorBoundary": {
       "failedToRender": "نەتوانرا ناوەڕۆکەکە نیشان بدرێت."
@@ -5100,7 +5130,24 @@
     "activeUsers": "بەکارهێنەرانی چالاک",
     "activeBots": "بۆتەکانی چالاک",
     "activeBotsCount_one": "+ {{displayCount}} بۆت",
-    "activeBotsCount_other": "+ {{displayCount}} بۆت"
+    "activeBotsCount_other": "+ {{displayCount}} بۆت",
+    "featureAdoption": {
+      "title": "وەرگرتنی تایبەتمەندی",
+      "description": "ببینە کام لە تایبەتمەندییەکانی ڕێکخراو ڕێکخراون یان بەکارهاتوون.",
+      "featuresAdopted": "تایبەتمەندی وەرگیراو",
+      "progressA11y": "{{percent}}٪ لە تایبەتمەندییەکان وەرگیراون",
+      "emptyTitle": "هێشتا هیچ داتای وەرگرتنی تایبەتمەندی نییە",
+      "emptyDescription": "وردەکارییەکانی وەرگرتن دەردەکەون کاتێک ڕێکخراو تایبەتمەندییەکی Enterprise ڕێکدەخات یان بەکاری دەهێنێت.",
+      "notEnabled": "چالاک نەکراوە",
+      "notUsed": "بەکارنەهاتووە",
+      "sourceControlTitle": "کۆنترۆڵی سەرچاوە",
+      "sourceControlDescription": "GitHub یان GitLab ببەستە بۆ ئەوەی کۆگاکان و ڕەوتی کارەکانی گەشەپێدان بێنە ناو Kilo.",
+      "codeReviewerDescription": "پێداچوونەوەی یارمەتیدراو بە AI لەسەر داواکارییەکانی pull یان داواکارییەکانی merge ئەنجام بدە.",
+      "securityAgentDescription": "چاودێری کۆگاکان بکە بۆ دۆزینەوەکانی ئاسایش و هەلەکانی چارەسەرکردن.",
+      "teamWorkflowTitle": "ڕەوتی کاری تیم",
+      "teamWorkflowDescription": "Slack، Discord، یان Linear ببەستە بۆ ئەوەی Kilo بێنە ناو ڕەوتی کاری تیمەکەت.",
+      "cloudAgentDescription": "دانیشتنێکی Cloud Agent دەست پێبکە بۆ کاری گەشەپێدانی ڕێکخراو."
+    }
   },
   "integrations": {
     "title": "یەکخستنەکان",
@@ -5233,7 +5280,10 @@
         "authHeaderRequired": "ناوی هێدەر بنووسە۔",
         "authSecretRequired": "نهێنیی هاوبەش بنووسە۔",
         "authSecretTooShort": "کەمترین 16 پیت بەکاربهێنە۔"
-      }
+      },
+      "skipIfRunning": "پەڕاندن ئەگەر ڕاکردنێکی پێشوو هێشتا بەڕێوەدەچێت",
+      "skipIfRunningDescriptionWebhook": "کاتێک ڕاکردنێک بەڕێوەدەچێت، داواکارییەکانی وێبهووک وەڵام دەدرێنەوە و پەڕێنرێنەوە.",
+      "skipIfRunningDescriptionScheduled": "ڕاکردنە خشتەییەکان پەڕێنرێنەوە تا ڕاکردنی ئێستا تەواو دەبێت."
     }
   },
   "sessionShare": {

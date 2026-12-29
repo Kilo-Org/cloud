@@ -466,7 +466,11 @@
         "disableConfirm": "Usar IDs de modelos del proveedor",
         "enabled": "La clave ahora sirve IDs de modelos del catálogo de Kilo",
         "disabled": "La clave ahora sirve IDs de modelos del proveedor"
-      }
+      },
+      "priority": "Prioridad {{position}}",
+      "moveUp": "Mover {{provider}} arriba",
+      "moveDown": "Mover {{provider}} abajo",
+      "reordered": "{{provider}} se movió a la prioridad {{position}} de {{total}}."
     },
     "dataExport": {
       "title": "Tus datos",
@@ -1104,6 +1108,28 @@
       "count_one": "{{displayCount}} rama",
       "count_many": "{{displayCount}} ramas",
       "count_other": "{{displayCount}} ramas"
+    },
+    "bitbucketOAuth": {
+      "title": "Conexión de Bitbucket",
+      "attentionTitle": "El acceso a Bitbucket necesita atención",
+      "attentionOverviewDescription": "Esta conexión de Bitbucket necesita atención antes de que los repositorios estén disponibles.",
+      "reconnectDescription": "La conexión OAuth de Bitbucket no puede usar su credencial actual. Desconecta Bitbucket de Kilo y vuelve a conectarlo con OAuth.",
+      "readOnlyTitle": "Integración de organización de solo lectura",
+      "readOnlyWorkspaceSelection": "Puedes ver la conexión de Bitbucket. Un propietario de la organización o un gestor de facturación debe elegir un espacio de trabajo antes de que el acceso a los repositorios esté disponible.",
+      "readOnlyReconnect": "Puedes ver la conexión de Bitbucket. Un propietario de la organización o un gestor de facturación debe desconectar Bitbucket y volver a conectarlo con OAuth.",
+      "waitingOtherUserTitle": "La selección del espacio de trabajo está pendiente de otro usuario",
+      "waitingOtherUserDescription": "Solo el usuario que conectó Bitbucket puede elegir el espacio de trabajo. Pídele que lo seleccione antes de que el acceso a los repositorios esté disponible.",
+      "noWorkspacesTitle": "No hay espacios de trabajo de Bitbucket disponibles",
+      "noWorkspacesDescription": "Desconecta Bitbucket y vuelve a conectar OAuth con una cuenta que pueda acceder al espacio de trabajo.",
+      "chooseWorkspaceTitle": "Elegir espacio de trabajo",
+      "chooseWorkspaceDescription": "Selecciona el espacio de trabajo de Bitbucket que debe usar esta organización de Kilo.",
+      "workspaceGroupLabel": "Espacio de trabajo de Bitbucket",
+      "selectWorkspace": "Seleccionar espacio de trabajo",
+      "selectFailed": "No se pudo seleccionar el espacio de trabajo de Bitbucket. Inténtalo de nuevo.",
+      "manageConnection": "Gestionar conexión",
+      "disconnectTitle": "¿Desconectar Bitbucket?",
+      "disconnectMessage": "Kilo dejará de revisar las solicitudes de extracción de Bitbucket para esta organización. Puedes volver a conectarlo en cualquier momento.",
+      "disconnectFailed": "No se pudo desconectar Bitbucket. Inténtalo de nuevo."
     }
   },
   "securityAgent": {
@@ -2131,7 +2157,11 @@
         "options": "Opciones"
       },
       "fileDiagnostics": "Diagnóstico de archivos",
-      "diagnosticError": "Error"
+      "diagnosticError": "Error",
+      "loadingFullOutput": "Mostrando una vista previa. Cargando la salida completa…",
+      "fullOutputUnavailable": "La salida completa ya no está disponible. Mostrando una vista previa.",
+      "fullOutputTooLarge": "La salida completa es demasiado grande para mostrarla aquí. Mostrando una vista previa.",
+      "fullOutputFailed": "No se pudo cargar la salida completa. Mostrando una vista previa."
     },
     "messageErrorBoundary": {
       "failedToRender": "No se pudo mostrar el contenido."
@@ -5196,7 +5226,24 @@
     "activeBots": "Bots activos",
     "activeBotsCount_one": "+ {{displayCount}} bot activo",
     "activeBotsCount_many": "+ {{displayCount}} bots activos",
-    "activeBotsCount_other": "+ {{displayCount}} bots activos"
+    "activeBotsCount_other": "+ {{displayCount}} bots activos",
+    "featureAdoption": {
+      "title": "Adopción de funciones",
+      "description": "Consulta qué funciones de la organización están configuradas o se han usado.",
+      "featuresAdopted": "funciones adoptadas",
+      "progressA11y": "{{percent}} % de funciones adoptadas",
+      "emptyTitle": "Aún no hay datos de adopción de funciones",
+      "emptyDescription": "Los detalles de adopción aparecen cuando la organización configura o usa una función Enterprise.",
+      "notEnabled": "No habilitada",
+      "notUsed": "No usada",
+      "sourceControlTitle": "Control de código fuente",
+      "sourceControlDescription": "Conecta GitHub o GitLab para incorporar repositorios y flujos de trabajo de desarrollo a Kilo.",
+      "codeReviewerDescription": "Ejecuta revisiones asistidas por IA en solicitudes de extracción o de fusión.",
+      "securityAgentDescription": "Supervisa repositorios en busca de hallazgos de seguridad y oportunidades de remediación.",
+      "teamWorkflowTitle": "Flujo de trabajo del equipo",
+      "teamWorkflowDescription": "Conecta Slack, Discord o Linear para integrar Kilo en el flujo de trabajo de tu equipo.",
+      "cloudAgentDescription": "Inicia una sesión de Cloud Agent para tareas de desarrollo de la organización."
+    }
   },
   "integrations": {
     "title": "Integraciones",
@@ -5329,7 +5376,10 @@
         "authHeaderRequired": "Introduce el nombre de la cabecera.",
         "authSecretRequired": "Introduce el secreto compartido.",
         "authSecretTooShort": "Usa al menos 16 caracteres."
-      }
+      },
+      "skipIfRunning": "Omitir si una ejecución anterior sigue en curso",
+      "skipIfRunningDescriptionWebhook": "Las solicitudes de webhook se confirman y se omiten mientras hay una ejecución en curso.",
+      "skipIfRunningDescriptionScheduled": "Las ejecuciones programadas se omiten hasta que finalice la ejecución actual."
     }
   },
   "sessionShare": {

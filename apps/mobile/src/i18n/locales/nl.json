@@ -465,7 +465,11 @@
         "disableConfirm": "Provider-model-ID's gebruiken",
         "enabled": "Sleutel levert nu Kilo-catalogusmodel-ID's",
         "disabled": "Sleutel levert nu provider-model-ID's"
-      }
+      },
+      "priority": "Prioriteit {{position}}",
+      "moveUp": "{{provider}} omhoog verplaatsen",
+      "moveDown": "{{provider}} omlaag verplaatsen",
+      "reordered": "{{provider}} verplaatst naar prioriteit {{position}} van {{total}}."
     },
     "dataExport": {
       "title": "Je gegevens",
@@ -1099,6 +1103,28 @@
       "limit": "Je kunt maximaal {{max}} vertakkingen overslaan in alle repositories.",
       "count_one": "{{displayCount}} vertakking",
       "count_other": "{{displayCount}} vertakkingen"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket-verbinding",
+      "attentionTitle": "Bitbucket-toegang heeft aandacht nodig",
+      "attentionOverviewDescription": "Deze Bitbucket-verbinding heeft aandacht nodig voordat repositories beschikbaar zijn.",
+      "reconnectDescription": "De Bitbucket OAuth-verbinding kan de huidige referentie niet gebruiken. Ontkoppel Bitbucket van Kilo en koppel het opnieuw met OAuth.",
+      "readOnlyTitle": "Alleen-lezen-integratie voor de organisatie",
+      "readOnlyWorkspaceSelection": "Je kunt de Bitbucket-verbinding bekijken. Een organisatie-eigenaar of factuurbeheerder moet een werkruimte kiezen voordat toegang tot repositories beschikbaar is.",
+      "readOnlyReconnect": "Je kunt de Bitbucket-verbinding bekijken. Een organisatie-eigenaar of factuurbeheerder moet Bitbucket ontkoppelen en het opnieuw met OAuth koppelen.",
+      "waitingOtherUserTitle": "Werkruimtekeuze wacht op een andere gebruiker",
+      "waitingOtherUserDescription": "Alleen de gebruiker die Bitbucket heeft gekoppeld, kan de werkruimte kiezen. Vraag die gebruiker om de werkruimte te selecteren voordat toegang tot repositories beschikbaar is.",
+      "noWorkspacesTitle": "Geen Bitbucket-werkruimten beschikbaar",
+      "noWorkspacesDescription": "Ontkoppel Bitbucket en koppel OAuth opnieuw met een account dat toegang heeft tot de werkruimte.",
+      "chooseWorkspaceTitle": "Werkruimte kiezen",
+      "chooseWorkspaceDescription": "Selecteer de Bitbucket-werkruimte die deze Kilo-organisatie moet gebruiken.",
+      "workspaceGroupLabel": "Bitbucket-werkruimte",
+      "selectWorkspace": "Werkruimte selecteren",
+      "selectFailed": "De Bitbucket-werkruimte kon niet worden geselecteerd. Probeer het opnieuw.",
+      "manageConnection": "Verbinding beheren",
+      "disconnectTitle": "Bitbucket ontkoppelen?",
+      "disconnectMessage": "Kilo stopt met het beoordelen van Bitbucket-pull requests voor deze organisatie. Je kunt op elk moment opnieuw koppelen.",
+      "disconnectFailed": "Bitbucket kon niet worden ontkoppeld. Probeer het opnieuw."
     }
   },
   "securityAgent": {
@@ -2103,7 +2129,11 @@
         "options": "Opties"
       },
       "fileDiagnostics": "Bestandsdiagnose",
-      "diagnosticError": "Fout"
+      "diagnosticError": "Fout",
+      "loadingFullOutput": "Voorvertoning wordt weergegeven. Volledige uitvoer laden…",
+      "fullOutputUnavailable": "De volledige uitvoer is niet meer beschikbaar. Voorvertoning wordt weergegeven.",
+      "fullOutputTooLarge": "De volledige uitvoer is te groot om hier weer te geven. Voorvertoning wordt weergegeven.",
+      "fullOutputFailed": "De volledige uitvoer kon niet worden geladen. Voorvertoning wordt weergegeven."
     },
     "messageErrorBoundary": {
       "failedToRender": "De inhoud kon niet worden weergegeven."
@@ -5100,7 +5130,24 @@
     "activeUsers": "Actieve gebruikers",
     "activeBots": "Actieve bots",
     "activeBotsCount_one": "+ {{displayCount}} actieve bot",
-    "activeBotsCount_other": "+ {{displayCount}} actieve bots"
+    "activeBotsCount_other": "+ {{displayCount}} actieve bots",
+    "featureAdoption": {
+      "title": "Functieadoptie",
+      "description": "Bekijk welke organisatiefuncties zijn geconfigureerd of gebruikt.",
+      "featuresAdopted": "geadopteerde functies",
+      "progressA11y": "{{percent}}% van de functies geadopteerd",
+      "emptyTitle": "Nog geen functieadoptiegegevens",
+      "emptyDescription": "Adoptiedetails verschijnen zodra de organisatie een Enterprisefunctie configureert of gebruikt.",
+      "notEnabled": "Niet ingeschakeld",
+      "notUsed": "Niet gebruikt",
+      "sourceControlTitle": "Broncodebeheer",
+      "sourceControlDescription": "Verbind GitHub of GitLab om repositories en ontwikkelworkflows in Kilo te brengen.",
+      "codeReviewerDescription": "Voer AI-ondersteunde reviews uit op pull requests of merge requests.",
+      "securityAgentDescription": "Bewaak repositories op beveiligingsbevindingen en herstelmogelijkheden.",
+      "teamWorkflowTitle": "Teamworkflow",
+      "teamWorkflowDescription": "Verbind Slack, Discord of Linear om Kilo in je teamworkflow te brengen.",
+      "cloudAgentDescription": "Start een Cloud Agent-sessie voor ontwikkelingstaken van de organisatie."
+    }
   },
   "integrations": {
     "title": "Integraties",
@@ -5233,7 +5280,10 @@
         "authHeaderRequired": "Voer de headernaam in.",
         "authSecretRequired": "Voer het gedeelde geheim in.",
         "authSecretTooShort": "Gebruik minstens 16 tekens."
-      }
+      },
+      "skipIfRunning": "Overslaan als een vorige uitvoering nog bezig is",
+      "skipIfRunningDescriptionWebhook": "Webhookverzoeken worden bevestigd en overgeslagen terwijl een uitvoering bezig is.",
+      "skipIfRunningDescriptionScheduled": "Geplande uitvoeringen worden overgeslagen totdat de huidige uitvoering is afgerond."
     }
   },
   "sessionShare": {

@@ -11,6 +11,7 @@ import {
   MODEL_OPTION_HEADING_HEIGHT,
   MODEL_OPTION_OVERSCAN,
   MODEL_OPTION_ROW_HEIGHT,
+  resolveModelListScrollWindow,
 } from './model-combobox-options';
 import { isFavoriteOption } from '@kilocode/app-shared/model-variants';
 import { catalogModelToOption } from './model-option';
@@ -241,6 +242,30 @@ describe('model combobox options', () => {
 
     expect(computeVirtualWindowRange(layout.entries, -100, 256)).toEqual(top);
     expect(computeVirtualWindowRange([], 0, 256)).toEqual({ start: 0, end: 0 });
+  });
+
+  it('reports whether a scroll offset changes the rendered window and accounts for pinned offset', () => {
+    const models = Array.from({ length: 1000 }, (_, index) => ({
+      id: `provider/model-${index}`,
+      name: `Model ${index}`,
+    })) satisfies ModelOption[];
+    const layout = buildModelListLayout(
+      groupIndexedModelOptions(createModelSearchIndex(models), [])
+    );
+    const renderedRange = computeVirtualWindowRange(layout.entries, 0, 220);
+
+    expect(resolveModelListScrollWindow(layout.entries, 10, 220, 0, renderedRange)).toMatchObject({
+      range: renderedRange,
+      changed: false,
+    });
+    expect(resolveModelListScrollWindow(layout.entries, 44, 220, 44, renderedRange)).toMatchObject({
+      range: renderedRange,
+      changed: false,
+    });
+
+    const scrolled = resolveModelListScrollWindow(layout.entries, 4000, 220, 44, renderedRange);
+    expect(scrolled.changed).toBe(true);
+    expect(scrolled.range).toEqual(computeVirtualWindowRange(layout.entries, 4000 - 44, 220));
   });
 
   it('matches favorites through the remote:kilo alias and leaves other grouping unchanged', () => {

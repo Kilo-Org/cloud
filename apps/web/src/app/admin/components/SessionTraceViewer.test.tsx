@@ -82,6 +82,9 @@ let mockMessagesBySession: Record<string, unknown> = {};
 let mockIsV2Sessions = new Set<string>();
 let mockDynamicModuleKeys: string[] = [];
 let mockSessionCalls: Array<{ sessionId: string | null; enabled: boolean }> = [];
+let mockContainerTelemetryCalls: Array<{ sessionId: string | null; enabled: boolean }> = [];
+let mockMessagesCalls: Array<{ sessionId: string | null }> = [];
+let mockHistoryCalls: Array<{ sessionId: string | null }> = [];
 let mockResolveCalls: Array<{ agentId: string | null; enabled: boolean }> = [];
 const mockReplace = jest.fn<(url: string) => void>();
 const mockRouter = { replace: mockReplace };
@@ -133,24 +136,33 @@ jest.mock('@/app/admin/api/session-traces/hooks', () => ({
       error: null,
     };
   },
-  useAdminSessionContainerTelemetry: () => ({
-    data: mockContainerTelemetryData,
-    isLoading: false,
-    isError: false,
-    error: null,
-  }),
-  useAdminSessionMessages: (sessionId: string | null) => ({
-    data: sessionId ? mockMessagesBySession[sessionId] : undefined,
-    isLoading: false,
-    isError: false,
-    error: null,
-  }),
-  useAdminApiConversationHistory: () => ({
-    data: undefined,
-    isLoading: false,
-    isError: false,
-    error: null,
-  }),
+  useAdminSessionContainerTelemetry: (sessionId: string | null, enabled = true) => {
+    mockContainerTelemetryCalls.push({ sessionId, enabled });
+    return {
+      data: mockContainerTelemetryData,
+      isLoading: false,
+      isError: false,
+      error: null,
+    };
+  },
+  useAdminSessionMessages: (sessionId: string | null) => {
+    mockMessagesCalls.push({ sessionId });
+    return {
+      data: sessionId ? mockMessagesBySession[sessionId] : undefined,
+      isLoading: false,
+      isError: false,
+      error: null,
+    };
+  },
+  useAdminApiConversationHistory: (sessionId: string | null) => {
+    mockHistoryCalls.push({ sessionId });
+    return {
+      data: undefined,
+      isLoading: false,
+      isError: false,
+      error: null,
+    };
+  },
   useAdminResolveCloudAgentSession: (agentId: string | null, enabled = true) => {
     mockResolveCalls.push({ agentId, enabled });
     return {
@@ -325,6 +337,9 @@ describe('SessionTraceViewer', () => {
     mockIsV2Sessions = new Set();
     mockDynamicModuleKeys = [];
     mockSessionCalls = [];
+    mockContainerTelemetryCalls = [];
+    mockMessagesCalls = [];
+    mockHistoryCalls = [];
     mockResolveCalls = [];
     mockReplace.mockClear();
     const { createRoot } = await import('react-dom/client');
@@ -390,10 +405,70 @@ describe('SessionTraceViewer', () => {
 
     expect(mockReplace).toHaveBeenCalledTimes(1);
     expect(mockReplace).not.toHaveBeenCalledWith(`/admin/session-traces?sessionId=${UUID_RACE}`);
+    expect(mockSessionCalls.some(call => call.sessionId === UUID_RACE)).toBe(false);
+    expect(mockContainerTelemetryCalls.some(call => call.sessionId === UUID_RACE)).toBe(false);
+    expect(mockMessagesCalls.some(call => call.sessionId === UUID_RACE)).toBe(false);
+    expect(mockHistoryCalls.some(call => call.sessionId === UUID_RACE)).toBe(false);
+    expect(dom.container.textContent).not.toContain('Resolved from cloud agent session');
 
     await renderAt(`?sessionId=${UUID_TWO}`);
     expect(dom.container.textContent).toContain('Direct Trace');
     expect(dom.container.textContent).not.toContain('Resolved from cloud agent session');
+  });
+
+  it('starts all trace queries immediately when a cloud agent session resolves before navigation commits', async () => {
+    mockResolveDataByAgent['agent_immediate'] = { session_id: UUID_ONE };
+    mockTracesById[UUID_ONE] = traceData('Immediate Trace');
+    mockIsV2Sessions.add(UUID_ONE);
+    mockMessagesBySession[UUID_ONE] = {
+      messages: [
+        {
+          info: {
+            role: 'assistant',
+            providerID: 'provider',
+            modelID: 'model',
+          },
+          parts: [],
+        },
+      ],
+      format: 'v2',
+    };
+
+    await renderAt('?sessionId=agent_immediate');
+
+    expect(mockReplace).toHaveBeenCalledWith(`/admin/session-traces?sessionId=${UUID_ONE}`);
+    expect(dom.container.textContent).toContain('Immediate Trace');
+    expect(dom.container.textContent).toContain('Resolved from cloud agent session');
+    expect(mockSessionCalls.at(-1)).toEqual({ sessionId: UUID_ONE, enabled: true });
+    expect(mockContainerTelemetryCalls.at(-1)?.sessionId).toBe(UUID_ONE);
+    expect(mockMessagesCalls.at(-1)?.sessionId).toBe(UUID_ONE);
+    expect(mockHistoryCalls.at(-1)?.sessionId).toBe(UUID_ONE);
+
+    await flushDynamicImports();
+    expect(mockDynamicModuleKeys).toEqual(['SessionTraceV2Messages']);
+    expect(dom.container.querySelector('[data-testid="v2-message"]')).not.toBeNull();
+  });
+
+  it('does not leak a resolved session from a different cloud agent search', async () => {
+    mockResolveDataByAgent['agent_first'] = { session_id: UUID_ONE };
+    mockTracesById[UUID_ONE] = traceData('First Trace');
+    mockTracesById[UUID_TWO] = traceData('Second Trace');
+
+    await renderAt('?sessionId=agent_first');
+    expect(dom.container.textContent).toContain('First Trace');
+
+    await renderAt('?sessionId=agent_second');
+    expect(dom.container.textContent).not.toContain('First Trace');
+    expect(dom.container.textContent).not.toContain('Resolved from cloud agent session');
+    expect(mockSessionCalls.at(-1)).toEqual({ sessionId: null, enabled: true });
+    expect(mockContainerTelemetryCalls.at(-1)?.sessionId).toBeNull();
+    expect(mockMessagesCalls.at(-1)?.sessionId).toBeNull();
+    expect(mockHistoryCalls.at(-1)?.sessionId).toBeNull();
+
+    mockResolveDataByAgent['agent_second'] = { session_id: UUID_TWO };
+    await rerender();
+    expect(dom.container.textContent).toContain('Second Trace');
+    expect(mockSessionCalls.at(-1)).toEqual({ sessionId: UUID_TWO, enabled: true });
   });
 
   it('writes direct session searches to the URL and loads them from there', async () => {

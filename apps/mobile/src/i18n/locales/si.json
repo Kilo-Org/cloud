@@ -465,7 +465,11 @@
         "disableConfirm": "සපයන්නාගේ මොඩල් ID භාවිත කරන්න",
         "enabled": "යතුර දැන් Kilo කැටලොග් මොඩල් ID සඳහා සේවා සපයයි",
         "disabled": "යතුර දැන් සපයන්නාගේ මොඩල් ID සඳහා සේවා සපයයි"
-      }
+      },
+      "priority": "ප්‍රමුඛතාව {{position}}",
+      "moveUp": "{{provider}} ඉහළට ගෙනයන්න",
+      "moveDown": "{{provider}} පහළට ගෙනයන්න",
+      "reordered": "{{provider}} {{total}} න් {{position}} වන ප්‍රමුඛතාවට ගෙන ගියා."
     },
     "dataExport": {
       "title": "ඔබේ දත්ත",
@@ -1661,6 +1665,28 @@
       "limit": "ඔබට සියලු ගබඩා හරහා ශාඛා {{max}} දක්වා මඟ හැරිය හැක.",
       "count_one": "{{displayCount}} ශාඛාව",
       "count_other": "{{displayCount}} ශාඛා"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket සම්බන්ධතාවය",
+      "attentionTitle": "Bitbucket ප්‍රවේශයට අවධානය අවශ්‍යයි",
+      "attentionOverviewDescription": "ගබඩා ලබා දීමට පෙර මෙම Bitbucket සම්බන්ධතාවයට අවධානය අවශ්‍යයි.",
+      "reconnectDescription": "Bitbucket OAuth සම්බන්ධතාවයට එහි වත්මන් අක්තපත්‍රය භාවිත කළ නොහැක. Kilo වෙතින් Bitbucket විසන්ධ කර, ඉන්පසු OAuth සමඟ නැවත සම්බන්ධ කරන්න.",
+      "readOnlyTitle": "කියවීමට පමණක් ඇති සංවිධාන ඒකාබද්ධතාවය",
+      "readOnlyWorkspaceSelection": "ඔබට Bitbucket සම්බන්ධතාවය බැලිය හැක. ගබඩා ප්‍රවේශය ලබා ගැනීමට පෙර සංවිධාන හිමිකරුවෙකු හෝ බිල්පත් කළමනාකරුවෙකු වැඩබිමක් තෝරා ගත යුතුය.",
+      "readOnlyReconnect": "ඔබට Bitbucket සම්බන්ධතාවය බැලිය හැක. සංවිධාන හිමිකරුවෙකු හෝ බිල්පත් කළමනාකරුවෙකු Bitbucket විසන්ධ කර OAuth සමඟ නැවත සම්බන්ධ කළ යුතුය.",
+      "waitingOtherUserTitle": "වැඩබිම තේරීම තවත් පරිශීලකයෙකුගෙන් බලාපොරොත්තු වේ",
+      "waitingOtherUserDescription": "Bitbucket සම්බන්ධ කළ පරිශීලකයාට පමණක් වැඩබිම තෝරා ගත හැක. ගබඩා ප්‍රවේශය ලබා ගැනීමට පෙර එය තෝරා ගන්නා ලෙස ඔවුන්ගෙන් ඉල්ලා සිටින්න.",
+      "noWorkspacesTitle": "Bitbucket වැඩබිම් කිසිවක් නොමැත",
+      "noWorkspacesDescription": "Bitbucket විසන්ධ කර, ඉන්පසු වැඩබිමට ප්‍රවේශ විය හැකි ගිණුමකින් OAuth නැවත සම්බන්ධ කරන්න.",
+      "chooseWorkspaceTitle": "වැඩබිම තෝරන්න",
+      "chooseWorkspaceDescription": "මෙම Kilo සංවිධානය භාවිත කළ යුතු Bitbucket වැඩබිම තෝරන්න.",
+      "workspaceGroupLabel": "Bitbucket වැඩබිම",
+      "selectWorkspace": "වැඩබිම තෝරන්න",
+      "selectFailed": "Bitbucket වැඩබිම තෝරා ගත නොහැකි විය. නැවත උත්සාහ කරන්න.",
+      "manageConnection": "සම්බන්ධතාවය කළමනාකරණය කරන්න",
+      "disconnectTitle": "Bitbucket විසන්ධ කරන්නද?",
+      "disconnectMessage": "මෙම සංවිධානය සඳහා Bitbucket pull request සමාලෝචනය කිරීම Kilo නවත්වනු ඇත. ඔබට ඕනෑම වේලාවක නැවත සම්බන්ධ කළ හැක.",
+      "disconnectFailed": "Bitbucket විසන්ධ කළ නොහැකි විය. නැවත උත්සාහ කරන්න."
     }
   },
   "securityAgent": {
@@ -2665,7 +2691,11 @@
         "options": "විකල්ප"
       },
       "fileDiagnostics": "ගොනු රෝග විනිශ්චය",
-      "diagnosticError": "දෝෂය"
+      "diagnosticError": "දෝෂය",
+      "loadingFullOutput": "පෙරදසුනක් පෙන්වමින්. සම්පූර්ණ ප්‍රතිදානය පූරණය වෙමින්…",
+      "fullOutputUnavailable": "සම්පූර්ණ ප්‍රතිදානය තවදුරටත් ලබා ගත නොහැක. පෙරදසුනක් පෙන්වමින්.",
+      "fullOutputTooLarge": "මෙහි පෙන්වීමට සම්පූර්ණ ප්‍රතිදානය ඉතා විශාලයි. පෙරදසුනක් පෙන්වමින්.",
+      "fullOutputFailed": "සම්පූර්ණ ප්‍රතිදානය පූරණය කළ නොහැකි විය. පෙරදසුනක් පෙන්වමින්."
     },
     "messageErrorBoundary": {
       "failedToRender": "අන්තර්ගතය පෙන්විය නොහැකි විය."
@@ -5100,7 +5130,24 @@
     "activeUsers": "ක්‍රියාකාරී පරිශීලකයින්",
     "activeBots": "ක්‍රියාකාරී බොට්ස්",
     "activeBotsCount_one": "+ {{displayCount}} බොට්",
-    "activeBotsCount_other": "+ {{displayCount}} බොට්ස්"
+    "activeBotsCount_other": "+ {{displayCount}} බොට්ස්",
+    "featureAdoption": {
+      "title": "විශේෂාංග අනුග්‍රහණය",
+      "description": "සංවිධාන විශේෂාංග කුමන ඒවා වින්‍යාස කර ඇත්ද හෝ භාවිත කර ඇත්ද බලන්න.",
+      "featuresAdopted": "අනුග්‍රහණය කරන ලද විශේෂාංග",
+      "progressA11y": "විශේෂාංගවලින් {{percent}}%ක් අනුග්‍රහණය කර ඇත",
+      "emptyTitle": "තවම විශේෂාංග අනුග්‍රහණ දත්ත නැත",
+      "emptyDescription": "සංවිධානය එන්ටර්ප්‍රයිස් විශේෂාංගයක් වින්‍යාස කළ විට හෝ භාවිත කළ විට අනුග්‍රහණ විස්තර දිස් වේ.",
+      "notEnabled": "සබල කර නැත",
+      "notUsed": "භාවිත කර නැත",
+      "sourceControlTitle": "මූලාශ්‍ර පාලනය",
+      "sourceControlDescription": "Kilo තුළට ගබඩා සහ සංවර්ධන කාර්යප්‍රවාහ ගෙන ඒමට GitHub හෝ GitLab සම්බන්ධ කරන්න.",
+      "codeReviewerDescription": "pull requests හෝ merge requests මත AI සහාය සහිත සමාලෝචන ධාවනය කරන්න.",
+      "securityAgentDescription": "ආරක්ෂක සොයාගැනීම් සහ ප්‍රතිකර්ම අවස්ථා සඳහා ගබඩා නිරීක්ෂණය කරන්න.",
+      "teamWorkflowTitle": "කණ්ඩායම් කාර්යප්‍රවාහය",
+      "teamWorkflowDescription": "Kilo ඔබේ කණ්ඩායම් කාර්යප්‍රවාහයට ගෙන ඒමට Slack, Discord, හෝ Linear සම්බන්ධ කරන්න.",
+      "cloudAgentDescription": "සංවිධාන සංවර්ධන කටයුතු සඳහා Cloud Agent සැසියක් ආරම්භ කරන්න."
+    }
   },
   "integrations": {
     "title": "ඒකාබද්ධ කිරීම්",
@@ -5233,7 +5280,10 @@
         "authHeaderRequired": "ශීර්ෂ නම ඇතුළත් කරන්න෴",
         "authSecretRequired": "හවුල් රහස ඇතුළත් කරන්න෴",
         "authSecretTooShort": "අවම වශයෙන් අක්ෂර 16ක් භාවිත කරන්න෴"
-      }
+      },
+      "skipIfRunning": "පෙර ධාවනයක් තවමත් සිදුවෙමින් පවතී නම් මඟ හරින්න",
+      "skipIfRunningDescriptionWebhook": "ධාවනයක් සිදුවෙමින් පවතින අතරතුර වෙබ්හුක් ඉල්ලීම් පිළිගෙන මඟ හරිනු ලැබේ.",
+      "skipIfRunningDescriptionScheduled": "වත්මන් ධාවනය අවසන් වන තෙක් කාලසටහන් ධාවන මඟ හරිනු ලැබේ."
     }
   },
   "sessionShare": {

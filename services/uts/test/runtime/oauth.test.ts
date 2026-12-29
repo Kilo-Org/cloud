@@ -22,6 +22,7 @@ import {
   UtsAccessTokenClaimsSchema,
   UTS_APPS_PAGE_PATH,
   UTS_GRANT_TYPES,
+  UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES,
   UTS_MAX_TOKENS_PER_CALL,
   UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS,
   UTS_SCOPE_REGISTRY,
@@ -1254,7 +1255,10 @@ describe('authorization endpoint', () => {
   it('accepts the public grant limit and refuses an otherwise valid scope beyond it', async () => {
     const policy = testScopes('gateway:models.read');
     if (policy === null) throw new Error('missing fixture scope');
-    const scopes = Array.from({ length: 49 }, (_, index) => `gateway:permission${index}`);
+    const scopes = Array.from(
+      { length: UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES + 1 },
+      (_, index) => `gateway:permission${index}`
+    );
     const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
     const deps = oauthDeps(grants.access, { handoff: approve, scopes: () => policy });
     const refused = await call(authorizeUrl({ ...base, scope: scopes.join(' ') }), deps);

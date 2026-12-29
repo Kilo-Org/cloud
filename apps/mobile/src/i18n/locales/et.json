@@ -465,7 +465,11 @@
         "disableConfirm": "Kasuta teenusepakkuja mudelite ID-sid",
         "enabled": "Võti teenindab nüüd Kilo kataloogi mudelite ID-sid",
         "disabled": "Võti teenindab nüüd teenusepakkuja mudelite ID-sid"
-      }
+      },
+      "priority": "Prioriteet {{position}}",
+      "moveUp": "Liiguta {{provider}} üles",
+      "moveDown": "Liiguta {{provider}} alla",
+      "reordered": "{{provider}} viidi prioriteedile {{position}} (kokku {{total}})."
     },
     "dataExport": {
       "title": "Sinu andmed",
@@ -1661,6 +1665,28 @@
       "limit": "Saad vahele jätta kuni {{max}} haru kõikides hoidlates.",
       "count_one": "{{displayCount}} haru",
       "count_other": "{{displayCount}} haru"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucketi ühendus",
+      "attentionTitle": "Bitbucketi juurdepääs vajab tähelepanu",
+      "attentionOverviewDescription": "See Bitbucketi ühendus vajab tähelepanu, enne kui hoidlad on saadaval.",
+      "reconnectDescription": "Bitbucketi OAuth-ühendus ei saa kasutada oma praeguseid identimisandmeid. Katkesta Bitbucketi ühendus Kiloga ja ühenda Bitbucket seejärel uuesti OAuthi kaudu.",
+      "readOnlyTitle": "Ainult lugemiseks mõeldud organisatsiooni integratsioon",
+      "readOnlyWorkspaceSelection": "Saad Bitbucketi ühendust vaadata. Organisatsiooni omanik või arvelduse haldaja peab valima tööruumi, enne kui juurdepääs hoidlatele on saadaval.",
+      "readOnlyReconnect": "Saad Bitbucketi ühendust vaadata. Organisatsiooni omanik või arvelduse haldaja peab Bitbucketi ühenduse katkestama ja Bitbucketi uuesti OAuthi kaudu ühendama.",
+      "waitingOtherUserTitle": "Tööruumi valimine ootab teist kasutajat",
+      "waitingOtherUserDescription": "Tööruumi saab valida ainult kasutaja, kes Bitbucketi ühendas. Palu tal see valida, enne kui juurdepääs hoidlatele on saadaval.",
+      "noWorkspacesTitle": "Bitbucketi tööruume pole saadaval",
+      "noWorkspacesDescription": "Katkesta Bitbucketi ühendus ja ühenda seejärel OAuthi kaudu uuesti kontoga, millel on tööruumile juurdepääs.",
+      "chooseWorkspaceTitle": "Vali tööruum",
+      "chooseWorkspaceDescription": "Vali Bitbucketi tööruum, mida see Kilo organisatsioon peaks kasutama.",
+      "workspaceGroupLabel": "Bitbucketi tööruum",
+      "selectWorkspace": "Vali tööruum",
+      "selectFailed": "Bitbucketi tööruumi ei õnnestunud valida. Proovi uuesti.",
+      "manageConnection": "Halda ühendust",
+      "disconnectTitle": "Kas katkestada Bitbucketi ühendus?",
+      "disconnectMessage": "Kilo lõpetab selle organisatsiooni Bitbucketi tõmbetaotluste ülevaatamise. Saad igal ajal uuesti ühendada.",
+      "disconnectFailed": "Bitbucketi ühendust ei õnnestunud katkestada. Proovi uuesti."
     }
   },
   "securityAgent": {
@@ -2665,7 +2691,11 @@
         "options": "Valikud"
       },
       "fileDiagnostics": "Faili diagnostika",
-      "diagnosticError": "Viga"
+      "diagnosticError": "Viga",
+      "loadingFullOutput": "Kuvatakse eelvaade. Laaditakse täielikku väljundit…",
+      "fullOutputUnavailable": "Täielik väljund pole enam saadaval. Kuvatakse eelvaade.",
+      "fullOutputTooLarge": "Täielik väljund on liiga suur, et seda siin näidata. Kuvatakse eelvaade.",
+      "fullOutputFailed": "Täielikku väljundit ei õnnestunud laadida. Kuvatakse eelvaade."
     },
     "messageErrorBoundary": {
       "failedToRender": "Sisu kuvamine ebaõnnestus."
@@ -5100,7 +5130,24 @@
     "activeUsers": "Aktiivsed kasutajad",
     "activeBots": "Aktiivsed robotid",
     "activeBotsCount_one": "+ {{displayCount}} robot",
-    "activeBotsCount_other": "+ {{displayCount}} robotit"
+    "activeBotsCount_other": "+ {{displayCount}} robotit",
+    "featureAdoption": {
+      "title": "Funktsioonide kasutuselevõtt",
+      "description": "Vaata, millised organisatsiooni funktsioonid on seadistatud või kasutuses olnud.",
+      "featuresAdopted": "kasutusele võetud funktsioonid",
+      "progressA11y": "{{percent}}% funktsioonidest kasutusele võetud",
+      "emptyTitle": "Funktsioonide kasutuselevõtu andmeid veel pole",
+      "emptyDescription": "Kasutuselevõtu üksikasjad kuvatakse siis, kui organisatsioon seadistab või kasutab Enterprise-funktsiooni.",
+      "notEnabled": "Pole lubatud",
+      "notUsed": "Pole kasutatud",
+      "sourceControlTitle": "Lähtekoodi haldus",
+      "sourceControlDescription": "Ühenda GitHub või GitLab, et tuua hoidlad ja arendustöövood Kilosse.",
+      "codeReviewerDescription": "Käivita AI abiga ülevaatused tõmbepäringutel või liitmispäringutel.",
+      "securityAgentDescription": "Jälgi hoidlates turvaprobleeme ja parandusvõimalusi.",
+      "teamWorkflowTitle": "Meeskonna töövoog",
+      "teamWorkflowDescription": "Ühenda Slack, Discord või Linear, et tuua Kilo teie meeskonna töövoogu.",
+      "cloudAgentDescription": "Alusta Cloud Agent sessiooni organisatsiooni arendustöö jaoks."
+    }
   },
   "integrations": {
     "title": "Integratsioonid",
@@ -5233,7 +5280,10 @@
         "authHeaderRequired": "Sisesta päise nimi.",
         "authSecretRequired": "Sisesta jagatud saladus.",
         "authSecretTooShort": "Kasuta vähemalt 16 tähemärki."
-      }
+      },
+      "skipIfRunning": "Jäta vahele, kui eelmine käivitus on veel pooleli",
+      "skipIfRunningDescriptionWebhook": "Veebihaagi taotlused kinnitatakse ja jäetakse vahele, kui käivitus on pooleli.",
+      "skipIfRunningDescriptionScheduled": "Ajakavalised käivitused jäetakse vahele, kuni praegune käivitus lõpeb."
     }
   },
   "sessionShare": {

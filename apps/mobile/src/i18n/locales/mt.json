@@ -468,7 +468,11 @@
         "disableConfirm": "Uża l-IDs tal-mudelli tal-fornitur",
         "enabled": "Il-kċavetta issa sservi IDs tal-mudelli tal-katalgu ta' Kilo",
         "disabled": "Il-kċavetta issa sservi IDs tal-mudelli tal-fornitur"
-      }
+      },
+      "priority": "Prijorità {{position}}",
+      "moveUp": "Mexxi {{provider}} 'l fuq",
+      "moveDown": "Mexxi {{provider}} 'l isfel",
+      "reordered": "{{provider}} tressaq għall-prijorità {{position}} minn {{total}}."
     },
     "dataExport": {
       "title": "Id-data tiegħek",
@@ -1754,6 +1758,28 @@
       "count_few": "{{displayCount}} fergħat",
       "count_many": "{{displayCount}} fergħat",
       "count_other": "{{displayCount}} fergħat"
+    },
+    "bitbucketOAuth": {
+      "title": "Konnessjoni ma' Bitbucket",
+      "attentionTitle": "L-aċċess għal Bitbucket jeħtieġ attenzjoni",
+      "attentionOverviewDescription": "Din il-konnessjoni ma' Bitbucket jeħtieġha attenzjoni qabel ma jkunu disponibbli r-repożitorji.",
+      "reconnectDescription": "Il-konnessjoni OAuth ta' Bitbucket ma tistax tuża l-kredenzjali attwali tagħha. Skonnettja Bitbucket minn Kilo, imbagħad erġa' qabbadha b'OAuth.",
+      "readOnlyTitle": "Integrazzjoni tal-organizzazzjoni b'mod ta' qari biss",
+      "readOnlyWorkspaceSelection": "Tista' tara l-konnessjoni ma' Bitbucket. Sid tal-organizzazzjoni jew maniġer tal-ħlasijiet irid jagħżel spazju tax-xogħol qabel ma jkun disponibbli l-aċċess għar-repożitorji.",
+      "readOnlyReconnect": "Tista' tara l-konnessjoni ma' Bitbucket. Sid tal-organizzazzjoni jew maniġer tal-ħlasijiet irid jiskonnettja Bitbucket u jerġa' jqabbadha b'OAuth.",
+      "waitingOtherUserTitle": "L-għażla tal-ispazju tax-xogħol qed tistenna utent ieħor",
+      "waitingOtherUserDescription": "L-utent li qabbad Bitbucket biss jista' jagħżel l-ispazju tax-xogħol. Itolbu jagħżlu qabel ma jkun disponibbli l-aċċess għar-repożitorji.",
+      "noWorkspacesTitle": "M'hemm l-ebda spazju tax-xogħol ta' Bitbucket disponibbli",
+      "noWorkspacesDescription": "Skonnettja Bitbucket, imbagħad erġa' qabbad OAuth b'kont li jista' jaċċessa l-ispazju tax-xogħol.",
+      "chooseWorkspaceTitle": "Agħżel spazju tax-xogħol",
+      "chooseWorkspaceDescription": "Agħżel l-ispazju tax-xogħol ta' Bitbucket li din l-organizzazzjoni ta' Kilo għandha tuża.",
+      "workspaceGroupLabel": "Spazju tax-xogħol ta' Bitbucket",
+      "selectWorkspace": "Agħżel spazju tax-xogħol",
+      "selectFailed": "Ma ntgħażilx l-ispazju tax-xogħol ta' Bitbucket. Erġa' pprova.",
+      "manageConnection": "Immaniġġja l-konnessjoni",
+      "disconnectTitle": "Tiskonnettja Bitbucket?",
+      "disconnectMessage": "Kilo se jieqaf jirrevedi pull requests ta' Bitbucket għal din l-organizzazzjoni. Tista' terġa' tqabbad f'kull ħin.",
+      "disconnectFailed": "Ma setgħetx tiġi skonnettjata Bitbucket. Erġa' pprova."
     }
   },
   "securityAgent": {
@@ -2827,7 +2853,11 @@
         "options": "Għażliet"
       },
       "fileDiagnostics": "Dijanjostika tal-fajl",
-      "diagnosticError": "Żball"
+      "diagnosticError": "Żball",
+      "loadingFullOutput": "Qed tintwera dehra preliminari. Qed jitgħabba r-riżultat sħiħ…",
+      "fullOutputUnavailable": "Ir-riżultat sħiħ m'għadux disponibbli. Qed tintwera dehra preliminari.",
+      "fullOutputTooLarge": "Ir-riżultat sħiħ huwa kbir wisq biex jintwera hawn. Qed tintwera dehra preliminari.",
+      "fullOutputFailed": "Ma setax jitgħabba r-riżultat sħiħ. Qed tintwera dehra preliminari."
     },
     "messageErrorBoundary": {
       "failedToRender": "Ma setax jintwera l-kontenut."
@@ -5388,7 +5418,24 @@
     "activeBotsCount_two": "+ {{displayCount}} botijiet",
     "activeBotsCount_few": "+ {{displayCount}} botijiet",
     "activeBotsCount_many": "+ {{displayCount}} bot",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "featureAdoption": {
+      "title": "Adozzjoni tal-funzjonijiet",
+      "description": "Ara liema funzjonijiet tal-organizzazzjoni huma kkonfigurati jew ġew użati.",
+      "featuresAdopted": "funzjonijiet adottati",
+      "progressA11y": "{{percent}}% tal-funzjonijiet adottati",
+      "emptyTitle": "Għad m'hemm l-ebda data dwar l-adozzjoni tal-funzjonijiet",
+      "emptyDescription": "Id-dettalji tal-adozzjoni jidhru ladarba l-organizzazzjoni tikkonfigura jew tuża funzjoni Enterprise.",
+      "notEnabled": "Mhux attivat",
+      "notUsed": "Mhux użat",
+      "sourceControlTitle": "Kontroll tas-sors",
+      "sourceControlDescription": "Qabbad GitHub jew GitLab biex iġġib repożitorji u flussi tax-xogħol tal-iżvilupp f'Kilo.",
+      "codeReviewerDescription": "Mexxi reviżjonijiet assistiti mill-AI fuq pull requests jew merge requests.",
+      "securityAgentDescription": "Monitera r-repożitorji għal Security Findings u opportunitajiet ta' rimedju.",
+      "teamWorkflowTitle": "Fluss tax-xogħol tat-tim",
+      "teamWorkflowDescription": "Qabbad Slack, Discord, jew Linear biex iġġib Kilo fil-fluss tax-xogħol tat-tim tiegħek.",
+      "cloudAgentDescription": "Ibda sessjoni ta' Cloud Agent għax-xogħol ta' żvilupp tal-organizzazzjoni."
+    }
   },
   "integrations": {
     "title": "Integrazzjonijiet",
@@ -5521,7 +5568,10 @@
         "authHeaderRequired": "Daħħal isem l-intestatura.",
         "authSecretRequired": "Daħħal is-sigriet kondiviż.",
         "authSecretTooShort": "Uża mill-inqas 16-il karattru."
-      }
+      },
+      "skipIfRunning": "Aqbeż jekk eżekuzzjoni preċedenti għadha għaddejja",
+      "skipIfRunningDescriptionWebhook": "Talbiet tal-webhook jiġu kkonfermati u jinqabżu waqt li tkun għaddejja eżekuzzjoni.",
+      "skipIfRunningDescriptionScheduled": "Eżekuzzjonijiet skedati jinqabżu sakemm tintemm l-eżekuzzjoni attwali."
     }
   },
   "sessionShare": {

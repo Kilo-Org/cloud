@@ -464,7 +464,11 @@
         "disableConfirm": "ໃຊ້ ID ໂມເດວຂອງຜູ້ໃຫ້ບໍລິການ",
         "enabled": "ກະແຈນີ້ດຽວນີ້ໃຫ້ບໍລິການ ID ໂມເດວແຄຕາລັອກຂອງ Kilo",
         "disabled": "ກະແຈນີ້ດຽວນີ້ໃຫ້ບໍລິການ ID ໂມເດວຂອງຜູ້ໃຫ້ບໍລິການ"
-      }
+      },
+      "priority": "ລຳດັບຄວາມສຳຄັນ {{position}}",
+      "moveUp": "ຍ້າຍ {{provider}} ຂຶ້ນ",
+      "moveDown": "ຍ້າຍ {{provider}} ລົງ",
+      "reordered": "{{provider}} ຖືກຍ້າຍໄປຢູ່ລຳດັບຄວາມສຳຄັນ {{position}} ຈາກທັງໝົດ {{total}}."
     },
     "dataExport": {
       "title": "ຂໍ້ມູນຂອງທ່ານ",
@@ -1635,6 +1639,28 @@
       "invalid": "ໃຊ້ຊື່ສາຂາທີ່ມີ 1-255 ຕົວອັກສອນ ໂດຍບໍ່ມີຊ່ອງຫວ່າງ ຫຼື ຕົວອັກສອນຄວບຄຸມ.",
       "limit": "ເຈົ້າສາມາດຂ້າມໄດ້ສູງສຸດ {{max}} ສາຂາໃນທຸກຄັງໂຄ້ດ.",
       "count_other": "{{displayCount}} ສາຂາ"
+    },
+    "bitbucketOAuth": {
+      "title": "ການເຊື່ອມຕໍ່ Bitbucket",
+      "attentionTitle": "ການເຂົ້າເຖິງ Bitbucket ຕ້ອງການການເອົາໃຈໃສ່",
+      "attentionOverviewDescription": "ການເຊື່ອມຕໍ່ Bitbucket ນີ້ຕ້ອງການການເອົາໃຈໃສ່ ກ່ອນທີ່ຄັງໂຄ້ດຈະໃຊ້ໄດ້.",
+      "reconnectDescription": "ການເຊື່ອມຕໍ່ Bitbucket OAuth ບໍ່ສາມາດນຳໃຊ້ຂໍ້ມູນຢືນຢັນປັດຈຸບັນໄດ້. ຕັດການເຊື່ອມຕໍ່ Bitbucket ອອກຈາກ Kilo, ແລ້ວເຊື່ອມຕໍ່ອີກຄັ້ງດ້ວຍ OAuth.",
+      "readOnlyTitle": "ການເຊື່ອມໂຍງອົງກອນແບບອ່ານໄດ້ຢ່າງດຽວ",
+      "readOnlyWorkspaceSelection": "ເຈົ້າສາມາດເບິ່ງການເຊື່ອມຕໍ່ Bitbucket ໄດ້. ເຈົ້າຂອງອົງກອນ ຫຼື ຜູ້ຈັດການການຮຽກເກັບເງິນຕ້ອງເລືອກພື້ນທີ່ເຮັດວຽກ ກ່ອນທີ່ສິດເຂົ້າເຖິງຄັງໂຄ້ດຈະໃຊ້ໄດ້.",
+      "readOnlyReconnect": "ເຈົ້າສາມາດເບິ່ງການເຊື່ອມຕໍ່ Bitbucket ໄດ້. ເຈົ້າຂອງອົງກອນ ຫຼື ຜູ້ຈັດການການຮຽກເກັບເງິນຕ້ອງຕັດການເຊື່ອມຕໍ່ Bitbucket ແລະ ເຊື່ອມຕໍ່ອີກຄັ້ງດ້ວຍ OAuth.",
+      "waitingOtherUserTitle": "ການເລືອກພື້ນທີ່ເຮັດວຽກກຳລັງລໍຖ້າຜູ້ໃຊ້ອື່ນ",
+      "waitingOtherUserDescription": "ມີພຽງຜູ້ໃຊ້ທີ່ເຊື່ອມຕໍ່ Bitbucket ເທົ່ານັ້ນທີ່ສາມາດເລືອກພື້ນທີ່ເຮັດວຽກໄດ້. ຂໍໃຫ້ເຂົາເລືອກມັນ ກ່ອນທີ່ສິດເຂົ້າເຖິງຄັງໂຄ້ດຈະໃຊ້ໄດ້.",
+      "noWorkspacesTitle": "ບໍ່ມີພື້ນທີ່ເຮັດວຽກ Bitbucket ທີ່ໃຊ້ໄດ້",
+      "noWorkspacesDescription": "ຕັດການເຊື່ອມຕໍ່ Bitbucket, ແລ້ວເຊື່ອມຕໍ່ OAuth ອີກຄັ້ງດ້ວຍບັນຊີທີ່ສາມາດເຂົ້າເຖິງພື້ນທີ່ເຮັດວຽກໄດ້.",
+      "chooseWorkspaceTitle": "ເລືອກພື້ນທີ່ເຮັດວຽກ",
+      "chooseWorkspaceDescription": "ເລືອກພື້ນທີ່ເຮັດວຽກ Bitbucket ທີ່ອົງກອນ Kilo ນີ້ຄວນໃຊ້.",
+      "workspaceGroupLabel": "ພື້ນທີ່ເຮັດວຽກ Bitbucket",
+      "selectWorkspace": "ເລືອກພື້ນທີ່ເຮັດວຽກ",
+      "selectFailed": "ບໍ່ສາມາດເລືອກພື້ນທີ່ເຮັດວຽກ Bitbucket ໄດ້. ລອງອີກຄັ້ງ.",
+      "manageConnection": "ຈັດການການເຊື່ອມຕໍ່",
+      "disconnectTitle": "ຕັດການເຊື່ອມຕໍ່ Bitbucket ບໍ?",
+      "disconnectMessage": "Kilo ຈະຢຸດກວດທານ PR ຂອງ Bitbucket ສຳລັບອົງກອນນີ້. ເຈົ້າສາມາດເຊື່ອມຕໍ່ອີກຄັ້ງໄດ້ທຸກເວລາ.",
+      "disconnectFailed": "ບໍ່ສາມາດຕັດການເຊື່ອມຕໍ່ Bitbucket ໄດ້. ລອງອີກຄັ້ງ."
     }
   },
   "securityAgent": {
@@ -2620,7 +2646,11 @@
         "options": "ຕົວເລືອກ"
       },
       "fileDiagnostics": "ການວິນິໄສໄຟລ໌",
-      "diagnosticError": "ຂໍ້ຜິດພາດ"
+      "diagnosticError": "ຂໍ້ຜິດພາດ",
+      "loadingFullOutput": "ກຳລັງສະແດງຕົວຢ່າງ. ກຳລັງໂຫຼດຜົນລັບທັງໝົດ…",
+      "fullOutputUnavailable": "ຜົນລັບທັງໝົດບໍ່ມີໃຫ້ໃຊ້ແລ້ວ. ກຳລັງສະແດງຕົວຢ່າງ.",
+      "fullOutputTooLarge": "ຜົນລັບທັງໝົດໃຫຍ່ເກີນໄປທີ່ຈະສະແດງຢູ່ນີ້. ກຳລັງສະແດງຕົວຢ່າງ.",
+      "fullOutputFailed": "ບໍ່ສາມາດໂຫຼດຜົນລັບທັງໝົດໄດ້. ກຳລັງສະແດງຕົວຢ່າງ."
     },
     "messageErrorBoundary": {
       "failedToRender": "ບໍ່ສາມາດສະແດງເນື້ອໃນໄດ້."
@@ -5015,7 +5045,24 @@
     "unattributed": "ບໍ່ໄດ້ລະບຸ",
     "activeUsers": "ຜູ້ໃຊ້ທີ່ເຄື່ອນໄຫວ",
     "activeBots": "ບອດທີ່ເຄື່ອນໄຫວ",
-    "activeBotsCount_other": "+ {{displayCount}} ບອດ"
+    "activeBotsCount_other": "+ {{displayCount}} ບອດ",
+    "featureAdoption": {
+      "title": "ການຮັບເອົາຄຸນສົມບັດ",
+      "description": "ເບິ່ງວ່າຄຸນສົມບັດໃດຂອງອົງກອນຖືກຕັ້ງຄ່າ ຫຼື ນຳໃຊ້ແລ້ວ.",
+      "featuresAdopted": "ຄຸນສົມບັດທີ່ຮັບເອົາ",
+      "progressA11y": "ຮັບເອົາແລ້ວ {{percent}}% ຂອງຄຸນສົມບັດ",
+      "emptyTitle": "ຍັງບໍ່ມີຂໍ້ມູນການຮັບເອົາຄຸນສົມບັດ",
+      "emptyDescription": "ລາຍລະອຽດການຮັບເອົາຈະສະແດງເມື່ອອົງກອນຕັ້ງຄ່າ ຫຼື ນຳໃຊ້ຄຸນສົມບັດ Enterprise.",
+      "notEnabled": "ບໍ່ໄດ້ເປີດໃຊ້ງານ",
+      "notUsed": "ບໍ່ໄດ້ນຳໃຊ້",
+      "sourceControlTitle": "ການຄວບຄຸມແຫຼ່ງຂໍ້ມູນ",
+      "sourceControlDescription": "ເຊື່ອມຕໍ່ GitHub ຫຼື GitLab ເພື່ອນຳເອົາບ່ອນເກັບໂຄ້ດ ແລະ ຂະບວນວຽກການພັດທະນາເຂົ້າສູ່ Kilo.",
+      "codeReviewerDescription": "ດຳເນີນການກວດສອບທີ່ຊ່ວຍໂດຍ AI ໃນ pull request ຫຼື merge request.",
+      "securityAgentDescription": "ຕິດຕາມບ່ອນເກັບໂຄ້ດເພື່ອຊອກຫາ Security Findings ແລະ ໂອກາດໃນການແກ້ໄຂ.",
+      "teamWorkflowTitle": "ຂະບວນວຽກຂອງທີມ",
+      "teamWorkflowDescription": "ເຊື່ອມຕໍ່ Slack, Discord, ຫຼື Linear ເພື່ອນຳ Kilo ເຂົ້າສູ່ຂະບວນວຽກຂອງທີມທ່ານ.",
+      "cloudAgentDescription": "ເລີ່ມເຊສຊັນ Cloud Agent ສຳລັບວຽກການພັດທະນາຂອງອົງກອນ."
+    }
   },
   "integrations": {
     "title": "ການເຊື່ອມໂຍງ",
@@ -5148,7 +5195,10 @@
         "authHeaderRequired": "ປ້ອນຊື່ຫົວຂໍ້.",
         "authSecretRequired": "ປ້ອນຄວາມລັບທີ່ແບ່ງປັນ.",
         "authSecretTooShort": "ໃຊ້ຢ່າງໜ້ອຍ 16 ຕົວອັກສອນ."
-      }
+      },
+      "skipIfRunning": "ຂ້າມຖ້າການຣັນກ່ອນໜ້າຍັງດຳເນີນຢູ່",
+      "skipIfRunningDescriptionWebhook": "ຄຳຂໍເວັບຮຸກຈະຖືກຕອບຮັບ ແລະ ຂ້າມໄປໃນຂະນະທີ່ມີການຣັນດຳເນີນຢູ່.",
+      "skipIfRunningDescriptionScheduled": "ການຣັນຕາມຕາຕະລາງຈະຖືກຂ້າມຈົນກວ່າການຣັນປັດຈຸບັນຈະສຳເລັດ."
     }
   },
   "sessionShare": {

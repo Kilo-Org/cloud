@@ -465,7 +465,11 @@
         "disableConfirm": "Ampiasao ny ID maodely an'ny mpamatsy",
         "enabled": "Manolotra ID maodely kataloga Kilo ankehitriny ny lakile",
         "disabled": "Manolotra ID maodely an'ny mpamatsy ankehitriny ny lakile"
-      }
+      },
+      "priority": "Laharam-pahamehana {{position}}",
+      "moveUp": "Afindrao ambony ny {{provider}}",
+      "moveDown": "Afindrao ambany ny {{provider}}",
+      "reordered": "{{provider}} nafindra ho laharam-pahamehana {{position}} amin'ny {{total}}."
     },
     "dataExport": {
       "title": "Ny angonao",
@@ -1661,6 +1665,28 @@
       "limit": "Azonao atao ny manilika sampana hatramin'ny {{max}} ao amin'ny tahirin-kaody rehetra.",
       "count_one": "{{displayCount}} sampana",
       "count_other": "{{displayCount}} sampana"
+    },
+    "bitbucketOAuth": {
+      "title": "Fifandraisana Bitbucket",
+      "attentionTitle": "Mila fiheverana ny alalana hidirana amin'ny Bitbucket",
+      "attentionOverviewDescription": "Mila fiheverana ity fifandraisana Bitbucket ity alohan'ny ahazoana ny tahirin-kaody.",
+      "reconnectDescription": "Tsy afaka mampiasa ny fitaovam-pidirana ankehitriny ny fifandraisana OAuth amin'ny Bitbucket. Tsy ampifandraisina amin'ny Kilo ny Bitbucket, dia ampifandraisina indray amin'ny OAuth.",
+      "readOnlyTitle": "Fampidirana fikambanana vakiana ihany",
+      "readOnlyWorkspaceSelection": "Afaka mijery ny fifandraisana Bitbucket ianao. Ny tompon'ny fikambanana na mpitantana faktiora no tsy maintsy mifidy sehatra fiasana alohan'ny ahazoana ny alalana hidirana amin'ny tahirin-kaody.",
+      "readOnlyReconnect": "Afaka mijery ny fifandraisana Bitbucket ianao. Ny tompon'ny fikambanana na mpitantana faktiora no tsy maintsy manapaka ny fifandraisana Bitbucket ary mampifandray indray amin'ny OAuth.",
+      "waitingOtherUserTitle": "Miandry mpampiasa hafa ny fifidianana sehatra fiasana",
+      "waitingOtherUserDescription": "Ny mpampiasa nampifandray an'i Bitbucket ihany no afaka mifidy ny sehatra fiasana. Angataho izy hifidy azy alohan'ny ahazoana ny alalana hidirana amin'ny tahirin-kaody.",
+      "noWorkspacesTitle": "Tsy misy sehatra fiasana Bitbucket azo",
+      "noWorkspacesDescription": "Tsy ampifandraisina ny Bitbucket, dia ampifandraisina indray amin'ny OAuth miaraka amin'ny kaonty afaka miditra amin'ny sehatra fiasana.",
+      "chooseWorkspaceTitle": "Fidio ny sehatra fiasana",
+      "chooseWorkspaceDescription": "Fidio ny sehatra fiasana Bitbucket tokony hampiasain'ity fikambanana Kilo ity.",
+      "workspaceGroupLabel": "Sehatra fiasana Bitbucket",
+      "selectWorkspace": "Fidio ny sehatra fiasana",
+      "selectFailed": "Tsy afaka nifidy ny sehatra fiasana Bitbucket. Andramo indray.",
+      "manageConnection": "Tantano ny fifandraisana",
+      "disconnectTitle": "Hampifandraisina ve i Bitbucket?",
+      "disconnectMessage": "Hijanona tsy hamarina PR Bitbucket ho an'ity fikambanana ity ny Kilo. Afaka mampifandray indray ianao amin'ny fotoana rehetra.",
+      "disconnectFailed": "Tsy afaka nanapaka ny fifandraisana Bitbucket. Andramo indray."
     }
   },
   "securityAgent": {
@@ -2665,7 +2691,11 @@
         "options": "Safidy"
       },
       "fileDiagnostics": "Diagnostika ny rakitra",
-      "diagnosticError": "Hadisoana"
+      "diagnosticError": "Hadisoana",
+      "loadingFullOutput": "Mampiseho topi-maso. Eo am-pakana ny vokatra feno…",
+      "fullOutputUnavailable": "Tsy azo intsony ny vokatra feno. Mampiseho topi-maso.",
+      "fullOutputTooLarge": "Lehibe loatra ny vokatra feno ka tsy azo aseho eto. Mampiseho topi-maso.",
+      "fullOutputFailed": "Tsy voaray ny vokatra feno. Mampiseho topi-maso."
     },
     "messageErrorBoundary": {
       "failedToRender": "Tsy nahomby ny fampisehoana ny votoaty."
@@ -5100,7 +5130,24 @@
     "activeUsers": "Mpampiasa mavitrika",
     "activeBots": "Bota mavitrika",
     "activeBotsCount_one": "+ {{displayCount}} bota",
-    "activeBotsCount_other": "+ {{displayCount}} bota"
+    "activeBotsCount_other": "+ {{displayCount}} bota",
+    "featureAdoption": {
+      "title": "Fandraisana endri-javatra",
+      "description": "Jereo izay endri-javatra ao amin'ny fikambanana efa voarindra na efa nampiasaina.",
+      "featuresAdopted": "endri-javatra noraisina",
+      "progressA11y": "{{percent}}% amin'ny endri-javatra noraisina",
+      "emptyTitle": "Tsy mbola misy angona momba ny fandraisana endri-javatra",
+      "emptyDescription": "Miseho ny antsipirian'ny fandraisana rehefa mampifanaraka na mampiasa endri-javatra Enterprise ny fikambanana.",
+      "notEnabled": "Tsy navoitra",
+      "notUsed": "Tsy nampiasaina",
+      "sourceControlTitle": "Fifehezana loharano",
+      "sourceControlDescription": "Ampifandraiso ny GitHub na GitLab mba hampidirana ny repositera sy ny fizotran'ny fampandrosoana ao amin'ny Kilo.",
+      "codeReviewerDescription": "Ataovy ny famerenana tohanan'ny AI amin'ny pull request na merge request.",
+      "securityAgentDescription": "Araho ny repositera hahitana Security Findings sy fahafahana fanarenana.",
+      "teamWorkflowTitle": "Fizotran'ny ekipa",
+      "teamWorkflowDescription": "Ampifandraiso ny Slack, Discord, na Linear mba hampidirana an'i Kilo ao amin'ny fizotran'ny ekipanao.",
+      "cloudAgentDescription": "Atombohy ny sesion'ny Cloud Agent ho an'ny asa fampandrosoana ao amin'ny fikambanana."
+    }
   },
   "integrations": {
     "title": "Fampifandraisana",
@@ -5233,7 +5280,10 @@
         "authHeaderRequired": "Ampidiro ny anaran'ny lohateny.",
         "authSecretRequired": "Ampidiro ny tsiambaratelo zaraina.",
         "authSecretTooShort": "Mampiasà farafahakeliny 16 tarehintsoratra."
-      }
+      },
+      "skipIfRunning": "Tsy ataovy raha mbola mandeha ny fanatanterahana teo aloha",
+      "skipIfRunningDescriptionWebhook": "Ekena ary tsy tanterahina ny fangatahana Webhook raha mbola mandeha ny fanatanterahana.",
+      "skipIfRunningDescriptionScheduled": "Tsy tanterahina ny fanatanterahana voalahatra mandra-pahavitan'ny fanatanterahana ankehitriny."
     }
   },
   "sessionShare": {

@@ -465,7 +465,11 @@
         "disableConfirm": "Sèvi ak ID modèl founisè",
         "enabled": "Kle a sèvi kounye a ak ID modèl katalòg Kilo",
         "disabled": "Kle a sèvi kounye a ak ID modèl founisè"
-      }
+      },
+      "priority": "Priyorite {{position}}",
+      "moveUp": "Deplase {{provider}} pi wo",
+      "moveDown": "Deplase {{provider}} pi ba",
+      "reordered": "{{provider}} deplase nan priyorite {{position}} sou {{total}}."
     },
     "dataExport": {
       "title": "Done ou yo",
@@ -1661,6 +1665,28 @@
       "limit": "Ou ka sote jiska {{max}} branch nan tout depo yo.",
       "count_one": "{{displayCount}} ramo",
       "count_other": "{{displayCount}} branch yo"
+    },
+    "bitbucketOAuth": {
+      "title": "Koneksyon Bitbucket",
+      "attentionTitle": "Aksè Bitbucket bezwen atansyon",
+      "attentionOverviewDescription": "Koneksyon Bitbucket sa a bezwen atansyon anvan depo yo disponib.",
+      "reconnectDescription": "Koneksyon OAuth Bitbucket la pa ka itilize kredansyèl li kounye a. Dekonekte Bitbucket nan Kilo, epi konekte l ankò ak OAuth.",
+      "readOnlyTitle": "Entegrasyon òganizasyon an lekti sèlman",
+      "readOnlyWorkspaceSelection": "Ou ka wè koneksyon Bitbucket la. Yon pwopriyetè òganizasyon oswa yon manadjè faktirasyon dwe chwazi yon espas travay anvan aksè nan depo yo disponib.",
+      "readOnlyReconnect": "Ou ka wè koneksyon Bitbucket la. Yon pwopriyetè òganizasyon oswa yon manadjè faktirasyon dwe dekonekte Bitbucket epi konekte l ankò ak OAuth.",
+      "waitingOtherUserTitle": "Chwa espas travay la ap tann yon lòt itilizatè",
+      "waitingOtherUserDescription": "Se sèlman itilizatè ki konekte Bitbucket la ki ka chwazi espas travay la. Mande l pou l chwazi l anvan aksè nan depo yo disponib.",
+      "noWorkspacesTitle": "Pa gen espas travay Bitbucket disponib",
+      "noWorkspacesDescription": "Dekonekte Bitbucket, epi konekte OAuth ankò ak yon kont ki ka gen aksè nan espas travay la.",
+      "chooseWorkspaceTitle": "Chwazi espas travay",
+      "chooseWorkspaceDescription": "Chwazi espas travay Bitbucket ke òganizasyon Kilo sa a dwe itilize.",
+      "workspaceGroupLabel": "Espas travay Bitbucket",
+      "selectWorkspace": "Chwazi espas travay",
+      "selectFailed": "Nou pa t ka chwazi espas travay Bitbucket la. Eseye ankò.",
+      "manageConnection": "Jere koneksyon an",
+      "disconnectTitle": "Dekonekte Bitbucket?",
+      "disconnectMessage": "Kilo ap sispann revize demand pull Bitbucket pou òganizasyon sa a. Ou ka konekte ankò nenpòt lè.",
+      "disconnectFailed": "Nou pa t ka dekonekte Bitbucket. Eseye ankò."
     }
   },
   "securityAgent": {
@@ -2665,7 +2691,11 @@
         "options": "Opsyon"
       },
       "fileDiagnostics": "Dyagnostik fichye",
-      "diagnosticError": "Erè"
+      "diagnosticError": "Erè",
+      "loadingFullOutput": "N ap montre yon apèsi. N ap chaje tout rezilta a…",
+      "fullOutputUnavailable": "Tout rezilta a pa disponib ankò. N ap montre yon apèsi.",
+      "fullOutputTooLarge": "Tout rezilta a twò gwo pou montre isit la. N ap montre yon apèsi.",
+      "fullOutputFailed": "Nou pa t ka chaje tout rezilta a. N ap montre yon apèsi."
     },
     "messageErrorBoundary": {
       "failedToRender": "Nou pa t ka afiche kontni an."
@@ -5100,7 +5130,24 @@
     "activeUsers": "Itilizatè aktif",
     "activeBots": "Bòt aktif",
     "activeBotsCount_one": "+ {{displayCount}} bòt",
-    "activeBotsCount_other": "+ {{displayCount}} bòt"
+    "activeBotsCount_other": "+ {{displayCount}} bòt",
+    "featureAdoption": {
+      "title": "Adopsyon fonksyon",
+      "description": "Wè ki fonksyon òganizasyon an ki konfigire oswa ki te itilize.",
+      "featuresAdopted": "fonksyon adopte",
+      "progressA11y": "{{percent}}% nan fonksyon yo adopte",
+      "emptyTitle": "Poko gen done adopsyon fonksyon",
+      "emptyDescription": "Detay adopsyon yo ap parèt lè òganizasyon an konfigire oswa itilize yon fonksyon Enterprise.",
+      "notEnabled": "Pa aktive",
+      "notUsed": "Pa itilize",
+      "sourceControlTitle": "Kontwòl sous",
+      "sourceControlDescription": "Konekte GitHub oswa GitLab pou mennen depo ak workflow devlopman nan Kilo.",
+      "codeReviewerDescription": "Fè revizyon ak èd AI sou pull requests oswa merge requests.",
+      "securityAgentDescription": "Siveye depo yo pou Security Findings ak opòtinite pou korije.",
+      "teamWorkflowTitle": "Workflow ekip",
+      "teamWorkflowDescription": "Konekte Slack, Discord, oswa Linear pou mennen Kilo nan workflow ekip ou a.",
+      "cloudAgentDescription": "Kòmanse yon sesyon Cloud Agent pou travay devlopman òganizasyon an."
+    }
   },
   "integrations": {
     "title": "Entegrasyon",
@@ -5233,7 +5280,10 @@
         "authHeaderRequired": "Antre non antèt la.",
         "authSecretRequired": "Antre sekrè pataje a.",
         "authSecretTooShort": "Sèvi ak omwen 16 karaktè."
-      }
+      },
+      "skipIfRunning": "Sote si yon egzekisyon anvan an toujou ap fèt",
+      "skipIfRunningDescriptionWebhook": "Yo konfime demann wèbhuk yo epi yo sote yo pandan yon egzekisyon ap fèt.",
+      "skipIfRunningDescriptionScheduled": "Egzekisyon pwograme yo sote jiskaske egzekisyon aktyèl la fini."
     }
   },
   "sessionShare": {

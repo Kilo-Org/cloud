@@ -18,6 +18,7 @@ import {
   STS_INTERNAL_READ_PROXY_PYLON_READ,
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
+  STS_SCOPE_WORKLOADS,
   UTS_STAFF_AUTHORIZATION_HEADER,
   hashInternalReadProxyMintParams,
   isInternalReadProxyServiceEnabled,
@@ -88,9 +89,6 @@ type WorkloadDataRoute = Readonly<{
   workloads: readonly string[];
 }>;
 
-const KWF_SCANNER_ONLY = ['kwf-scanner'] as const;
-const KWF_POSTHOG_WORKLOADS = ['kwf-scanner', 'kwf-fixer-launcher'] as const;
-
 const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
   string,
   WorkloadDataRoute
@@ -100,7 +98,7 @@ const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
     {
       service: 'axiom',
       scope: STS_INTERNAL_READ_PROXY_AXIOM_READ.scope,
-      workloads: KWF_SCANNER_ONLY,
+      workloads: STS_SCOPE_WORKLOADS[STS_INTERNAL_READ_PROXY_AXIOM_READ.scope],
     },
   ],
   [
@@ -108,7 +106,7 @@ const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
     {
       service: 'db',
       scope: STS_INTERNAL_READ_PROXY_DB_EXPLAIN.scope,
-      workloads: KWF_SCANNER_ONLY,
+      workloads: STS_SCOPE_WORKLOADS[STS_INTERNAL_READ_PROXY_DB_EXPLAIN.scope],
     },
   ],
   ...(
@@ -126,7 +124,7 @@ const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
     {
       service: 'sentry',
       scope: STS_INTERNAL_READ_PROXY_SENTRY_READ.scope,
-      workloads: KWF_SCANNER_ONLY,
+      workloads: STS_SCOPE_WORKLOADS[STS_INTERNAL_READ_PROXY_SENTRY_READ.scope],
     },
   ]),
   ...(
@@ -142,7 +140,7 @@ const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
     {
       service: 'posthog',
       scope: STS_INTERNAL_READ_PROXY_POSTHOG_READ.scope,
-      workloads: KWF_POSTHOG_WORKLOADS,
+      workloads: STS_SCOPE_WORKLOADS[STS_INTERNAL_READ_PROXY_POSTHOG_READ.scope],
     },
   ]),
   ...(
@@ -157,7 +155,7 @@ const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
     {
       service: 'billing',
       scope: STS_INTERNAL_READ_PROXY_BILLING_READ.scope,
-      workloads: ['kwf-scanner'],
+      workloads: STS_SCOPE_WORKLOADS[STS_INTERNAL_READ_PROXY_BILLING_READ.scope],
     },
   ]),
   ...(
@@ -171,7 +169,7 @@ const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
     {
       service: 'pylon',
       scope: STS_INTERNAL_READ_PROXY_PYLON_READ.scope,
-      workloads: KWF_SCANNER_ONLY,
+      workloads: STS_SCOPE_WORKLOADS[STS_INTERNAL_READ_PROXY_PYLON_READ.scope],
     },
   ]),
   ...(
@@ -181,7 +179,7 @@ const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
     {
       service: 'perf-profile',
       scope: STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ.scope,
-      workloads: KWF_SCANNER_ONLY,
+      workloads: STS_SCOPE_WORKLOADS[STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ.scope],
     },
   ]),
 ]);
@@ -699,7 +697,7 @@ async function handleRequestWithTrace(
     const auth = await verifyStsWorkload(
       request,
       STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE.scope,
-      'web',
+      STS_SCOPE_WORKLOADS[STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE.scope],
       authDeps.verifier,
       waitUntil
     );

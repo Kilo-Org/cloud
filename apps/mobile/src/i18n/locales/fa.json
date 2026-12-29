@@ -465,7 +465,11 @@
         "disableConfirm": "استفاده از شناسه‌های مدل ارائه‌دهنده",
         "enabled": "این کلید اکنون شناسه‌های مدل کاتالوگ Kilo را ارائه می‌دهد",
         "disabled": "این کلید اکنون شناسه‌های مدل ارائه‌دهنده را ارائه می‌دهد"
-      }
+      },
+      "priority": "اولویت {{position}}",
+      "moveUp": "انتقال {{provider}} به بالا",
+      "moveDown": "انتقال {{provider}} به پایین",
+      "reordered": "{{provider}} به اولویت {{position}} از {{total}} منتقل شد."
     },
     "dataExport": {
       "title": "داده‌های شما",
@@ -1661,6 +1665,28 @@
       "limit": "می‌توانید در همهٔ مخزن‌ها حداکثر {{max}} شاخه را رد کنید.",
       "count_one": "{{displayCount}} شاخه",
       "count_other": "{{displayCount}} شاخه"
+    },
+    "bitbucketOAuth": {
+      "title": "اتصال Bitbucket",
+      "attentionTitle": "دسترسی Bitbucket نیاز به بررسی دارد",
+      "attentionOverviewDescription": "این اتصال Bitbucket پیش از در دسترس قرار گرفتن مخزن‌ها نیاز به بررسی دارد.",
+      "reconnectDescription": "اتصال OAuth Bitbucket نمی‌تواند از اعتبارنامهٔ فعلی خود استفاده کند. Bitbucket را از Kilo قطع کنید، سپس دوباره آن را با OAuth متصل کنید.",
+      "readOnlyTitle": "یکپارچه‌سازی سازمانی فقط‌خواندنی",
+      "readOnlyWorkspaceSelection": "شما می‌توانید اتصال Bitbucket را مشاهده کنید. مالک سازمان یا مدیر صورتحساب باید پیش از در دسترس قرار گرفتن دسترسی به مخزن‌ها، یک فضای کاری انتخاب کند.",
+      "readOnlyReconnect": "شما می‌توانید اتصال Bitbucket را مشاهده کنید. مالک سازمان یا مدیر صورتحساب باید Bitbucket را قطع کند و دوباره آن را با OAuth متصل کند.",
+      "waitingOtherUserTitle": "انتخاب فضای کاری در انتظار کاربر دیگری است",
+      "waitingOtherUserDescription": "فقط کاربری که Bitbucket را متصل کرده است می‌تواند فضای کاری را انتخاب کند. از او بخواهید پیش از در دسترس قرار گرفتن دسترسی به مخزن‌ها، آن را انتخاب کند.",
+      "noWorkspacesTitle": "هیچ فضای کاری Bitbucket در دسترس نیست",
+      "noWorkspacesDescription": "Bitbucket را قطع کنید، سپس دوباره OAuth را با حسابی که به فضای کاری دسترسی دارد متصل کنید.",
+      "chooseWorkspaceTitle": "انتخاب فضای کاری",
+      "chooseWorkspaceDescription": "فضای کاری Bitbucket را انتخاب کنید که این سازمان Kilo باید از آن استفاده کند.",
+      "workspaceGroupLabel": "فضای کاری Bitbucket",
+      "selectWorkspace": "انتخاب فضای کاری",
+      "selectFailed": "انتخاب فضای کاری Bitbucket ممکن نشد. دوباره تلاش کنید.",
+      "manageConnection": "مدیریت اتصال",
+      "disconnectTitle": "اتصال Bitbucket قطع شود؟",
+      "disconnectMessage": "Kilo دیگر درخواست‌های ادغام Bitbucket را برای این سازمان بررسی نخواهد کرد. می‌توانید هر زمان دوباره متصل شوید.",
+      "disconnectFailed": "قطع اتصال Bitbucket ممکن نشد. دوباره تلاش کنید."
     }
   },
   "securityAgent": {
@@ -2665,7 +2691,11 @@
         "options": "گزینه‌ها"
       },
       "fileDiagnostics": "تشخیص‌های فایل",
-      "diagnosticError": "خطا"
+      "diagnosticError": "خطا",
+      "loadingFullOutput": "در حال نمایش پیش‌نمایش. در حال بارگذاری خروجی کامل…",
+      "fullOutputUnavailable": "خروجی کامل دیگر در دسترس نیست. در حال نمایش پیش‌نمایش.",
+      "fullOutputTooLarge": "خروجی کامل برای نمایش در اینجا بیش از حد بزرگ است. در حال نمایش پیش‌نمایش.",
+      "fullOutputFailed": "بارگذاری خروجی کامل ممکن نشد. در حال نمایش پیش‌نمایش."
     },
     "messageErrorBoundary": {
       "failedToRender": "نمایش محتوا ممکن نشد."
@@ -5100,7 +5130,24 @@
     "activeUsers": "کاربران فعال",
     "activeBots": "ربات‌های فعال",
     "activeBotsCount_one": "+ {{displayCount}} ربات",
-    "activeBotsCount_other": "+ {{displayCount}} ربات"
+    "activeBotsCount_other": "+ {{displayCount}} ربات",
+    "featureAdoption": {
+      "title": "پذیرش قابلیت‌ها",
+      "description": "ببینید کدام قابلیت‌های سازمان پیکربندی شده یا استفاده شده‌اند.",
+      "featuresAdopted": "قابلیت‌های پذیرفته‌شده",
+      "progressA11y": "{{percent}}٪ از قابلیت‌ها پذیرفته شده‌اند",
+      "emptyTitle": "هنوز داده‌ای از پذیرش قابلیت‌ها وجود ندارد",
+      "emptyDescription": "جزئیات پذیرش زمانی نمایش داده می‌شود که سازمان یک قابلیت Enterprise را پیکربندی یا استفاده کند.",
+      "notEnabled": "فعال نشده",
+      "notUsed": "استفاده نشده",
+      "sourceControlTitle": "کنترل منبع",
+      "sourceControlDescription": "GitHub یا GitLab را متصل کنید تا مخازن و جریان‌های کاری توسعه را به Kilo بیاورید.",
+      "codeReviewerDescription": "بازبینی‌های کمک‌شده با هوش مصنوعی را روی pull requestها یا merge requestها اجرا کنید.",
+      "securityAgentDescription": "مخازن را برای یافته‌های امنیتی و فرصت‌های رفع مشکل پایش کنید.",
+      "teamWorkflowTitle": "جریان کاری تیم",
+      "teamWorkflowDescription": "Slack، Discord یا Linear را متصل کنید تا Kilo را به جریان کاری تیم خود بیاورید.",
+      "cloudAgentDescription": "یک نشست Cloud Agent را برای کارهای توسعه سازمان شروع کنید."
+    }
   },
   "integrations": {
     "title": "یکپارچه‌سازی‌ها",
@@ -5233,7 +5280,10 @@
         "authHeaderRequired": "نام سرآیند را وارد کنید.",
         "authSecretRequired": "راز مشترک را وارد کنید.",
         "authSecretTooShort": "دست‌کم ۱۶ نویسه استفاده کنید."
-      }
+      },
+      "skipIfRunning": "در صورت در حال انجام بودن اجرای قبلی، نادیده گرفته شود",
+      "skipIfRunningDescriptionWebhook": "هنگام در حال انجام بودن یک اجرا، درخواست‌های وب‌هوک تأیید شده و نادیده گرفته می‌شوند.",
+      "skipIfRunningDescriptionScheduled": "اجراهای زمان‌بندی‌شده تا پایان اجرای فعلی نادیده گرفته می‌شوند."
     }
   },
   "sessionShare": {

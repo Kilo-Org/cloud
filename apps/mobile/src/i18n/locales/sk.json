@@ -467,7 +467,11 @@
         "disableConfirm": "Používať ID modelov poskytovateľa",
         "enabled": "Kľúč teraz obsluhuje ID modelov z katalógu Kilo",
         "disabled": "Kľúč teraz obsluhuje ID modelov poskytovateľa"
-      }
+      },
+      "priority": "Priorita {{position}}",
+      "moveUp": "Posunúť {{provider}} nahor",
+      "moveDown": "Posunúť {{provider}} nadol",
+      "reordered": "{{provider}} presunutý na prioritu {{position}} z {{total}}."
     },
     "dataExport": {
       "title": "Tvoje údaje",
@@ -1723,6 +1727,28 @@
       "count_few": "{{displayCount}} vetvy",
       "count_many": "{{displayCount}} vetiev",
       "count_other": "{{displayCount}} vetvy"
+    },
+    "bitbucketOAuth": {
+      "title": "Pripojenie Bitbucket",
+      "attentionTitle": "Prístup k Bitbucketu vyžaduje pozornosť",
+      "attentionOverviewDescription": "Toto pripojenie Bitbucketu vyžaduje pozornosť predtým, ako budú repozitáre dostupné.",
+      "reconnectDescription": "Pripojenie Bitbucket cez OAuth nemôže použiť svoj aktuálny prihlasovací údaj. Odpojte Bitbucket od Kilo a potom ho znova pripojte cez OAuth.",
+      "readOnlyTitle": "Integrácia organizácie iba na čítanie",
+      "readOnlyWorkspaceSelection": "Môžete zobraziť pripojenie Bitbucket. Vlastník organizácie alebo správca fakturácie musí vybrať pracovný priestor, aby bol prístup k repozitárom dostupný.",
+      "readOnlyReconnect": "Môžete zobraziť pripojenie Bitbucket. Vlastník organizácie alebo správca fakturácie musí odpojiť Bitbucket a znova ho pripojiť cez OAuth.",
+      "waitingOtherUserTitle": "Výber pracovného priestoru čaká na iného používateľa",
+      "waitingOtherUserDescription": "Pracovný priestor môže vybrať iba používateľ, ktorý pripojil Bitbucket. Požiadajte ho, aby ho vybral predtým, ako bude prístup k repozitárom dostupný.",
+      "noWorkspacesTitle": "Nie sú dostupné žiadne pracovné priestory Bitbucket",
+      "noWorkspacesDescription": "Odpojte Bitbucket a potom znova pripojte OAuth s účtom, ktorý má prístup k pracovnému priestoru.",
+      "chooseWorkspaceTitle": "Vyberte pracovný priestor",
+      "chooseWorkspaceDescription": "Vyberte pracovný priestor Bitbucket, ktorý má táto organizácia Kilo používať.",
+      "workspaceGroupLabel": "Pracovný priestor Bitbucket",
+      "selectWorkspace": "Vybrať pracovný priestor",
+      "selectFailed": "Nepodarilo sa vybrať pracovný priestor Bitbucket. Skúste to znova.",
+      "manageConnection": "Spravovať pripojenie",
+      "disconnectTitle": "Odpojiť Bitbucket?",
+      "disconnectMessage": "Kilo prestane kontrolovať PR v Bitbuckete pre túto organizáciu. Môžete ho znova pripojiť kedykoľvek.",
+      "disconnectFailed": "Nepodarilo sa odpojiť Bitbucket. Skúste to znova."
     }
   },
   "securityAgent": {
@@ -2773,7 +2799,11 @@
         "options": "Možnosti"
       },
       "fileDiagnostics": "Diagnostika súboru",
-      "diagnosticError": "Chyba"
+      "diagnosticError": "Chyba",
+      "loadingFullOutput": "Zobrazuje sa náhľad. Načítava sa celý výstup…",
+      "fullOutputUnavailable": "Celý výstup už nie je dostupný. Zobrazuje sa náhľad.",
+      "fullOutputTooLarge": "Celý výstup je príliš veľký, aby sa tu zobrazil. Zobrazuje sa náhľad.",
+      "fullOutputFailed": "Celý výstup sa nepodarilo načítať. Zobrazuje sa náhľad."
     },
     "messageErrorBoundary": {
       "failedToRender": "Obsah sa nepodarilo zobraziť."
@@ -5292,7 +5322,24 @@
     "activeBotsCount_one": "+ {{displayCount}} robot",
     "activeBotsCount_few": "+ {{displayCount}} roboti",
     "activeBotsCount_many": "+ {{displayCount}} robota",
-    "activeBotsCount_other": "+ {{displayCount}} robotov"
+    "activeBotsCount_other": "+ {{displayCount}} robotov",
+    "featureAdoption": {
+      "title": "Osvojenie funkcií",
+      "description": "Zistite, ktoré funkcie organizácie sú nakonfigurované alebo sa používali.",
+      "featuresAdopted": "osvojené funkcie",
+      "progressA11y": "{{percent}} % osvojených funkcií",
+      "emptyTitle": "Zatiaľ žiadne údaje o osvojení funkcií",
+      "emptyDescription": "Podrobnosti o osvojení sa zobrazia, keď organizácia nakonfiguruje alebo použije funkciu Enterprise.",
+      "notEnabled": "Nie je povolené",
+      "notUsed": "Nepoužíva sa",
+      "sourceControlTitle": "Správa zdrojového kódu",
+      "sourceControlDescription": "Pripojte GitHub alebo GitLab, čím do Kilo vnesiete repozitáre a vývojové postupy.",
+      "codeReviewerDescription": "Spúšťajte recenzie s podporou AI na pull requestoch alebo merge requestoch.",
+      "securityAgentDescription": "Monitorujte repozitáre z hľadiska bezpečnostných nálezov a príležitostí na nápravu.",
+      "teamWorkflowTitle": "Tímový pracovný postup",
+      "teamWorkflowDescription": "Pripojte Slack, Discord alebo Linear, aby ste Kilo vniesli do pracovného postupu tímu.",
+      "cloudAgentDescription": "Spustite reláciu Cloud Agent pre vývojovú prácu organizácie."
+    }
   },
   "integrations": {
     "title": "Integrácie",
@@ -5425,7 +5472,10 @@
         "authHeaderRequired": "Zadajte názov hlavičky.",
         "authSecretRequired": "Zadajte zdieľané tajomstvo.",
         "authSecretTooShort": "Použite aspoň 16 znakov."
-      }
+      },
+      "skipIfRunning": "Preskočiť, ak predchádzajúce spustenie stále prebieha",
+      "skipIfRunningDescriptionWebhook": "Požiadavky webhooku sa potvrdia a preskočia, kým prebieha spustenie.",
+      "skipIfRunningDescriptionScheduled": "Plánované spustenia sa preskakujú, kým sa aktuálne spustenie neskončí."
     }
   },
   "sessionShare": {

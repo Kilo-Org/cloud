@@ -465,7 +465,11 @@
         "disableConfirm": "د چمتو کوونکي ماډل IDونه وکاروئ",
         "enabled": "کیلي اوس د Kilo کټلاګ ماډل IDونه وړاندې کوي",
         "disabled": "کیلي اوس د چمتو کوونکي ماډل IDونه وړاندې کوي"
-      }
+      },
+      "priority": "لومړیتوب {{position}}",
+      "moveUp": "{{provider}} پورته کړئ",
+      "moveDown": "{{provider}} ښکته کړئ",
+      "reordered": "{{provider}} د {{total}} له جملې څخه {{position}} لومړیتوب ته ولېږدول شو."
     },
     "dataExport": {
       "title": "ستاسو معلومات",
@@ -1661,6 +1665,28 @@
       "limit": "تاسو کولی شئ په ټولو زېرمتونونو کې تر {{max}} پورې څانګې پریږدئ.",
       "count_one": "{{displayCount}} څانګه",
       "count_other": "{{displayCount}} څانګې"
+    },
+    "bitbucketOAuth": {
+      "title": "د Bitbucket اتصال",
+      "attentionTitle": "Bitbucket ته لاسرسي پاملرنې ته اړتیا لري",
+      "attentionOverviewDescription": "دا د Bitbucket اتصال پاملرنې ته اړتیا لري، تر څو زېرمتونونه شتون ولري.",
+      "reconnectDescription": "د Bitbucket OAuth اتصال خپله اوسنۍ اعتبارنامه نه شي کارولی. Bitbucket له Kilo څخه جلا کړئ، بیا یې د OAuth له لارې بیا ونښلوئ.",
+      "readOnlyTitle": "یوازې د لوستلو سازماني یوځای کول",
+      "readOnlyWorkspaceSelection": "تاسو کولی شئ د Bitbucket اتصال وګورئ. د سازمان مالک یا د بیلینګ مدیر باید کاري چاپېریال غوره کړي، تر څو زېرمتونونو ته لاسرسی شتون ولري.",
+      "readOnlyReconnect": "تاسو کولی شئ د Bitbucket اتصال وګورئ. د سازمان مالک یا د بیلینګ مدیر باید Bitbucket جلا کړي او بیا یې د OAuth له لارې ونښلوي.",
+      "waitingOtherUserTitle": "د کاري چاپېریال غوراوی د بل کارن په تمه دی",
+      "waitingOtherUserDescription": "یوازې هغه کارن چې Bitbucket یې نښلی دی کولی شي کاري چاپېریال غوره کړي. له هغه څخه وغواړئ چې دا د زېرمتونونو له لاسرسي دمخه غوره کړي.",
+      "noWorkspacesTitle": "د Bitbucket هېڅ کاري چاپېریال شتون نه لري",
+      "noWorkspacesDescription": "Bitbucket جلا کړئ، بیا OAuth د هغه حساب سره بیا ونښلوئ چې کاري چاپېریال ته لاسرسی لري.",
+      "chooseWorkspaceTitle": "کاري چاپېریال غوره کړئ",
+      "chooseWorkspaceDescription": "هغه د Bitbucket کاري چاپېریال غوره کړئ چې دا Kilo سازمان باید یې وکاروي.",
+      "workspaceGroupLabel": "د Bitbucket کاري چاپېریال",
+      "selectWorkspace": "کاري چاپېریال غوره کړئ",
+      "selectFailed": "د Bitbucket کاري چاپېریال غوره نه شو. بیا هڅه وکړئ.",
+      "manageConnection": "اتصال مدیریت کړئ",
+      "disconnectTitle": "Bitbucket جلا کړئ؟",
+      "disconnectMessage": "Kilo به د دې سازمان لپاره د Bitbucket pull requestونو بیاکتنه ودروي. تاسو هر وخت بیا نښلولی شئ.",
+      "disconnectFailed": "Bitbucket جلا نه شو. بیا هڅه وکړئ."
     }
   },
   "securityAgent": {
@@ -2665,7 +2691,11 @@
         "options": "اختیارونه"
       },
       "fileDiagnostics": "د فایل تشخیص",
-      "diagnosticError": "تېروتنه"
+      "diagnosticError": "تېروتنه",
+      "loadingFullOutput": "یوه مخکتنه ښودل کېږي. بشپړه پایله بار کېږي…",
+      "fullOutputUnavailable": "بشپړه پایله نوره د لاسرسي وړ نه ده. یوه مخکتنه ښودل کېږي.",
+      "fullOutputTooLarge": "بشپړه پایله دلته د ښودلو لپاره ډېره لویه ده. یوه مخکتنه ښودل کېږي.",
+      "fullOutputFailed": "بشپړه پایله بار نه شوه. یوه مخکتنه ښودل کېږي."
     },
     "messageErrorBoundary": {
       "failedToRender": "منځپانګه ونه ښودل شوه."
@@ -5100,7 +5130,24 @@
     "activeUsers": "فعال کاروونکي",
     "activeBots": "فعال بوټان",
     "activeBotsCount_one": "+ {{displayCount}} بوټ",
-    "activeBotsCount_other": "+ {{displayCount}} بوټان"
+    "activeBotsCount_other": "+ {{displayCount}} بوټان",
+    "featureAdoption": {
+      "title": "د ځانګړنو منل",
+      "description": "وګورئ کومې د سازمان ځانګړنې تنظیم شوې یا کارول شوې دي.",
+      "featuresAdopted": "منل شوې ځانګړنې",
+      "progressA11y": "{{percent}}% ځانګړنې منل شوې",
+      "emptyTitle": "تر اوسه د ځانګړنو د منلو معلومات نشته",
+      "emptyDescription": "د منلو جزئیات هغه وخت ښکاري چې سازمان یوه Enterprise ځانګړنه تنظیم کړي یا کاروي.",
+      "notEnabled": "نه فعال شوی",
+      "notUsed": "نه کارول شوی",
+      "sourceControlTitle": "د سرچینې کنټرول",
+      "sourceControlDescription": "GitHub یا GitLab سره وصل کړئ ترڅو د کوډ زېرمې او د پراختیا کاري بهیرونه Kilo ته راوړئ.",
+      "codeReviewerDescription": "د AI په مرسته د pull request یا merge request بیاکتنې چل کړئ.",
+      "securityAgentDescription": "د کوډ زېرمو څارنه وکړئ ترڅو امنیتي موندنې او د سمون فرصتونه ومومئ.",
+      "teamWorkflowTitle": "د ټیم کاري بهیر",
+      "teamWorkflowDescription": "Slack، Discord یا Linear سره وصل کړئ ترڅو Kilo ستاسو د ټیم کاري بهیر ته راوړئ.",
+      "cloudAgentDescription": "د سازمان د پراختیا کار لپاره د Cloud Agent سېشن پیل کړئ."
+    }
   },
   "integrations": {
     "title": "ادغامونه",
@@ -5233,7 +5280,10 @@
         "authHeaderRequired": "د سرلیک نوم ولیکئ.",
         "authSecretRequired": "ګډ راز ولیکئ.",
         "authSecretTooShort": "لږ تر لږه 16 توري وکاروئ."
-      }
+      },
+      "skipIfRunning": "که پخوانی چل لا هم روان وي، پرېږدئ",
+      "skipIfRunningDescriptionWebhook": "د ویب‌هوک غوښتنې د یو چل په جریان کې تاییدېږي او پرېښودل کېږي.",
+      "skipIfRunningDescriptionScheduled": "مهالویز چلونه تر هغه وخته پرېښودل کېږي چې اوسنی چل پای ته ورسېږي."
     }
   },
   "sessionShare": {

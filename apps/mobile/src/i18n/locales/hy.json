@@ -465,7 +465,11 @@
         "disableConfirm": "Օգտագործել մատակարարի մոդելների ID-ները",
         "enabled": "Բանալին այժմ սպասարկում է Kilo կատալոգի մոդելների ID-ները",
         "disabled": "Բանալին այժմ սպասարկում է մատակարարի մոդելների ID-ները"
-      }
+      },
+      "priority": "Առաջնահերթություն {{position}}",
+      "moveUp": "Տեղափոխել {{provider}}-ը վերև",
+      "moveDown": "Տեղափոխել {{provider}}-ը ներքև",
+      "reordered": "{{provider}}-ը տեղափոխվել է {{position}} առաջնահերթությանը՝ {{total}}-ից։"
     },
     "dataExport": {
       "title": "Ձեր տվյալները",
@@ -1661,6 +1665,28 @@
       "limit": "Բոլոր պահոցներում կարող ես բաց թողնել մինչև {{max}} ճյուղ։",
       "count_one": "{{displayCount}} ճյուղ",
       "count_other": "{{displayCount}} ճյուղ"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket-ի կապ",
+      "attentionTitle": "Bitbucket-ի հասանելիությունը ուշադրության կարիք ունի",
+      "attentionOverviewDescription": "Պահոցները հասանելի դարձնելուց առաջ Bitbucket-ի այս կապը ուշադրության կարիք ունի։",
+      "reconnectDescription": "Bitbucket OAuth կապը չի կարող օգտագործել իր ընթացիկ հավատարմագրերը։ Անջատիր Bitbucket-ը Kilo-ից, ապա նորից միացրու այն OAuth-ով։",
+      "readOnlyTitle": "Կազմակերպության միայն ընթերցման ինտեգրում",
+      "readOnlyWorkspaceSelection": "Դու կարող ես դիտել Bitbucket-ի կապը։ Պահոցների հասանելիությունից առաջ կազմակերպության սեփականատերը կամ վճարումների մենեջերը պետք է ընտրի աշխատանքային տարածք։",
+      "readOnlyReconnect": "Դու կարող ես դիտել Bitbucket-ի կապը։ Կազմակերպության սեփականատերը կամ վճարումների մենեջերը պետք է անջատի Bitbucket-ը և նորից միացնի այն OAuth-ով։",
+      "waitingOtherUserTitle": "Աշխատանքային տարածքի ընտրությունը սպասում է մեկ այլ օգտատիրոջ",
+      "waitingOtherUserDescription": "Միայն այն օգտատերը, ով միացրել է Bitbucket-ը, կարող է ընտրել աշխատանքային տարածքը։ Պահոցների հասանելիությունը ստանալուց առաջ խնդրիր նրան ընտրել այն։",
+      "noWorkspacesTitle": "Bitbucket-ի աշխատանքային տարածքներ հասանելի չեն",
+      "noWorkspacesDescription": "Անջատիր Bitbucket-ը, ապա նորից միացրու OAuth-ը աշխատանքային տարածքին հասանելիություն ունեցող հաշվի միջոցով։",
+      "chooseWorkspaceTitle": "Ընտրիր աշխատանքային տարածք",
+      "chooseWorkspaceDescription": "Ընտրիր Bitbucket-ի աշխատանքային տարածքը, որը պետք է օգտագործի Kilo-ի այս կազմակերպությունը։",
+      "workspaceGroupLabel": "Bitbucket-ի աշխատանքային տարածք",
+      "selectWorkspace": "Ընտրել աշխատանքային տարածք",
+      "selectFailed": "Չհաջողվեց ընտրել Bitbucket-ի աշխատանքային տարածքը։ Կրկին փորձիր։",
+      "manageConnection": "Կառավարել կապը",
+      "disconnectTitle": "Անջատե՞լ Bitbucket-ը։",
+      "disconnectMessage": "Kilo-ն կդադարի ստուգել Bitbucket-ի PR-ները այս կազմակերպության համար։ Կարող ես նորից միանալ ցանկացած պահի։",
+      "disconnectFailed": "Չհաջողվեց անջատել Bitbucket-ը։ Կրկին փորձիր։"
     }
   },
   "securityAgent": {
@@ -2665,7 +2691,11 @@
         "options": "Ընտրանքներ"
       },
       "fileDiagnostics": "Ֆայլի ախտորոշում",
-      "diagnosticError": "Սխալ"
+      "diagnosticError": "Սխալ",
+      "loadingFullOutput": "Ցուցադրվում է նախադիտում։ Բեռնվում է ամբողջական արդյունքը…",
+      "fullOutputUnavailable": "Ամբողջական արդյունքն այլևս հասանելի չէ։ Ցուցադրվում է նախադիտում։",
+      "fullOutputTooLarge": "Ամբողջական արդյունքը չափազանց մեծ է՝ այստեղ ցուցադրելու համար։ Ցուցադրվում է նախադիտում։",
+      "fullOutputFailed": "Չհաջողվեց բեռնել ամբողջական արդյունքը։ Ցուցադրվում է նախադիտում։"
     },
     "messageErrorBoundary": {
       "failedToRender": "Չհաջողվեց ցուցադրել բովանդակությունը։"
@@ -5100,7 +5130,24 @@
     "activeUsers": "Ակտիվ օգտվողներ",
     "activeBots": "Ակտիվ բոտեր",
     "activeBotsCount_one": "+ {{displayCount}} բոտ",
-    "activeBotsCount_other": "+ {{displayCount}} բոտ"
+    "activeBotsCount_other": "+ {{displayCount}} բոտ",
+    "featureAdoption": {
+      "title": "Գործառույթների որդեգրում",
+      "description": "Տեսեք, թե կազմակերպության որ գործառույթներն են կարգավորված կամ օգտագործվել։",
+      "featuresAdopted": "որդեգրված գործառույթներ",
+      "progressA11y": "Գործառույթների {{percent}}%-ը որդեգրված է",
+      "emptyTitle": "Գործառույթների որդեգրման տվյալներ դեռ չկան",
+      "emptyDescription": "Որդեգրման մանրամասները կհայտնվեն, երբ կազմակերպությունը կարգավորի կամ օգտագործի Enterprise գործառույթ։",
+      "notEnabled": "Միացված չէ",
+      "notUsed": "Չի օգտագործվել",
+      "sourceControlTitle": "Սկզբնաղբյուրի վերահսկում",
+      "sourceControlDescription": "Միացրեք GitHub-ը կամ GitLab-ը՝ պահոցներն ու մշակման աշխատանքային հոսքերը Kilo բերելու համար։",
+      "codeReviewerDescription": "Անցկացրեք AI-ի աջակցությամբ վերանայումներ pull request-ների կամ merge request-ների վրա։",
+      "securityAgentDescription": "Վերահսկեք պահոցները՝ Security Findings-ների և ուղղման հնարավորությունների համար։",
+      "teamWorkflowTitle": "Թիմային աշխատանքային հոսք",
+      "teamWorkflowDescription": "Միացրեք Slack-ը, Discord-ը կամ Linear-ը՝ Kilo-ն ձեր թիմի աշխատանքային հոսք բերելու համար։",
+      "cloudAgentDescription": "Սկսեք Cloud Agent սեսիա կազմակերպության մշակման աշխատանքների համար։"
+    }
   },
   "integrations": {
     "title": "Ինտեգրումներ",
@@ -5233,7 +5280,10 @@
         "authHeaderRequired": "Մուտքագրեք վերնագրի անվանումը։",
         "authSecretRequired": "Մուտքագրեք ընդհանուր գաղտնիքը։",
         "authSecretTooShort": "Օգտագործեք առնվազն 16 նիշ։"
-      }
+      },
+      "skipIfRunning": "Բաց թողնել, եթե նախորդ գործարկումը դեռ ընթացքի մեջ է",
+      "skipIfRunningDescriptionWebhook": "Վեբհուկի հարցումները հաստատվում և բաց են թողնվում, քանի դեռ գործարկումն ընթացքի մեջ է։",
+      "skipIfRunningDescriptionScheduled": "Ժամանակացույցով գործարկումները բաց են թողնվում, մինչև ընթացիկ գործարկումն ավարտվի։"
     }
   },
   "sessionShare": {

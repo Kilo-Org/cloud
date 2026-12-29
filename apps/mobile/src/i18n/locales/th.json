@@ -464,7 +464,11 @@
         "disableConfirm": "ใช้ ID โมเดลของผู้ให้บริการ",
         "enabled": "คีย์นี้ให้บริการ ID โมเดลในแคตตาล็อก Kilo แล้ว",
         "disabled": "คีย์นี้ให้บริการ ID โมเดลของผู้ให้บริการแล้ว"
-      }
+      },
+      "priority": "ลำดับความสำคัญ {{position}}",
+      "moveUp": "เลื่อน {{provider}} ขึ้น",
+      "moveDown": "เลื่อน {{provider}} ลง",
+      "reordered": "{{provider}} ถูกย้ายไปยังลำดับความสำคัญ {{position}} จาก {{total}}."
     },
     "dataExport": {
       "title": "ข้อมูลของคุณ",
@@ -1633,6 +1637,28 @@
       "invalid": "ใช้ชื่อสาขาความยาว 1-255 ตัวอักษร โดยไม่มีช่องว่างหรืออักขระควบคุม",
       "limit": "คุณสามารถข้ามได้สูงสุด {{max}} สาขาในทุกคลังโค้ด",
       "count_other": "{{displayCount}} สาขา"
+    },
+    "bitbucketOAuth": {
+      "title": "การเชื่อมต่อ Bitbucket",
+      "attentionTitle": "การเข้าถึง Bitbucket ต้องได้รับการดูแล",
+      "attentionOverviewDescription": "การเชื่อมต่อ Bitbucket นี้ต้องได้รับการดูแลก่อนที่จะใช้คลังโค้ดได้",
+      "reconnectDescription": "การเชื่อมต่อ Bitbucket OAuth ไม่สามารถใช้ข้อมูลรับรองปัจจุบันได้ ยกเลิกการเชื่อมต่อ Bitbucket จาก Kilo แล้วเชื่อมต่ออีกครั้งด้วย OAuth",
+      "readOnlyTitle": "การเชื่อมต่อองค์กรแบบอ่านอย่างเดียว",
+      "readOnlyWorkspaceSelection": "คุณสามารถดูการเชื่อมต่อ Bitbucket ได้ เจ้าขององค์กรหรือผู้จัดการการเรียกเก็บเงินต้องเลือกพื้นที่ทำงานก่อนที่จะใช้สิทธิ์เข้าถึงคลังโค้ดได้",
+      "readOnlyReconnect": "คุณสามารถดูการเชื่อมต่อ Bitbucket ได้ เจ้าขององค์กรหรือผู้จัดการการเรียกเก็บเงินต้องยกเลิกการเชื่อมต่อ Bitbucket และเชื่อมต่ออีกครั้งด้วย OAuth",
+      "waitingOtherUserTitle": "การเลือกพื้นที่ทำงานกำลังรอผู้ใช้อื่น",
+      "waitingOtherUserDescription": "เฉพาะผู้ใช้ที่เชื่อมต่อ Bitbucket เท่านั้นที่เลือกพื้นที่ทำงานได้ ขอให้ผู้ใช้รายนั้นเลือกก่อนที่จะใช้สิทธิ์เข้าถึงคลังโค้ดได้",
+      "noWorkspacesTitle": "ไม่มีพื้นที่ทำงาน Bitbucket ที่ใช้งานได้",
+      "noWorkspacesDescription": "ยกเลิกการเชื่อมต่อ Bitbucket แล้วเชื่อมต่อ OAuth อีกครั้งด้วยบัญชีที่เข้าถึงพื้นที่ทำงานได้",
+      "chooseWorkspaceTitle": "เลือกพื้นที่ทำงาน",
+      "chooseWorkspaceDescription": "เลือกพื้นที่ทำงาน Bitbucket ที่องค์กร Kilo นี้ควรใช้",
+      "workspaceGroupLabel": "พื้นที่ทำงาน Bitbucket",
+      "selectWorkspace": "เลือกพื้นที่ทำงาน",
+      "selectFailed": "ไม่สามารถเลือกพื้นที่ทำงาน Bitbucket ได้ ลองอีกครั้ง",
+      "manageConnection": "จัดการการเชื่อมต่อ",
+      "disconnectTitle": "ยกเลิกการเชื่อมต่อ Bitbucket หรือไม่?",
+      "disconnectMessage": "Kilo จะหยุดตรวจสอบ pull request ของ Bitbucket สำหรับองค์กรนี้ คุณสามารถเชื่อมต่ออีกครั้งได้ทุกเมื่อ",
+      "disconnectFailed": "ไม่สามารถยกเลิกการเชื่อมต่อ Bitbucket ได้ ลองอีกครั้ง"
     }
   },
   "securityAgent": {
@@ -2616,7 +2642,11 @@
         "options": "ตัวเลือก"
       },
       "fileDiagnostics": "การวินิจฉัยไฟล์",
-      "diagnosticError": "ข้อผิดพลาด"
+      "diagnosticError": "ข้อผิดพลาด",
+      "loadingFullOutput": "กำลังแสดงตัวอย่าง กำลังโหลดเอาต์พุตทั้งหมด…",
+      "fullOutputUnavailable": "เอาต์พุตทั้งหมดไม่พร้อมใช้งานแล้ว กำลังแสดงตัวอย่าง",
+      "fullOutputTooLarge": "เอาต์พุตทั้งหมดมีขนาดใหญ่เกินกว่าจะแสดงที่นี่ กำลังแสดงตัวอย่าง",
+      "fullOutputFailed": "ไม่สามารถโหลดเอาต์พุตทั้งหมดได้ กำลังแสดงตัวอย่าง"
     },
     "messageErrorBoundary": {
       "failedToRender": "ไม่สามารถแสดงเนื้อหาได้"
@@ -5012,7 +5042,24 @@
     "unattributed": "ไม่ได้ระบุ",
     "activeUsers": "ผู้ใช้ที่ใช้งานอยู่",
     "activeBots": "บอทที่ใช้งานอยู่",
-    "activeBotsCount_other": "+ {{displayCount}} บอท"
+    "activeBotsCount_other": "+ {{displayCount}} บอท",
+    "featureAdoption": {
+      "title": "การนำฟีเจอร์ไปใช้",
+      "description": "ดูว่าฟีเจอร์ขององค์กรใดบ้างที่ได้รับการกำหนดค่าหรือถูกใช้งานแล้ว",
+      "featuresAdopted": "ฟีเจอร์ที่นำไปใช้",
+      "progressA11y": "{{percent}}% ของฟีเจอร์ที่นำไปใช้",
+      "emptyTitle": "ยังไม่มีข้อมูลการนำฟีเจอร์ไปใช้",
+      "emptyDescription": "รายละเอียดการนำไปใช้จะแสดงเมื่อองค์กรกำหนดค่าหรือใช้ฟีเจอร์ Enterprise",
+      "notEnabled": "ไม่ได้เปิดใช้งาน",
+      "notUsed": "ไม่ได้ใช้งาน",
+      "sourceControlTitle": "การควบคุมซอร์สโค้ด",
+      "sourceControlDescription": "เชื่อมต่อ GitHub หรือ GitLab เพื่อนำที่เก็บโค้ดและเวิร์กโฟลว์การพัฒนามาไว้ใน Kilo",
+      "codeReviewerDescription": "ใช้ AI ช่วยรีวิว pull request หรือ merge request",
+      "securityAgentDescription": "ตรวจสอบที่เก็บโค้ดสำหรับ Security Findings และโอกาสในการแก้ไข",
+      "teamWorkflowTitle": "เวิร์กโฟลว์ของทีม",
+      "teamWorkflowDescription": "เชื่อมต่อ Slack, Discord หรือ Linear เพื่อนำ Kilo เข้าสู่เวิร์กโฟลว์ของทีม",
+      "cloudAgentDescription": "เริ่มเซสชัน Cloud Agent สำหรับงานพัฒนาขององค์กร"
+    }
   },
   "integrations": {
     "title": "การเชื่อมต่อ",
@@ -5145,7 +5192,10 @@
         "authHeaderRequired": "กรอกชื่อเฮดเดอร์",
         "authSecretRequired": "กรอกความลับที่ใช้ร่วมกัน",
         "authSecretTooShort": "ใช้อักขระอย่างน้อย 16 ตัว"
-      }
+      },
+      "skipIfRunning": "ข้ามหากการรันก่อนหน้ายังดำเนินอยู่",
+      "skipIfRunningDescriptionWebhook": "คำขอเว็บฮุคจะถูกตอบรับและข้ามในขณะที่การรันกำลังดำเนินอยู่.",
+      "skipIfRunningDescriptionScheduled": "การรันตามกำหนดเวลาจะถูกข้ามจนกว่าการรันปัจจุบันจะเสร็จสิ้น."
     }
   },
   "sessionShare": {

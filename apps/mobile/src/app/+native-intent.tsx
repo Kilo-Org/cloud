@@ -416,6 +416,21 @@ export function redirectSystemPath({
     if (byokCatalogModeFixture) {
       return `/(auth)/byok-catalog-mode-fixture?state=${byokCatalogModeFixture[1]}`;
     }
+    // Dev-only Bitbucket OAuth workspace-selection and recovery states
+    // (`kiloapp:///dev/bitbucket-oauth-fixture/<state>`).
+    const bitbucketOAuthFixture = /(?:^|\/)dev\/bitbucket-oauth-fixture\/([^/?#]+)\/?$/.exec(path);
+    if (bitbucketOAuthFixture) {
+      return `/(auth)/bitbucket-oauth-fixture?state=${bitbucketOAuthFixture[1]}`;
+    }
+    // Dev-only BYOK priority states
+    // (`kiloapp:///dev/byok-priority-fixture/<state>`).
+    const byokPriorityFixture =
+      /(?:^|\/)dev\/byok-priority-fixture\/(personal|org-read-only|org-billing-manager|single)\/?$/.exec(
+        path
+      );
+    if (byokPriorityFixture) {
+      return `/(auth)/byok-priority-fixture?state=${byokPriorityFixture[1]}`;
+    }
     // Dev-only new-session eligibility states
     // (`kiloapp:///dev/new-session-eligibility-fixture/<state>`).
     const newSessionEligibilityFixture =
@@ -434,6 +449,16 @@ export function redirectSystemPath({
     if (runtimeContinuationFixture) {
       return `/(auth)/runtime-continuation-fixture?state=${runtimeContinuationFixture[1]}`;
     }
+    // Dev-only trigger skip-if-running states
+    // (`kiloapp:///dev/trigger-skip-if-running-fixture/<state>`): each link
+    // opens the signed-out trigger form fixture in that state.
+    const triggerSkipIfRunningFixture =
+      /(?:^|\/)dev\/trigger-skip-if-running-fixture\/(webhook-off|webhook-on|scheduled-on|edit-on)\/?$/.exec(
+        path
+      );
+    if (triggerSkipIfRunningFixture) {
+      return `/(auth)/trigger-skip-if-running-fixture?state=${triggerSkipIfRunningFixture[1]}`;
+    }
     // Dev-only design-gate fixture states (`dev/usage-scope-fixture/<state>`,
     // `dev/org-auto-routing-fixture/<state>`,
     // `dev/byok-kilo-credits-fallback-fixture/<state>`,
@@ -442,6 +467,13 @@ export function redirectSystemPath({
     const designGateFixture = designGateFixtureRoute(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (designGateFixture) return designGateFixture;
+    // Dev-only Enterprise feature adoption states
+    // (`kiloapp:///dev/feature-adoption-fixture/<state>`).
+    const featureAdoptionFixture =
+      /(?:^|\/)dev\/feature-adoption-fixture\/(loading|empty|error|happy)\/?$/.exec(path);
+    if (featureAdoptionFixture) {
+      return `/(auth)/feature-adoption-fixture?state=${featureAdoptionFixture[1]}`;
+    }
     // Dev-only Session Changes review verification states
     // (`kiloapp:///dev/session-changes-review-fixture/<state>`).
     const sessionChangesReviewFixture =

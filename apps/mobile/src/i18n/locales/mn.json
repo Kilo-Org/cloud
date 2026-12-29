@@ -465,7 +465,11 @@
         "disableConfirm": "Провайдерын загварын ID ашиглах",
         "enabled": "Түлхүүр одоо Kilo каталогийн загварын ID-уудыг ашигладаг",
         "disabled": "Түлхүүр одоо провайдерын загварын ID-уудыг ашигладаг"
-      }
+      },
+      "priority": "Эрэмбэ {{position}}",
+      "moveUp": "{{provider}}-г дээш зөөх",
+      "moveDown": "{{provider}}-г доош зөөх",
+      "reordered": "{{provider}} нь {{total}} нийтийн {{position}} дугаар эрэмбэд шилжлээ."
     },
     "dataExport": {
       "title": "Таны өгөгдөл",
@@ -1661,6 +1665,28 @@
       "limit": "Бүх репозиторид нийт хамгийн ихдээ {{max}} салбарыг алгасаж болно.",
       "count_one": "{{displayCount}} салбар",
       "count_other": "{{displayCount}} салбар"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket холболт",
+      "attentionTitle": "Bitbucket хандалтад анхаарал хэрэгтэй",
+      "attentionOverviewDescription": "Репозиториуд боломжтой болохоос өмнө энэ Bitbucket холболтод анхаарал хэрэгтэй.",
+      "reconnectDescription": "Bitbucket OAuth холболт одоогийн итгэмжлэлээ ашиглаж чадахгүй байна. Bitbucket-ыг Kilo-оос салгаад, OAuth-оор дахин холбоно уу.",
+      "readOnlyTitle": "Зөвхөн унших байгууллагын интеграц",
+      "readOnlyWorkspaceSelection": "Та Bitbucket холболтыг харж болно. Репозиторийн хандалт боломжтой болохоос өмнө байгууллагын эзэн эсвэл төлбөрийн менежер ажлын талбарыг сонгох ёстой.",
+      "readOnlyReconnect": "Та Bitbucket холболтыг харж болно. Байгууллагын эзэн эсвэл төлбөрийн менежер Bitbucket-ыг салгаад OAuth-оор дахин холбох ёстой.",
+      "waitingOtherUserTitle": "Ажлын талбарын сонголт өөр хэрэглэгчийг хүлээж байна",
+      "waitingOtherUserDescription": "Зөвхөн Bitbucket-ыг холбосон хэрэглэгч ажлын талбарыг сонгох боломжтой. Репозиторийн хандалт боломжтой болохоос өмнө түүнээс үүнийг сонгохыг хүснэ үү.",
+      "noWorkspacesTitle": "Боломжтой Bitbucket ажлын талбар байхгүй байна",
+      "noWorkspacesDescription": "Bitbucket-ыг салгаад, ажлын талбарт хандах боломжтой бүртгэлээр OAuth-оор дахин холбоно уу.",
+      "chooseWorkspaceTitle": "Ажлын талбар сонгох",
+      "chooseWorkspaceDescription": "Энэ Kilo байгууллагын ашиглах Bitbucket ажлын талбарыг сонгоно уу.",
+      "workspaceGroupLabel": "Bitbucket ажлын талбар",
+      "selectWorkspace": "Ажлын талбар сонгох",
+      "selectFailed": "Bitbucket ажлын талбарыг сонгож чадсангүй. Дахин оролдоно уу.",
+      "manageConnection": "Холболтыг удирдах",
+      "disconnectTitle": "Bitbucket-ыг салгах уу?",
+      "disconnectMessage": "Kilo энэ байгууллагын Bitbucket PR-уудыг шалгахаа болино. Та хэзээ ч дахин холбож болно.",
+      "disconnectFailed": "Bitbucket-ыг салгаж чадсангүй. Дахин оролдоно уу."
     }
   },
   "securityAgent": {
@@ -2665,7 +2691,11 @@
         "options": "Сонголтууд"
       },
       "fileDiagnostics": "Файлын оношилгоо",
-      "diagnosticError": "Алдаа"
+      "diagnosticError": "Алдаа",
+      "loadingFullOutput": "Урьдчилсан харагдацыг харуулж байна. Бүрэн гаралтыг ачаалж байна…",
+      "fullOutputUnavailable": "Бүрэн гаралт цаашид боломжгүй байна. Урьдчилсан харагдацыг харуулж байна.",
+      "fullOutputTooLarge": "Бүрэн гаралт энд харуулахад хэт том байна. Урьдчилсан харагдацыг харуулж байна.",
+      "fullOutputFailed": "Бүрэн гаралтыг ачаалж чадсангүй. Урьдчилсан харагдацыг харуулж байна."
     },
     "messageErrorBoundary": {
       "failedToRender": "Агуулгыг харуулж чадсангүй."
@@ -5100,7 +5130,24 @@
     "activeUsers": "Идэвхтэй хэрэглэгчид",
     "activeBots": "Идэвхтэй ботууд",
     "activeBotsCount_one": "+ {{displayCount}} бот",
-    "activeBotsCount_other": "+ {{displayCount}} бот"
+    "activeBotsCount_other": "+ {{displayCount}} бот",
+    "featureAdoption": {
+      "title": "Боломжийн нэвтрүүлэлт",
+      "description": "Байгууллагын аль боломжууд тохируулагдсан эсвэл ашиглагдсаныг харах.",
+      "featuresAdopted": "нэвтрүүлсэн боломж",
+      "progressA11y": "Боломжийн {{percent}}% нь нэвтрүүлсэн",
+      "emptyTitle": "Боломжийн нэвтрүүлэлтийн мэдээлэл хараахан байхгүй",
+      "emptyDescription": "Байгууллага Enterprise боломж тохируулах эсвэл ашигласны дараа нэвтрүүлэлтийн дэлгэрэнгүй мэдээлэл харагдана.",
+      "notEnabled": "Идэвхжүүлээгүй",
+      "notUsed": "Ашиглаагүй",
+      "sourceControlTitle": "Эх кодын удирдлага",
+      "sourceControlDescription": "GitHub эсвэл GitLab-ыг холбож, репозиторууд болон хөгжүүлэлтийн ажлын урсгалыг Kilo-д оруулах.",
+      "codeReviewerDescription": "Pull request эсвэл merge request дээр AI туслалцаатай хяналт ажиллуулах.",
+      "securityAgentDescription": "Репозиторуудыг Аюулгүй байдлын илрүүлэлт болон засварын боломжуудын талаар хянах.",
+      "teamWorkflowTitle": "Багийн ажлын урсгал",
+      "teamWorkflowDescription": "Slack, Discord эсвэл Linear-ыг холбож, Kilo-г багийн ажлын урсгалд оруулах.",
+      "cloudAgentDescription": "Байгууллагын хөгжүүлэлтийн ажилд зориулж Cloud Agent сесс эхлүүлэх."
+    }
   },
   "integrations": {
     "title": "Интеграцууд",
@@ -5233,7 +5280,10 @@
         "authHeaderRequired": "Толгойн нэрийг оруулна уу.",
         "authSecretRequired": "Хуваалцсан нууцыг оруулна уу.",
         "authSecretTooShort": "Дор хаяж 16 тэмдэгт ашиглана уу."
-      }
+      },
+      "skipIfRunning": "Өмнөх ажиллуулалт үргэлжилж байвал алгасах",
+      "skipIfRunningDescriptionWebhook": "Ажиллуулалт үргэлжилж байх үед вебхук хүсэлтүүдийг хүлээн авч, алгасна.",
+      "skipIfRunningDescriptionScheduled": "Одоогийн ажиллуулалт дуустал хуваарьт ажиллуулалтууд алгасагдана."
     }
   },
   "sessionShare": {

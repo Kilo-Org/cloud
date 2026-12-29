@@ -291,6 +291,12 @@ export const INTERRUPT_ABORT_SUPPRESSION_MS = 30_000;
 const EMPTY_PARTS: Part[] = [];
 
 /**
+ * Shared empty sentinel for child-session transcripts, so a session with no
+ * child rows does not allocate a fresh array on every getter call.
+ */
+const EMPTY_CHILD_MESSAGES: StoredMessage[] = [];
+
+/**
  * Shared empty sentinel for the read-only resolved-delivery projection, so a
  * session with no recorded resolution does not allocate a Set per derivation.
  */
@@ -1530,11 +1536,37 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
   const contextUsageAtom = atom(get => findLatestContextUsage(get(messagesListAtom)));
 
   type ChildSessionRowProjection = { id: string; info: MessageInfo; parts: Part[] };
-  const EMPTY_CHILD_MESSAGES_GETTER = (): StoredMessage[] => [];
+  type ChildSessionMessagesGroup = {
+    rows: ChildSessionRowProjection[];
+    messages: StoredMessage[];
+  };
+  const EMPTY_CHILD_MESSAGES_GETTER = (): StoredMessage[] => EMPTY_CHILD_MESSAGES;
   let childMessagesStorage: JotaiSessionStorage | null = null;
   let childMessagesRootSessionId: string | null = null;
   let childMessagesProjection: ChildSessionRowProjection[] = [];
   let childMessagesGetter: ((childSessionId: string) => StoredMessage[]) | null = null;
+  let childMessagesBySession = new Map<string, ChildSessionMessagesGroup>();
+
+  const sameChildSessionRows = (
+    previous: readonly ChildSessionRowProjection[],
+    next: readonly ChildSessionRowProjection[]
+  ): boolean => {
+    if (previous.length !== next.length) return false;
+    for (let i = 0; i < next.length; i++) {
+      const previousRow = previous[i];
+      const nextRow = next[i];
+      if (
+        previousRow === undefined ||
+        nextRow === undefined ||
+        previousRow.id !== nextRow.id ||
+        previousRow.info !== nextRow.info ||
+        previousRow.parts !== nextRow.parts
+      ) {
+        return false;
+      }
+    }
+    return true;
+  };
 
   const childMessagesAtom = atom(get => {
     const storage = get(sessionStorageAtom);
@@ -1544,6 +1576,7 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
       childMessagesRootSessionId = rootSessionId;
       childMessagesProjection = [];
       childMessagesGetter = EMPTY_CHILD_MESSAGES_GETTER;
+      childMessagesBySession = new Map();
       return EMPTY_CHILD_MESSAGES_GETTER;
     }
     const ids = get(orderedMessageIdsAtom);
@@ -1581,19 +1614,36 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
       return childMessagesGetter;
     }
 
-    const rows = projection;
+    const previousBySession = childMessagesBySession;
+    const groupedRows = new Map<string, ChildSessionRowProjection[]>();
+    for (const row of projection) {
+      const childSessionId = row.info.sessionID;
+      const group = groupedRows.get(childSessionId);
+      if (group === undefined) {
+        groupedRows.set(childSessionId, [row]);
+      } else {
+        group.push(row);
+      }
+    }
+    const nextBySession = new Map<string, ChildSessionMessagesGroup>();
+    for (const [childSessionId, rows] of groupedRows) {
+      const previous = previousBySession.get(childSessionId);
+      if (previous !== undefined && sameChildSessionRows(previous.rows, rows)) {
+        nextBySession.set(childSessionId, previous);
+        continue;
+      }
+      nextBySession.set(childSessionId, {
+        rows,
+        messages: rows.map(row => memoizedStoredMessage(row.id, row.info, row.parts)),
+      });
+    }
+    childMessagesBySession = nextBySession;
+    const bySession = nextBySession;
     childMessagesStorage = storage;
     childMessagesRootSessionId = rootSessionId;
     childMessagesProjection = projection;
-    childMessagesGetter = (childSessionId: string): StoredMessage[] => {
-      const out: StoredMessage[] = [];
-      for (const row of rows) {
-        if (row.info.sessionID === childSessionId) {
-          out.push(memoizedStoredMessage(row.id, row.info, row.parts));
-        }
-      }
-      return out;
-    };
+    childMessagesGetter = (childSessionId: string): StoredMessage[] =>
+      bySession.get(childSessionId)?.messages ?? EMPTY_CHILD_MESSAGES;
     return childMessagesGetter;
   });
   const childSessionHydrationStateAtom = atom(get => {

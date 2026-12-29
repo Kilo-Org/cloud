@@ -465,7 +465,11 @@
         "disableConfirm": "Erabili hornitzailearen modelo-IDak",
         "enabled": "Gakoak orain Kilo katalogoko modelo-IDak eskaintzen ditu",
         "disabled": "Gakoak orain hornitzailearen modelo-IDak eskaintzen ditu"
-      }
+      },
+      "priority": "Lehentasuna {{position}}",
+      "moveUp": "Mugitu {{provider}} gora",
+      "moveDown": "Mugitu {{provider}} behera",
+      "reordered": "{{provider}} {{position}}. lehentasunera mugitu da {{total}}etik."
     },
     "dataExport": {
       "title": "Zure datuak",
@@ -1661,6 +1665,28 @@
       "limit": "Gehienez {{max}} adar saltatu ditzakezu biltegi guztietan.",
       "count_one": "{{displayCount}} adar",
       "count_other": "{{displayCount}} adar"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket konexioa",
+      "attentionTitle": "Bitbucket sarbideak arreta behar du",
+      "attentionOverviewDescription": "Bitbucket konexio honek arreta behar du biltegiak erabilgarri izan aurretik.",
+      "reconnectDescription": "Bitbucket OAuth konexioak ezin du uneko kredentziala erabili. Deskonektatu Bitbucket Kilotik, eta gero konektatu berriro OAuth bidez.",
+      "readOnlyTitle": "Erakundearen integrazioa irakurtzeko soilik",
+      "readOnlyWorkspaceSelection": "Bitbucket konexioa ikus dezakezu. Erakundearen jabeak edo fakturazio-kudeatzaileak lan-eremu bat aukeratu behar du biltegietarako sarbidea erabilgarri izan aurretik.",
+      "readOnlyReconnect": "Bitbucket konexioa ikus dezakezu. Erakundearen jabeak edo fakturazio-kudeatzaileak Bitbucket deskonektatu eta berriro konektatu behar du OAuth bidez.",
+      "waitingOtherUserTitle": "Lan-eremuaren hautaketa beste erabiltzaile baten zain dago",
+      "waitingOtherUserDescription": "Bitbucket konektatu zuen erabiltzaileak soilik aukeratu dezake lan-eremua. Eskatu hari hautatzeko, biltegietarako sarbidea erabilgarri izan aurretik.",
+      "noWorkspacesTitle": "Ez dago Bitbucket lan-eremurik erabilgarri",
+      "noWorkspacesDescription": "Deskonektatu Bitbucket, eta gero konektatu berriro OAuth lan-eremurako sarbidea duen kontu batekin.",
+      "chooseWorkspaceTitle": "Aukeratu lan-eremua",
+      "chooseWorkspaceDescription": "Hautatu Kilo erakunde honek erabili beharko lukeen Bitbucket lan-eremua.",
+      "workspaceGroupLabel": "Bitbucket lan-eremua",
+      "selectWorkspace": "Hautatu lan-eremua",
+      "selectFailed": "Ezin izan da Bitbucket lan-eremua hautatu. Saiatu berriro.",
+      "manageConnection": "Kudeatu konexioa",
+      "disconnectTitle": "Deskonektatu Bitbucket?",
+      "disconnectMessage": "Kilok erakunde honen Bitbucket pull requestak berrikusteari utziko dio. Edozein unetan konektatu dezakezu berriro.",
+      "disconnectFailed": "Ezin izan da Bitbucket deskonektatu. Saiatu berriro."
     }
   },
   "securityAgent": {
@@ -2665,7 +2691,11 @@
         "options": "Aukerak"
       },
       "fileDiagnostics": "Fitxategi-diagnostikoak",
-      "diagnosticError": "Errorea"
+      "diagnosticError": "Errorea",
+      "loadingFullOutput": "Aurrebista bat erakusten. Irteera osoa kargatzen…",
+      "fullOutputUnavailable": "Irteera osoa jada ez dago erabilgarri. Aurrebista bat erakusten.",
+      "fullOutputTooLarge": "Irteera osoa handiegia da hemen erakusteko. Aurrebista bat erakusten.",
+      "fullOutputFailed": "Ezin izan da irteera osoa kargatu. Aurrebista bat erakusten."
     },
     "messageErrorBoundary": {
       "failedToRender": "Ezin izan da edukia bistaratu."
@@ -5100,7 +5130,24 @@
     "activeUsers": "Erabiltzaile aktiboak",
     "activeBots": "Bot aktiboak",
     "activeBotsCount_one": "+ {{displayCount}} bot bat",
-    "activeBotsCount_other": "+ {{displayCount}} botak"
+    "activeBotsCount_other": "+ {{displayCount}} botak",
+    "featureAdoption": {
+      "title": "Funtzioen adopzioa",
+      "description": "Ikusi erakundearen zein funtzio konfiguratu diren edo erabili diren.",
+      "featuresAdopted": "adoptatutako funtzioak",
+      "progressA11y": "Funtzioen {{percent}}% adoptatuta",
+      "emptyTitle": "Oraindik ez dago funtzioen adopzio-daturik",
+      "emptyDescription": "Adopzioaren xehetasunak erakundeak Enterprise funtzio bat konfiguratu edo erabiltzen duenean agertzen dira.",
+      "notEnabled": "Ez dago gaituta",
+      "notUsed": "Erabili gabea",
+      "sourceControlTitle": "Iturburu-kontrola",
+      "sourceControlDescription": "Konektatu GitHub edo GitLab biltegiak eta garapen-fluxuak Kilora ekartzeko.",
+      "codeReviewerDescription": "Egin IAk lagundutako berrikuspenak pull request edo merge requestetan.",
+      "securityAgentDescription": "Monitorizatu biltegiak Segurtasun-aurkikuntzen eta konponketa-aukeren bila.",
+      "teamWorkflowTitle": "Taldearen lan-fluxua",
+      "teamWorkflowDescription": "Konektatu Slack, Discord edo Linear Kilo zure taldearen lan-fluxura ekartzeko.",
+      "cloudAgentDescription": "Hasi Cloud Agent saio bat erakundearen garapen-lanetarako."
+    }
   },
   "integrations": {
     "title": "Integrazioak",
@@ -5233,7 +5280,10 @@
         "authHeaderRequired": "Sartu goiburuaren izena.",
         "authSecretRequired": "Sartu sekretu partekatua.",
         "authSecretTooShort": "Erabili gutxienez 16 karaktere."
-      }
+      },
+      "skipIfRunning": "Saltatu aurreko exekuzio bat oraindik abian bada",
+      "skipIfRunningDescriptionWebhook": "Webhook eskaerak jasotzat ematen dira eta saltatzen dira exekuzio bat abian den bitartean.",
+      "skipIfRunningDescriptionScheduled": "Programatutako exekuzioak saltatzen dira uneko exekuzioa amaitu arte."
     }
   },
   "sessionShare": {

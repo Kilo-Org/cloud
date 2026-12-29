@@ -465,7 +465,11 @@
         "disableConfirm": "Dùng ID mô hình của nhà cung cấp",
         "enabled": "Khóa hiện phục vụ ID mô hình trong danh mục Kilo",
         "disabled": "Khóa hiện phục vụ ID mô hình của nhà cung cấp"
-      }
+      },
+      "priority": "Ưu tiên {{position}}",
+      "moveUp": "Di chuyển {{provider}} lên",
+      "moveDown": "Di chuyển {{provider}} xuống",
+      "reordered": "Đã chuyển {{provider}} đến vị trí ưu tiên {{position}} trong tổng số {{total}}."
     },
     "dataExport": {
       "title": "Dữ liệu của bạn",
@@ -1099,6 +1103,28 @@
       "limit": "Bạn có thể bỏ qua tối đa {{max}} nhánh trên tất cả kho lưu trữ.",
       "count_other": "{{displayCount}} nhánh",
       "count_one": "{{displayCount}} nhánh"
+    },
+    "bitbucketOAuth": {
+      "title": "Kết nối Bitbucket",
+      "attentionTitle": "Quyền truy cập Bitbucket cần được xử lý",
+      "attentionOverviewDescription": "Kết nối Bitbucket này cần được xử lý trước khi kho lưu trữ có sẵn.",
+      "reconnectDescription": "Kết nối Bitbucket OAuth không thể dùng thông tin xác thực hiện tại. Ngắt kết nối Bitbucket khỏi Kilo, rồi kết nối lại bằng OAuth.",
+      "readOnlyTitle": "Tích hợp tổ chức chỉ đọc",
+      "readOnlyWorkspaceSelection": "Bạn có thể xem kết nối Bitbucket. Chủ sở hữu tổ chức hoặc người quản lý thanh toán phải chọn không gian làm việc trước khi quyền truy cập kho lưu trữ khả dụng.",
+      "readOnlyReconnect": "Bạn có thể xem kết nối Bitbucket. Chủ sở hữu tổ chức hoặc người quản lý thanh toán phải ngắt kết nối Bitbucket và kết nối lại bằng OAuth.",
+      "waitingOtherUserTitle": "Việc chọn không gian làm việc đang chờ người dùng khác",
+      "waitingOtherUserDescription": "Chỉ người dùng đã kết nối Bitbucket mới có thể chọn không gian làm việc. Hãy yêu cầu họ chọn không gian làm việc trước khi quyền truy cập kho lưu trữ khả dụng.",
+      "noWorkspacesTitle": "Không có không gian làm việc Bitbucket nào khả dụng",
+      "noWorkspacesDescription": "Ngắt kết nối Bitbucket, rồi kết nối lại OAuth bằng tài khoản có thể truy cập không gian làm việc.",
+      "chooseWorkspaceTitle": "Chọn không gian làm việc",
+      "chooseWorkspaceDescription": "Chọn không gian làm việc Bitbucket mà tổ chức Kilo này sẽ sử dụng.",
+      "workspaceGroupLabel": "Không gian làm việc Bitbucket",
+      "selectWorkspace": "Chọn không gian làm việc",
+      "selectFailed": "Không thể chọn không gian làm việc Bitbucket. Hãy thử lại.",
+      "manageConnection": "Quản lý kết nối",
+      "disconnectTitle": "Ngắt kết nối Bitbucket?",
+      "disconnectMessage": "Kilo sẽ ngừng rà soát PR Bitbucket cho tổ chức này. Bạn có thể kết nối lại bất cứ lúc nào.",
+      "disconnectFailed": "Không thể ngắt kết nối Bitbucket. Hãy thử lại."
     }
   },
   "securityAgent": {
@@ -2103,7 +2129,11 @@
         "options": "Tùy chọn"
       },
       "fileDiagnostics": "Chẩn đoán tệp",
-      "diagnosticError": "Lỗi"
+      "diagnosticError": "Lỗi",
+      "loadingFullOutput": "Đang hiển thị bản xem trước. Đang tải toàn bộ đầu ra…",
+      "fullOutputUnavailable": "Toàn bộ đầu ra không còn khả dụng. Đang hiển thị bản xem trước.",
+      "fullOutputTooLarge": "Toàn bộ đầu ra quá lớn để hiển thị tại đây. Đang hiển thị bản xem trước.",
+      "fullOutputFailed": "Không thể tải toàn bộ đầu ra. Đang hiển thị bản xem trước."
     },
     "messageErrorBoundary": {
       "failedToRender": "Không thể hiển thị nội dung."
@@ -5100,7 +5130,24 @@
     "activeUsers": "Người dùng đang hoạt động",
     "activeBots": "Bot đang hoạt động",
     "activeBotsCount_other": "+ {{displayCount}} bot đang hoạt động",
-    "activeBotsCount_one": "+ {{displayCount}} bot đang hoạt động"
+    "activeBotsCount_one": "+ {{displayCount}} bot đang hoạt động",
+    "featureAdoption": {
+      "title": "Mức độ áp dụng tính năng",
+      "description": "Xem những tính năng nào của tổ chức đã được cấu hình hoặc đã được sử dụng.",
+      "featuresAdopted": "tính năng đã áp dụng",
+      "progressA11y": "{{percent}}% tính năng đã áp dụng",
+      "emptyTitle": "Chưa có dữ liệu mức độ áp dụng tính năng",
+      "emptyDescription": "Chi tiết áp dụng sẽ xuất hiện sau khi tổ chức cấu hình hoặc sử dụng một tính năng Enterprise.",
+      "notEnabled": "Chưa bật",
+      "notUsed": "Chưa sử dụng",
+      "sourceControlTitle": "Quản lý mã nguồn",
+      "sourceControlDescription": "Kết nối GitHub hoặc GitLab để đưa kho lưu trữ và quy trình phát triển vào Kilo.",
+      "codeReviewerDescription": "Chạy đánh giá do AI hỗ trợ trên pull request hoặc merge request.",
+      "securityAgentDescription": "Giám sát kho lưu trữ để tìm Phát hiện bảo mật và cơ hội khắc phục.",
+      "teamWorkflowTitle": "Quy trình nhóm",
+      "teamWorkflowDescription": "Kết nối Slack, Discord hoặc Linear để đưa Kilo vào quy trình làm việc của nhóm.",
+      "cloudAgentDescription": "Bắt đầu phiên Cloud Agent cho công việc phát triển của tổ chức."
+    }
   },
   "integrations": {
     "title": "Tích hợp",
@@ -5233,7 +5280,10 @@
         "authHeaderRequired": "Nhập tên tiêu đề.",
         "authSecretRequired": "Nhập bí mật chia sẻ.",
         "authSecretTooShort": "Dùng ít nhất 16 ký tự."
-      }
+      },
+      "skipIfRunning": "Bỏ qua nếu lần chạy trước đó vẫn đang diễn ra",
+      "skipIfRunningDescriptionWebhook": "Các yêu cầu webhook được xác nhận và bỏ qua trong khi một lần chạy đang diễn ra.",
+      "skipIfRunningDescriptionScheduled": "Các lần chạy theo lịch sẽ bị bỏ qua cho đến khi lần chạy hiện tại kết thúc."
     }
   },
   "sessionShare": {

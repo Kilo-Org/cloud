@@ -469,7 +469,11 @@
         "disableConfirm": "Defnyddio IDau modelau darparwr",
         "enabled": "Mae'r allwedd bellach yn gweini IDau modelau catalog Kilo",
         "disabled": "Mae'r allwedd bellach yn gweini IDau modelau darparwr"
-      }
+      },
+      "priority": "Blaenoriaeth {{position}}",
+      "moveUp": "Symud {{provider}} i fyny",
+      "moveDown": "Symud {{provider}} i lawr",
+      "reordered": "Symudwyd {{provider}} i flaenoriaeth {{position}} o {{total}}."
     },
     "dataExport": {
       "title": "Eich data",
@@ -1785,6 +1789,28 @@
       "count_few": "{{displayCount}} o ganghennau",
       "count_many": "{{displayCount}} o ganghennau",
       "count_other": "{{displayCount}} o ganghennau"
+    },
+    "bitbucketOAuth": {
+      "title": "Cysylltiad Bitbucket",
+      "attentionTitle": "Mae angen sylw ar fynediad Bitbucket",
+      "attentionOverviewDescription": "Mae angen sylw ar y cysylltiad Bitbucket hwn cyn bod ystorfeydd ar gael.",
+      "reconnectDescription": "Ni all y cysylltiad OAuth Bitbucket ddefnyddio ei dystlythyr presennol. Datgysylltwch Bitbucket oddi wrth Kilo, yna cysylltwch ef eto gydag OAuth.",
+      "readOnlyTitle": "Integreiddiad sefydliad darllen yn unig",
+      "readOnlyWorkspaceSelection": "Gallwch weld y cysylltiad Bitbucket. Rhaid i berchennog sefydliad neu reolwr bilio ddewis gweithle cyn bod mynediad i ystorfeydd ar gael.",
+      "readOnlyReconnect": "Gallwch weld y cysylltiad Bitbucket. Rhaid i berchennog sefydliad neu reolwr bilio ddatgysylltu Bitbucket a'i gysylltu eto gydag OAuth.",
+      "waitingOtherUserTitle": "Mae dewis gweithle yn aros am ddefnyddiwr arall",
+      "waitingOtherUserDescription": "Dim ond y defnyddiwr a gysylltodd Bitbucket all ddewis y gweithle. Gofynnwch iddynt ei ddewis cyn bod mynediad i ystorfeydd ar gael.",
+      "noWorkspacesTitle": "Dim gweithleoedd Bitbucket ar gael",
+      "noWorkspacesDescription": "Datgysylltwch Bitbucket, yna cysylltwch OAuth eto gyda chyfrif all gael mynediad i'r gweithle.",
+      "chooseWorkspaceTitle": "Dewis gweithle",
+      "chooseWorkspaceDescription": "Dewiswch y gweithle Bitbucket y dylai'r sefydliad Kilo hwn ei ddefnyddio.",
+      "workspaceGroupLabel": "Gweithle Bitbucket",
+      "selectWorkspace": "Dewis gweithle",
+      "selectFailed": "Ni ellid dewis y gweithle Bitbucket. Rhowch gynnig arall.",
+      "manageConnection": "Rheoli cysylltiad",
+      "disconnectTitle": "Datgysylltu Bitbucket?",
+      "disconnectMessage": "Bydd Kilo yn stopio adolygu ceisiadau tynnu Bitbucket ar gyfer y sefydliad hwn. Gallwch gysylltu eto ar unrhyw adeg.",
+      "disconnectFailed": "Ni ellid datgysylltu Bitbucket. Rhowch gynnig arall."
     }
   },
   "securityAgent": {
@@ -2881,7 +2907,11 @@
         "options": "Opsiynau"
       },
       "fileDiagnostics": "Diagnosteg ffeil",
-      "diagnosticError": "Gwall"
+      "diagnosticError": "Gwall",
+      "loadingFullOutput": "Yn dangos rhagolwg. Yn llwytho'r allbwn llawn…",
+      "fullOutputUnavailable": "Nid yw'r allbwn llawn ar gael mwyach. Yn dangos rhagolwg.",
+      "fullOutputTooLarge": "Mae'r allbwn llawn yn rhy fawr i'w ddangos yma. Yn dangos rhagolwg.",
+      "fullOutputFailed": "Methu llwytho'r allbwn llawn. Yn dangos rhagolwg."
     },
     "messageErrorBoundary": {
       "failedToRender": "Methu dangos y cynnwys."
@@ -5484,7 +5514,24 @@
     "activeBotsCount_two": "+ {{displayCount}} botiau gweithgar",
     "activeBotsCount_few": "+ {{displayCount}} botiau gweithgar",
     "activeBotsCount_many": "+ {{displayCount}} botiau gweithgar",
-    "activeBotsCount_other": "+ {{displayCount}} botiau gweithgar"
+    "activeBotsCount_other": "+ {{displayCount}} botiau gweithgar",
+    "featureAdoption": {
+      "title": "Mabwysiadu nodweddion",
+      "description": "Gweld pa nodweddion sefydliad sydd wedi'u ffurfweddu neu wedi'u defnyddio.",
+      "featuresAdopted": "nodweddion wedi'u mabwysiadu",
+      "progressA11y": "{{percent}}% o nodweddion wedi'u mabwysiadu",
+      "emptyTitle": "Dim data mabwysiadu nodweddion eto",
+      "emptyDescription": "Bydd manylion mabwysiadu yn ymddangos unwaith y bydd y sefydliad yn ffurfweddu neu'n defnyddio nodwedd Enterprise.",
+      "notEnabled": "Heb ei alluogi",
+      "notUsed": "Heb ei defnyddio",
+      "sourceControlTitle": "Rheoli ffynonellau",
+      "sourceControlDescription": "Cysylltwch GitHub neu GitLab i ddod ag ystorfeydd a llifau gwaith datblygu i Kilo.",
+      "codeReviewerDescription": "Cynnal adolygiadau â chymorth AI ar geisiadau tynnu neu geisiadau uno.",
+      "securityAgentDescription": "Monitro ystorfeydd am Ganfyddiadau Diogelwch a chyfleoedd i unioni.",
+      "teamWorkflowTitle": "Llif gwaith tîm",
+      "teamWorkflowDescription": "Cysylltwch Slack, Discord, neu Linear i ddod â Kilo i mewn i'ch llif gwaith tîm.",
+      "cloudAgentDescription": "Dechreuwch sesiwn Asiant Cloud ar gyfer gwaith datblygu'r sefydliad."
+    }
   },
   "integrations": {
     "title": "Integreiddiadau",
@@ -5617,7 +5664,10 @@
         "authHeaderRequired": "Rhowch enw’r pennawd.",
         "authSecretRequired": "Rhowch y gyfrinach a rennir.",
         "authSecretTooShort": "Defnyddiwch o leiaf 16 nod."
-      }
+      },
+      "skipIfRunning": "Hepgor os yw rhediad blaenorol yn dal i fynd rhagddo",
+      "skipIfRunningDescriptionWebhook": "Caiff ceisiadau bachyn gwe eu cydnabod a'u hepgor tra bod rhediad yn mynd rhagddo.",
+      "skipIfRunningDescriptionScheduled": "Caiff rhediadau ar atodlen eu hepgor hyd nes bod y rhediad cyfredol wedi gorffen."
     }
   },
   "sessionShare": {

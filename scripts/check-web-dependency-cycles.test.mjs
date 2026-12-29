@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { findDependencyCycles } from './check-web-dependency-cycles.mjs';
 
@@ -63,6 +65,52 @@ test('detects a cycle through a barrel re-export', async () => {
     assert.deepEqual([...result.cycles[0]].sort(), ['src/a.ts', 'src/b.ts', 'src/barrel.ts']);
   } finally {
     cleanup();
+  }
+});
+
+test('detects a cycle through a dot barrel import of the current directory', async () => {
+  const { root, cleanup } = fixture({
+    'index.ts': "import { a } from './a';\nexport const root = a;\n",
+    'a.ts': "import { root } from '.';\nexport const a = root;\n",
+  });
+  try {
+    const result = await findDependencyCycles({ webDir: root });
+    assert.equal(result.cycles.length, 1);
+    assert.deepEqual([...result.cycles[0]].sort(), ['src/a.ts', 'src/index.ts']);
+  } finally {
+    cleanup();
+  }
+});
+
+test('detects a cycle through a parent barrel import', async () => {
+  const { root, cleanup } = fixture({
+    'index.ts': "import { a } from './pkg/a';\nexport const root = a;\n",
+    'pkg/a.ts': "import { root } from '..';\nexport const a = root;\n",
+  });
+  try {
+    const result = await findDependencyCycles({ webDir: root });
+    assert.equal(result.cycles.length, 1);
+    assert.deepEqual([...result.cycles[0]].sort(), ['src/index.ts', 'src/pkg/a.ts']);
+  } finally {
+    cleanup();
+  }
+});
+
+test('fails closed when the source directory is missing', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'web-dependency-cycles-missing-src-'));
+  try {
+    writeFileSync(
+      join(root, 'tsconfig.json'),
+      '{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}\n'
+    );
+    await assert.rejects(findDependencyCycles({ webDir: root }), /ENOENT/);
+    const script = fileURLToPath(new URL('./check-web-dependency-cycles.mjs', import.meta.url));
+    const run = spawnSync(process.execPath, [script, root], { encoding: 'utf8' });
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /check-web-dependency-cycles:.*ENOENT/);
+    assert.doesNotMatch(run.stdout, /0 cycles/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 

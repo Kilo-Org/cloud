@@ -35,6 +35,10 @@ const SUITES = [
       'scripts/check-permission-policy-v2-contract.test.mjs',
     ],
   ],
+  [
+    'check-web-dependency-cycles',
+    ['node', '--test', 'scripts/check-web-dependency-cycles.test.mjs'],
+  ],
   // `test:dev-local` as one entry serializes ~45 files behind the slowest
   // file's process tree (36.9s). One entry per file runs the exact same files
   // under this runner's concurrency; the root script is unchanged for direct

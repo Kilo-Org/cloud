@@ -116,7 +116,13 @@ export function resolveImport(specifier, importer, aliases) {
   if (!specifier) return null;
   const clean = specifier.trim();
   if (!clean) return null;
-  if (clean.startsWith('./') || clean.startsWith('../') || clean.startsWith('/')) {
+  if (
+    clean === '.' ||
+    clean === '..' ||
+    clean.startsWith('./') ||
+    clean.startsWith('../') ||
+    clean.startsWith('/')
+  ) {
     return resolveAsFile(resolve(dirname(importer), clean));
   }
   for (const alias of aliases) {
@@ -226,12 +232,7 @@ function parseSourceFile(file, aliases) {
 }
 
 function collectSourceFiles(directory, files) {
-  let entries;
-  try {
-    entries = readdirSync(directory, { withFileTypes: true });
-  } catch {
-    return;
-  }
+  const entries = readdirSync(directory, { withFileTypes: true });
   entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   for (const entry of entries) {
     const full = join(directory, entry.name);
@@ -350,7 +351,7 @@ export async function findDependencyCycles({ webDir = DEFAULT_WEB_DIR } = {}) {
   collectSourceFiles(sourceDir, files);
   frontier = [...files].sort();
   const workerCount = Math.max(1, Math.min(12, availableParallelism()));
-  const pool = createParserPool(workerCount, aliases);
+  const pool = createParserPool(Math.min(workerCount, Math.max(1, files.size)), aliases);
   try {
     while (frontier.length > 0) {
       const results = await pool.parse(frontier);

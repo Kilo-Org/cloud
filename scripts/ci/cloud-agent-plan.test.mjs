@@ -1516,9 +1516,12 @@ test('a lane that exits 0 without a result line fails the job', async t => {
 });
 
 test('laned rows sort by their lowest canonical part', () => {
-  const rows = packCloudAgentParts(['workers-47', 'workers-21', 'workers-25', 'workers-32', 'workers-1'], {
-    lanes: true,
-  });
+  const rows = packCloudAgentParts(
+    ['workers-47', 'workers-21', 'workers-25', 'workers-32', 'workers-1'],
+    {
+      lanes: true,
+    }
+  );
   assert.deepEqual(rows, ['workers-1', 'workers-47|workers-21', 'workers-25|workers-32']);
 });
 

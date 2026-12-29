@@ -747,3 +747,12 @@ export async function putCachedClassification(
     );
   }
 }
+
+// Manual labels reuse the bounded hot cache only. They never read or update sticky state.
+export function putHotCachedClassification(
+  hash: string,
+  model: string,
+  value: ClassifierOutput
+): void {
+  cacheClassification(entryKey(hash, model, DEFAULT_AUTO_ROUTER), value, Date.now());
+}

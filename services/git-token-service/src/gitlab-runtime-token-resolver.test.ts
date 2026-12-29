@@ -428,6 +428,22 @@ describe('resolveGitLabRuntimeToken GitLab project-ID caching', () => {
     expect(cache.get('a')).toBeUndefined();
   });
 
+  it('does not overwrite an unexpired positive entry with a negative one', () => {
+    let now = 0;
+    const cache = createGitLabProjectIdCache({
+      ttlMs: 5000,
+      negativeTtlMs: 1000,
+      now: () => now,
+    });
+    cache.set('key', 4242, integrationId);
+    now = 100;
+    cache.set('key', null, integrationId);
+    expect(cache.get('key')).toBe(4242);
+    now = 5000;
+    cache.set('key', null, integrationId);
+    expect(cache.get('key')).toBeNull();
+  });
+
   it('invalidates positive and negative entries by integration and clears all entries', () => {
     const cache = createGitLabProjectIdCache();
     cache.set('a', 1, 'i1');

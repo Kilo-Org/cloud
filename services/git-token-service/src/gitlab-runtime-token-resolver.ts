@@ -97,6 +97,8 @@ export function createGitLabProjectIdCache(
       let expiresInMs = ttlMs;
       if (value === null) {
         if (negativeTtlMs <= 0) return;
+        const existing = entries.get(key);
+        if (existing && existing.value !== null && now() < existing.expiresAt) return;
         expiresInMs = negativeTtlMs;
       } else if (!Number.isInteger(value) || value <= 0) {
         return;

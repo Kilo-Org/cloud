@@ -146,7 +146,7 @@ To switch creation off, remove the `production-infra-apply` clause from the `git
 
 ## Provider map: who manages what
 
-The daily check covers only declared resources. Schema, tables and row-level security stay in Drizzle migrations, secret values in Infisical, and non-secret variables in `config/env/`.
+Schema, tables and row-level security stay in Drizzle migrations, secret values in Infisical, and non-secret variables in `config/env/`.
 
 | Provider | Managed in | Not managed there |
 |---|---|---|

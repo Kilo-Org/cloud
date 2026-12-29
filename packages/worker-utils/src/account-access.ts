@@ -20,6 +20,7 @@ import {
   PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES,
 } from '@kilocode/organization-entitlement';
 import { and, eq, inArray, isNotNull, isNull, notInArray, sql, type SQL } from 'drizzle-orm';
+import { canonicalizeEmailDomain } from '../../uts-contracts/src/email-address';
 import { alias, type AnyPgColumn, type PgSelect } from 'drizzle-orm/pg-core';
 import {
   activeOrganizationJoinCondition,
@@ -599,17 +600,10 @@ export function canSpendPaidUsage(balance: number): boolean {
 // lookup for an arbitrarily long address without changing which addresses match.
 const MAX_DOMAIN_LENGTH = 253;
 
-/**
- * The label-boundary suffixes of an address's host, longest first. An address without '@' only
- * yields dotted suffixes, because the original matcher needed '@' for an exact-domain match.
- */
-export function emailDomainSuffixes(email: string): string[] {
-  const normalizedEmail = email.toLowerCase();
-  const at = normalizedEmail.lastIndexOf('@');
-  const host = normalizedEmail.slice(at + 1);
+function domainSuffixes(host: string, allowExactHost: boolean): string[] {
   const minStart = Math.max(0, host.length - MAX_DOMAIN_LENGTH);
   const suffixes: string[] = [];
-  if (at !== -1 && minStart === 0 && host.length > 0) suffixes.push(host);
+  if (allowExactHost && minStart === 0 && host.length > 0) suffixes.push(host);
   for (
     let dot = host.indexOf('.', Math.max(0, minStart - 1));
     dot !== -1 && dot + 1 < host.length;
@@ -618,6 +612,24 @@ export function emailDomainSuffixes(email: string): string[] {
     suffixes.push(host.slice(dot + 1));
   }
   return suffixes;
+}
+
+/** The label-boundary suffixes of the lowercased but otherwise uncanonicalized host. */
+function rawEmailDomainSuffixes(email: string): string[] {
+  const lowered = email.toLowerCase();
+  const at = lowered.lastIndexOf('@');
+  return domainSuffixes(lowered.slice(at + 1), at !== -1);
+}
+
+/**
+ * The label-boundary suffixes of an address's canonical host, longest first. An address without
+ * '@' only yields dotted suffixes, because the original matcher needed '@' for an exact-domain
+ * match.
+ */
+export function emailDomainSuffixes(email: string): string[] {
+  const lowered = email.toLowerCase();
+  const at = lowered.lastIndexOf('@');
+  return domainSuffixes(canonicalizeEmailDomain(lowered.slice(at + 1)), at !== -1);
 }
 
 /** The given domains that are blocked, in one primary-key lookup. */
@@ -654,7 +666,11 @@ export function createEmailDomainBlacklistCache({ now = () => Date.now() } = {})
       const hit = cache.get(key);
       if (hit && hit.expiresAt > now()) return hit.blocked;
 
-      const blocked = (await findBlacklistedDomains(db, suffixes)).size > 0;
+      const rawSuffixes = rawEmailDomainSuffixes(email);
+      const lookupDomains = rawSuffixes.every(suffix => suffixes.includes(suffix))
+        ? suffixes
+        : [...new Set([...suffixes, ...rawSuffixes])];
+      const blocked = (await findBlacklistedDomains(db, lookupDomains)).size > 0;
       cache.delete(key);
       cache.set(key, { expiresAt: now() + EMAIL_DOMAIN_BLACKLIST_CACHE_TTL_MS, blocked });
       if (cache.size > EMAIL_DOMAIN_BLACKLIST_CACHE_LIMIT) {
@@ -675,6 +691,6 @@ export function isEmailBlacklistedByDomain(
   blacklistedDomains: readonly string[] | undefined
 ): boolean {
   if (!blacklistedDomains?.length) return false;
-  const index = new Set(blacklistedDomains.map(domain => domain.toLowerCase()));
+  const index = new Set(blacklistedDomains.map(domain => canonicalizeEmailDomain(domain)));
   return emailDomainSuffixes(email).some(suffix => index.has(suffix));
 }

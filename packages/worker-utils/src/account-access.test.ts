@@ -198,6 +198,19 @@ describe('account access rules', () => {
     expect(isEmailBlacklistedByDomain('user@asia', ['asia'])).toBe(true);
     expect(isEmailBlacklistedByDomain('user@notasia.com', ['asia'])).toBe(false);
   });
+
+  it('matches IDN and compatibility spellings against canonical and U-label entries', () => {
+    expect(
+      isEmailBlacklistedByDomain('user@bücher.example.com', ['xn--bcher-kva.example.com'])
+    ).toBe(true);
+    expect(
+      isEmailBlacklistedByDomain('user@mail.XN--BCHER-KVA.EXAMPLE.COM', ['bücher.example.com'])
+    ).toBe(true);
+    expect(isEmailBlacklistedByDomain('user@ｅｘａｍｐｌｅ.com', ['example.com'])).toBe(true);
+    expect(isEmailBlacklistedByDomain('user@example.ｅｘａｍｐｌｅ.com', ['example.com'])).toBe(
+      true
+    );
+  });
 });
 
 const dialect = new PgDialect();
@@ -428,6 +441,25 @@ describe('emailDomainSuffixes', () => {
     expect(emailDomainSuffixes('spam.com@legit.org')).toEqual(['legit.org', 'org']);
   });
 
+  it('canonicalizes IDN and compatibility hosts to ASCII Punycode suffixes', () => {
+    expect(emailDomainSuffixes('user@mail.bücher.example.com')).toEqual([
+      'mail.xn--bcher-kva.example.com',
+      'xn--bcher-kva.example.com',
+      'example.com',
+      'com',
+    ]);
+    expect(emailDomainSuffixes('user@mail.ｅｘａｍｐｌｅ.com')).toEqual([
+      'mail.example.com',
+      'example.com',
+      'com',
+    ]);
+    expect(emailDomainSuffixes('user@example.ｅｘａｍｐｌｅ.com')).toEqual([
+      'example.example.com',
+      'example.com',
+      'com',
+    ]);
+  });
+
   it('yields only dotted suffixes for an address without @', () => {
     expect(emailDomainSuffixes('something.evil.com')).toEqual(['evil.com', 'com']);
     expect(emailDomainSuffixes('evil')).toEqual([]);
@@ -489,6 +521,28 @@ describe('email domain blacklist lookups', () => {
     expect(await cache.isBlacklisted(db, 'user@')).toBe(false);
     expect(await findBlacklistedDomains(db, [])).toEqual(new Set());
     expect(lookups).toHaveLength(0);
+  });
+
+  it('queries canonical and legacy raw suffixes for an IDN host', async () => {
+    const { db, lookups } = blacklistDb(['bücher.example.com']);
+    const cache = createEmailDomainBlacklistCache();
+
+    expect(await cache.isBlacklisted(db, 'dev@mail.BÜCHER.example.com')).toBe(true);
+    expect(lookups).toEqual([
+      {
+        sql: '"blacklisted_domains"."domain" in ($1, $2, $3, $4, $5, $6)',
+        domains: [
+          'mail.xn--bcher-kva.example.com',
+          'xn--bcher-kva.example.com',
+          'example.com',
+          'com',
+          'mail.bücher.example.com',
+          'bücher.example.com',
+        ],
+      },
+    ]);
+    expect(await cache.isBlacklisted(db, 'other@mail.xn--bcher-kva.example.com')).toBe(true);
+    expect(lookups).toHaveLength(1);
   });
 
   it('finds which of several domains are listed in one lookup', async () => {

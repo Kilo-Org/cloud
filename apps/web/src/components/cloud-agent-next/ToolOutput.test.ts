@@ -13,6 +13,32 @@ jest.mock('react-markdown', () => {
 jest.mock('remark-gfm', () =>
   process.getBuiltinModule('module').createRequire(__filename)('remark-gfm')
 );
+jest.mock('@/components/shared/CopyMessageButton', () => {
+  const ReactModule = process.getBuiltinModule('module').createRequire(__filename)('react');
+  return {
+    CopyMessageButton: ({
+      getText,
+      label,
+      className,
+    }: {
+      getText: () => string;
+      label: string;
+      className?: string;
+    }) =>
+      ReactModule.createElement(
+        'button',
+        {
+          type: 'button',
+          'aria-label': label,
+          className,
+          onClick: () => {
+            void navigator.clipboard.writeText(getText());
+          },
+        },
+        'Copy'
+      ),
+  };
+});
 jest.mock('@/lib/stripAnsi', () => {
   const actual = jest.requireActual('@/lib/stripAnsi');
   return {
@@ -396,5 +422,226 @@ describe('ToolMarkdown', () => {
     expect(completeHtml).toContain('<table>');
     expect(completeHtml).toContain('&lt;script&gt;');
     expect(completeHtml).not.toContain('<script>');
+  });
+});
+
+type LinkedomModule = {
+  parseHTML: (html: string) => {
+    window: Record<string, unknown> & {
+      Event: typeof Event;
+      MouseEvent: typeof MouseEvent;
+      HTMLElement: typeof HTMLElement;
+      Element: typeof Element;
+      Node: typeof Node;
+    };
+    document: Document;
+  };
+};
+
+function installDom() {
+  const requireFromHere = process.getBuiltinModule('module').createRequire(__filename);
+  const { window, document } = (requireFromHere('linkedom') as LinkedomModule).parseHTML(
+    '<!doctype html><html><body><div id="root"></div></body></html>'
+  );
+  const globals = globalThis as typeof globalThis & Record<string, unknown>;
+  const values = {
+    React,
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    Event: window.Event,
+    MouseEvent: window.MouseEvent,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const previous = new Map(Object.keys(values).map(name => [name, globals[name]]));
+  Object.assign(globals, values);
+  const container = document.getElementById('root');
+  if (!container) throw new Error('ToolOutput test root missing');
+  return {
+    container: container as HTMLElement,
+    cleanup: () => previous.forEach((value, name) => (globals[name] = value)),
+  };
+}
+
+async function advanceTimers(ms: number) {
+  const { act } = await import('react');
+  await act(async () => {
+    jest.advanceTimersByTime(ms);
+  });
+}
+
+async function withMountedRoot(
+  render: (rerender: (element: React.ReactElement) => Promise<void>) => Promise<void>
+) {
+  const dom = installDom();
+  const { createRoot } = await import('react-dom/client');
+  const { act } = await import('react');
+  const root = createRoot(dom.container);
+  const rerender = async (element: React.ReactElement) => {
+    await act(async () => {
+      root.render(element);
+    });
+  };
+  try {
+    await render(rerender);
+  } finally {
+    await act(async () => {
+      root.unmount();
+    });
+    dom.cleanup();
+  }
+}
+
+describe('streaming coalescing', () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.setSystemTime(1_000_000);
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('coalesces ToolCodeBlock updates and flushes final content synchronously', async () => {
+    await withMountedRoot(async rerender => {
+      const renderCode = (content: string, isStreaming = true) =>
+        rerender(
+          React.createElement(ToolCodeBlock, {
+            content,
+            label: 'Output',
+            isStreaming,
+          })
+        );
+
+      await renderCode('first');
+      const code = () => document.querySelector('code');
+      expect(code()?.textContent).toBe('first');
+
+      for (let index = 0; index < 50; index++) {
+        await renderCode(`first\nchunk ${index}`);
+      }
+      expect(code()?.textContent).toBe('first');
+
+      await advanceTimers(64);
+      expect(code()?.textContent).toBe('first\nchunk 49');
+
+      await renderCode('final complete', false);
+      expect(code()?.textContent).toBe('final complete');
+
+      await advanceTimers(500);
+      expect(code()?.textContent).toBe('final complete');
+    });
+  });
+
+  it('bounds ToolCodeBlock DOM updates during continuous streaming', async () => {
+    await withMountedRoot(async rerender => {
+      const renderCode = (content: string) =>
+        rerender(
+          React.createElement(ToolCodeBlock, {
+            content,
+            label: 'Output',
+            isStreaming: true,
+          })
+        );
+
+      let content = 'line 0';
+      await renderCode(content);
+      const code = () => document.querySelector('code');
+      expect(code()?.textContent).toBe(content);
+
+      let updates = 0;
+      let previous = code()?.textContent;
+      for (let index = 1; index <= 40; index++) {
+        content += `\nline ${index}`;
+        await renderCode(content);
+        await advanceTimers(10);
+        const current = code()?.textContent;
+        if (current !== previous) {
+          updates += 1;
+          previous = current;
+        }
+      }
+      await advanceTimers(100);
+
+      expect(updates).toBeGreaterThan(1);
+      expect(updates).toBeLessThanOrEqual(12);
+      expect(code()?.textContent).toBe(content);
+    });
+  });
+
+  it('coalesces ToolMarkdown updates and keeps the full final output', async () => {
+    const globals = globalThis as { __toolMarkdownRenderCount?: number };
+    await withMountedRoot(async rerender => {
+      globals.__toolMarkdownRenderCount = 0;
+      const renderMarkdown = (content: string, streaming = true) =>
+        rerender(React.createElement(ToolMarkdown, { content, streaming }));
+
+      await renderMarkdown('first');
+      const region = () => document.querySelector('[aria-label="Tool output"]');
+      expect(region()?.textContent).toBe('first');
+      expect(globals.__toolMarkdownRenderCount).toBe(0);
+
+      for (let index = 0; index < 50; index++) {
+        await renderMarkdown(`first\nchunk ${index}`);
+      }
+      expect(region()?.textContent).toBe('first');
+
+      await advanceTimers(64);
+      expect(region()?.textContent).toBe('first\nchunk 49');
+
+      await renderMarkdown('**final complete**', false);
+      expect(region()?.textContent).toBe('final complete');
+      expect(region()?.innerHTML).toContain('<strong>final complete</strong>');
+      expect(globals.__toolMarkdownRenderCount).toBe(1);
+
+      await advanceTimers(500);
+      expect(globals.__toolMarkdownRenderCount).toBe(1);
+    });
+  });
+
+  it('keeps ToolCodeBlock copy reading the latest full content while coalescing', async () => {
+    const writeText = jest.fn().mockResolvedValue(undefined);
+    const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { clipboard: { writeText } },
+    });
+    try {
+      await withMountedRoot(async rerender => {
+        await rerender(
+          React.createElement(ToolCodeBlock, {
+            content: 'visible',
+            label: 'Output',
+            isStreaming: true,
+          })
+        );
+        await rerender(
+          React.createElement(ToolCodeBlock, {
+            content: 'latest full content',
+            label: 'Output',
+            isStreaming: true,
+          })
+        );
+        expect(document.querySelector('code')?.textContent).toBe('visible');
+
+        const button = document.querySelector<HTMLButtonElement>(
+          'button[aria-label="Copy output"]'
+        );
+        if (!button) throw new Error('copy button missing');
+        const { act } = await import('react');
+        await act(async () => {
+          button.click();
+        });
+        expect(writeText).toHaveBeenCalledWith('latest full content');
+      });
+    } finally {
+      if (navigatorDescriptor) {
+        Object.defineProperty(globalThis, 'navigator', navigatorDescriptor);
+      } else {
+        delete (globalThis as { navigator?: unknown }).navigator;
+      }
+    }
   });
 });

@@ -7,6 +7,7 @@ import { env } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 import { fetchWebEligibility } from '../../src/auth';
 import type { Env, ProxyConfig } from '../../src/env';
+import { parseTraceContext, runWithTraceContext } from '../../src/trace';
 import {
   UPSTREAM_UNAVAILABLE,
   assignRedactedProperty,
@@ -1226,6 +1227,71 @@ describe('fetchWebEligibility', () => {
     expect(init?.headers).toMatchObject({ authorization: 'Bearer eligibility-token' });
   });
 
+  it('forwards validated W3C trace context on the eligibility POST and drops malformed values', async () => {
+    const mintTokens = vi.fn(async (request: MintRequest): Promise<MintResult> => ({
+      status: 'ok',
+      tokens: request.tokens.map(({ audience, scope }) => ({
+        status: 'issued' as const,
+        audience,
+        scope,
+        token: 'eligibility-token',
+        jti: 'jti-eligibility',
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      })),
+    }));
+    const testEnv: Env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      ...env,
+      STS: {
+        mintTokens,
+        getBundle: vi.fn(async () => {
+          throw new Error('no bundle expected');
+        }),
+      },
+    };
+    const webFetch = vi.fn<typeof fetch>(async () =>
+      Response.json({ status: 'eligible', permissionGeneration: 1 })
+    );
+    const traceparent = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
+    const tracestate = 'vendor=value';
+    const expectedBase = {
+      authorization: 'Bearer eligibility-token',
+      'content-type': 'application/json',
+    };
+    const captureHeaders = async (inbound?: Record<string, string>) => {
+      const result = await runWithTraceContext(parseTraceContext(new Headers(inbound)), () =>
+        fetchWebEligibility(testEnv, config, 'subject-1', waitUntil, webFetch)
+      );
+      expect(result).toEqual({
+        ok: true,
+        response: { status: 'eligible', permissionGeneration: 1 },
+      });
+      const [, init] = webFetch.mock.calls.at(-1) ?? [];
+      return init?.headers;
+    };
+
+    expect(await captureHeaders({ traceparent, tracestate })).toEqual({
+      traceparent,
+      tracestate,
+      ...expectedBase,
+    });
+    expect(await captureHeaders({ traceparent })).toEqual({
+      traceparent,
+      ...expectedBase,
+    });
+    expect(await captureHeaders({ traceparent: 'not-valid', tracestate })).toEqual(expectedBase);
+    expect(await captureHeaders({ traceparent, tracestate: 'bad\u00e9value' })).toEqual({
+      traceparent,
+      ...expectedBase,
+    });
+    expect(await captureHeaders({ traceparent, tracestate: 'a'.repeat(513) })).toEqual({
+      traceparent,
+      ...expectedBase,
+    });
+    expect(await captureHeaders()).toEqual(expectedBase);
+    expect(mintTokens).toHaveBeenCalledTimes(1);
+  });
+
   it('fails closed with retryAfterSeconds 30 when the STS binding or signal is missing', async () => {
     const webFetch = vi.fn<typeof fetch>(async () =>
       Response.json({ status: 'eligible', permissionGeneration: 1 })
@@ -1345,6 +1411,80 @@ describe('fetchBoundedUpstream', () => {
     await expect(
       fetchBoundedUpstream({ ...options(), fetchImpl, signal: controller.signal })
     ).resolves.toEqual({ ok: false, error: { status: 'timeout' } });
+  });
+
+  it('propagates valid W3C trace context on bounded upstream fetches', async () => {
+    const traceparent = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
+    const tracestate = 'vendor=value';
+    const capture = async (inbound?: Record<string, string>, init: RequestInit = {}) => {
+      const fetchImpl = vi.fn<typeof fetch>(
+        async () => new Response('{"ok":true}', { status: 200 })
+      );
+      const context = parseTraceContext(new Headers(inbound));
+      const signal = new AbortController().signal;
+      const result = await runWithTraceContext(context, () =>
+        fetchBoundedJson({ ...options(), init, fetchImpl, signal }, value => value as unknown)
+      );
+      expect(result).toEqual({ ok: true, data: { ok: true } });
+      const [, outboundInit] = fetchImpl.mock.calls.at(-1) ?? [];
+      return { outboundInit, fetchImpl };
+    };
+
+    expect((await capture({ traceparent, tracestate })).outboundInit?.headers).toEqual(
+      new Headers({ traceparent, tracestate })
+    );
+    expect((await capture({ traceparent })).outboundInit?.headers).toEqual(
+      new Headers({ traceparent })
+    );
+    expect(
+      (await capture({ traceparent: 'not-valid', tracestate })).outboundInit?.headers
+    ).toBeUndefined();
+    expect(
+      (await capture({ traceparent, tracestate: 'bad\u00e9value' })).outboundInit?.headers
+    ).toEqual(new Headers({ traceparent }));
+    expect(
+      (await capture({ traceparent, tracestate: 'a'.repeat(513) })).outboundInit?.headers
+    ).toEqual(new Headers({ traceparent }));
+    expect((await capture()).outboundInit?.headers).toBeUndefined();
+
+    const signedHeaders = new Headers({ authorization: 'signed', 'x-custom': 'kept' });
+    const { outboundInit, fetchImpl } = await capture(
+      { traceparent, tracestate },
+      { headers: signedHeaders, method: 'POST' }
+    );
+    expect(outboundInit).toMatchObject({ redirect: 'manual', method: 'POST' });
+    expect(outboundInit?.headers).toEqual(
+      new Headers({
+        authorization: 'signed',
+        'x-custom': 'kept',
+        traceparent,
+        tracestate,
+      })
+    );
+    expect(signedHeaders.has('traceparent')).toBe(false);
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
+  it('isolates trace context across concurrent scopes', async () => {
+    const first = `00-${'1'.repeat(32)}-${'2'.repeat(16)}-01`;
+    const second = `00-${'3'.repeat(32)}-${'4'.repeat(16)}-01`;
+    const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
+      const headers = new Headers(init?.headers);
+      return new Response(headers.get('traceparent') ?? '', { status: 200 });
+    });
+    const run = (outbound: string) =>
+      runWithTraceContext(parseTraceContext(new Headers({ traceparent: outbound })), async () => {
+        await Promise.resolve();
+        const result = await fetchBoundedUpstream({
+          ...options(),
+          fetchImpl,
+          signal: new AbortController().signal,
+        });
+        return result.ok ? new TextDecoder().decode(result.bytes) : undefined;
+      });
+    const [a, b] = await Promise.all([run(first), run(second)]);
+    expect(a).toBe(first);
+    expect(b).toBe(second);
   });
 
   it('maps non-2xx responses with the fallback retry-after header', async () => {

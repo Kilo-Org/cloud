@@ -1138,9 +1138,9 @@ describe('the credential hash lookup', () => {
 
   it('checks personal PAT primary-email domain SSO honoring mode (observe logs and allows, enforce blocks)', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const domainRequests: string[] = [];
-    const sso: SsoAuthority = async input => {
-      if (input.kind === 'domain') domainRequests.push(input.domain);
+    const domainRequests: Array<{ domain: string; options?: Parameters<SsoAuthority>[1] }> = [];
+    const sso: SsoAuthority = async (input, options) => {
+      if (input.kind === 'domain') domainRequests.push({ domain: input.domain, options });
       return liveSso();
     };
     const row = patRow('pat-personal-domain');
@@ -1157,7 +1157,9 @@ describe('the credential hash lookup', () => {
         { personalDomainSsoMode: 'observe', primaryEmailLookup }
       );
       expect(observed.status).toBe('found');
-      expect(domainRequests).toEqual(['corp.example']);
+      expect(domainRequests).toHaveLength(1);
+      expect(domainRequests[0]?.domain).toBe('corp.example');
+      expect(domainRequests[0]?.options?.allowCachedDomainMiss).toBe(true);
       expect(primaryEmailLookup).toHaveBeenCalledWith(row.accountId, expect.any(Number));
       expect(warn).toHaveBeenCalledTimes(1);
       expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
@@ -1168,6 +1170,7 @@ describe('the credential hash lookup', () => {
       });
 
       warn.mockClear();
+      domainRequests.length = 0;
       const enforced = await lookupPatHash(
         HASH,
         async () => row,
@@ -1179,6 +1182,9 @@ describe('the credential hash lookup', () => {
         { personalDomainSsoMode: 'enforce', primaryEmailLookup }
       );
       expect(enforced).toEqual({ status: 'not_found' });
+      expect(domainRequests).toHaveLength(1);
+      expect(domainRequests[0]?.domain).toBe('corp.example');
+      expect(domainRequests[0]?.options?.allowCachedDomainMiss).toBe(true);
       expect(warn).toHaveBeenCalledTimes(1);
       expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
         event: 'uts.grant.personal_domain_sso_mismatch',

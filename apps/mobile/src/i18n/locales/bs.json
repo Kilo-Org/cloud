@@ -454,6 +454,18 @@
         "loadFailed": "Ova postavka nije mogla biti učitana.",
         "personalDescriptionEnabled": "Zahtjevi koje tvoji BYOK ključevi, ChatGPT veza ili Claude veza ne mogu obraditi (zbog ograničenja brzine, iscrpljene kvote ili greške) nastavljaju se preko vlastitih Kilo provajdera i naplaćuju se na teret tvojih Kilo kredita.",
         "personalDescriptionDisabled": "Zahtjevi koje tvoji BYOK ključevi, ChatGPT veza ili Claude veza ne mogu obraditi (zbog ograničenja brzine, iscrpljene kvote ili greške) umjesto toga završavaju greškom. Tvoji Kilo krediti se nikada ne koriste za njih."
+      },
+      "catalogMode": {
+        "title": "Koristi ID-ove modela iz Kilo kataloga",
+        "enableTitle": "Koristiti ID-ove modela iz Kilo kataloga za ključ {{provider}}?",
+        "enableMessage": "Ključ će servirati Kilo katalog modele kao što je moonshotai/kimi-k2.6, a ID-ovi modela koji počinju s {{prefix}} prestaju raditi s njim. Modeli bez kataloškog ID-a više nisu dostupni putem ovog ključa.",
+        "enableConfirm": "Koristi kataloške ID-ove modela",
+        "disableTitle": "Koristiti ID-ove modela provajdera za ključ {{provider}}?",
+        "disableMessage": "Ključ će prestati servirati Kilo katalog modele i umjesto toga servirati ID-ove modela koji počinju s {{prefix}}.",
+        "disableOrgMessage": "Ključ će prestati servirati Kilo katalog modele i umjesto toga servirati ID-ove modela koji počinju s {{prefix}}. Ograničenja organizacije za modele i provajdere više se ne primjenjuju na zahtjeve putem ovog ključa.",
+        "disableConfirm": "Koristi ID-ove modela provajdera",
+        "enabled": "Ključ sada servira ID-ove modela iz Kilo kataloga",
+        "disabled": "Ključ sada servira ID-ove modela provajdera"
       }
     },
     "dataExport": {
@@ -2445,7 +2457,11 @@
       "manualOverrides": "Ručno nadjačavanje",
       "openSettingsToReview": "Otvorite Postavke za pregled",
       "profileSelection": "Izbor profila",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Besplatni modeli dostupni",
+      "eligibilityLimitedDescription": "Tvoj saldo je {{balance}}. Cloud Agent zahtijeva minimalno {{minimum}} za korištenje svih modela; besplatni modeli i modeli s vlastitim ključem ostaju dostupni.",
+      "limitedAccessModelBlocked": "Odabrani model zahtijeva kredite. Odaberi besplatan model ili BYOK model za početak.",
+      "limitedAccessPinnedModelBlocked": "Ovaj agent koristi plaćeni model. Odaberi besplatan model ili BYOK model ili drugog agenta za početak."
     },
     "environment": {
       "loadingEnvironments": "Učitavanje okruženja",

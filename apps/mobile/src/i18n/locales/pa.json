@@ -453,6 +453,18 @@
         "loadFailed": "ਇਹ ਸੈਟਿੰਗ ਲੋਡ ਨਹੀਂ ਕੀਤੀ ਜਾ ਸਕੀ।",
         "personalDescriptionEnabled": "ਉਹ ਬੇਨਤੀਆਂ ਜੋ ਤੁਹਾਡੀਆਂ BYOK ਕੁੰਜੀਆਂ, ChatGPT ਕਨੈਕਸ਼ਨ ਜਾਂ Claude ਲਿੰਕ ਪੂਰੀਆਂ ਨਹੀਂ ਕਰ ਸਕਦੇ (ਰੇਟ ਸੀਮਤ, ਕੋਟਾ ਖਤਮ, ਜਾਂ ਅਸਫਲ) Kilo ਦੇ ਆਪਣੇ ਪ੍ਰਦਾਤਾਵਾਂ ਰਾਹੀਂ ਜਾਰੀ ਰਹਿੰਦੀਆਂ ਹਨ ਅਤੇ ਤੁਹਾਡੇ Kilo ਕ੍ਰੈਡਿਟ 'ਤੇ ਚਾਰਜ ਹੁੰਦੀਆਂ ਹਨ।",
         "personalDescriptionDisabled": "ਉਹ ਬੇਨਤੀਆਂ ਜੋ ਤੁਹਾਡੀਆਂ BYOK ਕੁੰਜੀਆਂ, ChatGPT ਕਨੈਕਸ਼ਨ ਜਾਂ Claude ਲਿੰਕ ਪੂਰੀਆਂ ਨਹੀਂ ਕਰ ਸਕਦੇ (ਰੇਟ ਸੀਮਤ, ਕੋਟਾ ਖਤਮ, ਜਾਂ ਅਸਫਲ) ਇਸ ਦੀ ਬਜਾਇ ਇੱਕ ਗਲਤੀ ਨਾਲ ਅਸਫਲ ਹੋ ਜਾਂਦੀਆਂ ਹਨ। ਉਨ੍ਹਾਂ ਲਈ ਤੁਹਾਡੇ Kilo ਕ੍ਰੈਡਿਟ ਕਦੇ ਵੀ ਵਰਤੇ ਨਹੀਂ ਜਾਂਦੇ।"
+      },
+      "catalogMode": {
+        "title": "Kilo ਕੈਟਾਲਾਗ ਮਾਡਲ ID ਵਰਤੋ",
+        "enableTitle": "{{provider}} ਕੁੰਜੀ ਲਈ Kilo ਕੈਟਾਲਾਗ ਮਾਡਲ ID ਵਰਤੋ?",
+        "enableMessage": "ਇਹ ਕੁੰਜੀ moonshotai/kimi-k2.6 ਵਰਗੇ Kilo ਕੈਟਾਲਾਗ ਮਾਡਲ ਸੇਵਾ ਕਰੇਗੀ, ਅਤੇ {{prefix}} ਨਾਲ ਸ਼ੁਰੂ ਹੋਣ ਵਾਲੇ ਮਾਡਲ ID ਇਸ ਨਾਲ ਕੰਮ ਕਰਨਾ ਬੰਦ ਕਰ ਦੇਣਗੇ। ਕੈਟਾਲਾਗ ID ਤੋਂ ਬਿਨਾਂ ਮਾਡਲ ਇਸ ਕੁੰਜੀ ਰਾਹੀਂ ਹੁਣ ਉਪਲਬਧ ਨਹੀਂ ਹਨ।",
+        "enableConfirm": "ਕੈਟਾਲਾਗ ਮਾਡਲ ID ਵਰਤੋ",
+        "disableTitle": "{{provider}} ਕੁੰਜੀ ਲਈ ਪ੍ਰਦਾਤਾ ਮਾਡਲ ID ਵਰਤੋ?",
+        "disableMessage": "ਇਹ ਕੁੰਜੀ Kilo ਕੈਟਾਲਾਗ ਮਾਡਲ ਸੇਵਾ ਕਰਨਾ ਬੰਦ ਕਰ ਦੇਵੇਗੀ ਅਤੇ ਇਸਦੀ ਥਾਂ {{prefix}} ਨਾਲ ਸ਼ੁਰੂ ਹੋਣ ਵਾਲੇ ਮਾਡਲ ID ਸੇਵਾ ਕਰੇਗੀ।",
+        "disableOrgMessage": "ਇਹ ਕੁੰਜੀ Kilo ਕੈਟਾਲਾਗ ਮਾਡਲ ਸੇਵਾ ਕਰਨਾ ਬੰਦ ਕਰ ਦੇਵੇਗੀ ਅਤੇ ਇਸਦੀ ਥਾਂ {{prefix}} ਨਾਲ ਸ਼ੁਰੂ ਹੋਣ ਵਾਲੇ ਮਾਡਲ ID ਸੇਵਾ ਕਰੇਗੀ। ਸੰਸਥਾ ਦੇ ਮਾਡਲ ਅਤੇ ਪ੍ਰਦਾਤਾ ਪਾਬੰਦੀਆਂ ਹੁਣ ਇਸ ਕੁੰਜੀ ਰਾਹੀਂ ਬੇਨਤੀਆਂ 'ਤੇ ਲਾਗੂ ਨਹੀਂ ਹੁੰਦੀਆਂ।",
+        "disableConfirm": "ਪ੍ਰਦਾਤਾ ਮਾਡਲ ID ਵਰਤੋ",
+        "enabled": "ਕੁੰਜੀ ਹੁਣ Kilo ਕੈਟਾਲਾਗ ਮਾਡਲ ID ਸੇਵਾ ਕਰਦੀ ਹੈ",
+        "disabled": "ਕੁੰਜੀ ਹੁਣ ਪ੍ਰਦਾਤਾ ਮਾਡਲ ID ਸੇਵਾ ਕਰਦੀ ਹੈ"
       }
     },
     "dataExport": {
@@ -2396,7 +2408,11 @@
       "manualOverrides": "ਮੈਨੁਅਲ ਓਵਰਰਾਈਡ",
       "openSettingsToReview": "ਸਮੀਖਿਆ ਕਰਨ ਲਈ ਸੈਟਿੰਗਾਂ ਖੋਲ੍ਹੋ",
       "profileSelection": "ਪ੍ਰੋਫਾਈਲ ਦੀ ਚੋਣ",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "ਮੁਫ਼ਤ ਮਾਡਲ ਉਪਲਬਧ ਹਨ",
+      "eligibilityLimitedDescription": "ਤੁਹਾਡਾ ਬੈਲੰਸ {{balance}} ਹੈ। ਸਾਰੇ ਮਾਡਲ ਵਰਤਣ ਲਈ Cloud Agent ਨੂੰ ਘੱਟੋ-ਘੱਟ {{minimum}} ਦੀ ਲੋੜ ਹੈ; ਮੁਫ਼ਤ ਅਤੇ BYOK ਮਾਡਲ ਉਪਲਬਧ ਰਹਿੰਦੇ ਹਨ।",
+      "limitedAccessModelBlocked": "ਚੁਣੇ ਗਏ ਮਾਡਲ ਲਈ ਕ੍ਰੈਡਿਟ ਦੀ ਲੋੜ ਹੈ। ਸ਼ੁਰੂ ਕਰਨ ਲਈ ਮੁਫ਼ਤ ਜਾਂ BYOK ਮਾਡਲ ਚੁਣੋ।",
+      "limitedAccessPinnedModelBlocked": "ਇਹ ਏਜੰਟ ਇੱਕ ਭੁਗਤਾਨ ਵਾਲਾ ਮਾਡਲ ਵਰਤਦਾ ਹੈ। ਸ਼ੁਰੂ ਕਰਨ ਲਈ ਮੁਫ਼ਤ ਜਾਂ BYOK ਮਾਡਲ ਜਾਂ ਕੋਈ ਹੋਰ ਏਜੰਟ ਚੁਣੋ।"
     },
     "environment": {
       "loadingEnvironments": "ਵਾਤਾਵਰਣ ਲੋਡ ਹੋ ਰਹੇ ਹਨ",

@@ -453,6 +453,18 @@
         "loadFailed": "Hierdie instelling kon nie gelaai word nie.",
         "personalDescriptionEnabled": "Versoeke wat jou BYOK-sleutels, ChatGPT-verbinding of Claude-skakel nie kan bedien nie (koersbeperk, kwota uitgeput of wat misluk), gaan voort op Kilo se eie verskaffers en word teen jou Kilo-krediete gehef.",
         "personalDescriptionDisabled": "Versoeke wat jou BYOK-sleutels, ChatGPT-verbinding of Claude-skakel nie kan bedien nie (koersbeperk, kwota uitgeput of wat misluk), misluk eerder met 'n fout. Jou Kilo-krediete word nooit daarvoor gebruik nie."
+      },
+      "catalogMode": {
+        "title": "Gebruik Kilo-katalogusmodel-ID's",
+        "enableTitle": "Gebruik Kilo-katalogusmodel-ID's vir die {{provider}}-sleutel?",
+        "enableMessage": "Die sleutel sal Kilo-katalogusmodelle soos moonshotai/kimi-k2.6 bedien, en model-ID's wat met {{prefix}} begin, hou op om daarmee te werk. Modelle sonder 'n katalogus-ID is nie meer beskikbaar deur hierdie sleutel nie.",
+        "enableConfirm": "Gebruik katalogusmodel-ID's",
+        "disableTitle": "Gebruik verskaffermodel-ID's vir die {{provider}}-sleutel?",
+        "disableMessage": "Die sleutel sal ophou om Kilo-katalogusmodelle te bedien en eerder model-ID's wat met {{prefix}} begin, bedien.",
+        "disableOrgMessage": "Die sleutel sal ophou om Kilo-katalogusmodelle te bedien en eerder model-ID's wat met {{prefix}} begin, bedien. Organisasie- model- en verskafferbeperkings is nie meer op versoeke deur hierdie sleutel van toepassing nie.",
+        "disableConfirm": "Gebruik verskaffermodel-ID's",
+        "enabled": "Sleutel bedien nou Kilo-katalogusmodel-ID's",
+        "disabled": "Sleutel bedien nou verskaffermodel-ID's"
       }
     },
     "dataExport": {
@@ -2396,7 +2408,11 @@
       "manualOverrides": "Handmatige oorheersing",
       "openSettingsToReview": "Maak Instellings oop om na te gaan",
       "profileSelection": "Profielkeuse",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Gratis modelle beskikbaar",
+      "eligibilityLimitedDescription": "Jou saldo is {{balance}}. Cloud Agent benodig 'n minimum van {{minimum}} om alle modelle te gebruik; gratis en bring-jou-eie-sleutelmodelle bly beskikbaar.",
+      "limitedAccessModelBlocked": "Die gekose model benodig krediete. Kies 'n gratis of BYOK-model om te begin.",
+      "limitedAccessPinnedModelBlocked": "Hierdie agent gebruik 'n betaalde model. Kies 'n gratis of BYOK-model of 'n ander agent om te begin."
     },
     "environment": {
       "loadingEnvironments": "Laai tans omgewings",

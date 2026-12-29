@@ -1,11 +1,31 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
+import {
+  ROOT_CONTEXT,
+  SpanStatusCode,
+  TraceFlags,
+  context,
+  propagation,
+  trace,
+  type Context,
+  type ContextManager,
+  type Span,
+  type SpanContext,
+  type TextMapPropagator,
+  type Tracer,
+  type TracerProvider,
+} from '@opentelemetry/api';
 import { NextRequest } from 'next/server';
 import { UsageRecordRequestSchema } from '@kilocode/usage-contracts';
-import { saveUsageRelatedDataLocally } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
+import {
+  saveUsageRelatedDataBatchLocally,
+  saveUsageRelatedDataLocally,
+} from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import { POST } from './route';
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/processUsage', () => ({
   saveUsageRelatedDataLocally: jest.fn(),
+  saveUsageRelatedDataBatchLocally: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   pool: { totalCount: 1, idleCount: 1, waitingCount: 0, options: { max: 10 } },
@@ -56,13 +76,20 @@ const recorded = {
   isFirstUsage: false,
 };
 const persist = jest.mocked(saveUsageRelatedDataLocally);
+const persistBatch = jest.mocked(saveUsageRelatedDataBatchLocally);
 
-function request(source?: string, secret = 'synthetic-route-secret', body: unknown = payload) {
+function request(
+  source?: string,
+  secret = 'synthetic-route-secret',
+  body: unknown = payload,
+  extraHeaders: Record<string, string> = {}
+) {
   return new NextRequest('http://localhost/api/internal/usage/record', {
     method: 'POST',
     headers: {
       'x-internal-api-key': secret,
       ...(source === undefined ? {} : { 'x-usage-write-source': source }),
+      ...extraHeaders,
     },
     body: JSON.stringify(body),
   });
@@ -81,6 +108,7 @@ afterEach(() => {
 
 beforeEach(() => {
   persist.mockReset().mockResolvedValue(recorded);
+  persistBatch.mockReset().mockResolvedValue([recorded]);
   Object.assign(writerPool, { totalCount: 1, idleCount: 1, waitingCount: 0 });
   jest.spyOn(Math, 'random').mockReturnValue(1);
   jest.spyOn(console, 'log').mockImplementation(() => {});
@@ -255,5 +283,472 @@ describe('usage writer telemetry caller context', () => {
       outcome: 'recorded',
       errorName: 'Error',
     });
+  });
+});
+
+type CapturedSpan = {
+  name: string;
+  attributes: Record<string, unknown>;
+  status: { code: SpanStatusCode; message?: string } | undefined;
+  ended: number;
+  exceptions: unknown[];
+  parentTraceId: string | undefined;
+  spanContext: SpanContext;
+};
+
+function installOpenTelemetryCapture() {
+  const spans: CapturedSpan[] = [];
+  const extractedCarriers: Record<string, string>[] = [];
+  let sequence = 0;
+
+  const tracer: Tracer = {
+    startSpan(name: string, _options?: unknown, parentContext = context.active()): Span {
+      const parent = trace.getSpanContext(parentContext);
+      sequence += 1;
+      const spanContext: SpanContext = {
+        traceId: parent?.traceId ?? sequence.toString(16).padStart(32, '0'),
+        spanId: sequence.toString(16).padStart(16, '0'),
+        traceFlags: parent?.traceFlags ?? TraceFlags.NONE,
+      };
+      const captured: CapturedSpan = {
+        name,
+        attributes: {},
+        status: undefined,
+        ended: 0,
+        exceptions: [],
+        parentTraceId: parent?.traceId,
+        spanContext,
+      };
+      spans.push(captured);
+      const span: Span = {
+        spanContext: () => spanContext,
+        setAttribute(key: string, value: unknown) {
+          captured.attributes[key] = value;
+          return span;
+        },
+        setAttributes(attributes: Record<string, unknown>) {
+          Object.assign(captured.attributes, attributes);
+          return span;
+        },
+        addEvent() {
+          return span;
+        },
+        addLink() {
+          return span;
+        },
+        addLinks() {
+          return span;
+        },
+        setStatus(status: { code: SpanStatusCode; message?: string }) {
+          captured.status = status;
+          return span;
+        },
+        updateName() {
+          return span;
+        },
+        end() {
+          captured.ended += 1;
+        },
+        isRecording: () => true,
+        recordException(exception: unknown) {
+          captured.exceptions.push(exception);
+        },
+      } as unknown as Span;
+      return span;
+    },
+    startActiveSpan(name: string, ...args: unknown[]) {
+      let parentContext = context.active();
+      let fn: (span: Span) => unknown;
+      if (typeof args[0] === 'function') {
+        fn = args[0] as (span: Span) => unknown;
+      } else {
+        const maybeContext = args[1];
+        if (maybeContext && typeof maybeContext === 'object' && 'getValue' in maybeContext) {
+          parentContext = maybeContext as Context;
+          fn = args[2] as (span: Span) => unknown;
+        } else {
+          fn = args[1] as (span: Span) => unknown;
+        }
+      }
+      const span = tracer.startSpan(name, undefined, parentContext);
+      return context.with(trace.setSpan(parentContext, span), () => fn(span));
+    },
+  } as unknown as Tracer;
+
+  const propagator: TextMapPropagator = {
+    fields: () => ['traceparent', 'tracestate'],
+    inject: () => {},
+    extract(parentContext, carrier) {
+      const values: Record<string, string> = {};
+      for (const key of ['traceparent', 'tracestate']) {
+        const value = (carrier as Record<string, unknown>)[key];
+        if (typeof value === 'string') values[key] = value;
+      }
+      extractedCarriers.push(values);
+      const match = /^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/.exec(
+        values.traceparent ?? ''
+      );
+      if (!match) return parentContext;
+      return trace.setSpanContext(parentContext, {
+        traceId: match[2],
+        spanId: match[3],
+        traceFlags: TraceFlags.SAMPLED,
+        isRemote: true,
+      });
+    },
+  };
+
+  const provider = { getTracer: () => tracer } as unknown as TracerProvider;
+  const storage = new AsyncLocalStorage<Context>();
+  const contextManager: ContextManager = {
+    active: () => storage.getStore() ?? ROOT_CONTEXT,
+    with(ctx, fn, thisArg, ...args) {
+      return storage.run(ctx, () => fn.apply(thisArg, args));
+    },
+    bind: (_ctx, target) => target,
+    enable() {
+      return contextManager;
+    },
+    disable() {
+      return contextManager;
+    },
+  };
+  trace.setGlobalTracerProvider(provider);
+  propagation.setGlobalPropagator(propagator);
+  context.setGlobalContextManager(contextManager);
+
+  return {
+    spans,
+    extractedCarriers,
+    restore() {
+      context.disable();
+      trace.disable();
+      propagation.disable();
+    },
+  };
+}
+
+function structuredLogs(): Record<string, unknown>[] {
+  return [console.log, console.info, console.warn, console.error]
+    .flatMap(log => jest.mocked(log).mock.calls)
+    .map(([first, second]) => {
+      if (typeof first === 'string') {
+        if (first.startsWith('{')) return JSON.parse(first) as Record<string, unknown>;
+        if (second && typeof second === 'object' && !Array.isArray(second)) {
+          return { message: first, ...(second as Record<string, unknown>) };
+        }
+      }
+      return null;
+    })
+    .filter(
+      (line): line is Record<string, unknown> =>
+        line !== null && line.event !== 'usage_writer_admission'
+    );
+}
+
+describe('usage writer trace context', () => {
+  const inboundTraceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+  const inboundTraceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+
+  it('propagates validated trace context into the span, persistence context, and logs', async () => {
+    const otel = installOpenTelemetryCapture();
+    try {
+      jest.mocked(Math.random).mockReturnValue(0);
+      let activeTraceId: string | undefined;
+      persist.mockImplementationOnce(async () => {
+        activeTraceId = trace.getSpanContext(context.active())?.traceId;
+        return recorded;
+      });
+      const response = await POST(
+        request('queue', 'synthetic-route-secret', payload, {
+          traceparent: inboundTraceparent,
+          tracestate: 'congo=t61rcWkgMzE',
+          'x-raw-untrusted': 'sensitive-raw-header',
+        })
+      );
+      expect(response.status).toBe(200);
+      expect(otel.extractedCarriers).toEqual([
+        { traceparent: inboundTraceparent, tracestate: 'congo=t61rcWkgMzE' },
+      ]);
+      expect(activeTraceId).toBe(inboundTraceId);
+      expect(persist.mock.calls[0][5]).toEqual({
+        entrypoint: 'writer_endpoint',
+        writer_caller: 'queue',
+        trace_id: inboundTraceId,
+      });
+      const logs = structuredLogs();
+      expect(logs.filter(line => line.type === 'usage_record_timing')).toHaveLength(1);
+      expect(logs.every(line => line.trace_id === inboundTraceId)).toBe(true);
+      expect(JSON.stringify(logs)).not.toContain('congo=');
+      expect(JSON.stringify(logs)).not.toContain('sensitive-raw-header');
+      expect(otel.spans).toHaveLength(1);
+      const span = otel.spans[0];
+      expect(span).toMatchObject({
+        name: 'usage.record',
+        ended: 1,
+        parentTraceId: inboundTraceId,
+        attributes: {
+          'usage.writer_caller': 'queue',
+          'usage.batch': false,
+          'usage.outcome': 'recorded',
+          'http.response.status_code': 200,
+        },
+      });
+      expect(span.status?.code).not.toBe(SpanStatusCode.ERROR);
+      expect(span.exceptions).toEqual([]);
+      expect(JSON.stringify(span.attributes)).not.toContain('congo=');
+      expect(JSON.stringify(span.attributes)).not.toContain('sensitive');
+    } finally {
+      otel.restore();
+    }
+  });
+
+  it.each([
+    ['oversized', `v=${'a'.repeat(512)}`],
+    ['non-printable ASCII', 'congo=bad\u0001value'],
+  ])(
+    'drops a malformed tracestate (%s) while preserving a valid traceparent',
+    async (_label, tracestate) => {
+      const otel = installOpenTelemetryCapture();
+      try {
+        jest.mocked(Math.random).mockReturnValue(0);
+        const response = await POST(
+          request('queue', 'synthetic-route-secret', payload, {
+            traceparent: inboundTraceparent,
+            tracestate,
+          })
+        );
+        expect(response.status).toBe(200);
+        expect(otel.extractedCarriers).toEqual([{ traceparent: inboundTraceparent }]);
+        expect(otel.spans[0]).toMatchObject({
+          parentTraceId: inboundTraceId,
+          ended: 1,
+        });
+        const logs = structuredLogs();
+        expect(logs.every(line => line.trace_id === inboundTraceId)).toBe(true);
+        expect(JSON.stringify(logs)).not.toContain(tracestate);
+        expect(JSON.stringify(otel.spans[0].attributes)).not.toContain('congo=');
+      } finally {
+        otel.restore();
+      }
+    }
+  );
+
+  it.each([
+    ['missing', undefined],
+    ['non-matching', 'not-a-traceparent'],
+    ['version ff', 'ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01'],
+    ['all-zero trace id', '00-00000000000000000000000000000000-00f067aa0ba902b7-01'],
+    ['all-zero span id', '00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01'],
+  ])(
+    'drops a malformed traceparent (%s) without extracting or emitting trace_id',
+    async (_label, traceparent) => {
+      const otel = installOpenTelemetryCapture();
+      try {
+        jest.mocked(Math.random).mockReturnValue(0);
+        const response = await POST(
+          request(
+            'queue',
+            'synthetic-route-secret',
+            payload,
+            traceparent === undefined ? {} : { traceparent, tracestate: 'congo=t61rcWkgMzE' }
+          )
+        );
+        expect(response.status).toBe(200);
+        expect(otel.extractedCarriers).toEqual([]);
+        expect(persist.mock.calls[0][5]).not.toHaveProperty('trace_id');
+        const logs = structuredLogs();
+        expect(logs).toHaveLength(1);
+        expect(logs[0]).not.toHaveProperty('trace_id');
+        expect(otel.spans[0]).toMatchObject({
+          parentTraceId: undefined,
+          ended: 1,
+        });
+        expect(otel.spans[0].attributes).not.toHaveProperty('trace_id');
+      } finally {
+        otel.restore();
+      }
+    }
+  );
+
+  it('carries trace_id and bounded attributes through batch writes', async () => {
+    const otel = installOpenTelemetryCapture();
+    try {
+      jest.mocked(Math.random).mockReturnValue(0);
+      const body = { records: [payload] };
+      const response = await POST(
+        request('region_handoff', 'synthetic-route-secret', body, {
+          traceparent: inboundTraceparent,
+        })
+      );
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({
+        results: [
+          {
+            status: 'recorded',
+            result: {
+              usageId: id,
+              createdAt,
+              newMicrodollarsUsed: 1334,
+            },
+          },
+        ],
+      });
+      expect(persistBatch.mock.calls[0][1]).toEqual({
+        entrypoint: 'writer_endpoint',
+        writer_caller: 'region_handoff',
+        trace_id: inboundTraceId,
+      });
+      expect(otel.spans[0]).toMatchObject({
+        name: 'usage.record',
+        ended: 1,
+        attributes: {
+          'usage.writer_caller': 'region_handoff',
+          'usage.batch': true,
+          'usage.outcome': 'recorded',
+          'http.response.status_code': 200,
+        },
+      });
+    } finally {
+      otel.restore();
+    }
+  });
+
+  it('logs trace_id when the request body cannot be read as JSON', async () => {
+    const otel = installOpenTelemetryCapture();
+    try {
+      const req = new NextRequest('https://example.test/api/internal/usage/record', {
+        method: 'POST',
+        headers: {
+          'x-internal-api-key': 'synthetic-route-secret',
+          traceparent: inboundTraceparent,
+        },
+        body: '{not-json',
+      });
+      expect((await POST(req)).status).toBe(400);
+      const logs = structuredLogs();
+      expect(logs).toHaveLength(1);
+      expect(logs[0]).toMatchObject({ trace_id: inboundTraceId });
+      expect(logs[0].error_name).toEqual(expect.any(String));
+      expect(otel.spans[0]).toMatchObject({
+        ended: 1,
+        attributes: { 'http.response.status_code': 400 },
+      });
+    } finally {
+      otel.restore();
+    }
+  });
+
+  it.each([{}, { records: [{}] }])('logs trace_id on validation failures for %j', async body => {
+    const otel = installOpenTelemetryCapture();
+    try {
+      expect(
+        (
+          await POST(
+            request('queue', 'synthetic-route-secret', body, {
+              traceparent: inboundTraceparent,
+            })
+          )
+        ).status
+      ).toBe(400);
+      const logs = structuredLogs();
+      expect(logs).toHaveLength(1);
+      expect(logs[0]).toMatchObject({ trace_id: inboundTraceId });
+      expect(logs[0]).toHaveProperty('issues');
+      expect(otel.spans[0]).toMatchObject({
+        ended: 1,
+        attributes: { 'http.response.status_code': 400 },
+      });
+    } finally {
+      otel.restore();
+    }
+  });
+
+  it('marks 503 dependency failures as span errors without recording raw errors', async () => {
+    const otel = installOpenTelemetryCapture();
+    try {
+      jest.mocked(Math.random).mockReturnValue(0);
+      persist.mockRejectedValue(
+        Object.assign(new Error('sensitive database failure'), { code: '08006' })
+      );
+      const response = await POST(
+        request('queue', 'synthetic-route-secret', payload, { traceparent: inboundTraceparent })
+      );
+      expect(response.status).toBe(503);
+      const logs = structuredLogs();
+      expect(logs.length).toBeGreaterThan(0);
+      expect(logs.every(line => line.trace_id === inboundTraceId)).toBe(true);
+      expect(JSON.stringify(logs)).not.toContain('sensitive database failure');
+      const span = otel.spans[0];
+      expect(span.ended).toBe(1);
+      expect(span.status?.code).toBe(SpanStatusCode.ERROR);
+      expect(span.exceptions).toEqual([]);
+      expect(span.attributes).toMatchObject({
+        'usage.writer_caller': 'queue',
+        'usage.batch': false,
+        'usage.outcome': 'unavailable',
+        'http.response.status_code': 503,
+        'error.type': 'Error',
+      });
+      expect(JSON.stringify(span.attributes)).not.toContain('sensitive database failure');
+    } finally {
+      otel.restore();
+    }
+  });
+
+  it('ends the span with bounded error attribution and preserves unexpected thrown errors', async () => {
+    const otel = installOpenTelemetryCapture();
+    try {
+      const failure = new Error('sensitive unexpected failure');
+      persist.mockRejectedValue(failure);
+      await expect(
+        POST(
+          request('queue', 'synthetic-route-secret', payload, {
+            traceparent: inboundTraceparent,
+          })
+        )
+      ).rejects.toBe(failure);
+      const span = otel.spans[0];
+      expect(span.ended).toBe(1);
+      expect(span.status?.code).toBe(SpanStatusCode.ERROR);
+      expect(span.exceptions).toEqual([]);
+      expect(span.attributes).toMatchObject({
+        'usage.writer_caller': 'queue',
+        'usage.batch': false,
+        'usage.outcome': 'error',
+        'error.type': 'Error',
+      });
+      expect(JSON.stringify(span.attributes)).not.toContain('sensitive unexpected failure');
+    } finally {
+      otel.restore();
+    }
+  });
+
+  it('includes trace_id in the timing emission failure warning', async () => {
+    const otel = installOpenTelemetryCapture();
+    try {
+      jest.mocked(Math.random).mockReturnValue(0);
+      jest.mocked(console.log).mockImplementation(() => {
+        throw new Error('synthetic timing failure');
+      });
+      const response = await POST(
+        request('region_handoff', 'synthetic-route-secret', payload, {
+          traceparent: inboundTraceparent,
+        })
+      );
+      expect(response.status).toBe(200);
+      expect(jest.mocked(console.warn)).toHaveBeenCalledWith(
+        'usage record timing emission failed',
+        {
+          usageId: id,
+          outcome: 'recorded',
+          errorName: 'Error',
+          trace_id: inboundTraceId,
+        }
+      );
+      expect(otel.spans[0].ended).toBe(1);
+    } finally {
+      otel.restore();
+    }
   });
 });

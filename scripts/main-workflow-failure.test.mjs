@@ -12,6 +12,7 @@ function readWorkflow(name) {
 const workflow = readWorkflow('notify-main-failure');
 const job = workflow.jobs.notify;
 const failedRun = {
+  id: 123,
   name: 'CI',
   conclusion: 'failure',
   event: 'push',
@@ -25,10 +26,11 @@ const failedRun = {
 // The mobile release submits on a twice-daily schedule, never on push.
 const releaseRun = { ...failedRun, name: 'kilo-app Release', event: 'schedule' };
 
-function shouldNotify(run) {
+function shouldNotify(run, mode = '') {
   return (
     workflow.on.workflow_run.workflows.includes(run.name) &&
     runInNewContext(job.if, {
+      vars: { CI_DEPLOY_GATE: mode },
       github: {
         ref: 'refs/heads/main',
         repository: 'Kilo-Org/cloud',
@@ -38,11 +40,12 @@ function shouldNotify(run) {
   );
 }
 
-test('watches completed main workflows without checking out code or granting permissions', () => {
+test('watches completed main workflows without checkout and with only Actions read access', () => {
   assert.deepEqual(Object.keys(workflow.on), ['workflow_run']);
   assert.deepEqual(workflow.on.workflow_run.types, ['completed']);
   assert.deepEqual(workflow.on.workflow_run.branches, ['main']);
   assert.deepEqual(workflow.permissions, {});
+  assert.deepEqual(job.permissions, { actions: 'read' });
   assert.equal(workflow.concurrency, undefined);
   assert.equal(job['timeout-minutes'], 5);
   assert.ok(job.steps.every(step => step.uses && !step.uses.includes('checkout')));
@@ -157,6 +160,124 @@ test('Slack payload uses the failed run metadata and safely serializes special c
     { type: 'plain_text', text: 'Attempt: 2' },
   ]);
   assert.equal(payload.blocks[3].text.text, `<${run.html_url}|View failed workflow run>`);
+});
+
+test('enforcing CI notifies once for every red conclusion and skips unstarted cancellations', async () => {
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  const script = new AsyncFunction(
+    'context',
+    'core',
+    'process',
+    'github',
+    job.steps[0].with.script
+  );
+  for (const [conclusion, startedJob, expected] of [
+    ['failure', null, true],
+    ['timed_out', null, true],
+    ['startup_failure', null, true],
+    ['cancelled', null, false],
+    ['cancelled', new Error('HTTP 429'), true],
+    ['cancelled', new Error('HTTP 502'), true],
+    ['cancelled', { runner_id: 2 }, true],
+    ['cancelled', { status: 'in_progress' }, true],
+    ['cancelled', { steps: [{ status: 'completed', conclusion: 'cancelled' }] }, true],
+    ['cancelled', { steps: [{ started_at: '2026-01-01T00:00:00Z', status: 'queued' }] }, true],
+    [
+      'cancelled',
+      {
+        steps: [{ started_at: '2026-01-01T00:00:00Z', status: 'completed', conclusion: 'skipped' }],
+      },
+      false,
+    ],
+  ]) {
+    const run = { ...failedRun, conclusion };
+    assert.equal(shouldNotify(run, 'enforce'), true, conclusion);
+    for (const mode of ['', 'shadow', 'off', 'hold'])
+      assert.equal(shouldNotify(run, mode), conclusion === 'failure');
+    assert.equal(
+      shouldNotify({ ...run, name: 'Kilo MCP catalog' }, 'enforce'),
+      conclusion === 'failure'
+    );
+    const outputs = {};
+    const repo = { owner: 'Kilo-Org', repo: 'cloud' };
+    if (conclusion !== 'failure') {
+      await script(
+        { payload: { workflow_run: run }, repo },
+        { setOutput: () => assert.fail('Only exact enforce can send this notification') },
+        { env: { CI_DEPLOY_GATE: 'Enforce' } },
+        { paginate: () => assert.fail('Only exact enforce can inspect cancelled jobs') }
+      );
+    }
+    const reads = [];
+    const warnings = [];
+    await script(
+      { payload: { workflow_run: run }, serverUrl: 'https://github.com', repo },
+      {
+        warning: message => warnings.push(message),
+        setOutput: (name, value) => {
+          outputs[name] = value;
+        },
+      },
+      { env: { CI_DEPLOY_GATE: 'enforce' } },
+      {
+        paginate: async (route, params) => {
+          reads.push([route, params]);
+          if (startedJob instanceof Error) throw startedJob;
+          const skipped = { status: 'completed', runner_id: 0, steps: [] };
+          return [...Array(100).fill(skipped), { ...skipped, ...startedJob }];
+        },
+      }
+    );
+    const lookup = [
+      'GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}/jobs',
+      { ...repo, run_id: run.id, attempt_number: run.run_attempt, per_page: 100 },
+    ];
+    assert.deepEqual(reads, conclusion === 'cancelled' ? [lookup] : []);
+    assert.equal(warnings.length, startedJob instanceof Error ? 1 : 0);
+    const delivered = runInNewContext(job.steps[1].if, {
+      steps: { payload: { outputs: { payload: '', ...outputs } } },
+    });
+    assert.equal(delivered, expected, conclusion);
+    if (expected) assert.match(JSON.parse(outputs.payload).text, /held until main is green/);
+  }
+});
+
+test('one completed enforcing CI failure owns the hold page, not the held consumers', async () => {
+  const payloadStep = job.steps[0];
+  assert.equal(payloadStep.env.CI_DEPLOY_GATE, '${{ vars.CI_DEPLOY_GATE }}');
+  assert.equal(job.steps.filter(step => step.uses?.startsWith('slackapi/')).length, 1);
+  assert.equal(
+    shouldNotify({ ...failedRun, name: 'Kilo MCP catalog', conclusion: 'success' }),
+    false
+  );
+  assert.equal(shouldNotify({ ...releaseRun, conclusion: 'success' }), false);
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  for (const [run, mode, held] of [
+    [failedRun, 'enforce', true],
+    [failedRun, 'shadow', false],
+    [failedRun, 'off', false],
+    [failedRun, '', false],
+    [releaseRun, 'enforce', false],
+  ]) {
+    assert.equal(shouldNotify(run), true);
+    const sent = [];
+    await new AsyncFunction('context', 'core', 'process', payloadStep.with.script)(
+      {
+        payload: { workflow_run: run },
+        serverUrl: 'https://github.com',
+        repo: { owner: 'Kilo-Org', repo: 'cloud' },
+      },
+      { setOutput: (_, value) => sent.push(JSON.parse(value)) },
+      { env: { CI_DEPLOY_GATE: mode } }
+    );
+    assert.equal(sent.length, 1);
+    const sentence = 'Production deployments are held until main is green.';
+    assert.equal(sent[0].text.includes(sentence), held);
+    assert.equal(
+      sent[0].blocks.some(block => block.text?.text === sentence),
+      held
+    );
+  }
 });
 
 test('sends the serialized payload to the CI Slack incoming webhook', () => {

@@ -78,10 +78,10 @@ export function workspacePullRequestScopeSql(
  * workspace shares one checkout, so this PR belongs to all of them without any
  * chat reporting it.
  *
- * Web reads mix tenants in one query, so the workspace match is a correlated
- * lookup of the session's live worktree. The Worker selects one tenant and
- * joins the live worktree once, so its lateral query compares the outer join
- * directly and keeps the tenant-scoped partial index usable.
+ * The correlated lookup remains for callers that do not join
+ * `cloud_agent_worktrees`. Callers that do select one tenant and join the live
+ * worktree once, so their lateral query compares the outer join directly and
+ * keeps the tenant-scoped partial index usable.
  */
 const workspacePrFromCorrelatedWorktree = sql<boolean>`(${github_branch_pull_requests.git_url}, ${github_branch_pull_requests.git_branch}) = (
   SELECT ${cloud_agent_worktrees.git_url}, ${cloud_agent_worktrees.git_branch}
@@ -204,8 +204,8 @@ export function createSessionAssociatedPr(options: SessionAssociatedPrQueryOptio
 }
 
 /**
- * The mixed-tenant, correlated-workspace query used by web session list,
- * search, detail and workspace reads.
+ * The mixed-tenant, correlated-workspace query kept for callers that do not
+ * join `cloud_agent_worktrees`.
  */
 export const sessionAssociatedPr = createSessionAssociatedPr({
   workspaceMatch: 'correlated',
@@ -213,8 +213,8 @@ export const sessionAssociatedPr = createSessionAssociatedPr({
 });
 
 /**
- * Same correlated session PR lookup, but keeping the full raw observations
- * payload for incremental refresh merging.
+ * The same correlated session PR lookup with the full raw observations payload
+ * for incremental refresh merging.
  */
 export const sessionAssociatedPrRefresh = createSessionAssociatedPr({
   workspaceMatch: 'correlated',

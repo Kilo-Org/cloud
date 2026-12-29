@@ -453,6 +453,18 @@
         "loadFailed": "Seda seadet ei õnnestunud laadida.",
         "personalDescriptionEnabled": "Päringud, mida sinu BYOK-võtmed, ChatGPT-ühendus või Claude'i link ei suuda teenindada (kiiruspiirang, kvoot otsas või tõrge), suunatakse Kilo enda teenusepakkujatele ja need lähevad sinu Kilo krediidi arvelt.",
         "personalDescriptionDisabled": "Päringud, mida sinu BYOK-võtmed, ChatGPT-ühendus või Claude'i link ei suuda teenindada (kiiruspiirang, kvoot otsas või tõrge), ebaõnnestuvad veaga. Nende jaoks ei kasutata sinu Kilo krediiti kunagi."
+      },
+      "catalogMode": {
+        "title": "Kasuta Kilo kataloogi mudelite ID-sid",
+        "enableTitle": "Kas kasutada {{provider}} võtme jaoks Kilo kataloogi mudelite ID-sid?",
+        "enableMessage": "Võti teenindab Kilo kataloogi mudeleid, näiteks moonshotai/kimi-k2.6, ja mudelite ID-d, mis algavad prefiksiga {{prefix}}, ei tööta sellega enam. Mudelid, millel puudub kataloogi ID, ei ole selle võtme kaudu enam saadaval.",
+        "enableConfirm": "Kasuta kataloogi mudelite ID-sid",
+        "disableTitle": "Kas kasutada {{provider}} võtme jaoks teenusepakkuja mudelite ID-sid?",
+        "disableMessage": "Võti lõpetab Kilo kataloogi mudelite teenindamise ja teenindab selle asemel mudelite ID-sid, mis algavad prefiksiga {{prefix}}.",
+        "disableOrgMessage": "Võti lõpetab Kilo kataloogi mudelite teenindamise ja teenindab selle asemel mudelite ID-sid, mis algavad prefiksiga {{prefix}}. Organisatsiooni mudeli- ja teenusepakkuja piirangud ei kehti enam selle võtme kaudu tehtavatele taotlustele.",
+        "disableConfirm": "Kasuta teenusepakkuja mudelite ID-sid",
+        "enabled": "Võti teenindab nüüd Kilo kataloogi mudelite ID-sid",
+        "disabled": "Võti teenindab nüüd teenusepakkuja mudelite ID-sid"
       }
     },
     "dataExport": {
@@ -2396,7 +2408,11 @@
       "manualOverrides": "Käsitsi alistamised",
       "openSettingsToReview": "Ava ülevaatamiseks Seaded",
       "profileSelection": "Profiili valik",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Tasuta mudelid saadaval",
+      "eligibilityLimitedDescription": "Sinu saldo on {{balance}}. Cloud Agent vajab kõigi mudelite kasutamiseks vähemalt {{minimum}}; tasuta ja oma võtmega mudelid jäävad saadaval.",
+      "limitedAccessModelBlocked": "Valitud mudel vajab krediiti. Alustamiseks vali tasuta või BYOK-mudel.",
+      "limitedAccessPinnedModelBlocked": "See agent kasutab tasulist mudelit. Alustamiseks vali tasuta või BYOK-mudel või mõni teine agent."
     },
     "environment": {
       "loadingEnvironments": "Keskkondade laadimine",

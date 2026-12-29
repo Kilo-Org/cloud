@@ -452,6 +452,18 @@
         "loadFailed": "无法加载此设置。",
         "personalDescriptionEnabled": "你的 BYOK 密钥、ChatGPT 连接或 Claude 关联无法处理的请求（受到速率限制、配额用尽或发生故障）将继续由 Kilo 自有提供商处理，并从你的 Kilo 额度中扣费。",
         "personalDescriptionDisabled": "你的 BYOK 密钥、ChatGPT 连接或 Claude 关联无法处理的请求（受到速率限制、配额用尽或发生故障）则会报错失败。这些请求绝不会使用你的 Kilo 额度。"
+      },
+      "catalogMode": {
+        "title": "使用 Kilo 目录模型 ID",
+        "enableTitle": "为 {{provider}} 密钥使用 Kilo 目录模型 ID？",
+        "enableMessage": "该密钥将用于提供 Kilo 目录模型（如 moonshotai/kimi-k2.6），以 {{prefix}} 开头的模型 ID 将无法再用它。没有目录 ID 的模型也无法再通过此密钥使用。",
+        "enableConfirm": "使用目录模型 ID",
+        "disableTitle": "为 {{provider}} 密钥使用提供商模型 ID？",
+        "disableMessage": "该密钥将不再提供 Kilo 目录模型，改为提供以 {{prefix}} 开头的模型 ID。",
+        "disableOrgMessage": "该密钥将不再提供 Kilo 目录模型，改为提供以 {{prefix}} 开头的模型 ID。组织模型和提供商限制将不再适用于通过此密钥发出的请求。",
+        "disableConfirm": "使用提供商模型 ID",
+        "enabled": "密钥现使用 Kilo 目录模型 ID",
+        "disabled": "密钥现使用提供商模型 ID"
       }
     },
     "dataExport": {
@@ -1812,7 +1824,11 @@
       "manualOverrides": "手动覆盖",
       "openSettingsToReview": "打开设置进行查看",
       "profileSelection": "配置文件选择",
-      "profileLayerAccessibility": "{{label}}：{{detail}}"
+      "profileLayerAccessibility": "{{label}}：{{detail}}",
+      "eligibilityLimitedTitle": "免费模型可用",
+      "eligibilityLimitedDescription": "您的余额为 {{balance}}。Cloud Agent 至少需要 {{minimum}} 才能使用所有模型；免费模型和自带密钥（BYOK）模型仍可使用。",
+      "limitedAccessModelBlocked": "所选模型需要额度。请选择免费模型或 BYOK 模型以开始。",
+      "limitedAccessPinnedModelBlocked": "此代理使用付费模型。请选择免费模型或 BYOK 模型，或选择其他代理以开始。"
     },
     "environment": {
       "loadingEnvironments": "正在加载环境",

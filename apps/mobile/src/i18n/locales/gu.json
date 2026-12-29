@@ -453,6 +453,18 @@
         "loadFailed": "આ સેટિંગ લોડ કરી શકાઈ નહીં.",
         "personalDescriptionEnabled": "તમારી BYOK કી, ChatGPT કનેક્શન અથવા Claude લિંક જે વિનંતીઓને સેવા આપી શકતી નથી (રેટ મર્યાદિત, ક્વોટા ખતમ, અથવા નિષ્ફળ) તે Kilo ના પોતાના પ્રોવાઇડર્સ પર ચાલુ રહે છે અને તમારા Kilo ક્રેડિટમાંથી ચાર્જ થાય છે.",
         "personalDescriptionDisabled": "તમારી BYOK કી, ChatGPT કનેક્શન અથવા Claude લિંક જે વિનંતીઓને સેવા આપી શકતી નથી (રેટ મર્યાદિત, ક્વોટા ખતમ, અથવા નિષ્ફળ) તેના બદલે ભૂલ સાથે નિષ્ફળ જાય છે. તેમના માટે તમારા Kilo ક્રેડિટ ક્યારેય વપરાતા નથી."
+      },
+      "catalogMode": {
+        "title": "Kilo કેટલોગ મોડલ ID નો ઉપયોગ કરો",
+        "enableTitle": "{{provider}} કી માટે Kilo કેટલોગ મોડલ ID નો ઉપયોગ કરવો છે?",
+        "enableMessage": "આ કી દ્વારા Kilo કેટલોગ મોડલ્સ જેમ કે moonshotai/kimi-k2.6 ઉપલબ્ધ થશે, અને {{prefix}} થી શરૂ થતા મોડલ ID તેની સાથે કામ કરવાનું બંધ કરશે. કેટલોગ ID વગરના મોડલ્સ હવે આ કી દ્વારા ઉપલબ્ધ નહીં રહે.",
+        "enableConfirm": "કેટલોગ મોડલ ID નો ઉપયોગ કરો",
+        "disableTitle": "{{provider}} કી માટે પ્રદાતા મોડલ ID નો ઉપયોગ કરવો છે?",
+        "disableMessage": "આ કી Kilo કેટલોગ મોડલ્સ ઉપલબ્ધ કરાવવાનું બંધ કરશે અને તેના બદલે {{prefix}} થી શરૂ થતા મોડલ ID ઉપલબ્ધ કરાવશે.",
+        "disableOrgMessage": "આ કી Kilo કેટલોગ મોડલ્સ ઉપલબ્ધ કરાવવાનું બંધ કરશે અને તેના બદલે {{prefix}} થી શરૂ થતા મોડલ ID ઉપલબ્ધ કરાવશે. આ કી દ્વારા થતી વિનંતીઓ પર સંસ્થાના મોડલ અને પ્રદાતા પ્રતિબંધો હવે લાગુ પડતા નથી.",
+        "disableConfirm": "પ્રદાતા મોડલ ID નો ઉપયોગ કરો",
+        "enabled": "કી હવે Kilo કેટલોગ મોડલ ID ઉપલબ્ધ કરાવે છે",
+        "disabled": "કી હવે પ્રદાતા મોડલ ID ઉપલબ્ધ કરાવે છે"
       }
     },
     "dataExport": {
@@ -2396,7 +2408,11 @@
       "manualOverrides": "મેન્યુઅલ ઓવરરાઇડ",
       "openSettingsToReview": "સમીક્ષા કરવા માટે સેટિંગ્સ ખોલો",
       "profileSelection": "પ્રોફાઇલ પસંદગી",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "મફત મોડેલ ઉપલબ્ધ છે",
+      "eligibilityLimitedDescription": "તમારું બેલેન્સ {{balance}} છે. બધા મોડેલનો ઉપયોગ કરવા માટે Cloud Agentને ઓછામાં ઓછું {{minimum}} જરૂરી છે; મફત અને તમારી પોતાની કીવાળાં મોડેલ ઉપલબ્ધ રહેશે.",
+      "limitedAccessModelBlocked": "પસંદ કરેલા મોડેલને ક્રેડિટ જરૂરી છે. શરૂ કરવા માટે મફત અથવા BYOK મોડેલ પસંદ કરો.",
+      "limitedAccessPinnedModelBlocked": "આ એજન્ટ પેઇડ મોડેલનો ઉપયોગ કરે છે. શરૂ કરવા માટે મફત અથવા BYOK મોડેલ અથવા બીજો એજન્ટ પસંદ કરો."
     },
     "environment": {
       "loadingEnvironments": "કાર્યપરિસરો લોડ થઈ રહ્યા છે",

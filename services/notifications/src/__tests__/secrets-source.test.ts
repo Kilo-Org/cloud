@@ -540,7 +540,8 @@ describe('glanceable delivery secrets source', () => {
 
     expect(requests).toEqual([]);
     expect(warn).toHaveBeenCalledWith(
-      'APNs Live Activity private key read failed; skipping Live Activity delivery'
+      'APNs Live Activity private key read failed; skipping Live Activity delivery',
+      { reason: 'not_granted' }
     );
     expect(fixture.apnsKey.get).not.toHaveBeenCalled();
   });

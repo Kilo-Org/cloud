@@ -5,6 +5,7 @@ import type { SandboxSessionV2 } from '../control-plane/session/session-do.js';
 import { logger } from '../logger.js';
 import { confirmedTransientCloudflareErrorKind } from '../shared/sentry.js';
 import { createDOReplayBudget } from '../utils/do-replay-budget.js';
+import { currentCallbackTraceContext } from '../trace.js';
 
 // The first call is the only mutating attempt a caller may make before it has
 // an answer. Bound both the wait and the abort race so a stalled object cannot
@@ -29,12 +30,13 @@ function unconfirmedAdmission(cause: unknown): TRPCError {
 function admitOnce(
   stub: AdmissionStub,
   input: AdmissionInput,
-  utsPrepareBearer?: string,
+  prepareGrant?: string,
   sidebarAdmission?: string
 ) {
-  return utsPrepareBearer === undefined && sidebarAdmission === undefined
+  const traceContext = currentCallbackTraceContext();
+  return prepareGrant === undefined && sidebarAdmission === undefined && traceContext === undefined
     ? stub.createSessionWithInitialAdmission(input)
-    : stub.createSessionWithInitialAdmission(input, utsPrepareBearer, sidebarAdmission);
+    : stub.createSessionWithInitialAdmission(input, prepareGrant, sidebarAdmission, traceContext);
 }
 
 export async function createWithInitialAdmissionReplay(

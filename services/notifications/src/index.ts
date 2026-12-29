@@ -76,6 +76,7 @@ import { diagnosticMessageAcrossRpc, withDiagnosticStage } from './lib/diagnosti
 import { dispatchInternalPushCore } from './lib/internal-dispatch-push';
 import { pruneNotificationHistory } from './lib/notification-history-prune';
 import { queue } from './queue-consumer';
+import { parseTraceContext } from './trace';
 import {
   logCredentialRefused,
   logSecretUnavailable,
@@ -426,8 +427,13 @@ app.post(NOTIFICATIONS_GLANCEABLE_REFRESH_PATH, async c => {
   }
 
   const { userId, organizationId } = parsed.data;
+  const traceContext = parseTraceContext(c.req.raw.headers);
   const stub = getNotificationChannelStub(c.env, userId);
-  await stub.refreshGlanceableSnapshot({ userId, organizationId });
+  await stub.refreshGlanceableSnapshot({
+    userId,
+    organizationId,
+    ...(traceContext === undefined ? {} : { traceContext }),
+  });
   return c.json({ ok: true });
 });
 
@@ -737,7 +743,10 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
         );
         return membership !== undefined;
       },
-      readPreferences: async userId => readPreferencesRow(getPreferencesDb(), userId),
+      readPreferences: async userId =>
+        withDiagnosticStage('preference_lookup', () =>
+          readPreferencesRow(getPreferencesDb(), userId)
+        ),
       dispatchPush: input => getNotificationChannelStub(this.env, input.userId).dispatchPush(input),
     };
   }

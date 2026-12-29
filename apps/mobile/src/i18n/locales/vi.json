@@ -453,6 +453,18 @@
         "loadFailed": "Không thể tải cài đặt này.",
         "personalDescriptionEnabled": "Các yêu cầu mà khóa BYOK, kết nối ChatGPT hoặc liên kết Claude của bạn không thể phục vụ (bị giới hạn tốc độ, hết hạn mức hoặc gặp lỗi) sẽ tiếp tục trên các nhà cung cấp riêng của Kilo và được tính vào tín dụng Kilo của bạn.",
         "personalDescriptionDisabled": "Các yêu cầu mà khóa BYOK, kết nối ChatGPT hoặc liên kết Claude của bạn không thể phục vụ (bị giới hạn tốc độ, hết hạn mức hoặc gặp lỗi) sẽ báo lỗi thay vì thế. Tín dụng Kilo của bạn không bao giờ được dùng cho các yêu cầu đó."
+      },
+      "catalogMode": {
+        "title": "Dùng ID mô hình trong danh mục Kilo",
+        "enableTitle": "Dùng ID mô hình trong danh mục Kilo cho khóa {{provider}}?",
+        "enableMessage": "Khóa này sẽ phục vụ các mô hình trong danh mục Kilo như moonshotai/kimi-k2.6, và các ID mô hình bắt đầu bằng {{prefix}} sẽ không còn hoạt động với khóa này. Các mô hình không có ID trong danh mục sẽ không còn khả dụng thông qua khóa này.",
+        "enableConfirm": "Dùng ID mô hình trong danh mục",
+        "disableTitle": "Dùng ID mô hình của nhà cung cấp cho khóa {{provider}}?",
+        "disableMessage": "Khóa này sẽ ngừng phục vụ các mô hình trong danh mục Kilo và thay vào đó phục vụ các ID mô hình bắt đầu bằng {{prefix}}.",
+        "disableOrgMessage": "Khóa này sẽ ngừng phục vụ các mô hình trong danh mục Kilo và thay vào đó phục vụ các ID mô hình bắt đầu bằng {{prefix}}. Các hạn chế về mô hình và nhà cung cấp của tổ chức sẽ không còn áp dụng cho các yêu cầu thông qua khóa này.",
+        "disableConfirm": "Dùng ID mô hình của nhà cung cấp",
+        "enabled": "Khóa hiện phục vụ ID mô hình trong danh mục Kilo",
+        "disabled": "Khóa hiện phục vụ ID mô hình của nhà cung cấp"
       }
     },
     "dataExport": {
@@ -1834,7 +1846,11 @@
       "manualOverrides": "Ghi đè thủ công",
       "openSettingsToReview": "Mở Cài đặt để xem lại",
       "profileSelection": "Lựa chọn hồ sơ",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Có sẵn mô hình miễn phí",
+      "eligibilityLimitedDescription": "Số dư của bạn là {{balance}}. Cloud Agent cần tối thiểu {{minimum}} để sử dụng tất cả mô hình; mô hình miễn phí và mô hình dùng khóa của riêng bạn vẫn khả dụng.",
+      "limitedAccessModelBlocked": "Mô hình đã chọn cần tín dụng. Hãy chọn mô hình miễn phí hoặc mô hình dùng khóa riêng để bắt đầu.",
+      "limitedAccessPinnedModelBlocked": "Tác nhân này sử dụng mô hình trả phí. Hãy chọn mô hình miễn phí hoặc mô hình dùng khóa riêng, hoặc chọn tác nhân khác để bắt đầu."
     },
     "environment": {
       "loadingEnvironments": "Đang tải môi trường",

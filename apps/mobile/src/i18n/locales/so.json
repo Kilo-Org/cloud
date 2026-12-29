@@ -453,6 +453,18 @@
         "loadFailed": "Dejintan lama soo shubi karin.",
         "personalDescriptionEnabled": "Codsiyada ay furayaashaada BYOK, xiriirka ChatGPT ama xiriirka Claude aan u adeegi karin (la xaddiday xawaaraha, qoontada ka baxay, ama fashilaya) waxay ku sii socdaan bixiyeyaasha Kilo ee gaarka ah oo laga qaado kiredit-kaaga Kilo.",
         "personalDescriptionDisabled": "Codsiyada ay furayaashaada BYOK, xiriirka ChatGPT ama xiriirka Claude aan u adeegi karin (la xaddiday xawaaraha, qoontada ka baxay, ama fashilaya) halkii waxay ku fashilmaan iyagoo khalad soo saaraya. Kiredit-kaaga Kilo marnaba looma isticmaalo iyaga."
+      },
+      "catalogMode": {
+        "title": "Isticmaal aqoonsiyada moodeelka kataloogga Kilo",
+        "enableTitle": "Ma isticmaalaysaa aqoonsiyada moodeelka kataloogga Kilo furaha {{provider}}?",
+        "enableMessage": "Furahu wuxuu u adeegi doonaa moodeellada kataloogga Kilo sida moonshotai/kimi-k2.6, waxaana aqoonsiyada moodeelka ee ka bilaabma {{prefix}} ay joojin doonaan inay la shaqeeyaan isaga. Moodeellada aan aqoonsi kataloog lahayn lagama heli karo furahan.",
+        "enableConfirm": "Isticmaal aqoonsiyada moodeelka kataloogga",
+        "disableTitle": "Ma isticmaalaysaa aqoonsiyada moodeelka bixiyaha furaha {{provider}}?",
+        "disableMessage": "Furahu wuxuu joojin doonaa adeegidda moodeellada kataloogga Kilo, waxaana uu adeegsan doonaa aqoonsiyada moodeelka ee ka bilaabma {{prefix}}.",
+        "disableOrgMessage": "Furahu wuxuu joojin doonaa adeegidda moodeellada kataloogga Kilo, waxaana uu adeegsan doonaa aqoonsiyada moodeelka ee ka bilaabma {{prefix}}. Xaddidaadaha moodeelka iyo bixiyaha ee ururka laguma dabaqi doono codsiyada furahan.",
+        "disableConfirm": "Isticmaal aqoonsiyada moodeelka bixiyaha",
+        "enabled": "Furahu hadda wuxuu u adeegaa aqoonsiyada moodeelka kataloogga Kilo",
+        "disabled": "Furahu hadda wuxuu u adeegaa aqoonsiyada moodeelka bixiyaha"
       }
     },
     "dataExport": {
@@ -2396,7 +2408,11 @@
       "manualOverrides": "Buug-gudbiyeedka",
       "openSettingsToReview": "Fur Settings si aad dib ugu eegto",
       "profileSelection": "Doorashada astaanta",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Moodeelada bilaashka ah way diyaar yihiin",
+      "eligibilityLimitedDescription": "Hadhaagaaga waa {{balance}}. Cloud Agent wuxuu u baahan yahay ugu yaraan {{minimum}} si uu u isticmaalo dhammaan moodeelada; moodeelada bilaashka ah iyo kuwa key-gaaga adigu keenayo weli way diyaar yihiin.",
+      "limitedAccessModelBlocked": "Moodeelka la doortay wuxuu u baahan yahay lacagta isticmaalka. Dooro moodeel bilaash ah ama BYOK si aad u bilowdo.",
+      "limitedAccessPinnedModelBlocked": "Wakiilkani wuxuu isticmaalaa moodeel lacag ah. Dooro moodeel bilaash ah ama BYOK ama wakiil kale si aad u bilowdo."
     },
     "environment": {
       "loadingEnvironments": "Deegaannada waa la soo rarayaa",

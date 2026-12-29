@@ -143,6 +143,69 @@ export async function fetchClassifierWinnerFromOrigin(
   return parsed.data.winner;
 }
 
+type CustomRouterProbe = 'epoch' | 'table_version';
+type CustomRouterProbeFailureReason =
+  | 'http_status'
+  | 'request_failed'
+  | 'invalid_json'
+  | 'invalid_schema';
+
+function warnCustomRouterProbeFailed(
+  probe: CustomRouterProbe,
+  reason: CustomRouterProbeFailureReason,
+  status?: number
+): void {
+  console.warn(
+    JSON.stringify({
+      event: 'auto_routing_custom_router_probe_failed',
+      probe,
+      reason,
+      ...(status === undefined ? {} : { status }),
+    })
+  );
+}
+
+async function fetchCustomRouterProbe(
+  env: BenchmarkEnv,
+  probe: CustomRouterProbe,
+  path: string,
+  payload: unknown,
+  ctx?: SecretsExecutionContext
+): Promise<{ ok: true; body: unknown } | { ok: false }> {
+  let res: Response;
+  try {
+    res = await fetchRoutingTables(
+      env,
+      path,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      ctx
+    );
+  } catch {
+    warnCustomRouterProbeFailed(probe, 'request_failed');
+    return { ok: false };
+  }
+  // An older deployment does not expose the probe route yet; absence is expected.
+  if (res.status === 404) {
+    await res.body?.cancel().catch(() => undefined);
+    return { ok: false };
+  }
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => undefined);
+    warnCustomRouterProbeFailed(probe, 'http_status', res.status);
+    return { ok: false };
+  }
+  try {
+    return { ok: true, body: await res.json() };
+  } catch {
+    warnCustomRouterProbeFailed(probe, 'invalid_json');
+    return { ok: false };
+  }
+}
+
 /**
  * The router's readiness epoch through the existing benchmark service binding. `null` means "this
  * deployment cannot prove the epoch" (an older benchmark Worker answering 404, a 5xx, or an
@@ -153,22 +216,20 @@ export async function fetchCustomRouterEpoch(
   router: AutoRouter,
   ctx?: SecretsExecutionContext
 ): Promise<number | null> {
-  try {
-    const body = await fetchBenchmarkJson(
-      env,
-      CUSTOM_ROUTER_EPOCH_PATH,
-      {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ router }),
-      },
-      ctx
-    );
-    const parsed = CustomRouterEpochResponseSchema.safeParse(body);
-    return parsed.success ? parsed.data.epoch : null;
-  } catch {
+  const probe = await fetchCustomRouterProbe(
+    env,
+    'epoch',
+    CUSTOM_ROUTER_EPOCH_PATH,
+    { router },
+    ctx
+  );
+  if (!probe.ok) return null;
+  const parsed = CustomRouterEpochResponseSchema.safeParse(probe.body);
+  if (!parsed.success) {
+    warnCustomRouterProbeFailed('epoch', 'invalid_schema');
     return null;
   }
+  return parsed.data.epoch;
 }
 
 export async function fetchCustomRouterTableVersion(
@@ -176,23 +237,21 @@ export async function fetchCustomRouterTableVersion(
   context: CustomRouterBenchmarkContext,
   ctx?: SecretsExecutionContext
 ): Promise<string | null> {
-  try {
-    const body = await fetchBenchmarkJson(
-      env,
-      CUSTOM_ROUTER_TABLE_VERSION_PATH,
-      {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(context),
-      },
-      ctx
-    );
-    const parsed = CustomRouterTableVersionResponseSchema.safeParse(body);
-    return parsed.success ? parsed.data.readinessVersion : null;
-  } catch {
+  const probe = await fetchCustomRouterProbe(
+    env,
+    'table_version',
+    CUSTOM_ROUTER_TABLE_VERSION_PATH,
+    context,
+    ctx
+  );
+  if (!probe.ok) return null;
+  const parsed = CustomRouterTableVersionResponseSchema.safeParse(probe.body);
+  if (!parsed.success) {
     // A version probe failure is not a routing failure: the caller keeps its current table.
+    warnCustomRouterProbeFailed('table_version', 'invalid_schema');
     return null;
   }
+  return parsed.data.readinessVersion;
 }
 
 export type CustomRouterTableLoad = {

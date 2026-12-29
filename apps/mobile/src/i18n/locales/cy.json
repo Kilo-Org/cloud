@@ -457,6 +457,18 @@
         "loadFailed": "Methu llwytho'r gosodiad hwn.",
         "personalDescriptionEnabled": "Mae ceisiadau na all eich allweddau BYOK, eich cysylltiad ChatGPT neu eich dolen Claude eu gwasanaethu (wedi cyfyngu ar gyfradd, allan o gwota, neu'n methu) yn parhau ar ddarparwyr Kilo ei hun ac yn cael eu codi ar eich credydau Kilo.",
         "personalDescriptionDisabled": "Mae ceisiadau na all eich allweddau BYOK, eich cysylltiad ChatGPT neu eich dolen Claude eu gwasanaethu (wedi cyfyngu ar gyfradd, allan o gwota, neu'n methu) yn methu gyda gwall yn lle hynny. Ni ddefnyddir eich credydau Kilo ar eu cyfer byth."
+      },
+      "catalogMode": {
+        "title": "Defnyddio IDau modelau catalog Kilo",
+        "enableTitle": "Defnyddio IDau modelau catalog Kilo ar gyfer allwedd {{provider}}?",
+        "enableMessage": "Bydd yr allwedd yn gweini modelau catalog Kilo fel moonshotai/kimi-k2.6, a bydd IDau modelau sy'n dechrau gyda {{prefix}} yn peidio â gweithio gyda hi. Nid yw modelau heb ID catalog ar gael mwyach drwy'r allwedd hon.",
+        "enableConfirm": "Defnyddio IDau modelau catalog",
+        "disableTitle": "Defnyddio IDau modelau'r darparwr ar gyfer allwedd {{provider}}?",
+        "disableMessage": "Bydd yr allwedd yn peidio â gweini modelau catalog Kilo ac yn gweini IDau modelau sy'n dechrau gyda {{prefix}} yn lle hynny.",
+        "disableOrgMessage": "Bydd yr allwedd yn peidio â gweini modelau catalog Kilo ac yn gweini IDau modelau sy'n dechrau gyda {{prefix}} yn lle hynny. Nid yw cyfyngiadau modelau a darparwyr y sefydliad yn berthnasol mwyach i geisiadau drwy'r allwedd hon.",
+        "disableConfirm": "Defnyddio IDau modelau darparwr",
+        "enabled": "Mae'r allwedd bellach yn gweini IDau modelau catalog Kilo",
+        "disabled": "Mae'r allwedd bellach yn gweini IDau modelau darparwr"
       }
     },
     "dataExport": {
@@ -2592,7 +2604,11 @@
       "manualOverrides": "Diystyru â llaw",
       "openSettingsToReview": "Agor Gosodiadau i'w hadolygu",
       "profileSelection": "Dewis proffil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Modelau am ddim ar gael",
+      "eligibilityLimitedDescription": "Eich balans yw {{balance}}. Mae angen o leiaf {{minimum}} ar Cloud Agent i ddefnyddio'r holl fodelau; bydd modelau am ddim a modelau dod â'ch allwedd eich hun yn parhau ar gael.",
+      "limitedAccessModelBlocked": "Mae angen credydau ar y model a ddewiswyd. Dewiswch fodel am ddim neu fodel BYOK i ddechrau.",
+      "limitedAccessPinnedModelBlocked": "Mae'r asiant hwn yn defnyddio model taledig. Dewiswch fodel am ddim neu fodel BYOK neu asiant arall i ddechrau."
     },
     "environment": {
       "loadingEnvironments": "Wrthi'n llwytho amgylcheddau",

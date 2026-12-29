@@ -453,6 +453,18 @@
         "loadFailed": "Tsy voaray ity fandrindrana ity.",
         "personalDescriptionEnabled": "Ny fangatahana izay tsy afaka manompo ny lakile BYOK-nao, ny fifandraisana ChatGPT na ny rohy Claude (voafetra ny tahan'ny, lany ny kota, na tsy mandeha) dia mitohy amin'ny mpamatsy manokana an'ny Kilo ary ampandoavina amin'ny Kireditra Kilo-nao.",
         "personalDescriptionDisabled": "Ny fangatahana izay tsy afaka manompo ny lakile BYOK-nao, ny fifandraisana ChatGPT na ny rohy Claude (voafetra ny tahan'ny, lany ny kota, na tsy mandeha) dia mifarana amin'ny fahadisoana kosa. Tsy ampiasaina mihitsy amin'izany ny Kireditra Kilo-nao."
+      },
+      "catalogMode": {
+        "title": "Ampiasao ny ID maodely kataloga Kilo",
+        "enableTitle": "Ampiasao ve ny ID maodely kataloga Kilo ho an'ny lakile {{provider}}?",
+        "enableMessage": "Hanolotra maodely kataloga Kilo toy ny moonshotai/kimi-k2.6 ny lakile, ary tsy hiasa intsony aminy ny ID maodely manomboka amin'ny {{prefix}}. Tsy ho azo intsony amin'ity lakile ity ny maodely tsy manana ID kataloga.",
+        "enableConfirm": "Ampiasao ny ID maodely kataloga",
+        "disableTitle": "Ampiasao ve ny ID maodely an'ny mpamatsy ho an'ny lakile {{provider}}?",
+        "disableMessage": "Hitsahatra tsy hanolotra maodely kataloga Kilo ny lakile ary hanolotra ID maodely manomboka amin'ny {{prefix}} kosa.",
+        "disableOrgMessage": "Hitsahatra tsy hanolotra maodely kataloga Kilo ny lakile ary hanolotra ID maodely manomboka amin'ny {{prefix}} kosa. Tsy mihatra intsony amin'ny fangatahana mandalo amin'ity lakile ity ny fameperana maodely sy mpamatsy an'ny fikambanana.",
+        "disableConfirm": "Ampiasao ny ID maodely an'ny mpamatsy",
+        "enabled": "Manolotra ID maodely kataloga Kilo ankehitriny ny lakile",
+        "disabled": "Manolotra ID maodely an'ny mpamatsy ankehitriny ny lakile"
       }
     },
     "dataExport": {
@@ -2396,7 +2408,11 @@
       "manualOverrides": "Manoloana ny manual",
       "openSettingsToReview": "Sokafy ny Settings handinihana",
       "profileSelection": "Fifidianana mombamomba",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Misy modely maimaim-poana",
+      "eligibilityLimitedDescription": "Ny fifandanjan'ny kaontinao dia {{balance}}. Mila farafahakeliny {{minimum}} ny Cloud Agent hampiasana modely rehetra; mbola azo ampiasaina ihany ny modely maimaim-poana sy ireo modely BYOK.",
+      "limitedAccessModelBlocked": "Mila kireditra ny modely voafantina. Misafidiana modely maimaim-poana na BYOK hanombohana.",
+      "limitedAccessPinnedModelBlocked": "Mampiasa modely andoavam-bola ity agent ity. Misafidiana modely maimaim-poana na BYOK na agent hafa hanombohana."
     },
     "environment": {
       "loadingEnvironments": "Mampiditra ny tontolo fiasana",

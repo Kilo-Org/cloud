@@ -6377,6 +6377,10 @@ export const user_github_app_tokens = pgTable(
       table.github_user_id,
       table.github_app_type
     ),
+    index('IDX_user_github_app_tokens_signing_key_kms_key_arn')
+      .on(table.signing_key_kms_key_arn)
+      .where(sql`${table.signing_key_kms_key_arn} IS NOT NULL`)
+      .concurrently(),
     check(
       'user_github_app_tokens_app_type_check',
       sql`${table.github_app_type} IN ('standard', 'lite')`

@@ -2861,7 +2861,9 @@
         "header": "Pennawd",
         "question": "Cwestiwn",
         "options": "Opsiynau"
-      }
+      },
+      "fileDiagnostics": "Diagnosteg ffeil",
+      "diagnosticError": "Gwall"
     },
     "messageErrorBoundary": {
       "failedToRender": "Methu dangos y cynnwys."

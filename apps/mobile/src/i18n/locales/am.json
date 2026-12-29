@@ -2649,7 +2649,9 @@
         "header": "አርዕስት",
         "question": "ጥያቄ",
         "options": "አማራጮች"
-      }
+      },
+      "fileDiagnostics": "የፋይል ምርመራ",
+      "diagnosticError": "ስህተት"
     },
     "messageErrorBoundary": {
       "failedToRender": "ይዘቱን ማሳየት አልተሳካም።"

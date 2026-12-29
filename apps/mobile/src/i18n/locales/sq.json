@@ -2649,7 +2649,9 @@
         "header": "Titulli",
         "question": "Pyetja",
         "options": "Opsionet"
-      }
+      },
+      "fileDiagnostics": "Diagnostika e skedarit",
+      "diagnosticError": "Gabim"
     },
     "messageErrorBoundary": {
       "failedToRender": "Nuk u shfaq përmbajtja."

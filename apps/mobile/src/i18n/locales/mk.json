@@ -2649,7 +2649,9 @@
         "header": "Наслов",
         "question": "Прашање",
         "options": "Опции"
-      }
+      },
+      "fileDiagnostics": "Дијагностика на датотеката",
+      "diagnosticError": "Грешка"
     },
     "messageErrorBoundary": {
       "failedToRender": "Не успеа прикажувањето на содржината."

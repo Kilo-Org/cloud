@@ -2649,7 +2649,9 @@
         "header": "Επικεφαλίδα",
         "question": "Ερώτηση",
         "options": "Επιλογές"
-      }
+      },
+      "fileDiagnostics": "Διαγνωστικά αρχείου",
+      "diagnosticError": "Σφάλμα"
     },
     "messageErrorBoundary": {
       "failedToRender": "Δεν ήταν δυνατή η εμφάνιση του περιεχομένου."

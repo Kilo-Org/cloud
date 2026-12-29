@@ -2649,7 +2649,9 @@
         "header": "Başlıq",
         "question": "Sual",
         "options": "Seçimlər"
-      }
+      },
+      "fileDiagnostics": "Fayl diaqnostikası",
+      "diagnosticError": "Xəta"
     },
     "messageErrorBoundary": {
       "failedToRender": "Məzmunu göstərmək mümkün olmadı."

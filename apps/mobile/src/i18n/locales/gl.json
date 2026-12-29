@@ -2649,7 +2649,9 @@
         "header": "Encabezamento",
         "question": "Pregunta",
         "options": "Opcións"
-      }
+      },
+      "fileDiagnostics": "Diagnósticos do ficheiro",
+      "diagnosticError": "Erro"
     },
     "messageErrorBoundary": {
       "failedToRender": "Non se puido mostrar o contido."

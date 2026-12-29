@@ -2649,7 +2649,9 @@
         "header": "शीर्षक",
         "question": "प्रश्न",
         "options": "विकल्पहरू"
-      }
+      },
+      "fileDiagnostics": "फाइल डायग्नोस्टिक्स",
+      "diagnosticError": "त्रुटि"
     },
     "messageErrorBoundary": {
       "failedToRender": "सामग्री देखाउन सकिएन।"

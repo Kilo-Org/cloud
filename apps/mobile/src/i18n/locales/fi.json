@@ -2649,7 +2649,9 @@
         "header": "Otsikko",
         "question": "Kysymys",
         "options": "Vaihtoehdot"
-      }
+      },
+      "fileDiagnostics": "Tiedoston diagnostiikka",
+      "diagnosticError": "Virhe"
     },
     "messageErrorBoundary": {
       "failedToRender": "Sisällön näyttäminen epäonnistui."

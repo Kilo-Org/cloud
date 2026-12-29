@@ -2649,7 +2649,9 @@
         "header": "Upoko",
         "question": "Pātai",
         "options": "Kōwhiringa"
-      }
+      },
+      "fileDiagnostics": "Ngā tātaritanga kōnae",
+      "diagnosticError": "Hapa"
     },
     "messageErrorBoundary": {
       "failedToRender": "Kāore i taea te whakaatu i ngā ihirangi"

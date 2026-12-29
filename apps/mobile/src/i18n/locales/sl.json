@@ -2755,7 +2755,9 @@
         "header": "Naslov",
         "question": "Vprašanje",
         "options": "Možnosti"
-      }
+      },
+      "fileDiagnostics": "Diagnostika datotek",
+      "diagnosticError": "Napaka"
     },
     "messageErrorBoundary": {
       "failedToRender": "Vsebine ni bilo mogoče prikazati."

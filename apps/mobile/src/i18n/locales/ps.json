@@ -2649,7 +2649,9 @@
         "header": "سرلیک",
         "question": "پوښتنه",
         "options": "اختیارونه"
-      }
+      },
+      "fileDiagnostics": "د فایل تشخیص",
+      "diagnosticError": "تېروتنه"
     },
     "messageErrorBoundary": {
       "failedToRender": "منځپانګه ونه ښودل شوه."

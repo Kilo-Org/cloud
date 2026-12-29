@@ -2141,7 +2141,9 @@
         "header": "Заголовок",
         "question": "Вопрос",
         "options": "Варианты"
-      }
+      },
+      "fileDiagnostics": "Диагностика файла",
+      "diagnosticError": "Ошибка"
     },
     "messageErrorBoundary": {
       "failedToRender": "Не удалось отобразить содержимое."

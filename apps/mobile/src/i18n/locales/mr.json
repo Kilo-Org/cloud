@@ -2649,7 +2649,9 @@
         "header": "शीर्षक",
         "question": "प्रश्न",
         "options": "पर्याय"
-      }
+      },
+      "fileDiagnostics": "फाइल डायग्नोस्टिक्स",
+      "diagnosticError": "त्रुटी"
     },
     "messageErrorBoundary": {
       "failedToRender": "मजकूर किंवा इतर सामग्री दाखवता आली नाही."

@@ -2601,7 +2601,9 @@
         "header": "ចំណងជើង",
         "question": "សំណួរ",
         "options": "ជម្រើស"
-      }
+      },
+      "fileDiagnostics": "ការធ្វើរោគវិនិច្ឆ័យឯកសារ",
+      "diagnosticError": "កំហុស"
     },
     "messageErrorBoundary": {
       "failedToRender": "មិនអាចបង្ហាញមាតិកាបានទេ។"

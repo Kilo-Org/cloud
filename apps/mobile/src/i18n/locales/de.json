@@ -2087,7 +2087,9 @@
         "header": "Überschrift",
         "question": "Frage",
         "options": "Optionen"
-      }
+      },
+      "fileDiagnostics": "Dateidiagnose",
+      "diagnosticError": "Fehler"
     },
     "messageErrorBoundary": {
       "failedToRender": "Der Inhalt konnte nicht angezeigt werden."

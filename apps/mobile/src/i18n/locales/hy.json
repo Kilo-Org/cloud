@@ -2649,7 +2649,9 @@
         "header": "Վերնագիր",
         "question": "Հարց",
         "options": "Ընտրանքներ"
-      }
+      },
+      "fileDiagnostics": "Ֆայլի ախտորոշում",
+      "diagnosticError": "Սխալ"
     },
     "messageErrorBoundary": {
       "failedToRender": "Չհաջողվեց ցուցադրել բովանդակությունը։"

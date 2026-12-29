@@ -2114,7 +2114,9 @@
         "header": "כותרת",
         "question": "שאלה",
         "options": "אפשרויות"
-      }
+      },
+      "fileDiagnostics": "אבחון קבצים",
+      "diagnosticError": "שגיאה"
     },
     "messageErrorBoundary": {
       "failedToRender": "לא ניתן היה להציג את התוכן."

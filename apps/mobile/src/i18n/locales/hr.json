@@ -2702,7 +2702,9 @@
         "header": "Naslov",
         "question": "Pitanje",
         "options": "Mogućnosti"
-      }
+      },
+      "fileDiagnostics": "Dijagnostika datoteke",
+      "diagnosticError": "Pogreška"
     },
     "messageErrorBoundary": {
       "failedToRender": "Prikaz sadržaja nije uspio."

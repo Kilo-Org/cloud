@@ -2649,7 +2649,9 @@
         "header": "Lohateny",
         "question": "Fanontaniana",
         "options": "Safidy"
-      }
+      },
+      "fileDiagnostics": "Diagnostika ny rakitra",
+      "diagnosticError": "Hadisoana"
     },
     "messageErrorBoundary": {
       "failedToRender": "Tsy nahomby ny fampisehoana ny votoaty."

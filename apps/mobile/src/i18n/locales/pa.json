@@ -2649,7 +2649,9 @@
         "header": "ਸਿਰਲੇਖ",
         "question": "ਸਵਾਲ",
         "options": "ਵਿਕਲਪ"
-      }
+      },
+      "fileDiagnostics": "ਫ਼ਾਈਲ ਡਾਇਗਨੋਸਟਿਕਸ",
+      "diagnosticError": "ਗਲਤੀ"
     },
     "messageErrorBoundary": {
       "failedToRender": "ਸਮੱਗਰੀ ਨਹੀਂ ਦਿਖਾਈ ਜਾ ਸਕੀ।"

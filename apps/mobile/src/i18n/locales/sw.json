@@ -2649,7 +2649,9 @@
         "header": "Kichwa",
         "question": "Swali",
         "options": "Chaguo"
-      }
+      },
+      "fileDiagnostics": "Uchunguzi wa faili",
+      "diagnosticError": "Hitilafu"
     },
     "messageErrorBoundary": {
       "failedToRender": "Imeshindikana kuonyesha maudhui."

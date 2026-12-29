@@ -2702,7 +2702,9 @@
         "header": "Titlu",
         "question": "Întrebare",
         "options": "Opțiuni"
-      }
+      },
+      "fileDiagnostics": "Diagnostice fișiere",
+      "diagnosticError": "Eroare"
     },
     "messageErrorBoundary": {
       "failedToRender": "Nu s-a putut afișa conținutul."

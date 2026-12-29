@@ -2649,7 +2649,9 @@
         "header": "தலைப்பு",
         "question": "கேள்வி",
         "options": "விருப்பங்கள்"
-      }
+      },
+      "fileDiagnostics": "கோப்பு நோயறிதல்",
+      "diagnosticError": "பிழை"
     },
     "messageErrorBoundary": {
       "failedToRender": "உள்ளடக்கத்தைக் காட்ட முடியவில்லை."

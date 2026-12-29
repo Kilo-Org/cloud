@@ -2195,7 +2195,9 @@
         "header": "العنوان",
         "question": "السؤال",
         "options": "الخيارات"
-      }
+      },
+      "fileDiagnostics": "تشخيصات الملف",
+      "diagnosticError": "خطأ"
     },
     "messageErrorBoundary": {
       "failedToRender": "تعذّر عرض المحتوى."

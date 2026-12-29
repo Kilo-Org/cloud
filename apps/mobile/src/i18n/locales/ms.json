@@ -2601,7 +2601,9 @@
         "header": "Pengepala",
         "question": "Soalan",
         "options": "Pilihan"
-      }
+      },
+      "fileDiagnostics": "Diagnostik fail",
+      "diagnosticError": "Ralat"
     },
     "messageErrorBoundary": {
       "failedToRender": "Gagal memaparkan kandungan."

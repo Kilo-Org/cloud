@@ -2043,7 +2043,9 @@
         "header": "शीर्षक",
         "question": "प्रश्न",
         "options": "विकल्प"
-      }
+      },
+      "fileDiagnostics": "फ़ाइल डायग्नोस्टिक्स",
+      "diagnosticError": "त्रुटि"
     },
     "messageErrorBoundary": {
       "failedToRender": "सामग्री दिखाई नहीं जा सकी"

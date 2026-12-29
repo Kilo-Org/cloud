@@ -2649,7 +2649,9 @@
         "header": "Tit",
         "question": "Kesyon",
         "options": "Opsyon"
-      }
+      },
+      "fileDiagnostics": "Dyagnostik fichye",
+      "diagnosticError": "Erè"
     },
     "messageErrorBoundary": {
       "failedToRender": "Nou pa t ka afiche kontni an."

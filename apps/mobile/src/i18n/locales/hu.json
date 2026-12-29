@@ -2649,7 +2649,9 @@
         "header": "Címsor",
         "question": "Kérdés",
         "options": "Lehetőségek"
-      }
+      },
+      "fileDiagnostics": "Fájldiagnosztika",
+      "diagnosticError": "Hiba"
     },
     "messageErrorBoundary": {
       "failedToRender": "Nem sikerült megjeleníteni a tartalmat."

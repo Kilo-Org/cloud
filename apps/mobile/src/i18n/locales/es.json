@@ -2114,7 +2114,9 @@
         "header": "Encabezado",
         "question": "Pregunta",
         "options": "Opciones"
-      }
+      },
+      "fileDiagnostics": "Diagnóstico de archivos",
+      "diagnosticError": "Error"
     },
     "messageErrorBoundary": {
       "failedToRender": "No se pudo mostrar el contenido."

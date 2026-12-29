@@ -2649,7 +2649,9 @@
         "header": "Pamagat",
         "question": "Tanong",
         "options": "Pagpipilian"
-      }
+      },
+      "fileDiagnostics": "Mga diagnostic ng file",
+      "diagnosticError": "Error"
     },
     "messageErrorBoundary": {
       "failedToRender": "Hindi maipakita ang nilalaman."

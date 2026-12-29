@@ -2649,7 +2649,9 @@
         "header": "Overskrift",
         "question": "Spørgsmål",
         "options": "Valgmuligheder"
-      }
+      },
+      "fileDiagnostics": "Fildiagnostik",
+      "diagnosticError": "Fejl"
     },
     "messageErrorBoundary": {
       "failedToRender": "Kunne ikke vise indholdet."

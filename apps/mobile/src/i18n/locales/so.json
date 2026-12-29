@@ -2649,7 +2649,9 @@
         "header": "Cinwaan",
         "question": "Su'aal",
         "options": "Xulashooyin"
-      }
+      },
+      "fileDiagnostics": "Baaritaanka ciladaha faylka",
+      "diagnosticError": "Cilad"
     },
     "messageErrorBoundary": {
       "failedToRender": "Nuxurka lama soo bandhigi karin."

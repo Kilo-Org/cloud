@@ -2755,7 +2755,9 @@
         "header": "Загаловак",
         "question": "Пытанне",
         "options": "Варыянты"
-      }
+      },
+      "fileDiagnostics": "Дыягностыка файлаў",
+      "diagnosticError": "Памылка"
     },
     "messageErrorBoundary": {
       "failedToRender": "Не ўдалося адлюстраваць змесціва."

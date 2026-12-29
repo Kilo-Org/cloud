@@ -2062,7 +2062,9 @@
         "header": "Judul",
         "question": "Pertanyaan",
         "options": "Pilihan"
-      }
+      },
+      "fileDiagnostics": "Diagnostik file",
+      "diagnosticError": "Kesalahan"
     },
     "messageErrorBoundary": {
       "failedToRender": "Gagal menampilkan konten."

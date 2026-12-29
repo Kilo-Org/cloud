@@ -2649,7 +2649,9 @@
         "header": "ಶೀರ್ಷಿಕೆ",
         "question": "ಪ್ರಶ್ನೆ",
         "options": "ಆಯ್ಕೆಗಳು"
-      }
+      },
+      "fileDiagnostics": "ಫೈಲ್ ಡಯಾಗ್ನೋಸ್ಟಿಕ್ಸ್",
+      "diagnosticError": "ದೋಷ"
     },
     "messageErrorBoundary": {
       "failedToRender": "ವಿಷಯವನ್ನು ಪ್ರದರ್ಶಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ."

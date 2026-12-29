@@ -2649,7 +2649,9 @@
         "header": "শিরোনাম",
         "question": "প্রশ্ন",
         "options": "বিকল্প"
-      }
+      },
+      "fileDiagnostics": "ফাইল ডায়াগনস্টিকস",
+      "diagnosticError": "ত্রুটি"
     },
     "messageErrorBoundary": {
       "failedToRender": "বিষয়বস্তু দেখানো যায়নি।"

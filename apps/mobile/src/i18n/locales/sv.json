@@ -2649,7 +2649,9 @@
         "header": "Rubrik",
         "question": "Fråga",
         "options": "Alternativ"
-      }
+      },
+      "fileDiagnostics": "Fildiagnostik",
+      "diagnosticError": "Fel"
     },
     "messageErrorBoundary": {
       "failedToRender": "Det gick inte att visa innehållet."

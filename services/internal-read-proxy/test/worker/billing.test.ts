@@ -163,9 +163,6 @@ function makeEnv(secrets: Record<string, string>): Env {
   };
 }
 
-// Mirrors workerd's global fetch, which throws when called with any receiver other than
-// `undefined` or `globalThis` (e.g. as a method `args.fetchImpl(...)`). The cast is needed
-// because a `this`-typed function expression cannot satisfy fetch's overloaded signature.
 function trackRedactionCalls(): { count: () => number; stop: () => void } {
   redactionSpyState.calls = 0;
   redactionSpyState.active = true;
@@ -177,6 +174,9 @@ function trackRedactionCalls(): { count: () => number; stop: () => void } {
   };
 }
 
+// Mirrors workerd's global fetch, which throws when called with any receiver other than
+// `undefined` or `globalThis` (e.g. as a method `args.fetchImpl(...)`). The cast is needed
+// because a `this`-typed function expression cannot satisfy fetch's overloaded signature.
 function receiverCheckedFetch(fetchUpstream: typeof fetch): typeof fetch {
   return function (this: unknown, input: RequestInfo | URL, init?: RequestInit) {
     if (this !== undefined && this !== globalThis) {

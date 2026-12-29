@@ -5199,7 +5199,32 @@
         "authHeaderRequired": "Faka igama leheda.",
         "authSecretRequired": "Faka imfihlo eyabiwe.",
         "authSecretTooShort": "Sebenzisa okungenani izinhlamvu eziyi-16."
-      }
+      },
+      "sandbox": "Isandbox yesibangeli",
+      "sandboxAutomatic": "Okuzenzekelayo (okumisiwe)",
+      "sandboxHelp": "Ngokuzenzekelayo kusebenzisa izilungiselelo ezizenzekelayo ze-repository yakho nenhlangano yakho. Ukukhetha isandbox kungase kuthinte izindleko ze-compute.",
+      "sandboxLoading": "Kulayishwa izinketho zesandbox...",
+      "sandboxLoadFailed": "Izinketho zesandbox azikwazanga ukulayishwa. Vula isikhethi ukuze uzame futhi, noma ukhethe Ngokuzenzekelayo.",
+      "sandboxEmpty": "Azikho izinketho zesandbox ezitholakalela le nhlangano.",
+      "sandboxUnavailable": "isandbox engatholakali",
+      "sandboxUnavailableSavedHelp": "Isandbox elondoloziwe ayisanikezelwa. Igcinwa ngaphandle kokuthi ukhethe enye isandbox noma Ngokuzenzekelayo.",
+      "sandboxUnavailableSelectedHelp": "Isandbox ekhethiwe ayitholakali. Khetha enye isandbox noma Ngokuzenzekelayo.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Omunye umhlinzeki",
+      "sandboxAllocationLegacyLarge": "Cloudflare · Enkulu (yakudala)",
+      "sandboxAllocationLegacySmall": "Cloudflare · Encane (yakudala)",
+      "sandboxAllocationLegacyShared": "Cloudflare · Enkulu · Ekwabiwe ngayo (yakudala)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · Emaphakathi",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · Enkulu",
+      "sandboxAllocationVercelSmall": "Vercel · Encane",
+      "sandboxAllocationVercelMedium": "Vercel · Emaphakathi",
+      "sandboxAllocationAws4g": "I-AWS EC2 · ama-vCPU ama-2 · ama-GiB ama-4",
+      "sandboxAllocationAws8g": "I-AWS EC2 · ama-vCPU ama-2 · ama-GiB ama-8",
+      "sandboxAllocationAws8g4vcpu": "I-AWS EC2 · ama-vCPU ama-4 · ama-GiB ama-8",
+      "sandboxAllocationAws16g": "I-AWS EC2 · ama-vCPU ama-4 · ama-GiB ama-16"
     }
   },
   "sessionShare": {

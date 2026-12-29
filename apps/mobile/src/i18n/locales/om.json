@@ -5199,7 +5199,32 @@
         "authHeaderRequired": "Maqaa sararaa galchi.",
         "authSecretRequired": "Iccitii waliif qoodame galchi.",
         "authSecretTooShort": "Yoo xiqqaate mallattoo 16 fayyadami."
-      }
+      },
+      "sandbox": "Saandiboksii kakaawwaa",
+      "sandboxAutomatic": "Ofumaa (kan duraan murtaa'e)",
+      "sandboxHelp": "Filannoon Ofumaa ijaarsawwan duraa riipozitoorii keetii fi dhaabbata keetii fayyadama. Filannoon saandiboksii kaffaltiiwwan Compute irratti dhiibbaa uumuu danda'a.",
+      "sandboxLoading": "Filannoowwan saandiboksii fe'amaa jiran...",
+      "sandboxLoadFailed": "Filannoowwan saandiboksii fe'amuu hin dandeenye. Irra deebi'ii yaaluuf tarree filannoo bani, yookaan Ofumaa filadhu.",
+      "sandboxEmpty": "Filannoowwan saandiboksii dhaabbata kanaaf hin jiran.",
+      "sandboxUnavailable": "saandiboksii hin argamne",
+      "sandboxUnavailableSavedHelp": "Saandiboksiin kuufame amma hin dhiyaatu. Saandiboksii biraa yookaan Ofumaa filatte malee ni tura.",
+      "sandboxUnavailableSelectedHelp": "Saandiboksiin filatame hin argamne. Saandiboksii biraa yookaan Ofumaa filadhu.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Dhiyeessaa biraa",
+      "sandboxAllocationLegacyLarge": "Cloudflare · Guddaa (durii)",
+      "sandboxAllocationLegacySmall": "Cloudflare · Xiqqaa (durii)",
+      "sandboxAllocationLegacyShared": "Cloudflare · Guddaa · Waloo (durii)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · Giddugaleessaa",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · Guddaa",
+      "sandboxAllocationVercelSmall": "Vercel · Xiqqaa",
+      "sandboxAllocationVercelMedium": "Vercel · Giddugaleessaa",
+      "sandboxAllocationAws4g": "AWS EC2 · vCPU 2 · GiB 4",
+      "sandboxAllocationAws8g": "AWS EC2 · vCPU 2 · GiB 8",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · vCPU 4 · GiB 8",
+      "sandboxAllocationAws16g": "AWS EC2 · vCPU 4 · GiB 16"
     }
   },
   "sessionShare": {

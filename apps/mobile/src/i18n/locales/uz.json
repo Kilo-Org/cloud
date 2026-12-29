@@ -5199,7 +5199,32 @@
         "authHeaderRequired": "Sarlavha nomini kiriting.",
         "authSecretRequired": "Umumiy sirni kiriting.",
         "authSecretTooShort": "Kamida 16 ta belgidan foydalaning."
-      }
+      },
+      "sandbox": "Ishga tushirgich sandboxi",
+      "sandboxAutomatic": "Avtomatik (standart)",
+      "sandboxHelp": "Avtomatik repozitoriyingiz va tashkilotingiz standartlaridan foydalanadi. Sandbox tanlash compute to‘lovlariga ta’sir qilishi mumkin.",
+      "sandboxLoading": "Sandbox variantlari yuklanmoqda...",
+      "sandboxLoadFailed": "Sandbox variantlari yuklab bo‘lmadi. Qayta urinish uchun tanlagichni oching yoki Avtomatikni tanlang.",
+      "sandboxEmpty": "Bu tashkilot uchun sandbox variantlari mavjud emas.",
+      "sandboxUnavailable": "mavjud bo‘lmagan sandbox",
+      "sandboxUnavailableSavedHelp": "Saqlangan sandbox endi taklif etilmaydi. Boshqa sandbox yoki Avtomatikni tanlamasangiz, u saqlanib qoladi.",
+      "sandboxUnavailableSelectedHelp": "Tanlangan sandbox mavjud emas. Boshqa sandbox yoki Avtomatikni tanlang.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Boshqa provayder",
+      "sandboxAllocationLegacyLarge": "Cloudflare · Katta (eski)",
+      "sandboxAllocationLegacySmall": "Cloudflare · Kichik (eski)",
+      "sandboxAllocationLegacyShared": "Cloudflare · Katta · Umumiy (eski)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · O‘rta",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · Katta",
+      "sandboxAllocationVercelSmall": "Vercel · Kichik",
+      "sandboxAllocationVercelMedium": "Vercel · O‘rta",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 ta vCPU · 4 GiB",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 ta vCPU · 8 GiB",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 ta vCPU · 8 GiB",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 ta vCPU · 16 GiB"
     }
   },
   "sessionShare": {

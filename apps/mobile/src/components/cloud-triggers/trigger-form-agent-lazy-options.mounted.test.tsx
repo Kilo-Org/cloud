@@ -1,3 +1,4 @@
+/* oxlint-disable max-lines -- one suite covers every lazy trigger option read and its sheet state */
 /**
  * The agent block's option-list reads: each list is only fetched when its
  * picker is open or its saved selection needs a name, and the repository guard
@@ -8,6 +9,7 @@ import type * as TanstackReactQuery from '@tanstack/react-query';
 import { createElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { i18n } from '@/i18n';
 import { createTriggerDraft, withRunAsCreator } from '@/lib/cloud-triggers/trigger-draft';
 import { act } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
@@ -56,17 +58,19 @@ vi.mock('@/lib/hooks/use-available-models', () => ({
 // procedure it reads so the test can tell the two lists apart, plus the query
 // state the sheet props should surface.
 const reads = vi.hoisted(() => {
-  const latest: Partial<Record<'environment' | 'profile', boolean>> = {};
+  const latest: Partial<Record<'environment' | 'profile' | 'capabilities', boolean>> = {};
   const state: Record<
-    'environment' | 'profile',
+    'environment' | 'profile' | 'capabilities',
     { isPending: boolean; isError: boolean; data: unknown }
   > = {
     environment: { isPending: false, isError: false, data: [] },
     profile: { isPending: false, isError: false, data: [] },
+    capabilities: { isPending: false, isError: false, data: undefined },
   };
   const refetch = {
     environment: vi.fn<() => Promise<unknown>>(),
     profile: vi.fn<() => Promise<unknown>>(),
+    capabilities: vi.fn<() => Promise<unknown>>(),
   };
   return { latest, state, refetch };
 });
@@ -88,13 +92,21 @@ vi.mock('@/lib/trpc', () => ({
         }),
       },
     },
+    webhookTriggers: {
+      capabilities: {
+        queryOptions: (_input: unknown, options?: { enabled?: boolean }) => ({
+          kind: 'capabilities' as const,
+          enabled: options?.enabled === true,
+        }),
+      },
+    },
   }),
 }));
 vi.mock('@tanstack/react-query', async importOriginal => {
   const actual = await importOriginal<typeof TanstackReactQuery>();
   return {
     ...actual,
-    useQuery: (options: { kind: 'environment' | 'profile'; enabled: boolean }) => {
+    useQuery: (options: { kind: 'environment' | 'profile' | 'capabilities'; enabled: boolean }) => {
       reads.latest[options.kind] = options.enabled;
       return {
         data: reads.state[options.kind].data,
@@ -110,23 +122,33 @@ beforeEach(() => {
   reads.latest = {};
   reads.state.environment = { isPending: false, isError: false, data: [] };
   reads.state.profile = { isPending: false, isError: false, data: [] };
+  reads.state.capabilities = { isPending: false, isError: false, data: undefined };
   reads.refetch.environment.mockClear();
   reads.refetch.profile.mockClear();
+  reads.refetch.capabilities.mockClear();
 });
 
 describe('trigger form lazy option lists', () => {
   const mountAgent = async (
     overrides: Partial<ReturnType<typeof createTriggerDraft>>,
-    openSheet: TriggerAgentSheet = null
+    openSheet: TriggerAgentSheet = null,
+    options: {
+      organizationId?: string | null;
+      initialSandboxAllocation?: ReturnType<typeof createTriggerDraft>['sandboxAllocation'];
+    } = {}
   ) => {
+    const organizationId = options.organizationId === undefined ? 'org-1' : options.organizationId;
     const draft = { ...createTriggerDraft('UTC'), ...overrides };
     const view = await renderWithProviders(
       createElement(TriggerFormAgent, {
-        organizationId: 'org-1',
+        ...(organizationId === null ? {} : { organizationId }),
         problems: {},
         onDraftChange: () => undefined,
         openSheet,
         onOpenSheetChange: () => undefined,
+        ...(options.initialSandboxAllocation === undefined
+          ? {}
+          : { initialSandboxAllocation: options.initialSandboxAllocation }),
         draft,
       })
     );
@@ -212,9 +234,10 @@ describe('trigger form lazy option lists', () => {
 
   const visibleSheet = async (
     overrides: Partial<ReturnType<typeof createTriggerDraft>>,
-    openSheet: TriggerAgentSheet
+    openSheet: TriggerAgentSheet,
+    initialSandboxAllocation?: ReturnType<typeof createTriggerDraft>['sandboxAllocation']
   ) => {
-    const view = await mountAgent(overrides, openSheet);
+    const view = await mountAgent(overrides, openSheet, { initialSandboxAllocation });
     const [sheet] = view.renderer.root.findAll(
       node => Object.is(node.type, 'TriggerChoiceSheet') && node.props.visible === true
     );
@@ -277,6 +300,179 @@ describe('trigger form lazy option lists', () => {
         (sheet.props.onRetry as () => void)();
       });
       expect(reads.refetch.profile).toHaveBeenCalledTimes(1);
+    } finally {
+      act(() => {
+        view.renderer.unmount();
+      });
+    }
+  });
+
+  it('keeps capabilities idle until the sandbox picker opens or a saved allocation is present', async () => {
+    const closed = await mountAgent({ repository: 'acme/repo' });
+    act(() => {
+      closed.renderer.unmount();
+    });
+    expect(reads.latest.capabilities).toBe(false);
+
+    const open = await mountAgent({ repository: 'acme/repo' }, 'sandbox');
+    act(() => {
+      open.renderer.unmount();
+    });
+    expect(reads.latest.capabilities).toBe(true);
+
+    reads.latest = {};
+    const saved = await mountAgent({
+      repository: 'acme/repo',
+      sandboxAllocation: 'aws-ec2-8g',
+    });
+    act(() => {
+      saved.renderer.unmount();
+    });
+    expect(reads.latest.capabilities).toBe(true);
+  });
+
+  it('never queries capabilities for a personal trigger', async () => {
+    const view = await mountAgent({ repository: 'acme/repo' }, 'sandbox', {
+      organizationId: null,
+    });
+    act(() => {
+      view.renderer.unmount();
+    });
+    expect(reads.latest.capabilities).toBe(false);
+  });
+
+  it('shows sandbox loading, empty and retryable error states', async () => {
+    reads.state.capabilities = { isPending: true, isError: false, data: undefined };
+    const loading = await visibleSheet({ repository: 'acme/repo' }, 'sandbox');
+    try {
+      expect(loading.sheet.props.isLoading).toBe(true);
+      expect(loading.sheet.props.isError).toBe(false);
+    } finally {
+      act(() => {
+        loading.view.renderer.unmount();
+      });
+    }
+
+    reads.state.capabilities = {
+      isPending: false,
+      isError: false,
+      data: { canSetSandboxAllocation: true, sandboxSelection: { enabled: true, options: [] } },
+    };
+    const empty = await visibleSheet({ repository: 'acme/repo' }, 'sandbox');
+    try {
+      expect(empty.sheet.props.emptyMessage).toBe(i18n.t('cloudAgent.triggers.sandboxEmpty'));
+    } finally {
+      act(() => {
+        empty.view.renderer.unmount();
+      });
+    }
+
+    reads.state.capabilities = { isPending: false, isError: true, data: undefined };
+    const failed = await visibleSheet({ repository: 'acme/repo' }, 'sandbox');
+    try {
+      expect(failed.sheet.props.isError).toBe(true);
+      act(() => {
+        (failed.sheet.props.onRetry as () => void)();
+      });
+      expect(reads.refetch.capabilities).toHaveBeenCalledTimes(1);
+    } finally {
+      act(() => {
+        failed.view.renderer.unmount();
+      });
+    }
+  });
+
+  it('isolates left-to-right sandbox specs in right-to-left labels', async () => {
+    await i18n.changeLanguage('ar');
+    try {
+      reads.state.capabilities = {
+        isPending: false,
+        isError: false,
+        data: {
+          canSetSandboxAllocation: true,
+          sandboxSelection: {
+            enabled: true,
+            options: [
+              {
+                allocation: {
+                  provider: { id: 'aws-ec2', account: 'byoc' },
+                  instanceType: 'm7i.xlarge',
+                },
+              },
+            ],
+          },
+        },
+      };
+      const { view, sheet } = await visibleSheet(
+        { repository: 'acme/repo', sandboxAllocation: 'aws-ec2-8g' },
+        'sandbox',
+        'aws-ec2-8g'
+      );
+      try {
+        const options = sheet.props.options as { value: string | null; label: string }[];
+        const unavailable = options.find(option => option.value === 'aws-ec2-8g');
+        expect(unavailable?.label).toContain('\u20668 GiB\u2069');
+        const sections = sheet.props.sections as { options: { label: string }[] }[];
+        expect(sections[0]?.options[0]?.label).toContain('\u206616 GiB\u2069');
+        expect(sections[0]?.options[0]?.label).toContain('\u2066AWS EC2\u2069');
+      } finally {
+        act(() => {
+          view.renderer.unmount();
+        });
+      }
+    } finally {
+      await i18n.changeLanguage('en');
+    }
+  });
+
+  it('groups available sandboxes by provider and keeps an unavailable saved choice', async () => {
+    reads.state.capabilities = {
+      isPending: false,
+      isError: false,
+      data: {
+        canSetSandboxAllocation: true,
+        sandboxSelection: {
+          enabled: true,
+          options: [
+            {
+              allocation: {
+                provider: { id: 'aws-ec2', account: 'byoc' },
+                instanceType: 'm7i.large',
+              },
+            },
+            {
+              allocation: {
+                provider: { id: 'cloudflare-containers', account: 'kilo' },
+                instanceType: 'standard-3',
+              },
+            },
+          ],
+        },
+      },
+    };
+    const { view, sheet } = await visibleSheet(
+      { repository: 'acme/repo', sandboxAllocation: 'aws-ec2-16g' },
+      'sandbox',
+      'aws-ec2-16g'
+    );
+    try {
+      const options = sheet.props.options as {
+        value: string | null;
+        label: string;
+        description?: string;
+      }[];
+      expect(options.some(option => option.value === null)).toBe(true);
+      const unavailable = options.find(option => option.value === 'aws-ec2-16g');
+      expect(unavailable?.label).toContain(i18n.t('cloudAgent.triggers.sandboxUnavailable'));
+      expect(unavailable?.description).toBe(
+        i18n.t('cloudAgent.triggers.sandboxUnavailableSavedHelp')
+      );
+      const sections = sheet.props.sections as { title: string; options: { value: string }[] }[];
+      expect(sections.map(section => section.title)).toEqual([
+        i18n.t('cloudAgent.triggers.sandboxProviderAwsEc2'),
+        i18n.t('cloudAgent.triggers.sandboxProviderCloudflareContainers'),
+      ]);
+      expect(sections[0]?.options.map(option => option.value)).toEqual(['aws-ec2-8g']);
     } finally {
       act(() => {
         view.renderer.unmount();

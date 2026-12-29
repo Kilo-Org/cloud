@@ -83,6 +83,7 @@ export function TriggerEditPanel({
       triggerId: detail.triggerId,
       organizationId,
       authConfigured,
+      initialSandboxAllocation: detail.sandboxAllocation ?? null,
     });
     if (input === null) {
       attempt.fail({ kind: 'rejected', message: triggerProblemMessage('bodySchemaInvalid') });
@@ -127,6 +128,7 @@ export function TriggerEditPanel({
         }}
         authConfigured={authConfigured}
         secretResetKey={secretResetKey}
+        initialSandboxAllocation={detail.sandboxAllocation ?? null}
         submitting={submitting}
         submitLabel={t('common.save')}
         canSubmit={!hasTriggerDraftProblems(problems) && !submitting}

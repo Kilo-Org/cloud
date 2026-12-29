@@ -5201,7 +5201,32 @@
         "authHeaderRequired": "హెడర్ పేరు నమోదు చేయండి.",
         "authSecretRequired": "షేర్డ్ సీక్రెట్ నమోదు చేయండి.",
         "authSecretTooShort": "కనీసం 16 అక్షరాలు ఉపయోగించండి."
-      }
+      },
+      "sandbox": "ట్రిగ్గర్ సాండ్‌బాక్స్",
+      "sandboxAutomatic": "ఆటోమేటిక్ (డిఫాల్ట్)",
+      "sandboxHelp": "స్వయంచాలకం మీ రిపోజిటరీ మరియు సంస్థ డిఫాల్ట్‌లను ఉపయోగిస్తుంది. సాండ్‌బాక్స్ ఎంపిక కంప్యూట్ ఛార్జీలను ప్రభావితం చేయవచ్చు.",
+      "sandboxLoading": "సాండ్‌బాక్స్ ఎంపికలను లోడ్ చేస్తోంది...",
+      "sandboxLoadFailed": "సాండ్‌బాక్స్ ఎంపికలను లోడ్ చేయడం సాధ్యపడలేదు. మళ్లీ ప్రయత్నించడానికి పికర్‌ను తెరవండి, లేదా స్వయంచాలకాన్ని ఎంచుకోండి.",
+      "sandboxEmpty": "ఈ సంస్థ కోసం సాండ్‌బాక్స్ ఎంపికలు ఏవీ అందుబాటులో లేవు.",
+      "sandboxUnavailable": "అందుబాటులో లేని సాండ్‌బాక్స్",
+      "sandboxUnavailableSavedHelp": "సేవ్ చేసిన సాండ్‌బాక్స్ ఇకపై అందించబడదు. మీరు మరో సాండ్‌బాక్స్‌ను లేదా స్వయంచాలకాన్ని ఎంచుకుంటే తప్ప, అది అలాగే ఉంచబడుతుంది.",
+      "sandboxUnavailableSelectedHelp": "ఎంచుకున్న సాండ్‌బాక్స్ అందుబాటులో లేదు. మరో సాండ్‌బాక్స్‌ను లేదా స్వయంచాలకాన్ని ఎంచుకోండి.",
+      "sandboxProviderCloudflare": "క్లౌడ్‌ఫ్లేర్",
+      "sandboxProviderCloudflareContainers": "క్లౌడ్‌ఫ్లేర్ కంటైనర్లు",
+      "sandboxProviderVercel": "వెర్సెల్",
+      "sandboxProviderAwsEc2": "ఏడబ్ల్యూఎస్ EC2",
+      "sandboxProviderOther": "ఇతర ప్రొవైడర్",
+      "sandboxAllocationLegacyLarge": "క్లౌడ్‌ఫ్లేర్ · పెద్ద (లెగసీ)",
+      "sandboxAllocationLegacySmall": "క్లౌడ్‌ఫ్లేర్ · చిన్న (లెగసీ)",
+      "sandboxAllocationLegacyShared": "క్లౌడ్‌ఫ్లేర్ · పెద్ద · ఉమ్మడి (లెగసీ)",
+      "sandboxAllocationContainersMedium": "క్లౌడ్‌ఫ్లేర్ కంటైనర్లు · మధ్యస్థ",
+      "sandboxAllocationContainersLarge": "క్లౌడ్‌ఫ్లేర్ కంటైనర్లు · పెద్ద",
+      "sandboxAllocationVercelSmall": "వెర్సెల్ · చిన్న",
+      "sandboxAllocationVercelMedium": "వెర్సెల్ · మధ్యస్థ",
+      "sandboxAllocationAws4g": "ఏడబ్ల్యూఎస్ EC2 · 2 vCPU · 4 GiB",
+      "sandboxAllocationAws8g": "ఏడబ్ల్యూఎస్ EC2 · 2 vCPU · 8 GiB",
+      "sandboxAllocationAws8g4vcpu": "ఏడబ్ల్యూఎస్ EC2 · 4 vCPU · 8 GiB",
+      "sandboxAllocationAws16g": "ఏడబ్ల్యూఎస్ EC2 · 4 vCPU · 16 GiB"
     }
   },
   "sessionShare": {

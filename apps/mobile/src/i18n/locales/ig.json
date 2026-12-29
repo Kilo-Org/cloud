@@ -5117,7 +5117,32 @@
         "authHeaderRequired": "Tinye aha isi.",
         "authSecretRequired": "Tinye nzuzo nkekọrịta.",
         "authSecretTooShort": "Jiri opekata mpe mkpụrụedemede 16."
-      }
+      },
+      "sandbox": "Sandbox nke ihe mkpalite",
+      "sandboxAutomatic": "Na-akpaghị aka (ndabara)",
+      "sandboxHelp": "Na-akpaghị aka na-eji ndabara ebe nchekwa gị na nzukọ gị. Nhọrọ sandbox nwere ike imetụta ụgwọ compute.",
+      "sandboxLoading": "Na-ebudata nhọrọ sandbox...",
+      "sandboxLoadFailed": "Enweghị ike ibudata nhọrọ sandbox. Mepee ihe nhọta ahụ ka ị nwaa ọzọ, ma ọ bụ họrọ Na-akpaghị aka.",
+      "sandboxEmpty": "Enweghị nhọrọ sandbox ọ bụla dị maka nzukọ a.",
+      "sandboxUnavailable": "sandbox na-adịghị",
+      "sandboxUnavailableSavedHelp": "A naghịzi enye sandbox echekwara ọzọ. A na-edebe ya ọ gwụla ma ị họrọ sandbox ọzọ ma ọ bụ Na-akpaghị aka.",
+      "sandboxUnavailableSelectedHelp": "Sandbox ahọpụtara adịghị. Họrọ sandbox ọzọ ma ọ bụ Na-akpaghị aka.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Onye na-enye ọrụ ọzọ",
+      "sandboxAllocationLegacyLarge": "Cloudflare · Buru ibu (nke ochie)",
+      "sandboxAllocationLegacySmall": "Cloudflare · Obere (nke ochie)",
+      "sandboxAllocationLegacyShared": "Cloudflare · Buru ibu · Ekeekọrịta (nke ochie)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · Etiti",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · Buru ibu",
+      "sandboxAllocationVercelSmall": "Vercel · Obere",
+      "sandboxAllocationVercelMedium": "Vercel · Etiti",
+      "sandboxAllocationAws4g": "AWS EC2 · vCPU abụọ · GiB anọ",
+      "sandboxAllocationAws8g": "AWS EC2 · vCPU abụọ · GiB asatọ",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · vCPU anọ · GiB asatọ",
+      "sandboxAllocationAws16g": "AWS EC2 · vCPU anọ · GiB iri na isii"
     }
   },
   "sessionShare": {

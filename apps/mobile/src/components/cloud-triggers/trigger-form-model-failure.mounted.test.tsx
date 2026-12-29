@@ -40,6 +40,13 @@ vi.mock('@/lib/cloud-triggers/use-trigger-options', () => ({
   useTriggerRepositories: () => emptyOptions(),
   useTriggerEnvironments: () => emptyOptions(),
   useTriggerProfiles: () => emptyOptions(),
+  useTriggerCapabilities: () => ({
+    canSetSandboxAllocation: false,
+    sandboxSelection: undefined,
+    isLoading: false,
+    isError: false,
+    refetch: vi.fn(),
+  }),
 }));
 vi.mock('@/components/agents/model-selector', () => ({ ModelSelector: 'ModelSelector' }));
 vi.mock('@/components/query-error', () => ({

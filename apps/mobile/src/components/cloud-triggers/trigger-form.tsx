@@ -30,6 +30,8 @@ type TriggerFormProps = Readonly<{
   authConfigured: boolean;
   /** Bumped by a screen after a save, so the secret field remounts empty. */
   secretResetKey?: number;
+  /** The saved allocation, so unchanged updates omit it and recovery copy can explain it. */
+  initialSandboxAllocation?: TriggerDraft['sandboxAllocation'];
   submitting: boolean;
   submitLabel: string;
   canSubmit: boolean;
@@ -75,6 +77,7 @@ export function TriggerForm({
   onDraftChange,
   authConfigured,
   secretResetKey = 0,
+  initialSandboxAllocation,
   submitting,
   submitLabel,
   canSubmit,
@@ -107,6 +110,7 @@ export function TriggerForm({
         onDraftChange={onDraftChange}
         openSheet={agentSheet}
         onOpenSheetChange={setAgentSheet}
+        initialSandboxAllocation={initialSandboxAllocation ?? null}
       />
       <TriggerFormBehaviour
         mode={mode}

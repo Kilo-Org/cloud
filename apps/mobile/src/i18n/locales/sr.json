@@ -5293,7 +5293,32 @@
         "authHeaderRequired": "Unesite naziv zaglavlja.",
         "authSecretRequired": "Unesite zajedničku tajnu.",
         "authSecretTooShort": "Koristite najmanje 16 znakova."
-      }
+      },
+      "sandbox": "Sandbox okidača",
+      "sandboxAutomatic": "Automatski (podrazumevano)",
+      "sandboxHelp": "Automatski koristi podrazumevana podešavanja vašeg repozitorijuma i organizacije. Izbor sandboxa može uticati na troškove Compute-a.",
+      "sandboxLoading": "Učitavanje opcija sandboxa...",
+      "sandboxLoadFailed": "Opcije sandboxa nije moguće učitati. Otvorite birač da biste pokušali ponovo ili izaberite Automatski.",
+      "sandboxEmpty": "Nema dostupnih opcija sandboxa za ovu organizaciju.",
+      "sandboxUnavailable": "sandbox nije dostupan",
+      "sandboxUnavailableSavedHelp": "Sačuvani sandbox se više ne nudi. Zadržava se, osim ako ne izaberete drugi sandbox ili Automatski.",
+      "sandboxUnavailableSelectedHelp": "Izabrani sandbox nije dostupan. Izaberite drugi sandbox ili Automatski.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Drugi provajder",
+      "sandboxAllocationLegacyLarge": "Cloudflare · Veliki (legacy)",
+      "sandboxAllocationLegacySmall": "Cloudflare · Mali (legacy)",
+      "sandboxAllocationLegacyShared": "Cloudflare · Veliki · Zajednički (legacy)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · Srednji",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · Veliki",
+      "sandboxAllocationVercelSmall": "Vercel · Mali",
+      "sandboxAllocationVercelMedium": "Vercel · Srednji",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 vCPU · 4 GiB RAM",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 vCPU · 8 GiB RAM",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 vCPU · 8 GiB RAM",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 vCPU · 16 GiB RAM"
     }
   },
   "sessionShare": {

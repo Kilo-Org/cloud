@@ -5199,7 +5199,32 @@
         "authHeaderRequired": "Voer de headernaam in.",
         "authSecretRequired": "Voer het gedeelde geheim in.",
         "authSecretTooShort": "Gebruik minstens 16 tekens."
-      }
+      },
+      "sandbox": "Sandbox voor triggers",
+      "sandboxAutomatic": "Automatisch (standaard)",
+      "sandboxHelp": "Automatisch gebruikt de standaardinstellingen van je repository en je organisatie. De sandboxkeuze kan van invloed zijn op de compute-kosten.",
+      "sandboxLoading": "Sandboxopties worden geladen...",
+      "sandboxLoadFailed": "Sandboxopties konden niet worden geladen. Open de picker om het opnieuw te proberen, of kies Automatisch.",
+      "sandboxEmpty": "Er zijn geen sandboxopties beschikbaar voor deze organisatie.",
+      "sandboxUnavailable": "sandbox niet beschikbaar",
+      "sandboxUnavailableSavedHelp": "De opgeslagen sandbox wordt niet meer aangeboden. Hij blijft behouden, tenzij je een andere sandbox of Automatisch kiest.",
+      "sandboxUnavailableSelectedHelp": "De geselecteerde sandbox is niet beschikbaar. Kies een andere sandbox of Automatisch.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Andere provider",
+      "sandboxAllocationLegacyLarge": "Cloudflare · Grote (legacy)",
+      "sandboxAllocationLegacySmall": "Cloudflare · Kleine (legacy)",
+      "sandboxAllocationLegacyShared": "Cloudflare · Grote · Gedeeld (legacy)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · Middelgrote",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · Grote",
+      "sandboxAllocationVercelSmall": "Vercel · Kleine",
+      "sandboxAllocationVercelMedium": "Vercel · Middelgrote",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 vCPU's · 4 GiB",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 vCPU's · 8 GiB",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 vCPU's · 8 GiB",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 vCPU's · 16 GiB"
     }
   },
   "sessionShare": {

@@ -5115,7 +5115,32 @@
         "authHeaderRequired": "Masukkan nama header.",
         "authSecretRequired": "Masukkan rahasia bersama.",
         "authSecretTooShort": "Gunakan setidaknya 16 karakter."
-      }
+      },
+      "sandbox": "Sandbox pemicu",
+      "sandboxAutomatic": "Otomatis (bawaan)",
+      "sandboxHelp": "Otomatis menggunakan default repositori dan organisasi Anda. Pemilihan sandbox dapat memengaruhi biaya compute.",
+      "sandboxLoading": "Memuat opsi sandbox...",
+      "sandboxLoadFailed": "Opsi sandbox tidak dapat dimuat. Buka pemilih untuk mencoba lagi, atau pilih Otomatis.",
+      "sandboxEmpty": "Tidak ada opsi sandbox yang tersedia untuk organisasi ini.",
+      "sandboxUnavailable": "sandbox tidak tersedia",
+      "sandboxUnavailableSavedHelp": "Sandbox yang disimpan tidak lagi ditawarkan. Sandbox ini tetap disimpan kecuali Anda memilih sandbox lain atau Otomatis.",
+      "sandboxUnavailableSelectedHelp": "Sandbox yang dipilih tidak tersedia. Pilih sandbox lain atau Otomatis.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Penyedia lain",
+      "sandboxAllocationLegacyLarge": "Cloudflare · Besar (legacy)",
+      "sandboxAllocationLegacySmall": "Cloudflare · Kecil (legacy)",
+      "sandboxAllocationLegacyShared": "Cloudflare · Besar · Bersama (legacy)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · Sedang",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · Besar",
+      "sandboxAllocationVercelSmall": "Vercel · Kecil",
+      "sandboxAllocationVercelMedium": "Vercel · Sedang",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 vCPU · memori 4 GiB",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 vCPU · memori 8 GiB",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 vCPU · memori 8 GiB",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 vCPU · memori 16 GiB"
     }
   },
   "sessionShare": {

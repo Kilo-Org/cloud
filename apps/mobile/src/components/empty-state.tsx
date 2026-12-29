@@ -79,6 +79,8 @@ type EmptyStateProps = {
   iconStrokeWidth?: number;
   /** Set to 'header' when the title acts as the screen's heading (QueryError does). */
   titleAccessibilityRole?: 'header';
+  /** Classes for the title text, e.g. to draw a sentence as muted body copy. */
+  titleClassName?: string;
   /** Title classes for the compact form only, which drops the icon bubble. A
    *  caller whose state the icon would otherwise carry — an error — tints the
    *  title here so the short form keeps the cue. */
@@ -122,6 +124,7 @@ function EmptyStateBody({
   iconSize = 24,
   iconStrokeWidth = 1.5,
   titleAccessibilityRole,
+  titleClassName,
   compactTitleClassName,
 }: Readonly<EmptyStateProps>) {
   const colors = useThemeColors();
@@ -177,7 +180,7 @@ function EmptyStateBody({
         <View className={cn(stacked, 'gap-1', !compact && 'max-w-sm')}>
           <Text
             variant="large"
-            className={cn(copyAlign, compact ? compactTitleClassName : undefined)}
+            className={cn(copyAlign, titleClassName, compact ? compactTitleClassName : undefined)}
             // A paragraph with no alignment class takes the start edge of the
             // interface direction, in a left-to-right UI and in a right-to-left
             // one; the centered form names that centre explicitly instead. The

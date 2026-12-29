@@ -5199,7 +5199,32 @@
         "authHeaderRequired": "Whakaurua te ingoa pane.",
         "authSecretRequired": "Whakaurua te muna tiritahi.",
         "authSecretTooShort": "Whakamahia kia 16 ngā pūāhua neke atu."
-      }
+      },
+      "sandbox": "Sandbox kaiwhakaara",
+      "sandboxAutomatic": "Aunoa (taunoa)",
+      "sandboxHelp": "Ka whakamahi te aunoa i ngā taunoa o tō repo me tō whakahaere. Ka pā pea te kōwhiringa sandbox ki ngā utu tātaitanga.",
+      "sandboxLoading": "Kei te uta i ngā kōwhiringa sandbox...",
+      "sandboxLoadFailed": "Kāore i taea te uta i ngā kōwhiringa sandbox. Whakatuwhera i te kaiwhiriwhiri kia whakamātau anō, me kōwhiri rānei i te aunoa.",
+      "sandboxEmpty": "Kāore he kōwhiringa sandbox e wātea ana mō tēnei whakahaere.",
+      "sandboxUnavailable": "sandbox kāore e wātea ana",
+      "sandboxUnavailableSavedHelp": "Kāore te sandbox kua tiakina e tukuna ana. Ka mau tonu mena kāore koe e kōwhiri i tētahi atu sandbox, i te aunoa rānei.",
+      "sandboxUnavailableSelectedHelp": "Kāore te sandbox kua kōwhiria e wātea ana. Kōwhiria tētahi atu sandbox, i te aunoa rānei.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Kaiwhakarato kē atu",
+      "sandboxAllocationLegacyLarge": "Cloudflare · nui (tuku iho)",
+      "sandboxAllocationLegacySmall": "Cloudflare · iti (tuku iho)",
+      "sandboxAllocationLegacyShared": "Cloudflare · nui · tiritiria (tuku iho)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · waenga",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · nui",
+      "sandboxAllocationVercelSmall": "Vercel · iti",
+      "sandboxAllocationVercelMedium": "Vercel · waenga",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 vCPU · 4 GiB mahara",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 vCPU · 8 GiB mahara",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 vCPU · 8 GiB mahara",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 vCPU · 16 GiB mahara"
     }
   },
   "sessionShare": {

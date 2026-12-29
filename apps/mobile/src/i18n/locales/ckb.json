@@ -5199,7 +5199,32 @@
         "authHeaderRequired": "ناوی هێدەر بنووسە۔",
         "authSecretRequired": "نهێنیی هاوبەش بنووسە۔",
         "authSecretTooShort": "کەمترین 16 پیت بەکاربهێنە۔"
-      }
+      },
+      "sandbox": "سەندبۆکسی چالاککەر",
+      "sandboxAutomatic": "خۆکار (بنەڕەتی)",
+      "sandboxHelp": "خۆکار بنەڕەتییەکانی کۆگا و ڕێکخراوەکەت بەکاردەهێنێت. هەڵبژاردنی سەندبۆکس لەوانەیە کاریگەری لەسەر تێچووەکانی کۆمپیوت هەبێت.",
+      "sandboxLoading": "بارکردنی هەڵبژاردەکانی سەندبۆکس...",
+      "sandboxLoadFailed": "نەتوانرا هەڵبژاردەکانی سەندبۆکس باربکرێن. هەڵبژاردنەکە بکەرەوە بۆ دووبارە هەوڵدانەوە، یان خۆکار هەڵبژێرە.",
+      "sandboxEmpty": "هیچ هەڵبژاردەیەکی سەندبۆکس بۆ ئەم ڕێکخراوە بەردەست نییە.",
+      "sandboxUnavailable": "سەندبۆکسی بەردەست نییە",
+      "sandboxUnavailableSavedHelp": "ئەو سەندبۆکسەی هەڵگیراوە چیتر پێشکەش ناکرێت. دەمێنێتەوە مەگەر سەندبۆکسێکی تر یان خۆکار هەڵبژێریت.",
+      "sandboxUnavailableSelectedHelp": "ئەو سەندبۆکسەی هەڵبژێردراوە بەردەست نییە. سەندبۆکسێکی تر یان خۆکار هەڵبژێرە.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "دابینکەری تر",
+      "sandboxAllocationLegacyLarge": "Cloudflare · گەورە (کۆن)",
+      "sandboxAllocationLegacySmall": "Cloudflare · بچووک (کۆن)",
+      "sandboxAllocationLegacyShared": "Cloudflare · گەورە · هاوبەش (کۆن)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · مامناوەند",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · گەورە",
+      "sandboxAllocationVercelSmall": "Vercel · بچووک",
+      "sandboxAllocationVercelMedium": "Vercel · مامناوەند",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 ڤی‌سی‌پی‌یو · 4 گیبی‌بایت",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 ڤی‌سی‌پی‌یو · 8 گیبی‌بایت",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 ڤی‌سی‌پی‌یو · 8 گیبی‌بایت",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 ڤی‌سی‌پی‌یو · 16 گیبی‌بایت"
     }
   },
   "sessionShare": {

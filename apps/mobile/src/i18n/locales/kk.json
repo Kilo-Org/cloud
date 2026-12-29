@@ -5199,7 +5199,32 @@
         "authHeaderRequired": "Тақырыпша атауын енгізіңіз.",
         "authSecretRequired": "Ортақ құпияны енгізіңіз.",
         "authSecretTooShort": "Кемінде 16 таңба пайдаланыңыз."
-      }
+      },
+      "sandbox": "Триггер құмсәті",
+      "sandboxAutomatic": "Автоматты (әдепкі)",
+      "sandboxHelp": "Автоматты репозиторийіңіз бен ұйымыңыздың әдепкі параметрлерін пайдаланады. Құмсәт таңдау Compute ақысына әсер етуі мүмкін.",
+      "sandboxLoading": "Құмсәт опциялары жүктелуде...",
+      "sandboxLoadFailed": "Құмсәт опцияларын жүктеу мүмкін болмады. Қайталап көру үшін таңдағышты ашыңыз немесе Автоматты таңдаңыз.",
+      "sandboxEmpty": "Бұл ұйым үшін қолжетімді құмсәт опциялары жоқ.",
+      "sandboxUnavailable": "қолжетімсіз құмсәт",
+      "sandboxUnavailableSavedHelp": "Сақталған құмсәт енді ұсынылмайды. Басқа құмсәт немесе Автоматты таңдамасаңыз, ол сақталады.",
+      "sandboxUnavailableSelectedHelp": "Таңдалған құмсәт қолжетімсіз. Басқа құмсәт немесе Автоматты таңдаңыз.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Басқа провайдер",
+      "sandboxAllocationLegacyLarge": "Cloudflare · Үлкен (бұрынғы)",
+      "sandboxAllocationLegacySmall": "Cloudflare · Шағын (бұрынғы)",
+      "sandboxAllocationLegacyShared": "Cloudflare · Үлкен · Ортақ (бұрынғы)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · Орташа",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · Үлкен",
+      "sandboxAllocationVercelSmall": "Vercel · Шағын",
+      "sandboxAllocationVercelMedium": "Vercel · Орташа",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 vCPU · 4 ГиБ",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 vCPU · 8 ГиБ",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 vCPU · 8 ГиБ",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 vCPU · 16 ГиБ"
     }
   },
   "sessionShare": {

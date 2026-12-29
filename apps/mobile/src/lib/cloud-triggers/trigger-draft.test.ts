@@ -1,3 +1,4 @@
+/* oxlint-disable max-lines -- one suite covers the trigger draft, its payloads, and localized prompts */
 import { describe, expect, expectTypeOf, it } from 'vitest';
 
 import { triggerNameProblem } from '@kilocode/app-shared/utils';
@@ -233,6 +234,13 @@ describe('buildCreateInput', () => {
   it('refuses to build a payload from an unparseable body schema', () => {
     expect(buildCreateInput(webhookDraft({ bodySchemaJson: '{oops' }), undefined)).toBeNull();
   });
+
+  it('omits an automatic sandbox allocation and sends a chosen one', () => {
+    expect(buildCreateInput(webhookDraft(), 'org-1')).not.toHaveProperty('sandboxAllocation');
+    expect(
+      buildCreateInput(webhookDraft({ sandboxAllocation: 'aws-ec2-8g' }), 'org-1')
+    ).toMatchObject({ sandboxAllocation: 'aws-ec2-8g' });
+  });
 });
 
 describe('buildUpdateInput', () => {
@@ -262,6 +270,37 @@ describe('buildUpdateInput', () => {
     });
     expect(input?.webhookAuth).toEqual({ header: 'x-secret' });
     expect(input?.organizationId).toBe('org-1');
+  });
+
+  it('omits an unchanged sandbox allocation and clears a reset one', () => {
+    const draft = triggerDraftFromDetail(detail({ sandboxAllocation: 'aws-ec2-8g' }));
+    expect(draft.sandboxAllocation).toBe('aws-ec2-8g');
+    const unchanged = buildUpdateInput(draft, {
+      triggerId: 'nightly-deps',
+      authConfigured: true,
+      initialSandboxAllocation: 'aws-ec2-8g',
+    });
+    expect(unchanged).not.toHaveProperty('sandboxAllocation');
+
+    const reset = buildUpdateInput(
+      { ...draft, sandboxAllocation: null },
+      {
+        triggerId: 'nightly-deps',
+        authConfigured: true,
+        initialSandboxAllocation: 'aws-ec2-8g',
+      }
+    );
+    expect(reset).toHaveProperty('sandboxAllocation', null);
+
+    const changed = buildUpdateInput(
+      { ...draft, sandboxAllocation: 'aws-ec2-16g' },
+      {
+        triggerId: 'nightly-deps',
+        authConfigured: true,
+        initialSandboxAllocation: 'aws-ec2-8g',
+      }
+    );
+    expect(changed).toHaveProperty('sandboxAllocation', 'aws-ec2-16g');
   });
 });
 

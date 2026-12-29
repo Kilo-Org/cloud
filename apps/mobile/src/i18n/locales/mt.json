@@ -5481,7 +5481,32 @@
         "authHeaderRequired": "Daħħal isem l-intestatura.",
         "authSecretRequired": "Daħħal is-sigriet kondiviż.",
         "authSecretTooShort": "Uża mill-inqas 16-il karattru."
-      }
+      },
+      "sandbox": "Sandbox tal-iskattatur",
+      "sandboxAutomatic": "Awtomatiku (predefinito)",
+      "sandboxHelp": "L-Awtomatiku juża l-valuri predefiniti tar-repository u tal-organizzazzjoni tiegħek. L-għażla tas-sandbox tista' taffettwa l-ħlasijiet tal-Compute.",
+      "sandboxLoading": "Qed jitgħabbew l-għażliet tas-sandbox...",
+      "sandboxLoadFailed": "L-għażliet tas-sandbox ma setgħux jitgħabbew. Iftaħ il-picker biex terġa' tipprova, jew agħżel l-Awtomatiku.",
+      "sandboxEmpty": "M'hemm l-ebda għażla tas-sandbox disponibbli għal din l-organizzazzjoni.",
+      "sandboxUnavailable": "sandbox mhux disponibbli",
+      "sandboxUnavailableSavedHelp": "Is-sandbox salvat m'għadux jiġi offrut. Jibqa' sakemm tagħżel sandbox ieħor jew l-Awtomatiku.",
+      "sandboxUnavailableSelectedHelp": "Is-sandbox magħżul mhux disponibbli. Agħżel sandbox ieħor jew l-Awtomatiku.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Fornitur ieħor",
+      "sandboxAllocationLegacyLarge": "Cloudflare · Kbir (legacy)",
+      "sandboxAllocationLegacySmall": "Cloudflare · Żgħir (legacy)",
+      "sandboxAllocationLegacyShared": "Cloudflare · Kbir · Maqsum (legacy)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · Medju",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · Kbir",
+      "sandboxAllocationVercelSmall": "Vercel · Żgħir",
+      "sandboxAllocationVercelMedium": "Vercel · Medju",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 CPU virtwali · 4 GiB",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 CPU virtwali · 8 GiB",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 CPU virtwali · 8 GiB",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 CPU virtwali · 16 GiB"
     }
   },
   "sessionShare": {

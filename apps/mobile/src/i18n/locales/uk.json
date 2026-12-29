@@ -5387,7 +5387,32 @@
         "authHeaderRequired": "Введіть назву заголовка.",
         "authSecretRequired": "Введіть спільний секрет.",
         "authSecretTooShort": "Використовуйте щонайменше 16 символів."
-      }
+      },
+      "sandbox": "Пісочниця тригера",
+      "sandboxAutomatic": "Автоматично (за замовчуванням)",
+      "sandboxHelp": "Автоматично використовує стандартні налаштування вашого репозиторію та організації. Вибір пісочниці може вплинути на плату за обчислювальні ресурси.",
+      "sandboxLoading": "Завантаження варіантів пісочниці...",
+      "sandboxLoadFailed": "Не вдалося завантажити варіанти пісочниці. Відкрийте список вибору, щоб спробувати ще раз, або виберіть Автоматично.",
+      "sandboxEmpty": "Для цієї організації немає доступних варіантів пісочниці.",
+      "sandboxUnavailable": "недоступна пісочниця",
+      "sandboxUnavailableSavedHelp": "Збережена пісочниця більше не пропонується. Вона залишиться збереженою, якщо ви не виберете іншу пісочницю або Автоматично.",
+      "sandboxUnavailableSelectedHelp": "Вибрана пісочниця недоступна. Виберіть іншу пісочницю або Автоматично.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Інший постачальник",
+      "sandboxAllocationLegacyLarge": "Cloudflare · Велика (застаріла)",
+      "sandboxAllocationLegacySmall": "Cloudflare · Мала (застаріла)",
+      "sandboxAllocationLegacyShared": "Cloudflare · Велика · Спільна (застаріла)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · Середня",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · Велика",
+      "sandboxAllocationVercelSmall": "Vercel · Мала",
+      "sandboxAllocationVercelMedium": "Vercel · Середня",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 віртуальні ЦП · 4 ГіБ",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 віртуальні ЦП · 8 ГіБ",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 віртуальні ЦП · 8 ГіБ",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 віртуальні ЦП · 16 ГіБ"
     }
   },
   "sessionShare": {

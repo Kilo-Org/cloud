@@ -5387,7 +5387,32 @@
         "authHeaderRequired": "Zadajte názov hlavičky.",
         "authSecretRequired": "Zadajte zdieľané tajomstvo.",
         "authSecretTooShort": "Použite aspoň 16 znakov."
-      }
+      },
+      "sandbox": "Sandbox spúšťača",
+      "sandboxAutomatic": "Automaticky (predvolené)",
+      "sandboxHelp": "Automaticky sa používajú predvolené nastavenia z vášho repozitára a organizácie. Výber sandboxu môže ovplyvniť poplatky za Compute.",
+      "sandboxLoading": "Načítavajú sa možnosti sandboxu...",
+      "sandboxLoadFailed": "Možnosti sandboxu sa nepodarilo načítať. Ak to chcete skúsiť znova, otvorte výber sandboxu, alebo vyberte možnosť Automaticky.",
+      "sandboxEmpty": "Pre túto organizáciu nie sú dostupné žiadne možnosti sandboxu.",
+      "sandboxUnavailable": "nedostupný sandbox",
+      "sandboxUnavailableSavedHelp": "Uložený sandbox sa už neponúka. Zostane zachovaný, pokiaľ nevyberiete iný sandbox alebo možnosť Automaticky.",
+      "sandboxUnavailableSelectedHelp": "Vybraný sandbox nie je dostupný. Vyberte iný sandbox alebo možnosť Automaticky.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Iný poskytovateľ",
+      "sandboxAllocationLegacyLarge": "Cloudflare · Veľký (legacy)",
+      "sandboxAllocationLegacySmall": "Cloudflare · Malý (legacy)",
+      "sandboxAllocationLegacyShared": "Cloudflare · Veľký · Zdieľaný (legacy)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · Stredný",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · Veľký",
+      "sandboxAllocationVercelSmall": "Vercel · Malý",
+      "sandboxAllocationVercelMedium": "Vercel · Stredný",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 vCPU · 4 GiB RAM",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 vCPU · 8 GiB RAM",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 vCPU · 8 GiB RAM",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 vCPU · 16 GiB RAM"
     }
   },
   "sessionShare": {

@@ -5111,7 +5111,32 @@
         "authHeaderRequired": "请输入请求头名称。",
         "authSecretRequired": "请输入共享密钥。",
         "authSecretTooShort": "请使用至少 16 个字符。"
-      }
+      },
+      "sandbox": "触发沙盒",
+      "sandboxAutomatic": "自动（默认）",
+      "sandboxHelp": "自动使用你的仓库和组织的默认设置。沙盒选择可能会影响计算资源费用。",
+      "sandboxLoading": "正在加载沙盒选项...",
+      "sandboxLoadFailed": "无法加载沙盒选项。打开选择器重试，或选择自动。",
+      "sandboxEmpty": "此组织暂无可用的沙盒选项。",
+      "sandboxUnavailable": "不可用的沙盒",
+      "sandboxUnavailableSavedHelp": "已保存的沙盒已不再提供。除非你选择其他沙盒或自动，否则将保留该沙盒。",
+      "sandboxUnavailableSelectedHelp": "所选沙盒不可用。请选择其他沙盒或自动。",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "其他提供商",
+      "sandboxAllocationLegacyLarge": "Cloudflare · 大型（旧版）",
+      "sandboxAllocationLegacySmall": "Cloudflare · 小型（旧版）",
+      "sandboxAllocationLegacyShared": "Cloudflare · 大型 · 共享（旧版）",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · 中型",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · 大型",
+      "sandboxAllocationVercelSmall": "Vercel · 小型",
+      "sandboxAllocationVercelMedium": "Vercel · 中型",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 核 vCPU · 4 GiB 内存",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 核 vCPU · 8 GiB 内存",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 核 vCPU · 8 GiB 内存",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 核 vCPU · 16 GiB 内存"
     }
   },
   "sessionShare": {

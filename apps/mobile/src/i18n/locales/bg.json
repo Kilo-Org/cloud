@@ -5199,7 +5199,32 @@
         "authHeaderRequired": "Въведете името на заглавката.",
         "authSecretRequired": "Въведете споделената тайна.",
         "authSecretTooShort": "Използвайте поне 16 знака."
-      }
+      },
+      "sandbox": "Пясъчник на тригера",
+      "sandboxAutomatic": "Автоматично (по подразбиране)",
+      "sandboxHelp": "Автоматично използва настройките по подразбиране на вашето хранилище и организация. Изборът на пясъчник може да повлияе на таксите за изчислителни ресурси.",
+      "sandboxLoading": "Зареждане на опции за пясъчник...",
+      "sandboxLoadFailed": "Опциите за пясъчник не можаха да се заредят. Отворете селектора, за да опитате отново, или изберете Автоматично.",
+      "sandboxEmpty": "Няма налични опции за пясъчник за тази организация.",
+      "sandboxUnavailable": "недостъпен пясъчник",
+      "sandboxUnavailableSavedHelp": "Запазеният пясъчник вече не се предлага. Той се запазва, освен ако не изберете друг пясъчник или Автоматично.",
+      "sandboxUnavailableSelectedHelp": "Избраният пясъчник не е наличен. Изберете друг пясъчник или Автоматично.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Контейнери",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Друг доставчик",
+      "sandboxAllocationLegacyLarge": "Cloudflare · Голям (наследен)",
+      "sandboxAllocationLegacySmall": "Cloudflare · Малък (наследен)",
+      "sandboxAllocationLegacyShared": "Cloudflare · Голям · Споделен (наследен)",
+      "sandboxAllocationContainersMedium": "Cloudflare Контейнери · Среден",
+      "sandboxAllocationContainersLarge": "Cloudflare Контейнери · Голям",
+      "sandboxAllocationVercelSmall": "Vercel · Малък",
+      "sandboxAllocationVercelMedium": "Vercel · Среден",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 vCPU · 4 GiB памет",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 vCPU · 8 GiB памет",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 vCPU · 8 GiB памет",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 vCPU · 16 GiB памет"
     }
   },
   "sessionShare": {

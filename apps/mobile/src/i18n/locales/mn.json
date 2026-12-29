@@ -5199,7 +5199,32 @@
         "authHeaderRequired": "Толгойн нэрийг оруулна уу.",
         "authSecretRequired": "Хуваалцсан нууцыг оруулна уу.",
         "authSecretTooShort": "Дор хаяж 16 тэмдэгт ашиглана уу."
-      }
+      },
+      "sandbox": "Триггер sandbox",
+      "sandboxAutomatic": "Автомат (анхдагч)",
+      "sandboxHelp": "Автомат нь таны репозиторий болон байгууллагын анхдагч тохиргоог ашигладаг. Sandbox сонголт нь Compute-ийн төлбөрт нөлөөлж болно.",
+      "sandboxLoading": "Sandbox сонголтуудыг ачаалж байна...",
+      "sandboxLoadFailed": "Sandbox сонголтуудыг ачаалж чадсангүй. Дахин оролдохын тулд сонгогчийг нээгээд, эсвэл Автомат сонгоно уу.",
+      "sandboxEmpty": "Энэ байгууллагад ашиглах боломжтой sandbox сонголт байхгүй.",
+      "sandboxUnavailable": "боломжгүй sandbox",
+      "sandboxUnavailableSavedHelp": "Хадгалсан sandbox цаашид санал болгогдохгүй. Та өөр sandbox эсвэл Автомат сонгохгүй бол үүнийг хадгална.",
+      "sandboxUnavailableSelectedHelp": "Сонгосон sandbox боломжгүй. Өөр sandbox эсвэл Автомат сонгоно уу.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Бусад үйлчилгээ үзүүлэгч",
+      "sandboxAllocationLegacyLarge": "Cloudflare · Том (хуучин)",
+      "sandboxAllocationLegacySmall": "Cloudflare · Жижиг (хуучин)",
+      "sandboxAllocationLegacyShared": "Cloudflare · Том · Хуваалцсан (хуучин)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · Дунд",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · Том",
+      "sandboxAllocationVercelSmall": "Vercel · Жижиг",
+      "sandboxAllocationVercelMedium": "Vercel · Дунд",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 vCPU · 4 GiB санах ой",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 vCPU · 8 GiB санах ой",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 vCPU · 8 GiB санах ой",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 vCPU · 16 GiB санах ой"
     }
   },
   "sessionShare": {

@@ -5293,7 +5293,32 @@
         "authHeaderRequired": "הזינו את שם הכותרת.",
         "authSecretRequired": "הזינו את הסוד המשותף.",
         "authSecretTooShort": "השתמשו בלפחות 16 תווים."
-      }
+      },
+      "sandbox": "ארגז חול של טריגר",
+      "sandboxAutomatic": "אוטומטי (ברירת מחדל)",
+      "sandboxHelp": "אוטומטי משתמש בברירות המחדל של המאגר ושל הארגון שלכם. בחירת ארגז חול עלולה להשפיע על חיובי המחשוב.",
+      "sandboxLoading": "טוען אפשרויות של ארגז חול...",
+      "sandboxLoadFailed": "לא ניתן היה לטעון אפשרויות של ארגז חול. פתחו את הבוחר כדי לנסות שוב, או בחרו באוטומטי.",
+      "sandboxEmpty": "אין אפשרויות של ארגז חול זמינות עבור הארגון הזה.",
+      "sandboxUnavailable": "ארגז חול לא זמין",
+      "sandboxUnavailableSavedHelp": "ארגז החול השמור אינו מוצע עוד. הוא נשמר אלא אם תבחרו ארגז חול אחר או אוטומטי.",
+      "sandboxUnavailableSelectedHelp": "ארגז החול שנבחר אינו זמין. בחרו ארגז חול אחר או אוטומטי.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare קונטיינרים",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "ספק אחר",
+      "sandboxAllocationLegacyLarge": "Cloudflare · גדול (ישן)",
+      "sandboxAllocationLegacySmall": "Cloudflare · קטן (ישן)",
+      "sandboxAllocationLegacyShared": "Cloudflare · גדול · משותף (ישן)",
+      "sandboxAllocationContainersMedium": "Cloudflare קונטיינרים · בינוני",
+      "sandboxAllocationContainersLarge": "Cloudflare קונטיינרים · גדול",
+      "sandboxAllocationVercelSmall": "Vercel · קטן",
+      "sandboxAllocationVercelMedium": "Vercel · בינוני",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 מעבדים וירטואליים · 4 GiB",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 מעבדים וירטואליים · 8 GiB",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 מעבדים וירטואליים · 8 GiB",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 מעבדים וירטואליים · 16 GiB"
     }
   },
   "sessionShare": {

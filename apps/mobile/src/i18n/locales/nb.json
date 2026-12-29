@@ -5199,7 +5199,32 @@
         "authHeaderRequired": "Skriv inn headernavnet.",
         "authSecretRequired": "Skriv inn den delte hemmeligheten.",
         "authSecretTooShort": "Bruk minst 16 tegn."
-      }
+      },
+      "sandbox": "Triggersandkasse",
+      "sandboxAutomatic": "Automatisk (standard)",
+      "sandboxHelp": "Automatisk bruker standardinnstillingene for ditt repositorium og din organisasjon. Valg av sandkasse kan påvirke Compute-kostnadene.",
+      "sandboxLoading": "Laster inn sandkassealternativer...",
+      "sandboxLoadFailed": "Kunne ikke laste inn sandkassealternativer. Åpne velgeren for å prøve igjen, eller velg Automatisk.",
+      "sandboxEmpty": "Ingen sandkassealternativer er tilgjengelige for denne organisasjonen.",
+      "sandboxUnavailable": "utilgjengelig sandkasse",
+      "sandboxUnavailableSavedHelp": "Den lagrede sandkassen tilbys ikke lenger. Den beholdes med mindre du velger en annen sandkasse eller Automatisk.",
+      "sandboxUnavailableSelectedHelp": "Valgt sandkasse er ikke tilgjengelig. Velg en annen sandkasse eller Automatisk.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Annen leverandør",
+      "sandboxAllocationLegacyLarge": "Cloudflare · Stor (legacy)",
+      "sandboxAllocationLegacySmall": "Cloudflare · Liten (legacy)",
+      "sandboxAllocationLegacyShared": "Cloudflare · Stor · Delt (legacy)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · Middels",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · Stor",
+      "sandboxAllocationVercelSmall": "Vercel · Liten",
+      "sandboxAllocationVercelMedium": "Vercel · Middels",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 vCPU-er · 4 GiB",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 vCPU-er · 8 GiB",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 vCPU-er · 8 GiB",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 vCPU-er · 16 GiB"
     }
   },
   "sessionShare": {

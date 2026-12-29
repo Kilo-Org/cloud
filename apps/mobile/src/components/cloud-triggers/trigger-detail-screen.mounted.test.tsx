@@ -95,6 +95,13 @@ vi.mock('@/lib/cloud-triggers/use-trigger-options', () => ({
     state.calls.profiles.push(args);
     return { profiles: [], isLoading: false, isError: false, refetch: vi.fn() };
   },
+  useTriggerCapabilities: () => ({
+    canSetSandboxAllocation: false,
+    sandboxSelection: undefined,
+    isLoading: false,
+    isError: false,
+    refetch: vi.fn(),
+  }),
 }));
 vi.mock('@/lib/hooks/use-available-models', () => ({
   // The screen reads the model catalogue for the read-only rows; a mount here

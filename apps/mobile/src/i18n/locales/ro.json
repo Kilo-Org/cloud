@@ -5293,7 +5293,32 @@
         "authHeaderRequired": "Introdu numele antetului.",
         "authSecretRequired": "Introdu secretul partajat.",
         "authSecretTooShort": "Folosește cel puțin 16 caractere."
-      }
+      },
+      "sandbox": "Sandbox de declanșare",
+      "sandboxAutomatic": "Automat (implicit)",
+      "sandboxHelp": "Automat folosește valorile implicite ale depozitului și ale organizației tale. Selectarea sandboxului poate afecta costurile de calcul.",
+      "sandboxLoading": "Se încarcă opțiunile de sandbox...",
+      "sandboxLoadFailed": "Opțiunile de sandbox nu au putut fi încărcate. Deschide selectorul pentru a reîncerca sau alege Automat.",
+      "sandboxEmpty": "Nu sunt disponibile opțiuni de sandbox pentru această organizație.",
+      "sandboxUnavailable": "sandbox indisponibil",
+      "sandboxUnavailableSavedHelp": "Sandboxul salvat nu mai este oferit. Este păstrat, cu excepția cazului în care alegi un alt sandbox sau Automat.",
+      "sandboxUnavailableSelectedHelp": "Sandboxul selectat nu este disponibil. Alege un alt sandbox sau Automat.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Alt furnizor",
+      "sandboxAllocationLegacyLarge": "Cloudflare · Mare (vechi)",
+      "sandboxAllocationLegacySmall": "Cloudflare · Mic (vechi)",
+      "sandboxAllocationLegacyShared": "Cloudflare · Mare · Partajat (vechi)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · Mediu",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · Mare",
+      "sandboxAllocationVercelSmall": "Vercel · Mic",
+      "sandboxAllocationVercelMedium": "Vercel · Mediu",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 vCPU · 4 GiB memorie",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 vCPU · 8 GiB memorie",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 vCPU · 8 GiB memorie",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 vCPU · 16 GiB memorie"
     }
   },
   "sessionShare": {

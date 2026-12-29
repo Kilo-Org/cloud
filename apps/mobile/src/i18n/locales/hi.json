@@ -5200,7 +5200,32 @@
         "authHeaderRequired": "हेडर का नाम दर्ज करें।",
         "authSecretRequired": "साझा सीक्रेट दर्ज करें।",
         "authSecretTooShort": "कम से कम 16 अक्षर उपयोग करें।"
-      }
+      },
+      "sandbox": "ट्रिगर सैंडबॉक्स",
+      "sandboxAutomatic": "स्वचालित (डिफ़ॉल्ट)",
+      "sandboxHelp": "स्वचालित आपके रिपॉज़िटरी और संगठन के डिफ़ॉल्ट का उपयोग करता है। सैंडबॉक्स चयन कंप्यूट शुल्कों को प्रभावित कर सकता है।",
+      "sandboxLoading": "सैंडबॉक्स विकल्प लोड हो रहे हैं...",
+      "sandboxLoadFailed": "सैंडबॉक्स विकल्प लोड नहीं हो सके। फिर से प्रयास करने के लिए पिकर खोलें, या स्वचालित चुनें।",
+      "sandboxEmpty": "इस संगठन के लिए कोई सैंडबॉक्स विकल्प उपलब्ध नहीं हैं।",
+      "sandboxUnavailable": "अनुपलब्ध सैंडबॉक्स",
+      "sandboxUnavailableSavedHelp": "सहेजा गया सैंडबॉक्स अब उपलब्ध नहीं है। जब तक आप कोई अन्य सैंडबॉक्स या स्वचालित नहीं चुनते, यह बना रहेगा।",
+      "sandboxUnavailableSelectedHelp": "चयनित सैंडबॉक्स उपलब्ध नहीं है। कोई अन्य सैंडबॉक्स या स्वचालित चुनें।",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "अन्य प्रदाता",
+      "sandboxAllocationLegacyLarge": "Cloudflare · लार्ज (लीगेसी)",
+      "sandboxAllocationLegacySmall": "Cloudflare · स्मॉल (लीगेसी)",
+      "sandboxAllocationLegacyShared": "Cloudflare · लार्ज · साझा (लीगेसी)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · मीडियम",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · लार्ज",
+      "sandboxAllocationVercelSmall": "Vercel · स्मॉल",
+      "sandboxAllocationVercelMedium": "Vercel · मीडियम",
+      "sandboxAllocationAws4g": "AWS EC2 · २ vCPU · ४ GiB",
+      "sandboxAllocationAws8g": "AWS EC2 · २ vCPU · ८ GiB",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · ४ vCPU · ८ GiB",
+      "sandboxAllocationAws16g": "AWS EC2 · ४ vCPU · १६ GiB"
     }
   },
   "sessionShare": {

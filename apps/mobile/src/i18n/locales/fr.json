@@ -5293,7 +5293,32 @@
         "authHeaderRequired": "Saisissez le nom de l’en-tête.",
         "authSecretRequired": "Saisissez le secret partagé.",
         "authSecretTooShort": "Utilisez au moins 16 caractères."
-      }
+      },
+      "sandbox": "Bac à sable du déclencheur",
+      "sandboxAutomatic": "Automatique (par défaut)",
+      "sandboxHelp": "Automatique utilise les valeurs par défaut de votre dépôt et de votre organisation. Le choix du bac à sable peut affecter les frais de Compute.",
+      "sandboxLoading": "Chargement des options du bac à sable...",
+      "sandboxLoadFailed": "Impossible de charger les options du bac à sable. Ouvrez le sélecteur pour réessayer, ou choisissez Automatique.",
+      "sandboxEmpty": "Aucune option de bac à sable n’est disponible pour cette organisation.",
+      "sandboxUnavailable": "bac à sable indisponible",
+      "sandboxUnavailableSavedHelp": "Le bac à sable enregistré n’est plus proposé. Il est conservé sauf si vous choisissez un autre bac à sable ou Automatique.",
+      "sandboxUnavailableSelectedHelp": "Le bac à sable sélectionné n’est pas disponible. Choisissez un autre bac à sable ou Automatique.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Autre fournisseur",
+      "sandboxAllocationLegacyLarge": "Cloudflare · Grand (ancien)",
+      "sandboxAllocationLegacySmall": "Cloudflare · Petit (ancien)",
+      "sandboxAllocationLegacyShared": "Cloudflare · Grand · Partagé (ancien)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · Moyen",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · Grand",
+      "sandboxAllocationVercelSmall": "Vercel · Petit",
+      "sandboxAllocationVercelMedium": "Vercel · Moyen",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 vCPU · 4 Gio",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 vCPU · 8 Gio",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 vCPU · 8 Gio",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 vCPU · 16 Gio"
     }
   },
   "sessionShare": {

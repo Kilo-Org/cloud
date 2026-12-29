@@ -5199,7 +5199,32 @@
         "authHeaderRequired": "ਹੈਡਰ ਨਾਮ ਦਰਜ ਕਰੋ।",
         "authSecretRequired": "ਸਾਂਝਾ ਗੁਪਤ ਮੁੱਲ ਦਰਜ ਕਰੋ।",
         "authSecretTooShort": "ਘੱਟੋ-ਘੱਟ 16 ਅੱਖਰ ਵਰਤੋ।"
-      }
+      },
+      "sandbox": "ਟ੍ਰਿਗਰ ਸੈਂਡਬਾਕਸ",
+      "sandboxAutomatic": "ਆਟੋਮੈਟਿਕ (ਡਿਫ਼ਾਲਟ)",
+      "sandboxHelp": "ਆਟੋਮੈਟਿਕ ਤੁਹਾਡੇ ਰਿਪੋਜ਼ਟਰੀ ਅਤੇ ਸੰਗਠਨ ਦੇ ਡਿਫ਼ਾਲਟ ਵਰਤਦਾ ਹੈ। ਸੈਂਡਬਾਕਸ ਚੋਣ ਕੰਪਿਊਟ ਖਰਚਿਆਂ ਨੂੰ ਪ੍ਰਭਾਵਿਤ ਕਰ ਸਕਦੀ ਹੈ।",
+      "sandboxLoading": "ਸੈਂਡਬਾਕਸ ਵਿਕਲਪ ਲੋਡ ਹੋ ਰਹੇ ਹਨ...",
+      "sandboxLoadFailed": "ਸੈਂਡਬਾਕਸ ਵਿਕਲਪ ਲੋਡ ਨਹੀਂ ਹੋ ਸਕੇ। ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰਨ ਲਈ ਪਿਕਰ ਖੋਲ੍ਹੋ, ਜਾਂ ਆਟੋਮੈਟਿਕ ਚੁਣੋ।",
+      "sandboxEmpty": "ਇਸ ਸੰਗਠਨ ਲਈ ਕੋਈ ਸੈਂਡਬਾਕਸ ਵਿਕਲਪ ਉਪਲਬਧ ਨਹੀਂ ਹੈ।",
+      "sandboxUnavailable": "ਅਣਉਪਲਬਧ ਸੈਂਡਬਾਕਸ",
+      "sandboxUnavailableSavedHelp": "ਸੰਭਾਲਿਆ ਸੈਂਡਬਾਕਸ ਹੁਣ ਪੇਸ਼ ਨਹੀਂ ਕੀਤਾ ਜਾਂਦਾ। ਜਦੋਂ ਤੱਕ ਤੁਸੀਂ ਕੋਈ ਹੋਰ ਸੈਂਡਬਾਕਸ ਜਾਂ ਆਟੋਮੈਟਿਕ ਨਹੀਂ ਚੁਣਦੇ, ਇਹ ਰੱਖਿਆ ਜਾਂਦਾ ਹੈ।",
+      "sandboxUnavailableSelectedHelp": "ਚੁਣਿਆ ਸੈਂਡਬਾਕਸ ਉਪਲਬਧ ਨਹੀਂ ਹੈ। ਕੋਈ ਹੋਰ ਸੈਂਡਬਾਕਸ ਜਾਂ ਆਟੋਮੈਟਿਕ ਚੁਣੋ।",
+      "sandboxProviderCloudflare": "ਕਲਾਊਡਫਲੇਅਰ",
+      "sandboxProviderCloudflareContainers": "ਕਲਾਊਡਫਲੇਅਰ ਕੰਟੇਨਰਜ਼",
+      "sandboxProviderVercel": "ਵਰਸੇਲ",
+      "sandboxProviderAwsEc2": "ਏਡਬਲਯੂਐਸ EC2",
+      "sandboxProviderOther": "ਹੋਰ ਪ੍ਰਦਾਤਾ",
+      "sandboxAllocationLegacyLarge": "ਕਲਾਊਡਫਲੇਅਰ · ਵੱਡਾ (ਲੈਗਸੀ)",
+      "sandboxAllocationLegacySmall": "ਕਲਾਊਡਫਲੇਅਰ · ਛੋਟਾ (ਲੈਗਸੀ)",
+      "sandboxAllocationLegacyShared": "ਕਲਾਊਡਫਲੇਅਰ · ਵੱਡਾ · ਸਾਂਝਾ (ਲੈਗਸੀ)",
+      "sandboxAllocationContainersMedium": "ਕਲਾਊਡਫਲੇਅਰ ਕੰਟੇਨਰਜ਼ · ਦਰਮਿਆਨਾ",
+      "sandboxAllocationContainersLarge": "ਕਲਾਊਡਫਲੇਅਰ ਕੰਟੇਨਰਜ਼ · ਵੱਡਾ",
+      "sandboxAllocationVercelSmall": "ਵਰਸੇਲ · ਛੋਟਾ",
+      "sandboxAllocationVercelMedium": "ਵਰਸੇਲ · ਦਰਮਿਆਨਾ",
+      "sandboxAllocationAws4g": "ਏਡਬਲਯੂਐਸ EC2 · 2 vCPU · 4 GiB",
+      "sandboxAllocationAws8g": "ਏਡਬਲਯੂਐਸ EC2 · 2 vCPU · 8 GiB",
+      "sandboxAllocationAws8g4vcpu": "ਏਡਬਲਯੂਐਸ EC2 · 4 vCPU · 8 GiB",
+      "sandboxAllocationAws16g": "ਏਡਬਲਯੂਐਸ EC2 · 4 vCPU · 16 GiB"
     }
   },
   "sessionShare": {

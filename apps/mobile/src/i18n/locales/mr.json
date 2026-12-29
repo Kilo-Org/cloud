@@ -5199,7 +5199,32 @@
         "authHeaderRequired": "हेडर नाव प्रविष्ट करा.",
         "authSecretRequired": "सामायिक सीक्रेट प्रविष्ट करा.",
         "authSecretTooShort": "कमीत कमी 16 अक्षरे वापरा."
-      }
+      },
+      "sandbox": "ट्रिगर सॅंडबॉक्स",
+      "sandboxAutomatic": "स्वयंचलित (डीफॉल्ट)",
+      "sandboxHelp": "स्वयंचलित तुमच्या रिपॉझिटरी आणि संस्थेच्या डीफॉल्टचा वापर करते. सॅंडबॉक्स निवड कम्प्यूट शुल्कांवर परिणाम करू शकते.",
+      "sandboxLoading": "सॅंडबॉक्स पर्याय लोड होत आहेत...",
+      "sandboxLoadFailed": "सॅंडबॉक्स पर्याय लोड होऊ शकले नाहीत. पुन्हा प्रयत्न करण्यासाठी पिकर उघडा, किंवा स्वयंचलित निवडा.",
+      "sandboxEmpty": "या संस्थेसाठी कोणतेही सॅंडबॉक्स पर्याय उपलब्ध नाहीत.",
+      "sandboxUnavailable": "अनुपलब्ध सॅंडबॉक्स",
+      "sandboxUnavailableSavedHelp": "जतन केलेला सॅंडबॉक्स आता उपलब्ध नाही. तुम्ही दुसरा सॅंडबॉक्स किंवा स्वयंचलित निवडत नाही तोपर्यंत तो ठेवला जातो.",
+      "sandboxUnavailableSelectedHelp": "निवडलेला सॅंडबॉक्स उपलब्ध नाही. दुसरा सॅंडबॉक्स किंवा स्वयंचलित निवडा.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "इतर प्रदाता",
+      "sandboxAllocationLegacyLarge": "Cloudflare · मोठा (लेगसी)",
+      "sandboxAllocationLegacySmall": "Cloudflare · लहान (लेगसी)",
+      "sandboxAllocationLegacyShared": "Cloudflare · मोठा · सामायिक (लेगसी)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · मध्यम",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · मोठा",
+      "sandboxAllocationVercelSmall": "Vercel · लहान",
+      "sandboxAllocationVercelMedium": "Vercel · मध्यम",
+      "sandboxAllocationAws4g": "AWS EC2 · २ vCPU · ४ GiB",
+      "sandboxAllocationAws8g": "AWS EC2 · २ vCPU · ८ GiB",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · ४ vCPU · ८ GiB",
+      "sandboxAllocationAws16g": "AWS EC2 · ४ vCPU · १६ GiB"
     }
   },
   "sessionShare": {

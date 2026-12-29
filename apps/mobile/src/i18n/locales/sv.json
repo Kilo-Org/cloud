@@ -5199,7 +5199,32 @@
         "authHeaderRequired": "Ange sidhuvudets namn.",
         "authSecretRequired": "Ange den delade hemligheten.",
         "authSecretTooShort": "Använd minst 16 tecken."
-      }
+      },
+      "sandbox": "Utlösarsandlåda",
+      "sandboxAutomatic": "Automatisk (standard)",
+      "sandboxHelp": "Automatisk använder standardinställningarna för ditt arkiv och din organisation. Valet av sandlåda kan påverka Compute-avgifterna.",
+      "sandboxLoading": "Läser in sandlådealternativen...",
+      "sandboxLoadFailed": "Sandlådealternativen kunde inte läsas in. Öppna väljaren för att försöka igen, eller välj Automatisk.",
+      "sandboxEmpty": "Inga sandlådealternativ är tillgängliga för den här organisationen.",
+      "sandboxUnavailable": "otillgänglig sandlåda",
+      "sandboxUnavailableSavedHelp": "Den sparade sandlådan erbjuds inte längre. Den behålls om du inte väljer en annan sandlåda eller Automatisk.",
+      "sandboxUnavailableSelectedHelp": "Den valda sandlådan är inte tillgänglig. Välj en annan sandlåda eller Automatisk.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Annan leverantör",
+      "sandboxAllocationLegacyLarge": "Cloudflare · Stor (äldre)",
+      "sandboxAllocationLegacySmall": "Cloudflare · Liten (äldre)",
+      "sandboxAllocationLegacyShared": "Cloudflare · Stor · Delad (äldre)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · Mellanstor",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · Stor",
+      "sandboxAllocationVercelSmall": "Vercel · Liten",
+      "sandboxAllocationVercelMedium": "Vercel · Mellanstor",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 vCPU · 4 GiB minne",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 vCPU · 8 GiB minne",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 vCPU · 8 GiB minne",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 vCPU · 16 GiB minne"
     }
   },
   "sessionShare": {

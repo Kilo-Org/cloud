@@ -5199,7 +5199,32 @@
         "authHeaderRequired": "Shigar da sunan kanun.",
         "authSecretRequired": "Shigar da sirrin da aka raba.",
         "authSecretTooShort": "Yi amfani da aƙalla haruffa 16."
-      }
+      },
+      "sandbox": "Sandbox ɗin mai jawowa",
+      "sandboxAutomatic": "Ta atomatik (na asali)",
+      "sandboxHelp": "Ta atomatik tana amfani da saitunan asali na repository ɗinka da na ƙungiyarka. Zaɓin sandbox na iya shafar cajin Compute.",
+      "sandboxLoading": "Ana loda zaɓuɓɓukan sandbox...",
+      "sandboxLoadFailed": "Ba a iya loda zaɓuɓɓukan sandbox ba. Buɗe mai zaɓin sandbox don sake gwadawa, ko zaɓi Ta atomatik.",
+      "sandboxEmpty": "Babu zaɓuɓɓukan sandbox da ake samu ga wannan ƙungiya.",
+      "sandboxUnavailable": "sandbox da ba ya samuwa ba",
+      "sandboxUnavailableSavedHelp": "Ba a sake bayar da sandbox ɗin da aka adana ba. Za a riƙe shi sai dai idan ka zaɓi wani sandbox ko Ta atomatik.",
+      "sandboxUnavailableSelectedHelp": "Sandbox ɗin da aka zaɓa ba ya samuwa ba. Zaɓi wani sandbox ko Ta atomatik.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Wani mai ba da sabis",
+      "sandboxAllocationLegacyLarge": "Cloudflare · Babba (na baya)",
+      "sandboxAllocationLegacySmall": "Cloudflare · Ƙarami (na baya)",
+      "sandboxAllocationLegacyShared": "Cloudflare · Babba · Abin raba (na baya)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · Matsakaici",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · Babba",
+      "sandboxAllocationVercelSmall": "Vercel · Ƙarami",
+      "sandboxAllocationVercelMedium": "Vercel · Matsakaici",
+      "sandboxAllocationAws4g": "AWS EC2 · vCPU biyu · GiB huɗu",
+      "sandboxAllocationAws8g": "AWS EC2 · vCPU biyu · GiB takwas",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · vCPU huɗu · GiB takwas",
+      "sandboxAllocationAws16g": "AWS EC2 · vCPU huɗu · GiB sha shida"
     }
   },
   "sessionShare": {

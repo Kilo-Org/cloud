@@ -5199,7 +5199,32 @@
         "authHeaderRequired": "Sisesta päise nimi.",
         "authSecretRequired": "Sisesta jagatud saladus.",
         "authSecretTooShort": "Kasuta vähemalt 16 tähemärki."
-      }
+      },
+      "sandbox": "Päästiku liivakast",
+      "sandboxAutomatic": "Automaatne (vaikimisi)",
+      "sandboxHelp": "Automaatne kasutab sinu hoidla ja organisatsiooni vaikeväärtusi. Liivakasti valik võib mõjutada arvutusressursside tasusid.",
+      "sandboxLoading": "Liivakasti valikute laadimine...",
+      "sandboxLoadFailed": "Liivakasti valikuid ei õnnestunud laadida. Ava valija, et uuesti proovida, või vali Automaatne.",
+      "sandboxEmpty": "Selle organisatsiooni jaoks pole liivakasti valikuid saadaval.",
+      "sandboxUnavailable": "liivakast pole saadaval",
+      "sandboxUnavailableSavedHelp": "Salvestatud liivakasti enam ei pakuta. See jääb alles, kui sa ei vali mõnda muud liivakasti või Automaatset.",
+      "sandboxUnavailableSelectedHelp": "Valitud liivakast pole saadaval. Vali mõni muu liivakast või Automaatne.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Muu teenusepakkuja",
+      "sandboxAllocationLegacyLarge": "Cloudflare · Suur (pärand)",
+      "sandboxAllocationLegacySmall": "Cloudflare · Väike (pärand)",
+      "sandboxAllocationLegacyShared": "Cloudflare · Suur · Jagatud (pärand)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · Keskmine",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · Suur",
+      "sandboxAllocationVercelSmall": "Vercel · Väike",
+      "sandboxAllocationVercelMedium": "Vercel · Keskmine",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 virtuaalset vCPU-d · 4 GiB",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 virtuaalset vCPU-d · 8 GiB",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 virtuaalset vCPU-d · 8 GiB",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 virtuaalset vCPU-d · 16 GiB"
     }
   },
   "sessionShare": {

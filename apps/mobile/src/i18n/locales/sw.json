@@ -5199,7 +5199,32 @@
         "authHeaderRequired": "Weka jina la kichwa.",
         "authSecretRequired": "Weka siri inayoshirikiwa.",
         "authSecretTooShort": "Tumia angalau herufi 16."
-      }
+      },
+      "sandbox": "Sandbox ya kichocheo",
+      "sandboxAutomatic": "Kiotomatiki (chaguo-msingi)",
+      "sandboxHelp": "Kiotomatiki hutumia chaguo-msingi za hazina yako na shirika lako. Uteuzi wa Sandbox unaweza kuathiri gharama za Compute.",
+      "sandboxLoading": "Inapakia chaguo za Sandbox...",
+      "sandboxLoadFailed": "Chaguo za Sandbox hazikuweza kupakiwa. Fungua kichaguzi ili ujaribu tena, au chagua Kiotomatiki.",
+      "sandboxEmpty": "Hakuna chaguo za Sandbox zinazopatikana kwa shirika hili.",
+      "sandboxUnavailable": "sandbox haipatikani",
+      "sandboxUnavailableSavedHelp": "Sandbox iliyohifadhiwa haionyeshwi tena. Inabaki isipokuwa uchague Sandbox nyingine au Kiotomatiki.",
+      "sandboxUnavailableSelectedHelp": "Sandbox iliyochaguliwa haipatikani. Chagua Sandbox nyingine au Kiotomatiki.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Mtoa huduma mwingine",
+      "sandboxAllocationLegacyLarge": "Cloudflare · Kubwa (ya zamani)",
+      "sandboxAllocationLegacySmall": "Cloudflare · Ndogo (ya zamani)",
+      "sandboxAllocationLegacyShared": "Cloudflare · Kubwa · Inayoshirikiwa (ya zamani)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · Wastani",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · Kubwa",
+      "sandboxAllocationVercelSmall": "Vercel · Ndogo",
+      "sandboxAllocationVercelMedium": "Vercel · Wastani",
+      "sandboxAllocationAws4g": "AWS EC2 · vCPU 2 · GiB 4",
+      "sandboxAllocationAws8g": "AWS EC2 · vCPU 2 · GiB 8",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · vCPU 4 · GiB 8",
+      "sandboxAllocationAws16g": "AWS EC2 · vCPU 4 · GiB 16"
     }
   },
   "sessionShare": {

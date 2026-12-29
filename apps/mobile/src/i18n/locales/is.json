@@ -5199,7 +5199,32 @@
         "authHeaderRequired": "Sláðu inn heiti hauss.",
         "authSecretRequired": "Sláðu inn sameiginlega leyndarmálið.",
         "authSecretTooShort": "Notaðu að minnsta kosti 16 stafi."
-      }
+      },
+      "sandbox": "Kveikjusandkassi",
+      "sandboxAutomatic": "Sjálfvirkt (sjálfgefið)",
+      "sandboxHelp": "Sjálfvirkt notar sjálfgefnar stillingar geymslu þinnar og stofnunar. Val á sandkassa getur haft áhrif á gjöld fyrir reikniafl.",
+      "sandboxLoading": "Hleð sandkassavalkosti...",
+      "sandboxLoadFailed": "Ekki tókst að hlaða sandkassavalkostum. Opnaðu valmyndina til að reyna aftur, eða veldu Sjálfvirkt.",
+      "sandboxEmpty": "Engir sandkassavalkostir eru tiltækir fyrir þessa stofnun.",
+      "sandboxUnavailable": "sandkassi ekki tiltækur",
+      "sandboxUnavailableSavedHelp": "Geymdi sandkassinn er ekki lengur í boði. Hann er geymdur nema þú veljir annan sandkassa eða Sjálfvirkt.",
+      "sandboxUnavailableSelectedHelp": "Valinn sandkassi er ekki tiltækur. Veldu annan sandkassa eða Sjálfvirkt.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare gámar",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Annar veitandi",
+      "sandboxAllocationLegacyLarge": "Cloudflare · Stór (eldri)",
+      "sandboxAllocationLegacySmall": "Cloudflare · Lítill (eldri)",
+      "sandboxAllocationLegacyShared": "Cloudflare · Stór · Sameiginlegur (eldri)",
+      "sandboxAllocationContainersMedium": "Cloudflare gámar · Meðalstór",
+      "sandboxAllocationContainersLarge": "Cloudflare gámar · Stór",
+      "sandboxAllocationVercelSmall": "Vercel · Lítill",
+      "sandboxAllocationVercelMedium": "Vercel · Meðalstór",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 vCPU-kjarnar · 4 GiB",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 vCPU-kjarnar · 8 GiB",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 vCPU-kjarnar · 8 GiB",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 vCPU-kjarnar · 16 GiB"
     }
   },
   "sessionShare": {

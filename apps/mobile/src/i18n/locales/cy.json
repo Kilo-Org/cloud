@@ -5575,7 +5575,32 @@
         "authHeaderRequired": "Rhowch enw’r pennawd.",
         "authSecretRequired": "Rhowch y gyfrinach a rennir.",
         "authSecretTooShort": "Defnyddiwch o leiaf 16 nod."
-      }
+      },
+      "sandbox": "Blwch tywod y sbardun",
+      "sandboxAutomatic": "Awtomatig (rhagosodedig)",
+      "sandboxHelp": "Mae Awtomatig yn defnyddio rhagosodiadau eich ystorfa a'ch sefydliad. Gall dewis blwch tywod effeithio ar daliadau cyfrifiadura.",
+      "sandboxLoading": "Wrthi'n llwytho opsiynau blwch tywod...",
+      "sandboxLoadFailed": "Nid oedd modd llwytho opsiynau blwch tywod. Agorwch y dewisydd i geisio eto, neu dewiswch Awtomatig.",
+      "sandboxEmpty": "Nid oes opsiynau blwch tywod ar gael ar gyfer y sefydliad hwn.",
+      "sandboxUnavailable": "blwch tywod heb fod ar gael",
+      "sandboxUnavailableSavedHelp": "Nid yw'r blwch tywod a gadwyd yn cael ei gynnig mwyach. Caiff ei gadw oni bai eich bod yn dewis blwch tywod arall neu Awtomatig.",
+      "sandboxUnavailableSelectedHelp": "Nid yw'r blwch tywod a ddewiswyd ar gael. Dewiswch flwch tywod arall neu Awtomatig.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Darparwr arall",
+      "sandboxAllocationLegacyLarge": "Cloudflare · Mawr (hen)",
+      "sandboxAllocationLegacySmall": "Cloudflare · Bach (hen)",
+      "sandboxAllocationLegacyShared": "Cloudflare · Mawr · a rennir (hen)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · Canolig",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · Mawr",
+      "sandboxAllocationVercelSmall": "Vercel · Bach",
+      "sandboxAllocationVercelMedium": "Vercel · Canolig",
+      "sandboxAllocationAws4g": "AWS EC2, 2 vCPU, 4 GiB",
+      "sandboxAllocationAws8g": "AWS EC2, 2 vCPU, 8 GiB",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2, 4 vCPU, 8 GiB",
+      "sandboxAllocationAws16g": "AWS EC2, 4 vCPU, 16 GiB"
     }
   },
   "sessionShare": {

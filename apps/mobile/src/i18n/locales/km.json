@@ -5112,7 +5112,32 @@
         "authHeaderRequired": "សូមបញ្ចូលឈ្មោះបឋមកថា។",
         "authSecretRequired": "សូមបញ្ចូលសម្ងាត់រួម។",
         "authSecretTooShort": "ប្រើយ៉ាងតិច 16 តួអក្សរ។"
-      }
+      },
+      "sandbox": "Sandbox របស់ការកេះ",
+      "sandboxAutomatic": "ស្វ័យប្រវត្តិ (លំនាំដើម)",
+      "sandboxHelp": "ស្វ័យប្រវត្តិប្រើលំនាំដើមរបស់ឃ្លាំង និងអង្គការរបស់អ្នក។ ការជ្រើសរើស Sandbox អាចប៉ះពាល់ដល់ថ្លៃ Compute។",
+      "sandboxLoading": "កំពុងផ្ទុកជម្រើស Sandbox...",
+      "sandboxLoadFailed": "មិនអាចផ្ទុកជម្រើស Sandbox បានទេ។ បើកកម្មវិធីជ្រើសរើស ដើម្បីព្យាយាមម្ដងទៀត ឬជ្រើសរើស ស្វ័យប្រវត្តិ។",
+      "sandboxEmpty": "មិនមានជម្រើស Sandbox សម្រាប់អង្គការនេះទេ។",
+      "sandboxUnavailable": "Sandbox ដែលមិនអាចប្រើបាន",
+      "sandboxUnavailableSavedHelp": "Sandbox ដែលបានរក្សាទុកមិនត្រូវបានផ្តល់ជូនទៀតទេ។ វានឹងត្រូវបានរក្សាទុក លុះត្រាតែអ្នកជ្រើសរើស Sandbox ផ្សេងទៀត ឬ ស្វ័យប្រវត្តិ។",
+      "sandboxUnavailableSelectedHelp": "Sandbox ដែលបានជ្រើសរើសមិនអាចប្រើបានទេ។ ជ្រើសរើស Sandbox ផ្សេងទៀត ឬ ស្វ័យប្រវត្តិ។",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "អ្នកផ្តល់សេវាផ្សេងទៀត",
+      "sandboxAllocationLegacyLarge": "Cloudflare · ធំ (បែបចាស់)",
+      "sandboxAllocationLegacySmall": "Cloudflare · តូច (បែបចាស់)",
+      "sandboxAllocationLegacyShared": "Cloudflare · ធំ · ចែករំលែក (បែបចាស់)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · មធ្យម",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · ធំ",
+      "sandboxAllocationVercelSmall": "Vercel · តូច",
+      "sandboxAllocationVercelMedium": "Vercel · មធ្យម",
+      "sandboxAllocationAws4g": "AWS EC2 · ២ vCPU · ៤ GiB",
+      "sandboxAllocationAws8g": "AWS EC2 · ២ vCPU · ៨ GiB",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · ៤ vCPU · ៨ GiB",
+      "sandboxAllocationAws16g": "AWS EC2 · ៤ vCPU · ១៦ GiB"
     }
   },
   "sessionShare": {

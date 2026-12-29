@@ -5112,7 +5112,32 @@
         "authHeaderRequired": "請輸入標頭名稱。",
         "authSecretRequired": "請輸入共用密鑰。",
         "authSecretTooShort": "請使用至少 16 個字元。"
-      }
+      },
+      "sandbox": "觸發器沙箱",
+      "sandboxAutomatic": "自動（預設）",
+      "sandboxHelp": "自動會使用你的儲存庫與組織預設值。選擇沙箱可能會影響運算費用。",
+      "sandboxLoading": "正在載入沙箱選項...",
+      "sandboxLoadFailed": "無法載入沙箱選項。開啟選擇器以重試，或選擇自動。",
+      "sandboxEmpty": "此組織沒有可用的沙箱選項。",
+      "sandboxUnavailable": "無法使用的沙箱",
+      "sandboxUnavailableSavedHelp": "已儲存的沙箱已不再提供。除非你選擇其他沙箱或自動，否則將保留該沙箱。",
+      "sandboxUnavailableSelectedHelp": "所選沙箱無法使用。請選擇其他沙箱或自動。",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "其他供應商",
+      "sandboxAllocationLegacyLarge": "Cloudflare · 大型 (舊版)",
+      "sandboxAllocationLegacySmall": "Cloudflare · 小型 (舊版)",
+      "sandboxAllocationLegacyShared": "Cloudflare · 大型 · 共用 (舊版)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · 中型",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · 大型",
+      "sandboxAllocationVercelSmall": "Vercel · 小型",
+      "sandboxAllocationVercelMedium": "Vercel · 中型",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 個 vCPU · 4 GiB",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 個 vCPU · 8 GiB",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 個 vCPU · 8 GiB",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 個 vCPU · 16 GiB"
     }
   },
   "sessionShare": {

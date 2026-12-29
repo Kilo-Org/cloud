@@ -5199,7 +5199,32 @@
         "authHeaderRequired": "Ampidiro ny anaran'ny lohateny.",
         "authSecretRequired": "Ampidiro ny tsiambaratelo zaraina.",
         "authSecretTooShort": "Mampiasà farafahakeliny 16 tarehintsoratra."
-      }
+      },
+      "sandbox": "Sandbox an'ny fanentanana",
+      "sandboxAutomatic": "Mandeha ho azy (mahazatra)",
+      "sandboxHelp": "Ny safidy mandeha ho azy dia mampiasa ny sanda mahazatra an'ny tahirinao sy ny fikambananao. Ny fisafidianana sandbox dia mety hisy fiantraikany amin'ny saran'ny Compute.",
+      "sandboxLoading": "Mampiditra ny safidy sandbox...",
+      "sandboxLoadFailed": "Tsy nety nampidirina ny safidy sandbox. Sokafy ny mpisafidy mba hanandrana indray, na misafidiana ny mandeha ho azy.",
+      "sandboxEmpty": "Tsy misy safidy sandbox azo ho an'ity fikambanana ity.",
+      "sandboxUnavailable": "sandbox tsy azo ampiasaina",
+      "sandboxUnavailableSavedHelp": "Tsy atolotra intsony ny sandbox voatahiry. Hijanona ihany izy raha tsy misafidy sandbox hafa na ny mandeha ho azy ianao.",
+      "sandboxUnavailableSelectedHelp": "Tsy azo ampiasaina ny sandbox voafidy. Misafidiana sandbox hafa na ny mandeha ho azy.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Mpamatsy hafa",
+      "sandboxAllocationLegacyLarge": "Cloudflare · Lehibe (taloha)",
+      "sandboxAllocationLegacySmall": "Cloudflare · Kely (taloha)",
+      "sandboxAllocationLegacyShared": "Cloudflare · Lehibe · Iombonana (taloha)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · Antonony",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · Lehibe",
+      "sandboxAllocationVercelSmall": "Vercel · Kely",
+      "sandboxAllocationVercelMedium": "Vercel · Antonony",
+      "sandboxAllocationAws4g": "AWS EC2 · vCPU 2 · Fahatsiarovana 4 GiB",
+      "sandboxAllocationAws8g": "AWS EC2 · vCPU 2 · Fahatsiarovana 8 GiB",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · vCPU 4 · Fahatsiarovana 8 GiB",
+      "sandboxAllocationAws16g": "AWS EC2 · vCPU 4 · Fahatsiarovana 16 GiB"
     }
   },
   "sessionShare": {

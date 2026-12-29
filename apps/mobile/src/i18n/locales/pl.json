@@ -5387,7 +5387,32 @@
         "authHeaderRequired": "Wprowadź nazwę nagłówka.",
         "authSecretRequired": "Wprowadź współdzielony sekret.",
         "authSecretTooShort": "Użyj co najmniej 16 znaków."
-      }
+      },
+      "sandbox": "Piaskownica wyzwalacza",
+      "sandboxAutomatic": "Automatyczna (domyślna)",
+      "sandboxHelp": "Automatyczna używa domyślnych ustawień repozytorium i organizacji. Wybór piaskownicy może wpływać na opłaty za moc obliczeniową.",
+      "sandboxLoading": "Ładowanie opcji piaskownicy...",
+      "sandboxLoadFailed": "Nie udało się wczytać opcji piaskownicy. Otwórz listę wyboru, aby spróbować ponownie, lub wybierz opcję automatyczną.",
+      "sandboxEmpty": "Brak dostępnych opcji piaskownicy dla tej organizacji.",
+      "sandboxUnavailable": "niedostępna piaskownica",
+      "sandboxUnavailableSavedHelp": "Zapisana piaskownica nie jest już oferowana. Zostanie zachowana, chyba że wybierzesz inną piaskownicę lub opcję automatyczną.",
+      "sandboxUnavailableSelectedHelp": "Wybrana piaskownica jest niedostępna. Wybierz inną piaskownicę lub opcję automatyczną.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Inny dostawca",
+      "sandboxAllocationLegacyLarge": "Cloudflare · Duża (starsza wersja)",
+      "sandboxAllocationLegacySmall": "Cloudflare · Mała (starsza wersja)",
+      "sandboxAllocationLegacyShared": "Cloudflare · Duża · Współdzielona (starsza wersja)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · Średnia",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · Duża",
+      "sandboxAllocationVercelSmall": "Vercel · Mała",
+      "sandboxAllocationVercelMedium": "Vercel · Średnia",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 vCPU · 4 GiB pamięci RAM",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 vCPU · 8 GiB pamięci RAM",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 vCPU · 8 GiB pamięci RAM",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 vCPU · 16 GiB pamięci RAM"
     }
   },
   "sessionShare": {

@@ -5199,7 +5199,32 @@
         "authHeaderRequired": "હેડરનું નામ દાખલ કરો.",
         "authSecretRequired": "શેર કરેલો સીક્રેટ દાખલ કરો.",
         "authSecretTooShort": "ઓછામાં ઓછા 16 અક્ષરો વાપરો."
-      }
+      },
+      "sandbox": "ટ્રિગર સેન્ડબોક્સ",
+      "sandboxAutomatic": "ઑટોમેટિક (ડિફોલ્ટ)",
+      "sandboxHelp": "ઑટોમેટિક તમારી રિપોઝિટરી અને સંસ્થાના ડિફોલ્ટ્સનો ઉપયોગ કરે છે. સેન્ડબોક્સ પસંદગી કમ્પ્યુટ ચાર્જને અસર કરી શકે છે.",
+      "sandboxLoading": "સેન્ડબોક્સ વિકલ્પો લોડ થઈ રહ્યા છે...",
+      "sandboxLoadFailed": "સેન્ડબોક્સ વિકલ્પો લોડ થઈ શક્યા નથી. ફરી પ્રયાસ કરવા માટે પીકર ખોલો, અથવા ઑટોમેટિક પસંદ કરો.",
+      "sandboxEmpty": "આ સંસ્થા માટે કોઈ સેન્ડબોક્સ વિકલ્પો ઉપલબ્ધ નથી.",
+      "sandboxUnavailable": "અનુપલબ્ધ સેન્ડબોક્સ",
+      "sandboxUnavailableSavedHelp": "સાચવેલું સેન્ડબોક્સ હવે ઑફર થતું નથી. તમે બીજું સેન્ડબોક્સ અથવા ઑટોમેટિક પસંદ ન કરો ત્યાં સુધી તે રાખવામાં આવે છે.",
+      "sandboxUnavailableSelectedHelp": "પસંદ કરેલું સેન્ડબોક્સ ઉપલબ્ધ નથી. બીજું સેન્ડબોક્સ અથવા ઑટોમેટિક પસંદ કરો.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "અન્ય પ્રદાતા",
+      "sandboxAllocationLegacyLarge": "Cloudflare · મોટું (લેગસી)",
+      "sandboxAllocationLegacySmall": "Cloudflare · નાનું (લેગસી)",
+      "sandboxAllocationLegacyShared": "Cloudflare · મોટું · શેર કરેલું (લેગસી)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · મધ્યમ",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · મોટું",
+      "sandboxAllocationVercelSmall": "Vercel · નાનું",
+      "sandboxAllocationVercelMedium": "Vercel · મધ્યમ",
+      "sandboxAllocationAws4g": "AWS EC2 · ૨ vCPU · ૪ GiB",
+      "sandboxAllocationAws8g": "AWS EC2 · ૨ vCPU · ૮ GiB",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · ૪ vCPU · ૮ GiB",
+      "sandboxAllocationAws16g": "AWS EC2 · ૪ vCPU · ૧૬ GiB"
     }
   },
   "sessionShare": {

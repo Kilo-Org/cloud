@@ -5199,7 +5199,32 @@
         "authHeaderRequired": "தலைப்பின் பெயரை உள்ளிடவும்.",
         "authSecretRequired": "பகிரப்பட்ட ரகசியத்தை உள்ளிடவும்.",
         "authSecretTooShort": "குறைந்தது 16 எழுத்துகளைப் பயன்படுத்தவும்."
-      }
+      },
+      "sandbox": "தூண்டி சாண்ட்பாக்ஸ்",
+      "sandboxAutomatic": "தானியங்கு (இயல்புநிலை)",
+      "sandboxHelp": "தானியக்கம் உங்கள் களஞ்சியம் மற்றும் நிறுவன இயல்புநிலைகளைப் பயன்படுத்துகிறது. சாண்ட்பாக்ஸ் தேர்வு கம்ப்யூட் கட்டணங்களைப் பாதிக்கலாம்.",
+      "sandboxLoading": "சாண்ட்பாக்ஸ் விருப்பங்கள் ஏற்றப்படுகின்றன...",
+      "sandboxLoadFailed": "சாண்ட்பாக்ஸ் விருப்பங்களை ஏற்ற முடியவில்லை. மீண்டும் முயல தேர்வியைத் திறக்கவும், அல்லது தானியக்கத்தைத் தேர்ந்தெடுக்கவும்.",
+      "sandboxEmpty": "இந்த நிறுவனத்திற்கு சாண்ட்பாக்ஸ் விருப்பங்கள் எதுவும் கிடைக்கவில்லை.",
+      "sandboxUnavailable": "கிடைக்காத சாண்ட்பாக்ஸ்",
+      "sandboxUnavailableSavedHelp": "சேமித்த சாண்ட்பாக்ஸ் இனி வழங்கப்படுவதில்லை. நீங்கள் வேறு சாண்ட்பாக்ஸையோ அல்லது தானியக்கத்தையோ தேர்ந்தெடுக்காதவரை அது வைக்கப்படும்.",
+      "sandboxUnavailableSelectedHelp": "தேர்ந்தெடுத்த சாண்ட்பாக்ஸ் கிடைக்கவில்லை. வேறு சாண்ட்பாக்ஸையோ அல்லது தானியக்கத்தையோ தேர்ந்தெடுக்கவும்.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "மற்ற வழங்குநர்",
+      "sandboxAllocationLegacyLarge": "Cloudflare · பெரிய (பழைய)",
+      "sandboxAllocationLegacySmall": "Cloudflare · சிறிய (பழைய)",
+      "sandboxAllocationLegacyShared": "Cloudflare · பெரிய · பொதுவான (பழைய)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · நடுத்தர",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · பெரிய",
+      "sandboxAllocationVercelSmall": "Vercel · சிறிய",
+      "sandboxAllocationVercelMedium": "Vercel · நடுத்தர",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 மெய்நிகர் CPU · 4 GiB",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 மெய்நிகர் CPU · 8 GiB",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 மெய்நிகர் CPU · 8 GiB",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 மெய்நிகர் CPU · 16 GiB"
     }
   },
   "sessionShare": {

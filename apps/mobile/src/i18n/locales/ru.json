@@ -5387,7 +5387,32 @@
         "authHeaderRequired": "Введите имя заголовка.",
         "authSecretRequired": "Введите общий секрет.",
         "authSecretTooShort": "Используйте не менее 16 символов."
-      }
+      },
+      "sandbox": "Песочница триггера",
+      "sandboxAutomatic": "Автоматически (по умолчанию)",
+      "sandboxHelp": "При выборе варианта «Автоматически» используются настройки по умолчанию вашего репозитория и организации. Выбор песочницы может повлиять на расходы на вычислительные ресурсы.",
+      "sandboxLoading": "Загружаются варианты песочницы...",
+      "sandboxLoadFailed": "Не удалось загрузить варианты песочницы. Откройте список, чтобы повторить попытку, или выберите «Автоматически».",
+      "sandboxEmpty": "Для этой организации нет доступных вариантов песочницы.",
+      "sandboxUnavailable": "недоступная песочница",
+      "sandboxUnavailableSavedHelp": "Сохранённая песочница больше не предлагается. Она сохранится, если вы не выберете другую песочницу или вариант «Автоматически».",
+      "sandboxUnavailableSelectedHelp": "Выбранная песочница недоступна. Выберите другую песочницу или вариант «Автоматически».",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Другой провайдер",
+      "sandboxAllocationLegacyLarge": "Cloudflare · Большая (устаревшая)",
+      "sandboxAllocationLegacySmall": "Cloudflare · Маленькая (устаревшая)",
+      "sandboxAllocationLegacyShared": "Cloudflare · Большая · Общая (устаревшая)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · Средняя",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · Большая",
+      "sandboxAllocationVercelSmall": "Vercel · Маленькая",
+      "sandboxAllocationVercelMedium": "Vercel · Средняя",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 vCPU · 4 ГиБ",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 vCPU · 8 ГиБ",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 vCPU · 8 ГиБ",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 vCPU · 16 ГиБ"
     }
   },
   "sessionShare": {

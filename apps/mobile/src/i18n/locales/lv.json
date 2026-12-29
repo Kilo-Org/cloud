@@ -5293,7 +5293,32 @@
         "authHeaderRequired": "Ievadiet galvenes nosaukumu.",
         "authSecretRequired": "Ievadiet koplietoto noslēpumu.",
         "authSecretTooShort": "Izmantojiet vismaz 16 rakstzīmes."
-      }
+      },
+      "sandbox": "Trigerā smilškaste",
+      "sandboxAutomatic": "Automātiski (noklusējums)",
+      "sandboxHelp": "Automātiski izmanto jūsu repozitorija un organizācijas noklusējuma iestatījumus. Smilškastes izvēle var ietekmēt maksu par skaitļošanas resursiem.",
+      "sandboxLoading": "Notiek smilškastes opciju ielāde...",
+      "sandboxLoadFailed": "Neizdevās ielādēt smilškastes opcijas. Atveriet atlasītāju, lai mēģinātu vēlreiz, vai izvēlieties Automātiski.",
+      "sandboxEmpty": "Šai organizācijai nav pieejamu smilškastes opciju.",
+      "sandboxUnavailable": "nepieejama smilškaste",
+      "sandboxUnavailableSavedHelp": "Saglabātā smilškaste vairs netiek piedāvāta. Tā tiek saglabāta, ja vien neizvēlaties citu smilškasti vai Automātiski.",
+      "sandboxUnavailableSelectedHelp": "Izvēlētā smilškaste nav pieejama. Izvēlieties citu smilškasti vai Automātiski.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Cits pakalpojumu sniedzējs",
+      "sandboxAllocationLegacyLarge": "Cloudflare · Liela (mantotā)",
+      "sandboxAllocationLegacySmall": "Cloudflare · Maza (mantotā)",
+      "sandboxAllocationLegacyShared": "Cloudflare · Liela · Kopīga (mantotā)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · Vidēja",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · Liela",
+      "sandboxAllocationVercelSmall": "Vercel · Maza",
+      "sandboxAllocationVercelMedium": "Vercel · Vidēja",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 vCPU · 4 GiB atmiņas",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 vCPU · 8 GiB atmiņas",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 vCPU · 8 GiB atmiņas",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 vCPU · 16 GiB atmiņas"
     }
   },
   "sessionShare": {

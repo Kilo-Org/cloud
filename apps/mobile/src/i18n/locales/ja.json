@@ -5112,7 +5112,32 @@
         "authHeaderRequired": "ヘッダー名を入力してください。",
         "authSecretRequired": "共有シークレットを入力してください。",
         "authSecretTooShort": "16文字以上使用してください。"
-      }
+      },
+      "sandbox": "トリガーサンドボックス",
+      "sandboxAutomatic": "自動（デフォルト）",
+      "sandboxHelp": "自動ではリポジトリと組織のデフォルト設定が使用されます。サンドボックスの選択はコンピュート料金に影響する可能性があります。",
+      "sandboxLoading": "サンドボックスのオプションを読み込んでいます...",
+      "sandboxLoadFailed": "サンドボックスのオプションを読み込めませんでした。ピッカーを開いて再試行するか、自動を選択してください。",
+      "sandboxEmpty": "この組織では利用可能なサンドボックスのオプションがありません。",
+      "sandboxUnavailable": "利用できないサンドボックス",
+      "sandboxUnavailableSavedHelp": "保存されたサンドボックスはもう提供されていません。別のサンドボックスまたは自動を選択するまで保持されます。",
+      "sandboxUnavailableSelectedHelp": "選択したサンドボックスは利用できません。別のサンドボックスまたは自動を選択してください。",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "その他のプロバイダー",
+      "sandboxAllocationLegacyLarge": "Cloudflare · 大サイズ (レガシー)",
+      "sandboxAllocationLegacySmall": "Cloudflare · 小サイズ (レガシー)",
+      "sandboxAllocationLegacyShared": "Cloudflare · 大サイズ · 共有 (レガシー)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · 中サイズ",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · 大サイズ",
+      "sandboxAllocationVercelSmall": "Vercel · 小サイズ",
+      "sandboxAllocationVercelMedium": "Vercel · 中サイズ",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 vCPU · メモリ 4 GiB",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 vCPU · メモリ 8 GiB",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 vCPU · メモリ 8 GiB",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 vCPU · メモリ 16 GiB"
     }
   },
   "sessionShare": {

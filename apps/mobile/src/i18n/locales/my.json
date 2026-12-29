@@ -5117,7 +5117,32 @@
         "authHeaderRequired": "ခေါင်းစီးအမည် ထည့်ပါ။",
         "authSecretRequired": "မျှဝေလျှို့ဝှက်ချက် ထည့်ပါ။",
         "authSecretTooShort": "အနည်းဆုံး စာလုံး 16 လုံး သုံးပါ။"
-      }
+      },
+      "sandbox": "အစပျိုးချက် ဆင်းဘောက်စ်",
+      "sandboxAutomatic": "အလိုအလျောက် (မူလသတ်မှတ်ချက်)",
+      "sandboxHelp": "အလိုအလျောက်သည် သင့် repository နှင့် အဖွဲ့အစည်း၏ ပုံသေတန်ဖိုးများကို အသုံးပြုပါသည်။ ဆင်းဘောက်စ် ရွေးချယ်မှုသည် ကွန်ပျုတ် ကုန်ကျငွေများကို သက်ရောက်နိုင်ပါသည်။",
+      "sandboxLoading": "ဆင်းဘောက်စ် ရွေးချယ်စရာများကို တင်နေပါသည်...",
+      "sandboxLoadFailed": "ဆင်းဘောက်စ် ရွေးချယ်စရာများကို မတင်နိုင်ပါ။ ထပ်စမ်းကြည့်ရန် ရွေးချယ်ကိရိယာကို ဖွင့်ပါ၊ သို့မဟုတ် အလိုအလျောက်ကို ရွေးချယ်ပါ။",
+      "sandboxEmpty": "ဤအဖွဲ့အစည်းအတွက် ရရှိနိုင်သော ဆင်းဘောက်စ် ရွေးချယ်စရာများ မရှိပါ။",
+      "sandboxUnavailable": "မရရှိနိုင်သော ဆင်းဘောက်စ်",
+      "sandboxUnavailableSavedHelp": "သိမ်းဆည်းထားသော ဆင်းဘောက်စ်ကို နောက်ထပ် မရရှိနိုင်တော့ပါ။ အခြား ဆင်းဘောက်စ် သို့မဟုတ် အလိုအလျောက်ကို မရွေးချယ်ပါက ၎င်းကို ဆက်လက် သိမ်းထားပါမည်။",
+      "sandboxUnavailableSelectedHelp": "ရွေးချယ်ထားသော ဆင်းဘောက်စ်မှာ မရရှိနိုင်ပါ။ အခြား ဆင်းဘောက်စ် သို့မဟုတ် အလိုအလျောက်ကို ရွေးချယ်ပါ။",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "အခြား ပံ့သတ်သမား",
+      "sandboxAllocationLegacyLarge": "Cloudflare · အကြီးစား (အဟောင်း)",
+      "sandboxAllocationLegacySmall": "Cloudflare · အသေးစား (အဟောင်း)",
+      "sandboxAllocationLegacyShared": "Cloudflare · အကြီးစား · မျှဝေသုံး (အဟောင်း)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · အလတ်စား",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · အကြီးစား",
+      "sandboxAllocationVercelSmall": "Vercel · အသေးစား",
+      "sandboxAllocationVercelMedium": "Vercel · အလတ်စား",
+      "sandboxAllocationAws4g": "AWS EC2 · ၂ vCPU · ၄ GiB",
+      "sandboxAllocationAws8g": "AWS EC2 · ၂ vCPU · ၈ GiB",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · ၄ vCPU · ၈ GiB",
+      "sandboxAllocationAws16g": "AWS EC2 · ၄ vCPU · ၁၆ GiB"
     }
   },
   "sessionShare": {

@@ -5199,7 +5199,32 @@
         "authHeaderRequired": "Εισαγάγετε το όνομα κεφαλίδας.",
         "authSecretRequired": "Εισαγάγετε το κοινόχρηστο μυστικό.",
         "authSecretTooShort": "Χρησιμοποιήστε τουλάχιστον 16 χαρακτήρες."
-      }
+      },
+      "sandbox": "Sandbox εναύσματος",
+      "sandboxAutomatic": "Αυτόματο (προεπιλογή)",
+      "sandboxHelp": "Το Αυτόματο χρησιμοποιεί τις προεπιλογές του αποθετηρίου και του οργανισμού σας. Η επιλογή του sandbox μπορεί να επηρεάσει τις χρεώσεις Compute.",
+      "sandboxLoading": "Φόρτωση επιλογών sandbox...",
+      "sandboxLoadFailed": "Δεν ήταν δυνατή η φόρτωση των επιλογών sandbox. Ανοίξτε το πρόγραμμα επιλογής για να δοκιμάσετε ξανά ή επιλέξτε Αυτόματο.",
+      "sandboxEmpty": "Δεν υπάρχουν διαθέσιμες επιλογές sandbox για αυτόν τον οργανισμό.",
+      "sandboxUnavailable": "μη διαθέσιμο sandbox",
+      "sandboxUnavailableSavedHelp": "Το αποθηκευμένο sandbox δεν προσφέρεται πλέον. Διατηρείται εκτός αν επιλέξετε άλλο sandbox ή Αυτόματο.",
+      "sandboxUnavailableSelectedHelp": "Το επιλεγμένο sandbox δεν είναι διαθέσιμο. Επιλέξτε άλλο sandbox ή Αυτόματο.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Άλλος πάροχος",
+      "sandboxAllocationLegacyLarge": "Cloudflare · Μεγάλο (παλαιό)",
+      "sandboxAllocationLegacySmall": "Cloudflare · Μικρό (παλαιό)",
+      "sandboxAllocationLegacyShared": "Cloudflare · Μεγάλο · Κοινόχρηστο (παλαιό)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · Μεσαίο",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · Μεγάλο",
+      "sandboxAllocationVercelSmall": "Vercel · Μικρό",
+      "sandboxAllocationVercelMedium": "Vercel · Μεσαίο",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 πυρήνες vCPU · 4 GiB",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 πυρήνες vCPU · 8 GiB",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 πυρήνες vCPU · 8 GiB",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 πυρήνες vCPU · 16 GiB"
     }
   },
   "sessionShare": {

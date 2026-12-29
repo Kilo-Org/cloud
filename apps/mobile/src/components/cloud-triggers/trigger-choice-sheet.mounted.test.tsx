@@ -25,6 +25,9 @@ vi.mock('@/components/agents/session-page-sheet', async () => {
 });
 vi.mock('@/components/sheet-header', () => ({ SheetHeader: 'SheetHeader' }));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
+vi.mock('@/components/empty-state', () => ({ EmptyState: 'EmptyState' }));
+vi.mock('@/components/ui/icons', () => ({ Inbox: 'Inbox' }));
+vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/choice-row', () => ({ ChoiceRow: 'ChoiceRow' }));
 vi.mock('@/components/ui/row-group', () => ({ RowGroup: 'RowGroup' }));
 vi.mock('@/components/ui/row-skeleton', () => ({ RowSkeleton: 'RowSkeleton' }));
@@ -80,6 +83,25 @@ describe('trigger choice sheet states', () => {
         (error.props.onRetry as () => void)();
       });
       expect(onRetry).toHaveBeenCalledTimes(1);
+    } finally {
+      act(() => {
+        view.renderer.unmount();
+      });
+    }
+  });
+
+  it('renders the empty copy as centered muted body text', async () => {
+    const view = await renderSheet({ emptyMessage: 'No sandbox options are available.' });
+    try {
+      const { root } = view.renderer;
+      const [empty] = root.findAll(node => Object.is(node.type, 'EmptyState'));
+      if (!empty) {
+        throw new Error('expected the empty message to render an empty state');
+      }
+      expect(empty.props.title).toBe('No sandbox options are available.');
+      expect(empty.props.align).toBeUndefined();
+      expect(empty.props.titleClassName).toBe('text-sm font-normal text-muted-foreground');
+      expect(root.findAll(node => Object.is(node.type, 'ChoiceRow'))).toHaveLength(options.length);
     } finally {
       act(() => {
         view.renderer.unmount();

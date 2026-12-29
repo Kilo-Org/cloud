@@ -5199,7 +5199,32 @@
         "authHeaderRequired": "ශීර්ෂ නම ඇතුළත් කරන්න෴",
         "authSecretRequired": "හවුල් රහස ඇතුළත් කරන්න෴",
         "authSecretTooShort": "අවම වශයෙන් අක්ෂර 16ක් භාවිත කරන්න෴"
-      }
+      },
+      "sandbox": "ට්‍රිගර් සැන්ඩ්බොක්ස්",
+      "sandboxAutomatic": "ස්වයංක්‍රීය (පෙරනිමි)",
+      "sandboxHelp": "ස්වයංක්‍රීයය ඔබගේ ගබඩාවේ සහ සංවිධානයේ පෙරනිමි සැකසුම් භාවිතා කරයි. සැන්ඩ්බොක්ස් තේරීම කම්පියුට් ගාස්තු වලට බලපෑම් කළ හැක.",
+      "sandboxLoading": "සැන්ඩ්බොක්ස් විකල්ප පූරණය වෙමින් ඇත...",
+      "sandboxLoadFailed": "සැන්ඩ්බොක්ස් විකල්ප පූරණය කළ නොහැකි විය. නැවත උත්සාහ කිරීමට තේරීම විවෘත කරන්න, නැතහොත් ස්වයංක්‍රීය තෝරන්න.",
+      "sandboxEmpty": "මෙම සංවිධානය සඳහා සැන්ඩ්බොක්ස් විකල්ප කිසිවක් ලබා ගත නොහැක.",
+      "sandboxUnavailable": "නොලබන සැන්ඩ්බොක්ස්",
+      "sandboxUnavailableSavedHelp": "සුරකින ලද සැන්ඩ්බොක්ස් තවදුරටත් ලබා දෙන්නේ නැත. ඔබ වෙනත් සැන්ඩ්බොක්ස් එකක් හෝ ස්වයංක්‍රීය නොතෝරන්නේ නම් එය තබා ගනු ලැබේ.",
+      "sandboxUnavailableSelectedHelp": "තෝරාගත් සැන්ඩ්බොක්ස් ලබා ගත නොහැක. වෙනත් සැන්ඩ්බොක්ස් එකක් හෝ ස්වයංක්‍රීය තෝරන්න.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "වෙනත් සැපයුම්කරු",
+      "sandboxAllocationLegacyLarge": "Cloudflare · විශාල (පැරණි)",
+      "sandboxAllocationLegacySmall": "Cloudflare · කුඩා (පැරණි)",
+      "sandboxAllocationLegacyShared": "Cloudflare · විශාල · බෙදාගත් (පැරණි)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · මධ්‍යම",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · විශාල",
+      "sandboxAllocationVercelSmall": "Vercel · කුඩා",
+      "sandboxAllocationVercelMedium": "Vercel · මධ්‍යම",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 අතථ්‍ය CPU · 4 GiB",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 අතථ්‍ය CPU · 8 GiB",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 අතථ්‍ය CPU · 8 GiB",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 අතථ්‍ය CPU · 16 GiB"
     }
   },
   "sessionShare": {

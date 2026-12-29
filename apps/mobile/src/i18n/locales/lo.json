@@ -5116,7 +5116,32 @@
         "authHeaderRequired": "ປ້ອນຊື່ຫົວຂໍ້.",
         "authSecretRequired": "ປ້ອນຄວາມລັບທີ່ແບ່ງປັນ.",
         "authSecretTooShort": "ໃຊ້ຢ່າງໜ້ອຍ 16 ຕົວອັກສອນ."
-      }
+      },
+      "sandbox": "Sandbox ຂອງຕົວກະຕຸ້ນ",
+      "sandboxAutomatic": "ອັດຕະໂນມັດ (ຄ່າເລີ່ມຕົ້ນ)",
+      "sandboxHelp": "ອັດຕະໂນມັດໃຊ້ຄ່າເລີ່ມຕົ້ນຂອງ repository ແລະ ອົງການຂອງທ່ານ. ການເລືອກ Sandbox ອາດສົ່ງຜົນຕໍ່ຄ່າໃຊ້ຈ່າຍຂອງ Compute.",
+      "sandboxLoading": "ກຳລັງໂຫຼດຕົວເລືອກ Sandbox...",
+      "sandboxLoadFailed": "ບໍ່ສາມາດໂຫຼດຕົວເລືອກ Sandbox ໄດ້. ເປີດຕົວເລືອກ Sandbox ເພື່ອລອງອີກຄັ້ງ ຫຼື ເລືອກ ອັດຕະໂນມັດ.",
+      "sandboxEmpty": "ບໍ່ມີຕົວເລືອກ Sandbox ສຳລັບອົງການນີ້.",
+      "sandboxUnavailable": "Sandbox ທີ່ບໍ່ມີໃຫ້ໃຊ້",
+      "sandboxUnavailableSavedHelp": "Sandbox ທີ່ບັນທຶກໄວ້ ບໍ່ມີໃຫ້ເລືອກອີກຕໍ່ໄປ. ມັນຈະຖືກເກັບໄວ້ ເວັ້ນແຕ່ທ່ານເລືອກ Sandbox ອື່ນ ຫຼື ອັດຕະໂນມັດ.",
+      "sandboxUnavailableSelectedHelp": "Sandbox ທີ່ເລືອກ ບໍ່ມີໃຫ້ໃຊ້. ເລືອກ Sandbox ອື່ນ ຫຼື ອັດຕະໂນມັດ.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "ຜູ້ໃຫ້ບໍລິການອື່ນ",
+      "sandboxAllocationLegacyLarge": "Cloudflare · ຂະໜາດໃຫຍ່ (ຮຸ່ນເກົ່າ)",
+      "sandboxAllocationLegacySmall": "Cloudflare · ຂະໜາດນ້ອຍ (ຮຸ່ນເກົ່າ)",
+      "sandboxAllocationLegacyShared": "Cloudflare · ຂະໜາດໃຫຍ່ · ໃຊ້ຮ່ວມກັນ (ຮຸ່ນເກົ່າ)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · ຂະໜາດກາງ",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · ຂະໜາດໃຫຍ່",
+      "sandboxAllocationVercelSmall": "Vercel · ຂະໜາດນ້ອຍ",
+      "sandboxAllocationVercelMedium": "Vercel · ຂະໜາດກາງ",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 vCPU · ຄວາມຈຳ 4 GiB",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 vCPU · ຄວາມຈຳ 8 GiB",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 vCPU · ຄວາມຈຳ 8 GiB",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 vCPU · ຄວາມຈຳ 16 GiB"
     }
   },
   "sessionShare": {

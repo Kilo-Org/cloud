@@ -5199,7 +5199,32 @@
         "authHeaderRequired": "Antre non antèt la.",
         "authSecretRequired": "Antre sekrè pataje a.",
         "authSecretTooShort": "Sèvi ak omwen 16 karaktè."
-      }
+      },
+      "sandbox": "Sandbox deklanchè",
+      "sandboxAutomatic": "Otomatik (pa defo)",
+      "sandboxHelp": "Otomatik sèvi ak valè pa defo depo ou a ak òganizasyon ou a. Chwa sandbox la ka afekte frè Compute yo.",
+      "sandboxLoading": "Chajman opsyon sandbox yo...",
+      "sandboxLoadFailed": "Opsyon sandbox yo pa t ka chaje. Louvri selektè a pou w reeseye, oswa chwazi Otomatik.",
+      "sandboxEmpty": "Pa gen okenn opsyon sandbox ki disponib pou òganizasyon sa a.",
+      "sandboxUnavailable": "sandbox pa disponib",
+      "sandboxUnavailableSavedHelp": "Sandbox anrejistre a pa ofri ankò. Li ap rete menm jan an sof si ou chwazi yon lòt sandbox oswa Otomatik.",
+      "sandboxUnavailableSelectedHelp": "Sandbox ou chwazi a pa disponib. Chwazi yon lòt sandbox oswa Otomatik.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Lòt founisè",
+      "sandboxAllocationLegacyLarge": "Cloudflare · Gwo (legacy)",
+      "sandboxAllocationLegacySmall": "Cloudflare · Ti (legacy)",
+      "sandboxAllocationLegacyShared": "Cloudflare · Gwo · Pataje (legacy)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · Mwayen",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · Gwo",
+      "sandboxAllocationVercelSmall": "Vercel · Ti",
+      "sandboxAllocationVercelMedium": "Vercel · Mwayen",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 CPU vityèl · 4 GiB",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 CPU vityèl · 8 GiB",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 CPU vityèl · 8 GiB",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 CPU vityèl · 16 GiB"
     }
   },
   "sessionShare": {

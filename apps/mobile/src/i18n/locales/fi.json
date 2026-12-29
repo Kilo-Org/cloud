@@ -5199,7 +5199,32 @@
         "authHeaderRequired": "Anna otsakkeen nimi.",
         "authSecretRequired": "Anna jaettu salaisuus.",
         "authSecretTooShort": "Käytä vähintään 16 merkkiä."
-      }
+      },
+      "sandbox": "Liipaisimen hiekkalaatikko",
+      "sandboxAutomatic": "Automaattinen (oletus)",
+      "sandboxHelp": "Automaattinen käyttää arkistosi ja organisaatiosi oletusasetuksia. Hiekkalaatikon valinta voi vaikuttaa laskentakuluihin.",
+      "sandboxLoading": "Ladataan hiekkalaatikon vaihtoehtoja...",
+      "sandboxLoadFailed": "Hiekkalaatikon vaihtoehtoja ei voitu ladata. Avaa valitsin ja yritä uudelleen tai valitse Automaattinen.",
+      "sandboxEmpty": "Tälle organisaatiolle ei ole saatavilla hiekkalaatikon vaihtoehtoja.",
+      "sandboxUnavailable": "hiekkalaatikko ei käytettävissä",
+      "sandboxUnavailableSavedHelp": "Tallennettu hiekkalaatikko ei ole enää saatavilla. Se säilytetään, ellet valitse toista hiekkalaatikkoa tai Automaattista.",
+      "sandboxUnavailableSelectedHelp": "Valittu hiekkalaatikko ei ole saatavilla. Valitse toinen hiekkalaatikko tai Automaattinen.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Muu palveluntarjoaja",
+      "sandboxAllocationLegacyLarge": "Cloudflare · Suuri (vanha)",
+      "sandboxAllocationLegacySmall": "Cloudflare · Pieni (vanha)",
+      "sandboxAllocationLegacyShared": "Cloudflare · Suuri · Jaettu (vanha)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · Keskikokoinen",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · Suuri",
+      "sandboxAllocationVercelSmall": "Vercel · Pieni",
+      "sandboxAllocationVercelMedium": "Vercel · Keskikokoinen",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 vCPU-ydintä · 4 GiB muistia",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 vCPU-ydintä · 8 GiB muistia",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 vCPU-ydintä · 8 GiB muistia",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 vCPU-ydintä · 16 GiB muistia"
     }
   },
   "sessionShare": {

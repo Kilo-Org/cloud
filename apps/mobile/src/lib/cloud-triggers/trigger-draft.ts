@@ -19,6 +19,7 @@ import {
   type inferRouterOutputs,
   type MobileRouter,
 } from '@kilocode/trpc/mobile';
+import { type SandboxAllocation } from '@kilocode/app-shared/cloud-agent';
 import {
   isValidWebhookTriggerMode,
   meetsWebhookSecretStrength,
@@ -63,6 +64,7 @@ export type TriggerDraft = Readonly<{
   prompt: string;
   environmentId: string | null;
   profileId: string | null;
+  sandboxAllocation: SandboxAllocation | null;
   /** The body schema as the person typed it; an empty string is no schema. */
   bodySchemaJson: string;
   autoCommit: boolean;
@@ -128,6 +130,7 @@ export function createTriggerDraft(timezone: string): TriggerDraft {
     prompt: defaultPrompt('webhook'),
     environmentId: null,
     profileId: null,
+    sandboxAllocation: null,
     bodySchemaJson: '',
     autoCommit: false,
     condenseOnComplete: false,
@@ -167,6 +170,7 @@ export function triggerDraftFromDetail(detail: CloudTriggerDetail): TriggerDraft
     prompt: detail.promptTemplate,
     environmentId: detail.environmentId ?? null,
     profileId: detail.profileId ?? null,
+    sandboxAllocation: detail.sandboxAllocation ?? null,
     bodySchemaJson: detail.bodySchema ? JSON.stringify(detail.bodySchema, null, 2) : '',
     autoCommit: detail.autoCommit ?? false,
     condenseOnComplete: detail.condenseOnComplete ?? false,
@@ -285,6 +289,7 @@ export function buildCreateInput(
     promptTemplate: draft.prompt.trim(),
     environmentId: draft.environmentId,
     profileId: draft.profileId,
+    ...(draft.sandboxAllocation === null ? {} : { sandboxAllocation: draft.sandboxAllocation }),
     ...(!isScheduled && bodySchema !== null ? { bodySchema } : {}),
     autoCommit: draft.autoCommit,
     condenseOnComplete: draft.condenseOnComplete,
@@ -302,7 +307,12 @@ export function buildCreateInput(
  */
 export function buildUpdateInput(
   draft: TriggerDraft,
-  context: Readonly<{ triggerId: string; organizationId?: string; authConfigured: boolean }>
+  context: Readonly<{
+    triggerId: string;
+    organizationId?: string;
+    authConfigured: boolean;
+    initialSandboxAllocation?: SandboxAllocation | null;
+  }>
 ): CloudTriggerUpdateInput | null {
   const isScheduled = draft.activation === 'scheduled';
   const bodySchema = readBodySchema(draft.bodySchemaJson);
@@ -331,6 +341,9 @@ export function buildUpdateInput(
     promptTemplate: draft.prompt.trim(),
     environmentId: draft.environmentId,
     profileId: draft.profileId,
+    ...(draft.sandboxAllocation === (context.initialSandboxAllocation ?? null)
+      ? {}
+      : { sandboxAllocation: draft.sandboxAllocation }),
     ...(!isScheduled ? { bodySchema } : {}),
     autoCommit: draft.autoCommit,
     condenseOnComplete: draft.condenseOnComplete,

@@ -5199,7 +5199,32 @@
         "authHeaderRequired": "Ilagay ang pangalan ng header.",
         "authSecretRequired": "Ilagay ang pinagsasaluhang sekreto.",
         "authSecretTooShort": "Gumamit ng hindi bababa sa 16 na karakter."
-      }
+      },
+      "sandbox": "Sandbox ng pampapagana",
+      "sandboxAutomatic": "Awtomatiko (default)",
+      "sandboxHelp": "Gumagamit ang Awtomatiko ng mga default ng iyong repository at organisasyon. Maaaring makaapekto ang pagpili ng sandbox sa mga singil sa Compute.",
+      "sandboxLoading": "Naglo-load ng mga opsyon ng sandbox...",
+      "sandboxLoadFailed": "Hindi ma-load ang mga opsyon ng sandbox. Buksan ang tagapili upang subukang muli, o piliin ang Awtomatiko.",
+      "sandboxEmpty": "Walang magagamit na mga opsyon ng sandbox para sa organisasyong ito.",
+      "sandboxUnavailable": "hindi magagamit na sandbox",
+      "sandboxUnavailableSavedHelp": "Hindi na inaalok ang naka-save na sandbox. Mananatili ito maliban kung pipili ka ng ibang sandbox o ng Awtomatiko.",
+      "sandboxUnavailableSelectedHelp": "Hindi magagamit ang napiling sandbox. Piliin ang ibang sandbox o ang Awtomatiko.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Ibang provider",
+      "sandboxAllocationLegacyLarge": "Cloudflare · Malaki (legacy)",
+      "sandboxAllocationLegacySmall": "Cloudflare · Maliit (legacy)",
+      "sandboxAllocationLegacyShared": "Cloudflare · Malaki · Ibinabahagi (legacy)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · Katamtaman",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · Malaki",
+      "sandboxAllocationVercelSmall": "Vercel · Maliit",
+      "sandboxAllocationVercelMedium": "Vercel · Katamtaman",
+      "sandboxAllocationAws4g": "AWS EC2 · Dalawang vCPU · 4 GiB",
+      "sandboxAllocationAws8g": "AWS EC2 · Dalawang vCPU · 8 GiB",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · Apat na vCPU · 8 GiB",
+      "sandboxAllocationAws16g": "AWS EC2 · Apat na vCPU · 16 GiB"
     }
   },
   "sessionShare": {

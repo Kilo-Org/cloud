@@ -5575,7 +5575,32 @@
         "authHeaderRequired": "أدخل اسم الترويسة.",
         "authSecretRequired": "أدخل السر المشترك.",
         "authSecretTooShort": "استخدم 16 حرفاً على الأقل."
-      }
+      },
+      "sandbox": "الصندوق الرملي للمشغّل",
+      "sandboxAutomatic": "تلقائي (افتراضي)",
+      "sandboxHelp": "يستخدم الخيار التلقائي الإعدادات الافتراضية لمستودعك ومؤسستك. قد يؤثر اختيار الصندوق الرملي على رسوم الحوسبة.",
+      "sandboxLoading": "جارٍ تحميل خيارات الصندوق الرملي...",
+      "sandboxLoadFailed": "تعذّر تحميل خيارات الصندوق الرملي. افتح المنتقي لإعادة المحاولة، أو اختر الخيار التلقائي.",
+      "sandboxEmpty": "لا توجد خيارات صندوق رملي متاحة لهذه المؤسسة.",
+      "sandboxUnavailable": "صندوق رملي غير متاح",
+      "sandboxUnavailableSavedHelp": "لم يعد الصندوق الرملي المحفوظ متاحًا. سيتم الاحتفاظ به ما لم تختر صندوقًا رمليًا آخر أو الخيار التلقائي.",
+      "sandboxUnavailableSelectedHelp": "الصندوق الرملي المحدد غير متاح. اختر صندوقًا رمليًا آخر أو الخيار التلقائي.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "حاويات Cloudflare",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "مزود آخر",
+      "sandboxAllocationLegacyLarge": "Cloudflare · كبير (قديم)",
+      "sandboxAllocationLegacySmall": "Cloudflare · صغير (قديم)",
+      "sandboxAllocationLegacyShared": "Cloudflare · كبير · مشترك (قديم)",
+      "sandboxAllocationContainersMedium": "حاويات Cloudflare · متوسط",
+      "sandboxAllocationContainersLarge": "حاويات Cloudflare · كبير",
+      "sandboxAllocationVercelSmall": "Vercel · صغير",
+      "sandboxAllocationVercelMedium": "Vercel · متوسط",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 وحدة vCPU · ذاكرة 4 GiB",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 وحدة vCPU · ذاكرة 8 GiB",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 وحدة vCPU · ذاكرة 8 GiB",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 وحدة vCPU · ذاكرة 16 GiB"
     }
   },
   "sessionShare": {

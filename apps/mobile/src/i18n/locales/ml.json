@@ -5199,7 +5199,32 @@
         "authHeaderRequired": "ഹെഡർ നാമം നൽകുക.",
         "authSecretRequired": "പങ്കിട്ട രഹസ്യം നൽകുക.",
         "authSecretTooShort": "കുറഞ്ഞത് 16 പ്രതീകങ്ങൾ ഉപയോഗിക്കുക."
-      }
+      },
+      "sandbox": "ട്രിഗർ സാൻഡ്ബോക്സ്",
+      "sandboxAutomatic": "ഓട്ടോമാറ്റിക് (സ്ഥിരസ്ഥിതി)",
+      "sandboxHelp": "ഓട്ടോമാറ്റിക് നിങ്ങളുടെ റിപ്പോസിറ്ററിയുടെയും ഓർഗനൈസേഷന്റെയും സ്ഥിരസ്ഥിതികൾ ഉപയോഗിക്കുന്നു. സാൻഡ്ബോക്സ് തിരഞ്ഞെടുക്കൽ കമ്പ്യൂട്ട് ചാർജുകളെ ബാധിച്ചേക്കാം.",
+      "sandboxLoading": "സാൻഡ്ബോക്സ് ഓപ്ഷനുകൾ ലോഡ് ചെയ്യുന്നു...",
+      "sandboxLoadFailed": "സാൻഡ്ബോക്സ് ഓപ്ഷനുകൾ ലോഡ് ചെയ്യാനായില്ല. വീണ്ടും ശ്രമിക്കാൻ പിക്കർ തുറക്കുക, അല്ലെങ്കിൽ ഓട്ടോമാറ്റിക് തിരഞ്ഞെടുക്കുക.",
+      "sandboxEmpty": "ഈ ഓർഗനൈസേഷനായി സാൻഡ്ബോക്സ് ഓപ്ഷനുകളൊന്നും ലഭ്യമല്ല.",
+      "sandboxUnavailable": "ലഭ്യമല്ലാത്ത സാൻഡ്ബോക്സ്",
+      "sandboxUnavailableSavedHelp": "സംരക്ഷിച്ച സാൻഡ്ബോക്സ് ഇനി ലഭ്യമല്ല. മറ്റൊരു സാൻഡ്ബോക്സോ ഓട്ടോമാറ്റിക്കോ തിരഞ്ഞെടുക്കാത്ത പക്ഷം അത് നിലനിർത്തും.",
+      "sandboxUnavailableSelectedHelp": "തിരഞ്ഞെടുത്ത സാൻഡ്ബോക്സ് ലഭ്യമല്ല. മറ്റൊരു സാൻഡ്ബോക്സോ ഓട്ടോമാറ്റിക്കോ തിരഞ്ഞെടുക്കുക.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "മറ്റ് ദാതാവ്",
+      "sandboxAllocationLegacyLarge": "Cloudflare · വലിയ (പഴയത്)",
+      "sandboxAllocationLegacySmall": "Cloudflare · ചെറിയ (പഴയത്)",
+      "sandboxAllocationLegacyShared": "Cloudflare · വലിയ · പങ്കിട്ട (പഴയത്)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · ഇടത്തരം",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · വലിയ",
+      "sandboxAllocationVercelSmall": "Vercel · ചെറിയ",
+      "sandboxAllocationVercelMedium": "Vercel · ഇടത്തരം",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 വിസിപിയൂ · 4 ജിഐബി",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 വിസിപിയൂ · 8 ജിഐബി",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 വിസിപിയൂ · 8 ജിഐബി",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 വിസിപിയൂ · 16 ജിഐബി"
     }
   },
   "sessionShare": {

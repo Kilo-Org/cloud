@@ -9,14 +9,17 @@
  */
 
 import { useTranslation } from 'react-i18next';
-import { ScrollView } from 'react-native';
+import { ScrollView, View } from 'react-native';
 
 import { SessionPageSheet } from '@/components/agents/session-page-sheet';
+import { EmptyState } from '@/components/empty-state';
 import { QueryError } from '@/components/query-error';
 import { SheetHeader } from '@/components/sheet-header';
 import { ChoiceRow } from '@/components/ui/choice-row';
+import { Inbox } from '@/components/ui/icons';
 import { RowGroup } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
+import { Text } from '@/components/ui/text';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useDetailScreenBottomPadding } from '@/lib/screen-insets';
 
@@ -29,10 +32,20 @@ export type TriggerChoice = Readonly<{
   description?: string;
 }>;
 
+export type TriggerChoiceSection = Readonly<{
+  title: string;
+  options: readonly TriggerChoice[];
+}>;
+
 type TriggerChoiceSheetProps = Readonly<{
   visible: boolean;
   title: string;
+  /** The rows shown before any provider sections. */
   options: readonly TriggerChoice[];
+  /** Optional titled groups of rows, such as the sandbox provider choices. */
+  sections?: readonly TriggerChoiceSection[];
+  /** Copy shown when the list loaded successfully but offers no choices. */
+  emptyMessage?: string;
   selected: string | null;
   onSelect: (value: string | null) => void;
   onClose: () => void;
@@ -44,24 +57,24 @@ type TriggerChoiceSheetProps = Readonly<{
   onRetry?: () => void;
 }>;
 
-export function TriggerChoiceSheet({
-  visible,
-  title,
+function ChoiceRows({
   options,
   selected,
   onSelect,
   onClose,
-  isLoading = false,
-  isError = false,
-  onRetry,
-}: TriggerChoiceSheetProps) {
-  const { t } = useTranslation();
-  const bottomPadding = useDetailScreenBottomPadding();
-  let body = (
+  keyPrefix,
+}: Readonly<{
+  options: readonly TriggerChoice[];
+  selected: string | null;
+  onSelect: (value: string | null) => void;
+  onClose: () => void;
+  keyPrefix: string;
+}>) {
+  return (
     <RowGroup>
       {options.map(option => (
         <ChoiceRow
-          key={option.value ?? '__default__'}
+          key={`${keyPrefix}:${option.value ?? '__default__'}`}
           label={option.label}
           description={option.description}
           selected={option.value === selected}
@@ -72,6 +85,56 @@ export function TriggerChoiceSheet({
         />
       ))}
     </RowGroup>
+  );
+}
+
+export function TriggerChoiceSheet({
+  visible,
+  title,
+  options,
+  sections = [],
+  emptyMessage,
+  selected,
+  onSelect,
+  onClose,
+  isLoading = false,
+  isError = false,
+  onRetry,
+}: TriggerChoiceSheetProps) {
+  const { t } = useTranslation();
+  const bottomPadding = useDetailScreenBottomPadding();
+  let body = (
+    <View className="gap-3">
+      {options.length > 0 ? (
+        <ChoiceRows
+          options={options}
+          selected={selected}
+          onSelect={onSelect}
+          onClose={onClose}
+          keyPrefix="options"
+        />
+      ) : null}
+      {sections.map(section => (
+        <View key={section.title} className="gap-1">
+          <Text variant="caption">{section.title}</Text>
+          <ChoiceRows
+            options={section.options}
+            selected={selected}
+            onSelect={onSelect}
+            onClose={onClose}
+            keyPrefix={section.title}
+          />
+        </View>
+      ))}
+      {emptyMessage === undefined ? null : (
+        <EmptyState
+          placement="top"
+          icon={Inbox}
+          title={emptyMessage}
+          titleClassName="text-sm font-normal text-muted-foreground"
+        />
+      )}
+    </View>
   );
   if (isLoading) {
     body = (

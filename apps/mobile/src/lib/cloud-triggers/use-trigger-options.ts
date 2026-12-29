@@ -9,12 +9,52 @@
  * repository never lists every environment of the account.
  */
 
+import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
 
 import { mergeRepositoryOptions, type RepoOption } from '@/components/profiles/repo-bindings-model';
 import { type EnvironmentSummaryRow } from '@/lib/cloud-environments/environment-selection';
 import { useTRPC } from '@/lib/trpc';
+
+export type TriggerCapabilities =
+  inferRouterOutputs<MobileRouter>['webhookTriggers']['capabilities'];
+
+/**
+ * The organization's sandbox selection capabilities. The read stays idle for
+ * personal triggers and until the picker opens or a saved allocation needs its
+ * availability checked and labelled.
+ */
+export function useTriggerCapabilities(
+  organizationId: string | undefined,
+  repository: string,
+  enabled: boolean
+) {
+  const trpc = useTRPC();
+  const queryEnabled = organizationId !== undefined && enabled;
+  const query = useQuery(
+    trpc.webhookTriggers.capabilities.queryOptions(
+      {
+        ...(organizationId === undefined ? {} : { organizationId }),
+        ...(repository.length > 0 ? { githubRepo: repository } : {}),
+      },
+      { enabled: queryEnabled }
+    )
+  );
+  return {
+    canSetSandboxAllocation: queryEnabled && (query.data?.canSetSandboxAllocation ?? false),
+    sandboxSelection: queryEnabled ? query.data?.sandboxSelection : undefined,
+    isLoading: queryEnabled && query.isPending,
+    // A failed background refetch over cached capabilities must not replace the
+    // loaded choices in the picker.
+    isError: queryEnabled && query.data === undefined && query.isError,
+    refetch: () => {
+      if (queryEnabled) {
+        void query.refetch();
+      }
+    },
+  };
+}
 
 /** The GitHub repositories a trigger can run in, in the picker's option shape. */
 export function useTriggerRepositories(organizationId: string | undefined, enabled: boolean) {

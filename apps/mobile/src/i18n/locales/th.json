@@ -5113,7 +5113,32 @@
         "authHeaderRequired": "กรอกชื่อเฮดเดอร์",
         "authSecretRequired": "กรอกความลับที่ใช้ร่วมกัน",
         "authSecretTooShort": "ใช้อักขระอย่างน้อย 16 ตัว"
-      }
+      },
+      "sandbox": "แซนด์บ็อกซ์ของทริกเกอร์",
+      "sandboxAutomatic": "อัตโนมัติ (ค่าเริ่มต้น)",
+      "sandboxHelp": "อัตโนมัติใช้ค่าเริ่มต้นของรีโพซิทอรีและองค์กรของคุณ การเลือกแซนด์บ็อกซ์อาจส่งผลต่อค่าใช้จ่ายคอมพิวต์.",
+      "sandboxLoading": "กำลังโหลดตัวเลือกแซนด์บ็อกซ์...",
+      "sandboxLoadFailed": "โหลดตัวเลือกแซนด์บ็อกซ์ไม่ได้ เปิดเมนูเลือกเพื่อลองอีกครั้ง หรือเลือกอัตโนมัติ.",
+      "sandboxEmpty": "ไม่มีตัวเลือกแซนด์บ็อกซ์พร้อมใช้งานสำหรับองค์กรนี้.",
+      "sandboxUnavailable": "แซนด์บ็อกซ์ที่ไม่พร้อมใช้งาน",
+      "sandboxUnavailableSavedHelp": "แซนด์บ็อกซ์ที่บันทึกไว้ไม่มีให้เลือกอีกต่อไป จะยังคงเก็บไว้ เว้นแต่คุณจะเลือกแซนด์บ็อกซ์อื่นหรืออัตโนมัติ.",
+      "sandboxUnavailableSelectedHelp": "แซนด์บ็อกซ์ที่เลือกไว้ไม่พร้อมใช้งาน เลือกแซนด์บ็อกซ์อื่นหรืออัตโนมัติ.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "ผู้ให้บริการอื่น",
+      "sandboxAllocationLegacyLarge": "Cloudflare · ขนาดใหญ่ (แบบเดิม)",
+      "sandboxAllocationLegacySmall": "Cloudflare · ขนาดเล็ก (แบบเดิม)",
+      "sandboxAllocationLegacyShared": "Cloudflare · ขนาดใหญ่ · ใช้ร่วมกัน (แบบเดิม)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · ขนาดกลาง",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · ขนาดใหญ่",
+      "sandboxAllocationVercelSmall": "Vercel · ขนาดเล็ก",
+      "sandboxAllocationVercelMedium": "Vercel · ขนาดกลาง",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 vCPU · แรม 4 GiB",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 vCPU · แรม 8 GiB",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 vCPU · แรม 8 GiB",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 vCPU · แรม 16 GiB"
     }
   },
   "sessionShare": {

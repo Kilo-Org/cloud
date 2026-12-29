@@ -5481,7 +5481,32 @@
         "authHeaderRequired": "Cuir isteach ainm an cheanntáisc.",
         "authSecretRequired": "Cuir isteach an rún comhroinnte.",
         "authSecretTooShort": "Úsáid 16 charachtar ar a laghad."
-      }
+      },
+      "sandbox": "Bosca gainimh truicir",
+      "sandboxAutomatic": "Uathoibríoch (réamhshocrú)",
+      "sandboxHelp": "Úsáideann Uathoibríoch réamhshocruithe do stórlainne agus d’eagraíochta. D’fhéadfadh rogha an bhosca gainimh difear a dhéanamh do tháillí ríomhaireachta.",
+      "sandboxLoading": "Ag lódáil roghanna bosca gainimh...",
+      "sandboxLoadFailed": "Níorbh fhéidir roghanna bosca gainimh a lódáil. Oscail an piocadóir chun triail eile a bhaint as, nó roghnaigh Uathoibríoch.",
+      "sandboxEmpty": "Níl aon roghanna bosca gainimh ar fáil don eagraíocht seo.",
+      "sandboxUnavailable": "bosca gainimh nach bhfuil ar fáil",
+      "sandboxUnavailableSavedHelp": "Ní thairgtear an bosca gainimh sábháilte a thuilleadh. Coinnítear é mura roghnaíonn tú bosca gainimh eile nó Uathoibríoch.",
+      "sandboxUnavailableSelectedHelp": "Níl an bosca gainimh roghnaithe ar fáil. Roghnaigh bosca gainimh eile nó Uathoibríoch.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Coimeádáin",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Soláthraí eile",
+      "sandboxAllocationLegacyLarge": "Cloudflare · mór (oidhreachtúil)",
+      "sandboxAllocationLegacySmall": "Cloudflare · beag (oidhreachtúil)",
+      "sandboxAllocationLegacyShared": "Cloudflare · mór · roinnte (oidhreachtúil)",
+      "sandboxAllocationContainersMedium": "Cloudflare Coimeádáin · meánmhéide",
+      "sandboxAllocationContainersLarge": "Cloudflare Coimeádáin · mór",
+      "sandboxAllocationVercelSmall": "Vercel · beag",
+      "sandboxAllocationVercelMedium": "Vercel · meánmhéide",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 CPU fíorúil · 4 GiB",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 CPU fíorúil · 8 GiB",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 CPU fíorúil · 8 GiB",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 CPU fíorúil · 16 GiB"
     }
   },
   "sessionShare": {

@@ -5199,7 +5199,32 @@
         "authHeaderRequired": "Indtast headernavnet.",
         "authSecretRequired": "Indtast den delte hemmelighed.",
         "authSecretTooShort": "Brug mindst 16 tegn."
-      }
+      },
+      "sandbox": "Sandbox til udløser",
+      "sandboxAutomatic": "Automatisk (standard)",
+      "sandboxHelp": "Automatisk bruger standardindstillingerne for dit lager og din organisation. Valg af sandbox kan påvirke compute-omkostninger.",
+      "sandboxLoading": "Indlæser sandboxindstillinger...",
+      "sandboxLoadFailed": "Sandboxindstillingerne kunne ikke indlæses. Åbn vælgeren for at prøve igen, eller vælg Automatisk.",
+      "sandboxEmpty": "Ingen sandboxindstillinger er tilgængelige for denne organisation.",
+      "sandboxUnavailable": "utilgængelig sandbox",
+      "sandboxUnavailableSavedHelp": "Den gemte sandbox tilbydes ikke længere. Den beholdes, medmindre du vælger en anden sandbox eller Automatisk.",
+      "sandboxUnavailableSelectedHelp": "Den valgte sandbox er ikke tilgængelig. Vælg en anden sandbox eller Automatisk.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Anden udbyder",
+      "sandboxAllocationLegacyLarge": "Cloudflare · Stor (legacy)",
+      "sandboxAllocationLegacySmall": "Cloudflare · Lille (legacy)",
+      "sandboxAllocationLegacyShared": "Cloudflare · Stor · Delt (legacy)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · Mellemstor",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · Stor",
+      "sandboxAllocationVercelSmall": "Vercel · Lille",
+      "sandboxAllocationVercelMedium": "Vercel · Mellemstor",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 virtuelle CPU'er · 4 GiB",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 virtuelle CPU'er · 8 GiB",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 virtuelle CPU'er · 8 GiB",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 virtuelle CPU'er · 16 GiB"
     }
   },
   "sessionShare": {

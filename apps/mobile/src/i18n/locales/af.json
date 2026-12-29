@@ -5199,7 +5199,32 @@
         "authHeaderRequired": "Voer die opskrifnaam in.",
         "authSecretRequired": "Voer die gedeelde geheim in.",
         "authSecretTooShort": "Gebruik minstens 16 karakters."
-      }
+      },
+      "sandbox": "Sneller-sandbox",
+      "sandboxAutomatic": "Outomaties (verstek)",
+      "sandboxHelp": "Outomaties gebruik die verstekwaardes van jou bewaarplek en organisasie. Sandbox-keuse kan compute-koste beïnvloed.",
+      "sandboxLoading": "Laai sandbox-opsies...",
+      "sandboxLoadFailed": "Sandbox-opsies kon nie gelaai word nie. Maak die kieser oop om weer te probeer, of kies Outomaties.",
+      "sandboxEmpty": "Geen sandbox-opsies is vir hierdie organisasie beskikbaar nie.",
+      "sandboxUnavailable": "onbeskikbare sandbox",
+      "sandboxUnavailableSavedHelp": "Die gestoorde sandbox word nie meer aangebied nie. Dit word behou tensy jy ’n ander sandbox of Outomaties kies.",
+      "sandboxUnavailableSelectedHelp": "Die gekose sandbox is nie beskikbaar nie. Kies ’n ander sandbox of Outomaties.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Ander verskaffer",
+      "sandboxAllocationLegacyLarge": "Cloudflare · Groot (legacy)",
+      "sandboxAllocationLegacySmall": "Cloudflare · Klein (legacy)",
+      "sandboxAllocationLegacyShared": "Cloudflare · Groot · Gedeel (legacy)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · Medium",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · Groot",
+      "sandboxAllocationVercelSmall": "Vercel · Klein",
+      "sandboxAllocationVercelMedium": "Vercel · Medium",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 vCPU’s · 4 GiB",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 vCPU’s · 8 GiB",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 vCPU’s · 8 GiB",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 vCPU’s · 16 GiB"
     }
   },
   "sessionShare": {

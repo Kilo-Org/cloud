@@ -5199,7 +5199,32 @@
         "authHeaderRequired": "შეიყვანეთ ჰედერის სახელი.",
         "authSecretRequired": "შეიყვანეთ საერთო საიდუმლო.",
         "authSecretTooShort": "გამოიყენეთ მინიმუმ 16 სიმბოლო."
-      }
+      },
+      "sandbox": "ტრიგერის სენდბოქსი",
+      "sandboxAutomatic": "ავტომატური (ნაგულისხმევი)",
+      "sandboxHelp": "ავტომატური იყენებს თქვენი რეპოზიტორიისა და ორგანიზაციის ნაგულისხმევ პარამეტრებს. სენდბოქსის არჩევამ შეიძლება გავლენა მოახდინოს გამოთვლითი რესურსების ხარჯებზე.",
+      "sandboxLoading": "იტვირთება სენდბოქსის ვარიანტები...",
+      "sandboxLoadFailed": "სენდბოქსის ვარიანტების ჩატვირთვა ვერ მოხერხდა. გახსენით ამომრჩევი ხელახლა საცდელად ან აირჩიეთ ავტომატური.",
+      "sandboxEmpty": "ამ ორგანიზაციისთვის სენდბოქსის ვარიანტები ხელმისაწვდომი არ არის.",
+      "sandboxUnavailable": "მიუწვდომელი სენდბოქსი",
+      "sandboxUnavailableSavedHelp": "შენახული სენდბოქსი აღარ არის ხელმისაწვდომი. ის შენარჩუნდება, თუ სხვა სენდბოქსს ან ავტომატურ ვარიანტს არ აირჩევთ.",
+      "sandboxUnavailableSelectedHelp": "არჩეული სენდბოქსი მიუწვდომელია. აირჩიეთ სხვა სენდბოქსი ან ავტომატური.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "სხვა პროვაიდერი",
+      "sandboxAllocationLegacyLarge": "Cloudflare · დიდი (ძველი)",
+      "sandboxAllocationLegacySmall": "Cloudflare · მცირე (ძველი)",
+      "sandboxAllocationLegacyShared": "Cloudflare · დიდი · საერთო (ძველი)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · საშუალო",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · დიდი",
+      "sandboxAllocationVercelSmall": "Vercel · მცირე",
+      "sandboxAllocationVercelMedium": "Vercel · საშუალო",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 ვირტუალური CPU · 4 GiB",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 ვირტუალური CPU · 8 GiB",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 ვირტუალური CPU · 8 GiB",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 ვირტუალური CPU · 16 GiB"
     }
   },
   "sessionShare": {

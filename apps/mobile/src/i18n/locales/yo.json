@@ -5119,7 +5119,32 @@
         "authHeaderRequired": "Tẹ orúkọ àkọlé náà.",
         "authSecretRequired": "Tẹ àṣírí tí a pín náà.",
         "authSecretTooShort": "Lo ó kéré tó 16 lẹ́tà."
-      }
+      },
+      "sandbox": "Ìmúṣiṣẹ́ sandbox",
+      "sandboxAutomatic": "Fúnrarẹ̀ (àdáṣe)",
+      "sandboxHelp": "Àdáṣe máa ń lo àwọn ètò tí a ṣètò ní ìbẹ̀rẹ̀ fún repository rẹ àti àjọ rẹ. Yíyan Sandbox lè ní ipa lórí ìsanwó Compute.",
+      "sandboxLoading": "A ń gbé àwọn àṣàyàn Sandbox wọlé...",
+      "sandboxLoadFailed": "A kò lè gbé àwọn àṣàyàn Sandbox wọlé. Ṣí olùyàn náà láti tún gbìyànjú, tàbí yan Àdáṣe.",
+      "sandboxEmpty": "Kò sí àṣàyàn Sandbox kankan tí ó wà fún àjọ yìí.",
+      "sandboxUnavailable": "sandbox tí kò wà",
+      "sandboxUnavailableSavedHelp": "Sandbox tí a ti pamọ́ kò sí ní fifún mọ́. Wọn máa pamọ́ rẹ̀ títí tí o bá yan Sandbox mìíràn tàbí Àdáṣe.",
+      "sandboxUnavailableSelectedHelp": "Sandbox tí a yàn kò sí. Yan Sandbox mìíràn tàbí Àdáṣe.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Olùpèsè mìíràn",
+      "sandboxAllocationLegacyLarge": "Cloudflare · ńlá (legacy)",
+      "sandboxAllocationLegacySmall": "Cloudflare · kékeré (legacy)",
+      "sandboxAllocationLegacyShared": "Cloudflare · ńlá · tí a pín (legacy)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · alábọ́dé",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · ńlá",
+      "sandboxAllocationVercelSmall": "Vercel · kékeré",
+      "sandboxAllocationVercelMedium": "Vercel · alábọ́dé",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 vCPU · 4 GiB ìrántí",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 vCPU · 8 GiB ìrántí",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 vCPU · 8 GiB ìrántí",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 vCPU · 16 GiB ìrántí"
     }
   },
   "sessionShare": {

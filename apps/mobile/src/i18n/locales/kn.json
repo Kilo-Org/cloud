@@ -5199,7 +5199,32 @@
         "authHeaderRequired": "ಹೆಡರ್ ಹೆಸರು ನಮೂದಿಸಿ.",
         "authSecretRequired": "ಹಂಚಿದ ಸೀಕ್ರೆಟ್ ನಮೂದಿಸಿ.",
         "authSecretTooShort": "ಕನಿಷ್ಠ 16 ಅಕ್ಷರಗಳನ್ನು ಬಳಸಿ."
-      }
+      },
+      "sandbox": "ಟ್ರಿಗರ್ ಸ್ಯಾಂಡ್‌ಬಾಕ್ಸ್",
+      "sandboxAutomatic": "ಸ್ವಯಂಚಾಲಿತ (ಡೀಫಾಲ್ಟ್)",
+      "sandboxHelp": "ಸ್ವಯಂಚಾಲಿತವು ನಿಮ್ಮ ರೆಪೋಸಿಟರಿ ಮತ್ತು ಸಂಸ್ಥೆಯ ಡೀಫಾಲ್ಟ್‌ಗಳನ್ನು ಬಳಸುತ್ತದೆ. ಸ್ಯಾಂಡ್‌ಬಾಕ್ಸ್ ಆಯ್ಕೆಯು ಕಂಪ್ಯೂಟ್ ಶುಲ್ಕಗಳ ಮೇಲೆ ಪರಿಣಾಮ ಬೀರಬಹುದು.",
+      "sandboxLoading": "ಸ್ಯಾಂಡ್‌ಬಾಕ್ಸ್ ಆಯ್ಕೆಗಳನ್ನು ಲೋಡ್ ಮಾಡಲಾಗುತ್ತಿದೆ...",
+      "sandboxLoadFailed": "ಸ್ಯಾಂಡ್‌ಬಾಕ್ಸ್ ಆಯ್ಕೆಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಲು ಪಿಕರ್ ತೆರೆಯಿರಿ, ಅಥವಾ ಸ್ವಯಂಚಾಲಿತವನ್ನು ಆಯ್ಕೆ ಮಾಡಿ.",
+      "sandboxEmpty": "ಈ ಸಂಸ್ಥೆಗೆ ಯಾವುದೇ ಸ್ಯಾಂಡ್‌ಬಾಕ್ಸ್ ಆಯ್ಕೆಗಳು ಲಭ್ಯವಿಲ್ಲ.",
+      "sandboxUnavailable": "ಲಭ್ಯವಿಲ್ಲದ ಸ್ಯಾಂಡ್‌ಬಾಕ್ಸ್",
+      "sandboxUnavailableSavedHelp": "ಉಳಿಸಿದ ಸ್ಯಾಂಡ್‌ಬಾಕ್ಸ್ ಇನ್ನು ಮುಂದೆ ನೀಡಲಾಗುವುದಿಲ್ಲ. ನೀವು ಬೇರೆ ಸ್ಯಾಂಡ್‌ಬಾಕ್ಸ್ ಅಥವಾ ಸ್ವಯಂಚಾಲಿತವನ್ನು ಆಯ್ಕೆ ಮಾಡದ ಹೊರತು ಅದನ್ನು ಉಳಿಸಲಾಗುತ್ತದೆ.",
+      "sandboxUnavailableSelectedHelp": "ಆಯ್ಕೆ ಮಾಡಿದ ಸ್ಯಾಂಡ್‌ಬಾಕ್ಸ್ ಲಭ್ಯವಿಲ್ಲ. ಬೇರೆ ಸ್ಯಾಂಡ್‌ಬಾಕ್ಸ್ ಅಥವಾ ಸ್ವಯಂಚಾಲಿತವನ್ನು ಆಯ್ಕೆ ಮಾಡಿ.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "ಇತರ ಪೂರೈಕೆದಾರ",
+      "sandboxAllocationLegacyLarge": "Cloudflare · ದೊಡ್ಡ (ಲೆಗಸಿ)",
+      "sandboxAllocationLegacySmall": "Cloudflare · ಸಣ್ಣ (ಲೆಗಸಿ)",
+      "sandboxAllocationLegacyShared": "Cloudflare · ದೊಡ್ಡ · ಹಂಚಿಕೊಂಡ (ಲೆಗಸಿ)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · ಮಧ್ಯಮ",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · ದೊಡ್ಡ",
+      "sandboxAllocationVercelSmall": "Vercel · ಸಣ್ಣ",
+      "sandboxAllocationVercelMedium": "Vercel · ಮಧ್ಯಮ",
+      "sandboxAllocationAws4g": "ಎಡಬ್ಲ್ಯೂಎಸ್ ಇಸಿ೨ · ೨ vCPU · ೪ GiB",
+      "sandboxAllocationAws8g": "ಎಡಬ್ಲ್ಯೂಎಸ್ ಇಸಿ೨ · ೨ vCPU · ೮ GiB",
+      "sandboxAllocationAws8g4vcpu": "ಎಡಬ್ಲ್ಯೂಎಸ್ ಇಸಿ೨ · ೪ vCPU · ೮ GiB",
+      "sandboxAllocationAws16g": "ಎಡಬ್ಲ್ಯೂಎಸ್ ಇಸಿ೨ · ೪ vCPU · ೧೬ GiB"
     }
   },
   "sessionShare": {

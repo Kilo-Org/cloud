@@ -5199,7 +5199,32 @@
         "authHeaderRequired": "Внесете име на заглавјето.",
         "authSecretRequired": "Внесете ја заедничката тајна.",
         "authSecretTooShort": "Користете најмалку 16 знаци."
-      }
+      },
+      "sandbox": "Sandbox за активатор",
+      "sandboxAutomatic": "Автоматски (стандардно)",
+      "sandboxHelp": "Автоматски ги користи стандардните поставки на вашиот репозиториум и вашата организација. Изборот на sandbox може да влијае на трошоците за Compute.",
+      "sandboxLoading": "Се вчитуваат опции за sandbox...",
+      "sandboxLoadFailed": "Опциите за sandbox не можеа да се вчитаат. Отворете го избирачот за повторен обид или изберете Автоматски.",
+      "sandboxEmpty": "Нема достапни опции за sandbox за оваа организација.",
+      "sandboxUnavailable": "недостапен sandbox",
+      "sandboxUnavailableSavedHelp": "Зачуваниот sandbox повеќе не се нуди. Се задржува освен ако не изберете друг sandbox или Автоматски.",
+      "sandboxUnavailableSelectedHelp": "Избраниот sandbox не е достапен. Изберете друг sandbox или Автоматски.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Друг провајдер",
+      "sandboxAllocationLegacyLarge": "Cloudflare · Голем (застарен)",
+      "sandboxAllocationLegacySmall": "Cloudflare · Мал (застарен)",
+      "sandboxAllocationLegacyShared": "Cloudflare · Голем · Заеднички (застарен)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · Среден",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · Голем",
+      "sandboxAllocationVercelSmall": "Vercel · Мал",
+      "sandboxAllocationVercelMedium": "Vercel · Среден",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 виртуелни процесори · 4 GiB",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 виртуелни процесори · 8 GiB",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 виртуелни процесори · 8 GiB",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 виртуелни процесори · 16 GiB"
     }
   },
   "sessionShare": {

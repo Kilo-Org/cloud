@@ -5387,7 +5387,32 @@
         "authHeaderRequired": "Vnesite ime zaglavja.",
         "authSecretRequired": "Vnesite skupno skrivnost.",
         "authSecretTooShort": "Uporabite vsaj 16 znakov."
-      }
+      },
+      "sandbox": "Peskovnik sprožilca",
+      "sandboxAutomatic": "Samodejno (privzeto)",
+      "sandboxHelp": "Samodejno uporablja privzete nastavitve vašega repozitorija in organizacije. Izbira peskovnika lahko vpliva na stroške računskih virov.",
+      "sandboxLoading": "Nalaganje možnosti peskovnika...",
+      "sandboxLoadFailed": "Možnosti peskovnika ni bilo mogoče naložiti. Odprite izbirnik, da poskusite znova, ali izberite Samodejno.",
+      "sandboxEmpty": "Za to organizacijo ni na voljo nobenih možnosti peskovnika.",
+      "sandboxUnavailable": "Peskovnik ni na voljo",
+      "sandboxUnavailableSavedHelp": "Shranjen peskovnik se ne ponuja več. Ostane, razen če izberete drug peskovnik ali Samodejno.",
+      "sandboxUnavailableSelectedHelp": "Izbrani peskovnik ni na voljo. Izberite drug peskovnik ali Samodejno.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare Containers",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "Drug ponudnik",
+      "sandboxAllocationLegacyLarge": "Cloudflare · Velik (zapuščen)",
+      "sandboxAllocationLegacySmall": "Cloudflare · Majhen (zapuščen)",
+      "sandboxAllocationLegacyShared": "Cloudflare · Velik · Skupen (zapuščen)",
+      "sandboxAllocationContainersMedium": "Cloudflare Containers · Srednji",
+      "sandboxAllocationContainersLarge": "Cloudflare Containers · Velik",
+      "sandboxAllocationVercelSmall": "Vercel · Majhen",
+      "sandboxAllocationVercelMedium": "Vercel · Srednji",
+      "sandboxAllocationAws4g": "AWS EC2 · 2 navidezna procesorja · 4 GiB",
+      "sandboxAllocationAws8g": "AWS EC2 · 2 navidezna procesorja · 8 GiB",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · 4 navidezni procesorji · 8 GiB",
+      "sandboxAllocationAws16g": "AWS EC2 · 4 navidezni procesorji · 16 GiB"
     }
   },
   "sessionShare": {

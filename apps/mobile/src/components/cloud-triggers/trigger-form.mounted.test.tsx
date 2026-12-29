@@ -98,6 +98,13 @@ vi.mock('@/lib/cloud-triggers/use-trigger-options', () => ({
     isError: false,
     refetch: vi.fn(),
   }),
+  useTriggerCapabilities: () => ({
+    canSetSandboxAllocation: false,
+    sandboxSelection: undefined,
+    isLoading: false,
+    isError: false,
+    refetch: vi.fn(),
+  }),
 }));
 
 const FIELD = 'FormField' as ElementType;

@@ -5199,7 +5199,32 @@
         "authHeaderRequired": "የራስጌ ስም ያስገቡ።",
         "authSecretRequired": "የተጋራውን ምስጢር ያስገቡ።",
         "authSecretTooShort": "ቢያንስ 16 ቁምፊዎችን ይጠቀሙ።"
-      }
+      },
+      "sandbox": "የቀስቅሴ sandbox",
+      "sandboxAutomatic": "በራስ-ሰር (ነባሪ)",
+      "sandboxHelp": "ራስ-ሰር የማከማቻዎን እና የድርጅትዎን ነባሪዎችን ይጠቀማል። የsandbox ምርጫ በCompute ክፍያዎች ላይ ተጽዕኖ ሊያሳድር ይችላል።",
+      "sandboxLoading": "የsandbox አማራጮች በመጫን ላይ ናቸው...",
+      "sandboxLoadFailed": "የsandbox አማራጮችን መጫን አልተቻለም። እንደገና ለመሞከር መምረጫውን ክፈት፣ ወይም ራስ-ሰርን ምረጥ።",
+      "sandboxEmpty": "ለዚህ ድርጅት ምንም የsandbox አማራጮች የሉም።",
+      "sandboxUnavailable": "የማይገኝ sandbox",
+      "sandboxUnavailableSavedHelp": "የተቀመጠው sandbox ከአሁን በኋላ አይቀርብም። ሌላ sandbox ወይም ራስ-ሰር እስኪመረት ድረስ ይቆያል።",
+      "sandboxUnavailableSelectedHelp": "የተመረጠው sandbox አይገኝም። ሌላ sandbox ወይም ራስ-ሰርን ምረጥ።",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare ኮንቴይነሮች",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "ሌላ አቅራቢ",
+      "sandboxAllocationLegacyLarge": "Cloudflare · ትልቅ (የቀድሞ)",
+      "sandboxAllocationLegacySmall": "Cloudflare · ትንሽ (የቀድሞ)",
+      "sandboxAllocationLegacyShared": "Cloudflare · ትልቅ · የተጋራ (የቀድሞ)",
+      "sandboxAllocationContainersMedium": "Cloudflare ኮንቴይነሮች · መካከለኛ",
+      "sandboxAllocationContainersLarge": "Cloudflare ኮንቴይነሮች · ትልቅ",
+      "sandboxAllocationVercelSmall": "Vercel · ትንሽ",
+      "sandboxAllocationVercelMedium": "Vercel · መካከለኛ",
+      "sandboxAllocationAws4g": "AWS EC2 · ፪ vCPU · ፬ GiB",
+      "sandboxAllocationAws8g": "AWS EC2 · ፪ vCPU · ፰ GiB",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · ፬ vCPU · ፰ GiB",
+      "sandboxAllocationAws16g": "AWS EC2 · ፬ vCPU · ፲፮ GiB"
     }
   },
   "sessionShare": {

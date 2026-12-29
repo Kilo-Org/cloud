@@ -5199,7 +5199,32 @@
         "authHeaderRequired": "د سرلیک نوم ولیکئ.",
         "authSecretRequired": "ګډ راز ولیکئ.",
         "authSecretTooShort": "لږ تر لږه 16 توري وکاروئ."
-      }
+      },
+      "sandbox": "د ټرېګر سینډ بکس",
+      "sandboxAutomatic": "اتومات (ډیفالټ)",
+      "sandboxHelp": "اتوماتیک ستاسو د ریپوزیتوري او سازمان ډیفالټونه کاروي. د سینډ بکس انتخاب کېدای شي د کمپیوټ لګښتونه اغېزمن کړي.",
+      "sandboxLoading": "د سینډ بکس اختیارونه بارېږي...",
+      "sandboxLoadFailed": "د سینډ بکس اختیارونه بار نه شول. انتخابونکی پرانیزئ چې بیا یې هڅه وکړئ، یا اتوماتیک وټاکئ.",
+      "sandboxEmpty": "د دې سازمان لپاره د سینډ بکس هېڅ اختیارونه شتون نه لري.",
+      "sandboxUnavailable": "نه شتون لرونکی سینډ بکس",
+      "sandboxUnavailableSavedHelp": "خوندي شوی سینډ بکس نور نه وړاندې کېږي. دا به وساتل شي، مګر دا چې تاسو بل سینډ بکس یا اتوماتیک وټاکئ.",
+      "sandboxUnavailableSelectedHelp": "ټاکل شوی سینډ بکس شتون نه لري. بل سینډ بکس یا اتوماتیک وټاکئ.",
+      "sandboxProviderCloudflare": "Cloudflare",
+      "sandboxProviderCloudflareContainers": "Cloudflare کنټینرونه",
+      "sandboxProviderVercel": "Vercel",
+      "sandboxProviderAwsEc2": "AWS EC2",
+      "sandboxProviderOther": "بل چمتوکوونکی",
+      "sandboxAllocationLegacyLarge": "Cloudflare · لوی (پخوانی)",
+      "sandboxAllocationLegacySmall": "Cloudflare · کوچنی (پخوانی)",
+      "sandboxAllocationLegacyShared": "Cloudflare · لوی · شریک (پخوانی)",
+      "sandboxAllocationContainersMedium": "Cloudflare کنټینرونه · منځنی",
+      "sandboxAllocationContainersLarge": "Cloudflare کنټینرونه · لوی",
+      "sandboxAllocationVercelSmall": "Vercel · کوچنی",
+      "sandboxAllocationVercelMedium": "Vercel · منځنی",
+      "sandboxAllocationAws4g": "AWS EC2 · ۲ vCPU · ۴ GiB",
+      "sandboxAllocationAws8g": "AWS EC2 · ۲ vCPU · ۸ GiB",
+      "sandboxAllocationAws8g4vcpu": "AWS EC2 · ۴ vCPU · ۸ GiB",
+      "sandboxAllocationAws16g": "AWS EC2 · ۴ vCPU · ۱۶ GiB"
     }
   },
   "sessionShare": {

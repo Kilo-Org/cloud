@@ -370,7 +370,9 @@
       "linkAnother": "Weiteren Anbieter verknüpfen",
       "linkAnotherSubtitle": "Öffnet die Seite mit verknüpften Konten auf kilo.ai",
       "emptyTitle": "Keine Anmeldemethoden",
-      "emptyDescription": "Verknüpfe einen Anbieter, um dich damit anzumelden."
+      "emptyDescription": "Verknüpfe einen Anbieter, um dich damit anzumelden.",
+      "manageConnectedApps": "Verbundene Apps verwalten",
+      "manageConnectedAppsSubtitle": "Mit deinem Konto verbundene Apps von Drittanbietern prüfen"
     },
     "providerKeys": {
       "title": "Anbieterschlüssel",
@@ -451,6 +453,18 @@
         "loadFailed": "Diese Einstellung konnte nicht geladen werden.",
         "personalDescriptionEnabled": "Anfragen, die deine BYOK-Schlüssel, deine ChatGPT-Verbindung oder deine Claude-Verknüpfung nicht bedienen können (wegen Rate-Limits, erschöpften Kontingents oder Fehlern), werden auf Kilos eigenen Anbietern fortgesetzt und von deinem Kilo-Guthaben abgebucht.",
         "personalDescriptionDisabled": "Anfragen, die deine BYOK-Schlüssel, deine ChatGPT-Verbindung oder deine Claude-Verknüpfung nicht bedienen können (wegen Rate-Limits, erschöpften Kontingents oder Fehlern), schlagen stattdessen mit einem Fehler fehl. Dein Kilo-Guthaben wird dafür nie verwendet."
+      },
+      "catalogMode": {
+        "title": "Kilo-Katalog-Modell-IDs verwenden",
+        "enableTitle": "Kilo-Katalog-Modell-IDs für den {{provider}}-Schlüssel verwenden?",
+        "enableMessage": "Der Schlüssel stellt dann Kilo-Katalogmodelle wie moonshotai/kimi-k2.6 bereit, und Modell-IDs, die mit {{prefix}} beginnen, funktionieren damit nicht mehr. Modelle ohne Katalog-ID sind über diesen Schlüssel nicht mehr verfügbar.",
+        "enableConfirm": "Katalog-Modell-IDs verwenden",
+        "disableTitle": "Anbieter-Modell-IDs für den {{provider}}-Schlüssel verwenden?",
+        "disableMessage": "Der Schlüssel stellt keine Kilo-Katalogmodelle mehr bereit und verwendet stattdessen Modell-IDs, die mit {{prefix}} beginnen.",
+        "disableOrgMessage": "Der Schlüssel stellt keine Kilo-Katalogmodelle mehr bereit und verwendet stattdessen Modell-IDs, die mit {{prefix}} beginnen. Modell- und Anbietereinschränkungen der Organisation gelten nicht mehr für Anfragen über diesen Schlüssel.",
+        "disableConfirm": "Anbieter-Modell-IDs verwenden",
+        "enabled": "Der Schlüssel stellt jetzt Kilo-Katalog-Modell-IDs bereit",
+        "disabled": "Der Schlüssel stellt jetzt Anbieter-Modell-IDs bereit"
       }
     },
     "dataExport": {
@@ -1071,6 +1085,20 @@
       "title": "Behobene Review-Threads auflösen",
       "githubSubtitle": "Wenn ein späteres Review bestätigt, dass ein früherer Kilo-Befund behoben wurde, wird dieser Review-Thread aufgelöst. Dies gilt auch für ein manuelles Review, das im Pull Request veröffentlicht wird. Threads mit Antworten, Threads von anderen Autoren und Befunde ohne eindeutige Belege bleiben offen.",
       "gitlabSubtitle": "Wenn ein späteres Review bestätigt, dass ein früherer Kilo-Befund behoben wurde, wird dieser Review-Thread aufgelöst. Nur automatische Reviews lösen Threads auf; ein manuelles Review lässt sie offen. Threads mit Antworten, Threads von anderen Autoren und Befunde ohne eindeutige Belege bleiben offen."
+    },
+    "excludedBranches": {
+      "title": "Übersprungene Basis-Branches",
+      "hint": "Code Reviewer prüft in keinem Repository automatisch Pull Requests von diesen Branches. Die Namen sind exakt und unterscheiden Groß- und Kleinschreibung.",
+      "fieldLabel": "Branch-Name",
+      "placeholder": "Branch-Name",
+      "listLabel": "Übersprungene Branches",
+      "add": "Hinzufügen",
+      "remove": "{{branch}} entfernen",
+      "emptyTitle": "Keine übersprungenen Branches",
+      "invalid": "Verwende einen Branch-Namen mit 1-255 Zeichen ohne Leerzeichen oder Steuerzeichen.",
+      "limit": "Du kannst über alle Repositories hinweg bis zu {{max}} Branches überspringen.",
+      "count_one": "{{displayCount}} Branch",
+      "count_other": "{{displayCount}} Branches"
     }
   },
   "securityAgent": {
@@ -1832,7 +1860,11 @@
       "manualOverrides": "Manuelle Überschreibungen",
       "openSettingsToReview": "Öffne die Einstellungen, um sie zu überprüfen",
       "profileSelection": "Profilauswahl",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Kostenlose Modelle verfügbar",
+      "eligibilityLimitedDescription": "Dein Guthaben beträgt {{balance}}. Cloud Agent benötigt mindestens {{minimum}}, um alle Modelle zu nutzen; kostenlose und BYOK-Modelle bleiben verfügbar.",
+      "limitedAccessModelBlocked": "Das ausgewählte Modell benötigt Guthaben. Wähle ein kostenloses oder BYOK-Modell, um zu starten.",
+      "limitedAccessPinnedModelBlocked": "Dieser Agent verwendet ein kostenpflichtiges Modell. Wähle ein kostenloses oder BYOK-Modell oder einen anderen Agenten, um zu starten."
     },
     "environment": {
       "loadingEnvironments": "Umgebungen werden geladen",
@@ -1920,7 +1952,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} Datei wurde aktualisiert.",
       "updatedFileCount": "{{displayCount}} Dateien wurden aktualisiert.",
-      "updatedFileCount_other": "{{displayCount}} Dateien wurden aktualisiert."
+      "updatedFileCount_other": "{{displayCount}} Dateien wurden aktualisiert.",
+      "subtask": "Teilaufgabe",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}}-Tool, {{status}}",
@@ -2067,7 +2101,9 @@
         "header": "Überschrift",
         "question": "Frage",
         "options": "Optionen"
-      }
+      },
+      "fileDiagnostics": "Dateidiagnose",
+      "diagnosticError": "Fehler"
     },
     "messageErrorBoundary": {
       "failedToRender": "Der Inhalt konnte nicht angezeigt werden."
@@ -5054,7 +5090,11 @@
     },
     "topProjects": "Top-Projekte",
     "topUsers": "Top-Nutzer",
-    "unattributed": "Nicht zugeordnet"
+    "unattributed": "Nicht zugeordnet",
+    "activeUsers": "Aktive Nutzer",
+    "activeBots": "Aktive Bots",
+    "activeBotsCount_one": "+ {{displayCount}} Bot",
+    "activeBotsCount_other": "+ {{displayCount}} Bots"
   },
   "integrations": {
     "title": "Integrationen",

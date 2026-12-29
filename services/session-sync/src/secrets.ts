@@ -1,6 +1,9 @@
 import {
   brokerProofFromEnv,
+  mapSecretReadFailure,
+  SecretUnavailableError,
   workerSecretsFor,
+  WorkerSecretsConfigError,
   type BrokerProofEnv,
   type BundleBinding,
   type SecretsExecutionContext,
@@ -72,6 +75,32 @@ export async function readSessionSyncSecret(
 }
 
 /**
+ * Attribute a failed optional secret read without exposing raw messages, stacks, or values.
+ */
+function logClientGeoHashKeyReadFailure(error: unknown): void {
+  const errorName =
+    error instanceof SecretUnavailableError
+      ? 'SecretUnavailableError'
+      : error instanceof WorkerSecretsConfigError
+        ? 'WorkerSecretsConfigError'
+        : error instanceof Error
+          ? 'Error'
+          : 'NonErrorThrow';
+  console.warn(
+    JSON.stringify({
+      event: 'session_sync_client_geo_hash_key_read_failed',
+      secretName: 'CLIENT_GEO_HASH_KEY',
+      reason: mapSecretReadFailure(error),
+      errorName,
+      ...(error instanceof SecretUnavailableError
+        ? { failureCode: error.code, retryable: error.retryable }
+        : {}),
+      ...(error instanceof WorkerSecretsConfigError ? { failureCode: error.code } : {}),
+    })
+  );
+}
+
+/**
  * The key of the privacy-safe client network hash. Absent until the secret is provisioned (and
  * granted in services/sts/policy/session-sync.yaml): the log line then omits `clientIpHash`
  * rather than falling back to a publicly enumerable digest. A local binding reads the
@@ -85,7 +114,8 @@ export async function clientGeoHashKey(
   if (typeof direct === 'string' && direct.length > 0) return direct;
   try {
     return await readSessionSyncSecret(env, 'CLIENT_GEO_HASH_KEY', ctx);
-  } catch {
+  } catch (error) {
+    logClientGeoHashKeyReadFailure(error);
     return undefined;
   }
 }

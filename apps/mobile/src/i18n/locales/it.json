@@ -371,7 +371,9 @@
       "linkAnother": "Collega un altro provider",
       "linkAnotherSubtitle": "Apre la pagina degli account collegati su kilo.ai",
       "emptyTitle": "Nessun metodo di accesso",
-      "emptyDescription": "Collega un provider per usarlo per l'accesso."
+      "emptyDescription": "Collega un provider per usarlo per l'accesso.",
+      "manageConnectedApps": "Gestisci app collegate",
+      "manageConnectedAppsSubtitle": "Rivedi le app di terze parti collegate al tuo account"
     },
     "providerKeys": {
       "title": "Chiavi dei provider",
@@ -452,6 +454,18 @@
         "loadFailed": "Impossibile caricare questa impostazione.",
         "personalDescriptionEnabled": "Le richieste che le tue chiavi BYOK, la connessione a ChatGPT o il collegamento a Claude non sono in grado di servire (limite di richieste, quota esaurita o errore) proseguono sui provider propri di Kilo e vengono addebitate ai tuoi crediti Kilo.",
         "personalDescriptionDisabled": "Le richieste che le tue chiavi BYOK, la connessione a ChatGPT o il collegamento a Claude non sono in grado di servire (limite di richieste, quota esaurita o errore) falliscono con un errore. I tuoi crediti Kilo non vengono mai usati per queste richieste."
+      },
+      "catalogMode": {
+        "title": "Usa gli ID dei modelli del catalogo Kilo",
+        "enableTitle": "Usare gli ID dei modelli del catalogo Kilo per la chiave {{provider}}?",
+        "enableMessage": "La chiave servirà i modelli del catalogo Kilo come moonshotai/kimi-k2.6 e gli ID dei modelli che iniziano con {{prefix}} smetteranno di funzionare con essa. I modelli senza un ID di catalogo non saranno più disponibili tramite questa chiave.",
+        "enableConfirm": "Usa gli ID dei modelli del catalogo",
+        "disableTitle": "Usare gli ID dei modelli del fornitore per la chiave {{provider}}?",
+        "disableMessage": "La chiave smetterà di servire i modelli del catalogo Kilo e servirà invece gli ID dei modelli che iniziano con {{prefix}}.",
+        "disableOrgMessage": "La chiave smetterà di servire i modelli del catalogo Kilo e servirà invece gli ID dei modelli che iniziano con {{prefix}}. Le restrizioni dell'organizzazione su modelli e fornitori non si applicheranno più alle richieste tramite questa chiave.",
+        "disableConfirm": "Usa gli ID dei modelli del fornitore",
+        "enabled": "La chiave ora serve gli ID dei modelli del catalogo Kilo",
+        "disabled": "La chiave ora serve gli ID dei modelli del fornitore"
       }
     },
     "dataExport": {
@@ -1041,6 +1055,21 @@
       "title": "Risolvi i thread di revisione corretti",
       "githubSubtitle": "Quando una revisione successiva conferma che una precedente segnalazione di Kilo è stata risolta, risolvi quel thread di revisione. Questo include una revisione manuale pubblicata sulla pull request. I thread con risposte, i thread di altri autori e le segnalazioni senza prove certe restano aperti.",
       "gitlabSubtitle": "Quando una revisione successiva conferma che una precedente segnalazione di Kilo è stata risolta, risolvi quel thread di revisione. Solo le revisioni automatiche risolvono i thread; una revisione manuale li lascia aperti. I thread con risposte, i thread di altri autori e le segnalazioni senza prove certe restano aperti."
+    },
+    "excludedBranches": {
+      "title": "Rami base ignorati",
+      "hint": "Code Reviewer non revisionerà automaticamente le pull request da questi rami in qualsiasi repository. I nomi sono esatti e distinguono tra maiuscole e minuscole.",
+      "fieldLabel": "Nome del ramo",
+      "placeholder": "nome-ramo",
+      "listLabel": "Rami ignorati",
+      "add": "Aggiungi",
+      "remove": "Rimuovi {{branch}}",
+      "emptyTitle": "Nessun ramo ignorato",
+      "invalid": "Usa un nome di ramo di 1-255 caratteri senza spazi né caratteri di controllo.",
+      "limit": "Puoi ignorare fino a {{max}} rami in tutti i repository.",
+      "count_one": "{{displayCount}} ramo",
+      "count_many": "{{displayCount}} rami",
+      "count_other": "{{displayCount}} rami"
     }
   },
   "securityAgent": {
@@ -1821,7 +1850,11 @@
       "manualOverrides": "Sostituzioni manuali",
       "openSettingsToReview": "Apri Impostazioni per rivedere",
       "profileSelection": "Selezione del profilo",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Modelli gratuiti disponibili",
+      "eligibilityLimitedDescription": "Il tuo saldo è {{balance}}. Cloud Agent richiede un minimo di {{minimum}} per usare tutti i modelli; i modelli gratuiti e BYOK restano disponibili.",
+      "limitedAccessModelBlocked": "Il modello selezionato richiede crediti. Scegli un modello gratuito o BYOK per iniziare.",
+      "limitedAccessPinnedModelBlocked": "Questo agente usa un modello a pagamento. Scegli un modello gratuito o BYOK o un altro agente per iniziare."
     },
     "environment": {
       "loadingEnvironments": "Caricamento degli ambienti",
@@ -1910,7 +1943,9 @@
       "updatedFileCount_one": "È stato aggiornato {{displayCount}} file.",
       "updatedFileCount": "{{displayCount}} documenti aggiornati.",
       "updatedFileCount_other": "{{displayCount}} documenti aggiornati.",
-      "updatedFileCount_many": "Sono stati aggiornati {{displayCount}} file."
+      "updatedFileCount_many": "Sono stati aggiornati {{displayCount}} file.",
+      "subtask": "Sottotask",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Strumento {{label}}, {{status}}",
@@ -2060,7 +2095,9 @@
         "header": "Intestazione",
         "question": "Domanda",
         "options": "Opzioni"
-      }
+      },
+      "fileDiagnostics": "Diagnostica dei file",
+      "diagnosticError": "Errore"
     },
     "messageErrorBoundary": {
       "failedToRender": "Impossibile visualizzare il contenuto."
@@ -5148,7 +5185,12 @@
     },
     "topProjects": "Progetti più usati",
     "topUsers": "Utenti più attivi",
-    "unattributed": "Non attribuito"
+    "unattributed": "Non attribuito",
+    "activeUsers": "Utenti attivi",
+    "activeBots": "Bot attivi",
+    "activeBotsCount_one": "+ {{displayCount}} bot attivo",
+    "activeBotsCount_many": "+ {{displayCount}} bot attivi",
+    "activeBotsCount_other": "+ {{displayCount}} bot attivi"
   },
   "integrations": {
     "title": "Integrazioni",

@@ -371,7 +371,9 @@
       "linkAnother": "Poveži drugog pružatelja usluga",
       "linkAnotherSubtitle": "Otvara stranicu povezanih računa na kilo.ai",
       "emptyTitle": "Nema načina prijave",
-      "emptyDescription": "Poveži pružatelja usluga za prijavu putem njega."
+      "emptyDescription": "Poveži pružatelja usluga za prijavu putem njega.",
+      "manageConnectedApps": "Upravljaj povezanim aplikacijama",
+      "manageConnectedAppsSubtitle": "Pregledaj aplikacije trećih strana povezane s tvojim računom"
     },
     "providerKeys": {
       "title": "Ključevi pružatelja usluga",
@@ -452,6 +454,18 @@
         "loadFailed": "Nije moguće učitati ovu postavku.",
         "personalDescriptionEnabled": "Zahtjevi koje tvoji BYOK ključevi, veza s ChatGPT-om ili poveznica s Claudeom ne mogu obraditi (ograničena brzina, prekoračena kvota ili greška) nastavljaju se preko vlastitih Kilo pružatelja i naplaćuju se na teret tvojih Kilo kredita.",
         "personalDescriptionDisabled": "Zahtjevi koje tvoji BYOK ključevi, veza s ChatGPT-om ili poveznica s Claudeom ne mogu obraditi (ograničena brzina, prekoračena kvota ili greška) umjesto toga završavaju greškom. Tvoji Kilo krediti nikad se ne koriste za njih."
+      },
+      "catalogMode": {
+        "title": "Koristi Kilo ID-ove modela iz kataloga",
+        "enableTitle": "Koristiti Kilo ID-ove modela iz kataloga za ključ {{provider}}?",
+        "enableMessage": "Ključ će posluživati Kilo modele iz kataloga kao što je moonshotai/kimi-k2.6, a ID-ovi modela koji počinju s {{prefix}} prestaju raditi s njim. Modeli bez ID-a iz kataloga više nisu dostupni putem ovog ključa.",
+        "enableConfirm": "Koristi ID-ove modela iz kataloga",
+        "disableTitle": "Koristiti ID-ove modela pružatelja za ključ {{provider}}?",
+        "disableMessage": "Ključ će prestati posluživati Kilo modele iz kataloga i umjesto toga posluživati ID-ove modela koji počinju s {{prefix}}.",
+        "disableOrgMessage": "Ključ će prestati posluživati Kilo modele iz kataloga i umjesto toga posluživati ID-ove modela koji počinju s {{prefix}}. Ograničenja modela i pružatelja organizacije više se ne primjenjuju na zahtjeve putem ovog ključa.",
+        "disableConfirm": "Koristi ID-ove modela pružatelja",
+        "enabled": "Ključ sada poslužuje Kilo ID-ove modela iz kataloga",
+        "disabled": "Ključ sada poslužuje ID-ove modela pružatelja"
       }
     },
     "dataExport": {
@@ -1663,6 +1677,21 @@
       "title": "Riješi ispravljene niti pregleda",
       "githubSubtitle": "Kada kasniji pregled potvrdi da je raniji Kilo nalaz ispravljen, riješi tu nit pregleda. To uključuje ručni pregled koji se objavljuje na PR. Niti s odgovorima, niti drugih autora i nalazi bez sigurnih dokaza ostaju otvoreni.",
       "gitlabSubtitle": "Kada kasniji pregled potvrdi da je raniji Kilo nalaz ispravljen, riješi tu nit pregleda. Samo automatski pregledi rješavaju niti; ručni pregled ostavlja ih otvorenima. Niti s odgovorima, niti drugih autora i nalazi bez sigurnih dokaza ostaju otvoreni."
+    },
+    "excludedBranches": {
+      "title": "Preskočene osnovne grane",
+      "hint": "Recenzent koda neće automatski pregledavati pull zahtjeve s ovih grana u bilo kojem repozitoriju. Nazivi moraju biti točno napisani, uz razlikovanje velikih i malih slova.",
+      "fieldLabel": "Naziv grane",
+      "placeholder": "naziv-grane",
+      "listLabel": "Preskočene grane",
+      "add": "Dodaj",
+      "remove": "Ukloni {{branch}}",
+      "emptyTitle": "Nema preskočenih grana",
+      "invalid": "Upotrijebi naziv grane od 1 do 255 znakova bez razmaka i kontrolnih znakova.",
+      "limit": "Možeš preskočiti do {{max}} grana u svim repozitorijima.",
+      "count_one": "{{displayCount}} grana",
+      "count_few": "{{displayCount}} grane",
+      "count_other": "{{displayCount}} grana"
     }
   },
   "securityAgent": {
@@ -2443,7 +2472,11 @@
       "manualOverrides": "Ručna nadjačavanja",
       "openSettingsToReview": "Otvorite Postavke za pregled",
       "profileSelection": "Izbor profila",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Besplatni modeli dostupni",
+      "eligibilityLimitedDescription": "Tvoje stanje je {{balance}}. Cloud Agent treba najmanje {{minimum}} za korištenje svih modela; besplatni modeli i modeli s vlastitim ključem ostaju dostupni.",
+      "limitedAccessModelBlocked": "Odabrani model zahtijeva kredite. Odaberi besplatni ili BYOK model za početak.",
+      "limitedAccessPinnedModelBlocked": "Ovaj agent koristi plaćeni model. Odaberi besplatni ili BYOK model ili drugog agenta za početak."
     },
     "environment": {
       "loadingEnvironments": "Učitavanje okruženja",
@@ -2532,7 +2565,9 @@
       "updatedFileCount_one": "Ažurirana je {{displayCount}} datoteka.",
       "updatedFileCount": "Ažurirano je {{displayCount}} datoteka.",
       "updatedFileCount_other": "Ažurirano je {{displayCount}} datoteka.",
-      "updatedFileCount_few": "Ažurirane su {{displayCount}} datoteke."
+      "updatedFileCount_few": "Ažurirane su {{displayCount}} datoteke.",
+      "subtask": "Podzadatak",
+      "subtaskPrompt": "Upit: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "alat {{label}}, {{status}}",
@@ -2682,7 +2717,9 @@
         "header": "Naslov",
         "question": "Pitanje",
         "options": "Mogućnosti"
-      }
+      },
+      "fileDiagnostics": "Dijagnostika datoteke",
+      "diagnosticError": "Pogreška"
     },
     "messageErrorBoundary": {
       "failedToRender": "Prikaz sadržaja nije uspio."
@@ -5148,7 +5185,12 @@
     },
     "topProjects": "Najkorišteniji projekti",
     "topUsers": "Najaktivniji korisnici",
-    "unattributed": "Nedodijeljeno"
+    "unattributed": "Nedodijeljeno",
+    "activeUsers": "Aktivni korisnici",
+    "activeBots": "Aktivni botovi",
+    "activeBotsCount_one": "+{{displayCount}} bot",
+    "activeBotsCount_few": "+{{displayCount}} bota",
+    "activeBotsCount_other": "+{{displayCount}} botova"
   },
   "integrations": {
     "title": "Integracije",

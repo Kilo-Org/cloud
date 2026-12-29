@@ -180,9 +180,9 @@ describe('stytch_fingerprints lookup index migration', () => {
 });
 
 describe('stytch_fingerprints visitor/user covering index migration', () => {
-  const VISITOR_USER_TAG = '0614_stytch_fingerprints_visitor_user_index';
+  const VISITOR_USER_TAG = '0621_stytch_fingerprints_visitor_user_index';
   const VISITOR_USER_INDEX = 'idx_stytch_fingerprints_visitor_fingerprint_kilo_user_id';
-  const VISITOR_USER_PREVIOUS_TAG = '0613_cli_sessions_user_ordering_indexes';
+  const VISITOR_USER_PREVIOUS_TAG = '0620_impact_advocate_registration_attempts_claim_index';
 
   it('declares a concurrent covering btree index on visitor_fingerprint and kilo_user_id', () => {
     const indexes = declaredIndexDefinitions(schema.stytch_fingerprints);
@@ -207,7 +207,7 @@ describe('stytch_fingerprints visitor/user covering index migration', () => {
     const entry = journal.entries.find(candidate => candidate.tag === VISITOR_USER_TAG);
     expect(entry).toBeDefined();
     if (!entry) throw new Error('missing journal entry');
-    expect(entry.idx).toBe(614);
+    expect(entry.idx).toBe(621);
     const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
     if (!previous) throw new Error('missing previous journal entry');
     expect(previous.tag).toBe(VISITOR_USER_PREVIOUS_TAG);

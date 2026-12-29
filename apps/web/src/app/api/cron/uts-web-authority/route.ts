@@ -20,11 +20,9 @@ export async function GET(request: Request) {
       drainWebAuthority(),
       drainWebAuthorityHold(undefined, softDeleteUser),
     ]);
-    const publish = process.env.UTS_WEB_AUTHORITY_HEARTBEAT === 'on';
     // withWebAuthorityReadiness is the single source of truth for global
     // outbox and hold-intent settlement.
     const ready =
-      publish &&
       webAuthorityHoldEnabled() &&
       counts.enabled &&
       (await renewWebAuthorityReadiness(request.signal));
@@ -35,7 +33,7 @@ export async function GET(request: Request) {
     };
     console.info('[cron/uts-web-authority] completed', result);
     return NextResponse.json(result, {
-      status: publish && !ready ? 503 : 200,
+      status: !ready ? 503 : 200,
       headers: { 'Cache-Control': 'no-store' },
     });
   } catch (error) {

@@ -1,5 +1,5 @@
 import { Suspense } from 'react';
-import { cookies } from 'next/headers';
+import { cookies, headers } from 'next/headers';
 import AppSidebar from './components/AppSidebar';
 import { AppTopbar } from './components/AppTopbar';
 import { Sidebar, SidebarProvider, SidebarInset } from '@/components/ui/sidebar';
@@ -16,9 +16,13 @@ import { CustomerSourceSurvey } from '@/components/CustomerSourceSurvey';
 import { MaintenanceBanner } from './components/MaintenanceBanner';
 import { kfactoryEnabled } from '@/lib/kfactory/runtime';
 import { parseSidebarStateCookie, SIDEBAR_COOKIE_NAME } from '@/components/ui/sidebar-cookie';
+import { extractOrganizationIdFromPathname } from '@/lib/organizations/organization-pathname';
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const defaultOpen = parseSidebarStateCookie((await cookies()).get(SIDEBAR_COOKIE_NAME)?.value);
+  const initialOrganizationId = extractOrganizationIdFromPathname(
+    (await headers()).get('x-pathname')
+  );
 
   return (
     <RoleTestingProvider>
@@ -38,10 +42,13 @@ export default async function AppLayout({ children }: { children: React.ReactNod
               <div className="flex min-h-screen w-full">
                 {/* An empty sidebar holds its width so the page does not shift when it streams in. */}
                 <Suspense fallback={<Sidebar />}>
-                  <AppSidebar kfactoryAvailable={kfactoryEnabled()} />
+                  <AppSidebar
+                    kfactoryAvailable={kfactoryEnabled()}
+                    initialOrganizationId={initialOrganizationId}
+                  />
                 </Suspense>
                 <SidebarInset>
-                  <AppTopbar />
+                  <AppTopbar initialOrganizationId={initialOrganizationId} />
                   <MaintenanceBanner />
                   <main id="main-content" tabIndex={-1} className="bg-background w-full flex-1">
                     {children}

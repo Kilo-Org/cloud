@@ -1,5 +1,9 @@
 import { Buffer } from 'node:buffer';
-import { internalReadProxyAuditSource, type AuditEvent } from '@kilocode/sts-contracts';
+import {
+  INTERNAL_READ_PROXY_PATHS,
+  internalReadProxyAuditSource,
+  type AuditEvent,
+} from '@kilocode/sts-contracts';
 import pg from 'pg';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -19,7 +23,8 @@ import {
 } from '../../src/db/query';
 import type { ProxyConfig } from '../../src/env';
 import { buildQueryAuditEvent, runAdmittedQuery } from '../../src/query-execution';
-import { encodeRouteOutput } from '../../src/routes';
+import { encodeRouteOutput, findRoute } from '../../src/routes';
+import { runWithTraceContext, type TraceContext } from '../../src/trace';
 
 const config: ProxyConfig = {
   environment: 'development',
@@ -278,6 +283,121 @@ describe('runAdmittedQuery outcome audit', () => {
     });
     expect(harness.releaseLease).toHaveBeenCalledTimes(2);
     expect(harness.releaseLease.mock.calls[1]?.[0]).toBeNull();
+  });
+
+  it('logs one bounded structured record with trace correlation when the executor throws', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const traceContext: TraceContext = {
+        traceparent: '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01',
+        traceId: '0123456789abcdef0123456789abcdef',
+      };
+      const record = vi.fn(async (_event: AuditEvent) => undefined);
+      const secretMessage = 'secret-message-should-not-leak';
+      const executor = vi.fn(async (): Promise<never> => {
+        throw new TypeError(secretMessage);
+      });
+      const response = await runWithTraceContext(traceContext, () =>
+        runAdmittedQuery({
+          config,
+          service: 'sentry',
+          operation: 'release.get',
+          actor: { kind: 'user', id: 'admin-audit-test' },
+          auditTokenId: TOKEN_ID,
+          lease: { expiresAtMs: Date.now() + 45_000, admittedRecorded: true },
+          dispatch: { kind: 'ready', executor, requestAttributes: REQUEST_ATTRIBUTES },
+          recordAudit: record,
+          releaseLease: async () => ({ outcomeRecorded: false }),
+        })
+      );
+      expect(response.status).toBe(503);
+      expect(response.headers.get('retry-after')).toBe('30');
+      expect(await response.json()).toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      const rawLog = errorSpy.mock.calls[0]?.[0];
+      expect(typeof rawLog).toBe('string');
+      expect(rawLog).not.toContain(secretMessage);
+      expect(rawLog).not.toContain(TOKEN_ID);
+      expect(rawLog).not.toContain('stack');
+      const log = JSON.parse(rawLog as string);
+      expect(log).toEqual({
+        event: 'irp.query.execution_failed',
+        service: 'sentry',
+        operation: 'release.get',
+        error: 'TypeError',
+        traceId: traceContext.traceId,
+      });
+      const auditEvent = record.mock.calls[0]?.[0];
+      expect(auditEvent).toMatchObject({
+        type: 'ai.kilo.internal_read_proxy.query.failed',
+        data: {
+          attributes: {
+            resultStatus: 'unavailable',
+            bytesOut: new TextEncoder().encode(
+              JSON.stringify({ status: 'unavailable', retryAfterSeconds: 30 })
+            ).byteLength,
+          },
+        },
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it.each([
+    ['unsafe error name', new Error('secret-thrown-value'), 'Error'],
+    ['non-Error thrown value', 'secret-thrown-value', 'Error'],
+  ])(
+    'collapses %s to a bounded error class without leaking the thrown value',
+    async (_, thrown, expected) => {
+      if (thrown instanceof Error) thrown.name = 'bad name!secret-thrown-value';
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        const executor = vi.fn(async (): Promise<never> => {
+          throw thrown;
+        });
+        const response = await runAdmittedQuery({
+          config,
+          service: 'sentry',
+          operation: 'release.get',
+          actor: { kind: 'user', id: 'admin-audit-test' },
+          auditTokenId: TOKEN_ID,
+          lease: { expiresAtMs: Date.now() + 45_000, admittedRecorded: true },
+          dispatch: { kind: 'ready', executor, requestAttributes: REQUEST_ATTRIBUTES },
+          recordAudit: async () => undefined,
+          releaseLease: async () => ({ outcomeRecorded: false }),
+        });
+        expect(response.status).toBe(503);
+        expect(errorSpy).toHaveBeenCalledTimes(1);
+        const rawLog = errorSpy.mock.calls[0]?.[0] as string;
+        expect(rawLog).not.toContain('secret-thrown-value');
+        const log = JSON.parse(rawLog);
+        expect(log).toEqual({
+          event: 'irp.query.execution_failed',
+          service: 'sentry',
+          operation: 'release.get',
+          error: expected,
+        });
+        expect(log).not.toHaveProperty('traceId');
+      } finally {
+        errorSpy.mockRestore();
+      }
+    }
+  );
+
+  it('does not emit execution_failed on success or pre-dispatch timeout', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const successHarness = executorHarness(async () => undefined);
+      const successResponse = await successHarness.run();
+      expect(successResponse.status).toBe(200);
+      const timeoutHarness = executorHarness(async () => undefined, Date.now());
+      const timeoutResponse = await timeoutHarness.run();
+      expect(timeoutResponse.status).toBe(408);
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });
 
@@ -595,5 +715,332 @@ describe('derived DB wire and hard-deadline budgets', () => {
   it('derives the maximum hard DB budget from the timeout components', () => {
     expect(DB_MAX_HARD_BUDGET_MS).toBe(38_000);
     expect(DB_MAX_HARD_BUDGET_MS).toBe(30_000 + DB_CONNECT_TIMEOUT_MS + DB_TEARDOWN_BUDGET_MS);
+  });
+});
+
+type DeferredRecord = {
+  promise: Promise<void>;
+  resolve: () => void;
+  reject: (error: unknown) => void;
+};
+
+function createDeferred(): DeferredRecord {
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  return { promise, resolve, reject };
+}
+
+const flushMacrotask = (): Promise<void> =>
+  new Promise(resolve => {
+    setTimeout(resolve, 0);
+  });
+
+async function withControlledPg<T>(
+  behavior: {
+    rollback: DeferredRecord;
+    end: DeferredRecord;
+  },
+  run: (state: { rollbacks: number; ends: number }) => Promise<T>
+): Promise<T> {
+  const origClient = pg.Client;
+  const allFields = [
+    { name: 'n', dataTypeID: 23 },
+    { name: '_irp_rn', dataTypeID: 23 },
+    { name: '_irp_ln', dataTypeID: 23 },
+    { name: '_irp_cm', dataTypeID: 20 },
+    { name: '_irp_mr', dataTypeID: 16 },
+  ];
+  const state = { rollbacks: 0, ends: 0 };
+  class FakeClient {
+    on() {
+      return this;
+    }
+    async connect() {
+      return undefined;
+    }
+    end() {
+      state.ends += 1;
+      return behavior.end.promise;
+    }
+    query(...args: unknown[]) {
+      const query = args[0];
+      if (query === 'ROLLBACK') {
+        state.rollbacks += 1;
+        return behavior.rollback.promise;
+      }
+      if (query instanceof pg.Query) {
+        query.emit('row', [1, 1, 0, 0, false], { fields: allFields });
+        query.emit('end', { fields: allFields });
+      }
+      return Promise.resolve({ rows: [], fields: [] });
+    }
+  }
+  pg.Client = FakeClient as unknown as typeof pg.Client;
+  try {
+    return await run(state);
+  } finally {
+    pg.Client = origClient;
+  }
+}
+
+describe('post-query teardown scheduling', () => {
+  const connectionString = 'postgres://localhost/db';
+
+  it('returns the result before deferred ROLLBACK and client.end settle when waitUntil is provided', async () => {
+    const rollback = createDeferred();
+    const end = createDeferred();
+    try {
+      await withControlledPg({ rollback, end }, async state => {
+        const scheduled: Promise<unknown>[] = [];
+        let settled = false;
+        let settledResult: unknown;
+        const execution = executeReadOnlyQuery(
+          connectionString,
+          { sql: 'SELECT 1' },
+          { waitUntil: promise => scheduled.push(promise) }
+        );
+        void execution.then(result => {
+          settled = true;
+          settledResult = result;
+        });
+        for (let i = 0; i < 10 && !settled; i += 1) {
+          await flushMacrotask();
+        }
+        expect(settled).toBe(true);
+        expect(settledResult).toMatchObject({ status: 'ok', rowCount: 1 });
+        expect(scheduled).toHaveLength(1);
+        expect(state.rollbacks).toBe(1);
+        expect(state.ends).toBe(0);
+
+        let cleanupSettled = false;
+        void scheduled[0].then(() => {
+          cleanupSettled = true;
+        });
+        await flushMacrotask();
+        expect(cleanupSettled).toBe(false);
+
+        rollback.resolve();
+        for (let i = 0; i < 10 && state.ends === 0; i += 1) {
+          await flushMacrotask();
+        }
+        expect(state.ends).toBe(1);
+        end.resolve();
+        await scheduled[0];
+        expect(cleanupSettled).toBe(true);
+      });
+    } finally {
+      rollback.resolve();
+      end.resolve();
+    }
+  });
+
+  it('swallows teardown rejections so the waitUntil promise never rejects', async () => {
+    const rollback = createDeferred();
+    const end = createDeferred();
+    try {
+      await withControlledPg({ rollback, end }, async state => {
+        const scheduled: Promise<unknown>[] = [];
+        const result = await executeReadOnlyQuery(
+          connectionString,
+          { sql: 'SELECT 1' },
+          { waitUntil: promise => scheduled.push(promise) }
+        );
+        expect(result).toMatchObject({ status: 'ok', rowCount: 1 });
+        expect(scheduled).toHaveLength(1);
+        rollback.reject(new Error('rollback failed'));
+        for (let i = 0; i < 10 && state.ends === 0; i += 1) {
+          await flushMacrotask();
+        }
+        expect(state.ends).toBe(1);
+        end.reject(new Error('end failed'));
+        await expect(scheduled[0]).resolves.toBeUndefined();
+      });
+    } finally {
+      rollback.resolve();
+      end.resolve();
+    }
+  });
+
+  it('awaits bounded teardown before resolving when waitUntil is omitted', async () => {
+    const rollback = createDeferred();
+    const end = createDeferred();
+    try {
+      await withControlledPg({ rollback, end }, async state => {
+        let settled = false;
+        const execution = executeReadOnlyQuery(connectionString, { sql: 'SELECT 1' });
+        void execution.then(() => {
+          settled = true;
+        });
+        for (let i = 0; i < 10; i += 1) {
+          await flushMacrotask();
+        }
+        expect(state.rollbacks).toBe(1);
+        expect(settled).toBe(false);
+
+        rollback.resolve();
+        for (let i = 0; i < 10 && state.ends === 0; i += 1) {
+          await flushMacrotask();
+        }
+        expect(state.ends).toBe(1);
+        await flushMacrotask();
+        expect(settled).toBe(false);
+
+        end.resolve();
+        await expect(execution).resolves.toMatchObject({ status: 'ok', rowCount: 1 });
+        expect(settled).toBe(true);
+      });
+    } finally {
+      rollback.resolve();
+      end.resolve();
+    }
+  });
+
+  it('forwards request waitUntil into DB route execution options', async () => {
+    const route = findRoute(INTERNAL_READ_PROXY_PATHS.dbQuery);
+    if (route === undefined) throw new Error('expected DB query route');
+    const parsed = route.parse({ sql: 'SELECT 1' });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const waitUntil = vi.fn();
+    let capturedOptions: { waitUntil?: (promise: Promise<unknown>) => void } | undefined;
+    const executor = await parsed.request.connect(
+      { DB_REPLICA: { connectionString } } as never,
+      {
+        executeQuery: async (_connectionString, _body, options) => {
+          capturedOptions = options;
+          return {
+            status: 'ok',
+            columns: [],
+            rows: [],
+            rowCount: 0,
+            truncated: false,
+            durationMs: 1,
+          };
+        },
+      },
+      waitUntil,
+      { kind: 'workload', workload: 'test' } as never
+    );
+    expect(typeof executor).toBe('function');
+    if (typeof executor !== 'function') return;
+    await executor({ hardDeadlineMs: Date.now() + 10_000 });
+    expect(capturedOptions?.waitUntil).toBe(waitUntil);
+  });
+
+  it('returns DB teardown with the route output so lease release can wait for it', async () => {
+    const route = findRoute(INTERNAL_READ_PROXY_PATHS.dbQuery);
+    if (route === undefined) throw new Error('expected DB query route');
+    const parsed = route.parse({ sql: 'SELECT 1' });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const teardown = createDeferred();
+    const scheduled: Promise<unknown>[] = [];
+    const executor = await parsed.request.connect(
+      { DB_REPLICA: { connectionString } } as never,
+      {
+        executeQuery: async (_connectionString, _body, options) => {
+          options?.onTeardown?.(teardown.promise);
+          options?.waitUntil?.(teardown.promise);
+          return {
+            status: 'ok',
+            columns: [],
+            rows: [],
+            rowCount: 0,
+            truncated: false,
+            durationMs: 1,
+          };
+        },
+      },
+      promise => scheduled.push(promise),
+      { kind: 'workload', workload: 'test' } as never
+    );
+    expect(typeof executor).toBe('function');
+    if (typeof executor !== 'function') return;
+    const output = await executor({ hardDeadlineMs: Date.now() + 10_000 });
+    expect(output.teardown).toBe(teardown.promise);
+    expect(scheduled).toEqual([teardown.promise]);
+    teardown.resolve();
+    await teardown.promise;
+  });
+
+  it('keeps the concurrency lease held until teardown settles, then releases it via waitUntil', async () => {
+    const teardown = createDeferred();
+    const scheduled: Promise<unknown>[] = [];
+    const releaseCalls: Array<{ event: AuditEvent | null; retainLease?: boolean }> = [];
+    const responsePromise = runAdmittedQuery({
+      config,
+      service: 'db',
+      operation: 'query',
+      actor: { kind: 'user', id: 'admin-audit-test' },
+      auditTokenId: TOKEN_ID,
+      lease: { expiresAtMs: Date.now() + 45_000, admittedRecorded: true },
+      dispatch: {
+        kind: 'ready',
+        executor: async () => ({
+          ...encodeRouteOutput(payload),
+          teardown: teardown.promise,
+        }),
+        requestAttributes: REQUEST_ATTRIBUTES,
+      },
+      recordAudit: async () => undefined,
+      releaseLease: async (event, options) => {
+        releaseCalls.push({ event, retainLease: options?.retainLease });
+        return { outcomeRecorded: options?.retainLease === true, live: true };
+      },
+      waitUntil: promise => scheduled.push(promise),
+    });
+
+    const response = await responsePromise;
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(payload);
+    expect(releaseCalls).toHaveLength(1);
+    expect(releaseCalls[0]?.event).not.toBeNull();
+    expect(releaseCalls[0]?.retainLease).toBe(true);
+    expect(scheduled).toHaveLength(1);
+
+    await flushMacrotask();
+    expect(releaseCalls).toHaveLength(1);
+
+    teardown.resolve();
+    await scheduled[0];
+    expect(releaseCalls).toHaveLength(2);
+    expect(releaseCalls[1]).toEqual({ event: null, retainLease: undefined });
+  });
+
+  it('does not schedule deferred lease release when the outcome could not be audited', async () => {
+    const teardown = createDeferred();
+    const scheduled: Promise<unknown>[] = [];
+    const releaseLease = vi.fn(
+      async (_event: AuditEvent | null, _options?: { retainLease?: boolean }) => ({
+        outcomeRecorded: false,
+      })
+    );
+    const response = await runAdmittedQuery({
+      config,
+      service: 'db',
+      operation: 'query',
+      actor: { kind: 'user', id: 'admin-audit-test' },
+      auditTokenId: TOKEN_ID,
+      lease: { expiresAtMs: Date.now() + 45_000, admittedRecorded: true },
+      dispatch: {
+        kind: 'ready',
+        executor: async () => ({
+          ...encodeRouteOutput(payload),
+          teardown: teardown.promise,
+        }),
+        requestAttributes: REQUEST_ATTRIBUTES,
+      },
+      recordAudit: async () => {
+        throw new Error('audit unavailable');
+      },
+      releaseLease,
+      waitUntil: promise => scheduled.push(promise),
+    });
+
+    expect(response.status).toBe(503);
+    teardown.resolve();
+    await flushMacrotask();
+    expect(scheduled).toHaveLength(0);
+    expect(releaseLease).toHaveBeenCalledTimes(1);
+    expect(releaseLease.mock.calls[0]?.[0]).not.toBeNull();
   });
 });

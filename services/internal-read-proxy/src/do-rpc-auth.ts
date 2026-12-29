@@ -67,6 +67,12 @@ type SignatureCacheEntry = {
 // Deterministic per-bucket HMAC signatures indexed by the monotonic key id; bounded and TTL'd.
 const signatureCache = new Map<string, SignatureCacheEntry>();
 
+// Last (current, previous) pair synced into the caches above. When the pair is unchanged and no
+// non-active key was inserted since, syncActiveSecrets is an O(1) no-op on the hot path.
+let activeSecretsSynced = false;
+let activeCurrentSecret: string | undefined;
+let activePreviousSecret: string | undefined;
+
 function deleteSignaturesForKey(keyId: number): void {
   for (const [cacheKey, entry] of signatureCache) {
     if (entry.keyId === keyId) signatureCache.delete(cacheKey);
@@ -120,6 +126,9 @@ function getKeyEntry(secret: string, now: number): KeyCacheEntry {
   );
   const entry: KeyCacheEntry = { keyId, promise, expiresAt: now + KEY_CACHE_TTL_MS };
   keyCache.set(secret, entry);
+  if (secret !== activeCurrentSecret && secret !== activePreviousSecret) {
+    activeSecretsSynced = false;
+  }
   void promise.catch(() => {
     if (keyCache.get(secret) === entry) evictKey(secret);
   });
@@ -127,23 +136,32 @@ function getKeyEntry(secret: string, now: number): KeyCacheEntry {
 }
 
 function syncActiveSecrets(secrets: DoRpcHmacSecrets): void {
-  const active = new Set<string>();
-  if (secrets.current !== undefined) active.add(secrets.current);
-  if (secrets.previous !== undefined) active.add(secrets.previous);
-  for (const secret of [...keyCache.keys()]) {
-    if (!active.has(secret)) evictKey(secret);
+  const { current, previous } = secrets;
+  if (activeSecretsSynced && current === activeCurrentSecret && previous === activePreviousSecret) {
+    return;
   }
-  const activeKeyIds = new Set<number>();
-  for (const entry of keyCache.values()) activeKeyIds.add(entry.keyId);
-  for (const [cacheKey, entry] of signatureCache) {
-    if (!activeKeyIds.has(entry.keyId)) signatureCache.delete(cacheKey);
+  for (const secret of keyCache.keys()) {
+    if (secret !== current && secret !== previous) evictKey(secret);
   }
+  if (signatureCache.size > 0) {
+    const activeKeyIds = new Set<number>();
+    for (const entry of keyCache.values()) activeKeyIds.add(entry.keyId);
+    for (const [cacheKey, entry] of signatureCache) {
+      if (!activeKeyIds.has(entry.keyId)) signatureCache.delete(cacheKey);
+    }
+  }
+  activeSecretsSynced = true;
+  activeCurrentSecret = current;
+  activePreviousSecret = previous;
 }
 
 /** Drops every cached validated secret, imported key, and bucket signature in this isolate. */
 export function invalidateDoRpcAuthCaches(): void {
+  activeSecretsSynced = false;
+  activeCurrentSecret = undefined;
+  activePreviousSecret = undefined;
   directSecretsCache = undefined;
-  for (const secret of [...keyCache.keys()]) evictKey(secret);
+  for (const secret of keyCache.keys()) evictKey(secret);
   signatureCache.clear();
 }
 

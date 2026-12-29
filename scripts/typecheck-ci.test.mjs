@@ -41,6 +41,8 @@ import {
   stopPrivatePostgres,
 } from './ci/private-postgres.mjs';
 import { CLOUD_AGENT_FULL_PARTS, planCloudAgentParts } from './ci/cloud-agent-plan.mjs';
+import { SPECIAL_SUITES, WEIGHTS, commandFor, isPackable } from './ci/pack-selected-tests.mjs';
+import { installFiltersFor } from './ci/run-packed-tests.mjs';
 import { evaluateFilters, loadFilters, matchesFilterPattern } from './ci/match-path-filters.mjs';
 import { wiringShardCommand, wiringSuites } from './ci-wiring-suites.mjs';
 
@@ -1113,7 +1115,7 @@ test('one job saves the compiler plugin cache and every reader restores it', () 
     '.github/actions/harness-sdk-build',
   ]);
   assert.equal(
-    ciJobs['workspace-tests'].steps.find(step => step.uses?.startsWith('actions/cache/save@')).if,
+    ciJobs['workspace-tests'].steps.find(step => step.name === 'Save compiler plugins').if,
     "matrix.workspace.name == '@kilocode/harness-sdk' && steps.plugins.outputs.cache-hit != 'true' && needs.changes.outputs.harness_sdk != 'true' && needs.changes.outputs.ttsc_plugin_missing != 'true' && steps.check_cache.outputs.cache-hit != 'true'",
     'the two savers must not both save in one run'
   );
@@ -1580,7 +1582,7 @@ test('the required mobile test check passes skips and rejects failures', t => {
 
 test('the required test result denies a missing repo-guards (ACL + PQC + plugin contract) check or invalid dependency results', () => {
   const step = ciJobs.test.steps.find(step => step.name === 'Check test results');
-  const aggregate = (guards, results) =>
+  const aggregate = (guards, results, workspace = {}) =>
     spawnSync('bash', ['-c', step.run], {
       env: {
         ...process.env,
@@ -1588,10 +1590,53 @@ test('the required test result denies a missing repo-guards (ACL + PQC + plugin 
         WIRING_SELECTED: 'false',
         WIRING_RESULT: 'skipped',
         RESULTS: results,
+        WORKSPACE_MATRIX: workspace.matrix ?? '[]',
+        WORKSPACE_RESULT: workspace.result ?? 'skipped',
+        WORKSPACE_EXPECTED: workspace.expected ?? '{}',
+        WORKSPACE_COMPLETED: workspace.completed ?? '{}',
       },
     }).status;
 
   assert.equal(aggregate('success', '["success","skipped"]'), 0);
+  // Packed bins fail closed: a missing receipt or a skipped selected matrix fails.
+  assert.equal(
+    aggregate('success', '["success"]', {
+      matrix: '[{"name":"packed-01","bin":1}]',
+      result: 'success',
+      expected: '{"bin_01":"a,b"}',
+      completed: '{"bin_01":"a,b"}',
+    }),
+    0
+  );
+  assert.notEqual(
+    aggregate('success', '["success"]', {
+      matrix: '[{"name":"packed-01","bin":1}]',
+      result: 'success',
+      expected: '{"bin_01":"a,b"}',
+      completed: '{}',
+    }),
+    0
+  );
+  assert.notEqual(
+    aggregate('success', '["success","skipped"]', {
+      matrix: '[{"name":"x"}]',
+      result: 'skipped',
+      expected: '{}',
+      completed: '{}',
+    }),
+    0
+  );
+  assert.notEqual(
+    aggregate('success', '["success"]', {
+      matrix: '[{"name":"packed-01","bin":1}]',
+      result: 'success',
+      expected: '{}',
+      completed: '{}',
+    }),
+    0,
+    'bins in the matrix without expected receipts fail'
+  );
+
   for (const guards of ['skipped', 'failure', 'cancelled', '']) {
     assert.notEqual(aggregate(guards, '["success","skipped"]'), 0, `repo-guards result ${guards}`);
   }
@@ -1629,6 +1674,11 @@ test('path-gated jobs run only when their changed inputs need them', () => {
   assert.match(
     firewall.if,
     /github\.event_name != 'merge_group' \|\| needs\.changes\.outputs\.vercel_firewall_rules == 'true'/
+  );
+  assert.equal(
+    firewall.with.source_sha,
+    '${{ github.sha }}',
+    'the verifier reads the manifest from the tree that would merge'
   );
   assert.equal(ciJobs.changes.outputs.browser_acl, '${{ steps.filters.outputs.browser_acl }}');
   assert.equal(
@@ -6221,11 +6271,11 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
   const steps = ciJobs['workspace-tests'].steps;
   assert.equal(
     steps.find(step => step.name === 'Install dependencies').if,
-    `(${gate}) && ${cached}`
+    `!matrix.workspace.bin && (${gate}) && ${cached}`
   );
   assert.equal(
     steps.find(step => step.name === 'Run tests').if.trim(),
-    `matrix.workspace.name != 'cloudflare-sts' && matrix.workspace.name != 'cloudflare-uts' && matrix.workspace.name != 'auto-routing-benchmark' && matrix.workspace.name != 'kilo-chat' && matrix.workspace.name != 'cloudflare-session-sync' && matrix.workspace.name != 'kilo-extension' && ${cached}`
+    `!matrix.workspace.bin && matrix.workspace.name != 'cloudflare-sts' && matrix.workspace.name != 'cloudflare-uts' && matrix.workspace.name != 'auto-routing-benchmark' && matrix.workspace.name != 'kilo-chat' && matrix.workspace.name != 'cloudflare-session-sync' && matrix.workspace.name != 'kilo-extension' && ${cached}`
   );
   assert.equal(
     steps.find(step => step.name === 'Run kilo-extension tests').if.trim(),
@@ -6645,7 +6695,23 @@ test('no pass marker is restored, written or saved in the full mode', () => {
       step => /cache\/save@/.test(step.uses) && /\.pass$/.test(step.with.path)
     )
   );
-  assert.equal(saved.length, lanes.length, 'every marker save belongs to a tested lane');
+  // Packed bins save through the workspace lane's nine bounded slots; a
+  // packed row never exists in the full mode, so none of them can save there.
+  const packedSaves = ciJobs['workspace-tests'].steps.filter(
+    step => /cache\/save@/.test(step.uses ?? '') && String(step.if).includes('packed_run')
+  );
+  assert.equal(packedSaves.length, 9, 'nine packed marker saves');
+  for (const step of packedSaves)
+    assert.equal(
+      evaluateStepCondition(step.if, enforcing()),
+      false,
+      `${step.name} cannot save in the full mode`
+    );
+  assert.equal(
+    saved.length,
+    lanes.length + packedSaves.length,
+    'every marker save belongs to a tested lane'
+  );
 });
 
 test('the full mode keeps every shared cache write of a main push', () => {
@@ -7511,8 +7577,8 @@ test('the local checks restore and save a content-addressed check cache', () => 
       assert.equal(key.env.CHECK_TARGET, '${{ matrix.workspace.name }}');
       assert.equal(
         key.if,
-        "${{ needs.changes.outputs.force_full != 'true' && (matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group') }}",
-        'workspace-tests skips check cache for non-merge-group kilo-extension rows'
+        "${{ !matrix.workspace.bin && needs.changes.outputs.force_full != 'true' && (matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group') }}",
+        'workspace-tests skips check cache for non-merge-group kilo-extension rows, packed rows (per-member packed keys instead) and full runs'
       );
       assert.equal(
         key.env.CHECK_SHARD,
@@ -7543,9 +7609,9 @@ test('the local checks restore and save a content-addressed check cache', () => 
     assert.equal(restore.with.path, markerPath);
     assert.equal(restore.with.key, keyExpr);
     assert.equal(restore.with['restore-keys'], undefined, `${name} restores the exact key only`);
-    const install = steps.find(step =>
-      /(?:^|\n)\s*pnpm install --frozen-lockfile\b/.test(step.run ?? '')
-    );
+    const install =
+      steps.find(step => step.name === 'Install dependencies') ??
+      steps.find(step => /(?:^|\n)\s*pnpm install --frozen-lockfile\b/.test(step.run ?? ''));
     assert.ok(install, `${name} installs dependencies`);
     assert.ok((install.if ?? '').includes(miss), `${name} install is gated on a cache miss`);
     assert.ok(
@@ -9345,4 +9411,152 @@ test('no workflow or composite action interpolates expressions directly into run
     }
   }
   assert.deepEqual(offenders, [], 'expressions must reach run scripts through env, never ${{');
+});
+
+test('packed commands and install filters match the legacy workflow steps', () => {
+  const stubDir = mkdtempSync(join(tmpdir(), 'packed-parity-'));
+  for (const bin of ['pnpm', 'node']) {
+    writeFileSync(
+      join(stubDir, bin),
+      `#!/bin/sh\nprintf '${bin.toUpperCase()}'; for a in "$@"; do printf ' <%s>' "$a"; done; printf '\\n'\n`
+    );
+    chmodSync(join(stubDir, bin), 0o755);
+  }
+  const steps = ciJobs['workspace-tests'].steps;
+  const runStep = (name, env) => {
+    const step = steps.find(s => s.name === name);
+    assert.ok(step, `legacy step ${name} exists`);
+    const result = spawnSync('bash', ['-c', step.run], {
+      cwd: fileURLToPath(new URL('..', import.meta.url)),
+      encoding: 'utf8',
+      env: { ...process.env, PATH: `${stubDir}:${process.env.PATH}`, ...env },
+    });
+    assert.equal(result.status, 0, `${name}: ${result.stderr}`);
+    const line = result.stdout.trim().split('\n').at(-1);
+    const [bin, ...rest] = line.split(' <');
+    return [bin.toLowerCase(), ...rest.map(part => part.replace(/>$/, ''))];
+  };
+  const cases = [
+    [{ name: '@kilocode/db', dir: 'packages/db' }, 'Run tests'],
+    [{ name: 'cloudflare-sts', dir: 'services/sts', suite: 'mint' }, 'Run STS mint tests'],
+    [{ name: 'cloudflare-sts', dir: 'services/sts', suite: 'rest-12' }, 'Run remaining STS tests'],
+    [
+      { name: 'cloudflare-sts', dir: 'services/sts', suite: 'node-2' },
+      'Run STS repo and runtime tests',
+    ],
+    [
+      { name: 'cloudflare-uts', dir: 'services/uts', suite: 'shard-12' },
+      'Run UTS Worker test shards',
+    ],
+    [
+      { name: 'cloudflare-uts', dir: 'services/uts', suite: 'repo-script' },
+      'Run UTS repo, script, and unit tests',
+    ],
+    [
+      { name: 'auto-routing-benchmark', dir: 'services/auto-routing-benchmark', suite: 'vitest-4' },
+      'Run auto-routing-benchmark vitest tests',
+    ],
+    [
+      { name: 'auto-routing-benchmark', dir: 'services/auto-routing-benchmark', suite: 'deploy' },
+      'Run auto-routing-benchmark deploy tests',
+    ],
+    [{ name: 'kilo-chat', dir: 'services/kilo-chat', suite: 'shard-3' }, 'Run kilo-chat tests'],
+    [
+      { name: 'cloudflare-session-sync', dir: 'services/session-sync', suite: 'shard-2' },
+      'Run session-sync vitest shards',
+    ],
+    [
+      { name: 'cloudflare-session-sync', dir: 'services/session-sync', suite: 'scripts' },
+      'Run session-sync script tests',
+    ],
+  ];
+  for (const [member, stepName] of cases) {
+    const legacy = runStep(stepName, { WORKSPACE: member.name, SUITE: member.suite ?? '' });
+    assert.deepEqual(
+      legacy,
+      commandFor(member),
+      `${member.name}#${member.suite ?? ''} via ${stepName}`
+    );
+  }
+  // Suite expansion in the changes step must match the planner's table.
+  const detect = ciJobs.changes.steps.find(s => s.id === 'workspaces');
+  for (const [name, suites] of Object.entries(SPECIAL_SUITES)) {
+    const start = detect.run.indexOf(`$n == "${name}"`);
+    assert.ok(start >= 0, `changes expands ${name}`);
+    const rest = detect.run.slice(start);
+    const end = rest.indexOf('elif $n ==', 1);
+    const block = end >= 0 ? rest.slice(0, end) : rest;
+    const expanded = [...block.matchAll(/suite:"([^"]+)"/g)].map(m => m[1]);
+    assert.deepEqual(expanded, suites, `${name} suite expansion`);
+  }
+  // Every workspace a legacy step singles out by name must be suite-expanded
+  // or unpackable, so a packed run can never silently skip its extra step.
+  const namedInSteps = new Set(
+    steps.flatMap(step =>
+      [...String(step.if ?? '').matchAll(/matrix\.workspace\.name == '([^']+)'/g)].map(m => m[1])
+    )
+  );
+  for (const name of namedInSteps)
+    assert.ok(
+      SPECIAL_SUITES[name] !== undefined ||
+        !isPackable(
+          { name, dir: 'x/x', runner: 'blacksmith-4vcpu-ubuntu-2404' },
+          {
+            runnerMedium: 'blacksmith-4vcpu-ubuntu-2404',
+            runnerDefault: 'blacksmith-2vcpu-ubuntu-2404',
+            // The heartbeat step belongs to this job in this mode, and its
+            // owner is unpackable then (it packs only when the step is
+            // delegated to the script DB job).
+            heartbeatResponsible: true,
+          }
+        ),
+      `${name} is singled out by a legacy step but is packable without a suite`
+    );
+  // Install filters: the legacy case statement, executed with a stub pnpm,
+  // for every weighted workspace name.
+  const allNames = [...new Set(Object.keys(WEIGHTS).map(id => id.split('#')[0]))].sort();
+  for (const name of allNames) {
+    const legacy = runStep('Install dependencies', { WORKSPACE: name });
+    const expected = [
+      'pnpm',
+      'install',
+      '--frozen-lockfile',
+      ...installFiltersFor([name]).flatMap(f => ['--filter', f]),
+    ];
+    assert.deepEqual(legacy, expected, `install filters for ${name}`);
+  }
+  rmSync(stubDir, { recursive: true, force: true });
+});
+
+test('cache restore and save slots cover exactly the supported bin width', () => {
+  const steps = ciJobs['workspace-tests'].steps;
+  const restores = steps.filter(step => step.id?.startsWith('packed_cache_'));
+  const saves = steps.filter(step => step.name?.startsWith('Save packed check cache'));
+  assert.equal(restores.length, 9);
+  assert.equal(saves.length, 9);
+  for (const save of saves)
+    assert.match(
+      String(save.if),
+      /head\.repo\.full_name == github\.repository/,
+      'fork PRs cannot save pass markers'
+    );
+  const outputs = ciJobs['workspace-tests'].outputs;
+  assert.deepEqual(
+    Object.keys(outputs).sort(),
+    Array.from({ length: 18 }, (_, i) => `bin_${String(i + 1).padStart(2, '0')}`).sort()
+  );
+});
+
+test('selected workspace skips and missing bin receipts fail the required check', () => {
+  const step = ciJobs.test.steps.find(s => s.name === 'Check test results');
+  assert.equal(step.env.WORKSPACE_EXPECTED, '${{ needs.changes.outputs.workspace_expected }}');
+  assert.match(step.run, /WORKSPACE_COMPLETED/);
+  assert.match(step.run, /\$result == "success"/);
+  assert.equal(
+    ciJobs.changes.outputs.workspace_expected,
+    '${{ steps.workspaces.outputs.expected }}'
+  );
+  const detect = ciJobs.changes.steps.find(s => s.id === 'workspaces');
+  assert.equal(detect.env.CI_PACK_TESTS, '${{ vars.CI_PACK_TESTS }}');
+  assert.match(detect.run, /pack-selected-tests\.mjs/);
 });

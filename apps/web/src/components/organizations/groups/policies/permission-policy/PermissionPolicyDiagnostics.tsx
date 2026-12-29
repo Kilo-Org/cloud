@@ -13,6 +13,7 @@ import {
   type NamedPolicyKind,
 } from './named-policy-ui';
 import { buildModelSearchIndex, filterModelSearchIndex } from './permission-policy-search';
+import { PermissionPolicySupportNotice } from './PermissionPolicySupportNotice';
 
 const executionOsOptions = [
   { value: 'all', label: 'All OS' },
@@ -205,6 +206,7 @@ export function PermissionPolicyDiagnostics({ organizationId }: { organizationId
 
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-4 p-5">
+      {inspection?.response.managed === true && <PermissionPolicySupportNotice />}
       <p className="type-body text-muted-foreground">
         Inspect the Cloud-resolved policy input to Core for a direct member. This is not a final
         runtime command decision: Cloud does not evaluate commands or predict what Core will allow.

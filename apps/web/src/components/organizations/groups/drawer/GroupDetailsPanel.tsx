@@ -26,6 +26,7 @@ import {
   type NamedPolicyEditorValue,
   type NamedPolicyKind,
 } from '@/components/organizations/groups/policies/permission-policy/named-policy-ui';
+import { PermissionPolicySupportNotice } from '@/components/organizations/groups/policies/permission-policy/PermissionPolicySupportNotice';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
@@ -385,6 +386,9 @@ export function GroupDetailsPanel({
         <section className={isDefaults ? 'grid gap-3' : 'grid gap-3 border-t pt-5'}>
           {!isDefaults && (
             <h3 className="type-label text-muted-foreground uppercase tracking-wide">Policies</h3>
+          )}
+          {showNamedPolicies && namedPoliciesQuery.data?.managed === true && (
+            <PermissionPolicySupportNotice />
           )}
           {!canEdit && <p className="type-label text-muted-foreground">Read only.</p>}
           {showNamedPolicies && namedPoliciesQuery.isError && (

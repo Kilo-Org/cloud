@@ -41,13 +41,28 @@ test('creates planned secrets concurrently across stores without re-listing them
   let active = 0;
   let maxActive = 0;
   const created: string[] = [];
+  const bothStarted = Promise.withResolvers<void>();
   try {
     await applyPlan(plan, repoRoot, {
       concurrency: 2,
       runWrangler: async (_repoRoot, _workerDir, args, input) => {
         active++;
         maxActive = Math.max(maxActive, active);
-        await new Promise(resolve => setTimeout(resolve, 20));
+        if (active === 2) bothStarted.resolve();
+        // Rendezvous instead of a fixed timer: neither call returns until both are in flight,
+        // so measuring overlap never depends on the second group's lock acquisition beating a
+        // 20 ms timer under load. The timer is only a watchdog: it fires solely when creation
+        // was serialized, turning that regression into a failure instead of a hang.
+        const serialized = Promise.withResolvers<never>();
+        const timer = setTimeout(
+          () => serialized.reject(new Error('secrets were not created concurrently')),
+          10_000
+        );
+        try {
+          await Promise.race([bothStarted.promise, serialized.promise]);
+        } finally {
+          clearTimeout(timer);
+        }
         active--;
 
         assert.ok(!args.includes('list'));

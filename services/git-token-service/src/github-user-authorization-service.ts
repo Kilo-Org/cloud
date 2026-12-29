@@ -133,12 +133,21 @@ function availableKiloAccount(db: Pick<WorkerDb, 'select'>, userId: string) {
   );
 }
 
+export type GitHubRepoPushPermissionProbeResult =
+  | { ok: true; repository?: GitHubProbedRepositoryMetadata }
+  | { ok: false; selection: Extract<UserAuthorizationSelection, { selected: false }> };
+
 export type GitHubRepoPushPermissionCache = {
   get(key: string): boolean;
   getRepository(key: string): GitHubProbedRepositoryMetadata | undefined;
   set(key: string, authorizationId: string, repository?: GitHubProbedRepositoryMetadata): void;
   invalidateAuthorization(authorizationId: string): void;
   clear(): void;
+  getOrProbe?(
+    key: string,
+    authorizationId: string,
+    probe: () => Promise<GitHubRepoPushPermissionProbeResult>
+  ): Promise<GitHubRepoPushPermissionProbeResult>;
 };
 
 export function createGitHubRepoPushPermissionCache(
@@ -153,48 +162,101 @@ export function createGitHubRepoPushPermissionCache(
     string,
     { authorizationId: string; expiresAt: number; repository?: GitHubProbedRepositoryMetadata }
   >();
-  return {
-    get(key) {
-      const entry = entries.get(key);
-      if (!entry) return false;
-      if (Date.now() >= entry.expiresAt) {
-        entries.delete(key);
-        return false;
-      }
+  const inFlight = new Map<
+    string,
+    { authorizationId: string; promise: Promise<GitHubRepoPushPermissionProbeResult> }
+  >();
+
+  function getLiveEntry(key: string, refreshRecency: boolean) {
+    const entry = entries.get(key);
+    if (!entry) return undefined;
+    if (Date.now() >= entry.expiresAt) {
+      entries.delete(key);
+      return undefined;
+    }
+    if (refreshRecency) {
       // Refresh recency without extending the insertion-based expiry.
       entries.delete(key);
       entries.set(key, entry);
-      return true;
+    }
+    return entry;
+  }
+
+  function setEntry(
+    key: string,
+    authorizationId: string,
+    repository: GitHubProbedRepositoryMetadata | undefined
+  ) {
+    entries.delete(key);
+    entries.set(key, {
+      authorizationId,
+      expiresAt: Date.now() + ttlMs,
+      ...(repository === undefined ? {} : { repository }),
+    });
+    while (entries.size > maxEntries) {
+      const oldest = entries.keys().next().value;
+      if (oldest === undefined) break;
+      entries.delete(oldest);
+    }
+  }
+
+  return {
+    get(key) {
+      return getLiveEntry(key, true) !== undefined;
     },
     getRepository(key) {
-      const entry = entries.get(key);
-      if (!entry) return undefined;
-      if (Date.now() >= entry.expiresAt) {
-        entries.delete(key);
-        return undefined;
-      }
-      return entry.repository;
+      return getLiveEntry(key, false)?.repository;
     },
     set(key, authorizationId, repository) {
-      entries.delete(key);
-      entries.set(key, {
-        authorizationId,
-        expiresAt: Date.now() + ttlMs,
-        ...(repository === undefined ? {} : { repository }),
-      });
-      while (entries.size > maxEntries) {
-        const oldest = entries.keys().next().value;
-        if (oldest === undefined) break;
-        entries.delete(oldest);
+      setEntry(key, authorizationId, repository);
+    },
+    async getOrProbe(key, authorizationId, probe) {
+      const cached = getLiveEntry(key, true);
+      if (cached) {
+        return cached.repository === undefined
+          ? { ok: true }
+          : { ok: true, repository: cached.repository };
       }
+      const existing = inFlight.get(key);
+      if (existing?.authorizationId === authorizationId) {
+        return existing.promise;
+      }
+      if (existing !== undefined || inFlight.size >= maxEntries) {
+        // Overflow probes are untracked, so they must not write cache entries:
+        // another probe for the same key may start later and complete first.
+        return probe();
+      }
+      const entry = { authorizationId } as {
+        authorizationId: string;
+        promise: Promise<GitHubRepoPushPermissionProbeResult>;
+      };
+      entry.promise = (async () => {
+        // Yield before invoking the probe so the entry is visible to concurrent callers.
+        await Promise.resolve();
+        try {
+          const result = await probe();
+          if (result.ok && ttlMs > 0 && inFlight.get(key) === entry) {
+            setEntry(key, authorizationId, result.repository);
+          }
+          return result;
+        } finally {
+          if (inFlight.get(key) === entry) inFlight.delete(key);
+        }
+      })();
+      inFlight.set(key, entry);
+      return entry.promise;
     },
     invalidateAuthorization(authorizationId) {
       for (const [key, entry] of entries) {
         if (entry.authorizationId === authorizationId) entries.delete(key);
       }
+      for (const [key, entry] of inFlight) {
+        if (entry.authorizationId === authorizationId) inFlight.delete(key);
+      }
     },
     clear() {
       entries.clear();
+      inFlight.clear();
     },
   };
 }
@@ -267,6 +329,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       return { selected: false, reason: 'revoked' };
     }
 
+    let refreshedToken: string | undefined;
     try {
       if (
         authorization.credential_source === 'github_app' &&
@@ -294,10 +357,17 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
           this.invalidateCredentialCaches(authorization.id);
           return { selected: false, reason: 'no_user_authorization' };
         }
+        if (
+          typeof refreshResult === 'object' &&
+          reloaded.id === refreshResult.authorization.id &&
+          reloaded.credential_version === refreshResult.authorization.credential_version
+        ) {
+          refreshedToken = refreshResult.accessToken;
+        }
         authorization = reloaded;
       }
 
-      const token = await this.decryptCredential(authorization, 'access');
+      const token = refreshedToken ?? (await this.decryptCredential(authorization, 'access'));
       // Same base override the PR-review client honors (apps/web), so a dev
       // stub serving api.github.com is probed through the stub instead of
       // rejecting the stub token against real GitHub and revoking the row. An
@@ -315,10 +385,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
         authorization.github_user_id,
         `${owner}/${repo}`.toLowerCase(),
       ]);
-      let probedRepository: GitHubProbedRepositoryMetadata | undefined;
-      if (pushPermissionCache.get(pushPermissionCacheKey)) {
-        probedRepository = pushPermissionCache.getRepository(pushPermissionCacheKey);
-      } else {
+      const probePushPermission = async (): Promise<GitHubRepoPushPermissionProbeResult> => {
         const endpoint = buildGitHubRepositoryApiUrl(owner, repo, apiBaseUrl);
         let response: Response;
         try {
@@ -332,7 +399,10 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
             },
           });
         } catch {
-          return { selected: false, reason: 'insufficient_user_access' };
+          return {
+            ok: false,
+            selection: { selected: false, reason: 'insufficient_user_access' },
+          };
         }
         if (response.status === 401) {
           await this.revokeCurrentGeneration(db, authorization, 'github_token_rejected');
@@ -341,7 +411,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
           } catch {
             // A failed body cancellation must not change the revocation outcome.
           }
-          return { selected: false, reason: 'revoked' };
+          return { ok: false, selection: { selected: false, reason: 'revoked' } };
         }
         if (response.status !== 200) {
           try {
@@ -349,14 +419,20 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
           } catch {
             // A failed body cancellation still fails closed.
           }
-          return { selected: false, reason: 'insufficient_user_access' };
+          return {
+            ok: false,
+            selection: { selected: false, reason: 'insufficient_user_access' },
+          };
         }
 
         let repositoryBody: unknown;
         try {
           repositoryBody = response.body && (await readBoundedJsonBody(response.body, 64 * 1024));
         } catch {
-          return { selected: false, reason: 'insufficient_user_access' };
+          return {
+            ok: false,
+            selection: { selected: false, reason: 'insufficient_user_access' },
+          };
         }
         const repositoryAccess = RepositoryAccessSchema.safeParse(repositoryBody);
         if (
@@ -364,12 +440,32 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
           !repositoryAccess.data.permissions.push ||
           repositoryAccess.data.full_name.toLowerCase() !== `${owner}/${repo}`.toLowerCase()
         ) {
-          return { selected: false, reason: 'insufficient_user_access' };
+          return {
+            ok: false,
+            selection: { selected: false, reason: 'insufficient_user_access' },
+          };
         }
-        probedRepository =
+        const repository =
           repositoryAccess.data.id !== undefined && repositoryAccess.data.node_id !== undefined
             ? { id: repositoryAccess.data.id, nodeId: repositoryAccess.data.node_id }
             : undefined;
+        return repository === undefined ? { ok: true } : { ok: true, repository };
+      };
+      let probedRepository: GitHubProbedRepositoryMetadata | undefined;
+      if (pushPermissionCache.getOrProbe) {
+        const probeResult = await pushPermissionCache.getOrProbe(
+          pushPermissionCacheKey,
+          authorization.id,
+          probePushPermission
+        );
+        if (!probeResult.ok) return probeResult.selection;
+        probedRepository = probeResult.repository;
+      } else if (pushPermissionCache.get(pushPermissionCacheKey)) {
+        probedRepository = pushPermissionCache.getRepository(pushPermissionCacheKey);
+      } else {
+        const probeResult = await probePushPermission();
+        if (!probeResult.ok) return probeResult.selection;
+        probedRepository = probeResult.repository;
         pushPermissionCache.set(pushPermissionCacheKey, authorization.id, probedRepository);
       }
 
@@ -738,16 +834,23 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       if (grantId === undefined && 'liveGrantId' in reloaded && reloaded.liveGrantId !== null) {
         return 'grant_not_bound';
       }
-      return this.toConnectedResult(reloaded);
+      const preDecryptedToken =
+        typeof refreshResult === 'object' &&
+        reloaded.id === refreshResult.authorization.id &&
+        reloaded.credential_version === refreshResult.authorization.credential_version
+          ? refreshResult.accessToken
+          : undefined;
+      return this.toConnectedResult(reloaded, preDecryptedToken);
     }
 
     return this.toConnectedResult(authorization);
   }
 
   private async toConnectedResult(
-    authorization: AuthorizationRow
+    authorization: AuthorizationRow,
+    preDecryptedToken?: string
   ): Promise<GitHubUserAccessTokenResult> {
-    const token = await this.decryptCredential(authorization, 'access');
+    const token = preDecryptedToken ?? (await this.decryptCredential(authorization, 'access'));
     return {
       connected: true,
       token,

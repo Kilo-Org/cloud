@@ -370,7 +370,9 @@
       "linkAnother": "Unganisha mtoa huduma mwingine",
       "linkAnotherSubtitle": "Hufungua ukurasa wa akaunti zilizounganishwa kwenye kilo.ai",
       "emptyTitle": "Hakuna njia za kuingia",
-      "emptyDescription": "Unganisha mtoa huduma ili uweze kuingia kupitia huduma hiyo."
+      "emptyDescription": "Unganisha mtoa huduma ili uweze kuingia kupitia huduma hiyo.",
+      "manageConnectedApps": "Simamia programu zilizounganishwa",
+      "manageConnectedAppsSubtitle": "Kagua programu za wahusika wengine zilizounganishwa na akaunti yako"
     },
     "providerKeys": {
       "title": "Funguo za watoa huduma",
@@ -451,6 +453,18 @@
         "loadFailed": "Mpangilio huu haukuweza kupakiwa.",
         "personalDescriptionEnabled": "Maombi ambayo funguo zako za BYOK, muunganisho wa ChatGPT au kiungo cha Claude haziwezi kuhudumia (zimezuiliwa kwa kiwango, zimeisha kikomo, au zinashindwa) yanaendelea kwenye watoa huduma wa Kilo wenyewe na kutozwa kwenye salio lako la Kilo.",
         "personalDescriptionDisabled": "Maombi ambayo funguo zako za BYOK, muunganisho wa ChatGPT au kiungo cha Claude haziwezi kuhudumia (zimezuiliwa kwa kiwango, zimeisha kikomo, au zinashindwa) yanashindwa kwa hitilafu badala yake. Salio lako la Kilo halitumiki kamwe kwa maombi hayo."
+      },
+      "catalogMode": {
+        "title": "Tumia vitambulisho vya modeli vya katalogi ya Kilo",
+        "enableTitle": "Tumia vitambulisho vya modeli vya katalogi ya Kilo kwa ufunguo wa {{provider}}?",
+        "enableMessage": "Ufunguo utatumikia modeli za katalogi ya Kilo kama moonshotai/kimi-k2.6, na vitambulisho vya modeli vinavyoanza na {{prefix}} vitaacha kufanya kazi nao. Modeli zisizo na kitambulisho cha katalogi hazipatikani tena kupitia ufunguo huu.",
+        "enableConfirm": "Tumia vitambulisho vya modeli vya katalogi",
+        "disableTitle": "Tumia vitambulisho vya modeli vya mtoa huduma kwa ufunguo wa {{provider}}?",
+        "disableMessage": "Ufunguo utaacha kutumikia modeli za katalogi ya Kilo na badala yake utatumikia vitambulisho vya modeli vinavyoanza na {{prefix}}.",
+        "disableOrgMessage": "Ufunguo utaacha kutumikia modeli za katalogi ya Kilo na badala yake utatumikia vitambulisho vya modeli vinavyoanza na {{prefix}}. Vikwazo vya modeli na watoa huduma vya shirika havitatumika tena kwa maombi kupitia ufunguo huu.",
+        "disableConfirm": "Tumia vitambulisho vya modeli vya mtoa huduma",
+        "enabled": "Ufunguo sasa unatumikia vitambulisho vya modeli vya katalogi ya Kilo",
+        "disabled": "Ufunguo sasa unatumikia vitambulisho vya modeli vya mtoa huduma"
       }
     },
     "dataExport": {
@@ -1633,6 +1647,20 @@
       "title": "Tatua nyuzi za ukaguzi zilizorekebishwa",
       "githubSubtitle": "Wakati ukaguzi wa baadaye unathibitisha kuwa tatizo la awali la Kilo limerekebishwa, tatua uzi huo wa ukaguzi. Hii inajumuisha ukaguzi wa mkono unaochapisha kwenye ombi la kuvuta. Nyuzi zenye majibu, nyuzi kutoka kwa waandishi wengine, na matatizo yasiyo na ushahidi wa uhakika hubaki wazi.",
       "gitlabSubtitle": "Wakati ukaguzi wa baadaye unathibitisha kuwa tatizo la awali la Kilo limerekebishwa, tatua uzi huo wa ukaguzi. Ukaguzi wa kiotomatiki pekee hutatua nyuzi; ukaguzi wa mkono huacha nyuzi wazi. Nyuzi zenye majibu, nyuzi kutoka kwa waandishi wengine, na matatizo yasiyo na ushahidi wa uhakika hubaki wazi."
+    },
+    "excludedBranches": {
+      "title": "Matawi ya msingi yaliyorukwa",
+      "hint": "Mkaguzi wa msimbo hatakagua kiotomatiki PR kutoka kwenye matawi haya katika hazina yoyote. Majina ni halisi na yanazingatia herufi kubwa na ndogo.",
+      "fieldLabel": "Jina la tawi",
+      "placeholder": "jina-la-tawi",
+      "listLabel": "Matawi yaliyorukwa",
+      "add": "Ongeza",
+      "remove": "Ondoa {{branch}}",
+      "emptyTitle": "Hakuna matawi yaliyorukwa",
+      "invalid": "Tumia jina la tawi lenye vibambo 1-255 bila nafasi au vibambo vya kudhibiti.",
+      "limit": "Unaweza kuruka hadi {{max}} matawi katika hazina zote.",
+      "count_one": "tawi {{displayCount}}",
+      "count_other": "matawi {{displayCount}}"
     }
   },
   "securityAgent": {
@@ -2394,7 +2422,11 @@
       "manualOverrides": "Ubatilishaji wa mikono",
       "openSettingsToReview": "Fungua Mipangilio ili kukagua",
       "profileSelection": "Uteuzi wa wasifu",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Modeli za bure zinapatikana",
+      "eligibilityLimitedDescription": "Salio lako ni {{balance}}. Cloud Agent inahitaji angalau {{minimum}} ili kutumia modeli zote; modeli za bure na za kutumia ufunguo wako mwenyewe zinaendelea kupatikana.",
+      "limitedAccessModelBlocked": "Modeli iliyochaguliwa inahitaji salio. Chagua modeli ya bure au ya BYOK ili uanze.",
+      "limitedAccessPinnedModelBlocked": "Wakala huyu anatumia modeli ya kulipia. Chagua modeli ya bure au ya BYOK au wakala mwingine ili uanze."
     },
     "environment": {
       "loadingEnvironments": "Inapakia mazingira",
@@ -2482,7 +2514,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Faili {{displayCount}} imesasishwa.",
       "updatedFileCount": "Faili {{displayCount}} zimesasishwa.",
-      "updatedFileCount_other": "Faili {{displayCount}} zimesasishwa."
+      "updatedFileCount_other": "Faili {{displayCount}} zimesasishwa.",
+      "subtask": "Kazi ndogo",
+      "subtaskPrompt": "Kidokezo: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Zana ya {{label}}, {{status}}",
@@ -2629,7 +2663,9 @@
         "header": "Kichwa",
         "question": "Swali",
         "options": "Chaguo"
-      }
+      },
+      "fileDiagnostics": "Uchunguzi wa faili",
+      "diagnosticError": "Hitilafu"
     },
     "messageErrorBoundary": {
       "failedToRender": "Imeshindikana kuonyesha maudhui."
@@ -5054,7 +5090,11 @@
     },
     "topProjects": "Miradi inayoongoza",
     "topUsers": "Watumiaji wanaoongoza",
-    "unattributed": "Bila kuhusishwa"
+    "unattributed": "Bila kuhusishwa",
+    "activeUsers": "Watumiaji amilifu",
+    "activeBots": "Boti amilifu",
+    "activeBotsCount_one": "+ {{displayCount}} boti",
+    "activeBotsCount_other": "+ {{displayCount}} boti"
   },
   "integrations": {
     "title": "Miunganisho",

@@ -16,21 +16,25 @@ export function ProviderKeyRow({
   testing,
   toggling,
   deleting,
+  changingCatalogMode,
   canEdit,
   onTest,
   onToggle,
   onEdit,
   onDelete,
+  onSetCatalogMode,
 }: Readonly<{
   providerKey: ProviderKey;
   testing: boolean;
   toggling: boolean;
   deleting: boolean;
+  changingCatalogMode: boolean;
   canEdit: boolean;
   onTest: () => void;
   onToggle: (enabled: boolean) => void;
   onEdit: () => void;
   onDelete: () => void;
+  onSetCatalogMode: (serveCatalogModels: boolean) => void;
 }>) {
   const { t } = useTranslation();
   // A key the coding plan manages cannot be changed here: the plan created it and
@@ -38,8 +42,11 @@ export function ProviderKeyRow({
   // why instead of failing a server call the reader could not predict.
   const managed = providerKey.management_source === 'coding_plan';
   const editable = canEdit && !managed;
-  const busy = testing || toggling || deleting;
+  const busy = testing || toggling || deleting || changingCatalogMode;
   const name = providerKeyName(providerKey.provider_id, providerKey.provider_name);
+  const showCatalogMode = providerKey.supports_catalog_mode || providerKey.serve_catalog_models;
+  const catalogModeEditable = providerKey.can_change_catalog_mode && !busy;
+  const catalogModeReadOnly = !managed && !providerKey.can_change_catalog_mode;
 
   return (
     <Card>
@@ -68,6 +75,32 @@ export function ProviderKeyRow({
           }),
         })}
       </View>
+      {showCatalogMode ? (
+        <View className="gap-2 border-t-[0.5px] border-hair-soft pt-3">
+          <View className="flex-row items-center gap-3">
+            <Text
+              variant="small"
+              className={catalogModeEditable ? 'min-w-0 flex-1' : 'min-w-0 flex-1 text-ink2'}
+            >
+              {t('profile.providerKeys.catalogMode.title')}
+            </Text>
+            {renderRowTrailing({
+              kind: 'switch',
+              value: providerKey.serve_catalog_models,
+              disabled: !catalogModeEditable,
+              onValueChange: onSetCatalogMode,
+              testID: `provider-key-catalog-mode-${providerKey.id}`,
+              accessibilityLabel: t('profile.providerKeys.catalogMode.title'),
+              accessibilityHint: catalogModeReadOnly
+                ? t('profile.providerKeys.kiloCreditsFallback.readOnly')
+                : undefined,
+            })}
+          </View>
+          {catalogModeReadOnly ? (
+            <Text variant="caption">{t('profile.providerKeys.kiloCreditsFallback.readOnly')}</Text>
+          ) : null}
+        </View>
+      ) : null}
       <View className="flex-row flex-wrap items-center gap-2">
         <Button
           variant="outline"

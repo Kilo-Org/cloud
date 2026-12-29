@@ -809,9 +809,15 @@ export function CodeReviewJobsCard({
                     platform
                   )
                 : null;
+              const terminalReasonCopy = getCodeReviewTerminalReasonCopy(review.terminal_reason, {
+                platform: review.platform,
+                organizationId,
+              });
               const failureRecovery = actionRequiredReason
                 ? null
-                : getCodeReviewFailureRecovery(review.error_message, organizationId);
+                : (getCodeReviewFailureRecovery(review.error_message, organizationId) ??
+                  terminalReasonCopy?.recovery ??
+                  null);
               const repositoryUrl = toSafeHttpUrl(
                 getCodeReviewRepositoryUrl(platform, review.pr_url)
               );
@@ -913,11 +919,10 @@ export function CodeReviewJobsCard({
                           plainly and nothing is broken on our side. Cancelled
                           and interrupted rows get the same treatment. */}
                       {(() => {
-                        const reasonCopy = getCodeReviewTerminalReasonCopy(review.terminal_reason);
-                        if (reasonCopy) {
+                        if (terminalReasonCopy) {
                           return (
                             <div className="text-muted-foreground mt-1 text-xs">
-                              {reasonCopy.label}: {reasonCopy.message}
+                              {terminalReasonCopy.label}: {terminalReasonCopy.message}
                             </div>
                           );
                         }

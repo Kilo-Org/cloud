@@ -451,6 +451,18 @@
         "loadFailed": "Diese Einstellung konnte nicht geladen werden.",
         "personalDescriptionEnabled": "Anfragen, die deine BYOK-Schlüssel, deine ChatGPT-Verbindung oder deine Claude-Verknüpfung nicht bedienen können (wegen Rate-Limits, erschöpften Kontingents oder Fehlern), werden auf Kilos eigenen Anbietern fortgesetzt und von deinem Kilo-Guthaben abgebucht.",
         "personalDescriptionDisabled": "Anfragen, die deine BYOK-Schlüssel, deine ChatGPT-Verbindung oder deine Claude-Verknüpfung nicht bedienen können (wegen Rate-Limits, erschöpften Kontingents oder Fehlern), schlagen stattdessen mit einem Fehler fehl. Dein Kilo-Guthaben wird dafür nie verwendet."
+      },
+      "catalogMode": {
+        "title": "Kilo-Katalog-Modell-IDs verwenden",
+        "enableTitle": "Kilo-Katalog-Modell-IDs für den {{provider}}-Schlüssel verwenden?",
+        "enableMessage": "Der Schlüssel stellt dann Kilo-Katalogmodelle wie moonshotai/kimi-k2.6 bereit, und Modell-IDs, die mit {{prefix}} beginnen, funktionieren damit nicht mehr. Modelle ohne Katalog-ID sind über diesen Schlüssel nicht mehr verfügbar.",
+        "enableConfirm": "Katalog-Modell-IDs verwenden",
+        "disableTitle": "Anbieter-Modell-IDs für den {{provider}}-Schlüssel verwenden?",
+        "disableMessage": "Der Schlüssel stellt keine Kilo-Katalogmodelle mehr bereit und verwendet stattdessen Modell-IDs, die mit {{prefix}} beginnen.",
+        "disableOrgMessage": "Der Schlüssel stellt keine Kilo-Katalogmodelle mehr bereit und verwendet stattdessen Modell-IDs, die mit {{prefix}} beginnen. Modell- und Anbietereinschränkungen der Organisation gelten nicht mehr für Anfragen über diesen Schlüssel.",
+        "disableConfirm": "Anbieter-Modell-IDs verwenden",
+        "enabled": "Der Schlüssel stellt jetzt Kilo-Katalog-Modell-IDs bereit",
+        "disabled": "Der Schlüssel stellt jetzt Anbieter-Modell-IDs bereit"
       }
     },
     "dataExport": {

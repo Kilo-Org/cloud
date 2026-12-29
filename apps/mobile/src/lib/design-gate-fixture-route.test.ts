@@ -3,6 +3,15 @@ import { describe, expect, it } from 'vitest';
 import { designGateFixtureRoute } from './design-gate-fixture-route';
 
 describe('designGateFixtureRoute', () => {
+  it.each(['off', 'on', 'org-off', 'org-on', 'org-read-only'])(
+    'routes the BYOK catalog mode fixture state %s',
+    state => {
+      expect(designGateFixtureRoute(`/dev/byok-catalog-mode-fixture/${state}`)).toBe(
+        `/(auth)/byok-catalog-mode-fixture?state=${state}`
+      );
+    }
+  );
+
   it.each(['loading', 'error', 'enabled', 'disabled', 'read-only'])(
     'routes the BYOK fallback fixture state %s',
     state => {

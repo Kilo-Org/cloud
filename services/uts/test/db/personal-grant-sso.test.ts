@@ -21,7 +21,7 @@ import {
   type IssueTicketInput,
   type TicketStore,
 } from '../../src/tickets/store';
-import { TestDatabase, insertDeviceSession, proofOf, sqlStateOf } from './harness';
+import { TestDatabase, insertDeviceSession, proofOf } from './harness';
 import { AuthorityFixture, unavailableSsoAuthority } from './sso-stub';
 
 /**
@@ -1106,71 +1106,69 @@ describe('personal device-code exchange domain SSO', () => {
       await patClient.end();
     }
 
-    const insertWithProvenance = (input: {
+    const insertWithProvenance = async (input: {
       ownerAccountId: string;
       passDeviceSessionId: string;
       ssoOrganizationId: string;
       ssoConnectionId: string;
-    }) =>
-      sqlStateOf(async () => {
-        await app.query('BEGIN');
-        try {
-          const pass = await app.query<{ id: string }>(
-            `INSERT INTO uts.gate_passes (account_id, device_session_id, tier, action,
-               satisfied_by, expires_at, status, consumed_at)
-             VALUES ($1, $2, 'b', 'pat_create', '{recent_sign_in}', now() + interval '10 minutes',
-               'consumed', now())
-             RETURNING id`,
-            [input.ownerAccountId, input.passDeviceSessionId]
-          );
-          await app.query(
-            `INSERT INTO uts.personal_access_tokens
-               (account_id, name, token_hash, last_four, audience, scope, scopes, org_id,
-                sso_organization_id, sso_connection_id, gate_pass_id, expires_at)
-             VALUES ($1, 'forged-sso', $2, 'abcd', 'kilo-gateway', 'kilo-gateway:inference',
-               '{kilo-gateway:inference}', NULL, $3, $4, $5, now() + interval '30 days')`,
-            [
-              input.ownerAccountId,
-              randomBytes(32),
-              input.ssoOrganizationId,
-              input.ssoConnectionId,
-              pass.rows[0].id,
-            ]
-          );
-          await app.query('COMMIT');
-        } catch (error) {
-          await app.query('ROLLBACK');
-          throw error;
-        }
+    }) => {
+      await app.query('BEGIN');
+      try {
+        const pass = await app.query<{ id: string }>(
+          `INSERT INTO uts.gate_passes (account_id, device_session_id, tier, action,
+             satisfied_by, expires_at, status, consumed_at)
+           VALUES ($1, $2, 'b', 'pat_create', '{recent_sign_in}', now() + interval '10 minutes',
+             'consumed', now())
+           RETURNING id`,
+          [input.ownerAccountId, input.passDeviceSessionId]
+        );
+        await app.query(
+          `INSERT INTO uts.personal_access_tokens
+             (account_id, name, token_hash, last_four, audience, scope, scopes, org_id,
+              sso_organization_id, sso_connection_id, gate_pass_id, expires_at)
+           VALUES ($1, 'forged-sso', $2, 'abcd', 'kilo-gateway', 'kilo-gateway:inference',
+             '{kilo-gateway:inference}', NULL, $3, $4, $5, now() + interval '30 days')`,
+          [
+            input.ownerAccountId,
+            randomBytes(32),
+            input.ssoOrganizationId,
+            input.ssoConnectionId,
+            pass.rows[0].id,
+          ]
+        );
+        await app.query('COMMIT');
+      } catch (error) {
+        await app.query('ROLLBACK');
+        throw error;
+      }
+    };
+    const expectProvenanceRejected = (input: Parameters<typeof insertWithProvenance>[0]) =>
+      expect(insertWithProvenance(input)).rejects.toMatchObject({
+        code: '23514',
+        message: 'PAT SSO provenance must match the gate pass session',
       });
 
-    expect(
-      await insertWithProvenance({
-        ownerAccountId: accountId,
-        passDeviceSessionId: deviceSessionId,
-        ssoOrganizationId: `workos_${randomUUID()}`,
-        ssoConnectionId,
-      })
-    ).toBe('23514');
+    await expectProvenanceRejected({
+      ownerAccountId: accountId,
+      passDeviceSessionId: deviceSessionId,
+      ssoOrganizationId: `workos_${randomUUID()}`,
+      ssoConnectionId,
+    });
 
-    expect(
-      await insertWithProvenance({
-        ownerAccountId: accountId,
-        passDeviceSessionId: deviceSessionId,
-        ssoOrganizationId,
-        ssoConnectionId: `conn_${randomUUID()}`,
-      })
-    ).toBe('23514');
+    await expectProvenanceRejected({
+      ownerAccountId: accountId,
+      passDeviceSessionId: deviceSessionId,
+      ssoOrganizationId,
+      ssoConnectionId: `conn_${randomUUID()}`,
+    });
 
     const otherDeviceSessionId = await insertDeviceSession(owner, accountId);
-    expect(
-      await insertWithProvenance({
-        ownerAccountId: accountId,
-        passDeviceSessionId: otherDeviceSessionId,
-        ssoOrganizationId,
-        ssoConnectionId,
-      })
-    ).toBe('23514');
+    await expectProvenanceRejected({
+      ownerAccountId: accountId,
+      passDeviceSessionId: otherDeviceSessionId,
+      ssoOrganizationId,
+      ssoConnectionId,
+    });
 
     const otherAccountId = await insertAccountWithEmail(`other-${randomUUID()}@${domain}`);
     const otherSession = await browserSession(otherAccountId, proof);
@@ -1178,18 +1176,19 @@ describe('personal device-code exchange domain SSO', () => {
       otherSession.id,
     ]);
     const otherFixture = await personalGrant(enforceGrants, otherAccountId, otherSession);
-    const otherGrant = await owner.query<{ device_session_id: string }>(
-      'SELECT device_session_id FROM uts.refresh_grants WHERE id = $1',
-      [otherFixture.exchange.grantId]
-    );
-    expect(
-      await insertWithProvenance({
-        ownerAccountId: accountId,
-        passDeviceSessionId: otherGrant.rows[0].device_session_id,
-        ssoOrganizationId,
-        ssoConnectionId,
-      })
-    ).toBe('23514');
+    // Keep the other account's active SSO grant on the pass owner's device session so the fresh
+    // gate passes and only the refresh-grant account predicate rejects the provenance.
+    const crossAccountDeviceSessionId = await insertDeviceSession(owner, accountId);
+    await owner.query('UPDATE uts.refresh_grants SET device_session_id = $2 WHERE id = $1', [
+      otherFixture.exchange.grantId,
+      crossAccountDeviceSessionId,
+    ]);
+    await expectProvenanceRejected({
+      ownerAccountId: accountId,
+      passDeviceSessionId: crossAccountDeviceSessionId,
+      ssoOrganizationId,
+      ssoConnectionId,
+    });
 
     await owner.query(
       `UPDATE uts.refresh_grants
@@ -1197,13 +1196,11 @@ describe('personal device-code exchange domain SSO', () => {
        WHERE id = $1`,
       [fixture.exchange.grantId]
     );
-    expect(
-      await insertWithProvenance({
-        ownerAccountId: accountId,
-        passDeviceSessionId: deviceSessionId,
-        ssoOrganizationId,
-        ssoConnectionId,
-      })
-    ).toBe('23514');
+    await expectProvenanceRejected({
+      ownerAccountId: accountId,
+      passDeviceSessionId: deviceSessionId,
+      ssoOrganizationId,
+      ssoConnectionId,
+    });
   });
 });

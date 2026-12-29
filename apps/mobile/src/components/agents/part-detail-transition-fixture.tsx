@@ -1,26 +1,76 @@
 /* eslint-disable max-lines -- the signed-out fixture renders both transition and diagnostics detail states with one harness. */
 import { Directory, File, Paths } from 'expo-file-system';
 import { type StoredMessage, type ToolPart } from '@kilocode/cloud-agent-sdk';
-import { useEffect } from 'react';
-import { View } from 'react-native';
+import { useEffect, useMemo } from 'react';
+import { ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 
 import { KeyboardFollowPane } from '@/components/keyboard-follow-pane';
 import { ScreenHeader } from '@/components/screen-header';
+import { SheetHeader } from '@/components/sheet-header';
+import { SCREEN_BODY_CLASS } from '@/lib/layout';
+import { cn } from '@/lib/utils';
 
 import { ChatComposer } from './chat-composer';
 import { MessageBubble } from './message-bubble';
+import { MonoScrollSheetProvider } from './mono-scroll-block';
 import { useOpenPartDetail } from './open-part-detail-context';
+import { getPartDetailTitle } from './part-detail-model';
 import { PartDetailSheetHost } from './part-detail-sheet-host';
 import { SessionMessageList } from './session-message-list';
+import { SessionPageSheet } from './session-page-sheet';
 import { cacheToolAttachment, clearToolCardImageCache } from './tool-card-image-cache';
+import { ToolDetailContext, ToolDetailNotice } from './tool-part-detail-boundary';
+import { ToolPartDetailBody } from './tool-part-detail-body';
+import { type ToolDetailState } from './tool-part-detail-state';
 
 const SESSION = 'part-detail-transition-fixture';
 const PART = 'part-detail-transition-file';
 const MEDIA_PART = 'part-detail-transition-image';
 const EDIT_DIAGNOSTICS_PART = 'part-detail-transition-edit-diagnostics';
 const WRITE_DIAGNOSTICS_PART = 'part-detail-transition-write-diagnostics';
+const TOOL_DETAIL_PART = 'part-detail-transition-tool-detail';
+const TOOL_DETAIL_MARKER = {
+  version: 1 as const,
+  revision: 4,
+  omitted: ['output'],
+  omittedCount: 1,
+  omittedBytes: 4096,
+};
+const FIXTURE_SHEET_CONTEXT = {
+  mode: 'wrap' as const,
+  track: () => () => undefined,
+};
+
+function makeToolDetailPart(output: string, withMarker = false): ToolPart {
+  const part: ToolPart = {
+    id: TOOL_DETAIL_PART,
+    sessionID: SESSION,
+    messageID: 'tool-detail-answer',
+    type: 'tool',
+    callID: 'tool-detail-call',
+    tool: 'bash',
+    state: {
+      status: 'completed',
+      input: { command: 'cat ./build.log', description: 'Read build log' },
+      output,
+      title: 'bash',
+      metadata: {},
+      time: { start: 0, end: 1 },
+    },
+  };
+  if (withMarker) {
+    Object.defineProperty(part, 'cloudDetail', {
+      value: TOOL_DETAIL_MARKER,
+      enumerable: true,
+    });
+  }
+  return part;
+}
+
+const toolDetailPreviewPart = makeToolDetailPart('Preview of the stored build log.', true);
+const toolDetailCompletePart = makeToolDetailPart('Complete build log output loaded from storage.');
 
 function userMessage(id: string, text: string): StoredMessage {
   return {
@@ -318,6 +368,58 @@ function seedMediaState(media: 'loaded' | 'failed' | 'superseded'): void {
   }
 }
 
+function ToolDetailFixtureSheet({
+  toolDetail,
+}: Readonly<{
+  toolDetail: 'loading' | 'too-large' | 'unavailable' | 'error' | 'complete';
+}>) {
+  const { t } = useTranslation();
+  const { bottom } = useSafeAreaInsets();
+  const part = toolDetail === 'complete' ? toolDetailCompletePart : toolDetailPreviewPart;
+  const state: ToolDetailState = (() => {
+    if (toolDetail === 'loading') {
+      return { status: 'loading' };
+    }
+    if (toolDetail === 'too-large') {
+      return { status: 'unavailable', message: t('agentChat.partDetail.fullOutputTooLarge') };
+    }
+    if (toolDetail === 'unavailable') {
+      return { status: 'unavailable', message: t('agentChat.partDetail.fullOutputUnavailable') };
+    }
+    if (toolDetail === 'error') {
+      return { status: 'error', message: t('agentChat.partDetail.fullOutputFailed') };
+    }
+    return { status: 'complete' };
+  })();
+  const detailTitle = getPartDetailTitle(part);
+  const shownTitle = detailTitle.prefix
+    ? `${detailTitle.prefix}: ${detailTitle.text}`
+    : detailTitle.text;
+  const contextValue = useMemo(
+    () => ({ marker: TOOL_DETAIL_MARKER, state, retry: ignoreAction }),
+    [state]
+  );
+  return (
+    <SessionPageSheet visible onClose={ignoreAction} dismissible>
+      <SheetHeader
+        title={shownTitle}
+        onDone={ignoreAction}
+        doneLabel={t('common.done')}
+        topInset="ios-page-sheet"
+      />
+      <ScrollView className="flex-1" contentContainerClassName={cn(SCREEN_BODY_CLASS, 'pb-6')}>
+        <ToolDetailContext.Provider value={contextValue}>
+          <ToolDetailNotice />
+          <MonoScrollSheetProvider value={FIXTURE_SHEET_CONTEXT}>
+            <ToolPartDetailBody part={part} />
+          </MonoScrollSheetProvider>
+        </ToolDetailContext.Provider>
+      </ScrollView>
+      <View style={{ height: bottom }} className="bg-background" />
+    </SessionPageSheet>
+  );
+}
+
 function OpenInitialPart({ partId }: Readonly<{ partId: string | undefined }>) {
   const open = useOpenPartDetail();
   useEffect(() => {
@@ -350,16 +452,18 @@ export function PartDetailTransitionFixture({
   initialPartId,
   state = 'completed',
   media,
+  toolDetail,
 }: Readonly<{
   initialPartId?: string;
   state?: 'completed' | 'running';
   media?: 'loaded' | 'failed' | 'superseded';
+  toolDetail?: 'loading' | 'too-large' | 'unavailable' | 'error' | 'complete';
 }> = {}) {
   const { t } = useTranslation();
   const { bottom } = useSafeAreaInsets();
   const running = state === 'running';
   useEffect(() => {
-    if (running) {
+    if (running || toolDetail !== undefined) {
       return;
     }
     cacheToolAttachment(PART, {
@@ -367,12 +471,15 @@ export function PartDetailTransitionFixture({
       filename: 'random.txt',
       dataUrl: 'data:text/plain;base64,SGVsbG8K',
     });
-  }, [running]);
+  }, [running, toolDetail]);
   useEffect(() => {
     if (media !== undefined) {
       seedMediaState(media);
     }
   }, [media]);
+  if (toolDetail !== undefined) {
+    return <ToolDetailFixtureSheet toolDetail={toolDetail} />;
+  }
   let shownMessages = messages;
   if (state === 'running') {
     shownMessages = runningMessages;

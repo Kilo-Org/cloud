@@ -2831,7 +2831,11 @@
         "options": "Roghanna"
       },
       "fileDiagnostics": "Diagnóisic comhaid",
-      "diagnosticError": "Earráid"
+      "diagnosticError": "Earráid",
+      "loadingFullOutput": "Tá réamhamharc á thaispeáint. Ag lódáil an aschuir iomláin…",
+      "fullOutputUnavailable": "Níl an t-aschur iomlán ar fáil a thuilleadh. Tá réamhamharc á thaispeáint.",
+      "fullOutputTooLarge": "Tá an t-aschur iomlán rómhór le taispeáint anseo. Tá réamhamharc á thaispeáint.",
+      "fullOutputFailed": "Níorbh fhéidir an t-aschur iomlán a lódáil. Tá réamhamharc á thaispeáint."
     },
     "messageErrorBoundary": {
       "failedToRender": "Níorbh fhéidir an t-ábhar a thaispeáint."

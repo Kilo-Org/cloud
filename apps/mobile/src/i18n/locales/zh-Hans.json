@@ -2080,7 +2080,11 @@
         "options": "选项"
       },
       "fileDiagnostics": "文件诊断",
-      "diagnosticError": "错误"
+      "diagnosticError": "错误",
+      "loadingFullOutput": "当前显示预览。正在加载完整输出…",
+      "fullOutputUnavailable": "完整输出已不可用。当前显示预览。",
+      "fullOutputTooLarge": "完整输出过大，无法在此显示。当前显示预览。",
+      "fullOutputFailed": "无法加载完整输出。当前显示预览。"
     },
     "messageErrorBoundary": {
       "failedToRender": "无法显示内容。"

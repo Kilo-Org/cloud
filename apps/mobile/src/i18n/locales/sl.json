@@ -2777,7 +2777,11 @@
         "options": "Možnosti"
       },
       "fileDiagnostics": "Diagnostika datotek",
-      "diagnosticError": "Napaka"
+      "diagnosticError": "Napaka",
+      "loadingFullOutput": "Prikazan je predogled. Nalaganje celotnega izhoda…",
+      "fullOutputUnavailable": "Celotni izhod ni več na voljo. Prikazan je predogled.",
+      "fullOutputTooLarge": "Celotni izhod je prevelik za prikaz tukaj. Prikazan je predogled.",
+      "fullOutputFailed": "Celotnega izhoda ni bilo mogoče naložiti. Prikazan je predogled."
     },
     "messageErrorBoundary": {
       "failedToRender": "Vsebine ni bilo mogoče prikazati."

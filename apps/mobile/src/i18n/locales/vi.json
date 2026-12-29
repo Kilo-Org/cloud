@@ -2107,7 +2107,11 @@
         "options": "Tùy chọn"
       },
       "fileDiagnostics": "Chẩn đoán tệp",
-      "diagnosticError": "Lỗi"
+      "diagnosticError": "Lỗi",
+      "loadingFullOutput": "Đang hiển thị bản xem trước. Đang tải toàn bộ đầu ra…",
+      "fullOutputUnavailable": "Toàn bộ đầu ra không còn khả dụng. Đang hiển thị bản xem trước.",
+      "fullOutputTooLarge": "Toàn bộ đầu ra quá lớn để hiển thị tại đây. Đang hiển thị bản xem trước.",
+      "fullOutputFailed": "Không thể tải toàn bộ đầu ra. Đang hiển thị bản xem trước."
     },
     "messageErrorBoundary": {
       "failedToRender": "Không thể hiển thị nội dung."

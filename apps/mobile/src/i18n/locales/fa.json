@@ -2669,7 +2669,11 @@
         "options": "گزینه‌ها"
       },
       "fileDiagnostics": "تشخیص‌های فایل",
-      "diagnosticError": "خطا"
+      "diagnosticError": "خطا",
+      "loadingFullOutput": "در حال نمایش پیش‌نمایش. در حال بارگذاری خروجی کامل…",
+      "fullOutputUnavailable": "خروجی کامل دیگر در دسترس نیست. در حال نمایش پیش‌نمایش.",
+      "fullOutputTooLarge": "خروجی کامل برای نمایش در اینجا بیش از حد بزرگ است. در حال نمایش پیش‌نمایش.",
+      "fullOutputFailed": "بارگذاری خروجی کامل ممکن نشد. در حال نمایش پیش‌نمایش."
     },
     "messageErrorBoundary": {
       "failedToRender": "نمایش محتوا ممکن نشد."

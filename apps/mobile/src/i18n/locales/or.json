@@ -2669,7 +2669,11 @@
         "options": "ବିକଳ୍ପ"
       },
       "fileDiagnostics": "ଫାଇଲ୍ ଡାଇଗ୍ନୋଷ୍ଟିକ୍ସ",
-      "diagnosticError": "ତ୍ରୁଟି"
+      "diagnosticError": "ତ୍ରୁଟି",
+      "loadingFullOutput": "ପ୍ରିଭ୍ୟୁ ଦେଖାଯାଉଛି। ସମ୍ପୂର୍ଣ୍ଣ ଆଉଟପୁଟ୍ ଲୋଡ୍ ହେଉଛି…",
+      "fullOutputUnavailable": "ସମ୍ପୂର୍ଣ୍ଣ ଆଉଟପୁଟ୍ ଆଉ ଉପଲବ୍ଧ ନାହିଁ। ପ୍ରିଭ୍ୟୁ ଦେଖାଯାଉଛି।",
+      "fullOutputTooLarge": "ସମ୍ପୂର୍ଣ୍ଣ ଆଉଟପୁଟ୍ ଏଠାରେ ଦେଖାଇବା ପାଇଁ ବହୁତ ବଡ଼। ପ୍ରିଭ୍ୟୁ ଦେଖାଯାଉଛି।",
+      "fullOutputFailed": "ସମ୍ପୂର୍ଣ୍ଣ ଆଉଟପୁଟ୍ ଲୋଡ୍ ହୋଇପାରିଲା ନାହିଁ। ପ୍ରିଭ୍ୟୁ ଦେଖାଯାଉଛି।"
     },
     "messageErrorBoundary": {
       "failedToRender": "ବିଷୟବସ୍ତୁ ଦେଖାଇ ହେଲା ନାହିଁ।"

@@ -2669,7 +2669,11 @@
         "options": "Valgmuligheder"
       },
       "fileDiagnostics": "Fildiagnostik",
-      "diagnosticError": "Fejl"
+      "diagnosticError": "Fejl",
+      "loadingFullOutput": "Viser en forhåndsvisning. Indlæser det fulde output…",
+      "fullOutputUnavailable": "Det fulde output er ikke længere tilgængeligt. Viser en forhåndsvisning.",
+      "fullOutputTooLarge": "Det fulde output er for stort til at vise her. Viser en forhåndsvisning.",
+      "fullOutputFailed": "Kunne ikke indlæse det fulde output. Viser en forhåndsvisning."
     },
     "messageErrorBoundary": {
       "failedToRender": "Kunne ikke vise indholdet."

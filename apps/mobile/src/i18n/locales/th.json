@@ -2620,7 +2620,11 @@
         "options": "ตัวเลือก"
       },
       "fileDiagnostics": "การวินิจฉัยไฟล์",
-      "diagnosticError": "ข้อผิดพลาด"
+      "diagnosticError": "ข้อผิดพลาด",
+      "loadingFullOutput": "กำลังแสดงตัวอย่าง กำลังโหลดเอาต์พุตทั้งหมด…",
+      "fullOutputUnavailable": "เอาต์พุตทั้งหมดไม่พร้อมใช้งานแล้ว กำลังแสดงตัวอย่าง",
+      "fullOutputTooLarge": "เอาต์พุตทั้งหมดมีขนาดใหญ่เกินกว่าจะแสดงที่นี่ กำลังแสดงตัวอย่าง",
+      "fullOutputFailed": "ไม่สามารถโหลดเอาต์พุตทั้งหมดได้ กำลังแสดงตัวอย่าง"
     },
     "messageErrorBoundary": {
       "failedToRender": "ไม่สามารถแสดงเนื้อหาได้"

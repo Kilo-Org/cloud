@@ -2669,7 +2669,11 @@
         "options": "አማራጮች"
       },
       "fileDiagnostics": "የፋይል ምርመራ",
-      "diagnosticError": "ስህተት"
+      "diagnosticError": "ስህተት",
+      "loadingFullOutput": "ቅድመ እይታ በማሳየት ላይ። ሙሉ ውጤቱን በመጫን ላይ…",
+      "fullOutputUnavailable": "ሙሉ ውጤቱ ከእንግዲህ አይገኝም። ቅድመ እይታ በማሳየት ላይ።",
+      "fullOutputTooLarge": "ሙሉ ውጤቱ እዚህ ለማሳየት በጣም ትልቅ ነው። ቅድመ እይታ በማሳየት ላይ።",
+      "fullOutputFailed": "ሙሉ ውጤቱን መጫን አልተቻለም። ቅድመ እይታ በማሳየት ላይ።"
     },
     "messageErrorBoundary": {
       "failedToRender": "ይዘቱን ማሳየት አልተሳካም።"

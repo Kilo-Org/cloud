@@ -2107,7 +2107,11 @@
         "options": "Seçenekler"
       },
       "fileDiagnostics": "Dosya tanılamaları",
-      "diagnosticError": "Hata"
+      "diagnosticError": "Hata",
+      "loadingFullOutput": "Önizleme gösteriliyor. Tam çıktı yükleniyor…",
+      "fullOutputUnavailable": "Tam çıktı artık kullanılamıyor. Önizleme gösteriliyor.",
+      "fullOutputTooLarge": "Tam çıktı burada gösterilemeyecek kadar büyük. Önizleme gösteriliyor.",
+      "fullOutputFailed": "Tam çıktı yüklenemedi. Önizleme gösteriliyor."
     },
     "messageErrorBoundary": {
       "failedToRender": "İçerik görüntülenemedi."

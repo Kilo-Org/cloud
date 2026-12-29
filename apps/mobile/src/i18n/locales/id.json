@@ -2081,7 +2081,11 @@
         "options": "Pilihan"
       },
       "fileDiagnostics": "Diagnostik file",
-      "diagnosticError": "Kesalahan"
+      "diagnosticError": "Kesalahan",
+      "loadingFullOutput": "Menampilkan pratinjau. Memuat output lengkap…",
+      "fullOutputUnavailable": "Output lengkap tidak lagi tersedia. Menampilkan pratinjau.",
+      "fullOutputTooLarge": "Output lengkap terlalu besar untuk ditampilkan di sini. Menampilkan pratinjau.",
+      "fullOutputFailed": "Tidak dapat memuat output lengkap. Menampilkan pratinjau."
     },
     "messageErrorBoundary": {
       "failedToRender": "Gagal menampilkan konten."

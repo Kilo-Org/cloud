@@ -2669,7 +2669,11 @@
         "options": "ვარიანტები"
       },
       "fileDiagnostics": "ფაილის დიაგნოსტიკა",
-      "diagnosticError": "შეცდომა"
+      "diagnosticError": "შეცდომა",
+      "loadingFullOutput": "ნაჩვენებია გადახედვა. სრული გამოტანა იტვირთება…",
+      "fullOutputUnavailable": "სრული გამოტანა აღარ არის ხელმისაწვდომი. ნაჩვენებია გადახედვა.",
+      "fullOutputTooLarge": "სრული გამოტანა აქ საჩვენებლად ზედმეტად დიდია. ნაჩვენებია გადახედვა.",
+      "fullOutputFailed": "სრული გამოტანის ჩატვირთვა ვერ მოხერხდა. ნაჩვენებია გადახედვა."
     },
     "messageErrorBoundary": {
       "failedToRender": "შიგთავსის ჩვენება ვერ მოხერხდა."

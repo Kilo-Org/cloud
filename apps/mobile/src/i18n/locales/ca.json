@@ -2723,7 +2723,11 @@
         "options": "Opcions"
       },
       "fileDiagnostics": "Diagnòstics del fitxer",
-      "diagnosticError": "Error"
+      "diagnosticError": "Error",
+      "loadingFullOutput": "S'està mostrant una previsualització. S'està carregant la sortida completa…",
+      "fullOutputUnavailable": "La sortida completa ja no està disponible. S'està mostrant una previsualització.",
+      "fullOutputTooLarge": "La sortida completa és massa gran per mostrar-la aquí. S'està mostrant una previsualització.",
+      "fullOutputFailed": "No s'ha pogut carregar la sortida completa. S'està mostrant una previsualització."
     },
     "messageErrorBoundary": {
       "failedToRender": "No s'ha pogut mostrar el contingut."

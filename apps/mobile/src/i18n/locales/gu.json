@@ -2669,7 +2669,11 @@
         "options": "વિકલ્પો"
       },
       "fileDiagnostics": "ફાઇલ ડાયગ્નોસ્ટિક્સ",
-      "diagnosticError": "ભૂલ"
+      "diagnosticError": "ભૂલ",
+      "loadingFullOutput": "પૂર્વાવલોકન બતાવી રહ્યું છે. સંપૂર્ણ આઉટપુટ લોડ થઈ રહ્યું છે…",
+      "fullOutputUnavailable": "સંપૂર્ણ આઉટપુટ હવે ઉપલબ્ધ નથી. પૂર્વાવલોકન બતાવી રહ્યું છે.",
+      "fullOutputTooLarge": "સંપૂર્ણ આઉટપુટ અહીં બતાવવા માટે ખૂબ મોટું છે. પૂર્વાવલોકન બતાવી રહ્યું છે.",
+      "fullOutputFailed": "સંપૂર્ણ આઉટપુટ લોડ કરી શકાયું નહીં. પૂર્વાવલોકન બતાવી રહ્યું છે."
     },
     "messageErrorBoundary": {
       "failedToRender": "સામગ્રી બતાવી શકાઈ નહીં."

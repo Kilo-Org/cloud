@@ -2669,7 +2669,11 @@
         "options": "اختیارونه"
       },
       "fileDiagnostics": "د فایل تشخیص",
-      "diagnosticError": "تېروتنه"
+      "diagnosticError": "تېروتنه",
+      "loadingFullOutput": "یوه مخکتنه ښودل کېږي. بشپړه پایله بار کېږي…",
+      "fullOutputUnavailable": "بشپړه پایله نوره د لاسرسي وړ نه ده. یوه مخکتنه ښودل کېږي.",
+      "fullOutputTooLarge": "بشپړه پایله دلته د ښودلو لپاره ډېره لویه ده. یوه مخکتنه ښودل کېږي.",
+      "fullOutputFailed": "بشپړه پایله بار نه شوه. یوه مخکتنه ښودل کېږي."
     },
     "messageErrorBoundary": {
       "failedToRender": "منځپانګه ونه ښودل شوه."

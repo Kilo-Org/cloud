@@ -2669,7 +2669,11 @@
         "options": "Filannoo"
       },
       "fileDiagnostics": "Qorannoo faayilii",
-      "diagnosticError": "Dogoggora"
+      "diagnosticError": "Dogoggora",
+      "loadingFullOutput": "Dur'argii agarsiisaa jira. Bu'aa guutuu fe'aa jira…",
+      "fullOutputUnavailable": "Bu'aan guutuun amma hin argamu. Dur'argii agarsiisaa jira.",
+      "fullOutputTooLarge": "Bu'aan guutuun asitti agarsiisuuf baay'ee guddaa dha. Dur'argii agarsiisaa jira.",
+      "fullOutputFailed": "Bu'aa guutuu fe'uu hin danda'amne. Dur'argii agarsiisaa jira."
     },
     "messageErrorBoundary": {
       "failedToRender": "Qabiyyee agarsiisuu hin danda'amne."

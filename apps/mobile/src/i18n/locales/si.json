@@ -2669,7 +2669,11 @@
         "options": "විකල්ප"
       },
       "fileDiagnostics": "ගොනු රෝග විනිශ්චය",
-      "diagnosticError": "දෝෂය"
+      "diagnosticError": "දෝෂය",
+      "loadingFullOutput": "පෙරදසුනක් පෙන්වමින්. සම්පූර්ණ ප්‍රතිදානය පූරණය වෙමින්…",
+      "fullOutputUnavailable": "සම්පූර්ණ ප්‍රතිදානය තවදුරටත් ලබා ගත නොහැක. පෙරදසුනක් පෙන්වමින්.",
+      "fullOutputTooLarge": "මෙහි පෙන්වීමට සම්පූර්ණ ප්‍රතිදානය ඉතා විශාලයි. පෙරදසුනක් පෙන්වමින්.",
+      "fullOutputFailed": "සම්පූර්ණ ප්‍රතිදානය පූරණය කළ නොහැකි විය. පෙරදසුනක් පෙන්වමින්."
     },
     "messageErrorBoundary": {
       "failedToRender": "අන්තර්ගතය පෙන්විය නොහැකි විය."

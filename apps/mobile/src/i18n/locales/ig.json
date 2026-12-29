@@ -2623,7 +2623,11 @@
         "options": "Nhọrọ"
       },
       "fileDiagnostics": "Nnyocha faịlụ",
-      "diagnosticError": "Njehie"
+      "diagnosticError": "Njehie",
+      "loadingFullOutput": "Na-egosi nlele. Na-ebudata mmepụta zuru oke…",
+      "fullOutputUnavailable": "Mmepụta zuru oke adịkwaghị. Na-egosi nlele.",
+      "fullOutputTooLarge": "Mmepụta zuru oke buru ibu karịa ka a ga-egosi ya ebe a. Na-egosi nlele.",
+      "fullOutputFailed": "Enweghị ike ibudata mmepụta zuru oke. Na-egosi nlele."
     },
     "messageErrorBoundary": {
       "failedToRender": "Enweghị ike igosi ọdịnaya ahụ."

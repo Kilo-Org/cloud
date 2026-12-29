@@ -2135,7 +2135,11 @@
         "options": "אפשרויות"
       },
       "fileDiagnostics": "אבחון קבצים",
-      "diagnosticError": "שגיאה"
+      "diagnosticError": "שגיאה",
+      "loadingFullOutput": "מציג תצוגה מקדימה. טוען את הפלט המלא…",
+      "fullOutputUnavailable": "הפלט המלא אינו זמין עוד. מציג תצוגה מקדימה.",
+      "fullOutputTooLarge": "הפלט המלא גדול מדי להצגה כאן. מציג תצוגה מקדימה.",
+      "fullOutputFailed": "לא ניתן היה לטעון את הפלט המלא. מציג תצוגה מקדימה."
     },
     "messageErrorBoundary": {
       "failedToRender": "לא ניתן היה להציג את התוכן."

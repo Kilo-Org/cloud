@@ -2669,7 +2669,11 @@
         "options": "Alternativ"
       },
       "fileDiagnostics": "Fildiagnostik",
-      "diagnosticError": "Fel"
+      "diagnosticError": "Fel",
+      "loadingFullOutput": "Visar en förhandsvisning. Läser in hela utdatan…",
+      "fullOutputUnavailable": "Hela utdatan är inte längre tillgänglig. Visar en förhandsvisning.",
+      "fullOutputTooLarge": "Hela utdatan är för stor för att visas här. Visar en förhandsvisning.",
+      "fullOutputFailed": "Det gick inte att läsa in hela utdatan. Visar en förhandsvisning."
     },
     "messageErrorBoundary": {
       "failedToRender": "Det gick inte att visa innehållet."

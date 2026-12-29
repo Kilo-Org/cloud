@@ -2101,7 +2101,11 @@
         "options": "Opzioni"
       },
       "fileDiagnostics": "Diagnostica dei file",
-      "diagnosticError": "Errore"
+      "diagnosticError": "Errore",
+      "loadingFullOutput": "Visualizzazione dell'anteprima. Caricamento dell'output completo…",
+      "fullOutputUnavailable": "L'output completo non è più disponibile. Visualizzazione dell'anteprima.",
+      "fullOutputTooLarge": "L'output completo è troppo grande per essere mostrato qui. Visualizzazione dell'anteprima.",
+      "fullOutputFailed": "Impossibile caricare l'output completo. Visualizzazione dell'anteprima."
     },
     "messageErrorBoundary": {
       "failedToRender": "Impossibile visualizzare il contenuto."

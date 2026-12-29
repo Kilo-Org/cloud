@@ -2669,7 +2669,11 @@
         "options": "Opcións"
       },
       "fileDiagnostics": "Diagnósticos do ficheiro",
-      "diagnosticError": "Erro"
+      "diagnosticError": "Erro",
+      "loadingFullOutput": "Mostrando unha vista previa. Cargando a saída completa…",
+      "fullOutputUnavailable": "A saída completa xa non está dispoñible. Mostrando unha vista previa.",
+      "fullOutputTooLarge": "A saída completa é demasiado grande para mostrala aquí. Mostrando unha vista previa.",
+      "fullOutputFailed": "Non se puido cargar a saída completa. Mostrando unha vista previa."
     },
     "messageErrorBoundary": {
       "failedToRender": "Non se puido mostrar o contido."

@@ -2669,7 +2669,11 @@
         "options": "ਵਿਕਲਪ"
       },
       "fileDiagnostics": "ਫ਼ਾਈਲ ਡਾਇਗਨੋਸਟਿਕਸ",
-      "diagnosticError": "ਗਲਤੀ"
+      "diagnosticError": "ਗਲਤੀ",
+      "loadingFullOutput": "ਪੂਰਵ-ਝਲਕ ਦਿਖਾਈ ਜਾ ਰਹੀ ਹੈ। ਪੂਰਾ ਆਊਟਪੁੱਟ ਲੋਡ ਕੀਤਾ ਜਾ ਰਿਹਾ ਹੈ…",
+      "fullOutputUnavailable": "ਪੂਰਾ ਆਊਟਪੁੱਟ ਹੁਣ ਉਪਲਬਧ ਨਹੀਂ ਹੈ। ਪੂਰਵ-ਝਲਕ ਦਿਖਾਈ ਜਾ ਰਹੀ ਹੈ।",
+      "fullOutputTooLarge": "ਪੂਰਾ ਆਊਟਪੁੱਟ ਇੱਥੇ ਦਿਖਾਉਣ ਲਈ ਬਹੁਤ ਵੱਡਾ ਹੈ। ਪੂਰਵ-ਝਲਕ ਦਿਖਾਈ ਜਾ ਰਹੀ ਹੈ।",
+      "fullOutputFailed": "ਪੂਰਾ ਆਊਟਪੁੱਟ ਲੋਡ ਨਹੀਂ ਕੀਤਾ ਜਾ ਸਕਿਆ। ਪੂਰਵ-ਝਲਕ ਦਿਖਾਈ ਜਾ ਰਹੀ ਹੈ।"
     },
     "messageErrorBoundary": {
       "failedToRender": "ਸਮੱਗਰੀ ਨਹੀਂ ਦਿਖਾਈ ਜਾ ਸਕੀ।"

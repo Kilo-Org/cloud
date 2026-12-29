@@ -2671,7 +2671,11 @@
         "options": "ఎంపికలు"
       },
       "fileDiagnostics": "ఫైల్ డయాగ్నస్టిక్స్",
-      "diagnosticError": "లోపం"
+      "diagnosticError": "లోపం",
+      "loadingFullOutput": "ప్రివ్యూ చూపిస్తోంది. పూర్తి అవుట్‌పుట్ లోడ్ చేస్తోంది…",
+      "fullOutputUnavailable": "పూర్తి అవుట్‌పుట్ ఇకపై అందుబాటులో లేదు. ప్రివ్యూ చూపిస్తోంది.",
+      "fullOutputTooLarge": "పూర్తి అవుట్‌పుట్ ఇక్కడ చూపడానికి చాలా పెద్దది. ప్రివ్యూ చూపిస్తోంది.",
+      "fullOutputFailed": "పూర్తి అవుట్‌పుట్‌ను లోడ్ చేయలేకపోయాము. ప్రివ్యూ చూపిస్తోంది."
     },
     "messageErrorBoundary": {
       "failedToRender": "విషయాన్ని చూపలేకపోయాము."

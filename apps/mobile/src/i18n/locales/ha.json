@@ -2669,7 +2669,11 @@
         "options": "Zaɓuɓɓuka"
       },
       "fileDiagnostics": "Binciken fayil",
-      "diagnosticError": "Kuskure"
+      "diagnosticError": "Kuskure",
+      "loadingFullOutput": "Ana nuna samfoti. Ana loda cikakken fitarwa…",
+      "fullOutputUnavailable": "Cikakken fitarwa ba ya samuwa kuma. Ana nuna samfoti.",
+      "fullOutputTooLarge": "Cikakken fitarwa ya yi girma don a nuna shi a nan. Ana nuna samfoti.",
+      "fullOutputFailed": "An kasa loda cikakken fitarwa. Ana nuna samfoti."
     },
     "messageErrorBoundary": {
       "failedToRender": "An kasa nuna abubuwan da ke ciki."

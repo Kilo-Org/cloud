@@ -2669,7 +2669,11 @@
         "options": "Pagpipilian"
       },
       "fileDiagnostics": "Mga diagnostic ng file",
-      "diagnosticError": "Error"
+      "diagnosticError": "Error",
+      "loadingFullOutput": "Nagpapakita ng preview. Naglo-load ng buong output…",
+      "fullOutputUnavailable": "Hindi na available ang buong output. Nagpapakita ng preview.",
+      "fullOutputTooLarge": "Sobrang laki ng buong output para ipakita dito. Nagpapakita ng preview.",
+      "fullOutputFailed": "Hindi ma-load ang buong output. Nagpapakita ng preview."
     },
     "messageErrorBoundary": {
       "failedToRender": "Hindi maipakita ang nilalaman."

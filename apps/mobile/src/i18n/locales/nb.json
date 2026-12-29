@@ -2669,7 +2669,11 @@
         "options": "Alternativer"
       },
       "fileDiagnostics": "Fildiagnostikk",
-      "diagnosticError": "Feil"
+      "diagnosticError": "Feil",
+      "loadingFullOutput": "Viser en forhåndsvisning. Laster inn fullt utdata…",
+      "fullOutputUnavailable": "Fullt utdata er ikke lenger tilgjengelig. Viser en forhåndsvisning.",
+      "fullOutputTooLarge": "Fullt utdata er for stort til å vises her. Viser en forhåndsvisning.",
+      "fullOutputFailed": "Kunne ikke laste inn fullt utdata. Viser en forhåndsvisning."
     },
     "messageErrorBoundary": {
       "failedToRender": "Kunne ikke vise innholdet."

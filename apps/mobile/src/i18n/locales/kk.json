@@ -2669,7 +2669,11 @@
         "options": "Нұсқалар"
       },
       "fileDiagnostics": "Файл диагностикасы",
-      "diagnosticError": "Қате"
+      "diagnosticError": "Қате",
+      "loadingFullOutput": "Алдын ала қарау көрсетілуде. Толық шығыс жүктелуде…",
+      "fullOutputUnavailable": "Толық шығыс енді қолжетімсіз. Алдын ала қарау көрсетілуде.",
+      "fullOutputTooLarge": "Толық шығыс мұнда көрсету үшін тым үлкен. Алдын ала қарау көрсетілуде.",
+      "fullOutputFailed": "Толық шығысты жүктеу мүмкін болмады. Алдын ала қарау көрсетілуде."
     },
     "messageErrorBoundary": {
       "failedToRender": "Мазмұнды көрсету мүмкін болмады."

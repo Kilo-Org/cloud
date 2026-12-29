@@ -827,7 +827,7 @@ jobs:
       id-token: write
     uses: Kilo-Org/cloud/.github/workflows/check-vercel-firewall-rules.yml@main
     with:
-      source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
+      source_sha: ${{ github.sha }}
       environment: vercel-firewall-read
       policy_id: ${{ vars.VERCEL_FIREWALL_PR_OIDC_POLICY_ID }}
 

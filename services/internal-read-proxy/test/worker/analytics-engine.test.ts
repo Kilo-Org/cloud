@@ -1447,6 +1447,38 @@ describe('Analytics Engine SQL timestamp bounding', () => {
     }
   });
 
+  it('treats qualified clause keywords as identifiers rather than clause boundaries', () => {
+    const bypass =
+      "SELECT blob1 FROM o11y_api_metrics AS x WHERE timestamp >= NOW() AND x.window = 'a' OR blob1 = 'old' LIMIT 5";
+    expect(apply(bypass)).toBe(
+      `SELECT blob1 FROM o11y_api_metrics AS x WHERE ${TIMESTAMP_PREDICATE} AND (timestamp >= NOW() AND x.window = 'a' OR blob1 = 'old') LIMIT 5`
+    );
+
+    const qualifiedWhere =
+      "SELECT blob1 FROM o11y_api_metrics AS x WHERE x.window = 'a' AND x.qualify = 'b' LIMIT 5";
+    expect(apply(qualifiedWhere)).toBe(
+      `SELECT blob1 FROM o11y_api_metrics AS x WHERE ${TIMESTAMP_PREDICATE} AND (x.window = 'a' AND x.qualify = 'b') LIMIT 5`
+    );
+
+    const qualifiedSelect = 'SELECT x.qualify, x.window FROM o11y_api_metrics AS x LIMIT 5';
+    expect(apply(qualifiedSelect)).toBe(
+      `SELECT x.qualify, x.window FROM o11y_api_metrics AS x WHERE ${TIMESTAMP_PREDICATE} LIMIT 5`
+    );
+
+    const aliasKeyword = 'SELECT blob1 AS window FROM o11y_api_metrics LIMIT 5';
+    expect(apply(aliasKeyword)).toBe(
+      `SELECT blob1 AS window FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} LIMIT 5`
+    );
+
+    const qualifiedAs = 'SELECT x.as FROM o11y_api_metrics AS x LIMIT 5';
+    expect(apply(qualifiedAs)).toBe(
+      `SELECT x.as FROM o11y_api_metrics AS x WHERE ${TIMESTAMP_PREDICATE} LIMIT 5`
+    );
+    expect(
+      guardAeSql('SELECT x.as FROM o11y_api_metrics AS x WHERE x.as UNION SELECT 1')
+    ).toBeNull();
+  });
+
   it('detects top-level OR after qualified identifiers named case or end', () => {
     const sql =
       "SELECT a.blob1 FROM o11y_api_metrics AS a JOIN (SELECT 'x' AS `case`) AS x ON 1 = 1 WHERE a.timestamp >= NOW() AND x.case = 'x' OR a.blob1 = 'old' LIMIT 5";

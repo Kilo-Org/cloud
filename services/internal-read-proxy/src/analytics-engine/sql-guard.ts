@@ -103,9 +103,15 @@ function keyword(token: Token | undefined): string | undefined {
   return token?.kind === 'word' ? token.text.toUpperCase() : undefined;
 }
 
-/** A keyword token that is not the final segment of a qualified identifier such as `x.case`. */
+/**
+ * A keyword token that is not the final segment of a qualified identifier such as `x.case` or an
+ * alias introduced by `AS`.
+ */
 function unqualifiedKeyword(tokens: readonly Token[], index: number): string | undefined {
   if (punctuation(tokens[index - 1]) === '.') return undefined;
+  if (keyword(tokens[index - 1]) === 'AS' && punctuation(tokens[index - 2]) !== '.') {
+    return undefined;
+  }
   return keyword(tokens[index]);
 }
 
@@ -441,23 +447,44 @@ function parseTimestampRef(
 
 function timestampDerivedNames(columns: readonly DerivedColumn[]): ReadonlySet<string> {
   const derived = new Set<string>();
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const column of columns) {
-      const readsTimestamp = column.expression.some(token => {
-        if (token.kind !== 'name') return false;
-        const name = token.text.toLowerCase();
-        return name === 'timestamp' || derived.has(name);
-      });
-      if (!readsTimestamp) continue;
-      for (const name of column.names) {
-        if (name === UNNAMED_COLUMN) continue;
-        const normalized = name.toLowerCase();
-        if (!derived.has(normalized)) {
-          derived.add(normalized);
-          changed = true;
-        }
+  const readers = new Map<string, DerivedColumn[]>();
+  const queue: DerivedColumn[] = [];
+  const queued = new Set<DerivedColumn>();
+  for (const column of columns) {
+    let readsTimestamp = false;
+    const seen = new Set<string>();
+    for (const token of column.expression) {
+      if (token.kind !== 'name') continue;
+      const name = token.text.toLowerCase();
+      if (name === 'timestamp') {
+        readsTimestamp = true;
+        continue;
+      }
+      if (seen.has(name)) continue;
+      seen.add(name);
+      const list = readers.get(name);
+      if (list === undefined) readers.set(name, [column]);
+      else list.push(column);
+    }
+    if (readsTimestamp) {
+      queue.push(column);
+      queued.add(column);
+    }
+  }
+  while (queue.length > 0) {
+    const column = queue.pop();
+    if (column === undefined) break;
+    for (const name of column.names) {
+      if (name === UNNAMED_COLUMN) continue;
+      const normalized = name.toLowerCase();
+      if (derived.has(normalized)) continue;
+      derived.add(normalized);
+      const dependents = readers.get(normalized);
+      if (dependents === undefined) continue;
+      for (const dependent of dependents) {
+        if (queued.has(dependent)) continue;
+        queued.add(dependent);
+        queue.push(dependent);
       }
     }
   }
@@ -740,7 +767,7 @@ function collectTimestampEdits(sql: string, tokens: readonly Token[]): SqlEdit[]
   for (let i = 0; i < tokens.length; i += 1) {
     const group = groups[groups.length - 1];
     const token = tokens[i];
-    const word = keyword(token);
+    const word = unqualifiedKeyword(tokens, i);
     const symbol = punctuation(token);
 
     if (symbol === '(' || symbol === '[') {
@@ -981,7 +1008,7 @@ export function guardAeSql(sql: string): GuardedSql | null {
   let consumedOffsetIndex = -1;
   for (let i = 1; i < tokens.length; i++) {
     const token = tokens[i];
-    const word = keyword(token);
+    const word = unqualifiedKeyword(tokens, i);
     const symbol = punctuation(token);
     if (symbol === ';' || (word !== undefined && FORBIDDEN_KEYWORD.test(word))) return null;
     if (symbol === ',' && frame.clause === 'scalar') return null;
@@ -993,12 +1020,11 @@ export function guardAeSql(sql: string): GuardedSql | null {
       if (source !== 'derived') target ??= source;
       frame.clause = 'from';
     } else if (word === 'GROUP' || word === 'ORDER') {
-      if (keyword(tokens[i + 1]) !== 'BY' || keyword(tokens[i - 1]) === 'AS') return null;
+      if (unqualifiedKeyword(tokens, i + 1) !== 'BY') return null;
       frame.clause = 'list';
     } else if (word === 'WINDOW') {
       frame.clause = 'list';
     } else if (word !== undefined && SINGLE_EXPRESSION_CLAUSE.test(word)) {
-      if (keyword(tokens[i - 1]) === 'AS') return null;
       if (word === 'LIMIT' && frames.length === 0) {
         const next = tokens[i + 1];
         const after = tokens[i + 2];
@@ -1012,7 +1038,7 @@ export function guardAeSql(sql: string): GuardedSql | null {
             ? { value: Number(next.numericText), start: next.start, end: next.end }
             : undefined;
         const offsetValue =
-          keyword(after) === 'OFFSET' &&
+          unqualifiedKeyword(tokens, i + 2) === 'OFFSET' &&
           offsetVal?.kind === 'literal' &&
           offsetVal.numericText !== undefined &&
           /^\d+$/.test(offsetVal.numericText)
@@ -1022,10 +1048,10 @@ export function guardAeSql(sql: string): GuardedSql | null {
         const endsAfterSimpleOffset = offsetValue !== undefined && tokens[i + 4] === undefined;
         const hasValidOffset = offsetValue === undefined || offsetValue <= MAX_AE_TOP_LEVEL_OFFSET;
         const isLimitBy =
-          keyword(after) === 'BY' ||
-          (keyword(after) === 'OFFSET' &&
+          unqualifiedKeyword(tokens, i + 2) === 'BY' ||
+          (unqualifiedKeyword(tokens, i + 2) === 'OFFSET' &&
             offsetValue !== undefined &&
-            keyword(tokens[i + 4]) === 'BY');
+            unqualifiedKeyword(tokens, i + 4) === 'BY');
         if (
           topLevelLimit === undefined &&
           limitLiteral !== undefined &&
@@ -1040,7 +1066,7 @@ export function guardAeSql(sql: string): GuardedSql | null {
           hasValidOffset &&
           isLimitBy
         ) {
-          if (keyword(after) === 'OFFSET') consumedOffsetIndex = i + 2;
+          if (unqualifiedKeyword(tokens, i + 2) === 'OFFSET') consumedOffsetIndex = i + 2;
           topLevelLimit = { kind: 'limitBy' };
         } else if (
           topLevelLimit?.kind === 'limitBy' &&

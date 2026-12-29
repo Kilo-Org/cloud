@@ -868,6 +868,12 @@ export const kilocode_users = pgTable(
       .on(sql`lower(${table.google_user_email})`)
       .concurrently(),
     index('IDX_kilocode_users_email_domain').on(table.email_domain),
+    index('IDX_kilocode_users_active_non_admin_email_domain_email')
+      .on(table.email_domain, table.google_user_email)
+      .concurrently()
+      .where(
+        sql`${table.blocked_at} IS NULL AND (${table.blocked_reason} IS NULL OR ${table.blocked_reason} = '') AND ${table.is_admin} = false`
+      ),
     index('IDX_kilocode_users_stripe_customer_id').on(table.stripe_customer_id).concurrently(),
     index('IDX_kilocode_users_missing_normalized_email')
       .on(table.id)

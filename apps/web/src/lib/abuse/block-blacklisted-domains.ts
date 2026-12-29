@@ -6,7 +6,7 @@ import {
 } from '@/lib/auth/device-session-realtime';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db';
-import { and, eq, isNull, or, sql, type SQL } from 'drizzle-orm';
+import { and, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { emailHostSql, hasLocalPartSql } from '@/lib/abuse/blacklist-domain-stats';
 import {
   ACCOUNT_BLOCK_BATCH_SIZE,
@@ -106,7 +106,7 @@ export function blacklistedHostCondition(
  * domain block would lock the acting admin out with no way to undo it.
  */
 export function blockableUserCondition(): SQL {
-  return eq(kilocode_users.is_admin, false);
+  return sql`${kilocode_users.is_admin} = false`;
 }
 
 export type BlockBlacklistedDomainsBackfillResponse = {

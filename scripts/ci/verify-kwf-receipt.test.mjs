@@ -410,6 +410,33 @@ test('reuses real-shape KWF web and mobile PRs with workspace test plus static s
   }
 });
 
+test('does not flag design-token helper paths but still fails closed on auth design tokens', async () => {
+  for (const filename of [
+    'apps/extension/tests/e2e/design-tokens.test.ts',
+    'apps/extension/entrypoints/sidepanel/design-token-drift.test.ts',
+  ]) {
+    const out = await verifyKwfReceipt(
+      baseEnv,
+      makeDeps({
+        affected: { dirs: ['apps/extension'], test_only_dirs: [] },
+        fetchOverrides: {
+          filesPages: [[{ filename }]],
+          commits: [
+            makeCommit(
+              HEAD_SHA,
+              `test: design tokens\n\n${trailer([
+                ...STATIC_SCOPES,
+                'apps/extension/package.json#test',
+              ])}\n`
+            ),
+          ],
+        },
+      })
+    );
+    assert.equal(out.reused, true, filename);
+  }
+});
+
 test('fails closed on sensitive paths even with a valid GPG-signed receipt and full scopes', async () => {
   const fullScopes = [...BASE_WEB_SCOPES, ...UTS_SCOPES];
   for (const [filename, expectedReason] of [
@@ -451,8 +478,29 @@ test('fails closed on sensitive paths even with a valid GPG-signed receipt and f
     ['apps/web/src/lib/migrate.ts', 'sensitive-path'],
     ['apps/web/src/lib/kms.ts', 'sensitive-path'],
     ['apps/web/src/lib/encryption.ts', 'sensitive-path'],
+    ['apps/web/src/routers/admin/uts-signing-keys-router.ts', 'sensitive-path'],
+    ['apps/web/src/lib/integrations/platforms/github/signing-key.ts', 'sensitive-path'],
+    ['apps/web/src/lib/user/deletion-queue/deletion-crypto.ts', 'sensitive-path'],
+    ['apps/web/src/lib/api-key.ts', 'sensitive-path'],
+    ['apps/web/src/lib/jwt.ts', 'sensitive-path'],
+    ['apps/web/src/lib/password.ts', 'sensitive-path'],
+    ['apps/web/src/lib/signup.ts', 'sensitive-path'],
     ['apps/web/src/lib/stepUp.ts', 'sensitive-path'],
     ['apps/web/src/lib/sign-in.ts', 'sensitive-path'],
+    ['apps/web/src/lib/auth/design-tokens.ts', 'sensitive-path'],
+    ['apps/web/.env', 'filter-gated-path:ai_gateway'],
+    ['.env.local.example', 'sensitive-path'],
+    ['apps/mobile/.env', 'sensitive-path'],
+    ['apps/web/vercel.json', 'sensitive-path'],
+    ['services/auto-routing/wrangler.jsonc', 'filter-gated-path:wiring'],
+    ['services/o11y/.dev.vars.example', 'sensitive-path'],
+    ['services/kilo-mcp/src/db/sqlite-schema.ts', 'sensitive-path'],
+    ['services/kiloclaw/src/db/sqlite-schema.ts', 'sensitive-path'],
+    ['scripts/foo.mjs', 'filter-gated-path:wiring'],
+    ['.npmrc', 'filter-gated-path:wiring'],
+    ['apps/ai-gateway/src/app.ts', 'filter-gated-path:ai_gateway'],
+    ['apps/web/jest.config.ts', 'filter-gated-path:wiring'],
+    ['packages/worker-utils/src/index.ts', 'filter-gated-path:test_scripts'],
     ['services/uts/src/foo.ts', 'sensitive-path'],
     ['services/kiloclaw/migrations/0001.sql', 'sensitive-path'],
     ['drizzle/0001_init.sql', 'sensitive-path'],

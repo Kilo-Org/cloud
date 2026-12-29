@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { verifyKwfVerifiedPr } from './verify-kwf-verified-pr.mjs';
@@ -80,6 +81,46 @@ function makeFetch(commit, overrides = {}) {
   };
 }
 
+test('keeps a zero-repository-import trust boundary', () => {
+  const source = readFileSync(new URL('./verify-kwf-verified-pr.mjs', import.meta.url), 'utf8');
+  const specifiers = [
+    ...source.matchAll(/\bimport\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]/g),
+    ...source.matchAll(/\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g),
+    ...source.matchAll(/\bexport\s+[^'"]*?\s+from\s+['"]([^'"]+)['"]/g),
+  ].map(match => match[1]);
+  assert.ok(specifiers.includes('./sensitive-paths.mjs'));
+  for (const specifier of specifiers) {
+    assert.ok(
+      specifier.startsWith('node:') || specifier === './sensitive-paths.mjs',
+      `unexpected import ${specifier}`
+    );
+  }
+  const leaf = readFileSync(new URL('./sensitive-paths.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(
+    leaf,
+    /(?:^|\n)\s*import\b|\bimport\s*\(|\brequire\s*\(|\bexport\s+[^'"]*?\s+from\b/
+  );
+});
+
+test('does not flag design-token helper paths but still fails closed on auth design tokens', async () => {
+  const commit = makeCommit(`feat: change\n\n${trailer()}\n`);
+  for (const filename of [
+    'apps/extension/tests/e2e/design-tokens.test.ts',
+    'apps/extension/entrypoints/sidepanel/design-token-drift.test.ts',
+  ]) {
+    const result = await verifyKwfVerifiedPr(baseEnv, {
+      fetchImpl: makeFetch(commit, { files: [{ filename }] }),
+    });
+    assert.equal(result.verified, true, filename);
+  }
+  const authDesignTokens = await verifyKwfVerifiedPr(baseEnv, {
+    fetchImpl: makeFetch(commit, {
+      files: [{ filename: 'apps/web/src/lib/auth/design-tokens.ts' }],
+    }),
+  });
+  assert.deepEqual(authDesignTokens, { verified: false, scopes: [], reason: 'sensitive-path' });
+});
+
 test('verifies a GPG-signed Kwf-Verified PR commit and returns its scopes', async () => {
   const urls = [];
   const result = await verifyKwfVerifiedPr(baseEnv, {
@@ -137,8 +178,29 @@ test('fails closed on sensitive paths in PR files even with a valid signed trail
     ['apps/web/src/lib/migrate.ts'],
     ['apps/web/src/lib/kms.ts'],
     ['apps/web/src/lib/encryption.ts'],
+    ['apps/web/src/routers/admin/uts-signing-keys-router.ts'],
+    ['apps/web/src/lib/integrations/platforms/github/signing-key.ts'],
+    ['apps/web/src/lib/user/deletion-queue/deletion-crypto.ts'],
+    ['apps/web/src/lib/api-key.ts'],
+    ['apps/web/src/lib/jwt.ts'],
+    ['apps/web/src/lib/password.ts'],
+    ['apps/web/src/lib/signup.ts'],
     ['apps/web/src/lib/stepUp.ts'],
     ['apps/web/src/lib/sign-in.ts'],
+    ['apps/web/src/lib/auth/design-tokens.ts'],
+    ['apps/web/.env'],
+    ['.env.local.example'],
+    ['apps/mobile/.env'],
+    ['apps/web/vercel.json'],
+    ['services/auto-routing/wrangler.jsonc'],
+    ['services/o11y/.dev.vars.example'],
+    ['services/kilo-mcp/src/db/sqlite-schema.ts'],
+    ['services/kiloclaw/src/db/sqlite-schema.ts'],
+    ['scripts/foo.mjs'],
+    ['.npmrc'],
+    ['apps/ai-gateway/src/app.ts'],
+    ['apps/web/jest.config.ts'],
+    ['packages/worker-utils/src/index.ts'],
     ['apps/web/src/components/safe.tsx', 'apps/web/src/lib/auth/index.ts'],
   ];
   for (const [filename, previousFilename] of files) {

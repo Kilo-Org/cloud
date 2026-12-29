@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { isSensitivePath } from './verify-kwf-receipt.mjs';
+import { isSensitivePath } from './sensitive-paths.mjs';
 
 const CANONICAL_REPO = 'Kilo-Org/cloud';
 const PUBLISHER_LOGIN = 'kilo-kwf-publisher[bot]';

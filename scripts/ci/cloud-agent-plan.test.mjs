@@ -1609,10 +1609,10 @@ test('a second signal during cancellation still merges lane summaries', async t 
     cwd: f.repoRoot,
     env: f.env({ STUB_IGNORE_TERM: '1' }),
   });
+  const stubPids = [];
   t.after(() => {
-    for (const shard of [1, 2]) {
+    for (const pid of stubPids) {
       try {
-        const pid = Number(readFileSync(join(f.dir, `pid-${shard}`), 'utf8'));
         process.kill(-pid, 'SIGKILL');
       } catch {
         /* already gone */
@@ -1625,6 +1625,8 @@ test('a second signal during cancellation still merges lane summaries', async t 
     if (existsSync(join(f.dir, 'pid-1')) && existsSync(join(f.dir, 'pid-2'))) break;
     await new Promise(resolve => setTimeout(resolve, 50));
   }
+  for (const shard of [1, 2])
+    stubPids.push(Number(readFileSync(join(f.dir, `pid-${shard}`), 'utf8')));
   process.kill(child.pid, 'SIGTERM');
   // Lanes ignore TERM, so the outer cancellation is still waiting when the
   // second signal lands; it must merge and record before exiting.

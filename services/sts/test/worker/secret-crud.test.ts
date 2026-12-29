@@ -133,6 +133,7 @@ import {
   applyReleaseExecution,
   type SecretChangeRow,
 } from '../../src/secret-crud/state';
+import { runWithTraceContext } from '../../src/trace';
 import { resetBundleObject, resetSecretCrudObject } from './reset';
 import {
   createSecretCrudHarness,
@@ -1462,6 +1463,195 @@ describe('axiom delete gate', () => {
         now: NOW,
       })
     ).resolves.toEqual({ ok: false, reason: 'axiom_unavailable' });
+  });
+
+  it('logs bounded diagnostics for HTTP errors without leaking response details', async () => {
+    const clean = fetcherFor(0, NOW - 60_000);
+    const sentinel = 'SECRET_RESPONSE_BODY_SENTINEL';
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await expect(
+        checkAxiomZeroReads({
+          endpoint: 'https://axiom.test/v1/query/_apl',
+          token: 'secret-token',
+          folder: '/shared',
+          key: 'SECRET_KEY',
+          stsEnvironment: 'production',
+          fetcher: async (input, init) => {
+            const body: unknown = JSON.parse(typeof init?.body === 'string' ? init.body : '{}');
+            const apl =
+              typeof body === 'object' && body !== null && 'apl' in body ? String(body.apl) : '';
+            if (apl.includes('summarize reads')) {
+              return new Response(sentinel, { status: 503 });
+            }
+            return clean(input as string, init);
+          },
+          now: NOW,
+        })
+      ).resolves.toEqual({ ok: false, reason: 'axiom_unavailable' });
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(errorSpy).toHaveBeenCalledWith('sts: secret-crud axiom query failed', {
+        environment: 'production',
+        query: 'reads',
+        outcome: 'http_error',
+        errorClass: 'AxiomQueryError',
+        status: 503,
+      });
+      const serialized = JSON.stringify(errorSpy.mock.calls);
+      expect(serialized).not.toContain(sentinel);
+      expect(serialized).not.toContain('secret-token');
+      expect(serialized).not.toContain('SECRET_KEY');
+      expect(serialized).not.toContain('axiom.test');
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('logs bounded diagnostics for rejected fetches without leaking error messages', async () => {
+    const clean = fetcherFor(0, NOW - 60_000);
+    const sentinel = 'SECRET_FETCH_MESSAGE_SENTINEL';
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await expect(
+        checkAxiomZeroReads({
+          endpoint: 'https://axiom.test/v1/query/_apl',
+          token: 't',
+          folder: '/shared',
+          key: 'K',
+          stsEnvironment: 'production',
+          fetcher: async (input, init) => {
+            const body: unknown = JSON.parse(typeof init?.body === 'string' ? init.body : '{}');
+            const apl =
+              typeof body === 'object' && body !== null && 'apl' in body ? String(body.apl) : '';
+            if (apl.includes('summarize reads')) throw new TypeError(sentinel);
+            return clean(input as string, init);
+          },
+          now: NOW,
+        })
+      ).resolves.toEqual({ ok: false, reason: 'axiom_unavailable' });
+      expect(errorSpy).toHaveBeenCalledWith('sts: secret-crud axiom query failed', {
+        environment: 'production',
+        query: 'reads',
+        outcome: 'fetch_failed',
+        errorClass: 'TypeError',
+        status: null,
+      });
+      expect(JSON.stringify(errorSpy.mock.calls)).not.toContain(sentinel);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('logs deadline exhaustion without calling the fetcher', async () => {
+    const fetcher = vi.fn<typeof fetch>();
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await expect(
+        checkAxiomZeroReads({
+          endpoint: 'https://axiom.test/v1/query/_apl',
+          token: 't',
+          folder: '/shared',
+          key: 'K',
+          stsEnvironment: 'production',
+          fetcher,
+          now: NOW,
+          deadlineMs: 0,
+        })
+      ).resolves.toEqual({ ok: false, reason: 'axiom_unavailable' });
+      expect(fetcher).not.toHaveBeenCalled();
+      expect(errorSpy).toHaveBeenCalledWith('sts: secret-crud axiom query failed', {
+        environment: 'production',
+        query: 'reads',
+        outcome: 'deadline_exceeded',
+        errorClass: 'AxiomQueryError',
+        status: null,
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('classifies fetch TimeoutError as deadline_exceeded', async () => {
+    const clean = fetcherFor(0, NOW - 60_000);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await expect(
+        checkAxiomZeroReads({
+          endpoint: 'https://axiom.test/v1/query/_apl',
+          token: 't',
+          folder: '/shared',
+          key: 'K',
+          stsEnvironment: 'production',
+          fetcher: async (input, init) => {
+            const body: unknown = JSON.parse(typeof init?.body === 'string' ? init.body : '{}');
+            const apl =
+              typeof body === 'object' && body !== null && 'apl' in body ? String(body.apl) : '';
+            if (apl.includes('summarize reads')) {
+              const error = new Error('timed out');
+              error.name = 'TimeoutError';
+              throw error;
+            }
+            return clean(input as string, init);
+          },
+          now: NOW,
+        })
+      ).resolves.toEqual({ ok: false, reason: 'axiom_unavailable' });
+      expect(errorSpy).toHaveBeenCalledWith('sts: secret-crud axiom query failed', {
+        environment: 'production',
+        query: 'reads',
+        outcome: 'deadline_exceeded',
+        errorClass: 'TimeoutError',
+        status: null,
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('logs invalid JSON as invalid_json with status and correlates ambient trace id', async () => {
+    const clean = fetcherFor(0, NOW - 60_000);
+    const sentinel = 'SECRET_BODY_NOT_JSON_SENTINEL';
+    const traceId = '4'.repeat(32);
+    const traceparent = `00-${traceId}-${'5'.repeat(16)}-01`;
+    const tracestate = 'congo=t61rcWkgMzE';
+    let observedTraceparent: string | null = null;
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await expect(
+        runWithTraceContext({ traceparent, tracestate, traceId }, () =>
+          checkAxiomZeroReads({
+            endpoint: 'https://axiom.test/v1/query/_apl',
+            token: 't',
+            folder: '/shared',
+            key: 'K',
+            stsEnvironment: 'production',
+            fetcher: async (input, init) => {
+              const body: unknown = JSON.parse(typeof init?.body === 'string' ? init.body : '{}');
+              const apl =
+                typeof body === 'object' && body !== null && 'apl' in body ? String(body.apl) : '';
+              if (apl.includes('summarize reads')) {
+                observedTraceparent = new Headers(init?.headers).get('traceparent');
+                return new Response(sentinel, { status: 200 });
+              }
+              return clean(input as string, init);
+            },
+            now: NOW,
+          })
+        )
+      ).resolves.toEqual({ ok: false, reason: 'axiom_unavailable' });
+      expect(observedTraceparent).toBe(traceparent);
+      expect(errorSpy).toHaveBeenCalledWith('sts: secret-crud axiom query failed', {
+        environment: 'production',
+        query: 'reads',
+        outcome: 'invalid_json',
+        errorClass: 'SyntaxError',
+        status: 200,
+        traceId,
+      });
+      expect(JSON.stringify(errorSpy.mock.calls)).not.toContain(sentinel);
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });
 

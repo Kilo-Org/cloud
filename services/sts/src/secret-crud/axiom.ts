@@ -11,7 +11,8 @@ import { fetchWithTimeout, readBoundedBody } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { BUNDLE_DELIVERED_EVENT_TYPE, bundleAuditStreamPrefix, stsSource } from '../audit/events';
 import { REVALIDATION_AUDIT_INTERVAL_MS } from '../constants';
-import { currentTraceContext, withTraceRequestInit } from '../trace';
+import { errorName } from '../dos/common';
+import { currentTraceContext, traceLogFields, withTraceRequestInit } from '../trace';
 import { formatSharedRefSource, NON_OWN_SECRET_SOURCES } from '../types';
 
 /**
@@ -294,7 +295,31 @@ function axiomMaxSeqAndWatermarkFromAxiomResponse(
   return { byWorkload, watermarkMs };
 }
 
+type AxiomQueryName = 'reads' | 'watermark' | 'signals' | 'sweep' | 'max_seq';
+type AxiomQueryOutcome =
+  | 'deadline_exceeded'
+  | 'http_error'
+  | 'empty_body'
+  | 'body_too_large'
+  | 'body_aborted'
+  | 'body_read_failed'
+  | 'invalid_json'
+  | 'fetch_failed';
+
+class AxiomQueryError extends Error {
+  constructor(
+    readonly query: AxiomQueryName,
+    readonly outcome: AxiomQueryOutcome,
+    readonly errorClass: string,
+    readonly status: number | null
+  ) {
+    super('axiom query failed');
+    this.name = 'AxiomQueryError';
+  }
+}
+
 async function aplQuery(
+  query: AxiomQueryName,
   endpoint: string,
   token: string,
   apl: string,
@@ -303,31 +328,60 @@ async function aplQuery(
   deadlineMs?: number
 ): Promise<unknown> {
   const remainingMs = deadlineMs === undefined ? Number.POSITIVE_INFINITY : deadlineMs - Date.now();
-  if (remainingMs <= 0) throw new Error('axiom query deadline exceeded');
-  const response = await fetchWithTimeout(
-    fetcher,
-    `${endpoint}?format=tabular`,
-    withTraceRequestInit(
-      {
-        method: 'POST',
-        headers: {
-          authorization: `Bearer ${token}`,
-          'content-type': 'application/json',
+  if (remainingMs <= 0) {
+    throw new AxiomQueryError(query, 'deadline_exceeded', 'AxiomQueryError', null);
+  }
+  let response: Response;
+  try {
+    response = await fetchWithTimeout(
+      fetcher,
+      `${endpoint}?format=tabular`,
+      withTraceRequestInit(
+        {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${token}`,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({ apl, startTime: window.start, endTime: window.end }),
         },
-        body: JSON.stringify({ apl, startTime: window.start, endTime: window.end }),
-      },
-      currentTraceContext()
-    ),
-    Math.min(8_000, remainingMs)
-  );
+        currentTraceContext()
+      ),
+      Math.min(8_000, remainingMs)
+    );
+  } catch (error) {
+    const outcome = errorName(error) === 'TimeoutError' ? 'deadline_exceeded' : 'fetch_failed';
+    throw new AxiomQueryError(query, outcome, errorName(error), null);
+  }
   if (!response.ok) {
     void response.body?.cancel().catch(() => undefined);
-    throw new Error('axiom query failed');
+    throw new AxiomQueryError(query, 'http_error', 'AxiomQueryError', response.status);
   }
-  if (response.body === null) throw new Error('axiom query failed');
-  const read = await readBoundedBody(response.body, 1024 * 1024);
-  if (!read.ok) throw new Error('axiom query failed');
-  return JSON.parse(new TextDecoder().decode(read.bytes)) as unknown;
+  if (response.body === null) {
+    throw new AxiomQueryError(query, 'empty_body', 'AxiomQueryError', response.status);
+  }
+  const bodyDeadlineMs = deadlineMs === undefined ? undefined : deadlineMs - Date.now();
+  const read = await readBoundedBody(
+    response.body,
+    1024 * 1024,
+    bodyDeadlineMs === undefined ? undefined : { deadlineMs: bodyDeadlineMs }
+  );
+  if (!read.ok) {
+    const outcome: AxiomQueryOutcome =
+      read.reason === 'too_large'
+        ? 'body_too_large'
+        : read.reason === 'timeout'
+          ? 'deadline_exceeded'
+          : read.reason === 'aborted'
+            ? 'body_aborted'
+            : 'body_read_failed';
+    throw new AxiomQueryError(query, outcome, 'AxiomQueryError', response.status);
+  }
+  try {
+    return JSON.parse(new TextDecoder().decode(read.bytes)) as unknown;
+  } catch (error) {
+    throw new AxiomQueryError(query, 'invalid_json', errorName(error), response.status);
+  }
 }
 
 export async function checkAxiomZeroReads(params: {
@@ -364,6 +418,7 @@ export async function checkAxiomZeroReads(params: {
   try {
     const [readsBody, watermarkBody, signalsBody, sweepBody, maxSeqBody] = await Promise.all([
       aplQuery(
+        'reads',
         params.endpoint,
         params.token,
         deleteGateApl(
@@ -380,6 +435,7 @@ export async function checkAxiomZeroReads(params: {
       hasWorkloads
         ? Promise.resolve(null)
         : aplQuery(
+            'watermark',
             params.endpoint,
             params.token,
             watermarkApl(params.stsEnvironment, params.auditDataset),
@@ -388,6 +444,7 @@ export async function checkAxiomZeroReads(params: {
             params.deadlineMs
           ),
       aplQuery(
+        'signals',
         params.endpoint,
         params.token,
         relaySignalsApl(params.stsEnvironment, params.relayScript),
@@ -396,6 +453,7 @@ export async function checkAxiomZeroReads(params: {
         params.deadlineMs
       ),
       aplQuery(
+        'sweep',
         params.endpoint,
         params.token,
         relaySweepApl(params.stsEnvironment, params.relayScript, now),
@@ -405,6 +463,7 @@ export async function checkAxiomZeroReads(params: {
       ),
       hasWorkloads
         ? aplQuery(
+            'max_seq',
             params.endpoint,
             params.token,
             axiomMaxSeqApl(params.stsEnvironment, params.auditDataset),
@@ -427,7 +486,26 @@ export async function checkAxiomZeroReads(params: {
       watermark = watermarkFromAxiomResponse(watermarkBody);
       axiomMaxSeqByWorkload = {};
     }
-  } catch {
+  } catch (error) {
+    const diagnostic =
+      error instanceof AxiomQueryError
+        ? {
+            query: error.query,
+            outcome: error.outcome,
+            errorClass: error.errorClass,
+            status: error.status,
+          }
+        : {
+            query: 'unknown',
+            outcome: 'query_failed',
+            errorClass: errorName(error),
+            status: null,
+          };
+    console.error('sts: secret-crud axiom query failed', {
+      environment: params.stsEnvironment,
+      ...diagnostic,
+      ...traceLogFields(currentTraceContext()),
+    });
     return { ok: false, reason: 'axiom_unavailable' };
   }
   if (

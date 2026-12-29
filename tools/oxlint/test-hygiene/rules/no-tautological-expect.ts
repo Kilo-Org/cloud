@@ -18,6 +18,15 @@ function staticLiteralKey(node: ESTree.Node | null | undefined): string | null {
     }
     return null;
   }
+  if (
+    node.type === 'UnaryExpression' &&
+    (node.operator === '-' || node.operator === '+') &&
+    node.argument.type === 'Literal' &&
+    typeof node.argument.value === 'number'
+  ) {
+    const value = node.operator === '-' ? -node.argument.value : +node.argument.value;
+    return `number:${Object.is(value, -0) ? '-0' : String(value)}`;
+  }
   if (node.type === 'Identifier' && node.name === 'undefined') return 'undefined';
   return null;
 }
@@ -39,7 +48,7 @@ function unwrapExpectArg(member: ESTree.MemberExpression): ESTree.Node | null {
     target.type === 'CallExpression' &&
     target.callee.type === 'Identifier' &&
     target.callee.name === 'expect' &&
-    target.arguments.length === 1
+    target.arguments.length >= 1
   ) {
     return target.arguments[0] ?? null;
   }

@@ -44,24 +44,31 @@ const runOxlint = (fixtures: readonly string[]) => {
   return promise;
 };
 
-function expectedLines(fixture: string): { source: string; expected: number[] } {
+function expectedDiagnostics(fixture: string): {
+  source: string;
+  expected: { line: number; code: string }[];
+} {
   const source = readFileSync(path.join(fixtureDirectory, fixture), 'utf8');
-  const expected = source
-    .split('\n')
-    .flatMap((line, index) => (line.includes('// reported') ? [index + 1] : []));
+  const expected = source.split('\n').flatMap((line, index) => {
+    const match = /\/\/ reported:([a-z-]+)/.exec(line);
+    return match?.[1] ? [{ line: index + 1, code: `test-hygiene(${match[1]})` }] : [];
+  });
   return { source, expected };
 }
 
 test('reports empty tests and tautological expect() assertions', async () => {
-  const { source, expected } = expectedLines('invalid.ts');
+  const { source, expected } = expectedDiagnostics('invalid.ts');
   const { exitCode, stdout } = await runOxlint(['invalid.ts']);
   const report = JSON.parse(stdout) as OxlintOutput;
 
   assert.ok(expected.length > 0);
   assert.deepEqual(
     report.diagnostics
-      .map(diagnostic => source.slice(0, diagnostic.labels[0]?.span.offset).split('\n').length)
-      .sort((left, right) => left - right),
+      .map(diagnostic => ({
+        line: source.slice(0, diagnostic.labels[0]?.span.offset).split('\n').length,
+        code: diagnostic.code,
+      }))
+      .sort((left, right) => left.line - right.line),
     expected
   );
   assert.equal(exitCode, 1);

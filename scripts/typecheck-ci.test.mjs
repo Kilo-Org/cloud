@@ -386,7 +386,7 @@ test('warm CI tools select only the exact offline binary and fall back to the or
       ['unset', { ENABLED: '' }],
       ['hosted', { RUNNER_ENVIRONMENT: 'github-hosted' }],
       ['other runner', { RUNNER_NAME: 'blacksmith' }],
-      ['other home', { HOME: '/nonstandard-home' }],
+      ['other home', {}],
       ['other platform', { RUNNER_OS: 'macOS' }],
       ['other architecture', { RUNNER_ARCH: 'ARM64' }],
     ]) {
@@ -394,7 +394,7 @@ test('warm CI tools select only the exact offline binary and fall back to the or
       t.after(() => rmSync(root, { recursive: true, force: true }));
       const env = {
         PATH: process.env.PATH,
-        HOME: root,
+        HOME: scenario === 'other home' ? join(root, 'other') : root,
         RUNNER_NAME: 'kwf-spot-test',
         RUNNER_ENVIRONMENT: 'self-hosted',
         RUNNER_OS: 'Linux',

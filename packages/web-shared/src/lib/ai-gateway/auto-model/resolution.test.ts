@@ -87,7 +87,6 @@ import type {
 import type { CustomRouterResolution } from './custom-router';
 import type * as CustomRouters from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import type { User } from '@kilocode/db';
 
 const { resolveAutoModel, applyResolvedAutoModel, applyResolvedModel } =
   jest.requireActual<typeof AutoModelResolution>('./resolution');
@@ -96,11 +95,9 @@ const baseParams = {
   model: KILO_AUTO_EFFICIENT_MODEL.id,
   modeHeader: null,
   sessionId: null,
-  clientIp: null,
   isAutoFreeCandidateAllowed: null,
 };
 
-const nullUserPromise = Promise.resolve(null);
 const zeroBalancePromise = Promise.resolve(0);
 const efficientFallback = { model: 'deepseek/deepseek-v4.1-flash-1214' };
 const frontierFallback = { model: 'openai/gpt-6.1-terra' };
@@ -159,7 +156,6 @@ describe('resolveAutoModel Auto Small', () => {
         apiKind: 'chat_completions',
         ...params,
       },
-      nullUserPromise,
       Promise.resolve(balance)
     );
   }
@@ -201,7 +197,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
         efficientDecision: async () => null,
         resolveFallback,
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -221,7 +216,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
         efficientDecision: async () => null,
         resolveFallback: async () => null,
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -236,7 +230,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
         apiKind: 'chat_completions',
         efficientDecision: async () => sampleDecision,
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -254,7 +247,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
         apiKind: 'chat_completions',
         efficientDecision: async () => sampleDecision,
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -301,7 +293,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
         efficientDecision: async () => decision,
         frontierDecision: async () => decision,
       },
-      nullUserPromise,
       zeroBalancePromise
     );
     expect(result).toEqual({
@@ -326,7 +317,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
         apiKind: 'chat_completions',
         efficientDecision: async () => ({ ...sampleDecision, reasoningEffort: 'minimal' }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -347,7 +337,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
         apiKind: 'chat_completions',
         efficientDecision: async () => ({ ...sampleDecision, reasoningEffort: null }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -361,7 +350,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
   it('uses the Efficient fallback when no thunk is provided and apiKind=responses', async () => {
     const result = await resolveAutoModel(
       { ...baseParams, apiKind: 'responses' },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -375,7 +363,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
   it('uses the Efficient fallback when no thunk is provided and apiKind=messages', async () => {
     const result = await resolveAutoModel(
       { ...baseParams, apiKind: 'messages' },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -389,7 +376,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
   it('uses the Efficient fallback when no thunk is provided and apiKind=chat_completions', async () => {
     const result = await resolveAutoModel(
       { ...baseParams, apiKind: 'chat_completions' },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -410,7 +396,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
           apiKind: 'chat_completions',
           efficientDecision: async () => null,
         },
-        nullUserPromise,
         zeroBalancePromise
       );
 
@@ -432,7 +417,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
           model: KILO_AUTO_EFFICIENT_MODEL.id,
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -452,7 +436,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
         apiKind: 'chat_completions',
         efficientDecision: thunk,
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -472,7 +455,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
           variant: 'xhigh',
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
     const maxResult = await resolveAutoModel(
@@ -485,7 +467,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
           variant: 'max',
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -522,7 +503,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
           variant: 'max',
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -549,7 +529,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
           variant: 'thinking',
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -571,7 +550,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
           variant: 'high',
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -595,7 +573,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
           variant: 'thinking',
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
     const instantResult = await resolveAutoModel(
@@ -608,7 +585,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
           variant: 'instant',
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -637,7 +613,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
         apiKind: 'chat_completions',
         efficientDecision: async () => ({ ...sampleDecision, reasoningEffort: 'high' }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
     const withoutEffort = await resolveAutoModel(
@@ -646,7 +621,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
         apiKind: 'chat_completions',
         efficientDecision: async () => sampleDecision,
       },
-      nullUserPromise,
       zeroBalancePromise
     );
     const nullEffort = await resolveAutoModel(
@@ -655,7 +629,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
         apiKind: 'chat_completions',
         efficientDecision: async () => ({ ...sampleDecision, reasoningEffort: null }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -690,7 +663,6 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
           variant: 'high',
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -712,7 +684,6 @@ describe('resolveAutoModel — kilo-auto/frontier branch', () => {
         apiKind: 'chat_completions',
         frontierDecision: async () => null,
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -731,7 +702,6 @@ describe('resolveAutoModel — kilo-auto/frontier branch', () => {
           apiKind: 'chat_completions',
           efficientDecision,
         },
-        nullUserPromise,
         zeroBalancePromise
       );
 
@@ -759,7 +729,6 @@ describe('resolveAutoModel — kilo-auto/frontier branch', () => {
         frontierDecision,
         efficientDecision,
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -789,7 +758,6 @@ describe('resolveAutoModel — kilo-auto/frontier branch', () => {
         apiKind: 'chat_completions',
         frontierDecision: async () => decision,
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -806,7 +774,6 @@ describe('resolveAutoModel — kilo-auto/frontier branch', () => {
           throw new Error('upstream failure');
         },
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -817,7 +784,6 @@ describe('resolveAutoModel — kilo-auto/frontier branch', () => {
     const frontierDecision = jest.fn(async () => sampleDecision);
     const result = await resolveAutoModel(
       { ...baseParams, apiKind: 'chat_completions', frontierDecision },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -851,8 +817,6 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
   });
 
   describe('session stickiness', () => {
-    const user = { id: 'user-1' } as User;
-    const userPromise = Promise.resolve(user);
     const stickyKey = autoFreeStickyKey('task-1');
     const freeParams = {
       ...baseParams,
@@ -874,7 +838,7 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
       const model = 'poolside/laguna-s-2.1:free';
       mockedReadAutoFreeStickyModel.mockResolvedValue(model);
 
-      const result = await resolveAutoModel(freeParams, userPromise, zeroBalancePromise);
+      const result = await resolveAutoModel(freeParams, zeroBalancePromise);
 
       expect(mockedReadAutoFreeStickyModel).toHaveBeenCalledWith(stickyKey);
       expect(random).not.toHaveBeenCalled();
@@ -891,7 +855,7 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
         'nvidia/nemotron-3-ultra-550b-a55b:free',
         'poolside/laguna-s-2.1:free',
       ]) {
-        const result = await resolveAutoModel(freeParams, userPromise, zeroBalancePromise);
+        const result = await resolveAutoModel(freeParams, zeroBalancePromise);
         expect(result).toMatchObject({
           kind: 'ok',
           resolved: { model },
@@ -905,7 +869,7 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
       ['configured but not eligible', 'test/absent:free'],
     ])('ignores a remembered model that is %s', async (_, remembered) => {
       mockedReadAutoFreeStickyModel.mockResolvedValue(remembered);
-      const result = await resolveAutoModel(freeParams, userPromise, zeroBalancePromise);
+      const result = await resolveAutoModel(freeParams, zeroBalancePromise);
       if (result.kind !== 'ok') throw new Error('expected a routed result');
       expect(result.resolved.model).not.toBe(remembered);
       expect(result.autoFreeStickiness).toEqual({ key: stickyKey, model: result.resolved.model });
@@ -916,7 +880,7 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
       mockedReadAutoFreeStickyModel.mockResolvedValue(model);
       mockedGetConfiguredAutoFreeModels.mockResolvedValue([{ model, weight: 0, reasoning: {} }]);
 
-      const result = await resolveAutoModel(freeParams, userPromise, zeroBalancePromise);
+      const result = await resolveAutoModel(freeParams, zeroBalancePromise);
       expect(result).toMatchObject({
         kind: 'ok',
         resolved: { model: 'openrouter/free' },
@@ -931,7 +895,6 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
           ...freeParams,
           isAutoFreeCandidateAllowed: async modelId => modelId === 'poolside/laguna-s-2.1:free',
         },
-        userPromise,
         zeroBalancePromise
       );
       expect(result).toMatchObject({
@@ -941,37 +904,23 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
       });
     });
 
-    it('keys a session by the session alone, without waiting for the caller', async () => {
-      const result = await resolveAutoModel(
-        freeParams,
-        new Promise<User | null>(() => {}),
-        zeroBalancePromise
-      );
-      expect(mockedReadAutoFreeStickyModel).toHaveBeenCalledWith(stickyKey);
-      expect(result).toMatchObject({ kind: 'ok', autoFreeStickiness: { key: stickyKey } });
-    });
+    it('draws independently without reading or pinning a model when there is no session', async () => {
+      jest.spyOn(Math, 'random').mockReturnValueOnce(0).mockReturnValueOnce(0.9);
+      const params = { ...freeParams, sessionId: null };
+      const first = await resolveAutoModel(params, zeroBalancePromise);
+      const second = await resolveAutoModel(params, zeroBalancePromise);
 
-    it.each([
-      ['the user', userPromise, '203.0.113.1', 'user-1'],
-      ['the client IP of an anonymous caller', nullUserPromise, '203.0.113.1', '203.0.113.1'],
-    ])('keys a request without a session by %s', async (_, user, clientIp, identity) => {
-      await resolveAutoModel(
-        { ...freeParams, sessionId: null, clientIp },
-        user,
-        zeroBalancePromise
-      );
-      expect(mockedReadAutoFreeStickyModel).toHaveBeenCalledWith(autoFreeStickyKey(identity));
-    });
-
-    it('is not sticky without a session, user or client IP', async () => {
-      const result = await resolveAutoModel(
-        { ...freeParams, sessionId: null },
-        nullUserPromise,
-        zeroBalancePromise
-      );
+      expect(first).toMatchObject({
+        kind: 'ok',
+        resolved: { model: 'nvidia/nemotron-3-ultra-550b-a55b:free' },
+      });
+      expect(second).toMatchObject({
+        kind: 'ok',
+        resolved: { model: 'poolside/laguna-s-2.1:free' },
+      });
       expect(mockedReadAutoFreeStickyModel).not.toHaveBeenCalled();
-      expect(result).toMatchObject({ kind: 'ok' });
-      expect(result).not.toHaveProperty('autoFreeStickiness');
+      expect(first).not.toHaveProperty('autoFreeStickiness');
+      expect(second).not.toHaveProperty('autoFreeStickiness');
     });
   });
 
@@ -987,7 +936,6 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
         apiKind: 'chat_completions',
         isAutoFreeCandidateAllowed,
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1010,7 +958,6 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
         apiKind: 'chat_completions',
         isAutoFreeCandidateAllowed,
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1026,7 +973,6 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
         apiKind: 'chat_completions',
         isAutoFreeCandidateAllowed: async modelId => modelId === 'openrouter/free',
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1047,7 +993,6 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
 
     const result = await resolveAutoModel(
       { ...baseParams, model: KILO_AUTO_FREE_MODEL.id, apiKind: 'chat_completions' },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1065,7 +1010,6 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
 
     const result = await resolveAutoModel(
       { ...baseParams, model: KILO_AUTO_FREE_MODEL.id, apiKind: 'chat_completions' },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1093,7 +1037,6 @@ describe('resolveAutoModel — Organization Auto branch', () => {
           },
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
     expect(result).toEqual({
@@ -1126,7 +1069,6 @@ describe('resolveAutoModel — Organization Auto branch', () => {
           },
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1159,7 +1101,6 @@ describe('resolveAutoModel — Organization Auto branch', () => {
           },
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1191,7 +1132,6 @@ describe('resolveAutoModel — Organization Auto branch', () => {
           },
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1223,7 +1163,6 @@ describe('resolveAutoModel — Organization Auto branch', () => {
           },
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1252,7 +1191,6 @@ describe('resolveAutoModel — Organization Auto branch', () => {
           },
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1289,7 +1227,6 @@ describe('resolveAutoModel — Organization Auto branch', () => {
           },
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
     const architectResult = await resolveAutoModel(
@@ -1307,7 +1244,6 @@ describe('resolveAutoModel — Organization Auto branch', () => {
           },
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1334,7 +1270,6 @@ describe('resolveAutoModel — Organization Auto branch', () => {
           },
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1353,7 +1288,6 @@ describe('resolveAutoModel — Organization Auto branch', () => {
         model: ORG_AUTO_MODEL.id,
         apiKind: 'chat_completions',
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1381,7 +1315,6 @@ describe('resolveAutoModel — Organization Auto branch', () => {
           },
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1410,7 +1343,6 @@ describe('resolveAutoModel — Organization Auto branch', () => {
           },
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1444,7 +1376,6 @@ describe('resolveAutoModel — Organization Auto branch', () => {
           },
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1499,7 +1430,6 @@ describe('resolveAutoModel — custom routers', () => {
         efficientDecision: async () => sampleDecision,
         customRouterDecision,
       },
-      nullUserPromise,
       zeroBalancePromise
     );
   }
@@ -1605,7 +1535,6 @@ describe('resolveAutoModel — custom routers', () => {
           },
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1645,7 +1574,6 @@ describe('resolveAutoModel — custom routers', () => {
           },
         }),
       },
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1677,7 +1605,6 @@ describe('applyResolvedAutoModel', () => {
         }),
       },
       request,
-      nullUserPromise,
       zeroBalancePromise
     );
 
@@ -1705,7 +1632,6 @@ describe('applyResolvedAutoModel', () => {
         efficientDecision: async () => sampleDecision,
       },
       request,
-      nullUserPromise,
       zeroBalancePromise
     );
 

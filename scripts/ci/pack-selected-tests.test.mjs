@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import {
   MAX_BINS,
   MAX_MEMBERS_PER_BIN,
+  PACKED_CONCURRENCY,
+  TARGET_LANE_SECONDS,
   commandFor,
   logicalId,
   packMatrix,
@@ -110,9 +112,9 @@ test('broad selection preserves every logical workspace and suite exactly once',
     commands(rows.filter(m => m.suite !== 'python' && m.name !== 'kilo-extension' && !m.fast))
   );
   const packed = matrix.filter(r => r.bin);
-  assert.equal(packed.length, 16);
+  assert.equal(packed.length, 32);
   assert.equal(matrix.filter(r => !r.bin).length, 5);
-  assert.equal(Object.keys(expected).length, 16);
+  assert.equal(Object.keys(expected).length, 32);
   // Shard denominators are logical identity: /12 must survive.
   assert.ok(commands(flat(matrix)).some(c => c.includes('--shard=12/12')));
   assert.ok(!commands(flat(matrix)).some(c => c.includes('/11')));
@@ -158,7 +160,7 @@ test('push and disabled packing preserve the original expanded matrix', () => {
     },
     () => {}
   );
-  assert.equal(on.matrix.filter(r => r.bin).length, 16);
+  assert.equal(on.matrix.filter(r => r.bin).length, 32);
 });
 
 test('full mode never packs, whatever the event or variable', () => {
@@ -241,10 +243,74 @@ test('packed bins are nonempty bounded and deterministic', () => {
   for (const bin of a.matrix.filter(r => r.bin)) {
     assert.ok(bin.members.length >= 1 && bin.members.length <= MAX_MEMBERS_PER_BIN);
     assert.equal(bin.runner, MED);
-    // The 70s target binds every lane within a few seconds (greedy can
-    // overshoot by the last member placed); no lane approaches the old
-    // 101-111s range.
-    assert.ok(bin.predictedSeconds <= 75, `bin ${bin.bin} predicted ${bin.predictedSeconds}`);
+    // The heaviest packed member weighs 68s and runs alone in its lane,
+    // so no predicted bin wall exceeds it; light lanes balance near the
+    // 30s target instead of the old 70s lane budget.
+    assert.ok(bin.predictedSeconds <= 68, `bin ${bin.bin} predicted ${bin.predictedSeconds}`);
+  }
+});
+
+test('lane budget is 30s with two concurrent lanes per warm bin', () => {
+  assert.equal(TARGET_LANE_SECONDS, 30);
+  assert.equal(MAX_BINS, 32);
+  assert.equal(PACKED_CONCURRENCY, 2);
+});
+
+test('a member heavier than the lane target occupies its lane alone', () => {
+  const { matrix } = packMatrix(broad(), { enabled: true, runnerMedium: MED, runnerDefault: DEF });
+  let heavyLanes = 0;
+  for (const bin of matrix.filter(r => r.bin)) {
+    for (const lane of [0, 1]) {
+      const members = bin.members.filter(m => m.lane === lane);
+      const heavy = members.filter(m => weightFor(m) > TARGET_LANE_SECONDS);
+      if (heavy.length === 0) continue;
+      heavyLanes += 1;
+      assert.equal(
+        members.length,
+        1,
+        `bin ${bin.bin} lane ${lane} stacks ${members.map(logicalId).join(',')} behind a heavy row`
+      );
+    }
+  }
+  assert.ok(heavyLanes > 0, 'broad selection has heavy rows');
+});
+
+test('saturated heavy lanes fall back to hard invariants instead of failing planning', () => {
+  const lightNames = [
+    'cloudflare-ai-attribution',
+    '@kilocode/worker-utils',
+    'container-usage-meter',
+    'auto-routing',
+    'cloudflare-gmail-push',
+    'kiloclaw-billing',
+    'cloudflare-model-eval-ingest',
+    'kiloclaw',
+    '@kilocode/sandbox-egress',
+    'cloudflare-security-auto-analysis',
+  ];
+  const heavyRows = Array.from({ length: 2 * MAX_BINS + 6 }, (_, index) =>
+    row(`heavy-ws-${String(index + 1).padStart(2, '0')}`, `services/heavy-${index + 1}`, null, DEF)
+  );
+  const lightRows = lightNames.map(name =>
+    row(name, `services/${name.replace(/^@[^/]+\//, '')}`, null, MED)
+  );
+  for (const heavy of heavyRows)
+    assert.ok(weightFor(heavy) > TARGET_LANE_SECONDS, `${heavy.name} is heavy`);
+  for (const light of lightRows)
+    assert.ok(weightFor(light) <= TARGET_LANE_SECONDS, `${light.name} is light`);
+  const rows = [...heavyRows, ...lightRows];
+  const { matrix } = packMatrix(rows, { enabled: true, runnerMedium: MED, runnerDefault: DEF });
+  assert.deepEqual(ids(flat(matrix)), ids(rows));
+  const packed = matrix.filter(r => r.bin);
+  assert.ok(packed.length > 0 && packed.length <= MAX_BINS);
+  for (const bin of packed) {
+    assert.ok(bin.members.length >= 1 && bin.members.length <= MAX_MEMBERS_PER_BIN);
+    const laneByName = new Map();
+    for (const member of bin.members) {
+      if (laneByName.has(member.name))
+        assert.equal(laneByName.get(member.name), member.lane, `${member.name} in bin ${bin.bin}`);
+      laneByName.set(member.name, member.lane);
+    }
   }
 });
 

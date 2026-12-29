@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "typecheck": "tsgo --noEmit",
+    "typecheck": "tsrs --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json packages/db/src",
     "test": "jest"
   },
@@ -54,7 +54,7 @@
     "@jest/globals": "30.5.2",
     "@swc/jest": "0.2.39",
     "@types/pg": "8.23.1",
-    "@typescript/native-preview": "catalog:",
+    "tsrs": "catalog:",
     "dotenv": "catalog:",
     "drizzle-kit": "catalog:",
     "jest": "30.5.2",

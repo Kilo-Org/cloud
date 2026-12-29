@@ -5,7 +5,7 @@
   "scripts": {
     "build": "bun run build.ts",
     "test": "bun test src",
-    "typecheck": "tsgo --noEmit"
+    "typecheck": "tsrs --noEmit"
   },
   "dependencies": {
     "@kilocode/sdk": "7.8.17",
@@ -16,7 +16,7 @@
   "devDependencies": {
     "@types/bun": "1.4.4",
     "@types/node": "24.19.5",
-    "@typescript/native-preview": "catalog:",
+    "tsrs": "catalog:",
     "typescript": "catalog:"
   }
 }

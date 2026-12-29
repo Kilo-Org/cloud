@@ -573,15 +573,15 @@ function dedicatedRows({
   add('format-check', 'broad-fallback');
   add('repo-guards', 'broad-fallback');
   if (on('browser_acl') && !mainReused) add('browser-acl');
-  // ci.yml gates the firewall check on the merge-group path filter only:
-  // same-repository pull requests and main pushes always run it (when the
-  // policy variable is configured), and main tree reuse alone skips it.
+  // ci.yml gates the firewall check on the vercel_firewall_rules path filter
+  // for pull_request and merge_group; main pushes always run it (unless main
+  // tree reuse skips it).
   const firewallApplies =
     !mainReused &&
     !fork &&
     firewallPolicyConfigured &&
     (eventName !== 'pull_request' || !fork) &&
-    (eventName !== 'merge_group' || on('vercel_firewall_rules'));
+    (eventName === 'push' || on('vercel_firewall_rules'));
   if (firewallApplies) add('vercel-firewall-rules');
   if (on('wiring')) for (const leg of wiringLegNames()) add(`ci-wiring:${leg}`);
   if (on('harness_sdk') || harnessSdk) add('harness-sdk');
@@ -679,8 +679,9 @@ function extensionRows({ extension, full }) {
  * must not be empty in full mode. mobile and extension selections may be
  * omitted; all of their identities
  * are then emitted. mainReused (main tree reuse) and kwfReceiptReused (a
- * verified KWF receipt for the pull request) are separate states: the
- * firewall check runs in the second, not the first. priorObligations, when
+ * verified KWF receipt for the pull request) are separate states: both skip
+ * heavy path filters (including the firewall check on PR; merge_group still
+ * runs it when firewall inputs change). priorObligations, when
  * supplied, must be a full earlier document: its changedFiles decide
  * whether file-less rows survive.
  */

@@ -8767,28 +8767,6 @@
           "method": "btree",
           "with": {}
         },
-        "idx_cloud_agent_code_reviews_user_created_at": {
-          "name": "idx_cloud_agent_code_reviews_user_created_at",
-          "columns": [
-            {
-              "expression": "owned_by_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": false,
-              "nulls": "first"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"cloud_agent_code_reviews\".\"owned_by_user_id\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
         "idx_cloud_agent_code_reviews_org_platform_status": {
           "name": "idx_cloud_agent_code_reviews_org_platform_status",
           "columns": [
@@ -8813,6 +8791,28 @@
           ],
           "isUnique": false,
           "where": "\"cloud_agent_code_reviews\".\"owned_by_organization_id\" IS NOT NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_cloud_agent_code_reviews_user_created_at": {
+          "name": "idx_cloud_agent_code_reviews_user_created_at",
+          "columns": [
+            {
+              "expression": "owned_by_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "first"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"cloud_agent_code_reviews\".\"owned_by_user_id\" IS NOT NULL",
           "concurrently": true,
           "method": "btree",
           "with": {}
@@ -29371,28 +29371,6 @@
           "method": "btree",
           "with": {}
         },
-        "IDX_kilocode_users_next_credit_expiration_at_id": {
-          "name": "IDX_kilocode_users_next_credit_expiration_at_id",
-          "columns": [
-            {
-              "expression": "next_credit_expiration_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"kilocode_users\".\"next_credit_expiration_at\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
         "IDX_kilocode_users_blocked_at": {
           "name": "IDX_kilocode_users_blocked_at",
           "columns": [
@@ -29705,6 +29683,50 @@
           ],
           "isUnique": false,
           "where": "\"kilocode_users\".\"id\" LIKE 'bot-internal-%'",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_kilocode_users_next_credit_expiration_at_id": {
+          "name": "IDX_kilocode_users_next_credit_expiration_at_id",
+          "columns": [
+            {
+              "expression": "next_credit_expiration_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"kilocode_users\".\"next_credit_expiration_at\" IS NOT NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_kilocode_users_active_non_admin_email_domain_email": {
+          "name": "IDX_kilocode_users_active_non_admin_email_domain_email",
+          "columns": [
+            {
+              "expression": "email_domain",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "google_user_email",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"kilocode_users\".\"blocked_at\" IS NULL AND (\"kilocode_users\".\"blocked_reason\" IS NULL OR \"kilocode_users\".\"blocked_reason\" = '') AND \"kilocode_users\".\"is_admin\" = false",
           "concurrently": true,
           "method": "btree",
           "with": {}
@@ -30036,8 +30058,8 @@
           "columns": [
             {
               "expression": "(case when strpos(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), '@') = 0 then lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))) when split_part(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), '@', -1) in ('gmail.com', 'googlemail.com') then regexp_replace((case when left(left(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), length(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))) - length(split_part(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), '@', -1)) - 1), 1) = '+' then left(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), length(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))) - length(split_part(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), '@', -1)) - 1) else split_part(left(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), length(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))) - length(split_part(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), '@', -1)) - 1), '+', 1) end), '^(\\.+)$|\\.', '\\1', 'g') || '@gmail.com' else (case when left(left(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), length(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))) - length(split_part(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), '@', -1)) - 1), 1) = '+' then left(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), length(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))) - length(split_part(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), '@', -1)) - 1) else split_part(left(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), length(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))) - length(split_part(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), '@', -1)) - 1), '+', 1) end) || '@' || split_part(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), '@', -1) end)",
-              "asc": true,
               "isExpression": true,
+              "asc": true,
               "nulls": "last"
             }
           ],
@@ -35311,34 +35333,6 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
-        },
-        "IDX_organization_service_accounts_org_active_name_user": {
-          "name": "IDX_organization_service_accounts_org_active_name_user",
-          "columns": [
-            {
-              "expression": "organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "name",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "kilo_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"organization_service_accounts\".\"status\" = 'active' AND \"organization_service_accounts\".\"deleted_at\" IS NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {
@@ -36063,28 +36057,6 @@
           "method": "btree",
           "with": {}
         },
-        "IDX_organizations_next_credit_expiration_at_id": {
-          "name": "IDX_organizations_next_credit_expiration_at_id",
-          "columns": [
-            {
-              "expression": "next_credit_expiration_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"organizations\".\"next_credit_expiration_at\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
         "UQ_organizations_live_sales_demo_per_owner": {
           "name": "UQ_organizations_live_sales_demo_per_owner",
           "columns": [
@@ -36225,6 +36197,28 @@
           ],
           "isUnique": false,
           "where": "\"organizations\".\"deleted_at\" IS NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_organizations_next_credit_expiration_at_id": {
+          "name": "IDX_organizations_next_credit_expiration_at_id",
+          "columns": [
+            {
+              "expression": "next_credit_expiration_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"organizations\".\"next_credit_expiration_at\" IS NOT NULL",
           "concurrently": true,
           "method": "btree",
           "with": {}
@@ -50283,8 +50277,8 @@
           "columns": [
             {
               "expression": "lower(btrim(\"provider_account_id\"))",
-              "asc": true,
               "isExpression": true,
+              "asc": true,
               "nulls": "last"
             }
           ],

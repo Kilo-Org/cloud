@@ -12,7 +12,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as schema from './schema';
 
-const MIGRATION_TAG = '0637_organization_service_accounts_picker_index';
+const MIGRATION_TAG = '0638_organization_service_accounts_picker_index';
 const MIGRATION_FILE = `${MIGRATION_TAG}.sql`;
 const INDEX_NAME = 'IDX_organization_service_accounts_org_active_name_user';
 
@@ -81,17 +81,17 @@ describe('organization service accounts picker index', () => {
     const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
     expect(entry).toBeDefined();
     if (!entry) throw new Error('missing journal entry');
-    expect(entry.idx).toBe(637);
+    expect(entry.idx).toBe(638);
     expect(entry.when).toBeGreaterThan(1798555614439);
     for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
       expect(entry.when).toBeGreaterThan(earlier.when);
     }
 
     const previousSnapshot = JSON.parse(
-      fs.readFileSync(path.join(migrationsDir, 'meta', '0636_snapshot.json'), 'utf-8')
+      fs.readFileSync(path.join(migrationsDir, 'meta', '0637_snapshot.json'), 'utf-8')
     ) as { id: string };
     const currentSnapshot = JSON.parse(
-      fs.readFileSync(path.join(migrationsDir, 'meta', '0637_snapshot.json'), 'utf-8')
+      fs.readFileSync(path.join(migrationsDir, 'meta', '0638_snapshot.json'), 'utf-8')
     ) as {
       prevId: string;
       tables: Record<string, { indexes: Record<string, unknown> }>;

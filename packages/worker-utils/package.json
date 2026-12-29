@@ -138,7 +138,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:postgres": "vitest run --config vitest.postgres.config.ts",
-    "typecheck": "tsgo --noEmit",
+    "typecheck": "tsrs --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json packages/worker-utils/src packages/worker-utils/test/postgres"
   },
   "dependencies": {
@@ -161,7 +161,7 @@
   },
   "devDependencies": {
     "@types/node": "catalog:",
-    "@typescript/native-preview": "catalog:",
+    "tsrs": "catalog:",
     "@useblacksmith/vitest": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:vitest5"

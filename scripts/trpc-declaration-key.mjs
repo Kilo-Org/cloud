@@ -2,7 +2,7 @@
 // Print `key=<sha256>` for the inputs of the @kilocode/trpc declaration build.
 //
 // The key covers every file the declaration program reads that lives in the
-// repository (from `tsgo --listFilesOnly`), the build configuration, and the
+// repository (from `tsrs --listFilesOnly`), the build configuration, and the
 // lockfile entries of the package's importer closure, which pin every file the
 // build reads under node_modules. A dependency change in another workspace does
 // not move it. Any failure exits non-zero: a key that misses an input would
@@ -16,7 +16,7 @@ import { isMainModule } from './validate.mjs';
 export function declarationListing(root = process.cwd()) {
   const trpc = resolve(root, 'packages/trpc');
   const listed = execFileSync(
-    resolve(root, 'node_modules/.bin/tsgo'),
+    resolve(root, 'node_modules/.bin/tsrs'),
     ['-p', 'tsconfig.build.json', '--listFilesOnly'],
     {
       cwd: trpc,
@@ -28,7 +28,7 @@ export function declarationListing(root = process.cwd()) {
     .split('\n')
     .map(line => line.trim())
     .filter(Boolean);
-  if (listed.length === 0) throw new Error('tsgo listed no files for packages/trpc');
+  if (listed.length === 0) throw new Error('tsrs listed no files for packages/trpc');
   return listed
     .map(file => relative(root, resolve(trpc, file)))
     .filter(path => !path.startsWith('..') && !path.split('/').includes('node_modules'));

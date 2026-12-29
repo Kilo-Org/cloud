@@ -11,9 +11,10 @@ export default defineConfig({
         blacksmith({
           dependencies: {
             // Globs resolve from this config root; map repo-root pnpm patches
-            // and fs-read web request fixtures that runtime import tracking cannot see.
-            '**': [
-              '../../patches/**',
+            // globally and fs-read web request fixtures to the single test file
+            // that reads them so unrelated apps/web edits do not select this workspace.
+            '**': ['../../patches/**'],
+            'src/prompt-text-equivalence.test.ts': [
               '../../apps/web/src/lib/utils/testdata/**',
               '../../apps/web/src/tests/req_sample/**',
             ],

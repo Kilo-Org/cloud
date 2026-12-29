@@ -8,9 +8,9 @@ import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 
 const TRACE_SOURCE = fileURLToPath(new URL('./trace.ts', import.meta.url).href);
-const TSGO_BIN = resolve(
-  dirname(createRequire(import.meta.url).resolve('@typescript/native-preview/package.json')),
-  'bin/tsgo'
+const TSRS_BIN = resolve(
+  dirname(createRequire(import.meta.url).resolve('tsrs/package.json')),
+  'bin/tsrs'
 );
 
 const SYNTHETIC_ANALYTICS = `
@@ -85,7 +85,7 @@ it('fails typecheck when a ToolErrorClass member is added without updating the t
 
     const result = spawnSync(
       process.execPath,
-      [TSGO_BIN, '-p', tsconfigPath, '--pretty', 'false'],
+      [TSRS_BIN, '-p', tsconfigPath, '--pretty', 'false'],
       { encoding: 'utf8' }
     );
 

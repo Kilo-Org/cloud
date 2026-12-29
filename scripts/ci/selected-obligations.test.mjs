@@ -1488,7 +1488,7 @@ const CASES = [
     event: 'pull_request',
     mutate: mutateText('pnpm-lock.yaml', '# comment\n'),
     spot: ({ doc }) => {
-      assert.ok(rowsByFamily(doc, 'dedicated').includes('dedicated/vercel-firewall-rules'));
+      assert.ok(!rowsByFamily(doc, 'dedicated').includes('dedicated/vercel-firewall-rules'));
       assert.ok(rowsByFamily(doc, 'extension').includes('extension/e2e-chrome-1/4'));
     },
   },
@@ -1989,7 +1989,7 @@ const CASES = [
     opts: { kwfReceipt: true },
     mutate: mutateText('packages/db/src/index.ts', 'export const db = 6;\n'),
     spot: ({ doc }) => {
-      assert.ok(rowsByFamily(doc, 'dedicated').includes('dedicated/vercel-firewall-rules'));
+      assert.ok(!rowsByFamily(doc, 'dedicated').includes('dedicated/vercel-firewall-rules'));
       assert.equal(rowsByFamily(doc, 'workspace-tests').length, 0);
     },
   },
@@ -2561,7 +2561,7 @@ test('extension rows run on merge_group when selected', () => {
   ]);
 });
 
-test('firewall check: pull request and main push always, merge group by filter, fork and policy gate', () => {
+test('firewall check: main push always, pull request and merge group by filter, fork and policy gate', () => {
   const withFilters = overrides =>
     buildSelectedObligations(
       baseInput({
@@ -2571,13 +2571,25 @@ test('firewall check: pull request and main push always, merge group by filter, 
       })
     );
   const has = doc => rowsByFamily(doc, 'dedicated').includes('dedicated/vercel-firewall-rules');
-  assert.ok(has(withFilters({}))); // same-repo PR, policy configured
-  assert.ok(has(withFilters({ eventName: 'push' }))); // main push
+  const firewallChanged = ['packages/web-shared/src/lib/vercel-firewall-rules.json'];
+  assert.ok(!has(withFilters({}))); // unrelated PR skips live firewall check
+  assert.ok(has(withFilters({ changedFiles: firewallChanged }))); // firewall-touching PR runs it
+  assert.ok(has(withFilters({ eventName: 'push' }))); // main push always runs
   assert.ok(!has(withFilters({ eventName: 'merge_group' }))); // filter false on merge group
-  assert.ok(!has(withFilters({ fork: true }))); // fork PR
-  assert.ok(!has(withFilters({ firewallPolicyConfigured: false })));
-  assert.ok(!has(withFilters({ mainReused: true, workspaceRows: [] })));
-  assert.ok(has(withFilters({ kwfReceiptReused: true }))); // KWF receipt does not skip it
+  assert.ok(has(withFilters({ eventName: 'merge_group', changedFiles: firewallChanged })));
+  assert.ok(!has(withFilters({ changedFiles: firewallChanged, fork: true }))); // fork PR
+  assert.ok(!has(withFilters({ changedFiles: firewallChanged, firewallPolicyConfigured: false })));
+  assert.ok(
+    !has(
+      withFilters({
+        eventName: 'push',
+        changedFiles: firewallChanged,
+        mainReused: true,
+        workspaceRows: [],
+      })
+    )
+  );
+  assert.ok(!has(withFilters({ changedFiles: firewallChanged, kwfReceiptReused: true })));
 });
 
 test('KWF scopes clear non-trpc rows per scope on pull requests only', () => {

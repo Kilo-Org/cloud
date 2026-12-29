@@ -142,9 +142,8 @@ describe('oauth provider redirect forwarding', () => {
   it('binds the redirect callback to the provider', async () => {
     const receivers: unknown[] = [];
     const provider = Object.assign(memoryProvider({ turnsBack: true }), {
-      redirectToAuthorization(this: MemoryProvider, url: URL): Promise<void> {
+      redirectToAuthorization(this: MemoryProvider, _url: URL): Promise<void> {
         receivers.push(this);
-        void url;
         return Promise.resolve();
       },
     });

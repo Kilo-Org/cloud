@@ -39,11 +39,13 @@ import {
   CALLER_DENIED_REASONS,
   RetryAfterSchema,
   STS_BUNDLE_HTTP_PATH,
+  STS_ENVIRONMENTS,
   SecretNameSchema,
   bundleResultHttpStatus,
 } from './bundle';
 import { CI_CALLER_DENIED_REASONS, RetryAfterSchema as CiRouteRetryAfterSchema } from './ci-route';
 import {
+  CREDENTIAL_ISSUANCE_ENVIRONMENTS,
   CREDENTIAL_ISSUANCE_QUEUE_PREFIX,
   CREDENTIAL_ISSUANCE_QUEUES,
   CredentialIssuanceRetrySchema,
@@ -324,6 +326,7 @@ describe('audit topology contract', () => {
   });
 
   it('shares the credential issuance retry enum and stream helper', () => {
+    expect(CREDENTIAL_ISSUANCE_ENVIRONMENTS).toBe(STS_ENVIRONMENTS);
     expect(CredentialIssuanceRetrySchema.options).toEqual(['initial', 'code_retry']);
     expect(credentialIssuanceStream('development', 'uts')).toBe(
       'credential-issuance:development:uts'

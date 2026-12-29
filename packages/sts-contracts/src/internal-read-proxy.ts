@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { AuditEvent } from './audit';
-import { RetryAfterSchema } from './bundle';
+import { RetryAfterSchema, type StsEnvironment } from './bundle';
 import internalReadProxyCliContract from './internal-read-proxy-cli';
 import {
   InternalReadProxyR2AllowedBucketsSchema,
@@ -510,7 +510,7 @@ export const INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX = 'internal-read-proxy:';
 export const INTERNAL_READ_PROXY_AUDIT_SOURCE_PREFIX = 'kilo:internal-read-proxy:';
 export const INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX = 'ai.kilo.internal_read_proxy.';
 
-export function internalReadProxyAuditSource(environment: 'production' | 'development'): string {
+export function internalReadProxyAuditSource(environment: StsEnvironment): string {
   return `${INTERNAL_READ_PROXY_AUDIT_SOURCE_PREFIX}${environment}`;
 }
 
@@ -538,9 +538,9 @@ export const INTERNAL_READ_PROXY_QUERY_AUDIT_SHARD_COUNT =
   INTERNAL_READ_PROXY_QUERY_AUDIT_SHARDS.length;
 
 export const INTERNAL_READ_PROXY_AUDIT_STREAMS = {
-  ledger: (environment: 'production' | 'development', service: InternalReadProxyKnownService) =>
+  ledger: (environment: StsEnvironment, service: InternalReadProxyKnownService) =>
     `${INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX}${environment}:ledger:${service}`,
-  query: (environment: 'production' | 'development', shard: InternalReadProxyQueryAuditShard) =>
+  query: (environment: StsEnvironment, shard: InternalReadProxyQueryAuditShard) =>
     `${INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX}${environment}:query:${shard}`,
 } as const;
 

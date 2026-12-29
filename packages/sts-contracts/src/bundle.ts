@@ -15,7 +15,7 @@ export const WORKER_ENV_ERROR_MESSAGE = 'WORKER_ENV must be either "production" 
  * other value, an absent one included, fails closed as `undefined`.
  */
 export function parseWorkerEnvironment(value: string | undefined): StsEnvironment | undefined {
-  return value === 'production' || value === 'development' ? value : undefined;
+  return STS_ENVIRONMENTS.find(environment => environment === value);
 }
 
 /** Classifies a Worker's deployment selector, refusing anything but production or development. */

@@ -1,6 +1,7 @@
 import { Suspense } from 'react';
 import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
+import { TRPCError } from '@trpc/server';
 import type { Organization } from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
@@ -29,6 +30,15 @@ import { resolveUsageView, usageViewTabs } from '@/components/usage-analytics/us
 const USAGE_DETAILS_PREFETCH_TIMEOUT_MS = 1500;
 
 type UsageDetailsSearchParams = Record<string, string | string[] | undefined>;
+
+function reportUsageDetailsPrefetchError(error: unknown) {
+  // Malformed or stale URL scopes and filters produce expected refusals;
+  // those are user input errors, not server failures.
+  if (error instanceof TRPCError && (error.code === 'BAD_REQUEST' || error.code === 'NOT_FOUND')) {
+    return;
+  }
+  reportServerPrefetchError(error);
+}
 
 function toURLSearchParams(search: UsageDetailsSearchParams | undefined): URLSearchParams {
   const params = new URLSearchParams();
@@ -152,7 +162,7 @@ async function OrganizationUsageStatsPageContent({
               filters: state.filters,
               personalScope: 'include-orgs',
               viewAs: isOrgWideView ? 'org-wide' : 'self',
-              accountFilter: 'all',
+              accountFilter: isOrgWideView ? state.accountFilter : 'all',
               allowPartialHistory: true,
             });
             queries.push(
@@ -197,7 +207,7 @@ async function OrganizationUsageStatsPageContent({
           const results = await Promise.allSettled(queries.map(run => run()));
           for (const result of results) {
             if (result.status === 'rejected' && !isTimedOut() && Date.now() < deadlineAt) {
-              reportServerPrefetchError(result.reason);
+              reportUsageDetailsPrefetchError(result.reason);
             }
           }
         },

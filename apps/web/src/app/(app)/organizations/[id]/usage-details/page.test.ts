@@ -147,6 +147,7 @@ function expectedCommon(overrides: {
   viewAs: 'self' | 'org-wide';
   period: '7d' | '30d';
   organizationId?: string;
+  accountFilter?: 'all' | 'people' | 'bots';
 }) {
   const granularity = overrides.period === '30d' ? 'day' : 'hour';
   return commonFilters({
@@ -158,7 +159,7 @@ function expectedCommon(overrides: {
     filters: EMPTY_FILTERS,
     personalScope: 'include-orgs',
     viewAs: overrides.viewAs,
-    accountFilter: 'all',
+    accountFilter: overrides.accountFilter ?? 'all',
     allowPartialHistory: true,
   });
 }
@@ -414,6 +415,53 @@ describe('OrganizationUsageStatsPage prefetch', () => {
     ).toEqual(DASHBOARD_DATA);
   });
 
+  it('prefetches the URL-selected accounts filter only for org-wide views', async () => {
+    mockLayoutAuth = {
+      organization: {
+        id: ORG_ID,
+        name: 'Admin Org',
+        plan: 'pro',
+        settings: { is_sales_demo: false },
+      },
+      role: 'owner',
+      isSupport: false,
+    };
+
+    await renderPage({ accounts: 'people' });
+
+    const common = expectedCommon({
+      viewAs: 'org-wide',
+      period: '7d',
+      accountFilter: 'people',
+    });
+    expect(mockDashboardOptions).toHaveBeenCalledWith(
+      expect.objectContaining({ ...common, includeUserBreakdown: true }),
+      QUERY_OPTIONS
+    );
+    expect(mockTimeseriesOptions).toHaveBeenCalledWith(
+      expect.objectContaining({ ...common, metric: 'cost' }),
+      QUERY_OPTIONS
+    );
+    expect(mockTableOptions).toHaveBeenCalledWith(
+      expect.objectContaining({ ...common, groupBy: [] }),
+      QUERY_OPTIONS
+    );
+
+    jest.clearAllMocks();
+    makeOptionsMockMockImplementation();
+    mockGetServerComponentAuth.mockResolvedValue(AUTH);
+    mockCreateTRPCContext.mockResolvedValue({ user: { id: 'user-1' } });
+    mockLayoutAuth.role = 'member';
+
+    await renderPage({ accounts: 'people' });
+
+    const selfCommon = expectedCommon({ viewAs: 'self', period: '7d' });
+    expect(mockDashboardOptions).toHaveBeenCalledWith(
+      expect.objectContaining({ ...selfCommon, includeUserBreakdown: false }),
+      QUERY_OPTIONS
+    );
+  });
+
   it('prefetches queries for a URL-selected child organization scope', async () => {
     const childOrgId = '00000000-0000-4000-8000-000000000009';
     mockLayoutAuth = {
@@ -526,6 +574,28 @@ describe('OrganizationUsageStatsPage prefetch', () => {
       expect(
         hydratedQueryData(content, ['usageAnalytics', 'getCoverage', { organizationId: ORG_ID }])
       ).toBeUndefined();
+    }
+  );
+
+  it.each(['BAD_REQUEST', 'NOT_FOUND'] as const)(
+    'does not report expected %s URL-driven refusals',
+    async code => {
+      mockLayoutAuth.role = 'owner';
+      mockDashboardOptions.mockReturnValueOnce({
+        queryKey: ['usageAnalytics', 'getDashboard', null],
+        queryFn: () => Promise.reject(new TRPCError({ code })),
+      });
+
+      const { content } = await renderPage({ scope: 'stale-child', accounts: 'people' });
+
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(
+        hydratedQueryData(content, [
+          'usageAnalytics',
+          'getCoverage',
+          { organizationId: 'stale-child' },
+        ])
+      ).toEqual(COVERAGE_DATA);
     }
   );
 

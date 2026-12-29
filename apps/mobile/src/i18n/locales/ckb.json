@@ -5014,7 +5014,7 @@
     "rangePicker": "ماوەی کات",
     "range90d": "٩٠ ڕۆژ",
     "metricPicker": "پێوەری چارت",
-    "chartA11y": "{{metric}} بۆ هەر ڕۆژێک",
+    "chartA11y": "{{metric}} بەپێی {{granularity}}",
     "avgCostPerRequest": "تێکڕای تێچوون / داواکاری",
     "topModels": "مۆدێلە سەرەکییەکان",
     "topFeatures": "تایبەتمەندییە سەرەکییەکان",
@@ -5094,7 +5094,33 @@
     "activeUsers": "بەکارهێنەرانی چالاک",
     "activeBots": "بۆتەکانی چالاک",
     "activeBotsCount_one": "+ {{displayCount}} بۆت",
-    "activeBotsCount_other": "+ {{displayCount}} بۆت"
+    "activeBotsCount_other": "+ {{displayCount}} بۆت",
+    "range1y": "١ ساڵ",
+    "periodPicker": "ماوە",
+    "marketCost": "تێچووی بازاری خەمڵێنراو",
+    "avgMarketCostPerRequest": "تێکڕای تێچووی بازار / داواکاری",
+    "granularity": {
+      "title": "وردی",
+      "day": "ڕۆژ"
+    },
+    "costBasis": {
+      "title": "بنەمای تێچوون",
+      "cost": "تێچووی پسووڵەکراو",
+      "market": "خەمڵاندنی بازاری"
+    },
+    "metrics": {
+      "marketCostPerRequest": "تێچووی بازاری خەمڵێنراو / داواکاری",
+      "errorRate": "ڕێژەی هەڵە",
+      "avgLatencyMs": "تێکڕای تاخیر",
+      "avgGenerationTimeMs": "تێکڕای کاتی بەرهەمهێنان",
+      "costPerRequest": "تێچوون / داواکاری",
+      "tokensPerRequest": "تۆکن / داواکاری",
+      "cacheHitRatio": "ڕێژەی پێکەوتنی کاش",
+      "outputInputRatio": "ڕێژەی دەرچوو / چوونەژوورەوە"
+    },
+    "trend": {
+      "legend": "زنجیرەی ڕەوت"
+    }
   },
   "integrations": {
     "title": "یەکخستنەکان",

@@ -1,7 +1,9 @@
 /* eslint-disable max-lines -- the usage dashboard owns its totals, chart, breakdown and dimension filters */
-import { useMemo, useState } from 'react';
+import { inferenceProviderName } from '@kilocode/app-shared/inference-provider-names';
+import { type TFunction } from 'i18next';
+import { type ReactNode, useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { View } from 'react-native';
+import { ScrollView, View } from 'react-native';
 
 import { EmptyState, StateAction } from '@/components/empty-state';
 import { QueryError } from '@/components/query-error';
@@ -10,28 +12,36 @@ import { ConfigureRow } from '@/components/ui/configure-row';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
-import { LineChart, Rows3, X } from '@/components/ui/icons';
+import { Clock, Gauge, LineChart, Rows3, Wallet, X } from '@/components/ui/icons';
 import { RowGroup } from '@/components/ui/row-group';
 import { formatCalendarDate } from '@/lib/format';
+import { useOrgWithMembers } from '@/lib/hooks/use-organization-queries';
 import {
   type UsageMetric,
   type UsageScope,
   useUsageAnalytics,
+  useUsageTimeseries,
 } from '@/lib/hooks/use-usage-analytics';
 import {
   DEFAULT_USAGE_RANGE,
+  defaultGranularityForPeriod,
+  granularityOptionsForPeriod,
   USAGE_RANGE_OPTIONS,
+  type UsageCostSource,
+  type UsageGranularity,
   type UsageRange,
+  usageRangeWindow,
+  type UsageWindow,
 } from '@/lib/hooks/usage-window';
 
 import { ComputeChargesSection } from './compute-charges-section';
-import { UsageBarChart } from './usage-bar-chart';
 import { UsageBreakdownList } from './usage-breakdown-list';
 import { selectUsageErrorView } from './usage-error-view';
 import { UsageFilterSheet } from './usage-filter-sheet';
 import {
   type ActiveUsageFilter,
   addUsageFilter,
+  buildUsageUserLabelMap,
   clearUsageFilters,
   clearUsageUserFilters,
   dimensionsForScope,
@@ -39,14 +49,19 @@ import {
   hasActiveUsageFilters,
   removeUsageFilter,
   type UsageDimension,
+  usageDimensionLabelKey,
   type UsageFilterDirection,
   type UsageFilters,
   usageScopeKey,
 } from './usage-filters';
 import { UsageFiltersBar } from './usage-filters-bar';
+import { humanizeDimension } from './usage-format';
+import { UsageOptionPicker } from './usage-option-picker';
 import { projectDisplayLabel, projectDisplayLabels } from './usage-project-labels';
-import { scopeIncludesUserDimension } from './usage-scope';
+import { scopeIncludesUserDimension, singleOrgIdForUserLabels } from './usage-scope';
 import { UsageSummarySkeleton, UsageSummaryTiles } from './usage-summary-tiles';
+import { UsageTrendChart } from './usage-trend-chart';
+import { type UsageTimeseries, type UsageTrendCoverage } from './usage-trend-data';
 
 const VIEW_OPTIONS = [
   { value: 'usage', labelKey: 'usage.title' },
@@ -55,15 +70,142 @@ const VIEW_OPTIONS = [
 
 type UsageView = (typeof VIEW_OPTIONS)[number]['value'];
 
-/**
- * The metric options reuse the labels the rest of the app already gives these
- * three measures, so "Cost" here is the same word the credits card uses.
- */
-const METRIC_OPTIONS = [
-  { value: 'cost', labelKey: 'common.cost' },
-  { value: 'requests', labelKey: 'organization.usageStats.requests' },
-  { value: 'tokens', labelKey: 'codeReviewer.reviewDetail.tokens' },
-] as const;
+const METRIC_OPTIONS: readonly UsageMetric[] = [
+  'cost',
+  'requests',
+  'tokens',
+  'inputTokens',
+  'outputTokens',
+  'costPerRequest',
+  'tokensPerRequest',
+  'errorRate',
+  'avgLatencyMs',
+  'avgGenerationTimeMs',
+  'cacheHitRatio',
+  'outputInputRatio',
+];
+
+const METRIC_LABEL_KEYS = {
+  cost: 'common.cost',
+  requests: 'organization.usageStats.requests',
+  tokens: 'codeReviewer.reviewDetail.tokens',
+  inputTokens: 'organization.usageStats.inputTokens',
+  outputTokens: 'organization.usageStats.outputTokens',
+  errorRate: 'usage.metrics.errorRate',
+  avgLatencyMs: 'usage.metrics.avgLatencyMs',
+  avgGenerationTimeMs: 'usage.metrics.avgGenerationTimeMs',
+  costPerRequest: 'usage.metrics.costPerRequest',
+  tokensPerRequest: 'usage.metrics.tokensPerRequest',
+  cacheHitRatio: 'usage.metrics.cacheHitRatio',
+  outputInputRatio: 'usage.metrics.outputInputRatio',
+} as const satisfies Record<UsageMetric, string>;
+
+const GRANULARITY_LABEL_KEYS = {
+  hour: 'usage.breakdown.columnHour',
+  day: 'usage.granularity.day',
+  week: 'usage.breakdown.columnWeek',
+  month: 'usage.breakdown.columnMonth',
+} as const satisfies Record<UsageGranularity, string>;
+
+const COST_SOURCE_OPTIONS: readonly { value: UsageCostSource; labelKey: string }[] = [
+  { value: 'cost', labelKey: 'usage.costBasis.cost' },
+  { value: 'market', labelKey: 'usage.costBasis.market' },
+];
+
+const BASE_GROUP_BY_DIMENSIONS: readonly UsageDimension[] = [
+  'feature',
+  'model',
+  'mode',
+  'inferenceProvider',
+  'project',
+];
+
+function resolveChartWindow(windowRange: UsageWindow | undefined, range: UsageRange): UsageWindow {
+  return windowRange ?? usageRangeWindow(range);
+}
+
+function metricLabelFor(metric: UsageMetric, costSource: UsageCostSource, t: TFunction): string {
+  if (costSource === 'market') {
+    if (metric === 'cost') {
+      return t('usage.marketCost');
+    }
+    if (metric === 'costPerRequest') {
+      return t('usage.metrics.marketCostPerRequest');
+    }
+  }
+  return t(METRIC_LABEL_KEYS[metric]);
+}
+
+type UsageTrendSectionProps = Readonly<{
+  data: UsageTimeseries | undefined;
+  metric: UsageMetric;
+  dateRange: UsageWindow;
+  coverage: UsageTrendCoverage | undefined;
+  groupBy: UsageDimension | 'none';
+  organizationId: string | null;
+  accessibilityLabel: string;
+}>;
+
+function ResolvedUserTrendSection(
+  props: Omit<UsageTrendSectionProps, 'organizationId'> & Readonly<{ organizationId: string }>
+) {
+  const orgWithMembers = useOrgWithMembers(props.organizationId);
+  const labels = useMemo(
+    () => buildUsageUserLabelMap(orgWithMembers.data?.members),
+    [orgWithMembers.data]
+  );
+  const seriesLabelFor = useCallback((key: string) => labels.get(key) ?? key, [labels]);
+  return (
+    <UsageTrendChart
+      data={props.data}
+      metric={props.metric}
+      dateRange={props.dateRange}
+      coverage={props.coverage}
+      seriesLabelFor={seriesLabelFor}
+      accessibilityLabel={props.accessibilityLabel}
+    />
+  );
+}
+
+function UsageTrendSection(props: UsageTrendSectionProps) {
+  const { t, i18n } = useTranslation();
+  const projectValues = useMemo(
+    () =>
+      props.groupBy === 'project'
+        ? (props.data?.timeseries ?? []).map(point => point.label ?? '')
+        : [],
+    [props.data, props.groupBy]
+  );
+  const projectLabels = useMemo(
+    () => projectDisplayLabels(projectValues, t('usage.unattributed')),
+    [projectValues, t]
+  );
+  if (props.groupBy === 'user' && props.organizationId !== null) {
+    const { organizationId, ...rest } = props;
+    return <ResolvedUserTrendSection {...rest} organizationId={organizationId} />;
+  }
+  let seriesLabelFor: ((key: string) => string) | undefined = undefined;
+  if (props.groupBy === 'project') {
+    seriesLabelFor = key =>
+      projectLabels.get(key) ?? projectDisplayLabel(key, t('usage.unattributed'));
+  } else if (props.groupBy === 'inferenceProvider') {
+    seriesLabelFor = inferenceProviderName;
+  } else if (props.groupBy === 'feature' || props.groupBy === 'mode') {
+    seriesLabelFor = key => humanizeDimension(key, i18n.language);
+  } else if (props.groupBy === 'model') {
+    seriesLabelFor = key => key;
+  }
+  return (
+    <UsageTrendChart
+      data={props.data}
+      metric={props.metric}
+      dateRange={props.dateRange}
+      coverage={props.coverage}
+      seriesLabelFor={seriesLabelFor}
+      accessibilityLabel={props.accessibilityLabel}
+    />
+  );
+}
 
 /**
  * The usage screen's body for one scope. Totals, a daily chart and the cost
@@ -80,10 +222,16 @@ export function UsageContent({
 }>) {
   const { t, i18n } = useTranslation();
   const [range, setRange] = useState<UsageRange>(DEFAULT_USAGE_RANGE);
+  const [granularity, setGranularity] = useState<UsageGranularity>(() =>
+    defaultGranularityForPeriod(DEFAULT_USAGE_RANGE)
+  );
   const [metric, setMetric] = useState<UsageMetric>('cost');
+  const [costSource, setCostSource] = useState<UsageCostSource>('cost');
+  const [groupBy, setGroupBy] = useState<UsageDimension | 'none'>('none');
   const [view, setView] = useState<UsageView>('usage');
   const [filters, setFilters] = useState<UsageFilters>(EMPTY_USAGE_FILTERS);
   const [filtersScopeKey, setFiltersScopeKey] = useState(() => usageScopeKey(scope));
+  const [groupByScopeKey, setGroupByScopeKey] = useState(() => usageScopeKey(scope));
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
   // A user filter belongs to the org-wide scope that picked it: another org,
   // an org-self view or a personal scope would send server-rejected ids (or
@@ -97,7 +245,39 @@ export function UsageContent({
   const allowsUserFilters = dimensionsForScope(scope).includes('user');
   const activeFilters =
     scopeChanged || !allowsUserFilters ? clearUsageUserFilters(filters) : filters;
-  const usage = useUsageAnalytics(scope, range, metric, activeFilters, view === 'usage');
+  const groupByScopeChanged = groupByScopeKey !== scopeKey;
+  if (groupByScopeChanged) {
+    setGroupByScopeKey(scopeKey);
+    if (groupBy === 'user') {
+      setGroupBy('none');
+    }
+  }
+  const groupAllowsUser = scopeIncludesUserDimension(scope);
+  const effectiveGroupBy =
+    groupBy === 'user' && (groupByScopeChanged || !groupAllowsUser) ? 'none' : groupBy;
+  const granularityChoices = granularityOptionsForPeriod(range);
+  const effectiveGranularity = granularityChoices.includes(granularity)
+    ? granularity
+    : defaultGranularityForPeriod(range);
+
+  const usage = useUsageAnalytics(
+    scope,
+    range,
+    'cost',
+    activeFilters,
+    view === 'usage',
+    costSource
+  );
+  const trend = useUsageTimeseries({
+    scope,
+    range,
+    granularity: effectiveGranularity,
+    metric,
+    costSource,
+    splitBy: effectiveGroupBy,
+    activeFilters,
+    enabled: view === 'usage',
+  });
   const hasFilters = hasActiveUsageFilters(activeFilters);
   const clearAllFilters = () => {
     setFilters(clearUsageFilters());
@@ -110,6 +290,10 @@ export function UsageContent({
   const addFilter = (dimension: UsageDimension, direction: UsageFilterDirection, value: string) => {
     setFilters(current => addUsageFilter(current, dimension, direction, value));
   };
+  const changeRange = (nextRange: UsageRange) => {
+    setRange(nextRange);
+    setGranularity(defaultGranularityForPeriod(nextRange));
+  };
 
   const viewOptions = VIEW_OPTIONS.map(option => ({
     value: option.value,
@@ -120,10 +304,30 @@ export function UsageContent({
     label: t(option.labelKey),
   }));
   const metricOptions = METRIC_OPTIONS.map(option => ({
+    value: option,
+    label: metricLabelFor(option, costSource, t),
+  }));
+  const granularityOptions = granularityChoices.map(option => ({
+    value: option,
+    label: t(GRANULARITY_LABEL_KEYS[option]),
+  }));
+  const costSourceOptions = COST_SOURCE_OPTIONS.map(option => ({
     value: option.value,
     label: t(option.labelKey),
   }));
-  const metricLabel = metricOptions.find(option => option.value === metric)?.label ?? '';
+  const groupByOptions = [
+    { value: 'none' as const, label: t('usage.breakdown.columnDate') },
+    ...BASE_GROUP_BY_DIMENSIONS.map(dimension => ({
+      value: dimension,
+      label: t(usageDimensionLabelKey(dimension)),
+    })),
+    ...(groupAllowsUser
+      ? [{ value: 'user' as const, label: t(usageDimensionLabelKey('user')) }]
+      : []),
+  ];
+  const metricLabel = metricLabelFor(metric, costSource, t);
+  const granularityLabel = t(GRANULARITY_LABEL_KEYS[effectiveGranularity]);
+  const organizationId = singleOrgIdForUserLabels(scope);
 
   const summary = usage.summary;
   const empty = summary?.requestCount === 0;
@@ -134,8 +338,11 @@ export function UsageContent({
   // instead of presenting stale data as current.
   const staleTotals = usage.summaryError !== null && summary !== undefined;
   const summaryErrorView = failed || staleTotals ? selectUsageErrorView(usage.summaryError) : null;
+  const trendError: unknown = trend.error;
   const seriesErrorView =
-    usage.seriesError === null ? null : selectUsageErrorView(usage.seriesError);
+    trendError === null || trendError === undefined ? null : selectUsageErrorView(trendError);
+  const seriesLoading = trend.isLoading && trend.data === undefined && seriesErrorView === null;
+  const chartWindow = resolveChartWindow(trend.window, range);
   const showsUsers = scopeIncludesUserDimension(scope);
   const showActiveUsers =
     scope.kind === 'all-organizations' || (scope.kind === 'organization' && scope.orgWide);
@@ -150,6 +357,7 @@ export function UsageContent({
   const showHistoryNotice = usage.historyPartial && !loading && !failed;
   const retryAll = () => {
     usage.refetch();
+    trend.refetch();
   };
   const computeContent =
     scope.kind === 'all-organizations' ? (
@@ -160,9 +368,42 @@ export function UsageContent({
       <ComputeChargesSection scope={scope} range={range} />
     );
 
+  let trendContent: ReactNode = null;
+  if (seriesErrorView !== null) {
+    trendContent = (
+      <QueryError
+        variant={seriesErrorView.variant}
+        onRetry={seriesErrorView.showRetry ? retryAll : undefined}
+        isRetrying={trend.isFetching}
+        compact
+      />
+    );
+  } else if (seriesLoading) {
+    trendContent = (
+      <Card padding="none">
+        <Skeleton className="h-44 w-full rounded-xl" />
+      </Card>
+    );
+  } else {
+    trendContent = (
+      <UsageTrendSection
+        data={trend.data}
+        metric={metric}
+        dateRange={chartWindow}
+        coverage={trend.coverage}
+        groupBy={effectiveGroupBy}
+        organizationId={organizationId}
+        accessibilityLabel={t('usage.chartA11y', {
+          metric: metricLabel,
+          granularity: granularityLabel,
+        })}
+      />
+    );
+  }
+
   return (
     <View className="gap-6">
-      <View className="gap-2">
+      <View className="gap-3">
         <SegmentedControl
           options={viewOptions}
           value={view}
@@ -170,12 +411,63 @@ export function UsageContent({
           accessibilityLabel={t('usage.viewPicker')}
           semantics="tabs"
         />
-        <SegmentedControl
-          options={rangeOptions}
-          value={range}
-          onChange={setRange}
-          accessibilityLabel={t('usage.rangePicker')}
-        />
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          className="grow-0"
+          contentContainerClassName="items-center gap-2"
+          testID="usage-trend-controls"
+        >
+          <UsageOptionPicker
+            compact
+            icon={Clock}
+            title={t('usage.periodPicker')}
+            value={range}
+            options={rangeOptions}
+            onChange={changeRange}
+            testID="usage-period-picker"
+          />
+          {view === 'usage' && (
+            <>
+              <UsageOptionPicker
+                compact
+                icon={Wallet}
+                title={t('usage.costBasis.title')}
+                value={costSource}
+                options={costSourceOptions}
+                onChange={setCostSource}
+                testID="usage-cost-basis-picker"
+              />
+              <UsageOptionPicker
+                compact
+                icon={LineChart}
+                title={t('usage.metricPicker')}
+                value={metric}
+                options={metricOptions}
+                onChange={setMetric}
+                testID="usage-metric-picker"
+              />
+              <UsageOptionPicker
+                compact
+                icon={Gauge}
+                title={t('usage.granularity.title')}
+                value={effectiveGranularity}
+                options={granularityOptions}
+                onChange={setGranularity}
+                testID="usage-granularity-picker"
+              />
+              <UsageOptionPicker
+                compact
+                icon={Rows3}
+                title={t('usage.breakdown.groupBy')}
+                value={effectiveGroupBy}
+                options={groupByOptions}
+                onChange={setGroupBy}
+                testID="usage-group-by-picker"
+              />
+            </>
+          )}
+        </ScrollView>
         {view === 'usage' && showHistoryNotice && (
           <Text variant="caption">
             {usage.coverageStart === null
@@ -222,6 +514,7 @@ export function UsageContent({
               onRetry={summaryErrorView.showRetry ? retryAll : undefined}
               isRetrying={usage.isFetching}
               placement="top"
+              compact
             />
           )}
 
@@ -231,8 +524,8 @@ export function UsageContent({
             // own frame so the swap to real content cannot move the screen.
             <View className="gap-6">
               <UsageSummarySkeleton showActiveUsers={showActiveUsers} />
-              <Card>
-                <Skeleton className="h-32 w-full rounded-lg bg-muted-soft" />
+              <Card padding="none">
+                <Skeleton className="h-44 w-full rounded-xl" />
               </Card>
             </View>
           )}
@@ -256,28 +549,13 @@ export function UsageContent({
 
           {!loading && !failed && summary !== undefined && !empty && (
             <>
-              <UsageSummaryTiles summary={summary} showActiveUsers={showActiveUsers} />
+              <UsageSummaryTiles
+                summary={summary}
+                showActiveUsers={showActiveUsers}
+                costSource={costSource}
+              />
 
-              <View className="gap-3">
-                <SegmentedControl
-                  options={metricOptions}
-                  value={metric}
-                  onChange={setMetric}
-                  accessibilityLabel={t('usage.metricPicker')}
-                />
-                {seriesErrorView !== null ? (
-                  <QueryError
-                    variant={seriesErrorView.variant}
-                    onRetry={seriesErrorView.showRetry ? retryAll : undefined}
-                    isRetrying={usage.isFetching}
-                  />
-                ) : (
-                  <UsageBarChart
-                    points={usage.points ?? []}
-                    accessibilityLabel={t('usage.chartA11y', { metric: metricLabel })}
-                  />
-                )}
-              </View>
+              <View className="gap-3">{trendContent}</View>
             </>
           )}
 

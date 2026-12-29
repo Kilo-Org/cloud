@@ -5204,7 +5204,7 @@
     "rangePicker": "Časové období",
     "range90d": "90 dní",
     "metricPicker": "Metrika grafu",
-    "chartA11y": "{{metric}} za den",
+    "chartA11y": "{{metric}} za {{granularity}}",
     "avgCostPerRequest": "Prům. náklady / pož.",
     "topModels": "Nejpoužívanější modely",
     "topFeatures": "Nejpoužívanější funkce",
@@ -5286,7 +5286,33 @@
     "activeBotsCount_one": "+ {{displayCount}} robot",
     "activeBotsCount_few": "+ {{displayCount}} boti",
     "activeBotsCount_many": "+ {{displayCount}} bota",
-    "activeBotsCount_other": "+ {{displayCount}} botů"
+    "activeBotsCount_other": "+ {{displayCount}} botů",
+    "range1y": "1 rok",
+    "periodPicker": "Období",
+    "marketCost": "Odhadované tržní náklady",
+    "avgMarketCostPerRequest": "Prům. tržní náklady / požadavek",
+    "granularity": {
+      "title": "Granularita",
+      "day": "Den"
+    },
+    "costBasis": {
+      "title": "Základ nákladů",
+      "cost": "Fakturované náklady",
+      "market": "Tržní odhad"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Odhadované tržní náklady / požadavek",
+      "errorRate": "Míra chyb",
+      "avgLatencyMs": "Prům. latence",
+      "avgGenerationTimeMs": "Prům. doba generování",
+      "costPerRequest": "Náklady / požadavek",
+      "tokensPerRequest": "Tokeny / požadavek",
+      "cacheHitRatio": "Poměr zásahů do cache",
+      "outputInputRatio": "Poměr výstupu k vstupu"
+    },
+    "trend": {
+      "legend": "Série trendu"
+    }
   },
   "integrations": {
     "title": "Integrace",

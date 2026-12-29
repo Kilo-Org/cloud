@@ -5014,7 +5014,7 @@
     "rangePicker": "Peryòd tan",
     "range90d": "90 jou",
     "metricPicker": "Mezi grafik la",
-    "chartA11y": "{{metric}} pa jou",
+    "chartA11y": "{{metric}} pa {{granularity}}",
     "avgCostPerRequest": "Pri mwayen / demann",
     "topModels": "Modèl ki pi itilize",
     "topFeatures": "Fonksyon ki pi itilize",
@@ -5094,7 +5094,33 @@
     "activeUsers": "Itilizatè aktif",
     "activeBots": "Bòt aktif",
     "activeBotsCount_one": "+ {{displayCount}} bòt",
-    "activeBotsCount_other": "+ {{displayCount}} bòt"
+    "activeBotsCount_other": "+ {{displayCount}} bòt",
+    "range1y": "1 an",
+    "periodPicker": "Peryòd",
+    "marketCost": "Pri mache estime",
+    "avgMarketCostPerRequest": "Pri mache mwayen / demann",
+    "granularity": {
+      "title": "Granularite",
+      "day": "Jou"
+    },
+    "costBasis": {
+      "title": "Baz depans",
+      "cost": "Depans factire",
+      "market": "Estimasyon mache"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Pri mache estime / demann",
+      "errorRate": "To erè",
+      "avgLatencyMs": "Latans mwayen",
+      "avgGenerationTimeMs": "Tan jenerasyon mwayen",
+      "costPerRequest": "Pri / demann",
+      "tokensPerRequest": "Jeton / demann",
+      "cacheHitRatio": "To kach ki frape",
+      "outputInputRatio": "To soti / antre"
+    },
+    "trend": {
+      "legend": "Seri tandans"
+    }
   },
   "integrations": {
     "title": "Entegrasyon",

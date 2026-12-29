@@ -9,6 +9,7 @@ import { joinAccessibleName } from '@/lib/a11y/accessible-name';
 import { HIDDEN_LABEL_PROPS } from '@/lib/a11y/hidden-label';
 import { isolateLtrBidiText } from '@/lib/bidi';
 import { formatNumber } from '@/lib/format';
+import { type UsageCostSource } from '@/lib/hooks/usage-window';
 
 import { formatUsageCost, formatUsageCostPrecise } from './usage-format';
 
@@ -97,11 +98,16 @@ function StatTile({
 export function UsageSummaryTiles({
   summary,
   showActiveUsers,
+  costSource = 'cost',
 }: Readonly<{
   summary: UsageSummary;
   showActiveUsers: boolean;
+  costSource?: UsageCostSource;
 }>) {
   const { t, i18n } = useTranslation();
+  const costLabel = costSource === 'market' ? t('usage.marketCost') : t('common.cost');
+  const costPerRequestLabel =
+    costSource === 'market' ? t('usage.avgMarketCostPerRequest') : t('usage.avgCostPerRequest');
   const bots = summary.distinctBots;
   const onlyBots = bots > 0 && bots === summary.distinctUsers;
   const humans = Math.max(0, summary.distinctUsers - bots);
@@ -119,7 +125,7 @@ export function UsageSummaryTiles({
     <View className="gap-3">
       <View className="flex-row gap-3">
         <StatTile
-          label={t('common.cost')}
+          label={costLabel}
           value={isolateLtrBidiText(formatUsageCost(summary.costMicrodollars, i18n.language))}
         />
         <StatTile
@@ -146,7 +152,7 @@ export function UsageSummaryTiles({
           })}
         />
         <StatTile
-          label={t('usage.avgCostPerRequest')}
+          label={costPerRequestLabel}
           value={isolateLtrBidiText(formatUsageCostPrecise(summary.costPerRequest, i18n.language))}
         />
       </View>

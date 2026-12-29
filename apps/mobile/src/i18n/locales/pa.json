@@ -5014,7 +5014,7 @@
     "rangePicker": "ਸਮਾਂ ਸੀਮਾ",
     "range90d": "90 ਦਿਨ",
     "metricPicker": "ਚਾਰਟ ਮਾਪਦੰਡ",
-    "chartA11y": "ਪ੍ਰਤੀ ਦਿਨ {{metric}}",
+    "chartA11y": "{{granularity}} ਅਨੁਸਾਰ {{metric}}",
     "avgCostPerRequest": "ਔਸਤ ਲਾਗਤ / ਬੇਨਤੀ",
     "topModels": "ਪ੍ਰਮੁੱਖ ਮਾਡਲ",
     "topFeatures": "ਪ੍ਰਮੁੱਖ ਵਿਸ਼ੇਸ਼ਤਾਵਾਂ",
@@ -5094,7 +5094,33 @@
     "activeUsers": "ਸਰਗਰਮ ਵਰਤੋਂਕਾਰ",
     "activeBots": "ਸਰਗਰਮ ਬੋਟ",
     "activeBotsCount_one": "+ {{displayCount}} ਬੋਟ",
-    "activeBotsCount_other": "+ {{displayCount}} ਬੋਟ"
+    "activeBotsCount_other": "+ {{displayCount}} ਬੋਟ",
+    "range1y": "1 ਸਾਲ",
+    "periodPicker": "ਮਿਆਦ",
+    "marketCost": "ਅਨੁਮਾਨਿਤ ਮਾਰਕਿਟ ਲਾਗਤ",
+    "avgMarketCostPerRequest": "ਔਸਤ ਮਾਰਕਿਟ ਲਾਗਤ / ਬੇਨਤੀ",
+    "granularity": {
+      "title": "ਗ੍ਰੈਨਿਊਲਰਿਟੀ",
+      "day": "ਦਿਨ"
+    },
+    "costBasis": {
+      "title": "ਲਾਗਤ ਆਧਾਰ",
+      "cost": "ਬਿਲ ਕੀਤੀ ਲਾਗਤ",
+      "market": "ਮਾਰਕਿਟ ਅਨੁਮਾਨ"
+    },
+    "metrics": {
+      "marketCostPerRequest": "ਅਨੁਮਾਨਿਤ ਮਾਰਕਿਟ ਲਾਗਤ / ਬੇਨਤੀ",
+      "errorRate": "ਗਲਤੀ ਦਰ",
+      "avgLatencyMs": "ਔਸਤ ਲੇਟੈਂਸੀ",
+      "avgGenerationTimeMs": "ਔਸਤ ਜਨਰੇਸ਼ਨ ਸਮਾਂ",
+      "costPerRequest": "ਲਾਗਤ / ਬੇਨਤੀ",
+      "tokensPerRequest": "ਟੋਕਨ / ਬੇਨਤੀ",
+      "cacheHitRatio": "ਕੈਸ਼ ਹਿੱਟ ਅਨੁਪਾਤ",
+      "outputInputRatio": "ਆਊਟਪੁੱਟ / ਇਨਪੁੱਟ ਅਨੁਪਾਤ"
+    },
+    "trend": {
+      "legend": "ਰੁਝਾਨ ਲੜੀ"
+    }
   },
   "integrations": {
     "title": "ਇੰਟੀਗ੍ਰੇਸ਼ਨ",

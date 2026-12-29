@@ -5014,7 +5014,7 @@
     "rangePicker": "Ajavahemik",
     "range90d": "90 päeva",
     "metricPicker": "Graafiku näitaja",
-    "chartA11y": "{{metric}} päevas",
+    "chartA11y": "{{metric}} {{granularity}} kaupa",
     "avgCostPerRequest": "Keskm. kulu / päring",
     "topModels": "Enimkasutatud mudelid",
     "topFeatures": "Enimkasutatud funktsioonid",
@@ -5094,7 +5094,33 @@
     "activeUsers": "Aktiivsed kasutajad",
     "activeBots": "Aktiivsed robotid",
     "activeBotsCount_one": "+ {{displayCount}} robot",
-    "activeBotsCount_other": "+ {{displayCount}} robotit"
+    "activeBotsCount_other": "+ {{displayCount}} robotit",
+    "range1y": "1 aasta",
+    "periodPicker": "Periood",
+    "marketCost": "Hinnanguline turukulu",
+    "avgMarketCostPerRequest": "Keskm. turukulu / päring",
+    "granularity": {
+      "title": "Ajaühik",
+      "day": "Päev"
+    },
+    "costBasis": {
+      "title": "Kulu alus",
+      "cost": "Arveldatud kulu",
+      "market": "Turuhinnang"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Hinnanguline turukulu / päring",
+      "errorRate": "Vigade määr",
+      "avgLatencyMs": "Keskm. latentsus",
+      "avgGenerationTimeMs": "Keskm. genereerimisaeg",
+      "costPerRequest": "Kulu / päring",
+      "tokensPerRequest": "Tokenid / päring",
+      "cacheHitRatio": "Vahemälu tabamuste suhe",
+      "outputInputRatio": "Väljundi / sisendi suhe"
+    },
+    "trend": {
+      "legend": "Trendisarjad"
+    }
   },
   "integrations": {
     "title": "Integratsioonid",

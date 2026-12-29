@@ -5204,7 +5204,7 @@
     "rangePicker": "Період",
     "range90d": "90 днів",
     "metricPicker": "Показник графіка",
-    "chartA11y": "{{metric}} за днями",
+    "chartA11y": "{{metric}} за {{granularity}}",
     "avgCostPerRequest": "Сер. вартість / запит",
     "topModels": "Популярні моделі",
     "topFeatures": "Популярні функції",
@@ -5286,7 +5286,33 @@
     "activeBotsCount_one": "+ {{displayCount}} бот",
     "activeBotsCount_few": "+ {{displayCount}} боти",
     "activeBotsCount_many": "+ {{displayCount}} ботів",
-    "activeBotsCount_other": "+ {{displayCount}} бота"
+    "activeBotsCount_other": "+ {{displayCount}} бота",
+    "range1y": "1 рік",
+    "periodPicker": "Період",
+    "marketCost": "Орієнтовна ринкова вартість",
+    "avgMarketCostPerRequest": "Сер. ринкова вартість / запит",
+    "granularity": {
+      "title": "Деталізація",
+      "day": "День"
+    },
+    "costBasis": {
+      "title": "База вартості",
+      "cost": "Нарахована вартість",
+      "market": "Ринкова оцінка"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Орієнтовна ринкова вартість / запит",
+      "errorRate": "Рівень помилок",
+      "avgLatencyMs": "Сер. затримка",
+      "avgGenerationTimeMs": "Сер. час генерації",
+      "costPerRequest": "Вартість / запит",
+      "tokensPerRequest": "Токени / запит",
+      "cacheHitRatio": "Частка влучань у кеш",
+      "outputInputRatio": "Співвідношення вихід / вхід"
+    },
+    "trend": {
+      "legend": "Ряд тренду"
+    }
   },
   "integrations": {
     "title": "Інтеграції",

@@ -381,6 +381,12 @@ export function redirectSystemPath({
     if (usageFiltersFixture) {
       return `/(auth)/usage-filters-fixture?state=${usageFiltersFixture[1]}`;
     }
+    // Dev-only usage trends states (`kiloapp:///dev/usage-trends-fixture/<state>`):
+    // each link opens one fixed trends dashboard state without a backend.
+    const usageTrends =
+      /(?:^|\/)dev\/usage-trends-fixture\/(happy|grouped|empty|loading|error|sheet)\/?$/.exec(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (usageTrends) return `/(auth)/usage-trends-fixture?state=${usageTrends[1]}`;
     // Dev-only usage breakdown states (`kiloapp:///dev/usage-breakdown-fixture/<state>`):
     // each link opens one fixed table state without a backend.
     const usageBreakdown =

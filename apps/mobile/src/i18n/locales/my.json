@@ -4931,7 +4931,7 @@
     "rangePicker": "အချိန်အပိုင်းအခြား",
     "range90d": "၉၀ ရက်",
     "metricPicker": "ဇယား တိုင်းတာချက်",
-    "chartA11y": "တစ်နေ့လျှင် {{metric}}",
+    "chartA11y": "{{granularity}} အလိုက် {{metric}}",
     "avgCostPerRequest": "ပျမ်းမျှ ကုန်ကျစရိတ်/တောင်းဆိုမှု",
     "topModels": "ထိပ်တန်း မော်ဒယ်များ",
     "topFeatures": "ထိပ်တန်း လုပ်ဆောင်ချက်များ",
@@ -5010,7 +5010,33 @@
     "unattributed": "မသတ်မှတ်ထားသော",
     "activeUsers": "တက်ကြွ အသုံးပြုသူများ",
     "activeBots": "တက်ကြွ ဘော့များ",
-    "activeBotsCount_other": "+ {{displayCount}} ဘော့များ"
+    "activeBotsCount_other": "+ {{displayCount}} ဘော့များ",
+    "range1y": "၁ နှစ်",
+    "periodPicker": "ကာလ",
+    "marketCost": "ခန့်မှန်း စျေးကွက် ကုန်ကျစရိတ်",
+    "avgMarketCostPerRequest": "ပျမ်းမျှ စျေးကွက် ကုန်ကျစရိတ်/တောင်းဆိုမှု",
+    "granularity": {
+      "title": "အသေးစိတ်အဆင့်",
+      "day": "နေ့"
+    },
+    "costBasis": {
+      "title": "ကုန်ကျစရိတ် အခြေခံ",
+      "cost": "ငွေတောင်းခံ ကုန်ကျစရိတ်",
+      "market": "စျေးကွက် ခန့်မှန်းချက်"
+    },
+    "metrics": {
+      "marketCostPerRequest": "ခန့်မှန်း စျေးကွက် ကုန်ကျစရိတ်/တောင်းဆိုမှု",
+      "errorRate": "အမှားနှုန်း",
+      "avgLatencyMs": "ပျမ်းမျှ ကြန့်ကြာချိန်",
+      "avgGenerationTimeMs": "ပျမ်းမျှ ထုတ်လုပ်ချိန်",
+      "costPerRequest": "ကုန်ကျစရိတ်/တောင်းဆိုမှု",
+      "tokensPerRequest": "တိုကင်များ/တောင်းဆိုမှု",
+      "cacheHitRatio": "ကက်ရှ် ထိမှု အချိုး",
+      "outputInputRatio": "အထွက်/အဝင် အချိုး"
+    },
+    "trend": {
+      "legend": "လမ်းကြောင်း စီးရီး"
+    }
   },
   "integrations": {
     "title": "ပေါင်းစပ်မှုများ",

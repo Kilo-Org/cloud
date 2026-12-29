@@ -4931,7 +4931,7 @@
     "rangePicker": "Oke oge",
     "range90d": "Ụbọchị 90",
     "metricPicker": "Ihe eserese na-egosi",
-    "chartA11y": "{{metric}} kwa ụbọchị",
+    "chartA11y": "{{metric}} kwa {{granularity}}",
     "avgCostPerRequest": "Ọnụ ahịa nkezi / arịrịọ",
     "topModels": "Ụdị a kacha eji",
     "topFeatures": "Njirimara a kacha eji",
@@ -5010,7 +5010,33 @@
     "unattributed": "Ekenyeghị",
     "activeUsers": "Ndị ọrụ na-arụ ọrụ",
     "activeBots": "Bọt ndị na-arụ ọrụ",
-    "activeBotsCount_other": "+ {{displayCount}} bọt"
+    "activeBotsCount_other": "+ {{displayCount}} bọt",
+    "range1y": "Afọ 1",
+    "periodPicker": "Oge",
+    "marketCost": "Atụmatụ ọnụ ahịa ahịa",
+    "avgMarketCostPerRequest": "Ọnụ ahịa ahịa nkezi / arịrịọ",
+    "granularity": {
+      "title": "Nkewa oge",
+      "day": "Ụbọchị"
+    },
+    "costBasis": {
+      "title": "Ndabere ọnụ ahịa",
+      "cost": "Ọnụ ahịa a na-akwụ",
+      "market": "Atụmatụ ahịa"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Atụmatụ ọnụ ahịa ahịa / arịrịọ",
+      "errorRate": "Ọnụego njehie",
+      "avgLatencyMs": "Nkezi oge igbu oge",
+      "avgGenerationTimeMs": "Nkezi oge mmepụta",
+      "costPerRequest": "Ọnụ ahịa / arịrịọ",
+      "tokensPerRequest": "Tokin / arịrịọ",
+      "cacheHitRatio": "Oke nkata cache",
+      "outputInputRatio": "Oke mmepụta / ntinye"
+    },
+    "trend": {
+      "legend": "Usoro mgbanwe"
+    }
   },
   "integrations": {
     "title": "Njikọ",

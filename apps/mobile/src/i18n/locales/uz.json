@@ -5014,7 +5014,7 @@
     "rangePicker": "Vaqt oralig'i",
     "range90d": "90 kun",
     "metricPicker": "Grafik ko'rsatkichi",
-    "chartA11y": "Kunlik {{metric}}",
+    "chartA11y": "{{granularity}} bo'yicha {{metric}}",
     "avgCostPerRequest": "O'rt. xarajat / so'rov",
     "topModels": "Yetakchi modellar",
     "topFeatures": "Yetakchi funksiyalar",
@@ -5094,7 +5094,33 @@
     "activeUsers": "Faol foydalanuvchilar",
     "activeBots": "Faol botlar",
     "activeBotsCount_one": "+ {{displayCount}} ta bot",
-    "activeBotsCount_other": "+ {{displayCount}} ta bot"
+    "activeBotsCount_other": "+ {{displayCount}} ta bot",
+    "range1y": "1 yil",
+    "periodPicker": "Davr",
+    "marketCost": "Taxminiy bozor xarajati",
+    "avgMarketCostPerRequest": "O'rt. bozor xarajati / so'rov",
+    "granularity": {
+      "title": "Granulyarlik",
+      "day": "Kun"
+    },
+    "costBasis": {
+      "title": "Xarajat asosi",
+      "cost": "Hisoblangan xarajat",
+      "market": "Bozor taxmini"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Taxminiy bozor xarajati / so'rov",
+      "errorRate": "Xatolik darajasi",
+      "avgLatencyMs": "O'rt. kechikish",
+      "avgGenerationTimeMs": "O'rt. generatsiya vaqti",
+      "costPerRequest": "Xarajat / so'rov",
+      "tokensPerRequest": "Tokenlar / so'rov",
+      "cacheHitRatio": "Kesh mos kelish nisbati",
+      "outputInputRatio": "Chiqish / kirish nisbati"
+    },
+    "trend": {
+      "legend": "Trend seriyalari"
+    }
   },
   "integrations": {
     "title": "Integratsiyalar",

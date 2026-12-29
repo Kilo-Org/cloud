@@ -5014,7 +5014,7 @@
     "rangePicker": "Muddada waqtiga",
     "range90d": "90 maalmood",
     "metricPicker": "Cabbirka shaxda",
-    "chartA11y": "{{metric}} maalintii",
+    "chartA11y": "{{metric}} marka loo eegayo {{granularity}}",
     "avgCostPerRequest": "Celceliska kharashka / codsi",
     "topModels": "Moodeellada ugu badan",
     "topFeatures": "Astaamaha ugu badan",
@@ -5094,7 +5094,33 @@
     "activeUsers": "Isticmaalayaasha firfircoon",
     "activeBots": "Botyada firfircoon",
     "activeBotsCount_one": "+ {{displayCount}} botka",
-    "activeBotsCount_other": "+ {{displayCount}} botyo"
+    "activeBotsCount_other": "+ {{displayCount}} botyo",
+    "range1y": "1 sano",
+    "periodPicker": "Muddada",
+    "marketCost": "Kharashka suuqa ee la qiyaasay",
+    "avgMarketCostPerRequest": "Celceliska kharashka suuqa / codsi",
+    "granularity": {
+      "title": "Halbeegga",
+      "day": "Maalin"
+    },
+    "costBasis": {
+      "title": "Saldhigga kharashka",
+      "cost": "Kharashka la biilay",
+      "market": "Qiyaasta suuqa"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Kharashka suuqa ee la qiyaasay / codsi",
+      "errorRate": "Heerka khaladaadka",
+      "avgLatencyMs": "Celceliska daahitaanka",
+      "avgGenerationTimeMs": "Celceliska wakhtiga soo saarista",
+      "costPerRequest": "Kharashka / codsi",
+      "tokensPerRequest": "Tokeennada / codsi",
+      "cacheHitRatio": "Saamiga ku dhaca kaydka",
+      "outputInputRatio": "Saamiga soo saarista / gelinta"
+    },
+    "trend": {
+      "legend": "Taxanaha isbeddelka"
+    }
   },
   "integrations": {
     "title": "Isku-xidhka",

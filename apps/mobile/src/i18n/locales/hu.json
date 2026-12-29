@@ -5014,7 +5014,7 @@
     "rangePicker": "Időtartomány",
     "range90d": "90 nap",
     "metricPicker": "Diagram mutatója",
-    "chartA11y": "{{metric}} naponta",
+    "chartA11y": "{{metric}} ({{granularity}} szerint)",
     "avgCostPerRequest": "Átl. költség / kérés",
     "topModels": "Leggyakoribb modellek",
     "topFeatures": "Leggyakoribb funkciók",
@@ -5094,7 +5094,33 @@
     "activeUsers": "Aktív felhasználók",
     "activeBots": "Aktív botok",
     "activeBotsCount_one": "+ {{displayCount}} db bot",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "range1y": "1 év",
+    "periodPicker": "Időszak",
+    "marketCost": "Becsült piaci költség",
+    "avgMarketCostPerRequest": "Átl. piaci költség / kérés",
+    "granularity": {
+      "title": "Időbeli felbontás",
+      "day": "Nap"
+    },
+    "costBasis": {
+      "title": "Költség alapja",
+      "cost": "Számlázott költség",
+      "market": "Piaci becslés"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Becsült piaci költség / kérés",
+      "errorRate": "Hibaarány",
+      "avgLatencyMs": "Átl. késleltetés",
+      "avgGenerationTimeMs": "Átl. generálási idő",
+      "costPerRequest": "Költség / kérés",
+      "tokensPerRequest": "Tokenek / kérés",
+      "cacheHitRatio": "Gyorsítótár-találati arány",
+      "outputInputRatio": "Kimenet / bemenet arány"
+    },
+    "trend": {
+      "legend": "Trendsorozat"
+    }
   },
   "integrations": {
     "title": "Integrációk",

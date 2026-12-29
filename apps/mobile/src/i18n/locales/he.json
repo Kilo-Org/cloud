@@ -5109,7 +5109,7 @@
     "rangePicker": "טווח זמן",
     "range90d": "90 ימים",
     "metricPicker": "מדד התרשים",
-    "chartA11y": "{{metric}} ליום",
+    "chartA11y": "{{metric}} לפי {{granularity}}",
     "avgCostPerRequest": "עלות ממוצעת לבקשה",
     "topModels": "מודלים מובילים",
     "topFeatures": "תכונות מובילות",
@@ -5190,7 +5190,33 @@
     "activeBots": "בוטים פעילים",
     "activeBotsCount_one": "+ {{displayCount}} בוט",
     "activeBotsCount_two": "+ {{displayCount}} בוטים",
-    "activeBotsCount_other": "+ {{displayCount}} בוטים"
+    "activeBotsCount_other": "+ {{displayCount}} בוטים",
+    "range1y": "שנה",
+    "periodPicker": "תקופה",
+    "marketCost": "עלות שוק משוערת",
+    "avgMarketCostPerRequest": "עלות שוק ממוצעת לבקשה",
+    "granularity": {
+      "title": "רמת פירוט",
+      "day": "יום"
+    },
+    "costBasis": {
+      "title": "בסיס עלות",
+      "cost": "עלות מחויבת",
+      "market": "אומדן שוק"
+    },
+    "metrics": {
+      "marketCostPerRequest": "עלות שוק משוערת לבקשה",
+      "errorRate": "שיעור שגיאות",
+      "avgLatencyMs": "השהיה ממוצעת",
+      "avgGenerationTimeMs": "זמן יצירה ממוצע",
+      "costPerRequest": "עלות לבקשה",
+      "tokensPerRequest": "טוקנים לבקשה",
+      "cacheHitRatio": "שיעור פגיעות במטמון",
+      "outputInputRatio": "יחס פלט/קלט"
+    },
+    "trend": {
+      "legend": "סדרות מגמה"
+    }
   },
   "integrations": {
     "title": "אינטגרציות",

@@ -5014,7 +5014,7 @@
     "rangePicker": "Χρονικό διάστημα",
     "range90d": "90 ημέρες",
     "metricPicker": "Μετρική γραφήματος",
-    "chartA11y": "{{metric}} ανά ημέρα",
+    "chartA11y": "{{metric}} ανά {{granularity}}",
     "avgCostPerRequest": "Μέσο κόστος / αίτημα",
     "topModels": "Κορυφαία μοντέλα",
     "topFeatures": "Κορυφαίες λειτουργίες",
@@ -5094,7 +5094,33 @@
     "activeUsers": "Ενεργοί χρήστες",
     "activeBots": "Ενεργά μποτ",
     "activeBotsCount_one": "+ {{displayCount}} μποτ",
-    "activeBotsCount_other": "+ {{displayCount}} μποτ"
+    "activeBotsCount_other": "+ {{displayCount}} μποτ",
+    "range1y": "1 έτος",
+    "periodPicker": "Περίοδος",
+    "marketCost": "Εκτιμώμενο κόστος αγοράς",
+    "avgMarketCostPerRequest": "Μέσο κόστος αγοράς / αίτημα",
+    "granularity": {
+      "title": "Κοκκώδης ανάλυση",
+      "day": "Ημέρα"
+    },
+    "costBasis": {
+      "title": "Βάση κόστους",
+      "cost": "Χρεούμενο κόστος",
+      "market": "Εκτίμηση αγοράς"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Εκτιμώμενο κόστος αγοράς / αίτημα",
+      "errorRate": "Ποσοστό σφάλματος",
+      "avgLatencyMs": "Μέση καθυστέρηση",
+      "avgGenerationTimeMs": "Μέσος χρόνος δημιουργίας",
+      "costPerRequest": "Κόστος / αίτημα",
+      "tokensPerRequest": "Διακριτικά / αίτημα",
+      "cacheHitRatio": "Ποσοστό επιτυχίας προσωρινής μνήμης",
+      "outputInputRatio": "Αναλογία εξόδου / εισόδου"
+    },
+    "trend": {
+      "legend": "Σειρά τάσης"
+    }
   },
   "integrations": {
     "title": "Ενσωματώσεις",

@@ -5394,7 +5394,7 @@
     "rangePicker": "Cyfnod amser",
     "range90d": "90 diwrnod",
     "metricPicker": "Mesur y siart",
-    "chartA11y": "{{metric}} y dydd",
+    "chartA11y": "{{metric}} yn ôl {{granularity}}",
     "avgCostPerRequest": "Cost gyfartalog / cais",
     "topModels": "Prif fodelau",
     "topFeatures": "Prif nodweddion",
@@ -5478,7 +5478,33 @@
     "activeBotsCount_two": "+ {{displayCount}} botiau gweithgar",
     "activeBotsCount_few": "+ {{displayCount}} botiau gweithgar",
     "activeBotsCount_many": "+ {{displayCount}} botiau gweithgar",
-    "activeBotsCount_other": "+ {{displayCount}} botiau gweithgar"
+    "activeBotsCount_other": "+ {{displayCount}} botiau gweithgar",
+    "range1y": "1 flwyddyn",
+    "periodPicker": "Cyfnod",
+    "marketCost": "Cost Marchnad Amcangyfrifedig",
+    "avgMarketCostPerRequest": "Cost marchnad gyfartalog / cais",
+    "granularity": {
+      "title": "Manylder",
+      "day": "Diwrnod"
+    },
+    "costBasis": {
+      "title": "Sail cost",
+      "cost": "Cost a anfonebwyd",
+      "market": "Amcangyfrif marchnad"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Cost Marchnad Amcangyfrifedig / cais",
+      "errorRate": "Cyfradd gwallau",
+      "avgLatencyMs": "Oedi cyfartalog",
+      "avgGenerationTimeMs": "Amser cynhyrchu cyfartalog",
+      "costPerRequest": "Cost / cais",
+      "tokensPerRequest": "Tocynnau / cais",
+      "cacheHitRatio": "Cymhareb taro'r cache",
+      "outputInputRatio": "Cymhareb allbwn / mewnbwn"
+    },
+    "trend": {
+      "legend": "Cyfres duedd"
+    }
   },
   "integrations": {
     "title": "Integreiddiadau",

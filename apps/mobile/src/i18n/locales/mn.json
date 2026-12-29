@@ -5014,7 +5014,7 @@
     "rangePicker": "Хугацааны муж",
     "range90d": "90 хоног",
     "metricPicker": "Графикийн үзүүлэлт",
-    "chartA11y": "Өдөр бүрийн {{metric}}",
+    "chartA11y": "{{granularity}} тус бүрээр {{metric}}",
     "avgCostPerRequest": "Дундаж зардал / хүсэлт",
     "topModels": "Их ашигласан загварууд",
     "topFeatures": "Их ашигласан боломжууд",
@@ -5094,7 +5094,33 @@
     "activeUsers": "Идэвхтэй хэрэглэгчид",
     "activeBots": "Идэвхтэй ботууд",
     "activeBotsCount_one": "+ {{displayCount}} бот",
-    "activeBotsCount_other": "+ {{displayCount}} бот"
+    "activeBotsCount_other": "+ {{displayCount}} бот",
+    "range1y": "1 жил",
+    "periodPicker": "Хугацаа",
+    "marketCost": "Зах зээлийн тооцоолсон зардал",
+    "avgMarketCostPerRequest": "Дундаж зах зээлийн тооцоолсон зардал / хүсэлт",
+    "granularity": {
+      "title": "Хугацааны нэгж",
+      "day": "Өдөр"
+    },
+    "costBasis": {
+      "title": "Зардлын үндэс",
+      "cost": "Нэхэмжилсэн зардал",
+      "market": "Зах зээлийн тооцоо"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Зах зээлийн тооцоолсон зардал / хүсэлт",
+      "errorRate": "Алдааны түвшин",
+      "avgLatencyMs": "Дундаж хоцролт",
+      "avgGenerationTimeMs": "Дундаж үүсгэх хугацаа",
+      "costPerRequest": "Зардал / хүсэлт",
+      "tokensPerRequest": "Токен / хүсэлт",
+      "cacheHitRatio": "Кэш онох харьцаа",
+      "outputInputRatio": "Гаралт / оролтын харьцаа"
+    },
+    "trend": {
+      "legend": "Хандлагын цуваа"
+    }
   },
   "integrations": {
     "title": "Интеграцууд",

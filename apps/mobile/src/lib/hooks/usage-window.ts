@@ -1,17 +1,61 @@
-// The date window behind the usage screen's 7/30/90 day picker. Pure on
-// purpose: the screen's hook imports the app runtime, while the window rule is
-// arithmetic and is tested on its own.
+// The date window behind the usage screen's period picker. Pure on purpose:
+// the screen's hook imports the app runtime, while the window and granularity
+// rules are arithmetic and are tested on their own.
 
 /** The sole registry of usage date ranges: value, day count and picker label key. */
 export const USAGE_RANGE_OPTIONS = [
+  { value: 'today', days: 1, labelKey: 'chat.conversationList.today' },
+  { value: 'yesterday', days: 1, labelKey: 'chat.conversationList.yesterday' },
   { value: '7d', days: 7, labelKey: 'spendAlerts.window7d' },
   { value: '30d', days: 30, labelKey: 'spendAlerts.window30d' },
   { value: '90d', days: 90, labelKey: 'usage.range90d' },
+  { value: '1y', days: 365, labelKey: 'usage.range1y' },
 ] as const;
 
 export type UsageRange = (typeof USAGE_RANGE_OPTIONS)[number]['value'];
 
 export const DEFAULT_USAGE_RANGE: UsageRange = '30d';
+
+/** The server's timeseries bucket sizes. */
+export type UsageGranularity = 'hour' | 'day' | 'week' | 'month';
+
+/** Whether a cost query reports billed cost or the market-rate estimate. */
+export type UsageCostSource = 'cost' | 'market';
+
+const SHORT_PERIOD_GRANULARITIES: readonly UsageGranularity[] = ['hour', 'day'];
+const LONG_PERIOD_GRANULARITIES: readonly UsageGranularity[] = ['day', 'week', 'month'];
+
+/**
+ * Granularity choices that stay inside the server's per-granularity span
+ * limits: today/yesterday/7d offer hourly or daily buckets, while the longer
+ * periods offer day/week/month.
+ */
+export function granularityOptionsForPeriod(range: UsageRange): readonly UsageGranularity[] {
+  return range === 'today' || range === 'yesterday' || range === '7d'
+    ? SHORT_PERIOD_GRANULARITIES
+    : LONG_PERIOD_GRANULARITIES;
+}
+
+/** The granularity a period resets to so requests never exceed server span limits. */
+export function defaultGranularityForPeriod(range: UsageRange): UsageGranularity {
+  switch (range) {
+    case 'today':
+    case 'yesterday':
+    case '7d': {
+      return 'hour';
+    }
+    case '30d':
+    case '90d': {
+      return 'day';
+    }
+    case '1y': {
+      return 'month';
+    }
+    default: {
+      return 'day';
+    }
+  }
+}
 
 /** A half-open window of UTC-day-aligned boundaries, as ISO strings. */
 export type UsageWindow = { startDate: string; endDate: string };
@@ -19,13 +63,22 @@ export type UsageWindow = { startDate: string; endDate: string };
 /**
  * The window a range stands for: whole UTC days up to today, which is the day
  * bucketing the server uses. The last day stays partial, so a spend made a
- * minute ago is on the chart.
+ * minute ago is on the chart. `yesterday` is the complete UTC day before today,
+ * ending at today's midnight (the API's exclusive bound).
  */
 export function usageRangeWindow(range: UsageRange, now: Date = new Date()): UsageWindow {
   const option =
     USAGE_RANGE_OPTIONS.find(candidate => candidate.value === range) ??
     USAGE_RANGE_OPTIONS.find(candidate => candidate.value === DEFAULT_USAGE_RANGE) ??
     USAGE_RANGE_OPTIONS[0];
+  const resolved = option.value;
+  if (resolved === 'yesterday') {
+    const todayStart = new Date(now);
+    todayStart.setUTCHours(0, 0, 0, 0);
+    const start = new Date(todayStart);
+    start.setUTCDate(start.getUTCDate() - 1);
+    return { startDate: start.toISOString(), endDate: todayStart.toISOString() };
+  }
   const start = new Date(now);
   start.setUTCDate(start.getUTCDate() - (option.days - 1));
   start.setUTCHours(0, 0, 0, 0);

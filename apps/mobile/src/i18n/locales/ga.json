@@ -5299,7 +5299,7 @@
     "rangePicker": "Raon ama",
     "range90d": "90 lá",
     "metricPicker": "Méadrach na cairte",
-    "chartA11y": "{{metric}} in aghaidh an lae",
+    "chartA11y": "{{metric}} de réir {{granularity}}",
     "avgCostPerRequest": "Meánchostas / iarratas",
     "topModels": "Samhlacha is mó úsáid",
     "topFeatures": "Gnéithe is mó úsáid",
@@ -5382,7 +5382,33 @@
     "activeBotsCount_two": "+ {{displayCount}} bhot",
     "activeBotsCount_few": "+ {{displayCount}} bhot",
     "activeBotsCount_many": "+ {{displayCount}} mbot",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "range1y": "1 bhliain",
+    "periodPicker": "Tréimhse",
+    "marketCost": "Costas margaidh measta",
+    "avgMarketCostPerRequest": "Meánchostas margaidh / iarratas",
+    "granularity": {
+      "title": "Gránúlacht",
+      "day": "Lá"
+    },
+    "costBasis": {
+      "title": "Bunús costais",
+      "cost": "Costas billéáilte",
+      "market": "Meastachán margaidh"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Costas margaidh measta / iarratas",
+      "errorRate": "Ráta earráidí",
+      "avgLatencyMs": "Meánmhoill",
+      "avgGenerationTimeMs": "Meán-am giniúna",
+      "costPerRequest": "Costas / iarratas",
+      "tokensPerRequest": "Comharthaí / iarratas",
+      "cacheHitRatio": "Cóimheas buailte taisce",
+      "outputInputRatio": "Cóimheas aschuir / ionchuir"
+    },
+    "trend": {
+      "legend": "Sraith treochta"
+    }
   },
   "integrations": {
     "title": "Comhtháthuithe",

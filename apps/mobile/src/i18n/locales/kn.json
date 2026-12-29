@@ -5014,7 +5014,7 @@
     "rangePicker": "ಸಮಯದ ಅವಧಿ",
     "range90d": "90 ದಿನಗಳು",
     "metricPicker": "ಚಾರ್ಟ್ ಮಾಪಕ",
-    "chartA11y": "ದಿನಕ್ಕೆ {{metric}}",
+    "chartA11y": "{{granularity}} ಪ್ರಕಾರ {{metric}}",
     "avgCostPerRequest": "ಸರಾಸರಿ ವೆಚ್ಚ / ವಿನಂತಿ",
     "topModels": "ಪ್ರಮುಖ ಮಾಡೆಲ್‌ಗಳು",
     "topFeatures": "ಪ್ರಮುಖ ವೈಶಿಷ್ಟ್ಯಗಳು",
@@ -5094,7 +5094,33 @@
     "activeUsers": "ಸಕ್ರಿಯ ಬಳಕೆದಾರರು",
     "activeBots": "ಸಕ್ರಿಯ ಬಾಟ್‌ಗಳು",
     "activeBotsCount_one": "+ {{displayCount}} ಬಾಟ್",
-    "activeBotsCount_other": "+ {{displayCount}} ಬಾಟ್‌ಗಳು"
+    "activeBotsCount_other": "+ {{displayCount}} ಬಾಟ್‌ಗಳು",
+    "range1y": "1 ವರ್ಷ",
+    "periodPicker": "ಅವಧಿ",
+    "marketCost": "ಅಂದಾಜು ಮಾರುಕಟ್ಟೆ ವೆಚ್ಚ",
+    "avgMarketCostPerRequest": "ಸರಾಸರಿ ಮಾರುಕಟ್ಟೆ ವೆಚ್ಚ / ವಿನಂತಿ",
+    "granularity": {
+      "title": "ಸಮಯದ ವಿಭಜನೆ",
+      "day": "ದಿನ"
+    },
+    "costBasis": {
+      "title": "ವೆಚ್ಚದ ಆಧಾರ",
+      "cost": "ಬಿಲ್ ಮಾಡಿದ ವೆಚ್ಚ",
+      "market": "ಮಾರುಕಟ್ಟೆ ಅಂದಾಜು"
+    },
+    "metrics": {
+      "marketCostPerRequest": "ಅಂದಾಜು ಮಾರುಕಟ್ಟೆ ವೆಚ್ಚ / ವಿನಂತಿ",
+      "errorRate": "ದೋಷದ ದರ",
+      "avgLatencyMs": "ಸರಾಸರಿ ಲೇಟೆನ್ಸಿ",
+      "avgGenerationTimeMs": "ಸರಾಸರಿ ಉತ್ಪಾದನಾ ಸಮಯ",
+      "costPerRequest": "ವೆಚ್ಚ / ವಿನಂತಿ",
+      "tokensPerRequest": "ಟೋಕನ್‌ಗಳು / ವಿನಂತಿ",
+      "cacheHitRatio": "ಕ್ಯಾಶ್ ಹಿಟ್ ಅನುಪಾತ",
+      "outputInputRatio": "ಔಟ್‌ಪುಟ್ / ಇನ್‌ಪುಟ್ ಅನುಪಾತ"
+    },
+    "trend": {
+      "legend": "ಪ್ರವೃತ್ತಿ ಸರಣಿ"
+    }
   },
   "integrations": {
     "title": "ಏಕೀಕರಣಗಳು",

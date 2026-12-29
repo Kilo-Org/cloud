@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the dashboard, timeseries and table query contracts share one hook module */
 import { useQuery } from '@tanstack/react-query';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -7,6 +8,7 @@ import {
   type UsageDimension,
   type UsageFilters,
 } from '@/components/usage/usage-filters';
+import { type UsageMetric } from '@/components/usage/usage-trend-data';
 import {
   scopeIncludesUserDimension,
   type UsageScope,
@@ -20,9 +22,12 @@ import { useTRPC } from '@/lib/trpc';
 
 import {
   clampWindowToCoverage,
+  DEFAULT_USAGE_RANGE,
   endOfUtcDay,
   fillDailySeries,
   isSameUtcDay,
+  type UsageCostSource,
+  type UsageGranularity,
   type UsageRange,
   usageRangeWindow,
   type UsageWindow,
@@ -32,8 +37,7 @@ import {
 export type UsageTable = inferRouterOutputs<MobileRouter>['usageAnalytics']['getTable'];
 export type UsageTableRow = UsageTable['rows'][number];
 
-/** The three metrics the screen charts; the summary covers the rest. */
-export type UsageMetric = 'cost' | 'requests' | 'tokens';
+export type { UsageMetric };
 
 const COVERAGE_STALE_MS = 5 * 60 * 1000;
 
@@ -60,11 +64,18 @@ function usageTableGrouping(
   return groupBy as UsageDimension;
 }
 
-function scopeFilters(scope: UsageScope, window: UsageWindow) {
+// eslint-disable-next-line max-params -- the optional granularity and cost source stay positional for existing callers
+function scopeFilters(
+  scope: UsageScope,
+  window: UsageWindow,
+  granularity: UsageGranularity = 'day',
+  costSource: UsageCostSource = 'cost'
+) {
   // The screen flags missing history itself (`historyPartial`).
   return {
     ...window,
-    granularity: 'day' as const,
+    granularity,
+    costSource,
     allowPartialHistory: true,
     ...usageScopeQueryInput(scope),
   };
@@ -147,10 +158,13 @@ export function useUsageNow(): Date {
   return now;
 }
 
+// eslint-disable-next-line max-params -- the optional filters, granularity and cost source preserve the hook call contract
 function useUsageFiltersContext(
   scope: UsageScope,
   range: UsageRange,
-  activeFilters?: UsageFilters
+  activeFilters?: UsageFilters,
+  granularity: UsageGranularity = 'day',
+  costSource: UsageCostSource = 'cost'
 ) {
   const now = useUsageNow();
   // The window is memoized on the range and the moment it was measured: a
@@ -160,8 +174,8 @@ function useUsageFiltersContext(
   const filters = useMemo(() => {
     const filterInput =
       activeFilters === undefined ? EMPTY_FILTER_INPUT : toUsageAnalyticsFilterInput(activeFilters);
-    return { ...scopeFilters(scope, window), ...filterInput };
-  }, [scope, window, activeFilters]);
+    return { ...scopeFilters(scope, window, granularity, costSource), ...filterInput };
+  }, [scope, window, activeFilters, granularity, costSource]);
   return { window, filters };
 }
 
@@ -181,7 +195,7 @@ function useUsageCoverage(scope: UsageScope, window: UsageWindow, enabled = true
   const coveredWindow =
     coverage.data === undefined ? window : clampWindowToCoverage(window, coverageStart);
   const historyPartial = coverageHistoryPartial(window, coverage.data);
-  return { coverage, coverageStart, coveredWindow, historyPartial };
+  return { coverage, coverageData: coverage.data, coverageStart, coveredWindow, historyPartial };
 }
 
 /**
@@ -198,18 +212,27 @@ function useUsageCoverage(scope: UsageScope, window: UsageWindow, enabled = true
 export function useUsageAnalytics(
   scope: UsageScope,
   range: UsageRange,
-  metric: UsageMetric,
+  _metric: UsageMetric,
   activeFilters?: UsageFilters,
-  enabled = true
+  enabled = true,
+  costSource: UsageCostSource = 'cost'
 ) {
   const trpc = useTRPC();
-  const { window, filters } = useUsageFiltersContext(scope, range, activeFilters);
+  const { window, filters } = useUsageFiltersContext(
+    scope,
+    range,
+    activeFilters,
+    'day',
+    costSource
+  );
 
   const includesUsers = scopeIncludesUserDimension(scope);
   const dashboard = useQuery({
     ...trpc.usageAnalytics.getDashboard.queryOptions({
       ...filters,
-      metric,
+      // The summary and breakdowns stay pinned to billed cost per day so
+      // changing the trend metric, granularity or grouping never refetches them.
+      metric: 'cost',
       modelLimit: 10,
       featureLimit: 20,
       projectLimit: 10,
@@ -222,7 +245,7 @@ export function useUsageAnalytics(
     enabled,
   });
 
-  const { coverage, coverageStart, coveredWindow, historyPartial } = useUsageCoverage(
+  const { coverage, coverageData, coverageStart, coveredWindow, historyPartial } = useUsageCoverage(
     scope,
     window,
     enabled
@@ -252,6 +275,7 @@ export function useUsageAnalytics(
     points:
       timeseries &&
       (coveredWindow === null ? [] : fillDailySeries(coveredWindow, timeseries.timeseries)),
+    coverage: coverageData,
     coverageStart,
     historyPartial,
     models,
@@ -272,6 +296,103 @@ export function useUsageAnalytics(
       for (const query of queries) {
         void query.refetch();
       }
+    },
+  };
+}
+
+type UsageTimeseriesInput = Readonly<{
+  scope: UsageScope;
+  range: UsageRange;
+  granularity: UsageGranularity;
+  metric: UsageMetric;
+  costSource?: UsageCostSource;
+  splitBy?: UsageDimension | 'none' | null;
+  activeFilters?: UsageFilters;
+  enabled?: boolean;
+}>;
+
+function isUsageGranularity(
+  value: UsageGranularity | UsageMetric | undefined
+): value is UsageGranularity {
+  return value === 'hour' || value === 'day' || value === 'week' || value === 'month';
+}
+
+/**
+ * The trend series for one scope, period, granularity and metric. Kept separate
+ * from the consolidated dashboard read so changing the chart's metric,
+ * granularity or group-by only refetches the timeseries.
+ */
+// eslint-disable-next-line max-params -- the positional overloads preserve the existing hook call contract
+export function useUsageTimeseries(
+  first: UsageTimeseriesInput | UsageScope,
+  range?: UsageRange,
+  third?: UsageGranularity | UsageMetric,
+  fourth?: UsageGranularity | UsageMetric,
+  costSource: UsageCostSource = 'cost',
+  splitBy?: UsageDimension | 'none' | null,
+  activeFilters?: UsageFilters,
+  enabled = true
+) {
+  const thirdIsGranularity = isUsageGranularity(third);
+  const fourthIsGranularity = isUsageGranularity(fourth);
+  let positionalGranularity: UsageGranularity = 'day';
+  if (thirdIsGranularity) {
+    positionalGranularity = third;
+  } else if (fourthIsGranularity) {
+    positionalGranularity = fourth;
+  }
+  let positionalMetric: UsageMetric = 'cost';
+  if (third !== undefined && !thirdIsGranularity) {
+    positionalMetric = third;
+  } else if (fourth !== undefined && !fourthIsGranularity) {
+    positionalMetric = fourth;
+  }
+  const args: UsageTimeseriesInput =
+    'scope' in first
+      ? first
+      : {
+          scope: first,
+          range: range ?? DEFAULT_USAGE_RANGE,
+          granularity: positionalGranularity,
+          metric: positionalMetric,
+          costSource,
+          splitBy,
+          activeFilters,
+          enabled,
+        };
+  const trpc = useTRPC();
+  const { window, filters } = useUsageFiltersContext(
+    args.scope,
+    args.range,
+    args.activeFilters,
+    args.granularity,
+    args.costSource ?? 'cost'
+  );
+  const resolvedSplitBy =
+    args.splitBy === undefined || args.splitBy === null || args.splitBy === 'none'
+      ? undefined
+      : args.splitBy;
+  const query = useQuery({
+    ...trpc.usageAnalytics.getTimeseries.queryOptions({
+      ...filters,
+      metric: args.metric,
+      ...(resolvedSplitBy === undefined ? {} : { splitBy: resolvedSplitBy }),
+    }),
+    ...SETTLE_WHILE_OFFLINE,
+    enabled: args.enabled ?? true,
+  });
+  const coverage = useUsageCoverage(args.scope, window, args.enabled ?? true);
+  return {
+    data: query.data,
+    timeseries: query.data?.timeseries,
+    effectiveGranularity: query.data?.effectiveGranularity,
+    coverage: coverage.coverageData,
+    window,
+    error: query.error ?? null,
+    isLoading: query.isPending,
+    isFetching: query.isFetching,
+    refetch: () => {
+      void query.refetch();
     },
   };
 }

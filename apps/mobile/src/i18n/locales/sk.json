@@ -5204,7 +5204,7 @@
     "rangePicker": "Časové obdobie",
     "range90d": "90 dní",
     "metricPicker": "Metrika grafu",
-    "chartA11y": "{{metric}} za deň",
+    "chartA11y": "{{metric}} za {{granularity}}",
     "avgCostPerRequest": "Priem. cena / požiadavka",
     "topModels": "Najpoužívanejšie modely",
     "topFeatures": "Najpoužívanejšie funkcie",
@@ -5286,7 +5286,33 @@
     "activeBotsCount_one": "+ {{displayCount}} robot",
     "activeBotsCount_few": "+ {{displayCount}} roboti",
     "activeBotsCount_many": "+ {{displayCount}} robota",
-    "activeBotsCount_other": "+ {{displayCount}} robotov"
+    "activeBotsCount_other": "+ {{displayCount}} robotov",
+    "range1y": "1 rok",
+    "periodPicker": "Obdobie",
+    "marketCost": "Odhadované trhové náklady",
+    "avgMarketCostPerRequest": "Priem. trhové náklady / požiadavka",
+    "granularity": {
+      "title": "Granularita",
+      "day": "Deň"
+    },
+    "costBasis": {
+      "title": "Základ nákladov",
+      "cost": "Účtované náklady",
+      "market": "Trhový odhad"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Odhadované trhové náklady / požiadavka",
+      "errorRate": "Miera chýb",
+      "avgLatencyMs": "Priem. latencia",
+      "avgGenerationTimeMs": "Priem. čas generovania",
+      "costPerRequest": "Cena / požiadavka",
+      "tokensPerRequest": "Tokeny / požiadavka",
+      "cacheHitRatio": "Pomer zásahov vyrovnávacej pamäte",
+      "outputInputRatio": "Pomer výstupu / vstupu"
+    },
+    "trend": {
+      "legend": "Séria trendu"
+    }
   },
   "integrations": {
     "title": "Integrácie",

@@ -5109,7 +5109,7 @@
     "rangePicker": "Intervallo di tempo",
     "range90d": "90 giorni",
     "metricPicker": "Metrica del grafico",
-    "chartA11y": "{{metric}} al giorno",
+    "chartA11y": "{{metric}} per {{granularity}}",
     "avgCostPerRequest": "Costo medio / rich.",
     "topModels": "Modelli più usati",
     "topFeatures": "Funzionalità più usate",
@@ -5190,7 +5190,33 @@
     "activeBots": "Bot attivi",
     "activeBotsCount_one": "+ {{displayCount}} bot attivo",
     "activeBotsCount_many": "+ {{displayCount}} bot attivi",
-    "activeBotsCount_other": "+ {{displayCount}} bot attivi"
+    "activeBotsCount_other": "+ {{displayCount}} bot attivi",
+    "range1y": "1 anno",
+    "periodPicker": "Periodo",
+    "marketCost": "Costo di mercato stimato",
+    "avgMarketCostPerRequest": "Costo medio di mercato / rich",
+    "granularity": {
+      "title": "Granularità",
+      "day": "Giorno"
+    },
+    "costBasis": {
+      "title": "Base di costo",
+      "cost": "Costo fatturato",
+      "market": "Stima di mercato"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Costo di mercato stimato / richiesta",
+      "errorRate": "Tasso di errore",
+      "avgLatencyMs": "Latenza media",
+      "avgGenerationTimeMs": "Tempo medio di generazione",
+      "costPerRequest": "Costo / richiesta",
+      "tokensPerRequest": "Token / richiesta",
+      "cacheHitRatio": "Rapporto cache hit",
+      "outputInputRatio": "Rapporto output / input"
+    },
+    "trend": {
+      "legend": "Serie di trend"
+    }
   },
   "integrations": {
     "title": "Integrazioni",

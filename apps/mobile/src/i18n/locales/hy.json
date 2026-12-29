@@ -5014,7 +5014,7 @@
     "rangePicker": "Ժամանակահատված",
     "range90d": "90 օր",
     "metricPicker": "Գծապատկերի ցուցանիշ",
-    "chartA11y": "{{metric}}՝ ըստ օրերի",
+    "chartA11y": "{{metric}}՝ ըստ {{granularity}}",
     "avgCostPerRequest": "Միջին արժեք / հարցում",
     "topModels": "Առաջատար մոդելներ",
     "topFeatures": "Առաջատար գործառույթներ",
@@ -5094,7 +5094,33 @@
     "activeUsers": "Ակտիվ օգտվողներ",
     "activeBots": "Ակտիվ բոտեր",
     "activeBotsCount_one": "+ {{displayCount}} բոտ",
-    "activeBotsCount_other": "+ {{displayCount}} բոտ"
+    "activeBotsCount_other": "+ {{displayCount}} բոտ",
+    "range1y": "1 տարի",
+    "periodPicker": "Ժամանակահատված",
+    "marketCost": "Մոտավոր շուկայական արժեք",
+    "avgMarketCostPerRequest": "Միջին շուկայական արժեք / հարցում",
+    "granularity": {
+      "title": "Պարբերականություն",
+      "day": "Օրական"
+    },
+    "costBasis": {
+      "title": "Արժեքի հիմք",
+      "cost": "Հաշվարկված արժեք",
+      "market": "Շուկայական գնահատում"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Մոտավոր շուկայական արժեք / հարցում",
+      "errorRate": "Սխալների մակարդակ",
+      "avgLatencyMs": "Միջին ուշացում",
+      "avgGenerationTimeMs": "Միջին գեներացման ժամանակ",
+      "costPerRequest": "Արժեք / հարցում",
+      "tokensPerRequest": "Տոկեններ / հարցում",
+      "cacheHitRatio": "Քեշի հիթերի հարաբերակցություն",
+      "outputInputRatio": "Ելքի / մուտքի հարաբերակցություն"
+    },
+    "trend": {
+      "legend": "Միտման շարք"
+    }
   },
   "integrations": {
     "title": "Ինտեգրումներ",

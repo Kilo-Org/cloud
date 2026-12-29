@@ -5204,7 +5204,7 @@
     "rangePicker": "Zakres czasu",
     "range90d": "90 dni",
     "metricPicker": "Metryka wykresu",
-    "chartA11y": "{{metric}} na dzień",
+    "chartA11y": "{{metric}} według {{granularity}}",
     "avgCostPerRequest": "Śr. koszt / żądanie",
     "topModels": "Najczęściej używane modele",
     "topFeatures": "Najczęściej używane funkcje",
@@ -5286,7 +5286,33 @@
     "activeBotsCount_one": "+ {{displayCount}} aktywny bot",
     "activeBotsCount_few": "+ {{displayCount}} boty",
     "activeBotsCount_many": "+ {{displayCount}} botów",
-    "activeBotsCount_other": "+ {{displayCount}} bota"
+    "activeBotsCount_other": "+ {{displayCount}} bota",
+    "range1y": "1 rok",
+    "periodPicker": "Okres",
+    "marketCost": "Szacowany koszt rynkowy",
+    "avgMarketCostPerRequest": "Śr. koszt rynkowy / żądanie",
+    "granularity": {
+      "title": "Szczegółowość",
+      "day": "Dzień"
+    },
+    "costBasis": {
+      "title": "Podstawa kosztu",
+      "cost": "Rozliczony koszt",
+      "market": "Szacunek rynkowy"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Szacowany koszt rynkowy / żądanie",
+      "errorRate": "Współczynnik błędów",
+      "avgLatencyMs": "Śr. opóźnienie",
+      "avgGenerationTimeMs": "Śr. czas generowania",
+      "costPerRequest": "Koszt / żądanie",
+      "tokensPerRequest": "Tokeny / żądanie",
+      "cacheHitRatio": "Współczynnik trafień pamięci podręcznej",
+      "outputInputRatio": "Stosunek wyjścia do wejścia"
+    },
+    "trend": {
+      "legend": "Serie trendu"
+    }
   },
   "integrations": {
     "title": "Integracje",

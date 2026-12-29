@@ -5204,7 +5204,7 @@
     "rangePicker": "Laikotarpis",
     "range90d": "90 dienų",
     "metricPicker": "Diagramos metrika",
-    "chartA11y": "{{metric}} per dieną",
+    "chartA11y": "{{metric}} pagal {{granularity}}",
     "avgCostPerRequest": "Vid. kaina / užkl.",
     "topModels": "Populiariausi modeliai",
     "topFeatures": "Populiariausios funkcijos",
@@ -5286,7 +5286,33 @@
     "activeBotsCount_one": "+ {{displayCount}} botas",
     "activeBotsCount_few": "+ {{displayCount}} botai",
     "activeBotsCount_many": "+ {{displayCount}} botų",
-    "activeBotsCount_other": "+ {{displayCount}} botų"
+    "activeBotsCount_other": "+ {{displayCount}} botų",
+    "range1y": "1 metai",
+    "periodPicker": "Laikotarpis",
+    "marketCost": "Įvertinta rinkos kaina",
+    "avgMarketCostPerRequest": "Vid. rinkos kaina / užklausą",
+    "granularity": {
+      "title": "Detalumas",
+      "day": "Diena"
+    },
+    "costBasis": {
+      "title": "Kainos pagrindas",
+      "cost": "Sąskaitoje nurodyta kaina",
+      "market": "Rinkos įvertinimas"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Įvertinta rinkos kaina / užklausą",
+      "errorRate": "Klaidų dažnis",
+      "avgLatencyMs": "Vid. delsa",
+      "avgGenerationTimeMs": "Vid. generavimo laikas",
+      "costPerRequest": "Kaina / užklausą",
+      "tokensPerRequest": "Žetonai / užklausą",
+      "cacheHitRatio": "Talpyklos pataikymų santykis",
+      "outputInputRatio": "Išvesties / įvesties santykis"
+    },
+    "trend": {
+      "legend": "Tendencijos serija"
+    }
   },
   "integrations": {
     "title": "Integracijos",

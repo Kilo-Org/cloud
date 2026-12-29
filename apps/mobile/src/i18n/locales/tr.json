@@ -5014,7 +5014,7 @@
     "rangePicker": "Zaman aralığı",
     "range90d": "90 gün",
     "metricPicker": "Grafik ölçütü",
-    "chartA11y": "Günlük {{metric}}",
+    "chartA11y": "{{granularity}} bazında {{metric}}",
     "avgCostPerRequest": "Ort. maliyet / istek",
     "topModels": "En çok kullanılan modeller",
     "topFeatures": "En çok kullanılan özellikler",
@@ -5094,7 +5094,33 @@
     "activeUsers": "Aktif kullanıcılar",
     "activeBots": "Aktif botlar",
     "activeBotsCount_one": "+ {{displayCount}} adet bot",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "range1y": "1 yıl",
+    "periodPicker": "Dönem",
+    "marketCost": "Tahmini Piyasa Maliyeti",
+    "avgMarketCostPerRequest": "Ort. piyasa maliyeti / istek",
+    "granularity": {
+      "title": "Ayrıntı düzeyi",
+      "day": "Gün"
+    },
+    "costBasis": {
+      "title": "Maliyet esası",
+      "cost": "Faturalanan maliyet",
+      "market": "Piyasa tahmini"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Tahmini Piyasa Maliyeti / İstek",
+      "errorRate": "Hata oranı",
+      "avgLatencyMs": "Ort. gecikme",
+      "avgGenerationTimeMs": "Ort. oluşturma süresi",
+      "costPerRequest": "Maliyet / istek",
+      "tokensPerRequest": "Token / istek",
+      "cacheHitRatio": "Önbellek isabet oranı",
+      "outputInputRatio": "Çıktı / girdi oranı"
+    },
+    "trend": {
+      "legend": "Eğilim serisi"
+    }
   },
   "integrations": {
     "title": "Entegrasyonlar",

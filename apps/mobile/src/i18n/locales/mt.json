@@ -5299,7 +5299,7 @@
     "rangePicker": "Medda ta' żmien",
     "range90d": "90 jum",
     "metricPicker": "Metrika tal-grafika",
-    "chartA11y": "{{metric}} kuljum",
+    "chartA11y": "{{metric}} skont {{granularity}}",
     "avgCostPerRequest": "Spiża medja / talba",
     "topModels": "Il-mudelli l-aktar użati",
     "topFeatures": "Il-funzjonijiet l-aktar użati",
@@ -5382,7 +5382,33 @@
     "activeBotsCount_two": "+ {{displayCount}} botijiet",
     "activeBotsCount_few": "+ {{displayCount}} botijiet",
     "activeBotsCount_many": "+ {{displayCount}} bot",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "range1y": "1 sena",
+    "periodPicker": "Perjodu",
+    "marketCost": "Spiża tas-suq stmata",
+    "avgMarketCostPerRequest": "Spiża tas-suq medja / talba",
+    "granularity": {
+      "title": "Granularità",
+      "day": "Jum"
+    },
+    "costBasis": {
+      "title": "Bażi tal-ispiża",
+      "cost": "Spiża fatturata",
+      "market": "Stima tas-suq"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Spiża tas-suq stmata / talba",
+      "errorRate": "Rata tal-iżbalji",
+      "avgLatencyMs": "Latenza medja",
+      "avgGenerationTimeMs": "Ħin medju tal-ġenerazzjoni",
+      "costPerRequest": "Spiża / talba",
+      "tokensPerRequest": "Unitajiet tat-test / talba",
+      "cacheHitRatio": "Proporzjon ta' hits fil-cache",
+      "outputInputRatio": "Proporzjon output / input"
+    },
+    "trend": {
+      "legend": "Serje tat-tendenza"
+    }
   },
   "integrations": {
     "title": "Integrazzjonijiet",

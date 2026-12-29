@@ -122,6 +122,7 @@ vi.mock('@/components/ui/icon-button', () => ({ IconButton: 'IconButton' }));
 vi.mock('@/components/ui/icons', () => ({
   ChevronDown: 'ChevronDown',
   ChevronUp: 'ChevronUp',
+  Clock: 'Clock',
   Download: 'Download',
   Plus: 'Plus',
   Rows3: 'Rows3',
@@ -141,6 +142,9 @@ vi.mock('@/components/ui/row-skeleton', () => ({ RowSkeleton: 'RowSkeleton' }));
 vi.mock('@/components/ui/section-header', () => ({ SectionHeader: 'SectionHeader' }));
 vi.mock('@/components/ui/segmented-control', () => ({
   SegmentedControl: 'SegmentedControl',
+}));
+vi.mock('@/components/usage/usage-option-picker', () => ({
+  UsageOptionPicker: 'UsageOptionPicker',
 }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('react-native', () => ({
@@ -802,9 +806,17 @@ describe('UsageBreakdownScreen connected export and scope', () => {
     expect(tableState.calls.at(-1)).toEqual([{ kind: 'personal' }, '7d', 'none', filters]);
     const rangePicker = ui.renderer.root.find(
       node =>
-        Object.is(node.type, 'SegmentedControl') &&
-        node.props.accessibilityLabel === i18n.t('usage.rangePicker')
+        Object.is(node.type, 'UsageOptionPicker') &&
+        node.props.testID === 'usage-breakdown-range-picker'
     );
+    expect((rangePicker.props.options as { value: string }[]).map(option => option.value)).toEqual([
+      'today',
+      'yesterday',
+      '7d',
+      '30d',
+      '90d',
+      '1y',
+    ]);
     act(() => {
       (rangePicker.props.onChange as (value: string) => void)('90d');
     });

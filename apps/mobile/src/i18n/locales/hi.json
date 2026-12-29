@@ -5015,7 +5015,7 @@
     "rangePicker": "समय अवधि",
     "range90d": "90 दिन",
     "metricPicker": "चार्ट मीट्रिक",
-    "chartA11y": "प्रति दिन {{metric}}",
+    "chartA11y": "{{granularity}} के अनुसार {{metric}}",
     "avgCostPerRequest": "औसत लागत / अनुरोध",
     "topModels": "शीर्ष मॉडल",
     "topFeatures": "शीर्ष सुविधाएँ",
@@ -5095,7 +5095,33 @@
     "activeUsers": "सक्रिय उपयोगकर्ता",
     "activeBots": "सक्रिय बॉट",
     "activeBotsCount_one": "+ {{displayCount}} बॉट",
-    "activeBotsCount_other": "+ {{displayCount}} बॉट"
+    "activeBotsCount_other": "+ {{displayCount}} बॉट",
+    "range1y": "1 वर्ष",
+    "periodPicker": "अवधि",
+    "marketCost": "अनुमानित बाज़ार लागत",
+    "avgMarketCostPerRequest": "औसत बाज़ार लागत / अनुरोध",
+    "granularity": {
+      "title": "समय इकाई",
+      "day": "दिन"
+    },
+    "costBasis": {
+      "title": "लागत आधार",
+      "cost": "बिल की गई लागत",
+      "market": "बाज़ार अनुमान"
+    },
+    "metrics": {
+      "marketCostPerRequest": "अनुमानित बाज़ार लागत / अनुरोध",
+      "errorRate": "त्रुटि दर",
+      "avgLatencyMs": "औसत लेटेंसी",
+      "avgGenerationTimeMs": "औसत जनरेशन समय",
+      "costPerRequest": "लागत / अनुरोध",
+      "tokensPerRequest": "टोकन / अनुरोध",
+      "cacheHitRatio": "कैश हिट अनुपात",
+      "outputInputRatio": "आउटपुट / इनपुट अनुपात"
+    },
+    "trend": {
+      "legend": "रुझान श्रृंखला"
+    }
   },
   "integrations": {
     "title": "इंटीग्रेशन",

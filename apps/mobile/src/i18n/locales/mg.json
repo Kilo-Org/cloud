@@ -5014,7 +5014,7 @@
     "rangePicker": "Elanelam-potoana",
     "range90d": "90 andro",
     "metricPicker": "Refy amin'ny kisary",
-    "chartA11y": "{{metric}} isan'andro",
+    "chartA11y": "{{metric}} isaky ny {{granularity}}",
     "avgCostPerRequest": "Sarany antonony / fangatahana",
     "topModels": "Modely be ampiasaina",
     "topFeatures": "Endri-javatra be ampiasaina",
@@ -5094,7 +5094,33 @@
     "activeUsers": "Mpampiasa mavitrika",
     "activeBots": "Bota mavitrika",
     "activeBotsCount_one": "+ {{displayCount}} bota",
-    "activeBotsCount_other": "+ {{displayCount}} bota"
+    "activeBotsCount_other": "+ {{displayCount}} bota",
+    "range1y": "1 taona",
+    "periodPicker": "Fe-potoana",
+    "marketCost": "Saran'ny tsena tombanana",
+    "avgMarketCostPerRequest": "Saran'ny tsena antonony / fangatahana",
+    "granularity": {
+      "title": "Fizarana ara-potoana",
+      "day": "Andro"
+    },
+    "costBasis": {
+      "title": "Fototry ny sara",
+      "cost": "Sara voaloa",
+      "market": "Tombanana amin'ny tsena"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Saran'ny tsena tombanana / fangatahana",
+      "errorRate": "Tahan'ny fahadisoana",
+      "avgLatencyMs": "Fahatarana antonony",
+      "avgGenerationTimeMs": "Fotoana famokarana antonony",
+      "costPerRequest": "Sara / fangatahana",
+      "tokensPerRequest": "Sombin-tsoratra / fangatahana",
+      "cacheHitRatio": "Tahan'ny fahazoana cache",
+      "outputInputRatio": "Tahan'ny vokatra / fidirana"
+    },
+    "trend": {
+      "legend": "Andiany fironana"
+    }
   },
   "integrations": {
     "title": "Fampifandraisana",

@@ -5014,7 +5014,7 @@
     "rangePicker": "कालावधी",
     "range90d": "90 दिवस",
     "metricPicker": "चार्ट मेट्रिक",
-    "chartA11y": "प्रतिदिन {{metric}}",
+    "chartA11y": "{{granularity}} नुसार {{metric}}",
     "avgCostPerRequest": "सरासरी खर्च / विनंती",
     "topModels": "आघाडीची मॉडेल",
     "topFeatures": "आघाडीची वैशिष्ट्ये",
@@ -5094,7 +5094,33 @@
     "activeUsers": "सक्रिय वापरकर्ते",
     "activeBots": "सक्रिय बॉट",
     "activeBotsCount_one": "+ {{displayCount}} बॉट",
-    "activeBotsCount_other": "+ {{displayCount}} बॉट्स"
+    "activeBotsCount_other": "+ {{displayCount}} बॉट्स",
+    "range1y": "1 वर्ष",
+    "periodPicker": "कालावधी",
+    "marketCost": "अंदाजित बाजार खर्च",
+    "avgMarketCostPerRequest": "सरासरी बाजार खर्च / विनंती",
+    "granularity": {
+      "title": "सूक्ष्मता",
+      "day": "दिवस"
+    },
+    "costBasis": {
+      "title": "खर्चाचा आधार",
+      "cost": "बिल केलेला खर्च",
+      "market": "बाजार अंदाज"
+    },
+    "metrics": {
+      "marketCostPerRequest": "अंदाजित बाजार खर्च / विनंती",
+      "errorRate": "त्रुटी दर",
+      "avgLatencyMs": "सरासरी विलंब",
+      "avgGenerationTimeMs": "सरासरी निर्मिती वेळ",
+      "costPerRequest": "खर्च / विनंती",
+      "tokensPerRequest": "टोकन / विनंती",
+      "cacheHitRatio": "कॅश हिट प्रमाण",
+      "outputInputRatio": "आउटपुट / इनपुट प्रमाण"
+    },
+    "trend": {
+      "legend": "ट्रेंड मालिका"
+    }
   },
   "integrations": {
     "title": "इंटिग्रेशन्स",

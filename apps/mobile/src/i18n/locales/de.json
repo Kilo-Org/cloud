@@ -5014,7 +5014,7 @@
     "rangePicker": "Zeitraum",
     "range90d": "90 Tage",
     "metricPicker": "Diagramm-Kennzahl",
-    "chartA11y": "{{metric}} pro Tag",
+    "chartA11y": "{{metric}} pro {{granularity}}",
     "avgCostPerRequest": "Ø Kosten/Anfrage",
     "topModels": "Top-Modelle",
     "topFeatures": "Top-Funktionen",
@@ -5094,7 +5094,33 @@
     "activeUsers": "Aktive Nutzer",
     "activeBots": "Aktive Bots",
     "activeBotsCount_one": "+ {{displayCount}} Bot",
-    "activeBotsCount_other": "+ {{displayCount}} Bots"
+    "activeBotsCount_other": "+ {{displayCount}} Bots",
+    "range1y": "1 Jahr",
+    "periodPicker": "Zeitraum",
+    "marketCost": "Geschätzte Marktkosten",
+    "avgMarketCostPerRequest": "Ø Marktkosten/Anfrage",
+    "granularity": {
+      "title": "Granularität",
+      "day": "Tag"
+    },
+    "costBasis": {
+      "title": "Kostenbasis",
+      "cost": "Abgerechnete Kosten",
+      "market": "Marktschätzung"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Geschätzte Marktkosten/Anfrage",
+      "errorRate": "Fehlerrate",
+      "avgLatencyMs": "Ø Latenz",
+      "avgGenerationTimeMs": "Ø Generierungszeit",
+      "costPerRequest": "Kosten/Anfrage",
+      "tokensPerRequest": "Tokens/Anfrage",
+      "cacheHitRatio": "Cache-Trefferquote",
+      "outputInputRatio": "Output-/Input-Verhältnis"
+    },
+    "trend": {
+      "legend": "Trendreihen"
+    }
   },
   "integrations": {
     "title": "Integrationen",

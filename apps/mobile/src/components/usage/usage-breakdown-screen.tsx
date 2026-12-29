@@ -23,12 +23,11 @@ import { ActivityIndicator } from '@/components/ui/activity-indicator';
 import { Button } from '@/components/ui/button';
 import { FilterChip } from '@/components/ui/filter-chip';
 import { IconButton } from '@/components/ui/icon-button';
-import { ChevronDown, ChevronUp, Download, Rows3 } from '@/components/ui/icons';
+import { ChevronDown, ChevronUp, Clock, Download, Rows3 } from '@/components/ui/icons';
 import { RowFrame } from '@/components/ui/row-frame';
 import { RowGroupItem, rowGroupPosition } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { SectionHeader } from '@/components/ui/section-header';
-import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Text } from '@/components/ui/text';
 import { tabEntryA11y } from '@/lib/a11y/tab-entry';
 import { formatCalendarDate, formatNumber } from '@/lib/format';
@@ -60,6 +59,7 @@ import { exportUsageTableCsv } from './usage-csv-export';
 import { selectUsageErrorView } from './usage-error-view';
 import { UsageActiveFilters } from './usage-filters-bar';
 import { formatUsageCost } from './usage-format';
+import { UsageOptionPicker } from './usage-option-picker';
 import {
   type ActiveUsageFilter,
   activeUsageFilters,
@@ -410,11 +410,13 @@ export function UsageBreakdownView({
       <View style={sideInsetStyle}>
         <View className="gap-2 px-4 pt-3 pb-2">
           <View className="gap-2">
-            <SegmentedControl
-              options={rangeOptions}
+            <UsageOptionPicker
+              icon={Clock}
+              title={t('usage.periodPicker')}
               value={range}
+              options={rangeOptions}
               onChange={onRangeChange}
-              accessibilityLabel={t('usage.rangePicker')}
+              testID="usage-breakdown-range-picker"
             />
             {scope.kind === 'organization' && !scope.orgWide && (
               <Text variant="caption">{t('usage.orgSelfNotice')}</Text>

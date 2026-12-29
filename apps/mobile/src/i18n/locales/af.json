@@ -5014,7 +5014,7 @@
     "rangePicker": "Tydperk",
     "range90d": "90 dae",
     "metricPicker": "Grafiekmaatstaf",
-    "chartA11y": "{{metric}} per dag",
+    "chartA11y": "{{metric}} per {{granularity}}",
     "avgCostPerRequest": "Gem. koste / versoek",
     "topModels": "Topmodelle",
     "topFeatures": "Topfunksies",
@@ -5094,7 +5094,33 @@
     "activeUsers": "Aktiewe gebruikers",
     "activeBots": "Aktiewe botte",
     "activeBotsCount_one": "+ nog {{displayCount}} bot",
-    "activeBotsCount_other": "+ nog {{displayCount}} botte"
+    "activeBotsCount_other": "+ nog {{displayCount}} botte",
+    "range1y": "1 jaar",
+    "periodPicker": "Tydperk",
+    "marketCost": "Beraamde markkoste",
+    "avgMarketCostPerRequest": "Gem. markkoste / versoek",
+    "granularity": {
+      "title": "Granulariteit",
+      "day": "Dag"
+    },
+    "costBasis": {
+      "title": "Kostebasis",
+      "cost": "Gefaktureerde koste",
+      "market": "Markberaming"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Beraamde markkoste / versoek",
+      "errorRate": "Foutkoers",
+      "avgLatencyMs": "Gem. latensie",
+      "avgGenerationTimeMs": "Gem. genereringstyd",
+      "costPerRequest": "Koste / versoek",
+      "tokensPerRequest": "Tekens / versoek",
+      "cacheHitRatio": "Kas-trefferverhouding",
+      "outputInputRatio": "Uitset / inset-verhouding"
+    },
+    "trend": {
+      "legend": "Trendreeks"
+    }
   },
   "integrations": {
     "title": "Integrasies",

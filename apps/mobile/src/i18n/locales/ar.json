@@ -5394,7 +5394,7 @@
     "rangePicker": "النطاق الزمني",
     "range90d": "90 يومًا",
     "metricPicker": "مقياس المخطط",
-    "chartA11y": "{{metric}} يوميًا",
+    "chartA11y": "{{metric}} حسب {{granularity}}",
     "avgCostPerRequest": "متوسط تكلفة الطلب",
     "topModels": "أكثر النماذج استخدامًا",
     "topFeatures": "أكثر الميزات استخدامًا",
@@ -5478,7 +5478,33 @@
     "activeBotsCount_two": "+ {{displayCount}} بوتان",
     "activeBotsCount_few": "+ {{displayCount}} بوتات",
     "activeBotsCount_many": "+ {{displayCount}} بوتًا",
-    "activeBotsCount_other": "+ {{displayCount}} بوت"
+    "activeBotsCount_other": "+ {{displayCount}} بوت",
+    "range1y": "سنة واحدة",
+    "periodPicker": "الفترة",
+    "marketCost": "تكلفة السوق التقديرية",
+    "avgMarketCostPerRequest": "متوسط تكلفة السوق لكل طلب",
+    "granularity": {
+      "title": "الوحدة الزمنية",
+      "day": "يوم"
+    },
+    "costBasis": {
+      "title": "أساس التكلفة",
+      "cost": "التكلفة المفوترة",
+      "market": "تقدير السوق"
+    },
+    "metrics": {
+      "marketCostPerRequest": "تكلفة السوق التقديرية لكل طلب",
+      "errorRate": "معدل الأخطاء",
+      "avgLatencyMs": "متوسط زمن الاستجابة",
+      "avgGenerationTimeMs": "متوسط زمن التوليد",
+      "costPerRequest": "التكلفة لكل طلب",
+      "tokensPerRequest": "الرموز لكل طلب",
+      "cacheHitRatio": "نسبة إصابة الذاكرة المؤقتة",
+      "outputInputRatio": "نسبة الإخراج إلى الإدخال"
+    },
+    "trend": {
+      "legend": "سلسلة الاتجاه"
+    }
   },
   "integrations": {
     "title": "التكاملات",

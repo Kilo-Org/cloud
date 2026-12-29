@@ -5109,7 +5109,7 @@
     "rangePicker": "Vremenski period",
     "range90d": "90 dana",
     "metricPicker": "Metrika grafikona",
-    "chartA11y": "{{metric}} po danu",
+    "chartA11y": "{{metric}} po {{granularity}}",
     "avgCostPerRequest": "Prosj. trošak / zahtjev",
     "topModels": "Najčešći modeli",
     "topFeatures": "Najčešće funkcije",
@@ -5190,7 +5190,33 @@
     "activeBots": "Aktivni botovi",
     "activeBotsCount_one": "+ {{displayCount}} dodatni bot",
     "activeBotsCount_few": "+ {{displayCount}} bota",
-    "activeBotsCount_other": "+ {{displayCount}} botova"
+    "activeBotsCount_other": "+ {{displayCount}} botova",
+    "range1y": "1 godina",
+    "periodPicker": "Period",
+    "marketCost": "Procijenjeni tržišni trošak",
+    "avgMarketCostPerRequest": "Prosj. tržišni trošak / zahtjev",
+    "granularity": {
+      "title": "Granularnost",
+      "day": "Dan"
+    },
+    "costBasis": {
+      "title": "Osnova troška",
+      "cost": "Naplaćeni trošak",
+      "market": "Tržišna procjena"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Procijenjeni tržišni trošak / zahtjev",
+      "errorRate": "Stopa grešaka",
+      "avgLatencyMs": "Prosj. latencija",
+      "avgGenerationTimeMs": "Prosj. vrijeme generisanja",
+      "costPerRequest": "Trošak / zahtjev",
+      "tokensPerRequest": "Tokeni / zahtjev",
+      "cacheHitRatio": "Omjer pogodaka keša",
+      "outputInputRatio": "Omjer izlaza / ulaza"
+    },
+    "trend": {
+      "legend": "Serija trenda"
+    }
   },
   "integrations": {
     "title": "Integracije",

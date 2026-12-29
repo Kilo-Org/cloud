@@ -5204,7 +5204,7 @@
     "rangePicker": "Период",
     "range90d": "90 дней",
     "metricPicker": "Показатель графика",
-    "chartA11y": "{{metric}} по дням",
+    "chartA11y": "{{metric}} по {{granularity}}",
     "avgCostPerRequest": "Ср. стоимость запроса",
     "topModels": "Топ моделей",
     "topFeatures": "Топ функций",
@@ -5286,7 +5286,33 @@
     "activeBotsCount_one": "+ {{displayCount}} бот",
     "activeBotsCount_few": "+ {{displayCount}} бота",
     "activeBotsCount_many": "+ {{displayCount}} ботов",
-    "activeBotsCount_other": "+ {{displayCount}} ботов"
+    "activeBotsCount_other": "+ {{displayCount}} ботов",
+    "range1y": "1 год",
+    "periodPicker": "Период",
+    "marketCost": "Оценочная рыночная стоимость",
+    "avgMarketCostPerRequest": "Ср. рыночная стоимость / запрос",
+    "granularity": {
+      "title": "Гранулярность",
+      "day": "День"
+    },
+    "costBasis": {
+      "title": "База расчёта стоимости",
+      "cost": "Списанная стоимость",
+      "market": "Рыночная оценка"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Оценочная рыночная стоимость / запрос",
+      "errorRate": "Частота ошибок",
+      "avgLatencyMs": "Ср. задержка",
+      "avgGenerationTimeMs": "Ср. время генерации",
+      "costPerRequest": "Стоимость / запрос",
+      "tokensPerRequest": "Токены / запрос",
+      "cacheHitRatio": "Доля попаданий в кэш",
+      "outputInputRatio": "Соотношение выход / вход"
+    },
+    "trend": {
+      "legend": "Серии тренда"
+    }
   },
   "integrations": {
     "title": "Интеграции",

@@ -5014,7 +5014,7 @@
     "rangePicker": "Tidsperiod",
     "range90d": "90 dagar",
     "metricPicker": "Mätvärde i diagram",
-    "chartA11y": "{{metric}} per dag",
+    "chartA11y": "{{metric}} per {{granularity}}",
     "avgCostPerRequest": "Snittkostnad / begäran",
     "topModels": "Mest använda modeller",
     "topFeatures": "Mest använda funktioner",
@@ -5094,7 +5094,33 @@
     "activeUsers": "Aktiva användare",
     "activeBots": "Aktiva botar",
     "activeBotsCount_one": "+{{displayCount}} bot",
-    "activeBotsCount_other": "+ {{displayCount}} botar"
+    "activeBotsCount_other": "+ {{displayCount}} botar",
+    "range1y": "1 år",
+    "periodPicker": "Tidsperiod",
+    "marketCost": "Uppskattad marknadskostnad",
+    "avgMarketCostPerRequest": "Snittmarknadskostnad / begäran",
+    "granularity": {
+      "title": "Granularitet",
+      "day": "Dag"
+    },
+    "costBasis": {
+      "title": "Kostnadsgrund",
+      "cost": "Fakturerad kostnad",
+      "market": "Marknadsuppskattning"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Uppskattad marknadskostnad / begäran",
+      "errorRate": "Felfrekvens",
+      "avgLatencyMs": "Snittlatens",
+      "avgGenerationTimeMs": "Snittgenereringstid",
+      "costPerRequest": "Kostnad / begäran",
+      "tokensPerRequest": "Token / begäran",
+      "cacheHitRatio": "Cacheträffkvot",
+      "outputInputRatio": "Utdata / indata-kvot"
+    },
+    "trend": {
+      "legend": "Trendserier"
+    }
   },
   "integrations": {
     "title": "Integrationer",

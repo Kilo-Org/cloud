@@ -13,6 +13,7 @@ import {
   useUsageAnalytics,
   useUsageFilterSuggestions,
   useUsageTable,
+  useUsageTimeseries,
 } from '@/lib/hooks/use-usage-analytics';
 import { renderWithProviders } from '@/test/render-with-providers';
 import { act } from '@/test/renderer';
@@ -41,7 +42,7 @@ const state = vi.hoisted(() => {
   const appStateListeners = new Set<(nextState: string) => void>();
   return {
     appStateListeners,
-    requests: { dashboard: 0, models: 0, features: 0, table: 0 },
+    requests: { dashboard: 0, models: 0, features: 0, table: 0, timeseries: 0 },
     coverage: {
       mode: 'answer' as 'answer' | 'fail',
       value: noCoverage(),
@@ -52,6 +53,7 @@ const state = vi.hoisted(() => {
       models: [] as BreakdownInput[],
       features: [] as BreakdownInput[],
       table: [] as Record<string, unknown>[],
+      timeseries: [] as Record<string, unknown>[],
     },
     dashboardErrors: undefined as Record<string, WidgetFailure> | undefined,
     dashboardFailure: undefined as Error | undefined,
@@ -147,6 +149,20 @@ vi.mock('@/lib/trpc', () => {
               return state.coverage.mode === 'fail'
                 ? Promise.reject(new Error('coverage unavailable'))
                 : Promise.resolve(state.coverage.value);
+            },
+          }),
+        },
+        getTimeseries: {
+          queryOptions: (input: Record<string, unknown>) => ({
+            queryKey: ['usageAnalytics', 'getTimeseries', input],
+            retry: false,
+            queryFn: () => {
+              state.requests.timeseries += 1;
+              state.inputs.timeseries.push(input);
+              return Promise.resolve({
+                timeseries: [],
+                effectiveGranularity: input.granularity,
+              });
             },
           }),
         },
@@ -246,12 +262,21 @@ function Probe({
   holder,
   range = '7d',
   enabled = true,
+  costSource = 'cost',
 }: {
   holder: { current: ProbeState | undefined };
   range?: '7d' | '30d' | '90d';
   enabled?: boolean;
+  costSource?: 'cost' | 'market';
 }) {
-  const usage = useUsageAnalytics(probeScope.current, range, 'cost', undefined, enabled);
+  const usage = useUsageAnalytics(
+    probeScope.current,
+    range,
+    'cost',
+    undefined,
+    enabled,
+    costSource
+  );
   holder.current = {
     summary: usage.summary,
     summaryError: usage.summaryError,
@@ -270,6 +295,41 @@ function Probe({
     historyPartial: usage.historyPartial,
     coverageStart: usage.coverageStart,
   };
+  return null;
+}
+
+type UsageTimeseriesProbeResult = ReturnType<typeof useUsageTimeseries>;
+
+function TimeseriesProbe({
+  holder,
+  range = '7d',
+  granularity = 'day',
+  metric = 'cost',
+  costSource = 'cost',
+  splitBy = 'none',
+  filters,
+  enabled = true,
+}: {
+  holder: { current: UsageTimeseriesProbeResult | undefined };
+  range?: '7d' | '30d' | '90d' | '1y' | 'today' | 'yesterday';
+  granularity?: 'hour' | 'day' | 'week' | 'month';
+  metric?: 'cost' | 'requests' | 'tokens' | 'errorRate';
+  costSource?: 'cost' | 'market';
+  splitBy?: 'none' | 'model' | 'user';
+  filters?: UsageFilters;
+  enabled?: boolean;
+}) {
+  const result = useUsageTimeseries({
+    scope: probeScope.current,
+    range,
+    granularity,
+    metric,
+    costSource,
+    splitBy,
+    activeFilters: filters,
+    enabled,
+  });
+  holder.current = result;
   return null;
 }
 
@@ -313,7 +373,7 @@ beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-11-12T15:30:00.000Z'));
-  state.requests = { dashboard: 0, models: 0, features: 0, table: 0 };
+  state.requests = { dashboard: 0, models: 0, features: 0, table: 0, timeseries: 0 };
   onlineManager.setOnline(true);
   state.coverage.mode = 'answer';
   state.coverage.value = noCoverage();
@@ -323,6 +383,7 @@ beforeEach(() => {
   state.inputs.models = [];
   state.inputs.features = [];
   state.inputs.table = [];
+  state.inputs.timeseries = [];
   state.dashboardErrors = undefined;
   state.dashboardFailure = undefined;
   state.tableRows = [];
@@ -453,6 +514,7 @@ describe('useUsageAnalytics enabled gating', () => {
       models: 0,
       features: 0,
       table: 0,
+      timeseries: 0,
     });
     expect(state.coverage.inputs).toEqual([]);
   });
@@ -494,6 +556,108 @@ describe('useUsageAnalytics enabled gating', () => {
     await settle();
     expect(state.requests.dashboard).toBe(2);
     expect(state.coverage.inputs).toHaveLength(2);
+  });
+});
+
+describe('useUsageAnalytics cost basis', () => {
+  it('forwards costSource while keeping dashboard metric and granularity pinned', async () => {
+    const holder: { current: ProbeState | undefined } = { current: undefined };
+    const { unmount } = await renderWithProviders(
+      createElement(Probe, { holder, costSource: 'market' })
+    );
+    mountedRenderers.push({ unmount });
+    await settle();
+
+    expect(state.inputs.dashboard[0]).toMatchObject({
+      metric: 'cost',
+      granularity: 'day',
+      costSource: 'market',
+    });
+  });
+});
+
+describe('useUsageTimeseries', () => {
+  it('queries the shared window with granularity, metric, cost basis, grouping and filters', async () => {
+    const filters = addUsageFilter(clearUsageFilters(), 'model', 'include', 'acme/model');
+    probeScope.current = { kind: 'organization', organizationId: 'org-1', orgWide: true };
+    const holder: { current: UsageTimeseriesProbeResult | undefined } = { current: undefined };
+    const { unmount } = await renderWithProviders(
+      createElement(TimeseriesProbe, {
+        holder,
+        range: '7d',
+        granularity: 'hour',
+        metric: 'errorRate',
+        costSource: 'market',
+        splitBy: 'user',
+        filters,
+      })
+    );
+    mountedRenderers.push({ unmount });
+    await settle();
+
+    expect(state.requests.timeseries).toBe(1);
+    expect(state.inputs.timeseries[0]).toMatchObject({
+      organizationId: 'org-1',
+      viewAs: 'org-wide',
+      granularity: 'hour',
+      costSource: 'market',
+      metric: 'errorRate',
+      splitBy: 'user',
+      models: ['acme/model'],
+      allowPartialHistory: true,
+      startDate: '2026-11-06T00:00:00.000Z',
+      endDate: '2026-11-12T23:59:59.999Z',
+    });
+    expect(holder.current?.timeseries).toEqual([]);
+    expect(holder.current?.effectiveGranularity).toBe('hour');
+    expect(holder.current?.window).toEqual({
+      startDate: '2026-11-06T00:00:00.000Z',
+      endDate: '2026-11-12T23:59:59.999Z',
+    });
+  });
+
+  it('omits splitBy for none and does not fetch while disabled', async () => {
+    const holder: { current: UsageTimeseriesProbeResult | undefined } = { current: undefined };
+    const { unmount } = await renderWithProviders(
+      createElement(TimeseriesProbe, { holder, splitBy: 'none' })
+    );
+    mountedRenderers.push({ unmount });
+    await settle();
+    expect(state.inputs.timeseries[0]).not.toHaveProperty('splitBy');
+
+    const disabledHolder: { current: UsageTimeseriesProbeResult | undefined } = {
+      current: undefined,
+    };
+    const disabled = await renderWithProviders(
+      createElement(TimeseriesProbe, { holder: disabledHolder, enabled: false })
+    );
+    mountedRenderers.push({ unmount: disabled.unmount });
+    await settle();
+    expect(state.requests.timeseries).toBe(1);
+  });
+
+  it('accepts the positional call shape', async () => {
+    function PositionalProbe({ holder }: { holder: { current: unknown } }) {
+      holder.current = useUsageTimeseries(
+        probeScope.current,
+        'today',
+        'hour',
+        'requests',
+        'cost',
+        'model'
+      );
+      return null;
+    }
+    const holder = { current: undefined as unknown };
+    const { unmount } = await renderWithProviders(createElement(PositionalProbe, { holder }));
+    mountedRenderers.push({ unmount });
+    await settle();
+    expect(state.inputs.timeseries.at(-1)).toMatchObject({
+      granularity: 'hour',
+      metric: 'requests',
+      splitBy: 'model',
+      startDate: '2026-11-12T00:00:00.000Z',
+    });
   });
 });
 

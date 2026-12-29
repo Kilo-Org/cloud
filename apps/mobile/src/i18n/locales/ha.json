@@ -5014,7 +5014,7 @@
     "rangePicker": "Tsawon lokaci",
     "range90d": "Kwanaki 90",
     "metricPicker": "Ma'aunin jadawali",
-    "chartA11y": "{{metric}} a kowace rana",
+    "chartA11y": "{{metric}} ta {{granularity}}",
     "avgCostPerRequest": "Matsakaicin farashi / buƙata",
     "topModels": "Manyan samfura",
     "topFeatures": "Manyan fasaloli",
@@ -5094,7 +5094,33 @@
     "activeUsers": "Masu amfani masu aiki",
     "activeBots": "Robots masu aiki",
     "activeBotsCount_one": "+ {{displayCount}} robot",
-    "activeBotsCount_other": "+ {{displayCount}} robots"
+    "activeBotsCount_other": "+ {{displayCount}} robots",
+    "range1y": "Shekara 1",
+    "periodPicker": "Lokaci",
+    "marketCost": "Kiyasin kuɗin kasuwa",
+    "avgMarketCostPerRequest": "Matsakaicin kuɗin kasuwa / buƙata",
+    "granularity": {
+      "title": "Rarraba lokaci",
+      "day": "Rana"
+    },
+    "costBasis": {
+      "title": "Tushen farashi",
+      "cost": "Kuɗin da aka lissafa",
+      "market": "Kiyasin kasuwa"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Kiyasin kuɗin kasuwa / buƙata",
+      "errorRate": "Yawan kuskure",
+      "avgLatencyMs": "Matsakaicin jinkiri",
+      "avgGenerationTimeMs": "Matsakaicin lokacin samarwa",
+      "costPerRequest": "Farashi / buƙata",
+      "tokensPerRequest": "Alamomi / buƙata",
+      "cacheHitRatio": "Rabon samun cache",
+      "outputInputRatio": "Rabon fitarwa / shigarwa"
+    },
+    "trend": {
+      "legend": "Jerin yanayi"
+    }
   },
   "integrations": {
     "title": "Haɗe-haɗe",

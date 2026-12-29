@@ -5014,7 +5014,7 @@
     "rangePicker": "Denbora-tartea",
     "range90d": "90 egun",
     "metricPicker": "Grafikoaren metrika",
-    "chartA11y": "{{metric}} eguneko",
+    "chartA11y": "{{metric}} {{granularity}}ren arabera",
     "avgCostPerRequest": "Kostu ertaina / eskaera",
     "topModels": "Eredu erabilienak",
     "topFeatures": "Funtzio erabilienak",
@@ -5094,7 +5094,33 @@
     "activeUsers": "Erabiltzaile aktiboak",
     "activeBots": "Bot aktiboak",
     "activeBotsCount_one": "+ {{displayCount}} bot bat",
-    "activeBotsCount_other": "+ {{displayCount}} botak"
+    "activeBotsCount_other": "+ {{displayCount}} botak",
+    "range1y": "1 urte",
+    "periodPicker": "Aldia",
+    "marketCost": "Merkatuko kostu estimatua",
+    "avgMarketCostPerRequest": "Merkatuko kostu ertaina / eskaera",
+    "granularity": {
+      "title": "Granularitatea",
+      "day": "Egun"
+    },
+    "costBasis": {
+      "title": "Kostu-oinarria",
+      "cost": "Fakturatutako kostua",
+      "market": "Merkatuko estimazioa"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Merkatuko kostu estimatua / eskaera",
+      "errorRate": "Errore-tasa",
+      "avgLatencyMs": "Batez besteko latentzia",
+      "avgGenerationTimeMs": "Batez besteko sorkuntza-denbora",
+      "costPerRequest": "Kostua / eskaera",
+      "tokensPerRequest": "Tokenak / eskaera",
+      "cacheHitRatio": "Cache-hitzen ratioa",
+      "outputInputRatio": "Irteera / sarrera ratioa"
+    },
+    "trend": {
+      "legend": "Joera-serieak"
+    }
   },
   "integrations": {
     "title": "Integrazioak",

@@ -5204,7 +5204,7 @@
     "rangePicker": "Časovno obdobje",
     "range90d": "90 dni",
     "metricPicker": "Metrika grafa",
-    "chartA11y": "{{metric}} na dan",
+    "chartA11y": "{{metric}} po {{granularity}}",
     "avgCostPerRequest": "Povp. strošek / zahtevo",
     "topModels": "Najpogostejši modeli",
     "topFeatures": "Najpogostejše funkcije",
@@ -5286,7 +5286,33 @@
     "activeBotsCount_one": "+ {{displayCount}} robot",
     "activeBotsCount_two": "+ {{displayCount}} robota",
     "activeBotsCount_few": "+ {{displayCount}} roboti",
-    "activeBotsCount_other": "+ {{displayCount}} robotov"
+    "activeBotsCount_other": "+ {{displayCount}} robotov",
+    "range1y": "1 leto",
+    "periodPicker": "Obdobje",
+    "marketCost": "Ocenjeni tržni strošek",
+    "avgMarketCostPerRequest": "Povp. tržni strošek / zahtevo",
+    "granularity": {
+      "title": "Zrnatost",
+      "day": "Dan"
+    },
+    "costBasis": {
+      "title": "Osnova stroškov",
+      "cost": "Zaračunani strošek",
+      "market": "Tržna ocena"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Ocenjeni tržni strošek / zahtevo",
+      "errorRate": "Stopnja napak",
+      "avgLatencyMs": "Povp. zakasnitev",
+      "avgGenerationTimeMs": "Povp. čas generiranja",
+      "costPerRequest": "Strošek / zahtevo",
+      "tokensPerRequest": "Žetoni / zahtevo",
+      "cacheHitRatio": "Delež zadetkov predpomnilnika",
+      "outputInputRatio": "Razmerje izhoda / vhoda"
+    },
+    "trend": {
+      "legend": "Serije trenda"
+    }
   },
   "integrations": {
     "title": "Integracije",

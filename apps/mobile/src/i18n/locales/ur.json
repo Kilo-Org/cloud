@@ -5014,7 +5014,7 @@
     "rangePicker": "وقت کی مدت",
     "range90d": "90 دن",
     "metricPicker": "چارٹ میٹرک",
-    "chartA11y": "{{metric}} فی دن",
+    "chartA11y": "{{metric}} فی {{granularity}}",
     "avgCostPerRequest": "اوسط لاگت / درخواست",
     "topModels": "سرفہرست ماڈلز",
     "topFeatures": "سرفہرست فیچرز",
@@ -5094,7 +5094,33 @@
     "activeUsers": "فعال صارفین",
     "activeBots": "فعال بوٹس",
     "activeBotsCount_one": "+ {{displayCount}} بوٹ",
-    "activeBotsCount_other": "+ {{displayCount}} بوٹس"
+    "activeBotsCount_other": "+ {{displayCount}} بوٹس",
+    "range1y": "1 سال",
+    "periodPicker": "مدت",
+    "marketCost": "تخمینی مارکیٹ لاگت",
+    "avgMarketCostPerRequest": "اوسط مارکیٹ لاگت / درخواست",
+    "granularity": {
+      "title": "تفصیل کی سطح",
+      "day": "دن"
+    },
+    "costBasis": {
+      "title": "لاگت کی بنیاد",
+      "cost": "بل شدہ لاگت",
+      "market": "مارکیٹ کا تخمینہ"
+    },
+    "metrics": {
+      "marketCostPerRequest": "تخمینی مارکیٹ لاگت / درخواست",
+      "errorRate": "خرابی کی شرح",
+      "avgLatencyMs": "اوسط لیٹنسی",
+      "avgGenerationTimeMs": "اوسط جنریشن وقت",
+      "costPerRequest": "لاگت / درخواست",
+      "tokensPerRequest": "ٹوکن / درخواست",
+      "cacheHitRatio": "کیش ہٹ کا تناسب",
+      "outputInputRatio": "آؤٹ پٹ / ان پٹ کا تناسب"
+    },
+    "trend": {
+      "legend": "رجحان سیریز"
+    }
   },
   "integrations": {
     "title": "انٹیگریشنز",

@@ -5014,7 +5014,7 @@
     "rangePicker": "Tidsperiode",
     "range90d": "90 dager",
     "metricPicker": "Måltall i diagram",
-    "chartA11y": "{{metric}} per dag",
+    "chartA11y": "{{metric}} per {{granularity}}",
     "avgCostPerRequest": "Snittkostnad / forespørsel",
     "topModels": "Mest brukte modeller",
     "topFeatures": "Mest brukte funksjoner",
@@ -5094,7 +5094,33 @@
     "activeUsers": "Aktive brukere",
     "activeBots": "Aktive boter",
     "activeBotsCount_one": "+ {{displayCount}} robot",
-    "activeBotsCount_other": "+ {{displayCount}} boter"
+    "activeBotsCount_other": "+ {{displayCount}} boter",
+    "range1y": "1 år",
+    "periodPicker": "Tidsperiode",
+    "marketCost": "Estimert markedskostnad",
+    "avgMarketCostPerRequest": "Snittmarkedskostnad / forespørsel",
+    "granularity": {
+      "title": "Granularitet",
+      "day": "Dag"
+    },
+    "costBasis": {
+      "title": "Kostnadsgrunnlag",
+      "cost": "Fakturert kostnad",
+      "market": "Markedsestimat"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Estimert markedskostnad / forespørsel",
+      "errorRate": "Feilrate",
+      "avgLatencyMs": "Snittlatens",
+      "avgGenerationTimeMs": "Snittgenereringstid",
+      "costPerRequest": "Kostnad / forespørsel",
+      "tokensPerRequest": "Tokener / forespørsel",
+      "cacheHitRatio": "Cache-treffrate",
+      "outputInputRatio": "Utdata / inndata-forhold"
+    },
+    "trend": {
+      "legend": "Trendserier"
+    }
   },
   "integrations": {
     "title": "Integrasjoner",

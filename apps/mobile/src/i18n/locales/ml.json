@@ -5014,7 +5014,7 @@
     "rangePicker": "സമയപരിധി",
     "range90d": "90 ദിവസം",
     "metricPicker": "ചാർട്ട് മെട്രിക്",
-    "chartA11y": "പ്രതിദിന {{metric}}",
+    "chartA11y": "{{granularity}} അനുസരിച്ചുള്ള {{metric}}",
     "avgCostPerRequest": "ശരാശരി ചെലവ് / അഭ്യർത്ഥന",
     "topModels": "മുൻനിര മോഡലുകൾ",
     "topFeatures": "മുൻനിര ഫീച്ചറുകൾ",
@@ -5094,7 +5094,33 @@
     "activeUsers": "സജീവ ഉപയോക്താക്കൾ",
     "activeBots": "സജീവ ബോട്ടുകൾ",
     "activeBotsCount_one": "+ {{displayCount}} ബോട്ട്",
-    "activeBotsCount_other": "+ {{displayCount}} ബോട്ടുകൾ"
+    "activeBotsCount_other": "+ {{displayCount}} ബോട്ടുകൾ",
+    "range1y": "1 വർഷം",
+    "periodPicker": "കാലയളവ്",
+    "marketCost": "കണക്കാക്കിയ വിപണി ചെലവ്",
+    "avgMarketCostPerRequest": "ശരാശരി വിപണി ചെലവ് / അഭ്യർത്ഥന",
+    "granularity": {
+      "title": "ഗ്രാനുലാരിറ്റി",
+      "day": "ദിവസം"
+    },
+    "costBasis": {
+      "title": "ചെലവ് അടിസ്ഥാനം",
+      "cost": "ബിൽ ചെയ്ത ചെലവ്",
+      "market": "വിപണി ഏകദേശകണക്ക്"
+    },
+    "metrics": {
+      "marketCostPerRequest": "കണക്കാക്കിയ വിപണി ചെലവ് / അഭ്യർത്ഥന",
+      "errorRate": "പിശക് നിരക്ക്",
+      "avgLatencyMs": "ശരാശരി ലേറ്റൻസി",
+      "avgGenerationTimeMs": "ശരാശരി ജനറേഷൻ സമയം",
+      "costPerRequest": "ചെലവ് / അഭ്യർത്ഥന",
+      "tokensPerRequest": "ടോക്കണുകൾ / അഭ്യർത്ഥന",
+      "cacheHitRatio": "കാഷെ ഹിറ്റ് അനുപാതം",
+      "outputInputRatio": "ഔട്ട്പുട്ട് / ഇൻപുട്ട് അനുപാതം"
+    },
+    "trend": {
+      "legend": "ട്രെൻഡ് സീരീസ്"
+    }
   },
   "integrations": {
     "title": "ഇന്റഗ്രേഷനുകൾ",

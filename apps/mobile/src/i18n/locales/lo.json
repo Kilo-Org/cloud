@@ -4930,7 +4930,7 @@
     "rangePicker": "ຊ່ວງເວລາ",
     "range90d": "90 ວັນ",
     "metricPicker": "ຕົວຊີ້ວັດແຜນພູມ",
-    "chartA11y": "{{metric}} ຕໍ່ວັນ",
+    "chartA11y": "{{metric}} ຕາມ {{granularity}}",
     "avgCostPerRequest": "ຄ່າໃຊ້ຈ່າຍສະເລ່ຍ / ຄຳຂໍ",
     "topModels": "ໂມເດວທີ່ໃຊ້ຫຼາຍສຸດ",
     "topFeatures": "ຄຸນສົມບັດທີ່ໃຊ້ຫຼາຍສຸດ",
@@ -5009,7 +5009,33 @@
     "unattributed": "ບໍ່ໄດ້ລະບຸ",
     "activeUsers": "ຜູ້ໃຊ້ທີ່ເຄື່ອນໄຫວ",
     "activeBots": "ບອດທີ່ເຄື່ອນໄຫວ",
-    "activeBotsCount_other": "+ {{displayCount}} ບອດ"
+    "activeBotsCount_other": "+ {{displayCount}} ບອດ",
+    "range1y": "1 ປີ",
+    "periodPicker": "ໄລຍະເວລາ",
+    "marketCost": "ຄ່າໃຊ້ຈ່າຍຕະຫຼາດຄາດຄະເນ",
+    "avgMarketCostPerRequest": "ຄ່າໃຊ້ຈ່າຍຕະຫຼາດສະເລ່ຍ / ຄຳຂໍ",
+    "granularity": {
+      "title": "ລະດັບລາຍລະອຽດ",
+      "day": "ວັນ"
+    },
+    "costBasis": {
+      "title": "ພື້ນຖານຄ່າໃຊ້ຈ່າຍ",
+      "cost": "ຄ່າໃຊ້ຈ່າຍທີ່ອອກໃບບິນ",
+      "market": "ການຄາດຄະເນຕະຫຼາດ"
+    },
+    "metrics": {
+      "marketCostPerRequest": "ຄ່າໃຊ້ຈ່າຍຕະຫຼາດຄາດຄະເນ / ຄຳຂໍ",
+      "errorRate": "ອັດຕາຄວາມຜິດພາດ",
+      "avgLatencyMs": "ຄວາມໜ່ວງຊ້າສະເລ່ຍ",
+      "avgGenerationTimeMs": "ເວລາການສ້າງສະເລ່ຍ",
+      "costPerRequest": "ຄ່າໃຊ້ຈ່າຍ / ຄຳຂໍ",
+      "tokensPerRequest": "ໂທເຄັນ / ຄຳຂໍ",
+      "cacheHitRatio": "ອັດຕາການຕີແຄຊ",
+      "outputInputRatio": "ອັດຕາສ່ວນຜົນອອກ / ການປ້ອນ"
+    },
+    "trend": {
+      "legend": "ຊຸດແນວໂນ້ມ"
+    }
   },
   "integrations": {
     "title": "ການເຊື່ອມໂຍງ",

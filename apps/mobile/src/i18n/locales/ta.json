@@ -5014,7 +5014,7 @@
     "rangePicker": "கால வரம்பு",
     "range90d": "90 நாட்கள்",
     "metricPicker": "விளக்கப்பட அளவீடு",
-    "chartA11y": "நாளொன்றுக்கு {{metric}}",
+    "chartA11y": "{{granularity}} வாரியாக {{metric}}",
     "avgCostPerRequest": "சராசரி செலவு / கோரிக்கை",
     "topModels": "முன்னணி மாடல்கள்",
     "topFeatures": "முன்னணி அம்சங்கள்",
@@ -5094,7 +5094,33 @@
     "activeUsers": "செயலில் உள்ள பயனர்கள்",
     "activeBots": "செயலில் உள்ள போட்கள்",
     "activeBotsCount_one": "+ {{displayCount}} போட்",
-    "activeBotsCount_other": "+ {{displayCount}} போட்கள்"
+    "activeBotsCount_other": "+ {{displayCount}} போட்கள்",
+    "range1y": "1 ஆண்டு",
+    "periodPicker": "காலகட்டம்",
+    "marketCost": "மதிப்பிடப்பட்ட சந்தைச் செலவு",
+    "avgMarketCostPerRequest": "சராசரி சந்தைச் செலவு / கோரிக்கை",
+    "granularity": {
+      "title": "நுணுக்கம்",
+      "day": "நாள்"
+    },
+    "costBasis": {
+      "title": "செலவு அடிப்படை",
+      "cost": "பில் செய்யப்பட்ட செலவு",
+      "market": "சந்தை மதிப்பீடு"
+    },
+    "metrics": {
+      "marketCostPerRequest": "மதிப்பிடப்பட்ட சந்தைச் செலவு / கோரிக்கை",
+      "errorRate": "பிழை விகிதம்",
+      "avgLatencyMs": "சராசரி தாமதம்",
+      "avgGenerationTimeMs": "சராசரி உருவாக்க நேரம்",
+      "costPerRequest": "செலவு / கோரிக்கை",
+      "tokensPerRequest": "டோக்கன்கள் / கோரிக்கை",
+      "cacheHitRatio": "கேச் ஹிட் விகிதம்",
+      "outputInputRatio": "வெளியீடு / உள்ளீடு விகிதம்"
+    },
+    "trend": {
+      "legend": "போக்குத் தொடர்"
+    }
   },
   "integrations": {
     "title": "ஒருங்கிணைப்புகள்",

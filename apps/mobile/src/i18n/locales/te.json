@@ -5016,7 +5016,7 @@
     "rangePicker": "కాల వ్యవధి",
     "range90d": "90 రోజులు",
     "metricPicker": "చార్ట్ కొలమానం",
-    "chartA11y": "రోజుకు {{metric}}",
+    "chartA11y": "{{granularity}} వారీగా {{metric}}",
     "avgCostPerRequest": "సగటు ఖర్చు / అభ్యర్థన",
     "topModels": "అగ్ర మోడల్‌లు",
     "topFeatures": "అగ్ర ఫీచర్‌లు",
@@ -5096,7 +5096,33 @@
     "activeUsers": "క్రియాశీల వినియోగదారులు",
     "activeBots": "క్రియాశీల బాట్‌లు",
     "activeBotsCount_one": "+ {{displayCount}} బాట్",
-    "activeBotsCount_other": "+ {{displayCount}} బాట్‌లు"
+    "activeBotsCount_other": "+ {{displayCount}} బాట్‌లు",
+    "range1y": "1 సంవత్సరం",
+    "periodPicker": "కాల వ్యవధి",
+    "marketCost": "అంచనా మార్కెట్ ఖర్చు",
+    "avgMarketCostPerRequest": "సగటు మార్కెట్ ఖర్చు / అభ్యర్థన",
+    "granularity": {
+      "title": "గ్రాన్యులారిటీ",
+      "day": "రోజు"
+    },
+    "costBasis": {
+      "title": "ఖర్చు ఆధారం",
+      "cost": "బిల్ చేసిన ఖర్చు",
+      "market": "మార్కెట్ అంచనా"
+    },
+    "metrics": {
+      "marketCostPerRequest": "అంచనా మార్కెట్ ఖర్చు / అభ్యర్థన",
+      "errorRate": "లోపాల రేటు",
+      "avgLatencyMs": "సగటు లేటెన్సీ",
+      "avgGenerationTimeMs": "సగటు జనరేషన్ సమయం",
+      "costPerRequest": "ఖర్చు / అభ్యర్థన",
+      "tokensPerRequest": "టోకెన్లు / అభ్యర్థన",
+      "cacheHitRatio": "క్యాష్ హిట్ నిష్పత్తి",
+      "outputInputRatio": "అవుట్‌పుట్ / ఇన్‌పుట్ నిష్పత్తి"
+    },
+    "trend": {
+      "legend": "ట్రెండ్ సిరీస్"
+    }
   },
   "integrations": {
     "title": "ఇంటిగ్రేషన్‌లు",

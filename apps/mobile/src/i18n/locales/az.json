@@ -5014,7 +5014,7 @@
     "rangePicker": "Zaman aralığı",
     "range90d": "90 gün",
     "metricPicker": "Qrafik göstəricisi",
-    "chartA11y": "Gün üzrə {{metric}}",
+    "chartA11y": "{{granularity}} üzrə {{metric}}",
     "avgCostPerRequest": "Orta xərc / sorğu",
     "topModels": "Əsas modellər",
     "topFeatures": "Əsas funksiyalar",
@@ -5094,7 +5094,33 @@
     "activeUsers": "Aktiv istifadəçilər",
     "activeBots": "Aktiv botlar",
     "activeBotsCount_one": "+ {{displayCount}} ədəd bot",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "range1y": "1 il",
+    "periodPicker": "Dövr",
+    "marketCost": "Təxmini bazar xərci",
+    "avgMarketCostPerRequest": "Orta bazar xərci / sorğu",
+    "granularity": {
+      "title": "Dənəvərlik",
+      "day": "Gün"
+    },
+    "costBasis": {
+      "title": "Xərc əsası",
+      "cost": "Fakturalanmış xərc",
+      "market": "Bazar təxmini"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Təxmini bazar xərci / sorğu",
+      "errorRate": "Xəta dərəcəsi",
+      "avgLatencyMs": "Orta gecikmə",
+      "avgGenerationTimeMs": "Orta generasiya vaxtı",
+      "costPerRequest": "Xərc / sorğu",
+      "tokensPerRequest": "Tokenlər / sorğu",
+      "cacheHitRatio": "Keş hit nisbəti",
+      "outputInputRatio": "Çıxış / giriş nisbəti"
+    },
+    "trend": {
+      "legend": "Trend seriyası"
+    }
   },
   "integrations": {
     "title": "İnteqrasiyalar",

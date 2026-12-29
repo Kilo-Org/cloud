@@ -5014,7 +5014,7 @@
     "rangePicker": "დროის დიაპაზონი",
     "range90d": "90 დღე",
     "metricPicker": "გრაფიკის მეტრიკა",
-    "chartA11y": "{{metric}} დღეში",
+    "chartA11y": "{{metric}} {{granularity}} მიხედვით",
     "avgCostPerRequest": "საშ. ღირებულება / მოთხ.",
     "topModels": "ტოპ მოდელები",
     "topFeatures": "ტოპ ფუნქციები",
@@ -5094,7 +5094,33 @@
     "activeUsers": "აქტიური მომხმარებლები",
     "activeBots": "აქტიური ბოტები",
     "activeBotsCount_one": "+ {{displayCount}} ბოტი",
-    "activeBotsCount_other": "+ {{displayCount}} ბოტი"
+    "activeBotsCount_other": "+ {{displayCount}} ბოტი",
+    "range1y": "1 წელი",
+    "periodPicker": "პერიოდი",
+    "marketCost": "სავარაუდო საბაზრო ღირებულება",
+    "avgMarketCostPerRequest": "საშ. საბაზრო ღირებულება / მოთხოვნა",
+    "granularity": {
+      "title": "დეტალიზაცია",
+      "day": "დღე"
+    },
+    "costBasis": {
+      "title": "ღირებულების საფუძველი",
+      "cost": "დარიცხული ღირებულება",
+      "market": "საბაზრო შეფასება"
+    },
+    "metrics": {
+      "marketCostPerRequest": "სავარაუდო საბაზრო ღირებულება / მოთხოვნა",
+      "errorRate": "შეცდომის მაჩვენებელი",
+      "avgLatencyMs": "საშ. შეყოვნება",
+      "avgGenerationTimeMs": "საშ. გენერაციის დრო",
+      "costPerRequest": "ღირებულება / მოთხოვნა",
+      "tokensPerRequest": "ტოკენები / მოთხოვნა",
+      "cacheHitRatio": "ქეშის მოხვედრის კოეფიციენტი",
+      "outputInputRatio": "გამომავლის / შემავლის თანაფარდობა"
+    },
+    "trend": {
+      "legend": "ტრენდის სერია"
+    }
   },
   "integrations": {
     "title": "ინტეგრაციები",

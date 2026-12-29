@@ -4929,7 +4929,7 @@
     "rangePicker": "Rentang waktu",
     "range90d": "90 hari",
     "metricPicker": "Metrik grafik",
-    "chartA11y": "{{metric}} per hari",
+    "chartA11y": "{{metric}} per {{granularity}}",
     "avgCostPerRequest": "Biaya rata-rata / permintaan",
     "topModels": "Model teratas",
     "topFeatures": "Fitur teratas",
@@ -5008,7 +5008,33 @@
     "unattributed": "Belum ditetapkan",
     "activeUsers": "Pengguna aktif",
     "activeBots": "Bot aktif",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "range1y": "1 tahun",
+    "periodPicker": "Periode",
+    "marketCost": "Estimasi Biaya Pasar",
+    "avgMarketCostPerRequest": "Biaya Pasar rata-rata / permintaan",
+    "granularity": {
+      "title": "Granularitas",
+      "day": "Hari"
+    },
+    "costBasis": {
+      "title": "Dasar biaya",
+      "cost": "Biaya tertagih",
+      "market": "Estimasi pasar"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Estimasi Biaya Pasar / permintaan",
+      "errorRate": "Tingkat kesalahan",
+      "avgLatencyMs": "Latensi rata-rata",
+      "avgGenerationTimeMs": "Waktu generasi rata-rata",
+      "costPerRequest": "Biaya / permintaan",
+      "tokensPerRequest": "Token / permintaan",
+      "cacheHitRatio": "Rasio hit cache",
+      "outputInputRatio": "Rasio output / input"
+    },
+    "trend": {
+      "legend": "Seri tren"
+    }
   },
   "integrations": {
     "title": "Integrasi",

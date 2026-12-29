@@ -5032,6 +5032,8 @@
     "entrySubtitle": "Spend, requests, and tokens",
     "rangePicker": "Time range",
     "range90d": "90 days",
+    "range1y": "1 year",
+    "periodPicker": "Period",
     "viewPicker": "Usage view",
     "scope": {
       "title": "Scope",
@@ -5043,8 +5045,32 @@
       "viewOrgWide": "View organization-wide usage"
     },
     "metricPicker": "Chart metric",
-    "chartA11y": "{{metric}} per day",
+    "chartA11y": "{{metric}} by {{granularity}}",
     "avgCostPerRequest": "Avg cost / req",
+    "marketCost": "Estimated Market Cost",
+    "avgMarketCostPerRequest": "Avg Market Cost / Req",
+    "granularity": {
+      "title": "Granularity",
+      "day": "Day"
+    },
+    "costBasis": {
+      "title": "Cost basis",
+      "cost": "Billed cost",
+      "market": "Market estimate"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Estimated Market Cost / Request",
+      "errorRate": "Error rate",
+      "avgLatencyMs": "Avg latency",
+      "avgGenerationTimeMs": "Avg generation time",
+      "costPerRequest": "Cost / request",
+      "tokensPerRequest": "Tokens / request",
+      "cacheHitRatio": "Cache hit ratio",
+      "outputInputRatio": "Output / input ratio"
+    },
+    "trend": {
+      "legend": "Trend series"
+    },
     "activeUsers": "Active users",
     "activeBots": "Active bots",
     "activeBotsCount_one": "+ {{displayCount}} bot",

@@ -5014,7 +5014,7 @@
     "rangePicker": "Уақыт аралығы",
     "range90d": "90 күн",
     "metricPicker": "Диаграмма көрсеткіші",
-    "chartA11y": "Күніне {{metric}}",
+    "chartA11y": "{{granularity}} бойынша {{metric}}",
     "avgCostPerRequest": "Орт. құн / сұрау",
     "topModels": "Жиі қолданылатын модельдер",
     "topFeatures": "Жиі қолданылатын функциялар",
@@ -5094,7 +5094,33 @@
     "activeUsers": "Белсенді пайдаланушылар",
     "activeBots": "Белсенді боттар",
     "activeBotsCount_one": "+ {{displayCount}} бот",
-    "activeBotsCount_other": "+ {{displayCount}} бот"
+    "activeBotsCount_other": "+ {{displayCount}} бот",
+    "range1y": "1 жыл",
+    "periodPicker": "Кезең",
+    "marketCost": "Болжамды нарықтық құн",
+    "avgMarketCostPerRequest": "Орт. нарықтық құн / сұрау",
+    "granularity": {
+      "title": "Бөлшектеу",
+      "day": "Күн"
+    },
+    "costBasis": {
+      "title": "Құн негізі",
+      "cost": "Есептелген құн",
+      "market": "Нарықтық бағалау"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Болжамды нарықтық құн / сұрау",
+      "errorRate": "Қателер деңгейі",
+      "avgLatencyMs": "Орт. кідіріс",
+      "avgGenerationTimeMs": "Орт. генерация уақыты",
+      "costPerRequest": "Құн / сұрау",
+      "tokensPerRequest": "Токендер / сұрау",
+      "cacheHitRatio": "Кэш табылу үлесі",
+      "outputInputRatio": "Шығыс / кіріс қатынасы"
+    },
+    "trend": {
+      "legend": "Тренд сериясы"
+    }
   },
   "integrations": {
     "title": "Интеграциялар",

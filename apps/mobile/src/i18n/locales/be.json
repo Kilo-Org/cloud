@@ -5204,7 +5204,7 @@
     "rangePicker": "Перыяд",
     "range90d": "90 дзён",
     "metricPicker": "Паказчык графіка",
-    "chartA11y": "{{metric}} за дзень",
+    "chartA11y": "{{metric}} за {{granularity}}",
     "avgCostPerRequest": "Сяр. кошт / запыт",
     "topModels": "Топ мадэляў",
     "topFeatures": "Топ функцый",
@@ -5286,7 +5286,33 @@
     "activeBotsCount_one": "+ {{displayCount}} бот",
     "activeBotsCount_few": "+ {{displayCount}} боты",
     "activeBotsCount_many": "+ {{displayCount}} ботаў",
-    "activeBotsCount_other": "+ {{displayCount}} бота"
+    "activeBotsCount_other": "+ {{displayCount}} бота",
+    "range1y": "1 год",
+    "periodPicker": "Перыяд",
+    "marketCost": "Ацэначны рыначны кошт",
+    "avgMarketCostPerRequest": "Сяр. рыначны кошт / запыт",
+    "granularity": {
+      "title": "Гранулярнасць",
+      "day": "Дзень"
+    },
+    "costBasis": {
+      "title": "База разліку кошту",
+      "cost": "Выстаўлены кошт",
+      "market": "Рыначная ацэнка"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Ацэначны рыначны кошт / запыт",
+      "errorRate": "Доля памылак",
+      "avgLatencyMs": "Сяр. затрымка",
+      "avgGenerationTimeMs": "Сяр. час генерацыі",
+      "costPerRequest": "Кошт / запыт",
+      "tokensPerRequest": "Токены / запыт",
+      "cacheHitRatio": "Доля трапленняў у кэш",
+      "outputInputRatio": "Суадносіны выхаду / уваходу"
+    },
+    "trend": {
+      "legend": "Серыі тэндэнцыі"
+    }
   },
   "integrations": {
     "title": "Інтэграцыі",

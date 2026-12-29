@@ -4927,7 +4927,7 @@
     "rangePicker": "Julat masa",
     "range90d": "90 hari",
     "metricPicker": "Metrik carta",
-    "chartA11y": "{{metric}} sehari",
+    "chartA11y": "{{metric}} mengikut {{granularity}}",
     "avgCostPerRequest": "Purata kos / permintaan",
     "topModels": "Model teratas",
     "topFeatures": "Ciri teratas",
@@ -5006,7 +5006,33 @@
     "unattributed": "Tidak dikaitkan",
     "activeUsers": "Pengguna aktif",
     "activeBots": "Bot aktif",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "range1y": "1 tahun",
+    "periodPicker": "Tempoh",
+    "marketCost": "Anggaran kos pasaran",
+    "avgMarketCostPerRequest": "Purata kos pasaran / permintaan",
+    "granularity": {
+      "title": "Granulariti",
+      "day": "Hari"
+    },
+    "costBasis": {
+      "title": "Asas kos",
+      "cost": "Kos dibilkan",
+      "market": "Anggaran pasaran"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Anggaran kos pasaran / permintaan",
+      "errorRate": "Kadar ralat",
+      "avgLatencyMs": "Purata kependaman",
+      "avgGenerationTimeMs": "Purata masa penjanaan",
+      "costPerRequest": "Kos / permintaan",
+      "tokensPerRequest": "Token / permintaan",
+      "cacheHitRatio": "Nisbah hit cache",
+      "outputInputRatio": "Nisbah output / input"
+    },
+    "trend": {
+      "legend": "Siri trend"
+    }
   },
   "integrations": {
     "title": "Integrasi",

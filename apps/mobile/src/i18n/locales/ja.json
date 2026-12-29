@@ -4926,7 +4926,7 @@
     "rangePicker": "期間",
     "range90d": "90日間",
     "metricPicker": "グラフの指標",
-    "chartA11y": "1日あたりの{{metric}}",
+    "chartA11y": "{{granularity}}あたりの{{metric}}",
     "avgCostPerRequest": "平均コスト/リクエスト",
     "topModels": "上位のモデル",
     "topFeatures": "上位の機能",
@@ -5005,7 +5005,33 @@
     "unattributed": "未帰属",
     "activeUsers": "アクティブユーザー",
     "activeBots": "アクティブボット",
-    "activeBotsCount_other": "+ {{displayCount}}ボット"
+    "activeBotsCount_other": "+ {{displayCount}}ボット",
+    "range1y": "1年間",
+    "periodPicker": "期間",
+    "marketCost": "推定市場コスト",
+    "avgMarketCostPerRequest": "平均市場コスト/リクエスト",
+    "granularity": {
+      "title": "粒度",
+      "day": "1日"
+    },
+    "costBasis": {
+      "title": "コスト基準",
+      "cost": "請求コスト",
+      "market": "市場推定"
+    },
+    "metrics": {
+      "marketCostPerRequest": "推定市場コスト/リクエスト",
+      "errorRate": "エラー率",
+      "avgLatencyMs": "平均レイテンシ",
+      "avgGenerationTimeMs": "平均生成時間",
+      "costPerRequest": "コスト/リクエスト",
+      "tokensPerRequest": "トークン/リクエスト",
+      "cacheHitRatio": "キャッシュヒット率",
+      "outputInputRatio": "出力/入力比"
+    },
+    "trend": {
+      "legend": "トレンド系列"
+    }
   },
   "integrations": {
     "title": "連携",

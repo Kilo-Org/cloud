@@ -5109,7 +5109,7 @@
     "rangePicker": "Període",
     "range90d": "90 dies",
     "metricPicker": "Mètrica del gràfic",
-    "chartA11y": "{{metric}} per dia",
+    "chartA11y": "{{metric}} per {{granularity}}",
     "avgCostPerRequest": "Import mitjà / sol·l.",
     "topModels": "Models més usats",
     "topFeatures": "Funcions més usades",
@@ -5190,7 +5190,33 @@
     "activeBots": "Bots actius",
     "activeBotsCount_one": "+ {{displayCount}} robot",
     "activeBotsCount_many": "+ {{displayCount}} robots",
-    "activeBotsCount_other": "+ {{displayCount}} robots"
+    "activeBotsCount_other": "+ {{displayCount}} robots",
+    "range1y": "1 any",
+    "periodPicker": "Període",
+    "marketCost": "Cost estimat de mercat",
+    "avgMarketCostPerRequest": "Cost mitjà de mercat / sol·licitud",
+    "granularity": {
+      "title": "Granularitat",
+      "day": "Dia"
+    },
+    "costBasis": {
+      "title": "Base del cost",
+      "cost": "Cost facturat",
+      "market": "Estimació de mercat"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Cost estimat de mercat / sol·licitud",
+      "errorRate": "Taxa d'error",
+      "avgLatencyMs": "Latència mitjana",
+      "avgGenerationTimeMs": "Temps mitjà de generació",
+      "costPerRequest": "Cost / sol·licitud",
+      "tokensPerRequest": "Tòkens / sol·licitud",
+      "cacheHitRatio": "Ràtio d'encerts de la memòria cau",
+      "outputInputRatio": "Ràtio de sortida / entrada"
+    },
+    "trend": {
+      "legend": "Sèrie de tendència"
+    }
   },
   "integrations": {
     "title": "Integracions",

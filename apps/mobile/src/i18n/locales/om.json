@@ -5014,7 +5014,7 @@
     "rangePicker": "Hangii yeroo",
     "range90d": "Guyyaa 90",
     "metricPicker": "Safartuu chaartii",
-    "chartA11y": "{{metric}} guyyaatti",
+    "chartA11y": "{{metric}} {{granularity}}tti",
     "avgCostPerRequest": "Baasii giddugaleessaa / gaaffii",
     "topModels": "Moodeelota olaanoo",
     "topFeatures": "Amaloota olaanoo",
@@ -5094,7 +5094,33 @@
     "activeUsers": "Fayyadamtoota hojiirra jiran",
     "activeBots": "Bootoota hojiirra jiran",
     "activeBotsCount_one": "+ {{displayCount}} bootii",
-    "activeBotsCount_other": "+ {{displayCount}} bootoota"
+    "activeBotsCount_other": "+ {{displayCount}} bootoota",
+    "range1y": "Waggaa 1",
+    "periodPicker": "Yeroo",
+    "marketCost": "Baasii gabaa tilmaamame",
+    "avgMarketCostPerRequest": "Baasii gabaa giddugaleessaa / gaaffii",
+    "granularity": {
+      "title": "Qoodinsa yeroo",
+      "day": "Guyyaa"
+    },
+    "costBasis": {
+      "title": "Bu'uura baasii",
+      "cost": "Baasii kaffalame",
+      "market": "Tilmaama gabaa"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Baasii gabaa tilmaamame / gaaffii",
+      "errorRate": "Hangii dogoggoraa",
+      "avgLatencyMs": "Yeroo deebii giddugaleessaa",
+      "avgGenerationTimeMs": "Yeroo uumuu giddugaleessaa",
+      "costPerRequest": "Baasii / gaaffii",
+      "tokensPerRequest": "Tookanoota / gaaffii",
+      "cacheHitRatio": "Hangii kaashii argamuu",
+      "outputInputRatio": "Hangii ba'aa / galtee"
+    },
+    "trend": {
+      "legend": "Tarree adeemsa"
+    }
   },
   "integrations": {
     "title": "Walitti hidhamiinsota",

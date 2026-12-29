@@ -58,10 +58,50 @@ const usage = vi.hoisted(() => {
   };
 });
 
+const trend = vi.hoisted(() => ({
+  data: undefined as
+    | {
+        effectiveGranularity: 'hour' | 'day' | 'week' | 'month';
+        timeseries: { datetime: string; value: number; label?: string }[];
+      }
+    | undefined,
+  window: { startDate: '2026-11-01T00:00:00.000Z', endDate: '2026-11-30T23:59:59.999Z' },
+  coverage: undefined as unknown,
+  error: null as unknown,
+  isLoading: false,
+  isFetching: false,
+  refetch: (): void => undefined,
+  calls: [] as unknown[][],
+}));
+
+const orgMembers = vi.hoisted(() => ({
+  data: undefined as
+    | {
+        members: {
+          id: string;
+          email: string | null;
+          name: string | null;
+          status: string | null;
+        }[];
+      }
+    | undefined,
+  calls: [] as (string | null)[],
+}));
+
 vi.mock('@/lib/hooks/use-usage-analytics', () => ({
   useUsageAnalytics: (...args: unknown[]) => {
     usage.calls.push(args);
     return usage;
+  },
+  useUsageTimeseries: (...args: unknown[]) => {
+    trend.calls.push(args);
+    return trend;
+  },
+}));
+vi.mock('@/lib/hooks/use-organization-queries', () => ({
+  useOrgWithMembers: (organizationId: string | null) => {
+    orgMembers.calls.push(organizationId);
+    return { data: orgMembers.data, isPending: false };
   },
 }));
 // The tiles are the subject, so money renders as a fixed shape and the compact
@@ -88,7 +128,10 @@ vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
 vi.mock('@/components/usage/compute-charges-section', () => ({
   ComputeChargesSection: 'ComputeChargesSection',
 }));
-vi.mock('@/components/usage/usage-bar-chart', () => ({ UsageBarChart: 'UsageBarChart' }));
+vi.mock('@/components/usage/usage-option-picker', () => ({
+  UsageOptionPicker: 'UsageOptionPicker',
+}));
+vi.mock('@/components/usage/usage-trend-chart', () => ({ UsageTrendChart: 'UsageTrendChart' }));
 vi.mock('@/components/usage/usage-breakdown-list', () => ({
   UsageBreakdownList: 'UsageBreakdownList',
 }));
@@ -96,7 +139,7 @@ vi.mock('@/components/usage/usage-filters-bar', () => ({ UsageFiltersBar: 'Usage
 vi.mock('@/components/usage/usage-filter-sheet', () => ({ UsageFilterSheet: 'UsageFilterSheet' }));
 vi.mock('@/components/ui/configure-row', () => ({ ConfigureRow: 'ConfigureRow' }));
 vi.mock('@/components/ui/row-group', () => ({ RowGroup: 'RowGroup' }));
-vi.mock('react-native', () => ({ View: 'View' }));
+vi.mock('react-native', () => ({ ScrollView: 'ScrollView', View: 'View' }));
 
 const DETAIL = i18n.t('codeReviewer.reviewDetail.tokensInOut', {
   input: 'compact:2000',
@@ -129,6 +172,15 @@ afterEach(() => {
   usage.isLoading = false;
   usage.isFetching = false;
   usage.refetch = () => undefined;
+  trend.data = undefined;
+  trend.coverage = undefined;
+  trend.error = null;
+  trend.isLoading = false;
+  trend.isFetching = false;
+  trend.refetch = () => undefined;
+  trend.calls = [];
+  orgMembers.data = undefined;
+  orgMembers.calls = [];
 });
 
 describe('Usage totals grid accessibility', () => {
@@ -342,7 +394,7 @@ describe('UsageContent summary grid', () => {
     // the loaded tile does.
     const summaryCards = orgCards.filter(
       card =>
-        !card.findAllByType('Skeleton').some(node => String(node.props.className).includes('h-32'))
+        !card.findAllByType('Skeleton').some(node => String(node.props.className).includes('h-44'))
     );
     expect(summaryCards).toHaveLength(5);
     const barClasses = summaryCards.flatMap(card =>
@@ -688,13 +740,12 @@ describe('UsageContent detailed breakdown entry', () => {
     const { renderer, unmount } = await renderWithProviders(
       createElement(UsageContent, { scope: { kind: 'personal' }, onOpenBreakdown })
     );
-    const rangePicker = renderer.root.find(
+    const periodPicker = renderer.root.find(
       node =>
-        Object.is(node.type, 'SegmentedControl') &&
-        node.props.accessibilityLabel === i18n.t('usage.rangePicker')
+        Object.is(node.type, 'UsageOptionPicker') && node.props.testID === 'usage-period-picker'
     );
     act(() => {
-      (rangePicker.props.onChange as (value: string) => void)('7d');
+      (periodPicker.props.onChange as (value: string) => void)('7d');
     });
     const sheet = renderer.root.findByType('UsageFilterSheet');
     act(() => {
@@ -772,13 +823,12 @@ describe('UsageContent view switcher', () => {
     ).toHaveLength(1);
     expect(usage.calls.at(-1)?.[4]).toBe(false);
 
-    const rangePicker = renderer.root.find(
+    const periodPicker = renderer.root.find(
       node =>
-        Object.is(node.type, 'SegmentedControl') &&
-        node.props.accessibilityLabel === i18n.t('usage.rangePicker')
+        Object.is(node.type, 'UsageOptionPicker') && node.props.testID === 'usage-period-picker'
     );
     act(() => {
-      (rangePicker.props.onChange as (value: string) => void)('30d');
+      (periodPicker.props.onChange as (value: string) => void)('30d');
     });
     expect(usage.calls.at(-1)?.[1]).toBe('30d');
     expect(usage.calls.at(-1)?.[4]).toBe(false);
@@ -787,6 +837,246 @@ describe('UsageContent view switcher', () => {
       (viewTabs.props.onChange as (value: string) => void)('usage');
     });
     expect(usage.calls.at(-1)?.[4]).toBe(true);
+    unmount();
+  });
+});
+
+function findPicker(
+  renderer: Awaited<ReturnType<typeof renderWithProviders>>['renderer'],
+  testID: string
+) {
+  return renderer.root.find(
+    node => Object.is(node.type, 'UsageOptionPicker') && node.props.testID === testID
+  );
+}
+
+function pickerValues(picker: { props: { options?: unknown } }): string[] {
+  return (picker.props.options as { value: string }[]).map(option => option.value);
+}
+
+function trendArgs(): Record<string, unknown> {
+  return trend.calls.at(-1)?.[0] as Record<string, unknown>;
+}
+
+describe('UsageContent trend controls', () => {
+  it('keeps the picker chips on one horizontally scrolling row', async () => {
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+    const controls = renderer.root.find(
+      node => Object.is(node.type, 'ScrollView') && node.props.testID === 'usage-trend-controls'
+    );
+    expect(controls.props.horizontal).toBe(true);
+    expect(controls.props.contentContainerClassName).toContain('gap-2');
+    unmount();
+  });
+
+  it('offers all twelve metrics and resets granularity to each period default', async () => {
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+
+    const metricPicker = findPicker(renderer, 'usage-metric-picker');
+    expect(pickerValues(metricPicker)).toEqual([
+      'cost',
+      'requests',
+      'tokens',
+      'inputTokens',
+      'outputTokens',
+      'costPerRequest',
+      'tokensPerRequest',
+      'errorRate',
+      'avgLatencyMs',
+      'avgGenerationTimeMs',
+      'cacheHitRatio',
+      'outputInputRatio',
+    ]);
+    expect(pickerValues(findPicker(renderer, 'usage-cost-basis-picker'))).toEqual([
+      'cost',
+      'market',
+    ]);
+    expect(findPicker(renderer, 'usage-granularity-picker').props.value).toBe('day');
+    expect(pickerValues(findPicker(renderer, 'usage-granularity-picker'))).toEqual([
+      'day',
+      'week',
+      'month',
+    ]);
+
+    act(() => {
+      (findPicker(renderer, 'usage-period-picker').props.onChange as (value: string) => void)('7d');
+    });
+    expect(findPicker(renderer, 'usage-granularity-picker').props.value).toBe('hour');
+    expect(pickerValues(findPicker(renderer, 'usage-granularity-picker'))).toEqual(['hour', 'day']);
+    expect(trendArgs()).toMatchObject({ range: '7d', granularity: 'hour' });
+
+    act(() => {
+      (findPicker(renderer, 'usage-period-picker').props.onChange as (value: string) => void)('1y');
+    });
+    expect(findPicker(renderer, 'usage-granularity-picker').props.value).toBe('month');
+    expect(pickerValues(findPicker(renderer, 'usage-granularity-picker'))).toEqual([
+      'day',
+      'week',
+      'month',
+    ]);
+    expect(trendArgs()).toMatchObject({ range: '1y', granularity: 'month' });
+
+    act(() => {
+      (findPicker(renderer, 'usage-period-picker').props.onChange as (value: string) => void)(
+        'yesterday'
+      );
+    });
+    expect(findPicker(renderer, 'usage-granularity-picker').props.value).toBe('hour');
+    expect(trendArgs()).toMatchObject({ range: 'yesterday', granularity: 'hour' });
+    unmount();
+  });
+
+  it('forwards the market cost basis and labels cost metrics and summary tiles', async () => {
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+
+    act(() => {
+      (findPicker(renderer, 'usage-cost-basis-picker').props.onChange as (value: string) => void)(
+        'market'
+      );
+    });
+    expect(usage.calls.at(-1)?.[5]).toBe('market');
+    expect(trendArgs()).toMatchObject({ costSource: 'market' });
+    const metricOptions = findPicker(renderer, 'usage-metric-picker').props.options as {
+      value: string;
+      label: string;
+    }[];
+    expect(metricOptions.find(option => option.value === 'cost')?.label).toBe(
+      i18n.t('usage.marketCost')
+    );
+    expect(metricOptions.find(option => option.value === 'costPerRequest')?.label).toBe(
+      i18n.t('usage.metrics.marketCostPerRequest')
+    );
+    expect(accessibleTileLabels(renderer).slice(0, 4)).toEqual([
+      `${i18n.t('usage.marketCost')}, \u2066$5\u2069`,
+      'Requests, 12',
+      `Tokens, compact:2400, ${DETAIL}`,
+      `${i18n.t('usage.avgMarketCostPerRequest')}, \u2066$0.0025\u2069`,
+    ]);
+    unmount();
+  });
+
+  it('offers user grouping only for a single org-wide scope and resets it on scope change', async () => {
+    const personal = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+    expect(pickerValues(findPicker(personal.renderer, 'usage-group-by-picker'))).not.toContain(
+      'user'
+    );
+    personal.unmount();
+
+    const allOrganizations = await renderWithProviders(
+      createElement(UsageContent, {
+        scope: { kind: 'all-organizations', organizationIds: ['org-1', 'org-child-1'] },
+      })
+    );
+    expect(
+      pickerValues(findPicker(allOrganizations.renderer, 'usage-group-by-picker'))
+    ).not.toContain('user');
+    allOrganizations.unmount();
+
+    orgMembers.data = {
+      members: [{ id: 'user-1', email: 'ada@example.com', name: 'Ada', status: 'active' }],
+    };
+    const orgWide = {
+      kind: 'organization' as const,
+      organizationId: 'org-1',
+      orgWide: true,
+    };
+    const ui = await renderWithProviders(createElement(UsageContent, { scope: orgWide }));
+    expect(pickerValues(findPicker(ui.renderer, 'usage-group-by-picker'))).toContain('user');
+
+    act(() => {
+      (findPicker(ui.renderer, 'usage-group-by-picker').props.onChange as (value: string) => void)(
+        'user'
+      );
+    });
+    expect(trendArgs()).toMatchObject({ splitBy: 'user' });
+    expect(orgMembers.calls).toContain('org-1');
+    const chart = ui.renderer.root.findByType('UsageTrendChart');
+    expect((chart.props.seriesLabelFor as (key: string) => string)('user-1')).toBe(
+      'ada@example.com'
+    );
+
+    act(() => {
+      ui.renderer.update(
+        createElement(
+          QueryClientProvider,
+          { client: ui.queryClient },
+          createElement(UsageContent, {
+            scope: { kind: 'organization', organizationId: 'org-1', orgWide: false },
+          })
+        )
+      );
+    });
+    expect(findPicker(ui.renderer, 'usage-group-by-picker').props.value).toBe('none');
+    expect(pickerValues(findPicker(ui.renderer, 'usage-group-by-picker'))).not.toContain('user');
+    expect(trendArgs()).toMatchObject({ splitBy: 'none' });
+    ui.unmount();
+  });
+
+  it('renders the timeseries chart, error state and retry', async () => {
+    trend.data = {
+      effectiveGranularity: 'day',
+      timeseries: [{ datetime: '2026-12-12', value: 1 }],
+    };
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+    const chart = renderer.root.findByType('UsageTrendChart');
+    expect(chart.props.data).toBe(trend.data);
+    expect(chart.props.metric).toBe('cost');
+    expect(chart.props.accessibilityLabel).toBe(
+      i18n.t('usage.chartA11y', { metric: 'Cost', granularity: 'Day' })
+    );
+    unmount();
+
+    const trendRefetch = vi.fn<() => void>();
+    const usageRefetch = vi.fn<() => void>();
+    trend.data = undefined;
+    trend.error = { data: { code: 'INTERNAL_SERVER_ERROR', message: 'Fixture failure' } };
+    trend.refetch = trendRefetch;
+    usage.refetch = usageRefetch;
+    const errored = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+    const errorView = errored.renderer.root.findByType('QueryError');
+    act(() => {
+      (errorView.props.onRetry as (() => void) | undefined)?.();
+    });
+    expect(trendRefetch).toHaveBeenCalledTimes(1);
+    expect(usageRefetch).toHaveBeenCalledTimes(1);
+    errored.unmount();
+  });
+
+  it('resolves project labels for grouped trend series', async () => {
+    const routerId = '00000000-0000-4000-8000-000000000001';
+    const benchmark = `Auto-routing benchmarks / org/my-pool/${routerId}`;
+    trend.data = {
+      effectiveGranularity: 'day',
+      timeseries: [
+        { datetime: '2026-12-12', label: 'handbook', value: 10 },
+        { datetime: '2026-12-12', label: benchmark, value: 5 },
+      ],
+    };
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+    act(() => {
+      (findPicker(renderer, 'usage-group-by-picker').props.onChange as (value: string) => void)(
+        'project'
+      );
+    });
+    const chart = renderer.root.findByType('UsageTrendChart');
+    const labelFor = chart.props.seriesLabelFor as (key: string) => string;
+    expect(labelFor('handbook')).toBe('handbook');
+    expect(labelFor(benchmark)).toBe('my-pool (benchmark pool)');
+    expect(labelFor('')).toBe(i18n.t('usage.unattributed'));
     unmount();
   });
 });

@@ -5109,7 +5109,7 @@
     "rangePicker": "Interval de timp",
     "range90d": "90 de zile",
     "metricPicker": "Metrica graficului",
-    "chartA11y": "{{metric}} pe zi",
+    "chartA11y": "{{metric}} pe {{granularity}}",
     "avgCostPerRequest": "Cost mediu / cerere",
     "topModels": "Modele principale",
     "topFeatures": "Funcții principale",
@@ -5190,7 +5190,33 @@
     "activeBots": "Roboți activi",
     "activeBotsCount_one": "+ {{displayCount}} robot",
     "activeBotsCount_few": "+ {{displayCount}} roboți",
-    "activeBotsCount_other": "+ {{displayCount}} roboți"
+    "activeBotsCount_other": "+ {{displayCount}} roboți",
+    "range1y": "1 an",
+    "periodPicker": "Perioadă",
+    "marketCost": "Cost estimat de piață",
+    "avgMarketCostPerRequest": "Cost mediu de piață / cerere",
+    "granularity": {
+      "title": "Granularitate",
+      "day": "Zi"
+    },
+    "costBasis": {
+      "title": "Bază de cost",
+      "cost": "Cost facturat",
+      "market": "Estimare de piață"
+    },
+    "metrics": {
+      "marketCostPerRequest": "Cost estimat de piață / cerere",
+      "errorRate": "Rată de eroare",
+      "avgLatencyMs": "Latență medie",
+      "avgGenerationTimeMs": "Timp mediu de generare",
+      "costPerRequest": "Cost / cerere",
+      "tokensPerRequest": "Tokenuri / cerere",
+      "cacheHitRatio": "Rată de succes cache",
+      "outputInputRatio": "Raport ieșire / intrare"
+    },
+    "trend": {
+      "legend": "Serii de tendințe"
+    }
   },
   "integrations": {
     "title": "Integrări",

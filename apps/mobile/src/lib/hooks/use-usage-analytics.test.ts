@@ -2,8 +2,10 @@ import { describe, expect, test } from 'vitest';
 
 import {
   clampWindowToCoverage,
+  defaultGranularityForPeriod,
   endOfUtcDay,
   fillDailySeries,
+  granularityOptionsForPeriod,
   isSameUtcDay,
   USAGE_RANGE_OPTIONS,
   usageRangeWindow,
@@ -28,13 +30,42 @@ describe('usageRangeWindow', () => {
   test('every registered range maps to its declared day count', () => {
     for (const option of USAGE_RANGE_OPTIONS) {
       const window = usageRangeWindow(option.value, NOW);
-      const days =
-        Math.floor(
-          (new Date(window.endDate).getTime() - new Date(window.startDate).getTime()) /
-            (24 * 60 * 60 * 1000)
-        ) + 1;
-      expect(days).toBe(option.days);
+      if (option.value === 'yesterday') {
+        expect(window.startDate).toBe('2026-11-11T00:00:00.000Z');
+        expect(window.endDate).toBe('2026-11-12T00:00:00.000Z');
+      } else {
+        const days =
+          Math.floor(
+            (new Date(window.endDate).getTime() - new Date(window.startDate).getTime()) /
+              (24 * 60 * 60 * 1000)
+          ) + 1;
+        expect(days).toBe(option.days);
+      }
     }
+  });
+
+  test('today starts at UTC midnight and ends at now', () => {
+    const window = usageRangeWindow('today', NOW);
+    expect(window.startDate).toBe('2026-11-12T00:00:00.000Z');
+    expect(window.endDate).toBe(NOW.toISOString());
+  });
+
+  test('yesterday is the half-open UTC day before today', () => {
+    const window = usageRangeWindow('yesterday', NOW);
+    expect(window.startDate).toBe('2026-11-11T00:00:00.000Z');
+    expect(window.endDate).toBe('2026-11-12T00:00:00.000Z');
+  });
+
+  test('1y spans 365 calendar days from UTC midnight', () => {
+    const window = usageRangeWindow('1y', NOW);
+    expect(window.startDate).toBe('2025-11-13T00:00:00.000Z');
+    expect(window.endDate).toBe(NOW.toISOString());
+    const days =
+      Math.floor(
+        (new Date(window.endDate).getTime() - new Date(window.startDate).getTime()) /
+          (24 * 60 * 60 * 1000)
+      ) + 1;
+    expect(days).toBe(365);
   });
 
   test('90 days spans a quarter of whole days', () => {
@@ -48,6 +79,29 @@ describe('usageRangeWindow', () => {
           (24 * 60 * 60 * 1000)
       ) + 1;
     expect(days).toBe(90);
+  });
+});
+
+describe('period-aware granularity', () => {
+  test('short periods offer hour and day; long periods offer day, week and month', () => {
+    expect(granularityOptionsForPeriod('today')).toEqual(['hour', 'day']);
+    expect(granularityOptionsForPeriod('yesterday')).toEqual(['hour', 'day']);
+    expect(granularityOptionsForPeriod('7d')).toEqual(['hour', 'day']);
+    expect(granularityOptionsForPeriod('30d')).toEqual(['day', 'week', 'month']);
+    expect(granularityOptionsForPeriod('90d')).toEqual(['day', 'week', 'month']);
+    expect(granularityOptionsForPeriod('1y')).toEqual(['day', 'week', 'month']);
+  });
+
+  test('each period defaults to a granularity it admits', () => {
+    for (const option of USAGE_RANGE_OPTIONS) {
+      const granularity = defaultGranularityForPeriod(option.value);
+      expect(granularityOptionsForPeriod(option.value)).toContain(granularity);
+    }
+    expect(defaultGranularityForPeriod('today')).toBe('hour');
+    expect(defaultGranularityForPeriod('7d')).toBe('hour');
+    expect(defaultGranularityForPeriod('30d')).toBe('day');
+    expect(defaultGranularityForPeriod('90d')).toBe('day');
+    expect(defaultGranularityForPeriod('1y')).toBe('month');
   });
 });
 

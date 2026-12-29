@@ -4926,7 +4926,7 @@
     "rangePicker": "時間範圍",
     "range90d": "90 天",
     "metricPicker": "圖表指標",
-    "chartA11y": "每日{{metric}}",
+    "chartA11y": "依{{granularity}}的{{metric}}",
     "avgCostPerRequest": "每次請求平均費用",
     "topModels": "最常用模型",
     "topFeatures": "最常用功能",
@@ -5005,7 +5005,33 @@
     "unattributed": "未歸屬",
     "activeUsers": "活躍使用者",
     "activeBots": "活躍機器人",
-    "activeBotsCount_other": "+ {{displayCount}} 個機器人"
+    "activeBotsCount_other": "+ {{displayCount}} 個機器人",
+    "range1y": "1 年",
+    "periodPicker": "期間",
+    "marketCost": "預估市場成本",
+    "avgMarketCostPerRequest": "每次請求平均市場成本",
+    "granularity": {
+      "title": "時間粒度",
+      "day": "日"
+    },
+    "costBasis": {
+      "title": "成本基準",
+      "cost": "計費成本",
+      "market": "市場預估"
+    },
+    "metrics": {
+      "marketCostPerRequest": "每次請求預估市場成本",
+      "errorRate": "錯誤率",
+      "avgLatencyMs": "平均延遲",
+      "avgGenerationTimeMs": "平均生成時間",
+      "costPerRequest": "每次請求費用",
+      "tokensPerRequest": "每次請求詞元",
+      "cacheHitRatio": "快取命中率",
+      "outputInputRatio": "輸出/輸入比"
+    },
+    "trend": {
+      "legend": "趨勢系列"
+    }
   },
   "integrations": {
     "title": "整合",

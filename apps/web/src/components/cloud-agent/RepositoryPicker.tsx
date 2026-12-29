@@ -67,6 +67,16 @@ export function RepositoryPicker({
   const renderedRangeRef = useRef(visibleRange);
   renderedRangeRef.current = visibleRange;
 
+  const resetListState = useCallback(() => {
+    setSearch('');
+    setScrollTop(0);
+    if (scrollFrameRef.current !== null) {
+      cancelAnimationFrame(scrollFrameRef.current);
+      scrollFrameRef.current = null;
+    }
+    listRef.current?.scrollTo({ top: 0 });
+  }, []);
+
   const handleSearchChange = useCallback((nextSearch: string) => {
     setSearch(nextSearch);
     if (scrollFrameRef.current !== null) {
@@ -76,6 +86,14 @@ export function RepositoryPicker({
     setScrollTop(0);
     listRef.current?.scrollTo({ top: 0 });
   }, []);
+
+  const handleOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      setPopoverOpen(nextOpen);
+      if (!nextOpen) resetListState();
+    },
+    [resetListState]
+  );
 
   useEffect(() => {
     const list = listRef.current;
@@ -108,16 +126,16 @@ export function RepositoryPicker({
 
   const handleSelect = useCallback(
     (repoKey: string) => {
-      setPopoverOpen(false);
+      handleOpenChange(false);
       onSelect(repoKey);
     },
-    [onSelect]
+    [handleOpenChange, onSelect]
   );
 
   const selectedName = selectedRepo ? selectedRepo.slice(selectedRepo.indexOf(':') + 1) : '';
 
   return (
-    <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
+    <Popover modal open={popoverOpen} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <Button
           variant="outline"

@@ -21,7 +21,7 @@ export const REPOSITORY_VIEWPORT_HEIGHT = 256;
 export type IndexedRepository = {
   repository: RepositoryOption;
   searchText: string;
-  normalizedSearchText: string;
+  normalizedSearchTexts: readonly [string, string];
 };
 
 export type RepositoryGroup = {
@@ -85,11 +85,15 @@ function isSubsequence(haystack: string, needle: string): boolean {
  */
 export function createRepositorySearchIndex(repositories: RepositoryOption[]): IndexedRepository[] {
   return repositories.map(repository => {
-    const searchText = `${repository.fullName} ${repository.platform}`.toLowerCase();
+    const searchText =
+      `${repository.platform}:${repository.fullName} ${repository.fullName} ${repository.platform}`.toLowerCase();
     return {
       repository,
       searchText,
-      normalizedSearchText: normalizeSearchText(searchText),
+      normalizedSearchTexts: [
+        normalizeSearchText(`${repository.platform}:${repository.fullName}`),
+        normalizeSearchText(`${repository.fullName} ${repository.platform}`),
+      ],
     };
   });
 }
@@ -108,15 +112,14 @@ export function filterRepositorySearchIndex(
   const matches: RepositoryOption[] = [];
   for (const entry of entries) {
     let matched = true;
-    let normalizedSearchText: string | undefined;
     for (const { token, normalizedToken } of queries) {
       if (entry.searchText.includes(token)) continue;
-      if (normalizedToken.length === 0) {
-        matched = false;
-        break;
-      }
-      normalizedSearchText ??= entry.normalizedSearchText;
-      if (!isSubsequence(normalizedSearchText, normalizedToken)) {
+      if (
+        normalizedToken.length === 0 ||
+        !entry.normalizedSearchTexts.some(normalizedSearchText =>
+          isSubsequence(normalizedSearchText, normalizedToken)
+        )
+      ) {
         matched = false;
         break;
       }

@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { extractRepoName, normalizeGithubUrl, parseCsv, type CsvRow, type SkippedRow } from './csv';
-import { downloadCsv } from '@/lib/admin-csv';
+import { downloadCsv, parseCsvRecords } from '@/lib/admin-csv';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -30,7 +30,7 @@ import {
 } from '@/components/ui/dialog';
 import { toast } from 'sonner';
 import { useDebouncedValue } from '@/components/organizations/guardrails/mcp-and-skills/use-debounced-value';
-import { getTierName, skippedRowsCsv, sponsorshipsCsv } from './export-csv';
+import { getTierName, skippedRowsCsv } from './export-csv';
 import {
   OSS_TIERS,
   OSS_TIER_CONFIG,
@@ -604,7 +604,6 @@ type Filters = {
 };
 
 const PAGE_SIZE = 50;
-const EXPORT_PAGE_SIZE = 200;
 
 function SponsorshipsTable() {
   const trpc = useTRPC();
@@ -619,7 +618,6 @@ function SponsorshipsTable() {
     isOnboardingComplete: 'all',
     tier: 'all',
   });
-  const queryClient = useQueryClient();
   const [isExporting, setIsExporting] = useState(false);
   const debouncedSearchQuery = useDebouncedValue(filters.search.trim(), 300);
   const filterKey = [
@@ -690,30 +688,44 @@ function SponsorshipsTable() {
   const handleExportCsv = async () => {
     setIsExporting(true);
     try {
-      const rows: NonNullable<typeof data>['items'] = [];
-      let offset = 0;
-      let exportTotal = 0;
-      do {
-        const result = await queryClient.fetchQuery(
-          trpc.admin.ossSponsorship.listOssSponsorships.queryOptions(
-            {
-              ...listFilters,
-              limit: EXPORT_PAGE_SIZE,
-              offset,
-            },
-            { staleTime: 0 }
-          )
-        );
-        rows.push(...result.items);
-        exportTotal = result.total;
-        offset += result.items.length;
-        if (result.items.length === 0) break;
-      } while (offset < exportTotal);
-      downloadCsv(
-        sponsorshipsCsv(rows),
-        `oss-sponsorships-${new Date().toISOString().split('T')[0]}.csv`
-      );
-      toast.success(`Exported ${rows.length} sponsorships`);
+      const params = new URLSearchParams();
+      if (listFilters.search) params.set('search', listFilters.search);
+      if (listFilters.tier !== undefined) params.set('tier', String(listFilters.tier));
+      if (listFilters.hasKiloAccount) params.set('hasKiloAccount', listFilters.hasKiloAccount);
+      if (listFilters.hasGitHubIntegration) {
+        params.set('hasGitHubIntegration', listFilters.hasGitHubIntegration);
+      }
+      if (listFilters.hasCodeReviewsEnabled) {
+        params.set('hasCodeReviewsEnabled', listFilters.hasCodeReviewsEnabled);
+      }
+      if (listFilters.isOnboardingComplete) {
+        params.set('isOnboardingComplete', listFilters.isOnboardingComplete);
+      }
+      params.set('sortField', sortField);
+      params.set('sortDirection', sortDirection);
+
+      const response = await fetch(`/admin/api/oss-sponsorships/export?${params.toString()}`);
+      if (!response.ok) {
+        let message = `Failed to export CSV (${response.status})`;
+        try {
+          const body: unknown = await response.json();
+          if (
+            body &&
+            typeof body === 'object' &&
+            'error' in body &&
+            typeof body.error === 'string'
+          ) {
+            message = body.error;
+          }
+        } catch {
+          // Keep the status-based message when the error body is not JSON.
+        }
+        throw new Error(message);
+      }
+      const csv = await response.text();
+      downloadCsv(csv, `oss-sponsorships-${new Date().toISOString().split('T')[0]}.csv`);
+      const rowCount = Math.max(0, parseCsvRecords(csv).length - 1);
+      toast.success(`Exported ${rowCount} sponsorships`);
     } catch (exportError) {
       toast.error(exportError instanceof Error ? exportError.message : 'Failed to export CSV');
     } finally {

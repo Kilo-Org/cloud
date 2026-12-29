@@ -1,0 +1,369 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { inArray } from 'drizzle-orm';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { organizations } from '@kilocode/db/schema';
+import type { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
+import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { parseCsvRecords } from '@/lib/admin-csv';
+import {
+  fetchOssSponsorshipKeysetPage,
+  type OssSponsorshipKeysetCursor,
+} from '@/lib/oss-sponsorship/list-query';
+import { sponsorshipsCsv, type SponsorshipExportRow } from '@/app/admin/oss/export-csv';
+import type * as OssSponsorshipExportRoute from './route';
+
+const mockedGetUserFromAuth = jest.fn<typeof getUserFromAuth>();
+
+jest.mock('@kilocode/web-shared/lib/user/server', () => ({
+  getUserFromAuth: mockedGetUserFromAuth,
+}));
+
+const { GET } = jest.requireActual<typeof OssSponsorshipExportRoute>('./route');
+
+function makeRequest(
+  params: Record<string, string> = {},
+  headers: Record<string, string> = { 'sec-fetch-site': 'same-origin' },
+  init: { signal?: AbortSignal } = {}
+): NextRequest {
+  const query = new URLSearchParams(params).toString();
+  const suffix = query ? `?${query}` : '';
+  return new NextRequest(`https://example.test/admin/api/oss-sponsorships/export${suffix}`, {
+    headers,
+    signal: init.signal,
+  });
+}
+
+function hasSortKeySelection(fields: unknown): boolean {
+  return typeof fields === 'object' && fields !== null && 'sort_key' in fields;
+}
+
+function captureKeysetSelectSql<T>(
+  run: () => Promise<T>
+): Promise<{ result: T; queryTexts: string[] }> {
+  const queryTexts: string[] = [];
+  const originalSelect = db.select.bind(db);
+  const wrap = (builder: object): object =>
+    new Proxy(builder, {
+      get(target, property) {
+        if (property === 'then') {
+          return (onFulfilled: unknown, onRejected: unknown) => {
+            const queryable = target as { toSQL?: () => { sql?: unknown } };
+            const query = queryable.toSQL?.();
+            if (typeof query?.sql === 'string') {
+              queryTexts.push(query.sql);
+            }
+            return (target as PromiseLike<unknown>).then(onFulfilled as never, onRejected as never);
+          };
+        }
+        const value = Reflect.get(target, property, target);
+        if (typeof value === 'function') {
+          return (...args: unknown[]) => wrap(value.apply(target, args) as object);
+        }
+        return value;
+      },
+    });
+
+  const callOriginalSelect = (args: unknown[]): object =>
+    (originalSelect as (...selectArgs: unknown[]) => object)(...args);
+  const wrappedSelect = (...args: unknown[]) => {
+    const builder = callOriginalSelect(args);
+    return hasSortKeySelection(args[0]) ? wrap(builder) : builder;
+  };
+  const spy = jest
+    .spyOn(db, 'select')
+    .mockImplementation(wrappedSelect as unknown as typeof db.select);
+  return run()
+    .then(result => ({ result, queryTexts }))
+    .finally(() => spy.mockRestore());
+}
+
+const insertedOrgIds: string[] = [];
+
+async function insertTiedOrganizations(
+  prefix: string,
+  count: number,
+  createdAt = '2026-04-01T12:00:00.123456Z'
+): Promise<Array<{ id: string; name: string }>> {
+  const rows = Array.from({ length: count }, (_, index) => ({
+    name: `${prefix}-${String(index).padStart(4, '0')}`,
+    plan: 'enterprise' as const,
+    settings: { oss_sponsorship_tier: 1 as const },
+    created_at: createdAt,
+  }));
+  const inserted = await db
+    .insert(organizations)
+    .values(rows)
+    .returning({ id: organizations.id, name: organizations.name });
+  insertedOrgIds.push(...inserted.map(row => row.id));
+  return inserted;
+}
+
+function expectedRow(org: { id: string; name: string }, createdAt: string): SponsorshipExportRow {
+  return {
+    organizationName: org.name,
+    organizationId: org.id,
+    email: null,
+    kiloUserId: null,
+    hasKiloAccount: false,
+    hasGitHubIntegration: false,
+    hasCodeReviewsEnabled: false,
+    isOnboardingComplete: false,
+    hasCompletedCodeReview: false,
+    hasKiloClawInstance: false,
+    lastCodeReviewDate: null,
+    tier: 1,
+    monthlyCreditsUsd: null,
+    currentBalanceUsd: 0,
+    createdAt,
+  };
+}
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  mockedGetUserFromAuth.mockResolvedValue({
+    user: defineTestUser({ is_admin: true }),
+    authFailedResponse: null,
+  });
+});
+
+afterEach(async () => {
+  jest.restoreAllMocks();
+  if (insertedOrgIds.length > 0) {
+    await db.delete(organizations).where(inArray(organizations.id, insertedOrgIds));
+    insertedOrgIds.length = 0;
+  }
+});
+
+describe('GET /admin/api/oss-sponsorships/export', () => {
+  it('refuses cross-origin requests before authentication', async () => {
+    const response = await GET(makeRequest({}, { 'sec-fetch-site': 'cross-site' }));
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'Cross-origin request refused' });
+    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+  });
+
+  it('returns the admin auth failure response', async () => {
+    const failure = NextResponse.json<FailureResult<string>>(
+      { success: false, error: 'Unauthorized' },
+      { status: 401 }
+    );
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: null,
+      authFailedResponse: failure,
+    });
+
+    const response = await GET(makeRequest());
+
+    expect(response).toBe(failure);
+    expect(mockedGetUserFromAuth).toHaveBeenCalledWith({ adminOnly: true });
+  });
+
+  it('rejects invalid tier, sort, filter, and cursor query values', async () => {
+    const invalidParams: Array<Record<string, string>> = [
+      { tier: '9' },
+      { sortField: 'unknown' },
+      { sortDirection: 'sideways' },
+      { hasKiloAccount: 'maybe' },
+      { cursor: 'not-a-cursor' },
+    ];
+    for (const params of invalidParams) {
+      const response = await GET(makeRequest(params));
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error: expect.any(String) });
+    }
+  });
+
+  it('returns the header without a trailing newline for empty results', async () => {
+    const prefix = `oss-export-empty-${Date.now()}-${Math.random()}`;
+    const response = await GET(makeRequest({ search: prefix }));
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Type')).toBe('text/csv; charset=utf-8');
+    const csv = await response.text();
+    expect(csv).toBe(sponsorshipsCsv([]));
+    expect(csv.endsWith('\n')).toBe(false);
+  });
+
+  it('streams keyset pages with tied microsecond timestamps exactly once and without OFFSET or window counts', async () => {
+    const prefix = `oss-export-ties-${Date.now()}-${Math.random()}`;
+    const createdAt = '2026-04-01T12:00:00.123456Z';
+    const inserted = await insertTiedOrganizations(prefix, 201, createdAt);
+    const expectedOrder = [...inserted].sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+    const expectedRows = expectedOrder.map(org => expectedRow(org, createdAt));
+
+    const { result: response, queryTexts } = await captureKeysetSelectSql(async () => {
+      const res = await GET(
+        makeRequest({
+          search: prefix,
+          sortField: 'createdAt',
+          sortDirection: 'desc',
+        })
+      );
+      const text = await res.text();
+      return { res, text };
+    });
+
+    expect(response.res.status).toBe(200);
+    expect(response.text).toBe(sponsorshipsCsv(expectedRows));
+
+    const records = parseCsvRecords(response.text);
+    expect(records).toHaveLength(202);
+    expect(records.slice(1).map(record => record.fields[1])).toEqual(
+      expectedOrder.map(org => org.id)
+    );
+
+    expect(queryTexts).toHaveLength(2);
+    for (const query of queryTexts) {
+      expect(query).not.toMatch(/\bOFFSET\b/i);
+      expect(query).not.toMatch(/count\s*\(\s*\*\s*\)\s*OVER/i);
+      expect(query).toContain('::text');
+      expect(query).toMatch(/limit \$\d+/i);
+    }
+    expect(queryTexts[1]).toContain('created_at');
+    expect(queryTexts[1]).toContain('organizations');
+  });
+
+  it('uses limit plus one lookahead so exact multiples do not issue a trailing query', async () => {
+    const prefix = `oss-export-lookahead-${Date.now()}-${Math.random()}`;
+    await insertTiedOrganizations(prefix, 2);
+
+    const selectSpy = jest.spyOn(db, 'select');
+    const keysetSelectCount = () =>
+      selectSpy.mock.calls.filter(call => hasSortKeySelection(call[0])).length;
+    const first = await fetchOssSponsorshipKeysetPage({
+      limit: 2,
+      cursor: null,
+      filters: { search: prefix },
+    });
+    expect(first.hasMore).toBe(false);
+    expect(first.nextCursor).toBeNull();
+    expect(first.items).toHaveLength(2);
+    expect(keysetSelectCount()).toBe(1);
+
+    selectSpy.mockClear();
+    const firstOfTwoPages = await fetchOssSponsorshipKeysetPage({
+      limit: 1,
+      cursor: null,
+      filters: { search: prefix },
+    });
+    expect(firstOfTwoPages.hasMore).toBe(true);
+    expect(firstOfTwoPages.nextCursor).not.toBeNull();
+    expect(keysetSelectCount()).toBe(1);
+    const secondOfTwoPages = await fetchOssSponsorshipKeysetPage({
+      limit: 1,
+      cursor: firstOfTwoPages.nextCursor,
+      filters: { search: prefix },
+    });
+    expect(secondOfTwoPages.hasMore).toBe(false);
+    expect(secondOfTwoPages.nextCursor).toBeNull();
+    expect([...firstOfTwoPages.items, ...secondOfTwoPages.items]).toHaveLength(2);
+    expect(keysetSelectCount()).toBe(2);
+  });
+
+  it('paginates non-createdAt sorts across tied sort keys and timestamps using the id tie-breaker', async () => {
+    const prefix = `oss-export-name-ties-${Date.now()}-${Math.random()}`;
+    const createdAt = '2026-04-01T12:00:00.123456Z';
+    const inserted = await db
+      .insert(organizations)
+      .values(
+        Array.from({ length: 5 }, () => ({
+          name: `${prefix}-same-name`,
+          plan: 'enterprise' as const,
+          settings: { oss_sponsorship_tier: 1 as const },
+          created_at: createdAt,
+        }))
+      )
+      .returning({ id: organizations.id });
+    insertedOrgIds.push(...inserted.map(row => row.id));
+
+    const collected: string[] = [];
+    let cursor: OssSponsorshipKeysetCursor | null = null;
+    for (;;) {
+      const page = await fetchOssSponsorshipKeysetPage({
+        limit: 2,
+        cursor,
+        filters: {
+          search: prefix,
+          sortField: 'organizationName',
+          sortDirection: 'asc',
+        },
+      });
+      collected.push(...page.items.map(item => item.organizationId));
+      if (!page.hasMore) break;
+      cursor = page.nextCursor;
+    }
+
+    const expectedOrder = [...inserted]
+      .map(row => row.id)
+      .sort((a, b) => (a < b ? 1 : a > b ? -1 : 0));
+    expect(collected).toEqual(expectedOrder);
+  });
+
+  it('stops querying after the stream is cancelled', async () => {
+    const prefix = `oss-export-cancel-${Date.now()}-${Math.random()}`;
+    await insertTiedOrganizations(prefix, 201);
+
+    const selectSpy = jest.spyOn(db, 'select');
+    const response = await GET(makeRequest({ search: prefix }));
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error('Response body missing');
+    await reader.read();
+    await reader.cancel();
+    await new Promise(resolve => setTimeout(resolve, 20));
+
+    const keysetCalls = selectSpy.mock.calls.filter(call => {
+      const fields = call[0];
+      return typeof fields === 'object' && fields !== null && 'sort_key' in fields;
+    });
+    expect(keysetCalls).toHaveLength(1);
+  });
+
+  it('stops querying when the request is already aborted', async () => {
+    const prefix = `oss-export-abort-${Date.now()}-${Math.random()}`;
+    await insertTiedOrganizations(prefix, 2);
+    const controller = new AbortController();
+    controller.abort();
+
+    const selectSpy = jest.spyOn(db, 'select');
+    const response = await GET(
+      makeRequest({ search: prefix }, undefined, { signal: controller.signal })
+    );
+    const text = await response.text();
+
+    expect(text).toBe('');
+    expect(selectSpy).not.toHaveBeenCalled();
+  });
+
+  it('errors the stream instead of closing cleanly when a later batch fails', async () => {
+    const prefix = `oss-export-midfail-${Date.now()}-${Math.random()}`;
+    await insertTiedOrganizations(prefix, 201);
+    const originalSelect = db.select.bind(db);
+    let selectCalls = 0;
+    jest.spyOn(db, 'select').mockImplementation(((...args: unknown[]) => {
+      selectCalls += 1;
+      if (selectCalls === 5) {
+        throw new Error('mid-stream failure');
+      }
+      return (originalSelect as (...selectArgs: unknown[]) => unknown)(...args);
+    }) as unknown as typeof db.select);
+
+    const response = await GET(makeRequest({ search: prefix }));
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error('Response body missing');
+    const decoder = new TextDecoder();
+    const chunks: string[] = [];
+    await expect(
+      (async () => {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(decoder.decode(value));
+        }
+      })()
+    ).rejects.toThrow('mid-stream failure');
+    expect(chunks.join('')).toContain(prefix);
+  });
+});

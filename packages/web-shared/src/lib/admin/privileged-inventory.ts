@@ -602,6 +602,13 @@ const restEntries: PrivilegedInventoryEntry[] = [
     target: 'none',
   },
   {
+    id: 'rest.admin.ossSponsorships',
+    surface: 'rest',
+    route: '/admin/api/oss-sponsorships*',
+    read: 'platform_read',
+    target: 'organization',
+  },
+  {
     id: 'rest.private.users',
     surface: 'rest',
     route: '/api/private/users*',

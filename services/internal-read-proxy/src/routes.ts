@@ -238,15 +238,20 @@ function dbRoute<Body extends { sql: string }>(
           if (!connectionString) return DB_REPLICA_UNAVAILABLE;
           return async ({ hardDeadlineMs }) => {
             let cleanup: Promise<void> | undefined;
-            const output = await runWithOptions(deps, connectionString, body, {
-              hardDeadlineMs,
-              preNormalized: getAnalyzed().normalized,
-              waitUntil,
-              onCleanup: promise => {
-                cleanup = promise;
-              },
-            });
-            return cleanup === undefined ? output : { ...output, cleanup };
+            try {
+              const output = await runWithOptions(deps, connectionString, body, {
+                hardDeadlineMs,
+                preNormalized: getAnalyzed().normalized,
+                waitUntil,
+                onCleanup: promise => {
+                  cleanup = promise;
+                },
+              });
+              return cleanup === undefined ? output : { ...output, cleanup };
+            } catch (error) {
+              if (cleanup !== undefined) await cleanup.catch(() => undefined);
+              throw error;
+            }
           };
         },
       };

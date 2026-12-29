@@ -1,5 +1,9 @@
 import { Buffer } from 'node:buffer';
-import { internalReadProxyAuditSource, type AuditEvent } from '@kilocode/sts-contracts';
+import {
+  INTERNAL_READ_PROXY_PATHS,
+  internalReadProxyAuditSource,
+  type AuditEvent,
+} from '@kilocode/sts-contracts';
 import pg from 'pg';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -7,6 +11,7 @@ import {
   DB_CONNECT_TIMEOUT_MS,
   DB_MAX_HARD_BUDGET_MS,
   DB_TEARDOWN_BUDGET_MS,
+  type ExecuteQueryOptions,
   executeReadOnlyExplain,
   executeReadOnlyQuery,
   executeReadOnlyQueryEncoded,
@@ -19,7 +24,7 @@ import {
 } from '../../src/db/query';
 import type { ProxyConfig } from '../../src/env';
 import { buildQueryAuditEvent, runAdmittedQuery } from '../../src/query-execution';
-import { encodeRouteOutput } from '../../src/routes';
+import { encodeRouteOutput, findRoute } from '../../src/routes';
 import { runWithTraceContext, type TraceContext } from '../../src/trace';
 
 const config: ProxyConfig = {
@@ -883,6 +888,72 @@ describe('deferred post-query teardown', () => {
       expect(destroyed).toHaveBeenCalledTimes(1);
     } finally {
       harness.restore();
+    }
+  });
+
+  it('holds lease release until deferred cleanup settles when the DB route fails after teardown starts', async () => {
+    const cleanup = Promise.withResolvers<void>();
+    const order: string[] = [];
+    const waitUntilPromises: Promise<unknown>[] = [];
+    void cleanup.promise.then(() => order.push('cleanup-settled'));
+    const route = findRoute(INTERNAL_READ_PROXY_PATHS.dbQuery);
+    expect(route).toBeDefined();
+    const request = route?.parse({ sql: 'SELECT 1' });
+    expect(request).not.toBeNull();
+    if (request === null || request === undefined) return;
+    const executor = await request.connect(
+      { DB_REPLICA: { connectionString } } as never,
+      {
+        executeQuery: async (
+          _connectionString: string,
+          _body: Parameters<typeof executeReadOnlyQuery>[1],
+          options?: ExecuteQueryOptions
+        ) => {
+          options?.waitUntil?.(cleanup.promise);
+          options?.onCleanup?.(cleanup.promise);
+          throw new Error('post-query encoding failed');
+        },
+      },
+      promise => {
+        waitUntilPromises.push(promise);
+      },
+      { kind: 'workload', workload: 'test' }
+    );
+    expect(typeof executor).toBe('function');
+    if (typeof executor !== 'function') return;
+    const releaseLease = vi.fn(async (event: AuditEvent | null) => {
+      order.push(event === null ? 'release-null' : 'release-event');
+      return { outcomeRecorded: event !== null, live: true };
+    });
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const responsePromise = runAdmittedQuery({
+        config,
+        service: 'db',
+        operation: 'query',
+        actor: { kind: 'user', id: 'admin-audit-test' },
+        auditTokenId: TOKEN_ID,
+        lease: { expiresAtMs: Date.now() + 45_000, admittedRecorded: true },
+        dispatch: {
+          kind: 'ready',
+          executor,
+          requestAttributes: { requestSha256: 'a'.repeat(64), requestLength: 8 },
+        },
+        recordAudit: async () => undefined,
+        releaseLease,
+        waitUntil: promise => {
+          waitUntilPromises.push(promise);
+        },
+      });
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      expect(order).toEqual([]);
+      cleanup.resolve();
+      const response = await responsePromise;
+      expect(response.status).toBe(503);
+      expect(order).toEqual(['cleanup-settled', 'release-event']);
+      expect(waitUntilPromises).toEqual([cleanup.promise]);
+    } finally {
+      consoleError.mockRestore();
     }
   });
 

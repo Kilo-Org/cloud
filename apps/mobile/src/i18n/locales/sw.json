@@ -1666,7 +1666,8 @@
       "repoHint": "Huongeza kwenye orodha ya jumla ya kuruka. Kuruka kwa jumla bado kunatumika kwa hazina hii.",
       "repoRowHint": "Hariri matawi yaliyorukwa kwa {{repository}}",
       "repoLimit": "Unaweza kutumia Ruka matawi kwa hazina mahususi hadi {{max}}.",
-      "repoBranchLimit": "Unaweza kuruka hadi {{max}} matawi kwa kila hazina."
+      "repoBranchLimit": "Unaweza kuruka hadi {{max}} matawi kwa kila hazina.",
+      "addRepository": "Ongeza hazina"
     }
   },
   "securityAgent": {

@@ -1790,7 +1790,8 @@
       "repoHint": "Yn ychwanegu at y rhestr hepgor fyd-eang. Mae hepgoriadau byd-eang yn dal i fod yn berthnasol i'r ystorfa hon.",
       "repoRowHint": "Golygu canghennau wedi'u hepgor ar gyfer {{repository}}",
       "repoLimit": "Gallwch ddefnyddio Hepgor canghennau ar gyfer hyd at {{max}} ystorfa unigol.",
-      "repoBranchLimit": "Gallwch hepgor hyd at {{max}} cangen fesul ystorfa."
+      "repoBranchLimit": "Gallwch hepgor hyd at {{max}} cangen fesul ystorfa.",
+      "addRepository": "Ychwanegu ystorfa"
     }
   },
   "securityAgent": {

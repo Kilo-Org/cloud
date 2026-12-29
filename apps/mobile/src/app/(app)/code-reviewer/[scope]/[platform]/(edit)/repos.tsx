@@ -42,6 +42,7 @@ import {
 import {
   RepositoryExcludedBranches,
   RepositoryExcludedBranchesSheet,
+  RepositoryExclusionPickerSheet,
 } from '@/components/code-reviewer/repository-excluded-branches-sheet';
 import {
   isPersonal,
@@ -84,6 +85,7 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
   const readConfig = useReviewConfigCacheReader(scope, platform);
   const [exclusionSheetRepository, setExclusionSheetRepository] =
     useState<RepositoryExclusionTarget | null>(null);
+  const [exclusionPickerOpen, setExclusionPickerOpen] = useState(false);
   const toggleRepo = useRepoSelectionToggle(scope, platform);
   const { models, isLoading: modelsLoading } = useReviewerModels(scope);
   const { t } = useTranslation();
@@ -328,11 +330,8 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
   const repositoryExcludedBaseBranches =
     data?.repositoryExcludedBaseBranches ?? EMPTY_EXCLUDED_BRANCHES;
   const exclusionBaseRepositories = useMemo<readonly RepositoryExclusionTarget[]>(
-    () =>
-      rowsBody
-        ? overridableRepositories
-        : repoRows.map(repo => ({ id: repo.id, fullName: repo.fullName })),
-    [rowsBody, overridableRepositories, repoRows]
+    () => (rowsBody ? overridableRepositories : EMPTY_OVERRIDABLE_REPOSITORIES),
+    [rowsBody, overridableRepositories]
   );
   const excludedBranchRepositories = useMemo(
     () =>
@@ -396,12 +395,19 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
           onRemove={handleRemoveRepositoryOverride}
         />
       )}
-      {excludedBranchRepositories.length > 0 && (
+      {(excludedBranchRepositories.length > 0 || !rowsBody) && (
         <RepositoryExcludedBranches
           repositories={excludedBranchRepositories}
           entries={repositoryExcludedBaseBranches}
           disabled={configDisabled}
           onOpen={setExclusionSheetRepository}
+          onPickRepository={
+            !rowsBody
+              ? () => {
+                  setExclusionPickerOpen(true);
+                }
+              : undefined
+          }
         />
       )}
       <View style={{ height: TAB_SCREEN_TRAILING_GAP }} pointerEvents="none" />
@@ -436,13 +442,26 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
           onLayout={measureFrame}
         />
       )}
+      {exclusionPickerOpen && (
+        <RepositoryExclusionPickerSheet
+          visible
+          repositories={repoRows.map(repo => ({ id: repo.id, fullName: repo.fullName }))}
+          onSelect={repository => {
+            setExclusionPickerOpen(false);
+            setExclusionSheetRepository(repository);
+          }}
+          onClose={() => {
+            setExclusionPickerOpen(false);
+          }}
+        />
+      )}
       {exclusionSheetRepository && (
         <RepositoryExcludedBranchesSheet
           visible
           repository={exclusionSheetRepository}
           branches={exclusionSheetBranches}
           repositoryEntryCount={repositoryExcludedBaseBranches.length}
-          disabled={save.isPending || configDisabled}
+          disabled={configDisabled}
           onAdd={branch => {
             addExcludedBranch(exclusionSheetRepository, branch);
           }}

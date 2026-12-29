@@ -50,6 +50,7 @@ const state = vi.hoisted(() => ({
     refetch: vi.fn(),
   },
   saveMutate: vi.fn(),
+  savePending: false,
   queryErrorProps: [] as { variant?: string; onRetry?: () => void; isRetrying?: boolean }[],
   readinessEnabled: [] as boolean[],
   rowRenderCount: 0,
@@ -245,7 +246,7 @@ vi.mock('@/lib/hooks/use-code-reviewer', () => ({
   isPersonal: (scope: string) => scope === 'personal',
   useReviewConfig: () => state.config,
   useReviewConfigCacheReader: () => () => state.config.data,
-  useSaveReviewConfig: () => ({ mutate: state.saveMutate }),
+  useSaveReviewConfig: () => ({ mutate: state.saveMutate, isPending: state.savePending }),
   useGitHubRepositories: () => ({
     isLoading: state.reposLoading,
     // A paused read is pending with nothing in flight, so the mock reports the
@@ -333,6 +334,7 @@ vi.mock('@/components/code-reviewer/repository-model-overrides', () => ({
 vi.mock('@/components/code-reviewer/repository-excluded-branches-sheet', () => ({
   RepositoryExcludedBranches: 'RepositoryExcludedBranches',
   RepositoryExcludedBranchesSheet: 'RepositoryExcludedBranchesSheet',
+  RepositoryExclusionPickerSheet: 'RepositoryExclusionPickerSheet',
 }));
 // The screen's busy states draw the shared ActivityIndicator, whose
 // reduced-motion read loads `expo-battery` and the Expo runtime with it; Node
@@ -417,6 +419,7 @@ beforeEach(() => {
   state.config.fetchStatus = 'idle';
   state.config.refetch.mockReset();
   state.saveMutate.mockReset();
+  state.savePending = false;
   state.queryErrorProps = [];
   state.readinessEnabled = [];
   state.rowRenderCount = 0;
@@ -466,9 +469,7 @@ describe('per-repository skipped base branches', () => {
         renderer.root.findAll(node => String(node.type) === 'RepositoryExcludedBranches').length > 0
     );
     const section = renderer.root.find(node => String(node.type) === 'RepositoryExcludedBranches');
-    expect(section.props.repositories).toEqual(
-      REPOSITORIES.map(repository => ({ id: repository.id, fullName: repository.fullName }))
-    );
+    expect(section.props.repositories).toEqual([{ id: 7000001, fullName: 'acme/acme-repo-1' }]);
 
     act(() => {
       (section.props.onOpen as (repository: { id: number; fullName: string }) => void)({
@@ -517,6 +518,88 @@ describe('per-repository skipped base branches', () => {
           branches: ['release', 'develop', 'hotfix'],
         },
       ],
+    });
+    unmount();
+  });
+
+  it('keeps the repository skip sheet editable while a save is pending', async () => {
+    const firstRepository = REPOSITORIES[0];
+    if (!firstRepository) {
+      throw new Error('missing repository');
+    }
+    state.savePending = true;
+    state.config.data = {
+      repositorySelectionMode: 'selected',
+      selectedRepositoryIds: [firstRepository.id],
+      repositoryExcludedBaseBranches: [],
+    };
+    const { renderer, unmount } = await renderWithProviders(createElement(ReposRoute));
+
+    await waitFor(
+      () =>
+        renderer.root.findAll(node => String(node.type) === 'RepositoryExcludedBranches').length > 0
+    );
+    const section = renderer.root.find(node => String(node.type) === 'RepositoryExcludedBranches');
+    act(() => {
+      (section.props.onOpen as (repository: { id: number; fullName: string }) => void)({
+        id: firstRepository.id,
+        fullName: firstRepository.fullName,
+      });
+    });
+    const sheet = renderer.root.find(
+      node => String(node.type) === 'RepositoryExcludedBranchesSheet'
+    );
+    expect(sheet.props.disabled).toBe(false);
+    unmount();
+  });
+
+  it('picks a repository through the virtualized picker before opening its branch sheet', async () => {
+    const firstRepository = REPOSITORIES[0];
+    if (!firstRepository) {
+      throw new Error('missing repository');
+    }
+    state.config.data = {
+      repositorySelectionMode: 'all',
+      selectedRepositoryIds: [],
+      repositoryExcludedBaseBranches: [],
+    };
+    const { renderer, unmount } = await renderWithProviders(createElement(ReposRoute));
+
+    await waitFor(
+      () =>
+        renderer.root.findAll(node => String(node.type) === 'RepositoryExcludedBranches').length > 0
+    );
+    const section = renderer.root.find(node => String(node.type) === 'RepositoryExcludedBranches');
+    expect(section.props.repositories).toEqual([]);
+    expect(section.props.onPickRepository).toEqual(expect.any(Function));
+    expect(
+      renderer.root.findAll(node => String(node.type) === 'RepositoryExclusionPickerSheet')
+    ).toHaveLength(0);
+
+    act(() => {
+      (section.props.onPickRepository as () => void)();
+    });
+    const picker = () =>
+      renderer.root.find(node => String(node.type) === 'RepositoryExclusionPickerSheet');
+    expect(picker().props.repositories).toEqual(
+      REPOSITORIES.map(repository => ({ id: repository.id, fullName: repository.fullName }))
+    );
+
+    act(() => {
+      (picker().props.onSelect as (repository: { id: number | string; fullName: string }) => void)({
+        id: firstRepository.id,
+        fullName: firstRepository.fullName,
+      });
+    });
+    expect(
+      renderer.root.findAll(node => String(node.type) === 'RepositoryExclusionPickerSheet')
+    ).toHaveLength(0);
+    const sheet = renderer.root.find(
+      node => String(node.type) === 'RepositoryExcludedBranchesSheet'
+    );
+    expect(sheet.props.repository).toEqual({
+      id: firstRepository.id,
+      fullName: firstRepository.fullName,
     });
     unmount();
   });

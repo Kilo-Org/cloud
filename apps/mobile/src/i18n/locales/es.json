@@ -1109,7 +1109,8 @@
       "repoHint": "Se añade a la lista global de omisiones. Las omisiones globales siguen aplicándose a este repositorio.",
       "repoRowHint": "Edita las ramas omitidas para {{repository}}",
       "repoLimit": "Puedes usar Omitir ramas para hasta {{max}} repositorios individuales.",
-      "repoBranchLimit": "Puedes omitir hasta {{max}} ramas por repositorio."
+      "repoBranchLimit": "Puedes omitir hasta {{max}} ramas por repositorio.",
+      "addRepository": "Añadir repositorio"
     }
   },
   "securityAgent": {

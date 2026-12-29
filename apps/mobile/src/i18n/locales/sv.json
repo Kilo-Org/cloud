@@ -1666,7 +1666,8 @@
       "repoHint": "Läggs till i den globala hopplistan. Globala överhoppningar gäller fortfarande för detta kodarkiv.",
       "repoRowHint": "Redigera överhoppade grenar för {{repository}}",
       "repoLimit": "Du kan använda Hoppa över grenar för upp till {{max}} enskilda kodarkiv.",
-      "repoBranchLimit": "Du kan hoppa över upp till {{max}} grenar per kodarkiv."
+      "repoBranchLimit": "Du kan hoppa över upp till {{max}} grenar per kodarkiv.",
+      "addRepository": "Lägg till kodarkiv"
     }
   },
   "securityAgent": {

@@ -1075,7 +1075,8 @@
       "repoHint": "Si aggiunge all'elenco globale dei rami saltati. I salti globali si applicano comunque a questo repository.",
       "repoRowHint": "Modifica i rami saltati per {{repository}}",
       "repoLimit": "Puoi usare l'opzione Salta rami per un massimo di {{max}} singoli repository.",
-      "repoBranchLimit": "Puoi saltare fino a {{max}} rami per repository."
+      "repoBranchLimit": "Puoi saltare fino a {{max}} rami per repository.",
+      "addRepository": "Aggiungi repository"
     }
   },
   "securityAgent": {

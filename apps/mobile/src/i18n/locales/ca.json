@@ -1697,7 +1697,8 @@
       "repoHint": "S'afegeix a la llista global de branques omeses. Les branques omeses globalment continuen aplicant-se a aquest repositori.",
       "repoRowHint": "Edita les branques omeses per a {{repository}}",
       "repoLimit": "Pots utilitzar Omet branques per a un màxim de {{max}} repositoris individuals.",
-      "repoBranchLimit": "Pots ometre fins a {{max}} branques per repositori."
+      "repoBranchLimit": "Pots ometre fins a {{max}} branques per repositori.",
+      "addRepository": "Afegeix un repositori"
     }
   },
   "securityAgent": {

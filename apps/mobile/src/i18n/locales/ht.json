@@ -1666,7 +1666,8 @@
       "repoHint": "Sa ajoute nan lis sote global la. Sote global yo toujou aplike pou depo sa a.",
       "repoRowHint": "Modifye branch ki sote yo pou {{repository}}",
       "repoLimit": "Ou ka itilize opsyon Sote branch yo pou jiska {{max}} depo endividyèl.",
-      "repoBranchLimit": "Ou ka sote jiska {{max}} branch pou chak depo."
+      "repoBranchLimit": "Ou ka sote jiska {{max}} branch pou chak depo.",
+      "addRepository": "Ajoute depo"
     }
   },
   "securityAgent": {

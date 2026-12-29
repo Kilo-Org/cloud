@@ -1640,7 +1640,8 @@
       "repoHint": "Na-agbakwunye na ndepụta ewepụrụ nke ụwa niile. Ndị ewepụrụ n'ụwa niile ka na-emetụta ebe nchekwa a.",
       "repoRowHint": "Dezie alaka ndị ewepụrụ maka {{repository}}",
       "repoLimit": "Ị nwere ike iji Wepụ alaka maka ihe ruru {{max}} ebe nchekwa n'otu n'otu.",
-      "repoBranchLimit": "Ị nwere ike iwepụ ihe ruru {{max}} alaka n'ebe nchekwa ọ bụla."
+      "repoBranchLimit": "Ị nwere ike iwepụ ihe ruru {{max}} alaka n'ebe nchekwa ọ bụla.",
+      "addRepository": "Tinye ebe nchekwa"
     }
   },
   "securityAgent": {

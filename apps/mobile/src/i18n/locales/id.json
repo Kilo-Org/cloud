@@ -1099,7 +1099,8 @@
       "repoHint": "Menambahkan ke daftar lewati global. Daftar lewati global tetap berlaku untuk repositori ini.",
       "repoRowHint": "Edit cabang yang dilewati untuk {{repository}}",
       "repoLimit": "Kamu dapat menggunakan Skip branches untuk hingga {{max}} repositori individual.",
-      "repoBranchLimit": "Kamu dapat melewati hingga {{max}} cabang per repositori."
+      "repoBranchLimit": "Kamu dapat melewati hingga {{max}} cabang per repositori.",
+      "addRepository": "Tambah repositori"
     }
   },
   "securityAgent": {

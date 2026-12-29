@@ -1666,7 +1666,8 @@
       "repoHint": "Kunezela ohlwini lokweqa lomhlaba wonke. Ukweqa komhlaba wonke kusasebenza kulesi siqolobane sekhodi.",
       "repoRowHint": "Hlela amagatsha eqiwe enqolobaneni yekhodi {{repository}}",
       "repoLimit": "Ungasebenzisa Ukweqa amagatsha ezinqolobaneni zekhodi ezingafika ku-{{max}} ngazinye.",
-      "repoBranchLimit": "Ungaqa amagatsha angafika ku-{{max}} enqolobaneni yekhodi ngayinye."
+      "repoBranchLimit": "Ungaqa amagatsha angafika ku-{{max}} enqolobaneni yekhodi ngayinye.",
+      "addRepository": "Engeza inqolobane yekhodi"
     }
   },
   "securityAgent": {

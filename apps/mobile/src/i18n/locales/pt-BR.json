@@ -1080,7 +1080,8 @@
       "repoHint": "Adiciona à lista global de branches ignorados. Os branches ignorados globalmente ainda se aplicam a este repositório.",
       "repoRowHint": "Editar branches ignorados de {{repository}}",
       "repoLimit": "Você pode usar Ignorar branches para até {{max}} repositórios individuais.",
-      "repoBranchLimit": "Você pode ignorar até {{max}} branches por repositório."
+      "repoBranchLimit": "Você pode ignorar até {{max}} branches por repositório.",
+      "addRepository": "Adicionar repositório"
     }
   },
   "securityAgent": {

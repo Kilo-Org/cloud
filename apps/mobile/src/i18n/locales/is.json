@@ -1666,7 +1666,8 @@
       "repoHint": "Bætist við altæka sleppilistann. Altækar sleppingar gilda áfram fyrir þessa geymslu.",
       "repoRowHint": "Breyta slepptum greinum fyrir {{repository}}",
       "repoLimit": "Þú getur notað Sleppa greinum fyrir allt að {{max}} einstakar geymslur.",
-      "repoBranchLimit": "Þú getur sleppt allt að {{max}} greinum á hverri geymslu."
+      "repoBranchLimit": "Þú getur sleppt allt að {{max}} greinum á hverri geymslu.",
+      "addRepository": "Bæta við geymslu"
     }
   },
   "securityAgent": {

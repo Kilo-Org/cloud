@@ -1104,7 +1104,8 @@
       "repoHint": "Genel atlama listesine ekler. Genel atlamalar bu depo için yine de geçerlidir.",
       "repoRowHint": "{{repository}} için atlanan dalları düzenle",
       "repoLimit": "Dalları atla özelliğini en fazla {{max}} ayrı depo için kullanabilirsin.",
-      "repoBranchLimit": "Depo başına en fazla {{max}} dal atlayabilirsin."
+      "repoBranchLimit": "Depo başına en fazla {{max}} dal atlayabilirsin.",
+      "addRepository": "Depo ekle"
     }
   },
   "securityAgent": {

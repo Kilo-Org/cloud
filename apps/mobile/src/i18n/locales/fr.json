@@ -1075,7 +1075,8 @@
       "repoHint": "S'ajoute à la liste d'exclusion globale. Les exclusions globales s'appliquent toujours à ce dépôt.",
       "repoRowHint": "Modifier les branches ignorées pour {{repository}}",
       "repoLimit": "Vous pouvez utiliser Ignorer les branches pour un maximum de {{max}} dépôts individuels.",
-      "repoBranchLimit": "Vous pouvez ignorer jusqu'à {{max}} branches par dépôt."
+      "repoBranchLimit": "Vous pouvez ignorer jusqu'à {{max}} branches par dépôt.",
+      "addRepository": "Ajouter un dépôt"
     }
   },
   "securityAgent": {

@@ -1099,7 +1099,8 @@
       "repoHint": "新增至全域略過清單。全域略過設定仍適用於此存放庫。",
       "repoRowHint": "編輯 {{repository}} 的略過分支",
       "repoLimit": "最多可為 {{max}} 個個別存放庫使用「略過分支」。",
-      "repoBranchLimit": "每個存放庫最多可略過 {{max}} 個分支。"
+      "repoBranchLimit": "每個存放庫最多可略過 {{max}} 個分支。",
+      "addRepository": "新增存放庫"
     }
   },
   "securityAgent": {

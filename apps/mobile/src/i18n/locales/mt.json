@@ -1759,7 +1759,8 @@
       "repoHint": "Iżid mal-lista globali ta' fergħat li jinqabżu. Il-qbiż globali xorta japplika għal dan ir-repożitorju.",
       "repoRowHint": "Editja l-fergħat li jinqabżu għal {{repository}}",
       "repoLimit": "Tista' tuża l-għażla Fergħat li jinqabżu għal sa {{max}} repożitorji individwali.",
-      "repoBranchLimit": "Tista' taqbeż sa {{max}} fergħat għal kull repożitorju."
+      "repoBranchLimit": "Tista' taqbeż sa {{max}} fergħat għal kull repożitorju.",
+      "addRepository": "Żid repożitorju"
     }
   },
   "securityAgent": {

@@ -1728,7 +1728,8 @@
       "repoHint": "Pridáva do globálneho zoznamu preskočených vetiev. Globálne preskočenia sa stále vzťahujú na tento repozitár.",
       "repoRowHint": "Upraviť preskočené vetvy pre {{repository}}",
       "repoLimit": "Funkciu Preskočiť vetvy môžete použiť až pre {{max}} jednotlivých repozitárov.",
-      "repoBranchLimit": "V každom repozitári môžete preskočiť až {{max}} vetiev."
+      "repoBranchLimit": "V každom repozitári môžete preskočiť až {{max}} vetiev.",
+      "addRepository": "Pridať repozitár"
     }
   },
   "securityAgent": {

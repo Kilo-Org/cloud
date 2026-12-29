@@ -1666,7 +1666,8 @@
       "repoHint": "Lisätään yleiseen ohitusluetteloon. Yleiset ohitukset koskevat edelleen tätä koodivarastoa.",
       "repoRowHint": "Muokkaa kohteen {{repository}} ohitettuja haaroja",
       "repoLimit": "Voit käyttää Ohita haarat -toimintoa enintään {{max}} yksittäisessä koodivarastossa.",
-      "repoBranchLimit": "Voit ohittaa enintään {{max}} haaraa koodivarastoa kohden."
+      "repoBranchLimit": "Voit ohittaa enintään {{max}} haaraa koodivarastoa kohden.",
+      "addRepository": "Lisää koodivarasto"
     }
   },
   "securityAgent": {

@@ -1666,7 +1666,8 @@
       "repoHint": "Lisab üldisesse vahelejätmiste loendisse. Üldised vahelejätmised kehtivad endiselt ka sellele hoidlale.",
       "repoRowHint": "Muuda hoidla {{repository}} vahele jäetud harusid",
       "repoLimit": "Saad harude vahelejätmist kasutada kuni {{max}} üksiku hoidla puhul.",
-      "repoBranchLimit": "Saad iga hoidla kohta vahele jätta kuni {{max}} haru."
+      "repoBranchLimit": "Saad iga hoidla kohta vahele jätta kuni {{max}} haru.",
+      "addRepository": "Lisa hoidla"
     }
   },
   "securityAgent": {

@@ -1728,7 +1728,8 @@
       "repoHint": "Přidá se do globálního seznamu přeskočení. Globální přeskočení stále platí i pro tento repozitář.",
       "repoRowHint": "Upravit přeskočené větve pro {{repository}}",
       "repoLimit": "Funkci Přeskočit větve můžete použít až pro {{max}} jednotlivých repozitářů.",
-      "repoBranchLimit": "V každém repozitáři můžete přeskočit až {{max}} větví."
+      "repoBranchLimit": "V každém repozitáři můžete přeskočit až {{max}} větví.",
+      "addRepository": "Přidat repozitář"
     }
   },
   "securityAgent": {

@@ -1666,7 +1666,8 @@
       "repoHint": "Hozzáadja a globális kihagyási listához. A globális kihagyások továbbra is érvényesek erre a kódtárra.",
       "repoRowHint": "{{repository}} kihagyott ágainak szerkesztése",
       "repoLimit": "Legfeljebb {{max}} egyedi kódtárnál használhatod az Ágak kihagyása funkciót.",
-      "repoBranchLimit": "Kódtáranként legfeljebb {{max}} ágat hagyhatsz ki."
+      "repoBranchLimit": "Kódtáranként legfeljebb {{max}} ágat hagyhatsz ki.",
+      "addRepository": "Kódtár hozzáadása"
     }
   },
   "securityAgent": {

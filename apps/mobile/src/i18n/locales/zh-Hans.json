@@ -1099,7 +1099,8 @@
       "repoHint": "会添加到全局跳过列表。全局跳过规则仍适用于此仓库。",
       "repoRowHint": "编辑 {{repository}} 的跳过分支",
       "repoLimit": "最多可为 {{max}} 个单独仓库使用“跳过分支”功能。",
-      "repoBranchLimit": "每个仓库最多可跳过 {{max}} 个分支。"
+      "repoBranchLimit": "每个仓库最多可跳过 {{max}} 个分支。",
+      "addRepository": "添加仓库"
     }
   },
   "securityAgent": {

@@ -1641,7 +1641,8 @@
       "repoHint": "Ó ń fi kún àkójọ fífo àgbáyé. Àwọn fífo àgbáyé ṣì kan ibi ìpamọ́ yìí.",
       "repoRowHint": "Ṣàtúnṣe àwọn ẹ̀ka tí a fojú fo fún {{repository}}",
       "repoLimit": "O lè lo Fífo àwọn ẹ̀ka fún àwọn ibi ìpamọ́ kọ̀ọ̀kan tí ó tó {{max}}.",
-      "repoBranchLimit": "O lè fojú fo ó tó {{max}} ẹ̀ka fún ibi ìpamọ́ kọ̀ọ̀kan."
+      "repoBranchLimit": "O lè fojú fo ó tó {{max}} ẹ̀ka fún ibi ìpamọ́ kọ̀ọ̀kan.",
+      "addRepository": "Fi ibi ìpamọ́ kún"
     }
   },
   "securityAgent": {

@@ -1697,7 +1697,8 @@
       "repoHint": "Dodaje na globalnu listu preskakanja. Globalna lista preskakanja i dalje važi za ovaj repozitorij.",
       "repoRowHint": "Uredi preskočene grane za {{repository}}",
       "repoLimit": "Možeš koristiti opciju Preskoči grane za najviše {{max}} pojedinačnih repozitorija.",
-      "repoBranchLimit": "Možeš preskočiti najviše {{max}} grana po repozitoriju."
+      "repoBranchLimit": "Možeš preskočiti najviše {{max}} grana po repozitoriju.",
+      "addRepository": "Dodaj repozitorij"
     }
   },
   "securityAgent": {

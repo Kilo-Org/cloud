@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- validation and per-repository handler contracts stay with their unit suite */
 import { describe, expect, it } from 'vitest';
 
 import { type ConfigPatch } from './code-reviewer-config';
@@ -262,6 +263,63 @@ describe('repositoryExcludedBranchesHandlers', () => {
       {
         repositoryExcludedBaseBranches: [
           { repositoryId: 17, repoFullName: 'acme/live', branches: ['release'] },
+        ],
+      },
+    ]);
+  });
+
+  it('normalizes duplicate repository entries and drops empty entries before saving', () => {
+    const { handlers, saves } = setup([
+      { repositoryId: 17, repoFullName: 'acme/stale', branches: ['release'] },
+      { repositoryId: 18, repoFullName: 'acme/empty', branches: [] },
+      { repositoryId: 17, repoFullName: 'acme/live', branches: ['release', 'develop'] },
+    ]);
+
+    handlers.add(17, 'acme/live', 'hotfix');
+
+    expect(saves).toEqual([
+      {
+        repositoryExcludedBaseBranches: [
+          {
+            repositoryId: 17,
+            repoFullName: 'acme/live',
+            branches: ['release', 'develop', 'hotfix'],
+          },
+        ],
+      },
+    ]);
+  });
+
+  it('keeps the branches of duplicate entries when removing one branch', () => {
+    const { handlers, saves } = setup([
+      { repositoryId: 17, repoFullName: 'acme/api', branches: ['release'] },
+      { repositoryId: 17, repoFullName: 'acme/api', branches: ['develop'] },
+    ]);
+
+    handlers.remove(17, 'acme/api', 'release');
+
+    expect(saves).toEqual([
+      {
+        repositoryExcludedBaseBranches: [
+          { repositoryId: 17, repoFullName: 'acme/api', branches: ['develop'] },
+        ],
+      },
+    ]);
+  });
+
+  it('drops an empty legacy entry and normalizes unrelated duplicates on any edit', () => {
+    const { handlers, saves } = setup([
+      { repositoryId: 'legacy-empty', repoFullName: 'acme/empty', branches: [] },
+      { repositoryId: 17, repoFullName: 'acme/api', branches: ['release'] },
+    ]);
+
+    handlers.add('legacy-empty', 'acme/empty', 'main');
+
+    expect(saves).toEqual([
+      {
+        repositoryExcludedBaseBranches: [
+          { repositoryId: 17, repoFullName: 'acme/api', branches: ['release'] },
+          { repositoryId: 'legacy-empty', repoFullName: 'acme/empty', branches: ['main'] },
         ],
       },
     ]);

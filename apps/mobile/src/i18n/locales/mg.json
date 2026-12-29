@@ -1666,7 +1666,8 @@
       "repoHint": "Manampy ao amin'ny lisitra maneran-tany tsy hojerena izany. Mbola mihatra amin'ity tahirin-kaody ity ny tsy hojerena maneran-tany.",
       "repoRowHint": "Ovay ny sampana tsy dinihina ho an'ny {{repository}}",
       "repoLimit": "Azonao ampiasaina amin'ny tahirin-kaody tsirairay hatramin'ny {{max}} ny Sampana tsy hojerena.",
-      "repoBranchLimit": "Azonao tsy hojerena hatramin'ny {{max}} sampana isaky ny tahirin-kaody."
+      "repoBranchLimit": "Azonao tsy hojerena hatramin'ny {{max}} sampana isaky ny tahirin-kaody.",
+      "addRepository": "Ampio ny tahirin-kaody"
     }
   },
   "securityAgent": {

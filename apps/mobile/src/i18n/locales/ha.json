@@ -1666,7 +1666,8 @@
       "repoHint": "Yana ƙarawa cikin jerin tsallakewa na gaba ɗaya. Tsallakewa na gaba ɗaya har yanzu suna aiki ga wannan ma'ajiya.",
       "repoRowHint": "Gyara rassoshin da aka tsallake don {{repository}}",
       "repoLimit": "Kana iya amfani da Tsallake rassa don har zuwa {{max}} ɗaiɗaun ma'ajiyoyi.",
-      "repoBranchLimit": "Kana iya tsallake har zuwa {{max}} rassa a kowace ma'ajiya."
+      "repoBranchLimit": "Kana iya tsallake har zuwa {{max}} rassa a kowace ma'ajiya.",
+      "addRepository": "Ƙara ma'ajiya"
     }
   },
   "securityAgent": {

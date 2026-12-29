@@ -1666,7 +1666,8 @@
       "repoHint": "Voeg by die globale oorslaanlys. Globale oorslaanreëls geld steeds vir hierdie bewaarplek.",
       "repoRowHint": "Redigeer oorgeslane takke vir {{repository}}",
       "repoLimit": "Jy kan 'Slaan takke oor' vir tot {{max}} individuele bewaarplekke gebruik.",
-      "repoBranchLimit": "Jy kan tot {{max}} takke per bewaarplek oorslaan."
+      "repoBranchLimit": "Jy kan tot {{max}} takke per bewaarplek oorslaan.",
+      "addRepository": "Voeg bewaarplek by"
     }
   },
   "securityAgent": {

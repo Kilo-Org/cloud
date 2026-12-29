@@ -1104,7 +1104,8 @@
       "repoHint": "Fügt zur globalen Liste übersprungener Branches hinzu. Globale Überspringungen gelten weiterhin für dieses Repository.",
       "repoRowHint": "Übersprungene Branches für {{repository}} bearbeiten",
       "repoLimit": "Du kannst die Funktion „Branches überspringen“ für bis zu {{max}} einzelne Repositorys verwenden.",
-      "repoBranchLimit": "Du kannst pro Repository bis zu {{max}} Branches überspringen."
+      "repoBranchLimit": "Du kannst pro Repository bis zu {{max}} Branches überspringen.",
+      "addRepository": "Repository hinzufügen"
     }
   },
   "securityAgent": {

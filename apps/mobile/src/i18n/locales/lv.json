@@ -1697,7 +1697,8 @@
       "repoHint": "Papildina globālo izlaisto zaru sarakstu. Globālie izlaistie zari joprojām attiecas uz šo repozitoriju.",
       "repoRowHint": "Rediģēt izlaistos zarus repozitorijam {{repository}}",
       "repoLimit": "Funkciju Izlaist zarus vari izmantot līdz {{max}} atsevišķiem repozitorijiem.",
-      "repoBranchLimit": "Katrā repozitorijā vari izlaist līdz {{max}} zariem."
+      "repoBranchLimit": "Katrā repozitorijā vari izlaist līdz {{max}} zariem.",
+      "addRepository": "Pievienot repozitoriju"
     }
   },
   "securityAgent": {

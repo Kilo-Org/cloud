@@ -1666,7 +1666,8 @@
       "repoHint": "Ka tāpiri atu ki te rārangi peke whānui. Ka pā tonu ngā pekenga whānui ki tēnei pūranga.",
       "repoRowHint": "Whakatikahia ngā peka kua pekehia mō {{repository}}",
       "repoLimit": "Ka taea e koe te whakamahi i te Peke peka mō ngā pūranga takitahi kia tae atu ki te {{max}}.",
-      "repoBranchLimit": "Ka taea e koe te peke kia tae atu ki te {{max}} peka mā ia pūranga."
+      "repoBranchLimit": "Ka taea e koe te peke kia tae atu ki te {{max}} peka mā ia pūranga.",
+      "addRepository": "Tāpiri pūranga"
     }
   },
   "securityAgent": {

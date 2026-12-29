@@ -1,12 +1,16 @@
+import { FlashList } from '@shopify/flash-list';
 import { type RepositoryExcludedBaseBranchesInput } from '@kilocode/app-shared/code-review';
+import { useDeferredValue, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ScrollView, View } from 'react-native';
+import { ScrollView, View, type ViewStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { SessionPageSheet } from '@/components/agents/session-page-sheet';
 import { ExcludedBranchesEditor } from '@/components/code-reviewer/excluded-branches-editor';
+import { RepositorySearchField } from '@/components/code-reviewer/repository-search-field';
+import { EmptyState } from '@/components/empty-state';
 import { SheetHeader } from '@/components/sheet-header';
-import { GitBranch } from '@/components/ui/icons';
+import { GitBranch, SearchX } from '@/components/ui/icons';
 import { RowFrame } from '@/components/ui/row-frame';
 import { RowGroup } from '@/components/ui/row-group';
 import { Section } from '@/components/ui/section';
@@ -14,6 +18,10 @@ import { Text } from '@/components/ui/text';
 import { type RepositoryExclusionTarget } from '@/lib/code-reviewer-excluded-branches';
 import { formatNumber } from '@/lib/format';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
+import { SEARCHABLE_PICKER_LIST_PROPS } from '@/lib/picker-list';
+import { filterRepoPickerOptions } from '@/lib/repo-picker-filter';
+
+const PICKER_LIST_STYLE = { flex: 1 } satisfies ViewStyle;
 
 function repositoryKey(repositoryId: number | string): string {
   return JSON.stringify(repositoryId);
@@ -29,15 +37,17 @@ export function RepositoryExcludedBranches({
   entries,
   disabled,
   onOpen,
+  onPickRepository,
 }: Readonly<{
   repositories: readonly RepositoryExclusionTarget[];
   entries: readonly RepositoryExcludedBaseBranchesInput[];
   disabled: boolean;
   onOpen: (repository: RepositoryExclusionTarget) => void;
+  onPickRepository?: () => void;
 }>) {
   const { t, i18n } = useTranslation();
 
-  if (repositories.length === 0) {
+  if (repositories.length === 0 && onPickRepository === undefined) {
     return null;
   }
 
@@ -83,8 +93,107 @@ export function RepositoryExcludedBranches({
             />
           );
         })}
+        {onPickRepository !== undefined && (
+          <RowFrame
+            icon={GitBranch}
+            title={t('codeReviewer.excludedBranches.addRepository')}
+            trailing={{ kind: 'chevron' }}
+            disabled={disabled}
+            accessibilityRole="button"
+            accessibilityLabel={t('codeReviewer.excludedBranches.addRepository')}
+            onPress={onPickRepository}
+          />
+        )}
       </RowGroup>
     </Section>
+  );
+}
+
+/**
+ * Full-window sheet for picking a repository whose skipped base branches to
+ * edit. The repository list is virtualized and searchable so an all-repositories
+ * snapshot of any size mounts only the rows on screen.
+ */
+export function RepositoryExclusionPickerSheet({
+  visible,
+  repositories,
+  onSelect,
+  onClose,
+}: Readonly<{
+  visible: boolean;
+  repositories: readonly RepositoryExclusionTarget[];
+  onSelect: (repository: RepositoryExclusionTarget) => void;
+  onClose: () => void;
+}>) {
+  const { t } = useTranslation();
+  const insets = useSafeAreaInsets();
+  const [search, setSearch] = useState('');
+  const deferredSearch = useDeferredValue(search);
+  const visibleRepositories = useMemo(
+    () => filterRepoPickerOptions({ repositories: [...repositories], search: deferredSearch }),
+    [repositories, deferredSearch]
+  );
+  const searching = deferredSearch.trim() !== '';
+
+  return (
+    <SessionPageSheet visible={visible} onClose={onClose}>
+      <SheetHeader
+        title={t('codeReviewer.reviewMemory.analyze.chooseRepository')}
+        onDone={onClose}
+        variant="close"
+        topInset="ios-page-sheet"
+      />
+      <View className="px-4 pb-3">
+        <RepositorySearchField onChangeText={setSearch} />
+      </View>
+      {visibleRepositories.length === 0 ? (
+        <View className="flex-1 px-4">
+          <EmptyState
+            placement="top"
+            compact
+            inset="gutter"
+            icon={searching ? SearchX : GitBranch}
+            title={
+              searching
+                ? t('agentChat.repoPicker.noMatches')
+                : t('agentChat.repoPicker.noRepositories')
+            }
+            description={
+              searching
+                ? t('agents.sessionList.tryDifferentSearch')
+                : t('agentChat.repoPicker.noRepositoriesDescription')
+            }
+          />
+        </View>
+      ) : (
+        <FlashList<RepositoryExclusionTarget>
+          style={PICKER_LIST_STYLE}
+          data={visibleRepositories}
+          {...SEARCHABLE_PICKER_LIST_PROPS}
+          keyExtractor={(repository: RepositoryExclusionTarget | undefined, index: number) =>
+            repository ? repositoryKey(repository.id) : String(index)
+          }
+          renderItem={({ item }: { item: RepositoryExclusionTarget | undefined }) => {
+            if (!item) {
+              return null;
+            }
+            return (
+              <RowFrame
+                icon={GitBranch}
+                title={item.fullName}
+                trailing={{ kind: 'chevron' }}
+                accessibilityRole="button"
+                accessibilityLabel={item.fullName}
+                onPress={() => {
+                  onSelect(item);
+                }}
+              />
+            );
+          }}
+        />
+      )}
+      <View style={{ height: insets.bottom }} className="bg-background" />
+    </SessionPageSheet>
   );
 }
 

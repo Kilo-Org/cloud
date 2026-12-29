@@ -1759,7 +1759,8 @@
       "repoHint": "Cuireann sé seo leis an liosta scioptha domhanda. Bíonn scioptha domhanda i bhfeidhm don stór seo fós.",
       "repoRowHint": "Cuir brainsí scioptha in eagar le haghaidh {{repository}}",
       "repoLimit": "Is féidir leat Brainsí scioptha a úsáid do suas le {{max}} stór aonair.",
-      "repoBranchLimit": "Is féidir leat suas le {{max}} brainse a scipeáil in aghaidh an stóir."
+      "repoBranchLimit": "Is féidir leat suas le {{max}} brainse a scipeáil in aghaidh an stóir.",
+      "addRepository": "Cuir stór leis"
     }
   },
   "securityAgent": {

@@ -1666,7 +1666,8 @@
       "repoHint": "Umumiy o‘tkazib yuborish ro‘yxatiga qo‘shadi. Umumiy o‘tkazib yuborishlar bu repozitoriyaga ham qo‘llaniladi.",
       "repoRowHint": "{{repository}} uchun o‘tkazib yuborilgan tarmoqlarni tahrirlash",
       "repoLimit": "Siz {{max}} ta alohida repozitoriyagacha Tarmoqlarni o‘tkazib yuborish xususiyatidan foydalanishingiz mumkin.",
-      "repoBranchLimit": "Har bir repozitoriyada {{max}} tagacha tarmoqni o‘tkazib yuborishingiz mumkin."
+      "repoBranchLimit": "Har bir repozitoriyada {{max}} tagacha tarmoqni o‘tkazib yuborishingiz mumkin.",
+      "addRepository": "Repozitoriya qo'shish"
     }
   },
   "securityAgent": {

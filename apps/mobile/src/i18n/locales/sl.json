@@ -1728,7 +1728,8 @@
       "repoHint": "Doda na globalni seznam preskočenih. Globalni preskoki še vedno veljajo za to skladišče.",
       "repoRowHint": "Uredi preskočene veje za {{repository}}",
       "repoLimit": "Preskoči veje lahko uporabiš za največ {{max}} posameznih skladišč.",
-      "repoBranchLimit": "Na skladišče lahko preskočiš največ {{max}} vej."
+      "repoBranchLimit": "Na skladišče lahko preskočiš največ {{max}} vej.",
+      "addRepository": "Dodaj skladišče"
     }
   },
   "securityAgent": {

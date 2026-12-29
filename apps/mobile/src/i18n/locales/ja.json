@@ -1099,7 +1099,8 @@
       "repoHint": "グローバルスキップリストに追加されます。グローバルスキップはこのリポジトリにも引き続き適用されます。",
       "repoRowHint": "{{repository}}のスキップブランチを編集",
       "repoLimit": "スキップブランチは最大{{max}}個の個別リポジトリで使用できます。",
-      "repoBranchLimit": "リポジトリごとに最大{{max}}個のブランチをスキップできます。"
+      "repoBranchLimit": "リポジトリごとに最大{{max}}個のブランチをスキップできます。",
+      "addRepository": "リポジトリを追加"
     }
   },
   "securityAgent": {

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one mounted suite covers the section, editor and picker sheet contracts */
 import { type ComponentProps, type ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -13,6 +14,7 @@ import { renderWithProviders } from '@/test/render-with-providers';
 import {
   RepositoryExcludedBranches,
   RepositoryExcludedBranchesSheet,
+  RepositoryExclusionPickerSheet,
 } from './repository-excluded-branches-sheet';
 
 const state = vi.hoisted(() => ({
@@ -26,6 +28,10 @@ vi.mock('react-native', () => ({
 }));
 vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ bottom: 0 }),
+}));
+vi.mock('@shopify/flash-list', () => ({ FlashList: 'FlashList' }));
+vi.mock('@/components/code-reviewer/repository-search-field', () => ({
+  RepositorySearchField: 'RepositorySearchField',
 }));
 vi.mock('@/components/agents/session-page-sheet', async () => {
   const { createElement } = await import('react');
@@ -53,7 +59,7 @@ vi.mock('@/components/ui/row-group', async () => {
 vi.mock('@/components/ui/form-field-label', () => ({ FormFieldLabel: 'FormFieldLabel' }));
 vi.mock('@/components/ui/accessible-status', () => ({ AccessibleStatus: 'AccessibleStatus' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
-vi.mock('@/components/ui/icons', () => ({ GitBranch: 'GitBranch', X: 'X' }));
+vi.mock('@/components/ui/icons', () => ({ GitBranch: 'GitBranch', SearchX: 'SearchX', X: 'X' }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ mutedForeground: '#000000' }),
 }));
@@ -299,6 +305,27 @@ describe('RepositoryExcludedBranchesSheet', () => {
 });
 
 describe('RepositoryExcludedBranches section', () => {
+  it('offers the add-repository row when picking a repository is available', async () => {
+    const picked = vi.fn<() => void>();
+    const { renderer, unmount } = await renderWithProviders(
+      <RepositoryExcludedBranches
+        repositories={[]}
+        entries={[]}
+        disabled={false}
+        onOpen={vi.fn<(repository: RepositoryExclusionTarget) => void>()}
+        onPickRepository={picked}
+      />
+    );
+
+    const rows = nodes(renderer, 'RowFrame');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.props.title).toBe(i18n.t('codeReviewer.excludedBranches.addRepository'));
+    act(() => {
+      (rows[0]?.props.onPress as (() => void) | undefined)?.();
+    });
+    expect(picked).toHaveBeenCalledTimes(1);
+    unmount();
+  });
   it('lists repositories and saved entries with exact typed ids and opens a row', async () => {
     const opened: RepositoryExclusionTarget[] = [];
     const { renderer, unmount } = await renderWithProviders(
@@ -321,6 +348,40 @@ describe('RepositoryExcludedBranches section', () => {
       (rows[1]?.props.onPress as (() => void) | undefined)?.();
     });
     expect(opened).toEqual([OTHER_REPOSITORY]);
+    unmount();
+  });
+});
+
+describe('RepositoryExclusionPickerSheet', () => {
+  it('passes the repository snapshot to the virtualized list and reports a selection', async () => {
+    const onSelect = vi.fn<(repository: RepositoryExclusionTarget) => void>();
+    const { renderer, unmount } = await renderWithProviders(
+      <RepositoryExclusionPickerSheet
+        visible
+        repositories={[REPOSITORY, OTHER_REPOSITORY]}
+        onSelect={onSelect}
+        onClose={vi.fn<() => void>()}
+      />
+    );
+
+    const listProps = nodes(renderer, 'FlashList')[0]?.props as
+      | {
+          data?: RepositoryExclusionTarget[];
+          renderItem?: (info: {
+            item: RepositoryExclusionTarget | undefined;
+            index: number;
+          }) => { props: { onPress: () => void } } | null;
+        }
+      | undefined;
+    expect(listProps?.data).toEqual([REPOSITORY, OTHER_REPOSITORY]);
+    const row = listProps?.renderItem?.({
+      item: OTHER_REPOSITORY,
+      index: 1,
+    });
+    act(() => {
+      row?.props.onPress();
+    });
+    expect(onSelect).toHaveBeenCalledWith(OTHER_REPOSITORY);
     unmount();
   });
 });

@@ -1666,7 +1666,8 @@
       "repoHint": "Tarree darbuu waliigalaa irratti dabala. Darbi waliigalaa kuusaa koodii kana irrattis ni raawwata.",
       "repoRowHint": "Dameewwan darban kan {{repository}} gulaali",
       "repoLimit": "Dameewwan darbuu hanga kuusaawwan koodii dhuunfaa {{max}}tti fayyadamuu dandeessa.",
-      "repoBranchLimit": "Kuusaa koodii tokkoon tokkoon isaa hanga dameewwan {{max}} darbuu dandeessa."
+      "repoBranchLimit": "Kuusaa koodii tokkoon tokkoon isaa hanga dameewwan {{max}} darbuu dandeessa.",
+      "addRepository": "Kuusaa koodii dabali"
     }
   },
   "securityAgent": {

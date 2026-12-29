@@ -1114,7 +1114,8 @@
       "repoHint": "Dodaje do globalnej listy pominięć. Globalne pominięcia nadal obowiązują w tym repozytorium.",
       "repoRowHint": "Edytuj pominięte gałęzie dla {{repository}}",
       "repoLimit": "Funkcję Pomijanie gałęzi możesz używać dla maksymalnie {{max}} pojedynczych repozytoriów.",
-      "repoBranchLimit": "Możesz pominąć maksymalnie {{max}} gałęzi na repozytorium."
+      "repoBranchLimit": "Możesz pominąć maksymalnie {{max}} gałęzi na repozytorium.",
+      "addRepository": "Dodaj repozytorium"
     }
   },
   "securityAgent": {

@@ -10,6 +10,7 @@ import {
 import {
   RepositoryExcludedBranches,
   RepositoryExcludedBranchesSheet,
+  RepositoryExclusionPickerSheet,
 } from '@/components/code-reviewer/repository-excluded-branches-sheet';
 import { DetailScreenScrollView } from '@/components/detail-screen';
 import { QueryError } from '@/components/query-error';
@@ -24,6 +25,7 @@ const FIXTURE_STATES = [
   'error',
   'read-only',
   'repo-list',
+  'repo-picker',
   'repo-sheet',
 ] as const;
 type FixtureState = (typeof FIXTURE_STATES)[number];
@@ -68,16 +70,18 @@ export default function CodeReviewerExcludedBranchesFixtureRoute() {
   }
 
   const fixtureState = isFixtureState(state) ? state : 'happy';
-  const isRepositoryFixture = fixtureState === 'repo-list' || fixtureState === 'repo-sheet';
+  const isRepositoryFixture =
+    fixtureState === 'repo-list' || fixtureState === 'repo-picker' || fixtureState === 'repo-sheet';
 
   const renderFixtureContent = () => {
     if (isRepositoryFixture) {
       return (
         <RepositoryExcludedBranches
-          repositories={SAMPLE_REPOSITORIES}
-          entries={SAMPLE_EXCLUSION_ENTRIES}
+          repositories={fixtureState === 'repo-picker' ? [SAMPLE_REPOSITORY] : SAMPLE_REPOSITORIES}
+          entries={fixtureState === 'repo-picker' ? [] : SAMPLE_EXCLUSION_ENTRIES}
           disabled={false}
           onOpen={noop}
+          onPickRepository={fixtureState === 'repo-picker' ? noop : undefined}
         />
       );
     }
@@ -114,6 +118,14 @@ export default function CodeReviewerExcludedBranchesFixtureRoute() {
         >
           {renderFixtureContent()}
         </DetailScreenScrollView>
+      )}
+      {fixtureState === 'repo-picker' && (
+        <RepositoryExclusionPickerSheet
+          visible
+          repositories={SAMPLE_REPOSITORIES}
+          onSelect={noop}
+          onClose={noop}
+        />
       )}
       {fixtureState === 'repo-sheet' && (
         <RepositoryExcludedBranchesSheet

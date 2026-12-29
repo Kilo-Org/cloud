@@ -1104,7 +1104,8 @@
       "repoHint": "Voegt toe aan de globale overslaanlijst. Globale skips blijven van toepassing op deze repository.",
       "repoRowHint": "Overgeslagen branches bewerken voor {{repository}}",
       "repoLimit": "Je kunt 'Branches overslaan' gebruiken voor maximaal {{max}} afzonderlijke repositories.",
-      "repoBranchLimit": "Je kunt maximaal {{max}} branches per repository overslaan."
+      "repoBranchLimit": "Je kunt maximaal {{max}} branches per repository overslaan.",
+      "addRepository": "Repository toevoegen"
     }
   },
   "securityAgent": {

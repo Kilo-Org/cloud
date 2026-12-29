@@ -1666,7 +1666,8 @@
       "repoHint": "Saltatze-zerrenda globalera gehitzen du. Saltatze globalek biltegi honetan ere aplikatzen jarraitzen dute.",
       "repoRowHint": "Editatu {{repository}} biltegiaren saltatutako adarrak",
       "repoLimit": "Saltatu adarrak erabil dezakezu gehienez {{max}} banakako biltegitan.",
-      "repoBranchLimit": "Biltegi bakoitzeko gehienez {{max}} adar salta ditzakezu."
+      "repoBranchLimit": "Biltegi bakoitzeko gehienez {{max}} adar salta ditzakezu.",
+      "addRepository": "Gehitu biltegia"
     }
   },
   "securityAgent": {

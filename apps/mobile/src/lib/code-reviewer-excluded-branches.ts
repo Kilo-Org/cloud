@@ -83,6 +83,47 @@ export type RepositoryExclusionTarget = Readonly<{
   fullName: string;
 }>;
 
+function mergeDuplicateEntries(
+  entries: readonly RepositoryExcludedBaseBranchesInput[]
+): RepositoryExcludedBaseBranchesInput[] {
+  // Exact typed equality: number 17 and string "17" are different repositories.
+  const merged = new Map<number | string, RepositoryExcludedBaseBranchesInput>();
+  for (const entry of entries) {
+    const current = merged.get(entry.repositoryId);
+    if (!current) {
+      merged.set(entry.repositoryId, {
+        repositoryId: entry.repositoryId,
+        repoFullName: entry.repoFullName,
+        branches: [...entry.branches],
+      });
+    } else {
+      for (const branch of entry.branches) {
+        if (!current.branches.includes(branch)) {
+          current.branches.push(branch);
+        }
+      }
+    }
+  }
+  return [...merged.values()].filter(entry => entry.branches.length > 0);
+}
+
+function branchesForRepository(
+  entries: readonly RepositoryExcludedBaseBranchesInput[],
+  repositoryId: number | string
+): string[] {
+  const branches: string[] = [];
+  for (const entry of entries) {
+    if (entry.repositoryId === repositoryId) {
+      for (const branch of entry.branches) {
+        if (!branches.includes(branch)) {
+          branches.push(branch);
+        }
+      }
+    }
+  }
+  return branches;
+}
+
 function replaceRepositoryBranches({
   entries,
   repositoryId,
@@ -94,12 +135,11 @@ function replaceRepositoryBranches({
   repoFullName: string;
   branches: readonly string[];
 }>): RepositoryExcludedBaseBranchesInput[] {
-  // Exact typed equality: number 17 and string "17" are different repositories.
   let replaced = false;
   const next: RepositoryExcludedBaseBranchesInput[] = [];
-  for (const entry of entries) {
+  for (const entry of mergeDuplicateEntries(entries)) {
     if (entry.repositoryId !== repositoryId) {
-      next.push({ ...entry, branches: [...entry.branches] });
+      next.push(entry);
     } else if (!replaced) {
       replaced = true;
       if (branches.length > 0) {
@@ -139,8 +179,7 @@ export function repositoryExcludedBranchesHandlers(
   };
 
   const add = (repositoryId: number | string, repoFullName: string, branch: string) => {
-    const existing = entries.find(entry => entry.repositoryId === repositoryId);
-    const branches = existing?.branches ?? [];
+    const branches = branchesForRepository(entries, repositoryId);
     if (branches.includes(branch)) {
       // Refresh the display name on an existing entry without duplicating the branch.
       set(repositoryId, repoFullName, branches);
@@ -150,14 +189,14 @@ export function repositoryExcludedBranchesHandlers(
   };
 
   const remove = (repositoryId: number | string, repoFullName: string, branch: string) => {
-    const existing = entries.find(entry => entry.repositoryId === repositoryId);
-    if (!existing) {
+    const branches = branchesForRepository(entries, repositoryId);
+    if (!branches.includes(branch)) {
       return;
     }
     set(
       repositoryId,
       repoFullName,
-      existing.branches.filter(item => item !== branch)
+      branches.filter(item => item !== branch)
     );
   };
 

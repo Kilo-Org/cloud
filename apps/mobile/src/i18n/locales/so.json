@@ -1666,7 +1666,8 @@
       "repoHint": "Waxay ku darsataa liiska boodidda ee guud. Boodidda guud weli waxay khuseysaa kaydkan.",
       "repoRowHint": "Tafatir laamaha la booday ee {{repository}}",
       "repoLimit": "Waxaad isticmaali kartaa Bood laamaha ilaa {{max}} kayd oo gaar ah.",
-      "repoBranchLimit": "Waxaad boodi kartaa ilaa {{max}} laamood kayd kasta."
+      "repoBranchLimit": "Waxaad boodi kartaa ilaa {{max}} laamood kayd kasta.",
+      "addRepository": "Ku dar kayd"
     }
   },
   "securityAgent": {

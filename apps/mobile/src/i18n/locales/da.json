@@ -1666,7 +1666,8 @@
       "repoHint": "Føjes til den globale liste over grene, der springes over. Globale spring-over-regler gælder stadig for dette kodelager.",
       "repoRowHint": "Redigér grene, der springes over, for {{repository}}",
       "repoLimit": "Du kan bruge funktionen Spring grene over til op til {{max}} enkelte kodelagre.",
-      "repoBranchLimit": "Du kan springe op til {{max}} grene over pr. kodelager."
+      "repoBranchLimit": "Du kan springe op til {{max}} grene over pr. kodelager.",
+      "addRepository": "Tilføj kodelager"
     }
   },
   "securityAgent": {

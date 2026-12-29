@@ -1666,7 +1666,8 @@
       "repoHint": "Legges til den globale hopp-over-listen. Globale hopp-over gjelder fortsatt for dette kodelageret.",
       "repoRowHint": "Rediger grener som hoppes over for {{repository}}",
       "repoLimit": "Du kan bruke Hopp over grener for opptil {{max}} enkelte kodelagere.",
-      "repoBranchLimit": "Du kan hoppe over opptil {{max}} grener per kodelager."
+      "repoBranchLimit": "Du kan hoppe over opptil {{max}} grener per kodelager.",
+      "addRepository": "Legg til kodelager"
     }
   },
   "securityAgent": {

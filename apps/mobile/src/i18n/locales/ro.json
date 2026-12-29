@@ -1697,7 +1697,8 @@
       "repoHint": "Se adaugă la lista globală de ramuri omise. Ramurile omise la nivel global se aplică în continuare acestui depozit.",
       "repoRowHint": "Editează ramurile omise pentru {{repository}}",
       "repoLimit": "Poți folosi Ramuri omise pentru cel mult {{max}} depozite individuale.",
-      "repoBranchLimit": "Poți omite până la {{max}} ramuri pe depozit."
+      "repoBranchLimit": "Poți omite până la {{max}} ramuri pe depozit.",
+      "addRepository": "Adaugă depozit"
     }
   },
   "securityAgent": {

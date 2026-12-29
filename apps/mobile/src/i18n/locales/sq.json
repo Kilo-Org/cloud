@@ -1666,7 +1666,8 @@
       "repoHint": "Shton në listën globale të anashkalimeve. Anashkalimet globale vazhdojnë të zbatohen për këtë depo.",
       "repoRowHint": "Redakto degët e anashkaluara për {{repository}}",
       "repoLimit": "Mund të përdorësh anashkalimin e degëve për deri në {{max}} depo individuale.",
-      "repoBranchLimit": "Mund të anashkalosh deri në {{max}} degë për çdo depo."
+      "repoBranchLimit": "Mund të anashkalosh deri në {{max}} degë për çdo depo.",
+      "addRepository": "Shto depo"
     }
   },
   "securityAgent": {

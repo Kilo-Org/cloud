@@ -1728,7 +1728,8 @@
       "repoHint": "Adiciona à lista global de exclusões. As exclusões globais continuam a aplicar-se a este repositório.",
       "repoRowHint": "Editar ramos ignorados para {{repository}}",
       "repoLimit": "Podes usar Ignorar ramos para até {{max}} repositórios individuais.",
-      "repoBranchLimit": "Podes ignorar até {{max}} ramos por repositório."
+      "repoBranchLimit": "Podes ignorar até {{max}} ramos por repositório.",
+      "addRepository": "Adicionar repositório"
     }
   },
   "securityAgent": {

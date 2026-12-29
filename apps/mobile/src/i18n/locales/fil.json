@@ -1666,7 +1666,8 @@
       "repoHint": "Idinaragdag ito sa global na listahan ng skip. Nalalapat pa rin ang mga global na skip sa repository na ito.",
       "repoRowHint": "I-edit ang mga nilaktawang branch para sa {{repository}}",
       "repoLimit": "Magagamit mo ang Skip branches para sa hanggang {{max}} indibidwal na repository.",
-      "repoBranchLimit": "Maaari kang mag-skip ng hanggang {{max}} branch sa bawat repository."
+      "repoBranchLimit": "Maaari kang mag-skip ng hanggang {{max}} branch sa bawat repository.",
+      "addRepository": "Magdagdag ng repository"
     }
   },
   "securityAgent": {

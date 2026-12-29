@@ -1639,7 +1639,8 @@
       "repoHint": "Ditambah pada senarai langkau global. Langkau global masih terpakai untuk repositori ini.",
       "repoRowHint": "Sunting cawangan yang dilangkau untuk {{repository}}",
       "repoLimit": "Anda boleh menggunakan Langkau cawangan untuk sehingga {{max}} repositori individu.",
-      "repoBranchLimit": "Anda boleh melangkau sehingga {{max}} cawangan bagi setiap repositori."
+      "repoBranchLimit": "Anda boleh melangkau sehingga {{max}} cawangan bagi setiap repositori.",
+      "addRepository": "Tambah repositori"
     }
   },
   "securityAgent": {

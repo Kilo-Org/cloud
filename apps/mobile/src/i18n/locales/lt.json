@@ -1728,7 +1728,8 @@
       "repoHint": "Pridedama prie bendro praleidimo sąrašo. Bendri praleidimai vis tada taikomi šiai saugyklai.",
       "repoRowHint": "Redaguoti praleistas šakas saugyklai {{repository}}",
       "repoLimit": "„Praleisti šakas“ galima naudoti iki {{max}} atskirų saugyklų.",
-      "repoBranchLimit": "Galima praleisti iki {{max}} šakų vienoje saugykloje."
+      "repoBranchLimit": "Galima praleisti iki {{max}} šakų vienoje saugykloje.",
+      "addRepository": "Pridėti saugyklą"
     }
   },
   "securityAgent": {

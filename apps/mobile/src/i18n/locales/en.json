@@ -1423,6 +1423,7 @@
       "limit": "You can skip up to {{max}} branches across all repositories.",
       "repoTitle": "Skipped branches by repository",
       "repoDescription": "Add extra skipped base branches for individual repositories. Saved entries stay editable even when a repository is not selected.",
+      "addRepository": "Add repository",
       "repoHint": "Adds to the global skip list. Global skips still apply to this repository.",
       "repoRowHint": "Edit skipped branches for {{repository}}",
       "repoLimit": "You can use Skip branches for up to {{max}} individual repositories.",

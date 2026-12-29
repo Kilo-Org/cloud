@@ -1666,7 +1666,8 @@
       "repoHint": "Qlobal atlama siyahısına əlavə edir. Qlobal atlamalar yenə də bu repozitoriyaya tətbiq olunur.",
       "repoRowHint": "{{repository}} üçün atlanan budaqları redaktə et",
       "repoLimit": "Budaqları atla funksiyasından ən çox {{max}} ayrı repozitoriya üçün istifadə edə bilərsən.",
-      "repoBranchLimit": "Hər repozitoriyada ən çox {{max}} budaq ata bilərsən."
+      "repoBranchLimit": "Hər repozitoriyada ən çox {{max}} budaq ata bilərsən.",
+      "addRepository": "Repozitoriya əlavə et"
     }
   },
   "securityAgent": {

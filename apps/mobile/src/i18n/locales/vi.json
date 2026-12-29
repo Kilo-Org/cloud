@@ -1104,7 +1104,8 @@
       "repoHint": "Thêm vào danh sách bỏ qua toàn cục. Các mục bỏ qua toàn cục vẫn áp dụng cho kho lưu trữ này.",
       "repoRowHint": "Chỉnh sửa nhánh bị bỏ qua cho {{repository}}",
       "repoLimit": "Bạn có thể dùng Bỏ qua nhánh cho tối đa {{max}} kho lưu trữ riêng lẻ.",
-      "repoBranchLimit": "Bạn có thể bỏ qua tối đa {{max}} nhánh cho mỗi kho lưu trữ."
+      "repoBranchLimit": "Bạn có thể bỏ qua tối đa {{max}} nhánh cho mỗi kho lưu trữ.",
+      "addRepository": "Thêm kho lưu trữ"
     }
   },
   "securityAgent": {

@@ -2072,6 +2072,21 @@ test('the tRPC declarations action builds declarations in parallel and prunes di
   assert.match(rollupSource, /process\.env\.TRPC_ROLLUP_ENTRY/);
   assert.match(rollupSource, /Unknown TRPC_ROLLUP_ENTRY/);
   assert.match(rollupSource, /\[entries\.index, entries\.mobile\]/);
+
+  const trpcManifest = JSON.parse(
+    readFileSync(new URL('../packages/trpc/package.json', import.meta.url), 'utf8')
+  );
+  assert.equal(trpcManifest.devDependencies.rollup, '5.0.1');
+  const lockfile = load(readFileSync(new URL('../pnpm-lock.yaml', import.meta.url), 'utf8'));
+  assert.ok(lockfile.packages['rollup@5.0.1'], 'lockfile resolves rollup 5.0.1');
+  assert.ok(
+    lockfile.packages['@rollup/rollup-linux-x64-gnu@5.0.1'],
+    'lockfile carries the rollup 5.0.1 native binding'
+  );
+  assert.deepEqual(lockfile.importers['packages/trpc']?.devDependencies?.rollup, {
+    specifier: '5.0.1',
+    version: '5.0.1',
+  });
 });
 
 test('the tRPC declarations action shares one dist entry across runner operating systems', () => {

@@ -2187,6 +2187,38 @@ test('secret consumers, external calls and non-production-looking environments r
   );
 });
 
+test('reader probe only measures canonical main on dispatch with read access', () => {
+  const probe = workflow('deploy-reader-probe');
+  assert.deepEqual(Object.keys(probe.on), ['workflow_dispatch']);
+  assert.deepEqual(probe.permissions, {});
+  assert.deepEqual(Object.keys(probe.jobs).sort(), ['control', 'measure']);
+  for (const [name, job] of Object.entries(probe.jobs)) {
+    assert.equal(job.environment, undefined);
+    assert.deepEqual(job.permissions, {
+      actions: 'read',
+      contents: 'read',
+      ...(name === 'measure' ? { checks: 'read' } : {}),
+    });
+    for (const [repository, ref, expected] of [
+      ['Kilo-Org/cloud', 'refs/heads/main', true],
+      ['fork/cloud', 'refs/heads/main', false],
+      ['Kilo-Org/cloud', 'refs/heads/topic', false],
+    ]) {
+      assert.equal(
+        evaluateExpression(job.if, {
+          github: { repository, ref },
+          cancelled: false,
+          needs: { measure: { outputs: { sample: 'present' } } },
+        }),
+        expected
+      );
+    }
+    const checkout = job.steps.find(step => step.uses === blacksmithCheckout);
+    assert.equal(checkout.with['persist-credentials'], false);
+    assert.equal(checkout.with.ref, '${{ github.sha }}');
+  }
+});
+
 test('every privileged workflow job admits its source or has a current exemption', () => {
   const workflows = allWorkflows();
   const unused = new Set(Object.keys(exemptions));

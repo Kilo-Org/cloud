@@ -64,6 +64,10 @@ function normalizeIdent(raw: string): string {
   return raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1) : raw.toLowerCase();
 }
 
+const COMMIT_STMT_RE = /^(?:COMMIT|END)(?:\s+(?:WORK|TRANSACTION))?\s*;?$/i;
+const BEGIN_STMT_RE =
+  /^(?:BEGIN(?:\s+(?:WORK|TRANSACTION))?|START\s+TRANSACTION)(?:\s+[^;]+)?\s*;?$/i;
+
 export function findConcurrentMigrationViolations(
   sql: string,
   options: { allowMissingTrailingBegin?: boolean; allowLegacyBlock?: boolean } = {}
@@ -72,10 +76,7 @@ export function findConcurrentMigrationViolations(
   const statements = splitCleanStatements(sql);
   if (statements.length === 0) return ['empty migration'];
 
-  if (!/^COMMIT\s*;?$/i.test(statements[0] ?? '')) {
-    violations.push(`first statement must be COMMIT; (got ${statements[0]?.slice(0, 40)})`);
-  }
-  if (!options.allowMissingTrailingBegin && !/^BEGIN\s*;?$/i.test(statements.at(-1) ?? '')) {
+  if (!options.allowMissingTrailingBegin && !BEGIN_STMT_RE.test(statements.at(-1) ?? '')) {
     violations.push(`last statement must be BEGIN; (got ${statements.at(-1)?.slice(0, 40)})`);
   }
 
@@ -86,24 +87,34 @@ export function findConcurrentMigrationViolations(
   for (let i = 0; i < statements.length; i++) {
     const stmt = statements[i] ?? '';
 
-    if (/^COMMIT\s*;?$/i.test(stmt)) {
+    if (COMMIT_STMT_RE.test(stmt)) {
       inTransaction = false;
       continue;
     }
-    if (/^BEGIN\s*;?$/i.test(stmt)) {
+    if (BEGIN_STMT_RE.test(stmt)) {
       inTransaction = true;
       continue;
     }
-    if (/^SET\s+statement_timeout\s*=\s*0\s*;?$/i.test(stmt)) {
-      statementTimeoutZero = true;
+    if (/^RESET\s+ALL\s*;?$/i.test(stmt)) {
+      statementTimeoutZero = false;
+      lockTimeoutZero = false;
+      continue;
+    }
+    if (
+      /^SET\s+(?:LOCAL\s+|SESSION\s+)?statement_timeout\s*(?:=|TO)\s*([^;]+?)\s*;?$/i.test(stmt)
+    ) {
+      statementTimeoutZero =
+        /^SET\s+(?:LOCAL\s+|SESSION\s+)?statement_timeout\s*(?:=|TO)\s*0\s*;?$/i.test(stmt);
       continue;
     }
     if (/^RESET\s+statement_timeout\s*;?$/i.test(stmt)) {
       statementTimeoutZero = false;
       continue;
     }
-    if (/^SET\s+lock_timeout\s*=\s*0\s*;?$/i.test(stmt)) {
-      lockTimeoutZero = true;
+    if (/^SET\s+(?:LOCAL\s+|SESSION\s+)?lock_timeout\s*(?:=|TO)\s*([^;]+?)\s*;?$/i.test(stmt)) {
+      lockTimeoutZero = /^SET\s+(?:LOCAL\s+|SESSION\s+)?lock_timeout\s*(?:=|TO)\s*0\s*;?$/i.test(
+        stmt
+      );
       continue;
     }
     if (/^RESET\s+lock_timeout\s*;?$/i.test(stmt)) {
@@ -111,7 +122,11 @@ export function findConcurrentMigrationViolations(
       continue;
     }
 
-    if (!options.allowLegacyBlock) {
+    // Documented mixed migrations (packages/db/AGENTS.md step 4) may wrap
+    // brand-new-table DDL and its indexes inside a guarded pre-COMMIT DO block.
+    const isPreCommitDoBlock = inTransaction && /^DO\s+\$\$/i.test(stmt);
+
+    if (!options.allowLegacyBlock && !isPreCommitDoBlock) {
       if (/\bCREATE\s+(?:UNIQUE\s+)?INDEX\b(?!\s+CONCURRENTLY)/i.test(stmt)) {
         violations.push(`statement ${i}: non-concurrent CREATE INDEX`);
       }
@@ -138,7 +153,7 @@ export function findConcurrentMigrationViolations(
 
     const hasIfNotExists = Boolean(createMatch[1]);
     const indexName = normalizeIdent(createMatch[2] ?? '');
-    const tableSchema = createMatch[3] ? normalizeIdent(createMatch[3]) : null;
+    const tableSchema = createMatch[3] ? normalizeIdent(createMatch[3]) : 'public';
 
     if (hasIfNotExists) {
       violations.push(
@@ -158,13 +173,17 @@ export function findConcurrentMigrationViolations(
 
     const prev = statements[i - 1] ?? '';
     const dropMatch = DROP_CONCURRENT_RE.exec(prev);
-    const dropSchema = dropMatch?.[1] ? normalizeIdent(dropMatch[1]) : null;
+    const dropSchema = dropMatch?.[1] ? normalizeIdent(dropMatch[1]) : 'public';
     const dropName = dropMatch?.[2] ? normalizeIdent(dropMatch[2]) : null;
-    if (dropName !== indexName || (tableSchema !== null && dropSchema !== tableSchema)) {
+    if (dropName !== indexName || dropSchema !== tableSchema) {
       violations.push(
         `statement ${i}: CREATE INDEX CONCURRENTLY "${indexName}" must be immediately preceded by DROP INDEX CONCURRENTLY IF EXISTS for the same index`
       );
     }
+  }
+
+  if (statementTimeoutZero || lockTimeoutZero) {
+    violations.push('migration must RESET statement_timeout and lock_timeout before finishing');
   }
 
   return violations;
@@ -252,6 +271,61 @@ describe('concurrent index migrations', () => {
     ].join('\n--> statement-breakpoint\n');
     expect(findConcurrentMigrationViolations(insideTx).length).toBeGreaterThan(0);
 
+    // Non-zero timeout override or RESET ALL invalidates zero-timeout state
+    const overriddenTimeout = [
+      'COMMIT;',
+      'SET statement_timeout = 0;',
+      'SET lock_timeout = 0;',
+      "SET statement_timeout = '30s';",
+      'DROP INDEX CONCURRENTLY IF EXISTS "idx_a";',
+      'CREATE INDEX CONCURRENTLY "idx_a" ON "t" ("c");',
+      'RESET lock_timeout;',
+      'RESET statement_timeout;',
+      'BEGIN;',
+    ].join('\n--> statement-breakpoint\n');
+    expect(findConcurrentMigrationViolations(overriddenTimeout).length).toBeGreaterThan(0);
+
+    // Missing trailing RESET leaves zero timeouts on the session
+    const missingReset = [
+      'COMMIT;',
+      'SET statement_timeout = 0;',
+      'SET lock_timeout = 0;',
+      'DROP INDEX CONCURRENTLY IF EXISTS "idx_a";',
+      'CREATE INDEX CONCURRENTLY "idx_a" ON "t" ("c");',
+      'BEGIN;',
+    ].join('\n--> statement-breakpoint\n');
+    expect(findConcurrentMigrationViolations(missingReset).length).toBeGreaterThan(0);
+
+    // BEGIN TRANSACTION / START TRANSACTION re-open a transaction
+    for (const reopen of ['BEGIN TRANSACTION;', 'START TRANSACTION;']) {
+      const txReopened = [
+        'COMMIT;',
+        'SET statement_timeout = 0;',
+        'SET lock_timeout = 0;',
+        reopen,
+        'DROP INDEX CONCURRENTLY IF EXISTS "idx_a";',
+        'CREATE INDEX CONCURRENTLY "idx_a" ON "t" ("c");',
+        'RESET lock_timeout;',
+        'RESET statement_timeout;',
+        'COMMIT;',
+        'BEGIN;',
+      ].join('\n--> statement-breakpoint\n');
+      expect(findConcurrentMigrationViolations(txReopened).length).toBeGreaterThan(0);
+    }
+
+    // Schema-qualified DROP with unqualified table targets the wrong schema
+    const wrongSchemaDrop = [
+      'COMMIT;',
+      'SET statement_timeout = 0;',
+      'SET lock_timeout = 0;',
+      'DROP INDEX CONCURRENTLY IF EXISTS "other"."idx_a";',
+      'CREATE INDEX CONCURRENTLY "idx_a" ON "t" ("c");',
+      'RESET lock_timeout;',
+      'RESET statement_timeout;',
+      'BEGIN;',
+    ].join('\n--> statement-breakpoint\n');
+    expect(findConcurrentMigrationViolations(wrongSchemaDrop).length).toBeGreaterThan(0);
+
     // Schema-qualified DROP matches schema-qualified table
     const schemaQualified = [
       'COMMIT;',
@@ -264,6 +338,20 @@ describe('concurrent index migrations', () => {
       'BEGIN;',
     ].join('\n--> statement-breakpoint\n');
     expect(findConcurrentMigrationViolations(schemaQualified)).toEqual([]);
+
+    // Documented mixed migration with guarded pre-COMMIT DO block passes
+    const mixedMigration = [
+      'DO $$ BEGIN CREATE TABLE IF NOT EXISTS "fresh" ("id" text); CREATE INDEX IF NOT EXISTS "idx_fresh" ON "fresh" ("id"); END $$;',
+      'COMMIT;',
+      'SET statement_timeout = 0;',
+      'SET lock_timeout = 0;',
+      'DROP INDEX CONCURRENTLY IF EXISTS "idx_a";',
+      'CREATE INDEX CONCURRENTLY "idx_a" ON "t" ("c");',
+      'RESET lock_timeout;',
+      'RESET statement_timeout;',
+      'BEGIN;',
+    ].join('\n--> statement-breakpoint\n');
+    expect(findConcurrentMigrationViolations(mixedMigration)).toEqual([]);
   });
 
   it('has no pending schema diff against the latest migration snapshot', async () => {

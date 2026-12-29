@@ -57,6 +57,16 @@ type PreferenceRowProps = Readonly<{
    * what the switch controls, e.g. a composed "spend alerts for Acme" name.
    */
   accessibilityLabel?: string;
+  /**
+   * Runs instead of flipping the switch when the row content is pressed. The
+   * content stays pressable even while the trailing switch is disabled, so a
+   * viewer or an exempt row can still open its detail sheet; the switch keeps
+   * its existing value and disabled semantics.
+   */
+  onContentPress?: () => void;
+  /** The content press's spoken name when it opens something of its own. */
+  contentAccessibilityLabel?: string;
+  contentAccessibilityHint?: string;
   /** Test handle for the row's own container, for native E2E scripts. */
   testID?: string;
 }>;
@@ -75,6 +85,9 @@ export function PreferenceRow({
   inactiveSubtitle,
   resolveValue,
   accessibilityLabel,
+  onContentPress,
+  contentAccessibilityLabel,
+  contentAccessibilityHint,
   testID,
 }: PreferenceRowProps) {
   const colors = useThemeColors();
@@ -111,6 +124,7 @@ export function PreferenceRow({
     selectionHaptic();
     flip();
   };
+  const contentPress = onContentPress ?? pressRow;
   // The note is a second muted line, never the title, but the switch keeps one
   // spoken name: the note joins the title through the shared list formatter
   // ("openrouter and Retires Nov 22"), alongside the caller's own override.
@@ -197,8 +211,14 @@ export function PreferenceRow({
         accessibilityHint: subtitle,
         accessibilityState: { disabled, busy, checked: value },
       }}
-      onPress={pressRow}
-      disabled={disabled}
+      onPress={contentPress}
+      // A content press owns opening its own surface, so the trailing switch's
+      // disabled state never blocks the row content.
+      disabled={onContentPress === undefined ? disabled : false}
+      contentAccessibilityLabel={
+        onContentPress === undefined ? undefined : contentAccessibilityLabel
+      }
+      contentAccessibilityHint={onContentPress === undefined ? undefined : contentAccessibilityHint}
     >
       {/* Disabled cue is the muted title, not row opacity — see the same
           pattern in notifications-screen's CategoryRow. */}

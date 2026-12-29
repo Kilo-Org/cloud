@@ -97,6 +97,18 @@ export function useProviderDisplayNames(enabled: boolean) {
   );
 }
 
+/**
+ * The gateway's per-provider model offerings, pricing and data-policy details.
+ * An absent snapshot answers with no providers instead of failing, which the
+ * details sheet renders as its empty state.
+ */
+export function useModelProviderDetails(enabled: boolean) {
+  const trpc = useTRPC();
+  return useQuery(
+    trpc.models.byProvider.queryOptions(undefined, { enabled, ...SETTLE_WHILE_OFFLINE })
+  );
+}
+
 /** The gateway's own two settings; `available` says whether the organization may change them. */
 export function useOrgGatewaySettings(organizationId: string | null, enabled: boolean) {
   const trpc = useTRPC();
@@ -158,6 +170,42 @@ export function useSaveOrgGatewaySettings(organizationId: string | null, canMana
             queryKey: trpc.organizations.settings.getGatewaySettings.queryKey({ organizationId }),
           });
           await reconcileFirstPage(queryClient, orgAuditLogQueryKey(organizationId));
+        }
+      },
+      onError: error => {
+        toast.error(organizationErrorMessage(error, canManageBilling, 'absent'));
+      },
+    })
+  );
+}
+
+/** Pins a specific default model or resets the organization to the global default. */
+export function useConfigureOrgDefaultBehavior(
+  organizationId: string | null,
+  canManageBilling = false
+) {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  return useMutation(
+    trpc.organizations.settings.configureOrganizationDefaultBehavior.mutationOptions({
+      networkMode: 'always',
+      onSuccess: async () => {
+        if (organizationId != null) {
+          await Promise.all([
+            queryClient.invalidateQueries({
+              queryKey: trpc.organizations.withMembers.queryKey({ organizationId }),
+            }),
+            queryClient.invalidateQueries({
+              queryKey: trpc.organizations.list.queryKey(),
+            }),
+            queryClient.invalidateQueries({
+              queryKey: trpc.organizations.settings.listAvailableModels.queryKey({
+                organizationId,
+                audience: 'member',
+              }),
+            }),
+            reconcileFirstPage(queryClient, orgAuditLogQueryKey(organizationId)),
+          ]);
         }
       },
       onError: error => {

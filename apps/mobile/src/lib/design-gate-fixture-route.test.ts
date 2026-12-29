@@ -39,6 +39,21 @@ describe('designGateFixtureRoute', () => {
     );
   });
 
+  it.each([
+    'default-model-happy',
+    'default-model-empty',
+    'default-model-loading',
+    'default-model-error',
+    'model-details-happy',
+    'model-details-empty',
+    'model-details-loading',
+    'model-details-error',
+  ])('routes the org model sheets fixture state %s', state => {
+    expect(designGateFixtureRoute(`/dev/org-model-sheets-fixture/${state}`)).toBe(
+      `/(auth)/org-model-sheets-fixture?state=${state}`
+    );
+  });
+
   it('leaves other links for the remaining redirect handlers', () => {
     expect(designGateFixtureRoute('/dev/another-fixture/state')).toBeNull();
   });

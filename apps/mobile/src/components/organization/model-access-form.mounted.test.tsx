@@ -62,6 +62,14 @@ vi.mock('@/lib/persist/use-form-draft', () => ({
 vi.mock('@/lib/persist/drafts', () => ({
   orgModelAccessFormDraftKey: (organizationId: string) => `org-model-access-form:${organizationId}`,
 }));
+// The form's sheets carry markdown and gesture handlers; this suite exercises
+// the save contract and never opens them.
+vi.mock('@/components/organization/default-model-sheet', () => ({
+  DefaultModelSheet: 'DefaultModelSheet',
+}));
+vi.mock('@/components/organization/model-details-sheet', () => ({
+  ModelDetailsSheet: 'ModelDetailsSheet',
+}));
 // The screen hands the form the reader's role; this harness passes the money
 // role, because this suite's subject is the refusal copy a billing role reads
 // and no billing step is rendered here.

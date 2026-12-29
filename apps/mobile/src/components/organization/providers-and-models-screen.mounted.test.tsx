@@ -25,6 +25,7 @@ const h = vi.hoisted(() => ({
         model_allow_list: ['anthropic/claude'],
         model_deny_list: [],
         disable_new_models: false,
+        default_model: 'anthropic/claude',
       },
     } as unknown,
     isError: false,
@@ -132,6 +133,7 @@ beforeEach(() => {
       model_allow_list: ['anthropic/claude'],
       model_deny_list: [],
       disable_new_models: false,
+      default_model: 'anthropic/claude',
     },
   };
   h.membership.isError = false;
@@ -164,6 +166,7 @@ describe('OrganizationProvidersAndModelsScreen query guards', () => {
     expect(form.props.catalog).toEqual([]);
     expect(form.props.catalogUnavailable).toBe(false);
     expect(form.props.models).toHaveLength(1);
+    expect(form.props.currentDefaultModel).toBe('anthropic/claude');
   });
 
   it('marks the catalog unavailable once the pending query fails', () => {

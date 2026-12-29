@@ -98,6 +98,14 @@ vi.mock('@/lib/persist/use-form-draft', () => ({
 vi.mock('@/lib/persist/drafts', () => ({
   orgModelAccessFormDraftKey: (organizationId: string) => `org-model-access-form:${organizationId}`,
 }));
+// The form's sheets carry markdown and gesture handlers; this suite exercises
+// the leave guard and never opens them.
+vi.mock('@/components/organization/default-model-sheet', () => ({
+  DefaultModelSheet: 'DefaultModelSheet',
+}));
+vi.mock('@/components/organization/model-details-sheet', () => ({
+  ModelDetailsSheet: 'ModelDetailsSheet',
+}));
 vi.mock('@/components/organization/model-access-lists', async () => {
   const { createElement: render } = await import('react');
   return {
@@ -126,6 +134,10 @@ vi.mock('@/components/ui/text', async () => {
   const { createContext } = await import('react');
   return { Text: 'Text', TextClassContext: createContext(undefined) };
 });
+vi.mock('@/components/organization/settings-form-sections', () => ({
+  SettingsValueRow: 'SettingsValueRow',
+}));
+vi.mock('@/components/ui/row-group', () => ({ RowGroup: 'RowGroup' }));
 
 function model(id: string, providers: readonly string[]): CatalogModel {
   return { id, name: id, inference_provider_ids: [...providers] } satisfies CatalogModel;

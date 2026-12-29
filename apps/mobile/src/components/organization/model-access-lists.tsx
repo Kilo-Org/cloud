@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one list owns the search, denied filter and detail-tap wiring for models and providers. */
 import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
 import { type ReactNode, useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -47,6 +48,7 @@ function ListHeader({
   filter,
   bulk,
   showControls = true,
+  topContent,
 }: Readonly<{
   description: string;
   searchPlaceholder: string;
@@ -56,9 +58,11 @@ function ListHeader({
   bulk: ReactNode;
   /** `false` renders the description alone, for a list with nothing to search. */
   showControls?: boolean;
+  topContent?: ReactNode;
 }>) {
   return (
     <View className="gap-3 pt-3 pb-3">
+      {topContent}
       <Text variant="muted">{description}</Text>
       {showControls ? (
         <>
@@ -239,11 +243,15 @@ export function ModelAllowList({
   draft,
   onChange,
   disabled,
+  onOpenDetails,
+  topContent,
 }: Readonly<{
   models: readonly ModelRow[];
   draft: ModelAccessDraft;
   onChange: (next: ModelAccessDraft) => void;
   disabled: boolean;
+  onOpenDetails?: (model: ModelRow) => void;
+  topContent?: ReactNode;
 }>) {
   const { t } = useTranslation();
   const [search, setSearch] = useState('');
@@ -284,10 +292,21 @@ export function ModelAllowList({
               onChange(toggleModel(draft, item.id, next));
             }
           }}
+          {...(onOpenDetails === undefined
+            ? {}
+            : {
+                onContentPress: () => {
+                  onOpenDetails(item);
+                },
+                contentAccessibilityLabel: t('organizationModelAccess.modelDetails.open', {
+                  name: item.name,
+                }),
+                contentAccessibilityHint: t('organizationModelAccess.modelDetails.openHint'),
+              })}
         />
       </RowGroupItem>
     ),
-    [draft, disabled, enabled, onChange, shown.length, t]
+    [draft, disabled, enabled, onChange, onOpenDetails, shown.length, t]
   );
 
   const emptyLabel = (() => {
@@ -315,6 +334,7 @@ export function ModelAllowList({
         keyboardShouldPersistTaps="handled"
         ListHeaderComponent={
           <ListHeader
+            topContent={topContent}
             description={t('organizationModelAccess.modelsDescription')}
             searchPlaceholder={t('common.searchModels')}
             search={search}

@@ -4,11 +4,15 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
 import { AutoRoutingHandoffSection } from '@/components/organization/auto-routing-handoff-section';
+import { DefaultModelSheet } from '@/components/organization/default-model-sheet';
 import { ModelAllowList, ProviderAllowList } from '@/components/organization/model-access-lists';
+import { ModelDetailsSheet } from '@/components/organization/model-details-sheet';
 import { GatewaySettingsSection } from '@/components/organization/providers-gateways-section';
+import { SettingsValueRow } from '@/components/organization/settings-form-sections';
 import { useMetadataLeaveGuard } from '@/components/profiles/use-metadata-leave-guard';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { Button } from '@/components/ui/button';
+import { RowGroup } from '@/components/ui/row-group';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Text } from '@/components/ui/text';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
@@ -27,6 +31,7 @@ import {
   initialDraft,
   type ModelAccessDraft,
   modelAccessSave,
+  type ModelRow,
   modelRows,
   prepareUsableModels,
   providerRows,
@@ -78,6 +83,7 @@ export function ModelAccessForm({
   gatewayIsError,
   gatewayIsFetching,
   onRetryGateway,
+  currentDefaultModel,
 }: Readonly<{
   organizationId: string;
   canEdit: boolean;
@@ -107,6 +113,7 @@ export function ModelAccessForm({
   gatewayIsError: boolean;
   gatewayIsFetching: boolean;
   onRetryGateway: () => void;
+  currentDefaultModel?: string;
 }>) {
   const { t } = useTranslation();
   // The lists take the tab-screen frame, which also carries the window side
@@ -120,6 +127,8 @@ export function ModelAccessForm({
   const save = useSaveOrgModelAccess(organizationId, canManageBilling);
   const { feedback, begin, clearWhere } = useSurfaceFeedback<SettingsSaveFailure>();
   const [tab, setTab] = useState<Tab>('models');
+  const [defaultSheetOpen, setDefaultSheetOpen] = useState(false);
+  const [detailsModel, setDetailsModel] = useState<ModelRow | null>(null);
   // A provider saved in the allow list but no longer served by any catalog model
   // still gates routing, so the list keeps it instead of hiding a value the
   // admin can then never remove. The rows themselves come from the whole
@@ -473,6 +482,18 @@ export function ModelAccessForm({
           draft={draft}
           onChange={onDraftChange}
           disabled={!canEdit || saving}
+          onOpenDetails={setDetailsModel}
+          topContent={
+            <RowGroup>
+              <SettingsValueRow
+                label={t('organizationModelAccess.defaultModelSheet.rowLabel')}
+                value={currentDefaultModel ?? t('organizationModelAccess.defaultModelSheet.global')}
+                onPress={() => {
+                  setDefaultSheetOpen(true);
+                }}
+              />
+            </RowGroup>
+          }
         />
       ) : null}
       {/* An empty row set shows the screen-level notice above instead of a list
@@ -520,6 +541,33 @@ export function ModelAccessForm({
         />
       ) : null}
       {guard.dialog}
+      {defaultSheetOpen ? (
+        <DefaultModelSheet
+          visible
+          organizationId={organizationId}
+          canManageBilling={canManageBilling}
+          canEdit={canEdit && !saving}
+          currentDefaultModel={currentDefaultModel}
+          models={models}
+          onClose={() => {
+            setDefaultSheetOpen(false);
+          }}
+        />
+      ) : null}
+      {detailsModel === null ? null : (
+        <ModelDetailsSheet
+          visible
+          model={detailsModel}
+          draft={draft}
+          onChange={onDraftChange}
+          canEdit={canEdit && !saving}
+          providerRowsIncomplete={providerRowsIncomplete}
+          availableModels={models}
+          onClose={() => {
+            setDetailsModel(null);
+          }}
+        />
+      )}
     </View>
   );
 }

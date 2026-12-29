@@ -2,6 +2,7 @@ import {
   INTERNAL_READ_PROXY_KNOWN_SERVICES,
   INTERNAL_READ_PROXY_MAX_REQUEST_BODY_BYTES,
   INTERNAL_READ_PROXY_MAX_TOKEN_HISTORY,
+  INTERNAL_READ_PROXY_MINT_ACTION,
   INTERNAL_READ_PROXY_PATHS,
   INTERNAL_READ_PROXY_TOKEN_PATTERN,
   INTERNAL_READ_PROXY_TOKEN_PREFIX,
@@ -59,6 +60,7 @@ import {
   type AuthenticateTokenOutcome,
   type FeedSweepCheckItem,
 } from './token-ledger';
+import { parseTraceContext, runWithTraceContext } from './trace';
 import { readBoundedBody } from './upstream';
 
 export { AuditDO, TokenLedgerDO };
@@ -419,7 +421,18 @@ export async function handleRequest(
   if (request.method !== 'POST') {
     return invalidRequest('method not allowed', 405);
   }
+  return await runWithTraceContext(parseTraceContext(request.headers), () =>
+    handleRequestWithTrace(request, url, env, ctx, deps)
+  );
+}
 
+async function handleRequestWithTrace(
+  request: Request,
+  url: URL,
+  env: Env,
+  ctx: ExecutionContext,
+  deps: HandlerDeps
+): Promise<Response> {
   const config = readConfig(env);
   const waitUntil = (p: Promise<unknown>) => ctx.waitUntil(p);
   const authDeps = (deps.authDeps ?? defaultAuthDeps)(env, config);
@@ -490,7 +503,7 @@ export async function handleRequest(
       const expectedParamsHash = await hashInternalReadProxyMintParams(parsed.data);
       if (
         binding === undefined ||
-        binding.action !== 'read_proxy_mint' ||
+        binding.action !== INTERNAL_READ_PROXY_MINT_ACTION ||
         binding.service !== parsed.data.service ||
         binding.ttl_days !== parsed.data.ttlDays ||
         binding.params_hash !== expectedParamsHash

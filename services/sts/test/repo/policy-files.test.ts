@@ -4,6 +4,7 @@ import { STS_DENIED_PROBE_APL_EXCLUSION } from '@kilocode/sts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
+import { CLOUDFLARE_DEPLOY_PINS } from '../../src/constants';
 import { resolveWorkloadSecrets, type FolderCopy } from '../../src/bundle/resolve';
 import { IdentityVerifier, issuerForPolicyIdentity } from '../../src/identity/verify';
 import { POLICY_FILES, policyIndex } from '../../src/policy';
@@ -30,13 +31,7 @@ import {
   type VercelIdentityValidationInput,
   type VercelPolicyIdentity,
 } from '../../src/policy/vercel-identity';
-import {
-  policyFileNames,
-  repoRoot,
-  serviceRoot,
-  shippedPolicyDocuments,
-  shippedPolicySources,
-} from './repo';
+import { policyFileNames, repoRoot, serviceRoot, shippedPolicySources } from './repo';
 import { createProvider, providerFetch, signToken } from '../worker/support';
 import { CLOUD_WORKFLOW_FILES } from '../worker/cloud-workflow-files';
 
@@ -114,6 +109,9 @@ function policyWorkflowFiles(): string[] {
     });
 }
 
+const derivedPlan = (target: string) =>
+  `workload: plan\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTagsFrom: ${target}\n`;
+
 describe('policy files', () => {
   it('lists every file in the policy directory and no other', () => {
     expect(policyFileNames()).toEqual([...POLICY_FILES].sort());
@@ -130,6 +128,149 @@ describe('policy files', () => {
 
   it('matches the compiled policies to the shipped YAML sources', () => {
     expect(compiledPolicies).toEqual(parsePolicySources(shippedPolicySources()));
+  });
+
+  it('resolves reserved script tags only for their owning dedicated deploy workload', () => {
+    const sources = shippedPolicySources();
+    const documents = parsePolicySources(sources);
+    for (const workload of [
+      'ci-deploy-sts',
+      'ci-deploy-uts',
+      'ci-deploy-uts-feed',
+      'ci-deploy-audit-relay',
+      'ci-deploy-internal-read-proxy',
+      'ci-deploy-cloud-agent-next',
+    ]) {
+      const source = sources[`${workload}.yaml`];
+      if (source === undefined) throw new Error(`missing ${workload}.yaml`);
+      expect(source).toContain('scriptTags: reserved');
+      const document = documents[`${workload}.yaml`] as {
+        dynamic: Array<Record<string, unknown>>;
+      };
+      const resolved = document.dynamic[0]?.scriptTags as Record<string, string> | undefined;
+      const reserved = Object.entries(CLOUDFLARE_DEPLOY_PINS.reservedScriptTags).find(
+        ([, entry]) => entry.ownerWorkload === workload
+      );
+      if (reserved === undefined) throw new Error(`missing reserved tag for ${workload}`);
+      expect(resolved).toEqual({ [reserved[1].script]: reserved[0] });
+    }
+    const sts = documents['ci-deploy-sts.yaml'] as {
+      dynamic: Array<Record<string, unknown>>;
+    };
+    expect(sts.dynamic[0]?.scriptTags).toEqual({
+      sts: '1c85818c62ee49379f27b2592db9330a',
+    });
+    const rogueSource = sources['ci-deploy-sts.yaml']!.replace(
+      'workload: ci-deploy-sts',
+      'workload: rogue'
+    );
+    const rogue = parsePolicySources({ 'rogue.yaml': rogueSource });
+    expect(
+      (rogue['rogue.yaml'] as { dynamic: Array<Record<string, unknown>> }).dynamic[0]?.scriptTags
+    ).toBe('reserved');
+    expect(() => loadPolicies({ 'rogue.yaml': rogueSource })).toThrow();
+  });
+
+  it('derives the bouncer plan script tags from the deploy policy in place', () => {
+    const documents = parsePolicySources(shippedPolicySources());
+    const plan = documents['ci-deploy-bouncer-plan.yaml'] as {
+      dynamic: Array<Record<string, unknown>>;
+    };
+    const deploy = documents['ci-deploy-bouncer.yaml'] as {
+      dynamic: Array<Record<string, unknown>>;
+    };
+    const grant = plan.dynamic[0];
+    if (grant === undefined) throw new Error('missing bouncer plan grant');
+    expect(grant.scriptTags).toEqual(deploy.dynamic[0]?.scriptTags);
+    expect(Object.hasOwn(grant, 'scriptTagsFrom')).toBe(false);
+    expect(Object.keys(grant)).toEqual([
+      'grant',
+      'permissionSet',
+      'permissionGroups',
+      'scriptTags',
+      'allowAllScripts',
+      'ttlSeconds',
+      'maxActive',
+      'maxPerHour',
+      'maxPerRun',
+    ]);
+  });
+
+  it.each([
+    [
+      'missing owner',
+      {
+        'plan.yaml':
+          'workload: plan\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTagsFrom: owner\n',
+      },
+    ],
+    [
+      'mismatched owner workload',
+      {
+        'plan.yaml': derivedPlan('owner'),
+        'owner.yaml': 'workload: other\ndynamic: []\n',
+      },
+    ],
+    [
+      'self-reference',
+      {
+        'plan.yaml': derivedPlan('plan'),
+      },
+    ],
+    [
+      'owner without a unique grant',
+      {
+        'plan.yaml': derivedPlan('owner'),
+        'owner.yaml':
+          'workload: owner\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTags:\n      bouncer: a\n  - grant: cloudflare-deploy\n    scriptTags:\n      bouncer: a\n',
+      },
+    ],
+    [
+      'empty owner tags',
+      {
+        'plan.yaml': derivedPlan('owner'),
+        'owner.yaml':
+          'workload: owner\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTags: {}\n',
+      },
+    ],
+    [
+      'non-string owner tag',
+      {
+        'plan.yaml': derivedPlan('owner'),
+        'owner.yaml':
+          'workload: owner\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTags:\n      bouncer: 123\n',
+      },
+    ],
+    [
+      'combined scriptTags',
+      {
+        'plan.yaml': `${derivedPlan('owner')}    scriptTags:\n      bouncer: a\n`,
+        'owner.yaml':
+          'workload: owner\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTags:\n      bouncer: a\n',
+      },
+    ],
+    [
+      'transitive chain',
+      {
+        'plan.yaml': derivedPlan('middle'),
+        'middle.yaml': `workload: middle\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTagsFrom: owner\n`,
+        'owner.yaml':
+          'workload: owner\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTags:\n      bouncer: a\n',
+      },
+    ],
+  ])('rejects invalid scriptTagsFrom: %s', (_, sources) => {
+    expect(() => parsePolicySources(sources)).toThrow();
+  });
+
+  it('rejects a transitive scriptTagsFrom chain when the owner and intermediate policies precede the leaf', () => {
+    const sources = {
+      'owner.yaml': `workload: owner\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTags:\n      bouncer: a\n`,
+      'middle.yaml': `workload: middle\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTagsFrom: owner\n`,
+      'plan.yaml': derivedPlan('middle'),
+    };
+    expect(() => parsePolicySources(sources)).toThrow(
+      /scriptTagsFrom cannot chain through derived workload middle/
+    );
   });
 
   it('keeps the identity digest of a policy that requires a protected ref', async () => {
@@ -164,7 +305,7 @@ describe('policy files', () => {
   });
 
   it('names each file after its workload and passes the strict schema and cross-field checks', () => {
-    for (const { file, document } of shippedPolicyDocuments()) {
+    for (const [file, document] of Object.entries(parsePolicySources(shippedPolicySources()))) {
       const parsed = PolicySchema.safeParse(document);
       if (!parsed.success) throw new Error(`${file}: ${z.prettifyError(parsed.error)}`);
       expect(file).toBe(`${parsed.data.workload}.yaml`);
@@ -563,7 +704,7 @@ describe('policy files', () => {
   );
 
   it('declares no NEXT_PUBLIC_* secret name or alias in any shipped policy', () => {
-    for (const { file, document } of shippedPolicyDocuments()) {
+    for (const [file, document] of Object.entries(parsePolicySources(shippedPolicySources()))) {
       const parsed = PolicySchema.safeParse(document);
       if (!parsed.success) throw new Error(`${file}: ${z.prettifyError(parsed.error)}`);
       const offenders = publicSecretNamesInPolicy(parsed.data);
@@ -609,23 +750,23 @@ describe('vercel target registry cross-validation', () => {
         teamId: typeof target.teamId === 'string' ? target.teamId : '',
       }));
 
-    const policies: VercelPolicyIdentity[] = shippedPolicyDocuments().flatMap(
-      ({ file, document }) => {
-        const parsed = PolicySchema.safeParse(document);
-        if (!parsed.success) throw new Error(`${file}: ${z.prettifyError(parsed.error)}`);
-        const identity = parsed.data.identity;
-        return identity.kind === 'vercel-oidc'
-          ? [
-              {
-                file,
-                teamId: identity.teamId,
-                projectId: identity.projectId,
-                projectName: identity.projectName,
-              },
-            ]
-          : [];
-      }
-    );
+    const policies: VercelPolicyIdentity[] = Object.entries(
+      parsePolicySources(shippedPolicySources())
+    ).flatMap(([file, document]) => {
+      const parsed = PolicySchema.safeParse(document);
+      if (!parsed.success) throw new Error(`${file}: ${z.prettifyError(parsed.error)}`);
+      const identity = parsed.data.identity;
+      return identity.kind === 'vercel-oidc'
+        ? [
+            {
+              file,
+              teamId: identity.teamId,
+              projectId: identity.projectId,
+              projectName: identity.projectName,
+            },
+          ]
+        : [];
+    });
 
     const githubDocument = parseYaml(
       readFileSync(join(repoRoot, 'config/env/github.yaml'), 'utf8')
@@ -881,6 +1022,37 @@ describe('lazy policy index', () => {
     );
     expect(await mintPolicyIdentityDigest(unprotected)).not.toBe(
       await mintPolicyIdentityDigest(protectedPolicy)
+    );
+  });
+
+  it('includes runnerEnvironments in mintPolicyIdentityDigest without changing policyIdentityDigest', async () => {
+    const base = loadPolicyDocuments(compiledPolicies, { lazy: true })
+      .all()
+      .find(policy => policy.identity.kind === 'github-oidc');
+    if (base === undefined || base.identity.kind !== 'github-oidc') {
+      throw new Error('missing github-oidc fixture policy');
+    }
+    const withRunners = (
+      runnerEnvironments: Array<'github-hosted' | 'self-hosted'> | undefined
+    ) => ({
+      ...base,
+      identity: { ...base.identity, runnerEnvironments },
+    });
+    const unpinned = withRunners(undefined);
+    const githubHosted = withRunners(['github-hosted']);
+    const selfHosted = withRunners(['self-hosted']);
+    const bothOrdered = withRunners(['github-hosted', 'self-hosted']);
+    const bothReversed = withRunners(['self-hosted', 'github-hosted']);
+
+    expect(await policyIdentityDigest(unpinned)).toBe(await policyIdentityDigest(githubHosted));
+    expect(await mintPolicyIdentityDigest(unpinned)).not.toBe(
+      await mintPolicyIdentityDigest(githubHosted)
+    );
+    expect(await mintPolicyIdentityDigest(githubHosted)).not.toBe(
+      await mintPolicyIdentityDigest(selfHosted)
+    );
+    expect(await mintPolicyIdentityDigest(bothOrdered)).toBe(
+      await mintPolicyIdentityDigest(bothReversed)
     );
   });
 

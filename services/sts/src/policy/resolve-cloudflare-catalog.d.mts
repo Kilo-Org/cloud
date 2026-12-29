@@ -7,5 +7,14 @@ export declare function resolveCloudflareCatalogReferences(
   catalog: {
     permissionGroups: Readonly<Record<string, { id: string; name: string; scope: string }>>;
     productionZones: Readonly<Record<string, string>>;
+    reservedScriptTags?: Readonly<
+      Record<string, { readonly script: string; readonly ownerWorkload: string }>
+    >;
   }
 ): void;
+
+/**
+ * Resolves `scriptTagsFrom` references on cloudflare-deploy dynamic grants from the named owner
+ * workload's `scriptTags`, replacing the field in place. Rejects invalid references.
+ */
+export declare function resolveCloudflareDerivedScriptTags(documents: unknown): void;

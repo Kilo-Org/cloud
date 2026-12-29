@@ -4292,6 +4292,20 @@
       "when": 1798465464954,
       "tag": "0612_cloud_agent_code_review_attempts_created_at_index",
       "breakpoints": true
+    },
+    {
+      "idx": 613,
+      "version": "7",
+      "when": 1798466464954,
+      "tag": "0613_cli_sessions_user_ordering_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 614,
+      "version": "7",
+      "when": 1798467464954,
+      "tag": "0614_byok_api_keys_user_provider_created_at_index",
+      "breakpoints": true
     }
   ]
 }

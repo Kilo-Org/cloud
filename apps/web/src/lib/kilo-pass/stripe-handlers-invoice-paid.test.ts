@@ -569,7 +569,6 @@ describe('handleKiloPassInvoicePaid', () => {
     const flags = jest.replaceProperty(process, 'env', {
       ...process.env,
       UTS_BROWSER_SESSIONS: 'on',
-      UTS_WEB_AUTHORITY_HOLD: 'on',
     });
     try {
       await handleKiloPassInvoicePaid({

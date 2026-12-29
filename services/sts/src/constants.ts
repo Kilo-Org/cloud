@@ -168,12 +168,6 @@ export const TOKEN_SIGNER_RETRY_AFTER_SECONDS = 10;
 export const SECRET_CRUD_CHALLENGE_DEADLINE_MS = 5_000;
 
 /**
- * STS stops waiting for one approval-ledger Durable Object RPC after this long; a wedged cached
- * stub rejects instead of hanging the Worker or stretching a delete gate past its budget.
- */
-export const SECRET_CRUD_LEDGER_DEADLINE_MS = 5_000;
-
-/**
  * A signer hop that takes at least this long is logged with its workload, shard, elapsed and
  * outcome. The signer's p99.9 was 442 ms over 2026-11-30 to 2026-12-04, so 1 s sits above ordinary
  * calls and the record holds only the rare slow one.
@@ -526,32 +520,10 @@ export const CLOUDFLARE_DEPLOY_PINS: CloudflareDeployPins = {
   // Proved live on 2026-12-08 (Step 08 IMP-05, `exec-github-cf-live-proof.md` section 5): the
   // `/tokens/permission_groups` ids `POST /tokens` accepts, and the nested resource shape.
   scriptsWriteGroupId: CLOUDFLARE_DEPLOY_PERMISSION_GROUPS.workersScriptsWrite.id,
-  perWorkerScriptsGroup: {
-    id: '7e79ec33834341f28dd431ab73884400', // Individual Workers Editor
-    name: 'Individual Workers Editor',
-  },
-  // The immutable production script tags of the six dedicated deploy policies
-  // (`policy/ci-deploy-{sts,uts,uts-feed,audit-relay,internal-read-proxy,cloud-agent-next}.yaml`). No staging deploy policies exist.
-  reservedScriptTags: {
-    '1c85818c62ee49379f27b2592db9330a': { script: 'sts', ownerWorkload: 'ci-deploy-sts' },
-    b9f7077af4ae4addbe235d82385fe75f: { script: 'uts', ownerWorkload: 'ci-deploy-uts' },
-    '944c7e786101476f93d024c78517d17b': {
-      script: 'uts-feed',
-      ownerWorkload: 'ci-deploy-uts-feed',
-    },
-    '154c59e51d944e0bbd17e07a3eb5e334': {
-      script: 'audit-relay',
-      ownerWorkload: 'ci-deploy-audit-relay',
-    },
-    cec5847b0e364a1389272729d561a5cf: {
-      script: 'internal-read-proxy',
-      ownerWorkload: 'ci-deploy-internal-read-proxy',
-    },
-    c9d11be997b14c28934f5ba5161bfa96: {
-      script: 'cloud-agent-next',
-      ownerWorkload: 'ci-deploy-cloud-agent-next',
-    },
-  },
+  // `perWorkerScriptsGroup` (Individual Workers Editor) and the immutable production script tags
+  // of the six dedicated deploy policies live in `policy/cloudflare-catalog.json`.
+  perWorkerScriptsGroup: cloudflareCatalog.perWorkerScriptsGroup,
+  reservedScriptTags: cloudflareCatalog.reservedScriptTags,
 };
 
 /**

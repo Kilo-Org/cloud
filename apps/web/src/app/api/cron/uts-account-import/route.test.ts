@@ -97,7 +97,6 @@ it('short-circuits outside a serving deployment, including before secret access 
   process.env = {
     ...process.env,
     NODE_ENV: 'development',
-    UTS_ACCOUNT_IMPORT_DRAIN: 'all',
   };
   const read = jest.fn(async () => syntheticSecret);
   installServerSecretRead(read);

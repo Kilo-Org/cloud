@@ -18,7 +18,7 @@ Copy `.dev.vars.example` to `.dev.vars` for local development. Required values a
 - `API_URL`: Next.js backend URL used for status callbacks.
 - `INTERNAL_API_SECRET`: Shared secret for internal Cloud Agent Next procedures; non-production
   only, because production pins the caller to `sts`.
-- `CALLBACK_TOKEN_SECRET`: HMAC secret used to derive callback tokens.
+- `CALLBACK_TOKEN_SECRET`: HMAC secret used to derive review-attempt proofs.
 - `CLOUD_AGENT_NEXT_URL`: Cloud Agent Next service URL.
 
 Production secrets are set with `wrangler secret put`; public URLs are configured in `wrangler.jsonc`.
@@ -47,7 +47,7 @@ because production reads every secret over STS and the plain binding does not se
 
 ### Status writes
 
-Production status writes to the canonical Web origin carry a scoped STS bearer and the private review-attempt proof. Local development uses a derived callback token. Writes do not follow redirects or fall back after an STS failure.
+Status writes carry a scoped STS bearer and the private review-attempt proof in every environment. Production sends them only to the canonical Web origins; local development also sends them to the loopback Web origin, with a token from the local STS. The Web receiver requires STS and the persisted attempt proof for either sender and never reads the legacy callback token. Writes do not follow redirects or fall back after an STS failure.
 
 ### Review route credentials
 

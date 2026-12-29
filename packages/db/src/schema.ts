@@ -84,7 +84,9 @@ import {
 import { isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
 import { matchesUsageIdTimeSql } from './manual-request-label-time';
 import * as z from 'zod';
+import { EGRESS_MODES } from '@kilocode/session-ingest-contracts';
 import type {
+  EgressMode,
   RuntimeHarness,
   SessionLiveSummary,
   WorktreeSessionManifestEntry,
@@ -8443,6 +8445,14 @@ export const cliSessions = pgTable(
     // Mirror of `IDX_cli_sessions_v2_user_created` for bounded list/top-N
     // lookups ordered by `created_at`. Built concurrently — `cli_sessions` is large.
     index('IDX_cli_sessions_user_created').on(table.kilo_user_id, table.created_at).concurrently(),
+    // Keyset pagination tiebreakers for list queries ordered by updated_at/created_at
+    // descending and session_id descending. Built concurrently — `cli_sessions` is large.
+    index('IDX_cli_sessions_user_updated_session')
+      .on(table.kilo_user_id, table.updated_at, table.session_id)
+      .concurrently(),
+    index('IDX_cli_sessions_user_created_session')
+      .on(table.kilo_user_id, table.created_at, table.session_id)
+      .concurrently(),
     index('idx_cli_sessions_forked_from').on(table.forked_from),
     index('idx_cli_sessions_parent_session_id').on(table.parent_session_id),
   ]
@@ -10059,6 +10069,10 @@ export const byok_api_keys = pgTable(
     index('IDX_byok_api_keys_organization_id').on(table.organization_id),
     index('IDX_byok_api_keys_kilo_user_id').on(table.kilo_user_id),
     index('IDX_byok_api_keys_provider_id').on(table.provider_id),
+    index('IDX_byok_api_keys_user_provider_created_at')
+      .on(table.provider_id, table.created_at)
+      .concurrently()
+      .where(sql`${table.management_source} = 'user'`),
     enumCheck(
       'byok_api_keys_management_source_check',
       table.management_source,
@@ -11374,6 +11388,8 @@ export type AgentEnvironmentProfileCommand = typeof agent_environment_profile_co
 // lowercased repo path, GitLab the canonical credential-free clone URL, and
 // Bitbucket the workspace/repository UUID pair.
 
+const EGRESS_MODE_SQL = sql.raw(EGRESS_MODES.map(mode => `'${mode}'`).join(', '));
+
 export const cloud_agent_environments = pgTable(
   'cloud_agent_environments',
   {
@@ -11415,7 +11431,7 @@ export const cloud_agent_environments = pgTable(
     // Saved network egress policy. Both null keeps the legacy unrestricted
     // behavior. `unrestricted` also has no list. `allowlist` always has a list,
     // where an empty list permits only the server-owned Kilo/Git baseline.
-    egress_mode: text({ enum: ['unrestricted', 'allowlist'] }),
+    egress_mode: text().$type<EgressMode>(),
     egress_allowlist: text().array(),
     // Draft rows are written by an environment setup run and are invisible to
     // session matching, lists and builds until they are published.
@@ -11522,7 +11538,7 @@ export const cloud_agent_environments = pgTable(
       sql`(
         (
           (${table.egress_mode} IS NULL AND ${table.egress_allowlist} IS NULL) OR
-          (${table.egress_mode} IS NOT NULL AND ${table.egress_mode} IN ('unrestricted', 'allowlist'))
+          (${table.egress_mode} IS NOT NULL AND ${table.egress_mode} IN (${EGRESS_MODE_SQL}))
         ) AND
         (${table.egress_mode} IS DISTINCT FROM 'unrestricted' OR ${table.egress_allowlist} IS NULL) AND
         (${table.egress_mode} IS DISTINCT FROM 'allowlist' OR ${table.egress_allowlist} IS NOT NULL)

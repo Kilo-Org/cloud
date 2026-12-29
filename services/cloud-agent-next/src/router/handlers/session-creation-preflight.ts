@@ -1,6 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import type { WorkerDb } from '@kilocode/db/client';
-import { hasLegacyRsaProfileEnvelope } from '../../kms-envelope.js';
+import { hasLegacyRsaProfileEnvelope, requiresCloudAgentKms } from '../../kms-envelope.js';
 import {
   awsNetworkSecretReferences,
   recordEnvironmentSecretRead,
@@ -564,7 +564,10 @@ export async function resolveEffectiveSessionConfiguration(
       .warn('Stored profile agents omitted from the session: their ids belong to the CLI');
   }
   assertResolvedConfigurationWithinSessionLimits(resolvedRequest.profile?.resolved);
-  if (ctx.env.KMS_GCP && hasLegacyRsaProfileEnvelope(resolvedRequest.profile?.resolved)) {
+  if (
+    requiresCloudAgentKms(ctx.env) &&
+    hasLegacyRsaProfileEnvelope(resolvedRequest.profile?.resolved)
+  ) {
     throw new TRPCError({
       code: 'BAD_REQUEST',
       message: 'Legacy RSA credential envelopes are not accepted for new sessions',

@@ -85,6 +85,7 @@ function bitbucketSessionInput(): SessionInput {
 function codeReview(overrides: Partial<CodeReview> = {}): CodeReview {
   return {
     reviewId: `review-${crypto.randomUUID()}`,
+    attemptId: crypto.randomUUID(),
     authToken: 'test-auth-token',
     sessionInput: sessionInput(),
     owner: {
@@ -199,13 +200,15 @@ async function fetchReviewWithOrchestrator(
 function postReview(
   sessionInput: SessionInput,
   owner: Owner,
-  reviewId = crypto.randomUUID()
+  reviewId = crypto.randomUUID(),
+  attemptId = crypto.randomUUID()
 ): Promise<Response> {
   return fetchReview('dispatch', '/review', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       reviewId,
+      attemptId,
       authToken: 'test-auth-token',
       sessionInput,
       owner,
@@ -534,26 +537,24 @@ describe('CodeReviewOrchestrator recovery', () => {
 
     const prepareCall = getFetchCall(fetchMock, '/trpc/prepareSession');
     const prepareBody = JSON.parse(String(prepareCall?.[1]?.body));
-    const expectedCallbackToken = await deriveCallbackToken({
+    const proof = await deriveCallbackToken({
       secret: env.CALLBACK_TOKEN_SECRET,
-      scope: 'code-review-status-callback',
+      scope: 'code-review-attempt-proof',
       resourceParts: [reviewId, attemptId],
     });
     const statusUpdateCall = getFetchCall(fetchMock, '/api/internal/code-review-status/');
     const statusUpdateInit = statusUpdateCall?.[1] as RequestInit | undefined;
-    expect(statusUpdateInit?.headers).toMatchObject({ 'X-Callback-Token': expectedCallbackToken });
+    expect(statusUpdateInit?.headers).toMatchObject({
+      Authorization: 'Bearer fixture-status-token',
+      'X-Code-Review-Attempt-Proof': proof,
+    });
+    expect(statusUpdateInit?.headers).not.toHaveProperty('X-Callback-Token');
     expect(statusUpdateInit?.headers).not.toHaveProperty('X-Internal-Secret');
     expect(prepareBody.callbackTarget).toMatchObject({
       url: expect.stringContaining(`attemptId=${attemptId}`),
-      headers: {
-        'X-Callback-Token': expectedCallbackToken,
-        'X-Code-Review-Attempt-Proof': await deriveCallbackToken({
-          secret: env.CALLBACK_TOKEN_SECRET,
-          scope: 'code-review-attempt-proof',
-          resourceParts: [reviewId, attemptId],
-        }),
-      },
+      headers: { 'X-Code-Review-Attempt-Proof': proof },
     });
+    expect(prepareBody.callbackTarget.headers).not.toHaveProperty('X-Callback-Token');
     expect(prepareBody.callbackTarget.headers).not.toHaveProperty('X-Internal-Secret');
     expect(prepareBody).not.toHaveProperty('repositorySize');
     expect(consoleLogSpy).toHaveBeenCalledWith(
@@ -723,11 +724,6 @@ describe('CodeReviewOrchestrator recovery', () => {
     expect(prepareBody.callbackTarget).toEqual({
       url: callbackUrl,
       headers: {
-        'X-Callback-Token': await deriveCallbackToken({
-          secret: env.CALLBACK_TOKEN_SECRET,
-          scope: 'code-review-status-callback',
-          resourceParts,
-        }),
         'X-Code-Review-Attempt-Proof': proof,
       },
     });
@@ -829,11 +825,19 @@ describe('CodeReviewOrchestrator recovery', () => {
   it('POST /review accepts valid organization-owned Bitbucket context', async () => {
     const fetchMock = mockSuccessfulCloudAgentNextRun();
     const reviewId = crypto.randomUUID();
+    const attemptId = crypto.randomUUID();
 
-    const response = await postReview(bitbucketSessionInput(), organizationOwner(), reviewId);
+    const response = await postReview(
+      bitbucketSessionInput(),
+      organizationOwner(),
+      reviewId,
+      attemptId
+    );
 
     expect(response.status).toBe(202);
-    await expect(runDurableObjectAlarm(getReviewStub(reviewId))).resolves.toBe(true);
+    await expect(runDurableObjectAlarm(getReviewStub(`${reviewId}:${attemptId}`))).resolves.toBe(
+      true
+    );
     expect(fetchCalls(fetchMock, '/trpc/initiateFromKilocodeSessionV2')).toHaveLength(1);
   });
 
@@ -3763,6 +3767,7 @@ describe('CodeReviewOrchestrator recovery', () => {
 
   it('falls back to a fresh session when sendMessageV2 fails after healthy preflight', async () => {
     const stub = getReviewStub();
+    const attemptId = crypto.randomUUID();
     const previousSessionId = 'agent_previous_send_failure';
     const fetchMock = vi.fn(async (request: RequestInfo | URL) => {
       const url = String(request);
@@ -3799,6 +3804,7 @@ describe('CodeReviewOrchestrator recovery', () => {
       await state.storage.put(
         'state',
         codeReview({
+          attemptId,
           previousCloudAgentSessionId: previousSessionId,
         })
       );
@@ -3824,10 +3830,13 @@ describe('CodeReviewOrchestrator recovery', () => {
     expect(updateBody).toMatchObject({
       cloudAgentSessionId: previousSessionId,
       callbackTarget: {
-        url: expect.stringContaining('/api/internal/code-review-status/'),
-        headers: { 'X-Callback-Token': expect.stringMatching(/^v2\.[0-9a-f]{96}$/) },
+        url: expect.stringContaining(`?attemptId=${attemptId}`),
+        headers: {
+          'X-Code-Review-Attempt-Proof': expect.stringMatching(/^v2\.[0-9a-f]{96}$/),
+        },
       },
     });
+    expect(updateBody.callbackTarget.headers).not.toHaveProperty('X-Callback-Token');
     expect(updateBody.callbackTarget.headers).not.toHaveProperty('X-Internal-Secret');
   });
 

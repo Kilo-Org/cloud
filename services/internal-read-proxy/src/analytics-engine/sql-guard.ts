@@ -18,13 +18,14 @@ const NUMBER =
   /(?:0[xX][0-9a-fA-F](?:_?[0-9a-fA-F])*|0[bB][01](?:_?[01])*|0[oO][0-7](?:_?[0-7])*|\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?(?:[eE][+-]?\d(?:_?\d)*)?)/y;
 const IDENTIFIER_CHAR = /[A-Za-z_$]/;
 export const MAX_AE_TOP_LEVEL_OFFSET = 10_000;
+export const DEFAULT_AE_TIMESTAMP_PREDICATE = "timestamp >= NOW() - INTERVAL '7' DAY";
 
 export function isAllowedAeDataset(value: unknown): value is Dataset {
   return typeof value === 'string' && Object.hasOwn(ALLOWED_DATASETS, value);
 }
 
 export type Token =
-  | { kind: 'word' | 'identifier' | 'punctuation'; text: string }
+  | { kind: 'word' | 'identifier' | 'punctuation'; text: string; start?: number; end?: number }
   | { kind: 'literal'; numericText?: string; start?: number; end?: number };
 
 function quotedEnd(sql: string, start: number, quote: string): number | undefined {
@@ -59,8 +60,13 @@ function lex(sql: string): { tokens: Token[]; previewSql: string } | null {
       // A doubled quote stands for one, as in the column name the upstream returns.
       tokens.push(
         char === "'"
-          ? { kind: 'literal' }
-          : { kind: 'identifier', text: sql.slice(i + 1, end - 1).replaceAll(char + char, char) }
+          ? { kind: 'literal', start: i, end }
+          : {
+              kind: 'identifier',
+              text: sql.slice(i + 1, end - 1).replaceAll(char + char, char),
+              start: i,
+              end,
+            }
       );
       previewParts.push(sql.slice(previewStart, i), '?');
       previewStart = end;
@@ -78,7 +84,7 @@ function lex(sql: string): { tokens: Token[]; previewSql: string } | null {
       continue;
     }
     if ('(),.;[]+-*/%<>=!|&^~?:'.includes(char)) {
-      tokens.push({ kind: 'punctuation', text: char });
+      tokens.push({ kind: 'punctuation', text: char, start: i, end: i + 1 });
       i++;
       continue;
     }
@@ -86,7 +92,7 @@ function lex(sql: string): { tokens: Token[]; previewSql: string } | null {
     WORD.lastIndex = i;
     const word = WORD.exec(sql);
     if (word === null) return null;
-    tokens.push({ kind: 'word', text: word[0] });
+    tokens.push({ kind: 'word', text: word[0], start: i, end: WORD.lastIndex });
     i = WORD.lastIndex;
   }
   previewParts.push(sql.slice(previewStart));
@@ -218,36 +224,499 @@ type TopLevelLimit =
   | { kind: 'limitBy'; globalLimit?: { value: number; start: number; end: number } }
   | { kind: 'other' };
 
+type SqlEdit = { start: number; end: number; text: string };
+
 type GuardedSql = {
   normalizedSql: string;
   previewSql: string;
   /** Output names whose value derives from a sensitive source column. */
   sensitiveNames: ReadonlySet<string>;
 } & (
-  | { kind: 'select'; target?: Dataset; topLevelLimit?: TopLevelLimit }
+  | {
+      kind: 'select';
+      target?: Dataset;
+      topLevelLimit?: TopLevelLimit;
+      timestampEdits: readonly SqlEdit[];
+    }
   | { kind: 'catalog'; target: 'catalog' }
 );
 
+type TimestampClause = { exprStart: number; exprEnd?: number };
+
+type TimestampScope = {
+  endIndex: number;
+  directDataset: boolean;
+  tableCount: number;
+  qualifier?: string;
+  where?: TimestampClause;
+  prewhere?: TimestampClause;
+  firstPostFromClauseIndex?: number;
+};
+
+type TimestampGroup = {
+  close: ')' | ']' | null;
+  scope: TimestampScope | null;
+  clause: 'other' | 'from' | 'where' | 'prewhere' | 'boundary';
+  expectRelation: boolean;
+};
+
+const TABLE_ALIAS_STOP = new Set([
+  'AS',
+  'WHERE',
+  'PREWHERE',
+  'GROUP',
+  'HAVING',
+  'ORDER',
+  'LIMIT',
+  'OFFSET',
+  'JOIN',
+  'LEFT',
+  'RIGHT',
+  'INNER',
+  'OUTER',
+  'CROSS',
+  'FULL',
+  'ANY',
+  'ALL',
+  'SEMI',
+  'ANTI',
+  'ON',
+  'USING',
+  'UNION',
+  'SETTINGS',
+  'FORMAT',
+  'FINAL',
+  'SAMPLE',
+  'GLOBAL',
+  'ARRAY',
+]);
+
+function stripOuterParens(tokens: readonly Token[], start: number, end: number): [number, number] {
+  let left = start;
+  let right = end;
+  while (left < right && punctuation(tokens[left]) === '(') {
+    let depth = 0;
+    let matched = -1;
+    for (let i = left; i < right; i += 1) {
+      const symbol = punctuation(tokens[i]);
+      if (symbol === '(') depth += 1;
+      else if (symbol === ')') {
+        depth -= 1;
+        if (depth === 0) {
+          matched = i;
+          break;
+        }
+      }
+    }
+    if (matched !== right - 1) break;
+    left += 1;
+    right -= 1;
+  }
+  return [left, right];
+}
+
+function hasTopLevelOr(tokens: readonly Token[], start: number, end: number): boolean {
+  let depth = 0;
+  for (let i = start; i < end; i += 1) {
+    const symbol = punctuation(tokens[i]);
+    if (symbol === '(' || symbol === '[') depth += 1;
+    else if (symbol === ')' || symbol === ']') depth = Math.max(0, depth - 1);
+    else if (depth === 0 && keyword(tokens[i]) === 'OR') return true;
+  }
+  return false;
+}
+
+function splitTopLevelConjuncts(
+  tokens: readonly Token[],
+  start: number,
+  end: number
+): Array<[number, number]> {
+  const ranges: Array<[number, number]> = [];
+  let depth = 0;
+  let betweenPending = 0;
+  let itemStart = start;
+  for (let i = start; i < end; i += 1) {
+    const symbol = punctuation(tokens[i]);
+    if (symbol === '(' || symbol === '[') {
+      depth += 1;
+      continue;
+    }
+    if (symbol === ')' || symbol === ']') {
+      depth = Math.max(0, depth - 1);
+      continue;
+    }
+    if (depth !== 0) continue;
+    const word = keyword(tokens[i]);
+    if (word === 'BETWEEN') {
+      betweenPending += 1;
+      continue;
+    }
+    if (word === 'AND') {
+      if (betweenPending > 0) {
+        betweenPending -= 1;
+        continue;
+      }
+      ranges.push([itemStart, i]);
+      itemStart = i + 1;
+    }
+  }
+  ranges.push([itemStart, end]);
+  return ranges.filter(([itemStartIndex, itemEndIndex]) => itemStartIndex < itemEndIndex);
+}
+
+function timestampRefLength(tokens: readonly Token[], start: number, end: number): number {
+  if (start >= end) return 0;
+  if (columnName(tokens[start])?.toLowerCase() === 'timestamp') return 1;
+  if (
+    start + 2 < end &&
+    punctuation(tokens[start + 1]) === '.' &&
+    columnName(tokens[start]) !== undefined &&
+    columnName(tokens[start + 2])?.toLowerCase() === 'timestamp'
+  ) {
+    return 3;
+  }
+  return 0;
+}
+
+function isBareTimestamp(tokens: readonly Token[], start: number, end: number): boolean {
+  const [left, right] = stripOuterParens(tokens, start, end);
+  return left < right && timestampRefLength(tokens, left, right) === right - left;
+}
+
+function startsTimestampRef(tokens: readonly Token[], start: number, end: number): boolean {
+  const [left, right] = stripOuterParens(tokens, start, end);
+  return left < right && timestampRefLength(tokens, left, right) > 0;
+}
+
+function comparisonOperator(
+  tokens: readonly Token[],
+  index: number,
+  end: number
+): { op: string; next: number } | undefined {
+  const symbol = punctuation(tokens[index]);
+  if (symbol !== '<' && symbol !== '>' && symbol !== '=') return undefined;
+  const following = tokens[index + 1];
+  const adjacent =
+    index + 1 < end &&
+    punctuation(following) === '=' &&
+    tokens[index].end !== undefined &&
+    following.start === tokens[index].end;
+  if (adjacent) return { op: `${symbol}=`, next: index + 2 };
+  return { op: symbol, next: index + 1 };
+}
+
+function findTopLevelComparison(
+  tokens: readonly Token[],
+  start: number,
+  end: number
+): { index: number; op: string; next: number } | undefined {
+  let depth = 0;
+  for (let i = start; i < end; i += 1) {
+    const symbol = punctuation(tokens[i]);
+    if (symbol === '(' || symbol === '[') {
+      depth += 1;
+      continue;
+    }
+    if (symbol === ')' || symbol === ']') {
+      depth = Math.max(0, depth - 1);
+      continue;
+    }
+    if (depth !== 0) continue;
+    const operator = comparisonOperator(tokens, i, end);
+    if (operator !== undefined) return { index: i, ...operator };
+  }
+  return undefined;
+}
+
+function isBoundedConjunct(tokens: readonly Token[], rawStart: number, rawEnd: number): boolean {
+  const [start, end] = stripOuterParens(tokens, rawStart, rawEnd);
+  if (start >= end) return false;
+  if (hasTopLevelOr(tokens, start, end)) return false;
+  const first = keyword(tokens[start]);
+  if (first === 'NOT' || punctuation(tokens[start]) === '!') return false;
+
+  const tsLength = timestampRefLength(tokens, start, end);
+  if (tsLength > 0) {
+    const opIndex = start + tsLength;
+    if (opIndex >= end) return false;
+    if (keyword(tokens[opIndex]) === 'NOT') return false;
+    if (keyword(tokens[opIndex]) === 'BETWEEN') {
+      const lowStart = opIndex + 1;
+      let depth = 0;
+      for (let i = lowStart; i < end; i += 1) {
+        const symbol = punctuation(tokens[i]);
+        if (symbol === '(' || symbol === '[') depth += 1;
+        else if (symbol === ')' || symbol === ']') depth = Math.max(0, depth - 1);
+        else if (depth === 0 && keyword(tokens[i]) === 'AND') {
+          const lowEnd = i;
+          const highStart = i + 1;
+          if (lowStart >= lowEnd || highStart >= end) return false;
+          if (startsTimestampRef(tokens, lowStart, lowEnd)) return false;
+          return true;
+        }
+      }
+      return false;
+    }
+    const operator = comparisonOperator(tokens, opIndex, end);
+    if (operator === undefined) return false;
+    const rhsStart = operator.next;
+    if (rhsStart >= end) return false;
+    if (startsTimestampRef(tokens, rhsStart, end)) return false;
+    return (
+      operator.op === '>' || operator.op === '>=' || operator.op === '=' || operator.op === '=='
+    );
+  }
+
+  const comparison = findTopLevelComparison(tokens, start, end);
+  if (comparison === undefined || comparison.index === start) return false;
+  const rhsStart = comparison.next;
+  if (rhsStart >= end) return false;
+  if (!isBareTimestamp(tokens, rhsStart, end)) return false;
+  if (startsTimestampRef(tokens, start, comparison.index)) return false;
+  return (
+    comparison.op === '<' ||
+    comparison.op === '<=' ||
+    comparison.op === '=' ||
+    comparison.op === '=='
+  );
+}
+
+function whereHasTimestampLowerBound(
+  tokens: readonly Token[],
+  start: number,
+  end: number
+): boolean {
+  if (hasTopLevelOr(tokens, start, end)) return false;
+  return splitTopLevelConjuncts(tokens, start, end).some(([itemStart, itemEnd]) =>
+    isBoundedConjunct(tokens, itemStart, itemEnd)
+  );
+}
+
+function collectTimestampEdits(sql: string, tokens: readonly Token[]): SqlEdit[] | null {
+  const root: TimestampGroup = {
+    close: null,
+    scope: null,
+    clause: 'other',
+    expectRelation: false,
+  };
+  const groups: TimestampGroup[] = [root];
+  const scopes: TimestampScope[] = [];
+
+  const finalizeScope = (scope: TimestampScope, endIndex: number): void => {
+    scope.endIndex = endIndex;
+    if (scope.where !== undefined && scope.where.exprEnd === undefined) {
+      scope.where.exprEnd = endIndex;
+    }
+    if (scope.prewhere !== undefined && scope.prewhere.exprEnd === undefined) {
+      scope.prewhere.exprEnd = endIndex;
+    }
+  };
+  const closeActiveClauses = (group: TimestampGroup, endIndex: number): void => {
+    const scope = group.scope;
+    if (scope === null) return;
+    const active =
+      group.clause === 'where'
+        ? scope.where
+        : group.clause === 'prewhere'
+          ? scope.prewhere
+          : undefined;
+    if (active !== undefined && active.exprEnd === undefined) active.exprEnd = endIndex;
+  };
+
+  const implicitAlias = (tokens: readonly Token[], index: number): string | undefined => {
+    const next = tokens[index];
+    if (next === undefined) return undefined;
+    if (next.kind !== 'word' && next.kind !== 'identifier') return undefined;
+    if (next.kind === 'word' && TABLE_ALIAS_STOP.has(next.text.toUpperCase())) return undefined;
+    return next.text;
+  };
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const group = groups[groups.length - 1];
+    const token = tokens[i];
+    const word = keyword(token);
+    const symbol = punctuation(token);
+
+    if (symbol === '(' || symbol === '[') {
+      if (symbol === '(' && group.expectRelation) {
+        const scope = group.scope;
+        if (scope !== null) scope.tableCount += 1;
+        group.expectRelation = false;
+      }
+      groups.push({
+        close: symbol === '(' ? ')' : ']',
+        scope: null,
+        clause: 'other',
+        expectRelation: false,
+      });
+      continue;
+    }
+    if (symbol === ')' || symbol === ']') {
+      if (group.close === symbol) {
+        if (group.scope !== null) finalizeScope(group.scope, i);
+        groups.pop();
+      }
+      continue;
+    }
+    if (symbol === ',') {
+      if (group.clause === 'from') group.expectRelation = true;
+      continue;
+    }
+    if (word === 'SELECT') {
+      if (group.scope === null) {
+        const scope: TimestampScope = {
+          endIndex: tokens.length,
+          directDataset: false,
+          tableCount: 0,
+        };
+        group.scope = scope;
+        scopes.push(scope);
+      }
+      group.clause = 'other';
+      continue;
+    }
+    if (group.scope === null) continue;
+    const scope = group.scope;
+
+    if (group.expectRelation) {
+      if (token.kind === 'word' || token.kind === 'identifier') {
+        group.expectRelation = false;
+        scope.tableCount += 1;
+        if (isAllowedAeDataset(token.text)) {
+          scope.directDataset = true;
+          const nextToken = tokens[i + 1];
+          if (keyword(nextToken) === 'AS' && columnName(tokens[i + 2]) !== undefined) {
+            scope.qualifier ??= columnName(tokens[i + 2]);
+          } else {
+            scope.qualifier ??= implicitAlias(tokens, i + 1) ?? token.text;
+          }
+        }
+      } else {
+        group.expectRelation = false;
+      }
+      continue;
+    }
+
+    if (word === 'FROM' || word === 'JOIN') {
+      group.clause = 'from';
+      group.expectRelation = true;
+      continue;
+    }
+    if (word === 'WHERE') {
+      closeActiveClauses(group, i);
+      if (scope.where === undefined) scope.where = { exprStart: i + 1 };
+      group.clause = 'where';
+      continue;
+    }
+    if (word === 'PREWHERE') {
+      closeActiveClauses(group, i);
+      if (scope.prewhere === undefined) scope.prewhere = { exprStart: i + 1 };
+      group.clause = 'prewhere';
+      continue;
+    }
+    if (
+      word === 'GROUP' ||
+      word === 'HAVING' ||
+      word === 'ORDER' ||
+      word === 'LIMIT' ||
+      word === 'OFFSET'
+    ) {
+      closeActiveClauses(group, i);
+      scope.firstPostFromClauseIndex ??= i;
+      group.clause = 'boundary';
+    }
+  }
+  if (root.scope !== null) finalizeScope(root.scope, tokens.length);
+
+  const edits: SqlEdit[] = [];
+  for (const scope of scopes) {
+    const whereEnd = scope.where?.exprEnd;
+    if (scope.where !== undefined && whereEnd !== undefined && whereEnd === scope.where.exprStart) {
+      return null;
+    }
+    const prewhereEnd = scope.prewhere?.exprEnd;
+    if (
+      scope.prewhere !== undefined &&
+      prewhereEnd !== undefined &&
+      prewhereEnd === scope.prewhere.exprStart
+    ) {
+      return null;
+    }
+    if (!scope.directDataset) continue;
+
+    const qualifier = scope.tableCount > 1 ? scope.qualifier : undefined;
+    const predicate =
+      qualifier === undefined
+        ? DEFAULT_AE_TIMESTAMP_PREDICATE
+        : `${qualifier}.timestamp >= NOW() - INTERVAL '7' DAY`;
+
+    if (scope.where !== undefined) {
+      const { exprStart, exprEnd } = scope.where;
+      if (exprEnd === undefined) return null;
+      if (whereHasTimestampLowerBound(tokens, exprStart, exprEnd)) continue;
+      const expressionStartOffset = tokens[exprStart].start;
+      const lastTokenEnd = tokens[exprEnd - 1].end;
+      if (expressionStartOffset === undefined || lastTokenEnd === undefined) return null;
+      edits.push({
+        start: expressionStartOffset,
+        end: expressionStartOffset,
+        text: `${predicate} AND (`,
+      });
+      edits.push({ start: lastTokenEnd, end: lastTokenEnd, text: ')' });
+      continue;
+    }
+
+    const insertionTokenIndex =
+      scope.prewhere !== undefined
+        ? (scope.prewhere.exprEnd ?? scope.endIndex)
+        : (scope.firstPostFromClauseIndex ?? scope.endIndex);
+    const offset =
+      insertionTokenIndex < tokens.length ? tokens[insertionTokenIndex]?.start : sql.length;
+    if (offset === undefined) return null;
+    const leading = offset > 0 && !/\s/.test(sql.charAt(offset - 1)) ? ' ' : '';
+    const trailing = offset < sql.length && !/\s/.test(sql.charAt(offset)) ? ' ' : '';
+    edits.push({
+      start: offset,
+      end: offset,
+      text: `${leading}WHERE ${predicate}${trailing}`,
+    });
+  }
+  return edits;
+}
+
 export function applyAeLimit(query: GuardedSql, maxRows: number): string {
   if (query.kind !== 'select') return query.normalizedSql;
+  const sql = query.normalizedSql;
+  const edits: SqlEdit[] = [];
   const limit = query.topLevelLimit;
+  let appendLimit = false;
   if (limit?.kind === 'simple') {
-    return limit.value > maxRows + 1
-      ? query.normalizedSql.slice(0, limit.start) +
-          String(maxRows + 1) +
-          query.normalizedSql.slice(limit.end)
-      : query.normalizedSql;
+    if (limit.value > maxRows + 1) {
+      edits.push({ start: limit.start, end: limit.end, text: String(maxRows + 1) });
+    }
+  } else if (limit?.kind === 'limitBy') {
+    if (limit.globalLimit === undefined) {
+      appendLimit = true;
+    } else if (limit.globalLimit.value > maxRows + 1) {
+      edits.push({
+        start: limit.globalLimit.start,
+        end: limit.globalLimit.end,
+        text: String(maxRows + 1),
+      });
+    }
+  } else if (limit === undefined) {
+    appendLimit = true;
   }
-  if (limit?.kind === 'limitBy') {
-    if (limit.globalLimit === undefined) return `${query.normalizedSql} LIMIT ${maxRows + 1}`;
-    const { globalLimit } = limit;
-    return globalLimit.value > maxRows + 1
-      ? query.normalizedSql.slice(0, globalLimit.start) +
-          String(maxRows + 1) +
-          query.normalizedSql.slice(globalLimit.end)
-      : query.normalizedSql;
+  if (appendLimit) {
+    edits.push({ start: sql.length, end: sql.length, text: ` LIMIT ${maxRows + 1}` });
   }
-  return limit === undefined ? `${query.normalizedSql} LIMIT ${maxRows + 1}` : query.normalizedSql;
+  edits.push(...query.timestampEdits);
+  edits.sort((left, right) => right.start - left.start);
+  let result = sql;
+  for (const edit of edits) {
+    result = result.slice(0, edit.start) + edit.text + result.slice(edit.end);
+  }
+  return result;
 }
 
 export function guardAeSql(sql: string): GuardedSql | null {
@@ -269,6 +738,8 @@ export function guardAeSql(sql: string): GuardedSql | null {
     };
   }
   if (first !== 'SELECT' || tokens.length === 1) return null;
+  const timestampEdits = collectTimestampEdits(normalizedSql, tokens);
+  if (timestampEdits === null) return null;
 
   const frames: { close: ')' | ']' | null; clause: 'list' | 'from' | 'scalar' }[] = [];
   let frame: (typeof frames)[number] = { close: null, clause: 'list' };
@@ -375,6 +846,7 @@ export function guardAeSql(sql: string): GuardedSql | null {
     normalizedSql,
     previewSql,
     sensitiveNames,
+    timestampEdits,
     ...(target === undefined ? {} : { target }),
     ...(topLevelLimit === undefined ? {} : { topLevelLimit }),
   };

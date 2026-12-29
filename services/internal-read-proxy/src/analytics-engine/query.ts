@@ -34,6 +34,215 @@ const DEFAULT_TIMEOUT_MS = 15_000;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
 
+export const AE_RESULT_CACHE_TTL_MS = 30_000;
+export const AE_CATALOG_CACHE_TTL_MS = 5 * 60_000;
+export const AE_RESULT_CACHE_MAX_ENTRIES = 64;
+export const AE_RESULT_CACHE_MAX_BYTES = 8 * 1024 * 1024;
+export const AE_RESULT_CACHE_MAX_FLIGHTS = 64;
+
+type AeCacheEntry = {
+  expiresAtMs: number;
+  byteLength: number;
+  output: RouteExecutionOutput;
+};
+
+type AeFlightWaiter = (output: RouteExecutionOutput) => void;
+
+type AeFlight = {
+  key: string;
+  generation: number;
+  controller: AbortController;
+  deadlineMs: number;
+  startedAt: number;
+  ttlMs: number;
+  waiters: Set<AeFlightWaiter>;
+  settled: boolean;
+  cancelled: boolean;
+};
+
+type AeFlightRun = (
+  signal: AbortSignal,
+  getDeadlineMs: () => number
+) => Promise<RouteExecutionOutput>;
+
+export type AnalyticsEngineResultCacheOptions = {
+  maxEntries?: number;
+  maxBytes?: number;
+  maxFlights?: number;
+};
+
+/**
+ * Bounded in-memory cache and single-flight coordinator for Analytics Engine SQL results.
+ * Entries are LRU with per-entry TTL and byte accounting; concurrent identical misses share
+ * one upstream flight whose abort controller is reference-counted by active waiters.
+ */
+export class AnalyticsEngineResultCache {
+  private readonly entries = new Map<string, AeCacheEntry>();
+  private totalBytes = 0;
+  private generation = 0;
+  private readonly flights = new Map<string, AeFlight>();
+  private readonly maxEntries: number;
+  private readonly maxBytes: number;
+  private readonly maxFlights: number;
+
+  constructor(options: AnalyticsEngineResultCacheOptions = {}) {
+    this.maxEntries = options.maxEntries ?? AE_RESULT_CACHE_MAX_ENTRIES;
+    this.maxBytes = options.maxBytes ?? AE_RESULT_CACHE_MAX_BYTES;
+    this.maxFlights = options.maxFlights ?? AE_RESULT_CACHE_MAX_FLIGHTS;
+  }
+
+  get(key: string, nowMs: number = Date.now()): RouteExecutionOutput | undefined {
+    const entry = this.entries.get(key);
+    if (entry === undefined) return undefined;
+    if (entry.expiresAtMs <= nowMs) {
+      this.deleteEntry(key, entry);
+      return undefined;
+    }
+    this.entries.delete(key);
+    this.entries.set(key, entry);
+    return entry.output;
+  }
+
+  set(key: string, output: RouteExecutionOutput, ttlMs: number, nowMs: number = Date.now()): void {
+    if (this.maxEntries <= 0 || output.status !== 'ok') return;
+    const byteLength = output.encodedBody.byteLength;
+    if (byteLength > this.maxBytes) return;
+    this.pruneExpired(nowMs);
+    const existing = this.entries.get(key);
+    if (existing !== undefined) this.deleteEntry(key, existing);
+    while (this.entries.size >= this.maxEntries || this.totalBytes + byteLength > this.maxBytes) {
+      const oldest = this.entries.entries().next().value;
+      if (oldest === undefined) break;
+      this.deleteEntry(oldest[0], oldest[1]);
+    }
+    this.entries.set(key, {
+      expiresAtMs: nowMs + ttlMs,
+      byteLength,
+      output,
+    });
+    this.totalBytes += byteLength;
+  }
+
+  invalidate(key?: string): void {
+    this.generation += 1;
+    if (key === undefined) {
+      this.entries.clear();
+      this.totalBytes = 0;
+      return;
+    }
+    const existing = this.entries.get(key);
+    if (existing !== undefined) this.deleteEntry(key, existing);
+  }
+
+  async executeFlight(
+    key: string,
+    options: { ttlMs: number; deadlineMs: number; startedAt: number },
+    run: AeFlightRun
+  ): Promise<RouteExecutionOutput> {
+    const existing = this.flights.get(key);
+    if (existing !== undefined && !existing.settled && !existing.cancelled) {
+      existing.deadlineMs = Math.max(existing.deadlineMs, options.deadlineMs);
+      return await this.attachWaiter(existing, options.deadlineMs);
+    }
+    const now = Date.now();
+    if (options.deadlineMs <= now) return encodeRouteOutput({ status: 'timeout' });
+    if (this.flights.size >= this.maxFlights) {
+      const generation = this.generation;
+      return await withTimeoutSignal(options.deadlineMs - now, async signal => {
+        const output = await run(signal, () => options.deadlineMs);
+        if (output.status === 'ok' && this.generation === generation) {
+          this.set(key, output, options.ttlMs, Date.now());
+        }
+        return output;
+      });
+    }
+    const flight: AeFlight = {
+      key,
+      generation: this.generation,
+      controller: new AbortController(),
+      deadlineMs: options.deadlineMs,
+      startedAt: options.startedAt,
+      ttlMs: options.ttlMs,
+      waiters: new Set(),
+      settled: false,
+      cancelled: false,
+    };
+    this.flights.set(key, flight);
+    const waiter = this.attachWaiter(flight, options.deadlineMs);
+    void Promise.resolve()
+      .then(() => run(flight.controller.signal, () => flight.deadlineMs))
+      .then(
+        output => this.completeFlight(flight, output),
+        () => this.completeFlight(flight, encodeRouteOutput(UPSTREAM_UNAVAILABLE))
+      );
+    return await waiter;
+  }
+
+  private attachWaiter(flight: AeFlight, deadlineMs: number): Promise<RouteExecutionOutput> {
+    const remaining = deadlineMs - Date.now();
+    if (remaining <= 0) {
+      if (!flight.settled && flight.waiters.size === 0) this.cancelFlight(flight);
+      return Promise.resolve(encodeRouteOutput({ status: 'timeout' }));
+    }
+    return new Promise(resolve => {
+      let finished = false;
+      const waiter: AeFlightWaiter = output => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        flight.waiters.delete(waiter);
+        resolve(output);
+      };
+      const timer = setTimeout(() => {
+        if (finished) return;
+        finished = true;
+        flight.waiters.delete(waiter);
+        if (!flight.settled && !flight.cancelled && flight.waiters.size === 0) {
+          this.cancelFlight(flight);
+        }
+        resolve(encodeRouteOutput({ status: 'timeout' }));
+      }, remaining);
+      flight.waiters.add(waiter);
+    });
+  }
+
+  private completeFlight(flight: AeFlight, output: RouteExecutionOutput): void {
+    if (flight.settled) return;
+    flight.settled = true;
+    if (this.flights.get(flight.key) === flight) this.flights.delete(flight.key);
+    if (!flight.cancelled && flight.generation === this.generation && output.status === 'ok') {
+      this.set(flight.key, output, flight.ttlMs, Date.now());
+    }
+    const waiters = [...flight.waiters];
+    flight.waiters.clear();
+    for (const waiter of waiters) waiter(output);
+  }
+
+  private cancelFlight(flight: AeFlight): void {
+    if (flight.settled || flight.cancelled) return;
+    flight.cancelled = true;
+    if (this.flights.get(flight.key) === flight) this.flights.delete(flight.key);
+    flight.controller.abort();
+  }
+
+  private pruneExpired(nowMs: number): void {
+    for (const [key, entry] of this.entries) {
+      if (entry.expiresAtMs <= nowMs) this.deleteEntry(key, entry);
+    }
+  }
+
+  private deleteEntry(key: string, entry: AeCacheEntry): void {
+    this.entries.delete(key);
+    this.totalBytes = Math.max(0, this.totalBytes - entry.byteLength);
+  }
+}
+
+const analyticsEngineResultCache = new AnalyticsEngineResultCache();
+
+export function invalidateAnalyticsEngineCache(key?: string): void {
+  analyticsEngineResultCache.invalidate(key);
+}
+
 /**
  * Encodes UTF-8 text directly into a growable buffer that never exceeds `maxBytes`.
  * A single `encodeInto` pass replaces per-fragment byte-length scanning and joined copies.
@@ -142,8 +351,29 @@ async function executeQuery(
   const startedAt = Date.now();
   const timeoutMs = Math.min(body.timeoutMs ?? DEFAULT_TIMEOUT_MS, hardDeadlineMs - startedAt - 1);
   if (timeoutMs <= 0) return encodeRouteOutput({ status: 'timeout' });
-  return await withTimeoutSignal(timeoutMs, signal =>
-    executeQueryWithSignal(body, token, fetchImpl, startedAt, startedAt + timeoutMs, signal)
+  const deadlineMs = startedAt + timeoutMs;
+  const maxRows = body.maxRows ?? INTERNAL_READ_PROXY_MAX_RESULT_ROWS;
+  const upstreamSql = applyAeLimit(body.query, maxRows);
+  const cacheKey = await sha256Hex(JSON.stringify([token, body.query.kind, maxRows, upstreamSql]));
+  const now = Date.now();
+  if (now >= deadlineMs) return encodeRouteOutput({ status: 'timeout' });
+  const cached = analyticsEngineResultCache.get(cacheKey, now);
+  if (cached !== undefined) return cached;
+  const ttlMs = body.query.kind === 'catalog' ? AE_CATALOG_CACHE_TTL_MS : AE_RESULT_CACHE_TTL_MS;
+  return await analyticsEngineResultCache.executeFlight(
+    cacheKey,
+    { ttlMs, deadlineMs, startedAt },
+    (signal, getDeadlineMs) =>
+      executeQueryWithSignal(
+        body,
+        token,
+        fetchImpl,
+        maxRows,
+        upstreamSql,
+        startedAt,
+        getDeadlineMs,
+        signal
+      )
   );
 }
 
@@ -151,14 +381,15 @@ async function executeQueryWithSignal(
   body: GuardedRequest,
   token: string,
   fetchImpl: typeof fetch,
+  maxRows: number,
+  upstreamSql: string,
   startedAt: number,
-  deadlineMs: number,
+  getDeadlineMs: () => number,
   signal: AbortSignal
 ): Promise<RouteExecutionOutput> {
-  const maxRows = body.maxRows ?? INTERNAL_READ_PROXY_MAX_RESULT_ROWS;
   const redact = createMemoizedRedactor(redactSensitive);
   const queryKind = body.query.kind;
-  const isTimedOut = () => signal.aborted || Date.now() >= deadlineMs;
+  const isTimedOut = () => signal.aborted || Date.now() >= getDeadlineMs();
   try {
     let response: Response;
     try {
@@ -170,7 +401,7 @@ async function executeQueryWithSignal(
           'user-agent': 'kilo-internal-read-proxy/1.0',
           'content-type': 'text/plain; charset=utf-8',
         },
-        body: `${applyAeLimit(body.query, maxRows)} FORMAT JSON`,
+        body: `${upstreamSql} FORMAT JSON`,
         signal,
       });
     } catch (error) {
@@ -184,7 +415,7 @@ async function executeQueryWithSignal(
         mapUpstreamStatus(response.status, response.headers.get('retry-after'))
       );
     }
-    const bounded = await readBoundedResponse(response, MAX_RESPONSE_BYTES, deadlineMs);
+    const bounded = await readBoundedResponse(response, MAX_RESPONSE_BYTES, getDeadlineMs());
     if (isTimedOut()) return encodeRouteOutput({ status: 'timeout' });
     if (!bounded.ok) {
       if (bounded.kind === 'unavailable') {
@@ -263,7 +494,7 @@ async function executeQueryWithSignal(
       rowCount += 1;
     }
     const endedAt = Date.now();
-    if (endedAt >= deadlineMs) return encodeRouteOutput({ status: 'timeout' });
+    if (endedAt >= getDeadlineMs()) return encodeRouteOutput({ status: 'timeout' });
     const result = {
       status: 'ok' as const,
       columns,

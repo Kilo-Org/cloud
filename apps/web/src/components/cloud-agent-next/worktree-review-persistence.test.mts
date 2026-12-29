@@ -740,8 +740,9 @@ describe('worktree review IndexedDB persistence', () => {
         createDb: () => fakeDatabase,
       });
       assert.deepEqual(await persistence.load(scopeKey), draft);
-      await persistence.save(scopeKey, draftWithFixtureText('saved with failing storage'));
-      assert.ok(store.get(valuesAtom)[scopeKey]);
+      const savedDraft = draftWithFixtureText('saved with failing storage');
+      await persistence.save(scopeKey, savedDraft);
+      assert.deepEqual(store.get(valuesAtom)[scopeKey], { ...savedDraft, savedAt: now });
     });
   });
 
@@ -753,7 +754,10 @@ describe('worktree review IndexedDB persistence', () => {
         WORKTREE_REVIEW_MAINTENANCE_INTERVAL_MS,
       } = persistenceModule();
       const now = 1_800_000_000_000;
-      const storage = createFakeStorage();
+      const markerKey = 'kilocode-worktree-review-draft-maintenance';
+      const storage = createFakeStorage({
+        [markerKey]: JSON.stringify({ version: 1, nextDueAt: now - 1 }),
+      });
       const valuesAtom = atom<Record<string, unknown>>({
         [scopeKey]: { ...emptyDraft, savedAt: now - WORKTREE_REVIEW_DRAFT_RETENTION_MS },
       });
@@ -790,7 +794,7 @@ describe('worktree review IndexedDB persistence', () => {
           createDb,
         });
         assert.equal(constructions, 1);
-        assert.equal(storage.entries.size, 0);
+        assert.equal(storage.entries.has(markerKey), false);
         assert.deepEqual(deleted, []);
 
         shouldFail = false;

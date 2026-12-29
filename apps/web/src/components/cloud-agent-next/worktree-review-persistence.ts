@@ -189,6 +189,7 @@ function withTimeout<T>(operation: () => PromiseLike<T> | T, timeoutMs: number):
 type WorktreeReviewPersistenceInternal = {
   persistence: WorktreeReviewPersistence;
   ready: Promise<boolean>;
+  sweepIfDue: () => Promise<boolean>;
   isInvalidated: () => boolean;
 };
 
@@ -200,12 +201,13 @@ function createPersistenceInternal(
     return {
       persistence: createNoopPersistence(),
       ready: Promise.resolve(false),
+      sweepIfDue: async () => false,
       isInvalidated: () => true,
     };
   }
 
   const timeoutMs = options.timeoutMs ?? WORKTREE_REVIEW_PERSISTENCE_TIMEOUT_MS;
-  const now = options.now ?? Date.now;
+  const now = options.now ?? (() => Date.now());
   const storage = resolveMaintenanceStorage(options.storage);
   const atomStore = options.store ?? createStore();
   let failed = false;
@@ -237,6 +239,7 @@ function createPersistenceInternal(
     return {
       persistence: createNoopPersistence(),
       ready: Promise.resolve(false),
+      sweepIfDue: async () => false,
       isInvalidated: () => true,
     };
   }
@@ -281,72 +284,81 @@ function createPersistenceInternal(
     }
   );
 
-  const initialization = initialized.then(async ready => {
-    if (!ready) return false;
-    let due: boolean;
-    let entries: Record<string, unknown>;
-    let nowMs: number;
-    try {
-      due = isWorktreeReviewMaintenanceDue(now(), storage);
-      if (!due) return true;
-      entries = atomStore.get(database.items) ?? {};
-      nowMs = now();
-    } catch {
-      fail();
-      return false;
-    }
-    let sweepSucceeded = true;
-    let earliestExpiration: number | null = null;
-    const recordSurvivingDraft = (savedAt: number) => {
-      const expiration = savedAt + WORKTREE_REVIEW_DRAFT_RETENTION_MS;
-      if (earliestExpiration === null || expiration < earliestExpiration) {
-        earliestExpiration = expiration;
-      }
-    };
-    for (const [key, value] of Object.entries(entries)) {
-      try {
-        const parsed = persistedWorktreeReviewDraftSchema.safeParse(value);
-        if (!parsed.success || !validateStoredDraft(key, parsed.data)) {
-          await withTimeout(() => atomStore.set(database.delete, key), timeoutMs);
-          continue;
-        }
-        let savedAt = parsed.data.savedAt;
-        if (savedAt === undefined) {
-          await withTimeout(
-            () =>
-              atomStore.set(database.set, key, {
-                ...parsed.data,
-                savedAt: nowMs,
-              } as StoredWorktreeReviewDraft),
-            timeoutMs
-          );
-          savedAt = nowMs;
-        }
-        if (nowMs - savedAt >= WORKTREE_REVIEW_DRAFT_RETENTION_MS) {
-          await withTimeout(() => atomStore.set(database.delete, key), timeoutMs);
-          continue;
-        }
-        recordSurvivingDraft(savedAt);
-      } catch {
-        // A failed cleanup must not disable persistence for healthy drafts.
-        sweepSucceeded = false;
-        logFailure();
-      }
-    }
-    if (sweepSucceeded) {
-      const nextDueAt = Math.min(
-        nowMs + WORKTREE_REVIEW_MAINTENANCE_INTERVAL_MS,
-        earliestExpiration ?? Number.POSITIVE_INFINITY
-      );
-      writeMaintenanceMarker(storage, nextDueAt);
-    } else {
-      // Retry incomplete sweeps on a later load.
-      invalidate();
-    }
-    return true;
-  });
+  let sweepInFlight: Promise<boolean> | null = null;
 
-  const ready = initialization;
+  const sweepIfDue = (): Promise<boolean> => {
+    if (sweepInFlight) return sweepInFlight;
+    const sweep = (async () => {
+      if (!(await initialized)) return false;
+      let due: boolean;
+      let entries: Record<string, unknown>;
+      let nowMs: number;
+      try {
+        due = isWorktreeReviewMaintenanceDue(now(), storage);
+        if (!due) return true;
+        entries = atomStore.get(database.items) ?? {};
+        nowMs = now();
+      } catch {
+        fail();
+        return false;
+      }
+      let sweepSucceeded = true;
+      let earliestExpiration: number | null = null;
+      const recordSurvivingDraft = (savedAt: number) => {
+        const expiration = savedAt + WORKTREE_REVIEW_DRAFT_RETENTION_MS;
+        if (earliestExpiration === null || expiration < earliestExpiration) {
+          earliestExpiration = expiration;
+        }
+      };
+      for (const [key, value] of Object.entries(entries)) {
+        try {
+          const parsed = persistedWorktreeReviewDraftSchema.safeParse(value);
+          if (!parsed.success || !validateStoredDraft(key, parsed.data)) {
+            await withTimeout(() => atomStore.set(database.delete, key), timeoutMs);
+            continue;
+          }
+          let savedAt = parsed.data.savedAt;
+          if (savedAt === undefined) {
+            await withTimeout(
+              () =>
+                atomStore.set(database.set, key, {
+                  ...parsed.data,
+                  savedAt: nowMs,
+                } as StoredWorktreeReviewDraft),
+              timeoutMs
+            );
+            savedAt = nowMs;
+          }
+          if (nowMs - savedAt >= WORKTREE_REVIEW_DRAFT_RETENTION_MS) {
+            await withTimeout(() => atomStore.set(database.delete, key), timeoutMs);
+            continue;
+          }
+          recordSurvivingDraft(savedAt);
+        } catch {
+          // A failed cleanup must not disable persistence for healthy drafts.
+          sweepSucceeded = false;
+          logFailure();
+        }
+      }
+      if (sweepSucceeded) {
+        const nextDueAt = Math.min(
+          nowMs + WORKTREE_REVIEW_MAINTENANCE_INTERVAL_MS,
+          earliestExpiration ?? Number.POSITIVE_INFINITY
+        );
+        writeMaintenanceMarker(storage, nextDueAt);
+      } else {
+        // Retry incomplete sweeps on a later load.
+        invalidate();
+      }
+      return true;
+    })().finally(() => {
+      if (sweepInFlight === sweep) sweepInFlight = null;
+    });
+    sweepInFlight = sweep;
+    return sweep;
+  };
+
+  const ready = sweepIfDue();
 
   async function run<T>(operation: () => PromiseLike<T> | T): Promise<T | undefined> {
     if (failed || !(await ready)) return undefined;
@@ -394,6 +406,7 @@ function createPersistenceInternal(
   return {
     persistence,
     ready,
+    sweepIfDue,
     isInvalidated: () => invalidated,
   };
 }
@@ -442,7 +455,7 @@ export async function sweepWorktreeReviewDraftsIfDue(
 ): Promise<void> {
   if (typeof window === 'undefined') return;
   const storage = resolveMaintenanceStorage(options.storage);
-  const now = options.now ?? Date.now;
+  const now = options.now ?? (() => Date.now());
   if (!isWorktreeReviewMaintenanceDue(now(), storage)) return;
   if (Object.keys(options).length > 0) {
     const internal = createPersistenceInternal(options);
@@ -450,5 +463,5 @@ export async function sweepWorktreeReviewDraftsIfDue(
     return;
   }
   const internal = getSharedPersistenceInternal();
-  if (internal) await internal.ready;
+  if (internal) await internal.sweepIfDue();
 }

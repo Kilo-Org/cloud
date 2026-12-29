@@ -150,13 +150,14 @@ describe('WorktreeReviewDraftPurge', () => {
     act(() => {
       root.render(createElement(WorktreeReviewDraftPurge));
     });
+    await flushAsyncWork();
+    expect(mockDbState.constructions).toBe(1);
+    expect(dom.localStorage.entries.size).toBe(1);
 
     const first = persistenceModule.getWorktreeReviewPersistence();
     const second = persistenceModule.getWorktreeReviewPersistence();
     expect(first).toBe(second);
     expect(mockDbState.constructions).toBe(1);
-    await flushAsyncWork();
-    expect(dom.localStorage.entries.size).toBe(1);
     expect(await first.load('unrelated-scope')).toBeNull();
     const scansAfterFirstLoad = mockDbState.scans;
 
@@ -174,6 +175,18 @@ describe('WorktreeReviewDraftPurge', () => {
     expect(mockDbState.scans).toBe(scansAfterFirstLoad);
 
     const baseNow = originalDateNow();
+    const markerKey = 'kilocode-worktree-review-draft-maintenance';
+    dom.localStorage.setItem(markerKey, JSON.stringify({ version: 1, nextDueAt: baseNow + 1 }));
+    Date.now = () => baseNow + 2;
+    const dueRoot = createRoot(dom.container);
+    roots.push(dueRoot);
+    act(() => {
+      dueRoot.render(createElement(WorktreeReviewDraftPurge));
+    });
+    await flushAsyncWork();
+    expect(mockDbState.constructions).toBe(1);
+    expect(JSON.parse(dom.localStorage.getItem(markerKey)!).nextDueAt).toBeGreaterThan(baseNow + 2);
+
     Date.now = () => baseNow + 24 * 60 * 60 * 1000 + 1;
     const expired = persistenceModule.getWorktreeReviewPersistence();
     expect(expired).not.toBe(first);

@@ -69,6 +69,11 @@ type NewSessionRepositorySectionProps = {
    * the form had settled.
    */
   settled: boolean;
+  /**
+   * A stacked workspace owns the repository, platform and integration for this
+   * create, so the repository picker is locked and the branch choice hides.
+   */
+  stackedWorkspaceActive?: boolean;
 };
 
 function resolveSelectedRepository({
@@ -127,6 +132,7 @@ export function NewSessionRepositorySection({
   organizationId,
   isCloneEntry,
   settled,
+  stackedWorkspaceActive = false,
 }: Readonly<NewSessionRepositorySectionProps>) {
   const { t } = useTranslation();
   const { collapsedCtas } = useCollapsedConnectCtas();
@@ -171,10 +177,10 @@ export function NewSessionRepositorySection({
         isLoading={!hasRepos && anyLoading}
         organizationId={organizationId ?? null}
         onChange={onChange}
-        disabled={disabled}
+        disabled={disabled || stackedWorkspaceActive}
       />
 
-      {!isCloneEntry ? (
+      {!isCloneEntry && !stackedWorkspaceActive ? (
         <RepositoryBranchSelector
           repository={selectedRepository}
           organizationId={organizationId}

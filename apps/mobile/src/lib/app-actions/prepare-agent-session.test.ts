@@ -1,6 +1,11 @@
 /* eslint-disable require-await, @typescript-eslint/require-await, max-lines -- the fake deps settle immediately; the environment, key-resolution, and auth-fencing suites share one harness */
+import { type CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
 import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 
+import {
+  resetSelectedBranchOverrides,
+  setSelectedBranchOverride,
+} from '@/components/agents/new-session-repository-state';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import {
@@ -91,6 +96,7 @@ function createDeps(): PrepareAgentSessionDeps & CleanupSpies {
 beforeEach(() => {
   vi.clearAllMocks();
   setSignOutActive(false);
+  resetSelectedBranchOverrides();
   prepareSessionMutate.mockResolvedValue({ kiloSessionId: SESSION_ID });
   prepareSessionOrganizationMutate.mockResolvedValue({ kiloSessionId: SESSION_ID });
 });
@@ -214,6 +220,67 @@ describe('prepareAgentSession environment', () => {
       withoutEnvironment.getKey.mock.calls[0]?.[0],
     ];
     expect(new Set(fingerprints).size).toBe(3);
+  });
+});
+
+describe('prepareAgentSession stacked workspace', () => {
+  const REPOSITORY = {
+    platform: 'github' as const,
+    fullName: 'kilo-org/cloud',
+    isPrivate: true,
+  };
+  const STACKED = {
+    worktreeId: 'worktree_00000000-0000-4000-8000-000000000001' as CloudAgentWorktreeId,
+    baseBranch: 'feature/checkout',
+  };
+
+  it('sends stackOnWorktreeId and baseBranch without repository fields or upstreamBranch', async () => {
+    const deps = createDeps();
+    setSelectedBranchOverride(REPOSITORY, 'feature/child');
+
+    await prepareAgentSession(
+      { ...INTENT, repository: REPOSITORY, stackedWorkspace: STACKED },
+      deps
+    );
+
+    const body = prepareSessionMutate.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(body).toMatchObject({
+      stackOnWorktreeId: STACKED.worktreeId,
+      baseBranch: 'feature/checkout',
+    });
+    expect(body).not.toHaveProperty('githubRepo');
+    expect(body).not.toHaveProperty('gitlabProject');
+    expect(body).not.toHaveProperty('bitbucketRepo');
+    expect(body).not.toHaveProperty('upstreamBranch');
+  });
+
+  it('keeps the non-stacked intent fingerprint byte-identical to the stored shape', async () => {
+    const deps = createDeps();
+
+    await prepareAgentSession(INTENT, deps);
+
+    expect(deps.getKey.mock.calls[0]?.[0]).toBe(
+      '{"prompt":"Fix the flaky test","mode":"code","model":"anthropic/claude","repo":null,"autoCommit":false,"organizationId":null,"profileId":null,"attachments":null}'
+    );
+  });
+
+  it('records the stacked parent in the fingerprint without a repository identity', async () => {
+    const deps = createDeps();
+
+    await prepareAgentSession(
+      { ...INTENT, repository: REPOSITORY, stackedWorkspace: STACKED },
+      deps
+    );
+
+    const fingerprint = JSON.parse(deps.getKey.mock.calls[0]?.[0] as string) as Record<
+      string,
+      unknown
+    >;
+    expect(fingerprint).toMatchObject({
+      repo: null,
+      stackOnWorktreeId: STACKED.worktreeId,
+      baseBranch: 'feature/checkout',
+    });
   });
 });
 

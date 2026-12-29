@@ -11,6 +11,7 @@
 // session an action starts is the same session the form would start.
 
 import { generateMessageId } from '@kilocode/cloud-agent-sdk/message-id';
+import { type CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
 
 import { type AgentMode } from '@/components/agents/mode-normalize';
 import { cloudPrepareFailureMessage } from '@/components/agents/cloud-prepare-error-display';
@@ -67,6 +68,13 @@ export type PrepareAgentSessionInput =
       autoCommit?: boolean;
       attachments?: AgentAttachmentWire;
       organizationId?: string;
+      /**
+       * A recent personal workspace branch to stack this session on. The
+       * server derives the repository, platform and integration from the parent
+       * worktree, so the create body carries neither repository fields nor
+       * `upstreamBranch`.
+       */
+      stackedWorkspace?: { worktreeId: CloudAgentWorktreeId; baseBranch: string };
     }
   | {
       kind: 'continue';
@@ -377,6 +385,8 @@ type PrepareSessionSharedFields = PrepareSessionRepositoryFields & {
   autoInitiate: true;
   operationKey: string;
   upstreamBranch?: string;
+  stackOnWorktreeId?: CloudAgentWorktreeId;
+  baseBranch?: string;
   profileId?: string;
   requestedEnvironment?: { id: string };
   requireEnvironmentChoice?: true;
@@ -413,7 +423,13 @@ function intentFingerprint(input: PrepareAgentSessionInput): string {
       ...(input.cloneUpToMessageId ? { cloneUpToMessageId: input.cloneUpToMessageId } : {}),
     });
   }
-  return newIntentFingerprint(input, resolveRepoFingerprint(input.repository ?? null));
+  // A stacked intent's repository comes from the parent worktree, so its
+  // fingerprint carries no repository identity and cannot collide with a
+  // non-stacked create of the same selected row.
+  return newIntentFingerprint(
+    input,
+    input.stackedWorkspace ? null : resolveRepoFingerprint(input.repository ?? null)
+  );
 }
 
 /**
@@ -424,6 +440,9 @@ function intentFingerprint(input: PrepareAgentSessionInput): string {
 function legacyIntentFingerprint(
   input: Extract<PrepareAgentSessionInput, { kind: 'new' }>
 ): string | null {
+  if (input.stackedWorkspace) {
+    return null;
+  }
   const repository = input.repository ?? null;
   if (repository?.platform !== 'github') {
     return null;
@@ -454,6 +473,14 @@ function newIntentFingerprint(
     input.requestedEnvironment !== undefined
       ? { environmentId: input.requestedEnvironment.id }
       : {};
+  // A stacked workspace is part of the intent only when present, so every
+  // non-stacked fingerprint stays byte-identical to the stored shape.
+  const stackedWorkspace = input.stackedWorkspace
+    ? {
+        stackOnWorktreeId: input.stackedWorkspace.worktreeId,
+        baseBranch: input.stackedWorkspace.baseBranch,
+      }
+    : {};
   return JSON.stringify({
     prompt: input.prompt,
     mode: input.mode,
@@ -467,6 +494,7 @@ function newIntentFingerprint(
     ...inlineOverrides,
     ...setupCommands,
     ...environment,
+    ...stackedWorkspace,
   });
 }
 
@@ -511,9 +539,15 @@ function prepareSessionBody(
     autoInitiate: true,
     operationKey,
   };
-  // Carry the branch only when the shared writer actually wrote a repository
-  // field, so a Bitbucket row missing its uuids sends neither field nor branch.
-  if (setRepositoryField(body, input.repository ?? null)) {
+  if (input.stackedWorkspace) {
+    // A stacked create derives its repository, platform and integration from
+    // the parent worktree; the server rejects repository fields or an
+    // `upstreamBranch` beside `stackOnWorktreeId`, so none are written.
+    body.stackOnWorktreeId = input.stackedWorkspace.worktreeId;
+    body.baseBranch = input.stackedWorkspace.baseBranch;
+  } else if (setRepositoryField(body, input.repository ?? null)) {
+    // Carry the branch only when the shared writer actually wrote a repository
+    // field, so a Bitbucket row missing its uuids sends neither field nor branch.
     setUpstreamBranch(body, input.repository ?? null);
   }
   if (input.profileId) {

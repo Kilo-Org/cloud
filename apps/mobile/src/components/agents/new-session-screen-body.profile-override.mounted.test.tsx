@@ -241,6 +241,21 @@ vi.mock('@/components/agents/use-new-session-creator', () => ({
   }),
 }));
 
+vi.mock('@/components/agents/use-stacked-workspace', () => ({
+  useStackedWorkspace: () => ({
+    candidates: [],
+    list: {
+      isLoading: false,
+      isError: false,
+      isFetching: false,
+      refetch: vi.fn(),
+    },
+    selection: { status: 'idle' },
+    select: vi.fn(),
+    clear: vi.fn(),
+  }),
+}));
+
 vi.mock('@/components/agents/new-session-model-view', () => ({
   resolveNewSessionModelView: () => fixture.modelView,
 }));
@@ -570,6 +585,9 @@ vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/form-field-label', () => ({ FormFieldLabel: 'FormFieldLabel' }));
 vi.mock('@/components/agents/environment-sheet', () => ({
   EnvironmentSheet: 'EnvironmentSheet',
+}));
+vi.mock('@/components/agents/stacked-workspace-sheet', () => ({
+  StackedWorkspaceSheet: 'StackedWorkspaceSheet',
 }));
 vi.mock('@/components/agents/new-session-cloud-environment-row', () => ({
   NewSessionCloudEnvironmentRow: 'NewSessionCloudEnvironmentRow',

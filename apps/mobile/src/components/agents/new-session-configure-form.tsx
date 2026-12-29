@@ -27,6 +27,8 @@ import { NewSessionRepositorySection } from '@/components/agents/new-session-rep
 import { NewSessionRunTarget } from '@/components/agents/new-session-run-target';
 import { NewSessionStartButton } from '@/components/agents/new-session-start-button';
 import { NewSessionRemoteSpawnFailure } from '@/components/agents/new-session-remote-spawn-failure';
+import { StackedWorkspaceRow } from '@/components/agents/stacked-workspace-row';
+import { type StackedWorkspaceSelectionState } from '@/components/agents/stacked-workspace-state';
 import { KeyboardLiftView } from '@/components/keyboard-lift-view';
 import { OrganizationPlanRefusal } from '@/components/organization/plan-refusal';
 import { type VariableEdit } from '@/components/profiles/profile-variables-model';
@@ -81,6 +83,16 @@ type NewSessionProfileOverrideProps = {
    * repository. Cloud-only, like the repository section it follows.
    */
   environmentSection?: React.ReactNode;
+  /**
+   * The personal Cloud Agent create's stacked-workspace field: the selection
+   * state plus the picker and remove handlers. Omitted on clone and remote
+   * entries, and hidden when the create is organization-scoped.
+   */
+  stackedWorkspace?: {
+    state: StackedWorkspaceSelectionState;
+    onOpenPicker: () => void;
+    onRemove: () => void;
+  };
 };
 
 /**
@@ -163,6 +175,7 @@ export function NewSessionConfigureForm({
   onOpenRepoDefaults,
   accountSection,
   environmentSection,
+  stackedWorkspace,
   autoCommit,
   onAutoCommitChange,
   isSpawningRemote,
@@ -229,6 +242,12 @@ export function NewSessionConfigureForm({
   // connected yet — the target is the computer either way.
   const isRemote = runOnInstance !== null || pendingComputer === true;
   const isStarting = runOnInstance !== null ? isSpawningRemote : isCreating;
+  const showStackedWorkspace =
+    stackedWorkspace !== undefined && organizationId === undefined && !isCloneEntry && !isRemote;
+  const stackedWorkspaceActive =
+    stackedWorkspace !== undefined &&
+    showStackedWorkspace &&
+    stackedWorkspace.state.status !== 'idle';
   // The composer keeps its three-line floor wherever the form's first screenful
   // still holds the repository picker under it, and takes one line where it
   // cannot. The window decides, not the measured frame, so the card cannot
@@ -369,6 +388,21 @@ export function NewSessionConfigureForm({
 
       {runOnNote ? <Text className="text-sm text-muted-foreground">{runOnNote}</Text> : null}
 
+      {showStackedWorkspace ? (
+        <View className="gap-2">
+          <FormFieldLabel label={t('agentChat.newSession.stackOnWorkspace')} />
+          <StackedWorkspaceRow
+            state={stackedWorkspace.state}
+            onOpenPicker={() => {
+              stackedWorkspace.onOpenPicker();
+            }}
+            onRemove={() => {
+              stackedWorkspace.onRemove();
+            }}
+          />
+        </View>
+      ) : null}
+
       {!isRemote ? (
         <NewSessionRepositorySection
           disabled={isCreating}
@@ -384,6 +418,7 @@ export function NewSessionConfigureForm({
           value={selectedRepo}
           organizationId={organizationId}
           isCloneEntry={isCloneEntry}
+          stackedWorkspaceActive={stackedWorkspaceActive}
         />
       ) : null}
 

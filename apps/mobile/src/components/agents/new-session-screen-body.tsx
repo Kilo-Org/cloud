@@ -11,6 +11,12 @@ import { createRemoteModelOverride } from '@kilocode/cloud-agent-sdk/session-mod
 import { EnvironmentSheet } from '@/components/agents/environment-sheet';
 import { NewSessionCloudEnvironmentRow } from '@/components/agents/new-session-cloud-environment-row';
 import { NewSessionConfigureForm } from '@/components/agents/new-session-configure-form';
+import { StackedWorkspaceSheet } from '@/components/agents/stacked-workspace-sheet';
+import {
+  stackedWorkspaceBlocksStart,
+  stackedWorkspacePrepareInput,
+} from '@/components/agents/stacked-workspace-state';
+import { useStackedWorkspace } from '@/components/agents/use-stacked-workspace';
 import {
   isStoredRepoSelectionGone,
   resetSelectedBranchOverrides,
@@ -231,6 +237,7 @@ export function NewSessionScreenBody() {
   const [manualCommands, setManualCommands] = useState<string[]>([]);
   // Commit choice for the cloud session: Leave changes (false) is the default.
   const [autoCommit, setAutoCommit] = useState(false);
+  const [stackedWorkspaceSheetOpen, setStackedWorkspaceSheetOpen] = useState(false);
   // Relative launch folder the folder picker confirmed (`""` = launch directory).
   const [folderPath, setFolderPath] = useLaunchFolder(runOnInstance?.connectionId);
   const submissionLockRef = useRef(false);
@@ -516,6 +523,26 @@ export function NewSessionScreenBody() {
     refreshReposForceFresh,
   } = useNewSessionRepos({ organizationId });
 
+  // The personal Cloud Agent create's stacked-workspace picker and preflight.
+  // The hook clears its selection when the create leaves the personal scope
+  // (organization switch or remote target), so a stack target never crosses
+  // scopes.
+  const stackedWorkspace = useStackedWorkspace({
+    organizationId,
+    enabled: isCloudTarget && !isCloneEntry,
+  });
+  const stackedWorkspaceReady = stackedWorkspace.selection.status === 'ready';
+  const stackedWorkspaceBlocked = stackedWorkspaceBlocksStart(stackedWorkspace.selection);
+  const stackedWorkspaceInput = useMemo(
+    () => stackedWorkspacePrepareInput(stackedWorkspace.selection),
+    [stackedWorkspace.selection]
+  );
+  useEffect(() => {
+    if (!isCloudTarget || isCloneEntry || organizationId !== undefined) {
+      setStackedWorkspaceSheetOpen(false);
+    }
+  }, [isCloudTarget, isCloneEntry, organizationId]);
+
   // The repository the account last chose in this organization, so a form
   // reopened after a process restart or an Activity recreation shows the same
   // target the person had, next to the durable prompt. A clone entry keeps the
@@ -567,6 +594,14 @@ export function NewSessionScreenBody() {
     }
     return findRepositoryBySelectionKey(repositories, selectedRepo) ?? null;
   }, [repositories, selectedRepo]);
+  // A ready stacked workspace lets the server derive its repository from the
+  // parent worktree, so the picker requirement is satisfied even though the
+  // locked picker holds no selection; an active stack keeps the ordinary gate.
+  let gateSelectedRepo = selectedRepo;
+  if (selectedRepo === '' && stackedWorkspaceReady) {
+    gateSelectedRepo = 'stacked:workspace';
+  }
+  const gateSelectedRepositoryResolved = selectedRepository !== null || stackedWorkspaceReady;
 
   // The cloud environment of this repository: the environments that contain
   // it, the remembered pick among several, and each one's snapshot build. A
@@ -886,6 +921,7 @@ export function NewSessionScreenBody() {
     setupCommands,
     todoId,
     todoTitle,
+    stackedWorkspace: stackedWorkspaceInput,
   });
 
   // Seed the route-owned prompt state from the restored draft once the load
@@ -1275,8 +1311,8 @@ export function NewSessionScreenBody() {
       isRemoteTargetSelected,
       isSubmitting,
       model: displayModel,
-      selectedRepo,
-      selectedRepositoryResolved: selectedRepository !== null,
+      selectedRepo: gateSelectedRepo,
+      selectedRepositoryResolved: gateSelectedRepositoryResolved,
       profileGate,
     });
   }
@@ -1285,7 +1321,11 @@ export function NewSessionScreenBody() {
   // precondition does: the explanation is already on screen, so the button
   // must not keep the primary fill over it.
   const isStartDisabled =
-    resolveStartDisabled() || planRefusal !== null || environmentBlocked || modelBlock !== null;
+    resolveStartDisabled() ||
+    stackedWorkspaceBlocked ||
+    planRefusal !== null ||
+    environmentBlocked ||
+    modelBlock !== null;
 
   // The repository section's own settle state, separated from the repository
   // count exactly as the extension separates provider connect from repo count.
@@ -1324,9 +1364,9 @@ export function NewSessionScreenBody() {
           hasConnectableProvider,
           isLoadingRepositories,
           isRemoteTargetSelected,
-          selectedRepo,
+          selectedRepo: gateSelectedRepo,
           hasAttachments: attachments.attachments.length > 0,
-          selectedRepositoryResolved: selectedRepository !== null,
+          selectedRepositoryResolved: gateSelectedRepositoryResolved,
           gate: {
             attachmentsHasFailed: attachments.hasFailedAttachments,
             attachmentsIsUploading: attachments.isUploading,
@@ -1353,7 +1393,13 @@ export function NewSessionScreenBody() {
   // `connect-provider` is not mapped here: the repository section's connect card
   // already names that step and carries its own button, so the footer leaves
   // the reason empty instead of repeating the prompt.
-  if (environmentBlocked) {
+  if (stackedWorkspaceBlocked) {
+    startBlockedReason = t(
+      stackedWorkspace.selection.status === 'loading'
+        ? 'agentChat.newSession.stackedWorkspaceChecking'
+        : 'agentChat.newSession.stackedWorkspaceBlockedToStart'
+    );
+  } else if (environmentBlocked) {
     // The environment picker is part of the form, so an unchosen repository
     // environment blocks the start the same way the web's picker does. Its own
     // row states it too; the footer names the action the person must take.
@@ -1613,6 +1659,13 @@ export function NewSessionScreenBody() {
         onOpenRepoDefaults={handleOpenRepoDefaults}
         accountSection={accountSection}
         environmentSection={environmentSection}
+        stackedWorkspace={{
+          state: stackedWorkspace.selection,
+          onOpenPicker: () => {
+            setStackedWorkspaceSheetOpen(true);
+          },
+          onRemove: stackedWorkspace.clear,
+        }}
         autoCommit={autoCommit}
         onAutoCommitChange={setAutoCommit}
         isStartDisabled={isStartDisabled}
@@ -1641,6 +1694,29 @@ export function NewSessionScreenBody() {
       {/* The discard confirm: a Modal overlay, so the composer behind it keeps
           its layout while the destructive choice keeps its red fill. */}
       {discardConfirm}
+      {isCloudTarget && !isCloneEntry && organizationId === undefined ? (
+        <StackedWorkspaceSheet
+          visible={stackedWorkspaceSheetOpen}
+          onClose={() => {
+            setStackedWorkspaceSheetOpen(false);
+          }}
+          candidates={stackedWorkspace.candidates}
+          selectedWorktreeId={
+            stackedWorkspace.selection.status === 'idle'
+              ? null
+              : stackedWorkspace.selection.candidate.worktreeId
+          }
+          isLoading={stackedWorkspace.list.isLoading}
+          isError={stackedWorkspace.list.isError}
+          isFetching={stackedWorkspace.list.isFetching}
+          onRetry={() => {
+            stackedWorkspace.list.refetch();
+          }}
+          onSelect={candidate => {
+            stackedWorkspace.select(candidate);
+          }}
+        />
+      ) : null}
       <EnvironmentSheet
         visible={environmentSheetOpen}
         onClose={() => {

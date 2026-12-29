@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- the form renders many mutually-exclusive target/state branches, each needing its own render case */
+import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -16,6 +17,7 @@ import { remoteSpawnInstanceDisconnectedNote } from '@/lib/remote-submit-outcome
 import { OrganizationPlanRefusal } from '@/components/organization/plan-refusal';
 import { FormFieldLabel } from '@/components/ui/form-field-label';
 import { NewSessionProfileRow } from './new-session-environment-row';
+import { type StackedWorkspaceSelectionState } from './stacked-workspace-state';
 
 import { i18n as appI18n } from '@/i18n';
 import type * as ReactI18next from 'react-i18next';
@@ -116,6 +118,10 @@ vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 
 vi.mock('@/components/agents/new-session-repository-section', () => ({
   NewSessionRepositorySection: 'NewSessionRepositorySection',
+}));
+
+vi.mock('@/components/agents/stacked-workspace-row', () => ({
+  StackedWorkspaceRow: 'StackedWorkspaceRow',
 }));
 
 vi.mock('@/components/agents/new-session-run-target', () => ({
@@ -656,6 +662,64 @@ describe('NewSessionConfigureForm', () => {
       showRunOnSelector: true,
       disabled: false,
     });
+  });
+
+  it('renders the stacked-workspace row and locks the repository section on a personal create', async () => {
+    const { NewSessionConfigureForm } = await import('./new-session-configure-form');
+    const state: StackedWorkspaceSelectionState = {
+      status: 'loading',
+      candidate: {
+        worktreeId: cloudAgentWorktreeIdSchema.parse(
+          'worktree_00000000-0000-4000-8000-000000000001'
+        ),
+        sessionId: 'fixture-session',
+        title: 'Add CSV export',
+        branch: 'feature/checkout',
+        repository: 'kilo-org/cloud',
+        prNumber: null,
+        updatedAt: null,
+      },
+    };
+
+    // eslint-disable-next-line new-cap -- plain function call, matching repo test convention
+    const element = NewSessionConfigureForm({
+      ...defaultProps(),
+      runOnInstance: null,
+      stackedWorkspace: { state, onOpenPicker: vi.fn<() => void>(), onRemove: vi.fn<() => void>() },
+    }) as Node;
+
+    expect(findElementByType(element, 'StackedWorkspaceRow')).not.toBeNull();
+    expect(findElementByType(element, 'NewSessionRepositorySection')).toMatchObject({
+      stackedWorkspaceActive: true,
+    });
+  });
+
+  it('hides the stacked-workspace row on organization creates and remote targets', async () => {
+    const { NewSessionConfigureForm } = await import('./new-session-configure-form');
+    const state: StackedWorkspaceSelectionState = { status: 'idle' };
+    const stackedWorkspace = {
+      state,
+      onOpenPicker: vi.fn<() => void>(),
+      onRemove: vi.fn<() => void>(),
+    };
+
+    // eslint-disable-next-line new-cap -- plain function call, matching repo test convention
+    const organizationElement = NewSessionConfigureForm({
+      ...defaultProps(),
+      runOnInstance: null,
+      organizationId: 'org-00000000-0000-4000-8000-000000000001',
+      stackedWorkspace,
+    }) as Node;
+    // eslint-disable-next-line new-cap -- plain function call, matching repo test convention
+    const remoteElement = NewSessionConfigureForm({
+      ...defaultProps(),
+      runOnInstance: INSTANCE,
+      showRunOnSelector: true,
+      stackedWorkspace,
+    }) as Node;
+
+    expect(findElementByType(organizationElement, 'StackedWorkspaceRow')).toBeNull();
+    expect(findElementByType(remoteElement, 'StackedWorkspaceRow')).toBeNull();
   });
 
   it('renders the account section above the run-target block', async () => {

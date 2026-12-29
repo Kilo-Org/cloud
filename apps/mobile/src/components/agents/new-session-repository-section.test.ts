@@ -197,6 +197,28 @@ describe('NewSessionRepositorySection branch row', () => {
 
     expect(renderer.root.findAllByType('RepositoryBranchSelector' as never)).toHaveLength(0);
   });
+
+  it('locks the repository picker and hides the branch row while stacked', () => {
+    const renderer = mountSection({
+      value: 'github:owner/repo',
+      stackedWorkspaceActive: true,
+    });
+
+    const picker = renderer.root.findAllByType('RepoSelector' as never)[0];
+    expect(picker?.props.disabled).toBe(true);
+    expect(renderer.root.findAllByType('RepositoryBranchSelector' as never)).toHaveLength(0);
+  });
+
+  it('restores the repository picker and branch row when the stack clears', () => {
+    const renderer = mountSection({
+      value: 'github:owner/repo',
+      stackedWorkspaceActive: false,
+    });
+
+    const picker = renderer.root.findAllByType('RepoSelector' as never)[0];
+    expect(picker?.props.disabled).toBe(false);
+    expect(renderer.root.findAllByType('RepositoryBranchSelector' as never)).toHaveLength(1);
+  });
 });
 
 describe('NewSessionRepositorySection Bitbucket connect card', () => {

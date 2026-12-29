@@ -1,3 +1,4 @@
+import { type CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
 import { type RefObject, useCallback, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
@@ -63,6 +64,12 @@ type UseNewSessionCreatorInput = {
   todoId?: string;
   /** That to-do's title; the new session is named after it. */
   todoTitle?: string;
+  /**
+   * The resolved stacked workspace the create runs on. Only passed when the
+   * preflight settled on a pushed parent branch; the shared prepare core turns
+   * it into `stackOnWorktreeId` and `baseBranch` without repository fields.
+   */
+  stackedWorkspace?: { worktreeId: CloudAgentWorktreeId; baseBranch: string } | null;
 };
 
 type UseNewSessionCreatorResult = {
@@ -110,6 +117,7 @@ export function useNewSessionCreator({
   setupCommands,
   todoId,
   todoTitle,
+  stackedWorkspace = null,
 }: UseNewSessionCreatorInput): UseNewSessionCreatorResult {
   const router = useStackSafeReplace();
   const queryClient = useQueryClient();
@@ -236,6 +244,7 @@ export function useNewSessionCreator({
           autoCommit,
           attachments: uploaded.wire,
           organizationId,
+          ...(stackedWorkspace ? { stackedWorkspace } : {}),
         },
         {
           getKey,
@@ -343,6 +352,7 @@ export function useNewSessionCreator({
     setupCommands,
     todoId,
     todoTitle,
+    stackedWorkspace,
     queryClient,
     trpc,
     router,

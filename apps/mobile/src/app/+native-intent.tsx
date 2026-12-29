@@ -476,6 +476,15 @@ export function redirectSystemPath({
     const designGateFixture = designGateFixtureRoute(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (designGateFixture) return designGateFixture;
+    // Dev-only new-session stacked-workspace picker states
+    // (`kiloapp:///dev/stacked-workspace-fixture/<idle|loading|ready|error|sheet-loading|sheet-empty|sheet-error|sheet-happy>`).
+    const stackedWorkspaceFixture =
+      /(?:^|\/)dev\/stacked-workspace-fixture\/(idle|loading|ready|error|sheet-loading|sheet-empty|sheet-error|sheet-happy)\/?(?:[?#].*)?$/.exec(
+        path
+      );
+    if (stackedWorkspaceFixture) {
+      return `/(auth)/stacked-workspace-fixture?state=${stackedWorkspaceFixture[1]}`;
+    }
     // Dev-only Enterprise feature adoption states
     // (`kiloapp:///dev/feature-adoption-fixture/<state>`).
     const featureAdoptionFixture =

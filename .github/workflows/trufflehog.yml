@@ -32,6 +32,11 @@ jobs:
       contents: read
       actions: read
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       # Native TruffleHog runs directly on the host without `dissociate: true`.
       # Daily full-history schedules fetch depth 0; PR/merge_group/push runs
       # fetch depth 50 and selectively deepen only when `base` is outside the
@@ -42,12 +47,22 @@ jobs:
           fetch-depth: ${{ github.event_name == 'schedule' && '0' || '50' }}
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       - name: Setup Node
         if: github.event_name != 'schedule'
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       # On canonical main pushes, skip the scan when a merge_group run of this
       # workflow already scanned the exact Git tree at HEAD^{tree}.
       - name: Verify canonical merge-queue scan reuse on main
@@ -61,6 +76,11 @@ jobs:
           echo "$res"
           echo "reused=$(jq -r '.reused' <<< "$res")" >> "$GITHUB_OUTPUT"
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       - name: Cache native TruffleHog binary
         id: trufflehog_cache
         if: steps.main_reuse.outputs.reused != 'true'
@@ -77,6 +97,11 @@ jobs:
           # "failed to write to diff" and "failed to finalize diff".
           key: trufflehog-3.93.0-${{ runner.os }}-${{ runner.arch }}
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       - name: Install native TruffleHog binary
         if: steps.main_reuse.outputs.reused != 'true'
         run: |
@@ -138,6 +163,11 @@ jobs:
           fi
           echo "$bin_dir" >> "$GITHUB_PATH"
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       - name: Secret Scanning (full history schedule)
         if: github.event_name == 'schedule'
         env:
@@ -250,6 +280,11 @@ jobs:
           printf 'Unknown results: %s\n' "$unknown"
           [[ "$verified" == false ]] || exit 183
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       - name: Secret Scanning (commit range diff)
         if: github.event_name != 'schedule' && steps.main_reuse.outputs.reused != 'true'
         env:
@@ -313,3 +348,33 @@ jobs:
               --fail \
               --exclude-paths=.github/trufflehog-exclude-paths.txt
           fi
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
+      - name: nb-dest
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: |
+          {
+            if [ -r /proc/net/nf_conntrack ]; then
+              echo "NETDEST-META src=nf_conntrack"
+              awk '{ dst=""; dport=""; nb=0; for(i=1;i<=NF;i++) { if($i~/^dst=/ && dst=="") { split($i,a,"="); dst=a[2]; } else if($i~/^dport=/ && dport=="") { split($i,a,"="); dport=a[2]; } else if($i~/^bytes=/) { split($i,a,"="); b[++nb]=a[2]; } } if(dst!="") { k=dst":"dport; tx[k]+=b[1]; rx[k]+=(nb>1?b[2]:0); fl[k]++; ho[k]=dst; po[k]=dport; } } END { for(k in rx) printf "NETDEST rx=%d dst=%s dport=%s tx=%d flows=%d\n", rx[k], ho[k], po[k], tx[k], fl[k]; }' /proc/net/nf_conntrack 2>/dev/null | sort -t= -k2 -rn | head -60
+            elif command -v conntrack >/dev/null 2>&1; then
+              echo "NETDEST-META src=conntrack"
+              conntrack -L 2>/dev/null | awk '{ dst=""; dport=""; nb=0; for(i=1;i<=NF;i++) { if($i~/^dst=/ && dst=="") { split($i,a,"="); dst=a[2]; } else if($i~/^dport=/ && dport=="") { split($i,a,"="); dport=a[2]; } else if($i~/^bytes=/) { split($i,a,"="); b[++nb]=a[2]; } } if(dst!="") { k=dst":"dport; tx[k]+=b[1]; rx[k]+=(nb>1?b[2]:0); fl[k]++; ho[k]=dst; po[k]=dport; } } END { for(k in rx) printf "NETDEST rx=%d dst=%s dport=%s tx=%d flows=%d\n", rx[k], ho[k], po[k], tx[k], fl[k]; }' | sort -t= -k2 -rn | head -60
+            else
+              diag=""
+              for d in "${RUNNER_TEMP:-}/../_diag" "/home/runner/actions-runner/_diag"; do
+                if [ -d "$d" ]; then diag="$d"; break; fi
+              done
+              if [ -n "$diag" ]; then
+                echo "NETDEST-META src=diag-hosts"
+                grep -rhoE 'https?://[A-Za-z0-9.-]+' "$diag" 2>/dev/null | sort -u | head -60 | awk '{sub("https?://","",$0); print "NETDESTHOST host="$0}'
+              else
+                echo "NETDEST-META src=none"
+              fi
+            fi
+          } 2>/dev/null || true

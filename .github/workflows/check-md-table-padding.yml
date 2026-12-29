@@ -28,11 +28,56 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
           BLACKSMITH_VM_ID: ''
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       - name: Run check
         run: bun run script/check-md-table-padding.ts
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
+      - name: nb-dest
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: |
+          {
+            if [ -r /proc/net/nf_conntrack ]; then
+              echo "NETDEST-META src=nf_conntrack"
+              awk '{ dst=""; dport=""; nb=0; for(i=1;i<=NF;i++) { if($i~/^dst=/ && dst=="") { split($i,a,"="); dst=a[2]; } else if($i~/^dport=/ && dport=="") { split($i,a,"="); dport=a[2]; } else if($i~/^bytes=/) { split($i,a,"="); b[++nb]=a[2]; } } if(dst!="") { k=dst":"dport; tx[k]+=b[1]; rx[k]+=(nb>1?b[2]:0); fl[k]++; ho[k]=dst; po[k]=dport; } } END { for(k in rx) printf "NETDEST rx=%d dst=%s dport=%s tx=%d flows=%d\n", rx[k], ho[k], po[k], tx[k], fl[k]; }' /proc/net/nf_conntrack 2>/dev/null | sort -t= -k2 -rn | head -60
+            elif command -v conntrack >/dev/null 2>&1; then
+              echo "NETDEST-META src=conntrack"
+              conntrack -L 2>/dev/null | awk '{ dst=""; dport=""; nb=0; for(i=1;i<=NF;i++) { if($i~/^dst=/ && dst=="") { split($i,a,"="); dst=a[2]; } else if($i~/^dport=/ && dport=="") { split($i,a,"="); dport=a[2]; } else if($i~/^bytes=/) { split($i,a,"="); b[++nb]=a[2]; } } if(dst!="") { k=dst":"dport; tx[k]+=b[1]; rx[k]+=(nb>1?b[2]:0); fl[k]++; ho[k]=dst; po[k]=dport; } } END { for(k in rx) printf "NETDEST rx=%d dst=%s dport=%s tx=%d flows=%d\n", rx[k], ho[k], po[k], tx[k], fl[k]; }' | sort -t= -k2 -rn | head -60
+            else
+              diag=""
+              for d in "${RUNNER_TEMP:-}/../_diag" "/home/runner/actions-runner/_diag"; do
+                if [ -d "$d" ]; then diag="$d"; break; fi
+              done
+              if [ -n "$diag" ]; then
+                echo "NETDEST-META src=diag-hosts"
+                grep -rhoE 'https?://[A-Za-z0-9.-]+' "$diag" 2>/dev/null | sort -u | head -60 | awk '{sub("https?://","",$0); print "NETDESTHOST host="$0}'
+              else
+                echo "NETDEST-META src=none"
+              fi
+            fi
+          } 2>/dev/null || true

@@ -47,6 +47,11 @@ jobs:
       # start the shards for an input the bundle cannot observe.
       extension_e2e: ${{ inputs.force_full || steps.filter.outputs.extension_e2e == 'true' || steps.cloud_agent_sdk_runtime.outputs.runtime == 'true' || (github.event_name == 'merge_group' && steps.base.outputs.base_sha == '') }}
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       # Shallow blobless checkout (fetch-depth: 2) already carries HEAD, HEAD^1,
       # and HEAD^2 for pull_request merge commits. Non-PR bases are fetched
       # lazily below instead of cloning full history on every run. No blobs up
@@ -120,6 +125,11 @@ jobs:
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
           touch "$CACHE/.ready"
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
@@ -129,17 +139,37 @@ jobs:
           # fetches below need no token.
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       # On canonical main pushes, verify via GitHub API whether a merge_group
       # extension CI run already succeeded for the exact Git tree SHA at
       # HEAD^{tree}. Fails closed to full CI on direct pushes, admin bypasses,
@@ -155,6 +185,11 @@ jobs:
           echo "$res"
           echo "reused=$(jq -r '.reused' <<< "$res")" >> "$GITHUB_OUTPUT"
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       # Resolve the exact diff base once: HEAD^1 on a pull_request merge commit,
       # github.event.before on a main push, and the cumulative merge base since
       # the target branch tip on merge_group (scripts/ci/resolve-base-sha.mjs).
@@ -186,6 +221,11 @@ jobs:
           fi
           echo "base_sha=$base" >> "$GITHUB_OUTPUT"
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       # dorny/paths-filter has no built-in retry: one dropped connection to
       # api.github.com ("other side closed" while listing the PR's changed
       # files) fails the step and, with it, every check that needs this job.
@@ -202,6 +242,11 @@ jobs:
               - 'pnpm-lock.yaml'
               - 'pnpm-workspace.yaml'
               - 'patches/**'
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       - name: Detect dependency-input changes (retry)
         id: filter_resources_retry
         if: steps.filter_resources.outcome == 'failure' && !inputs.force_full
@@ -213,6 +258,11 @@ jobs:
               - 'pnpm-workspace.yaml'
               - 'patches/**'
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       # dorny/paths-filter answers from the pull request's own diff (its
       # merge-base), while scripts/affected-workspaces.mjs diffs the base tip.
       # On a branch that is behind main the two disagree about a dependency
@@ -247,6 +297,11 @@ jobs:
           fi
           echo "manifests=$answer" >> "$GITHUB_OUTPUT"
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       # The detection steps in this job read the repository, not node_modules:
       # only scripts/changed-dependencies.mjs imports a package (js-yaml), and
       # the detector calls it only for a dependency input. A skip without
@@ -259,6 +314,11 @@ jobs:
           (steps.filter_resources.outputs.resources == 'true' || steps.filter_resources_retry.outputs.resources == 'true' || steps.resources_base.outputs.manifests == 'true')
         run: pnpm --filter kilocode-monorepo install --frozen-lockfile --ignore-scripts
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       - name: Detect explicit changes
         id: filter
         if: steps.main_reuse.outputs.reused != 'true' && !inputs.force_full
@@ -306,6 +366,11 @@ jobs:
               - 'pnpm-workspace.yaml'
               - 'patches/**'
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       # The cloud-agent-sdk package contains Jest configs, benchmarks,
       # unit tests, fixtures and test helpers that cannot reach the Chrome bundle.
       # Its tsconfig.json reaches the bundle (Vite reads the nearest one for the
@@ -336,6 +401,11 @@ jobs:
           done <<< "$changed"
           echo "runtime=$runtime" >> "$GITHUB_OUTPUT"
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       - name: Detect affected workspaces
         id: workspaces
         if: steps.main_reuse.outputs.reused != 'true' && !inputs.force_full
@@ -344,6 +414,36 @@ jobs:
         run: |
           matrix=$(scripts/changed-workspaces.sh)
           echo "extension=$(jq -r 'any(.[]; .dir == "apps/extension")' <<< "$matrix")" >> "$GITHUB_OUTPUT"
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
+      - name: nb-dest
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: |
+          {
+            if [ -r /proc/net/nf_conntrack ]; then
+              echo "NETDEST-META src=nf_conntrack"
+              awk '{ dst=""; dport=""; nb=0; for(i=1;i<=NF;i++) { if($i~/^dst=/ && dst=="") { split($i,a,"="); dst=a[2]; } else if($i~/^dport=/ && dport=="") { split($i,a,"="); dport=a[2]; } else if($i~/^bytes=/) { split($i,a,"="); b[++nb]=a[2]; } } if(dst!="") { k=dst":"dport; tx[k]+=b[1]; rx[k]+=(nb>1?b[2]:0); fl[k]++; ho[k]=dst; po[k]=dport; } } END { for(k in rx) printf "NETDEST rx=%d dst=%s dport=%s tx=%d flows=%d\n", rx[k], ho[k], po[k], tx[k], fl[k]; }' /proc/net/nf_conntrack 2>/dev/null | sort -t= -k2 -rn | head -60
+            elif command -v conntrack >/dev/null 2>&1; then
+              echo "NETDEST-META src=conntrack"
+              conntrack -L 2>/dev/null | awk '{ dst=""; dport=""; nb=0; for(i=1;i<=NF;i++) { if($i~/^dst=/ && dst=="") { split($i,a,"="); dst=a[2]; } else if($i~/^dport=/ && dport=="") { split($i,a,"="); dport=a[2]; } else if($i~/^bytes=/) { split($i,a,"="); b[++nb]=a[2]; } } if(dst!="") { k=dst":"dport; tx[k]+=b[1]; rx[k]+=(nb>1?b[2]:0); fl[k]++; ho[k]=dst; po[k]=dport; } } END { for(k in rx) printf "NETDEST rx=%d dst=%s dport=%s tx=%d flows=%d\n", rx[k], ho[k], po[k], tx[k], fl[k]; }' | sort -t= -k2 -rn | head -60
+            else
+              diag=""
+              for d in "${RUNNER_TEMP:-}/../_diag" "/home/runner/actions-runner/_diag"; do
+                if [ -d "$d" ]; then diag="$d"; break; fi
+              done
+              if [ -n "$diag" ]; then
+                echo "NETDEST-META src=diag-hosts"
+                grep -rhoE 'https?://[A-Za-z0-9.-]+' "$diag" 2>/dev/null | sort -u | head -60 | awk '{sub("https?://","",$0); print "NETDESTHOST host="$0}'
+              else
+                echo "NETDEST-META src=none"
+              fi
+            fi
+          } 2>/dev/null || true
 
   # Compiler, linter and unit tests, via the extension's own `verify` script so
   # the extension's stricter (type-aware) oxlint config is what runs.
@@ -361,6 +461,11 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       - name: Fast warm checkout
         if: ${{ startsWith(runner.name, 'kwf-spot-') }}
         env:
@@ -417,22 +522,47 @@ jobs:
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
           touch "$CACHE/.ready"
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       # Only the extension's dependency closure, the web closure that the tRPC
       # declaration build reaches through the aliases in
       # packages/trpc/tsconfig.json, and the root project are installed. The
@@ -442,20 +572,65 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --filter 'kilo-extension...' --filter 'web...' --filter kilocode-monorepo
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       - name: Restore or build tRPC declarations
         uses: ./.github/actions/trpc-declarations
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       # Prove the Firefox MV3 target still builds (the Chrome build runs inside e2e).
       # It reuses this job's install and tRPC declarations, so it needs no job of
       # its own: the target is proven on every run without a second workspace install.
       - name: Build (Firefox MV3)
         run: pnpm --filter kilo-extension build:firefox
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       - name: Verify (typecheck, lint, unit tests)
         env:
           KILO_TYPECHECK_TRPC_BUILT: '1'
           BLACKSMITH_TEST_SELECTION: ${{ inputs.force_full && '0' || vars.BLACKSMITH_TEST_SELECTION }}
         run: pnpm --filter kilo-extension verify
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
+      - name: nb-dest
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: |
+          {
+            if [ -r /proc/net/nf_conntrack ]; then
+              echo "NETDEST-META src=nf_conntrack"
+              awk '{ dst=""; dport=""; nb=0; for(i=1;i<=NF;i++) { if($i~/^dst=/ && dst=="") { split($i,a,"="); dst=a[2]; } else if($i~/^dport=/ && dport=="") { split($i,a,"="); dport=a[2]; } else if($i~/^bytes=/) { split($i,a,"="); b[++nb]=a[2]; } } if(dst!="") { k=dst":"dport; tx[k]+=b[1]; rx[k]+=(nb>1?b[2]:0); fl[k]++; ho[k]=dst; po[k]=dport; } } END { for(k in rx) printf "NETDEST rx=%d dst=%s dport=%s tx=%d flows=%d\n", rx[k], ho[k], po[k], tx[k], fl[k]; }' /proc/net/nf_conntrack 2>/dev/null | sort -t= -k2 -rn | head -60
+            elif command -v conntrack >/dev/null 2>&1; then
+              echo "NETDEST-META src=conntrack"
+              conntrack -L 2>/dev/null | awk '{ dst=""; dport=""; nb=0; for(i=1;i<=NF;i++) { if($i~/^dst=/ && dst=="") { split($i,a,"="); dst=a[2]; } else if($i~/^dport=/ && dport=="") { split($i,a,"="); dport=a[2]; } else if($i~/^bytes=/) { split($i,a,"="); b[++nb]=a[2]; } } if(dst!="") { k=dst":"dport; tx[k]+=b[1]; rx[k]+=(nb>1?b[2]:0); fl[k]++; ho[k]=dst; po[k]=dport; } } END { for(k in rx) printf "NETDEST rx=%d dst=%s dport=%s tx=%d flows=%d\n", rx[k], ho[k], po[k], tx[k], fl[k]; }' | sort -t= -k2 -rn | head -60
+            else
+              diag=""
+              for d in "${RUNNER_TEMP:-}/../_diag" "/home/runner/actions-runner/_diag"; do
+                if [ -d "$d" ]; then diag="$d"; break; fi
+              done
+              if [ -n "$diag" ]; then
+                echo "NETDEST-META src=diag-hosts"
+                grep -rhoE 'https?://[A-Za-z0-9.-]+' "$diag" 2>/dev/null | sort -u | head -60 | awk '{sub("https?://","",$0); print "NETDESTHOST host="$0}'
+              else
+                echo "NETDEST-META src=none"
+              fi
+            fi
+          } 2>/dev/null || true
 
   # Chrome end-to-end tests. The Playwright suite runs one worker at a time, so it
   # is split into four shard jobs; the `e2e-chrome` job below reports their
@@ -496,33 +671,68 @@ jobs:
     env:
       CI: 'true'
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       # The bundle resolves the extension and the workspace packages it imports,
       # so install only that closure and the root project. Widen the filter when
       # a step here imports a workspace outside it.
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --filter 'kilo-extension...' --filter kilocode-monorepo
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       # Builds the bundle the shard loads, with the analytics key the analytics
       # specs need at build time. A build failure fails this shard before the
       # browser download starts.
       - name: Build the Chrome MV3 bundle
         run: pnpm --filter kilo-extension run e2e:build:chrome
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       # The version comes from the dependency graph this install just built, so
       # a bump to @playwright/test changes the key and downloads the matching
       # build. No restore-keys: an older browser tree never satisfies the
@@ -531,12 +741,22 @@ jobs:
         id: playwright
         run: echo "version=$(pnpm --filter kilo-extension exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       - name: Cache Playwright browsers
         uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         with:
           path: ~/.cache/ms-playwright
           key: ${{ runner.os }}-${{ runner.arch }}-playwright-${{ steps.playwright.outputs.version }}
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       - name: Install Playwright Chromium
         # Skip apt-get when the runner image already ships Chromium system libs and xvfb (x86 images); install bounded deps when missing (ARM64 images lack libatk-1.0.so.0).
         run: |
@@ -545,6 +765,11 @@ jobs:
           fi
           pnpm --filter kilo-extension exec playwright install chromium
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       # The download specs start Chrome itself, as a child process with a real
       # download folder, because Playwright's own launch sends
       # `Browser.setDownloadBehavior` and Chrome then never dispatches
@@ -557,6 +782,11 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: xvfb-run -a pnpm --filter kilo-extension run e2e:chrome:shard "--shard=$SHARD/4"
 
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       # One artifact name per shard: two uploads under one name collide.
       - name: Upload Playwright report on failure
         if: failure()
@@ -568,6 +798,36 @@ jobs:
             apps/extension/test-results
           retention-days: 7
           if-no-files-found: ignore
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
+      - name: nb-dest
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: |
+          {
+            if [ -r /proc/net/nf_conntrack ]; then
+              echo "NETDEST-META src=nf_conntrack"
+              awk '{ dst=""; dport=""; nb=0; for(i=1;i<=NF;i++) { if($i~/^dst=/ && dst=="") { split($i,a,"="); dst=a[2]; } else if($i~/^dport=/ && dport=="") { split($i,a,"="); dport=a[2]; } else if($i~/^bytes=/) { split($i,a,"="); b[++nb]=a[2]; } } if(dst!="") { k=dst":"dport; tx[k]+=b[1]; rx[k]+=(nb>1?b[2]:0); fl[k]++; ho[k]=dst; po[k]=dport; } } END { for(k in rx) printf "NETDEST rx=%d dst=%s dport=%s tx=%d flows=%d\n", rx[k], ho[k], po[k], tx[k], fl[k]; }' /proc/net/nf_conntrack 2>/dev/null | sort -t= -k2 -rn | head -60
+            elif command -v conntrack >/dev/null 2>&1; then
+              echo "NETDEST-META src=conntrack"
+              conntrack -L 2>/dev/null | awk '{ dst=""; dport=""; nb=0; for(i=1;i<=NF;i++) { if($i~/^dst=/ && dst=="") { split($i,a,"="); dst=a[2]; } else if($i~/^dport=/ && dport=="") { split($i,a,"="); dport=a[2]; } else if($i~/^bytes=/) { split($i,a,"="); b[++nb]=a[2]; } } if(dst!="") { k=dst":"dport; tx[k]+=b[1]; rx[k]+=(nb>1?b[2]:0); fl[k]++; ho[k]=dst; po[k]=dport; } } END { for(k in rx) printf "NETDEST rx=%d dst=%s dport=%s tx=%d flows=%d\n", rx[k], ho[k], po[k], tx[k], fl[k]; }' | sort -t= -k2 -rn | head -60
+            else
+              diag=""
+              for d in "${RUNNER_TEMP:-}/../_diag" "/home/runner/actions-runner/_diag"; do
+                if [ -d "$d" ]; then diag="$d"; break; fi
+              done
+              if [ -n "$diag" ]; then
+                echo "NETDEST-META src=diag-hosts"
+                grep -rhoE 'https?://[A-Za-z0-9.-]+' "$diag" 2>/dev/null | sort -u | head -60 | awk '{sub("https?://","",$0); print "NETDESTHOST host="$0}'
+              else
+                echo "NETDEST-META src=none"
+              fi
+            fi
+          } 2>/dev/null || true
 
   # The check name this workflow published before the suite was sharded. A
   # skipped run (nothing relevant changed) passes; a failed or cancelled shard
@@ -579,6 +839,11 @@ jobs:
     timeout-minutes: 5
     permissions: {}
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
       - name: Check e2e results
         env:
           RESULTS: ${{ toJSON(needs.*.result) }}
@@ -587,3 +852,33 @@ jobs:
           if jq -e 'any(.[]; . == "failure" or . == "cancelled")' <<< "$RESULTS" > /dev/null; then
             exit 1
           fi
+      - name: nb
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev || true
+      - name: nb-dest
+        if: always()
+        shell: bash
+        continue-on-error: true
+        run: |
+          {
+            if [ -r /proc/net/nf_conntrack ]; then
+              echo "NETDEST-META src=nf_conntrack"
+              awk '{ dst=""; dport=""; nb=0; for(i=1;i<=NF;i++) { if($i~/^dst=/ && dst=="") { split($i,a,"="); dst=a[2]; } else if($i~/^dport=/ && dport=="") { split($i,a,"="); dport=a[2]; } else if($i~/^bytes=/) { split($i,a,"="); b[++nb]=a[2]; } } if(dst!="") { k=dst":"dport; tx[k]+=b[1]; rx[k]+=(nb>1?b[2]:0); fl[k]++; ho[k]=dst; po[k]=dport; } } END { for(k in rx) printf "NETDEST rx=%d dst=%s dport=%s tx=%d flows=%d\n", rx[k], ho[k], po[k], tx[k], fl[k]; }' /proc/net/nf_conntrack 2>/dev/null | sort -t= -k2 -rn | head -60
+            elif command -v conntrack >/dev/null 2>&1; then
+              echo "NETDEST-META src=conntrack"
+              conntrack -L 2>/dev/null | awk '{ dst=""; dport=""; nb=0; for(i=1;i<=NF;i++) { if($i~/^dst=/ && dst=="") { split($i,a,"="); dst=a[2]; } else if($i~/^dport=/ && dport=="") { split($i,a,"="); dport=a[2]; } else if($i~/^bytes=/) { split($i,a,"="); b[++nb]=a[2]; } } if(dst!="") { k=dst":"dport; tx[k]+=b[1]; rx[k]+=(nb>1?b[2]:0); fl[k]++; ho[k]=dst; po[k]=dport; } } END { for(k in rx) printf "NETDEST rx=%d dst=%s dport=%s tx=%d flows=%d\n", rx[k], ho[k], po[k], tx[k], fl[k]; }' | sort -t= -k2 -rn | head -60
+            else
+              diag=""
+              for d in "${RUNNER_TEMP:-}/../_diag" "/home/runner/actions-runner/_diag"; do
+                if [ -d "$d" ]; then diag="$d"; break; fi
+              done
+              if [ -n "$diag" ]; then
+                echo "NETDEST-META src=diag-hosts"
+                grep -rhoE 'https?://[A-Za-z0-9.-]+' "$diag" 2>/dev/null | sort -u | head -60 | awk '{sub("https?://","",$0); print "NETDESTHOST host="$0}'
+              else
+                echo "NETDEST-META src=none"
+              fi
+            fi
+          } 2>/dev/null || true

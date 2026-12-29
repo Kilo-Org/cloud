@@ -2803,7 +2803,6 @@ describe('organization admin router', () => {
           ...previousEnv,
           VERCEL_ENV: 'development',
           UTS_BROWSER_SESSIONS: 'on',
-          UTS_WEB_AUTHORITY_HOLD: 'on',
         };
         delete process.env.VERCEL;
         delete process.env.VERCEL_TARGET_ENV;

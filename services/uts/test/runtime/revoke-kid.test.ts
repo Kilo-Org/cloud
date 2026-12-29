@@ -8,7 +8,7 @@ import {
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { createVerifier } from '@kilocode/verify';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { developmentServiceTokens } from '../../src/dev';
 import type { UtsKeySetDO } from '../../src/dos/UtsKeySetDO';
 import { getKeySetShardStub, getSignerStub } from '../../src/dos/stubs';
@@ -21,7 +21,11 @@ import {
 import { KID_REVOCATION_MIN_LIFETIME_MS } from '../../src/keys/revoke-store';
 import type { StaffCheck } from '../../src/operator/staff';
 import type { FeedEntry } from '../../src/revocation/entries';
-import { evictOidcKidFromShards, SIGNER_KEYS_COPY_MS } from '../../src/signer-keys';
+import {
+  evictOidcKidFromShards,
+  invalidateSignerKeysAuthCaches,
+  SIGNER_KEYS_COPY_MS,
+} from '../../src/signer-keys';
 import {
   claims,
   keySet,
@@ -39,6 +43,14 @@ import { config, env } from './test-env';
  * feed entry, then the feed confirms it), and the outcome a verifier sees. The statements run
  * against Postgres in `test/db/revoke-kid.test.ts`.
  */
+
+beforeEach(() => {
+  invalidateSignerKeysAuthCaches();
+});
+
+afterEach(() => {
+  invalidateSignerKeysAuthCaches();
+});
 
 const SIGNER = 7;
 const TOKEN = 'Bearer uts-dev-sts:web:uts:keys.revoke-kid';

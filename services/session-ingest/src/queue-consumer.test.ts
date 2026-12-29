@@ -1968,6 +1968,308 @@ describe('queue', () => {
   );
 });
 
+describe('trace context propagation in the queue', () => {
+  const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+  const PARENT_ID = '00f067aa0ba902b7';
+  const TRACEPARENT = `00-${TRACE_ID}-${PARENT_ID}-01`;
+  const TRACESTATE = 'kilo=test';
+  const SECOND_TRACE_ID = '5bf92f3577b34da6a3ce929d0e0e4736';
+  const SECOND_TRACEPARENT = `00-${SECOND_TRACE_ID}-${PARENT_ID}-01`;
+
+  const validBody = '{"data":[{"type":"message","data":{"id":"msg_1"}}]}';
+
+  function baseMessage(sessionId = 'ses_trace') {
+    return {
+      r2Key: `ingest/usr_trace/${sessionId}/req_trace`,
+      kiloUserId: 'usr_trace',
+      sessionId,
+      ingestVersion: 1,
+      ingestedAt: 456,
+    };
+  }
+
+  function setupSuccessQueue(body = validBody, sessionId = 'ses_trace') {
+    const ingest = vi.fn(async () => ({ accepted: true, changes: [] }));
+    vi.mocked(getSessionIngestDO).mockReturnValue({
+      ingest,
+      ingestScoped: ingest,
+      stageR2Object: async () => true,
+      abandonPendingPersonalDiff: async () => {},
+      releaseReplayableDiffObjects: async () => {},
+    } as never);
+    const limit = vi.fn(async () => [{ session_id: sessionId }]);
+    const where = vi.fn(() => ({ limit }));
+    const from = vi.fn(() => ({ where }));
+    vi.mocked(getWorkerDb).mockReturnValue({ select: vi.fn(() => ({ from })) } as never);
+    const deleteObject = vi.fn(async () => undefined);
+    const env = {
+      HYPERDRIVE: { connectionString: 'postgres://unused' },
+      SESSION_INGEST_R2: {
+        get: vi.fn(async () => new Response(body)),
+        put: vi.fn(async () => undefined),
+        delete: deleteObject,
+      },
+    } as never;
+    return { env, ingest, deleteObject };
+  }
+
+  it('logs the validated trace id on success without logging tracestate', async () => {
+    const { env } = setupSuccessQueue();
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await queue(
+        {
+          messages: [
+            {
+              body: encodeIngestQueueMessage({
+                ...baseMessage(),
+                trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+              }),
+              ack,
+              retry,
+            },
+          ],
+        } as never,
+        env,
+        { waitUntil: vi.fn() } as unknown as ExecutionContext
+      );
+
+      expect(ack).toHaveBeenCalledOnce();
+      expect(retry).not.toHaveBeenCalled();
+      const processed = log.mock.calls
+        .map(([entry]) => entry as Record<string, unknown>)
+        .find(entry => entry?.['event'] === 'session_ingest_queue_processed');
+      expect(processed).toMatchObject({ traceId: TRACE_ID });
+      expect(JSON.stringify(log.mock.calls)).not.toContain(TRACESTATE);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('accepts a scoped message carrying trace context and keeps it nested on the wire', async () => {
+    const { env, ingest } = setupSuccessQueue();
+    sessionAccess.resolve.mockResolvedValueOnce({ kiloSessionId: 'ses_trace' } as never);
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const encoded = encodeIngestQueueMessage({
+      ...baseMessage(),
+      expectedOrganizationId: null,
+      trace_context: { traceparent: TRACEPARENT },
+    });
+
+    try {
+      expect(encoded).toEqual({
+        scopedUploadV1: expect.objectContaining({
+          trace_context: { traceparent: TRACEPARENT },
+        }),
+      });
+      await queue({ messages: [{ body: encoded, ack, retry }] } as never, env, {
+        waitUntil: vi.fn(),
+      } as unknown as ExecutionContext);
+
+      expect(ack).toHaveBeenCalledOnce();
+      expect(ingest).toHaveBeenCalledTimes(1);
+      const processed = log.mock.calls
+        .map(([entry]) => entry as Record<string, unknown>)
+        .find(entry => entry?.['event'] === 'session_ingest_queue_processed');
+      expect(processed).toMatchObject({ traceId: TRACE_ID });
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('accepts an old message without a carrier and logs no trace id', async () => {
+    const { env } = setupSuccessQueue();
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await queue({ messages: [{ body: baseMessage(), ack, retry }] } as never, env, {
+        waitUntil: vi.fn(),
+      } as unknown as ExecutionContext);
+
+      expect(ack).toHaveBeenCalledOnce();
+      expect(retry).not.toHaveBeenCalled();
+      const processed = log.mock.calls
+        .map(([entry]) => entry as Record<string, unknown>)
+        .find(entry => entry?.['event'] === 'session_ingest_queue_processed');
+      expect(processed).not.toHaveProperty('traceId');
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('emits the validated trace id on retry failure logs and keeps the retry behavior', async () => {
+    const env = {
+      HYPERDRIVE: { connectionString: 'postgres://unused' },
+      SESSION_INGEST_R2: { get: vi.fn(async () => null) },
+    } as never;
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await queue(
+        {
+          messages: [
+            {
+              body: {
+                ...baseMessage(),
+                trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+              },
+              ack,
+              retry,
+            },
+          ],
+        } as never,
+        env,
+        { waitUntil: vi.fn() } as unknown as ExecutionContext
+      );
+
+      expect(ack).not.toHaveBeenCalled();
+      expect(retry).toHaveBeenCalledWith({ delaySeconds: QUEUE_RETRY_DELAY_SECONDS });
+      const failure = error.mock.calls.find(
+        ([message]) => message === 'Queue message processing failed, will retry'
+      )?.[1] as Record<string, unknown> | undefined;
+      expect(failure).toMatchObject({ traceId: TRACE_ID });
+      expect(JSON.stringify(error.mock.calls)).not.toContain(TRACESTATE);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it.each([
+    [
+      'malformed traceparent',
+      { traceparent: `ff-${TRACE_ID}-${PARENT_ID}-01`, tracestate: TRACESTATE },
+      false,
+    ],
+    ['oversized tracestate', { traceparent: TRACEPARENT, tracestate: 'k'.repeat(513) }, true],
+  ] as const)(
+    'discards invalid trace metadata without changing processing (%s)',
+    async (_name, carrier, keepsTraceId) => {
+      const env = {
+        HYPERDRIVE: { connectionString: 'postgres://unused' },
+        SESSION_INGEST_R2: { get: vi.fn(async () => null) },
+      } as never;
+      const ack = vi.fn();
+      const retry = vi.fn();
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        await queue(
+          {
+            messages: [
+              {
+                body: { ...baseMessage(), trace_context: carrier },
+                ack,
+                retry,
+              },
+            ],
+          } as never,
+          env,
+          { waitUntil: vi.fn() } as unknown as ExecutionContext
+        );
+
+        expect(ack).not.toHaveBeenCalled();
+        expect(retry).toHaveBeenCalledWith({ delaySeconds: QUEUE_RETRY_DELAY_SECONDS });
+        const failure = error.mock.calls.find(
+          ([message]) => message === 'Queue message processing failed, will retry'
+        )?.[1] as Record<string, unknown>;
+        if (keepsTraceId) expect(failure).toMatchObject({ traceId: TRACE_ID });
+        else expect(failure).not.toHaveProperty('traceId');
+        expect(JSON.stringify(error.mock.calls)).not.toContain(TRACESTATE);
+        expect(JSON.stringify(error.mock.calls)).not.toContain('k'.repeat(513));
+      } finally {
+        error.mockRestore();
+      }
+    }
+  );
+
+  it('correlates a malformed payload log with the validated trace id and still acknowledges', async () => {
+    const { env, deleteObject } = setupSuccessQueue('{"data":[broken');
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await queue(
+        {
+          messages: [
+            {
+              body: encodeIngestQueueMessage({
+                ...baseMessage(),
+                trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+              }),
+              ack,
+              retry,
+              attempts: 1,
+            },
+          ],
+        } as never,
+        env,
+        { waitUntil: vi.fn() } as unknown as ExecutionContext
+      );
+
+      expect(ack).toHaveBeenCalledOnce();
+      expect(retry).not.toHaveBeenCalled();
+      expect(deleteObject).toHaveBeenCalledWith(baseMessage().r2Key);
+      const failure = error.mock.calls.find(
+        ([message]) => message === 'Staged ingest object is not parseable JSON'
+      )?.[1] as Record<string, unknown> | undefined;
+      expect(failure).toMatchObject({ traceId: TRACE_ID });
+      expect(JSON.stringify(error.mock.calls)).not.toContain(TRACESTATE);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it('keeps trace context isolated between messages in one batch', async () => {
+    const env = {
+      HYPERDRIVE: { connectionString: 'postgres://unused' },
+      SESSION_INGEST_R2: { get: vi.fn(async () => null) },
+    } as never;
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const first = {
+      ...baseMessage('ses_trace_first'),
+      r2Key: 'ingest/usr_trace/ses_trace_first/req_first',
+      trace_context: { traceparent: TRACEPARENT },
+    };
+    const second = {
+      ...baseMessage('ses_trace_second'),
+      r2Key: 'ingest/usr_trace/ses_trace_second/req_second',
+      trace_context: { traceparent: SECOND_TRACEPARENT },
+    };
+    try {
+      await queue(
+        {
+          messages: [
+            { body: first, ack, retry },
+            { body: second, ack, retry },
+          ],
+        } as never,
+        env,
+        { waitUntil: vi.fn() } as unknown as ExecutionContext
+      );
+
+      const failures = error.mock.calls
+        .filter(([message]) => message === 'Queue message processing failed, will retry')
+        .map(([, fields]) => fields as Record<string, unknown>);
+      expect(failures.find(fields => fields?.['r2Key'] === first.r2Key)).toMatchObject({
+        traceId: TRACE_ID,
+      });
+      const secondFailure = failures.find(fields => fields?.['r2Key'] === second.r2Key);
+      expect(secondFailure).toMatchObject({ traceId: SECOND_TRACE_ID });
+      expect(secondFailure?.['traceId']).not.toBe(TRACE_ID);
+      expect(retry).toHaveBeenCalledTimes(2);
+    } finally {
+      error.mockRestore();
+    }
+  });
+});
+
 describe('computeSessionMetadataUpdates', () => {
   const fixedNow = () => '2026-05-05T00:00:00.000Z';
 

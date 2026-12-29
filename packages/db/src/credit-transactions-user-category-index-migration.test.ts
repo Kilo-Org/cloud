@@ -17,12 +17,12 @@ import {
   readSnapshot,
 } from './__tests__/migration-test-helpers';
 
-const MIGRATION_TAG = '0614_credit_transactions_user_category_index';
+const MIGRATION_TAG = '0625_credit_transactions_user_category_index';
 const TABLE_NAME = 'credit_transactions';
 const INDEX_NAME = 'IDX_credit_transactions_user_category';
 const INDEX_WHERE = '"credit_transactions"."credit_category" IS NOT NULL';
-const PREVIOUS_TAG = '0613_cli_sessions_user_ordering_indexes';
-const PREVIOUS_WHEN = 1798466464954;
+const PREVIOUS_TAG = '0624_user_github_app_tokens_signing_key_arn_index';
+const PREVIOUS_WHEN = 1798477464954;
 
 type IndexColumn = { name: string; order: string; nulls: string };
 type DeclaredIndex = {
@@ -159,6 +159,9 @@ describe('credit_transactions user category partial index', () => {
       'IDX_credit_transactions_user_negative_created',
       'IDX_credit_transactions_org_negative_created',
       'IDX_credit_transactions_category_free_created',
+      'IDX_credit_transactions_org_created_id_desc',
+      'IDX_credit_transactions_user_paid_positive_summary',
+      'IDX_credit_transactions_user_personal_created_id',
       INDEX_NAME,
     ]);
   });
@@ -168,7 +171,7 @@ describe('credit_transactions user category partial index', () => {
     const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
     expect(entry).toBeDefined();
     if (!entry) throw new Error('missing journal entry');
-    expect(entry.idx).toBe(614);
+    expect(entry.idx).toBe(625);
     expect(entry.when).toBeGreaterThan(PREVIOUS_WHEN);
     const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
     if (!previous) throw new Error('missing previous journal entry');

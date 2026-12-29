@@ -2,6 +2,7 @@ import {
   INTERNAL_READ_PROXY_KNOWN_SERVICES,
   INTERNAL_READ_PROXY_MAX_REQUEST_BODY_BYTES,
   INTERNAL_READ_PROXY_MAX_TOKEN_HISTORY,
+  INTERNAL_READ_PROXY_MINT_ACTION,
   INTERNAL_READ_PROXY_PATHS,
   INTERNAL_READ_PROXY_TOKEN_PATTERN,
   INTERNAL_READ_PROXY_TOKEN_PREFIX,
@@ -17,6 +18,7 @@ import {
   STS_INTERNAL_READ_PROXY_PYLON_READ,
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
+  STS_SCOPE_WORKLOADS,
   UTS_STAFF_AUTHORIZATION_HEADER,
   hashInternalReadProxyMintParams,
   isInternalReadProxyServiceEnabled,
@@ -59,6 +61,7 @@ import {
   type AuthenticateTokenOutcome,
   type FeedSweepCheckItem,
 } from './token-ledger';
+import { parseTraceContext, runWithTraceContext } from './trace';
 import { readBoundedBody } from './upstream';
 
 export { AuditDO, TokenLedgerDO };
@@ -86,9 +89,6 @@ type WorkloadDataRoute = Readonly<{
   workloads: readonly string[];
 }>;
 
-const KWF_SCANNER_ONLY = ['kwf-scanner'] as const;
-const KWF_POSTHOG_WORKLOADS = ['kwf-scanner', 'kwf-fixer-launcher'] as const;
-
 const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
   string,
   WorkloadDataRoute
@@ -98,7 +98,7 @@ const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
     {
       service: 'axiom',
       scope: STS_INTERNAL_READ_PROXY_AXIOM_READ.scope,
-      workloads: KWF_SCANNER_ONLY,
+      workloads: STS_SCOPE_WORKLOADS[STS_INTERNAL_READ_PROXY_AXIOM_READ.scope],
     },
   ],
   [
@@ -106,7 +106,7 @@ const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
     {
       service: 'db',
       scope: STS_INTERNAL_READ_PROXY_DB_EXPLAIN.scope,
-      workloads: KWF_SCANNER_ONLY,
+      workloads: STS_SCOPE_WORKLOADS[STS_INTERNAL_READ_PROXY_DB_EXPLAIN.scope],
     },
   ],
   ...(
@@ -124,7 +124,7 @@ const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
     {
       service: 'sentry',
       scope: STS_INTERNAL_READ_PROXY_SENTRY_READ.scope,
-      workloads: KWF_SCANNER_ONLY,
+      workloads: STS_SCOPE_WORKLOADS[STS_INTERNAL_READ_PROXY_SENTRY_READ.scope],
     },
   ]),
   ...(
@@ -140,7 +140,7 @@ const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
     {
       service: 'posthog',
       scope: STS_INTERNAL_READ_PROXY_POSTHOG_READ.scope,
-      workloads: KWF_POSTHOG_WORKLOADS,
+      workloads: STS_SCOPE_WORKLOADS[STS_INTERNAL_READ_PROXY_POSTHOG_READ.scope],
     },
   ]),
   ...(
@@ -155,7 +155,7 @@ const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
     {
       service: 'billing',
       scope: STS_INTERNAL_READ_PROXY_BILLING_READ.scope,
-      workloads: ['kwf-scanner'],
+      workloads: STS_SCOPE_WORKLOADS[STS_INTERNAL_READ_PROXY_BILLING_READ.scope],
     },
   ]),
   ...(
@@ -169,7 +169,7 @@ const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
     {
       service: 'pylon',
       scope: STS_INTERNAL_READ_PROXY_PYLON_READ.scope,
-      workloads: KWF_SCANNER_ONLY,
+      workloads: STS_SCOPE_WORKLOADS[STS_INTERNAL_READ_PROXY_PYLON_READ.scope],
     },
   ]),
   ...(
@@ -179,7 +179,7 @@ const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
     {
       service: 'perf-profile',
       scope: STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ.scope,
-      workloads: KWF_SCANNER_ONLY,
+      workloads: STS_SCOPE_WORKLOADS[STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ.scope],
     },
   ]),
 ]);
@@ -419,7 +419,18 @@ export async function handleRequest(
   if (request.method !== 'POST') {
     return invalidRequest('method not allowed', 405);
   }
+  return await runWithTraceContext(parseTraceContext(request.headers), () =>
+    handleRequestWithTrace(request, url, env, ctx, deps)
+  );
+}
 
+async function handleRequestWithTrace(
+  request: Request,
+  url: URL,
+  env: Env,
+  ctx: ExecutionContext,
+  deps: HandlerDeps
+): Promise<Response> {
   const config = readConfig(env);
   const waitUntil = (p: Promise<unknown>) => ctx.waitUntil(p);
   const authDeps = (deps.authDeps ?? defaultAuthDeps)(env, config);
@@ -490,7 +501,7 @@ export async function handleRequest(
       const expectedParamsHash = await hashInternalReadProxyMintParams(parsed.data);
       if (
         binding === undefined ||
-        binding.action !== 'read_proxy_mint' ||
+        binding.action !== INTERNAL_READ_PROXY_MINT_ACTION ||
         binding.service !== parsed.data.service ||
         binding.ttl_days !== parsed.data.ttlDays ||
         binding.params_hash !== expectedParamsHash
@@ -686,7 +697,7 @@ export async function handleRequest(
     const auth = await verifyStsWorkload(
       request,
       STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE.scope,
-      'web',
+      STS_SCOPE_WORKLOADS[STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE.scope],
       authDeps.verifier,
       waitUntil
     );
@@ -740,12 +751,11 @@ export async function handleRequest(
       if (!workloadBodyRead.ok) {
         return invalidRequest(workloadBodyRead.message, workloadBodyRead.status);
       }
-      const workloadRouteRequest = route.parse(workloadBodyRead.value);
-      if (workloadRouteRequest === null) {
-        return invalidRequest(
-          route.describeInvalidBody?.(workloadBodyRead.value) ?? route.invalidBodyMessage
-        );
+      const workloadRouteParsed = route.parse(workloadBodyRead.value);
+      if (!workloadRouteParsed.ok) {
+        return invalidRequest(workloadRouteParsed.invalidBodyMessage);
       }
+      const workloadRouteRequest = workloadRouteParsed.request;
       const workloadAuth = await verifyQueryWorkloadToken(
         request,
         { scope: workloadRoute.scope, workloads: workloadRoute.workloads },
@@ -912,7 +922,8 @@ export async function handleRequest(
             throw new Error('audit_record_refused');
           }
         },
-        releaseLease: async outcomeEvent => {
+        waitUntil,
+        releaseLease: async (outcomeEvent, options) => {
           try {
             return await plainRpcResult(
               workloadLedger.releaseWorkloadLease(
@@ -922,6 +933,7 @@ export async function handleRequest(
                   service: workloadService,
                   notAfterMs: workloadAuth.expiresAtMs,
                   ...(outcomeEvent === null ? {} : { outcomeEvent, ...workloadClock }),
+                  ...(options?.retainLease === true ? { retainLease: true } : {}),
                 },
                 await ledgerAuth(env, workloadLedger, 'releaseWorkloadLease')
               )
@@ -950,12 +962,11 @@ export async function handleRequest(
     if (!bodyRead.ok) {
       return invalidRequest(bodyRead.message, bodyRead.status);
     }
-    const routeRequest = route.parse(bodyRead.value);
-    if (routeRequest === null) {
-      return invalidRequest(
-        route.describeInvalidBody?.(bodyRead.value) ?? route.invalidBodyMessage
-      );
+    const routeParsed = route.parse(bodyRead.value);
+    if (!routeParsed.ok) {
+      return invalidRequest(routeParsed.invalidBodyMessage);
     }
+    const routeRequest = routeParsed.request;
 
     const tokenHash = await sha256Hex(rawToken);
     let ledger = tokenLedgerStub(env, config, service);
@@ -1071,7 +1082,8 @@ export async function handleRequest(
             throw new Error('audit_record_refused');
           }
         },
-        releaseLease: async outcomeEvent => {
+        waitUntil,
+        releaseLease: async (outcomeEvent, options) => {
           try {
             return await plainRpcResult(
               ledger.releaseConcurrencyLease(
@@ -1082,6 +1094,7 @@ export async function handleRequest(
                   tokenId: authToken.tokenId,
                   permissionGeneration: authToken.permissionGeneration,
                   ...(outcomeEvent === null ? {} : { outcomeEvent, ...clock }),
+                  ...(options?.retainLease === true ? { retainLease: true } : {}),
                 },
                 await ledgerAuth(env, ledger, 'releaseConcurrencyLease')
               )

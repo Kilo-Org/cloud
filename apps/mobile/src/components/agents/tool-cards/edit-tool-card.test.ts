@@ -1,3 +1,4 @@
+// oxlint-disable max-lines
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -58,6 +59,7 @@ function makeEditPart(overrides: {
   filePath?: string;
   status?: string;
   error?: string;
+  metadata?: Record<string, unknown>;
 }): ToolPart {
   const input = {
     filePath: overrides.filePath ?? 'src/app.tsx',
@@ -77,7 +79,7 @@ function makeEditPart(overrides: {
           input,
           output: '',
           title: 'edit',
-          metadata: {},
+          metadata: overrides.metadata ?? {},
           time: { start: 0, end: 1 },
         };
   return {
@@ -138,6 +140,28 @@ function findAll(
 
 const findByType = (root: React.ReactElement, type: string): React.ReactElement[] =>
   findAll(root, el => el.type === type);
+
+function textContent(node: unknown): string {
+  if (typeof node === 'string' || typeof node === 'number') {
+    return String(node);
+  }
+  if (Array.isArray(node)) {
+    return node.map(child => textContent(child)).join('');
+  }
+  if (React.isValidElement(node)) {
+    return textContent((node.props as { children?: unknown }).children);
+  }
+  return '';
+}
+
+function findDiagnosticLines(root: React.ReactElement): React.ReactElement[] {
+  return findAll(
+    root,
+    el =>
+      el.type === 'Text' &&
+      (el.props as { className?: string }).className === 'text-xs text-muted-foreground'
+  );
+}
 
 describe('EditToolCard — fixed row', () => {
   beforeEach(() => {
@@ -295,6 +319,87 @@ describe('EditToolCardBody — diff preview routing', () => {
       el => el.type === 'TextInput' && (el.props as { value?: string }).value === 'edit failed'
     );
     expect(texts).toHaveLength(1);
+  });
+});
+
+describe('EditToolCardBody — file diagnostics', () => {
+  beforeEach(() => {
+    buildToolDiffModel.mockReset();
+    buildToolDiffModel.mockReturnValue(null);
+  });
+
+  it('renders severity-1 diagnostics with 1-based coordinates and omits warnings', () => {
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = EditToolCardBody({
+      part: makeEditPart({
+        metadata: {
+          filediff: { file: 'src/app.tsx' },
+          diagnostics: {
+            'src/app.tsx': [
+              {
+                severity: 1,
+                message: '  first error  ',
+                range: { start: { line: 1, character: 2 } },
+              },
+              { severity: 1, message: 'second error' },
+              { severity: 2, message: 'filtered warning' },
+            ],
+          },
+        },
+      }),
+    }) as unknown as React.ReactElement;
+
+    const lines = findDiagnosticLines(root);
+    expect(lines.map(line => textContent(line))).toEqual([
+      'Error [2:3] \u2068first error\u2069',
+      'Error \u2068second error\u2069',
+    ]);
+  });
+
+  it('caps diagnostics at three and truncates long messages', () => {
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = EditToolCardBody({
+      part: makeEditPart({
+        metadata: {
+          filediff: { file: 'src/app.tsx' },
+          diagnostics: {
+            'src/app.tsx': [
+              { severity: 1, message: 'x'.repeat(401) },
+              { severity: 1, message: 'second' },
+              { severity: 1, message: 'third' },
+              { severity: 1, message: 'fourth' },
+            ],
+          },
+        },
+      }),
+    }) as unknown as React.ReactElement;
+
+    const lines = findDiagnosticLines(root);
+    expect(lines).toHaveLength(3);
+    expect(textContent(lines[0])).toBe(`Error \u2068${'x'.repeat(400)}…\u2069`);
+    expect(lines.map(line => textContent(line)).join(' ')).not.toContain('fourth');
+  });
+
+  it('ignores diagnostics inherited from Object.prototype', () => {
+    const filePath = 'inherited-diagnostics';
+    // oxlint-disable-next-line no-extend-native -- exercises prototype-safe lookup on a plain object
+    Object.defineProperty(Object.prototype, filePath, {
+      configurable: true,
+      value: [{ severity: 1, message: 'inherited' }],
+    });
+    try {
+      // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+      const root = EditToolCardBody({
+        part: makeEditPart({
+          filePath,
+          metadata: { filediff: { file: filePath }, diagnostics: {} },
+        }),
+      }) as unknown as React.ReactElement;
+
+      expect(findDiagnosticLines(root)).toHaveLength(0);
+    } finally {
+      Reflect.deleteProperty(Object.prototype, filePath);
+    }
   });
 });
 

@@ -162,6 +162,21 @@ function logRequestDuration(line: RequestDurationLine): void {
 }
 
 /**
+ * Attribute an unexpected connect-ticket exception with fixed labels only.
+ * Never include raw error text, stacks, codes, credentials, or user data.
+ */
+function logUnexpectedConnectTicketError(stage: TicketMintStage, error: unknown): void {
+  console.error(
+    JSON.stringify({
+      event: 'connect_ticket_error',
+      receiver: 'event-service',
+      stage,
+      errorClass: error instanceof Error ? error.name : typeof error,
+    })
+  );
+}
+
+/**
  * Report an uncaught request failure with fixed labels only. Hono's default
  * handler printed the raw error, and our `onError` replaces it; keep the error
  * class and route pattern so defects stay observable without leaking request
@@ -370,6 +385,7 @@ async function mintConnectionTicket(
     if (isTransientDurableObjectFailure(error) || isDurableObjectRetryDeadline(error)) {
       return { kind: 'unavailable', reason: durableObjectFailureReason(error) };
     }
+    logUnexpectedConnectTicketError('do_mint', error);
     return { kind: 'rejected' };
   }
 }
@@ -526,6 +542,7 @@ async function authenticateAndMintTicket(
     if (err instanceof SecretUnavailableError && err.reason === 'unavailable') {
       return { outcome: 'auth_unavailable', stage, reason: 'auth_unavailable' };
     }
+    logUnexpectedConnectTicketError(stage, err);
     return { outcome: stage === 'do_mint' ? 'mint_rejected' : 'auth_failed', stage };
   }
 }
@@ -622,13 +639,27 @@ app.post('/connect-ticket', async c => {
 
 app.get('/connect', async c => {
   if (c.req.header('Upgrade') !== 'websocket') {
-    logger.debug('connect: expected websocket upgrade');
+    console.info(
+      JSON.stringify({
+        event: 'connect_refused',
+        route: '/connect',
+        status: 426,
+        reason: 'expected_websocket_upgrade',
+      })
+    );
     return c.json({ error: 'Expected WebSocket upgrade' }, 426);
   }
 
   const query = connectTicketQuerySchema.safeParse({ ticket: c.req.query('ticket') });
   if (!query.success) {
-    logger.debug('connect: missing ticket');
+    console.info(
+      JSON.stringify({
+        event: 'connect_refused',
+        route: '/connect',
+        status: 401,
+        reason: 'missing_ticket',
+      })
+    );
     return c.json({ error: 'Unauthorized' }, 401);
   }
 
@@ -652,13 +683,27 @@ app.get('/connect', async c => {
     });
   }
   if (consumed.kind === 'invalid') {
-    logger.debug('connect: ticket consume failed');
+    console.info(
+      JSON.stringify({
+        event: 'connect_refused',
+        route: '/connect',
+        status: 401,
+        reason: 'invalid_ticket',
+      })
+    );
     return c.json({ error: 'Unauthorized' }, 401);
   }
   const { userId, deviceSessionId, mintedAt, utsSession } = consumed;
   if (utsSession !== undefined) {
     if (utsSession.sub !== userId || utsSession.expiresAt * 1000 <= Date.now()) {
-      logger.debug('connect: UTS session metadata rejected');
+      console.info(
+        JSON.stringify({
+          event: 'connect_refused',
+          route: '/connect',
+          status: 401,
+          reason: 'invalid_uts_session',
+        })
+      );
       return c.json({ error: 'Unauthorized' }, 401);
     }
     const ctx = requestContext(c);
@@ -673,7 +718,14 @@ app.get('/connect', async c => {
       'held-only'
     );
     if (revocation === 'revoked') {
-      logger.debug('connect: UTS session revoked');
+      console.info(
+        JSON.stringify({
+          event: 'connect_refused',
+          route: '/connect',
+          status: 401,
+          reason: 'uts_session_revoked',
+        })
+      );
       return c.json({ error: 'Unauthorized' }, 401);
     }
   }

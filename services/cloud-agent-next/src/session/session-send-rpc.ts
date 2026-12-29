@@ -9,6 +9,7 @@ import { TRPCError } from '@trpc/server';
 import { UNCONFIRMED_MESSAGE_SEND_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import type { ControlPlaneSendResult } from '../control-plane/session/session-do.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
+import { currentCallbackTraceContext } from '../trace.js';
 import type { ControlPlanePromptPayload } from '../shared/control-plane-protocol.js';
 import type { Env } from '../types.js';
 import type { DOReplayBudget } from '../utils/do-replay-budget.js';
@@ -48,7 +49,10 @@ export async function sendSessionDO(
   let sent = 0;
   // A stub that threw may stay broken, so every attempt gets a fresh one.
   const send = async (): Promise<ControlPlaneSendResult> => {
-    const result = await getSandboxSessionStub(env, userId, sessionId).send(intent);
+    const stub = getSandboxSessionStub(env, userId, sessionId);
+    const traceContext = currentCallbackTraceContext();
+    const result =
+      traceContext === undefined ? await stub.send(intent) : await stub.send(intent, traceContext);
     if (sent++ < forcedResets) {
       throw new Error('Durable Object reset because its code was updated.');
     }

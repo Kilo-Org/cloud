@@ -38,7 +38,7 @@ dynamic:
     zones:
       - kiloapps.io # internal-read-proxy.kiloapps.io is its custom domain
     intendedScripts: [internal-read-proxy]
-    scriptTags: { internal-read-proxy: 'cec5847b0e364a1389272729d561a5cf' }
+    scriptTags: reserved
     # internal-read-proxy.kiloapps.io is a Custom Domain, not a route pattern: the deploy attaches no route.
     intendedRoutes: []
     ttlSeconds: 3600

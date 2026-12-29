@@ -7,6 +7,7 @@ import {
   InternalReadProxyMintDecisionBindingSchema,
   InternalReadProxyTokenIdSchema,
   STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
+  STS_SCOPE_WORKLOADS,
   STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
   UTS_STAFF_AUTHORIZATION_HEADER,
   WEB_INTERNAL_READ_PROXY_ELIGIBILITY_PATH,
@@ -25,6 +26,7 @@ import { withTimeoutSignal } from '@kilocode/worker-utils';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { createVerifier, httpJwksSource, type Verifier, type WaitUntil } from '@kilocode/verify';
 import { z } from 'zod';
+import { currentTraceContext, traceHeaders } from './trace';
 
 const ELIGIBILITY_TIMEOUT_MS = 5_000;
 
@@ -156,18 +158,21 @@ async function verifyWorkloadJwt<K extends 'identity_rejected' | 'unauthorized'>
 }
 
 /**
- * Verifies one STS workload JWT: the credential must be an STS access token for `scope` from the
- * named service workload. A verifier 503 maps to `unavailable` (retry-after 15); every other
+ * Verifies one STS workload JWT: the credential must be an STS access token for `scope` from an
+ * admitted service workload. A verifier 503 maps to `unavailable` (retry-after 15); every other
  * failure is `identity_rejected`.
  */
 export async function verifyStsWorkload(
   request: Request,
   scope: string,
-  workload: string,
+  workload: string | readonly string[],
   verifier: Verifier<false>,
   waitUntil: WaitUntil
 ): Promise<StsWorkloadAuthResult> {
-  const target = { scope, workloads: [workload] };
+  const target = {
+    scope,
+    workloads: typeof workload === 'string' ? [workload] : workload,
+  };
   const token = await verifyWorkloadJwt(request, target, verifier, waitUntil, 'identity_rejected');
   return token.ok ? { ok: true } : token;
 }
@@ -208,7 +213,7 @@ export async function verifyManageRequest(
   const workload = await verifyStsWorkload(
     request,
     STS_INTERNAL_READ_PROXY_TOKENS_MANAGE.scope,
-    'web',
+    STS_SCOPE_WORKLOADS[STS_INTERNAL_READ_PROXY_TOKENS_MANAGE.scope],
     verifier,
     waitUntil
   );
@@ -306,6 +311,7 @@ export async function fetchWebEligibility(
           {
             method: 'POST',
             headers: {
+              ...traceHeaders(currentTraceContext()),
               authorization: `Bearer ${read.token}`,
               'content-type': 'application/json',
             },

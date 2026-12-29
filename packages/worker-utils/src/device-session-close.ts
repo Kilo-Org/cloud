@@ -4,6 +4,47 @@ export const DEVICE_CLOSE_PATH = '/internal/device-session/revoke';
 export const DEVICE_CLOSE_BATCH_LIMIT = 100;
 const DEVICE_CLOSE_RPC_CONCURRENCY = 16;
 const DEVICE_CLOSE_RPC_BUDGET_MS = 3_500;
+const MAX_ERROR_ATTRIBUTION_ENTRIES = 8;
+const MAX_ERROR_ATTRIBUTION_LENGTH = 64;
+
+function boundedToken(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  return trimmed.slice(0, MAX_ERROR_ATTRIBUTION_LENGTH);
+}
+
+type ErrorAttribution = {
+  errorClass: string;
+  errorCode?: string;
+  causeClass?: string;
+  causeCode?: string;
+};
+
+function summarizeError(error: unknown): ErrorAttribution {
+  const record =
+    typeof error === 'object' && error !== null ? (error as Record<string, unknown>) : undefined;
+  const errorClass =
+    boundedToken(error instanceof Error ? error.name : undefined) ??
+    boundedToken(record?.constructor?.name) ??
+    typeof error;
+  const errorCode = boundedToken(record?.code);
+  const attribution: ErrorAttribution = { errorClass };
+  if (errorCode !== undefined) attribution.errorCode = errorCode;
+  const cause = error instanceof Error ? error.cause : record?.cause;
+  if (cause !== undefined) {
+    const causeRecord =
+      typeof cause === 'object' && cause !== null ? (cause as Record<string, unknown>) : undefined;
+    const causeClass =
+      boundedToken(cause instanceof Error ? cause.name : undefined) ??
+      boundedToken(causeRecord?.constructor?.name) ??
+      typeof cause;
+    attribution.causeClass = causeClass;
+    const causeCode = boundedToken(causeRecord?.code);
+    if (causeCode !== undefined) attribution.causeCode = causeCode;
+  }
+  return attribution;
+}
 
 export const deviceCloseBatchBody = z.strictObject({
   userIds: z.array(z.string().min(1).max(128)).min(1).max(DEVICE_CLOSE_BATCH_LIMIT),
@@ -52,6 +93,8 @@ export async function closeDeviceSessionsBatch(
   let started = 0;
   let confirmed = 0;
   let failed = 0;
+  let attributionOverflow = 0;
+  const errorAttribution = new Map<string, ErrorAttribution & { count: number }>();
   let expired = false;
   const deadline = Promise.withResolvers<void>();
   const timer = setTimeout(() => {
@@ -65,8 +108,18 @@ export async function closeDeviceSessionsBatch(
         try {
           await close(userId);
           confirmed++;
-        } catch {
+        } catch (error) {
           failed++;
+          const attribution = summarizeError(error);
+          const key = JSON.stringify(attribution);
+          const existing = errorAttribution.get(key);
+          if (existing) {
+            existing.count++;
+          } else if (errorAttribution.size < MAX_ERROR_ATTRIBUTION_ENTRIES) {
+            errorAttribution.set(key, { ...attribution, count: 1 });
+          } else {
+            attributionOverflow++;
+          }
         }
       }
     };
@@ -90,6 +143,14 @@ export async function closeDeviceSessionsBatch(
             receiver,
             reason,
             count,
+            ...(reason === 'rpc_failed' && errorAttribution.size > 0
+              ? {
+                  errors: [...errorAttribution.values()].sort((a, b) =>
+                    JSON.stringify(a).localeCompare(JSON.stringify(b))
+                  ),
+                  ...(attributionOverflow > 0 ? { overflow: attributionOverflow } : {}),
+                }
+              : {}),
           })
         );
     }

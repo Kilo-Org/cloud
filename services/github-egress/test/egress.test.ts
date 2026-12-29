@@ -182,6 +182,48 @@ describe('/healthz', () => {
 });
 
 describe('forwarding', () => {
+  it('forwards validated trace headers and drops malformed ones', async () => {
+    const { egress, calls } = setup();
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const malformedTracestate = 'v'.repeat(513);
+
+    await readAll(
+      (
+        await egress(
+          request({
+            headers: { traceparent, tracestate: 'vendor=value,other=two' },
+          })
+        )
+      ).body
+    );
+    await readAll(
+      (
+        await egress(
+          request({
+            headers: { traceparent: 'not-a-traceparent', tracestate: 'vendor=value' },
+          })
+        )
+      ).body
+    );
+    await readAll(
+      (
+        await egress(
+          request({
+            headers: { traceparent, tracestate: malformedTracestate },
+          })
+        )
+      ).body
+    );
+
+    expect(calls).toHaveLength(3);
+    expect(calls[0]?.request.headers.get('traceparent')).toBe(traceparent);
+    expect(calls[0]?.request.headers.get('tracestate')).toBe('vendor=value,other=two');
+    expect(calls[1]?.request.headers.get('traceparent')).toBeNull();
+    expect(calls[1]?.request.headers.get('tracestate')).toBeNull();
+    expect(calls[2]?.request.headers.get('traceparent')).toBe(traceparent);
+    expect(calls[2]?.request.headers.get('tracestate')).toBeNull();
+  });
+
   it('forwards a REST call with the allowlisted headers only', async () => {
     const { egress, calls, lines } = setup();
     const response = await egress(

@@ -570,6 +570,8 @@ export const INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE = stsScope(
   INTERNAL_READ_PROXY_AUDIENCE,
   'staff.manage'
 ).scope;
+/** Signed `decision_binding.action` of an `internal-read-proxy:staff.manage` mint token. */
+export const INTERNAL_READ_PROXY_MINT_ACTION = 'read_proxy_mint' as const;
 
 export const STS_SECRET_CRUD = stsScope('sts', 'secret-crud');
 export const STS_SECRET_CRUD_APPROVE = stsScope('sts', 'secret-crud.approve');

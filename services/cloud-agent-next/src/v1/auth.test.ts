@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   resourceOriginOf,
+  SANDBOX_V1_SCOPES,
+  UTS_FACTORY_WORKFLOW_VERIFY_PATH,
+  UTS_PAT_LOOKUP_PATH,
   UTS_PROTECTED_RESOURCE_METADATA_PATH,
   type FeedReaderBinding,
 } from '@kilocode/uts-contracts';
@@ -864,4 +867,138 @@ describe('the /v1 PAT lookup diagnostics', () => {
       vi.unstubAllGlobals();
     }
   });
+});
+
+describe('the /v1 identity-service trace context propagation', () => {
+  const VALID_TRACEPARENT = `00-${'4'.repeat(32)}-${'5'.repeat(16)}-01`;
+  const VALID_TRACESTATE = 'vendor=trace-value';
+  const ORG_ID = crypto.randomUUID();
+  const GRANT_ID = crypto.randomUUID();
+  const traceCases: {
+    label: string;
+    headers: Record<string, string>;
+    expectedTraceparent: string | undefined;
+    expectedTracestate: string | undefined;
+  }[] = [
+    {
+      label: 'valid traceparent and tracestate',
+      headers: { traceparent: VALID_TRACEPARENT, tracestate: VALID_TRACESTATE },
+      expectedTraceparent: VALID_TRACEPARENT,
+      expectedTracestate: VALID_TRACESTATE,
+    },
+    {
+      label: 'malformed traceparent',
+      headers: {
+        traceparent: `ff-${'4'.repeat(32)}-${'5'.repeat(16)}-01`,
+        tracestate: VALID_TRACESTATE,
+      },
+      expectedTraceparent: undefined,
+      expectedTracestate: undefined,
+    },
+    {
+      label: 'invalid tracestate',
+      headers: { traceparent: VALID_TRACEPARENT, tracestate: 'vendor=bad\tvalue' },
+      expectedTraceparent: VALID_TRACEPARENT,
+      expectedTracestate: undefined,
+    },
+    {
+      label: 'oversized tracestate',
+      headers: { traceparent: VALID_TRACEPARENT, tracestate: 'a'.repeat(513) },
+      expectedTraceparent: VALID_TRACEPARENT,
+      expectedTracestate: undefined,
+    },
+    {
+      label: 'absent trace headers',
+      headers: {},
+      expectedTraceparent: undefined,
+      expectedTracestate: undefined,
+    },
+  ];
+
+  function captureIdentityFetch() {
+    const calls: { url: string; headers: Headers }[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        calls.push({ url, headers: new Headers(init?.headers) });
+        return new Response(null, { status: 403 });
+      })
+    );
+    return calls;
+  }
+
+  it.each(traceCases)(
+    'forwards $label on the PAT lookup',
+    async ({ headers, expectedTraceparent, expectedTracestate }) => {
+      const { env: targetEnv } = lookupEnv();
+      const calls = captureIdentityFetch();
+      const token = createPatString();
+      const request = new Request('https://example.test/v1/me', {
+        headers: {
+          authorization: `Bearer ${token}`,
+          'cf-connecting-ip': '203.0.113.60',
+          ...headers,
+        },
+      });
+
+      await expect(authenticateV1(targetEnv, request, 'GET /v1/me')).rejects.toMatchObject({
+        status: 503,
+      });
+
+      const lookup = calls.find(call => new URL(call.url).pathname === UTS_PAT_LOOKUP_PATH);
+      expect(lookup).toBeDefined();
+      if (lookup === undefined) return;
+      expect(lookup.headers.get('authorization')).toBe('Bearer minted-uts-pat-lookup-token');
+      expect(lookup.headers.get('content-type')).toBe('application/json');
+      expect(lookup.headers.get('accept')).toBe('application/json');
+      expect(lookup.headers.get('traceparent')).toBe(expectedTraceparent ?? null);
+      expect(lookup.headers.get('tracestate')).toBe(expectedTracestate ?? null);
+    }
+  );
+
+  it.each(traceCases)(
+    'forwards $label on the factory grant verification',
+    async ({ headers, expectedTraceparent, expectedTracestate }) => {
+      const { env: targetEnv } = lookupEnv();
+      const calls = captureIdentityFetch();
+      const iat = Math.floor(Date.now() / 1000);
+      const token = await fixture.mint({
+        aud: 'cloud-agent-next',
+        sub: 'user-1',
+        org: ORG_ID,
+        client_id: 'kilo-web',
+        scope: SANDBOX_V1_SCOPES.use,
+        workflow_grant: true,
+        sid: GRANT_ID,
+        req: 'factory',
+        act: { sub: 'factory' },
+        iat,
+        exp: iat + 300,
+      });
+      const request = new Request('https://example.test/v1/sandboxes', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'x-kilocode-organizationid': ORG_ID,
+          ...headers,
+        },
+      });
+
+      await expect(authenticateV1(targetEnv, request, 'POST /v1/sandboxes')).rejects.toMatchObject({
+        status: 403,
+      });
+
+      const verification = calls.find(
+        call => new URL(call.url).pathname === UTS_FACTORY_WORKFLOW_VERIFY_PATH
+      );
+      expect(verification).toBeDefined();
+      if (verification === undefined) return;
+      expect(verification.headers.get('authorization')).toBe('Bearer minted-uts-pat-lookup-token');
+      expect(verification.headers.get('content-type')).toBe('application/json');
+      expect(verification.headers.get('traceparent')).toBe(expectedTraceparent ?? null);
+      expect(verification.headers.get('tracestate')).toBe(expectedTracestate ?? null);
+    }
+  );
 });

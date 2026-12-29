@@ -402,6 +402,37 @@ describe('CodeReviewJobsCard', () => {
     expect(dom.container.textContent).toContain('#1');
   });
 
+  it('shows GitLab integration settings alongside Retry for a GitLab clone failure', async () => {
+    await render(
+      'gitlab',
+      {
+        isLoading: false,
+        data: {
+          success: true,
+          reviews: [
+            {
+              ...REVIEW,
+              platform: 'gitlab',
+              status: 'failed',
+              terminal_reason: 'repository_clone_failed',
+              pr_title: 'GitLab merge request',
+            },
+          ],
+          total: 1,
+          hasMore: false,
+        },
+      },
+      'org-1'
+    );
+
+    expect(dom.container.textContent).toContain('GitLab integration has access');
+    const settingsLink = Array.from(dom.container.querySelectorAll('a')).find(anchor =>
+      anchor.textContent?.includes('GitLab integration settings')
+    );
+    expect(settingsLink?.getAttribute('href')).toBe('/organizations/org-1/integrations/gitlab');
+    expect(findButton(dom.container, 'Retry')).toBeDefined();
+  });
+
   it('shows a GitLab reconnect link alongside Retry for a rejected GitLab credential', async () => {
     const errorMessage = new GitLabReviewCredentialRejectedError('integration-1', 'group/project')
       .message;

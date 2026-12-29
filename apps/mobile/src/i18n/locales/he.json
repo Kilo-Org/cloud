@@ -371,7 +371,9 @@
       "linkAnother": "קישור ספק נוסף",
       "linkAnotherSubtitle": "פותח את דף החשבונות המקושרים ב-kilo.ai",
       "emptyTitle": "אין שיטות התחברות",
-      "emptyDescription": "קשר ספק כדי להתחבר באמצעותו."
+      "emptyDescription": "קשר ספק כדי להתחבר באמצעותו.",
+      "manageConnectedApps": "ניהול אפליקציות מחוברות",
+      "manageConnectedAppsSubtitle": "סקירת אפליקציות של צד שלישי המחוברות לחשבון שלך"
     },
     "providerKeys": {
       "title": "מפתחות ספקים",
@@ -452,7 +454,23 @@
         "loadFailed": "לא ניתן היה לטעון את ההגדרה הזו.",
         "personalDescriptionEnabled": "בקשות שמפתחות ה-BYOK שלך, החיבור ל-ChatGPT או הקישור ל-Claude לא יכולים לשרת (מגבלת קצב, אזילת מכסה או כשל) ימשיכו בספקים של Kilo עצמה ויחויבו בקרדיטים שלך ב-Kilo.",
         "personalDescriptionDisabled": "בקשות שמפתחות ה-BYOK שלך, החיבור ל-ChatGPT או הקישור ל-Claude לא יכולים לשרת (מגבלת קצב, אזילת מכסה או כשל) ייכשלו בשגיאה במקום. הקרדיטים שלך ב-Kilo לא ישמשו עבורן לעולם."
-      }
+      },
+      "catalogMode": {
+        "title": "שימוש במזהי מודלים מקטלוג Kilo",
+        "enableTitle": "להשתמש במזהי מודלים מקטלוג Kilo עבור מפתח {{provider}}?",
+        "enableMessage": "המפתח ישמש למודלים מקטלוג Kilo כגון moonshotai/kimi-k2.6, ומזהי מודלים שמתחילים ב-{{prefix}} יפסיקו לעבוד איתו. מודלים ללא מזהה קטלוגי לא יהיו זמינים יותר דרך מפתח זה.",
+        "enableConfirm": "שימוש במזהי מודלים מהקטלוג",
+        "disableTitle": "להשתמש במזהי מודלים של הספק עבור מפתח {{provider}}?",
+        "disableMessage": "המפתח יפסיק לשמש למודלים מקטלוג Kilo וישמש במקום זאת למזהי מודלים שמתחילים ב-{{prefix}}.",
+        "disableOrgMessage": "המפתח יפסיק לשמש למודלים מקטלוג Kilo וישמש במקום זאת למזהי מודלים שמתחילים ב-{{prefix}}. מגבלות מודלים וספקים של הארגון לא יחולו יותר על בקשות דרך מפתח זה.",
+        "disableConfirm": "שימוש במזהי מודלים של הספק",
+        "enabled": "המפתח משמש כעת למזהי מודלים מקטלוג Kilo",
+        "disabled": "המפתח משמש כעת למזהי מודלים של הספק"
+      },
+      "priority": "עדיפות {{position}}",
+      "moveUp": "העבר את {{provider}} למעלה",
+      "moveDown": "העבר את {{provider}} למטה",
+      "reordered": "{{provider}} הועבר לעדיפות {{position}} מתוך {{total}}."
     },
     "dataExport": {
       "title": "הנתונים שלך",
@@ -1075,6 +1093,43 @@
       "title": "פתרון שרשורי סקירה שתוקנו",
       "githubSubtitle": "כאשר סקירה מאוחרת יותר מאשרת שממצא קודם של Kilo תוקן, סמן את שרשור הסקירה הזה כנפתר. זה כולל סקירה ידנית שמפרסמת ל-PR. שרשורים עם תגובות, שרשורים של מחברים אחרים וממצאים ללא ראיה ודאית יישארו פתוחים.",
       "gitlabSubtitle": "כאשר סקירה מאוחרת יותר מאשרת שממצא קודם של Kilo תוקן, סמן את שרשור הסקירה הזה כנפתר. רק סקירות אוטומטיות מסמנות שרשורים כנפתרים; סקירה ידנית משאירה אותם פתוחים. שרשורים עם תגובות, שרשורים של מחברים אחרים וממצאים ללא ראיה ודאית יישארו פתוחים."
+    },
+    "excludedBranches": {
+      "title": "ענפי בסיס מדולגים",
+      "hint": "סוקר הקוד לא יסקור אוטומטית בקשות משיכה מהענפים האלה באף מאגר. השמות מדויקים ורגישים לאותיות גדולות וקטנות.",
+      "fieldLabel": "שם הענף",
+      "placeholder": "שם-הענף",
+      "listLabel": "ענפים מדולגים",
+      "add": "הוספה",
+      "remove": "הסרת {{branch}}",
+      "emptyTitle": "אין ענפים מדולגים",
+      "invalid": "יש להשתמש בשם ענף באורך של 1-255 תווים, ללא רווחים או תווי בקרה.",
+      "limit": "ניתן לדלג על עד {{max}} ענפים בכל המאגרים.",
+      "count_one": "{{displayCount}} ענף",
+      "count_two": "{{displayCount}} ענפים",
+      "count_other": "{{displayCount}} ענפים"
+    },
+    "bitbucketOAuth": {
+      "title": "חיבור Bitbucket",
+      "attentionTitle": "הגישה ל-Bitbucket דורשת טיפול",
+      "attentionOverviewDescription": "חיבור Bitbucket זה דורש טיפול לפני שהמאגרים יהיו זמינים.",
+      "reconnectDescription": "חיבור ה-OAuth של Bitbucket לא יכול להשתמש בפרטי הזיהוי הנוכחיים שלו. נתק את Bitbucket מ-Kilo, ואז חבר אותו מחדש באמצעות OAuth.",
+      "readOnlyTitle": "אינטגרציה ארגונית לקריאה בלבד",
+      "readOnlyWorkspaceSelection": "אפשר להציג את חיבור Bitbucket. בעלים של הארגון או מנהל חיובים חייב לבחור סביבת עבודה לפני שהגישה למאגרים תהיה זמינה.",
+      "readOnlyReconnect": "אפשר להציג את חיבור Bitbucket. בעלים של הארגון או מנהל חיובים חייב לנתק את Bitbucket ולחבר אותו מחדש באמצעות OAuth.",
+      "waitingOtherUserTitle": "בחירת סביבת העבודה ממתינה למשתמש אחר",
+      "waitingOtherUserDescription": "רק המשתמש שחיבר את Bitbucket יכול לבחור את סביבת העבודה. בקש ממנו לבחור אותה לפני שהגישה למאגרים תהיה זמינה.",
+      "noWorkspacesTitle": "אין סביבות עבודה זמינות ב-Bitbucket",
+      "noWorkspacesDescription": "נתק את Bitbucket, ואז חבר מחדש את OAuth עם חשבון שיכול לגשת לסביבת העבודה.",
+      "chooseWorkspaceTitle": "בחירת סביבת עבודה",
+      "chooseWorkspaceDescription": "בחר את סביבת העבודה של Bitbucket שארגון Kilo זה צריך להשתמש בה.",
+      "workspaceGroupLabel": "סביבת עבודה של Bitbucket",
+      "selectWorkspace": "בחירת סביבת עבודה",
+      "selectFailed": "לא ניתן היה לבחור את סביבת העבודה של Bitbucket. נסה שוב.",
+      "manageConnection": "ניהול חיבור",
+      "disconnectTitle": "לנתק את Bitbucket?",
+      "disconnectMessage": "Kilo תפסיק לסקור בקשות משיכה של Bitbucket עבור הארגון הזה. אפשר להתחבר מחדש בכל עת.",
+      "disconnectFailed": "לא ניתן היה לנתק את Bitbucket. נסה שוב."
     }
   },
   "securityAgent": {
@@ -1855,7 +1910,11 @@
       "manualOverrides": "עקיפות ידניות",
       "openSettingsToReview": "פתח את ההגדרות כדי לסקור",
       "profileSelection": "בחירת פרופיל",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "מודלים חינמיים זמינים",
+      "eligibilityLimitedDescription": "היתרה שלך היא {{balance}}. Cloud Agent דורש מינימום של {{minimum}} כדי להשתמש בכל המודלים; מודלים חינמיים ומודלים עם מפתח משלך נשארים זמינים.",
+      "limitedAccessModelBlocked": "המודל שנבחר דורש קרדיטים. בחר מודל חינמי או מודל BYOK כדי להתחיל.",
+      "limitedAccessPinnedModelBlocked": "הסוכן הזה משתמש במודל בתשלום. בחר מודל חינמי או מודל BYOK או סוכן אחר כדי להתחיל."
     },
     "environment": {
       "loadingEnvironments": "טעינת סביבות",
@@ -1944,7 +2003,9 @@
       "updatedFileCount_one": "מספר הקבצים שעודכנו הוא {{displayCount}}.",
       "updatedFileCount": "עודכנו {{displayCount}} קבצים.",
       "updatedFileCount_other": "עודכנו {{displayCount}} קבצים.",
-      "updatedFileCount_two": "עודכנו {{displayCount}} קבצים."
+      "updatedFileCount_two": "עודכנו {{displayCount}} קבצים.",
+      "subtask": "תת-משימה",
+      "subtaskPrompt": "הנחיה: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "הכלי {{label}}, {{status}}",
@@ -2094,7 +2155,9 @@
         "header": "כותרת",
         "question": "שאלה",
         "options": "אפשרויות"
-      }
+      },
+      "fileDiagnostics": "אבחון קבצים",
+      "diagnosticError": "שגיאה"
     },
     "messageErrorBoundary": {
       "failedToRender": "לא ניתן היה להציג את התוכן."
@@ -5148,7 +5211,12 @@
     },
     "topProjects": "פרויקטים מובילים",
     "topUsers": "משתמשים מובילים",
-    "unattributed": "לא מיוחס"
+    "unattributed": "לא מיוחס",
+    "activeUsers": "משתמשים פעילים",
+    "activeBots": "בוטים פעילים",
+    "activeBotsCount_one": "+ {{displayCount}} בוט",
+    "activeBotsCount_two": "+ {{displayCount}} בוטים",
+    "activeBotsCount_other": "+ {{displayCount}} בוטים"
   },
   "integrations": {
     "title": "אינטגרציות",

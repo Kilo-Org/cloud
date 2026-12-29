@@ -1,5 +1,6 @@
 import type { OptionalError } from '@kilocode/web-shared/lib/maybe-result';
-import type { Awaitable } from 'next-auth';
+
+type Awaitable<T> = T | PromiseLike<T>;
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   credit_transactions,

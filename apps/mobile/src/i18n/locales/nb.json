@@ -370,7 +370,9 @@
       "linkAnother": "Koble til en annen leverandør",
       "linkAnotherSubtitle": "Åpner siden for tilkoblede kontoer på kilo.ai",
       "emptyTitle": "Ingen påloggingsmetoder",
-      "emptyDescription": "Koble til en leverandør for å logge inn med den."
+      "emptyDescription": "Koble til en leverandør for å logge inn med den.",
+      "manageConnectedApps": "Administrer tilkoblede apper",
+      "manageConnectedAppsSubtitle": "Se gjennom tredjepartsapper som er koblet til kontoen din"
     },
     "providerKeys": {
       "title": "Leverandørnøkler",
@@ -451,7 +453,23 @@
         "loadFailed": "Denne innstillingen kunne ikke lastes inn.",
         "personalDescriptionEnabled": "Forespørsler som BYOK-nøklene dine, ChatGPT-tilkoblingen eller Claude-koblingen ikke kan betjene (ratebegrenset, tom for kvote eller feiler), fortsetter på Kilos egne leverandører og belastes Kilo-kredittene dine.",
         "personalDescriptionDisabled": "Forespørsler som BYOK-nøklene dine, ChatGPT-tilkoblingen eller Claude-koblingen ikke kan betjene (ratebegrenset, tom for kvote eller feiler), feiler med en feil i stedet. Kilo-kredittene dine brukes aldri på dem."
-      }
+      },
+      "catalogMode": {
+        "title": "Bruk Kilo-katalogmodell-ID-er",
+        "enableTitle": "Bruke Kilo-katalogmodell-ID-er for {{provider}}-nøkkelen?",
+        "enableMessage": "Nøkkelen vil betjene Kilo-katalogmodeller som moonshotai/kimi-k2.6, og modell-ID-er som starter med {{prefix}} vil slutte å fungere med den. Modeller uten en katalog-ID er ikke lenger tilgjengelige via denne nøkkelen.",
+        "enableConfirm": "Bruk katalogmodell-ID-er",
+        "disableTitle": "Bruke leverandørmodell-ID-er for {{provider}}-nøkkelen?",
+        "disableMessage": "Nøkkelen vil slutte å betjene Kilo-katalogmodeller og i stedet betjene modell-ID-er som starter med {{prefix}}.",
+        "disableOrgMessage": "Nøkkelen vil slutte å betjene Kilo-katalogmodeller og i stedet betjene modell-ID-er som starter med {{prefix}}. Organisasjonens modell- og leverandørbegrensninger gjelder ikke lenger for forespørsler via denne nøkkelen.",
+        "disableConfirm": "Bruk leverandørmodell-ID-er",
+        "enabled": "Nøkkelen betjener nå Kilo-katalogmodell-ID-er",
+        "disabled": "Nøkkelen betjener nå leverandørmodell-ID-er"
+      },
+      "priority": "Prioritet {{position}}",
+      "moveUp": "Flytt {{provider}} opp",
+      "moveDown": "Flytt {{provider}} ned",
+      "reordered": "{{provider}} flyttet til prioritet {{position}} av {{total}}."
     },
     "dataExport": {
       "title": "Dine data",
@@ -1633,6 +1651,42 @@
       "title": "Løs opp rettede gjennomgangstråder",
       "githubSubtitle": "Når en senere gjennomgang bekrefter at et tidligere Kilo-funn er rettet, løses den gjennomgangstråden opp. Dette inkluderer en manuell gjennomgang som publiseres til pull-forespørselen. Tråder med svar, tråder fra andre forfattere og funn uten sikre bevis forblir åpne.",
       "gitlabSubtitle": "Når en senere gjennomgang bekrefter at et tidligere Kilo-funn er rettet, løses den gjennomgangstråden opp. Bare automatiske gjennomganger løser opp tråder; en manuell gjennomgang lar dem stå åpne. Tråder med svar, tråder fra andre forfattere og funn uten sikre bevis forblir åpne."
+    },
+    "excludedBranches": {
+      "title": "Basisgrener som hoppes over",
+      "hint": "Kodegjennomgangen vil ikke automatisk gjennomgå pull requests fra disse grenene i noen kodelager. Navnene må være nøyaktige og skiller mellom store og små bokstaver.",
+      "fieldLabel": "Grennavn",
+      "placeholder": "grennavn",
+      "listLabel": "Grener som hoppes over",
+      "add": "Legg til",
+      "remove": "Fjern {{branch}}",
+      "emptyTitle": "Ingen grener hoppes over",
+      "invalid": "Bruk et grennavn på 1-255 tegn uten mellomrom eller kontrolltegn.",
+      "limit": "Du kan hoppe over opptil {{max}} grener på tvers av alle kodelagre.",
+      "count_one": "{{displayCount}} gren",
+      "count_other": "{{displayCount}} grener"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket-tilkobling",
+      "attentionTitle": "Bitbucket-tilgangen trenger oppmerksomhet",
+      "attentionOverviewDescription": "Denne Bitbucket-tilkoblingen trenger oppmerksomhet før kodelagre er tilgjengelige.",
+      "reconnectDescription": "Bitbucket OAuth-tilkoblingen kan ikke bruke den gjeldende legitimasjonen. Koble Bitbucket fra Kilo, og koble den deretter til på nytt med OAuth.",
+      "readOnlyTitle": "Skrivebeskyttet organisasjonsintegrasjon",
+      "readOnlyWorkspaceSelection": "Du kan vise Bitbucket-tilkoblingen. En organisasjonseier eller faktureringsansvarlig må velge et arbeidsområde før tilgang til kodelagre er tilgjengelig.",
+      "readOnlyReconnect": "Du kan vise Bitbucket-tilkoblingen. En organisasjonseier eller faktureringsansvarlig må koble fra Bitbucket og koble den til på nytt med OAuth.",
+      "waitingOtherUserTitle": "Valg av arbeidsområde venter på en annen bruker",
+      "waitingOtherUserDescription": "Bare brukeren som koblet til Bitbucket, kan velge arbeidsområdet. Be dem velge det før tilgang til kodelagre er tilgjengelig.",
+      "noWorkspacesTitle": "Ingen Bitbucket-arbeidsområder tilgjengelige",
+      "noWorkspacesDescription": "Koble fra Bitbucket, og koble deretter til med OAuth på nytt med en konto som har tilgang til arbeidsområdet.",
+      "chooseWorkspaceTitle": "Velg arbeidsområde",
+      "chooseWorkspaceDescription": "Velg Bitbucket-arbeidsområdet som denne Kilo-organisasjonen skal bruke.",
+      "workspaceGroupLabel": "Bitbucket-arbeidsområde",
+      "selectWorkspace": "Velg arbeidsområde",
+      "selectFailed": "Kunne ikke velge Bitbucket-arbeidsområdet. Prøv igjen.",
+      "manageConnection": "Administrer tilkobling",
+      "disconnectTitle": "Koble fra Bitbucket?",
+      "disconnectMessage": "Kilo slutter å gjennomgå Bitbucket-pullforespørsler for denne organisasjonen. Du kan koble til igjen når som helst.",
+      "disconnectFailed": "Kunne ikke koble fra Bitbucket. Prøv igjen."
     }
   },
   "securityAgent": {
@@ -2394,7 +2448,11 @@
       "manualOverrides": "Manuelle overstyringer",
       "openSettingsToReview": "Åpne Innstillinger for å se gjennom",
       "profileSelection": "Valg av profil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Gratis modeller tilgjengelig",
+      "eligibilityLimitedDescription": "Saldoen din er {{balance}}. Cloud Agent trenger minst {{minimum}} for å bruke alle modeller; gratis- og BYOK-modeller forblir tilgjengelige.",
+      "limitedAccessModelBlocked": "Den valgte modellen krever kreditter. Velg en gratis- eller BYOK-modell for å starte.",
+      "limitedAccessPinnedModelBlocked": "Denne agenten bruker en betalt modell. Velg en gratis- eller BYOK-modell eller en annen agent for å starte."
     },
     "environment": {
       "loadingEnvironments": "Laster inn miljøer",
@@ -2482,7 +2540,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fil er oppdatert.",
       "updatedFileCount": "{{displayCount}} filer er oppdatert.",
-      "updatedFileCount_other": "{{displayCount}} filer er oppdatert."
+      "updatedFileCount_other": "{{displayCount}} filer er oppdatert.",
+      "subtask": "Underoppgave",
+      "subtaskPrompt": "Ledetekst: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Verktøyet {{label}}, {{status}}",
@@ -2629,7 +2689,9 @@
         "header": "Overskrift",
         "question": "Spørsmål",
         "options": "Alternativer"
-      }
+      },
+      "fileDiagnostics": "Fildiagnostikk",
+      "diagnosticError": "Feil"
     },
     "messageErrorBoundary": {
       "failedToRender": "Kunne ikke vise innholdet."
@@ -5054,7 +5116,11 @@
     },
     "topProjects": "Mest brukte prosjekter",
     "topUsers": "Mest brukte brukere",
-    "unattributed": "Ikke tilordnet"
+    "unattributed": "Ikke tilordnet",
+    "activeUsers": "Aktive brukere",
+    "activeBots": "Aktive boter",
+    "activeBotsCount_one": "+ {{displayCount}} robot",
+    "activeBotsCount_other": "+ {{displayCount}} boter"
   },
   "integrations": {
     "title": "Integrasjoner",

@@ -558,6 +558,121 @@ describe('POST /push/user/:userId', () => {
       });
     });
   });
+
+  describe('trace context logging', () => {
+    const TRACEPARENT = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const TRACESTATE = 'rojo=00f067aa0ba902b7,us=1';
+    const PUB_SUB_BODY = JSON.stringify({ message: { data: 'dGVzdA==', messageId: 'm' } });
+
+    it('emits the validated traceId on OIDC failure logs without raw trace headers', async () => {
+      mockValidateOidc.mockResolvedValue({ valid: false, error: 'bad token' });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const { app, mockQueue } = createApp(vi.fn());
+
+      try {
+        const res = await app.request(`/push/user/${TEST_USER}`, {
+          method: 'POST',
+          headers: {
+            authorization: 'Bearer bad-token',
+            traceparent: TRACEPARENT,
+            tracestate: TRACESTATE,
+          },
+          body: PUB_SUB_BODY,
+        });
+
+        expect(res.status).toBe(200);
+        expect(warn).toHaveBeenCalledExactlyOnceWith(
+          `[gmail-push] OIDC validation failed for user ${TEST_USER}: bad token`,
+          { traceId: TRACE_ID }
+        );
+        const logged = JSON.stringify(warn.mock.calls);
+        expect(logged).not.toContain(TRACEPARENT);
+        expect(logged).not.toContain(TRACESTATE);
+        expect(mockQueue.send).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('emits the validated traceId on the invalid userId log', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const kiloFetch = vi.fn();
+      const { app, mockQueue } = createApp(kiloFetch);
+
+      try {
+        const res = await app.request('/push/user/a%20b', {
+          method: 'POST',
+          headers: { authorization: 'Bearer valid-token', traceparent: TRACEPARENT },
+          body: PUB_SUB_BODY,
+        });
+
+        expect(res.status).toBe(200);
+        expect(warn).toHaveBeenCalledExactlyOnceWith(
+          '[gmail-push] Invalid userId parameter, ignoring delivery',
+          { traceId: TRACE_ID }
+        );
+        expect(kiloFetch).not.toHaveBeenCalled();
+        expect(mockQueue.send).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('emits the validated traceId on OIDC email lookup failure logs', async () => {
+      mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const { app, mockQueue } = createApp(() =>
+        Promise.resolve(new Response('Internal error', { status: 500 }))
+      );
+
+      try {
+        const res = await app.request(`/push/user/${TEST_USER}`, {
+          method: 'POST',
+          headers: { authorization: 'Bearer valid-token', traceparent: TRACEPARENT },
+          body: PUB_SUB_BODY,
+        });
+
+        expect(res.status).toBe(200);
+        expect(error).toHaveBeenCalledExactlyOnceWith(
+          `[gmail-push] OIDC email lookup failed for user ${TEST_USER}: 500`,
+          { traceId: TRACE_ID }
+        );
+        expect(mockQueue.send).not.toHaveBeenCalled();
+      } finally {
+        error.mockRestore();
+      }
+    });
+
+    it('emits no traceId and logs no raw trace headers for malformed traceparent', async () => {
+      mockValidateOidc.mockResolvedValue({ valid: false, error: 'bad token' });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const { app } = createApp(vi.fn());
+
+      try {
+        const res = await app.request(`/push/user/${TEST_USER}`, {
+          method: 'POST',
+          headers: {
+            authorization: 'Bearer bad-token',
+            traceparent: 'bad-traceparent',
+            tracestate: TRACESTATE,
+          },
+          body: PUB_SUB_BODY,
+        });
+
+        expect(res.status).toBe(200);
+        expect(warn).toHaveBeenCalledExactlyOnceWith(
+          `[gmail-push] OIDC validation failed for user ${TEST_USER}: bad token`,
+          {}
+        );
+        const logged = JSON.stringify(warn.mock.calls);
+        expect(logged).not.toContain('bad-traceparent');
+        expect(logged).not.toContain(TRACESTATE);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+  });
 });
 
 describe('POST /push/user/:userId in production', () => {
@@ -730,7 +845,7 @@ describe('POST /push/user/:userId in production', () => {
       // window still delivers the push instead of dropping it.
       expect(res.status).toBe(503);
       expect(await res.json()).toEqual({ ok: false });
-      expect(error).toHaveBeenCalledWith(expect.stringContaining(reason));
+      expect(error).toHaveBeenCalledWith(expect.stringContaining(reason), {});
       expect(sts.getBundle).not.toHaveBeenCalled();
       expect(sts.legacyGet).not.toHaveBeenCalled();
       expect(kiloFetch).not.toHaveBeenCalled();

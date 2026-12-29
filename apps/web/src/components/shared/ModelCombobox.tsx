@@ -398,7 +398,6 @@ function ModelComboboxContent({
   const listRef = useRef<HTMLDivElement>(null);
   const pendingStarFocusRef = useRef<string | null>(null);
   const scrollFrameRef = useRef<number | null>(null);
-  const latestScrollTopRef = useRef(0);
   const [search, setSearch] = useState('');
   const [scrollTop, setScrollTop] = useState(0);
 
@@ -433,7 +432,7 @@ function ModelComboboxContent({
   const pinnedOffset = pinnedModel && showPinned ? PINNED_OPTION_HEIGHT : 0;
   const visibleRange = computeVirtualWindowRange(
     modelLayout.entries,
-    Math.max(0, latestScrollTopRef.current - pinnedOffset),
+    Math.max(0, scrollTop - pinnedOffset),
     LIST_VIEWPORT_HEIGHT
   );
   const visibleEntries = modelLayout.entries.slice(visibleRange.start, visibleRange.end);
@@ -450,7 +449,6 @@ function ModelComboboxContent({
       cancelAnimationFrame(scrollFrameRef.current);
       scrollFrameRef.current = null;
     }
-    latestScrollTopRef.current = 0;
     setScrollTop(0);
     listRef.current?.scrollTo({ top: 0 });
   }, []);
@@ -459,7 +457,6 @@ function ModelComboboxContent({
     const list = listRef.current;
     if (!list) return;
     const handleScroll = () => {
-      latestScrollTopRef.current = list.scrollTop;
       // Coalesce bursts of scroll events into one range check per frame.
       if (scrollFrameRef.current !== null) return;
       scrollFrameRef.current = requestAnimationFrame(() => {
@@ -467,7 +464,6 @@ function ModelComboboxContent({
         const currentList = listRef.current;
         if (!currentList) return;
         const nextScrollTop = currentList.scrollTop;
-        latestScrollTopRef.current = nextScrollTop;
         const { changed } = resolveModelListScrollWindow(
           modelLayoutRef.current.entries,
           nextScrollTop,
@@ -523,7 +519,6 @@ function ModelComboboxContent({
         );
         if (Math.abs(nextTop - currentTop) > 0.5) {
           list.scrollTop = nextTop;
-          latestScrollTopRef.current = nextTop;
           setScrollTop(nextTop);
           return;
         }

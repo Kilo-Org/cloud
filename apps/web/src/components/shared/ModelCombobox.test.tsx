@@ -310,6 +310,37 @@ describe('ModelCombobox scroll coalescing', () => {
     expect(container.textContent).not.toContain('Model 000');
   });
 
+  it('does not advance the rendered range before a coalesced scroll commits', async () => {
+    const list = await mount();
+    act(() => dispatchScroll(list, 5000));
+
+    // A parent re-render before the coalesced frame must not render the far
+    // range ahead of the committed scroll offset.
+    act(() => {
+      root?.render(
+        createElement(ModelCombobox, {
+          models,
+          value: undefined,
+          helperText: 'Updated',
+          onValueChange: () => {},
+        })
+      );
+    });
+    expect(mockComputeVirtualWindowRange).toHaveBeenLastCalledWith(expect.any(Array), 0, 256);
+    expect(container.textContent).toContain('Model 000');
+    expect(container.textContent).not.toContain('Model 083');
+
+    flushFrames();
+    expect(mockComputeVirtualWindowRange).toHaveBeenLastCalledWith(expect.any(Array), 5000, 256);
+    expect(container.textContent).toContain('Model 083');
+
+    act(() => dispatchScroll(list, 0));
+    flushFrames();
+    expect(mockComputeVirtualWindowRange).toHaveBeenLastCalledWith(expect.any(Array), 0, 256);
+    expect(container.textContent).toContain('Model 000');
+    expect(container.textContent).not.toContain('Model 083');
+  });
+
   it('accounts for the pinned model offset when deciding whether to render', async () => {
     const pinnedModel: ModelOption = { id: 'pinned/model', name: 'Pinned Model' };
     const list = await mount(pinnedModel);
@@ -349,15 +380,26 @@ describe('ModelCombobox scroll coalescing', () => {
   it('cancels a pending frame and resets scroll on search changes', async () => {
     const list = await mount();
     act(() => dispatchScroll(list, 5000));
+    flushFrames();
+    expect(mockComputeVirtualWindowRange).toHaveBeenLastCalledWith(expect.any(Array), 5000, 256);
+
+    act(() => dispatchScroll(list, 7000));
     expect(frames).toHaveLength(1);
     const frameId = frames[0].id;
 
-    act(() => mockCommandInputProps.onValueChange?.('Model 123'));
+    act(() => mockCommandInputProps.onValueChange?.('Model'));
 
     expect(mockCancelAnimationFrame).toHaveBeenCalledWith(frameId);
     expect(list.scrollTo).toHaveBeenCalledWith({ top: 0 });
+    expect(mockComputeVirtualWindowRange).toHaveBeenLastCalledWith(expect.any(Array), 0, 256);
     flushFrames();
-    expect(container.textContent).toContain('Model 123');
-    expect(container.textContent).not.toContain('Model 124');
+    expect(container.textContent).toContain('Model 000');
+    expect(container.textContent).not.toContain('Model 083');
+
+    const framesRequestedBefore = mockRequestAnimationFrame.mock.calls.length;
+    act(() => dispatchScroll(list, 1000));
+    expect(mockRequestAnimationFrame).toHaveBeenCalledTimes(framesRequestedBefore + 1);
+    flushFrames();
+    expect(mockComputeVirtualWindowRange).toHaveBeenLastCalledWith(expect.any(Array), 1000, 256);
   });
 });

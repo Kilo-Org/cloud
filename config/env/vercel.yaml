@@ -538,6 +538,11 @@ vars:
     targets:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
+  MANUAL_LABEL_USAGE_SCHEDULED_BUILDS_ENABLED:
+    description: Allows the scheduled manual-label usage rollup when the Auto routing cron is enabled.
+    production: 'false'
+    targets:
+      - vercel:kilocode-app
   MILVUS_ADDRESS:
     description: Production non-secret Vercel config for MILVUS_ADDRESS.
     production: https://in01-5be7061c9f50e21.aws-eu-central-1.vectordb.zillizcloud.com:19534

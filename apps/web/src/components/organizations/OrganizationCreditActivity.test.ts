@@ -85,7 +85,7 @@ describe('OrganizationCreditActivity', () => {
     mockQueryResult.data = { entries, nextCursor: 'cursor-next', hasMore: true, summary: {} };
     const html = renderActivity();
 
-    expect(capturedQueryInput).toEqual({ organizationId: 'org_1' });
+    expect(capturedQueryInput).toEqual({ organizationId: 'org_1', includeSummary: false });
     expect(html).toContain('Credit activity');
     expect(html).toContain('Kilo Pass organization base issuance');
     expect(html).toContain('+$5.00');

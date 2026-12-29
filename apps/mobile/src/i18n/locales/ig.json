@@ -3008,7 +3008,11 @@
       "commentUnapplied": "Nkwupụta a adịkwaghị kwekọrọ na ọdịiche kachasị ọhụrụ. Wepụ ya ma ọ bụ melite ya tupu izipu.",
       "commentUnverified": "Enweghị ike inyocha nkwupụta a megide ọdịiche kachasị ọhụrụ.",
       "commentsNotApplied": "Wepụ ma ọ bụ melite nkwupụta ndị adịkwaghị kwekọrọ na ọdịiche kachasị ọhụrụ tupu izipu.",
-      "commentsUnverified": "Enweghị ike inyocha nkwupụta niile megide ọdịiche kachasị ọhụrụ. Nwaa ọzọ tupu izipu."
+      "commentsUnverified": "Enweghị ike inyocha nkwupụta niile megide ọdịiche kachasị ọhụrụ. Nwaa ọzọ tupu izipu.",
+      "baseBranch": "Alaka ndabere: {{branch}}",
+      "repositoryCount": "{{displayCount}} ebe nchekwa",
+      "baseRefFallback": "Alaka ndabere {{requested}} adịkwaghị; a na-atụnyere ya na {{used}}.",
+      "repositoryCount_other": "{{displayCount}} ebe nchekwa"
     },
     "autoApprove": {
       "title": "Nkwenye akpaka",

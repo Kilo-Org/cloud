@@ -3006,7 +3006,11 @@
       "commentUnapplied": "คอมเมนต์นี้ไม่ตรงกับ diff ล่าสุดอีกต่อไป ลบหรืออัปเดตก่อนส่ง",
       "commentUnverified": "ไม่สามารถตรวจสอบคอมเมนต์นี้เทียบกับ diff ล่าสุดได้",
       "commentsNotApplied": "ลบหรืออัปเดตคอมเมนต์ที่ไม่ตรงกับ diff ล่าสุดก่อนส่ง",
-      "commentsUnverified": "ไม่สามารถตรวจสอบคอมเมนต์ทั้งหมดเทียบกับ diff ล่าสุดได้ ลองอีกครั้งก่อนส่ง"
+      "commentsUnverified": "ไม่สามารถตรวจสอบคอมเมนต์ทั้งหมดเทียบกับ diff ล่าสุดได้ ลองอีกครั้งก่อนส่ง",
+      "baseBranch": "สาขาฐาน: {{branch}}",
+      "repositoryCount": "{{displayCount}} รีโพซิทอรี",
+      "baseRefFallback": "สาขาฐาน {{requested}} ไม่มีอยู่แล้ว; กำลังเปรียบเทียบกับ {{used}}",
+      "repositoryCount_other": "{{displayCount}} รีโพซิทอรี"
     },
     "autoApprove": {
       "title": "อนุมัติอัตโนมัติ",

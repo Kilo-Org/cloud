@@ -11,14 +11,23 @@ import { QueryError } from '@/components/query-error';
 import { SessionChangesFileList } from '@/components/session-changes/session-changes-file-list';
 import { SessionChangesFileView } from '@/components/session-changes/session-changes-file-view';
 import { SessionDiffFileList } from '@/components/session-changes/session-diff-file-list';
-import { FileDiff, UserRound } from '@/components/ui/icons';
+import { AlertTriangle, FileDiff, GitBranch, UserRound } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
+import { i18n } from '@/i18n';
+import { isolateLtrBidiText } from '@/lib/bidi';
+import { formatNumber } from '@/lib/format';
+import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { type PrReviewFile } from '@/lib/pr-review/diff/pr-review-file-types';
 import { useSideInsetStyle } from '@/lib/screen-insets';
+import {
+  getSessionChangesComparisonMeta,
+  type SessionChangesComparisonMeta,
+} from '@/lib/session-changes';
 import {
   type SessionChangesFile,
   type SessionChangesFilePatch,
   type SessionChangesReviewLine,
+  type SessionChangesSnapshot,
 } from '@/lib/session-changes-review';
 import { type WorktreeReviewComment } from '@kilocode/app-shared/worktree-review';
 
@@ -53,6 +62,8 @@ type SessionChangesBodyProps = {
   commentsDisabledReason: string | undefined;
   onTapLine: (line: SessionChangesReviewLine) => void;
   onRetryFile: () => void;
+  snapshot?: SessionChangesSnapshot | null;
+  comparisonMeta?: SessionChangesComparisonMeta;
 };
 
 function ReadOnlyNotice() {
@@ -69,6 +80,83 @@ function ReadOnlyNotice() {
         <Text variant="muted" className="text-xs" testID="session-changes-read-only">
           {t('agentChat.sessionChanges.readOnlyReason')}
         </Text>
+      </View>
+    </View>
+  );
+}
+
+function SessionChangesComparisonMetaBar({
+  meta,
+}: Readonly<{ meta: SessionChangesComparisonMeta }>) {
+  const { t } = useTranslation();
+  const colors = useThemeColors();
+  const sideInsetStyle = useSideInsetStyle();
+  const hasSummary = meta.repositoryCount !== null || meta.baseRef !== null;
+  if (!hasSummary && meta.baseRefFallback === null) {
+    return null;
+  }
+  let summary: string | null = null;
+  if (meta.repositoryCount !== null) {
+    const count = meta.repositoryCount;
+    summary = t('agentChat.sessionChanges.repositoryCount', {
+      count,
+      displayCount: formatNumber(count, i18n.language),
+    });
+    if (count === 2) {
+      // A dual form that inflects the noun itself ("مستودعان") already names
+      // the count, so repeating the numeral beside it reads awkwardly in RTL.
+      const dual = t('agentChat.sessionChanges.repositoryCount', {
+        count,
+        displayCount: '',
+      }).trim();
+      const plural = t('agentChat.sessionChanges.repositoryCount', {
+        count: 3,
+        displayCount: '',
+      }).trim();
+      if (dual !== plural) {
+        summary = dual;
+      }
+    }
+  } else if (meta.baseRef !== null) {
+    summary = t('agentChat.sessionChanges.baseBranch', {
+      branch: isolateLtrBidiText(meta.baseRef),
+    });
+  }
+  return (
+    <View
+      className="border-b border-hair-soft bg-secondary"
+      style={sideInsetStyle}
+      testID="session-changes-comparison-meta"
+    >
+      <View className="gap-1 px-4 py-2">
+        {summary === null ? null : (
+          <View className="flex-row items-center gap-2">
+            <GitBranch size={14} color={colors.mutedForeground} />
+            <Text
+              variant="caption"
+              numberOfLines={2}
+              className="flex-1"
+              testID="session-changes-comparison-meta-summary"
+            >
+              {summary}
+            </Text>
+          </View>
+        )}
+        {meta.baseRefFallback === null ? null : (
+          <View
+            className="flex-row items-center gap-2 rounded-md border border-warn-tile-border bg-warn-tile-bg px-2 py-1"
+            accessibilityLiveRegion="polite"
+            testID="session-changes-comparison-meta-fallback"
+          >
+            <AlertTriangle size={14} color={colors.warn} />
+            <Text className="min-w-0 flex-1 text-xs text-warn">
+              {t('agentChat.sessionChanges.baseRefFallback', {
+                requested: isolateLtrBidiText(meta.baseRefFallback.requested),
+                used: isolateLtrBidiText(meta.baseRefFallback.used),
+              })}
+            </Text>
+          </View>
+        )}
       </View>
     </View>
   );
@@ -152,16 +240,26 @@ export function SessionChangesBody(props: Readonly<SessionChangesBodyProps>) {
   if (props.changesFailed) {
     return <QueryError variant="server" onRetry={props.onRetryChanges} />;
   }
+  const comparisonMeta = props.comparisonMeta ?? getSessionChangesComparisonMeta(props.snapshot);
+  const metaBar = <SessionChangesComparisonMetaBar meta={comparisonMeta} />;
   if (props.files.length === 0) {
-    return <EmptyState icon={FileDiff} title={t('agentChat.sessionChanges.empty')} />;
+    return (
+      <View className="flex-1">
+        {metaBar}
+        <EmptyState icon={FileDiff} title={t('agentChat.sessionChanges.empty')} />
+      </View>
+    );
   }
   return (
-    <SessionChangesFileList
-      files={props.files}
-      truncated={props.truncated}
-      refreshing={props.refreshing}
-      onRefresh={props.onRefresh}
-      onOpen={props.onOpenFile}
-    />
+    <View className="flex-1">
+      {metaBar}
+      <SessionChangesFileList
+        files={props.files}
+        truncated={props.truncated}
+        refreshing={props.refreshing}
+        onRefresh={props.onRefresh}
+        onOpen={props.onOpenFile}
+      />
+    </View>
   );
 }

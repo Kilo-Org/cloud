@@ -2465,7 +2465,11 @@
       "commentUnapplied": "このコメントは最新の差分と一致しなくなりました。送信する前に削除するか更新してください。",
       "commentUnverified": "このコメントを最新の差分と照合できませんでした。",
       "commentsNotApplied": "最新の差分と一致しなくなったコメントは、送信する前に削除するか更新してください。",
-      "commentsUnverified": "すべてのコメントを最新の差分と照合できませんでした。送信する前に再試行してください。"
+      "commentsUnverified": "すべてのコメントを最新の差分と照合できませんでした。送信する前に再試行してください。",
+      "baseBranch": "ベースブランチ: {{branch}}",
+      "repositoryCount": "{{displayCount}} 件のリポジトリ",
+      "baseRefFallback": "ベースブランチ {{requested}} は存在しなくなったため、{{used}} と比較しています。",
+      "repositoryCount_other": "{{displayCount}} 件のリポジトリ"
     },
     "autoApprove": {
       "title": "自動承認",

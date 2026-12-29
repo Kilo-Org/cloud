@@ -3059,7 +3059,12 @@
       "commentUnapplied": "Hierdie opmerking stem nie meer met die nuutste diff ooreen nie. Verwyder dit of werk dit by voordat jy dit stuur.",
       "commentUnverified": "Kon nie hierdie opmerking teen die nuutste diff kontroleer nie.",
       "commentsNotApplied": "Verwyder of werk opmerkings by wat nie meer met die nuutste diff ooreenstem nie voordat jy dit stuur.",
-      "commentsUnverified": "Kon nie alle opmerkings teen die nuutste diff kontroleer nie. Probeer weer voordat jy dit stuur."
+      "commentsUnverified": "Kon nie alle opmerkings teen die nuutste diff kontroleer nie. Probeer weer voordat jy dit stuur.",
+      "baseBranch": "Basisvertakking: {{branch}}",
+      "repositoryCount": "{{displayCount}} repositoriums",
+      "baseRefFallback": "Basisvertakking {{requested}} bestaan nie meer nie; vergelyk met {{used}}.",
+      "repositoryCount_one": "{{displayCount}} repositorium",
+      "repositoryCount_other": "{{displayCount}} repositoriums"
     },
     "autoApprove": {
       "title": "Outo-goedkeuring",

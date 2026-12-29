@@ -3059,7 +3059,12 @@
       "commentUnapplied": "Iruzkin honek jada ez du azken diff-arekin bat egiten. Kendu edo eguneratu bidali aurretik.",
       "commentUnverified": "Ezin izan da iruzkin hau azken diff-arekin egiaztatu.",
       "commentsNotApplied": "Kendu edo eguneratu jada azken diff-arekin bat egiten ez duten iruzkinak bidali aurretik.",
-      "commentsUnverified": "Ezin izan dira iruzkin guztiak azken diff-arekin egiaztatu. Saiatu berriro bidali aurretik."
+      "commentsUnverified": "Ezin izan dira iruzkin guztiak azken diff-arekin egiaztatu. Saiatu berriro bidali aurretik.",
+      "baseBranch": "Oinarrizko adarra: {{branch}}",
+      "repositoryCount": "{{displayCount}} biltegi",
+      "baseRefFallback": "{{requested}} oinarrizko adarra jada ez da existitzen; {{used}} adarrarekin alderatzen.",
+      "repositoryCount_one": "{{displayCount}} biltegi",
+      "repositoryCount_other": "{{displayCount}} biltegi"
     },
     "autoApprove": {
       "title": "Onespen automatikoa",

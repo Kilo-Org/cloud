@@ -3179,7 +3179,14 @@
       "commentUnapplied": "Гэты каментарый больш не адпавядае апошняму дыфу. Выдаліце яго або абнавіце перад адпраўкай.",
       "commentUnverified": "Не ўдалося праверыць гэты каментарый па апошнім дыфе.",
       "commentsNotApplied": "Выдаліце або абнавіце каментарыі, якія больш не адпавядаюць апошняму дыфу, перад адпраўкай.",
-      "commentsUnverified": "Не ўдалося праверыць усе каментарыі па апошнім дыфе. Паспрабуйце яшчэ раз перад адпраўкай."
+      "commentsUnverified": "Не ўдалося праверыць усе каментарыі па апошнім дыфе. Паспрабуйце яшчэ раз перад адпраўкай.",
+      "baseBranch": "Базавая галіна: {{branch}}",
+      "repositoryCount": "{{displayCount}} рэпазіторыяў",
+      "baseRefFallback": "Базавая галіна {{requested}} больш не існуе; выконваецца параўнанне з {{used}}.",
+      "repositoryCount_one": "{{displayCount}} рэпазіторый",
+      "repositoryCount_few": "{{displayCount}} рэпазіторыі",
+      "repositoryCount_many": "{{displayCount}} рэпазіторыяў",
+      "repositoryCount_other": "{{displayCount}} рэпазіторыя"
     },
     "autoApprove": {
       "title": "Аўтаматычнае адабрэнне",

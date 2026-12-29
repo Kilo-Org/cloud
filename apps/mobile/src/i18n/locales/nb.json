@@ -3059,7 +3059,12 @@
       "commentUnapplied": "Denne kommentaren samsvarer ikke lenger med den nyeste diffen. Fjern eller oppdater den før du sender.",
       "commentUnverified": "Kunne ikke sjekke denne kommentaren mot den nyeste diffen.",
       "commentsNotApplied": "Fjern eller oppdater kommentarer som ikke lenger samsvarer med den nyeste diffen, før du sender.",
-      "commentsUnverified": "Kunne ikke sjekke alle kommentarene mot den nyeste diffen. Prøv igjen før du sender."
+      "commentsUnverified": "Kunne ikke sjekke alle kommentarene mot den nyeste diffen. Prøv igjen før du sender.",
+      "baseBranch": "Basisgren: {{branch}}",
+      "repositoryCount": "{{displayCount}} repositorier",
+      "baseRefFallback": "Basisgrenen {{requested}} finnes ikke lenger; sammenligner med {{used}}.",
+      "repositoryCount_one": "{{displayCount}} repositorium",
+      "repositoryCount_other": "{{displayCount}} repositorier"
     },
     "autoApprove": {
       "title": "Automatisk godkjenning",

@@ -3119,7 +3119,13 @@
       "commentUnapplied": "Acest comentariu nu mai corespunde celui mai recent diff. Elimină-l sau actualizează-l înainte de a-l trimite.",
       "commentUnverified": "Nu s-a putut verifica acest comentariu față de cel mai recent diff.",
       "commentsNotApplied": "Elimină sau actualizează comentariile care nu mai corespund celui mai recent diff înainte de a le trimite.",
-      "commentsUnverified": "Nu s-au putut verifica toate comentariile față de cel mai recent diff. Încearcă din nou înainte de a trimite."
+      "commentsUnverified": "Nu s-au putut verifica toate comentariile față de cel mai recent diff. Încearcă din nou înainte de a trimite.",
+      "baseBranch": "Ramură de bază: {{branch}}",
+      "repositoryCount": "{{displayCount}} depozite",
+      "baseRefFallback": "Ramura de bază {{requested}} nu mai există; se compară cu {{used}}.",
+      "repositoryCount_one": "{{displayCount}} depozit",
+      "repositoryCount_few": "{{displayCount}} depozite",
+      "repositoryCount_other": "{{displayCount}} de depozite"
     },
     "autoApprove": {
       "title": "Aprobare automată",

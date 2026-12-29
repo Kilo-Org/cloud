@@ -3059,7 +3059,12 @@
       "commentUnapplied": "Tämä kommentti ei enää vastaa uusinta diffiä. Poista se tai päivitä se ennen lähettämistä.",
       "commentUnverified": "Tämän kommentin tarkistus uusinta diffiä vasten epäonnistui.",
       "commentsNotApplied": "Poista tai päivitä kommentit, jotka eivät enää vastaa uusinta diffiä, ennen lähettämistä.",
-      "commentsUnverified": "Kaikkien kommenttien tarkistus uusinta diffiä vasten epäonnistui. Yritä uudelleen ennen lähettämistä."
+      "commentsUnverified": "Kaikkien kommenttien tarkistus uusinta diffiä vasten epäonnistui. Yritä uudelleen ennen lähettämistä.",
+      "baseBranch": "Perushaara: {{branch}}",
+      "repositoryCount": "{{displayCount}} tietovarastoa",
+      "baseRefFallback": "Perushaaraa {{requested}} ei ole enää olemassa; vertaillaan haaraan {{used}}.",
+      "repositoryCount_one": "{{displayCount}} tietovarasto",
+      "repositoryCount_other": "{{displayCount}} tietovarastoa"
     },
     "autoApprove": {
       "title": "Automaattinen hyväksyntä",

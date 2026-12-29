@@ -3009,7 +3009,11 @@
       "commentUnapplied": "ຄຳເຫັນນີ້ບໍ່ກົງກັບ diff ຫຼ້າສຸດອີກແລ້ວ. ລຶບ ຫຼື ອັບເດດມັນກ່ອນສົ່ງ.",
       "commentUnverified": "ບໍ່ສາມາດກວດສອບຄຳເຫັນນີ້ທຽບກັບ diff ຫຼ້າສຸດໄດ້.",
       "commentsNotApplied": "ລຶບ ຫຼື ອັບເດດຄຳເຫັນທີ່ບໍ່ກົງກັບ diff ຫຼ້າສຸດອີກແລ້ວກ່ອນສົ່ງ.",
-      "commentsUnverified": "ບໍ່ສາມາດກວດສອບຄຳເຫັນທັງໝົດທຽບກັບ diff ຫຼ້າສຸດໄດ້. ລອງໃໝ່ກ່ອນສົ່ງ."
+      "commentsUnverified": "ບໍ່ສາມາດກວດສອບຄຳເຫັນທັງໝົດທຽບກັບ diff ຫຼ້າສຸດໄດ້. ລອງໃໝ່ກ່ອນສົ່ງ.",
+      "baseBranch": "ສາຂາພື້ນຖານ: {{branch}}",
+      "repositoryCount": "{{displayCount}} ບ່ອນເກັບຂໍ້ມູນ",
+      "baseRefFallback": "ສາຂາພື້ນຖານ {{requested}} ບໍ່ມີຢູ່ແລ້ວ; ກຳລັງປຽບທຽບກັບ {{used}}.",
+      "repositoryCount_other": "{{displayCount}} ບ່ອນເກັບຂໍ້ມູນ"
     },
     "autoApprove": {
       "title": "ການອະນຸມັດອັດຕະໂນມັດ",

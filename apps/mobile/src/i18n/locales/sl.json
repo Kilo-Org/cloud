@@ -3179,7 +3179,14 @@
       "commentUnapplied": "Ta komentar se ne ujema več z najnovejšimi spremembami. Odstrani ga ali posodobi, preden ga pošlješ.",
       "commentUnverified": "Tega komentarja ni bilo mogoče preveriti z najnovejšimi spremembami.",
       "commentsNotApplied": "Pred pošiljanjem odstrani ali posodobi komentarje, ki se ne ujemajo več z najnovejšimi spremembami.",
-      "commentsUnverified": "Vseh komentarjev ni bilo mogoče preveriti z najnovejšimi spremembami. Pred pošiljanjem poskusi znova."
+      "commentsUnverified": "Vseh komentarjev ni bilo mogoče preveriti z najnovejšimi spremembami. Pred pošiljanjem poskusi znova.",
+      "baseBranch": "Osnovna veja: {{branch}}",
+      "repositoryCount": "{{displayCount}} repozitorijev",
+      "baseRefFallback": "Osnovna veja {{requested}} ne obstaja več; primerjava z {{used}}.",
+      "repositoryCount_one": "{{displayCount}} repozitorij",
+      "repositoryCount_two": "{{displayCount}} repozitorija",
+      "repositoryCount_few": "{{displayCount}} repozitoriji",
+      "repositoryCount_other": "{{displayCount}} repozitorijev"
     },
     "autoApprove": {
       "title": "Samodejna odobritev",

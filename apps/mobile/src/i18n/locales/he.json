@@ -2531,7 +2531,13 @@
       "commentUnapplied": "התגובה הזו כבר לא תואמת את הדיף העדכני ביותר. הסר אותה או עדכן אותה לפני השליחה.",
       "commentUnverified": "לא ניתן היה לבדוק את התגובה הזו מול הדיף העדכני ביותר.",
       "commentsNotApplied": "הסר או עדכן תגובות שכבר אינן תואמות את הדיף העדכני ביותר לפני השליחה.",
-      "commentsUnverified": "לא ניתן היה לבדוק את כל התגובות מול הדיף העדכני ביותר. נסה שוב לפני השליחה."
+      "commentsUnverified": "לא ניתן היה לבדוק את כל התגובות מול הדיף העדכני ביותר. נסה שוב לפני השליחה.",
+      "baseBranch": "ענף הבסיס: {{branch}}",
+      "repositoryCount": "{{displayCount}} מאגרים",
+      "baseRefFallback": "ענף הבסיס {{requested}} כבר אינו קיים; ההשוואה מתבצעת עם {{used}}.",
+      "repositoryCount_one": "{{displayCount}} מאגר",
+      "repositoryCount_two": "{{displayCount}} מאגרים",
+      "repositoryCount_other": "{{displayCount}} מאגרים"
     },
     "autoApprove": {
       "title": "אישור אוטומטי",

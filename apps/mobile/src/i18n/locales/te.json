@@ -3061,7 +3061,12 @@
       "commentUnapplied": "ఈ వ్యాఖ్య ఇప్పుడు తాజా diffతో సరిపోలడం లేదు. పంపే ముందు దాన్ని తొలగించండి లేదా నవీకరించండి.",
       "commentUnverified": "తాజా diffతో ఈ వ్యాఖ్యను తనిఖీ చేయలేకపోయాము.",
       "commentsNotApplied": "పంపే ముందు తాజా diffతో ఇప్పుడు సరిపోలని వ్యాఖ్యలను తొలగించండి లేదా నవీకరించండి.",
-      "commentsUnverified": "తాజా diffతో అన్ని వ్యాఖ్యలను తనిఖీ చేయలేకపోయాము. పంపే ముందు మళ్లీ ప్రయత్నించండి."
+      "commentsUnverified": "తాజా diffతో అన్ని వ్యాఖ్యలను తనిఖీ చేయలేకపోయాము. పంపే ముందు మళ్లీ ప్రయత్నించండి.",
+      "baseBranch": "బేస్ బ్రాంచ్: {{branch}}",
+      "repositoryCount": "{{displayCount}} రిపోజిటరీలు",
+      "baseRefFallback": "బేస్ బ్రాంచ్ {{requested}} ఇక లేదు; దాన్ని {{used}}తో పోలుస్తోంది.",
+      "repositoryCount_one": "{{displayCount}} రిపోజిటరీ",
+      "repositoryCount_other": "{{displayCount}} రిపోజిటరీలు"
     },
     "autoApprove": {
       "title": "స్వయంచాలక ఆమోదం",

@@ -3059,7 +3059,12 @@
       "commentUnapplied": "यो टिप्पणी अब पछिल्लो डिफसँग मेल खाँदैन। पठाउनु अघि यसलाई हटाउनुहोस् वा अद्यावधिक गर्नुहोस्।",
       "commentUnverified": "यो टिप्पणी पछिल्लो डिफसँग जाँच्न सकिएन।",
       "commentsNotApplied": "पठाउनु अघि पछिल्लो डिफसँग नमिल्ने टिप्पणीहरू हटाउनुहोस् वा अद्यावधिक गर्नुहोस्।",
-      "commentsUnverified": "सबै टिप्पणीहरू पछिल्लो डिफसँग जाँच्न सकिएन। पठाउनु अघि फेरि प्रयास गर्नुहोस्।"
+      "commentsUnverified": "सबै टिप्पणीहरू पछिल्लो डिफसँग जाँच्न सकिएन। पठाउनु अघि फेरि प्रयास गर्नुहोस्।",
+      "baseBranch": "आधार ब्रान्च: {{branch}}",
+      "repositoryCount": "{{displayCount}} रिपोजिटरीहरू",
+      "baseRefFallback": "आधार ब्रान्च {{requested}} अब अस्तित्वमा छैन। {{used}} सँग तुलना गरिँदै।",
+      "repositoryCount_one": "{{displayCount}} रिपोजिटरी",
+      "repositoryCount_other": "{{displayCount}} रिपोजिटरीहरू"
     },
     "autoApprove": {
       "title": "स्वतः स्वीकृति",

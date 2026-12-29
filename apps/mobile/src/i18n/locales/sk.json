@@ -3179,7 +3179,14 @@
       "commentUnapplied": "Tento komentár už nezodpovedá najnovšiemu diffu. Pred odoslaním ho odstráň alebo aktualizuj.",
       "commentUnverified": "Tento komentár sa nepodarilo overiť voči najnovšiemu diffu.",
       "commentsNotApplied": "Pred odoslaním odstráň alebo aktualizuj komentáre, ktoré už nezodpovedajú najnovšiemu diffu.",
-      "commentsUnverified": "Všetky komentáre sa nepodarilo overiť voči najnovšiemu diffu. Pred odoslaním to skús znova."
+      "commentsUnverified": "Všetky komentáre sa nepodarilo overiť voči najnovšiemu diffu. Pred odoslaním to skús znova.",
+      "baseBranch": "Základná vetva: {{branch}}",
+      "repositoryCount": "{{displayCount}} repozitárov",
+      "baseRefFallback": "Základná vetva {{requested}} už neexistuje; porovnáva sa s {{used}}.",
+      "repositoryCount_one": "{{displayCount}} repozitár",
+      "repositoryCount_few": "{{displayCount}} repozitáre",
+      "repositoryCount_many": "{{displayCount}} repozitára",
+      "repositoryCount_other": "{{displayCount}} repozitárov"
     },
     "autoApprove": {
       "title": "Automatické schvaľovanie",

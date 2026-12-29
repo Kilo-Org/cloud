@@ -2565,7 +2565,14 @@
       "commentUnapplied": "Ten komentarz nie pasuje już do najnowszego diffu. Usuń go lub zaktualizuj przed wysłaniem.",
       "commentUnverified": "Nie udało się sprawdzić tego komentarza względem najnowszego diffu.",
       "commentsNotApplied": "Usuń lub zaktualizuj komentarze, które nie pasują już do najnowszego diffu, przed wysłaniem.",
-      "commentsUnverified": "Nie udało się sprawdzić wszystkich komentarzy względem najnowszego diffu. Ponów próbę przed wysłaniem."
+      "commentsUnverified": "Nie udało się sprawdzić wszystkich komentarzy względem najnowszego diffu. Ponów próbę przed wysłaniem.",
+      "baseBranch": "Gałąź bazowa: {{branch}}",
+      "repositoryCount": "{{displayCount}} repozytoria",
+      "baseRefFallback": "Gałąź bazowa {{requested}} już nie istnieje; porównywanie z {{used}}.",
+      "repositoryCount_one": "{{displayCount}} repozytorium",
+      "repositoryCount_few": "{{displayCount}} repozytoria",
+      "repositoryCount_many": "{{displayCount}} repozytoriów",
+      "repositoryCount_other": "{{displayCount}} repozytorium"
     },
     "autoApprove": {
       "title": "Automatyczne zatwierdzanie",

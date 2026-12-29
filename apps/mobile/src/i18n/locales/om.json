@@ -3059,7 +3059,12 @@
       "commentUnapplied": "Yaadni kun garaagarummaa haaraa waliin amma hin walsimu. Erguun dura isa haqi yookaan isa haaromsi.",
       "commentUnverified": "Yaada kana garaagarummaa haaraa waliin sakatta'uu hin danda'amne.",
       "commentsNotApplied": "Erguun dura yaadaawwan garaagarummaa haaraa waliin amma hin walsimne haqi yookaan haaromsi.",
-      "commentsUnverified": "Yaadaawwan hunda garaagarummaa haaraa waliin sakatta'uu hin danda'amne. Erguun dura deebi'ii yaali."
+      "commentsUnverified": "Yaadaawwan hunda garaagarummaa haaraa waliin sakatta'uu hin danda'amne. Erguun dura deebi'ii yaali.",
+      "baseBranch": "Damee bu'uuraa: {{branch}}",
+      "repositoryCount": "{{displayCount}} repositooriiwwan",
+      "baseRefFallback": "Dameen bu'uuraa {{requested}} amma hin jiru; {{used}} waliin walbira qabaa jira.",
+      "repositoryCount_one": "{{displayCount}} repositoorii",
+      "repositoryCount_other": "{{displayCount}} repositooriiwwan"
     },
     "autoApprove": {
       "title": "Eeyyama ofumaan",

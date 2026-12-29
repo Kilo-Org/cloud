@@ -3011,7 +3011,11 @@
       "commentUnapplied": "Ọ̀rọ̀ ìtọ́ni yìí kò bá ìyàtọ̀ tuntun mu mọ́. Yọ ọ́ kúrò tàbí ṣe ìmúdójú rẹ̀ kí o tó ránṣẹ́.",
       "commentUnverified": "A kò lè ṣàyẹ̀wò ọ̀rọ̀ ìtọ́ni yìí pẹ̀lú ìyàtọ̀ tuntun.",
       "commentsNotApplied": "Yọ àwọn ọ̀rọ̀ ìtọ́ni tí kò bá ìyàtọ̀ tuntun mu mọ́ kúrò tàbí ṣe ìmúdójú wọn kí o tó ránṣẹ́.",
-      "commentsUnverified": "A kò lè ṣàyẹ̀wò gbogbo àwọn ọ̀rọ̀ ìtọ́ni pẹ̀lú ìyàtọ̀ tuntun. Gbìyànjú lẹ́ẹ̀kan sí i kí o tó ránṣẹ́."
+      "commentsUnverified": "A kò lè ṣàyẹ̀wò gbogbo àwọn ọ̀rọ̀ ìtọ́ni pẹ̀lú ìyàtọ̀ tuntun. Gbìyànjú lẹ́ẹ̀kan sí i kí o tó ránṣẹ́.",
+      "baseBranch": "Ẹ̀ka ìpìlẹ̀: {{branch}}",
+      "repositoryCount": "{{displayCount}} àwọn ibi ìpamọ́",
+      "baseRefFallback": "Ẹ̀ka ìpìlẹ̀ {{requested}} kò sí mọ́; a ń fi {{used}} wé e.",
+      "repositoryCount_other": "{{displayCount}} àwọn ibi ìpamọ́"
     },
     "autoApprove": {
       "title": "Ìfọwọ́sí aládàáṣiṣẹ́",

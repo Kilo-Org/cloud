@@ -2497,7 +2497,13 @@
       "commentUnapplied": "Questo commento non corrisponde più all'ultima diff. Rimuovilo o aggiornalo prima dell'invio.",
       "commentUnverified": "Impossibile verificare questo commento rispetto all'ultima diff.",
       "commentsNotApplied": "Rimuovi o aggiorna i commenti che non corrispondono più all'ultima diff prima di inviare.",
-      "commentsUnverified": "Impossibile verificare tutti i commenti rispetto all'ultima diff. Riprova prima di inviare."
+      "commentsUnverified": "Impossibile verificare tutti i commenti rispetto all'ultima diff. Riprova prima di inviare.",
+      "baseBranch": "Branch di base: {{branch}}",
+      "repositoryCount": "{{displayCount}} repository",
+      "baseRefFallback": "Il branch di base {{requested}} non esiste più; confronto con {{used}}.",
+      "repositoryCount_one": "{{displayCount}} repo",
+      "repositoryCount_many": "{{displayCount}} repository",
+      "repositoryCount_other": "{{displayCount}} repository"
     },
     "autoApprove": {
       "title": "Approvazione automatica",

@@ -3059,7 +3059,12 @@
       "commentUnapplied": "این نظر دیگر با آخرین دیف مطابقت ندارد. آن را حذف کنید یا پیش از ارسال به‌روزرسانی کنید.",
       "commentUnverified": "بررسی این نظر با آخرین دیف ممکن نشد.",
       "commentsNotApplied": "پیش از ارسال، نظرهایی را که دیگر با آخرین دیف مطابقت ندارند حذف یا به‌روزرسانی کنید.",
-      "commentsUnverified": "بررسی همه نظرها با آخرین دیف ممکن نشد. پیش از ارسال دوباره تلاش کنید."
+      "commentsUnverified": "بررسی همه نظرها با آخرین دیف ممکن نشد. پیش از ارسال دوباره تلاش کنید.",
+      "baseBranch": "شاخه پایه: {{branch}}",
+      "repositoryCount": "{{displayCount}} مخزن",
+      "baseRefFallback": "شاخه پایه {{requested}} دیگر وجود ندارد؛ مقایسه با {{used}} انجام می‌شود.",
+      "repositoryCount_one": "{{displayCount}} مخزن",
+      "repositoryCount_other": "{{displayCount}} مخزن"
     },
     "autoApprove": {
       "title": "تأیید خودکار",

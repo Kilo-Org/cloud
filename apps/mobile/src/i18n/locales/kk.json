@@ -3059,7 +3059,12 @@
       "commentUnapplied": "Бұл пікір енді соңғы diff-ке сәйкес келмейді. Жібермес бұрын оны жойыңыз немесе жаңартыңыз.",
       "commentUnverified": "Бұл пікірді соңғы diff бойынша тексеру мүмкін болмады.",
       "commentsNotApplied": "Жібермес бұрын соңғы diff-ке сәйкес келмейтін пікірлерді жойыңыз немесе жаңартыңыз.",
-      "commentsUnverified": "Барлық пікірлерді соңғы diff бойынша тексеру мүмкін болмады. Жібермес бұрын қайталап көріңіз."
+      "commentsUnverified": "Барлық пікірлерді соңғы diff бойынша тексеру мүмкін болмады. Жібермес бұрын қайталап көріңіз.",
+      "baseBranch": "Негізгі тармақ: {{branch}}",
+      "repositoryCount": "{{displayCount}} репозиторий",
+      "baseRefFallback": "{{requested}} негізгі тармағы енді жоқ; {{used}} тармағымен салыстырылуда.",
+      "repositoryCount_one": "{{displayCount}} репозиторий",
+      "repositoryCount_other": "{{displayCount}} репозиторий"
     },
     "autoApprove": {
       "title": "Автоматты мақұлдау",

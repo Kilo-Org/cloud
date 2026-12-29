@@ -3059,7 +3059,12 @@
       "commentUnapplied": "Denne kommentar matcher ikke længere den nyeste diff. Fjern den, eller opdatér den, før du sender.",
       "commentUnverified": "Kunne ikke kontrollere denne kommentar mod den nyeste diff.",
       "commentsNotApplied": "Fjern eller opdatér kommentarer, der ikke længere matcher den nyeste diff, før du sender.",
-      "commentsUnverified": "Kunne ikke kontrollere alle kommentarer mod den nyeste diff. Prøv igen, før du sender."
+      "commentsUnverified": "Kunne ikke kontrollere alle kommentarer mod den nyeste diff. Prøv igen, før du sender.",
+      "baseBranch": "Basisgren: {{branch}}",
+      "repositoryCount": "{{displayCount}} repositorier",
+      "baseRefFallback": "Basisgrenen {{requested}} findes ikke længere; der sammenlignes med {{used}}.",
+      "repositoryCount_one": "{{displayCount}} repositorium",
+      "repositoryCount_other": "{{displayCount}} repositorier"
     },
     "autoApprove": {
       "title": "Automatisk godkendelse",

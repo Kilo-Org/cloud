@@ -3059,7 +3059,12 @@
       "commentUnapplied": "Kòmantè sa a pa koresponn ak dènye diff la ankò. Retire li oswa mete l ajou anvan ou voye l.",
       "commentUnverified": "Nou pa t ka verifye kòmantè sa a ak dènye diff la.",
       "commentsNotApplied": "Retire oswa mete ajou kòmantè ki pa koresponn ak dènye diff la anvan ou voye.",
-      "commentsUnverified": "Nou pa t ka verifye tout kòmantè yo ak dènye diff la. Eseye ankò anvan ou voye."
+      "commentsUnverified": "Nou pa t ka verifye tout kòmantè yo ak dènye diff la. Eseye ankò anvan ou voye.",
+      "baseBranch": "Branch debaz: {{branch}}",
+      "repositoryCount": "{{displayCount}} depo",
+      "baseRefFallback": "Branch debaz {{requested}} pa egziste ankò; n ap konpare ak {{used}}.",
+      "repositoryCount_one": "{{displayCount}} depo",
+      "repositoryCount_other": "{{displayCount}} depo"
     },
     "autoApprove": {
       "title": "Apwobasyon otomatik",

@@ -2497,7 +2497,12 @@
       "commentUnapplied": "Deze opmerking komt niet meer overeen met de nieuwste diff. Verwijder deze of werk deze bij voordat je verzendt.",
       "commentUnverified": "Deze opmerking kon niet worden gecontroleerd aan de hand van de nieuwste diff.",
       "commentsNotApplied": "Verwijder of werk opmerkingen bij die niet meer overeenkomen met de nieuwste diff voordat je verzendt.",
-      "commentsUnverified": "Niet alle opmerkingen konden worden gecontroleerd aan de hand van de nieuwste diff. Probeer het opnieuw voordat je verzendt."
+      "commentsUnverified": "Niet alle opmerkingen konden worden gecontroleerd aan de hand van de nieuwste diff. Probeer het opnieuw voordat je verzendt.",
+      "baseBranch": "Basisbranch: {{branch}}",
+      "repositoryCount": "{{displayCount}} opslagplaatsen",
+      "baseRefFallback": "Basisbranch {{requested}} bestaat niet meer; er wordt vergeleken met {{used}}.",
+      "repositoryCount_one": "{{displayCount}} opslagplaats",
+      "repositoryCount_other": "{{displayCount}} opslagplaatsen"
     },
     "autoApprove": {
       "title": "Automatisch goedkeuren",

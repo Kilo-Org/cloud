@@ -3119,7 +3119,13 @@
       "commentUnapplied": "Šis komentārs vairs neatbilst jaunākajam diff. Noņem to vai atjaunini pirms nosūtīšanas.",
       "commentUnverified": "Neizdevās pārbaudīt šo komentāru pret jaunāko diff.",
       "commentsNotApplied": "Pirms nosūtīšanas noņem vai atjaunini komentārus, kas vairs neatbilst jaunākajam diff.",
-      "commentsUnverified": "Neizdevās pārbaudīt visus komentārus pret jaunāko diff. Mēģini vēlreiz pirms nosūtīšanas."
+      "commentsUnverified": "Neizdevās pārbaudīt visus komentārus pret jaunāko diff. Mēģini vēlreiz pirms nosūtīšanas.",
+      "baseBranch": "Bāzes zars: {{branch}}",
+      "repositoryCount": "{{displayCount}} repozitoriji",
+      "baseRefFallback": "Bāzes zars {{requested}} vairs neeksistē; salīdzina ar {{used}}.",
+      "repositoryCount_zero": "{{displayCount}} repozitoriju",
+      "repositoryCount_one": "{{displayCount}} repozitorijs",
+      "repositoryCount_other": "{{displayCount}} repozitoriji"
     },
     "autoApprove": {
       "title": "Automātiska apstiprināšana",

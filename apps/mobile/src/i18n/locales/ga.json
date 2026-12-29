@@ -3239,7 +3239,15 @@
       "commentUnapplied": "Ní thagann an trácht seo leis an diff is déanaí a thuilleadh. Bain é nó nuashonraigh é sula seolann tú é.",
       "commentUnverified": "Níorbh fhéidir an trácht seo a sheiceáil i gcoinne an diff is déanaí.",
       "commentsNotApplied": "Bain nó nuashonraigh tráchtanna nach dtagann leis an diff is déanaí a thuilleadh sula seolann tú iad.",
-      "commentsUnverified": "Níorbh fhéidir gach trácht a sheiceáil i gcoinne an diff is déanaí. Bain triail as arís sula seolann tú iad."
+      "commentsUnverified": "Níorbh fhéidir gach trácht a sheiceáil i gcoinne an diff is déanaí. Bain triail as arís sula seolann tú iad.",
+      "baseBranch": "Brainse bonn: {{branch}}",
+      "repositoryCount": "{{displayCount}} stóras",
+      "baseRefFallback": "Níl an brainse bonn {{requested}} ann a thuilleadh; tá sé á chur i gcomparáid le {{used}}.",
+      "repositoryCount_one": "{{displayCount}} stóras",
+      "repositoryCount_two": "{{displayCount}} stóras",
+      "repositoryCount_few": "{{displayCount}} stóras",
+      "repositoryCount_many": "{{displayCount}} stóras",
+      "repositoryCount_other": "{{displayCount}} stóras"
     },
     "autoApprove": {
       "title": "Ceadaigh go huathoibríoch",

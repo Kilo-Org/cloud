@@ -138,7 +138,15 @@ vi.mock('react-native-safe-area-context', () => ({
 type ScreenHeaderProps = ComponentProps<typeof ScreenHeader>;
 
 /** The capture the read answered with, or `null` while it has none. */
-type Capture = { revision: number; capturedAt: string; files: never[]; truncated: boolean };
+type Capture = {
+  revision: number;
+  capturedAt: string;
+  files: SessionChangesSnapshot['files'];
+  truncated: boolean;
+  schemaVersion?: 2;
+  comparison?: SessionChangesSnapshot['comparison'];
+  repositories?: SessionChangesSnapshot['repositories'];
+};
 
 const CAPTURE: Capture = {
   revision: 3,
@@ -779,6 +787,60 @@ describe('session changes review draft persistence', () => {
         renderer.update(createElement(SessionChangesScreen, { sessionId: 'ses-1' }));
       });
       expect(latestReviewInput().draft).toEqual(local);
+    } finally {
+      renderer.unmount();
+    }
+  });
+});
+
+describe('session changes comparison metadata', () => {
+  it('passes the snapshot and its comparison metadata to the body', () => {
+    const snapshot: Capture = {
+      ...CAPTURE,
+      comparison: {
+        baseRef: 'refs/remotes/origin/feature/a',
+        mergeBase: 'a'.repeat(40),
+        head: 'b'.repeat(40),
+        baseRefFallback: { requested: 'release/old', used: 'main' },
+      },
+    };
+    state.data = changesData({ cloudAgentSessionId: 'ca-1', snapshot });
+    const renderer = renderScreen();
+    try {
+      const body = renderer.root.findByType('SessionChangesBody');
+      expect(body.props.snapshot).toBe(snapshot);
+      expect(body.props.comparisonMeta).toEqual({
+        baseRef: 'feature/a',
+        repositoryCount: null,
+        baseRefFallback: { requested: 'release/old', used: 'main' },
+      });
+    } finally {
+      renderer.unmount();
+    }
+  });
+
+  it('reports the repository count for multi-repository snapshots', () => {
+    const comparison = { baseRef: 'main', mergeBase: 'a'.repeat(40), head: 'b'.repeat(40) };
+    const repository = (path: string) => ({
+      path,
+      repoFullName: 'acme/app',
+      comparison,
+      truncated: false,
+    });
+    const snapshot: Capture = {
+      ...CAPTURE,
+      comparison,
+      repositories: [repository('api'), repository('web')],
+    };
+    state.data = changesData({ cloudAgentSessionId: 'ca-1', snapshot });
+    const renderer = renderScreen();
+    try {
+      const body = renderer.root.findByType('SessionChangesBody');
+      expect(body.props.comparisonMeta).toEqual({
+        baseRef: 'main',
+        repositoryCount: 2,
+        baseRefFallback: null,
+      });
     } finally {
       renderer.unmount();
     }

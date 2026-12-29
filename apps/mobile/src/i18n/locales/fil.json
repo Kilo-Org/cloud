@@ -3059,7 +3059,12 @@
       "commentUnapplied": "Hindi na tumutugma ang komentong ito sa pinakabagong diff. Alisin o i-update ito bago ipadala.",
       "commentUnverified": "Hindi masuri ang komentong ito laban sa pinakabagong diff.",
       "commentsNotApplied": "Alisin o i-update ang mga komentong hindi na tumutugma sa pinakabagong diff bago ipadala.",
-      "commentsUnverified": "Hindi masuri ang lahat ng komento laban sa pinakabagong diff. Subukang muli bago ipadala."
+      "commentsUnverified": "Hindi masuri ang lahat ng komento laban sa pinakabagong diff. Subukang muli bago ipadala.",
+      "baseBranch": "Pangunahing sangay: {{branch}}",
+      "repositoryCount": "{{displayCount}} mga repository",
+      "baseRefFallback": "Hindi na umiiral ang pangunahing sangay na {{requested}}; ikinukumpara sa {{used}}.",
+      "repositoryCount_one": "{{displayCount}} na repository",
+      "repositoryCount_other": "{{displayCount}} mga repository"
     },
     "autoApprove": {
       "title": "Auto-apruba",

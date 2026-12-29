@@ -3059,7 +3059,12 @@
       "commentUnapplied": "Maoni haya hayalingani tena na tofauti ya hivi karibuni. Ondoa au sasisha kabla ya kutuma.",
       "commentUnverified": "Imeshindikana kukagua maoni haya dhidi ya tofauti ya hivi karibuni.",
       "commentsNotApplied": "Ondoa au sasisha maoni ambayo hayalingani tena na tofauti ya hivi karibuni kabla ya kutuma.",
-      "commentsUnverified": "Imeshindikana kukagua maoni yote dhidi ya tofauti ya hivi karibuni. Jaribu tena kabla ya kutuma."
+      "commentsUnverified": "Imeshindikana kukagua maoni yote dhidi ya tofauti ya hivi karibuni. Jaribu tena kabla ya kutuma.",
+      "baseBranch": "Tawi la msingi: {{branch}}",
+      "repositoryCount": "Hifadhi {{displayCount}}",
+      "baseRefFallback": "Tawi la msingi {{requested}} halipo tena; linalinganishwa na {{used}}.",
+      "repositoryCount_one": "Hifadhi {{displayCount}}",
+      "repositoryCount_other": "Hifadhi {{displayCount}}"
     },
     "autoApprove": {
       "title": "Kuidhinisha kiotomatiki",

@@ -2465,7 +2465,11 @@
       "commentUnapplied": "이 코멘트는 더 이상 최신 diff와 일치하지 않습니다. 보내기 전에 삭제하거나 업데이트하세요.",
       "commentUnverified": "이 코멘트를 최신 diff와 대조하지 못했습니다.",
       "commentsNotApplied": "보내기 전에 최신 diff와 더 이상 일치하지 않는 코멘트를 삭제하거나 업데이트하세요.",
-      "commentsUnverified": "모든 코멘트를 최신 diff와 대조하지 못했습니다. 보내기 전에 다시 시도하세요."
+      "commentsUnverified": "모든 코멘트를 최신 diff와 대조하지 못했습니다. 보내기 전에 다시 시도하세요.",
+      "baseBranch": "기준 브랜치: {{branch}}",
+      "repositoryCount": "저장소 {{displayCount}}개",
+      "baseRefFallback": "기준 브랜치 {{requested}}이(가) 더 이상 존재하지 않아 {{used}}과(와) 비교합니다.",
+      "repositoryCount_other": "저장소 {{displayCount}}개"
     },
     "autoApprove": {
       "title": "자동 승인",

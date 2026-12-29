@@ -3179,7 +3179,14 @@
       "commentUnapplied": "Este comentário já não corresponde ao diff mais recente. Remova-o ou atualize-o antes de enviar.",
       "commentUnverified": "Não foi possível verificar este comentário em relação ao diff mais recente.",
       "commentsNotApplied": "Remova ou atualize os comentários que já não correspondem ao diff mais recente antes de enviar.",
-      "commentsUnverified": "Não foi possível verificar todos os comentários em relação ao diff mais recente. Tente novamente antes de enviar."
+      "commentsUnverified": "Não foi possível verificar todos os comentários em relação ao diff mais recente. Tente novamente antes de enviar.",
+      "baseBranch": "Ramo base: {{branch}}",
+      "repositoryCount": "{{displayCount}} repositórios",
+      "baseRefFallback": "O ramo base {{requested}} já não existe; a comparar com {{used}}.",
+      "repositoryCount_one": "{{displayCount}} repositório",
+      "repositoryCount_many": "{{displayCount}} repositórios",
+      "repositoryCount_other": "{{displayCount}} repositórios",
+      "repositoryCount_zero": "{{displayCount}} repositórios"
     },
     "autoApprove": {
       "title": "Aprovação automática",

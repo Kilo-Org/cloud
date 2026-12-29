@@ -3179,7 +3179,14 @@
       "commentUnapplied": "Tento komentář už neodpovídá nejnovějšímu diffu. Před odesláním ho odstraňte nebo aktualizujte.",
       "commentUnverified": "Tento komentář se nepodařilo zkontrolovat oproti nejnovějšímu diffu.",
       "commentsNotApplied": "Před odesláním odstraňte nebo aktualizujte komentáře, které už neodpovídají nejnovějšímu diffu.",
-      "commentsUnverified": "Nepodařilo se zkontrolovat všechny komentáře oproti nejnovějšímu diffu. Před odesláním to zkuste znovu."
+      "commentsUnverified": "Nepodařilo se zkontrolovat všechny komentáře oproti nejnovějšímu diffu. Před odesláním to zkuste znovu.",
+      "baseBranch": "Základní větev: {{branch}}",
+      "repositoryCount": "{{displayCount}} repozitářů",
+      "baseRefFallback": "Základní větev {{requested}} už neexistuje; porovnává se s {{used}}.",
+      "repositoryCount_one": "{{displayCount}} repozitář",
+      "repositoryCount_few": "{{displayCount}} repozitáře",
+      "repositoryCount_many": "{{displayCount}} repozitářů",
+      "repositoryCount_other": "{{displayCount}} repozitářů"
     },
     "autoApprove": {
       "title": "Automatické schvalování",

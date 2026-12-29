@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- comparison metadata states share the fixture helpers. */
 // The read-only session diff paints a full-bleed notice band above the file
 // list. On a landscape phone the body must sit inside the side safe area
 // without the band losing its fill: the band keeps `bg-secondary` and the
@@ -10,6 +11,7 @@ import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { type SessionChangesSnapshot } from '@/lib/session-changes-review';
 import { SessionChangesBody } from './session-changes-body';
 
 const state = vi.hoisted(() => ({ insets: { left: 0, right: 0 } }));
@@ -43,10 +45,19 @@ vi.mock('@/components/session-changes/session-changes-file-view', () => ({
 vi.mock('@/components/session-changes/session-diff-file-list', () => ({
   SessionDiffFileList: 'SessionDiffFileList',
 }));
-vi.mock('@/components/ui/icons', () => ({ FileDiff: 'FileDiff', UserRound: 'UserRound' }));
+vi.mock('@/components/ui/icons', () => ({
+  AlertTriangle: 'AlertTriangle',
+  FileDiff: 'FileDiff',
+  GitBranch: 'GitBranch',
+  UserRound: 'UserRound',
+}));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
+vi.mock('@/lib/hooks/use-theme-colors', () => ({
+  useThemeColors: () => ({ mutedForeground: '#666666', warn: '#956011' }),
+}));
 
 let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
+const noop = () => undefined;
 
 const READ_ONLY_FILE = {
   path: 'src/app.ts',
@@ -60,9 +71,6 @@ const READ_ONLY_FILE = {
 
 /** The body's read-only session diff: one saved file, no Cloud Agent capture. */
 function readOnlyProps(): ComponentProps<typeof SessionChangesBody> {
-  const noop = () => {
-    // The suite never taps through the body.
-  };
   return {
     sessionPending: false,
     sessionFailed: false,
@@ -98,24 +106,21 @@ function readOnlyProps(): ComponentProps<typeof SessionChangesBody> {
 }
 
 beforeEach(() => {
-  state.insets.left = 0;
-  state.insets.right = 0;
+  state.insets = { left: 0, right: 0 };
 });
 
-afterEach(() => {
+function unmountBody() {
   act(() => renderer?.unmount());
   renderer = undefined;
-});
+}
+
+afterEach(unmountBody);
 
 function mountBody(props = readOnlyProps()): TestRenderer.ReactTestRenderer {
   act(() => {
     renderer = TestRenderer.create(createElement(SessionChangesBody, props));
   });
-  const mounted = renderer;
-  if (!mounted) {
-    throw new Error('Session changes body did not mount');
-  }
-  return mounted;
+  return renderer as TestRenderer.ReactTestRenderer;
 }
 
 it('renders unavailable session changes without an empty list or retry', () => {
@@ -182,4 +187,180 @@ it('leaves the notice band without an inset in portrait', () => {
   expect(band.props.style).toBeUndefined();
   expect(band.props.className).toContain('bg-secondary');
   expect(bar.props.className).toContain('px-4');
+});
+
+const CLOUD_FILE: SessionChangesSnapshot['files'][number] = {
+  path: 'src/app.ts',
+  status: 'modified',
+  additions: 1,
+  deletions: 1,
+  tracked: true,
+  binary: false,
+  countsComplete: true,
+  revision: 4,
+};
+
+function snapshot({
+  baseRef = 'main',
+  baseRefFallback,
+  repositories,
+  files = [CLOUD_FILE],
+}: {
+  baseRef?: string;
+  baseRefFallback?: { requested: string; used: string };
+  repositories?: SessionChangesSnapshot['repositories'];
+  files?: SessionChangesSnapshot['files'];
+} = {}): SessionChangesSnapshot {
+  return {
+    schemaVersion: 2,
+    capturedAt: '2026-11-12T10:00:00.000Z',
+    revision: 4,
+    comparison: {
+      baseRef,
+      mergeBase: 'a'.repeat(40),
+      head: 'b'.repeat(40),
+      ...(baseRefFallback === undefined ? {} : { baseRefFallback }),
+    },
+    ...(repositories === undefined ? {} : { repositories }),
+    truncated: false,
+    files,
+  };
+}
+
+function cloudAgentProps(
+  snapshotValue: SessionChangesSnapshot
+): ComponentProps<typeof SessionChangesBody> {
+  return {
+    ...readOnlyProps(),
+    readOnly: false,
+    legacyFiles: null,
+    files: snapshotValue.files,
+    snapshot: snapshotValue,
+  };
+}
+
+function mountSnapshot(options: Parameters<typeof snapshot>[0]): TestRenderer.ReactTestInstance {
+  return mountBody(cloudAgentProps(snapshot(options))).root;
+}
+
+function textContent(node: TestRenderer.ReactTestInstance): string {
+  return node.children
+    .map(child => (typeof child === 'string' ? child : textContent(child)))
+    .join('');
+}
+
+function metaSummary(root: TestRenderer.ReactTestInstance): string | null {
+  const match = root.findAll(
+    node =>
+      String(node.type) === 'Text' &&
+      node.props.testID === 'session-changes-comparison-meta-summary'
+  )[0];
+  return match === undefined ? null : textContent(match);
+}
+
+function metaFallback(root: TestRenderer.ReactTestInstance): TestRenderer.ReactTestInstance | null {
+  return (
+    root.findAll(
+      node =>
+        node.props.testID === 'session-changes-comparison-meta-fallback' &&
+        typeof node.type === 'string'
+    )[0] ?? null
+  );
+}
+
+function expectFallbackNotice(root: TestRenderer.ReactTestInstance) {
+  const fallback = metaFallback(root);
+  expect(fallback?.props.accessibilityLiveRegion).toBe('polite');
+  const text = textContent(fallback as TestRenderer.ReactTestInstance);
+  expect(text).toContain('release/old');
+  expect(text).toContain('main');
+}
+
+it('shows the formatted compared base branch without the remote-tracking prefix', () => {
+  const root = mountSnapshot({ baseRef: 'refs/remotes/origin/feature/a' });
+
+  expect(metaSummary(root)).toContain('feature/a');
+  expect(metaSummary(root)).not.toContain('refs/remotes/origin');
+});
+
+it('shows the repository count instead of one base branch for multi-repository captures', () => {
+  const repository = (path: string) => ({
+    path,
+    repoFullName: 'acme/app',
+    comparison: { baseRef: 'main', mergeBase: 'a'.repeat(40), head: 'b'.repeat(40) },
+    truncated: false,
+  });
+  const root = mountSnapshot({
+    baseRef: 'main',
+    repositories: [repository('api'), repository('web')],
+    baseRefFallback: { requested: 'release/old', used: 'main' },
+  });
+
+  expect(metaSummary(root)).toBe('2 repositories');
+  expect(metaSummary(root)).not.toContain('Base branch');
+  expectFallbackNotice(root);
+});
+
+it('uses just the dual form for two repositories in Arabic', async () => {
+  const repository = (path: string) => ({
+    path,
+    repoFullName: 'acme/app',
+    comparison: { baseRef: 'main', mergeBase: 'a'.repeat(40), head: 'b'.repeat(40) },
+    truncated: false,
+  });
+  await i18n.changeLanguage('ar');
+  try {
+    const root = mountSnapshot({
+      baseRef: 'main',
+      repositories: [repository('api'), repository('web')],
+    });
+    expect(metaSummary(root)).toBe('مستودعان');
+  } finally {
+    await i18n.changeLanguage('en');
+  }
+});
+
+it('keeps the fallback notice with the empty changed-files state', () => {
+  const root = mountSnapshot({
+    files: [],
+    baseRefFallback: { requested: 'release/old', used: 'main' },
+  });
+
+  expect(root.findAll(node => String(node.type) === 'EmptyState')).toHaveLength(1);
+  expectFallbackNotice(root);
+});
+
+it('hides the comparison band during loading, failure, read-only, and open-file states', () => {
+  const value = snapshot({ baseRef: 'main' });
+  const states: ComponentProps<typeof SessionChangesBody>[] = [
+    { ...cloudAgentProps(value), changesPending: true },
+    { ...cloudAgentProps(value), changesFailed: true },
+    { ...readOnlyProps(), snapshot: value },
+    { ...cloudAgentProps(value), openFile: CLOUD_FILE },
+  ];
+  for (const props of states) {
+    const { root } = mountBody(props);
+    expect(root.findAll(node => node.props.testID === 'session-changes-comparison-meta')).toEqual(
+      []
+    );
+    unmountBody();
+  }
+});
+
+it('clears landscape side insets under the full-bleed comparison band', () => {
+  state.insets.left = 47;
+  const root = mountSnapshot({ baseRef: 'main' });
+  const band = root.findByProps({ testID: 'session-changes-comparison-meta' });
+
+  expect(band.props.style).toEqual({ paddingLeft: 47, paddingRight: 8 });
+  expect(band.props.className).toContain('bg-secondary');
+  expect(band.props.className).toContain('border-b');
+  expect(
+    band.findAll(
+      node =>
+        typeof node.props.className === 'string' &&
+        node.props.className.includes('px-4') &&
+        node.props.className.includes('py-2')
+    )
+  ).toHaveLength(1);
 });

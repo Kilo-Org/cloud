@@ -3179,7 +3179,14 @@
       "commentUnapplied": "Šis komentaras nebeatitinka naujausių pakeitimų. Prieš siųsdami pašalinkite jį arba atnaujinkite.",
       "commentUnverified": "Nepavyko patikrinti, ar šis komentaras atitinka naujausius pakeitimus.",
       "commentsNotApplied": "Prieš siųsdami pašalinkite arba atnaujinkite komentarus, kurie nebeatitinka naujausių pakeitimų.",
-      "commentsUnverified": "Nepavyko patikrinti, ar visi komentarai atitinka naujausius pakeitimus. Prieš siųsdami bandykite dar kartą."
+      "commentsUnverified": "Nepavyko patikrinti, ar visi komentarai atitinka naujausius pakeitimus. Prieš siųsdami bandykite dar kartą.",
+      "baseBranch": "Bazinė šaka: {{branch}}",
+      "repositoryCount": "{{displayCount}} saugyklų",
+      "baseRefFallback": "Bazinės šakos {{requested}} nebėra; lyginama su {{used}}.",
+      "repositoryCount_one": "{{displayCount}} saugykla",
+      "repositoryCount_few": "{{displayCount}} saugyklos",
+      "repositoryCount_many": "{{displayCount}} saugyklų",
+      "repositoryCount_other": "{{displayCount}} saugyklų"
     },
     "autoApprove": {
       "title": "Automatinis tvirtinimas",

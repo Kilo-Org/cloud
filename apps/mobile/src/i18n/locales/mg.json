@@ -3059,7 +3059,12 @@
       "commentUnapplied": "Tsy mifanaraka amin'ny diff farany intsony ity fanehoan-kevitra ity. Esory na havaozy izy alohan'ny handefasana.",
       "commentUnverified": "Tsy voamarina tamin'ny diff farany ity fanehoan-kevitra ity.",
       "commentsNotApplied": "Esory na havaozy ny fanehoan-kevitra tsy mifanaraka amin'ny diff farany intsony alohan'ny handefasana.",
-      "commentsUnverified": "Tsy voamarina tamin'ny diff farany ny fanehoan-kevitra rehetra. Andramo indray alohan'ny handefasana."
+      "commentsUnverified": "Tsy voamarina tamin'ny diff farany ny fanehoan-kevitra rehetra. Andramo indray alohan'ny handefasana.",
+      "baseBranch": "Sampana fototra: {{branch}}",
+      "repositoryCount": "{{displayCount}} fitahirizana",
+      "baseRefFallback": "Tsy misy intsony ny sampana fototra {{requested}}; ampitahaina amin'ny {{used}}.",
+      "repositoryCount_one": "{{displayCount}} fitahirizana",
+      "repositoryCount_other": "{{displayCount}} fitahirizana"
     },
     "autoApprove": {
       "title": "Fankatoavana ho azy",

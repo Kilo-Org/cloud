@@ -2497,7 +2497,12 @@
       "commentUnapplied": "Bu yorum artık en son diff ile eşleşmiyor. Göndermeden önce kaldır veya güncelle.",
       "commentUnverified": "Bu yorum en son diff ile karşılaştırılamadı.",
       "commentsNotApplied": "Göndermeden önce artık en son diff ile eşleşmeyen yorumları kaldır veya güncelle.",
-      "commentsUnverified": "Tüm yorumlar en son diff ile karşılaştırılamadı. Göndermeden önce tekrar dene."
+      "commentsUnverified": "Tüm yorumlar en son diff ile karşılaştırılamadı. Göndermeden önce tekrar dene.",
+      "baseBranch": "Temel dal: {{branch}}",
+      "repositoryCount": "{{displayCount}} depo",
+      "baseRefFallback": "Temel dal {{requested}} artık mevcut değil; {{used}} ile karşılaştırılıyor.",
+      "repositoryCount_one": "{{displayCount}} depo",
+      "repositoryCount_other": "{{displayCount}} depo"
     },
     "autoApprove": {
       "title": "Otomatik onayla",

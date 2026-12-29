@@ -3059,7 +3059,12 @@
       "commentUnapplied": "Den här kommentaren matchar inte längre den senaste diffen. Ta bort den eller uppdatera den innan du skickar.",
       "commentUnverified": "Det gick inte att kontrollera den här kommentaren mot den senaste diffen.",
       "commentsNotApplied": "Ta bort eller uppdatera kommentarer som inte längre matchar den senaste diffen innan du skickar.",
-      "commentsUnverified": "Det gick inte att kontrollera alla kommentarer mot den senaste diffen. Försök igen innan du skickar."
+      "commentsUnverified": "Det gick inte att kontrollera alla kommentarer mot den senaste diffen. Försök igen innan du skickar.",
+      "baseBranch": "Basgren: {{branch}}",
+      "repositoryCount": "{{displayCount}} arkiv",
+      "baseRefFallback": "Basgrenen {{requested}} finns inte längre; jämför med {{used}}.",
+      "repositoryCount_one": "{{displayCount}} arkiv",
+      "repositoryCount_other": "{{displayCount}} arkiv"
     },
     "autoApprove": {
       "title": "Automatiskt godkännande",

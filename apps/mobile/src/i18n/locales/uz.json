@@ -3059,7 +3059,12 @@
       "commentUnapplied": "Bu izoh endi so'nggi diffga mos kelmaydi. Yuborishdan oldin uni o'chiring yoki yangilang.",
       "commentUnverified": "Ushbu izohni so'nggi diff bilan tekshirib bo'lmadi.",
       "commentsNotApplied": "Yuborishdan oldin so'nggi diffga endi mos kelmaydigan izohlarni o'chiring yoki yangilang.",
-      "commentsUnverified": "Barcha izohlarni so'nggi diff bilan tekshirib bo'lmadi. Yuborishdan oldin qayta urinib ko'ring."
+      "commentsUnverified": "Barcha izohlarni so'nggi diff bilan tekshirib bo'lmadi. Yuborishdan oldin qayta urinib ko'ring.",
+      "baseBranch": "Asosiy tarmoq: {{branch}}",
+      "repositoryCount": "{{displayCount}} ta repozitoriy",
+      "baseRefFallback": "Asosiy tarmoq {{requested}} endi mavjud emas; {{used}} bilan taqqoslanmoqda.",
+      "repositoryCount_one": "{{displayCount}} ta repozitoriy",
+      "repositoryCount_other": "{{displayCount}} ta repozitoriy"
     },
     "autoApprove": {
       "title": "Avtomatik tasdiqlash",

@@ -3059,7 +3059,12 @@
       "commentUnapplied": "Este comentario xa non coincide co último diff. Elimínao ou actualízao antes de envialo.",
       "commentUnverified": "Non se puido comprobar este comentario co último diff.",
       "commentsNotApplied": "Elimina ou actualiza os comentarios que xa non coincidan co último diff antes de enviar.",
-      "commentsUnverified": "Non se puideron comprobar todos os comentarios co último diff. Téntao de novo antes de enviar."
+      "commentsUnverified": "Non se puideron comprobar todos os comentarios co último diff. Téntao de novo antes de enviar.",
+      "baseBranch": "Rama base: {{branch}}",
+      "repositoryCount": "{{displayCount}} repositorios",
+      "baseRefFallback": "A rama base {{requested}} xa non existe; comparando con {{used}}.",
+      "repositoryCount_one": "{{displayCount}} repositorio",
+      "repositoryCount_other": "{{displayCount}} repositorios"
     },
     "autoApprove": {
       "title": "Aprobación automática",

@@ -3059,7 +3059,12 @@
       "commentUnapplied": "Kua kore tēnei tākupu e hāngai ana ki te rerekētanga hou rawa. Tangohia, whakahoutia rānei i mua i te tuku.",
       "commentUnverified": "Kāore i taea te whakataurite i tēnei tākupu ki te rerekētanga hou rawa.",
       "commentsNotApplied": "Tangohia, whakahoutia rānei ngā tākupu kua kore e hāngai ana ki te rerekētanga hou rawa i mua i te tuku.",
-      "commentsUnverified": "Kāore i taea te whakataurite i ngā tākupu katoa ki te rerekētanga hou rawa. Whakamātau anō i mua i te tuku."
+      "commentsUnverified": "Kāore i taea te whakataurite i ngā tākupu katoa ki te rerekētanga hou rawa. Whakamātau anō i mua i te tuku.",
+      "baseBranch": "Peka tūāpapa: {{branch}}",
+      "repositoryCount": "{{displayCount}} pūranga",
+      "baseRefFallback": "Kua kore e noho te peka tūāpapa {{requested}}; e whakatauritea ana ki {{used}}.",
+      "repositoryCount_one": "{{displayCount}} pūranga",
+      "repositoryCount_other": "{{displayCount}} pūranga"
     },
     "autoApprove": {
       "title": "Whakaae aunoa",

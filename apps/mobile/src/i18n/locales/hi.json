@@ -2446,7 +2446,12 @@
       "commentUnapplied": "यह टिप्पणी अब नवीनतम डिफ़ से मेल नहीं खाती। भेजने से पहले इसे हटाएँ या अपडेट करें।",
       "commentUnverified": "इस टिप्पणी को नवीनतम डिफ़ के साथ जाँचा नहीं जा सका।",
       "commentsNotApplied": "भेजने से पहले ऐसी टिप्पणियाँ हटाएँ या अपडेट करें जो अब नवीनतम डिफ़ से मेल नहीं खातीं।",
-      "commentsUnverified": "सभी टिप्पणियों को नवीनतम डिफ़ के साथ जाँचा नहीं जा सका। भेजने से पहले फिर से कोशिश करें।"
+      "commentsUnverified": "सभी टिप्पणियों को नवीनतम डिफ़ के साथ जाँचा नहीं जा सका। भेजने से पहले फिर से कोशिश करें।",
+      "baseBranch": "आधार ब्रांच: {{branch}}",
+      "repositoryCount": "{{displayCount}} रिपॉज़िटरी",
+      "baseRefFallback": "आधार ब्रांच {{requested}} अब मौजूद नहीं है। इसकी तुलना {{used}} से की जा रही है।",
+      "repositoryCount_one": "{{displayCount}} रिपॉज़िटरी",
+      "repositoryCount_other": "{{displayCount}} रिपॉज़िटरी"
     },
     "suggestion": {
       "dismiss": "सुझाव खारिज करें",

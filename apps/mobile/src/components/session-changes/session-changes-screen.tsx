@@ -32,6 +32,7 @@ import { clearDraft, saveDraft, sessionChangesReviewDraftKey } from '@/lib/persi
 import { parseTimestamp } from '@/lib/utils';
 import { useDraftFlushOnBackground } from '@/lib/persist/use-draft-flush';
 import { useFencedDraftLoad } from '@/lib/persist/use-draft-load';
+import { getSessionChangesComparisonMeta } from '@/lib/session-changes';
 import {
   EMPTY_SESSION_CHANGES_DRAFT,
   isSessionChangesDraftForScope,
@@ -311,6 +312,7 @@ function SessionChangesScreenContent({
     eyebrow = { kind: 'held' };
   }
   const eyebrowProps = eyebrowHeaderProps(eyebrow);
+  const comparisonMeta = useMemo(() => getSessionChangesComparisonMeta(snapshot), [snapshot]);
 
   return (
     <View className="flex-1 bg-background" testID="session-changes-screen">
@@ -399,6 +401,8 @@ function SessionChangesScreenContent({
             }}
             files={snapshot?.files ?? []}
             truncated={snapshot?.truncated ?? false}
+            snapshot={snapshot}
+            comparisonMeta={comparisonMeta}
             refreshing={refreshing}
             onRefresh={refresh}
             openFile={openFile}

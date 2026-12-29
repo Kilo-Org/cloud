@@ -3059,7 +3059,12 @@
       "commentUnapplied": "Wannan sharhin bai ƙara dacewa da sabon bambancin ba. Cire shi ko sabunta shi kafin aika.",
       "commentUnverified": "An kasa duba wannan sharhi a kan sabon bambancin.",
       "commentsNotApplied": "Cire ko sabunta sharhunan da ba su ƙara dacewa da sabon bambancin ba kafin aika.",
-      "commentsUnverified": "An kasa duba dukan sharhunan a kan sabon bambancin. Sake gwadawa kafin aika."
+      "commentsUnverified": "An kasa duba dukan sharhunan a kan sabon bambancin. Sake gwadawa kafin aika.",
+      "baseBranch": "Reshen tushe: {{branch}}",
+      "repositoryCount": "{{displayCount}} ma'ajiyoyi",
+      "baseRefFallback": "Reshen tushe {{requested}} ya daina wanzuwa; ana kwatantawa da {{used}}.",
+      "repositoryCount_one": "{{displayCount}} ma'ajiya",
+      "repositoryCount_other": "{{displayCount}} ma'ajiyoyi"
     },
     "autoApprove": {
       "title": "Amincewa ta atomatik",

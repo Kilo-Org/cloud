@@ -3239,7 +3239,15 @@
       "commentUnapplied": "Dan il-kumment m'għadux jaqbel mad-diff l-aktar reċenti. Neħħih jew aġġornah qabel ma tibgħat.",
       "commentUnverified": "Ma setax jiġi ċċekkjat dan il-kumment mad-diff l-aktar reċenti.",
       "commentsNotApplied": "Neħħi jew aġġorna l-kummenti li m'għadhomx jaqblu mad-diff l-aktar reċenti qabel ma tibgħat.",
-      "commentsUnverified": "Ma setgħux jiġu ċċekkjati l-kummenti kollha mad-diff l-aktar reċenti. Erġa' pprova qabel ma tibgħat."
+      "commentsUnverified": "Ma setgħux jiġu ċċekkjati l-kummenti kollha mad-diff l-aktar reċenti. Erġa' pprova qabel ma tibgħat.",
+      "baseBranch": "Fergħa bażi: {{branch}}",
+      "repositoryCount": "{{displayCount}} repożitorji",
+      "baseRefFallback": "Il-fergħa bażi {{requested}} ma għadhiex teżisti; qed tiġi mqabbla ma' {{used}}.",
+      "repositoryCount_one": "{{displayCount}} repożitorju",
+      "repositoryCount_two": "{{displayCount}} repożitorji",
+      "repositoryCount_few": "{{displayCount}} repożitorji",
+      "repositoryCount_many": "{{displayCount}} repożitorji",
+      "repositoryCount_other": "{{displayCount}} repożitorji"
     },
     "autoApprove": {
       "title": "Approvazzjoni awtomatika",

@@ -2497,7 +2497,12 @@
       "commentUnapplied": "Dieser Kommentar passt nicht mehr zum neuesten Diff. Entferne oder aktualisiere ihn, bevor du sendest.",
       "commentUnverified": "Dieser Kommentar konnte nicht mit dem neuesten Diff abgeglichen werden.",
       "commentsNotApplied": "Entferne oder aktualisiere Kommentare, die nicht mehr zum neuesten Diff passen, bevor du sendest.",
-      "commentsUnverified": "Nicht alle Kommentare konnten mit dem neuesten Diff abgeglichen werden. Versuche es erneut, bevor du sendest."
+      "commentsUnverified": "Nicht alle Kommentare konnten mit dem neuesten Diff abgeglichen werden. Versuche es erneut, bevor du sendest.",
+      "baseBranch": "Basis-Branch: {{branch}}",
+      "repositoryCount": "{{displayCount}} Repositories",
+      "baseRefFallback": "Der Basis-Branch {{requested}} existiert nicht mehr; verglichen wird mit {{used}}.",
+      "repositoryCount_one": "{{displayCount}} Repository",
+      "repositoryCount_other": "{{displayCount}} Repositories"
     },
     "autoApprove": {
       "title": "Automatisch genehmigen",

@@ -3299,7 +3299,16 @@
       "commentUnapplied": "Nid yw'r sylw hwn yn cyfateb i'r diff diweddaraf mwyach. Tynnwch ef neu diweddarwch ef cyn anfon.",
       "commentUnverified": "Methu gwirio'r sylw hwn yn erbyn y diff diweddaraf.",
       "commentsNotApplied": "Tynnwch neu ddiweddarwch sylwadau nad ydynt yn cyfateb i'r diff diweddaraf mwyach cyn anfon.",
-      "commentsUnverified": "Methu gwirio'r holl sylwadau yn erbyn y diff diweddaraf. Ceisiwch eto cyn anfon."
+      "commentsUnverified": "Methu gwirio'r holl sylwadau yn erbyn y diff diweddaraf. Ceisiwch eto cyn anfon.",
+      "baseBranch": "Cangen sylfaen: {{branch}}",
+      "repositoryCount": "{{displayCount}} o ystorfeydd",
+      "baseRefFallback": "Nid yw'r gangen sylfaen {{requested}} yn bodoli mwyach; yn cymharu â {{used}}.",
+      "repositoryCount_zero": "{{displayCount}} o ystorfeydd",
+      "repositoryCount_one": "{{displayCount}} ystorfa",
+      "repositoryCount_two": "{{displayCount}} o ystorfeydd",
+      "repositoryCount_few": "{{displayCount}} o ystorfeydd",
+      "repositoryCount_many": "{{displayCount}} o ystorfeydd",
+      "repositoryCount_other": "{{displayCount}} o ystorfeydd"
     },
     "autoApprove": {
       "title": "Cymeradwyo'n awtomatig",

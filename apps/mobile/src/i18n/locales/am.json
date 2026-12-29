@@ -3059,7 +3059,12 @@
       "commentUnapplied": "ይህ አስተያየት ከአሁኑ የቅርብ ጊዜ ልዩነት ጋር አይዛመድም። ከመላክ በፊት ያስወግዱት ወይም ያዘምኑት።",
       "commentUnverified": "ይህን አስተያየት ከቅርብ ጊዜው ልዩነት ጋር መፈተሽ አልተቻለም።",
       "commentsNotApplied": "ከቅርብ ጊዜው ልዩነት ጋር የማይዛመዱ አስተያየቶችን ከመላክ በፊት ያስወግዱ ወይም ያዘምኑ።",
-      "commentsUnverified": "ሁሉንም አስተያየቶች ከቅርብ ጊዜው ልዩነት ጋር መፈተሽ አልተቻለም። ከመላክ በፊት እንደገና ይሞክሩ።"
+      "commentsUnverified": "ሁሉንም አስተያየቶች ከቅርብ ጊዜው ልዩነት ጋር መፈተሽ አልተቻለም። ከመላክ በፊት እንደገና ይሞክሩ።",
+      "baseBranch": "የመሠረት ቅርንጫፍ፦ {{branch}}",
+      "repositoryCount": "{{displayCount}} ማከማቻዎች",
+      "baseRefFallback": "የመሠረት ቅርንጫፍ {{requested}} ከእንግዲህ አይገኝም፤ ከ{{used}} ጋር በማነጻጸር ላይ ነው።",
+      "repositoryCount_one": "{{displayCount}} ማከማቻ",
+      "repositoryCount_other": "{{displayCount}} ማከማቻዎች"
     },
     "autoApprove": {
       "title": "ራስ-ሰር ማጽደቅ",

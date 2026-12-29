@@ -3059,7 +3059,12 @@
       "commentUnapplied": "Faalladan mar dambe kuma habboona farqiga ugu dambeeyay. Ka saar ama cusboonaysii ka hor inta aan la dirin.",
       "commentUnverified": "Faalladan laguma hubin karin farqiga ugu dambeeyay.",
       "commentsNotApplied": "Ka saar ama cusboonaysii faallooyinka aan mar dambe ku habboonayn farqiga ugu dambeeyay ka hor inta aan la dirin.",
-      "commentsUnverified": "Faallooyinka oo dhan laguma hubin karin farqiga ugu dambeeyay. Mar kale isku day ka hor inta aan la dirin."
+      "commentsUnverified": "Faallooyinka oo dhan laguma hubin karin farqiga ugu dambeeyay. Mar kale isku day ka hor inta aan la dirin.",
+      "baseBranch": "Laanta aasaasiga ah: {{branch}}",
+      "repositoryCount": "{{displayCount}} kayd",
+      "baseRefFallback": "Laanta aasaasiga ah {{requested}} hadda ma jirto; waxaa la barbardhigayaa {{used}}.",
+      "repositoryCount_one": "{{displayCount}} kayd",
+      "repositoryCount_other": "{{displayCount}} kayd"
     },
     "autoApprove": {
       "title": "Oggolaansho otomaatig ah",

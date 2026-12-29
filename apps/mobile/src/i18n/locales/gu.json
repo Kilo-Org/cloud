@@ -3059,7 +3059,12 @@
       "commentUnapplied": "આ ટિપ્પણી હવે નવીનતમ ડિફ સાથે મેળ ખાતી નથી. મોકલતા પહેલાં તેને દૂર કરો અથવા અપડેટ કરો.",
       "commentUnverified": "આ ટિપ્પણીને નવીનતમ ડિફ સામે તપાસી શકાઈ નહીં.",
       "commentsNotApplied": "મોકલતા પહેલાં એવી ટિપ્પણીઓ દૂર કરો અથવા અપડેટ કરો જે હવે નવીનતમ ડિફ સાથે મેળ ખાતી નથી.",
-      "commentsUnverified": "બધી ટિપ્પણીઓને નવીનતમ ડિફ સામે તપાસી શકાઈ નહીં. મોકલતા પહેલાં ફરી પ્રયાસ કરો."
+      "commentsUnverified": "બધી ટિપ્પણીઓને નવીનતમ ડિફ સામે તપાસી શકાઈ નહીં. મોકલતા પહેલાં ફરી પ્રયાસ કરો.",
+      "baseBranch": "બેઝ બ્રાન્ચ: {{branch}}",
+      "repositoryCount": "{{displayCount}} રિપોઝિટરીઓ",
+      "baseRefFallback": "બેઝ બ્રાન્ચ {{requested}} હવે અસ્તિત્વમાં નથી; {{used}} સાથે તુલના કરી રહ્યા છે.",
+      "repositoryCount_one": "{{displayCount}} રિપોઝિટરી",
+      "repositoryCount_other": "{{displayCount}} રિપોઝિટરીઓ"
     },
     "autoApprove": {
       "title": "સ્વતઃ મંજૂરી",

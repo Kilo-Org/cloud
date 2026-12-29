@@ -2465,7 +2465,11 @@
       "commentUnapplied": "此评论不再与最新差异匹配。发送前请将其移除或更新。",
       "commentUnverified": "无法对照最新差异检查此评论。",
       "commentsNotApplied": "发送前，请移除或更新不再与最新差异匹配的评论。",
-      "commentsUnverified": "无法对照最新差异检查所有评论。发送前请重试。"
+      "commentsUnverified": "无法对照最新差异检查所有评论。发送前请重试。",
+      "baseBranch": "基础分支：{{branch}}",
+      "repositoryCount": "{{displayCount}} 个仓库",
+      "baseRefFallback": "基础分支 {{requested}} 已不存在，正在与 {{used}} 进行比较。",
+      "repositoryCount_other": "{{displayCount}} 个仓库"
     },
     "autoApprove": {
       "title": "自动批准",

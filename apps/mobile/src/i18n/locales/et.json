@@ -3059,7 +3059,12 @@
       "commentUnapplied": "See kommentaar ei ühti enam uusima diffiga. Enne saatmist eemalda see või uuenda seda.",
       "commentUnverified": "Seda kommentaari ei õnnestunud uusima diffi vastu kontrollida.",
       "commentsNotApplied": "Enne saatmist eemalda või uuenda kommentaarid, mis ei ühti enam uusima diffiga.",
-      "commentsUnverified": "Kõiki kommentaare ei õnnestunud uusima diffi vastu kontrollida. Enne saatmist proovi uuesti."
+      "commentsUnverified": "Kõiki kommentaare ei õnnestunud uusima diffi vastu kontrollida. Enne saatmist proovi uuesti.",
+      "baseBranch": "Põhiharu: {{branch}}",
+      "repositoryCount": "{{displayCount}} repositooriumi",
+      "baseRefFallback": "Põhiharu {{requested}} ei ole enam olemas; võrdlemiseks kasutatakse haru {{used}}.",
+      "repositoryCount_one": "{{displayCount}} repositoorium",
+      "repositoryCount_other": "{{displayCount}} repositooriumi"
     },
     "autoApprove": {
       "title": "Automaatne kinnitamine",

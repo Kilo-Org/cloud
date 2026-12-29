@@ -2633,7 +2633,16 @@
       "commentUnapplied": "لم يعد هذا التعليق مطابقًا لأحدث فروقات. أزله أو حدّثه قبل الإرسال.",
       "commentUnverified": "تعذّر التحقق من هذا التعليق مقابل أحدث فروقات.",
       "commentsNotApplied": "أزل التعليقات التي لم تعد مطابقة لأحدث فروقات أو حدّثها قبل الإرسال.",
-      "commentsUnverified": "تعذّر التحقق من جميع التعليقات مقابل أحدث فروقات. أعد المحاولة قبل الإرسال."
+      "commentsUnverified": "تعذّر التحقق من جميع التعليقات مقابل أحدث فروقات. أعد المحاولة قبل الإرسال.",
+      "baseBranch": "الفرع الأساسي: {{branch}}",
+      "repositoryCount": "{{displayCount}} مستودعات",
+      "baseRefFallback": "الفرع الأساسي {{requested}} لم يعد موجودًا؛ تتم المقارنة مع {{used}}.",
+      "repositoryCount_zero": "{{displayCount}} مستودعات",
+      "repositoryCount_one": "{{displayCount}} مستودع",
+      "repositoryCount_two": "{{displayCount}} مستودعان",
+      "repositoryCount_few": "{{displayCount}} مستودعات",
+      "repositoryCount_many": "{{displayCount}} مستودعًا",
+      "repositoryCount_other": "{{displayCount}} مستودع"
     },
     "autoApprove": {
       "title": "الموافقة التلقائية",

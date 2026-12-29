@@ -3119,7 +3119,13 @@
       "commentUnapplied": "Ovaj komentar više ne odgovara najnovijem diffu. Ukloni ga ili ažuriraj prije slanja.",
       "commentUnverified": "Nije moguće provjeriti ovaj komentar u odnosu na najnoviji diff.",
       "commentsNotApplied": "Ukloni ili ažuriraj komentare koji više ne odgovaraju najnovijem diffu prije slanja.",
-      "commentsUnverified": "Nije moguće provjeriti sve komentare u odnosu na najnoviji diff. Pokušaj ponovo prije slanja."
+      "commentsUnverified": "Nije moguće provjeriti sve komentare u odnosu na najnoviji diff. Pokušaj ponovo prije slanja.",
+      "baseBranch": "Osnovna grana: {{branch}}",
+      "repositoryCount": "{{displayCount}} repozitorija",
+      "baseRefFallback": "Osnovna grana {{requested}} više ne postoji; poredi se s {{used}}.",
+      "repositoryCount_one": "{{displayCount}} repozitorij",
+      "repositoryCount_few": "{{displayCount}} repozitorija",
+      "repositoryCount_other": "{{displayCount}} repozitorija"
     },
     "autoApprove": {
       "title": "Automatsko odobravanje",

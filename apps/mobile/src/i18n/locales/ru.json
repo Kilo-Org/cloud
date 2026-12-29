@@ -2565,7 +2565,14 @@
       "commentUnapplied": "Этот комментарий больше не совпадает с последним диффом. Удалите или обновите его перед отправкой.",
       "commentUnverified": "Не удалось сверить этот комментарий с последним диффом.",
       "commentsNotApplied": "Перед отправкой удалите или обновите комментарии, которые больше не совпадают с последним диффом.",
-      "commentsUnverified": "Не удалось сверить все комментарии с последним диффом. Повторите попытку перед отправкой."
+      "commentsUnverified": "Не удалось сверить все комментарии с последним диффом. Повторите попытку перед отправкой.",
+      "baseBranch": "Базовая ветка: {{branch}}",
+      "repositoryCount": "{{displayCount}} репозиториев",
+      "baseRefFallback": "Базовая ветка {{requested}} больше не существует; сравнение выполняется с {{used}}.",
+      "repositoryCount_one": "{{displayCount}} репозиторий",
+      "repositoryCount_few": "{{displayCount}} репозитория",
+      "repositoryCount_many": "{{displayCount}} репозиториев",
+      "repositoryCount_other": "{{displayCount}} репозитория"
     },
     "autoApprove": {
       "title": "Автоодобрение",

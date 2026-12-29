@@ -3059,7 +3059,12 @@
       "commentUnapplied": "Le khamentsi ayisafani ne-diff yakamuva. Yisuse noma uyibuyekeze ngaphambi kokuthumela.",
       "commentUnverified": "Asikwazanga ukuhlola le khamentsi ngokumelene ne-diff yakamuva.",
       "commentsNotApplied": "Susa noma buyekeza amakhamentsi angasafani ne-diff yakamuva ngaphambi kokuthumela.",
-      "commentsUnverified": "Asikwazanga ukuhlola wonke amakhamentsi ngokumelene ne-diff yakamuva. Zama futhi ngaphambi kokuthumela."
+      "commentsUnverified": "Asikwazanga ukuhlola wonke amakhamentsi ngokumelene ne-diff yakamuva. Zama futhi ngaphambi kokuthumela.",
+      "baseBranch": "Igatsha lesisekelo: {{branch}}",
+      "repositoryCount": "{{displayCount}} amarepository",
+      "baseRefFallback": "Igatsha lesisekelo {{requested}} alisasekho; kuqhathaniswa ne-{{used}}.",
+      "repositoryCount_one": "{{displayCount}} irepository",
+      "repositoryCount_other": "{{displayCount}} amarepository"
     },
     "autoApprove": {
       "title": "Ukuvumela okuzenzakalelayo",

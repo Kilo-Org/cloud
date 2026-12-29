@@ -3059,7 +3059,12 @@
       "commentUnapplied": "Bu şərh artıq ən son diff-ə uyğun gəlmir. Göndərməzdən əvvəl onu sil və ya yenilə.",
       "commentUnverified": "Bu şərh ən son diff ilə yoxlana bilmədi.",
       "commentsNotApplied": "Göndərməzdən əvvəl artıq ən son diff-ə uyğun gəlməyən şərhləri sil və ya yenilə.",
-      "commentsUnverified": "Bütün şərhləri ən son diff ilə yoxlamaq mümkün olmadı. Göndərməzdən əvvəl yenidən cəhd et."
+      "commentsUnverified": "Bütün şərhləri ən son diff ilə yoxlamaq mümkün olmadı. Göndərməzdən əvvəl yenidən cəhd et.",
+      "baseBranch": "Baza budağı: {{branch}}",
+      "repositoryCount": "{{displayCount}} repozitoriya",
+      "baseRefFallback": "Baza budağı {{requested}} artıq mövcud deyil; {{used}} ilə müqayisə edilir.",
+      "repositoryCount_one": "{{displayCount}} repozitoriya",
+      "repositoryCount_other": "{{displayCount}} repozitoriya"
     },
     "autoApprove": {
       "title": "Avtomatik təsdiq",

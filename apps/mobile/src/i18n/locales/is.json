@@ -3059,7 +3059,12 @@
       "commentUnapplied": "Þessi athugasemd passar ekki lengur við nýjasta diffið. Fjarlægðu hana eða uppfærðu hana áður en þú sendir.",
       "commentUnverified": "Ekki tókst að athuga þessa athugasemd miðað við nýjasta diffið.",
       "commentsNotApplied": "Fjarlægðu eða uppfærðu athugasemdir sem passa ekki lengur við nýjasta diffið áður en þú sendir.",
-      "commentsUnverified": "Ekki tókst að athuga allar athugasemdir miðað við nýjasta diffið. Reyndu aftur áður en þú sendir."
+      "commentsUnverified": "Ekki tókst að athuga allar athugasemdir miðað við nýjasta diffið. Reyndu aftur áður en þú sendir.",
+      "baseBranch": "Grunngrein: {{branch}}",
+      "repositoryCount": "{{displayCount}} geymslur",
+      "baseRefFallback": "Grunngreinin {{requested}} er ekki lengur til; borið er saman við {{used}}.",
+      "repositoryCount_one": "{{displayCount}} geymsla",
+      "repositoryCount_other": "{{displayCount}} geymslur"
     },
     "autoApprove": {
       "title": "Sjálfvirk samþykkt",

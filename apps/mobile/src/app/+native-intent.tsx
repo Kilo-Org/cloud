@@ -419,6 +419,15 @@ export function redirectSystemPath({
     if (sessionChangesReviewFixture) {
       return `/(auth)/session-changes-review-fixture?state=${sessionChangesReviewFixture[1]}`;
     }
+    // Dev-only Session Changes comparison metadata states
+    // (`kiloapp:///dev/session-changes-header-fixture/<state>`).
+    const sessionChangesHeaderFixture =
+      /(?:^|\/)dev\/session-changes-header-fixture\/(base-branch|multi-repo|fallback|empty-fallback)\/?$/.exec(
+        path
+      );
+    if (sessionChangesHeaderFixture) {
+      return `/(auth)/session-changes-header-fixture?state=${sessionChangesHeaderFixture[1]}`;
+    }
     // Dev-only Kilo Pass subscription states (`kiloapp:///dev/kilo-pass-fixture/<state>`):
     // each link opens one fixed screen state without a backend.
     const kiloPassFixture =

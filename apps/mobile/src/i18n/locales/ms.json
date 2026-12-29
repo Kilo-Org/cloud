@@ -3005,7 +3005,11 @@
       "commentUnapplied": "Komen ini tidak lagi sepadan dengan diff terkini. Buangnya atau kemas kininya sebelum menghantar.",
       "commentUnverified": "Tidak dapat menyemak komen ini terhadap diff terkini.",
       "commentsNotApplied": "Buang atau kemas kini komen yang tidak lagi sepadan dengan diff terkini sebelum menghantar.",
-      "commentsUnverified": "Tidak dapat menyemak semua komen terhadap diff terkini. Cuba semula sebelum menghantar."
+      "commentsUnverified": "Tidak dapat menyemak semua komen terhadap diff terkini. Cuba semula sebelum menghantar.",
+      "baseBranch": "Cabang asas: {{branch}}",
+      "repositoryCount": "{{displayCount}} repositori",
+      "baseRefFallback": "Cabang asas {{requested}} tidak lagi wujud; membandingkan dengan {{used}}.",
+      "repositoryCount_other": "{{displayCount}} repositori"
     },
     "autoApprove": {
       "title": "Lulus automatik",

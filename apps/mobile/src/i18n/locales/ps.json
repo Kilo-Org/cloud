@@ -3059,7 +3059,12 @@
       "commentUnapplied": "دا تبصره نور د وروستي توپیر سره سمون نه لري. د لېږلو دمخه یې لرې کړئ یا یې تازه کړئ.",
       "commentUnverified": "دا تبصره د وروستي توپیر سره ونه پرتله شوه.",
       "commentsNotApplied": "د لېږلو دمخه هغه تبصرې چې نور د وروستي توپیر سره سمون نه لري، لرې یا تازه کړئ.",
-      "commentsUnverified": "د ټولو تبصرو د وروستي توپیر سره کتنه ونه شوه. د لېږلو دمخه بیا هڅه وکړئ."
+      "commentsUnverified": "د ټولو تبصرو د وروستي توپیر سره کتنه ونه شوه. د لېږلو دمخه بیا هڅه وکړئ.",
+      "baseBranch": "بنسټیزه څانګه: {{branch}}",
+      "repositoryCount": "{{displayCount}} ذخیرې",
+      "baseRefFallback": "بنسټیزه څانګه {{requested}} نوره شتون نه لري؛ له {{used}} سره پرتله کېږي.",
+      "repositoryCount_one": "{{displayCount}} ذخیره",
+      "repositoryCount_other": "{{displayCount}} ذخیرې"
     },
     "autoApprove": {
       "title": "اتوماتیک تصویب",

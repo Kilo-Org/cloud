@@ -3059,7 +3059,12 @@
       "commentUnapplied": "یہ تبصرہ اب تازہ ترین ڈف سے میل نہیں کھاتا۔ بھیجنے سے پہلے اسے ہٹائیں یا اپ ڈیٹ کریں۔",
       "commentUnverified": "اس تبصرے کو تازہ ترین ڈف کے مطابق نہیں جانچا جا سکا۔",
       "commentsNotApplied": "بھیجنے سے پہلے وہ تبصرے ہٹائیں یا اپ ڈیٹ کریں جو اب تازہ ترین ڈف سے میل نہیں کھاتے۔",
-      "commentsUnverified": "تمام تبصروں کو تازہ ترین ڈف کے مطابق نہیں جانچا جا سکا۔ بھیجنے سے پہلے دوبارہ کوشش کریں۔"
+      "commentsUnverified": "تمام تبصروں کو تازہ ترین ڈف کے مطابق نہیں جانچا جا سکا۔ بھیجنے سے پہلے دوبارہ کوشش کریں۔",
+      "baseBranch": "بنیادی برانچ: {{branch}}",
+      "repositoryCount": "{{displayCount}} ریپوزٹریاں",
+      "baseRefFallback": "بنیادی برانچ {{requested}} اب موجود نہیں؛ موازنہ {{used}} کے ساتھ کیا جا رہا ہے۔",
+      "repositoryCount_one": "{{displayCount}} ریپوزٹری",
+      "repositoryCount_other": "{{displayCount}} ریپوزٹریاں"
     },
     "autoApprove": {
       "title": "خودکار منظوری",

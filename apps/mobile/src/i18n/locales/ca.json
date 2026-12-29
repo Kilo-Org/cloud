@@ -3119,7 +3119,13 @@
       "commentUnapplied": "Aquest comentari ja no coincideix amb el diff més recent. Elimina'l o actualitza'l abans d'enviar.",
       "commentUnverified": "No s'ha pogut comprovar aquest comentari amb el diff més recent.",
       "commentsNotApplied": "Elimina o actualitza els comentaris que ja no coincideixen amb el diff més recent abans d'enviar.",
-      "commentsUnverified": "No s'han pogut comprovar tots els comentaris amb el diff més recent. Torna-ho a provar abans d'enviar."
+      "commentsUnverified": "No s'han pogut comprovar tots els comentaris amb el diff més recent. Torna-ho a provar abans d'enviar.",
+      "baseBranch": "Branca base: {{branch}}",
+      "repositoryCount": "{{displayCount}} repositoris",
+      "baseRefFallback": "La branca base {{requested}} ja no existeix; es compara amb {{used}}.",
+      "repositoryCount_one": "{{displayCount}} repositori",
+      "repositoryCount_many": "{{displayCount}} repositoris",
+      "repositoryCount_other": "{{displayCount}} repositoris"
     },
     "autoApprove": {
       "title": "Aprovació automàtica",

@@ -7,7 +7,12 @@ import {
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import type { ManagerEntry } from '../infisical/client';
 import { hasSecretReferenceSyntax } from '../infisical/reference';
-import { bundleFolder, SHARED_FOLDER_PATH, type Policy } from '../policy/schema';
+import {
+  bundleFolder,
+  INFRA_DRIFT_OVERLAP,
+  SHARED_FOLDER_PATH,
+  type Policy,
+} from '../policy/schema';
 
 /**
  * The automated production safety gates (Step 14, S5), run in STS against the live compiled
@@ -250,11 +255,14 @@ export function readerWorkloads(
   if (folder === SHARED_SECRET_FOLDER_PATH) {
     return [...new Set([...policies.map(policy => policy.workload), ...historicalWorkloads])];
   }
-  const owner = folderOwner(policies, folder);
-  if (owner !== undefined) return [owner.workload];
-  // No current owner: the folder segment is still the only workload that could have read it.
-  const segment = folder.split('/').filter(Boolean)[1];
-  return segment === undefined ? [] : [segment];
+  const owner = folder.split('/').filter(Boolean)[1];
+  if (owner === undefined) return [];
+  const readers = new Set([owner]);
+  if (folder === `/ci/${INFRA_DRIFT_OVERLAP.owner}`) readers.add(INFRA_DRIFT_OVERLAP.reader);
+  for (const policy of policies) {
+    if (bundleFolder(policy).path === folder) readers.add(policy.workload);
+  }
+  return [...readers];
 }
 
 export function gateForOperation(

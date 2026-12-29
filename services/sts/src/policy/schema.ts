@@ -260,8 +260,11 @@ export function githubLegacySubject(identity: GithubIdentity, ref: string): stri
     : `${repository}:environment:${identity.environment}`;
 }
 
-const PRIVATE_DRIFT = 'ci-infra-private-drift';
-const BOUNCER_DRIFT = 'ci-infra-bouncer-drift';
+// Delete evidence must retain both names after the reader moves or retires.
+export const INFRA_DRIFT_OVERLAP = {
+  owner: 'ci-infra-bouncer-drift',
+  reader: 'ci-infra-private-drift',
+} as const;
 
 /**
  * The manager folder a policy's own secrets live in (design 4.2), under the root folder the
@@ -270,7 +273,8 @@ const BOUNCER_DRIFT = 'ci-infra-bouncer-drift';
 export function bundleFolder(policy: Policy): { root: '/ci' | '/workloads'; path: string } {
   const root = policy.identity.kind === 'github-oidc' ? '/ci' : '/workloads';
   // During reader overlap only this pinned job reads another workload's folder.
-  const source = policy.workload === PRIVATE_DRIFT ? BOUNCER_DRIFT : policy.workload;
+  const { owner, reader } = INFRA_DRIFT_OVERLAP;
+  const source = policy.workload === reader ? owner : policy.workload;
   return { root, path: `${root}/${source}` };
 }
 
@@ -697,7 +701,7 @@ export const INFRA_PLAN_POLICIES = [
     maxPerHour: 6,
   },
   {
-    workload: PRIVATE_DRIFT,
+    workload: INFRA_DRIFT_OVERLAP.reader,
     ...INFRA_DRIFT_IDENTITY,
     ...PRIVATE_DRIFT_GRANTS,
   },
@@ -717,7 +721,7 @@ export const INFRA_PLAN_POLICIES = [
     maxPerHour: 6,
   },
   {
-    workload: BOUNCER_DRIFT,
+    workload: INFRA_DRIFT_OVERLAP.owner,
     ...PRIVATE_DRIFT_GRANTS,
     repository: 'Kilo-Org/bouncer',
     repositoryId: '1395255492',

@@ -24,6 +24,7 @@ import {
   hashOrganizationInviteToken,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
+import { invalidateProfileRedirectPathCache } from '@kilocode/web-shared/lib/organizations/profile-redirect-path-cache';
 import { grantEntityCreditForCategory } from '@kilocode/web-shared/lib/promotionalCredits';
 import {
   organizationActionTarget,
@@ -200,6 +201,9 @@ async function enrollOssRow(
       };
     }
     const { organization, inviteToken } = result;
+    if (existingUserId) {
+      invalidateProfileRedirectPathCache(existingUserId);
+    }
 
     const emailTask = async () => {
       try {

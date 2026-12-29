@@ -29686,6 +29686,28 @@
           "concurrently": true,
           "method": "btree",
           "with": {}
+        },
+        "IDX_kilocode_users_next_credit_expiration_at_id": {
+          "name": "IDX_kilocode_users_next_credit_expiration_at_id",
+          "columns": [
+            {
+              "expression": "next_credit_expiration_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"kilocode_users\".\"next_credit_expiration_at\" IS NOT NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {},
@@ -34274,51 +34296,6 @@
           "concurrently": true,
           "method": "btree",
           "with": {}
-        },
-        "IDX_org_mcp_connect_events_org_identity_dec_client_user_created": {
-          "name": "IDX_org_mcp_connect_events_org_identity_dec_client_user_created",
-          "columns": [
-            {
-              "expression": "organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "identity_key",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "decision",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "client",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "kilo_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {
@@ -36198,6 +36175,28 @@
           ],
           "isUnique": false,
           "where": "\"organizations\".\"deleted_at\" IS NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_organizations_next_credit_expiration_at_id": {
+          "name": "IDX_organizations_next_credit_expiration_at_id",
+          "columns": [
+            {
+              "expression": "next_credit_expiration_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"organizations\".\"next_credit_expiration_at\" IS NOT NULL",
           "concurrently": true,
           "method": "btree",
           "with": {}

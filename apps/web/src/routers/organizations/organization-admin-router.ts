@@ -89,6 +89,7 @@ import {
 } from '@kilocode/app-shared/organizations';
 import { isSeatConsumingRoleSql } from '@kilocode/web-shared/lib/organizations/seat-roles';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
+import { invalidateProfileRedirectPathCache } from '@kilocode/web-shared/lib/organizations/profile-redirect-path-cache';
 import { invalidateOrganizationSsoPolicyCache } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
 import { invalidateCreditCategoryStatsCache } from '@/lib/admin/credit-category-stats';
 import { hasVisibleText } from '@kilocode/app-shared/text';
@@ -1914,6 +1915,7 @@ export const organizationAdminRouter = createTRPCRouter({
       addAdminAuditMetadata({ userId, role, added });
 
       if (added) {
+        invalidateProfileRedirectPathCache(userId);
         await createAuditLog({
           organization_id: organizationId,
           action: 'organization.member.admin_add',

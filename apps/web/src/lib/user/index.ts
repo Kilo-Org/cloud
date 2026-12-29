@@ -63,6 +63,7 @@ import {
   resolveSsoAuthorityForDomain,
   type SsoDomainAuthority,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { invalidateProfileRedirectPathCache } from '@kilocode/web-shared/lib/organizations/profile-redirect-path-cache';
 import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 import type {
   UtsAuthMethodObservation,
@@ -1902,6 +1903,9 @@ export async function createOrUpdateUser(
     return txResult;
   }
   const savedUser = txResult.user;
+  if (options.ssoSignup) {
+    invalidateProfileRedirectPathCache(savedUser.id);
+  }
   console.info('[auth] Signup creation outcome', {
     operationId,
     outcome: 'created',

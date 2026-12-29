@@ -6,10 +6,21 @@ import { collectElements, hydratedQueryData } from '@/tests/helpers/react-tree.h
 const ORG_ID = 'test-organization-id';
 const LIST_DATA = { items: [{ sessionId: 'session-1' }] };
 
-const mockCreateTRPCContext = jest.fn<() => Promise<Record<string, unknown>>>();
+const mockCreateTRPCContext =
+  jest.fn<(options?: { resolvedAuth?: unknown }) => Promise<Record<string, unknown>>>();
+const mockGetServerComponentAuth = jest.fn<() => Promise<Record<string, unknown>>>();
 const mockCaptureException = jest.fn();
+let mockRscHeader: string | null = null;
+const mockHeaders = jest.fn(async () => ({
+  get: (name: string) => (name === 'rsc' ? mockRscHeader : null),
+}));
 const mockSessionsPageContent = jest.fn((_props: { organizationId?: string }) => null);
-const mockListQueryOptions = jest.fn((input: unknown) => ({
+type QueryOptionsInput = { signal: AbortSignal };
+type MockQueryOptions = {
+  queryKey: unknown[];
+  queryFn: (context: QueryOptionsInput) => Promise<unknown>;
+};
+const mockListQueryOptions = jest.fn((input: unknown, _options?: unknown): MockQueryOptions => ({
   queryKey: ['cliSessionsV2', 'list', input],
   queryFn: () => Promise.resolve(LIST_DATA),
 }));
@@ -39,12 +50,16 @@ const mockOrganizationByPageLayout = jest.fn((props: LayoutProps) =>
 );
 
 jest.mock('@sentry/nextjs', () => ({ captureException: mockCaptureException }));
+jest.mock('next/headers', () => ({ headers: mockHeaders }));
 jest.mock('@/routers/root-router', () => ({ rootRouter: {} }));
 jest.mock('@trpc/tanstack-react-query', () => ({
   createTRPCOptionsProxy: mockCreateTRPCOptionsProxy,
 }));
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
   createTRPCContext: mockCreateTRPCContext,
+}));
+jest.mock('@/lib/auth/server-component-auth', () => ({
+  getServerComponentAuth: mockGetServerComponentAuth,
 }));
 jest.mock('@/components/organizations/OrganizationByPageLayout', () => ({
   OrganizationByPageLayout: mockOrganizationByPageLayout,
@@ -89,10 +104,13 @@ const expectedInput = {
   includeChildren: false,
   sharedOnly: false,
 };
+const prefetchOptions = { trpc: { abortOnUnmount: true } };
 
 describe('OrganizationSessionsPage prefetch', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockRscHeader = null;
+    mockGetServerComponentAuth.mockResolvedValue({ user: { id: 'user-1' } });
     mockCreateTRPCContext.mockResolvedValue({ user: { id: 'user-1' } });
     mockListQueryOptions.mockImplementation((input: unknown) => ({
       queryKey: ['cliSessionsV2', 'list', input],
@@ -101,11 +119,15 @@ describe('OrganizationSessionsPage prefetch', () => {
     mockLayoutAuth = { organization: { id: ORG_ID }, role: 'owner' };
   });
 
-  it('seeds the organization sessions list on first render', async () => {
+  it('seeds the organization sessions list using the layout-resolved auth', async () => {
     const content = await resolvePage();
 
+    expect(mockGetServerComponentAuth).toHaveBeenCalledTimes(1);
     expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
-    expect(mockListQueryOptions).toHaveBeenCalledWith(expectedInput);
+    expect(mockCreateTRPCContext).toHaveBeenCalledWith({
+      resolvedAuth: { user: { id: 'user-1' } },
+    });
+    expect(mockListQueryOptions).toHaveBeenCalledWith(expectedInput, prefetchOptions);
     expect(hydratedQueryData(content, ['cliSessionsV2', 'list', expectedInput])).toEqual(LIST_DATA);
     const rendered = collectElements(content).find(
       element => element.type === mockSessionsPageContent
@@ -154,6 +176,60 @@ describe('OrganizationSessionsPage prefetch', () => {
     }
   );
 
+  it('skips server prefetch on client RSC navigations', async () => {
+    mockRscHeader = '1';
+
+    const content = await resolvePage();
+
+    expect(mockGetServerComponentAuth).not.toHaveBeenCalled();
+    expect(mockCreateTRPCContext).not.toHaveBeenCalled();
+    expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
+    expect(mockListQueryOptions).not.toHaveBeenCalled();
+    expect(collectElements(content).some(element => element.type === mockSessionsPageContent)).toBe(
+      true
+    );
+    expect(hydratedQueryData(content, ['cliSessionsV2', 'list', expectedInput])).toBeUndefined();
+  });
+
+  it('cancels an in-flight prefetch before dehydration when the timeout elapses', async () => {
+    jest.useFakeTimers();
+    try {
+      let querySignal: AbortSignal | undefined;
+      let aborted = false;
+      mockListQueryOptions.mockReturnValueOnce({
+        queryKey: ['cliSessionsV2', 'list', expectedInput],
+        queryFn: ({ signal }: QueryOptionsInput) => {
+          querySignal = signal;
+          return new Promise((_resolve, reject) => {
+            signal.addEventListener('abort', () => {
+              aborted = true;
+              reject(new Error('aborted'));
+            });
+          });
+        },
+      });
+      const pageElement = await loadPageElement();
+      const contentPromise = resolveContent(pageElement);
+
+      await jest.advanceTimersByTimeAsync(0);
+      expect(querySignal).toBeDefined();
+      expect(querySignal?.aborted).toBe(false);
+
+      await jest.advanceTimersByTimeAsync(1500);
+      const content = await contentPromise;
+
+      expect(aborted).toBe(true);
+      expect(querySignal?.aborted).toBe(true);
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(
+        collectElements(content).some(element => element.type === mockSessionsPageContent)
+      ).toBe(true);
+      expect(hydratedQueryData(content, ['cliSessionsV2', 'list', expectedInput])).toBeUndefined();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('skips prefetch when the timeout elapses before the context resolves', async () => {
     jest.useFakeTimers();
     try {
@@ -175,6 +251,10 @@ describe('OrganizationSessionsPage prefetch', () => {
       resolveContext({ user: { id: 'user-1' } });
       await jest.advanceTimersByTimeAsync(0);
 
+      expect(mockGetServerComponentAuth).toHaveBeenCalledTimes(1);
+      expect(mockCreateTRPCContext).toHaveBeenCalledWith({
+        resolvedAuth: { user: { id: 'user-1' } },
+      });
       expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
       expect(mockCaptureException).not.toHaveBeenCalled();
       expect(

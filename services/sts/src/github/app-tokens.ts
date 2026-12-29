@@ -14,7 +14,8 @@ import {
   fetchWithTimeout,
   readBoundedBody,
 } from '@kilocode/worker-utils';
-import { GITHUB_FETCH_TIMEOUT_MS } from '../constants';
+import { GITHUB_FETCH_TIMEOUT_MS, RATE_LIMITED_DEFAULT_WAIT_MS } from '../constants';
+import { parseRetryAfterMs } from '../retry-after';
 import { currentTraceContext, withTraceRequestInit } from '../trace';
 
 export { GITHUB_API_BASE };
@@ -165,16 +166,10 @@ export type GithubTokenRevocation =
   | { status: 'already_revoked' }
   | GithubUnavailable;
 
-/** A 429 without a readable `Retry-After` still asks STS to wait this long. */
-const RATE_LIMITED_DEFAULT_WAIT_MS = 60_000;
-
 function retryAfterMs(response: Response): number | null {
-  const header = response.headers.get('retry-after');
-  if (header !== null) {
-    const seconds = Number(header);
-    if (Number.isFinite(seconds) && seconds > 0) return seconds * 1000;
-  }
-  return response.status === 429 ? RATE_LIMITED_DEFAULT_WAIT_MS : null;
+  return parseRetryAfterMs(response, {
+    defaultMs: response.status === 429 ? RATE_LIMITED_DEFAULT_WAIT_MS : null,
+  });
 }
 
 function unavailableAnswer(

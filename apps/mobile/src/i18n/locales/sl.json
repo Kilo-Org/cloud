@@ -453,6 +453,18 @@
         "loadFailed": "Te nastavitve ni bilo mogoče naložiti.",
         "personalDescriptionEnabled": "Zahteve, ki jih tvoji ključi BYOK, povezava ChatGPT ali povezava Claude ne morejo izpolniti (omejena hitrost, presežena kvota ali napaka), se nadaljujejo pri lastnih ponudnikih Kila in se zaračunajo na tvoje Kilo kredite.",
         "personalDescriptionDisabled": "Zahteve, ki jih tvoji ključi BYOK, povezava ChatGPT ali povezava Claude ne morejo izpolniti (omejena hitrost, presežena kvota ali napaka), namesto tega vrnejo napako. Tvoji Kilo krediti se zanje nikoli ne uporabijo."
+      },
+      "catalogMode": {
+        "title": "Uporabi ID-je modelov iz kataloga Kilo",
+        "enableTitle": "Želiš za ključ {{provider}} uporabljati ID-je modelov iz kataloga Kilo?",
+        "enableMessage": "Ključ bo omogočal modele iz kataloga Kilo, kot je moonshotai/kimi-k2.6, ID-ji modelov, ki se začnejo z {{prefix}}, pa z njim ne bodo več delovali. Modeli brez ID-ja iz kataloga prek tega ključa ne bodo več na voljo.",
+        "enableConfirm": "Uporabi ID-je modelov iz kataloga",
+        "disableTitle": "Želiš za ključ {{provider}} uporabljati ID-je modelov ponudnika?",
+        "disableMessage": "Ključ ne bo več omogočal modelov iz kataloga Kilo, temveč bo omogočal ID-je modelov, ki se začnejo z {{prefix}}.",
+        "disableOrgMessage": "Ključ ne bo več omogočal modelov iz kataloga Kilo, temveč bo omogočal ID-je modelov, ki se začnejo z {{prefix}}. Organizacijske omejitve modelov in ponudnikov ne veljajo več za zahteve prek tega ključa.",
+        "disableConfirm": "Uporabi ID-je modelov ponudnika",
+        "enabled": "Ključ zdaj omogoča ID-je modelov iz kataloga Kilo",
+        "disabled": "Ključ zdaj omogoča ID-je modelov ponudnika"
       }
     },
     "dataExport": {

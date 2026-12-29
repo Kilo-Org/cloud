@@ -450,6 +450,18 @@
         "loadFailed": "Pengaturan ini tidak dapat dimuat.",
         "personalDescriptionEnabled": "Permintaan yang tidak dapat dilayani oleh kunci BYOK, koneksi ChatGPT, atau tautan Claude Anda (terkena pembatasan laju, kuota habis, atau gagal) akan dilanjutkan melalui penyedia milik Kilo sendiri dan dikenakan biaya ke Kredit Kilo Anda.",
         "personalDescriptionDisabled": "Permintaan yang tidak dapat dilayani oleh kunci BYOK, koneksi ChatGPT, atau tautan Claude Anda (terkena pembatasan laju, kuota habis, atau gagal) akan gagal dengan error. Kredit Kilo Anda tidak pernah digunakan untuk permintaan tersebut."
+      },
+      "catalogMode": {
+        "title": "Gunakan ID model katalog Kilo",
+        "enableTitle": "Gunakan ID model katalog Kilo untuk kunci {{provider}}?",
+        "enableMessage": "Kunci akan melayani model katalog Kilo seperti moonshotai/kimi-k2.6, dan ID model yang diawali dengan {{prefix}} tidak lagi berfungsi dengannya. Model tanpa ID katalog tidak lagi tersedia melalui kunci ini.",
+        "enableConfirm": "Gunakan ID model katalog",
+        "disableTitle": "Gunakan ID model penyedia untuk kunci {{provider}}?",
+        "disableMessage": "Kunci akan berhenti melayani model katalog Kilo dan melayani ID model yang diawali dengan {{prefix}} sebagai gantinya.",
+        "disableOrgMessage": "Kunci akan berhenti melayani model katalog Kilo dan melayani ID model yang diawali dengan {{prefix}} sebagai gantinya. Pembatasan model dan penyedia organisasi tidak lagi berlaku untuk permintaan melalui kunci ini.",
+        "disableConfirm": "Gunakan ID model penyedia",
+        "enabled": "Kunci sekarang melayani ID model katalog Kilo",
+        "disabled": "Kunci sekarang melayani ID model penyedia"
       }
     },
     "dataExport": {

@@ -195,8 +195,7 @@ import {
   type SessionPrFields,
 } from '@/lib/session-associated-pr';
 import {
-  sessionAssociatedPr,
-  sessionAssociatedPrRefresh,
+  createSessionAssociatedPr,
   selectSessionAssociatedPrColumns,
   selectSessionAssociatedPrRefreshColumns,
 } from '@kilocode/db';
@@ -411,7 +410,7 @@ export {
 
 /**
  * Flat aliases for the session's own stored PR link, produced by
- * `commonSessionFieldsWithPr`.
+ * `sessionFieldsWithPr`.
  */
 type SessionPrRow = {
   session_pr_platform: string | null;
@@ -530,26 +529,70 @@ const commonSessionFields = {
 } as const;
 
 /**
- * Common session fields plus the per-tenant PR cache columns. Used for the
- * list/search endpoints that LEFT JOIN LATERAL `sessionAssociatedPr` so each
- * row can carry an `associatedPr` summary.
+ * Live cloud-agent worktree join matching a session's own worktree. The
+ * worktree primary key makes the LEFT JOIN at most one row per session, and
+ * `deletion_started_at IS NULL` keeps deleting worktrees from matching a
+ * workspace PR. Used by the session PR readers together with a joined,
+ * tenant-specialized lateral PR lookup.
  */
-const commonSessionFieldsWithPr = {
-  ...commonSessionFields,
-  ...selectSessionAssociatedPrColumns(sessionAssociatedPr),
-  // Session's own stored PR link (distinct names so they never collide with
-  // the cache aliases above).
-  session_pr_platform: cli_sessions_v2.platform,
-  session_pr_url: cli_sessions_v2.pr_url,
-  session_pr_number: cli_sessions_v2.pr_number,
-  session_pr_head_ref: cli_sessions_v2.pr_head_ref,
-  session_pr_head_sha: cli_sessions_v2.pr_head_sha,
-  session_pr_verified_at: cli_sessions_v2.pr_link_verified_at,
-  total_cost_microdollars: cli_sessions_v2.total_cost_microdollars,
-} as const;
+const liveWorktreeJoin = and(
+  eq(cloud_agent_worktrees.worktree_id, cli_sessions_v2.cloud_agent_worktree_id),
+  isNull(cloud_agent_worktrees.deletion_started_at)
+);
+
+const joinedUserSessionAssociatedPr = createSessionAssociatedPr({
+  workspaceMatch: 'joined',
+  tenant: 'user',
+});
+const joinedOrganizationSessionAssociatedPr = createSessionAssociatedPr({
+  workspaceMatch: 'joined',
+  tenant: 'organization',
+});
+const joinedMixedSessionAssociatedPr = createSessionAssociatedPr({
+  workspaceMatch: 'joined',
+  tenant: 'mixed',
+});
+const joinedMixedSessionAssociatedPrRefresh = createSessionAssociatedPr({
+  workspaceMatch: 'joined',
+  tenant: 'mixed',
+  rawObservations: true,
+});
+
+type SessionAssociatedPrQuery = ReturnType<typeof createSessionAssociatedPr>;
+
+function sessionAssociatedPrForTenants(
+  tenants: readonly (string | null)[]
+): SessionAssociatedPrQuery {
+  if (tenants.length === 1) {
+    return tenants[0] === null
+      ? joinedUserSessionAssociatedPr
+      : joinedOrganizationSessionAssociatedPr;
+  }
+  return joinedMixedSessionAssociatedPr;
+}
 
 /**
- * Strip the flat `pr_*` columns produced by `commonSessionFieldsWithPr` and
+ * Common session fields plus the per-tenant PR cache columns joined through
+ * `alias`. Each query must LEFT JOIN the same `alias` with `sql\`true\``.
+ */
+function sessionFieldsWithPr(alias: SessionAssociatedPrQuery) {
+  return {
+    ...commonSessionFields,
+    ...selectSessionAssociatedPrColumns(alias),
+    // Session's own stored PR link (distinct names so they never collide with
+    // the cache aliases above).
+    session_pr_platform: cli_sessions_v2.platform,
+    session_pr_url: cli_sessions_v2.pr_url,
+    session_pr_number: cli_sessions_v2.pr_number,
+    session_pr_head_ref: cli_sessions_v2.pr_head_ref,
+    session_pr_head_sha: cli_sessions_v2.pr_head_sha,
+    session_pr_verified_at: cli_sessions_v2.pr_link_verified_at,
+    total_cost_microdollars: cli_sessions_v2.total_cost_microdollars,
+  } as const;
+}
+
+/**
+ * Strip the flat `pr_*` columns produced by `sessionFieldsWithPr` and
  * fold them into a single `associatedPr` field on each row.
  */
 export function projectAssociatedPr<
@@ -820,10 +863,11 @@ export async function loadCliSessionWithMetadata(sessionId: string, userId: stri
     .select({
       session: cli_sessions_v2,
       ...latestRunFields,
-      ...selectSessionAssociatedPrColumns(sessionAssociatedPr),
+      ...selectSessionAssociatedPrColumns(joinedMixedSessionAssociatedPr),
     })
     .from(cli_sessions_v2)
-    .leftJoinLateral(sessionAssociatedPr, sql`true`)
+    .leftJoin(cloud_agent_worktrees, liveWorktreeJoin)
+    .leftJoinLateral(joinedMixedSessionAssociatedPr, sql`true`)
     .where(and(eq(cli_sessions_v2.session_id, sessionId), eq(cli_sessions_v2.kilo_user_id, userId)))
     .limit(1);
   return row;
@@ -2398,6 +2442,10 @@ export const cliSessionsV2Router = createTRPCRouter({
       cloud_agent_worktrees.worktree_id,
       cli_sessions_v2.cloud_agent_worktree_id
     );
+    const sessionAssociatedPr =
+      input.organizationId === null
+        ? joinedUserSessionAssociatedPr
+        : joinedOrganizationSessionAssociatedPr;
 
     const [firstSessions, prRows, activityRows] = await Promise.all([
       db
@@ -2423,9 +2471,12 @@ export const cliSessionsV2Router = createTRPCRouter({
           asc(cli_sessions_v2.session_id)
         ),
       db
-        .selectDistinctOn([cli_sessions_v2.cloud_agent_worktree_id], commonSessionFieldsWithPr)
+        .selectDistinctOn(
+          [cli_sessions_v2.cloud_agent_worktree_id],
+          sessionFieldsWithPr(sessionAssociatedPr)
+        )
         .from(cli_sessions_v2)
-        .leftJoin(cloud_agent_worktrees, metadataJoin)
+        .leftJoin(cloud_agent_worktrees, liveWorktreeJoin)
         .leftJoinLateral(sessionAssociatedPr, sql`true`)
         .where(
           and(
@@ -2926,6 +2977,7 @@ export const cliSessionsV2Router = createTRPCRouter({
 
       const tenants = await resolveSessionTenants(ctx, organizationId);
       throwIfCallerAborted(signal);
+      const sessionAssociatedPr = sessionAssociatedPrForTenants(tenants);
       const whereConditions: SQL[] = [
         eq(cli_sessions_v2.kilo_user_id, ctx.user.id),
         tenantCondition(cli_sessions_v2.organization_id, tenants),
@@ -2996,8 +3048,9 @@ export const cliSessionsV2Router = createTRPCRouter({
       }
 
       const pgResults = await db
-        .select(commonSessionFieldsWithPr)
+        .select(sessionFieldsWithPr(sessionAssociatedPr))
         .from(cli_sessions_v2)
+        .leftJoin(cloud_agent_worktrees, liveWorktreeJoin)
         .leftJoinLateral(sessionAssociatedPr, sql`true`)
         .where(and(...whereConditions))
         .orderBy(desc(orderColumn))
@@ -3090,6 +3143,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       const orderColumn = sessionOrderColumn(orderBy);
 
       const tenants = await resolveSessionTenants(ctx, organizationId);
+      const sessionAssociatedPr = sessionAssociatedPrForTenants(tenants);
       const whereConditions: SQL[] = [
         eq(cli_sessions_v2.kilo_user_id, ctx.user.id),
         tenantCondition(cli_sessions_v2.organization_id, tenants),
@@ -3186,8 +3240,9 @@ export const cliSessionsV2Router = createTRPCRouter({
       // A merged page needs every row from both sources, so the legacy arm reads from the start
       // and the page is sliced after the sort. Without Session Sync it keeps offset paging.
       const rawResults = await db
-        .select(commonSessionFieldsWithPr)
+        .select(sessionFieldsWithPr(sessionAssociatedPr))
         .from(cli_sessions_v2)
+        .leftJoin(cloud_agent_worktrees, liveWorktreeJoin)
         .leftJoinLateral(sessionAssociatedPr, sql`true`)
         .where(baseWhere)
         .orderBy(desc(orderColumn))
@@ -3681,11 +3736,12 @@ export const cliSessionsV2Router = createTRPCRouter({
       const [row] = await db
         .select({
           session: cli_sessions_v2,
-          ...selectSessionAssociatedPrColumns(sessionAssociatedPrRefresh),
-          ...selectSessionAssociatedPrRefreshColumns(sessionAssociatedPrRefresh),
+          ...selectSessionAssociatedPrColumns(joinedMixedSessionAssociatedPrRefresh),
+          ...selectSessionAssociatedPrRefreshColumns(joinedMixedSessionAssociatedPrRefresh),
         })
         .from(cli_sessions_v2)
-        .leftJoinLateral(sessionAssociatedPrRefresh, sql`true`)
+        .leftJoin(cloud_agent_worktrees, liveWorktreeJoin)
+        .leftJoinLateral(joinedMixedSessionAssociatedPrRefresh, sql`true`)
         .where(
           and(
             eq(cli_sessions_v2.session_id, sessionId),
@@ -3755,11 +3811,12 @@ export const cliSessionsV2Router = createTRPCRouter({
       const rows = (await db
         .select({
           session: cli_sessions_v2,
-          ...selectSessionAssociatedPrColumns(sessionAssociatedPrRefresh),
-          ...selectSessionAssociatedPrRefreshColumns(sessionAssociatedPrRefresh),
+          ...selectSessionAssociatedPrColumns(joinedMixedSessionAssociatedPrRefresh),
+          ...selectSessionAssociatedPrRefreshColumns(joinedMixedSessionAssociatedPrRefresh),
         })
         .from(cli_sessions_v2)
-        .leftJoinLateral(sessionAssociatedPrRefresh, sql`true`)
+        .leftJoin(cloud_agent_worktrees, liveWorktreeJoin)
+        .leftJoinLateral(joinedMixedSessionAssociatedPrRefresh, sql`true`)
         .where(
           and(
             inArray(cli_sessions_v2.session_id, sessionIds),

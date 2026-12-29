@@ -1545,7 +1545,7 @@ const accountBearerClaimNames: ReadonlySet<string> = new Set([
 
 export async function getUserFromAccountBearer(
   requestHeaders: Headers,
-  options?: { organizationHeader?: string | null }
+  options?: { organizationHeader?: string | null; personalOnly?: boolean }
 ): Promise<GetAuthResponse> {
   const auth = await verifyKiloApiBearer(requestHeaders).catch(() => 'unavailable' as const);
   if (auth === 'unavailable') return credentialCheckUnavailable('Token verification unavailable');
@@ -1558,6 +1558,8 @@ export async function getUserFromAccountBearer(
     claims.apiTokenPepper === undefined ||
     credentialExchange === true ||
     !claimNames.every(name => accountBearerClaimNames.has(name)) ||
+    (options?.personalOnly &&
+      (claimNames.includes('organizationId') || claimNames.includes('organizationRole'))) ||
     (tokenPurpose !== undefined &&
       tokenPurpose !== 'human-api' &&
       tokenPurpose !== 'device-access') ||
@@ -1626,7 +1628,7 @@ export async function getUserFromAccountBearerOrUts(
     organizationMembership
   );
   if (typeof resolved !== 'string') return resolved;
-  return getUserFromAccountBearer(headers);
+  return getUserFromAccountBearer(headers, { personalOnly: true });
 }
 
 /** A route that admits only a Cloud Agent runtime's UTS token: no legacy bearer, no cookie. */

@@ -34,24 +34,33 @@ jest.mock('@/lib/admin/require-admin-page', () => {
 });
 jest.mock('./OrganizationTrialWrapper', () => {
   const ReactActual = jest.requireActual('react') as typeof React;
-  return {
-    OrganizationTrialWrapper: ({
-      children,
-      role,
-      organizationId,
-      organizationName,
-    }: {
-      children: React.ReactNode;
-      role: string;
-      organizationId: string;
-      organizationName: string;
-    }) =>
-      ReactActual.createElement(
-        'section',
-        { 'data-role': role, 'data-org': organizationId, 'data-org-name': organizationName },
-        children
-      ),
-  };
+  const { useOrganizationTrialStatusHydrated } = jest.requireActual(
+    './organization-trial-status-hydration'
+  ) as typeof OrganizationTrialStatusHydration;
+  function OrganizationTrialWrapper({
+    children,
+    role,
+    organizationId,
+    organizationName,
+  }: {
+    children: React.ReactNode;
+    role: string;
+    organizationId: string;
+    organizationName: string;
+  }) {
+    const trialStatusHydrated = useOrganizationTrialStatusHydrated();
+    return ReactActual.createElement(
+      'section',
+      {
+        'data-role': role,
+        'data-org': organizationId,
+        'data-org-name': organizationName,
+        'data-trial-hydrated': String(trialStatusHydrated),
+      },
+      children
+    );
+  }
+  return { OrganizationTrialWrapper };
 });
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
@@ -77,6 +86,8 @@ import type { SupportAccessReason } from '@kilocode/web-shared/lib/admin/support
 import type * as NextNavigation from 'next/navigation';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { OrganizationByPageLayout as Layout } from './OrganizationByPageLayout';
+import type * as OrganizationTrialStatusHydration from './organization-trial-status-hydration';
+import { OrganizationTrialStatusHydratedSignal } from './organization-trial-status-hydration';
 
 type PageRenderProps = Parameters<Parameters<typeof Layout>[0]['render']>[0];
 
@@ -158,7 +169,7 @@ function collectElements(node: React.ReactNode): TestElement[] {
   return [node, ...React.Children.toArray(node.props.children).flatMap(collectElements)];
 }
 
-async function hydrationState(node: React.ReactNode): Promise<Parameters<typeof hydrate>[1]> {
+async function resolveDeferredHydration(node: React.ReactNode): Promise<TestElement> {
   const suspense = collectElements(node).find(element => element.type === React.Suspense);
   if (!suspense) throw new Error('missing deferred hydration boundary');
   const child = React.Children.toArray(suspense.props.children).find(
@@ -171,7 +182,11 @@ async function hydrationState(node: React.ReactNode): Promise<Parameters<typeof 
   );
   const boundary = collectElements(resolved).find(element => element.type === HydrationBoundary);
   if (!boundary) throw new Error('missing HydrationBoundary');
-  return boundary.props.state as Parameters<typeof hydrate>[1];
+  return boundary;
+}
+
+async function hydrationState(node: React.ReactNode): Promise<Parameters<typeof hydrate>[1]> {
+  return (await resolveDeferredHydration(node)).props.state as Parameters<typeof hydrate>[1];
 }
 
 function hydratedQueryDataFromState(
@@ -246,10 +261,22 @@ describe('OrganizationByPageLayout', () => {
 
     expect(mockResolveOrganizationTrialStatus).toHaveBeenCalledTimes(1);
     expect(render).toHaveBeenCalledTimes(1);
-    expect(renderWithQueryClient(element)).toContain('organization content');
+    const initialHtml = renderWithQueryClient(element);
+    expect(initialHtml).toContain('organization content');
+    expect(initialHtml).toContain('data-trial-hydrated="false"');
     resolveTrialStatus(trialStatus);
-    const state = await hydrationState(element);
-    expect(hydratedQueryDataFromState(state, trialStatusQueryKey('org-1'))).toEqual(trialStatus);
+    const boundary = await resolveDeferredHydration(element);
+    expect(
+      collectElements(boundary.props.children).some(
+        candidate => candidate.type === OrganizationTrialStatusHydratedSignal
+      )
+    ).toBe(true);
+    expect(
+      hydratedQueryDataFromState(
+        boundary.props.state as Parameters<typeof hydrate>[1],
+        trialStatusQueryKey('org-1')
+      )
+    ).toEqual(trialStatus);
   });
 
   it('aborts the slow trial-status prefetch at the SSR deadline and leaves hydration to the client', async () => {

@@ -18,6 +18,10 @@ import {
 } from '@/lib/organizations/organization-trial-status';
 import { startTrialStatusPrefetch } from '@/lib/organizations/organization-trial-prefetch';
 import { OrganizationTrialWrapper } from './OrganizationTrialWrapper';
+import {
+  OrganizationTrialStatusHydratedSignal,
+  OrganizationTrialStatusHydrationProvider,
+} from './organization-trial-status-hydration';
 import { SupportAccessBanner } from './SupportAccessBanner';
 import { renderOrgAuthFailure } from './render-org-auth-failure';
 
@@ -36,7 +40,11 @@ async function OrganizationTrialStatusHydration({
   ready: Promise<void>;
 }) {
   await ready;
-  return <HydrationBoundary state={dehydrate(queryClient)} />;
+  return (
+    <HydrationBoundary state={dehydrate(queryClient)}>
+      <OrganizationTrialStatusHydratedSignal />
+    </HydrationBoundary>
+  );
 }
 
 export async function OrganizationByPageLayout({
@@ -130,7 +138,7 @@ export async function OrganizationByPageLayout({
   });
 
   return (
-    <>
+    <OrganizationTrialStatusHydrationProvider>
       <OrganizationTrialWrapper
         organizationId={organization.id}
         organizationName={organization.name}
@@ -142,6 +150,6 @@ export async function OrganizationByPageLayout({
       <Suspense fallback={null}>
         <OrganizationTrialStatusHydration queryClient={queryClient} ready={prefetch.ready} />
       </Suspense>
-    </>
+    </OrganizationTrialStatusHydrationProvider>
   );
 }

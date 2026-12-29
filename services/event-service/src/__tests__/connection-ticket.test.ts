@@ -142,6 +142,7 @@ it.each([false, true])('rechecks a device-bound ticket (lookup failure: %s)', as
         event: fails ? 'device_session_check_failed' : 'device_session_revoked',
         receiver: 'event-service',
         stage: 'socket_admission',
+        ...(fails ? { errorClass: 'DeviceSessionLookupError' } : {}),
       })
     );
   } finally {

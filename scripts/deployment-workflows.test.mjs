@@ -6565,6 +6565,7 @@ test('queued scheduled tick resolves the current origin/main tip and skips alrea
             .map(line => line.split('='))
         ),
         summary: readFileSync(summaryPath, 'utf8'),
+        stdout: result.stdout,
       };
     };
 
@@ -6593,6 +6594,31 @@ test('queued scheduled tick resolves the current origin/main tip and skips alrea
     // Manual dispatch never refreshes: it still resolves the frozen trigger HEAD.
     const dispatched = runGate('workflow_dispatch', first, runs(second, first));
     assert.equal(dispatched.outputs.target_sha, first);
+
+    // A newer origin/main commit that changes deploy pipeline files cannot be
+    // deployed by this stale frozen workflow revision: the tick caps at HEAD.
+    git(repo, 'checkout', '-q', '--detach', second);
+    mkdirSync(join(repo, '.github/workflows'), { recursive: true });
+    writeFileSync(join(repo, '.github/workflows/deploy-workers.yml'), 'name: Deploy Workers\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'pipeline change');
+    const pipeline = git(repo, 'rev-parse', 'HEAD');
+    git(repo, 'push', '-q', 'origin', 'HEAD:refs/heads/main');
+    git(repo, 'checkout', '-q', '--detach', second);
+    git(repo, 'update-ref', 'refs/remotes/origin/main', second);
+    const capped = runGate('schedule', first, runs(pipeline, second, first));
+    assert.equal(
+      capped.outputs.target_sha,
+      second,
+      'capped at HEAD instead of the pipeline commit'
+    );
+    assert.equal(capped.outputs.should_deploy, 'true');
+    assert.match(
+      capped.stdout,
+      new RegExp(
+        `::notice::Candidate ${pipeline} changes deploy pipeline files beyond this workflow revision; capping this tick at HEAD so a newer tick deploys it\\.`
+      )
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

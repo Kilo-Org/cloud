@@ -1409,7 +1409,6 @@ function lanedRunnerFixture(t) {
       'shard=$(printf %s "$*" | sed -n \'s/.*--shard=\\([0-9]*\\)\\/48.*/\\1/p\')',
       'echo $$ > "$STUB_DIR/pid-$shard"',
       'echo "start $(date +%s%N) suffix=$CLOUD_AGENT_VITE_CACHE_SUFFIX tmpdir=$TMPDIR" >> "$STUB_DIR/log-$shard"',
-      'if [ "$shard" = "${STUB_TERM_SHARD:-}" ]; then outer=$(ps -o ppid= -p "$PPID" | tr -d " "); kill -TERM "$outer"; fi',
       'sleep "${STUB_SLEEP:-1}"',
       'if [ "$shard" = "${STUB_VANISH_SHARD:-}" ]; then rm -f "$GITHUB_STEP_SUMMARY"; mkdir "$GITHUB_STEP_SUMMARY"; fi',
       'echo "end $(date +%s%N)" >> "$STUB_DIR/log-$shard"',
@@ -1419,6 +1418,16 @@ function lanedRunnerFixture(t) {
     ].join('\n')
   );
   chmodSync(join(bin, 'pnpm'), 0o755);
+  writeFileSync(
+    join(bin, 'mkdir'),
+    [
+      '#!/bin/sh',
+      'sleep "${STUB_MKDIR_SLEEP:-0}"',
+      'if [ -x /bin/mkdir ]; then exec /bin/mkdir "$@"; else exec /usr/bin/mkdir "$@"; fi',
+      '',
+    ].join('\n')
+  );
+  chmodSync(join(bin, 'mkdir'), 0o755);
   const summary = join(dir, 'summary.md');
   const env = extra => ({
     ...process.env,
@@ -1515,13 +1524,23 @@ test('laned rows sort by their lowest canonical part', () => {
 
 test('a termination signal during lane launch still stops every lane', async t => {
   const f = lanedRunnerFixture(t);
-  const result = spawnSync('bash', [f.script], {
+  const child = spawn('bash', [f.script], {
     cwd: f.repoRoot,
-    encoding: 'utf8',
-    env: f.env({ STUB_TERM_SHARD: '1', STUB_SLEEP: '20' }),
-    timeout: 60000,
+    env: f.env({ STUB_MKDIR_SLEEP: '1', STUB_SLEEP: '20' }),
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
-  assert.equal(result.status, 143, result.stderr);
+  let stderr = '';
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', chunk => {
+    stderr += chunk;
+  });
+  child.stdout.resume();
+  const exited = new Promise(resolve => child.on('close', resolve));
+  // The launch loop is still registering lanes (slow mkdir stub): the signal
+  // must be deferred until both lane pids exist, then acted on.
+  setTimeout(() => child.kill('SIGTERM'), 300);
+  const code = await exited;
+  assert.equal(code, 143, stderr);
   for (const shard of ['1', '2']) {
     const pidFile = join(f.dir, `pid-${shard}`);
     if (!existsSync(pidFile)) continue;

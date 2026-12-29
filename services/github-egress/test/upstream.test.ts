@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import {
   Agent as HttpAgent,
@@ -1025,5 +1025,121 @@ describe('createUpstream', () => {
     const error = await forward(upstreamRequest(), NO_HOOKS).catch((cause: unknown) => cause);
     expect(error).toBeInstanceOf(UpstreamError);
     expect(error).toMatchObject({ code: 'connection_failed' });
+  });
+
+  describe('address invalidation', () => {
+    function fakeRequestFactory(): {
+      factory: HttpsRequestFactory;
+      started: Promise<ClientRequest>;
+    } {
+      const started = Promise.withResolvers<ClientRequest>();
+      const factory: HttpsRequestFactory = () => {
+        const request = Object.assign(new EventEmitter(), {
+          socket: undefined,
+          setTimeout: vi.fn(),
+          destroy: vi.fn(),
+          end: vi.fn(),
+        });
+        const created = request as unknown as ClientRequest;
+        started.resolve(created);
+        return created;
+      };
+      return { factory, started: started.promise };
+    }
+
+    it.each(['ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'ETIMEDOUT'])(
+      'invalidates the resolved address on %s',
+      async code => {
+        const invalidateAddress = vi.fn();
+        const { factory, started } = fakeRequestFactory();
+        const forward = createUpstream({
+          resolve: async () => '2606:50c0::153',
+          invalidateAddress,
+          request: factory,
+        });
+
+        const pending = forward(upstreamRequest(), NO_HOOKS);
+        const created = await started;
+        created.emit('error', Object.assign(new Error('connect failed'), { code }));
+
+        await expect(pending).rejects.toMatchObject({ code: 'connection_failed' });
+        expect(invalidateAddress).toHaveBeenCalledTimes(1);
+        expect(invalidateAddress).toHaveBeenCalledWith('api.github.com', '2606:50c0::153');
+      }
+    );
+
+    it('does not invalidate on ECONNRESET', async () => {
+      const invalidateAddress = vi.fn();
+      const { factory, started } = fakeRequestFactory();
+      const forward = createUpstream({
+        resolve: async () => '2606:50c0::153',
+        invalidateAddress,
+        request: factory,
+      });
+
+      const pending = forward(upstreamRequest(), NO_HOOKS);
+      const created = await started;
+      created.emit('error', Object.assign(new Error('reset'), { code: 'ECONNRESET' }));
+
+      await expect(pending).rejects.toMatchObject({ code: 'connection_failed' });
+      expect(invalidateAddress).not.toHaveBeenCalled();
+    });
+
+    it('does not invalidate when the caller aborts', async () => {
+      const invalidateAddress = vi.fn();
+      const { factory, started } = fakeRequestFactory();
+      const controller = new AbortController();
+      const forward = createUpstream({
+        resolve: async () => '2606:50c0::153',
+        invalidateAddress,
+        request: factory,
+      });
+
+      const pending = forward(upstreamRequest({ signal: controller.signal }), NO_HOOKS);
+      const created = await started;
+      controller.abort();
+      await expect(pending).rejects.toMatchObject({ code: 'aborted' });
+      created.emit('error', Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }));
+      expect(invalidateAddress).not.toHaveBeenCalled();
+    });
+
+    it('does not invalidate on a caller body error', async () => {
+      const invalidateAddress = vi.fn();
+      const { factory, started } = fakeRequestFactory();
+      const body = new PassThrough();
+      const forward = createUpstream({
+        resolve: async () => '2606:50c0::153',
+        invalidateAddress,
+        request: factory,
+      });
+
+      const pending = forward(
+        upstreamRequest({ method: 'POST', path: '/graphql', body }),
+        NO_HOOKS
+      );
+      const created = await started;
+      body.emit('error', new Error('caller body failed'));
+      await expect(pending).rejects.toMatchObject({ code: 'connection_failed' });
+      created.emit('error', Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }));
+      expect(invalidateAddress).not.toHaveBeenCalled();
+    });
+
+    it('does not invalidate on a setup timeout', async () => {
+      const invalidateAddress = vi.fn();
+      const { factory, started } = fakeRequestFactory();
+      const forward = createUpstream({
+        resolve: async () => '2606:50c0::153',
+        invalidateAddress,
+        request: factory,
+        connectTimeoutMs: 20,
+        upstreamTimeoutMs: 10_000,
+      });
+
+      const pending = forward(upstreamRequest(), NO_HOOKS);
+      const created = await started;
+      await expect(pending).rejects.toMatchObject({ code: 'timeout' });
+      created.emit('error', Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }));
+      expect(invalidateAddress).not.toHaveBeenCalled();
+    });
   });
 });

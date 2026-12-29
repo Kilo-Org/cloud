@@ -2649,7 +2649,9 @@
         "header": "Тақырып",
         "question": "Сұрақ",
         "options": "Нұсқалар"
-      }
+      },
+      "fileDiagnostics": "Файл диагностикасы",
+      "diagnosticError": "Қате"
     },
     "messageErrorBoundary": {
       "failedToRender": "Мазмұнды көрсету мүмкін болмады."
@@ -5074,7 +5076,11 @@
     },
     "topProjects": "Жиі қолданылатын жобалар",
     "topUsers": "Жиі қолданылатын пайдаланушылар",
-    "unattributed": "Тағайындалмаған"
+    "unattributed": "Тағайындалмаған",
+    "activeUsers": "Белсенді пайдаланушылар",
+    "activeBots": "Белсенді боттар",
+    "activeBotsCount_one": "+ {{displayCount}} бот",
+    "activeBotsCount_other": "+ {{displayCount}} бот"
   },
   "integrations": {
     "title": "Интеграциялар",

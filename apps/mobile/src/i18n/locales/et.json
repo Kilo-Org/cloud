@@ -2649,7 +2649,9 @@
         "header": "Pealkiri",
         "question": "Küsimus",
         "options": "Valikud"
-      }
+      },
+      "fileDiagnostics": "Faili diagnostika",
+      "diagnosticError": "Viga"
     },
     "messageErrorBoundary": {
       "failedToRender": "Sisu kuvamine ebaõnnestus."
@@ -5074,7 +5076,11 @@
     },
     "topProjects": "Enimkasutatud projektid",
     "topUsers": "Enimkasutatud kasutajad",
-    "unattributed": "Omistamata"
+    "unattributed": "Omistamata",
+    "activeUsers": "Aktiivsed kasutajad",
+    "activeBots": "Aktiivsed robotid",
+    "activeBotsCount_one": "+ {{displayCount}} robot",
+    "activeBotsCount_other": "+ {{displayCount}} robotit"
   },
   "integrations": {
     "title": "Integratsioonid",

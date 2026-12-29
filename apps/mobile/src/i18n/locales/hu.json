@@ -2649,7 +2649,9 @@
         "header": "Címsor",
         "question": "Kérdés",
         "options": "Lehetőségek"
-      }
+      },
+      "fileDiagnostics": "Fájldiagnosztika",
+      "diagnosticError": "Hiba"
     },
     "messageErrorBoundary": {
       "failedToRender": "Nem sikerült megjeleníteni a tartalmat."
@@ -5074,7 +5076,11 @@
     },
     "topProjects": "Leggyakoribb projektek",
     "topUsers": "Leggyakoribb felhasználók",
-    "unattributed": "Nincs hozzárendelve"
+    "unattributed": "Nincs hozzárendelve",
+    "activeUsers": "Aktív felhasználók",
+    "activeBots": "Aktív botok",
+    "activeBotsCount_one": "+ {{displayCount}} db bot",
+    "activeBotsCount_other": "+ {{displayCount}} bot"
   },
   "integrations": {
     "title": "Integrációk",

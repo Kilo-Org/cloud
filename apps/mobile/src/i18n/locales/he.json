@@ -2114,7 +2114,9 @@
         "header": "כותרת",
         "question": "שאלה",
         "options": "אפשרויות"
-      }
+      },
+      "fileDiagnostics": "אבחון קבצים",
+      "diagnosticError": "שגיאה"
     },
     "messageErrorBoundary": {
       "failedToRender": "לא ניתן היה להציג את התוכן."
@@ -5168,7 +5170,12 @@
     },
     "topProjects": "פרויקטים מובילים",
     "topUsers": "משתמשים מובילים",
-    "unattributed": "לא מיוחס"
+    "unattributed": "לא מיוחס",
+    "activeUsers": "משתמשים פעילים",
+    "activeBots": "בוטים פעילים",
+    "activeBotsCount_one": "+ {{displayCount}} בוט",
+    "activeBotsCount_two": "+ {{displayCount}} בוטים",
+    "activeBotsCount_other": "+ {{displayCount}} בוטים"
   },
   "integrations": {
     "title": "אינטגרציות",

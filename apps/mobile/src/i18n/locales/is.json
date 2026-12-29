@@ -2649,7 +2649,9 @@
         "header": "Fyrirsögn",
         "question": "Spurning",
         "options": "Valkostir"
-      }
+      },
+      "fileDiagnostics": "Villugreining skráar",
+      "diagnosticError": "Villa"
     },
     "messageErrorBoundary": {
       "failedToRender": "Ekki tókst að birta efnið."
@@ -5074,7 +5076,11 @@
     },
     "topProjects": "Mest notuðu verkefni",
     "topUsers": "Mest notuðu notendur",
-    "unattributed": "Óúthlutað"
+    "unattributed": "Óúthlutað",
+    "activeUsers": "Virkir notendur",
+    "activeBots": "Virkir bótar",
+    "activeBotsCount_one": "+ {{displayCount}} bót",
+    "activeBotsCount_other": "+ {{displayCount}} bótar"
   },
   "integrations": {
     "title": "Samþættingar",

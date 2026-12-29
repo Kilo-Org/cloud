@@ -2649,7 +2649,9 @@
         "header": "Titulli",
         "question": "Pyetja",
         "options": "Opsionet"
-      }
+      },
+      "fileDiagnostics": "Diagnostika e skedarit",
+      "diagnosticError": "Gabim"
     },
     "messageErrorBoundary": {
       "failedToRender": "Nuk u shfaq përmbajtja."
@@ -5074,7 +5076,11 @@
     },
     "topProjects": "Projektet kryesore",
     "topUsers": "Përdoruesit kryesorë",
-    "unattributed": "Pa atribuim"
+    "unattributed": "Pa atribuim",
+    "activeUsers": "Përdorues aktivë",
+    "activeBots": "Botë aktivë",
+    "activeBotsCount_one": "+ {{displayCount}} botë",
+    "activeBotsCount_other": "+ {{displayCount}} botë"
   },
   "integrations": {
     "title": "Integrimet",

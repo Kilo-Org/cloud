@@ -2601,7 +2601,9 @@
         "header": "หัวข้อ",
         "question": "คำถาม",
         "options": "ตัวเลือก"
-      }
+      },
+      "fileDiagnostics": "การวินิจฉัยไฟล์",
+      "diagnosticError": "ข้อผิดพลาด"
     },
     "messageErrorBoundary": {
       "failedToRender": "ไม่สามารถแสดงเนื้อหาได้"
@@ -4988,7 +4990,10 @@
     },
     "topProjects": "โปรเจกต์ที่ใช้มากที่สุด",
     "topUsers": "ผู้ใช้ที่มีการใช้งานมากที่สุด",
-    "unattributed": "ไม่ได้ระบุ"
+    "unattributed": "ไม่ได้ระบุ",
+    "activeUsers": "ผู้ใช้ที่ใช้งานอยู่",
+    "activeBots": "บอทที่ใช้งานอยู่",
+    "activeBotsCount_other": "+ {{displayCount}} บอท"
   },
   "integrations": {
     "title": "การเชื่อมต่อ",

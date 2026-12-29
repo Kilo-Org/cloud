@@ -2651,7 +2651,9 @@
         "header": "శీర్షిక",
         "question": "ప్రశ్న",
         "options": "ఎంపికలు"
-      }
+      },
+      "fileDiagnostics": "ఫైల్ డయాగ్నస్టిక్స్",
+      "diagnosticError": "లోపం"
     },
     "messageErrorBoundary": {
       "failedToRender": "విషయాన్ని చూపలేకపోయాము."
@@ -5076,7 +5078,11 @@
     },
     "topProjects": "అగ్ర ప్రాజెక్ట్‌లు",
     "topUsers": "అగ్ర వినియోగదారులు",
-    "unattributed": "ఆపాదించబడని"
+    "unattributed": "ఆపాదించబడని",
+    "activeUsers": "క్రియాశీల వినియోగదారులు",
+    "activeBots": "క్రియాశీల బాట్‌లు",
+    "activeBotsCount_one": "+ {{displayCount}} బాట్",
+    "activeBotsCount_other": "+ {{displayCount}} బాట్‌లు"
   },
   "integrations": {
     "title": "ఇంటిగ్రేషన్‌లు",

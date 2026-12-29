@@ -2649,7 +2649,9 @@
         "header": "Վերնագիր",
         "question": "Հարց",
         "options": "Ընտրանքներ"
-      }
+      },
+      "fileDiagnostics": "Ֆայլի ախտորոշում",
+      "diagnosticError": "Սխալ"
     },
     "messageErrorBoundary": {
       "failedToRender": "Չհաջողվեց ցուցադրել բովանդակությունը։"
@@ -5074,7 +5076,11 @@
     },
     "topProjects": "Առաջատար նախագծեր",
     "topUsers": "Առաջատար օգտատերեր",
-    "unattributed": "Չվերագրված"
+    "unattributed": "Չվերագրված",
+    "activeUsers": "Ակտիվ օգտվողներ",
+    "activeBots": "Ակտիվ բոտեր",
+    "activeBotsCount_one": "+ {{displayCount}} բոտ",
+    "activeBotsCount_other": "+ {{displayCount}} բոտ"
   },
   "integrations": {
     "title": "Ինտեգրումներ",

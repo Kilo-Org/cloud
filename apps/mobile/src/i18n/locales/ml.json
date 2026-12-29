@@ -2649,7 +2649,9 @@
         "header": "തലക്കെട്ട്",
         "question": "ചോദ്യം",
         "options": "ഓപ്ഷനുകൾ"
-      }
+      },
+      "fileDiagnostics": "ഫയൽ ഡയഗ്നോസ്റ്റിക്സ്",
+      "diagnosticError": "പിശക്"
     },
     "messageErrorBoundary": {
       "failedToRender": "ഉള്ളടക്കം പ്രദർശിപ്പിക്കാൻ കഴിഞ്ഞില്ല."
@@ -5074,7 +5076,11 @@
     },
     "topProjects": "മുൻനിര പ്രോജക്റ്റുകൾ",
     "topUsers": "മുൻനിര ഉപയോക്താക്കൾ",
-    "unattributed": "ആരോപിക്കപ്പെടാത്തത്"
+    "unattributed": "ആരോപിക്കപ്പെടാത്തത്",
+    "activeUsers": "സജീവ ഉപയോക്താക്കൾ",
+    "activeBots": "സജീവ ബോട്ടുകൾ",
+    "activeBotsCount_one": "+ {{displayCount}} ബോട്ട്",
+    "activeBotsCount_other": "+ {{displayCount}} ബോട്ടുകൾ"
   },
   "integrations": {
     "title": "ഇന്റഗ്രേഷനുകൾ",

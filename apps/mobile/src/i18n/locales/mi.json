@@ -2649,7 +2649,9 @@
         "header": "Upoko",
         "question": "Pātai",
         "options": "Kōwhiringa"
-      }
+      },
+      "fileDiagnostics": "Ngā tātaritanga kōnae",
+      "diagnosticError": "Hapa"
     },
     "messageErrorBoundary": {
       "failedToRender": "Kāore i taea te whakaatu i ngā ihirangi"
@@ -5074,7 +5076,11 @@
     },
     "topProjects": "Ngā kaupapa matua",
     "topUsers": "Ngā kaiwhakamahi matua",
-    "unattributed": "Kāore i whakatauhia"
+    "unattributed": "Kāore i whakatauhia",
+    "activeUsers": "Ngā kaiwhakamahi hohe",
+    "activeBots": "Ngā karetao hohe",
+    "activeBotsCount_one": "+ {{displayCount}} karetao",
+    "activeBotsCount_other": "+ {{displayCount}} karetao"
   },
   "integrations": {
     "title": "Ngā Tūhononga",

@@ -2061,7 +2061,9 @@
         "header": "見出し",
         "question": "質問",
         "options": "選択肢"
-      }
+      },
+      "fileDiagnostics": "ファイル診断",
+      "diagnosticError": "エラー"
     },
     "messageErrorBoundary": {
       "failedToRender": "コンテンツを表示できませんでした。"
@@ -4987,7 +4989,10 @@
     },
     "topProjects": "上位のプロジェクト",
     "topUsers": "上位のユーザー",
-    "unattributed": "未帰属"
+    "unattributed": "未帰属",
+    "activeUsers": "アクティブユーザー",
+    "activeBots": "アクティブボット",
+    "activeBotsCount_other": "+ {{displayCount}}ボット"
   },
   "integrations": {
     "title": "連携",

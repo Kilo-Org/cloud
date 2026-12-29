@@ -2755,7 +2755,9 @@
         "header": "Antraštė",
         "question": "Klausimas",
         "options": "Parinktys"
-      }
+      },
+      "fileDiagnostics": "Failo diagnostika",
+      "diagnosticError": "Klaida"
     },
     "messageErrorBoundary": {
       "failedToRender": "Nepavyko parodyti turinio"
@@ -5262,7 +5264,13 @@
     },
     "topProjects": "Populiariausi projektai",
     "topUsers": "Aktyviausi naudotojai",
-    "unattributed": "Nepriskirta"
+    "unattributed": "Nepriskirta",
+    "activeUsers": "Aktyvūs vartotojai",
+    "activeBots": "Aktyvūs botai",
+    "activeBotsCount_one": "+ {{displayCount}} botas",
+    "activeBotsCount_few": "+ {{displayCount}} botai",
+    "activeBotsCount_many": "+ {{displayCount}} botų",
+    "activeBotsCount_other": "+ {{displayCount}} botų"
   },
   "integrations": {
     "title": "Integracijos",

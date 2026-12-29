@@ -2649,7 +2649,9 @@
         "header": "Izenburua",
         "question": "Galdera",
         "options": "Aukerak"
-      }
+      },
+      "fileDiagnostics": "Fitxategi-diagnostikoak",
+      "diagnosticError": "Errorea"
     },
     "messageErrorBoundary": {
       "failedToRender": "Ezin izan da edukia bistaratu."
@@ -5074,7 +5076,11 @@
     },
     "topProjects": "Proiektu erabilienak",
     "topUsers": "Erabiltzaile nagusiak",
-    "unattributed": "Esleitu gabea"
+    "unattributed": "Esleitu gabea",
+    "activeUsers": "Erabiltzaile aktiboak",
+    "activeBots": "Bot aktiboak",
+    "activeBotsCount_one": "+ {{displayCount}} bot bat",
+    "activeBotsCount_other": "+ {{displayCount}} botak"
   },
   "integrations": {
     "title": "Integrazioak",

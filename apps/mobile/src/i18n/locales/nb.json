@@ -2649,7 +2649,9 @@
         "header": "Overskrift",
         "question": "Spørsmål",
         "options": "Alternativer"
-      }
+      },
+      "fileDiagnostics": "Fildiagnostikk",
+      "diagnosticError": "Feil"
     },
     "messageErrorBoundary": {
       "failedToRender": "Kunne ikke vise innholdet."
@@ -5074,7 +5076,11 @@
     },
     "topProjects": "Mest brukte prosjekter",
     "topUsers": "Mest brukte brukere",
-    "unattributed": "Ikke tilordnet"
+    "unattributed": "Ikke tilordnet",
+    "activeUsers": "Aktive brukere",
+    "activeBots": "Aktive boter",
+    "activeBotsCount_one": "+ {{displayCount}} robot",
+    "activeBotsCount_other": "+ {{displayCount}} boter"
   },
   "integrations": {
     "title": "Integrasjoner",

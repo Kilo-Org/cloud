@@ -2649,7 +2649,9 @@
         "header": "Başlıq",
         "question": "Sual",
         "options": "Seçimlər"
-      }
+      },
+      "fileDiagnostics": "Fayl diaqnostikası",
+      "diagnosticError": "Xəta"
     },
     "messageErrorBoundary": {
       "failedToRender": "Məzmunu göstərmək mümkün olmadı."
@@ -5074,7 +5076,11 @@
     },
     "topProjects": "Əsas layihələr",
     "topUsers": "Əsas istifadəçilər",
-    "unattributed": "Təyin edilməyib"
+    "unattributed": "Təyin edilməyib",
+    "activeUsers": "Aktiv istifadəçilər",
+    "activeBots": "Aktiv botlar",
+    "activeBotsCount_one": "+ {{displayCount}} ədəd bot",
+    "activeBotsCount_other": "+ {{displayCount}} bot"
   },
   "integrations": {
     "title": "İnteqrasiyalar",

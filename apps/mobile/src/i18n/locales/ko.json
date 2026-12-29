@@ -2061,7 +2061,9 @@
         "header": "머리글",
         "question": "질문",
         "options": "선택지"
-      }
+      },
+      "fileDiagnostics": "파일 진단",
+      "diagnosticError": "오류"
     },
     "messageErrorBoundary": {
       "failedToRender": "내용을 표시하지 못했습니다."
@@ -4985,7 +4987,10 @@
     },
     "topProjects": "상위 프로젝트",
     "topUsers": "상위 사용자",
-    "unattributed": "귀속되지 않음"
+    "unattributed": "귀속되지 않음",
+    "activeUsers": "활성 사용자",
+    "activeBots": "활성 봇",
+    "activeBotsCount_other": "+ {{displayCount}}개 봇"
   },
   "integrations": {
     "title": "연동",

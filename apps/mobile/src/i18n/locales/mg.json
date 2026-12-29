@@ -2649,7 +2649,9 @@
         "header": "Lohateny",
         "question": "Fanontaniana",
         "options": "Safidy"
-      }
+      },
+      "fileDiagnostics": "Diagnostika ny rakitra",
+      "diagnosticError": "Hadisoana"
     },
     "messageErrorBoundary": {
       "failedToRender": "Tsy nahomby ny fampisehoana ny votoaty."
@@ -5074,7 +5076,11 @@
     },
     "topProjects": "Tetikasa be ampiasaina",
     "topUsers": "Mpampiasa ambony",
-    "unattributed": "Tsy voatondro"
+    "unattributed": "Tsy voatondro",
+    "activeUsers": "Mpampiasa mavitrika",
+    "activeBots": "Bota mavitrika",
+    "activeBotsCount_one": "+ {{displayCount}} bota",
+    "activeBotsCount_other": "+ {{displayCount}} bota"
   },
   "integrations": {
     "title": "Fampifandraisana",

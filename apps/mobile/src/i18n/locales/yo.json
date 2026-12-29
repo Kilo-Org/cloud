@@ -2606,7 +2606,9 @@
         "header": "Àkọlé",
         "question": "Ìbéèrè",
         "options": "Àwọn àṣàyàn"
-      }
+      },
+      "fileDiagnostics": "Ìwádìí fáìlì",
+      "diagnosticError": "Àṣìṣe"
     },
     "messageErrorBoundary": {
       "failedToRender": "A kò lè fi àkóónú hàn."
@@ -4994,7 +4996,10 @@
     },
     "topProjects": "Àwọn iṣẹ́ àkànṣe tó ga jù",
     "topUsers": "Àwọn olùlò tó ga jù",
-    "unattributed": "A kò fi mọ́"
+    "unattributed": "A kò fi mọ́",
+    "activeUsers": "Àwọn olùlò tí ń ṣiṣẹ́",
+    "activeBots": "Àwọn bọ́ọ̀tì tí ń ṣiṣẹ́",
+    "activeBotsCount_other": "+ {{displayCount}} bọ́ọ̀tì"
   },
   "integrations": {
     "title": "Àwọn Ìsopọ̀",

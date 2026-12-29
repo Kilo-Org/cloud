@@ -2605,7 +2605,9 @@
         "header": "ຫົວຂໍ້",
         "question": "ຄຳຖາມ",
         "options": "ຕົວເລືອກ"
-      }
+      },
+      "fileDiagnostics": "ການວິນິໄສໄຟລ໌",
+      "diagnosticError": "ຂໍ້ຜິດພາດ"
     },
     "messageErrorBoundary": {
       "failedToRender": "ບໍ່ສາມາດສະແດງເນື້ອໃນໄດ້."
@@ -4991,7 +4993,10 @@
     },
     "topProjects": "ໂປຣເຈັກທີ່ໃຊ້ຫຼາຍສຸດ",
     "topUsers": "ຜູ້ໃຊ້ທີ່ນຳໃຊ້ຫຼາຍສຸດ",
-    "unattributed": "ບໍ່ໄດ້ລະບຸ"
+    "unattributed": "ບໍ່ໄດ້ລະບຸ",
+    "activeUsers": "ຜູ້ໃຊ້ທີ່ເຄື່ອນໄຫວ",
+    "activeBots": "ບອດທີ່ເຄື່ອນໄຫວ",
+    "activeBotsCount_other": "+ {{displayCount}} ບອດ"
   },
   "integrations": {
     "title": "ການເຊື່ອມໂຍງ",

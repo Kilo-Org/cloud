@@ -2649,7 +2649,9 @@
         "header": "Kanun",
         "question": "Tambaya",
         "options": "Zaɓuɓɓuka"
-      }
+      },
+      "fileDiagnostics": "Binciken fayil",
+      "diagnosticError": "Kuskure"
     },
     "messageErrorBoundary": {
       "failedToRender": "An kasa nuna abubuwan da ke ciki."
@@ -5074,7 +5076,11 @@
     },
     "topProjects": "Manyan ayyuka",
     "topUsers": "Manyan masu amfani",
-    "unattributed": "Ba a sanya wa ba"
+    "unattributed": "Ba a sanya wa ba",
+    "activeUsers": "Masu amfani masu aiki",
+    "activeBots": "Robots masu aiki",
+    "activeBotsCount_one": "+ {{displayCount}} robot",
+    "activeBotsCount_other": "+ {{displayCount}} robots"
   },
   "integrations": {
     "title": "Haɗe-haɗe",

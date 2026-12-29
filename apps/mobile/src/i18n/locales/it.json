@@ -2080,7 +2080,9 @@
         "header": "Intestazione",
         "question": "Domanda",
         "options": "Opzioni"
-      }
+      },
+      "fileDiagnostics": "Diagnostica dei file",
+      "diagnosticError": "Errore"
     },
     "messageErrorBoundary": {
       "failedToRender": "Impossibile visualizzare il contenuto."
@@ -5168,7 +5170,12 @@
     },
     "topProjects": "Progetti più usati",
     "topUsers": "Utenti più attivi",
-    "unattributed": "Non attribuito"
+    "unattributed": "Non attribuito",
+    "activeUsers": "Utenti attivi",
+    "activeBots": "Bot attivi",
+    "activeBotsCount_one": "+ {{displayCount}} bot attivo",
+    "activeBotsCount_many": "+ {{displayCount}} bot attivi",
+    "activeBotsCount_other": "+ {{displayCount}} bot attivi"
   },
   "integrations": {
     "title": "Integrazioni",

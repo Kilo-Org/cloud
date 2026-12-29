@@ -2649,7 +2649,9 @@
         "header": "Kichwa",
         "question": "Swali",
         "options": "Chaguo"
-      }
+      },
+      "fileDiagnostics": "Uchunguzi wa faili",
+      "diagnosticError": "Hitilafu"
     },
     "messageErrorBoundary": {
       "failedToRender": "Imeshindikana kuonyesha maudhui."
@@ -5074,7 +5076,11 @@
     },
     "topProjects": "Miradi inayoongoza",
     "topUsers": "Watumiaji wanaoongoza",
-    "unattributed": "Bila kuhusishwa"
+    "unattributed": "Bila kuhusishwa",
+    "activeUsers": "Watumiaji amilifu",
+    "activeBots": "Boti amilifu",
+    "activeBotsCount_one": "+ {{displayCount}} boti",
+    "activeBotsCount_other": "+ {{displayCount}} boti"
   },
   "integrations": {
     "title": "Miunganisho",

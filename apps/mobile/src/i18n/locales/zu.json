@@ -2649,7 +2649,9 @@
         "header": "Isihloko",
         "question": "Umbuzo",
         "options": "Izinketho"
-      }
+      },
+      "fileDiagnostics": "Ukuxilonga amafayela",
+      "diagnosticError": "Iphutha"
     },
     "messageErrorBoundary": {
       "failedToRender": "Asikwazanga ukubonisa okuqukethwe."
@@ -5074,7 +5076,11 @@
     },
     "topProjects": "Amaphrojekthi aphezulu",
     "topUsers": "Abasebenzisi abaphezulu",
-    "unattributed": "Okungabelwe"
+    "unattributed": "Okungabelwe",
+    "activeUsers": "Abasebenzisi abakhuthele",
+    "activeBots": "Amabhothi akhuthele",
+    "activeBotsCount_one": "+ {{displayCount}} ibhothi",
+    "activeBotsCount_other": "+ {{displayCount}} amabhothi"
   },
   "integrations": {
     "title": "Ukuhlanganiswa",

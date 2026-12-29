@@ -2808,7 +2808,9 @@
         "header": "Titolu",
         "question": "Mistoqsija",
         "options": "Għażliet"
-      }
+      },
+      "fileDiagnostics": "Dijanjostika tal-fajl",
+      "diagnosticError": "Żball"
     },
     "messageErrorBoundary": {
       "failedToRender": "Ma setax jintwera l-kontenut."
@@ -5356,7 +5358,14 @@
     },
     "topProjects": "Il-proġetti l-aktar użati",
     "topUsers": "L-utenti l-aktar attivi",
-    "unattributed": "Mhux attribwit"
+    "unattributed": "Mhux attribwit",
+    "activeUsers": "Utenti attivi",
+    "activeBots": "Botijiet attivi",
+    "activeBotsCount_one": "+ {{displayCount}} bot wieħed",
+    "activeBotsCount_two": "+ {{displayCount}} botijiet",
+    "activeBotsCount_few": "+ {{displayCount}} botijiet",
+    "activeBotsCount_many": "+ {{displayCount}} bot",
+    "activeBotsCount_other": "+ {{displayCount}} bot"
   },
   "integrations": {
     "title": "Integrazzjonijiet",

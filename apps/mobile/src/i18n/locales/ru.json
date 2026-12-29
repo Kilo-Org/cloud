@@ -2141,7 +2141,9 @@
         "header": "Заголовок",
         "question": "Вопрос",
         "options": "Варианты"
-      }
+      },
+      "fileDiagnostics": "Диагностика файла",
+      "diagnosticError": "Ошибка"
     },
     "messageErrorBoundary": {
       "failedToRender": "Не удалось отобразить содержимое."
@@ -5262,7 +5264,13 @@
     },
     "topProjects": "Топ проектов",
     "topUsers": "Топ пользователей",
-    "unattributed": "Не отнесено"
+    "unattributed": "Не отнесено",
+    "activeUsers": "Активные пользователи",
+    "activeBots": "Активные боты",
+    "activeBotsCount_one": "+ {{displayCount}} бот",
+    "activeBotsCount_few": "+ {{displayCount}} бота",
+    "activeBotsCount_many": "+ {{displayCount}} ботов",
+    "activeBotsCount_other": "+ {{displayCount}} ботов"
   },
   "integrations": {
     "title": "Интеграции",

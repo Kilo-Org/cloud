@@ -2702,7 +2702,9 @@
         "header": "Naslov",
         "question": "Pitanje",
         "options": "Opcije"
-      }
+      },
+      "fileDiagnostics": "Dijagnostika datoteke",
+      "diagnosticError": "Greška"
     },
     "messageErrorBoundary": {
       "failedToRender": "Nije moguće prikazati sadržaj."
@@ -5168,7 +5170,12 @@
     },
     "topProjects": "Najčešći projekti",
     "topUsers": "Najčešći korisnici",
-    "unattributed": "Nedodijeljeno"
+    "unattributed": "Nedodijeljeno",
+    "activeUsers": "Aktivni korisnici",
+    "activeBots": "Aktivni botovi",
+    "activeBotsCount_one": "+ {{displayCount}} dodatni bot",
+    "activeBotsCount_few": "+ {{displayCount}} bota",
+    "activeBotsCount_other": "+ {{displayCount}} botova"
   },
   "integrations": {
     "title": "Integracije",

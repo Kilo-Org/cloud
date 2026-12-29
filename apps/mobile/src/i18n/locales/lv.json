@@ -2702,7 +2702,9 @@
         "header": "Virsraksts",
         "question": "Jautājums",
         "options": "Iespējas"
-      }
+      },
+      "fileDiagnostics": "Faila diagnostika",
+      "diagnosticError": "Kļūda"
     },
     "messageErrorBoundary": {
       "failedToRender": "Neizdevās attēlot saturu."
@@ -5168,7 +5170,12 @@
     },
     "topProjects": "Populārākie projekti",
     "topUsers": "Populārākie lietotāji",
-    "unattributed": "Nav attiecināts"
+    "unattributed": "Nav attiecināts",
+    "activeUsers": "Aktīvie lietotāji",
+    "activeBots": "Aktīvie boti",
+    "activeBotsCount_zero": "+ {{displayCount}} botu",
+    "activeBotsCount_one": "+ {{displayCount}} bots",
+    "activeBotsCount_other": "+ {{displayCount}} boti"
   },
   "integrations": {
     "title": "Integrācijas",

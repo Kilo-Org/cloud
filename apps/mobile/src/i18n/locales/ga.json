@@ -2808,7 +2808,9 @@
         "header": "Ceannteideal",
         "question": "Ceist",
         "options": "Roghanna"
-      }
+      },
+      "fileDiagnostics": "Diagnóisic comhaid",
+      "diagnosticError": "Earráid"
     },
     "messageErrorBoundary": {
       "failedToRender": "Níorbh fhéidir an t-ábhar a thaispeáint."
@@ -5356,7 +5358,14 @@
     },
     "topProjects": "Tionscadail is mó úsáid",
     "topUsers": "Úsáideoirí is mó úsáid",
-    "unattributed": "Neamhshannta"
+    "unattributed": "Neamhshannta",
+    "activeUsers": "Úsáideoirí gníomhacha",
+    "activeBots": "Botanna gníomhacha",
+    "activeBotsCount_one": "+ {{displayCount}} bhot",
+    "activeBotsCount_two": "+ {{displayCount}} bhot",
+    "activeBotsCount_few": "+ {{displayCount}} bhot",
+    "activeBotsCount_many": "+ {{displayCount}} mbot",
+    "activeBotsCount_other": "+ {{displayCount}} bot"
   },
   "integrations": {
     "title": "Comhtháthuithe",

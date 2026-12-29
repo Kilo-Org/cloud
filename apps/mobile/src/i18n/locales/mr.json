@@ -2649,7 +2649,9 @@
         "header": "शीर्षक",
         "question": "प्रश्न",
         "options": "पर्याय"
-      }
+      },
+      "fileDiagnostics": "फाइल डायग्नोस्टिक्स",
+      "diagnosticError": "त्रुटी"
     },
     "messageErrorBoundary": {
       "failedToRender": "मजकूर किंवा इतर सामग्री दाखवता आली नाही."
@@ -5074,7 +5076,11 @@
     },
     "topProjects": "आघाडीचे प्रकल्प",
     "topUsers": "आघाडीचे वापरकर्ते",
-    "unattributed": "श्रेय न दिलेले"
+    "unattributed": "श्रेय न दिलेले",
+    "activeUsers": "सक्रिय वापरकर्ते",
+    "activeBots": "सक्रिय बॉट",
+    "activeBotsCount_one": "+ {{displayCount}} बॉट",
+    "activeBotsCount_other": "+ {{displayCount}} बॉट्स"
   },
   "integrations": {
     "title": "इंटिग्रेशन्स",

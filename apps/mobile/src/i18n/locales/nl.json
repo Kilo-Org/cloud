@@ -2087,7 +2087,9 @@
         "header": "Kop",
         "question": "Vraag",
         "options": "Opties"
-      }
+      },
+      "fileDiagnostics": "Bestandsdiagnose",
+      "diagnosticError": "Fout"
     },
     "messageErrorBoundary": {
       "failedToRender": "De inhoud kon niet worden weergegeven."
@@ -5074,7 +5076,11 @@
     },
     "topProjects": "Topprojecten",
     "topUsers": "Topgebruikers",
-    "unattributed": "Niet toegewezen"
+    "unattributed": "Niet toegewezen",
+    "activeUsers": "Actieve gebruikers",
+    "activeBots": "Actieve bots",
+    "activeBotsCount_one": "+ {{displayCount}} actieve bot",
+    "activeBotsCount_other": "+ {{displayCount}} actieve bots"
   },
   "integrations": {
     "title": "Integraties",

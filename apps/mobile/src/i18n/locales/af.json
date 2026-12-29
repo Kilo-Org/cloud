@@ -2649,7 +2649,9 @@
         "header": "Opskrif",
         "question": "Vraag",
         "options": "Keuses"
-      }
+      },
+      "fileDiagnostics": "Lêerdiagnostiek",
+      "diagnosticError": "Fout"
     },
     "messageErrorBoundary": {
       "failedToRender": "Die inhoud kon nie vertoon word nie."
@@ -5074,7 +5076,11 @@
     },
     "topProjects": "Topprojekte",
     "topUsers": "Topgebruikers",
-    "unattributed": "Nie toegeskryf nie"
+    "unattributed": "Nie toegeskryf nie",
+    "activeUsers": "Aktiewe gebruikers",
+    "activeBots": "Aktiewe botte",
+    "activeBotsCount_one": "+ nog {{displayCount}} bot",
+    "activeBotsCount_other": "+ nog {{displayCount}} botte"
   },
   "integrations": {
     "title": "Integrasies",

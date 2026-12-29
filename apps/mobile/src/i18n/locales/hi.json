@@ -2043,7 +2043,9 @@
         "header": "शीर्षक",
         "question": "प्रश्न",
         "options": "विकल्प"
-      }
+      },
+      "fileDiagnostics": "फ़ाइल डायग्नोस्टिक्स",
+      "diagnosticError": "त्रुटि"
     },
     "messageErrorBoundary": {
       "failedToRender": "सामग्री दिखाई नहीं जा सकी"
@@ -5075,7 +5077,11 @@
     },
     "topProjects": "शीर्ष परियोजनाएँ",
     "topUsers": "शीर्ष उपयोगकर्ता",
-    "unattributed": "श्रेय नहीं दिया गया"
+    "unattributed": "श्रेय नहीं दिया गया",
+    "activeUsers": "सक्रिय उपयोगकर्ता",
+    "activeBots": "सक्रिय बॉट",
+    "activeBotsCount_one": "+ {{displayCount}} बॉट",
+    "activeBotsCount_other": "+ {{displayCount}} बॉट"
   },
   "integrations": {
     "title": "इंटीग्रेशन",

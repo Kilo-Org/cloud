@@ -2649,7 +2649,9 @@
         "header": "Заглавие",
         "question": "Въпрос",
         "options": "Опции"
-      }
+      },
+      "fileDiagnostics": "Диагностика на файла",
+      "diagnosticError": "Грешка"
     },
     "messageErrorBoundary": {
       "failedToRender": "Не успяхме да покажем съдържанието."
@@ -5074,7 +5076,11 @@
     },
     "topProjects": "Най-използвани проекти",
     "topUsers": "Най-активни потребители",
-    "unattributed": "Невъзложени"
+    "unattributed": "Невъзложени",
+    "activeUsers": "Активни потребители",
+    "activeBots": "Активни ботове",
+    "activeBotsCount_one": "+ {{displayCount}} бот",
+    "activeBotsCount_other": "+ {{displayCount}} ботове"
   },
   "integrations": {
     "title": "Интеграции",

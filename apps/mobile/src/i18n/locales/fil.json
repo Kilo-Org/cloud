@@ -2649,7 +2649,9 @@
         "header": "Pamagat",
         "question": "Tanong",
         "options": "Pagpipilian"
-      }
+      },
+      "fileDiagnostics": "Mga diagnostic ng file",
+      "diagnosticError": "Error"
     },
     "messageErrorBoundary": {
       "failedToRender": "Hindi maipakita ang nilalaman."
@@ -5074,7 +5076,11 @@
     },
     "topProjects": "Nangungunang mga proyekto",
     "topUsers": "Nangungunang mga user",
-    "unattributed": "Hindi nakatalaga"
+    "unattributed": "Hindi nakatalaga",
+    "activeUsers": "Mga aktibong user",
+    "activeBots": "Mga aktibong bot",
+    "activeBotsCount_one": "+ {{displayCount}} na bot",
+    "activeBotsCount_other": "+ {{displayCount}} mga bot"
   },
   "integrations": {
     "title": "Mga Integration",

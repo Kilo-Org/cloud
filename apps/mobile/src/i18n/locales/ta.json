@@ -2649,7 +2649,9 @@
         "header": "தலைப்பு",
         "question": "கேள்வி",
         "options": "விருப்பங்கள்"
-      }
+      },
+      "fileDiagnostics": "கோப்பு நோயறிதல்",
+      "diagnosticError": "பிழை"
     },
     "messageErrorBoundary": {
       "failedToRender": "உள்ளடக்கத்தைக் காட்ட முடியவில்லை."
@@ -5074,7 +5076,11 @@
     },
     "topProjects": "முன்னணி திட்டங்கள்",
     "topUsers": "முன்னணி பயனர்கள்",
-    "unattributed": "ஒதுக்கப்படாதது"
+    "unattributed": "ஒதுக்கப்படாதது",
+    "activeUsers": "செயலில் உள்ள பயனர்கள்",
+    "activeBots": "செயலில் உள்ள போட்கள்",
+    "activeBotsCount_one": "+ {{displayCount}} போட்",
+    "activeBotsCount_other": "+ {{displayCount}} போட்கள்"
   },
   "integrations": {
     "title": "ஒருங்கிணைப்புகள்",

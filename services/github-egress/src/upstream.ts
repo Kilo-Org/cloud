@@ -55,6 +55,8 @@ export type Upstream = (
 export type UpstreamDeps = {
   /** Resolves a host to one checked address; the process wires `resolveDestination`. */
   resolve: (hostname: string) => Promise<string>;
+  /** Drops a cached address after a connect-level failure to that address. */
+  invalidateAddress?: (hostname: string, address: string) => void;
   request?: HttpsRequestFactory;
   /** Bounds setup (agent queueing, connect, TLS) and an idle upload. */
   connectTimeoutMs?: number;
@@ -75,6 +77,8 @@ export const UPSTREAM_TLS_POLICY = {
   ecdhCurve: 'SecP384r1MLKEM1024:secp384r1:X25519MLKEM768:X25519:prime256v1',
   ciphers: 'TLS_AES_256_GCM_SHA384',
 } as const;
+
+const CONNECT_FAILURE_CODES = new Set(['ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'ETIMEDOUT']);
 
 const TLS_ERROR_CODES = new Set([
   'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
@@ -320,6 +324,9 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
           fail('aborted');
           return;
         }
+        if (settled) return;
+        const code = (error as NodeJS.ErrnoException).code ?? '';
+        if (CONNECT_FAILURE_CODES.has(code)) deps.invalidateAddress?.(input.host, address);
         fail(isTlsError(error) ? 'tls_failed' : 'connection_failed');
       });
       created.once('upgrade', () => fail('connection_failed'));

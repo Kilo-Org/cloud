@@ -2087,7 +2087,9 @@
         "header": "Tiêu đề",
         "question": "Câu hỏi",
         "options": "Tùy chọn"
-      }
+      },
+      "fileDiagnostics": "Chẩn đoán tệp",
+      "diagnosticError": "Lỗi"
     },
     "messageErrorBoundary": {
       "failedToRender": "Không thể hiển thị nội dung."
@@ -5074,7 +5076,11 @@
     },
     "topProjects": "Dự án hàng đầu",
     "topUsers": "Người dùng hàng đầu",
-    "unattributed": "Chưa được phân bổ"
+    "unattributed": "Chưa được phân bổ",
+    "activeUsers": "Người dùng đang hoạt động",
+    "activeBots": "Bot đang hoạt động",
+    "activeBotsCount_other": "+ {{displayCount}} bot đang hoạt động",
+    "activeBotsCount_one": "+ {{displayCount}} bot đang hoạt động"
   },
   "integrations": {
     "title": "Tích hợp",

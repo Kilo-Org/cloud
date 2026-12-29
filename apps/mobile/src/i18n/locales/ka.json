@@ -2649,7 +2649,9 @@
         "header": "სათაური",
         "question": "კითხვა",
         "options": "ვარიანტები"
-      }
+      },
+      "fileDiagnostics": "ფაილის დიაგნოსტიკა",
+      "diagnosticError": "შეცდომა"
     },
     "messageErrorBoundary": {
       "failedToRender": "შიგთავსის ჩვენება ვერ მოხერხდა."
@@ -5074,7 +5076,11 @@
     },
     "topProjects": "ტოპ პროექტები",
     "topUsers": "ტოპ მომხმარებლები",
-    "unattributed": "მიუკუთვნებელი"
+    "unattributed": "მიუკუთვნებელი",
+    "activeUsers": "აქტიური მომხმარებლები",
+    "activeBots": "აქტიური ბოტები",
+    "activeBotsCount_one": "+ {{displayCount}} ბოტი",
+    "activeBotsCount_other": "+ {{displayCount}} ბოტი"
   },
   "integrations": {
     "title": "ინტეგრაციები",

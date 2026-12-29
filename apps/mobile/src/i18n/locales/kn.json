@@ -2649,7 +2649,9 @@
         "header": "ಶೀರ್ಷಿಕೆ",
         "question": "ಪ್ರಶ್ನೆ",
         "options": "ಆಯ್ಕೆಗಳು"
-      }
+      },
+      "fileDiagnostics": "ಫೈಲ್ ಡಯಾಗ್ನೋಸ್ಟಿಕ್ಸ್",
+      "diagnosticError": "ದೋಷ"
     },
     "messageErrorBoundary": {
       "failedToRender": "ವಿಷಯವನ್ನು ಪ್ರದರ್ಶಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ."
@@ -5074,7 +5076,11 @@
     },
     "topProjects": "ಪ್ರಮುಖ ಯೋಜನೆಗಳು",
     "topUsers": "ಪ್ರಮುಖ ಬಳಕೆದಾರರು",
-    "unattributed": "ನಿಯೋಜಿಸದ"
+    "unattributed": "ನಿಯೋಜಿಸದ",
+    "activeUsers": "ಸಕ್ರಿಯ ಬಳಕೆದಾರರು",
+    "activeBots": "ಸಕ್ರಿಯ ಬಾಟ್‌ಗಳು",
+    "activeBotsCount_one": "+ {{displayCount}} ಬಾಟ್",
+    "activeBotsCount_other": "+ {{displayCount}} ಬಾಟ್‌ಗಳು"
   },
   "integrations": {
     "title": "ಏಕೀಕರಣಗಳು",

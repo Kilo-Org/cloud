@@ -2861,7 +2861,9 @@
         "header": "Pennawd",
         "question": "Cwestiwn",
         "options": "Opsiynau"
-      }
+      },
+      "fileDiagnostics": "Diagnosteg ffeil",
+      "diagnosticError": "Gwall"
     },
     "messageErrorBoundary": {
       "failedToRender": "Methu dangos y cynnwys."
@@ -5450,7 +5452,15 @@
     },
     "topProjects": "Prif brosiectau",
     "topUsers": "Prif ddefnyddwyr",
-    "unattributed": "Heb ei briodoli"
+    "unattributed": "Heb ei briodoli",
+    "activeUsers": "Defnyddwyr gweithgar",
+    "activeBots": "Botiau gweithgar",
+    "activeBotsCount_zero": "+ {{displayCount}} botiau gweithgar",
+    "activeBotsCount_one": "+ {{displayCount}} bot gweithgar",
+    "activeBotsCount_two": "+ {{displayCount}} botiau gweithgar",
+    "activeBotsCount_few": "+ {{displayCount}} botiau gweithgar",
+    "activeBotsCount_many": "+ {{displayCount}} botiau gweithgar",
+    "activeBotsCount_other": "+ {{displayCount}} botiau gweithgar"
   },
   "integrations": {
     "title": "Integreiddiadau",

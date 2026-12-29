@@ -2649,7 +2649,9 @@
         "header": "Otsikko",
         "question": "Kysymys",
         "options": "Vaihtoehdot"
-      }
+      },
+      "fileDiagnostics": "Tiedoston diagnostiikka",
+      "diagnosticError": "Virhe"
     },
     "messageErrorBoundary": {
       "failedToRender": "Sisällön näyttäminen epäonnistui."
@@ -5074,7 +5076,11 @@
     },
     "topProjects": "Käytetyimmät projektit",
     "topUsers": "Käytetyimmät käyttäjät",
-    "unattributed": "Kohdistamaton"
+    "unattributed": "Kohdistamaton",
+    "activeUsers": "Aktiiviset käyttäjät",
+    "activeBots": "Aktiiviset botit",
+    "activeBotsCount_one": "+ {{displayCount}} botti",
+    "activeBotsCount_other": "+ {{displayCount}} bottia"
   },
   "integrations": {
     "title": "Integraatiot",

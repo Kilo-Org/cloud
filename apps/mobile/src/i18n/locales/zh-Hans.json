@@ -2061,7 +2061,9 @@
         "header": "标题",
         "question": "问题",
         "options": "选项"
-      }
+      },
+      "fileDiagnostics": "文件诊断",
+      "diagnosticError": "错误"
     },
     "messageErrorBoundary": {
       "failedToRender": "无法显示内容。"
@@ -4986,7 +4988,10 @@
     },
     "topProjects": "常用项目",
     "topUsers": "常用用户",
-    "unattributed": "未归属"
+    "unattributed": "未归属",
+    "activeUsers": "活跃用户",
+    "activeBots": "活跃机器人",
+    "activeBotsCount_other": "+ {{displayCount}} 个机器人"
   },
   "integrations": {
     "title": "集成",

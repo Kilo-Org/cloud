@@ -2649,7 +2649,9 @@
         "header": "Cinwaan",
         "question": "Su'aal",
         "options": "Xulashooyin"
-      }
+      },
+      "fileDiagnostics": "Baaritaanka ciladaha faylka",
+      "diagnosticError": "Cilad"
     },
     "messageErrorBoundary": {
       "failedToRender": "Nuxurka lama soo bandhigi karin."
@@ -5074,7 +5076,11 @@
     },
     "topProjects": "Mashaariicda ugu badan",
     "topUsers": "Isticmaalayaasha ugu badan",
-    "unattributed": "Aan la qoondayn"
+    "unattributed": "Aan la qoondayn",
+    "activeUsers": "Isticmaalayaasha firfircoon",
+    "activeBots": "Botyada firfircoon",
+    "activeBotsCount_one": "+ {{displayCount}} botka",
+    "activeBotsCount_other": "+ {{displayCount}} botyo"
   },
   "integrations": {
     "title": "Isku-xidhka",

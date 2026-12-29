@@ -2649,7 +2649,9 @@
         "header": "শিরোনাম",
         "question": "প্রশ্ন",
         "options": "বিকল্প"
-      }
+      },
+      "fileDiagnostics": "ফাইল ডায়াগনস্টিকস",
+      "diagnosticError": "ত্রুটি"
     },
     "messageErrorBoundary": {
       "failedToRender": "বিষয়বস্তু দেখানো যায়নি।"
@@ -5074,7 +5076,11 @@
     },
     "topProjects": "শীর্ষ প্রকল্প",
     "topUsers": "শীর্ষ ব্যবহারকারী",
-    "unattributed": "অনির্ধারিত"
+    "unattributed": "অনির্ধারিত",
+    "activeUsers": "সক্রিয় ব্যবহারকারী",
+    "activeBots": "সক্রিয় বট",
+    "activeBotsCount_one": "+ {{displayCount}} বট",
+    "activeBotsCount_other": "+ {{displayCount}} বট"
   },
   "integrations": {
     "title": "ইন্টিগ্রেশন",

@@ -2649,7 +2649,9 @@
         "header": "سرلیک",
         "question": "پوښتنه",
         "options": "اختیارونه"
-      }
+      },
+      "fileDiagnostics": "د فایل تشخیص",
+      "diagnosticError": "تېروتنه"
     },
     "messageErrorBoundary": {
       "failedToRender": "منځپانګه ونه ښودل شوه."
@@ -5074,7 +5076,11 @@
     },
     "topProjects": "مخکښ پروژې",
     "topUsers": "مخکښ کاروونکي",
-    "unattributed": "نه منسوب شوی"
+    "unattributed": "نه منسوب شوی",
+    "activeUsers": "فعال کاروونکي",
+    "activeBots": "فعال بوټان",
+    "activeBotsCount_one": "+ {{displayCount}} بوټ",
+    "activeBotsCount_other": "+ {{displayCount}} بوټان"
   },
   "integrations": {
     "title": "ادغامونه",

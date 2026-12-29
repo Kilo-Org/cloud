@@ -5,11 +5,13 @@ import { usePathname, useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { Sidebar, useSidebar } from '@/components/ui/sidebar';
 import { useUrlOrganizationId } from '@/hooks/useUrlOrganizationId';
+import { useBrowserPathname } from '@/hooks/useBrowserPathname';
 import { useUser } from '@/hooks/useUser';
 import { useTRPC } from '@/lib/trpc/utils';
 import PersonalAppSidebar from './PersonalAppSidebar';
 import OrganizationAppSidebar from './OrganizationAppSidebar';
 import { isSidebarFooterRoute } from './sidebar-footer-routes';
+import { resolveOrganizationIdFromPath } from '@/lib/organizations/organization-pathname';
 
 const UUID = '[0-9a-f-]{36}';
 
@@ -21,13 +23,28 @@ function isOrganizationSetupStep(pathname: string, step: string | null): boolean
   return new RegExp(`^/organizations/${UUID}/welcome$`).test(pathname) && step !== 'complete';
 }
 
-type AppSidebarProps = React.ComponentProps<typeof Sidebar> & { kfactoryAvailable?: boolean };
+type AppSidebarProps = React.ComponentProps<typeof Sidebar> & {
+  kfactoryAvailable?: boolean;
+  initialOrganizationId?: string | null;
+};
 
-export default function AppSidebar({ kfactoryAvailable = false, ...props }: AppSidebarProps) {
+export default function AppSidebar({
+  kfactoryAvailable = false,
+  initialOrganizationId = null,
+  ...props
+}: AppSidebarProps) {
   const trpc = useTRPC();
-  const currentOrgId = useUrlOrganizationId();
+  const urlOrganizationId = useUrlOrganizationId();
   const { data: user } = useUser();
-  const pathname = usePathname();
+  const rawPathname = usePathname();
+  const pathname = rawPathname ?? '';
+  const browserPathname = useBrowserPathname();
+  const currentOrgId = resolveOrganizationIdFromPath({
+    urlOrganizationId,
+    pathname: rawPathname,
+    initialOrganizationId,
+    browserPathname,
+  });
   const searchParams = useSearchParams();
   const setupStep = searchParams.get('step');
   const { open, setOpenMobile, setOpenTransient } = useSidebar();

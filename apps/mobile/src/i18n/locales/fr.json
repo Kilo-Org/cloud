@@ -452,6 +452,18 @@
         "loadFailed": "Ce paramètre n'a pas pu être chargé.",
         "personalDescriptionEnabled": "Les requêtes que vos clés BYOK, votre connexion ChatGPT ou votre liaison Claude ne peuvent pas traiter (limite de débit atteinte, quota épuisé ou échec) continuent sur les fournisseurs de Kilo et sont facturées sur vos crédits Kilo.",
         "personalDescriptionDisabled": "Les requêtes que vos clés BYOK, votre connexion ChatGPT ou votre liaison Claude ne peuvent pas traiter (limite de débit atteinte, quota épuisé ou échec) échouent avec une erreur à la place. Vos crédits Kilo ne sont jamais utilisés pour ces requêtes."
+      },
+      "catalogMode": {
+        "title": "Utiliser les ID de modèle du catalogue Kilo",
+        "enableTitle": "Utiliser les ID de modèle du catalogue Kilo pour la clé {{provider}} ?",
+        "enableMessage": "La clé servira les modèles du catalogue Kilo tels que moonshotai/kimi-k2.6, et les ID de modèle commençant par {{prefix}} ne fonctionneront plus avec elle. Les modèles sans ID de catalogue ne sont plus disponibles via cette clé.",
+        "enableConfirm": "Utiliser les ID de modèle du catalogue",
+        "disableTitle": "Utiliser les ID de modèle du fournisseur pour la clé {{provider}} ?",
+        "disableMessage": "La clé cessera de servir les modèles du catalogue Kilo et servira désormais les ID de modèle commençant par {{prefix}}.",
+        "disableOrgMessage": "La clé cessera de servir les modèles du catalogue Kilo et servira désormais les ID de modèle commençant par {{prefix}}. Les restrictions d'organisation concernant les modèles et les fournisseurs ne s'appliquent plus aux requêtes effectuées avec cette clé.",
+        "disableConfirm": "Utiliser les ID de modèle du fournisseur",
+        "enabled": "La clé sert désormais les ID de modèle du catalogue Kilo",
+        "disabled": "La clé sert désormais les ID de modèle du fournisseur"
       }
     },
     "dataExport": {

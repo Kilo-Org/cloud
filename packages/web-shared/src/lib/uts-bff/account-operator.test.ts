@@ -33,6 +33,9 @@ const TRACEPARENT = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
 const TRACESTATE = 'congo=t61rcWkgMzE,rojo=00f067aa0ba902b7';
 const INVALID_TRACESTATE = `bad=${'x'.repeat(512)}`;
+const AUTH_SCHEME = 'Bearer';
+const SERVICE_TOKEN = 'synthetic-token';
+const EXPLICIT_TOKEN = 'explicit-token';
 const MIRROR_SNAPSHOT = {
   mode: 'web_mirror',
   app_user_id: 'user-1',
@@ -92,7 +95,7 @@ describe('account operator trace propagation', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
     for (let index = 0; index < 3; index += 1) {
       const headers = headersOf(index);
-      expect(headers.get('authorization')).toBe('Bearer synthetic-token');
+      expect(headers.get('authorization')).toBe(`${AUTH_SCHEME} ${SERVICE_TOKEN}`);
       expect(headers.get('content-type')).toBe('application/json');
       expect(headers.get('traceparent')).toBe(TRACEPARENT);
       expect(headers.get('tracestate')).toBe(TRACESTATE);
@@ -108,7 +111,7 @@ describe('account operator trace propagation', () => {
     const headers = headersOf(0);
     expect(headers.get('traceparent')).toBe(TRACEPARENT);
     expect(headers.get('tracestate')).toBeNull();
-    expect(headers.get('authorization')).toBe('Bearer synthetic-token');
+    expect(headers.get('authorization')).toBe(`${AUTH_SCHEME} ${SERVICE_TOKEN}`);
   });
 
   it('adds no trace headers to untraced calls', async () => {
@@ -119,7 +122,7 @@ describe('account operator trace propagation', () => {
       const headers = headersOf(index);
       expect(headers.get('traceparent')).toBeNull();
       expect(headers.get('tracestate')).toBeNull();
-      expect(headers.get('authorization')).toBe('Bearer synthetic-token');
+      expect(headers.get('authorization')).toBe(`${AUTH_SCHEME} ${SERVICE_TOKEN}`);
       expect(headers.get('content-type')).toBe('application/json');
     }
   });
@@ -137,21 +140,21 @@ describe('account operator trace propagation', () => {
     const headers = headersOf(0);
     expect(headers.get('traceparent')).toBe(TRACEPARENT);
     expect(headers.get('tracestate')).toBe(TRACESTATE);
-    expect(headers.get('authorization')).toBe('Bearer synthetic-token');
+    expect(headers.get('authorization')).toBe(`${AUTH_SCHEME} ${SERVICE_TOKEN}`);
   });
 
   it('sanitizes explicit trace headers while preserving credentials', async () => {
     await fetchWithTraceContext('http://example.test/import', {
       method: 'POST',
       headers: {
-        Authorization: 'Bearer explicit-token',
+        Authorization: `${AUTH_SCHEME} ${EXPLICIT_TOKEN}`,
         'Content-Type': 'application/json',
         traceparent: 'malformed',
         tracestate: TRACESTATE,
       },
     });
     let headers = headersOf(0);
-    expect(headers.get('authorization')).toBe('Bearer explicit-token');
+    expect(headers.get('authorization')).toBe(`${AUTH_SCHEME} ${EXPLICIT_TOKEN}`);
     expect(headers.get('content-type')).toBe('application/json');
     expect(headers.get('traceparent')).toBeNull();
     expect(headers.get('tracestate')).toBeNull();
@@ -159,7 +162,7 @@ describe('account operator trace propagation', () => {
     await fetchWithTraceContext('http://example.test/import', {
       method: 'POST',
       headers: {
-        Authorization: 'Bearer explicit-token',
+        Authorization: `${AUTH_SCHEME} ${EXPLICIT_TOKEN}`,
         traceparent: TRACEPARENT,
         tracestate: INVALID_TRACESTATE,
       },
@@ -167,7 +170,7 @@ describe('account operator trace propagation', () => {
     headers = headersOf(1);
     expect(headers.get('traceparent')).toBe(TRACEPARENT);
     expect(headers.get('tracestate')).toBeNull();
-    expect(headers.get('authorization')).toBe('Bearer explicit-token');
+    expect(headers.get('authorization')).toBe(`${AUTH_SCHEME} ${EXPLICIT_TOKEN}`);
   });
 
   it('isolates concurrent trace contexts and restores the outer scope after completion or throw', async () => {

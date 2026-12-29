@@ -451,6 +451,18 @@
         "loadFailed": "Non se puido cargar esta configuración.",
         "personalDescriptionEnabled": "As solicitudes que as túas chaves BYOK, a conexión de ChatGPT ou o vínculo de Claude non poden atender (por limitación de frecuencia, falta de cota ou fallo) continúan nos provedores propios de Kilo e cóbranse cos teus créditos de Kilo.",
         "personalDescriptionDisabled": "As solicitudes que as túas chaves BYOK, a conexión de ChatGPT ou o vínculo de Claude non poden atender (por limitación de frecuencia, falta de cota ou fallo), en vez diso, fallan cun erro. Os teus créditos de Kilo nunca se usan para elas."
+      },
+      "catalogMode": {
+        "title": "Usar os ID de modelo do catálogo de Kilo",
+        "enableTitle": "Usar os ID de modelo do catálogo de Kilo para a chave de {{provider}}?",
+        "enableMessage": "A chave servirá modelos do catálogo de Kilo como moonshotai/kimi-k2.6, e os ID de modelo que comezan por {{prefix}} deixarán de funcionar con ela. Os modelos sen ID de catálogo xa non están dispoñibles a través desta chave.",
+        "enableConfirm": "Usar ID de modelo do catálogo",
+        "disableTitle": "Usar os ID de modelo do provedor para a chave de {{provider}}?",
+        "disableMessage": "A chave deixará de servir modelos do catálogo de Kilo e servirá no seu lugar ID de modelo que comezan por {{prefix}}.",
+        "disableOrgMessage": "A chave deixará de servir modelos do catálogo de Kilo e servirá no seu lugar ID de modelo que comezan por {{prefix}}. As restricións de modelos e provedores da organización xa non se aplican ás solicitudes feitas con esta chave.",
+        "disableConfirm": "Usar ID de modelo do provedor",
+        "enabled": "A chave xa serve ID de modelo do catálogo de Kilo",
+        "disabled": "A chave xa serve ID de modelo do provedor"
       }
     },
     "dataExport": {

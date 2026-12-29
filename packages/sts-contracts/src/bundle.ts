@@ -131,6 +131,26 @@ export const BUNDLE_UNAVAILABLE_REASONS = [
   'internal',
 ] as const;
 
+/** Canonical reasons a secret cannot be read from a bundle. */
+export const SECRET_UNAVAILABLE_REASONS = [
+  'missing',
+  'not_granted',
+  'denied',
+  'unavailable',
+] as const;
+export type SecretUnavailableReason = (typeof SECRET_UNAVAILABLE_REASONS)[number];
+
+export const SECRET_UNAVAILABLE_RETRYABLE: Readonly<Record<SecretUnavailableReason, boolean>> = {
+  missing: false,
+  not_granted: false,
+  denied: false,
+  unavailable: true,
+};
+
+export function isSecretUnavailableReason(value: unknown): value is SecretUnavailableReason {
+  return typeof value === 'string' && Object.hasOwn(SECRET_UNAVAILABLE_RETRYABLE, value);
+}
+
 const DeniedBundleSchema = z.strictObject({
   status: z.literal('denied'),
   reason: z.enum(BUNDLE_DENIED_REASONS),

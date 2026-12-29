@@ -41,8 +41,14 @@ import {
   STS_BUNDLE_HTTP_PATH,
   SecretNameSchema,
   bundleResultHttpStatus,
+  callerDeniedHttpStatus,
 } from './bundle';
-import { CI_CALLER_DENIED_REASONS, RetryAfterSchema as CiRouteRetryAfterSchema } from './ci-route';
+import {
+  CI_CALLER_DENIED_REASONS,
+  RetryAfterSchema as CiRouteRetryAfterSchema,
+  ciIssueResultHttpStatus,
+  ciRevokeResultHttpStatus,
+} from './ci-route';
 import {
   CREDENTIAL_ISSUANCE_QUEUE_PREFIX,
   CREDENTIAL_ISSUANCE_QUEUES,
@@ -391,6 +397,23 @@ describe('bundle results', () => {
       expect(BundleResultSchema.safeParse({ status: 'denied', reason }).success).toBe(true);
     }
     expect(CALLER_DENIED_REASONS).toContain('environment_mismatch');
+  });
+
+  it('maps caller-denied reasons to HTTP status through one shared helper', () => {
+    expect(callerDeniedHttpStatus('identity_rejected')).toBe(401);
+    for (const reason of CALLER_DENIED_REASONS) {
+      expect(callerDeniedHttpStatus(reason)).toBe(reason === 'identity_rejected' ? 401 : 403);
+    }
+    expect(callerDeniedHttpStatus('route_specific_denial')).toBe(403);
+    expect(bundleResultHttpStatus({ status: 'denied', reason: 'identity_rejected' })).toBe(
+      callerDeniedHttpStatus('identity_rejected')
+    );
+    expect(ciIssueResultHttpStatus({ status: 'denied', reason: 'route_specific_denial' })).toBe(
+      callerDeniedHttpStatus('route_specific_denial')
+    );
+    expect(ciRevokeResultHttpStatus({ status: 'denied', reason: 'identity_rejected' })).toBe(
+      callerDeniedHttpStatus('identity_rejected')
+    );
   });
 });
 

@@ -5327,7 +5327,15 @@
       },
       "skipIfRunning": "Hoppa över om en tidigare körning fortfarande pågår",
       "skipIfRunningDescriptionWebhook": "Webhookbegäranden bekräftas och hoppas över medan en körning pågår.",
-      "skipIfRunningDescriptionScheduled": "Schemalagda körningar hoppas över tills den aktuella körningen har slutförts."
+      "skipIfRunningDescriptionScheduled": "Schemalagda körningar hoppas över tills den aktuella körningen har slutförts.",
+      "sandboxHelp": "Automatisk använder standardinställningarna för ditt Cloud Agent-förråd och din organisation. Val av sandlåda kan påverka Compute-kostnaderna.",
+      "sandboxLoading": "Läser in sandlådealternativ...",
+      "sandboxLoadFailed": "Det gick inte att läsa in sandlådealternativen. Försök igen för att byta sandlåda eller välj Automatisk.",
+      "sandboxUnavailableSaved": "Den sparade sandlådan erbjuds inte längre. Den behålls om du inte väljer en annan sandlåda eller Automatisk.",
+      "sandboxUnavailableSelected": "Vald sandlåda är inte tillgänglig. Välj en annan sandlåda eller Automatisk.",
+      "sandboxRetry": "Försök igen med sandlådealternativen",
+      "sandboxDedicatedLegacy": "Dedikerad standard (äldre)",
+      "sandboxUnavailableSuffix": "(inte tillgänglig)"
     }
   },
   "sessionShare": {

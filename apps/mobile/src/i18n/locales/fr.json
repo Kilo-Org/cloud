@@ -5423,7 +5423,15 @@
       },
       "skipIfRunning": "Ignorer si une exécution précédente est toujours en cours",
       "skipIfRunningDescriptionWebhook": "Les requêtes webhook sont acquittées et ignorées pendant qu’une exécution est en cours.",
-      "skipIfRunningDescriptionScheduled": "Les exécutions planifiées sont ignorées jusqu’à ce que l’exécution en cours se termine."
+      "skipIfRunningDescriptionScheduled": "Les exécutions planifiées sont ignorées jusqu’à ce que l’exécution en cours se termine.",
+      "sandboxHelp": "Automatique utilise les paramètres par défaut de votre dépôt Cloud Agent et de votre organisation. Le choix du bac à sable peut affecter les frais de Compute.",
+      "sandboxLoading": "Chargement des options de bac à sable...",
+      "sandboxLoadFailed": "Impossible de charger les options de bac à sable. Réessayez pour changer de bac à sable, ou choisissez Automatique.",
+      "sandboxUnavailableSaved": "Le bac à sable enregistré n’est plus proposé. Il est conservé, sauf si vous choisissez un autre bac à sable ou Automatique.",
+      "sandboxUnavailableSelected": "Le bac à sable sélectionné n’est pas disponible. Choisissez un autre bac à sable ou Automatique.",
+      "sandboxRetry": "Réessayer les options de bac à sable",
+      "sandboxDedicatedLegacy": "Standard dédié (hérité)",
+      "sandboxUnavailableSuffix": "(indisponible)"
     }
   },
   "sessionShare": {

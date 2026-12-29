@@ -5327,7 +5327,15 @@
       },
       "skipIfRunning": "Əvvəlki icra hələ davam edirsə, atla",
       "skipIfRunningDescriptionWebhook": "İcra davam edərkən vebhuk sorğuları təsdiqlənir və atlanır.",
-      "skipIfRunningDescriptionScheduled": "Cari icra bitənə qədər cədvəl üzrə icralar atlanır."
+      "skipIfRunningDescriptionScheduled": "Cari icra bitənə qədər cədvəl üzrə icralar atlanır.",
+      "sandboxHelp": "Avtomatik sizin Cloud Agent repozitoriyanızı və təşkilat standartlarını istifadə edir. Sandbox seçimi compute ödənişlərinə təsir edə bilər.",
+      "sandboxLoading": "Sandbox seçimləri yüklənir...",
+      "sandboxLoadFailed": "Sandbox seçimləri yüklənə bilmədi. Sandbox seçimini dəyişmək üçün yenidən cəhd edin və ya Avtomatik seçin.",
+      "sandboxUnavailableSaved": "Yadda saxlanılan sandbox artıq təklif edilmir. Başqa sandbox və ya Avtomatik seçmədikcə o saxlanılır.",
+      "sandboxUnavailableSelected": "Seçilmiş sandbox mövcud deyil. Başqa sandbox və ya Avtomatik seçin.",
+      "sandboxRetry": "Sandbox seçimləri üçün yenidən cəhd et",
+      "sandboxDedicatedLegacy": "Fərdi Standart (köhnə)",
+      "sandboxUnavailableSuffix": "(mövcud deyil)"
     }
   },
   "sessionShare": {

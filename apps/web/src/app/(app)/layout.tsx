@@ -48,7 +48,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
                   />
                 </Suspense>
                 <SidebarInset>
-                  <AppTopbar />
+                  <AppTopbar initialOrganizationId={initialOrganizationId} />
                   <MaintenanceBanner />
                   <main id="main-content" tabIndex={-1} className="bg-background w-full flex-1">
                     {children}

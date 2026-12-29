@@ -5,11 +5,13 @@ import { usePathname, useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { Sidebar, useSidebar } from '@/components/ui/sidebar';
 import { useUrlOrganizationId } from '@/hooks/useUrlOrganizationId';
+import { useBrowserPathname } from '@/hooks/useBrowserPathname';
 import { useUser } from '@/hooks/useUser';
 import { useTRPC } from '@/lib/trpc/utils';
 import PersonalAppSidebar from './PersonalAppSidebar';
 import OrganizationAppSidebar from './OrganizationAppSidebar';
 import { isSidebarFooterRoute } from './sidebar-footer-routes';
+import { resolveOrganizationIdFromPath } from '@/lib/organizations/organization-pathname';
 
 const UUID = '[0-9a-f-]{36}';
 
@@ -26,19 +28,6 @@ type AppSidebarProps = React.ComponentProps<typeof Sidebar> & {
   initialOrganizationId?: string | null;
 };
 
-function resolveOrganizationId(
-  urlOrganizationId: string | null | undefined,
-  pathname: string | null | undefined,
-  initialOrganizationId: string | null | undefined
-): string | null {
-  if (urlOrganizationId) return urlOrganizationId;
-  // During a notFound() boundary render usePathname() can report null or
-  // /_not-found instead of the requested organization path, so fall back to
-  // the organization ID resolved from the server's x-pathname header.
-  if (!pathname || pathname === '/_not-found') return initialOrganizationId ?? null;
-  return null;
-}
-
 export default function AppSidebar({
   kfactoryAvailable = false,
   initialOrganizationId = null,
@@ -49,7 +38,13 @@ export default function AppSidebar({
   const { data: user } = useUser();
   const rawPathname = usePathname();
   const pathname = rawPathname ?? '';
-  const currentOrgId = resolveOrganizationId(urlOrganizationId, rawPathname, initialOrganizationId);
+  const browserPathname = useBrowserPathname();
+  const currentOrgId = resolveOrganizationIdFromPath({
+    urlOrganizationId,
+    pathname: rawPathname,
+    initialOrganizationId,
+    browserPathname,
+  });
   const searchParams = useSearchParams();
   const setupStep = searchParams.get('step');
   const { open, setOpenMobile, setOpenTransient } = useSidebar();

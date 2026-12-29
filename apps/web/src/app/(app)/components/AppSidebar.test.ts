@@ -1,4 +1,6 @@
-import React from 'react';
+import React, { act, createElement } from 'react';
+import { createRequire } from 'node:module';
+import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 const mockUseQuery = jest.fn();
@@ -223,9 +225,54 @@ describe('AppSidebar /profile route', () => {
   });
 });
 
+type LinkedomModule = {
+  parseHTML: (
+    html: string,
+    options?: { location?: URL }
+  ) => {
+    window: Record<string, unknown> & {
+      Event: typeof Event;
+      HTMLElement: typeof HTMLElement;
+      Element: typeof Element;
+      Node: typeof Node;
+    };
+    document: Document;
+  };
+};
+
+function installDom(location = 'https://example.test/') {
+  const requireFromHere = createRequire(__filename);
+  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
+  const { window, document } = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
+    '<!doctype html><html><body><div id="root"></div></body></html>',
+    { location: new URL(location) }
+  );
+  const globals = globalThis as typeof globalThis & Record<string, unknown>;
+  const values = {
+    React,
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    Event: window.Event,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const previous = new Map(Object.keys(values).map(name => [name, globals[name]]));
+  Object.assign(globals, values);
+  const container = document.getElementById('root');
+  if (!container) throw new Error('AppSidebar test root missing');
+  return {
+    container: container as HTMLElement,
+    cleanup: () => previous.forEach((value, name) => (globals[name] = value)),
+  };
+}
+
 describe('AppSidebar not-found organization fallback', () => {
   const initialOrganizationId = '00000000-0000-4000-8000-000000000001';
   const urlOrganizationId = '00000000-0000-4000-8000-000000000002';
+  let root: Root | undefined;
+  let cleanup: (() => void) | undefined;
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -234,6 +281,31 @@ describe('AppSidebar not-found organization fallback', () => {
     mockPathname = '/profile';
     mockUseQuery.mockReturnValue({ data: [], isPending: false });
   });
+
+  afterEach(() => {
+    if (root) act(() => root?.unmount());
+    root = undefined;
+    cleanup?.();
+    cleanup = undefined;
+  });
+
+  async function renderSidebarInBrowser(
+    location: string,
+    kfactoryAvailable?: boolean,
+    initialOrganizationId?: string | null
+  ) {
+    const { default: AppSidebar } = await import('./AppSidebar');
+    const dom = installDom(location);
+    cleanup = dom.cleanup;
+    root = createRoot(dom.container);
+    const props: Record<string, unknown> = {};
+    if (kfactoryAvailable !== undefined) props.kfactoryAvailable = kfactoryAvailable;
+    if (initialOrganizationId !== undefined) props.initialOrganizationId = initialOrganizationId;
+    await act(async () => {
+      root?.render(createElement(AppSidebar, props));
+    });
+    return dom.container.innerHTML;
+  }
 
   it('keeps the organization sidebar on /_not-found using initialOrganizationId', async () => {
     mockPathname = '/_not-found';
@@ -273,5 +345,32 @@ describe('AppSidebar not-found organization fallback', () => {
     expect(html).toContain('org-sidebar');
     expect(html).toContain(urlOrganizationId);
     expect(html).not.toContain(initialOrganizationId);
+  });
+
+  it('resolves the current organization from the browser path after client-side navigation to a 404', async () => {
+    mockPathname = '/_not-found';
+
+    const html = await renderSidebarInBrowser(
+      `https://example.test/organizations/${urlOrganizationId}/this-route-does-not-exist-xyz`,
+      false,
+      initialOrganizationId
+    );
+
+    expect(html).toContain('org-sidebar');
+    expect(html).toContain(urlOrganizationId);
+    expect(html).not.toContain(initialOrganizationId);
+  });
+
+  it('does not reuse a stale initialOrganizationId on a client-side 404 outside an organization', async () => {
+    mockPathname = '/_not-found';
+
+    const html = await renderSidebarInBrowser(
+      'https://example.test/this-route-does-not-exist-xyz',
+      false,
+      initialOrganizationId
+    );
+
+    expect(html).toContain('personal-sidebar');
+    expect(html).not.toContain('org-sidebar');
   });
 });

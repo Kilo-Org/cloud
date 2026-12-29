@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Copy, KeyRound, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { CREDENTIAL_SESSION_HEADER } from '@kilocode/web-shared/lib/uts-bff/credential-wire';
 import {
@@ -167,6 +168,104 @@ const OIDC_PRESETS: readonly [OidcPreset, ...OidcPreset[]] = [
 
 const INITIAL_OIDC_PRESET = OIDC_PRESETS[0];
 
+const EMPTY_BOT_KEYS: BotKeyRow[] = [];
+const EMPTY_OIDC_POLICIES: OidcPolicyRow[] = [];
+
+class CredentialFetchError extends Error {
+  readonly code: string | undefined;
+
+  constructor(message: string, code?: string) {
+    super(message);
+    this.name = 'CredentialFetchError';
+    this.code = code;
+  }
+}
+
+function groupByBotUserId<T extends { bot_user_id?: string | null }>(
+  rows: readonly T[]
+): Map<string, T[]> {
+  const grouped = new Map<string, T[]>();
+  for (const row of rows) {
+    const id = row.bot_user_id;
+    if (!id) continue;
+    const existing = grouped.get(id);
+    if (existing) {
+      existing.push(row);
+    } else {
+      grouped.set(id, [row]);
+    }
+  }
+  return grouped;
+}
+
+function botKeysQueryKey(organizationId: string, sessionRef: string | null) {
+  return ['uts-org-bot-keys', organizationId, sessionRef] as const;
+}
+
+function oidcPoliciesQueryKey(organizationId: string, sessionRef: string | null) {
+  return ['uts-org-oidc-policies', organizationId, sessionRef] as const;
+}
+
+function authErrorCode(error: unknown): string | undefined {
+  return error instanceof CredentialFetchError ? error.code : undefined;
+}
+
+function isAuthErrorCode(code: string | undefined): boolean {
+  return (
+    code === 'org_sso_required' ||
+    code === 'uts_session_stale' ||
+    code === 'insufficient_user_authentication'
+  );
+}
+
+async function fetchOrgBotKeys(organizationId: string, sessionRef: string, signal?: AbortSignal) {
+  try {
+    const res = await fetch(`/api/organizations/${organizationId}/bot-keys`, {
+      cache: 'no-store',
+      headers: { [CREDENTIAL_SESSION_HEADER]: sessionRef },
+      signal,
+    });
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new CredentialFetchError(
+        `Failed to load API keys (${err.error ?? res.status}).`,
+        err.error
+      );
+    }
+    const data = (await res.json()) as { keys?: BotKeyRow[] };
+    return groupByBotUserId(data.keys ?? []);
+  } catch (error) {
+    if (error instanceof CredentialFetchError || signal?.aborted) throw error;
+    throw new CredentialFetchError('Network error loading API keys.');
+  }
+}
+
+async function fetchOrgOidcPolicies(
+  organizationId: string,
+  sessionRef: string,
+  signal?: AbortSignal
+) {
+  try {
+    const res = await fetch(`/api/organizations/${organizationId}/oidc-policies`, {
+      cache: 'no-store',
+      headers: { [CREDENTIAL_SESSION_HEADER]: sessionRef },
+      signal,
+    });
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new CredentialFetchError(
+        `Failed to load OIDC trust policies (${err.error ?? res.status}).`,
+        err.error
+      );
+    }
+    const data = (await res.json()) as { policies?: OidcPolicyRow[] };
+    return groupByBotUserId(data.policies ?? []);
+  } catch (error) {
+    if (error instanceof CredentialFetchError || signal?.aborted) throw error;
+    throw new CredentialFetchError('Network error loading OIDC trust policies.');
+  }
+}
+
 interface ServiceAccountCredentialsPanelProps {
   organizationId: string;
   botUserId: string;
@@ -178,6 +277,7 @@ export function ServiceAccountCredentialsPanel({
   botUserId,
   sessionRef,
 }: ServiceAccountCredentialsPanelProps) {
+  const queryClient = useQueryClient();
   const sessionHeaders: Record<string, string> = sessionRef
     ? { [CREDENTIAL_SESSION_HEADER]: sessionRef }
     : {};
@@ -198,18 +298,14 @@ export function ServiceAccountCredentialsPanel({
         }${reauthMode === 'sso' ? '&sso=true' : ''}`;
   const [openTab, setOpenTab] = useState<'closed' | 'keys' | 'oidc'>('closed');
 
-  const [keys, setKeys] = useState<BotKeyRow[]>([]);
-  const [keysLoading, setKeysLoading] = useState(false);
-  const [keysError, setKeysError] = useState<string | null>(null);
+  const [keysActionError, setKeysActionError] = useState<string | null>(null);
   const [keyName, setKeyName] = useState('');
   const [keyDays, setKeyDays] = useState(String(UTS_CREDENTIAL_DEFAULT_LIFETIME_DAYS));
   const [mintedToken, setMintedToken] = useState<string | null>(null);
   const [copiedToken, setCopiedToken] = useState(false);
   const [submittingKey, setSubmittingKey] = useState(false);
 
-  const [policies, setPolicies] = useState<OidcPolicyRow[]>([]);
-  const [policiesLoading, setPoliciesLoading] = useState(false);
-  const [policiesError, setPoliciesError] = useState<string | null>(null);
+  const [policiesActionError, setPoliciesActionError] = useState<string | null>(null);
   const [presetId, setPresetId] = useState(INITIAL_OIDC_PRESET.id);
   const [policyName, setPolicyName] = useState('');
   const [issuer, setIssuer] = useState(INITIAL_OIDC_PRESET.issuer);
@@ -222,6 +318,82 @@ export function ServiceAccountCredentialsPanel({
   const [submittingPolicy, setSubmittingPolicy] = useState(false);
   const activePreset = OIDC_PRESETS.find(preset => preset.id === presetId) ?? CUSTOM_OIDC_PRESET;
 
+  const keysQueryKey = botKeysQueryKey(organizationId, sessionRef);
+  const policiesQueryKey = oidcPoliciesQueryKey(organizationId, sessionRef);
+  const keysQuery = useQuery({
+    queryKey: keysQueryKey,
+    enabled: openTab === 'keys' && sessionRef !== null,
+    staleTime: 30_000,
+    gcTime: 60_000,
+    retry: false,
+    queryFn: ({ signal }) => {
+      if (!sessionRef) {
+        throw new CredentialFetchError('Sign in again to view or mint organization bot keys.');
+      }
+      return fetchOrgBotKeys(organizationId, sessionRef, signal);
+    },
+  });
+  const policiesQuery = useQuery({
+    queryKey: policiesQueryKey,
+    enabled: openTab === 'oidc' && sessionRef !== null,
+    staleTime: 30_000,
+    gcTime: 60_000,
+    retry: false,
+    queryFn: ({ signal }) => {
+      if (!sessionRef) {
+        throw new CredentialFetchError('Sign in again to view or manage OIDC trust policies.');
+      }
+      return fetchOrgOidcPolicies(organizationId, sessionRef, signal);
+    },
+  });
+
+  useEffect(() => {
+    const code = authErrorCode(openTab === 'keys' ? keysQuery.error : policiesQuery.error);
+    if (code === 'org_sso_required') {
+      setReauthMode('sso');
+    } else if (code === 'uts_session_stale' || code === 'insufficient_user_authentication') {
+      setReauthMode('reauth');
+    }
+  }, [openTab, keysQuery.error, policiesQuery.error]);
+
+  useEffect(() => {
+    if (openTab === 'keys') {
+      setKeysActionError(null);
+      if (sessionRef === null) setReauthMode('reauth');
+    } else if (openTab === 'oidc') {
+      setPoliciesActionError(null);
+      if (sessionRef === null) setReauthMode('reauth');
+    }
+  }, [openTab, sessionRef]);
+
+  const keysAuthFailed = isAuthErrorCode(authErrorCode(keysQuery.error));
+  const keys = keysAuthFailed ? EMPTY_BOT_KEYS : (keysQuery.data?.get(botUserId) ?? EMPTY_BOT_KEYS);
+  const keysLoading = keysQuery.isFetching;
+  const keysQueryError =
+    sessionRef === null
+      ? openTab === 'keys'
+        ? 'Sign in again to view or mint organization bot keys.'
+        : null
+      : keysQuery.isFetching
+        ? null
+        : (keysQuery.error?.message ?? null);
+  const keysError = keysActionError ?? keysQueryError;
+
+  const policiesAuthFailed = isAuthErrorCode(authErrorCode(policiesQuery.error));
+  const policies = policiesAuthFailed
+    ? EMPTY_OIDC_POLICIES
+    : (policiesQuery.data?.get(botUserId) ?? EMPTY_OIDC_POLICIES);
+  const policiesLoading = policiesQuery.isFetching;
+  const policiesQueryError =
+    sessionRef === null
+      ? openTab === 'oidc'
+        ? 'Sign in again to view or manage OIDC trust policies.'
+        : null
+      : policiesQuery.isFetching
+        ? null
+        : (policiesQuery.error?.message ?? null);
+  const policiesError = policiesActionError ?? policiesQueryError;
+
   function handleSelectPreset(nextId: string) {
     setPresetId(nextId);
     const preset = OIDC_PRESETS.find(item => item.id === nextId);
@@ -232,103 +404,26 @@ export function ServiceAccountCredentialsPanel({
     setExtraClaimRows(cloneStarterClaims(preset));
   }
 
-  const loadKeys = useCallback(async () => {
-    setKeysLoading(true);
-    setKeysError(null);
-    try {
-      if (!sessionRef) {
-        setReauthMode('reauth');
-        setKeysError('Sign in again to view or mint organization bot keys.');
-        return;
-      }
-      const res = await fetch(`/api/organizations/${organizationId}/bot-keys`, {
-        cache: 'no-store',
-        headers: { [CREDENTIAL_SESSION_HEADER]: sessionRef },
-      });
-      if (!res.ok) {
-        const err = (await res.json().catch(() => ({}))) as { error?: string };
-        if (err.error === 'org_sso_required') {
-          setReauthMode('sso');
-        } else if (
-          err.error === 'uts_session_stale' ||
-          err.error === 'insufficient_user_authentication'
-        ) {
-          setReauthMode('reauth');
-        }
-        setKeysError(`Failed to load API keys (${err.error ?? res.status}).`);
-        return;
-      }
-      const data = (await res.json()) as { keys?: BotKeyRow[] };
-      setKeys((data.keys ?? []).filter(k => k.bot_user_id === botUserId));
-    } catch {
-      setKeysError('Network error loading API keys.');
-    } finally {
-      setKeysLoading(false);
-    }
-  }, [organizationId, botUserId, sessionRef]);
-
-  const loadPolicies = useCallback(async () => {
-    setPoliciesLoading(true);
-    setPoliciesError(null);
-    try {
-      if (!sessionRef) {
-        setReauthMode('reauth');
-        setPoliciesError('Sign in again to view or manage OIDC trust policies.');
-        return;
-      }
-      const res = await fetch(`/api/organizations/${organizationId}/oidc-policies`, {
-        cache: 'no-store',
-        headers: { [CREDENTIAL_SESSION_HEADER]: sessionRef },
-      });
-      if (!res.ok) {
-        const err = (await res.json().catch(() => ({}))) as { error?: string };
-        if (err.error === 'org_sso_required') {
-          setReauthMode('sso');
-        } else if (
-          err.error === 'uts_session_stale' ||
-          err.error === 'insufficient_user_authentication'
-        ) {
-          setReauthMode('reauth');
-        }
-        setPoliciesError(`Failed to load OIDC trust policies (${err.error ?? res.status}).`);
-        return;
-      }
-      const data = (await res.json()) as { policies?: OidcPolicyRow[] };
-      setPolicies((data.policies ?? []).filter(p => p.bot_user_id === botUserId));
-    } catch {
-      setPoliciesError('Network error loading OIDC trust policies.');
-    } finally {
-      setPoliciesLoading(false);
-    }
-  }, [organizationId, botUserId, sessionRef]);
-
-  useEffect(() => {
-    if (openTab === 'keys') {
-      void loadKeys();
-    } else if (openTab === 'oidc') {
-      void loadPolicies();
-    }
-  }, [openTab, loadKeys, loadPolicies]);
-
   async function handleCreateKey(e: React.FormEvent) {
     e.preventDefault();
     if (!keyName.trim()) {
-      setKeysError('Key name is required.');
+      setKeysActionError('Key name is required.');
       return;
     }
     const days = Number(keyDays);
     if (!Number.isInteger(days) || days < 1 || days > UTS_CREDENTIAL_MAX_LIFETIME_DAYS) {
-      setKeysError(
+      setKeysActionError(
         `Expiry must be an integer between 1 and ${UTS_CREDENTIAL_MAX_LIFETIME_DAYS} days.`
       );
       return;
     }
     setSubmittingKey(true);
-    setKeysError(null);
+    setKeysActionError(null);
     setMintedToken(null);
     try {
       const res = await fetch(`/api/organizations/${organizationId}/bot-keys`, {
         method: 'POST',
+        cache: 'no-store',
         headers: { 'content-type': 'application/json', ...sessionHeaders },
         body: JSON.stringify({
           name: keyName.trim(),
@@ -340,7 +435,10 @@ export function ServiceAccountCredentialsPanel({
       if (!res.ok) {
         const err = (await res.json().catch(() => ({}))) as { error?: string };
         applyReauthFromError(err.error);
-        setKeysError(
+        if (isAuthErrorCode(err.error)) {
+          queryClient.removeQueries({ queryKey: keysQueryKey, exact: true });
+        }
+        setKeysActionError(
           err.error === 'insufficient_user_authentication'
             ? 'Fresh sign-in or passkey step-up required to mint a bot key.'
             : `Failed to mint key (${err.error ?? res.status}).`
@@ -352,37 +450,41 @@ export function ServiceAccountCredentialsPanel({
         setMintedToken(data.token);
       }
       setKeyName('');
-      await loadKeys();
+      await queryClient.invalidateQueries({ queryKey: keysQueryKey, exact: true });
     } catch {
-      setKeysError('Network error minting API key.');
+      setKeysActionError('Network error minting API key.');
     } finally {
       setSubmittingKey(false);
     }
   }
 
   async function handleRevokeKey(keyId: string) {
-    setKeysError(null);
+    setKeysActionError(null);
     try {
       const res = await fetch(`/api/organizations/${organizationId}/bot-keys/${keyId}`, {
         method: 'DELETE',
+        cache: 'no-store',
         headers: sessionHeaders,
       });
       if (!res.ok && res.status !== 204) {
         const err = (await res.json().catch(() => ({}))) as { error?: string };
         applyReauthFromError(err.error);
-        setKeysError(`Failed to revoke key (${err.error ?? res.status}).`);
+        if (isAuthErrorCode(err.error)) {
+          queryClient.removeQueries({ queryKey: keysQueryKey, exact: true });
+        }
+        setKeysActionError(`Failed to revoke key (${err.error ?? res.status}).`);
         return;
       }
-      await loadKeys();
+      await queryClient.invalidateQueries({ queryKey: keysQueryKey, exact: true });
     } catch {
-      setKeysError('Network error revoking API key.');
+      setKeysActionError('Network error revoking API key.');
     }
   }
 
   async function handleCreatePolicy(e: React.FormEvent) {
     e.preventDefault();
     if (!policyName.trim() || !issuer.trim() || !subjectPattern.trim()) {
-      setPoliciesError('Name, issuer URL, and subject pattern are required.');
+      setPoliciesActionError('Name, issuer URL, and subject pattern are required.');
       return;
     }
     const ttl = Number(maxTtl);
@@ -391,7 +493,7 @@ export function ServiceAccountCredentialsPanel({
       ttl < UTS_OIDC_MIN_TTL_SECONDS ||
       ttl > UTS_OIDC_MAX_TTL_SECONDS
     ) {
-      setPoliciesError(
+      setPoliciesActionError(
         `Max TTL must be between ${UTS_OIDC_MIN_TTL_SECONDS} and ${UTS_OIDC_MAX_TTL_SECONDS} seconds.`
       );
       return;
@@ -404,10 +506,11 @@ export function ServiceAccountCredentialsPanel({
     }
 
     setSubmittingPolicy(true);
-    setPoliciesError(null);
+    setPoliciesActionError(null);
     try {
       const res = await fetch(`/api/organizations/${organizationId}/oidc-policies`, {
         method: 'POST',
+        cache: 'no-store',
         headers: { 'content-type': 'application/json', ...sessionHeaders },
         body: JSON.stringify({
           name: policyName.trim(),
@@ -422,7 +525,10 @@ export function ServiceAccountCredentialsPanel({
       if (!res.ok) {
         const err = (await res.json().catch(() => ({}))) as { error?: string };
         applyReauthFromError(err.error);
-        setPoliciesError(
+        if (isAuthErrorCode(err.error)) {
+          queryClient.removeQueries({ queryKey: policiesQueryKey, exact: true });
+        }
+        setPoliciesActionError(
           err.error
             ? `Failed to create OIDC policy (${err.error}).`
             : `Failed to create OIDC policy (${res.status}).`
@@ -433,30 +539,34 @@ export function ServiceAccountCredentialsPanel({
       setAudience('');
       setSubjectPattern('');
       setExtraClaimRows(cloneStarterClaims(activePreset));
-      await loadPolicies();
+      await queryClient.invalidateQueries({ queryKey: policiesQueryKey, exact: true });
     } catch {
-      setPoliciesError('Network error creating OIDC policy.');
+      setPoliciesActionError('Network error creating OIDC policy.');
     } finally {
       setSubmittingPolicy(false);
     }
   }
 
   async function handleRevokePolicy(policyId: string) {
-    setPoliciesError(null);
+    setPoliciesActionError(null);
     try {
       const res = await fetch(`/api/organizations/${organizationId}/oidc-policies/${policyId}`, {
         method: 'DELETE',
+        cache: 'no-store',
         headers: sessionHeaders,
       });
       if (!res.ok && res.status !== 204) {
         const err = (await res.json().catch(() => ({}))) as { error?: string };
         applyReauthFromError(err.error);
-        setPoliciesError(`Failed to revoke OIDC policy (${err.error ?? res.status}).`);
+        if (isAuthErrorCode(err.error)) {
+          queryClient.removeQueries({ queryKey: policiesQueryKey, exact: true });
+        }
+        setPoliciesActionError(`Failed to revoke OIDC policy (${err.error ?? res.status}).`);
         return;
       }
-      await loadPolicies();
+      await queryClient.invalidateQueries({ queryKey: policiesQueryKey, exact: true });
     } catch {
-      setPoliciesError('Network error revoking OIDC policy.');
+      setPoliciesActionError('Network error revoking OIDC policy.');
     }
   }
 
@@ -464,12 +574,12 @@ export function ServiceAccountCredentialsPanel({
     if (!mintedToken) return;
     try {
       await navigator.clipboard.writeText(mintedToken);
-      setKeysError(null);
+      setKeysActionError(null);
       setCopiedToken(true);
       setTimeout(() => setCopiedToken(false), 2000);
     } catch {
       setCopiedToken(false);
-      setKeysError('Failed to copy API key to clipboard.');
+      setKeysActionError('Failed to copy API key to clipboard.');
     }
   }
 

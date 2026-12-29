@@ -25,6 +25,7 @@ import {
 import type { WaitUntil } from '../db/client';
 import type { Env, UtsConfig } from '../env';
 import { readBoundedText } from '../request-body';
+import { currentTraceContext, traceLogFields } from '../trace';
 import { postWeb, type WebBrokerProof } from '../web-internal';
 import type {
   OrgsDirectory,
@@ -63,6 +64,7 @@ function logAuthorityFailed(
       ...(failure.status === undefined ? {} : { status: failure.status }),
       ...(failure.deniedReason === undefined ? {} : { deniedReason: failure.deniedReason }),
       ...(failure.error === undefined ? {} : { error: failure.error }),
+      ...traceLogFields(currentTraceContext()),
     })
   );
 }
@@ -308,7 +310,11 @@ export function stsSsoAuthority(
     }
     if (parsed.data.outcome === 'misconfigured')
       console.warn(
-        JSON.stringify({ event: 'uts.sso_authority.misconfigured', reason: parsed.data.reason })
+        JSON.stringify({
+          event: 'uts.sso_authority.misconfigured',
+          reason: parsed.data.reason,
+          ...traceLogFields(currentTraceContext()),
+        })
       );
     return parsed.data;
   };

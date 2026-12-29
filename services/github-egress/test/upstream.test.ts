@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import {
   Agent as HttpAgent,
@@ -22,7 +22,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Readable, type Duplex } from 'node:stream';
 import type { TLSSocket, TlsOptions } from 'node:tls';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   UPSTREAM_TLS_POLICY,
   UpstreamError,
@@ -830,6 +830,177 @@ describe('createUpstream', () => {
     });
   });
 
+  describe('DNS deadline cleanup', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    function dnsForward(
+      signal: AbortSignal,
+      resolve: (hostname: string) => Promise<string>
+    ): Promise<unknown> {
+      return createUpstream({
+        resolve,
+        request: () => {
+          throw new Error('must not connect');
+        },
+        upstreamTimeoutMs: 25_000,
+      })(upstreamRequest({ signal }), NO_HOOKS);
+    }
+
+    it('clears its timer and abort listener after DNS resolves', async () => {
+      vi.useFakeTimers();
+      const controller = new AbortController();
+      const add = vi.spyOn(controller.signal, 'addEventListener');
+      const remove = vi.spyOn(controller.signal, 'removeEventListener');
+      vi.spyOn(AbortSignal, 'timeout');
+      vi.spyOn(AbortSignal, 'any');
+
+      await expect(dnsForward(controller.signal, async () => '10.0.0.1')).rejects.toMatchObject({
+        code: 'destination_denied',
+      });
+
+      expect(vi.getTimerCount()).toBe(0);
+      expect(AbortSignal.timeout).not.toHaveBeenCalled();
+      expect(AbortSignal.any).not.toHaveBeenCalled();
+      expect(add).toHaveBeenCalledTimes(1);
+      const listener = add.mock.calls[0]?.[1];
+      expect(remove).toHaveBeenCalledWith('abort', listener);
+    });
+
+    it('clears its timer and abort listener after DNS rejects', async () => {
+      vi.useFakeTimers();
+      const controller = new AbortController();
+      const add = vi.spyOn(controller.signal, 'addEventListener');
+      const remove = vi.spyOn(controller.signal, 'removeEventListener');
+
+      await expect(
+        dnsForward(controller.signal, async () => {
+          throw new Error('resolver down');
+        })
+      ).rejects.toMatchObject({ code: 'dns_unavailable' });
+
+      expect(vi.getTimerCount()).toBe(0);
+      const listener = add.mock.calls[0]?.[1];
+      expect(remove).toHaveBeenCalledWith('abort', listener);
+    });
+
+    it('clears its timer and abort listener after DNS throws synchronously', async () => {
+      vi.useFakeTimers();
+      const controller = new AbortController();
+      const add = vi.spyOn(controller.signal, 'addEventListener');
+      const remove = vi.spyOn(controller.signal, 'removeEventListener');
+
+      await expect(
+        dnsForward(controller.signal, () => {
+          throw new Error('resolver threw');
+        })
+      ).rejects.toMatchObject({ code: 'dns_unavailable' });
+
+      expect(vi.getTimerCount()).toBe(0);
+      const listener = add.mock.calls[0]?.[1];
+      expect(remove).toHaveBeenCalledWith('abort', listener);
+    });
+
+    it('clears its timer and abort listener when the deadline expires', async () => {
+      vi.useFakeTimers();
+      const controller = new AbortController();
+      const add = vi.spyOn(controller.signal, 'addEventListener');
+      const remove = vi.spyOn(controller.signal, 'removeEventListener');
+      const dns = Promise.withResolvers<string>();
+
+      const pending = dnsForward(controller.signal, () => dns.promise);
+      const rejected = expect(pending).rejects.toMatchObject({ code: 'timeout' });
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(25_000);
+      await rejected;
+
+      expect(vi.getTimerCount()).toBe(0);
+      const listener = add.mock.calls[0]?.[1];
+      expect(remove).toHaveBeenCalledWith('abort', listener);
+      dns.resolve('10.0.0.1');
+    });
+
+    it('clears its timer and abort listener when the caller aborts', async () => {
+      vi.useFakeTimers();
+      const controller = new AbortController();
+      const add = vi.spyOn(controller.signal, 'addEventListener');
+      const remove = vi.spyOn(controller.signal, 'removeEventListener');
+      const dns = Promise.withResolvers<string>();
+
+      const pending = dnsForward(controller.signal, () => dns.promise);
+      const rejected = expect(pending).rejects.toMatchObject({ code: 'aborted' });
+      controller.abort();
+      await rejected;
+
+      expect(vi.getTimerCount()).toBe(0);
+      const listener = add.mock.calls[0]?.[1];
+      expect(remove).toHaveBeenCalledWith('abort', listener);
+      dns.resolve('10.0.0.1');
+    });
+
+    it('creates no timer or listener when the signal is already aborted', async () => {
+      vi.useFakeTimers();
+      const controller = new AbortController();
+      controller.abort();
+      const add = vi.spyOn(controller.signal, 'addEventListener');
+      const resolve = vi.fn(async () => '10.0.0.1');
+
+      await expect(dnsForward(controller.signal, resolve)).rejects.toMatchObject({
+        code: 'aborted',
+      });
+
+      expect(vi.getTimerCount()).toBe(0);
+      expect(add).not.toHaveBeenCalled();
+      expect(resolve).not.toHaveBeenCalled();
+    });
+
+    it('times out immediately without a timer when the deadline has passed', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(1_000_000);
+      const controller = new AbortController();
+      const add = vi.spyOn(controller.signal, 'addEventListener');
+      const resolve = vi.fn(async () => '10.0.0.1');
+
+      await expect(
+        createUpstream({
+          resolve,
+          request: () => {
+            throw new Error('must not connect');
+          },
+          upstreamTimeoutMs: 0,
+        })(upstreamRequest({ signal: controller.signal }), NO_HOOKS)
+      ).rejects.toMatchObject({ code: 'timeout' });
+
+      expect(vi.getTimerCount()).toBe(0);
+      expect(add).not.toHaveBeenCalled();
+      expect(resolve).not.toHaveBeenCalled();
+    });
+
+    it('keeps live timers bounded by in-flight lookups across repeated requests', async () => {
+      vi.useFakeTimers();
+      const pendingDns = Promise.withResolvers<string>();
+      const forward = createUpstream({
+        resolve: () => pendingDns.promise,
+        request: () => {
+          throw new Error('must not connect');
+        },
+        upstreamTimeoutMs: 25_000,
+      });
+
+      const inFlight = Array.from({ length: 3 }, () =>
+        forward(upstreamRequest(), NO_HOOKS).catch((error: unknown) => error)
+      );
+      expect(vi.getTimerCount()).toBe(3);
+
+      pendingDns.resolve('10.0.0.1');
+      const settled = await Promise.all(inFlight);
+      expect(settled.every(error => error instanceof UpstreamError)).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+
   it('reports a DNS failure as unavailable', async () => {
     const forward = createUpstream({
       resolve: async () => {
@@ -854,5 +1025,121 @@ describe('createUpstream', () => {
     const error = await forward(upstreamRequest(), NO_HOOKS).catch((cause: unknown) => cause);
     expect(error).toBeInstanceOf(UpstreamError);
     expect(error).toMatchObject({ code: 'connection_failed' });
+  });
+
+  describe('address invalidation', () => {
+    function fakeRequestFactory(): {
+      factory: HttpsRequestFactory;
+      started: Promise<ClientRequest>;
+    } {
+      const started = Promise.withResolvers<ClientRequest>();
+      const factory: HttpsRequestFactory = () => {
+        const request = Object.assign(new EventEmitter(), {
+          socket: undefined,
+          setTimeout: vi.fn(),
+          destroy: vi.fn(),
+          end: vi.fn(),
+        });
+        const created = request as unknown as ClientRequest;
+        started.resolve(created);
+        return created;
+      };
+      return { factory, started: started.promise };
+    }
+
+    it.each(['ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'ETIMEDOUT'])(
+      'invalidates the resolved address on %s',
+      async code => {
+        const invalidateAddress = vi.fn();
+        const { factory, started } = fakeRequestFactory();
+        const forward = createUpstream({
+          resolve: async () => '2606:50c0::153',
+          invalidateAddress,
+          request: factory,
+        });
+
+        const pending = forward(upstreamRequest(), NO_HOOKS);
+        const created = await started;
+        created.emit('error', Object.assign(new Error('connect failed'), { code }));
+
+        await expect(pending).rejects.toMatchObject({ code: 'connection_failed' });
+        expect(invalidateAddress).toHaveBeenCalledTimes(1);
+        expect(invalidateAddress).toHaveBeenCalledWith('api.github.com', '2606:50c0::153');
+      }
+    );
+
+    it('does not invalidate on ECONNRESET', async () => {
+      const invalidateAddress = vi.fn();
+      const { factory, started } = fakeRequestFactory();
+      const forward = createUpstream({
+        resolve: async () => '2606:50c0::153',
+        invalidateAddress,
+        request: factory,
+      });
+
+      const pending = forward(upstreamRequest(), NO_HOOKS);
+      const created = await started;
+      created.emit('error', Object.assign(new Error('reset'), { code: 'ECONNRESET' }));
+
+      await expect(pending).rejects.toMatchObject({ code: 'connection_failed' });
+      expect(invalidateAddress).not.toHaveBeenCalled();
+    });
+
+    it('does not invalidate when the caller aborts', async () => {
+      const invalidateAddress = vi.fn();
+      const { factory, started } = fakeRequestFactory();
+      const controller = new AbortController();
+      const forward = createUpstream({
+        resolve: async () => '2606:50c0::153',
+        invalidateAddress,
+        request: factory,
+      });
+
+      const pending = forward(upstreamRequest({ signal: controller.signal }), NO_HOOKS);
+      const created = await started;
+      controller.abort();
+      await expect(pending).rejects.toMatchObject({ code: 'aborted' });
+      created.emit('error', Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }));
+      expect(invalidateAddress).not.toHaveBeenCalled();
+    });
+
+    it('does not invalidate on a caller body error', async () => {
+      const invalidateAddress = vi.fn();
+      const { factory, started } = fakeRequestFactory();
+      const body = new PassThrough();
+      const forward = createUpstream({
+        resolve: async () => '2606:50c0::153',
+        invalidateAddress,
+        request: factory,
+      });
+
+      const pending = forward(
+        upstreamRequest({ method: 'POST', path: '/graphql', body }),
+        NO_HOOKS
+      );
+      const created = await started;
+      body.emit('error', new Error('caller body failed'));
+      await expect(pending).rejects.toMatchObject({ code: 'connection_failed' });
+      created.emit('error', Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }));
+      expect(invalidateAddress).not.toHaveBeenCalled();
+    });
+
+    it('does not invalidate on a setup timeout', async () => {
+      const invalidateAddress = vi.fn();
+      const { factory, started } = fakeRequestFactory();
+      const forward = createUpstream({
+        resolve: async () => '2606:50c0::153',
+        invalidateAddress,
+        request: factory,
+        connectTimeoutMs: 20,
+        upstreamTimeoutMs: 10_000,
+      });
+
+      const pending = forward(upstreamRequest(), NO_HOOKS);
+      const created = await started;
+      await expect(pending).rejects.toMatchObject({ code: 'timeout' });
+      created.emit('error', Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }));
+      expect(invalidateAddress).not.toHaveBeenCalled();
+    });
   });
 });

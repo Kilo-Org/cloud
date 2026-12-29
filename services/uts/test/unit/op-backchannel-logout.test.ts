@@ -1,4 +1,5 @@
 import { OIDC_BACKCHANNEL_LOGOUT_EVENT, UTS_LOGOUT_TOKEN_JWT_TYPE } from '@kilocode/uts-contracts';
+import { createHash } from 'node:crypto';
 import { SignJWT, decodeJwt, decodeProtectedHeader, generateKeyPair } from 'jose';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -180,10 +181,12 @@ describe('OIDC OP Back-Channel Logout 1.0', () => {
             event: 'uts.oidc.legacy_alg_used',
             tokenKind: 'logout_token',
             alg: 'ES384',
-            clientId: CLIENT_ID,
+            clientHost: 'rp.example.com',
+            clientRef: `sha256:${createHash('sha256').update(CLIENT_ID).digest('base64url')}`,
           }),
         ],
       ]);
+      expect(String(logs.mock.calls[0]?.[0])).not.toContain(CLIENT_ID);
 
       // No token was signed, so nothing is logged and the outbox can retry.
       logs.mockClear();

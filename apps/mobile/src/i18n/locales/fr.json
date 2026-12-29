@@ -371,7 +371,9 @@
       "linkAnother": "Associer un autre fournisseur",
       "linkAnotherSubtitle": "Ouvre la page des comptes connectés sur kilo.ai",
       "emptyTitle": "Aucune méthode de connexion",
-      "emptyDescription": "Associez un fournisseur pour vous connecter avec celui-ci."
+      "emptyDescription": "Associez un fournisseur pour vous connecter avec celui-ci.",
+      "manageConnectedApps": "Gérer les applications connectées",
+      "manageConnectedAppsSubtitle": "Consulter les applications tierces connectées à votre compte"
     },
     "providerKeys": {
       "title": "Clés de fournisseur",
@@ -452,7 +454,23 @@
         "loadFailed": "Ce paramètre n'a pas pu être chargé.",
         "personalDescriptionEnabled": "Les requêtes que vos clés BYOK, votre connexion ChatGPT ou votre liaison Claude ne peuvent pas traiter (limite de débit atteinte, quota épuisé ou échec) continuent sur les fournisseurs de Kilo et sont facturées sur vos crédits Kilo.",
         "personalDescriptionDisabled": "Les requêtes que vos clés BYOK, votre connexion ChatGPT ou votre liaison Claude ne peuvent pas traiter (limite de débit atteinte, quota épuisé ou échec) échouent avec une erreur à la place. Vos crédits Kilo ne sont jamais utilisés pour ces requêtes."
-      }
+      },
+      "catalogMode": {
+        "title": "Utiliser les ID de modèle du catalogue Kilo",
+        "enableTitle": "Utiliser les ID de modèle du catalogue Kilo pour la clé {{provider}} ?",
+        "enableMessage": "La clé servira les modèles du catalogue Kilo tels que moonshotai/kimi-k2.6, et les ID de modèle commençant par {{prefix}} ne fonctionneront plus avec elle. Les modèles sans ID de catalogue ne sont plus disponibles via cette clé.",
+        "enableConfirm": "Utiliser les ID de modèle du catalogue",
+        "disableTitle": "Utiliser les ID de modèle du fournisseur pour la clé {{provider}} ?",
+        "disableMessage": "La clé cessera de servir les modèles du catalogue Kilo et servira désormais les ID de modèle commençant par {{prefix}}.",
+        "disableOrgMessage": "La clé cessera de servir les modèles du catalogue Kilo et servira désormais les ID de modèle commençant par {{prefix}}. Les restrictions d'organisation concernant les modèles et les fournisseurs ne s'appliquent plus aux requêtes effectuées avec cette clé.",
+        "disableConfirm": "Utiliser les ID de modèle du fournisseur",
+        "enabled": "La clé sert désormais les ID de modèle du catalogue Kilo",
+        "disabled": "La clé sert désormais les ID de modèle du fournisseur"
+      },
+      "priority": "Priorité {{position}}",
+      "moveUp": "Déplacer {{provider}} vers le haut",
+      "moveDown": "Déplacer {{provider}} vers le bas",
+      "reordered": "{{provider}} déplacé en priorité {{position}} sur {{total}}."
     },
     "dataExport": {
       "title": "Vos données",
@@ -1041,6 +1059,43 @@
       "title": "Résoudre les fils de discussion de revue corrigés",
       "githubSubtitle": "Lorsqu'une revue ultérieure confirme qu'un signalement antérieur de Kilo est corrigé, résolvez ce fil de discussion de revue. Cela inclut une revue manuelle qui publie sur la PR. Les fils de discussion avec des réponses, ceux d'autres auteurs et les signalements sans preuve certaine restent ouverts.",
       "gitlabSubtitle": "Lorsqu'une revue ultérieure confirme qu'un signalement antérieur de Kilo est corrigé, résolvez ce fil de discussion de revue. Seules les revues automatiques résolvent les fils de discussion ; une revue manuelle les laisse ouverts. Les fils de discussion avec des réponses, ceux d'autres auteurs et les signalements sans preuve certaine restent ouverts."
+    },
+    "excludedBranches": {
+      "title": "Branches de base ignorées",
+      "hint": "Code Reviewer n'examinera pas automatiquement les PR provenant de ces branches dans aucun dépôt. Les noms sont exacts et sensibles à la casse.",
+      "fieldLabel": "Nom de la branche",
+      "placeholder": "nom-branche",
+      "listLabel": "Branches ignorées",
+      "add": "Ajouter",
+      "remove": "Supprimer {{branch}}",
+      "emptyTitle": "Aucune branche ignorée",
+      "invalid": "Utilisez un nom de branche de 1 à 255 caractères, sans espaces ni caractères de contrôle.",
+      "limit": "Vous pouvez ignorer jusqu'à {{max}} branches dans tous les dépôts.",
+      "count_one": "{{displayCount}} branche ignorée",
+      "count_many": "{{displayCount}} branches ignorées",
+      "count_other": "{{displayCount}} branches ignorées"
+    },
+    "bitbucketOAuth": {
+      "title": "Connexion Bitbucket",
+      "attentionTitle": "L'accès à Bitbucket nécessite votre attention",
+      "attentionOverviewDescription": "Cette connexion Bitbucket nécessite votre attention avant que les dépôts soient disponibles.",
+      "reconnectDescription": "La connexion OAuth Bitbucket ne peut pas utiliser ses identifiants actuels. Déconnectez Bitbucket de Kilo, puis reconnectez-le avec OAuth.",
+      "readOnlyTitle": "Intégration d'organisation en lecture seule",
+      "readOnlyWorkspaceSelection": "Vous pouvez consulter la connexion Bitbucket. Un propriétaire de l'organisation ou un responsable de la facturation doit choisir un espace de travail avant que l'accès aux dépôts ne soit disponible.",
+      "readOnlyReconnect": "Vous pouvez consulter la connexion Bitbucket. Un propriétaire de l'organisation ou un responsable de la facturation doit déconnecter Bitbucket et le reconnecter avec OAuth.",
+      "waitingOtherUserTitle": "La sélection de l'espace de travail attend un autre utilisateur",
+      "waitingOtherUserDescription": "Seul l'utilisateur qui a connecté Bitbucket peut choisir l'espace de travail. Demandez-lui de le sélectionner avant que l'accès aux dépôts ne soit disponible.",
+      "noWorkspacesTitle": "Aucun espace de travail Bitbucket disponible",
+      "noWorkspacesDescription": "Déconnectez Bitbucket, puis reconnectez OAuth avec un compte qui peut accéder à l'espace de travail.",
+      "chooseWorkspaceTitle": "Choisir un espace de travail",
+      "chooseWorkspaceDescription": "Sélectionnez l'espace de travail Bitbucket que cette organisation Kilo doit utiliser.",
+      "workspaceGroupLabel": "Espace de travail Bitbucket",
+      "selectWorkspace": "Sélectionner un espace de travail",
+      "selectFailed": "Impossible de sélectionner l'espace de travail Bitbucket. Réessayez.",
+      "manageConnection": "Gérer la connexion",
+      "disconnectTitle": "Déconnecter Bitbucket ?",
+      "disconnectMessage": "Kilo arrêtera d'examiner les pull requests Bitbucket pour cette organisation. Vous pourrez vous reconnecter à tout moment.",
+      "disconnectFailed": "Impossible de déconnecter Bitbucket. Réessayez."
     }
   },
   "securityAgent": {
@@ -1747,7 +1802,11 @@
       "manualOverrides": "Remplacements manuels",
       "openSettingsToReview": "Ouvrez les paramètres pour vérifier",
       "profileSelection": "Sélection de profil",
-      "profileLayerAccessibility": "{{label}} : {{detail}}"
+      "profileLayerAccessibility": "{{label}} : {{detail}}",
+      "eligibilityLimitedTitle": "Modèles gratuits disponibles",
+      "eligibilityLimitedDescription": "Votre solde est de {{balance}}. Cloud Agent nécessite au moins {{minimum}} pour utiliser tous les modèles. Les modèles gratuits et BYOK restent disponibles.",
+      "limitedAccessModelBlocked": "Le modèle sélectionné nécessite des crédits. Choisissez un modèle gratuit ou BYOK pour commencer.",
+      "limitedAccessPinnedModelBlocked": "Cet agent utilise un modèle payant. Choisissez un modèle gratuit, un modèle BYOK ou un autre agent pour commencer."
     },
     "environment": {
       "loadingEnvironments": "Chargement des environnements",
@@ -1836,7 +1895,9 @@
       "updatedFileCount_one": "{{displayCount}} fichier mis à jour",
       "updatedFileCount": "{{displayCount}} fichiers mis à jour",
       "updatedFileCount_other": "{{displayCount}} fichiers mis à jour",
-      "updatedFileCount_many": "{{displayCount}} fichiers mis à jour"
+      "updatedFileCount_many": "{{displayCount}} fichiers mis à jour",
+      "subtask": "Sous-tâche",
+      "subtaskPrompt": "Invite : {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Outil {{label}}, {{status}}",
@@ -1986,7 +2047,9 @@
         "header": "En-tête",
         "question": "Question",
         "options": "Options"
-      }
+      },
+      "fileDiagnostics": "Diagnostics de fichier",
+      "diagnosticError": "Erreur"
     },
     "messageErrorBoundary": {
       "failedToRender": "Impossible d'afficher le contenu"
@@ -5148,7 +5211,12 @@
     },
     "topProjects": "Principaux projets",
     "topUsers": "Principaux utilisateurs",
-    "unattributed": "Non attribué"
+    "unattributed": "Non attribué",
+    "activeUsers": "Utilisateurs actifs",
+    "activeBots": "Robots actifs",
+    "activeBotsCount_one": "+ {{displayCount}} robot",
+    "activeBotsCount_many": "+ {{displayCount}} robots",
+    "activeBotsCount_other": "+ {{displayCount}} robots"
   },
   "integrations": {
     "title": "Intégrations",

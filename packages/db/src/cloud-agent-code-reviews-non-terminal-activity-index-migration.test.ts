@@ -16,10 +16,10 @@ import {
   readSnapshot,
 } from './__tests__/migration-test-helpers';
 
-const MIGRATION_TAG = '0614_cloud_agent_code_reviews_non_terminal_activity_index';
+const MIGRATION_TAG = '0627_cloud_agent_code_reviews_non_terminal_activity_index';
 const TABLE_NAME = 'cloud_agent_code_reviews';
-const PREVIOUS_TAG = '0613_cli_sessions_user_ordering_indexes';
-const PREVIOUS_WHEN = 1798466464954;
+const PREVIOUS_TAG = '0626_credit_transactions_user_category_index';
+const PREVIOUS_WHEN = 1798479464954;
 const ACTIVITY_INDEX = 'idx_cloud_agent_code_reviews_non_terminal_activity_at';
 
 describe('cloud_agent_code_reviews non-terminal activity index migration', () => {
@@ -58,7 +58,7 @@ describe('cloud_agent_code_reviews non-terminal activity index migration', () =>
     const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
     expect(entry).toBeDefined();
     if (!entry) throw new Error('missing journal entry');
-    expect(entry.idx).toBe(614);
+    expect(entry.idx).toBe(627);
     expect(entry.when).toBeGreaterThan(PREVIOUS_WHEN);
     const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
     if (!previous) throw new Error('missing previous journal entry');

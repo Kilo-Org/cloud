@@ -5,8 +5,8 @@ import {
 } from '@kilocode/uts-contracts';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { IdentityStoreError, type IdentityStore } from '../../src/db/client';
 import type * as DbClient from '../../src/db/client';
-import type { IdentityStore } from '../../src/db/client';
 import {
   accounts,
   browserSessions,
@@ -990,5 +990,215 @@ describe('ticket and preview-session authority prefetch', () => {
     expect(sso).not.toHaveBeenCalled();
     const args = mocks.verifyPreviewSession.mock.calls[0] ?? [];
     expect(args[5]).toBeNull();
+  });
+
+  it('logs IdentityStoreError attribution when preview inspect entry fails', async () => {
+    const eligible = {
+      accountId: 'acc-1',
+      orgId: ORG_ID,
+      connection: 'conn_ticket',
+      status: 'issued',
+      unexpired: true,
+      audience: UTS_PREVIEW_TICKET_AUDIENCE,
+      purpose: 'preview',
+      resource: previewTicketResource(TARGET),
+    };
+    mocks.inspectPreviewEntry.mockRejectedValue(
+      new IdentityStoreError('permanent', {
+        sqlState: '23505',
+        constraint: 'preview_sessions_pkey',
+        table: 'preview_sessions',
+        systemCode: undefined,
+      })
+    );
+    const orgs = vi.fn<OrgsDirectory>(async () => orgsList());
+    const sso = vi.fn<SsoAuthority>(async () => connectionAuthority('conn_ticket'));
+    const { store } = fakeStore(fakeDb([], [eligible]));
+    mocks.store = store;
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const response = await handlePreviewSessionRequest(
+      previewRequest({ ticket: TICKET, target: TARGET }),
+      deps(orgs, sso)
+    );
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({ error: 'temporarily_unavailable' });
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(errorSpy.mock.calls[0]?.[0]))).toEqual({
+      event: 'uts.local_credentials.preview_session_failed',
+      operation: 'inspect',
+      stage: 'inspect_entry',
+      error: 'IdentityStoreError',
+      failure: 'permanent',
+      sqlState: '23505',
+      constraint: 'preview_sessions_pkey',
+      table: 'preview_sessions',
+    });
+    errorSpy.mockRestore();
+  });
+
+  it('logs IdentityStoreError attribution when preview session issuance fails', async () => {
+    const eligible = {
+      accountId: 'acc-1',
+      orgId: ORG_ID,
+      connection: 'conn_ticket',
+      status: 'issued',
+      unexpired: true,
+      audience: UTS_PREVIEW_TICKET_AUDIENCE,
+      purpose: 'preview',
+      resource: previewTicketResource(TARGET),
+    };
+    mocks.issuePreviewSession.mockRejectedValue(
+      new IdentityStoreError('retryable', {
+        sqlState: '08006',
+        constraint: undefined,
+        table: undefined,
+        systemCode: 'ECONNREFUSED',
+      })
+    );
+    const orgs = vi.fn<OrgsDirectory>(async () => orgsList());
+    const sso = vi.fn<SsoAuthority>(async () => connectionAuthority('conn_ticket'));
+    const { store } = fakeStore(fakeDb([], [eligible]));
+    mocks.store = store;
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const response = await handlePreviewSessionRequest(
+      previewRequest({
+        ticket: TICKET,
+        binding: {
+          ...TARGET,
+          host: 'acme.example',
+          provider: 'p',
+          logicalSandboxId: 's',
+          allocationRef: 'a',
+        },
+      }),
+      deps(orgs, sso)
+    );
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({ error: 'temporarily_unavailable' });
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(errorSpy.mock.calls[0]?.[0]))).toEqual({
+      event: 'uts.local_credentials.preview_session_failed',
+      operation: 'issue',
+      stage: 'issue_session',
+      error: 'IdentityStoreError',
+      failure: 'retryable',
+      sqlState: '08006',
+      systemCode: 'ECONNREFUSED',
+    });
+    errorSpy.mockRestore();
+  });
+
+  it('logs target lookup failures while verifying preview sessions', async () => {
+    const lookupError = new IdentityStoreError('permanent', {
+      sqlState: '42501',
+      constraint: undefined,
+      table: 'preview_sessions',
+      systemCode: undefined,
+    });
+    const store = {
+      drizzle: vi.fn().mockRejectedValue(lookupError),
+      transaction: vi.fn(),
+    } as unknown as IdentityStore;
+    mocks.store = store;
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const response = await handlePreviewSessionRequest(
+      previewRequest({ credential: CREDENTIAL, host: 'acme.example' }, true),
+      deps(vi.fn<OrgsDirectory>(), vi.fn<SsoAuthority>())
+    );
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({ error: 'temporarily_unavailable' });
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(errorSpy.mock.calls[0]?.[0]))).toEqual({
+      event: 'uts.local_credentials.preview_session_failed',
+      operation: 'verify',
+      stage: 'target_lookup',
+      error: 'IdentityStoreError',
+      failure: 'permanent',
+      sqlState: '42501',
+      table: 'preview_sessions',
+    });
+    errorSpy.mockRestore();
+  });
+
+  it('logs authority failures without raw error messages or identifiers', async () => {
+    const rawMessage = `upstream failure for ${ORG_ID} at db.example.test`;
+    const eligible = {
+      accountId: 'acc-1',
+      orgId: ORG_ID,
+      connection: 'conn_ticket',
+      status: 'issued',
+      unexpired: true,
+      audience: UTS_PREVIEW_TICKET_AUDIENCE,
+      purpose: 'preview',
+      resource: previewTicketResource(TARGET),
+    };
+    const orgs = vi.fn<OrgsDirectory>(async () => {
+      throw new Error(rawMessage);
+    });
+    const sso = vi.fn<SsoAuthority>(async () => connectionAuthority('conn_ticket'));
+    const { store } = fakeStore(fakeDb([], [eligible]));
+    mocks.store = store;
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const response = await handlePreviewSessionRequest(
+      previewRequest({ ticket: TICKET, target: TARGET }),
+      deps(orgs, sso)
+    );
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({ error: 'temporarily_unavailable' });
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    const line = String(errorSpy.mock.calls[0]?.[0]);
+    expect(line).not.toContain(rawMessage);
+    expect(line).not.toContain(ORG_ID);
+    expect(JSON.parse(line)).toEqual({
+      event: 'uts.local_credentials.preview_session_failed',
+      operation: 'inspect',
+      stage: 'authority',
+      error: 'Error',
+    });
+    errorSpy.mockRestore();
+  });
+
+  it('logs unknown attribution for non-Error crypto failures without raw values', async () => {
+    const rawValue = 'credential detail that must not be logged';
+    mocks.sha256.mockRejectedValueOnce(rawValue);
+    const orgs = vi.fn<OrgsDirectory>();
+    const sso = vi.fn<SsoAuthority>();
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const response = await handlePreviewSessionRequest(
+      previewRequest({
+        ticket: TICKET,
+        binding: {
+          ...TARGET,
+          host: 'acme.example',
+          provider: 'p',
+          logicalSandboxId: 's',
+          allocationRef: 'a',
+        },
+      }),
+      deps(orgs, sso)
+    );
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({ error: 'temporarily_unavailable' });
+    expect(orgs).not.toHaveBeenCalled();
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    const line = String(errorSpy.mock.calls[0]?.[0]);
+    expect(line).not.toContain(rawValue);
+    expect(JSON.parse(line)).toEqual({
+      event: 'uts.local_credentials.preview_session_failed',
+      operation: 'issue',
+      stage: 'crypto',
+      error: 'unknown',
+    });
+    errorSpy.mockRestore();
   });
 });

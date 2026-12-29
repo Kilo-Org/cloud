@@ -86,12 +86,11 @@ afterEach(async () => {
 
 type Mode = 'unheld' | 'held';
 
-async function withAuthority<T>(mode: Mode, work: () => Promise<T>) {
+async function withAuthority<T>(work: () => Promise<T>) {
   const previous = process.env;
   process.env = {
     ...previous,
     UTS_BROWSER_SESSIONS: 'on',
-    UTS_WEB_AUTHORITY_HOLD: mode === 'held' ? 'on' : 'off',
   };
   try {
     return await work();
@@ -226,7 +225,7 @@ describe.each<Mode>(['unheld', 'held'])('%s Web credential delete hands UTS its 
     const user = await seedAccount(mode);
 
     await expect(
-      withAuthority(mode, () => unlinkAuthProviderFromUser(user.id, 'github'))
+      withAuthority(() => unlinkAuthProviderFromUser(user.id, 'github'))
     ).resolves.toMatchObject({ success: true });
 
     expect(await methodsOf(user.id)).toEqual(['apple', 'google']);
@@ -241,7 +240,7 @@ describe.each<Mode>(['unheld', 'held'])('%s Web credential delete hands UTS its 
     const user = await seedAccount(mode);
     const credentialId = credentialIdOf(user.id);
 
-    await withAuthority(mode, () =>
+    await withAuthority(() =>
       mode === 'held'
         ? removeHeldPasskey({ userId: user.id, credentialId, authorize: async () => true })
         : deletePasskey(user.id, credentialId)
@@ -256,7 +255,7 @@ describe.each<Mode>(['unheld', 'held'])('%s Web credential delete hands UTS its 
   it('Apple revocation removes the Apple identity in UTS', async () => {
     const user = await seedAccount(mode);
 
-    const response = await withAuthority(mode, () =>
+    const response = await withAuthority(() =>
       appleNotification(appleRevocation(`apple-${user.id}`))
     );
 
@@ -272,7 +271,7 @@ describe.each<Mode>(['unheld', 'held'])('%s Web credential delete hands UTS its 
   it('admin reset to magic link resets the credentials in UTS', async () => {
     const user = await seedAccount(mode);
 
-    await withAuthority(mode, () => resetAccountToMagicLink(user.id));
+    await withAuthority(() => resetAccountToMagicLink(user.id));
 
     expect(await methodsOf(user.id)).toEqual(['email']);
     expect(await passkeysOf(user.id)).toEqual([]);
@@ -284,7 +283,7 @@ describe.each<Mode>(['unheld', 'held'])('%s Web credential delete hands UTS its 
   it('account soft delete revokes the account in UTS', async () => {
     const user = await seedAccount(mode);
 
-    await withAuthority(mode, () => softDeleteUser(user.id));
+    await withAuthority(() => softDeleteUser(user.id));
 
     expect(await methodsOf(user.id)).toEqual([]);
     expect(await passkeysOf(user.id)).toEqual([]);
@@ -303,7 +302,7 @@ describe('held account deletion skipped by its plan', () => {
       .where(eq(kilocode_users.id, user.id));
     mockPurgeKiloUserLinks.mockRejectedValueOnce(new Error('synthetic redis failure'));
     try {
-      await withAuthority('held', () => expect(softDeleteUser(user.id)).resolves.toBeUndefined());
+      await withAuthority(() => expect(softDeleteUser(user.id)).resolves.toBeUndefined());
 
       const markers = await db
         .select()
@@ -332,7 +331,7 @@ describe('unheld account-wide Web credential delete hands UTS its effect', () =>
   it('WorkOS relink of an unproven claim replaces every method and passkey in UTS', async () => {
     const user = await seedAccount('unheld');
 
-    await withAuthority('unheld', () => settleUnprovenWorkosClaim(user));
+    await withAuthority(() => settleUnprovenWorkosClaim(user));
 
     expect(await methodsOf(user.id)).toEqual(['workos']);
     expect(await passkeysOf(user.id)).toEqual([]);
@@ -344,9 +343,7 @@ describe('unheld account-wide Web credential delete hands UTS its effect', () =>
   it('account erasure from the deletion queue revokes the account in UTS', async () => {
     const user = await seedAccount('unheld');
 
-    await withAuthority('unheld', () =>
-      withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, user.id))
-    );
+    await withAuthority(() => withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, user.id)));
 
     expect(await methodsOf(user.id)).toEqual([]);
     expect(await passkeysOf(user.id)).toEqual([]);

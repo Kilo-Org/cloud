@@ -1,4 +1,6 @@
 import { expect, test, type Page, type WebSocketRoute } from '@playwright/test';
+import { UTS_AUTHORIZE_PATH, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
+import { createE2eUser, signInAs } from '../uts/session';
 
 const sessionId = 'ses_stream_ticket_recovery';
 const workspaceId = 'workspace_00000000-0000-4000-8000-000000000002';
@@ -212,19 +214,17 @@ test('a refused mint never upgrades with the stale ticket and signing in returns
   expect(chat.streamTickets).toEqual([firstTicket]);
   expect(chat.ticketRequests()).toBeGreaterThan(1);
 
-  // Follow the action as a browser whose session ended, and complete the local
-  // development sign-in. The callback returns to this chat, which mints a fresh
-  // ticket and resumes live updates.
+  // Follow the action as a browser whose session ended: it reaches the UTS sign-in.
   await page.context().clearCookies();
   await notice.getByRole('link', { name: 'Sign in again' }).click();
-  await page.waitForURL(url => url.pathname === '/users/sign_in');
-  const callbackPath = new URL(page.url()).searchParams.get('callbackPath');
-  expect(callbackPath).toBe(`/cloud/chat?sessionId=${sessionId}`);
-  // The new sign-in is the recovery: after it, mints answer with a ticket again.
-  chat.acceptTickets();
-  await page.goto(
-    `/users/sign_in?fakeUser=${encodeURIComponent(`test-e2e-stream-${Date.now()}@example.com`)}&callbackPath=${encodeURIComponent(callbackPath ?? '')}`
+  await page.waitForURL(
+    url => url.origin === UTS_ENDPOINTS.development.issuer && url.pathname === UTS_AUTHORIZE_PATH
   );
+  // The fake UTS has no sign-in pages, so the new session is created directly and the browser
+  // returns to this chat. After it, mints answer with a fresh ticket and live updates resume.
+  chat.acceptTickets();
+  await signInAs(page.context(), await createE2eUser('test-e2e-stream'));
+  await page.goto(`/cloud/chat?sessionId=${sessionId}`);
   await page.waitForURL(
     url => url.pathname === '/cloud/chat' && url.searchParams.get('sessionId') === sessionId,
     { timeout: 45_000 }

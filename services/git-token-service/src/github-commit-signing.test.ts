@@ -20,14 +20,28 @@ import {
   type GitHubUserAuthorizationDependencies,
 } from './github-user-authorization-service.js';
 
+function sqlFragmentText(value: unknown, seen = new Set<object>()): string {
+  if (typeof value === 'string') return value;
+  if (!value || typeof value !== 'object' || seen.has(value as object)) return '';
+  seen.add(value as object);
+  if (Array.isArray(value)) return value.map(entry => sqlFragmentText(entry, seen)).join(' ');
+  const record = value as Record<string, unknown>;
+  const own = typeof record.name === 'string' ? [record.name] : [];
+  return [...own, ...Object.values(record).map(entry => sqlFragmentText(entry, seen))].join(' ');
+}
+
 const database = vi.hoisted(() => ({
   row: undefined as Record<string, unknown> | undefined,
   updates: [] as Array<Record<string, unknown>>,
   organizationMembership: false,
+  selectQueries: 0,
+  tokenQueries: 0,
   membershipQueries: 0,
+  membershipEvaluations: 0,
   membershipQueryError: false,
   accountBlocked: false,
   accountConditions: [] as unknown[],
+  tokenSelections: [] as Array<Record<string, unknown> | undefined>,
   hasBlockedColumn: (value: unknown, seen = new Set<object>()): boolean => {
     if (!value || typeof value !== 'object' || seen.has(value as object)) return false;
     seen.add(value as object);
@@ -39,33 +53,80 @@ const database = vi.hoisted(() => ({
 
 const TABLE_NAME = Symbol.for('drizzle:Name');
 
+function executableQuery(execute: () => Promise<unknown[]>) {
+  let pending: Promise<unknown[]> | undefined;
+  const run = () => (pending ??= execute());
+  return {
+    then: (resolve: (value: unknown[]) => unknown, reject?: (reason: unknown) => unknown) =>
+      run().then(resolve, reject),
+    catch: (reject: (reason: unknown) => unknown) => run().catch(reject),
+    finally: (onFinally: () => void) => run().finally(onFinally),
+  };
+}
+
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: () => ({
-    select: () => ({
+    select: (selection?: Record<string, unknown>) => ({
       from: (table: { [tableName: symbol]: unknown }) => {
         const where = (condition?: unknown) => {
           if (table[TABLE_NAME] === 'kilocode_users' && condition !== undefined) {
             database.accountConditions.push(condition);
           }
           return {
-            limit: async () => {
-              if (table[TABLE_NAME] === 'kilocode_users') {
-                return database.accountBlocked ? [] : [{ id: 'user_1' }];
-              }
-              if (
-                table[TABLE_NAME] === 'user_github_app_tokens' &&
-                database.accountBlocked &&
-                database.accountConditions.some(condition => database.hasBlockedColumn(condition))
-              ) {
-                return [];
-              }
-              if (table[TABLE_NAME] === 'organization_memberships') {
-                database.membershipQueries += 1;
-                if (database.membershipQueryError) throw new Error('membership query failed');
-                return database.organizationMembership ? [{ id: 'membership' }] : [];
-              }
-              return database.row ? [database.row] : [];
-            },
+            limit: () =>
+              executableQuery(async () => {
+                if (table[TABLE_NAME] === 'kilocode_users') {
+                  return database.accountBlocked ? [] : [{ id: 'user_1' }];
+                }
+                if (table[TABLE_NAME] === 'organization_memberships') {
+                  database.selectQueries += 1;
+                  database.membershipQueries += 1;
+                  if (database.membershipQueryError) throw new Error('membership query failed');
+                  return database.organizationMembership ? [{ id: 'membership' }] : [];
+                }
+                if (table[TABLE_NAME] === 'user_github_app_tokens') {
+                  database.selectQueries += 1;
+                  database.tokenQueries += 1;
+                  database.tokenSelections.push(selection);
+                  if (
+                    database.accountBlocked &&
+                    database.accountConditions.some(condition =>
+                      database.hasBlockedColumn(condition)
+                    )
+                  ) {
+                    return [];
+                  }
+                  if (!database.row) return [];
+                  const hasMembershipColumn =
+                    selection !== undefined &&
+                    Object.prototype.hasOwnProperty.call(selection, 'personalCommitSigningMember');
+                  if (!hasMembershipColumn) return [database.row];
+                  const membershipSql = sqlFragmentText(
+                    selection.personalCommitSigningMember
+                  ).toLowerCase();
+                  const guarded = membershipSql.includes('case when');
+                  const hasStoredSigningKey =
+                    database.row.signing_public_key !== null &&
+                    database.row.signing_public_key !== undefined &&
+                    (database.row.signing_key_encrypted !== null ||
+                      database.row.signing_key_kms_key_arn !== null) &&
+                    Number(database.row.signing_key_version) > 0 &&
+                    database.row.connection_generation !== null;
+                  const evaluateMembership = !guarded || hasStoredSigningKey;
+                  if (evaluateMembership) {
+                    database.membershipEvaluations += 1;
+                    if (database.membershipQueryError) throw new Error('membership query failed');
+                  }
+                  return [
+                    {
+                      ...database.row,
+                      personalCommitSigningMember:
+                        evaluateMembership && database.organizationMembership,
+                    },
+                  ];
+                }
+                return database.row ? [database.row] : [];
+              }),
           };
         };
         return {
@@ -246,8 +307,12 @@ beforeEach(async () => {
   database.row = makeRow();
   database.updates = [];
   database.organizationMembership = false;
+  database.selectQueries = 0;
+  database.tokenQueries = 0;
   database.membershipQueries = 0;
+  database.membershipEvaluations = 0;
   database.membershipQueryError = false;
+  database.tokenSelections = [];
 });
 
 afterEach(() => {
@@ -378,7 +443,10 @@ describe('GitHubUserAuthorizationService.signCommitForUser', () => {
       commitBytes: makeCommit(),
     });
     expect(result.ok).toBe(true);
-    expect(database.membershipQueries).toBe(1);
+    expect(database.tokenQueries).toBe(1);
+    expect(database.selectQueries).toBe(1);
+    expect(database.membershipQueries).toBe(0);
+    expect(database.membershipEvaluations).toBe(1);
   });
 
   it('refuses an account with no membership in an enrolled organization', async () => {
@@ -397,7 +465,10 @@ describe('GitHubUserAuthorizationService.signCommitForUser', () => {
       commitBytes: makeCommit(),
     });
     expect(result).toEqual({ ok: false, reason: 'feature_disabled' });
-    expect(database.membershipQueries).toBe(1);
+    expect(database.tokenQueries).toBe(1);
+    expect(database.selectQueries).toBe(1);
+    expect(database.membershipQueries).toBe(0);
+    expect(database.membershipEvaluations).toBe(1);
   });
 
   it('stops signing as soon as the organization membership is gone', async () => {
@@ -424,6 +495,10 @@ describe('GitHubUserAuthorizationService.signCommitForUser', () => {
       ok: false,
       reason: 'feature_disabled',
     });
+    expect(database.selectQueries).toBe(2);
+    expect(database.tokenQueries).toBe(2);
+    expect(database.membershipQueries).toBe(0);
+    expect(database.membershipEvaluations).toBe(2);
   });
 
   it('ignores malformed and wildcard organization ids without a query', async () => {
@@ -442,7 +517,9 @@ describe('GitHubUserAuthorizationService.signCommitForUser', () => {
       commitBytes: makeCommit(),
     });
     expect(result).toEqual({ ok: false, reason: 'feature_disabled' });
+    expect(database.selectQueries).toBe(0);
     expect(database.membershipQueries).toBe(0);
+    expect(database.membershipEvaluations).toBe(0);
   });
 
   it('enables a listed user id without reading membership', async () => {
@@ -460,7 +537,11 @@ describe('GitHubUserAuthorizationService.signCommitForUser', () => {
       commitBytes: makeCommit(),
     });
     expect(result.ok).toBe(true);
+    expect(database.selectQueries).toBe(1);
     expect(database.membershipQueries).toBe(0);
+    expect(database.membershipEvaluations).toBe(0);
+    const selection = database.tokenSelections.at(-1);
+    expect(selection).not.toHaveProperty('personalCommitSigningMember');
   });
 
   it('fails closed and logs a structured warning when the membership query fails', async () => {
@@ -481,6 +562,10 @@ describe('GitHubUserAuthorizationService.signCommitForUser', () => {
       commitBytes: makeCommit(),
     });
     expect(result).toEqual({ ok: false, reason: 'feature_disabled' });
+    expect(database.tokenQueries).toBe(1);
+    expect(database.selectQueries).toBe(1);
+    expect(database.membershipQueries).toBe(0);
+    expect(database.membershipEvaluations).toBe(1);
     const allowlistWarnings = warn.mock.calls
       .map(([message]) => String(message))
       .filter(message => message.includes('github_personal_commit_signing_allowlist_unavailable'));
@@ -511,6 +596,7 @@ describe('GitHubUserAuthorizationService.signCommitForUser', () => {
       commitBytes: makeCommit(),
     });
     expect(result).toEqual({ ok: false, reason: 'feature_disabled' });
+    expect(database.selectQueries).toBe(0);
     const allowlistWarnings = warn.mock.calls
       .map(([message]) => String(message))
       .filter(message => message.includes('github_personal_commit_signing_allowlist_unavailable'));
@@ -994,7 +1080,14 @@ describe('GitHubUserAuthorizationService.selectUserAuthorization', () => {
         email: EMAIL,
       },
     });
-    expect(database.membershipQueries).toBe(1);
+    expect(database.tokenQueries).toBe(1);
+    expect(database.selectQueries).toBe(1);
+    expect(database.membershipQueries).toBe(0);
+    expect(database.membershipEvaluations).toBe(1);
+    const membershipSelection = database.tokenSelections.at(-1)?.personalCommitSigningMember;
+    expect(sqlFragmentText(membershipSelection).toLowerCase()).toContain('case when');
+    expect(sqlFragmentText(membershipSelection)).toContain('signing_public_key');
+    expect(sqlFragmentText(membershipSelection)).toContain('connection_generation');
   });
 
   it('withholds signing from an account outside every enrolled organization', async () => {
@@ -1005,7 +1098,35 @@ describe('GitHubUserAuthorizationService.selectUserAuthorization', () => {
     });
     expect(selection.selected).toBe(true);
     expect(selection).not.toHaveProperty('gitSigning');
-    expect(database.membershipQueries).toBe(1);
+    expect(database.tokenQueries).toBe(1);
+    expect(database.selectQueries).toBe(1);
+    expect(database.membershipQueries).toBe(0);
+    expect(database.membershipEvaluations).toBe(1);
+  });
+
+  it('returns the user token without signing when the membership lookup fails', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    database.organizationMembership = true;
+    database.membershipQueryError = true;
+    const selection = await enroll().selectUserAuthorization({
+      userId: KILO_USER_ID,
+      githubRepo: 'acme/repo',
+      allowCommitSigning: true,
+    });
+    expect(selection.selected).toBe(true);
+    expect(selection).not.toHaveProperty('gitSigning');
+    expect(database.tokenQueries).toBe(2);
+    expect(database.tokenSelections.at(-1)).not.toHaveProperty('personalCommitSigningMember');
+    const allowlistWarnings = warn.mock.calls
+      .map(([message]) => String(message))
+      .filter(message => message.includes('github_personal_commit_signing_allowlist_unavailable'));
+    expect(allowlistWarnings).toHaveLength(1);
+    expect(JSON.parse(allowlistWarnings[0])).toEqual({
+      event: 'github_personal_commit_signing_allowlist_unavailable',
+      reason: 'membership_lookup_failed',
+    });
+    expect(allowlistWarnings[0]).not.toContain(KILO_USER_ID);
+    warn.mockRestore();
   });
 
   it('reads no membership when the caller cannot carry signing', async () => {
@@ -1017,7 +1138,11 @@ describe('GitHubUserAuthorizationService.selectUserAuthorization', () => {
     });
     expect(selection.selected).toBe(true);
     expect(selection).not.toHaveProperty('gitSigning');
+    expect(database.tokenQueries).toBe(1);
+    expect(database.selectQueries).toBe(1);
     expect(database.membershipQueries).toBe(0);
+    expect(database.membershipEvaluations).toBe(0);
+    expect(database.tokenSelections.at(-1)).not.toHaveProperty('personalCommitSigningMember');
   });
 
   it('reads no membership for an account without a stored key', async () => {
@@ -1035,7 +1160,16 @@ describe('GitHubUserAuthorizationService.selectUserAuthorization', () => {
     });
     expect(selection.selected).toBe(true);
     expect(selection).not.toHaveProperty('gitSigning');
+    expect(database.tokenQueries).toBe(1);
+    expect(database.selectQueries).toBe(1);
     expect(database.membershipQueries).toBe(0);
+    expect(database.membershipEvaluations).toBe(0);
+    const membershipSelection = database.tokenSelections.at(-1)?.personalCommitSigningMember;
+    const membershipSql = sqlFragmentText(membershipSelection).toLowerCase();
+    expect(membershipSql).toContain('case when');
+    expect(membershipSql).toContain('signing_key_encrypted');
+    expect(membershipSql).toContain('signing_key_kms_key_arn');
+    expect(membershipSql).toContain('connection_generation');
   });
 
   it('grants signing to a listed user id without reading membership', async () => {
@@ -1051,7 +1185,29 @@ describe('GitHubUserAuthorizationService.selectUserAuthorization', () => {
       allowCommitSigning: true,
     });
     expect(selection).toMatchObject({ selected: true, gitSigning: { signingKeyVersion: 3 } });
+    expect(database.tokenQueries).toBe(1);
+    expect(database.selectQueries).toBe(1);
     expect(database.membershipQueries).toBe(0);
+    expect(database.membershipEvaluations).toBe(0);
+    expect(database.tokenSelections.at(-1)).not.toHaveProperty('personalCommitSigningMember');
+  });
+
+  it('omits the membership predicate when no valid organization id is enrolled', async () => {
+    database.organizationMembership = true;
+    const selection = await enroll({
+      GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS: '*, not-a-uuid',
+    }).selectUserAuthorization({
+      userId: KILO_USER_ID,
+      githubRepo: 'acme/repo',
+      allowCommitSigning: true,
+    });
+    expect(selection.selected).toBe(true);
+    expect(selection).not.toHaveProperty('gitSigning');
+    expect(database.tokenQueries).toBe(1);
+    expect(database.selectQueries).toBe(1);
+    expect(database.membershipQueries).toBe(0);
+    expect(database.membershipEvaluations).toBe(0);
+    expect(database.tokenSelections.at(-1)).not.toHaveProperty('personalCommitSigningMember');
   });
 
   it('grants signing for a Kilo-managed KMS key row', async () => {

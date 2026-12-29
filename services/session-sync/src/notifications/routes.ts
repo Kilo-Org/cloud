@@ -5,6 +5,7 @@ import { getSessionNotificationsDOStub } from '../dos/SessionNotificationsDO';
 import type { Env } from '../env';
 import { authorizeSocketTicket, mintTicket } from '../live/ticket';
 import { NOTIFICATION_SOCKET_CONTRACT } from './protocol';
+import { requestMetrics } from '../metrics';
 import { rateLimit } from '../rate-limit';
 import { sanitizeTraceRequest } from '../trace';
 import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
@@ -14,6 +15,8 @@ export const notifications = new Hono<{ Bindings: Env }>();
 notifications.post('/notifications/ticket', async c => {
   const principal = await authorize(c.req.raw, c.env, honoExecutionCtx(c));
   if (principal instanceof Response) return principal;
+  const metrics = requestMetrics(c.req.raw);
+  if (metrics) metrics.tenant = principal.tenant.type;
   const denied = await rateLimit(c.env.USER_REQUEST_LIMITER, principal.userID);
   if (denied) return denied;
   return c.json(

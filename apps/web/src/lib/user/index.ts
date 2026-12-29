@@ -281,6 +281,7 @@ import {
   type AuthErrorType,
   type SignupStepUpMethod,
 } from '@kilocode/web-shared/lib/auth/constants';
+import { invalidateAccountDeduplicationCache } from '@/lib/admin/account-deduplication';
 import { shouldAutoProvisionPlatformAdmin } from '@/lib/admin/platform-admin';
 import { revokeOpenSupportGrants } from '@/lib/admin/support-access-revocation';
 import { isEmailSignupDisabled } from '@/lib/auth/email-signup-switch';
@@ -3846,6 +3847,7 @@ export async function softDeleteUser(userId: string) {
         return { value: undefined, effects };
       },
     });
+    invalidateAccountDeduplicationCache();
     invalidateOpenAiChatGptConnectorCache(userId);
     invalidateOpenAiChatGptLiveConnectionCache(personalOpenAiChatGptOwnerKey(userId));
     evictBotInferenceTokens({ subject: userId });
@@ -3862,6 +3864,7 @@ export async function softDeleteUser(userId: string) {
       await enqueueBotIdentityLinkPurge(tx, userId);
       return erased.deletedDeviceSessionIds;
     })) ?? erasedDeviceSessionIds;
+  invalidateAccountDeduplicationCache();
   invalidateOpenAiChatGptConnectorCache(userId);
   invalidateOpenAiChatGptLiveConnectionCache(personalOpenAiChatGptOwnerKey(userId));
   evictBotInferenceTokens({ subject: userId });

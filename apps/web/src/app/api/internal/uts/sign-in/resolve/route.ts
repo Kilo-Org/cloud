@@ -101,6 +101,12 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
 import {
+  parseTraceContext,
+  runWithTraceContext,
+  traceLogFields,
+  type TraceContext,
+} from '@kilocode/web-shared/lib/observability/trace-context';
+import {
   MAILBOX_OBSERVATION_WINDOW_MS,
   utsAuthMethodObservationSchema,
   utsAuthMethodProofSchema,
@@ -1177,6 +1183,7 @@ async function resolve(
   capabilities: ReadonlySet<string>,
   providerClientId: string | undefined,
   providerObservedAt: string | undefined,
+  traceContext: TraceContext | undefined,
   recovery?: RecoveryOwner
 ): Promise<UtsSignInResolveResponse> {
   // The reason names no account or credential, only which check refused the copy. Only a blocked
@@ -1194,6 +1201,7 @@ async function resolve(
             : 'uts.sign_in_resolve.refused',
         provider: input.provider,
         reason,
+        ...traceLogFields(traceContext),
       })
     );
     if (outcome !== refused) return outcome;
@@ -1221,6 +1229,7 @@ async function resolve(
           provider: 'email',
           reason: 'primary_unverified',
           providers: enrolled.providers,
+          ...traceLogFields(traceContext),
         })
       );
       return {
@@ -1273,6 +1282,7 @@ async function resolve(
               provider: input.provider,
               reason: 'collision_primary_unverified',
               providers: collision.providers,
+              ...traceLogFields(traceContext),
             })
           );
           return collision;
@@ -1392,7 +1402,15 @@ async function resolve(
   return settled;
 }
 
-export async function POST(request: Request): Promise<Response> {
+export function POST(request: Request): Promise<Response> {
+  const traceContext = parseTraceContext(request.headers);
+  return runWithTraceContext(traceContext, () => handlePost(request, traceContext));
+}
+
+async function handlePost(
+  request: Request,
+  traceContext: TraceContext | undefined
+): Promise<Response> {
   const admission = await verifyInternalServiceCall(request, grants, retry);
   if (!admission.ok) return admission.response;
   let rawBody: unknown;
@@ -1459,6 +1477,7 @@ export async function POST(request: Request): Promise<Response> {
         capabilities,
         providerClientId,
         providerObservedAt,
+        traceContext,
         recovery
       ),
       { headers }
@@ -1469,6 +1488,7 @@ export async function POST(request: Request): Promise<Response> {
         event: 'uts.sign_in_resolve.error',
         provider: input.provider,
         error: errorDetails(error),
+        ...traceLogFields(traceContext),
       })
     );
     return Response.json(retry, { status: 503, headers });

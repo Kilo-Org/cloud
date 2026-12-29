@@ -1,5 +1,6 @@
 /* eslint-disable drizzle/enforce-delete-with-where */
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { enqueueUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
 import {
   payment_methods,
@@ -1054,7 +1055,9 @@ describe('User', () => {
             userId: user.id,
           });
           const hashIdentity = await prepareOpenAiIdentityHasher();
-          await db.transaction(tx => anonymizeCloudUserData(tx, user.id, true, hashIdentity));
+          await withWebAuthorityWriter(tx =>
+            anonymizeCloudUserData(tx, user.id, true, hashIdentity)
+          );
         } else {
           await softDeleteUser(user.id);
         }
@@ -1154,7 +1157,7 @@ describe('User', () => {
       };
       await db.insert(user_auth_provider).values({ ...provider, kilo_user_id: user.id });
       const hashIdentity = await prepareOpenAiIdentityHasher();
-      await db.transaction(tx => anonymizeCloudUserData(tx, user.id, true, hashIdentity));
+      await withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, user.id, true, hashIdentity));
 
       const target = await insertTestUser();
       await expect(
@@ -3111,7 +3114,7 @@ describe('User', () => {
         );
       expect(tombstone).toBeDefined();
 
-      await db.transaction(tx => anonymizeCloudUserData(tx, legacyUser.id));
+      await withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, legacyUser.id));
 
       expect((await findUserById(legacyUser.id))?.blocked_reason).toBe(deletedUser?.blocked_reason);
       expect(await db.select().from(deleted_user_email_tombstones)).toEqual([tombstone]);

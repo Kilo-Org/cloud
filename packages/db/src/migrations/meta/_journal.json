@@ -4304,7 +4304,98 @@
       "idx": 614,
       "version": "7",
       "when": 1798467464954,
-      "tag": "0614_cloud_agent_code_reviews_non_terminal_activity_index",
+      "tag": "0614_byok_api_keys_user_provider_created_at_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 615,
+      "version": "7",
+      "when": 1798468464954,
+      "tag": "0615_cli_sessions_v2_worktree_org_verified_pr_updated_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 616,
+      "version": "7",
+      "when": 1798469464954,
+      "tag": "0616_stripe_case_list_ordering_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 617,
+      "version": "7",
+      "when": 1798470464954,
+      "tag": "0617_credit_transactions_ledger_and_paid_summary_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 618,
+      "version": "7",
+      "when": 1798471464954,
+      "tag": "0618_credit_transactions_user_personal_created_id_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 619,
+      "version": "7",
+      "when": 1798472464954,
+      "tag": "0619_claude_billing_connections_created_by_removed_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 620,
+      "version": "7",
+      "when": 1798473464954,
+      "tag": "0620_impact_advocate_registration_attempts_claim_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 621,
+      "version": "7",
+      "when": 1798474464954,
+      "tag": "0621_external_side_effect_outbox_pending_claim_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 622,
+      "version": "7",
+      "when": 1798475464954,
+      "tag": "0622_stytch_fingerprints_visitor_user_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 623,
+      "version": "7",
+      "when": 1798476464954,
+      "tag": "0623_organizations_live_created_by_kilo_user_id_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 624,
+      "version": "7",
+      "when": 1798477464954,
+      "tag": "0624_user_github_app_tokens_signing_key_arn_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 625,
+      "version": "7",
+      "when": 1798478464954,
+      "tag": "0625_kilocode_users_created_at_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 626,
+      "version": "7",
+      "when": 1798479464954,
+      "tag": "0626_credit_transactions_user_category_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 627,
+      "version": "7",
+      "when": 1798480464954,
+      "tag": "0627_cloud_agent_code_reviews_non_terminal_activity_index",
       "breakpoints": true
     }
   ]

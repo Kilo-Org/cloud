@@ -372,7 +372,9 @@
       "linkAnother": "Poveži drugega ponudnika",
       "linkAnotherSubtitle": "Odpre stran povezanih računov na kilo.ai",
       "emptyTitle": "Ni načinov prijave",
-      "emptyDescription": "Poveži ponudnika, da se lahko prijaviš z njim."
+      "emptyDescription": "Poveži ponudnika, da se lahko prijaviš z njim.",
+      "manageConnectedApps": "Upravljaj povezane aplikacije",
+      "manageConnectedAppsSubtitle": "Preglej aplikacije tretjih oseb, povezane s tvojim računom"
     },
     "providerKeys": {
       "title": "Ključi ponudnikov",
@@ -453,7 +455,23 @@
         "loadFailed": "Te nastavitve ni bilo mogoče naložiti.",
         "personalDescriptionEnabled": "Zahteve, ki jih tvoji ključi BYOK, povezava ChatGPT ali povezava Claude ne morejo izpolniti (omejena hitrost, presežena kvota ali napaka), se nadaljujejo pri lastnih ponudnikih Kila in se zaračunajo na tvoje Kilo kredite.",
         "personalDescriptionDisabled": "Zahteve, ki jih tvoji ključi BYOK, povezava ChatGPT ali povezava Claude ne morejo izpolniti (omejena hitrost, presežena kvota ali napaka), namesto tega vrnejo napako. Tvoji Kilo krediti se zanje nikoli ne uporabijo."
-      }
+      },
+      "catalogMode": {
+        "title": "Uporabi ID-je modelov iz kataloga Kilo",
+        "enableTitle": "Želiš za ključ {{provider}} uporabljati ID-je modelov iz kataloga Kilo?",
+        "enableMessage": "Ključ bo omogočal modele iz kataloga Kilo, kot je moonshotai/kimi-k2.6, ID-ji modelov, ki se začnejo z {{prefix}}, pa z njim ne bodo več delovali. Modeli brez ID-ja iz kataloga prek tega ključa ne bodo več na voljo.",
+        "enableConfirm": "Uporabi ID-je modelov iz kataloga",
+        "disableTitle": "Želiš za ključ {{provider}} uporabljati ID-je modelov ponudnika?",
+        "disableMessage": "Ključ ne bo več omogočal modelov iz kataloga Kilo, temveč bo omogočal ID-je modelov, ki se začnejo z {{prefix}}.",
+        "disableOrgMessage": "Ključ ne bo več omogočal modelov iz kataloga Kilo, temveč bo omogočal ID-je modelov, ki se začnejo z {{prefix}}. Organizacijske omejitve modelov in ponudnikov ne veljajo več za zahteve prek tega ključa.",
+        "disableConfirm": "Uporabi ID-je modelov ponudnika",
+        "enabled": "Ključ zdaj omogoča ID-je modelov iz kataloga Kilo",
+        "disabled": "Ključ zdaj omogoča ID-je modelov ponudnika"
+      },
+      "priority": "Prioriteta {{position}}",
+      "moveUp": "Premakni {{provider}} navzgor",
+      "moveDown": "Premakni {{provider}} navzdol",
+      "reordered": "{{provider}} premaknjen na prioriteto {{position}} od {{total}}."
     },
     "dataExport": {
       "title": "Tvoji podatki",
@@ -1693,6 +1711,44 @@
       "title": "Razreši odpravljene niti pregleda",
       "githubSubtitle": "Ko poznejši pregled potrdi, da je prejšnja ugotovitev Kilo odpravljena, razreši to nit pregleda. To vključuje ročni pregled, ki objavi v PR. Niti z odgovori, niti tiste drugih avtorjev ter ugotovitve brez zanesljivih dokazov ostanejo odprte.",
       "gitlabSubtitle": "Ko poznejši pregled potrdi, da je prejšnja ugotovitev Kilo odpravljena, razreši to nit pregleda. Samo samodejni pregledi razrešijo niti; ročni pregled jih pusti odprte. Niti z odgovori, niti tiste drugih avtorjev ter ugotovitve brez zanesljivih dokazov ostanejo odprte."
+    },
+    "excludedBranches": {
+      "title": "Preskočene osnovne veje",
+      "hint": "Pregledovalec kode samodejno ne bo pregledoval PR-jev iz teh vej v nobenem skladišču. Imena se morajo natančno ujemati in razlikujejo med velikimi in malimi črkami.",
+      "fieldLabel": "Ime veje",
+      "placeholder": "ime-veje",
+      "listLabel": "Preskočene veje",
+      "add": "Dodaj",
+      "remove": "Odstrani {{branch}}",
+      "emptyTitle": "Ni preskočenih vej",
+      "invalid": "Uporabi ime veje z 1–255 znaki brez presledkov ali kontrolnih znakov.",
+      "limit": "V vseh skladiščih lahko preskočiš do {{max}} vej.",
+      "count_one": "{{displayCount}} veja",
+      "count_two": "{{displayCount}} veji",
+      "count_few": "{{displayCount}} veje",
+      "count_other": "{{displayCount}} vej"
+    },
+    "bitbucketOAuth": {
+      "title": "Povezava z Bitbucketom",
+      "attentionTitle": "Dostop do Bitbucketa zahteva pozornost",
+      "attentionOverviewDescription": "Ta povezava z Bitbucketom zahteva pozornost, preden bodo skladišča na voljo.",
+      "reconnectDescription": "Povezava Bitbucket OAuth ne more uporabiti svoje trenutne poverilnice. Odklopi Bitbucket od Kilo, nato ga znova poveži z OAuth.",
+      "readOnlyTitle": "Integracija organizacije samo za branje",
+      "readOnlyWorkspaceSelection": "Povezavo z Bitbucketom lahko ogledaš. Lastnik organizacije ali upravitelj obračuna mora izbrati delovni prostor, preden bo dostop do skladišč na voljo.",
+      "readOnlyReconnect": "Povezavo z Bitbucketom lahko ogledaš. Lastnik organizacije ali upravitelj obračuna mora odklopiti Bitbucket in ga znova povezati z OAuth.",
+      "waitingOtherUserTitle": "Izbiranje delovnega prostora čaka drugega uporabnika",
+      "waitingOtherUserDescription": "Delovni prostor lahko izbere samo uporabnik, ki je povezal Bitbucket. Prosi ga, naj ga izbere, preden bo dostop do skladišč na voljo.",
+      "noWorkspacesTitle": "Na voljo ni nobenega delovnega prostora Bitbucket",
+      "noWorkspacesDescription": "Odklopi Bitbucket, nato znova poveži OAuth z računom, ki ima dostop do delovnega prostora.",
+      "chooseWorkspaceTitle": "Izberi delovni prostor",
+      "chooseWorkspaceDescription": "Izberi delovni prostor Bitbucket, ki naj ga uporablja ta organizacija Kilo.",
+      "workspaceGroupLabel": "Delovni prostor Bitbucket",
+      "selectWorkspace": "Izberi delovni prostor",
+      "selectFailed": "Delovnega prostora Bitbucket ni bilo mogoče izbrati. Poskusi znova.",
+      "manageConnection": "Upravljaj povezavo",
+      "disconnectTitle": "Odklopim Bitbucket?",
+      "disconnectMessage": "Kilo bo prenehal pregledovati pull zahtevke Bitbucketa za to organizacijo. Znova ga lahko povežeš kadar koli.",
+      "disconnectFailed": "Bitbucketa ni bilo mogoče odklopiti. Poskusi znova."
     }
   },
   "securityAgent": {
@@ -2492,7 +2548,11 @@
       "manualOverrides": "Ročne preglasitve",
       "openSettingsToReview": "Odprite nastavitve za pregled",
       "profileSelection": "Izbira profila",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Brezplačni modeli so na voljo",
+      "eligibilityLimitedDescription": "Tvoje stanje je {{balance}}. Cloud Agent potrebuje najmanj {{minimum}} za uporabo vseh modelov; brezplačni modeli in modeli z lastnim ključem ostanejo na voljo.",
+      "limitedAccessModelBlocked": "Izbrani model potrebuje kredite. Za začetek izberi brezplačen model ali model z lastnim ključem.",
+      "limitedAccessPinnedModelBlocked": "Ta agent uporablja plačljiv model. Za začetek izberi brezplačen model, model z lastnim ključem ali drugega agenta."
     },
     "environment": {
       "loadingEnvironments": "Nalaganje okolij",
@@ -2582,7 +2642,9 @@
       "updatedFileCount": "Posodobljenih je {{displayCount}} datotek.",
       "updatedFileCount_other": "Posodobljenih je {{displayCount}} datotek.",
       "updatedFileCount_two": "Posodobljeni sta {{displayCount}} datoteki.",
-      "updatedFileCount_few": "Posodobljene so {{displayCount}} datoteke."
+      "updatedFileCount_few": "Posodobljene so {{displayCount}} datoteke.",
+      "subtask": "Podnaloga",
+      "subtaskPrompt": "Poziv: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Orodje {{label}}, {{status}}",
@@ -2735,7 +2797,9 @@
         "header": "Naslov",
         "question": "Vprašanje",
         "options": "Možnosti"
-      }
+      },
+      "fileDiagnostics": "Diagnostika datotek",
+      "diagnosticError": "Napaka"
     },
     "messageErrorBoundary": {
       "failedToRender": "Vsebine ni bilo mogoče prikazati."
@@ -5242,7 +5306,13 @@
     },
     "topProjects": "Najpogostejši projekti",
     "topUsers": "Najpogostejši uporabniki",
-    "unattributed": "Nedodeljeno"
+    "unattributed": "Nedodeljeno",
+    "activeUsers": "Aktivni uporabniki",
+    "activeBots": "Aktivni roboti",
+    "activeBotsCount_one": "+ {{displayCount}} robot",
+    "activeBotsCount_two": "+ {{displayCount}} robota",
+    "activeBotsCount_few": "+ {{displayCount}} roboti",
+    "activeBotsCount_other": "+ {{displayCount}} robotov"
   },
   "integrations": {
     "title": "Integracije",

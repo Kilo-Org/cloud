@@ -371,7 +371,9 @@
       "linkAnother": "Saistīt citu nodrošinātāju",
       "linkAnotherSubtitle": "Atver saistīto kontu lapu vietnē kilo.ai",
       "emptyTitle": "Nav pierakstīšanās metožu",
-      "emptyDescription": "Saisti nodrošinātāju, lai pierakstītos ar to."
+      "emptyDescription": "Saisti nodrošinātāju, lai pierakstītos ar to.",
+      "manageConnectedApps": "Pārvaldīt savienotās lietotnes",
+      "manageConnectedAppsSubtitle": "Pārskatiet trešo pušu lietotnes, kas saistītas ar jūsu kontu"
     },
     "providerKeys": {
       "title": "Nodrošinātāju atslēgas",
@@ -452,7 +454,23 @@
         "loadFailed": "Šo iestatījumu neizdevās ielādēt.",
         "personalDescriptionEnabled": "Pieprasījumi, kurus nevar apkalpot tavas BYOK atslēgas, ChatGPT savienojums vai Claude saite (pārsniegts pieprasījumu limits, izsmelta kvota vai kļūme), turpinās ar Kilo paša nodrošinātājiem un tiks iekasēti no taviem Kilo kredītiem.",
         "personalDescriptionDisabled": "Pieprasījumi, kurus nevar apkalpot tavas BYOK atslēgas, ChatGPT savienojums vai Claude saite (pārsniegts pieprasījumu limits, izsmelta kvota vai kļūme), tā vietā beigsies ar kļūdu. Tiem nekad netiek izmantoti tavi Kilo kredīti."
-      }
+      },
+      "catalogMode": {
+        "title": "Izmantot Kilo kataloga modeļu ID",
+        "enableTitle": "Izmantot Kilo kataloga modeļu ID atslēgai {{provider}}?",
+        "enableMessage": "Atslēga apkalpos Kilo kataloga modeļus, piemēram, moonshotai/kimi-k2.6, un modeļu ID, kas sākas ar {{prefix}}, ar to vairs nedarbosies. Modeļi bez kataloga ID vairs nav pieejami ar šo atslēgu.",
+        "enableConfirm": "Izmantot kataloga modeļu ID",
+        "disableTitle": "Izmantot nodrošinātāja modeļu ID atslēgai {{provider}}?",
+        "disableMessage": "Atslēga pārtrauks apkalpot Kilo kataloga modeļus un tā vietā apkalpos modeļu ID, kas sākas ar {{prefix}}.",
+        "disableOrgMessage": "Atslēga pārtrauks apkalpot Kilo kataloga modeļus un tā vietā apkalpos modeļu ID, kas sākas ar {{prefix}}. Organizācijas modeļu un nodrošinātāju ierobežojumi vairs neattieksies uz pieprasījumiem, kas nosūtīti ar šo atslēgu.",
+        "disableConfirm": "Izmantot nodrošinātāja modeļu ID",
+        "enabled": "Atslēga tagad apkalpo Kilo kataloga modeļu ID",
+        "disabled": "Atslēga tagad apkalpo nodrošinātāja modeļu ID"
+      },
+      "priority": "Prioritāte {{position}}",
+      "moveUp": "Pārvietot {{provider}} uz augšu",
+      "moveDown": "Pārvietot {{provider}} uz leju",
+      "reordered": "{{provider}} pārvietots uz prioritāti {{position}} no {{total}}."
     },
     "dataExport": {
       "title": "Tavi dati",
@@ -1658,6 +1676,48 @@
         "majority": "Vairākums",
         "majorityDescription": "Bloķē apvienošanu tikai tad, ja vairākums speciālistu ziņo kritisku problēmu."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Atrisināt izlabotos pārskatīšanas pavedienus",
+      "githubSubtitle": "Ja vēlāka pārskatīšana apstiprina, ka iepriekšējais Kilo konstatējums ir izlabots, atrisini šo pārskatīšanas pavedienu. Tas ietver arī manuālu pārskatīšanu, kas publicē PR. Pavedieni ar atbildēm, citu autoru pavedieni un konstatējumi bez drošiem pierādījumiem paliek atvērti.",
+      "gitlabSubtitle": "Ja vēlāka pārskatīšana apstiprina, ka iepriekšējais Kilo konstatējums ir izlabots, atrisini šo pārskatīšanas pavedienu. Tikai automātiskas pārskatīšanas atrisina pavedienus; manuāla pārskatīšana atstāj tos atvērtus. Pavedieni ar atbildēm, citu autoru pavedieni un konstatējumi bez drošiem pierādījumiem paliek atvērti."
+    },
+    "excludedBranches": {
+      "title": "Izlaistie bāzes atzari",
+      "hint": "Koda pārskatītājs automātiski nepārskatīs pull pieprasījumus no šiem atzariem nevienā repozitorijā. Nosaukumi ir precīzi un reģistrjutīgi.",
+      "fieldLabel": "Atzara nosaukums",
+      "placeholder": "atzara-nosaukums",
+      "listLabel": "Izlaistie atzari",
+      "add": "Pievienot",
+      "remove": "Noņemt {{branch}}",
+      "emptyTitle": "Nav izlaistu atzaru",
+      "invalid": "Izmanto atzara nosaukumu ar 1-255 rakstzīmēm bez atstarpēm vai vadības rakstzīmēm.",
+      "limit": "Visos repozitorijos var izlaist līdz {{max}} atzariem.",
+      "count_zero": "{{displayCount}} atzari",
+      "count_one": "{{displayCount}} atzars",
+      "count_other": "{{displayCount}} atzari"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket savienojums",
+      "attentionTitle": "Bitbucket piekļuvei nepieciešama uzmanība",
+      "attentionOverviewDescription": "Šim Bitbucket savienojumam nepieciešama uzmanība, pirms repozitoriji kļūst pieejami.",
+      "reconnectDescription": "Bitbucket OAuth savienojums nevar izmantot pašreizējos akreditācijas datus. Atvieno Bitbucket no Kilo un pēc tam atkal pievieno to ar OAuth.",
+      "readOnlyTitle": "Organizācijas integrācija tikai lasīšanai",
+      "readOnlyWorkspaceSelection": "Tu vari skatīt Bitbucket savienojumu. Organizācijas īpašniekam vai norēķinu pārvaldniekam ir jāizvēlas darbvieta, pirms kļūst pieejama piekļuve repozitorijiem.",
+      "readOnlyReconnect": "Tu vari skatīt Bitbucket savienojumu. Organizācijas īpašniekam vai norēķinu pārvaldniekam ir jāatvieno Bitbucket un atkal jāpievieno tas ar OAuth.",
+      "waitingOtherUserTitle": "Darbvietas izvēle gaida citu lietotāju",
+      "waitingOtherUserDescription": "Tikai lietotājs, kurš pievienoja Bitbucket, var izvēlēties darbvietu. Palūdz šim lietotājam to izvēlēties, pirms kļūst pieejama piekļuve repozitorijiem.",
+      "noWorkspacesTitle": "Nav pieejamu Bitbucket darbvietu",
+      "noWorkspacesDescription": "Atvieno Bitbucket, pēc tam atkal pievieno OAuth ar kontu, kuram ir piekļuve darbvietai.",
+      "chooseWorkspaceTitle": "Izvēlies darbvietu",
+      "chooseWorkspaceDescription": "Izvēlies Bitbucket darbvietu, ko šai Kilo organizācijai vajadzētu izmantot.",
+      "workspaceGroupLabel": "Bitbucket darbvieta",
+      "selectWorkspace": "Izvēlēties darbvietu",
+      "selectFailed": "Neizdevās izvēlēties Bitbucket darbvietu. Mēģini vēlreiz.",
+      "manageConnection": "Pārvaldīt savienojumu",
+      "disconnectTitle": "Atvienot Bitbucket?",
+      "disconnectMessage": "Kilo pārtrauks pārskatīt šīs organizācijas Bitbucket pull pieprasījumus. Tu vari atkal izveidot savienojumu jebkurā laikā.",
+      "disconnectFailed": "Neizdevās atvienot Bitbucket. Mēģini vēlreiz."
     }
   },
   "securityAgent": {
@@ -2438,7 +2498,11 @@
       "manualOverrides": "Manuāla ignorēšana",
       "openSettingsToReview": "Lai pārskatītu, atveriet iestatījumus",
       "profileSelection": "Profila izvēle",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Pieejami bezmaksas modeļi",
+      "eligibilityLimitedDescription": "Tavs atlikums ir {{balance}}. Cloud Agent nepieciešams vismaz {{minimum}}, lai izmantotu visus modeļus; bezmaksas un BYOK modeļi joprojām ir pieejami.",
+      "limitedAccessModelBlocked": "Izvēlētajam modelim nepieciešami kredīti. Lai sāktu, izvēlies bezmaksas vai BYOK modeli.",
+      "limitedAccessPinnedModelBlocked": "Šis aģents izmanto maksas modeli. Lai sāktu, izvēlies bezmaksas vai BYOK modeli vai citu aģentu."
     },
     "environment": {
       "loadingEnvironments": "Ielādē vides",
@@ -2527,7 +2591,9 @@
       "updatedFileCount_one": "Atjaunināts {{displayCount}} fails.",
       "updatedFileCount": "Atjaunināti {{displayCount}} faili.",
       "updatedFileCount_other": "Atjaunināti {{displayCount}} faili.",
-      "updatedFileCount_zero": "Atjaunināts {{displayCount}} failu."
+      "updatedFileCount_zero": "Atjaunināts {{displayCount}} failu.",
+      "subtask": "Apakšuzdevums",
+      "subtaskPrompt": "Uzvedne: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Rīks {{label}}, {{status}}",
@@ -2677,7 +2743,13 @@
         "header": "Virsraksts",
         "question": "Jautājums",
         "options": "Iespējas"
-      }
+      },
+      "fileDiagnostics": "Faila diagnostika",
+      "diagnosticError": "Kļūda",
+      "loadingFullOutput": "Tiek rādīts priekšskatījums. Notiek pilnās izvades ielāde…",
+      "fullOutputUnavailable": "Pilnā izvade vairs nav pieejama. Tiek rādīts priekšskatījums.",
+      "fullOutputTooLarge": "Pilnā izvade ir pārāk liela, lai to parādītu šeit. Tiek rādīts priekšskatījums.",
+      "fullOutputFailed": "Neizdevās ielādēt pilno izvadi. Tiek rādīts priekšskatījums."
     },
     "messageErrorBoundary": {
       "failedToRender": "Neizdevās attēlot saturu."
@@ -3152,6 +3224,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultāts saīsināts."
+    },
+    "runtimeContinuation": {
+      "title": "Turpināts automātiski",
+      "interrupted": "Iepriekšējā atbilde tika pārtraukta.",
+      "restarted": "Serveris restartējās, kamēr aģents strādāja.",
+      "output-limit": "Atbilde sasniedza izvades tokenu ierobežojumu."
     }
   },
   "bootstrap": {
@@ -3370,7 +3448,51 @@
     "productsUnavailablePlay": "Google Play produkti nav pieejami",
     "purchaseDifferentAccountPlay": "Šis Google Play pirkums nav saistīts ar jūsu Kilo kontu. Pierakstieties ar Google kontu, kas tika izmantots pirkumam, un mēģiniet vēlreiz.",
     "purchaseMissingPurchaseToken": "Google Play pirkums neietvēra pirkuma marķieri.",
-    "shareReferral": "Kopīgot ieteikumu"
+    "shareReferral": "Kopīgot ieteikumu",
+    "referrals": {
+      "appliedBonusValue": "Piemērotā bonusa vērtība",
+      "appliedRewards": "Piemērotās balvas",
+      "eligibilityActiveDescription": "Tu vari dalīties tagad. Nopelnītās balvas paliek gaidošas līdz nākamajai atbilstošajai personīgajai ikmēneša Kilo Pass bāzes izsniegšanai, pēc tam vecākā gaidošā balva tiek piemērota automātiski.",
+      "eligibilityActiveTitle": "Gatavs tavai nākamajai atbilstošajai ikmēneša izsniegšanai.",
+      "eligibilityInactiveDescription": "Tu vari turpināt dalīties. Nopelnītās balvas paliek gaidošas, līdz tiek izveidota atbilstoša personīgā ikmēneša Kilo Pass bāzes izsniegšana, pēc tam vecākā gaidošā balva tiek piemērota automātiski.",
+      "eligibilityInactiveTitle": "Balvas paliek gaidošas, līdz tiek aktivizēts tavs ikmēneša Kilo Pass.",
+      "eligibilityLabel": "Atbilstība",
+      "eligibilityNoPassDescription": "Katra balva tiek automātiski piemērota tavai nākamajai atbilstošajai ikmēneša kredīta prēmijai, kad tev ir aktīvs ikmēneša Kilo Pass.",
+      "eligibilityNoPassTitle": "Jebkurš Kilo lietotājs var ieteikt — balvai nepieciešams aktīvs Kilo Pass.",
+      "eligibilityPausedDescription": "Atcelti vai apturēti plāni saglabā nopelnītās balvas gaidošas, līdz ikmēneša Kilo Pass atsākas vai tiek atjaunots ar atbilstošu bāzes izsniegšanu, pēc tam vecākā gaidošā balva tiek piemērota automātiski.",
+      "eligibilityPausedTitle": "Balvas gaida tavu nākamo atbilstošo ikmēneša izsniegšanu.",
+      "eligibilityYearlyDescription": "Tu vari turpināt dalīties un pelnīt. Gaidošās balvas tiek automātiski piemērotas tikai nākamajai atbilstošajai ikmēneša Kilo Pass izsniegšanai.",
+      "eligibilityYearlyTitle": "Gada plāni vēl nevar piemērot ieteikuma balvas.",
+      "errorTitle": "Neizdevās ielādēt ieteikuma balvas",
+      "historyLabel": "Balvu vēsture",
+      "loadingLabel": "Ielādē Kilo Pass ieteikuma balvas",
+      "noRewardsDescription": "Kopīgo savu Kilo Pass ieteikuma saiti, lai nopelnītu nākotnes ikmēneša bonusu, kas paliek gaidošs, līdz tiek piemērots automātiski.",
+      "noRewardsTitle": "Ieteikuma balvu vēl nav",
+      "pendingBonusValue": "Gaidošā bonusa vērtība",
+      "pendingRewards": "Gaidošās balvas",
+      "referrerCapReachedDescription": "Piešķirtas {{granted}} no {{limit}} ieteicēja balvām. Tu vari turpināt dalīties — atbilstošie ieteiktie lietotāji joprojām var nopelnīt savu balvu, bet tu nenopelnīsi vēl vienu ieteicēja balvu.",
+      "referrerCapReachedTitle": "Sasniegts ieteikuma balvu limits",
+      "referrerRewardsGranted": "Piešķirtās ieteicēja balvas",
+      "referrerRewardsGrantedValue": "{{granted}} no {{limit}}",
+      "rewardApplied": "Piemērots {{date}}",
+      "rewardEarned": "Nopelnīts {{date}}",
+      "rewardExpires": "Beidzas {{date}}",
+      "rewardReviewRequired": "Pirms šīs balvas maiņas nepieciešama atbalsta pārbaude.",
+      "roleReferee": "Izmantotais ieteikums",
+      "roleReferrer": "Kopīgotais ieteikums",
+      "rowTitle": "Ieteikuma balvas",
+      "statusApplied": "Piemērots",
+      "statusCanceled": "Balva atcelta",
+      "statusExpired": "Beidzies balvas termiņš",
+      "statusPending": "Gaida izsniegšanu",
+      "statusReviewRequired": "Nepieciešama pārbaude",
+      "statusReversed": "Atsaukts",
+      "summaryLabel": "Balvu kopsavilkums",
+      "tierUnknown": "Kilo Pass plāns",
+      "title": "Kilo Pass ieteikumi",
+      "totalBonusValue": "Kopējā bonusa vērtība",
+      "totalRewards": "Kopējās balvas"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -5143,7 +5265,29 @@
     },
     "topProjects": "Populārākie projekti",
     "topUsers": "Populārākie lietotāji",
-    "unattributed": "Nav attiecināts"
+    "unattributed": "Nav attiecināts",
+    "activeUsers": "Aktīvie lietotāji",
+    "activeBots": "Aktīvie boti",
+    "activeBotsCount_zero": "+ {{displayCount}} botu",
+    "activeBotsCount_one": "+ {{displayCount}} bots",
+    "activeBotsCount_other": "+ {{displayCount}} boti",
+    "featureAdoption": {
+      "title": "Funkciju ieviešana",
+      "description": "Skatiet, kuras organizācijas funkcijas ir konfigurētas vai izmantotas.",
+      "featuresAdopted": "ieviestas funkcijas",
+      "progressA11y": "{{percent}}% funkciju ir ieviestas",
+      "emptyTitle": "Vēl nav datu par funkciju ieviešanu",
+      "emptyDescription": "Ieviešanas informācija parādās, tiklīdz organizācija konfigurē vai izmanto Enterprise funkciju.",
+      "notEnabled": "Nav iespējota",
+      "notUsed": "Nav izmantota",
+      "sourceControlTitle": "Avotu kontrole",
+      "sourceControlDescription": "Savienojiet GitHub vai GitLab, lai repozitorijus un izstrādes darbplūsmas pārnestu uz Kilo.",
+      "codeReviewerDescription": "Veiciet AI atbalstītas pārbaudes pull pieprasījumiem vai sapludināšanas pieprasījumiem.",
+      "securityAgentDescription": "Uzraugiet repozitorijus, lai noteiktu drošības atradumus un novēršanas iespējas.",
+      "teamWorkflowTitle": "Komandas darbplūsma",
+      "teamWorkflowDescription": "Savienojiet Slack, Discord vai Linear, lai iekļautu Kilo jūsu komandas darbplūsmā.",
+      "cloudAgentDescription": "Sāciet Cloud Agent sesiju organizācijas izstrādes darbam."
+    }
   },
   "integrations": {
     "title": "Integrācijas",
@@ -5276,7 +5420,10 @@
         "authHeaderRequired": "Ievadiet galvenes nosaukumu.",
         "authSecretRequired": "Ievadiet koplietoto noslēpumu.",
         "authSecretTooShort": "Izmantojiet vismaz 16 rakstzīmes."
-      }
+      },
+      "skipIfRunning": "Izlaist, ja iepriekšējā palaišana vēl notiek",
+      "skipIfRunningDescriptionWebhook": "Tīmekļa āķa pieprasījumi tiek apstiprināti un izlaisti, kamēr notiek palaišana.",
+      "skipIfRunningDescriptionScheduled": "Palaišanas pēc grafika tiek izlaistas, līdz pašreizējā palaišana beidzas."
     }
   },
   "sessionShare": {

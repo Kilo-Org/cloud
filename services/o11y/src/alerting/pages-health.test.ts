@@ -37,6 +37,25 @@ function makeEnv(kv: KVNamespace = makeKv()): PagesHealthEnv {
   };
 }
 
+function captureJsonLogs() {
+  const lines: Array<Record<string, unknown>> = [];
+  const record = (...args: unknown[]) => {
+    const first = args[0];
+    if (typeof first === 'string') {
+      lines.push(JSON.parse(first) as Record<string, unknown>);
+    }
+  };
+  const logSpy = vi.spyOn(console, 'log').mockImplementation(record);
+  const errorSpy = vi.spyOn(console, 'error').mockImplementation(record);
+  return {
+    lines,
+    restore: () => {
+      logSpy.mockRestore();
+      errorSpy.mockRestore();
+    },
+  };
+}
+
 const TARGET = PAGES_HEALTH_TARGETS[1];
 
 describe('PAGES_HEALTH_TARGETS', () => {
@@ -434,6 +453,321 @@ describe('evaluatePagesHealth', () => {
       consecutiveFailures: 2,
     });
     expect(kv.store.has(pagesHealthStateKey('pages-dev'))).toBe(false);
+  });
+});
+
+describe('pages health telemetry bounds', () => {
+  it('logs only allowlisted health codes and maps arbitrary upstream codes to other', async () => {
+    const cases = [
+      { upstream: 'secrets_unavailable', logged: 'secrets_unavailable' },
+      { upstream: 'unique_probe_token_98765', logged: 'other' },
+      { upstream: undefined, logged: null },
+    ];
+
+    for (const testCase of cases) {
+      const kv = makeKv();
+      const capture = captureJsonLogs();
+      try {
+        const fetchFn = vi.fn(async () =>
+          testCase.upstream === undefined
+            ? Response.json({ message: 'down' }, { status: 503 })
+            : Response.json({ ok: false, code: testCase.upstream }, { status: 503 })
+        );
+        await evaluatePagesHealth(makeEnv(kv), {
+          targets: [TARGET],
+          fetchFn: fetchFn as unknown as typeof fetch,
+          notifyFn: vi.fn(async () => {}),
+          nowMs: () => 1_700_000_000_000,
+        });
+
+        expect(capture.lines).toHaveLength(1);
+        expect(capture.lines[0]).toMatchObject({
+          event: 'pages_health_probe',
+          code: testCase.logged,
+        });
+        if (testCase.upstream === 'unique_probe_token_98765') {
+          expect(JSON.stringify(capture.lines)).not.toContain(testCase.upstream);
+        }
+      } finally {
+        capture.restore();
+      }
+    }
+  });
+
+  it('keeps sanitized upstream codes in alerts while logging the bounded category', async () => {
+    const kv = makeKv();
+    const notifications: PagesHealthAlertPayload[] = [];
+    const notifyFn = vi.fn(async (alert: PagesHealthAlertPayload) => {
+      notifications.push(alert);
+    });
+    const capture = captureJsonLogs();
+    try {
+      const fetchFn = vi.fn(async () =>
+        Response.json({ code: 'custom_upstream_code' }, { status: 503 })
+      );
+      let now = 1_700_000_000_000;
+      await evaluatePagesHealth(makeEnv(kv), {
+        targets: [TARGET],
+        fetchFn: fetchFn as unknown as typeof fetch,
+        notifyFn,
+        nowMs: () => now,
+      });
+      now += 60_000;
+      await evaluatePagesHealth(makeEnv(kv), {
+        targets: [TARGET],
+        fetchFn: fetchFn as unknown as typeof fetch,
+        notifyFn,
+        nowMs: () => now,
+      });
+
+      expect(notifications).toHaveLength(1);
+      expect(notifications[0].code).toBe('custom_upstream_code');
+      const downLog = capture.lines.find(line => line.alertAction === 'down');
+      expect(downLog).toMatchObject({ code: 'other' });
+      expect(JSON.stringify(capture.lines)).not.toContain('custom_upstream_code');
+    } finally {
+      capture.restore();
+    }
+  });
+
+  it('classifies KV read failures without logging raw exception text', async () => {
+    const kv = makeKv();
+    kv.get.mockRejectedValue(new Error('kv-read-secret-body'));
+    const capture = captureJsonLogs();
+    try {
+      const fetchFn = vi.fn(async () => Response.json({ ok: true }, { status: 200 }));
+      await evaluatePagesHealth(makeEnv(kv), {
+        targets: [TARGET],
+        fetchFn: fetchFn as unknown as typeof fetch,
+        notifyFn: vi.fn(async () => {}),
+        nowMs: () => 1_700_000_000_000,
+      });
+
+      const errorLines = capture.lines.filter(line => line.alertAction === 'error');
+      expect(errorLines).toHaveLength(1);
+      expect(errorLines[0]).toMatchObject({
+        event: 'pages_health_probe',
+        error: 'kv_read_failed',
+      });
+      expect(JSON.stringify(capture.lines)).not.toContain('kv-read-secret-body');
+    } finally {
+      capture.restore();
+    }
+  });
+
+  it('classifies KV write failures without logging raw exception text', async () => {
+    const kv = makeKv();
+    kv.put.mockRejectedValue(new Error('kv-write-secret-body'));
+    const capture = captureJsonLogs();
+    try {
+      const fetchFn = vi.fn(async () =>
+        Response.json({ code: 'secrets_unavailable' }, { status: 503 })
+      );
+      await evaluatePagesHealth(makeEnv(kv), {
+        targets: [TARGET],
+        fetchFn: fetchFn as unknown as typeof fetch,
+        notifyFn: vi.fn(async () => {}),
+        nowMs: () => 1_700_000_000_000,
+      });
+
+      const errorLines = capture.lines.filter(line => line.alertAction === 'error');
+      expect(errorLines).toHaveLength(1);
+      expect(errorLines[0]).toMatchObject({
+        event: 'pages_health_probe',
+        error: 'kv_write_failed',
+      });
+      expect(JSON.stringify(capture.lines)).not.toContain('kv-write-secret-body');
+    } finally {
+      capture.restore();
+    }
+  });
+
+  it('classifies KV delete failures without logging raw exception text', async () => {
+    const kv = makeKv();
+    kv.store.set(
+      pagesHealthStateKey('pages-dev'),
+      JSON.stringify({
+        consecutiveFailures: 1,
+        alertOpen: false,
+        lastAlertedAtMs: null,
+        firstFailedAtMs: 1_699_999_000_000,
+      })
+    );
+    kv.delete.mockRejectedValue(new Error('kv-delete-secret-body'));
+    const capture = captureJsonLogs();
+    try {
+      const fetchFn = vi.fn(async () => Response.json({ ok: true }, { status: 200 }));
+      await evaluatePagesHealth(makeEnv(kv), {
+        targets: [TARGET],
+        fetchFn: fetchFn as unknown as typeof fetch,
+        notifyFn: vi.fn(async () => {}),
+        nowMs: () => 1_700_000_000_000,
+      });
+
+      const errorLines = capture.lines.filter(line => line.alertAction === 'error');
+      expect(errorLines).toHaveLength(1);
+      expect(errorLines[0]).toMatchObject({
+        event: 'pages_health_probe',
+        error: 'kv_delete_failed',
+      });
+      expect(JSON.stringify(capture.lines)).not.toContain('kv-delete-secret-body');
+    } finally {
+      capture.restore();
+    }
+  });
+
+  it('classifies down notification failures and preserves retry behavior without raw response text', async () => {
+    const kv = makeKv();
+    let shouldFail = true;
+    const notifications: PagesHealthAlertPayload[] = [];
+    const notifyFn = vi.fn(async (alert: PagesHealthAlertPayload) => {
+      if (shouldFail) {
+        shouldFail = false;
+        throw new Error('Slack webhook failed (500): unique-slack-response-body');
+      }
+      notifications.push(alert);
+    });
+    const fetchFn = vi.fn(async () =>
+      Response.json({ code: 'secrets_unavailable' }, { status: 503 })
+    );
+    const capture = captureJsonLogs();
+    try {
+      let now = 1_700_000_000_000;
+      await evaluatePagesHealth(makeEnv(kv), {
+        targets: [TARGET],
+        fetchFn: fetchFn as unknown as typeof fetch,
+        notifyFn,
+        nowMs: () => now,
+      });
+      now += 60_000;
+      await evaluatePagesHealth(makeEnv(kv), {
+        targets: [TARGET],
+        fetchFn: fetchFn as unknown as typeof fetch,
+        notifyFn,
+        nowMs: () => now,
+      });
+
+      const errorLines = capture.lines.filter(line => line.alertAction === 'error');
+      expect(errorLines).toHaveLength(1);
+      expect(errorLines[0]).toMatchObject({
+        event: 'pages_health_probe',
+        error: 'notify_down_failed',
+      });
+      expect(errorLines[0].secondaryError).toBeUndefined();
+      expect(JSON.stringify(capture.lines)).not.toContain('unique-slack-response-body');
+      expect(JSON.parse(kv.store.get(pagesHealthStateKey('pages-dev'))!)).toMatchObject({
+        consecutiveFailures: 2,
+        alertOpen: false,
+      });
+
+      now += 60_000;
+      await evaluatePagesHealth(makeEnv(kv), {
+        targets: [TARGET],
+        fetchFn: fetchFn as unknown as typeof fetch,
+        notifyFn,
+        nowMs: () => now,
+      });
+      expect(notifications).toHaveLength(1);
+      expect(notifications[0]).toMatchObject({ state: 'down', consecutiveFailures: 3 });
+    } finally {
+      capture.restore();
+    }
+  });
+
+  it('reports a failed best-effort counter write separately from the notification failure', async () => {
+    const kv = makeKv();
+    const notifyFn = vi.fn(async () => {
+      throw new Error('Slack webhook failed (503): unique-best-effort-body');
+    });
+    const fetchFn = vi.fn(async () =>
+      Response.json({ code: 'secrets_unavailable' }, { status: 503 })
+    );
+    const capture = captureJsonLogs();
+    try {
+      await evaluatePagesHealth(makeEnv(kv), {
+        targets: [TARGET],
+        fetchFn: fetchFn as unknown as typeof fetch,
+        notifyFn,
+        nowMs: () => 1_700_000_000_000,
+      });
+      kv.put.mockRejectedValue(new Error('kv-persist-secret-body'));
+      await evaluatePagesHealth(makeEnv(kv), {
+        targets: [TARGET],
+        fetchFn: fetchFn as unknown as typeof fetch,
+        notifyFn,
+        nowMs: () => 1_700_000_060_000,
+      });
+
+      const errorLines = capture.lines.filter(line => line.alertAction === 'error');
+      expect(errorLines).toHaveLength(1);
+      expect(errorLines[0]).toMatchObject({
+        event: 'pages_health_probe',
+        error: 'notify_down_failed',
+        secondaryError: 'kv_write_failed',
+      });
+      expect(JSON.stringify(capture.lines)).not.toContain('unique-best-effort-body');
+      expect(JSON.stringify(capture.lines)).not.toContain('kv-persist-secret-body');
+    } finally {
+      capture.restore();
+    }
+  });
+
+  it('classifies recovery notification failures without raw response text and retries recovery', async () => {
+    const kv = makeKv();
+    kv.store.set(
+      pagesHealthStateKey('pages-dev'),
+      JSON.stringify({
+        consecutiveFailures: 2,
+        alertOpen: true,
+        lastAlertedAtMs: 1_699_999_900_000,
+        firstFailedAtMs: 1_699_999_800_000,
+      })
+    );
+    let shouldFail = true;
+    const notifications: PagesHealthAlertPayload[] = [];
+    const notifyFn = vi.fn(async (alert: PagesHealthAlertPayload) => {
+      if (shouldFail) {
+        shouldFail = false;
+        throw new Error('Slack recovery failed (500): unique-recovery-body');
+      }
+      notifications.push(alert);
+    });
+    const fetchFn = vi.fn(async () => Response.json({ ok: true }, { status: 200 }));
+    const capture = captureJsonLogs();
+    try {
+      await evaluatePagesHealth(makeEnv(kv), {
+        targets: [TARGET],
+        fetchFn: fetchFn as unknown as typeof fetch,
+        notifyFn,
+        nowMs: () => 1_700_000_000_000,
+      });
+
+      const errorLines = capture.lines.filter(line => line.alertAction === 'error');
+      expect(errorLines).toHaveLength(1);
+      expect(errorLines[0]).toMatchObject({
+        event: 'pages_health_probe',
+        error: 'notify_recovered_failed',
+      });
+      expect(JSON.stringify(capture.lines)).not.toContain('unique-recovery-body');
+      expect(kv.put).not.toHaveBeenCalled();
+      expect(JSON.parse(kv.store.get(pagesHealthStateKey('pages-dev'))!)).toMatchObject({
+        alertOpen: true,
+      });
+
+      await evaluatePagesHealth(makeEnv(kv), {
+        targets: [TARGET],
+        fetchFn: fetchFn as unknown as typeof fetch,
+        notifyFn,
+        nowMs: () => 1_700_000_060_000,
+      });
+      expect(notifications).toHaveLength(1);
+      expect(notifications[0]).toMatchObject({ state: 'recovered' });
+      expect(JSON.parse(kv.store.get(pagesHealthStateKey('pages-dev'))!)).toMatchObject({
+        alertOpen: false,
+      });
+    } finally {
+      capture.restore();
+    }
   });
 });
 

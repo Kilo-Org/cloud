@@ -16,6 +16,7 @@ import { i18n } from '@/i18n';
 
 import { PlatformOverviewScreen } from './platform-overview-screen';
 import { ProviderConnectState } from './provider-connect-state';
+import { ReviewerPreferencesSection } from './reviewer-preferences-section';
 
 const config = vi.hoisted(() => ({
   isLoading: false,
@@ -74,6 +75,17 @@ const councilEntry = vi.hoisted(() => ({ available: false }));
 /** Every row the screen handed the row primitive, in render order. */
 const configureRows = vi.hoisted(
   () => [] as { title?: string; subtitle?: string; onPress?: () => void }[]
+);
+
+/** Every preference row the screen handed the switch primitive, in render order. */
+const preferenceRows = vi.hoisted(
+  () =>
+    [] as {
+      title?: string;
+      value?: boolean;
+      disabled?: boolean;
+      onValueChange?: (next: boolean) => void;
+    }[]
 );
 
 // The header's scope subtitle reads the membership list; this suite tests the
@@ -166,10 +178,19 @@ vi.mock('@/components/platform-error-screen', () => ({
 }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: () => null }));
 vi.mock('@/components/ui/preference-row', () => ({
-  PreferenceRow: () => null,
+  PreferenceRow: (props: {
+    title?: string;
+    value?: boolean;
+    disabled?: boolean;
+    onValueChange?: (next: boolean) => void;
+  }) => {
+    preferenceRows.push(props);
+    return null;
+  },
 }));
 vi.mock('@/components/ui/icons', () => ({
   Bot: 'Bot',
+  CheckCheck: 'CheckCheck',
   Brain: 'Brain',
   FileSliders: 'FileSliders',
   FolderGit2: 'FolderGit2',
@@ -271,8 +292,11 @@ function makeConfig(over: Record<string, unknown> = {}) {
     gateThreshold: 'off',
     repositorySelectionMode: 'all',
     selectedRepositoryIds: [],
+    excludedBaseBranches: [],
     repositoryModelOverrides: [],
     disableReviewMd: false,
+    skipBotPullRequests: false,
+    autoResolveFixedThreads: false,
     actionRequired: null,
     ...over,
   };
@@ -399,6 +423,7 @@ beforeEach(() => {
   openPicker.mockClear();
   councilEntry.available = false;
   configureRows.length = 0;
+  preferenceRows.length = 0;
 });
 
 describe('PlatformOverviewScreen provider status gating', () => {
@@ -1113,6 +1138,110 @@ describe('ProviderConnectState lifecycle', () => {
     expect(toastError.mock.calls[0]?.[0]).toBe(message);
     expect(announceForA11y).toHaveBeenCalledTimes(1);
     expect(announceForA11y).toHaveBeenCalledWith(message);
+    renderer.unmount();
+  });
+});
+
+describe('PlatformOverviewScreen auto-resolve fixed review threads preference', () => {
+  function autoResolveRow() {
+    return preferenceRows.find(
+      row => row.title === i18n.t('codeReviewer.autoResolveFixedThreads.title')
+    );
+  }
+
+  it('shows and saves the GitHub preference with the GitHub caption', async () => {
+    config.data = makeConfig({ autoResolveFixedThreads: true });
+
+    const renderer = await render('personal', 'github');
+    const row = autoResolveRow();
+    const texts = collectText(renderer.toJSON());
+
+    expect(row).toBeDefined();
+    expect(row?.value).toBe(true);
+    expect(row?.disabled).toBe(false);
+    expect(texts).toContain(i18n.t('codeReviewer.autoResolveFixedThreads.githubSubtitle'));
+    expect(texts).not.toContain(i18n.t('codeReviewer.autoResolveFixedThreads.gitlabSubtitle'));
+
+    act(() => {
+      row?.onValueChange?.(false);
+    });
+    expect(saveMutation.mutate).toHaveBeenCalledWith({ autoResolveFixedThreads: false });
+
+    renderer.unmount();
+  });
+
+  it('shows and saves the GitLab preference with the GitLab caption', async () => {
+    config.data = makeConfig({ autoResolveFixedThreads: false });
+
+    const renderer = await render('personal', 'gitlab');
+    const row = autoResolveRow();
+    const texts = collectText(renderer.toJSON());
+
+    expect(row).toBeDefined();
+    expect(row?.value).toBe(false);
+    expect(texts).toContain(i18n.t('codeReviewer.autoResolveFixedThreads.gitlabSubtitle'));
+    expect(texts).not.toContain(i18n.t('codeReviewer.autoResolveFixedThreads.githubSubtitle'));
+
+    act(() => {
+      row?.onValueChange?.(true);
+    });
+    expect(saveMutation.mutate).toHaveBeenCalledWith({ autoResolveFixedThreads: true });
+
+    renderer.unmount();
+  });
+
+  it('disables the switch when the member cannot edit', async () => {
+    permission.canEdit = false;
+    config.data = makeConfig();
+
+    const renderer = await render('org-1', 'github');
+
+    expect(autoResolveRow()?.disabled).toBe(true);
+    renderer.unmount();
+  });
+
+  it('disables the switch while a save is pending', async () => {
+    saveMutation.isPending = true;
+    config.data = makeConfig();
+
+    const renderer = await render('personal', 'github');
+
+    expect(autoResolveRow()?.disabled).toBe(true);
+    renderer.unmount();
+  });
+
+  it('omits the preference and caption for a platform without thread resolution', async () => {
+    const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    await act(async () => {
+      ref.current = TestRenderer.create(
+        createElement(ReviewerPreferencesSection, {
+          platform: 'bitbucket',
+          data: {
+            disableReviewMd: false,
+            skipBotPullRequests: false,
+            autoResolveFixedThreads: false,
+          },
+          canEdit: true,
+          isSaving: false,
+          onSave: () => undefined,
+        })
+      );
+      await Promise.resolve();
+    });
+
+    const renderer = ref.current;
+    if (!renderer) {
+      throw new Error('renderer was not created');
+    }
+
+    expect(autoResolveRow()).toBeUndefined();
+    expect(preferenceRows.map(row => row.title)).toEqual([i18n.t('codeReviewer.followReviewMd')]);
+    expect(collectText(renderer.toJSON())).not.toContain(
+      i18n.t('codeReviewer.autoResolveFixedThreads.githubSubtitle')
+    );
+    expect(collectText(renderer.toJSON())).not.toContain(
+      i18n.t('codeReviewer.autoResolveFixedThreads.gitlabSubtitle')
+    );
     renderer.unmount();
   });
 });

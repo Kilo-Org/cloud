@@ -69,6 +69,8 @@ jobs:
   # must validate) and the catalog audit runs under `i18n-catalogs` unless this
   # job marks the change mobile, where `i18n-leftover` already carries it.
   mobile-changes:
+    # ci.yml runs this suite for a main push while the deploy gate enforces.
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/kilo-app-ci.yml@refs/heads/main' && vars.CI_DEPLOY_GATE == 'enforce') }}
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     # Allow for a cold partial clone and change detection.
     timeout-minutes: 10
@@ -306,7 +308,7 @@ jobs:
           # gate cannot supply its own skip verdict.
           # Install hooks and manifest scripts run before the probe in the same job.
           if grep -Eq '^apps/mobile/|^packages/app-shared/|^packages/event-service/|^packages/notifications/|^packages/cloud-agent-sdk/|^pnpm-lock\.yaml$|^\.github/workflows/kilo-app-ci\.yml$|^\.github/workflows/ci\.yml$|^scripts/stacked-ci\.test\.mjs$|^scripts/ci/resolve-base-sha\.mjs$|^scripts/ci/trpc-program-probe\.mjs$|^scripts/ci/trpc-program-probe\.test\.mjs$|^scripts/trpc-declaration-key\.mjs$|^scripts/build-key-inputs\.mjs$|^scripts/affected-workspaces\.mjs$|^scripts/ci-wiring-suites\.mjs$|^scripts/validate\.mjs$|^\.github/actions/trpc-declarations/' <<< "$changed" ||
-             grep -Eq '^scripts/check-pnpm\.mjs$|^scripts/prepare\.sh$|(^|/)package\.json$|^patches/|^\.pnpmfile\.cjs$|^pnpm-workspace\.yaml$|^\.npmrc$' <<< "$changed"; then
+             grep -Eq '^\.github/actions/ci-tools/|^scripts/check-pnpm\.mjs$|^scripts/prepare\.sh$|(^|/)package\.json$|^patches/|^\.pnpmfile\.cjs$|^pnpm-workspace\.yaml$|^\.npmrc$' <<< "$changed"; then
             echo "mobile=true" >> "$GITHUB_OUTPUT"
             echo "trpc_only=false" >> "$GITHUB_OUTPUT"
           # The app also reads every workspace it depends on, directly or
@@ -422,7 +424,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -537,7 +541,9 @@ jobs:
           fetch-depth: 2
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -644,7 +650,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -765,7 +773,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -868,7 +878,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -978,7 +990,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -1072,7 +1086,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -1184,7 +1200,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -1224,7 +1242,7 @@ jobs:
   # entry a failed audit would leave the required check green.
   mobile-test-result:
     needs: [mobile-changes, prepare-harness-sdk, prepare-trpc, mobile-test, i18n-catalogs]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/kilo-app-ci.yml@refs/heads/main' && vars.CI_DEPLOY_GATE == 'enforce') }}
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:

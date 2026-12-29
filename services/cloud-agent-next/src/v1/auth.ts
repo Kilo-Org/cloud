@@ -50,6 +50,11 @@ import {
   type V1RouteId,
 } from './scopes.js';
 import type { V1Principal } from './admission.js';
+import {
+  parseTraceContext,
+  traceHeaders,
+  type TraceContext,
+} from '../../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
 
 /** The verified proof one `/v1` request carries into its handler. */
 export type V1Auth = {
@@ -85,6 +90,7 @@ type GateEnv = UserBearerEnv & {
   workerEnv: Env;
   ctx?: HonoExecutionContext;
   factory?: FactoryGrant;
+  traceContext?: TraceContext;
 };
 
 function logRefusal(routeId: V1RouteId, reason: string, extra: Record<string, unknown> = {}): void {
@@ -100,11 +106,12 @@ function utsEnvironment(env: Env): UtsEnvironment | null {
   return value === 'production' || value === 'development' ? value : null;
 }
 
-function gateEnvOf(env: Env, ctx?: HonoExecutionContext): GateEnv {
+function gateEnvOf(env: Env, ctx?: HonoExecutionContext, traceContext?: TraceContext): GateEnv {
   return {
     ...cloudAgentFeedEnv(env),
     workerEnv: env,
     ...(ctx === undefined ? {} : { ctx }),
+    ...(traceContext === undefined ? {} : { traceContext }),
   };
 }
 
@@ -156,7 +163,8 @@ async function authorizeOrganization(
           userId: input.userId,
           orgId: input.orgId,
         },
-        gateEnv.ctx
+        gateEnv.ctx,
+        gateEnv.traceContext
       );
       if (binding === null) return 'not_member';
       gateEnv.factory = { ...binding, grantId };
@@ -290,6 +298,7 @@ async function lookupPatAtUts(
             authorization: `Bearer ${caller.token}`,
             'content-type': 'application/json',
             accept: 'application/json',
+            ...traceHeaders(gateEnv.traceContext),
           },
           body: JSON.stringify({ hash }),
         });
@@ -786,7 +795,7 @@ export async function authenticateV1(
 ): Promise<V1Auth | null> {
   if (V1_PUBLIC_ROUTE_IDS.has(routeId)) return null;
   const environment = utsEnvironment(env);
-  const gateEnv = gateEnvOf(env, ctx);
+  const gateEnv = gateEnvOf(env, ctx, parseTraceContext(request.headers));
   const waitUntil = waitFor(ctx);
   const decision = await v1AuthGate.decide(
     {
@@ -889,7 +898,12 @@ export async function authenticateV1(
       }
       if (factory !== undefined) {
         if (orgId === null) return false;
-        const binding = await verifyFactoryGrant(env, { userId, orgId, grantId: sid }, ctx);
+        const binding = await verifyFactoryGrant(
+          env,
+          { userId, orgId, grantId: sid },
+          ctx,
+          gateEnv.traceContext
+        );
         return (
           binding !== null &&
           binding.activationVersion === factory.activationVersion &&

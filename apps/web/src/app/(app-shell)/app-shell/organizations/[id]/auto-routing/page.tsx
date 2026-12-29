@@ -1,11 +1,12 @@
 import type { Metadata } from 'next';
+import { headers } from 'next/headers';
 import { TRPCError } from '@trpc/server';
 import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { loadAppShellOrganization } from '@/lib/app-shell/guards';
 import { readActiveAppShellSession } from '@/lib/app-shell/session';
 import { ShellOutcome } from '../../../components/shell-outcome';
 import { AutoRoutingPanel } from './auto-routing-panel';
-import { loadOrganizationAutoRouting } from './actions';
+import { loadOrganizationAutoRoutingForContext } from './auto-routing-loader';
 
 export const metadata: Metadata = {
   title: 'Auto routing',
@@ -66,7 +67,12 @@ export default async function AppShellOrganizationAutoRoutingPage({
     );
   }
 
-  const loaded = await loadOrganizationAutoRouting({ organizationId: access.organization.id });
+  const loaded = await loadOrganizationAutoRoutingForContext({
+    user: active.user,
+    organizationId: access.organization.id,
+    role: access.role,
+    requestHeaders: new Headers(await headers()),
+  });
   if (!loaded.ok) {
     return (
       <ShellOutcome kind="failure" title="Could not load Auto routing" description={loaded.error} />

@@ -2,6 +2,7 @@
 // code that puts upstream text into Sentry data. Keep this module edge-safe: no
 // SDK runtime values and no Node builtins.
 
+import { PROVIDER_TOKEN_PATTERN_SOURCES } from '@kilocode/app-shared/credential-keys';
 import { sanitizeAnalyticsText as sanitizeAnalyticsPaths } from '@kilocode/web-shared/lib/sanitize-analytics-url';
 
 export const FILTERED_VALUE = '[Filtered]';
@@ -54,24 +55,12 @@ function sanitizeAnalyticsText(text: string): string {
   );
 }
 
-const SECRET_VALUE_PATTERNS = [
-  // A JWS has three segments and a JWE has five; a JWE can have an empty key segment.
-  // The first segment stops before another `-eyJ`, so a run such as `eyJ-eyJ-...`
-  // is scanned once and not once for every start, which keeps the match linear.
-  /\beyJ(?:[A-Za-z0-9_]|-(?!eyJ))+(?:\.[A-Za-z0-9_-]*){2,4}/g,
-  /\bsk-[A-Za-z0-9_-]{20,}/g,
-  /\bgh[pousr]_[A-Za-z0-9]{20,}/g,
-  /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
-  /\bxox[a-z]-[A-Za-z0-9-]{10,}/g,
-  /\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}/g,
-  /\bwhsec_[A-Za-z0-9+/=]{16,}/g,
-  /\bglpat-[A-Za-z0-9_-]{20,}/g,
-  /\bya29\.[A-Za-z0-9_-]{20,}/g,
-  /\bAIza[A-Za-z0-9_-]{30,}/g,
-  /\bAQ\.[A-Za-z0-9_-]{20,}/g,
-  /\bnpm_[A-Za-z0-9]{36}\b/g,
-  /\bsntryu_[A-Fa-f0-9]{64}\b/g,
-];
+// A JWS has three segments and a JWE has five; a JWE can have an empty key segment.
+// The first segment stops before another `-eyJ`, so a run such as `eyJ-eyJ-...`
+// is scanned once and not once for every start, which keeps the match linear.
+const SECRET_VALUE_PATTERNS = Object.values(PROVIDER_TOKEN_PATTERN_SOURCES).map(
+  source => new RegExp(source, 'g')
+);
 
 // A `name=value` pair in a query, a URL fragment, a form body, a cookie or a log
 // line, also in its percent-encoded form inside another URL. The value stops at

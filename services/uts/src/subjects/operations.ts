@@ -25,6 +25,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { IdentityStoreError } from '../db/client';
 import type { FeedPublish } from '../revocation/publish';
+import { currentTraceContext, traceLogFields } from '../trace';
 import type { SubjectAccess, SyncRow } from './store';
 
 /**
@@ -61,6 +62,7 @@ function storeFailure(error: unknown, statement: string): Failure {
       failure: error.failure,
       sqlState: error.sqlState,
       systemCode: error.systemCode,
+      ...traceLogFields(currentTraceContext()),
     })
   );
   if (error.failure === 'retryable') {

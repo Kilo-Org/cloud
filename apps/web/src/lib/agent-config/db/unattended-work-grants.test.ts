@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
-import type { WorkGrantRetirement } from '@kilocode/db/unattended-work-grants';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import {
+  workGrantRuntimeKeys,
+  type WorkGrantRetirement,
+} from '@kilocode/db/unattended-work-grants';
 import { UTS_WORK_GRANT_REVOKE_PATH, utsWorkGrantScopesForPurpose } from '@kilocode/uts-contracts';
 import { TRPCError } from '@trpc/server';
 
@@ -383,5 +388,29 @@ describe('work-grant retirement batching', () => {
     });
     await expect(publishWorkGrantRetirements(pending)).resolves.toBe(3);
     expect(updateCalls).toHaveLength(1);
+  });
+});
+
+describe('work-grant runtime key consolidation', () => {
+  const consolidatedFiles = [
+    './agent-configs.ts',
+    '../../code-reviews/work-grant-consent.ts',
+    '../../code-reviews/db/code-reviews.ts',
+    '../../security-agent/db/security-config.ts',
+    '../../../app/api/internal/work-grants/job-link.ts',
+    '../../../app/api/internal/work-grants/validate-link/route.ts',
+  ];
+
+  it('reads runtime state through the canonical keys without raw literals', () => {
+    const keys = Object.values(workGrantRuntimeKeys);
+    for (const file of consolidatedFiles) {
+      const source = readFileSync(resolve(__dirname, file), 'utf8');
+      expect(source).toContain('workGrantRuntimeKeys');
+      for (const key of keys) {
+        expect(source).not.toContain(`'${key}'`);
+        expect(source).not.toContain(`"${key}"`);
+        expect(source).not.toMatch(new RegExp(`\\.${key}\\b`));
+      }
+    }
   });
 });

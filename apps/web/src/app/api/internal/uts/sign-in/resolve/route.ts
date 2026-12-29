@@ -101,6 +101,12 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
 import {
+  parseTraceContext,
+  runWithTraceContext,
+  traceLogFields,
+  type TraceContext,
+} from '@kilocode/web-shared/lib/observability/trace-context';
+import {
   MAILBOX_OBSERVATION_WINDOW_MS,
   utsAuthMethodObservationSchema,
   utsAuthMethodProofSchema,
@@ -121,6 +127,43 @@ import { and, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
 const headers = { 'Cache-Control': 'no-store' };
 const grants = [{ scope: UTS_SIGN_IN_RESOLVE_SCOPE, workload: 'uts', caller: 'uts' }];
 const MAX_SIGN_IN_RESOLVE_BODY_BYTES = 32 * 1024;
+const SAFE_ERROR_CODE = /^[A-Za-z0-9_.-]{1,64}$/;
+
+function errorDetails(error: unknown): {
+  name: string;
+  status?: number;
+  code?: string;
+} {
+  const record =
+    error !== null && typeof error === 'object' ? (error as Record<string, unknown>) : undefined;
+  const rawName =
+    error instanceof Error
+      ? error.name
+      : typeof record?.name === 'string'
+        ? record.name
+        : typeof error;
+  const details: { name: string; status?: number; code?: string } = {
+    name: SAFE_ERROR_CODE.test(rawName) ? rawName : 'Error',
+  };
+  if (typeof record?.status === 'number' && Number.isInteger(record.status)) {
+    details.status = record.status;
+  }
+  const cause =
+    record?.cause !== null && typeof record?.cause === 'object'
+      ? (record.cause as Record<string, unknown>)
+      : undefined;
+  const rawCode =
+    typeof record?.code === 'string'
+      ? record.code
+      : typeof cause?.code === 'string'
+        ? cause.code
+        : undefined;
+  if (rawCode !== undefined && SAFE_ERROR_CODE.test(rawCode)) {
+    details.code = rawCode;
+  }
+  return details;
+}
+
 const missing = { outcome: 'missing' } as const;
 const refused = { outcome: 'refused' } as const;
 const retry = { outcome: 'retry' } as const;
@@ -1140,6 +1183,7 @@ async function resolve(
   capabilities: ReadonlySet<string>,
   providerClientId: string | undefined,
   providerObservedAt: string | undefined,
+  traceContext: TraceContext | undefined,
   recovery?: RecoveryOwner
 ): Promise<UtsSignInResolveResponse> {
   // The reason names no account or credential, only which check refused the copy. Only a blocked
@@ -1157,6 +1201,7 @@ async function resolve(
             : 'uts.sign_in_resolve.refused',
         provider: input.provider,
         reason,
+        ...traceLogFields(traceContext),
       })
     );
     if (outcome !== refused) return outcome;
@@ -1184,6 +1229,7 @@ async function resolve(
           provider: 'email',
           reason: 'primary_unverified',
           providers: enrolled.providers,
+          ...traceLogFields(traceContext),
         })
       );
       return {
@@ -1236,6 +1282,7 @@ async function resolve(
               provider: input.provider,
               reason: 'collision_primary_unverified',
               providers: collision.providers,
+              ...traceLogFields(traceContext),
             })
           );
           return collision;
@@ -1355,7 +1402,15 @@ async function resolve(
   return settled;
 }
 
-export async function POST(request: Request): Promise<Response> {
+export function POST(request: Request): Promise<Response> {
+  const traceContext = parseTraceContext(request.headers);
+  return runWithTraceContext(traceContext, () => handlePost(request, traceContext));
+}
+
+async function handlePost(
+  request: Request,
+  traceContext: TraceContext | undefined
+): Promise<Response> {
   const admission = await verifyInternalServiceCall(request, grants, retry);
   if (!admission.ok) return admission.response;
   let rawBody: unknown;
@@ -1422,11 +1477,20 @@ export async function POST(request: Request): Promise<Response> {
         capabilities,
         providerClientId,
         providerObservedAt,
+        traceContext,
         recovery
       ),
       { headers }
     );
-  } catch {
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: 'uts.sign_in_resolve.error',
+        provider: input.provider,
+        error: errorDetails(error),
+        ...traceLogFields(traceContext),
+      })
+    );
     return Response.json(retry, { status: 503, headers });
   }
 }

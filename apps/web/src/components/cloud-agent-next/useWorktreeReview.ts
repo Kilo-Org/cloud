@@ -47,7 +47,7 @@ import {
   worktreeReviewScopeKey,
   type WorktreeReviewScope,
 } from './worktree-review-state';
-import { createWorktreeReviewPersistence } from './worktree-review-persistence';
+import { getWorktreeReviewPersistence } from './worktree-review-persistence';
 import { getWorktreeChangesQueryKey } from './worktree-changes';
 
 export type WorktreeReviewDestination = {
@@ -208,7 +208,7 @@ export function useWorktreeReview({
   const worktreeId = parsedWorktreeId.success ? parsedWorktreeId.data : null;
   const deletingRef = useRef(deletingSessionIds);
   deletingRef.current = deletingSessionIds;
-  const [store] = useState(() => createWorktreeReviewStore(createWorktreeReviewPersistence()));
+  const [store] = useState(() => createWorktreeReviewStore(getWorktreeReviewPersistence()));
   const [verificationLimiter] = useState(() =>
     createConcurrencyLimiter(WORKTREE_REVIEW_MAX_CONCURRENT_FILE_FETCHES)
   );

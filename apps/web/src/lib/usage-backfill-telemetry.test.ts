@@ -56,6 +56,20 @@ describe('backfillEstimate', () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
+  test('excludes the previous run’s lock hold from the scheduled rate and ETA', async () => {
+    const now = START_MS + 33_000 + 58_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(START_MS);
+    const telemetry = createTelemetry(CURSOR, END);
+    nowSpy.mockReturnValue(now);
+    const { db } = createDb(300);
+
+    await expect(backfillEstimate(db, telemetry, 600, 33_000)).resolves.toEqual({
+      rowsPerSecond: 10,
+      estimatedRemainingRows: 300,
+      estimatedCompletionAt: new Date(now + 30_000).toISOString(),
+    });
+  });
+
   test('uses the full elapsed duration when more than 60 seconds have passed', async () => {
     const now = START_MS + 120_000;
     const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(START_MS);

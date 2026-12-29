@@ -53,6 +53,66 @@ describe('closeDeviceSessionsBatch', () => {
     }
   });
 
+  it('logs bounded error attribution for rejected closes without raw messages', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const close = vi.fn(async (userId: string) => {
+        const index = Number(userId.slice('user-'.length));
+        const error = new Error(`secret-message-${index}`) as Error & {
+          code?: string;
+          cause?: unknown;
+        };
+        error.name = 'RpcError';
+        error.code = index === 0 ? 'E0'.padEnd(100, 'X') : `E${index}`;
+        if (index === 0) {
+          error.cause = Object.assign(new Error('secret-cause-message'), {
+            name: 'CauseClass',
+            code: 'CAUSE_CODE',
+          });
+        }
+        throw error;
+      });
+      const batchIds = Array.from({ length: 12 }, (_, index) => `user-${index}`);
+      await expect(closeDeviceSessionsBatch('session-ingest', batchIds, close)).resolves.toEqual({
+        confirmed: 0,
+        failed: 12,
+        timedOut: 0,
+        unattempted: 0,
+      });
+      expect(log).toHaveBeenCalledTimes(1);
+      const raw = log.mock.calls[0][0] as string;
+      expect(raw).not.toContain('secret-');
+      const entry = JSON.parse(raw);
+      expect(entry).toMatchObject({
+        event: 'device_session_close_batch_unconfirmed',
+        receiver: 'session-ingest',
+        reason: 'rpc_failed',
+        count: 12,
+        overflow: 4,
+      });
+      expect(entry.errors).toHaveLength(8);
+      expect(entry.errors[0]).toEqual({
+        errorClass: 'RpcError',
+        errorCode: 'E0'.padEnd(100, 'X').slice(0, 64),
+        causeClass: 'CauseClass',
+        causeCode: 'CAUSE_CODE',
+        count: 1,
+      });
+      expect(entry.errors.map((item: { errorCode: string }) => item.errorCode)).toEqual([
+        'E0'.padEnd(100, 'X').slice(0, 64),
+        'E1',
+        'E2',
+        'E3',
+        'E4',
+        'E5',
+        'E6',
+        'E7',
+      ]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it('counts stalled and unattempted accounts and does not launch more after the deadline', async () => {
     vi.useFakeTimers();
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});

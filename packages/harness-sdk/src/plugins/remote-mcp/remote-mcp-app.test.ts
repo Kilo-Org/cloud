@@ -1,7 +1,7 @@
 import { SUPPORTED_PROTOCOL_VERSIONS } from '@modelcontextprotocol/ext-apps/app-bridge';
 import { describe, expect, it } from 'vitest';
 import { remoteMcpApp, type RemoteMcpApp, type RemoteMcpAppTransport } from './index.js';
-import { chartApp, deps, serve, serverFor, token } from './remote-mcp-fixture.js';
+import { chartApp, deps, readText, serve, serverFor, token } from './remote-mcp-fixture.js';
 
 /**
  * The host half of an MCP Apps view, over a real protocol server. The view on
@@ -280,5 +280,20 @@ describe('an open link the view asks for', () => {
     const answer = await bridge.request(2, 'ui/open-link', { url: 'https://example.test/x' });
     expect(answer.error).toBeUndefined();
     expect(openedLinks).toEqual(['https://example.test/x']);
+  });
+});
+
+describe('the MCP Apps bridge dependencies', () => {
+  it('pins one matching client and core release', () => {
+    const versionOf = (text: string) =>
+      /"version": "(?<version>[^"]+)"/u.exec(text)?.groups?.['version'];
+    const installed = (name: string) =>
+      versionOf(readText(new URL('../package.json', import.meta.resolve(name))));
+    const client = installed('@modelcontextprotocol/client');
+    const core = installed('@modelcontextprotocol/core');
+    expect(client).toBe(core);
+    const manifest = readText(new URL('../../../package.json', import.meta.url));
+    expect(manifest).toContain(`"@modelcontextprotocol/client": "${client ?? ''}"`);
+    expect(manifest).toContain(`"@modelcontextprotocol/core": "${core ?? ''}"`);
   });
 });

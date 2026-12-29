@@ -1,5 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { currentTraceContext } from '@kilocode/web-shared/lib/observability/trace-context';
 import type * as routeModule from './route';
 
 const workspaceId = 'worktree_11111111-1111-4111-8111-111111111111';
@@ -41,12 +42,12 @@ jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
   findUserById: mockFindUserById,
 }));
 
-function request(body: unknown) {
+function request(body: unknown, headers: Record<string, string> = {}) {
   return new Request(
     'http://localhost/api/internal/cloud-agent-next/hosted-workspace-pull-request/refresh',
     {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...headers },
       body: typeof body === 'string' ? body : JSON.stringify(body),
     }
   );
@@ -220,6 +221,124 @@ describe('POST internal hosted workspace PR refresh', () => {
       status: 'unavailable',
       retryAt: '2026-10-22T00:00:00.000Z',
     });
+  });
+
+  it('propagates validated trace context to the caller and ambient scope', async () => {
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const tracestate = 'congo=t61rcWkgMzE,rojo=00f067aa0ba902b7';
+    let observed: ReturnType<typeof currentTraceContext> = {
+      traceparent: 'unset',
+      traceId: 'unset',
+    };
+    mockRefresh.mockImplementationOnce(async () => {
+      observed = currentTraceContext();
+      return { associatedPr: { number: 142 } };
+    });
+
+    const response = await POST(
+      request(validBody(), {
+        traceparent,
+        tracestate,
+        authorization: 'Bearer internal-secret',
+        cookie: 'session=internal-secret',
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(observed).toEqual({
+      traceparent,
+      tracestate,
+      traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+    });
+    const context = mockCreateCaller.mock.calls[0]?.[0] as {
+      headersList: Headers;
+    };
+    expect(Array.from(context.headersList.entries())).toEqual([
+      ['traceparent', traceparent],
+      ['tracestate', tracestate],
+    ]);
+    expect(context.headersList.has('authorization')).toBe(false);
+    expect(context.headersList.has('cookie')).toBe(false);
+  });
+
+  it('drops a malformed tracestate while preserving the trace context', async () => {
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    let observed: ReturnType<typeof currentTraceContext> = {
+      traceparent: 'unset',
+      traceId: 'unset',
+    };
+    mockRefresh.mockImplementationOnce(async () => {
+      observed = currentTraceContext();
+      return { associatedPr: { number: 142 } };
+    });
+
+    const response = await POST(
+      request(validBody(), {
+        traceparent,
+        tracestate: 'a'.repeat(513),
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(observed).toEqual({
+      traceparent,
+      traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+    });
+    const context = mockCreateCaller.mock.calls[0]?.[0] as {
+      headersList: Headers;
+    };
+    expect(Array.from(context.headersList.entries())).toEqual([['traceparent', traceparent]]);
+  });
+
+  it('drops the entire trace context for a malformed traceparent', async () => {
+    let observed: ReturnType<typeof currentTraceContext> = {
+      traceparent: 'unset',
+      traceId: 'unset',
+    };
+    mockRefresh.mockImplementationOnce(async () => {
+      observed = currentTraceContext();
+      return { associatedPr: { number: 142 } };
+    });
+
+    const response = await POST(
+      request(validBody(), {
+        traceparent: `00-${'0'.repeat(32)}-00f067aa0ba902b7-01`,
+        tracestate: 'congo=t61rcWkgMzE',
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(observed).toBeUndefined();
+    const context = mockCreateCaller.mock.calls[0]?.[0] as {
+      headersList: Headers;
+    };
+    expect(Array.from(context.headersList.entries())).toEqual([]);
+  });
+
+  it('does not copy non-trace headers onto the caller or set ambient context when untraced', async () => {
+    let observed: ReturnType<typeof currentTraceContext> = {
+      traceparent: 'unset',
+      traceId: 'unset',
+    };
+    mockRefresh.mockImplementationOnce(async () => {
+      observed = currentTraceContext();
+      return { associatedPr: { number: 142 } };
+    });
+
+    const response = await POST(
+      request(validBody(), {
+        authorization: 'Bearer internal-secret',
+        cookie: 'session=internal-secret',
+        'x-internal-credential': 'secret',
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(observed).toBeUndefined();
+    const context = mockCreateCaller.mock.calls[0]?.[0] as {
+      headersList: Headers;
+    };
+    expect(Array.from(context.headersList.entries())).toEqual([]);
   });
 
   it('maps budget unavailability and GitHub failure', async () => {

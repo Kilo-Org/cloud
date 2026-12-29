@@ -9,7 +9,8 @@ import { gitLabPublicationMarker } from '@/lib/code-reviews/summary/gitlab-publi
 import type * as analyticsDbModule from '@/lib/code-reviews/analytics/db';
 import type * as platformIntegrationsModule from '@/lib/integrations/db/platform-integrations';
 import type * as gitlabAdapterModule from '@/lib/integrations/platforms/gitlab/adapter';
-import type { authorizeInternalServiceRequest as AuthorizeInternalServiceRequest } from '@/lib/internal-api-auth';
+import type * as internalApiAuthModule from '@/lib/internal-api-auth';
+import type * as callbackAuthModule from './callback-auth';
 import type {
   CloudAgentCodeReview,
   CloudAgentCodeReviewAttempt,
@@ -355,9 +356,7 @@ jest.mock('@/lib/code-reviews/summary/record-publication-outcome', () => ({
 }));
 
 jest.mock('@/lib/internal-api-auth', () => {
-  const actual = jest.requireActual('@/lib/internal-api-auth') as {
-    authorizeInternalServiceRequest: typeof AuthorizeInternalServiceRequest;
-  };
+  const actual = jest.requireActual<typeof internalApiAuthModule>('@/lib/internal-api-auth');
   return {
     ...actual,
     authorizeInternalServiceRequest: (
@@ -366,6 +365,37 @@ jest.mock('@/lib/internal-api-auth', () => {
       mockAuthState.credential
         ? Promise.resolve(mockAuthState.credential)
         : actual.authorizeInternalServiceRequest(...args),
+    authorizeInternalStsOnlyRequest: (
+      ...args: Parameters<typeof actual.authorizeInternalStsOnlyRequest>
+    ) =>
+      mockAuthState.credential
+        ? Promise.resolve(mockAuthState.credential)
+        : actual.authorizeInternalStsOnlyRequest(...args),
+  };
+});
+
+jest.mock('./callback-auth', () => {
+  const actual = jest.requireActual<typeof callbackAuthModule>('./callback-auth');
+  const { NextResponse } = jest.requireActual<typeof nextServerModule>('next/server');
+  return {
+    authorizeCodeReviewCallback: (
+      request: Request,
+      reviewId: string,
+      attemptId: string | undefined
+    ) => {
+      const headers = new Headers(request.headers);
+      if (!headers.has(CODE_REVIEW_ATTEMPT_PROOF_HEADER)) {
+        return Promise.resolve(
+          headers.has('x-callback-token')
+            ? { kind: 'admitted', proofAttempt: null, stsPreloaded: null }
+            : {
+                kind: 'refused',
+                response: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }),
+              }
+        );
+      }
+      return actual.authorizeCodeReviewCallback(request, reviewId, attemptId);
+    },
   };
 });
 
@@ -419,6 +449,17 @@ jest.mock('@/lib/integrations/core/constants', () => ({
 
 const CALLBACK_SECRET = 'test-callback-token-secret';
 const REVIEW_ID = '00000000-0000-0000-0000-000000000001';
+const STS_REVIEW_ID = '00000000-0000-4000-8000-000000000701';
+const STS_ATTEMPT_ID = '00000000-0000-4000-8000-000000000702';
+
+async function makeStsProof(reviewId: string, attemptId: string): Promise<string> {
+  return deriveCallbackToken({
+    secret: CALLBACK_SECRET,
+    scope: 'code-review-attempt-proof',
+    resourceParts: [reviewId, attemptId],
+  });
+}
+
 /** A genuine GitLab summary note; fake adapter evidence returns it by default. */
 const VERIFIED_GITLAB_NOTE_BODY =
   '<!-- kilo-review -->\n## Code Review Summary\n\n**Status:** No Issues Found';
@@ -920,72 +961,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
     }
   );
 
-  describe('authentication', () => {
-    it('returns 401 without callback token', async () => {
-      const response = await POST(
-        makeRequest({ status: 'completed' }, { callbackToken: null }),
-        makeParams(REVIEW_ID)
-      );
-
-      expect(response.status).toBe(401);
-    });
-
-    it('accepts callback token scoped to review and attempt query', async () => {
-      mockGetCodeReviewById.mockResolvedValue(null);
-      const callbackToken = await deriveCallbackToken({
-        secret: CALLBACK_SECRET,
-        scope: 'code-review-status-callback',
-        resourceParts: [REVIEW_ID, 'attempt-1'],
-      });
-      const response = await POST(
-        makeRequest({ status: 'completed' }, { callbackToken, attemptId: 'attempt-1' }),
-        makeParams(REVIEW_ID)
-      );
-
-      expect(response.status).toBe(404);
-    });
-
-    it('rejects callback token scoped to a different review', async () => {
-      const callbackToken = await deriveCallbackToken({
-        secret: CALLBACK_SECRET,
-        scope: 'code-review-status-callback',
-        resourceParts: ['different-review', 'attempt-1'],
-      });
-      const response = await POST(
-        makeRequest({ status: 'completed' }, { callbackToken, attemptId: 'attempt-1' }),
-        makeParams(REVIEW_ID)
-      );
-
-      expect(response.status).toBe(401);
-    });
-
-    it('rejects callback token scoped to a different attempt', async () => {
-      const callbackToken = await deriveCallbackToken({
-        secret: CALLBACK_SECRET,
-        scope: 'code-review-status-callback',
-        resourceParts: [REVIEW_ID, 'attempt-2'],
-      });
-      const response = await POST(
-        makeRequest({ status: 'completed' }, { callbackToken, attemptId: 'attempt-1' }),
-        makeParams(REVIEW_ID)
-      );
-
-      expect(response.status).toBe(401);
-    });
-  });
-
   describe('STS callback reads', () => {
-    const STS_REVIEW_ID = '00000000-0000-4000-8000-000000000701';
-    const STS_ATTEMPT_ID = '00000000-0000-4000-8000-000000000702';
-
-    async function makeStsProof(reviewId: string, attemptId: string): Promise<string> {
-      return deriveCallbackToken({
-        secret: CALLBACK_SECRET,
-        scope: 'code-review-attempt-proof',
-        resourceParts: [reviewId, attemptId],
-      });
-    }
-
     it('starts the proof attempt, review and latest attempt reads concurrently', async () => {
       const proofAttemptGate = Promise.withResolvers<CloudAgentCodeReviewAttempt | null>();
       const proofAttemptStarted = Promise.withResolvers<void>();
@@ -5963,66 +5939,59 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       return call?.[4]?.conclusion as string | undefined;
     };
 
-    it('returns 503 without persisting a result when the derivation value is unavailable', async () => {
-      mockGetCodeReviewById.mockResolvedValue(makeCouncilReview('unanimous'));
-      const previousRead = globalThis.__kilocodeServerSecretRead;
-      let callbackSecretReads = 0;
-      installServerSecretRead(async (name, fallback) => {
-        if (name !== 'CALLBACK_TOKEN_SECRET') return fallback;
-        callbackSecretReads += 1;
-        if (callbackSecretReads === 1) return fallback;
-        throw Object.assign(new Error('synthetic secret outage'), {
-          name: 'SecretUnavailableError',
-        });
-      });
-      try {
-        const response = await POST(
-          makeRequest({
-            status: 'completed',
-            lastAssistantMessageText: councilManifest([
-              { specialistId: 'security', findings: [] },
-              { specialistId: 'performance', findings: [] },
-            ]),
-          }),
-          makeParams(REVIEW_ID)
+    // The authorizer reads the secret first to verify the attempt proof; the council manifest
+    // nonce reads it second.
+    it.each([
+      ['attempt proof', 1],
+      ['council manifest nonce', 2],
+    ])(
+      'returns 503 without persisting a result when the %s secret read fails',
+      async (_label, failingRead) => {
+        mockAuthState.credential = { credential: 'sts', scope: 'web:code-review.status-callback' };
+        mockGetCodeReviewAttemptForReview.mockResolvedValue(
+          makeAttempt({ id: STS_ATTEMPT_ID, code_review_id: STS_REVIEW_ID })
         );
-
-        expect(response.status).toBe(503);
-        expect(mockSetCodeReviewCouncilResult).not.toHaveBeenCalled();
-        expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
-      } finally {
-        globalThis.__kilocodeServerSecretRead = previousRead;
-      }
-    });
-
-    it('returns 503 without persisting a result when the callback value cannot be read', async () => {
-      mockGetCodeReviewById.mockResolvedValue(makeCouncilReview('unanimous'));
-      const previousRead = globalThis.__kilocodeServerSecretRead;
-      installServerSecretRead(async (name, fallback) => {
-        if (name !== 'CALLBACK_TOKEN_SECRET') return fallback;
-        throw Object.assign(new Error('synthetic secret outage'), {
-          name: 'SecretUnavailableError',
-        });
-      });
-      try {
-        const response = await POST(
-          makeRequest({
-            status: 'completed',
-            lastAssistantMessageText: councilManifest([
-              { specialistId: 'security', findings: [] },
-              { specialistId: 'performance', findings: [] },
-            ]),
-          }),
-          makeParams(REVIEW_ID)
+        mockGetCodeReviewById.mockResolvedValue(
+          makeCouncilReview('unanimous', { id: STS_REVIEW_ID })
         );
+        const proof = await makeStsProof(STS_REVIEW_ID, STS_ATTEMPT_ID);
+        const previousRead = globalThis.__kilocodeServerSecretRead;
+        let callbackSecretReads = 0;
+        installServerSecretRead(async (name, fallback) => {
+          if (name !== 'CALLBACK_TOKEN_SECRET') return fallback;
+          callbackSecretReads += 1;
+          if (callbackSecretReads < failingRead) return fallback;
+          throw Object.assign(new Error('synthetic secret outage'), {
+            name: 'SecretUnavailableError',
+          });
+        });
+        try {
+          const response = await POST(
+            makeRequest(
+              {
+                status: 'completed',
+                lastAssistantMessageText: councilManifest(
+                  [
+                    { specialistId: 'security', findings: [] },
+                    { specialistId: 'performance', findings: [] },
+                  ],
+                  deriveCouncilManifestNonce(STS_REVIEW_ID, CALLBACK_SECRET)
+                ),
+              },
+              { reviewId: STS_REVIEW_ID, attemptId: STS_ATTEMPT_ID, callbackToken: null, proof }
+            ),
+            makeParams(STS_REVIEW_ID)
+          );
 
-        expect(response.status).toBe(503);
-        expect(mockSetCodeReviewCouncilResult).not.toHaveBeenCalled();
-        expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
-      } finally {
-        globalThis.__kilocodeServerSecretRead = previousRead;
+          expect(response.status).toBe(503);
+          expect(callbackSecretReads).toBe(failingRead);
+          expect(mockSetCodeReviewCouncilResult).not.toHaveBeenCalled();
+          expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
+        } finally {
+          globalThis.__kilocodeServerSecretRead = previousRead;
+        }
       }
-    });
+    );
 
     it('reports a block decision but does NOT gate a manual council run (check stays green)', async () => {
       // Council is manual-only today, so a council review is always a manual run. Manual runs never
@@ -6505,6 +6474,33 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         REVIEW_ID,
         'failed',
         expect.objectContaining({ errorMessage })
+      );
+    });
+
+    it('publishes GitLab clone-failure guidance on the GitLab commit status', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ platform: 'gitlab', platform_project_id: 42, check_run_id: null })
+      );
+      mockGitLabReviewIntegration();
+
+      await POST(
+        makeRequest({
+          status: 'failed',
+          errorMessage: 'Repository clone failed: 403 forbidden',
+          terminalReason: 'repository_clone_failed',
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(mockSetCommitStatus).toHaveBeenCalledWith(
+        'mock-token',
+        42,
+        'abc123',
+        'failed',
+        expect.objectContaining({
+          description: expect.stringContaining('GitLab integration has access'),
+        }),
+        'https://gitlab.com'
       );
     });
 
@@ -7532,6 +7528,38 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'standard',
         'int-1',
         'workflow'
+      );
+    });
+
+    it('replaces the GitLab note with the GitLab clone-failure notice', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ platform: 'gitlab', platform_project_id: 42, check_run_id: null })
+      );
+      mockGitLabReviewIntegration();
+      mockAppendPreviousReviewSummaryHistory.mockReturnValue('notice with history');
+
+      await POST(
+        makeRequest({
+          status: 'failed',
+          errorMessage: 'Repository clone failed: 403 forbidden',
+          terminalReason: 'repository_clone_failed',
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(mockAppendPreviousReviewSummaryHistory).toHaveBeenCalledWith(
+        expect.stringMatching(/GitLab\s+integration has access/),
+        null,
+        null,
+        { maxBodyCharacters: 65_536 }
+      );
+      expect(mockUpdateKiloReviewNote).toHaveBeenCalledWith(
+        'mock-token',
+        'owner/repo',
+        1,
+        88,
+        'notice with history',
+        'https://gitlab.com'
       );
     });
 

@@ -271,6 +271,64 @@ describe('TenantConnectionDO heartbeat', () => {
       })
     );
   });
+
+  it('logs a structured heartbeat error before closing with 1013', async () => {
+    const fixture = await createUtsFixture();
+    const { kid } = decodeProtectedHeader(
+      await fixture.mint({ aud: 'session-ingest', scope: 'session-ingest:live.register' })
+    );
+    if (!kid) throw new Error('Missing fixture signing key');
+    const attachment = {
+      sub: 'usr_1',
+      sid: crypto.randomUUID(),
+      issuedAt: Math.floor(Date.now() / 1000),
+      expiresAt: 4_102_444_800,
+      organizationId: null,
+      incarnation: crypto.randomUUID(),
+      claims: [],
+      instanceId: crypto.randomUUID(),
+      kid,
+    };
+    const events: string[] = [];
+    const socket = {
+      readyState: WebSocket.OPEN,
+      close: vi.fn((code?: number, reason?: string) => {
+        events.push(`close:${code}:${reason}`);
+      }),
+      send: vi.fn(),
+      serializeAttachment: vi.fn(),
+      deserializeAttachment: () => attachment,
+    };
+    const error = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      events.push('log');
+      expect(args).toEqual([
+        'Tenant roster heartbeat failed',
+        {
+          errorClass: 'Error',
+          scope: 'tenant-roster-heartbeat',
+          connectionId: attachment.incarnation,
+        },
+      ]);
+      expect(JSON.stringify(args)).not.toContain('database credentials');
+    });
+    rosterMocks.claimLiveRoster.mockRejectedValueOnce(new Error('database credentials'));
+    const heartbeat = JSON.stringify({
+      type: 'heartbeat',
+      instanceId: attachment.instanceId,
+      sessionIds: [SESSION_ID],
+    });
+    const instance = makeDO({ WORKER_ENV: 'development', UTS_FEED: fixture.feed });
+
+    try {
+      await instance.webSocketMessage(socket as never, heartbeat);
+
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(events).toEqual(['log', 'close:1013:Roster unavailable']);
+      expect(socket.close).toHaveBeenCalledWith(1013, 'Roster unavailable');
+    } finally {
+      error.mockRestore();
+    }
+  });
 });
 
 function makeDO(env: Partial<Env> = {}) {

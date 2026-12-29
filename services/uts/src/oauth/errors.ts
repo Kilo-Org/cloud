@@ -1,6 +1,7 @@
 import { type OAuthErrorCode, UTS_DPOP_ALGORITHMS } from '@kilocode/uts-contracts';
 import { IdentityStoreError } from '../db/client';
 import { jsonResponse } from '../responses';
+import { currentTraceContext, traceLogFields } from '../trace';
 
 /**
  * Error responses of the token, revocation and introspection endpoints (RFC 6749 section 5.2,
@@ -52,6 +53,7 @@ export function classifyFailure(error: unknown, endpoint: string): 'retryable' |
         sqlState: error.sqlState,
         constraint: error.constraint,
         systemCode: error.systemCode,
+        ...traceLogFields(currentTraceContext()),
       })
     );
     return error.failure;
@@ -61,6 +63,7 @@ export function classifyFailure(error: unknown, endpoint: string): 'retryable' |
       event: 'uts.oauth.failed',
       endpoint,
       error: error instanceof Error ? error.name : 'unknown',
+      ...traceLogFields(currentTraceContext()),
     })
   );
   return 'permanent';

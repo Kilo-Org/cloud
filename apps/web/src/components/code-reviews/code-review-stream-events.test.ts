@@ -1,7 +1,10 @@
 import {
   appendCodeReviewDisplayEvent,
+  applyIncrementalTranscriptEntries,
   createCodeReviewEventBuffer,
+  createPersistentTranscriptEntries,
   formatCodeReviewTimestamp,
+  getTranscriptEntriesChange,
   toCodeReviewDisplayEvent,
 } from './code-review-stream-events';
 import type { CloudAgentEvent } from '@/lib/cloud-agent-next/event-types';
@@ -347,5 +350,117 @@ describe('toCodeReviewDisplayEvent', () => {
     expect(completed).not.toBeNull();
     if (!running || !completed) return;
     expect(appendCodeReviewDisplayEvent([running], completed)).toEqual([completed]);
+  });
+
+  it('updates keyed entries without copying or re-indexing the full transcript', () => {
+    const entries = Array.from({ length: 4000 }, (_, index) => ({
+      timestamp: '2026-08-18T12:00:00.000Z',
+      message: `row ${index}`,
+      eventType: 'text',
+      key: `part-${index}`,
+    }));
+    const buffer = createCodeReviewEventBuffer(entries);
+    const before = buffer.snapshot();
+    const updated = { ...entries[1200], message: 'row 1200 updated' };
+
+    buffer.append(updated);
+    const after = buffer.snapshot();
+
+    expect(buffer.size).toBe(4000);
+    expect(before[1200]?.message).toBe('row 1200');
+    expect(after[1200]?.message).toBe('row 1200 updated');
+    expect(after[1199]).toBe(entries[1199]);
+    expect(after[1201]).toBe(entries[1201]);
+    expect(before).not.toBe(after);
+    expect(getTranscriptEntriesChange(before, after)).toEqual({
+      full: false,
+      start: 1200,
+      removed: 1,
+      added: 1,
+      suffix: 2799,
+    });
+  });
+
+  it('appends and truncates persistent transcript suffixes without snapshot copies', () => {
+    const entries = Array.from({ length: 5000 }, (_, index) => ({
+      timestamp: '2026-08-18T12:00:00.000Z',
+      message: `row ${index}`,
+      eventType: 'text',
+      key: `part-${index}`,
+    }));
+    const persistent = createPersistentTranscriptEntries(entries);
+    const appendedEntry = {
+      timestamp: '2026-08-18T12:00:01.000Z',
+      message: 'appended',
+      eventType: 'text',
+      key: 'appended',
+    };
+    const appended = applyIncrementalTranscriptEntries(persistent, 5000, [appendedEntry]);
+    expect(appended).toHaveLength(5001);
+    expect(appended[4999]).toBe(entries[4999]);
+    expect(appended[5000]).toBe(appendedEntry);
+    expect(getTranscriptEntriesChange(persistent, appended)).toEqual({
+      full: false,
+      start: 5000,
+      removed: 0,
+      added: 1,
+      suffix: 0,
+    });
+
+    const replacement = {
+      timestamp: '2026-08-18T12:00:02.000Z',
+      message: 'replacement',
+      eventType: 'text',
+      key: 'replacement',
+    };
+    const truncated = applyIncrementalTranscriptEntries(persistent, 1200, [replacement]);
+    expect(truncated).toHaveLength(1201);
+    expect(truncated[1199]).toBe(entries[1199]);
+    expect(truncated[1200]).toBe(replacement);
+    expect(persistent[1200]).toBe(entries[1200]);
+    expect(getTranscriptEntriesChange(persistent, truncated)).toEqual({
+      full: false,
+      start: 1200,
+      removed: 3800,
+      added: 1,
+      suffix: 0,
+    });
+  });
+
+  it('preserves ordering and duplicate unkeyed entries across persistent replacements', () => {
+    const duplicateA = { timestamp: '', message: 'duplicate', eventType: 'status' };
+    const duplicateB = { timestamp: '', message: 'duplicate', eventType: 'status' };
+    const persistent = createPersistentTranscriptEntries([duplicateA, duplicateB]);
+    const appended = applyIncrementalTranscriptEntries(persistent, 2, [duplicateA]);
+    expect(appended).toHaveLength(3);
+    expect(appended[0]).toBe(duplicateA);
+    expect(appended[1]).toBe(duplicateB);
+    expect(appended[2]).toBe(duplicateA);
+    const full = createPersistentTranscriptEntries([duplicateB, duplicateA]);
+    expect(getTranscriptEntriesChange(persistent, full).full).toBe(false);
+    expect(full[0]).toBe(duplicateB);
+    expect(full[1]).toBe(duplicateA);
+  });
+
+  it('keeps small-delta work bounded as transcript length grows', () => {
+    for (const length of [500, 5000]) {
+      const entries = Array.from({ length }, (_, index) => ({
+        timestamp: '2026-08-18T12:00:00.000Z',
+        message: `row ${index}`,
+        eventType: 'text',
+        key: `part-${index}`,
+      }));
+      const persistent = createPersistentTranscriptEntries(entries);
+      const updated = createPersistentTranscriptEntries([
+        ...entries.slice(0, 200),
+        { ...entries[200], message: 'updated row' },
+        ...entries.slice(201),
+      ]);
+      const change = getTranscriptEntriesChange(persistent, updated);
+      expect(change.full).toBe(false);
+      expect(change.start).toBe(200);
+      expect(change.removed).toBe(1);
+      expect(change.added).toBe(1);
+    }
   });
 });

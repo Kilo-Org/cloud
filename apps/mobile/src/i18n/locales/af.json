@@ -370,7 +370,9 @@
       "linkAnother": "Koppel nog 'n verskaffer",
       "linkAnotherSubtitle": "Maak die bladsy met gekoppelde rekeninge op kilo.ai oop",
       "emptyTitle": "Geen aanmeldmetodes nie",
-      "emptyDescription": "Koppel 'n verskaffer om daarmee aan te meld."
+      "emptyDescription": "Koppel 'n verskaffer om daarmee aan te meld.",
+      "manageConnectedApps": "Bestuur gekoppelde toepassings",
+      "manageConnectedAppsSubtitle": "Hersien derdeparty-toepassings wat aan jou rekening gekoppel is"
     },
     "providerKeys": {
       "title": "Verskaffersleutels",
@@ -451,7 +453,23 @@
         "loadFailed": "Hierdie instelling kon nie gelaai word nie.",
         "personalDescriptionEnabled": "Versoeke wat jou BYOK-sleutels, ChatGPT-verbinding of Claude-skakel nie kan bedien nie (koersbeperk, kwota uitgeput of wat misluk), gaan voort op Kilo se eie verskaffers en word teen jou Kilo-krediete gehef.",
         "personalDescriptionDisabled": "Versoeke wat jou BYOK-sleutels, ChatGPT-verbinding of Claude-skakel nie kan bedien nie (koersbeperk, kwota uitgeput of wat misluk), misluk eerder met 'n fout. Jou Kilo-krediete word nooit daarvoor gebruik nie."
-      }
+      },
+      "catalogMode": {
+        "title": "Gebruik Kilo-katalogusmodel-ID's",
+        "enableTitle": "Gebruik Kilo-katalogusmodel-ID's vir die {{provider}}-sleutel?",
+        "enableMessage": "Die sleutel sal Kilo-katalogusmodelle soos moonshotai/kimi-k2.6 bedien, en model-ID's wat met {{prefix}} begin, hou op om daarmee te werk. Modelle sonder 'n katalogus-ID is nie meer beskikbaar deur hierdie sleutel nie.",
+        "enableConfirm": "Gebruik katalogusmodel-ID's",
+        "disableTitle": "Gebruik verskaffermodel-ID's vir die {{provider}}-sleutel?",
+        "disableMessage": "Die sleutel sal ophou om Kilo-katalogusmodelle te bedien en eerder model-ID's wat met {{prefix}} begin, bedien.",
+        "disableOrgMessage": "Die sleutel sal ophou om Kilo-katalogusmodelle te bedien en eerder model-ID's wat met {{prefix}} begin, bedien. Organisasie- model- en verskafferbeperkings is nie meer op versoeke deur hierdie sleutel van toepassing nie.",
+        "disableConfirm": "Gebruik verskaffermodel-ID's",
+        "enabled": "Sleutel bedien nou Kilo-katalogusmodel-ID's",
+        "disabled": "Sleutel bedien nou verskaffermodel-ID's"
+      },
+      "priority": "Prioriteit {{position}}",
+      "moveUp": "Skuif {{provider}} op",
+      "moveDown": "Skuif {{provider}} af",
+      "reordered": "{{provider}} is na prioriteit {{position}} van {{total}} geskuif."
     },
     "dataExport": {
       "title": "Jou data",
@@ -1628,6 +1646,47 @@
         "majority": "Meerderheid",
         "majorityDescription": "Blokkeer die samesmelting net wanneer die meeste spesialiste 'n kritieke kwessie rapporteer."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Los hersieningsdrade vir reggestelde bevindings op",
+      "githubSubtitle": "Wanneer 'n latere hersiening bevestig dat 'n vroeëre Kilo-bevinding reggestel is, los die hersieningsdraad op. Dit sluit 'n handmatige hersiening in wat na die PR publiseer. Drade met antwoorde, drade van ander outeurs en bevindings sonder sekere bewyse bly oop.",
+      "gitlabSubtitle": "Wanneer 'n latere hersiening bevestig dat 'n vroeëre Kilo-bevinding reggestel is, los die hersieningsdraad op. Slegs outomatiese hersienings los drade op; 'n handmatige hersiening laat hulle oop. Drade met antwoorde, drade van ander outeurs en bevindings sonder sekere bewyse bly oop."
+    },
+    "excludedBranches": {
+      "title": "Oorgeslane basistakke",
+      "hint": "Kodehersiener sal nie outomaties pull-versoeke van hierdie takke in enige bewaarplek hersien nie. Name is presies en hooflettersensitief.",
+      "fieldLabel": "Taknaam",
+      "placeholder": "tak-naam",
+      "listLabel": "Oorgeslane takke",
+      "add": "Voeg by",
+      "remove": "Verwyder {{branch}}",
+      "emptyTitle": "Geen oorgeslane takke nie",
+      "invalid": "Gebruik 'n taknaam van 1-255 karakters sonder spasies of beheertekens.",
+      "limit": "Jy kan tot {{max}} takke oor alle bewaarplekke heen oorslaan.",
+      "count_one": "{{displayCount}} tak",
+      "count_other": "{{displayCount}} takke"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket-verbinding",
+      "attentionTitle": "Bitbucket-toegang vereis aandag",
+      "attentionOverviewDescription": "Hierdie Bitbucket-verbinding vereis aandag voordat bewaarplekke beskikbaar is.",
+      "reconnectDescription": "Die Bitbucket OAuth-verbinding kan nie sy huidige geloofsbrief gebruik nie. Ontkoppel Bitbucket van Kilo en koppel dit dan weer met OAuth.",
+      "readOnlyTitle": "Lees-alleen-organisasie-integrasie",
+      "readOnlyWorkspaceSelection": "Jy kan die Bitbucket-verbinding sien. 'n Organisasie-eienaar of faktureringsbestuurder moet 'n werkruimte kies voordat bewaarplektoegang beskikbaar is.",
+      "readOnlyReconnect": "Jy kan die Bitbucket-verbinding sien. 'n Organisasie-eienaar of faktureringsbestuurder moet Bitbucket ontkoppel en dit weer met OAuth koppel.",
+      "waitingOtherUserTitle": "Werkruimtekeuse wag op 'n ander gebruiker",
+      "waitingOtherUserDescription": "Slegs die gebruiker wat Bitbucket gekoppel het, kan die werkruimte kies. Vra hulle om dit te kies voordat bewaarplektoegang beskikbaar is.",
+      "noWorkspacesTitle": "Geen Bitbucket-werkruimtes beskikbaar nie",
+      "noWorkspacesDescription": "Ontkoppel Bitbucket en koppel OAuth dan weer met 'n rekening wat toegang tot die werkruimte het.",
+      "chooseWorkspaceTitle": "Kies werkruimte",
+      "chooseWorkspaceDescription": "Kies die Bitbucket-werkruimte wat hierdie Kilo-organisasie moet gebruik.",
+      "workspaceGroupLabel": "Bitbucket-werkruimte",
+      "selectWorkspace": "Kies werkruimte",
+      "selectFailed": "Die Bitbucket-werkruimte kon nie gekies word nie. Probeer weer.",
+      "manageConnection": "Bestuur verbinding",
+      "disconnectTitle": "Bitbucket ontkoppel?",
+      "disconnectMessage": "Kilo sal ophou om Bitbucket-trekkingsversoeke vir hierdie organisasie te hersien. Jy kan enige tyd weer koppel.",
+      "disconnectFailed": "Bitbucket kon nie ontkoppel word nie. Probeer weer."
     }
   },
   "securityAgent": {
@@ -2389,7 +2448,11 @@
       "manualOverrides": "Handmatige oorheersing",
       "openSettingsToReview": "Maak Instellings oop om na te gaan",
       "profileSelection": "Profielkeuse",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Gratis modelle beskikbaar",
+      "eligibilityLimitedDescription": "Jou saldo is {{balance}}. Cloud Agent benodig 'n minimum van {{minimum}} om alle modelle te gebruik; gratis en bring-jou-eie-sleutelmodelle bly beskikbaar.",
+      "limitedAccessModelBlocked": "Die gekose model benodig krediete. Kies 'n gratis of BYOK-model om te begin.",
+      "limitedAccessPinnedModelBlocked": "Hierdie agent gebruik 'n betaalde model. Kies 'n gratis of BYOK-model of 'n ander agent om te begin."
     },
     "environment": {
       "loadingEnvironments": "Laai tans omgewings",
@@ -2477,7 +2540,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} lêer is bygewerk.",
       "updatedFileCount": "{{displayCount}} lêers is bygewerk.",
-      "updatedFileCount_other": "{{displayCount}} lêers is bygewerk."
+      "updatedFileCount_other": "{{displayCount}} lêers is bygewerk.",
+      "subtask": "Subtaak",
+      "subtaskPrompt": "Opdrag: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Nutsmiddel {{label}}, {{status}}",
@@ -2624,7 +2689,13 @@
         "header": "Opskrif",
         "question": "Vraag",
         "options": "Keuses"
-      }
+      },
+      "fileDiagnostics": "Lêerdiagnostiek",
+      "diagnosticError": "Fout",
+      "loadingFullOutput": "Voorskou word gewys. Die volle uitset word gelaai…",
+      "fullOutputUnavailable": "Die volle uitset is nie meer beskikbaar nie. Voorskou word gewys.",
+      "fullOutputTooLarge": "Die volle uitset is te groot om hier te wys. Voorskou word gewys.",
+      "fullOutputFailed": "Die volle uitset kon nie gelaai word nie. Voorskou word gewys."
     },
     "messageErrorBoundary": {
       "failedToRender": "Die inhoud kon nie vertoon word nie."
@@ -3091,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultaat is afgekap."
+    },
+    "runtimeContinuation": {
+      "title": "Outomaties voortgesit",
+      "interrupted": "Die vorige antwoord is onderbreek.",
+      "restarted": "Die bediener het herbegin terwyl die agent besig was.",
+      "output-limit": "Die antwoord het die uitset-tokenlimiet bereik."
     }
   },
   "bootstrap": {
@@ -3307,7 +3384,51 @@
     "productsUnavailablePlay": "Google Play-produkte onbeskikbaar",
     "purchaseDifferentAccountPlay": "Hierdie Google Play-aankoop is nie aan jou Kilo-rekening gekoppel nie. Teken in by die Google-rekening wat vir die aankoop gebruik is, en probeer dan weer.",
     "purchaseMissingPurchaseToken": "Google Play-aankoop het nie 'n aankoopteken ingesluit nie.",
-    "shareReferral": "Deel verwysing"
+    "shareReferral": "Deel verwysing",
+    "referrals": {
+      "appliedBonusValue": "Toegepaste bonuswaarde",
+      "appliedRewards": "Toegepaste belonings",
+      "eligibilityActiveDescription": "Jy kan nou deel. Verdiende belonings bly hangend tot die volgende kwalifiserende persoonlike maandelikse Kilo Pass-basisuitreiking, dan word die oudste hangende beloning outomaties toegepas.",
+      "eligibilityActiveTitle": "Gereed vir jou volgende kwalifiserende maandelikse uitreiking.",
+      "eligibilityInactiveDescription": "Jy kan aanhou deel. Verdiende belonings bly hangend totdat 'n kwalifiserende persoonlike maandelikse Kilo Pass-basisuitreiking geskep word, dan word die oudste hangende beloning outomaties toegepas.",
+      "eligibilityInactiveTitle": "Belonings bly hangend totdat jou maandelikse pas geaktiveer word.",
+      "eligibilityLabel": "Kwalifisering",
+      "eligibilityNoPassDescription": "Elke beloning word outomaties toegepas op jou volgende kwalifiserende maandelikse kredietbonus wanneer jy 'n aktiewe maandelikse Kilo Pass het.",
+      "eligibilityNoPassTitle": "Enige Kilo-gebruiker kan verwys — 'n beloning benodig 'n aktiewe Kilo Pass.",
+      "eligibilityPausedDescription": "Kansellerende of gepauzeerde planne hou verdiende belonings hangend totdat die maandelikse pas hervat of hernu word met 'n kwalifiserende basisuitreiking, dan word die oudste hangende beloning outomaties toegepas.",
+      "eligibilityPausedTitle": "Belonings wag vir jou volgende kwalifiserende maandelikse uitreiking.",
+      "eligibilityYearlyDescription": "Jy kan aanhou deel en verdien. Hangende belonings word outomaties slegs op 'n toekomstige kwalifiserende maandelikse Kilo Pass-uitreiking toegepas.",
+      "eligibilityYearlyTitle": "Jaarlikse planne kan nog nie verwysingsbelonings toepas nie.",
+      "errorTitle": "Kon nie verwysingsbelonings laai nie",
+      "historyLabel": "Beloningsgeskiedenis",
+      "loadingLabel": "Kilo Pass-verwysingsbelonings word gelaai",
+      "noRewardsDescription": "Deel jou Kilo Pass-verwysingskakel om 'n toekomstige maandelikse bonus te verdien wat hangend bly totdat dit outomaties toegepas word.",
+      "noRewardsTitle": "Nog geen verwysingsbelonings nie",
+      "pendingBonusValue": "Hangende bonuswaarde",
+      "pendingRewards": "Hangende belonings",
+      "referrerCapReachedDescription": "{{granted}} van {{limit}} verwysersbelonings toegeken. Jy kan aanhou deel — kwalifiserende verwysdes kan steeds hul beloning verdien, maar jy sal nie nog 'n verwysersbeloning verdien nie.",
+      "referrerCapReachedTitle": "Verwysingsbeloningslimiet bereik",
+      "referrerRewardsGranted": "Verwysersbelonings toegeken",
+      "referrerRewardsGrantedValue": "{{granted}} van {{limit}}",
+      "rewardApplied": "Toegepas op {{date}}",
+      "rewardEarned": "Verdien op {{date}}",
+      "rewardExpires": "Verval op {{date}}",
+      "rewardReviewRequired": "Hersiening deur ondersteuning is nodig voordat hierdie beloning verander.",
+      "roleReferee": "Verwysing wat jy gebruik het",
+      "roleReferrer": "Verwysing wat jy gedeel het",
+      "rowTitle": "Verwysingsbelonings",
+      "statusApplied": "Toegepas",
+      "statusCanceled": "Beloning gekanselleer",
+      "statusExpired": "Vervalde beloning",
+      "statusPending": "Wag op uitreiking",
+      "statusReviewRequired": "Hersiening nodig",
+      "statusReversed": "Teruggedraai",
+      "summaryLabel": "Beloningsopsomming",
+      "tierUnknown": "Kilo Pass-plan",
+      "title": "Kilo Pass-verwysings",
+      "totalBonusValue": "Totale bonuswaarde",
+      "totalRewards": "Totale belonings"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -5049,7 +5170,28 @@
     },
     "topProjects": "Topprojekte",
     "topUsers": "Topgebruikers",
-    "unattributed": "Nie toegeskryf nie"
+    "unattributed": "Nie toegeskryf nie",
+    "activeUsers": "Aktiewe gebruikers",
+    "activeBots": "Aktiewe botte",
+    "activeBotsCount_one": "+ nog {{displayCount}} bot",
+    "activeBotsCount_other": "+ nog {{displayCount}} botte",
+    "featureAdoption": {
+      "title": "Funksie-adoptie",
+      "description": "Sien watter organisasiefunksies gekonfigureer is of gebruik is.",
+      "featuresAdopted": "funksies aangeneem",
+      "progressA11y": "{{percent}}% van funksies aangeneem",
+      "emptyTitle": "Nog geen funksie-adoptiedata nie",
+      "emptyDescription": "Adoptiebesonderhede verskyn sodra die organisasie 'n Enterprise-funksie konfigureer of gebruik.",
+      "notEnabled": "Nie geaktiveer nie",
+      "notUsed": "Nie gebruik nie",
+      "sourceControlTitle": "Bronbeheer",
+      "sourceControlDescription": "Koppel GitHub of GitLab om repositoriums en ontwikkelingswerksvloeie in Kilo te bring.",
+      "codeReviewerDescription": "Voer AI-ondersteunde hersienings uit op trekversoeke of saamsmeltversoeke.",
+      "securityAgentDescription": "Monitor repositoriums vir Sekuriteitsbevindings en herstelgeleenthede.",
+      "teamWorkflowTitle": "Spanwerkvloei",
+      "teamWorkflowDescription": "Koppel Slack, Discord of Linear om Kilo in jou spanwerkvloei te bring.",
+      "cloudAgentDescription": "Begin 'n Wolkagent-sessie vir organisasie-ontwikkelingswerk."
+    }
   },
   "integrations": {
     "title": "Integrasies",
@@ -5182,7 +5324,10 @@
         "authHeaderRequired": "Voer die opskrifnaam in.",
         "authSecretRequired": "Voer die gedeelde geheim in.",
         "authSecretTooShort": "Gebruik minstens 16 karakters."
-      }
+      },
+      "skipIfRunning": "Slaan oor as ’n vorige lopie nog aan die gang is",
+      "skipIfRunningDescriptionWebhook": "Webhaakversoeke word erken en oorgeslaan terwyl ’n lopie aan die gang is.",
+      "skipIfRunningDescriptionScheduled": "Geskeduleerde lopies word oorgeslaan totdat die huidige lopie klaar is."
     }
   },
   "sessionShare": {

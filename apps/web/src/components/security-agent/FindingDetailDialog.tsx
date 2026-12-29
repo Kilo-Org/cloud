@@ -76,12 +76,17 @@ import {
   isCodebaseAnalysisRequiredReason,
 } from './remediation-unavailable-copy';
 import { getFindingAnalysisState, toWebTone } from './security-finding-list-presentation';
+import {
+  isActiveFindingAnalysisStatus,
+  useScopedFindingStatusPolling,
+} from './security-findings-polling';
 import type { SecurityFindingWithRemediation } from '@/lib/security-agent/db/security-remediation';
 import {
   canRestartSecurityAnalysis,
   formatRemediationOrigin,
   formatValidationEvidenceEntry,
   getDismissalReasonLabel,
+  getEffectiveRemediationStatus,
   getFindingLifecycleStatusPresentation,
   getFindingSeverityPresentation,
   getFindingSourceLabel,
@@ -2982,44 +2987,18 @@ export function FindingDetailDialog({
   const hasActiveAnalysisStartCommand = findingId ? startingAnalysisIds.has(findingId) : false;
   const isAwaitingRemediationStart = findingId ? startingRemediationIds.has(findingId) : false;
 
-  const pollWhileActive = (query: {
-    state: {
-      data?: {
-        status?: string | null;
-        remediationAttempts?: RemediationAttempt[];
-      };
-    };
-  }) => {
-    const status = query.state.data?.status;
-    const hasActiveRemediation = query.state.data?.remediationAttempts?.some(attempt =>
-      isActiveRemediationStatus(attempt.status)
-    );
-    if (
-      hasActiveAnalysisStartCommand ||
-      isAwaitingRemediationStart ||
-      status === 'pending' ||
-      status === 'running' ||
-      hasActiveRemediation
-    ) {
-      return ANALYSIS_POLL_INTERVAL_MS;
-    }
-    return false as const;
-  };
-
   const { data: orgAnalysisData, refetch: refetchOrgAnalysis } = useQuery({
     ...trpc.organizations.securityAgent.getAnalysis.queryOptions({
       organizationId: organizationId ?? '',
       findingId: findingId ?? '',
     }),
     enabled: open && Boolean(initialFinding) && isOrg,
-    refetchInterval: pollWhileActive,
   });
   const { data: personalAnalysisData, refetch: refetchPersonalAnalysis } = useQuery({
     ...trpc.securityAgent.getAnalysis.queryOptions({
       findingId: findingId ?? '',
     }),
     enabled: open && Boolean(initialFinding) && !isOrg,
-    refetchInterval: pollWhileActive,
   });
   const analysisData = isOrg ? orgAnalysisData : personalAnalysisData;
   const refetchAnalysis = isOrg ? refetchOrgAnalysis : refetchPersonalAnalysis;
@@ -3050,6 +3029,63 @@ export function FindingDetailDialog({
     open,
     refetchAnalysis,
   ]);
+
+  const currentAnalysisStatus =
+    analysisData !== undefined ? analysisData.status : (initialFinding?.analysis_status ?? null);
+  const currentRemediationAttempts = analysisData?.remediationAttempts;
+  const currentRemediationSummary =
+    analysisData !== undefined
+      ? (analysisData.remediationSummary ?? null)
+      : (initialFinding?.remediationSummary ?? null);
+  const hasActiveRemediationAttempt = (currentRemediationAttempts ?? []).some(attempt =>
+    isActiveRemediationStatus(attempt.status)
+  );
+  const currentEffectiveRemediationStatus =
+    currentRemediationAttempts?.[0]?.status ??
+    (currentRemediationSummary ? getEffectiveRemediationStatus(currentRemediationSummary) : null);
+  const isFindingAnalysisActive = isActiveFindingAnalysisStatus(currentAnalysisStatus);
+  const isFindingRemediationActive =
+    isActiveRemediationStatus(currentEffectiveRemediationStatus) || hasActiveRemediationAttempt;
+  const shouldPollFindingStatus =
+    open &&
+    Boolean(initialFinding) &&
+    (hasActiveAnalysisStartCommand ||
+      isAwaitingRemediationStart ||
+      (analysisData !== undefined && (isFindingAnalysisActive || isFindingRemediationActive)));
+  const statusPollingFindingId = shouldPollFindingStatus && findingId ? findingId : null;
+  const statusPollingFindings: SecurityFindingWithRemediation[] = statusPollingFindingId
+    ? [
+        {
+          ...(initialFinding as SecurityFindingWithRemediation),
+          id: statusPollingFindingId,
+          status: analysisData?.findingState.status ?? initialFinding?.status ?? 'open',
+          analysis_status: currentAnalysisStatus,
+          remediationSummary: currentRemediationSummary,
+        },
+      ]
+    : [];
+  const statusPollingQueryOptions =
+    shouldPollFindingStatus && findingId
+      ? isOrg
+        ? trpc.organizations.securityAgent.getFindingStatuses.queryOptions({
+            organizationId: organizationId ?? '',
+            findingIds: [findingId],
+          })
+        : trpc.securityAgent.getFindingStatuses.queryOptions({
+            findingIds: [findingId],
+          })
+      : null;
+
+  useScopedFindingStatusPolling({
+    activeIds: statusPollingFindingId ? [statusPollingFindingId] : [],
+    findings: statusPollingFindings,
+    enabled: open && Boolean(initialFinding),
+    queryOptions: statusPollingQueryOptions,
+    keepPollingWhileEnabled: shouldPollFindingStatus,
+    onInvalidate: invalidation => {
+      if (invalidation.listFindings) void refetchAnalysis();
+    },
+  });
 
   const finding =
     initialFinding && analysisData

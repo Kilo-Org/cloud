@@ -13,6 +13,7 @@ import {
   resolveRowOnPress,
 } from '@/components/code-reviewer/platform-overview-rows';
 import { ProviderConnectState } from '@/components/code-reviewer/provider-connect-state';
+import { ReviewerPreferencesSection } from '@/components/code-reviewer/reviewer-preferences-section';
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { ReviewerErrorScreen } from '@/components/code-reviewer/reviewer-error-screen';
 import { PlatformOverviewSkeleton } from '@/components/code-reviewer/platform-overview-skeleton';
@@ -20,11 +21,9 @@ import { ReviewerHeader } from '@/components/code-reviewer/reviewer-header';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { ConfigureRow } from '@/components/ui/configure-row';
-import { PreferenceRow } from '@/components/ui/preference-row';
 import { RowGroup } from '@/components/ui/row-group';
 import { renderRowTrailing } from '@/components/ui/row-trailing';
 import { Text } from '@/components/ui/text';
-import { Bot, ScrollText } from '@/components/ui/icons';
 import { TabScreenScrollView } from '@/components/tab-screen';
 import { PLATFORM_CAPABILITIES, type ReviewerPlatform } from '@/lib/code-reviewer-config';
 import { canConnectProvider } from '@/lib/code-reviewer-status';
@@ -336,40 +335,15 @@ export function PlatformOverviewScreen({
                 ))}
               </RowGroup>
 
-              {/* Every platform that reaches this body offers the review-md
-                  setting; the bot-detection row exists on GitHub only, whose
-                  webhooks carry the user type GitLab's do not. */}
-              <View className="gap-3">
-                <RowGroup leadingTile>
-                  <PreferenceRow
-                    icon={ScrollText}
-                    title={t('codeReviewer.followReviewMd')}
-                    subtitle={t('codeReviewer.followReviewMdSubtitle')}
-                    value={!data.disableReviewMd}
-                    disabled={!canEdit || save.isPending}
-                    onValueChange={value => {
-                      save.mutate({ disableReviewMd: !value });
-                    }}
-                  />
-                  {capabilities.skipBotPullRequests && (
-                    <PreferenceRow
-                      icon={Bot}
-                      title={t('codeReviewer.skipBotPullRequests.title')}
-                      value={data.skipBotPullRequests}
-                      disabled={!canEdit || save.isPending}
-                      onValueChange={value => {
-                        save.mutate({ skipBotPullRequests: value });
-                      }}
-                    />
-                  )}
-                </RowGroup>
-                {/* The explanation is the caption the card answers to, so the
-                    bot row keeps its two-line subtitle budget whatever the
-                    width, as Voice input does in Preferences. */}
-                {capabilities.skipBotPullRequests && (
-                  <Text variant="caption">{t('codeReviewer.skipBotPullRequests.subtitle')}</Text>
-                )}
-              </View>
+              <ReviewerPreferencesSection
+                platform={platform}
+                data={data}
+                canEdit={canEdit}
+                isSaving={save.isPending}
+                onSave={patch => {
+                  save.mutate(patch);
+                }}
+              />
 
               {!canEdit && (
                 <Text className="text-center text-xs text-muted-foreground">

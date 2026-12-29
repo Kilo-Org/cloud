@@ -46,6 +46,7 @@ const mobilePathFragments = [
   /\.pnpmfile\\?\.cjs/,
   /pnpm-workspace\\?\.yaml/,
   /\.npmrc/,
+  /\.github\/actions\/ci-tools\//,
   /\.github\/actions\/trpc-declarations\//,
 ];
 
@@ -660,6 +661,7 @@ test('gate implementation paths force the full mobile suite', () => {
     'scripts/build-key-inputs.mjs',
     'scripts/affected-workspaces.mjs',
     'scripts/ci-wiring-suites.mjs',
+    '.github/actions/ci-tools/action.yml',
     '.github/actions/trpc-declarations/action.yml',
     'scripts/check-pnpm.mjs',
     'scripts/prepare.sh',
@@ -876,7 +878,7 @@ test('only the shards and the typecheck skip a lint-only change', () => {
   );
   assert.equal(
     mobile.jobs['mobile-test-result'].if,
-    '${{ !cancelled() }}',
+    "${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/kilo-app-ci.yml@refs/heads/main' && vars.CI_DEPLOY_GATE == 'enforce') }}",
     'the required context must report whatever the shards did'
   );
 });
@@ -1006,7 +1008,9 @@ function evaluateCondition(expression, context) {
     )
     .replace(/\binputs\.force_full\b/g, JSON.stringify(context.inputs?.force_full ?? false))
     .replace(/\bcancelled\(\)/g, 'false');
-  return Boolean(new Function(`return (${text});`)());
+  return Boolean(
+    new Function('github', 'vars', `return (${text});`)(context.github ?? {}, context.vars ?? {})
+  );
 }
 
 test('mobile job conditions match the design selection table', () => {

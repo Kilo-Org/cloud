@@ -22,6 +22,7 @@ import {
   UtsAccessTokenClaimsSchema,
   UTS_APPS_PAGE_PATH,
   UTS_GRANT_TYPES,
+  UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES,
   UTS_MAX_TOKENS_PER_CALL,
   UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS,
   UTS_SCOPE_REGISTRY,
@@ -159,6 +160,86 @@ it('refuses to sign an account-only scope bound to an organization', async () =>
   );
   expect(response.status).toBe(400);
   expect(await errorOf(response)).toBe('invalid_grant');
+});
+
+it('logs token scope refusals without third-party client metadata URLs', async () => {
+  const policy = testScopes('gateway:models.read');
+  if (policy === null) throw new Error('missing fixture scope');
+  const scopes = (scope: string) => {
+    if (scope === 'client:refused') {
+      return { ...policy, allowedClients: [], thirdPartySafe: false };
+    }
+    if (scope === 'org:refused') {
+      return { ...policy, allowedClients: ['kilo-cli', 'third_party'], requiresOrgClaim: true };
+    }
+    if (scope === 'account:refused') {
+      return {
+        ...policy,
+        allowedClients: ['kilo-cli', 'third_party'],
+        requiresOrgClaim: false,
+        accountOnly: true,
+      };
+    }
+    return null;
+  };
+  const firstPartyClient = { kind: 'first_party' as const, clientId: 'kilo-cli' };
+  const thirdPartyClients = [
+    { kind: 'third_party' as const, clientId: 'https://client-a.example.com/oauth/metadata.json' },
+    { kind: 'third_party' as const, clientId: 'https://client-b.example.com/oauth/metadata.json' },
+  ];
+  const refusals = [
+    {
+      event: 'uts.token.client_scope_refused',
+      scope: 'client:refused',
+      orgId: null,
+      orgRole: null,
+      error: 'invalid_scope',
+    },
+    {
+      event: 'uts.token.org_scope_refused',
+      scope: 'org:refused',
+      orgId: null,
+      orgRole: null,
+      error: 'invalid_grant',
+    },
+    {
+      event: 'uts.token.account_scope_refused',
+      scope: 'account:refused',
+      orgId: crypto.randomUUID(),
+      orgRole: 'member' as const,
+      error: 'invalid_grant',
+    },
+  ];
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  try {
+    const expected: unknown[] = [];
+    for (const refusal of refusals) {
+      for (const client of [...thirdPartyClients, firstPartyClient]) {
+        const response = await completeMint(
+          oauthDeps(fakeGrants().access, { scopes }),
+          client,
+          crypto.randomUUID(),
+          minted({ scopes: [refusal.scope], orgId: refusal.orgId, orgRole: refusal.orgRole }),
+          null,
+          'refresh_token'
+        );
+        expect(response.status).toBe(400);
+        expect(await errorOf(response)).toBe(refusal.error);
+        expected.push({
+          event: refusal.event,
+          clientKind: client.kind,
+          ...(client.kind === 'first_party' ? { client: client.clientId } : {}),
+        });
+      }
+    }
+    expect(errors).toHaveBeenCalledTimes(expected.length);
+    const logged = errors.mock.calls.map(([line]) => JSON.parse(String(line)));
+    expect(logged).toEqual(expected);
+    const raw = errors.mock.calls.map(([line]) => String(line)).join('\n');
+    for (const client of thirdPartyClients) expect(raw).not.toContain(client.clientId);
+  } finally {
+    errors.mockRestore();
+  }
 });
 
 describe('token endpoint: authorization_code', () => {
@@ -1174,7 +1255,10 @@ describe('authorization endpoint', () => {
   it('accepts the public grant limit and refuses an otherwise valid scope beyond it', async () => {
     const policy = testScopes('gateway:models.read');
     if (policy === null) throw new Error('missing fixture scope');
-    const scopes = Array.from({ length: 49 }, (_, index) => `gateway:permission${index}`);
+    const scopes = Array.from(
+      { length: UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES + 1 },
+      (_, index) => `gateway:permission${index}`
+    );
     const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
     const deps = oauthDeps(grants.access, { handoff: approve, scopes: () => policy });
     const refused = await call(authorizeUrl({ ...base, scope: scopes.join(' ') }), deps);

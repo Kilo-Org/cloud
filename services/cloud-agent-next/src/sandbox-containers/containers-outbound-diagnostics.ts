@@ -18,8 +18,9 @@ export function isWebSocketUpgrade(request: Request): boolean {
 
 /**
  * One line per container outbound WebSocket attempt and its handshake result.
- * The fields stay bounded: the destination host and method, the final status,
- * the elapsed time and the layer that produced the line. The path and query
+ * The fields stay bounded: the destination host is always redacted, alongside
+ * the method, the final status, the elapsed time and the layer that produced
+ * the line. The path and query
  * can hold a join token or an application user id, and a header or body can
  * hold a credential, so none of them is read. A workload can also place a
  * control-plane credential or a network-secret alias in the hostname.
@@ -31,13 +32,12 @@ export function logContainerEgressWebSocketAttempt(input: {
   threw: boolean;
 }): void {
   try {
-    const { hostname } = new URL(input.request.url);
     logger
       .withFields({
         logTag: CONTAINER_EGRESS_WEBSOCKET_ATTEMPT_LOG_TAG,
         // Presence of this line is the proof that the handler ran at all.
         containersOutboundRan: true,
-        host: /kcp\d+\./.test(hostname) ? '[redacted]' : hostname,
+        host: '[redacted]',
         method: input.request.method,
         status: input.status,
         durationMs: input.durationMs,

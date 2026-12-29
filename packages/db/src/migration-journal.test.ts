@@ -70,6 +70,47 @@ describe('migration journal', () => {
     ]);
   });
 
+  it('keeps the external side-effect outbox retention index migration retry-safe', () => {
+    const migrationTag = '0635_external_side_effect_outbox_retention_indexes';
+    const journalPath = path.join(__dirname, 'migrations', 'meta', '_journal.json');
+    const journal = JSON.parse(fs.readFileSync(journalPath, 'utf-8')) as {
+      entries: { idx: number; when: number; tag: string }[];
+    };
+    const entry = journal.entries.find(candidate => candidate.tag === migrationTag);
+    expect(entry).toBeDefined();
+    if (!entry) throw new Error('missing journal entry');
+    const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
+    if (!previous) throw new Error('missing previous journal entry');
+    expect(entry.idx).toBe(635);
+    expect(entry.when).toBeGreaterThan(previous.when);
+
+    const migrationPath = path.join(__dirname, 'migrations', `${migrationTag}.sql`);
+    const statements = fs
+      .readFileSync(migrationPath, 'utf-8')
+      .split('--> statement-breakpoint')
+      .map(statement => statement.trim());
+
+    expect(statements).toEqual([
+      'COMMIT;',
+      'SET statement_timeout = 0;',
+      'SET lock_timeout = 0;',
+      'DROP INDEX CONCURRENTLY IF EXISTS "IDX_external_side_effect_outbox_delivered_purge";',
+      'CREATE INDEX CONCURRENTLY "IDX_external_side_effect_outbox_delivered_purge" ON "external_side_effect_outbox" USING btree ("delivered_at") WHERE "external_side_effect_outbox"."status" = \'delivered\';',
+      'DROP INDEX CONCURRENTLY IF EXISTS "IDX_external_side_effect_outbox_failed_purge";',
+      'CREATE INDEX CONCURRENTLY "IDX_external_side_effect_outbox_failed_purge" ON "external_side_effect_outbox" USING btree ("created_at") WHERE "external_side_effect_outbox"."status" = \'failed\';',
+      'RESET lock_timeout;',
+      'RESET statement_timeout;',
+      'BEGIN;',
+    ]);
+
+    const withoutConcurrent = statements
+      .join('\n')
+      .replace(/DROP INDEX CONCURRENTLY IF EXISTS "[^"]+";/g, '')
+      .replace(/CREATE (?:UNIQUE )?INDEX CONCURRENTLY/g, '');
+    expect(withoutConcurrent).not.toMatch(/CREATE (?:UNIQUE )?INDEX\b/);
+    expect(withoutConcurrent).not.toMatch(/DROP INDEX\b/);
+  });
+
   /**
    * `drizzle-kit check` only looks for id collisions and `generate` diffs against
    * the newest snapshot alone, so both miss a broken chain in the middle. A

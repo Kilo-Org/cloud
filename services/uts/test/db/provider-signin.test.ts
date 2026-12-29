@@ -46,7 +46,7 @@ import {
   sqlStateOf,
   waitForLockWaiters,
 } from './harness';
-import { AuthorityFixture, unavailableSsoAuthority } from './sso-stub';
+import { AuthorityFixture, absentSsoAuthority, unavailableSsoAuthority } from './sso-stub';
 
 /** The in-memory organization authority each store in this file reads. */
 const authorityFixture = new AuthorityFixture();
@@ -1027,7 +1027,12 @@ describe('linking inside a session', () => {
             },
             'email_code',
             undefined,
-            { checkedAccountId: accountId, checkedDomain: 'example.com', required: false },
+            {
+              checkedAccountId: accountId,
+              checkedDomain: 'example.com',
+              required: false,
+              liveAuthority: absentSsoAuthority,
+            },
             null,
             null
           )

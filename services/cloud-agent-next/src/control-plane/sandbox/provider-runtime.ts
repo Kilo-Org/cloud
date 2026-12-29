@@ -274,6 +274,7 @@ export async function runProviderStop(
   let confirmed = false;
   let providerFenced = false;
   let verifiedStopEpoch: number | undefined;
+  let failure: { errorName: string; cause: string } | undefined;
   try {
     const stop = await owners.stop.read();
     const factory = owners.stop.factory();
@@ -309,8 +310,12 @@ export async function runProviderStop(
     );
     // A launch already in flight can reach the provider after a terminal stop reply.
     confirmed = result === 'terminal' && (providerFenced || !launching);
-  } catch {
+  } catch (error) {
     confirmed = false;
+    failure = {
+      errorName: error instanceof Error ? sanitizeDiagnosticToken(error.name) : 'unknown',
+      cause: error instanceof Error ? sanitizeDiagnosticToken(error.message) : 'unknown',
+    };
   }
   logControlDiagnostic('stop_origin', {
     origin: 'ladder',
@@ -318,6 +323,7 @@ export async function runProviderStop(
     allocationId: state.allocationId,
     stopAttempt,
     confirmed,
+    ...failure,
   });
   await platform.enqueue(async () => {
     if (verifiedStopEpoch !== undefined && (await owners.stop.read()).epoch !== verifiedStopEpoch)

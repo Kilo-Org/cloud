@@ -370,7 +370,9 @@
       "linkAnother": "Ku xir bixiye kale",
       "linkAnotherSubtitle": "Wuxuu furayaa bogga akoonnada ku xiran ee kilo.ai",
       "emptyTitle": "Ma jiraan habab soo gelid",
-      "emptyDescription": "Ku xir bixiye si aad ugu soo gasho."
+      "emptyDescription": "Ku xir bixiye si aad ugu soo gasho.",
+      "manageConnectedApps": "Maamul barnaamijyada ku xiran",
+      "manageConnectedAppsSubtitle": "Dib u eeg barnaamijyada dhinac saddexaad ee akoonkaaga ku xiran"
     },
     "providerKeys": {
       "title": "Furayaasha bixiyaha",
@@ -451,7 +453,23 @@
         "loadFailed": "Dejintan lama soo shubi karin.",
         "personalDescriptionEnabled": "Codsiyada ay furayaashaada BYOK, xiriirka ChatGPT ama xiriirka Claude aan u adeegi karin (la xaddiday xawaaraha, qoontada ka baxay, ama fashilaya) waxay ku sii socdaan bixiyeyaasha Kilo ee gaarka ah oo laga qaado kiredit-kaaga Kilo.",
         "personalDescriptionDisabled": "Codsiyada ay furayaashaada BYOK, xiriirka ChatGPT ama xiriirka Claude aan u adeegi karin (la xaddiday xawaaraha, qoontada ka baxay, ama fashilaya) halkii waxay ku fashilmaan iyagoo khalad soo saaraya. Kiredit-kaaga Kilo marnaba looma isticmaalo iyaga."
-      }
+      },
+      "catalogMode": {
+        "title": "Isticmaal aqoonsiyada moodeelka kataloogga Kilo",
+        "enableTitle": "Ma isticmaalaysaa aqoonsiyada moodeelka kataloogga Kilo furaha {{provider}}?",
+        "enableMessage": "Furahu wuxuu u adeegi doonaa moodeellada kataloogga Kilo sida moonshotai/kimi-k2.6, waxaana aqoonsiyada moodeelka ee ka bilaabma {{prefix}} ay joojin doonaan inay la shaqeeyaan isaga. Moodeellada aan aqoonsi kataloog lahayn lagama heli karo furahan.",
+        "enableConfirm": "Isticmaal aqoonsiyada moodeelka kataloogga",
+        "disableTitle": "Ma isticmaalaysaa aqoonsiyada moodeelka bixiyaha furaha {{provider}}?",
+        "disableMessage": "Furahu wuxuu joojin doonaa adeegidda moodeellada kataloogga Kilo, waxaana uu adeegsan doonaa aqoonsiyada moodeelka ee ka bilaabma {{prefix}}.",
+        "disableOrgMessage": "Furahu wuxuu joojin doonaa adeegidda moodeellada kataloogga Kilo, waxaana uu adeegsan doonaa aqoonsiyada moodeelka ee ka bilaabma {{prefix}}. Xaddidaadaha moodeelka iyo bixiyaha ee ururka laguma dabaqi doono codsiyada furahan.",
+        "disableConfirm": "Isticmaal aqoonsiyada moodeelka bixiyaha",
+        "enabled": "Furahu hadda wuxuu u adeegaa aqoonsiyada moodeelka kataloogga Kilo",
+        "disabled": "Furahu hadda wuxuu u adeegaa aqoonsiyada moodeelka bixiyaha"
+      },
+      "priority": "Mudnaanta {{position}}",
+      "moveUp": "Kor u qaad {{provider}}",
+      "moveDown": "Hoos u qaad {{provider}}",
+      "reordered": "{{provider}} waxaa loo raray mudnaanta {{position}} ee {{total}}."
     },
     "dataExport": {
       "title": "Xogtaada",
@@ -1628,6 +1646,47 @@
         "majority": "Aqlabiyad",
         "majorityDescription": "Waxay xannibtaa isku-darka oo kaliya marka aqlabiyadda takhasusleyaashu ay soo sheegto arrin halis daran ah."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Xalli dunaha dib-u-eegista ee la hagaajiyay",
+      "githubSubtitle": "Marka dib-u-eegis dambe uu xaqiijiyo in natiijo Kilo hore la hagaajiyay, xalli dunta dib-u-eegistaas. Tan waxaa ku jira dib-u-eegis gacan ah oo lagu daabaco codsiga isku-daridda. Dunaha leh jawaabo, dunaha ka yimid qorayaal kale, iyo natiijooyin aan caddayn la hubin lahayn way sii furan yihiin.",
+      "gitlabSubtitle": "Marka dib-u-eegis dambe uu xaqiijiyo in natiijo Kilo hore la hagaajiyay, xalli dunta dib-u-eegistaas. Kaliya dib-u-eegisyo otomaatig ah ayaa xalliya dunaha; dib-u-eegis gacan ah ayaa iyaga furan ka dhigta. Dunaha leh jawaabo, dunaha ka yimid qorayaal kale, iyo natiijooyin aan caddayn la hubin lahayn way sii furan yihiin."
+    },
+    "excludedBranches": {
+      "title": "Laamaha saldhigga ee la booday",
+      "hint": "Dib-u-eegaha koodhka si otomaatig ah uma dib-u-eegayo codsiyada PR ee ka yimaada laamahan kayd kasta. Magacyadu waa sax yihiin oo xarfaha waaweyn iyo yaryar waa la kala soocaa.",
+      "fieldLabel": "Magaca laanta",
+      "placeholder": "magaca-laanta",
+      "listLabel": "Laamaha la booday",
+      "add": "Ku dar",
+      "remove": "Ka saar {{branch}}",
+      "emptyTitle": "Ma jiraan laamo la booday",
+      "invalid": "Isticmaal magaca laanta oo ka kooban 1-255 xaraf oo aan lahayn boos bannaan ama xarfo kontorool.",
+      "limit": "Waxaad boodi kartaa ilaa {{max}} laamo dhammaan kaydadka.",
+      "count_one": "{{displayCount}} laan",
+      "count_other": "{{displayCount}} laamo"
+    },
+    "bitbucketOAuth": {
+      "title": "Xiriirka Bitbucket",
+      "attentionTitle": "Gelitaanka Bitbucket wuxuu u baahan yahay fiiro",
+      "attentionOverviewDescription": "Xiriirkan Bitbucket wuxuu u baahan yahay fiiro ka hor inta aan kaydadka la heli karin.",
+      "reconnectDescription": "Xiriirka Bitbucket OAuth ma isticmaali karo aqoonsiga hadda. Ka gooy xiriirka Bitbucket ee Kilo, kadibna mar kale ku xiro OAuth.",
+      "readOnlyTitle": "Isku-daridda ururka ee akhris-kaliya ah",
+      "readOnlyWorkspaceSelection": "Waad arki kartaa xiriirka Bitbucket. Milkiilaha ururka ama maareeyaha biilasha waa inuu doorto goob shaqo ka hor inta aan gelitaanka kaydadka la heli karin.",
+      "readOnlyReconnect": "Waad arki kartaa xiriirka Bitbucket. Milkiilaha ururka ama maareeyaha biilasha waa inuu ka gooyo Bitbucket oo mar kale ku xiro OAuth.",
+      "waitingOtherUserTitle": "Doorashada goobta shaqada waxay sugaysaa isticmaale kale",
+      "waitingOtherUserDescription": "Kaliya isticmaalaha ku xirtay Bitbucket ayaa dooran kara goobta shaqada. Weydii qofkaas inuu dooro ka hor inta aan gelitaanka kaydadka la heli karin.",
+      "noWorkspacesTitle": "Ma jiraan goobo shaqo oo Bitbucket la heli karo",
+      "noWorkspacesDescription": "Ka gooy Bitbucket, kadibna mar kale ku xiro OAuth akoon geli kara goobta shaqada.",
+      "chooseWorkspaceTitle": "Dooro goob shaqo",
+      "chooseWorkspaceDescription": "Dooro goobta shaqada Bitbucket ee ururkan Kilo ay tahay inuu isticmaalo.",
+      "workspaceGroupLabel": "Goobta shaqada Bitbucket",
+      "selectWorkspace": "Dooro goob shaqo",
+      "selectFailed": "Lama dooran karin goobta shaqada Bitbucket. Mar kale isku day.",
+      "manageConnection": "Maamul xiriirka",
+      "disconnectTitle": "Ma ka gooyaa Bitbucket?",
+      "disconnectMessage": "Kilo waxay joojin doontaa dib-u-eegista codsiyada pull ee Bitbucket ee ururkan. Waad mar kale ku xiriiri kartaa wakhti kasta.",
+      "disconnectFailed": "Lama ka gooyn karin Bitbucket. Mar kale isku day."
     }
   },
   "securityAgent": {
@@ -2389,7 +2448,11 @@
       "manualOverrides": "Buug-gudbiyeedka",
       "openSettingsToReview": "Fur Settings si aad dib ugu eegto",
       "profileSelection": "Doorashada astaanta",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Moodeelada bilaashka ah way diyaar yihiin",
+      "eligibilityLimitedDescription": "Hadhaagaaga waa {{balance}}. Cloud Agent wuxuu u baahan yahay ugu yaraan {{minimum}} si uu u isticmaalo dhammaan moodeelada; moodeelada bilaashka ah iyo kuwa key-gaaga adigu keenayo weli way diyaar yihiin.",
+      "limitedAccessModelBlocked": "Moodeelka la doortay wuxuu u baahan yahay lacagta isticmaalka. Dooro moodeel bilaash ah ama BYOK si aad u bilowdo.",
+      "limitedAccessPinnedModelBlocked": "Wakiilkani wuxuu isticmaalaa moodeel lacag ah. Dooro moodeel bilaash ah ama BYOK ama wakiil kale si aad u bilowdo."
     },
     "environment": {
       "loadingEnvironments": "Deegaannada waa la soo rarayaa",
@@ -2477,7 +2540,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fayl ayaa la cusboonaysiiyay.",
       "updatedFileCount": "{{displayCount}} fayl ayaa la cusboonaysiiyay.",
-      "updatedFileCount_other": "{{displayCount}} fayl ayaa la cusboonaysiiyay."
+      "updatedFileCount_other": "{{displayCount}} fayl ayaa la cusboonaysiiyay.",
+      "subtask": "Hawl-hoosaad",
+      "subtaskPrompt": "Tilmaan: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "qalabka {{label}}, {{status}}",
@@ -2624,7 +2689,13 @@
         "header": "Cinwaan",
         "question": "Su'aal",
         "options": "Xulashooyin"
-      }
+      },
+      "fileDiagnostics": "Baaritaanka ciladaha faylka",
+      "diagnosticError": "Cilad",
+      "loadingFullOutput": "Horudhac ayaa la muujinayaa. Wax soo saarka buuxa waa la soo shubayaa…",
+      "fullOutputUnavailable": "Wax soo saarka buuxa hadda lama heli karo. Horudhac ayaa la muujinayaa.",
+      "fullOutputTooLarge": "Wax soo saarka buuxa aad buu u weyn yahay si halkan loogu muujiyo. Horudhac ayaa la muujinayaa.",
+      "fullOutputFailed": "Wax soo saarka buuxa lama soo shubi karin. Horudhac ayaa la muujinayaa."
     },
     "messageErrorBoundary": {
       "failedToRender": "Nuxurka lama soo bandhigi karin."
@@ -3091,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Natiijada waa la gaabiyay."
+    },
+    "runtimeContinuation": {
+      "title": "Si otomaatig ah ayaa loo sii waday",
+      "interrupted": "Jawaabtii hore waa dhexda laga joojiyay.",
+      "restarted": "Seerfarku waa dib u bilowday intii wakiilku shaqaynayay.",
+      "output-limit": "Jawaabtu waxay gaadhay xadka token-ka soo-saarka."
     }
   },
   "bootstrap": {
@@ -3307,7 +3384,51 @@
     "productsUnavailablePlay": "Alaabooyinka Google Play ma heli karo",
     "purchaseDifferentAccountPlay": "Iibsashadan Google Play kuma xirna akoontigaaga Kilo. Ku soo gal Google Account-ka loo adeegsaday iibsashada, ka dibna mar kale isku day.",
     "purchaseMissingPurchaseToken": "Iibsashada Google Play-ga kuma jirin purchase token.",
-    "shareReferral": "Wadaag tixraaca"
+    "shareReferral": "Wadaag tixraaca",
+    "referrals": {
+      "appliedBonusValue": "Qiimaha boonuska la dabaqay",
+      "appliedRewards": "Abaalmarinnada la dabaqay",
+      "eligibilityActiveDescription": "Hadda waad wadaagi kartaa. Abaalmarinnada la kasbaday waxay sugayaan ilaa soo-saarka aasaasiga ah ee bishii ee Kilo Pass-kaaga gaarka ah ee xiga ee u qalma, ka dibna abaalmarinta ugu da'da weyn ee sugaysa si toos ah ayay u dabaqaysaa.",
+      "eligibilityActiveTitle": "Diyaar u ah soo-saarkaaga bishii ee xiga ee u qalma.",
+      "eligibilityInactiveDescription": "Waad sii wadan kartaa wadaagga. Abaalmarinnada la kasbaday waxay sugayaan ilaa la abuurado soo-saarka aasaasiga ah ee bishii ee Kilo Pass-kaaga gaarka ah ee u qalma, ka dibna abaalmarinta ugu da'da weyn ee sugaysa si toos ah ayay u dabaqaysaa.",
+      "eligibilityInactiveTitle": "Abaalmarinnadu waxay sugayaan ilaa Kilo Pass-kaaga bishii uu shaqo bilaabo.",
+      "eligibilityLabel": "U-qalmitaanka",
+      "eligibilityNoPassDescription": "Abaalmarin kastaa si toos ah ayay u dabaqaysaa boonuskaaga kireditka bishii ee xiga ee u qalma marka aad haysato Kilo Pass bishii firfircoon.",
+      "eligibilityNoPassTitle": "Isticmaale kasta oo Kilo ah wuu tixraaci karaa — abaalmarin waxay u baahan tahay Kilo Pass firfircoon.",
+      "eligibilityPausedDescription": "Qorshayaasha la joojinayo ama la hakiyay waxay abaalmarinnada la kasbaday ku hayaan sugitaan ilaa Kilo Pass-ka bishii uu dib u bilaabo ama uu cusboonaysiiyo isagoo leh soo-saar aasaasi ah oo u qalma, ka dibna abaalmarinta ugu da'da weyn ee sugaysa si toos ah ayay u dabaqaysaa.",
+      "eligibilityPausedTitle": "Abaalmarinnadu waxay sugayaan soo-saarkaaga bishii ee xiga ee u qalma.",
+      "eligibilityYearlyDescription": "Waad sii wadan kartaa wadaagga iyo kasbashada. Abaalmarinnada sugaysa waxay si toos ah u dabaqayaan oo kaliya soo-saar bishii Kilo Pass ah oo mustaqbalka ah oo u qalma.",
+      "eligibilityYearlyTitle": "Qorshayaasha sannadlaha ah weli ma dabaqi karaan abaalmarinnada tixraaca.",
+      "errorTitle": "Abaalmarinnada tixraaca lama soo dejin karin",
+      "historyLabel": "Taariikhda abaalmarinnada",
+      "loadingLabel": "Waxaa la soo dejinayaa abaalmarinnada tixraaca Kilo Pass",
+      "noRewardsDescription": "La wadaag xiriirkaaga tixraaca Kilo Pass si aad u kasbato boonus bishii mustaqbalka ah oo sugaya ilaa uu si toos ah u dabaqo.",
+      "noRewardsTitle": "Weli ma jiraan abaalmarinno tixraac ah",
+      "pendingBonusValue": "Qiimaha boonuska sugaya",
+      "pendingRewards": "Abaalmarinnada sugaya",
+      "referrerCapReachedDescription": "{{granted}} ka mid ah {{limit}} abaalmarinnada tixraacaha ayaa la bixiyay. Waad sii wadan kartaa wadaagga — tixraacayaasha u qalma waxay weli kasban karaan abaalmarintooda, laakiin ma kasban doontid abaalmarin tixraaceed kale.",
+      "referrerCapReachedTitle": "Xadka abaalmarinta tixraaca ayaa la gaaray",
+      "referrerRewardsGranted": "Abaalmarinnada tixraacaha ee la bixiyay",
+      "referrerRewardsGrantedValue": "{{granted}} ka mid ah {{limit}}",
+      "rewardApplied": "La dabaqay {{date}}",
+      "rewardEarned": "La kasbaday {{date}}",
+      "rewardExpires": "Wuxuu dhammaanayaa {{date}}",
+      "rewardReviewRequired": "Dib-u-eegis taageero ayaa loo baahan yahay ka hor inta aan abaalmarintan la beddelin.",
+      "roleReferee": "Tixraaca aad isticmaashay",
+      "roleReferrer": "Tixraaca aad wadaagtay",
+      "rowTitle": "Abaalmarinnada tixraaca",
+      "statusApplied": "La dabaqay",
+      "statusCanceled": "Abaalmarinta waa la joojiyay",
+      "statusExpired": "Abaalmarin dhamaatay",
+      "statusPending": "Sugaya soo-saarka",
+      "statusReviewRequired": "Dib-u-eegis ayaa loo baahan yahay",
+      "statusReversed": "La rogay",
+      "summaryLabel": "Soo-koobka abaalmarinta",
+      "tierUnknown": "Qorshaha Kilo Pass",
+      "title": "Tixraaca Kilo Pass",
+      "totalBonusValue": "Wadarta qiimaha boonuska",
+      "totalRewards": "Wadarta abaalmarinnada"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -5049,7 +5170,28 @@
     },
     "topProjects": "Mashaariicda ugu badan",
     "topUsers": "Isticmaalayaasha ugu badan",
-    "unattributed": "Aan la qoondayn"
+    "unattributed": "Aan la qoondayn",
+    "activeUsers": "Isticmaalayaasha firfircoon",
+    "activeBots": "Botyada firfircoon",
+    "activeBotsCount_one": "+ {{displayCount}} botka",
+    "activeBotsCount_other": "+ {{displayCount}} botyo",
+    "featureAdoption": {
+      "title": "Qaadashada astaamaha",
+      "description": "Daawo astaamaha ururka ee la habeeyay ama la isticmaalay.",
+      "featuresAdopted": "astaamo la qaatay",
+      "progressA11y": "{{percent}}% astaamaha la qaatay",
+      "emptyTitle": "Weli ma jiro xog qaadashada astaamaha",
+      "emptyDescription": "Faahfaahinta qaadashada waxay soo muuqdaan marka ururku habeeyo ama isticmaalo astaan Enterprise ah.",
+      "notEnabled": "Lama hawlgelin",
+      "notUsed": "Lama isticmaalin",
+      "sourceControlTitle": "Kontoroolka isha",
+      "sourceControlDescription": "Ku xir GitHub ama GitLab si aad kaydka iyo socodka shaqada horumarinta u keento Kilo.",
+      "codeReviewerDescription": "Dib-u-eegis uu AI caawiyo ku samee codsiyada la jiidayo ama codsiyada la isku darayo.",
+      "securityAgentDescription": "La soco kaydka si aad u ogaato Natiijooyinka Amniga iyo fursadaha hagaajinta.",
+      "teamWorkflowTitle": "Socodka shaqada kooxda",
+      "teamWorkflowDescription": "Ku xir Slack, Discord, ama Linear si aad Kilo ugu keento socodka shaqada kooxdaada.",
+      "cloudAgentDescription": "Bilow fadhi Cloud Agent oo loogu talagalay shaqada horumarinta ururka."
+    }
   },
   "integrations": {
     "title": "Isku-xidhka",
@@ -5182,7 +5324,10 @@
         "authHeaderRequired": "Geli magaca madaxa.",
         "authSecretRequired": "Geli sirta la wadaago.",
         "authSecretTooShort": "Isticmaal ugu yaraan 16 xaraf."
-      }
+      },
+      "skipIfRunning": "Ka bood haddii socod hore uu weli socdo",
+      "skipIfRunningDescriptionWebhook": "Codsiyada wicitaanka web waa la xaqiijiyaa oo la boodaa inta socodku socdo.",
+      "skipIfRunningDescriptionScheduled": "Socodyada jadwalaysan waa la boodaa ilaa socodka hadda uu dhammaado."
     }
   },
   "sessionShare": {

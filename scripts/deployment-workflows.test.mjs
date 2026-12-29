@@ -256,6 +256,7 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
     'kilo-app-ci.yml:mobile-test-result',
     'extension-ci.yml:e2e-chrome',
     'kilo-mcp-catalog.yml:catalog-pr-result',
+    'ci.yml:deploy-gate',
   ]);
   const fastAggregatorRunner =
     "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || 'ubuntu-latest' }}";
@@ -427,7 +428,7 @@ test('Cloud Agent source maps still upload when a sibling matrix deployment fail
   const dir = mkdtempSync(join(tmpdir(), 'sentry-matrix-'));
   try {
     const output = join(dir, 'output');
-    const check = artifacts => {
+    const check = (artifacts, admission = '') => {
       writeFileSync(output, '');
       const result = spawnSync(
         'bash',
@@ -436,6 +437,7 @@ test('Cloud Agent source maps still upload when a sibling matrix deployment fail
           env: {
             ...process.env,
             ARTIFACTS: JSON.stringify({ artifacts }),
+            ADMISSION: admission,
             GITHUB_RUN_ATTEMPT: '2',
             GITHUB_RUN_ID: '23',
             GITHUB_REPOSITORY: 'Kilo-Org/cloud',
@@ -444,7 +446,14 @@ test('Cloud Agent source maps still upload when a sibling matrix deployment fail
         }
       );
       assert.equal(result.status, 0, result.stderr.toString());
-      return readFileSync(output, 'utf8').match(/^artifact_id=(\d+)\n$/)?.[1] ?? '';
+      const id = readFileSync(output, 'utf8').match(/^artifact_id=(\d+)\n$/)?.[1] ?? '';
+      if (!id) {
+        assert.match(
+          result.stdout.toString(),
+          admission ? /re-run all jobs/ : /rerun the Cloud Agent deploy leg/
+        );
+      }
+      return id;
     };
     const earlier = { name: 'cloud-agent-sentry-1', id: 120, expired: false };
     const current = { name: 'cloud-agent-sentry-2', id: 127, expired: false };
@@ -452,6 +461,7 @@ test('Cloud Agent source maps still upload when a sibling matrix deployment fail
     assert.equal(selected, '127', 'the successful Cloud Agent leg can upload its own maps');
     const absent = check([earlier]);
     assert.equal(absent, '', 'an earlier run attempt is not a handoff for this one');
+    assert.equal(check([earlier], 'admitted'), '');
     for (const step of [checkout, bundle, consume]) {
       const stepRuns = artifact_id =>
         evaluateExpression(step.if, { steps: { handoff: { outputs: { artifact_id } } } });
@@ -1006,6 +1016,135 @@ test('deploy jobs use the pinned Blacksmith checkout and keep its required optio
   });
 });
 
+test('firewall verifier retries bounded setup once before requesting credentials', () => {
+  const verifyJob = workflow('check-vercel-firewall-rules').jobs.verify;
+  const { steps, permissions } = verifyJob;
+  assert.deepEqual(permissions, { contents: 'read', 'id-token': 'write' });
+  assert.equal(verifyJob['timeout-minutes'], 8);
+  const checkout = steps.filter(step => step.uses?.includes('/checkout@'));
+  const setup = steps.filter(step => step.uses?.includes('/setup-node@'));
+  for (const step of checkout) {
+    assert.equal(step.uses, blacksmithCheckout);
+    assert.deepEqual(step.with, { ref: 'main', 'fetch-depth': 1, 'persist-credentials': false });
+    assert.equal(step.env.BLACKSMITH_VM_ID, '');
+  }
+  for (const pair of [checkout, setup]) {
+    assert.equal(pair.length, 2);
+    assert.equal(pair[0].uses, pair[1].uses);
+    assert.deepEqual(pair[0].with, pair[1].with);
+    assert.equal(pair[0]['continue-on-error'], true);
+    for (const step of pair) assert.equal(step['timeout-minutes'], 1);
+  }
+  // Worst passing path (~532s if every retry and request runs to its limit)
+  // exceeds the 480s job limit and then fails closed as cancelled; what must
+  // always fit is the retry itself: two attempts at 60s plus stop grace.
+  const jobSeconds = verifyJob['timeout-minutes'] * 60;
+  const retryWorstSeconds = checkout.reduce(
+    (sum, step) => sum + step['timeout-minutes'] * 60 + 10,
+    0
+  );
+  assert.ok(
+    retryWorstSeconds < jobSeconds,
+    `checkout retry worst case ${retryWorstSeconds}s fits the ${jobSeconds}s job limit`
+  );
+  const manifest = steps.find(step => step.env?.SOURCE_SHA);
+  const exchange = steps.find(step => step.uses === './.github/actions/vercel-oidc-token');
+  const verify = steps.find(step => step.env?.MANIFEST_PATH);
+  const report = steps.find(step => step.name === 'Report failed verifier checkout');
+  const normal = [checkout[0], setup[0], manifest, exchange, verify];
+  for (const [failures, expected, shouldFail] of [
+    [[], normal, false],
+    [[checkout[0], setup[0]], [...checkout, ...setup, manifest, exchange, verify], false],
+    [checkout, [...checkout, report], true],
+    [setup, [checkout[0], ...setup], true],
+    [[manifest], normal.slice(0, 3), true],
+    [[exchange], normal.slice(0, 4), true],
+    [[verify], normal, true],
+  ]) {
+    const outcomes = {};
+    let failed = false;
+    const calls = [];
+    for (const step of steps) {
+      if (failed && !step.if?.includes('failure()')) continue;
+      if (step.if && !runInNewContext(step.if, { steps: outcomes, failure: () => failed }))
+        continue;
+      calls.push(step);
+      const failure = failures.includes(step);
+      if (step.id) outcomes[step.id] = { outcome: failure ? 'failure' : 'success' };
+      if (failure && !step['continue-on-error']) failed = true;
+    }
+    assert.deepEqual(calls, expected);
+    assert.equal(failed, shouldFail);
+  }
+  const result = spawnSync('bash', ['-e', '-c', report.run], { encoding: 'utf8' });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /::error::.*trusted main firewall verifier after two attempts/);
+});
+
+test('firewall manifest fetch retries network errors but reads candidate data only once', () => {
+  const step = workflow('check-vercel-firewall-rules').jobs.verify.steps.find(
+    s => s.env?.SOURCE_SHA
+  );
+  assert.equal(step.env.SOURCE_SHA, '${{ inputs.source_sha }}');
+  assert.equal(step['timeout-minutes'], 1);
+  const sha = 'a'.repeat(40);
+  const dir = mkdtempSync(join(tmpdir(), 'firewall-fetch-'));
+  const fetch = `--kill-after=5s 20s git fetch --depth=1 origin ${sha}`;
+  const show = `show ${sha}:packages/web-shared/src/lib/vercel-firewall-rules.json`;
+  try {
+    for (const [mode, status, expected] of [
+      ['ok', 0, [fetch, show]],
+      ['timeout', 0, [fetch, fetch, show]],
+      ['unavailable', 1, [fetch, fetch]],
+      ['missing', 1, [fetch, show]],
+      ['invalid', 1, []],
+    ]) {
+      const result = spawnSync(
+        'bash',
+        [
+          '-eo',
+          'pipefail',
+          '-c',
+          `
+        timeout() {
+          echo "$*"
+          if [[ "$MODE" == timeout && "$attempt" == 1 ]]; then return 124; fi
+          [[ "$MODE" != unavailable ]]
+        }
+        git() {
+          echo "$*" >&3
+          [[ "$MODE" != missing ]] || return 1
+          echo '{"rules":[]}'
+        }
+        exec 3>&1
+        ${step.run}
+      `,
+        ],
+        {
+          cwd: dir,
+          encoding: 'utf8',
+          env: {
+            PATH: process.env.PATH,
+            SOURCE_SHA: mode === 'invalid' ? 'main' : sha,
+            MODE: mode,
+            RUNNER_TEMP: dir,
+          },
+        }
+      );
+      assert.equal(result.status, status, mode + result.stderr);
+      assert.deepEqual(result.stdout.trim().split('\n').filter(Boolean), expected, mode);
+      if (mode === 'unavailable') assert.match(result.stderr, /::error::.*after two attempts/);
+      if (!status)
+        assert.equal(
+          readFileSync(join(dir, 'vercel-firewall-rules.json'), 'utf8'),
+          '{"rules":[]}\n'
+        );
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('change-detection gates keep blobs lazy with shallow CI checkouts', () => {
   // The deployment gates diff a candidate against a base the run does not own,
   // so they need every commit and keep the mirror off to stay within budget: a
@@ -1123,11 +1262,24 @@ test('deploy gate replaces the success-only lookup outside legacy modes and rech
     check.run,
     /if \[ "\$DEPLOY_GATE_PATH" = legacy \]; then\s+if ! target_sha=\$\(find_latest_successful_main_push ci\.yml HEAD\)/
   );
-  assert.match(check.run, /elif target_sha=\$\(run_deploy_gate latest\)/);
-  assert.match(check.run, /run_deploy_gate require --sha "\$target_sha" --baseline "\$base_sha"/);
-  assert.match(check.run, /node scripts\/ci\/deploy-candidate\.mjs "\$@"/);
-  assert.match(check.run, /gate_status" -ne 1/);
+  assert.equal(
+    gate.on.workflow_call.outputs.admission.value,
+    '${{ jobs.check.outputs.admission }}'
+  );
+  assert.equal(gate.jobs.check.outputs.admission, '${{ steps.changes.outputs.admission }}');
 });
+
+const productionRef = 'Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main';
+const deploymentContext = {
+  GITHUB_REPOSITORY: 'Kilo-Org/cloud',
+  GITHUB_REF: 'refs/heads/main',
+  GITHUB_WORKFLOW_REF: productionRef,
+  GITHUB_RUN_ID: '123456789012',
+  GITHUB_RUN_ATTEMPT: '2',
+  GITHUB_WORKFLOW_SHA: 'c'.repeat(40),
+  GITHUB_SHA: 'c'.repeat(40),
+  GITHUB_EVENT_NAME: 'schedule',
+};
 
 const gatedJobs = [
   production.jobs['db-gate'],
@@ -1147,16 +1299,18 @@ const modeCases = [
   ['SHADOW', null],
   ['Shadow', null],
   ['ENFORCE', null],
+  ['Enforce', null],
+  [' enforce', null],
   ['Hold', null],
   ['off ', null],
   ['shadow\n', null],
 ];
-function runClassifier(mode, value, expected, directory, output) {
+function runClassifier(mode, value, expected, directory, output, admission = '') {
   writeFileSync(output, '');
   const result = spawnSync('/bin/bash', ['-eo', 'pipefail', '-c', mode.run], {
     cwd: directory,
     encoding: 'utf8',
-    env: { PATH: '', GITHUB_OUTPUT: output, CI_DEPLOY_GATE: value },
+    env: { PATH: '', GITHUB_OUTPUT: output, CI_DEPLOY_GATE: value, ADMISSION: admission },
   });
   assert.equal(result.status, expected === null ? 1 : 0, `${value}: ${result.stderr}`);
   const actual = readFileSync(output, 'utf8');
@@ -1197,6 +1351,24 @@ test('deploy gate legacy differential and invalid cases execute every classifier
   }
 });
 
+test('inline production admission cannot fall back to legacy after selection', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'inline-admission-'));
+  const output = join(dir, 'output');
+  try {
+    for (const id of ['db-gate', 'deploy-github-app-relay', 'record-deployment']) {
+      const [classifier] = production.jobs[id].steps;
+      assert.equal(classifier.id, 'deploy_gate_mode', id);
+      assert.equal(classifier.env.ADMISSION, '${{ needs.check-changes.outputs.admission }}', id);
+      for (const [mode, expected] of modeCases) {
+        runClassifier(classifier, mode, expected, dir, output);
+        runClassifier(classifier, mode, mode === 'enforce' ? 'on' : null, dir, output, 'supplied');
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('deploy gate reads only Actions and contents before any candidate checkout or execution', () => {
   for (const job of gatedJobs) {
     const manual = job === workers.jobs['admit-manual'];
@@ -1218,13 +1390,17 @@ test('deploy gate reads only Actions and contents before any candidate checkout 
         'Classify deploy gate mode',
         ...(!manual ? ['Check reader destination'] : []),
         'Checkout trusted deploy gate reader',
-        ...(manual ? ['Select CI-green commit'] : []),
       ]
     );
     const checkout = steps.find(step => step.name === 'Checkout trusted deploy gate reader');
     assert.equal(checkout.uses, blacksmithCheckout);
     assert.equal(checkout.with.ref, '${{ github.sha }}');
-    assert.deepEqual(steps[start].env, { CI_DEPLOY_GATE: '${{ vars.CI_DEPLOY_GATE }}' });
+    assert.deepEqual(steps[start].env, {
+      CI_DEPLOY_GATE: '${{ vars.CI_DEPLOY_GATE }}',
+      ADMISSION: manual
+        ? '${{ inputs.admission }}'
+        : '${{ needs.check-changes.outputs.admission }}',
+    });
     if (!manual) {
       assert.equal(steps[end + 1].with.ref, steps[end].with.sha);
       const persist = steps[end + 1].with['persist-credentials'];
@@ -1240,18 +1416,76 @@ test('deploy gate reads only Actions and contents before any candidate checkout 
   }
 });
 
-test('deploy gate selector distinguishes explicit holds from a crashed reader in both phases', () => {
+test('quiet scheduled entries leave all production and mobile consumers skipped', () => {
+  for (const [doc, entry, outputs] of [
+    [
+      production,
+      'check-changes',
+      {
+        should_deploy: 'false',
+        github_app_relay_changed: 'false',
+        has_env_manifest: 'false',
+        github_egress_changed: 'false',
+      },
+    ],
+    [workflow('kilo-app-release'), 'check-changes', {}],
+  ]) {
+    const needs = Object.fromEntries(
+      Object.keys(doc.jobs).map(name => [
+        name,
+        name === entry ? { result: 'success', outputs } : { result: 'skipped', outputs: {} },
+      ])
+    );
+    for (const [name, job] of Object.entries(doc.jobs)) {
+      if (name === entry) continue;
+      const dependencies = Object.fromEntries([job.needs].flat().map(key => [key, needs[key]]));
+      const run = evaluateJobCondition(job.if.replace(/^\$\{\{|\}\}$/g, ''), {
+        needs: dependencies,
+        cancelled: false,
+        vars: { BYOC_PROXY_RELEASE_ENABLED: 'true', ENV_SYNC_VERCEL_OIDC_POLICY_ID: 'configured' },
+        github: { repository: 'Kilo-Org/cloud', ref: 'refs/heads/main', event_name: 'schedule' },
+      });
+      assert.equal(run, false, doc.name + '/' + name);
+    }
+  }
+});
+
+function installHoldFilter(dir) {
+  mkdirSync(join(dir, 'scripts/ci'), { recursive: true });
+  writeFileSync(
+    join(dir, 'scripts/ci/deploy-hold.jq'),
+    readFileSync(new URL('./ci/deploy-hold.jq', import.meta.url))
+  );
+}
+
+test('scheduled entry skips explicit holds; manual entry skips only no-new-admitted-commit', () => {
   const script = gate.jobs.check.steps.find(step => step.id === 'changes').run;
   const dir = mkdtempSync(join(tmpdir(), 'selector-'));
-  const sha = 'a'.repeat(40);
-  const output = join(dir, 'output');
+  const sha = 'a'.repeat(40),
+    base = 'b'.repeat(40),
+    output = join(dir, 'output');
+  const cases = [
+    'deploy-gate-hold',
+    'verdict-pending',
+    'newer-or-equal-main-run-is-red',
+    'no-new-admitted-commit',
+    'no-admitted-sha-on-main-first-parent-chain',
+  ];
   try {
-    for (const phase of ['latest', 'require']) {
-      for (const [failure, expected] of [
-        ['hold', 0],
-        ['crash', 1],
-        ['error', 1],
-        ['missing', 1],
+    installHoldFilter(dir);
+    for (const event of ['schedule', 'workflow_dispatch'])
+      for (const answer of [
+        ...cases,
+        'unknown-reason',
+        'multiline-sha',
+        'malformed-noop',
+        'recover',
+        'crash',
+        'error',
+        'invalid',
+        'wrong-exit',
+        'unexpected',
+        'admit',
       ]) {
         writeFileSync(output, '');
         const result = spawnSync(
@@ -1261,18 +1495,28 @@ test('deploy gate selector distinguishes explicit holds from a crashed reader in
             'pipefail',
             '-c',
             `
-          git() { if [ "$1" = hash-object ]; then echo empty; fi; return 0; }
-          gh() { if [[ "$2" = */statuses* ]]; then echo success; else printf '1\\t%s\\n' "$SHA"; fi; }
-          node() {
-            if [ "$2" != "$PHASE" ]; then echo "$SHA"; return; fi
-            case "$FAILURE" in
-              hold) echo 'held: github-api-request-limit' >&2; return 1 ;;
-              crash) echo 'Error: Cannot find module' >&2; return 1 ;;
-              error) echo 'error: github-api-status-502' >&2; return 2 ;;
-              missing) return 127 ;;
-            esac
-          }
-          ${script}`,
+        sleep(){ :; }
+        git(){ case "$1" in hash-object) echo empty;;diff) return 1;;esac;return 0; }
+        gh(){ if [[ "$2" = */statuses* ]];then echo success;else printf '1\\t%s\\n' "$BASE";fi; }
+        node(){
+          if [[ "$1" == -e ]]; then echo false;return;fi
+          [[ "$2" == --entry ]] || return 99
+          [[ "$*" == "scripts/ci/deploy-candidate.mjs --entry latest --baseline $BASE" ]] || return 99
+          echo call >&2
+          case "$ANSWER" in
+            admit) echo "$SHA";return;;
+            recover) if [[ "$attempt" == 3 ]];then echo "$SHA";return 0;fi;return 2;;
+            crash) echo 'held: main-run-pending' >&2;return 1;;
+            error) echo 'error: github-api-status-502' >&2;return 2;;
+            wrong-exit) echo '{"kind":"held","reason":"verdict-pending","sha":"${sha}"}';return 2;;
+            multiline-sha) echo '{"kind":"held","reason":"verdict-pending","sha":"\\n${sha}"}';return 1;;
+            malformed-noop) echo '{"kind":"held","reason":"no-new-admitted-commit","sha":"${sha}"';return 1;;
+            invalid) echo '{"kind":"error"}';return 1;;
+            unexpected) return 127;;
+            *) printf '{"kind":"held","reason":"%s","sha":"%s"}' "$ANSWER" "$SHA";return 1;;
+          esac
+        }
+        ${script}`,
           ],
           {
             cwd: dir,
@@ -1281,27 +1525,585 @@ test('deploy gate selector distinguishes explicit holds from a crashed reader in
               PATH: process.env.PATH,
               CI_DEPLOY_GATE: 'enforce',
               DEPLOY_GATE_PATH: 'on',
+              ...deploymentContext,
+              GITHUB_EVENT_NAME: event,
               SHA: sha,
-              GITHUB_REPOSITORY: 'example/repo',
+              BASE: base,
+              ANSWER: answer,
+              GITHUB_REPOSITORY: 'Kilo-Org/cloud',
               GITHUB_OUTPUT: output,
               GITHUB_STEP_SUMMARY: join(dir, 'summary'),
               WORKFLOW_FILE: 'deploy-production.yml',
-              PHASE: phase,
-              FAILURE: failure,
             },
           }
         );
-        assert.equal(result.status, expected, `${phase}/${failure}: ${result.stderr}`);
-        if (failure === 'error') assert.match(result.stderr, /error: github-api-status-502/);
-        if (failure === 'crash') assert.match(result.stderr, /Error: Cannot find module/);
-        const values = readFileSync(output, 'utf8');
-        assert.equal(values.includes('should_deploy=false'), failure === 'hold');
-        assert.ok(!values.includes('should_deploy=true'));
+        const admitted = ['recover', 'admit'].includes(answer);
+        const skip =
+          (event === 'schedule' && cases.includes(answer)) ||
+          (event === 'workflow_dispatch' && answer === 'no-new-admitted-commit');
+        const attempts = ['recover', 'error', 'wrong-exit'].includes(answer) ? 3 : 1;
+        assert.equal(
+          result.stderr.split('\n').filter(line => line === 'call').length,
+          attempts,
+          answer
+        );
+        assert.equal(
+          result.status,
+          skip || admitted ? 0 : 1,
+          [event, answer, result.stderr].join('/')
+        );
+        const values = Object.fromEntries(
+          readFileSync(output, 'utf8')
+            .trim()
+            .split('\n')
+            .filter(Boolean)
+            .map(line => line.split('='))
+        );
+        assert.equal(
+          values.admission,
+          admitted ? 'v1:' + deploymentContext.GITHUB_SHA + ':123456789012:2:' + sha : undefined
+        );
+        if (skip)
+          assert.deepEqual(values, {
+            should_deploy: 'false',
+            github_app_relay_changed: 'false',
+            has_env_manifest: 'false',
+            github_egress_changed: 'false',
+          });
+        else assert.equal(values.should_deploy, admitted ? 'true' : undefined);
       }
-    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('the local release admission helper requires every context field and the exact tuple', () => {
+  const helper = fileURLToPath(
+    new URL('../.github/actions/require-deploy-gate/validate-release.sh', import.meta.url)
+  );
+  const sha = 'a'.repeat(40);
+  const env = {
+    ...deploymentContext,
+    CI_DEPLOY_GATE: 'enforce',
+    ADMISSION: 'v1:' + deploymentContext.GITHUB_SHA + ':123456789012:2:' + sha,
+    INPUT_SHA: sha,
+    BOUND_SHA: sha,
+  };
+  const run = override =>
+    spawnSync('/bin/bash', [helper], { env: { ...env, ...override }, encoding: 'utf8' });
+  assert.equal(run({}).status, 0);
+  assert.equal(run({ GITHUB_EVENT_NAME: 'workflow_dispatch' }).status, 0);
+  for (const field of Object.keys(env))
+    for (const value of [undefined, '', 'bad'])
+      assert.notEqual(run({ [field]: value }).status, 0, field);
+  for (const value of ['0', '00', '-1', '1a']) {
+    assert.notEqual(
+      run({ GITHUB_RUN_ATTEMPT: value, ADMISSION: env.ADMISSION.replace(':2:', ':' + value + ':') })
+        .status,
+      0
+    );
+    assert.notEqual(
+      run({ GITHUB_RUN_ID: value, ADMISSION: env.ADMISSION.replace('123456789012', value) }).status,
+      0
+    );
+  }
+});
+
+function withReleaseReplay(replay) {
+  const dir = mkdtempSync(join(tmpdir(), 'release-admission-'));
+  const root = join(dir, '.deploy-gate-trusted');
+  const output = join(dir, 'output');
+  const calls = join(dir, 'calls');
+  const target = 'a'.repeat(40);
+  const other = 'b'.repeat(40);
+  const action = load(
+    readFileSync(
+      new URL('../.github/actions/require-deploy-gate/action.yml', import.meta.url),
+      'utf8'
+    )
+  );
+  const [reader] = action.runs.steps;
+  const gitEnv = {
+    PATH: process.env.PATH,
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_SYSTEM: '/dev/null',
+    GIT_AUTHOR_DATE: '2025-01-01T00:00:00Z',
+    GIT_COMMITTER_DATE: '2025-01-01T00:00:00Z',
+  };
+  function checkout(cwd) {
+    const git = (...args) =>
+      execFileSync('git', args, { cwd, env: gitEnv, encoding: 'utf8' }).trim();
+    mkdirSync(join(cwd, 'scripts/ci'), { recursive: true });
+    git('init', '-q');
+    git(
+      '-c',
+      'user.name=test',
+      '-c',
+      'user.email=test@example.com',
+      'commit',
+      '-qm',
+      'trusted',
+      '--allow-empty'
+    );
+    writeFileSync(
+      join(cwd, 'scripts/ci/deploy-candidate.mjs'),
+      `
+      import {appendFileSync} from 'node:fs';
+      appendFileSync(process.env.CALLS,process.argv.slice(2).join(' ')+'\\n');
+      console.log(process.env.ANSWER);
+      process.exitCode=Number(process.env.STATUS);
+    `
+    );
+    return git('rev-parse', 'HEAD');
+  }
+  try {
+    const head = checkout(dir);
+    installHoldFilter(dir);
+    const runner = {
+      ...gitEnv,
+      ...deploymentContext,
+      GITHUB_SHA: head,
+      GITHUB_WORKFLOW_SHA: head,
+      GITHUB_WORKSPACE: dir,
+      GITHUB_ACTION_PATH: join(root, '.github/actions/require-deploy-gate'),
+      GITHUB_OUTPUT: output,
+      GITHUB_STEP_SUMMARY: join(dir, 'summary'),
+      CALLS: calls,
+      WORKFLOW_FILE: 'deploy-production.yml',
+      STATUS: '0',
+      ANSWER: target,
+    };
+    const vars = {
+      CI_DEPLOY_GATE: 'enforce',
+      BYOC_PROXY_RELEASE_ENABLED: 'true',
+      ENV_SYNC_VERCEL_OIDC_POLICY_ID: 'fixture',
+      VERCEL_ORG_ID: 'fixture',
+    };
+    const github = {
+      repository: 'Kilo-Org/cloud',
+      repository_owner: 'Kilo-Org',
+      ref: runner.GITHUB_REF,
+      workflow_ref: productionRef,
+      event_name: 'schedule',
+      sha: head,
+      token: 'fixture',
+      event: {},
+    };
+    const run = (source, env = {}) => {
+      writeFileSync(output, '');
+      return spawnSync('bash', ['-eo', 'pipefail', '-c', source], {
+        cwd: dir,
+        env: { ...runner, ...env },
+        encoding: 'utf8',
+      });
+    };
+    const data = () =>
+      Object.fromEntries(
+        readFileSync(output, 'utf8')
+          .trim()
+          .split('\n')
+          .filter(Boolean)
+          .map(line => line.split('='))
+      );
+    const resolve = (value, context) =>
+      typeof value === 'string' && value.startsWith('${{')
+        ? evaluateExpression(value.slice(3, -2), context)
+        : value;
+    const fields = (values, context) =>
+      Object.fromEntries(Object.entries(values).map(([k, v]) => [k, resolve(v, context)]));
+    const defaults = inputs =>
+      Object.fromEntries(Object.entries(inputs).map(([k, v]) => [k, v.default ?? '']));
+    const select = (override = {}) => {
+      writeFileSync(calls, '');
+      const selector = gate.jobs.check.steps.find(step => step.id === 'changes');
+      const result = run(
+        `sleep(){ :; }
+        git(){ case "$1" in hash-object) echo empty;;diff) return 1;;esac;return 0; }
+        gh(){ if [[ "$2" = */statuses* ]];then echo success;else printf '1\\t%s\\n' '${other}';fi; }
+        node(){ if [[ "$1" == -e ]];then echo true;else command node "$@";fi; }
+        ${selector.run}`,
+        { DEPLOY_GATE_PATH: 'on', CI_DEPLOY_GATE: 'enforce', ...override }
+      );
+      const outputs = fields(gate.jobs.check.outputs, { steps: { changes: { outputs: data() } } });
+      const selected = fields(
+        Object.fromEntries(
+          Object.entries(gate.on.workflow_call.outputs).map(([k, v]) => [k, v.value])
+        ),
+        { jobs: { check: { outputs } } }
+      );
+      return { result, selected };
+    };
+    const validator = new URL(
+      '../.github/actions/require-deploy-gate/validate-release.sh',
+      import.meta.url
+    );
+    function validate(inputs, override = {}, envStep) {
+      assert.equal(checkout(root), head);
+      mkdirSync(runner.GITHUB_ACTION_PATH, { recursive: true });
+      copyFileSync(validator, join(runner.GITHUB_ACTION_PATH, 'validate-release.sh'));
+      const args = envStep
+        ? inputs
+        : fields(reader.env, { inputs: { ...defaults(action.inputs), ...inputs }, github });
+      const result = run(envStep?.run ?? reader.run, { ...args, ...override });
+      if (envStep && override.GITHUB_SHA && override.GITHUB_SHA !== head)
+        rmSync(root, { recursive: true, force: true });
+      assert.equal(existsSync(root), false);
+      return result;
+    }
+    return replay({
+      select,
+      validate,
+      vars,
+      github,
+      fields,
+      resolve,
+      defaults,
+      run,
+      data,
+      head,
+      target,
+      other,
+      calls,
+      runner,
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('production admission replays ordered and direct Cloud Agent releases without downstream decisions', () => {
+  withReleaseReplay(fixture => {
+    const {
+      select,
+      validate,
+      vars,
+      github,
+      fields,
+      resolve,
+      defaults,
+      run,
+      data,
+      head,
+      target,
+      other,
+      calls,
+    } = fixture;
+    const release = ({ optional = false, afterSync = false, afterIngest = false }) => {
+      const { result, selected } = select();
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(selected.should_deploy, 'true');
+      assert.equal(selected.target_sha, target);
+      const matrix = deployableWorkers()
+        .map(w => w.dir)
+        .filter(
+          dir =>
+            ![
+              'sts',
+              'uts',
+              'uts-feed',
+              'audit-relay',
+              'internal-read-proxy',
+              'cloud-agent-next',
+              'session-sync',
+              ...(afterIngest ? ['session-ingest'] : []),
+            ].includes(dir.slice(9))
+        );
+      assert.equal(matrix.length, afterIngest ? 26 : 27);
+      const detection = {
+        matrix: JSON.stringify(matrix),
+        'deploy-cloud-agent-after-session-ingest': String(afterIngest),
+        'deploy-cloud-agent-after-session-sync': String(afterSync),
+        'deploy-cloud-agent-next': 'true',
+        'deploy-sts-first': 'true',
+        'deploy-uts': 'true',
+        'deploy-uts-feed': 'true',
+        'deploy-audit-relay': 'true',
+        'deploy-internal-read-proxy': 'true',
+      };
+      const available = {
+        'check-changes': selected,
+        'detect-workers': detection,
+        'decide-apps': { app: 'true', ai_gateway: 'true' },
+        'stage-app': { source_sha: target },
+        'stage-ai-gateway': { source_sha: target },
+        build: { resolved_sha: target },
+        prepare: { release: 'true' },
+      };
+      const reached = [];
+      let local = 0;
+      function visit(doc, id, inputs = {}, path = id) {
+        const job = doc.jobs[id];
+        assert.ok(job, path);
+        const needs = Object.fromEntries(
+          [job.needs ?? []]
+            .flat()
+            .map(key => [key, { result: 'success', outputs: available[key] ?? {} }])
+        );
+        const context = {
+          inputs,
+          vars,
+          github,
+          needs,
+          cancelled: false,
+          steps: { handoff: { outputs: { artifact_id: '1' } } },
+        };
+        if (job.if)
+          assert.equal(
+            evaluateExpression(job.if.replace(/^\$\{\{|\}\}$/g, ''), context),
+            true,
+            path
+          );
+        if (job.uses) {
+          const child = workflow(job.uses.split('/').at(-1).slice(0, -4));
+          const params = {
+            ...defaults(child.on.workflow_call.inputs),
+            ...fields(job.with, context),
+          };
+          assert.equal(params.admission, selected.admission, path);
+          assert.equal(params.source_sha, target, path);
+          if (id === 'deploy-workers') {
+            for (const worker of JSON.parse(params.worker_matrix))
+              visit(child, 'deploy-changed-sts', params, worker);
+            for (const job of [
+              'deploy-sts-first-sts',
+              'deploy-uts-sts',
+              'deploy-uts-feed-after-uts-sts',
+              'deploy-audit-relay-sts',
+              'deploy-internal-read-proxy-sts',
+              ...(afterIngest ? ['deploy-session-ingest-sts'] : []),
+              ...(afterSync ? ['deploy-session-sync-sts'] : []),
+              afterSync || afterIngest
+                ? 'deploy-cloud-agent-after-dependencies-sts'
+                : 'deploy-cloud-agent-next-sts',
+              'upload-cloud-agent-sentry',
+            ])
+              visit(child, job, params, job);
+          } else {
+            for (const [key, inner] of Object.entries(child.jobs))
+              if (gatePairs(inner).length) visit(child, key, params, path + '/' + key);
+          }
+          return;
+        }
+        const mode = job.steps.find(s => s.id === 'deploy_gate_mode');
+        const classified = run('gh(){ echo identical; }\n' + mode.run, fields(mode.env, context));
+        assert.equal(classified.status, 0, path + classified.stderr);
+        context.steps.deploy_gate_mode = { outputs: data() };
+        const pairs = gatePairs(job);
+        assert.ok(pairs.length, path);
+        for (const pair of pairs) {
+          assert.equal(resolve(pair.require.if, context), true, path);
+          const localStep = path.startsWith('sync-vercel-env/') ? pair.require : undefined;
+          const args = fields(localStep?.env ?? pair.require.with, context);
+          if (id === 'stage' || id === 'promote') assert.equal(args.select, 'require', path);
+          assert.equal(localStep ? args.INPUT_SHA : args.sha, target, path);
+          assert.equal(localStep ? args.BOUND_SHA : args['bound-sha'], target, path);
+          const proof = validate(args, {}, localStep);
+          assert.equal(proof.status, 0, path + proof.stderr);
+          if (optional) {
+            if (id === 'stage') {
+              const substituted = fields(pair.require.with, {
+                ...context,
+                inputs: {
+                  ...inputs,
+                  source_sha: '',
+                  admission: `v1:${head}:123456789012:2:${head}`,
+                },
+              });
+              assert.notEqual(validate(substituted).status, 0, 'no production fallback');
+              assert.notEqual(
+                validate(args, {
+                  GITHUB_WORKFLOW_REF:
+                    'Kilo-Org/cloud/.github/workflows/redeploy-web.yml@refs/heads/main',
+                }).status,
+                0,
+                'different stage caller'
+              );
+            }
+            if (id === 'promote') {
+              assert.notEqual(
+                validate(
+                  fields(pair.require.with, {
+                    ...context,
+                    inputs: { ...inputs, staged_sha: other },
+                  })
+                ).status,
+                0,
+                'stage output'
+              );
+            }
+            if (path === 'deploy-github-egress/deploy') {
+              const changed = {
+                ...context,
+                needs: { build: { result: 'success', outputs: { resolved_sha: other } } },
+              };
+              assert.notEqual(
+                validate(fields(pair.require.with, changed)).status,
+                0,
+                'egress build output'
+              );
+            }
+            if (path.startsWith('sync-vercel-env/')) {
+              assert.notEqual(
+                validate(args, { GITHUB_RUN_ATTEMPT: '3' }, localStep).status,
+                0,
+                'inherited engine preparation'
+              );
+              assert.notEqual(
+                validate(
+                  fields(localStep.env, { ...context, inputs: { ...inputs, engine_ref: other } }),
+                  {},
+                  localStep
+                ).status,
+                0,
+                'env engine'
+              );
+              assert.notEqual(
+                validate({ ...args, ADMISSION: '' }, {}, localStep).status,
+                0,
+                'missing production admission'
+              );
+              const wrongHead = validate(
+                args,
+                {
+                  GITHUB_SHA: other,
+                  GITHUB_WORKFLOW_SHA: other,
+                  ADMISSION: 'v1:' + other + ':123456789012:2:' + target,
+                },
+                localStep
+              );
+              assert.notEqual(wrongHead.status, 0, 'untrusted env checkout');
+              for (const value of ['', 'shadow', 'off']) {
+                const independent = run('gh(){ echo identical; }\n' + mode.run, {
+                  ...fields(mode.env, context),
+                  CI_DEPLOY_GATE: value,
+                  ADMISSION: '',
+                });
+                assert.equal(independent.status, 0, independent.stderr);
+                assert.ok(!data().gate);
+              }
+              const external = run('gh(){ echo identical; }\n' + mode.run, {
+                ...fields(mode.env, context),
+                GITHUB_WORKFLOW_REF:
+                  'Kilo-Org/cloud/.github/workflows/sync-env-vars.yml@refs/heads/main',
+                ADMISSION: '',
+              });
+              assert.equal(external.status, 0, external.stderr);
+              assert.ok(!data().gate);
+            }
+          }
+          local++;
+        }
+        reached.push(path);
+      }
+      for (const id of [
+        'db-gate',
+        'deploy-github-app-relay',
+        'deploy-github-egress',
+        'sync-vercel-env',
+        'stage-app',
+        'stage-ai-gateway',
+        'promote-ai-gateway',
+        'promote-app',
+        'deploy-workers',
+        'record-deployment',
+        ...(optional ? ['kilo-mcp-release', 'byoc-proxy-release'] : []),
+      ])
+        visit(production, id);
+      for (const name of matrix) assert.ok(reached.includes(name), name);
+      assert.equal(local, (optional ? 54 : 48) - (afterSync ? 0 : 1));
+      assert.equal(readFileSync(calls, 'utf8'), '--entry latest --baseline ' + other + '\n');
+      return selected;
+    };
+    release({});
+    release({ afterSync: true });
+    const selected = release({ optional: true, afterSync: true, afterIngest: true });
+    const args = {
+      mode: 'enforce',
+      sha: target,
+      'bound-sha': target,
+      admission: selected.admission,
+    };
+    const reconcile = workflow('reconcile-env-vars');
+    for (const job of ['prepare-engine', 'reconcile']) {
+      const direct = reconcile.jobs[job].steps.find(
+        step => step.name === 'Require deploy gate admission'
+      );
+      for (const mode of ['', 'off', 'shadow', 'hold', 'enforce']) {
+        for (const event of ['schedule', 'workflow_dispatch']) {
+          const override = { GITHUB_EVENT_NAME: event };
+          const result = validate({ ...args, mode }, override);
+          const expected = { status: result.status, outputs: data() };
+          const env = fields(direct.env, {
+            vars: { CI_DEPLOY_GATE: mode },
+            inputs: { admission: selected.admission, source_sha: target, engine_ref: target },
+          });
+          const actual = validate(env, override, direct);
+          assert.deepEqual(
+            { status: actual.status, outputs: data() },
+            expected,
+            `${job}/${mode}/${event}`
+          );
+          assert.equal(actual.status, mode === 'enforce' ? 0 : 1);
+        }
+      }
+    }
+    for (const conflict of [{ baseline: other }, { 'scheduled-entry': 'true' }]) {
+      const result = validate({ ...args, ...conflict });
+      assert.equal(result.status, 1);
+      assert.match(
+        result.stderr,
+        /::error::Production release admission cannot use scheduled-entry or baseline/
+      );
+    }
+    const otherCaller = 'Kilo-Org/cloud/.github/workflows/redeploy-web.yml@refs/heads/main';
+    for (const override of [
+      { GITHUB_RUN_ID: '123' },
+      { GITHUB_RUN_ATTEMPT: '3' },
+      { GITHUB_WORKFLOW_SHA: other },
+      { GITHUB_WORKFLOW_REF: otherCaller },
+      { GITHUB_WORKFLOW_REF: '' },
+      { GITHUB_RUN_ID: '' },
+      { GITHUB_RUN_ATTEMPT: '' },
+      { GITHUB_EVENT_NAME: 'push' },
+    ]) {
+      assert.notEqual(validate(args, override).status, 0, JSON.stringify(override));
+    }
+    for (const fields of [
+      { admission: '' },
+      { admission: 'true' },
+      { sha: '' },
+      { sha: other },
+      { 'bound-sha': '' },
+      { 'bound-sha': other },
+      { mode: 'hold' },
+      { mode: 'Enforce' },
+    ])
+      assert.notEqual(validate({ ...args, ...fields }).status, 0, JSON.stringify(fields));
+    assert.equal(readFileSync(calls, 'utf8'), '--entry latest --baseline ' + other + '\n');
+    assert.equal(
+      validate({ ...args, admission: '' }, { GITHUB_WORKFLOW_REF: otherCaller }).status,
+      0
+    );
+    assert.equal(
+      readFileSync(calls, 'utf8'),
+      '--entry latest --baseline ' + other + '\nrequire --sha ' + target + '\n'
+    );
+    for (const override of [
+      { ANSWER: '' },
+      { STATUS: '2' },
+      {
+        CI_DEPLOY_GATE: 'hold',
+        STATUS: '1',
+        ANSWER: JSON.stringify({ kind: 'held', sha: target, reason: 'deploy-gate-hold' }),
+      },
+      { CI_DEPLOY_GATE: 'bogus' },
+      { GITHUB_WORKFLOW_REF: otherCaller },
+    ]) {
+      const { selected } = select(override);
+      assert.notEqual(selected.should_deploy, 'true');
+      assert.ok(!selected.admission);
+    }
+  });
 });
 
 test('production re-verifies admission from a trusted main checkout before the migration lease and the relay deploy', () => {
@@ -1337,64 +2139,174 @@ test('production re-verifies admission from a trusted main checkout before the m
   }
 });
 
-test('manual deploy gate selects only from trusted main without checking out the requested SHA', () => {
-  const manual = workers.jobs['admit-manual'];
-  const select = manual.steps.find(step => step.id === 'select');
-  const dir = mkdtempSync(join(tmpdir(), 'trusted-select-'));
-  const root = join(dir, '.deploy-gate-trusted');
-  const output = join(dir, 'output');
-  const sha = 'a'.repeat(40);
-  try {
-    mkdirSync(join(root, 'scripts/ci'), { recursive: true });
-    writeFileSync(
-      join(root, 'scripts/ci/deploy-candidate.mjs'),
-      `
-      if (process.argv[2] !== 'latest' || process.env.CI_DEPLOY_GATE !== 'enforce') process.exit(2);
-      console.log('${sha}');
-    `
-    );
-    for (const requested of ['', 'b'.repeat(40), 'invalid']) {
-      writeFileSync(output, '');
-      const result = spawnSync(
-        'bash',
-        ['-eo', 'pipefail', '-c', `gh() { exit 9; }\n${select.run}`],
-        {
-          cwd: dir,
-          encoding: 'utf8',
-          env: {
-            PATH: process.env.PATH,
-            CI_DEPLOY_GATE: 'enforce',
-            DEPLOY_GATE_PATH: 'on',
-            REQUESTED_SHA: requested,
-            GITHUB_OUTPUT: output,
-            GITHUB_STEP_SUMMARY: join(dir, 'summary'),
-          },
+test('manual Worker and egress entries bind the selected source through same-attempt deployment', () => {
+  withReleaseReplay(fixture => {
+    const { validate, fields, resolve, defaults, data, head, target, calls, runner, vars } =
+      fixture;
+    for (const [file, doc, jobId] of [
+      ['deploy-workers', workers, 'admit-manual'],
+      ['deploy-github-egress', workflow('deploy-github-egress'), 'build'],
+    ]) {
+      const job = doc.jobs[jobId];
+      const ref = productionRef.replace('deploy-production', file);
+      const github = { ...fixture.github, event_name: 'workflow_dispatch', workflow_ref: ref };
+      const env = {
+        GITHUB_WORKFLOW_REF: ref,
+        GITHUB_EVENT_NAME: github.event_name,
+        GITHUB_JOB: jobId,
+      };
+      const [pair] = gatePairs(job);
+      for (const requested of ['', target]) {
+        const inputs = { ...defaults(doc.on.workflow_call.inputs), source_sha: requested };
+        const steps = { deploy_gate_mode: { outputs: { gate: 'on' } } };
+        const ctx = { inputs, steps, vars, github };
+        if (jobId === 'admit-manual') {
+          for (const step of job.steps.filter(
+            s => s.id === 'select' || s.name === 'Checkout code'
+          )) {
+            assert.equal(resolve(step.if, ctx), false);
+          }
         }
-      );
-      assert.equal(result.status, requested === 'invalid' ? 1 : 0, result.stderr);
-      assert.equal(
-        readFileSync(output, 'utf8'),
-        requested === 'invalid' ? '' : `source_sha=${requested || sha}\n`
-      );
+        const args = fields(pair.require.with, ctx);
+        writeFileSync(calls, '');
+        writeFileSync(runner.GITHUB_STEP_SUMMARY, '');
+        const entry = validate(args, env);
+        assert.equal(entry.status, 0, entry.stderr);
+        steps[pair.require.id] = { outputs: data() };
+        const summary = readFileSync(runner.GITHUB_STEP_SUMMARY, 'utf8');
+        assert.ok(summary.includes(head) && summary.includes(target), file);
+        const tuple = `v1:${head}:${runner.GITHUB_RUN_ID}:${runner.GITHUB_RUN_ATTEMPT}:${target}`;
+        const outputs = fields(job.outputs, ctx);
+        assert.equal(outputs.admission, tuple, file);
+        const continuation = (gate, context, name) => {
+          const values = fields(gate.with, context);
+          const replay = (overrides = {}, change = {}) =>
+            validate(
+              { ...values, ...change },
+              { ...env, STATUS: '1', GITHUB_JOB: name, ...overrides }
+            );
+          const success = replay();
+          assert.equal(success.status, 0, `${name}: ${success.stderr}`);
+          assert.equal(data()['source-sha'], target, name);
+          assert.notEqual(replay({ GITHUB_RUN_ATTEMPT: '3' }).status, 0, name);
+          assert.notEqual(replay({}, { admission: '' }).status, 0, name);
+          assert.notEqual(replay({}, { 'bound-sha': head }).status, 0, name);
+        };
+        if (jobId === 'build') {
+          const checkout = job.steps.find(step => step.name === 'Checkout code');
+          assert.equal(resolve(checkout.with.ref, ctx), target);
+          assert.equal(
+            resolve(job.steps.find(step => step.id === 'resolve').env.SOURCE_SHA, ctx),
+            target
+          );
+          assert.equal(outputs.selected_sha, target);
+          const deploy = doc.jobs.deploy;
+          const [deployPair] = gatePairs(deploy);
+          const resolved = sha => ({
+            ...ctx,
+            needs: {
+              build: {
+                outputs: fields(job.outputs, {
+                  ...ctx,
+                  steps: { ...steps, resolve: { outputs: { sha } } },
+                }),
+              },
+            },
+          });
+          continuation(deployPair.require, resolved(target), 'deploy');
+          const wrong = fields(deployPair.require.with, resolved(head));
+          assert.notEqual(validate(wrong, env).status, 0, 'egress resolved a different source');
+        } else {
+          assert.equal(outputs.source_sha, target);
+          const needs = { 'admit-manual': { result: 'success', outputs } };
+          const shared = workers.jobs['deploy-manual-sts'];
+          continuation(gatePairs(shared)[0].require, { ...ctx, needs }, 'deploy-manual-sts');
+          for (const [id, call] of Object.entries(workers.jobs)) {
+            if (!call.uses || !call.with.manual) continue;
+            const worker =
+              id === 'upload-cloud-agent-sentry'
+                ? 'services/cloud-agent-next'
+                : call.uses
+                    .split('/')
+                    .at(-1)
+                    .replace(/^deploy-/, 'services/')
+                    .replace(/\.yml$/, '');
+            const child = workflow(call.uses.split('/').at(-1).slice(0, -4));
+            const passed = fields(call.with, { ...ctx, needs, inputs: { ...inputs, worker } });
+            assert.equal(passed.manual, true, id);
+            assert.equal(passed.admission, tuple, id);
+            assert.equal(passed.source_sha, target, id);
+            const childJob = child.jobs.deploy ?? child.jobs.upload;
+            const [childPair] = gatePairs(childJob);
+            const childCtx = {
+              ...ctx,
+              inputs: { ...defaults(child.on.workflow_call.inputs), ...passed },
+              steps: { ...steps, handoff: { outputs: { artifact_id: '42' } } },
+            };
+            assert.equal(resolve(childPair.require.if, childCtx), true, id);
+            continuation(childPair.require, childCtx, id);
+          }
+        }
+        assert.equal(
+          readFileSync(calls, 'utf8'),
+          requested ? `require --sha ${requested}\n` : 'latest\n',
+          file
+        );
+        assert.notEqual(validate(args, { ...env, STATUS: '1' }).status, 0);
+        if (requested) assert.notEqual(validate(args, { ...env, ANSWER: head }).status, 0);
+      }
     }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+test('production egress checks out and verifies the caller source without an entry output', () => {
+  withReleaseReplay(({ github, target, resolve }) => {
+    const { build } = workflow('deploy-github-egress').jobs;
+    const context = { github, inputs: { source_sha: target }, steps: { entry: { outputs: {} } } };
+    assert.notEqual(github.sha, target);
+    const checkout = build.steps.find(step => step.name === 'Checkout code');
+    const ancestry = build.steps.find(step => step.id === 'resolve');
+    assert.equal(resolve(checkout.with.ref, context), target, 'production checkout');
+    assert.equal(resolve(ancestry.env.SOURCE_SHA, context), target, 'production ancestry');
+  });
+});
+
+test('manual Worker and egress classifiers refuse inherited admissions outside enforcement', () => {
+  withReleaseReplay(({ fields, run, data }) => {
+    for (const [job, upstream] of [
+      [workers.jobs['deploy-manual-sts'], 'admit-manual'],
+      [workflow('deploy-github-egress').jobs.deploy, 'build'],
+    ]) {
+      const [classifier] = classifySteps(job);
+      for (const mode of ['', 'off', 'shadow', 'hold', 'enforce']) {
+        const env = fields(classifier.env, {
+          vars: { CI_DEPLOY_GATE: mode },
+          inputs: { admission: '' },
+          needs: { [upstream]: { outputs: { admission: 'selected' } } },
+        });
+        const result = run(classifier.run, env);
+        assert.equal(result.status, mode === 'enforce' ? 0 : 1, `${upstream}/${mode}`);
+        assert.deepEqual(data(), mode === 'enforce' ? { gate: 'on' } : {});
+      }
+    }
+  });
+});
+
+test('manual Worker deployment rejects an external admission before selection or deployment', () => {
+  assert.ok([workers.jobs['deploy-manual-sts'].needs].flat().includes('admit-manual'));
+  for (const id of ['admit-manual', 'deploy-manual-sts']) {
+    const [classifier] = classifySteps(workers.jobs[id]);
+    assert.equal(classifier.env.ADMISSION, '${{ inputs.admission }}');
+    const result = spawnSync('bash', ['-e', '-c', classifier.run], {
+      encoding: 'utf8',
+      env: { CI_DEPLOY_GATE: 'enforce', ADMISSION: 'supplied', GITHUB_OUTPUT: '/dev/null' },
+    });
+    assert.equal(result.status, 1, id);
+    assert.match(result.stderr, /Manual Worker deployments cannot use a release admission/);
   }
 });
 
-test('manual Worker deploys re-verify admission after selection before any OIDC job can start', () => {
-  const names = workers.jobs['admit-manual'].steps.map(step => step.name);
-  const select = names.indexOf('Select CI-green commit');
-  const requireStep = names.indexOf('Require deploy gate admission');
-  assert.ok(select > -1 && select < requireStep);
-  assert.equal(
-    workers.jobs['admit-manual'].steps[requireStep].with.sha,
-    '${{ steps.select.outputs.source_sha }}'
-  );
-  assert.ok([workers.jobs['deploy-manual-sts'].needs].flat().includes('admit-manual'));
-});
-
-test('nested checkout replay retries only evidence errors and restores a clean runtime source', async () => {
+async function withGateCheckout(replay) {
   const { verifyRuntimeSourceCheckout } =
     await import('../services/cloud-agent-next/scripts/runtime-source.ts');
   const action = load(
@@ -1416,14 +2328,28 @@ test('nested checkout replay retries only evidence errors and restores a clean r
   const receipt = join(cwd, '.git/receipt');
   const sha = 'a'.repeat(40);
   const baseline = 'b'.repeat(40);
-  const init = directory => {
+  const init = (directory, file, files = []) => {
     const git = (...args) =>
       execFileSync('git', args, {
         cwd: directory,
         encoding: 'utf8',
-        env: { ...process.env, GIT_CONFIG_SYSTEM: '/dev/null', GIT_CONFIG_GLOBAL: '/dev/null' },
+        env: {
+          ...process.env,
+          GIT_CONFIG_SYSTEM: '/dev/null',
+          GIT_CONFIG_GLOBAL: '/dev/null',
+          GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z',
+          GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z',
+        },
       }).trim();
     git('init', '-q');
+    for (const name of files) {
+      mkdirSync(join(directory, name, '..'), { recursive: true });
+      writeFileSync(join(directory, name), file);
+    }
+    if (file) {
+      writeFileSync(join(directory, file), 'fixture');
+      git('add', file, ...files);
+    }
     git(
       '-c',
       'user.name=test',
@@ -1448,7 +2374,7 @@ test('nested checkout replay retries only evidence errors and restores a clean r
       assert.equal(admission.with.mode, '${{ vars.CI_DEPLOY_GATE }}');
       const target =
         job === workers.jobs['admit-manual']
-          ? '${{ steps.select.outputs.source_sha }}'
+          ? '${{ inputs.source_sha || github.sha }}'
           : '${{ needs.check-changes.outputs.target_sha }}';
       assert.equal(admission.with.sha, target);
     }
@@ -1456,11 +2382,24 @@ test('nested checkout replay retries only evidence errors and restores a clean r
       verdicts,
       overrides = {},
       mode = 'enforce',
-      path = action.inputs['checkout-path']?.default
+      path = action.inputs['checkout-path']?.default,
+      configure,
+      { files, changed } = {}
     ) => {
       mkdirSync(actionPath, { recursive: true });
       mkdirSync(join(root, 'scripts/ci'), { recursive: true });
-      const head = init(root);
+      const parent = init(root, configure && 'same', files);
+      const head = configure ? init(root, 'changed', changed) : parent;
+      if (configure) {
+        copyFileSync(
+          new URL('../.github/actions/require-deploy-gate/validate-release.sh', import.meta.url),
+          join(actionPath, 'validate-release.sh')
+        );
+        const helper = new URL('./ci/deploy-identical-inputs.mjs', import.meta.url);
+        if (existsSync(helper))
+          copyFileSync(helper, join(root, 'scripts/ci/deploy-identical-inputs.mjs'));
+      }
+      installHoldFilter(root);
       writeFileSync(
         join(root, 'scripts/ci/deploy-candidate.mjs'),
         `
@@ -1469,17 +2408,24 @@ test('nested checkout replay retries only evidence errors and restores a clean r
         appendFileSync(process.env.RECEIPT, JSON.stringify({
           args: process.argv.slice(2), mode: process.env.CI_DEPLOY_GATE, token: process.env.GITHUB_TOKEN,
         }) + '\\n');
-        process.stderr.write('reason-' + (index + 1) + '\\n');
+        process.stderr.write((process.env.READER_REASON ?? 'reason-' + (index + 1)) + '\\n');
         process.exitCode = Number(process.env.VERDICTS[index] ?? '9');
+        if(process.exitCode===0) console.log(process.env.RETURN_SHA??'${sha}');
+        if(process.argv[2]==='--entry' && process.exitCode===1) console.log(JSON.stringify({kind:'held',reason:process.env.HOLD_REASON??'deploy-gate-hold',sha:'${sha}'}));
       `
       );
       assert.throws(() => verifyRuntimeSourceCheckout(source, cwd), /dirty/);
       writeFileSync(receipt, '');
       const inputs = {
+        ...Object.fromEntries(Object.entries(action.inputs).map(([k, v]) => [k, v.default ?? ''])),
         sha,
         mode,
         baseline: verdicts === '0' ? baseline : action.inputs.baseline.default,
         'checkout-path': path,
+        'scheduled-entry': action.inputs['scheduled-entry'].default,
+        admission: '',
+        'bound-sha': '',
+        ...configure?.(head, parent),
       };
       const context = { inputs, github: { token: 'fixture' } };
       const env = Object.fromEntries(
@@ -1500,10 +2446,12 @@ test('nested checkout replay retries only evidence errors and restores a clean r
             GITHUB_REPOSITORY: 'Kilo-Org/cloud',
             GITHUB_REF: 'refs/heads/main',
             GITHUB_SHA: head,
+            GITHUB_WORKFLOW_SHA: head,
             GITHUB_WORKSPACE: cwd,
             GITHUB_ACTION_PATH: actionPath,
             RECEIPT: receipt,
             VERDICTS: verdicts,
+            RETURN_SHA: configure ? parent : sha,
             ...overrides,
           },
         }
@@ -1512,8 +2460,38 @@ test('nested checkout replay retries only evidence errors and restores a clean r
         .split('\n')
         .filter(Boolean)
         .map(line => JSON.parse(line));
-      return { result, calls };
+      return { result, calls, head, parent };
     };
+    await replay({
+      execute,
+      action,
+      cwd,
+      root,
+      source,
+      sha,
+      baseline,
+      receipt,
+      verifyRuntimeSourceCheckout,
+    });
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}
+
+test('nested checkout replay retries only evidence errors and restores a clean runtime source', async () => {
+  await withGateCheckout(async fixture => {
+    const {
+      execute,
+      action,
+      cwd,
+      root,
+      source,
+      sha,
+      baseline,
+      receipt,
+      verifyRuntimeSourceCheckout,
+    } = fixture;
+    const [step] = action.runs.steps;
     for (const job of [
       workflow('cloud-agent-runtime-publish').jobs['publish-sts'],
       workflow('deploy-cloud-agent-next').jobs.deploy,
@@ -1578,6 +2556,135 @@ test('nested checkout replay retries only evidence errors and restores a clean r
         verifyRuntimeSourceCheckout(source, cwd);
       }
     }
+    const catalogWriter = workflow('kilo-mcp-catalog').jobs['catalog-index-sts'];
+    const catalogPairs = gatePairs(catalogWriter);
+    assert.equal(catalogPairs.length, 2);
+    const [entry, final] = catalogPairs;
+    assert.ok(entry.requireIndex < stepIndex(catalogWriter, 'Get a deploy token from STS'));
+    assert.equal(
+      final.checkoutIndex,
+      stepIndex(catalogWriter, 'Wait for Workers AI authentication') + 1
+    );
+    const upsertIndex = stepIndex(
+      catalogWriter,
+      'Upsert Vectorize index and prune removed procedures'
+    );
+    assert.equal(final.requireIndex + 1, upsertIndex);
+    const { decideAdmission, CANONICAL_REPOSITORY, CANONICAL_WORKFLOW_PATH } =
+      await import('./ci/deploy-candidate.mjs');
+    const newer = 'c'.repeat(40);
+    const repository = { full_name: CANONICAL_REPOSITORY };
+    const decision = decideAdmission({
+      sha,
+      mode: 'enforce',
+      evidence: {
+        workflow: { id: 1, path: CANONICAL_WORKFLOW_PATH },
+        firstParentChain: [newer, sha],
+        runsComplete: true,
+        runs: [
+          {
+            id: 2,
+            workflow_id: 1,
+            path: CANONICAL_WORKFLOW_PATH,
+            repository,
+            head_repository: repository,
+            event: 'push',
+            head_branch: 'main',
+            head_sha: newer,
+            run_attempt: 1,
+            status: 'completed',
+            conclusion: 'failure',
+          },
+        ],
+      },
+    });
+    assert.deepEqual(decision, {
+      kind: 'held',
+      reason: 'newer-or-equal-main-run-is-red',
+      sha: newer,
+      runId: 2,
+    });
+    const context = {
+      steps: {
+        deploy_gate_mode: { outputs: { gate: 'on' } },
+        index_gate: { outputs: { needs_upsert: 'true' } },
+      },
+    };
+    assert.equal(execute('0').result.status, 0);
+    assert.equal(evaluateExpression(final.require.if.slice(3, -2), context), true);
+    const rejection = execute('1');
+    assert.equal(rejection.result.status, 1);
+    verifyRuntimeSourceCheckout(source, cwd);
+    assert.equal(
+      evaluateJobCondition(catalogWriter.steps[upsertIndex].if, context, ['failure']),
+      false
+    );
+    context.steps.index_gate.outputs.needs_upsert = 'false';
+    assert.equal(evaluateExpression(final.require.if.slice(3, -2), context), false);
+    const mobile = workflow('kilo-app-release').jobs['check-changes'];
+    const [pair] = gatePairs(mobile);
+    const entryStep = pair.require;
+    assert.equal(entryStep.id, 'entry');
+    assert.equal(action.outputs.admitted.value, '${{ steps.reader.outputs.admitted }}');
+    assert.equal(step.id, 'reader');
+    const gateOutput = join(cwd, '.git/entry');
+    for (const [
+      event,
+      verdict,
+      expectedStatus,
+      expectedOutput,
+      allow,
+      reason = 'deploy-gate-hold',
+    ] of [
+      ['schedule', '0', 0, 'admitted=true', true],
+      ['schedule', '1', 0, 'admitted=false', false],
+      ['schedule', '1', 1, '', false, 'unknown-reason'],
+      ['schedule', '10', 0, 'admitted=true', true, 'verdict-pending'],
+      ['schedule', '11', 0, 'admitted=false', false, 'verdict-pending'],
+      ['schedule', '222', 2, '', false],
+      ['schedule', '9', 9, '', false],
+      ['workflow_dispatch', '1', 1, '', false],
+      ['workflow_dispatch', '0', 0, '', true],
+    ]) {
+      writeFileSync(gateOutput, '');
+      const opt = evaluateExpression(entryStep.with['scheduled-entry'].slice(3, -2), {
+        github: { event_name: event },
+      });
+      const { result, calls } = execute(verdict, {
+        HOLD_REASON: reason,
+        GITHUB_STEP_SUMMARY: join(cwd, '.git/summary'),
+        SCHEDULED_ENTRY: String(opt),
+        GITHUB_EVENT_NAME: event,
+        GITHUB_JOB: 'check-changes',
+        GITHUB_WORKFLOW_REF:
+          'Kilo-Org/cloud/.github/workflows/kilo-app-release.yml@refs/heads/main',
+        GITHUB_OUTPUT: gateOutput,
+      });
+      assert.equal(result.status, expectedStatus, result.stderr);
+      assert.equal(calls.length, verdict.length);
+      const value = readFileSync(gateOutput, 'utf8').trim();
+      assert.equal(value, expectedOutput);
+      const context = {
+        github: { event_name: event },
+        steps: {
+          deploy_gate_mode: { outputs: { gate: 'on' } },
+          entry: { outputs: { admitted: value.split('=')[1] } },
+        },
+      };
+      for (const candidate of mobile.steps.slice(pair.requireIndex + 1, pair.requireIndex + 3))
+        assert.equal(
+          evaluateJobCondition(candidate.if, context, result.status ? ['failure'] : []),
+          allow
+        );
+    }
+    for (const RETURN_SHA of ['', 'f'.repeat(40)]) {
+      const { result } = execute('0', { RETURN_SHA });
+      assert.equal(result.status, 1);
+      assert.match(
+        result.stderr,
+        /^::error::Deploy gate reader did not return the requested SHA$/m
+      );
+    }
     const runnerPath = `${cwd}/./.deploy-gate-trusted/.github/actions/require-deploy-gate`;
     const replay = execute('0', { GITHUB_ACTION_PATH: runnerPath });
     assert.equal(replay.result.status, 0, replay.result.stderr);
@@ -1637,10 +2744,452 @@ test('nested checkout replay retries only evidence errors and restores a clean r
     assert.notEqual(result.status, 0);
     assert.deepEqual(calls, []);
     assert.ok(existsSync(join(target, 'scripts/ci/deploy-candidate.mjs')));
-  } finally {
-    rmSync(cwd, { recursive: true, force: true });
+  });
+});
+
+const releaseOrigins = {
+  'redeploy-web': 'verify-main',
+  'deploy-ai-gateway-secure-proxy': 'verify-main',
+  'deploy-workers': 'admit-manual',
+  'deploy-github-egress': 'build',
+  'kilo-app-release': 'check-changes',
+  'extension-store-release': 'build-artifacts',
+  'infra-apply': 'apply',
+  'infra-self-serve-apply': 'create',
+};
+
+test('release origin issuers exist and every selecting or issuing job can read Actions', () => {
+  const workflows = allWorkflows();
+  const gate = './.deploy-gate-trusted/.github/actions/require-deploy-gate';
+  const validator = fileURLToPath(
+    new URL('../.github/actions/require-deploy-gate/validate-release.sh', import.meta.url)
+  );
+  for (const [file, issuer] of Object.entries(releaseOrigins)) {
+    const job = workflows.get(`${file}.yml`)?.jobs[issuer];
+    assert.ok(job, `${file}/${issuer}: missing issuer job`);
+    assert.ok(
+      job.steps?.some(step => step.uses === gate),
+      `${file}/${issuer}: missing gate`
+    );
+    assert.equal(job.permissions?.actions, 'read', `${file}/${issuer}: issuer needs actions: read`);
+  }
+  const {
+    GITHUB_WORKFLOW_SHA: sha,
+    GITHUB_RUN_ID: run,
+    GITHUB_RUN_ATTEMPT: attempt,
+  } = deploymentContext;
+  for (const [file, doc] of workflows) {
+    const result = spawnSync('/bin/bash', [validator, 'validate'], {
+      env: {
+        ...deploymentContext,
+        GITHUB_WORKFLOW_REF: productionRef.replace('deploy-production.yml', file),
+        GITHUB_EVENT_NAME: 'workflow_dispatch',
+        CI_DEPLOY_GATE: 'enforce',
+        ADMISSION: `v1:${sha}:${run}:${attempt}:${sha}`,
+        INPUT_SHA: sha,
+        BOUND_SHA: sha,
+      },
+    });
+    const listed =
+      file === 'deploy-production.yml' || Object.hasOwn(releaseOrigins, file.replace(/\.yml$/, ''));
+    assert.equal(result.status, listed ? 0 : 1, `${file}: unexpected release origin policy`);
+    for (const [id, job] of Object.entries(doc.jobs)) {
+      for (const step of job.steps ?? []) {
+        if (!step.uses?.endsWith('/require-deploy-gate')) continue;
+        const select = step.with?.select ?? 'require';
+        const issue = step.with?.['issue-admission'] ?? 'false';
+        if (['require', 'validate'].includes(select) && String(issue) === 'false') continue;
+        assert.equal(
+          job.permissions?.actions,
+          'read',
+          `${file}/${id}: selection needs actions: read`
+        );
+      }
+    }
   }
 });
+
+function releaseReplay({ execute, cwd, action, root }) {
+  const output = join(cwd, '.git/output');
+  const summary = join(cwd, '.git/summary');
+  return ({
+    workflow = 'redeploy-web',
+    event = 'workflow_dispatch',
+    job = releaseOrigins[workflow],
+    tree,
+    verdicts = '0',
+    inputs = {},
+    env = {},
+    mode = 'enforce',
+  } = {}) => {
+    writeFileSync(output, '');
+    writeFileSync(summary, '');
+    const select = inputs.select ?? 'latest';
+    const { result, calls, head, parent } = execute(
+      verdicts,
+      {
+        GITHUB_JOB: job,
+        GITHUB_EVENT_NAME: event,
+        GITHUB_WORKFLOW_REF: productionRef.replace('deploy-production', workflow),
+        GITHUB_RUN_ID: '42',
+        GITHUB_RUN_ATTEMPT: '2',
+        GITHUB_OUTPUT: output,
+        GITHUB_STEP_SUMMARY: summary,
+        ...env,
+      },
+      mode,
+      undefined,
+      dispatch => ({
+        select,
+        baseline: '',
+        'no-baseline': String(select === 'latest' || select === 'latest-identical'),
+        sha: dispatch,
+        ...inputs,
+      }),
+      tree
+    );
+    assert.equal(existsSync(root), false);
+    const raw = readFileSync(output, 'utf8').trim();
+    if (result.status !== 0) assert.equal(raw, '');
+    const values = Object.fromEntries(
+      raw
+        .split('\n')
+        .filter(Boolean)
+        .map(line => line.split('='))
+    );
+    const outputs = {};
+    for (const [name, { value }] of Object.entries(action.outputs)) {
+      const field = evaluateExpression(value.slice(3, -2), {
+        steps: { reader: { outputs: values } },
+      });
+      if (field) outputs[name] = field;
+    }
+    return {
+      ...result,
+      calls: calls.map(call => call.args),
+      head,
+      parent,
+      outputs,
+      summary: readFileSync(summary, 'utf8'),
+    };
+  };
+}
+
+test('release origin restricts admission issuance and continuation to trusted workflows and events', async () => {
+  await withGateCheckout(fixture => {
+    const run = releaseReplay(fixture);
+    for (const [workflow, job] of Object.entries(releaseOrigins)) {
+      const entry = run({ workflow });
+      assert.equal(entry.status, 0, `${workflow}/${job}: ${entry.stderr}`);
+      assert.deepEqual(entry.calls, [['latest']]);
+      assert.deepEqual(entry.outputs, {
+        'source-sha': entry.parent,
+        admitted: 'true',
+        admission: `v1:${entry.head}:42:2:${entry.parent}`,
+      });
+      assert.ok(entry.summary.includes(entry.head) && entry.summary.includes(entry.parent));
+      const inputs = {
+        select: 'validate',
+        admission: entry.outputs.admission,
+        sha: entry.parent,
+        'bound-sha': entry.parent,
+      };
+      const next = run({ workflow, inputs, job: 'publish', verdicts: '1' });
+      assert.equal(next.status, 0, next.stderr);
+      assert.deepEqual(next.calls, []);
+      assert.deepEqual(next.outputs, { 'source-sha': entry.parent, admitted: 'true' });
+      const unauthorized = run({ workflow, job: 'publish' });
+      assert.notEqual(unauthorized.status, 0);
+      assert.match(unauthorized.stderr, /unauthorized release admission/);
+      // The old action interface must not let an independent caller use a tuple.
+      assert.notEqual(run({ workflow, inputs: { ...inputs, select: 'require' } }).status, 0);
+      const exact = run({ workflow, inputs: { select: 'require', sha: entry.parent } });
+      assert.equal(exact.status, 0);
+      assert.deepEqual(exact.outputs, {});
+      if (workflow !== 'kilo-app-release') {
+        assert.notEqual(run({ workflow, event: 'schedule' }).status, 0);
+        assert.notEqual(run({ workflow, inputs, event: 'schedule' }).status, 0);
+      }
+    }
+  });
+});
+
+test('release admission validates the original attempt and binding without a reader fallback', async () => {
+  await withGateCheckout(fixture => {
+    const run = releaseReplay(fixture);
+    const entry = run();
+    const inputs = {
+      select: 'validate',
+      sha: entry.parent,
+      'bound-sha': entry.parent,
+      admission: `v1:${entry.head}:42:2:${entry.parent}`,
+    };
+    for (const conflict of [
+      { admission: '' },
+      { admission: '', 'bound-sha': '', sha: entry.head },
+      { admission: 'bad' },
+      { 'bound-sha': '' },
+      { 'bound-sha': entry.head },
+      { sha: entry.head },
+      { baseline: entry.parent },
+      { 'scheduled-entry': 'true' },
+      { select: 'latest' },
+      { paths: 'same' },
+      { 'issue-admission': 'true' },
+      { 'no-baseline': 'true' },
+    ]) {
+      const next = run({ inputs: { ...inputs, ...conflict } });
+      if (conflict['issue-admission']) assert.match(next.stderr, /validation cannot issue/);
+      assert.deepEqual(next.calls, [], JSON.stringify(conflict));
+      assert.notEqual(next.status, 0, JSON.stringify(conflict));
+    }
+    for (const env of [
+      { GITHUB_RUN_ATTEMPT: '3' },
+      { GITHUB_RUN_ID: '123' },
+      { GITHUB_WORKFLOW_SHA: entry.parent },
+      { GITHUB_WORKFLOW_REF: 'prefix/' + productionRef },
+      { GITHUB_WORKFLOW_REF: productionRef + '-extra' },
+      ...['workflow_run', 'pull_request', 'merge_group', 'push'].map(GITHUB_EVENT_NAME => ({
+        GITHUB_EVENT_NAME,
+      })),
+      ...[
+        'byoc-image-release',
+        'uts-production-migrations',
+        'cloud-agent-runtime-publish',
+        'kilo-mcp-catalog-publish',
+        'reconcile-env-vars',
+      ].map(workflow => ({
+        GITHUB_WORKFLOW_REF: productionRef.replace('deploy-production', workflow),
+      })),
+    ]) {
+      assert.notEqual(run({ inputs, env }).status, 0, JSON.stringify(env));
+      // A fresh run or attempt can issue a new admission, never reuse the old one.
+      if (!env.GITHUB_RUN_ATTEMPT && !env.GITHUB_RUN_ID)
+        assert.notEqual(run({ env }).status, 0, JSON.stringify(env));
+    }
+    for (const mode of ['', 'off', 'shadow', 'hold', 'Enforce']) {
+      assert.notEqual(run({ inputs, mode }).status, 0);
+      assert.notEqual(run({ mode }).status, 0);
+    }
+    const valid = run({ inputs, verdicts: '1' });
+    assert.equal(valid.status, 0, valid.stderr);
+    assert.deepEqual(valid.calls, []);
+  });
+});
+
+test('release admission selects latest, checks exact egress and rejects invalid reader evidence', async () => {
+  await withGateCheckout(fixture => {
+    const run = releaseReplay(fixture);
+    const latest = run({ verdicts: '220' });
+    assert.deepEqual(latest.calls, [['latest'], ['latest'], ['latest']]);
+    assert.equal(latest.status, 0, latest.stderr);
+    const bounded = run({
+      inputs: { select: 'latest', baseline: latest.parent, 'no-baseline': 'false' },
+    });
+    assert.equal(bounded.status, 0, bounded.stderr);
+    assert.deepEqual(bounded.calls, [['latest', '--baseline', latest.parent]]);
+    for (const select of ['latest', 'latest-identical']) {
+      const paths = select === 'latest' ? '' : 'same';
+      for (const policy of [
+        { 'no-baseline': 'false' },
+        { 'no-baseline': 'yes' },
+        { 'no-baseline': 'true', baseline: latest.parent },
+        { 'no-baseline': 'false', baseline: 'bad' },
+      ]) {
+        const refused = run({ inputs: { select, paths, ...policy } });
+        assert.notEqual(refused.status, 0);
+        assert.deepEqual(refused.calls, []);
+      }
+    }
+    const exact = {
+      workflow: 'deploy-github-egress',
+      inputs: { select: 'require', sha: latest.parent, 'issue-admission': 'true' },
+    };
+    const accepted = run(exact);
+    assert.deepEqual(accepted.calls, [['require', '--sha', latest.parent]]);
+    assert.equal(accepted.status, 0, accepted.stderr);
+    assert.equal(accepted.outputs.admission, `v1:${latest.head}:42:2:${latest.parent}`);
+    assert.notEqual(run({ ...exact, env: { RETURN_SHA: latest.head } }).status, 0);
+    for (const RETURN_SHA of [
+      '',
+      'not-a-sha',
+      latest.parent + '\n',
+      latest.parent + '\n' + latest.head,
+    ]) {
+      assert.notEqual(run({ env: { RETURN_SHA } }).status, 0);
+    }
+    for (const inputs of [
+      { select: 'typo' },
+      { select: '' },
+      { select: 'require', 'issue-admission': 'yes', sha: latest.parent },
+      { select: 'require', 'no-baseline': 'true', sha: latest.parent },
+      { paths: 'same' },
+      { select: 'latest-identical' },
+      { sha: latest.parent },
+      { 'bound-sha': latest.parent },
+    ]) {
+      const refusal = run({ inputs });
+      assert.notEqual(refusal.status, 0, JSON.stringify(inputs));
+      assert.deepEqual(refusal.calls, []);
+    }
+    assert.notEqual(run({ workflow: 'deploy-production' }).status, 0);
+    assert.equal(run({ verdicts: '1' }).status, 1);
+    assert.equal(run({ verdicts: '222' }).status, 2);
+    const mobile = {
+      workflow: 'kilo-app-release',
+      event: 'schedule',
+      inputs: { 'scheduled-entry': 'true' },
+    };
+    const held = run({ ...mobile, verdicts: '1' });
+    assert.equal(held.status, 0);
+    assert.deepEqual(held.outputs, { admitted: 'false' });
+    const retry = run({ ...mobile, verdicts: '10', env: { HOLD_REASON: 'verdict-pending' } });
+    assert.equal(retry.status, 0, retry.stderr);
+    assert.deepEqual(retry.calls, [
+      ['--entry', 'latest'],
+      ['--entry', 'latest'],
+    ]);
+    assert.equal(retry.outputs['source-sha'], retry.parent);
+    assert.notEqual(run({ ...mobile, event: 'workflow_dispatch' }).status, 0);
+  });
+});
+
+test('identical inputs gate admission on the trusted comparison before emitting any outputs', async () => {
+  await withGateCheckout(fixture => {
+    const run = releaseReplay(fixture);
+    const compare = paths => run({ inputs: { select: 'latest-identical', paths } });
+    const same = compare('same\n');
+    assert.equal(same.status, 0, same.stderr);
+    assert.equal(same.outputs['source-sha'], same.parent);
+    assert.equal(same.outputs.admission, `v1:${same.head}:42:2:${same.parent}`);
+    assert.match(same.summary, /dispatch revision uses the same declared inputs/);
+    const changed = compare('same\nchanged');
+    assert.equal(changed.status, 1);
+    assert.match(changed.stderr, /"changed"/);
+    assert.equal(compare('../same').status, 2);
+    assert.equal(compare('missing').status, 2);
+  });
+});
+
+const infraInputs = [
+  'infra/',
+  'scripts/ci/',
+  '.nvmrc',
+  '.github/actions/require-deploy-gate/',
+  '.github/actions/vercel-oidc-token/',
+  '.github/workflows/infra-apply.yml',
+  'services/sts/policy/ci-infra-cloud-apply.yaml',
+];
+const selfServeInputs = readFileSync(
+  new URL('../infra/scripts/plan-self-serve.sh', import.meta.url),
+  'utf8'
+)
+  .match(/git diff --quiet "\$GITHUB_SHA" FETCH_HEAD -- ([^;]+);/)[1]
+  .split(/\s+(?:\\\s+)?/);
+
+function configurationCases(file, roots, prerequisite, inputs) {
+  const job = workflow(file).jobs[releaseOrigins[file]];
+  const [entry, continuation] = gatePairs(job);
+  const files = roots.map(root => (root.endsWith('/') ? `${root}fixture` : root));
+  const context = {
+    inputs,
+    github: { event_name: 'workflow_dispatch', run_attempt: '2' },
+    vars: { CI_DEPLOY_GATE: 'enforce' },
+    steps: { deploy_gate_mode: { outputs: { gate: 'on' } } },
+    needs: { [prerequisite]: { outputs: { attempt: '2' } } },
+  };
+  const enabled = step => evaluateExpression(step.if.slice(3, -2), context);
+  const run = async options => {
+    await withGateCheckout(fixture => {
+      const replay = releaseReplay(fixture);
+      const dispatch = options.plan ? { ...context, inputs: { mode: 'plan' } } : context;
+      for (const step of [entry.checkout, entry.require])
+        assert.equal(evaluateExpression(step.if.slice(3, -2), dispatch), true);
+      const { select, paths, 'no-baseline': policy } = entry.require.with;
+      const result = replay({
+        workflow: file,
+        inputs: { select, paths, 'no-baseline': policy },
+        tree: { files, changed: options.changed },
+        verdicts: options.verdicts,
+        env: { READER_REASON: options.reason },
+      });
+      assert.deepEqual(result.calls, Array(options.verdicts?.length ?? 1).fill(['latest']));
+      if (options.reason) {
+        assert.notEqual(result.status, 0);
+        assert.ok(result.stderr.includes(options.reason));
+      } else if (options.changed) {
+        assert.equal(result.status, 1, result.stderr);
+        for (const text of [result.head, result.parent, ...options.changed])
+          assert.ok(result.stderr.includes(text), text);
+      } else {
+        assert.equal(result.status, 0, result.stderr);
+        assert.ok(result.summary.includes(result.head) && result.summary.includes(result.parent));
+        assert.deepEqual(paths.trim().split('\n'), roots);
+        if (options.plan) {
+          for (const step of [continuation.checkout, continuation.require])
+            assert.equal(evaluateExpression(step.if.slice(3, -2), dispatch), false);
+          assert.equal(job.steps[stepIndex(job, 'Plan and report')].if, undefined);
+          const apply = job.steps[stepIndex(job, 'Apply plan')];
+          assert.equal(evaluateExpression(apply.if, dispatch), false);
+          return;
+        }
+        if (!continuation) return;
+        const values = { steps: { [entry.require.id]: { outputs: result.outputs } } };
+        const args = { select: continuation.require.with.select };
+        for (const name of ['sha', 'bound-sha', 'admission'])
+          args[name] = evaluateExpression(continuation.require.with[name].slice(3, -2), values);
+        const next = replay({ workflow: file, inputs: args, tree: { files }, verdicts: '1' });
+        assert.equal(next.status, 0, next.stderr);
+        assert.deepEqual(next.calls, []);
+        const stale = replay({
+          workflow: file,
+          inputs: args,
+          tree: { files },
+          env: { GITHUB_RUN_ATTEMPT: '3' },
+        });
+        assert.notEqual(stale.status, 0);
+        assert.deepEqual(stale.calls, []);
+      }
+    });
+  };
+  if (file === 'infra-apply') {
+    test('infra-apply plan proceeds on identical inputs without applying', () =>
+      run({ plan: true }));
+    test('infra-apply plan refuses changed plan code before credentials', async () => {
+      const firstCredential = job.steps.findIndex(
+        step => step.uses?.includes('/auth@') || step.id === 'sts' || step.id === 'vercel_oidc'
+      );
+      assert.ok(entry.requireIndex < firstCredential);
+      await run({ plan: true, changed: ['infra/scripts/plan-report.mjs'] });
+    });
+  }
+  test(`${file} identical inputs allow outside changes and report both commits`, () => run({}));
+  test(`${file} refuses changed inputs before credentials`, async () => {
+    const credential = job.steps.findIndex(
+      step => step.uses?.includes('/auth@') || step.uses?.endsWith('/sts-db-lease')
+    );
+    assert.ok(entry.requireIndex < credential);
+    for (const path of files) await run({ changed: [path] });
+  });
+  test(`${file} refuses an exhausted admission window`, () =>
+    run({ verdicts: '222', reason: 'deploy-window-exhausted' }));
+  test(`${file} refuses reader timeout`, () => run({ verdicts: '222', reason: 'reader-timeout' }));
+  if (!prerequisite) return;
+  test(`${file} refuses inherited attempts before reading`, () => {
+    const index = stepIndex(job, 'Require this apply attempt');
+    assert.ok(index >= 0 && index < entry.checkoutIndex);
+    const guard = job.steps[index];
+    assert.equal(enabled(guard), false);
+    for (const attempt of ['1', '']) {
+      const stale = { ...context, needs: { [prerequisite]: { outputs: { attempt } } } };
+      assert.equal(evaluateExpression(guard.if.slice(3, -2), stale), true);
+    }
+    assert.equal(spawnSync('bash', ['-c', guard.run]).status, 1);
+  });
+}
+
+configurationCases('infra-apply', infraInputs, null, { mode: 'apply' });
+configurationCases('infra-self-serve-apply', selfServeInputs, 'plan', { action: 'create' });
 
 // Remaining production consumers of the deploy gate. Each row pins one gate
 // pair (trusted side checkout + require) ahead of the first credential mint or
@@ -1684,7 +3233,7 @@ function gatePairs(job) {
   return pairs;
 }
 
-function assertGatePair(pair, { sha, extraIf = '' }) {
+function assertGatePair(pair, { file, sha, extraIf = '' }) {
   assert.ok(pair, 'gate pair present');
   assert.equal(pair.checkout?.name, 'Checkout trusted deploy gate reader');
   assert.equal(pair.checkout.with.ref, '${{ github.sha }}');
@@ -1697,6 +3246,52 @@ function assertGatePair(pair, { sha, extraIf = '' }) {
   assert.equal(pair.checkout.with['persist-credentials'], false);
   assert.equal(pair.require.uses, './.deploy-gate-trusted/.github/actions/require-deploy-gate');
   assert.equal(pair.require.with.sha, sha);
+  if (sha === '${{ steps.entry.outputs.source-sha }}') {
+    assert.equal(pair.require.with.select, 'validate');
+    assert.equal(pair.require.with.admission, '${{ steps.entry.outputs.admission }}');
+    assert.equal(pair.require.with['bound-sha'], sha);
+  } else if (file === 'deploy-github-egress') {
+    const context = {
+      github: { workflow_ref: productionRef },
+      inputs: { admission: 'selector', source_sha: 'selected' },
+      needs: { build: { outputs: { selected_sha: 'other', admission: 'other' } } },
+    };
+    assert.equal(evaluateExpression(pair.require.with.admission.slice(3, -2), context), 'selector');
+    assert.equal(
+      evaluateExpression(pair.require.with['bound-sha'].slice(3, -2), context),
+      'selected'
+    );
+  } else if (
+    file === 'deploy-workers' &&
+    sha === '${{ inputs.source_sha || github.sha }}' &&
+    pair.require.id === 'entry'
+  ) {
+    assert.equal(pair.require.with.admission, undefined);
+  } else if (sha === '${{ needs.admit-manual.outputs.source_sha }}') {
+    assert.equal(pair.require.with.admission, '${{ needs.admit-manual.outputs.admission }}');
+    assert.equal(pair.require.with['bound-sha'], sha);
+  } else if (sha === '${{ needs.check-changes.outputs.target_sha }}') {
+    assert.equal(pair.require.with.admission, '${{ needs.check-changes.outputs.admission }}');
+    assert.equal(pair.require.with['bound-sha'], sha);
+  } else if (
+    [
+      '${{ inputs.source_sha }}',
+      '${{ inputs.source_sha || github.sha }}',
+      '${{ needs.build.outputs.resolved_sha }}',
+    ].includes(sha)
+  ) {
+    assert.equal(pair.require.with.admission, '${{ inputs.admission }}', file);
+    assert.equal(
+      pair.require.with['bound-sha'],
+      file === 'promote-vercel-deployment'
+        ? '${{ inputs.staged_sha }}'
+        : '${{ inputs.source_sha }}',
+      file
+    );
+  } else {
+    assert.equal(pair.require.with.admission, undefined, file);
+    assert.equal(pair.require.with['bound-sha'], undefined, file);
+  }
   assert.equal(pair.require.with.mode, '${{ vars.CI_DEPLOY_GATE }}');
   const expectedIf = `\${{ ${NONLEGACY}${extraIf} }}`;
   assert.equal(pair.checkout.if, expectedIf);
@@ -1721,12 +3316,14 @@ const exemptions = {
   'byoc-proxy-release/release:recover':
     'Restore the signed prior journal without promoting new bytes',
   'uts-production-migrations/migrate:ci-or-status':
-    'CI migrations precede their own verdict; status only reads the ledger',
-  'reconcile-env-vars/reconcile':
+    'From CI the caller gates it (direct before any verdict outside enforce and hold, gated after the verdict); status only reads the ledger; a manual apply carries the admission pair',
+  'reconcile-env-vars/reconcile:independent':
     'Fixed external caller ceiling; code owners review configuration and the workflow verifies manifest ancestry',
   'check-vercel-firewall-rules/verify': 'Read-only firewall comparison',
   'ci/vercel-firewall-rules': 'Read-only firewall comparison',
   'ci/uts-migrations': 'Automatic migrations are part of CI itself, before the verdict',
+  'ci/uts-migrations-gated':
+    'Runs only after the verdict of the same run and attempt; the reader requires the gate job that waits for it',
   'decide-vercel-apps/verify': 'Reads deployment metadata only',
   'deploy-ai-gateway-secure-proxy/sync-vercel-env':
     'Uses the shared manifest reconciler with ancestry checks',
@@ -1773,7 +3370,8 @@ const exemptions = {
   'kilo-app-release/publish-kwf-e2e-apk': 'Test automation APK, not store distribution',
   'kilo-app-release/annotate-release': 'Post-release changelog, PR or annotation only',
   'kilo-mcp-catalog-publish/commit-catalog': 'Updates PR branches only',
-  'kilo-mcp-catalog/catalog-merge': 'Checks regenerated files; index writes run separately',
+  'kilo-mcp-catalog/catalog-verify':
+    'Protected main pushes only: the internal catalog route issues a one-hour benchmarking bot API token with organization role and gateway inference for summary generation. Required drift verification precedes index admission; this token cannot write the index.',
   'kilo-mcp-release/open-pr': 'Changelog PR only',
   'meta-janitor-approve/approve': 'Repository review automation only',
   'prod-operator-script/run-read-only':
@@ -1837,6 +3435,33 @@ function checkCeiling(caller, requested, label) {
   }
 }
 
+test('production uploads distinguish attempts or explicitly overwrite the previous artifact', () => {
+  const workflows = allWorkflows();
+  const reachable = new Set([workflows.get('deploy-production.yml')]);
+  for (const doc of reachable) {
+    for (const [id, job] of Object.entries(doc.jobs)) {
+      const called = localCallee(workflows, job.uses);
+      if (called) reachable.add(called);
+      for (const step of job.steps ?? []) {
+        if (!step.uses?.startsWith('actions/upload-artifact@') || step.with?.overwrite === true)
+          continue;
+        const upload = step.with;
+        const label = `${doc.name}/${id}: ${upload?.name}`;
+        if (
+          upload?.name === '${{ steps.pack.outputs.artifact_name }}' &&
+          upload.archive !== false
+        ) {
+          const pack = job.steps.find(s => s.id === 'pack');
+          assert.match(pack.run, /^\s*artifact_name=.*\$\{GITHUB_RUN_ATTEMPT\}/m, label);
+        } else {
+          const name = upload?.archive === false ? upload.path.split('/').at(-1) : upload?.name;
+          assert.ok(name?.includes('${{ github.run_attempt }}'), label);
+        }
+      }
+    }
+  }
+});
+
 test('every in-repository reusable call grants every scope requested by every job', () => {
   const workflows = allWorkflows();
   for (const [file, doc] of workflows) {
@@ -1871,7 +3496,9 @@ test('known external main callers grant every scope used by configuration reconc
         job.permissions ?? called.permissions,
         caller + ' -> reconcile-env-vars/' + name
       );
-      assert.equal(gatePairs(job).length, 0);
+      const pairs = gatePairs(job);
+      assert.equal(pairs.length, 1);
+      assert.equal(pairs[0].require.uses, undefined);
     }
   }
 });
@@ -1959,17 +3586,71 @@ test('secret consumers, external calls and non-production-looking environments r
   );
 });
 
+test('reader probe only measures canonical main on dispatch with read access', () => {
+  const probe = workflow('deploy-reader-probe');
+  assert.deepEqual(Object.keys(probe.on), ['workflow_dispatch']);
+  assert.deepEqual(probe.permissions, {});
+  assert.deepEqual(Object.keys(probe.jobs).sort(), ['control', 'measure']);
+  for (const [name, job] of Object.entries(probe.jobs)) {
+    assert.equal(job.environment, undefined);
+    assert.deepEqual(job.permissions, {
+      actions: 'read',
+      contents: 'read',
+      ...(name === 'measure' ? { checks: 'read' } : {}),
+    });
+    for (const [repository, ref, expected] of [
+      ['Kilo-Org/cloud', 'refs/heads/main', true],
+      ['fork/cloud', 'refs/heads/main', false],
+      ['Kilo-Org/cloud', 'refs/heads/topic', false],
+    ]) {
+      assert.equal(
+        evaluateExpression(job.if, {
+          github: { repository, ref },
+          cancelled: false,
+          needs: { measure: { outputs: { sample: 'present' } } },
+        }),
+        expected
+      );
+    }
+    const checkout = job.steps.find(step => step.uses === blacksmithCheckout);
+    assert.equal(checkout.with['persist-credentials'], false);
+    assert.equal(checkout.with.ref, '${{ github.sha }}');
+  }
+});
+
 test('every privileged workflow job admits its source or has a current exemption', () => {
   const workflows = allWorkflows();
   const unused = new Set(Object.keys(exemptions));
   const rows = new Map(
-    admissionRows().map(([file, job, sha, , extraIf]) => [file + '/' + job, { sha, extraIf }])
+    admissionRows().map(([file, job, sha, , extraIf]) => [file + '/' + job, { file, sha, extraIf }])
   );
   for (const [file, doc] of workflows) {
     for (const [name, job] of Object.entries(doc.jobs)) {
       const key = file.replace(/\.ya?ml$/, '') + '/' + name;
       const pairs = gatePairs(job);
       const called = localCallee(workflows, job.uses);
+      if (file === 'reconcile-env-vars.yml') {
+        assert.ok(['prepare-engine', 'reconcile'].includes(name));
+        assert.equal(pairs.length, 1);
+        const pair = pairs[0];
+        assert.equal(pair.checkout.uses, blacksmithCheckout);
+        assert.equal(pair.checkout.with.ref, '${{ github.sha }}');
+        assert.equal(pair.checkout.with.path, '.deploy-gate-trusted');
+        assert.equal(pair.checkout.with['persist-credentials'], false);
+        assert.equal(pair.checkout.with['sparse-checkout'], '.github/actions/require-deploy-gate');
+        assert.equal(pair.checkout.if, DEPLOY_GATE_NONLEGACY_IF);
+        assert.equal(pair.require.if, pair.checkout.if);
+        assert.equal(pair.require['continue-on-error'], undefined);
+        assert.equal(pair.checkout['continue-on-error'], undefined);
+        assert.equal(pairs[0].checkoutIndex, 1);
+        assert.equal(pairs[0].requireIndex, 2);
+        assert.equal(pair.require.env.BOUND_SHA, '${{ inputs.engine_ref }}');
+        if (name === 'reconcile') {
+          assert.ok(exemptions[key + ':independent']?.trim());
+          unused.delete(key + ':independent');
+        }
+        continue;
+      }
       if (pairs.length) {
         assert.equal(job.permissions?.actions, 'read', key);
         assert.ok(['read', 'write'].includes(job.permissions?.contents), key);
@@ -1977,11 +3658,19 @@ test('every privileged workflow job admits its source or has a current exemption
         assert.ok(row, key + ': add an admitted SHA row');
         rows.delete(key);
         for (const [index, pair] of pairs.entries()) {
+          if (key !== 'kilo-app-release/check-changes')
+            assert.equal(pair.require.with['scheduled-entry'], undefined, key);
           assertGatePair(
             pair,
-            key === 'infra-apply/apply' && index === 1
-              ? { ...row, extraIf: " && inputs.mode == 'apply'" }
-              : row
+            ['infra-apply/apply', 'infra-self-serve-apply/create'].includes(key) && index === 1
+              ? {
+                  ...row,
+                  sha: '${{ steps.entry.outputs.source-sha }}',
+                  extraIf: key === 'infra-apply/apply' ? " && inputs.mode == 'apply'" : '',
+                }
+              : key === 'kilo-mcp-catalog/catalog-index-sts' && index === 1
+                ? { ...row, extraIf: " && steps.index_gate.outputs.needs_upsert == 'true'" }
+                : row
           );
         }
         const exception = {
@@ -2000,11 +3689,15 @@ test('every privileged workflow job admits its source or has a current exemption
             assert.ok(
               [
                 'Classify deploy gate mode',
+                ...(key === 'infra-self-serve-apply/create' ? ['Require this apply attempt'] : []),
                 ...([
                   'deploy-production/db-gate',
                   'deploy-production/deploy-github-app-relay',
                 ].includes(key)
                   ? ['Check reader destination']
+                  : []),
+                ...(key === 'uts-production-migrations/migrate'
+                  ? ['Refuse an automatic apply under a production hold']
                   : []),
                 'Verify main branch',
                 'Authorize pinned deployment operator',
@@ -2198,7 +3891,7 @@ function admissionRows() {
     'infra-apply',
     'apply',
     '${{ github.sha }}',
-    'Exchange the GitHub OIDC token for a Vercel apply token',
+    'Authenticate to Google Cloud (GCS state)',
     '',
   ]);
 
@@ -2214,7 +3907,7 @@ function admissionRows() {
       null,
       '',
     ],
-    ['deploy-workers', 'admit-manual', '${{ steps.select.outputs.source_sha }}', null, '']
+    ['deploy-workers', 'admit-manual', '${{ inputs.source_sha || github.sha }}', null, '']
   );
   return rows;
 }
@@ -2225,7 +3918,7 @@ test('remaining consumers admit the deployed SHA before their first credential m
     assert.ok(job, `${file}:${jobName}`);
     const pairs = gatePairs(job);
     assert.ok(pairs.length >= 1, `${file}:${jobName} has a gate pair`);
-    assertGatePair(pairs[0], { sha, extraIf });
+    assertGatePair(pairs[0], { file, sha, extraIf });
     assert.ok(
       assertClassifier(job, `${file}:${jobName}`) < pairs[0].checkoutIndex,
       `${file}:${jobName} classify precedes gate`
@@ -2293,30 +3986,235 @@ test('remaining consumers admit the deployed SHA before their first credential m
   }
 });
 
-test('promotion re-admits the staged source at promotion time (red-after-staging)', () => {
+test('automatic UTS apply refuses a hold before issuing a lease', () => {
+  const job = workflow('uts-production-migrations').jobs.migrate;
+  const refusal = stepIndex(job, 'Refuse an automatic apply under a production hold');
+  const lease = stepIndex(job, 'Issue UTS migration lease from STS');
+  assert.ok(refusal >= 0 && refusal < lease);
+  const step = job.steps[refusal];
+  assert.equal(step['continue-on-error'], undefined);
+  assert.equal(spawnSync('bash', ['-eo', 'pipefail', '-c', step.run]).status, 1);
+  for (const [mode, event, runMigrate, expected] of [
+    ['hold', 'push', 'true', true],
+    ['hold', 'push', '', true],
+    ['hold', 'workflow_dispatch', 'true', false],
+    ['hold', 'push', 'false', false],
+    ['shadow', 'push', 'true', false],
+    ['enforce', 'push', 'true', false],
+  ]) {
+    assert.equal(
+      evaluateExpression(step.if.slice(3, -2), {
+        vars: { CI_DEPLOY_GATE: mode },
+        github: { event_name: event },
+        needs: { build: { outputs: { run_migrate: runMigrate } } },
+      }),
+      expected,
+      mode + ':' + event + ':' + runMigrate
+    );
+  }
+});
+
+test('deployment conditions consume the exact gate classification', () => {
+  // The CI selection matrix is exercised in typecheck-ci.test.mjs.
+  const selection = new Set([
+    'ci.yml/uts-migrations',
+    'extension-ci.yml/changes',
+    'extension-ci.yml/e2e-chrome',
+    'kilo-app-ci.yml/mobile-changes',
+    'kilo-app-ci.yml/mobile-test-result',
+    // Notification only: the payload step rechecks the exact mode before reading jobs or sending.
+    'notify-main-failure.yml/notify',
+  ]);
+  for (const [file, doc] of allWorkflows())
+    for (const [name, job] of Object.entries(doc.jobs)) {
+      if (!selection.has(file + '/' + name))
+        assert.doesNotMatch(job.if ?? '', /CI_DEPLOY_GATE/i, file + '/' + name);
+      for (const step of job.steps ?? []) {
+        if (
+          file === 'ci.yml' &&
+          name === 'changes' &&
+          step.name === 'Compute full inventory in shadow' &&
+          step.if === "${{ vars.CI_DEPLOY_GATE != '' && env.FORCE_FULL != 'true' }}"
+        )
+          continue;
+        if (
+          file === 'uts-production-migrations.yml' &&
+          name === 'migrate' &&
+          step.name === 'Refuse an automatic apply under a production hold'
+        )
+          continue;
+        assert.doesNotMatch(step.if ?? '', /CI_DEPLOY_GATE/i, file + '/' + name + '/' + step.name);
+      }
+    }
+  const detect = workflow('kilo-mcp-catalog').jobs['catalog-detect'];
+  const verify = secureProxy.jobs['verify-main'];
+  const dir = mkdtempSync(join(tmpdir(), 'consumer-jobs-'));
+  try {
+    for (const job of [detect, verify]) {
+      assert.equal(job.outputs.gate, '${{ steps.deploy_gate_mode.outputs.gate }}');
+      const classifier = job.steps.find(step => step.id === 'deploy_gate_mode');
+      assert.equal(classifier.env.CI_DEPLOY_GATE, '${{ vars.CI_DEPLOY_GATE }}');
+      for (const [value, expected] of modeCases)
+        runClassifier(classifier, value, expected, dir, join(dir, 'output'));
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('manual web and secure proxy releases carry one admission through every credential job', () => {
+  withReleaseReplay(fixture => {
+    const { validate, fields, resolve, defaults, run, data, head, target, calls, runner } = fixture;
+    for (const [file, doc, app] of [
+      ['redeploy-web', redeploy, 'app'],
+      ['deploy-ai-gateway-secure-proxy', secureProxy, 'secure-proxy'],
+    ]) {
+      const ref = productionRef.replace('deploy-production', file);
+      const github = { ...fixture.github, event_name: 'workflow_dispatch', workflow_ref: ref };
+      const env = {
+        GITHUB_WORKFLOW_REF: ref,
+        GITHUB_EVENT_NAME: github.event_name,
+        GITHUB_JOB: 'verify-main',
+      };
+      for (const mode of ['', 'off', 'shadow', 'enforce']) {
+        const enforce = mode === 'enforce';
+        const expected = enforce ? target : head;
+        const vars = { ...fixture.vars, CI_DEPLOY_GATE: mode };
+        const steps = {};
+        const verify = doc.jobs['verify-main'];
+        const [entry] = gatePairs(verify);
+        const context = { github, vars, steps, needs: {}, cancelled: false };
+        const classify = (job, ctx, overrides = {}) => {
+          const classifier = job.steps.find(step => step.id === 'deploy_gate_mode');
+          return run('gh(){ echo identical; }\n' + classifier.run, {
+            ...fields(classifier.env, ctx),
+            ...env,
+            ...overrides,
+          });
+        };
+        writeFileSync(calls, '');
+        writeFileSync(runner.GITHUB_STEP_SUMMARY, '');
+        assert.equal(classify(verify, context).status, 0);
+        steps.deploy_gate_mode = { outputs: data() };
+        assert.equal(resolve(entry.require.if, context), enforce);
+        if (enforce) {
+          const result = validate(fields(entry.require.with, context), env);
+          assert.equal(result.status, 0, result.stderr);
+          steps[entry.require.id] = { outputs: data() };
+          const summary = readFileSync(runner.GITHUB_STEP_SUMMARY, 'utf8');
+          assert.ok(summary.includes(head) && summary.includes(target), file);
+        }
+        const outputs = fields(verify.outputs ?? {}, context);
+        const admission = enforce
+          ? `v1:${head}:${runner.GITHUB_RUN_ID}:${runner.GITHUB_RUN_ATTEMPT}:${target}`
+          : '';
+        assert.equal(outputs.source_sha, expected, file);
+        assert.equal(outputs.admission ?? '', admission, file);
+        const available = {
+          'verify-main': outputs,
+          'vercel-cli': { artifact: 'cli', sha256: 'digest' },
+          [`stage-${app}`]: { source_sha: expected, deployment_url: 'https://staged.example.com' },
+        };
+        for (const name of ['sync-vercel-env', `stage-${app}`, `promote-${app}`]) {
+          const call = doc.jobs[name];
+          if (!call && name === 'sync-vercel-env' && doc === redeploy) continue;
+          const needs = Object.fromEntries(
+            [call.needs].flat().map(key => [key, { result: 'success', outputs: available[key] }])
+          );
+          const caller = { ...context, needs };
+          assert.equal(evaluateJobCondition(call.if, caller), true, name);
+          const child = workflow(call.uses.split('/').at(-1).slice(0, -4));
+          const inputs = {
+            ...defaults(child.on.workflow_call.inputs),
+            ...fields(call.with, caller),
+          };
+          assert.equal(inputs.source_sha, expected, name);
+          assert.equal(inputs.admission ?? '', admission, name);
+          const direct = name === 'sync-vercel-env';
+          if (direct) assert.equal(inputs.engine_ref, expected, name);
+          if (name.startsWith('promote-')) assert.equal(inputs.staged_sha, expected);
+          for (const [jobId, job] of Object.entries(child.jobs)) {
+            const ctx = { ...caller, inputs, steps: {} };
+            const [pair] = gatePairs(job);
+            const classified = classify(job, ctx);
+            assert.equal(classified.status, 0, classified.stderr);
+            ctx.steps.deploy_gate_mode = { outputs: data() };
+            assert.equal(resolve(pair.require.if, ctx), enforce, jobId);
+            if (jobId === 'stage') {
+              assert.equal(
+                resolve(job.steps[stepIndex(job, 'Checkout code')].with.ref, ctx),
+                expected
+              );
+              assert.equal(
+                resolve(job.steps.find(step => step.id === 'deploy').env.SOURCE_SHA, ctx),
+                expected
+              );
+            }
+            if (direct) {
+              const path = jobId === 'prepare-engine' ? 'engine' : 'target-repo';
+              assert.equal(
+                resolve(job.steps.find(step => step.with?.path === path).with.ref, ctx),
+                expected
+              );
+            }
+            if (!enforce) continue;
+            const continuation = (changes = {}, override = {}) => {
+              const args = fields(direct ? pair.require.env : pair.require.with, {
+                ...ctx,
+                inputs: { ...inputs, ...changes },
+              });
+              return validate(
+                args,
+                { ...env, GITHUB_JOB: jobId, STATUS: '1', ...override },
+                direct ? pair.require : undefined
+              );
+            };
+            const continued = continuation();
+            assert.equal(continued.status, 0, `${file}/${jobId}: ${continued.stderr}`);
+            assert.notEqual(continuation({}, { GITHUB_RUN_ATTEMPT: '3' }).status, 0, jobId);
+            assert.notEqual(continuation({ admission: '' }).status, 0, jobId);
+            if (jobId === 'promote') {
+              const changed = { ...needs, [`stage-${app}`]: { outputs: { source_sha: head } } };
+              assert.notEqual(
+                continuation(fields(call.with, { ...caller, needs: changed })).status,
+                0,
+                'staged source differs'
+              );
+            }
+            if (direct) {
+              assert.notEqual(continuation({ engine_ref: head }).status, 0, jobId);
+              assert.notEqual(continuation({ source_sha: head }).status, 0, jobId);
+              const unrelated = {
+                GITHUB_WORKFLOW_REF: productionRef.replace('deploy-production', 'sync-env-vars'),
+              };
+              assert.notEqual(classify(job, ctx, unrelated).status, 0, jobId);
+              assert.equal(classify(job, ctx, { ...unrelated, ADMISSION: '' }).status, 0, jobId);
+              assert.ok(!data().gate);
+            }
+          }
+        }
+        assert.equal(readFileSync(calls, 'utf8'), enforce ? 'latest\n' : '', file);
+      }
+    }
+  });
+});
+
+test('production promotion binds the staged source to the selector', () => {
   const promote = workflow('promote-vercel-deployment');
   assert.equal(promote.on.workflow_call.inputs.source_sha.default, '');
   const job = promote.jobs.promote;
   const pair = gatePairs(job)[0];
   assert.ok(pair.requireIndex < stepIndex(job, 'Promote Vercel deployment'));
-  // Every in-repo caller passes the exact staged source, so promotion re-runs
-  // the reader then; a newer red main holds it in the reader.
-  assert.equal(
-    redeploy.jobs['promote-app'].with.source_sha,
-    '${{ needs.stage-app.outputs.source_sha }}'
-  );
-  assert.equal(redeploy.jobs['stage-app'].with.source_sha, '${{ github.sha }}');
-  assert.equal(
-    secureProxy.jobs['promote-secure-proxy'].with.source_sha,
-    '${{ needs.stage-secure-proxy.outputs.source_sha }}'
-  );
-  assert.equal(secureProxy.jobs['stage-secure-proxy'].with.source_sha, '${{ github.sha }}');
   assert.equal(
     production.jobs['promote-app'].with.source_sha,
+    '${{ needs.check-changes.outputs.target_sha }}'
+  );
+  assert.equal(
+    production.jobs['promote-app'].with.staged_sha,
     '${{ needs.stage-app.outputs.source_sha }}'
   );
   assert.equal(
-    production.jobs['promote-ai-gateway'].with.source_sha,
+    production.jobs['promote-ai-gateway'].with.staged_sha,
     '${{ needs.stage-ai-gateway.outputs.source_sha }}'
   );
   // The stage output is the one resolution the gate admits and the checkout uses.
@@ -2333,15 +4231,15 @@ test('promotion re-admits the staged source at promotion time (red-after-staging
   assert.ok([redeploy.jobs['stage-app'].needs].flat().includes('verify-main'));
   assert.ok([secureProxy.jobs['sync-vercel-env'].needs].flat().includes('verify-main'));
   const sync = secureProxy.jobs['sync-vercel-env'].if;
-  for (const mode of ['', 'off', 'shadow', 'hold', 'enforce']) {
+  for (const [, gate] of modeCases) {
     assert.equal(
       evaluateJobCondition(sync, {
         cancelled: false,
         github: { repository: 'Kilo-Org/cloud', ref: 'refs/heads/main' },
-        needs: { 'verify-main': { result: 'failure' } },
-        vars: { CI_DEPLOY_GATE: mode, ENV_SYNC_VERCEL_OIDC_POLICY_ID: 'configured' },
+        needs: { 'verify-main': { result: 'failure', outputs: { gate: gate ?? '' } } },
+        vars: { ENV_SYNC_VERCEL_OIDC_POLICY_ID: 'configured' },
       }),
-      ['', 'off', 'shadow'].includes(mode)
+      gate === 'legacy'
     );
   }
   assert.ok([secureProxy.jobs['stage-secure-proxy'].needs].flat().includes('verify-main'));
@@ -2385,10 +4283,16 @@ test('app release re-admits before submission; privileged plans require entry ad
   for (const job of [infra.jobs.apply, workflow('infra-self-serve-apply').jobs.create]) {
     const [initial, fresh] = gatePairs(job);
     assertGatePair(fresh, {
-      sha: initial.require.with.sha,
+      sha: '${{ steps.entry.outputs.source-sha }}',
       extraIf: job === infra.jobs.apply ? " && inputs.mode == 'apply'" : '',
     });
     assert.ok(fresh.checkoutIndex > initial.requireIndex);
+    const [exchange, apply] =
+      job === infra.jobs.apply
+        ? ['Exchange the GitHub OIDC token for a Vercel apply token', 'Apply plan']
+        : ['Mint 15-minute Cloudflare token from STS', 'Apply the checked plan'];
+    assert.equal(stepIndex(job, exchange), fresh.requireIndex + 1);
+    assert.equal(stepIndex(job, apply), fresh.requireIndex + 2);
   }
   const applyExpr = gatePairs(infra.jobs.apply)[0].require.if.replace(/^\$\{\{|\}\}$/g, '');
   const ctx = gate => ({
@@ -2413,93 +4317,217 @@ function evaluateJobCondition(condition, context, ancestorResults = []) {
   return evaluateExpression(condition, context);
 }
 
+test('only a prepared main push can start the catalog verifier; the read-only result reports failures', () => {
+  const jobs = workflow('kilo-mcp-catalog').jobs;
+  const verifier = jobs['catalog-verify'];
+  const result = jobs['catalog-merge'];
+  assert.equal(result.name, 'catalog + Vectorize (main)');
+  assert.deepEqual(result.permissions, {});
+  assert.equal(result.environment, undefined);
+  assert.deepEqual(result.needs, ['catalog-detect', 'catalog-prepare', 'catalog-verify']);
+  const failure = result.steps.find(step => step.name === 'Require catalog verification');
+  assert.equal(failure.run, 'exit 1');
+  for (const [detect, changed, prepare, verify, starts, fails] of [
+    ['failure', '', 'skipped', 'skipped', false, true],
+    ['success', 'false', 'skipped', 'skipped', false, false],
+    ['success', 'true', 'failure', 'skipped', false, true],
+    ['success', 'true', 'skipped', 'skipped', false, true],
+    ['success', 'true', 'success', 'failure', true, true],
+    ['success', 'true', 'success', 'skipped', true, true],
+    ['success', 'true', 'success', 'success', true, false],
+  ]) {
+    const context = {
+      cancelled: false,
+      github: { event_name: 'push', ref: 'refs/heads/main' },
+      needs: {
+        'catalog-detect': { result: detect, outputs: { catalog: changed } },
+        'catalog-prepare': {
+          result: prepare,
+          outputs: { catalog: prepare === 'success' ? changed : '' },
+        },
+      },
+    };
+    assert.equal(evaluateJobCondition(verifier.if, context), starts);
+    context.needs['catalog-verify'] = { result: verify };
+    assert.equal(evaluateJobCondition(result.if.slice(3, -2), context), true);
+    assert.equal(evaluateExpression(failure.if, context), fails);
+  }
+});
+
 test('catalog admission waits only on pending evidence before the push-only writer', () => {
   const jobs = workflow('kilo-mcp-catalog').jobs;
   const wait = jobs['catalog-index-admission'];
   const writer = jobs['catalog-index-sts'];
   assert.deepEqual(wait.permissions, { actions: 'read', contents: 'read' });
   assert.equal(wait.environment, undefined);
-  assert.equal(wait['timeout-minutes'], 40);
+  assert.equal(wait['timeout-minutes'], 100);
   assert.equal(wait.needs, 'catalog-merge');
-  assert.equal(wait.outputs.upsert, '${{ steps.index_gate.outputs.needs_upsert }}');
+  const detect = jobs['catalog-detect'];
+  const merge = jobs['catalog-merge'];
+  const initial = detect.steps.find(step => step.id === 'index_gate');
+  assert.equal(initial.if, "steps.deploy_gate_mode.outputs.gate == 'on'");
+  assert.equal(detect.outputs.upsert, '${{ steps.index_gate.outputs.needs_upsert }}');
+  assert.equal(merge.outputs.gate, '${{ needs.catalog-detect.outputs.gate }}');
+  assert.equal(merge.outputs.upsert, '${{ needs.catalog-detect.outputs.upsert }}');
   assert.equal(wait.steps[0].with.ref, '${{ github.sha }}');
-  assert.deepEqual(
-    wait.steps[1],
-    writer.steps.find(step => step.id === 'index_gate')
-  );
+  const locked = writer.steps.find(step => step.id === 'index_gate');
+  assert.equal(locked.run, initial.run);
+  assert.deepEqual(locked.env, initial.env);
   const poll = wait.steps.at(-1);
-  const context = (mode, result, upsert) => ({
+  assert.equal(poll.id, 'poll');
+  assert.equal(wait.outputs.admitted, '${{ steps.poll.outputs.admitted }}');
+  const ctx = (gate, catalog, upsert, result) => ({
     cancelled: false,
     github: { event_name: 'push', ref: 'refs/heads/main' },
-    vars: { CI_DEPLOY_GATE: mode },
     needs: {
-      'catalog-merge': { result: 'success', outputs: { catalog: 'true' } },
-      'catalog-index-admission': { result, outputs: { upsert } },
+      'catalog-merge': { result: 'success', outputs: { gate, catalog, upsert } },
+      'catalog-index-admission': { result, outputs: { admitted: 'true' } },
     },
   });
-  for (const mode of ['', 'shadow', 'off', 'enforce', 'hold']) {
-    const ctx = context(mode, 'skipped', '');
-    const active = mode === 'enforce' || mode === 'hold';
-    assert.equal(evaluateJobCondition(wait.if, ctx, ['skipped']), active);
-    assert.equal(evaluateJobCondition(writer.if, ctx, ['skipped']), !active);
-    ctx.needs['catalog-merge'].outputs.catalog = '';
-    assert.equal(evaluateJobCondition(wait.if, ctx, ['skipped']), active);
-    assert.equal(evaluateJobCondition(writer.if, ctx, ['skipped']), false);
-    if (active) {
-      ctx.needs['catalog-index-admission'] = { result: 'success', outputs: { upsert: 'true' } };
-      assert.equal(evaluateJobCondition(writer.if, ctx, ['skipped']), true);
-    }
+  for (const gate of ['legacy', 'on', '']) {
+    const context = ctx(gate, 'true', 'true', 'skipped');
+    assert.equal(evaluateJobCondition(wait.if, context, ['skipped']), gate === 'on');
+    assert.equal(evaluateJobCondition(writer.if, context, ['skipped']), gate === 'legacy');
+    context.needs['catalog-merge'].outputs.catalog = '';
+    assert.equal(evaluateJobCondition(wait.if, context, ['skipped']), false);
+    assert.equal(evaluateJobCondition(writer.if, context, ['skipped']), false);
   }
-  const failed = context('enforce', 'skipped', '');
-  failed.needs['catalog-merge'].result = 'failure';
-  assert.equal(evaluateJobCondition(wait.if, failed), false);
-  assert.equal(evaluateJobCondition(writer.if, failed), false);
   for (const upsert of ['true', 'false']) {
-    assert.equal(
-      evaluateExpression(poll.if, { steps: { index_gate: { outputs: { needs_upsert: upsert } } } }),
-      upsert === 'true'
-    );
-    assert.equal(
-      evaluateJobCondition(writer.if, context('enforce', 'success', upsert)),
-      upsert === 'true'
-    );
+    const context = ctx('on', 'true', upsert, 'skipped');
+    assert.equal(evaluateJobCondition(wait.if, context), upsert === 'true');
   }
-  assert.equal(evaluateJobCondition(writer.if, context('enforce', 'failure', 'true')), false);
-  for (const [answers, status, waits] of [
-    ['pg', 0, 1],
-    ['r', 1, 0],
-    ['pr', 1, 1],
-    ['c', 1, 0],
-    ['eeg', 0, 2],
-    ['eee', 2, 2],
-    ['eepeeg', 0, 5],
-    ['eer', 1, 2],
-    ['p'.repeat(60), 1, 59],
-  ]) {
-    const result = spawnSync(
-      '/bin/bash',
-      [
-        '-c',
-        `
-      sleep(){ echo wait; }
-      node(){
-        [[ "$*" == "scripts/ci/deploy-candidate.mjs require --sha $GITHUB_SHA" ]] || return 9
-        case "\${answers:attempt-1:1}" in
-          p) echo 'held: main-run-pending' >&2; return 1;;
-          r) echo 'held: newer-or-equal-main-run-is-red' >&2; return 1;;
-          c) echo 'held: no-admitted-sha-on-main-first-parent-chain' >&2; return 1;;
-          g) return 0;;
-          *) return 2;;
-        esac
-      }
-      ${poll.run}
-    `,
-      ],
-      { encoding: 'utf8', env: { answers, GITHUB_SHA: 'a'.repeat(40) } }
+  const recovery = evaluateExpression(detect.outputs.catalog.slice(3, -2), {
+    steps: {
+      catalog_changes: { outputs: { catalog: 'false' } },
+      index_gate: { outputs: { needs_upsert: 'true' } },
+    },
+  });
+  assert.equal(recovery, true);
+  const prepare = jobs['catalog-prepare'];
+  assert.equal(
+    evaluateJobCondition(prepare.if, {
+      github: { event_name: 'push', ref: 'refs/heads/main' },
+      needs: { 'catalog-detect': { result: 'success', outputs: { catalog: String(recovery) } } },
+    }),
+    true
+  );
+  const success = ctx('on', 'true', 'true', 'success');
+  assert.equal(evaluateJobCondition(writer.if, success), true);
+  success.needs['catalog-merge'].result = 'failure';
+  assert.equal(evaluateJobCondition(wait.if, success), false);
+  assert.equal(evaluateJobCondition(writer.if, success), false);
+  assert.equal(evaluateJobCondition(writer.if, ctx('on', 'true', 'true', 'failure')), false);
+  const receiptDir = mkdtempSync(join(tmpdir(), 'catalog-wait-'));
+  const output = join(receiptDir, 'output');
+  try {
+    installHoldFilter(receiptDir);
+    assert.ok(
+      wait.steps[0].with['sparse-checkout'].split('\n').includes('/scripts/ci/deploy-hold.jq')
     );
-    assert.equal(result.status, status, result.stderr);
-    const timeout = answers.length === 60 ? '::error::Timed out waiting for CI\n' : '';
-    assert.equal(result.stdout, 'wait\n'.repeat(waits) + timeout);
+    const calls = join(receiptDir, 'calls');
+    for (const [answers, status, waits, admitted, reads = waits + 1] of [
+      ['pg', 0, 1, true],
+      ['p'.repeat(27) + 'g', 0, 27, true, 4],
+      ['p'.repeat(54) + 'g', 0, 54, true, 7],
+      ['p'.repeat(10) + 'r', 0, 10, false, 2],
+      ['i', 2, 0, false],
+      ['s', 2, 0, false],
+      ['pm', 0, 1, false],
+      ['pf', 0, 1, false],
+      ['peeg', 0, 3, true],
+      ['r', 0, 0, false],
+      ['pr', 0, 1, false],
+      ['c', 0, 0, false],
+      ['h', 0, 0, false],
+      ['eeg', 0, 2, true],
+      ['eee', 2, 2, false],
+      ['eepeeg', 0, 5, true],
+      ['eer', 0, 2, false],
+      ['p'.repeat(61), 1, 60, false, 7],
+      ['p'.repeat(60) + 'g', 1, 60, false, 7],
+      ['pp', 1, 1, false, 1],
+      ['u', 1, 0, false],
+      ['x', 1, 0, false],
+      ['bad', 1, 0, false],
+    ]) {
+      writeFileSync(output, '');
+      const result = spawnSync(
+        '/bin/bash',
+        [
+          '-c',
+          `
+        unset SECONDS
+        : > "$CALLS"
+        sleep(){
+          echo "$1"
+          SECONDS=$((SECONDS + $1))
+          if [[ "$answers" == pp ]]; then SECONDS=5401; fi
+        }
+        timeout(){
+          echo "probe $SECONDS $*" >> "$CALLS"
+          [[ "$*" == "10s gh api repos/Kilo-Org/cloud/actions/runs/42" ]] || return 9
+          local state=queued sha=$GITHUB_SHA
+          case "\${answers:attempt-1:1}" in
+            p|r) if [[ "$answers" == pr ]]; then state=completed; elif (( attempt % 2 )); then state=in_progress; fi;;
+            f) return 1;;
+            m) sha=wrong;;
+            *) state=completed;;
+          esac
+          printf '{"id":42,"head_sha":"%s","path":".github/workflows/ci.yml","event":"push","head_branch":"main","status":"%s","conclusion":null}' "$sha" "$state"
+        }
+        node(){
+          echo "reader $SECONDS" >> "$CALLS"
+          [[ "$*" == "scripts/ci/deploy-candidate.mjs --entry require --sha $GITHUB_SHA" ]] || return 9
+          case "\${answers:attempt-1:1}" in
+            p) reason=verdict-pending;;
+            i) printf '{"kind":"held","reason":"verdict-pending","sha":"%s"}' "$GITHUB_SHA"; return 1;;
+            s) reason=verdict-pending; GITHUB_SHA=$(printf 'b%.0s' {1..40});;
+            u) reason=unknown-reason;;
+            r|m|f) reason=newer-or-equal-main-run-is-red;;
+            c) reason=no-admitted-sha-on-main-first-parent-chain;;
+            h) reason=deploy-gate-hold;;
+            g) echo "$GITHUB_SHA";return 0;;
+            x) return 1;;
+            b) echo malformed;return 0;;
+            *) return 2;;
+          esac
+          printf '{"kind":"held","reason":"%s","sha":"%s","runId":42}' "$reason" "$GITHUB_SHA"; return 1
+        }
+        ${poll.run}
+      `,
+        ],
+        {
+          cwd: receiptDir,
+          encoding: 'utf8',
+          env: {
+            PATH: process.env.PATH,
+            answers,
+            CALLS: calls,
+            GITHUB_REPOSITORY: 'Kilo-Org/cloud',
+            GITHUB_SHA: 'a'.repeat(40),
+            GITHUB_OUTPUT: output,
+            GITHUB_STEP_SUMMARY: join(receiptDir, 'summary'),
+          },
+        }
+      );
+      assert.equal(result.status, status, answers + result.stderr);
+      if (waits === 60 || answers === 'pp') assert.match(result.stderr, /Timed out waiting for CI/);
+      if (['i', 's'].includes(answers))
+        assert.match(result.stderr, /Invalid pending CI run identity/);
+      assert.equal(result.stdout, '90\n'.repeat(waits));
+      const trace = readFileSync(calls, 'utf8').trim().split('\n');
+      assert.equal(trace[0], 'reader 0');
+      assert.equal(trace.filter(line => line.startsWith('reader ')).length, reads, answers);
+      if (admitted) assert.equal(trace.at(-1), `reader ${waits * 90}`);
+      if (['pm', 'pf'].includes(answers)) assert.match(trace[1], /^probe 90 /);
+      const outcome = readFileSync(output, 'utf8').trim();
+      assert.equal(outcome, status === 0 ? 'admitted=' + admitted : '');
+      const context = ctx('on', 'true', 'true', status === 0 ? 'success' : 'failure');
+      context.needs['catalog-index-admission'].outputs = { admitted: outcome.split('=')[1] };
+      assert.equal(evaluateJobCondition(writer.if, context), admitted);
+    }
+  } finally {
+    rmSync(receiptDir, { recursive: true, force: true });
   }
 });
 
@@ -2532,6 +4560,7 @@ test('legacy differential: execute each consumer classifier and evaluate both st
           steps: {
             deploy_gate_mode: { outputs: { gate } },
             handoff: { outputs: { artifact_id: '1' } },
+            index_gate: { outputs: { needs_upsert: 'true' } },
           },
           inputs: { pinned_version_id: '', mode: 'apply', kind: 'vercel' },
           needs: { build: { result: 'success' } },
@@ -2561,7 +4590,7 @@ test('legacy differential: execute each consumer classifier and evaluate both st
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
-  assert.equal(evaluated, 450);
+  assert.equal(evaluated, 460);
 });
 
 test('web promotion waits for a completed or deliberately skipped gateway rollout', () => {
@@ -2788,6 +4817,7 @@ test('ai-gateway deploys with each scheduled release and its promotion waits for
 
   const promoteAiGateway = production.jobs['promote-ai-gateway'];
   assert.deepEqual(promoteAiGateway.needs, [
+    'check-changes',
     'stage-ai-gateway',
     'db-gate',
     'firewall-gate',
@@ -2795,7 +4825,9 @@ test('ai-gateway deploys with each scheduled release and its promotion waits for
   ]);
   assert.deepEqual(promoteAiGateway.with, {
     deployment_url: '${{ needs.stage-ai-gateway.outputs.deployment_url }}',
-    source_sha: '${{ needs.stage-ai-gateway.outputs.source_sha }}',
+    source_sha: '${{ needs.check-changes.outputs.target_sha }}',
+    admission: '${{ needs.check-changes.outputs.admission }}',
+    staged_sha: '${{ needs.stage-ai-gateway.outputs.source_sha }}',
     axiom_annotation_dataset: 'vercel',
     axiom_expected_project: 'kilocode-ai-gateway',
     vercel_cli_artifact: '${{ needs.vercel-cli.outputs.artifact }}',
@@ -3237,6 +5269,7 @@ test('sync-env-vars manages GitHub repo variables from manifest with no protecte
     'RUNNER_MEDIUM_LABEL',
     'RUNNER_LARGE_LABEL',
     'VERCEL_FIREWALL_OIDC_POLICY_ID',
+    'VERCEL_FIREWALL_PR_OIDC_POLICY_ID',
     'VERCEL_ORG_ID',
     'VERCEL_PROJECT_ID',
     'VERCEL_PROJECT_ID_AI_GATEWAY',
@@ -3263,7 +5296,6 @@ test('sync-env-vars manages GitHub repo variables from manifest with no protecte
     'STS_WATCH_ALLOWED_TOKEN_IDS',
     'STS_WATCH_EXPECTED_SCRIPT_TAG',
     'STS_WATCH_ZONE_ID',
-    'VERCEL_FIREWALL_PR_OIDC_POLICY_ID',
   ]);
   // Variables of a protected GitHub environment, which only an admin can set: a job in a missing
   // or auto-created environment gets no value and fails closed. They must never be repository
@@ -4495,7 +6527,8 @@ test('production deploys cloud-agent-next after the session-ingest job', () => {
   assert.equal(ordered.uses, './.github/workflows/deploy-cloud-agent-next.yml');
   assert.deepEqual(ordered.with, {
     target_environment: '${{ inputs.target_environment }}',
-    source_sha: '${{ inputs.source_sha || github.sha }}',
+    admission: '${{ inputs.admission }}',
+    source_sha: "${{ inputs.source_sha || (inputs.admission == '' && github.sha) || '' }}",
   });
 
   // The order is a job dependency, so no job holds a runner while it waits: no
@@ -4669,8 +6702,10 @@ test('uts and uts-feed deploy from their own workflows, uts first when both chan
   assert.equal(mint.uses, './.github/workflows/deploy-uts.yml');
   assert.deepEqual(mint.with, {
     target_environment: '${{ inputs.target_environment }}',
+    admission:
+      "${{ inputs.worker != '' && needs.admit-manual.outputs.admission || inputs.worker == '' && inputs.admission || '' }}",
     source_sha:
-      "${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.source_sha || github.sha }}",
+      "${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.worker == '' && (inputs.source_sha || (inputs.admission == '' && github.sha)) || '' }}",
     manual: "${{ inputs.worker == 'services/uts' }}",
   });
 
@@ -4685,8 +6720,10 @@ test('uts and uts-feed deploy from their own workflows, uts first when both chan
   assert.equal(feed.uses, './.github/workflows/deploy-uts-feed.yml');
   assert.deepEqual(feed.with, {
     target_environment: '${{ inputs.target_environment }}',
+    admission:
+      "${{ inputs.worker != '' && needs.admit-manual.outputs.admission || inputs.worker == '' && inputs.admission || '' }}",
     source_sha:
-      "${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.source_sha || github.sha }}",
+      "${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.worker == '' && (inputs.source_sha || (inputs.admission == '' && github.sha)) || '' }}",
     manual: "${{ inputs.worker == 'services/uts-feed' }}",
   });
 
@@ -4793,8 +6830,10 @@ test('audit-relay deploys from its own workflow and STS identity outside the sha
   });
   assert.deepEqual(job.with, {
     target_environment: '${{ inputs.target_environment }}',
+    admission:
+      "${{ inputs.worker != '' && needs.admit-manual.outputs.admission || inputs.worker == '' && inputs.admission || '' }}",
     source_sha:
-      "${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.source_sha || github.sha }}",
+      "${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.worker == '' && (inputs.source_sha || (inputs.admission == '' && github.sha)) || '' }}",
     manual: "${{ inputs.worker == 'services/audit-relay' }}",
   });
   const runs = inputs => jobRuns(job, { vars: {}, target_environment: 'production', inputs });
@@ -4879,8 +6918,10 @@ test('internal-read-proxy deploys from its own workflow and STS identity outside
   });
   assert.deepEqual(job.with, {
     target_environment: '${{ inputs.target_environment }}',
+    admission:
+      "${{ inputs.worker != '' && needs.admit-manual.outputs.admission || inputs.worker == '' && inputs.admission || '' }}",
     source_sha:
-      "${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.source_sha || github.sha }}",
+      "${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.worker == '' && (inputs.source_sha || (inputs.admission == '' && github.sha)) || '' }}",
     manual: "${{ inputs.worker == 'services/internal-read-proxy' }}",
   });
   const runs = inputs => jobRuns(job, { vars: {}, target_environment: 'production', inputs });
@@ -4968,8 +7009,10 @@ test('cloud-agent-next deploys from its own workflow and STS identity outside th
   });
   assert.deepEqual(job.with, {
     target_environment: '${{ inputs.target_environment }}',
+    admission:
+      "${{ inputs.worker != '' && needs.admit-manual.outputs.admission || inputs.worker == '' && inputs.admission || '' }}",
     source_sha:
-      "${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.source_sha || github.sha }}",
+      "${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.worker == '' && (inputs.source_sha || (inputs.admission == '' && github.sha)) || '' }}",
     manual: "${{ inputs.worker == 'services/cloud-agent-next' }}",
   });
   const runs = inputs =>
@@ -5156,8 +7199,10 @@ test('the STS Worker deploys before every Worker that reads its secret bundle', 
   assert.equal(first.uses, './.github/workflows/deploy-sts.yml');
   assert.deepEqual(first.with, {
     target_environment: '${{ inputs.target_environment }}',
+    admission:
+      "${{ inputs.worker != '' && needs.admit-manual.outputs.admission || inputs.worker == '' && inputs.admission || '' }}",
     source_sha:
-      "${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.source_sha || github.sha }}",
+      "${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.worker == '' && (inputs.source_sha || (inputs.admission == '' && github.sha)) || '' }}",
     manual: "${{ inputs.worker == 'services/sts' }}",
   });
   assert.equal(first.steps, undefined);
@@ -6701,7 +8746,7 @@ test('only deploy-token jobs and isolated bundle readers hold OIDC, with no stor
       const dedicatedCall = file === workers && DEDICATED_DEPLOY_CALLS.includes(id);
       const bundleReader =
         (file === workers && id === 'upload-cloud-agent-sentry') ||
-        (file === mcpCatalog && id === 'catalog-merge');
+        (file === mcpCatalog && id === 'catalog-verify');
       assert.equal(
         job.permissions?.['id-token'],
         sts || pinned || dedicatedCall || bundleReader ? 'write' : undefined,
@@ -7696,7 +9741,13 @@ test('manual deploy-workers dispatch requires an allowlisted operator and select
   const admit = workers.jobs['admit-manual'];
   assert.ok(admit, 'admit-manual job must exist');
   assert.equal(admit.permissions['id-token'], undefined, 'admit-manual holds no OIDC permission');
-  assert.equal(admit.outputs.source_sha, '${{ steps.select.outputs.source_sha }}');
+  const legacy = {
+    steps: {
+      deploy_gate_mode: { outputs: { gate: 'legacy' } },
+      select: { outputs: { source_sha: 'green' } },
+    },
+  };
+  assert.equal(evaluateExpression(admit.outputs.source_sha.slice(3, -2), legacy), 'green');
   const [authorize] = admit.steps;
   assert.equal(authorize.name, 'Authorize manual deployment operator');
   const runAuth = (script, actor, triggering) =>
@@ -7801,6 +9852,7 @@ test('manual deploy-workers dispatch requires an allowlisted operator and select
   const untestedTip = git('rev-parse', 'HEAD');
 
   const selectStep = admit.steps.find(step => step.id === 'select');
+  assert.equal(evaluateExpression(selectStep.if.slice(3, -2), legacy), true);
   const runSelect = (runsJson, requestedSha = '') => {
     const outputPath = join(dir, 'output');
     const summaryPath = join(dir, 'summary');
@@ -9756,6 +11808,14 @@ test('proxy promotion follows recorded production and recovery cannot build a ca
   assert.deepEqual(proxy.on.workflow_call.secrets, { PROXY_TARGETS: { required: false } });
   assert.deepEqual(proxy.on.workflow_run.branches, ['main']);
   const { build, release } = proxy.jobs;
+  const upload = build.steps.find(step => step.uses?.startsWith('actions/upload-artifact@'));
+  const download = release.steps.find(step => step.uses?.startsWith('actions/download-artifact@'));
+  assert.equal(build.outputs.attempt, '${{ github.run_attempt }}');
+  assert.equal(upload.with.archive, false);
+  assert.equal(upload.with.path, '${{ runner.temp }}/stack-proxy-${{ github.run_attempt }}.mjs');
+  assert.equal(download.with.name, 'stack-proxy-${{ needs.build.outputs.attempt }}.mjs');
+  assert.equal(download.with['skip-decompress'], true);
+  assert.equal(release.steps.at(-1).env.BUNDLE, `${download.with.path}/${download.with.name}`);
   assert.match(build.if, /inputs.source_sha != ''/);
   assert.match(build.if, /deploy-production.yml@refs\/heads\/main/);
   const github = {

@@ -74,7 +74,7 @@ limit).
 | `config.audience` | This service; the one `aud` it accepts |
 | `config.environment` | The one `env` claim it accepts, from either issuer: `production`, or `development` in a local run |
 | `config.resourceMetadataUrl` | RFC 9728 metadata URL sent in every 401 challenge; optional, and a verifier without one names no document |
-| `config.sts` | `{ issuer, jwks, scopeRegistry? }`; the registry defaults to `STS_SCOPE_REGISTRY` |
+| `config.sts` | `{ issuer, jwks, scopeRegistry?, maxKeySetWaiters? }`; the registry defaults to `STS_SCOPE_REGISTRY`; `maxKeySetWaiters` (default 128, a positive integer or `Infinity`) is how many requests may wait on another request's load of the key set |
 | `config.uts` | `{ issuer, jwks, scopeRegistry, revocation, bootstrap?, pat?, botKeys? }` (ports below) |
 | `config.dpopReplay` | Optional single-use DPoP replay guard `(jti, iat, jkt?) => boolean \| Promise<boolean>`, returning true when fresh. Defaults to a per-verifier, per-isolate cache holding 50,000 entries that refuses new proofs when full |
 | `input` | A `Request`, its `Authorization` value (`Bearer` or `DPoP` scheme), or `null`. A value over `MAX_AUTHORIZATION_LENGTH` (16,384) characters is refused with 401 `invalid_token` before it is parsed |

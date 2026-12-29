@@ -690,6 +690,27 @@ test('every positive Jest testMatch entry has a checked form', () => {
   }
 });
 
+test('a setup-only change selects jobs with independent install filters', () => {
+  const outputs = evaluateFilters({
+    changedFiles: ['.github/actions/ci-tools/action.yml'],
+    baseValid: true,
+    eventName: 'pull_request',
+  });
+  for (const filter of [
+    'wiring',
+    'cloud_agent_own',
+    'harness_sdk',
+    'ai_gateway_secure_proxy',
+    'mobile_diagram_host',
+    'sts_db_lease',
+    'auto_routing_postgres',
+    'test_scripts_db',
+  ]) {
+    assert.equal(outputs[filter], 'true', filter);
+  }
+  assert.deepEqual(JSON.parse(outputs.uts_postgres_suites), ['migration-gate']);
+});
+
 test('a change to the web Jest config alone runs the wiring suites that hold these guards', () => {
   for (const eventName of ['pull_request', 'merge_group', 'push']) {
     assert.equal(
@@ -1138,6 +1159,35 @@ test('test-only cloud-agent-next PR and merge_group edits target only matching s
     eventName: 'push',
   });
   assert.equal(push.cloud_agent_next_targeted_parts, '[]');
+});
+
+test('the --full command line selects every filter without a diff', () => {
+  const out = execFileSync(process.execPath, ['scripts/ci/match-path-filters.mjs', '--full'], {
+    encoding: 'utf8',
+    env: { ...process.env, BASE_SHA: '', SKIP_HEAVY: 'true', MAIN_REUSED: 'true' },
+  });
+  const outputs = Object.fromEntries(
+    out
+      .trim()
+      .split('\n')
+      .map(line => {
+        const index = line.indexOf('=');
+        return [line.slice(0, index), line.slice(index + 1)];
+      })
+  );
+  assert.equal(outputs.web_test_mode, 'full');
+  assert.equal(outputs.web_test_shard_count, '36');
+  assert.equal(outputs.web_test_files, '[]');
+  assert.equal(outputs.test_scripts, 'true');
+  assert.equal(outputs.test_scripts_db, 'true');
+  assert.deepEqual(JSON.parse(outputs.uts_postgres_suites), [
+    'identity-store-1',
+    'identity-store-2',
+    'identity-store-3',
+    'identity-store-4',
+    'migration-gate',
+    'issuance-receipts',
+  ]);
 });
 
 test('WEB_SOURCE_GUARD_TESTS covers every readdirSync-based Jest test under web, web-shared, and ai-gateway', () => {

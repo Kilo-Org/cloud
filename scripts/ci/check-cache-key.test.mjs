@@ -618,20 +618,14 @@ test('lint-only root inputs change lint keys without moving typecheck or test ke
     }
   }
 
-  // The workflow defines every check kind's cache wiring, so editing it moves
-  // every kind's key, including typecheck and test.
-  const sharedKeys = {};
-  for (const kind of kinds) {
-    sharedKeys[kind] = run(repo.root, argsFor('@t/b', kind)).key;
-  }
-  repo.write('.github/workflows/ci.yml', 'name: CI\n# edit\n');
-  repo.commit('edit .github/workflows/ci.yml');
-  for (const kind of kinds) {
-    assert.notEqual(
-      run(repo.root, argsFor('@t/b', kind)).key,
-      sharedKeys[kind],
-      `.github/workflows/ci.yml changes the ${kind} key`
-    );
+  for (const file of ['.github/workflows/ci.yml', '.github/actions/ci-tools/action.yml']) {
+    repo.write(file, 'name: CI\n# edit\n');
+    repo.commit(`edit ${file}`);
+    for (const kind of kinds) {
+      const after = run(repo.root, argsFor('@t/b', kind)).key;
+      assert.notEqual(after, keys[kind].at(-1), `${file} changes the ${kind} key`);
+      keys[kind].push(after);
+    }
   }
 });
 
@@ -949,4 +943,68 @@ test('configured pnpmfile paths in .npmrc and pnpm-workspace.yaml are hashed and
     assert.equal(res.cacheable, 'false', `must fail open for ${file}: ${content.trim()}`);
     assert.equal(res.key, '');
   }
+});
+
+test('a shared scan yields the same keys as one target at a time', t => {
+  const repo = createRepo(t);
+  seedFixture(repo);
+  repo.commit('initial');
+  // relativeReferences scans the process working directory, so the parity
+  // comparison must run rooted at the fixture, not in this test process.
+  repo.write(
+    'parity.mjs',
+    `import { computeCheckCacheKey, createCheckCacheKeyScan } from ${JSON.stringify(SCRIPT)};
+const scan = createCheckCacheKeyScan(process.cwd());
+if (!scan) throw new Error('shared scan failed to build on the fixture repo');
+const out = {};
+for (const target of ['@t/b', 'reader', 'web', 'kilo-extension', '@t/unrelated']) {
+  for (const shard of ['', 'shard-1']) {
+    const base = { kind: 'test', target, shard, os: 'Linux', arch: 'X64', cwd: process.cwd() };
+    out[target + '#' + shard] = { alone: computeCheckCacheKey(base), shared: computeCheckCacheKey({ ...base, scan }) };
+  }
+}
+console.log(JSON.stringify(out));
+`
+  );
+  const runParity = () => {
+    const result = spawnSync(process.execPath, ['parity.mjs'], {
+      cwd: repo.root,
+      encoding: 'utf8',
+      env: { ...process.env },
+    });
+    assert.equal(result.status, 0, `parity script failed: ${result.stderr}`);
+    return JSON.parse(result.stdout.trim().split('\n').at(-1));
+  };
+  const before = runParity();
+  for (const [id, pair] of Object.entries(before)) {
+    assert.equal(pair.alone.cacheable, true, `${id} is cacheable in the fixture`);
+    assert.deepEqual(pair.shared, pair.alone, id);
+  }
+  // The reader reaches the peer only through a relative reference; changing
+  // the peer must move both reader keys identically.
+  repo.write('packages/peer/src/shared.ts', 'export const peer = 2;\n');
+  repo.commit('peer change');
+  const after = runParity();
+  assert.equal(
+    after['reader#'].alone.cacheable,
+    true,
+    'reader stays cacheable after the peer change'
+  );
+  assert.notEqual(after['reader#'].alone.key, before['reader#'].alone.key);
+  assert.deepEqual(after['reader#'].shared, after['reader#'].alone);
+});
+
+test('an untracked duplicate workspace manifest cannot move or disable keys', t => {
+  const repo = createRepo(t);
+  seedFixture(repo);
+  repo.commit('initial');
+  const args = argsFor('@t/b');
+  const clean = run(repo.root, args);
+  assert.equal(clean.cacheable, 'true');
+  // Untracked twin of @t/a inside the workspace glob: discovery sees it on
+  // disk, but the key loader must only read tracked manifests.
+  repo.write('packages/evil/package.json', JSON.stringify({ name: '@t/a' }) + '\n');
+  repo.write('packages/evil/src/index.ts', 'export const evil = 1;\n');
+  const withUntracked = run(repo.root, args);
+  assert.deepEqual(withUntracked, clean);
 });

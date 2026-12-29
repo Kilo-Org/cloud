@@ -1,4 +1,8 @@
-import { insertUsageDaily, recordUsageDays } from '@/tests/helpers/usage-daily.helper';
+import {
+  buildLeaderboardUsage,
+  insertUsageDaily,
+  recordUsageDays,
+} from '@/tests/helpers/usage-daily.helper';
 
 type LeaderboardUsageRow = {
   usage_date?: string;
@@ -29,7 +33,7 @@ export function utcDaysAgo(daysAgo: number): string {
 
 /**
  * Inserts `usage_daily` rows, defaulting to yesterday with ordinary public
- * usage, and records each day they fall on as built in `usage_daily_days`,
+ * usage, and builds each day they fall on into `leaderboard_usage_daily`,
  * unless `recorded` is false.
  */
 export async function insertLeaderboardUsage(
@@ -61,4 +65,5 @@ export async function insertLeaderboardUsage(
     const nextDay = new Date(Date.parse(`${day}T00:00:00.000Z`) + DAY_MS).toISOString();
     await recordUsageDays(day, nextDay.slice(0, 10));
   }
+  await buildLeaderboardUsage();
 }

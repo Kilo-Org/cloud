@@ -174,7 +174,9 @@ test('an empty list asks for no approval and does not claim that resources exist
 });
 
 test('the write token exists only after the approved list and a passed check', () => {
-  assert.match(WORKFLOW, /^on:\n {2}workflow_dispatch:\n\npermissions: \{\}\n/m);
+  assert.match(WORKFLOW, /^on:\n {2}workflow_dispatch:\n {4}inputs:\n {6}action:/m);
+  assert.match(WORKFLOW, /^ {8}default: create$/m);
+  assert.match(WORKFLOW, /^permissions: \{\}$/m);
   assert.match(CREATE_JOB, /^ {4}needs: plan$/m);
   assert.match(CREATE_JOB, /^ {4}environment: production-infra-apply$/m);
   assert.match(CREATE_JOB, /^ {4}if: needs\.plan\.outputs\.digest != '' && /m);

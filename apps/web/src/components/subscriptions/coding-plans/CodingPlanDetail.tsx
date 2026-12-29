@@ -31,9 +31,18 @@ import {
   getCodingPlanDisplayStatus,
 } from '@/components/subscriptions/helpers';
 import { useCursorPagination } from '@/components/subscriptions/useCursorPagination';
+import { getQueryErrorCode, isRetryableQueryError } from '@/lib/trpc/query-error';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 import { CodingPlanProviderIcon } from './CodingPlanProviderIcon';
 import { CodingPlanUsage } from './CodingPlanUsage';
+
+function isRetryableCodingPlanUsageError(error: unknown): boolean {
+  return isRetryableQueryError(error) && getQueryErrorCode(error) !== 'PRECONDITION_FAILED';
+}
+
+export function shouldRetryCodingPlanUsage(failureCount: number, error: unknown): boolean {
+  return isRetryableCodingPlanUsageError(error) && failureCount < 1;
+}
 
 export function CodingPlanDetail({ subscriptionId }: { subscriptionId: string }) {
   const trpc = useTRPC();
@@ -47,6 +56,11 @@ export function CodingPlanDetail({ subscriptionId }: { subscriptionId: string })
   const billingQuery = useQuery(
     trpc.codingPlans.getBillingHistory.queryOptions({ subscriptionId })
   );
+  const usageQuery = useQuery({
+    ...trpc.codingPlans.getUsage.queryOptions({ subscriptionId }),
+    enabled: detailQuery.data?.canQueryUsage !== false,
+    retry: shouldRetryCodingPlanUsage,
+  });
   const fetchMoreBilling = (cursor: string) =>
     trpcClient.codingPlans.getBillingHistory.query({ subscriptionId, cursor });
   const billing = useCursorPagination({
@@ -93,6 +107,9 @@ export function CodingPlanDetail({ subscriptionId }: { subscriptionId: string })
               void detailQuery.refetch();
               if (billingQuery.isError) {
                 void billingQuery.refetch();
+              }
+              if (usageQuery.isError && isRetryableCodingPlanUsageError(usageQuery.error)) {
+                void usageQuery.refetch();
               }
             }}
           >
@@ -179,7 +196,7 @@ export function CodingPlanDetail({ subscriptionId }: { subscriptionId: string })
       </Card>
 
       {subscription.canQueryUsage ? (
-        <CodingPlanUsage subscriptionId={subscription.id} variant="full" />
+        <CodingPlanUsage subscriptionId={subscription.id} variant="full" query={usageQuery} />
       ) : null}
 
       <Card>

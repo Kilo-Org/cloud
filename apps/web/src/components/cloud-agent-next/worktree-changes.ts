@@ -239,13 +239,42 @@ export function resolveWorktreeChangesSelection(
   selectedPath: string | null,
   files: readonly WorktreeChangesFile[]
 ): string | null {
-  if (selectedPath && files.some(file => getWorktreeChangesFileKey(file) === selectedPath))
-    return selectedPath;
-  for (const section of groupWorktreeChangesByScope(files)) {
-    const first = groupWorktreeChangesByDirectory(section.files)[0]?.files[0];
-    if (first) return getWorktreeChangesFileKey(first);
+  let selectedFound = false;
+  let bestRank = Infinity;
+  let bestDirectory: string | undefined;
+  let bestPath = '';
+  let bestKey: string | null = null;
+
+  for (const file of files) {
+    const scope = file.scope;
+    const path = file.path;
+    const key = worktreeFileIdentity({ path, scope });
+    if (selectedPath !== null && key === selectedPath) selectedFound = true;
+
+    let rank: number;
+    if (scope === 'uncommitted') rank = 0;
+    else if (scope === 'against-base-branch') rank = 1;
+    else if (scope === undefined) rank = 2;
+    else continue;
+
+    if (rank > bestRank) continue;
+    const separator = path.lastIndexOf('/');
+    const directory = separator === -1 ? '' : path.slice(0, separator);
+    if (
+      rank < bestRank ||
+      bestDirectory === undefined ||
+      directory < bestDirectory ||
+      (directory === bestDirectory && path < bestPath)
+    ) {
+      bestRank = rank;
+      bestDirectory = directory;
+      bestPath = path;
+      bestKey = key;
+    }
   }
-  return null;
+
+  if (selectedPath && selectedFound) return selectedPath;
+  return bestKey;
 }
 
 export function formatWorktreeChangesBaseBranch(baseRef: string): string {

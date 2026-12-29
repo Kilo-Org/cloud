@@ -195,6 +195,8 @@ export function WorktreeChangesButton({
   );
 }
 
+const NO_WORKTREE_CHANGES_FILES: readonly WorktreeChangesFile[] = [];
+
 export function WorktreeChangesView({
   userId,
   cloudAgentSessionId,
@@ -227,10 +229,17 @@ export function WorktreeChangesView({
     worktreeId,
     enabled: open,
   });
-  const files = saved.data?.snapshot?.files ?? [];
+  const snapshotFiles = saved.data?.snapshot?.files;
+  const files = useMemo(() => snapshotFiles ?? NO_WORKTREE_CHANGES_FILES, [snapshotFiles]);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
-  const selected = resolveWorktreeChangesSelection(selectedPath, files);
-  const selectedFile = files.find(file => getWorktreeChangesFileKey(file) === selected);
+  const selected = useMemo(
+    () => resolveWorktreeChangesSelection(selectedPath, files),
+    [selectedPath, files]
+  );
+  const selectedFile = useMemo(
+    () => files.find(file => getWorktreeChangesFileKey(file) === selected),
+    [files, selected]
+  );
   if (selected !== selectedPath) setSelectedPath(selected);
   const activeFileKey = selectedFile ? getWorktreeChangesFileKey(selectedFile) : null;
   const [modeState, setModeState] = useState<{

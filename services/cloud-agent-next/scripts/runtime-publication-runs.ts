@@ -5,6 +5,7 @@ const CI_WORKFLOW = 'ci.yml';
 const NO_RUN_GRACE_MS = 10 * 60_000;
 const RUNS_PAGE_SIZE = 100;
 const MAX_PUBLICATION_RUN_PAGES = 10;
+const ACTIVE_PUBLICATION_SCAN_PAGES = 2;
 
 /** Must match `run-name` in the publication workflow; the deploy finds its runs by this title. */
 export const publicationRunTitle = (sourceSha: string) =>
@@ -58,20 +59,33 @@ async function readWorkflowRuns(
   return response.json();
 }
 
+export type PublicationRunSet = {
+  sourceRuns: PublicationRun[];
+  runtimeRuns: PublicationRun[];
+};
+
 /**
- * Main publication runs titled for the SHA. A re-run keeps its original list position, so pages are
- * read until the list ends, or until an active non-skipped attempt makes later runs irrelevant.
- * Dispatches on other refs fail admission and never publish.
+ * Main publication runs titled for either the deployed source SHA or its resolved runtime source
+ * SHA, matched in one paginated pass. Stop immediately when an active non-skipped attempt appears
+ * or both SHAs are matched. Once the source SHA matched, remaining scanning only looks for an
+ * active runtime-source publication, which is always near the top; cap that fallback at 2 pages
+ * (200 recent runs). Dispatches on other refs fail admission and never publish.
  */
 export async function readPublicationRuns(
   sourceSha: string,
+  runtimeSourceSha: string,
   repository: string,
   token: string,
   request: typeof fetch = fetch,
   signal?: AbortSignal
-): Promise<PublicationRun[]> {
-  const title = publicationRunTitle(sourceSha);
-  const matches: PublicationRun[] = [];
+): Promise<PublicationRunSet> {
+  const sourceTitle = publicationRunTitle(sourceSha);
+  const sameSha = runtimeSourceSha === sourceSha;
+  const runtimeTitle = sameSha ? undefined : publicationRunTitle(runtimeSourceSha);
+  const sourceRuns: PublicationRun[] = [];
+  const runtimeRuns: PublicationRun[] = [];
+  let sourceMatched = false;
+  let runtimeMatched = sameSha;
   for (let page = 1; page <= MAX_PUBLICATION_RUN_PAGES; page++) {
     const { workflow_runs: runs } = publicationRunsSchema.parse(
       await readWorkflowRuns(
@@ -83,11 +97,24 @@ export async function readPublicationRuns(
         signal
       )
     );
-    matches.push(...runs.filter(run => run.display_title === title && run.head_branch === 'main'));
+    for (const run of runs) {
+      if (run.head_branch !== 'main') continue;
+      if (run.display_title === sourceTitle) {
+        sourceRuns.push(run);
+        sourceMatched = true;
+      }
+      if (runtimeTitle !== undefined && run.display_title === runtimeTitle) {
+        runtimeRuns.push(run);
+        runtimeMatched = true;
+      }
+    }
+    const matched = sameSha ? sourceRuns : [...sourceRuns, ...runtimeRuns];
+    if (matched.some(run => run.status !== 'completed' && run.conclusion !== 'skipped')) break;
+    if (sourceMatched && runtimeMatched) break;
+    if (page >= ACTIVE_PUBLICATION_SCAN_PAGES && sourceMatched && !runtimeMatched) break;
     if (runs.length < RUNS_PAGE_SIZE) break;
-    if (matches.some(run => run.status !== 'completed' && run.conclusion !== 'skipped')) break;
   }
-  return matches;
+  return { sourceRuns, runtimeRuns: sameSha ? sourceRuns : runtimeRuns };
 }
 
 /** Main push CI runs for the SHA; only their success starts an automatic publication. */
@@ -165,13 +192,16 @@ export async function probePublication(
   request: typeof fetch = fetch,
   signal?: AbortSignal
 ): Promise<string | null> {
-  const sourceRuns = await readPublicationRuns(sourceSha, repository, token, request, signal);
+  const { sourceRuns, runtimeRuns } = await readPublicationRuns(
+    sourceSha,
+    runtimeSourceSha,
+    repository,
+    token,
+    request,
+    signal
+  );
   const sourceAttempts = publicationAttempts(sourceRuns);
   if (sourceAttempts.some(run => run.status !== 'completed')) return null;
-  const runtimeRuns =
-    runtimeSourceSha === sourceSha
-      ? sourceRuns
-      : await readPublicationRuns(runtimeSourceSha, repository, token, request, signal);
   if (publicationAttempts(runtimeRuns).some(run => run.status !== 'completed')) return null;
   if (sourceAttempts.length > 0) return publicationFailure(sourceSha, sourceRuns, [], waitedMs);
   const ciRuns = await readCiRuns(sourceSha, repository, token, request, signal);

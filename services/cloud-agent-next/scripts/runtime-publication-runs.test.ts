@@ -84,23 +84,29 @@ describe('publication failure detection', () => {
   });
 });
 
-it('reads only the runs titled for the exact SHA', async () => {
+it('reads only the runs titled for the requested SHAs in one pass', async () => {
   const other = {
     ...run('completed', 'failure', 2),
     display_title: publicationRunTitle('b'.repeat(40)),
   };
-  const runs = await readPublicationRuns(sha, 'Kilo-Org/cloud', 'token', (async () =>
-    Response.json({
-      workflow_runs: [run('in_progress', null, 1), other],
-    })) as unknown as typeof fetch);
-  expect(runs).toEqual([run('in_progress', null, 1)]);
+  const runs = await readPublicationRuns(
+    sha,
+    'c'.repeat(40),
+    'Kilo-Org/cloud',
+    'token',
+    (async () =>
+      Response.json({
+        workflow_runs: [run('in_progress', null, 1), other],
+      })) as unknown as typeof fetch
+  );
+  expect(runs).toEqual({ sourceRuns: [run('in_progress', null, 1)], runtimeRuns: [] });
 });
 
 it('ignores runs titled for the SHA on other branches', async () => {
   const dispatch = { ...run('completed', 'failure', 2), head_branch: 'feature' };
-  const runs = await readPublicationRuns(sha, 'Kilo-Org/cloud', 'token', (async () =>
+  const runs = await readPublicationRuns(sha, sha, 'Kilo-Org/cloud', 'token', (async () =>
     Response.json({ workflow_runs: [dispatch] })) as unknown as typeof fetch);
-  expect(runs).toEqual([]);
+  expect(runs).toEqual({ sourceRuns: [], runtimeRuns: [] });
 });
 
 it('reads later pages until the run list ends', async () => {
@@ -115,16 +121,111 @@ it('reads later pages until the run list ends', async () => {
   );
   const runs = await readPublicationRuns(
     sha,
+    sha,
     'Kilo-Org/cloud',
     'token',
     request as unknown as typeof fetch
   );
-  expect(runs).toEqual([run('queued', null, 9)]);
+  expect(runs).toEqual({
+    sourceRuns: [run('queued', null, 9)],
+    runtimeRuns: [run('queued', null, 9)],
+  });
   expect(request).toHaveBeenCalledTimes(2);
   expect(request).toHaveBeenLastCalledWith(
     'https://api.github.com/repos/Kilo-Org/cloud/actions/workflows/cloud-agent-runtime-publish.yml/runs?branch=main&per_page=100&page=2',
     expect.anything()
   );
+});
+
+it('stops on page 1 when both SHAs are matched in one shared scan', async () => {
+  const sourceSha = 'a'.repeat(40);
+  const runtimeSha = 'b'.repeat(40);
+  const filler = {
+    display_title: publicationRunTitle('c'.repeat(40)),
+    head_branch: 'main',
+    status: 'completed',
+    conclusion: 'success',
+    html_url: 'https://example.invalid/filler',
+  };
+  const request = vi.fn(async () =>
+    Response.json({
+      workflow_runs: [
+        runFor(sourceSha, 'completed', 'success', 1),
+        runFor(runtimeSha, 'completed', 'success', 2),
+        ...Array(98).fill(filler),
+      ],
+    })
+  );
+  const runs = await readPublicationRuns(
+    sourceSha,
+    runtimeSha,
+    'Kilo-Org/cloud',
+    'token',
+    request as unknown as typeof fetch
+  );
+  expect(runs.sourceRuns).toHaveLength(1);
+  expect(runs.runtimeRuns).toHaveLength(1);
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it('caps the active-run fallback scan at two pages when the runtime SHA has no run', async () => {
+  const sourceSha = 'a'.repeat(40);
+  const runtimeSha = 'b'.repeat(40);
+  const filler = {
+    display_title: publicationRunTitle('c'.repeat(40)),
+    head_branch: 'main',
+    status: 'completed',
+    conclusion: 'success',
+    html_url: 'https://example.invalid/filler',
+  };
+  const request = vi.fn(async (input: string) =>
+    Response.json({
+      workflow_runs: input.endsWith('page=1')
+        ? [runFor(sourceSha, 'completed', 'success', 1), ...Array(99).fill(filler)]
+        : Array(100).fill(filler),
+    })
+  );
+  const runs = await readPublicationRuns(
+    sourceSha,
+    runtimeSha,
+    'Kilo-Org/cloud',
+    'token',
+    request as unknown as typeof fetch
+  );
+  expect(runs.sourceRuns).toHaveLength(1);
+  expect(runs.runtimeRuns).toEqual([]);
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(request).toHaveBeenLastCalledWith(
+    'https://api.github.com/repos/Kilo-Org/cloud/actions/workflows/cloud-agent-runtime-publish.yml/runs?branch=main&per_page=100&page=2',
+    expect.anything()
+  );
+});
+
+it('stops on page 1 when a runtime-source publication is active', async () => {
+  const sourceSha = 'a'.repeat(40);
+  const runtimeSha = 'b'.repeat(40);
+  const filler = {
+    display_title: publicationRunTitle('c'.repeat(40)),
+    head_branch: 'main',
+    status: 'completed',
+    conclusion: 'success',
+    html_url: 'https://example.invalid/filler',
+  };
+  const request = vi.fn(async () =>
+    Response.json({
+      workflow_runs: [runFor(runtimeSha, 'in_progress', null, 2), ...Array(99).fill(filler)],
+    })
+  );
+  const runs = await readPublicationRuns(
+    sourceSha,
+    runtimeSha,
+    'Kilo-Org/cloud',
+    'token',
+    request as unknown as typeof fetch
+  );
+  expect(runs.sourceRuns).toEqual([]);
+  expect(runs.runtimeRuns).toHaveLength(1);
+  expect(request).toHaveBeenCalledTimes(1);
 });
 
 describe('publication probe', () => {
@@ -199,7 +300,7 @@ describe('publication probe', () => {
         request as unknown as typeof fetch
       )
     ).resolves.toBeNull();
-    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledTimes(1);
   });
 
   it('fails after both SHAs are terminal and the deployed SHA completed without a handoff', async () => {
@@ -220,7 +321,7 @@ describe('publication probe', () => {
     );
     expect(failure).toContain('finished without a handoff');
     expect(failure).toContain(sourceSha);
-    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledTimes(1);
   });
 
   it('keeps waiting while the runtime source publication is active even if the deployed SHA has no run', async () => {
@@ -239,7 +340,7 @@ describe('publication probe', () => {
         request as unknown as typeof fetch
       )
     ).resolves.toBeNull();
-    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledTimes(1);
   });
 });
 

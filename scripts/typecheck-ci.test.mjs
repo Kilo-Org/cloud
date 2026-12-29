@@ -48,7 +48,13 @@ import {
   CLOUD_AGENT_FULL_ROWS,
   planCloudAgentParts,
 } from './ci/cloud-agent-plan.mjs';
-import { SPECIAL_SUITES, WEIGHTS, commandFor, isPackable } from './ci/pack-selected-tests.mjs';
+import {
+  MAX_BINS,
+  SPECIAL_SUITES,
+  WEIGHTS,
+  commandFor,
+  isPackable,
+} from './ci/pack-selected-tests.mjs';
 import { installFiltersFor } from './ci/run-packed-tests.mjs';
 import { evaluateFilters, loadFilters, matchesFilterPattern } from './ci/match-path-filters.mjs';
 import { wiringShardCommand, wiringSuites } from './ci-wiring-suites.mjs';
@@ -9862,10 +9868,17 @@ test('cache restore and save slots cover exactly the supported bin width', () =>
       'fork PRs cannot save pass markers'
     );
   const outputs = ciJobs['workspace-tests'].outputs;
-  assert.deepEqual(
-    Object.keys(outputs).sort(),
-    Array.from({ length: 18 }, (_, i) => `bin_${String(i + 1).padStart(2, '0')}`).sort()
-  );
+  const expectedBins = Array.from(
+    { length: MAX_BINS },
+    (_, i) => `bin_${String(i + 1).padStart(2, '0')}`
+  ).sort();
+  assert.deepEqual(Object.keys(outputs).sort(), expectedBins);
+  for (const bin of expectedBins)
+    assert.equal(
+      outputs[bin],
+      `\${{ steps.packed_run.outputs.${bin} }}`,
+      `workspace-tests declares the ${bin} receipt`
+    );
 });
 
 test('selected workspace skips and missing bin receipts fail the required check', () => {

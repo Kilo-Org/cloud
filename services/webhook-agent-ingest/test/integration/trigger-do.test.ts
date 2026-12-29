@@ -52,6 +52,22 @@ async function expectEnvironmentId(
   });
 }
 
+async function readIdentityState(stub: DurableObjectStub<TriggerDO>) {
+  const config = await stub.getConfig();
+  const response = await stub.getConfigForResponse();
+  const executionUserId = await stub.getExecutionUserId();
+  const row = await runInDurableObject(stub, async (_instance, state) =>
+    drizzle(state.storage)
+      .select({
+        executionUserId: triggerConfig.execution_user_id,
+        profileId: triggerConfig.profile_id,
+      })
+      .from(triggerConfig)
+      .get()
+  );
+  return { config, response, executionUserId, row };
+}
+
 describe('TriggerDO', () => {
   const testUserId = 'user123';
   const testOrgId = 'org456';
@@ -3631,5 +3647,227 @@ describe('scheduled trigger alarm state', () => {
       gate.resolve();
       sendSpy.mockRestore();
     }
+  });
+});
+
+describe('conditional clear updates', () => {
+  const userNamespace = 'user/identity-clearing';
+  const orgNamespace = 'org/identity-clearing';
+  const creatorId = 'oauth/creator';
+  const storedProfileId = '00000000-0000-4000-8000-000000000001';
+  const nextProfileId = '00000000-0000-4000-8000-000000000002';
+  const otherProfileId = '00000000-0000-4000-8000-000000000003';
+
+  async function configureCreatorTrigger(triggerId: string) {
+    const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName(`${orgNamespace}/${triggerId}`));
+    await stub.configure(orgNamespace, triggerId, {
+      githubRepo: 'owner/repo',
+      promptTemplate: 'Process {{body}}',
+      executionUserId: creatorId,
+      activationMode: 'scheduled',
+      cronExpression: '* * * * *',
+    });
+    return stub;
+  }
+
+  async function configureSeededCreatorTrigger(triggerId: string) {
+    const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName(`${orgNamespace}/${triggerId}`));
+    await stub.configure(orgNamespace, triggerId, {
+      githubRepo: 'owner/repo',
+      promptTemplate: 'Process {{body}}',
+    });
+    await runInDurableObject(stub, async (_instance, state) => {
+      drizzle(state.storage).update(triggerConfig).set({ execution_user_id: creatorId }).run();
+    });
+    return stub;
+  }
+
+  it('clears the execution user only when clearExecutionUserId matches', async () => {
+    const stub = await configureCreatorTrigger('clear-creator-match');
+
+    await stub.updateConfig({ promptTemplate: 'Omitted clear' });
+    let state = await readIdentityState(stub);
+    expect(state.config?.executionUserId).toBe(creatorId);
+    expect(state.response?.executionUserId).toBe(creatorId);
+    expect(state.executionUserId).toBe(creatorId);
+    expect(state.row?.executionUserId).toBe(creatorId);
+
+    await stub.updateConfig({ clearExecutionUserId: undefined });
+    state = await readIdentityState(stub);
+    expect(state.config?.executionUserId).toBe(creatorId);
+    expect(state.response?.executionUserId).toBe(creatorId);
+    expect(state.executionUserId).toBe(creatorId);
+    expect(state.row?.executionUserId).toBe(creatorId);
+
+    await stub.updateConfig({ clearExecutionUserId: 'oauth/another-user' });
+    state = await readIdentityState(stub);
+    expect(state.config?.executionUserId).toBe(creatorId);
+    expect(state.response?.executionUserId).toBe(creatorId);
+    expect(state.executionUserId).toBe(creatorId);
+    expect(state.row?.executionUserId).toBe(creatorId);
+
+    await stub.updateConfig({
+      clearExecutionUserId: creatorId,
+      webhookAuth: { header: null },
+    });
+    state = await readIdentityState(stub);
+    expect(state.config?.executionUserId).toBeNull();
+    expect(state.response?.executionUserId).toBeNull();
+    expect(state.executionUserId).toBeNull();
+    expect(state.row?.executionUserId).toBeNull();
+    expect(state.response?.webhookAuthConfigured).toBe(false);
+  });
+
+  it('rejects clearing webhook auth when clearExecutionUserId does not match', async () => {
+    const stub = await configureSeededCreatorTrigger('clear-creator-mismatch-auth');
+    const before = await readIdentityState(stub);
+
+    await runInDurableObject(stub, async instance => {
+      await expect(
+        instance.updateConfig({
+          clearExecutionUserId: 'oauth/another-user',
+          webhookAuth: { header: null },
+          promptTemplate: 'Should not be applied',
+        })
+      ).rejects.toThrow('Webhook auth is required for creator execution');
+    });
+
+    const after = await readIdentityState(stub);
+    expect(after.config).toEqual(before.config);
+    expect(after.response).toEqual(before.response);
+    expect(after.executionUserId).toBe(creatorId);
+    expect(after.row).toEqual(before.row);
+  });
+
+  it('clears the profile only when clearProfileId matches', async () => {
+    const stub = env.TRIGGER_DO.get(
+      env.TRIGGER_DO.idFromName(`${userNamespace}/clear-profile-match`)
+    );
+    await stub.configure(userNamespace, 'clear-profile-match', {
+      promptTemplate: 'Process {{body}}',
+      profileId: storedProfileId,
+    });
+
+    for (const update of [{}, { clearProfileId: undefined }, { clearProfileId: otherProfileId }]) {
+      await stub.updateConfig(update);
+      const state = await readIdentityState(stub);
+      expect(state.config?.profileId).toBe(storedProfileId);
+      expect(state.response?.profileId).toBe(storedProfileId);
+      expect(state.row?.profileId).toBe(storedProfileId);
+    }
+
+    await stub.updateConfig({ clearProfileId: storedProfileId });
+    const state = await readIdentityState(stub);
+    expect(state.config?.profileId).toBeNull();
+    expect(state.response?.profileId).toBeNull();
+    expect(state.row?.profileId).toBeNull();
+  });
+
+  it('gives an explicit profileId precedence over clearProfileId', async () => {
+    const stub = env.TRIGGER_DO.get(
+      env.TRIGGER_DO.idFromName(`${userNamespace}/clear-profile-precedence`)
+    );
+    await stub.configure(userNamespace, 'clear-profile-precedence', {
+      promptTemplate: 'Process {{body}}',
+      profileId: storedProfileId,
+    });
+
+    await stub.updateConfig({
+      profileId: nextProfileId,
+      clearProfileId: storedProfileId,
+    });
+    let state = await readIdentityState(stub);
+    expect(state.config?.profileId).toBe(nextProfileId);
+    expect(state.response?.profileId).toBe(nextProfileId);
+    expect(state.row?.profileId).toBe(nextProfileId);
+
+    await stub.updateConfig({
+      profileId: storedProfileId,
+      clearProfileId: otherProfileId,
+    });
+    state = await readIdentityState(stub);
+    expect(state.config?.profileId).toBe(storedProfileId);
+    expect(state.response?.profileId).toBe(storedProfileId);
+    expect(state.row?.profileId).toBe(storedProfileId);
+
+    await stub.updateConfig({
+      profileId: null,
+      clearProfileId: storedProfileId,
+    });
+    state = await readIdentityState(stub);
+    expect(state.config?.profileId).toBeNull();
+    expect(state.response?.profileId).toBeNull();
+    expect(state.row?.profileId).toBeNull();
+
+    await stub.updateConfig({ profileId: storedProfileId });
+    await stub.updateConfig({
+      profileId: null,
+      clearProfileId: otherProfileId,
+    });
+    state = await readIdentityState(stub);
+    expect(state.config?.profileId).toBeNull();
+    expect(state.response?.profileId).toBeNull();
+    expect(state.row?.profileId).toBeNull();
+  });
+
+  it('evaluates creator and profile clears independently', async () => {
+    const mismatchedCreatorStub = await configureCreatorTrigger(
+      'clear-independent-creator-mismatch'
+    );
+    await mismatchedCreatorStub.updateConfig({ profileId: storedProfileId });
+    await mismatchedCreatorStub.updateConfig({
+      clearExecutionUserId: 'oauth/another-user',
+      clearProfileId: storedProfileId,
+    });
+    let state = await readIdentityState(mismatchedCreatorStub);
+    expect(state.config?.executionUserId).toBe(creatorId);
+    expect(state.response?.executionUserId).toBe(creatorId);
+    expect(state.executionUserId).toBe(creatorId);
+    expect(state.row?.executionUserId).toBe(creatorId);
+    expect(state.config?.profileId).toBeNull();
+    expect(state.response?.profileId).toBeNull();
+    expect(state.row?.profileId).toBeNull();
+
+    const mismatchedProfileStub = await configureCreatorTrigger(
+      'clear-independent-profile-mismatch'
+    );
+    await mismatchedProfileStub.updateConfig({ profileId: storedProfileId });
+    await mismatchedProfileStub.updateConfig({
+      clearExecutionUserId: creatorId,
+      clearProfileId: otherProfileId,
+    });
+    state = await readIdentityState(mismatchedProfileStub);
+    expect(state.config?.executionUserId).toBeNull();
+    expect(state.response?.executionUserId).toBeNull();
+    expect(state.executionUserId).toBeNull();
+    expect(state.row?.executionUserId).toBeNull();
+    expect(state.config?.profileId).toBe(storedProfileId);
+    expect(state.response?.profileId).toBe(storedProfileId);
+    expect(state.row?.profileId).toBe(storedProfileId);
+  });
+
+  it('leaves identity null when mismatched clears target already-null columns', async () => {
+    const stub = env.TRIGGER_DO.get(
+      env.TRIGGER_DO.idFromName(`${userNamespace}/clear-already-null`)
+    );
+    await stub.configure(userNamespace, 'clear-already-null', {
+      promptTemplate: 'Process {{body}}',
+    });
+
+    await expect(
+      stub.updateConfig({
+        clearExecutionUserId: creatorId,
+        clearProfileId: storedProfileId,
+      })
+    ).resolves.toEqual({ success: true });
+
+    const state = await readIdentityState(stub);
+    expect(state.config?.executionUserId).toBeNull();
+    expect(state.response?.executionUserId).toBeNull();
+    expect(state.executionUserId).toBeNull();
+    expect(state.row?.executionUserId).toBeNull();
+    expect(state.config?.profileId).toBeNull();
+    expect(state.response?.profileId).toBeNull();
+    expect(state.row?.profileId).toBeNull();
   });
 });

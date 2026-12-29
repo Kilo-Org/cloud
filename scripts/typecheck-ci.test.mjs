@@ -4467,20 +4467,22 @@ test('the extension base step publishes the resolver base when the resolver succ
   assert.equal(readFileSync(output, 'utf8').trim(), `base_sha=${resolved}`);
 });
 
-test('only trufflehog disables the merge group resolver blob filter', () => {
+test('no workflow disables the merge group resolver blob filter', () => {
   const trufflehog = load(
     readFileSync(new URL('../.github/workflows/trufflehog.yml', import.meta.url), 'utf8')
   );
+  assert.deepEqual(Object.keys(trufflehog.on), ['pull_request', 'schedule']);
   const step = trufflehog.jobs.trufflehog.steps.find(
     candidate => candidate.name === 'Secret Scanning (commit range diff)'
   );
   assert.ok(step, 'trufflehog commit range step must exist');
-  assert.equal(step.env.MERGE_GROUP_FETCH_FILTER, '');
-  assert.match(step.run, /node scripts\/ci\/resolve-base-sha\.mjs/);
+  assert.equal(step.if, "github.event_name == 'pull_request'");
+  assert.equal(step.env.MERGE_GROUP_FETCH_FILTER, undefined);
   for (const [file, workflow] of Object.entries({
     'ci.yml': workflows['ci.yml'],
     'kilo-app-ci.yml': workflows['kilo-app-ci.yml'],
     'extension-ci.yml': workflows['extension-ci.yml'],
+    'trufflehog.yml': trufflehog,
   })) {
     const steps = Object.values(workflow.jobs ?? {}).flatMap(job => job?.steps ?? []);
     for (const candidate of steps) {

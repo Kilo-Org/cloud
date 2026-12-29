@@ -10,6 +10,10 @@ import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
+import {
+  clearCodeReviewerAnalyticsFilters,
+  setCodeReviewerAnalyticsRepository,
+} from '@/lib/hooks/use-code-reviewer-analytics-filters';
 import CodeReviewerAnalyticsRoute from './analytics';
 
 type Membership = { organizationId: string; organizationName: string };
@@ -28,7 +32,8 @@ type Dashboard = {
     warningFindings: number;
     suggestionFindings: number;
   }[];
-  settings: { enabled: boolean };
+  repositoryOptions: string[];
+  settings: { enabled: boolean; platform?: string };
   coverage: {
     enrolledCompletedReviews: number;
     captured: number;
@@ -50,10 +55,12 @@ const queries = vi.hoisted(() => ({
     isPending: false,
     isError: false,
     isFetching: false,
+    isPlaceholderData: false,
     fetchStatus: 'idle' as 'fetching' | 'paused' | 'idle',
     error: undefined as unknown,
     refetch: vi.fn<() => Promise<void>>(),
   },
+  dashboardInput: undefined as unknown,
 }));
 
 const dashboard: Dashboard = {
@@ -64,6 +71,7 @@ const dashboard: Dashboard = {
     estimatedImpactPoints: 120,
   },
   repositories: [],
+  repositoryOptions: [],
   settings: { enabled: true },
   coverage: {
     enrolledCompletedReviews: 13,
@@ -112,7 +120,12 @@ vi.mock('@/lib/trpc', () => ({
     organizations: { list: { queryOptions: () => ({ queryKey: ['organizations', 'list'] }) } },
     codeReviews: {
       analytics: {
-        getDashboard: { queryOptions: () => ({ queryKey: ['analytics', 'dashboard'] }) },
+        getDashboard: {
+          queryOptions: (input: unknown) => {
+            queries.dashboardInput = input;
+            return { queryKey: ['analytics', 'dashboard'] };
+          },
+        },
       },
     },
   }),
@@ -165,7 +178,18 @@ vi.mock('@/components/ui/segmented-control', () => ({
 }));
 
 vi.mock('@/components/ui/configure-row', () => ({
-  ConfigureRow: (props: { title?: string }) => createElement('ConfigureRowMock', props),
+  ConfigureRow: (props: { title?: string; onPress?: () => void; testID?: string }) =>
+    createElement('ConfigureRowMock', props),
+}));
+
+vi.mock('@/components/code-reviewer/analytics-repository-picker-sheet', () => ({
+  AnalyticsRepositoryPickerSheet: (props: {
+    visible: boolean;
+    repositoryOptions: readonly string[];
+    selected: string | undefined;
+    onSelect: (repository: string | undefined) => void;
+    onClose: () => void;
+  }) => createElement('AnalyticsRepositoryPickerSheetMock', props),
 }));
 
 vi.mock('@/components/ui/text', () => ({
@@ -216,6 +240,20 @@ function segmentedControl(renderer: TestRenderer.ReactTestRenderer, index: numbe
   return control;
 }
 
+function repositoryFilterRow(renderer: TestRenderer.ReactTestRenderer) {
+  return findByType(renderer.root, 'ConfigureRowMock').find(
+    node => node.props.testID === 'analytics-repository-filter'
+  );
+}
+
+function repositoryPicker(renderer: TestRenderer.ReactTestRenderer) {
+  const picker = findByType(renderer.root, 'AnalyticsRepositoryPickerSheetMock')[0];
+  if (!picker) {
+    throw new Error('repository picker did not render');
+  }
+  return picker;
+}
+
 beforeEach(() => {
   queries.connectivity = 'online';
   queries.organizations.data = [{ organizationId: SCOPE, organizationName: 'Drain Labs' }];
@@ -228,6 +266,9 @@ beforeEach(() => {
   queries.dashboard.fetchStatus = 'idle';
   queries.dashboard.error = undefined;
   queries.dashboard.refetch.mockReset();
+  queries.dashboard.isPlaceholderData = false;
+  queries.dashboardInput = undefined;
+  clearCodeReviewerAnalyticsFilters();
   rememberedNames.clear();
 });
 
@@ -610,6 +651,167 @@ describe('CodeReviewerAnalytics header', () => {
     // The screen remembers the name the membership read delivered, which is
     // what titles the denial once that membership is lost.
     expect(rememberedNames.get(SCOPE)).toBe('Drain Labs');
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+});
+
+describe('CodeReviewerAnalytics repository filter', () => {
+  it('hides the filter row and omits the repository input when there are no options', () => {
+    const renderer = mountScreen();
+
+    expect(repositoryFilterRow(renderer)).toBeUndefined();
+    expect(repositoryPicker(renderer).props).toMatchObject({
+      visible: false,
+      repositoryOptions: [],
+      selected: undefined,
+    });
+    expect(queries.dashboardInput).toEqual({
+      organizationId: SCOPE,
+      platform: 'github',
+      periodDays: 30,
+    });
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('opens the picker, forwards the selection, keeps it on period changes, and clears it on platform changes', () => {
+    queries.dashboard.data = { ...dashboard, repositoryOptions: ['acme/web', 'acme/api'] };
+    const renderer = mountScreen();
+    const row = repositoryFilterRow(renderer);
+    expect(row?.props.title).toBe('All repositories');
+
+    if (!row) {
+      throw new Error('expected the repository filter row');
+    }
+    act(() => {
+      (row.props.onPress as () => void)();
+    });
+    expect(repositoryPicker(renderer).props.visible).toBe(true);
+    expect(repositoryPicker(renderer).props.repositoryOptions).toEqual(['acme/web', 'acme/api']);
+
+    act(() => {
+      const picker = repositoryPicker(renderer);
+      (picker.props.onSelect as (repository: string | undefined) => void)('acme/web');
+      (picker.props.onClose as () => void)();
+    });
+    expect(repositoryPicker(renderer).props.visible).toBe(false);
+    expect(repositoryFilterRow(renderer)?.props.title).toBe('acme/web');
+    expect(queries.dashboardInput).toEqual({
+      organizationId: SCOPE,
+      platform: 'github',
+      periodDays: 30,
+      repository: 'acme/web',
+    });
+
+    act(() => {
+      (segmentedControl(renderer, 1).props.onChange as (value: string) => void)('90');
+    });
+    expect(queries.dashboardInput).toEqual({
+      organizationId: SCOPE,
+      platform: 'github',
+      periodDays: 90,
+      repository: 'acme/web',
+    });
+
+    act(() => {
+      (segmentedControl(renderer, 0).props.onChange as (value: string) => void)('gitlab');
+    });
+    expect(queries.dashboardInput).toEqual({
+      organizationId: SCOPE,
+      platform: 'gitlab',
+      periodDays: 90,
+    });
+    expect(queries.dashboardInput).not.toHaveProperty('repository');
+    expect(repositoryPicker(renderer).props.selected).toBeUndefined();
+    expect(repositoryFilterRow(renderer)?.props.title).toBe('All repositories');
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('resets a stale selection when a non-placeholder response no longer lists the repository', () => {
+    setCodeReviewerAnalyticsRepository(SCOPE, 'acme/gone');
+    queries.dashboard.data = { ...dashboard, repositoryOptions: ['acme/web'] };
+    queries.dashboard.isPlaceholderData = false;
+    const renderer = mountScreen();
+
+    expect(repositoryPicker(renderer).props.selected).toBeUndefined();
+    expect(repositoryFilterRow(renderer)?.props.title).toBe('All repositories');
+    expect(queries.dashboardInput).toEqual({
+      organizationId: SCOPE,
+      platform: 'github',
+      periodDays: 30,
+    });
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('keeps the selection while placeholder data still lists another repository', () => {
+    setCodeReviewerAnalyticsRepository(SCOPE, 'acme/gone');
+    queries.dashboard.data = { ...dashboard, repositoryOptions: ['acme/web'] };
+    queries.dashboard.isPlaceholderData = true;
+    const renderer = mountScreen();
+
+    expect(repositoryPicker(renderer).props.selected).toBe('acme/gone');
+    expect(repositoryFilterRow(renderer)?.props.title).toBe('acme/gone');
+    expect(queries.dashboardInput).toEqual({
+      organizationId: SCOPE,
+      platform: 'github',
+      periodDays: 30,
+      repository: 'acme/gone',
+    });
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('keeps an active selection visible during loading and failure', () => {
+    setCodeReviewerAnalyticsRepository(SCOPE, 'acme/web');
+    queries.dashboard.data = undefined;
+    queries.dashboard.isPending = true;
+    queries.dashboard.isFetching = true;
+    queries.dashboard.fetchStatus = 'fetching';
+    const loadingRenderer = mountScreen();
+
+    expect(repositoryFilterRow(loadingRenderer)?.props.title).toBe('acme/web');
+    expect(repositoryPicker(loadingRenderer).props.selected).toBe('acme/web');
+    act(() => {
+      loadingRenderer.unmount();
+    });
+
+    queries.dashboard.data = undefined;
+    queries.dashboard.isPending = false;
+    queries.dashboard.isFetching = false;
+    queries.dashboard.fetchStatus = 'idle';
+    queries.dashboard.isError = true;
+    queries.dashboard.error = { data: { code: 'INTERNAL_SERVER_ERROR', httpStatus: 500 } };
+    const errorRenderer = mountScreen();
+
+    expect(repositoryFilterRow(errorRenderer)?.props.title).toBe('acme/web');
+    expect(repositoryPicker(errorRenderer).props.selected).toBe('acme/web');
+    act(() => {
+      errorRenderer.unmount();
+    });
+  });
+
+  it('hides the filter row when analytics is off even with repository options', () => {
+    queries.dashboard.data = {
+      ...dashboard,
+      settings: { enabled: false, platform: 'github' },
+      repositoryOptions: ['acme/web'],
+    };
+    const renderer = mountScreen();
+
+    expect(repositoryFilterRow(renderer)).toBeUndefined();
 
     act(() => {
       renderer.unmount();

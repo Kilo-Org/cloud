@@ -151,6 +151,7 @@ import {
   getCodeReviewerAnalyticsSelection,
   setCodeReviewerAnalyticsPeriod,
   setCodeReviewerAnalyticsPlatform,
+  setCodeReviewerAnalyticsRepository,
 } from '@/lib/hooks/use-code-reviewer-analytics-filters';
 import {
   conversationRetentionKey,
@@ -1171,13 +1172,15 @@ describe('clearSessionScopedState', () => {
   });
 
   // The analytics filters store stays real as well: the next account must not
-  // open an organization on the previous account's platform and period.
+  // open an organization on the previous account's platform, period, or repository.
   it('drops the per-organization analytics selection on sign-out', () => {
     setCodeReviewerAnalyticsPlatform('session-scoped-analytics-org', 'gitlab');
     setCodeReviewerAnalyticsPeriod('session-scoped-analytics-org', 90);
+    setCodeReviewerAnalyticsRepository('session-scoped-analytics-org', 'acme/web');
     expect(getCodeReviewerAnalyticsSelection('session-scoped-analytics-org')).toEqual({
       platform: 'gitlab',
       period: 90,
+      repository: 'acme/web',
     });
 
     void clearSessionScopedState();
@@ -1185,6 +1188,7 @@ describe('clearSessionScopedState', () => {
     expect(getCodeReviewerAnalyticsSelection('session-scoped-analytics-org')).toEqual({
       platform: 'github',
       period: 30,
+      repository: undefined,
     });
   });
 

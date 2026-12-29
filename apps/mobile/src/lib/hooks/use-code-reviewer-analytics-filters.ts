@@ -29,6 +29,7 @@ export type CodeReviewerAnalyticsPlatform = CodeReviewAnalyticsPlatform;
 export type CodeReviewerAnalyticsSelection = {
   readonly platform: CodeReviewerAnalyticsPlatform;
   readonly period: CodeReviewerAnalyticsPeriod;
+  readonly repository: string | undefined;
 };
 
 /**
@@ -39,6 +40,7 @@ export type CodeReviewerAnalyticsSelection = {
 const DEFAULT_SELECTION: CodeReviewerAnalyticsSelection = Object.freeze({
   platform: 'github',
   period: DEFAULT_CODE_REVIEW_ANALYTICS_PERIOD_DAYS,
+  repository: undefined,
 });
 
 /** Organizations whose filters differ from the default. */
@@ -52,20 +54,32 @@ export function getCodeReviewerAnalyticsSelection(scope: string): CodeReviewerAn
   return selectionByScope.get(scope) ?? DEFAULT_SELECTION;
 }
 
-/** Choose one organization's analytics platform, keeping its period. */
+/** Choose one organization's analytics platform, keeping its period and clearing its repository. */
 export function setCodeReviewerAnalyticsPlatform(
   scope: string,
   platform: CodeReviewerAnalyticsPlatform
 ): void {
-  setSelection(scope, { ...getCodeReviewerAnalyticsSelection(scope), platform });
+  const current = getCodeReviewerAnalyticsSelection(scope);
+  if (current.platform === platform) {
+    return;
+  }
+  setSelection(scope, { ...current, platform, repository: undefined });
 }
 
-/** Choose one organization's analytics period, keeping its platform. */
+/** Choose one organization's analytics period, keeping its platform and repository. */
 export function setCodeReviewerAnalyticsPeriod(
   scope: string,
   period: CodeReviewerAnalyticsPeriod
 ): void {
   setSelection(scope, { ...getCodeReviewerAnalyticsSelection(scope), period });
+}
+
+/** Choose one organization's analytics repository, or `undefined` for all repositories. */
+export function setCodeReviewerAnalyticsRepository(
+  scope: string,
+  repository: string | undefined
+): void {
+  setSelection(scope, { ...getCodeReviewerAnalyticsSelection(scope), repository });
 }
 
 /**
@@ -108,6 +122,7 @@ export function subscribeCodeReviewerAnalyticsFilters(
 type CodeReviewerAnalyticsFilters = CodeReviewerAnalyticsSelection & {
   readonly setPlatform: (platform: CodeReviewerAnalyticsPlatform) => void;
   readonly setPeriod: (period: CodeReviewerAnalyticsPeriod) => void;
+  readonly setRepository: (repository: string | undefined) => void;
 };
 
 /** React binding for the analytics screen: one organization's filters and setters. */
@@ -130,13 +145,30 @@ export function useCodeReviewerAnalyticsFilters(scope: string): CodeReviewerAnal
     },
     [scope]
   );
-  return { platform: selection.platform, period: selection.period, setPlatform, setPeriod };
+  const setRepository = useCallback(
+    (repository: string | undefined) => {
+      setCodeReviewerAnalyticsRepository(scope, repository);
+    },
+    [scope]
+  );
+  return {
+    platform: selection.platform,
+    period: selection.period,
+    repository: selection.repository,
+    setPlatform,
+    setPeriod,
+    setRepository,
+  };
 }
 
 /** Store one organization's new value. An unchanged value does not notify. */
 function setSelection(scope: string, next: CodeReviewerAnalyticsSelection): void {
   const current = getCodeReviewerAnalyticsSelection(scope);
-  if (current.platform === next.platform && current.period === next.period) {
+  if (
+    current.platform === next.platform &&
+    current.period === next.period &&
+    current.repository === next.repository
+  ) {
     return;
   }
   selectionByScope.set(scope, next);

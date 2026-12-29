@@ -3,6 +3,8 @@ const ORG_AUTO_ROUTING_FIXTURE = /dev\/org-auto-routing-fixture\/([^/?#]+)/;
 const BYOK_CATALOG_MODE_FIXTURE = /(?:^|\/)dev\/byok-catalog-mode-fixture\/([^/?#]+)\/?$/;
 const BYOK_KILO_CREDITS_FALLBACK_FIXTURE =
   /(?:^|\/)dev\/byok-kilo-credits-fallback-fixture\/([^/?#]+)\/?$/;
+const CODE_REVIEWER_ANALYTICS_REPO_FILTER_FIXTURE =
+  /(?:^|\/)dev\/code-reviewer-analytics-repo-filter-fixture\/([^/?#]+)\/?$/;
 const CODE_REVIEWER_AUTO_RESOLVE_FIXTURE =
   /(?:^|\/)dev\/code-reviewer-auto-resolve-fixture\/([^/?#]+)\/?$/;
 
@@ -27,6 +29,10 @@ export function designGateFixtureRoute(path: string): string | null {
   const byokFallback = BYOK_KILO_CREDITS_FALLBACK_FIXTURE.exec(path);
   if (byokFallback) {
     return `/(auth)/byok-kilo-credits-fallback-fixture?state=${byokFallback[1]}`;
+  }
+  const codeReviewerAnalyticsRepoFilter = CODE_REVIEWER_ANALYTICS_REPO_FILTER_FIXTURE.exec(path);
+  if (codeReviewerAnalyticsRepoFilter) {
+    return `/(auth)/code-reviewer-analytics-repo-filter-fixture?state=${codeReviewerAnalyticsRepoFilter[1]}`;
   }
   const codeReviewerAutoResolve = CODE_REVIEWER_AUTO_RESOLVE_FIXTURE.exec(path);
   if (codeReviewerAutoResolve) {

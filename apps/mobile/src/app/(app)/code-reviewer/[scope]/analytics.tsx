@@ -1,10 +1,12 @@
+/* eslint-disable max-lines -- the analytics screen's filters, four read states and repository picker wiring share one surface */
 import { parseCodeReviewAnalyticsPeriodDays } from '@kilocode/app-shared/code-review';
 import { useQuery } from '@tanstack/react-query';
 import { type Href, useLocalSearchParams } from 'expo-router';
-import { type ReactNode } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
+import { AnalyticsRepositoryPickerSheet } from '@/components/code-reviewer/analytics-repository-picker-sheet';
 import { EmptyState } from '@/components/empty-state';
 import { InvalidRouteState } from '@/components/invalid-route-state';
 import { QueryError } from '@/components/query-error';
@@ -53,7 +55,9 @@ export default function CodeReviewerAnalyticsRoute() {
 function AnalyticsScreen({ scope }: Readonly<{ scope: string }>) {
   const { t } = useTranslation();
   const trpc = useTRPC();
-  const { platform, period, setPlatform, setPeriod } = useCodeReviewerAnalyticsFilters(scope);
+  const { platform, period, repository, setPlatform, setPeriod, setRepository } =
+    useCodeReviewerAnalyticsFilters(scope);
+  const [repositoryPickerOpen, setRepositoryPickerOpen] = useState(false);
 
   // The organization's own name for the header, and the row a denial titles
   // itself with. The route already rejected the personal scope, so this read
@@ -77,8 +81,27 @@ function AnalyticsScreen({ scope }: Readonly<{ scope: string }>) {
       organizationId: scope,
       platform,
       periodDays: period,
+      ...(repository === undefined ? {} : { repository }),
     })
   );
+
+  // A response that no longer lists the chosen repository (for example after
+  // the organization's repositories change) returns the view to all
+  // repositories, matching the web analytics panel. Placeholder data is the
+  // previous response still standing in while a new read runs, so it must not
+  // clear the choice the reader just made.
+  const dashboardData = dashboard.data;
+  const isPlaceholderData = dashboard.isPlaceholderData;
+  useEffect(() => {
+    if (
+      repository !== undefined &&
+      dashboardData !== undefined &&
+      !isPlaceholderData &&
+      !dashboardData.repositoryOptions.includes(repository)
+    ) {
+      setRepository(undefined);
+    }
+  }, [dashboardData, isPlaceholderData, repository, setRepository]);
 
   // A denial is not a failed read: the reader cannot see this organization's
   // analytics at all, so the screen says so with the same surface the platform
@@ -130,6 +153,10 @@ function AnalyticsScreen({ scope }: Readonly<{ scope: string }>) {
   }
 
   const number = (value: number) => formatNumber(value, i18n.language);
+  const repositoryOptions = dashboardData?.repositoryOptions ?? [];
+  const analyticsOff = dashboardData !== undefined && !dashboardData.settings.enabled;
+  const showRepositoryFilter =
+    repository !== undefined || (!analyticsOff && repositoryOptions.length > 0);
 
   // Cached metrics with a refresh that cannot run: the notice stays mounted
   // while that retry runs and offers Retry only when the read is paused or the
@@ -250,17 +277,17 @@ function AnalyticsScreen({ scope }: Readonly<{ scope: string }>) {
         ) : (
           <Section label={t('common.repositories')}>
             <RowGroup leadingTile>
-              {repositories.map(repository => (
+              {repositories.map(repositoryEntry => (
                 <ConfigureRow
-                  key={repository.repository}
+                  key={repositoryEntry.repository}
                   icon={GitPullRequest}
-                  title={repository.repository}
+                  title={repositoryEntry.repository}
                   subtitle={t('codeReviewer.analytics.repositoryLine', {
-                    reviews: number(repository.trackedPrsOrMrs),
+                    reviews: number(repositoryEntry.trackedPrsOrMrs),
                     findings: number(
-                      repository.criticalFindings +
-                        repository.warningFindings +
-                        repository.suggestionFindings
+                      repositoryEntry.criticalFindings +
+                        repositoryEntry.warningFindings +
+                        repositoryEntry.suggestionFindings
                     ),
                   })}
                 />
@@ -306,8 +333,31 @@ function AnalyticsScreen({ scope }: Readonly<{ scope: string }>) {
             }}
           />
         </Section>
+        {showRepositoryFilter ? (
+          <Section label={t('common.repository')}>
+            <RowGroup>
+              <ConfigureRow
+                icon={GitPullRequest}
+                title={repository ?? t('common.allRepositories')}
+                onPress={() => {
+                  setRepositoryPickerOpen(true);
+                }}
+                testID="analytics-repository-filter"
+              />
+            </RowGroup>
+          </Section>
+        ) : null}
         {body}
       </TabScreenScrollView>
+      <AnalyticsRepositoryPickerSheet
+        visible={repositoryPickerOpen}
+        repositoryOptions={repositoryOptions}
+        selected={repository}
+        onSelect={setRepository}
+        onClose={() => {
+          setRepositoryPickerOpen(false);
+        }}
+      />
     </View>
   );
 }

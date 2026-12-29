@@ -21,6 +21,15 @@ describe('designGateFixtureRoute', () => {
     }
   );
 
+  it.each(['all', 'filtered', 'sheet', 'empty'])(
+    'routes the Code Reviewer analytics repository filter fixture state %s',
+    state => {
+      expect(
+        designGateFixtureRoute(`/dev/code-reviewer-analytics-repo-filter-fixture/${state}`)
+      ).toBe(`/(auth)/code-reviewer-analytics-repo-filter-fixture?state=${state}`);
+    }
+  );
+
   it.each(['github-off', 'github-on', 'gitlab', 'read-only'])(
     'routes the Code Reviewer auto-resolve fixture state %s',
     state => {

@@ -8,6 +8,7 @@ import {
   getCodeReviewerAnalyticsSelection,
   setCodeReviewerAnalyticsPeriod,
   setCodeReviewerAnalyticsPlatform,
+  setCodeReviewerAnalyticsRepository,
   subscribeCodeReviewerAnalyticsFilters,
 } from './use-code-reviewer-analytics-filters';
 
@@ -21,7 +22,7 @@ describe('code reviewer analytics filters', () => {
   it('defaults an organization with no entry to GitHub over 30 days', () => {
     const selection = getCodeReviewerAnalyticsSelection('org-analytics-default');
 
-    expect(selection).toEqual({ platform: 'github', period: 30 });
+    expect(selection).toEqual({ platform: 'github', period: 30, repository: undefined });
     expect(getCodeReviewerAnalyticsSelection('org-analytics-default')).toBe(selection);
   });
 
@@ -31,11 +32,55 @@ describe('code reviewer analytics filters', () => {
     const platform: CodeReviewerAnalyticsPlatform = 'gitlab';
 
     setCodeReviewerAnalyticsPeriod(scope, period);
-    expect(getCodeReviewerAnalyticsSelection(scope)).toEqual({ platform: 'github', period: 90 });
+    expect(getCodeReviewerAnalyticsSelection(scope)).toEqual({
+      platform: 'github',
+      period: 90,
+      repository: undefined,
+    });
 
     setCodeReviewerAnalyticsPlatform(scope, platform);
     const selection: CodeReviewerAnalyticsSelection = getCodeReviewerAnalyticsSelection(scope);
-    expect(selection).toEqual({ platform: 'gitlab', period: 90 });
+    expect(selection).toEqual({ platform: 'gitlab', period: 90, repository: undefined });
+  });
+
+  it('keeps the selected repository across period changes and clears it on platform changes', () => {
+    const scope = 'org-analytics-repository';
+
+    setCodeReviewerAnalyticsPlatform(scope, 'gitlab');
+    setCodeReviewerAnalyticsRepository(scope, 'acme/web');
+    expect(getCodeReviewerAnalyticsSelection(scope)).toEqual({
+      platform: 'gitlab',
+      period: 30,
+      repository: 'acme/web',
+    });
+
+    setCodeReviewerAnalyticsPeriod(scope, 90);
+    expect(getCodeReviewerAnalyticsSelection(scope)).toEqual({
+      platform: 'gitlab',
+      period: 90,
+      repository: 'acme/web',
+    });
+
+    setCodeReviewerAnalyticsPlatform(scope, 'github');
+    expect(getCodeReviewerAnalyticsSelection(scope)).toEqual({
+      platform: 'github',
+      period: 90,
+      repository: undefined,
+    });
+  });
+
+  it('clears the repository back to all repositories without changing platform or period', () => {
+    const scope = 'org-analytics-clear-repository';
+    setCodeReviewerAnalyticsPeriod(scope, 7);
+    setCodeReviewerAnalyticsRepository(scope, 'acme/api');
+
+    setCodeReviewerAnalyticsRepository(scope, undefined);
+
+    expect(getCodeReviewerAnalyticsSelection(scope)).toEqual({
+      platform: 'github',
+      period: 7,
+      repository: undefined,
+    });
   });
 
   it('keeps two organizations on their own selection', () => {
@@ -45,10 +90,12 @@ describe('code reviewer analytics filters', () => {
     expect(getCodeReviewerAnalyticsSelection('org-analytics-first')).toEqual({
       platform: 'github',
       period: 7,
+      repository: undefined,
     });
     expect(getCodeReviewerAnalyticsSelection('org-analytics-second')).toEqual({
       platform: 'gitlab',
       period: 30,
+      repository: undefined,
     });
   });
 
@@ -61,10 +108,17 @@ describe('code reviewer analytics filters', () => {
     // screen behind this scope must not re-render.
     setCodeReviewerAnalyticsPlatform(scope, 'github');
     setCodeReviewerAnalyticsPeriod(scope, 30);
+    setCodeReviewerAnalyticsRepository(scope, undefined);
     expect(listener).not.toHaveBeenCalled();
 
     setCodeReviewerAnalyticsPeriod(scope, 7);
     expect(listener).toHaveBeenCalledTimes(1);
+
+    setCodeReviewerAnalyticsRepository(scope, 'acme/web');
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    setCodeReviewerAnalyticsRepository(scope, 'acme/web');
+    expect(listener).toHaveBeenCalledTimes(2);
 
     unsubscribe();
   });
@@ -83,14 +137,23 @@ describe('code reviewer analytics filters', () => {
     const mounted = 'org-analytics-clear-mounted';
     const other = 'org-analytics-clear-other';
     setCodeReviewerAnalyticsPlatform(mounted, 'gitlab');
+    setCodeReviewerAnalyticsRepository(mounted, 'acme/web');
     setCodeReviewerAnalyticsPeriod(other, 7);
     const listener = vi.fn<() => void>();
     const unsubscribe = subscribeCodeReviewerAnalyticsFilters(mounted, listener);
 
     clearCodeReviewerAnalyticsFilters();
 
-    expect(getCodeReviewerAnalyticsSelection(mounted)).toEqual({ platform: 'github', period: 30 });
-    expect(getCodeReviewerAnalyticsSelection(other)).toEqual({ platform: 'github', period: 30 });
+    expect(getCodeReviewerAnalyticsSelection(mounted)).toEqual({
+      platform: 'github',
+      period: 30,
+      repository: undefined,
+    });
+    expect(getCodeReviewerAnalyticsSelection(other)).toEqual({
+      platform: 'github',
+      period: 30,
+      repository: undefined,
+    });
     expect(listener).toHaveBeenCalledTimes(1);
 
     unsubscribe();
@@ -103,6 +166,10 @@ describe('code reviewer analytics filters', () => {
     clearCodeReviewerAnalyticsFilters();
     setCodeReviewerAnalyticsPeriod(scope, 90);
 
-    expect(getCodeReviewerAnalyticsSelection(scope)).toEqual({ platform: 'github', period: 90 });
+    expect(getCodeReviewerAnalyticsSelection(scope)).toEqual({
+      platform: 'github',
+      period: 90,
+      repository: undefined,
+    });
   });
 });

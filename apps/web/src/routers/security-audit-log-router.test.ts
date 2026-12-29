@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it } from '@jest/globals';
-import { and, eq } from 'drizzle-orm';
+import { afterEach, describe, expect, it, jest } from '@jest/globals';
+import { and, eq, sql } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { security_audit_log } from '@kilocode/db/schema';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -11,6 +12,7 @@ import {
 } from '@/tests/helpers/admin-network.helper';
 import { SecurityAuditLogAction } from '@/lib/security-agent/core/enums';
 import { securityAuditLogRouter } from './security-audit-log-router';
+import { exportSecurityAuditLogs, listSecurityAuditLogs } from './security-audit-log-shared';
 
 const STAFF_ACTOR = {
   actor_id: 'staff-actor',
@@ -319,5 +321,267 @@ describe('securityAuditLog enforces personal tenant scope', () => {
     await expect(personal.securityAuditLog.getSummary()).resolves.toMatchObject({
       totalEvents: 2,
     });
+  });
+});
+
+describe('securityAuditLog fuzzy search', () => {
+  afterEach(cleanupDbForTest);
+
+  it('matches metadata, escapes wildcards, and bounds owner-scoped work', async () => {
+    const viewer = await insertTestUser({ google_user_email: 'fuzzy-viewer@example.test' });
+    const other = await insertTestUser({ google_user_email: 'fuzzy-other@example.test' });
+    const baseEntry = {
+      action: SecurityAuditLogAction.ConfigUpdated,
+      resource_type: 'security_config',
+    };
+
+    await db.insert(security_audit_log).values([
+      {
+        ...baseEntry,
+        owned_by_user_id: viewer.id,
+        resource_id: 'null-metadata',
+        metadata: null,
+        created_at: '2026-01-01T00:00:07.000Z',
+      },
+      {
+        ...baseEntry,
+        owned_by_user_id: viewer.id,
+        resource_id: 'literal-percent',
+        metadata: { note: 'needle 100% complete' },
+        created_at: '2026-01-01T00:00:06.000Z',
+      },
+      {
+        ...baseEntry,
+        owned_by_user_id: viewer.id,
+        resource_id: 'percent-wildcard',
+        metadata: { note: 'needle 100x complete' },
+        created_at: '2026-01-01T00:00:05.000Z',
+      },
+      {
+        ...baseEntry,
+        owned_by_user_id: viewer.id,
+        resource_id: 'literal-underscore',
+        metadata: { note: 'needle 100_ complete' },
+        created_at: '2026-01-01T00:00:04.000Z',
+      },
+      {
+        ...baseEntry,
+        owned_by_user_id: viewer.id,
+        resource_id: 'underscore-wildcard',
+        metadata: { note: 'needle 100Z complete' },
+        created_at: '2026-01-01T00:00:03.000Z',
+      },
+      {
+        ...baseEntry,
+        owned_by_user_id: viewer.id,
+        resource_id: 'mixed-case',
+        metadata: { note: 'Needle Mixed Case' },
+        created_at: '2026-01-01T00:00:02.000Z',
+      },
+      {
+        ...baseEntry,
+        owned_by_user_id: other.id,
+        resource_id: 'other-account',
+        metadata: { note: 'needle other account' },
+        created_at: '2026-01-01T00:00:01.000Z',
+      },
+    ]);
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    const allMatches = await caller.securityAuditLog.list({ fuzzySearch: 'needle' });
+    expect(allMatches.logs.map(log => log.resource_id)).toEqual([
+      'literal-percent',
+      'percent-wildcard',
+      'literal-underscore',
+      'underscore-wildcard',
+      'mixed-case',
+    ]);
+    expect(allMatches.hasNext).toBe(false);
+
+    const escapedPercent = await caller.securityAuditLog.list({ fuzzySearch: '100%' });
+    expect(escapedPercent.logs.map(log => log.resource_id)).toEqual(['literal-percent']);
+
+    const escapedUnderscore = await caller.securityAuditLog.list({ fuzzySearch: '100_' });
+    expect(escapedUnderscore.logs.map(log => log.resource_id)).toEqual(['literal-underscore']);
+
+    const executeSpy = jest.spyOn(db, 'execute');
+    const selectSpy = jest.spyOn(db, 'select');
+    const structured = await listSecurityAuditLogs(
+      { userId: viewer.id },
+      { fuzzySearch: 'needle' },
+      false
+    );
+
+    expect(structured.logs.map(log => log.resource_id)).toEqual([
+      'literal-percent',
+      'percent-wildcard',
+      'literal-underscore',
+      'underscore-wildcard',
+      'mixed-case',
+    ]);
+    expect(executeSpy).toHaveBeenCalledTimes(1);
+    expect(selectSpy).toHaveBeenCalledTimes(1);
+    const query = new PgDialect().sqlToQuery(executeSpy.mock.calls[0]?.[0] as never);
+    expect(query.sql).toContain('fuzzy_candidates AS MATERIALIZED');
+    expect(query.sql).toContain('metadata IS NOT NULL');
+    expect(query.sql).toContain('ILIKE');
+    expect(query.sql).not.toContain('COALESCE');
+    expect(query.params).toContain(5001);
+    executeSpy.mockRestore();
+    selectSpy.mockRestore();
+  });
+
+  it('advances the cursor past a truncated scan in both directions', async () => {
+    const user = await insertTestUser({ google_user_email: 'fuzzy-window@example.test' });
+    const baseTime = '2026-02-01T00:00:00.000Z';
+    await db.execute(sql`
+      INSERT INTO security_audit_log (
+        owned_by_user_id, action, resource_type, resource_id, metadata, created_at
+      )
+      SELECT
+        ${user.id}::text,
+        ${SecurityAuditLogAction.ConfigUpdated}::text,
+        'security_config',
+        'window-' || g,
+        CASE
+          WHEN g = 1 THEN '{"note":"deep needle"}'::jsonb
+          WHEN g = 5005 THEN '{"note":"newer needle"}'::jsonb
+          ELSE NULL
+        END,
+        ${baseTime}::timestamptz + make_interval(secs => g)
+      FROM generate_series(1, 5005) AS g
+    `);
+
+    const executeSpy = jest.spyOn(db, 'execute');
+    const olderPage = await listSecurityAuditLogs(
+      { userId: user.id },
+      { fuzzySearch: 'deep needle' },
+      false
+    );
+    expect(olderPage.logs).toEqual([]);
+    expect(olderPage.hasNext).toBe(true);
+    expect(olderPage.oldestTimestamp).toBe('2026-02-01T00:00:05.000Z');
+    expect(executeSpy).toHaveBeenCalledTimes(1);
+    const olderQuery = new PgDialect().sqlToQuery(executeSpy.mock.calls[0]?.[0] as never);
+    expect(olderQuery.sql).toContain('fuzzy_candidates AS MATERIALIZED');
+    expect(olderQuery.sql).toContain('LIMIT');
+    expect(olderQuery.params).toContain(5001);
+    executeSpy.mockRestore();
+
+    const olderNextPage = await listSecurityAuditLogs(
+      { userId: user.id },
+      { fuzzySearch: 'deep needle', before: olderPage.oldestTimestamp ?? undefined },
+      false
+    );
+    expect(olderNextPage.logs.map(log => log.resource_id)).toEqual(['window-1']);
+    expect(olderNextPage.hasNext).toBe(false);
+    expect(olderNextPage.oldestTimestamp).toBe('2026-02-01T00:00:01.000Z');
+
+    const newerPage = await listSecurityAuditLogs(
+      { userId: user.id },
+      { fuzzySearch: 'newer needle', after: baseTime },
+      false
+    );
+    expect(newerPage.logs).toEqual([]);
+    expect(newerPage.hasNext).toBe(true);
+    expect(newerPage.newestTimestamp).toBe('2026-02-01T01:23:21.000Z');
+
+    const newerNextPage = await listSecurityAuditLogs(
+      { userId: user.id },
+      { fuzzySearch: 'newer needle', after: newerPage.newestTimestamp ?? undefined },
+      false
+    );
+    expect(newerNextPage.logs.map(log => log.resource_id)).toEqual(['window-5005']);
+    expect(newerNextPage.hasNext).toBe(false);
+    expect(newerNextPage.newestTimestamp).toBe('2026-02-01T01:23:25.000Z');
+  });
+});
+
+describe('securityAuditLog chunked export', () => {
+  afterEach(cleanupDbForTest);
+
+  it('exports every tied-timestamp row across chunks and emits compact JSON', async () => {
+    const user = await insertTestUser({ google_user_email: 'chunk-export@example.test' });
+    const tiedTime = '2026-03-01T12:00:00.000Z';
+    const endTime = '2026-03-02T00:00:00.000Z';
+    await db.execute(sql`
+      INSERT INTO security_audit_log (
+        owned_by_user_id, action, resource_type, resource_id, metadata, created_at
+      )
+      SELECT
+        ${user.id}::text,
+        ${SecurityAuditLogAction.ConfigUpdated}::text,
+        'security_config',
+        'chunk-' || g,
+        jsonb_build_object('index', g),
+        ${tiedTime}::timestamptz
+      FROM generate_series(1, 520) AS g
+    `);
+
+    const actor = {
+      id: user.id,
+      google_user_email: user.google_user_email,
+      google_user_name: user.google_user_name,
+    };
+
+    const selectSpy = jest.spyOn(db, 'select');
+    const jsonExport = await exportSecurityAuditLogs({
+      owner: { userId: user.id },
+      input: { format: 'json', endTime },
+      callerReadsStaffActors: false,
+      actor,
+    });
+    expect(selectSpy).toHaveBeenCalledTimes(2);
+    selectSpy.mockRestore();
+
+    expect(jsonExport.rowCount).toBe(520);
+    expect(jsonExport.data).not.toContain('\n');
+    expect(jsonExport.data).toBe(JSON.stringify(JSON.parse(jsonExport.data)));
+    const jsonIds = (JSON.parse(jsonExport.data) as Array<{ resource_id: string }>).map(
+      log => log.resource_id
+    );
+    expect(new Set(jsonIds).size).toBe(520);
+    expect(jsonIds.sort()).toEqual(
+      Array.from({ length: 520 }, (_, index) => `chunk-${index + 1}`).sort()
+    );
+
+    const csvExport = await exportSecurityAuditLogs({
+      owner: { userId: user.id },
+      input: { format: 'csv', endTime },
+      callerReadsStaffActors: false,
+      actor,
+    });
+    expect(csvExport.rowCount).toBe(520);
+    const csvLines = csvExport.data.split('\n');
+    expect(csvLines).toHaveLength(521);
+    expect(csvLines[0]).toBe(
+      'id,timestamp,action,actor_id,actor_email,actor_name,resource_type,resource_id,before_state,after_state,metadata'
+    );
+    const csvIds = csvLines.slice(1).map(line => /"(chunk-\d+)"/.exec(line)?.[1]);
+    expect(csvIds.every(Boolean)).toBe(true);
+    expect(new Set(csvIds).size).toBe(520);
+    expect(csvIds.sort()).toEqual(
+      Array.from({ length: 520 }, (_, index) => `chunk-${index + 1}`).sort()
+    );
+
+    let auditEntries: Array<{ metadata: unknown }> = [];
+    for (let attempt = 0; attempt < 100 && auditEntries.length < 2; attempt++) {
+      auditEntries = await db
+        .select({ metadata: security_audit_log.metadata })
+        .from(security_audit_log)
+        .where(
+          and(
+            eq(security_audit_log.owned_by_user_id, user.id),
+            eq(security_audit_log.action, SecurityAuditLogAction.AuditLogExported)
+          )
+        );
+      if (auditEntries.length < 2) await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    expect(auditEntries).toHaveLength(2);
+    expect(
+      auditEntries
+        .map(entry => (entry.metadata as { rowCount?: number }).rowCount)
+        .sort((left, right) => (left ?? 0) - (right ?? 0))
+    ).toEqual([520, 520]);
   });
 });

@@ -14,7 +14,15 @@ import {
 import { is } from 'drizzle-orm';
 import { PgTable, getTableConfig } from 'drizzle-orm/pg-core';
 import * as schema from '../../src/db/schema';
-import { TestDatabase, insertAccount, sqlStateOf } from './harness';
+import {
+  TestDatabase,
+  insertAccount,
+  insertBrowserSession,
+  insertDeviceSession,
+  insertGatePass,
+  randomHash,
+  sqlStateOf,
+} from './harness';
 
 const factoryBindingCatalog = `SELECT
   format_type(atttypid, atttypmod) AS type,
@@ -301,6 +309,202 @@ describe('identity-store migrations', () => {
         { client_id: 'https://client.example.test/long/client.json', cache_seconds: 86400 },
         { client_id: 'https://client.example.test/short/client.json', cache_seconds: 600 },
       ]);
+    } finally {
+      await empty.drop();
+    }
+  }, 60_000);
+
+  it('backfills personal PAT SSO provenance only from unambiguous active personal rows', async () => {
+    const index = migrations.findIndex(migration =>
+      migration.name.endsWith('_personal_pat_sso_provenance_validate_and_backfill.sql')
+    );
+    expect(index).toBeGreaterThan(0);
+    const empty = await TestDatabase.create('empty');
+    try {
+      const admin = await empty.connect();
+      await applyMigrations(admin, migrations.slice(0, index));
+      const owner = await empty.connectAsOwner();
+      const account = await insertAccount(owner);
+
+      const ssoBrowserSession = await insertBrowserSession(owner, account);
+      await owner.query(
+        `UPDATE uts.browser_sessions
+         SET amr = '{oauth,sso}', sso_organization_id = 'org_browser',
+           sso_connection_id = 'conn_browser'
+         WHERE id = $1`,
+        [ssoBrowserSession]
+      );
+      const plainBrowserSession = await insertBrowserSession(owner, account);
+
+      const insertGrant = async (
+        deviceSessionId: string,
+        proof: { organization: string; connection: string } | null
+      ) => {
+        await owner.query(
+          `INSERT INTO uts.refresh_grants (account_id, device_session_id, client_id,
+             client_class, token_hash, dpop_jkt, allowed_scopes, idle_expires_at, expires_at,
+             selected_sso_organization, selected_sso_connection, selected_sso_activation)
+           VALUES ($1, $2, 'kilo-cli', 'desktop', $3, $4, ARRAY['kilo-api:profile.read'],
+             now() + interval '1 hour', now() + interval '30 days', $5, $6, $7)`,
+          [
+            account,
+            deviceSessionId,
+            randomHash(),
+            randomHash(),
+            proof?.organization ?? null,
+            proof?.connection ?? null,
+            proof ? randomUUID() : null,
+          ]
+        );
+      };
+      const insertDevicePass = async (deviceSessionId: string) => {
+        const { rows } = await owner.query<{ id: string }>(
+          `INSERT INTO uts.gate_passes (account_id, device_session_id, tier, action,
+             satisfied_by, expires_at)
+           VALUES ($1, $2, 'b', 'pat_create', '{recent_sign_in}', now() + interval '10 minutes')
+           RETURNING id`,
+          [account, deviceSessionId]
+        );
+        return rows[0].id;
+      };
+
+      const unambiguousDevice = await insertDeviceSession(owner, account);
+      await insertGrant(unambiguousDevice, {
+        organization: 'org_device',
+        connection: 'conn_device',
+      });
+
+      const ambiguousDevice = await insertDeviceSession(owner, account);
+      await insertGrant(ambiguousDevice, { organization: 'org_a', connection: 'conn_a' });
+      await insertGrant(ambiguousDevice, { organization: 'org_b', connection: 'conn_b' });
+
+      const plainDevice = await insertDeviceSession(owner, account);
+      await insertGrant(plainDevice, null);
+
+      const insertPat = async (options: {
+        name: string;
+        gatePassId: string;
+        orgId?: string;
+        status?: 'active' | 'revoked';
+        ssoOrganizationId?: string;
+        ssoConnectionId?: string;
+      }) => {
+        const { rows } = await owner.query<{ id: string }>(
+          `INSERT INTO uts.personal_access_tokens (account_id, name, token_hash, last_four,
+             audience, scope, org_id, gate_pass_id, expires_at, status, revoked_at, revoke_reason,
+             sso_organization_id, sso_connection_id)
+           VALUES ($1, $2, $3, 'abcd', 'uts', 'uts:probe.read', $4, $5,
+             now() + interval '30 days', $6, $7, $8, $9, $10)
+           RETURNING id`,
+          [
+            account,
+            options.name,
+            randomHash(),
+            options.orgId ?? null,
+            options.gatePassId,
+            options.status ?? 'active',
+            options.status === 'revoked' ? new Date() : null,
+            options.status === 'revoked' ? 'sign_out' : null,
+            options.ssoOrganizationId ?? null,
+            options.ssoConnectionId ?? null,
+          ]
+        );
+        return rows[0].id;
+      };
+
+      const browserPass = () => insertGatePass(owner, account, 'pat_create', ssoBrowserSession);
+      await insertPat({ name: 'browser-sso', gatePassId: await browserPass() });
+      await insertPat({
+        name: 'browser-revoked',
+        gatePassId: await browserPass(),
+        status: 'revoked',
+      });
+      await insertPat({
+        name: 'browser-existing',
+        gatePassId: await browserPass(),
+        ssoOrganizationId: 'org_existing',
+        ssoConnectionId: 'conn_existing',
+      });
+      await insertPat({ name: 'org-bound', gatePassId: await browserPass(), orgId: randomUUID() });
+      await insertPat({
+        name: 'browser-plain',
+        gatePassId: await insertGatePass(owner, account, 'pat_create', plainBrowserSession),
+      });
+      await insertPat({
+        name: 'device-sso',
+        gatePassId: await insertDevicePass(unambiguousDevice),
+      });
+      await insertPat({
+        name: 'device-ambiguous',
+        gatePassId: await insertDevicePass(ambiguousDevice),
+      });
+      await insertPat({ name: 'device-plain', gatePassId: await insertDevicePass(plainDevice) });
+
+      expect(await applyMigrations(admin, migrations.slice(0, index + 1))).toMatchObject({
+        applied: [migrations[index].name],
+      });
+
+      const rows = await owner.query<{
+        name: string;
+        sso_organization_id: string | null;
+        sso_connection_id: string | null;
+      }>(
+        `SELECT name, sso_organization_id, sso_connection_id FROM uts.personal_access_tokens
+         WHERE account_id = $1 ORDER BY name`,
+        [account]
+      );
+      expect(rows.rows).toEqual([
+        {
+          name: 'browser-existing',
+          sso_organization_id: 'org_existing',
+          sso_connection_id: 'conn_existing',
+        },
+        {
+          name: 'browser-plain',
+          sso_organization_id: null,
+          sso_connection_id: null,
+        },
+        {
+          name: 'browser-revoked',
+          sso_organization_id: null,
+          sso_connection_id: null,
+        },
+        {
+          name: 'browser-sso',
+          sso_organization_id: 'org_browser',
+          sso_connection_id: 'conn_browser',
+        },
+        {
+          name: 'device-ambiguous',
+          sso_organization_id: null,
+          sso_connection_id: null,
+        },
+        {
+          name: 'device-plain',
+          sso_organization_id: null,
+          sso_connection_id: null,
+        },
+        {
+          name: 'device-sso',
+          sso_organization_id: 'org_device',
+          sso_connection_id: 'conn_device',
+        },
+        {
+          name: 'org-bound',
+          sso_organization_id: null,
+          sso_connection_id: null,
+        },
+      ]);
+
+      expect(
+        (
+          await owner.query<{ convalidated: boolean }>(
+            `SELECT convalidated FROM pg_constraint
+             WHERE conrelid = 'uts.personal_access_tokens'::regclass
+               AND conname = 'personal_access_tokens_sso_shape'`
+          )
+        ).rows
+      ).toEqual([{ convalidated: true }]);
     } finally {
       await empty.drop();
     }

@@ -78,7 +78,7 @@ const INV_LABELS = {
   'r2-retention': 'R2 lifecycle',
 };
 const INV_ERROR =
-  /^(missing_token|missing_account|missing_plan|missing_retention|malformed_plan|malformed_self_serve|malformed_exceptions|malformed_retention|malformed_response|denied|network|usage|http_\d{3})$/;
+  /^(missing_token|missing_account|missing_plan|missing_retention|malformed_plan|malformed_self_serve|malformed_retention|malformed_response|denied|network|usage|http_\d{3})$/;
 
 function validInventory(key, state, detail) {
   if (state === 'unchecked') return detail.startsWith('error=') && INV_ERROR.test(detail.slice(6));

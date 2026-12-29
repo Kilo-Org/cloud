@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+
 import { createServer } from 'node:http';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -155,7 +155,6 @@ async function runInventory({
   db = baseDb(),
   plan = declaredPlan(),
   selfServe = SELF_SERVE,
-  exceptions = { exceptions: [] },
   retention = RETENTION,
   token = 'test-token',
   names = false,
@@ -166,7 +165,7 @@ async function runInventory({
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   try {
     const files = {};
-    for (const [name, value] of Object.entries({ plan, selfServe, exceptions, retention })) {
+    for (const [name, value] of Object.entries({ plan, selfServe, retention })) {
       files[name] = join(dir, `${name}.json`);
       writeFileSync(files[name], typeof value === 'string' ? value : JSON.stringify(value));
     }
@@ -191,8 +190,6 @@ async function runInventory({
       files.plan,
       '--self-serve',
       files.selfServe,
-      '--exceptions',
-      files.exceptions,
       '--retention',
       files.retention,
     ];
@@ -366,20 +363,6 @@ test('default output never leaks an undeclared name or id; --names prints the na
   assert.ok(named.text.includes('canary-secret-db'), named.text);
 });
 
-test('exceptions: exact sha256 of type:id suppresses one undeclared resource', async () => {
-  const db = baseDb();
-  db.hyperdrive.push({ id: 'h-canary', name: 'hd-canary' });
-  const sha = createHash('sha256').update('hyperdrive:h-canary').digest('hex');
-  const exceptions = {
-    exceptions: [{ sha256: sha, type: 'hyperdrive', reason: 'test', owner: 'test-owner' }],
-  };
-  const r = await runInventory({ db, exceptions });
-  assert.equal(line(r.text, 'hyperdrive'), 'inventory hyperdrive clean undeclared=0');
-  const wrong = { exceptions: [{ ...exceptions.exceptions[0], sha256: '0'.repeat(64) }] };
-  const r2run = await runInventory({ db, exceptions: wrong });
-  assert.equal(line(r2run.text, 'hyperdrive'), 'inventory hyperdrive drift undeclared=1');
-});
-
 test('malformed plan makes every type unchecked and exit 1', async () => {
   const r = await runInventory({ plan: 'not json{' });
   assert.equal(r.status, 1, r.text);
@@ -402,14 +385,6 @@ test('duplicate live ids and incomplete pagination are unchecked malformed', asy
   db2.lieTotal = true;
   r = await runInventory({ db: db2 });
   assert.equal(line(r.text, 'd1'), 'inventory d1 unchecked error=malformed_response');
-});
-
-test('malformed exceptions file is unchecked, never clean', async () => {
-  const r = await runInventory({
-    exceptions: { exceptions: [{ sha256: 'zz', type: 'd1', reason: 'x', owner: 'y' }] },
-  });
-  assert.equal(r.status, 1, r.text);
-  assert.match(line(r.text, 'd1'), /unchecked error=malformed_exceptions/);
 });
 
 test('nested child modules in prior_state count as declared', async () => {

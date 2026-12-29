@@ -1,8 +1,7 @@
 #!/usr/bin/env node
-/** Read-only Cloudflare inventory vs the saved plan, self-serve requests and hashed exceptions.
+/** Read-only Cloudflare inventory vs the saved plan and self-serve requests.
  * Output is fixed type/state/count lines only; --names (local, own login) also prints undeclared
  * names. Unreadable, denied, incomplete or malformed input is unchecked, never clean. */
-import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 // [key, plan type, api suffix, id field, name field]; r2 is listed separately (jurisdiction).
 const TYPES = [
@@ -42,7 +41,7 @@ function readJson(path, missing, malformed) {
 }
 function parseArgs(argv) {
   const o = { names: false },
-    opts = 'plan self-serve exceptions retention'.split(' ');
+    opts = 'plan self-serve retention'.split(' ');
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--names') {
       o.names = true;
@@ -106,19 +105,6 @@ function loadSelfServe(path) {
   if (!Array.isArray(kv) || kv.some(n => !isStr(n))) bad();
   kv.forEach(n => names.get('kv').add(n));
   return { names, r2 };
-}
-function loadExceptions(path) {
-  const map = new Map();
-  if (!path) return map;
-  const bad = () => need(false, 'malformed_exceptions');
-  const obj = readJson(path, 'malformed_exceptions', 'malformed_exceptions');
-  if (!isObj(obj) || !Array.isArray(obj.exceptions)) bad();
-  obj.exceptions.forEach(e => {
-    const ok = isObj(e) && /^[0-9a-f]{64}$/.test(e.sha256 || '') && KEYS.includes(e.type);
-    if (!ok || !isStr(e.reason) || !isStr(e.owner)) bad();
-    map.set(e.sha256, e);
-  });
-  return map;
 }
 function loadRetention(path) {
   if (!path) throw new InvError('missing_retention');
@@ -251,8 +237,7 @@ async function checkType(type, ctx) {
         key === 'r2'
           ? ctx.declared.r2.has(item.id) || ctx.self.r2.has(item.id)
           : ctx.declared.declared.get(key).has(item.id) || ctx.self.names.get(key).has(item.name);
-      const sha = createHash('sha256').update(`${key}:${item.id}`).digest('hex');
-      return !known && !ctx.exceptions.has(sha);
+      return !known;
     });
     ctx.names.push(...undeclared.map(i => ({ key, ...i })));
     return {
@@ -274,7 +259,6 @@ async function main() {
   });
   let declared = empty(),
     self = null,
-    exceptions = new Map(),
     retention = null;
   let globalCode = null,
     retentionCode = null;
@@ -283,7 +267,6 @@ async function main() {
     if (o.plan) declared = loadPlan(o.plan);
     else if (!o.names) throw new InvError('missing_plan');
     self = loadSelfServe(o['self-serve']);
-    exceptions = loadExceptions(o.exceptions);
   } catch (e) {
     globalCode = e.code || 'malformed_plan';
   }
@@ -295,7 +278,7 @@ async function main() {
     } catch (e) {
       retentionCode = e.code || 'malformed_retention';
     }
-  const ctx = { account, declared, self, exceptions, names: [] };
+  const ctx = { account, declared, self, names: [] };
   const unchecked = key => ({ key, state: 'unchecked', detail: `error=${globalCode}` });
   const results = globalCode
     ? KEYS.map(unchecked)

@@ -1718,6 +1718,14 @@
       "disconnectTitle": "Isključiti Bitbucket?",
       "disconnectMessage": "Kilo će prestati da pregleda Bitbucket pull zahteve za ovu organizaciju. Možeš ponovo da povežeš u bilo kom trenutku.",
       "disconnectFailed": "Nije moguće isključiti Bitbucket. Pokušaj ponovo."
+    },
+    "repoExcludedBranches": {
+      "title": "Preskočene osnovne grane po repozitorijumu",
+      "description": "Izaberi repozitorijum da preskočiš osnovne grane samo za njega.",
+      "hint": "Recenzent koda neće automatski pregledati PR-ove sa ovih grana u ovom repozitorijumu. Nazivi se moraju poklapati tačno i razlikuju se po velikim i malim slovima.",
+      "emptyTitle": "Nema preskočenih grana za ovaj repozitorijum",
+      "limit": "Možeš preskočiti najviše {{max}} grana po repozitorijumu.",
+      "open": "Uredi preskočene grane za {{repository}}"
     }
   },
   "securityAgent": {

@@ -1749,6 +1749,14 @@
       "disconnectTitle": "Atjungti Bitbucket?",
       "disconnectMessage": "Kilo nustos peržiūrėti šios organizacijos Bitbucket pull užklausas. Galėsi prisijungti iš naujo bet kada.",
       "disconnectFailed": "Nepavyko atjungti Bitbucket. Bandyk dar kartą."
+    },
+    "repoExcludedBranches": {
+      "title": "Pagal saugyklą praleistos bazinės šakos",
+      "description": "Pasirink saugyklą, kad bazinės šakos būtų praleidžiamos tik joje.",
+      "hint": "Code Reviewer automatiškai neperžiūrės PR iš šių šakų šioje saugykloje. Pavadinimai turi būti tikslūs ir skirtis didžiosiomis bei mažosiomis raidėmis.",
+      "emptyTitle": "Šioje saugykloje nėra praleistų šakų",
+      "limit": "Vienoje saugykloje gali praleisti iki {{max}} šakų.",
+      "open": "Redaguoti saugyklos {{repository}} praleistas šakas"
     }
   },
   "securityAgent": {

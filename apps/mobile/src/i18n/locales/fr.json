@@ -1096,6 +1096,14 @@
       "disconnectTitle": "Déconnecter Bitbucket ?",
       "disconnectMessage": "Kilo arrêtera d'examiner les pull requests Bitbucket pour cette organisation. Vous pourrez vous reconnecter à tout moment.",
       "disconnectFailed": "Impossible de déconnecter Bitbucket. Réessayez."
+    },
+    "repoExcludedBranches": {
+      "title": "Branches de base ignorées par dépôt",
+      "description": "Choisissez un dépôt afin d'ignorer uniquement ses branches de base.",
+      "hint": "Code Reviewer n'examinera pas automatiquement les pull requests provenant de ces branches dans ce dépôt. Les noms sont exacts et sensibles à la casse.",
+      "emptyTitle": "Aucune branche ignorée pour ce dépôt",
+      "limit": "Vous pouvez ignorer jusqu'à {{max}} branches par dépôt.",
+      "open": "Modifier les branches ignorées pour {{repository}}"
     }
   },
   "securityAgent": {

@@ -1687,6 +1687,14 @@
       "disconnectTitle": "A cire haɗin Bitbucket?",
       "disconnectMessage": "Kilo zai daina bitar PR na Bitbucket ga wannan ƙungiya. Kana iya sake haɗawa a kowane lokaci.",
       "disconnectFailed": "An kasa cire haɗin Bitbucket. Sake gwadawa."
+    },
+    "repoExcludedBranches": {
+      "title": "Rassan tushe da aka tsallake ga kowane ma'ajiya",
+      "description": "Zaɓi ma'ajiya don tsallake rassan tushe a gare ta kawai.",
+      "hint": "Mai bitar lambar shiri ba zai yi bitar buƙatun ja (PR) daga waɗannan rassa ba a wannan ma'ajiyar. Sunaye daidai ne kuma ana bambanta manyan da ƙananan baƙaƙe.",
+      "emptyTitle": "Babu rassan da aka tsallake a wannan ma'ajiyar",
+      "limit": "Za ka iya tsallake har zuwa rassa {{max}} a kowace ma'ajiya.",
+      "open": "Gyara rassan da aka tsallake na {{repository}}"
     }
   },
   "securityAgent": {

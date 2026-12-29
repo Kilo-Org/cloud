@@ -1687,6 +1687,14 @@
       "disconnectTitle": "Koppla bort Bitbucket?",
       "disconnectMessage": "Kilo kommer att sluta granska Bitbucket pull requests för den här organisationen. Du kan ansluta igen när som helst.",
       "disconnectFailed": "Det gick inte att koppla bort Bitbucket. Försök igen."
+    },
+    "repoExcludedBranches": {
+      "title": "Överhoppade basgrenar per kodarkiv",
+      "description": "Välj ett kodarkiv för att hoppa över basgrenar enbart för det kodarkivet.",
+      "hint": "Code Reviewer granskar inte automatiskt pull requests från dessa grenar i det här kodarkivet. Namnen måste matcha exakt och är skiftlägeskänsliga.",
+      "emptyTitle": "Inga överhoppade grenar för det här kodarkivet",
+      "limit": "Du kan hoppa över upp till {{max}} grenar per kodarkiv.",
+      "open": "Redigera överhoppade grenar för {{repository}}"
     }
   },
   "securityAgent": {

@@ -1718,6 +1718,14 @@
       "disconnectTitle": "Vols desconnectar Bitbucket?",
       "disconnectMessage": "Kilo deixarà de revisar les PR de Bitbucket per a aquesta organització. Pots tornar a connectar en qualsevol moment.",
       "disconnectFailed": "No s'ha pogut desconnectar Bitbucket. Torna-ho a provar."
+    },
+    "repoExcludedBranches": {
+      "title": "Branques base omeses per repositori",
+      "description": "Tria un repositori per ometre només les seves branques base.",
+      "hint": "El Revisor de codi no revisarà automàticament les PR d'aquestes branques en aquest repositori. Els noms són exactes i distingeixen majúscules i minúscules.",
+      "emptyTitle": "No hi ha branques omeses per a aquest repositori",
+      "limit": "Pots ometre fins a {{max}} branques per repositori.",
+      "open": "Edita les branques omeses per a {{repository}}"
     }
   },
   "securityAgent": {

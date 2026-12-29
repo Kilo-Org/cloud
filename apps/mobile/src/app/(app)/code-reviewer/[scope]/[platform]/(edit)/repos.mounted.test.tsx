@@ -54,6 +54,7 @@ const state = vi.hoisted(() => ({
   rowRenderCount: 0,
   tickerNow: 0,
   tickerListeners: new Set<() => void>(),
+  saveMutate: vi.fn(),
 }));
 
 vi.mock('expo-router', () => ({
@@ -151,11 +152,15 @@ vi.mock('@/components/ui/refresh-control', () => ({ RefreshControl: 'RefreshCont
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/icons', () => ({
   FolderGit2: 'FolderGit2',
+  GitBranch: 'GitBranch',
   Search: 'Search',
   SearchX: 'SearchX',
   X: 'X',
   ShieldCheck: 'ShieldCheck',
 }));
+vi.mock('@/components/ui/row-frame', () => ({ RowFrame: 'RowFrame' }));
+vi.mock('@/components/ui/row-group', () => ({ RowGroup: 'RowGroup' }));
+vi.mock('@/components/ui/section', () => ({ Section: 'Section' }));
 vi.mock('@/components/ui/input', () => ({ Input: 'TextInput' }));
 vi.mock('@/components/tab-screen', () => ({
   TAB_SCREEN_TRAILING_GAP: 16,
@@ -243,7 +248,8 @@ vi.mock('@/lib/hooks/use-code-reviewer', () => ({
   PERSONAL_SCOPE: 'personal',
   isPersonal: (scope: string) => scope === 'personal',
   useReviewConfig: () => state.config,
-  useSaveReviewConfig: () => ({ mutate: vi.fn() }),
+  useReviewConfigCacheReader: () => () => state.config.data,
+  useSaveReviewConfig: () => ({ mutate: state.saveMutate, isPending: false }),
   useGitHubRepositories: () => ({
     isLoading: state.reposLoading,
     // A paused read is pending with nothing in flight, so the mock reports the
@@ -327,6 +333,10 @@ vi.mock('@/lib/hooks/use-reviewer-models', () => ({
 }));
 vi.mock('@/components/code-reviewer/repository-model-overrides', () => ({
   RepositoryModelOverrides: 'RepositoryModelOverrides',
+}));
+vi.mock('@/components/code-reviewer/repository-excluded-branches-sheet', () => ({
+  RepositoryExcludedBranchesSection: 'RepositoryExcludedBranchesSection',
+  RepositoryExcludedBranchesSheet: 'RepositoryExcludedBranchesSheet',
 }));
 // The screen's busy states draw the shared ActivityIndicator, whose
 // reduced-motion read loads `expo-battery` and the Expo runtime with it; Node
@@ -415,6 +425,7 @@ beforeEach(() => {
   state.rowRenderCount = 0;
   state.tickerNow = 0;
   state.tickerListeners.clear();
+  state.saveMutate.mockReset();
 });
 
 describe('repository picker resync affordance', () => {
@@ -919,6 +930,118 @@ describe('all repositories mode body', () => {
     expect(texts(renderer)).not.toContain(ORGANIZATION_EXPLANATION);
     expect(texts(renderer)).not.toContain(PERSONAL_EXPLANATION);
     expect(button(renderer, 'Refresh')).toBeUndefined();
+    unmount();
+  });
+});
+
+describe('per-repository skipped base branches', () => {
+  it('opens the sheet from a selected repository row and saves only repositoryExcludedBaseBranches', async () => {
+    state.config.data = {
+      repositorySelectionMode: 'selected',
+      selectedRepositoryIds: [7000001],
+      repositoryExcludedBaseBranches: [
+        { repositoryId: 7000001, repoFullName: 'acme/acme-repo-1', branches: ['main'] },
+        { repositoryId: '17', repoFullName: 'acme/other', branches: ['release'] },
+      ],
+    };
+    const { renderer, unmount } = await renderWithProviders(createElement(ReposRoute));
+    await waitFor(
+      () =>
+        renderer.root.findAll(
+          node => String(node.type) === 'RowFrame' && node.props.title === 'acme/acme-repo-1'
+        ).length === 1
+    );
+    const selectedRows = renderer.root.findAll(node => String(node.type) === 'RowFrame');
+    expect(selectedRows.map(row => row.props.title)).toEqual(['acme/acme-repo-1']);
+
+    const sectionRow = selectedRows[0];
+    if (!sectionRow) {
+      throw new Error('section row not rendered');
+    }
+    act(() => {
+      (sectionRow.props.onPress as () => void)();
+    });
+    await waitFor(
+      () =>
+        renderer.root.findAll(node => String(node.type) === 'RepositoryExcludedBranchesSheet')
+          .length === 1
+    );
+
+    const sheet = renderer.root.findAll(
+      node => String(node.type) === 'RepositoryExcludedBranchesSheet'
+    )[0];
+    const sheetProps = sheet?.props as {
+      branches: string[];
+      onSave: (branches: string[]) => void;
+    };
+    expect(sheetProps.branches).toEqual(['main']);
+
+    act(() => {
+      sheetProps.onSave(['release', 'develop']);
+    });
+
+    expect(state.saveMutate).toHaveBeenCalledWith({
+      repositoryExcludedBaseBranches: [
+        {
+          repositoryId: 7000001,
+          repoFullName: 'acme/acme-repo-1',
+          branches: ['release', 'develop'],
+        },
+        { repositoryId: '17', repoFullName: 'acme/other', branches: ['release'] },
+      ],
+    });
+    expect(state.saveMutate.mock.calls[0]?.[0]).not.toHaveProperty('excludedBaseBranches');
+    expect(
+      renderer.root.findAll(node => String(node.type) === 'RepositoryExcludedBranchesSheet')
+    ).toHaveLength(0);
+    unmount();
+  });
+
+  it('removes a repository entry when all its branches are cleared', async () => {
+    state.config.data = {
+      repositorySelectionMode: 'selected',
+      selectedRepositoryIds: [7000001],
+      repositoryExcludedBaseBranches: [
+        { repositoryId: 7000001, repoFullName: 'acme/acme-repo-1', branches: ['main'] },
+        { repositoryId: '17', repoFullName: 'acme/other', branches: ['release'] },
+      ],
+    };
+    const { renderer, unmount } = await renderWithProviders(createElement(ReposRoute));
+    await waitFor(
+      () =>
+        renderer.root.findAll(
+          node => String(node.type) === 'RowFrame' && node.props.title === 'acme/acme-repo-1'
+        ).length === 1
+    );
+    const sectionRow = renderer.root.findAll(
+      node => String(node.type) === 'RowFrame' && node.props.title === 'acme/acme-repo-1'
+    )[0];
+    if (!sectionRow) {
+      throw new Error('section row not rendered');
+    }
+    act(() => {
+      (sectionRow.props.onPress as () => void)();
+    });
+    await waitFor(
+      () =>
+        renderer.root.findAll(node => String(node.type) === 'RepositoryExcludedBranchesSheet')
+          .length === 1
+    );
+    const sheet = renderer.root.findAll(
+      node => String(node.type) === 'RepositoryExcludedBranchesSheet'
+    )[0];
+    if (!sheet) {
+      throw new Error('sheet not rendered');
+    }
+    act(() => {
+      (sheet.props as { onSave: (branches: string[]) => void }).onSave([]);
+    });
+
+    expect(state.saveMutate).toHaveBeenCalledWith({
+      repositoryExcludedBaseBranches: [
+        { repositoryId: '17', repoFullName: 'acme/other', branches: ['release'] },
+      ],
+    });
     unmount();
   });
 });

@@ -1811,6 +1811,14 @@
       "disconnectTitle": "Datgysylltu Bitbucket?",
       "disconnectMessage": "Bydd Kilo yn stopio adolygu ceisiadau tynnu Bitbucket ar gyfer y sefydliad hwn. Gallwch gysylltu eto ar unrhyw adeg.",
       "disconnectFailed": "Ni ellid datgysylltu Bitbucket. Rhowch gynnig arall."
+    },
+    "repoExcludedBranches": {
+      "title": "Canghennau sylfaen wedi'u hepgor fesul ystorfa",
+      "description": "Dewiswch ystorfa i hepgor canghennau sylfaen ar ei chyfer yn unig.",
+      "hint": "Ni fydd yr Adolygydd cod yn adolygu ceisiadau tynnu o'r canghennau hyn yn yr ystorfa hon yn awtomatig. Mae'r enwau'n union ac yn sensitif i lythrennau mawr a bach.",
+      "emptyTitle": "Dim canghennau wedi'u hepgor ar gyfer yr ystorfa hon",
+      "limit": "Gallwch hepgor hyd at {{max}} o ganghennau fesul ystorfa.",
+      "open": "Golygu canghennau wedi'u hepgor ar gyfer {{repository}}"
     }
   },
   "securityAgent": {

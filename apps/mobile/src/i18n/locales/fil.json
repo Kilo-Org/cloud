@@ -1687,6 +1687,14 @@
       "disconnectTitle": "Idiskonekta ang Bitbucket?",
       "disconnectMessage": "Ititigil ng Kilo ang pagsusuri ng mga pull request sa Bitbucket para sa organisasyong ito. Maaari kang kumonekta muli anumang oras.",
       "disconnectFailed": "Hindi ma-idiskonekta ang Bitbucket. Subukan muli."
+    },
+    "repoExcludedBranches": {
+      "title": "Mga nilaktawang base branch bawat repository",
+      "description": "Pumili ng repository para laktawan ang mga base branch para dito lang.",
+      "hint": "Hindi awtomatikong susuriin ng Tagasuri ng code ang mga pull request mula sa mga branch na ito sa repository na ito. Eksakto ang mga pangalan at case-sensitive.",
+      "emptyTitle": "Walang nilaktawang branch para sa repository na ito",
+      "limit": "Maaari kang maglaktaw ng hanggang {{max}} branch bawat repository.",
+      "open": "I-edit ang mga nilaktawang branch para sa {{repository}}"
     }
   },
   "securityAgent": {

@@ -1687,6 +1687,14 @@
       "disconnectTitle": "Deskonektatu Bitbucket?",
       "disconnectMessage": "Kilok erakunde honen Bitbucket pull requestak berrikusteari utziko dio. Edozein unetan konektatu dezakezu berriro.",
       "disconnectFailed": "Ezin izan da Bitbucket deskonektatu. Saiatu berriro."
+    },
+    "repoExcludedBranches": {
+      "title": "Biltegi bakoitzeko saltatutako oinarrizko adarrak",
+      "description": "Aukeratu biltegi bat bertako oinarrizko adarrak saltatzeko soilik.",
+      "hint": "Kode-berrikusleak ez ditu automatikoki berrikusiko adar hauetatik datozen PRak biltegi honetan. Izenak zehatzak dira eta maiuskulak eta minuskulak bereizten dira.",
+      "emptyTitle": "Biltegi honetarako ez dago adar saltaturik",
+      "limit": "Biltegi bakoitzeko {{max}} adar saltatu ditzakezu gehienez.",
+      "open": "Editatu {{repository}} biltegiko adar saltatuak"
     }
   },
   "securityAgent": {

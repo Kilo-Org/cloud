@@ -6,10 +6,8 @@ import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
 import { repositoryEmptyCopy } from '@/components/code-reviewer/repository-empty-copy';
-import {
-  type OverridableRepository,
-  RepositoryModelOverrides,
-} from '@/components/code-reviewer/repository-model-overrides';
+import { RepositoryExcludedBranchesEditor } from '@/components/code-reviewer/repository-excluded-branches-editor';
+import { RepositoryModelOverrides } from '@/components/code-reviewer/repository-model-overrides';
 import {
   type RepositoryRow,
   RepositoryRowsList,
@@ -28,7 +26,10 @@ import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { TAB_SCREEN_TRAILING_GAP, useTabScreenFrame } from '@/components/tab-screen';
 import { PLATFORM_CAPABILITIES, type ReviewerPlatform } from '@/lib/code-reviewer-config';
 import { BitbucketRepositoriesState } from '@/components/code-reviewer/bitbucket-repositories-state';
-import { classifyBitbucketConnection } from '@/lib/code-reviewer-bitbucket';
+import {
+  bitbucketRepositoryRows,
+  classifyBitbucketConnection,
+} from '@/lib/code-reviewer-bitbucket';
 import { repositoryModelOverrideHandlers } from '@/lib/code-reviewer-repo-models';
 import {
   isPersonal,
@@ -48,7 +49,6 @@ import { isRetryableTrpcError, trpcErrorVariant } from '@/lib/trpc-error';
 
 const EMPTY_REPOSITORY_ROWS: RepositoryRow[] = [];
 const EMPTY_SELECTED_IDS: readonly (number | string)[] = [];
-const EMPTY_OVERRIDABLE_REPOSITORIES: readonly OverridableRepository[] = [];
 const EMPTY_MODEL_OVERRIDES: RepositoryModelOverrideInput[] = [];
 
 export default function ReposRoute() {
@@ -77,17 +77,10 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
   // The readiness read describes workspace access tokens only, so the
   // integration status beside it names a Bitbucket OAuth connection.
   const bitbucketStatus = useBitbucketIntegrationStatus(scope, platform === 'bitbucket');
-  const bitbucketRepositoryCache = bitbucketReadiness.data?.repositoryCache;
   const bitbucketRepos = useMemo(
     () =>
-      bitbucketRepositoryCache?.status === 'available'
-        ? bitbucketRepositoryCache.repositories.map(repo => ({
-            id: repo.id,
-            fullName: repo.fullName,
-            private: repo.private,
-          }))
-        : EMPTY_REPOSITORY_ROWS,
-    [bitbucketRepositoryCache]
+      bitbucketRepositoryRows(bitbucketReadiness.data?.repositoryCache) ?? EMPTY_REPOSITORY_ROWS,
+    [bitbucketReadiness.data?.repositoryCache]
   );
   const reposByPlatform = {
     github: {
@@ -299,14 +292,13 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
         ? repoRows
             .filter(repo => selectedIdSet.has(repo.id))
             .map(repo => ({ id: repo.id, fullName: repo.fullName }))
-        : EMPTY_OVERRIDABLE_REPOSITORIES,
+        : [],
     [rowsBody, repoRows, selectedIdSet]
   );
   const { set: handleSetRepositoryOverride, remove: handleRemoveRepositoryOverride } = useMemo(
     () => repositoryModelOverrideHandlers(repositoryModelOverrides, save.mutate),
     [repositoryModelOverrides, save.mutate]
   );
-
   const listFooter = (
     <>
       {showFooter && (
@@ -333,6 +325,13 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
           onRemove={handleRemoveRepositoryOverride}
         />
       )}
+      <RepositoryExcludedBranchesEditor
+        scope={scope}
+        platform={platform}
+        repositories={overridableRepositories}
+        entries={data?.repositoryExcludedBaseBranches}
+        save={save}
+      />
       <View style={{ height: TAB_SCREEN_TRAILING_GAP }} pointerEvents="none" />
     </>
   );

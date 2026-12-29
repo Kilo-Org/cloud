@@ -1749,6 +1749,14 @@
       "disconnectTitle": "Odklopim Bitbucket?",
       "disconnectMessage": "Kilo bo prenehal pregledovati pull zahtevke Bitbucketa za to organizacijo. Znova ga lahko povežeš kadar koli.",
       "disconnectFailed": "Bitbucketa ni bilo mogoče odklopiti. Poskusi znova."
+    },
+    "repoExcludedBranches": {
+      "title": "Preskočene osnovne veje po skladišču",
+      "description": "Izberi skladišče, za katero želiš preskočiti osnovne veje samo zanj.",
+      "hint": "Pregledovalec kode ne bo samodejno pregledoval zahtevkov za združitev s teh vej v tem skladišču. Imena se morajo natančno ujemati in razlikujejo velike in male črke.",
+      "emptyTitle": "Za to skladišče ni preskočenih vej",
+      "limit": "Na skladišče lahko preskočiš do {{max}} vej.",
+      "open": "Uredi preskočene veje za {{repository}}"
     }
   },
   "securityAgent": {

@@ -1661,6 +1661,14 @@
       "disconnectTitle": "Wepụ njikọ Bitbucket?",
       "disconnectMessage": "Kilo ga-akwụsị ịnyocha PR Bitbucket maka otu a. Ị nwere ike ijikọ ọzọ n'oge ọ bụla.",
       "disconnectFailed": "Enweghị ike ịwepụ njikọ Bitbucket. Nwaa ọzọ."
+    },
+    "repoExcludedBranches": {
+      "title": "Alaka isi agafere n'ebe nchekwa nke ọ bụla",
+      "description": "Họrọ ebe nchekwa iji gafee alaka isi naanị maka ya.",
+      "hint": "Onye nyocha koodu agaghị enyocha akpaaka PR sitere na alaka ndị a n'ebe nchekwa a. Aha ndị ahụ dị kpọmkwem ma na-ele ọdịiche mkpụrụedemede anya.",
+      "emptyTitle": "Enweghị alaka agafere maka ebe nchekwa a",
+      "limit": "Ị nwere ike ịgafee ruo {{max}} alaka n'ebe nchekwa nke ọ bụla.",
+      "open": "Dezie alaka agafere maka {{repository}}"
     }
   },
   "securityAgent": {

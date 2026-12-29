@@ -1687,6 +1687,14 @@
       "disconnectTitle": "Bitbucket walqunnamtii cituu?",
       "disconnectMessage": "Kilo dhaabbata kanaaf PR Bitbucket sakatta'uu dhaaba. Yeroo barbaadde irra deebi'ii walqunnamsiisuu dandeessa.",
       "disconnectFailed": "Walqunnamtii Bitbucket cituun hin danda'amne. Irra deebi'ii yaali."
+    },
+    "repoExcludedBranches": {
+      "title": "Dameewwan bu'uuraa kuusaa koodii tokkoon tokkoon isaaf darbaman",
+      "description": "Dameewwan bu'uuraa isaaf qofa darbuuf kuusaa koodii filadhu.",
+      "hint": "Qorataan Koodii kuusaa koodii kana keessatti dameewwan kanneen irraa dhufan PR otomaatikiin hin sakatta'u. Maqaan isaanii sirrii ta'ee, qubee guddaa fi xiqqaa adda baasa.",
+      "emptyTitle": "Kuusaa koodii kanaaf dameewwan darbaman hin jiru",
+      "limit": "Kuusaa koodii tokkoof dameewwan hanga {{max}} darbuu dandeessa.",
+      "open": "Dameewwan darbaman kan {{repository}} gulaali"
     }
   },
   "securityAgent": {

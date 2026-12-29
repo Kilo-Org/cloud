@@ -1120,6 +1120,14 @@
       "disconnectTitle": "断开 Bitbucket？",
       "disconnectMessage": "Kilo 将停止为此组织审查 Bitbucket 拉取请求。你可以随时再次连接。",
       "disconnectFailed": "无法断开 Bitbucket。请重试。"
+    },
+    "repoExcludedBranches": {
+      "title": "各仓库跳过的基准分支",
+      "description": "选择一个仓库，仅为该仓库跳过基准分支。",
+      "hint": "Code Reviewer 不会自动审查此仓库中来自这些分支的拉取请求。名称必须完全匹配且区分大小写。",
+      "emptyTitle": "此仓库没有跳过的基准分支",
+      "limit": "每个仓库最多可跳过 {{max}} 个分支。",
+      "open": "编辑 {{repository}} 的跳过分支"
     }
   },
   "securityAgent": {

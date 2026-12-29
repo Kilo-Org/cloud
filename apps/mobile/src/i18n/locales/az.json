@@ -1687,6 +1687,14 @@
       "disconnectTitle": "Bitbucket ayırılsın?",
       "disconnectMessage": "Kilo bu təşkilat üçün Bitbucket PR-lərini yoxlamağı dayandıracaq. İstənilən vaxt yenidən qoşa bilərsiniz.",
       "disconnectFailed": "Bitbucket-u ayırmaq mümkün olmadı. Yenidən cəhd edin."
+    },
+    "repoExcludedBranches": {
+      "title": "Repoizitoriya üzrə atlanan əsas budaqlar",
+      "description": "Yalnız həmin repozitoriya üçün əsas budaqları atlamaq üçün repozitoriya seç.",
+      "hint": "Kod yoxlayıcısı bu repozitoriyada bu budaqlardan gələn PR-ləri avtomatik yoxlamayacaq. Adlar dəqiq və böyük-kiçik hərfə həssasdır.",
+      "emptyTitle": "Bu repozitoriya üçün atlanan budaq yoxdur",
+      "limit": "Hər repozitoriya üçün {{max}} budağa qədər atlaya bilərsən.",
+      "open": "{{repository}} üçün atlanan budaqları redaktə et"
     }
   },
   "securityAgent": {

@@ -1135,6 +1135,14 @@
       "disconnectTitle": "Odłączyć Bitbucket?",
       "disconnectMessage": "Kilo przestanie przeglądać pull requesty w Bitbucket dla tej organizacji. Możesz połączyć ponownie w dowolnym momencie.",
       "disconnectFailed": "Nie udało się odłączyć Bitbucket. Spróbuj ponownie."
+    },
+    "repoExcludedBranches": {
+      "title": "Pomijane gałęzie bazowe dla poszczególnych repozytoriów",
+      "description": "Wybierz repozytorium, aby pominąć gałęzie bazowe tylko dla niego.",
+      "hint": "Kodowy Recenzent nie będzie automatycznie przeglądać żądań ściągnięcia z tych gałęzi w tym repozytorium. Nazwy są dokładne i wielkość liter ma znaczenie.",
+      "emptyTitle": "Brak pomijanych gałęzi dla tego repozytorium",
+      "limit": "Możesz pominąć maksymalnie {{max}} gałęzi na repozytorium.",
+      "open": "Edytuj pomijane gałęzie dla {{repository}}"
     }
   },
   "securityAgent": {

@@ -1687,6 +1687,14 @@
       "disconnectTitle": "Momotu a Bitbucket?",
       "disconnectMessage": "Ka whakamutu a Kilo i te arotake i ngā tono kume Bitbucket mō tēnei rōpū. Ka taea e koe te hono anō i ngā wā katoa.",
       "disconnectFailed": "Kāore i taea te momotu i a Bitbucket. Whakamātau anō."
+    },
+    "repoExcludedBranches": {
+      "title": "Ngā peka tumu kua pekehia mō ia pūranga",
+      "description": "Kōwhiria tētahi pūranga hei peke i ngā peka tumu mōna anake.",
+      "hint": "Kāore te Kaiarotake waehere e arotake aunoa i ngā tono tōpū mai i ēnei peka i tēnei pūranga. He ōrite tonu ngā ingoa, ā, e aro ana ki te pūmatua me te iti.",
+      "emptyTitle": "Kāore he peka kua pekehia mō tēnei pūranga",
+      "limit": "Ka taea e koe te peke tae atu ki te {{max}} peka mō ia pūranga.",
+      "open": "Whakatikahia ngā peka kua pekehia mō {{repository}}"
     }
   },
   "securityAgent": {

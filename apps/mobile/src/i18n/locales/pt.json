@@ -1749,6 +1749,14 @@
       "disconnectTitle": "Desligar o Bitbucket?",
       "disconnectMessage": "O Kilo vai deixar de rever pedidos de fusão do Bitbucket para esta organização. Podes voltar a ligar a qualquer momento.",
       "disconnectFailed": "Não foi possível desligar o Bitbucket. Tenta novamente."
+    },
+    "repoExcludedBranches": {
+      "title": "Ramos base ignorados por repositório",
+      "description": "Escolhe um repositório para ignorar ramos de base apenas nesse repositório.",
+      "hint": "O Revisor de código não vai rever automaticamente pull requests destes ramos neste repositório. Os nomes são exatos e sensíveis a maiúsculas e minúsculas.",
+      "emptyTitle": "Não há ramos ignorados neste repositório",
+      "limit": "Podes ignorar até {{max}} ramos por repositório.",
+      "open": "Editar ramos ignorados de {{repository}}"
     }
   },
   "securityAgent": {

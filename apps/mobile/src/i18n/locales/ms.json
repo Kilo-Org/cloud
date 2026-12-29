@@ -1660,6 +1660,14 @@
       "disconnectTitle": "Putuskan sambungan Bitbucket?",
       "disconnectMessage": "Kilo akan berhenti menyemak PR Bitbucket untuk organisasi ini. Anda boleh menyambung semula pada bila-bila masa.",
       "disconnectFailed": "Tidak dapat memutuskan sambungan Bitbucket. Cuba lagi."
+    },
+    "repoExcludedBranches": {
+      "title": "Cawangan asas yang dilangkau bagi setiap repositori",
+      "description": "Pilih repositori untuk melangkau cabang asas untuk repositori itu sahaja.",
+      "hint": "Penyemak kod tidak akan menyemak permintaan tarik daripada cabang ini secara automatik dalam repositori ini. Nama adalah tepat dan peka huruf besar-kecil.",
+      "emptyTitle": "Tiada cabang dilangkau untuk repositori ini",
+      "limit": "Anda boleh melangkau sehingga {{max}} cabang setiap repositori.",
+      "open": "Edit cabang yang dilangkau untuk {{repository}}"
     }
   },
   "securityAgent": {

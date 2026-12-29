@@ -1662,6 +1662,14 @@
       "disconnectTitle": "Ṣé kí a ya Bitbucket kúrò?",
       "disconnectMessage": "Kilo yóò dá àtúnyẹ̀wò àwọn PR Bitbucket dúró fún ẹgbẹ́ yìí. O lè tún un so nígbàkigbà.",
       "disconnectFailed": "A kò lè ya Bitbucket kúrò. Tún gbìyànjú."
+    },
+    "repoExcludedBranches": {
+      "title": "Àwọn ẹ̀ka ìpìlẹ̀ tí a fojú fo fún kọọkan ibi ìpamọ́",
+      "description": "Yan ibi ìpamọ́ láti fò àwọn ẹ̀ka ìpìlẹ̀ fún un nìkan.",
+      "hint": "Olùṣàyẹ̀wò Kóòdù kò ní ṣàtúnyẹ̀wò àwọn PR láti àwọn ẹ̀ka wọ̀nyí nínú ibi ìpamọ́ yìí lọ́nà aládàáṣiṣẹ́. Àwọn orúkọ jẹ́ pàtó, wọ́n sì ń gbára lé àwọn lẹ́tà ńlá àti kékeré.",
+      "emptyTitle": "Kò sí àwọn ẹ̀ka tí a fò fún ibi ìpamọ́ yìí",
+      "limit": "O lè fò tó {{max}} ẹ̀ka fún ibi ìpamọ́ kọ̀ọ̀kan.",
+      "open": "Ṣàtúnṣe àwọn ẹ̀ka tí a fò fún {{repository}}"
     }
   },
   "securityAgent": {

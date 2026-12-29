@@ -1687,6 +1687,14 @@
       "disconnectTitle": "Katkaistaanko Bitbucket-yhteys?",
       "disconnectMessage": "Kilo lopettaa Bitbucket-pull-pyyntöjen katselmoinnin tälle organisaatiolle. Voit yhdistää uudelleen milloin tahansa.",
       "disconnectFailed": "Bitbucket-yhteyttä ei voitu katkaista. Yritä uudelleen."
+    },
+    "repoExcludedBranches": {
+      "title": "Koodivarastokohtaisesti ohitetut perushaarat",
+      "description": "Valitse koodivarasto, jotta voit ohittaa perushaarat vain kyseisessä koodivarastossa.",
+      "hint": "Koodikatselmoija ei katselmoi automaattisesti näistä haaroista tulevia vetopyyntöjä tässä koodivarastossa. Nimet ovat tarkkoja ja kirjainkoko huomioidaan.",
+      "emptyTitle": "Ei ohitettuja perushaaroja tälle koodivarastolle",
+      "limit": "Voit ohittaa enintään {{max}} perushaaraa koodivarastoa kohden.",
+      "open": "Muokkaa koodivaraston {{repository}} ohitettuja perushaaroja"
     }
   },
   "securityAgent": {

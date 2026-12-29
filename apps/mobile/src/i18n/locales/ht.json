@@ -1687,6 +1687,14 @@
       "disconnectTitle": "Dekonekte Bitbucket?",
       "disconnectMessage": "Kilo ap sispann revize demand pull Bitbucket pou òganizasyon sa a. Ou ka konekte ankò nenpòt lè.",
       "disconnectFailed": "Nou pa t ka dekonekte Bitbucket. Eseye ankò."
+    },
+    "repoExcludedBranches": {
+      "title": "Branch debaz ki sote pou chak depo",
+      "description": "Chwazi yon depo pou sote branch baz yo pou li sèlman.",
+      "hint": "Revizè kòd la pap revize otomatikman pull requests ki soti nan branch sa yo nan depo sa a. Non yo dwe egzak epi yo respekte majiskil/miniskil.",
+      "emptyTitle": "Pa gen branch ki sote pou depo sa a",
+      "limit": "Ou ka sote jiska {{max}} branch pou chak depo.",
+      "open": "Modifye branch ki sote yo pou {{repository}}"
     }
   },
   "securityAgent": {

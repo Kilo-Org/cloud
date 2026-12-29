@@ -1718,6 +1718,14 @@
       "disconnectTitle": "Atvienot Bitbucket?",
       "disconnectMessage": "Kilo pārtrauks pārskatīt šīs organizācijas Bitbucket pull pieprasījumus. Tu vari atkal izveidot savienojumu jebkurā laikā.",
       "disconnectFailed": "Neizdevās atvienot Bitbucket. Mēģini vēlreiz."
+    },
+    "repoExcludedBranches": {
+      "title": "Izlaistās bāzes filiāles katram repozitorijam",
+      "description": "Izvēlies repozitoriju, lai izlaistu bāzes filiāles tikai tam.",
+      "hint": "Koda pārskatītājs automātiski nepārskatīs izmaiņu pieprasījumus no šīm filiālēm šajā repozitorijā. Nosaukumi ir precīzi un reģistrjutīgi.",
+      "emptyTitle": "Šim repozitorijam nav izlaistu filiāļu",
+      "limit": "Katrā repozitorijā vari izlaist līdz {{max}} filiālēm.",
+      "open": "Rediģēt izlaistās filiāles repozitorijam {{repository}}"
     }
   },
   "securityAgent": {

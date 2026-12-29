@@ -1687,6 +1687,14 @@
       "disconnectTitle": "Vil du afbryde Bitbucket?",
       "disconnectMessage": "Kilo stopper med at gennemgå Bitbucket-pull requests for denne organisation. Du kan oprette forbindelse igen når som helst.",
       "disconnectFailed": "Kunne ikke afbryde Bitbucket. Prøv igen."
+    },
+    "repoExcludedBranches": {
+      "title": "Oversprungne basisgrene pr. kodelager",
+      "description": "Vælg et kodelager for kun at springe basisgrene over for det.",
+      "hint": "Kodegennemgangen gennemgår ikke automatisk pull requests fra disse grene i dette kodelager. Navnene skal matche præcist og skelner mellem store og små bogstaver.",
+      "emptyTitle": "Ingen oversprungne grene for dette kodelager",
+      "limit": "Du kan springe op til {{max}} grene over pr. kodelager.",
+      "open": "Redigér oversprungne grene for {{repository}}"
     }
   },
   "securityAgent": {

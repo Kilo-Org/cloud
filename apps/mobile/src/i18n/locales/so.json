@@ -1687,6 +1687,14 @@
       "disconnectTitle": "Ma ka gooyaa Bitbucket?",
       "disconnectMessage": "Kilo waxay joojin doontaa dib-u-eegista codsiyada pull ee Bitbucket ee ururkan. Waad mar kale ku xiriiri kartaa wakhti kasta.",
       "disconnectFailed": "Lama ka gooyn karin Bitbucket. Mar kale isku day."
+    },
+    "repoExcludedBranches": {
+      "title": "Laamaha aasaasiga ah ee la dhaafay kayd kasta",
+      "description": "Dooro kayd si laamaha aasaasiga ah looga dhaafo kaydkaas oo keliya.",
+      "hint": "Dib-u-eegaha koodhka si otomaatig ah uma dib-u-eegayo codsiyada PR ee ka yimaada laamahan kaydkan. Magacyadu waa sax oo xarfo yaryar iyo waaweyn way kala duwan yihiin.",
+      "emptyTitle": "Kaydkan ma laha laamo la dhaafay",
+      "limit": "Waxaad dhaafi kartaa ilaa {{max}} laamood kayd kasta.",
+      "open": "Wax ka beddel laamaha la dhaafay ee {{repository}}"
     }
   },
   "securityAgent": {

@@ -1687,6 +1687,14 @@
       "disconnectTitle": "Aftengja Bitbucket?",
       "disconnectMessage": "Kilo hættir að yfirfara Bitbucket-sameiningarbeiðnir fyrir þessi samtök. Þú getur tengt aftur hvenær sem er.",
       "disconnectFailed": "Ekki tókst að aftengja Bitbucket. Reyndu aftur."
+    },
+    "repoExcludedBranches": {
+      "title": "Sleppt grunngreinar fyrir hverja geymslu",
+      "description": "Veldu geymslu til að sleppa grunngreinum eingöngu fyrir hana.",
+      "hint": "Kóðarýni yfirfer ekki sjálfkrafa PR-beiðnir frá þessum greinum í þessari geymslu. Heitin eru nákvæm og háð há- og lágstöfum.",
+      "emptyTitle": "Engar greinar er sleppt í þessari geymslu",
+      "limit": "Þú getur sleppt allt að {{max}} greinum í hverri geymslu.",
+      "open": "Breyta slepptum greinum fyrir {{repository}}"
     }
   },
   "securityAgent": {

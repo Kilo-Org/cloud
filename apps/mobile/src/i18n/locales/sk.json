@@ -1749,6 +1749,14 @@
       "disconnectTitle": "Odpojiť Bitbucket?",
       "disconnectMessage": "Kilo prestane kontrolovať PR v Bitbuckete pre túto organizáciu. Môžete ho znova pripojiť kedykoľvek.",
       "disconnectFailed": "Nepodarilo sa odpojiť Bitbucket. Skúste to znova."
+    },
+    "repoExcludedBranches": {
+      "title": "Preskočené základné vetvy pre jednotlivé repozitáre",
+      "description": "Vyberte repozitár, aby sa základné vetvy preskakovali iba v ňom.",
+      "hint": "Recenzent kódu nebude automaticky kontrolovať pull requesty z týchto vetiev v tomto repozitári. Názvy sa musia presne zhodovať a rozlišujú veľké a malé písmená.",
+      "emptyTitle": "Pre tento repozitár nie sú žiadne preskočené vetvy",
+      "limit": "Na jeden repozitár môžete preskočiť až {{max}} vetiev.",
+      "open": "Upraviť preskočené vetvy pre {{repository}}"
     }
   },
   "securityAgent": {

@@ -1687,6 +1687,14 @@
       "disconnectTitle": "Bitbucket uzilsinmi?",
       "disconnectMessage": "Kilo ushbu tashkilot uchun Bitbucket pull so‘rovlarini ko‘rib chiqishni to‘xtatadi. Istalgan vaqtda qayta ulashingiz mumkin.",
       "disconnectFailed": "Bitbucketni uzib bo‘lmadi. Qayta urinib ko‘ring."
+    },
+    "repoExcludedBranches": {
+      "title": "Har bir repozitoriya uchun o‘tkazib yuboriladigan asosiy tarmoqlar",
+      "description": "Asosiy tarmoqlarni faqat shu repozitoriya uchun o'tkazib yuborish uchun repozitoriyani tanlang.",
+      "hint": "Kod tekshiruvchisi ushbu repozitoriyada bu tarmoqlardan kelgan PRlarni avtomatik ravishda ko'rib chiqmaydi. Nomlar aniq va katta-kichik harflarga sezgir.",
+      "emptyTitle": "Ushbu repozitoriya uchun o'tkazib yuborilgan tarmoqlar yo'q",
+      "limit": "Har bir repozitoriyada {{max}} tagacha tarmoqni o'tkazib yuborishingiz mumkin.",
+      "open": "{{repository}} uchun o'tkazib yuborilgan tarmoqlarni tahrirlash"
     }
   },
   "securityAgent": {

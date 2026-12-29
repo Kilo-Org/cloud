@@ -23,6 +23,21 @@ export type BitbucketReadiness =
 export { BITBUCKET_TOKEN_MAX_LENGTH };
 
 /**
+ * The cached repositories a ready Bitbucket workspace exposes as row options,
+ * or null while the cache is not available.
+ */
+export function bitbucketRepositoryRows(cache: BitbucketReadiness['repositoryCache'] | undefined) {
+  if (cache?.status !== 'available') {
+    return null;
+  }
+  return cache.repositories.map(repo => ({
+    id: repo.id,
+    fullName: repo.fullName,
+    private: repo.private,
+  }));
+}
+
+/**
  * What the token field holds. `empty` is the form's first state and disables
  * its submit; `too-long` is the only value the server would refuse for its
  * length alone, so the field says so before a round trip.

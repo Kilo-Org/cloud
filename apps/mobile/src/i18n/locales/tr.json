@@ -1125,6 +1125,14 @@
       "disconnectTitle": "Bitbucket bağlantısı kesilsin mi?",
       "disconnectMessage": "Kilo bu kuruluş için Bitbucket çekme isteklerini incelemeyi durduracak. İstediğin zaman yeniden bağlanabilirsin.",
       "disconnectFailed": "Bitbucket bağlantısı kesilemedi. Tekrar dene."
+    },
+    "repoExcludedBranches": {
+      "title": "Depo başına atlanan temel dallar",
+      "description": "Yalnızca o depo için temel dalları atlamak üzere bir depo seç.",
+      "hint": "Code Reviewer bu depoda bu dallardan gelen PR'leri otomatik olarak incelemez. Adlar tam ve büyük/küçük harfe duyarlıdır.",
+      "emptyTitle": "Bu depo için atlanan dal yok",
+      "limit": "Depo başına en fazla {{max}} dal atlayabilirsin.",
+      "open": "{{repository}} için atlanan dalları düzenle"
     }
   },
   "securityAgent": {

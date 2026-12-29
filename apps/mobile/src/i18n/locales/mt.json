@@ -1780,6 +1780,14 @@
       "disconnectTitle": "Tiskonnettja Bitbucket?",
       "disconnectMessage": "Kilo se jieqaf jirrevedi pull requests ta' Bitbucket għal din l-organizzazzjoni. Tista' terġa' tqabbad f'kull ħin.",
       "disconnectFailed": "Ma setgħetx tiġi skonnettjata Bitbucket. Erġa' pprova."
+    },
+    "repoExcludedBranches": {
+      "title": "Fergħat bażi maqbżin għal kull repożitorju",
+      "description": "Agħżel repożitorju biex taqbeż fergħat bażi għalih biss.",
+      "hint": "Ir-Reviżur tal-kodiċi mhux se jirrevedi awtomatikament talbiet pull minn dawn il-fergħat f'dan ir-repożitorju. L-ismijiet huma eżatti u sensittivi għall-każ.",
+      "emptyTitle": "M'hemm l-ebda fergħat maqbżin għal dan ir-repożitorju",
+      "limit": "Tista' taqbeż sa {{max}} fergħat għal kull repożitorju.",
+      "open": "Editja l-fergħat maqbżin għal {{repository}}"
     }
   },
   "securityAgent": {

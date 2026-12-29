@@ -1780,6 +1780,14 @@
       "disconnectTitle": "An ndícheanglófar Bitbucket?",
       "disconnectMessage": "Stopfaidh Kilo athbhreithniú a dhéanamh ar PRanna Bitbucket don eagraíocht seo. Is féidir leat ceangal arís am ar bith.",
       "disconnectFailed": "Níorbh fhéidir Bitbucket a dhícheangal. Bain triail as arís."
+    },
+    "repoExcludedBranches": {
+      "title": "Brainsí bonn scipeáilte de réir stóir",
+      "description": "Roghnaigh stór chun brainsí bonn a scipeáil dó féin amháin.",
+      "hint": "Ní dhéanfaidh an tAthbhreithneoir cóid athbhreithniú uathoibríoch ar iarratais tarraingthe ó na brainsí seo sa stór seo. Tá ainmneacha cruinn agus cásíogair.",
+      "emptyTitle": "Níl aon brainsí scipeáilte don stór seo",
+      "limit": "Is féidir leat suas le {{max}} brainsí a scipeáil in aghaidh an stóir.",
+      "open": "Cuir brainsí scipeáilte in eagar do {{repository}}"
     }
   },
   "securityAgent": {

@@ -1428,6 +1428,14 @@
       "count_one": "{{displayCount}} branch",
       "count_other": "{{displayCount}} branches"
     },
+    "repoExcludedBranches": {
+      "title": "Per-repository skipped base branches",
+      "description": "Choose a repository to skip base branches for it only.",
+      "hint": "Code Reviewer won't automatically review pull requests from these branches in this repository. Names are exact and case-sensitive.",
+      "emptyTitle": "No skipped branches for this repository",
+      "limit": "You can skip up to {{max}} branches per repository.",
+      "open": "Edit skipped branches for {{repository}}"
+    },
     "repos": {
       "manageAccess": "Manage access",
       "bitbucketNoRepositoriesDescription": "No repositories are available in this Bitbucket workspace.",

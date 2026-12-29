@@ -1687,6 +1687,14 @@
       "disconnectTitle": "Qhawula i-Bitbucket?",
       "disconnectMessage": "I-Kilo izoyeka ukuhlola izicelo zokudonsa ze-Bitbucket zale nhlangano. Ungaxhuma futhi noma nini.",
       "disconnectFailed": "Akukwazekanga ukuqhawula i-Bitbucket. Zama futhi."
+    },
+    "repoExcludedBranches": {
+      "title": "Amagatsha ayisisekelo ayeqiwe enqolobaneni yekhodi ngayinye",
+      "description": "Khetha inqolobane yekhodi ukuze weqe amagatsha ayisisekelo ayo kuphela.",
+      "hint": "Umhloli wekhodi ngeke azihlole ngokuzenzakalelayo izicelo zokudonsa ezivela kula magatsha kule nqolobane yekhodi. Amagama anembile futhi ahlukanisa izinhlamvu ezinkulu nezincane.",
+      "emptyTitle": "Awekho amagatsha ayeqiwe kule nqolobane yekhodi",
+      "limit": "Ungaqa amagatsha angafika ku-{{max}} enqolobaneni yekhodi ngayinye.",
+      "open": "Hlela amagatsha ayeqiwe ku-{{repository}}"
     }
   },
   "securityAgent": {

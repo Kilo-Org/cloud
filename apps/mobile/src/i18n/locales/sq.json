@@ -1687,6 +1687,14 @@
       "disconnectTitle": "Të shkëputet Bitbucket?",
       "disconnectMessage": "Kilo do të ndalojë shqyrtimin e kërkesave për tërheqje në Bitbucket për këtë organizatë. Mund të lidhesh përsëri në çdo kohë.",
       "disconnectFailed": "Nuk u shkëput Bitbucket. Provo përsëri."
+    },
+    "repoExcludedBranches": {
+      "title": "Degë bazë të përjashtuara për çdo depo",
+      "description": "Zgjidh një depo për të përjashtuar degët bazë vetëm për të.",
+      "hint": "Shqyrtuesi i kodit nuk do të shqyrtojë automatikisht kërkesat për tërheqje nga këto degë në këtë depo. Emrat janë të saktë dhe të ndjeshëm ndaj shkronjave të mëdha dhe të vogla.",
+      "emptyTitle": "Nuk ka degë të përjashtuara për këtë depo",
+      "limit": "Mund të përjashtosh deri në {{max}} degë për çdo depo.",
+      "open": "Redakto degët e përjashtuara për {{repository}}"
     }
   },
   "securityAgent": {

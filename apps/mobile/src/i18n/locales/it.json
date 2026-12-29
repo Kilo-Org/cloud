@@ -1096,6 +1096,14 @@
       "disconnectTitle": "Disconnettere Bitbucket?",
       "disconnectMessage": "Kilo smetterà di esaminare le pull request di Bitbucket per questa organizzazione. Puoi riconnettere in qualsiasi momento.",
       "disconnectFailed": "Impossibile disconnettere Bitbucket. Riprova."
+    },
+    "repoExcludedBranches": {
+      "title": "Branch di base esclusi per repository",
+      "description": "Scegli un repository per escludere i relativi branch di base solo per quel repository.",
+      "hint": "Code Reviewer non esaminerà automaticamente le pull request provenienti da questi branch in questo repository. I nomi devono corrispondere esattamente e distinguono maiuscole e minuscole.",
+      "emptyTitle": "Nessun branch escluso per questo repository",
+      "limit": "Puoi escludere fino a {{max}} branch per repository.",
+      "open": "Modifica i branch esclusi per {{repository}}"
     }
   },
   "securityAgent": {

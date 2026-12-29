@@ -1120,6 +1120,14 @@
       "disconnectTitle": "Putuskan Bitbucket?",
       "disconnectMessage": "Kilo akan berhenti meninjau pull request Bitbucket untuk organisasi ini. Anda dapat menghubungkan kembali kapan saja.",
       "disconnectFailed": "Tidak dapat memutuskan Bitbucket. Coba lagi."
+    },
+    "repoExcludedBranches": {
+      "title": "Cabang dasar yang dilewati per repositori",
+      "description": "Pilih repositori untuk melewati cabang dasar hanya bagi repositori itu.",
+      "hint": "Code Reviewer tidak akan otomatis meninjau pull request dari cabang-cabang ini di repositori ini. Nama harus sama persis dan peka huruf besar-kecil.",
+      "emptyTitle": "Tidak ada cabang yang dilewati untuk repositori ini",
+      "limit": "Kamu dapat melewati hingga {{max}} cabang per repositori.",
+      "open": "Edit cabang yang dilewati untuk {{repository}}"
     }
   },
   "securityAgent": {

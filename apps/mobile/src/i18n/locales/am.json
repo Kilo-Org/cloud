@@ -1687,6 +1687,14 @@
       "disconnectTitle": "Bitbucketን ማለያየት ይፈልጋሉ?",
       "disconnectMessage": "Kilo ለዚህ ድርጅት የBitbucket PRዎችን መገምገም ያቆማል። በማንኛውም ጊዜ እንደገና ማገናኘት ይችላሉ።",
       "disconnectFailed": "Bitbucketን ማለያየት አልተቻለም። እንደገና ይሞክሩ።"
+    },
+    "repoExcludedBranches": {
+      "title": "በእያንዳንዱ ማከማቻ የተዘለሉ የመሠረት ቅርንጫፎች",
+      "description": "የመሠረት ቅርንጫፎችን ለዚያ ማከማቻ ብቻ ለመዝለል ማከማቻ ይምረጡ።",
+      "hint": "ኮድ ገምጋሚ በዚህ ማከማቻ ውስጥ ከእነዚህ ቅርንጫፎች የሚመጡ PRዎችን በራስ-ሰር አይገመግምም። ስሞች በትክክል መገጣጠም አለባቸው፣ እና የፊደል ልዩነት (case) ይቆጠራል።",
+      "emptyTitle": "ለዚህ ማከማቻ የተዘለሉ ቅርንጫፎች የሉም",
+      "limit": "በአንድ ማከማቻ እስከ {{max}} ቅርንጫፎችን መዝለል ይችላሉ።",
+      "open": "ለ{{repository}} የተዘለሉ ቅርንጫፎችን ያርትዑ"
     }
   },
   "securityAgent": {

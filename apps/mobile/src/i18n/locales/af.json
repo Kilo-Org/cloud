@@ -1687,6 +1687,14 @@
       "disconnectTitle": "Bitbucket ontkoppel?",
       "disconnectMessage": "Kilo sal ophou om Bitbucket-trekkingsversoeke vir hierdie organisasie te hersien. Jy kan enige tyd weer koppel.",
       "disconnectFailed": "Bitbucket kon nie ontkoppel word nie. Probeer weer."
+    },
+    "repoExcludedBranches": {
+      "title": "Oorgeslane basistakke per bewaarplek",
+      "description": "Kies 'n bewaarplek om basistakke slegs vir daardie bewaarplek oor te slaan.",
+      "hint": "Kodehersiener sal nie outomaties PR's van hierdie takke in hierdie bewaarplek hersien nie. Name is presies en hooflettergevoelig.",
+      "emptyTitle": "Geen oorgeslane takke vir hierdie bewaarplek nie",
+      "limit": "Jy kan tot {{max}} takke per bewaarplek oorslaan.",
+      "open": "Wysig oorgeslane takke vir {{repository}}"
     }
   },
   "securityAgent": {

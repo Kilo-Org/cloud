@@ -1125,6 +1125,14 @@
       "disconnectTitle": "Bitbucket ontkoppelen?",
       "disconnectMessage": "Kilo stopt met het beoordelen van Bitbucket-pull requests voor deze organisatie. Je kunt op elk moment opnieuw koppelen.",
       "disconnectFailed": "Bitbucket kon niet worden ontkoppeld. Probeer het opnieuw."
+    },
+    "repoExcludedBranches": {
+      "title": "Overgeslagen basisbranches per repository",
+      "description": "Kies een repository om alleen voor die repository basisbranches over te slaan.",
+      "hint": "Code Reviewer beoordeelt pull requests van deze branches in deze repository niet automatisch. Namen zijn exact en hoofdlettergevoelig.",
+      "emptyTitle": "Geen overgeslagen branches voor deze repository",
+      "limit": "Je kunt maximaal {{max}} branches per repository overslaan.",
+      "open": "Overgeslagen branches bewerken voor {{repository}}"
     }
   },
   "securityAgent": {

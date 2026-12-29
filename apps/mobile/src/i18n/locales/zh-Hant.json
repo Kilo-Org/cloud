@@ -1120,6 +1120,14 @@
       "disconnectTitle": "中斷 Bitbucket 連線？",
       "disconnectMessage": "Kilo 將停止為此組織審查 Bitbucket 的 PR。你隨時可以重新連線。",
       "disconnectFailed": "無法中斷 Bitbucket 連線。請再試一次。"
+    },
+    "repoExcludedBranches": {
+      "title": "每個存放庫略過的基準分支",
+      "description": "選擇存放庫，僅為該存放庫略過基準分支。",
+      "hint": "Code Reviewer 不會自動審查此存放庫中來自這些分支的 PR。名稱必須完全相符且區分大小寫。",
+      "emptyTitle": "此存放庫沒有略過的分支",
+      "limit": "每個存放庫最多可略過 {{max}} 個分支。",
+      "open": "編輯 {{repository}} 的略過分支"
     }
   },
   "securityAgent": {

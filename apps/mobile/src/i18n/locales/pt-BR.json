@@ -1101,6 +1101,14 @@
       "disconnectTitle": "Desconectar o Bitbucket?",
       "disconnectMessage": "O Kilo deixará de revisar pull requests do Bitbucket para esta organização. Você pode conectar novamente a qualquer momento.",
       "disconnectFailed": "Não foi possível desconectar o Bitbucket. Tente novamente."
+    },
+    "repoExcludedBranches": {
+      "title": "Branches base ignoradas por repositório",
+      "description": "Escolha um repositório para ignorar branches base somente nele.",
+      "hint": "O Revisor de código não revisará automaticamente pull requests dessas branches neste repositório. Os nomes são exatos e diferenciam maiúsculas de minúsculas.",
+      "emptyTitle": "Nenhuma branch base ignorada neste repositório",
+      "limit": "Você pode ignorar até {{max}} branches por repositório.",
+      "open": "Editar branches ignoradas de {{repository}}"
     }
   },
   "securityAgent": {

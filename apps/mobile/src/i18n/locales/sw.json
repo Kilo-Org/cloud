@@ -1687,6 +1687,14 @@
       "disconnectTitle": "Tenganisha Bitbucket?",
       "disconnectMessage": "Kilo itaacha kukagua maombi ya kuvuta ya Bitbucket kwa shirika hili. Unaweza kuunganisha tena wakati wowote.",
       "disconnectFailed": "Imeshindikana kutenganisha Bitbucket. Jaribu tena."
+    },
+    "repoExcludedBranches": {
+      "title": "Matawi ya msingi yaliyorukwa kwa kila hazina",
+      "description": "Chagua hazina ili kuruka matawi ya msingi kwa ajili yake pekee.",
+      "hint": "Kikaguzi cha Msimbo hakitaweza kukagua kiotomatiki maombi ya kuvuta kutoka kwenye matawi haya katika hazina hii. Majina ni kamili na yanatofautisha herufi kubwa na ndogo.",
+      "emptyTitle": "Hakuna matawi yaliyorukwa kwa hazina hii",
+      "limit": "Unaweza kuruka matawi yasiyozidi {{max}} kwa kila hazina.",
+      "open": "Hariri matawi yaliyorukwa kwa {{repository}}"
     }
   },
   "securityAgent": {

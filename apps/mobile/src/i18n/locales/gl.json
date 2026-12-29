@@ -1687,6 +1687,14 @@
       "disconnectTitle": "Desconectar Bitbucket?",
       "disconnectMessage": "Kilo deixará de revisar as solicitudes de extracción de Bitbucket para esta organización. Podes volver conectar en calquera momento.",
       "disconnectFailed": "Non se puido desconectar Bitbucket. Téntao de novo."
+    },
+    "repoExcludedBranches": {
+      "title": "Pólas base omitidas por repositorio",
+      "description": "Escolle un repositorio para omitir as ramas base só para ese repositorio.",
+      "hint": "O Revisor de código non revisará automaticamente os PR destas ramas neste repositorio. Os nomes son exactos e distinguen maiúsculas de minúsculas.",
+      "emptyTitle": "Non hai ramas omitidas para este repositorio",
+      "limit": "Podes omitir ata {{max}} ramas por repositorio.",
+      "open": "Editar as ramas omitidas de {{repository}}"
     }
   },
   "securityAgent": {

@@ -1687,6 +1687,14 @@
       "disconnectTitle": "Koble fra Bitbucket?",
       "disconnectMessage": "Kilo slutter å gjennomgå Bitbucket-pullforespørsler for denne organisasjonen. Du kan koble til igjen når som helst.",
       "disconnectFailed": "Kunne ikke koble fra Bitbucket. Prøv igjen."
+    },
+    "repoExcludedBranches": {
+      "title": "Basisgrener som hoppes over per kodelager",
+      "description": "Velg et kodelager for å hoppe over basisgrener kun for det.",
+      "hint": "Kodegjennomgangen gjennomgår ikke automatisk pull requests fra disse grenene i dette kodelageret. Navnene må samsvare nøyaktig og skiller mellom store og små bokstaver.",
+      "emptyTitle": "Ingen basisgrener hoppes over for dette kodelageret",
+      "limit": "Du kan hoppe over opptil {{max}} grener per kodelager.",
+      "open": "Rediger basisgrener som hoppes over for {{repository}}"
     }
   },
   "securityAgent": {

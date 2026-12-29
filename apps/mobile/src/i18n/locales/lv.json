@@ -360,11 +360,23 @@
     "removePasskeyMessage": "Jūs vairs nevarēsiet pierakstīties ar šo piekļuves atslēgu.",
     "editProfile": {
       "title": "Rediģēt profilu",
-      "rowSubtitle": "LinkedIn un GitHub saites",
+      "rowSubtitle": "Foto, LinkedIn un GitHub saites",
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "Ievadi URL, kas sākas ar http:// vai https://",
-      "saved": "Profils atjaunināts"
+      "saved": "Profils atjaunināts",
+      "photoLabel": "Profila foto",
+      "addPhoto": "Pievienot foto",
+      "changePhoto": "Mainīt foto",
+      "uploadingPhoto": "Augšupielādē fotoattēlu…",
+      "removingPhoto": "Noņem…",
+      "photoHint": "PNG, JPEG vai WebP. Apgriezts kvadrātā no centra.",
+      "photoLoadFailed": "Neizdevās ielādēt profila foto.",
+      "photoProcessingFailed": "Neizdevās apstrādāt šo attēlu. Izvēlies citu foto.",
+      "photoTooLarge": "Šis attēls ir pārāk liels. Izvēlies mazāku foto.",
+      "photoTooSmall": "Šis attēls ir pārāk mazs. Izvēlies lielāku foto.",
+      "removePhotoTitle": "Noņemt profila foto?",
+      "removePhotoMessage": "Tava profila vietā tiks rādīti tavi iniciāļi."
     },
     "signInMethods": {
       "title": "Pierakstīšanās metodes",

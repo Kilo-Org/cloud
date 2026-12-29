@@ -359,11 +359,23 @@
     "removePasskeyMessage": "Du kannst dich mit diesem Passkey nicht mehr anmelden.",
     "editProfile": {
       "title": "Profil bearbeiten",
-      "rowSubtitle": "LinkedIn- und GitHub-Links",
+      "rowSubtitle": "Foto, LinkedIn- und GitHub-Links",
       "linkedinLabel": "LinkedIn-URL",
       "githubLabel": "GitHub-URL",
       "invalidUrl": "Gib eine URL ein, die mit http:// oder https:// beginnt",
-      "saved": "Profil aktualisiert"
+      "saved": "Profil aktualisiert",
+      "photoLabel": "Profilfoto",
+      "addPhoto": "Foto hinzufügen",
+      "changePhoto": "Foto ändern",
+      "uploadingPhoto": "Foto wird hochgeladen…",
+      "removingPhoto": "Wird entfernt…",
+      "photoHint": "PNG, JPEG oder WebP. Mittig zu einem Quadrat zugeschnitten.",
+      "photoLoadFailed": "Dein Profilfoto konnte nicht geladen werden.",
+      "photoProcessingFailed": "Dieses Bild konnte nicht verarbeitet werden. Wähle ein anderes Foto.",
+      "photoTooLarge": "Dieses Bild ist zu groß. Wähle ein kleineres Foto.",
+      "photoTooSmall": "Dieses Bild ist zu klein. Wähle ein größeres Foto.",
+      "removePhotoTitle": "Profilfoto entfernen?",
+      "removePhotoMessage": "Dein Profil zeigt stattdessen deine Initialen."
     },
     "signInMethods": {
       "title": "Anmeldemethoden",

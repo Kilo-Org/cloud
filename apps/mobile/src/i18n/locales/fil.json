@@ -359,11 +359,23 @@
     "removePasskeyMessage": "Hindi ka na makakapag-sign in gamit ang passkey na ito.",
     "editProfile": {
       "title": "I-edit ang profile",
-      "rowSubtitle": "Mga link ng LinkedIn at GitHub",
+      "rowSubtitle": "Larawan, LinkedIn, at mga link sa GitHub",
       "linkedinLabel": "URL ng LinkedIn",
       "githubLabel": "URL ng GitHub",
       "invalidUrl": "Maglagay ng URL na nagsisimula sa http:// o https://",
-      "saved": "Na-update ang profile"
+      "saved": "Na-update ang profile",
+      "photoLabel": "Larawan ng Profile",
+      "addPhoto": "Magdagdag ng larawan",
+      "changePhoto": "Palitan ang larawan",
+      "uploadingPhoto": "Ina-upload ang larawan…",
+      "removingPhoto": "Tinatanggal…",
+      "photoHint": "PNG, JPEG, o WebP. Naka-crop sa gitna upang maging parisukat.",
+      "photoLoadFailed": "Hindi ma-load ang larawan ng iyong profile.",
+      "photoProcessingFailed": "Hindi maproseso ang larawang iyon. Pumili ng ibang larawan.",
+      "photoTooLarge": "Masyadong malaki ang larawang iyon. Pumili ng mas maliit na larawan.",
+      "photoTooSmall": "Masyadong maliit ang larawang iyon. Pumili ng mas malaking larawan.",
+      "removePhotoTitle": "Tanggalin ang larawan ng profile?",
+      "removePhotoMessage": "Ipapakita ng iyong profile ang iyong mga inisyal sa halip."
     },
     "signInMethods": {
       "title": "Mga paraan ng pag-sign in",

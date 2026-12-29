@@ -358,11 +358,23 @@
     "removePasskeyMessage": "ທ່ານຈະບໍ່ສາມາດເຂົ້າສູ່ລະບົບດ້ວຍກະແຈເຂົ້ານີ້ໄດ້ອີກ.",
     "editProfile": {
       "title": "ແກ້ໄຂໂປຣໄຟລ໌",
-      "rowSubtitle": "ລິ້ງ LinkedIn ແລະ GitHub",
+      "rowSubtitle": "ຮູບຖ່າຍ, ລິ້ງ LinkedIn ແລະ GitHub",
       "linkedinLabel": "URL ຂອງ LinkedIn",
       "githubLabel": "URL ຂອງ GitHub",
       "invalidUrl": "ປ້ອນ URL ທີ່ຂຶ້ນຕົ້ນດ້ວຍ http:// ຫຼື https://",
-      "saved": "ອັບເດດໂປຣໄຟລ໌ແລ້ວ"
+      "saved": "ອັບເດດໂປຣໄຟລ໌ແລ້ວ",
+      "photoLabel": "ຮູບຖ່າຍໂປຣໄຟລ໌",
+      "addPhoto": "ເພີ່ມຮູບຖ່າຍ",
+      "changePhoto": "ປ່ຽນຮູບຖ່າຍ",
+      "uploadingPhoto": "ກຳລັງອັບໂຫຼດຮູບຖ່າຍ…",
+      "removingPhoto": "ກຳລັງລຶບອອກ…",
+      "photoHint": "PNG, JPEG ຫຼື WebP. ຄຣອບກາງເປັນຮູບສີ່ຫຼ່ຽມຈະຕຸລັດ.",
+      "photoLoadFailed": "ບໍ່ສາມາດໂຫຼດຮູບຖ່າຍໂປຣໄຟລ໌ຂອງທ່ານໄດ້.",
+      "photoProcessingFailed": "ບໍ່ສາມາດປະມວນຜົນຮູບພາບນັ້ນໄດ້. ເລືອກຮູບອື່ນ.",
+      "photoTooLarge": "ຮູບພາບນັ້ນໃຫຍ່ເກີນໄປ. ເລືອກຮູບທີ່ນ້ອຍກວ່າ.",
+      "photoTooSmall": "ຮູບພາບນັ້ນນ້ອຍເກີນໄປ. ເລືອກຮູບທີ່ໃຫຍ່ກວ່າ.",
+      "removePhotoTitle": "ລຶບຮູບຖ່າຍໂປຣໄຟລ໌ອອກບໍ?",
+      "removePhotoMessage": "ໂປຣໄຟລ໌ຂອງທ່ານຈະສະແດງຕົວອັກສອນຫຍໍ້ຂອງທ່ານແທນ."
     },
     "signInMethods": {
       "title": "ວິທີເຂົ້າສູ່ລະບົບ",

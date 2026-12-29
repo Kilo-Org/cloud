@@ -359,11 +359,23 @@
     "removePasskeyMessage": "Ngeke usakwazi ukungena ngalo khiye wokungena.",
     "editProfile": {
       "title": "Hlela iphrofayela",
-      "rowSubtitle": "Izixhumanisi ze-LinkedIn ne-GitHub",
+      "rowSubtitle": "Isithombe, izixhumanisi ze-LinkedIn neze-GitHub",
       "linkedinLabel": "I-URL ye-LinkedIn",
       "githubLabel": "I-URL ye-GitHub",
       "invalidUrl": "Faka i-URL eqala ngo-http:// noma https://",
-      "saved": "Iphrofayela ibuyekeziwe"
+      "saved": "Iphrofayela ibuyekeziwe",
+      "photoLabel": "Isithombe sephrofayili",
+      "addPhoto": "Engeza isithombe",
+      "changePhoto": "Shintsha isithombe",
+      "uploadingPhoto": "Kulayishwa isithombe…",
+      "removingPhoto": "Kuyasuswa…",
+      "photoHint": "PNG, JPEG, noma i-WebP. Kusikwa maphakathi ukuze kube isikwele.",
+      "photoLoadFailed": "Asikwazanga ukulayisha isithombe sakho sephrofayili.",
+      "photoProcessingFailed": "Asikwazanga ukucubungula leso sithombe. Khetha esinye isithombe.",
+      "photoTooLarge": "Leso sithombe sikhulu kakhulu. Khetha isithombe esincane.",
+      "photoTooSmall": "Leso sithombe sincane kakhulu. Khetha isithombe esikhulu.",
+      "removePhotoTitle": "Uyafuna ukususa isithombe sephrofayili?",
+      "removePhotoMessage": "Iphrofayili yakho izobonisa izinhlamvu zokuqala zamagama akho esikhundleni salokho."
     },
     "signInMethods": {
       "title": "Izindlela zokungena",

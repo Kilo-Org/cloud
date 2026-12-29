@@ -358,11 +358,23 @@
     "removePasskeyMessage": "您将无法再使用此通行密钥登录。",
     "editProfile": {
       "title": "编辑个人资料",
-      "rowSubtitle": "LinkedIn 和 GitHub 链接",
+      "rowSubtitle": "照片、LinkedIn 和 GitHub 链接",
       "linkedinLabel": "LinkedIn 链接",
       "githubLabel": "GitHub 链接",
       "invalidUrl": "请输入以 http:// 或 https:// 开头的链接",
-      "saved": "个人资料已更新"
+      "saved": "个人资料已更新",
+      "photoLabel": "个人资料照片",
+      "addPhoto": "添加照片",
+      "changePhoto": "更换照片",
+      "uploadingPhoto": "正在上传照片…",
+      "removingPhoto": "正在移除…",
+      "photoHint": "PNG、JPEG 或 WebP。居中裁剪为正方形。",
+      "photoLoadFailed": "无法加载你的个人资料照片。",
+      "photoProcessingFailed": "无法处理该图片。请选择其他照片。",
+      "photoTooLarge": "该图片过大。请选择较小的照片。",
+      "photoTooSmall": "该图片过小。请选择较大的照片。",
+      "removePhotoTitle": "移除个人资料照片？",
+      "removePhotoMessage": "你的个人资料将改为显示你的姓名首字母。"
     },
     "signInMethods": {
       "title": "登录方式",

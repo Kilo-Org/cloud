@@ -359,11 +359,23 @@
     "removePasskeyMessage": "હવે તમે આ પાસકીથી સાઇન ઇન કરી શકશો નહીં.",
     "editProfile": {
       "title": "પ્રોફાઇલમાં ફેરફાર કરો",
-      "rowSubtitle": "LinkedIn અને GitHub લિંક",
+      "rowSubtitle": "ફોટો, LinkedIn અને GitHub લિંક્સ",
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "http:// અથવા https://થી શરૂ થતું URL દાખલ કરો",
-      "saved": "પ્રોફાઇલ અપડેટ થઈ"
+      "saved": "પ્રોફાઇલ અપડેટ થઈ",
+      "photoLabel": "પ્રોફાઇલ ફોટો",
+      "addPhoto": "ફોટો ઉમેરો",
+      "changePhoto": "ફોટો બદલો",
+      "uploadingPhoto": "ફોટો અપલોડ થઈ રહ્યો છે…",
+      "removingPhoto": "દૂર કરી રહ્યાં છીએ…",
+      "photoHint": "PNG, JPEG, અથવા WebP. ચોરસમાં કેન્દ્ર-ક્રોપ કરેલ.",
+      "photoLoadFailed": "તમારો પ્રોફાઇલ ફોટો લોડ કરી શકાયો નહીં.",
+      "photoProcessingFailed": "તે ઇમેજ પ્રોસેસ કરી શકાઈ નહીં. બીજો ફોટો પસંદ કરો.",
+      "photoTooLarge": "તે ઇમેજ ખૂબ મોટી છે. નાનો ફોટો પસંદ કરો.",
+      "photoTooSmall": "તે ઇમેજ ખૂબ નાની છે. મોટો ફોટો પસંદ કરો.",
+      "removePhotoTitle": "પ્રોફાઇલ ફોટો દૂર કરવો છે?",
+      "removePhotoMessage": "તમારી પ્રોફાઇલ તેના બદલે તમારા આદ્યાક્ષરો દર્શાવશે."
     },
     "signInMethods": {
       "title": "સાઇન ઇન કરવાની રીતો",

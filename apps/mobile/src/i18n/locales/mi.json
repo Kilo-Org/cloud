@@ -359,11 +359,23 @@
     "removePasskeyMessage": "Kāore e taea e koe te takiuru mā tēnei kī whakauru ā muri ake.",
     "editProfile": {
       "title": "Whakatika kōtaha",
-      "rowSubtitle": "Ngā hononga LinkedIn me GitHub",
+      "rowSubtitle": "Ngā hononga whakaahua, LinkedIn, me GitHub",
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Tāurutia he URL ka tīmata ki te http:// ki te https:// rānei",
-      "saved": "Kua whakahoutia te kōtaha"
+      "saved": "Kua whakahoutia te kōtaha",
+      "photoLabel": "Whakaahua kōtaha",
+      "addPhoto": "Tāpirihia he whakaahua",
+      "changePhoto": "Hurihia te whakaahua",
+      "uploadingPhoto": "Kei te tukuake i te whakaahua…",
+      "removingPhoto": "Kei te tango…",
+      "photoHint": "PNG, JPEG, WebP rānei. Ka tapahia mā te pokapū kia tapawhā.",
+      "photoLoadFailed": "Kāore i taea te uta i tō whakaahua kōtaha.",
+      "photoProcessingFailed": "Kāore i taea te tukatuka i taua whakaahua. Kōwhiria he whakaahua kē.",
+      "photoTooLarge": "He nui rawa taua whakaahua. Kōwhiria he whakaahua iti ake.",
+      "photoTooSmall": "He iti rawa taua whakaahua. Kōwhiria he whakaahua nui ake.",
+      "removePhotoTitle": "Tango i te whakaahua kōtaha?",
+      "removePhotoMessage": "Ka whakaatuhia e tō kōtaha ō pūtuatahi hei whakakapi."
     },
     "signInMethods": {
       "title": "Ngā tikanga takiuru",

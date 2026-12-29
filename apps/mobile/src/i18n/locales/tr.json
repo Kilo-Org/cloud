@@ -359,11 +359,23 @@
     "removePasskeyMessage": "Artık bu geçiş anahtarıyla oturum açamayacaksınız.",
     "editProfile": {
       "title": "Profili düzenle",
-      "rowSubtitle": "LinkedIn ve GitHub bağlantıları",
+      "rowSubtitle": "Fotoğraf, LinkedIn ve GitHub bağlantıları",
       "linkedinLabel": "LinkedIn URL'si",
       "githubLabel": "GitHub URL'si",
       "invalidUrl": "http:// veya https:// ile başlayan bir URL gir",
-      "saved": "Profil güncellendi"
+      "saved": "Profil güncellendi",
+      "photoLabel": "Profil fotoğrafı",
+      "addPhoto": "Fotoğraf ekle",
+      "changePhoto": "Fotoğrafı değiştir",
+      "uploadingPhoto": "Fotoğraf yükleniyor…",
+      "removingPhoto": "Kaldırılıyor…",
+      "photoHint": "PNG, JPEG veya WebP. Kare olarak ortadan kırpılır.",
+      "photoLoadFailed": "Profil fotoğrafın yüklenemedi.",
+      "photoProcessingFailed": "Bu görsel işlenemedi. Farklı bir fotoğraf seç.",
+      "photoTooLarge": "Bu görsel çok büyük. Daha küçük bir fotoğraf seç.",
+      "photoTooSmall": "Bu görsel çok küçük. Daha büyük bir fotoğraf seç.",
+      "removePhotoTitle": "Profil fotoğrafı kaldırılsın mı?",
+      "removePhotoMessage": "Profilinde bunun yerine baş harflerin görünecek."
     },
     "signInMethods": {
       "title": "Oturum açma yöntemleri",

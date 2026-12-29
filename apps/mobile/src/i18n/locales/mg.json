@@ -359,11 +359,23 @@
     "removePasskeyMessage": "Tsy afaka hiditra amin'ity fanalahidin'ny fidirana ity intsony ianao.",
     "editProfile": {
       "title": "Ovay ny mombamomba",
-      "rowSubtitle": "Rohy LinkedIn sy GitHub",
+      "rowSubtitle": "Sary, rohy LinkedIn ary GitHub",
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Ampidiro URL manomboka amin'ny http:// na https://",
-      "saved": "Voavao ny mombamomba"
+      "saved": "Voavao ny mombamomba",
+      "photoLabel": "Sary momba ny mombamomba",
+      "addPhoto": "Ampio sary",
+      "changePhoto": "Ovay ny sary",
+      "uploadingPhoto": "Mampakatra sary…",
+      "removingPhoto": "Manala…",
+      "photoHint": "PNG, JPEG, na WebP. Hetezina ho toradroa eo afovoany.",
+      "photoLoadFailed": "Tsy voaray ny sarin'ny mombamomba anao.",
+      "photoProcessingFailed": "Tsy afaka nandamina ilay sary. Safidio ny sary hafa.",
+      "photoTooLarge": "Lehibe loatra ilay sary. Safidio ny sary kely kokoa.",
+      "photoTooSmall": "Kely loatra ilay sary. Safidio ny sary lehibe kokoa.",
+      "removePhotoTitle": "Hesorina ve ny sarin'ny mombamomba?",
+      "removePhotoMessage": "Ny litera voalohany amin'ny anaranao no haseho eo amin'ny mombamomba anao."
     },
     "signInMethods": {
       "title": "Fomba fidirana",

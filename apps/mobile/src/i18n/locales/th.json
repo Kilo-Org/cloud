@@ -358,11 +358,23 @@
     "removePasskeyMessage": "คุณจะไม่สามารถลงชื่อเข้าใช้ด้วยพาสคีย์นี้ได้อีก",
     "editProfile": {
       "title": "แก้ไขโปรไฟล์",
-      "rowSubtitle": "ลิงก์ LinkedIn และ GitHub",
+      "rowSubtitle": "รูปภาพ, ลิงก์ LinkedIn และ GitHub",
       "linkedinLabel": "URL ของ LinkedIn",
       "githubLabel": "URL ของ GitHub",
       "invalidUrl": "ป้อน URL ที่ขึ้นต้นด้วย http:// หรือ https://",
-      "saved": "อัปเดตโปรไฟล์แล้ว"
+      "saved": "อัปเดตโปรไฟล์แล้ว",
+      "photoLabel": "รูปโปรไฟล์",
+      "addPhoto": "เพิ่มรูปภาพ",
+      "changePhoto": "เปลี่ยนรูปภาพ",
+      "uploadingPhoto": "กำลังอัปโหลดรูปภาพ…",
+      "removingPhoto": "กำลังลบ…",
+      "photoHint": "PNG, JPEG หรือ WebP ตัดภาพตรงกลางเป็นสี่เหลี่ยมจัตุรัส",
+      "photoLoadFailed": "ไม่สามารถโหลดรูปโปรไฟล์ของคุณได้",
+      "photoProcessingFailed": "ไม่สามารถประมวลผลรูปภาพนั้นได้ เลือกรูปภาพอื่น",
+      "photoTooLarge": "รูปภาพนั้นมีขนาดใหญ่เกินไป เลือกรูปภาพที่มีขนาดเล็กกว่า",
+      "photoTooSmall": "รูปภาพนั้นมีขนาดเล็กเกินไป เลือกรูปภาพที่มีขนาดใหญ่กว่า",
+      "removePhotoTitle": "ลบรูปโปรไฟล์หรือไม่?",
+      "removePhotoMessage": "โปรไฟล์ของคุณจะแสดงตัวอักษรย่อของคุณแทน"
     },
     "signInMethods": {
       "title": "วิธีการลงชื่อเข้าใช้",

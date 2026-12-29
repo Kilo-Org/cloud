@@ -361,11 +361,23 @@
     "removePasskeyMessage": "Daugiau negalėsite prisijungti su šiuo priėjimo raktu.",
     "editProfile": {
       "title": "Redaguoti profilį",
-      "rowSubtitle": "LinkedIn ir GitHub nuorodos",
+      "rowSubtitle": "Nuotrauka, LinkedIn ir GitHub nuorodos",
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "Įveskite URL, prasidedantį http:// arba https://",
-      "saved": "Profilis atnaujintas"
+      "saved": "Profilis atnaujintas",
+      "photoLabel": "Profilio nuotrauka",
+      "addPhoto": "Pridėti nuotrauką",
+      "changePhoto": "Keisti nuotrauką",
+      "uploadingPhoto": "Įkeliama nuotrauka…",
+      "removingPhoto": "Šalinama…",
+      "photoHint": "PNG, JPEG arba WebP. Apkirpta iki kvadrato nuo centro.",
+      "photoLoadFailed": "Nepavyko įkelti profilio nuotraukos.",
+      "photoProcessingFailed": "Nepavyko apdoroti šios nuotraukos. Pasirinkite kitą nuotrauką.",
+      "photoTooLarge": "Ši nuotrauka per didelė. Pasirinkite mažesnę nuotrauką.",
+      "photoTooSmall": "Ši nuotrauka per maža. Pasirinkite didesnę nuotrauką.",
+      "removePhotoTitle": "Pašalinti profilio nuotrauką?",
+      "removePhotoMessage": "Vietoj jos profilyje bus rodomos jūsų inicialės."
     },
     "signInMethods": {
       "title": "Prisijungimo būdai",

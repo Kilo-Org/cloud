@@ -359,11 +359,23 @@
     "removePasskeyMessage": "Du kan ikke længere logge ind med denne adgangsnøgle.",
     "editProfile": {
       "title": "Rediger profil",
-      "rowSubtitle": "LinkedIn- og GitHub-links",
+      "rowSubtitle": "Foto, LinkedIn- og GitHub-links",
       "linkedinLabel": "LinkedIn-URL",
       "githubLabel": "GitHub-URL",
       "invalidUrl": "Angiv en URL, der starter med http:// eller https://",
-      "saved": "Profilen er opdateret"
+      "saved": "Profilen er opdateret",
+      "photoLabel": "Profilbillede",
+      "addPhoto": "Tilføj foto",
+      "changePhoto": "Skift foto",
+      "uploadingPhoto": "Uploader billede…",
+      "removingPhoto": "Fjerner…",
+      "photoHint": "PNG, JPEG eller WebP. Beskæres centreret til kvadrat.",
+      "photoLoadFailed": "Kunne ikke indlæse dit profilbillede.",
+      "photoProcessingFailed": "Kunne ikke behandle billedet. Vælg et andet foto.",
+      "photoTooLarge": "Billedet er for stort. Vælg et mindre foto.",
+      "photoTooSmall": "Billedet er for lille. Vælg et større foto.",
+      "removePhotoTitle": "Fjern profilbillede?",
+      "removePhotoMessage": "Din profil viser i stedet dine initialer."
     },
     "signInMethods": {
       "title": "Loginmetoder",

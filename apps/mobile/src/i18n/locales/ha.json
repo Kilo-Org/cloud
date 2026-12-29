@@ -359,11 +359,23 @@
     "removePasskeyMessage": "Ba za ka iya shiga da wannan maɓallin shiga ba kuma.",
     "editProfile": {
       "title": "Gyara bayanin martaba",
-      "rowSubtitle": "Hanyoyin LinkedIn da GitHub",
+      "rowSubtitle": "Hoto, hanyoyin haɗin LinkedIn da GitHub",
       "linkedinLabel": "URL na LinkedIn",
       "githubLabel": "URL na GitHub",
       "invalidUrl": "Shigar da URL da ya fara da http:// ko https://",
-      "saved": "An sabunta bayanin martaba"
+      "saved": "An sabunta bayanin martaba",
+      "photoLabel": "Hoton martaba",
+      "addPhoto": "Ƙara hoto",
+      "changePhoto": "Canza hoto",
+      "uploadingPhoto": "Ana loda hoto…",
+      "removingPhoto": "Ana cirewa…",
+      "photoHint": "PNG, JPEG, ko WebP. Ana yanke shi a tsakiya zuwa murabba'i.",
+      "photoLoadFailed": "An kasa loda hoton martabarka.",
+      "photoProcessingFailed": "An kasa sarrafa wannan hoton. Zaɓi wani hoto dabam.",
+      "photoTooLarge": "Wannan hoton ya yi girma sosai. Zaɓi hoto mafi ƙanƙanta.",
+      "photoTooSmall": "Wannan hoton ya yi ƙanƙanta sosai. Zaɓi hoto mafi girma.",
+      "removePhotoTitle": "Cire hoton martaba?",
+      "removePhotoMessage": "Za a nuna haruffan farkon sunanka a martabarka maimakon haka."
     },
     "signInMethods": {
       "title": "Hanyoyin shiga",

@@ -359,11 +359,23 @@
     "removePasskeyMessage": "Бұл кіру кілтімен енді кіре алмайсыз.",
     "editProfile": {
       "title": "Профильді өңдеу",
-      "rowSubtitle": "LinkedIn және GitHub сілтемелері",
+      "rowSubtitle": "Фотосурет, LinkedIn және GitHub сілтемелері",
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "http:// немесе https:// деп басталатын URL енгізіңіз",
-      "saved": "Профиль жаңартылды"
+      "saved": "Профиль жаңартылды",
+      "photoLabel": "Профиль фотосуреті",
+      "addPhoto": "Фотосурет қосу",
+      "changePhoto": "Фотосуретті өзгерту",
+      "uploadingPhoto": "Фотосурет жүктелуде…",
+      "removingPhoto": "Жойылуда…",
+      "photoHint": "PNG, JPEG немесе WebP. Ортасынан шаршы етіп қиылады.",
+      "photoLoadFailed": "Профиль фотосуретіңізді жүктеу мүмкін болмады.",
+      "photoProcessingFailed": "Бұл суретті өңдеу мүмкін болмады. Басқа фотосуретті таңдаңыз.",
+      "photoTooLarge": "Бұл сурет тым үлкен. Кішірек фотосуретті таңдаңыз.",
+      "photoTooSmall": "Бұл сурет тым кішкентай. Үлкенірек фотосуретті таңдаңыз.",
+      "removePhotoTitle": "Профиль фотосуретін жою керек пе?",
+      "removePhotoMessage": "Профиліңізде оның орнына аты-жөніңіздің бас әріптері көрсетіледі."
     },
     "signInMethods": {
       "title": "Кіру тәсілдері",

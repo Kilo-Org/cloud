@@ -361,11 +361,23 @@
     "removePasskeyMessage": "Ви більше не зможете увійти з цим ключем доступу.",
     "editProfile": {
       "title": "Редагувати профіль",
-      "rowSubtitle": "Посилання на LinkedIn і GitHub",
+      "rowSubtitle": "Фото, посилання LinkedIn і GitHub",
       "linkedinLabel": "URL-адреса LinkedIn",
       "githubLabel": "URL-адреса GitHub",
       "invalidUrl": "Введіть URL-адресу, що починається з http:// або https://",
-      "saved": "Профіль оновлено"
+      "saved": "Профіль оновлено",
+      "photoLabel": "Фото профілю",
+      "addPhoto": "Додати фото",
+      "changePhoto": "Змінити фото",
+      "uploadingPhoto": "Завантаження фото…",
+      "removingPhoto": "Видалення…",
+      "photoHint": "PNG, JPEG або WebP. Обрізається по центру до квадрата.",
+      "photoLoadFailed": "Не вдалося завантажити ваше фото профілю.",
+      "photoProcessingFailed": "Не вдалося обробити це зображення. Виберіть інше фото.",
+      "photoTooLarge": "Це зображення завелике. Виберіть менше фото.",
+      "photoTooSmall": "Це зображення замале. Виберіть більше фото.",
+      "removePhotoTitle": "Видалити фото профілю?",
+      "removePhotoMessage": "Замість нього в профілі відображатимуться ваші ініціали."
     },
     "signInMethods": {
       "title": "Способи входу",

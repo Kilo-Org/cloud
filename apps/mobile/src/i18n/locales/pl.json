@@ -361,11 +361,23 @@
     "removePasskeyMessage": "Nie będziesz już mógł zalogować się tym kluczem dostępu.",
     "editProfile": {
       "title": "Edytuj profil",
-      "rowSubtitle": "Linki do LinkedIn i GitHub",
+      "rowSubtitle": "Zdjęcie, linki do LinkedIn i GitHub",
       "linkedinLabel": "Adres URL LinkedIn",
       "githubLabel": "Adres URL GitHub",
       "invalidUrl": "Wpisz adres URL zaczynający się od http:// lub https://",
-      "saved": "Profil zaktualizowany"
+      "saved": "Profil zaktualizowany",
+      "photoLabel": "Zdjęcie profilowe",
+      "addPhoto": "Dodaj zdjęcie",
+      "changePhoto": "Zmień zdjęcie",
+      "uploadingPhoto": "Przesyłanie zdjęcia…",
+      "removingPhoto": "Usuwanie…",
+      "photoHint": "PNG, JPEG lub WebP. Centralnie przycinane do kwadratu.",
+      "photoLoadFailed": "Nie udało się wczytać zdjęcia profilowego.",
+      "photoProcessingFailed": "Nie udało się przetworzyć tego obrazu. Wybierz inne zdjęcie.",
+      "photoTooLarge": "Ten obraz jest zbyt duży. Wybierz mniejsze zdjęcie.",
+      "photoTooSmall": "Ten obraz jest zbyt mały. Wybierz większe zdjęcie.",
+      "removePhotoTitle": "Usunąć zdjęcie profilowe?",
+      "removePhotoMessage": "Na profilu wyświetlą się zamiast tego inicjały."
     },
     "signInMethods": {
       "title": "Metody logowania",

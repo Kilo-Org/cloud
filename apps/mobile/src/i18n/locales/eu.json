@@ -359,11 +359,23 @@
     "removePasskeyMessage": "Ezingo duzu gehiago sarbide-gako honekin saioa hasi.",
     "editProfile": {
       "title": "Editatu profila",
-      "rowSubtitle": "LinkedIn eta GitHub estekak",
+      "rowSubtitle": "Argazkia, LinkedIn eta GitHub estekak",
       "linkedinLabel": "LinkedIn URLa",
       "githubLabel": "GitHub URLa",
       "invalidUrl": "Idatzi http:// edo https:// hasiera duen URL bat",
-      "saved": "Profila eguneratu da"
+      "saved": "Profila eguneratu da",
+      "photoLabel": "Profilaren argazkia",
+      "addPhoto": "Gehitu argazkia",
+      "changePhoto": "Aldatu argazkia",
+      "uploadingPhoto": "Argazkia igotzen…",
+      "removingPhoto": "Kentzen…",
+      "photoHint": "PNG, JPEG edo WebP. Zentroan moztuta, karratu forman.",
+      "photoLoadFailed": "Ezin izan da zure profilaren argazkia kargatu.",
+      "photoProcessingFailed": "Ezin izan da irudi hori prozesatu. Aukeratu beste argazki bat.",
+      "photoTooLarge": "Irudi hori handiegia da. Aukeratu argazki txikiago bat.",
+      "photoTooSmall": "Irudi hori txikiegia da. Aukeratu argazki handiago bat.",
+      "removePhotoTitle": "Kendu profilaren argazkia?",
+      "removePhotoMessage": "Zure profilak zure inizialak erakutsiko ditu horren ordez."
     },
     "signInMethods": {
       "title": "Saioa hasteko metodoak",

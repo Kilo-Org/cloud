@@ -359,11 +359,23 @@
     "removePasskeyMessage": "Kana booda furtuu seenii kanaan seenuu hin dandeessu.",
     "editProfile": {
       "title": "Piroofaayilii gulaali",
-      "rowSubtitle": "Liinkii LinkedIn fi GitHub",
+      "rowSubtitle": "Liinkii suuraa, LinkedIn fi GitHub",
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "URL http:// ykn https:// jedhee jalqabu galchi",
-      "saved": "Piroofaayiliin haaromfameera"
+      "saved": "Piroofaayiliin haaromfameera",
+      "photoLabel": "Suuraa Profaayilii",
+      "addPhoto": "Suuraa dabali",
+      "changePhoto": "Suuraa jijjiiri",
+      "uploadingPhoto": "Suuraa olkaa'aa jira…",
+      "removingPhoto": "Haqaa jira…",
+      "photoHint": "PNG, JPEG, yookaan WebP. Gidduudhaan iskuweerii ta'ee murata.",
+      "photoLoadFailed": "Suuraa profaayilii kee fe'uu hin dandeenye.",
+      "photoProcessingFailed": "Fakkii sana adeemsisuu hin dandeenye. Suuraa biraa filadhu.",
+      "photoTooLarge": "Fakkii sun baay'ee guddaadha. Suuraa xiqqaa filadhu.",
+      "photoTooSmall": "Fakkii sun baay'ee xiqqaadha. Suuraa guddaa filadhu.",
+      "removePhotoTitle": "Suuraa profaayilii haqxaa?",
+      "removePhotoMessage": "Profaayilii kee bakka isaa qubee jalqabaa kee agarsiisa."
     },
     "signInMethods": {
       "title": "Malawwan seensaa",

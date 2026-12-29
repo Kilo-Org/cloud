@@ -358,11 +358,23 @@
     "removePasskeyMessage": "このパスキーではサインインできなくなります。",
     "editProfile": {
       "title": "プロフィールを編集",
-      "rowSubtitle": "LinkedInとGitHubのリンク",
+      "rowSubtitle": "写真、LinkedIn、GitHubのリンク",
       "linkedinLabel": "LinkedInのURL",
       "githubLabel": "GitHubのURL",
       "invalidUrl": "http:// または https:// で始まるURLを入力してください",
-      "saved": "プロフィールを更新しました"
+      "saved": "プロフィールを更新しました",
+      "photoLabel": "プロフィール写真",
+      "addPhoto": "写真を追加",
+      "changePhoto": "写真を変更",
+      "uploadingPhoto": "写真をアップロード中…",
+      "removingPhoto": "削除中…",
+      "photoHint": "PNG、JPEG、WebP形式。正方形に中央でトリミングされます。",
+      "photoLoadFailed": "プロフィール写真を読み込めませんでした。",
+      "photoProcessingFailed": "この画像を処理できませんでした。別の写真を選択してください。",
+      "photoTooLarge": "この画像は大きすぎます。もっと小さい写真を選択してください。",
+      "photoTooSmall": "この画像は小さすぎます。もっと大きい写真を選択してください。",
+      "removePhotoTitle": "プロフィール写真を削除しますか？",
+      "removePhotoMessage": "代わりにプロフィールにイニシャルが表示されます。"
     },
     "signInMethods": {
       "title": "サインイン方法",

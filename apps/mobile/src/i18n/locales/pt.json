@@ -361,11 +361,23 @@
     "removePasskeyMessage": "Já não vais poder iniciar sessão com esta chave de acesso.",
     "editProfile": {
       "title": "Editar perfil",
-      "rowSubtitle": "Ligações do LinkedIn e do GitHub",
+      "rowSubtitle": "Foto, LinkedIn e links do GitHub",
       "linkedinLabel": "URL do LinkedIn",
       "githubLabel": "URL do GitHub",
       "invalidUrl": "Introduz um URL que comece por http:// ou https://",
-      "saved": "Perfil atualizado"
+      "saved": "Perfil atualizado",
+      "photoLabel": "Foto de perfil",
+      "addPhoto": "Adicionar foto",
+      "changePhoto": "Alterar foto",
+      "uploadingPhoto": "A carregar a foto…",
+      "removingPhoto": "A remover…",
+      "photoHint": "PNG, JPEG ou WebP. Recortada ao centro para ficar quadrada.",
+      "photoLoadFailed": "Não foi possível carregar a sua foto de perfil.",
+      "photoProcessingFailed": "Não foi possível processar essa imagem. Escolha uma foto diferente.",
+      "photoTooLarge": "Essa imagem é demasiado grande. Escolha uma foto mais pequena.",
+      "photoTooSmall": "Essa imagem é demasiado pequena. Escolha uma foto maior.",
+      "removePhotoTitle": "Remover a foto de perfil?",
+      "removePhotoMessage": "O seu perfil mostrará as suas iniciais em vez disso."
     },
     "signInMethods": {
       "title": "Métodos de início de sessão",

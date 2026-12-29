@@ -361,11 +361,23 @@
     "removePasskeyMessage": "S tem ključem za dostop se ne boš več mogel prijaviti.",
     "editProfile": {
       "title": "Uredi profil",
-      "rowSubtitle": "Povezavi za LinkedIn in GitHub",
+      "rowSubtitle": "Fotografija, povezave LinkedIn in GitHub",
       "linkedinLabel": "URL za LinkedIn",
       "githubLabel": "URL za GitHub",
       "invalidUrl": "Vnesi URL, ki se začne s http:// ali https://",
-      "saved": "Profil je posodobljen"
+      "saved": "Profil je posodobljen",
+      "photoLabel": "Profilna fotografija",
+      "addPhoto": "Dodaj fotografijo",
+      "changePhoto": "Spremeni fotografijo",
+      "uploadingPhoto": "Nalaganje fotografije…",
+      "removingPhoto": "Odstranjevanje…",
+      "photoHint": "PNG, JPEG ali WebP. Sredinsko obrezano na kvadrat.",
+      "photoLoadFailed": "Profilne fotografije ni bilo mogoče naložiti.",
+      "photoProcessingFailed": "Te slike ni bilo mogoče obdelati. Izberi drugo fotografijo.",
+      "photoTooLarge": "Ta slika je prevelika. Izberi manjšo fotografijo.",
+      "photoTooSmall": "Ta slika je premajhna. Izberi večjo fotografijo.",
+      "removePhotoTitle": "Želiš odstraniti profilno fotografijo?",
+      "removePhotoMessage": "Na tvojem profilu bodo namesto nje prikazane tvoje začetnice."
     },
     "signInMethods": {
       "title": "Načini prijave",

@@ -359,11 +359,23 @@
     "removePasskeyMessage": "Та энэ нэвтрэх түлхүүрээр цаашид нэвтэрч чадахгүй.",
     "editProfile": {
       "title": "Профайл засах",
-      "rowSubtitle": "LinkedIn болон GitHub холбоосууд",
+      "rowSubtitle": "Зураг, LinkedIn болон GitHub холбоос",
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "http:// эсвэл https://-ээр эхэлсэн URL оруулна уу",
-      "saved": "Профайл шинэчлэгдлээ"
+      "saved": "Профайл шинэчлэгдлээ",
+      "photoLabel": "Профайлын зураг",
+      "addPhoto": "Зураг нэмэх",
+      "changePhoto": "Зураг солих",
+      "uploadingPhoto": "Зураг байршуулж байна…",
+      "removingPhoto": "Устгаж байна…",
+      "photoHint": "PNG, JPEG эсвэл WebP. Дөрвөлжин болгон төвд нь тайрна.",
+      "photoLoadFailed": "Профайлын зургийг ачаалж чадсангүй.",
+      "photoProcessingFailed": "Энэ зургийг боловсруулж чадсангүй. Өөр зураг сонгоно уу.",
+      "photoTooLarge": "Энэ зураг хэт том байна. Жижиг зураг сонгоно уу.",
+      "photoTooSmall": "Энэ зураг хэт жижиг байна. Том зураг сонгоно уу.",
+      "removePhotoTitle": "Профайлын зургийг устгах уу?",
+      "removePhotoMessage": "Таны профайлд үүний оронд нэрийн эхний үсгүүд харагдана."
     },
     "signInMethods": {
       "title": "Нэвтрэх аргууд",

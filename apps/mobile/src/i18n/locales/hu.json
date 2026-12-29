@@ -359,11 +359,23 @@
     "removePasskeyMessage": "Ezzel a jelkulccsal már nem tudsz bejelentkezni.",
     "editProfile": {
       "title": "Profil szerkesztése",
-      "rowSubtitle": "LinkedIn- és GitHub-linkek",
+      "rowSubtitle": "Fotó, LinkedIn és GitHub hivatkozások",
       "linkedinLabel": "LinkedIn-URL",
       "githubLabel": "GitHub-URL",
       "invalidUrl": "Adj meg egy http:// vagy https:// előtaggal kezdődő URL-t",
-      "saved": "Profil frissítve"
+      "saved": "Profil frissítve",
+      "photoLabel": "Profilfotó",
+      "addPhoto": "Fotó hozzáadása",
+      "changePhoto": "Fotó módosítása",
+      "uploadingPhoto": "Fotó feltöltése…",
+      "removingPhoto": "Eltávolítás…",
+      "photoHint": "PNG, JPEG vagy WebP. Négyzet alakúra középre vágva.",
+      "photoLoadFailed": "Nem sikerült betölteni a profilfotódat.",
+      "photoProcessingFailed": "Nem sikerült feldolgozni a képet. Válassz másik fotót.",
+      "photoTooLarge": "A kép túl nagy. Válassz kisebb fotót.",
+      "photoTooSmall": "A kép túl kicsi. Válassz nagyobb fotót.",
+      "removePhotoTitle": "Eltávolítod a profilfotódat?",
+      "removePhotoMessage": "A profilodon helyette a kezdőbetűid jelennek meg."
     },
     "signInMethods": {
       "title": "Bejelentkezési módok",

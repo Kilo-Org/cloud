@@ -358,11 +358,23 @@
     "removePasskeyMessage": "Ìwọ kò ní lè wọlé pẹ̀lú passkey yìí mọ́.",
     "editProfile": {
       "title": "Ṣàtúnṣe profaili",
-      "rowSubtitle": "Àwọn ìjápọ̀ LinkedIn àti GitHub",
+      "rowSubtitle": "Fọ́tò, àwọn ìjápọ̀ LinkedIn àti GitHub",
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Tẹ URL tí ó bẹ̀rẹ̀ pẹ̀lú http:// tàbí https://",
-      "saved": "A ti ṣe ìmúdójúìwọ̀n profaili"
+      "saved": "A ti ṣe ìmúdójúìwọ̀n profaili",
+      "photoLabel": "Fọ́tò Profáìlì",
+      "addPhoto": "Fi fọ́tò kún",
+      "changePhoto": "Yí fọ́tò padà",
+      "uploadingPhoto": "Ń gbé fọ́tò wọlé…",
+      "removingPhoto": "Ń yọ ọ́ kúrò…",
+      "photoHint": "PNG, JPEG, tàbí WebP. A ó gé e ní àárín rẹ̀ sí ìrísí onígun mẹ́rin.",
+      "photoLoadFailed": "A kò lè gbé fọ́tò profáìlì rẹ wọlé.",
+      "photoProcessingFailed": "A kò lè ṣiṣẹ́ lórí àwòrán yẹn. Yan fọ́tò mìíràn.",
+      "photoTooLarge": "Àwòrán yẹn tóbi jù. Yan fọ́tò tó kéré sí i.",
+      "photoTooSmall": "Àwòrán yẹn kéré jù. Yan fọ́tò tí ó tóbi sí i.",
+      "removePhotoTitle": "Yọ fọ́tò profáìlì kúrò?",
+      "removePhotoMessage": "Profáìlì rẹ yóò fi àwọn lẹ́tà ìbẹ̀rẹ̀ rẹ hàn ní ààyè rẹ̀."
     },
     "signInMethods": {
       "title": "Àwọn ọ̀nà ìwọlé",

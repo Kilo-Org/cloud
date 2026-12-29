@@ -360,11 +360,23 @@
     "removePasskeyMessage": "Nu te vei mai putea autentifica cu această cheie de acces.",
     "editProfile": {
       "title": "Editează profilul",
-      "rowSubtitle": "Linkuri LinkedIn și GitHub",
+      "rowSubtitle": "Fotografie, linkuri LinkedIn și GitHub",
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Introdu un URL care începe cu http:// sau https://",
-      "saved": "Profil actualizat"
+      "saved": "Profil actualizat",
+      "photoLabel": "Fotografie de profil",
+      "addPhoto": "Adaugă fotografie",
+      "changePhoto": "Schimbă fotografia",
+      "uploadingPhoto": "Se încarcă fotografia…",
+      "removingPhoto": "Se elimină…",
+      "photoHint": "PNG, JPEG sau WebP. Decupată central la pătrat.",
+      "photoLoadFailed": "Nu s-a putut încărca fotografia de profil.",
+      "photoProcessingFailed": "Nu s-a putut procesa acea imagine. Alege o altă fotografie.",
+      "photoTooLarge": "Imaginea este prea mare. Alege o fotografie mai mică.",
+      "photoTooSmall": "Imaginea este prea mică. Alege o fotografie mai mare.",
+      "removePhotoTitle": "Elimini fotografia de profil?",
+      "removePhotoMessage": "Profilul tău va afișa inițialele în schimb."
     },
     "signInMethods": {
       "title": "Metode de autentificare",

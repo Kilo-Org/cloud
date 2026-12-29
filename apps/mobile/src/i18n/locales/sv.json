@@ -359,11 +359,23 @@
     "removePasskeyMessage": "Du kan inte längre logga in med den här passnyckeln.",
     "editProfile": {
       "title": "Redigera profil",
-      "rowSubtitle": "Länkar till LinkedIn och GitHub",
+      "rowSubtitle": "Foto, LinkedIn- och GitHub-länkar",
       "linkedinLabel": "LinkedIn-URL",
       "githubLabel": "GitHub-URL",
       "invalidUrl": "Ange en URL som börjar med http:// eller https://",
-      "saved": "Profilen har uppdaterats"
+      "saved": "Profilen har uppdaterats",
+      "photoLabel": "Profilfoto",
+      "addPhoto": "Lägg till foto",
+      "changePhoto": "Byt foto",
+      "uploadingPhoto": "Laddar upp foto…",
+      "removingPhoto": "Tar bort…",
+      "photoHint": "PNG, JPEG eller WebP. Beskärs till en kvadrat från mitten.",
+      "photoLoadFailed": "Kunde inte läsa in ditt profilfoto.",
+      "photoProcessingFailed": "Kunde inte bearbeta bilden. Välj ett annat foto.",
+      "photoTooLarge": "Bilden är för stor. Välj ett mindre foto.",
+      "photoTooSmall": "Bilden är för liten. Välj ett större foto.",
+      "removePhotoTitle": "Ta bort profilfoto?",
+      "removePhotoMessage": "Din profil visar dina initialer i stället."
     },
     "signInMethods": {
       "title": "Inloggningsmetoder",

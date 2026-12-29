@@ -359,11 +359,23 @@
     "removePasskeyMessage": "Веќе нема да можеш да се најавиш со овој клуч за пристап.",
     "editProfile": {
       "title": "Уреди го профилот",
-      "rowSubtitle": "Врски до LinkedIn и GitHub",
+      "rowSubtitle": "Фотографија, LinkedIn и GitHub врски",
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "Внеси URL што започнува со http:// или https://",
-      "saved": "Профилот е ажуриран"
+      "saved": "Профилот е ажуриран",
+      "photoLabel": "Профилна фотографија",
+      "addPhoto": "Додај фотографија",
+      "changePhoto": "Смени фотографија",
+      "uploadingPhoto": "Се прикачува фотографија…",
+      "removingPhoto": "Се отстранува…",
+      "photoHint": "PNG, JPEG или WebP. Централно исечено на квадрат.",
+      "photoLoadFailed": "Не успеа вчитувањето на твојата профилна фотографија.",
+      "photoProcessingFailed": "Не успеа обработката на таа слика. Избери друга фотографија.",
+      "photoTooLarge": "Таа слика е преголема. Избери помала фотографија.",
+      "photoTooSmall": "Таа слика е премала. Избери поголема фотографија.",
+      "removePhotoTitle": "Да се отстрани профилната фотографија?",
+      "removePhotoMessage": "Твојот профил наместо тоа ќе ги прикаже твоите иницијали."
     },
     "signInMethods": {
       "title": "Начини на најава",

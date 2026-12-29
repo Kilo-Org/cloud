@@ -360,11 +360,23 @@
     "removePasskeyMessage": "Vous ne pourrez plus vous connecter avec cette clé d'accès.",
     "editProfile": {
       "title": "Modifier le profil",
-      "rowSubtitle": "Liens LinkedIn et GitHub",
+      "rowSubtitle": "Photo, liens LinkedIn et GitHub",
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Saisissez une URL commençant par http:// ou https://",
-      "saved": "Profil mis à jour"
+      "saved": "Profil mis à jour",
+      "photoLabel": "Photo de profil",
+      "addPhoto": "Ajouter une photo",
+      "changePhoto": "Changer de photo",
+      "uploadingPhoto": "Envoi de la photo…",
+      "removingPhoto": "Suppression…",
+      "photoHint": "PNG, JPEG ou WebP. Recadrée en carré à partir du centre.",
+      "photoLoadFailed": "Impossible de charger votre photo de profil.",
+      "photoProcessingFailed": "Impossible de traiter cette image. Choisissez une autre photo.",
+      "photoTooLarge": "Cette image est trop volumineuse. Choisissez une photo plus petite.",
+      "photoTooSmall": "Cette image est trop petite. Choisissez une photo plus grande.",
+      "removePhotoTitle": "Supprimer la photo de profil ?",
+      "removePhotoMessage": "Votre profil affichera vos initiales à la place."
     },
     "signInMethods": {
       "title": "Méthodes de connexion",

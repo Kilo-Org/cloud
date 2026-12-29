@@ -360,11 +360,23 @@
     "removePasskeyMessage": "לא תוכלו עוד להיכנס עם מפתח הגישה הזה.",
     "editProfile": {
       "title": "עריכת הפרופיל",
-      "rowSubtitle": "קישורים ל-LinkedIn ול-GitHub",
+      "rowSubtitle": "תמונה, קישורי LinkedIn ו-GitHub",
       "linkedinLabel": "כתובת URL של LinkedIn",
       "githubLabel": "כתובת URL של GitHub",
       "invalidUrl": "יש להזין כתובת URL שמתחילה ב-http:// או ב-https://",
-      "saved": "הפרופיל עודכן"
+      "saved": "הפרופיל עודכן",
+      "photoLabel": "תמונת פרופיל",
+      "addPhoto": "הוסף תמונה",
+      "changePhoto": "שנה תמונה",
+      "uploadingPhoto": "מעלה תמונה…",
+      "removingPhoto": "מסיר…",
+      "photoHint": "PNG, JPEG או WebP. חיתוך ממורכז לריבוע.",
+      "photoLoadFailed": "לא ניתן היה לטעון את תמונת הפרופיל שלך.",
+      "photoProcessingFailed": "לא ניתן היה לעבד את התמונה. בחר תמונה אחרת.",
+      "photoTooLarge": "התמונה גדולה מדי. בחר תמונה קטנה יותר.",
+      "photoTooSmall": "התמונה קטנה מדי. בחר תמונה גדולה יותר.",
+      "removePhotoTitle": "להסיר את תמונת הפרופיל?",
+      "removePhotoMessage": "הפרופיל שלך יציג במקום זאת את האותיות הראשיות שלך."
     },
     "signInMethods": {
       "title": "שיטות התחברות",

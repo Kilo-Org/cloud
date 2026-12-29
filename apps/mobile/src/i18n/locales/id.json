@@ -358,11 +358,23 @@
     "removePasskeyMessage": "Anda tidak akan bisa lagi masuk dengan kunci sandi ini.",
     "editProfile": {
       "title": "Edit profil",
-      "rowSubtitle": "Tautan LinkedIn dan GitHub",
+      "rowSubtitle": "Foto, tautan LinkedIn, dan GitHub",
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Masukkan URL yang diawali http:// atau https://",
-      "saved": "Profil diperbarui"
+      "saved": "Profil diperbarui",
+      "photoLabel": "Foto profil",
+      "addPhoto": "Tambah foto",
+      "changePhoto": "Ganti foto",
+      "uploadingPhoto": "Mengunggah foto…",
+      "removingPhoto": "Menghapus…",
+      "photoHint": "PNG, JPEG, atau WebP. Dipotong di tengah menjadi persegi.",
+      "photoLoadFailed": "Tidak dapat memuat foto profilmu.",
+      "photoProcessingFailed": "Tidak dapat memproses gambar tersebut. Pilih foto lain.",
+      "photoTooLarge": "Gambar tersebut terlalu besar. Pilih foto yang lebih kecil.",
+      "photoTooSmall": "Gambar tersebut terlalu kecil. Pilih foto yang lebih besar.",
+      "removePhotoTitle": "Hapus foto profil?",
+      "removePhotoMessage": "Profilmu akan menampilkan inisialmu sebagai gantinya."
     },
     "signInMethods": {
       "title": "Metode masuk",

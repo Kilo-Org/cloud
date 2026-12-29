@@ -359,11 +359,23 @@
     "removePasskeyMessage": "تاسو به نور د دې ننوتلو کیلي سره ننوتل نشئ کولی.",
     "editProfile": {
       "title": "پروفایل سم کړئ",
-      "rowSubtitle": "د LinkedIn او GitHub لینکونه",
+      "rowSubtitle": "عکس، د LinkedIn او GitHub لینکونه",
       "linkedinLabel": "د LinkedIn URL",
       "githubLabel": "د GitHub URL",
       "invalidUrl": "داسې URL ولیکئ چې په http:// یا https:// پیل شي",
-      "saved": "پروفایل تازه شو"
+      "saved": "پروفایل تازه شو",
+      "photoLabel": "د پروفایل عکس",
+      "addPhoto": "عکس اضافه کړئ",
+      "changePhoto": "عکس بدل کړئ",
+      "uploadingPhoto": "عکس پورته کیږي…",
+      "removingPhoto": "لرې کېږي…",
+      "photoHint": "PNG، JPEG، یا WebP. په مربع بڼه کې د مرکز له مخې پرې کېږي.",
+      "photoLoadFailed": "ستاسو د پروفایل عکس بار نه شو.",
+      "photoProcessingFailed": "دا عکس پروسس نه شو. بل عکس غوره کړئ.",
+      "photoTooLarge": "دا عکس ډېر لوی دی. کوچنی عکس غوره کړئ.",
+      "photoTooSmall": "دا عکس ډېر کوچنی دی. لوی عکس غوره کړئ.",
+      "removePhotoTitle": "د پروفایل عکس لرې کړم؟",
+      "removePhotoMessage": "ستاسو پروفایل به پر ځای یې ستاسو لومړني توري وښیي."
     },
     "signInMethods": {
       "title": "د ننوتلو لارې",

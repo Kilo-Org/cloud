@@ -358,11 +358,23 @@
     "removePasskeyMessage": "អ្នកនឹងមិនអាចចូលដោយកូនសោចូលនេះបានទៀតទេ។",
     "editProfile": {
       "title": "កែប្រូហ្វាល់",
-      "rowSubtitle": "តំណ LinkedIn និង GitHub",
+      "rowSubtitle": "រូបថត, តំណ LinkedIn និង GitHub",
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "បញ្ចូល URL ដែលចាប់ផ្តើមដោយ http:// ឬ https://",
-      "saved": "បានធ្វើបច្ចុប្បន្នភាពប្រូហ្វាល់"
+      "saved": "បានធ្វើបច្ចុប្បន្នភាពប្រូហ្វាល់",
+      "photoLabel": "រូបថតប្រវត្តិរូប",
+      "addPhoto": "បន្ថែមរូបថត",
+      "changePhoto": "ផ្លាស់ប្តូររូបថត",
+      "uploadingPhoto": "កំពុងផ្ទុកឡើងរូបថត…",
+      "removingPhoto": "កំពុងដកចេញ…",
+      "photoHint": "PNG, JPEG ឬ WebP។ កាត់ផ្នែកកណ្តាលជារាងការ៉េ។",
+      "photoLoadFailed": "មិនអាចផ្ទុករូបថតប្រវត្តិរូបរបស់អ្នកបានទេ។",
+      "photoProcessingFailed": "មិនអាចដំណើរការរូបភាពនោះបានទេ។ សូមជ្រើសរើសរូបថតផ្សេង។",
+      "photoTooLarge": "រូបភាពនោះធំពេក។ សូមជ្រើសរើសរូបថតតូចជាង។",
+      "photoTooSmall": "រូបភាពនោះតូចពេក។ សូមជ្រើសរើសរូបថតធំជាង។",
+      "removePhotoTitle": "ដករូបថតប្រវត្តិរូបចេញ?",
+      "removePhotoMessage": "ប្រវត្តិរូបរបស់អ្នកនឹងបង្ហាញអក្សរដើមរបស់អ្នកជំនួសវិញ។"
     },
     "signInMethods": {
       "title": "វិធីចូលគណនី",

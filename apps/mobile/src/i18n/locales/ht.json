@@ -359,11 +359,23 @@
     "removePasskeyMessage": "Ou pap ka konekte ak kle aksè sa a ankò.",
     "editProfile": {
       "title": "Modifye pwofil",
-      "rowSubtitle": "Lyen LinkedIn ak GitHub",
+      "rowSubtitle": "Foto, lyen LinkedIn ak GitHub",
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Antre yon URL ki kòmanse ak http:// oswa https://",
-      "saved": "Pwofil la mete ajou"
+      "saved": "Pwofil la mete ajou",
+      "photoLabel": "Foto pwofil",
+      "addPhoto": "Ajoute foto",
+      "changePhoto": "Chanje foto",
+      "uploadingPhoto": "N ap voye foto a…",
+      "removingPhoto": "Ap retire…",
+      "photoHint": "PNG, JPEG, oswa WebP. Koupe nan mitan pou fè kare.",
+      "photoLoadFailed": "Nou pa t ka chaje foto pwofil ou a.",
+      "photoProcessingFailed": "Nou pa t ka trete imaj sa a. Chwazi yon lòt foto.",
+      "photoTooLarge": "Imaj sa a twò gwo. Chwazi yon foto pi piti.",
+      "photoTooSmall": "Imaj sa a twò piti. Chwazi yon foto pi gwo.",
+      "removePhotoTitle": "Retire foto pwofil la?",
+      "removePhotoMessage": "Pwofil ou ap montre inisyal ou olye de sa."
     },
     "signInMethods": {
       "title": "Metòd koneksyon",

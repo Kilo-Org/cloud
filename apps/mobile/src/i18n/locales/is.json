@@ -359,11 +359,23 @@
     "removePasskeyMessage": "Þú getur ekki lengur skráð þig inn með þessum aðgangslykli.",
     "editProfile": {
       "title": "Breyta prófíl",
-      "rowSubtitle": "Tenglar á LinkedIn og GitHub",
+      "rowSubtitle": "Mynd, LinkedIn og GitHub tenglar",
       "linkedinLabel": "LinkedIn-slóð",
       "githubLabel": "GitHub-slóð",
       "invalidUrl": "Sláðu inn slóð sem byrjar á http:// eða https://",
-      "saved": "Prófíll uppfærður"
+      "saved": "Prófíll uppfærður",
+      "photoLabel": "Prófílmynd",
+      "addPhoto": "Bæta við mynd",
+      "changePhoto": "Skipta um mynd",
+      "uploadingPhoto": "Hleður upp mynd…",
+      "removingPhoto": "Fjarlægir…",
+      "photoHint": "PNG, JPEG eða WebP. Klippt í ferning frá miðju.",
+      "photoLoadFailed": "Ekki tókst að hlaða prófílmyndinni þinni.",
+      "photoProcessingFailed": "Ekki tókst að vinna úr þeirri mynd. Veldu aðra mynd.",
+      "photoTooLarge": "Þessi mynd er of stór. Veldu minni mynd.",
+      "photoTooSmall": "Þessi mynd er of lítil. Veldu stærri mynd.",
+      "removePhotoTitle": "Fjarlægja prófílmynd?",
+      "removePhotoMessage": "Prófíllinn þinn mun sýna upphafsstafi þína í staðinn."
     },
     "signInMethods": {
       "title": "Innskráningarleiðir",

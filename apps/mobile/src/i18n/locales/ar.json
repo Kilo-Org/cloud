@@ -363,11 +363,23 @@
     "removePasskeyMessage": "لن تتمكن بعد الآن من تسجيل الدخول بمفتاح المرور هذا.",
     "editProfile": {
       "title": "تعديل الملف الشخصي",
-      "rowSubtitle": "روابط LinkedIn وGitHub",
+      "rowSubtitle": "الصورة وروابط LinkedIn وGitHub",
       "linkedinLabel": "رابط LinkedIn",
       "githubLabel": "رابط GitHub",
       "invalidUrl": "أدخل رابطًا يبدأ بـ http:// أو https://",
-      "saved": "تم تحديث الملف الشخصي"
+      "saved": "تم تحديث الملف الشخصي",
+      "photoLabel": "صورة الملف الشخصي",
+      "addPhoto": "إضافة صورة",
+      "changePhoto": "تغيير الصورة",
+      "uploadingPhoto": "جارٍ رفع الصورة…",
+      "removingPhoto": "جارٍ الإزالة…",
+      "photoHint": "PNG أو JPEG أو WebP. تُقص من المنتصف إلى مربع.",
+      "photoLoadFailed": "تعذّر تحميل صورة الملف الشخصي.",
+      "photoProcessingFailed": "تعذّرت معالجة تلك الصورة. اختر صورة مختلفة.",
+      "photoTooLarge": "هذه الصورة كبيرة جدًا. اختر صورة أصغر.",
+      "photoTooSmall": "هذه الصورة صغيرة جدًا. اختر صورة أكبر.",
+      "removePhotoTitle": "إزالة صورة الملف الشخصي؟",
+      "removePhotoMessage": "سيعرض ملفك الشخصي الأحرف الأولى من اسمك بدلاً من ذلك."
     },
     "signInMethods": {
       "title": "طرق تسجيل الدخول",

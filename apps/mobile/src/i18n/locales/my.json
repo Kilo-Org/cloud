@@ -358,11 +358,23 @@
     "removePasskeyMessage": "ဤပက်စ်ကီးဖြင့် နောက်ထပ် အကောင့်ဝင်၍ မရတော့ပါ။",
     "editProfile": {
       "title": "ပရိုဖိုင် တည်းဖြတ်ရန်",
-      "rowSubtitle": "LinkedIn နှင့် GitHub လင့်ခ်များ",
+      "rowSubtitle": "ဓာတ်ပုံ၊ LinkedIn နှင့် GitHub လင့်ခ်များ",
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "http:// သို့မဟုတ် https:// ဖြင့် စတင်သော URL ကို ထည့်ပါ",
-      "saved": "ပရိုဖိုင်ကို အပ်ဒိတ်လုပ်ပြီးပါပြီ"
+      "saved": "ပရိုဖိုင်ကို အပ်ဒိတ်လုပ်ပြီးပါပြီ",
+      "photoLabel": "ပရိုဖိုင် ဓာတ်ပုံ",
+      "addPhoto": "ဓာတ်ပုံ ထည့်ပါ",
+      "changePhoto": "ဓာတ်ပုံ ပြောင်းပါ",
+      "uploadingPhoto": "ဓာတ်ပုံ တင်နေသည်…",
+      "removingPhoto": "ဖယ်ရှားနေသည်…",
+      "photoHint": "PNG၊ JPEG သို့မဟုတ် WebP။ စတုရန်းပုံဖြစ်အောင် အလယ်မှ ဖြတ်ထားသည်။",
+      "photoLoadFailed": "သင့်ပရိုဖိုင် ဓာတ်ပုံကို ရယူ၍မရပါ။",
+      "photoProcessingFailed": "ထိုပုံကို လုပ်ဆောင်၍မရပါ။ အခြားဓာတ်ပုံကို ရွေးပါ။",
+      "photoTooLarge": "ထိုပုံသည် ကြီးလွန်းသည်။ ပိုသေးသော ဓာတ်ပုံကို ရွေးပါ။",
+      "photoTooSmall": "ထိုပုံသည် ငယ်လွန်းသည်။ ပိုကြီးသော ဓာတ်ပုံကို ရွေးပါ။",
+      "removePhotoTitle": "ပရိုဖိုင် ဓာတ်ပုံကို ဖယ်ရှားမလား။",
+      "removePhotoMessage": "သင့်ပရိုဖိုင်တွင် သင့်အမည်အတိုကောက်ကို အစားပြပါမည်။"
     },
     "signInMethods": {
       "title": "အကောင့်ဝင်နည်းလမ်းများ",

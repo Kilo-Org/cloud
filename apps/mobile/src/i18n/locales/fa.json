@@ -359,11 +359,23 @@
     "removePasskeyMessage": "دیگر نمی‌توانید با این کلید عبور وارد شوید.",
     "editProfile": {
       "title": "ویرایش نمایه",
-      "rowSubtitle": "پیوندهای LinkedIn و GitHub",
+      "rowSubtitle": "عکس، لینک‌های LinkedIn و GitHub",
       "linkedinLabel": "نشانی LinkedIn",
       "githubLabel": "نشانی GitHub",
       "invalidUrl": "نشانی‌ای وارد کنید که با http:// یا https:// شروع شود",
-      "saved": "نمایه به‌روزرسانی شد"
+      "saved": "نمایه به‌روزرسانی شد",
+      "photoLabel": "عکس پروفایل",
+      "addPhoto": "افزودن عکس",
+      "changePhoto": "تغییر عکس",
+      "uploadingPhoto": "در حال بارگذاری عکس…",
+      "removingPhoto": "در حال حذف…",
+      "photoHint": "PNG، JPEG یا WebP. به مربع برش داده می‌شود.",
+      "photoLoadFailed": "بارگذاری عکس پروفایل شما ممکن نشد.",
+      "photoProcessingFailed": "پردازش آن تصویر ممکن نشد. عکس دیگری انتخاب کنید.",
+      "photoTooLarge": "آن تصویر بیش از حد بزرگ است. عکس کوچک‌تری انتخاب کنید.",
+      "photoTooSmall": "آن تصویر بیش از حد کوچک است. عکس بزرگ‌تری انتخاب کنید.",
+      "removePhotoTitle": "عکس پروفایل حذف شود؟",
+      "removePhotoMessage": "پروفایل شما به جای آن حروف اول نام شما را نشان می‌دهد."
     },
     "signInMethods": {
       "title": "روش‌های ورود",

@@ -359,11 +359,23 @@
     "removePasskeyMessage": "Nuk do të mund të hysh më me këtë çelës hyrjeje.",
     "editProfile": {
       "title": "Redakto profilin",
-      "rowSubtitle": "Lidhjet e LinkedIn dhe GitHub",
+      "rowSubtitle": "Foto, lidhje LinkedIn dhe GitHub",
       "linkedinLabel": "URL-ja e LinkedIn",
       "githubLabel": "URL-ja e GitHub",
       "invalidUrl": "Fut një URL që fillon me http:// ose https://",
-      "saved": "Profili u përditësua"
+      "saved": "Profili u përditësua",
+      "photoLabel": "Fotoja e profilit",
+      "addPhoto": "Shto foto",
+      "changePhoto": "Ndrysho foton",
+      "uploadingPhoto": "Po ngarkohet fotoja…",
+      "removingPhoto": "Po hiqet…",
+      "photoHint": "PNG, JPEG ose WebP. Pritet në qendër në formë katrore.",
+      "photoLoadFailed": "Nuk u ngarkua fotoja e profilit tënd.",
+      "photoProcessingFailed": "Nuk u përpunua ai imazh. Zgjidh një foto tjetër.",
+      "photoTooLarge": "Ai imazh është shumë i madh. Zgjidh një foto më të vogël.",
+      "photoTooSmall": "Ai imazh është shumë i vogël. Zgjidh një foto më të madhe.",
+      "removePhotoTitle": "Të hiqet fotoja e profilit?",
+      "removePhotoMessage": "Profili yt do të shfaqë inicialet e tua në vend të saj."
     },
     "signInMethods": {
       "title": "Metodat e hyrjes",

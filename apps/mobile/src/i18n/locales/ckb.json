@@ -359,11 +359,23 @@
     "removePasskeyMessage": "دیگر ناتوانیت بەم کلیلی چوونەژوورەوە بچیتە ژوورەوە.",
     "editProfile": {
       "title": "دەستکاریکردنی پرۆفایل",
-      "rowSubtitle": "بەستەرەکانی LinkedIn و GitHub",
+      "rowSubtitle": "وێنە، لینکەکانی LinkedIn و GitHub",
       "linkedinLabel": "URLی LinkedIn",
       "githubLabel": "URLی GitHub",
       "invalidUrl": "URLێک بنووسە کە بە ⁦http://⁩ یان ⁦https://⁩ دەست پێ بکات",
-      "saved": "پرۆفایل نوێکرایەوە"
+      "saved": "پرۆفایل نوێکرایەوە",
+      "photoLabel": "وێنەی پرۆفایل",
+      "addPhoto": "زیادکردنی وێنە",
+      "changePhoto": "گۆڕینی وێنە",
+      "uploadingPhoto": "بارکردنی وێنە…",
+      "removingPhoto": "لابردن…",
+      "photoHint": "PNG، JPEG، یان WebP. لە ناوەندەوە بۆ چوارگۆشە بڕدراوە.",
+      "photoLoadFailed": "نەتوانرا وێنەی پرۆفایلەکەت بار بکرێت.",
+      "photoProcessingFailed": "نەتوانرا ئەو وێنەیە پرۆسێس بکرێت. وێنەیەکی جیاواز هەڵبژێرە.",
+      "photoTooLarge": "ئەو وێنەیە زۆر گەورەیە. وێنەیەکی بچووکتر هەڵبژێرە.",
+      "photoTooSmall": "ئەو وێنەیە زۆر بچووکە. وێنەیەکی گەورەتر هەڵبژێرە.",
+      "removePhotoTitle": "وێنەی پرۆفایل لاببرێت؟",
+      "removePhotoMessage": "پرۆفایلەکەت لە جیاتی ئەوە پیتە سەرەتاییەکانت پیشان دەدات."
     },
     "signInMethods": {
       "title": "ڕێگاکانی چوونەژوورەوە",

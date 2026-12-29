@@ -361,11 +361,23 @@
     "removePasskeyMessage": "Tímto přístupovým klíčem se už nebudete moci přihlásit.",
     "editProfile": {
       "title": "Upravit profil",
-      "rowSubtitle": "Odkazy na LinkedIn a GitHub",
+      "rowSubtitle": "Fotka, odkazy na LinkedIn a GitHub",
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Zadejte URL začínající na http:// nebo https://",
-      "saved": "Profil byl aktualizován"
+      "saved": "Profil byl aktualizován",
+      "photoLabel": "Profilová fotka",
+      "addPhoto": "Přidat fotku",
+      "changePhoto": "Změnit fotku",
+      "uploadingPhoto": "Nahrávání fotky…",
+      "removingPhoto": "Odstraňování…",
+      "photoHint": "PNG, JPEG nebo WebP. Automaticky se ořízne na čtverec od středu.",
+      "photoLoadFailed": "Fotku profilu se nepodařilo načíst.",
+      "photoProcessingFailed": "Tento obrázek se nepodařilo zpracovat. Vyber jinou fotku.",
+      "photoTooLarge": "Tento obrázek je příliš velký. Vyber menší fotku.",
+      "photoTooSmall": "Tento obrázek je příliš malý. Vyber větší fotku.",
+      "removePhotoTitle": "Odstranit profilovou fotku?",
+      "removePhotoMessage": "Na profilu se místo fotky zobrazí iniciály."
     },
     "signInMethods": {
       "title": "Způsoby přihlášení",

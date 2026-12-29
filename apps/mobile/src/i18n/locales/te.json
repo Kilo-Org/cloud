@@ -359,11 +359,23 @@
     "removePasskeyMessage": "ఇకపై మీరు ఈ పాస్‌కీతో సైన్ ఇన్ చేయలేరు.",
     "editProfile": {
       "title": "ప్రొఫైల్‌ను సవరించండి",
-      "rowSubtitle": "LinkedIn, GitHub లింక్‌లు",
+      "rowSubtitle": "ఫోటో, LinkedIn మరియు GitHub లింక్‌లు",
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "http:// లేదా https://తో ప్రారంభమయ్యే URLను నమోదు చేయండి",
-      "saved": "ప్రొఫైల్ అప్‌డేట్ అయింది"
+      "saved": "ప్రొఫైల్ అప్‌డేట్ అయింది",
+      "photoLabel": "ప్రొఫైల్ ఫోటో",
+      "addPhoto": "ఫోటో జోడించండి",
+      "changePhoto": "ఫోటో మార్చండి",
+      "uploadingPhoto": "ఫోటో అప్‌లోడ్ అవుతోంది…",
+      "removingPhoto": "తొలగిస్తోంది…",
+      "photoHint": "PNG, JPEG, లేదా WebP. చతురస్రంగా మధ్య నుంచి కత్తిరించబడుతుంది.",
+      "photoLoadFailed": "మీ ప్రొఫైల్ ఫోటోను లోడ్ చేయలేకపోయాము.",
+      "photoProcessingFailed": "ఆ చిత్రాన్ని ప్రాసెస్ చేయలేకపోయాము. వేరే ఫోటో ఎంచుకోండి.",
+      "photoTooLarge": "ఆ చిత్రం చాలా పెద్దది. చిన్న ఫోటో ఎంచుకోండి.",
+      "photoTooSmall": "ఆ చిత్రం చాలా చిన్నది. పెద్ద ఫోటో ఎంచుకోండి.",
+      "removePhotoTitle": "ప్రొఫైల్ ఫోటోను తొలగించాలా?",
+      "removePhotoMessage": "మీ ప్రొఫైల్‌లో బదులుగా మీ పేరు మొదటి అక్షరాలు కనిపిస్తాయి."
     },
     "signInMethods": {
       "title": "సైన్ ఇన్ పద్ధతులు",

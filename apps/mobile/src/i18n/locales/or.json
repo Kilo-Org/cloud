@@ -359,11 +359,23 @@
     "removePasskeyMessage": "ଆପଣ ଆଉ ଏହି ପାସକି ସହିତ ସାଇନ୍ ଇନ୍ କରିପାରିବେ ନାହିଁ।",
     "editProfile": {
       "title": "ପ୍ରୋଫାଇଲ୍ ଏଡିଟ୍ କରନ୍ତୁ",
-      "rowSubtitle": "LinkedIn ଓ GitHub ଲିଙ୍କ୍",
+      "rowSubtitle": "ଫଟୋ, LinkedIn ଏବଂ GitHub ଲିଙ୍କ୍",
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "http:// କିମ୍ବା https:// ରେ ଆରମ୍ଭ ହେଉଥିବା ଏକ URL ଲେଖନ୍ତୁ",
-      "saved": "ପ୍ରୋଫାଇଲ୍ ଅପଡେଟ୍ ହେଲା"
+      "saved": "ପ୍ରୋଫାଇଲ୍ ଅପଡେଟ୍ ହେଲା",
+      "photoLabel": "ପ୍ରୋଫାଇଲ୍ ଫଟୋ",
+      "addPhoto": "ଫଟୋ ଯୋଡ଼ନ୍ତୁ",
+      "changePhoto": "ଫଟୋ ପରିବର୍ତ୍ତନ କରନ୍ତୁ",
+      "uploadingPhoto": "ଫଟୋ ଅପଲୋଡ୍ ହେଉଛି…",
+      "removingPhoto": "ଅପସାରଣ ହେଉଛି…",
+      "photoHint": "PNG, JPEG, କିମ୍ବା WebP। ବର୍ଗାକାରରେ ମଧ୍ୟଭାଗରୁ କ୍ରପ୍ କରାଯାଏ।",
+      "photoLoadFailed": "ଆପଣଙ୍କ ପ୍ରୋଫାଇଲ୍ ଫଟୋ ଲୋଡ୍ ହୋଇପାରିଲା ନାହିଁ।",
+      "photoProcessingFailed": "ସେହି ଛବି ପ୍ରକ୍ରିୟାକରଣ ହୋଇପାରିଲା ନାହିଁ। ଅନ୍ୟ ଏକ ଫଟୋ ବାଛନ୍ତୁ।",
+      "photoTooLarge": "ସେହି ଛବି ଅତ୍ୟଧିକ ବଡ଼। ଏକ ଛୋଟ ଫଟୋ ବାଛନ୍ତୁ।",
+      "photoTooSmall": "ସେହି ଛବି ଅତ୍ୟଧିକ ଛୋଟ। ଏକ ବଡ଼ ଫଟୋ ବାଛନ୍ତୁ।",
+      "removePhotoTitle": "ପ୍ରୋଫାଇଲ୍ ଫଟୋ ହଟାଇବେ?",
+      "removePhotoMessage": "ଆପଣଙ୍କ ପ୍ରୋଫାଇଲ୍ ଏହା ବଦଳରେ ଆପଣଙ୍କ ପ୍ରାରମ୍ଭିକ ଅକ୍ଷର ଦେଖାଇବ।"
     },
     "signInMethods": {
       "title": "ସାଇନ୍ ଇନ୍ ପଦ୍ଧତି",

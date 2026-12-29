@@ -359,11 +359,23 @@
     "removePasskeyMessage": "Sa ei saa enam selle pääsuvõtmega sisse logida.",
     "editProfile": {
       "title": "Muuda profiili",
-      "rowSubtitle": "LinkedIn- ja GitHub-lingid",
+      "rowSubtitle": "Foto, LinkedIni ja GitHubi lingid",
       "linkedinLabel": "LinkedIni URL",
       "githubLabel": "GitHubi URL",
       "invalidUrl": "Sisesta URL, mis algab http:// või https://",
-      "saved": "Profiil on uuendatud"
+      "saved": "Profiil on uuendatud",
+      "photoLabel": "Profiilifoto",
+      "addPhoto": "Lisa foto",
+      "changePhoto": "Vaheta foto",
+      "uploadingPhoto": "Foto üleslaadimine…",
+      "removingPhoto": "Eemaldamine…",
+      "photoHint": "PNG, JPEG või WebP. Kärbitakse keskkohast ruuduks.",
+      "photoLoadFailed": "Sinu profiilifotot ei õnnestunud laadida.",
+      "photoProcessingFailed": "Seda pilti ei õnnestunud töödelda. Vali teine foto.",
+      "photoTooLarge": "See pilt on liiga suur. Vali väiksem foto.",
+      "photoTooSmall": "See pilt on liiga väike. Vali suurem foto.",
+      "removePhotoTitle": "Kas eemaldada profiilifoto?",
+      "removePhotoMessage": "Sinu profiilil kuvatakse selle asemel sinu initsiaalid."
     },
     "signInMethods": {
       "title": "Sisselogimisviisid",

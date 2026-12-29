@@ -362,11 +362,23 @@
     "removePasskeyMessage": "Ní bheidh tú in ann síniú isteach leis an eochair rochtana seo a thuilleadh.",
     "editProfile": {
       "title": "Cuir an phróifíl in eagar",
-      "rowSubtitle": "Naisc LinkedIn agus GitHub",
+      "rowSubtitle": "Grianghraf, naisc LinkedIn agus GitHub",
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Cuir isteach URL a thosaíonn le http:// nó https://",
-      "saved": "Nuashonraíodh an phróifíl"
+      "saved": "Nuashonraíodh an phróifíl",
+      "photoLabel": "Grianghraf próifíle",
+      "addPhoto": "Cuir grianghraf leis",
+      "changePhoto": "Athraigh an grianghraf",
+      "uploadingPhoto": "Ag uaslódáil grianghraif…",
+      "removingPhoto": "Ag baint…",
+      "photoHint": "PNG, JPEG, nó WebP. Gearrtha ón lár go cearnóg.",
+      "photoLoadFailed": "Níorbh fhéidir do ghrianghraf próifíle a lódáil.",
+      "photoProcessingFailed": "Níorbh fhéidir an íomhá sin a phróiseáil. Roghnaigh grianghraf eile.",
+      "photoTooLarge": "Tá an íomhá sin rómhór. Roghnaigh grianghraf níos lú.",
+      "photoTooSmall": "Tá an íomhá sin róbheag. Roghnaigh grianghraf níos mó.",
+      "removePhotoTitle": "An mbainfidh tú an grianghraf próifíle?",
+      "removePhotoMessage": "Taispeánfaidh do phróifíl do thúslitreacha ina ionad."
     },
     "signInMethods": {
       "title": "Modhanna sínithe isteach",

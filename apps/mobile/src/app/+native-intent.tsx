@@ -436,6 +436,12 @@ export function redirectSystemPath({
     }
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (/(?:^|\/)dev\/support-fixture\/?(?:[?#].*)?$/.test(path)) return '/(auth)/support-fixture';
+    // Dev-only profile edit photo states (`kiloapp:///dev/profile-edit-fixture/<state>`).
+    const profileEditFixture =
+      /(?:^|\/)dev\/profile-edit-fixture\/(happy|empty|loading|error)\/?$/.exec(path);
+    if (profileEditFixture) {
+      return `/(auth)/profile-edit-fixture?state=${profileEditFixture[1]}`;
+    }
   }
   if (handleAppActionPath({ path, initial })) {
     return null;

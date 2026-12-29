@@ -359,11 +359,23 @@
     "removePasskeyMessage": "Bạn sẽ không thể đăng nhập bằng khóa truy cập này nữa.",
     "editProfile": {
       "title": "Chỉnh sửa hồ sơ",
-      "rowSubtitle": "Liên kết LinkedIn và GitHub",
+      "rowSubtitle": "Ảnh, liên kết LinkedIn và GitHub",
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Nhập URL bắt đầu bằng http:// hoặc https://",
-      "saved": "Đã cập nhật hồ sơ"
+      "saved": "Đã cập nhật hồ sơ",
+      "photoLabel": "Ảnh hồ sơ",
+      "addPhoto": "Thêm ảnh",
+      "changePhoto": "Đổi ảnh",
+      "uploadingPhoto": "Đang tải ảnh lên…",
+      "removingPhoto": "Đang xóa…",
+      "photoHint": "PNG, JPEG hoặc WebP. Cắt vuông ở giữa.",
+      "photoLoadFailed": "Không thể tải ảnh hồ sơ của bạn.",
+      "photoProcessingFailed": "Không thể xử lý ảnh đó. Hãy chọn ảnh khác.",
+      "photoTooLarge": "Ảnh đó quá lớn. Hãy chọn ảnh nhỏ hơn.",
+      "photoTooSmall": "Ảnh đó quá nhỏ. Hãy chọn ảnh lớn hơn.",
+      "removePhotoTitle": "Xóa ảnh hồ sơ?",
+      "removePhotoMessage": "Hồ sơ của bạn sẽ hiển thị chữ cái đầu tên thay thế."
     },
     "signInMethods": {
       "title": "Phương thức đăng nhập",

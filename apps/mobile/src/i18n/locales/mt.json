@@ -362,11 +362,23 @@
     "removePasskeyMessage": "Ma tkunx tista' tidħol aktar b'din iċ-ċavetta tal-aċċess.",
     "editProfile": {
       "title": "Editja l-profil",
-      "rowSubtitle": "Links ta' LinkedIn u GitHub",
+      "rowSubtitle": "Ritratt, ħoloq ta' LinkedIn u GitHub",
       "linkedinLabel": "URL ta' LinkedIn",
       "githubLabel": "URL ta' GitHub",
       "invalidUrl": "Daħħal URL li jibda b'http:// jew https://",
-      "saved": "Il-profil ġie aġġornat"
+      "saved": "Il-profil ġie aġġornat",
+      "photoLabel": "Ritratt tal-profil",
+      "addPhoto": "Żid ritratt",
+      "changePhoto": "Biddel ir-ritratt",
+      "uploadingPhoto": "Qed tittella' l-foto…",
+      "removingPhoto": "Qed jitneħħa…",
+      "photoHint": "PNG, JPEG, jew WebP. Maqtugħ min-nofs għal kwadru.",
+      "photoLoadFailed": "Ma setax jitgħabba r-ritratt tal-profil tiegħek.",
+      "photoProcessingFailed": "Ma setgħetx tiġi pproċessata dik l-immaġni. Agħżel ritratt differenti.",
+      "photoTooLarge": "Dik l-immaġni hija kbira wisq. Agħżel ritratt iżgħar.",
+      "photoTooSmall": "Dik l-immaġni hija żgħira wisq. Agħżel ritratt akbar.",
+      "removePhotoTitle": "Tneħħi r-ritratt tal-profil?",
+      "removePhotoMessage": "Il-profil tiegħek se juri l-inizjali tiegħek minflok."
     },
     "signInMethods": {
       "title": "Metodi ta' dħul",

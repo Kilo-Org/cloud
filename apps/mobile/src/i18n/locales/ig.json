@@ -358,11 +358,23 @@
     "removePasskeyMessage": "Ị gaghị enwe ike ịbanye na igodo nbanye a ọzọ.",
     "editProfile": {
       "title": "Dezie profaịlụ",
-      "rowSubtitle": "Njikọ LinkedIn na GitHub",
+      "rowSubtitle": "Foto, njikọ LinkedIn na GitHub",
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Tinye URL na-amalite na http:// ma ọ bụ https://",
-      "saved": "Emelitere profaịlụ"
+      "saved": "Emelitere profaịlụ",
+      "photoLabel": "Foto profaịlụ",
+      "addPhoto": "Tinye foto",
+      "changePhoto": "Gbanwee foto",
+      "uploadingPhoto": "Na-ebulite foto…",
+      "removingPhoto": "Na-ewepụ…",
+      "photoHint": "PNG, JPEG, ma ọ bụ WebP. A na-ebipụ ya n'etiti ka ọ bụrụ square.",
+      "photoLoadFailed": "Enweghị ike ibudata foto profaịlụ gị.",
+      "photoProcessingFailed": "Enweghị ike ịhazi onyonyo ahụ. Họrọ foto ọzọ.",
+      "photoTooLarge": "Onyonyo ahụ buru oke ibu. Họrọ foto nke nta.",
+      "photoTooSmall": "Onyonyo ahụ dị oke nta. Họrọ foto buru ibu karịa.",
+      "removePhotoTitle": "Wepụ foto profaịlụ?",
+      "removePhotoMessage": "Profaịlụ gị ga-egosi mkpụrụ akwụkwọ mbụ nke aha gị kama."
     },
     "signInMethods": {
       "title": "Ụzọ ịbanye",

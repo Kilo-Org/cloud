@@ -359,11 +359,23 @@
     "removePasskeyMessage": "ඔබට තවදුරටත් මෙම ප්‍රවේශ යතුරෙන් පිවිසිය නොහැක.",
     "editProfile": {
       "title": "පැතිකඩ සංස්කරණය කරන්න",
-      "rowSubtitle": "LinkedIn සහ GitHub සබැඳි",
+      "rowSubtitle": "ඡායාරූපය, LinkedIn සහ GitHub සබැඳි",
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "http:// හෝ https:// වලින් ආරම්භ වන URL එකක් ඇතුළත් කරන්න",
-      "saved": "පැතිකඩ යාවත්කාලීන කරන ලදී"
+      "saved": "පැතිකඩ යාවත්කාලීන කරන ලදී",
+      "photoLabel": "පැතිකඩ ඡායාරූපය",
+      "addPhoto": "ඡායාරූපය එක් කරන්න",
+      "changePhoto": "ඡායාරූපය වෙනස් කරන්න",
+      "uploadingPhoto": "ඡායාරූපය උඩුගත කරමින්…",
+      "removingPhoto": "ඉවත් කරමින්…",
+      "photoHint": "PNG, JPEG, හෝ WebP. චතුරස්‍ර හැඩයට මධ්‍යයෙන් කපා ඇත.",
+      "photoLoadFailed": "ඔබේ පැතිකඩ ඡායාරූපය පූරණය කළ නොහැකි විය.",
+      "photoProcessingFailed": "එම රූපය සකස් කළ නොහැකි විය. වෙනත් ඡායාරූපයක් තෝරන්න.",
+      "photoTooLarge": "එම රූපය ඉතා විශාලයි. කුඩා ඡායාරූපයක් තෝරන්න.",
+      "photoTooSmall": "එම රූපය ඉතා කුඩායි. විශාල ඡායාරූපයක් තෝරන්න.",
+      "removePhotoTitle": "පැතිකඩ ඡායාරූපය ඉවත් කරන්නද?",
+      "removePhotoMessage": "ඔබේ පැතිකඩෙහි ඒ වෙනුවට ඔබේ නමේ මුල් අකුරු පෙන්වයි."
     },
     "signInMethods": {
       "title": "පුරනය වීමේ ක්‍රම",

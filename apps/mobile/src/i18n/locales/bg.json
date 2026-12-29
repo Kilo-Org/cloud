@@ -359,11 +359,23 @@
     "removePasskeyMessage": "Вече няма да можете да влезете с този ключ за достъп.",
     "editProfile": {
       "title": "Редактирай профила",
-      "rowSubtitle": "Връзки към LinkedIn и GitHub",
+      "rowSubtitle": "Снимка, връзки към LinkedIn и GitHub",
       "linkedinLabel": "URL адрес в LinkedIn",
       "githubLabel": "URL адрес в GitHub",
       "invalidUrl": "Въведи URL адрес, който започва с http:// или https://",
-      "saved": "Профилът е актуализиран"
+      "saved": "Профилът е актуализиран",
+      "photoLabel": "Профилна снимка",
+      "addPhoto": "Добави снимка",
+      "changePhoto": "Смени снимката",
+      "uploadingPhoto": "Качване на снимка…",
+      "removingPhoto": "Премахване…",
+      "photoHint": "PNG, JPEG или WebP. Изрязва се централно до квадрат.",
+      "photoLoadFailed": "Не успяхме да заредим профилната ти снимка.",
+      "photoProcessingFailed": "Не успяхме да обработим тази снимка. Избери друга снимка.",
+      "photoTooLarge": "Тази снимка е твърде голяма. Избери по-малка снимка.",
+      "photoTooSmall": "Тази снимка е твърде малка. Избери по-голяма снимка.",
+      "removePhotoTitle": "Да се премахне ли профилната снимка?",
+      "removePhotoMessage": "Вместо това профилът ти ще показва инициалите ти."
     },
     "signInMethods": {
       "title": "Методи за вход",

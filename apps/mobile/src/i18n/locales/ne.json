@@ -359,11 +359,23 @@
     "removePasskeyMessage": "अब तपाईं यो पासकीबाट साइन इन गर्न सक्नुहुने छैन।",
     "editProfile": {
       "title": "प्रोफाइल सम्पादन गर्नुहोस्",
-      "rowSubtitle": "LinkedIn र GitHub लिङ्कहरू",
+      "rowSubtitle": "फोटो, LinkedIn र GitHub लिङ्कहरू",
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "http:// वा https:// बाट सुरु हुने URL प्रविष्ट गर्नुहोस्",
-      "saved": "प्रोफाइल अद्यावधिक गरियो"
+      "saved": "प्रोफाइल अद्यावधिक गरियो",
+      "photoLabel": "प्रोफाइल फोटो",
+      "addPhoto": "फोटो थप्नुहोस्",
+      "changePhoto": "फोटो बदल्नुहोस्",
+      "uploadingPhoto": "फोटो अपलोड गर्दै…",
+      "removingPhoto": "हटाउँदै…",
+      "photoHint": "PNG, JPEG, वा WebP। केन्द्रबाट वर्गमा क्रप गरिन्छ।",
+      "photoLoadFailed": "तपाईंको प्रोफाइल फोटो लोड गर्न सकिएन।",
+      "photoProcessingFailed": "त्यो छवि प्रशोधन गर्न सकिएन। फरक फोटो छान्नुहोस्।",
+      "photoTooLarge": "त्यो छवि धेरै ठूलो छ। सानो फोटो छान्नुहोस्।",
+      "photoTooSmall": "त्यो छवि धेरै सानो छ। ठूलो फोटो छान्नुहोस्।",
+      "removePhotoTitle": "प्रोफाइल फोटो हटाउने?",
+      "removePhotoMessage": "यसको सट्टा तपाईंको प्रोफाइलमा तपाईंको आद्याक्षरहरू देखिनेछन्।"
     },
     "signInMethods": {
       "title": "साइन इन विधिहरू",

@@ -359,11 +359,23 @@
     "removePasskeyMessage": "Այլևս չեք կարողանա մուտք գործել այս մուտքի բանալիով։",
     "editProfile": {
       "title": "Խմբագրել պրոֆիլը",
-      "rowSubtitle": "LinkedIn և GitHub հղումներ",
+      "rowSubtitle": "Լուսանկար, LinkedIn և GitHub հղումներ",
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "Մուտքագրեք http:// կամ https:// նախածանցով սկսվող URL",
-      "saved": "Պրոֆիլը թարմացվեց"
+      "saved": "Պրոֆիլը թարմացվեց",
+      "photoLabel": "Պրոֆիլի լուսանկար",
+      "addPhoto": "Ավելացնել լուսանկար",
+      "changePhoto": "Փոխել լուսանկարը",
+      "uploadingPhoto": "Լուսանկարի վերբեռնում…",
+      "removingPhoto": "Հեռացվում է…",
+      "photoHint": "PNG, JPEG կամ WebP։ Կենտրոնական կտրվածքով կդառնա քառակուսի։",
+      "photoLoadFailed": "Չհաջողվեց բեռնել ձեր պրոֆիլի լուսանկարը։",
+      "photoProcessingFailed": "Չհաջողվեց մշակել այդ պատկերը։ Ընտրեք այլ լուսանկար։",
+      "photoTooLarge": "Այդ պատկերը չափազանց մեծ է։ Ընտրեք ավելի փոքր լուսանկար։",
+      "photoTooSmall": "Այդ պատկերը չափազանց փոքր է։ Ընտրեք ավելի մեծ լուսանկար։",
+      "removePhotoTitle": "Հեռացնե՞լ պրոֆիլի լուսանկարը",
+      "removePhotoMessage": "Ձեր պրոֆիլում փոխարենը կցուցադրվեն ձեր անվան սկզբնատառերը։"
     },
     "signInMethods": {
       "title": "Մուտքի եղանակներ",

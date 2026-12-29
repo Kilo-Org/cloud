@@ -363,11 +363,23 @@
     "removePasskeyMessage": "Ni fyddwch yn gallu mewngofnodi gyda'r allwedd mynediad hon mwyach.",
     "editProfile": {
       "title": "Golygu proffil",
-      "rowSubtitle": "Dolenni LinkedIn a GitHub",
+      "rowSubtitle": "Llun, dolenni LinkedIn a GitHub",
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Rhowch URL sy'n dechrau gyda http:// neu https://",
-      "saved": "Proffil wedi'i ddiweddaru"
+      "saved": "Proffil wedi'i ddiweddaru",
+      "photoLabel": "Llun proffil",
+      "addPhoto": "Ychwanegu llun",
+      "changePhoto": "Newid llun",
+      "uploadingPhoto": "Yn llwytho'r llun…",
+      "removingPhoto": "Yn tynnu…",
+      "photoHint": "PNG, JPEG, neu WebP. Wedi'i docio o'r canol yn sgwâr.",
+      "photoLoadFailed": "Methu llwytho eich llun proffil.",
+      "photoProcessingFailed": "Methu prosesu'r ddelwedd honno. Dewiswch lun gwahanol.",
+      "photoTooLarge": "Mae'r ddelwedd honno'n rhy fawr. Dewiswch lun llai.",
+      "photoTooSmall": "Mae'r ddelwedd honno'n rhy fychan. Dewiswch lun mwy.",
+      "removePhotoTitle": "Tynnu'r llun proffil?",
+      "removePhotoMessage": "Bydd eich proffil yn dangos eich blaenlythrennau yn lle hynny."
     },
     "signInMethods": {
       "title": "Dulliau mewngofnodi",

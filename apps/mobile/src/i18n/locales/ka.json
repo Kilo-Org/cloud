@@ -359,11 +359,23 @@
     "removePasskeyMessage": "ამ წვდომის გასაღებით ვეღარ შეძლებთ შესვლას.",
     "editProfile": {
       "title": "პროფილის რედაქტირება",
-      "rowSubtitle": "LinkedIn-ისა და GitHub-ის ბმულები",
+      "rowSubtitle": "ფოტო, LinkedIn და GitHub-ის ბმულები",
       "linkedinLabel": "LinkedIn-ის URL",
       "githubLabel": "GitHub-ის URL",
       "invalidUrl": "შეიყვანეთ URL, რომელიც იწყება http://-ით ან https://-ით",
-      "saved": "პროფილი განახლდა"
+      "saved": "პროფილი განახლდა",
+      "photoLabel": "პროფილის ფოტო",
+      "addPhoto": "ფოტოს დამატება",
+      "changePhoto": "ფოტოს შეცვლა",
+      "uploadingPhoto": "ფოტო იტვირთება…",
+      "removingPhoto": "იშლება…",
+      "photoHint": "PNG, JPEG ან WebP. ცენტრირებულად იჭრება კვადრატამდე.",
+      "photoLoadFailed": "პროფილის ფოტოს ჩატვირთვა ვერ მოხერხდა.",
+      "photoProcessingFailed": "ამ სურათის დამუშავება ვერ მოხერხდა. აირჩიეთ სხვა ფოტო.",
+      "photoTooLarge": "სურათი ძალიან დიდია. აირჩიეთ უფრო პატარა ფოტო.",
+      "photoTooSmall": "სურათი ძალიან პატარაა. აირჩიეთ უფრო დიდი ფოტო.",
+      "removePhotoTitle": "წავშალოთ პროფილის ფოტო?",
+      "removePhotoMessage": "თქვენს პროფილში სანაცვლოდ ინიციალები გამოჩნდება."
     },
     "signInMethods": {
       "title": "შესვლის მეთოდები",

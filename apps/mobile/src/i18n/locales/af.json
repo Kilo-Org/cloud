@@ -359,11 +359,23 @@
     "removePasskeyMessage": "Jy sal nie meer met hierdie passkey kan aanmeld nie.",
     "editProfile": {
       "title": "Wysig profiel",
-      "rowSubtitle": "LinkedIn- en GitHub-skakels",
+      "rowSubtitle": "Foto-, LinkedIn- en GitHub-skakels",
       "linkedinLabel": "LinkedIn-URL",
       "githubLabel": "GitHub-URL",
       "invalidUrl": "Voer 'n URL in wat met http:// of https:// begin",
-      "saved": "Profiel bygewerk"
+      "saved": "Profiel bygewerk",
+      "photoLabel": "Profielfoto",
+      "addPhoto": "Voeg foto by",
+      "changePhoto": "Verander foto",
+      "uploadingPhoto": "Laai foto op…",
+      "removingPhoto": "Verwyder…",
+      "photoHint": "PNG, JPEG of WebP. Gesentreer en vierkantig gesny.",
+      "photoLoadFailed": "Kon nie jou profielfoto laai nie.",
+      "photoProcessingFailed": "Kon nie daardie beeld verwerk nie. Kies 'n ander foto.",
+      "photoTooLarge": "Daardie beeld is te groot. Kies 'n kleiner foto.",
+      "photoTooSmall": "Daardie beeld is te klein. Kies 'n groter foto.",
+      "removePhotoTitle": "Verwyder profielfoto?",
+      "removePhotoMessage": "Jou profiel sal eerder jou voorletters wys."
     },
     "signInMethods": {
       "title": "Aanmeldmetodes",

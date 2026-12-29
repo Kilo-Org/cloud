@@ -359,11 +359,23 @@
     "removePasskeyMessage": "በዚህ ፓስኪ ከእንግዲህ መግባት አይችሉም።",
     "editProfile": {
       "title": "መገለጫ ያርትዑ",
-      "rowSubtitle": "የLinkedIn እና የGitHub አገናኞች",
+      "rowSubtitle": "ፎቶ፣ የLinkedIn እና የGitHub አገናኞች",
       "linkedinLabel": "የLinkedIn URL",
       "githubLabel": "የGitHub URL",
       "invalidUrl": "በhttp:// ወይም በhttps:// የሚጀምር URL ያስገቡ",
-      "saved": "መገለጫው ተዘምኗል"
+      "saved": "መገለጫው ተዘምኗል",
+      "photoLabel": "የመገለጫ ፎቶ",
+      "addPhoto": "ፎቶ አክል",
+      "changePhoto": "ፎቶ ቀይር",
+      "uploadingPhoto": "ፎቶ በመስቀል ላይ…",
+      "removingPhoto": "በማስወገድ ላይ…",
+      "photoHint": "PNG፣ JPEG ወይም WebP። በመካከል ወደ ካሬ ተቆርጧል።",
+      "photoLoadFailed": "የመገለጫ ፎቶዎን መጫን አልተቻለም።",
+      "photoProcessingFailed": "ያን ምስል ማቀናበር አልተቻለም። ሌላ ፎቶ ይምረጡ።",
+      "photoTooLarge": "ያ ምስል በጣም ትልቅ ነው። ትንሽ ፎቶ ይምረጡ።",
+      "photoTooSmall": "ያ ምስል በጣም ትንሽ ነው። ትልቅ ፎቶ ይምረጡ።",
+      "removePhotoTitle": "የመገለጫ ፎቶ ማስወገድ ይፈልጋሉ?",
+      "removePhotoMessage": "መገለጫዎ በምትኩ የስምዎን የመጀመሪያ ፊደሎች ያሳያል።"
     },
     "signInMethods": {
       "title": "የመግቢያ ዘዴዎች",

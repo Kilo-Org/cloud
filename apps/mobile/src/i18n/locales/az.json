@@ -359,11 +359,23 @@
     "removePasskeyMessage": "Artıq bu giriş açarı ilə daxil ola bilməyəcəksiniz.",
     "editProfile": {
       "title": "Profili redaktə et",
-      "rowSubtitle": "LinkedIn və GitHub keçidləri",
+      "rowSubtitle": "Şəkil, LinkedIn və GitHub linkləri",
       "linkedinLabel": "LinkedIn URL-i",
       "githubLabel": "GitHub URL-i",
       "invalidUrl": "http:// və ya https:// ilə başlayan URL daxil et",
-      "saved": "Profil yeniləndi"
+      "saved": "Profil yeniləndi",
+      "photoLabel": "Profil şəkli",
+      "addPhoto": "Şəkil əlavə et",
+      "changePhoto": "Şəkli dəyiş",
+      "uploadingPhoto": "Şəkil yüklənir…",
+      "removingPhoto": "Silinir…",
+      "photoHint": "PNG, JPEG və ya WebP. Mərkəzdən kvadrat şəklində kəsilir.",
+      "photoLoadFailed": "Profil şəklini yükləmək mümkün olmadı.",
+      "photoProcessingFailed": "Bu şəkli emal etmək mümkün olmadı. Fərqli şəkil seç.",
+      "photoTooLarge": "Bu şəkil çox böyükdür. Daha kiçik şəkil seç.",
+      "photoTooSmall": "Bu şəkil çox kiçikdir. Daha böyük şəkil seç.",
+      "removePhotoTitle": "Profil şəkli silinsin?",
+      "removePhotoMessage": "Profilində əvəzinə baş hərflərin göstəriləcək."
     },
     "signInMethods": {
       "title": "Giriş üsulları",

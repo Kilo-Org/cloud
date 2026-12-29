@@ -359,11 +359,23 @@
     "removePasskeyMessage": "Et voi enää kirjautua tällä pääsyavaimella.",
     "editProfile": {
       "title": "Muokkaa profiilia",
-      "rowSubtitle": "LinkedIn- ja GitHub-linkit",
+      "rowSubtitle": "Kuva, LinkedIn- ja GitHub-linkit",
       "linkedinLabel": "LinkedIn-URL",
       "githubLabel": "GitHub-URL",
       "invalidUrl": "Anna URL-osoite, joka alkaa http:// tai https://",
-      "saved": "Profiili päivitetty"
+      "saved": "Profiili päivitetty",
+      "photoLabel": "Profiilikuva",
+      "addPhoto": "Lisää kuva",
+      "changePhoto": "Vaihda kuva",
+      "uploadingPhoto": "Ladataan kuvaa…",
+      "removingPhoto": "Poistetaan…",
+      "photoHint": "PNG-, JPEG- tai WebP-kuva. Rajataan keskeltä neliöksi.",
+      "photoLoadFailed": "Profiilikuvasi lataus epäonnistui.",
+      "photoProcessingFailed": "Kuvan käsittely epäonnistui. Valitse toinen kuva.",
+      "photoTooLarge": "Kuva on liian suuri. Valitse pienempi kuva.",
+      "photoTooSmall": "Kuva on liian pieni. Valitse suurempi kuva.",
+      "removePhotoTitle": "Poistetaanko profiilikuva?",
+      "removePhotoMessage": "Profiilissasi näkyvät sen sijaan nimikirjaimesi."
     },
     "signInMethods": {
       "title": "Kirjautumistavat",

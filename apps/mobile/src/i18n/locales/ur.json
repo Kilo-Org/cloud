@@ -359,11 +359,23 @@
     "removePasskeyMessage": "اب آپ اس رسائی کلید سے سائن ان نہیں کر سکیں گے۔",
     "editProfile": {
       "title": "پروفائل میں ترمیم کریں",
-      "rowSubtitle": "LinkedIn اور GitHub لنکس",
+      "rowSubtitle": "تصویر، LinkedIn اور GitHub کے لنکس",
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "ایسا URL درج کریں جو http:// یا https:// سے شروع ہو",
-      "saved": "پروفائل اپ ڈیٹ ہو گئی"
+      "saved": "پروفائل اپ ڈیٹ ہو گئی",
+      "photoLabel": "پروفائل کی تصویر",
+      "addPhoto": "تصویر شامل کریں",
+      "changePhoto": "تصویر تبدیل کریں",
+      "uploadingPhoto": "تصویر اپ لوڈ ہو رہی ہے…",
+      "removingPhoto": "ہٹایا جا رہا ہے…",
+      "photoHint": "PNG، JPEG، یا WebP۔ مربع شکل میں مرکز سے کراپ کیا جائے گا۔",
+      "photoLoadFailed": "آپ کی پروفائل کی تصویر لوڈ نہیں ہو سکی۔",
+      "photoProcessingFailed": "اس تصویر پر کارروائی نہیں ہو سکی۔ کوئی دوسری تصویر منتخب کریں۔",
+      "photoTooLarge": "وہ تصویر بہت بڑی ہے۔ چھوٹی تصویر منتخب کریں۔",
+      "photoTooSmall": "وہ تصویر بہت چھوٹی ہے۔ بڑی تصویر منتخب کریں۔",
+      "removePhotoTitle": "پروفائل کی تصویر ہٹائیں؟",
+      "removePhotoMessage": "آپ کے پروفائل پر اس کے بجائے آپ کے نام کے ابتدائی حروف دکھائے جائیں گے۔"
     },
     "signInMethods": {
       "title": "سائن ان کے طریقے",

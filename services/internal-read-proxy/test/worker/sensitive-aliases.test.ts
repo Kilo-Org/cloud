@@ -88,6 +88,80 @@ describe('sensitive aliases', () => {
     expect(sensitiveDerivedNames([column('c', source)])).toEqual(new Set(['c']));
   });
 
+  it('taints columns derived from pack_all even without a named sensitive field', () => {
+    const expression = (texts: string[]): DerivedColumn['expression'] =>
+      texts.map(text => ({
+        kind: /^[a-zA-Z_$]/.test(text) ? ('name' as const) : ('other' as const),
+        text,
+      }));
+    const derived = sensitiveDerivedNames([
+      {
+        names: ['p'],
+        expression: expression(['pack_all', '(', ')']),
+      },
+      { names: ['k'], expression: expression(['bag_keys', '(', 'p', ')']) },
+      {
+        names: ['c'],
+        expression: expression(['p', '[', 'tostring', '(', 'k', ')', ']']),
+      },
+    ]);
+    expect(derived).toEqual(new Set(['p', 'k', 'c']));
+  });
+
+  it('does not taint counting calls over pack_all', () => {
+    const derived = sensitiveDerivedNames([
+      {
+        names: ['c'],
+        expression: [
+          { kind: 'name', text: 'count' },
+          { kind: 'other', text: '(' },
+          { kind: 'name', text: 'pack_all' },
+          { kind: 'other', text: '(' },
+          { kind: 'other', text: ')' },
+          { kind: 'other', text: ')' },
+        ],
+      },
+    ]);
+    expect(derived).toEqual(new Set());
+  });
+
+  it('taints dynamic bracket indexing but keeps static lookups and array literals', () => {
+    const tokens = (texts: string[], dynamicAt?: number): DerivedColumn['expression'] =>
+      texts.map((text, i) => ({
+        kind: /^[a-zA-Z_$]/.test(text) ? ('name' as const) : ('other' as const),
+        text,
+        ...(i === dynamicAt ? { dynamic: true } : {}),
+      }));
+    expect(
+      sensitiveDerivedNames([
+        {
+          names: ['c'],
+          expression: tokens(['request', '[', 'tostring', '(', 'k', ')', ']']),
+        },
+      ])
+    ).toEqual(new Set(['c']));
+    expect(
+      sensitiveDerivedNames([
+        {
+          names: ['c'],
+          expression: tokens(['request', '[', 'k', ']'], 2),
+        },
+      ])
+    ).toEqual(new Set(['c']));
+    for (const staticLookup of [
+      ['a', '.', 'b'],
+      ['a', '[', 'b', ']'],
+      ['a', '[', '0', ']'],
+      ['[', 'a', ']', '[', 'b', ']'],
+      ['list_b', '[', '0', ']'],
+      ['dynamic', '(', '[', '1', ',', '2', ']', ')'],
+    ]) {
+      expect(sensitiveDerivedNames([{ names: ['c'], expression: tokens(staticLookup) }])).toEqual(
+        new Set()
+      );
+    }
+  });
+
   it.each([
     'inputTokens',
     'outputTokens',

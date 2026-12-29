@@ -4063,7 +4063,38 @@
       "loadError": "Methu llwytho logiau ceisiadau.",
       "permissionDenied": "Dim ond perchennog, gweinyddwr neu reolwr bilio sefydliad all ddarllen ei logiau ceisiadau. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} i mewn · {{output}} allan",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Rheolau diogelwch",
+        "filterGuardrail": "Rheol diogelwch",
+        "allDecisions": "Pob penderfyniad",
+        "allGuardrails": "Pob rheol diogelwch",
+        "allUsers": "Pob defnyddiwr",
+        "outcomes": {
+          "flagged": "Wedi'i fflagio",
+          "error": "Gwall"
+        },
+        "detectors": {
+          "keywordDetector": "Geiriau allweddol gwaharddedig",
+          "topicDetector": "Pynciau",
+          "policyViolation": "Toriad polisi",
+          "toxicity": "Gwenwyndra",
+          "nsfw": "NSFW",
+          "bias": "Tuedd",
+          "spongeAttack": "Ymosodiad sbwng"
+        },
+        "older": "24 awr yn hŷn",
+        "newer": "24 awr yn newyddach",
+        "truncated": "Mae gan y ffenestr hon fwy o alwadau rheol diogelwch na'r hyn y mae'r rhestr yn ei ddangos.",
+        "emptyTitle": "Dim galwadau rheol diogelwch yn y ffenestr 24 awr hon",
+        "emptyDescription": "Defnyddiwch {{hours}} awr yn hŷn i weld galwadau rheol diogelwch cynharach.",
+        "emptyBoundDescription": "Dyma mor bell yn ôl ag y mae galwadau rheol diogelwch yn mynd.",
+        "emptyFilteredTitle": "Dim galwadau rheol diogelwch sy'n cyfateb i'r hidlwyr hyn",
+        "emptyFilteredDescription": "Cliriwch yr hidlwyr i weld pob galwad rheol diogelwch yn y ffenestr 24 awr hon.",
+        "loadError": "Methwyd â llwytho galwadau rheol diogelwch.",
+        "latencyMs": "{{value}} milieiliadau",
+        "latencySeconds": "{{value}} eiliadau"
+      }
     },
     "usageStats": {
       "inputTokens": "Tocynnau mewnbwn",

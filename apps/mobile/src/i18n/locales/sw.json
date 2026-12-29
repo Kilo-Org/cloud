@@ -3791,7 +3791,38 @@
       "loadError": "Imeshindwa kupakia kumbukumbu za maombi.",
       "permissionDenied": "Ni mmiliki, msimamizi au msimamizi wa bili wa shirika pekee anayeweza kusoma kumbukumbu zake za maombi. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ndani · {{output}} nje",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Vizuizi",
+        "filterGuardrail": "Kizuizi",
+        "allDecisions": "Maamuzi yote",
+        "allGuardrails": "Vizuizi vyote",
+        "allUsers": "Watumiaji wote",
+        "outcomes": {
+          "flagged": "Imewekewa alama",
+          "error": "Hitilafu"
+        },
+        "detectors": {
+          "keywordDetector": "Maneno yaliyopigwa marufuku",
+          "topicDetector": "Mada",
+          "policyViolation": "Ukiukaji wa sera",
+          "toxicity": "Usumu",
+          "nsfw": "NSFW",
+          "bias": "Upendeleo",
+          "spongeAttack": "Shambulio la spanji"
+        },
+        "older": "Masaa 24 ya awali",
+        "newer": "Masaa 24 ya baadaye",
+        "truncated": "Kipindi hiki kina miito ya vizuizi zaidi kuliko inavyoonyesha orodha.",
+        "emptyTitle": "Hakuna miito ya vizuizi katika kipindi hiki cha saa 24",
+        "emptyDescription": "Tumia Masaa {{hours}} ya awali ili kuona miito ya vizuizi ya awali.",
+        "emptyBoundDescription": "Hii ndiyo mbali zaidi nyuma ambayo miito ya vizuizi inafikia.",
+        "emptyFilteredTitle": "Hakuna miito ya vizuizi inayolingana na vichujio hivi",
+        "emptyFilteredDescription": "Futa vichujio ili kuona kila mwito wa kizuizi katika kipindi hiki cha saa 24.",
+        "loadError": "Imeshindikana kupakia miito ya vizuizi.",
+        "latencyMs": "{{value}} milisekunde",
+        "latencySeconds": "{{value}} sekunde"
+      }
     },
     "usageStats": {
       "inputTokens": "Tokeni za ingizo",

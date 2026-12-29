@@ -3791,7 +3791,38 @@
       "loadError": "അഭ്യർത്ഥന ലോഗുകൾ ലോഡ് ചെയ്യാനായില്ല.",
       "permissionDenied": "ഓർഗനൈസേഷന്റെ ഉടമയ്ക്കോ അഡ്മിനോ ബില്ലിംഗ് മാനേജർക്കോ മാത്രമേ അതിന്റെ അഭ്യർത്ഥന ലോഗുകൾ കാണാനാകൂ. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "ഇൻപുട്ട് {{input}} · ഔട്ട്പുട്ട് {{output}}",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "ഗാർഡ്രെയിലുകൾ",
+        "filterGuardrail": "ഗാർഡ്രെയിൽ",
+        "allDecisions": "എല്ലാ തീരുമാനങ്ങളും",
+        "allGuardrails": "എല്ലാ ഗാർഡ്രെയിലുകളും",
+        "allUsers": "എല്ലാ ഉപയോക്താക്കളും",
+        "outcomes": {
+          "flagged": "ഫ്ലാഗ് ചെയ്തു",
+          "error": "പിശക്"
+        },
+        "detectors": {
+          "keywordDetector": "നിരോധിച്ച കീവേഡുകൾ",
+          "topicDetector": "വിഷയങ്ങൾ",
+          "policyViolation": "പോളിസി ലംഘനം",
+          "toxicity": "വിഷത്വം",
+          "nsfw": "NSFW",
+          "bias": "പക്ഷപാതം",
+          "spongeAttack": "സ്പോഞ്ച് ആക്രമണം"
+        },
+        "older": "പഴയ 24 മണിക്കൂർ",
+        "newer": "പുതിയ 24 മണിക്കൂർ",
+        "truncated": "ഈ സമയപരിധിയിൽ പട്ടികയിൽ കാണിക്കുന്നതിനേക്കാൾ കൂടുതൽ ഗാർഡ്രെയിൽ കോളുകൾ ഉണ്ട്.",
+        "emptyTitle": "ഈ 24 മണിക്കൂർ സമയപരിധിയിൽ ഗാർഡ്രെയിൽ കോളുകളൊന്നുമില്ല",
+        "emptyDescription": "പഴയ {{hours}} മണിക്കൂർ ഉപയോഗിച്ച് മുമ്പത്തെ ഗാർഡ്രെയിൽ കോളുകൾ കാണുക.",
+        "emptyBoundDescription": "ഗാർഡ്രെയിൽ കോളുകൾ ഇത്ര പിന്നോട്ട് വരെ മാത്രമേ ഉള്ളൂ.",
+        "emptyFilteredTitle": "ഈ ഫിൽട്ടറുകളുമായി പൊരുത്തപ്പെടുന്ന ഗാർഡ്രെയിൽ കോളുകളൊന്നുമില്ല",
+        "emptyFilteredDescription": "ഈ 24 മണിക്കൂർ സമയപരിധിയിലെ എല്ലാ ഗാർഡ്രെയിൽ കോളുകളും കാണാൻ ഫിൽട്ടറുകൾ മായ്ക്കുക.",
+        "loadError": "ഗാർഡ്രെയിൽ കോളുകൾ ലോഡ് ചെയ്യാൻ കഴിഞ്ഞില്ല.",
+        "latencyMs": "{{value}} മില്ലിസെക്കൻഡ്",
+        "latencySeconds": "{{value}} സെക്കൻഡ്"
+      }
     },
     "usageStats": {
       "inputTokens": "ഇൻപുട്ട് ടോക്കണുകൾ",

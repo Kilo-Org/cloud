@@ -3931,7 +3931,38 @@
       "loadError": "Не вдалося завантажити журнали запитів.",
       "permissionDenied": "Журнали запитів організації можуть переглядати лише її власник, адміністратор або менеджер з оплати. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} вх. · {{output}} вих.",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Захисні механізми",
+        "filterGuardrail": "Захисний механізм",
+        "allDecisions": "Усі рішення",
+        "allGuardrails": "Усі захисні механізми",
+        "allUsers": "Усі користувачі",
+        "outcomes": {
+          "flagged": "Позначено",
+          "error": "Помилка"
+        },
+        "detectors": {
+          "keywordDetector": "Заборонені ключові слова",
+          "topicDetector": "Теми",
+          "policyViolation": "Порушення політики",
+          "toxicity": "Токсичність",
+          "nsfw": "NSFW",
+          "bias": "Упередженість",
+          "spongeAttack": "Атака Sponge"
+        },
+        "older": "Старіші за 24 години",
+        "newer": "Новіші за 24 години",
+        "truncated": "У цьому вікні більше викликів захисних механізмів, ніж показано в списку.",
+        "emptyTitle": "Немає викликів захисних механізмів у цьому 24-годинному вікні",
+        "emptyDescription": "Скористайтеся кнопкою «Старіші за {{hours}} годин», щоб переглянути попередні виклики захисних механізмів.",
+        "emptyBoundDescription": "Це найдавніші доступні виклики захисних механізмів.",
+        "emptyFilteredTitle": "Немає викликів захисних механізмів, що відповідають цим фільтрам",
+        "emptyFilteredDescription": "Очистьте фільтри, щоб побачити всі виклики захисних механізмів у цьому 24-годинному вікні.",
+        "loadError": "Не вдалося завантажити виклики захисних механізмів.",
+        "latencyMs": "{{value}} мілісекунд",
+        "latencySeconds": "{{value}} секунд"
+      }
     },
     "usageStats": {
       "inputTokens": "Вхідні токени",

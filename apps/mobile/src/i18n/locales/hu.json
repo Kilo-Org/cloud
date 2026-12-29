@@ -3791,7 +3791,38 @@
       "loadError": "Nem sikerült betölteni a kérésnaplókat.",
       "permissionDenied": "A kérésnaplókat csak a szervezet tulajdonosa, adminisztrátora vagy számlázási felelőse olvashatja. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} be · {{output}} ki",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Védőkorlátok",
+        "filterGuardrail": "Védőkorlát",
+        "allDecisions": "Összes döntés",
+        "allGuardrails": "Összes védőkorlát",
+        "allUsers": "Összes felhasználó",
+        "outcomes": {
+          "flagged": "Megjelölve",
+          "error": "Hiba"
+        },
+        "detectors": {
+          "keywordDetector": "Tiltott kulcsszavak",
+          "topicDetector": "Témák",
+          "policyViolation": "Házirend megsértése",
+          "toxicity": "Toxicitás",
+          "nsfw": "NSFW-tartalom",
+          "bias": "Torzítás",
+          "spongeAttack": "Szivacstámadás"
+        },
+        "older": "Korábbi 24 óra",
+        "newer": "Későbbi 24 óra",
+        "truncated": "Ebben az időablakban több védőkorlát-hívás van, mint amennyit a lista megjelenít.",
+        "emptyTitle": "Nincsenek védőkorlát-hívások ebben a 24 órás időablakban",
+        "emptyDescription": "A korábbi védőkorlát-hívások megtekintéséhez használja a „Korábbi {{hours}} óra” lehetőséget.",
+        "emptyBoundDescription": "A védőkorlát-hívások ennél korábbra nem nyúlnak vissza.",
+        "emptyFilteredTitle": "Nincsenek védőkorlát-hívások, amelyek megfelelnek ezeknek a szűrőknek",
+        "emptyFilteredDescription": "Törölje a szűrőket az összes védőkorlát-hívás megtekintéséhez ebben a 24 órás időablakban.",
+        "loadError": "Nem sikerült betölteni a védőkorlát-hívásokat.",
+        "latencyMs": "{{value}} milliszekundum",
+        "latencySeconds": "{{value}} másodperc"
+      }
     },
     "usageStats": {
       "inputTokens": "Bemeneti tokenek",

@@ -129,3 +129,43 @@ export function useOrgRequestLogs(
     )
   );
 }
+export type OrgEnkryptUsageEntry =
+  RouterOutputs['organizations']['requestLogs']['listEnkryptUsage'][number];
+
+/**
+ * One 24-hour guardrail usage window. The server answers the newest
+ * `REQUEST_LOGS_LIMIT` calls in the interval before `startTime`, matching the
+ * request-log pager's boundary.
+ */
+export type OrgEnkryptUsageFilters = Readonly<{
+  startTime: string;
+  userId?: string;
+  outcome?: OrgEnkryptUsageEntry['outcome'];
+  guardrail?: OrgEnkryptUsageEntry['guardrail'];
+}>;
+
+/**
+ * One 24-hour window of the organization's AI guardrail calls, newest first.
+ * `enabled` must combine the billing role, the active Guardrails tab, and the
+ * organization's guardrail enablement so inactive or ineligible tabs never
+ * issue a request.
+ */
+export function useOrgEnkryptUsage(
+  organizationId: string | null,
+  filters: OrgEnkryptUsageFilters,
+  enabled: boolean
+) {
+  const trpc = useTRPC();
+  return useQuery(
+    trpc.organizations.requestLogs.listEnkryptUsage.queryOptions(
+      {
+        organizationId: organizationId ?? '',
+        startTime: filters.startTime,
+        ...(filters.userId === undefined ? {} : { userId: filters.userId }),
+        ...(filters.outcome === undefined ? {} : { outcome: filters.outcome }),
+        ...(filters.guardrail === undefined ? {} : { guardrail: filters.guardrail }),
+      },
+      { enabled: enabled && organizationId != null, ...SETTLE_WHILE_OFFLINE }
+    )
+  );
+}

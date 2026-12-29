@@ -3791,7 +3791,38 @@
       "loadError": "د غوښتنو لاګونه بار نه شول.",
       "permissionDenied": "یوازې د سازمان مالک، مدیر یا د بلونو مدیر کولی شي د هغه د غوښتنو لاګونه ولولي. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ننوتي · {{output}} وتلي",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "ګارډرېلونه",
+        "filterGuardrail": "ګارډرېل",
+        "allDecisions": "ټولې پرېکړې",
+        "allGuardrails": "ټول ګارډرېلونه",
+        "allUsers": "ټول کاروونکي",
+        "outcomes": {
+          "flagged": "نښه شوی",
+          "error": "تېروتنه"
+        },
+        "detectors": {
+          "keywordDetector": "منع شوې کليدي کلمې",
+          "topicDetector": "موضوعات",
+          "policyViolation": "د پالیسۍ سرغړونه",
+          "toxicity": "زهرجنوالی",
+          "nsfw": "NSFW",
+          "bias": "تعصب",
+          "spongeAttack": "د سپنج برید"
+        },
+        "older": "پخوانۍ ۲۴ ساعته",
+        "newer": "نوې ۲۴ ساعته",
+        "truncated": "په دې کړکۍ کې د لیست له ښودنې ډېرې ګارډرېل غوښتنې شته.",
+        "emptyTitle": "په دې ۲۴ ساعته کړکۍ کې ګارډرېل غوښتنې نشته",
+        "emptyDescription": "د مخکینیو ګارډرېل غوښتنو لیدلو لپاره پخوانۍ {{hours}} ساعته وکاروئ.",
+        "emptyBoundDescription": "تر دې مخکې نورې ګارډرېل غوښتنې نشته.",
+        "emptyFilteredTitle": "له دې فلټرونو سره هیڅ ګارډرېل غوښتنه سمون نه لري",
+        "emptyFilteredDescription": "د دې ۲۴ ساعته کړکۍ هره ګارډرېل غوښتنه لیدلو لپاره فلټرونه پاک کړئ.",
+        "loadError": "ګارډرېل غوښتنې بار نه شوې.",
+        "latencyMs": "{{value}} ملي ثانیې",
+        "latencySeconds": "{{value}} ثانیې"
+      }
     },
     "usageStats": {
       "inputTokens": "د ننوتنې ټوکنونه",

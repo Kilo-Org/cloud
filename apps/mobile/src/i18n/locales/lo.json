@@ -3733,7 +3733,38 @@
       "loadError": "ບໍ່ສາມາດໂຫຼດບັນທຶກຄຳຮ້ອງຂໍໄດ້.",
       "permissionDenied": "ມີແຕ່ເຈົ້າຂອງອົງກອນ, ຜູ້ດູແລລະບົບ ຫຼື ຜູ້ຈັດການການຮຽກເກັບເງິນເທົ່ານັ້ນທີ່ສາມາດອ່ານບັນທຶກຄຳຮ້ອງຂໍຂອງອົງກອນໄດ້. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "ເຂົ້າ {{input}} · ອອກ {{output}}",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "ແລວປ້ອງກັນ",
+        "filterGuardrail": "ແລວປ້ອງກັນ",
+        "allDecisions": "ການຕັດສິນໃຈທັງໝົດ",
+        "allGuardrails": "ແລວປ້ອງກັນທັງໝົດ",
+        "allUsers": "ຜູ້ໃຊ້ທັງໝົດ",
+        "outcomes": {
+          "flagged": "ຖືກຕິດທຸງ",
+          "error": "ຂໍ້ຜິດພາດ"
+        },
+        "detectors": {
+          "keywordDetector": "ຄຳສຳຄັນທີ່ຫ້າມ",
+          "topicDetector": "ຫົວຂໍ້",
+          "policyViolation": "ການລະເມີດນະໂຍບາຍ",
+          "toxicity": "ຄວາມເປັນພິດ",
+          "nsfw": "NSFW",
+          "bias": "ຄວາມລຳອຽງ",
+          "spongeAttack": "ການໂຈມຕີແບບ Sponge"
+        },
+        "older": "ເກົ່າກວ່າ 24 ຊົ່ວໂມງ",
+        "newer": "ໃໝ່ກວ່າ 24 ຊົ່ວໂມງ",
+        "truncated": "ໜ້າຕ່າງນີ້ມີການເອີ້ນແລວປ້ອງກັນຫຼາຍກວ່າທີ່ລາຍການສະແດງ.",
+        "emptyTitle": "ບໍ່ມີການເອີ້ນແລວປ້ອງກັນໃນຊ່ວງ 24 ຊົ່ວໂມງນີ້",
+        "emptyDescription": "ໃຊ້ ເກົ່າກວ່າ {{hours}} ຊົ່ວໂມງ ເພື່ອເບິ່ງການເອີ້ນແລວປ້ອງກັນກ່ອນໜ້າ.",
+        "emptyBoundDescription": "ນີ້ແມ່ນຂອບເຂດຍ້ອນຫຼັງສຸດທີ່ການເອີ້ນແລວປ້ອງກັນມີໄປ.",
+        "emptyFilteredTitle": "ບໍ່ມີການເອີ້ນແລວປ້ອງກັນທີ່ກົງກັບຕົວກັ່ນຕອງເຫຼົ່ານີ້",
+        "emptyFilteredDescription": "ລຶບຕົວກັ່ນຕອງ ເພື່ອເບິ່ງການເອີ້ນແລວປ້ອງກັນທັງໝົດໃນຊ່ວງ 24 ຊົ່ວໂມງນີ້.",
+        "loadError": "ບໍ່ສາມາດໂຫຼດການເອີ້ນແລວປ້ອງກັນໄດ້.",
+        "latencyMs": "{{value}} ມິລິວິນາທີ",
+        "latencySeconds": "{{value}} ວິນາທີ"
+      }
     },
     "usageStats": {
       "inputTokens": "ໂທເຄັນຂາເຂົ້າ",

@@ -3927,7 +3927,38 @@
       "loadError": "Nepavyko įkelti užklausų žurnalų.",
       "permissionDenied": "Organizacijos užklausų žurnalus gali skaityti tik jos savininkas, administratorius arba atsiskaitymų administratorius. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "Įvestis {{input}} · išvestis {{output}}",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Apsaugos priemonės",
+        "filterGuardrail": "Apsaugos priemonė",
+        "allDecisions": "Visi sprendimai",
+        "allGuardrails": "Visos apsaugos priemonės",
+        "allUsers": "Visi vartotojai",
+        "outcomes": {
+          "flagged": "Pažymėta",
+          "error": "Klaida"
+        },
+        "detectors": {
+          "keywordDetector": "Uždrausti raktažodžiai",
+          "topicDetector": "Temos",
+          "policyViolation": "Politikos pažeidimas",
+          "toxicity": "Toksiškumas",
+          "nsfw": "NSFW turinys",
+          "bias": "Šališkumas",
+          "spongeAttack": "Kempininė ataka"
+        },
+        "older": "Ankstesnės 24 valandos",
+        "newer": "Naujesnės 24 valandos",
+        "truncated": "Šiame laikotarpyje yra daugiau apsaugos priemonių iškvietimų, nei rodoma sąraše.",
+        "emptyTitle": "Šiame 24 valandų laikotarpyje nėra apsaugos priemonių iškvietimų",
+        "emptyDescription": "Naudokite Ankstesnės {{hours}} valandos, kad matytumėte ankstesnius apsaugos priemonių iškvietimus.",
+        "emptyBoundDescription": "Toliau į praeitį apsaugos priemonių iškvietimų nėra.",
+        "emptyFilteredTitle": "Šiuos filtrus atitinkančių apsaugos priemonių iškvietimų nėra",
+        "emptyFilteredDescription": "Išvalykite filtrus, kad matytumėte visus apsaugos priemonių iškvietimus šiame 24 valandų laikotarpyje.",
+        "loadError": "Nepavyko įkelti apsaugos priemonių iškvietimų.",
+        "latencyMs": "{{value}} milisekundžių",
+        "latencySeconds": "{{value}} sekundžių"
+      }
     },
     "usageStats": {
       "inputTokens": "Įvesties žetonai",

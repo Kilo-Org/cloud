@@ -3927,7 +3927,38 @@
       "loadError": "Protokoly požiadaviek sa nepodarilo načítať.",
       "permissionDenied": "Protokoly požiadaviek si môže prezerať iba vlastník, správca alebo správca fakturácie organizácie. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} vstup · {{output}} výstup",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Ochranné mechanizmy",
+        "filterGuardrail": "Ochranný mechanizmus",
+        "allDecisions": "Všetky rozhodnutia",
+        "allGuardrails": "Všetky ochranné mechanizmy",
+        "allUsers": "Všetci používatelia",
+        "outcomes": {
+          "flagged": "Označené",
+          "error": "Chyba"
+        },
+        "detectors": {
+          "keywordDetector": "Zakázané kľúčové slová",
+          "topicDetector": "Témy",
+          "policyViolation": "Porušenie pravidiel",
+          "toxicity": "Toxicita",
+          "nsfw": "NSFW (nevhodný obsah)",
+          "bias": "Zaujatosť",
+          "spongeAttack": "Sponge útok"
+        },
+        "older": "O 24 hodín staršie",
+        "newer": "O 24 hodín novšie",
+        "truncated": "V tomto okne je viac volaní ochranných mechanizmov, než koľko zobrazuje zoznam.",
+        "emptyTitle": "V tomto 24-hodinovom okne nie sú žiadne volania ochranných mechanizmov",
+        "emptyDescription": "Ak chcete vidieť skoršie volania ochranných mechanizmov, použite možnosť o {{hours}} hodín staršie.",
+        "emptyBoundDescription": "Toto je najstaršie obdobie, kam siahajú volania ochranných mechanizmov.",
+        "emptyFilteredTitle": "Žiadne volania ochranných mechanizmov nezodpovedajú týmto filtrom",
+        "emptyFilteredDescription": "Vymažte filtre, aby ste videli všetky volania ochranných mechanizmov v tomto 24-hodinovom okne.",
+        "loadError": "Nepodarilo sa načítať volania ochranných mechanizmov.",
+        "latencyMs": "{{value}} milisekúnd",
+        "latencySeconds": "{{value}} sekúnd"
+      }
     },
     "usageStats": {
       "inputTokens": "Vstupné tokeny",

@@ -3863,7 +3863,38 @@
       "loadError": "Impossible de charger les journaux des requêtes.",
       "permissionDenied": "Seuls un propriétaire, un administrateur ou un responsable de la facturation d'une organisation peuvent consulter ses journaux des requêtes. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} en entrée · {{output}} en sortie",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Garde-fous",
+        "filterGuardrail": "Garde-fou",
+        "allDecisions": "Toutes les décisions",
+        "allGuardrails": "Tous les garde-fous",
+        "allUsers": "Tous les utilisateurs",
+        "outcomes": {
+          "flagged": "Signalé",
+          "error": "Erreur"
+        },
+        "detectors": {
+          "keywordDetector": "Mots-clés interdits",
+          "topicDetector": "Thèmes",
+          "policyViolation": "Violation de politique",
+          "toxicity": "Toxicité",
+          "nsfw": "NSFW",
+          "bias": "Biais",
+          "spongeAttack": "Attaque sponge"
+        },
+        "older": "Plus ancien : 24 heures",
+        "newer": "Plus récent : 24 heures",
+        "truncated": "Cette fenêtre contient plus d'appels de garde-fous que la liste affichée.",
+        "emptyTitle": "Aucun appel de garde-fou dans cette fenêtre de 24 heures",
+        "emptyDescription": "Utilisez l'option Plus ancien : {{hours}} heures pour voir les appels de garde-fous précédents.",
+        "emptyBoundDescription": "C'est jusqu'où remontent les appels de garde-fous.",
+        "emptyFilteredTitle": "Aucun appel de garde-fou ne correspond à ces filtres",
+        "emptyFilteredDescription": "Effacez les filtres pour voir tous les appels de garde-fous de cette fenêtre de 24 heures.",
+        "loadError": "Impossible de charger les appels de garde-fous.",
+        "latencyMs": "{{value}} millisecondes",
+        "latencySeconds": "{{value}} secondes"
+      }
     },
     "usageStats": {
       "inputTokens": "Jetons d'entrée",

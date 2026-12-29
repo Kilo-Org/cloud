@@ -3863,7 +3863,38 @@
       "loadError": "Impossibile caricare i registri delle richieste.",
       "permissionDenied": "Solo un proprietario, un amministratore o un responsabile della fatturazione dell'organizzazione può consultare i registri delle richieste. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} input · {{output}} output",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Guardrail",
+        "filterGuardrail": "Guardrail",
+        "allDecisions": "Tutte le decisioni",
+        "allGuardrails": "Tutti i guardrail",
+        "allUsers": "Tutti gli utenti",
+        "outcomes": {
+          "flagged": "Segnalato",
+          "error": "Errore"
+        },
+        "detectors": {
+          "keywordDetector": "Parole chiave vietate",
+          "topicDetector": "Argomenti",
+          "policyViolation": "Violazione della policy",
+          "toxicity": "Tossicità",
+          "nsfw": "NSFW",
+          "bias": "Pregiudizio",
+          "spongeAttack": "Attacco sponge"
+        },
+        "older": "24 ore precedenti",
+        "newer": "24 ore successive",
+        "truncated": "Questa finestra contiene più chiamate di guardrail di quelle mostrate nell'elenco.",
+        "emptyTitle": "Nessuna chiamata di guardrail in questa finestra di 24 ore",
+        "emptyDescription": "Usa le {{hours}} ore precedenti per vedere le chiamate di guardrail precedenti.",
+        "emptyBoundDescription": "Questo è il punto più indietro a cui risalgono le chiamate di guardrail.",
+        "emptyFilteredTitle": "Nessuna chiamata di guardrail corrisponde a questi filtri",
+        "emptyFilteredDescription": "Cancella i filtri per vedere tutte le chiamate di guardrail in questa finestra di 24 ore.",
+        "loadError": "Impossibile caricare le chiamate di guardrail.",
+        "latencyMs": "{{value}} millisecondi",
+        "latencySeconds": "{{value}} secondi"
+      }
     },
     "usageStats": {
       "inputTokens": "Token in ingresso",

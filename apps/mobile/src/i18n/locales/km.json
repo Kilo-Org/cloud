@@ -3730,7 +3730,38 @@
       "loadError": "មិនអាចផ្ទុកកំណត់ហេតុសំណើបានទេ។",
       "permissionDenied": "មានតែម្ចាស់អង្គការ អ្នកគ្រប់គ្រង ឬអ្នកគ្រប់គ្រងការគិតប្រាក់ប៉ុណ្ណោះ ដែលអាចអានកំណត់ហេតុសំណើរបស់អង្គការបាន។ $t(organization.boundary.accessDeniedDescription)",
       "tokens": "ចូល {{input}} · ចេញ {{output}}",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "របាំងការពារ",
+        "filterGuardrail": "របាំងការពារ",
+        "allDecisions": "ការសម្រេចចិត្តទាំងអស់",
+        "allGuardrails": "របាំងការពារទាំងអស់",
+        "allUsers": "អ្នកប្រើប្រាស់ទាំងអស់",
+        "outcomes": {
+          "flagged": "បានសម្គាល់",
+          "error": "កំហុស"
+        },
+        "detectors": {
+          "keywordDetector": "ពាក្យគន្លឹះហាមឃាត់",
+          "topicDetector": "ប្រធានបទ",
+          "policyViolation": "ការរំលោភគោលការណ៍",
+          "toxicity": "ភាពពុល",
+          "nsfw": "NSFW",
+          "bias": "ភាពលំអៀង",
+          "spongeAttack": "ការវាយប្រហារដោយអេប៉ុង"
+        },
+        "older": "ចាស់ជាង 24 ម៉ោង",
+        "newer": "ថ្មីជាង 24 ម៉ោង",
+        "truncated": "រយៈពេលនេះមានការហៅរបាំងការពារច្រើនជាងអ្វីដែលបញ្ជីបង្ហាញ។",
+        "emptyTitle": "គ្មានការហៅរបាំងការពារក្នុងរយៈពេល 24 ម៉ោងនេះ",
+        "emptyDescription": "ប្រើ ចាស់ជាង {{hours}} ម៉ោង ដើម្បីមើលការហៅរបាំងការពារពីមុន។",
+        "emptyBoundDescription": "ការហៅរបាំងការពារមានរហូតត្រឹមនេះប៉ុណ្ណោះ។",
+        "emptyFilteredTitle": "គ្មានការហៅរបាំងការពារផ្គូផ្គងនឹងតម្រងទាំងនេះ",
+        "emptyFilteredDescription": "សម្អាតតម្រងដើម្បីមើលរាល់ការហៅរបាំងការពារនៅក្នុងរយៈពេល 24 ម៉ោងនេះ។",
+        "loadError": "មិនអាចផ្ទុកការហៅរបាំងការពារបាន។",
+        "latencyMs": "{{value}} មីលីវិនាទី",
+        "latencySeconds": "{{value}} វិនាទី"
+      }
     },
     "usageStats": {
       "inputTokens": "តូខេនទិន្នន័យបញ្ចូល",

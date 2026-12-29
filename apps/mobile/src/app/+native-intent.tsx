@@ -434,6 +434,15 @@ export function redirectSystemPath({
     if (memberChildOrgsFixture) {
       return `/(auth)/member-child-orgs-fixture?state=${memberChildOrgsFixture[1]}`;
     }
+    // Dev-only organization request-logs Guardrails states
+    // (`kiloapp:///dev/request-logs-guardrails-fixture/<state>`).
+    const requestLogsGuardrailsFixture =
+      /(?:^|\/)dev\/request-logs-guardrails-fixture\/(happy|empty|filtered-empty|loading|error)\/?$/.exec(
+        path
+      );
+    if (requestLogsGuardrailsFixture) {
+      return `/(auth)/request-logs-guardrails-fixture?state=${requestLogsGuardrailsFixture[1]}`;
+    }
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (/(?:^|\/)dev\/support-fixture\/?(?:[?#].*)?$/.test(path)) return '/(auth)/support-fixture';
   }

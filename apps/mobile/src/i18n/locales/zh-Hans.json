@@ -3732,7 +3732,38 @@
       "loadError": "无法加载请求日志。",
       "permissionDenied": "只有组织的所有者、管理员或账单管理员才能查看其请求日志。 $t(organization.boundary.accessDeniedDescription)",
       "tokens": "输入 {{input}} · 输出 {{output}}",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "防护栏",
+        "filterGuardrail": "防护栏",
+        "allDecisions": "所有判定",
+        "allGuardrails": "所有防护栏",
+        "allUsers": "所有用户",
+        "outcomes": {
+          "flagged": "已标记",
+          "error": "错误"
+        },
+        "detectors": {
+          "keywordDetector": "违禁关键词",
+          "topicDetector": "主题",
+          "policyViolation": "策略违规",
+          "toxicity": "毒性",
+          "nsfw": "NSFW",
+          "bias": "偏见",
+          "spongeAttack": "海绵攻击"
+        },
+        "older": "更早的 24 小时",
+        "newer": "更晚的 24 小时",
+        "truncated": "此时间窗口内的防护栏调用次数多于列表显示的数量。",
+        "emptyTitle": "此 24 小时窗口内没有防护栏调用",
+        "emptyDescription": "使用“更早的 {{hours}} 小时”查看更早的防护栏调用。",
+        "emptyBoundDescription": "这已是防护栏调用的最早记录。",
+        "emptyFilteredTitle": "没有符合这些筛选条件的防护栏调用",
+        "emptyFilteredDescription": "清除筛选条件以查看此 24 小时窗口内的所有防护栏调用。",
+        "loadError": "无法加载防护栏调用。",
+        "latencyMs": "{{value}} 毫秒",
+        "latencySeconds": "{{value}} 秒"
+      }
     },
     "usageStats": {
       "inputTokens": "输入词元",

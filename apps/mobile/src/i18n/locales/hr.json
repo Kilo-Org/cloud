@@ -3859,7 +3859,38 @@
       "loadError": "Učitavanje zapisnika zahtjeva nije uspjelo.",
       "permissionDenied": "Zapisnike zahtjeva organizacije mogu čitati samo vlasnik, administrator ili upravitelj naplate. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "ulaz: {{input}} · izlaz: {{output}}",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Zaštitne ograde",
+        "filterGuardrail": "Zaštitna ograda",
+        "allDecisions": "Sve odluke",
+        "allGuardrails": "Sve zaštitne ograde",
+        "allUsers": "Svi korisnici",
+        "outcomes": {
+          "flagged": "Označeno",
+          "error": "Pogreška"
+        },
+        "detectors": {
+          "keywordDetector": "Zabranjene ključne riječi",
+          "topicDetector": "Teme",
+          "policyViolation": "Kršenje pravila",
+          "toxicity": "Toksičnost",
+          "nsfw": "NSFW",
+          "bias": "Pristranost",
+          "spongeAttack": "Sponge napad"
+        },
+        "older": "Starijih 24 sata",
+        "newer": "Novijih 24 sata",
+        "truncated": "Ovaj prozor ima više poziva zaštitnih ograda nego što ih popis prikazuje.",
+        "emptyTitle": "Nema poziva zaštitnih ograda u ovom 24-satnom prozoru",
+        "emptyDescription": "Upotrijebite Starijih {{hours}} sata da biste vidjeli ranije pozive zaštitnih ograda.",
+        "emptyBoundDescription": "Ovo je najdalje u prošlost što pozivi zaštitnih ograda sežu.",
+        "emptyFilteredTitle": "Nema poziva zaštitnih ograda koji odgovaraju ovim filtrima",
+        "emptyFilteredDescription": "Izbrišite filtre da biste vidjeli svaki poziv zaštitne ograde u ovom 24-satnom prozoru.",
+        "loadError": "Nije moguće učitati pozive zaštitnih ograda.",
+        "latencyMs": "{{value}} milisekundi",
+        "latencySeconds": "{{value}} sekundi"
+      }
     },
     "usageStats": {
       "inputTokens": "Ulazni tokeni",

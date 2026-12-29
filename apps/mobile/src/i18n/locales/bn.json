@@ -3791,7 +3791,38 @@
       "loadError": "রিকোয়েস্ট লগ লোড করা যায়নি।",
       "permissionDenied": "শুধুমাত্র সংস্থার মালিক, অ্যাডমিন বা বিলিং ম্যানেজার এর রিকোয়েস্ট লগ দেখতে পারেন। $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ইনপুট · {{output}} আউটপুট",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "গার্ডরেল",
+        "filterGuardrail": "গার্ডরেল",
+        "allDecisions": "সব সিদ্ধান্ত",
+        "allGuardrails": "সব গার্ডরেল",
+        "allUsers": "সব ব্যবহারকারী",
+        "outcomes": {
+          "flagged": "চিহ্নিত",
+          "error": "ত্রুটি"
+        },
+        "detectors": {
+          "keywordDetector": "নিষিদ্ধ কীওয়ার্ড",
+          "topicDetector": "বিষয়সমূহ",
+          "policyViolation": "নীতি লঙ্ঘন",
+          "toxicity": "বিষাক্ততা",
+          "nsfw": "NSFW",
+          "bias": "পক্ষপাত",
+          "spongeAttack": "স্পঞ্জ আক্রমণ"
+        },
+        "older": "আরও আগের 24 ঘণ্টা",
+        "newer": "আরও নতুন 24 ঘণ্টা",
+        "truncated": "এই সময়সীমায় তালিকায় দেখানো সংখ্যার চেয়ে বেশি গার্ডরেল কল রয়েছে।",
+        "emptyTitle": "এই 24-ঘণ্টার সময়সীমায় কোনো গার্ডরেল কল নেই",
+        "emptyDescription": "আগের {{hours}} ঘণ্টা ব্যবহার করে আগের গার্ডরেল কল দেখুন।",
+        "emptyBoundDescription": "গার্ডরেল কল এই সীমার চেয়ে আর পেছনে যায় না।",
+        "emptyFilteredTitle": "এই ফিল্টারগুলোর সঙ্গে কোনো গার্ডরেল কল মিলছে না",
+        "emptyFilteredDescription": "এই 24-ঘণ্টার সময়সীমার সব গার্ডরেল কল দেখতে ফিল্টারগুলো মুছে ফেলুন।",
+        "loadError": "গার্ডরেল কল লোড করা যায়নি।",
+        "latencyMs": "{{value}} মিলিসেকেন্ড",
+        "latencySeconds": "{{value}} সেকেন্ড"
+      }
     },
     "usageStats": {
       "inputTokens": "ইনপুট টোকেন",

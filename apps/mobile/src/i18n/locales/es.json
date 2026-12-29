@@ -3863,7 +3863,38 @@
       "loadError": "No se pudieron cargar los registros de solicitudes.",
       "permissionDenied": "Solo un propietario, administrador o gestor de facturación de la organización puede ver sus registros de solicitudes. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} entrada · {{output}} salida",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Barreras de protección",
+        "filterGuardrail": "Barrera de protección",
+        "allDecisions": "Todas las decisiones",
+        "allGuardrails": "Todas las barreras de protección",
+        "allUsers": "Todos los usuarios",
+        "outcomes": {
+          "flagged": "Marcado",
+          "error": "Error"
+        },
+        "detectors": {
+          "keywordDetector": "Palabras clave prohibidas",
+          "topicDetector": "Temas",
+          "policyViolation": "Violación de política",
+          "toxicity": "Toxicidad",
+          "nsfw": "NSFW",
+          "bias": "Sesgo",
+          "spongeAttack": "Ataque de esponja"
+        },
+        "older": "24 horas anteriores",
+        "newer": "24 horas posteriores",
+        "truncated": "Esta ventana tiene más llamadas a las barreras de protección de las que muestra la lista.",
+        "emptyTitle": "No hay llamadas a las barreras de protección en esta ventana de 24 horas",
+        "emptyDescription": "Usa {{hours}} horas anteriores para ver llamadas anteriores a las barreras de protección.",
+        "emptyBoundDescription": "Este es el punto más lejano al que llegan las llamadas a las barreras de protección.",
+        "emptyFilteredTitle": "No hay llamadas a las barreras de protección que coincidan con estos filtros",
+        "emptyFilteredDescription": "Limpia los filtros para ver todas las llamadas a las barreras de protección en esta ventana de 24 horas.",
+        "loadError": "No se pudieron cargar las llamadas a las barreras de protección.",
+        "latencyMs": "{{value}} milisegundos",
+        "latencySeconds": "{{value}} segundos"
+      }
     },
     "usageStats": {
       "inputTokens": "Tokens de entrada",

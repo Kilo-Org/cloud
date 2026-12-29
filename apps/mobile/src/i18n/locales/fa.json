@@ -3791,7 +3791,38 @@
       "loadError": "بارگذاری گزارش‌های درخواست ناموفق بود.",
       "permissionDenied": "فقط مالک، مدیر یا مدیر صورتحساب سازمان می‌تواند گزارش‌های درخواست آن را ببیند. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ورودی · {{output}} خروجی",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "محافظ‌ها",
+        "filterGuardrail": "محافظ",
+        "allDecisions": "همه تصمیم‌ها",
+        "allGuardrails": "همه محافظ‌ها",
+        "allUsers": "همه کاربران",
+        "outcomes": {
+          "flagged": "علامت‌گذاری‌شده",
+          "error": "خطا"
+        },
+        "detectors": {
+          "keywordDetector": "کلمات کلیدی ممنوع",
+          "topicDetector": "موضوعات",
+          "policyViolation": "نقض سیاست",
+          "toxicity": "سمیت",
+          "nsfw": "NSFW",
+          "bias": "سوگیری",
+          "spongeAttack": "حمله اسفنجی"
+        },
+        "older": "۲۴ ساعت قبل‌تر",
+        "newer": "۲۴ ساعت بعد‌تر",
+        "truncated": "این بازه بیش از آنچه فهرست نشان می‌دهد فراخوانی محافظ دارد.",
+        "emptyTitle": "در این بازه ۲۴ ساعته هیچ فراخوانی محافظی وجود ندارد",
+        "emptyDescription": "برای دیدن فراخوانی‌های محافظ قبلی، از «{{hours}} ساعت قبل‌تر» استفاده کنید.",
+        "emptyBoundDescription": "قدیمی‌تر از این، فراخوانی محافظی وجود ندارد.",
+        "emptyFilteredTitle": "هیچ فراخوانی محافظی با این فیلترها مطابقت ندارد",
+        "emptyFilteredDescription": "فیلترها را پاک کنید تا همه فراخوانی‌های محافظ در این بازه ۲۴ ساعته را ببینید.",
+        "loadError": "بارگذاری فراخوانی‌های محافظ ممکن نشد.",
+        "latencyMs": "{{value}} میلی‌ثانیه",
+        "latencySeconds": "{{value}} ثانیه"
+      }
     },
     "usageStats": {
       "inputTokens": "توکن‌های ورودی",

@@ -3734,7 +3734,38 @@
       "loadError": "Enweghị ike ibudata ndekọ arịrịọ.",
       "permissionDenied": "Naanị onye nwe òtù, onye nchịkwa ma ọ bụ onye njikwa ịgba ụgwọ nwere ike ịgụ ndekọ arịrịọ ya. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} batara · {{output}} pụtara",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Ihe nchebe",
+        "filterGuardrail": "Ihe nchebe",
+        "allDecisions": "Mkpebi niile",
+        "allGuardrails": "Ihe nchebe niile",
+        "allUsers": "Ndị ọrụ niile",
+        "outcomes": {
+          "flagged": "Ekaara akara",
+          "error": "Njehie"
+        },
+        "detectors": {
+          "keywordDetector": "Okwu igodo machibidoro",
+          "topicDetector": "Isiokwu",
+          "policyViolation": "Mmebi amụma",
+          "toxicity": "Nsi",
+          "nsfw": "NSFW",
+          "bias": "Ịwere otu akụkụ",
+          "spongeAttack": "Mwakpo sponge"
+        },
+        "older": "Awa 24 gara aga",
+        "newer": "Awa 24 ọhụrụ",
+        "truncated": "Oge a nwere oku ihe nchebe karịa ka ndepụta na-egosi.",
+        "emptyTitle": "Enweghị oku ihe nchebe na oge awa 24 a",
+        "emptyDescription": "Jiri awa {{hours}} gara aga hụ oku ihe nchebe ndị gara aga.",
+        "emptyBoundDescription": "Nke a bụ ebe kachasị n'azụ nke oku ihe nchebe na-aga.",
+        "emptyFilteredTitle": "Enweghị oku ihe nchebe dabara na nzacha ndị a",
+        "emptyFilteredDescription": "Hichapụ nzacha ndị a ka ị hụ oku ihe nchebe ọ bụla na oge awa 24 a.",
+        "loadError": "Enweghị ike ibubata oku ihe nchebe.",
+        "latencyMs": "{{value}} milisekọnd",
+        "latencySeconds": "{{value}} sekọnd"
+      }
     },
     "usageStats": {
       "inputTokens": "Tokin ntinye",

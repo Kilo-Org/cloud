@@ -3863,7 +3863,38 @@
       "loadError": "לא ניתן לטעון את יומני הבקשות.",
       "permissionDenied": "רק בעלים, מנהל או מנהל חיובים של הארגון יכולים לצפות ביומני הבקשות שלו. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "קלט {{input}} · פלט {{output}}",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "מעקות בטיחות",
+        "filterGuardrail": "מעקה בטיחות",
+        "allDecisions": "כל ההחלטות",
+        "allGuardrails": "כל מעקות הבטיחות",
+        "allUsers": "כל המשתמשים",
+        "outcomes": {
+          "flagged": "מסומן",
+          "error": "שגיאה"
+        },
+        "detectors": {
+          "keywordDetector": "מילות מפתח אסורות",
+          "topicDetector": "נושאים",
+          "policyViolation": "הפרת מדיניות",
+          "toxicity": "רעילות",
+          "nsfw": "NSFW",
+          "bias": "הטיה",
+          "spongeAttack": "התקפת ספוג"
+        },
+        "older": "24 שעות אחורה",
+        "newer": "24 שעות קדימה",
+        "truncated": "בחלון הזה יש יותר קריאות מעקות בטיחות מהמוצג ברשימה.",
+        "emptyTitle": "אין קריאות מעקות בטיחות בחלון של 24 השעות הזה",
+        "emptyDescription": "השתמש ב'{{hours}} שעות אחורה' כדי לראות קריאות מעקות בטיחות מוקדמות יותר.",
+        "emptyBoundDescription": "אין קריאות מעקות בטיחות מוקדמות מזה.",
+        "emptyFilteredTitle": "אין קריאות מעקות בטיחות שתואמות את המסננים האלה",
+        "emptyFilteredDescription": "נקה את המסננים כדי לראות את כל קריאות מעקות הבטיחות בחלון של 24 השעות הזה.",
+        "loadError": "לא ניתן לטעון קריאות מעקות בטיחות.",
+        "latencyMs": "{{value}} מילישניות",
+        "latencySeconds": "{{value}} שניות"
+      }
     },
     "usageStats": {
       "inputTokens": "טוקני קלט",

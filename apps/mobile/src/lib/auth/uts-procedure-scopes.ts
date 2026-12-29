@@ -292,6 +292,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   // kilo-api:organizations.audit.read
   'organizations.auditLogs.list': KILO_API_UTS_SCOPES.organizationsAuditRead,
   'organizations.requestLogs.list': KILO_API_UTS_SCOPES.organizationsAuditRead,
+  'organizations.requestLogs.listEnkryptUsage': KILO_API_UTS_SCOPES.organizationsAuditRead,
   // kilo-api:organizations.billing.read
   'organizations.autoTopUp.getConfig': KILO_API_UTS_SCOPES.organizationsBillingRead,
   'organizations.creditTransactionsPage': KILO_API_UTS_SCOPES.organizationsBillingRead,

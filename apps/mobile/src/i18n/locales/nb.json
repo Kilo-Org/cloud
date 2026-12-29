@@ -3791,7 +3791,38 @@
       "loadError": "Kunne ikke laste inn forespørselslogger.",
       "permissionDenied": "Bare en eier, administrator eller faktureringsansvarlig i organisasjonen kan lese forespørselsloggene. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} inn · {{output}} ut",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Guardrails",
+        "filterGuardrail": "Guardrail",
+        "allDecisions": "Alle avgjørelser",
+        "allGuardrails": "Alle guardrails",
+        "allUsers": "Alle brukere",
+        "outcomes": {
+          "flagged": "Flagget",
+          "error": "Feil"
+        },
+        "detectors": {
+          "keywordDetector": "Forbudte nøkkelord",
+          "topicDetector": "Temaer",
+          "policyViolation": "Policybrudd",
+          "toxicity": "Toksisitet",
+          "nsfw": "NSFW",
+          "bias": "Partiskhet",
+          "spongeAttack": "Svampangrep"
+        },
+        "older": "24 timer eldre",
+        "newer": "24 timer nyere",
+        "truncated": "Dette tidsvinduet har flere guardrail-kall enn listen viser.",
+        "emptyTitle": "Ingen guardrail-kall i dette 24-timersvinduet",
+        "emptyDescription": "Bruk {{hours}} timer eldre for å se tidligere guardrail-kall.",
+        "emptyBoundDescription": "Dette er så langt tilbake guardrail-kallene går.",
+        "emptyFilteredTitle": "Ingen guardrail-kall samsvarer med disse filtrene",
+        "emptyFilteredDescription": "Fjern filtrene for å se alle guardrail-kall i dette 24-timersvinduet.",
+        "loadError": "Kunne ikke laste inn guardrail-kall.",
+        "latencyMs": "{{value}} millisekunder",
+        "latencySeconds": "{{value}} sekunder"
+      }
     },
     "usageStats": {
       "inputTokens": "Inndatatokener",

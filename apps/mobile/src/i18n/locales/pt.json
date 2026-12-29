@@ -3927,7 +3927,38 @@
       "loadError": "Não foi possível carregar os registos de pedidos.",
       "permissionDenied": "Só um proprietário, administrador ou gestor de faturação de uma organização pode consultar os respetivos registos de pedidos. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} de entrada · {{output}} de saída",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Guardrails",
+        "filterGuardrail": "Guardrail",
+        "allDecisions": "Todas as decisões",
+        "allGuardrails": "Todos os guardrails",
+        "allUsers": "Todos os utilizadores",
+        "outcomes": {
+          "flagged": "Sinalizado",
+          "error": "Erro"
+        },
+        "detectors": {
+          "keywordDetector": "Palavras-chave proibidas",
+          "topicDetector": "Tópicos",
+          "policyViolation": "Violação de política",
+          "toxicity": "Toxicidade",
+          "nsfw": "NSFW",
+          "bias": "Viés",
+          "spongeAttack": "Ataque sponge"
+        },
+        "older": "24 horas anteriores",
+        "newer": "24 horas posteriores",
+        "truncated": "Esta janela tem mais chamadas de guardrail do que as apresentadas na lista.",
+        "emptyTitle": "Sem chamadas de guardrail nesta janela de 24 horas",
+        "emptyDescription": "Utilize {{hours}} horas anteriores para ver chamadas de guardrail mais antigas.",
+        "emptyBoundDescription": "Este é o limite mais antigo das chamadas de guardrail.",
+        "emptyFilteredTitle": "Sem chamadas de guardrail correspondentes a estes filtros",
+        "emptyFilteredDescription": "Limpe os filtros para ver todas as chamadas de guardrail nesta janela de 24 horas.",
+        "loadError": "Não foi possível carregar as chamadas de guardrail.",
+        "latencyMs": "{{value}} milissegundos",
+        "latencySeconds": "{{value}} segundos"
+      }
     },
     "usageStats": {
       "inputTokens": "Tokens de entrada",

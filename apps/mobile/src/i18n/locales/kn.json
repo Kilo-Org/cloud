@@ -3791,7 +3791,38 @@
       "loadError": "ವಿನಂತಿ ಲಾಗ್‌ಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.",
       "permissionDenied": "ಸಂಸ್ಥೆಯ ಮಾಲೀಕರು, ನಿರ್ವಾಹಕರು ಅಥವಾ ಬಿಲ್ಲಿಂಗ್ ವ್ಯವಸ್ಥಾಪಕರು ಮಾತ್ರ ಅದರ ವಿನಂತಿ ಲಾಗ್‌ಗಳನ್ನು ಓದಬಹುದು. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ಇನ್‌ಪುಟ್ · {{output}} ಔಟ್‌ಪುಟ್",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "ಗಾರ್ಡ್ರೈಲ್‌ಗಳು",
+        "filterGuardrail": "ಗಾರ್ಡ್ರೈಲ್",
+        "allDecisions": "ಎಲ್ಲಾ ನಿರ್ಧಾರಗಳು",
+        "allGuardrails": "ಎಲ್ಲಾ ಗಾರ್ಡ್ರೈಲ್‌ಗಳು",
+        "allUsers": "ಎಲ್ಲಾ ಬಳಕೆದಾರರು",
+        "outcomes": {
+          "flagged": "ಫ್ಲ್ಯಾಗ್ ಮಾಡಲಾಗಿದೆ",
+          "error": "ದೋಷ"
+        },
+        "detectors": {
+          "keywordDetector": "ನಿಷೇಧಿತ ಕೀವರ್ಡ್‌ಗಳು",
+          "topicDetector": "ವಿಷಯಗಳು",
+          "policyViolation": "ನೀತಿ ಉಲ್ಲಂಘನೆ",
+          "toxicity": "ವಿಷತ್ವ",
+          "nsfw": "NSFW",
+          "bias": "ಪಕ್ಷಪಾತ",
+          "spongeAttack": "ಸ್ಪಾಂಜ್ ದಾಳಿ"
+        },
+        "older": "ಹಳೆಯ 24 ಗಂಟೆಗಳು",
+        "newer": "ಹೊಸ 24 ಗಂಟೆಗಳು",
+        "truncated": "ಈ ವಿಂಡೋದಲ್ಲಿ ಪಟ್ಟಿಯಲ್ಲಿ ತೋರಿಸಲಾಗಿರುವುದಕ್ಕಿಂತ ಹೆಚ್ಚು ಗಾರ್ಡ್ರೈಲ್ ಕರೆಗಳಿವೆ.",
+        "emptyTitle": "ಈ 24-ಗಂಟೆಗಳ ವಿಂಡೋದಲ್ಲಿ ಯಾವುದೇ ಗಾರ್ಡ್ರೈಲ್ ಕರೆಗಳಿಲ್ಲ",
+        "emptyDescription": "ಹಿಂದಿನ ಗಾರ್ಡ್ರೈಲ್ ಕರೆಗಳನ್ನು ನೋಡಲು ಹಳೆಯ {{hours}} ಗಂಟೆಗಳನ್ನು ಬಳಸಿ.",
+        "emptyBoundDescription": "ಗಾರ್ಡ್ರೈಲ್ ಕರೆಗಳು ಇದಕ್ಕಿಂತ ಹಿಂದಕ್ಕೆ ಹೋಗುವುದಿಲ್ಲ.",
+        "emptyFilteredTitle": "ಈ ಫಿಲ್ಟರ್‌ಗಳಿಗೆ ಹೊಂದುವ ಯಾವುದೇ ಗಾರ್ಡ್ರೈಲ್ ಕರೆಗಳಿಲ್ಲ",
+        "emptyFilteredDescription": "ಈ 24-ಗಂಟೆಗಳ ವಿಂಡೋದಲ್ಲಿನ ಎಲ್ಲಾ ಗಾರ್ಡ್ರೈಲ್ ಕರೆಗಳನ್ನು ನೋಡಲು ಫಿಲ್ಟರ್‌ಗಳನ್ನು ತೆರವುಗೊಳಿಸಿ.",
+        "loadError": "ಗಾರ್ಡ್ರೈಲ್ ಕರೆಗಳನ್ನು ಲೋಡ್ ಮಾಡಲಾಗಲಿಲ್ಲ.",
+        "latencyMs": "{{value}} ಮಿಲಿಸೆಕೆಂಡುಗಳು",
+        "latencySeconds": "{{value}} ಸೆಕೆಂಡುಗಳು"
+      }
     },
     "usageStats": {
       "inputTokens": "ಇನ್‌ಪುಟ್ ಟೋಕನ್‌ಗಳು",

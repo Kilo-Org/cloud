@@ -3791,7 +3791,38 @@
       "loadError": "Ezin izan dira eskaeren erregistroak kargatu.",
       "permissionDenied": "Erakunde baten jabeak, administratzaileak edo fakturazio-kudeatzaileak soilik irakur ditzake haren eskaeren erregistroak. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} sarrera · {{output}} irteera",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Guardrail-ak",
+        "filterGuardrail": "Guardrail-a",
+        "allDecisions": "Erabaki guztiak",
+        "allGuardrails": "Guardrail guztiak",
+        "allUsers": "Erabiltzaile guztiak",
+        "outcomes": {
+          "flagged": "Markatua",
+          "error": "Errorea"
+        },
+        "detectors": {
+          "keywordDetector": "Debekatutako gako-hitzak",
+          "topicDetector": "Gaiak",
+          "policyViolation": "Politika-haustea",
+          "toxicity": "Toxikotasuna",
+          "nsfw": "NSFW",
+          "bias": "Alborapena",
+          "spongeAttack": "Sponge erasoa"
+        },
+        "older": "24 ordu zaharragoak",
+        "newer": "24 ordu berriagoak",
+        "truncated": "Leiho honek zerrendan agertzen direnak baino guardrail-dei gehiago ditu.",
+        "emptyTitle": "Ez dago guardrail-deirik 24 orduko leiho honetan",
+        "emptyDescription": "Erabili {{hours}} ordu zaharragoak aurreko guardrail-deiak ikusteko.",
+        "emptyBoundDescription": "Guardrail-deiak gehienez honaino atzera doaz.",
+        "emptyFilteredTitle": "Ez dago iragazki hauekin bat datorren guardrail-deirik",
+        "emptyFilteredDescription": "Garbitu iragazkiak 24 orduko leiho honetako guardrail-dei guztiak ikusteko.",
+        "loadError": "Guardrail-deiak ezin izan dira kargatu.",
+        "latencyMs": "{{value}} milisegundo",
+        "latencySeconds": "{{value}} segundo"
+      }
     },
     "usageStats": {
       "inputTokens": "Sarrerako tokenak",

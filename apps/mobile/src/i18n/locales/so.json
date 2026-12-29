@@ -3791,7 +3791,38 @@
       "loadError": "Lama soo rari karin diiwaannada codsiyada.",
       "permissionDenied": "Kaliya milkiilaha ururka, maamulaha ama maareeyaha biilasha ayaa akhrin kara diiwaannada codsiyada ururka. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} gal · {{output}} bax",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Ilaalooyinka",
+        "filterGuardrail": "Ilaalo",
+        "allDecisions": "Dhammaan go'aannada",
+        "allGuardrails": "Dhammaan ilaalooyinka",
+        "allUsers": "Dhammaan isticmaalayaasha",
+        "outcomes": {
+          "flagged": "La calaamadeeyay",
+          "error": "Khalad"
+        },
+        "detectors": {
+          "keywordDetector": "Erayada furaha ee la mamnuucay",
+          "topicDetector": "Mawduucyada",
+          "policyViolation": "Jebinta siyaasadda",
+          "toxicity": "Hadallada sunta ah",
+          "nsfw": "NSFW",
+          "bias": "Eexda",
+          "spongeAttack": "Weerarka isbuunjiga"
+        },
+        "older": "24 saacadood oo hore",
+        "newer": "24 saacadood oo dambe",
+        "truncated": "Muddadan waxaa ku jira wacitaanno ilaalooyin ah oo ka badan inta liiska lagu muujinayo.",
+        "emptyTitle": "Ma jiraan wacitaanno ilaalooyin ah oo ku jira muddadan 24-saacadood",
+        "emptyDescription": "Isticmaal {{hours}} saacadood oo hore si aad u aragto wacitaannada ilaalooyinka ee hore.",
+        "emptyBoundDescription": "Tan ayaa ah meesha ugu fog ee wacitaannada ilaalooyinka gaaraan.",
+        "emptyFilteredTitle": "Ma jiraan wacitaanno ilaalooyin ah oo u dhigma shaandhooyinkan",
+        "emptyFilteredDescription": "Nadiifi shaandhooyinka si aad u aragto dhammaan wacitaannada ilaalooyinka ee muddadan 24-saacadood.",
+        "loadError": "Ma suurtagelin in la soo dejiyo wacitaannada ilaalooyinka.",
+        "latencyMs": "{{value}} milli ilbiriqsi",
+        "latencySeconds": "{{value}} ilbiriqsi"
+      }
     },
     "usageStats": {
       "inputTokens": "Halbeegyada qoraalka la geliyay",

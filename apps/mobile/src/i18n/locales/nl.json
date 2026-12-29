@@ -3795,7 +3795,38 @@
       "loadError": "Kan verzoeklogboeken niet laden.",
       "permissionDenied": "Alleen een eigenaar, beheerder of factuurbeheerder van de organisatie kan de verzoeklogboeken bekijken. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} in · {{output}} uit",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Vangrails",
+        "filterGuardrail": "Vangrail",
+        "allDecisions": "Alle beslissingen",
+        "allGuardrails": "Alle vangrails",
+        "allUsers": "Alle gebruikers",
+        "outcomes": {
+          "flagged": "Gemarkeerd",
+          "error": "Fout"
+        },
+        "detectors": {
+          "keywordDetector": "Verboden trefwoorden",
+          "topicDetector": "Onderwerpen",
+          "policyViolation": "Beleidsovertreding",
+          "toxicity": "Toxiciteit",
+          "nsfw": "NSFW",
+          "bias": "Vooringenomenheid",
+          "spongeAttack": "Sponsaanval"
+        },
+        "older": "Ouder dan 24 uur",
+        "newer": "Nieuwer dan 24 uur",
+        "truncated": "Dit venster bevat meer vangrailaanroepen dan de lijst weergeeft.",
+        "emptyTitle": "Geen vangrailaanroepen in dit venster van 24 uur",
+        "emptyDescription": "Gebruik Ouder dan {{hours}} uur om eerdere vangrailaanroepen te zien.",
+        "emptyBoundDescription": "Dit is het verst dat vangrailaanroepen teruggaan.",
+        "emptyFilteredTitle": "Geen vangrailaanroepen komen overeen met deze filters",
+        "emptyFilteredDescription": "Wis de filters om alle vangrailaanroepen in dit venster van 24 uur te zien.",
+        "loadError": "Kon vangrailaanroepen niet laden.",
+        "latencyMs": "{{value}} milliseconden",
+        "latencySeconds": "{{value}} seconden"
+      }
     },
     "usageStats": {
       "inputTokens": "Invoertokens",

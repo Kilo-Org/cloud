@@ -3791,7 +3791,38 @@
       "loadError": "Nou pa t ka chaje jounal demann yo.",
       "permissionDenied": "Se sèlman yon pwopriyetè, yon administratè oswa yon responsab faktirasyon nan òganizasyon an ki ka li jounal demann li. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} antre · {{output}} soti",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Baryè sekirite yo",
+        "filterGuardrail": "Baryè sekirite",
+        "allDecisions": "Tout desizyon yo",
+        "allGuardrails": "Tout baryè sekirite yo",
+        "allUsers": "Tout itilizatè yo",
+        "outcomes": {
+          "flagged": "Siyale",
+          "error": "Erè"
+        },
+        "detectors": {
+          "keywordDetector": "Mo kle entèdi yo",
+          "topicDetector": "Sijè yo",
+          "policyViolation": "Vyolasyon politik",
+          "toxicity": "Toksisite",
+          "nsfw": "NSFW",
+          "bias": "Patipri",
+          "spongeAttack": "Atak eponj"
+        },
+        "older": "Pi ansyen 24 èdtan",
+        "newer": "Pi resan 24 èdtan",
+        "truncated": "Fenèt sa a gen plis apèl baryè sekirite pase sa ki parèt nan lis la.",
+        "emptyTitle": "Pa gen apèl baryè sekirite nan fenèt 24 èdtan sa a",
+        "emptyDescription": "Itilize Pi ansyen {{hours}} èdtan pou wè apèl baryè sekirite anvan yo.",
+        "emptyBoundDescription": "Se la apèl baryè sekirite yo rive pi lwen anvan an.",
+        "emptyFilteredTitle": "Pa gen apèl baryè sekirite ki koresponn ak filt sa yo",
+        "emptyFilteredDescription": "Efase filt yo pou wè tout apèl baryè sekirite nan fenèt 24 èdtan sa a.",
+        "loadError": "Pa t ka chaje apèl baryè sekirite yo.",
+        "latencyMs": "{{value}} milisgond",
+        "latencySeconds": "{{value}} segonn"
+      }
     },
     "usageStats": {
       "inputTokens": "Jeton antre",

@@ -3791,7 +3791,38 @@
       "loadError": "अनुरोध लगहरू लोड गर्न सकिएन।",
       "permissionDenied": "संस्थाको मालिक, प्रशासक वा बिलिङ व्यवस्थापकले मात्र यसको अनुरोध लगहरू पढ्न सक्नुहुन्छ। $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} इनपुट · {{output}} आउटपुट",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "गार्डरेलहरू",
+        "filterGuardrail": "गार्डरेल",
+        "allDecisions": "सबै निर्णयहरू",
+        "allGuardrails": "सबै गार्डरेलहरू",
+        "allUsers": "सबै प्रयोगकर्ताहरू",
+        "outcomes": {
+          "flagged": "फ्ल्याग गरिएको",
+          "error": "त्रुटि"
+        },
+        "detectors": {
+          "keywordDetector": "प्रतिबन्धित कुञ्जी शब्दहरू",
+          "topicDetector": "विषयहरू",
+          "policyViolation": "नीति उल्लङ्घन",
+          "toxicity": "विषाक्तता",
+          "nsfw": "NSFW",
+          "bias": "पक्षपात",
+          "spongeAttack": "स्पन्ज आक्रमण"
+        },
+        "older": "पुरानो २४ घण्टा",
+        "newer": "नयाँ २४ घण्टा",
+        "truncated": "यस विन्डोमा सूचीले देखाएभन्दा बढी गार्डरेल कलहरू छन्।",
+        "emptyTitle": "यस २४ घण्टाको विन्डोमा कुनै गार्डरेल कलहरू छैनन्",
+        "emptyDescription": "अघिल्ला गार्डरेल कलहरू हेर्न पुरानो {{hours}} घण्टा प्रयोग गर्नुहोस्।",
+        "emptyBoundDescription": "गार्डरेल कलहरू यसभन्दा पछाडि जान्दैनन्।",
+        "emptyFilteredTitle": "यी फिल्टरहरूसँग कुनै गार्डरेल कलहरू मेल खाँदैनन्",
+        "emptyFilteredDescription": "यस २४ घण्टाको विन्डोमा सबै गार्डरेल कलहरू हेर्न फिल्टरहरू हटाउनुहोस्।",
+        "loadError": "गार्डरेल कलहरू लोड गर्न सकिएन।",
+        "latencyMs": "{{value}} मिलिसेकेन्ड",
+        "latencySeconds": "{{value}} सेकेन्ड"
+      }
     },
     "usageStats": {
       "inputTokens": "इनपुट टोकनहरू",

@@ -3859,7 +3859,38 @@
       "loadError": "Učitavanje zapisnika zahtjeva nije uspjelo.",
       "permissionDenied": "Zapisnike zahtjeva organizacije mogu čitati samo njen vlasnik, administrator ili menadžer za naplatu. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "Ulaz: {{input}} · Izlaz: {{output}}",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Zaštitne barijere",
+        "filterGuardrail": "Zaštitna barijera",
+        "allDecisions": "Sve odluke",
+        "allGuardrails": "Sve zaštitne barijere",
+        "allUsers": "Svi korisnici",
+        "outcomes": {
+          "flagged": "Označeno",
+          "error": "Greška"
+        },
+        "detectors": {
+          "keywordDetector": "Zabranjene ključne riječi",
+          "topicDetector": "Teme",
+          "policyViolation": "Kršenje politike",
+          "toxicity": "Toksičnost",
+          "nsfw": "NSFW",
+          "bias": "Pristrasnost",
+          "spongeAttack": "Napad sunđerom"
+        },
+        "older": "Starije 24 sata",
+        "newer": "Novije 24 sata",
+        "truncated": "Ovaj prozor ima više poziva zaštitnih barijera nego što ih lista prikazuje.",
+        "emptyTitle": "Nema poziva zaštitnih barijera u ovom 24-satnom prozoru",
+        "emptyDescription": "Koristite Starije {{hours}} sata da biste vidjeli ranije pozive zaštitnih barijera.",
+        "emptyBoundDescription": "Ovo je najdalje dokle sežu pozivi zaštitnih barijera.",
+        "emptyFilteredTitle": "Nema poziva zaštitnih barijera koji odgovaraju ovim filterima",
+        "emptyFilteredDescription": "Obrišite filtere da vidite sve pozive zaštitnih barijera u ovom 24-satnom prozoru.",
+        "loadError": "Nije moguće učitati pozive zaštitnih barijera.",
+        "latencyMs": "{{value}} milisekundi",
+        "latencySeconds": "{{value}} sekundi"
+      }
     },
     "usageStats": {
       "inputTokens": "Ulazni tokeni",

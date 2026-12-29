@@ -3791,7 +3791,38 @@
       "loadError": "રિક્વેસ્ટ લૉગ લોડ કરી શકાયા નહીં.",
       "permissionDenied": "સંસ્થાના રિક્વેસ્ટ લૉગ ફક્ત તેના માલિક, એડમિન અથવા બિલિંગ મેનેજર જ જોઈ શકે છે. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ઇનપુટ · {{output}} આઉટપુટ",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "ગાર્ડરેલ્સ",
+        "filterGuardrail": "ગાર્ડરેલ",
+        "allDecisions": "બધા નિર્ણયો",
+        "allGuardrails": "બધા ગાર્ડરેલ્સ",
+        "allUsers": "બધા વપરાશકર્તાઓ",
+        "outcomes": {
+          "flagged": "ફ્લેગ કરેલું",
+          "error": "ભૂલ"
+        },
+        "detectors": {
+          "keywordDetector": "પ્રતિબંધિત કીવર્ડ્સ",
+          "topicDetector": "વિષયો",
+          "policyViolation": "નીતિ ઉલ્લંઘન",
+          "toxicity": "ટોક્સિસિટી",
+          "nsfw": "NSFW",
+          "bias": "પૂર્વગ્રહ",
+          "spongeAttack": "સ્પોન્જ હુમલો"
+        },
+        "older": "જૂના 24 કલાક",
+        "newer": "નવા 24 કલાક",
+        "truncated": "આ સમયગાળામાં યાદીમાં બતાવ્યા છે તેના કરતાં વધુ ગાર્ડરેલ કોલ છે.",
+        "emptyTitle": "આ 24 કલાકના સમયગાળામાં કોઈ ગાર્ડરેલ કોલ નથી",
+        "emptyDescription": "અગાઉના ગાર્ડરેલ કોલ જોવા માટે જૂના {{hours}} કલાકનો ઉપયોગ કરો.",
+        "emptyBoundDescription": "ગાર્ડરેલ કોલ આટલા પાછળ સુધી જ જાય છે.",
+        "emptyFilteredTitle": "આ ફિલ્ટર્સ સાથે કોઈ ગાર્ડરેલ કોલ મેળ ખાતો નથી",
+        "emptyFilteredDescription": "આ 24 કલાકના સમયગાળામાં દરેક ગાર્ડરેલ કોલ જોવા માટે ફિલ્ટર્સ સાફ કરો.",
+        "loadError": "ગાર્ડરેલ કોલ લોડ કરી શકાયા નથી.",
+        "latencyMs": "{{value}} મિલિસેકન્ડ",
+        "latencySeconds": "{{value}} સેકન્ડ"
+      }
     },
     "usageStats": {
       "inputTokens": "ઇનપુટ ટોકન",

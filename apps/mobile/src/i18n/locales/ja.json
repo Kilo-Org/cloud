@@ -3734,7 +3734,38 @@
       "loadError": "リクエストログを読み込めませんでした。",
       "permissionDenied": "リクエストログを閲覧できるのは、組織のオーナー、管理者、または請求管理者のみです。 $t(organization.boundary.accessDeniedDescription)",
       "tokens": "入力 {{input}} · 出力 {{output}}",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "ガードレール",
+        "filterGuardrail": "ガードレール",
+        "allDecisions": "すべての判定",
+        "allGuardrails": "すべてのガードレール",
+        "allUsers": "すべてのユーザー",
+        "outcomes": {
+          "flagged": "フラグ付け済み",
+          "error": "エラー"
+        },
+        "detectors": {
+          "keywordDetector": "禁止キーワード",
+          "topicDetector": "トピック",
+          "policyViolation": "ポリシー違反",
+          "toxicity": "有害性",
+          "nsfw": "NSFW",
+          "bias": "バイアス",
+          "spongeAttack": "スポンジ攻撃"
+        },
+        "older": "前の24時間",
+        "newer": "次の24時間",
+        "truncated": "このウィンドウには、リストに表示されるよりも多くのガードレール呼び出しがあります。",
+        "emptyTitle": "この24時間のウィンドウにガードレール呼び出しはありません",
+        "emptyDescription": "前の{{hours}}時間を使用して、以前のガードレール呼び出しを表示します。",
+        "emptyBoundDescription": "これ以上過去のガードレール呼び出しはありません。",
+        "emptyFilteredTitle": "これらのフィルターに一致するガードレール呼び出しはありません",
+        "emptyFilteredDescription": "フィルターをクリアして、この24時間のウィンドウのすべてのガードレール呼び出しを表示します。",
+        "loadError": "ガードレール呼び出しを読み込めませんでした。",
+        "latencyMs": "{{value}} ミリ秒",
+        "latencySeconds": "{{value}} 秒"
+      }
     },
     "usageStats": {
       "inputTokens": "入力トークン",

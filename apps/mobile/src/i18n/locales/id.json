@@ -3736,7 +3736,38 @@
       "loadError": "Tidak dapat memuat log permintaan.",
       "permissionDenied": "Hanya pemilik, admin, atau manajer penagihan organisasi yang dapat membaca log permintaannya. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} masuk · {{output}} keluar",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Pengaman",
+        "filterGuardrail": "Pengaman",
+        "allDecisions": "Semua keputusan",
+        "allGuardrails": "Semua pengaman",
+        "allUsers": "Semua pengguna",
+        "outcomes": {
+          "flagged": "Ditandai",
+          "error": "Kesalahan"
+        },
+        "detectors": {
+          "keywordDetector": "Kata kunci terlarang",
+          "topicDetector": "Topik",
+          "policyViolation": "Pelanggaran kebijakan",
+          "toxicity": "Toksisitas",
+          "nsfw": "NSFW",
+          "bias": "Keberpihakan",
+          "spongeAttack": "Serangan sponge"
+        },
+        "older": "24 jam lebih lama",
+        "newer": "24 jam lebih baru",
+        "truncated": "Rentang waktu ini memiliki lebih banyak panggilan pengaman daripada yang ditampilkan dalam daftar.",
+        "emptyTitle": "Tidak ada panggilan pengaman dalam rentang waktu 24 jam ini",
+        "emptyDescription": "Gunakan {{hours}} jam lebih lama untuk melihat panggilan pengaman sebelumnya.",
+        "emptyBoundDescription": "Ini adalah titik terjauh ke belakang untuk panggilan pengaman.",
+        "emptyFilteredTitle": "Tidak ada panggilan pengaman yang cocok dengan filter ini",
+        "emptyFilteredDescription": "Hapus filter untuk melihat setiap panggilan pengaman dalam rentang waktu 24 jam ini.",
+        "loadError": "Tidak dapat memuat panggilan pengaman.",
+        "latencyMs": "{{value}} milidetik",
+        "latencySeconds": "{{value}} detik"
+      }
     },
     "usageStats": {
       "inputTokens": "Token masukan",

@@ -19,6 +19,15 @@ export const HOUR_MS = 60 * 60 * 1000;
 export const WINDOW_MS = REQUEST_LOGS_WINDOW_HOURS * HOUR_MS;
 
 /**
+ * The window the guardrail usage procedure lists: the 24 hours before
+ * `startTime`, matching the server's `withinEnkryptUsageWindow` interval.
+ */
+export const ENKRYPT_USAGE_WINDOW_HOURS = 24;
+
+/** One guardrail usage window in milliseconds: 24 hours, matching the server. */
+export const ENKRYPT_WINDOW_MS = ENKRYPT_USAGE_WINDOW_HOURS * HOUR_MS;
+
+/**
  * The procedure refuses a start time more than
  * `REQUEST_LOGS_START_TIME_MAX_AGE_DAYS` before its own clock, which runs
  * later than this screen's mount-time anchor. The stepper keeps an hour of

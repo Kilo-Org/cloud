@@ -3791,7 +3791,38 @@
       "loadError": "Galmeewwan gaaffii fe'uun hin danda'amne.",
       "permissionDenied": "Galmeewwan gaaffii dhaabbataa kan dubbisuu danda'an abbaa dhaabbataa, bulchaa ykn bulchaa kaffaltii qofa. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} seene · {{output}} ba'e",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Daangaa nageenyaa",
+        "filterGuardrail": "Daangaa nageenyaa",
+        "allDecisions": "Murtoowwan hunda",
+        "allGuardrails": "Daangaa nageenyaa hunda",
+        "allUsers": "Fayyadattoota hunda",
+        "outcomes": {
+          "flagged": "Mallateessame",
+          "error": "Dogoggora"
+        },
+        "detectors": {
+          "keywordDetector": "Jechoota ijoo dhorkaman",
+          "topicDetector": "Mata dureewwan",
+          "policyViolation": "Imaammata sarbuu",
+          "toxicity": "Summummaa",
+          "nsfw": "NSFW",
+          "bias": "Baayaasii",
+          "spongeAttack": "Weerara ispoojii"
+        },
+        "older": "Sa'aatii 24 kan duraa",
+        "newer": "Sa'aatii 24 kan itti aanu",
+        "truncated": "Tarree kana irratti agarsiifame caalaa waamichaawwan daangaa nageenyaa yeroo kana keessatti jira.",
+        "emptyTitle": "Waamichaawwan daangaa nageenyaa sa'aatii 24 kana keessatti hin jiran",
+        "emptyDescription": "Waamichaawwan daangaa nageenyaa durii arguuuf sa'aatii {{hours}} kan duraa fayyadamaa.",
+        "emptyBoundDescription": "Waamichaawwan daangaa nageenyaa kana caalaa durii hin jiran.",
+        "emptyFilteredTitle": "Waamichaawwan daangaa nageenyaa filtaroota kana waliin hin argamne",
+        "emptyFilteredDescription": "Waamichaawwan daangaa nageenyaa hunda sa'aatii 24 kana keessatti arguuuf filtaroota qulleessaa.",
+        "loadError": "Waamichaawwan daangaa nageenyaa fe'uu hin dandeenye.",
+        "latencyMs": "{{value}} millisekondii",
+        "latencySeconds": "{{value}} sekondii"
+      }
     },
     "usageStats": {
       "inputTokens": "Tookanoota galtee",

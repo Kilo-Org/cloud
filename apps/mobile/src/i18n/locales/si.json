@@ -3791,7 +3791,38 @@
       "loadError": "ඉල්ලීම් ලොග පූරණය කළ නොහැකි විය.",
       "permissionDenied": "සංවිධානයක ඉල්ලීම් ලොග කියවිය හැක්කේ එහි හිමිකරුට, පරිපාලකට හෝ බිල්පත් කළමනාකරුට පමණි. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "ආදාන {{input}} · ප්‍රතිදාන {{output}}",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "ආරක්ෂක වැටි",
+        "filterGuardrail": "ආරක්ෂක වැට",
+        "allDecisions": "සියලු තීරණ",
+        "allGuardrails": "සියලු ආරක්ෂක වැටි",
+        "allUsers": "සියලු පරිශීලකයින්",
+        "outcomes": {
+          "flagged": "සලකුණු කරන ලදී",
+          "error": "දෝෂය"
+        },
+        "detectors": {
+          "keywordDetector": "තහනම් කළ මූල වචන",
+          "topicDetector": "මාතෘකා",
+          "policyViolation": "ප්‍රතිපත්ති උල්ලංඝනය",
+          "toxicity": "විෂ සහිත බව",
+          "nsfw": "NSFW අන්තර්ගතය",
+          "bias": "පක්ෂපාතීත්වය",
+          "spongeAttack": "ස්පොන්ජ් ප්‍රහාරය"
+        },
+        "older": "පැරණි පැය 24",
+        "newer": "අලුත් පැය 24",
+        "truncated": "මෙම කාල පරාසය තුළ ලැයිස්තුවේ දැක්වෙන ප්‍රමාණයට වඩා ආරක්ෂක වැට ඇමතුම් තිබේ.",
+        "emptyTitle": "මෙම පැය 24 කාල පරාසය තුළ ආරක්ෂක වැට ඇමතුම් නැත",
+        "emptyDescription": "පෙර ආරක්ෂක වැට ඇමතුම් බැලීමට පැරණි පැය {{hours}} භාවිත කරන්න.",
+        "emptyBoundDescription": "ආරක්ෂක වැට ඇමතුම් පැරණියටම යන්නේ මෙතෙක් පමණි.",
+        "emptyFilteredTitle": "මෙම පෙරහන්වලට ගැලපෙන ආරක්ෂක වැට ඇමතුම් නැත",
+        "emptyFilteredDescription": "මෙම පැය 24 කාල පරාසය තුළ සෑම ආරක්ෂක වැට ඇමතුමක්ම බැලීමට පෙරහන් ඉවත් කරන්න.",
+        "loadError": "ආරක්ෂක වැට ඇමතුම් පූරණය කිරීමට නොහැකි විය.",
+        "latencyMs": "{{value}} මිලි තත්පර",
+        "latencySeconds": "{{value}} තත්පර"
+      }
     },
     "usageStats": {
       "inputTokens": "ආදාන ටෝකන",

@@ -3931,7 +3931,38 @@
       "loadError": "Não foi possível carregar os registros de solicitações.",
       "permissionDenied": "Somente proprietários, administradores ou gerentes de cobrança de uma organização podem ver os registros de solicitações dela. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} de entrada · {{output}} de saída",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Proteções",
+        "filterGuardrail": "Proteção",
+        "allDecisions": "Todas as decisões",
+        "allGuardrails": "Todas as proteções",
+        "allUsers": "Todos os usuários",
+        "outcomes": {
+          "flagged": "Sinalizado",
+          "error": "Erro"
+        },
+        "detectors": {
+          "keywordDetector": "Palavras-chave banidas",
+          "topicDetector": "Tópicos",
+          "policyViolation": "Violação de política",
+          "toxicity": "Toxicidade",
+          "nsfw": "Conteúdo impróprio",
+          "bias": "Viés",
+          "spongeAttack": "Ataque sponge"
+        },
+        "older": "24 horas anteriores",
+        "newer": "24 horas seguintes",
+        "truncated": "Esta janela tem mais chamadas de proteção do que a lista mostra.",
+        "emptyTitle": "Nenhuma chamada de proteção nesta janela de 24 horas",
+        "emptyDescription": "Use as {{hours}} horas anteriores para ver chamadas de proteção mais antigas.",
+        "emptyBoundDescription": "Este é o ponto mais distante das chamadas de proteção.",
+        "emptyFilteredTitle": "Nenhuma chamada de proteção corresponde a estes filtros",
+        "emptyFilteredDescription": "Limpe os filtros para ver todas as chamadas de proteção nesta janela de 24 horas.",
+        "loadError": "Não foi possível carregar as chamadas de proteção.",
+        "latencyMs": "{{value}} milissegundos",
+        "latencySeconds": "{{value}} segundos"
+      }
     },
     "usageStats": {
       "inputTokens": "Tokens de entrada",

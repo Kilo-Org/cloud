@@ -3791,7 +3791,38 @@
       "loadError": "ਬੇਨਤੀ ਲੌਗ ਲੋਡ ਨਹੀਂ ਹੋ ਸਕੇ।",
       "permissionDenied": "ਸੰਸਥਾ ਦੇ ਬੇਨਤੀ ਲੌਗ ਸਿਰਫ਼ ਉਸਦਾ ਮਾਲਕ, ਐਡਮਿਨ ਜਾਂ ਬਿਲਿੰਗ ਮੈਨੇਜਰ ਹੀ ਪੜ੍ਹ ਸਕਦਾ ਹੈ। $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ਇਨਪੁੱਟ · {{output}} ਆਉਟਪੁੱਟ",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "ਗਾਰਡਰੇਲ",
+        "filterGuardrail": "ਗਾਰਡਰੇਲ",
+        "allDecisions": "ਸਾਰੇ ਫੈਸਲੇ",
+        "allGuardrails": "ਸਾਰੇ ਗਾਰਡਰੇਲ",
+        "allUsers": "ਸਾਰੇ ਉਪਭੋਗਤਾ",
+        "outcomes": {
+          "flagged": "ਫਲੈਗ ਕੀਤਾ ਗਿਆ",
+          "error": "ਗਲਤੀ"
+        },
+        "detectors": {
+          "keywordDetector": "ਪਾਬੰਦੀਸ਼ੁਦਾ ਕੀਵਰਡ",
+          "topicDetector": "ਵਿਸ਼ੇ",
+          "policyViolation": "ਪਾਲਿਸੀ ਉਲੰਘਣਾ",
+          "toxicity": "ਜ਼ਹਿਰੀਲਾਪਨ",
+          "nsfw": "NSFW",
+          "bias": "ਪੱਖਪਾਤ",
+          "spongeAttack": "ਸਪੰਜ ਹਮਲਾ"
+        },
+        "older": "ਪੁਰਾਣੇ 24 ਘੰਟੇ",
+        "newer": "ਨਵੇਂ 24 ਘੰਟੇ",
+        "truncated": "ਇਸ ਵਿੰਡੋ ਵਿੱਚ ਗਾਰਡਰੇਲ ਕਾਲਾਂ ਸੂਚੀ ਵਿੱਚ ਦਿਖਾਈਆਂ ਗਈਆਂ ਨਾਲੋਂ ਵੱਧ ਹਨ।",
+        "emptyTitle": "ਇਸ 24-ਘੰਟੇ ਵਾਲੀ ਵਿੰਡੋ ਵਿੱਚ ਕੋਈ ਗਾਰਡਰੇਲ ਕਾਲ ਨਹੀਂ",
+        "emptyDescription": "ਪਿਛਲੀਆਂ ਗਾਰਡਰੇਲ ਕਾਲਾਂ ਵੇਖਣ ਲਈ ਪੁਰਾਣੇ {{hours}} ਘੰਟੇ ਦੀ ਵਰਤੋਂ ਕਰੋ।",
+        "emptyBoundDescription": "ਗਾਰਡਰੇਲ ਕਾਲਾਂ ਇੱਥੋਂ ਪਿੱਛੇ ਨਹੀਂ ਜਾਂਦੀਆਂ।",
+        "emptyFilteredTitle": "ਇਨ੍ਹਾਂ ਫਿਲਟਰਾਂ ਨਾਲ ਕੋਈ ਗਾਰਡਰੇਲ ਕਾਲ ਮੇਲ ਨਹੀਂ ਖਾਂਦੀ",
+        "emptyFilteredDescription": "ਇਸ 24-ਘੰਟੇ ਵਾਲੀ ਵਿੰਡੋ ਵਿੱਚ ਹਰ ਗਾਰਡਰੇਲ ਕਾਲ ਵੇਖਣ ਲਈ ਫਿਲਟਰ ਸਾਫ਼ ਕਰੋ।",
+        "loadError": "ਗਾਰਡਰੇਲ ਕਾਲਾਂ ਲੋਡ ਨਹੀਂ ਹੋ ਸਕੀਆਂ।",
+        "latencyMs": "{{value}} ਮਿਲੀਸਕਿੰਟ",
+        "latencySeconds": "{{value}} ਸਕਿੰਟ"
+      }
     },
     "usageStats": {
       "inputTokens": "ਇਨਪੁੱਟ ਟੋਕਨ",

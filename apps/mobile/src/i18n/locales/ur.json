@@ -3791,7 +3791,38 @@
       "loadError": "درخواست لاگز لوڈ نہیں ہو سکے۔",
       "permissionDenied": "صرف تنظیم کا مالک، منتظم یا بلنگ مینیجر ہی اس کے درخواست لاگز دیکھ سکتا ہے۔ $t(organization.boundary.accessDeniedDescription)",
       "tokens": "ان پٹ {{input}} · آؤٹ پٹ {{output}}",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "گارڈ ریلز",
+        "filterGuardrail": "گارڈ ریل",
+        "allDecisions": "تمام فیصلے",
+        "allGuardrails": "تمام گارڈ ریلز",
+        "allUsers": "تمام صارفین",
+        "outcomes": {
+          "flagged": "فلیگ شدہ",
+          "error": "خرابی"
+        },
+        "detectors": {
+          "keywordDetector": "ممنوعہ کلیدی الفاظ",
+          "topicDetector": "موضوعات",
+          "policyViolation": "پالیسی کی خلاف ورزی",
+          "toxicity": "زہریلا پن",
+          "nsfw": "NSFW",
+          "bias": "تعصب",
+          "spongeAttack": "اسپنج حملہ"
+        },
+        "older": "پرانے 24 گھنٹے",
+        "newer": "نئے 24 گھنٹے",
+        "truncated": "اس ونڈو میں گارڈ ریل کالز فہرست میں دکھائی گئی تعداد سے زیادہ ہیں۔",
+        "emptyTitle": "اس 24 گھنٹے کی ونڈو میں کوئی گارڈ ریل کال نہیں",
+        "emptyDescription": "پہلے کی گارڈ ریل کالز دیکھنے کے لیے پرانے {{hours}} گھنٹے استعمال کریں۔",
+        "emptyBoundDescription": "گارڈ ریل کالز اس سے زیادہ پیچھے دستیاب نہیں ہیں۔",
+        "emptyFilteredTitle": "کوئی گارڈ ریل کال ان فلٹرز سے مماثل نہیں",
+        "emptyFilteredDescription": "اس 24 گھنٹے کی ونڈو میں ہر گارڈ ریل کال دیکھنے کے لیے فلٹرز صاف کریں۔",
+        "loadError": "گارڈ ریل کالز لوڈ نہیں ہو سکیں۔",
+        "latencyMs": "{{value}} ملی سیکنڈ",
+        "latencySeconds": "{{value}} سیکنڈ"
+      }
     },
     "usageStats": {
       "inputTokens": "ان پٹ ٹوکن",

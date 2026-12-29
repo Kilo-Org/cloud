@@ -3791,7 +3791,38 @@
       "loadError": "Tsy afaka nampiditra ny rakitry ny fangatahana.",
       "permissionDenied": "Ny tompon'ny fikambanana, ny mpitantana na ny mpitantana ny faktiora ihany no afaka mamaky ny rakitry ny fangatahana. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} miditra · {{output}} mivoaka",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Fiarovana",
+        "filterGuardrail": "Fiarovana",
+        "allDecisions": "Fanapahan-kevitra rehetra",
+        "allGuardrails": "Fiarovana rehetra",
+        "allUsers": "Mpampiasa rehetra",
+        "outcomes": {
+          "flagged": "Voamarika",
+          "error": "Hadisoana"
+        },
+        "detectors": {
+          "keywordDetector": "Teny voarara",
+          "topicDetector": "Lohahevitra",
+          "policyViolation": "Fandikana fitsipika",
+          "toxicity": "Poizina",
+          "nsfw": "Tsy azo antoka amin'ny asa",
+          "bias": "Fitongilanana",
+          "spongeAttack": "Fanafihana sponjy"
+        },
+        "older": "Taloha kokoa 24 ora",
+        "newer": "Vaovao kokoa 24 ora",
+        "truncated": "Ity varavarankely ity dia manana antso fiarovana mihoatra noho ny asehon'ny lisitra.",
+        "emptyTitle": "Tsy misy antso fiarovana amin'ity varavarankely 24 ora ity",
+        "emptyDescription": "Mampiasa Taloha kokoa {{hours}} ora hahita antso fiarovana taloha kokoa.",
+        "emptyBoundDescription": "Tsy mihoatra lavitra noho izany ny antso fiarovana.",
+        "emptyFilteredTitle": "Tsy misy antso fiarovana mifanaraka amin'ireto sivana ireto",
+        "emptyFilteredDescription": "Diovy ny sivana hahita ny antso fiarovana rehetra amin'ity varavarankely 24 ora ity.",
+        "loadError": "Tsy afaka nampiditra ny antso fiarovana.",
+        "latencyMs": "{{value}} milisegondra",
+        "latencySeconds": "{{value}} segondra"
+      }
     },
     "usageStats": {
       "inputTokens": "Sombin-tsoratra miditra",

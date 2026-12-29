@@ -3791,7 +3791,38 @@
       "loadError": "Pyyntölokien lataaminen epäonnistui.",
       "permissionDenied": "Vain organisaation omistaja, ylläpitäjä tai laskutusvastaava voi lukea organisaation pyyntölokeja. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} sisään · {{output}} ulos",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Suojakaiteet",
+        "filterGuardrail": "Suojakaide",
+        "allDecisions": "Kaikki päätökset",
+        "allGuardrails": "Kaikki suojakaiteet",
+        "allUsers": "Kaikki käyttäjät",
+        "outcomes": {
+          "flagged": "Merkitty",
+          "error": "Virhe"
+        },
+        "detectors": {
+          "keywordDetector": "Kielletyt avainsanat",
+          "topicDetector": "Aiheet",
+          "policyViolation": "Käytäntörikkomus",
+          "toxicity": "Toksisuus",
+          "nsfw": "NSFW",
+          "bias": "Vinouma",
+          "spongeAttack": "Sienihyökkäys"
+        },
+        "older": "Vanhemmat 24 tuntia",
+        "newer": "Uudemmat 24 tuntia",
+        "truncated": "Tällä aikavälillä on enemmän suojakaidekutsuja kuin luettelossa näkyy.",
+        "emptyTitle": "Ei suojakaidekutsuja tällä 24 tunnin aikavälillä",
+        "emptyDescription": "Katso aiempia suojakaidekutsuja valitsemalla Vanhemmat {{hours}} tuntia.",
+        "emptyBoundDescription": "Tämä on kaukaisin kohta, johon suojakaidekutsut ulottuvat.",
+        "emptyFilteredTitle": "Mikään suojakaidekutsu ei vastaa näitä suodattimia",
+        "emptyFilteredDescription": "Tyhjennä suodattimet nähdäksesi kaikki suojakaidekutsut tällä 24 tunnin aikavälillä.",
+        "loadError": "Suojakaidekutsuja ei voitu ladata.",
+        "latencyMs": "{{value}} millisekuntia",
+        "latencySeconds": "{{value}} sekuntia"
+      }
     },
     "usageStats": {
       "inputTokens": "Syötetokenit",

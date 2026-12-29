@@ -3791,7 +3791,38 @@
       "loadError": "Ekki tókst að sækja beiðnaskrár.",
       "permissionDenied": "Aðeins eigandi, stjórnandi eða innheimtustjóri félags getur lesið beiðnaskrár þess. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} inn · {{output}} út",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Öryggisgrindur",
+        "filterGuardrail": "Öryggisgrind",
+        "allDecisions": "Allar ákvarðanir",
+        "allGuardrails": "Allar öryggisgrindur",
+        "allUsers": "Allir notendur",
+        "outcomes": {
+          "flagged": "Merkt",
+          "error": "Villa"
+        },
+        "detectors": {
+          "keywordDetector": "Bönnuð lykilorð",
+          "topicDetector": "Efni",
+          "policyViolation": "Brot á stefnu",
+          "toxicity": "Eitrað efni",
+          "nsfw": "NSFW",
+          "bias": "Hlutdrægni",
+          "spongeAttack": "Svampárás"
+        },
+        "older": "Eldri 24 klukkustundir",
+        "newer": "Nýrri 24 klukkustundir",
+        "truncated": "Þetta tímabil hefur fleiri köll til öryggisgrinda en listinn sýnir.",
+        "emptyTitle": "Engin köll til öryggisgrinda í þessu 24 klukkustunda tímabili",
+        "emptyDescription": "Notaðu Eldri {{hours}} klukkustundir til að sjá fyrri köll til öryggisgrinda.",
+        "emptyBoundDescription": "Þetta er eins langt aftur og köll til öryggisgrinda ná.",
+        "emptyFilteredTitle": "Engin köll til öryggisgrinda passa við þessi síuskilyrði",
+        "emptyFilteredDescription": "Hreinsaðu síuskilyrðin til að sjá öll köll til öryggisgrinda í þessu 24 klukkustunda tímabili.",
+        "loadError": "Ekki tókst að hlaða köll til öryggisgrinda.",
+        "latencyMs": "{{value}} millisekúndur",
+        "latencySeconds": "{{value}} sekúndur"
+      }
     },
     "usageStats": {
       "inputTokens": "Inntakstókar",

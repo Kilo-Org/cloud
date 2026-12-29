@@ -3791,7 +3791,38 @@
       "loadError": "Kon nie versoeklogs laai nie.",
       "permissionDenied": "Slegs 'n organisasie-eienaar, -administrateur of -faktureringsbestuurder kan die organisasie se versoeklogs lees. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} in · {{output}} uit",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Guardrails",
+        "filterGuardrail": "Guardrail",
+        "allDecisions": "Alle besluite",
+        "allGuardrails": "Alle guardrails",
+        "allUsers": "Alle gebruikers",
+        "outcomes": {
+          "flagged": "Gemerk",
+          "error": "Fout"
+        },
+        "detectors": {
+          "keywordDetector": "Verbanne sleutelwoorde",
+          "topicDetector": "Onderwerpe",
+          "policyViolation": "Beleidsoortreding",
+          "toxicity": "Toksisiteit",
+          "nsfw": "NSFW",
+          "bias": "Vooroordeel",
+          "spongeAttack": "Sponsaanval"
+        },
+        "older": "Ouer 24 uur",
+        "newer": "Nuwer 24 uur",
+        "truncated": "Hierdie venster het meer guardrail-oproepe as wat die lys wys.",
+        "emptyTitle": "Geen guardrail-oproepe in hierdie 24-uur-venster nie",
+        "emptyDescription": "Gebruik Ouer {{hours}} uur om vroeëre guardrail-oproepe te sien.",
+        "emptyBoundDescription": "Dit is so ver terug as wat guardrail-oproepe gaan.",
+        "emptyFilteredTitle": "Geen guardrail-oproepe stem ooreen met hierdie filters nie",
+        "emptyFilteredDescription": "Wis filters om elke guardrail-oproep in hierdie 24-uur-venster te sien.",
+        "loadError": "Kon nie guardrail-oproepe laai nie.",
+        "latencyMs": "{{value}} millisekondes",
+        "latencySeconds": "{{value}} sekondes"
+      }
     },
     "usageStats": {
       "inputTokens": "Invoertekens",

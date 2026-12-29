@@ -3995,7 +3995,38 @@
       "loadError": "Ma setgħux jitgħabbew ir-reġistri tat-talbiet.",
       "permissionDenied": "Ir-reġistri tat-talbiet jista' jaqrahom biss sid, amministratur jew maniġer tal-ħlasijiet tal-organizzazzjoni. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} dħul · {{output}} ħruġ",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Il-guardrails",
+        "filterGuardrail": "Il-guardrail",
+        "allDecisions": "Id-deċiżjonijiet kollha",
+        "allGuardrails": "Il-guardrails kollha",
+        "allUsers": "L-utenti kollha",
+        "outcomes": {
+          "flagged": "Immarkat",
+          "error": "Żball"
+        },
+        "detectors": {
+          "keywordDetector": "Kliem projbit",
+          "topicDetector": "Temi",
+          "policyViolation": "Ksur tal-politika",
+          "toxicity": "Tossiċità",
+          "nsfw": "NSFW",
+          "bias": "Preġudizzju",
+          "spongeAttack": "Attakk tal-isponġa"
+        },
+        "older": "Aktar il-qadim 24 siegħa",
+        "newer": "Aktar il-ġdid 24 siegħa",
+        "truncated": "Din il-finestra għandha aktar sejħat ta' guardrail milli turi l-lista.",
+        "emptyTitle": "L-ebda sejħa ta' guardrail f'din il-finestra ta' 24 siegħa",
+        "emptyDescription": "Uża Aktar il-qadim {{hours}} siegħa biex tara sejħat ta' guardrail aktar kmieni.",
+        "emptyBoundDescription": "Is-sejħat ta' guardrail ma jaslux aktar lura minn hekk.",
+        "emptyFilteredTitle": "L-ebda sejħa ta' guardrail li taqbel ma' dawn il-filtri",
+        "emptyFilteredDescription": "Neħħi l-filtri biex tara kull sejħa ta' guardrail f'din il-finestra ta' 24 siegħa.",
+        "loadError": "Ma setgħux jitgħabbew is-sejħat ta' guardrail.",
+        "latencyMs": "{{value}} millisekondi",
+        "latencySeconds": "{{value}} sekondi"
+      }
     },
     "usageStats": {
       "inputTokens": "Unitajiet tat-test tad-dħul",

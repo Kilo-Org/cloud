@@ -3734,7 +3734,38 @@
       "loadError": "無法載入請求記錄。",
       "permissionDenied": "只有組織的擁有者、管理員或帳單管理員可以查看其請求記錄。 $t(organization.boundary.accessDeniedDescription)",
       "tokens": "輸入 {{input}} · 輸出 {{output}}",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "護欄",
+        "filterGuardrail": "護欄",
+        "allDecisions": "所有決策",
+        "allGuardrails": "所有護欄",
+        "allUsers": "所有使用者",
+        "outcomes": {
+          "flagged": "已標記",
+          "error": "錯誤"
+        },
+        "detectors": {
+          "keywordDetector": "禁用關鍵字",
+          "topicDetector": "主題",
+          "policyViolation": "政策違規",
+          "toxicity": "毒性",
+          "nsfw": "NSFW",
+          "bias": "偏見",
+          "spongeAttack": "Sponge 攻擊"
+        },
+        "older": "較早的 24 小時",
+        "newer": "較新的 24 小時",
+        "truncated": "此時間範圍內的護欄呼叫次數超過清單顯示的數量。",
+        "emptyTitle": "此 24 小時時間範圍內沒有護欄呼叫",
+        "emptyDescription": "使用「較早的 {{hours}} 小時」查看先前的護欄呼叫。",
+        "emptyBoundDescription": "護欄呼叫的記錄僅追溯至此。",
+        "emptyFilteredTitle": "沒有符合這些篩選條件的護欄呼叫",
+        "emptyFilteredDescription": "清除篩選條件以查看此 24 小時時間範圍內的所有護欄呼叫。",
+        "loadError": "無法載入護欄呼叫。",
+        "latencyMs": "{{value}} 毫秒",
+        "latencySeconds": "{{value}} 秒"
+      }
     },
     "usageStats": {
       "inputTokens": "輸入詞元",

@@ -3730,7 +3730,38 @@
       "loadError": "Tidak dapat memuatkan log permintaan.",
       "permissionDenied": "Hanya pemilik, pentadbir atau pengurus pengebilan organisasi boleh membaca log permintaannya. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} masuk · {{output}} keluar",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Pengawal",
+        "filterGuardrail": "Pengawal",
+        "allDecisions": "Semua keputusan",
+        "allGuardrails": "Semua pengawal",
+        "allUsers": "Semua pengguna",
+        "outcomes": {
+          "flagged": "Ditandai",
+          "error": "Ralat"
+        },
+        "detectors": {
+          "keywordDetector": "Kata kunci terlarang",
+          "topicDetector": "Topik",
+          "policyViolation": "Pelanggaran dasar",
+          "toxicity": "Ketoksikan",
+          "nsfw": "Tidak sesuai untuk kerja",
+          "bias": "Kecondongan",
+          "spongeAttack": "Serangan span"
+        },
+        "older": "24 jam lebih awal",
+        "newer": "24 jam lebih baharu",
+        "truncated": "Tetingkap ini mempunyai lebih banyak panggilan pengawal daripada yang dipaparkan dalam senarai.",
+        "emptyTitle": "Tiada panggilan pengawal dalam tetingkap 24 jam ini",
+        "emptyDescription": "Gunakan {{hours}} jam lebih awal untuk melihat panggilan pengawal yang terdahulu.",
+        "emptyBoundDescription": "Ini ialah had terawal panggilan pengawal.",
+        "emptyFilteredTitle": "Tiada panggilan pengawal yang sepadan dengan penapis ini",
+        "emptyFilteredDescription": "Kosongkan penapis untuk melihat semua panggilan pengawal dalam tetingkap 24 jam ini.",
+        "loadError": "Tidak dapat memuatkan panggilan pengawal.",
+        "latencyMs": "{{value}} milisaat",
+        "latencySeconds": "{{value}} saat"
+      }
     },
     "usageStats": {
       "inputTokens": "Token masukan",

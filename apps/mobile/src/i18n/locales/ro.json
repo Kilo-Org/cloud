@@ -3859,7 +3859,38 @@
       "loadError": "Jurnalele de cereri nu au putut fi încărcate.",
       "permissionDenied": "Jurnalele de cereri pot fi citite doar de proprietarul, un administrator sau un manager de facturare al organizației. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} intrare · {{output}} ieșire",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Măsuri de protecție",
+        "filterGuardrail": "Măsură de protecție",
+        "allDecisions": "Toate deciziile",
+        "allGuardrails": "Toate măsurile de protecție",
+        "allUsers": "Toți utilizatorii",
+        "outcomes": {
+          "flagged": "Semnalat",
+          "error": "Eroare"
+        },
+        "detectors": {
+          "keywordDetector": "Cuvinte-cheie interzise",
+          "topicDetector": "Subiecte",
+          "policyViolation": "Încălcarea politicii",
+          "toxicity": "Toxicitate",
+          "nsfw": "NSFW",
+          "bias": "Părtinire",
+          "spongeAttack": "Atac sponge"
+        },
+        "older": "Mai vechi cu 24 de ore",
+        "newer": "Mai noi cu 24 de ore",
+        "truncated": "Această fereastră are mai multe apeluri ale măsurilor de protecție decât arată lista.",
+        "emptyTitle": "Niciun apel al măsurilor de protecție în această fereastră de 24 de ore",
+        "emptyDescription": "Folosiți „Mai vechi cu {{hours}} de ore” pentru a vedea apelurile anterioare ale măsurilor de protecție.",
+        "emptyBoundDescription": "Aceasta este cea mai îndepărtată dată la care ajung apelurile măsurilor de protecție.",
+        "emptyFilteredTitle": "Niciun apel al măsurilor de protecție nu corespunde acestor filtre",
+        "emptyFilteredDescription": "Ștergeți filtrele pentru a vedea toate apelurile măsurilor de protecție din această fereastră de 24 de ore.",
+        "loadError": "Nu s-au putut încărca apelurile măsurilor de protecție.",
+        "latencyMs": "{{value}} milisecunde",
+        "latencySeconds": "{{value}} secunde"
+      }
     },
     "usageStats": {
       "inputTokens": "Tokenuri de intrare",

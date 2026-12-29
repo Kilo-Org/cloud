@@ -3791,7 +3791,38 @@
       "loadError": "Päringulogide laadimine ebaõnnestus.",
       "permissionDenied": "Päringulogisid saavad lugeda ainult organisatsiooni omanik, administraator või arveldushaldur. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} sisse · {{output}} välja",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Kaitsepiirded",
+        "filterGuardrail": "Kaitsepiire",
+        "allDecisions": "Kõik otsused",
+        "allGuardrails": "Kõik kaitsepiirded",
+        "allUsers": "Kõik kasutajad",
+        "outcomes": {
+          "flagged": "Märgistatud",
+          "error": "Viga"
+        },
+        "detectors": {
+          "keywordDetector": "Keelatud märksõnad",
+          "topicDetector": "Teemad",
+          "policyViolation": "Poliitika rikkumine",
+          "toxicity": "Toksilisus",
+          "nsfw": "NSFW",
+          "bias": "Kallutatus",
+          "spongeAttack": "Sponge-rünnak"
+        },
+        "older": "Varasemad 24 tundi",
+        "newer": "Uuemad 24 tundi",
+        "truncated": "Selles ajaaknas on rohkem kaitsepiirde päringuid, kui loendis näidatakse.",
+        "emptyTitle": "Selles 24-tunnises ajaaknas pole kaitsepiirde päringuid",
+        "emptyDescription": "Kasuta {{hours}} tunni võrra varasemat ajavahemikku, et näha varasemaid kaitsepiirde päringuid.",
+        "emptyBoundDescription": "See on nii kaugel, kui kaitsepiirde päringud ulatuvad.",
+        "emptyFilteredTitle": "Ükski kaitsepiirde päring ei vasta nendele filtritele",
+        "emptyFilteredDescription": "Tühjenda filtrid, et näha iga kaitsepiirde päringut selles 24-tunnises ajaaknas.",
+        "loadError": "Kaitsepiirde päringuid ei õnnestunud laadida.",
+        "latencyMs": "{{value}} millisekundit",
+        "latencySeconds": "{{value}} sekundit"
+      }
     },
     "usageStats": {
       "inputTokens": "Sisendtokenid",

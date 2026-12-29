@@ -3791,7 +3791,38 @@
       "loadError": "विनंती लॉग लोड करता आले नाहीत.",
       "permissionDenied": "संस्थेचा मालक, प्रशासक किंवा बिलिंग व्यवस्थापकच तिचे विनंती लॉग पाहू शकतो. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} इनपुट · {{output}} आउटपुट",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "गार्डरेल्स",
+        "filterGuardrail": "गार्डरेल",
+        "allDecisions": "सर्व निर्णय",
+        "allGuardrails": "सर्व गार्डरेल्स",
+        "allUsers": "सर्व वापरकर्ते",
+        "outcomes": {
+          "flagged": "चिन्हांकित",
+          "error": "त्रुटी"
+        },
+        "detectors": {
+          "keywordDetector": "प्रतिबंधित कीवर्ड",
+          "topicDetector": "विषय",
+          "policyViolation": "धोरण उल्लंघन",
+          "toxicity": "टॉक्सिसिटी",
+          "nsfw": "NSFW",
+          "bias": "पूर्वग्रह",
+          "spongeAttack": "स्पंज हल्ला"
+        },
+        "older": "मागील 24 तास",
+        "newer": "पुढील 24 तास",
+        "truncated": "या विंडोमध्ये सूचीपेक्षा जास्त गार्डरेल कॉल आहेत.",
+        "emptyTitle": "या 24-तासांच्या विंडोमध्ये कोणतेही गार्डरेल कॉल नाहीत",
+        "emptyDescription": "पूर्वीचे गार्डरेल कॉल पाहण्यासाठी मागील {{hours}} तास वापरा.",
+        "emptyBoundDescription": "गार्डरेल कॉल इथपर्यंतच उपलब्ध आहेत.",
+        "emptyFilteredTitle": "या फिल्टरशी कोणतेही गार्डरेल कॉल जुळत नाहीत",
+        "emptyFilteredDescription": "या 24-तासांच्या विंडोमधील प्रत्येक गार्डरेल कॉल पाहण्यासाठी फिल्टर साफ करा.",
+        "loadError": "गार्डरेल कॉल लोड करता आले नाहीत.",
+        "latencyMs": "{{value}} मिलिसेकंद",
+        "latencySeconds": "{{value}} सेकंद"
+      }
     },
     "usageStats": {
       "inputTokens": "इनपुट टोकन",

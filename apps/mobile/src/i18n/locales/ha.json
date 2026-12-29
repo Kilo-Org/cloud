@@ -3791,7 +3791,38 @@
       "loadError": "An kasa loda rajistun buƙatu.",
       "permissionDenied": "Mai ƙungiya, mai gudanarwa ko manajan biyan kuɗi ne kaɗai zai iya karanta rajistun buƙatun ƙungiyar. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} shigarwa · {{output}} fitarwa",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Shingaye",
+        "filterGuardrail": "Shinge",
+        "allDecisions": "Duk hukunce-hukunce",
+        "allGuardrails": "Duk shingaye",
+        "allUsers": "Duk masu amfani",
+        "outcomes": {
+          "flagged": "An yi alama",
+          "error": "Kuskure"
+        },
+        "detectors": {
+          "keywordDetector": "Kalmomin da aka hana",
+          "topicDetector": "Jigogi",
+          "policyViolation": "Keta manufa",
+          "toxicity": "Guba",
+          "nsfw": "NSFW",
+          "bias": "Son zuciya",
+          "spongeAttack": "Harin soso"
+        },
+        "older": "Sa'o'i 24 da suka gabata",
+        "newer": "Sa'o'i 24 na gaba",
+        "truncated": "Wannan lokacin yana da ƙarin kiraye-kirayen shinge fiye da abin da jerin ke nunawa.",
+        "emptyTitle": "Babu kiraye-kirayen shinge a wannan lokacin sa'o'i 24",
+        "emptyDescription": "Yi amfani da sa'o'i {{hours}} da suka gabata don ganin kiraye-kirayen shinge na baya.",
+        "emptyBoundDescription": "Wannan shi ne iyakar baya da kiraye-kirayen shinge ke zuwa.",
+        "emptyFilteredTitle": "Babu kiraye-kirayen shinge da suka dace da waɗannan matatoci",
+        "emptyFilteredDescription": "Cire matatoci don ganin kowane kira na shinge a cikin wannan lokacin sa'o'i 24.",
+        "loadError": "An kasa loda kiraye-kirayen shinge.",
+        "latencyMs": "{{value}} millisekond",
+        "latencySeconds": "{{value}} daƙiƙa"
+      }
     },
     "usageStats": {
       "inputTokens": "Guntayen rubutun shigarwa",

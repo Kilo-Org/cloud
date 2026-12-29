@@ -3859,7 +3859,38 @@
       "loadError": "No s'han pogut carregar els registres de sol·licituds.",
       "permissionDenied": "Només un propietari, administrador o gestor de facturació d'una organització pot consultar-ne els registres de sol·licituds. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} d'entrada · {{output}} de sortida",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Guardrails de seguretat",
+        "filterGuardrail": "Guardrail de seguretat",
+        "allDecisions": "Totes les decisions",
+        "allGuardrails": "Tots els guardrails",
+        "allUsers": "Tots els usuaris",
+        "outcomes": {
+          "flagged": "Marcat",
+          "error": "Error"
+        },
+        "detectors": {
+          "keywordDetector": "Paraules clau prohibides",
+          "topicDetector": "Temes",
+          "policyViolation": "Violació de la política",
+          "toxicity": "Toxicitat",
+          "nsfw": "NSFW",
+          "bias": "Biaix",
+          "spongeAttack": "Atac d'esponja"
+        },
+        "older": "24 hores anteriors",
+        "newer": "24 hores posteriors",
+        "truncated": "Aquesta finestra té més crides de guardrail de les que mostra la llista.",
+        "emptyTitle": "No hi ha crides de guardrail en aquesta finestra de 24 hores",
+        "emptyDescription": "Utilitza {{hours}} hores anteriors per veure crides de guardrail anteriors.",
+        "emptyBoundDescription": "Això és fins on arriben les crides de guardrail.",
+        "emptyFilteredTitle": "No hi ha crides de guardrail que coincideixin amb aquests filtres",
+        "emptyFilteredDescription": "Esborra els filtres per veure totes les crides de guardrail d'aquesta finestra de 24 hores.",
+        "loadError": "No s'han pogut carregar les crides de guardrail.",
+        "latencyMs": "{{value}} mil·lisegons",
+        "latencySeconds": "{{value}} segons"
+      }
     },
     "usageStats": {
       "inputTokens": "Tòkens d'entrada",

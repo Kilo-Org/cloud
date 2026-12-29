@@ -3931,7 +3931,38 @@
       "loadError": "Nie udało się wczytać dzienników żądań.",
       "permissionDenied": "Dzienniki żądań może przeglądać tylko właściciel, administrator lub osoba zarządzająca rozliczeniami organizacji. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} wej. · {{output}} wyj.",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Zabezpieczenia",
+        "filterGuardrail": "Zabezpieczenie",
+        "allDecisions": "Wszystkie decyzje",
+        "allGuardrails": "Wszystkie zabezpieczenia",
+        "allUsers": "Wszyscy użytkownicy",
+        "outcomes": {
+          "flagged": "Oznaczone",
+          "error": "Błąd"
+        },
+        "detectors": {
+          "keywordDetector": "Zakazane słowa kluczowe",
+          "topicDetector": "Tematy",
+          "policyViolation": "Naruszenie zasad",
+          "toxicity": "Toksyczność",
+          "nsfw": "NSFW",
+          "bias": "Stronniczość",
+          "spongeAttack": "Atak gąbkowy"
+        },
+        "older": "Starsze o 24 godziny",
+        "newer": "Nowsze o 24 godziny",
+        "truncated": "Ten przedział czasu zawiera więcej wywołań zabezpieczeń, niż pokazuje lista.",
+        "emptyTitle": "Brak wywołań zabezpieczeń w tym 24-godzinnym przedziale czasu",
+        "emptyDescription": "Użyj opcji Starsze o {{hours}} godziny, aby zobaczyć wcześniejsze wywołania zabezpieczeń.",
+        "emptyBoundDescription": "To najwcześniejsze dostępne wywołania zabezpieczeń.",
+        "emptyFilteredTitle": "Żadne wywołania zabezpieczeń nie pasują do tych filtrów",
+        "emptyFilteredDescription": "Wyczyść filtry, aby zobaczyć wszystkie wywołania zabezpieczeń w tym 24-godzinnym przedziale czasu.",
+        "loadError": "Nie udało się załadować wywołań zabezpieczeń.",
+        "latencyMs": "{{value}} ms",
+        "latencySeconds": "{{value}} s"
+      }
     },
     "usageStats": {
       "inputTokens": "Tokeny wejściowe",

@@ -3795,7 +3795,38 @@
       "loadError": "Không thể tải nhật ký yêu cầu.",
       "permissionDenied": "Chỉ chủ sở hữu, quản trị viên hoặc người quản lý thanh toán của tổ chức mới có thể xem nhật ký yêu cầu của tổ chức. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} vào · {{output}} ra",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Hàng rào bảo vệ",
+        "filterGuardrail": "Hàng rào bảo vệ",
+        "allDecisions": "Tất cả quyết định",
+        "allGuardrails": "Tất cả hàng rào bảo vệ",
+        "allUsers": "Tất cả người dùng",
+        "outcomes": {
+          "flagged": "Đã gắn cờ",
+          "error": "Lỗi"
+        },
+        "detectors": {
+          "keywordDetector": "Từ khóa bị cấm",
+          "topicDetector": "Chủ đề",
+          "policyViolation": "Vi phạm chính sách",
+          "toxicity": "Tính độc hại",
+          "nsfw": "NSFW",
+          "bias": "Thiên vị",
+          "spongeAttack": "Tấn công sponge"
+        },
+        "older": "Cũ hơn 24 giờ",
+        "newer": "Mới hơn 24 giờ",
+        "truncated": "Cửa sổ này có nhiều lệnh gọi hàng rào bảo vệ hơn những gì danh sách hiển thị.",
+        "emptyTitle": "Không có lệnh gọi hàng rào bảo vệ nào trong cửa sổ 24 giờ này",
+        "emptyDescription": "Dùng Cũ hơn {{hours}} giờ để xem các lệnh gọi hàng rào bảo vệ trước đó.",
+        "emptyBoundDescription": "Đây là khoảng thời gian xa nhất có các lệnh gọi hàng rào bảo vệ.",
+        "emptyFilteredTitle": "Không có lệnh gọi hàng rào bảo vệ nào khớp với các bộ lọc này",
+        "emptyFilteredDescription": "Xóa các bộ lọc để xem mọi lệnh gọi hàng rào bảo vệ trong cửa sổ 24 giờ này.",
+        "loadError": "Không thể tải các lệnh gọi hàng rào bảo vệ.",
+        "latencyMs": "{{value}} mili giây",
+        "latencySeconds": "{{value}} giây"
+      }
     },
     "usageStats": {
       "inputTokens": "Token đầu vào",

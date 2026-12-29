@@ -3791,7 +3791,38 @@
       "loadError": "Hindi ma-load ang mga request log.",
       "permissionDenied": "Ang may-ari, admin o tagapamahala ng pagsingil lang ng organisasyon ang puwedeng magbasa ng mga request log nito. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} input · {{output}} output",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Mga Guardrail",
+        "filterGuardrail": "Mga guardrail",
+        "allDecisions": "Lahat ng mga desisyon",
+        "allGuardrails": "Lahat ng mga guardrail",
+        "allUsers": "Lahat ng mga user",
+        "outcomes": {
+          "flagged": "Na-flag",
+          "error": "Nag-error"
+        },
+        "detectors": {
+          "keywordDetector": "Mga ipinagbabawal na keyword",
+          "topicDetector": "Mga paksa",
+          "policyViolation": "Paglabag sa patakaran",
+          "toxicity": "Pagiging nakakalason",
+          "nsfw": "NSFW",
+          "bias": "Pagkiling",
+          "spongeAttack": "Pag-atake ng espongha"
+        },
+        "older": "Mas lumang 24 na oras",
+        "newer": "Mas bagong 24 na oras",
+        "truncated": "Mas maraming guardrail call ang window na ito kaysa sa ipinapakita sa listahan.",
+        "emptyTitle": "Walang guardrail call sa window na ito ng 24 na oras",
+        "emptyDescription": "Gamitin ang Mas lumang {{hours}} na oras upang makita ang mas maagang mga guardrail call.",
+        "emptyBoundDescription": "Ito na ang pinakamalayong maaabot ng mga guardrail call.",
+        "emptyFilteredTitle": "Walang guardrail call na tumutugma sa mga filter na ito",
+        "emptyFilteredDescription": "I-clear ang mga filter upang makita ang lahat ng guardrail call sa window na ito ng 24 na oras.",
+        "loadError": "Hindi ma-load ang mga guardrail call.",
+        "latencyMs": "{{value}} na millisecond",
+        "latencySeconds": "{{value}} segundo"
+      }
     },
     "usageStats": {
       "inputTokens": "Mga papasok na token",

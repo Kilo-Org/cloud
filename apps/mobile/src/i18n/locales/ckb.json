@@ -3791,7 +3791,38 @@
       "loadError": "نەتوانرا تۆمارەکانی داواکاری بار بکرێن.",
       "permissionDenied": "تەنها خاوەن، بەڕێوەبەر یان بەڕێوەبەری پارەدانی ڕێکخراوەیەک دەتوانێت تۆمارەکانی داواکارییەکەی بخوێنێتەوە. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} داخڵ · {{output}} دەرچوو",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "ڕێگرییەکان",
+        "filterGuardrail": "ڕێگری",
+        "allDecisions": "هەموو بڕیارەکان",
+        "allGuardrails": "هەموو ڕێگرییەکان",
+        "allUsers": "هەموو بەکارهێنەران",
+        "outcomes": {
+          "flagged": "نیشانکراو",
+          "error": "هەڵە"
+        },
+        "detectors": {
+          "keywordDetector": "وشە قەدەغەکراوەکان",
+          "topicDetector": "بابەتەکان",
+          "policyViolation": "پێشێلکردنی سیاسەت",
+          "toxicity": "ژەهراویی",
+          "nsfw": "NSFW",
+          "bias": "لایەنگری",
+          "spongeAttack": "هێرشی سپۆنج"
+        },
+        "older": "24 کاتژمێری کۆنتر",
+        "newer": "24 کاتژمێری نوێتر",
+        "truncated": "ئەم ماوەیە زیاتر لەوەی لیستەکە پیشانی دەدات بانگکردنی ڕێگری تێدایە.",
+        "emptyTitle": "هیچ بانگکردنێکی ڕێگری لەم ماوەی 24 کاتژمێریدا نییە",
+        "emptyDescription": "«{{hours}} کاتژمێری کۆنتر» بەکاربهێنە بۆ بینینی بانگکردنەکانی پێشتری ڕێگری.",
+        "emptyBoundDescription": "ئەمە ئەوپەڕی کۆنترین خاڵە بۆ بانگکردنەکانی ڕێگری.",
+        "emptyFilteredTitle": "هیچ بانگکردنێکی ڕێگری لەگەڵ ئەم پاڵاوتنانە ناگونجێت",
+        "emptyFilteredDescription": "پاڵاوتنەکان پاک بکەرەوە بۆ بینینی هەموو بانگکردنەکانی ڕێگری لەم ماوەی 24 کاتژمێریدا.",
+        "loadError": "نەتوانرا بانگکردنەکانی ڕێگری باربکرێن.",
+        "latencyMs": "{{value}} میلیچرکە",
+        "latencySeconds": "{{value}} چرکە"
+      }
     },
     "usageStats": {
       "inputTokens": "تۆکنەکانی تێدراو",

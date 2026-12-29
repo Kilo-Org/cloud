@@ -3791,7 +3791,38 @@
       "loadError": "Non se puideron cargar os rexistros de solicitudes.",
       "permissionDenied": "Só un propietario, administrador ou xestor de facturación da organización pode ler os seus rexistros de solicitudes. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} de entrada · {{output}} de saída",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Barreiras de seguridade",
+        "filterGuardrail": "Barreira de seguridade",
+        "allDecisions": "Todas as decisións",
+        "allGuardrails": "Todas as barreiras de seguridade",
+        "allUsers": "Todos os usuarios",
+        "outcomes": {
+          "flagged": "Sinalizado",
+          "error": "Erro"
+        },
+        "detectors": {
+          "keywordDetector": "Palabras clave prohibidas",
+          "topicDetector": "Temas",
+          "policyViolation": "Violación da política",
+          "toxicity": "Toxicidade",
+          "nsfw": "NSFW",
+          "bias": "Prexuízo",
+          "spongeAttack": "Ataque de esponxa"
+        },
+        "older": "24 horas anteriores",
+        "newer": "24 horas posteriores",
+        "truncated": "Esta xanela ten máis chamadas ás barreiras de seguridade do que mostra a lista.",
+        "emptyTitle": "Non hai chamadas ás barreiras de seguridade nesta xanela de 24 horas",
+        "emptyDescription": "Usa {{hours}} horas anteriores para ver chamadas anteriores ás barreiras de seguridade.",
+        "emptyBoundDescription": "As chamadas ás barreiras de seguridade non chegan máis atrás.",
+        "emptyFilteredTitle": "Non hai chamadas ás barreiras de seguridade que coincidan con estes filtros",
+        "emptyFilteredDescription": "Limpa os filtros para ver todas as chamadas ás barreiras de seguridade nesta xanela de 24 horas.",
+        "loadError": "Non se puideron cargar as chamadas ás barreiras de seguridade.",
+        "latencyMs": "{{value}} milisegundos",
+        "latencySeconds": "{{value}} segundos"
+      }
     },
     "usageStats": {
       "inputTokens": "Tokens de entrada",

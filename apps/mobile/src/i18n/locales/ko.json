@@ -3731,7 +3731,38 @@
       "loadError": "요청 로그를 불러오지 못했습니다.",
       "permissionDenied": "조직의 소유자, 관리자 또는 결제 관리자만 요청 로그를 볼 수 있습니다. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "입력 {{input}} · 출력 {{output}}",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "가드레일",
+        "filterGuardrail": "가드레일",
+        "allDecisions": "모든 결정",
+        "allGuardrails": "모든 가드레일",
+        "allUsers": "모든 사용자",
+        "outcomes": {
+          "flagged": "플래그됨",
+          "error": "오류"
+        },
+        "detectors": {
+          "keywordDetector": "금지 키워드",
+          "topicDetector": "주제",
+          "policyViolation": "정책 위반",
+          "toxicity": "유해성",
+          "nsfw": "NSFW",
+          "bias": "편향",
+          "spongeAttack": "스펀지 공격"
+        },
+        "older": "이전 24시간",
+        "newer": "이후 24시간",
+        "truncated": "이 창에는 목록에 표시된 것보다 더 많은 가드레일 호출이 있습니다.",
+        "emptyTitle": "이 24시간 창에 가드레일 호출이 없습니다",
+        "emptyDescription": "더 이전 가드레일 호출을 보려면 이전 {{hours}}시간을 사용하세요.",
+        "emptyBoundDescription": "더 이전 가드레일 호출은 없습니다.",
+        "emptyFilteredTitle": "이 필터와 일치하는 가드레일 호출이 없습니다",
+        "emptyFilteredDescription": "필터를 지우면 이 24시간 창의 모든 가드레일 호출을 볼 수 있습니다.",
+        "loadError": "가드레일 호출을 불러올 수 없습니다.",
+        "latencyMs": "{{value}}밀리초",
+        "latencySeconds": "{{value}}초"
+      }
     },
     "usageStats": {
       "inputTokens": "입력 토큰",

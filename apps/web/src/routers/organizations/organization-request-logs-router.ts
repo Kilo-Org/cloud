@@ -186,6 +186,7 @@ export const organizationRequestLogsRouter = createTRPCRouter({
     ),
 
   listEnkryptUsage: organizationBillingProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsAuditRead })
     .input(EnkryptUsageListInputSchema)
     .query(async ({ input }) => {
       const rows = await timedUsageQuery(

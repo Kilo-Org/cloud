@@ -3913,7 +3913,38 @@
       "loadError": "Couldn't load request logs.",
       "permissionDenied": "Only an organization owner, admin or billing manager can read its request logs. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} in · {{output}} out",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Guardrails",
+        "filterGuardrail": "Guardrail",
+        "allDecisions": "All decisions",
+        "allGuardrails": "All guardrails",
+        "allUsers": "All users",
+        "outcomes": {
+          "flagged": "Flagged",
+          "error": "Error"
+        },
+        "detectors": {
+          "keywordDetector": "Banned keywords",
+          "topicDetector": "Topics",
+          "policyViolation": "Policy violation",
+          "toxicity": "Toxicity",
+          "nsfw": "NSFW",
+          "bias": "Bias",
+          "spongeAttack": "Sponge attack"
+        },
+        "older": "Older 24 hours",
+        "newer": "Newer 24 hours",
+        "truncated": "This window has more guardrail calls than the list shows.",
+        "emptyTitle": "No guardrail calls in this 24-hour window",
+        "emptyDescription": "Use Older {{hours}} hours to see earlier guardrail calls.",
+        "emptyBoundDescription": "This is as far back as guardrail calls go.",
+        "emptyFilteredTitle": "No guardrail calls match these filters",
+        "emptyFilteredDescription": "Clear filters to see every guardrail call in this 24-hour window.",
+        "loadError": "Couldn't load guardrail calls.",
+        "latencyMs": "{{value}} milliseconds",
+        "latencySeconds": "{{value}} seconds"
+      }
     },
     "usageStats": {
       "inputTokens": "Input tokens",

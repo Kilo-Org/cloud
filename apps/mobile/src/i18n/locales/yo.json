@@ -3735,7 +3735,38 @@
       "loadError": "A kò lè gbé àwọn àkọsílẹ̀ ìbéèrè wọlé.",
       "permissionDenied": "Ẹni tó ni àjọ, alákòóso tàbí olùṣàkóso ìsanwó nìkan ló lè ka àkọsílẹ̀ ìbéèrè rẹ̀. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} wọlé · {{output}} jáde",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Àwọn ìdènà",
+        "filterGuardrail": "Ìdènà",
+        "allDecisions": "Gbogbo àwọn ìpinnu",
+        "allGuardrails": "Gbogbo àwọn ìdènà",
+        "allUsers": "Gbogbo àwọn olùmúlò",
+        "outcomes": {
+          "flagged": "A fi àmì sí",
+          "error": "Àṣìṣe"
+        },
+        "detectors": {
+          "keywordDetector": "Àwọn ọ̀rọ̀ tí a fi èèwọ̀ sí",
+          "topicDetector": "Àwọn kókó ọ̀rọ̀",
+          "policyViolation": "Ìrúfin ìlànà",
+          "toxicity": "Majelé",
+          "nsfw": "NSFW",
+          "bias": "Ìdápara",
+          "spongeAttack": "Ìkọlù sponji"
+        },
+        "older": "Wákàtí 24 ti ó ṣáájú",
+        "newer": "Wákàtí 24 tí ó ṣẹ̀ṣẹ̀",
+        "truncated": "Àkókò yìí ní àwọn ìpè ìdènà tí ó pọ̀ ju èyítí àkójọ náà ṣe hàn lọ.",
+        "emptyTitle": "Kò sí ìpè ìdènà nínú ìgbà wákàtí 24 yìí",
+        "emptyDescription": "Lo Wákàtí {{hours}} ti ó ṣáájú láti rí àwọn ìpè ìdènà tí ó ṣáájú.",
+        "emptyBoundDescription": "Èyí ni ìjìnnà tí àwọn ìpè ìdènà ti lè lọ síẹ̀hìn.",
+        "emptyFilteredTitle": "Kò sí ìpè ìdènà tí ó bá àwọn àlẹ̀mọ̀ wọ̀nyí mu",
+        "emptyFilteredDescription": "Yọ àwọn àlẹ̀mọ̀ kúrò láti rí gbogbo ìpè ìdènà nínú ìgbà wákàtí 24 yìí.",
+        "loadError": "Kò ṣeé gbé àwọn ìpè ìdènà kalẹ̀.",
+        "latencyMs": "{{value}} mìlìsẹ́kọ́ndù",
+        "latencySeconds": "{{value}} ìṣẹ́jú àáyá"
+      }
     },
     "usageStats": {
       "inputTokens": "Àwọn ìpín ọ̀rọ̀ ìgbéwọlé",

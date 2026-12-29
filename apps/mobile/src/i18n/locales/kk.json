@@ -3791,7 +3791,38 @@
       "loadError": "Сұраныс журналдарын жүктеу мүмкін болмады.",
       "permissionDenied": "Сұраныс журналдарын тек ұйымның иесі, әкімшісі немесе төлем менеджері оқи алады. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} кіріс · {{output}} шығыс",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Қорғау шаралары",
+        "filterGuardrail": "Қорғау шарасы",
+        "allDecisions": "Барлық шешімдер",
+        "allGuardrails": "Барлық қорғау шаралары",
+        "allUsers": "Барлық пайдаланушылар",
+        "outcomes": {
+          "flagged": "Белгіленген",
+          "error": "Қате"
+        },
+        "detectors": {
+          "keywordDetector": "Тыйым салынған кілт сөздер",
+          "topicDetector": "Тақырыптар",
+          "policyViolation": "Саясат бұзушылығы",
+          "toxicity": "Уыттылық",
+          "nsfw": "NSFW",
+          "bias": "Бейімділік",
+          "spongeAttack": "Спонж шабуылы"
+        },
+        "older": "Алдыңғы 24 сағат",
+        "newer": "Кейінгі 24 сағат",
+        "truncated": "Бұл терезедегі қорғау шарасы шақырулары тізімде көрсетілгеннен көбірек.",
+        "emptyTitle": "Бұл 24 сағаттық терезеде қорғау шарасы шақырулары жоқ",
+        "emptyDescription": "Бұрынырақ қорғау шарасы шақыруларын көру үшін Алдыңғы {{hours}} сағат опциясын пайдаланыңыз.",
+        "emptyBoundDescription": "Бұл қорғау шарасы шақыруларының ең бұрынғы шегі.",
+        "emptyFilteredTitle": "Бұл сүзгілерге сәйкес келетін қорғау шарасы шақырулары жоқ",
+        "emptyFilteredDescription": "Осы 24 сағаттық терезедегі барлық қорғау шарасы шақыруларын көру үшін сүзгілерді тазалаңыз.",
+        "loadError": "Қорғау шарасы шақыруларын жүктеу мүмкін болмады.",
+        "latencyMs": "{{value}} миллисекунд",
+        "latencySeconds": "{{value}} секунд"
+      }
     },
     "usageStats": {
       "inputTokens": "Кіріс токендері",

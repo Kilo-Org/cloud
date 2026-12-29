@@ -3791,7 +3791,38 @@
       "loadError": "Kāore i taea te uta i ngā pūkete tono.",
       "permissionDenied": "Mā te rangatira, te kaiwhakahaere, te kaiwhakahaere utu rānei o tētahi rōpū anake e pānui ōna pūkete tono. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ki roto · {{output}} ki waho",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Ngā ārai haumaru",
+        "filterGuardrail": "Ārai haumaru",
+        "allDecisions": "Ngā whakataunga katoa",
+        "allGuardrails": "Ngā ārai haumaru katoa",
+        "allUsers": "Ngā kaiwhakamahi katoa",
+        "outcomes": {
+          "flagged": "Kua tohua",
+          "error": "Hē"
+        },
+        "detectors": {
+          "keywordDetector": "Ngā kupu kua aukatihia",
+          "topicDetector": "Ngā kaupapa",
+          "policyViolation": "Te takahi i te kaupapa here",
+          "toxicity": "Te paitinitanga",
+          "nsfw": "NSFW",
+          "bias": "Te whai taha",
+          "spongeAttack": "Te whakaeke sponji"
+        },
+        "older": "24 haora tawhito ake",
+        "newer": "24 haora hou ake",
+        "truncated": "He nui ake ngā karanga ārai haumaru o tēnei matapihi i ngā mea e whakaatuhia ana e te rārangi.",
+        "emptyTitle": "Kāore he karanga ārai haumaru i tēnei matapihi 24 haora",
+        "emptyDescription": "Whakamahia ngā haora {{hours}} tawhito ake ki te kite i ngā karanga ārai haumaru o mua.",
+        "emptyBoundDescription": "Koinei te mea tawhito rawa e tae atu ana ngā karanga ārai haumaru.",
+        "emptyFilteredTitle": "Kāore he karanga ārai haumaru e ōrite ana ki ēnei tātari",
+        "emptyFilteredDescription": "Horoia ngā tātari kia kite i ngā karanga ārai haumaru katoa i tēnei matapihi 24 haora.",
+        "loadError": "Kāore i taea te uta i ngā karanga ārai haumaru.",
+        "latencyMs": "{{value}} mirahēkona",
+        "latencySeconds": "{{value}} hēkona"
+      }
     },
     "usageStats": {
       "inputTokens": "Ngā tōkena tāuru",

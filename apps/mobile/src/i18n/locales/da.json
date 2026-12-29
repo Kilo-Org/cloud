@@ -3791,7 +3791,38 @@
       "loadError": "Anmodningslogs kunne ikke indlæses.",
       "permissionDenied": "Kun en ejer, administrator eller faktureringsansvarlig i organisationen kan se dens anmodningslogs. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ind · {{output}} ud",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Sikkerhedsværn",
+        "filterGuardrail": "Sikkerhedsværn",
+        "allDecisions": "Alle beslutninger",
+        "allGuardrails": "Alle sikkerhedsværn",
+        "allUsers": "Alle brugere",
+        "outcomes": {
+          "flagged": "Markeret",
+          "error": "Fejl"
+        },
+        "detectors": {
+          "keywordDetector": "Forbudte nøgleord",
+          "topicDetector": "Emner",
+          "policyViolation": "Politikovertrædelse",
+          "toxicity": "Toksicitet",
+          "nsfw": "NSFW",
+          "bias": "Skævhed",
+          "spongeAttack": "Svampeangreb"
+        },
+        "older": "Ældre 24 timer",
+        "newer": "Nyere 24 timer",
+        "truncated": "Dette vindue har flere sikkerhedsværnskald end listen viser.",
+        "emptyTitle": "Ingen sikkerhedsværnskald i dette 24-timersvindue",
+        "emptyDescription": "Brug Ældre {{hours}} timer til at se tidligere sikkerhedsværnskald.",
+        "emptyBoundDescription": "Dette er så langt tilbage, som der findes sikkerhedsværnskald.",
+        "emptyFilteredTitle": "Ingen sikkerhedsværnskald matcher disse filtre",
+        "emptyFilteredDescription": "Ryd filtre for at se alle sikkerhedsværnskald i dette 24-timersvindue.",
+        "loadError": "Kunne ikke indlæse sikkerhedsværnskald.",
+        "latencyMs": "{{value}} millisekunder",
+        "latencySeconds": "{{value}} sekunder"
+      }
     },
     "usageStats": {
       "inputTokens": "Tokens i inddata",

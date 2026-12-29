@@ -3791,7 +3791,38 @@
       "loadError": "የጥያቄ መዝገቦችን መጫን አልተቻለም።",
       "permissionDenied": "የጥያቄ መዝገቦቹን ማንበብ የሚችሉት የድርጅቱ ባለቤት፣ አስተዳዳሪ ወይም የክፍያ አስተዳዳሪ ብቻ ናቸው። $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ግብዓት · {{output}} ውጤት",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "የጥበቃ መስመሮች",
+        "filterGuardrail": "የጥበቃ መስመር",
+        "allDecisions": "ሁሉም ውሳኔዎች",
+        "allGuardrails": "ሁሉም የጥበቃ መስመሮች",
+        "allUsers": "ሁሉም ተጠቃሚዎች",
+        "outcomes": {
+          "flagged": "ምልክት ተደርጎበታል",
+          "error": "ስህተት"
+        },
+        "detectors": {
+          "keywordDetector": "የተከለከሉ ቁልፍ ቃላት",
+          "topicDetector": "ርዕሰ ጉዳዮች",
+          "policyViolation": "የፖሊሲ ጥሰት",
+          "toxicity": "መርዛማነት",
+          "nsfw": "NSFW",
+          "bias": "አድልዎ",
+          "spongeAttack": "የስፖንጅ ጥቃት"
+        },
+        "older": "24 ሰዓት ቀደም ብሎ",
+        "newer": "24 ሰዓት ወደፊት",
+        "truncated": "ይህ መስኮት ከዝርዝሩ የሚያሳየው በላይ የጥበቃ መስመር ጥሪዎች አሉት።",
+        "emptyTitle": "በዚህ የ24 ሰዓት መስኮት ውስጥ ምንም የጥበቃ መስመር ጥሪዎች የሉም",
+        "emptyDescription": "ቀደም ያሉ የጥበቃ መስመር ጥሪዎችን ለማየት {{hours}} ሰዓት ቀደም ብሎ ይጠቀሙ።",
+        "emptyBoundDescription": "የጥበቃ መስመር ጥሪዎች ወደኋላ የሚደርሱበት የመጨረሻ ነጥብ ይህ ነው።",
+        "emptyFilteredTitle": "ከእነዚህ ማጣሪያዎች ጋር የሚዛመዱ የጥበቃ መስመር ጥሪዎች የሉም",
+        "emptyFilteredDescription": "በዚህ የ24 ሰዓት መስኮት ውስጥ ሁሉንም የጥበቃ መስመር ጥሪዎች ለማየት ማጣሪያዎችን ያጽዱ።",
+        "loadError": "የጥበቃ መስመር ጥሪዎችን መጫን አልተቻለም።",
+        "latencyMs": "{{value}} ሚሊሰከንድ",
+        "latencySeconds": "{{value}} ሰከንድ"
+      }
     },
     "usageStats": {
       "inputTokens": "የግብዓት ቶከኖች",

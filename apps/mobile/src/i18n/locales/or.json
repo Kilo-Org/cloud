@@ -3791,7 +3791,38 @@
       "loadError": "ଅନୁରୋଧ ଲଗ୍ ଲୋଡ୍ କରିହେଲା ନାହିଁ।",
       "permissionDenied": "କେବଳ ସଂଗଠନର ମାଲିକ, ପ୍ରଶାସକ କିମ୍ବା ବିଲିଂ ପରିଚାଳକ ଏହାର ଅନୁରୋଧ ଲଗ୍ ପଢ଼ିପାରିବେ। $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ଇନପୁଟ୍ · {{output}} ଆଉଟପୁଟ୍",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "ଗାର୍ଡରେଲ୍",
+        "filterGuardrail": "ଗାର୍ଡରେଲ୍",
+        "allDecisions": "ସମସ୍ତ ନିଷ୍ପତ୍ତି",
+        "allGuardrails": "ସମସ୍ତ ଗାର୍ଡରେଲ୍",
+        "allUsers": "ସମସ୍ତ ଉପଭୋକ୍ତା",
+        "outcomes": {
+          "flagged": "ଫ୍ଲାଗ୍ ହୋଇଛି",
+          "error": "ତ୍ରୁଟି"
+        },
+        "detectors": {
+          "keywordDetector": "ନିଷିଦ୍ଧ କୀୱାର୍ଡ",
+          "topicDetector": "ବିଷୟଗୁଡ଼ିକ",
+          "policyViolation": "ପଲିସି ଉଲ୍ଲଙ୍ଘନ",
+          "toxicity": "ବିଷାକ୍ତତା",
+          "nsfw": "NSFW",
+          "bias": "ପକ୍ଷପାତ",
+          "spongeAttack": "ସ୍ପଞ୍ଜ୍ ଆକ୍ରମଣ"
+        },
+        "older": "24 ଘଣ୍ଟା ପୁରୁଣା",
+        "newer": "24 ଘଣ୍ଟା ନୂଆ",
+        "truncated": "ଏହି ସମୟ ଅବଧିରେ ତାଲିକାରେ ଦେଖାଯାଉଥିବା ଠାରୁ ଅଧିକ ଗାର୍ଡରେଲ୍ କଲ୍ ଅଛି।",
+        "emptyTitle": "ଏହି 24-ଘଣ୍ଟା ସମୟ ଅବଧିରେ କୌଣସି ଗାର୍ଡରେଲ୍ କଲ୍ ନାହିଁ",
+        "emptyDescription": "ଆଗର ଗାର୍ଡରେଲ୍ କଲ୍ ଦେଖିବାକୁ {{hours}} ଘଣ୍ଟା ପୁରୁଣା ବ୍ୟବହାର କରନ୍ତୁ।",
+        "emptyBoundDescription": "ଗାର୍ଡରେଲ୍ କଲ୍ ଏତିକି ପଛକୁ ହିଁ ଯାଏ।",
+        "emptyFilteredTitle": "କୌଣସି ଗାର୍ଡରେଲ୍ କଲ୍ ଏହି ଫିଲ୍ଟର୍ ସହିତ ମେଳ ଖାଉନି",
+        "emptyFilteredDescription": "ଏହି 24-ଘଣ୍ଟା ସମୟ ଅବଧିରେ ସମସ୍ତ ଗାର୍ଡରେଲ୍ କଲ୍ ଦେଖିବାକୁ ଫିଲ୍ଟର୍ ସଫା କରନ୍ତୁ।",
+        "loadError": "ଗାର୍ଡରେଲ୍ କଲ୍ ଲୋଡ୍ କରାଯାଇପାରିଲା ନାହିଁ।",
+        "latencyMs": "{{value}} ମିଲିସେକେଣ୍ଡ",
+        "latencySeconds": "{{value}} ସେକେଣ୍ଡ"
+      }
     },
     "usageStats": {
       "inputTokens": "ଇନପୁଟ୍ ଟୋକନ୍",

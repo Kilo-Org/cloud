@@ -3793,7 +3793,38 @@
       "loadError": "రిక్వెస్ట్ లాగ్‌లను లోడ్ చేయడం సాధ్యపడలేదు.",
       "permissionDenied": "సంస్థ యజమాని, నిర్వాహకుడు లేదా బిల్లింగ్ మేనేజర్ మాత్రమే దాని రిక్వెస్ట్ లాగ్‌లను చూడగలరు. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ఇన్‌పుట్ · {{output}} అవుట్‌పుట్",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "గార్డ్‌రెయిల్‌లు",
+        "filterGuardrail": "గార్డ్‌రెయిల్",
+        "allDecisions": "అన్ని నిర్ణయాలు",
+        "allGuardrails": "అన్ని గార్డ్‌రెయిల్‌లు",
+        "allUsers": "అన్ని వినియోగదారులు",
+        "outcomes": {
+          "flagged": "గుర్తించబడింది",
+          "error": "లోపం"
+        },
+        "detectors": {
+          "keywordDetector": "నిషేధిత కీలకపదాలు",
+          "topicDetector": "అంశాలు",
+          "policyViolation": "విధాన ఉల్లంఘన",
+          "toxicity": "విషపూరితత్వం",
+          "nsfw": "NSFW",
+          "bias": "పక్షపాతం",
+          "spongeAttack": "స్పాంజ్ దాడి"
+        },
+        "older": "మునుపటి 24 గంటలు",
+        "newer": "తరువాతి 24 గంటలు",
+        "truncated": "ఈ విండోలో జాబితా చూపుతున్నదానికంటే ఎక్కువ గార్డ్‌రెయిల్ కాల్‌లు ఉన్నాయి.",
+        "emptyTitle": "ఈ 24 గంటల విండోలో గార్డ్‌రెయిల్ కాల్‌లు లేవు",
+        "emptyDescription": "మునుపటి {{hours}} గంటలను ఉపయోగించి మునుపటి గార్డ్‌రెయిల్ కాల్‌లను చూడండి.",
+        "emptyBoundDescription": "గార్డ్‌రెయిల్ కాల్‌లు ఇంతకంటే వెనక్కి వెళ్లవు.",
+        "emptyFilteredTitle": "ఈ ఫిల్టర్‌లకు సరిపోయే గార్డ్‌రెయిల్ కాల్‌లు లేవు",
+        "emptyFilteredDescription": "ఈ 24 గంటల విండోలో ప్రతి గార్డ్‌రెయిల్ కాల్‌ను చూడటానికి ఫిల్టర్‌లను క్లియర్ చేయండి.",
+        "loadError": "గార్డ్‌రెయిల్ కాల్‌లను లోడ్ చేయలేకపోయాము.",
+        "latencyMs": "{{value}} మిల్లీసెకన్లు",
+        "latencySeconds": "{{value}} సెకన్లు"
+      }
     },
     "usageStats": {
       "inputTokens": "ఇన్‌పుట్ టోకెన్లు",

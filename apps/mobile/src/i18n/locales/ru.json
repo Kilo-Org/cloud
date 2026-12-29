@@ -3931,7 +3931,38 @@
       "loadError": "Не удалось загрузить журналы запросов.",
       "permissionDenied": "Журналы запросов организации доступны только владельцу, администратору или ответственному за оплату. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} вх. · {{output}} исх.",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Ограничения",
+        "filterGuardrail": "Ограничение",
+        "allDecisions": "Все решения",
+        "allGuardrails": "Все ограничения",
+        "allUsers": "Все пользователи",
+        "outcomes": {
+          "flagged": "Помечено",
+          "error": "Ошибка"
+        },
+        "detectors": {
+          "keywordDetector": "Запрещённые ключевые слова",
+          "topicDetector": "Темы",
+          "policyViolation": "Нарушение политики",
+          "toxicity": "Токсичность",
+          "nsfw": "NSFW",
+          "bias": "Предвзятость",
+          "spongeAttack": "Спондж-атака"
+        },
+        "older": "Раньше на 24 ч",
+        "newer": "Позже на 24 ч",
+        "truncated": "В этом окне больше вызовов ограничений, чем показано в списке.",
+        "emptyTitle": "В этом 24-часовом окне нет вызовов ограничений",
+        "emptyDescription": "Нажмите «Раньше на {{hours}} ч», чтобы увидеть более ранние вызовы ограничений.",
+        "emptyBoundDescription": "Это самые ранние вызовы ограничений.",
+        "emptyFilteredTitle": "Нет вызовов ограничений, соответствующих этим фильтрам",
+        "emptyFilteredDescription": "Очистите фильтры, чтобы увидеть все вызовы ограничений в этом 24-часовом окне.",
+        "loadError": "Не удалось загрузить вызовы ограничений.",
+        "latencyMs": "{{value}} миллисекунд",
+        "latencySeconds": "{{value}} секунд"
+      }
     },
     "usageStats": {
       "inputTokens": "Входные токены",

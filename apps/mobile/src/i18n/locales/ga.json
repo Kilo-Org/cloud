@@ -3995,7 +3995,38 @@
       "loadError": "Níorbh fhéidir logaí iarratas a lódáil.",
       "permissionDenied": "Ní féidir ach le húinéir, riarthóir nó bainisteoir billeála eagraíochta a logaí iarratas a léamh. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} isteach · {{output}} amach",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Ráillí cosanta",
+        "filterGuardrail": "Ráille cosanta",
+        "allDecisions": "Gach cinneadh",
+        "allGuardrails": "Gach ráille cosanta",
+        "allUsers": "Gach úsáideoir",
+        "outcomes": {
+          "flagged": "Brataithe",
+          "error": "Earráid"
+        },
+        "detectors": {
+          "keywordDetector": "Eochairfhocail toirmiscthe",
+          "topicDetector": "Ábhair",
+          "policyViolation": "Sárú beartais",
+          "toxicity": "Tocsaineacht",
+          "nsfw": "NSFW",
+          "bias": "Claonadh",
+          "spongeAttack": "Ionsaí spúinse"
+        },
+        "older": "24 uair an chloig níos sine",
+        "newer": "24 uair an chloig níos nuaí",
+        "truncated": "Tá níos mó glaonna ráillí cosanta sa tréimhse seo ná mar a thaispeántar sa liosta.",
+        "emptyTitle": "Níl aon ghlaonna ráillí cosanta sa tréimhse 24 uair an chloig seo",
+        "emptyDescription": "Úsáid {{hours}} uair an chloig níos sine chun glaonna ráillí cosanta níos luaithe a fheiceáil.",
+        "emptyBoundDescription": "Is é seo an méid is faide siar a théann glaonna ráillí cosanta.",
+        "emptyFilteredTitle": "Níl aon ghlaonna ráillí cosanta a mheaitseálann na scagairí seo",
+        "emptyFilteredDescription": "Glan na scagairí chun gach glao ráillí cosanta a fheiceáil sa tréimhse 24 uair an chloig seo.",
+        "loadError": "Níorbh fhéidir glaonna ráillí cosanta a luchtú.",
+        "latencyMs": "{{value}} milleasoicind",
+        "latencySeconds": "{{value}} soicind"
+      }
     },
     "usageStats": {
       "inputTokens": "Comharthaí ionchuir",

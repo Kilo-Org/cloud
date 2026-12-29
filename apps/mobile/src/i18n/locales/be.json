@@ -3927,7 +3927,38 @@
       "loadError": "Не ўдалося загрузіць журналы запытаў.",
       "permissionDenied": "Чытаць журналы запытаў арганізацыі могуць толькі яе ўладальнік, адміністратар або кіраўнік плацяжоў. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} уваход · {{output}} выхад",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Ахоўныя правілы",
+        "filterGuardrail": "Ахоўнае правіла",
+        "allDecisions": "Усе рашэнні",
+        "allGuardrails": "Усе ахоўныя правілы",
+        "allUsers": "Усе карыстальнікі",
+        "outcomes": {
+          "flagged": "Пазначана",
+          "error": "Памылка"
+        },
+        "detectors": {
+          "keywordDetector": "Забароненыя ключавыя словы",
+          "topicDetector": "Тэмы",
+          "policyViolation": "Парушэнне палітыкі",
+          "toxicity": "Таксічнасць",
+          "nsfw": "NSFW",
+          "bias": "Упрадузятасць",
+          "spongeAttack": "Спонж-атака"
+        },
+        "older": "Ранейшыя 24 гадзіны",
+        "newer": "Пазнейшыя 24 гадзіны",
+        "truncated": "У гэтым акне больш выклікаў ахоўных правілаў, чым паказана ў спісе.",
+        "emptyTitle": "Няма выклікаў ахоўных правілаў за гэтыя 24 гадзіны",
+        "emptyDescription": "Выкарыстайце «Ранейшыя {{hours}} гадзіны», каб убачыць папярэднія выклікі ахоўных правілаў.",
+        "emptyBoundDescription": "Гэта самая ранняя дата, за якую ёсць выклікі ахоўных правілаў.",
+        "emptyFilteredTitle": "Няма выклікаў ахоўных правілаў, якія адпавядаюць гэтым фільтрам",
+        "emptyFilteredDescription": "Ачысціце фільтры, каб убачыць усе выклікі ахоўных правілаў за гэтыя 24 гадзіны.",
+        "loadError": "Не ўдалося загрузіць выклікі ахоўных правілаў.",
+        "latencyMs": "{{value}} мілісекунд",
+        "latencySeconds": "{{value}} секунд"
+      }
     },
     "usageStats": {
       "inputTokens": "Уваходныя токены",

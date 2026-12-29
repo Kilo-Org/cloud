@@ -20,15 +20,25 @@ import { act, type ReactTestInstance } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
 import { i18n } from '@/i18n';
+import { formatDate } from '@/lib/format';
 // The side-effect registration of the i18n module rides on the named import
 // above; the screen reaches this adapter through `use-manual-refresh`, and
 // importing the mocked module here is how the test reads its spy.
 import { announcingToast } from '@/lib/a11y/announcing-toast';
-import { canStepOlderTo, HOUR_MS, WINDOW_MS } from './request-log-window';
+import {
+  canStepOlderTo,
+  ENKRYPT_USAGE_WINDOW_HOURS,
+  ENKRYPT_WINDOW_MS,
+  HOUR_MS,
+  WINDOW_MS,
+} from './request-log-window';
 import { OrganizationRequestLogsScreen } from './request-logs-screen';
 
 const STEPS_TO_HISTORY_BOUND = Math.ceil(
   (REQUEST_LOGS_START_TIME_MAX_AGE_DAYS * 24 - 1) / REQUEST_LOGS_WINDOW_HOURS
+);
+const STEPS_TO_GUARDRAILS_HISTORY_BOUND = Math.ceil(
+  (REQUEST_LOGS_START_TIME_MAX_AGE_DAYS * 24 - 1) / ENKRYPT_USAGE_WINDOW_HOURS
 );
 
 const logsQuery = vi.hoisted(() => ({
@@ -37,6 +47,35 @@ const logsQuery = vi.hoisted(() => ({
   data: undefined as unknown,
   error: null as unknown,
   isFetching: false,
+  refetch: vi.fn(),
+}));
+
+const enkryptQuery = vi.hoisted(() => ({
+  filters: [] as {
+    startTime: string;
+    userId?: string;
+    outcome?: string;
+    guardrail?: string;
+  }[],
+  enabled: [] as boolean[],
+  data: undefined as unknown,
+  error: null as unknown,
+  isFetching: false,
+  refetch: vi.fn(),
+}));
+
+const membership = vi.hoisted(() => ({
+  data: null as {
+    settings?: { kilo_encrypt?: boolean | null };
+    members?: {
+      id: string;
+      name?: string | null;
+      email?: string | null;
+      status: string;
+    }[];
+  } | null,
+  isFetching: false,
+  isError: false,
   refetch: vi.fn(),
 }));
 
@@ -60,6 +99,7 @@ vi.mock('@/lib/hooks/use-organization-queries', () => ({
           },
     isResolving: boundary.isResolving,
   }),
+  useOrgWithMembers: () => membership,
 }));
 
 vi.mock('@/lib/hooks/use-org-billing-queries', () => ({
@@ -71,6 +111,25 @@ vi.mock('@/lib/hooks/use-org-billing-queries', () => ({
       error: logsQuery.error,
       isFetching: logsQuery.isFetching,
       refetch: logsQuery.refetch,
+    };
+  },
+  useOrgEnkryptUsage: (
+    _organizationId: string | null,
+    filters: {
+      startTime: string;
+      userId?: string;
+      outcome?: string;
+      guardrail?: string;
+    },
+    enabled: boolean
+  ) => {
+    enkryptQuery.filters.push(filters);
+    enkryptQuery.enabled.push(enabled);
+    return {
+      data: enkryptQuery.data,
+      error: enkryptQuery.error,
+      isFetching: enkryptQuery.isFetching,
+      refetch: enkryptQuery.refetch,
     };
   },
 }));
@@ -117,7 +176,10 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useMutedDisabledInk: () => '#999999',
 }));
 
-vi.mock('@/components/ui/icons', () => ({ Logs: 'Logs' }));
+vi.mock('@/components/ui/icons', () => ({ Logs: 'Logs', X: 'X' }));
+vi.mock('@/components/ui/segmented-control', () => ({ SegmentedControl: 'SegmentedControl' }));
+vi.mock('@/components/ui/filter-chip', () => ({ FilterChip: 'FilterChip' }));
+vi.mock('@/components/ui/menu-sheet', () => ({ MenuSheet: 'MenuSheet' }));
 
 vi.mock('@/components/ui/directional-icons', () => ({
   DirectionalArrowLeft: 'DirectionalArrowLeft',
@@ -253,6 +315,17 @@ beforeEach(() => {
   logsQuery.refetch.mockClear();
   // The pull reads the settled result, so the spy resolves one by default.
   logsQuery.refetch.mockResolvedValue({ isError: false });
+  enkryptQuery.filters = [];
+  enkryptQuery.enabled = [];
+  enkryptQuery.data = undefined;
+  enkryptQuery.error = null;
+  enkryptQuery.isFetching = false;
+  enkryptQuery.refetch.mockClear();
+  enkryptQuery.refetch.mockResolvedValue({ isError: false });
+  membership.data = null;
+  membership.isFetching = false;
+  membership.isError = false;
+  membership.refetch.mockClear();
   vi.mocked(announcingToast.error).mockClear();
   boundary.organizationId = 'org-1';
   boundary.role = 'owner';
@@ -586,5 +659,427 @@ describe('OrganizationRequestLogsScreen pull to refresh', () => {
     });
     expect(logsQuery.refetch).toHaveBeenCalledTimes(1);
     unmount();
+  });
+});
+
+function enableGuardrails(members: NonNullable<typeof membership.data>['members'] = []): void {
+  membership.data = { settings: { kilo_encrypt: true }, members };
+}
+
+function enkryptEntries(count: number) {
+  return Array.from({ length: count }, (_, index) => ({
+    id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+    created_at: '2026-12-29T11:00:00.000Z',
+    user: { id: 'user-1', name: 'Owner', email: 'owner@example.com' },
+    session_id: null,
+    request_id: null,
+    requested_model: 'anthropic/claude-sonnet-4',
+    outcome: 'allowed',
+    fired_detectors: [],
+    guardrail: 'input',
+    charged_microdollars: 1_000_000,
+    latency_ms: 86,
+  }));
+}
+
+async function openGuardrailsTab(renderer: { root: ReactTestInstance }): Promise<void> {
+  const [control] = renderer.root.findAllByType('SegmentedControl');
+  if (!control) {
+    throw new Error('the screen rendered no tab control');
+  }
+  await act(async () => {
+    (control.props.onChange as (value: string) => void)('guardrails');
+    await Promise.resolve();
+  });
+}
+
+function visibleMenu(renderer: { root: ReactTestInstance }) {
+  return renderer.root.findAllByType('MenuSheet').find(menu => menu.props.visible === true);
+}
+
+function defined<T>(value: T | undefined, label: string): T {
+  if (value === undefined) {
+    throw new Error(`expected ${label}`);
+  }
+  return value;
+}
+
+function chip(renderer: { root: ReactTestInstance }, label: string): ReactTestInstance {
+  const found = renderer.root
+    .findAllByType('FilterChip')
+    .find(candidate => candidate.props.label === label);
+  if (!found) {
+    throw new Error(`no filter chip labelled ${label}`);
+  }
+  return found;
+}
+
+describe('OrganizationRequestLogsScreen AI guardrails tab', () => {
+  it('hides the Guardrails tab without blocking request logs while membership is unavailable', async () => {
+    membership.data = null;
+    membership.isError = true;
+    const { renderer, unmount } = await mount();
+
+    expect(renderer.root.findAllByType('SegmentedControl')).toHaveLength(0);
+    // The Requests tab still fires its own read and does not wait on membership.
+    expect(logsQuery.enabled.at(-1)).toBe(true);
+    expect(enkryptQuery.enabled.every(enabled => !enabled)).toBe(true);
+    unmount();
+  });
+
+  it('hides the Guardrails tab when guardrail scanning is disabled', async () => {
+    membership.data = { settings: { kilo_encrypt: false }, members: [] };
+    const { renderer, unmount } = await mount();
+
+    expect(renderer.root.findAllByType('SegmentedControl')).toHaveLength(0);
+    expect(logsQuery.enabled.at(-1)).toBe(true);
+    expect(enkryptQuery.enabled.at(-1)).toBe(false);
+    unmount();
+  });
+
+  it('shows the Guardrails tab only when enabled and keeps only the active tab query enabled', async () => {
+    enableGuardrails();
+    const { renderer, unmount } = await mount();
+
+    const [control] = renderer.root.findAllByType('SegmentedControl');
+    const tabControl = defined(control, 'tab control');
+    expect(tabControl.props.value).toBe('requests');
+    expect(tabControl.props.semantics).toBe('tabs');
+    expect((tabControl.props.options as { value: string }[]).map(option => option.value)).toEqual([
+      'requests',
+      'guardrails',
+    ]);
+    expect(logsQuery.enabled.at(-1)).toBe(true);
+    expect(enkryptQuery.enabled.at(-1)).toBe(false);
+
+    await openGuardrailsTab(renderer);
+    expect(logsQuery.enabled.at(-1)).toBe(false);
+    expect(enkryptQuery.enabled.at(-1)).toBe(true);
+
+    const [switched] = renderer.root.findAllByType('SegmentedControl');
+    const switchedControl = defined(switched, 'switched tab control');
+    await act(async () => {
+      (switchedControl.props.onChange as (value: string) => void)('requests');
+      await Promise.resolve();
+    });
+    expect(logsQuery.enabled.at(-1)).toBe(true);
+    expect(enkryptQuery.enabled.at(-1)).toBe(false);
+    unmount();
+  });
+
+  it('never fires either org request-log query for a non-billing role', async () => {
+    enableGuardrails();
+    boundary.role = 'member';
+    const { renderer, unmount } = await mount();
+
+    expect(renderer.root.findAllByType('PermissionDenied')).toHaveLength(1);
+    expect(logsQuery.enabled.every(enabled => !enabled)).toBe(true);
+    expect(enkryptQuery.enabled.every(enabled => !enabled)).toBe(true);
+    unmount();
+  });
+
+  it('holds row skeletons while the Guardrails window loads', async () => {
+    enableGuardrails();
+    const { renderer, unmount } = await mount();
+    await openGuardrailsTab(renderer);
+
+    expect(renderer.root.findAllByType('Skeleton').length).toBeGreaterThan(0);
+    expect(renderer.root.findAllByType('FlashList')).toHaveLength(0);
+    unmount();
+  });
+
+  it('names the connection for a Guardrails failure and retries only retryable kinds', async () => {
+    enableGuardrails();
+    enkryptQuery.error = new TypeError('Network request failed');
+    const { renderer, unmount } = await mount();
+    await openGuardrailsTab(renderer);
+
+    const [error] = renderer.root.findAllByType('QueryError');
+    expect(error?.props.variant).toBe('offline');
+    await act(() => {
+      if (error) {
+        handlerOf(error, 'onRetry')?.();
+      }
+    });
+    expect(enkryptQuery.refetch).toHaveBeenCalledTimes(1);
+    unmount();
+
+    enkryptQuery.error = { data: { code: 'BAD_REQUEST', message: 'Start time must be recent' } };
+    const terminal = await mount();
+    await openGuardrailsTab(terminal.renderer);
+    const [terminalError] = terminal.renderer.root.findAllByType('QueryError');
+    expect(terminalError?.props.variant).toBe('server');
+    expect(terminalError?.props.message).toBe(
+      i18n.t('organization.requestLogs.guardrails.loadError')
+    );
+    expect(terminalError?.props.onRetry).toBeUndefined();
+    terminal.unmount();
+
+    enkryptQuery.error = { data: { code: 'FORBIDDEN', message: 'not allowed' } };
+    const denied = await mount();
+    await openGuardrailsTab(denied.renderer);
+    const [refusal] = denied.renderer.root.findAllByType('QueryError');
+    expect(refusal?.props.variant).toBe('permission');
+    expect(refusal?.props.onRetry).toBeUndefined();
+    denied.unmount();
+  });
+
+  it('distinguishes filtered empty with a clear-filters action and unfiltered/history-bound copy', async () => {
+    enableGuardrails();
+    enkryptQuery.data = [];
+    const { renderer, unmount } = await mount();
+    await openGuardrailsTab(renderer);
+
+    const [unfiltered] = renderer.root.findAllByType('EmptyState');
+    expect(unfiltered?.props.title).toBe(i18n.t('organization.requestLogs.guardrails.emptyTitle'));
+    expect(unfiltered?.props.description).toBe(
+      i18n.t('organization.requestLogs.guardrails.emptyDescription', {
+        hours: ENKRYPT_USAGE_WINDOW_HOURS,
+      })
+    );
+    expect(unfiltered?.props.action).toBeUndefined();
+
+    await act(() => {
+      (chip(renderer, i18n.t('codeReviewer.reviewDetail.decision')).props.onPress as () => void)();
+    });
+    const outcomeMenu = defined(visibleMenu(renderer), 'outcome menu');
+    await act(() => {
+      (outcomeMenu.props.onSelect as (index: number) => void)(3);
+    });
+    expect(enkryptQuery.filters.at(-1)?.outcome).toBe('blocked');
+
+    const [filtered] = renderer.root.findAllByType('EmptyState');
+    expect(filtered?.props.title).toBe(
+      i18n.t('organization.requestLogs.guardrails.emptyFilteredTitle')
+    );
+    expect(filtered?.props.description).toBe(
+      i18n.t('organization.requestLogs.guardrails.emptyFilteredDescription')
+    );
+    const action = defined(
+      filtered?.props.action as ReactElement<{ label: string; onPress: () => void }> | undefined,
+      'clear filters action'
+    );
+    expect(action.props.label).toBe(i18n.t('common.clearFilters'));
+    await act(() => {
+      action.props.onPress();
+    });
+    expect(enkryptQuery.filters.at(-1)?.outcome).toBeUndefined();
+    unmount();
+  });
+
+  it('filters by outcome, direction, and active users sorted by name or email with a fallback', async () => {
+    enableGuardrails([
+      { id: 'user-zoe', name: 'Zoe', email: 'zoe@example.com', status: 'active' },
+      { id: 'user-alice', name: null, email: 'alice@example.com', status: 'active' },
+      { id: 'user-bob', name: 'Bob', email: 'bob@example.com', status: 'invited' },
+    ]);
+    enkryptQuery.data = [];
+    const { renderer, unmount } = await mount();
+    await openGuardrailsTab(renderer);
+
+    await act(() => {
+      (
+        chip(renderer, i18n.t('organization.requestLogs.guardrails.filterGuardrail')).props
+          .onPress as () => void
+      )();
+    });
+    const directionMenu = defined(visibleMenu(renderer), 'guardrail direction menu');
+    await act(() => {
+      (directionMenu.props.onSelect as (index: number) => void)(2);
+    });
+    expect(enkryptQuery.filters.at(-1)?.guardrail).toBe('output');
+
+    await act(() => {
+      (chip(renderer, i18n.t('agentChat.messageDetails.roleUser')).props.onPress as () => void)();
+    });
+    const userMenu = defined(visibleMenu(renderer), 'user menu');
+    expect((userMenu.props.options as { label: string }[]).map(option => option.label)).toEqual([
+      i18n.t('organization.requestLogs.guardrails.allUsers'),
+      'alice@example.com',
+      'Zoe',
+    ]);
+    await act(() => {
+      (userMenu.props.onSelect as (index: number) => void)(2);
+    });
+    expect(enkryptQuery.filters.at(-1)?.userId).toBe('user-zoe');
+
+    // A selected id that leaves the active member list stays available as a fallback.
+    enableGuardrails([
+      { id: 'user-alice', name: null, email: 'alice@example.com', status: 'active' },
+    ]);
+    await act(() => {
+      (chip(renderer, i18n.t('codeReviewer.reviewDetail.decision')).props.onPress as () => void)();
+    });
+    const decisionMenu = defined(visibleMenu(renderer), 'outcome menu');
+    await act(() => {
+      (decisionMenu.props.onSelect as (index: number) => void)(0);
+    });
+    await act(() => {
+      (chip(renderer, i18n.t('agentChat.messageDetails.roleUser')).props.onPress as () => void)();
+    });
+    const fallbackMenu = defined(visibleMenu(renderer), 'fallback user menu');
+    expect((fallbackMenu.props.options as { label: string }[]).map(option => option.label)).toEqual(
+      [i18n.t('organization.requestLogs.guardrails.allUsers'), 'alice@example.com', 'user-zoe']
+    );
+    unmount();
+  });
+
+  it('steps Guardrails pages by 24 hours and stops at the history bound', async () => {
+    expect(ENKRYPT_USAGE_WINDOW_HOURS).toBe(24);
+    enableGuardrails();
+    enkryptQuery.data = [];
+    const { renderer, unmount } = await mount();
+    await openGuardrailsTab(renderer);
+
+    const windowEndMs = Date.parse(enkryptQuery.filters.at(-1)?.startTime ?? '');
+    const nextDay = new Date(windowEndMs - ENKRYPT_WINDOW_MS);
+    const range = texts(renderer).find(
+      text =>
+        text.includes(
+          formatDate(nextDay, i18n.language, { weekday: 'short', month: 'short', day: 'numeric' })
+        ) &&
+        text.includes(
+          formatDate(new Date(windowEndMs), i18n.language, {
+            weekday: 'short',
+            month: 'short',
+            day: 'numeric',
+          })
+        )
+    );
+    expect(range).toBeDefined();
+
+    const olderLabel = i18n.t('organization.requestLogs.guardrails.older');
+    const older = renderer.root
+      .findAllByType('Button')
+      .find(node => node.props.accessibilityLabel === olderLabel);
+    expect(older).toBeDefined();
+    expect(older?.props.disabled).toBe(false);
+    const pressOlder = older ? handlerOf(older, 'onPress') : undefined;
+    expect(pressOlder).toBeDefined();
+
+    const anchor = Date.parse(enkryptQuery.filters.at(-1)?.startTime ?? '');
+    await act(() => {
+      pressOlder?.();
+    });
+    expect(anchor - Date.parse(enkryptQuery.filters.at(-1)?.startTime ?? '')).toBe(
+      ENKRYPT_WINDOW_MS
+    );
+    act(() => {
+      for (let step = 1; step < STEPS_TO_GUARDRAILS_HISTORY_BOUND; step += 1) {
+        pressOlder?.();
+      }
+    });
+    expect(older?.props.disabled).toBe(true);
+
+    const [empty] = renderer.root.findAllByType('EmptyState');
+    expect(empty?.props.title).toBe(i18n.t('organization.requestLogs.guardrails.emptyTitle'));
+    expect(empty?.props.description).toBe(
+      i18n.t('organization.requestLogs.guardrails.emptyBoundDescription')
+    );
+    unmount();
+  });
+
+  it('renders every populated row field and the guardrail truncation notice', async () => {
+    enableGuardrails();
+    enkryptQuery.data = [
+      {
+        id: '00000000-0000-4000-8000-000000000001',
+        created_at: '2026-12-29T11:00:00.000Z',
+        user: { id: 'user-1', name: 'Ada Lovelace', email: 'ada@example.com' },
+        session_id: 'session-fixture-1',
+        request_id: '00000000-0000-4000-8000-000000000031',
+        requested_model: 'anthropic/claude-sonnet-4',
+        outcome: 'flagged',
+        fired_detectors: ['injection_attack'],
+        guardrail: 'input',
+        charged_microdollars: 4_800,
+        latency_ms: 86,
+      },
+      {
+        id: '00000000-0000-4000-8000-000000000002',
+        created_at: '2026-12-29T10:00:00.000Z',
+        user: { id: 'user-2', name: 'Grace Hopper', email: 'grace@example.com' },
+        session_id: null,
+        request_id: null,
+        requested_model: 'openai/gpt-5',
+        outcome: 'blocked',
+        fired_detectors: [],
+        guardrail: 'output',
+        charged_microdollars: 1_000,
+        latency_ms: 320,
+      },
+    ];
+    const { renderer, unmount } = await mount();
+    await openGuardrailsTab(renderer);
+
+    const painted = texts(renderer);
+    expect(painted).toContain('anthropic/claude-sonnet-4');
+    expect(painted).toContain('Ada Lovelace');
+    expect(painted).toContain('$0.0048');
+    expect(painted).toContain(i18n.t('organization.requestLogs.guardrails.outcomes.flagged'));
+    expect(painted).toContain(i18n.t('organization.auditLog.detail.dataCollection.denied'));
+    expect(painted).toContain(i18n.t('agentChat.messageDetails.input'));
+    expect(painted).toContain(i18n.t('organizationGuardrails.detector.promptInjection.label'));
+    expect(painted.some(text => text.includes('86 milliseconds'))).toBe(true);
+    expect(painted).toContain('session-fixture-1');
+    unmount();
+
+    enkryptQuery.data = enkryptEntries(REQUEST_LOGS_LIMIT);
+    const capped = await mount();
+    await openGuardrailsTab(capped.renderer);
+    expect(texts(capped.renderer)).toContain(
+      i18n.t('organization.requestLogs.guardrails.truncated')
+    );
+    capped.unmount();
+  });
+
+  it('pulls to refresh on Guardrails empty, error, and list states', async () => {
+    enableGuardrails();
+
+    enkryptQuery.data = [];
+    const empty = await mount();
+    await openGuardrailsTab(empty.renderer);
+    const [emptyScroller] = empty.renderer.root.findAllByType('TabScreenScrollView');
+    if (!emptyScroller) {
+      throw new Error('the empty Guardrails window rendered no scroller');
+    }
+    await act(async () => {
+      pullControl(emptyScroller).props.onRefresh();
+      await Promise.resolve();
+    });
+    expect(enkryptQuery.refetch).toHaveBeenCalledTimes(1);
+    empty.unmount();
+
+    enkryptQuery.refetch.mockClear();
+    enkryptQuery.data = undefined;
+    enkryptQuery.error = new TypeError('Network request failed');
+    const failed = await mount();
+    await openGuardrailsTab(failed.renderer);
+    const [errorScroller] = failed.renderer.root.findAllByType('TabScreenScrollView');
+    if (!errorScroller) {
+      throw new Error('the failed Guardrails window rendered no scroller');
+    }
+    await act(async () => {
+      pullControl(errorScroller).props.onRefresh();
+      await Promise.resolve();
+    });
+    expect(enkryptQuery.refetch).toHaveBeenCalledTimes(1);
+    failed.unmount();
+
+    enkryptQuery.refetch.mockClear();
+    enkryptQuery.error = null;
+    enkryptQuery.data = enkryptEntries(2);
+    const list = await mount();
+    await openGuardrailsTab(list.renderer);
+    const [flashList] = list.renderer.root.findAllByType('FlashList');
+    if (!flashList) {
+      throw new Error('the Guardrails rows rendered no list');
+    }
+    await act(async () => {
+      pullControl(flashList).props.onRefresh();
+      await Promise.resolve();
+    });
+    expect(enkryptQuery.refetch).toHaveBeenCalledTimes(1);
+    list.unmount();
   });
 });

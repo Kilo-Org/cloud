@@ -3791,7 +3791,38 @@
       "loadError": "Akukwazekanga ukulayisha amarekhodi ezicelo.",
       "permissionDenied": "Ngumnikazi wenhlangano, umlawuli noma umphathi wokukhokha kuphela ongafunda amarekhodi ayo ezicelo. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} okungenayo · {{output}} okuphumayo",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Izivikeli",
+        "filterGuardrail": "Isivikeli",
+        "allDecisions": "Zonke izinqumo",
+        "allGuardrails": "Zonke izivikeli",
+        "allUsers": "Bonke abasebenzisi",
+        "outcomes": {
+          "flagged": "Kumakiwe",
+          "error": "Iphutha"
+        },
+        "detectors": {
+          "keywordDetector": "Amagama angukhiye avinjelwe",
+          "topicDetector": "Izihloko",
+          "policyViolation": "Ukwephulwa kwenqubomgomo",
+          "toxicity": "Ubulenze",
+          "nsfw": "Akuphephile emsebenzini",
+          "bias": "Ukuchema",
+          "spongeAttack": "Ukuhlasela kwesiponji"
+        },
+        "older": "Amahora angaphambilini angu-24",
+        "newer": "Amahora amasha angu-24",
+        "truncated": "Lesi sikhathi sinezicelo zezivikeli eziningi kunalokho okuboniswa kuhlu.",
+        "emptyTitle": "Azikho izicelo zezivikeli kulesi sikhathi samahora angu-24",
+        "emptyDescription": "Sebenzisa Amahora angaphambilini angu-{{hours}} ukuze ubone izicelo zezivikeli zangaphambilini.",
+        "emptyBoundDescription": "Yilapho izicelo zezivikeli zifinyelela khona emuva.",
+        "emptyFilteredTitle": "Azikho izicelo zezivikeli ezihambisana nalezi zihlungi",
+        "emptyFilteredDescription": "Sula izihlungi ukuze ubone zonke izicelo zezivikeli kulesi sikhathi samahora angu-24.",
+        "loadError": "Kwehlulekile ukulayisha izicelo zezivikeli.",
+        "latencyMs": "{{value}} ama-millisecond",
+        "latencySeconds": "{{value}} amasekhondi"
+      }
     },
     "usageStats": {
       "inputTokens": "Amathokheni okufakiwe",

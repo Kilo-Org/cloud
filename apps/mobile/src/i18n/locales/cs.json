@@ -3927,7 +3927,38 @@
       "loadError": "Protokoly požadavků se nepodařilo načíst.",
       "permissionDenied": "Protokoly požadavků organizace si může prohlížet jen její vlastník, správce nebo správce fakturace. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} vstup · {{output}} výstup",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Guardraily",
+        "filterGuardrail": "Guardrail",
+        "allDecisions": "Všechna rozhodnutí",
+        "allGuardrails": "Všechny guardraily",
+        "allUsers": "Všichni uživatelé",
+        "outcomes": {
+          "flagged": "Označeno",
+          "error": "Chyba"
+        },
+        "detectors": {
+          "keywordDetector": "Zakázaná klíčová slova",
+          "topicDetector": "Témata",
+          "policyViolation": "Porušení zásad",
+          "toxicity": "Toxicita",
+          "nsfw": "NSFW",
+          "bias": "Zaujatost",
+          "spongeAttack": "Sponge útok"
+        },
+        "older": "Starší o 24 hodin",
+        "newer": "Novější o 24 hodin",
+        "truncated": "Toto časové okno obsahuje více volání guardrailů, než kolik zobrazuje seznam.",
+        "emptyTitle": "Žádná volání guardrailů v tomto 24hodinovém okně",
+        "emptyDescription": "Pomocí tlačítka Starší o {{hours}} hodin zobrazíte dřívější volání guardrailů.",
+        "emptyBoundDescription": "Toto je nejzazší bod, kam volání guardrailů sahají.",
+        "emptyFilteredTitle": "Žádná volání guardrailů neodpovídají těmto filtrům",
+        "emptyFilteredDescription": "Vymažte filtry a zobrazíte všechna volání guardrailů v tomto 24hodinovém okně.",
+        "loadError": "Nepodařilo se načíst volání guardrailů.",
+        "latencyMs": "{{value}} ms",
+        "latencySeconds": "{{value}} s"
+      }
     },
     "usageStats": {
       "inputTokens": "Vstupní tokeny",

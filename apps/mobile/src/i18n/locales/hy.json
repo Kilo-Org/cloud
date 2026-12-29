@@ -3791,7 +3791,38 @@
       "loadError": "Չհաջողվեց բեռնել հարցումների մատյանները։",
       "permissionDenied": "Կազմակերպության հարցումների մատյանները կարող են դիտել միայն նրա սեփականատերը, ադմինիստրատորը կամ վճարումների կառավարիչը։ $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} մուտք · {{output}} ելք",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Գարդռեյլներ",
+        "filterGuardrail": "Գարդռեյլ",
+        "allDecisions": "Բոլոր որոշումները",
+        "allGuardrails": "Բոլոր գարդռեյլները",
+        "allUsers": "Բոլոր օգտատերերը",
+        "outcomes": {
+          "flagged": "Նշված",
+          "error": "Սխալ"
+        },
+        "detectors": {
+          "keywordDetector": "Արգելված հիմնաբառեր",
+          "topicDetector": "Թեմաներ",
+          "policyViolation": "Քաղաքականության խախտում",
+          "toxicity": "Թունավորություն",
+          "nsfw": "NSFW",
+          "bias": "Կողմնակալություն",
+          "spongeAttack": "Սպունգային հարձակում"
+        },
+        "older": "Ավելի վաղ 24 ժամ",
+        "newer": "Ավելի նոր 24 ժամ",
+        "truncated": "Այս պատուհանում ավելի շատ գարդռեյլի կանչեր կան, քան ցուցակը ցույց է տալիս։",
+        "emptyTitle": "Այս 24-ժամյա պատուհանում գարդռեյլի կանչեր չկան",
+        "emptyDescription": "Օգտագործեք «Ավելի վաղ {{hours}} ժամ»՝ ավելի վաղ գարդռեյլի կանչերը տեսնելու համար։",
+        "emptyBoundDescription": "Սա գարդռեյլի կանչերի հնարավոր ամենավաղ սահմանն է։",
+        "emptyFilteredTitle": "Այս զտիչներին համապատասխանող գարդռեյլի կանչեր չկան",
+        "emptyFilteredDescription": "Մաքրեք զտիչները՝ այս 24-ժամյա պատուհանում բոլոր գարդռեյլի կանչերը տեսնելու համար։",
+        "loadError": "Չհաջողվեց բեռնել գարդռեյլի կանչերը։",
+        "latencyMs": "{{value}} միլիվայրկյան",
+        "latencySeconds": "{{value}} վայրկյան"
+      }
     },
     "usageStats": {
       "inputTokens": "Մուտքային տոկեններ",

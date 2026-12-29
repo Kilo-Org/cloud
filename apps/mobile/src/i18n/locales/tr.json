@@ -3795,7 +3795,38 @@
       "loadError": "İstek günlükleri yüklenemedi.",
       "permissionDenied": "İstek günlüklerini yalnızca kuruluşun sahibi, yöneticisi veya faturalandırma yöneticisi görüntüleyebilir. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} giriş · {{output}} çıkış",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Güvenlik önlemleri",
+        "filterGuardrail": "Güvenlik önlemi",
+        "allDecisions": "Tüm kararlar",
+        "allGuardrails": "Tüm güvenlik önlemleri",
+        "allUsers": "Tüm kullanıcılar",
+        "outcomes": {
+          "flagged": "İşaretlendi",
+          "error": "Hata"
+        },
+        "detectors": {
+          "keywordDetector": "Yasaklı anahtar kelimeler",
+          "topicDetector": "Konular",
+          "policyViolation": "Politika ihlali",
+          "toxicity": "Toksisite",
+          "nsfw": "NSFW içerik",
+          "bias": "Önyargı",
+          "spongeAttack": "Sünger saldırısı"
+        },
+        "older": "Önceki 24 saat",
+        "newer": "Sonraki 24 saat",
+        "truncated": "Bu pencerede listede gösterilenden daha fazla güvenlik önlemi çağrısı var.",
+        "emptyTitle": "Bu 24 saatlik pencerede güvenlik önlemi çağrısı yok",
+        "emptyDescription": "Daha eski güvenlik önlemi çağrılarını görmek için önceki {{hours}} saatlik aralığı kullanın.",
+        "emptyBoundDescription": "Güvenlik önlemi çağrıları bu kadar geriye gidiyor.",
+        "emptyFilteredTitle": "Bu filtrelerle eşleşen güvenlik önlemi çağrısı yok",
+        "emptyFilteredDescription": "Bu 24 saatlik penceredeki tüm güvenlik önlemi çağrılarını görmek için filtreleri temizleyin.",
+        "loadError": "Güvenlik önlemi çağrıları yüklenemedi.",
+        "latencyMs": "{{value}} milisaniye",
+        "latencySeconds": "{{value}} saniye"
+      }
     },
     "usageStats": {
       "inputTokens": "Girdi tokenları",

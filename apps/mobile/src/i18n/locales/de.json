@@ -3795,7 +3795,38 @@
       "loadError": "Anfrage-Logs konnten nicht geladen werden.",
       "permissionDenied": "Nur Inhaber, Admins oder Abrechnungsmanager einer Organisation können deren Anfrage-Logs einsehen. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ein · {{output}} aus",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Leitplanken",
+        "filterGuardrail": "Leitplanke",
+        "allDecisions": "Alle Entscheidungen",
+        "allGuardrails": "Alle Leitplanken",
+        "allUsers": "Alle Benutzer",
+        "outcomes": {
+          "flagged": "Markiert",
+          "error": "Fehler"
+        },
+        "detectors": {
+          "keywordDetector": "Verbotene Schlüsselwörter",
+          "topicDetector": "Themen",
+          "policyViolation": "Richtlinienverstoß",
+          "toxicity": "Toxizität",
+          "nsfw": "Nicht jugendfrei",
+          "bias": "Verzerrung",
+          "spongeAttack": "Sponge-Angriff"
+        },
+        "older": "Ältere 24 Stunden",
+        "newer": "Neuere 24 Stunden",
+        "truncated": "Dieses Zeitfenster enthält mehr Leitplanken-Aufrufe, als in der Liste angezeigt werden.",
+        "emptyTitle": "Keine Leitplanken-Aufrufe in diesem 24-Stunden-Zeitfenster",
+        "emptyDescription": "Verwenden Sie „Ältere {{hours}} Stunden“, um frühere Leitplanken-Aufrufe zu sehen.",
+        "emptyBoundDescription": "Weiter zurück gibt es keine Leitplanken-Aufrufe.",
+        "emptyFilteredTitle": "Keine Leitplanken-Aufrufe entsprechen diesen Filtern",
+        "emptyFilteredDescription": "Setzen Sie die Filter zurück, um alle Leitplanken-Aufrufe in diesem 24-Stunden-Zeitfenster zu sehen.",
+        "loadError": "Leitplanken-Aufrufe konnten nicht geladen werden.",
+        "latencyMs": "{{value}} Millisekunden",
+        "latencySeconds": "{{value}} Sekunden"
+      }
     },
     "usageStats": {
       "inputTokens": "Eingabe-Tokens",

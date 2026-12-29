@@ -3859,7 +3859,38 @@
       "loadError": "Neizdevās ielādēt pieprasījumu žurnālus.",
       "permissionDenied": "Organizācijas pieprasījumu žurnālus var skatīt tikai tās īpašnieks, administrators vai norēķinu pārvaldnieks. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ievade · {{output}} izvade",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Drošības pārbaudes",
+        "filterGuardrail": "Drošības pārbaude",
+        "allDecisions": "Visi lēmumi",
+        "allGuardrails": "Visas drošības pārbaudes",
+        "allUsers": "Visi lietotāji",
+        "outcomes": {
+          "flagged": "Atzīmēts",
+          "error": "Kļūda"
+        },
+        "detectors": {
+          "keywordDetector": "Aizliegtie atslēgvārdi",
+          "topicDetector": "Tēmas",
+          "policyViolation": "Politikas pārkāpums",
+          "toxicity": "Toksicitāte",
+          "nsfw": "NSFW saturs",
+          "bias": "Neobjektivitāte",
+          "spongeAttack": "Sūkļa uzbrukums"
+        },
+        "older": "24 stundas atpakaļ",
+        "newer": "24 stundas uz priekšu",
+        "truncated": "Šajā laika logā ir vairāk drošības pārbaudes izsaukumu, nekā rāda saraksts.",
+        "emptyTitle": "Šajā 24 stundu logā nav drošības pārbaudes izsaukumu",
+        "emptyDescription": "Izmantojiet {{hours}} stundas atpakaļ, lai redzētu agrākos drošības pārbaudes izsaukumus.",
+        "emptyBoundDescription": "Šis ir tik tālu atpakaļ, cik tālu sniedzas drošības pārbaudes izsaukumi.",
+        "emptyFilteredTitle": "Neviens drošības pārbaudes izsaukums neatbilst šiem filtriem",
+        "emptyFilteredDescription": "Notīriet filtrus, lai redzētu visus drošības pārbaudes izsaukumus šajā 24 stundu logā.",
+        "loadError": "Neizdevās ielādēt drošības pārbaudes izsaukumus.",
+        "latencyMs": "{{value}} milisekundes",
+        "latencySeconds": "{{value}} sekundes"
+      }
     },
     "usageStats": {
       "inputTokens": "Ievades tokeni",

@@ -3927,7 +3927,38 @@
       "loadError": "Dnevnikov zahtev ni bilo mogoče naložiti.",
       "permissionDenied": "Dnevnike zahtev organizacije lahko bere samo njen lastnik, skrbnik ali skrbnik obračunavanja. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} vhod · {{output}} izhod",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Zaščitne ograje",
+        "filterGuardrail": "Zaščitna ograja",
+        "allDecisions": "Vse odločitve",
+        "allGuardrails": "Vse zaščitne ograje",
+        "allUsers": "Vsi uporabniki",
+        "outcomes": {
+          "flagged": "Označeno",
+          "error": "Napaka"
+        },
+        "detectors": {
+          "keywordDetector": "Prepovedane ključne besede",
+          "topicDetector": "Teme",
+          "policyViolation": "Kršitev pravilnika",
+          "toxicity": "Toksičnost",
+          "nsfw": "NSFW",
+          "bias": "Pristranskost",
+          "spongeAttack": "Napad sponge"
+        },
+        "older": "Starejše za 24 ur",
+        "newer": "Novejše za 24 ur",
+        "truncated": "To okno vsebuje več klicev zaščitnih ograj, kot jih prikazuje seznam.",
+        "emptyTitle": "V tem 24-urnem oknu ni klicev zaščitnih ograj",
+        "emptyDescription": "Za ogled prejšnjih klicev zaščitnih ograj uporabite Starejše za {{hours}} ur.",
+        "emptyBoundDescription": "To je najdlje nazaj, kamor segajo klici zaščitnih ograj.",
+        "emptyFilteredTitle": "Ni klicev zaščitnih ograj, ki se ujemajo s temi filtri",
+        "emptyFilteredDescription": "Počistite filtre za ogled vseh klicev zaščitnih ograj v tem 24-urnem oknu.",
+        "loadError": "Klicev zaščitnih ograj ni bilo mogoče naložiti.",
+        "latencyMs": "{{value}} milisekund",
+        "latencySeconds": "{{value}} sekund"
+      }
     },
     "usageStats": {
       "inputTokens": "Vhodni žetoni",

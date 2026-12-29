@@ -3791,7 +3791,38 @@
       "loadError": "So'rovlar jurnallarini yuklab bo'lmadi.",
       "permissionDenied": "So'rovlar jurnallarini faqat tashkilot egasi, administratori yoki to'lov menejeri ko'ra oladi. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} kirish · {{output}} chiqish",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Himoya filtrlari",
+        "filterGuardrail": "Himoya filtri",
+        "allDecisions": "Barcha qarorlar",
+        "allGuardrails": "Barcha himoya filtrlari",
+        "allUsers": "Barcha foydalanuvchilar",
+        "outcomes": {
+          "flagged": "Belgilangan",
+          "error": "Xato"
+        },
+        "detectors": {
+          "keywordDetector": "Taqiqlangan kalit so'zlar",
+          "topicDetector": "Mavzular",
+          "policyViolation": "Qoida buzilishi",
+          "toxicity": "Toksiklik",
+          "nsfw": "NSFW",
+          "bias": "Bir tomonlilik",
+          "spongeAttack": "Sponge hujumi"
+        },
+        "older": "Oldingi 24 soat",
+        "newer": "Keyingi 24 soat",
+        "truncated": "Bu vaqt oralig'ida ro'yxatda ko'rsatilganidan ko'proq himoya filtri chaqiruvlari mavjud.",
+        "emptyTitle": "Bu 24 soatlik vaqt oralig'ida himoya filtri chaqiruvlari yo'q",
+        "emptyDescription": "Oldingi {{hours}} soat tugmasidan foydalanib, oldingi himoya filtri chaqiruvlarini ko'ring.",
+        "emptyBoundDescription": "Himoya filtri chaqiruvlari bundan uzoqroqqa bormaydi.",
+        "emptyFilteredTitle": "Bu filtrlarga mos keladigan himoya filtri chaqiruvlari yo'q",
+        "emptyFilteredDescription": "Bu 24 soatlik vaqt oralig'ida barcha himoya filtri chaqiruvlarini ko'rish uchun filtrlarni tozalang.",
+        "loadError": "Himoya filtri chaqiruvlarini yuklab bo'lmadi.",
+        "latencyMs": "{{value}} millisekund",
+        "latencySeconds": "{{value}} soniya"
+      }
     },
     "usageStats": {
       "inputTokens": "Kirish tokenlari",

@@ -3795,7 +3795,38 @@
       "loadError": "रिक्वेस्ट लॉग लोड नहीं हो सके।",
       "permissionDenied": "सिर्फ़ संगठन के मालिक, एडमिन या बिलिंग प्रबंधक ही इसके रिक्वेस्ट लॉग देख सकते हैं। $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} इनपुट · {{output}} आउटपुट",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "गार्डरेल्स",
+        "filterGuardrail": "गार्डरेल",
+        "allDecisions": "सभी निर्णय",
+        "allGuardrails": "सभी गार्डरेल्स",
+        "allUsers": "सभी उपयोगकर्ता",
+        "outcomes": {
+          "flagged": "फ़्लैग किया गया",
+          "error": "त्रुटि"
+        },
+        "detectors": {
+          "keywordDetector": "प्रतिबंधित कीवर्ड",
+          "topicDetector": "विषय",
+          "policyViolation": "नीति उल्लंघन",
+          "toxicity": "टॉक्सिसिटी",
+          "nsfw": "NSFW",
+          "bias": "पूर्वाग्रह",
+          "spongeAttack": "स्पंज अटैक"
+        },
+        "older": "पिछले 24 घंटे",
+        "newer": "अगले 24 घंटे",
+        "truncated": "इस विंडो में सूची में दिखाए गए से अधिक गार्डरेल कॉल हैं।",
+        "emptyTitle": "इस 24 घंटे की विंडो में कोई गार्डरेल कॉल नहीं",
+        "emptyDescription": "पहले की गार्डरेल कॉल देखने के लिए पिछले {{hours}} घंटे का उपयोग करें।",
+        "emptyBoundDescription": "इससे पहले की गार्डरेल कॉल उपलब्ध नहीं हैं।",
+        "emptyFilteredTitle": "इन फ़िल्टरों से मेल खाती कोई गार्डरेल कॉल नहीं",
+        "emptyFilteredDescription": "इस 24 घंटे की विंडो में हर गार्डरेल कॉल देखने के लिए फ़िल्टर साफ़ करें।",
+        "loadError": "गार्डरेल कॉल लोड नहीं हो सके।",
+        "latencyMs": "{{value}} मिलीसेकंड",
+        "latencySeconds": "{{value}} सेकंड"
+      }
     },
     "usageStats": {
       "inputTokens": "इनपुट टोकन",

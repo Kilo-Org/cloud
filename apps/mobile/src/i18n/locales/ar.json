@@ -4067,7 +4067,38 @@
       "loadError": "تعذّر تحميل سجلات الطلبات.",
       "permissionDenied": "يمكن فقط لمالك المؤسسة أو مشرفها أو مدير الفوترة فيها قراءة سجلات الطلبات الخاصة بها. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} إدخال · {{output}} إخراج",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "حواجز الأمان",
+        "filterGuardrail": "حاجز الأمان",
+        "allDecisions": "جميع القرارات",
+        "allGuardrails": "جميع حواجز الأمان",
+        "allUsers": "جميع المستخدمين",
+        "outcomes": {
+          "flagged": "مُعلَّم",
+          "error": "خطأ"
+        },
+        "detectors": {
+          "keywordDetector": "الكلمات المفتاحية المحظورة",
+          "topicDetector": "المواضيع",
+          "policyViolation": "انتهاك السياسة",
+          "toxicity": "السمية",
+          "nsfw": "محتوى غير لائق",
+          "bias": "التحيز",
+          "spongeAttack": "هجوم الإسفنج"
+        },
+        "older": "أقدم 24 ساعة",
+        "newer": "أحدث 24 ساعة",
+        "truncated": "تحتوي هذه النافذة على استدعاءات حواجز أمان أكثر مما تعرضه القائمة.",
+        "emptyTitle": "لا توجد استدعاءات حواجز أمان في نافذة الـ 24 ساعة هذه",
+        "emptyDescription": "استخدم أقدم {{hours}} ساعة لعرض استدعاءات حواجز الأمان السابقة.",
+        "emptyBoundDescription": "هذا أقدم حد تصل إليه استدعاءات حواجز الأمان.",
+        "emptyFilteredTitle": "لا توجد استدعاءات حواجز أمان تطابق عوامل التصفية هذه",
+        "emptyFilteredDescription": "امسح عوامل التصفية لرؤية كل استدعاءات حواجز الأمان في نافذة الـ 24 ساعة هذه.",
+        "loadError": "تعذر تحميل استدعاءات حواجز الأمان.",
+        "latencyMs": "{{value}} مللي ثانية",
+        "latencySeconds": "{{value}} ثانية"
+      }
     },
     "usageStats": {
       "inputTokens": "رموز الإدخال",

@@ -3791,7 +3791,38 @@
       "loadError": "Sorğu jurnallarını yükləmək mümkün olmadı.",
       "permissionDenied": "Sorğu jurnallarını yalnız təşkilatın sahibi, inzibatçısı və ya ödəniş meneceri oxuya bilər. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} giriş · {{output}} çıxış",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "Qoruyucular",
+        "filterGuardrail": "Qoruyucu",
+        "allDecisions": "Bütün qərarlar",
+        "allGuardrails": "Bütün qoruyucular",
+        "allUsers": "Bütün istifadəçilər",
+        "outcomes": {
+          "flagged": "İşarələndi",
+          "error": "Xəta"
+        },
+        "detectors": {
+          "keywordDetector": "Qadağan edilmiş açar sözlər",
+          "topicDetector": "Mövzular",
+          "policyViolation": "Siyasət pozuntusu",
+          "toxicity": "Toksiklik",
+          "nsfw": "NSFW",
+          "bias": "Qərəzlilik",
+          "spongeAttack": "Süngər hücumu"
+        },
+        "older": "Daha köhnə 24 saat",
+        "newer": "Daha yeni 24 saat",
+        "truncated": "Bu pəncərədə siyahıda göstəriləndən daha çox qoruyucu çağırışı var.",
+        "emptyTitle": "Bu 24 saatlıq pəncərədə qoruyucu çağırışı yoxdur",
+        "emptyDescription": "Daha əvvəlki qoruyucu çağırışlarını görmək üçün daha köhnə {{hours}} saat düyməsindən istifadə edin.",
+        "emptyBoundDescription": "Qoruyucu çağırışları bundan daha əvvələ getmir.",
+        "emptyFilteredTitle": "Bu filtrlərə uyğun gələn qoruyucu çağırışı yoxdur",
+        "emptyFilteredDescription": "Bu 24 saatlıq pəncərədəki bütün qoruyucu çağırışlarını görmək üçün filtrləri təmizləyin.",
+        "loadError": "Qoruyucu çağırışları yüklənə bilmədi.",
+        "latencyMs": "{{value}} millisaniyə",
+        "latencySeconds": "{{value}} saniyə"
+      }
     },
     "usageStats": {
       "inputTokens": "Giriş tokenləri",

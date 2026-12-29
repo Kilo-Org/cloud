@@ -3730,7 +3730,38 @@
       "loadError": "โหลดบันทึกคำขอไม่สำเร็จ",
       "permissionDenied": "เฉพาะเจ้าของ ผู้ดูแลระบบ หรือผู้ดูแลการเรียกเก็บเงินขององค์กรเท่านั้นที่ดูบันทึกคำขอได้ $t(organization.boundary.accessDeniedDescription)",
       "tokens": "อินพุต {{input}} · เอาต์พุต {{output}}",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "guardrails": {
+        "tabGuardrails": "การ์ดเรล",
+        "filterGuardrail": "การ์ดเรล",
+        "allDecisions": "ทุกการตัดสินใจ",
+        "allGuardrails": "การ์ดเรลทั้งหมด",
+        "allUsers": "ผู้ใช้ทั้งหมด",
+        "outcomes": {
+          "flagged": "ถูกตั้งค่าสถานะ",
+          "error": "ข้อผิดพลาด"
+        },
+        "detectors": {
+          "keywordDetector": "คำต้องห้าม",
+          "topicDetector": "หัวข้อ",
+          "policyViolation": "การละเมิดนโยบาย",
+          "toxicity": "ความเป็นพิษ",
+          "nsfw": "NSFW",
+          "bias": "อคติ",
+          "spongeAttack": "การโจมตีแบบสปองจ์"
+        },
+        "older": "24 ชั่วโมงก่อนหน้า",
+        "newer": "24 ชั่วโมงถัดไป",
+        "truncated": "หน้าต่างนี้มีการเรียกการ์ดเรลมากกว่าที่รายการแสดง",
+        "emptyTitle": "ไม่มีการเรียกการ์ดเรลในหน้าต่าง 24 ชั่วโมงนี้",
+        "emptyDescription": "ใช้ {{hours}} ชั่วโมงก่อนหน้าเพื่อดูการเรียกการ์ดเรลก่อนหน้านี้",
+        "emptyBoundDescription": "ย้อนหลังได้ไกลสุดเท่านี้สำหรับการเรียกการ์ดเรล",
+        "emptyFilteredTitle": "ไม่มีการเรียกการ์ดเรลที่ตรงกับตัวกรองเหล่านี้",
+        "emptyFilteredDescription": "ล้างตัวกรองเพื่อดูการเรียกการ์ดเรลทั้งหมดในหน้าต่าง 24 ชั่วโมงนี้",
+        "loadError": "ไม่สามารถโหลดการเรียกการ์ดเรลได้",
+        "latencyMs": "{{value}} มิลลิวินาที",
+        "latencySeconds": "{{value}} วินาที"
+      }
     },
     "usageStats": {
       "inputTokens": "โทเคนขาเข้า",

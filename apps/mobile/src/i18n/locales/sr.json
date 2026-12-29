@@ -371,7 +371,9 @@
       "linkAnother": "Poveži drugog provajdera",
       "linkAnotherSubtitle": "Otvara stranicu povezanih naloga na kilo.ai",
       "emptyTitle": "Nema načina prijave",
-      "emptyDescription": "Poveži provajdera da bi se prijavljivao preko njega."
+      "emptyDescription": "Poveži provajdera da bi se prijavljivao preko njega.",
+      "manageConnectedApps": "Upravljaj povezanim aplikacijama",
+      "manageConnectedAppsSubtitle": "Pregledaj aplikacije trećih strana povezane sa tvojim nalogom"
     },
     "providerKeys": {
       "title": "Ključevi provajdera",
@@ -2548,7 +2550,9 @@
       "updatedFileCount_one": "Ažuriran je {{displayCount}} fajl.",
       "updatedFileCount": "Ažurirano je {{displayCount}} datoteka.",
       "updatedFileCount_other": "Ažurirano je {{displayCount}} datoteka.",
-      "updatedFileCount_few": "Ažurirana su {{displayCount}} fajla."
+      "updatedFileCount_few": "Ažurirana su {{displayCount}} fajla.",
+      "subtask": "Podzadatak",
+      "subtaskPrompt": "Upit: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Alat {{label}}, {{status}}",
@@ -2698,7 +2702,9 @@
         "header": "Naslov",
         "question": "Pitanje",
         "options": "Opcije"
-      }
+      },
+      "fileDiagnostics": "Dijagnostika datoteke",
+      "diagnosticError": "Greška"
     },
     "messageErrorBoundary": {
       "failedToRender": "Prikaz sadržaja nije uspeo."
@@ -5164,7 +5170,12 @@
     },
     "topProjects": "Najčešći projekti",
     "topUsers": "Najčešći korisnici",
-    "unattributed": "Nedodeljeno"
+    "unattributed": "Nedodeljeno",
+    "activeUsers": "Aktivni korisnici",
+    "activeBots": "Aktivni botovi",
+    "activeBotsCount_one": "+ {{displayCount}} aktivan bot",
+    "activeBotsCount_few": "+ {{displayCount}} bota",
+    "activeBotsCount_other": "+ {{displayCount}} botova"
   },
   "integrations": {
     "title": "Integracije",

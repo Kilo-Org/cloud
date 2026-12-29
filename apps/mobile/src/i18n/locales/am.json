@@ -370,7 +370,9 @@
       "linkAnother": "ሌላ አቅራቢ ያገናኙ",
       "linkAnotherSubtitle": "በkilo.ai ላይ የተገናኙ መለያዎች ገጽን ይከፍታል",
       "emptyTitle": "ምንም የመግቢያ ዘዴ የለም",
-      "emptyDescription": "በአቅራቢ ለመግባት መጀመሪያ ያገናኙት።"
+      "emptyDescription": "በአቅራቢ ለመግባት መጀመሪያ ያገናኙት።",
+      "manageConnectedApps": "የተገናኙ መተግበሪያዎችን ያስተዳድሩ",
+      "manageConnectedAppsSubtitle": "ከመለያዎ ጋር የተገናኙ የሶስተኛ ወገን መተግበሪያዎችን ይመልከቱ"
     },
     "providerKeys": {
       "title": "የአቅራቢ ቁልፎች",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ፋይል ተዘምኗል።",
       "updatedFileCount": "{{displayCount}} ፋይሎች ተዘምነዋል።",
-      "updatedFileCount_other": "{{displayCount}} ፋይሎች ተዘምነዋል።"
+      "updatedFileCount_other": "{{displayCount}} ፋይሎች ተዘምነዋል።",
+      "subtask": "ንዑስ ተግባር",
+      "subtaskPrompt": "ጥያቄ፦ {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} መሳሪያ፣ {{status}}",
@@ -2645,7 +2649,9 @@
         "header": "አርዕስት",
         "question": "ጥያቄ",
         "options": "አማራጮች"
-      }
+      },
+      "fileDiagnostics": "የፋይል ምርመራ",
+      "diagnosticError": "ስህተት"
     },
     "messageErrorBoundary": {
       "failedToRender": "ይዘቱን ማሳየት አልተሳካም።"
@@ -5070,7 +5076,11 @@
     },
     "topProjects": "ዋና ፕሮጀክቶች",
     "topUsers": "ዋና ተጠቃሚዎች",
-    "unattributed": "ያልተመደበ"
+    "unattributed": "ያልተመደበ",
+    "activeUsers": "ንቁ ተጠቃሚዎች",
+    "activeBots": "ንቁ ቦቶች",
+    "activeBotsCount_one": "+ {{displayCount}} ቦት",
+    "activeBotsCount_other": "+ {{displayCount}} ቦቶች"
   },
   "integrations": {
     "title": "ውህደቶች",

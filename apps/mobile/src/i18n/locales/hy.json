@@ -370,7 +370,9 @@
       "linkAnother": "Կապել այլ մատակարար",
       "linkAnotherSubtitle": "Բացում է kilo.ai կայքի կապված հաշիվների էջը",
       "emptyTitle": "Մուտքի եղանակներ չկան",
-      "emptyDescription": "Կապեք մատակարար՝ դրանով մուտք գործելու համար։"
+      "emptyDescription": "Կապեք մատակարար՝ դրանով մուտք գործելու համար։",
+      "manageConnectedApps": "Կառավարել կապված հավելվածները",
+      "manageConnectedAppsSubtitle": "Դիտեք ձեր հաշվին կապված երրորդ կողմի հավելվածները"
     },
     "providerKeys": {
       "title": "Մատակարարի բանալիներ",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Թարմացվել է {{displayCount}} ֆայլ։",
       "updatedFileCount": "Թարմացվել է {{displayCount}} ֆայլ։",
-      "updatedFileCount_other": "Թարմացվել է {{displayCount}} ֆայլ։"
+      "updatedFileCount_other": "Թարմացվել է {{displayCount}} ֆայլ։",
+      "subtask": "Ենթաառաջադրանք",
+      "subtaskPrompt": "Հուշում՝ {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} գործիք, {{status}}",
@@ -2645,7 +2649,9 @@
         "header": "Վերնագիր",
         "question": "Հարց",
         "options": "Ընտրանքներ"
-      }
+      },
+      "fileDiagnostics": "Ֆայլի ախտորոշում",
+      "diagnosticError": "Սխալ"
     },
     "messageErrorBoundary": {
       "failedToRender": "Չհաջողվեց ցուցադրել բովանդակությունը։"
@@ -5070,7 +5076,11 @@
     },
     "topProjects": "Առաջատար նախագծեր",
     "topUsers": "Առաջատար օգտատերեր",
-    "unattributed": "Չվերագրված"
+    "unattributed": "Չվերագրված",
+    "activeUsers": "Ակտիվ օգտվողներ",
+    "activeBots": "Ակտիվ բոտեր",
+    "activeBotsCount_one": "+ {{displayCount}} բոտ",
+    "activeBotsCount_other": "+ {{displayCount}} բոտ"
   },
   "integrations": {
     "title": "Ինտեգրումներ",

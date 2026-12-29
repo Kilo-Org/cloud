@@ -371,7 +371,9 @@
       "linkAnother": "Vincula un altre proveïdor",
       "linkAnotherSubtitle": "Obre la pàgina de comptes connectats a kilo.ai",
       "emptyTitle": "No hi ha mètodes d'inici de sessió",
-      "emptyDescription": "Vincula un proveïdor per iniciar la sessió amb aquest."
+      "emptyDescription": "Vincula un proveïdor per iniciar la sessió amb aquest.",
+      "manageConnectedApps": "Gestiona les aplicacions connectades",
+      "manageConnectedAppsSubtitle": "Revisa les aplicacions de tercers connectades al teu compte"
     },
     "providerKeys": {
       "title": "Claus de proveïdor",
@@ -2548,7 +2550,9 @@
       "updatedFileCount_one": "S'ha actualitzat {{displayCount}} fitxer.",
       "updatedFileCount": "S'han actualitzat {{displayCount}} fitxers.",
       "updatedFileCount_other": "S'han actualitzat {{displayCount}} fitxers.",
-      "updatedFileCount_many": "S'han actualitzat {{displayCount}} fitxers."
+      "updatedFileCount_many": "S'han actualitzat {{displayCount}} fitxers.",
+      "subtask": "Subtasca",
+      "subtaskPrompt": "Indicació: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Eina {{label}}, {{status}}",
@@ -2698,7 +2702,9 @@
         "header": "Encapçalament",
         "question": "Pregunta",
         "options": "Opcions"
-      }
+      },
+      "fileDiagnostics": "Diagnòstics del fitxer",
+      "diagnosticError": "Error"
     },
     "messageErrorBoundary": {
       "failedToRender": "No s'ha pogut mostrar el contingut."
@@ -5164,7 +5170,12 @@
     },
     "topProjects": "Projectes més usats",
     "topUsers": "Usuaris més actius",
-    "unattributed": "No atribuït"
+    "unattributed": "No atribuït",
+    "activeUsers": "Usuaris actius",
+    "activeBots": "Bots actius",
+    "activeBotsCount_one": "+ {{displayCount}} robot",
+    "activeBotsCount_many": "+ {{displayCount}} robots",
+    "activeBotsCount_other": "+ {{displayCount}} robots"
   },
   "integrations": {
     "title": "Integracions",

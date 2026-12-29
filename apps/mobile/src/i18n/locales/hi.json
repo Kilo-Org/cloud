@@ -370,7 +370,9 @@
       "linkAnother": "दूसरा प्रदाता लिंक करें",
       "linkAnotherSubtitle": "kilo.ai पर कनेक्ट किए गए खातों का पेज खोलता है",
       "emptyTitle": "साइन इन का कोई तरीका नहीं",
-      "emptyDescription": "किसी प्रदाता से साइन इन करने के लिए उसे लिंक करें।"
+      "emptyDescription": "किसी प्रदाता से साइन इन करने के लिए उसे लिंक करें।",
+      "manageConnectedApps": "कनेक्ट किए गए ऐप प्रबंधित करें",
+      "manageConnectedAppsSubtitle": "अपने खाते से कनेक्ट किए गए तृतीय-पक्ष ऐप की समीक्षा करें"
     },
     "providerKeys": {
       "title": "प्रदाता कुंजियाँ",
@@ -1936,7 +1938,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} फ़ाइल अपडेट की गई",
       "updatedFileCount": "{{displayCount}} फ़ाइलें अपडेट की गईं",
-      "updatedFileCount_other": "{{displayCount}} फ़ाइलें अपडेट की गईं"
+      "updatedFileCount_other": "{{displayCount}} फ़ाइलें अपडेट की गईं",
+      "subtask": "उप-कार्य",
+      "subtaskPrompt": "प्रॉम्प्ट: {{prompt}}"
     },
     "readToolMarkdown": {
       "linesTruncated": "पंक्तियाँ {{start}}–{{end}} (कुछ हिस्सा हटाया गया है)",
@@ -2039,7 +2043,9 @@
         "header": "शीर्षक",
         "question": "प्रश्न",
         "options": "विकल्प"
-      }
+      },
+      "fileDiagnostics": "फ़ाइल डायग्नोस्टिक्स",
+      "diagnosticError": "त्रुटि"
     },
     "messageErrorBoundary": {
       "failedToRender": "सामग्री दिखाई नहीं जा सकी"
@@ -5071,7 +5077,11 @@
     },
     "topProjects": "शीर्ष परियोजनाएँ",
     "topUsers": "शीर्ष उपयोगकर्ता",
-    "unattributed": "श्रेय नहीं दिया गया"
+    "unattributed": "श्रेय नहीं दिया गया",
+    "activeUsers": "सक्रिय उपयोगकर्ता",
+    "activeBots": "सक्रिय बॉट",
+    "activeBotsCount_one": "+ {{displayCount}} बॉट",
+    "activeBotsCount_other": "+ {{displayCount}} बॉट"
   },
   "integrations": {
     "title": "इंटीग्रेशन",

@@ -372,7 +372,9 @@
       "linkAnother": "Połącz innego dostawcę",
       "linkAnotherSubtitle": "Otwiera stronę połączonych kont w kilo.ai",
       "emptyTitle": "Brak metod logowania",
-      "emptyDescription": "Połącz dostawcę, aby logować się za jego pomocą."
+      "emptyDescription": "Połącz dostawcę, aby logować się za jego pomocą.",
+      "manageConnectedApps": "Zarządzaj połączonymi aplikacjami",
+      "manageConnectedAppsSubtitle": "Przejrzyj aplikacje innych firm połączone z Twoim kontem"
     },
     "providerKeys": {
       "title": "Klucze dostawców",
@@ -1984,7 +1986,9 @@
       "updatedFileCount": "Zaktualizowano {{displayCount}} pliku.",
       "updatedFileCount_other": "Zaktualizowano {{displayCount}} pliku.",
       "updatedFileCount_few": "Zaktualizowano {{displayCount}} pliki.",
-      "updatedFileCount_many": "Zaktualizowano {{displayCount}} plików."
+      "updatedFileCount_many": "Zaktualizowano {{displayCount}} plików.",
+      "subtask": "Podzadanie",
+      "subtaskPrompt": "Polecenie: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Narzędzie {{label}}, {{status}}",
@@ -2137,7 +2141,9 @@
         "header": "Nagłówek",
         "question": "Pytanie",
         "options": "Opcje"
-      }
+      },
+      "fileDiagnostics": "Diagnostyka pliku",
+      "diagnosticError": "Błąd"
     },
     "messageErrorBoundary": {
       "failedToRender": "Nie udało się wyświetlić treści."
@@ -5258,7 +5264,13 @@
     },
     "topProjects": "Najczęściej używane projekty",
     "topUsers": "Najaktywniejsi użytkownicy",
-    "unattributed": "Nieprzypisane"
+    "unattributed": "Nieprzypisane",
+    "activeUsers": "Aktywni użytkownicy",
+    "activeBots": "Aktywne boty",
+    "activeBotsCount_one": "+ {{displayCount}} aktywny bot",
+    "activeBotsCount_few": "+ {{displayCount}} boty",
+    "activeBotsCount_many": "+ {{displayCount}} botów",
+    "activeBotsCount_other": "+ {{displayCount}} bota"
   },
   "integrations": {
     "title": "Integracje",

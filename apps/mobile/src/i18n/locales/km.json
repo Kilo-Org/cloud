@@ -369,7 +369,9 @@
       "linkAnother": "ភ្ជាប់អ្នកផ្តល់សេវាផ្សេងទៀត",
       "linkAnotherSubtitle": "បើកទំព័រគណនីដែលបានភ្ជាប់នៅលើ kilo.ai",
       "emptyTitle": "គ្មានវិធីចូលគណនីទេ",
-      "emptyDescription": "ភ្ជាប់អ្នកផ្តល់សេវា ដើម្បីចូលគណនីដោយប្រើវា។"
+      "emptyDescription": "ភ្ជាប់អ្នកផ្តល់សេវា ដើម្បីចូលគណនីដោយប្រើវា។",
+      "manageConnectedApps": "គ្រប់គ្រងកម្មវិធីដែលបានភ្ជាប់",
+      "manageConnectedAppsSubtitle": "ពិនិត្យកម្មវិធីភាគីទីបីដែលបានភ្ជាប់ទៅគណនីរបស់អ្នក"
     },
     "providerKeys": {
       "title": "សោអ្នកផ្តល់សេវា",
@@ -2453,7 +2455,9 @@
     "partRenderer": {
       "updatedFileCount": "បានធ្វើបច្ចុប្បន្នភាពឯកសារ {{displayCount}}។",
       "updatedFileCount_other": "បានធ្វើបច្ចុប្បន្នភាពឯកសារ {{displayCount}}។",
-      "updatedFileCount_one": "បានធ្វើបច្ចុប្បន្នភាពឯកសារចំនួន {{displayCount}}។"
+      "updatedFileCount_one": "បានធ្វើបច្ចុប្បន្នភាពឯកសារចំនួន {{displayCount}}។",
+      "subtask": "កិច្ចការរង",
+      "subtaskPrompt": "សារណែនាំ៖ {{prompt}}"
     },
     "toolCard": {
       "accessibility": "ឧបករណ៍ {{label}}, {{status}}",
@@ -2597,7 +2601,9 @@
         "header": "ចំណងជើង",
         "question": "សំណួរ",
         "options": "ជម្រើស"
-      }
+      },
+      "fileDiagnostics": "ការធ្វើរោគវិនិច្ឆ័យឯកសារ",
+      "diagnosticError": "កំហុស"
     },
     "messageErrorBoundary": {
       "failedToRender": "មិនអាចបង្ហាញមាតិកាបានទេ។"
@@ -4983,7 +4989,10 @@
     },
     "topProjects": "គម្រោងកំពូល",
     "topUsers": "អ្នកប្រើប្រាស់កំពូល",
-    "unattributed": "មិនបានកំណត់ប្រភព"
+    "unattributed": "មិនបានកំណត់ប្រភព",
+    "activeUsers": "អ្នកប្រើប្រាស់សកម្ម",
+    "activeBots": "បុតសកម្ម",
+    "activeBotsCount_other": "+ {{displayCount}} បុត"
   },
   "integrations": {
     "title": "ការរួមបញ្ចូល",

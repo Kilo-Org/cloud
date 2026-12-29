@@ -455,6 +455,122 @@ describe('verifyDoRpcAuth / signDoRpcCall units', () => {
     }
   });
 
+  it('skips Set allocations and signature-cache scans on steady-state sign and verify', async () => {
+    invalidateDoRpcAuthCaches();
+    const base = Math.floor(Date.now() / 30_000) * 30_000 + 1_000;
+    const hotIdentity = 'object-warm-structural';
+    // Prime active-secret sync and the hot-path signature.
+    const hotToken = await signDoRpcCall(keyedEnv, 'TokenLedgerDO', 'mint', hotIdentity, base);
+    if (hotToken === undefined) throw new Error('expected signed token');
+    // Fill signatureCache to its 512-entry cap (including the hot signature) with distinct
+    // objects under the same active key.
+    for (let i = 1; i < 512; i += 1) {
+      await createDoRpcAuthToken(TEST_KEY, 'TokenLedgerDO', 'mint', `object-fill-${i}`, base);
+    }
+
+    const globalScope = globalThis as unknown as { Set: typeof Set };
+    const OriginalSet = globalScope.Set;
+    const mapPrototype = Map.prototype as unknown as {
+      [Symbol.iterator]: () => Iterable<[unknown, unknown]>;
+    };
+    const originalMapIterator = mapPrototype[Symbol.iterator];
+    let setAllocations = 0;
+    let largestIteratedMap = 0;
+    globalScope.Set = new Proxy(OriginalSet, {
+      construct(target, args, newTarget) {
+        setAllocations += 1;
+        return Reflect.construct(target, args, newTarget);
+      },
+    });
+    mapPrototype[Symbol.iterator] = function (this: Map<unknown, unknown>) {
+      if (this.size > largestIteratedMap) largestIteratedMap = this.size;
+      return originalMapIterator.call(this);
+    };
+    let allVerified = true;
+    try {
+      for (let i = 0; i < 10; i += 1) {
+        const signed = await signDoRpcCall(keyedEnv, 'TokenLedgerDO', 'mint', hotIdentity, base);
+        if (signed !== hotToken) allVerified = false;
+        const result = await verifyDoRpcAuth(keyedEnv, {
+          className: 'TokenLedgerDO',
+          method: 'mint',
+          objectIdentity: hotIdentity,
+          auth: signed,
+          nowMs: base,
+        });
+        if (result.mode !== 'verified') allVerified = false;
+      }
+    } finally {
+      globalScope.Set = OriginalSet;
+      mapPrototype[Symbol.iterator] = originalMapIterator;
+    }
+    expect(allVerified).toBe(true);
+    expect(setAllocations).toBe(0);
+    // Only the bounded keyCache (at most 4 entries) may be iterated, never the 512-entry
+    // signatureCache.
+    expect(largestIteratedMap).toBeLessThanOrEqual(4);
+  });
+
+  it('evicts a directly created non-active key and its signatures before the next sign or verify', async () => {
+    invalidateDoRpcAuthCaches();
+    const base = Math.floor(Date.now() / 30_000) * 30_000 + 1_000;
+    const objectIdentity = 'object-non-active-direct';
+    const activeToken = await signDoRpcCall(
+      keyedEnv,
+      'TokenLedgerDO',
+      'mint',
+      objectIdentity,
+      base
+    );
+    if (activeToken === undefined) throw new Error('expected signed token');
+    const wrongToken = await createDoRpcAuthToken(
+      WRONG_KEY,
+      'TokenLedgerDO',
+      'mint',
+      objectIdentity,
+      base
+    );
+    expect(
+      await verifyDoRpcAuth(keyedEnv, {
+        className: 'TokenLedgerDO',
+        method: 'mint',
+        objectIdentity,
+        auth: wrongToken,
+        nowMs: base,
+      })
+    ).toEqual({ mode: 'refused' });
+
+    const importKey = vi.spyOn(crypto.subtle, 'importKey');
+    const sign = vi.spyOn(crypto.subtle, 'sign');
+    try {
+      // The active key stays cached; only the non-active key and its signature were evicted.
+      const activeSigned = await signDoRpcCall(
+        keyedEnv,
+        'TokenLedgerDO',
+        'mint',
+        objectIdentity,
+        base
+      );
+      expect(activeSigned).toBe(activeToken);
+      expect(importKey).not.toHaveBeenCalled();
+      expect(sign).not.toHaveBeenCalled();
+
+      const recreatedWrong = await createDoRpcAuthToken(
+        WRONG_KEY,
+        'TokenLedgerDO',
+        'mint',
+        objectIdentity,
+        base
+      );
+      expect(recreatedWrong).toBe(wrongToken);
+      expect(importKey.mock.calls.length).toBeGreaterThan(0);
+      expect(sign.mock.calls.length).toBeGreaterThan(0);
+    } finally {
+      importKey.mockRestore();
+      sign.mockRestore();
+    }
+  });
+
   it('evicts retired keys and cached bucket signatures on rotation, clear, and invalidation', async () => {
     invalidateDoRpcAuthCaches();
     const base = Math.floor(Date.now() / 30_000) * 30_000 + 1_000;

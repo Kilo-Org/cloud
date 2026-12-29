@@ -370,7 +370,9 @@
       "linkAnother": "மற்றொரு வழங்குநரை இணைக்கவும்",
       "linkAnotherSubtitle": "kilo.ai-இல் இணைக்கப்பட்ட கணக்குகள் பக்கத்தைத் திறக்கும்",
       "emptyTitle": "உள்நுழைவு முறைகள் இல்லை",
-      "emptyDescription": "உள்நுழைய ஒரு வழங்குநரை இணைக்கவும்."
+      "emptyDescription": "உள்நுழைய ஒரு வழங்குநரை இணைக்கவும்.",
+      "manageConnectedApps": "இணைக்கப்பட்ட செயலிகளை நிர்வகிக்கவும்",
+      "manageConnectedAppsSubtitle": "உங்கள் கணக்குடன் இணைக்கப்பட்ட மூன்றாம் தரப்புச் செயலிகளை மதிப்பாய்வு செய்யவும்"
     },
     "providerKeys": {
       "title": "வழங்குநர் விசைகள்",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} கோப்பு புதுப்பிக்கப்பட்டது.",
       "updatedFileCount": "{{displayCount}} கோப்புகள் புதுப்பிக்கப்பட்டன.",
-      "updatedFileCount_other": "{{displayCount}} கோப்புகள் புதுப்பிக்கப்பட்டன."
+      "updatedFileCount_other": "{{displayCount}} கோப்புகள் புதுப்பிக்கப்பட்டன.",
+      "subtask": "துணைப்பணி",
+      "subtaskPrompt": "வினவல்: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} கருவி, {{status}}",
@@ -2645,7 +2649,9 @@
         "header": "தலைப்பு",
         "question": "கேள்வி",
         "options": "விருப்பங்கள்"
-      }
+      },
+      "fileDiagnostics": "கோப்பு நோயறிதல்",
+      "diagnosticError": "பிழை"
     },
     "messageErrorBoundary": {
       "failedToRender": "உள்ளடக்கத்தைக் காட்ட முடியவில்லை."
@@ -5070,7 +5076,11 @@
     },
     "topProjects": "முன்னணி திட்டங்கள்",
     "topUsers": "முன்னணி பயனர்கள்",
-    "unattributed": "ஒதுக்கப்படாதது"
+    "unattributed": "ஒதுக்கப்படாதது",
+    "activeUsers": "செயலில் உள்ள பயனர்கள்",
+    "activeBots": "செயலில் உள்ள போட்கள்",
+    "activeBotsCount_one": "+ {{displayCount}} போட்",
+    "activeBotsCount_other": "+ {{displayCount}} போட்கள்"
   },
   "integrations": {
     "title": "ஒருங்கிணைப்புகள்",

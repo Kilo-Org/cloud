@@ -344,6 +344,33 @@ describe('CodeReviewDetailClient', () => {
     expect(mockGetDetail).toHaveBeenCalledTimes(3);
   });
 
+  it('renders GitLab clone-failure guidance and integration settings alongside Retry', async () => {
+    const base = detail({ status: 'failed' });
+    mockGetDetail.mockResolvedValue({
+      ...base,
+      review: {
+        ...base.review,
+        platform: 'gitlab',
+        terminal_reason: 'repository_clone_failed',
+        owned_by_organization_id: 'org-1',
+      },
+    } as DetailOutput);
+    await render();
+
+    const text = dom.container.textContent ?? '';
+    expect(text).toContain('Repository clone failed');
+    expect(text).toContain('GitLab integration has access');
+    const settingsLink = Array.from(dom.container.querySelectorAll('a')).find(anchor =>
+      anchor.textContent?.includes('GitLab integration settings')
+    );
+    expect(settingsLink?.getAttribute('href')).toBe('/organizations/org-1/integrations/gitlab');
+    expect(
+      Array.from(dom.container.querySelectorAll('button')).some(button =>
+        button.textContent?.includes('Retry')
+      )
+    ).toBe(true);
+  });
+
   it('renders review timestamps in UTC so server and browser markup match', async () => {
     const previousTz = process.env.TZ;
     process.env.TZ = 'America/New_York';

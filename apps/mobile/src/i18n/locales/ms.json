@@ -369,7 +369,9 @@
       "linkAnother": "Pautkan pembekal lain",
       "linkAnotherSubtitle": "Membuka halaman akaun yang disambungkan di kilo.ai",
       "emptyTitle": "Tiada kaedah log masuk",
-      "emptyDescription": "Pautkan pembekal untuk log masuk dengannya."
+      "emptyDescription": "Pautkan pembekal untuk log masuk dengannya.",
+      "manageConnectedApps": "Urus apl yang disambungkan",
+      "manageConnectedAppsSubtitle": "Semak apl pihak ketiga yang disambungkan ke akaun anda"
     },
     "providerKeys": {
       "title": "Kunci pembekal",
@@ -2453,7 +2455,9 @@
     },
     "partRenderer": {
       "updatedFileCount": "{{displayCount}} fail telah dikemas kini.",
-      "updatedFileCount_other": "{{displayCount}} fail telah dikemas kini."
+      "updatedFileCount_other": "{{displayCount}} fail telah dikemas kini.",
+      "subtask": "Subtugas",
+      "subtaskPrompt": "Gesaan: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Alat {{label}}, {{status}}",
@@ -2597,7 +2601,9 @@
         "header": "Pengepala",
         "question": "Soalan",
         "options": "Pilihan"
-      }
+      },
+      "fileDiagnostics": "Diagnostik fail",
+      "diagnosticError": "Ralat"
     },
     "messageErrorBoundary": {
       "failedToRender": "Gagal memaparkan kandungan."
@@ -4984,7 +4990,10 @@
     },
     "topProjects": "Projek teratas",
     "topUsers": "Pengguna teratas",
-    "unattributed": "Tidak dikaitkan"
+    "unattributed": "Tidak dikaitkan",
+    "activeUsers": "Pengguna aktif",
+    "activeBots": "Bot aktif",
+    "activeBotsCount_other": "+ {{displayCount}} bot"
   },
   "integrations": {
     "title": "Integrasi",

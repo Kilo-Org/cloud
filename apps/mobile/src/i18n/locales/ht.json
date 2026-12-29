@@ -370,7 +370,9 @@
       "linkAnother": "Lye yon lòt founisè",
       "linkAnotherSubtitle": "Ouvri paj kont ki konekte yo sou kilo.ai",
       "emptyTitle": "Pa gen metòd koneksyon",
-      "emptyDescription": "Lye yon founisè pou w ka konekte avè l."
+      "emptyDescription": "Lye yon founisè pou w ka konekte avè l.",
+      "manageConnectedApps": "Jere aplikasyon ki konekte yo",
+      "manageConnectedAppsSubtitle": "Revize aplikasyon twazyèm pati ki konekte ak kont ou a"
     },
     "providerKeys": {
       "title": "Kle founisè",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Nou mete {{displayCount}} fichye ajou.",
       "updatedFileCount": "Nou mete {{displayCount}} fichye ajou.",
-      "updatedFileCount_other": "Nou mete {{displayCount}} fichye ajou."
+      "updatedFileCount_other": "Nou mete {{displayCount}} fichye ajou.",
+      "subtask": "Soustach",
+      "subtaskPrompt": "Enstriksyon: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "zouti {{label}}, {{status}}",
@@ -2645,7 +2649,9 @@
         "header": "Tit",
         "question": "Kesyon",
         "options": "Opsyon"
-      }
+      },
+      "fileDiagnostics": "Dyagnostik fichye",
+      "diagnosticError": "Erè"
     },
     "messageErrorBoundary": {
       "failedToRender": "Nou pa t ka afiche kontni an."
@@ -5070,7 +5076,11 @@
     },
     "topProjects": "Pwojè ki pi itilize",
     "topUsers": "Itilizatè ki pi itilize",
-    "unattributed": "Pa atribiye"
+    "unattributed": "Pa atribiye",
+    "activeUsers": "Itilizatè aktif",
+    "activeBots": "Bòt aktif",
+    "activeBotsCount_one": "+ {{displayCount}} bòt",
+    "activeBotsCount_other": "+ {{displayCount}} bòt"
   },
   "integrations": {
     "title": "Entegrasyon",

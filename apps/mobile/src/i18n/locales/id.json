@@ -369,7 +369,9 @@
       "linkAnother": "Tautkan penyedia lain",
       "linkAnotherSubtitle": "Membuka halaman akun terhubung di kilo.ai",
       "emptyTitle": "Tidak ada metode masuk",
-      "emptyDescription": "Tautkan penyedia untuk masuk dengannya."
+      "emptyDescription": "Tautkan penyedia untuk masuk dengannya.",
+      "manageConnectedApps": "Kelola aplikasi tertaut",
+      "manageConnectedAppsSubtitle": "Tinjau aplikasi pihak ketiga yang tertaut ke akunmu"
     },
     "providerKeys": {
       "title": "Kunci penyedia",
@@ -1914,7 +1916,9 @@
     "partRenderer": {
       "updatedFileCount": "{{displayCount}} berkas diperbarui.",
       "updatedFileCount_other": "{{displayCount}} berkas diperbarui.",
-      "updatedFileCount_one": "{{displayCount}} berkas telah diperbarui."
+      "updatedFileCount_one": "{{displayCount}} berkas telah diperbarui.",
+      "subtask": "Subtugas",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Alat {{label}}, {{status}}",
@@ -2058,7 +2062,9 @@
         "header": "Judul",
         "question": "Pertanyaan",
         "options": "Pilihan"
-      }
+      },
+      "fileDiagnostics": "Diagnostik file",
+      "diagnosticError": "Kesalahan"
     },
     "messageErrorBoundary": {
       "failedToRender": "Gagal menampilkan konten."
@@ -4986,7 +4992,10 @@
     },
     "topProjects": "Proyek teratas",
     "topUsers": "Pengguna teratas",
-    "unattributed": "Belum ditetapkan"
+    "unattributed": "Belum ditetapkan",
+    "activeUsers": "Pengguna aktif",
+    "activeBots": "Bot aktif",
+    "activeBotsCount_other": "+ {{displayCount}} bot"
   },
   "integrations": {
     "title": "Integrasi",

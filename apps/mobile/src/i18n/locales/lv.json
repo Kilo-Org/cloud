@@ -371,7 +371,9 @@
       "linkAnother": "Saistīt citu nodrošinātāju",
       "linkAnotherSubtitle": "Atver saistīto kontu lapu vietnē kilo.ai",
       "emptyTitle": "Nav pierakstīšanās metožu",
-      "emptyDescription": "Saisti nodrošinātāju, lai pierakstītos ar to."
+      "emptyDescription": "Saisti nodrošinātāju, lai pierakstītos ar to.",
+      "manageConnectedApps": "Pārvaldīt savienotās lietotnes",
+      "manageConnectedAppsSubtitle": "Pārskatiet trešo pušu lietotnes, kas saistītas ar jūsu kontu"
     },
     "providerKeys": {
       "title": "Nodrošinātāju atslēgas",
@@ -2548,7 +2550,9 @@
       "updatedFileCount_one": "Atjaunināts {{displayCount}} fails.",
       "updatedFileCount": "Atjaunināti {{displayCount}} faili.",
       "updatedFileCount_other": "Atjaunināti {{displayCount}} faili.",
-      "updatedFileCount_zero": "Atjaunināts {{displayCount}} failu."
+      "updatedFileCount_zero": "Atjaunināts {{displayCount}} failu.",
+      "subtask": "Apakšuzdevums",
+      "subtaskPrompt": "Uzvedne: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Rīks {{label}}, {{status}}",
@@ -2698,7 +2702,9 @@
         "header": "Virsraksts",
         "question": "Jautājums",
         "options": "Iespējas"
-      }
+      },
+      "fileDiagnostics": "Faila diagnostika",
+      "diagnosticError": "Kļūda"
     },
     "messageErrorBoundary": {
       "failedToRender": "Neizdevās attēlot saturu."
@@ -5164,7 +5170,12 @@
     },
     "topProjects": "Populārākie projekti",
     "topUsers": "Populārākie lietotāji",
-    "unattributed": "Nav attiecināts"
+    "unattributed": "Nav attiecināts",
+    "activeUsers": "Aktīvie lietotāji",
+    "activeBots": "Aktīvie boti",
+    "activeBotsCount_zero": "+ {{displayCount}} botu",
+    "activeBotsCount_one": "+ {{displayCount}} bots",
+    "activeBotsCount_other": "+ {{displayCount}} boti"
   },
   "integrations": {
     "title": "Integrācijas",

@@ -371,7 +371,9 @@
       "linkAnother": "Collega un altro provider",
       "linkAnotherSubtitle": "Apre la pagina degli account collegati su kilo.ai",
       "emptyTitle": "Nessun metodo di accesso",
-      "emptyDescription": "Collega un provider per usarlo per l'accesso."
+      "emptyDescription": "Collega un provider per usarlo per l'accesso.",
+      "manageConnectedApps": "Gestisci app collegate",
+      "manageConnectedAppsSubtitle": "Rivedi le app di terze parti collegate al tuo account"
     },
     "providerKeys": {
       "title": "Chiavi dei provider",
@@ -1926,7 +1928,9 @@
       "updatedFileCount_one": "È stato aggiornato {{displayCount}} file.",
       "updatedFileCount": "{{displayCount}} documenti aggiornati.",
       "updatedFileCount_other": "{{displayCount}} documenti aggiornati.",
-      "updatedFileCount_many": "Sono stati aggiornati {{displayCount}} file."
+      "updatedFileCount_many": "Sono stati aggiornati {{displayCount}} file.",
+      "subtask": "Sottotask",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Strumento {{label}}, {{status}}",
@@ -2076,7 +2080,9 @@
         "header": "Intestazione",
         "question": "Domanda",
         "options": "Opzioni"
-      }
+      },
+      "fileDiagnostics": "Diagnostica dei file",
+      "diagnosticError": "Errore"
     },
     "messageErrorBoundary": {
       "failedToRender": "Impossibile visualizzare il contenuto."
@@ -5164,7 +5170,12 @@
     },
     "topProjects": "Progetti più usati",
     "topUsers": "Utenti più attivi",
-    "unattributed": "Non attribuito"
+    "unattributed": "Non attribuito",
+    "activeUsers": "Utenti attivi",
+    "activeBots": "Bot attivi",
+    "activeBotsCount_one": "+ {{displayCount}} bot attivo",
+    "activeBotsCount_many": "+ {{displayCount}} bot attivi",
+    "activeBotsCount_other": "+ {{displayCount}} bot attivi"
   },
   "integrations": {
     "title": "Integrazioni",

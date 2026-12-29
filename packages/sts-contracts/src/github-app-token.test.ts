@@ -1,5 +1,7 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import {
+  GITHUB_API_BASE,
+  GITHUB_API_VERSION,
   GITHUB_APP_JWT_BACKDATE_SECONDS,
   GITHUB_APP_JWT_LIFETIME_SECONDS,
   GITHUB_APP_ORGANIZATION_PERMISSION_NAMES,
@@ -8,6 +10,8 @@ import {
   GITHUB_APP_TOKEN_MAX_TTL_SECONDS,
   GITHUB_RELAY_AUTHORIZATION_HEADER,
   GithubAppTokenRequestSchema,
+  GithubInstallationReplySchema,
+  GithubRelayedInstallationReplySchema,
   SECURITY_REVIEW_GITHUB_PERMISSION,
   SECURITY_REVIEW_GITHUB_PERMISSION_DISMISS_LEVEL,
   SECURITY_REVIEW_GITHUB_PERMISSION_LEVELS,
@@ -21,6 +25,93 @@ import {
   validateGithubAccessTokenReply,
   type GithubAppPermissionName,
 } from './github-app-token';
+
+describe('GitHub installation reply contracts', () => {
+  const reply = {
+    id: 109297838,
+    app_id: 6230287,
+    app_slug: 'kilo-maintainer',
+    account: { login: 'Kilo-Org' },
+  };
+
+  it('pins the shared GitHub REST origin and API version', () => {
+    expect(GITHUB_API_BASE).toBe('https://api.github.com');
+    expect(GITHUB_API_VERSION).toBe('2022-11-28');
+  });
+
+  it('requires a positive integer app_id and non-empty identity fields on upstream replies', () => {
+    expect(GithubInstallationReplySchema.safeParse(reply).success).toBe(true);
+    for (const appId of [undefined, 0, -1, 1.5, '6230287']) {
+      expect(
+        GithubInstallationReplySchema.safeParse({ ...reply, app_id: appId }).success,
+        `app_id: ${String(appId)}`
+      ).toBe(false);
+    }
+    expect(
+      GithubInstallationReplySchema.safeParse({
+        app_id: reply.app_id,
+        app_slug: reply.app_slug,
+        account: reply.account,
+      }).success
+    ).toBe(false);
+    expect(
+      GithubInstallationReplySchema.safeParse({
+        id: reply.id,
+        app_id: reply.app_id,
+        account: reply.account,
+      }).success
+    ).toBe(false);
+    expect(
+      GithubInstallationReplySchema.safeParse({
+        id: reply.id,
+        app_id: reply.app_id,
+        app_slug: reply.app_slug,
+      }).success
+    ).toBe(false);
+    expect(GithubInstallationReplySchema.safeParse({ ...reply, app_slug: '' }).success).toBe(false);
+    expect(
+      GithubInstallationReplySchema.safeParse({ ...reply, account: { login: '' } }).success
+    ).toBe(false);
+  });
+
+  it('allows omitted app_id on relayed replies but rejects invalid app_id and missing fields', () => {
+    expect(
+      GithubRelayedInstallationReplySchema.safeParse({
+        id: reply.id,
+        app_slug: reply.app_slug,
+        account: reply.account,
+      }).success
+    ).toBe(true);
+    expect(GithubRelayedInstallationReplySchema.safeParse(reply).success).toBe(true);
+    for (const appId of [0, -1, 1.5, '6230287']) {
+      expect(
+        GithubRelayedInstallationReplySchema.safeParse({ ...reply, app_id: appId }).success,
+        `app_id: ${String(appId)}`
+      ).toBe(false);
+    }
+    expect(
+      GithubRelayedInstallationReplySchema.safeParse({
+        app_id: reply.app_id,
+        app_slug: reply.app_slug,
+        account: reply.account,
+      }).success
+    ).toBe(false);
+    expect(
+      GithubRelayedInstallationReplySchema.safeParse({
+        id: reply.id,
+        app_id: reply.app_id,
+        account: reply.account,
+      }).success
+    ).toBe(false);
+    expect(
+      GithubRelayedInstallationReplySchema.safeParse({
+        id: reply.id,
+        app_id: reply.app_id,
+        app_slug: reply.app_slug,
+      }).success
+    ).toBe(false);
+  });
+});
 
 describe('GitHub App token timing contracts', () => {
   it('keeps the relay assertion lifetime derived from the JWT backdate and lifetime', () => {

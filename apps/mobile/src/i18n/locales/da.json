@@ -370,7 +370,9 @@
       "linkAnother": "Tilknyt en anden udbyder",
       "linkAnotherSubtitle": "Åbner siden med tilknyttede konti på kilo.ai",
       "emptyTitle": "Ingen loginmetoder",
-      "emptyDescription": "Tilknyt en udbyder for at logge ind med den."
+      "emptyDescription": "Tilknyt en udbyder for at logge ind med den.",
+      "manageConnectedApps": "Administrer tilknyttede apps",
+      "manageConnectedAppsSubtitle": "Gennemgå tredjepartsapps, der er tilknyttet din konto"
     },
     "providerKeys": {
       "title": "Udbydernøgler",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fil er opdateret.",
       "updatedFileCount": "{{displayCount}} filer er opdateret.",
-      "updatedFileCount_other": "{{displayCount}} filer er opdateret."
+      "updatedFileCount_other": "{{displayCount}} filer er opdateret.",
+      "subtask": "Underopgave",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Værktøj: {{label}}, {{status}}",
@@ -2645,7 +2649,9 @@
         "header": "Overskrift",
         "question": "Spørgsmål",
         "options": "Valgmuligheder"
-      }
+      },
+      "fileDiagnostics": "Fildiagnostik",
+      "diagnosticError": "Fejl"
     },
     "messageErrorBoundary": {
       "failedToRender": "Kunne ikke vise indholdet."
@@ -5070,7 +5076,11 @@
     },
     "topProjects": "Mest brugte projekter",
     "topUsers": "Mest brugte brugere",
-    "unattributed": "Ikke tildelt"
+    "unattributed": "Ikke tildelt",
+    "activeUsers": "Aktive brugere",
+    "activeBots": "Aktive bots",
+    "activeBotsCount_one": "+ {{displayCount}} aktiv bot",
+    "activeBotsCount_other": "+ {{displayCount}} aktive bots"
   },
   "integrations": {
     "title": "Integrationer",

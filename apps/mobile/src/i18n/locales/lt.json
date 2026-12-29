@@ -372,7 +372,9 @@
       "linkAnother": "Susieti kitą teikėją",
       "linkAnotherSubtitle": "Atidaro susietų paskyrų puslapį svetainėje kilo.ai",
       "emptyTitle": "Prisijungimo būdų nėra",
-      "emptyDescription": "Susiekite teikėją, kad galėtumėte prisijungti per jį."
+      "emptyDescription": "Susiekite teikėją, kad galėtumėte prisijungti per jį.",
+      "manageConnectedApps": "Tvarkyti susietas programėles",
+      "manageConnectedAppsSubtitle": "Peržiūrėkite su paskyra susietas trečiųjų šalių programėles"
     },
     "providerKeys": {
       "title": "Teikėjų raktai",
@@ -2598,7 +2600,9 @@
       "updatedFileCount": "Atnaujinta {{displayCount}} failų",
       "updatedFileCount_other": "Atnaujinta {{displayCount}} failų",
       "updatedFileCount_few": "Atnaujinti {{displayCount}} failai",
-      "updatedFileCount_many": "Atnaujinta {{displayCount}} failo"
+      "updatedFileCount_many": "Atnaujinta {{displayCount}} failo",
+      "subtask": "Subužduotis",
+      "subtaskPrompt": "Užklausa: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Įrankis „{{label}}“, {{status}}",
@@ -2751,7 +2755,9 @@
         "header": "Antraštė",
         "question": "Klausimas",
         "options": "Parinktys"
-      }
+      },
+      "fileDiagnostics": "Failo diagnostika",
+      "diagnosticError": "Klaida"
     },
     "messageErrorBoundary": {
       "failedToRender": "Nepavyko parodyti turinio"
@@ -5258,7 +5264,13 @@
     },
     "topProjects": "Populiariausi projektai",
     "topUsers": "Aktyviausi naudotojai",
-    "unattributed": "Nepriskirta"
+    "unattributed": "Nepriskirta",
+    "activeUsers": "Aktyvūs vartotojai",
+    "activeBots": "Aktyvūs botai",
+    "activeBotsCount_one": "+ {{displayCount}} botas",
+    "activeBotsCount_few": "+ {{displayCount}} botai",
+    "activeBotsCount_many": "+ {{displayCount}} botų",
+    "activeBotsCount_other": "+ {{displayCount}} botų"
   },
   "integrations": {
     "title": "Integracijos",

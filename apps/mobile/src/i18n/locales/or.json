@@ -370,7 +370,9 @@
       "linkAnother": "ଅନ୍ୟ ଏକ ପ୍ରଦାନକାରୀ ସଂଯୋଗ କରନ୍ତୁ",
       "linkAnotherSubtitle": "kilo.ai ରେ ସଂଯୋଜିତ ଆକାଉଣ୍ଟ ପୃଷ୍ଠା ଖୋଲେ",
       "emptyTitle": "କୌଣସି ସାଇନ୍ ଇନ୍ ପଦ୍ଧତି ନାହିଁ",
-      "emptyDescription": "ସାଇନ୍ ଇନ୍ କରିବାକୁ ଏକ ପ୍ରଦାନକାରୀ ସଂଯୋଗ କରନ୍ତୁ।"
+      "emptyDescription": "ସାଇନ୍ ଇନ୍ କରିବାକୁ ଏକ ପ୍ରଦାନକାରୀ ସଂଯୋଗ କରନ୍ତୁ।",
+      "manageConnectedApps": "ସଂଯୋଜିତ ଆପ୍ ପରିଚାଳନା କରନ୍ତୁ",
+      "manageConnectedAppsSubtitle": "ଆପଣଙ୍କ ଆକାଉଣ୍ଟରେ ସଂଯୋଜିତ ତୃତୀୟ ପକ୍ଷ ଆପ୍ ସମୀକ୍ଷା କରନ୍ତୁ"
     },
     "providerKeys": {
       "title": "ପ୍ରଦାନକାରୀ କୀ",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}}ଟି ଫାଇଲ୍ ଅଦ୍ୟତନ ହୋଇଛି।",
       "updatedFileCount": "{{displayCount}}ଟି ଫାଇଲ୍ ଅଦ୍ୟତନ ହୋଇଛି।",
-      "updatedFileCount_other": "{{displayCount}}ଟି ଫାଇଲ୍ ଅଦ୍ୟତନ ହୋଇଛି।"
+      "updatedFileCount_other": "{{displayCount}}ଟି ଫାଇଲ୍ ଅଦ୍ୟତନ ହୋଇଛି।",
+      "subtask": "ଉପକାର୍ଯ୍ୟ",
+      "subtaskPrompt": "ପ୍ରମ୍ପ୍ଟ: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} ଟୁଲ୍, {{status}}",
@@ -2645,7 +2649,9 @@
         "header": "ଶୀର୍ଷକ",
         "question": "ପ୍ରଶ୍ନ",
         "options": "ବିକଳ୍ପ"
-      }
+      },
+      "fileDiagnostics": "ଫାଇଲ୍ ଡାଇଗ୍ନୋଷ୍ଟିକ୍ସ",
+      "diagnosticError": "ତ୍ରୁଟି"
     },
     "messageErrorBoundary": {
       "failedToRender": "ବିଷୟବସ୍ତୁ ଦେଖାଇ ହେଲା ନାହିଁ।"
@@ -5070,7 +5076,11 @@
     },
     "topProjects": "ଶୀର୍ଷ ପ୍ରକଳ୍ପ",
     "topUsers": "ଶୀର୍ଷ ବ୍ୟବହାରକାରୀ",
-    "unattributed": "ଅଣ-ଆରୋପିତ"
+    "unattributed": "ଅଣ-ଆରୋପିତ",
+    "activeUsers": "ସକ୍ରିୟ ବ୍ୟବହାରକାରୀ",
+    "activeBots": "ସକ୍ରିୟ ବଟ୍",
+    "activeBotsCount_one": "+ {{displayCount}} ବଟ୍",
+    "activeBotsCount_other": "+ {{displayCount}} ବଟ୍"
   },
   "integrations": {
     "title": "ଇଣ୍ଟିଗ୍ରେସନ୍",

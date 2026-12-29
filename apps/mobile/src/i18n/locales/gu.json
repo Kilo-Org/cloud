@@ -370,7 +370,9 @@
       "linkAnother": "બીજો પ્રદાતા લિંક કરો",
       "linkAnotherSubtitle": "kilo.ai પર જોડાયેલાં એકાઉન્ટનું પેજ ખોલે છે",
       "emptyTitle": "સાઇન ઇન કરવાની કોઈ રીત નથી",
-      "emptyDescription": "કોઈ પ્રદાતા વડે સાઇન ઇન કરવા માટે તેને લિંક કરો."
+      "emptyDescription": "કોઈ પ્રદાતા વડે સાઇન ઇન કરવા માટે તેને લિંક કરો.",
+      "manageConnectedApps": "જોડાયેલી એપ્સનું સંચાલન કરો",
+      "manageConnectedAppsSubtitle": "તમારા એકાઉન્ટ સાથે જોડાયેલી તૃતીય-પક્ષની એપ્સની સમીક્ષા કરો"
     },
     "providerKeys": {
       "title": "પ્રદાતા કી",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ફાઇલ અપડેટ થઈ.",
       "updatedFileCount": "{{displayCount}} ફાઇલો અપડેટ થઈ.",
-      "updatedFileCount_other": "{{displayCount}} ફાઇલો અપડેટ થઈ."
+      "updatedFileCount_other": "{{displayCount}} ફાઇલો અપડેટ થઈ.",
+      "subtask": "પેટા કાર્ય",
+      "subtaskPrompt": "પ્રોમ્પ્ટ: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} ટૂલ, {{status}}",
@@ -2645,7 +2649,9 @@
         "header": "શીર્ષક",
         "question": "પ્રશ્ન",
         "options": "વિકલ્પો"
-      }
+      },
+      "fileDiagnostics": "ફાઇલ ડાયગ્નોસ્ટિક્સ",
+      "diagnosticError": "ભૂલ"
     },
     "messageErrorBoundary": {
       "failedToRender": "સામગ્રી બતાવી શકાઈ નહીં."
@@ -5070,7 +5076,11 @@
     },
     "topProjects": "ટોચના પ્રોજેક્ટ્સ",
     "topUsers": "ટોચના વપરાશકર્તાઓ",
-    "unattributed": "અશ્રેય"
+    "unattributed": "અશ્રેય",
+    "activeUsers": "સક્રિય વપરાશકર્તાઓ",
+    "activeBots": "સક્રિય બોટ્સ",
+    "activeBotsCount_one": "+ {{displayCount}} બોટ",
+    "activeBotsCount_other": "+ {{displayCount}} બોટ્સ"
   },
   "integrations": {
     "title": "ઇન્ટિગ્રેશન્સ",

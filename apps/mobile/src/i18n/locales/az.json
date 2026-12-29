@@ -370,7 +370,9 @@
       "linkAnother": "Başqa provayder əlaqələndir",
       "linkAnotherSubtitle": "kilo.ai saytında qoşulmuş hesablar səhifəsini açır",
       "emptyTitle": "Giriş üsulu yoxdur",
-      "emptyDescription": "Provayderlə daxil olmaq üçün onu əlaqələndir."
+      "emptyDescription": "Provayderlə daxil olmaq üçün onu əlaqələndir.",
+      "manageConnectedApps": "Əlaqələndirilmiş tətbiqləri idarə et",
+      "manageConnectedAppsSubtitle": "Hesabına əlaqələndirilmiş üçüncü tərəf tətbiqlərini nəzərdən keçir"
     },
     "providerKeys": {
       "title": "Provayder açarları",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fayl yeniləndi.",
       "updatedFileCount": "{{displayCount}} fayl yeniləndi.",
-      "updatedFileCount_other": "{{displayCount}} fayl yeniləndi."
+      "updatedFileCount_other": "{{displayCount}} fayl yeniləndi.",
+      "subtask": "Alt tapşırıq",
+      "subtaskPrompt": "Sorğu: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} aləti, {{status}}",
@@ -2645,7 +2649,9 @@
         "header": "Başlıq",
         "question": "Sual",
         "options": "Seçimlər"
-      }
+      },
+      "fileDiagnostics": "Fayl diaqnostikası",
+      "diagnosticError": "Xəta"
     },
     "messageErrorBoundary": {
       "failedToRender": "Məzmunu göstərmək mümkün olmadı."
@@ -5070,7 +5076,11 @@
     },
     "topProjects": "Əsas layihələr",
     "topUsers": "Əsas istifadəçilər",
-    "unattributed": "Təyin edilməyib"
+    "unattributed": "Təyin edilməyib",
+    "activeUsers": "Aktiv istifadəçilər",
+    "activeBots": "Aktiv botlar",
+    "activeBotsCount_one": "+ {{displayCount}} ədəd bot",
+    "activeBotsCount_other": "+ {{displayCount}} bot"
   },
   "integrations": {
     "title": "İnteqrasiyalar",

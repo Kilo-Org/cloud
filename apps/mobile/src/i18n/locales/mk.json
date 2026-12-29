@@ -370,7 +370,9 @@
       "linkAnother": "Поврзи друг провајдер",
       "linkAnotherSubtitle": "Ја отвора страницата за поврзани сметки на kilo.ai",
       "emptyTitle": "Нема начини на најава",
-      "emptyDescription": "Поврзи провајдер за да се најавуваш преку него."
+      "emptyDescription": "Поврзи провајдер за да се најавуваш преку него.",
+      "manageConnectedApps": "Управувај со поврзани апликации",
+      "manageConnectedAppsSubtitle": "Прегледај апликации од трети страни поврзани со твојата сметка"
     },
     "providerKeys": {
       "title": "Клучеви на провајдери",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Ажурирана е {{displayCount}} датотека.",
       "updatedFileCount": "Ажурирани се {{displayCount}} датотеки.",
-      "updatedFileCount_other": "Ажурирани се {{displayCount}} датотеки."
+      "updatedFileCount_other": "Ажурирани се {{displayCount}} датотеки.",
+      "subtask": "Подзадача",
+      "subtaskPrompt": "Упатство: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Алатка {{label}}, {{status}}",
@@ -2645,7 +2649,9 @@
         "header": "Наслов",
         "question": "Прашање",
         "options": "Опции"
-      }
+      },
+      "fileDiagnostics": "Дијагностика на датотеката",
+      "diagnosticError": "Грешка"
     },
     "messageErrorBoundary": {
       "failedToRender": "Не успеа прикажувањето на содржината."
@@ -5070,7 +5076,11 @@
     },
     "topProjects": "Најкористени проекти",
     "topUsers": "Најкористени корисници",
-    "unattributed": "Недоделено"
+    "unattributed": "Недоделено",
+    "activeUsers": "Активни корисници",
+    "activeBots": "Активни ботови",
+    "activeBotsCount_one": "+ {{displayCount}} бот",
+    "activeBotsCount_other": "+ {{displayCount}} ботови"
   },
   "integrations": {
     "title": "Интеграции",

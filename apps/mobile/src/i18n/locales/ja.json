@@ -369,7 +369,9 @@
       "linkAnother": "別のプロバイダーを連携",
       "linkAnotherSubtitle": "kilo.aiの連携済みアカウントページを開きます",
       "emptyTitle": "サインイン方法がありません",
-      "emptyDescription": "プロバイダーを連携すると、そのプロバイダーでサインインできます。"
+      "emptyDescription": "プロバイダーを連携すると、そのプロバイダーでサインインできます。",
+      "manageConnectedApps": "連携済みのアプリを管理",
+      "manageConnectedAppsSubtitle": "アカウントに連携されたサードパーティアプリを確認"
     },
     "providerKeys": {
       "title": "プロバイダーキー",
@@ -1913,7 +1915,9 @@
     },
     "partRenderer": {
       "updatedFileCount": "{{displayCount}}件のファイルを更新しました。",
-      "updatedFileCount_other": "{{displayCount}}件のファイルを更新しました。"
+      "updatedFileCount_other": "{{displayCount}}件のファイルを更新しました。",
+      "subtask": "サブタスク",
+      "subtaskPrompt": "プロンプト: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}}、ツール、{{status}}",
@@ -2057,7 +2061,9 @@
         "header": "見出し",
         "question": "質問",
         "options": "選択肢"
-      }
+      },
+      "fileDiagnostics": "ファイル診断",
+      "diagnosticError": "エラー"
     },
     "messageErrorBoundary": {
       "failedToRender": "コンテンツを表示できませんでした。"
@@ -4983,7 +4989,10 @@
     },
     "topProjects": "上位のプロジェクト",
     "topUsers": "上位のユーザー",
-    "unattributed": "未帰属"
+    "unattributed": "未帰属",
+    "activeUsers": "アクティブユーザー",
+    "activeBots": "アクティブボット",
+    "activeBotsCount_other": "+ {{displayCount}}ボット"
   },
   "integrations": {
     "title": "連携",

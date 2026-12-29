@@ -370,7 +370,9 @@
       "linkAnother": "Boshqa provayderni bog'lash",
       "linkAnotherSubtitle": "kilo.ai saytidagi bog'langan hisoblar sahifasini ochadi",
       "emptyTitle": "Kirish usullari yo'q",
-      "emptyDescription": "Provayder orqali kirish uchun uni bog'lang."
+      "emptyDescription": "Provayder orqali kirish uchun uni bog'lang.",
+      "manageConnectedApps": "Bog'langan ilovalarni boshqarish",
+      "manageConnectedAppsSubtitle": "Hisobingizga bog'langan uchinchi tomon ilovalarini ko'rib chiqing"
     },
     "providerKeys": {
       "title": "Provayder kalitlari",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ta fayl yangilandi.",
       "updatedFileCount": "{{displayCount}} ta fayl yangilandi.",
-      "updatedFileCount_other": "{{displayCount}} ta fayl yangilandi."
+      "updatedFileCount_other": "{{displayCount}} ta fayl yangilandi.",
+      "subtask": "Kichik vazifa",
+      "subtaskPrompt": "So'rov: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} vositasi, {{status}}",
@@ -2645,7 +2649,9 @@
         "header": "Sarlavha",
         "question": "Savol",
         "options": "Variantlar"
-      }
+      },
+      "fileDiagnostics": "Fayl diagnostikasi",
+      "diagnosticError": "Xato"
     },
     "messageErrorBoundary": {
       "failedToRender": "Mazmunni ko'rsatib bo'lmadi."
@@ -5070,7 +5076,11 @@
     },
     "topProjects": "Yetakchi loyihalar",
     "topUsers": "Yetakchi foydalanuvchilar",
-    "unattributed": "Tayinlanmagan"
+    "unattributed": "Tayinlanmagan",
+    "activeUsers": "Faol foydalanuvchilar",
+    "activeBots": "Faol botlar",
+    "activeBotsCount_one": "+ {{displayCount}} ta bot",
+    "activeBotsCount_other": "+ {{displayCount}} ta bot"
   },
   "integrations": {
     "title": "Integratsiyalar",

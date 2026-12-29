@@ -369,7 +369,9 @@
       "linkAnother": "連結其他供應商",
       "linkAnotherSubtitle": "開啟 kilo.ai 上的已連結帳戶頁面",
       "emptyTitle": "沒有登入方式",
-      "emptyDescription": "連結供應商後即可用它登入。"
+      "emptyDescription": "連結供應商後即可用它登入。",
+      "manageConnectedApps": "管理已連結的應用程式",
+      "manageConnectedAppsSubtitle": "檢視連結至你帳戶的第三方應用程式"
     },
     "providerKeys": {
       "title": "供應商金鑰",
@@ -1914,7 +1916,9 @@
     },
     "partRenderer": {
       "updatedFileCount": "已更新 {{displayCount}} 個檔案。",
-      "updatedFileCount_other": "已更新 {{displayCount}} 個檔案。"
+      "updatedFileCount_other": "已更新 {{displayCount}} 個檔案。",
+      "subtask": "子任務",
+      "subtaskPrompt": "提示詞：{{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} 工具，{{status}}",
@@ -2058,7 +2062,9 @@
         "header": "標題",
         "question": "問題",
         "options": "選項"
-      }
+      },
+      "fileDiagnostics": "檔案診斷",
+      "diagnosticError": "錯誤"
     },
     "messageErrorBoundary": {
       "failedToRender": "無法顯示內容。"
@@ -4983,7 +4989,10 @@
     },
     "topProjects": "最常用專案",
     "topUsers": "最常使用者",
-    "unattributed": "未歸屬"
+    "unattributed": "未歸屬",
+    "activeUsers": "活躍使用者",
+    "activeBots": "活躍機器人",
+    "activeBotsCount_other": "+ {{displayCount}} 個機器人"
   },
   "integrations": {
     "title": "整合",

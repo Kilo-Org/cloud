@@ -22,6 +22,7 @@ import {
   selectCachedBitbucketRepository,
 } from './bitbucket-runtime-token-resolver.js';
 import {
+  BITBUCKET_API_MINIMUM_VALIDITY_MS,
   BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS,
   type BitbucketAuthorizationResult,
 } from './bitbucket-authorization-service.js';
@@ -39,7 +40,7 @@ vi.mock('@kilocode/db/client', async importOriginal => {
   return {
     ...actual,
     getWorkerDb: (connectionString: string) => {
-      if (connectionString === 'postgres://query-builder') {
+      if (connectionString === 'https://example.test/query-builder') {
         return actual.getWorkerDb(connectionString);
       }
       database.getWorkerDbCalls += 1;
@@ -243,7 +244,7 @@ describe('Bitbucket runtime token resolver', () => {
     });
   });
 
-  it('pins OAuth capability subjects to the current credential row', async () => {
+  it('uses the API validity threshold for OAuth capability subjects', async () => {
     const deps = dependencies();
     deps.authorizationService.getAuthorization.mockResolvedValue({ status: 'not_connected' });
     deps.oauthAuthorizationService.getAuthorization.mockResolvedValue(oauthAuthorization);
@@ -262,6 +263,10 @@ describe('Bitbucket runtime token resolver', () => {
         oauthCredentialId: oauthAuthorization.credentialId,
       },
     });
+    expect(deps.oauthAuthorizationService.getAuthorization).toHaveBeenCalledWith(
+      { userId: 'member-1', orgId: organizationId },
+      BITBUCKET_API_MINIMUM_VALIDITY_MS
+    );
   });
 
   it('omits OAuth identity from workspace access token capability subjects', async () => {
@@ -460,7 +465,7 @@ describe('Bitbucket runtime token resolver unified organization lookup', () => {
   const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
   const privateKeyPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
   const rsaEnv = {
-    HYPERDRIVE: { connectionString: 'postgres://mock-runtime' },
+    HYPERDRIVE: { connectionString: 'https://example.test/mock-runtime' },
     BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID: 'active',
     BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY: Buffer.from(publicKeyPem).toString('base64'),
     BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(privateKeyPem).toString('base64'),
@@ -607,7 +612,7 @@ describe('Bitbucket runtime token resolver unified organization lookup', () => {
   }
 
   it('builds one guarded organization lookup with optional cached repositories', () => {
-    const db = getWorkerDb('postgres://query-builder');
+    const db = getWorkerDb('https://example.test/query-builder');
     const withRepositories = buildOrgBitbucketRuntimeLookupQuery(db, {
       userId: 'member-1',
       organizationId,

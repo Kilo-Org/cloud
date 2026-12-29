@@ -373,7 +373,9 @@
       "linkAnother": "Qabbad fornitur ieħor",
       "linkAnotherSubtitle": "Tiftaħ il-paġna tal-kontijiet imqabbdin fuq kilo.ai",
       "emptyTitle": "L-ebda metodu ta' dħul",
-      "emptyDescription": "Qabbad fornitur biex tidħol permezz tiegħu."
+      "emptyDescription": "Qabbad fornitur biex tidħol permezz tiegħu.",
+      "manageConnectedApps": "Immaniġġja applikazzjonijiet imqabbdin",
+      "manageConnectedAppsSubtitle": "Irrevedi applikazzjonijiet ta' partijiet terzi mqabbdin mal-kont tiegħek"
     },
     "providerKeys": {
       "title": "Ċwievet tal-fornitur",
@@ -2648,7 +2650,9 @@
       "updatedFileCount_other": "Ġew aġġornati {{displayCount}} fajls.",
       "updatedFileCount_two": "Ġew aġġornati {{displayCount}} fajls.",
       "updatedFileCount_few": "Ġew aġġornati {{displayCount}} fajls.",
-      "updatedFileCount_many": "Ġie aġġornat {{displayCount}}-il fajl."
+      "updatedFileCount_many": "Ġie aġġornat {{displayCount}}-il fajl.",
+      "subtask": "Subkompitu",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Għodda {{label}}, {{status}}",
@@ -2804,7 +2808,9 @@
         "header": "Titolu",
         "question": "Mistoqsija",
         "options": "Għażliet"
-      }
+      },
+      "fileDiagnostics": "Dijanjostika tal-fajl",
+      "diagnosticError": "Żball"
     },
     "messageErrorBoundary": {
       "failedToRender": "Ma setax jintwera l-kontenut."
@@ -5352,7 +5358,14 @@
     },
     "topProjects": "Il-proġetti l-aktar użati",
     "topUsers": "L-utenti l-aktar attivi",
-    "unattributed": "Mhux attribwit"
+    "unattributed": "Mhux attribwit",
+    "activeUsers": "Utenti attivi",
+    "activeBots": "Botijiet attivi",
+    "activeBotsCount_one": "+ {{displayCount}} bot wieħed",
+    "activeBotsCount_two": "+ {{displayCount}} botijiet",
+    "activeBotsCount_few": "+ {{displayCount}} botijiet",
+    "activeBotsCount_many": "+ {{displayCount}} bot",
+    "activeBotsCount_other": "+ {{displayCount}} bot"
   },
   "integrations": {
     "title": "Integrazzjonijiet",

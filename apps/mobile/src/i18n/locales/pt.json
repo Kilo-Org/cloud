@@ -372,7 +372,9 @@
       "linkAnother": "Associar outro fornecedor",
       "linkAnotherSubtitle": "Abre a página de contas ligadas em kilo.ai",
       "emptyTitle": "Sem métodos de início de sessão",
-      "emptyDescription": "Associa um fornecedor para iniciares sessão com ele."
+      "emptyDescription": "Associa um fornecedor para iniciares sessão com ele.",
+      "manageConnectedApps": "Gerir aplicações ligadas",
+      "manageConnectedAppsSubtitle": "Reveja as aplicações de terceiros ligadas à sua conta"
     },
     "providerKeys": {
       "title": "Chaves de fornecedor",
@@ -2598,7 +2600,9 @@
       "updatedFileCount": "{{displayCount}} ficheiros foram atualizados.",
       "updatedFileCount_other": "{{displayCount}} ficheiros foram atualizados.",
       "updatedFileCount_zero": "{{displayCount}} ficheiros foram atualizados.",
-      "updatedFileCount_many": "Foram atualizados {{displayCount}} ficheiros."
+      "updatedFileCount_many": "Foram atualizados {{displayCount}} ficheiros.",
+      "subtask": "Subtarefa",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Ferramenta {{label}}, {{status}}",
@@ -2751,7 +2755,9 @@
         "header": "Título",
         "question": "Pergunta",
         "options": "Opções"
-      }
+      },
+      "fileDiagnostics": "Diagnóstico de ficheiros",
+      "diagnosticError": "Erro"
     },
     "messageErrorBoundary": {
       "failedToRender": "Não foi possível apresentar o conteúdo."
@@ -5258,7 +5264,13 @@
     },
     "topProjects": "Projetos mais usados",
     "topUsers": "Utilizadores com mais utilização",
-    "unattributed": "Não atribuído"
+    "unattributed": "Não atribuído",
+    "activeUsers": "Utilizadores ativos",
+    "activeBots": "Bots ativos",
+    "activeBotsCount_one": "+ {{displayCount}} bot ativo",
+    "activeBotsCount_many": "+ {{displayCount}} bots ativos",
+    "activeBotsCount_other": "+ {{displayCount}} bots ativos",
+    "activeBotsCount_zero": "+ {{displayCount}} bots ativos"
   },
   "integrations": {
     "title": "Integrações",

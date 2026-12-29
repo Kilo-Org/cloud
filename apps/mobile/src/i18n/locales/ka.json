@@ -370,7 +370,9 @@
       "linkAnother": "სხვა პროვაიდერის დაკავშირება",
       "linkAnotherSubtitle": "გაიხსნება დაკავშირებული ანგარიშების გვერდი kilo.ai-ზე",
       "emptyTitle": "შესვლის მეთოდები არ არის",
-      "emptyDescription": "დააკავშირეთ პროვაიდერი, რომ მისით შეხვიდეთ."
+      "emptyDescription": "დააკავშირეთ პროვაიდერი, რომ მისით შეხვიდეთ.",
+      "manageConnectedApps": "დაკავშირებული აპების მართვა",
+      "manageConnectedAppsSubtitle": "გადახედეთ თქვენს ანგარიშზე დაკავშირებულ მესამე მხარის აპებს"
     },
     "providerKeys": {
       "title": "პროვაიდერის გასაღებები",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "განახლდა {{displayCount}} ფაილი.",
       "updatedFileCount": "განახლდა {{displayCount}} ფაილი.",
-      "updatedFileCount_other": "განახლდა {{displayCount}} ფაილი."
+      "updatedFileCount_other": "განახლდა {{displayCount}} ფაილი.",
+      "subtask": "ქვედავალება",
+      "subtaskPrompt": "მითითება: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "ინსტრუმენტი {{label}}, {{status}}",
@@ -2645,7 +2649,9 @@
         "header": "სათაური",
         "question": "კითხვა",
         "options": "ვარიანტები"
-      }
+      },
+      "fileDiagnostics": "ფაილის დიაგნოსტიკა",
+      "diagnosticError": "შეცდომა"
     },
     "messageErrorBoundary": {
       "failedToRender": "შიგთავსის ჩვენება ვერ მოხერხდა."
@@ -5070,7 +5076,11 @@
     },
     "topProjects": "ტოპ პროექტები",
     "topUsers": "ტოპ მომხმარებლები",
-    "unattributed": "მიუკუთვნებელი"
+    "unattributed": "მიუკუთვნებელი",
+    "activeUsers": "აქტიური მომხმარებლები",
+    "activeBots": "აქტიური ბოტები",
+    "activeBotsCount_one": "+ {{displayCount}} ბოტი",
+    "activeBotsCount_other": "+ {{displayCount}} ბოტი"
   },
   "integrations": {
     "title": "ინტეგრაციები",

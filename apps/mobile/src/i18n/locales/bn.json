@@ -370,7 +370,9 @@
       "linkAnother": "আরেকটি প্রোভাইডার লিংক করুন",
       "linkAnotherSubtitle": "kilo.ai-তে সংযুক্ত অ্যাকাউন্টের পেজ খোলে",
       "emptyTitle": "কোনো সাইন-ইন পদ্ধতি নেই",
-      "emptyDescription": "সাইন ইন করতে একটি প্রোভাইডার লিংক করুন।"
+      "emptyDescription": "সাইন ইন করতে একটি প্রোভাইডার লিংক করুন।",
+      "manageConnectedApps": "সংযুক্ত অ্যাপগুলো পরিচালনা করুন",
+      "manageConnectedAppsSubtitle": "আপনার অ্যাকাউন্টের সাথে সংযুক্ত তৃতীয় পক্ষের অ্যাপগুলো পর্যালোচনা করুন"
     },
     "providerKeys": {
       "title": "প্রোভাইডার কী",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}}টি ফাইল আপডেট হয়েছে।",
       "updatedFileCount": "{{displayCount}}টি ফাইল আপডেট হয়েছে।",
-      "updatedFileCount_other": "{{displayCount}}টি ফাইল আপডেট হয়েছে।"
+      "updatedFileCount_other": "{{displayCount}}টি ফাইল আপডেট হয়েছে।",
+      "subtask": "উপকাজ",
+      "subtaskPrompt": "প্রম্পট: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} টুল, {{status}}",
@@ -2645,7 +2649,9 @@
         "header": "শিরোনাম",
         "question": "প্রশ্ন",
         "options": "বিকল্প"
-      }
+      },
+      "fileDiagnostics": "ফাইল ডায়াগনস্টিকস",
+      "diagnosticError": "ত্রুটি"
     },
     "messageErrorBoundary": {
       "failedToRender": "বিষয়বস্তু দেখানো যায়নি।"
@@ -5070,7 +5076,11 @@
     },
     "topProjects": "শীর্ষ প্রকল্প",
     "topUsers": "শীর্ষ ব্যবহারকারী",
-    "unattributed": "অনির্ধারিত"
+    "unattributed": "অনির্ধারিত",
+    "activeUsers": "সক্রিয় ব্যবহারকারী",
+    "activeBots": "সক্রিয় বট",
+    "activeBotsCount_one": "+ {{displayCount}} বট",
+    "activeBotsCount_other": "+ {{displayCount}} বট"
   },
   "integrations": {
     "title": "ইন্টিগ্রেশন",

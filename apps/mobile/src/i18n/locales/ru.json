@@ -372,7 +372,9 @@
       "linkAnother": "Привязать другого провайдера",
       "linkAnotherSubtitle": "Открывает страницу подключённых аккаунтов на kilo.ai",
       "emptyTitle": "Нет способов входа",
-      "emptyDescription": "Привяжите провайдера, чтобы входить через него."
+      "emptyDescription": "Привяжите провайдера, чтобы входить через него.",
+      "manageConnectedApps": "Управление подключёнными приложениями",
+      "manageConnectedAppsSubtitle": "Просмотр сторонних приложений, подключённых к вашему аккаунту"
     },
     "providerKeys": {
       "title": "Ключи провайдеров",
@@ -1984,7 +1986,9 @@
       "updatedFileCount": "Обновлено {{displayCount}} файла.",
       "updatedFileCount_other": "Обновлено {{displayCount}} файла.",
       "updatedFileCount_few": "Обновлено {{displayCount}} файла.",
-      "updatedFileCount_many": "Обновлено {{displayCount}} файлов."
+      "updatedFileCount_many": "Обновлено {{displayCount}} файлов.",
+      "subtask": "Подзадача",
+      "subtaskPrompt": "Запрос: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Инструмент «{{label}}», {{status}}",
@@ -2137,7 +2141,9 @@
         "header": "Заголовок",
         "question": "Вопрос",
         "options": "Варианты"
-      }
+      },
+      "fileDiagnostics": "Диагностика файла",
+      "diagnosticError": "Ошибка"
     },
     "messageErrorBoundary": {
       "failedToRender": "Не удалось отобразить содержимое."
@@ -5258,7 +5264,13 @@
     },
     "topProjects": "Топ проектов",
     "topUsers": "Топ пользователей",
-    "unattributed": "Не отнесено"
+    "unattributed": "Не отнесено",
+    "activeUsers": "Активные пользователи",
+    "activeBots": "Активные боты",
+    "activeBotsCount_one": "+ {{displayCount}} бот",
+    "activeBotsCount_few": "+ {{displayCount}} бота",
+    "activeBotsCount_many": "+ {{displayCount}} ботов",
+    "activeBotsCount_other": "+ {{displayCount}} ботов"
   },
   "integrations": {
     "title": "Интеграции",

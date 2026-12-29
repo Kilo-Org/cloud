@@ -370,7 +370,9 @@
       "linkAnother": "Өөр үйлчилгээ үзүүлэгч холбох",
       "linkAnotherSubtitle": "kilo.ai дээрх холбогдсон бүртгэлүүдийн хуудсыг нээнэ",
       "emptyTitle": "Нэвтрэх арга алга",
-      "emptyDescription": "Үйлчилгээ үзүүлэгчээр нэвтрэхийн тулд түүнийг холбоно уу."
+      "emptyDescription": "Үйлчилгээ үзүүлэгчээр нэвтрэхийн тулд түүнийг холбоно уу.",
+      "manageConnectedApps": "Холбогдсон аппуудыг удирдах",
+      "manageConnectedAppsSubtitle": "Бүртгэлд тань холбогдсон гуравдагч этгээдийн аппуудыг хянах"
     },
     "providerKeys": {
       "title": "Үйлчилгээ үзүүлэгчийн түлхүүрүүд",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} файлыг шинэчиллээ.",
       "updatedFileCount": "{{displayCount}} файлыг шинэчиллээ.",
-      "updatedFileCount_other": "{{displayCount}} файлыг шинэчиллээ."
+      "updatedFileCount_other": "{{displayCount}} файлыг шинэчиллээ.",
+      "subtask": "Дэд даалгавар",
+      "subtaskPrompt": "Заавар: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} хэрэгсэл, {{status}}",
@@ -2645,7 +2649,9 @@
         "header": "Гарчиг",
         "question": "Асуулт",
         "options": "Сонголтууд"
-      }
+      },
+      "fileDiagnostics": "Файлын оношилгоо",
+      "diagnosticError": "Алдаа"
     },
     "messageErrorBoundary": {
       "failedToRender": "Агуулгыг харуулж чадсангүй."
@@ -5070,7 +5076,11 @@
     },
     "topProjects": "Их ашигласан төслүүд",
     "topUsers": "Их ашигласан хэрэглэгчид",
-    "unattributed": "Хуваарилагдаагүй"
+    "unattributed": "Хуваарилагдаагүй",
+    "activeUsers": "Идэвхтэй хэрэглэгчид",
+    "activeBots": "Идэвхтэй ботууд",
+    "activeBotsCount_one": "+ {{displayCount}} бот",
+    "activeBotsCount_other": "+ {{displayCount}} бот"
   },
   "integrations": {
     "title": "Интеграцууд",

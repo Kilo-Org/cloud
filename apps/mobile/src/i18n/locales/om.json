@@ -370,7 +370,9 @@
       "linkAnother": "Dhiyeessaa biraa walqabsiisi",
       "linkAnotherSubtitle": "Fuula herregoota walqabatanii kilo.ai irratti bana",
       "emptyTitle": "Malli seensaa hin jiru",
-      "emptyDescription": "Ittiin seenuuf dhiyeessaa walqabsiisi."
+      "emptyDescription": "Ittiin seenuuf dhiyeessaa walqabsiisi.",
+      "manageConnectedApps": "Appilikeeshinoota walqabatan bulchi",
+      "manageConnectedAppsSubtitle": "Appilikeeshinoota qaama sadaffaa herrega kee waliin walqabatan sakatta'i"
     },
     "providerKeys": {
       "title": "Furtuuwwan dhiyeessaa",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Faayiliin {{displayCount}} haaromfameera.",
       "updatedFileCount": "Faayiloonni {{displayCount}} haaromfamaniiru.",
-      "updatedFileCount_other": "Faayiloonni {{displayCount}} haaromfamaniiru."
+      "updatedFileCount_other": "Faayiloonni {{displayCount}} haaromfamaniiru.",
+      "subtask": "Hojii xiqqaa",
+      "subtaskPrompt": "Gaaffii: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Meeshaa {{label}}, {{status}}",
@@ -2645,7 +2649,9 @@
         "header": "Mataduree",
         "question": "Gaaffii",
         "options": "Filannoo"
-      }
+      },
+      "fileDiagnostics": "Qorannoo faayilii",
+      "diagnosticError": "Dogoggora"
     },
     "messageErrorBoundary": {
       "failedToRender": "Qabiyyee agarsiisuu hin danda'amne."
@@ -5070,7 +5076,11 @@
     },
     "topProjects": "Pirojektoota olaanoo",
     "topUsers": "Fayyadamtoota olaanoo",
-    "unattributed": "Kan hin ramadamne"
+    "unattributed": "Kan hin ramadamne",
+    "activeUsers": "Fayyadamtoota hojiirra jiran",
+    "activeBots": "Bootoota hojiirra jiran",
+    "activeBotsCount_one": "+ {{displayCount}} bootii",
+    "activeBotsCount_other": "+ {{displayCount}} bootoota"
   },
   "integrations": {
     "title": "Walitti hidhamiinsota",

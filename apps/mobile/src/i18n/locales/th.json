@@ -369,7 +369,9 @@
       "linkAnother": "เชื่อมโยงผู้ให้บริการอื่น",
       "linkAnotherSubtitle": "เปิดหน้าบัญชีที่เชื่อมต่อบน kilo.ai",
       "emptyTitle": "ไม่มีวิธีการลงชื่อเข้าใช้",
-      "emptyDescription": "เชื่อมโยงผู้ให้บริการเพื่อใช้ลงชื่อเข้าใช้."
+      "emptyDescription": "เชื่อมโยงผู้ให้บริการเพื่อใช้ลงชื่อเข้าใช้.",
+      "manageConnectedApps": "จัดการแอปที่เชื่อมต่อ",
+      "manageConnectedAppsSubtitle": "ตรวจสอบแอปของบุคคลที่สามที่เชื่อมต่อกับบัญชีของคุณ"
     },
     "providerKeys": {
       "title": "คีย์ผู้ให้บริการ",
@@ -2453,7 +2455,9 @@
     },
     "partRenderer": {
       "updatedFileCount": "อัปเดตไฟล์แล้ว {{displayCount}} ไฟล์",
-      "updatedFileCount_other": "อัปเดตไฟล์แล้ว {{displayCount}} ไฟล์"
+      "updatedFileCount_other": "อัปเดตไฟล์แล้ว {{displayCount}} ไฟล์",
+      "subtask": "งานย่อย",
+      "subtaskPrompt": "พรอมต์: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "เครื่องมือ {{label}}, {{status}}",
@@ -2597,7 +2601,9 @@
         "header": "หัวข้อ",
         "question": "คำถาม",
         "options": "ตัวเลือก"
-      }
+      },
+      "fileDiagnostics": "การวินิจฉัยไฟล์",
+      "diagnosticError": "ข้อผิดพลาด"
     },
     "messageErrorBoundary": {
       "failedToRender": "ไม่สามารถแสดงเนื้อหาได้"
@@ -4984,7 +4990,10 @@
     },
     "topProjects": "โปรเจกต์ที่ใช้มากที่สุด",
     "topUsers": "ผู้ใช้ที่มีการใช้งานมากที่สุด",
-    "unattributed": "ไม่ได้ระบุ"
+    "unattributed": "ไม่ได้ระบุ",
+    "activeUsers": "ผู้ใช้ที่ใช้งานอยู่",
+    "activeBots": "บอทที่ใช้งานอยู่",
+    "activeBotsCount_other": "+ {{displayCount}} บอท"
   },
   "integrations": {
     "title": "การเชื่อมต่อ",

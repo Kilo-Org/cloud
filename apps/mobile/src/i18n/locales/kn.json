@@ -370,7 +370,9 @@
       "linkAnother": "ಇನ್ನೊಂದು ಪೂರೈಕೆದಾರರನ್ನು ಲಿಂಕ್ ಮಾಡಿ",
       "linkAnotherSubtitle": "kilo.ai ನಲ್ಲಿ ಸಂಪರ್ಕಿತ ಖಾತೆಗಳ ಪುಟವನ್ನು ತೆರೆಯುತ್ತದೆ",
       "emptyTitle": "ಸೈನ್ ಇನ್ ವಿಧಾನಗಳಿಲ್ಲ",
-      "emptyDescription": "ಸೈನ್ ಇನ್ ಮಾಡಲು ಪೂರೈಕೆದಾರರನ್ನು ಲಿಂಕ್ ಮಾಡಿ."
+      "emptyDescription": "ಸೈನ್ ಇನ್ ಮಾಡಲು ಪೂರೈಕೆದಾರರನ್ನು ಲಿಂಕ್ ಮಾಡಿ.",
+      "manageConnectedApps": "ಸಂಪರ್ಕಿತ ಅಪ್ಲಿಕೇಶನ್‌ಗಳನ್ನು ನಿರ್ವಹಿಸಿ",
+      "manageConnectedAppsSubtitle": "ನಿಮ್ಮ ಖಾತೆಗೆ ಸಂಪರ್ಕಿಸಲಾದ ಮೂರನೇ ಪಕ್ಷದ ಅಪ್ಲಿಕೇಶನ್‌ಗಳನ್ನು ಪರಿಶೀಲಿಸಿ"
     },
     "providerKeys": {
       "title": "ಪೂರೈಕೆದಾರ ಕೀಗಳು",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ಫೈಲ್ ಅನ್ನು ನವೀಕರಿಸಲಾಗಿದೆ.",
       "updatedFileCount": "{{displayCount}} ಫೈಲ್‌ಗಳನ್ನು ನವೀಕರಿಸಲಾಗಿದೆ.",
-      "updatedFileCount_other": "{{displayCount}} ಫೈಲ್‌ಗಳನ್ನು ನವೀಕರಿಸಲಾಗಿದೆ."
+      "updatedFileCount_other": "{{displayCount}} ಫೈಲ್‌ಗಳನ್ನು ನವೀಕರಿಸಲಾಗಿದೆ.",
+      "subtask": "ಉಪಕಾರ್ಯ",
+      "subtaskPrompt": "ಪ್ರಾಂಪ್ಟ್: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} ಸಾಧನ, {{status}}",
@@ -2645,7 +2649,9 @@
         "header": "ಶೀರ್ಷಿಕೆ",
         "question": "ಪ್ರಶ್ನೆ",
         "options": "ಆಯ್ಕೆಗಳು"
-      }
+      },
+      "fileDiagnostics": "ಫೈಲ್ ಡಯಾಗ್ನೋಸ್ಟಿಕ್ಸ್",
+      "diagnosticError": "ದೋಷ"
     },
     "messageErrorBoundary": {
       "failedToRender": "ವಿಷಯವನ್ನು ಪ್ರದರ್ಶಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ."
@@ -5070,7 +5076,11 @@
     },
     "topProjects": "ಪ್ರಮುಖ ಯೋಜನೆಗಳು",
     "topUsers": "ಪ್ರಮುಖ ಬಳಕೆದಾರರು",
-    "unattributed": "ನಿಯೋಜಿಸದ"
+    "unattributed": "ನಿಯೋಜಿಸದ",
+    "activeUsers": "ಸಕ್ರಿಯ ಬಳಕೆದಾರರು",
+    "activeBots": "ಸಕ್ರಿಯ ಬಾಟ್‌ಗಳು",
+    "activeBotsCount_one": "+ {{displayCount}} ಬಾಟ್",
+    "activeBotsCount_other": "+ {{displayCount}} ಬಾಟ್‌ಗಳು"
   },
   "integrations": {
     "title": "ಏಕೀಕರಣಗಳು",

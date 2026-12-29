@@ -370,7 +370,9 @@
       "linkAnother": "Länka en annan leverantör",
       "linkAnotherSubtitle": "Öppnar sidan för anslutna konton på kilo.ai",
       "emptyTitle": "Inga inloggningsmetoder",
-      "emptyDescription": "Länka en leverantör för att logga in med den."
+      "emptyDescription": "Länka en leverantör för att logga in med den.",
+      "manageConnectedApps": "Hantera anslutna appar",
+      "manageConnectedAppsSubtitle": "Granska tredjepartsappar som är anslutna till ditt konto"
     },
     "providerKeys": {
       "title": "Leverantörsnycklar",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fil har uppdaterats.",
       "updatedFileCount": "{{displayCount}} filer har uppdaterats.",
-      "updatedFileCount_other": "{{displayCount}} filer har uppdaterats."
+      "updatedFileCount_other": "{{displayCount}} filer har uppdaterats.",
+      "subtask": "Deluppgift",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Verktyget {{label}}, {{status}}",
@@ -2645,7 +2649,9 @@
         "header": "Rubrik",
         "question": "Fråga",
         "options": "Alternativ"
-      }
+      },
+      "fileDiagnostics": "Fildiagnostik",
+      "diagnosticError": "Fel"
     },
     "messageErrorBoundary": {
       "failedToRender": "Det gick inte att visa innehållet."
@@ -5070,7 +5076,11 @@
     },
     "topProjects": "Mest använda projekt",
     "topUsers": "Mest använda användare",
-    "unattributed": "Ej attribuerad"
+    "unattributed": "Ej attribuerad",
+    "activeUsers": "Aktiva användare",
+    "activeBots": "Aktiva botar",
+    "activeBotsCount_one": "+{{displayCount}} bot",
+    "activeBotsCount_other": "+ {{displayCount}} botar"
   },
   "integrations": {
     "title": "Integrationer",

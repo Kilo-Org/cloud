@@ -370,7 +370,9 @@
       "linkAnother": "Liên kết nhà cung cấp khác",
       "linkAnotherSubtitle": "Mở trang tài khoản đã kết nối trên kilo.ai",
       "emptyTitle": "Chưa có phương thức đăng nhập",
-      "emptyDescription": "Liên kết một nhà cung cấp để đăng nhập bằng nhà cung cấp đó."
+      "emptyDescription": "Liên kết một nhà cung cấp để đăng nhập bằng nhà cung cấp đó.",
+      "manageConnectedApps": "Quản lý ứng dụng đã kết nối",
+      "manageConnectedAppsSubtitle": "Xem các ứng dụng bên thứ ba đã kết nối với tài khoản của bạn"
     },
     "providerKeys": {
       "title": "Khóa nhà cung cấp",
@@ -1936,7 +1938,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Đã cập nhật {{displayCount}} tệp.",
       "updatedFileCount": "Đã cập nhật {{displayCount}} tệp.",
-      "updatedFileCount_other": "Đã cập nhật {{displayCount}} tệp."
+      "updatedFileCount_other": "Đã cập nhật {{displayCount}} tệp.",
+      "subtask": "Tác vụ con",
+      "subtaskPrompt": "Lời nhắc: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "công cụ {{label}}, {{status}}",
@@ -2083,7 +2087,9 @@
         "header": "Tiêu đề",
         "question": "Câu hỏi",
         "options": "Tùy chọn"
-      }
+      },
+      "fileDiagnostics": "Chẩn đoán tệp",
+      "diagnosticError": "Lỗi"
     },
     "messageErrorBoundary": {
       "failedToRender": "Không thể hiển thị nội dung."
@@ -5070,7 +5076,11 @@
     },
     "topProjects": "Dự án hàng đầu",
     "topUsers": "Người dùng hàng đầu",
-    "unattributed": "Chưa được phân bổ"
+    "unattributed": "Chưa được phân bổ",
+    "activeUsers": "Người dùng đang hoạt động",
+    "activeBots": "Bot đang hoạt động",
+    "activeBotsCount_other": "+ {{displayCount}} bot đang hoạt động",
+    "activeBotsCount_one": "+ {{displayCount}} bot đang hoạt động"
   },
   "integrations": {
     "title": "Tích hợp",

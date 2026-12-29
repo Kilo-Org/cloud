@@ -471,6 +471,8 @@
       "title": "Sign-in methods",
       "linkAnother": "Link another provider",
       "linkAnotherSubtitle": "Opens the connected accounts page on kilo.ai",
+      "manageConnectedApps": "Manage connected apps",
+      "manageConnectedAppsSubtitle": "Review third-party apps connected to your account",
       "emptyTitle": "No sign-in methods",
       "emptyDescription": "Link a provider to sign in with it."
     },
@@ -2600,7 +2602,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Updated {{displayCount}} file",
       "updatedFileCount": "Updated {{displayCount}} files",
-      "updatedFileCount_other": "Updated {{displayCount}} files"
+      "updatedFileCount_other": "Updated {{displayCount}} files",
+      "subtask": "Subtask",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} tool, {{status}}",
@@ -2758,7 +2762,9 @@
         "header": "Header",
         "question": "Question",
         "options": "Options"
-      }
+      },
+      "fileDiagnostics": "File diagnostics",
+      "diagnosticError": "Error"
     },
     "messageErrorBoundary": {
       "failedToRender": "Failed to render content"
@@ -5025,6 +5031,10 @@
     "metricPicker": "Chart metric",
     "chartA11y": "{{metric}} per day",
     "avgCostPerRequest": "Avg cost / req",
+    "activeUsers": "Active users",
+    "activeBots": "Active bots",
+    "activeBotsCount_one": "+ {{displayCount}} bot",
+    "activeBotsCount_other": "+ {{displayCount}} bots",
     "topModels": "Top models",
     "topFeatures": "Top features",
     "topProjects": "Top projects",

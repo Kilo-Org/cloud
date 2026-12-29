@@ -258,8 +258,13 @@ export type BoundedRead =
 export async function readBoundedBody(
   message: Request | Response,
   maxBytes: number,
-  deadlineMs: number
+  deadlineMs: number,
+  signal?: AbortSignal
 ): Promise<BoundedRead> {
+  if (signal?.aborted) {
+    void message.body?.cancel().catch(() => undefined);
+    return { ok: false, kind: 'timeout' };
+  }
   const contentLength = message.headers.get('content-length');
   if (contentLength !== null && Number(contentLength) > maxBytes) {
     void message.body?.cancel().catch(() => undefined);
@@ -271,10 +276,17 @@ export async function readBoundedBody(
     void message.body.cancel().catch(() => undefined);
     return { ok: false, kind: 'timeout' };
   }
-  const read = await readSharedBoundedBody(message.body, maxBytes, { deadlineMs: remainingMs });
+  const read = await readSharedBoundedBody(message.body, maxBytes, {
+    deadlineMs: remainingMs,
+    signal,
+  });
   if (read.ok) return read;
   const kind =
-    read.reason === 'timeout' ? 'timeout' : read.reason === 'too_large' ? 'too_large' : 'failed';
+    read.reason === 'timeout' || read.reason === 'aborted'
+      ? 'timeout'
+      : read.reason === 'too_large'
+        ? 'too_large'
+        : 'failed';
   return { ok: false, kind };
 }
 
@@ -288,12 +300,13 @@ const RESPONSE_READ_FAILURES = {
 export async function readBoundedResponse(
   res: Response,
   maxBytes: number,
-  deadlineMs: number
+  deadlineMs: number,
+  signal?: AbortSignal
 ): Promise<
   | { ok: true; bytes: Uint8Array }
   | { ok: false; kind: 'response_too_large' | 'timeout' | 'unavailable' }
 > {
-  const read = await readBoundedBody(res, maxBytes, deadlineMs);
+  const read = await readBoundedBody(res, maxBytes, deadlineMs, signal);
   return read.ok ? read : { ok: false, kind: RESPONSE_READ_FAILURES[read.kind] };
 }
 
@@ -396,9 +409,24 @@ export async function fetchBoundedUpstreamWithTimeout<Result>(options: {
 const SECRET = INTERNAL_READ_PROXY_REDACTION_PLACEHOLDERS.secret;
 const IP = INTERNAL_READ_PROXY_REDACTION_PLACEHOLDERS.ip;
 
+type TierGuardContext = {
+  firstColon: number;
+  hasSecondColon: boolean;
+  hasQuotes: boolean;
+  hasSecretHint: () => boolean;
+};
 type PatternTier =
-  | { guard: (text: string) => boolean; pattern: RegExp; replacement: string }
-  | { guard: (text: string) => boolean; redact: (text: string) => string };
+  | {
+      prefiltered?: boolean;
+      guard: (text: string, context: TierGuardContext) => boolean;
+      pattern: RegExp;
+      replacement: string;
+    }
+  | {
+      prefiltered?: boolean;
+      guard: (text: string, context: TierGuardContext) => boolean;
+      redact: (text: string) => string;
+    };
 export const SECRET_HINT_RE =
   /token|secret|pass|key|auth|cookie|credential|session|jwt|connection|database|dsn|bearer|(?<![A-Za-z0-9])pat(?![A-Za-z0-9])/i;
 /** Whole-line Cookie/Set-Cookie header matcher shared by the redactor and Sentry projections. */
@@ -1247,9 +1275,30 @@ const CREDENTIAL_URL_PATTERN = new RegExp(
   'gi'
 );
 const JWT_RUN_RE = new RegExp(`${JWT_PREFIX_LITERAL}[A-Za-z0-9_.-]+`, 'g');
+// Sound superset of every non-colon-only redaction tier and URL userinfo redaction. Derived from
+// the imported contract prefixes so mocked test prefixes stay covered.
+const CREDENTIAL_PREFILTER_RE = new RegExp(
+  [
+    JWT_PREFIX_LITERAL,
+    IRP_TOKEN_PREFIX_LITERAL,
+    UTS_TOKEN_PREFIX_PATTERN,
+    ...INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PREFIXES,
+    escapeRegExpLiteral(OPENAI_KEY.prefix),
+    escapeRegExpLiteral(GITHUB_CLASSIC_KEY.prefix),
+    escapeRegExpLiteral(GITHUB_FINE_GRAINED_KEY.prefix),
+    'cookie',
+    'authorization',
+    '(?:bearer|basic)\\s',
+    '://',
+    '=',
+    '\\d\\.\\d',
+  ].join('|'),
+  'i'
+);
 
 const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
   {
+    prefiltered: true,
     guard: text => IRP_TOKEN_PREFIX_GUARD_RE.test(text) || UPSTREAM_CREDENTIAL_PREFIX_RE.test(text),
     pattern: new RegExp(
       `${IRP_TOKEN_PREFIX_LITERAL}[a-z0-9-]+_[A-Za-z0-9_-]+|${INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PATTERNS.join('|')}`,
@@ -1258,6 +1307,7 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
     replacement: SECRET,
   },
   {
+    prefiltered: true,
     // UTS PATs and org bot keys (`@kilocode/verify`): prefix + 43-char body + 6-char checksum.
     // The prefix alone is distinctive enough to match partial forms.
     guard: text => UTS_TOKEN_PREFIX_GUARD_RE.test(text),
@@ -1265,6 +1315,7 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
     replacement: SECRET,
   },
   {
+    prefiltered: true,
     guard: text => text.indexOf(OPENAI_KEY.prefix) !== -1,
     pattern: OPENAI_KEY_PATTERN,
     replacement: SECRET,
@@ -1274,13 +1325,12 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
     // unified with `SENSITIVE_FIELD_KEY_RE` across strings, primitives, and nested containers.
     // Runs before bare-key tiers so a bare key ending an innocent string cannot desynchronize a
     // subsequent JSON field.
-    guard: text =>
-      text.indexOf(':') !== -1 &&
-      (text.indexOf('"') !== -1 || text.indexOf("'") !== -1) &&
-      SECRET_HINT_RE.test(text),
+    guard: (_text, context) =>
+      context.firstColon !== -1 && context.hasQuotes && context.hasSecretHint(),
     redact: redactQuotedJsonSecretFields,
   },
   {
+    prefiltered: true,
     // Whole-line Cookie/Set-Cookie headers: the bare tier below stops at the first `;`, which
     // would leave every subsequent cookie in the header readable.
     guard: text => /cookie/i.test(text),
@@ -1288,6 +1338,7 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
     replacement: SECRET,
   },
   {
+    prefiltered: true,
     // Whole-line Authorization headers whose value is not a Bearer/Basic scheme (those keep
     // their scheme via the dedicated tier below) and not a quoted string (handled by
     // `redactBareSecretFields` so multiline quoted values are scrubbed whole).
@@ -1301,10 +1352,11 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
   {
     // Bare `key: …` credential fields, unified with `SENSITIVE_FIELD_KEY_RE`, consuming multi-word
     // unquoted scalars through structural delimiters or line boundaries while guarding closing quotes.
-    guard: text => text.indexOf(':') !== -1 && SECRET_HINT_RE.test(text),
+    guard: (_text, context) => context.firstColon !== -1 && context.hasSecretHint(),
     redact: redactBareSecretFields,
   },
   {
+    prefiltered: true,
     guard: text =>
       text.indexOf(GITHUB_CLASSIC_KEY.prefix) !== -1 ||
       text.indexOf(GITHUB_FINE_GRAINED_KEY.prefix) !== -1,
@@ -1312,21 +1364,25 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
     replacement: SECRET,
   },
   {
+    prefiltered: true,
     guard: text => text.length >= 7 && /(?:bearer|basic)\s/i.test(text),
     pattern: /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi,
     replacement: `$1 ${SECRET}`,
   },
   {
+    prefiltered: true,
     guard: text => text.indexOf('://') !== -1,
     // Connection strings and Sentry DSNs (`https://<public key>@<host>/<project id>`).
     pattern: CREDENTIAL_URL_PATTERN,
     replacement: SECRET,
   },
   {
+    prefiltered: true,
     guard: text => text.indexOf('=') !== -1,
     redact: redactKeyValueEquals,
   },
   {
+    prefiltered: true,
     guard: text => text.indexOf('.') !== -1 && /\d/.test(text),
     // No \b anchors: an address embedded against word characters (`x1.2.3.4y`) is still an
     // address. Digit/dot lookarounds keep longer dotted runs and version-like tails intact
@@ -1336,10 +1392,7 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
     replacement: IP,
   },
   {
-    guard: text => {
-      const firstColon = text.indexOf(':');
-      return firstColon !== -1 && text.indexOf(':', firstColon + 1) !== -1;
-    },
+    guard: (_text, context) => context.hasSecondColon,
     pattern:
       /(?<![0-9A-Za-z:.])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,7}:|(?:[0-9a-f]{1,4}:){1,6}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5})?|::(?:[0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){3,6}(?:\d{1,3}\.){3}\d{1,3})(?![0-9A-Za-z:])/gi,
     replacement: IP,
@@ -1462,6 +1515,11 @@ function redactUrlUserinfo(text: string): string {
 // RFC dot-atom atext specials plus the historical set, so valid local parts whose first or
 // only characters are punctuation (`!#$%&'*+/=?^_`{|}~-`) are scanned instead of skipped.
 const LOCAL_CHAR_RE = /^[\p{L}\p{N}\p{M}._%+\-!#$%&'*+/?^_`{|}~]$/u;
+const MAX_EMAIL_LOCAL_PART_CHARS = 64;
+const ASCII_LOCAL_CHAR = new Uint8Array(128);
+for (let code = 0; code < ASCII_LOCAL_CHAR.length; code += 1) {
+  ASCII_LOCAL_CHAR[code] = LOCAL_CHAR_RE.test(String.fromCharCode(code)) ? 1 : 0;
+}
 const DOMAIN_STICKY_RE = /[\p{L}\p{N}\p{M}-]+(?:\.[\p{L}\p{N}\p{M}-]+)*/uy;
 
 const UNICODE_TLD_RE = /^(?:\p{L}\p{M}*){2,}$/u;
@@ -1522,12 +1580,18 @@ function matchedEmailDomainLength(
 
 function findLocalStart(value: string, boundary: number, sepPos: number): number {
   let pos = sepPos;
-  while (pos > boundary) {
+  const floor = Math.max(boundary, sepPos - MAX_EMAIL_LOCAL_PART_CHARS);
+  while (pos > floor) {
     const code = value.charCodeAt(pos - 1);
+    if (code < 128) {
+      if (ASCII_LOCAL_CHAR[code] === 0) break;
+      pos -= 1;
+      continue;
+    }
     const step =
       code >= 0xdc00 &&
       code <= 0xdfff &&
-      pos - 2 >= boundary &&
+      pos - 2 >= floor &&
       value.charCodeAt(pos - 2) >= 0xd800 &&
       value.charCodeAt(pos - 2) <= 0xdbff
         ? 2
@@ -1572,7 +1636,7 @@ export function redactEmailAddresses(
       // Cap the backward scan to 64 chars: a longer quoted local part is not a valid email
       // local part, and an uncapped rescan per `@` is quadratic on crafted quote runs. A quote
       // preceded by an odd number of backslashes is escaped and cannot open the local part.
-      const quoteFloor = Math.max(cursor, sepPos - 1 - 64);
+      const quoteFloor = Math.max(cursor, sepPos - 1 - MAX_EMAIL_LOCAL_PART_CHARS);
       let quoteStart = -1;
       for (let i = sepPos - 2; i >= quoteFloor; i -= 1) {
         if (value[i] === '\n' || value[i] === '\r') break;
@@ -1685,8 +1749,22 @@ export function utf8ByteLength(text: string): number {
 /** Replaces credentials, connection strings, DSNs, secret query values, and IP addresses. */
 export function redactCredentials(text: string): string {
   let out = text.indexOf(INTERNAL_READ_PROXY_JWT_PREFIX) === -1 ? text : redactJwts(text);
+  const firstColon = out.indexOf(':');
+  const prefiltered = CREDENTIAL_PREFILTER_RE.test(out);
+  // Every non-prefiltered tier requires a colon (`key: value`, quoted JSON fields, IPv6), so an
+  // innocent string with neither a prefilter match nor a colon needs no tier scans.
+  if (!prefiltered && firstColon === -1) return out;
+  const hasSecondColon = firstColon !== -1 && out.indexOf(':', firstColon + 1) !== -1;
+  let secretHint: boolean | undefined;
+  const context: TierGuardContext = {
+    firstColon,
+    hasSecondColon,
+    hasQuotes: out.indexOf('"') !== -1 || out.indexOf("'") !== -1,
+    hasSecretHint: () => (secretHint ??= SECRET_HINT_RE.test(out)),
+  };
   for (const tier of SENSITIVE_TIERS) {
-    if (!tier.guard(out)) continue;
+    if (tier.prefiltered === true && !prefiltered) continue;
+    if (!tier.guard(out, context)) continue;
     out = 'redact' in tier ? tier.redact(out) : out.replace(tier.pattern, tier.replacement);
   }
   return out.indexOf('://') !== -1 && out.indexOf('@') !== -1 ? redactUrlUserinfo(out) : out;

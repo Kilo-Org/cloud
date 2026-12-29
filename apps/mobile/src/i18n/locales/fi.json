@@ -370,7 +370,9 @@
       "linkAnother": "Linkitä toinen palveluntarjoaja",
       "linkAnotherSubtitle": "Avaa linkitettyjen tilien sivun osoitteessa kilo.ai",
       "emptyTitle": "Ei kirjautumistapoja",
-      "emptyDescription": "Linkitä palveluntarjoaja, jotta voit kirjautua sillä."
+      "emptyDescription": "Linkitä palveluntarjoaja, jotta voit kirjautua sillä.",
+      "manageConnectedApps": "Hallitse yhdistettyjä sovelluksia",
+      "manageConnectedAppsSubtitle": "Tarkastele tiliisi yhdistettyjä kolmannen osapuolen sovelluksia"
     },
     "providerKeys": {
       "title": "Palveluntarjoajien avaimet",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} tiedosto päivitettiin.",
       "updatedFileCount": "{{displayCount}} tiedostoa päivitettiin.",
-      "updatedFileCount_other": "{{displayCount}} tiedostoa päivitettiin."
+      "updatedFileCount_other": "{{displayCount}} tiedostoa päivitettiin.",
+      "subtask": "Alitehtävä",
+      "subtaskPrompt": "Kehote: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Työkalu: {{label}}, {{status}}",
@@ -2645,7 +2649,9 @@
         "header": "Otsikko",
         "question": "Kysymys",
         "options": "Vaihtoehdot"
-      }
+      },
+      "fileDiagnostics": "Tiedoston diagnostiikka",
+      "diagnosticError": "Virhe"
     },
     "messageErrorBoundary": {
       "failedToRender": "Sisällön näyttäminen epäonnistui."
@@ -5070,7 +5076,11 @@
     },
     "topProjects": "Käytetyimmät projektit",
     "topUsers": "Käytetyimmät käyttäjät",
-    "unattributed": "Kohdistamaton"
+    "unattributed": "Kohdistamaton",
+    "activeUsers": "Aktiiviset käyttäjät",
+    "activeBots": "Aktiiviset botit",
+    "activeBotsCount_one": "+ {{displayCount}} botti",
+    "activeBotsCount_other": "+ {{displayCount}} bottia"
   },
   "integrations": {
     "title": "Integraatiot",

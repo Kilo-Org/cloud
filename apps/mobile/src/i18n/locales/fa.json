@@ -370,7 +370,9 @@
       "linkAnother": "اتصال ارائه‌دهنده‌ای دیگر",
       "linkAnotherSubtitle": "صفحه حساب‌های متصل را در kilo.ai باز می‌کند",
       "emptyTitle": "روش ورودی وجود ندارد",
-      "emptyDescription": "یک ارائه‌دهنده را متصل کنید تا با آن وارد شوید."
+      "emptyDescription": "یک ارائه‌دهنده را متصل کنید تا با آن وارد شوید.",
+      "manageConnectedApps": "مدیریت برنامه‌های متصل",
+      "manageConnectedAppsSubtitle": "بررسی برنامه‌های شخص ثالث متصل به حساب شما"
     },
     "providerKeys": {
       "title": "کلیدهای ارائه‌دهنده",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} فایل به‌روزرسانی شد.",
       "updatedFileCount": "{{displayCount}} فایل به‌روزرسانی شد.",
-      "updatedFileCount_other": "{{displayCount}} فایل به‌روزرسانی شد."
+      "updatedFileCount_other": "{{displayCount}} فایل به‌روزرسانی شد.",
+      "subtask": "زیرکار",
+      "subtaskPrompt": "پرامپت: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "ابزار {{label}}، {{status}}",
@@ -2645,7 +2649,9 @@
         "header": "عنوان",
         "question": "پرسش",
         "options": "گزینه‌ها"
-      }
+      },
+      "fileDiagnostics": "تشخیص‌های فایل",
+      "diagnosticError": "خطا"
     },
     "messageErrorBoundary": {
       "failedToRender": "نمایش محتوا ممکن نشد."
@@ -5070,7 +5076,11 @@
     },
     "topProjects": "پروژه‌های پرکاربرد",
     "topUsers": "کاربران پرکاربرد",
-    "unattributed": "تخصیص‌نیافته"
+    "unattributed": "تخصیص‌نیافته",
+    "activeUsers": "کاربران فعال",
+    "activeBots": "ربات‌های فعال",
+    "activeBotsCount_one": "+ {{displayCount}} ربات",
+    "activeBotsCount_other": "+ {{displayCount}} ربات"
   },
   "integrations": {
     "title": "یکپارچه‌سازی‌ها",

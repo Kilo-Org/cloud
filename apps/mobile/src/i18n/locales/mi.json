@@ -370,7 +370,9 @@
       "linkAnother": "Honoa tētahi atu kaiwhakarato",
       "linkAnotherSubtitle": "Ka whakatuwhera i te whārangi pūkete hono i kilo.ai",
       "emptyTitle": "Kāore he tikanga takiuru",
-      "emptyDescription": "Honoa tētahi kaiwhakarato hei takiuru mā reira."
+      "emptyDescription": "Honoa tētahi kaiwhakarato hei takiuru mā reira.",
+      "manageConnectedApps": "Whakahaere i ngā taupānga hono",
+      "manageConnectedAppsSubtitle": "Arotakengia ngā taupānga tūwaho kua honoa ki tō pūkete"
     },
     "providerKeys": {
       "title": "Ngā kī kaiwhakarato",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Te kōnae kua whakahoutia: {{displayCount}}",
       "updatedFileCount": "Ngā kōnae kua whakahoutia: {{displayCount}}",
-      "updatedFileCount_other": "Ngā kōnae kua whakahoutia: {{displayCount}}"
+      "updatedFileCount_other": "Ngā kōnae kua whakahoutia: {{displayCount}}",
+      "subtask": "Mahi iti",
+      "subtaskPrompt": "Tohutohu: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Te taputapu {{label}}, {{status}}",
@@ -2645,7 +2649,9 @@
         "header": "Upoko",
         "question": "Pātai",
         "options": "Kōwhiringa"
-      }
+      },
+      "fileDiagnostics": "Ngā tātaritanga kōnae",
+      "diagnosticError": "Hapa"
     },
     "messageErrorBoundary": {
       "failedToRender": "Kāore i taea te whakaatu i ngā ihirangi"
@@ -5070,7 +5076,11 @@
     },
     "topProjects": "Ngā kaupapa matua",
     "topUsers": "Ngā kaiwhakamahi matua",
-    "unattributed": "Kāore i whakatauhia"
+    "unattributed": "Kāore i whakatauhia",
+    "activeUsers": "Ngā kaiwhakamahi hohe",
+    "activeBots": "Ngā karetao hohe",
+    "activeBotsCount_one": "+ {{displayCount}} karetao",
+    "activeBotsCount_other": "+ {{displayCount}} karetao"
   },
   "integrations": {
     "title": "Ngā Tūhononga",

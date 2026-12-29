@@ -370,7 +370,9 @@
       "linkAnother": "Басқа провайдерді байланыстыру",
       "linkAnotherSubtitle": "kilo.ai сайтындағы байланыстырылған тіркелгілер бетін ашады",
       "emptyTitle": "Кіру тәсілдері жоқ",
-      "emptyDescription": "Кіру үшін провайдерді байланыстырыңыз."
+      "emptyDescription": "Кіру үшін провайдерді байланыстырыңыз.",
+      "manageConnectedApps": "Байланыстырылған қолданбаларды басқару",
+      "manageConnectedAppsSubtitle": "Тіркелгіңізге байланыстырылған үшінші тарап қолданбаларын тексеріңіз"
     },
     "providerKeys": {
       "title": "Провайдер кілттері",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} файл жаңартылды.",
       "updatedFileCount": "{{displayCount}} файл жаңартылды.",
-      "updatedFileCount_other": "{{displayCount}} файл жаңартылды."
+      "updatedFileCount_other": "{{displayCount}} файл жаңартылды.",
+      "subtask": "Ішкі тапсырма",
+      "subtaskPrompt": "Сұрау: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} құралы, {{status}}",
@@ -2645,7 +2649,9 @@
         "header": "Тақырып",
         "question": "Сұрақ",
         "options": "Нұсқалар"
-      }
+      },
+      "fileDiagnostics": "Файл диагностикасы",
+      "diagnosticError": "Қате"
     },
     "messageErrorBoundary": {
       "failedToRender": "Мазмұнды көрсету мүмкін болмады."
@@ -5070,7 +5076,11 @@
     },
     "topProjects": "Жиі қолданылатын жобалар",
     "topUsers": "Жиі қолданылатын пайдаланушылар",
-    "unattributed": "Тағайындалмаған"
+    "unattributed": "Тағайындалмаған",
+    "activeUsers": "Белсенді пайдаланушылар",
+    "activeBots": "Белсенді боттар",
+    "activeBotsCount_one": "+ {{displayCount}} бот",
+    "activeBotsCount_other": "+ {{displayCount}} бот"
   },
   "integrations": {
     "title": "Интеграциялар",

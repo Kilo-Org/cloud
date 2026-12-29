@@ -370,7 +370,9 @@
       "linkAnother": "Unganisha mtoa huduma mwingine",
       "linkAnotherSubtitle": "Hufungua ukurasa wa akaunti zilizounganishwa kwenye kilo.ai",
       "emptyTitle": "Hakuna njia za kuingia",
-      "emptyDescription": "Unganisha mtoa huduma ili uweze kuingia kupitia huduma hiyo."
+      "emptyDescription": "Unganisha mtoa huduma ili uweze kuingia kupitia huduma hiyo.",
+      "manageConnectedApps": "Simamia programu zilizounganishwa",
+      "manageConnectedAppsSubtitle": "Kagua programu za wahusika wengine zilizounganishwa na akaunti yako"
     },
     "providerKeys": {
       "title": "Funguo za watoa huduma",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Faili {{displayCount}} imesasishwa.",
       "updatedFileCount": "Faili {{displayCount}} zimesasishwa.",
-      "updatedFileCount_other": "Faili {{displayCount}} zimesasishwa."
+      "updatedFileCount_other": "Faili {{displayCount}} zimesasishwa.",
+      "subtask": "Kazi ndogo",
+      "subtaskPrompt": "Kidokezo: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Zana ya {{label}}, {{status}}",
@@ -2645,7 +2649,9 @@
         "header": "Kichwa",
         "question": "Swali",
         "options": "Chaguo"
-      }
+      },
+      "fileDiagnostics": "Uchunguzi wa faili",
+      "diagnosticError": "Hitilafu"
     },
     "messageErrorBoundary": {
       "failedToRender": "Imeshindikana kuonyesha maudhui."
@@ -5070,7 +5076,11 @@
     },
     "topProjects": "Miradi inayoongoza",
     "topUsers": "Watumiaji wanaoongoza",
-    "unattributed": "Bila kuhusishwa"
+    "unattributed": "Bila kuhusishwa",
+    "activeUsers": "Watumiaji amilifu",
+    "activeBots": "Boti amilifu",
+    "activeBotsCount_one": "+ {{displayCount}} boti",
+    "activeBotsCount_other": "+ {{displayCount}} boti"
   },
   "integrations": {
     "title": "Miunganisho",

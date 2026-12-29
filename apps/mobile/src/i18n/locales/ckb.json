@@ -370,7 +370,9 @@
       "linkAnother": "بەستنەوەی دابینکەرێکی تر",
       "linkAnotherSubtitle": "پەڕەی هەژمارە بەستراوەکان لە kilo.ai دەکاتەوە",
       "emptyTitle": "هیچ ڕێگایەکی چوونەژوورەوە نییە",
-      "emptyDescription": "دابینکەرێک ببەستەوە بۆ ئەوەی پێی بچیتە ژوورەوە."
+      "emptyDescription": "دابینکەرێک ببەستەوە بۆ ئەوەی پێی بچیتە ژوورەوە.",
+      "manageConnectedApps": "بەڕێوەبردنی ئەپە بەستراوەکان",
+      "manageConnectedAppsSubtitle": "پێداچوونەوە بە ئەپەکانی لایەنی سێیەم کە بە هەژمارەکەت بەستراوەن"
     },
     "providerKeys": {
       "title": "کلیلەکانی دابینکەر",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} پەڕگە نوێ کرایەوە.",
       "updatedFileCount": "{{displayCount}} پەڕگە نوێکرانەوە.",
-      "updatedFileCount_other": "{{displayCount}} پەڕگە نوێکرانەوە."
+      "updatedFileCount_other": "{{displayCount}} پەڕگە نوێکرانەوە.",
+      "subtask": "ئەرکی لاوەکی",
+      "subtaskPrompt": "پرۆمپت: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "ئامرازی {{label}}، {{status}}",
@@ -2645,7 +2649,9 @@
         "header": "سەرنووس",
         "question": "پرسیار",
         "options": "بژاردەکان"
-      }
+      },
+      "fileDiagnostics": "پشکنینەکانی فایل",
+      "diagnosticError": "هەڵە"
     },
     "messageErrorBoundary": {
       "failedToRender": "نەتوانرا ناوەڕۆکەکە نیشان بدرێت."
@@ -5070,7 +5076,11 @@
     },
     "topProjects": "پڕۆژە سەرەکییەکان",
     "topUsers": "بەکارهێنەرە سەرەکییەکان",
-    "unattributed": "دیاری نەکراو"
+    "unattributed": "دیاری نەکراو",
+    "activeUsers": "بەکارهێنەرانی چالاک",
+    "activeBots": "بۆتەکانی چالاک",
+    "activeBotsCount_one": "+ {{displayCount}} بۆت",
+    "activeBotsCount_other": "+ {{displayCount}} بۆت"
   },
   "integrations": {
     "title": "یەکخستنەکان",

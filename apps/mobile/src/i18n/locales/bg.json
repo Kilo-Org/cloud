@@ -370,7 +370,9 @@
       "linkAnother": "Свържи друг доставчик",
       "linkAnotherSubtitle": "Отваря страницата със свързаните акаунти в kilo.ai",
       "emptyTitle": "Няма методи за вход",
-      "emptyDescription": "Свържи доставчик, за да влизаш чрез него."
+      "emptyDescription": "Свържи доставчик, за да влизаш чрез него.",
+      "manageConnectedApps": "Управлявай свързаните приложения",
+      "manageConnectedAppsSubtitle": "Прегледай приложенията на трети страни, свързани с акаунта ти"
     },
     "providerKeys": {
       "title": "Ключове на доставчици",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Актуализиран е {{displayCount}} файл.",
       "updatedFileCount": "{{displayCount}} файла са актуализирани.",
-      "updatedFileCount_other": "{{displayCount}} файла са актуализирани."
+      "updatedFileCount_other": "{{displayCount}} файла са актуализирани.",
+      "subtask": "Подзадача",
+      "subtaskPrompt": "Подкана: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Инструмент {{label}}, {{status}}",
@@ -2645,7 +2649,9 @@
         "header": "Заглавие",
         "question": "Въпрос",
         "options": "Опции"
-      }
+      },
+      "fileDiagnostics": "Диагностика на файла",
+      "diagnosticError": "Грешка"
     },
     "messageErrorBoundary": {
       "failedToRender": "Не успяхме да покажем съдържанието."
@@ -5070,7 +5076,11 @@
     },
     "topProjects": "Най-използвани проекти",
     "topUsers": "Най-активни потребители",
-    "unattributed": "Невъзложени"
+    "unattributed": "Невъзложени",
+    "activeUsers": "Активни потребители",
+    "activeBots": "Активни ботове",
+    "activeBotsCount_one": "+ {{displayCount}} бот",
+    "activeBotsCount_other": "+ {{displayCount}} ботове"
   },
   "integrations": {
     "title": "Интеграции",

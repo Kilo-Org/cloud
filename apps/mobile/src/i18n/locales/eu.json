@@ -370,7 +370,9 @@
       "linkAnother": "Estekatu beste hornitzaile bat",
       "linkAnotherSubtitle": "kilo.ai-ko konektatutako kontuen orria irekitzen du",
       "emptyTitle": "Ez dago saioa hasteko metodorik",
-      "emptyDescription": "Estekatu hornitzaile bat harekin saioa hasteko."
+      "emptyDescription": "Estekatu hornitzaile bat harekin saioa hasteko.",
+      "manageConnectedApps": "Kudeatu konektatutako aplikazioak",
+      "manageConnectedAppsSubtitle": "Berrikusi zure kontura konektatutako hirugarrenen aplikazioak"
     },
     "providerKeys": {
       "title": "Hornitzaileen gakoak",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fitxategi eguneratu da.",
       "updatedFileCount": "{{displayCount}} fitxategi eguneratu dira.",
-      "updatedFileCount_other": "{{displayCount}} fitxategi eguneratu dira."
+      "updatedFileCount_other": "{{displayCount}} fitxategi eguneratu dira.",
+      "subtask": "Azpizeregina",
+      "subtaskPrompt": "Gonbita: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} tresna, {{status}}",
@@ -2645,7 +2649,9 @@
         "header": "Izenburua",
         "question": "Galdera",
         "options": "Aukerak"
-      }
+      },
+      "fileDiagnostics": "Fitxategi-diagnostikoak",
+      "diagnosticError": "Errorea"
     },
     "messageErrorBoundary": {
       "failedToRender": "Ezin izan da edukia bistaratu."
@@ -5070,7 +5076,11 @@
     },
     "topProjects": "Proiektu erabilienak",
     "topUsers": "Erabiltzaile nagusiak",
-    "unattributed": "Esleitu gabea"
+    "unattributed": "Esleitu gabea",
+    "activeUsers": "Erabiltzaile aktiboak",
+    "activeBots": "Bot aktiboak",
+    "activeBotsCount_one": "+ {{displayCount}} bot bat",
+    "activeBotsCount_other": "+ {{displayCount}} botak"
   },
   "integrations": {
     "title": "Integrazioak",

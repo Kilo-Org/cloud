@@ -370,7 +370,9 @@
       "linkAnother": "Weiteren Anbieter verknüpfen",
       "linkAnotherSubtitle": "Öffnet die Seite mit verknüpften Konten auf kilo.ai",
       "emptyTitle": "Keine Anmeldemethoden",
-      "emptyDescription": "Verknüpfe einen Anbieter, um dich damit anzumelden."
+      "emptyDescription": "Verknüpfe einen Anbieter, um dich damit anzumelden.",
+      "manageConnectedApps": "Verbundene Apps verwalten",
+      "manageConnectedAppsSubtitle": "Mit deinem Konto verbundene Apps von Drittanbietern prüfen"
     },
     "providerKeys": {
       "title": "Anbieterschlüssel",
@@ -1936,7 +1938,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} Datei wurde aktualisiert.",
       "updatedFileCount": "{{displayCount}} Dateien wurden aktualisiert.",
-      "updatedFileCount_other": "{{displayCount}} Dateien wurden aktualisiert."
+      "updatedFileCount_other": "{{displayCount}} Dateien wurden aktualisiert.",
+      "subtask": "Teilaufgabe",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}}-Tool, {{status}}",
@@ -2083,7 +2087,9 @@
         "header": "Überschrift",
         "question": "Frage",
         "options": "Optionen"
-      }
+      },
+      "fileDiagnostics": "Dateidiagnose",
+      "diagnosticError": "Fehler"
     },
     "messageErrorBoundary": {
       "failedToRender": "Der Inhalt konnte nicht angezeigt werden."
@@ -5070,7 +5076,11 @@
     },
     "topProjects": "Top-Projekte",
     "topUsers": "Top-Nutzer",
-    "unattributed": "Nicht zugeordnet"
+    "unattributed": "Nicht zugeordnet",
+    "activeUsers": "Aktive Nutzer",
+    "activeBots": "Aktive Bots",
+    "activeBotsCount_one": "+ {{displayCount}} Bot",
+    "activeBotsCount_other": "+ {{displayCount}} Bots"
   },
   "integrations": {
     "title": "Integrationen",

@@ -31,33 +31,35 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           <PlatformPresenceMount />
           <LegacySessionDatabasePurge />
           <WorktreeReviewDraftPurge />
+          <SidebarProvider defaultOpen={defaultOpen}>
+            <AppShellSkipLink />
+            <div className="flex min-h-screen w-full">
+              {/* An empty sidebar holds its width so the page does not shift when it streams in. */}
+              <Suspense fallback={<Sidebar />}>
+                <AppSidebar
+                  kfactoryAvailable={kfactoryEnabled()}
+                  initialOrganizationId={initialOrganizationId}
+                />
+              </Suspense>
+              <SidebarInset>
+                <AppTopbar initialOrganizationId={initialOrganizationId} />
+                <MaintenanceBanner />
+                <main id="main-content" tabIndex={-1} className="bg-background w-full flex-1">
+                  {children}
+                </main>
+              </SidebarInset>
+            </div>
+          </SidebarProvider>
+          <CustomerSourceSurvey />
           {/*
-            The SSR-resolved user is seeded here so every consumer that renders
-            during hydration (the sidebar footer and the customer-source survey)
-            agrees with the server markup. Both live inside this boundary.
+            The SSR-resolved user and organizations are streamed after the
+            shell so a slow backend never delays the app shell or its route
+            children. The hydration boundary updates the shared client query
+            cache without wrapping or remounting the page.
           */}
-          <PrefetchedOrganizations>
-            <SidebarProvider defaultOpen={defaultOpen}>
-              <AppShellSkipLink />
-              <div className="flex min-h-screen w-full">
-                {/* An empty sidebar holds its width so the page does not shift when it streams in. */}
-                <Suspense fallback={<Sidebar />}>
-                  <AppSidebar
-                    kfactoryAvailable={kfactoryEnabled()}
-                    initialOrganizationId={initialOrganizationId}
-                  />
-                </Suspense>
-                <SidebarInset>
-                  <AppTopbar initialOrganizationId={initialOrganizationId} />
-                  <MaintenanceBanner />
-                  <main id="main-content" tabIndex={-1} className="bg-background w-full flex-1">
-                    {children}
-                  </main>
-                </SidebarInset>
-              </div>
-            </SidebarProvider>
-            <CustomerSourceSurvey />
-          </PrefetchedOrganizations>
+          <Suspense fallback={null}>
+            <PrefetchedOrganizations />
+          </Suspense>
         </EventServiceProvider>
       </PageTitleProvider>
       <AdminOmnibox />

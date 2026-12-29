@@ -1,4 +1,4 @@
-import { getWorkerDb } from '@kilocode/db/client';
+import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import { organizations, platform_integrations } from '@kilocode/db/schema';
 import {
   BITBUCKET_MAX_REPOSITORY_ITEMS,
@@ -7,7 +7,7 @@ import {
   type BitbucketRepository,
   type BitbucketRepositoryListResult,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import {
   BitbucketApiError,
   listBitbucketWorkspaceRepositories,
@@ -95,6 +95,29 @@ export type BitbucketRuntimeTokenResolverDependencies = {
   }): Promise<CachedRepositoryLookupResult>;
 };
 
+// Parse and project one cached repository entry, returning repository_not_found
+// when the entry is absent or fails the strict cache schema. Shared by the
+// array-scanning selector and the SQL-projected lookup path.
+export function parseCachedBitbucketRepository(
+  repositoryValue: unknown,
+  workspaceUuid: string
+): CachedRepositoryLookupResult {
+  const parsed = CachedBitbucketRepositorySchema.safeParse(repositoryValue);
+  if (!parsed.success) return { status: 'repository_not_found' };
+  const repository = parsed.data;
+  return {
+    status: 'available',
+    repository: {
+      id: repository.id,
+      workspaceUuid,
+      name: repository.name,
+      fullName: repository.full_name,
+      private: repository.private,
+      ...(repository.default_branch ? { defaultBranch: repository.default_branch } : {}),
+    },
+  };
+}
+
 // Select a single repository from the cached workspace repository list by UUID.
 // The resolver only ever needs the one repository under review, so we look it up
 // directly and validate just that entry. Validating the whole array (and capping
@@ -116,20 +139,46 @@ export function selectCachedBitbucketRepository(
       candidate !== null &&
       (candidate as { id?: unknown }).id === input.repositoryUuid
   );
-  const parsed = CachedBitbucketRepositorySchema.safeParse(match);
-  if (!parsed.success) return { status: 'repository_not_found' };
-  const repository = parsed.data;
-  return {
-    status: 'available',
-    repository: {
-      id: repository.id,
-      workspaceUuid: input.workspaceUuid,
-      name: repository.name,
-      fullName: repository.full_name,
-      private: repository.private,
-      ...(repository.default_branch ? { defaultBranch: repository.default_branch } : {}),
-    },
-  };
+  return parseCachedBitbucketRepository(match, input.workspaceUuid);
+}
+
+export function buildFindCachedBitbucketRepositoryQuery(
+  db: WorkerDb,
+  input: {
+    integrationId: string;
+    organizationId: string;
+    workspace: { uuid: string; slug: string };
+    repositoryUuid: string;
+  }
+) {
+  const repositoryCount = sql<
+    number | null
+  >`CASE WHEN jsonb_typeof(${platform_integrations.repositories}) = 'array' THEN jsonb_array_length(${platform_integrations.repositories}) ELSE NULL END`;
+  const repository = sql<unknown>`CASE WHEN jsonb_typeof(${platform_integrations.repositories}) = 'array' AND jsonb_array_length(${platform_integrations.repositories}) <= ${BITBUCKET_MAX_REPOSITORY_ITEMS} THEN (SELECT candidate FROM jsonb_array_elements(${platform_integrations.repositories}) AS candidate WHERE jsonb_typeof(candidate) = 'object' AND candidate->>'id' = ${input.repositoryUuid}::text LIMIT 1) ELSE NULL END`;
+
+  return db
+    .select({
+      repositoryCount,
+      repository,
+      repositoriesSyncedAt: platform_integrations.repositories_synced_at,
+    })
+    .from(platform_integrations)
+    .innerJoin(organizations, eq(organizations.id, platform_integrations.owned_by_organization_id))
+    .where(
+      and(
+        eq(platform_integrations.id, input.integrationId),
+        eq(platform_integrations.owned_by_organization_id, input.organizationId),
+        isNull(platform_integrations.owned_by_user_id),
+        eq(platform_integrations.platform, BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM),
+        eq(platform_integrations.integration_status, 'active'),
+        isNull(platform_integrations.suspended_at),
+        isNull(platform_integrations.auth_invalid_at),
+        isNull(organizations.deleted_at),
+        eq(platform_integrations.platform_account_id, input.workspace.uuid),
+        eq(platform_integrations.platform_account_login, input.workspace.slug)
+      )
+    )
+    .limit(1);
 }
 
 async function findCachedBitbucketRepository(
@@ -145,44 +194,18 @@ async function findCachedBitbucketRepository(
 
   try {
     const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 10_000 });
-    const [integration] = await db
-      .select({
-        repositories: platform_integrations.repositories,
-        repositoriesSyncedAt: platform_integrations.repositories_synced_at,
-      })
-      .from(platform_integrations)
-      .innerJoin(
-        organizations,
-        eq(organizations.id, platform_integrations.owned_by_organization_id)
-      )
-      .where(
-        and(
-          eq(platform_integrations.id, input.integrationId),
-          eq(platform_integrations.owned_by_organization_id, input.organizationId),
-          isNull(platform_integrations.owned_by_user_id),
-          eq(platform_integrations.platform, BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM),
-          eq(platform_integrations.integration_status, 'active'),
-          isNull(platform_integrations.suspended_at),
-          isNull(platform_integrations.auth_invalid_at),
-          isNull(organizations.deleted_at),
-          eq(platform_integrations.platform_account_id, input.workspace.uuid),
-          eq(platform_integrations.platform_account_login, input.workspace.slug)
-        )
-      )
-      .limit(1);
+    const [integration] = await buildFindCachedBitbucketRepositoryQuery(db, input);
     if (!integration) return { status: 'not_connected' };
     if (
-      integration.repositories === null ||
+      integration.repositoryCount === null ||
+      integration.repositoryCount > BITBUCKET_MAX_REPOSITORY_ITEMS ||
       integration.repositoriesSyncedAt === null ||
       !Number.isFinite(new Date(integration.repositoriesSyncedAt).getTime())
     ) {
       return { status: 'temporarily_unavailable' };
     }
 
-    return selectCachedBitbucketRepository(integration.repositories, {
-      workspaceUuid: input.workspace.uuid,
-      repositoryUuid: input.repositoryUuid,
-    });
+    return parseCachedBitbucketRepository(integration.repository, input.workspace.uuid);
   } catch {
     return { status: 'temporarily_unavailable' };
   }

@@ -309,7 +309,7 @@ describe('exact-SHA handoff wait', () => {
       html_url: 'https://example.invalid/run-' + sha,
     });
     vi.stubGlobal('fetch', async (input: string | URL | Request) => {
-      requests.push(String(input));
+      requests.push(input instanceof Request ? input.url : input.toString());
       return Response.json({ workflow_runs: [run(f.sha), run(runtimeSha)] });
     });
     await lookup.withImplementation(

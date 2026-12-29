@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { Suspense, useState, useEffect } from 'react';
 import { useTRPC } from '@/lib/trpc/utils';
 import { isSalesDemoOrganizationSettings } from '@/lib/organizations/sales-demo-sort';
 import { useQuery } from '@tanstack/react-query';
@@ -9,7 +9,7 @@ import { OrganizationAdminMembers } from './OrganizationMembersCard';
 import { OrganizationDataCollectionCard } from './OrganizationDataCollectionCard';
 import { SeatUsageCard } from './SeatUsageCard';
 import { KiloPassUsageCard } from './KiloPassUsageCard';
-import { SSOSignupCard } from './SSOSignupCard';
+import { DeferredSSOSignupCard, SSOSignupCard, type InitialSsoConfig } from './SSOSignupCard';
 import { LockableContainer } from './LockableContainer';
 import {
   OrganizationAdminContextProvider,
@@ -26,7 +26,6 @@ import {
 import type {
   OrganizationRole,
   OrganizationPlan,
-  OrganizationSsoConfigView,
 } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 import { OrganizationProvidersAndModelsConfigurationCard } from '@/components/organizations/OrganizationProvidersAndModelsConfigurationCard';
@@ -71,7 +70,7 @@ type Props = {
   showLocalSessionSync: boolean;
   plan?: OrganizationPlan;
   parentOrganizationId?: string | null;
-  initialSsoConfig?: OrganizationSsoConfigView | false;
+  ssoConfigPromise?: Promise<InitialSsoConfig | undefined>;
 };
 
 export function OrganizationDashboard({
@@ -83,7 +82,7 @@ export function OrganizationDashboard({
   showLocalSessionSync,
   plan,
   parentOrganizationId,
-  initialSsoConfig,
+  ssoConfigPromise,
 }: Props) {
   const [welcomeDismissals, setWelcomeDismissals] = useState<{
     organizationId: string;
@@ -255,11 +254,17 @@ export function OrganizationDashboard({
             )}
             {organizationData?.plan === 'enterprise' && (
               <LockableContainer>
-                <SSOSignupCard
-                  organization={organizationData}
-                  role={currentRole}
-                  initialSsoConfig={initialSsoConfig}
-                />
+                {ssoConfigPromise ? (
+                  <Suspense fallback={null}>
+                    <DeferredSSOSignupCard
+                      organization={organizationData}
+                      role={currentRole}
+                      initialSsoConfigPromise={ssoConfigPromise}
+                    />
+                  </Suspense>
+                ) : (
+                  <SSOSignupCard organization={organizationData} role={currentRole} />
+                )}
               </LockableContainer>
             )}
             {canManageOrganization(currentRole) && (

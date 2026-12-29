@@ -5,9 +5,15 @@ import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
-const mockGetUserFromAuthOrRedirect =
-  jest.fn<(loggedOutRedirectUrl?: string) => Promise<Record<string, unknown>>>();
-const mockCreateTRPCContext = jest.fn<() => Promise<Record<string, unknown>>>();
+const AUTH_RESPONSE = { user: { id: 'user-1' } };
+const mockGetServerComponentUserOrRedirect =
+  jest.fn<
+    (
+      loggedOutRedirectUrl?: string
+    ) => Promise<{ auth: Record<string, unknown>; user: Record<string, unknown> }>
+  >();
+const mockCreateTRPCContext =
+  jest.fn<(args?: { resolvedAuth?: unknown }) => Promise<Record<string, unknown>>>();
 const mockCaptureException = jest.fn();
 const mockCreditsPageClient = jest.fn(() => null);
 function makeProxy(options: { reject?: unknown; hang?: boolean; autoTopUpReject?: unknown } = {}) {
@@ -74,8 +80,8 @@ jest.mock('@trpc/tanstack-react-query', () => ({
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
   createTRPCContext: mockCreateTRPCContext,
 }));
-jest.mock('@kilocode/web-shared/lib/user/server', () => ({
-  getUserFromAuthOrRedirect: mockGetUserFromAuthOrRedirect,
+jest.mock('@/lib/auth/server-component-auth', () => ({
+  getServerComponentUserOrRedirect: mockGetServerComponentUserOrRedirect,
 }));
 jest.mock('./CreditsPageClient', () => ({
   __esModule: true,
@@ -107,7 +113,10 @@ async function loadPage() {
 describe('CreditsPage prefetch', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockGetUserFromAuthOrRedirect.mockResolvedValue({ id: 'user-1' });
+    mockGetServerComponentUserOrRedirect.mockResolvedValue({
+      auth: AUTH_RESPONSE,
+      user: AUTH_RESPONSE.user,
+    });
     mockCreateTRPCContext.mockResolvedValue({ user: { id: 'user-1' } });
   });
 
@@ -115,10 +124,10 @@ describe('CreditsPage prefetch', () => {
     const CreditsPage = await loadPage();
     const page = await CreditsPage();
 
-    expect(mockGetUserFromAuthOrRedirect).toHaveBeenCalledWith(
+    expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledWith(
       '/users/sign_in?callbackPath=/credits'
     );
-    expect(mockCreateTRPCContext).not.toHaveBeenCalled();
+    expect(mockCreateTRPCContext).toHaveBeenCalledWith({ resolvedAuth: AUTH_RESPONSE });
     expect(mockCreateTRPCOptionsProxy).toHaveBeenCalledWith(
       expect.objectContaining({ ctx: { user: { id: 'user-1' } } })
     );
@@ -171,7 +180,7 @@ describe('CreditsPage prefetch', () => {
 
   it('propagates the unauthenticated redirect before prefetching', async () => {
     const redirectSentinel = new Error('NEXT_REDIRECT');
-    mockGetUserFromAuthOrRedirect.mockRejectedValue(redirectSentinel);
+    mockGetServerComponentUserOrRedirect.mockRejectedValue(redirectSentinel);
     const CreditsPage = await loadPage();
 
     await expect(CreditsPage()).rejects.toBe(redirectSentinel);

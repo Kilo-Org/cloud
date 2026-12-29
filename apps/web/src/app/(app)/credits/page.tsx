@@ -1,12 +1,13 @@
 import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
-import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
+import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { rootRouter } from '@/routers/root-router';
+import { getServerComponentUserOrRedirect } from '@/lib/auth/server-component-auth';
 import { reportServerPrefetchError, runBoundedServerPrefetch } from '@/lib/trpc/server-prefetch';
 import CreditsPageClient from './CreditsPageClient';
 
 export default async function CreditsPage() {
-  const user = await getUserFromAuthOrRedirect('/users/sign_in?callbackPath=/credits');
+  const { auth } = await getServerComponentUserOrRedirect('/users/sign_in?callbackPath=/credits');
 
   // Seed the balance summary, deduction history, purchase history, grant history, policy, and
   // auto top-up payment method queries so the loaded credits screen paints on first render
@@ -18,7 +19,8 @@ export default async function CreditsPage() {
   await runBoundedServerPrefetch({
     queryClient,
     prefetch: async () => {
-      const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx: { user }, queryClient });
+      const ctx = await createTRPCContext({ resolvedAuth: auth });
+      const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
       const results = await Promise.allSettled([
         queryClient.query(trpc.user.getCreditSummary.queryOptions({})),
         queryClient.query(trpc.user.getCreditDeductionHistory.queryOptions({})),

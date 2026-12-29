@@ -250,7 +250,7 @@ describe('OrganizationByIdPage prefetch', () => {
     expect(mockReadOrganizationSsoStatus).not.toHaveBeenCalled();
   });
 
-  it('prefetches root enterprise SSO status in parallel with members and forwards it to the dashboard', async () => {
+  it('prefetches root enterprise SSO status in parallel with members without gating the dashboard', async () => {
     const members = Promise.withResolvers<typeof WITH_MEMBERS_DATA>();
     const sso = Promise.withResolvers<Record<string, unknown>>();
     mockWithMembersQueryOptions.mockReturnValueOnce({
@@ -261,6 +261,10 @@ describe('OrganizationByIdPage prefetch', () => {
 
     const pageElement = await loadPageElement();
     const contentPromise = resolveContent(pageElement);
+    let contentSettled = false;
+    void contentPromise.then(() => {
+      contentSettled = true;
+    });
     for (let i = 0; i < 20 && mockReadOrganizationSsoStatus.mock.calls.length === 0; i += 1) {
       await Promise.resolve();
     }
@@ -268,31 +272,33 @@ describe('OrganizationByIdPage prefetch', () => {
     expect(mockReadOrganizationSsoStatus).toHaveBeenCalledWith(ORG_ID);
     expect(mockWithMembersQueryOptions).toHaveBeenCalledTimes(1);
 
+    members.resolve(WITH_MEMBERS_DATA);
+    const content = await contentPromise;
+    expect(contentSettled).toBe(true);
+    const rendered = collectElements(content).find(element => element.type === mockDashboard);
+    const ssoConfigPromise = rendered?.props.ssoConfigPromise as Promise<unknown>;
+    expect(ssoConfigPromise).toBeInstanceOf(Promise);
+    expect(rendered?.props).toMatchObject({ organizationId: ORG_ID, role: 'owner' });
+
     sso.resolve({
       status: { isDomainVerified: true, hasConnection: true, domain: 'example.test' },
     });
-    members.resolve(WITH_MEMBERS_DATA);
-    const content = await contentPromise;
-    const rendered = collectElements(content).find(element => element.type === mockDashboard);
-
-    expect(rendered?.props).toMatchObject({
-      initialSsoConfig: {
-        kind: 'status',
-        isDomainVerified: true,
-        hasConnection: true,
-        domain: 'example.test',
-      },
+    await expect(ssoConfigPromise).resolves.toEqual({
+      kind: 'status',
+      isDomainVerified: true,
+      hasConnection: true,
+      domain: 'example.test',
     });
   });
 
-  it('forwards false when the enterprise organization has no SSO configuration', async () => {
+  it('resolves the enterprise SSO promise to false when no SSO configuration exists', async () => {
     mockReadOrganizationSsoStatus.mockResolvedValueOnce(false);
 
     const content = await resolvePage();
     const rendered = collectElements(content).find(element => element.type === mockDashboard);
 
     expect(mockReadOrganizationSsoStatus).toHaveBeenCalledWith(ORG_ID);
-    expect(rendered?.props).toMatchObject({ initialSsoConfig: false });
+    await expect(rendered?.props.ssoConfigPromise as Promise<unknown>).resolves.toBe(false);
   });
 
   it('skips the SSO status prefetch for non-enterprise organizations', async () => {
@@ -302,7 +308,7 @@ describe('OrganizationByIdPage prefetch', () => {
     const rendered = collectElements(content).find(element => element.type === mockDashboard);
 
     expect(mockReadOrganizationSsoStatus).not.toHaveBeenCalled();
-    expect(rendered?.props).toMatchObject({ initialSsoConfig: undefined });
+    expect(rendered?.props).toMatchObject({ ssoConfigPromise: undefined });
   });
 
   it('skips the SSO status prefetch for support sessions', async () => {
@@ -312,7 +318,7 @@ describe('OrganizationByIdPage prefetch', () => {
     const rendered = collectElements(content).find(element => element.type === mockDashboard);
 
     expect(mockReadOrganizationSsoStatus).not.toHaveBeenCalled();
-    expect(rendered?.props).toMatchObject({ initialSsoConfig: undefined });
+    expect(rendered?.props).toMatchObject({ ssoConfigPromise: undefined });
   });
 
   it('loads child organization SSO status only after members confirms it is not inherited', async () => {
@@ -341,7 +347,7 @@ describe('OrganizationByIdPage prefetch', () => {
     const inheritedRendered = collectElements(inheritedContent).find(
       element => element.type === mockDashboard
     );
-    expect(inheritedRendered?.props).toMatchObject({ initialSsoConfig: undefined });
+    expect(inheritedRendered?.props).toMatchObject({ ssoConfigPromise: undefined });
     expect(mockReadOrganizationSsoStatus).not.toHaveBeenCalled();
 
     mockWithMembersQueryOptions.mockReturnValueOnce({
@@ -365,13 +371,11 @@ describe('OrganizationByIdPage prefetch', () => {
       element => element.type === mockDashboard
     );
     expect(mockReadOrganizationSsoStatus).toHaveBeenCalledWith(ORG_ID);
-    expect(ownPolicyRendered?.props).toMatchObject({
-      initialSsoConfig: {
-        kind: 'status',
-        isDomainVerified: false,
-        hasConnection: false,
-        domain: null,
-      },
+    await expect(ownPolicyRendered?.props.ssoConfigPromise as Promise<unknown>).resolves.toEqual({
+      kind: 'status',
+      isDomainVerified: false,
+      hasConnection: false,
+      domain: null,
     });
   });
 
@@ -382,11 +386,11 @@ describe('OrganizationByIdPage prefetch', () => {
     const rendered = collectElements(content).find(element => element.type === mockDashboard);
 
     expect(collectElements(content).some(element => element.type === mockDashboard)).toBe(true);
-    expect(rendered?.props).toMatchObject({ initialSsoConfig: undefined });
+    await expect(rendered?.props.ssoConfigPromise as Promise<unknown>).resolves.toBeUndefined();
     expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
-  it('leaves initialSsoConfig undefined when the SSO status read misses the prefetch deadline', async () => {
+  it('resolves the SSO promise without blocking the dashboard when WorkOS misses the deadline', async () => {
     jest.useFakeTimers();
     try {
       mockReadOrganizationSsoStatus.mockReturnValueOnce(new Promise(() => {}));
@@ -395,11 +399,13 @@ describe('OrganizationByIdPage prefetch', () => {
 
       await jest.advanceTimersByTimeAsync(0);
       expect(mockReadOrganizationSsoStatus).toHaveBeenCalledWith(ORG_ID);
-      await jest.advanceTimersByTimeAsync(1500);
       const content = await contentPromise;
       const rendered = collectElements(content).find(element => element.type === mockDashboard);
+      const ssoConfigPromise = rendered?.props.ssoConfigPromise as Promise<unknown>;
+      expect(ssoConfigPromise).toBeInstanceOf(Promise);
 
-      expect(rendered?.props).toMatchObject({ initialSsoConfig: undefined });
+      await jest.advanceTimersByTimeAsync(1500);
+      await expect(ssoConfigPromise).resolves.toBeUndefined();
       expect(hydratedQueryData(content, withMembersQueryKey(ORG_ID))).toEqual(WITH_MEMBERS_DATA);
     } finally {
       jest.useRealTimers();

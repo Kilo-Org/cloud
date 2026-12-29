@@ -4,13 +4,14 @@ import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { rootRouter } from '@/routers/root-router';
 import { getServerComponentAuth } from '@/lib/auth/server-component-auth';
-import { runBoundedServerPrefetch } from '@/lib/trpc/server-prefetch';
+import {
+  DEFAULT_SERVER_PREFETCH_TIMEOUT_MS,
+  runBoundedServerPrefetch,
+} from '@/lib/trpc/server-prefetch';
 import { OrganizationDashboard } from '@/components/organizations/OrganizationDashboard';
 import { OrganizationByPageLayout } from '@/components/organizations/OrganizationByPageLayout';
-import type {
-  OrganizationRole,
-  OrganizationSsoConfigView,
-} from '@kilocode/web-shared/lib/organizations/organization-types';
+import type { InitialSsoConfig } from '@/components/organizations/SSOSignupCard';
+import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
   TOPUP_AMOUNT_QUERY_STRING_KEY,
   TOPUP_TRANSACTION_QUERY_STRING_KEY,
@@ -19,9 +20,9 @@ import { isKiloEncryptEnabled } from '@kilocode/app-shared/organizations';
 import { isLocalSessionSyncPolicyAvailable } from '@/lib/organizations/local-session-sync-policy';
 import { readOrganizationSsoStatus } from '@/lib/organizations/sso-status';
 
-type InitialSsoConfig = OrganizationSsoConfigView | false | undefined;
+type InitialSsoConfigResult = InitialSsoConfig | undefined;
 
-async function loadInitialSsoConfig(organizationId: string): Promise<InitialSsoConfig> {
+async function loadInitialSsoConfig(organizationId: string): Promise<InitialSsoConfigResult> {
   try {
     const read = await readOrganizationSsoStatus(organizationId);
     return read === false ? false : { kind: 'status' as const, ...read.status };
@@ -29,6 +30,16 @@ async function loadInitialSsoConfig(organizationId: string): Promise<InitialSsoC
     // Fall back to the client read, whose failure state offers a retry.
     return undefined;
   }
+}
+
+function startBoundedInitialSsoConfigLoad(organizationId: string): Promise<InitialSsoConfigResult> {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<InitialSsoConfigResult>(resolve => {
+    timeout = setTimeout(() => resolve(undefined), DEFAULT_SERVER_PREFETCH_TIMEOUT_MS);
+  });
+  return Promise.race([loadInitialSsoConfig(organizationId), deadline]).finally(() => {
+    if (timeout !== undefined) clearTimeout(timeout);
+  });
 }
 
 function startOrganizationMembersPrefetch({
@@ -45,7 +56,7 @@ function startOrganizationMembersPrefetch({
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
   });
-  let initialSsoConfig: InitialSsoConfig;
+  let ssoConfigPromise: Promise<InitialSsoConfigResult> | undefined;
   const prefetch = runBoundedServerPrefetch({
     queryClient,
     reportErrorsAfterTimeout: true,
@@ -63,8 +74,11 @@ function startOrganizationMembersPrefetch({
       // Root organizations cannot inherit an SSO policy, so the WorkOS status
       // read starts alongside the members query. Child organizations wait for
       // the members result to confirm whether they inherit their parent's SSO.
-      const rootSsoPromise =
-        shouldPrefetchSso && isRootOrganization ? loadInitialSsoConfig(organizationId) : undefined;
+      // The SSO read is exposed as a separate promise so it never gates the
+      // dashboard render; the SSO card awaits it in its own Suspense boundary.
+      if (shouldPrefetchSso && isRootOrganization) {
+        ssoConfigPromise = startBoundedInitialSsoConfigLoad(organizationId);
+      }
 
       const members = await queryClient.query(
         trpc.organizations.withMembers.queryOptions(
@@ -74,20 +88,14 @@ function startOrganizationMembersPrefetch({
       );
       if (isTimedOut() || Date.now() >= deadlineAt) return;
 
-      let ssoPromise = rootSsoPromise;
       if (shouldPrefetchSso && !isRootOrganization) {
         if (members?.effectiveSsoPolicy?.source !== 'direct_parent') {
-          ssoPromise = loadInitialSsoConfig(organizationId);
+          ssoConfigPromise = startBoundedInitialSsoConfigLoad(organizationId);
         }
       }
-      if (!ssoPromise) return;
-
-      const result = await ssoPromise;
-      if (isTimedOut() || Date.now() >= deadlineAt) return;
-      initialSsoConfig = result;
     },
   });
-  return { queryClient, prefetch, getInitialSsoConfig: () => initialSsoConfig };
+  return { queryClient, prefetch, getSsoConfigPromise: () => ssoConfigPromise };
 }
 
 function OrganizationDashboardLoading() {
@@ -97,7 +105,7 @@ function OrganizationDashboardLoading() {
 async function OrganizationDashboardContent({
   queryClient,
   prefetch,
-  getInitialSsoConfig,
+  getSsoConfigPromise,
   organizationId,
   role,
   topupAmount,
@@ -109,7 +117,7 @@ async function OrganizationDashboardContent({
 }: {
   queryClient: QueryClient;
   prefetch: Promise<void>;
-  getInitialSsoConfig: () => InitialSsoConfig;
+  getSsoConfigPromise: () => Promise<InitialSsoConfigResult> | undefined;
   organizationId: string;
   role: OrganizationRole;
   topupAmount: number;
@@ -120,7 +128,7 @@ async function OrganizationDashboardContent({
   parentOrganizationId?: string | null;
 }) {
   await prefetch;
-  const initialSsoConfig = getInitialSsoConfig();
+  const ssoConfigPromise = getSsoConfigPromise();
   const state = dehydrate(queryClient);
   // The request-local client only existed to seed the prefetched queries.
   queryClient.clear();
@@ -135,7 +143,7 @@ async function OrganizationDashboardContent({
         showLocalSessionSync={showLocalSessionSync}
         plan={plan}
         parentOrganizationId={parentOrganizationId}
-        initialSsoConfig={initialSsoConfig}
+        ssoConfigPromise={ssoConfigPromise}
       />
     </HydrationBoundary>
   );
@@ -158,7 +166,7 @@ export default async function OrganizationByIdPage({
       params={params}
       supportRead="/organizations/[id]"
       render={({ role, organization, isSupport }) => {
-        const { queryClient, prefetch, getInitialSsoConfig } = startOrganizationMembersPrefetch({
+        const { queryClient, prefetch, getSsoConfigPromise } = startOrganizationMembersPrefetch({
           organizationId: organization.id,
           plan: organization.plan,
           parentOrganizationId: organization.parent_organization_id,
@@ -169,7 +177,7 @@ export default async function OrganizationByIdPage({
             <OrganizationDashboardContent
               queryClient={queryClient}
               prefetch={prefetch}
-              getInitialSsoConfig={getInitialSsoConfig}
+              getSsoConfigPromise={getSsoConfigPromise}
               organizationId={organization.id}
               role={role}
               topupAmount={topupAmount}

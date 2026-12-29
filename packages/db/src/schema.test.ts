@@ -1479,11 +1479,11 @@ const ORGANIZATION_SERVICE_ACCOUNTS_ACTIVE_NAME_USER_COLUMNS = [
 ];
 const ORGANIZATION_SERVICE_ACCOUNTS_ACTIVE_NAME_USER_PREDICATE = `"organization_service_accounts"."status" = 'active' AND "organization_service_accounts"."deleted_at" IS NULL`;
 
-it('migration 0613 adds a retry-safe concurrent partial index for active organization service accounts', () => {
+it('migration 0614 adds a retry-safe concurrent partial index for active organization service accounts', () => {
   const migration = fs.readFileSync(
     path.join(
       __dirname,
-      'migrations/0613_organization_service_accounts_active_name_user_index.sql'
+      'migrations/0614_organization_service_accounts_active_name_user_index.sql'
     ),
     'utf8'
   );
@@ -1532,21 +1532,21 @@ it('migration 0613 adds a retry-safe concurrent partial index for active organiz
     fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
   ) as { entries: { idx: number; when: number; tag: string }[] };
   const entry = journal.entries.find(
-    candidate => candidate.tag === '0613_organization_service_accounts_active_name_user_index'
+    candidate => candidate.tag === '0614_organization_service_accounts_active_name_user_index'
   );
   expect(entry).toBeDefined();
   if (!entry) throw new Error('missing journal entry');
-  expect(entry.idx).toBe(613);
-  expect(journal.entries.filter(candidate => candidate.idx === 613)).toHaveLength(1);
+  expect(entry.idx).toBe(614);
+  expect(journal.entries.filter(candidate => candidate.idx === 614)).toHaveLength(1);
   for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
     expect(entry.when).toBeGreaterThan(earlier.when);
   }
 
   const previousSnapshot = JSON.parse(
-    fs.readFileSync(path.join(__dirname, 'migrations/meta/0612_snapshot.json'), 'utf8')
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0613_snapshot.json'), 'utf8')
   ) as { id: string };
   const currentSnapshot = JSON.parse(
-    fs.readFileSync(path.join(__dirname, 'migrations/meta/0613_snapshot.json'), 'utf8')
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0614_snapshot.json'), 'utf8')
   ) as {
     prevId: string;
     tables: Record<string, { indexes: Record<string, unknown> }>;

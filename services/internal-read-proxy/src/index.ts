@@ -59,6 +59,7 @@ import {
   type AuthenticateTokenOutcome,
   type FeedSweepCheckItem,
 } from './token-ledger';
+import { parseTraceContext, runWithTraceContext } from './trace';
 import { readBoundedBody } from './upstream';
 
 export { AuditDO, TokenLedgerDO };
@@ -419,7 +420,18 @@ export async function handleRequest(
   if (request.method !== 'POST') {
     return invalidRequest('method not allowed', 405);
   }
+  return await runWithTraceContext(parseTraceContext(request.headers), () =>
+    handleRequestWithTrace(request, url, env, ctx, deps)
+  );
+}
 
+async function handleRequestWithTrace(
+  request: Request,
+  url: URL,
+  env: Env,
+  ctx: ExecutionContext,
+  deps: HandlerDeps
+): Promise<Response> {
   const config = readConfig(env);
   const waitUntil = (p: Promise<unknown>) => ctx.waitUntil(p);
   const authDeps = (deps.authDeps ?? defaultAuthDeps)(env, config);

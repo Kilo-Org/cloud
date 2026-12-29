@@ -46,6 +46,7 @@ import {
   type SecretCrudResult,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
+import { SECRET_CRUD_APPROVAL_ACTIONS } from '@kilocode/sts-contracts/service-names';
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import type { z } from 'zod';
@@ -917,7 +918,9 @@ async function serveSecretCrudRoutes(
       if (!parsedBody.result.success) return INVALID;
       const parsed = parsedBody.result;
       const expectedAction =
-        path === STS_SECRET_CRUD_APPROVE_PATH ? 'secret_crud_approve' : 'secret_crud_reject';
+        path === STS_SECRET_CRUD_APPROVE_PATH
+          ? SECRET_CRUD_APPROVAL_ACTIONS[0]
+          : SECRET_CRUD_APPROVAL_ACTIONS[1];
       if (
         staff.decisionBinding === undefined ||
         staff.decisionBinding.action === SECRET_CRUD_EXECUTE_WRITE_ACTION ||

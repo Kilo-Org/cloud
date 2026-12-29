@@ -6580,6 +6580,60 @@
           "method": "btree",
           "with": {}
         },
+        "IDX_cli_sessions_user_updated_session": {
+          "name": "IDX_cli_sessions_user_updated_session",
+          "columns": [
+            {
+              "expression": "kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "updated_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "session_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_cli_sessions_user_created_session": {
+          "name": "IDX_cli_sessions_user_created_session",
+          "columns": [
+            {
+              "expression": "kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "session_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
         "idx_cli_sessions_forked_from": {
           "name": "idx_cli_sessions_forked_from",
           "columns": [
@@ -34601,34 +34655,6 @@
           "isUnique": false,
           "where": "\"organization_service_accounts\".\"deleted_at\" IS NULL",
           "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_organization_service_accounts_org_active_name_user": {
-          "name": "IDX_organization_service_accounts_org_active_name_user",
-          "columns": [
-            {
-              "expression": "organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "name",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "kilo_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"organization_service_accounts\".\"status\" = 'active' AND \"organization_service_accounts\".\"deleted_at\" IS NULL",
-          "concurrently": true,
           "method": "btree",
           "with": {}
         }

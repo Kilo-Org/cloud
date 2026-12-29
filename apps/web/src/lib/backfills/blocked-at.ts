@@ -20,7 +20,8 @@ export async function countMissingBlockedAt(): Promise<number> {
 
 /** `onUpdated` receives the ids each committed batch changed. */
 export async function backfillBlockedAtBatch(
-  onUpdated?: (userIds: string[]) => Promise<void>
+  onUpdated?: (userIds: string[]) => Promise<void>,
+  deadlineAt = Number.POSITIVE_INFINITY
 ): Promise<BackfillBatchResult> {
   return runUserBackfillBatch(
     blockedAtBackfillCandidates,
@@ -28,6 +29,7 @@ export async function backfillBlockedAtBatch(
       blocked_at: sql`${kilocode_users.updated_at}`,
       updated_at: sql`${kilocode_users.updated_at}`,
     },
-    onUpdated
+    onUpdated,
+    deadlineAt
   );
 }

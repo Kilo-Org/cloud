@@ -4297,7 +4297,14 @@
       "idx": 613,
       "version": "7",
       "when": 1798466464954,
-      "tag": "0613_organization_service_accounts_active_name_user_index",
+      "tag": "0613_cli_sessions_user_ordering_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 614,
+      "version": "7",
+      "when": 1798467464954,
+      "tag": "0614_organization_service_accounts_active_name_user_index",
       "breakpoints": true
     }
   ]

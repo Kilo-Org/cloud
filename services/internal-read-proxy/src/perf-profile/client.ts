@@ -25,7 +25,7 @@ import {
   type RouteExecutor,
   type WaitUntil,
 } from '../routes';
-import { SENTRY_API_BASE, SENTRY_ORG, nextSentryCursor } from '../sentry/client';
+import { SENTRY_API_BASE, SENTRY_ORG } from '../sentry/client';
 import { projectText } from '../sentry/project';
 import {
   UPSTREAM_UNAVAILABLE,
@@ -73,7 +73,7 @@ const MAX_SENTRY_UPSTREAM_BYTES = 4 * 1024 * 1024;
 const PROFILE_CAPTURE_DURATION_MS = 1_000;
 const PROFILE_CAPTURE_TIMEOUT_MS = 15_000;
 const SENTRY_TIMEOUT_MS = 15_000;
-const MAX_CONCURRENT_CAPTURES = 4;
+const MAX_CONCURRENT_CAPTURES = 6;
 const SENTRY_SPAN_FIELDS = [
   'id',
   'parent_span',
@@ -88,7 +88,6 @@ const SENTRY_SPAN_FIELDS = [
   'code.filepath',
   'code.lineno',
 ] as const;
-const SENTRY_PROJECT_MAX_PAGES = 10;
 export const SENTRY_PROJECT_ID_CACHE_TTL_MS = 5 * 60_000;
 export const SENTRY_PROJECT_ID_CACHE_MAX_ENTRIES = 100;
 const SentryProjectLookupSchema = z.object({
@@ -415,18 +414,19 @@ type SentrySpansOutcome =
   | { error: InternalReadProxyServiceError; invalidateMapping: boolean; ok: false };
 
 type SentryProjectIdsOutcome =
-  | { idsBySlug: ReadonlyMap<string, string>; ok: true; truncated: boolean }
+  | { idsBySlug: ReadonlyMap<string, string>; ok: true }
   | { error: InternalReadProxyServiceError; ok: false };
 
-function sentryProjectsUrl(cursor: string | undefined): URL {
-  const url = new URL(
-    `${SENTRY_API_BASE}/organizations/${encodeURIComponent(SENTRY_ORG)}/projects/`
+function sentryProjectUrl(slug: string): URL {
+  return new URL(
+    `${SENTRY_API_BASE}/projects/${encodeURIComponent(SENTRY_ORG)}/${encodeURIComponent(slug)}/`
   );
-  url.searchParams.append('collapse', 'latestDeploys');
-  url.searchParams.append('collapse', 'unusedFeatures');
-  if (cursor !== undefined) url.searchParams.set('cursor', cursor);
-  return url;
 }
+
+type SentryProjectLookupOutcome =
+  | { id: string; kind: 'found'; slug: string }
+  | { kind: 'missing'; slug: string }
+  | { kind: 'aborted' };
 
 async function fetchSentryProjectIds(args: {
   allowedProjects: ReadonlySet<string>;
@@ -435,47 +435,61 @@ async function fetchSentryProjectIds(args: {
   outerSignal: AbortSignal;
   token: string;
 }): Promise<SentryProjectIdsOutcome> {
-  const fetchFn = args.fetchImpl;
-  const signal = args.outerSignal;
-  const idsBySlug = new Map<string, string>();
-  let cursor: string | undefined;
-  let truncated = false;
-  for (let page = 0; page < SENTRY_PROJECT_MAX_PAGES; page += 1) {
-    if (signal.aborted) return { error: { status: 'timeout' }, ok: false };
-    const result = await fetchUpstream({
-      fetchImpl: fetchFn,
-      url: sentryProjectsUrl(cursor),
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${args.token}`,
-        'User-Agent': 'kilo-internal-read-proxy/1.0',
-        Accept: 'application/json',
-      },
-      maxBytes: MAX_SENTRY_UPSTREAM_BYTES,
-      deadlineMs: args.deadlineMs,
-      signal,
-      decodeJson: true,
-    });
-    if (!result.ok) return { error: result.error, ok: false };
-    const parsed = z.array(SentryProjectLookupSchema).safeParse(result.value);
-    if (!parsed.success) return { error: UPSTREAM_UNAVAILABLE, ok: false };
-    for (const project of parsed.data) {
-      if (args.allowedProjects.has(project.slug)) {
-        idsBySlug.set(project.slug, project.id);
-      }
+  const slugs = [...args.allowedProjects].sort();
+  if (slugs.length === 0) return { idsBySlug: new Map(), ok: true };
+  if (args.outerSignal.aborted) return { error: { status: 'timeout' }, ok: false };
+  const controller = new AbortController();
+  const onOuterAbort = () => controller.abort(args.outerSignal.reason);
+  args.outerSignal.addEventListener('abort', onOuterAbort, { once: true });
+  let fatalError: InternalReadProxyServiceError | undefined;
+  const abortWithFatal = (error: InternalReadProxyServiceError): void => {
+    fatalError ??= error;
+    controller.abort();
+  };
+  try {
+    const outcomes = await Promise.all(
+      slugs.map(async (slug): Promise<SentryProjectLookupOutcome> => {
+        if (fatalError !== undefined || controller.signal.aborted) return { kind: 'aborted' };
+        const result = await fetchUpstream({
+          fetchImpl: args.fetchImpl,
+          url: sentryProjectUrl(slug),
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${args.token}`,
+            'User-Agent': 'kilo-internal-read-proxy/1.0',
+            Accept: 'application/json',
+          },
+          maxBytes: MAX_SENTRY_UPSTREAM_BYTES,
+          deadlineMs: args.deadlineMs,
+          signal: controller.signal,
+          decodeJson: true,
+        });
+        if (fatalError !== undefined) return { kind: 'aborted' };
+        if (!result.ok) {
+          if (result.reason === 'status' && result.responseStatus === 404) {
+            return { kind: 'missing', slug };
+          }
+          abortWithFatal(result.error);
+          return { kind: 'aborted' };
+        }
+        const parsed = SentryProjectLookupSchema.safeParse(result.value);
+        if (!parsed.success || parsed.data.slug !== slug) {
+          abortWithFatal(UPSTREAM_UNAVAILABLE);
+          return { kind: 'aborted' };
+        }
+        return { id: parsed.data.id, kind: 'found', slug };
+      })
+    );
+    if (fatalError !== undefined) return { error: fatalError, ok: false };
+    if (args.outerSignal.aborted) return { error: { status: 'timeout' }, ok: false };
+    const idsBySlug = new Map<string, string>();
+    for (const outcome of outcomes) {
+      if (outcome.kind === 'found') idsBySlug.set(outcome.slug, outcome.id);
     }
-    if (idsBySlug.size === args.allowedProjects.size) {
-      return { idsBySlug, ok: true, truncated: false };
-    }
-    const next = nextSentryCursor(result.response.headers.get('Link'));
-    if (next === null) break;
-    if (next === cursor || page === SENTRY_PROJECT_MAX_PAGES - 1) {
-      truncated = true;
-      break;
-    }
-    cursor = next;
+    return { idsBySlug, ok: true };
+  } finally {
+    args.outerSignal.removeEventListener('abort', onOuterAbort);
   }
-  return { idsBySlug, ok: true, truncated };
 }
 
 type SentryProjectIdCacheEntry = { expiresAt: number; id: string };
@@ -529,10 +543,10 @@ export class SentryProjectIdCache {
 
   async resolve(args: SentryProjectIdCacheArgs): Promise<SentryProjectIdsOutcome> {
     const slugs = [...args.allowedProjects].sort();
-    if (slugs.length === 0) return { idsBySlug: new Map(), ok: true, truncated: false };
+    if (slugs.length === 0) return { idsBySlug: new Map(), ok: true };
     if (args.outerSignal.aborted) return { error: { status: 'timeout' }, ok: false };
     const cached = this.readCached(slugs);
-    if (cached !== null) return { idsBySlug: cached, ok: true, truncated: false };
+    if (cached !== null) return { idsBySlug: cached, ok: true };
     const now = this.now();
     if (args.deadlineMs <= now + 1) return { error: { status: 'timeout' }, ok: false };
     const key = slugs.join('\u0000');
@@ -618,7 +632,7 @@ export class SentryProjectIdCache {
     this.clearDeadlineTimer(flight);
     // A flight canceled because its last waiter left must not mutate cache state.
     if (!flight.controller.signal.aborted) {
-      if (!outcome.ok || outcome.truncated) {
+      if (!outcome.ok) {
         this.invalidateSlugs(slugs);
       } else if (this.generation === flight.generation) {
         const now = this.now();
@@ -822,10 +836,7 @@ export async function connectTraceWaterfall(
       for (const project of projects) {
         const id = resolved.idsBySlug.get(project);
         if (id === undefined) {
-          return encodeRouteOutput(
-            resolved.truncated ? UPSTREAM_UNAVAILABLE : { status: 'not_found' },
-            MAX_RESPONSE_BYTES
-          );
+          return encodeRouteOutput({ status: 'not_found' }, MAX_RESPONSE_BYTES);
         }
         projectIds.push(id);
       }

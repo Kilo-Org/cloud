@@ -8,6 +8,7 @@ import type { ReviewAgentPageClient as ReviewAgentPageClientComponent } from './
 
 const mockPush = jest.fn<(href: string) => void>();
 const mockQueryData: Record<string, unknown> = {};
+const mockQueryEnabled = new Map<string, boolean>();
 
 type TestControls = {
   window: {
@@ -33,14 +34,24 @@ jest.mock('sonner', () => ({ toast: { error: jest.fn(), success: jest.fn() } }))
 jest.mock('posthog-js/react', () => ({ useFeatureFlagEnabled: () => false }));
 jest.mock('lucide-react', () => new Proxy({}, { get: () => () => null }));
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: (options?: { queryKey?: unknown[] }) => ({
-    data: mockQueryData[String(options?.queryKey?.[0])],
-    isLoading: false,
-    error: null,
-  }),
+  useQuery: (options?: { queryKey?: unknown[]; enabled?: boolean }) => {
+    const key = String(options?.queryKey?.[0]);
+    const enabled = options?.enabled ?? true;
+    mockQueryEnabled.set(key, enabled);
+    return {
+      data: enabled ? mockQueryData[key] : undefined,
+      isLoading: false,
+      error: null,
+    };
+  },
 }));
 jest.mock('@/lib/trpc/utils', () => {
-  const queryOptions = (key: string) => ({ queryOptions: () => ({ queryKey: [key] }) });
+  const queryOptions = (key: string) => ({
+    queryOptions: (_input: unknown, options?: Record<string, unknown>) => ({
+      queryKey: [key],
+      ...options,
+    }),
+  });
   return {
     useTRPC: () => ({
       organizations: {
@@ -240,6 +251,7 @@ describe('ReviewAgentPageClient URL tab state', () => {
     cleanup?.();
     cleanup = undefined;
     mockPush.mockReset();
+    mockQueryEnabled.clear();
     for (const key of Object.keys(mockQueryData)) {
       delete mockQueryData[key];
     }
@@ -248,6 +260,7 @@ describe('ReviewAgentPageClient URL tab state', () => {
   function renderClient(
     props: Partial<React.ComponentProps<typeof ReviewAgentPageClientComponent>> = {}
   ) {
+    mockQueryEnabled.clear();
     const dom = installDom();
     container = dom.container;
     cleanup = dom.cleanup;
@@ -315,6 +328,63 @@ describe('ReviewAgentPageClient URL tab state', () => {
     }
     return child.props;
   }
+
+  it('enables only the active platform status query on mount', () => {
+    renderClient();
+
+    expect(mockQueryEnabled.get('getGitHubStatus')).toBe(true);
+    expect(mockQueryEnabled.get('getGitLabStatus')).toBe(false);
+    expect(mockQueryEnabled.get('getBitbucketReadiness')).toBe(false);
+  });
+
+  it('enables exactly the newly selected platform status query when switching platforms', async () => {
+    renderClient({ initialPlatform: 'github', initialTab: 'config' });
+
+    await selectTab('GitLab');
+    expect(mockQueryEnabled.get('getGitHubStatus')).toBe(false);
+    expect(mockQueryEnabled.get('getGitLabStatus')).toBe(true);
+    expect(mockQueryEnabled.get('getBitbucketReadiness')).toBe(false);
+
+    await selectTab('Bitbucket');
+    expect(mockQueryEnabled.get('getGitHubStatus')).toBe(false);
+    expect(mockQueryEnabled.get('getGitLabStatus')).toBe(false);
+    expect(mockQueryEnabled.get('getBitbucketReadiness')).toBe(true);
+
+    await selectTab('GitHub');
+    expect(mockQueryEnabled.get('getGitHubStatus')).toBe(true);
+    expect(mockQueryEnabled.get('getGitLabStatus')).toBe(false);
+    expect(mockQueryEnabled.get('getBitbucketReadiness')).toBe(false);
+  });
+
+  it('enables the selected platform status query after popstate navigation', async () => {
+    renderClient({ initialPlatform: 'github', initialTab: 'config' });
+
+    await dispatchPopState('?platform=gitlab&tab=analytics');
+    expect(mockQueryEnabled.get('getGitHubStatus')).toBe(false);
+    expect(mockQueryEnabled.get('getGitLabStatus')).toBe(true);
+    expect(mockQueryEnabled.get('getBitbucketReadiness')).toBe(false);
+  });
+
+  it('enables the selected platform status query when initialPlatform props change', async () => {
+    renderClient({ initialPlatform: 'github', initialTab: 'config' });
+
+    await act(async () => {
+      root?.render(
+        createElement(ReviewAgentPageClient, {
+          organizationId: 'org-1',
+          organizationName: 'Acme',
+          canManageGitLab: true,
+          initialPlatform: 'bitbucket',
+          initialTab: 'config',
+          initialBitbucketView: 'jobs',
+        })
+      );
+    });
+
+    expect(mockQueryEnabled.get('getGitHubStatus')).toBe(false);
+    expect(mockQueryEnabled.get('getGitLabStatus')).toBe(false);
+    expect(mockQueryEnabled.get('getBitbucketReadiness')).toBe(true);
+  });
 
   it('renders the Analytics tab when deep-linked with ?tab=analytics', async () => {
     const props = await pageClientProps({ tab: 'analytics' });

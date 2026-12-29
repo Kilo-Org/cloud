@@ -81,18 +81,23 @@ async function ReviewAgentPageContent({
       const scopedInput = { organizationId };
       const queryOptions = { trpc: { abortOnUnmount: true } };
       const results = await Promise.allSettled([
-        queryClient.query(
-          trpc.organizations.reviewAgent.getGitHubStatus.queryOptions(scopedInput, queryOptions)
-        ),
-        queryClient.query(
-          trpc.organizations.reviewAgent.getGitLabStatus.queryOptions(scopedInput, queryOptions)
-        ),
-        queryClient.query(
-          trpc.organizations.reviewAgent.getBitbucketReadiness.queryOptions(
-            scopedInput,
-            queryOptions
-          )
-        ),
+        initialPlatform === 'github'
+          ? queryClient.query(
+              trpc.organizations.reviewAgent.getGitHubStatus.queryOptions(scopedInput, queryOptions)
+            )
+          : initialPlatform === 'gitlab'
+            ? queryClient.query(
+                trpc.organizations.reviewAgent.getGitLabStatus.queryOptions(
+                  scopedInput,
+                  queryOptions
+                )
+              )
+            : queryClient.query(
+                trpc.organizations.reviewAgent.getBitbucketReadiness.queryOptions(
+                  scopedInput,
+                  queryOptions
+                )
+              ),
         queryClient.query(
           trpc.organizations.reviewAgent.getReviewConfig.queryOptions(
             {

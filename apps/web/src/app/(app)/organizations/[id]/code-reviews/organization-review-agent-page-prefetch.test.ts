@@ -252,7 +252,7 @@ describe('Organization review agent page prefetch', () => {
     jest.useRealTimers();
   });
 
-  it('prefetches statuses, Bitbucket readiness, and selected config with the full request context', async () => {
+  it('prefetches only the initial platform status and selected config with the full request context', async () => {
     const { content } = await renderPage({});
 
     expect(mockGetServerComponentAuth).toHaveBeenCalledTimes(1);
@@ -273,8 +273,8 @@ describe('Organization review agent page prefetch', () => {
     expect(mockCouncilEntitlementOptions).not.toHaveBeenCalled();
     const scopedInput = { organizationId: ORG_ID };
     expect(mockGetGitHubStatusOptions).toHaveBeenCalledWith(scopedInput, prefetchOptions);
-    expect(mockGetGitLabStatusOptions).toHaveBeenCalledWith(scopedInput, prefetchOptions);
-    expect(mockGetBitbucketReadinessOptions).toHaveBeenCalledWith(scopedInput, prefetchOptions);
+    expect(mockGetGitLabStatusOptions).not.toHaveBeenCalled();
+    expect(mockGetBitbucketReadinessOptions).not.toHaveBeenCalled();
     expect(mockGetReviewConfigOptions).toHaveBeenCalledWith(
       {
         organizationId: ORG_ID,
@@ -286,12 +286,8 @@ describe('Organization review agent page prefetch', () => {
     expect(hydratedQueryData(content, githubKey({ organizationId: ORG_ID }))).toEqual(
       githubStatusData
     );
-    expect(hydratedQueryData(content, gitlabKey({ organizationId: ORG_ID }))).toEqual(
-      gitlabStatusData
-    );
-    expect(hydratedQueryData(content, bitbucketKey({ organizationId: ORG_ID }))).toEqual(
-      bitbucketConnectedReady
-    );
+    expect(hydratedQueryData(content, gitlabKey({ organizationId: ORG_ID }))).toBeUndefined();
+    expect(hydratedQueryData(content, bitbucketKey({ organizationId: ORG_ID }))).toBeUndefined();
     expect(
       hydratedQueryData(content, reviewConfigKey({ organizationId: ORG_ID, platform: 'github' }))
     ).toEqual(reviewConfigData);
@@ -310,7 +306,7 @@ describe('Organization review agent page prefetch', () => {
     { platform: 'bitbucket', readiness: bitbucketConnectedReady },
     { platform: 'bitbucket', readiness: bitbucketDisconnected },
   ] as const)(
-    'prefetches the $platform configuration and $readiness.connected/$readiness.ready Bitbucket readiness',
+    'prefetches only the $platform status, configuration, and $readiness.connected/$readiness.ready Bitbucket readiness',
     async ({ platform, readiness }) => {
       bitbucketReadinessData = readiness;
       const selectedConfig = { ...reviewConfigData, platform };
@@ -318,6 +314,20 @@ describe('Organization review agent page prefetch', () => {
 
       const { content } = await renderPage({ platform });
 
+      const scopedInput = { organizationId: ORG_ID };
+      const statusMocks = {
+        github: mockGetGitHubStatusOptions,
+        gitlab: mockGetGitLabStatusOptions,
+        bitbucket: mockGetBitbucketReadinessOptions,
+      } as const;
+      for (const [candidatePlatform, mock] of Object.entries(statusMocks)) {
+        if (candidatePlatform === platform) {
+          expect(mock).toHaveBeenCalledTimes(1);
+          expect(mock).toHaveBeenCalledWith(scopedInput, prefetchOptions);
+        } else {
+          expect(mock).not.toHaveBeenCalled();
+        }
+      }
       expect(mockGetReviewConfigOptions).toHaveBeenCalledTimes(1);
       expect(mockGetReviewConfigOptions).toHaveBeenCalledWith(
         {
@@ -326,8 +336,14 @@ describe('Organization review agent page prefetch', () => {
         },
         prefetchOptions
       );
-      expect(hydratedQueryData(content, bitbucketKey({ organizationId: ORG_ID }))).toEqual(
-        readiness
+      expect(hydratedQueryData(content, githubKey(scopedInput))).toEqual(
+        platform === 'github' ? githubStatusData : undefined
+      );
+      expect(hydratedQueryData(content, gitlabKey(scopedInput))).toEqual(
+        platform === 'gitlab' ? gitlabStatusData : undefined
+      );
+      expect(hydratedQueryData(content, bitbucketKey(scopedInput))).toEqual(
+        platform === 'bitbucket' ? readiness : undefined
       );
       expect(
         hydratedQueryData(content, reviewConfigKey({ organizationId: ORG_ID, platform }))
@@ -343,6 +359,9 @@ describe('Organization review agent page prefetch', () => {
     });
     hydrate(hydrated, hydratedBoundaryState(content));
 
+    expect(hydratedQueryData(content, githubKey({ organizationId: ORG_ID }))).toBeUndefined();
+    expect(hydratedQueryData(content, gitlabKey({ organizationId: ORG_ID }))).toBeUndefined();
+
     const browserFetches = jest.fn(() => undefined);
     const browserQuery = (queryKey: readonly unknown[], value: unknown) => ({
       queryKey,
@@ -352,8 +371,6 @@ describe('Organization review agent page prefetch', () => {
       },
     });
     const browserQueries = [
-      browserQuery(githubKey({ organizationId: ORG_ID }), githubStatusData),
-      browserQuery(gitlabKey({ organizationId: ORG_ID }), gitlabStatusData),
       browserQuery(bitbucketKey({ organizationId: ORG_ID }), bitbucketConnectedReady),
       browserQuery(
         reviewConfigKey({ organizationId: ORG_ID, platform: 'bitbucket' }),
@@ -381,9 +398,17 @@ describe('Organization review agent page prefetch', () => {
     hydrated.clear();
   });
 
-  it.each([
+  const failureCases: Array<{
+    name: string;
+    search: Record<string, string>;
+    platform: 'github' | 'gitlab' | 'bitbucket';
+    override: (error: Error) => void;
+    key: readonly unknown[];
+  }> = [
     {
       name: 'GitHub status',
+      search: {},
+      platform: 'github',
       override: (error: Error) =>
         mockGetGitHubStatusOptions.mockImplementationOnce(input => ({
           queryKey: githubKey(input),
@@ -393,6 +418,8 @@ describe('Organization review agent page prefetch', () => {
     },
     {
       name: 'GitLab status',
+      search: { platform: 'gitlab' },
+      platform: 'gitlab',
       override: (error: Error) =>
         mockGetGitLabStatusOptions.mockImplementationOnce(input => ({
           queryKey: gitlabKey(input),
@@ -402,6 +429,8 @@ describe('Organization review agent page prefetch', () => {
     },
     {
       name: 'Bitbucket readiness',
+      search: { platform: 'bitbucket' },
+      platform: 'bitbucket',
       override: (error: Error) =>
         mockGetBitbucketReadinessOptions.mockImplementationOnce(input => ({
           queryKey: bitbucketKey(input),
@@ -411,6 +440,8 @@ describe('Organization review agent page prefetch', () => {
     },
     {
       name: 'review config',
+      search: {},
+      platform: 'github',
       override: (error: Error) =>
         mockGetReviewConfigOptions.mockImplementationOnce(input => ({
           queryKey: reviewConfigKey(input),
@@ -418,29 +449,35 @@ describe('Organization review agent page prefetch', () => {
         })),
       key: reviewConfigKey({ organizationId: ORG_ID, platform: 'github' }),
     },
-  ])('keeps successful sibling results when $name fails', async ({ override, key, name }) => {
-    const failure = new Error(`${name} failed`);
-    override(failure);
-    const { content } = await renderPage({});
+  ];
 
-    expect(mockCaptureException).toHaveBeenCalledTimes(1);
-    expect(mockCaptureException).toHaveBeenCalledWith(failure);
-    expect(hydratedQueryData(content, key)).toBeUndefined();
-    expect(
-      collectElements(content).some(element => element.type === mockReviewAgentPageClient)
-    ).toBe(true);
+  it.each(failureCases)(
+    'keeps successful sibling results when $name fails',
+    async ({ override, key, name, search, platform }) => {
+      const failure = new Error(`${name} failed`);
+      override(failure);
+      const { content } = await renderPage(search);
 
-    const keys = [
-      githubKey({ organizationId: ORG_ID }),
-      gitlabKey({ organizationId: ORG_ID }),
-      bitbucketKey({ organizationId: ORG_ID }),
-      reviewConfigKey({ organizationId: ORG_ID, platform: 'github' }),
-    ];
-    for (const candidate of keys) {
-      if (JSON.stringify(candidate) === JSON.stringify(key)) continue;
-      expect(hydratedQueryData(content, candidate)).toBeDefined();
+      expect(mockCaptureException).toHaveBeenCalledTimes(1);
+      expect(mockCaptureException).toHaveBeenCalledWith(failure);
+      expect(hydratedQueryData(content, key)).toBeUndefined();
+      expect(
+        collectElements(content).some(element => element.type === mockReviewAgentPageClient)
+      ).toBe(true);
+
+      const selectedStatusKey =
+        platform === 'github'
+          ? githubKey({ organizationId: ORG_ID })
+          : platform === 'gitlab'
+            ? gitlabKey({ organizationId: ORG_ID })
+            : bitbucketKey({ organizationId: ORG_ID });
+      const keys = [selectedStatusKey, reviewConfigKey({ organizationId: ORG_ID, platform })];
+      for (const candidate of keys) {
+        if (JSON.stringify(candidate) === JSON.stringify(key)) continue;
+        expect(hydratedQueryData(content, candidate)).toBeDefined();
+      }
     }
-  });
+  );
 
   it('renders the client without hydration when the prefetch context fails', async () => {
     mockCreateTRPCContext.mockRejectedValue(new Error('context unavailable'));
@@ -464,8 +501,8 @@ describe('Organization review agent page prefetch', () => {
   it('keeps partial success and cancels the remaining prefetches on timeout', async () => {
     jest.useFakeTimers();
     let aborted = false;
-    mockGetBitbucketReadinessOptions.mockReturnValueOnce({
-      queryKey: bitbucketKey({ organizationId: ORG_ID }),
+    mockGetGitHubStatusOptions.mockReturnValueOnce({
+      queryKey: githubKey({ organizationId: ORG_ID }),
       queryFn: ({ signal }) =>
         new Promise((_resolve, reject) => {
           signal.addEventListener('abort', () => {
@@ -483,13 +520,9 @@ describe('Organization review agent page prefetch', () => {
 
     expect(aborted).toBe(true);
     expect(mockCaptureException).not.toHaveBeenCalled();
+    expect(hydratedQueryData(content, githubKey({ organizationId: ORG_ID }))).toBeUndefined();
+    expect(hydratedQueryData(content, gitlabKey({ organizationId: ORG_ID }))).toBeUndefined();
     expect(hydratedQueryData(content, bitbucketKey({ organizationId: ORG_ID }))).toBeUndefined();
-    expect(hydratedQueryData(content, githubKey({ organizationId: ORG_ID }))).toEqual(
-      githubStatusData
-    );
-    expect(hydratedQueryData(content, gitlabKey({ organizationId: ORG_ID }))).toEqual(
-      gitlabStatusData
-    );
     expect(
       hydratedQueryData(content, reviewConfigKey({ organizationId: ORG_ID, platform: 'github' }))
     ).toEqual(reviewConfigData);
@@ -504,8 +537,8 @@ describe('Organization review agent page prefetch', () => {
         queryKey: githubKey({ organizationId: ORG_ID }),
         queryFn: () => Promise.reject(queryError),
       });
-      mockGetBitbucketReadinessOptions.mockReturnValueOnce({
-        queryKey: bitbucketKey({ organizationId: ORG_ID }),
+      mockGetReviewConfigOptions.mockReturnValueOnce({
+        queryKey: reviewConfigKey({ organizationId: ORG_ID, platform: 'github' }),
         queryFn: ({ signal }) =>
           new Promise((_resolve, reject) => {
             signal.addEventListener('abort', () => reject(new Error('aborted')));
@@ -521,7 +554,9 @@ describe('Organization review agent page prefetch', () => {
       expect(mockCaptureException).toHaveBeenCalledTimes(1);
       expect(mockCaptureException).toHaveBeenCalledWith(queryError);
       expect(hydratedQueryData(content, githubKey({ organizationId: ORG_ID }))).toBeUndefined();
-      expect(hydratedQueryData(content, bitbucketKey({ organizationId: ORG_ID }))).toBeUndefined();
+      expect(
+        hydratedQueryData(content, reviewConfigKey({ organizationId: ORG_ID, platform: 'github' }))
+      ).toBeUndefined();
       expect(findClientProps(content)).toMatchObject({ organizationId: ORG_ID });
     } finally {
       jest.useRealTimers();

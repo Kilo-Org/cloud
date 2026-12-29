@@ -2641,7 +2641,9 @@
         "header": "Mataduree",
         "question": "Gaaffii",
         "options": "Filannoo"
-      }
+      },
+      "fileDiagnostics": "Qorannoo faayilii",
+      "diagnosticError": "Dogoggora"
     },
     "messageErrorBoundary": {
       "failedToRender": "Qabiyyee agarsiisuu hin danda'amne."

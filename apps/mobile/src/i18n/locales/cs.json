@@ -2747,7 +2747,9 @@
         "header": "Nadpis",
         "question": "Otázka",
         "options": "Možnosti"
-      }
+      },
+      "fileDiagnostics": "Diagnostika souboru",
+      "diagnosticError": "Chyba"
     },
     "messageErrorBoundary": {
       "failedToRender": "Obsah se nepodařilo zobrazit."

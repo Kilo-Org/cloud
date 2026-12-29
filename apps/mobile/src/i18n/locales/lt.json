@@ -2747,7 +2747,9 @@
         "header": "Antraštė",
         "question": "Klausimas",
         "options": "Parinktys"
-      }
+      },
+      "fileDiagnostics": "Failo diagnostika",
+      "diagnosticError": "Klaida"
     },
     "messageErrorBoundary": {
       "failedToRender": "Nepavyko parodyti turinio"

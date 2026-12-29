@@ -2754,7 +2754,9 @@
         "header": "Header",
         "question": "Question",
         "options": "Options"
-      }
+      },
+      "fileDiagnostics": "File diagnostics",
+      "diagnosticError": "Error"
     },
     "messageErrorBoundary": {
       "failedToRender": "Failed to render content"

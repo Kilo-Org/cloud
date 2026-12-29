@@ -2641,7 +2641,9 @@
         "header": "શીર્ષક",
         "question": "પ્રશ્ન",
         "options": "વિકલ્પો"
-      }
+      },
+      "fileDiagnostics": "ફાઇલ ડાયગ્નોસ્ટિક્સ",
+      "diagnosticError": "ભૂલ"
     },
     "messageErrorBoundary": {
       "failedToRender": "સામગ્રી બતાવી શકાઈ નહીં."

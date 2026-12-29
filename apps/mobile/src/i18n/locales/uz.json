@@ -2641,7 +2641,9 @@
         "header": "Sarlavha",
         "question": "Savol",
         "options": "Variantlar"
-      }
+      },
+      "fileDiagnostics": "Fayl diagnostikasi",
+      "diagnosticError": "Xato"
     },
     "messageErrorBoundary": {
       "failedToRender": "Mazmunni ko'rsatib bo'lmadi."

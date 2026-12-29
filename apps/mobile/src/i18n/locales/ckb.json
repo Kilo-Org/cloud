@@ -2641,7 +2641,9 @@
         "header": "سەرنووس",
         "question": "پرسیار",
         "options": "بژاردەکان"
-      }
+      },
+      "fileDiagnostics": "پشکنینەکانی فایل",
+      "diagnosticError": "هەڵە"
     },
     "messageErrorBoundary": {
       "failedToRender": "نەتوانرا ناوەڕۆکەکە نیشان بدرێت."

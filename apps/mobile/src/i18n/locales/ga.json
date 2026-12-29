@@ -2800,7 +2800,9 @@
         "header": "Ceannteideal",
         "question": "Ceist",
         "options": "Roghanna"
-      }
+      },
+      "fileDiagnostics": "Diagnóisic comhaid",
+      "diagnosticError": "Earráid"
     },
     "messageErrorBoundary": {
       "failedToRender": "Níorbh fhéidir an t-ábhar a thaispeáint."

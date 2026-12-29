@@ -2133,7 +2133,9 @@
         "header": "Заголовок",
         "question": "Питання",
         "options": "Варіанти"
-      }
+      },
+      "fileDiagnostics": "Діагностика файлу",
+      "diagnosticError": "Помилка"
     },
     "messageErrorBoundary": {
       "failedToRender": "Не вдалося відобразити вміст."

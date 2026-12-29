@@ -2072,7 +2072,9 @@
         "header": "Intestazione",
         "question": "Domanda",
         "options": "Opzioni"
-      }
+      },
+      "fileDiagnostics": "Diagnostica dei file",
+      "diagnosticError": "Errore"
     },
     "messageErrorBoundary": {
       "failedToRender": "Impossibile visualizzare il contenuto."

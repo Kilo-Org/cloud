@@ -2641,7 +2641,9 @@
         "header": "Гарчиг",
         "question": "Асуулт",
         "options": "Сонголтууд"
-      }
+      },
+      "fileDiagnostics": "Файлын оношилгоо",
+      "diagnosticError": "Алдаа"
     },
     "messageErrorBoundary": {
       "failedToRender": "Агуулгыг харуулж чадсангүй."

@@ -2641,7 +2641,9 @@
         "header": "Izenburua",
         "question": "Galdera",
         "options": "Aukerak"
-      }
+      },
+      "fileDiagnostics": "Fitxategi-diagnostikoak",
+      "diagnosticError": "Errorea"
     },
     "messageErrorBoundary": {
       "failedToRender": "Ezin izan da edukia bistaratu."

@@ -2641,7 +2641,9 @@
         "header": "Opskrif",
         "question": "Vraag",
         "options": "Keuses"
-      }
+      },
+      "fileDiagnostics": "Lêerdiagnostiek",
+      "diagnosticError": "Fout"
     },
     "messageErrorBoundary": {
       "failedToRender": "Die inhoud kon nie vertoon word nie."

@@ -2641,7 +2641,9 @@
         "header": "Fyrirsögn",
         "question": "Spurning",
         "options": "Valkostir"
-      }
+      },
+      "fileDiagnostics": "Villugreining skráar",
+      "diagnosticError": "Villa"
     },
     "messageErrorBoundary": {
       "failedToRender": "Ekki tókst að birta efnið."

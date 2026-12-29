@@ -2800,7 +2800,9 @@
         "header": "Titolu",
         "question": "Mistoqsija",
         "options": "Għażliet"
-      }
+      },
+      "fileDiagnostics": "Dijanjostika tal-fajl",
+      "diagnosticError": "Żball"
     },
     "messageErrorBoundary": {
       "failedToRender": "Ma setax jintwera l-kontenut."

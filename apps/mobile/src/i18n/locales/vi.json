@@ -2079,7 +2079,9 @@
         "header": "Tiêu đề",
         "question": "Câu hỏi",
         "options": "Tùy chọn"
-      }
+      },
+      "fileDiagnostics": "Chẩn đoán tệp",
+      "diagnosticError": "Lỗi"
     },
     "messageErrorBoundary": {
       "failedToRender": "Không thể hiển thị nội dung."

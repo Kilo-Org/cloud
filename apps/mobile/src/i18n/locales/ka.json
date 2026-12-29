@@ -2641,7 +2641,9 @@
         "header": "სათაური",
         "question": "კითხვა",
         "options": "ვარიანტები"
-      }
+      },
+      "fileDiagnostics": "ფაილის დიაგნოსტიკა",
+      "diagnosticError": "შეცდომა"
     },
     "messageErrorBoundary": {
       "failedToRender": "შიგთავსის ჩვენება ვერ მოხერხდა."

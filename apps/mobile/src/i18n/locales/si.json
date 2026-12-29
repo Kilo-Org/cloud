@@ -2641,7 +2641,9 @@
         "header": "ශීර්ෂය",
         "question": "ප්‍රශ්නය",
         "options": "විකල්ප"
-      }
+      },
+      "fileDiagnostics": "ගොනු රෝග විනිශ්චය",
+      "diagnosticError": "දෝෂය"
     },
     "messageErrorBoundary": {
       "failedToRender": "අන්තර්ගතය පෙන්විය නොහැකි විය."

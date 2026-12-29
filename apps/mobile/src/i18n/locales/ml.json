@@ -2641,7 +2641,9 @@
         "header": "തലക്കെട്ട്",
         "question": "ചോദ്യം",
         "options": "ഓപ്ഷനുകൾ"
-      }
+      },
+      "fileDiagnostics": "ഫയൽ ഡയഗ്നോസ്റ്റിക്സ്",
+      "diagnosticError": "പിശക്"
     },
     "messageErrorBoundary": {
       "failedToRender": "ഉള്ളടക്കം പ്രദർശിപ്പിക്കാൻ കഴിഞ്ഞില്ല."

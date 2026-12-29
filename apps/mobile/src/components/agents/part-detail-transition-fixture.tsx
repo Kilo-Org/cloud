@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the signed-out fixture renders both transition and diagnostics detail states with one harness. */
 import { Directory, File, Paths } from 'expo-file-system';
 import { type StoredMessage, type ToolPart } from '@kilocode/cloud-agent-sdk';
 import { useEffect } from 'react';
@@ -18,6 +19,8 @@ import { cacheToolAttachment, clearToolCardImageCache } from './tool-card-image-
 const SESSION = 'part-detail-transition-fixture';
 const PART = 'part-detail-transition-file';
 const MEDIA_PART = 'part-detail-transition-image';
+const EDIT_DIAGNOSTICS_PART = 'part-detail-transition-edit-diagnostics';
+const WRITE_DIAGNOSTICS_PART = 'part-detail-transition-write-diagnostics';
 
 function userMessage(id: string, text: string): StoredMessage {
   return {
@@ -130,6 +133,93 @@ const imagePart: ToolPart = {
   },
 };
 
+/**
+ * Completed Edit call carrying one ranged and one un-ranged severity-1 error,
+ * plus a severity-2 warning that the detail sheet filters out.
+ */
+const editDiagnosticsPart: ToolPart = {
+  id: EDIT_DIAGNOSTICS_PART,
+  sessionID: SESSION,
+  messageID: 'file-answer',
+  type: 'tool',
+  callID: 'edit-diagnostics-call',
+  tool: 'edit',
+  state: {
+    status: 'completed',
+    input: {
+      filePath: 'src/diagnostics.ts',
+      oldString: 'export const answer = 41;',
+      newString: 'export const answer = 42;',
+    },
+    output: 'Edit applied.',
+    title: 'Edit src/diagnostics.ts',
+    metadata: {
+      filediff: { file: 'src/diagnostics.ts' },
+      diagnostics: {
+        'src/diagnostics.ts': [
+          {
+            severity: 1,
+            message: "Type 'number' is not assignable to type 'string'.",
+            range: { start: { line: 3, character: 6 } },
+          },
+          {
+            severity: 1,
+            message: "Cannot find name 'missingValue'.",
+          },
+          {
+            severity: 2,
+            message: 'Unused variable warning.',
+          },
+        ],
+      },
+    },
+    time: { start: 0, end: 1 },
+  },
+};
+
+/**
+ * Completed Write call carrying one ranged and one un-ranged severity-1 error,
+ * plus a severity-2 warning that the detail sheet filters out.
+ */
+const writeDiagnosticsPart: ToolPart = {
+  id: WRITE_DIAGNOSTICS_PART,
+  sessionID: SESSION,
+  messageID: 'file-answer',
+  type: 'tool',
+  callID: 'write-diagnostics-call',
+  tool: 'write',
+  state: {
+    status: 'completed',
+    input: {
+      filePath: 'src/new-diagnostics.ts',
+      content: "export const answer = '42';\n",
+    },
+    output: 'Write applied.',
+    title: 'Write src/new-diagnostics.ts',
+    metadata: {
+      filediff: { file: 'src/new-diagnostics.ts' },
+      diagnostics: {
+        'src/new-diagnostics.ts': [
+          {
+            severity: 1,
+            message: "Module has no exported member 'answer'.",
+            range: { start: { line: 4, character: 13 } },
+          },
+          {
+            severity: 1,
+            message: 'This file is not included in the TypeScript project.',
+          },
+          {
+            severity: 2,
+            message: 'Prefer a const assertion here.',
+          },
+        ],
+      },
+    },
+    time: { start: 0, end: 1 },
+  },
+};
+
 function buildMessages(part: ToolPart, reply: string): StoredMessage[] {
   return [
     ...Array.from({ length: 6 }, (_, index) =>
@@ -169,6 +259,11 @@ const messages = buildMessages(filePart, 'Sent random.txt to your app.');
 // with its running tool row.
 const runningMessages = buildMessages(pendingFilePart, 'Writing the file to send you.');
 const mediaMessages = buildMessages(imagePart, 'Sent screenshot.png to your app.');
+const editDiagnosticsMessages = buildMessages(editDiagnosticsPart, 'Edited src/diagnostics.ts.');
+const writeDiagnosticsMessages = buildMessages(
+  writeDiagnosticsPart,
+  'Created src/new-diagnostics.ts.'
+);
 const unavailableCommand = () => Promise.resolve(false);
 const ignoreAction = () => undefined;
 const ignoreExit = () => Promise.resolve();
@@ -284,6 +379,11 @@ export function PartDetailTransitionFixture({
   }
   if (media !== undefined) {
     shownMessages = mediaMessages;
+  }
+  if (initialPartId === EDIT_DIAGNOSTICS_PART) {
+    shownMessages = editDiagnosticsMessages;
+  } else if (initialPartId === WRITE_DIAGNOSTICS_PART) {
+    shownMessages = writeDiagnosticsMessages;
   }
   const openedPartId = media !== undefined ? MEDIA_PART : initialPartId;
   // The media variants exist to show the sheet's attachment surface. The

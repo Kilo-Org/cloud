@@ -2641,7 +2641,9 @@
         "header": "Isihloko",
         "question": "Umbuzo",
         "options": "Izinketho"
-      }
+      },
+      "fileDiagnostics": "Ukuxilonga amafayela",
+      "diagnosticError": "Iphutha"
     },
     "messageErrorBoundary": {
       "failedToRender": "Asikwazanga ukubonisa okuqukethwe."

@@ -2641,7 +2641,9 @@
         "header": "عنوان",
         "question": "پرسش",
         "options": "گزینه‌ها"
-      }
+      },
+      "fileDiagnostics": "تشخیص‌های فایل",
+      "diagnosticError": "خطا"
     },
     "messageErrorBoundary": {
       "failedToRender": "نمایش محتوا ممکن نشد."

@@ -2099,7 +2099,9 @@
         "header": "Cabeçalho",
         "question": "Pergunta",
         "options": "Opções"
-      }
+      },
+      "fileDiagnostics": "Diagnósticos do arquivo",
+      "diagnosticError": "Erro"
     },
     "messageErrorBoundary": {
       "failedToRender": "Não foi possível exibir o conteúdo."

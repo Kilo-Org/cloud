@@ -2641,7 +2641,9 @@
         "header": "Заглавие",
         "question": "Въпрос",
         "options": "Опции"
-      }
+      },
+      "fileDiagnostics": "Диагностика на файла",
+      "diagnosticError": "Грешка"
     },
     "messageErrorBoundary": {
       "failedToRender": "Не успяхме да покажем съдържанието."

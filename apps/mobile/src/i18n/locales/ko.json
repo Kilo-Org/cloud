@@ -2053,7 +2053,9 @@
         "header": "머리글",
         "question": "질문",
         "options": "선택지"
-      }
+      },
+      "fileDiagnostics": "파일 진단",
+      "diagnosticError": "오류"
     },
     "messageErrorBoundary": {
       "failedToRender": "내용을 표시하지 못했습니다."

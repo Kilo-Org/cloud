@@ -2593,7 +2593,9 @@
         "header": "หัวข้อ",
         "question": "คำถาม",
         "options": "ตัวเลือก"
-      }
+      },
+      "fileDiagnostics": "การวินิจฉัยไฟล์",
+      "diagnosticError": "ข้อผิดพลาด"
     },
     "messageErrorBoundary": {
       "failedToRender": "ไม่สามารถแสดงเนื้อหาได้"

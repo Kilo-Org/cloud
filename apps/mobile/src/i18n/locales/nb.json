@@ -2641,7 +2641,9 @@
         "header": "Overskrift",
         "question": "Spørsmål",
         "options": "Alternativer"
-      }
+      },
+      "fileDiagnostics": "Fildiagnostikk",
+      "diagnosticError": "Feil"
     },
     "messageErrorBoundary": {
       "failedToRender": "Kunne ikke vise innholdet."

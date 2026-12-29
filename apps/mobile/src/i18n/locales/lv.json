@@ -2694,7 +2694,9 @@
         "header": "Virsraksts",
         "question": "Jautājums",
         "options": "Iespējas"
-      }
+      },
+      "fileDiagnostics": "Faila diagnostika",
+      "diagnosticError": "Kļūda"
     },
     "messageErrorBoundary": {
       "failedToRender": "Neizdevās attēlot saturu."

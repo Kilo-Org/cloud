@@ -24,6 +24,10 @@ type ToolDiffPreviewProps = {
   partId: string;
 };
 
+// Diff rows are a code grid: the gutter and code stay in LTR order even in an
+// RTL interface so the marker, line number, and code remain grouped together.
+const TOOL_DIFF_DIRECTION = { direction: 'ltr' } as const;
+
 export function ToolDiffPreview({ model, partId }: Readonly<ToolDiffPreviewProps>) {
   const { t } = useTranslation();
   const totalRows = model.lines.length;
@@ -59,7 +63,7 @@ export function ToolDiffPreview({ model, partId }: Readonly<ToolDiffPreviewProps
   }, [partId, mountedRows, totalRows, hasMoreRows]);
 
   return (
-    <View className="gap-0">
+    <View className="gap-0" style={TOOL_DIFF_DIRECTION}>
       {visibleLines.map((line, index) => (
         <DiffLine
           key={`${partId}:${index}`}

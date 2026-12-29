@@ -2641,7 +2641,9 @@
         "header": "Kanun",
         "question": "Tambaya",
         "options": "Zaɓuɓɓuka"
-      }
+      },
+      "fileDiagnostics": "Binciken fayil",
+      "diagnosticError": "Kuskure"
     },
     "messageErrorBoundary": {
       "failedToRender": "An kasa nuna abubuwan da ke ciki."

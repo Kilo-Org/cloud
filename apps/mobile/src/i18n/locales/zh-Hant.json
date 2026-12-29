@@ -2054,7 +2054,9 @@
         "header": "標題",
         "question": "問題",
         "options": "選項"
-      }
+      },
+      "fileDiagnostics": "檔案診斷",
+      "diagnosticError": "錯誤"
     },
     "messageErrorBoundary": {
       "failedToRender": "無法顯示內容。"

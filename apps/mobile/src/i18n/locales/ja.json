@@ -2053,7 +2053,9 @@
         "header": "見出し",
         "question": "質問",
         "options": "選択肢"
-      }
+      },
+      "fileDiagnostics": "ファイル診断",
+      "diagnosticError": "エラー"
     },
     "messageErrorBoundary": {
       "failedToRender": "コンテンツを表示できませんでした。"

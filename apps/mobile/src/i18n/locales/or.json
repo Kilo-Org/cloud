@@ -2641,7 +2641,9 @@
         "header": "ଶୀର୍ଷକ",
         "question": "ପ୍ରଶ୍ନ",
         "options": "ବିକଳ୍ପ"
-      }
+      },
+      "fileDiagnostics": "ଫାଇଲ୍ ଡାଇଗ୍ନୋଷ୍ଟିକ୍ସ",
+      "diagnosticError": "ତ୍ରୁଟି"
     },
     "messageErrorBoundary": {
       "failedToRender": "ବିଷୟବସ୍ତୁ ଦେଖାଇ ହେଲା ନାହିଁ।"

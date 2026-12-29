@@ -2079,7 +2079,9 @@
         "header": "Başlık",
         "question": "Soru",
         "options": "Seçenekler"
-      }
+      },
+      "fileDiagnostics": "Dosya tanılamaları",
+      "diagnosticError": "Hata"
     },
     "messageErrorBoundary": {
       "failedToRender": "İçerik görüntülenemedi."

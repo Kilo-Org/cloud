@@ -2596,7 +2596,9 @@
         "header": "Isi okwu",
         "question": "Ajụjụ",
         "options": "Nhọrọ"
-      }
+      },
+      "fileDiagnostics": "Nnyocha faịlụ",
+      "diagnosticError": "Njehie"
     },
     "messageErrorBoundary": {
       "failedToRender": "Enweghị ike igosi ọdịnaya ahụ."

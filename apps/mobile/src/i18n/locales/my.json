@@ -2597,7 +2597,9 @@
         "header": "ခေါင်းစဉ်",
         "question": "မေးခွန်း",
         "options": "ရွေးချယ်စရာများ"
-      }
+      },
+      "fileDiagnostics": "ဖိုင်စစ်ဆေးတွေ့ရှိချက်များ",
+      "diagnosticError": "အမှား"
     },
     "messageErrorBoundary": {
       "failedToRender": "အကြောင်းအရာကို ပြသ၍မရပါ။"

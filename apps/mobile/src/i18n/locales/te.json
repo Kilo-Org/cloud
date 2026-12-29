@@ -2643,7 +2643,9 @@
         "header": "శీర్షిక",
         "question": "ప్రశ్న",
         "options": "ఎంపికలు"
-      }
+      },
+      "fileDiagnostics": "ఫైల్ డయాగ్నస్టిక్స్",
+      "diagnosticError": "లోపం"
     },
     "messageErrorBoundary": {
       "failedToRender": "విషయాన్ని చూపలేకపోయాము."

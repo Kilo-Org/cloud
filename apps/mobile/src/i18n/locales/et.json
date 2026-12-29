@@ -2641,7 +2641,9 @@
         "header": "Pealkiri",
         "question": "Küsimus",
         "options": "Valikud"
-      }
+      },
+      "fileDiagnostics": "Faili diagnostika",
+      "diagnosticError": "Viga"
     },
     "messageErrorBoundary": {
       "failedToRender": "Sisu kuvamine ebaõnnestus."

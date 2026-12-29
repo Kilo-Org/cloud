@@ -5575,7 +5575,19 @@
         "authHeaderRequired": "Rhowch enw’r pennawd.",
         "authSecretRequired": "Rhowch y gyfrinach a rennir.",
         "authSecretTooShort": "Defnyddiwch o leiaf 16 nod."
-      }
+      },
+      "filterA11y": "Hidlo sbardunau yn ôl statws",
+      "filteredEmptyActiveTitle": "Dim sbardunau gweithredol",
+      "filteredEmptyInactiveTitle": "Dim sbardunau anweithredol",
+      "showAllTriggers": "Dangos pob sbardun",
+      "filteredCount_zero": "{{displayFiltered}} o {{displayTotal}} sbardunau",
+      "filteredCount_one": "{{displayFiltered}} o {{displayTotal}} sbardun",
+      "filteredCount_two": "{{displayFiltered}} o {{displayTotal}} sbardunau",
+      "filteredCount_few": "{{displayFiltered}} o {{displayTotal}} sbardunau",
+      "filteredCount_many": "{{displayFiltered}} o {{displayTotal}} sbardunau",
+      "filteredCount_other": "{{displayFiltered}} o {{displayTotal}} sbardunau",
+      "filterActive": "Sbardunau gweithredol",
+      "filterInactive": "Sbardunau anweithredol"
     }
   },
   "sessionShare": {

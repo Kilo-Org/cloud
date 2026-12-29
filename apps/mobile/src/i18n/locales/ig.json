@@ -5117,7 +5117,14 @@
         "authHeaderRequired": "Tinye aha isi.",
         "authSecretRequired": "Tinye nzuzo nkekọrịta.",
         "authSecretTooShort": "Jiri opekata mpe mkpụrụedemede 16."
-      }
+      },
+      "filterA11y": "Nzacha ihe mkpalite site na ọnọdụ",
+      "filteredEmptyActiveTitle": "Enweghị ihe mkpalite na-arụ ọrụ",
+      "filteredEmptyInactiveTitle": "Enweghị ihe mkpalite anaghị arụ ọrụ",
+      "showAllTriggers": "Gosi ihe mkpalite niile",
+      "filteredCount_other": "{{displayFiltered}} n'ime {{displayTotal}} ihe mkpalite",
+      "filterActive": "Ihe mkpalite na-arụ ọrụ",
+      "filterInactive": "Ihe mkpalite na-arụghị ọrụ"
     }
   },
   "sessionShare": {

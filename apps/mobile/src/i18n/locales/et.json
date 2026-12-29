@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "Sisesta päise nimi.",
         "authSecretRequired": "Sisesta jagatud saladus.",
         "authSecretTooShort": "Kasuta vähemalt 16 tähemärki."
-      }
+      },
+      "filterA11y": "Filtreeri päästikuid oleku järgi",
+      "filteredEmptyActiveTitle": "Aktiivseid päästikuid pole",
+      "filteredEmptyInactiveTitle": "Mitteaktiivseid päästikuid pole",
+      "showAllTriggers": "Näita kõiki päästikuid",
+      "filteredCount_one": "{{displayFiltered}} / {{displayTotal}} päästik",
+      "filteredCount_other": "{{displayFiltered}} / {{displayTotal}} päästikut",
+      "filterActive": "Aktiivsed päästikud",
+      "filterInactive": "Mitteaktiivsed päästikud"
     }
   },
   "sessionShare": {

@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "Ilagay ang pangalan ng header.",
         "authSecretRequired": "Ilagay ang pinagsasaluhang sekreto.",
         "authSecretTooShort": "Gumamit ng hindi bababa sa 16 na karakter."
-      }
+      },
+      "filterA11y": "I-filter ang mga pampapagana ayon sa status",
+      "filteredEmptyActiveTitle": "Walang aktibong pampapagana",
+      "filteredEmptyInactiveTitle": "Walang hindi aktibong pampapagana",
+      "showAllTriggers": "Ipakita ang lahat ng pampapagana",
+      "filteredCount_one": "{{displayFiltered}} ng {{displayTotal}} pampapagana",
+      "filteredCount_other": "{{displayFiltered}} ng {{displayTotal}} mga pampapagana",
+      "filterActive": "Mga aktibong pampapagana",
+      "filterInactive": "Mga hindi aktibong pampapagana"
     }
   },
   "sessionShare": {

@@ -5293,7 +5293,16 @@
         "authHeaderRequired": "Ievadiet galvenes nosaukumu.",
         "authSecretRequired": "Ievadiet koplietoto noslēpumu.",
         "authSecretTooShort": "Izmantojiet vismaz 16 rakstzīmes."
-      }
+      },
+      "filterA11y": "Filtrēt trigerus pēc statusa",
+      "filteredEmptyActiveTitle": "Nav aktīvu trigeru",
+      "filteredEmptyInactiveTitle": "Nav neaktīvu trigeru",
+      "showAllTriggers": "Rādīt visus trigerus",
+      "filteredCount_zero": "{{displayFiltered}} no {{displayTotal}} trigeriem",
+      "filteredCount_one": "{{displayFiltered}} no {{displayTotal}} trigera",
+      "filteredCount_other": "{{displayFiltered}} no {{displayTotal}} trigeriem",
+      "filterActive": "Aktīvie trigeri",
+      "filterInactive": "Neaktīvie trigeri"
     }
   },
   "sessionShare": {

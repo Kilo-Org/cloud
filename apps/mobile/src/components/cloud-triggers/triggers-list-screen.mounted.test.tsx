@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one mounted suite covers the triggers list's filter states, counts, reset action, and existing row controls. */
 /**
  * The triggers list row: what it offers, and only when it can be used.
  *
@@ -8,10 +9,13 @@
  *
  * The row is two controls, not one: the switch owns its own touch and its own
  * accessible node, and the press beside it opens the trigger's detail screen.
+ *
+ * The list also filters rows by active state, shows a formatted filtered/total
+ * count, and offers a quiet reset action when triggers exist but none match.
  */
 
 import { createElement, type ElementType } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import { TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
@@ -21,40 +25,52 @@ import { renderWithProviders } from '@/test/render-with-providers';
 
 import { TriggersListScreen } from './triggers-list-screen';
 
-const rows = [
-  {
-    id: 'row-a',
-    triggerId: 'trigger-a',
-    targetType: 'cloud_agent' as const,
-    githubRepo: 'owner/repo',
-    kiloclawInstanceId: null,
-    isActive: true,
-    activationMode: 'webhook' as const,
-    cronExpression: null,
-    cronTimezone: null,
-    createdAt: '2026-01-01T00:00:00.000Z',
-    updatedAt: '2026-01-01T00:00:00.000Z',
-    inboundUrl: 'https://Inbound.example/trigger-a',
-    canEdit: true,
-    canEditReason: null,
-  },
-  {
-    id: 'row-b',
-    triggerId: 'trigger-b',
-    targetType: 'cloud_agent' as const,
-    githubRepo: null,
-    kiloclawInstanceId: null,
-    isActive: false,
-    activationMode: 'scheduled' as const,
-    cronExpression: '0 9 * * *',
-    cronTimezone: 'UTC',
-    createdAt: '2026-01-02T00:00:00.000Z',
-    updatedAt: '2026-01-02T00:00:00.000Z',
-    inboundUrl: 'https://Inbound.example/trigger-b',
-    canEdit: false,
-    canEditReason: 'creator_run' as const,
-  },
-];
+const fixture = vi.hoisted(() => {
+  const rows = [
+    {
+      id: 'row-a',
+      triggerId: 'trigger-a',
+      targetType: 'cloud_agent' as const,
+      githubRepo: 'owner/repo',
+      kiloclawInstanceId: null,
+      isActive: true,
+      activationMode: 'webhook' as const,
+      cronExpression: null,
+      cronTimezone: null,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      inboundUrl: 'https://Inbound.example/trigger-a',
+      canEdit: true,
+      canEditReason: null,
+    },
+    {
+      id: 'row-b',
+      triggerId: 'trigger-b',
+      targetType: 'cloud_agent' as const,
+      githubRepo: null,
+      kiloclawInstanceId: null,
+      isActive: false,
+      activationMode: 'scheduled' as const,
+      cronExpression: '0 9 * * *',
+      cronTimezone: 'UTC',
+      createdAt: '2026-01-02T00:00:00.000Z',
+      updatedAt: '2026-01-02T00:00:00.000Z',
+      inboundUrl: 'https://Inbound.example/trigger-b',
+      canEdit: false,
+      canEditReason: 'creator_run' as const,
+    },
+  ];
+  return {
+    rows,
+    list: {
+      isPending: false,
+      isError: false,
+      isFetching: false,
+      data: rows as typeof rows,
+      refetch: vi.fn(),
+    },
+  };
+});
 
 const copyWebhookUrl = vi.hoisted(() => vi.fn());
 const router = vi.hoisted(() => ({ push: vi.fn() }));
@@ -90,13 +106,7 @@ vi.mock('@/lib/hooks/use-organization-queries', () => ({
 }));
 vi.mock('@/lib/cloud-triggers/copy-webhook-url', () => ({ copyWebhookUrl }));
 vi.mock('@/lib/cloud-triggers/use-cloud-triggers', () => ({
-  useCloudTriggers: () => ({
-    isPending: false,
-    isError: false,
-    isFetching: false,
-    data: rows,
-    refetch: vi.fn(),
-  }),
+  useCloudTriggers: () => fixture.list,
   useTriggerMutations: () => ({
     setActive,
   }),
@@ -117,12 +127,14 @@ vi.mock('@/components/ui/icons', () => ({
   Check: 'Check',
   Copy: 'Copy',
   Plus: 'Plus',
+  RotateCcw: 'RotateCcw',
   Workflow: 'Workflow',
 }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/switch', () => ({ Switch: 'Switch' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/section', () => ({ Section: 'Section' }));
+vi.mock('@/components/ui/segmented-control', () => ({ SegmentedControl: 'SegmentedControl' }));
 vi.mock('@/components/ui/row-group', () => ({ RowGroup: 'RowGroup' }));
 vi.mock('@/components/ui/row-skeleton', () => ({ RowSkeleton: 'RowSkeleton' }));
 vi.mock('@/components/ui/icon-tile', () => ({ IconTile: 'IconTile' }));
@@ -136,6 +148,8 @@ vi.mock('@/lib/narrow-layout', () => ({ isNarrowLayout: () => false }));
 const SWITCH = 'Switch' as ElementType;
 const PRESSABLE = 'Pressable' as ElementType;
 const TEXT = 'Text' as ElementType;
+const SEGMENTED = 'SegmentedControl' as ElementType;
+const EMPTY_STATE = 'EmptyState' as ElementType;
 
 let renderer: ReactTestRenderer | undefined = undefined;
 
@@ -144,6 +158,35 @@ async function mount(): Promise<ReactTestRenderer['root']> {
   renderer = view.renderer;
   return view.renderer.root;
 }
+
+function textValues(root: ReactTestRenderer['root']): unknown[] {
+  return root.findAll(node => Object.is(node.type, TEXT)).map(node => node.props.children);
+}
+
+function rowLabels(root: ReactTestRenderer['root']): string[] {
+  return root
+    .findAll(
+      node =>
+        Object.is(node.type, PRESSABLE) &&
+        /^trigger-[ab]$/.test(String(node.props.accessibilityLabel ?? ''))
+    )
+    .map(node => node.props.accessibilityLabel as string);
+}
+
+function selectFilter(root: ReactTestRenderer['root'], value: 'all' | 'active' | 'inactive') {
+  const control = root.findByType(SEGMENTED);
+  act(() => {
+    (control.props.onChange as (next: 'all' | 'active' | 'inactive') => void)(value);
+  });
+}
+
+beforeEach(() => {
+  fixture.list.isPending = false;
+  fixture.list.isError = false;
+  fixture.list.isFetching = false;
+  fixture.list.data = fixture.rows;
+  fixture.list.refetch.mockClear();
+});
 
 afterEach(() => {
   act(() => renderer?.unmount());
@@ -156,8 +199,7 @@ afterEach(() => {
 describe('TriggersListScreen rows', () => {
   it('shows the inbound URL and its copy control for a webhook trigger only', async () => {
     const root = await mount();
-    const texts = root.findAll(node => Object.is(node.type, TEXT));
-    const shown = texts.map(node => node.props.children);
+    const shown = textValues(root);
 
     expect(shown).toContain('https://Inbound.example/trigger-a');
     expect(shown).not.toContain('https://Inbound.example/trigger-b');
@@ -269,5 +311,113 @@ describe('TriggersListScreen rows', () => {
       (first.props.onValueChange as (next: boolean) => void)(false);
     });
     expect(setActive.mutate).toHaveBeenCalledWith({ triggerId: 'trigger-a', isActive: false });
+  });
+});
+
+describe('TriggersListScreen status filter', () => {
+  it('defaults to All and shows the status tabs and formatted count', async () => {
+    const root = await mount();
+    const control = root.findByType(SEGMENTED);
+
+    expect(control.props.semantics).toBe('tabs');
+    expect(control.props.value).toBe('all');
+    expect(control.props.options).toEqual([
+      { value: 'all', label: i18n.t('common.all'), testID: 'triggers-filter-all' },
+      {
+        value: 'active',
+        label: i18n.t('cloudAgent.triggers.filterActive'),
+        testID: 'triggers-filter-active',
+      },
+      {
+        value: 'inactive',
+        label: i18n.t('cloudAgent.triggers.filterInactive'),
+        testID: 'triggers-filter-inactive',
+      },
+    ]);
+    expect(rowLabels(root)).toEqual(['trigger-a', 'trigger-b']);
+    expect(textValues(root)).toContain('2 of 2 triggers');
+  });
+
+  it('filters active and inactive rows and updates the filtered count', async () => {
+    const root = await mount();
+
+    selectFilter(root, 'active');
+    expect(rowLabels(root)).toEqual(['trigger-a']);
+    expect(textValues(root)).toContain('1 of 2 triggers');
+
+    selectFilter(root, 'inactive');
+    expect(rowLabels(root)).toEqual(['trigger-b']);
+    expect(textValues(root)).toContain('1 of 2 triggers');
+
+    selectFilter(root, 'all');
+    expect(rowLabels(root)).toEqual(['trigger-a', 'trigger-b']);
+    expect(textValues(root)).toContain('2 of 2 triggers');
+  });
+
+  it('shows a filtered-empty state and resets the filter to All', async () => {
+    fixture.list.data = fixture.rows.filter(trigger => trigger.isActive);
+    const root = await mount();
+
+    selectFilter(root, 'inactive');
+
+    expect(rowLabels(root)).toEqual([]);
+    expect(textValues(root)).toContain('0 of 1 trigger');
+    const empty = root.findByType(EMPTY_STATE);
+    expect(empty.props.placement).toBe('top');
+    expect(empty.props.title).toBe(i18n.t('cloudAgent.triggers.filteredEmptyInactiveTitle'));
+    expect(empty.props.description).toBeUndefined();
+    const action = empty.props.action as { props: Record<string, unknown> };
+    expect(action.props.label).toBe(i18n.t('cloudAgent.triggers.showAllTriggers'));
+    expect(action.props.emphasis).toBe('quiet');
+    expect(action.props.testID).toBe('triggers-filter-reset');
+    expect(action.props.icon).toBe('RotateCcw');
+
+    act(() => {
+      (action.props.onPress as () => void)();
+    });
+
+    expect(root.findByType(SEGMENTED).props.value).toBe('all');
+    expect(rowLabels(root)).toEqual(['trigger-a']);
+    expect(root.findAllByType(EMPTY_STATE)).toEqual([]);
+  });
+
+  it('names the active filtered-empty state specifically', async () => {
+    fixture.list.data = fixture.rows.filter(trigger => !trigger.isActive);
+    const root = await mount();
+
+    selectFilter(root, 'active');
+
+    const empty = root.findByType(EMPTY_STATE);
+    expect(empty.props.title).toBe(i18n.t('cloudAgent.triggers.filteredEmptyActiveTitle'));
+    expect(empty.props.description).toBeUndefined();
+  });
+
+  it.each([
+    [
+      'loading',
+      () => {
+        fixture.list.isPending = true;
+        fixture.list.data = [];
+      },
+    ],
+    [
+      'error',
+      () => {
+        fixture.list.isError = true;
+        fixture.list.isFetching = true;
+      },
+    ],
+    [
+      'true empty',
+      () => {
+        fixture.list.data = [];
+      },
+    ],
+  ] as const)('hides the filter controls in the %s state', async (_name, arrange) => {
+    arrange();
+    const root = await mount();
+
+    expect(root.findAllByType(SEGMENTED)).toEqual([]);
+    expect(textValues(root).some(text => /^\d+ of \d+ trigger/.test(String(text)))).toBe(false);
   });
 });

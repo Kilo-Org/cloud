@@ -5116,7 +5116,14 @@
         "authHeaderRequired": "ປ້ອນຊື່ຫົວຂໍ້.",
         "authSecretRequired": "ປ້ອນຄວາມລັບທີ່ແບ່ງປັນ.",
         "authSecretTooShort": "ໃຊ້ຢ່າງໜ້ອຍ 16 ຕົວອັກສອນ."
-      }
+      },
+      "filterA11y": "ກັ່ນຕອງຕົວກະຕຸ້ນຕາມສະຖານະ",
+      "filterActive": "ຕົວກະຕຸ້ນທີ່ເປີດໃຊ້ງານ",
+      "filterInactive": "ຕົວກະຕຸ້ນທີ່ປິດໃຊ້ງານ",
+      "filteredEmptyActiveTitle": "ບໍ່ມີຕົວກະຕຸ້ນທີ່ເປີດໃຊ້ງານ",
+      "filteredEmptyInactiveTitle": "ບໍ່ມີຕົວກະຕຸ້ນທີ່ປິດໃຊ້ງານ",
+      "showAllTriggers": "ສະແດງຕົວກະຕຸ້ນທັງໝົດ",
+      "filteredCount_other": "{{displayFiltered}} ຈາກ {{displayTotal}} ຕົວກະຕຸ້ນ"
     }
   },
   "sessionShare": {

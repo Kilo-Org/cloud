@@ -5293,7 +5293,16 @@
         "authHeaderRequired": "Unesite naziv zaglavlja.",
         "authSecretRequired": "Unesite zajedničku tajnu.",
         "authSecretTooShort": "Koristite najmanje 16 znakova."
-      }
+      },
+      "filterA11y": "Filtriraj okidače po statusu",
+      "filterActive": "Aktivni okidači",
+      "filterInactive": "Neaktivni okidači",
+      "filteredEmptyActiveTitle": "Nema aktivnih okidača",
+      "filteredEmptyInactiveTitle": "Nema neaktivnih okidača",
+      "showAllTriggers": "Prikaži sve okidače",
+      "filteredCount_one": "{{displayFiltered}} od {{displayTotal}} okidača",
+      "filteredCount_few": "{{displayFiltered}} od {{displayTotal}} okidača",
+      "filteredCount_other": "{{displayFiltered}} od {{displayTotal}} okidača"
     }
   },
   "sessionShare": {

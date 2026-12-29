@@ -5110,7 +5110,14 @@
         "authHeaderRequired": "헤더 이름을 입력하세요.",
         "authSecretRequired": "공유 시크릿을 입력하세요.",
         "authSecretTooShort": "16자 이상 사용하세요."
-      }
+      },
+      "filterA11y": "상태별 트리거 필터링",
+      "filteredEmptyActiveTitle": "활성 트리거 없음",
+      "filteredEmptyInactiveTitle": "비활성 트리거 없음",
+      "showAllTriggers": "모든 트리거 표시",
+      "filteredCount_other": "트리거 {{displayTotal}}개 중 {{displayFiltered}}개",
+      "filterActive": "활성 트리거",
+      "filterInactive": "비활성 트리거"
     }
   },
   "sessionShare": {

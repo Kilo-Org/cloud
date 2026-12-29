@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "Geli magaca madaxa.",
         "authSecretRequired": "Geli sirta la wadaago.",
         "authSecretTooShort": "Isticmaal ugu yaraan 16 xaraf."
-      }
+      },
+      "filterA11y": "Kiciyeyaal ku shaandhee xaaladda",
+      "filteredEmptyActiveTitle": "Kiciyeyaal firfircoon ma jiraan",
+      "filteredEmptyInactiveTitle": "Kiciyeyaal aan firfircoonayn ma jiraan",
+      "showAllTriggers": "Muuji dhammaan kiciyeyaal",
+      "filteredCount_one": "{{displayFiltered}} ka mid ah {{displayTotal}} kiciye",
+      "filteredCount_other": "{{displayFiltered}} ka mid ah {{displayTotal}} kiciyeyaal",
+      "filterActive": "Kiciyeyaal firfircoon",
+      "filterInactive": "Kiciyeyaal aan firfircoonayn"
     }
   },
   "sessionShare": {

@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "Εισαγάγετε το όνομα κεφαλίδας.",
         "authSecretRequired": "Εισαγάγετε το κοινόχρηστο μυστικό.",
         "authSecretTooShort": "Χρησιμοποιήστε τουλάχιστον 16 χαρακτήρες."
-      }
+      },
+      "filterA11y": "Φιλτράρισμα εναυσμάτων ανά κατάσταση",
+      "filterActive": "Ενεργά εναύσματα",
+      "filterInactive": "Ανενεργά εναύσματα",
+      "filteredEmptyActiveTitle": "Δεν υπάρχουν ενεργά εναύσματα",
+      "filteredEmptyInactiveTitle": "Δεν υπάρχουν ανενεργά εναύσματα",
+      "showAllTriggers": "Εμφάνιση όλων των εναυσμάτων",
+      "filteredCount_one": "{{displayFiltered}} από {{displayTotal}} έναυσμα",
+      "filteredCount_other": "{{displayFiltered}} από {{displayTotal}} εναύσματα"
     }
   },
   "sessionShare": {

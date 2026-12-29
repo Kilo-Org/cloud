@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "हेडर नाव प्रविष्ट करा.",
         "authSecretRequired": "सामायिक सीक्रेट प्रविष्ट करा.",
         "authSecretTooShort": "कमीत कमी 16 अक्षरे वापरा."
-      }
+      },
+      "filterA11y": "स्थितीनुसार ट्रिगर फिल्टर करा",
+      "filteredEmptyActiveTitle": "सक्रिय ट्रिगर नाहीत",
+      "filteredEmptyInactiveTitle": "निष्क्रिय ट्रिगर नाहीत",
+      "showAllTriggers": "सर्व ट्रिगर दाखवा",
+      "filteredCount_one": "{{displayTotal}} पैकी {{displayFiltered}} ट्रिगर",
+      "filteredCount_other": "{{displayTotal}} पैकी {{displayFiltered}} ट्रिगर",
+      "filterActive": "सक्रिय ट्रिगर",
+      "filterInactive": "निष्क्रिय ट्रिगर"
     }
   },
   "sessionShare": {

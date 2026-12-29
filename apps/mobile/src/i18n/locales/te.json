@@ -5201,7 +5201,15 @@
         "authHeaderRequired": "హెడర్ పేరు నమోదు చేయండి.",
         "authSecretRequired": "షేర్డ్ సీక్రెట్ నమోదు చేయండి.",
         "authSecretTooShort": "కనీసం 16 అక్షరాలు ఉపయోగించండి."
-      }
+      },
+      "filterA11y": "స్థితి ప్రకారం ట్రిగ్గర్లను ఫిల్టర్ చేయండి",
+      "filteredEmptyActiveTitle": "క్రియాశీల ట్రిగ్గర్లు లేవు",
+      "filteredEmptyInactiveTitle": "నిష్క్రియ ట్రిగ్గర్లు లేవు",
+      "showAllTriggers": "అన్ని ట్రిగ్గర్లను చూపించండి",
+      "filteredCount_one": "{{displayTotal}} ట్రిగ్గర్‌లో {{displayFiltered}}",
+      "filteredCount_other": "{{displayTotal}} ట్రిగ్గర్లలో {{displayFiltered}}",
+      "filterActive": "క్రియాశీల ట్రిగ్గర్లు",
+      "filterInactive": "నిష్క్రియ ట్రిగ్గర్లు"
     }
   },
   "sessionShare": {

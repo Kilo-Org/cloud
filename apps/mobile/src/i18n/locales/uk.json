@@ -5387,7 +5387,17 @@
         "authHeaderRequired": "Введіть назву заголовка.",
         "authSecretRequired": "Введіть спільний секрет.",
         "authSecretTooShort": "Використовуйте щонайменше 16 символів."
-      }
+      },
+      "filterA11y": "Фільтрувати тригери за статусом",
+      "filterActive": "Активні тригери",
+      "filterInactive": "Неактивні тригери",
+      "filteredEmptyActiveTitle": "Немає активних тригерів",
+      "filteredEmptyInactiveTitle": "Немає неактивних тригерів",
+      "showAllTriggers": "Показати всі тригери",
+      "filteredCount_one": "{{displayFiltered}} з {{displayTotal}} тригера",
+      "filteredCount_few": "{{displayFiltered}} з {{displayTotal}} тригерів",
+      "filteredCount_many": "{{displayFiltered}} з {{displayTotal}} тригерів",
+      "filteredCount_other": "{{displayFiltered}} з {{displayTotal}} тригера"
     }
   },
   "sessionShare": {

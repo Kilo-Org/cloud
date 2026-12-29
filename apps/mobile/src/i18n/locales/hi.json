@@ -5200,7 +5200,15 @@
         "authHeaderRequired": "हेडर का नाम दर्ज करें।",
         "authSecretRequired": "साझा सीक्रेट दर्ज करें।",
         "authSecretTooShort": "कम से कम 16 अक्षर उपयोग करें।"
-      }
+      },
+      "filterA11y": "स्थिति के अनुसार ट्रिगर फ़िल्टर करें",
+      "filteredEmptyActiveTitle": "कोई सक्रिय ट्रिगर नहीं",
+      "filteredEmptyInactiveTitle": "कोई निष्क्रिय ट्रिगर नहीं",
+      "showAllTriggers": "सभी ट्रिगर दिखाएँ",
+      "filteredCount_one": "{{displayTotal}} में से {{displayFiltered}} ट्रिगर",
+      "filteredCount_other": "{{displayTotal}} में से {{displayFiltered}} ट्रिगर",
+      "filterActive": "सक्रिय ट्रिगर",
+      "filterInactive": "निष्क्रिय ट्रिगर"
     }
   },
   "sessionShare": {

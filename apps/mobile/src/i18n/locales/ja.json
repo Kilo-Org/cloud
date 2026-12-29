@@ -5112,7 +5112,14 @@
         "authHeaderRequired": "ヘッダー名を入力してください。",
         "authSecretRequired": "共有シークレットを入力してください。",
         "authSecretTooShort": "16文字以上使用してください。"
-      }
+      },
+      "filterA11y": "ステータスでトリガーを絞り込む",
+      "filteredEmptyActiveTitle": "有効なトリガーはありません",
+      "filteredEmptyInactiveTitle": "無効なトリガーはありません",
+      "showAllTriggers": "すべてのトリガーを表示",
+      "filteredCount_other": "{{displayTotal}}件中{{displayFiltered}}件のトリガー",
+      "filterActive": "有効なトリガー",
+      "filterInactive": "無効なトリガー"
     }
   },
   "sessionShare": {

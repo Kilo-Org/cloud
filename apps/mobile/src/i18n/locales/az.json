@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "Başlıq adını daxil edin.",
         "authSecretRequired": "Ortaq sirri daxil edin.",
         "authSecretTooShort": "Ən azı 16 simvol istifadə edin."
-      }
+      },
+      "filterA11y": "Tətikləyiciləri statusa görə filtrlə",
+      "filteredEmptyActiveTitle": "Aktiv tətikləyici yoxdur",
+      "filteredEmptyInactiveTitle": "Qeyri-aktiv tətikləyici yoxdur",
+      "showAllTriggers": "Bütün tətikləyiciləri göstər",
+      "filteredCount_one": "{{displayTotal}} tətikləyicidən {{displayFiltered}}",
+      "filteredCount_other": "{{displayTotal}} tətikləyicidən {{displayFiltered}}",
+      "filterActive": "Aktiv tətikləyicilər",
+      "filterInactive": "Qeyri-aktiv tətikləyicilər"
     }
   },
   "sessionShare": {

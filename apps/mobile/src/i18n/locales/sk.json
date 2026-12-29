@@ -5387,7 +5387,17 @@
         "authHeaderRequired": "Zadajte názov hlavičky.",
         "authSecretRequired": "Zadajte zdieľané tajomstvo.",
         "authSecretTooShort": "Použite aspoň 16 znakov."
-      }
+      },
+      "filterA11y": "Filtrovať spúšťače podľa stavu",
+      "filteredEmptyActiveTitle": "Žiadne aktívne spúšťače",
+      "filteredEmptyInactiveTitle": "Žiadne neaktívne spúšťače",
+      "showAllTriggers": "Zobraziť všetky spúšťače",
+      "filteredCount_one": "{{displayFiltered}} z {{displayTotal}} spúšťača",
+      "filteredCount_few": "{{displayFiltered}} z {{displayTotal}} spúšťačov",
+      "filteredCount_many": "{{displayFiltered}} z {{displayTotal}} spúšťačov",
+      "filteredCount_other": "{{displayFiltered}} z {{displayTotal}} spúšťačov",
+      "filterActive": "Aktívne spúšťače",
+      "filterInactive": "Neaktívne spúšťače"
     }
   },
   "sessionShare": {

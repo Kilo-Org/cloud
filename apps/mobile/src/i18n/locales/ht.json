@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "Antre non antèt la.",
         "authSecretRequired": "Antre sekrè pataje a.",
         "authSecretTooShort": "Sèvi ak omwen 16 karaktè."
-      }
+      },
+      "filterA11y": "Filtre deklanchè yo pa estati",
+      "filteredEmptyActiveTitle": "Pa gen deklanchè aktif",
+      "filteredEmptyInactiveTitle": "Pa gen deklanchè inaktif",
+      "showAllTriggers": "Montre tout deklanchè yo",
+      "filteredCount_one": "{{displayFiltered}} sou {{displayTotal}} deklanchè",
+      "filteredCount_other": "{{displayFiltered}} sou {{displayTotal}} deklanchè",
+      "filterActive": "Deklanchè aktif",
+      "filterInactive": "Deklanchè inaktif"
     }
   },
   "sessionShare": {

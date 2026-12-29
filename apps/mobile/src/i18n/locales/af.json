@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "Voer die opskrifnaam in.",
         "authSecretRequired": "Voer die gedeelde geheim in.",
         "authSecretTooShort": "Gebruik minstens 16 karakters."
-      }
+      },
+      "filterA11y": "Filtreer snellers volgens status",
+      "filteredEmptyActiveTitle": "Geen aktiewe snellers nie",
+      "filteredEmptyInactiveTitle": "Geen onaktiewe snellers nie",
+      "showAllTriggers": "Wys alle snellers",
+      "filteredCount_one": "{{displayFiltered}} van {{displayTotal}} sneller",
+      "filteredCount_other": "{{displayFiltered}} van {{displayTotal}} snellers",
+      "filterActive": "Aktiewe snellers",
+      "filterInactive": "Onaktiewe snellers"
     }
   },
   "sessionShare": {

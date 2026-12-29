@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "ഹെഡർ നാമം നൽകുക.",
         "authSecretRequired": "പങ്കിട്ട രഹസ്യം നൽകുക.",
         "authSecretTooShort": "കുറഞ്ഞത് 16 പ്രതീകങ്ങൾ ഉപയോഗിക്കുക."
-      }
+      },
+      "filterA11y": "നില അനുസരിച്ച് ട്രിഗറുകൾ ഫിൽട്ടർ ചെയ്യുക",
+      "filteredEmptyActiveTitle": "സജീവമായ ട്രിഗറുകളില്ല",
+      "filteredEmptyInactiveTitle": "നിഷ്ക്രിയമായ ട്രിഗറുകളില്ല",
+      "showAllTriggers": "എല്ലാ ട്രിഗറുകളും കാണിക്കുക",
+      "filteredCount_one": "{{displayTotal}}-ൽ {{displayFiltered}} ട്രിഗർ",
+      "filteredCount_other": "{{displayTotal}}-ൽ {{displayFiltered}} ട്രിഗറുകൾ",
+      "filterActive": "സജീവ ട്രിഗറുകൾ",
+      "filterInactive": "നിഷ്ക്രിയ ട്രിഗറുകൾ"
     }
   },
   "sessionShare": {

@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "Ampidiro ny anaran'ny lohateny.",
         "authSecretRequired": "Ampidiro ny tsiambaratelo zaraina.",
         "authSecretTooShort": "Mampiasà farafahakeliny 16 tarehintsoratra."
-      }
+      },
+      "filterA11y": "Sivano ny fanentanana araka ny sata",
+      "filteredEmptyActiveTitle": "Tsy misy fanentanana mavitrika",
+      "filteredEmptyInactiveTitle": "Tsy misy fanentanana tsy mavitrika",
+      "showAllTriggers": "Asehoy ny fanentanana rehetra",
+      "filteredCount_one": "{{displayFiltered}} amin'ny {{displayTotal}} fanentanana",
+      "filteredCount_other": "{{displayFiltered}} amin'ny {{displayTotal}} fanentanana",
+      "filterActive": "Fanentanana mavitrika",
+      "filterInactive": "Fanentanana tsy mavitrika"
     }
   },
   "sessionShare": {

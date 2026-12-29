@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "Indtast headernavnet.",
         "authSecretRequired": "Indtast den delte hemmelighed.",
         "authSecretTooShort": "Brug mindst 16 tegn."
-      }
+      },
+      "filterA11y": "Filtrer udløsere efter status",
+      "filteredEmptyActiveTitle": "Ingen aktive udløsere",
+      "filteredEmptyInactiveTitle": "Ingen inaktive udløsere",
+      "showAllTriggers": "Vis alle udløsere",
+      "filteredCount_one": "{{displayFiltered}} af {{displayTotal}} udløser",
+      "filteredCount_other": "{{displayFiltered}} af {{displayTotal}} udløsere",
+      "filterActive": "Aktive udløsere",
+      "filterInactive": "Inaktive udløsere"
     }
   },
   "sessionShare": {

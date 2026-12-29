@@ -5575,7 +5575,19 @@
         "authHeaderRequired": "أدخل اسم الترويسة.",
         "authSecretRequired": "أدخل السر المشترك.",
         "authSecretTooShort": "استخدم 16 حرفاً على الأقل."
-      }
+      },
+      "filterA11y": "تصفية المشغلات حسب الحالة",
+      "filteredEmptyActiveTitle": "لا توجد مشغلات نشطة",
+      "filteredEmptyInactiveTitle": "لا توجد مشغلات غير نشطة",
+      "showAllTriggers": "عرض جميع المشغلات",
+      "filteredCount_zero": "{{displayFiltered}} من {{displayTotal}} مشغلات",
+      "filteredCount_one": "{{displayFiltered}} من {{displayTotal}} مشغّل",
+      "filteredCount_two": "{{displayFiltered}} من {{displayTotal}} مشغّلين",
+      "filteredCount_few": "{{displayFiltered}} من {{displayTotal}} مشغلات",
+      "filteredCount_many": "{{displayFiltered}} من {{displayTotal}} مشغّلاً",
+      "filteredCount_other": "{{displayFiltered}} من {{displayTotal}} مشغّل",
+      "filterActive": "المشغلات النشطة",
+      "filterInactive": "المشغلات غير النشطة"
     }
   },
   "sessionShare": {

@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "Vendos emrin e kokës.",
         "authSecretRequired": "Vendos sekretin e përbashkët.",
         "authSecretTooShort": "Përdor të paktën 16 karaktere."
-      }
+      },
+      "filterA11y": "Filtro shkaktarët sipas statusit",
+      "filterActive": "Shkaktarë aktivë",
+      "filterInactive": "Shkaktarë joaktivë",
+      "filteredEmptyActiveTitle": "Nuk ka shkaktarë aktivë",
+      "filteredEmptyInactiveTitle": "Nuk ka shkaktarë joaktivë",
+      "showAllTriggers": "Shfaq të gjithë shkaktarët",
+      "filteredCount_one": "{{displayFiltered}} nga {{displayTotal}} shkaktar",
+      "filteredCount_other": "{{displayFiltered}} nga {{displayTotal}} shkaktarë"
     }
   },
   "sessionShare": {

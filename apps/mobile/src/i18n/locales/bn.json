@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "হেডারের নাম লিখুন।",
         "authSecretRequired": "শেয়ারড সিক্রেট লিখুন।",
         "authSecretTooShort": "কমপক্ষে ১৬ অক্ষর ব্যবহার করুন।"
-      }
+      },
+      "filterA11y": "স্ট্যাটাস অনুযায়ী ট্রিগার ফিল্টার করুন",
+      "filteredEmptyActiveTitle": "কোনো সক্রিয় ট্রিগার নেই",
+      "filteredEmptyInactiveTitle": "কোনো নিষ্ক্রিয় ট্রিগার নেই",
+      "showAllTriggers": "সব ট্রিগার দেখান",
+      "filteredCount_one": "মোট {{displayTotal}}টির মধ্যে {{displayFiltered}}টি ট্রিগার",
+      "filteredCount_other": "মোট {{displayTotal}}টির মধ্যে {{displayFiltered}}টি ট্রিগার",
+      "filterActive": "সক্রিয় ট্রিগার",
+      "filterInactive": "নিষ্ক্রিয় ট্রিগার"
     }
   },
   "sessionShare": {

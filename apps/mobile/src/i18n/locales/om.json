@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "Maqaa sararaa galchi.",
         "authSecretRequired": "Iccitii waliif qoodame galchi.",
         "authSecretTooShort": "Yoo xiqqaate mallattoo 16 fayyadami."
-      }
+      },
+      "filterA11y": "Kakaawwan haala isaaniitiin filtarii",
+      "filteredEmptyActiveTitle": "Kakaawwan socho'aa hin jiran",
+      "filteredEmptyInactiveTitle": "Kakaawwan dhaabatan hin jiran",
+      "showAllTriggers": "Kakaawwan hunda agarsiisi",
+      "filteredCount_one": "{{displayTotal}} kakaawwaa keessaa {{displayFiltered}}",
+      "filteredCount_other": "{{displayTotal}} kakaawwaa keessaa {{displayFiltered}}",
+      "filterActive": "Kakaawwan hojii irra jiran",
+      "filterInactive": "Kakaawwan hojii irra hin jirre"
     }
   },
   "sessionShare": {

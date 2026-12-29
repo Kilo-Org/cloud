@@ -5293,7 +5293,16 @@
         "authHeaderRequired": "Saisissez le nom de l’en-tête.",
         "authSecretRequired": "Saisissez le secret partagé.",
         "authSecretTooShort": "Utilisez au moins 16 caractères."
-      }
+      },
+      "filterA11y": "Filtrer les déclencheurs par statut",
+      "filterActive": "Déclencheurs actifs",
+      "filterInactive": "Déclencheurs inactifs",
+      "filteredEmptyActiveTitle": "Aucun déclencheur actif",
+      "filteredEmptyInactiveTitle": "Aucun déclencheur inactif",
+      "showAllTriggers": "Afficher tous les déclencheurs",
+      "filteredCount_one": "{{displayFiltered}} sur {{displayTotal}} déclencheur",
+      "filteredCount_many": "{{displayFiltered}} sur {{displayTotal}} déclencheurs",
+      "filteredCount_other": "{{displayFiltered}} sur {{displayTotal}} déclencheurs"
     }
   },
   "sessionShare": {

@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "Sláðu inn heiti hauss.",
         "authSecretRequired": "Sláðu inn sameiginlega leyndarmálið.",
         "authSecretTooShort": "Notaðu að minnsta kosti 16 stafi."
-      }
+      },
+      "filterA11y": "Sía kveikjur eftir stöðu",
+      "filterActive": "Virkar kveikjur",
+      "filterInactive": "Óvirkar kveikjur",
+      "filteredEmptyActiveTitle": "Engar virkar kveikjur",
+      "filteredEmptyInactiveTitle": "Engar óvirkar kveikjur",
+      "showAllTriggers": "Sýna allar kveikjur",
+      "filteredCount_one": "{{displayFiltered}} af {{displayTotal}} kveikju",
+      "filteredCount_other": "{{displayFiltered}} af {{displayTotal}} kveikjum"
     }
   },
   "sessionShare": {

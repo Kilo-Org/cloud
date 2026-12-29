@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "Weka jina la kichwa.",
         "authSecretRequired": "Weka siri inayoshirikiwa.",
         "authSecretTooShort": "Tumia angalau herufi 16."
-      }
+      },
+      "filterA11y": "Chuja vichocheo kwa hali",
+      "filteredEmptyActiveTitle": "Hakuna vichocheo vinavyotumika",
+      "filteredEmptyInactiveTitle": "Hakuna vichocheo visivyotumika",
+      "showAllTriggers": "Onyesha vichocheo vyote",
+      "filteredCount_one": "{{displayFiltered}} kati ya {{displayTotal}} kichocheo",
+      "filteredCount_other": "{{displayFiltered}} kati ya {{displayTotal}} vichocheo",
+      "filterActive": "Vichocheo vinavyofanya kazi",
+      "filterInactive": "Vichocheo visivyofanya kazi"
     }
   },
   "sessionShare": {

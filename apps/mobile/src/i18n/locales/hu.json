@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "Adja meg a fejléc nevét.",
         "authSecretRequired": "Adja meg a megosztott titkot.",
         "authSecretTooShort": "Használjon legalább 16 karaktert."
-      }
+      },
+      "filterA11y": "Triggerek szűrése állapot szerint",
+      "filteredEmptyActiveTitle": "Nincsenek aktív triggerek",
+      "filteredEmptyInactiveTitle": "Nincsenek inaktív triggerek",
+      "showAllTriggers": "Az összes trigger megjelenítése",
+      "filteredCount_one": "{{displayFiltered}} / {{displayTotal}} trigger",
+      "filteredCount_other": "{{displayFiltered}} / {{displayTotal}} trigger",
+      "filterActive": "Aktív triggerek",
+      "filterInactive": "Inaktív triggerek"
     }
   },
   "sessionShare": {

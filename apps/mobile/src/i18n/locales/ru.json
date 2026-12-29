@@ -5387,7 +5387,17 @@
         "authHeaderRequired": "Введите имя заголовка.",
         "authSecretRequired": "Введите общий секрет.",
         "authSecretTooShort": "Используйте не менее 16 символов."
-      }
+      },
+      "filterA11y": "Фильтр триггеров по статусу",
+      "filterActive": "Активные триггеры",
+      "filterInactive": "Неактивные триггеры",
+      "filteredEmptyActiveTitle": "Нет активных триггеров",
+      "filteredEmptyInactiveTitle": "Нет неактивных триггеров",
+      "showAllTriggers": "Показать все триггеры",
+      "filteredCount_one": "{{displayFiltered}} из {{displayTotal}} триггера",
+      "filteredCount_few": "{{displayFiltered}} из {{displayTotal}} триггеров",
+      "filteredCount_many": "{{displayFiltered}} из {{displayTotal}} триггеров",
+      "filteredCount_other": "{{displayFiltered}} из {{displayTotal}} триггера"
     }
   },
   "sessionShare": {

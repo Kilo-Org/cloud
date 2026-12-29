@@ -5113,7 +5113,14 @@
         "authHeaderRequired": "กรอกชื่อเฮดเดอร์",
         "authSecretRequired": "กรอกความลับที่ใช้ร่วมกัน",
         "authSecretTooShort": "ใช้อักขระอย่างน้อย 16 ตัว"
-      }
+      },
+      "filterA11y": "กรองทริกเกอร์ตามสถานะ",
+      "filteredEmptyActiveTitle": "ไม่มีทริกเกอร์ที่ใช้งานอยู่",
+      "filteredEmptyInactiveTitle": "ไม่มีทริกเกอร์ที่ไม่ใช้งาน",
+      "showAllTriggers": "แสดงทริกเกอร์ทั้งหมด",
+      "filteredCount_other": "{{displayFiltered}} จาก {{displayTotal}} ทริกเกอร์",
+      "filterActive": "ทริกเกอร์ที่ใช้งานอยู่",
+      "filterInactive": "ทริกเกอร์ที่ไม่ได้ใช้งาน"
     }
   },
   "sessionShare": {

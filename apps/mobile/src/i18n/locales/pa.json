@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "ਹੈਡਰ ਨਾਮ ਦਰਜ ਕਰੋ।",
         "authSecretRequired": "ਸਾਂਝਾ ਗੁਪਤ ਮੁੱਲ ਦਰਜ ਕਰੋ।",
         "authSecretTooShort": "ਘੱਟੋ-ਘੱਟ 16 ਅੱਖਰ ਵਰਤੋ।"
-      }
+      },
+      "filterA11y": "ਸਥਿਤੀ ਅਨੁਸਾਰ ਟ੍ਰਿਗਰ ਫਿਲਟਰ ਕਰੋ",
+      "filteredEmptyActiveTitle": "ਕੋਈ ਸਰਗਰਮ ਟ੍ਰਿਗਰ ਨਹੀਂ",
+      "filteredEmptyInactiveTitle": "ਕੋਈ ਅਕਿਰਿਆਸ਼ੀਲ ਟ੍ਰਿਗਰ ਨਹੀਂ",
+      "showAllTriggers": "ਸਾਰੇ ਟ੍ਰਿਗਰ ਦਿਖਾਓ",
+      "filteredCount_one": "{{displayTotal}} ਵਿੱਚੋਂ {{displayFiltered}} ਟ੍ਰਿਗਰ",
+      "filteredCount_other": "{{displayTotal}} ਵਿੱਚੋਂ {{displayFiltered}} ਟ੍ਰਿਗਰ",
+      "filterActive": "ਸਰਗਰਮ ਟ੍ਰਿਗਰ",
+      "filterInactive": "ਅਕਿਰਿਆਸ਼ੀਲ ਟ੍ਰਿਗਰ"
     }
   },
   "sessionShare": {

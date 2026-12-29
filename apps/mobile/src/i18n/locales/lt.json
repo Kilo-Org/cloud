@@ -5387,7 +5387,17 @@
         "authHeaderRequired": "Įveskite antraštės pavadinimą.",
         "authSecretRequired": "Įveskite bendrąjį slaptąjį raktą.",
         "authSecretTooShort": "Naudokite bent 16 simbolių."
-      }
+      },
+      "filterA11y": "Filtruoti trigerius pagal būseną",
+      "filterActive": "Aktyvūs trigeriai",
+      "filterInactive": "Neaktyvūs trigeriai",
+      "filteredEmptyActiveTitle": "Nėra aktyvių trigerių",
+      "filteredEmptyInactiveTitle": "Nėra neaktyvių trigerių",
+      "showAllTriggers": "Rodyti visus trigerius",
+      "filteredCount_one": "{{displayFiltered}} iš {{displayTotal}} trigerio",
+      "filteredCount_few": "{{displayFiltered}} iš {{displayTotal}} trigerių",
+      "filteredCount_many": "{{displayFiltered}} iš {{displayTotal}} trigerių",
+      "filteredCount_other": "{{displayFiltered}} iš {{displayTotal}} trigerių"
     }
   },
   "sessionShare": {

@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "Shigar da sunan kanun.",
         "authSecretRequired": "Shigar da sirrin da aka raba.",
         "authSecretTooShort": "Yi amfani da aƙalla haruffa 16."
-      }
+      },
+      "filterA11y": "Tace masu jawowa bisa yanayi",
+      "filteredEmptyActiveTitle": "Babu masu jawowa masu aiki",
+      "filteredEmptyInactiveTitle": "Babu masu jawowa marasa aiki",
+      "showAllTriggers": "Nuna duk masu jawowa",
+      "filteredCount_one": "{{displayFiltered}} cikin {{displayTotal}} mai jawowa",
+      "filteredCount_other": "{{displayFiltered}} cikin {{displayTotal}} masu jawowa",
+      "filterActive": "Masu jawowa masu aiki",
+      "filterInactive": "Masu jawowa marasa aiki"
     }
   },
   "sessionShare": {

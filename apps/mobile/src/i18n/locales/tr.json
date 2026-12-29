@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "Başlık adını girin.",
         "authSecretRequired": "Paylaşılan gizli anahtarı girin.",
         "authSecretTooShort": "En az 16 karakter kullanın."
-      }
+      },
+      "filterA11y": "Tetikleyicileri duruma göre filtrele",
+      "filterActive": "Etkin tetikleyiciler",
+      "filterInactive": "Etkin olmayan tetikleyiciler",
+      "filteredEmptyActiveTitle": "Etkin tetikleyici yok",
+      "filteredEmptyInactiveTitle": "Etkin olmayan tetikleyici yok",
+      "showAllTriggers": "Tüm tetikleyicileri göster",
+      "filteredCount_one": "{{displayFiltered}} / {{displayTotal}} tetikleyici",
+      "filteredCount_other": "{{displayFiltered}} / {{displayTotal}} tetikleyici"
     }
   },
   "sessionShare": {

@@ -5293,7 +5293,16 @@
         "authHeaderRequired": "Introdueix el nom de la capçalera.",
         "authSecretRequired": "Introdueix el secret compartit.",
         "authSecretTooShort": "Utilitza almenys 16 caràcters."
-      }
+      },
+      "filterA11y": "Filtra els disparadors per estat",
+      "filterActive": "Disparadors actius",
+      "filterInactive": "Disparadors inactius",
+      "filteredEmptyActiveTitle": "No hi ha disparadors actius",
+      "filteredEmptyInactiveTitle": "No hi ha disparadors inactius",
+      "showAllTriggers": "Mostra tots els disparadors",
+      "filteredCount_one": "{{displayFiltered}} de {{displayTotal}} disparador",
+      "filteredCount_many": "{{displayFiltered}} de {{displayTotal}} disparadors",
+      "filteredCount_other": "{{displayFiltered}} de {{displayTotal}} disparadors"
     }
   },
   "sessionShare": {

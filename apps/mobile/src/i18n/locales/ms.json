@@ -5113,7 +5113,14 @@
         "authHeaderRequired": "Masukkan nama pengepala.",
         "authSecretRequired": "Masukkan rahsia dikongsi.",
         "authSecretTooShort": "Gunakan sekurang-kurangnya 16 aksara."
-      }
+      },
+      "filterA11y": "Tapis pencetus mengikut status",
+      "filteredEmptyActiveTitle": "Tiada pencetus aktif",
+      "filteredEmptyInactiveTitle": "Tiada pencetus tidak aktif",
+      "showAllTriggers": "Tunjukkan semua pencetus",
+      "filteredCount_other": "{{displayFiltered}} daripada {{displayTotal}} pencetus",
+      "filterActive": "Pencetus aktif",
+      "filterInactive": "Pencetus tidak aktif"
     }
   },
   "sessionShare": {

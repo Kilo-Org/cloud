@@ -5115,7 +5115,14 @@
         "authHeaderRequired": "Masukkan nama header.",
         "authSecretRequired": "Masukkan rahasia bersama.",
         "authSecretTooShort": "Gunakan setidaknya 16 karakter."
-      }
+      },
+      "filterA11y": "Filter pemicu berdasarkan status",
+      "filteredEmptyActiveTitle": "Tidak ada pemicu aktif",
+      "filteredEmptyInactiveTitle": "Tidak ada pemicu nonaktif",
+      "showAllTriggers": "Tampilkan semua pemicu",
+      "filteredCount_other": "{{displayFiltered}} dari {{displayTotal}} pemicu",
+      "filterActive": "Pemicu aktif",
+      "filterInactive": "Pemicu nonaktif"
     }
   },
   "sessionShare": {

@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "ହେଡର ନାମ ଦିଅନ୍ତୁ।",
         "authSecretRequired": "ଅଂଶୀଦାର ଗୁପ୍ତ କୋଡ୍ ଦିଅନ୍ତୁ।",
         "authSecretTooShort": "ଅତିକମରେ ୧୬ଟି ଅକ୍ଷର ବ୍ୟବହାର କରନ୍ତୁ।"
-      }
+      },
+      "filterA11y": "ସ୍ଥିତି ଅନୁସାରେ ଟ୍ରିଗର୍ ଫିଲ୍ଟର୍ କରନ୍ତୁ",
+      "filteredEmptyActiveTitle": "କୌଣସି ସକ୍ରିୟ ଟ୍ରିଗର୍ ନାହିଁ",
+      "filteredEmptyInactiveTitle": "କୌଣସି ନିଷ୍କ୍ରିୟ ଟ୍ରିଗର୍ ନାହିଁ",
+      "showAllTriggers": "ସମସ୍ତ ଟ୍ରିଗର୍ ଦେଖାନ୍ତୁ",
+      "filteredCount_one": "{{displayTotal}} ମଧ୍ୟରୁ {{displayFiltered}} ଟ୍ରିଗର୍",
+      "filteredCount_other": "{{displayTotal}} ମଧ୍ୟରୁ {{displayFiltered}} ଟ୍ରିଗର୍",
+      "filterActive": "ସକ୍ରିୟ ଟ୍ରିଗର୍",
+      "filterInactive": "ନିଷ୍କ୍ରିୟ ଟ୍ରିଗର୍"
     }
   },
   "sessionShare": {

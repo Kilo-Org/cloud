@@ -5387,7 +5387,17 @@
         "authHeaderRequired": "Zadejte název hlavičky.",
         "authSecretRequired": "Zadejte sdílené tajemství.",
         "authSecretTooShort": "Použijte alespoň 16 znaků."
-      }
+      },
+      "filterA11y": "Filtrovat spouštěče podle stavu",
+      "filteredEmptyActiveTitle": "Žádné aktivní spouštěče",
+      "filteredEmptyInactiveTitle": "Žádné neaktivní spouštěče",
+      "showAllTriggers": "Zobrazit všechny spouštěče",
+      "filteredCount_one": "{{displayFiltered}} z {{displayTotal}} spouštěče",
+      "filteredCount_few": "{{displayFiltered}} z {{displayTotal}} spouštěče",
+      "filteredCount_many": "{{displayFiltered}} z {{displayTotal}} spouštěčů",
+      "filteredCount_other": "{{displayFiltered}} z {{displayTotal}} spouštěčů",
+      "filterActive": "Aktivní spouštěče",
+      "filterInactive": "Neaktivní spouštěče"
     }
   },
   "sessionShare": {

@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "Въведете името на заглавката.",
         "authSecretRequired": "Въведете споделената тайна.",
         "authSecretTooShort": "Използвайте поне 16 знака."
-      }
+      },
+      "filterA11y": "Филтриране на тригерите по статус",
+      "filterActive": "Активни тригери",
+      "filterInactive": "Неактивни тригери",
+      "filteredEmptyActiveTitle": "Няма активни тригери",
+      "filteredEmptyInactiveTitle": "Няма неактивни тригери",
+      "showAllTriggers": "Покажи всички тригери",
+      "filteredCount_one": "{{displayFiltered}} от {{displayTotal}} тригер",
+      "filteredCount_other": "{{displayFiltered}} от {{displayTotal}} тригера"
     }
   },
   "sessionShare": {

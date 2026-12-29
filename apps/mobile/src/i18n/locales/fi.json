@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "Anna otsakkeen nimi.",
         "authSecretRequired": "Anna jaettu salaisuus.",
         "authSecretTooShort": "Käytä vähintään 16 merkkiä."
-      }
+      },
+      "filterA11y": "Suodata liipaisimet tilan mukaan",
+      "filteredEmptyActiveTitle": "Ei aktiivisia liipaisimia",
+      "filteredEmptyInactiveTitle": "Ei ei-aktiivisia liipaisimia",
+      "showAllTriggers": "Näytä kaikki liipaisimet",
+      "filteredCount_one": "{{displayFiltered}}/{{displayTotal}} liipaisin",
+      "filteredCount_other": "{{displayFiltered}}/{{displayTotal}} liipaisinta",
+      "filterActive": "Aktiiviset liipaisimet",
+      "filterInactive": "Ei-aktiiviset liipaisimet"
     }
   },
   "sessionShare": {

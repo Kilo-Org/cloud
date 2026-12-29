@@ -5481,7 +5481,18 @@
         "authHeaderRequired": "Daħħal isem l-intestatura.",
         "authSecretRequired": "Daħħal is-sigriet kondiviż.",
         "authSecretTooShort": "Uża mill-inqas 16-il karattru."
-      }
+      },
+      "filterA11y": "Iffiltra l-iskattaturi skont l-istat",
+      "filterActive": "Skattaturi attivi",
+      "filterInactive": "Skattaturi inattivi",
+      "filteredEmptyActiveTitle": "L-ebda skattatur attiv",
+      "filteredEmptyInactiveTitle": "L-ebda skattatur inattiv",
+      "showAllTriggers": "Uri l-iskattaturi kollha",
+      "filteredCount_one": "{{displayFiltered}} minn {{displayTotal}} skattatur",
+      "filteredCount_two": "{{displayFiltered}} minn {{displayTotal}} skattaturi",
+      "filteredCount_few": "{{displayFiltered}} minn {{displayTotal}} skattaturi",
+      "filteredCount_many": "{{displayFiltered}} minn {{displayTotal}} skattaturi",
+      "filteredCount_other": "{{displayFiltered}} minn {{displayTotal}} skattaturi"
     }
   },
   "sessionShare": {

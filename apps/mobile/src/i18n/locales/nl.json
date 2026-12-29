@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "Voer de headernaam in.",
         "authSecretRequired": "Voer het gedeelde geheim in.",
         "authSecretTooShort": "Gebruik minstens 16 tekens."
-      }
+      },
+      "filterA11y": "Triggers filteren op status",
+      "filteredEmptyActiveTitle": "Geen actieve triggers",
+      "filteredEmptyInactiveTitle": "Geen inactieve triggers",
+      "showAllTriggers": "Alle triggers tonen",
+      "filteredCount_one": "{{displayFiltered}} van {{displayTotal}} trigger",
+      "filteredCount_other": "{{displayFiltered}} van {{displayTotal}} triggers",
+      "filterActive": "Actieve triggers",
+      "filterInactive": "Inactieve triggers"
     }
   },
   "sessionShare": {

@@ -5387,7 +5387,17 @@
         "authHeaderRequired": "Vnesite ime zaglavja.",
         "authSecretRequired": "Vnesite skupno skrivnost.",
         "authSecretTooShort": "Uporabite vsaj 16 znakov."
-      }
+      },
+      "filterA11y": "Filtriraj sprožilce po stanju",
+      "filterActive": "Aktivni sprožilci",
+      "filterInactive": "Neaktivni sprožilci",
+      "filteredEmptyActiveTitle": "Ni aktivnih sprožilcev",
+      "filteredEmptyInactiveTitle": "Ni neaktivnih sprožilcev",
+      "showAllTriggers": "Prikaži vse sprožilce",
+      "filteredCount_one": "{{displayFiltered}} od {{displayTotal}} sprožilca",
+      "filteredCount_two": "{{displayFiltered}} od {{displayTotal}} sprožilcev",
+      "filteredCount_few": "{{displayFiltered}} od {{displayTotal}} sprožilcev",
+      "filteredCount_other": "{{displayFiltered}} od {{displayTotal}} sprožilcev"
     }
   },
   "sessionShare": {

@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "Gib den Header-Namen ein.",
         "authSecretRequired": "Gib das gemeinsame Geheimnis ein.",
         "authSecretTooShort": "Verwende mindestens 16 Zeichen."
-      }
+      },
+      "filterA11y": "Auslöser nach Status filtern",
+      "filteredEmptyActiveTitle": "Keine aktiven Auslöser",
+      "filteredEmptyInactiveTitle": "Keine inaktiven Auslöser",
+      "showAllTriggers": "Alle Auslöser anzeigen",
+      "filteredCount_one": "{{displayFiltered}} von {{displayTotal}} Auslöser",
+      "filteredCount_other": "{{displayFiltered}} von {{displayTotal}} Auslösern",
+      "filterActive": "Aktive Auslöser",
+      "filterInactive": "Inaktive Auslöser"
     }
   },
   "sessionShare": {

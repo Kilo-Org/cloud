@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "தலைப்பின் பெயரை உள்ளிடவும்.",
         "authSecretRequired": "பகிரப்பட்ட ரகசியத்தை உள்ளிடவும்.",
         "authSecretTooShort": "குறைந்தது 16 எழுத்துகளைப் பயன்படுத்தவும்."
-      }
+      },
+      "filterA11y": "நிலையின்படி தூண்டிகளை வடிகட்டவும்",
+      "filteredEmptyActiveTitle": "செயலில் உள்ள தூண்டிகள் இல்லை",
+      "filteredEmptyInactiveTitle": "செயலில் இல்லாத தூண்டிகள் இல்லை",
+      "showAllTriggers": "அனைத்துத் தூண்டிகளையும் காட்டவும்",
+      "filteredCount_one": "{{displayTotal}}-இல் {{displayFiltered}} தூண்டி",
+      "filteredCount_other": "{{displayTotal}}-இல் {{displayFiltered}} தூண்டிகள்",
+      "filterActive": "செயலில் உள்ள தூண்டிகள்",
+      "filterInactive": "செயலில் இல்லாத தூண்டிகள்"
     }
   },
   "sessionShare": {

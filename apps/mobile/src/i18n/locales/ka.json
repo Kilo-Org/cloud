@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "შეიყვანეთ ჰედერის სახელი.",
         "authSecretRequired": "შეიყვანეთ საერთო საიდუმლო.",
         "authSecretTooShort": "გამოიყენეთ მინიმუმ 16 სიმბოლო."
-      }
+      },
+      "filterA11y": "ტრიგერების ფილტრაცია სტატუსის მიხედვით",
+      "filteredEmptyActiveTitle": "აქტიური ტრიგერები არ არის",
+      "filteredEmptyInactiveTitle": "არააქტიური ტრიგერები არ არის",
+      "showAllTriggers": "ყველა ტრიგერის ჩვენება",
+      "filteredCount_one": "{{displayFiltered}} / {{displayTotal}} ტრიგერი",
+      "filteredCount_other": "{{displayFiltered}} / {{displayTotal}} ტრიგერი",
+      "filterActive": "აქტიური ტრიგერები",
+      "filterInactive": "არააქტიური ტრიგერები"
     }
   },
   "sessionShare": {

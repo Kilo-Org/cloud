@@ -5387,7 +5387,17 @@
         "authHeaderRequired": "Informe o nome do cabeçalho.",
         "authSecretRequired": "Informe o segredo compartilhado.",
         "authSecretTooShort": "Use pelo menos 16 caracteres."
-      }
+      },
+      "filterA11y": "Filtrar gatilhos por status",
+      "filterActive": "Gatilhos ativos",
+      "filterInactive": "Gatilhos inativos",
+      "filteredEmptyActiveTitle": "Nenhum gatilho ativo",
+      "filteredEmptyInactiveTitle": "Nenhum gatilho inativo",
+      "showAllTriggers": "Mostrar todos os gatilhos",
+      "filteredCount_one": "{{displayFiltered}} de {{displayTotal}} gatilho",
+      "filteredCount_many": "{{displayFiltered}} de {{displayTotal}} gatilhos",
+      "filteredCount_other": "{{displayFiltered}} de {{displayTotal}} gatilhos",
+      "filteredCount_zero": "{{displayFiltered}} de {{displayTotal}} gatilhos"
     }
   },
   "sessionShare": {

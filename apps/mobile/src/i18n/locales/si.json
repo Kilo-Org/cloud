@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "ශීර්ෂ නම ඇතුළත් කරන්න෴",
         "authSecretRequired": "හවුල් රහස ඇතුළත් කරන්න෴",
         "authSecretTooShort": "අවම වශයෙන් අක්ෂර 16ක් භාවිත කරන්න෴"
-      }
+      },
+      "filterA11y": "තත්ත්වය අනුව ට්රිගර් පෙරහන් කරන්න",
+      "filterActive": "සක්රීය ට්රිගර්",
+      "filterInactive": "අක්රීය ට්රිගර්",
+      "filteredEmptyActiveTitle": "සක්රීය ට්රිගර් නැත",
+      "filteredEmptyInactiveTitle": "අක්රීය ට්රිගර් නැත",
+      "showAllTriggers": "සියලු ට්රිගර් පෙන්වන්න",
+      "filteredCount_one": "{{displayTotal}} න් {{displayFiltered}} ට්රිගර්",
+      "filteredCount_other": "{{displayTotal}} න් {{displayFiltered}} ට්රිගර්"
     }
   },
   "sessionShare": {

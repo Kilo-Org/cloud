@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "Ange sidhuvudets namn.",
         "authSecretRequired": "Ange den delade hemligheten.",
         "authSecretTooShort": "Använd minst 16 tecken."
-      }
+      },
+      "filterA11y": "Filtrera utlösare efter status",
+      "filteredEmptyActiveTitle": "Inga aktiva utlösare",
+      "filteredEmptyInactiveTitle": "Inga inaktiva utlösare",
+      "showAllTriggers": "Visa alla utlösare",
+      "filteredCount_one": "{{displayFiltered}} av {{displayTotal}} utlösare",
+      "filteredCount_other": "{{displayFiltered}} av {{displayTotal}} utlösare",
+      "filterActive": "Aktiva utlösare",
+      "filterInactive": "Inaktiva utlösare"
     }
   },
   "sessionShare": {

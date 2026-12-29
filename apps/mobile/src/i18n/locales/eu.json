@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "Sartu goiburuaren izena.",
         "authSecretRequired": "Sartu sekretu partekatua.",
         "authSecretTooShort": "Erabili gutxienez 16 karaktere."
-      }
+      },
+      "filterA11y": "Iragazi abiarazleak egoeraren arabera",
+      "filterActive": "Abiarazle aktiboak",
+      "filterInactive": "Abiarazle ez aktiboak",
+      "filteredEmptyActiveTitle": "Ez dago abiarazle aktiborik",
+      "filteredEmptyInactiveTitle": "Ez dago abiarazle ez aktiborik",
+      "showAllTriggers": "Erakutsi abiarazle guztiak",
+      "filteredCount_one": "{{displayFiltered}} / {{displayTotal}} abiarazle",
+      "filteredCount_other": "{{displayFiltered}} / {{displayTotal}} abiarazle"
     }
   },
   "sessionShare": {

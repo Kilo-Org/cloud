@@ -5481,7 +5481,18 @@
         "authHeaderRequired": "Cuir isteach ainm an cheanntáisc.",
         "authSecretRequired": "Cuir isteach an rún comhroinnte.",
         "authSecretTooShort": "Úsáid 16 charachtar ar a laghad."
-      }
+      },
+      "filterA11y": "Scag truicir de réir stádais",
+      "filteredEmptyActiveTitle": "Níl aon truicir ghníomhacha ann",
+      "filteredEmptyInactiveTitle": "Níl aon truicir neamhghníomhacha ann",
+      "showAllTriggers": "Taispeáin na truicir go léir",
+      "filteredCount_one": "{{displayFiltered}} de {{displayTotal}} truicear",
+      "filteredCount_two": "{{displayFiltered}} de {{displayTotal}} thruicear",
+      "filteredCount_few": "{{displayFiltered}} de {{displayTotal}} thruicear",
+      "filteredCount_many": "{{displayFiltered}} de {{displayTotal}} dtruicear",
+      "filteredCount_other": "{{displayFiltered}} de {{displayTotal}} truicear",
+      "filterActive": "Truicir ghníomhacha",
+      "filterInactive": "Truicir neamhghníomhacha"
     }
   },
   "sessionShare": {

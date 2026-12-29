@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "نام سرآیند را وارد کنید.",
         "authSecretRequired": "راز مشترک را وارد کنید.",
         "authSecretTooShort": "دست‌کم ۱۶ نویسه استفاده کنید."
-      }
+      },
+      "filterA11y": "فیلتر تریگرها بر اساس وضعیت",
+      "filteredEmptyActiveTitle": "هیچ تریگر فعالی وجود ندارد",
+      "filteredEmptyInactiveTitle": "هیچ تریگر غیرفعالی وجود ندارد",
+      "showAllTriggers": "نمایش همه تریگرها",
+      "filteredCount_one": "{{displayFiltered}} از {{displayTotal}} تریگر",
+      "filteredCount_other": "{{displayFiltered}} از {{displayTotal}} تریگر",
+      "filterActive": "تریگرهای فعال",
+      "filterInactive": "تریگرهای غیرفعال"
     }
   },
   "sessionShare": {

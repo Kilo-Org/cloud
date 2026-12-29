@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "Մուտքագրեք վերնագրի անվանումը։",
         "authSecretRequired": "Մուտքագրեք ընդհանուր գաղտնիքը։",
         "authSecretTooShort": "Օգտագործեք առնվազն 16 նիշ։"
-      }
+      },
+      "filterA11y": "Զտել գործարկիչները ըստ կարգավիճակի",
+      "filteredEmptyActiveTitle": "Ակտիվ գործարկիչներ չկան",
+      "filteredEmptyInactiveTitle": "Անակտիվ գործարկիչներ չկան",
+      "showAllTriggers": "Ցույց տալ բոլոր գործարկիչները",
+      "filteredCount_one": "{{displayFiltered}}-ը {{displayTotal}}-ից գործարկիչ",
+      "filteredCount_other": "{{displayFiltered}}-ը {{displayTotal}}-ից գործարկիչներ",
+      "filterActive": "Ակտիվ գործարկիչներ",
+      "filterInactive": "Ոչ ակտիվ գործարկիչներ"
     }
   },
   "sessionShare": {

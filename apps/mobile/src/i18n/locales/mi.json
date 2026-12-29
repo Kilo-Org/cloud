@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "Whakaurua te ingoa pane.",
         "authSecretRequired": "Whakaurua te muna tiritahi.",
         "authSecretTooShort": "Whakamahia kia 16 ngā pūāhua neke atu."
-      }
+      },
+      "filterA11y": "Tātari kaiwhakaara mā te tūnga",
+      "filteredEmptyActiveTitle": "Kāore he kaiwhakaara hohe",
+      "filteredEmptyInactiveTitle": "Kāore he kaiwhakaara kore hohe",
+      "showAllTriggers": "Whakaatu ngā kaiwhakaara katoa",
+      "filteredCount_one": "{{displayFiltered}} o {{displayTotal}} kaiwhakaara",
+      "filteredCount_other": "{{displayFiltered}} o {{displayTotal}} kaiwhakaara",
+      "filterActive": "Ngā kaiwhakaara hohe",
+      "filterInactive": "Ngā kaiwhakaara kāore i te hohe"
     }
   },
   "sessionShare": {

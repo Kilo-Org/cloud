@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the triggers list keeps its filter bar, filtered-empty reset, and row controls together in one screen. */
 /**
  * The Cloud Agent triggers list: the caller's own triggers, or an
  * organization's when the route names one.
@@ -9,27 +10,29 @@
 
 import { type Href, useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
-import { type ReactNode } from 'react';
+import { type ReactNode, useState } from 'react';
 import { Pressable, View } from 'react-native';
 
-import { EmptyState } from '@/components/empty-state';
+import { EmptyState, StateAction } from '@/components/empty-state';
 import { OrganizationBoundary } from '@/components/organization/organization-boundary';
 import { QueryError } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
 import { TabScreenScrollView } from '@/components/tab-screen';
 import { ConfigureRow } from '@/components/ui/configure-row';
-import { Copy, Plus, Workflow } from '@/components/ui/icons';
+import { Copy, Plus, RotateCcw, Workflow } from '@/components/ui/icons';
 import { IconButton } from '@/components/ui/icon-button';
 import { RowGroup } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { renderRowTrailing } from '@/components/ui/row-trailing';
 import { Section } from '@/components/ui/section';
+import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Text } from '@/components/ui/text';
 import { ICON_TARGET_BOX_CLASS, TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { copyWebhookUrl } from '@/lib/cloud-triggers/copy-webhook-url';
 import { useCloudTriggers, useTriggerMutations } from '@/lib/cloud-triggers/use-cloud-triggers';
 import { type CloudTriggerListRow } from '@/lib/cloud-triggers/trigger-draft';
 import { triggerCreateHref, triggerDetailHref } from '@/lib/cloud-triggers/trigger-routes';
+import { formatNumber } from '@/lib/format';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { cn } from '@/lib/utils';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -48,6 +51,24 @@ const BODY_BAND_CLASS = 'min-h-32';
 type TriggersListScreenProps = Readonly<{
   /** Organization scope from the route; absent is the caller's own triggers. */
   organizationId?: string;
+}>;
+
+export type TriggersStatusFilter = 'all' | 'active' | 'inactive';
+
+export type TriggersListState =
+  | Readonly<{ kind: 'loading' }>
+  | Readonly<{ kind: 'error'; isRetrying: boolean }>
+  | Readonly<{ kind: 'empty' }>
+  | Readonly<{ kind: 'rows'; triggers: readonly CloudTriggerListRow[] }>;
+
+type TriggersListViewProps = Readonly<{
+  state: TriggersListState;
+  initialFilter?: TriggersStatusFilter;
+  busyTriggerId?: string;
+  onNew: () => void;
+  onOpen: (trigger: CloudTriggerListRow) => void;
+  onToggle: (trigger: CloudTriggerListRow, next: boolean) => void;
+  onRetry: () => void;
 }>;
 
 function TriggerRow({
@@ -143,10 +164,164 @@ function TriggerRow({
   );
 }
 
+/**
+ * The presentational Cloud Agent triggers list. It renders the loading
+ * skeletons, the server error, the true empty state, and the status-filtered
+ * rows. The filter bar and count appear only once at least one trigger exists,
+ * so loading, error, and true empty states remain whole-surface.
+ */
+export function TriggersListView({
+  state,
+  initialFilter = 'all',
+  busyTriggerId,
+  onNew,
+  onOpen,
+  onToggle,
+  onRetry,
+}: TriggersListViewProps) {
+  const { t, i18n } = useTranslation();
+  const colors = useThemeColors();
+  const [statusFilter, setStatusFilter] = useState<TriggersStatusFilter>(initialFilter);
+
+  const filterOptions = [
+    { value: 'all', label: t('common.all'), testID: 'triggers-filter-all' },
+    {
+      value: 'active',
+      label: t('cloudAgent.triggers.filterActive'),
+      testID: 'triggers-filter-active',
+    },
+    {
+      value: 'inactive',
+      label: t('cloudAgent.triggers.filterInactive'),
+      testID: 'triggers-filter-inactive',
+    },
+  ] as const;
+
+  const wholeSurface = state.kind === 'empty' || state.kind === 'error';
+  let body: ReactNode = null;
+  let filteredCountLabel: string | null = null;
+  if (state.kind === 'loading') {
+    body = (
+      <RowGroup leadingTile>
+        {SKELETON_ROWS.map(row => (
+          <RowSkeleton key={row} tile subtitle />
+        ))}
+      </RowGroup>
+    );
+  } else if (state.kind === 'error') {
+    body = (
+      <QueryError
+        variant="server"
+        title={t('cloudAgent.triggers.loadFailedTitle')}
+        message={t('cloudAgent.triggers.loadFailedDescription')}
+        onRetry={onRetry}
+        isRetrying={state.isRetrying}
+      />
+    );
+  } else if (state.kind === 'empty') {
+    body = (
+      <EmptyState
+        icon={Workflow}
+        title={t('cloudAgent.triggers.emptyTitle')}
+        description={t('cloudAgent.triggers.emptyDescription')}
+      />
+    );
+  } else {
+    const totalCount = state.triggers.length;
+    const filteredTriggers = state.triggers.filter(
+      trigger => statusFilter === 'all' || trigger.isActive === (statusFilter === 'active')
+    );
+    filteredCountLabel = t('cloudAgent.triggers.filteredCount', {
+      count: totalCount,
+      displayFiltered: formatNumber(filteredTriggers.length, i18n.language),
+      displayTotal: formatNumber(totalCount, i18n.language),
+    });
+    body =
+      filteredTriggers.length === 0 ? (
+        <EmptyState
+          placement="top"
+          icon={Workflow}
+          title={
+            statusFilter === 'active'
+              ? t('cloudAgent.triggers.filteredEmptyActiveTitle')
+              : t('cloudAgent.triggers.filteredEmptyInactiveTitle')
+          }
+          action={
+            <StateAction
+              emphasis="quiet"
+              icon={RotateCcw}
+              label={t('cloudAgent.triggers.showAllTriggers')}
+              testID="triggers-filter-reset"
+              onPress={() => {
+                setStatusFilter('all');
+              }}
+            />
+          }
+        />
+      ) : (
+        <RowGroup leadingTile>
+          {filteredTriggers.map(trigger => (
+            <TriggerRow
+              key={trigger.id}
+              trigger={trigger}
+              busy={busyTriggerId === trigger.triggerId}
+              onOpen={() => {
+                onOpen(trigger);
+              }}
+              onToggle={isActive => {
+                onToggle(trigger, isActive);
+              }}
+            />
+          ))}
+        </RowGroup>
+      );
+  }
+
+  return (
+    <View className="flex-1 bg-background">
+      <ScreenHeader
+        title={t('cloudAgent.triggers.title')}
+        headerRight={
+          <IconButton accessibilityLabel={t('cloudAgent.triggers.new')} onPress={onNew}>
+            <Plus size={20} color={colors.foreground} />
+          </IconButton>
+        }
+      />
+      {wholeSurface ? (
+        body
+      ) : (
+        <TabScreenScrollView
+          className="flex-1"
+          contentContainerClassName={SCREEN_BODY_CLASS}
+          showsVerticalScrollIndicator={false}
+        >
+          <Section>
+            <Text variant="muted">{t('cloudAgent.triggers.subtitle')}</Text>
+            {filteredCountLabel === null ? null : (
+              <View className="gap-2">
+                <SegmentedControl
+                  options={filterOptions}
+                  value={statusFilter}
+                  onChange={setStatusFilter}
+                  accessibilityLabel={t('cloudAgent.triggers.filterA11y')}
+                  semantics="tabs"
+                />
+                <Text variant="caption">{filteredCountLabel}</Text>
+              </View>
+            )}
+            <View className={BODY_BAND_CLASS} testID="triggers-list-body">
+              {body}
+            </View>
+          </Section>
+        </TabScreenScrollView>
+      )}
+    </View>
+  );
+}
+
 export function TriggersListScreen({ organizationId }: TriggersListScreenProps) {
   const { t } = useTranslation();
   const router = useRouter();
-  const colors = useThemeColors();
   const boundary = useOrgBoundary(organizationId);
   const isOrgScope = organizationId !== undefined;
   // A push or a deep link can name an organization the viewer is not a member
@@ -166,95 +341,33 @@ export function TriggersListScreen({ organizationId }: TriggersListScreenProps) 
     );
   }
 
-  const isEmpty = !list.isPending && !list.isError && list.data.length === 0;
-  // An empty or failed list is the whole surface. While the list is empty the
-  // header's "+" is the one create control and the intro would repeat the
-  // state's own description, so both the intro and the inline button wait for
-  // rows to exist.
-  const wholeSurface = isEmpty || list.isError;
-
-  let body: ReactNode = null;
-  if (list.isPending) {
-    body = (
-      <RowGroup leadingTile>
-        {SKELETON_ROWS.map(row => (
-          <RowSkeleton key={row} tile subtitle />
-        ))}
-      </RowGroup>
-    );
-  } else if (list.isError) {
-    body = (
-      <QueryError
-        variant="server"
-        title={t('cloudAgent.triggers.loadFailedTitle')}
-        message={t('cloudAgent.triggers.loadFailedDescription')}
-        onRetry={() => void list.refetch()}
-        isRetrying={list.isFetching}
-      />
-    );
-  } else if (isEmpty) {
-    body = (
-      <EmptyState
-        icon={Workflow}
-        title={t('cloudAgent.triggers.emptyTitle')}
-        description={t('cloudAgent.triggers.emptyDescription')}
-      />
-    );
-  } else {
-    body = (
-      <RowGroup leadingTile>
-        {list.data.map(trigger => (
-          <TriggerRow
-            key={trigger.id}
-            trigger={trigger}
-            busy={setActive.isPending && setActive.variables.triggerId === trigger.triggerId}
-            onOpen={() => {
-              router.push(triggerDetailHref(trigger.triggerId, organizationId) as Href);
-            }}
-            onToggle={isActive => {
-              setActive.mutate({
-                triggerId: trigger.triggerId,
-                isActive,
-                ...(organizationId === undefined ? {} : { organizationId }),
-              });
-            }}
-          />
-        ))}
-      </RowGroup>
-    );
+  let state: TriggersListState = { kind: 'loading' };
+  if (list.isError) {
+    state = { kind: 'error', isRetrying: list.isFetching };
+  } else if (!list.isPending) {
+    state = list.data.length === 0 ? { kind: 'empty' } : { kind: 'rows', triggers: list.data };
   }
 
   return (
-    <View className="flex-1 bg-background">
-      <ScreenHeader
-        title={t('cloudAgent.triggers.title')}
-        headerRight={
-          <IconButton
-            accessibilityLabel={t('cloudAgent.triggers.new')}
-            onPress={() => {
-              router.push(triggerCreateHref(organizationId) as Href);
-            }}
-          >
-            <Plus size={20} color={colors.foreground} />
-          </IconButton>
-        }
-      />
-      {wholeSurface ? (
-        body
-      ) : (
-        <TabScreenScrollView
-          className="flex-1"
-          contentContainerClassName={SCREEN_BODY_CLASS}
-          showsVerticalScrollIndicator={false}
-        >
-          <Section>
-            <Text variant="muted">{t('cloudAgent.triggers.subtitle')}</Text>
-            <View className={BODY_BAND_CLASS} testID="triggers-list-body">
-              {body}
-            </View>
-          </Section>
-        </TabScreenScrollView>
-      )}
-    </View>
+    <TriggersListView
+      state={state}
+      busyTriggerId={setActive.isPending ? setActive.variables.triggerId : undefined}
+      onNew={() => {
+        router.push(triggerCreateHref(organizationId) as Href);
+      }}
+      onOpen={trigger => {
+        router.push(triggerDetailHref(trigger.triggerId, organizationId) as Href);
+      }}
+      onToggle={(trigger, isActive) => {
+        setActive.mutate({
+          triggerId: trigger.triggerId,
+          isActive,
+          ...(organizationId === undefined ? {} : { organizationId }),
+        });
+      }}
+      onRetry={() => {
+        void list.refetch();
+      }}
+    />
   );
 }

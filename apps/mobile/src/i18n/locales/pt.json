@@ -5387,7 +5387,17 @@
         "authHeaderRequired": "Introduza o nome do cabeçalho.",
         "authSecretRequired": "Introduza o segredo partilhado.",
         "authSecretTooShort": "Utilize pelo menos 16 caracteres."
-      }
+      },
+      "filterA11y": "Filtrar acionadores por estado",
+      "filterActive": "Acionadores ativos",
+      "filterInactive": "Acionadores inativos",
+      "filteredEmptyActiveTitle": "Não há acionadores ativos",
+      "filteredEmptyInactiveTitle": "Não há acionadores inativos",
+      "showAllTriggers": "Mostrar todos os acionadores",
+      "filteredCount_one": "{{displayFiltered}} de {{displayTotal}} acionador",
+      "filteredCount_many": "{{displayFiltered}} de {{displayTotal}} acionadores",
+      "filteredCount_other": "{{displayFiltered}} de {{displayTotal}} acionadores",
+      "filteredCount_zero": "{{displayFiltered}} de {{displayTotal}} acionadores"
     }
   },
   "sessionShare": {

@@ -5112,7 +5112,14 @@
         "authHeaderRequired": "សូមបញ្ចូលឈ្មោះបឋមកថា។",
         "authSecretRequired": "សូមបញ្ចូលសម្ងាត់រួម។",
         "authSecretTooShort": "ប្រើយ៉ាងតិច 16 តួអក្សរ។"
-      }
+      },
+      "filterA11y": "ច្រោះការកេះតាមស្ថានភាព",
+      "filteredEmptyActiveTitle": "មិនទាន់មានការកេះសកម្មនៅឡើយទេ",
+      "filteredEmptyInactiveTitle": "មិនទាន់មានការកេះអសកម្មនៅឡើយទេ",
+      "showAllTriggers": "បង្ហាញការកេះទាំងអស់",
+      "filteredCount_other": "{{displayFiltered}} ក្នុងចំណោម {{displayTotal}} ការកេះ",
+      "filterActive": "ការកេះសកម្ម",
+      "filterInactive": "ការកេះមិនសកម្ម"
     }
   },
   "sessionShare": {

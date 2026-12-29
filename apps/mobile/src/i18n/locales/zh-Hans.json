@@ -5111,7 +5111,14 @@
         "authHeaderRequired": "请输入请求头名称。",
         "authSecretRequired": "请输入共享密钥。",
         "authSecretTooShort": "请使用至少 16 个字符。"
-      }
+      },
+      "filterA11y": "按状态筛选触发器",
+      "filterActive": "活跃的触发器",
+      "filterInactive": "非活跃的触发器",
+      "filteredEmptyActiveTitle": "没有活跃的触发器",
+      "filteredEmptyInactiveTitle": "没有非活跃的触发器",
+      "showAllTriggers": "显示所有触发器",
+      "filteredCount_other": "{{displayFiltered}}/{{displayTotal}} 个触发器"
     }
   },
   "sessionShare": {

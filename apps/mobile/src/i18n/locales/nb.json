@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "Skriv inn headernavnet.",
         "authSecretRequired": "Skriv inn den delte hemmeligheten.",
         "authSecretTooShort": "Bruk minst 16 tegn."
-      }
+      },
+      "filterA11y": "Filtrer triggere etter status",
+      "filteredEmptyActiveTitle": "Ingen aktive triggere",
+      "filteredEmptyInactiveTitle": "Ingen inaktive triggere",
+      "showAllTriggers": "Vis alle triggere",
+      "filteredCount_one": "{{displayFiltered}} av {{displayTotal}} trigger",
+      "filteredCount_other": "{{displayFiltered}} av {{displayTotal}} triggere",
+      "filterActive": "Aktive triggere",
+      "filterInactive": "Inaktive triggere"
     }
   },
   "sessionShare": {

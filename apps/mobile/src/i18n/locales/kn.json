@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "ಹೆಡರ್ ಹೆಸರು ನಮೂದಿಸಿ.",
         "authSecretRequired": "ಹಂಚಿದ ಸೀಕ್ರೆಟ್ ನಮೂದಿಸಿ.",
         "authSecretTooShort": "ಕನಿಷ್ಠ 16 ಅಕ್ಷರಗಳನ್ನು ಬಳಸಿ."
-      }
+      },
+      "filterA11y": "ಸ್ಥಿತಿಯಿಂದ ಟ್ರಿಗರ್ಗಳನ್ನು ಫಿಲ್ಟರ್ ಮಾಡಿ",
+      "filteredEmptyActiveTitle": "ಸಕ್ರಿಯ ಟ್ರಿಗರ್ಗಳಿಲ್ಲ",
+      "filteredEmptyInactiveTitle": "ನಿಷ್ಕ್ರಿಯ ಟ್ರಿಗರ್ಗಳಿಲ್ಲ",
+      "showAllTriggers": "ಎಲ್ಲಾ ಟ್ರಿಗರ್ಗಳನ್ನು ತೋರಿಸಿ",
+      "filteredCount_one": "{{displayTotal}} ರಲ್ಲಿ {{displayFiltered}} ಟ್ರಿಗರ್",
+      "filteredCount_other": "{{displayTotal}} ರಲ್ಲಿ {{displayFiltered}} ಟ್ರಿಗರ್ಗಳು",
+      "filterActive": "ಸಕ್ರಿಯ ಟ್ರಿಗರ್ಗಳು",
+      "filterInactive": "ನಿಷ್ಕ್ರಿಯ ಟ್ರಿಗರ್ಗಳು"
     }
   },
   "sessionShare": {

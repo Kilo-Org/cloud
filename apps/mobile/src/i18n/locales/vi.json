@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "Nhập tên tiêu đề.",
         "authSecretRequired": "Nhập bí mật chia sẻ.",
         "authSecretTooShort": "Dùng ít nhất 16 ký tự."
-      }
+      },
+      "filterA11y": "Lọc trình kích hoạt theo trạng thái",
+      "filterActive": "Trình kích hoạt đang hoạt động",
+      "filterInactive": "Trình kích hoạt không hoạt động",
+      "filteredEmptyActiveTitle": "Không có trình kích hoạt nào đang hoạt động",
+      "filteredEmptyInactiveTitle": "Không có trình kích hoạt nào không hoạt động",
+      "showAllTriggers": "Hiển thị tất cả trình kích hoạt",
+      "filteredCount_other": "{{displayFiltered}} trên {{displayTotal}} trình kích hoạt",
+      "filteredCount_one": "{{displayFiltered}} trên {{displayTotal}} trình kích hoạt"
     }
   },
   "sessionShare": {

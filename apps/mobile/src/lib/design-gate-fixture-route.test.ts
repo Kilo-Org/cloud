@@ -30,6 +30,15 @@ describe('designGateFixtureRoute', () => {
     }
   );
 
+  it.each(['all', 'active', 'inactive', 'filtered-empty'])(
+    'routes the triggers status filter fixture state %s',
+    state => {
+      expect(designGateFixtureRoute(`/dev/triggers-status-filter-fixture/${state}`)).toBe(
+        `/(auth)/triggers-status-filter-fixture?state=${state}`
+      );
+    }
+  );
+
   it('keeps the existing usage scope and Auto routing fixture routes', () => {
     expect(designGateFixtureRoute('/dev/usage-scope-fixture/org-admin')).toBe(
       '/(auth)/usage-scope-fixture?state=org-admin'

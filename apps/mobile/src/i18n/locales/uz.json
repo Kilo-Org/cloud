@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "Sarlavha nomini kiriting.",
         "authSecretRequired": "Umumiy sirni kiriting.",
         "authSecretTooShort": "Kamida 16 ta belgidan foydalaning."
-      }
+      },
+      "filterA11y": "Ishga tushirgichlarni holat bo‘yicha filtrlash",
+      "filteredEmptyActiveTitle": "Faol ishga tushirgichlar yo‘q",
+      "filteredEmptyInactiveTitle": "Nofaol ishga tushirgichlar yo‘q",
+      "showAllTriggers": "Barcha ishga tushirgichlarni ko‘rsatish",
+      "filteredCount_one": "{{displayFiltered}} / {{displayTotal}} ishga tushirgich",
+      "filteredCount_other": "{{displayFiltered}} / {{displayTotal}} ishga tushirgichlar",
+      "filterActive": "Faol ishga tushirgichlar",
+      "filterInactive": "Nofaol ishga tushirgichlar"
     }
   },
   "sessionShare": {

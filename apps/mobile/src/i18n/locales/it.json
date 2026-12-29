@@ -5293,7 +5293,16 @@
         "authHeaderRequired": "Inserisci il nome dell'intestazione.",
         "authSecretRequired": "Inserisci il segreto condiviso.",
         "authSecretTooShort": "Usa almeno 16 caratteri."
-      }
+      },
+      "filterA11y": "Filtra attivatori per stato",
+      "filterActive": "Attivatori attivi",
+      "filterInactive": "Attivatori inattivi",
+      "filteredEmptyActiveTitle": "Nessun attivatore attivo",
+      "filteredEmptyInactiveTitle": "Nessun attivatore inattivo",
+      "showAllTriggers": "Mostra tutti gli attivatori",
+      "filteredCount_one": "{{displayFiltered}} di {{displayTotal}} attivatore",
+      "filteredCount_many": "{{displayFiltered}} di {{displayTotal}} attivatori",
+      "filteredCount_other": "{{displayFiltered}} di {{displayTotal}} attivatori"
     }
   },
   "sessionShare": {

@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "ناوی هێدەر بنووسە۔",
         "authSecretRequired": "نهێنیی هاوبەش بنووسە۔",
         "authSecretTooShort": "کەمترین 16 پیت بەکاربهێنە۔"
-      }
+      },
+      "filterA11y": "فلتەرکردنی چالاککەرەکان بەپێی دۆخ",
+      "filteredEmptyActiveTitle": "هیچ چالاککەرێکی چالاک نییە",
+      "filteredEmptyInactiveTitle": "هیچ چالاککەرێکی ناچالاک نییە",
+      "showAllTriggers": "پیشاندانی هەموو چالاککەرەکان",
+      "filteredCount_one": "{{displayFiltered}} لە {{displayTotal}} چالاککەر",
+      "filteredCount_other": "{{displayFiltered}} لە {{displayTotal}} چالاککەر",
+      "filterActive": "چالاککەرە چالاکەکان",
+      "filterInactive": "چالاککەرە ناچالاکەکان"
     }
   },
   "sessionShare": {

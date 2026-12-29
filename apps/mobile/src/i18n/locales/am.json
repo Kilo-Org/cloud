@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "የራስጌ ስም ያስገቡ።",
         "authSecretRequired": "የተጋራውን ምስጢር ያስገቡ።",
         "authSecretTooShort": "ቢያንስ 16 ቁምፊዎችን ይጠቀሙ።"
-      }
+      },
+      "filterA11y": "ቀስቅሴዎችን በሁኔታ ማጣራት",
+      "filteredEmptyActiveTitle": "ንቁ ቀስቅሴዎች የሉም",
+      "filteredEmptyInactiveTitle": "ያልነቁ ቀስቅሴዎች የሉም",
+      "showAllTriggers": "ሁሉንም ቀስቅሴዎች አሳይ",
+      "filteredCount_one": "{{displayFiltered}} ከ{{displayTotal}} ቀስቅሴ",
+      "filteredCount_other": "{{displayFiltered}} ከ{{displayTotal}} ቀስቅሴዎች",
+      "filterActive": "ንቁ ቀስቅሴዎች",
+      "filterInactive": "ያልነቁ ቀስቅሴዎች"
     }
   },
   "sessionShare": {

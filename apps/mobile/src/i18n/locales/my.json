@@ -5117,7 +5117,14 @@
         "authHeaderRequired": "ခေါင်းစီးအမည် ထည့်ပါ။",
         "authSecretRequired": "မျှဝေလျှို့ဝှက်ချက် ထည့်ပါ။",
         "authSecretTooShort": "အနည်းဆုံး စာလုံး 16 လုံး သုံးပါ။"
-      }
+      },
+      "filterA11y": "အခြေအနေအလိုက် အစပျိုးချက်များကို စစ်ထုတ်ပါ",
+      "filterActive": "တက်ကြွ အစပျိုးချက်များ",
+      "filterInactive": "မတက်ကြွ အစပျိုးချက်များ",
+      "filteredEmptyActiveTitle": "တက်ကြွ အစပျိုးချက် မရှိပါ",
+      "filteredEmptyInactiveTitle": "မတက်ကြွ အစပျိုးချက် မရှိပါ",
+      "showAllTriggers": "အစပျိုးချက်အားလုံးကို ပြပါ",
+      "filteredCount_other": "အစပျိုးချက် {{displayTotal}} ခုအနက် {{displayFiltered}} ခု"
     }
   },
   "sessionShare": {

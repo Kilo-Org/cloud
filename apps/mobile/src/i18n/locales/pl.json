@@ -5387,7 +5387,17 @@
         "authHeaderRequired": "Wprowadź nazwę nagłówka.",
         "authSecretRequired": "Wprowadź współdzielony sekret.",
         "authSecretTooShort": "Użyj co najmniej 16 znaków."
-      }
+      },
+      "filterA11y": "Filtruj wyzwalacze według statusu",
+      "filterActive": "Aktywne wyzwalacze",
+      "filterInactive": "Nieaktywne wyzwalacze",
+      "filteredEmptyActiveTitle": "Brak aktywnych wyzwalaczy",
+      "filteredEmptyInactiveTitle": "Brak nieaktywnych wyzwalaczy",
+      "showAllTriggers": "Pokaż wszystkie wyzwalacze",
+      "filteredCount_one": "{{displayFiltered}} z {{displayTotal}} wyzwalacza",
+      "filteredCount_few": "{{displayFiltered}} z {{displayTotal}} wyzwalaczy",
+      "filteredCount_many": "{{displayFiltered}} z {{displayTotal}} wyzwalaczy",
+      "filteredCount_other": "{{displayFiltered}} z {{displayTotal}} wyzwalaczy"
     }
   },
   "sessionShare": {

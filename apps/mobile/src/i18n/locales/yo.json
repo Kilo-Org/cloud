@@ -5119,7 +5119,14 @@
         "authHeaderRequired": "Tẹ orúkọ àkọlé náà.",
         "authSecretRequired": "Tẹ àṣírí tí a pín náà.",
         "authSecretTooShort": "Lo ó kéré tó 16 lẹ́tà."
-      }
+      },
+      "filterA11y": "Ṣàlẹ̀mọ́ àwọn ìmúṣiṣẹ́ nípa ipò",
+      "filteredEmptyActiveTitle": "Kò sí ìmúṣiṣẹ́ kankan tó ń ṣiṣẹ́",
+      "filteredEmptyInactiveTitle": "Kò sí ìmúṣiṣẹ́ kankan tí kò ń ṣiṣẹ́",
+      "showAllTriggers": "Fi gbogbo ìmúṣiṣẹ́ hàn",
+      "filteredCount_other": "{{displayFiltered}} nínú {{displayTotal}} ìmúṣiṣẹ́",
+      "filterActive": "Àwọn ìmúṣiṣẹ́ tó ń ṣiṣẹ́",
+      "filterInactive": "Àwọn ìmúṣiṣẹ́ tí kò ń ṣiṣẹ́"
     }
   },
   "sessionShare": {

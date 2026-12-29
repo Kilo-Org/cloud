@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "Внесете име на заглавјето.",
         "authSecretRequired": "Внесете ја заедничката тајна.",
         "authSecretTooShort": "Користете најмалку 16 знаци."
-      }
+      },
+      "filterA11y": "Филтрирај активатори по статус",
+      "filterActive": "Активни активатори",
+      "filterInactive": "Неактивни активатори",
+      "filteredEmptyActiveTitle": "Нема активни активатори",
+      "filteredEmptyInactiveTitle": "Нема неактивни активатори",
+      "showAllTriggers": "Прикажи ги сите активатори",
+      "filteredCount_one": "{{displayFiltered}} од {{displayTotal}} активатор",
+      "filteredCount_other": "{{displayFiltered}} од {{displayTotal}} активатори"
     }
   },
   "sessionShare": {

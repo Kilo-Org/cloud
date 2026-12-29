@@ -5293,7 +5293,16 @@
         "authHeaderRequired": "הזינו את שם הכותרת.",
         "authSecretRequired": "הזינו את הסוד המשותף.",
         "authSecretTooShort": "השתמשו בלפחות 16 תווים."
-      }
+      },
+      "filterA11y": "סינון טריגרים לפי סטטוס",
+      "filterActive": "טריגרים פעילים",
+      "filterInactive": "טריגרים לא פעילים",
+      "filteredEmptyActiveTitle": "אין טריגרים פעילים",
+      "filteredEmptyInactiveTitle": "אין טריגרים לא פעילים",
+      "showAllTriggers": "הצג את כל הטריגרים",
+      "filteredCount_one": "{{displayFiltered}} מתוך {{displayTotal}} טריגר",
+      "filteredCount_two": "{{displayFiltered}} מתוך {{displayTotal}} טריגרים",
+      "filteredCount_other": "{{displayFiltered}} מתוך {{displayTotal}} טריגרים"
     }
   },
   "sessionShare": {

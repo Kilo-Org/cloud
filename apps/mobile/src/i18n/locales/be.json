@@ -5387,7 +5387,17 @@
         "authHeaderRequired": "Увядзіце назву загалоўка.",
         "authSecretRequired": "Увядзіце агульны сакрэт.",
         "authSecretTooShort": "Не менш за 16 сімвалаў."
-      }
+      },
+      "filterA11y": "Фільтраваць трыгеры па статусе",
+      "filterActive": "Актыўныя трыгеры",
+      "filterInactive": "Неактыўныя трыгеры",
+      "filteredEmptyActiveTitle": "Няма актыўных трыгераў",
+      "filteredEmptyInactiveTitle": "Няма неактыўных трыгераў",
+      "showAllTriggers": "Паказаць усе трыгеры",
+      "filteredCount_one": "{{displayFiltered}} з {{displayTotal}} трыгера",
+      "filteredCount_few": "{{displayFiltered}} з {{displayTotal}} трыгераў",
+      "filteredCount_many": "{{displayFiltered}} з {{displayTotal}} трыгераў",
+      "filteredCount_other": "{{displayFiltered}} з {{displayTotal}} трыгера"
     }
   },
   "sessionShare": {

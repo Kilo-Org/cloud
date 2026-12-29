@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "ہیڈر کا نام درج کریں۔",
         "authSecretRequired": "مشترکہ سیکرٹ درج کریں۔",
         "authSecretTooShort": "کم از کم 16 حروف استعمال کریں۔"
-      }
+      },
+      "filterA11y": "حالت کے مطابق ٹرگرز فلٹر کریں",
+      "filteredEmptyActiveTitle": "کوئی فعال ٹرگر نہیں",
+      "filteredEmptyInactiveTitle": "کوئی غیر فعال ٹرگر نہیں",
+      "showAllTriggers": "تمام ٹرگرز دکھائیں",
+      "filteredCount_one": "{{displayTotal}} میں سے {{displayFiltered}} ٹرگر",
+      "filteredCount_other": "{{displayTotal}} میں سے {{displayFiltered}} ٹرگرز",
+      "filterActive": "فعال ٹرگرز",
+      "filterInactive": "غیر فعال ٹرگرز"
     }
   },
   "sessionShare": {

@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "Introduce o nome da cabeceira.",
         "authSecretRequired": "Introduce o segredo compartido.",
         "authSecretTooShort": "Usa polo menos 16 caracteres."
-      }
+      },
+      "filterA11y": "Filtrar disparadores por estado",
+      "filterActive": "Disparadores activos",
+      "filterInactive": "Disparadores inactivos",
+      "filteredEmptyActiveTitle": "Non hai disparadores activos",
+      "filteredEmptyInactiveTitle": "Non hai disparadores inactivos",
+      "showAllTriggers": "Amosar todos os disparadores",
+      "filteredCount_one": "{{displayFiltered}} de {{displayTotal}} disparador",
+      "filteredCount_other": "{{displayFiltered}} de {{displayTotal}} disparadores"
     }
   },
   "sessionShare": {

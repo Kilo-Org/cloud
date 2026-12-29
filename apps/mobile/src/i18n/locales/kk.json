@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "Тақырыпша атауын енгізіңіз.",
         "authSecretRequired": "Ортақ құпияны енгізіңіз.",
         "authSecretTooShort": "Кемінде 16 таңба пайдаланыңыз."
-      }
+      },
+      "filterA11y": "Триггерлерді күйі бойынша сүзгілеу",
+      "filteredEmptyActiveTitle": "Белсенді триггерлер жоқ",
+      "filteredEmptyInactiveTitle": "Белсенді емес триггерлер жоқ",
+      "showAllTriggers": "Барлық триггерлерді көрсету",
+      "filteredCount_one": "{{displayFiltered}} / {{displayTotal}} триггер",
+      "filteredCount_other": "{{displayFiltered}} / {{displayTotal}} триггер",
+      "filterActive": "Белсенді триггерлер",
+      "filterInactive": "Белсенді емес триггерлер"
     }
   },
   "sessionShare": {

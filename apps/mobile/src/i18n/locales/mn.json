@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "Толгойн нэрийг оруулна уу.",
         "authSecretRequired": "Хуваалцсан нууцыг оруулна уу.",
         "authSecretTooShort": "Дор хаяж 16 тэмдэгт ашиглана уу."
-      }
+      },
+      "filterA11y": "Триггерийг төлөвөөр шүүх",
+      "filteredEmptyActiveTitle": "Идэвхтэй триггер байхгүй",
+      "filteredEmptyInactiveTitle": "Идэвхгүй триггер байхгүй",
+      "showAllTriggers": "Бүх триггерийг харуулах",
+      "filteredCount_one": "{{displayTotal}} триггерийн {{displayFiltered}}",
+      "filteredCount_other": "{{displayTotal}} триггерийн {{displayFiltered}}",
+      "filterActive": "Идэвхтэй триггерүүд",
+      "filterInactive": "Идэвхгүй триггерүүд"
     }
   },
   "sessionShare": {

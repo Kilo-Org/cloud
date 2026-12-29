@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "હેડરનું નામ દાખલ કરો.",
         "authSecretRequired": "શેર કરેલો સીક્રેટ દાખલ કરો.",
         "authSecretTooShort": "ઓછામાં ઓછા 16 અક્ષરો વાપરો."
-      }
+      },
+      "filterA11y": "સ્થિતિ દ્વારા ટ્રિગર્સ ફિલ્ટર કરો",
+      "filteredEmptyActiveTitle": "કોઈ સક્રિય ટ્રિગર નથી",
+      "filteredEmptyInactiveTitle": "કોઈ નિષ્ક્રિય ટ્રિગર નથી",
+      "showAllTriggers": "બધા ટ્રિગર્સ બતાવો",
+      "filteredCount_one": "{{displayTotal}} માંથી {{displayFiltered}} ટ્રિગર",
+      "filteredCount_other": "{{displayTotal}} માંથી {{displayFiltered}} ટ્રિગર્સ",
+      "filterActive": "સક્રિય ટ્રિગર્સ",
+      "filterInactive": "નિષ્ક્રિય ટ્રિગર્સ"
     }
   },
   "sessionShare": {

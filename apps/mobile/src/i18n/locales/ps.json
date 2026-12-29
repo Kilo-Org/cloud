@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "د سرلیک نوم ولیکئ.",
         "authSecretRequired": "ګډ راز ولیکئ.",
         "authSecretTooShort": "لږ تر لږه 16 توري وکاروئ."
-      }
+      },
+      "filterA11y": "ټرېګرونه د حالت له مخې فلټر کړئ",
+      "filteredEmptyActiveTitle": "هېڅ فعال ټرېګر نشته",
+      "filteredEmptyInactiveTitle": "هېڅ غیرفعال ټرېګر نشته",
+      "showAllTriggers": "ټول ټرېګرونه وښایاست",
+      "filteredCount_one": "{{displayFiltered}} له {{displayTotal}} ټرېګر څخه",
+      "filteredCount_other": "{{displayFiltered}} له {{displayTotal}} ټرېګرونو څخه",
+      "filterActive": "فعال ټرېګرونه",
+      "filterInactive": "غیر فعال ټرېګرونه"
     }
   },
   "sessionShare": {

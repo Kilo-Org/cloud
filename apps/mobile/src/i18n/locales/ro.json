@@ -5293,7 +5293,16 @@
         "authHeaderRequired": "Introdu numele antetului.",
         "authSecretRequired": "Introdu secretul partajat.",
         "authSecretTooShort": "Folosește cel puțin 16 caractere."
-      }
+      },
+      "filterA11y": "Filtrează declanșatoarele după stare",
+      "filterActive": "Declanșatoare active",
+      "filterInactive": "Declanșatoare inactive",
+      "filteredEmptyActiveTitle": "Nu există declanșatoare active",
+      "filteredEmptyInactiveTitle": "Nu există declanșatoare inactive",
+      "showAllTriggers": "Afișează toate declanșatoarele",
+      "filteredCount_one": "{{displayFiltered}} din {{displayTotal}} declanșator",
+      "filteredCount_few": "{{displayFiltered}} din {{displayTotal}} declanșatoare",
+      "filteredCount_other": "{{displayFiltered}} din {{displayTotal}} declanșatoare"
     }
   },
   "sessionShare": {

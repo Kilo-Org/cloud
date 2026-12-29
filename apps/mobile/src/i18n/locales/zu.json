@@ -5199,7 +5199,15 @@
         "authHeaderRequired": "Faka igama leheda.",
         "authSecretRequired": "Faka imfihlo eyabiwe.",
         "authSecretTooShort": "Sebenzisa okungenani izinhlamvu eziyi-16."
-      }
+      },
+      "filterA11y": "Hlunga izibangeli ngesimo",
+      "filterActive": "Izibangeli ezisebenzayo",
+      "filterInactive": "Izibangeli ezingasebenzi",
+      "filteredEmptyActiveTitle": "Azikho izibangeli ezisebenzayo",
+      "filteredEmptyInactiveTitle": "Azikho izibangeli ezingasebenzi",
+      "showAllTriggers": "Bonisa zonke izibangeli",
+      "filteredCount_one": "{{displayFiltered}} kwa-{{displayTotal}} isibangeli",
+      "filteredCount_other": "{{displayFiltered}} kwa-{{displayTotal}} izibangeli"
     }
   },
   "sessionShare": {

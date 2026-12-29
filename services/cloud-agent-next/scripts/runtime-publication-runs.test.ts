@@ -62,11 +62,8 @@ describe('publication failure detection', () => {
     expect(failure).toContain('-f source_sha=' + sha);
   });
 
-  it('fails without a re-run command when the SHA has no successful main CI run', () => {
-    expect(
-      publicationFailure(sha, [], [ci('completed', 'failure', 30)], 9 * 60_000, now)
-    ).toBeNull();
-    const failure = publicationFailure(sha, [], [ci('completed', 'failure', 30)], 10 * 60_000, now);
+  it('fails at once when every CI run for the SHA completed without success', () => {
+    const failure = publicationFailure(sha, [], [ci('completed', 'failure', 30)], 0, now);
     expect(failure).toContain('No successful main CI run');
     expect(failure).not.toContain('gh workflow run');
     expect(publicationFailure(sha, [], [], 10 * 60_000, now)).toContain(

@@ -9,6 +9,7 @@ import { KILO_CLI_VERSION } from '../src/shared/kilo-cli-version.js';
 import { CONTROL_PLANE_PROTOCOL_VERSION } from '../src/shared/control-plane-protocol.js';
 import { localR2ArtifactStore, remoteArtifactStore } from './runtime-publish-store.js';
 import { verifyRuntimeSourceCheckout } from './runtime-source.js';
+import { publishRuntimeHandoffSet } from './runtime-handoff.js';
 import { PINNED_CLIS, downloadVerified } from './runtime-cli-artifact.js';
 import {
   FRESH_ALLOCATION_VERSION,
@@ -322,6 +323,12 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   const bucket = argValue(argv, '--bucket');
   const local = argv.includes('--local');
   const sourceSha = argValue(argv, '--source-sha');
+  const runtimeSourceSha = process.env.RUNTIME_SOURCE_SHA
+    ? z
+        .string()
+        .regex(/^[a-f0-9]{40}$/)
+        .parse(process.env.RUNTIME_SOURCE_SHA)
+    : undefined;
   if (sourceSha) {
     z.string()
       .regex(/^[a-f0-9]{40}$/)
@@ -439,19 +446,19 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
         throw new Error('Runtime base account differs from the publication account');
       const { ensureRuntimeBase, withRuntimeRegistry } = await import('./runtime-base.js');
       const { verifyRuntimeCompatibility } = await import('./runtime-compatibility.js');
-      const { publishRuntimeHandoff } = await import('./runtime-handoff.js');
       await withRuntimeRegistry(packageRoot, async () => {
         const base = await ensureRuntimeBase(store, packageRoot, accountId);
         for (const release of releases)
           await verifyRuntimeCompatibility(base, release, packageRoot);
-        const handoff = await publishRuntimeHandoff({
+        const handoffs = await publishRuntimeHandoffSet({
           store,
           sourceSha,
+          runtimeSourceSha,
           base,
           descriptor: packaged.descriptor,
           ...(kilo2 ? { kilo2Descriptor: kilo2.descriptor } : {}),
         });
-        console.log(JSON.stringify({ published, handoff }));
+        console.log(JSON.stringify({ published, ...handoffs }));
       });
     } else console.log(JSON.stringify(published));
   } finally {

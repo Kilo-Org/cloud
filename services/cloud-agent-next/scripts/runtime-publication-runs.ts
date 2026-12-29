@@ -141,7 +141,8 @@ export function publicationFailure(
     .filter(run => run.conclusion === 'success')
     .map(run => Date.parse(run.updated_at));
   if (ciSuccesses.length === 0) {
-    if (waitedMs < NO_RUN_GRACE_MS) return null;
+    // Completed failed CI means no automatic publication can start for this SHA.
+    if (ciRuns.length === 0 && waitedMs < NO_RUN_GRACE_MS) return null;
     return `No successful main CI run exists for ${sourceSha}; runtime publication starts only after one succeeds.`;
   }
   if (now - Math.max(...ciSuccesses) < NO_RUN_GRACE_MS) return null;

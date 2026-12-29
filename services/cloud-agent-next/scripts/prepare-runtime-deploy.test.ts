@@ -5,10 +5,12 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
   main,
+  prepareRuntimeDeployment,
   RUNTIME_HANDOFF_WAIT_MS,
   waitForRuntimeHandoff,
   waitForRuntimePublication,
 } from './prepare-runtime-deploy.js';
+import { runtimeHandoffKey } from './runtime-handoff.js';
 import { publicationFailure, publicationRunTitle } from './runtime-publication-runs.js';
 import type { ArtifactObjectStore } from '../src/sandbox-control/runtime-artifact-keys.js';
 
@@ -120,6 +122,46 @@ describe('exact-SHA handoff wait', () => {
     await expect(
       waitForRuntimeHandoff(store, sha, async () => 'finished without a handoff')
     ).resolves.toBeUndefined();
+  });
+
+  it('uses a durable R2 handoff even when recent Actions runs do not cover the old SHA', async () => {
+    const store = handoffStore([new Uint8Array([1])]);
+    const probe = vi.fn(async () => 'No runtime publication run for the SHA started in time');
+    await expect(waitForRuntimeHandoff(store, sha, probe)).resolves.toBeUndefined();
+    expect(probe).not.toHaveBeenCalled();
+  });
+
+  it('loads the handoff keyed by the runtime source SHA while keeping the source SHA for deploy', async () => {
+    const runtimeSha = 'd'.repeat(40);
+    const store = {
+      getBytes: vi.fn(async () => null),
+      putIfAbsent: vi.fn(),
+    } satisfies ArtifactObjectStore;
+    await expect(
+      prepareRuntimeDeployment({
+        config: {
+          r2_buckets: [{ binding: 'RUNTIME_RELEASE_BUCKET', bucket_name: 'runtime-test' }],
+          vars: {},
+          containers: [
+            {
+              class_name: 'SandboxContainers',
+              scheduling_policy: 'durable_object',
+              images: { 'runtime-free': { dockerfile: './Dockerfile.containers.runtime-free' } },
+            },
+          ],
+        },
+        startup: { mode: 'downloaded', image: 'runtime-free' },
+        environment: 'production',
+        sourceSha: sha,
+        runtimeSourceSha: runtimeSha,
+        bucket: 'runtime-test',
+        accountId: 'c'.repeat(32),
+        baseInputId: 'b'.repeat(64),
+        store,
+        verifyBase: () => {},
+      })
+    ).rejects.toThrow('Exact-SHA runtime handoff is missing');
+    expect(store.getBytes).toHaveBeenCalledWith(runtimeHandoffKey(runtimeSha));
   });
 
   it('keeps polling while the publication is still running', async () => {

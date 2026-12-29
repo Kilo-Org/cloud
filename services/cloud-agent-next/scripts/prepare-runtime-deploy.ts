@@ -31,6 +31,7 @@ export async function prepareRuntimeDeployment(input: {
   environment: string;
   startup: RuntimeStartupConfig;
   sourceSha: string;
+  runtimeSourceSha?: string;
   bucket: string;
   accountId: string;
   baseInputId: string;
@@ -40,7 +41,11 @@ export async function prepareRuntimeDeployment(input: {
   const startup = runtimeStartupConfigSchema.parse(input.startup);
   const { target } = validateRuntimeTarget(input.config, input.environment);
   runtimeBucketBindings(target.r2_buckets, input.bucket);
-  const { handoff } = await loadRuntimeHandoff(input.store, input.sourceSha, input.baseInputId);
+  const { handoff } = await loadRuntimeHandoff(
+    input.store,
+    input.runtimeSourceSha ?? input.sourceSha,
+    input.baseInputId
+  );
   if (!handoff.base.image.startsWith('registry.cloudflare.com/' + input.accountId + '/'))
     throw new Error('Runtime handoff belongs to another account');
   const config = renderRuntimeTarget({
@@ -176,6 +181,10 @@ export async function main(
   z.string()
     .regex(/^[a-f0-9]{40}$/)
     .parse(sourceSha);
+  const runtimeSourceSha = z
+    .string()
+    .regex(/^[a-f0-9]{40}$/)
+    .parse(process.env.RUNTIME_SOURCE_SHA || sourceSha);
   verifyRuntimeSourceCheckout(sourceSha, packageRoot);
   const errors: ParseError[] = [];
   const raw: unknown = parseJsonc(
@@ -215,12 +224,12 @@ export async function main(
   const repository = process.env.GITHUB_REPOSITORY;
   await waitForRuntimeHandoff(
     store,
-    sourceSha,
+    runtimeSourceSha,
     token && repository
       ? async (waitedMs, signal) => {
           try {
             return await probePublication(
-              sourceSha,
+              runtimeSourceSha,
               repository,
               token,
               waitedMs,
@@ -243,6 +252,7 @@ export async function main(
       environment,
       startup,
       sourceSha,
+      runtimeSourceSha,
       bucket,
       accountId,
       baseInputId,

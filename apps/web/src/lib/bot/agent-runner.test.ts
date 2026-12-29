@@ -1318,6 +1318,7 @@ describe('trigger message intent authorization', () => {
     `Tests are not working on ${otherRepository}, fix them`,
     `Fix the bug, not only in ${otherRepository}`,
     `Tests don't work on ${otherRepository}, fix them`,
+    `The tests are broken and don't work on ${otherRepository}, fix them`,
     `Tests cannot work on ${otherRepository}, fix them`,
     `Tests can't work in ${otherRepository}, fix them`,
     `Tests never work on ${otherRepository}, fix them`,
@@ -1330,6 +1331,23 @@ describe('trigger message intent authorization', () => {
 
     expect(result.startedCloudAgentSession).toBe(true);
   });
+
+  it.each([
+    `The repo is frozen please don't work on ${otherRepository}, fix them`,
+    `The build is broken so don't work on ${otherRepository}, fix them`,
+    `The tests are broken just don't work on ${otherRepository}, fix them`,
+  ])(
+    'refuses a repository named in an imperative exclusion after a status clause: %s',
+    async text => {
+      const params = setTriggerText(runParams('slack'), text);
+      toolInput = { prompt: 'Fix the bug', mode: 'code', githubRepo: otherRepository };
+
+      const result = await runBotAgent(params);
+
+      expect(result.startedCloudAgentSession).toBe(false);
+      expectNoLaunchSideEffects(params);
+    }
+  );
 
   it('allows a repository whose path starts with exclusion-like text', async () => {
     const dottedRepository = 'not.org/app';
@@ -2266,6 +2284,9 @@ describe('trigger message intent authorization', () => {
     'Make sure no changes are made',
     'Ensure zero changes to the API',
     'Avoid refactoring the API',
+    'Avoid using the cache if it is possible',
+    'Prevent deleting files when it is needed',
+    'Avoid using the cache when it is not needed',
   ])('refuses meta-change prohibitions with wrapper phrasing: %s', async text => {
     for (const mode of ['ask', 'code'] as const) {
       const params = setTriggerText(runParams('github'), text);
@@ -2415,6 +2436,7 @@ describe('trigger message intent authorization', () => {
     'Fix the crash wherever code mode is used',
     'Fix the bug as soon as code mode is enabled',
     'Fix the bug provided code mode is enabled',
+    'Fix the bug so code mode is enabled',
   ])('allows imperative requests with a code-mode condition clause: %s', async text => {
     const params = setTriggerText(runParams('github'), text);
     toolInput = { prompt: text, mode: 'code' };

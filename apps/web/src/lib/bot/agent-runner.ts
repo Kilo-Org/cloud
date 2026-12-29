@@ -286,7 +286,7 @@ const META_CHANGE_STRUCTURAL_VERB_PATTERN =
   /^(?:making|changing|modifying|editing|updating|refactoring|migrating|rewriting|renaming|moving|altering|affecting|applying|touching|changes?|updates?|edits?|modifications?|refactors?|migrations?|renames?|rewrites?)$/;
 
 const META_CHANGE_HEDGE_PATTERN =
-  /\b(?:if|when|whenever|where)\s+(?:possible|needed|necessary|appropriate|convenient|applicable|you\s+can|we\s+can)\b/;
+  /\b(?:if|when|whenever|where)\s+(?:(?:it|this|that|they|we|you|he|she)\s+)?(?:(?:is|are|was|were|has|have|had|does|do|did|can|cannot|could|will|would)\s+)?(?:not\s+)?(?:possible|needed|necessary|appropriate|convenient|applicable|you\s+can|we\s+can)\b/;
 
 const CONDITIONAL_CODE_TASK_PATTERN =
   /\b(?:when|whenever|while|after|before|if)\s+(?:(?:the|a|an|this|that|these|those|our|your|its|their|my|we|you|they|it|he|she)\s+)?[a-z][a-z0-9_-]*\s+(?:fails?|failed|throws?|threw|errors?|errored|crashes?|crashed|breaks?|broke|exists?|returns?|returned|succeeds?|succeeded|loads?|runs?|completes?|starts?|stops?|is|are|was|were|has|have|had|does|do|did|can|cannot|could|will|would|gets?|got|receives?|sends?|happens?|occurs?|changes?|appears?|shows?|renders?)\b/;
@@ -420,6 +420,9 @@ const REPOSITORY_WEAK_EXCLUSION_KEYWORD_PATTERN =
 const REPOSITORY_PROHIBITION_LEAD_WORD_PATTERN =
   /^(?:and|or|but|then|so|please|also|just|simply|kindly|now|yet|however|instead|still)$/;
 
+const REPOSITORY_SUBJECT_SHARING_COORDINATOR_PATTERN =
+  /(?:\s+(?:and|or|but|yet)(?:\s+(?:also|still))?)+\s*$/i;
+
 const SENTENCE_BOUNDARY_PATTERN = /[,;:!?\n]+|\.(?=\s|$)/;
 const REPOSITORY_CLAUSE_BOUNDARY_PATTERN = /[;:!?\n]+|\.(?=\s|$)/;
 
@@ -431,7 +434,7 @@ const DECLARATIVE_CODE_MODE_PATTERN = new RegExp(
 );
 
 const SUBORDINATE_CODE_MODE_PREFIX_PATTERN =
-  /\b(?:as\s+soon\s+as|as\s+long\s+as|so\s+long\s+as|in\s+the\s+event(?:\s+that)?|in\s+case|by\s+the\s+time|the\s+moment|every\s+time|each\s+time|now\s+that|given\s+that|provided(?:\s+that)?|providing|assuming(?:\s+that)?|even\s+though|even\s+if|whenever|wherever|whilst|once|when|where|if|while|after|before|until|unless|because|since|though|although|whether|that|as|lest)\b[^,;]*$/;
+  /\b(?:as\s+soon\s+as|as\s+long\s+as|so\s+long\s+as|in\s+the\s+event(?:\s+that)?|in\s+case|by\s+the\s+time|the\s+moment|every\s+time|each\s+time|now\s+that|given\s+that|provided(?:\s+that)?|providing|assuming(?:\s+that)?|even\s+though|even\s+if|whenever|wherever|whilst|once|when|where|if|while|after|before|until|unless|because|since|though|although|whether|that|as|lest|(?<=\S\s)so)\b[^,;]*$/;
 
 const SESSION_REQUEST_PATTERN =
   /^(?:spawn|start|launch|open|begin|run|use|create)\s+(?:(?:a|an|the|new)\s+)?(?:cloud[\s-]agent(?:\s+(?:session|task|run|job))?|agent\s+session|session)\b/;
@@ -946,7 +949,21 @@ function hasDeclarativeSubjectBeforeNegation(prefix: string): boolean {
   if (/[,;:!?\n]$/.test(trimmed)) return false;
   const lastWord = trimmed.match(/([A-Za-z0-9_'’-]+)$/)?.[1]?.toLowerCase();
   if (!lastWord) return false;
-  return !REPOSITORY_PROHIBITION_LEAD_WORD_PATTERN.test(lastWord);
+  if (!REPOSITORY_PROHIBITION_LEAD_WORD_PATTERN.test(lastWord)) return true;
+  const clauseBeforeConjunction = trimmed
+    .replace(REPOSITORY_SUBJECT_SHARING_COORDINATOR_PATTERN, '')
+    .trim();
+  if (!clauseBeforeConjunction || clauseBeforeConjunction === trimmed) return false;
+  if (/[,;:!?\n]$/.test(clauseBeforeConjunction)) return false;
+  if (
+    CODE_VERB_PATTERN.test(clauseBeforeConjunction) ||
+    CONDITIONAL_CODE_VERB_PATTERN.test(clauseBeforeConjunction)
+  ) {
+    return false;
+  }
+  return /\b(?:is|are|was|were|has|have|had|does|do|did|can|cannot|could|will|would|broke|breaks?|failed|fails?|crash(?:es|ed)?|throws?|threw|errors?|errored|returns?|returned|works?|worked|needs?|needed)\b/.test(
+    clauseBeforeConjunction
+  );
 }
 
 function isRepositoryExclusionBridge(

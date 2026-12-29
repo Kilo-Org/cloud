@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "Gaar ah",
     "skillSourceMarketplace": "Suuqa",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Ku dheji SKILL.md oo magaciisa ayaa buuxiya; ku dar xirfad taleefankaaga adigoon jiidin oo tuurin.",
+    "skillsHint": "Ku dheji SKILL.md, magaceedana si otomaatig ah ayaa loo buuxiyaa.",
     "skillEditTitle": "Xirfadda wax ka beddel",
     "skillEdit": "Wax ka beddel xirfadda {{name}}",
     "skillDelete": "Tirtir xirfadda {{name}}",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "Ku dar {{name}} soo dejinta",
     "importConfigOverwriteTitle": "Ma la beddelo qeexitaannada jira?",
     "importConfigOverwriteMessage": "Qeexitaannada hore ugu jira profile-kan waxaa lagu beddelaa kuwa ay soo xushayso soo-gelinta. Wax kasta oo kale sida uu yahay ayuu u sii ahaanayaa.",
-    "importConfigApplied": "Config la soo dejiyay"
+    "importConfigApplied": "Config la soo dejiyay",
+    "skillSourceLabel": "Isha xirfadda",
+    "skillsShSourceLabel": "Tixraaca skills.sh",
+    "skillsShSourcePlaceholder": "tusaale. anthropics/skills@frontend-design",
+    "skillsShSourceHint": "Geli tixraac skills.sh ah sida owner/repo@skill. Xirfadda waxaa la rakibaa inta lagu guda jiro dejinta weelka.",
+    "skillsShSourceRequired": "Geli tixraac skills.sh",
+    "skillsShSourceInvalid": "Geli tixraac ansax ah oo skills.sh ah sida owner/repo@skill ama https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "Sérsniðið",
     "skillSourceMarketplace": "Markaður",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Límdu SKILL.md og nafn þess fyllir út; bættu við færni úr símanum þínum án þess að draga og sleppa.",
+    "skillsHint": "Límdu SKILL.md inn og nafnið fyllist út sjálfkrafa.",
     "skillEditTitle": "Breyta færni",
     "skillEdit": "Breyta færni {{name}}",
     "skillDelete": "Eyða færni {{name}}",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "Hafa {{name}} með í innflutningnum",
     "importConfigOverwriteTitle": "Skrifa yfir fyrirliggjandi skilgreiningar?",
     "importConfigOverwriteMessage": "Skilgreiningum sem þegar eru í þessu sniði er skipt út fyrir þær sem innflutningurinn velur. Allt annað helst óbreytt.",
-    "importConfigApplied": "Stillingar fluttar inn"
+    "importConfigApplied": "Stillingar fluttar inn",
+    "skillSourceLabel": "Uppspretta færni",
+    "skillsShSourceLabel": "Tilvísun í skills.sh",
+    "skillsShSourcePlaceholder": "anthropics/skills@framenda-hönnun",
+    "skillsShSourceHint": "Sláðu inn tilvísun í skills.sh, svo sem owner/repo@skill. Færnið er sett upp við uppsetningu gámsins.",
+    "skillsShSourceRequired": "Sláðu inn tilvísun í skills.sh",
+    "skillsShSourceInvalid": "Sláðu inn gilda tilvísun í skills.sh, svo sem owner/repo@skill eða https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

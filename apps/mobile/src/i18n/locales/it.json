@@ -4581,7 +4581,7 @@
     "skillSourceCustom": "Personalizzata",
     "skillSourceMarketplace": "Marketplace",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Incolla un SKILL.md e il suo nome si riempie; aggiungi un'abilità dal tuo telefono senza trascinare e rilasciare.",
+    "skillsHint": "Incolla un SKILL.md e il nome viene compilato automaticamente.",
     "skillEditTitle": "Modifica abilità",
     "skillEdit": "Modifica l'abilità {{name}}",
     "skillDelete": "Elimina l'abilità {{name}}",
@@ -4777,7 +4777,13 @@
     "importConfigIncludeSection": "Includi {{name}} nell'importazione",
     "importConfigOverwriteTitle": "Sovrascrivere le definizioni esistenti?",
     "importConfigOverwriteMessage": "Le definizioni già presenti su questo profilo vengono sostituite da quelle selezionate dall'importazione. Tutto il resto rimane invariato.",
-    "importConfigApplied": "Config importato"
+    "importConfigApplied": "Config importato",
+    "skillSourceLabel": "Fonte della competenza",
+    "skillsShSourceLabel": "Riferimento skills.sh",
+    "skillsShSourcePlaceholder": "anthropics/competenze@frontend-design",
+    "skillsShSourceHint": "Inserisci un riferimento skills.sh come owner/repo@skill. La competenza viene installata durante la configurazione del container.",
+    "skillsShSourceRequired": "Inserisci un riferimento skills.sh",
+    "skillsShSourceInvalid": "Inserisci un riferimento skills.sh valido, ad esempio owner/repo@skill o https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

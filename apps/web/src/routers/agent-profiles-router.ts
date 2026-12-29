@@ -849,6 +849,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * reference is installed at container setup instead of storing content.
    */
   createSkillsShSkill: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),

@@ -4665,7 +4665,7 @@
     "skillSourceCustom": "Po meri",
     "skillSourceMarketplace": "Tržnica",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Prilepite SKILL.md in njegovo ime se izpolni; dodajte veščino iz telefona brez povleci in spusti.",
+    "skillsHint": "Prilepite SKILL.md in ime se samodejno izpolni.",
     "skillEditTitle": "Uredi spretnost",
     "skillEdit": "Uredi spretnost {{name}}",
     "skillDelete": "Izbriši spretnost {{name}}",
@@ -4862,7 +4862,13 @@
     "importConfigIncludeSection": "Vključi {{name}} v uvoz",
     "importConfigOverwriteTitle": "Prepisati obstoječe definicije?",
     "importConfigOverwriteMessage": "Definicije, ki so že na tem profilu, se nadomestijo s tistimi, ki jih izbere uvoz. Vse ostalo ostane nespremenjeno.",
-    "importConfigApplied": "Konfiguracija uvožena"
+    "importConfigApplied": "Konfiguracija uvožena",
+    "skillSourceLabel": "Vir spretnosti",
+    "skillsShSourceLabel": "Referenca skills.sh",
+    "skillsShSourcePlaceholder": "npr. anthropics/skills@frontend-design",
+    "skillsShSourceHint": "Vnesite referenco skills.sh, na primer owner/repo@skill. Spretnost se namesti med nastavitvijo vsebnika.",
+    "skillsShSourceRequired": "Vnesite referenco skills.sh",
+    "skillsShSourceInvalid": "Vnesite veljavno referenco skills.sh, kot je owner/repo@skill ali https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

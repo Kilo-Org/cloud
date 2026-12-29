@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "কাস্টম",
     "skillSourceMarketplace": "মার্কেটপ্লেস",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "একটি SKILL.md পেস্ট করুন, এর নাম স্বয়ংক্রিয়ভাবে পূরণ হবে; ড্র্যাগ এবং ড্রপ ছাড়াই আপনার ফোন থেকে একটি দক্ষতা যোগ করুন।",
+    "skillsHint": "একটি SKILL.md পেস্ট করুন এবং এর নাম স্বয়ংক্রিয়ভাবে পূরণ হবে।",
     "skillEditTitle": "দক্ষতা সম্পাদনা করুন",
     "skillEdit": "দক্ষতা {{name}} সম্পাদনা করুন",
     "skillDelete": "দক্ষতা {{name}} মুছুন",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "আমদানিতে {{name}} অন্তর্ভুক্ত করুন",
     "importConfigOverwriteTitle": "বিদ্যমান সংজ্ঞা ওভাররাইট করবেন?",
     "importConfigOverwriteMessage": "এই প্রোফাইলে ইতিমধ্যে থাকা সংজ্ঞাগুলো আমদানি যা নির্বাচন করে তা দিয়ে প্রতিস্থাপিত হবে। বাকি সবকিছু অপরিবর্তিত থাকবে।",
-    "importConfigApplied": "কনফিগ আমদানি হয়েছে"
+    "importConfigApplied": "কনফিগ আমদানি হয়েছে",
+    "skillSourceLabel": "দক্ষতার উৎস",
+    "skillsShSourceLabel": "skills.sh রেফারেন্স",
+    "skillsShSourcePlaceholder": "অ্যানথ্রোপিকস/দক্ষতা@ফ্রন্টএন্ড-ডিজাইন",
+    "skillsShSourceHint": "owner/repo@skill-এর মতো একটি skills.sh রেফারেন্স লিখুন। কন্টেইনার সেটআপের সময় এই দক্ষতাটি ইনস্টল করা হয়।",
+    "skillsShSourceRequired": "একটি skills.sh রেফারেন্স লিখুন",
+    "skillsShSourceInvalid": "owner/repo@skill বা https://skills.sh/owner/repo/skill-এর মতো একটি বৈধ skills.sh রেফারেন্স লিখুন"
   },
   "credits": {
     "history": {

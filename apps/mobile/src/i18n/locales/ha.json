@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "Al'ada",
     "skillSourceMarketplace": "Kasuwa",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Manna SKILL.md kuma sunansa ya cika; ƙara fasaha daga wayarka ba tare da ja da sauke ba.",
+    "skillsHint": "Manna SKILL.md kuma sunansa yana cika ta atomatik.",
     "skillEditTitle": "Gyara fasaha",
     "skillEdit": "Gyara fasaha {{name}}",
     "skillDelete": "Share fasaha {{name}}",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "Haɗa {{name}} cikin shigo da shi",
     "importConfigOverwriteTitle": "A maye gurbin ma'anoni da ke akwai?",
     "importConfigOverwriteMessage": "Abubuwan da aka riga aka ajiye a wannan bayanin ana maye gurbinsu da waɗanda shigo da suka zaɓa. Duk sauran abubuwa suna nan yadda suke.",
-    "importConfigApplied": "An shigo da Config ɗin"
+    "importConfigApplied": "An shigo da Config ɗin",
+    "skillSourceLabel": "Tushen ƙwarewa",
+    "skillsShSourceLabel": "Alamar skills.sh",
+    "skillsShSourcePlaceholder": "misali anthropics/skills@frontend-design",
+    "skillsShSourceHint": "Shigar da nuni na skills.sh kamar owner/repo@skill. Ana shigar da ƙwarewar yayin saitin gangarowa.",
+    "skillsShSourceRequired": "Shigar da alamar skills.sh",
+    "skillsShSourceInvalid": "Shigar da alamar skills.sh mai inganci kamar owner/repo@skill ko https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

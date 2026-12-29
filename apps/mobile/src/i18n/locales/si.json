@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "අභිරුචි",
     "skillSourceMarketplace": "වෙළඳපොළ",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "SKILL.md එකක් අලවන්න සහ එහි නම පුරවයි; ඇදගෙන යාමකින් තොරව ඔබගේ දුරකථනයෙන් කුසලතා එක් කරන්න.",
+    "skillsHint": "SKILL.md එකක් අලවන්න, එවිට එහි නම ස්වයංක්‍රීයව පිරේ.",
     "skillEditTitle": "කුසලතාව සංස්කරණය කරන්න",
     "skillEdit": "කුසලතාව {{name}} සංස්කරණය කරන්න",
     "skillDelete": "කුසලතාව {{name}} මකන්න",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "ආයාතයට {{name}} ඇතුළත් කරන්න",
     "importConfigOverwriteTitle": "දැනට ඇති නිර්වචන ප්‍රතිස්ථාපනය කරන්නද?",
     "importConfigOverwriteMessage": "මෙම පැතිකඩෙහි දැනටමත් ඇති නිර්වචන, ආයාත කිරීම මගින් තෝරාගන්නා නිර්වචන මගින් ප්‍රතිස්ථාපනය වේ. අනෙක් සියල්ල එලෙසම පවතී.",
-    "importConfigApplied": "Config ආයාත කරන ලදි"
+    "importConfigApplied": "Config ආයාත කරන ලදි",
+    "skillSourceLabel": "කුසලතා මූලාශ්‍රය",
+    "skillsShSourceLabel": "skills.sh යොමුව",
+    "skillsShSourcePlaceholder": "උදා. anthropics/skills@frontend-design",
+    "skillsShSourceHint": "owner/repo@skill වැනි skills.sh යොමුවක් ඇතුළත් කරන්න. කන්ටේනර් සැකසුම අතරතුර කුසලතාව ස්ථාපනය වේ.",
+    "skillsShSourceRequired": "skills.sh යොමුවක් ඇතුළත් කරන්න",
+    "skillsShSourceInvalid": "owner/repo@skill හෝ https://skills.sh/owner/repo/skill වැනි වලංගු skills.sh යොමුවක් ඇතුළත් කරන්න"
   },
   "credits": {
     "history": {

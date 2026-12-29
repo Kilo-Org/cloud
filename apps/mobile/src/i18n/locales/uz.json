@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "Maxsus",
     "skillSourceMarketplace": "Bozor",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "SKILL.md-ni joylashtiring va uning nomi kiritiladi; sudrab tashlamasdan telefoningizdan mahorat qo'shing.",
+    "skillsHint": "SKILL.md ni joylashtiring — uning nomi avtomatik to'ldiriladi.",
     "skillEditTitle": "Koʻnikmani tahrirlang",
     "skillEdit": "{{name}} koʻnikmasini tahrirlang",
     "skillDelete": "{{name}} koʻnikmasini oʻchiring",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "{{name}} importga kiritilsin",
     "importConfigOverwriteTitle": "Mavjud ta'riflar almashtirilsinmi?",
     "importConfigOverwriteMessage": "Ushbu profilda mavjud ta'riflar import tanlagan ta'riflar bilan almashtiriladi. Qolgan hamma narsa o'zgarishsiz qoladi.",
-    "importConfigApplied": "Config import qilindi"
+    "importConfigApplied": "Config import qilindi",
+    "skillSourceLabel": "Ko'nikma manbasi",
+    "skillsShSourceLabel": "skills.sh havolasi",
+    "skillsShSourcePlaceholder": "masalan. anthropics/skills@frontend-design",
+    "skillsShSourceHint": "skills.sh havolasini kiriting, masalan owner/repo@skill. Ko'nikma konteyner o'rnatilayotganda o'rnatiladi.",
+    "skillsShSourceRequired": "skills.sh havolasini kiriting",
+    "skillsShSourceInvalid": "owner/repo@skill yoki https://skills.sh/owner/repo/skill kabi yaroqli skills.sh havolasini kiriting"
   },
   "credits": {
     "history": {

@@ -4425,7 +4425,7 @@
     "skillSourceCustom": "စိတ်ကြိုက်",
     "skillSourceMarketplace": "မားကက်ပလေ့",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "SKILL.md ကို ကူးထည့်လိုက်ပြီး ၎င်း၏အမည်ကို ဖြည့်စွက်ပါ။ ဆွဲချ၍မရဘဲ သင့်ဖုန်းမှကျွမ်းကျင်မှုတစ်ခုကို ထည့်ပါ။",
+    "skillsHint": "SKILL.md ကို ကူးထည့်လိုက်ရင် ၎င်း၏အမည်ကို အလိုအလျောက် ဖြည့်ပေးပါမည်။",
     "skillEditTitle": "ကျွမ်းကျင်မှုကို တည်းဖြတ်ပါ။",
     "skillEdit": "ကျွမ်းကျင်မှု {{name}} ကို တည်းဖြတ်ပါ",
     "skillDelete": "ကျွမ်းကျင်မှု {{name}} ကို ဖျက်ပါ",
@@ -4619,7 +4619,13 @@
     "importConfigIncludeSection": "တင်သွင်းမှုတွင် {{name}} ကို ထည့်သွင်းရန်",
     "importConfigOverwriteTitle": "လက်ရှိ အဓိပ္ပာယ်ဖွင့်ဆိုချက်များကို ထပ်ရေးမည်လား။",
     "importConfigOverwriteMessage": "ဤပရိုဖိုင်တွင် ရှိပြီးသား အဓိပ္ပာယ်ဖွင့်ဆိုချက်များကို သွင်းယူမှုက ရွေးချယ်ထားသည့် အရာများဖြင့် အစားထိုးပါမည်။ အခြားအရာအားလုံး အတိုင်းသာ ကျန်ရှိပါမည်။",
-    "importConfigApplied": "Config တင်သွင်းပြီးပါပြီ"
+    "importConfigApplied": "Config တင်သွင်းပြီးပါပြီ",
+    "skillSourceLabel": "ကျွမ်းကျင်မှု အရင်းအမြစ်",
+    "skillsShSourceLabel": "skills.sh ရည်ညွှန်း",
+    "skillsShSourcePlaceholder": "ဥပမာ anthropics/skills@frontend-design",
+    "skillsShSourceHint": "owner/repo@skill ကဲ့သို့သော skills.sh ရည်ညွှန်းချက်ကို ထည့်ပါ။ ကျွမ်းကျင်မှုကို ကွန်တိန်နာ ပြင်ဆင်စဉ်အတွင်း ထည့်သွင်းပါသည်။",
+    "skillsShSourceRequired": "skills.sh ရည်ညွှန်းကို ထည့်ပါ",
+    "skillsShSourceInvalid": "owner/repo@skill သို့မဟုတ် https://skills.sh/owner/repo/skill ကဲ့သို့သော မှန်ကန်သော skills.sh ရည်ညွှန်းကို ထည့်ပါ"
   },
   "credits": {
     "history": {

@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "કસ્ટમ",
     "skillSourceMarketplace": "માર્કેટપ્લેસ",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "એક SKILL.md પેસ્ટ કરો અને તેનું નામ આપોઆપ ભરાઈ જશે; ડ્રેગ એન્ડ ડ્રોપ વગર તમારા ફોનમાંથી કૌશલ્ય ઉમેરો.",
+    "skillsHint": "SKILL.md પેસ્ટ કરો અને તેનું નામ આપમેળે ભરાઈ જશે.",
     "skillEditTitle": "કૌશલ્ય સંપાદિત કરો",
     "skillEdit": "કૌશલ્ય {{name}} સંપાદિત કરો",
     "skillDelete": "કૌશલ્ય {{name}} કાઢી નાખો",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "આયાતમાં {{name}} સામેલ કરો",
     "importConfigOverwriteTitle": "હાલની વ્યાખ્યાઓ ઓવરરાઇટ કરવી?",
     "importConfigOverwriteMessage": "આ પ્રોફાઇલ પર પહેલેથી રહેલી વ્યાખ્યાઓને આયાતમાં પસંદ કરેલી વ્યાખ્યાઓ દ્વારા બદલવામાં આવશે. બાકીનું બધું જેમ છે તેમ રહેશે.",
-    "importConfigApplied": "Config આયાત થઈ"
+    "importConfigApplied": "Config આયાત થઈ",
+    "skillSourceLabel": "કૌશલ્ય સ્રોત",
+    "skillsShSourceLabel": "skills.sh સંદર્ભ",
+    "skillsShSourcePlaceholder": "એન્થ્રોપિક્સ/સ્કિલ્સ@ફ્રન્ટએન્ડ-ડિઝાઇન",
+    "skillsShSourceHint": "owner/repo@skill જેવું skills.sh સંદર્ભ દાખલ કરો. કન્ટેનર સેટઅપ દરમિયાન કૌશલ્ય ઇન્સ્ટોલ થાય છે.",
+    "skillsShSourceRequired": "skills.sh સંદર્ભ દાખલ કરો",
+    "skillsShSourceInvalid": "owner/repo@skill અથવા https://skills.sh/owner/repo/skill જેવો માન્ય skills.sh સંદર્ભ દાખલ કરો"
   },
   "credits": {
     "history": {

@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "Өөрийн",
     "skillSourceMarketplace": "Маркет",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "SKILL.md-г буулгаж, нэрийг нь бөглөнө; Чирэх, буулгахгүйгээр утаснаасаа ур чадвар нэмнэ үү.",
+    "skillsHint": "SKILL.md-г буулгахад нэр нь автоматаар бөглөгдөнө.",
     "skillEditTitle": "Ур чадварыг засах",
     "skillEdit": "{{name}} ур чадварыг засах",
     "skillDelete": "{{name}} ур чадварыг устгах",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "{{name}}-г импортод оруулах",
     "importConfigOverwriteTitle": "Одоо байгаа тодорхойлолтыг дарж бичих үү?",
     "importConfigOverwriteMessage": "Энэ профайл дээр аль хэдийн байгаа тодорхойлолтуудыг импортод сонгосон тодорхойлолтууд орлоно. Бусад бүхэн хэвээрээ үлдэнэ.",
-    "importConfigApplied": "Config импортлогдлоо"
+    "importConfigApplied": "Config импортлогдлоо",
+    "skillSourceLabel": "Ур чадварын эх сурвалж",
+    "skillsShSourceLabel": "skills.sh лавлагаа",
+    "skillsShSourcePlaceholder": "жишээ нь anthropics/skills@frontend-design",
+    "skillsShSourceHint": "skills.sh-ийн лавлагааг owner/repo@skill гэх мэтээр оруулна уу. Ур чадварыг контейнер тохируулах явцад суулгана.",
+    "skillsShSourceRequired": "skills.sh лавлагаа оруулна уу",
+    "skillsShSourceInvalid": "owner/repo@skill эсвэл https://skills.sh/owner/repo/skill гэх мэт хүчинтэй skills.sh лавлагаа оруулна уу"
   },
   "credits": {
     "history": {

@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "Dhuunfaa",
     "skillSourceMarketplace": "Gabaa",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "SKILL.md tokko maxxansi maqaan isaa ni guuta; bilbila keessan irraa ogummaa tokko osoo harkisuu fi hin gadi dhiisin itti dabalaa.",
+    "skillsHint": "SKILL.md qabsiisi, maqaan isaa ofumaan ni guutama.",
     "skillEditTitle": "Dandeettii gulaali",
     "skillEdit": "Dandeettii {{name}} gulaali",
     "skillDelete": "Dandeettii {{name}} balleessi",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "{{name}} alagaa keessatti dabalii",
     "importConfigOverwriteTitle": "Ibsa jiru jijjiiruu?",
     "importConfigOverwriteMessage": "Hiikkaaleen duraan profaayilii kana irra jiran kanneen importiin filatuun bakka bu'u. Wanti kaan hundi akkuma jirutti hafa.",
-    "importConfigApplied": "Qindaa'inni alagameera"
+    "importConfigApplied": "Qindaa'inni alagameera",
+    "skillSourceLabel": "Madda dandeettii",
+    "skillsShSourceLabel": "Wabii skills.sh",
+    "skillsShSourcePlaceholder": "anthropics/skills@dizaayinii-fuulduraa",
+    "skillsShSourceHint": "Wabii skills.sh kan akka owner/repo@skill galchi. Dandeettiin yeroo saaguu kontiineeraa keessatti ni kaa'ama.",
+    "skillsShSourceRequired": "Galchi wabii skills.sh",
+    "skillsShSourceInvalid": "Galchi wabii skills.sh sirrii akka owner/repo@skill ykn https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

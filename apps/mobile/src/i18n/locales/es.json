@@ -4581,7 +4581,7 @@
     "skillSourceCustom": "Personalizada",
     "skillSourceMarketplace": "Marketplace",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Pegue un SKILL.md y su nombre se completará; agregue una habilidad desde su teléfono sin arrastrar y soltar.",
+    "skillsHint": "Pega un SKILL.md y su nombre se rellenará automáticamente.",
     "skillEditTitle": "Editar habilidad",
     "skillEdit": "Editar la habilidad {{name}}",
     "skillDelete": "Eliminar la habilidad {{name}}",
@@ -4777,7 +4777,13 @@
     "importConfigIncludeSection": "Incluir {{name}} en la importación",
     "importConfigOverwriteTitle": "¿Sobrescribir definiciones existentes?",
     "importConfigOverwriteMessage": "Las definiciones que ya existen en este perfil se sustituyen por las que selecciona la importación. Todo lo demás permanece tal como está.",
-    "importConfigApplied": "Config importada"
+    "importConfigApplied": "Config importada",
+    "skillSourceLabel": "Origen de la habilidad",
+    "skillsShSourceLabel": "Referencia de skills.sh",
+    "skillsShSourcePlaceholder": "anthropics/skills@diseño-frontend",
+    "skillsShSourceHint": "Introduce una referencia de skills.sh como owner/repo@skill. La habilidad se instala durante la configuración del contenedor.",
+    "skillsShSourceRequired": "Introduce una referencia de skills.sh",
+    "skillsShSourceInvalid": "Introduce una referencia de skills.sh válida, como owner/repo@skill o https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

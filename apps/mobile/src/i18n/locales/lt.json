@@ -4665,7 +4665,7 @@
     "skillSourceCustom": "Pasirinktinis",
     "skillSourceMarketplace": "Parduotuvė",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Įklijuokite SKILL.md – jo pavadinimas bus užpildytas automatiškai; pridėkite įgūdį iš savo telefono be vilkimo ir numetimo.",
+    "skillsHint": "Įklijuokite SKILL.md – pavadinimas užpildomas automatiškai.",
     "skillEditTitle": "Redaguoti įgūdį",
     "skillEdit": "Redaguoti įgūdį {{name}}",
     "skillDelete": "Ištrinti įgūdį {{name}}",
@@ -4862,7 +4862,13 @@
     "importConfigIncludeSection": "Įtraukti {{name}} į importą",
     "importConfigOverwriteTitle": "Perrašyti esamus apibrėžimus?",
     "importConfigOverwriteMessage": "Šiame profilyje jau esančios apibrėžtys bus pakeistos tomis, kurias pasirenka importavimas. Visa kita lieka taip, kaip yra.",
-    "importConfigApplied": "Konfigūracija importuota"
+    "importConfigApplied": "Konfigūracija importuota",
+    "skillSourceLabel": "Įgūdžio šaltinis",
+    "skillsShSourceLabel": "skills.sh nuoroda",
+    "skillsShSourcePlaceholder": "pvz. anthropics/skills@frontend-design",
+    "skillsShSourceHint": "Įveskite skills.sh nuorodą, pvz., owner/repo@skill. Įgūdis įdiegiamas konteinerio sąrankos metu.",
+    "skillsShSourceRequired": "Įveskite skills.sh nuorodą",
+    "skillsShSourceInvalid": "Įveskite tinkamą skills.sh nuorodą, pvz. owner/repo@skill arba https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

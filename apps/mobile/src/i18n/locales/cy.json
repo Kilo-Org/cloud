@@ -4833,7 +4833,7 @@
     "skillSourceCustom": "Personol",
     "skillSourceMarketplace": "Marchnad",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Gludwch SKILL.md ac mae ei enw yn llenwi; ychwanegu sgil o'ch ffôn heb lusgo a gollwng.",
+    "skillsHint": "Gludwch SKILL.md a bydd ei enw'n cael ei lenwi'n awtomatig.",
     "skillEditTitle": "Golygu sgil",
     "skillEdit": "Golygu sgil {{name}}",
     "skillDelete": "Dileu sgil {{name}}",
@@ -5032,7 +5032,13 @@
     "importConfigIncludeSection": "Cynnwys {{name}} yn y mewnforiad",
     "importConfigOverwriteTitle": "Trosysgrifo diffiniadau sy'n bodoli?",
     "importConfigOverwriteMessage": "Caiff y diffiniadau sydd eisoes ar y proffil hwn eu disodli gan y rhai y mae'r mewnforio yn eu dewis. Mae popeth arall yn aros fel y mae.",
-    "importConfigApplied": "Config wedi'i fewnforio"
+    "importConfigApplied": "Config wedi'i fewnforio",
+    "skillSourceLabel": "Ffynhonnell y sgil",
+    "skillsShSourceLabel": "Cyfeiriad skills.sh",
+    "skillsShSourcePlaceholder": "anthropics/sgiliau@dyluniad-blaen",
+    "skillsShSourceHint": "Rhowch gyfeirnod skills.sh fel owner/repo@skill. Gosodir y sgil yn ystod gosodiad y cynhwysydd.",
+    "skillsShSourceRequired": "Rhowch gyfeiriad skills.sh",
+    "skillsShSourceInvalid": "Rhowch gyfeiriad skills.sh dilys fel owner/repo@sgil neu https://skills.sh/owner/repo/sgil"
   },
   "credits": {
     "history": {

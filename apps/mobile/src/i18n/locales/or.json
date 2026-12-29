@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "କଷ୍ଟମ୍",
     "skillSourceMarketplace": "ମାର୍କେଟପ୍ଲେସ୍",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "ଏକ SKILL.md ଲେପନ କରନ୍ତୁ ଏବଂ ଏହାର ନାମ ପୁରଣ କରେ। ଡ୍ରାଗ୍ ଏବଂ ଡ୍ରପ୍ ନକରି ଆପଣଙ୍କ ଫୋନରୁ ଏକ ଦକ୍ଷତା ଯୋଡନ୍ତୁ।",
+    "skillsHint": "ଏକ SKILL.md ପେଷ୍ଟ କରନ୍ତୁ ଏବଂ ଏହାର ନାମ ସ୍ୱଚାଳିତ ଭାବରେ ପୂରଣ ହେବ।",
     "skillEditTitle": "ଦକ୍ଷତା ସମ୍ପାଦନ କରନ୍ତୁ।",
     "skillEdit": "ଦକ୍ଷତା {{name}} ସମ୍ପାଦନ କରନ୍ତୁ",
     "skillDelete": "ଦକ୍ଷତା {{name}} ବିଲୋପ କରନ୍ତୁ",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "ଆମଦାନୀରେ {{name}} ଅନ୍ତର୍ଭୁକ୍ତ କରନ୍ତୁ",
     "importConfigOverwriteTitle": "ବିଦ୍ୟମାନ ସଂଜ୍ଞା ଓଭରରାଇଟ କରିବେ?",
     "importConfigOverwriteMessage": "ଏହି ପ୍ରୋଫାଇଲରେ ପୂର୍ବରୁ ଥିବା ସଂଜ୍ଞାଗୁଡ଼ିକୁ ଇମ୍ପୋର୍ଟ ମନୋନୀତ କରୁଥିବା ସଂଜ୍ଞାଗୁଡ଼ିକ ଦ୍ୱାରା ବଦଳାଯିବ। ଅନ୍ୟ ସବୁକିଛି ଯେମିତି ଅଛି ସେମିତି ରହିବ।",
-    "importConfigApplied": "Config ଆମଦାନୀ ହୋଇଗଲା"
+    "importConfigApplied": "Config ଆମଦାନୀ ହୋଇଗଲା",
+    "skillSourceLabel": "ଦକ୍ଷତା ଉତ୍ସ",
+    "skillsShSourceLabel": "skills.sh ସନ୍ଦର୍ଭ",
+    "skillsShSourcePlaceholder": "ଆନ୍ଥ୍ରୋପିକ୍ସ/ସ୍କିଲ୍ସ@ଫ୍ରଣ୍ଟଏଣ୍ଡ୍-ଡିଜାଇନ୍",
+    "skillsShSourceHint": "owner/repo@skill ପରି ଏକ skills.sh ସନ୍ଦର୍ଭ ପ୍ରବେଶ କରନ୍ତୁ। କଣ୍ଟେନର ସେଟଅପ୍ ସମୟରେ ଦକ୍ଷତା ସ୍ଥାପିତ ହୁଏ।",
+    "skillsShSourceRequired": "ଏକ skills.sh ସନ୍ଦର୍ଭ ପ୍ରବେଶ କରନ୍ତୁ",
+    "skillsShSourceInvalid": "owner/repo@skill କିମ୍ବା https://skills.sh/owner/repo/skill ପରି ଏକ ବୈଧ skills.sh ସନ୍ଦର୍ଭ ପ୍ରବେଶ କରନ୍ତୁ"
   },
   "credits": {
     "history": {

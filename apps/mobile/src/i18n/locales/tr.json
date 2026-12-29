@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "Özel",
     "skillSourceMarketplace": "Marketplace",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Bir SKILL.md yapıştırın ve adı doldurun; Sürükleyip bırakmadan telefonunuzdan bir beceri ekleyin.",
+    "skillsHint": "Bir SKILL.md yapıştırın, adı otomatik olarak doldurulur.",
     "skillEditTitle": "Beceriyi düzenle",
     "skillEdit": "{{name}} becerisini düzenle",
     "skillDelete": "{{name}} becerisini sil",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "{{name}} bölümünü içe aktarmaya dahil et",
     "importConfigOverwriteTitle": "Mevcut tanımların üzerine yazılsın mı?",
     "importConfigOverwriteMessage": "Bu profilde zaten bulunan tanımlar, içe aktarmanın seçtiği tanımlarla değiştirilir. Diğer her şey olduğu gibi kalır.",
-    "importConfigApplied": "Config içe aktarıldı"
+    "importConfigApplied": "Config içe aktarıldı",
+    "skillSourceLabel": "Yetenek kaynağı",
+    "skillsShSourceLabel": "skills.sh referansı",
+    "skillsShSourcePlaceholder": "örneğin anthropics/skills@frontend-design",
+    "skillsShSourceHint": "owner/repo@skill gibi bir skills.sh referansı girin. Yetenek, kapsayıcı kurulumu sırasında yüklenir.",
+    "skillsShSourceRequired": "Bir skills.sh referansı girin",
+    "skillsShSourceInvalid": "owner/repo@skill veya https://skills.sh/owner/repo/skill gibi geçerli bir skills.sh referansı girin"
   },
   "credits": {
     "history": {

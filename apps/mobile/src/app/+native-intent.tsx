@@ -180,6 +180,12 @@ export function redirectSystemPath({
     if (/(?:^|\/)dev\/mcp-form-sheet-fixture\/?(?:[?#].*)?$/.test(path)) {
       return '/(app)/mcp-form-sheet-fixture';
     }
+    // Dev-only profile Skills sheet states (`dev/profile-skills-fixture/<state>`).
+    const profileSkillsFixture =
+      /(?:^|\/)dev\/profile-skills-fixture\/([a-z-]+)\/?(?:[?#].*)?$/.exec(path);
+    if (profileSkillsFixture) {
+      return `/(auth)/profile-skills-fixture?state=${profileSkillsFixture[1]}`;
+    }
     if (/(?:^|\/)dev\/account-picker-sheet-fixture\/?(?:[?#].*)?$/.test(path)) {
       return '/(app)/account-picker-sheet-fixture';
     }

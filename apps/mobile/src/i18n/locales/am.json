@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "ብጁ",
     "skillSourceMarketplace": "መደብር",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "SKILL.md ይለጥፉ እና ስሙ ይሞላል; ሳይጎትቱ እና መጣል ሳይኖር ከስልክዎ ላይ ችሎታ ይጨምሩ።",
+    "skillsHint": "SKILL.md ይለጥፉ እና ስሙ በራስ-ሰር ይሞላል።",
     "skillEditTitle": "ችሎታን ያርትዑ",
     "skillEdit": "ችሎታ {{name}} ያርትዑ",
     "skillDelete": "ችሎታ {{name}} ሰርዝ",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "{{name}} በማስገቢያው ውስጥ አካትት",
     "importConfigOverwriteTitle": "ያሉ ትርጓሜዎች ይተኩ?",
     "importConfigOverwriteMessage": "በዚህ መገለጫ ላይ አስቀድመው ያሉት ትርጓሜዎች በማስገባቱ በሚመረጡት ይተካሉ። ሌላው ሁሉ እንዳለ ይቀራል።",
-    "importConfigApplied": "Config ገብቷል"
+    "importConfigApplied": "Config ገብቷል",
+    "skillSourceLabel": "የችሎታ ምንጭ",
+    "skillsShSourceLabel": "የskills.sh ማጣቀሻ",
+    "skillsShSourcePlaceholder": "አንትሮፒክስ/ችሎታዎች@የፊት-ክፍል-ንድፍ",
+    "skillsShSourceHint": "እንደ owner/repo@skill ያለ የskills.sh ማጣቀሻ ያስገቡ። ችሎታው በኮንቴይነር ማዋቀር ወቅት ይጫናል።",
+    "skillsShSourceRequired": "የskills.sh ማጣቀሻ አስገባ",
+    "skillsShSourceInvalid": "እንደ owner/repo@skill ወይም https://skills.sh/owner/repo/skill ያሉ ትክክለኛ የskills.sh ማጣቀሻ አስገባ"
   },
   "credits": {
     "history": {

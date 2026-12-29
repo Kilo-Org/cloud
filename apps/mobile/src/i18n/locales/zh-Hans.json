@@ -4419,7 +4419,7 @@
     "skillSourceCustom": "自定义",
     "skillSourceMarketplace": "市场",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "粘贴一个SKILL.md并填写其名称；从手机添加技能，无需拖放。",
+    "skillsHint": "粘贴 SKILL.md，其名称会自动填入。",
     "skillEditTitle": "编辑技能",
     "skillEdit": "编辑技能 {{name}}",
     "skillDelete": "删除技能 {{name}}",
@@ -4613,7 +4613,13 @@
     "importConfigIncludeSection": "在导入中包括 {{name}}",
     "importConfigOverwriteTitle": "覆盖现有定义？",
     "importConfigOverwriteMessage": "此配置文件中已有的定义将被导入所选的定​​义替换。其他内容保持不变。",
-    "importConfigApplied": "配置已导入"
+    "importConfigApplied": "配置已导入",
+    "skillSourceLabel": "技能来源",
+    "skillsShSourceLabel": "skills.sh 引用",
+    "skillsShSourcePlaceholder": "例如 anthropics/skills@frontend-design",
+    "skillsShSourceHint": "输入 skills.sh 引用，例如 owner/repo@skill。该技能会在容器设置期间安装。",
+    "skillsShSourceRequired": "输入 skills.sh 引用",
+    "skillsShSourceInvalid": "输入有效的 skills.sh 引用，例如 owner/repo@skill 或 https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

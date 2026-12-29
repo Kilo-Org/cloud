@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "தனிப்பயன்",
     "skillSourceMarketplace": "சந்தை",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "ஒரு SKILL.md ஐ ஒட்டவும், அதன் பெயர் நிரப்பப்படும்; இழுத்து விடாமல் உங்கள் ஃபோனிலிருந்து திறமையைச் சேர்க்கவும்.",
+    "skillsHint": "SKILL.md ஐ ஒட்டவும், அதன் பெயர் தானாகவே நிரப்பப்படும்.",
     "skillEditTitle": "திறமையைத் திருத்தவும்",
     "skillEdit": "{{name}} திறமையைத் திருத்தவும்",
     "skillDelete": "{{name}} திறமையை நீக்கவும்",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "இறக்குமதியில் {{name}}-ஐச் சேர்",
     "importConfigOverwriteTitle": "இருக்கும் வரையறைகளை மேலெழுதவா?",
     "importConfigOverwriteMessage": "இந்தச் சுயவிவரத்தில் ஏற்கனவே உள்ள வரையறைகள், இறக்குமதி தேர்ந்தெடுக்கும் வரையறைகளால் மாற்றப்படும். மற்ற அனைத்தும் அப்படியே இருக்கும்.",
-    "importConfigApplied": "Config இறக்குமதி செய்யப்பட்டது"
+    "importConfigApplied": "Config இறக்குமதி செய்யப்பட்டது",
+    "skillSourceLabel": "திறன் மூலம்",
+    "skillsShSourceLabel": "skills.sh குறிப்பு",
+    "skillsShSourcePlaceholder": "ஆந்த்ரோபிக்ஸ்/திறன்கள்@முன்பக்க-வடிவமைப்பு",
+    "skillsShSourceHint": "owner/repo@skill போன்ற skills.sh குறிப்பை உள்ளிடவும். கொண்டெய்னர் அமைப்பின் போது திறன் நிறுவப்படும்.",
+    "skillsShSourceRequired": "skills.sh குறிப்பை உள்ளிடவும்",
+    "skillsShSourceInvalid": "owner/repo@skill அல்லது https://skills.sh/owner/repo/skill போன்ற செல்லுபடியாகும் skills.sh குறிப்பை உள்ளிடவும்"
   },
   "credits": {
     "history": {

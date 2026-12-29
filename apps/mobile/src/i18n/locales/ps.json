@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "دودیز",
     "skillSourceMarketplace": "بازار",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "یو SKILL.md پیسټ کړئ او نوم یې ډک شي؛ پرته له ډریګ او ډراپ خپل تلیفون څخه مهارت اضافه کړئ.",
+    "skillsHint": "یو SKILL.md پیسټ کړئ او نوم یې په اتوماتيک ډول ډکېږي.",
     "skillEditTitle": "مهارت ترمیم کړئ",
     "skillEdit": "د {{name}} مهارت ترمیم کړئ",
     "skillDelete": "د {{name}} مهارت ړنګ کړئ",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "{{name}} په راوړلو کې شامل کړه",
     "importConfigOverwriteTitle": "موجود تعریفونه بېرته ولیکل شي؟",
     "importConfigOverwriteMessage": "دې پروفایل ته د لا دمخه شته تعریفونه هغه تعریفونو ته بدل شي چې واردات یې غوره کوي. نور هر څه هماغسې پاتې کېږي.",
-    "importConfigApplied": "ترتیبات راوړل شول"
+    "importConfigApplied": "ترتیبات راوړل شول",
+    "skillSourceLabel": "د مهارت سرچینه",
+    "skillsShSourceLabel": "د skills.sh مرجع",
+    "skillsShSourcePlaceholder": "انټروپیکس/مهارتونه@فرنټ-اینډ-ډیزاین",
+    "skillsShSourceHint": "د skills.sh یو حواله دننه کړئ لکه owner/repo@skill. مهارت د کانټینر د تنظیم پر مهال نصبېږي.",
+    "skillsShSourceRequired": "د skills.sh مرجع دننه کړئ",
+    "skillsShSourceInvalid": "د skills.sh یوه معتبره مرجع دننه کړئ لکه owner/repo@skill یا https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

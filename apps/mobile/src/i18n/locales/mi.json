@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "Whaiaro",
     "skillSourceMarketplace": "Mākete",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Whakapiria he SKILL.md ka whakakiia tōna ingoa; tāpirihia he pūkenga mai i tō waea me te kore toia me te maturuturu.",
+    "skillsHint": "Whakapiria he SKILL.md, ā, ka whakaki aunoa tōna ingoa.",
     "skillEditTitle": "Whakatika pūkenga",
     "skillEdit": "Whakatika pūkenga {{name}}",
     "skillDelete": "Muku pūkenga {{name}}",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "Whakaurua {{name}} ki te kawemai",
     "importConfigOverwriteTitle": "Me whakakapi i ngā whakamāramatanga tīariari?",
     "importConfigOverwriteMessage": "Ka whakakapia ngā whakamāramatanga kei tēnei kōtaha e ngā mea ka tīpakohia e te kawemai. Ka noho tonu ngā mea katoa atu.",
-    "importConfigApplied": "Kua kawemai te whirihoranga"
+    "importConfigApplied": "Kua kawemai te whirihoranga",
+    "skillSourceLabel": "Puna pūkenga",
+    "skillsShSourceLabel": "Tohutoro skills.sh",
+    "skillsShSourcePlaceholder": "anthropics/pūkenga@hoahoa-mua",
+    "skillsShSourceHint": "Whakauruhia he tohutoro skills.sh pērā i owner/repo@skill. Ka tāutahia te pūkenga i te tatūnga ipu.",
+    "skillsShSourceRequired": "Whakauruhia he tohutoro skills.sh",
+    "skillsShSourceInvalid": "Whakauruhia he tohutoro skills.sh whaimana pērā i te owner/repo@skill, te https://skills.sh/owner/repo/skill rānei"
   },
   "credits": {
     "history": {

@@ -4581,7 +4581,7 @@
     "skillSourceCustom": "Pielāgots",
     "skillSourceMarketplace": "Tirgus",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Ielīmējiet failu SKILL.md, un tā nosaukums tiks aizpildīts; pievienojiet prasmi no sava tālruņa bez vilkšanas un nomešanas.",
+    "skillsHint": "Ielīmējiet SKILL.md, un tā nosaukums tiks aizpildīts automātiski.",
     "skillEditTitle": "Rediģēt prasmi",
     "skillEdit": "Rediģēt prasmi {{name}}",
     "skillDelete": "Dzēst prasmi {{name}}",
@@ -4777,7 +4777,13 @@
     "importConfigIncludeSection": "Iekļaut {{name}} importā",
     "importConfigOverwriteTitle": "Pārrakstīt esošās definīcijas?",
     "importConfigOverwriteMessage": "Definīcijas, kas jau ir šajā profilā, tiks aizstātas ar tām, kuras atlasīs imports. Viss pārējais paliek nemainīgs.",
-    "importConfigApplied": "Konfigurācija importēta"
+    "importConfigApplied": "Konfigurācija importēta",
+    "skillSourceLabel": "Prasmes avots",
+    "skillsShSourceLabel": "skills.sh atsauce",
+    "skillsShSourcePlaceholder": "piem. anthropics/skills@frontend-design",
+    "skillsShSourceHint": "Ievadiet skills.sh atsauci, piemēram, owner/repo@skill. Prasme tiek instalēta konteinera iestatīšanas laikā.",
+    "skillsShSourceRequired": "Ievadiet skills.sh atsauci",
+    "skillsShSourceInvalid": "Ievadiet derīgu skills.sh atsauci, piemēram, owner/repo@skill vai https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

@@ -4749,7 +4749,7 @@
     "skillSourceCustom": "Personalizzat",
     "skillSourceMarketplace": "Marketplace",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Pasta SKILL.md u isimha jimla; żid ħila mit-telefon tiegħek mingħajr drag and drop.",
+    "skillsHint": "Ippejstja SKILL.md u ismu jimtela awtomatikament.",
     "skillEditTitle": "Edit il-ħila",
     "skillEdit": "Edit il-ħila {{name}}",
     "skillDelete": "Ħassar il-ħila {{name}}",
@@ -4947,7 +4947,13 @@
     "importConfigIncludeSection": "Inkludi {{name}} fl-importazzjoni",
     "importConfigOverwriteTitle": "Tissostitwixxi d-definizzjonijiet eżistenti?",
     "importConfigOverwriteMessage": "Id-definizzjonijiet li diġà jinsabu fuq dan il-profil jiġu sostitwiti b'dawk li tagħżel l-importazzjoni. Kollox ieħor jibqa' kif inhu.",
-    "importConfigApplied": "Il-config ġie importat"
+    "importConfigApplied": "Il-config ġie importat",
+    "skillSourceLabel": "Sors tal-ħila",
+    "skillsShSourceLabel": "Referenza ta' skills.sh",
+    "skillsShSourcePlaceholder": "eż. anthropics/skills@frontend-design",
+    "skillsShSourceHint": "Daħħal referenza ta' skills.sh bħal owner/repo@skill. Il-ħila tiġi installata waqt is-setup tal-kontenitur.",
+    "skillsShSourceRequired": "Daħħal referenza ta' skills.sh",
+    "skillsShSourceInvalid": "Daħħal referenza valida ta' skills.sh bħal owner/repo@skill jew https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

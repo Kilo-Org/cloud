@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "Egendefinert",
     "skillSourceMarketplace": "Markedsplass",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Lim inn en SKILL.md og navnet fylles ut; legg til en ferdighet fra telefonen din uten å dra og slipp.",
+    "skillsHint": "Lim inn en SKILL.md, og navnet fylles ut automatisk.",
     "skillEditTitle": "Rediger ferdighet",
     "skillEdit": "Rediger ferdighet {{name}}",
     "skillDelete": "Slett ferdighet {{name}}",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "Ta med {{name}} i importen",
     "importConfigOverwriteTitle": "Overskrive eksisterende definisjoner?",
     "importConfigOverwriteMessage": "Definisjoner som allerede finnes på denne profilen, erstattes av dem importen velger. Alt annet forblir som det er.",
-    "importConfigApplied": "Konfigurasjonen er importert"
+    "importConfigApplied": "Konfigurasjonen er importert",
+    "skillSourceLabel": "Ferdighetskilde",
+    "skillsShSourceLabel": "skills.sh-referanse",
+    "skillsShSourcePlaceholder": "f.eks. anthropics/skills@frontend-design",
+    "skillsShSourceHint": "Skriv inn en skills.sh-referanse, for eksempel owner/repo@skill. Ferdigheten installeres under containeroppsettet.",
+    "skillsShSourceRequired": "Skriv inn en skills.sh-referanse",
+    "skillsShSourceInvalid": "Skriv inn en gyldig skills.sh-referanse, for eksempel owner/repo@skill eller https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

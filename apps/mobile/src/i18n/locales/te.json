@@ -4499,7 +4499,7 @@
     "skillSourceCustom": "కస్టమ్",
     "skillSourceMarketplace": "మార్కెట్‌ప్లేస్",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "SKILL.mdని అతికించండి మరియు దాని పేరు నింపబడుతుంది; డ్రాగ్ మరియు డ్రాప్ లేకుండా మీ ఫోన్ నుండి నైపుణ్యాన్ని జోడించండి.",
+    "skillsHint": "SKILL.md ని పేస్ట్ చేయండి, దాని పేరు స్వయంచాలకంగా నిండుతుంది.",
     "skillEditTitle": "నైపుణ్యాన్ని సవరించండి",
     "skillEdit": "నైపుణ్యం {{name}}ను సవరించండి",
     "skillDelete": "నైపుణ్యం {{name}}ను తొలగించండి",
@@ -4694,7 +4694,13 @@
     "importConfigIncludeSection": "ఇంపోర్ట్‌లో {{name}} చేర్చండి",
     "importConfigOverwriteTitle": "ఉన్న నిర్వచనాలను ఓవర్‌రైట్ చేయాలా?",
     "importConfigOverwriteMessage": "ఈ ప్రొఫైల్‌లో ఇప్పటికే ఉన్న నిర్వచనాలు, ఇంపోర్ట్ ఎంచుకున్న వాటితో భర్తీ చేయబడతాయి. మిగతావన్నీ యథాతథంగా ఉంటాయి.",
-    "importConfigApplied": "కాన్ఫిగ్ ఇంపోర్ట్ చేయబడింది"
+    "importConfigApplied": "కాన్ఫిగ్ ఇంపోర్ట్ చేయబడింది",
+    "skillSourceLabel": "స్కిల్ మూలం",
+    "skillsShSourceLabel": "skills.sh సూచన",
+    "skillsShSourcePlaceholder": "ఆంత్రోపిక్స్/స్కిల్స్@ఫ్రంటెండ్-డిజైన్",
+    "skillsShSourceHint": "owner/repo@skill వంటి skills.sh రిఫరెన్స్‌ను నమోదు చేయండి. కంటైనర్ సెటప్ సమయంలో నైపుణ్యం ఇన్‌స్టాల్ చేయబడుతుంది.",
+    "skillsShSourceRequired": "skills.sh సూచనను నమోదు చేయండి",
+    "skillsShSourceInvalid": "owner/repo@skill లేదా https://skills.sh/owner/repo/skill వంటి చెల్లుబాటు అయ్యే skills.sh సూచనను నమోదు చేయండి"
   },
   "credits": {
     "history": {

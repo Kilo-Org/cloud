@@ -4665,7 +4665,7 @@
     "skillSourceCustom": "Własne",
     "skillSourceMarketplace": "Marketplace",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Wklej SKILL.md, a jego nazwa zostanie wypełniona; dodaj umiejętność ze swojego telefonu bez przeciągania i upuszczania.",
+    "skillsHint": "Wklej plik SKILL.md, a jego nazwa zostanie uzupełniona automatycznie.",
     "skillEditTitle": "Edytuj umiejętność",
     "skillEdit": "Edytuj umiejętność {{name}}",
     "skillDelete": "Usuń umiejętność {{name}}",
@@ -4862,7 +4862,13 @@
     "importConfigIncludeSection": "Uwzględnij {{name}} w imporcie",
     "importConfigOverwriteTitle": "Nadpisać istniejące definicje?",
     "importConfigOverwriteMessage": "Definicje już obecne w tym profilu zostaną zastąpione tymi wybranymi do importu. Wszystko inne pozostaje bez zmian.",
-    "importConfigApplied": "Konfiguracja zaimportowana"
+    "importConfigApplied": "Konfiguracja zaimportowana",
+    "skillSourceLabel": "Źródło umiejętności",
+    "skillsShSourceLabel": "Referencja skills.sh",
+    "skillsShSourcePlaceholder": "np. anthropics/skills@frontend-design",
+    "skillsShSourceHint": "Wprowadź odwołanie skills.sh, np. owner/repo@skill. Umiejętność zostanie zainstalowana podczas konfiguracji kontenera.",
+    "skillsShSourceRequired": "Wprowadź referencję skills.sh",
+    "skillsShSourceInvalid": "Wprowadź prawidłową referencję skills.sh, taką jak owner/repo@skill lub https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

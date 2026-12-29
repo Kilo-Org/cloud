@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "Pertsonalizatua",
     "skillSourceMarketplace": "Merkatua",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Itsatsi SKILL.md bat eta bere izena beteko da; gehitu trebetasun bat telefonotik arrastatu eta jaregin gabe.",
+    "skillsHint": "Itsatsi SKILL.md bat eta bere izena automatikoki beteko da.",
     "skillEditTitle": "Editatu trebetasuna",
     "skillEdit": "Editatu trebetasuna {{name}}",
     "skillDelete": "Ezabatu trebetasuna {{name}}",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "Sartu {{name}} inportazioan",
     "importConfigOverwriteTitle": "Gainidatzi lehendik dauden definizioak?",
     "importConfigOverwriteMessage": "Profil honetan dagoeneko dauden definizioak inportazioak hautatzen dituenekin ordezkatuko dira. Gainontzeko guztia bere horretan geratuko da.",
-    "importConfigApplied": "Configa inportatuta"
+    "importConfigApplied": "Configa inportatuta",
+    "skillSourceLabel": "Trebetasunaren iturria",
+    "skillsShSourceLabel": "skills.sh erreferentzia",
+    "skillsShSourcePlaceholder": "adib. anthropics/skills@frontend-design",
+    "skillsShSourceHint": "Sartu skills.sh erreferentzia bat, adib. owner/repo@skill. Trebetasuna edukiontzia konfiguratzean instalatzen da.",
+    "skillsShSourceRequired": "Sartu skills.sh erreferentzia bat",
+    "skillsShSourceInvalid": "Sartu baliozko skills.sh erreferentzia bat, adib. owner/repo@skill edo https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

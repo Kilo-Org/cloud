@@ -60,6 +60,7 @@ const h = vi.hoisted(() => ({
   },
   mutations: {
     createCustomSkill: { mutateAsync: vi.fn(), isPending: false },
+    createSkillsShSkill: { mutateAsync: vi.fn(), isPending: false },
     updateSkill: { mutateAsync: vi.fn(), isPending: false },
     deleteSkill: { mutateAsync: vi.fn(), isPending: false },
     setSkillEnabled: { mutate: vi.fn(), isPending: false },
@@ -123,6 +124,8 @@ vi.mock('@/components/empty-state', () => ({
 }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/form-field', () => ({ FormField: 'FormField' }));
+vi.mock('@/components/ui/form-field-label', () => ({ FormFieldLabel: 'FormFieldLabel' }));
+vi.mock('@/components/ui/segmented-control', () => ({ SegmentedControl: 'SegmentedControl' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/icons', () => ({
@@ -431,6 +434,132 @@ describe('ProfileSkillsScreen', () => {
     await waitFor(() => findAll(renderer.root, 'SheetHeader').length === 0);
 
     unmount();
+  });
+
+  it('happy: a skills.sh add validates the source and saves through createSkillsShSkill', async () => {
+    h.query.data = testSkills();
+    h.query.isPending = false;
+    h.mutations.createSkillsShSkill.mutateAsync.mockResolvedValue({ id: 'skill-2' });
+
+    const { renderer, unmount } = await mountScreen();
+    pressEmptyAction(renderer);
+    const sourceControl = findOne(renderer.root, 'SegmentedControl');
+    act(() => {
+      (sourceControl.props.onChange as (value: string) => void)('skills-sh');
+    });
+    changeText(
+      renderer.root,
+      i18n.t('profiles.skillsShSourceLabel'),
+      'http://skills.sh/owner/repo/deploy'
+    );
+    pressSheetDone(renderer.root);
+
+    expect(h.mutations.createSkillsShSkill.mutateAsync).not.toHaveBeenCalled();
+    expect(findField(renderer.root, i18n.t('profiles.skillsShSourceLabel')).props.error).toBe(
+      i18n.t('profiles.skillsShSourceInvalid')
+    );
+
+    changeText(renderer.root, i18n.t('profiles.skillsShSourceLabel'), 'owner/repo@deploy');
+    pressSheetDone(renderer.root);
+
+    await waitFor(() => h.mutations.createSkillsShSkill.mutateAsync.mock.calls.length > 0);
+    expect(h.mutations.createSkillsShSkill.mutateAsync.mock.calls[0]?.[0]).toEqual({
+      profileId: 'profile-1',
+      source: 'owner/repo@deploy',
+    });
+    expect(h.mutations.createCustomSkill.mutateAsync).not.toHaveBeenCalled();
+    await waitFor(() => findAll(renderer.root, 'SheetHeader').length === 0);
+
+    unmount();
+  });
+
+  it('names the cap when the server refuses a skills.sh create the list did not predict', async () => {
+    h.query.data = testSkills([testSkill()]);
+    h.query.isPending = false;
+    h.mutations.createSkillsShSkill.mutateAsync.mockRejectedValue(
+      Object.assign(new Error(`Profiles are limited to ${MAX_PROFILE_SKILLS} skills`), {
+        data: { code: 'PRECONDITION_FAILED' },
+      })
+    );
+
+    const { renderer, unmount } = await mountScreen();
+    pressAddButton(renderer.root);
+    const sourceControl = findOne(renderer.root, 'SegmentedControl');
+    act(() => {
+      (sourceControl.props.onChange as (value: string) => void)('skills-sh');
+    });
+    changeText(renderer.root, i18n.t('profiles.skillsShSourceLabel'), 'owner/repo@deploy');
+    pressSheetDone(renderer.root);
+
+    await waitFor(() =>
+      findAll(renderer.root, 'Text').some(
+        node =>
+          node.props.children === i18n.t('profiles.skillLimitReached', { max: MAX_PROFILE_SKILLS })
+      )
+    );
+    expect(findOne(renderer.root, 'SheetHeader')).toBeTruthy();
+
+    unmount();
+  });
+
+  it('shows any other refused skills.sh save as one line inside the open sheet', async () => {
+    h.query.data = testSkills();
+    h.query.isPending = false;
+    h.mutations.createSkillsShSkill.mutateAsync.mockRejectedValue(
+      new Error('A skill named deploy already exists in this profile')
+    );
+
+    const { renderer, unmount } = await mountScreen();
+    pressEmptyAction(renderer);
+    const sourceControl = findOne(renderer.root, 'SegmentedControl');
+    act(() => {
+      (sourceControl.props.onChange as (value: string) => void)('skills-sh');
+    });
+    changeText(renderer.root, i18n.t('profiles.skillsShSourceLabel'), 'owner/repo@deploy');
+    pressSheetDone(renderer.root);
+
+    await waitFor(() =>
+      findAll(renderer.root, 'Text').some(
+        node => node.props.children === i18n.t('profiles.skillSaveFailed')
+      )
+    );
+    expect(findOne(renderer.root, 'SheetHeader')).toBeTruthy();
+
+    unmount();
+  });
+
+  it('reopens the add sheet on the stored skills.sh source and clears it when the role denies', async () => {
+    h.query.data = testSkills();
+    h.query.isPending = false;
+
+    const first = await mountScreen();
+    pressEmptyAction(first.renderer);
+    act(() => {
+      (findOne(first.renderer.root, 'SegmentedControl').props.onChange as (value: string) => void)(
+        'skills-sh'
+      );
+    });
+    changeText(first.renderer.root, i18n.t('profiles.skillsShSourceLabel'), 'owner/repo@deploy');
+    first.unmount();
+
+    const second = await mountScreen();
+    expect(findOne(second.renderer.root, 'SegmentedControl').props.value).toBe('skills-sh');
+    expect(
+      findField(second.renderer.root, i18n.t('profiles.skillsShSourceLabel')).props.defaultValue
+    ).toBe('owner/repo@deploy');
+
+    permissionState.permission = 'read-only';
+    act(() => {
+      rerenderScreen(second.renderer, second.queryClient);
+    });
+    expect(findAll(second.renderer.root, 'SheetHeader')).toHaveLength(0);
+
+    permissionState.permission = 'allowed';
+    act(() => {
+      rerenderScreen(second.renderer, second.queryClient);
+    });
+    expect(findAll(second.renderer.root, 'SheetHeader')).toHaveLength(0);
+    second.unmount();
   });
 
   it('happy: frontmatter in the content prefills the name field', async () => {

@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "Персонализирано",
     "skillSourceMarketplace": "Магазин",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Поставете SKILL.md и името му се попълва; добавете умение от телефона си без плъзгане и пускане.",
+    "skillsHint": "Поставете SKILL.md и името му се попълва автоматично.",
     "skillEditTitle": "Редактирайте умение",
     "skillEdit": "Редактирайте умение {{name}}",
     "skillDelete": "Изтрийте умение {{name}}",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "Включване на {{name}} в импорта",
     "importConfigOverwriteTitle": "Да се презапишат ли съществуващите дефиниции?",
     "importConfigOverwriteMessage": "Дефинициите, които вече са в този профил, се заменят с тези, които импортът избира. Всичко останало остава както е.",
-    "importConfigApplied": "Конфигурацията е импортирана"
+    "importConfigApplied": "Конфигурацията е импортирана",
+    "skillSourceLabel": "Източник на умение",
+    "skillsShSourceLabel": "Референция към skills.sh",
+    "skillsShSourcePlaceholder": "антропикс/умения@дизайн-на-фронтенда",
+    "skillsShSourceHint": "Въведете референция на skills.sh като owner/repo@skill. Умението се инсталира по време на настройката на контейнера.",
+    "skillsShSourceRequired": "Въведете референция към skills.sh",
+    "skillsShSourceInvalid": "Въведете валидна референция към skills.sh, например owner/repo@skill или https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

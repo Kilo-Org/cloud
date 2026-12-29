@@ -4581,7 +4581,7 @@
     "skillSourceCustom": "מותאם אישית",
     "skillSourceMarketplace": "חנות",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "הדבק SKILL.md ושמו ימלא; הוסף מיומנות מהטלפון שלך ללא גרירה ושחרור.",
+    "skillsHint": "הדבק קובץ SKILL.md והשם שלו ימולא אוטומטית.",
     "skillEditTitle": "ערוך מיומנות",
     "skillEdit": "ערוך מיומנות {{name}}",
     "skillDelete": "מחק את המיומנות {{name}}",
@@ -4777,7 +4777,13 @@
     "importConfigIncludeSection": "כלילת {{name}} בייבוא",
     "importConfigOverwriteTitle": "להחליף הגדרות קיימות?",
     "importConfigOverwriteMessage": "ההגדרות שכבר קיימות בפרופיל זה יוחלפו באלו שהייבוא בוחר. כל השאר יישאר כפי שהוא.",
-    "importConfigApplied": "ההגדרות יובאו"
+    "importConfigApplied": "ההגדרות יובאו",
+    "skillSourceLabel": "מקור מיומנות",
+    "skillsShSourceLabel": "הפניה ל-skills.sh",
+    "skillsShSourcePlaceholder": "לְמָשָׁל anthropics/skills@frontend-design",
+    "skillsShSourceHint": "הזן הפניה של skills.sh כגון owner/repo@skill. המיומנות מותקנת במהלך הגדרת הקונטיינר.",
+    "skillsShSourceRequired": "הזן הפניה ל-skills.sh",
+    "skillsShSourceInvalid": "הזן הפניה תקינה ל-skills.sh כגון owner/repo@skill או https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

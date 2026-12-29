@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "Kohandatud",
     "skillSourceMarketplace": "Turg",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Kleebi fail SKILL.md ja selle nimi täidetakse; lisa oma telefonist oskusi ilma lohistamata.",
+    "skillsHint": "Kleebi SKILL.md ja selle nimi täitub automaatselt.",
     "skillEditTitle": "Muuda oskust",
     "skillEdit": "Muuda oskust {{name}}",
     "skillDelete": "Kustuta oskus {{name}}",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "Kaasa {{name}} importi",
     "importConfigOverwriteTitle": "Kas kirjutada olemasolevad määratlused üle?",
     "importConfigOverwriteMessage": "Sellel profiilil juba olevad definitsioonid asendatakse nendega, mille import valib. Kõik muu jääb muutmata.",
-    "importConfigApplied": "Konfiguratsioon imporditud"
+    "importConfigApplied": "Konfiguratsioon imporditud",
+    "skillSourceLabel": "Oskuse allikas",
+    "skillsShSourceLabel": "skills.sh viide",
+    "skillsShSourcePlaceholder": "nt. anthropics/skills@kasutajaliidese-kujundus",
+    "skillsShSourceHint": "Sisesta skills.sh viide, näiteks owner/repo@skill. Oskus paigaldatakse konteineri seadistamise ajal.",
+    "skillsShSourceRequired": "Sisesta skills.sh viide",
+    "skillsShSourceInvalid": "Sisesta kehtiv skills.sh viide, näiteks owner/repo@skill või https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

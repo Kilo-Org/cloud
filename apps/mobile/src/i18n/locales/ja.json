@@ -4420,7 +4420,7 @@
     "skillSourceCustom": "カスタム",
     "skillSourceMarketplace": "マーケットプレイス",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "SKILL.md を貼り付けると、その名前が入力されます。ドラッグ アンド ドロップせずにスマートフォンからスキルを追加します。",
+    "skillsHint": "SKILL.md を貼り付けると、名前が自動的に入力されます。",
     "skillEditTitle": "スキルの編集",
     "skillEdit": "スキル{{name}}を編集",
     "skillDelete": "スキル{{name}}を削除",
@@ -4614,7 +4614,13 @@
     "importConfigIncludeSection": "インポートに{{name}}を含める",
     "importConfigOverwriteTitle": "既存の定義を上書きしますか？",
     "importConfigOverwriteMessage": "このプロファイルに既にある定義は、インポートで選択されたものに置き換えられます。それ以外はそのままです。",
-    "importConfigApplied": "Configをインポートしました"
+    "importConfigApplied": "Configをインポートしました",
+    "skillSourceLabel": "スキルのソース",
+    "skillsShSourceLabel": "skills.sh の参照",
+    "skillsShSourcePlaceholder": "例えば anthropics/skills@frontend-design",
+    "skillsShSourceHint": "owner/repo@skill のような skills.sh リファレンスを入力してください。スキルはコンテナのセットアップ時にインストールされます。",
+    "skillsShSourceRequired": "skills.sh の参照を入力してください",
+    "skillsShSourceInvalid": "owner/repo@skill や https://skills.sh/owner/repo/skill のような有効な skills.sh の参照を入力してください"
   },
   "credits": {
     "history": {

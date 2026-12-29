@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "Προσαρμοσμένο",
     "skillSourceMarketplace": "Αγορά",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Επικολλήστε ένα SKILL.md και το όνομά του συμπληρώνεται. Προσθέστε μια δεξιότητα από το τηλέφωνό σας χωρίς μεταφορά και απόθεση.",
+    "skillsHint": "Επικολλήστε ένα SKILL.md και το όνομά του συμπληρώνεται αυτόματα.",
     "skillEditTitle": "Επεξεργασία δεξιότητας",
     "skillEdit": "Επεξεργασία δεξιότητας {{name}}",
     "skillDelete": "Διαγραφή δεξιότητας {{name}}",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "Συμπερίληψη {{name}} στην εισαγωγή",
     "importConfigOverwriteTitle": "Αντικατάσταση υπαρχόντων ορισμών;",
     "importConfigOverwriteMessage": "Οι ορισμοί που υπάρχουν ήδη σε αυτό το προφίλ αντικαθίστανται από αυτούς που επιλέγει η εισαγωγή. Όλα τα υπόλοιπα παραμένουν ως έχουν.",
-    "importConfigApplied": "Η διαμόρφωση εισήχθη"
+    "importConfigApplied": "Η διαμόρφωση εισήχθη",
+    "skillSourceLabel": "Πηγή δεξιότητας",
+    "skillsShSourceLabel": "Αναφορά skills.sh",
+    "skillsShSourcePlaceholder": "π.χ. anthropics/skills@frontend-design",
+    "skillsShSourceHint": "Εισαγάγετε μια αναφορά skills.sh, όπως owner/repo@skill. Η δεξιότητα εγκαθίσταται κατά τη ρύθμιση του κοντέινερ.",
+    "skillsShSourceRequired": "Εισαγάγετε μια αναφορά skills.sh",
+    "skillsShSourceInvalid": "Εισαγάγετε μια έγκυρη αναφορά skills.sh όπως owner/repo@skill ή https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "कस्टम",
     "skillSourceMarketplace": "मार्केटप्लेस",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "SKILL.md टाँस्नुहोस् र यसको नाम भरिन्छ; ड्र्याग र ड्रप बिना आफ्नो फोनबाट कौशल थप्नुहोस्।",
+    "skillsHint": "SKILL.md पेस्ट गर्नुहोस्, त्यसको नाम स्वतः भरिन्छ।",
     "skillEditTitle": "कौशल सम्पादन गर्नुहोस्",
     "skillEdit": "कौशल {{name}} सम्पादन गर्नुहोस्",
     "skillDelete": "कौशल {{name}} मेट्नुहोस्",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "आयातमा {{name}} समावेश गर्नुहोस्",
     "importConfigOverwriteTitle": "अवस्थित परिभाषाहरू ओभरराइट गर्ने?",
     "importConfigOverwriteMessage": "यो प्रोफाइलमा पहिले नै रहेका परिभाषाहरू आयातले छान्ने परिभाषाहरूले प्रतिस्थापित गर्नेछ। बाँकी सबै जस्ताको तस्तै रहनेछ।",
-    "importConfigApplied": "Config आयात भयो"
+    "importConfigApplied": "Config आयात भयो",
+    "skillSourceLabel": "सीप स्रोत",
+    "skillsShSourceLabel": "skills.sh सन्दर्भ",
+    "skillsShSourcePlaceholder": "एन्थ्रोपिक्स/सीपहरू@फ्रन्टएन्ड-डिजाइन",
+    "skillsShSourceHint": "owner/repo@skill जस्तो skills.sh सन्दर्भ प्रविष्ट गर्नुहोस्। कन्टेनर सेटअपको क्रममा सीप स्थापना गरिन्छ।",
+    "skillsShSourceRequired": "skills.sh सन्दर्भ प्रविष्ट गर्नुहोस्",
+    "skillsShSourceInvalid": "मान्य skills.sh सन्दर्भ प्रविष्ट गर्नुहोस्, जस्तै owner/repo@skill वा https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

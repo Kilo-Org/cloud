@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "دەستکرد",
     "skillSourceMarketplace": "بازاڕ",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "⁦SKILL.md⁩ بلکێنە و ناوەکەی خۆکارانە پڕ دەبێتەوە؛ لە مۆبایلەکەتەوە بەبێ ڕاکێشان و دانان لێهاتووییەک زیاد بکە.",
+    "skillsHint": "SKILL.md بەستێنە و ناوەکەی خۆکارانە پڕدەبێتەوە.",
     "skillEditTitle": "لێهاتوویی دەستکاری بکە",
     "skillEdit": "لێهاتوویی {{name}} دەستکاری بکە",
     "skillDelete": "لێهاتوویی {{name}} بسڕەوە",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "{{name}} لە هێنانەکەدا جێگیر بکە",
     "importConfigOverwriteTitle": "پێناسە هەبووەکان بسڕدرێنەوە؟",
     "importConfigOverwriteMessage": "ئەو پێناسانەی کە پێشتر لەم پرۆفایلەدا هەن، ئەوانەی هاوردەکردن هەڵیان دەبژێرێت جێگۆڕکیان دەبنەوە. هەموو شتێکی تر وەک خۆی دەمێنێتەوە.",
-    "importConfigApplied": "Config هێنرا"
+    "importConfigApplied": "Config هێنرا",
+    "skillSourceLabel": "سەرچاوەی کارامەیی",
+    "skillsShSourceLabel": "ئاماژەی skills.sh",
+    "skillsShSourcePlaceholder": "ئەنتڕۆپیکس/کارامەییەکان@فرۆنتێند-دیزاین",
+    "skillsShSourceHint": "ئاماژەیەکی skills.sh داخڵ بکە وەک owner/repo@skill. کارامەیی لە کاتی ڕێکخستنی کۆنتەینەردا دامەزرێنرێت.",
+    "skillsShSourceRequired": "ئاماژەیەکی skills.sh داخڵ بکە",
+    "skillsShSourceInvalid": "ئاماژەیەکی skills.sh دروست داخڵ بکە وەک خاوەن/کۆگا@کارامەیی یان https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

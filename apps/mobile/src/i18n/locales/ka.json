@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "საკუთარი",
     "skillSourceMarketplace": "ბაზარი",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "ჩასვით SKILL.md და ივსება მისი სახელი; დაამატეთ უნარი თქვენი ტელეფონიდან გადათრევის გარეშე.",
+    "skillsHint": "ჩასვით SKILL.md და მისი სახელი ავტომატურად შეივსება.",
     "skillEditTitle": "დაარედაქტირე უნარი",
     "skillEdit": "დაარედაქტირე უნარი {{name}}",
     "skillDelete": "წაშალე უნარი {{name}}",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "{{name}}-ის იმპორტში ჩართვა",
     "importConfigOverwriteTitle": "გადავაწეროთ არსებული განსაზღვრებები?",
     "importConfigOverwriteMessage": "ამ პროფილზე უკვე არსებული განმარტებები ჩანაცვლდება იმ განმარტებებით, რომლებსაც იმპორტი აირჩევს. დანარჩენი ყველაფერი უცვლელად დარჩება.",
-    "importConfigApplied": "კონფიგი იმპორტირებულია"
+    "importConfigApplied": "კონფიგი იმპორტირებულია",
+    "skillSourceLabel": "უნარის წყარო",
+    "skillsShSourceLabel": "skills.sh-ის მითითება",
+    "skillsShSourcePlaceholder": "anthropics/skills@ფრონტენდის-დიზაინი",
+    "skillsShSourceHint": "შეიყვანეთ skills.sh-ის მითითება, როგორიცაა owner/repo@skill. უნარი დამონტაჟდება კონტეინერის დაყენების დროს.",
+    "skillsShSourceRequired": "შეიყვანეთ skills.sh-ის მითითება",
+    "skillsShSourceInvalid": "შეიყვანეთ skills.sh-ის სწორი მითითება, როგორიცაა owner/repo@skill ან https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

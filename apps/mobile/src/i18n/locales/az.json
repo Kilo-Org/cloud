@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "Fərdi",
     "skillSourceMarketplace": "Marketpleys",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "SKILL.md yapışdırın və onun adı doldurulur; sürükləyib buraxmadan telefonunuzdan bacarıq əlavə edin.",
+    "skillsHint": "SKILL.md faylını yapışdırın, adı avtomatik doldurulacaq.",
     "skillEditTitle": "Bacarığı redaktə edin",
     "skillEdit": "{{name}} bacarığını redaktə edin",
     "skillDelete": "{{name}} bacarığını sil",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "İdxala {{name}} daxil et",
     "importConfigOverwriteTitle": "Mövcud təyinatlar üzərinə yazılsın?",
     "importConfigOverwriteMessage": "Bu profildə artıq mövcud olan təyinatlar idxalın seçdiyi təyinatlar ilə əvəz olunur. Qalan hər şey olduğu kimi qalır.",
-    "importConfigApplied": "Config idxal edildi"
+    "importConfigApplied": "Config idxal edildi",
+    "skillSourceLabel": "Bacarıq mənbəyi",
+    "skillsShSourceLabel": "skills.sh istinadı",
+    "skillsShSourcePlaceholder": "anthropics/skills@frontend-dizayn",
+    "skillsShSourceHint": "owner/repo@skill kimi skills.sh istinadı daxil edin. Bacarıq konteyner quraşdırılması zamanı quraşdırılır.",
+    "skillsShSourceRequired": "skills.sh istinadı daxil edin",
+    "skillsShSourceInvalid": "owner/repo@skill və ya https://skills.sh/owner/repo/skill kimi etibarlı skills.sh istinadı daxil edin"
   },
   "credits": {
     "history": {

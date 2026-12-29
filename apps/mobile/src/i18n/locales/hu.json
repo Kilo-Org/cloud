@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "Egyéni",
     "skillSourceMarketplace": "Piactér",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Illesszen be egy SKILL.md fájlt, és a neve automatikusan kitöltődik; töltsön fel egy készséget a telefonjáról húzás nélkül.",
+    "skillsHint": "Illessze be a SKILL.md fájlt, és a neve automatikusan kitöltődik.",
     "skillEditTitle": "Készség szerkesztése",
     "skillEdit": "{{name}} készség szerkesztése",
     "skillDelete": "{{name}} készség törlése",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "{{name}} belefoglalása az importálásba",
     "importConfigOverwriteTitle": "Felülírod a meglévő definíciókat?",
     "importConfigOverwriteMessage": "A profilon már meglévő definíciókat felváltják azok, amelyeket az importálás kiválaszt. Minden más változatlan marad.",
-    "importConfigApplied": "Konfiguráció importálva"
+    "importConfigApplied": "Konfiguráció importálva",
+    "skillSourceLabel": "Készség forrása",
+    "skillsShSourceLabel": "skills.sh hivatkozás",
+    "skillsShSourcePlaceholder": "például anthropics/skills@frontend-design",
+    "skillsShSourceHint": "Adjon meg egy skills.sh hivatkozást, például owner/repo@skill. A készség a konténer beállítása során települ.",
+    "skillsShSourceRequired": "Adjon meg egy skills.sh hivatkozást",
+    "skillsShSourceInvalid": "Adjon meg egy érvényes skills.sh hivatkozást, például owner/repo@skill vagy https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

@@ -4665,7 +4665,7 @@
     "skillSourceCustom": "Собственный",
     "skillSourceMarketplace": "Магазин",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Вставьте SKILL.md, и его имя заполнится; добавьте навык со своего телефона без перетаскивания.",
+    "skillsHint": "Вставьте SKILL.md, и имя заполнится автоматически.",
     "skillEditTitle": "Изменить навык",
     "skillEdit": "Изменить навык {{name}}",
     "skillDelete": "Удалить навык {{name}}",
@@ -4862,7 +4862,13 @@
     "importConfigIncludeSection": "Включить {{name}} в импорт",
     "importConfigOverwriteTitle": "Перезаписать существующие определения?",
     "importConfigOverwriteMessage": "Определения, уже имеющиеся в этом профиле, будут заменены теми, которые выбраны при импорте. Всё остальное останется без изменений.",
-    "importConfigApplied": "Конфигурация импортирована"
+    "importConfigApplied": "Конфигурация импортирована",
+    "skillSourceLabel": "Источник навыка",
+    "skillsShSourceLabel": "Ссылка на skills.sh",
+    "skillsShSourcePlaceholder": "например anthropics/skills@frontend-design",
+    "skillsShSourceHint": "Введите ссылку skills.sh, например owner/repo@skill. Навык устанавливается во время настройки контейнера.",
+    "skillsShSourceRequired": "Введите ссылку на skills.sh",
+    "skillsShSourceInvalid": "Введите корректную ссылку на skills.sh, например owner/repo@skill или https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

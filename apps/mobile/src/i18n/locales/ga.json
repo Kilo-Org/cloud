@@ -4749,7 +4749,7 @@
     "skillSourceCustom": "Saincheaptha",
     "skillSourceMarketplace": "Margadh",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Greamaigh SKILL.md agus líonann a ainm isteach; cuir scil ó do ghuthán gan tarraing agus scaoil.",
+    "skillsHint": "Greamaigh SKILL.md agus líonfar a ainm isteach go huathoibríoch.",
     "skillEditTitle": "Cuir scil in eagar",
     "skillEdit": "Cuir scil {{name}} in eagar",
     "skillDelete": "Scrios scil {{name}}",
@@ -4947,7 +4947,13 @@
     "importConfigIncludeSection": "Áirigh {{name}} san iompórtáil",
     "importConfigOverwriteTitle": "An bhfuil fonn ort sainmhínithe atá ann cheana a fhorscríobh?",
     "importConfigOverwriteMessage": "Cuirtear na sainmhínithe a roghnaíonn an iompórtáil in ionad na gceann atá ar an bpróifíl seo cheana. Fanann gach rud eile mar atá.",
-    "importConfigApplied": "Iompórtáladh an chumraíocht"
+    "importConfigApplied": "Iompórtáladh an chumraíocht",
+    "skillSourceLabel": "Foinse scile",
+    "skillsShSourceLabel": "Tagairt skills.sh",
+    "skillsShSourcePlaceholder": "anthropics/skills@dearadh-comhéadain",
+    "skillsShSourceHint": "Cuir isteach tagairt skills.sh mar owner/repo@skill. Suiteáiltear an scil le linn socrú an choimeádáin.",
+    "skillsShSourceRequired": "Iontráil tagairt skills.sh",
+    "skillsShSourceInvalid": "Iontráil tagairt bhailí skills.sh amhail owner/repo@skill nó https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

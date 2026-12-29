@@ -4426,7 +4426,7 @@
     "skillSourceCustom": "Ti ara rẹ",
     "skillSourceMarketplace": "Ọjà",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Lẹẹmọ SKILL.md ati orukọ rẹ kun; ṣafikun ọgbọn lati inu foonu rẹ laisi fa ati ju silẹ.",
+    "skillsHint": "Lẹ SKILL.md, orukọ rẹ yoo kun laifọwọyi.",
     "skillEditTitle": "Ṣatunkọ ogbon",
     "skillEdit": "Ṣatunkọ ogbon {{name}}",
     "skillDelete": "Pa ogbon {{name}} rẹ́",
@@ -4620,7 +4620,13 @@
     "importConfigIncludeSection": "Fi {{name}} kún nínú ìgbàwọlé",
     "importConfigOverwriteTitle": "Ṣé kí a rọ́pò àwọn ìtumọ̀ tó wà tẹ́lẹ̀?",
     "importConfigOverwriteMessage": "Àwọn ìtumọ̀ tí ó ti wà lórí profáìlì yìí ni ìgbàlódé ti ń rọ́pò pẹ̀lú àwọn tí ìgbàlódé yàn. Ohun gbogbo mìíràn yóò wà bí ó ti rí.",
-    "importConfigApplied": "A ti gba Config wọlé"
+    "importConfigApplied": "A ti gba Config wọlé",
+    "skillSourceLabel": "Orisun ọgbọn",
+    "skillsShSourceLabel": "Itọkasi skills.sh",
+    "skillsShSourcePlaceholder": "anthropics/ọgbọn@apẹrẹ-iwaju",
+    "skillsShSourceHint": "Tẹ itọkasi skills.sh sii bíi owner/repo@skill. A fi ogbon naa sori ẹrọ nigba iṣeto apoti.",
+    "skillsShSourceRequired": "Tẹ itọkasi skills.sh sii",
+    "skillsShSourceInvalid": "Tẹ itọkasi skills.sh ti o tọ sii gẹgẹ bí olóhun/ibi-ipamọ@ọgbọn tabi https://skills.sh/olóhun/ibi-ipamọ/ọgbọn"
   },
   "credits": {
     "history": {

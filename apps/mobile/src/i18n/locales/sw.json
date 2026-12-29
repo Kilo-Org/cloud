@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "Maalum",
     "skillSourceMarketplace": "Soko",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Bandika SKILL.md na jina lake lijazwe; ongeza ujuzi kutoka kwa simu yako bila kuburuta na kuangusha.",
+    "skillsHint": "Bandika SKILL.md na jina lake hujazwa kiotomatiki.",
     "skillEditTitle": "Hariri ujuzi",
     "skillEdit": "Hariri ujuzi {{name}}",
     "skillDelete": "Futa ujuzi {{name}}",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "Jumuisha {{name}} katika uingizaji",
     "importConfigOverwriteTitle": "Gharimua fasili zilizopo?",
     "importConfigOverwriteMessage": "Ufafanuzi ulio tayari kwenye wasifu huu unabadilishwa na ule ambao uingizaji unachagua. Kila kitu kingine kinabaki kama kilivyo.",
-    "importConfigApplied": "Config imeingizwa"
+    "importConfigApplied": "Config imeingizwa",
+    "skillSourceLabel": "Chanzo cha ujuzi",
+    "skillsShSourceLabel": "Rejeleo la skills.sh",
+    "skillsShSourcePlaceholder": "anthropics/skills@muundo-wa-mbele",
+    "skillsShSourceHint": "Ingiza rejeleo la skills.sh kama vile owner/repo@skill. Ujuzi husakinishwa wakati wa usanidi wa kontena.",
+    "skillsShSourceRequired": "Ingiza rejeleo la skills.sh",
+    "skillsShSourceInvalid": "Ingiza rejeleo sahihi la skills.sh kama vile owner/repo@skill au https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

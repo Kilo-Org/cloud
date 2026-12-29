@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "कस्टम",
     "skillSourceMarketplace": "मार्केटप्लेस",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "एक SKILL.md चिपकाएँ और उसका नाम स्वयं भर जाएगा; अपने फ़ोन से ड्रैग और ड्रॉप के बिना एक कौशल जोड़ें।",
+    "skillsHint": "SKILL.md पेस्ट करें और इसका नाम स्वतः भर जाता है।",
     "skillEditTitle": "कौशल संपादित करें",
     "skillEdit": "कौशल {{name}} संपादित करें",
     "skillDelete": "कौशल {{name}} हटाएँ",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "{{name}} को आयात में शामिल करें",
     "importConfigOverwriteTitle": "मौजूदा परिभाषाएं बदलें?",
     "importConfigOverwriteMessage": "इस प्रोफ़ाइल पर पहले से मौजूद परिभाषाओं को आयात में चुनी गई परिभाषाओं से बदल दिया जाएगा। बाकी सब कुछ वैसा ही रहेगा।",
-    "importConfigApplied": "Config आयात हो गया"
+    "importConfigApplied": "Config आयात हो गया",
+    "skillSourceLabel": "कौशल स्रोत",
+    "skillsShSourceLabel": "skills.sh संदर्भ",
+    "skillsShSourcePlaceholder": "एंथ्रोपिक्स/स्किल्स@फ्रंटएंड-डिज़ाइन",
+    "skillsShSourceHint": "skills.sh संदर्भ दर्ज करें, जैसे owner/repo@skill। कौशल कंटेनर सेटअप के दौरान इंस्टॉल किया जाता है।",
+    "skillsShSourceRequired": "skills.sh संदर्भ दर्ज करें",
+    "skillsShSourceInvalid": "owner/repo@skill या https://skills.sh/owner/repo/skill जैसे मान्य skills.sh संदर्भ दर्ज करें"
   },
   "credits": {
     "history": {

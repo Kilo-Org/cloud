@@ -4665,7 +4665,7 @@
     "skillSourceCustom": "Vlastné",
     "skillSourceMarketplace": "Obchod",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Vložte súbor SKILL.md a jeho názov sa vyplní; pridajte zručnosť zo svojho telefónu bez presúvania myšou.",
+    "skillsHint": "Vložte súbor SKILL.md a jeho názov sa vyplní automaticky.",
     "skillEditTitle": "Upraviť zručnosť",
     "skillEdit": "Upraviť zručnosť {{name}}",
     "skillDelete": "Odstrániť zručnosť {{name}}",
@@ -4862,7 +4862,13 @@
     "importConfigIncludeSection": "Zahrnúť {{name}} do importu",
     "importConfigOverwriteTitle": "Prepísať existujúce definície?",
     "importConfigOverwriteMessage": "Definície, ktoré už na tomto profile sú, sa nahradia tými, ktoré vyberie import. Všetko ostatné zostane tak, ako je.",
-    "importConfigApplied": "Konfigurácia importovaná"
+    "importConfigApplied": "Konfigurácia importovaná",
+    "skillSourceLabel": "Zdroj zručnosti",
+    "skillsShSourceLabel": "Odkaz na skills.sh",
+    "skillsShSourcePlaceholder": "anthropics/skills@návrh-frontendu",
+    "skillsShSourceHint": "Zadajte referenciu skills.sh, napríklad owner/repo@skill. Zručnosť sa nainštaluje počas nastavenia kontajnera.",
+    "skillsShSourceRequired": "Zadajte odkaz na skills.sh",
+    "skillsShSourceInvalid": "Zadajte platný odkaz na skills.sh, napríklad owner/repo@skill alebo https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

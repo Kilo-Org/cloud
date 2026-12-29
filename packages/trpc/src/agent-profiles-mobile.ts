@@ -33,6 +33,7 @@ export const agentProfilesMobileRouter = createTRPCRouter({
   deleteVar: agentProfilesRouter.deleteVar,
   setCommands: agentProfilesRouter.setCommands,
   createCustomSkill: agentProfilesRouter.createCustomSkill,
+  createSkillsShSkill: agentProfilesRouter.createSkillsShSkill,
   updateSkill: agentProfilesRouter.updateSkill,
   deleteSkill: agentProfilesRouter.deleteSkill,
   setSkillEnabled: agentProfilesRouter.setSkillEnabled,

@@ -4421,7 +4421,7 @@
     "skillSourceCustom": "กำหนดเอง",
     "skillSourceMarketplace": "ตลาด",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "วาง SKILL.md แล้วชื่อจะถูกกรอกให้อัตโนมัติ เพิ่มทักษะจากโทรศัพท์ของคุณโดยไม่ต้องลากและวาง",
+    "skillsHint": "วาง SKILL.md แล้วชื่อจะถูกกรอกโดยอัตโนมัติ",
     "skillEditTitle": "แก้ไขทักษะ",
     "skillEdit": "แก้ไขทักษะ {{name}}",
     "skillDelete": "ลบทักษะ {{name}}",
@@ -4615,7 +4615,13 @@
     "importConfigIncludeSection": "รวม {{name}} ในการนำเข้า",
     "importConfigOverwriteTitle": "เขียนทับคำนิยามที่มีอยู่หรือไม่?",
     "importConfigOverwriteMessage": "คำจำกัดความที่มีอยู่ในโปรไฟล์นี้จะถูกแทนที่ด้วยคำจำกัดความที่การนำเข้าเลือกไว้ ส่วนอื่นๆ ทั้งหมดยังคงเหมือนเดิม",
-    "importConfigApplied": "นำเข้า Config แล้ว"
+    "importConfigApplied": "นำเข้า Config แล้ว",
+    "skillSourceLabel": "แหล่งที่มาของทักษะ",
+    "skillsShSourceLabel": "การอ้างอิง skills.sh",
+    "skillsShSourcePlaceholder": "เช่น anthropics/skills@การออกแบบฟรอนต์เอนด์",
+    "skillsShSourceHint": "ป้อนข้อมูลอ้างอิง skills.sh เช่น owner/repo@skill ทักษะจะถูกติดตั้งระหว่างการตั้งค่าคอนเทนเนอร์",
+    "skillsShSourceRequired": "ป้อนการอ้างอิง skills.sh",
+    "skillsShSourceInvalid": "ป้อนการอ้างอิง skills.sh ที่ถูกต้อง เช่น owner/repo@skill หรือ https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "ਕਸਟਮ",
     "skillSourceMarketplace": "ਮਾਰਕੀਟਪਲੇਸ",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "ਇੱਕ SKILL.md ਪੇਸਟ ਕਰੋ ਅਤੇ ਇਸਦਾ ਨਾਮ ਭਰੋ; ਬਿਨਾਂ ਡਰੈਗ ਐਂਡ ਡ੍ਰੌਪ ਦੇ ਆਪਣੇ ਫ਼ੋਨ ਤੋਂ ਹੁਨਰ ਸ਼ਾਮਲ ਕਰੋ।",
+    "skillsHint": "ਇੱਕ SKILL.md ਪੇਸਟ ਕਰੋ ਅਤੇ ਇਸਦਾ ਨਾਮ ਆਪਣੇ ਆਪ ਭਰ ਜਾਵੇਗਾ।",
     "skillEditTitle": "ਹੁਨਰ ਨੂੰ ਸੋਧੋ",
     "skillEdit": "ਹੁਨਰ {{name}} ਨੂੰ ਸੋਧੋ",
     "skillDelete": "ਹੁਨਰ {{name}} ਮਿਟਾਓ",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "ਆਯਾਤ ਵਿੱਚ {{name}} ਸ਼ਾਮਲ ਕਰੋ",
     "importConfigOverwriteTitle": "ਮੌਜੂਦਾ ਪਰਿਭਾਸ਼ਾਵਾਂ ਓਵਰਰਾਈਟ ਕਰੀਏ?",
     "importConfigOverwriteMessage": "ਇਸ ਪ੍ਰੋਫਾਈਲ 'ਤੇ ਪਹਿਲਾਂ ਤੋਂ ਮੌਜੂਦ ਪਰਿਭਾਸ਼ਾਵਾਂ ਨੂੰ ਉਹਨਾਂ ਨਾਲ ਬਦਲ ਦਿੱਤਾ ਜਾਵੇਗਾ ਜੋ ਆਯਾਤ ਚੁਣਦਾ ਹੈ। ਬਾਕੀ ਸਭ ਕੁਝ ਜਿਵੇਂ ਹੈ ਤਿਵੇਂ ਹੀ ਰਹੇਗਾ।",
-    "importConfigApplied": "Config ਆਯਾਤ ਹੋਇਆ"
+    "importConfigApplied": "Config ਆਯਾਤ ਹੋਇਆ",
+    "skillSourceLabel": "ਹੁਨਰ ਸਰੋਤ",
+    "skillsShSourceLabel": "skills.sh ਹਵਾਲਾ",
+    "skillsShSourcePlaceholder": "ਐਨਥ੍ਰੋਪਿਕਸ/ਹੁਨਰ@ਫ੍ਰੰਟਐਂਡ-ਡਿਜ਼ਾਈਨ",
+    "skillsShSourceHint": "ਇੱਕ skills.sh ਹਵਾਲਾ ਦਰਜ ਕਰੋ ਜਿਵੇਂ ਕਿ owner/repo@skill। ਹੁਨਰ ਕੰਟੇਨਰ ਸੈੱਟਅੱਪ ਦੌਰਾਨ ਇੰਸਟਾਲ ਕੀਤਾ ਜਾਂਦਾ ਹੈ।",
+    "skillsShSourceRequired": "ਇੱਕ skills.sh ਹਵਾਲਾ ਦਰਜ ਕਰੋ",
+    "skillsShSourceInvalid": "ਇੱਕ ਵੈਧ skills.sh ਹਵਾਲਾ ਦਰਜ ਕਰੋ ਜਿਵੇਂ ਕਿ owner/repo@skill ਜਾਂ https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

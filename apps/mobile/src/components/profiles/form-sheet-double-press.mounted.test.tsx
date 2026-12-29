@@ -57,6 +57,7 @@ vi.mock('@/components/ui/agent-variant-picker', () => ({
   AgentVariantPicker: 'AgentVariantPicker',
 }));
 vi.mock('@/components/ui/form-field', () => ({ FormField: 'FormField' }));
+vi.mock('@/components/ui/form-field-label', () => ({ FormFieldLabel: 'FormFieldLabel' }));
 vi.mock('@/components/ui/segmented-control', () => ({
   SegmentedControl: 'SegmentedControl',
 }));

@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "سفارشی",
     "skillSourceMarketplace": "بازار",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "یک فایل SKILL.md را جای‌گذاری کنید تا نام آن به‌طور خودکار پر شود؛ بدون کشیدن و رها کردن، از گوشی خود مهارت اضافه کنید.",
+    "skillsHint": "یک SKILL.md را جای‌گذاری کنید تا نام آن به‌طور خودکار پر شود.",
     "skillEditTitle": "مهارت را ویرایش کنید",
     "skillEdit": "مهارت {{name}} را ویرایش کنید",
     "skillDelete": "مهارت {{name}} را حذف کنید",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "{{name}} را در درون‌ریزی بگنجانید",
     "importConfigOverwriteTitle": "تعاریف موجود بازنویسی شود؟",
     "importConfigOverwriteMessage": "تعریف‌هایی که از قبل در این پروفایل وجود دارند با تعریف‌هایی که درون‌ریزی انتخاب می‌کند جایگزین می‌شوند. بقیهٔ موارد همان‌طور که هستند باقی می‌مانند.",
-    "importConfigApplied": "Config درون‌ریزی شد"
+    "importConfigApplied": "Config درون‌ریزی شد",
+    "skillSourceLabel": "منبع مهارت",
+    "skillsShSourceLabel": "مرجع skills.sh",
+    "skillsShSourcePlaceholder": "مثلاً anthropics/skills@frontend-design",
+    "skillsShSourceHint": "یک مرجع skills.sh مانند owner/repo@skill وارد کنید. مهارت در طول راه‌اندازی کانتینر نصب می‌شود.",
+    "skillsShSourceRequired": "یک مرجع skills.sh وارد کنید",
+    "skillsShSourceInvalid": "یک مرجع معتبر skills.sh مانند owner/repo@skill یا https://skills.sh/owner/repo/skill وارد کنید"
   },
   "credits": {
     "history": {

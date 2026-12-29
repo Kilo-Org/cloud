@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "Прилагодено",
     "skillSourceMarketplace": "Пазар",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Залепете SKILL.md и неговото име се пополнува; додадете вештина од вашиот телефон без влечење и пуштање.",
+    "skillsHint": "Залепете SKILL.md и неговото име автоматски ќе се пополни.",
     "skillEditTitle": "Уреди вештина",
     "skillEdit": "Уреди вештина {{name}}",
     "skillDelete": "Избриши вештина {{name}}",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "Вклучи {{name}} во увозот",
     "importConfigOverwriteTitle": "Да се пребришат постоечките дефиниции?",
     "importConfigOverwriteMessage": "Дефинициите што веќе постојат на овој профил се заменуваат со тие што ги избира увозот. Сè друго останува како што е.",
-    "importConfigApplied": "Конфигурацијата е увезена"
+    "importConfigApplied": "Конфигурацијата е увезена",
+    "skillSourceLabel": "Извор на вештина",
+    "skillsShSourceLabel": "Референца на skills.sh",
+    "skillsShSourcePlaceholder": "на пр. anthropics/skills@frontend-design",
+    "skillsShSourceHint": "Внесете референца од skills.sh, како owner/repo@skill. Вештината се инсталира за време на поставувањето на контејнерот.",
+    "skillsShSourceRequired": "Внесете референца на skills.sh",
+    "skillsShSourceInvalid": "Внесете валидна референца на skills.sh, како што е owner/repo@skill или https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "Custom",
     "skillSourceMarketplace": "Marketplace",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Mag-paste ng SKILL.md at mapunan ang pangalan nito; magdagdag ng kasanayan mula sa iyong telepono nang walang drag at drop.",
+    "skillsHint": "I-paste ang SKILL.md at awtomatikong mapupunan ang pangalan nito.",
     "skillEditTitle": "I-edit ang kasanayan",
     "skillEdit": "I-edit ang kasanayan {{name}}",
     "skillDelete": "Burahin ang kasanayan {{name}}",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "Isama ang {{name}} sa import",
     "importConfigOverwriteTitle": "Palitan ang mga umiiral na depinisyon?",
     "importConfigOverwriteMessage": "Ang mga definition na nasa profile na ito ay papalitan ng mga pinipili ng import. Mananatiling gaya ng dati ang lahat ng iba pa.",
-    "importConfigApplied": "Na-import ang config"
+    "importConfigApplied": "Na-import ang config",
+    "skillSourceLabel": "Pinagmulan ng kasanayan",
+    "skillsShSourceLabel": "Reference ng skills.sh",
+    "skillsShSourcePlaceholder": "hal. anthropics/skills@frontend-design",
+    "skillsShSourceHint": "Maglagay ng reference sa skills.sh gaya ng owner/repo@skill. I-install ang kasanayan sa panahon ng pag-setup ng container.",
+    "skillsShSourceRequired": "Maglagay ng reference ng skills.sh",
+    "skillsShSourceInvalid": "Maglagay ng wastong reference ng skills.sh gaya ng owner/repo@skill o https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

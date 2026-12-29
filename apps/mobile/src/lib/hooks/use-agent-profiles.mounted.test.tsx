@@ -64,6 +64,7 @@ const mocks = vi.hoisted(() => ({
     deleteVar: vi.fn(),
     setCommands: vi.fn(),
     createCustomSkill: vi.fn(),
+    createSkillsShSkill: vi.fn(),
     updateSkill: vi.fn(),
     deleteSkill: vi.fn(),
     setSkillEnabled: vi.fn(),
@@ -139,6 +140,7 @@ vi.mock('@/lib/trpc', () => {
       deleteVar: mutationProcedure('deleteVar', 'deleteVar'),
       setCommands: mutationProcedure('setCommands', 'setCommands'),
       createCustomSkill: mutationProcedure('createCustomSkill', 'createCustomSkill'),
+      createSkillsShSkill: mutationProcedure('createSkillsShSkill', 'createSkillsShSkill'),
       updateSkill: mutationProcedure('updateSkill', 'updateSkill'),
       deleteSkill: mutationProcedure('deleteSkill', 'deleteSkill'),
       setSkillEnabled: mutationProcedure('setSkillEnabled', 'setSkillEnabled'),
@@ -1125,6 +1127,60 @@ describe('useAgentProfileMutations', () => {
       ['skill-1', true],
       ['skill-2', true],
     ]);
+    unmount();
+  });
+
+  it('creates a skills.sh skill and invalidates skills, summary, and owner-scoped lists', async () => {
+    const holder: { current: MutationsResult | null } = { current: null };
+    const { queryClient, unmount } = await renderWithProviders(
+      createElement(MutationsProbe, { holder, organizationId: 'org-1' })
+    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    await act(async () => {
+      await current(holder).createSkillsShSkill.mutateAsync({
+        profileId: 'profile-1',
+        source: 'owner/repo@deploy',
+      });
+    });
+
+    expect(mocks.mutations.createSkillsShSkill).toHaveBeenCalledWith({
+      profileId: 'profile-1',
+      source: 'owner/repo@deploy',
+      organizationId: 'org-1',
+    });
+    await waitFor(() => invalidateSpy.mock.calls.length === 5);
+    const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
+    expect(keys).toEqual([
+      ['agentProfiles', 'skills', { profileId: 'profile-1', organizationId: 'org-1' }],
+      ['agentProfiles', 'overview', { profileId: 'profile-1', organizationId: 'org-1' }],
+      ['agentProfiles', 'get', { profileId: 'profile-1', organizationId: 'org-1' }],
+      ['agentProfiles', 'list', { organizationId: 'org-1' }],
+      ['agentProfiles', 'listCombined', { organizationId: 'org-1' }],
+    ]);
+    unmount();
+  });
+
+  it('toasts a rejected skills.sh create through the shared error callback', async () => {
+    mocks.mutations.createSkillsShSkill.mockRejectedValue(
+      new Error('A skill named deploy already exists in this profile')
+    );
+    const holder: { current: MutationsResult | null } = { current: null };
+    const { unmount } = await renderWithProviders(createElement(MutationsProbe, { holder }));
+
+    await act(async () => {
+      await expect(
+        current(holder).createSkillsShSkill.mutateAsync({
+          profileId: 'profile-1',
+          source: 'owner/repo@deploy',
+        })
+      ).rejects.toThrow('A skill named deploy already exists in this profile');
+    });
+
+    await waitFor(() => mocks.toastError.mock.calls.length > 0);
+    expect(mocks.toastError).toHaveBeenCalledWith(
+      'A skill named deploy already exists in this profile'
+    );
     unmount();
   });
 

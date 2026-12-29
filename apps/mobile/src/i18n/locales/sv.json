@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "Anpassad",
     "skillSourceMarketplace": "Marketplace",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Klistra in en SKILL.md och dess namn fylls i; lägg till en färdighet från din telefon utan att dra och släppa.",
+    "skillsHint": "Klistra in en SKILL.md så fylls namnet i automatiskt.",
     "skillEditTitle": "Redigera färdighet",
     "skillEdit": "Redigera färdighet {{name}}",
     "skillDelete": "Ta bort färdighet {{name}}",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "Ta med {{name}} i importen",
     "importConfigOverwriteTitle": "Skriv över befintliga definitioner?",
     "importConfigOverwriteMessage": "Definitioner som redan finns på den här profilen ersätts av dem som importen väljer. Allt annat förblir som det är.",
-    "importConfigApplied": "Konfig importerad"
+    "importConfigApplied": "Konfig importerad",
+    "skillSourceLabel": "Färdighetskälla",
+    "skillsShSourceLabel": "skills.sh-referens",
+    "skillsShSourcePlaceholder": "anthropics/skills@frontenddesign",
+    "skillsShSourceHint": "Ange en skills.sh-referens som owner/repo@skill. Färdigheten installeras under containerns konfiguration.",
+    "skillsShSourceRequired": "Ange en skills.sh-referens",
+    "skillsShSourceInvalid": "Ange en giltig skills.sh-referens, till exempel owner/repo@skill eller https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

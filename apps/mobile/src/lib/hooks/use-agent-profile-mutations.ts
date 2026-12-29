@@ -287,6 +287,19 @@ export function useAgentProfileMutations(
       organizationId
     )
   );
+  const createSkillsShSkill = useMutation(
+    withOrganization(
+      trpc.agentProfiles.createSkillsShSkill.mutationOptions({
+        ...callbacks,
+        onSuccess: (_data, { profileId }) => {
+          invalidateSection('skills', profileId);
+          invalidateSummary(profileId);
+          invalidateLists();
+        },
+      }),
+      organizationId
+    )
+  );
   const updateSkill = useMutation(
     withOrganization(
       trpc.agentProfiles.updateSkill.mutationOptions({
@@ -399,6 +412,7 @@ export function useAgentProfileMutations(
     deleteVar,
     setCommands,
     createCustomSkill,
+    createSkillsShSkill,
     updateSkill,
     deleteSkill,
     setSkillEnabled,

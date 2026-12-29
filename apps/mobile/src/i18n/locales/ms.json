@@ -4421,7 +4421,7 @@
     "skillSourceCustom": "Tersuai",
     "skillSourceMarketplace": "Marketplace",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Tampal SKILL.md dan namanya diisi; tambah kemahiran daripada telefon anda tanpa seret dan lepas.",
+    "skillsHint": "Tampal SKILL.md dan namanya akan diisi secara automatik.",
     "skillEditTitle": "Edit kemahiran",
     "skillEdit": "Edit kemahiran {{name}}",
     "skillDelete": "Padam kemahiran {{name}}",
@@ -4615,7 +4615,13 @@
     "importConfigIncludeSection": "Sertakan {{name}} dalam import",
     "importConfigOverwriteTitle": "Tulis ganti definisi sedia ada?",
     "importConfigOverwriteMessage": "Definisi yang sudah ada pada profil ini akan digantikan oleh definisi yang dipilih oleh import. Semua yang lain kekal seperti sedia ada.",
-    "importConfigApplied": "Konfigurasi diimport"
+    "importConfigApplied": "Konfigurasi diimport",
+    "skillSourceLabel": "Sumber kemahiran",
+    "skillsShSourceLabel": "Rujukan skills.sh",
+    "skillsShSourcePlaceholder": "anthropics/kemahiran@reka-bentuk-bahagian-hadapan",
+    "skillsShSourceHint": "Masukkan rujukan skills.sh seperti owner/repo@skill. Kemahiran dipasang semasa persediaan bekas.",
+    "skillsShSourceRequired": "Masukkan rujukan skills.sh",
+    "skillsShSourceInvalid": "Masukkan rujukan skills.sh yang sah seperti owner/repo@skill atau https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

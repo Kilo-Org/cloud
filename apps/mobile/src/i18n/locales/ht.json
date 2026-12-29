@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "Pèsonalize",
     "skillSourceMarketplace": "Mache",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Kole yon SKILL.md epi non li ranpli; ajoute yon konpetans nan telefòn ou san yo pa trennen ak gout.",
+    "skillsHint": "Kole yon SKILL.md epi non li ranpli otomatikman.",
     "skillEditTitle": "Edit konpetans",
     "skillEdit": "Edit konpetans {{name}}",
     "skillDelete": "Efase konpetans {{name}}",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "Enkli {{name}} nan enpòtasyon an",
     "importConfigOverwriteTitle": "Ranplase definisyon ki egziste yo?",
     "importConfigOverwriteMessage": "Definisyon ki deja sou pwofil sa a ranplase pa sa yo ke enpòtasyon an chwazi yo. Tout rès la rete jan li ye.",
-    "importConfigApplied": "Config enpòte"
+    "importConfigApplied": "Config enpòte",
+    "skillSourceLabel": "Sous konpetans",
+    "skillsShSourceLabel": "Referans skills.sh",
+    "skillsShSourcePlaceholder": "anthropics/konpetans@konsepsyon-devan",
+    "skillsShSourceHint": "Antre yon referans skills.sh tankou owner/repo@skill. Konpetans lan enstale pandan enstalasyon kontenè a.",
+    "skillsShSourceRequired": "Antre yon referans skills.sh",
+    "skillsShSourceInvalid": "Antre yon referans skills.sh ki valab tankou owner/repo@skill oswa https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

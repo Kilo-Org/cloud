@@ -4581,7 +4581,7 @@
     "skillSourceCustom": "Personalizat",
     "skillSourceMarketplace": "Marketplace",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Lipiți un SKILL.md și numele acestuia se completează; adăugați o abilitate de pe telefon fără glisare și plasare.",
+    "skillsHint": "Lipește un SKILL.md și numele se completează automat.",
     "skillEditTitle": "Editați abilitate",
     "skillEdit": "Editați abilitatea {{name}}",
     "skillDelete": "Șterge abilitatea {{name}}",
@@ -4777,7 +4777,13 @@
     "importConfigIncludeSection": "Include {{name}} în import",
     "importConfigOverwriteTitle": "Suprascrii definițiile existente?",
     "importConfigOverwriteMessage": "Definițiile existente deja pe acest profil sunt înlocuite cu cele selectate la import. Restul rămâne neschimbat.",
-    "importConfigApplied": "Configurație importată"
+    "importConfigApplied": "Configurație importată",
+    "skillSourceLabel": "Sursa abilității",
+    "skillsShSourceLabel": "Referința skills.sh",
+    "skillsShSourcePlaceholder": "anthropics/skills@proiectare-interfață",
+    "skillsShSourceHint": "Introdu o referință skills.sh, de exemplu owner/repo@skill. Abilitatea este instalată în timpul configurării containerului.",
+    "skillsShSourceRequired": "Introduceți o referință skills.sh",
+    "skillsShSourceInvalid": "Introduceți o referință skills.sh validă, cum ar fi owner/repo@skill sau https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

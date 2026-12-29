@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "ഇഷ്ടാനുസൃതം",
     "skillSourceMarketplace": "മാർക്കറ്റ്‌പ്ലേസ്",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "ഒരു SKILL.md ഒട്ടിക്കുക, അതിൻ്റെ പേര് പൂരിപ്പിക്കുന്നു; വലിച്ചിടാതെ നിങ്ങളുടെ ഫോണിൽ നിന്ന് ഒരു വൈദഗ്ദ്ധ്യം ചേർക്കുക.",
+    "skillsHint": "ഒരു SKILL.md പേസ്റ്റ് ചെയ്യുക, അതിന്റെ പേര് സ്വയമേവ പൂരിപ്പിക്കപ്പെടും.",
     "skillEditTitle": "എഡിറ്റ് വൈദഗ്ദ്ധ്യം",
     "skillEdit": "എഡിറ്റ് വൈദഗ്ദ്ധ്യം {{name}}",
     "skillDelete": "വൈദഗ്ദ്ധ്യം {{name}} ഇല്ലാതാക്കുക",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "ഇമ്പോർട്ടിൽ {{name}} ഉൾപ്പെടുത്തുക",
     "importConfigOverwriteTitle": "നിലവിലുള്ള നിർവചനങ്ങൾ മേൽക്കുമേൽ എഴുതണോ?",
     "importConfigOverwriteMessage": "ഈ പ്രൊഫൈലിൽ ഇതിനകം ഉള്ള നിർവചനങ്ങൾ, ഇറക്കുമതി തിരഞ്ഞെടുക്കുന്നവ ഉപയോഗിച്ച് മാറ്റിസ്ഥാപിക്കപ്പെടും. ബാക്കിയുള്ളതെല്ലാം അതേപടി നിലനിൽക്കും.",
-    "importConfigApplied": "Config ഇമ്പോർട്ട് ചെയ്തു"
+    "importConfigApplied": "Config ഇമ്പോർട്ട് ചെയ്തു",
+    "skillSourceLabel": "കഴിവ് ഉറവിടം",
+    "skillsShSourceLabel": "skills.sh റഫറൻസ്",
+    "skillsShSourcePlaceholder": "ആന്ത്രോപിക്സ്/സ്കിൽസ്@ഫ്രണ്ട്എൻഡ്-ഡിസൈൻ",
+    "skillsShSourceHint": "owner/repo@skill പോലുള്ള ഒരു skills.sh റഫറൻസ് നൽകുക. കണ്ടെയ്നർ സജ്ജീകരണ സമയത്ത് കഴിവ് ഇൻസ്റ്റാൾ ചെയ്യപ്പെടും.",
+    "skillsShSourceRequired": "ഒരു skills.sh റഫറൻസ് നൽകുക",
+    "skillsShSourceInvalid": "സാധുവായ ഒരു skills.sh റഫറൻസ് നൽകുക, ഉദാഹരണത്തിന് owner/repo@skill അല്ലെങ്കിൽ https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

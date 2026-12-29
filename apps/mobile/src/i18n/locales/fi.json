@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "Mukautettu",
     "skillSourceMarketplace": "Marketplace",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Liitä SKILL.md ja sen nimi täyttyy; lisää taito puhelimestasi ilman vetämistä ja pudotusta.",
+    "skillsHint": "Liitä SKILL.md, niin sen nimi täyttyy automaattisesti.",
     "skillEditTitle": "Muokkaa taitoa",
     "skillEdit": "Muokkaa taitoa {{name}}",
     "skillDelete": "Poista taito {{name}}",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "Sisällytä {{name}} tuontiin",
     "importConfigOverwriteTitle": "Korvataanko olemassa olevat määritelmät?",
     "importConfigOverwriteMessage": "Tällä profiililla jo olevat määritelmät korvataan niillä, jotka tuonti valitsee. Kaikki muu pysyy ennallaan.",
-    "importConfigApplied": "Config tuotu"
+    "importConfigApplied": "Config tuotu",
+    "skillSourceLabel": "Taidon lähde",
+    "skillsShSourceLabel": "skills.sh-viittaus",
+    "skillsShSourcePlaceholder": "anthropics/skills@frontend-suunnittelu",
+    "skillsShSourceHint": "Anna skills.sh-viite, esimerkiksi owner/repo@skill. Taito asennetaan säiliön asennuksen aikana.",
+    "skillsShSourceRequired": "Anna skills.sh-viittaus",
+    "skillsShSourceInvalid": "Anna kelvollinen skills.sh-viittaus, esimerkiksi owner/repo@skill tai https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

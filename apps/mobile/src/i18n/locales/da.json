@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "Brugerdefineret",
     "skillSourceMarketplace": "Markedsplads",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Indsæt en SKILL.md og dens navn udfyldes; tilføje en færdighed fra din telefon uden træk og slip.",
+    "skillsHint": "Indsæt en SKILL.md, og navnet udfyldes automatisk.",
     "skillEditTitle": "Rediger færdighed",
     "skillEdit": "Rediger færdighed {{name}}",
     "skillDelete": "Slet færdighed {{name}}",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "Medtag {{name}} i importen",
     "importConfigOverwriteTitle": "Overskriv eksisterende definitioner?",
     "importConfigOverwriteMessage": "Definitioner, der allerede findes på denne profil, erstattes af dem, importen vælger. Alt andet forbliver, som det er.",
-    "importConfigApplied": "Konfiguration importeret"
+    "importConfigApplied": "Konfiguration importeret",
+    "skillSourceLabel": "Færdighedskilde",
+    "skillsShSourceLabel": "skills.sh-reference",
+    "skillsShSourcePlaceholder": "f.eks. anthropics/skills@frontend-design",
+    "skillsShSourceHint": "Indtast en skills.sh-reference som f.eks. owner/repo@skill. Færdigheden installeres under opsætningen af containeren.",
+    "skillsShSourceRequired": "Indtast en skills.sh-reference",
+    "skillsShSourceInvalid": "Indtast en gyldig skills.sh-reference, f.eks. owner/repo@skill eller https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

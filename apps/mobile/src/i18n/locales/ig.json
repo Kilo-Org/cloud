@@ -4425,7 +4425,7 @@
     "skillSourceCustom": "Nke onwe",
     "skillSourceMarketplace": "Ahịa",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Tapawa SKILL.md na aha ya juputara; tinye nka na ekwentị gị na-adọkpụrụghị na dobe.",
+    "skillsHint": "Mado SKILL.md ma aha ya ga-ejupụta na-akpaghị aka.",
     "skillEditTitle": "Dezie nka",
     "skillEdit": "Dezie nka {{name}}",
     "skillDelete": "Hichapụ nka {{name}}",
@@ -4619,7 +4619,13 @@
     "importConfigIncludeSection": "Tinye {{name}} na mbubata",
     "importConfigOverwriteTitle": "Dochie nkọwa ndị dị adị?",
     "importConfigOverwriteMessage": "A na-eji ndị mbubata ahọpụtara dochie nkọwa ndị dịworị na profaịlụ a. Ihe ndị ọzọ niile na-anọgide ka ọ dị.",
-    "importConfigApplied": "Ebubere nhazi"
+    "importConfigApplied": "Ebubere nhazi",
+    "skillSourceLabel": "Isi mmalite nkà",
+    "skillsShSourceLabel": "Ntụaka skills.sh",
+    "skillsShSourcePlaceholder": "anthropics/skills@imewe-ihu",
+    "skillsShSourceHint": "Tinye nrụtụ aka skills.sh dịka owner/repo@skill. A na-awụnye nkà ahụ n'oge ntọlite container.",
+    "skillsShSourceRequired": "Tinye ntụaka skills.sh",
+    "skillsShSourceInvalid": "Tinye ntụaka skills.sh dị irè dị ka owner/repo@skill ma ọ bụ https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "Benutzerdefiniert",
     "skillSourceMarketplace": "Marktplatz",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Füge eine SKILL.md ein und der Name wird ausgefüllt. Füge einen Skill von deinem Telefon aus ohne Drag & Drop hinzu.",
+    "skillsHint": "Füge eine SKILL.md ein, und der Name wird automatisch ausgefüllt.",
     "skillEditTitle": "Fertigkeit bearbeiten",
     "skillEdit": "Fertigkeit {{name}} bearbeiten",
     "skillDelete": "Fertigkeit {{name}} löschen",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "{{name}} in den Import einbeziehen",
     "importConfigOverwriteTitle": "Vorhandene Definitionen überschreiben?",
     "importConfigOverwriteMessage": "Bereits auf diesem Profil vorhandene Definitionen werden durch die ersetzt, die der Import auswählt. Alles andere bleibt unverändert.",
-    "importConfigApplied": "Config importiert"
+    "importConfigApplied": "Config importiert",
+    "skillSourceLabel": "Fähigkeitsquelle",
+    "skillsShSourceLabel": "skills.sh-Referenz",
+    "skillsShSourcePlaceholder": "z.B. anthropics/skills@frontend-design",
+    "skillsShSourceHint": "Gib eine skills.sh-Referenz wie owner/repo@skill ein. Die Fähigkeit wird während des Container-Setups installiert.",
+    "skillsShSourceRequired": "Gib eine skills.sh-Referenz ein",
+    "skillsShSourceInvalid": "Gib eine gültige skills.sh-Referenz ein, z.B. owner/repo@skill oder https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "Tùy chỉnh",
     "skillSourceMarketplace": "Marketplace",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Dán SKILL.md và điền tên của nó vào; thêm kỹ năng từ điện thoại của bạn mà không cần kéo và thả.",
+    "skillsHint": "Dán tệp SKILL.md và tên của nó sẽ được điền tự động.",
     "skillEditTitle": "Chỉnh sửa kỹ năng",
     "skillEdit": "Chỉnh sửa kỹ năng {{name}}",
     "skillDelete": "Xóa kỹ năng {{name}}",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "Bao gồm {{name}} khi nhập",
     "importConfigOverwriteTitle": "Ghi đè các định nghĩa hiện có?",
     "importConfigOverwriteMessage": "Các định nghĩa hiện có trên hồ sơ này sẽ được thay thế bằng những định nghĩa mà thao tác nhập chọn. Mọi thứ khác vẫn giữ nguyên.",
-    "importConfigApplied": "Đã nhập cấu hình"
+    "importConfigApplied": "Đã nhập cấu hình",
+    "skillSourceLabel": "Nguồn kỹ năng",
+    "skillsShSourceLabel": "Tham chiếu skills.sh",
+    "skillsShSourcePlaceholder": "anthropics/skills@thiết-kế-frontend",
+    "skillsShSourceHint": "Nhập tham chiếu skills.sh như owner/repo@skill. Kỹ năng sẽ được cài đặt trong quá trình thiết lập container.",
+    "skillsShSourceRequired": "Nhập tham chiếu skills.sh",
+    "skillsShSourceInvalid": "Nhập tham chiếu skills.sh hợp lệ, ví dụ owner/repo@skill hoặc https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

@@ -77,6 +77,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'agentProfiles.createInstruction': KILO_API_UTS_SCOPES.agentProfilesWrite,
   'agentProfiles.createKiloCommand': KILO_API_UTS_SCOPES.agentProfilesWrite,
   'agentProfiles.createMcp': KILO_API_UTS_SCOPES.agentProfilesWrite,
+  'agentProfiles.createSkillsShSkill': KILO_API_UTS_SCOPES.agentProfilesWrite,
   'agentProfiles.delete': KILO_API_UTS_SCOPES.agentProfilesWrite,
   'agentProfiles.deleteAgent': KILO_API_UTS_SCOPES.agentProfilesWrite,
   'agentProfiles.deleteInstruction': KILO_API_UTS_SCOPES.agentProfilesWrite,

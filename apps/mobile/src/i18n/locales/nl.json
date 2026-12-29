@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "Aangepast",
     "skillSourceMarketplace": "Marketplace",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Plak een SKILL.md en de naam wordt ingevuld; voeg een vaardigheid toe vanaf je telefoon zonder slepen en neerzetten.",
+    "skillsHint": "Plak een SKILL.md en de naam wordt automatisch ingevuld.",
     "skillEditTitle": "Vaardigheid bewerken",
     "skillEdit": "Vaardigheid {{name}} bewerken",
     "skillDelete": "Vaardigheid {{name}} verwijderen",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "{{name}} opnemen in de import",
     "importConfigOverwriteTitle": "Bestaande definities overschrijven?",
     "importConfigOverwriteMessage": "Definities die al op dit profiel staan, worden vervangen door de definities die de import selecteert. Al het overige blijft ongewijzigd.",
-    "importConfigApplied": "Config geïmporteerd"
+    "importConfigApplied": "Config geïmporteerd",
+    "skillSourceLabel": "Vaardigheidsbron",
+    "skillsShSourceLabel": "skills.sh-verwijzing",
+    "skillsShSourcePlaceholder": "eigenaar/repo@vaardigheid",
+    "skillsShSourceHint": "Voer een skills.sh-verwijzing in, zoals owner/repo@skill. De vaardigheid wordt geïnstalleerd tijdens het instellen van de container.",
+    "skillsShSourceRequired": "Voer een skills.sh-verwijzing in",
+    "skillsShSourceInvalid": "Voer een geldige skills.sh-verwijzing in, zoals eigenaar/repo@vaardigheid of https://skills.sh/eigenaar/repo/vaardigheid"
   },
   "credits": {
     "history": {

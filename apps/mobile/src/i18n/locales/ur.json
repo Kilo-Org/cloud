@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "حسبِ ضرورت",
     "skillSourceMarketplace": "مارکیٹ پلیس",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "ایک SKILL.md چسپاں کریں اور اس کا نام بھر جائے؛ ڈریگ اینڈ ڈراپ کے بغیر اپنے فون سے مہارت شامل کریں۔",
+    "skillsHint": "ایک SKILL.md پیسٹ کریں اور اس کا نام خودکار طور پر بھر جائے گا۔",
     "skillEditTitle": "مہارت میں ترمیم کریں۔",
     "skillEdit": "مہارت {{name}} میں ترمیم کریں",
     "skillDelete": "مہارت {{name}} کو حذف کریں",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "درآمد میں {{name}} شامل کریں",
     "importConfigOverwriteTitle": "موجودہ تعریفات کو اوور رائٹ کریں؟",
     "importConfigOverwriteMessage": "اس پروفائل پر پہلے سے موجود تعریفیں ان سے بدل دی جائیں گی جنہیں درآمد منتخب کرتا ہے۔ باقی سب کچھ ویسا ہی رہے گا۔",
-    "importConfigApplied": "Config درآمد ہو گئی"
+    "importConfigApplied": "Config درآمد ہو گئی",
+    "skillSourceLabel": "ہنر کا ماخذ",
+    "skillsShSourceLabel": "skills.sh کا حوالہ",
+    "skillsShSourcePlaceholder": "انتھروپکس/اسکلز@فرنٹ-اینڈ-ڈیزائن",
+    "skillsShSourceHint": "ایک skills.sh حوالہ درج کریں جیسے owner/repo@skill۔ یہ ہنر کنٹینر سیٹ اپ کے دوران انسٹال ہوتا ہے۔",
+    "skillsShSourceRequired": "skills.sh کا حوالہ درج کریں",
+    "skillsShSourceInvalid": "owner/repo@skill یا https://skills.sh/owner/repo/skill جیسا درست skills.sh حوالہ درج کریں"
   },
   "credits": {
     "history": {

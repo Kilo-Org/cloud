@@ -4423,7 +4423,7 @@
     "skillSourceCustom": "Kustom",
     "skillSourceMarketplace": "Marketplace",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Tempelkan SKILL.md dan isikan namanya; tambahkan keterampilan dari ponsel Anda tanpa drag and drop.",
+    "skillsHint": "Tempel SKILL.md dan namanya akan terisi otomatis.",
     "skillEditTitle": "Edit keterampilan",
     "skillEdit": "Edit keterampilan {{name}}",
     "skillDelete": "Hapus keterampilan {{name}}",
@@ -4617,7 +4617,13 @@
     "importConfigIncludeSection": "Sertakan {{name}} dalam impor",
     "importConfigOverwriteTitle": "Timpa definisi yang ada?",
     "importConfigOverwriteMessage": "Definisi yang sudah ada di profil ini akan digantikan oleh definisi yang dipilih saat impor. Hal lainnya tetap seperti semula.",
-    "importConfigApplied": "Config diimpor"
+    "importConfigApplied": "Config diimpor",
+    "skillSourceLabel": "Sumber keterampilan",
+    "skillsShSourceLabel": "Referensi skills.sh",
+    "skillsShSourcePlaceholder": "misalnya anthropics/skills@frontend-design",
+    "skillsShSourceHint": "Masukkan referensi skills.sh seperti owner/repo@skill. Keterampilan dipasang selama penyiapan container.",
+    "skillsShSourceRequired": "Masukkan referensi skills.sh",
+    "skillsShSourceInvalid": "Masukkan referensi skills.sh yang valid seperti owner/repo@skill atau https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

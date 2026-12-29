@@ -4665,7 +4665,7 @@
     "skillSourceCustom": "Vlastní",
     "skillSourceMarketplace": "Marketplace",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Vložte SKILL.md a jeho název se vyplní; přidejte dovednost z telefonu bez přetahování.",
+    "skillsHint": "Vložte SKILL.md a jeho název se vyplní automaticky.",
     "skillEditTitle": "Upravit dovednost",
     "skillEdit": "Upravit dovednost {{name}}",
     "skillDelete": "Smazat dovednost {{name}}",
@@ -4862,7 +4862,13 @@
     "importConfigIncludeSection": "Zahrnout {{name}} do importu",
     "importConfigOverwriteTitle": "Přepsat existující definice?",
     "importConfigOverwriteMessage": "Definice, které jsou již v tomto profilu, budou nahrazeny těmi, které import vybere. Vše ostatní zůstane beze změny.",
-    "importConfigApplied": "Konfigurace importována"
+    "importConfigApplied": "Konfigurace importována",
+    "skillSourceLabel": "Zdroj dovednosti",
+    "skillsShSourceLabel": "Odkaz na skills.sh",
+    "skillsShSourcePlaceholder": "např. anthropics/skills@frontend-design",
+    "skillsShSourceHint": "Zadejte odkaz skills.sh, například owner/repo@skill. Dovednost se nainstaluje během nastavení kontejneru.",
+    "skillsShSourceRequired": "Zadejte odkaz na skills.sh",
+    "skillsShSourceInvalid": "Zadejte platný odkaz na skills.sh, například owner/repo@skill nebo https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "Pasgemaak",
     "skillSourceMarketplace": "Markplek",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Plak 'n SKILL.md en sy naam vul in; voeg 'n vaardigheid vanaf jou foon by sonder om te sleep en te laat val.",
+    "skillsHint": "Plak 'n SKILL.md en sy naam word outomaties ingevul.",
     "skillEditTitle": "Wysig vaardigheid",
     "skillEdit": "Wysig vaardigheid {{name}}",
     "skillDelete": "Skrap vaardigheid {{name}}",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "Sluit {{name}} by die invoer in",
     "importConfigOverwriteTitle": "Oorskryf bestaande definisies?",
     "importConfigOverwriteMessage": "Definisies wat reeds op hierdie profiel is, word vervang deur dié wat die invoer kies. Alles anders bly soos dit is.",
-    "importConfigApplied": "Konfigurasie ingevoer"
+    "importConfigApplied": "Konfigurasie ingevoer",
+    "skillSourceLabel": "Vaardigheidsbron",
+    "skillsShSourceLabel": "skills.sh-verwysing",
+    "skillsShSourcePlaceholder": "anthropics/skills@frontend-ontwerp",
+    "skillsShSourceHint": "Voer 'n skills.sh-verwysing in soos owner/repo@skill. Die vaardigheid word tydens konteineropstelling geïnstalleer.",
+    "skillsShSourceRequired": "Voer 'n skills.sh-verwysing in",
+    "skillsShSourceInvalid": "Voer 'n geldige skills.sh-verwysing in, byvoorbeeld eienaar/repo@vaardigheid of https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

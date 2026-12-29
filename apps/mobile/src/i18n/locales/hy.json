@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "սեփական",
     "skillSourceMarketplace": "շուկա",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Տեղադրեք SKILL.md-ը, և դրա անունը կլրացվի։ Ավելացրեք հմտություն ձեր հեռախոսից՝ առանց քաշելու և թողնելու։",
+    "skillsHint": "Տեղադրեք SKILL.md-ը, և նրա անունը կլրացվի ավտոմատ կերպով։",
     "skillEditTitle": "Խմբագրել հմտությունը",
     "skillEdit": "Խմբագրել {{name}} հմտությունը",
     "skillDelete": "Ջնջել {{name}} հմտությունը",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "Ներառել {{name}}-ը ներմուծման մեջ",
     "importConfigOverwriteTitle": "Փոխարինե՞լ գոյություն ունեցող սահմանումները։",
     "importConfigOverwriteMessage": "Այս պրոֆիլում արդեն գոյություն ունեցող սահմանումները կփոխարինվեն ներմուծման ընթացքում ընտրվածներով։ Մնացած ամեն ինչ մնում է անփոփոխ։",
-    "importConfigApplied": "Կոնֆիգը ներմուծվեց"
+    "importConfigApplied": "Կոնֆիգը ներմուծվեց",
+    "skillSourceLabel": "Հմտության աղբյուր",
+    "skillsShSourceLabel": "skills.sh հղում",
+    "skillsShSourcePlaceholder": "օր. anthropics/skills@frontend-design",
+    "skillsShSourceHint": "Մուտքագրեք skills.sh հղում, օրինակ՝ owner/repo@skill։ Հմտությունը տեղադրվում է կոնտեյների կարգավորման ընթացքում։",
+    "skillsShSourceRequired": "Մուտքագրեք skills.sh հղում",
+    "skillsShSourceInvalid": "Մուտքագրեք վավեր skills.sh հղում, օրինակ՝ owner/repo@skill կամ https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

@@ -4497,7 +4497,7 @@
     "skillSourceCustom": "Арнайы",
     "skillSourceMarketplace": "Market",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "SKILL.md қойыңыз және оның аты толтырылады; сүйреп апармай телефоныңыздан дағды қосыңыз.",
+    "skillsHint": "SKILL.md файлын қойыңыз, оның аты автоматты түрде толтырылады.",
     "skillEditTitle": "Дағдыны өңдеу",
     "skillEdit": "{{name}} дағдысын өңдеу",
     "skillDelete": "{{name}} дағдысын жою",
@@ -4692,7 +4692,13 @@
     "importConfigIncludeSection": "Импортқа {{name}} қосу",
     "importConfigOverwriteTitle": "Бар анықтамаларды қайта жазу керек пе?",
     "importConfigOverwriteMessage": "Бұл профильдегі анықтамалар импорт таңдаған анықтамалармен ауыстырылады. Қалғанының барлығы сол күйінде қалады.",
-    "importConfigApplied": "Конфигурация импортталды"
+    "importConfigApplied": "Конфигурация импортталды",
+    "skillSourceLabel": "Дағды көзі",
+    "skillsShSourceLabel": "skills.sh сілтемесі",
+    "skillsShSourcePlaceholder": "мысалы anthropics/skills@frontend-design",
+    "skillsShSourceHint": "owner/repo@skill сияқты skills.sh сілтемесін енгізіңіз. Дағды контейнерді орнату кезінде орнатылады.",
+    "skillsShSourceRequired": "skills.sh сілтемесін енгізіңіз",
+    "skillsShSourceInvalid": "owner/repo@skill немесе https://skills.sh/owner/repo/skill сияқты жарамды skills.sh сілтемесін енгізіңіз"
   },
   "credits": {
     "history": {

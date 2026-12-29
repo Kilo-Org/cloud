@@ -162,7 +162,7 @@ export function ProfileSkillsScreen({
     error: profileQuery.error,
     connectivity: committedConnectivity,
   });
-  const { createCustomSkill, updateSkill, deleteSkill, setSkillEnabled } =
+  const { createCustomSkill, createSkillsShSkill, updateSkill, deleteSkill, setSkillEnabled } =
     useAgentProfileMutations(organizationId);
   const permission = useOrganizationProfilePermission(organizationId);
   const canManage = permission === 'allowed';
@@ -232,6 +232,32 @@ export function ProfileSkillsScreen({
       // skills.sh reference) keeps the generic message.
       const limited =
         target === null && readTrpcErrorField(error, 'code') === 'PRECONDITION_FAILED';
+      setSaveFailure(
+        limited ? skillLimitFailure() : { message: t('profiles.skillSaveFailed'), tone: 'error' }
+      );
+      return;
+    }
+    if (form.isCurrent(generation)) {
+      handleClose();
+    }
+  };
+
+  const saveSkillsSh = async (source: string) => {
+    const generation = form.generation();
+    setSaveFailure(null);
+    // The server counts every skill row of the profile, so a full list cannot
+    // take another create: name the cap here instead of round-tripping for it.
+    if (atSkillCap) {
+      setSaveFailure(skillLimitFailure());
+      return;
+    }
+    try {
+      await createSkillsShSkill.mutateAsync({ profileId, source });
+    } catch (error) {
+      if (!form.isCurrent(generation)) {
+        return;
+      }
+      const limited = readTrpcErrorField(error, 'code') === 'PRECONDITION_FAILED';
       setSaveFailure(
         limited ? skillLimitFailure() : { message: t('profiles.skillSaveFailed'), tone: 'error' }
       );
@@ -378,11 +404,14 @@ export function ProfileSkillsScreen({
         <SkillFormSheet
           draftScope={draftScope}
           skill={form.editing}
-          isSaving={createCustomSkill.isPending || updateSkill.isPending}
+          isSaving={
+            createCustomSkill.isPending || createSkillsShSkill.isPending || updateSkill.isPending
+          }
           saveFailure={saveFailure?.message ?? null}
           saveFailureTone={saveFailure?.tone}
           onClose={handleClose}
           onSave={submission => saveSkill(form.editing, submission)}
+          onSaveSkillsSh={saveSkillsSh}
         />
       ) : null}
 

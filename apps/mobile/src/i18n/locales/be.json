@@ -4665,7 +4665,7 @@
     "skillSourceCustom": "Карыстацкі",
     "skillSourceMarketplace": "Маркетплэйс",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Устаўце SKILL.md, і яго імя запоўніцца; дадайце навык са свайго тэлефона без перацягвання.",
+    "skillsHint": "Устаўце SKILL.md, і яго назва запоўніцца аўтаматычна.",
     "skillEditTitle": "Рэдагаваць навык",
     "skillEdit": "Рэдагаваць навык {{name}}",
     "skillDelete": "Выдаліць навык {{name}}",
@@ -4862,7 +4862,13 @@
     "importConfigIncludeSection": "Уключыць {{name}} у імпарт",
     "importConfigOverwriteTitle": "Перазапісаць існыя вызначэнні?",
     "importConfigOverwriteMessage": "Азначэнні, якія ўжо ёсць у гэтым профілі, будуць заменены тымі, што выбірае імпарт. Усё астатняе застанецца як ёсць.",
-    "importConfigApplied": "Config імпартаваны"
+    "importConfigApplied": "Config імпартаваны",
+    "skillSourceLabel": "Крыніца навыку",
+    "skillsShSourceLabel": "Спасылка на skills.sh",
+    "skillsShSourcePlaceholder": "напр. anthropics/skills@frontend-design",
+    "skillsShSourceHint": "Увядзіце спасылку skills.sh, напр. owner/repo@skill. Навык усталёўваецца падчас наладкі кантэйнера.",
+    "skillsShSourceRequired": "Увядзіце спасылку на skills.sh",
+    "skillsShSourceInvalid": "Увядзіце правільную спасылку на skills.sh, напрыклад owner/repo@skill або https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

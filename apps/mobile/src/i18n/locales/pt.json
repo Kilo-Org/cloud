@@ -4665,7 +4665,7 @@
     "skillSourceCustom": "Personalizado",
     "skillSourceMarketplace": "Marketplace",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Cole um SKILL.md e o nome é preenchido automaticamente; adicione uma competência a partir do telemóvel, sem arrastar e largar.",
+    "skillsHint": "Cole um SKILL.md e o nome é preenchido automaticamente.",
     "skillEditTitle": "Editar competência",
     "skillEdit": "Editar competência {{name}}",
     "skillDelete": "Eliminar a competência {{name}}",
@@ -4862,7 +4862,13 @@
     "importConfigIncludeSection": "Incluir {{name}} na importação",
     "importConfigOverwriteTitle": "Substituir definições existentes?",
     "importConfigOverwriteMessage": "As definições já existentes neste perfil serão substituídas pelas que a importação selecionar. Todo o resto permanece como está.",
-    "importConfigApplied": "Config importada"
+    "importConfigApplied": "Config importada",
+    "skillSourceLabel": "Origem da competência",
+    "skillsShSourceLabel": "Referência skills.sh",
+    "skillsShSourcePlaceholder": "anthropics/skills@design-de-front-end",
+    "skillsShSourceHint": "Introduza uma referência skills.sh como owner/repo@skill. A competência é instalada durante a configuração do contentor.",
+    "skillsShSourceRequired": "Introduza uma referência skills.sh",
+    "skillsShSourceInvalid": "Introduza uma referência skills.sh válida, como owner/repo@skill ou https://skills.sh/owner/repo/skill"
   },
   "credits": {
     "history": {

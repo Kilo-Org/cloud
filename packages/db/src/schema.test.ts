@@ -1470,6 +1470,392 @@ it('migration 0610 adds a retry-safe concurrent covering index for manifest aggr
   }
 });
 
+const BYOK_UNSUPPORTED_CLEANUP_INDEX = 'IDX_byok_api_keys_user_provider_created_at';
+const BYOK_UNSUPPORTED_CLEANUP_COLUMNS = ['provider_id', 'created_at'];
+const BYOK_UNSUPPORTED_CLEANUP_PREDICATE = `"byok_api_keys"."management_source" = 'user'`;
+
+it('migration 0614 adds a retry-safe concurrent partial covering index for unsupported BYOK key cleanup', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0614_byok_api_keys_user_provider_created_at_index.sql'),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    `DROP INDEX CONCURRENTLY IF EXISTS "${BYOK_UNSUPPORTED_CLEANUP_INDEX}";`,
+    `CREATE INDEX CONCURRENTLY "${BYOK_UNSUPPORTED_CLEANUP_INDEX}" ON "byok_api_keys" USING btree (${BYOK_UNSUPPORTED_CLEANUP_COLUMNS.map(column => `"${column}"`).join(',')}) WHERE ${BYOK_UNSUPPORTED_CLEANUP_PREDICATE};`,
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+
+  const dialect = new PgDialect();
+  const tableConfig = getTableConfig(schema.byok_api_keys);
+  const index = tableConfig.indexes.find(
+    candidate => candidate.config.name === BYOK_UNSUPPORTED_CLEANUP_INDEX
+  );
+  expect(index).toBeDefined();
+  if (!index) throw new Error('missing unsupported BYOK cleanup index');
+  expect(index.config.concurrently).toBe(true);
+  expect(index.config.unique).toBe(false);
+  expect(index.config.columns.map(column => (column as { name?: unknown }).name)).toEqual(
+    BYOK_UNSUPPORTED_CLEANUP_COLUMNS
+  );
+  expect(index.config.where).toBeDefined();
+  expect(dialect.sqlToQuery(index.config.where as SQL).sql).toBe(
+    BYOK_UNSUPPORTED_CLEANUP_PREDICATE
+  );
+
+  const indexNames = new Set(tableConfig.indexes.map(candidate => candidate.config.name));
+  for (const existing of [
+    'IDX_byok_api_keys_organization_id',
+    'IDX_byok_api_keys_kilo_user_id',
+    'IDX_byok_api_keys_provider_id',
+  ]) {
+    expect(indexNames.has(existing)).toBe(true);
+  }
+  const uniqueConstraintNames = new Set(
+    tableConfig.uniqueConstraints.map(constraint => constraint.name)
+  );
+  for (const existing of ['UQ_byok_api_keys_org_provider', 'UQ_byok_api_keys_user_provider']) {
+    expect(uniqueConstraintNames.has(existing)).toBe(true);
+  }
+
+  const journal = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
+  ) as { entries: { idx: number; when: number; tag: string }[] };
+  const entry = journal.entries.find(
+    candidate => candidate.tag === '0614_byok_api_keys_user_provider_created_at_index'
+  );
+  expect(entry).toBeDefined();
+  if (!entry) throw new Error('missing journal entry');
+  expect(entry.idx).toBe(614);
+  for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+    expect(entry.when).toBeGreaterThan(earlier.when);
+  }
+
+  const previousSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0613_snapshot.json'), 'utf8')
+  ) as { id: string };
+  const currentSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0614_snapshot.json'), 'utf8')
+  ) as {
+    prevId: string;
+    tables: Record<string, { indexes: Record<string, unknown> }>;
+  };
+  expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+  const byokIndexes = currentSnapshot.tables['public.byok_api_keys']?.indexes;
+  expect(byokIndexes[BYOK_UNSUPPORTED_CLEANUP_INDEX]).toMatchObject({
+    isUnique: false,
+    concurrently: true,
+    where: BYOK_UNSUPPORTED_CLEANUP_PREDICATE,
+    columns: BYOK_UNSUPPORTED_CLEANUP_COLUMNS.map(column => ({
+      expression: column,
+      isExpression: false,
+      asc: true,
+      nulls: 'last',
+    })),
+  });
+  for (const existing of [
+    'IDX_byok_api_keys_organization_id',
+    'IDX_byok_api_keys_kilo_user_id',
+    'IDX_byok_api_keys_provider_id',
+  ]) {
+    expect(byokIndexes[existing]).toBeDefined();
+  }
+});
+
+const USER_GITHUB_APP_TOKENS_SIGNING_KEY_INDEX =
+  'IDX_user_github_app_tokens_signing_key_kms_key_arn';
+const USER_GITHUB_APP_TOKENS_SIGNING_KEY_SQL_PREDICATE = `"user_github_app_tokens"."signing_key_kms_key_arn" IS NOT NULL`;
+const USER_GITHUB_APP_TOKENS_SIGNING_KEY_PREDICATE = `"user_github_app_tokens"."signing_key_kms_key_arn" IS NOT NULL`;
+
+it('migration 0624 adds a retry-safe concurrent partial index for signing key lookups', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0624_user_github_app_tokens_signing_key_arn_index.sql'),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    `DROP INDEX CONCURRENTLY IF EXISTS "${USER_GITHUB_APP_TOKENS_SIGNING_KEY_INDEX}";`,
+    `CREATE INDEX CONCURRENTLY "${USER_GITHUB_APP_TOKENS_SIGNING_KEY_INDEX}" ON "user_github_app_tokens" USING btree ("signing_key_kms_key_arn") WHERE ${USER_GITHUB_APP_TOKENS_SIGNING_KEY_SQL_PREDICATE};`,
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+
+  const dialect = new PgDialect();
+  const indexes = new Map(
+    getTableConfig(schema.user_github_app_tokens).indexes.map(index => [
+      index.config.name,
+      {
+        columns: index.config.columns.map(column => {
+          const name = (column as { name?: unknown }).name;
+          return typeof name === 'string' ? name : dialect.sqlToQuery(column as SQL).sql;
+        }),
+        unique: index.config.unique,
+        concurrently: index.config.concurrently,
+        where: index.config.where ? dialect.sqlToQuery(index.config.where).sql : null,
+      },
+    ])
+  );
+  expect(indexes.get(USER_GITHUB_APP_TOKENS_SIGNING_KEY_INDEX)).toEqual({
+    columns: ['signing_key_kms_key_arn'],
+    unique: false,
+    concurrently: true,
+    where: USER_GITHUB_APP_TOKENS_SIGNING_KEY_PREDICATE,
+  });
+  expect(indexes.get('UQ_user_github_app_tokens_user_app')).toMatchObject({
+    columns: ['kilo_user_id', 'github_app_type'],
+    unique: true,
+    where: null,
+  });
+  expect(indexes.get('UQ_user_github_app_tokens_github_user_app')).toMatchObject({
+    columns: ['github_user_id', 'github_app_type'],
+    unique: true,
+    where: null,
+  });
+
+  const journal = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
+  ) as { entries: { idx: number; when: number; tag: string }[] };
+  const entry = journal.entries.find(
+    candidate => candidate.tag === '0624_user_github_app_tokens_signing_key_arn_index'
+  );
+  expect(entry).toBeDefined();
+  if (!entry) throw new Error('missing journal entry');
+  expect(entry.idx).toBe(624);
+  for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+    expect(entry.when).toBeGreaterThan(earlier.when);
+  }
+
+  const previousSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0623_snapshot.json'), 'utf8')
+  ) as { id: string };
+  const currentSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0624_snapshot.json'), 'utf8')
+  ) as {
+    prevId: string;
+    tables: Record<string, { indexes: Record<string, unknown> }>;
+  };
+  expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+  const tokenIndexes = currentSnapshot.tables['public.user_github_app_tokens']?.indexes;
+  expect(tokenIndexes[USER_GITHUB_APP_TOKENS_SIGNING_KEY_INDEX]).toMatchObject({
+    isUnique: false,
+    concurrently: true,
+    where: USER_GITHUB_APP_TOKENS_SIGNING_KEY_PREDICATE,
+    columns: [
+      {
+        expression: 'signing_key_kms_key_arn',
+        isExpression: false,
+        asc: true,
+        nulls: 'last',
+      },
+    ],
+  });
+  expect(tokenIndexes['UQ_user_github_app_tokens_user_app']).toBeDefined();
+  expect(tokenIndexes['UQ_user_github_app_tokens_github_user_app']).toBeDefined();
+});
+
+const AGENT_BRIEFING_GENERATION_INDEX = 'agent_briefing_snapshots_generation_id';
+
+it('migration 0629 adds a retry-safe concurrent partial index for briefing usage receipt lookup', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0629_agent_briefing_snapshots_generation_id_index.sql'),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    `DROP INDEX CONCURRENTLY IF EXISTS "${AGENT_BRIEFING_GENERATION_INDEX}";`,
+    `CREATE INDEX CONCURRENTLY "${AGENT_BRIEFING_GENERATION_INDEX}" ON "agent_briefing_snapshots" USING btree ("generation_id") WHERE "agent_briefing_snapshots"."generation_id" is not null;`,
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+
+  const dialect = new PgDialect();
+  const tableConfig = getTableConfig(schema.agent_briefing_snapshots);
+  const index = tableConfig.indexes.find(
+    candidate => candidate.config.name === AGENT_BRIEFING_GENERATION_INDEX
+  );
+  expect(index).toBeDefined();
+  if (!index) throw new Error('missing briefing generation index');
+  expect(index.config.concurrently).toBe(true);
+  expect(index.config.unique).toBe(false);
+  expect(index.config.columns.map(column => (column as { name?: unknown }).name)).toEqual([
+    'generation_id',
+  ]);
+  expect(index.config.where).toBeDefined();
+  expect(dialect.sqlToQuery(index.config.where as SQL).sql).toBe(
+    `"agent_briefing_snapshots"."generation_id" is not null`
+  );
+
+  const indexNames = new Set(tableConfig.indexes.map(candidate => candidate.config.name));
+  for (const existing of [
+    'agent_briefing_snapshots_window',
+    'agent_briefing_snapshots_user_history',
+    'agent_briefing_snapshots_job_due',
+    'agent_briefing_snapshots_expiry',
+    'agent_briefing_snapshots_charge_due',
+    'agent_briefing_snapshots_notification_due',
+    'agent_briefing_snapshots_running_deadline',
+  ]) {
+    expect(indexNames.has(existing)).toBe(true);
+  }
+
+  const journal = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
+  ) as { entries: { idx: number; when: number; tag: string }[] };
+  const entry = journal.entries.find(
+    candidate => candidate.tag === '0629_agent_briefing_snapshots_generation_id_index'
+  );
+  expect(entry).toBeDefined();
+  if (!entry) throw new Error('missing journal entry');
+  expect(entry.idx).toBe(629);
+  for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+    expect(entry.when).toBeGreaterThan(earlier.when);
+  }
+
+  const previousSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0628_snapshot.json'), 'utf8')
+  ) as { id: string };
+  const currentSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0629_snapshot.json'), 'utf8')
+  ) as {
+    prevId: string;
+    tables: Record<string, { indexes: Record<string, unknown> }>;
+  };
+  expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+  const briefingIndexes = currentSnapshot.tables['public.agent_briefing_snapshots']?.indexes;
+  expect(briefingIndexes[AGENT_BRIEFING_GENERATION_INDEX]).toMatchObject({
+    isUnique: false,
+    concurrently: true,
+    where: `"agent_briefing_snapshots"."generation_id" is not null`,
+    columns: [
+      {
+        expression: 'generation_id',
+        isExpression: false,
+        asc: true,
+        nulls: 'last',
+      },
+    ],
+  });
+  for (const existing of [
+    'agent_briefing_snapshots_window',
+    'agent_briefing_snapshots_user_history',
+    'agent_briefing_snapshots_job_due',
+    'agent_briefing_snapshots_expiry',
+    'agent_briefing_snapshots_charge_due',
+    'agent_briefing_snapshots_notification_due',
+    'agent_briefing_snapshots_running_deadline',
+  ]) {
+    expect(briefingIndexes[existing]).toBeDefined();
+  }
+});
+
+const CREDIT_EXPIRATION_ORDERING_INDEXES = [
+  {
+    name: 'IDX_kilocode_users_next_credit_expiration_at_id',
+    table: schema.kilocode_users,
+    tableName: 'kilocode_users',
+    existing: 'IDX_kilocode_users_next_credit_expiration_at',
+  },
+  {
+    name: 'IDX_organizations_next_credit_expiration_at_id',
+    table: schema.organizations,
+    tableName: 'organizations',
+    existing: 'IDX_organizations_next_credit_expiration_at',
+  },
+] as const;
+
+it('migration 0636 adds retry-safe concurrent composite partial indexes for credit expiration ordering', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0636_credit_expiration_ordering_indexes.sql'),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    ...CREDIT_EXPIRATION_ORDERING_INDEXES.flatMap(index => [
+      `DROP INDEX CONCURRENTLY IF EXISTS "${index.name}";`,
+      `CREATE INDEX CONCURRENTLY "${index.name}" ON "${index.tableName}" USING btree ("next_credit_expiration_at","id") WHERE "${index.tableName}"."next_credit_expiration_at" IS NOT NULL;`,
+    ]),
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+
+  const dialect = new PgDialect();
+  for (const definition of CREDIT_EXPIRATION_ORDERING_INDEXES) {
+    const tableConfig = getTableConfig(definition.table);
+    const index = tableConfig.indexes.find(candidate => candidate.config.name === definition.name);
+    expect(index).toBeDefined();
+    if (!index) throw new Error(`missing ${definition.name}`);
+    expect(index.config.concurrently).toBe(true);
+    expect(index.config.unique).toBe(false);
+    expect(index.config.columns.map(column => (column as { name?: unknown }).name)).toEqual([
+      'next_credit_expiration_at',
+      'id',
+    ]);
+    expect(index.config.where).toBeDefined();
+    expect(dialect.sqlToQuery(index.config.where as SQL).sql).toBe(
+      `"${definition.tableName}"."next_credit_expiration_at" IS NOT NULL`
+    );
+
+    const indexNames = new Set(tableConfig.indexes.map(candidate => candidate.config.name));
+    expect(indexNames.has(definition.existing)).toBe(true);
+  }
+
+  const journal = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
+  ) as { entries: { idx: number; when: number; tag: string }[] };
+  const entry = journal.entries.find(
+    candidate => candidate.tag === '0636_credit_expiration_ordering_indexes'
+  );
+  expect(entry).toBeDefined();
+  if (!entry) throw new Error('missing journal entry');
+  expect(entry.idx).toBe(636);
+  for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+    expect(entry.when).toBeGreaterThan(earlier.when);
+  }
+
+  const previousSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0635_snapshot.json'), 'utf8')
+  ) as { id: string };
+  const currentSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0636_snapshot.json'), 'utf8')
+  ) as {
+    prevId: string;
+    tables: Record<string, { indexes: Record<string, unknown> }>;
+  };
+  expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+  for (const definition of CREDIT_EXPIRATION_ORDERING_INDEXES) {
+    const tableIndexes = currentSnapshot.tables[`public.${definition.tableName}`]?.indexes;
+    expect(tableIndexes?.[definition.name]).toMatchObject({
+      isUnique: false,
+      concurrently: true,
+      where: `"${definition.tableName}"."next_credit_expiration_at" IS NOT NULL`,
+      columns: ['next_credit_expiration_at', 'id'].map(column => ({
+        expression: column,
+        isExpression: false,
+        asc: true,
+        nulls: 'last',
+      })),
+    });
+    expect(tableIndexes?.[definition.existing]).toBeDefined();
+  }
+});
+
 type CreditTransactionIndexDefinition = {
   columns: string[];
   unique: boolean;
@@ -1580,11 +1966,11 @@ it('migration 0579 adds retry-safe concurrent visible organization ledger index'
 const USER_PAID_POSITIVE_CREATED_INDEX = 'IDX_credit_transactions_user_paid_positive_created_id';
 const USER_PAID_POSITIVE_CREATED_PREDICATE = `"credit_transactions"."organization_id" IS NULL AND "credit_transactions"."is_free" = false AND "credit_transactions"."amount_microdollars" > 0`;
 
-it('migration 0614 adds retry-safe concurrent personal paid purchase history index', () => {
+it('migration 0639 adds retry-safe concurrent personal paid purchase history index', () => {
   const migration = fs.readFileSync(
     path.join(
       __dirname,
-      'migrations/0614_credit_transactions_user_paid_positive_created_id_index.sql'
+      'migrations/0639_credit_transactions_user_paid_positive_created_id_index.sql'
     ),
     'utf8'
   );
@@ -1619,20 +2005,20 @@ it('migration 0614 adds retry-safe concurrent personal paid purchase history ind
     fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
   ) as { entries: { idx: number; when: number; tag: string }[] };
   const entry = journal.entries.find(
-    candidate => candidate.tag === '0614_credit_transactions_user_paid_positive_created_id_index'
+    candidate => candidate.tag === '0639_credit_transactions_user_paid_positive_created_id_index'
   );
   expect(entry).toBeDefined();
   if (!entry) throw new Error('missing journal entry');
-  expect(entry.idx).toBe(614);
+  expect(entry.idx).toBe(639);
   for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
     expect(entry.when).toBeGreaterThan(earlier.when);
   }
 
   const previousSnapshot = JSON.parse(
-    fs.readFileSync(path.join(__dirname, 'migrations/meta/0613_snapshot.json'), 'utf8')
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0638_snapshot.json'), 'utf8')
   ) as { id: string };
   const currentSnapshot = JSON.parse(
-    fs.readFileSync(path.join(__dirname, 'migrations/meta/0614_snapshot.json'), 'utf8')
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0639_snapshot.json'), 'utf8')
   ) as {
     prevId: string;
     tables: Record<string, { indexes: Record<string, unknown> }>;

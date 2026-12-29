@@ -595,6 +595,11 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     ...(signedOrganizationId !== undefined && { signedOrganizationId }),
     ...(utsPersonalScopeOnly === true && { utsPersonalScopeOnly }),
     ...(utsInteractiveSso !== undefined && { utsInteractiveSso }),
+    // Deliberate rollout deferral (packages/web-shared/AGENTS.md): do NOT attach `browserSso` for
+    // legacy API bearer tokens (no `webSessionId`). Gateway catalog routes enforce legacy bearer
+    // SSO via `LEGACY_GATEWAY_ORG_HEADER_POLICY`, while `apps/web` tRPC organization procedures
+    // defer legacy bearer SSO cutover until pre-UTS CLIs, stable Desktop (v1.0.3), and Enterprise
+    // SSO integrations drain (reverted in PR #22585 and after PR #25477).
     ...(webSessionId !== undefined &&
       userBearerFamily !== 'uts' &&
       browserSsoContextFromProvenance({

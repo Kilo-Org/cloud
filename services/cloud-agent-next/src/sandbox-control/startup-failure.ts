@@ -5,6 +5,7 @@ import { readCloudAgentNextSecret } from '../secrets.js';
 import { requestContext } from '../request-context.js';
 import { parseSandboxLaunchBearer, verifySandboxLaunchCredential } from './credential.js';
 import { boundedBodyReadFailureResponse, readBoundedBytes } from './sandbox-transfer-http.js';
+import { reportSandboxControlSecretReadFailure } from './socket-admission.js';
 import { getSandboxControlStub, isSandboxControlId } from './stub.js';
 
 export const STARTUP_FAILURES = {
@@ -135,11 +136,13 @@ export function registerStartupFailureRoute(app: Hono<HonoContext>): void {
     if (!isSandboxControlId(sandboxId)) return c.text('Invalid sandboxId', 400);
     const token = parseSandboxLaunchBearer(c.req.header('Authorization') ?? null);
     if (token === null) return c.text('Unauthorized', 401);
-    const secret = await readCloudAgentNextSecret(
-      c.env,
-      'NEXTAUTH_SECRET',
-      requestContext(c)
-    ).catch(() => null);
+    let secret: string;
+    try {
+      secret = await readCloudAgentNextSecret(c.env, 'NEXTAUTH_SECRET', requestContext(c));
+    } catch (error) {
+      reportSandboxControlSecretReadFailure('startup_failure', error);
+      return c.text('Authentication unavailable', 503);
+    }
     if (!secret) return c.text('Authentication unavailable', 503);
     const launch = verifySandboxLaunchCredential(token, secret);
     if (launch === null || launch.sandboxId !== sandboxId) return c.text('Unauthorized', 401);

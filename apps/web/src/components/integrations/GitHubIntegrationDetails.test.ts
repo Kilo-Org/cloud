@@ -81,6 +81,7 @@ describe('GitHub installation management input', () => {
 
 const mockMint = jest.fn();
 const mockMutate = jest.fn();
+const mockRefetch = jest.fn();
 const mockButtons: Array<{
   children?: React.ReactNode;
   onClick?: () => void | Promise<void>;
@@ -135,7 +136,7 @@ jest.mock('@tanstack/react-query', () => ({
     return {
       data,
       isLoading: options?.__queryName === 'getInstallation' ? mockInstallationIsLoading : false,
-      refetch: jest.fn(),
+      refetch: mockRefetch,
     };
   },
   useMutation: () => ({ mutate: mockMutate, mutateAsync: mockMint, isPending: false }),
@@ -425,7 +426,7 @@ describe('GitHubIntegrationDetails query gating', () => {
     mockPendingCheck = undefined;
   });
 
-  test('enables the model catalog only for the installed management card', () => {
+  test('enables the model catalog only for the installed card or an unresolved installation', () => {
     mockInstallationData = activeInstallation;
     renderGated({});
     expect(latestModelSelectorEnabled()).toBe(true);
@@ -440,7 +441,13 @@ describe('GitHubIntegrationDetails query gating', () => {
 
     mockInstallationData = undefined;
     renderGated({});
-    expect(latestModelSelectorEnabled()).toBe(false);
+    expect(latestModelSelectorEnabled()).toBe(true);
+
+    mockInstallationData = undefined;
+    mockInstallationIsLoading = true;
+    renderGated({});
+    expect(latestModelSelectorEnabled()).toBe(true);
+    mockInstallationIsLoading = false;
 
     mockInstallationData = activeInstallation;
     renderGated({ organizationId: 'organization-id', appReturnPath: '/cloud/sessions' });
@@ -462,9 +469,16 @@ describe('GitHubIntegrationDetails query gating', () => {
 
     renderGated({ fromApp: true, error: 'installation_failed' });
     expect(latestModelSelectorEnabled()).toBe(false);
+
+    mockInstallationData = undefined;
+    renderGated({ error: 'install_state_user_mismatch' });
+    expect(latestModelSelectorEnabled()).toBe(false);
+
+    renderGated({ fromApp: true, error: 'installation_failed' });
+    expect(latestModelSelectorEnabled()).toBe(false);
   });
 
-  test('enables the pending-installation check only for a loaded not-installed state', () => {
+  test('enables the pending-installation check when unresolved or loaded not-installed', () => {
     mockInstallationData = notInstalled;
     renderGated({});
     expect(mockQueryEnabled('checkUserPendingInstallation')).toBe(true);
@@ -479,7 +493,13 @@ describe('GitHubIntegrationDetails query gating', () => {
 
     mockInstallationData = undefined;
     renderGated({});
-    expect(mockQueryEnabled('checkUserPendingInstallation')).toBe(false);
+    expect(mockQueryEnabled('checkUserPendingInstallation')).toBe(true);
+
+    mockInstallationData = undefined;
+    mockInstallationIsLoading = true;
+    renderGated({});
+    expect(mockQueryEnabled('checkUserPendingInstallation')).toBe(true);
+    mockInstallationIsLoading = false;
   });
 
   test('skips the pending-installation check on mismatch and fromApp outcome landings', () => {
@@ -489,6 +509,84 @@ describe('GitHubIntegrationDetails query gating', () => {
 
     renderGated({ fromApp: true, error: 'installation_failed' });
     expect(mockQueryEnabled('checkUserPendingInstallation')).toBe(false);
+
+    mockInstallationData = undefined;
+    renderGated({ error: 'install_state_user_mismatch' });
+    expect(mockQueryEnabled('checkUserPendingInstallation')).toBe(false);
+
+    renderGated({ fromApp: true, error: 'installation_failed' });
+    expect(mockQueryEnabled('checkUserPendingInstallation')).toBe(false);
+  });
+});
+
+describe('GitHubIntegrationDetails app-return refresh', () => {
+  test('coalesces a focus and visibilitychange burst into one refetch and still refetches later', async () => {
+    mockInstallationData = activeInstallation;
+    mockRefetch.mockReset().mockResolvedValue(undefined);
+    mockInstallationIsLoading = false;
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(1000);
+    const dom = installInteractiveDom();
+    try {
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        value: 'visible',
+      });
+      const root = createRoot(dom.container);
+      try {
+        act(() => {
+          root.render(
+            React.createElement(GitHubIntegrationDetails, {
+              appReturnPath: '/cloud/sessions',
+            })
+          );
+        });
+
+        act(() => {
+          window.dispatchEvent(new Event('focus'));
+          document.dispatchEvent(new Event('visibilitychange'));
+        });
+        expect(mockRefetch).toHaveBeenCalledTimes(1);
+
+        await act(async () => {
+          await Promise.resolve();
+        });
+
+        Object.defineProperty(document, 'visibilityState', {
+          configurable: true,
+          value: 'hidden',
+        });
+        nowSpy.mockReturnValue(2000);
+        act(() => {
+          window.dispatchEvent(new Event('focus'));
+        });
+        expect(mockRefetch).toHaveBeenCalledTimes(1);
+
+        Object.defineProperty(document, 'visibilityState', {
+          configurable: true,
+          value: 'visible',
+        });
+        nowSpy.mockReturnValue(2501);
+        act(() => {
+          window.dispatchEvent(new Event('focus'));
+        });
+        expect(mockRefetch).toHaveBeenCalledTimes(2);
+
+        await act(async () => {
+          await Promise.resolve();
+        });
+      } finally {
+        act(() => root.unmount());
+      }
+
+      nowSpy.mockReturnValue(4000);
+      act(() => {
+        window.dispatchEvent(new Event('focus'));
+      });
+      expect(mockRefetch).toHaveBeenCalledTimes(2);
+    } finally {
+      nowSpy.mockRestore();
+      dom.cleanup();
+    }
   });
 });
 

@@ -8,7 +8,11 @@ import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-erro
 import { isControlPlaneSessionId } from '@kilocode/session-ingest-contracts';
 import { useRawTRPCClient } from '@/lib/trpc/utils';
 import type { RootRouter } from '@/routers/root-router';
-import { getWorktreeChangesQueryKey, preserveNewerWorktreeChanges } from './worktree-changes';
+import {
+  getWorktreeChangesQueryKey,
+  preserveNewerWorktreeChanges,
+  validateWorktreeChangesOutput,
+} from './worktree-changes';
 
 export function useSavedWorktreeChanges({
   userId,
@@ -48,16 +52,18 @@ export function useSavedWorktreeChanges({
   }, [queryClient, queryKey, refreshToken]);
   const saved = useQuery<GetWorktreeChangesOutput, TRPCClientErrorLike<RootRouter>>({
     queryKey,
-    queryFn: ({ signal }) =>
-      organizationId
-        ? trpcClient.organizations.cloudAgentNext.getWorktreeChanges.query(
+    queryFn: async ({ signal }) => {
+      const result = organizationId
+        ? await trpcClient.organizations.cloudAgentNext.getWorktreeChanges.query(
             { organizationId, cloudAgentSessionId },
             { signal, context: { skipBatch: true } }
           )
-        : trpcClient.cloudAgentNext.getWorktreeChanges.query(
+        : await trpcClient.cloudAgentNext.getWorktreeChanges.query(
             { cloudAgentSessionId },
             { signal, context: { skipBatch: true } }
-          ),
+          );
+      return validateWorktreeChangesOutput(result);
+    },
     enabled: enabled && isControlPlaneSessionId(cloudAgentSessionId),
     staleTime: 5000,
     refetchOnMount: true,

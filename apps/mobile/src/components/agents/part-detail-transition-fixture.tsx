@@ -1,6 +1,8 @@
+/* eslint-disable max-lines -- the signed-out fixture renders both transition and diagnostics detail states with one harness. */
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Directory, File, Paths } from 'expo-file-system';
 import { type StoredMessage, type ToolPart } from '@kilocode/cloud-agent-sdk';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
@@ -14,10 +16,59 @@ import { useOpenPartDetail } from './open-part-detail-context';
 import { PartDetailSheetHost } from './part-detail-sheet-host';
 import { SessionMessageList } from './session-message-list';
 import { cacheToolAttachment, clearToolCardImageCache } from './tool-card-image-cache';
+import { ToolDetailScopeContext } from './tool-detail-scope-context';
+import { toolDetailQueryKey, type ToolDetailScope } from './tool-part-detail-state';
 
 const SESSION = 'part-detail-transition-fixture';
 const PART = 'part-detail-transition-file';
 const MEDIA_PART = 'part-detail-transition-image';
+const EDIT_DIAGNOSTICS_PART = 'part-detail-transition-edit-diagnostics';
+const WRITE_DIAGNOSTICS_PART = 'part-detail-transition-write-diagnostics';
+const BASH_TERMINAL_PART = 'part-detail-transition-bash-terminal';
+const GENERIC_TERMINAL_PART = 'part-detail-transition-generic-terminal';
+const TOOL_DETAIL_PART = 'prt_part_detail_tool_detail';
+const TOOL_DETAIL_MESSAGE = 'msg_part_detail_tool_detail';
+const TOOL_DETAIL_MARKER = {
+  version: 1 as const,
+  revision: 4,
+  omitted: ['output'],
+  omittedCount: 1,
+  omittedBytes: 4096,
+};
+const TOOL_DETAIL_SCOPE: ToolDetailScope = {
+  userId: 'part-detail-transition-fixture-user',
+  organizationId: null,
+  cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000001',
+};
+
+function makeToolDetailPart(output: string, withMarker = false): ToolPart {
+  const part: ToolPart = {
+    id: TOOL_DETAIL_PART,
+    sessionID: SESSION,
+    messageID: TOOL_DETAIL_MESSAGE,
+    type: 'tool',
+    callID: 'tool-detail-call',
+    tool: 'bash',
+    state: {
+      status: 'completed',
+      input: { command: 'cat ./build.log', description: 'Read build log' },
+      output,
+      title: 'bash',
+      metadata: {},
+      time: { start: 0, end: 1 },
+    },
+  };
+  if (withMarker) {
+    Object.defineProperty(part, 'cloudDetail', {
+      value: TOOL_DETAIL_MARKER,
+      enumerable: true,
+    });
+  }
+  return part;
+}
+
+const toolDetailPreviewPart = makeToolDetailPart('Preview of the stored build log.', true);
+const toolDetailCompletePart = makeToolDetailPart('Complete build log output loaded from storage.');
 
 function userMessage(id: string, text: string): StoredMessage {
   return {
@@ -130,7 +181,129 @@ const imagePart: ToolPart = {
   },
 };
 
-function buildMessages(part: ToolPart, reply: string): StoredMessage[] {
+/**
+ * Completed Edit call carrying one ranged and one un-ranged severity-1 error,
+ * plus a severity-2 warning that the detail sheet filters out.
+ */
+const editDiagnosticsPart: ToolPart = {
+  id: EDIT_DIAGNOSTICS_PART,
+  sessionID: SESSION,
+  messageID: 'file-answer',
+  type: 'tool',
+  callID: 'edit-diagnostics-call',
+  tool: 'edit',
+  state: {
+    status: 'completed',
+    input: {
+      filePath: 'src/diagnostics.ts',
+      oldString: 'export const answer = 41;',
+      newString: 'export const answer = 42;',
+    },
+    output: 'Edit applied.',
+    title: 'Edit src/diagnostics.ts',
+    metadata: {
+      filediff: { file: 'src/diagnostics.ts' },
+      diagnostics: {
+        'src/diagnostics.ts': [
+          {
+            severity: 1,
+            message: "Type 'number' is not assignable to type 'string'.",
+            range: { start: { line: 3, character: 6 } },
+          },
+          {
+            severity: 1,
+            message: "Cannot find name 'missingValue'.",
+          },
+          {
+            severity: 2,
+            message: 'Unused variable warning.',
+          },
+        ],
+      },
+    },
+    time: { start: 0, end: 1 },
+  },
+};
+
+/**
+ * Completed Write call carrying one ranged and one un-ranged severity-1 error,
+ * plus a severity-2 warning that the detail sheet filters out.
+ */
+const writeDiagnosticsPart: ToolPart = {
+  id: WRITE_DIAGNOSTICS_PART,
+  sessionID: SESSION,
+  messageID: 'file-answer',
+  type: 'tool',
+  callID: 'write-diagnostics-call',
+  tool: 'write',
+  state: {
+    status: 'completed',
+    input: {
+      filePath: 'src/new-diagnostics.ts',
+      content: "export const answer = '42';\n",
+    },
+    output: 'Write applied.',
+    title: 'Write src/new-diagnostics.ts',
+    metadata: {
+      filediff: { file: 'src/new-diagnostics.ts' },
+      diagnostics: {
+        'src/new-diagnostics.ts': [
+          {
+            severity: 1,
+            message: "Module has no exported member 'answer'.",
+            range: { start: { line: 4, character: 13 } },
+          },
+          {
+            severity: 1,
+            message: 'This file is not included in the TypeScript project.',
+          },
+          {
+            severity: 2,
+            message: 'Prefer a const assertion here.',
+          },
+        ],
+      },
+    },
+    time: { start: 0, end: 1 },
+  },
+};
+
+const bashTerminalPart: ToolPart = {
+  id: BASH_TERMINAL_PART,
+  sessionID: SESSION,
+  messageID: 'file-answer',
+  type: 'tool',
+  callID: 'bash-terminal-call',
+  tool: 'bash',
+  state: {
+    status: 'completed',
+    input: { command: 'npm run build' },
+    output:
+      '\u001B[32mcompiled successfully\u001B[0m\r\nDownloading 10%\rDownloading 50%\rDownloading 100%\n',
+    title: 'bash',
+    metadata: {},
+    time: { start: 0, end: 1 },
+  },
+};
+
+const genericTerminalPart: ToolPart = {
+  id: GENERIC_TERMINAL_PART,
+  sessionID: SESSION,
+  messageID: 'file-answer',
+  type: 'tool',
+  callID: 'generic-terminal-call',
+  tool: 'deploy_script',
+  state: {
+    status: 'completed',
+    input: { script: 'deploy.sh' },
+    output: '\u001B[31mdeploy: attempt 1 failed\u001B[0m\r\u001B[32mdeploy: complete\u001B[0m\n',
+    title: 'deploy_script',
+    metadata: {},
+    time: { start: 0, end: 1 },
+  },
+};
+
+function buildMessages(part: ToolPart, reply: string, messageId = 'file-answer'): StoredMessage[] {
   return [
     ...Array.from({ length: 6 }, (_, index) =>
       userMessage(`history-${index}`, 'Earlier message in the conversation.')
@@ -138,7 +311,7 @@ function buildMessages(part: ToolPart, reply: string): StoredMessage[] {
     userMessage('file-question', 'Generate a random file and send it to me'),
     {
       info: {
-        id: 'file-answer',
+        id: messageId,
         sessionID: SESSION,
         role: 'assistant',
         time: { created: 0, completed: 1 },
@@ -154,9 +327,9 @@ function buildMessages(part: ToolPart, reply: string): StoredMessage[] {
       parts: [
         part,
         {
-          id: 'file-answer-text',
+          id: `${messageId}-text`,
           sessionID: SESSION,
-          messageID: 'file-answer',
+          messageID: messageId,
           type: 'text',
           text: reply,
         },
@@ -169,6 +342,18 @@ const messages = buildMessages(filePart, 'Sent random.txt to your app.');
 // with its running tool row.
 const runningMessages = buildMessages(pendingFilePart, 'Writing the file to send you.');
 const mediaMessages = buildMessages(imagePart, 'Sent screenshot.png to your app.');
+const editDiagnosticsMessages = buildMessages(editDiagnosticsPart, 'Edited src/diagnostics.ts.');
+const writeDiagnosticsMessages = buildMessages(
+  writeDiagnosticsPart,
+  'Created src/new-diagnostics.ts.'
+);
+const bashTerminalMessages = buildMessages(bashTerminalPart, 'Ran the build.');
+const genericTerminalMessages = buildMessages(genericTerminalPart, 'Ran deploy.sh.');
+const toolDetailMessages = buildMessages(
+  toolDetailPreviewPart,
+  'Read the build log.',
+  TOOL_DETAIL_MESSAGE
+);
 const unavailableCommand = () => Promise.resolve(false);
 const ignoreAction = () => undefined;
 const ignoreExit = () => Promise.resolve();
@@ -223,6 +408,68 @@ function seedMediaState(media: 'loaded' | 'failed' | 'superseded'): void {
   }
 }
 
+function seedToolDetailQuery(
+  client: QueryClient,
+  toolDetail: 'loading' | 'too-large' | 'unavailable' | 'error' | 'complete'
+): void {
+  const queryKey = toolDetailQueryKey(
+    TOOL_DETAIL_SCOPE,
+    toolDetailPreviewPart,
+    TOOL_DETAIL_MARKER.revision
+  );
+  if (toolDetail === 'loading') {
+    // Leave the real query in flight in the cache so the loader shows its
+    // loading state without issuing a signed-out request.
+    void client.fetchQuery({
+      queryKey,
+      queryFn: () => new Promise<never>(() => undefined),
+      staleTime: Infinity,
+    });
+    return;
+  }
+  const wire = (() => {
+    if (toolDetail === 'too-large') {
+      return { kind: 'too_large' as const, bytes: TOOL_DETAIL_MARKER.omittedBytes };
+    }
+    if (toolDetail === 'unavailable') {
+      return { kind: 'not_found' as const };
+    }
+    if (toolDetail === 'error') {
+      // The loader derives its retryable error state from a malformed answer;
+      // Retry then runs the real request path.
+      return { kind: 'unexpected' as const };
+    }
+    return {
+      kind: 'found' as const,
+      source: { version: 'v1' as const },
+      revision: TOOL_DETAIL_MARKER.revision,
+      part: toolDetailCompletePart,
+    };
+  })();
+  client.setQueryData(queryKey, wire);
+}
+
+function ToolDetailFixture({
+  toolDetail,
+}: Readonly<{
+  toolDetail: 'loading' | 'too-large' | 'unavailable' | 'error' | 'complete';
+}>) {
+  const [queryClient] = useState(() => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    seedToolDetailQuery(client, toolDetail);
+    return client;
+  });
+  return (
+    <QueryClientProvider client={queryClient}>
+      <ToolDetailScopeContext.Provider value={TOOL_DETAIL_SCOPE}>
+        <PartDetailSheetHost messages={toolDetailMessages}>
+          <OpenInitialPart partId={TOOL_DETAIL_PART} />
+        </PartDetailSheetHost>
+      </ToolDetailScopeContext.Provider>
+    </QueryClientProvider>
+  );
+}
+
 function OpenInitialPart({ partId }: Readonly<{ partId: string | undefined }>) {
   const open = useOpenPartDetail();
   useEffect(() => {
@@ -255,16 +502,18 @@ export function PartDetailTransitionFixture({
   initialPartId,
   state = 'completed',
   media,
+  toolDetail,
 }: Readonly<{
   initialPartId?: string;
   state?: 'completed' | 'running';
   media?: 'loaded' | 'failed' | 'superseded';
+  toolDetail?: 'loading' | 'too-large' | 'unavailable' | 'error' | 'complete';
 }> = {}) {
   const { t } = useTranslation();
   const { bottom } = useSafeAreaInsets();
   const running = state === 'running';
   useEffect(() => {
-    if (running) {
+    if (running || toolDetail !== undefined) {
       return;
     }
     cacheToolAttachment(PART, {
@@ -272,12 +521,15 @@ export function PartDetailTransitionFixture({
       filename: 'random.txt',
       dataUrl: 'data:text/plain;base64,SGVsbG8K',
     });
-  }, [running]);
+  }, [running, toolDetail]);
   useEffect(() => {
     if (media !== undefined) {
       seedMediaState(media);
     }
   }, [media]);
+  if (toolDetail !== undefined) {
+    return <ToolDetailFixture toolDetail={toolDetail} />;
+  }
   let shownMessages = messages;
   if (state === 'running') {
     shownMessages = runningMessages;
@@ -285,7 +537,31 @@ export function PartDetailTransitionFixture({
   if (media !== undefined) {
     shownMessages = mediaMessages;
   }
-  const openedPartId = media !== undefined ? MEDIA_PART : initialPartId;
+  const isDiagnosticsRequest =
+    initialPartId === EDIT_DIAGNOSTICS_PART || initialPartId === WRITE_DIAGNOSTICS_PART;
+  const isTerminalRequest =
+    initialPartId === BASH_TERMINAL_PART || initialPartId === GENERIC_TERMINAL_PART;
+  const overriddenPartId =
+    media === undefined && !running && (isDiagnosticsRequest || isTerminalRequest)
+      ? initialPartId
+      : undefined;
+  const diagnosticsPartId =
+    isDiagnosticsRequest && media === undefined && !running ? initialPartId : undefined;
+  if (overriddenPartId === BASH_TERMINAL_PART) {
+    shownMessages = bashTerminalMessages;
+  } else if (overriddenPartId === GENERIC_TERMINAL_PART) {
+    shownMessages = genericTerminalMessages;
+  } else if (diagnosticsPartId === EDIT_DIAGNOSTICS_PART) {
+    shownMessages = editDiagnosticsMessages;
+  } else if (diagnosticsPartId === WRITE_DIAGNOSTICS_PART) {
+    shownMessages = writeDiagnosticsMessages;
+  }
+  let openedPartId = initialPartId;
+  if (media !== undefined) {
+    openedPartId = MEDIA_PART;
+  } else if (isDiagnosticsRequest || isTerminalRequest) {
+    openedPartId = overriddenPartId;
+  }
   // The media variants exist to show the sheet's attachment surface. The
   // transcript and composer behind it belong to the chat fixture and are not
   // part of what those states measure, so they stay out of this variant.

@@ -28,6 +28,25 @@ export const UTS_SECRET_NAMES = [
 
 export type UtsSecretName = (typeof UTS_SECRET_NAMES)[number];
 
+/**
+ * The production alias the internal-read-proxy Worker reads instead of a second copy: its local
+ * name references the one canonical row /shared holds, which the web app reads too.
+ */
+export const INTERNAL_READ_PROXY_PRODUCTION_ALIASES =
+  WORKER_SECRET_POLICY_GRANTS['internal-read-proxy'].aliases;
+
+/**
+ * Every read-only upstream credential the internal-read-proxy Worker uses, by its STS bundle name
+ * (manager folder `/workloads/internal-read-proxy`, policy
+ * `services/sts/policy/internal-read-proxy.yaml`).
+ */
+export const INTERNAL_READ_PROXY_SECRET_NAMES = [
+  ...WORKER_SECRET_POLICY_GRANTS['internal-read-proxy'].baseSecrets,
+  ...WORKER_SECRET_POLICY_GRANTS['internal-read-proxy'].productionSecrets,
+] as const;
+
+export type InternalReadProxySecretName = (typeof INTERNAL_READ_PROXY_SECRET_NAMES)[number];
+
 export const WORKER_SECRET_CONTRACTS = {
   'auto-routing': {
     ...WORKER_SECRET_POLICY_GRANTS['auto-routing'],
@@ -56,6 +75,10 @@ export const WORKER_SECRET_CONTRACTS = {
   },
   uts: {
     ...WORKER_SECRET_POLICY_GRANTS.uts,
+    localOnlyReaderNames: [],
+  },
+  'internal-read-proxy': {
+    ...WORKER_SECRET_POLICY_GRANTS['internal-read-proxy'],
     localOnlyReaderNames: [],
   },
   'kilo-ai-attribution': {

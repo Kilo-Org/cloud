@@ -1,5 +1,10 @@
-import { beforeAll, describe, test, expect } from '@jest/globals';
+import { beforeAll, beforeEach, describe, test, expect } from '@jest/globals';
 import { getProfileRedirectPath } from '@/lib/user/profile-redirect-path';
+import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
+import {
+  clearProfileRedirectPathCache,
+  invalidateProfileRedirectPathCache,
+} from '@kilocode/web-shared/lib/organizations/profile-redirect-path-cache';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { organization_seats_purchases, organizations } from '@kilocode/db/schema';
 import type { Organization, User } from '@kilocode/db/schema';
@@ -20,6 +25,10 @@ async function getRedirectAndSelectCount(user: User) {
 const hardExpiredAt = () => new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
 
 describe('getProfileRedirectPath', () => {
+  beforeEach(() => {
+    clearProfileRedirectPathCache();
+  });
+
   let hardExpiredUser: User;
   let hardExpiredOrganization: Organization;
   let pastDueUser: User;
@@ -77,6 +86,41 @@ describe('getProfileRedirectPath', () => {
     const { path, selectCalls } = await getRedirectAndSelectCount(pastDueUser);
     expect(path).toBe(`/organizations/${pastDueOrganization.id}`);
     expect(selectCalls).toBe(1);
+  });
+
+  test('serves a repeated redirect from cache and reloads after invalidation', async () => {
+    const user = await insertTestUser({
+      google_user_name: 'Cached Redirect User',
+    });
+    const organization = await createTestOrganization(
+      'Cached Redirect Org',
+      user.id,
+      100_000,
+      undefined,
+      true
+    );
+    const expectedPath = `/organizations/${organization.id}`;
+
+    expect(await getRedirectAndSelectCount(user)).toEqual({
+      path: expectedPath,
+      selectCalls: 1,
+    });
+    expect(await getRedirectAndSelectCount(user)).toEqual({
+      path: expectedPath,
+      selectCalls: 0,
+    });
+
+    invalidateOrganizationEntitlementCache(organization.id);
+    expect(await getRedirectAndSelectCount(user)).toEqual({
+      path: expectedPath,
+      selectCalls: 1,
+    });
+
+    invalidateProfileRedirectPathCache(user.id);
+    expect(await getRedirectAndSelectCount(user)).toEqual({
+      path: expectedPath,
+      selectCalls: 1,
+    });
   });
 
   test('redirects multi-organization users without a sales demo org to profile', async () => {

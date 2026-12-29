@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { WEBHOOK_SECRET_TTL_MS, WebhookGate } from '../../src/infisical/webhook';
+import {
+  WEBHOOK_SECRET_TTL_MS,
+  WebhookGate,
+  parseWebhookSignature,
+} from '../../src/infisical/webhook';
 import { signWebhook, webhookBody } from './webhook';
 
 const SECRET = 'webhook-secret-from-the-refresher';
@@ -29,6 +33,30 @@ function gate(options?: { secret?: () => string; failLoads?: () => boolean }) {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+describe('parseWebhookSignature', () => {
+  it('parses valid signatures and rejects malformed ones', () => {
+    const digest = 'a'.repeat(64);
+    expect(parseWebhookSignature(`t=1700000000000;${digest}`)).toEqual({
+      timestamp: 1700000000000,
+      digest,
+    });
+    expect(parseWebhookSignature(`t=1;${digest}`)).toEqual({ timestamp: 1, digest });
+    for (const invalid of [
+      null,
+      '',
+      'not-a-signature',
+      `t=;${digest}`,
+      `t=${'1'.repeat(17)};${digest}`,
+      `t=1;${'A'.repeat(64)}`,
+      `t=1;${'a'.repeat(63)}`,
+      `t=1;${digest};extra`,
+      ` t=1;${digest}`,
+    ]) {
+      expect(parseWebhookSignature(invalid)).toBeNull();
+    }
+  });
 });
 
 describe('webhook gate', () => {

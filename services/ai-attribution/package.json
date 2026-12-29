@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "wrangler dev --env dev",
     "deploy": "wrangler deploy",
-    "typecheck": "tsgo --noEmit",
+    "typecheck": "tsrs --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/ai-attribution/src",
     "test": "jest"
   },
@@ -22,7 +22,7 @@
     "@swc/jest": "0.2.39",
     "@types/jest": "30.0.0",
     "@types/node": "catalog:",
-    "@typescript/native-preview": "catalog:",
+    "tsrs": "catalog:",
     "drizzle-kit": "catalog:",
     "jest": "30.5.2",
     "typescript": "catalog:",

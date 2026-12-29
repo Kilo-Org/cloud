@@ -6,11 +6,15 @@ import { UsageScopeIndicator } from './UsageScopeIndicator';
 import type * as UsageDashboardStateModule from './useUsageDashboardState';
 import type { DashboardState } from './useUsageDashboardState';
 
-const mockReplace = jest.fn<void, [url: string, options?: unknown]>();
+const mockReplaceState = jest.fn<
+  void,
+  [data: unknown, unused: string, url?: string | URL | null]
+>();
+const mockRouterReplace = jest.fn<void, [url: string, options?: unknown]>();
 let mockSearchParams = new URLSearchParams();
 
 jest.mock('next/navigation', () => ({
-  useRouter: () => ({ replace: mockReplace }),
+  useRouter: () => ({ replace: mockRouterReplace }),
   useSearchParams: () => mockSearchParams,
 }));
 
@@ -86,11 +90,14 @@ describe('useUsageDashboardState organization scope persistence', () => {
   let root: Root;
   let cleanup: () => void;
   let location: { origin: string; pathname: string; search: string };
+  let historyState: { marker: string };
   let rafCallbacks: FrameRequestCallback[];
 
   beforeEach(async () => {
-    mockReplace.mockReset();
+    mockReplaceState.mockReset();
+    mockRouterReplace.mockReset();
     mockSearchParams = new URLSearchParams();
+    historyState = { marker: 'next-router-state' };
     rafCallbacks = [];
 
     const { parseHTML } = createRequire(__filename)('linkedom') as {
@@ -103,6 +110,10 @@ describe('useUsageDashboardState organization scope persistence', () => {
       search: '',
     };
     Object.defineProperty(window, 'location', { value: location, configurable: true });
+    Object.defineProperty(window, 'history', {
+      value: { state: historyState, replaceState: mockReplaceState },
+      configurable: true,
+    });
     const globals = {
       React,
       window,
@@ -156,19 +167,23 @@ describe('useUsageDashboardState organization scope persistence', () => {
   it('persists an admin selecting My Usage and keeps the org default URL clean', () => {
     const current = renderHook({ orgScope: 'org-1' });
     expect(current().state.orgScope).toBe('org-1');
-    expect(mockReplace).not.toHaveBeenCalled();
+    expect(mockReplaceState).not.toHaveBeenCalled();
+    expect(mockRouterReplace).not.toHaveBeenCalled();
 
     act(() => {
       current().setState({ orgScope: scopeState.ORG_SCOPE_SELF });
     });
-    const selfUrl = new URL(mockReplace.mock.calls.at(-1)?.[0] ?? '');
+    const selfUrl = new URL(String(mockReplaceState.mock.calls.at(-1)?.[2] ?? ''));
     expect(selfUrl.searchParams.get('scope')).toBe(scopeState.ORG_SCOPE_SELF);
+    expect(mockReplaceState.mock.calls.at(-1)?.[0]).toBe(historyState);
+    expect(mockReplaceState.mock.calls.at(-1)?.[1]).toBe('');
 
     act(() => {
       current().setState({ orgScope: 'org-1' });
     });
-    const defaultUrl = new URL(mockReplace.mock.calls.at(-1)?.[0] ?? '');
+    const defaultUrl = new URL(String(mockReplaceState.mock.calls.at(-1)?.[2] ?? ''));
     expect(defaultUrl.searchParams.has('scope')).toBe(false);
+    expect(mockRouterReplace).not.toHaveBeenCalled();
   });
 
   it('restores the caller default on popstate to a URL without scope', () => {
@@ -202,16 +217,17 @@ describe('useUsageDashboardState organization scope persistence', () => {
       window.dispatchEvent(new Event('popstate'));
     });
     expect(current().state.orgScope).toBe('org-1');
-    expect(mockReplace).not.toHaveBeenCalled();
+    expect(mockReplaceState).not.toHaveBeenCalled();
 
     rafCallbacks.splice(0).forEach(callback => callback(0));
 
     act(() => {
       current().setState({ orgScope: scopeState.ORG_SCOPE_SELF });
     });
-    expect(mockReplace).toHaveBeenCalledTimes(1);
-    const url = new URL(mockReplace.mock.calls[0]?.[0] ?? '');
+    expect(mockReplaceState).toHaveBeenCalledTimes(1);
+    const url = new URL(String(mockReplaceState.mock.calls[0]?.[2] ?? ''));
     expect(url.searchParams.get('scope')).toBe(scopeState.ORG_SCOPE_SELF);
+    expect(mockRouterReplace).not.toHaveBeenCalled();
   });
 
   it('defaults non-admin organization members to self', () => {
@@ -237,6 +253,7 @@ describe('useUsageDashboardState organization scope persistence', () => {
     });
     expect(current().state.filters.features).toEqual([]);
     expect(current().state.filters.models).toEqual([]);
-    expect(mockReplace).not.toHaveBeenCalled();
+    expect(mockReplaceState).not.toHaveBeenCalled();
+    expect(mockRouterReplace).not.toHaveBeenCalled();
   });
 });

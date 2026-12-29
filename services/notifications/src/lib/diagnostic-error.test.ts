@@ -54,6 +54,12 @@ describe('diagnostic labels', () => {
     expect(expoReceiptErrorLabel(undefined)).toBe('none');
   });
 
+  it('labels unrecognized session card delivery rejections with the delivery stage', () => {
+    expect(diagnosticMessageAcrossRpc('session_card_delivery', new Error('secret abc'))).toBe(
+      'notifications_session_card_delivery_failed (Error)'
+    );
+  });
+
   it('uses the internal dispatch push stage for unrecognized rejections', () => {
     expect(diagnosticMessageAcrossRpc('internal_dispatch_push', new Error('secret abc'))).toBe(
       'notifications_internal_dispatch_push_failed (Error)'

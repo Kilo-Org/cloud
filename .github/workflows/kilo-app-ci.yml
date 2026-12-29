@@ -308,7 +308,7 @@ jobs:
           # gate cannot supply its own skip verdict.
           # Install hooks and manifest scripts run before the probe in the same job.
           if grep -Eq '^apps/mobile/|^packages/app-shared/|^packages/event-service/|^packages/notifications/|^packages/cloud-agent-sdk/|^pnpm-lock\.yaml$|^\.github/workflows/kilo-app-ci\.yml$|^\.github/workflows/ci\.yml$|^scripts/stacked-ci\.test\.mjs$|^scripts/ci/resolve-base-sha\.mjs$|^scripts/ci/trpc-program-probe\.mjs$|^scripts/ci/trpc-program-probe\.test\.mjs$|^scripts/trpc-declaration-key\.mjs$|^scripts/build-key-inputs\.mjs$|^scripts/affected-workspaces\.mjs$|^scripts/ci-wiring-suites\.mjs$|^scripts/validate\.mjs$|^\.github/actions/trpc-declarations/' <<< "$changed" ||
-             grep -Eq '^scripts/check-pnpm\.mjs$|^scripts/prepare\.sh$|(^|/)package\.json$|^patches/|^\.pnpmfile\.cjs$|^pnpm-workspace\.yaml$|^\.npmrc$' <<< "$changed"; then
+             grep -Eq '^\.github/actions/ci-tools/|^scripts/check-pnpm\.mjs$|^scripts/prepare\.sh$|(^|/)package\.json$|^patches/|^\.pnpmfile\.cjs$|^pnpm-workspace\.yaml$|^\.npmrc$' <<< "$changed"; then
             echo "mobile=true" >> "$GITHUB_OUTPUT"
             echo "trpc_only=false" >> "$GITHUB_OUTPUT"
           # The app also reads every workspace it depends on, directly or
@@ -424,7 +424,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -437,7 +439,7 @@ jobs:
       # Only the harness SDK's dependency closure and the root project are
       # installed. The composite action below builds `@kilocode/harness-sdk`
       # alone, and that package has no workspace dependency: its build program
-      # reads its own sources and, through the key script, the root `tsgo`.
+      # reads its own sources and, through the key script, the root `tsrs`.
       # Widen the filter when a step here imports a workspace outside the
       # closure.
       - name: Install dependencies
@@ -539,7 +541,9 @@ jobs:
           fetch-depth: 2
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -646,7 +650,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -657,7 +663,7 @@ jobs:
           node-version-file: '.nvmrc'
 
       # Only the workspaces the app depends on and the root one are installed:
-      # `tsgo` resolves the app's sources and the declarations of its workspace
+      # `tsrs` resolves the app's sources and the declarations of its workspace
       # dependencies, and the two trees it needs from the builders arrive as
       # artifacts below. Widen the filter when a step here imports a workspace
       # outside the closure. Install scripts are skipped: no step here reads a
@@ -682,7 +688,7 @@ jobs:
       # job never starts Metro; without them `Href` is plain `string`, so a route
       # that builds its own href cannot fail the check below. `expo customize
       # tsconfig.json` runs the same generator with no server, no bundler and no
-      # network, and reads the app's committed `.env`. `tsgo` accepts an include
+      # network, and reads the app's committed `.env`. `tsrs` accepts an include
       # glob that matches nothing, so the step fails unless the declarations
       # exist and list the sign-in route.
       - name: Generate the Expo Router types
@@ -767,7 +773,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -870,7 +878,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -980,7 +990,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -1074,7 +1086,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -1186,7 +1200,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -1213,10 +1229,16 @@ jobs:
           name: harness-sdk-dist
           path: packages/harness-sdk/dist
 
+      # The four invariant assertion scripts are identical across every shard;
+      # run them once on shard 1 instead of repeating them on all six shards.
+      - name: Run mobile invariant assertions
+        if: matrix.shard == 1
+        run: pnpm --filter kilo-app run assert:all
+
       - name: Test
         env:
           SHARD: ${{ matrix.shard }}
-        run: node scripts/ci/run-with-flake-telemetry.mjs --runner vitest --root apps/mobile -- pnpm --filter kilo-app run test --shard="$SHARD/6"
+        run: node scripts/ci/run-with-flake-telemetry.mjs --runner vitest --root apps/mobile -- pnpm --filter kilo-app run test:vitest --shard="$SHARD/6"
 
   # Skipped shards (no mobile change) pass; a failed or cancelled shard fails
   # this job. It needs both producers for the same reason: a producer that

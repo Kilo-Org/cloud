@@ -1,7 +1,13 @@
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import type { Organization } from '@kilocode/db/schema';
 import type * as SessionModule from '@/lib/app-shell/session';
 import type * as GuardsModule from '@/lib/app-shell/guards';
+import type * as SsoPolicyModule from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import type * as AdminAuditModule from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import type * as AutoRoutingAdminClientModule from '@kilocode/web-shared/lib/ai-gateway/auto-routing-admin-client';
+import type * as CustomRoutersModule from '@/lib/auto-routing-custom-routers';
 import type * as ActionsModule from './actions';
+import { shellUser } from '@/tests/helpers/shell-user.helper';
 
 jest.mock('next/headers', () => ({
   headers: jest.fn(),
@@ -39,11 +45,49 @@ const { readActiveAppShellSession } =
   jest.requireMock<typeof SessionModule>('@/lib/app-shell/session');
 const { loadAppShellOrganization } =
   jest.requireMock<typeof GuardsModule>('@/lib/app-shell/guards');
-const { loadOrganizationAutoRouting, refreshOrganizationCustomRouters } =
-  jest.requireActual<typeof ActionsModule>('./actions');
+const { assertOrganizationSso } = jest.requireMock<typeof SsoPolicyModule>(
+  '@kilocode/web-shared/lib/organizations/organization-sso-policy'
+);
+const { runElevatedOrganizationWrite, adminActionContextFromHeaders } = jest.requireMock<
+  typeof AdminAuditModule
+>('@kilocode/web-shared/lib/admin/admin-action-audit');
+const { getAutoRoutingMode, updateAutoRoutingMode } = jest.requireMock<
+  typeof AutoRoutingAdminClientModule
+>('@kilocode/web-shared/lib/ai-gateway/auto-routing-admin-client');
+const { deleteCustomRouterCore, listCustomRoutersCore } = jest.requireMock<
+  typeof CustomRoutersModule
+>('@/lib/auto-routing-custom-routers');
+const {
+  loadOrganizationAutoRouting,
+  refreshOrganizationCustomRouters,
+  updateOrganizationAutoRoutingMode,
+  deleteOrganizationCustomRouter,
+} = jest.requireActual<typeof ActionsModule>('./actions');
 
 const mockReadActiveAppShellSession = jest.mocked(readActiveAppShellSession);
 const mockLoadAppShellOrganization = jest.mocked(loadAppShellOrganization);
+const mockAssertOrganizationSso = jest.mocked(assertOrganizationSso);
+const mockRunElevatedOrganizationWrite = jest.mocked(runElevatedOrganizationWrite);
+const mockAdminActionContextFromHeaders = jest.mocked(adminActionContextFromHeaders);
+const mockGetAutoRoutingMode = jest.mocked(getAutoRoutingMode);
+const mockUpdateAutoRoutingMode = jest.mocked(updateAutoRoutingMode);
+const mockListCustomRoutersCore = jest.mocked(listCustomRoutersCore);
+const mockDeleteCustomRouterCore = jest.mocked(deleteCustomRouterCore);
+
+const ORG_ID = '00000000-0000-4000-8000-000000000001';
+const organization = {
+  id: ORG_ID,
+  name: 'Acme',
+  parent_organization_id: null,
+  settings: {},
+} as unknown as Organization;
+const MODE_RESPONSE = {
+  ownerType: 'org' as const,
+  ownerId: ORG_ID,
+  mode: 'cheapest' as const,
+  configuredMode: 'cheapest' as const,
+  defaultMode: 'cost_per_accuracy' as const,
+};
 
 const invalidInputs = [
   null,
@@ -57,6 +101,18 @@ const invalidInputs = [
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockReadActiveAppShellSession.mockResolvedValue({
+    session: { userId: 'user-1', webSessionBinding: null, utsSessionId: null },
+    user: shellUser('user-1'),
+  });
+  mockLoadAppShellOrganization.mockResolvedValue({ organization, role: 'owner' });
+  mockAssertOrganizationSso.mockResolvedValue(undefined);
+  mockGetAutoRoutingMode.mockResolvedValue({ status: 200, body: MODE_RESPONSE });
+  mockUpdateAutoRoutingMode.mockResolvedValue({ status: 200, body: MODE_RESPONSE });
+  mockListCustomRoutersCore.mockResolvedValue({ routers: [], canCreate: false });
+  mockDeleteCustomRouterCore.mockResolvedValue(undefined);
+  mockAdminActionContextFromHeaders.mockReturnValue({} as never);
+  mockRunElevatedOrganizationWrite.mockResolvedValue(MODE_RESPONSE as never);
 });
 
 describe.each([
@@ -82,5 +138,34 @@ describe.each([
       error: "This page's session has ended. Close this window and start again from the Kilo App.",
     });
     expect(mockReadActiveAppShellSession).toHaveBeenCalledTimes(1);
+  });
+});
+
+const directActions: Array<{ name: string; run: () => Promise<unknown> }> = [
+  {
+    name: 'loadOrganizationAutoRouting',
+    run: () => loadOrganizationAutoRouting({ organizationId: ORG_ID }),
+  },
+  {
+    name: 'refreshOrganizationCustomRouters',
+    run: () => refreshOrganizationCustomRouters({ organizationId: ORG_ID }),
+  },
+  {
+    name: 'updateOrganizationAutoRoutingMode',
+    run: () => updateOrganizationAutoRoutingMode({ organizationId: ORG_ID, mode: 'cheapest' }),
+  },
+  {
+    name: 'deleteOrganizationCustomRouter',
+    run: () => deleteOrganizationCustomRouter({ organizationId: ORG_ID, slug: 'router' }),
+  },
+];
+
+describe.each(directActions)('$name direct call authorization', ({ run }) => {
+  it('authorizes session, membership, and SSO exactly once per direct call', async () => {
+    await expect(run()).resolves.toMatchObject({ ok: true });
+
+    expect(mockReadActiveAppShellSession).toHaveBeenCalledTimes(1);
+    expect(mockLoadAppShellOrganization).toHaveBeenCalledTimes(1);
+    expect(mockAssertOrganizationSso).toHaveBeenCalledTimes(1);
   });
 });

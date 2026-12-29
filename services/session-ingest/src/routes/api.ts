@@ -75,6 +75,7 @@ import {
   type SessionEventExecutionContext,
 } from '../session-events';
 import { handleDirectIngestRequest } from '../ingest/direct-ingest';
+import { parseTraceContext } from '../trace';
 import { isPersonalDiffSession, resolveAccessibleKiloSession } from '../services/session-access';
 import {
   checkLegacyOrganizationSso,
@@ -1638,6 +1639,7 @@ api.post('/session/:sessionId/ingest', async c => {
   if (ssoRefusal) return ssoRefusal;
 
   const ingestVersion = ingestVersionSchema.parse(c.req.query('v') ?? 0);
+  const traceContext = parseTraceContext(c.req.raw.headers);
 
   const result = await handleDirectIngestRequest({
     env: c.env,
@@ -1650,6 +1652,7 @@ api.post('/session/:sessionId/ingest', async c => {
     ingestRequestId,
     ...(expectedOrganizationId !== undefined && { expectedOrganizationId }),
     executionContext: getOptionalExecutionContext(c),
+    ...(traceContext !== undefined && { traceContext }),
   });
 
   return c.json(result.body, result.status, result.headers);

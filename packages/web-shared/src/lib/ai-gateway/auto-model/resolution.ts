@@ -4,7 +4,6 @@ import type {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { toGeminiThinkingLevel } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
 import type OpenAI from 'openai';
-import type { User } from '@kilocode/db';
 import type {
   OrganizationPlan,
   OrganizationSettings,
@@ -71,7 +70,6 @@ type ResolveAutoModelParams = {
   modeHeader: string | null;
   sessionId: string | null;
   apiKind: GatewayRequest['kind'] | null;
-  clientIp: string | null;
   isAutoFreeCandidateAllowed: ((modelId: string) => Promise<boolean>) | null;
   isSmallCandidateAllowed?: (modelId: string) => Promise<boolean>;
   /** Picks the first fallback the caller admits, instead of only the tier's static alias. */
@@ -184,7 +182,6 @@ export type ResolveAutoModelResult =
 
 async function resolveOrganizationAutoModel(
   params: ResolveAutoModelParams,
-  userPromise: Promise<User | null>,
   balancePromise: Promise<number>
 ): Promise<ResolveAutoModelResult> {
   const organizationContext: OrganizationAutoContext = await (params.organizationContext ??
@@ -263,7 +260,6 @@ async function resolveOrganizationAutoModel(
         ...params,
         model: validation.modelId,
       },
-      userPromise,
       balancePromise
     );
     if (nestedResult.kind === 'ok') {
@@ -341,28 +337,19 @@ async function resolveCustomRouterModel(
 
 export async function resolveAutoModel(
   params: ResolveAutoModelParams,
-  userPromise: Promise<User | null>,
   balancePromise: Promise<number>
 ): Promise<ResolveAutoModelResult> {
-  const { model, sessionId, apiKind, clientIp } = params;
+  const { model, sessionId, apiKind } = params;
   if (model === ORG_AUTO_MODEL.id) {
-    return await resolveOrganizationAutoModel(params, userPromise, balancePromise);
+    return await resolveOrganizationAutoModel(params, balancePromise);
   }
   if (isCustomRouterModelId(model)) {
     return await resolveCustomRouterModel(params, parseCustomRouterModelId(model));
   }
   if (model === KILO_AUTO_FREE_MODEL.id) {
-    const routingIdentityPromise = sessionId
-      ? Promise.resolve(sessionId)
-      : userPromise.then(user => user?.id ?? clientIp);
+    const stickyKey = sessionId ? autoFreeStickyKey(sessionId) : null;
     // Started now so the local replica read overlaps the eligibility checks.
-    const stickyPromise = routingIdentityPromise
-      .then(async identity => {
-        if (!identity) return null;
-        const key = autoFreeStickyKey(identity);
-        return { key, model: await readAutoFreeStickyModel(key) };
-      })
-      .catch(() => null);
+    const stickyModelPromise = stickyKey ? readAutoFreeStickyModel(stickyKey) : null;
     let candidates = await getEligibleAutoFreeModels(apiKind);
     const isCandidateAllowed = params.isAutoFreeCandidateAllowed;
     if (isCandidateAllowed) {
@@ -387,9 +374,9 @@ export async function resolveAutoModel(
       return { kind: 'no_free_models_available' };
     }
     // Stay on the model that last answered while it is still a candidate.
-    const sticky = await stickyPromise;
+    const stickyModel = await stickyModelPromise;
     const selectedCandidate =
-      candidates.find(candidate => candidate.model === sticky?.model) ??
+      candidates.find(candidate => candidate.model === stickyModel) ??
       selectAutoFreeCandidate(candidates);
     return selectedCandidate
       ? {
@@ -398,8 +385,8 @@ export async function resolveAutoModel(
             model: selectedCandidate.model,
             reasoning: { ...selectedCandidate.reasoning },
           },
-          ...(sticky
-            ? { autoFreeStickiness: { key: sticky.key, model: selectedCandidate.model } }
+          ...(stickyKey
+            ? { autoFreeStickiness: { key: stickyKey, model: selectedCandidate.model } }
             : {}),
         }
       : { kind: 'no_free_models_available' };
@@ -461,10 +448,9 @@ export async function resolveAutoModel(
 export async function applyResolvedAutoModel(
   params: ResolveAutoModelParams,
   request: GatewayRequest,
-  userPromise: Promise<User | null>,
   balancePromise: Promise<number>
 ): Promise<ResolveAutoModelResult> {
-  const result = await resolveAutoModel(params, userPromise, balancePromise);
+  const result = await resolveAutoModel(params, balancePromise);
   if (result.kind === 'ok') {
     applyResolvedModel(request, result.resolved);
   }

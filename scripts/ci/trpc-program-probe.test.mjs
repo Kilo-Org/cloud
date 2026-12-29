@@ -149,7 +149,7 @@ function runCliFixture(t, change) {
   write('packages/trpc/src/index.ts', 'export const value = 1;\n');
   write('packages/trpc/src/mobile.ts', 'export const mobile = 1;\n');
   write(
-    'node_modules/.bin/tsgo',
+    'node_modules/.bin/tsrs',
     '#!/bin/sh\nprintf \'%s\\n\' "$PWD/src/index.ts" "$PWD/src/mobile.ts" "$PWD/../../apps/web/src/panel.tsx"\n',
     0o755
   );
@@ -176,7 +176,7 @@ function runCliFixture(t, change) {
 
 for (const [command, reason] of [
   ['git', 'git_diff_failed'],
-  ['tsgo', 'listing_failed'],
+  ['tsrs', 'listing_failed'],
 ]) {
   test(`the CLI suppresses stderr from a failing ${command}`, t => {
     const result = runCliFixture(t, ({ write }) => {

@@ -1,6 +1,10 @@
 import { DIMENSION_FILTER_FIELDS } from '@/routers/usage-analytics-schemas';
 import {
   EMPTY_FILTERS,
+  USAGE_BREAKDOWN_LIMITS,
+  USAGE_TABLE_DISPLAY_ROWS,
+  USAGE_TABLE_EXPORT_ROWS,
+  USAGE_TABLE_INITIAL_ROWS,
   accountTypeOf,
   commonFilters,
   filterKeyForDimension,
@@ -214,6 +218,27 @@ describe('commonFilters', () => {
 
     expect(input.inferenceProviders).toBeUndefined();
     expect(input.excludedInferenceProviders).toBeUndefined();
+  });
+});
+
+describe('usage table row limits', () => {
+  it('bounds the initial table query to the initial display rows plus one truncation sentinel', () => {
+    expect(USAGE_TABLE_INITIAL_ROWS).toBe(100);
+    expect(USAGE_TABLE_DISPLAY_ROWS).toBe(500);
+    expect(USAGE_TABLE_EXPORT_ROWS).toBe(10_000);
+    expect(USAGE_BREAKDOWN_LIMITS.table).toBe(101);
+
+    const inputs = personalUsageQueryInputs({
+      dateRange,
+      granularity: 'day',
+      costSource: 'cost',
+      filters,
+      chartMetric: 'cost',
+      groupBy: 'none',
+      personalScope: 'personal-only',
+    });
+
+    expect(inputs.table.limit).toBe(101);
   });
 });
 

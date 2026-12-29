@@ -24,10 +24,10 @@ vi.mock('@sentry/react-native', () => ({
 import {
   isOutboxRow,
   listOutboxRows,
+  type OutboxRow,
   outboxScope,
   removeOutboxRow,
   writeOutboxRow,
-  type OutboxRow,
 } from './mutation-outbox';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { inFlightSaveCount } from '@/lib/hooks/save-chain';

@@ -117,7 +117,7 @@ export const AdminCreditTransactionsPageSchema = z.object({
   credit_transactions: z.array(AdminCreditTransactionSchema),
   next_cursor: z.string().nullable(),
   has_more: z.boolean(),
-  summary: AdminCreditTransactionsSummarySchema,
+  summary: AdminCreditTransactionsSummarySchema.nullable(),
 });
 
 export type AdminCreditTransactionsPage = z.infer<typeof AdminCreditTransactionsPageSchema>;

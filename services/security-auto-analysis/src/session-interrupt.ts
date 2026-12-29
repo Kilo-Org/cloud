@@ -1,4 +1,5 @@
 import { logger } from './logger.js';
+import { traceHeaders, type TraceContext } from './trace.js';
 
 /**
  * Bound on the best-effort interrupt call. Callers run it on a path whose
@@ -37,6 +38,7 @@ export async function interruptAnalysisCloudAgentSession(params: {
   findingId: string;
   commandId?: string;
   timeoutMs?: number;
+  trace?: TraceContext;
 }): Promise<void> {
   try {
     const response = await params.env.CLOUD_AGENT_NEXT.fetch(
@@ -45,6 +47,7 @@ export async function interruptAnalysisCloudAgentSession(params: {
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${params.authToken}`,
+          ...traceHeaders(params.trace),
         },
         redirect: 'manual',
         body: JSON.stringify({ sessionId: params.cloudAgentSessionId }),

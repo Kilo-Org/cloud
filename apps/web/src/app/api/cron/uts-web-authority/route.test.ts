@@ -25,7 +25,6 @@ beforeEach(() => {
     CRON_SECRET: 'fixture-cron-secret',
     VERCEL_ENV: 'production',
     VERCEL_TARGET_ENV: 'production',
-    UTS_WEB_AUTHORITY_HEARTBEAT: undefined,
   });
   jest.mocked(drainWebAuthority).mockResolvedValue(counts);
   jest.mocked(drainWebAuthorityHold).mockResolvedValue('idle');
@@ -42,7 +41,7 @@ function request(authorization = 'Bearer fixture-cron-secret') {
 
 it('drains Web authority in production', async () => {
   const response = await GET(request());
-  expect(response.status).toBe(200);
+  expect(response.status).toBe(503);
   await expect(response.json()).resolves.toEqual({ ...counts, holds: 'idle', ready: false });
 });
 it.each([
@@ -80,8 +79,6 @@ it('logs failure metadata and reports dispatch errors', async () => {
 });
 
 it('renews readiness while only a committed recovery-required hold remains', async () => {
-  process.env.UTS_WEB_AUTHORITY_HEARTBEAT = 'on';
-  process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
   jest.mocked(drainWebAuthorityHold).mockResolvedValue('recovery_required');
   jest.mocked(renewWebAuthorityReadiness).mockResolvedValue(true);
   const response = await GET(request());
@@ -95,8 +92,6 @@ it('renews readiness while only a committed recovery-required hold remains', asy
 });
 
 it('delegates settlement to the canonical readiness query while external reconciliation remains', async () => {
-  process.env.UTS_WEB_AUTHORITY_HEARTBEAT = 'on';
-  process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
   jest.mocked(drainWebAuthorityHold).mockResolvedValue('external_reconciliation_required');
   const response = await GET(request());
   expect(response.status).toBe(503);
@@ -109,8 +104,6 @@ it('delegates settlement to the canonical readiness query while external reconci
 });
 
 it('renews readiness when a batch settles a subject-scoped dead outbox row', async () => {
-  process.env.UTS_WEB_AUTHORITY_HEARTBEAT = 'on';
-  process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
   jest.mocked(drainWebAuthority).mockResolvedValue({
     ...counts,
     dead: 1,

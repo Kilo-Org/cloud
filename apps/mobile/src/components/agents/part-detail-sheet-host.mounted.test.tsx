@@ -18,6 +18,16 @@ import { MonoScrollBlock } from './mono-scroll-block';
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ background: '#000' }),
 }));
+vi.mock('@/lib/trpc', () => ({
+  trpcClient: {
+    cloudAgentNext: { getSessionToolPartDetail: { query: vi.fn() } },
+    organizations: { cloudAgentNext: { getSessionToolPartDetail: { query: vi.fn() } } },
+  },
+  useTRPC: () => ({}),
+}));
+vi.mock('@/components/ui/activity-indicator', () => ({ ActivityIndicator: 'ActivityIndicator' }));
+vi.mock('@/components/ui/accessible-status', () => ({ AccessibleStatus: 'AccessibleStatus' }));
+vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 const keyboardState = vi.hoisted(() => ({ visible: false, listeners: new Set<() => void>() }));
 const keyboardDismiss = vi.hoisted(() => vi.fn());
 vi.mock('react-native', () => ({

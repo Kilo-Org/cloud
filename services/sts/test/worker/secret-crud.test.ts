@@ -1,6 +1,7 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import type * as StsContractsModule from '@kilocode/sts-contracts';
 import {
+  OCSF_API_ACTIVITY,
   SECRET_CRUD_EXECUTE_WRITE_ACTION,
   SECRET_CRUD_PATHS,
   SecretFolderSchema,
@@ -56,10 +57,16 @@ import { SecretCrudDO, type CrudDoResult } from '../../src/dos/SecretCrudDO';
 import { getBundleStub, getSecretCrudStub } from '../../src/dos/stubs';
 import type { CrudEntry, ManagerEntry } from '../../src/infisical/client';
 import { signManagerAssertion } from '../../src/infisical/sign-manager-assertion';
+import type { Env, ManagerConfig, StsConfig } from '../../src/env';
 import { loadPolicies } from '../../src/policy/load';
 import { PublicTokenJwkSchema, type TokenJwk } from '../../src/tokens/key-ring';
-import type * as SecretCrudHttpModule from '../../src/secret-crud/http';
 import { handleSecretCrudRequest } from '../../src/secret-crud/http';
+import type * as SecretCrudHttpModule from '../../src/secret-crud/http';
+import type * as SecretCrudServeModule from '../../src/secret-crud/serve';
+import type * as DosStubsModule from '../../src/dos/stubs';
+import type * as StaffTokenModule from '../../src/secret-crud/staff-token';
+import type * as AxiomModule from '../../src/secret-crud/axiom';
+import type * as ConstantsModule from '../../src/constants';
 import {
   axiomMaxSeqApl,
   checkAxiomZeroReads,
@@ -84,7 +91,9 @@ import {
   bundleAuditStreamPrefix,
   bundleDeliveredEvent,
   bundleDeliveredSource,
+  secretCrudEvent,
   stsSource,
+  type SecretCrudAuditAction,
 } from '../../src/audit/events';
 import { projectBundleDeliveredKeys } from '../../src/audit/log';
 import {
@@ -976,6 +985,24 @@ describe('secret-crud approval state machine', () => {
 });
 
 describe('axiom delete gate', () => {
+  it('derives DELETE_EVIDENCE_WINDOW_HOURS from REVALIDATION_AUDIT_INTERVAL_MS', async () => {
+    const customIntervalMs = 48 * 60 * 60 * 1000;
+    const actual = await vi.importActual<typeof ConstantsModule>('../../src/constants');
+    vi.doMock('../../src/constants', () => ({
+      ...actual,
+      REVALIDATION_AUDIT_INTERVAL_MS: customIntervalMs,
+    }));
+    try {
+      const moduleSpecifier = '../../src/secret-crud/axiom?revalidation-interval-drift';
+      const mockedAxiom = (await import(/* @vite-ignore */ moduleSpecifier)) as typeof AxiomModule;
+      expect(mockedAxiom.DELETE_EVIDENCE_WINDOW_HOURS).toBe(768);
+      expect(mockedAxiom.deleteGateApl('/team', 'KEY', 'production')).toContain('ago(768h)');
+      expect(mockedAxiom.relaySignalsApl('production')).toContain('ago(768h)');
+    } finally {
+      vi.doUnmock('../../src/constants');
+    }
+  });
+
   it('counts terminal relay signals across 744h and custody registration failures across 3h', () => {
     expect(relaySignalsApl('production')).toBe(
       [
@@ -1124,9 +1151,11 @@ describe('axiom delete gate', () => {
     );
   });
 
-  it('scopes an own-folder delete gate to the owning workload, never for /shared', () => {
-    const own = deleteGateApl('/workloads/fly-app', 'POSTGRES_URL', 'production', null, 'fly-app');
-    expect(own).toContain(`data.attributes.workload', '')) == 'fly-app'`);
+  it('scopes an own-folder delete gate to its readers, never for /shared', () => {
+    const own = deleteGateApl('/workloads/fly-app', 'POSTGRES_URL', 'production', null, [
+      'fly-app',
+    ]);
+    expect(own).toContain(`data.attributes.workload', '')) in ('fly-app')`);
     // Secrets and sources are matched index-aligned in the form Axiom APL supports: only a
     // direct shared fallback (src == 'shared') is excluded, so an own-folder local alias
     // row (ref:/shared/...) still counts as a read of that row, and a short or missing
@@ -1142,7 +1171,7 @@ describe('axiom delete gate', () => {
     expect(own).toContain('ago(744h)');
     const unscoped = deleteGateApl('/workloads/fly-app', 'POSTGRES_URL', 'production');
     expect(unscoped).not.toContain('data.attributes.workload');
-    const shared = deleteGateApl('/shared', 'POSTGRES_URL', 'production', null, 'fly-app');
+    const shared = deleteGateApl('/shared', 'POSTGRES_URL', 'production', null, ['fly-app']);
     expect(shared).not.toContain('data.attributes.workload');
     expect(shared).not.toContain('with_itemindex');
   });
@@ -1439,6 +1468,304 @@ describe('axiom delete gate', () => {
       })
     ).resolves.toEqual({ ok: false, reason: 'axiom_unavailable' });
   });
+
+  it('logs structured, redacted attribution for every axiom_unavailable exit', async () => {
+    const run = async (params: Partial<Parameters<typeof checkAxiomZeroReads>[0]>) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        const result = await checkAxiomZeroReads({
+          endpoint: 'https://axiom.test/v1/query/_apl',
+          token: 't',
+          folder: '/shared',
+          key: 'K',
+          stsEnvironment: 'production',
+          now: NOW,
+          ...params,
+        } as Parameters<typeof checkAxiomZeroReads>[0]);
+        const logs = warn.mock.calls.map(call => call[1] as Record<string, unknown>);
+        return { result, logs, raw: JSON.stringify(warn.mock.calls) };
+      } finally {
+        warn.mockRestore();
+      }
+    };
+    const clean = fetcherFor(0, NOW - 60_000);
+    const failReads =
+      (makeResponse: () => Response) => async (_input: string, init?: RequestInit) => {
+        const body: unknown = JSON.parse(typeof init?.body === 'string' ? init.body : '{}');
+        const apl =
+          typeof body === 'object' && body !== null && 'apl' in body ? String(body.apl) : '';
+        if (apl.includes('summarize reads')) return makeResponse();
+        return clean('', init);
+      };
+
+    const httpError = await run({
+      token: 't',
+      fetcher: failReads(
+        () => new Response('top-secret-upstream-detail', { status: 429 })
+      ) as never,
+    });
+    expect(httpError.result).toEqual({ ok: false, reason: 'axiom_unavailable' });
+    expect(httpError.logs).toContainEqual(
+      expect.objectContaining({
+        dependency: 'axiom',
+        stage: 'reads',
+        outcome: 'http_error',
+        status: 429,
+        reason: 'AxiomQueryError',
+        stsEnvironment: 'production',
+      })
+    );
+    expect(httpError.raw).not.toContain('top-secret-upstream-detail');
+
+    const fetchFailed = await run({
+      token: 't',
+      fetcher: failReads(() => {
+        throw new TypeError('secret-endpoint-token');
+      }) as never,
+    });
+    expect(fetchFailed.result).toEqual({ ok: false, reason: 'axiom_unavailable' });
+    expect(fetchFailed.logs).toContainEqual(
+      expect.objectContaining({
+        stage: 'reads',
+        outcome: 'fetch_failed',
+        reason: 'TypeError',
+      })
+    );
+    expect(fetchFailed.raw).not.toContain('secret-endpoint-token');
+
+    const timeout = await run({
+      token: 't',
+      fetcher: failReads(() => {
+        throw Object.assign(new Error('secret-timeout-detail'), { name: 'TimeoutError' });
+      }) as never,
+    });
+    expect(timeout.logs).toContainEqual(
+      expect.objectContaining({
+        stage: 'reads',
+        outcome: 'fetch_failed',
+        reason: 'TimeoutError',
+      })
+    );
+    expect(timeout.raw).not.toContain('secret-timeout-detail');
+
+    const invalidJson = await run({
+      token: 't',
+      fetcher: failReads(() => new Response('{secret-body', { status: 200 })) as never,
+    });
+    expect(invalidJson.logs).toContainEqual(
+      expect.objectContaining({
+        stage: 'reads',
+        outcome: 'invalid_json',
+        status: 200,
+        reason: 'SyntaxError',
+      })
+    );
+    expect(invalidJson.raw).not.toContain('secret-body');
+
+    const deadline = await run({
+      token: 't',
+      deadlineMs: Date.now() - 1,
+      fetcher: fetcherFor(0, NOW - 60_000) as never,
+    });
+    expect(deadline.logs).toContainEqual(
+      expect.objectContaining({
+        stage: 'reads',
+        outcome: 'deadline_exceeded',
+        reason: 'AxiomQueryError',
+      })
+    );
+
+    const missingToken = await run({ token: null, fetcher: fetcherFor(0, NOW - 60_000) as never });
+    expect(missingToken.logs).toContainEqual(
+      expect.objectContaining({
+        dependency: 'axiom',
+        stage: 'token',
+        outcome: 'missing_token',
+        stsEnvironment: 'production',
+      })
+    );
+
+    for (const body of [
+      '{}',
+      JSON.stringify({
+        status: { isPartial: true },
+        tables: [],
+      }),
+    ]) {
+      const malformed = await run({
+        token: 't',
+        fetcher: failReads(() => new Response(body, { status: 200 })) as never,
+      });
+      expect(malformed.logs).toContainEqual(
+        expect.objectContaining({ stage: 'reads', outcome: 'invalid_response' })
+      );
+    }
+
+    const malformedMaxSeq = await run({
+      token: 't',
+      workloads: ['fly-app'],
+      fetcher: (async (_input: string, init?: RequestInit) => {
+        const body: unknown = JSON.parse(typeof init?.body === 'string' ? init.body : '{}');
+        const apl =
+          typeof body === 'object' && body !== null && 'apl' in body ? String(body.apl) : '';
+        if (apl.includes('axiom_max_seq')) return new Response('{}', { status: 200 });
+        return clean('', init);
+      }) as never,
+    });
+    expect(malformedMaxSeq.result).toEqual({ ok: false, reason: 'axiom_unavailable' });
+    expect(malformedMaxSeq.logs).toContainEqual(
+      expect.objectContaining({ stage: 'axiom_max_seq', outcome: 'invalid_response' })
+    );
+
+    const stale = await run({
+      token: 't',
+      fetcher: fetcherFor(0, NOW - 16 * 60_000) as never,
+    });
+    expect(stale.logs).toContainEqual(
+      expect.objectContaining({ stage: 'watermark', outcome: 'stale_watermark' })
+    );
+
+    const signals = await run({
+      token: 't',
+      fetcher: fetcherFor(0, NOW - 60_000, 1) as never,
+    });
+    expect(signals.logs).toContainEqual(
+      expect.objectContaining({ stage: 'relay_signals', outcome: 'signals_present' })
+    );
+
+    const sweep = await run({
+      token: 't',
+      fetcher: fetcherFor(0, NOW - 60_000, 0, 0) as never,
+    });
+    expect(sweep.logs).toContainEqual(
+      expect.objectContaining({ stage: 'relay_sweep', outcome: 'unclean_sweep' })
+    );
+  });
+
+  it('logs structured RPC failure attribution for BundleDO and RefresherDO delete-gate callbacks', async () => {
+    const { privateKey, publicKey } = await generateKeyPair('EdDSA', {
+      crv: 'Ed25519',
+      extractable: true,
+    });
+    const exported = await exportJWK(publicKey);
+    const kid = 'sts-delete-gate-logging-1';
+    const workloadJwk = PublicTokenJwkSchema.parse({ ...exported, kid, alg: 'EdDSA', use: 'sig' });
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const workloadToken = await new SignJWT({
+      iss: config.issuer,
+      aud: STS_SECRET_CRUD.audience,
+      sub: 'service:web',
+      client_id: 'web',
+      req: 'web',
+      scope: STS_SECRET_CRUD.scope,
+      env: config.environment,
+      iat: nowSeconds,
+      exp: nowSeconds + 120,
+      jti: 'delete-gate-logging',
+    })
+      .setProtectedHeader({ alg: 'EdDSA', typ: ACCESS_TOKEN_TYPE, kid })
+      .sign(privateKey);
+
+    const actualServe = await vi.importActual<typeof SecretCrudServeModule>(
+      '../../src/secret-crud/serve'
+    );
+    const actualStubs = await vi.importActual<typeof DosStubsModule>('../../src/dos/stubs');
+    const actualStaffToken = await vi.importActual<typeof StaffTokenModule>(
+      '../../src/secret-crud/staff-token'
+    );
+    vi.doMock('../../src/secret-crud/serve', () => ({
+      ...actualServe,
+      serveSecretCrud: async (
+        _path: unknown,
+        _body: unknown,
+        _staff: unknown,
+        deps: {
+          knownWorkloads: () => Promise<unknown>;
+          deliveryTail: (...args: unknown[]) => Promise<unknown>;
+        }
+      ) => {
+        await deps.knownWorkloads();
+        await deps.deliveryTail('fly-app', 'KEY', 1, true);
+        return { status: 'unavailable', retryAfterSeconds: 30 };
+      },
+    }));
+    vi.doMock('../../src/secret-crud/staff-token', () => ({
+      ...actualStaffToken,
+      verifyUtsStaffToken: async () => ({ ok: true, staff: { sub: 'staff-logging' } }),
+    }));
+    vi.doMock('../../src/dos/capability-auth', () => ({
+      mintDoCapability: async () => 'capability',
+    }));
+    vi.doMock('../../src/dos/stubs', () => ({
+      ...actualStubs,
+      getSecretCrudStub: () => ({}),
+      getBundleStub: () => ({
+        secretCrudDeliveryTail: async () => {
+          throw new RangeError('bundle secret detail');
+        },
+      }),
+      getRefresherStub: () => ({
+        knownWorkloads: async () => {
+          throw new TypeError('refresher secret detail');
+        },
+      }),
+    }));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const staffAuthorization = ['Bearer', 'staff-token'].join(' ');
+    try {
+      const moduleSpecifier = '../../src/secret-crud/http?delete-gate-logging';
+      const { handleSecretCrudRequest: mockedHandleSecretCrudRequest } = (await import(
+        /* @vite-ignore */ moduleSpecifier
+      )) as typeof SecretCrudHttpModule;
+      const response = await mockedHandleSecretCrudRequest({
+        request: new Request(`${config.issuer}${STS_SECRET_CRUD_LIST_METADATA_PATH}`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${workloadToken}`,
+            'x-uts-staff-authorization': staffAuthorization,
+          },
+          body: '{}',
+        }),
+        env,
+        config,
+        policies: loadPolicies({}),
+        loadTokenJwks: async () => [workloadJwk],
+        readBody: async () => ({ status: 'ok', text: '{}' }),
+        waitUntil: () => undefined,
+      });
+      expect(response.status).toBe(503);
+      const logs = warn.mock.calls.map(call => call[1] as Record<string, unknown>);
+      expect(logs).toContainEqual(
+        expect.objectContaining({
+          dependency: 'bundle_do',
+          stage: 'delivery_tail',
+          outcome: 'rpc_failed',
+          workload: 'fly-app',
+          reason: 'RangeError',
+          stsEnvironment: config.environment,
+        })
+      );
+      expect(logs).toContainEqual(
+        expect.objectContaining({
+          dependency: 'refresher_do',
+          stage: 'known_workloads',
+          outcome: 'rpc_failed',
+          reason: 'TypeError',
+          stsEnvironment: config.environment,
+        })
+      );
+      const known = logs.find(entry => entry.stage === 'known_workloads');
+      expect(known).not.toHaveProperty('workload');
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('secret detail');
+    } finally {
+      warn.mockRestore();
+      vi.doUnmock('../../src/secret-crud/serve');
+      vi.doUnmock('../../src/secret-crud/staff-token');
+      vi.doUnmock('../../src/dos/capability-auth');
+      vi.doUnmock('../../src/dos/stubs');
+    }
+  });
 });
 
 describe('UTS staff token verification', () => {
@@ -1553,9 +1880,9 @@ describe('UTS staff token verification', () => {
       client_id: 'kilo-web',
       iat: now,
       exp: now + 300,
-      jti: 'jti-1',
+      jti: '00000000-0000-4000-8000-000000000001',
       scope: STS_SECRET_CRUD.scope,
-      sid: 'session-1',
+      sid: '00000000-0000-4000-8000-000000000002',
       env: 'production',
       auth_time: now - 60,
       amr: ['passkey'],
@@ -1580,8 +1907,8 @@ describe('UTS staff token verification', () => {
     const verified = await verify(token, sources);
     if (!verified.ok) throw new Error('staff token refused');
     expect(verified.staff.sub).toBe('admin-1');
-    expect(verified.staff.jti).toBe('jti-1');
-    expect(verified.staff.sid).toBe('session-1');
+    expect(verified.staff.jti).toBe('00000000-0000-4000-8000-000000000001');
+    expect(verified.staff.sid).toBe('00000000-0000-4000-8000-000000000002');
     expect(approverRefusal(verified.staff, ['admin-1', 'admin-2'], nowSeconds)).toBeNull();
     expect(approverRefusal(verified.staff, ['admin-2'], nowSeconds)).toBe('not_super_admin');
     const stale: StaffIdentity = { ...verified.staff, authTimeSeconds: nowSeconds - 11 * 60 };
@@ -1670,6 +1997,14 @@ describe('UTS staff token verification', () => {
       kind: 'rejected',
     });
 
+    for (const malformed of [{ jti: 'jti-1' }, { sid: 'session-1' }]) {
+      const token = await signToken(sources.tokenSigner, staffClaims(malformed));
+      await expect(verify(token, sources)).resolves.toEqual({
+        ok: false,
+        kind: 'rejected',
+      });
+    }
+
     for (const decision_binding of [
       { action: 'secret_crud_approve', request_id: 'not-a-uuid', nonce: 'n'.repeat(43) },
       { action: 'secret_crud_approve', request_id: requestId, nonce: 'n'.repeat(31) },
@@ -1718,7 +2053,10 @@ describe('UTS staff token verification', () => {
   });
 
   it.each<[string, (sources: Sources, iat: number) => void]>([
-    ['a revoked session', sources => sources.feed.list.revokedSids.add('session-1')],
+    [
+      'a revoked session',
+      sources => sources.feed.list.revokedSids.add('00000000-0000-4000-8000-000000000002'),
+    ],
     [
       'a subject revoked at the token issue time',
       (sources, iat) => sources.feed.list.revokedBefore.set('admin-1', iat),
@@ -2757,6 +3095,60 @@ describe('secret-crud serve flow', () => {
     // fly-app no longer declares the key, yet its own tail is still proven — over the
     // fixed 24 h local window, not Axiom's aggregate watermark.
     expect(tails).toEqual([{ workload: 'fly-app', sinceMs: NOW - 24 * 60 * 60 * 1000 }]);
+  });
+
+  it('blocks deletion after the private drift policy retires if its bundle recently read a bouncer key', async () => {
+    const folder = '/ci/ci-infra-bouncer-drift';
+    const reader = 'ci-infra-private-drift';
+    const key = 'BOUNCER_INFRA_STRIPE_KEY';
+    const d = deps([entry(folder, key, 'stale-value')]);
+    d.axiomToken = 't';
+    if (!d.client) throw new Error('missing CRUD client');
+    const deleted = vi.spyOn(d.client, 'deleteSecretForCrud');
+    await resetBundleObject(getBundleStub(env, config, reader));
+    const stub = getBundleStub(env, config, reader);
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        'INSERT INTO audit_event (event, created_at) VALUES (?, ?)',
+        JSON.stringify({
+          type: BUNDLE_DELIVERED_EVENT_TYPE,
+          data: { attributes: { workload: reader, secrets: [`${key}:1`], sources: ['own'] } },
+        }),
+        NOW
+      );
+    });
+    await runInDurableObject(stub, (_instance, state) => state.abort('test restart')).catch(
+      () => undefined
+    );
+    d.deliveryTail = async (workload, name, sinceMs, ownFolderOnly) =>
+      await getBundleStub(env, config, workload).secretCrudDeliveryTail(
+        name,
+        sinceMs,
+        ownFolderOnly
+      );
+    stubAxiomOk();
+    const queries = vi.spyOn(globalThis, 'fetch');
+    try {
+      const requestId = await approvedDelete(d, folder, key);
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+          { requestId },
+          staff('requester-delete'),
+          d
+        )
+      ).resolves.toEqual({ status: 'refused', reason: 'recent_reads_in_axiom' });
+      expect(deleted).not.toHaveBeenCalled();
+      expect(queries).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          body: expect.stringContaining(`in ('ci-infra-bouncer-drift', '${reader}')`),
+        })
+      );
+    } finally {
+      queries.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('a /shared delete also proves tails of workloads whose policies were removed', async () => {
@@ -4222,6 +4614,9 @@ describe('secret-crud serve flow', () => {
       ['bearer\tworkload-token', 'Bearer staff-token'],
       ['Bearer workload-token', 'Bearer\tstaff-token'],
       ['Bearer \tworkload-token', 'Bearer staff-token'],
+      ['Bearer workload!token', 'Bearer staff-token'],
+      ['Bearer workload-token', 'Bearer staff:token'],
+      ['Bearer =', 'Bearer staff-token'],
     ];
     for (const [authorization, staffAuthorization] of malformed) {
       let loads = 0;
@@ -4368,8 +4763,8 @@ describe('secret-crud serve flow', () => {
       sub: 'requester-serve',
       client_id: 'kilo-web',
       scope: STS_SECRET_CRUD.scope,
-      sid: 'http-session-1',
-      jti: 'http-staff-1',
+      sid: '00000000-0000-4000-8000-000000000003',
+      jti: '00000000-0000-4000-8000-000000000004',
       iat: nowSeconds,
       exp: nowSeconds + 300,
       env: config.environment,
@@ -4447,8 +4842,8 @@ describe('secret-crud serve flow', () => {
       sub: 'admin-1',
       client_id: 'kilo-web',
       scope: 'sts:secret-crud.approve',
-      sid: 'http-session-stale',
-      jti: 'http-staff-stale',
+      sid: '00000000-0000-4000-8000-000000000005',
+      jti: '00000000-0000-4000-8000-000000000006',
       iat: nowSeconds,
       exp: nowSeconds + 300,
       env: config.environment,
@@ -4486,6 +4881,287 @@ describe('secret-crud serve flow', () => {
       `Bearer error="insufficient_user_authentication", error_description="approver passkey step-up required", acr_values="urn:kilocode:acr:aal2", max_age="600", resource_metadata="${config.issuer}/.well-known/oauth-protected-resource"`
     );
     expect(await staleResponse.json()).toEqual({ status: 'refused', reason: 'step_up_stale' });
+  });
+
+  it('crud client cache validates full manager config and signer context', async () => {
+    const created: Array<{
+      manager: ManagerConfig;
+      signer: () => Promise<string>;
+      sharePendingLogin: boolean | undefined;
+    }> = [];
+    const signed: Array<{
+      env: Record<string, unknown>;
+      config: { environment: string; jurisdiction: string };
+      principal: string;
+    }> = [];
+    vi.doMock('../../src/infisical/client', () => ({
+      InfisicalClient: class {
+        constructor(
+          manager: ManagerConfig,
+          signer: () => Promise<string>,
+          options: { sharePendingLogin?: boolean } = {}
+        ) {
+          created.push({ manager, signer, sharePendingLogin: options.sharePendingLogin });
+        }
+      },
+    }));
+    vi.doMock('../../src/infisical/sign-manager-assertion', () => ({
+      signManagerAssertion: async (
+        signerEnv: Record<string, unknown>,
+        signerConfig: { environment: string; jurisdiction: string },
+        principal: string
+      ) => {
+        signed.push({ env: { ...signerEnv }, config: { ...signerConfig }, principal });
+        return 'signed-assertion';
+      },
+    }));
+    vi.doMock('../../src/secret-crud/staff-token', () => ({
+      verifyUtsStaffToken: async () => ({
+        ok: true,
+        staff: {
+          sub: 'requester-serve',
+          jti: 'crud-cache-jti',
+          sid: 'crud-cache-sid',
+          scope: STS_SECRET_CRUD.scope,
+          authTimeSeconds: 0,
+          amr: ['passkey'],
+        },
+      }),
+    }));
+    vi.doMock('../../src/secret-crud/serve', () => ({
+      secretCrudAttemptedAction: () => 'list_metadata',
+      secretCrudTargetEnvironment: () => 'production',
+      serveSecretCrud: async () => ({ status: 'ok' }),
+    }));
+    vi.doMock('../../src/dos/stubs', () => ({
+      bundleObjectName: () => 'bundle',
+      getBundleStub: () => ({}),
+      getRefresherStub: () => ({}),
+      getSecretCrudStub: () => ({}),
+      secretCrudObjectName: () => 'secret-crud:test',
+    }));
+    try {
+      const moduleSpecifier = '../../src/secret-crud/http?crud-client-cache';
+      const { handleSecretCrudRequest: freshHandleSecretCrudRequest } = (await import(
+        /* @vite-ignore */ moduleSpecifier
+      )) as typeof SecretCrudHttpModule;
+      const { privateKey, publicKey } = await generateKeyPair('EdDSA', {
+        crv: 'Ed25519',
+        extractable: true,
+      });
+      const exported = await exportJWK(publicKey);
+      if (exported.x === undefined) throw new Error('workload key has no x');
+      const workloadJwk = PublicTokenJwkSchema.parse({
+        ...exported,
+        kid: 'sts-http-crud-cache-1',
+        alg: 'EdDSA',
+        use: 'sig',
+      });
+      const baseManager = config.crud;
+      if (baseManager === null) throw new Error('expected a crud manager config');
+      const baseEnv: Env = {
+        ...env,
+        STS_DO_CAPABILITY_KEY: 'synthetic-capability-key-a',
+        STS_DO_CAPABILITY_KEY_PREVIOUS: 'synthetic-capability-key-previous-a',
+      };
+      const baseConfig: StsConfig = {
+        ...config,
+        devCrud: null,
+        crud: { ...baseManager, login: { ...baseManager.login } },
+      };
+      const call = async (requestEnv: Env, requestConfig: StsConfig) => {
+        const nowSeconds = Math.floor(Date.now() / 1000);
+        const workloadToken = await new SignJWT({
+          iss: requestConfig.issuer,
+          aud: STS_SECRET_CRUD.audience,
+          sub: 'service:web',
+          client_id: 'web',
+          req: 'web',
+          scope: STS_SECRET_CRUD.scope,
+          env: requestConfig.environment,
+          iat: nowSeconds,
+          exp: nowSeconds + 120,
+          jti: 'crud-client-cache',
+        })
+          .setProtectedHeader({ alg: 'EdDSA', typ: ACCESS_TOKEN_TYPE, kid: workloadJwk.kid })
+          .sign(privateKey);
+        const response = await freshHandleSecretCrudRequest({
+          request: new Request(`${requestConfig.issuer}${STS_SECRET_CRUD_LIST_METADATA_PATH}`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              authorization: `Bearer ${workloadToken}`,
+              'x-uts-staff-authorization': 'Bearer staff-token',
+            },
+            body: '{}',
+          }),
+          env: requestEnv,
+          config: requestConfig,
+          policies: loadPolicies({}),
+          loadTokenJwks: async () => [workloadJwk],
+          readBody: async () => ({ status: 'ok', text: '{}' }),
+          waitUntil: () => undefined,
+        });
+        expect(response.status).toBe(200);
+      };
+
+      await call(baseEnv, baseConfig);
+      expect(created).toHaveLength(1);
+      expect(created[0]?.sharePendingLogin).toBe(false);
+      expect(created[0]?.manager).toEqual(baseManager);
+      expect(created[0]?.manager).not.toBe(baseConfig.crud);
+      expect(created[0]?.manager.login).not.toBe(baseConfig.crud?.login);
+      await call(baseEnv, baseConfig);
+      expect(created).toHaveLength(1);
+
+      const managerVariants: Array<{ label: string; patch: (manager: ManagerConfig) => void }> = [
+        {
+          label: 'baseUrl',
+          patch: manager => {
+            manager.baseUrl = `${manager.baseUrl}/drift`;
+          },
+        },
+        {
+          label: 'projectId',
+          patch: manager => {
+            manager.projectId = `${manager.projectId}-drift`;
+          },
+        },
+        {
+          label: 'environmentSlug',
+          patch: manager => {
+            manager.environmentSlug = `${manager.environmentSlug}-drift`;
+          },
+        },
+        {
+          label: 'identityId',
+          patch: manager => {
+            manager.identityId = `${manager.identityId}-drift`;
+          },
+        },
+        {
+          label: 'login.issuer',
+          patch: manager => {
+            manager.login.issuer = `${manager.login.issuer}/drift`;
+          },
+        },
+        {
+          label: 'login.subject',
+          patch: manager => {
+            manager.login.subject = `${manager.login.subject}-drift`;
+          },
+        },
+        {
+          label: 'login.audience',
+          patch: manager => {
+            manager.login.audience = `${manager.login.audience}-drift`;
+          },
+        },
+      ];
+      for (const variant of managerVariants) {
+        await call(baseEnv, baseConfig);
+        const before = created.length;
+        const driftedManager: ManagerConfig = {
+          ...baseManager,
+          login: { ...baseManager.login },
+        };
+        variant.patch(driftedManager);
+        const driftedConfig: StsConfig = { ...baseConfig, crud: driftedManager };
+        await call(baseEnv, driftedConfig);
+        expect(created).toHaveLength(before + 1);
+        expect(created.at(-1)?.manager).toEqual(driftedManager);
+        await call(baseEnv, driftedConfig);
+        expect(created).toHaveLength(before + 1);
+      }
+
+      const toggledEnvironment = config.environment === 'production' ? 'development' : 'production';
+      const signerVariants: Array<{ label: string; env: Env; config: StsConfig }> = [
+        {
+          label: 'config.environment',
+          env: baseEnv,
+          config: { ...baseConfig, environment: toggledEnvironment },
+        },
+        {
+          label: 'config.jurisdiction',
+          env: baseEnv,
+          config: {
+            ...baseConfig,
+            jurisdiction: baseConfig.jurisdiction === 'eu' ? 'none' : 'eu',
+          },
+        },
+        {
+          label: 'env.STS_ENVIRONMENT',
+          env: { ...baseEnv, STS_ENVIRONMENT: toggledEnvironment },
+          config: baseConfig,
+        },
+        {
+          label: 'env.STS_ISSUER',
+          env: { ...baseEnv, STS_ISSUER: 'https://sts-drift.invalid' },
+          config: baseConfig,
+        },
+        {
+          label: 'env.STS_DO_CAPABILITY_KEY',
+          env: { ...baseEnv, STS_DO_CAPABILITY_KEY: 'synthetic-capability-key-b' },
+          config: baseConfig,
+        },
+        {
+          label: 'env.STS_DO_CAPABILITY_KEY_PREVIOUS',
+          env: { ...baseEnv, STS_DO_CAPABILITY_KEY_PREVIOUS: 'synthetic-key-previous-b' },
+          config: baseConfig,
+        },
+      ];
+      for (const variant of signerVariants) {
+        await call(baseEnv, baseConfig);
+        const before = created.length;
+        await call(variant.env, variant.config);
+        expect(created).toHaveLength(before + 1);
+        await call(variant.env, variant.config);
+        expect(created).toHaveLength(before + 1);
+      }
+
+      const mutableEnv: Env = { ...baseEnv };
+      const mutableConfig: StsConfig = {
+        ...baseConfig,
+        crud: {
+          ...baseManager,
+          login: { ...baseManager.login },
+        },
+      };
+      await call(mutableEnv, mutableConfig);
+      const cachedClient = created.at(-1);
+      if (cachedClient === undefined) throw new Error('expected a created client');
+      const snapshotManager = cachedClient.manager;
+      const originalSubject = mutableConfig.crud?.login.subject;
+      const originalJurisdiction = mutableConfig.jurisdiction;
+      if (mutableConfig.crud !== null) {
+        mutableConfig.crud.baseUrl = `${mutableConfig.crud.baseUrl}/mutated`;
+        mutableConfig.crud.login.subject = 'mutated-subject';
+      }
+      mutableConfig.jurisdiction = originalJurisdiction === 'eu' ? 'none' : 'eu';
+      mutableEnv.STS_ENVIRONMENT = toggledEnvironment;
+      expect(snapshotManager.baseUrl).toBe(baseManager.baseUrl);
+      expect(snapshotManager.login.subject).toBe(originalSubject);
+      await cachedClient.signer();
+      expect(signed.at(-1)).toEqual({
+        env: expect.objectContaining({
+          STS_ENVIRONMENT: baseEnv.STS_ENVIRONMENT,
+          STS_ISSUER: baseEnv.STS_ISSUER,
+          STS_DO_CAPABILITY_KEY: baseEnv.STS_DO_CAPABILITY_KEY,
+          STS_DO_CAPABILITY_KEY_PREVIOUS: baseEnv.STS_DO_CAPABILITY_KEY_PREVIOUS,
+        }),
+        config: expect.objectContaining({
+          environment: baseConfig.environment,
+          jurisdiction: originalJurisdiction,
+        }),
+        principal: 'crud',
+      });
+    } finally {
+      vi.doUnmock('../../src/infisical/client');
+      vi.doUnmock('../../src/infisical/sign-manager-assertion');
+      vi.doUnmock('../../src/secret-crud/staff-token');
+      vi.doUnmock('../../src/secret-crud/serve');
+      vi.doUnmock('../../src/dos/stubs');
+    }
   });
 
   it('enforces the RFC 9068 at+jwt typ header on workload tokens before reading the body', async () => {
@@ -6539,17 +7215,45 @@ describe('secret-crud serve flow', () => {
     { action: 'executed', outcome: 'success' },
     { action: 'denied', outcome: 'denied', actorKind: 'system' },
     { action: 'denied', outcome: 'success' },
+    { action: 'toString', outcome: 'denied' },
+    { action: '__proto__', outcome: 'denied' },
   ] as const)('review regression: Worker audit rejects $action/$outcome', async record => {
     const stub = getSecretCrudStub(env, config);
     await runInDurableObject(stub, async instance => {
       await expect(
         instance.recordAudit({
           ...record,
+          action: record.action as unknown as SecretCrudAuditAction,
           actorSub: 'requester-serve',
           targetEnvironment: 'production',
         })
       ).rejects.toThrow('invalid Worker secret-crud audit record');
     });
+  });
+
+  it('classifies secret-CRUD OCSF activity from canonical metadata and operation precedence', () => {
+    const activityFor = (action: SecretCrudAuditAction, operation?: string) =>
+      secretCrudEvent('production', {
+        action,
+        actorSub: 'requester-serve',
+        outcome: 'success',
+        operation,
+        targetEnvironment: 'production',
+      }).data.activityId;
+    expect(activityFor('dev_read', 'delete')).toBe(OCSF_API_ACTIVITY.read);
+    expect(activityFor('metadata_listed', 'update')).toBe(OCSF_API_ACTIVITY.read);
+    expect(activityFor('dev_delete', 'create')).toBe(OCSF_API_ACTIVITY.delete);
+    expect(activityFor('dev_delete_failed', 'update')).toBe(OCSF_API_ACTIVITY.delete);
+    expect(activityFor('request_created')).toBe(OCSF_API_ACTIVITY.create);
+    expect(activityFor('request_created', 'delete')).toBe(OCSF_API_ACTIVITY.delete);
+    expect(activityFor('request_created', 'update')).toBe(OCSF_API_ACTIVITY.create);
+    expect(activityFor('dev_write')).toBe(OCSF_API_ACTIVITY.update);
+    expect(activityFor('dev_write_attempted', 'delete')).toBe(OCSF_API_ACTIVITY.delete);
+    expect(activityFor('dev_write_attempted', 'create')).toBe(OCSF_API_ACTIVITY.create);
+    expect(activityFor('approved')).toBe(OCSF_API_ACTIVITY.other);
+    expect(activityFor('approved', 'delete')).toBe(OCSF_API_ACTIVITY.delete);
+    expect(activityFor('denied', 'create')).toBe(OCSF_API_ACTIVITY.create);
+    expect(activityFor('denied', 'update')).toBe(OCSF_API_ACTIVITY.update);
   });
 
   it('stale config: a request list from a pre-update Worker cannot return success', async () => {

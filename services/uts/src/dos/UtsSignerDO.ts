@@ -322,7 +322,11 @@ export class UtsSignerDO extends DurableObject<Env> {
    * refused object answers `misconfigured`; a rejected token answers `refused: unauthorized`; an
    * unavailable auth gate answers `unavailable`. A verified caller gets `null` and proceeds.
    */
-  async #authorize(method: string, auth?: string): Promise<GateFailure | null> {
+  async #authorize(
+    method: string,
+    auth?: string,
+    deadlineAt?: number
+  ): Promise<GateFailure | null> {
     const phase = this.#phase.status === 'unloaded' ? await this.#ensureLoaded() : this.#phase;
     if (phase.status === 'unloaded') return { status: 'unavailable' };
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
@@ -335,7 +339,9 @@ export class UtsSignerDO extends DurableObject<Env> {
         method,
         object: signerRpcIdentity(this.#config, phase.state.signer),
       },
-      auth
+      auth,
+      Date.now(),
+      deadlineAt
     );
     if (gate.mode === 'verified') return null;
     if (gate.mode === 'refused') return { status: 'refused', reason: 'unauthorized' };
@@ -347,8 +353,11 @@ export class UtsSignerDO extends DurableObject<Env> {
    * key-set shard of an earlier release asks without it during a deploy, and would store keys that
    * its schema refuses.
    */
-  async publicKeys(auth?: string, options?: { oidcAlgs?: boolean }): Promise<PublicKeysResult> {
-    const denied = await this.#authorize('publicKeys', auth);
+  async publicKeys(
+    auth?: string,
+    options?: { oidcAlgs?: boolean; deadlineAt?: number }
+  ): Promise<PublicKeysResult> {
+    const denied = await this.#authorize('publicKeys', auth, options?.deadlineAt);
     if (denied !== null) return denied;
     // Key-set reads also repair a missing alarm, at most once per minute: a confirmed future
     // alarm answers from the cached time, and a due transition still applies inside `#current`.

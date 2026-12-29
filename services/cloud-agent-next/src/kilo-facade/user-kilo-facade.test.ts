@@ -46,6 +46,7 @@ import type { SandboxSessionV2 } from '../control-plane/session/session-do.js';
 import {
   GLOBAL_NATIVE_REFRESH_INTERVAL_MS,
   handleKiloFacadeRequest,
+  KILO_FACADE_USER_ID_HEADER,
   publicCloudAgentDirectory,
   MAX_PUBLIC_SUBSCRIBERS,
   UserKiloFacade,
@@ -53,6 +54,7 @@ import {
 } from './user-kilo-facade';
 import type { NativeEventTail, NativeTailOpenResult, NativeTailSink } from './native-event-tail.js';
 import { pendingQueueFullAdmissionFailure } from '../session/queue-message.js';
+import { currentTraceContext } from '../trace.js';
 
 function nativeTailDouble(
   options: { run?: (sink: NativeTailSink) => Promise<void> } = {}
@@ -577,6 +579,31 @@ describe('handleKiloFacadeRequest', () => {
       expect(response.status).toBe(501);
       await expect(response.json()).resolves.toMatchObject({ error: 'KILO_ROUTE_UNSUPPORTED' });
     }
+  });
+
+  it('extracts request trace headers into the ambient context for facade work', async () => {
+    const traceparent = `00-${'4'.repeat(32)}-${'5'.repeat(16)}-01`;
+    const tracestate = 'kilo=test';
+    const env = envStub();
+    const seen: unknown[] = [];
+    vi.mocked(env.SESSION_INGEST.listCloudAgentRootSessions).mockImplementation(async () => {
+      seen.push(currentTraceContext());
+      return { items: [], nextCursor: null };
+    });
+    const facade = new UserKiloFacade({} as DurableObjectState, env);
+
+    const response = await facade.fetch(
+      new Request('http://worker.test/kilo/session', {
+        headers: {
+          [KILO_FACADE_USER_ID_HEADER]: 'usr_1',
+          traceparent,
+          tracestate,
+        },
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(seen).toEqual([{ traceparent, tracestate, traceId: '4'.repeat(32) }]);
   });
 
   it('lists mapped Cloud Agent roots without requiring private SDK snapshots', async () => {

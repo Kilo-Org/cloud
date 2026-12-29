@@ -548,7 +548,7 @@ export class AuditLog {
   }
 
   /** Highest sequence this producer ever emitted (0 when it never has). */
-  private producerHighSeq(): number {
+  producerHighSeq(): number {
     return this.#seedLatestSeq();
   }
 

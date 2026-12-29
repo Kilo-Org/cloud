@@ -22,7 +22,14 @@ import { SortableButton } from '@/app/admin/components/SortableButton';
 import { useAdminCreditManagementPermission } from '@/app/admin/useAdminCreditManagementPermission';
 import { CreditManagementAccessOverlay } from '@/app/admin/components/CreditManagementAccessOverlay';
 import { useTRPC } from '@/lib/trpc/utils';
+import type { CreditCampaign } from '@kilocode/db/schema';
 import CampaignForm, { type CampaignFormValues } from './CampaignForm';
+
+type CampaignListRow = CreditCampaign & {
+  redemption_count: number;
+  total_dollars: number;
+  last_redemption_at: string | null;
+};
 
 type SortField =
   | 'slug'
@@ -105,13 +112,51 @@ export default function CreditCampaignsPage() {
     });
   }, [campaigns, sortConfig]);
 
-  const invalidateList = () => queryClient.invalidateQueries({ queryKey: listOptions.queryKey });
+  // Mutations return the authoritative row (PostgreSQL `RETURNING *`), and
+  // none of them change redemption stats, so patch the cached entries instead
+  // of invalidating the list. Invalidating forced a full list refetch plus the
+  // `credit_transactions` GROUP BY stats aggregation on every write.
+  const patchListOnCreate = (created: CreditCampaign) => {
+    queryClient.setQueryData<CampaignListRow[]>(listOptions.queryKey, previous => {
+      if (!previous) return previous;
+      const index = previous.findIndex(c => c.id === created.id);
+      if (index === -1) {
+        return [
+          {
+            ...created,
+            redemption_count: 0,
+            total_dollars: 0,
+            last_redemption_at: null,
+          },
+          ...previous,
+        ];
+      }
+      return previous.map((row, i) => (i === index ? { ...row, ...created } : row));
+    });
+  };
+
+  const patchListOnUpdate = (updated: CreditCampaign) => {
+    queryClient.setQueryData<CampaignListRow[]>(listOptions.queryKey, previous => {
+      if (!previous) return previous;
+      const index = previous.findIndex(c => c.id === updated.id);
+      if (index === -1) return previous;
+      const next = [...previous];
+      next[index] = { ...next[index], ...updated };
+      return next;
+    });
+    // Only refresh the detail entry if it is already cached; avoid seeding an
+    // uncached entry. Default staleTime still refetches on edit entry.
+    queryClient.setQueryData<CreditCampaign>(
+      trpc.admin.creditCampaigns.get.queryKey({ id: updated.id }),
+      previous => (previous ? updated : previous)
+    );
+  };
 
   const createMutation = useMutation(
     trpc.admin.creditCampaigns.create.mutationOptions({
-      onSuccess: () => {
+      onSuccess: created => {
         toast.success('Campaign created');
-        void invalidateList();
+        patchListOnCreate(created);
         setMode({ kind: 'list' });
       },
       onError: err => toast.error(err.message || 'Failed to create campaign'),
@@ -119,9 +164,9 @@ export default function CreditCampaignsPage() {
   );
   const updateMutation = useMutation(
     trpc.admin.creditCampaigns.update.mutationOptions({
-      onSuccess: () => {
+      onSuccess: updated => {
         toast.success('Campaign updated');
-        void invalidateList();
+        patchListOnUpdate(updated);
         setMode({ kind: 'list' });
       },
       onError: err => toast.error(err.message || 'Failed to update campaign'),
@@ -134,8 +179,8 @@ export default function CreditCampaignsPage() {
   const [togglingId, setTogglingId] = useState<number | null>(null);
   const setActiveMutation = useMutation(
     trpc.admin.creditCampaigns.setActive.mutationOptions({
-      onSuccess: () => {
-        void invalidateList();
+      onSuccess: updated => {
+        patchListOnUpdate(updated);
       },
       onError: err => toast.error(err.message || 'Failed to toggle campaign'),
       onSettled: () => setTogglingId(null),

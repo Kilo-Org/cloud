@@ -1,6 +1,7 @@
 import { cli_sessions_v2, organization_memberships } from '@kilocode/db/schema';
 import { WORKSPACE_STOP_RETRY_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { logger } from '../logger.js';
+import { parseTraceContext, runWithTraceContext } from '../trace.js';
 import {
   cloudAgentWorktreeIdSchema,
   MAX_KILO_SDK_MESSAGE_HISTORY_PAGE_SIZE,
@@ -28,6 +29,8 @@ import { sessionIngest } from '../session-ingest-auth.js';
 import type { HostedTenant } from '../hosted-tenant.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
+import { sendSessionDO } from '../session/session-send-rpc.js';
+import { createDOReplayBudget } from '../utils/do-replay-budget.js';
 import { answerWithAdmission, type AnswerAdmissionOutcome } from '../session/answer-admission.js';
 import {
   defaultValidatePromptBalance,
@@ -628,7 +631,13 @@ async function defaultAdmitPrompt(params: {
       error: error instanceof ControlPlaneMessageInputError ? error.detail : 'Invalid message',
     };
   }
-  const result = await getSandboxSessionStub(params.env, params.userId, sessionId).send(payload);
+  const result = await sendSessionDO(
+    params.env,
+    params.userId,
+    sessionId,
+    payload,
+    createDOReplayBudget()
+  );
   if (result.type === 'session-not-found') {
     return { success: false, code: 'NOT_FOUND', error: 'Session not found' };
   }
@@ -1854,17 +1863,19 @@ export class UserKiloFacade extends DurableObject<Env> implements KiloFacadeGlob
     const authToken = request.headers.get(KILO_FACADE_AUTH_TOKEN_HEADER) ?? undefined;
     const tenant = request.headers.get(KILO_FACADE_TENANT_HEADER);
 
-    return handleKiloFacadeRequest({
-      request,
-      env: this.env,
-      ctx: this.ctx,
-      userId,
-      ...(tenant === null
-        ? {}
-        : { tenant: { organizationId: tenant === 'personal' ? null : tenant } }),
-      authToken,
-      deps: { globalEvents: this, reserveEventStream: () => this.reserveEventStream() },
-    });
+    return runWithTraceContext(parseTraceContext(request.headers), () =>
+      handleKiloFacadeRequest({
+        request,
+        env: this.env,
+        ctx: this.ctx,
+        userId,
+        ...(tenant === null
+          ? {}
+          : { tenant: { organizationId: tenant === 'personal' ? null : tenant } }),
+        authToken,
+        deps: { globalEvents: this, reserveEventStream: () => this.reserveEventStream() },
+      })
+    );
   }
 
   /** Counts a stream that is not a subscriber against the same per-user limit. */

@@ -451,6 +451,18 @@
         "loadFailed": "Qindaa'inni kun fe'amuu hin danda'amne.",
         "personalDescriptionEnabled": "Gaaffilee furtuuwwan BYOK kee, walqabsiisa ChatGPT ykn hidhaa Claude tajaajiluu hin danda'an (daangaa danda'inaan, kuutaa ala, ykn dogongoraan) tajaajiloota Kilo mataa isaatiin itti fufanii kiriiditii Kilo keetti kaffalamu.",
         "personalDescriptionDisabled": "Gaaffilee furtuuwwan BYOK kee, walqabsiisa ChatGPT ykn hidhaa Claude tajaajiluu hin danda'an (daangaa danda'inaan, kuutaa ala, ykn dogongoraan) dogongoraan ni kufu. Kiriiditii Kilo kee isaaniif gonkumaa hin oolchu."
+      },
+      "catalogMode": {
+        "title": "ID moodeela kataaloogii Kilo fayyadami",
+        "enableTitle": "Furee {{provider}}'f ID moodeela kataaloogii Kilo fayyadamuu?",
+        "enableMessage": "Fureen kun moodeelota kataaloogii Kilo akka moonshotai/kimi-k2.6 tajaajila, ID moodeela {{prefix}} irraa eegalanis isa waliin hojjechuu dhaabu. Moodeelonni ID kataaloogii hin qabne furee kanaan deebi'anii hin argaman.",
+        "enableConfirm": "ID moodeela kataaloogii fayyadami",
+        "disableTitle": "Furee {{provider}}'f ID moodeela dhiyeessaa fayyadamuu?",
+        "disableMessage": "Fureen kun moodeelota kataaloogii Kilo tajaajiluu dhaaba, bakka sana ID moodeela {{prefix}} irraa eegalan tajaajila.",
+        "disableOrgMessage": "Fureen kun moodeelota kataaloogii Kilo tajaajiluu dhaaba, bakka sana ID moodeela {{prefix}} irraa eegalan tajaajila. Daangaawwan moodeela fi dhiyeessaa dhaabbataa gaaffiiwwan furee kanaan deebi'anii hin ilaallatan.",
+        "disableConfirm": "ID moodeela dhiyeessaa fayyadami",
+        "enabled": "Fureen amma ID moodeela kataaloogii Kilo tajaajila",
+        "disabled": "Fureen amma ID moodeela dhiyeessaa tajaajila"
       }
     },
     "dataExport": {

@@ -17,6 +17,14 @@ export const STALE_AFTER_MS = 2 * REFRESH_INTERVAL_MS;
 export const RETAINED_LAST_GOOD_MAX_MS = 24 * 60 * 60 * 1000;
 
 /**
+ * Most often a conditional (304) revalidation may add a `bundle.delivered` audit row per
+ * ETag: a long-lived client that only ever revalidates stays visible to the secret-CRUD
+ * delete gate's 720 h zero-read proof (which reads those rows) at near-zero audit volume,
+ * instead of leaving only a per-minute counter no gate can see.
+ */
+export const REVALIDATION_AUDIT_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
+/**
  * A stored manager read this young fills an empty bundle object without a new read. One minute
  * above the cadence covers an alarm that runs a little late.
  */
@@ -119,6 +127,13 @@ export const PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 /** A failed audit append refuses the read; the caller retries after this many seconds. */
 export const AUDIT_RETRY_AFTER_SECONDS = 30;
+
+/** A 429 without a readable `Retry-After` still asks STS to wait this long. */
+export const RATE_LIMITED_DEFAULT_WAIT_MS = 60_000;
+
+/** Upper bound on an upstream `Retry-After` hint, in seconds and milliseconds. */
+export const RETRY_AFTER_CAP_SECONDS = 3_600;
+export const RETRY_AFTER_CAP_MS = RETRY_AFTER_CAP_SECONDS * 1_000;
 
 /**
  * Bound on one DenialDO.record RPC, including minting its capability token. A stalled object
@@ -330,19 +345,6 @@ export const KILO_INFRA_GITHUB_APP_PRIVATE_KEY_SECRET = 'KILO_INFRA_GITHUB_APP_P
 export const DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET = 'DB_MIGRATION_ISSUER_APP_PASSWORD';
 export const DB_MIGRATION_ISSUER_UTS_PASSWORD_SECRET = 'DB_MIGRATION_ISSUER_UTS_PASSWORD';
 
-export const MINTING_SECRET_NAMES: readonly string[] = [
-  CLOUDFLARE_MINTING_TOKEN_SECRET,
-  GITHUB_APP_PRIVATE_KEY_SECRET,
-  KWF_READONLY_APP_PRIVATE_KEY_SECRET,
-  KWF_PUBLISHER_APP_PRIVATE_KEY_SECRET,
-  KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY_SECRET,
-  KILO_ENV_SYNC_APP_PRIVATE_KEY_SECRET,
-  KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY_SECRET,
-  KILO_INFRA_GITHUB_APP_PRIVATE_KEY_SECRET,
-  DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET,
-  DB_MIGRATION_ISSUER_UTS_PASSWORD_SECRET,
-];
-
 /**
  * The GitHub Apps STS signs installation tokens for, by the policy's name. `clientId` is the App's
  * public client id and the JWT's `iss`; `owner` and `slug` bind the resolved installation to this
@@ -395,6 +397,13 @@ export const GITHUB_APP_INSTALLATIONS = {
 
 export type GithubAppInstallationConfig =
   (typeof GITHUB_APP_INSTALLATIONS)[keyof typeof GITHUB_APP_INSTALLATIONS];
+
+export const MINTING_SECRET_NAMES: readonly string[] = [
+  CLOUDFLARE_MINTING_TOKEN_SECRET,
+  ...Object.values(GITHUB_APP_INSTALLATIONS).map(installation => installation.privateKeySecret),
+  DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET,
+  DB_MIGRATION_ISSUER_UTS_PASSWORD_SECRET,
+];
 
 /** Bound on one GitHub API request. */
 export const GITHUB_FETCH_TIMEOUT_MS = 8_000;

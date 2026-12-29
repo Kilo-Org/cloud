@@ -451,6 +451,18 @@
         "loadFailed": "Bu sozlamani yuklab bo‘lmadi.",
         "personalDescriptionEnabled": "BYOK kalitlaringiz, ChatGPT ulanishi yoki Claude havolasi bajara olmaydigan so'rovlar (tezlik cheklangan, kvota tugagan yoki ishlamay qolgan) Kilo'ning o'z provayderlarida davom etadi va Kilo kreditlaringizdan yechiladi.",
         "personalDescriptionDisabled": "BYOK kalitlaringiz, ChatGPT ulanishi yoki Claude havolasi bajara olmaydigan so'rovlar (tezlik cheklangan, kvota tugagan yoki ishlamay qolgan) buning o'rniga xato bilan yakunlanadi. Ular uchun Kilo kreditlaringiz hech qachon ishlatilmaydi."
+      },
+      "catalogMode": {
+        "title": "Kilo katalog model IDlaridan foydalanish",
+        "enableTitle": "{{provider}} kaliti uchun Kilo katalog model IDlaridan foydalanilsinmi?",
+        "enableMessage": "Kalit moonshotai/kimi-k2.6 kabi Kilo katalog modellariga xizmat qiladi va {{prefix}} bilan boshlanadigan model IDlari u bilan ishlamaydi. Katalog IDsi bo'lmagan modellar endi bu kalit orqali mavjud bo'lmaydi.",
+        "enableConfirm": "Katalog model IDlaridan foydalanish",
+        "disableTitle": "{{provider}} kaliti uchun provayder model IDlaridan foydalanilsinmi?",
+        "disableMessage": "Kalit Kilo katalog modellariga xizmat qilishni to'xtatadi va buning o'rniga {{prefix}} bilan boshlanadigan model IDlariga xizmat qiladi.",
+        "disableOrgMessage": "Kalit Kilo katalog modellariga xizmat qilishni to'xtatadi va buning o'rniga {{prefix}} bilan boshlanadigan model IDlariga xizmat qiladi. Tashkilotning model va provayder cheklovlari endi bu kalit orqali yuborilgan so'rovlarga tatbiq etilmaydi.",
+        "disableConfirm": "Provayder model IDlaridan foydalanish",
+        "enabled": "Kalit endi Kilo katalog model IDlariga xizmat qiladi",
+        "disabled": "Kalit endi provayder model IDlariga xizmat qiladi"
       }
     },
     "dataExport": {

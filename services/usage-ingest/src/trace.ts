@@ -30,6 +30,10 @@ export type {
 /**
  * Validate and strip an own top-level `trace_context` property from a queued message before
  * strict schema parsing. Any other unknown key stays in place so strict schemas still reject it.
+ *
+ * Tagged envelopes are included: consumers must tolerate `trace_context` on them before
+ * publishers can start adding it, because older consumers leave tagged envelopes untouched and
+ * their strict schema rejects the extra key.
  */
 export function extractQueueTraceContext(body: unknown): {
   body: unknown;

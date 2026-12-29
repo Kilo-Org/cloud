@@ -9,12 +9,7 @@ import { logSafely, queueMetrics } from './diagnostics';
 import { authorizePublish, type PublishAuthFields } from './publish-auth';
 import { errorName, errorResponse, readBoundedJsonBody } from './publish-body';
 import type { Env } from './publish-usage';
-import {
-  parseTraceContext,
-  toQueueTraceCarrier,
-  type QueueTraceCarrier,
-  type TraceContext,
-} from './trace';
+import { parseTraceContext, type TraceContext } from './trace';
 
 type TaggedUsageQueueMessage =
   | EnkryptUsageQueueMessage
@@ -59,11 +54,12 @@ async function enqueueTaggedUsage(
   let response: unknown;
   try {
     const queue = env.USAGE_INGEST_ENKRYPT_QUEUE;
-    const envelope = {
-      ...message,
-      ...toQueueTraceCarrier(trace),
-    } as TaggedUsageQueueMessage & QueueTraceCarrier;
-    response = await queue.send(envelope, { contentType: 'json' });
+    // Tagged envelopes keep the strict `{kind, v, record}` shape. Consumers deployed before
+    // trace propagation leave tagged envelopes untouched, so an added `trace_context` would fail
+    // their strict schema and dead-letter billing records on rollout overlap or rollback. Once the
+    // consumer that strips `trace_context` from tagged envelopes is deployed everywhere, the
+    // producer can start attaching it.
+    response = await queue.send(message, { contentType: 'json' });
   } catch (error) {
     // The send may still have enqueued. The 503 lets the producer resend the same usage id,
     // which the writer for that kind deduplicates.

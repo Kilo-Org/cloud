@@ -55,7 +55,7 @@ describe('/enkrypt-usage ingress specifics', () => {
     );
   });
 
-  it('carries trace context on a traced batch envelope and logs trace_id', async () => {
+  it('logs trace_id on a traced batch without changing the strict envelope', async () => {
     const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
     const traceparent = `00-${traceId}-00f067aa0ba902b7-01`;
     const second = {
@@ -79,7 +79,6 @@ describe('/enkrypt-usage ingress specifics', () => {
         kind: 'enkrypt_usage_batch',
         v: 1,
         record: { records: [enkryptRecord, second] },
-        trace_context: { traceparent, tracestate: 'kilo=test' },
       },
       { contentType: 'json' }
     );

@@ -1,4 +1,4 @@
-import { desc, eq, sql } from 'drizzle-orm';
+import { count, desc, eq, sql } from 'drizzle-orm';
 import * as z from 'zod';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -23,48 +23,73 @@ function normalizeTimestamp(value: string | null): string | null {
 export const adminStripeEarlyFraudWarningsRouter = createTRPCRouter({
   list: adminProcedure.input(EarlyFraudWarningListInputSchema).query(async ({ input }) => {
     const offset = (input.page - 1) * input.limit;
-    const rows = await db
+    const page = db
       .select({
         id: stripe_early_fraud_warning_cases.id,
-        stripeEarlyFraudWarningId: stripe_early_fraud_warning_cases.stripe_early_fraud_warning_id,
-        stripeEventId: stripe_early_fraud_warning_cases.stripe_event_id,
-        stripeChargeId: stripe_early_fraud_warning_cases.stripe_charge_id,
-        stripePaymentIntentId: stripe_early_fraud_warning_cases.stripe_payment_intent_id,
-        stripeCustomerId: stripe_early_fraud_warning_cases.stripe_customer_id,
-        amountMinorUnits: stripe_early_fraud_warning_cases.amount_minor_units,
+        stripe_early_fraud_warning_id:
+          stripe_early_fraud_warning_cases.stripe_early_fraud_warning_id,
+        stripe_event_id: stripe_early_fraud_warning_cases.stripe_event_id,
+        stripe_charge_id: stripe_early_fraud_warning_cases.stripe_charge_id,
+        stripe_payment_intent_id: stripe_early_fraud_warning_cases.stripe_payment_intent_id,
+        stripe_customer_id: stripe_early_fraud_warning_cases.stripe_customer_id,
+        amount_minor_units: stripe_early_fraud_warning_cases.amount_minor_units,
         currency: stripe_early_fraud_warning_cases.currency,
-        ownerClassification: stripe_early_fraud_warning_cases.owner_classification,
+        owner_classification: stripe_early_fraud_warning_cases.owner_classification,
         status: stripe_early_fraud_warning_cases.status,
         reason: stripe_early_fraud_warning_cases.reason,
-        failureContext: stripe_early_fraud_warning_cases.failure_context,
-        warningCreatedAt: stripe_early_fraud_warning_cases.warning_created_at,
-        reviewRequiredAt: stripe_early_fraud_warning_cases.review_required_at,
-        createdAt: stripe_early_fraud_warning_cases.created_at,
-        userId: kilocode_users.id,
-        userEmail: kilocode_users.google_user_email,
-        userName: kilocode_users.google_user_name,
-        organizationId: organizations.id,
-        organizationName: organizations.name,
-        total: sql<number>`count(*) OVER()::int`.as('total'),
+        failure_context: stripe_early_fraud_warning_cases.failure_context,
+        warning_created_at: stripe_early_fraud_warning_cases.warning_created_at,
+        review_required_at: stripe_early_fraud_warning_cases.review_required_at,
+        created_at: stripe_early_fraud_warning_cases.created_at,
+        kilo_user_id: stripe_early_fraud_warning_cases.kilo_user_id,
+        organization_id: stripe_early_fraud_warning_cases.organization_id,
       })
       .from(stripe_early_fraud_warning_cases)
-      .leftJoin(
-        kilocode_users,
-        eq(kilocode_users.id, stripe_early_fraud_warning_cases.kilo_user_id)
-      )
-      .leftJoin(
-        organizations,
-        eq(organizations.id, stripe_early_fraud_warning_cases.organization_id)
-      )
       .orderBy(
         sql`${stripe_early_fraud_warning_cases.warning_created_at} DESC NULLS LAST`,
         desc(stripe_early_fraud_warning_cases.created_at),
         desc(stripe_early_fraud_warning_cases.id)
       )
       .limit(input.limit)
-      .offset(offset);
+      .offset(offset)
+      .as('page');
 
-    const total = rows[0]?.total ?? 0;
+    const [rows, [countRow]] = await Promise.all([
+      db
+        .select({
+          id: page.id,
+          stripeEarlyFraudWarningId: page.stripe_early_fraud_warning_id,
+          stripeEventId: page.stripe_event_id,
+          stripeChargeId: page.stripe_charge_id,
+          stripePaymentIntentId: page.stripe_payment_intent_id,
+          stripeCustomerId: page.stripe_customer_id,
+          amountMinorUnits: page.amount_minor_units,
+          currency: page.currency,
+          ownerClassification: page.owner_classification,
+          status: page.status,
+          reason: page.reason,
+          failureContext: page.failure_context,
+          warningCreatedAt: page.warning_created_at,
+          reviewRequiredAt: page.review_required_at,
+          createdAt: page.created_at,
+          userId: kilocode_users.id,
+          userEmail: kilocode_users.google_user_email,
+          userName: kilocode_users.google_user_name,
+          organizationId: organizations.id,
+          organizationName: organizations.name,
+        })
+        .from(page)
+        .leftJoin(kilocode_users, eq(kilocode_users.id, page.kilo_user_id))
+        .leftJoin(organizations, eq(organizations.id, page.organization_id))
+        .orderBy(
+          sql`${page.warning_created_at} DESC NULLS LAST`,
+          desc(page.created_at),
+          desc(page.id)
+        ),
+      db.select({ total: count() }).from(stripe_early_fraud_warning_cases),
+    ]);
+
+    const total = countRow?.total ?? 0;
     return {
       rows: rows.map(row => ({
         id: row.id,

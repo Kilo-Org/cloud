@@ -1739,6 +1739,13 @@ export const stripe_early_fraud_warning_cases = pgTable(
       table.status,
       table.created_at
     ),
+    index('IDX_stripe_early_fraud_warning_cases_warning_created_order')
+      .on(
+        table.warning_created_at.desc().nullsLast(),
+        table.created_at.desc().nullsFirst(),
+        table.id.desc().nullsFirst()
+      )
+      .concurrently(),
     enumCheck(
       'stripe_early_fraud_warning_cases_owner_classification_check',
       table.owner_classification,
@@ -1895,6 +1902,15 @@ export const stripe_dispute_cases = pgTable(
       table.evidence_due_by,
       table.stripe_created_at
     ),
+    index('IDX_stripe_dispute_cases_status_due_order')
+      .on(
+        table.status,
+        table.evidence_due_by,
+        table.stripe_created_at.desc().nullsFirst(),
+        table.created_at.desc().nullsFirst(),
+        table.id.desc().nullsFirst()
+      )
+      .concurrently(),
     enumCheck(
       'stripe_dispute_cases_owner_classification_check',
       table.owner_classification,

@@ -8,7 +8,12 @@ import {
 } from '@kilocode/db/schema';
 import { RUNTIME_HARNESSES } from '@kilocode/session-ingest-contracts';
 import {
+  CLOUD_AGENT_FAILURE_CODES,
+  CLOUD_AGENT_FAILURE_REASONS,
   CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
+  CLOUD_AGENT_FAILURE_STAGES,
+  CLOUD_AGENT_SESSION_FAILURE_CODES,
+  CLOUD_AGENT_SESSION_FAILURE_STAGES,
   CloudAgentFailureCodeSchema,
   classifyCloudAgentFailure,
   type CloudAgentFailureReason,
@@ -149,11 +154,57 @@ const roleExpression: SQL<OutcomeRole> = sql<OutcomeRole>`case when ${cloud_agen
 
 const responsibilityBucketExpression: SQL<FailureResponsibility> = sql<FailureResponsibility>`case when ${unknownResponsibilityCondition} then 'unknown' else ${cloud_agent_session_runs.failure_responsibility} end`;
 
-const runFailureStageExpression: SQL<string> = sql<string>`coalesce(${cloud_agent_session_runs.failure_stage}, 'unknown')`;
-const runFailureCodeExpression: SQL<string> = sql<string>`coalesce(${cloud_agent_session_runs.failure_code}, 'unclassified')`;
-const runFailureReasonExpression: SQL<string> = sql<string>`coalesce(${cloud_agent_session_runs.failure_reason}, 'unclassified')`;
-const sessionFailureStageExpression: SQL<string> = sql<string>`coalesce(${cloud_agent_sessions.failure_stage}, 'unknown')`;
-const sessionFailureCodeExpression: SQL<string> = sql<string>`coalesce(${cloud_agent_sessions.failure_code}, 'unclassified')`;
+const FAILURE_STAGE_FALLBACK = 'unknown';
+const FAILURE_CODE_FALLBACK = 'unclassified';
+const FAILURE_REASON_FALLBACK: CloudAgentFailureReason = 'unclassified';
+
+const KNOWN_FAILURE_STAGES = new Set<string>(CLOUD_AGENT_FAILURE_STAGES);
+const KNOWN_FAILURE_CODES = new Set<string>(CLOUD_AGENT_FAILURE_CODES);
+const KNOWN_FAILURE_REASONS = new Set<string>(CLOUD_AGENT_FAILURE_REASONS);
+const KNOWN_SESSION_FAILURE_STAGES = new Set<string>(CLOUD_AGENT_SESSION_FAILURE_STAGES);
+const KNOWN_SESSION_FAILURE_CODES = new Set<string>(CLOUD_AGENT_SESSION_FAILURE_CODES);
+
+function bucketedFailureValue<T extends string>(
+  value: string,
+  allowed: ReadonlySet<string>,
+  fallback: T
+): T {
+  return allowed.has(value) ? (value as T) : fallback;
+}
+
+function failureBucketExpression(
+  column: AnyColumn,
+  allowed: readonly string[],
+  fallback: string
+): SQL<string> {
+  return sql<string>`case when ${column} in (${sqlStringList(allowed)}) then ${column} else ${sql.raw(`'${fallback}'`)} end`;
+}
+
+const runFailureStageExpression = failureBucketExpression(
+  cloud_agent_session_runs.failure_stage,
+  CLOUD_AGENT_FAILURE_STAGES,
+  FAILURE_STAGE_FALLBACK
+);
+const runFailureCodeExpression = failureBucketExpression(
+  cloud_agent_session_runs.failure_code,
+  CLOUD_AGENT_FAILURE_CODES,
+  FAILURE_CODE_FALLBACK
+);
+const runFailureReasonExpression = failureBucketExpression(
+  cloud_agent_session_runs.failure_reason,
+  CLOUD_AGENT_FAILURE_REASONS,
+  FAILURE_REASON_FALLBACK
+);
+const sessionFailureStageExpression = failureBucketExpression(
+  cloud_agent_sessions.failure_stage,
+  CLOUD_AGENT_SESSION_FAILURE_STAGES,
+  FAILURE_STAGE_FALLBACK
+);
+const sessionFailureCodeExpression = failureBucketExpression(
+  cloud_agent_sessions.failure_code,
+  CLOUD_AGENT_SESSION_FAILURE_CODES,
+  FAILURE_CODE_FALLBACK
+);
 
 function retainedWindow(
   timeColumn: AnyColumn,
@@ -339,9 +390,13 @@ export function assembleFailureRows(runCounts: RunCountRow[]): AgentFailureRow[]
       productOrigin: row.origin,
       runtimeHarness: row.runtimeHarness,
       responsibility: row.responsibility,
-      stage: row.failureStage,
-      code: row.failureCode,
-      reason: row.failureReason,
+      stage: bucketedFailureValue(row.failureStage, KNOWN_FAILURE_STAGES, FAILURE_STAGE_FALLBACK),
+      code: bucketedFailureValue(row.failureCode, KNOWN_FAILURE_CODES, FAILURE_CODE_FALLBACK),
+      reason: bucketedFailureValue(
+        row.failureReason,
+        KNOWN_FAILURE_REASONS,
+        FAILURE_REASON_FALLBACK
+      ),
       count: row.runCount,
     }))
     .sort((left, right) => {
@@ -392,7 +447,12 @@ export function assembleInterruptionRows(runCounts: RunCountRow[]): AgentInterru
   const rows = new Map<string, AgentInterruptionRow>();
   for (const runCount of runCounts) {
     if (runCount.status !== 'interrupted' || runCount.runCount <= 0) continue;
-    const classified = classifyInterruption(runCount.failureCode);
+    const code = bucketedFailureValue(
+      runCount.failureCode,
+      KNOWN_FAILURE_CODES,
+      FAILURE_CODE_FALLBACK
+    );
+    const classified = classifyInterruption(code);
     const row: AgentInterruptionRow = {
       generation: runCount.generation,
       role: runCount.role,
@@ -400,8 +460,12 @@ export function assembleInterruptionRows(runCounts: RunCountRow[]): AgentInterru
       runtimeHarness: runCount.runtimeHarness,
       status: 'interrupted',
       responsibility: classified.responsibility,
-      code: runCount.failureCode,
-      reason: classified.reason,
+      code,
+      reason: bucketedFailureValue(
+        classified.reason,
+        KNOWN_FAILURE_REASONS,
+        FAILURE_REASON_FALLBACK
+      ),
       count: runCount.runCount,
     };
     const key = interruptionKey(row);
@@ -425,8 +489,16 @@ export function assembleSetupFailureRows(
     .map(row => ({
       generation: row.generation,
       productOrigin: row.origin,
-      stage: row.failureStage,
-      code: row.failureCode,
+      stage: bucketedFailureValue(
+        row.failureStage,
+        KNOWN_SESSION_FAILURE_STAGES,
+        FAILURE_STAGE_FALLBACK
+      ),
+      code: bucketedFailureValue(
+        row.failureCode,
+        KNOWN_SESSION_FAILURE_CODES,
+        FAILURE_CODE_FALLBACK
+      ),
       count: row.failureCount,
     }))
     .sort((left, right) => {

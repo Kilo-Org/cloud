@@ -5,6 +5,13 @@ import { CLOUD_AGENT_FAILURE_RESPONSIBILITIES } from '@kilocode/app-shared/cloud
 import { getWorkerDb } from '@kilocode/db/client';
 import { cloud_agent_session_runs, cloud_agent_sessions } from '@kilocode/db/schema';
 import { RUNTIME_HARNESSES } from '@kilocode/session-ingest-contracts';
+import {
+  CLOUD_AGENT_FAILURE_CODES,
+  CLOUD_AGENT_FAILURE_REASONS,
+  CLOUD_AGENT_FAILURE_STAGES,
+  CLOUD_AGENT_SESSION_FAILURE_CODES,
+  CLOUD_AGENT_SESSION_FAILURE_STAGES,
+} from '@kilocode/worker-utils/cloud-agent-failure';
 
 const { getPgDbMock, loggerMock } = vi.hoisted(() => ({
   getPgDbMock: vi.fn(),
@@ -44,6 +51,8 @@ import {
 
 const window = { start: '2026-02-01T00:00:00.000Z', end: '2026-02-01T00:05:00.000Z' };
 const retentionCutoffIso = '2025-11-03T00:10:00.000Z';
+
+const quotedSqlList = (values: readonly string[]) => values.map(value => `'${value}'`).join(', ');
 
 type QueryResult = unknown[] | Error;
 
@@ -551,7 +560,7 @@ describe('interruption breakdown assembly', () => {
       runtimeHarness: 'kilo',
       status: 'interrupted',
       responsibility: 'unknown',
-      code: 'removed_failure_code',
+      code: 'unclassified',
       reason: 'unclassified',
       count: 2,
     });
@@ -690,12 +699,45 @@ describe('cloud agent outcome aggregate wiring', () => {
     expect(origin.sql).toContain(`else 'other' end`);
     expect(origin.sql).not.toContain('codeReview');
 
+    const stage = render(runSelect.failureStage as SQL);
+    expect(stage.sql).toContain(
+      `"cloud_agent_session_runs"."failure_stage" in (${quotedSqlList(CLOUD_AGENT_FAILURE_STAGES)})`
+    );
+    expect(stage.sql).toContain(
+      `then "cloud_agent_session_runs"."failure_stage" else 'unknown' end`
+    );
+
     const code = render(runSelect.failureCode as SQL);
-    expect(code.sql).toContain('coalesce("cloud_agent_session_runs"."failure_code", ');
-    expect(code.sql).toContain("'unclassified'");
+    expect(code.sql).toContain(
+      `"cloud_agent_session_runs"."failure_code" in (${quotedSqlList(CLOUD_AGENT_FAILURE_CODES)})`
+    );
+    expect(code.sql).toContain(
+      `then "cloud_agent_session_runs"."failure_code" else 'unclassified' end`
+    );
 
     const reason = render(runSelect.failureReason as SQL);
-    expect(reason.sql).toContain('coalesce("cloud_agent_session_runs"."failure_reason", ');
+    expect(reason.sql).toContain(
+      `"cloud_agent_session_runs"."failure_reason" in (${quotedSqlList(CLOUD_AGENT_FAILURE_REASONS)})`
+    );
+    expect(reason.sql).toContain(
+      `then "cloud_agent_session_runs"."failure_reason" else 'unclassified' end`
+    );
+
+    const setupStage = render(setupSelect.failureStage as SQL);
+    expect(setupStage.sql).toContain(
+      `"cloud_agent_sessions"."failure_stage" in (${quotedSqlList(CLOUD_AGENT_SESSION_FAILURE_STAGES)})`
+    );
+    expect(setupStage.sql).toContain(
+      `then "cloud_agent_sessions"."failure_stage" else 'unknown' end`
+    );
+
+    const setupCode = render(setupSelect.failureCode as SQL);
+    expect(setupCode.sql).toContain(
+      `"cloud_agent_sessions"."failure_code" in (${quotedSqlList(CLOUD_AGENT_SESSION_FAILURE_CODES)})`
+    );
+    expect(setupCode.sql).toContain(
+      `then "cloud_agent_sessions"."failure_code" else 'unclassified' end`
+    );
 
     const runtimeHarness = render(runSelect.runtimeHarness as SQL);
     expect(runtimeHarness.sql).toContain(
@@ -958,6 +1000,158 @@ describe('runCloudAgentOutcomeCollection emission', () => {
     expect(headline?.platformFailed).toBe(0);
   });
 
+  it('emits bounded canonical labels for malformed stored failure values', async () => {
+    const rawStageA = 'raw_stage_alpha';
+    const rawCodeA = 'raw_code_alpha';
+    const rawReasonA = 'raw_reason_alpha';
+    const rawStageB = 'raw_stage_beta';
+    const rawCodeB = 'raw_code_beta';
+    const rawReasonB = 'raw_reason_beta';
+    const rawInterruption = 'raw_interruption_code';
+    const rawSetupStageA = 'raw_setup_stage_alpha';
+    const rawSetupCodeA = 'raw_setup_code_alpha';
+    const rawSetupStageB = 'raw_setup_stage_beta';
+    const rawSetupCodeB = 'raw_setup_code_beta';
+
+    getPgDbMock.mockReturnValue(
+      makeDb([
+        [
+          runRow({
+            generation: 'legacy',
+            role: 'initial',
+            origin: 'other',
+            status: 'failed',
+            responsibility: 'platform',
+            runCount: 1,
+            failureStage: rawStageA,
+            failureCode: rawCodeA,
+            failureReason: rawReasonA,
+          }),
+          runRow({
+            generation: 'legacy',
+            role: 'initial',
+            origin: 'other',
+            status: 'failed',
+            responsibility: 'platform',
+            runCount: 2,
+            failureStage: rawStageB,
+            failureCode: rawCodeB,
+            failureReason: rawReasonB,
+          }),
+          runRow({
+            generation: 'legacy',
+            role: 'initial',
+            origin: 'code-review',
+            status: 'failed',
+            responsibility: 'platform',
+            runCount: 1,
+            failureStage: 'pre_dispatch',
+            failureCode: 'sandbox_connect_failed',
+            failureReason: 'invalid_request',
+          }),
+          runRow({
+            generation: 'control',
+            role: 'initial',
+            origin: 'unknown',
+            status: 'interrupted',
+            runCount: 1,
+            failureStage: rawStageA,
+            failureCode: rawInterruption,
+            failureReason: rawReasonA,
+          }),
+        ],
+        [
+          setupRow({
+            generation: 'legacy',
+            origin: 'other',
+            failureStage: rawSetupStageA,
+            failureCode: rawSetupCodeA,
+            failureCount: 1,
+          }),
+          setupRow({
+            generation: 'legacy',
+            origin: 'other',
+            failureStage: rawSetupStageB,
+            failureCode: rawSetupCodeB,
+            failureCount: 2,
+          }),
+          setupRow({
+            generation: 'legacy',
+            origin: 'code-review',
+            failureStage: 'registration',
+            failureCode: 'do_registration_rejected',
+            failureCount: 1,
+          }),
+        ],
+      ]).db
+    );
+
+    await runCloudAgentOutcomeCollection({} as never, new Date('2026-02-01T00:10:00.000Z'));
+
+    const records = loggerMock.withFields.mock.calls.map(
+      ([fields]) => fields as Record<string, unknown>
+    );
+    const failures = records.filter(record => record.metric === AGENT_FAILURE_METRIC);
+    expect(failures).toHaveLength(3);
+    expect(failures.filter(row => row.stage === 'unknown')).toHaveLength(2);
+    expect(failures).toContainEqual(
+      expect.objectContaining({
+        stage: 'pre_dispatch',
+        code: 'sandbox_connect_failed',
+        reason: 'invalid_request',
+      })
+    );
+    const allowedFailureStages = new Set<string>(CLOUD_AGENT_FAILURE_STAGES);
+    const allowedFailureCodes = new Set<string>(CLOUD_AGENT_FAILURE_CODES);
+    const allowedFailureReasons = new Set<string>(CLOUD_AGENT_FAILURE_REASONS);
+    for (const row of failures) {
+      expect(allowedFailureStages.has(row.stage as string)).toBe(true);
+      expect(allowedFailureCodes.has(row.code as string)).toBe(true);
+      expect(allowedFailureReasons.has(row.reason as string)).toBe(true);
+    }
+
+    const interruptions = records.filter(record => record.metric === AGENT_INTERRUPTION_METRIC);
+    expect(interruptions).toHaveLength(1);
+    expect(interruptions[0]).toMatchObject({
+      responsibility: 'unknown',
+      code: 'unclassified',
+      reason: 'unclassified',
+    });
+
+    const setupRows = records.filter(record => record.metric === AGENT_SETUP_FAILURE_METRIC);
+    expect(setupRows).toHaveLength(3);
+    expect(setupRows.filter(row => row.stage === 'unknown')).toHaveLength(2);
+    expect(setupRows).toContainEqual(
+      expect.objectContaining({
+        stage: 'registration',
+        code: 'do_registration_rejected',
+      })
+    );
+    const allowedSessionStages = new Set<string>(CLOUD_AGENT_SESSION_FAILURE_STAGES);
+    const allowedSessionCodes = new Set<string>(CLOUD_AGENT_SESSION_FAILURE_CODES);
+    for (const row of setupRows) {
+      expect(row.stage === 'unknown' || allowedSessionStages.has(row.stage as string)).toBe(true);
+      expect(row.code === 'unclassified' || allowedSessionCodes.has(row.code as string)).toBe(true);
+    }
+
+    const serialized = JSON.stringify(loggerMock.withFields.mock.calls);
+    for (const raw of [
+      rawStageA,
+      rawCodeA,
+      rawReasonA,
+      rawStageB,
+      rawCodeB,
+      rawReasonB,
+      rawInterruption,
+      rawSetupStageA,
+      rawSetupCodeA,
+      rawSetupStageB,
+      rawSetupCodeB,
+    ]) {
+      expect(serialized).not.toContain(raw);
+    }
+  });
+
   it('logs one collection row and no counts when the second query throws', async () => {
     getPgDbMock.mockReturnValue(makeDb([[], new Error('setup query failed')]).db);
 
@@ -1047,19 +1241,18 @@ describe('shared enum derivation', () => {
         )
         .toSQL();
 
-    const quoted = (values: readonly string[]) => values.map(value => `'${value}'`).join(', ');
     const knownResponsibilities = CLOUD_AGENT_FAILURE_RESPONSIBILITIES.filter(
       responsibility => responsibility !== 'unknown'
     );
 
     const responsibility = render(runSelect.responsibility as SQL);
     expect(responsibility.sql).toContain(
-      `"failure_responsibility" not in (${quoted(knownResponsibilities)})`
+      `"failure_responsibility" not in (${quotedSqlList(knownResponsibilities)})`
     );
 
     const runtimeHarness = render(runSelect.runtimeHarness as SQL);
     expect(runtimeHarness.sql).toContain(
-      `"cloud_agent_session_runs"."container"->>'runtimeHarness' in (${quoted(RUNTIME_HARNESSES)})`
+      `"cloud_agent_session_runs"."container"->>'runtimeHarness' in (${quotedSqlList(RUNTIME_HARNESSES)})`
     );
   });
 });

@@ -5735,5 +5735,20 @@
     "jetbrainsSubtitle": "JetBrains IDE'lari uchun Kilo Code plaginini o'rnating.",
     "cliSubtitle": "Kilo CLI'ni o'rnating.",
     "allOptions": "Barcha o'rnatish variantlarini ko'rish"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Lokal sessiyalar sinxronizatsiyasi",
+    "toggleLabel": "A'zolarga lokal v2 sessiyalarini Kilo Cloud bilan sinxronlashga ruxsat berish",
+    "toggleHelp": "O'chirilganda, yangi lokal v2 sessiyalar va a'zolar qurilmalaridan kelgan yangilanishlar ushbu tashkilot uchun Kilo Cloud bilan sinxronlanmaydi. Avval sinxronlangan sessiyalar saqlanadi. Dastlabki joriy etish davomida yuklamalar sinxronlash xizmati yangilanishi ishga tushgunga qadar davom etishi mumkin. Shundan so'ng, o'zgarishlar faol mijozlarga qo'llanishi uchun 5 daqiqagacha vaqt oladi. Hosted Cloud Agent sessiyalariga ta'sir qilmaydi va quyi tashkilotlar bu sozlamani alohida boshqaradi.",
+    "readOnlyStatus": "Lokal sessiyalar sinxronizatsiyasini faqat tashkilot egalari va administratorlari o'zgartira oladi.",
+    "loadError": "Lokal sessiyalar sinxronizatsiyasini yuklab bo'lmadi",
+    "unavailableTitle": "Lokal sessiyalar sinxronizatsiyasi mavjud emas",
+    "unavailable": "Ushbu tashkilot uchun lokal sessiyalar sinxronizatsiyasi sozlamalari topilmadi. Tashkilot markaziga qaytib, qayta urinib ko'ring.",
+    "unreadableTitle": "Saqlangan lokal sessiyalar sinxronizatsiyasi sozlamasi noto'g'ri",
+    "unreadableEditable": "Ushbu tashkilot uchun lokal sessiyalarni yuklash to'g'ri sozlama saqlanmaguncha qayta urinish mumkin bo'lgan xato bilan muvaffaqiyatsiz bo'lmoqda. Uni tuzatish uchun quyidan siyosatni tanlang.",
+    "unreadableReadonly": "Ushbu tashkilot uchun lokal sessiyalarni yuklash tashkilot egasi yoki administratori to'g'ri sozlamani saqlamaguncha qayta urinish mumkin bo'lgan xato bilan muvaffaqiyatsiz bo'lmoqda.",
+    "unreadableTrialLocked": "Ushbu tashkilot uchun lokal sessiyalarni yuklash to'g'ri sozlama saqlanmaguncha qayta urinish mumkin bo'lgan xato bilan muvaffaqiyatsiz bo'lmoqda. Uni tuzatish uchun faol sinov muddati yoki obuna talab qilinadi.",
+    "repairKeepOff": "Lokal sinxronizatsiyani o'chiq holda qoldirish",
+    "repairAllow": "Lokal sinxronizatsiyaga ruxsat berish"
   }
 }

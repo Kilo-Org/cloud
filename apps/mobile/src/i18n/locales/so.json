@@ -5735,5 +5735,20 @@
     "jetbrainsSubtitle": "Ku rakib plugin-ka Kilo Code ee IDE-yada JetBrains.",
     "cliSubtitle": "Ku rakib Kilo CLI.",
     "allOptions": "Arag dhammaan ikhtiyaarada rakibidda"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Isku-dubbarida fadhiga maxalliga ah",
+    "toggleLabel": "U ogolow xubnaha inay fadhiyada v2 ee maxalliga ah u isku-dubbaridaan Kilo Cloud-ka",
+    "toggleHelp": "Marka la damiyo, fadhiyada v2 ee maxalliga ah ee cusub iyo cusboonaysiinta ka imanaya aaladaha xubnaha lama isku-dubbarido Kilo Cloud-ka hay'adkan. Fadhiyada hore loo isku-dubbariday waa la hayaa. Inta lagu jiro soo-bandhigga bilowga ah, soo-gelintu way sii socon kartaa ilaa cusboonaysiinta adeegga isku-dubbaridu ay noqoto mid firfircoon. Taas ka dib, isbeddellada waxay qaadan karaan ilaa 5 daqiiqo si ay uga hirgalaan macaamiisha firfircoon. Fadhiyada Cloud Agent ee la martigeliyo lama saameeyo, hay'adaha hoose ayaana dejintan si gaar ah u maareeya.",
+    "readOnlyStatus": "Kaliya milkiilayaasha iyo maamulayaasha hay'adda waxay beddeli karaan isku-dubbarida fadhiga maxalliga ah.",
+    "loadError": "Isku-dubbarida fadhiga maxalliga ah lama soo rari karin",
+    "unavailableTitle": "Isku-dubbarida fadhiga maxalliga ah lama heli karo",
+    "unavailable": "Dejinta isku-dubbarida fadhiga maxalliga ah ee hay'adkan lama heli karin. Ku noqo xarunta hay'adda oo isku day mar kale.",
+    "unreadableTitle": "Dejinta isku-dubbarida fadhiga maxalliga ah ee la kaydiyay waa mid aan sax ahayn",
+    "unreadableEditable": "Soo-gelinnada fadhiyada maxalliga ah ee hay'adkan way fashilmaan iyagoo leh khalad dib loo isku dayi karo ilaa dejinta sax ah la kaydiyo. Dooro siyaasad hoose si aad u hagaajiso.",
+    "unreadableReadonly": "Soo-gelinnada fadhiyada maxalliga ah ee hay'adkan way fashilmaan iyagoo leh khalad dib loo isku dayi karo ilaa milkiile ama maamule hay'addu kaydiyo dejinta sax ah.",
+    "unreadableTrialLocked": "Soo-gelinnada fadhiyada maxalliga ah ee hay'adkan way fashilmaan iyagoo leh khalad dib loo isku dayi karo ilaa dejinta sax ah la kaydiyo. Tijaabo ama rukun firfircoon ayaa loo baahan yahay si loo hagaajiyo.",
+    "repairKeepOff": "Ka hay isku-dubbarida maxalliga ah mid damisan",
+    "repairAllow": "U ogolow isku-dubbarida maxalliga ah"
   }
 }

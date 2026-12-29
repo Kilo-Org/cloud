@@ -5923,5 +5923,20 @@
     "jetbrainsSubtitle": "Instale o plugin Kilo Code para IDEs JetBrains.",
     "cliSubtitle": "Instale o Kilo CLI.",
     "allOptions": "Ver todas as opções de instalação"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Sincronização de sessões locais",
+    "toggleLabel": "Permitir que membros sincronizem sessões locais v2 com o Kilo Cloud",
+    "toggleHelp": "Quando desativado, novas sessões locais v2 e atualizações dos dispositivos dos membros não serão sincronizadas com o Kilo Cloud para esta organização. As sessões sincronizadas anteriormente são mantidas. Durante a implementação inicial, os envios podem continuar até que a atualização do serviço de sincronização esteja ativa. Depois disso, as alterações podem levar até 5 minutos para serem aplicadas em clientes ativos. As sessões hospedadas do Cloud Agent não são afetadas, e as organizações filhas gerenciam essa configuração separadamente.",
+    "readOnlyStatus": "Apenas proprietários e administradores da organização podem alterar a sincronização de sessões locais.",
+    "loadError": "Não foi possível carregar a sincronização de sessões locais",
+    "unavailableTitle": "A sincronização de sessões locais não está disponível",
+    "unavailable": "Não foi possível encontrar as configurações de sincronização de sessões locais para esta organização. Volte ao hub da organização e tente novamente.",
+    "unreadableTitle": "A configuração armazenada de sincronização de sessões locais é inválida",
+    "unreadableEditable": "Os envios de sessões locais para esta organização estão falhando com um erro que permite nova tentativa até que uma configuração válida seja salva. Escolha uma política abaixo para corrigi-la.",
+    "unreadableReadonly": "Os envios de sessões locais para esta organização estão falhando com um erro que permite nova tentativa até que um proprietário ou administrador da organização salve uma configuração válida.",
+    "unreadableTrialLocked": "Os envios de sessões locais para esta organização estão falhando com um erro que permite nova tentativa até que uma configuração válida seja salva. É necessário um teste ativo ou uma assinatura para corrigi-la.",
+    "repairKeepOff": "Manter sincronização local desativada",
+    "repairAllow": "Permitir sincronização local"
   }
 }

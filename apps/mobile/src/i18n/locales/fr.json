@@ -5829,5 +5829,20 @@
     "jetbrainsSubtitle": "Installez le plugin Kilo Code pour les IDE JetBrains.",
     "cliSubtitle": "Installez la CLI Kilo.",
     "allOptions": "Voir toutes les options d'installation"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Synchronisation des sessions locales",
+    "toggleLabel": "Autoriser les membres à synchroniser les sessions locales v2 vers Kilo Cloud",
+    "toggleHelp": "Lorsque cette option est désactivée, les nouvelles sessions locales v2 et les mises à jour provenant des appareils des membres ne seront pas synchronisées vers Kilo Cloud pour cette organisation. Les sessions déjà synchronisées sont conservées. Lors du déploiement initial, les téléversements peuvent se poursuivre jusqu'à la mise en service de la mise à jour du service de synchronisation. Ensuite, les modifications prennent jusqu'à 5 minutes pour s'appliquer aux clients actifs. Les sessions Hosted Cloud Agent ne sont pas concernées, et les organisations enfants gèrent ce paramètre séparément.",
+    "readOnlyStatus": "Seuls les propriétaires et administrateurs de l'organisation peuvent modifier la synchronisation des sessions locales.",
+    "loadError": "Impossible de charger la synchronisation des sessions locales",
+    "unavailableTitle": "La synchronisation des sessions locales est indisponible",
+    "unavailable": "Les paramètres de synchronisation des sessions locales sont introuvables pour cette organisation. Revenez au hub de l'organisation et réessayez.",
+    "unreadableTitle": "Le paramètre stocké de synchronisation des sessions locales est invalide",
+    "unreadableEditable": "Les téléversements de sessions locales pour cette organisation échouent avec une erreur réessayable jusqu'à l'enregistrement d'un paramètre valide. Choisissez une stratégie ci-dessous pour le réparer.",
+    "unreadableReadonly": "Les téléversements de sessions locales pour cette organisation échouent avec une erreur réessayable jusqu'à ce qu'un propriétaire ou administrateur de l'organisation enregistre un paramètre valide.",
+    "unreadableTrialLocked": "Les téléversements de sessions locales pour cette organisation échouent avec une erreur réessayable jusqu'à l'enregistrement d'un paramètre valide. Un essai ou un abonnement actif est requis pour le réparer.",
+    "repairKeepOff": "Garder la synchronisation locale désactivée",
+    "repairAllow": "Autoriser la synchronisation locale"
   }
 }

@@ -5646,5 +5646,20 @@
     "jetbrainsSubtitle": "JetBrains IDE용 Kilo Code 플러그인을 설치하세요.",
     "cliSubtitle": "Kilo CLI를 설치하세요.",
     "allOptions": "모든 설치 옵션 보기"
+  },
+  "organizationLocalSessionSync": {
+    "title": "로컬 세션 동기화",
+    "toggleLabel": "구성원이 로컬 v2 세션을 Kilo Cloud에 동기화하도록 허용",
+    "toggleHelp": "꺼져 있으면 구성원 기기의 새 로컬 v2 세션과 업데이트가 이 조직의 Kilo Cloud에 동기화되지 않습니다. 이전에 동기화된 세션은 유지됩니다. 초기 출시 중에는 동기화 서비스 업데이트가 적용될 때까지 업로드가 계속될 수 있습니다. 이후 활성 클라이언트에서는 변경 사항이 적용되기까지 최대 5분이 걸립니다. 호스팅된 Cloud Agent 세션은 영향을 받지 않으며, 하위 조직은 이 설정을 별도로 관리합니다.",
+    "readOnlyStatus": "조직 소유자와 관리자만 로컬 세션 동기화를 변경할 수 있습니다.",
+    "loadError": "로컬 세션 동기화를 불러올 수 없습니다",
+    "unavailableTitle": "로컬 세션 동기화를 사용할 수 없습니다",
+    "unavailable": "이 조직의 로컬 세션 동기화 설정을 찾을 수 없습니다. 조직 허브로 돌아가서 다시 시도하세요.",
+    "unreadableTitle": "저장된 로컬 세션 동기화 설정이 유효하지 않습니다",
+    "unreadableEditable": "유효한 설정이 저장될 때까지 이 조직의 로컬 세션 업로드가 재시도 가능한 오류로 실패하고 있습니다. 아래에서 정책을 선택해 복구하세요.",
+    "unreadableReadonly": "조직 소유자 또는 관리자가 유효한 설정을 저장할 때까지 이 조직의 로컬 세션 업로드가 재시도 가능한 오류로 실패하고 있습니다.",
+    "unreadableTrialLocked": "유효한 설정이 저장될 때까지 이 조직의 로컬 세션 업로드가 재시도 가능한 오류로 실패하고 있습니다. 복구하려면 활성 평가판 또는 구독이 필요합니다.",
+    "repairKeepOff": "로컬 동기화 꺼짐 유지",
+    "repairAllow": "로컬 동기화 허용"
   }
 }

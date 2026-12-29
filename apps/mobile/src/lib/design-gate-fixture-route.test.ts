@@ -30,6 +30,22 @@ describe('designGateFixtureRoute', () => {
     }
   );
 
+  it.each([
+    'loading',
+    'error',
+    'empty',
+    'admin-allow',
+    'admin-deny',
+    'member-readonly',
+    'unreadable-admin',
+    'unreadable-readonly',
+    'trial-readonly',
+  ])('routes the organization local session sync fixture state %s', state => {
+    expect(designGateFixtureRoute(`/dev/org-local-session-sync-fixture/${state}`)).toBe(
+      `/(auth)/org-local-session-sync-fixture?state=${state}`
+    );
+  });
+
   it('keeps the existing usage scope and Auto routing fixture routes', () => {
     expect(designGateFixtureRoute('/dev/usage-scope-fixture/org-admin')).toBe(
       '/(auth)/usage-scope-fixture?state=org-admin'

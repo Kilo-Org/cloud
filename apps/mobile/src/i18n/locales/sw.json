@@ -5735,5 +5735,20 @@
     "jetbrainsSubtitle": "Sakinisha programu-jalizi ya Kilo Code kwa IDE za JetBrains.",
     "cliSubtitle": "Sakinisha Kilo CLI.",
     "allOptions": "Tazama chaguo zote za usakinishaji"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Usawazishaji wa vipindi vya ndani",
+    "toggleLabel": "Ruhusu wanachama kusawazisha vipindi vya ndani vya v2 kwenye Kilo Cloud",
+    "toggleHelp": "Kikiwa kimezimwa, vipindi vipya vya ndani vya v2 na masasisho kutoka kwa vifaa vya wanachama hayatasawazishwa kwenye Kilo Cloud kwa shirika hili. Vipindi vilivyosawazishwa awali vinahifadhiwa. Wakati wa utolewaji wa awali, upakiaji unaweza kuendelea hadi sasisho la huduma ya usawazishaji liwe hai. Baada ya hapo, mabadiliko huchukua hadi dakika 5 kutumika kwa wateja hai. Vipindi vya Cloud Agent vinavyohifadhiwa haziathiriwi, na mashirika mtoto yanasimamia mpangilio huu kivyake.",
+    "readOnlyStatus": "Ni wamiliki na wasimamizi wa shirika pekee wanaoweza kubadilisha usawazishaji wa vipindi vya ndani.",
+    "loadError": "Usawazishaji wa vipindi vya ndani haukuweza kupakia",
+    "unavailableTitle": "Usawazishaji wa vipindi vya ndani haupatikani",
+    "unavailable": "Mipangilio ya usawazishaji wa vipindi vya ndani haikuweza kupatikana kwa shirika hili. Rudi kwenye kitovu cha shirika na ujaribu tena.",
+    "unreadableTitle": "Mpangilio uliohifadhiwa wa usawazishaji wa vipindi vya ndani si sahihi",
+    "unreadableEditable": "Upakiaji wa vipindi vya ndani kwa shirika hili unashindikana na hitilafu inayoweza kujaribiwa tena hadi mpangilio sahihi uhifadhiwe. Chagua sera hapa chini ili kuurekebisha.",
+    "unreadableReadonly": "Upakiaji wa vipindi vya ndani kwa shirika hili unashindikana na hitilafu inayoweza kujaribiwa tena hadi mmiliki au msimamizi wa shirika ahifadhi mpangilio halali.",
+    "unreadableTrialLocked": "Upakiaji wa vipindi vya ndani kwa shirika hili unashindikana na hitilafu inayoweza kujaribiwa tena hadi mpangilio halali uhifadhiwe. Jaribio au usajili unaotumika unahitajika ili kuurekebisha.",
+    "repairKeepOff": "Wacha usawazishaji wa ndani umezimwa",
+    "repairAllow": "Ruhusu usawazishaji wa ndani"
   }
 }

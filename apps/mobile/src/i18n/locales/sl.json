@@ -5923,5 +5923,20 @@
     "jetbrainsSubtitle": "Namestite vtičnik Kilo Code za razvojna okolja JetBrains.",
     "cliSubtitle": "Namestite Kilo CLI.",
     "allOptions": "Prikaži vse možnosti namestitve"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Sinhronizacija lokalnih sej",
+    "toggleLabel": "Dovoli članom sinhronizacijo lokalnih sej v2 v Kilo Cloud",
+    "toggleHelp": "Ko je izklopljeno, se nove lokalne seje v2 in posodobitve z naprav članov ne bodo sinhronizirale v Kilo Cloud za to organizacijo. Prej sinhronizirane seje se ohranijo. Med začetno uvedbo se lahko nalaganja nadaljujejo, dokler posodobitev storitve sinhronizacije ne zaživi. Po tem lahko spremembe pri aktivnih odjemalcih začnejo veljati v največ 5 minutah. Gostovane seje Cloud Agent niso prizadete, podrejene organizacije pa to nastavitev upravljajo ločeno.",
+    "readOnlyStatus": "Samo lastniki in skrbniki organizacije lahko spremenijo sinhronizacijo lokalnih sej.",
+    "loadError": "Sinhronizacije lokalnih sej ni bilo mogoče naložiti",
+    "unavailableTitle": "Sinhronizacija lokalnih sej ni na voljo",
+    "unavailable": "Nastavitev sinhronizacije lokalnih sej za to organizacijo ni bilo mogoče najti. Vrnite se v središče organizacije in poskusite znova.",
+    "unreadableTitle": "Shranjena nastavitev sinhronizacije lokalnih sej ni veljavna",
+    "unreadableEditable": "Nalaganja lokalnih sej za to organizacijo ne uspevajo z napako, ki jo je mogoče ponoviti, dokler ni shranjena veljavna nastavitev. Za popravilo spodaj izberite pravilnik.",
+    "unreadableReadonly": "Nalaganja lokalnih sej za to organizacijo ne uspevajo z napako, ki jo je mogoče ponoviti, dokler lastnik ali skrbnik organizacije ne shrani veljavne nastavitve.",
+    "unreadableTrialLocked": "Nalaganja lokalnih sej za to organizacijo ne uspevajo z napako, ki jo je mogoče ponoviti, dokler ni shranjena veljavna nastavitev. Za popravilo je potrebno aktivno preizkusno obdobje ali naročnina.",
+    "repairKeepOff": "Ohrani lokalno sinhronizacijo izklopljeno",
+    "repairAllow": "Dovoli lokalno sinhronizacijo"
   }
 }

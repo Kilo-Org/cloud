@@ -5735,5 +5735,20 @@
     "jetbrainsSubtitle": "Cài đặt plugin Kilo Code cho các IDE JetBrains.",
     "cliSubtitle": "Cài đặt Kilo CLI.",
     "allOptions": "Xem tất cả tùy chọn cài đặt"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Đồng bộ phiên cục bộ",
+    "toggleLabel": "Cho phép thành viên đồng bộ phiên v2 cục bộ lên Kilo Cloud",
+    "toggleHelp": "Khi tắt, các phiên v2 cục bộ mới và cập nhật từ thiết bị của thành viên sẽ không đồng bộ lên Kilo Cloud cho tổ chức này. Các phiên đã đồng bộ trước đó được giữ lại. Trong đợt triển khai ban đầu, tải lên có thể tiếp tục cho đến khi bản cập nhật dịch vụ đồng bộ đi vào hoạt động. Sau đó, các thay đổi có thể mất tới 5 phút để áp dụng cho các ứng dụng khách đang hoạt động. Các phiên Cloud Agent được lưu trữ không bị ảnh hưởng và các tổ chức con quản lý cài đặt này riêng.",
+    "readOnlyStatus": "Chỉ chủ sở hữu và quản trị viên tổ chức mới có thể thay đổi đồng bộ phiên cục bộ.",
+    "loadError": "Không thể tải đồng bộ phiên cục bộ",
+    "unavailableTitle": "Đồng bộ phiên cục bộ không khả dụng",
+    "unavailable": "Không tìm thấy cài đặt đồng bộ phiên cục bộ cho tổ chức này. Quay lại trung tâm tổ chức và thử lại.",
+    "unreadableTitle": "Cài đặt đồng bộ phiên cục bộ đã lưu không hợp lệ",
+    "unreadableEditable": "Tải lên phiên cục bộ cho tổ chức này đang thất bại với lỗi có thể thử lại cho đến khi một cài đặt hợp lệ được lưu. Chọn một chính sách bên dưới để khắc phục.",
+    "unreadableReadonly": "Tải lên phiên cục bộ cho tổ chức này đang thất bại với lỗi có thể thử lại cho đến khi chủ sở hữu hoặc quản trị viên tổ chức lưu một cài đặt hợp lệ.",
+    "unreadableTrialLocked": "Tải lên phiên cục bộ cho tổ chức này đang thất bại với lỗi có thể thử lại cho đến khi một cài đặt hợp lệ được lưu. Cần có bản dùng thử hoặc gói đăng ký đang hoạt động để khắc phục.",
+    "repairKeepOff": "Giữ đồng bộ cục bộ tắt",
+    "repairAllow": "Cho phép đồng bộ cục bộ"
   }
 }

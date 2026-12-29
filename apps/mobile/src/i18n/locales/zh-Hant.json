@@ -5648,5 +5648,20 @@
     "jetbrainsSubtitle": "為 JetBrains IDE 安裝 Kilo Code 外掛。",
     "cliSubtitle": "安裝 Kilo CLI。",
     "allOptions": "查看所有安裝選項"
+  },
+  "organizationLocalSessionSync": {
+    "title": "本機會話同步",
+    "toggleLabel": "允許成員將本機 v2 會話同步至 Kilo Cloud",
+    "toggleHelp": "關閉後，成員裝置上新的本機 v2 會話與更新將不會為此組織同步至 Kilo Cloud。先前已同步的會話會保留。在初始推出期間，在同步服務更新上線前，上傳仍可繼續進行。之後，變更最多需要 5 分鐘才會套用至作用中的用戶端。託管的 Cloud Agent 會話不受影響，子組織會分別管理此設定。",
+    "readOnlyStatus": "只有組織擁有者和管理員可以變更本機會話同步。",
+    "loadError": "無法載入本機會話同步",
+    "unavailableTitle": "本機會話同步無法使用",
+    "unavailable": "找不到此組織的本機會話同步設定。請返回組織中心並再試一次。",
+    "unreadableTitle": "儲存的本機會話同步設定無效",
+    "unreadableEditable": "此組織的本機會話上傳持續發生可重試的錯誤，直到儲存有效的設定為止。請在下方選擇原則以修復。",
+    "unreadableReadonly": "此組織的本機會話上傳持續發生可重試的錯誤，直到組織擁有者或管理員儲存有效的設定為止。",
+    "unreadableTrialLocked": "此組織的本機會話上傳持續發生可重試的錯誤，直到儲存有效的設定為止。需要有效的試用或訂閱才能修復。",
+    "repairKeepOff": "保持本機同步關閉",
+    "repairAllow": "允許本機同步"
   }
 }

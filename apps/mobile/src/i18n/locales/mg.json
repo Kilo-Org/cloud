@@ -5735,5 +5735,20 @@
     "jetbrainsSubtitle": "Apetraho ny plugin Kilo Code ho an'ny IDE JetBrains.",
     "cliSubtitle": "Apetraho ny Kilo CLI.",
     "allOptions": "Jereo ny safidy fametrahana rehetra"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Fampifanarahan'ny sesiona eo an-toerana",
+    "toggleLabel": "Avelao ny mpikambana hampifanaraka ny sesiona v2 eo an-toerana amin'i Kilo Cloud",
+    "toggleHelp": "Rehefa tsy mandeha izy, dia tsy hifanaraka amin'i Kilo Cloud ho an'ity fikambanana ity ny sesiona v2 vaovao eo an-toerana sy ny fanavaozana avy amin'ny fitaovan'ny mpikambana. Voatahiry ny sesiona efa nifanaraka teo aloha. Mandritra ny famoahana voalohany, afaka mitohy ny fandefasana mandra-piasan'ny fanavaozana ny serivisy fampifanarahana. Aorian'izay, mety ho 5 minitra vao mihatra ny fiovana ho an'ny mpanjifa mavitrika. Tsy misy fiantraikany amin'ny sesiona Cloud Agent voarindra, ary samy mitantana ity fandrindrana ity ny fikambanana zana.",
+    "readOnlyStatus": "Ny tompon'ny fikambanana sy ny mpitantana ihany no afaka manova ny fampifanarahan'ny sesiona eo an-toerana.",
+    "loadError": "Tsy afaka nampiditra ny fampifanarahan'ny sesiona eo an-toerana",
+    "unavailableTitle": "Tsy misy ny fampifanarahan'ny sesiona eo an-toerana",
+    "unavailable": "Tsy hita ny fandrindrana ny fampifanarahan'ny sesiona eo an-toerana ho an'ity fikambanana ity. Miverena any amin'ny ivon'ny fikambanana ary andramo indray.",
+    "unreadableTitle": "Tsy manan-kery ny fandrindrana ny fampifanarahan'ny sesiona eo an-toerana voatahiry",
+    "unreadableEditable": "Tsy mahomby noho ny fahadisoana azo averina ny fandefasana sesiona eo an-toerana ho an'ity fikambanana ity mandra-pitehirizana fandrindrana manan-kery. Safidio ny politika etsy ambany hanamboarana izany.",
+    "unreadableReadonly": "Tsy mahomby noho ny fahadisoana azo averina ny fandefasana sesiona eo an-toerana ho an'ity fikambanana ity mandra-pitehirizan'ny tompon'ny fikambanana na mpitantana fandrindrana manan-kery.",
+    "unreadableTrialLocked": "Tsy mahomby noho ny fahadisoana azo averina ny fandefasana sesiona eo an-toerana ho an'ity fikambanana ity mandra-pitehirizana fandrindrana manan-kery. Ilaina ny fanandramana na famandrihana mavitrika hanamboarana izany.",
+    "repairKeepOff": "Avelao tsy mandeha ny fampifanarahana eo an-toerana",
+    "repairAllow": "Avelao ny fampifanarahana eo an-toerana"
   }
 }

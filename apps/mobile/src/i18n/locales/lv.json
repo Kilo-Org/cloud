@@ -5829,5 +5829,20 @@
     "jetbrainsSubtitle": "Instalējiet Kilo Code spraudni JetBrains IDE.",
     "cliSubtitle": "Instalējiet Kilo CLI.",
     "allOptions": "Skatīt visas instalēšanas iespējas"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Lokālo sesiju sinhronizācija",
+    "toggleLabel": "Atļaut dalībniekiem sinhronizēt lokālās v2 sesijas uz Kilo Cloud",
+    "toggleHelp": "Kad izslēgts, jaunas lokālās v2 sesijas un atjauninājumi no dalībnieku ierīcēm netiks sinhronizēti uz Kilo Cloud šai organizācijai. Iepriekš sinhronizētās sesijas tiek saglabātas. Sākotnējās izvēršanas laikā augšupielādes var turpināties, līdz sinhronizācijas pakalpojuma atjauninājums ir aktīvs. Pēc tam izmaiņu piemērošana aktīvajiem klientiem var aizņemt līdz 5 minūtēm. Mitinātās Cloud Agent sesijas netiek skartas, un apakšorganizācijas šo iestatījumu pārvalda atsevišķi.",
+    "readOnlyStatus": "Tikai organizācijas īpašnieki un administratori var mainīt lokālo sesiju sinhronizāciju.",
+    "loadError": "Lokālo sesiju sinhronizāciju nevarēja ielādēt",
+    "unavailableTitle": "Lokālo sesiju sinhronizācija nav pieejama",
+    "unavailable": "Šai organizācijai nevarēja atrast lokālo sesiju sinhronizācijas iestatījumus. Atgriezieties organizācijas centrā un mēģiniet vēlreiz.",
+    "unreadableTitle": "Saglabātais lokālo sesiju sinhronizācijas iestatījums nav derīgs",
+    "unreadableEditable": "Lokālo sesiju augšupielādes šai organizācijai neizdodas ar atkārtojamu kļūdu, līdz tiek saglabāts derīgs iestatījums. Izvēlieties politiku zemāk, lai to salabotu.",
+    "unreadableReadonly": "Lokālo sesiju augšupielādes šai organizācijai neizdodas ar atkārtojamu kļūdu, līdz organizācijas īpašnieks vai administrators saglabā derīgu iestatījumu.",
+    "unreadableTrialLocked": "Lokālo sesiju augšupielādes šai organizācijai neizdodas ar atkārtojamu kļūdu, līdz tiek saglabāts derīgs iestatījums. Lai to salabotu, ir nepieciešams aktīvs izmēģinājuma periods vai abonements.",
+    "repairKeepOff": "Paturēt lokālo sinhronizāciju izslēgtu",
+    "repairAllow": "Atļaut lokālo sinhronizāciju"
   }
 }

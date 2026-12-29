@@ -5735,5 +5735,20 @@
     "jetbrainsSubtitle": "JetBrains IDE-ləri üçün Kilo Code plaginini quraşdırın.",
     "cliSubtitle": "Kilo CLI-ni quraşdırın.",
     "allOptions": "Bütün quraşdırma seçimlərinə bax"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Lokal sessiya sinxronizasiyası",
+    "toggleLabel": "Üzvlərə lokal v2 sessiyalarını Kilo Cloud-a sinxronlaşdırmağa icazə verin",
+    "toggleHelp": "Söndürüldükdə, yeni lokal v2 sessiyaları və üzvlərin cihazlarından gələn yeniləmələr bu təşkilat üçün Kilo Cloud-a sinxronlaşdırılmayacaq. Əvvəllər sinxronlaşdırılmış sessiyalar saxlanılır. İlkin tətbiq dövründə yükləmələr sinxronizasiya xidməti yeniləməsi canlı olana qədər davam edə bilər. Bundan sonra dəyişikliklərin aktiv müştərilər üçün tətbiqi 5 dəqiqəyə qədər çəkə bilər. Hosted Cloud Agent sessiyaları təsirlənmir və törəmə təşkilatlar bu parametri ayrıca idarə edir.",
+    "readOnlyStatus": "Lokal sessiya sinxronizasiyasını yalnız təşkilat sahibləri və administratorları dəyişə bilər.",
+    "loadError": "Lokal sessiya sinxronizasiyası yüklənə bilmədi",
+    "unavailableTitle": "Lokal sessiya sinxronizasiyası əlçatan deyil",
+    "unavailable": "Bu təşkilat üçün lokal sessiya sinxronizasiyası parametrləri tapılmadı. Təşkilat mərkəzinə qayıdın və yenidən cəhd edin.",
+    "unreadableTitle": "Saxlanılmış lokal sessiya sinxronizasiyası parametri etibarsızdır",
+    "unreadableEditable": "Bu təşkilat üçün lokal sessiya yükləmələri etibarlı parametr saxlanana qədər yenidən cəhd edilə bilən xəta ilə uğursuz olur. Onu düzəltmək üçün aşağıdan siyasət seçin.",
+    "unreadableReadonly": "Bu təşkilat üçün lokal sessiya yükləmələri təşkilat sahibi və ya administratoru etibarlı parametr saxlayana qədər yenidən cəhd edilə bilən xəta ilə uğursuz olur.",
+    "unreadableTrialLocked": "Bu təşkilat üçün lokal sessiya yükləmələri etibarlı parametr saxlanana qədər yenidən cəhd edilə bilən xəta ilə uğursuz olur. Onu düzəltmək üçün aktiv sınaq və ya abunəlik tələb olunur.",
+    "repairKeepOff": "Lokal sinxronizasiyanı deaktiv saxlayın",
+    "repairAllow": "Lokal sinxronizasiyaya icazə verin"
   }
 }

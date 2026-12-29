@@ -5923,5 +5923,20 @@
     "jetbrainsSubtitle": "Zainstaluj wtyczkę Kilo Code dla środowisk IDE JetBrains.",
     "cliSubtitle": "Zainstaluj Kilo CLI.",
     "allOptions": "Zobacz wszystkie opcje instalacji"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Synchronizacja sesji lokalnych",
+    "toggleLabel": "Zezwól członkom na synchronizację lokalnych sesji v2 z Kilo Cloud",
+    "toggleHelp": "Po wyłączeniu nowe lokalne sesje v2 i aktualizacje z urządzeń członków nie będą synchronizowane z Kilo Cloud dla tej organizacji. Wcześniej zsynchronizowane sesje zostaną zachowane. Podczas początkowego wdrażania przesyłanie może być kontynuowane, dopóki aktualizacja usługi synchronizacji nie zostanie uruchomiona. Następnie zmiany mogą zacząć obowiązywać w przypadku aktywnych klientów w ciągu maksymalnie 5 minut. Sesje hostowanego Cloud Agent nie są objęte zmianami, a organizacje podrzędne zarządzają tym ustawieniem osobno.",
+    "readOnlyStatus": "Tylko właściciele i administratorzy organizacji mogą zmieniać synchronizację sesji lokalnych.",
+    "loadError": "Nie można załadować synchronizacji sesji lokalnych",
+    "unavailableTitle": "Synchronizacja sesji lokalnych jest niedostępna",
+    "unavailable": "Nie można znaleźć ustawień synchronizacji sesji lokalnych dla tej organizacji. Wróć do centrum organizacji i spróbuj ponownie.",
+    "unreadableTitle": "Zapisane ustawienie synchronizacji sesji lokalnych jest nieprawidłowe",
+    "unreadableEditable": "Przesyłanie lokalnych sesji dla tej organizacji kończy się błędem, który można ponowić, dopóki nie zostanie zapisane prawidłowe ustawienie. Wybierz poniżej zasady, aby to naprawić.",
+    "unreadableReadonly": "Przesyłanie lokalnych sesji dla tej organizacji kończy się błędem, który można ponowić, dopóki właściciel lub administrator organizacji nie zapisze prawidłowego ustawienia.",
+    "unreadableTrialLocked": "Przesyłanie lokalnych sesji dla tej organizacji kończy się błędem, który można ponowić, dopóki nie zostanie zapisane prawidłowe ustawienie. Aby to naprawić, wymagany jest aktywny okres próbny lub subskrypcja.",
+    "repairKeepOff": "Pozostaw synchronizację lokalną wyłączoną",
+    "repairAllow": "Zezwól na synchronizację lokalną"
   }
 }

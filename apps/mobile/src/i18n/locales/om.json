@@ -5735,5 +5735,20 @@
     "jetbrainsSubtitle": "Kilo Code plagiinii JetBrains IDEs irratti galchi.",
     "cliSubtitle": "Kilo CLI galchi.",
     "allOptions": "Filannoowwan galchii hunda ilaali"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Walitti qabsiinsa seeshinii naannoo",
+    "toggleLabel": "Miseensota seeshinii v2 naannoo gara Kilo Cloud walitti qabsiisuu akka dandeessan hayyami",
+    "toggleHelp": "Yeroo cufaa ta'e, seeshinii v2 naannoo haaraa fi haaromsiwwan meeshaalee miseensotaa dhaabbata kanaaf gara Kilo Cloud walitti hin qabsiifaman. Seeshiniwwan dura walitti qabsiifaman ni turu. Yeroo jalqaba irratti hojiirra oole, hanga haaromsi tajaajila walitti qabsiisuu hojiirra ba'uttii ol-fe'umsi itti fufuu danda'a. Chowwan booda, jijjiiramni maamiltoota sochii qabaniif hanga daqiiqaa 5tti hojiirra ooluu danda'a. Seeshiniwwan Cloud Agent keessatti keessummeeffaman hin miidhaman, dhaabbattoonni ijoollee qindaa'ina kana addatti bulchu.",
+    "readOnlyStatus": "Abbootii dhaabbataa fi bulchitoonni qofa walitti qabsiinsa seeshinii naannoo jijjiiruu danda'u.",
+    "loadError": "Walitti qabsiinsa seeshinii naannoo fe'uu hin dandeenye",
+    "unavailableTitle": "Walitti qabsiinsa seeshinii naannoo hin argamu",
+    "unavailable": "Qindaa'inni walitti qabsiinsa seeshinii naannoo dhaabbata kanaaf hin argamne. Gara hub dhaabbataa deebi'ii irra deebi'ii yaali.",
+    "unreadableTitle": "Qindaa'inni walitti qabsiinsa seeshinii naannoo kuufame sirrii miti",
+    "unreadableEditable": "Ol-fe'umsi seeshinii naannoo dhaabbata kanaaf dogoggora irra deebi'ii yaalamuun raawwatamuu dadhabaa jira hanga qindaa'inni sirrii kuufamutti. Isa sirreessuuf imaammata armaan gadii filadhu.",
+    "unreadableReadonly": "Ol-fe'umsi seeshinii naannoo dhaabbata kanaaf dogoggora irra deebi'ii yaalamuun raawwatamuu dadhabaa jira hanga abbaan dhaabbataa yookaan bulchaan qindaa'ina sirrii kuufutti.",
+    "unreadableTrialLocked": "Ol-fe'umsi seeshinii naannoo dhaabbata kanaaf dogoggora irra deebi'ii yaalamuun raawwatamuu dadhabaa jira hanga qindaa'inni sirrii kuufamutti. Isaa sirreessuuf yaalii sochii qabu yookaan subskripshinii sochii qabu barbaachisa.",
+    "repairKeepOff": "Walitti qabsiisa naannoo cufaa hambisi",
+    "repairAllow": "Walitti qabsiisa naannoo hayyami"
   }
 }

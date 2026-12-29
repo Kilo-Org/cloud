@@ -5735,5 +5735,20 @@
     "jetbrainsSubtitle": "Enstale plugin Kilo Code a pou IDE JetBrains yo.",
     "cliSubtitle": "Enstale Kilo CLI a.",
     "allOptions": "Wè tout opsyon enstalasyon yo"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Senkronizasyon sesyon lokal yo",
+    "toggleLabel": "Pèmèt manm yo senkronize sesyon v2 lokal yo nan Kilo Cloud",
+    "toggleHelp": "Lè li fèmen, nouvo sesyon v2 lokal yo ak mizajou ki soti nan aparèy manm yo p ap senkronize nan Kilo Cloud pou òganizasyon sa a. Sesyon ki te deja senkronize yo rete konsève. Pandan premye deplwaman an, telechajman yo ka kontinye jiskaske mizajou sèvis senkronizasyon an vin aktif. Apre sa, chanjman yo ka pran jiska 5 minit pou aplike pou kliyan aktif yo. Sesyon Ajan Cloud ki loje yo pa afekte, epi òganizasyon pitit yo jere paramèt sa a separeman.",
+    "readOnlyStatus": "Sèl pwopriyetè òganizasyon yo ak admin yo ka chanje senkronizasyon sesyon lokal yo.",
+    "loadError": "Senkronizasyon sesyon lokal yo pa t kapab chaje",
+    "unavailableTitle": "Senkronizasyon sesyon lokal yo pa disponib",
+    "unavailable": "Nou pa t jwenn paramèt senkronizasyon sesyon lokal yo pou òganizasyon sa a. Tounen nan hud òganizasyon an epi eseye ankò.",
+    "unreadableTitle": "Paramèt senkronizasyon sesyon lokal ki anrejistre a pa valab",
+    "unreadableEditable": "Telechajman sesyon lokal yo pou òganizasyon sa a ap echwe ak yon erè ki ka reeseye jiskaske yo anrejistre yon paramèt valab. Chwazi yon politik anba a pou repare li.",
+    "unreadableReadonly": "Telechajman sesyon lokal yo pou òganizasyon sa a ap echwe ak yon erè ki ka reeseye jiskaske yon pwopriyetè oswa yon admin òganizasyon anrejistre yon paramèt valab.",
+    "unreadableTrialLocked": "Telechajman sesyon lokal yo pou òganizasyon sa a ap echwe ak yon erè ki ka reeseye jiskaske yo anrejistre yon paramèt valab. Yon esè oswa yon abònman aktif nesesè pou repare li.",
+    "repairKeepOff": "Kenbe senkronizasyon lokal la fèmen",
+    "repairAllow": "Pèmèt senkronizasyon lokal la"
   }
 }

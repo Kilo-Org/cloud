@@ -166,3 +166,33 @@ export function useSaveOrgGatewaySettings(organizationId: string | null, canMana
     })
   );
 }
+
+/**
+ * Saves the organization's local session sync policy. The write is an
+ * organizationAdmin procedure; `organizations.withMembers` owns the settings
+ * payload the screen reads, and the audit log's first page is reconciled so the
+ * recorded change shows without refetching every retained page.
+ */
+export function useSaveOrgLocalSessionSync(
+  organizationId: string | null,
+  canManageBilling = false
+) {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  return useMutation(
+    trpc.organizations.settings.updateLocalSessionSync.mutationOptions({
+      networkMode: 'always',
+      onSuccess: async () => {
+        if (organizationId != null) {
+          await queryClient.invalidateQueries({
+            queryKey: trpc.organizations.withMembers.queryKey({ organizationId }),
+          });
+          await reconcileFirstPage(queryClient, orgAuditLogQueryKey(organizationId));
+        }
+      },
+      onError: error => {
+        toast.error(organizationErrorMessage(error, canManageBilling, 'absent'));
+      },
+    })
+  );
+}

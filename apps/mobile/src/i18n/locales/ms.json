@@ -5649,5 +5649,20 @@
     "jetbrainsSubtitle": "Pasang pemalam Kilo Code untuk IDE JetBrains.",
     "cliSubtitle": "Pasang Kilo CLI.",
     "allOptions": "Lihat semua pilihan pemasangan"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Penyegerakan sesi tempatan",
+    "toggleLabel": "Benarkan ahli menyegerakkan sesi v2 tempatan ke Kilo Cloud",
+    "toggleHelp": "Apabila dimatikan, sesi v2 tempatan baharu dan kemas kini daripada peranti ahli tidak akan disegerakkan ke Kilo Cloud untuk organisasi ini. Sesi yang telah disegerakkan sebelum ini dikekalkan. Semasa pelaksanaan awal, muat naik boleh diteruskan sehingga kemas kini perkhidmatan penyegerakan aktif. Selepas itu, perubahan mengambil masa sehingga 5 minit untuk digunakan pada klien aktif. Sesi Cloud Agent yang dihoskan tidak terjejas, dan organisasi anak menguruskan tetapan ini secara berasingan.",
+    "readOnlyStatus": "Hanya pemilik dan pentadbir organisasi boleh menukar penyegerakan sesi tempatan.",
+    "loadError": "Penyegerakan sesi tempatan tidak dapat dimuatkan",
+    "unavailableTitle": "Penyegerakan sesi tempatan tidak tersedia",
+    "unavailable": "Tetapan penyegerakan sesi tempatan tidak dapat ditemui untuk organisasi ini. Kembali ke hab organisasi dan cuba lagi.",
+    "unreadableTitle": "Tetapan penyegerakan sesi tempatan yang disimpan tidak sah",
+    "unreadableEditable": "Muat naik sesi tempatan untuk organisasi ini gagal dengan ralat yang boleh dicuba semula sehingga tetapan yang sah disimpan. Pilih polisi di bawah untuk membaikinya.",
+    "unreadableReadonly": "Muat naik sesi tempatan untuk organisasi ini gagal dengan ralat yang boleh dicuba semula sehingga pemilik atau pentadbir organisasi menyimpan tetapan yang sah.",
+    "unreadableTrialLocked": "Muat naik sesi tempatan untuk organisasi ini gagal dengan ralat yang boleh dicuba semula sehingga tetapan yang sah disimpan. Percubaan atau langganan aktif diperlukan untuk membaikinya.",
+    "repairKeepOff": "Kekalkan penyegerakan tempatan dimatikan",
+    "repairAllow": "Benarkan penyegerakan tempatan"
   }
 }

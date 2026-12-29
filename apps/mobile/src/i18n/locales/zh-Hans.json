@@ -5647,5 +5647,20 @@
     "jetbrainsSubtitle": "为 JetBrains IDE 安装 Kilo Code 插件。",
     "cliSubtitle": "安装 Kilo CLI。",
     "allOptions": "查看所有安装选项"
+  },
+  "organizationLocalSessionSync": {
+    "title": "本地会话同步",
+    "toggleLabel": "允许成员将本地 v2 会话同步到 Kilo Cloud",
+    "toggleHelp": "关闭后，成员设备上新的本地 v2 会话和更新将不会同步到该组织的 Kilo Cloud。已同步的会话会保留。在初始推出期间，上传可以继续，直到同步服务更新上线。之后，更改最多需要 5 分钟才能对活跃客户端生效。托管的 Cloud Agent 会话不受影响，子组织单独管理此设置。",
+    "readOnlyStatus": "只有组织所有者和管理员可以更改本地会话同步。",
+    "loadError": "无法加载本地会话同步",
+    "unavailableTitle": "本地会话同步不可用",
+    "unavailable": "找不到此组织的本地会话同步设置。请返回组织中心并重试。",
+    "unreadableTitle": "存储的本地会话同步设置无效",
+    "unreadableEditable": "在保存有效设置之前，此组织的本地会话上传会因可重试错误而失败。请在下方选择策略以修复。",
+    "unreadableReadonly": "在组织所有者或管理员保存有效设置之前，此组织的本地会话上传会因可重试错误而失败。",
+    "unreadableTrialLocked": "在保存有效设置之前，此组织的本地会话上传会因可重试错误而失败。需要有效的试用或订阅才能修复。",
+    "repairKeepOff": "保持本地同步关闭",
+    "repairAllow": "允许本地同步"
   }
 }

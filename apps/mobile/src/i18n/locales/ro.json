@@ -5829,5 +5829,20 @@
     "jetbrainsSubtitle": "Instalează pluginul Kilo Code pentru IDE-urile JetBrains.",
     "cliSubtitle": "Instalează Kilo CLI.",
     "allOptions": "Vezi toate opțiunile de instalare"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Sincronizare sesiuni locale",
+    "toggleLabel": "Permite membrilor să sincronizeze sesiunile locale v2 în Kilo Cloud",
+    "toggleHelp": "Când este dezactivată, sesiunile locale v2 noi și actualizările de pe dispozitivele membrilor nu se vor sincroniza în Kilo Cloud pentru această organizație. Sesiunile sincronizate anterior sunt păstrate. În timpul implementării inițiale, încărcările pot continua până când actualizarea serviciului de sincronizare este activă. După aceea, modificările pot dura până la 5 minute pentru a se aplica clienților activi. Sesiunile Hosted Cloud Agent nu sunt afectate, iar organizațiile copil gestionează această setare separat.",
+    "readOnlyStatus": "Doar proprietarii și administratorii organizației pot modifica sincronizarea sesiunilor locale.",
+    "loadError": "Sincronizarea sesiunilor locale nu a putut fi încărcată",
+    "unavailableTitle": "Sincronizarea sesiunilor locale nu este disponibilă",
+    "unavailable": "Setările de sincronizare a sesiunilor locale nu au putut fi găsite pentru această organizație. Reveniți la hub-ul organizației și încercați din nou.",
+    "unreadableTitle": "Setarea stocată pentru sincronizarea sesiunilor locale este nevalidă",
+    "unreadableEditable": "Încărcările sesiunilor locale pentru această organizație eșuează cu o eroare reîncercabilă până când este salvată o setare validă. Alegeți o politică mai jos pentru a o repara.",
+    "unreadableReadonly": "Încărcările sesiunilor locale pentru această organizație eșuează cu o eroare reîncercabilă până când un proprietar sau un administrator al organizației salvează o setare validă.",
+    "unreadableTrialLocked": "Încărcările sesiunilor locale pentru această organizație eșuează cu o eroare reîncercabilă până când este salvată o setare validă. Este necesară o perioadă de încercare sau un abonament activ pentru a o repara.",
+    "repairKeepOff": "Menține sincronizarea locală dezactivată",
+    "repairAllow": "Permite sincronizarea locală"
   }
 }

@@ -5735,5 +5735,20 @@
     "jetbrainsSubtitle": "Installeer de Kilo Code-plug-in voor JetBrains IDE's.",
     "cliSubtitle": "Installeer de Kilo CLI.",
     "allOptions": "Alle installatieopties bekijken"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Lokale sessiesynchronisatie",
+    "toggleLabel": "Leden toestaan lokale v2-sessies naar Kilo Cloud te synchroniseren",
+    "toggleHelp": "Als dit uit staat, worden nieuwe lokale v2-sessies en updates van ledenapparaten niet naar Kilo Cloud gesynchroniseerd voor deze organisatie. Eerder gesynchroniseerde sessies blijven behouden. Tijdens de eerste uitrol kunnen uploads doorgaan totdat de update van de synchronisatieservice live is. Daarna duurt het tot 5 minuten voordat wijzigingen worden toegepast voor actieve clients. Gehoste Cloud Agent-sessies worden niet beïnvloed en suborganisaties beheren deze instelling afzonderlijk.",
+    "readOnlyStatus": "Alleen organisatie-eigenaren en -beheerders kunnen lokale sessiesynchronisatie wijzigen.",
+    "loadError": "Lokale sessiesynchronisatie kan niet worden geladen",
+    "unavailableTitle": "Lokale sessiesynchronisatie is niet beschikbaar",
+    "unavailable": "De instellingen voor lokale sessiesynchronisatie konden niet worden gevonden voor deze organisatie. Ga terug naar de organisatiehub en probeer het opnieuw.",
+    "unreadableTitle": "Opgeslagen instelling voor lokale sessiesynchronisatie is ongeldig",
+    "unreadableEditable": "Lokale sessie-uploads voor deze organisatie mislukken met een herhaalbare fout totdat een geldige instelling wordt opgeslagen. Kies hieronder een beleid om dit te herstellen.",
+    "unreadableReadonly": "Lokale sessie-uploads voor deze organisatie mislukken met een herhaalbare fout totdat een organisatie-eigenaar of -beheerder een geldige instelling opslaat.",
+    "unreadableTrialLocked": "Lokale sessie-uploads voor deze organisatie mislukken met een herhaalbare fout totdat een geldige instelling wordt opgeslagen. Een actief proefabonnement of abonnement is vereist om dit te herstellen.",
+    "repairKeepOff": "Lokale synchronisatie uitgeschakeld houden",
+    "repairAllow": "Lokale synchronisatie toestaan"
   }
 }

@@ -5923,5 +5923,20 @@
     "jetbrainsSubtitle": "Nainstalujte plugin Kilo Code pro IDE JetBrains.",
     "cliSubtitle": "Nainstalujte Kilo CLI.",
     "allOptions": "Zobrazit všechny možnosti instalace"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Synchronizace místních relací",
+    "toggleLabel": "Povolit členům synchronizovat místní relace v2 do Kilo Cloud",
+    "toggleHelp": "Když je vypnuto, nové místní relace v2 a aktualizace ze zařízení členů se pro tuto organizaci nebudou synchronizovat do Kilo Cloud. Dříve synchronizované relace zůstanou zachovány. Během počátečního zavádění mohou nahrávání pokračovat, dokud nebude aktualizace služby synchronizace spuštěna. Poté může uplatnění změn u aktivních klientů trvat až 5 minut. Hostované relace Cloud Agent nejsou ovlivněny a podřízené organizace toto nastavení spravují samostatně.",
+    "readOnlyStatus": "Synchronizaci místních relací mohou měnit pouze vlastníci a správci organizace.",
+    "loadError": "Nepodařilo se načíst synchronizaci místních relací",
+    "unavailableTitle": "Synchronizace místních relací není dostupná",
+    "unavailable": "Nastavení synchronizace místních relací pro tuto organizaci nebylo možné najít. Vraťte se do centra organizace a zkuste to znovu.",
+    "unreadableTitle": "Uložené nastavení synchronizace místních relací je neplatné",
+    "unreadableEditable": "Nahrávání místních relací pro tuto organizaci selhává s opakovatelnou chybou, dokud nebude uloženo platné nastavení. Vyberte níže zásadu, která nastavení opraví.",
+    "unreadableReadonly": "Nahrávání místních relací pro tuto organizaci selhává s opakovatelnou chybou, dokud vlastník nebo správce organizace neuloží platné nastavení.",
+    "unreadableTrialLocked": "Nahrávání místních relací pro tuto organizaci selhává s opakovatelnou chybou, dokud nebude uloženo platné nastavení. K opravě nastavení je vyžadována aktivní zkušební verze nebo předplatné.",
+    "repairKeepOff": "Ponechat místní synchronizaci vypnutou",
+    "repairAllow": "Povolit místní synchronizaci"
   }
 }

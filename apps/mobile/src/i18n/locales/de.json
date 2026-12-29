@@ -5735,5 +5735,20 @@
     "jetbrainsSubtitle": "Installieren Sie das Kilo Code-Plugin für JetBrains IDEs.",
     "cliSubtitle": "Installieren Sie die Kilo CLI.",
     "allOptions": "Alle Installationsoptionen anzeigen"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Lokale Sitzungssynchronisierung",
+    "toggleLabel": "Mitgliedern erlauben, lokale v2-Sitzungen mit Kilo Cloud zu synchronisieren",
+    "toggleHelp": "Wenn diese Option deaktiviert ist, werden neue lokale v2-Sitzungen und Updates von den Geräten der Mitglieder für diese Organisation nicht mit Kilo Cloud synchronisiert. Zuvor synchronisierte Sitzungen bleiben erhalten. Während des ersten Rollouts können Uploads weiterlaufen, bis das Update des Synchronisierungsdienstes live ist. Danach dauert es bis zu 5 Minuten, bis Änderungen für aktive Clients wirksam werden. Gehostete Cloud-Agent-Sitzungen sind nicht betroffen, und untergeordnete Organisationen verwalten diese Einstellung separat.",
+    "readOnlyStatus": "Nur Organisationsinhaber und Administratoren können die lokale Sitzungssynchronisierung ändern.",
+    "loadError": "Lokale Sitzungssynchronisierung konnte nicht geladen werden",
+    "unavailableTitle": "Lokale Sitzungssynchronisierung ist nicht verfügbar",
+    "unavailable": "Die Einstellungen für die lokale Sitzungssynchronisierung konnten für diese Organisation nicht gefunden werden. Kehren Sie zum Organisations-Hub zurück und versuchen Sie es erneut.",
+    "unreadableTitle": "Gespeicherte Einstellung für die lokale Sitzungssynchronisierung ist ungültig",
+    "unreadableEditable": "Uploads lokaler Sitzungen für diese Organisation schlagen mit einem wiederholbaren Fehler fehl, bis eine gültige Einstellung gespeichert wird. Wählen Sie unten eine Richtlinie aus, um dies zu beheben.",
+    "unreadableReadonly": "Uploads lokaler Sitzungen für diese Organisation schlagen mit einem wiederholbaren Fehler fehl, bis ein Organisationsinhaber oder Administrator eine gültige Einstellung speichert.",
+    "unreadableTrialLocked": "Uploads lokaler Sitzungen für diese Organisation schlagen mit einem wiederholbaren Fehler fehl, bis eine gültige Einstellung gespeichert wird. Zur Behebung ist eine aktive Testversion oder ein aktives Abonnement erforderlich.",
+    "repairKeepOff": "Lokale Synchronisierung deaktiviert lassen",
+    "repairAllow": "Lokale Synchronisierung erlauben"
   }
 }

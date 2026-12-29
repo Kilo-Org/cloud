@@ -5735,5 +5735,20 @@
     "jetbrainsSubtitle": "Shigar da plugin ɗin Kilo Code don JetBrains IDEs.",
     "cliSubtitle": "Shigar da Kilo CLI.",
     "allOptions": "Duba duk zaɓuɓɓukan shigarwa"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Daidaitawar zama na gida",
+    "toggleLabel": "Ba wa mambobi damar daidaita zaman gida v2 zuwa Kilo Cloud",
+    "toggleHelp": "Idan an kashe shi, sabbin zaman gida v2 da sabuntawa daga na'urorin mambobi ba za su daidaita zuwa Kilo Cloud ba don wannan ƙungiyar. Ana ajiye zaman da aka riga aka daidaita. A lokacin farkon aiwatarwa, ana iya ci gaba da lodawa har sai sabuntawar sabis ɗin daidaitawa ta fara aiki. Bayan haka, canje-canje na ɗaukar har zuwa minti 5 don aiwatarwa ga abokan ciniki masu aiki. Ba a shafar zaman Cloud Agent da aka shirya ba, kuma ƙungiyoyin yara suna sarrafa wannan saitin daban.",
+    "readOnlyStatus": "Masu mallakar ƙungiya da masu gudanarwa ne kawai za su iya canza daidaitawar zama na gida.",
+    "loadError": "Ba a iya loda daidaitawar zama na gida ba",
+    "unavailableTitle": "Daidaitawar zama na gida ba ta samuwa",
+    "unavailable": "Ba a sami saitin daidaitawar zama na gida ba don wannan ƙungiyar. Koma zuwa cibiyar ƙungiyar kuma sake gwadawa.",
+    "unreadableTitle": "Saitin daidaitawar zama na gida da aka adana ba shi da inganci",
+    "unreadableEditable": "Lodawar zaman gida don wannan ƙungiyar tana kasawa tare da kuskuren da za a iya sake gwadawa har sai an adana ingantaccen saiti. Zaɓi manufa a ƙasa don gyara shi.",
+    "unreadableReadonly": "Lodawar zaman gida don wannan ƙungiyar tana kasawa tare da kuskuren da za a iya sake gwadawa har sai mai mallakar ƙungiya ko mai gudanarwa ya adana ingantaccen saiti.",
+    "unreadableTrialLocked": "Lodawar zaman gida don wannan ƙungiyar tana kasawa tare da kuskuren da za a iya sake gwadawa har sai an adana ingantaccen saiti. Ana buƙatar gwaji ko biyan kuɗi mai aiki don gyara shi.",
+    "repairKeepOff": "Ci gaba da kashe daidaitawar gida",
+    "repairAllow": "Ba da izinin daidaitawar gida"
   }
 }

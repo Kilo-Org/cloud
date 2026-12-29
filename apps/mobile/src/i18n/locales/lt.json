@@ -5923,5 +5923,20 @@
     "jetbrainsSubtitle": "Įdiekite Kilo Code papildinį JetBrains IDE.",
     "cliSubtitle": "Įdiekite Kilo CLI.",
     "allOptions": "Peržiūrėti visas diegimo parinktis"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Vietinių sesijų sinchronizavimas",
+    "toggleLabel": "Leisti nariams sinchronizuoti vietines v2 sesijas su „Kilo Cloud“",
+    "toggleHelp": "Kai išjungta, šios organizacijos naujos vietinės v2 sesijos ir narių įrenginių atnaujinimai nebus sinchronizuojami su „Kilo Cloud“. Anksčiau sinchronizuotos sesijos išsaugomos. Pradinio diegimo metu įkėlimai gali tęstis, kol pradės veikti sinchronizavimo paslaugos atnaujinimas. Po to pakeitimų įsigaliojimas aktyviems klientams gali užtrukti iki 5 minučių. Talpinamoms Cloud Agent sesijoms tai neturi įtakos, o antrinės organizacijos šį nustatymą valdo atskirai.",
+    "readOnlyStatus": "Vietinių sesijų sinchronizavimą gali keisti tik organizacijos savininkai ir administratoriai.",
+    "loadError": "Nepavyko įkelti vietinių sesijų sinchronizavimo",
+    "unavailableTitle": "Vietinių sesijų sinchronizavimas nepasiekiamas",
+    "unavailable": "Nepavyko rasti šios organizacijos vietinių sesijų sinchronizavimo nustatymų. Grįžkite į organizacijos centrą ir bandykite dar kartą.",
+    "unreadableTitle": "Išsaugotas vietinių sesijų sinchronizavimo nustatymas netinkamas",
+    "unreadableEditable": "Šios organizacijos vietinių sesijų įkėlimai nepavyksta dėl klaidos, kurią galima pakartoti, kol nebus išsaugotas galiojantis nustatymas. Pasirinkite toliau pateiktą politiką, kad tai sutvarkytumėte.",
+    "unreadableReadonly": "Šios organizacijos vietinių sesijų įkėlimai nepavyksta dėl klaidos, kurią galima pakartoti, kol organizacijos savininkas arba administratorius neišsaugos galiojančio nustatymo.",
+    "unreadableTrialLocked": "Šios organizacijos vietinių sesijų įkėlimai nepavyksta dėl klaidos, kurią galima pakartoti, kol nebus išsaugotas galiojantis nustatymas. Norint tai sutvarkyti, reikia aktyvaus bandomojo laikotarpio arba prenumeratos.",
+    "repairKeepOff": "Palikti vietinių sesijų sinchronizavimą išjungtą",
+    "repairAllow": "Leisti vietinių sesijų sinchronizavimą"
   }
 }

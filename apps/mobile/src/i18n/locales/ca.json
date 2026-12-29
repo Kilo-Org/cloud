@@ -5829,5 +5829,20 @@
     "jetbrainsSubtitle": "Instal·la el connector de Kilo Code per als IDE de JetBrains.",
     "cliSubtitle": "Instal·la la CLI de Kilo.",
     "allOptions": "Mostra totes les opcions d'instal·lació"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Sincronització de sessions locals",
+    "toggleLabel": "Permetre que els membres sincronitzin les sessions locals v2 amb Kilo Cloud",
+    "toggleHelp": "Quan està desactivat, les noves sessions locals v2 i les actualitzacions dels dispositius dels membres no es sincronitzaran amb Kilo Cloud per a aquesta organització. Les sessions sincronitzades anteriorment es conserven. Durant el desplegament inicial, les pujades poden continuar fins que l'actualització del servei de sincronització estigui activa. Després d'això, els canvis poden trigar fins a 5 minuts a aplicar-se als clients actius. Les sessions de Cloud Agent allotjades no es veuen afectades, i les organitzacions filles gestionen aquesta configuració per separat.",
+    "readOnlyStatus": "Només els propietaris i administradors de l'organització poden canviar la sincronització de sessions locals.",
+    "loadError": "No s'ha pogut carregar la sincronització de sessions locals",
+    "unavailableTitle": "La sincronització de sessions locals no està disponible",
+    "unavailable": "No s'ha pogut trobar la configuració de sincronització de sessions locals per a aquesta organització. Torna al concentrador de l'organització i torna-ho a provar.",
+    "unreadableTitle": "La configuració emmagatzemada de sincronització de sessions locals no és vàlida",
+    "unreadableEditable": "Les pujades de sessions locals per a aquesta organització estan fallant amb un error reintentable fins que es desi una configuració vàlida. Tria una política a continuació per reparar-la.",
+    "unreadableReadonly": "Les pujades de sessions locals per a aquesta organització estan fallant amb un error reintentable fins que un propietari o administrador de l'organització desi una configuració vàlida.",
+    "unreadableTrialLocked": "Les pujades de sessions locals per a aquesta organització estan fallant amb un error reintentable fins que es desi una configuració vàlida. Cal una prova activa o una subscripció per reparar-la.",
+    "repairKeepOff": "Mantén la sincronització local desactivada",
+    "repairAllow": "Permet la sincronització local"
   }
 }

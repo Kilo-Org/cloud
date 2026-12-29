@@ -5735,5 +5735,20 @@
     "jetbrainsSubtitle": "Faka i-plugin ye-Kilo Code yama-IDE e-JetBrains.",
     "cliSubtitle": "Faka i-Kilo CLI.",
     "allOptions": "Buka zonke izinketho zokufaka"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Ukuvumelanisa kweseshini yasendaweni",
+    "toggleLabel": "Vumela amalungu ukuthi avumelanise amaseshini e-v2 asendaweni ku-Kilo Cloud",
+    "toggleHelp": "Uma kucishiwe, amaseshini amasha e-v2 asendaweni nezibuyekezo ezivela kumadivayisi amalungu ngeke kuvumelaniswe ku-Kilo Cloud kule nhlangano. Amaseshini avumelaniswe ngaphambilini ayagcinwa. Ngesikhathi sokuqala kokwethulwa, ukulayisha kungaqhubeka kuze kube yilapho isibuyekezo sesevisi yokuvumelanisa sisebenza. Ngemva kwalokho, izinguquko zingathatha kuze kufike kumaminithi angu-5 ukuze zisetshenziswe kumaklayenti asebenzayo. Amaseshini e-Hosted Cloud Agent awathinteki, futhi izinhlangano ezingaphansi zilawula lesi silungiselelo ngokwehlukana.",
+    "readOnlyStatus": "Abanikazi benhlangano nabaphathi kuphela abangashintsha ukuvumelanisa kweseshini yasendaweni.",
+    "loadError": "Akukwazanga ukulayisha ukuvumelanisa kweseshini yasendaweni",
+    "unavailableTitle": "Ukuvumelanisa kweseshini yasendaweni akutholakali",
+    "unavailable": "Izilungiselelo zokuvumelanisa kweseshini yasendaweni azitholakalanga kule nhlangano. Buyela kuhabhu yenhlangano bese uzama futhi.",
+    "unreadableTitle": "Isilungiselelo esigciniwe sokuvumelanisa kweseshini yasendaweni asivumelekile",
+    "unreadableEditable": "Ukulayisha amaseshini asendaweni kule nhlangano kuyahluleka ngephutha elingaphindwa kuze kube yilapho kugcinwa isilungiselelo esivumelekile. Khetha inqubomgomo engezansi ukuze uyilungise.",
+    "unreadableReadonly": "Ukulayisha amaseshini asendaweni kule nhlangano kuyahluleka ngephutha elingaphindwa kuze kube yilapho kugcinwa isilungiselelo esivumelekile ngumnikazi wenhlangano noma umphathi.",
+    "unreadableTrialLocked": "Ukulayisha amaseshini asendaweni kule nhlangano kuyahluleka ngephutha elingaphindwa kuze kube yilapho kugcinwa isilungiselelo esivumelekile. Kudingeka isivivinyo esisebenzayo noma isibhaliso esisebenzayo ukuze kulungiswe.",
+    "repairKeepOff": "Gcina ukuvumelanisa kwasendaweni kucishiwe",
+    "repairAllow": "Vumela ukuvumelanisa kwasendaweni"
   }
 }

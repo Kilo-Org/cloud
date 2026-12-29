@@ -5735,5 +5735,20 @@
     "jetbrainsSubtitle": "Instala o complemento Kilo Code para os IDE de JetBrains.",
     "cliSubtitle": "Instala a CLI de Kilo.",
     "allOptions": "Ver todas as opcións de instalación"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Sincronización de sesións locais",
+    "toggleLabel": "Permitir que os membros sincronicen sesións locais v2 con Kilo Cloud",
+    "toggleHelp": "Cando estea desactivado, as novas sesións locais v2 e as actualizacións dos dispositivos dos membros non se sincronizarán con Kilo Cloud para esta organización. As sesións sincronizadas anteriormente consérvanse. Durante o lanzamento inicial, as cargas poden continuar ata que a actualización do servizo de sincronización estea activa. Despois diso, os cambios poden tardar ata 5 minutos en aplicarse nos clientes activos. As sesións do axente na nube aloxado non se ven afectadas, e as organizacións fillas xestionan esta configuración por separado.",
+    "readOnlyStatus": "Só os propietarios e administradores da organización poden cambiar a sincronización de sesións locais.",
+    "loadError": "Non se puido cargar a sincronización de sesións locais",
+    "unavailableTitle": "A sincronización de sesións locais non está dispoñible",
+    "unavailable": "Non se atoparon as configuracións de sincronización de sesións locais para esta organización. Volve ao centro da organización e téntao de novo.",
+    "unreadableTitle": "A configuración almacenada da sincronización de sesións locais non é válida",
+    "unreadableEditable": "As cargas de sesións locais para esta organización están a fallar cun erro que se pode reintentar ata que se garde unha configuración válida. Escolle unha política a continuación para reparala.",
+    "unreadableReadonly": "As cargas de sesións locais para esta organización están a fallar cun erro que se pode reintentar ata que un propietario ou administrador da organización garde unha configuración válida.",
+    "unreadableTrialLocked": "As cargas de sesións locais para esta organización están a fallar cun erro que se pode reintentar ata que se garde unha configuración válida. Requírese unha proba activa ou unha subscrición para reparala.",
+    "repairKeepOff": "Manter a sincronización local desactivada",
+    "repairAllow": "Permitir a sincronización local"
   }
 }

@@ -5735,5 +5735,20 @@
     "jetbrainsSubtitle": "Installera Kilo Code-plugin för JetBrains IDE:er.",
     "cliSubtitle": "Installera Kilo CLI.",
     "allOptions": "Visa alla installationsalternativ"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Lokal sessionssynkronisering",
+    "toggleLabel": "Tillåt medlemmar att synkronisera lokala v2-sessioner till Kilo Cloud",
+    "toggleHelp": "När inställningen är av synkroniseras inte nya lokala v2-sessioner och uppdateringar från medlemmarnas enheter till Kilo Cloud för den här organisationen. Tidigare synkroniserade sessioner behålls. Under den inledande utrullningen kan uppladdningar fortsätta tills uppdateringen av synkroniseringstjänsten är aktiv. Därefter kan ändringar ta upp till 5 minuter att tillämpas för aktiva klienter. Värdbaserade Cloud Agent-sessioner påverkas inte, och underorganisationer hanterar den här inställningen separat.",
+    "readOnlyStatus": "Endast organisationsägare och administratörer kan ändra lokal sessionssynkronisering.",
+    "loadError": "Lokal sessionssynkronisering kunde inte läsas in",
+    "unavailableTitle": "Lokal sessionssynkronisering är inte tillgänglig",
+    "unavailable": "Det gick inte att hitta inställningarna för lokal sessionssynkronisering för den här organisationen. Gå tillbaka till organisationshubben och försök igen.",
+    "unreadableTitle": "Den sparade inställningen för lokal sessionssynkronisering är ogiltig",
+    "unreadableEditable": "Lokala sessionsuppladdningar för den här organisationen misslyckas med ett fel som kan försökas igen tills en giltig inställning har sparats. Välj en princip nedan för att reparera den.",
+    "unreadableReadonly": "Lokala sessionsuppladdningar för den här organisationen misslyckas med ett fel som kan försökas igen tills en organisationsägare eller administratör sparar en giltig inställning.",
+    "unreadableTrialLocked": "Lokala sessionsuppladdningar för den här organisationen misslyckas med ett fel som kan försökas igen tills en giltig inställning har sparats. En aktiv provperiod eller prenumeration krävs för att reparera den.",
+    "repairKeepOff": "Håll lokal synkronisering avstängd",
+    "repairAllow": "Tillåt lokal synkronisering"
   }
 }

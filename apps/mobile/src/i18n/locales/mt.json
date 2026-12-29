@@ -6017,5 +6017,20 @@
     "jetbrainsSubtitle": "Installa l-plugin Kilo Code għall-IDEs ta' JetBrains.",
     "cliSubtitle": "Installa l-Kilo CLI.",
     "allOptions": "Ara l-għażliet kollha tal-installazzjoni"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Sinkronizzazzjoni lokali tas-sessjonijiet",
+    "toggleLabel": "Ħalli lill-membri jissinkronizzaw sessjonijiet v2 lokali ma' Kilo Cloud",
+    "toggleHelp": "Meta tkun mitfija, sessjonijiet v2 lokali ġodda u aġġornamenti mill-apparati tal-membri mhux se jissinkronizzaw ma' Kilo Cloud għal din l-organizzazzjoni. Is-sessjonijiet li diġà ġew sinkronizzati jinżammu. Matul il-ħruġ inizjali, it-tlugħ jista' jkompli sakemm l-aġġornament tas-servizz tas-sinkronizzazzjoni jkun attiv. Wara dan, il-bidliet jistgħu jieħdu sa 5 minuti biex japplikaw għall-klijenti attivi. Is-sessjonijiet ospitati ta' Cloud Agent mhumiex affettwati, u l-organizzazzjonijiet tat-tfal jimmaniġġjaw dan l-issettjar separatament.",
+    "readOnlyStatus": "L-sidien u l-amministraturi tal-organizzazzjoni biss jistgħu jibdlu s-sinkronizzazzjoni lokali tas-sessjonijiet.",
+    "loadError": "Is-sinkronizzazzjoni lokali tas-sessjonijiet ma setgħetx tiġi mgħobbija",
+    "unavailableTitle": "Is-sinkronizzazzjoni lokali tas-sessjonijiet mhix disponibbli",
+    "unavailable": "L-issettjar tas-sinkronizzazzjoni lokali tas-sessjonijiet ma nstabx għal din l-organizzazzjoni. Mur lura lejn iċ-ċentru tal-organizzazzjoni u erġa' pprova.",
+    "unreadableTitle": "L-issettjar maħżun tas-sinkronizzazzjoni lokali tas-sessjonijiet mhuwiex validu",
+    "unreadableEditable": "It-tlugħ tas-sessjonijiet lokali għal din l-organizzazzjoni qed jisfallaw b'żball li jista' jerġa' jiġi pprovat sakemm jiġi salvat issettjar validu. Agħżel politika hawn taħt biex tiswiha.",
+    "unreadableReadonly": "It-tlugħ tas-sessjonijiet lokali għal din l-organizzazzjoni qed jisfallaw b'żball li jista' jerġa' jiġi pprovat sakemm sid tal-organizzazzjoni jew amministratur isalva issettjar validu.",
+    "unreadableTrialLocked": "It-tlugħ tas-sessjonijiet lokali għal din l-organizzazzjoni qed jisfallaw b'żball li jista' jerġa' jiġi pprovat sakemm jiġi salvat issettjar validu. Huwa meħtieġ prova attiva jew abbonament biex tiswiha.",
+    "repairKeepOff": "Ħalli s-sinkronizzazzjoni lokali mitfija",
+    "repairAllow": "Ħalli s-sinkronizzazzjoni lokali"
   }
 }

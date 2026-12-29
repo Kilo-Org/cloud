@@ -5829,5 +5829,20 @@
     "jetbrainsSubtitle": "Instala el plugin Kilo Code para IDE de JetBrains.",
     "cliSubtitle": "Instala Kilo CLI.",
     "allOptions": "Ver todas las opciones de instalación"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Sincronización de sesiones locales",
+    "toggleLabel": "Permitir que los miembros sincronicen sesiones locales v2 con Kilo Cloud",
+    "toggleHelp": "Si está desactivado, las nuevas sesiones locales v2 y las actualizaciones de los dispositivos de los miembros no se sincronizarán con Kilo Cloud para esta organización. Las sesiones sincronizadas anteriormente se conservan. Durante el despliegue inicial, las cargas pueden continuar hasta que la actualización del servicio de sincronización esté disponible. Después, los cambios tardan hasta 5 minutos en aplicarse a los clientes activos. Las sesiones alojadas de Cloud Agent no se ven afectadas, y las organizaciones secundarias gestionan esta configuración por separado.",
+    "readOnlyStatus": "Solo los propietarios y administradores de la organización pueden cambiar la sincronización de sesiones locales.",
+    "loadError": "No se pudo cargar la sincronización de sesiones locales",
+    "unavailableTitle": "La sincronización de sesiones locales no está disponible",
+    "unavailable": "No se encontró la configuración de sincronización de sesiones locales para esta organización. Vuelve al centro de la organización e inténtalo de nuevo.",
+    "unreadableTitle": "La configuración almacenada de sincronización de sesiones locales no es válida",
+    "unreadableEditable": "Las cargas de sesiones locales para esta organización están fallando con un error reintentable hasta que se guarde una configuración válida. Elige una política a continuación para repararla.",
+    "unreadableReadonly": "Las cargas de sesiones locales para esta organización están fallando con un error reintentable hasta que un propietario o administrador de la organización guarde una configuración válida.",
+    "unreadableTrialLocked": "Las cargas de sesiones locales para esta organización están fallando con un error reintentable hasta que se guarde una configuración válida. Se requiere una prueba activa o una suscripción para repararla.",
+    "repairKeepOff": "Mantener desactivada la sincronización local",
+    "repairAllow": "Permitir la sincronización local"
   }
 }

@@ -5735,5 +5735,20 @@
     "jetbrainsSubtitle": "Telepítse a Kilo Code plugint a JetBrains IDE-khez.",
     "cliSubtitle": "Telepítse a Kilo CLI-t.",
     "allOptions": "Összes telepítési lehetőség megtekintése"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Helyi munkamenet-szinkronizálás",
+    "toggleLabel": "Lehetővé teszi a tagok számára, hogy helyi v2 munkameneteket szinkronizáljanak a Kilo Cloudba",
+    "toggleHelp": "Ha ki van kapcsolva, a tagok eszközeiről származó új helyi v2 munkamenetek és frissítések nem szinkronizálódnak a Kilo Cloudba ennél a szervezetnél. A korábban szinkronizált munkamenetek megmaradnak. A kezdeti bevezetés során a feltöltések folytatódhatnak, amíg a szinkronizálási szolgáltatás frissítése élesbe nem kerül. Ezután a módosítások alkalmazása akár 5 percet is igénybe vehet az aktív klienseknél. A hosztolt Cloud Agent-munkamenetek nem érintettek, az alárendelt szervezetek pedig külön kezelik ezt a beállítást.",
+    "readOnlyStatus": "Csak a szervezet tulajdonosai és rendszergazdái módosíthatják a helyi munkamenet-szinkronizálást.",
+    "loadError": "Nem sikerült betölteni a helyi munkamenet-szinkronizálást",
+    "unavailableTitle": "A helyi munkamenet-szinkronizálás nem érhető el",
+    "unavailable": "Nem találhatók a helyi munkamenet-szinkronizálás beállításai ehhez a szervezethez. Térjen vissza a szervezeti központba, és próbálja újra.",
+    "unreadableTitle": "A tárolt helyi munkamenet-szinkronizálási beállítás érvénytelen",
+    "unreadableEditable": "A szervezet helyi munkamenet-feltöltései újrapróbálható hibával sikertelenek, amíg érvényes beállítás nem kerül mentésre. Válasszon az alábbi szabályzatok közül a javításhoz.",
+    "unreadableReadonly": "A szervezet helyi munkamenet-feltöltései újrapróbálható hibával sikertelenek, amíg egy szervezeti tulajdonos vagy rendszergazda nem ment érvényes beállítást.",
+    "unreadableTrialLocked": "A szervezet helyi munkamenet-feltöltései újrapróbálható hibával sikertelenek, amíg érvényes beállítás nem kerül mentésre. A javításhoz aktív próbaidőszak vagy előfizetés szükséges.",
+    "repairKeepOff": "Helyi szinkronizálás kikapcsolva tartása",
+    "repairAllow": "Helyi szinkronizálás engedélyezése"
   }
 }

@@ -5735,5 +5735,20 @@
     "jetbrainsSubtitle": "Tāuta te mono Kilo Code mō ngā IDE JetBrains.",
     "cliSubtitle": "Tāuta te Kilo CLI.",
     "allOptions": "Tirohia ngā kōwhiringa tāuta katoa"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Tukutahi wāhanga ā-rohe",
+    "toggleLabel": "Whakaaetia ngā mema ki te tukutahi i ngā wāhanga v2 ā-rohe ki Kilo Cloud",
+    "toggleHelp": "Ina whakawetohia, kāore ngā wāhanga v2 ā-rohe hou me ngā whakahounga mai i ngā pūrere a ngā mema e tukutahi ki Kilo Cloud mō tēnei whakahaere. Ka pupuritia ngā wāhanga i tukutahi kētia i mua. I te wā o te tuku tuatahi, ka taea ngā tukuake ki te haere tonu kia tae noa ki te wā e ora ana te whakahounga ratonga tukutahi. I muri i tērā, ka taea e ngā huringa te 5 meneti pea kia whakamahia mō ngā kiritaki e hohe ana. Kāore ngā wāhanga Hosted Cloud Agent e pāngia, ā, ka whakahaere motuhake ngā whakahaere tamariki i tēnei tautuhinga.",
+    "readOnlyStatus": "Ka taea anake e ngā rangatira me ngā kaiwhakahaere o te whakahaere te whakarereke i te tukutahi wāhanga ā-rohe.",
+    "loadError": "Kāore i taea te uta te tukutahi wāhanga ā-rohe",
+    "unavailableTitle": "Kāore te tukutahi wāhanga ā-rohe e wātea ana",
+    "unavailable": "Kāore i kitea ngā tautuhinga tukutahi wāhanga ā-rohe mō tēnei whakahaere. Hoki ki te pokapū whakahaere ka ngana anō ai.",
+    "unreadableTitle": "Kāore e tika ana te tautuhinga tukutahi wāhanga ā-rohe kua tiakina",
+    "unreadableEditable": "Kei te rahua ngā tukuake wāhanga ā-rohe mō tēnei whakahaere me tētahi hapa ka taea te ngana anō kia tae noa ki te wā ka tiakina tētahi tautuhinga tika. Whiriwhiria tētahi kaupapa here i raro nei hei whakapai.",
+    "unreadableReadonly": "Kei te rahua ngā tukuake wāhanga ā-rohe mō tēnei whakahaere me tētahi hapa ka taea te ngana anō kia tae noa ki te wā ka tiakina e tētahi rangatira o te whakahaere, kaiwhakahaere rānei tētahi tautuhinga tika.",
+    "unreadableTrialLocked": "Kei te rahua ngā tukuake wāhanga ā-rohe mō tēnei whakahaere me tētahi hapa ka taea te ngana anō kia tae noa ki te wā ka tiakina tētahi tautuhinga tika. E hiahiatia ana tētahi whakamātautau hohe, ohaurunga rānei hei whakapai.",
+    "repairKeepOff": "Puritia kia weto te tukutahi ā-rohe",
+    "repairAllow": "Whakaaetia te tukutahi ā-rohe"
   }
 }

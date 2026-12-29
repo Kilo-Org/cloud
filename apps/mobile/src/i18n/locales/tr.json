@@ -5735,5 +5735,20 @@
     "jetbrainsSubtitle": "JetBrains IDE'leri için Kilo Code eklentisini yükleyin.",
     "cliSubtitle": "Kilo CLI'yı yükleyin.",
     "allOptions": "Tüm kurulum seçeneklerini görüntüleyin"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Yerel oturum senkronizasyonu",
+    "toggleLabel": "Üyelerin yerel v2 oturumlarını Kilo Cloud'a senkronize etmesine izin ver",
+    "toggleHelp": "Kapalıyken, bu kuruluş için üyelerin cihazlarından gelen yeni yerel v2 oturumları ve güncellemeler Kilo Cloud'a senkronize edilmez. Daha önce senkronize edilen oturumlar korunur. İlk dağıtım sırasında, senkronizasyon hizmeti güncellemesi yayına girene kadar yüklemeler devam edebilir. Bundan sonra, değişikliklerin etkin istemcilere uygulanması 5 dakika kadar sürebilir. Barındırılan Cloud Agent oturumları etkilenmez ve alt kuruluşlar bu ayarı ayrı olarak yönetir.",
+    "readOnlyStatus": "Yerel oturum senkronizasyonunu yalnızca kuruluş sahipleri ve yöneticileri değiştirebilir.",
+    "loadError": "Yerel oturum senkronizasyonu yüklenemedi",
+    "unavailableTitle": "Yerel oturum senkronizasyonu kullanılamıyor",
+    "unavailable": "Bu kuruluş için yerel oturum senkronizasyonu ayarları bulunamadı. Kuruluş merkezine dönüp yeniden deneyin.",
+    "unreadableTitle": "Kayıtlı yerel oturum senkronizasyonu ayarı geçersiz",
+    "unreadableEditable": "Bu kuruluş için yerel oturum yüklemeleri, geçerli bir ayar kaydedilene kadar yeniden denenebilir bir hatayla başarısız oluyor. Onarmak için aşağıdan bir politika seçin.",
+    "unreadableReadonly": "Bu kuruluş için yerel oturum yüklemeleri, bir kuruluş sahibi veya yöneticisi geçerli bir ayar kaydedene kadar yeniden denenebilir bir hatayla başarısız oluyor.",
+    "unreadableTrialLocked": "Bu kuruluş için yerel oturum yüklemeleri, geçerli bir ayar kaydedilene kadar yeniden denenebilir bir hatayla başarısız oluyor. Onarmak için etkin bir deneme veya abonelik gerekir.",
+    "repairKeepOff": "Yerel senkronizasyonu kapalı tut",
+    "repairAllow": "Yerel senkronizasyona izin ver"
   }
 }

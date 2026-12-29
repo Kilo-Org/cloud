@@ -5735,5 +5735,20 @@
     "jetbrainsSubtitle": "Instalatu Kilo Code plugina JetBrains IDEetarako.",
     "cliSubtitle": "Instalatu Kilo CLI.",
     "allOptions": "Ikusi instalatzeko aukera guztiak"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Tokiko saioen sinkronizazioa",
+    "toggleLabel": "Utzi kideei tokiko v2 saioak Kilo Cloud-era sinkronizatzen",
+    "toggleHelp": "Itzalita dagoenean, erakunde honetan ez dira Kilo Cloud-era sinkronizatuko kideen gailuetako tokiko v2 saio berriak eta eguneraketak. Lehenago sinkronizatutako saioak gordetzen dira. Hasierako hedapenean, igoerek jarraituko dute sinkronizazio-zerbitzuaren eguneraketa martxan egon arte. Ondoren, aldaketak aplikatzeko 5 minutu arte behar dute bezero aktiboek. Hosted Cloud Agent saioak ez dira kaltetzen, eta azpierakundeek ezarpen hau bereiz kudeatzen dute.",
+    "readOnlyStatus": "Erakundearen jabeek eta administratzaileek bakarrik alda dezakete tokiko saioen sinkronizazioa.",
+    "loadError": "Ezin izan da tokiko saioen sinkronizazioa kargatu",
+    "unavailableTitle": "Tokiko saioen sinkronizazioa ez dago erabilgarri",
+    "unavailable": "Ezin izan dira erakunde honetako tokiko saioen sinkronizazio-ezarpenak aurkitu. Itzuli erakundearen gune nagusira eta saiatu berriro.",
+    "unreadableTitle": "Gordetako tokiko saioen sinkronizazio-ezarpena baliogabea da",
+    "unreadableEditable": "Erakunde honetako tokiko saioen igoerak berriro saia daitekeen errore batekin huts egiten ari dira, baliozko ezarpen bat gorde arte. Aukeratu beheko politika bat konpontzeko.",
+    "unreadableReadonly": "Erakunde honetako tokiko saioen igoerak berriro saia daitekeen errore batekin huts egiten ari dira, erakundearen jabe edo administratzaile batek baliozko ezarpen bat gorde arte.",
+    "unreadableTrialLocked": "Erakunde honetako tokiko saioen igoerak berriro saia daitekeen errore batekin huts egiten ari dira, baliozko ezarpen bat gorde arte. Proba edo harpidetza aktibo bat behar da konpontzeko.",
+    "repairKeepOff": "Mantendu tokiko sinkronizazioa desaktibatuta",
+    "repairAllow": "Baimendu tokiko sinkronizazioa"
   }
 }

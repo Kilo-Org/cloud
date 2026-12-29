@@ -5829,5 +5829,20 @@
     "jetbrainsSubtitle": "Installa il plugin Kilo Code per gli IDE JetBrains.",
     "cliSubtitle": "Installa Kilo CLI.",
     "allOptions": "Visualizza tutte le opzioni di installazione"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Sincronizzazione sessioni locali",
+    "toggleLabel": "Consenti ai membri di sincronizzare le sessioni v2 locali con Kilo Cloud",
+    "toggleHelp": "Se disattivato, le nuove sessioni v2 locali e gli aggiornamenti dai dispositivi dei membri non verranno sincronizzati con Kilo Cloud per questa organizzazione. Le sessioni già sincronizzate vengono mantenute. Durante il rollout iniziale, i caricamenti possono continuare finché l'aggiornamento del servizio di sincronizzazione non sarà attivo. Successivamente, le modifiche possono richiedere fino a 5 minuti per essere applicate ai client attivi. Le sessioni Hosted Cloud Agent non sono interessate e le organizzazioni figlie gestiscono questa impostazione separatamente.",
+    "readOnlyStatus": "Solo i proprietari e gli amministratori dell'organizzazione possono modificare la sincronizzazione delle sessioni locali.",
+    "loadError": "Impossibile caricare la sincronizzazione delle sessioni locali",
+    "unavailableTitle": "La sincronizzazione delle sessioni locali non è disponibile",
+    "unavailable": "Impossibile trovare le impostazioni di sincronizzazione delle sessioni locali per questa organizzazione. Torna all'hub dell'organizzazione e riprova.",
+    "unreadableTitle": "L'impostazione memorizzata della sincronizzazione delle sessioni locali non è valida",
+    "unreadableEditable": "I caricamenti delle sessioni locali per questa organizzazione non riescono a causa di un errore riprovabile finché non viene salvata un'impostazione valida. Scegli un criterio di seguito per risolvere il problema.",
+    "unreadableReadonly": "I caricamenti delle sessioni locali per questa organizzazione non riescono a causa di un errore riprovabile finché un proprietario o un amministratore dell'organizzazione non salva un'impostazione valida.",
+    "unreadableTrialLocked": "I caricamenti delle sessioni locali per questa organizzazione non riescono a causa di un errore riprovabile finché non viene salvata un'impostazione valida. Per risolvere il problema è necessaria una prova attiva o un abbonamento.",
+    "repairKeepOff": "Mantieni disattivata la sincronizzazione locale",
+    "repairAllow": "Consenti la sincronizzazione locale"
   }
 }

@@ -5653,5 +5653,20 @@
     "jetbrainsSubtitle": "Wụnye ngwa mgbakwunye Kilo Code maka JetBrains IDE.",
     "cliSubtitle": "Wụnye Kilo CLI.",
     "allOptions": "Lee nhọrọ nwụnye niile"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Mmekọrọ nnọkọ mpaghara",
+    "toggleLabel": "Kwe ka ndị otu mekọrọ nnọkọ mpaghara v2 na Kilo Cloud",
+    "toggleHelp": "Mgbe agbanyụrụ ya, nnọkọ mpaghara v2 ọhụrụ na mmelite sitere na ngwaọrụ ndị otu agaghị emekọrọ na Kilo Cloud maka ọgbakọ a. A na-edebe nnọkọ ndị e mesirị mekọrọ na mbụ. N'oge mbido mwepụta, nbugo nwere ike ịga n'ihu ruo mgbe mmelite ọrụ imekọrọ na-arụ ọrụ. Mgbe nke ahụ gasịrị, mgbanwe na-ewe ihe ruru nkeji 5 iji tinye n'ọrụ maka ndị ahịa na-arụ ọrụ. Nnọkọ Cloud Agent ndị a na-akwado adịghị emetụta, na ọgbakọ ụmụ na-elekọta ntọala a iche iche.",
+    "readOnlyStatus": "Ọ bụ naanị ndị nwe ọgbakọ na ndị nchịkwa nwere ike ịgbanwe mmekọrọ nnọkọ mpaghara.",
+    "loadError": "Enweghị ike ibudata mmekọrọ nnọkọ mpaghara",
+    "unavailableTitle": "Mmekọrọ nnọkọ mpaghara adịghị",
+    "unavailable": "Enweghị ike ịhụ ntọala mmekọrọ nnọkọ mpaghara maka ọgbakọ a. Laghachi na ebe nlekọta ọgbakọ wee nwaa ọzọ.",
+    "unreadableTitle": "Ntọala mmekọrọ nnọkọ mpaghara echekwara ezighi ezi",
+    "unreadableEditable": "Nbugo nnọkọ mpaghara maka ọgbakọ a na-ada site na njehie enwere ike ịnwa ọzọ ruo mgbe echekwara ntọala ziri ezi. Họrọ amụma dị n'okpuru iji mezie ya.",
+    "unreadableReadonly": "Nbugo nnọkọ mpaghara maka ọgbakọ a na-ada site na njehie enwere ike ịnwa ọzọ ruo mgbe onye nwe ọgbakọ ma ọ bụ onye nchịkwa chekwara ntọala ziri ezi.",
+    "unreadableTrialLocked": "Nbugo nnọkọ mpaghara maka ọgbakọ a na-ada site na njehie enwere ike ịnwa ọzọ ruo mgbe echekwara ntọala ziri ezi. Achọrọ nnwale ma ọ bụ ndenye aha na-arụ ọrụ iji mezie ya.",
+    "repairKeepOff": "Nọgide na-agbanyụ mmekọrọ mpaghara",
+    "repairAllow": "Kwe ka mmekọrọ mpaghara"
   }
 }

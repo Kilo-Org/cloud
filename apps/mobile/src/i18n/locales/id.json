@@ -5651,5 +5651,20 @@
     "jetbrainsSubtitle": "Pasang plugin Kilo Code untuk IDE JetBrains.",
     "cliSubtitle": "Pasang Kilo CLI.",
     "allOptions": "Lihat semua opsi pemasangan"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Sinkronisasi sesi lokal",
+    "toggleLabel": "Izinkan anggota menyinkronkan sesi v2 lokal ke Kilo Cloud",
+    "toggleHelp": "Saat nonaktif, sesi v2 lokal baru dan pembaruan dari perangkat anggota tidak akan disinkronkan ke Kilo Cloud untuk organisasi ini. Sesi yang sebelumnya telah disinkronkan tetap disimpan. Selama peluncuran awal, unggahan dapat terus berjalan hingga pembaruan layanan sinkronisasi aktif. Setelah itu, perubahan memerlukan waktu hingga 5 menit untuk diterapkan pada klien aktif. Sesi Cloud Agent yang dihosting tidak terpengaruh, dan organisasi anak mengelola pengaturan ini secara terpisah.",
+    "readOnlyStatus": "Hanya pemilik dan admin organisasi yang dapat mengubah sinkronisasi sesi lokal.",
+    "loadError": "Sinkronisasi sesi lokal tidak dapat dimuat",
+    "unavailableTitle": "Sinkronisasi sesi lokal tidak tersedia",
+    "unavailable": "Pengaturan sinkronisasi sesi lokal tidak dapat ditemukan untuk organisasi ini. Kembali ke hub organisasi dan coba lagi.",
+    "unreadableTitle": "Pengaturan sinkronisasi sesi lokal yang tersimpan tidak valid",
+    "unreadableEditable": "Unggahan sesi lokal untuk organisasi ini gagal dengan kesalahan yang dapat dicoba ulang hingga pengaturan yang valid disimpan. Pilih kebijakan di bawah untuk memperbaikinya.",
+    "unreadableReadonly": "Unggahan sesi lokal untuk organisasi ini gagal dengan kesalahan yang dapat dicoba ulang hingga pemilik atau admin organisasi menyimpan pengaturan yang valid.",
+    "unreadableTrialLocked": "Unggahan sesi lokal untuk organisasi ini gagal dengan kesalahan yang dapat dicoba ulang hingga pengaturan yang valid disimpan. Uji coba atau langganan aktif diperlukan untuk memperbaikinya.",
+    "repairKeepOff": "Biarkan sinkronisasi lokal nonaktif",
+    "repairAllow": "Izinkan sinkronisasi lokal"
   }
 }

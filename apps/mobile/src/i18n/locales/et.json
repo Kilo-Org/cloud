@@ -5735,5 +5735,20 @@
     "jetbrainsSubtitle": "Paigalda Kilo Code'i plugin JetBrainsi IDE-dele.",
     "cliSubtitle": "Paigalda Kilo CLI.",
     "allOptions": "Vaata kõiki paigaldusvalikuid"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Kohalike sessioonide sünkroonimine",
+    "toggleLabel": "Luba liikmetel kohalikke v2 sessioone Kilo Cloudi sünkroonida",
+    "toggleHelp": "Väljalülitamisel ei sünkroonita selle organisatsiooni jaoks uusi kohalikke v2 sessioone ega liikmete seadmetest tulevaid uuendusi Kilo Cloudi. Varem sünkroonitud sessioonid säilitatakse. Esialgse kasutuselevõtu ajal võivad üleslaadimised jätkuda, kuni sünkroonimisteenuse uuendus on kasutusel. Pärast seda võtab muudatuste rakendumine aktiivsetel klientidel aega kuni 5 minutit. Majutatud Cloud Agenti sessioonid ei ole mõjutatud ning alamorganisatsioonid haldavad seda sätet eraldi.",
+    "readOnlyStatus": "Kohalike sessioonide sünkroonimist saavad muuta ainult organisatsiooni omanikud ja administraatorid.",
+    "loadError": "Kohalike sessioonide sünkroonimise laadimine ebaõnnestus",
+    "unavailableTitle": "Kohalike sessioonide sünkroonimine pole saadaval",
+    "unavailable": "Selle organisatsiooni kohalike sessioonide sünkroonimise sätteid ei leitud. Mine tagasi organisatsiooni keskusesse ja proovi uuesti.",
+    "unreadableTitle": "Salvestatud kohalike sessioonide sünkroonimise säte on kehtetu",
+    "unreadableEditable": "Selle organisatsiooni kohalike sessioonide üleslaadimised nurjuvad uuesti proovitava veaga, kuni salvestatakse kehtiv säte. Parandamiseks vali allpool olev poliitika.",
+    "unreadableReadonly": "Selle organisatsiooni kohalike sessioonide üleslaadimised nurjuvad uuesti proovitava veaga, kuni organisatsiooni omanik või administraator salvestab kehtiva sätte.",
+    "unreadableTrialLocked": "Selle organisatsiooni kohalike sessioonide üleslaadimised nurjuvad uuesti proovitava veaga, kuni salvestatakse kehtiv säte. Selle parandamiseks on vaja aktiivset prooviperioodi või tellimust.",
+    "repairKeepOff": "Jäta kohalik sünkroonimine välja lülitatuks",
+    "repairAllow": "Luba kohalik sünkroonimine"
   }
 }

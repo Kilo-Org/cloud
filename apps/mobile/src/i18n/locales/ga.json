@@ -6017,5 +6017,20 @@
     "jetbrainsSubtitle": "Suiteáil breiseán Kilo Code le haghaidh IDEanna JetBrains.",
     "cliSubtitle": "Suiteáil Kilo CLI.",
     "allOptions": "Féach ar gach rogha suiteála"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Sioncronú seisiún logánta",
+    "toggleLabel": "Ceadaigh do bhaill seisiúin logánta v2 a shioncronú chuig Kilo Cloud",
+    "toggleHelp": "Nuair a bhíonn sé as, ní shioncronófar seisiúin logánta v2 nua ná nuashonruithe ó ghléasanna na mball chuig Kilo Cloud don eagraíocht seo. Coinnítear seisiúin a sioncronaíodh cheana. Le linn an rollta amach tosaigh, is féidir le huaslódálacha leanúint ar aghaidh go dtí go mbeidh nuashonrú na seirbhíse sioncronaithe i bhfeidhm. Ina dhiaidh sin, tógann sé suas le 5 nóiméad athruithe a chur i bhfeidhm do chliaint ghníomhacha. Ní dhéantar difear do sheisiúin Cloud Agent óstáilte, agus bainistíonn fo-eagraíochtaí an socrú seo go leithleach.",
+    "readOnlyStatus": "Ní féidir ach le húinéirí agus riarthóirí eagraíochta sioncronú seisiún logánta a athrú.",
+    "loadError": "Níorbh fhéidir sioncronú seisiún logánta a lódáil",
+    "unavailableTitle": "Níl sioncronú seisiún logánta ar fáil",
+    "unavailable": "Níorbh fhéidir socruithe sioncronaithe seisiúin logánta a aimsiú don eagraíocht seo. Téigh ar ais chuig mol na heagraíochta agus bain triail eile as.",
+    "unreadableTitle": "Tá an socrú stóráilte sioncronaithe seisiúin logánta neamhbhailí",
+    "unreadableEditable": "Tá teip ar uaslódálacha seisiún logánta don eagraíocht seo le hearráid is féidir a atriail go dtí go sábháiltear socrú bailí. Roghnaigh polasaí thíos chun é a dheisiú.",
+    "unreadableReadonly": "Tá teip ar uaslódálacha seisiún logánta don eagraíocht seo le hearráid is féidir a atriail go dtí go sábhálann úinéir nó riarthóir eagraíochta socrú bailí.",
+    "unreadableTrialLocked": "Tá teip ar uaslódálacha seisiún logánta don eagraíocht seo le hearráid is féidir a atriail go dtí go sábháiltear socrú bailí. Tá triail ghníomhach nó síntiús gníomhach ag teastáil chun é a dheisiú.",
+    "repairKeepOff": "Coinnigh sioncronú logánta as",
+    "repairAllow": "Ceadaigh sioncronú logánta"
   }
 }

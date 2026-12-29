@@ -5735,5 +5735,20 @@
     "jetbrainsSubtitle": "Installer Kilo Code-plugin'et til JetBrains IDE'er.",
     "cliSubtitle": "Installer Kilo CLI.",
     "allOptions": "Se alle installationsmuligheder"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Lokal sessionsynkronisering",
+    "toggleLabel": "Tillad medlemmer at synkronisere lokale v2-sessioner til Kilo Cloud",
+    "toggleHelp": "Når den er slået fra, synkroniseres nye lokale v2-sessioner og opdateringer fra medlemmernes enheder ikke til Kilo Cloud for denne organisation. Tidligere synkroniserede sessioner bevares. I den indledende udrulning kan uploads fortsætte, indtil opdateringen af synkroniseringstjenesten er live. Derefter tager ændringer op til 5 minutter at anvende for aktive klienter. Hostede Cloud Agent-sessioner påvirkes ikke, og underorganisationer administrerer denne indstilling separat.",
+    "readOnlyStatus": "Kun organisationsejere og administratorer kan ændre lokal sessionsynkronisering.",
+    "loadError": "Lokal sessionsynkronisering kunne ikke indlæses",
+    "unavailableTitle": "Lokal sessionsynkronisering er ikke tilgængelig",
+    "unavailable": "Indstillinger for lokal sessionsynkronisering blev ikke fundet for denne organisation. Gå tilbage til organisationshubben og prøv igen.",
+    "unreadableTitle": "Den gemte indstilling for lokal sessionsynkronisering er ugyldig",
+    "unreadableEditable": "Lokale sessionuploads for denne organisation fejler med en fejl, der kan forsøges igen, indtil en gyldig indstilling er gemt. Vælg en politik nedenfor for at reparere den.",
+    "unreadableReadonly": "Lokale sessionuploads for denne organisation fejler med en fejl, der kan forsøges igen, indtil en organisationsejer eller administrator gemmer en gyldig indstilling.",
+    "unreadableTrialLocked": "Lokale sessionuploads for denne organisation fejler med en fejl, der kan forsøges igen, indtil en gyldig indstilling er gemt. En aktiv prøveperiode eller et aktivt abonnement kræves for at reparere den.",
+    "repairKeepOff": "Hold lokal synkronisering slået fra",
+    "repairAllow": "Tillad lokal synkronisering"
   }
 }

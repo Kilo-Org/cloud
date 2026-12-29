@@ -5923,5 +5923,20 @@
     "jetbrainsSubtitle": "Nainštalujte plugin Kilo Code pre JetBrains IDE.",
     "cliSubtitle": "Nainštalujte Kilo CLI.",
     "allOptions": "Zobraziť všetky možnosti inštalácie"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Lokálna synchronizácia relácií",
+    "toggleLabel": "Povoliť členom synchronizovať lokálne relácie v2 do Kilo Cloud",
+    "toggleHelp": "Keď je vypnuté, nové lokálne relácie v2 a aktualizácie zo zariadení členov sa pre túto organizáciu nebudú synchronizovať do Kilo Cloud. Predtým synchronizované relácie sa zachovajú. Počas počiatočného zavádzania môžu nahrávania pokračovať, kým nebude aktualizácia služby synchronizácie spustená. Potom môže aplikovanie zmien u aktívnych klientov trvať až 5 minút. Relácie hostovaného Cloud Agenta nie sú ovplyvnené a podriadené organizácie spravujú toto nastavenie samostatne.",
+    "readOnlyStatus": "Lokálnu synchronizáciu relácií môžu meniť iba vlastníci a správcovia organizácie.",
+    "loadError": "Lokálnu synchronizáciu relácií sa nepodarilo načítať",
+    "unavailableTitle": "Lokálna synchronizácia relácií nie je dostupná",
+    "unavailable": "Nastavenia lokálnej synchronizácie relácií sa pre túto organizáciu nepodarilo nájsť. Vráťte sa do centra organizácie a skúste to znova.",
+    "unreadableTitle": "Uložené nastavenie lokálnej synchronizácie relácií je neplatné",
+    "unreadableEditable": "Nahrávania lokálnych relácií pre túto organizáciu zlyhávajú s opakovateľnou chybou, kým sa neuloží platné nastavenie. Vyberte nižšie pravidlo, ktorým ho opravíte.",
+    "unreadableReadonly": "Nahrávania lokálnych relácií pre túto organizáciu zlyhávajú s opakovateľnou chybou, kým vlastník alebo správca organizácie neuloží platné nastavenie.",
+    "unreadableTrialLocked": "Nahrávania lokálnych relácií pre túto organizáciu zlyhávajú s opakovateľnou chybou, kým sa neuloží platné nastavenie. Na opravu je potrebná aktívna skúšobná verzia alebo predplatné.",
+    "repairKeepOff": "Ponechať lokálnu synchronizáciu vypnutú",
+    "repairAllow": "Povoliť lokálnu synchronizáciu"
   }
 }

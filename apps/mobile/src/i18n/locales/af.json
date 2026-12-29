@@ -5735,5 +5735,20 @@
     "jetbrainsSubtitle": "Installeer die Kilo Code-inprop vir JetBrains IDE's.",
     "cliSubtitle": "Installeer die Kilo CLI.",
     "allOptions": "Bekyk alle installasie-opsies"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Plaaslike sessiesinchronisering",
+    "toggleLabel": "Laat lede toe om plaaslike v2-sessies na Kilo Cloud te sinchroniseer",
+    "toggleHelp": "Wanneer dit uit is, sal nuwe plaaslike v2-sessies en opdaterings van lede se toestelle nie na Kilo Cloud vir hierdie organisasie sinchroniseer nie. Sessies wat voorheen gesinchroniseer is, word behou. Tydens die aanvanklike uitrol kan oplaai voortduur totdat die sinchroniseringsdiensopdatering aktief is. Daarna kan veranderinge tot 5 minute neem om vir aktiewe kliënte toe te pas. Gehoste Cloud Agent-sessies word nie geraak nie, en kindorganisasies bestuur hierdie instelling afsonderlik.",
+    "readOnlyStatus": "Slegs organisasie-eienaars en -administrateurs kan plaaslike sessiesinchronisering verander.",
+    "loadError": "Plaaslike sessiesinchronisering kon nie gelaai word nie",
+    "unavailableTitle": "Plaaslike sessiesinchronisering is nie beskikbaar nie",
+    "unavailable": "Plaaslike sessiesinchronisering-instellings kon nie vir hierdie organisasie gevind word nie. Gaan terug na die organisasiehub en probeer weer.",
+    "unreadableTitle": "Die gestoorde instelling vir plaaslike sessiesinchronisering is ongeldig",
+    "unreadableEditable": "Plaaslike sessie-oplaaie vir hierdie organisasie misluk met 'n herprobeerbare fout totdat 'n geldige instelling gestoor word. Kies 'n beleid hieronder om dit te herstel.",
+    "unreadableReadonly": "Plaaslike sessie-oplaaie vir hierdie organisasie misluk met 'n herprobeerbare fout totdat 'n organisasie-eienaar of -administrateur 'n geldige instelling stoor.",
+    "unreadableTrialLocked": "Plaaslike sessie-oplaaie vir hierdie organisasie misluk met 'n herprobeerbare fout totdat 'n geldige instelling gestoor word. 'n Aktiewe proeftydperk of intekening is nodig om dit te herstel.",
+    "repairKeepOff": "Hou plaaslike sinchronisering uit",
+    "repairAllow": "Laat plaaslike sinchronisering toe"
   }
 }

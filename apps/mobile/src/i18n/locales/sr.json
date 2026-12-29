@@ -5829,5 +5829,20 @@
     "jetbrainsSubtitle": "Instalirajte Kilo Code dodatak za JetBrains IDE-ove.",
     "cliSubtitle": "Instalirajte Kilo CLI.",
     "allOptions": "Pogledajte sve opcije instalacije"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Sinhronizacija lokalnih sesija",
+    "toggleLabel": "Dozvoli članovima da sinhronizuju lokalne v2 sesije sa Kilo Cloud",
+    "toggleHelp": "Kada je isključeno, nove lokalne v2 sesije i ažuriranja sa uređaja članova neće se sinhronizovati sa Kilo Cloud za ovu organizaciju. Prethodno sinhronizovane sesije se zadržavaju. Tokom početnog uvođenja, otpremanja mogu da se nastave dok ažuriranje usluge sinhronizacije ne postane dostupno. Nakon toga, potrebno je do 5 minuta da promene budu primenjene na aktivnim klijentima. Hostovane Cloud Agent sesije nisu obuhvaćene, a podređene organizacije odvojeno upravljaju ovim podešavanjem.",
+    "readOnlyStatus": "Samo vlasnici i administratori organizacije mogu da menjaju sinhronizaciju lokalnih sesija.",
+    "loadError": "Sinhronizacija lokalnih sesija nije mogla da se učita",
+    "unavailableTitle": "Sinhronizacija lokalnih sesija nije dostupna",
+    "unavailable": "Podešavanja sinhronizacije lokalnih sesija nisu pronađena za ovu organizaciju. Vratite se u centar organizacije i pokušajte ponovo.",
+    "unreadableTitle": "Sačuvano podešavanje sinhronizacije lokalnih sesija je nevažeće",
+    "unreadableEditable": "Otpremanja lokalnih sesija za ovu organizaciju ne uspevaju uz grešku koja se može ponoviti dok se ne sačuva važeće podešavanje. Izaberite politiku ispod da biste to popravili.",
+    "unreadableReadonly": "Otpremanja lokalnih sesija za ovu organizaciju ne uspevaju uz grešku koja se može ponoviti dok vlasnik ili administrator organizacije ne sačuva važeće podešavanje.",
+    "unreadableTrialLocked": "Otpremanja lokalnih sesija za ovu organizaciju ne uspevaju uz grešku koja se može ponoviti dok se ne sačuva važeće podešavanje. Da biste to popravili, potrebna je aktivna probna verzija ili pretplata.",
+    "repairKeepOff": "Zadrži lokalnu sinhronizaciju isključenom",
+    "repairAllow": "Dozvoli lokalnu sinhronizaciju"
   }
 }

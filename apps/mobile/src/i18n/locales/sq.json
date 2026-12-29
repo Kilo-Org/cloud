@@ -5735,5 +5735,20 @@
     "jetbrainsSubtitle": "Instalo shtojcën Kilo Code për IDE-të e JetBrains.",
     "cliSubtitle": "Instalo Kilo CLI.",
     "allOptions": "Shiko të gjitha opsionet e instalimit"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Sinkronizimi lokal i sesioneve",
+    "toggleLabel": "Lejo anëtarët të sinkronizojnë sesionet lokale v2 në Kilo Cloud",
+    "toggleHelp": "Kur është e fikur, sesionet e reja lokale v2 dhe përditësimet nga pajisjet e anëtarëve nuk do të sinkronizohen me Kilo Cloud për këtë organizatë. Sesionet e sinkronizuara më parë ruhen. Gjatë publikimit fillestar, ngarkimet mund të vazhdojnë derisa përditësimi i shërbimit të sinkronizimit të jetë aktiv. Pas kësaj, ndryshimet zgjasin deri në 5 minuta për t'u zbatuar për klientët aktivë. Sesionet e Cloud Agent të hostuara nuk ndikohen, dhe organizatat fëmijë e menaxhojnë këtë cilësim veçmas.",
+    "readOnlyStatus": "Vetëm pronarët dhe administratorët e organizatës mund të ndryshojnë sinkronizimin lokal të sesioneve.",
+    "loadError": "Sinkronizimi lokal i sesioneve nuk mund të ngarkohej",
+    "unavailableTitle": "Sinkronizimi lokal i sesioneve nuk është i disponueshëm",
+    "unavailable": "Cilësimet e sinkronizimit lokal të sesioneve nuk u gjetën për këtë organizatë. Kthehu te hubi i organizatës dhe provo përsëri.",
+    "unreadableTitle": "Cilësimi i ruajtur i sinkronizimit lokal të sesioneve është i pavlefshëm",
+    "unreadableEditable": "Ngarkimet lokale të sesioneve për këtë organizatë po dështojnë me një gabim të riprovueshëm derisa të ruhet një cilësim i vlefshëm. Zgjidh një politikë më poshtë për ta rregulluar.",
+    "unreadableReadonly": "Ngarkimet lokale të sesioneve për këtë organizatë po dështojnë me një gabim të riprovueshëm derisa një pronar ose administrator i organizatës të ruajë një cilësim të vlefshëm.",
+    "unreadableTrialLocked": "Ngarkimet lokale të sesioneve për këtë organizatë po dështojnë me një gabim të riprovueshëm derisa të ruhet një cilësim i vlefshëm. Kërkohet një provë aktive ose abonim për ta rregulluar.",
+    "repairKeepOff": "Mbaje sinkronizimin lokal të fikur",
+    "repairAllow": "Lejo sinkronizimin lokal"
   }
 }

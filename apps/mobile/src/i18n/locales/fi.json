@@ -5735,5 +5735,20 @@
     "jetbrainsSubtitle": "Asenna Kilo Code -lisäosa JetBrains IDE:ihin.",
     "cliSubtitle": "Asenna Kilo CLI.",
     "allOptions": "Näytä kaikki asennusvaihtoehdot"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Paikallisten istuntojen synkronointi",
+    "toggleLabel": "Salli jäsenten synkronoida paikalliset v2-istunnot Kilo Cloudiin",
+    "toggleHelp": "Kun asetus on pois päältä, uudet paikalliset v2-istunnot ja jäsenten laitteiden päivitykset eivät synkronoidu Kilo Cloudiin tälle organisaatiolle. Aiemmin synkronoidut istunnot säilytetään. Käyttöönoton alkuvaiheessa lataukset voivat jatkua, kunnes synkronointipalvelun päivitys tulee voimaan. Sen jälkeen muutosten voimaantulo aktiivisilla asiakkailla voi kestää enintään 5 minuuttia. Isännöityihin Cloud Agent -istuntoihin tämä ei vaikuta, ja aliorganisaatiot hallinnoivat tätä asetusta erikseen.",
+    "readOnlyStatus": "Vain organisaation omistajat ja ylläpitäjät voivat muuttaa paikallisten istuntojen synkronointia.",
+    "loadError": "Paikallisten istuntojen synkronointia ei voitu ladata",
+    "unavailableTitle": "Paikallisten istuntojen synkronointi ei ole saatavilla",
+    "unavailable": "Tämän organisaation paikallisten istuntojen synkronointiasetuksia ei löytynyt. Palaa organisaation keskukseen ja yritä uudelleen.",
+    "unreadableTitle": "Tallennettu paikallisten istuntojen synkronointiasetus on virheellinen",
+    "unreadableEditable": "Tämän organisaation paikallisten istuntojen lataukset epäonnistuvat uudelleen yritettävissä olevalla virheellä, kunnes kelvollinen asetus tallennetaan. Korjaa valitsemalla käytäntö alta.",
+    "unreadableReadonly": "Tämän organisaation paikallisten istuntojen lataukset epäonnistuvat uudelleen yritettävissä olevalla virheellä, kunnes organisaation omistaja tai ylläpitäjä tallentaa kelvollisen asetuksen.",
+    "unreadableTrialLocked": "Tämän organisaation paikallisten istuntojen lataukset epäonnistuvat uudelleen yritettävissä olevalla virheellä, kunnes kelvollinen asetus tallennetaan. Korjaaminen edellyttää aktiivista kokeilujaksoa tai tilausta.",
+    "repairKeepOff": "Pidä paikallinen synkronointi pois päältä",
+    "repairAllow": "Salli paikallinen synkronointi"
   }
 }

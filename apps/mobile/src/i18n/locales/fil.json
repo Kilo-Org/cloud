@@ -5735,5 +5735,20 @@
     "jetbrainsSubtitle": "I-install ang plugin ng Kilo Code para sa mga JetBrains IDE.",
     "cliSubtitle": "I-install ang Kilo CLI.",
     "allOptions": "Tingnan ang lahat ng opsyon sa pag-install"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Pag-sync ng lokal na session",
+    "toggleLabel": "Payagan ang mga miyembro na i-sync ang mga lokal na v2 session sa Kilo Cloud",
+    "toggleHelp": "Kapag naka-off, hindi mag-si-sync sa Kilo Cloud para sa organisasyong ito ang mga bagong lokal na v2 session at update mula sa mga device ng mga miyembro. Pinapanatili ang mga naunang na-sync na session. Sa unang rollout, maaaring magpatuloy ang mga upload hanggang sa maging live ang update ng sync service. Pagkatapos nito, aabutin ng hanggang 5 minuto bago mag-apply ang mga pagbabago para sa mga aktibong client. Hindi apektado ang mga Hosted Cloud Agent session, at hiwalay na pinamamahalaan ng mga child organization ang setting na ito.",
+    "readOnlyStatus": "Ang mga owner at admin lang ng organisasyon ang makakapagbago ng pag-sync ng lokal na session.",
+    "loadError": "Hindi ma-load ang pag-sync ng lokal na session",
+    "unavailableTitle": "Hindi available ang pag-sync ng lokal na session",
+    "unavailable": "Hindi mahanap ang mga setting ng pag-sync ng lokal na session para sa organisasyong ito. Bumalik sa organization hub at subukan muli.",
+    "unreadableTitle": "Hindi valid ang naka-store na setting ng pag-sync ng lokal na session",
+    "unreadableEditable": "Nabibigo ang mga pag-upload ng lokal na session para sa organisasyong ito na may retryable error hanggang sa ma-save ang isang valid na setting. Pumili ng policy sa ibaba para ayusin ito.",
+    "unreadableReadonly": "Nabibigo ang mga pag-upload ng lokal na session para sa organisasyong ito na may retryable error hanggang sa mag-save ang isang owner o admin ng organisasyon ng valid na setting.",
+    "unreadableTrialLocked": "Nabibigo ang mga pag-upload ng lokal na session para sa organisasyong ito na may retryable error hanggang sa ma-save ang isang valid na setting. Kailangan ng aktibong trial o subscription para ayusin ito.",
+    "repairKeepOff": "Panatilihing naka-off ang lokal na sync",
+    "repairAllow": "Payagan ang lokal na sync"
   }
 }

@@ -9,6 +9,7 @@ import { type Href } from 'expo-router';
 
 import { DirectionalLogs } from '@/components/ui/directional-icons';
 import {
+  Cloud,
   Cpu,
   KeyRound,
   LineChart,
@@ -96,6 +97,7 @@ type OrgInAppSettingsArea =
   | 'requestLogs'
   | 'providersAndModels'
   | 'guardrails'
+  | 'localSessionSync'
   | 'byok';
 
 export type OrgInAppSettingsRow = Readonly<{
@@ -249,6 +251,14 @@ const IN_APP_ROW_SPECS: readonly OrgInAppSettingsRowSpec[] = [
     href: () => '/(app)/(tabs)/(3_profile)/organization/guardrails',
     visible: gate => canManageOrganization(gate.role) && gate.guardrailsEnabled === true,
   },
+  // Local session sync: every member sees the policy on both plans; the screen
+  // renders read-only copy for members and trial-locked admins.
+  {
+    area: 'localSessionSync',
+    icon: Cloud,
+    href: () => '/(app)/(tabs)/(3_profile)/organization/local-session-sync',
+    visible: () => true,
+  },
   // BYOK: the sidebar's billing-role gate, and the app's own provider-keys
   // screen with this organization's scope.
   {
@@ -271,6 +281,7 @@ const IN_APP_TITLE_KEYS = {
   // Guardrails opens the app's own AI Guardrails screen, so this row reads
   // that screen's title: the hub and the screen one tap away name it alike.
   guardrails: 'organizationGuardrails.title',
+  localSessionSync: 'organizationLocalSessionSync.title',
   byok: 'organization.settingsOnWeb.byok',
 } satisfies Record<OrgInAppSettingsArea, string>;
 

@@ -6111,5 +6111,20 @@
     "jetbrainsSubtitle": "Gosodwch ategyn Kilo Code ar gyfer IDEs JetBrains.",
     "cliSubtitle": "Gosodwch y CLI Kilo.",
     "allOptions": "Gweld yr holl opsiynau gosod"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Cydweddu sesiynau lleol",
+    "toggleLabel": "Caniatáu i aelodau gydweddu sesiynau lleol v2 â Kilo Cloud",
+    "toggleHelp": "Pan fydd i ffwrdd, ni fydd sesiynau lleol v2 newydd na diweddariadau o ddyfeisiau aelodau yn cydweddu â Kilo Cloud ar gyfer y sefydliad hwn. Cedwir sesiynau a gydweddwyd yn flaenorol. Yn ystod y cyflwyniad cychwynnol, gall llwythiadau barhau hyd nes bod diweddariad y gwasanaeth cydweddu yn fyw. Ar ôl hynny, gall newidiadau gymryd hyd at 5 munud i'w cymhwyso ar gyfer cleientiaid actif. Nid yw sesiynau Cloud Agent a gynhelir yn cael eu heffeithio, ac mae sefydliadau plant yn rheoli'r gosodiad hwn ar wahân.",
+    "readOnlyStatus": "Dim ond perchnogion a gweinyddwyr y sefydliad sy'n gallu newid cydweddu sesiynau lleol.",
+    "loadError": "Nid oedd modd llwytho cydweddu sesiynau lleol",
+    "unavailableTitle": "Nid yw cydweddu sesiynau lleol ar gael",
+    "unavailable": "Nid oedd modd dod o hyd i osodiadau cydweddu sesiynau lleol ar gyfer y sefydliad hwn. Ewch yn ôl i ganolfan y sefydliad a cheisio eto.",
+    "unreadableTitle": "Mae'r gosodiad cydweddu sesiynau lleol a storiwyd yn annilys",
+    "unreadableEditable": "Mae llwythiadau sesiynau lleol ar gyfer y sefydliad hwn yn methu gyda gwall y gellir ceisio eto hyd nes y caiff gosodiad dilys ei gadw. Dewiswch bolisi isod i'w atgyweirio.",
+    "unreadableReadonly": "Mae llwythiadau sesiynau lleol ar gyfer y sefydliad hwn yn methu gyda gwall y gellir ceisio eto hyd nes y bydd perchennog neu weinyddwr sefydliad yn cadw gosodiad dilys.",
+    "unreadableTrialLocked": "Mae llwythiadau sesiynau lleol ar gyfer y sefydliad hwn yn methu gyda gwall y gellir ceisio eto hyd nes y caiff gosodiad dilys ei gadw. Mae angen treial neu danysgrifiad actif i'w atgyweirio.",
+    "repairKeepOff": "Cadw cydweddu lleol i ffwrdd",
+    "repairAllow": "Caniatáu cydweddu lleol"
   }
 }

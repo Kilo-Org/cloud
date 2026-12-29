@@ -5735,5 +5735,20 @@
     "jetbrainsSubtitle": "Installer Kilo Code-tillegget for JetBrains IDE-er.",
     "cliSubtitle": "Installer Kilo CLI.",
     "allOptions": "Se alle installasjonsalternativer"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Lokal øktsynkronisering",
+    "toggleLabel": "La medlemmer synkronisere lokale v2-økter til Kilo Cloud",
+    "toggleHelp": "Når dette er av, synkroniseres ikke nye lokale v2-økter og oppdateringer fra medlemmenes enheter til Kilo Cloud for denne organisasjonen. Tidligere synkroniserte økter beholdes. I løpet av den første utrullingen kan opplastinger fortsette til oppdateringen av synkroniseringstjenesten er aktiv. Etter det kan det ta opptil 5 minutter før endringer trer i kraft for aktive klienter. Hostede Cloud Agent-økter påvirkes ikke, og underorganisasjoner administrerer denne innstillingen separat.",
+    "readOnlyStatus": "Bare organisasjonseiere og administratorer kan endre lokal øktsynkronisering.",
+    "loadError": "Kunne ikke laste inn lokal øktsynkronisering",
+    "unavailableTitle": "Lokal øktsynkronisering er utilgjengelig",
+    "unavailable": "Fant ikke innstillingene for lokal øktsynkronisering for denne organisasjonen. Gå tilbake til organisasjonssentralen og prøv igjen.",
+    "unreadableTitle": "Lagret innstilling for lokal øktsynkronisering er ugyldig",
+    "unreadableEditable": "Opplasting av lokale økter for denne organisasjonen mislykkes med en feil som kan prøves på nytt, til en gyldig innstilling lagres. Velg en retningslinje nedenfor for å reparere den.",
+    "unreadableReadonly": "Opplasting av lokale økter for denne organisasjonen mislykkes med en feil som kan prøves på nytt, til en organisasjonseier eller administrator lagrer en gyldig innstilling.",
+    "unreadableTrialLocked": "Opplasting av lokale økter for denne organisasjonen mislykkes med en feil som kan prøves på nytt, til en gyldig innstilling lagres. En aktiv prøveperiode eller et aktivt abonnement kreves for å reparere den.",
+    "repairKeepOff": "Hold lokal synkronisering av",
+    "repairAllow": "Tillat lokal synkronisering"
   }
 }

@@ -5735,5 +5735,20 @@
     "jetbrainsSubtitle": "Settu upp Kilo Code viðbótina fyrir JetBrains IDE.",
     "cliSubtitle": "Settu upp Kilo CLI.",
     "allOptions": "Skoða alla uppsetningarmöguleika"
+  },
+  "organizationLocalSessionSync": {
+    "title": "Samstilling staðværra lotna",
+    "toggleLabel": "Leyfa meðlimum að samstilla staðværar v2-lotur við Kilo Cloud",
+    "toggleHelp": "Þegar slökkt er á, verða nýjar staðværar v2-lotur og uppfærslur frá tækjum meðlima ekki samstilltar við Kilo Cloud fyrir þessa stofnun. Áður samstilltar lotur eru geymdar. Á meðan á fyrstu útrullun stendur geta upphleðslur haldið áfram þar til uppfærsla samstillingarþjónustu er komin í loftið. Eftir það geta breytingar tekið allt að 5 mínútur að gilda fyrir virka biðlara. Hýstar Cloud Agent-lotur verða ekki fyrir áhrifum og dótturstofnanir stjórna þessari stillingu hver fyrir sig.",
+    "readOnlyStatus": "Aðeins eigendur og stjórnendur stofnunar geta breytt samstillingu staðværra lotna.",
+    "loadError": "Ekki tókst að hlaða samstillingu staðværra lotna",
+    "unavailableTitle": "Samstilling staðværra lotna er ekki tiltæk",
+    "unavailable": "Stillingar fyrir samstillingu staðværra lotna fundust ekki fyrir þessa stofnun. Farðu aftur í stofnunarmiðstöðina og reyndu aftur.",
+    "unreadableTitle": "Vistuð stilling fyrir samstillingu staðværra lotna er ógild",
+    "unreadableEditable": "Upphleðsla staðværra lotna fyrir þessa stofnun er að mistakast vegna villu sem hægt er að reyna aftur þar til gild stilling er vistuð. Veldu stefnu hér að neðan til að laga hana.",
+    "unreadableReadonly": "Upphleðsla staðværra lotna fyrir þessa stofnun er að mistakast vegna villu sem hægt er að reyna aftur þar til eigandi eða stjórnandi stofnunar vistar gilda stillingu.",
+    "unreadableTrialLocked": "Upphleðsla staðværra lotna fyrir þessa stofnun er að mistakast vegna villu sem hægt er að reyna aftur þar til gild stilling er vistuð. Virk prufa eða áskrift er nauðsynleg til að laga hana.",
+    "repairKeepOff": "Haltu staðværri samstillingu óvirkri",
+    "repairAllow": "Leyfðu staðværa samstillingu"
   }
 }

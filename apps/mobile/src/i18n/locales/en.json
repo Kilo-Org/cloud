@@ -5259,6 +5259,21 @@
     "transcriptUnavailableTitle": "Couldn't load this transcript",
     "transcriptUnavailableDescription": "The link still works. Try again in a moment."
   },
+  "organizationLocalSessionSync": {
+    "title": "Local session sync",
+    "toggleLabel": "Allow members to sync local v2 sessions to Kilo Cloud",
+    "toggleHelp": "When off, new local v2 sessions and updates from members' devices won't sync to Kilo Cloud for this organization. Previously synced sessions are kept. During the initial rollout, uploads can continue until the sync service update is live. After that, changes take up to 5 minutes to apply for active clients. Hosted Cloud Agent sessions are not affected, and child organizations manage this setting separately.",
+    "readOnlyStatus": "Only organization owners and admins can change local session sync.",
+    "loadError": "Local session sync couldn't load",
+    "unavailableTitle": "Local session sync is unavailable",
+    "unavailable": "Local session sync settings couldn't be found for this organization. Go back to the organization hub and try again.",
+    "unreadableTitle": "Stored local session sync setting is invalid",
+    "unreadableEditable": "Local session uploads for this organization are failing with a retryable error until a valid setting is saved. Choose a policy below to repair it.",
+    "unreadableReadonly": "Local session uploads for this organization are failing with a retryable error until an organization owner or admin saves a valid setting.",
+    "unreadableTrialLocked": "Local session uploads for this organization are failing with a retryable error until a valid setting is saved. An active trial or subscription is required to repair it.",
+    "repairKeepOff": "Keep local sync off",
+    "repairAllow": "Allow local sync"
+  },
   "organizationGuardrails": {
     "title": "AI Guardrails",
     "permissionDenied": "Only organization owners and admins can manage AI Guardrails. $t(organization.boundary.accessDeniedDescription)",

@@ -21,9 +21,10 @@ const mockQueryClient = new QueryClient({
 });
 const mockInvalidateQueries = jest.spyOn(mockQueryClient, 'invalidateQueries');
 const mockUseMutation = jest.fn((options: MutationOptions) => options);
+const mockUseQuery = jest.fn((_options: unknown) => ({ data: undefined }));
 
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: () => ({ data: undefined }),
+  useQuery: (options: unknown) => mockUseQuery(options),
   useQueryClient: () => mockQueryClient,
   useMutation: (options: MutationOptions) => mockUseMutation(options),
 }));
@@ -34,7 +35,10 @@ jest.mock('@/lib/trpc/utils', () => {
   const proc = (path: string[]) => ({
     pathKey: () => [path],
     queryKey: (input?: unknown) => queryKey(path, input),
-    queryOptions: (input?: unknown) => ({ queryKey: queryKey(path, input) }),
+    queryOptions: (input?: unknown, options?: Record<string, unknown>) => ({
+      queryKey: queryKey(path, input),
+      ...options,
+    }),
     mutationOptions: (options: unknown) => options,
   });
 
@@ -77,6 +81,8 @@ jest.mock('@/lib/trpc/utils', () => {
           ]),
           setParent: proc(['organizations', 'admin', 'setParent']),
           getHierarchy: proc(['organizations', 'admin', 'getHierarchy']),
+          search: proc(['organizations', 'admin', 'search']),
+          searchParentMembers: proc(['organizations', 'admin', 'searchParentMembers']),
           bindDirectoryGroup: proc(['organizations', 'admin', 'bindDirectoryGroup']),
           unbindDirectoryGroup: proc(['organizations', 'admin', 'unbindDirectoryGroup']),
         },
@@ -159,6 +165,7 @@ beforeAll(async () => {
 beforeEach(() => {
   mockQueryClient.clear();
   mockUseMutation.mockClear();
+  mockUseQuery.mockClear();
   mockInvalidateQueries.mockClear();
 });
 
@@ -200,6 +207,18 @@ function renderComponent(element: React.ReactElement): MutationOptions {
   renderToStaticMarkup(element);
   const options = mockUseMutation.mock.calls.at(-1)?.[0];
   if (!options) throw new Error('component registered no mutation');
+  return options;
+}
+
+function readQueryOptions(useHook: () => unknown): { enabled?: boolean } {
+  mockUseQuery.mockClear();
+  function Harness() {
+    useHook();
+    return null;
+  }
+  renderToStaticMarkup(createElement(Harness));
+  const options = mockUseQuery.mock.calls.at(-1)?.[0] as { enabled?: boolean } | undefined;
+  if (!options) throw new Error('hook registered no query');
   return options;
 }
 
@@ -831,6 +850,30 @@ describe('admin organization mutation cache invalidation', () => {
     }
     expectNoRootOrganizationInvalidation();
     expectNoLegacyOrganizationKeys();
+  });
+
+  it('enables admin organization search by default for non-empty trimmed searches', () => {
+    const options = readQueryOptions(() =>
+      adminHooks.useSearchAdminOrganizations('  Acme  ', 10, 'org-1')
+    );
+
+    expect(options.enabled).toBe(true);
+  });
+
+  it('disables admin organization search when explicitly disabled', () => {
+    const options = readQueryOptions(() =>
+      adminHooks.useSearchAdminOrganizations('Acme', 10, 'org-1', false)
+    );
+
+    expect(options.enabled).toBe(false);
+  });
+
+  it('disables admin organization search for whitespace-only searches', () => {
+    const options = readQueryOptions(() =>
+      adminHooks.useSearchAdminOrganizations('   ', 10, 'org-1')
+    );
+
+    expect(options.enabled).toBe(false);
   });
 
   it.each([

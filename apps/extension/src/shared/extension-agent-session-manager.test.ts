@@ -496,6 +496,7 @@ describe('createExtensionAgentSessionManager', () => {
       await capturedConfig!.resolveSession(SESSION_ID);
       expect(listQuery).toHaveBeenCalledWith({
         organizationId: '550e8400-e29b-41d4-a716-446655440000',
+        sessionId: SESSION_ID,
       });
     });
 
@@ -510,7 +511,7 @@ describe('createExtensionAgentSessionManager', () => {
       const opts = { ...makeDefaultOptions(), organizationId: null, trpcClient: trpc as never };
       createExtensionAgentSessionManager(opts);
       await capturedConfig!.resolveSession(SESSION_ID);
-      expect(listQuery).toHaveBeenCalledWith({ organizationId: null });
+      expect(listQuery).toHaveBeenCalledWith({ organizationId: null, sessionId: SESSION_ID });
     });
 
     it('opening a cloud session issues one cli_sessions_v2 read across resolveSession and fetchSession', async () => {
@@ -767,8 +768,7 @@ describe('createExtensionAgentSessionManager', () => {
       firstDeferred.resolve({ sessions: [{ id: SESSION_ID, status: 'busy' }] });
       await flushMicrotasks();
 
-      const thirdId = 'ses_test_session_id_0000000003' as KiloSessionId;
-      const third = capturedConfig!.resolveSession(thirdId);
+      const third = capturedConfig!.resolveSession(secondId);
       let thirdSettled = false;
       const thirdObserver = (async () => {
         await third;
@@ -789,7 +789,25 @@ describe('createExtensionAgentSessionManager', () => {
         kiloSessionId: secondId,
         type: 'remote',
       });
-      expect(thirdResult).toStrictEqual({ kiloSessionId: thirdId, type: 'read-only' });
+      expect(thirdResult).toStrictEqual({ kiloSessionId: secondId, type: 'remote' });
+    });
+
+    it('filters active sessions by id when a server returns the full roster', async () => {
+      const trpc = makeTrpcMock();
+      trpc.cliSessionsV2.getWithRuntimeState.query = mockQuery({
+        cloud_agent_session_id: null,
+        session_id: SESSION_ID,
+      });
+      const otherSessionId = 'ses_test_session_id_0000000002' as KiloSessionId;
+      trpc.activeSessions.list.query = mockQuery({
+        sessions: [{ id: otherSessionId, status: 'busy' }],
+      });
+      const opts = { ...makeDefaultOptions(), trpcClient: trpc as never };
+      createExtensionAgentSessionManager(opts);
+      await expect(capturedConfig!.resolveSession(SESSION_ID)).resolves.toStrictEqual({
+        kiloSessionId: SESSION_ID,
+        type: 'read-only',
+      });
     });
   });
 
@@ -1293,7 +1311,10 @@ describe('createExtensionAgentSessionManager', () => {
         // Flush the initial page and liveness reads so the grace probe is sleeping.
         await vi.advanceTimersByTimeAsync(0);
         expect(pageQuery).toHaveBeenCalledWith({ session_id: SESSION_ID }, { signal });
-        expect(listQuery).toHaveBeenCalledWith({ organizationId: null }, { signal });
+        expect(listQuery).toHaveBeenCalledWith(
+          { organizationId: null, sessionId: SESSION_ID },
+          { signal }
+        );
 
         const rejectionExpectation = (async () => {
           await expect(resultPromise).rejects.toBe(reason);
@@ -1332,7 +1353,7 @@ describe('createExtensionAgentSessionManager', () => {
         expect(pageQuery).toHaveBeenCalledTimes(1);
         expect(listQuery).toHaveBeenCalledTimes(4);
         for (const call of listQuery.mock.calls) {
-          expect(call).toStrictEqual([{ organizationId: null }, { signal }]);
+          expect(call).toStrictEqual([{ organizationId: null, sessionId: SESSION_ID }, { signal }]);
         }
       } finally {
         vi.useRealTimers();
@@ -1381,7 +1402,10 @@ describe('createExtensionAgentSessionManager', () => {
 
         expect(pageQuery).toHaveBeenCalledTimes(7);
         expect(listQuery).toHaveBeenCalledTimes(2);
-        expect(listQuery).toHaveBeenLastCalledWith({ organizationId: null }, { signal });
+        expect(listQuery).toHaveBeenLastCalledWith(
+          { organizationId: null, sessionId: SESSION_ID },
+          { signal }
+        );
       } finally {
         vi.useRealTimers();
       }
@@ -1817,6 +1841,7 @@ describe('createExtensionAgentSessionManager', () => {
         await resultPromise;
         expect(listQuery).toHaveBeenCalledWith({
           organizationId: '550e8400-e29b-41d4-a716-446655440000',
+          sessionId: SESSION_ID,
         });
         expect(listQuery).not.toHaveBeenCalledWith(
           expect.objectContaining({ includeCloudAgentSessions: true })

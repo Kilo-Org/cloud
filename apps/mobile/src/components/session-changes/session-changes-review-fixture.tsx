@@ -8,16 +8,35 @@ import { SessionChangesReviewSheet } from '@/components/session-changes/session-
 import {
   sessionChangesAnchorForLine,
   type SessionChangesCommentStatus,
+  type SessionChangesDestination,
   type SessionChangesDraft,
+  type SessionChangesReviewDestinationPicker,
 } from '@/lib/session-changes-review';
 import {
   type WorktreeReviewCapture,
   type WorktreeReviewComment,
 } from '@kilocode/app-shared/worktree-review';
 
-export type SessionChangesReviewFixtureState = 'happy' | 'verifying' | 'unapplied' | 'unverified';
+export type SessionChangesReviewFixtureState =
+  | 'happy'
+  | 'verifying'
+  | 'unapplied'
+  | 'unverified'
+  | 'destinations-loading'
+  | 'destinations-empty'
+  | 'destinations-error'
+  | 'destinations-happy';
 
-const FIXTURE_STATES = ['happy', 'verifying', 'unapplied', 'unverified'] as const;
+const FIXTURE_STATES = [
+  'happy',
+  'verifying',
+  'unapplied',
+  'unverified',
+  'destinations-loading',
+  'destinations-empty',
+  'destinations-error',
+  'destinations-happy',
+] as const;
 
 export function isSessionChangesReviewFixtureState(
   value: string | undefined
@@ -68,6 +87,39 @@ const COMMENTS: readonly [WorktreeReviewComment, WorktreeReviewComment] = [
 
 const DRAFT: SessionChangesDraft = { comments: [...COMMENTS] };
 
+const CURRENT_DESTINATION: SessionChangesDestination = {
+  sessionId: 'fixture-session-current',
+  cloudAgentSessionId: 'workspace_fixture',
+  title: 'Current chat',
+};
+
+const OTHER_DESTINATION: SessionChangesDestination = {
+  sessionId: 'fixture-session-other',
+  cloudAgentSessionId: 'workspace_fixture_other',
+  title: 'Other chat in this worktree',
+};
+
+function destinationPickerFor(
+  state: SessionChangesReviewFixtureState
+): SessionChangesReviewDestinationPicker {
+  const isLoading = state === 'destinations-loading';
+  const isError = state === 'destinations-error';
+  const isEmpty = state === 'destinations-empty';
+  return {
+    selected: CURRENT_DESTINATION,
+    options: isLoading || isError || isEmpty ? [] : [CURRENT_DESTINATION, OTHER_DESTINATION],
+    currentSessionId: CURRENT_DESTINATION.sessionId,
+    isLoading,
+    isError,
+    hasNextPage: false,
+    isFetchingNextPage: false,
+    locked: false,
+    onSelect: () => undefined,
+    onRetry: () => undefined,
+    onLoadMore: () => undefined,
+  };
+}
+
 function statusesFor(
   state: SessionChangesReviewFixtureState
 ): ReadonlyMap<string, SessionChangesCommentStatus> {
@@ -85,15 +137,20 @@ function statusesFor(
 
 /**
  * Development-only renderer for the Session Changes review sheet states
- * (`happy`, `verifying`, `unapplied`, `unverified`). Each design-gate link
- * opens one fixed state without a backend or a live session.
+ * (`happy`, `verifying`, `unapplied`, `unverified`, `destinations-loading`,
+ * `destinations-empty`, `destinations-error`, `destinations-happy`). Each
+ * design-gate link opens one fixed state without a backend or a live session.
  */
 export function SessionChangesReviewFixture({
   state,
 }: Readonly<{ state: SessionChangesReviewFixtureState }>) {
   const { t } = useTranslation();
   const [visible, setVisible] = useState(true);
+  const [destinationPickerOpen, setDestinationPickerOpen] = useState(
+    state.startsWith('destinations-')
+  );
   const commentStatuses = useMemo(() => statusesFor(state), [state]);
+  const destinationPicker = useMemo(() => destinationPickerFor(state), [state]);
   return (
     <View className="flex-1 bg-background">
       <ScreenHeader
@@ -106,6 +163,9 @@ export function SessionChangesReviewFixture({
         block={undefined}
         error={undefined}
         sending={false}
+        destinationPicker={destinationPicker}
+        destinationPickerOpen={destinationPickerOpen}
+        onDestinationPickerOpenChange={setDestinationPickerOpen}
         onClose={() => {
           setVisible(false);
         }}

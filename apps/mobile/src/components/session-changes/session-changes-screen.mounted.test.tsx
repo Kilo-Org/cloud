@@ -559,6 +559,40 @@ describe('session changes review verification wiring', () => {
       renderer.unmount();
     }
   });
+
+  it('forwards the destination chooser state to the review sheet', () => {
+    const destinationPicker = {
+      selected: {
+        sessionId: 'ses-target',
+        cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000020',
+        title: 'Target chat',
+      },
+      options: [],
+      currentSessionId: 'ses-source',
+      isLoading: false,
+      isError: false,
+      hasNextPage: false,
+      isFetchingNextPage: false,
+      locked: false,
+      onSelect: vi.fn<() => void>(),
+      onRetry: vi.fn<() => void>(),
+      onLoadMore: vi.fn<() => void>(),
+    };
+    state.review = {
+      ...state.review,
+      reviewOpen: true,
+      destinationPicker,
+    };
+    const renderer = renderScreen();
+    try {
+      const sheet = renderer.root.findByProps({ visible: true });
+      expect((sheet.props as { destinationPicker: unknown }).destinationPicker).toBe(
+        destinationPicker
+      );
+    } finally {
+      renderer.unmount();
+    }
+  });
 });
 
 describe('session changes review draft persistence', () => {

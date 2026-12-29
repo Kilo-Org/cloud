@@ -19,6 +19,8 @@ import type * as SessionChangesReviewModule from '@/lib/session-changes-review';
 const requests = vi.hoisted(() => ({
   getWorktreeFile: vi.fn(),
   sendMessage: vi.fn(),
+  listSessions: vi.fn(),
+  getRuntimeState: vi.fn(),
 }));
 
 const quoteIndex = vi.hoisted(() => ({ calls: vi.fn() }));
@@ -40,7 +42,14 @@ vi.mock('@/lib/trpc', () => {
     sendMessage: { mutate: requests.sendMessage },
   };
   return {
-    trpcClient: { cloudAgentNext: cloud, organizations: { cloudAgentNext: cloud } },
+    trpcClient: {
+      cloudAgentNext: cloud,
+      organizations: { cloudAgentNext: cloud },
+      cliSessionsV2: {
+        list: { query: requests.listSessions },
+        getWithRuntimeState: { query: requests.getRuntimeState },
+      },
+    },
   };
 });
 
@@ -58,6 +67,9 @@ vi.mock('react-i18next', () => ({
 }));
 
 const SOURCE_SESSION = 'workspace_00000000-0000-4000-8000-000000000000';
+const SOURCE_KILO_SESSION = 'ses_source';
+const TARGET_SESSION = 'workspace_00000000-0000-4000-8000-000000000001';
+const TARGET_KILO_SESSION = 'ses_target';
 const WORKTREE_ID = 'worktree_11111111-1111-4111-8111-111111111111';
 const PATCH = ['@@ -1,2 +1,3 @@', ' one', '-two', '+three', ' four', ''].join('\n');
 const BUMPED_PATCH = ['@@ -1,2 +1,4 @@', ' one', '+zero', '-two', '+three', ' four', ''].join('\n');
@@ -163,6 +175,7 @@ type ReviewContext = {
   patchState: SessionChangesFilePatch | null;
   capture: ReturnType<typeof oldCapture> | null;
 };
+type HookConfig = { mode: string | undefined; model: string | undefined };
 type Holder = {
   current: HookResult | null;
   draft: SessionChangesDraft | null;
@@ -170,12 +183,14 @@ type Holder = {
   setSnapshot: (snapshot: SessionChangesSnapshot) => void;
   setOrganizationId: (organizationId: string | undefined) => void;
   setReviewContext: (context: ReviewContext) => void;
+  setConfig: (config: HookConfig) => void;
 };
 
 function Probe({ holder, initialDraft }: { holder: Holder; initialDraft: SessionChangesDraft }) {
   const [draft, setDraft] = useState(initialDraft);
   const [snapshot, setSnapshot] = useState<SessionChangesSnapshot | null>(OLD_SNAPSHOT);
   const [organizationId, setOrganizationId] = useState<string | undefined>(undefined);
+  const [config, setConfig] = useState<HookConfig>({ mode: 'code', model: 'kilo/model' });
   const [reviewContext, setReviewContextState] = useState<ReviewContext>({
     openFile: null,
     patchState: null,
@@ -186,16 +201,20 @@ function Probe({ holder, initialDraft }: { holder: Holder; initialDraft: Session
   holder.setSnapshot = setSnapshot;
   holder.setOrganizationId = setOrganizationId;
   holder.setReviewContext = setReviewContextState;
+  holder.setConfig = setConfig;
   holder.current = useSessionChangesReview({
     draft,
     setDraft,
     snapshot,
+    sessionId: SOURCE_KILO_SESSION,
+    sourceTitle: 'Source chat',
+    sourceCreatedOnPlatform: 'cloud-agent-web',
     cloudAgentSessionId: SOURCE_SESSION,
     organizationId,
     userId: 'user-one',
     worktreeId: WORKTREE_ID,
-    mode: 'code',
-    model: 'kilo/model',
+    mode: config.mode,
+    model: config.model,
     variant: undefined,
     openFile: reviewContext.openFile,
     patchState: reviewContext.patchState,
@@ -229,6 +248,7 @@ async function mount(initialDraft: SessionChangesDraft) {
     setSnapshot: () => undefined,
     setOrganizationId: () => undefined,
     setReviewContext: () => undefined,
+    setConfig: () => undefined,
   };
   const mounted = await renderWithProviders(createElement(Probe, { holder, initialDraft }));
   return { holder, ...mounted };
@@ -254,10 +274,73 @@ function setReviewContext(holder: Holder, context: ReviewContext): void {
   });
 }
 
+function listedSession(overrides: Record<string, unknown> = {}) {
+  return {
+    session_id: SOURCE_KILO_SESSION,
+    title: 'Source chat',
+    organization_id: null,
+    cloud_agent_worktree_id: WORKTREE_ID,
+    cloud_agent_session_id: SOURCE_SESSION,
+    created_on_platform: 'cloud-agent-web',
+    parent_session_id: null,
+    ...overrides,
+  };
+}
+
+function runtimeRow({
+  sessionId = SOURCE_SESSION,
+  kiloSessionId = SOURCE_KILO_SESSION,
+  runtimeState = {},
+}: {
+  sessionId?: string;
+  kiloSessionId?: string;
+  runtimeState?: Record<string, unknown>;
+}) {
+  return {
+    session_id: kiloSessionId,
+    organization_id: null,
+    cloud_agent_worktree_id: WORKTREE_ID,
+    cloud_agent_session_id: sessionId,
+    created_on_platform: 'cloud-agent-web',
+    runtimeState: {
+      sessionId,
+      kiloSessionId,
+      userId: 'user-one',
+      mode: 'code',
+      model: 'kilo/source',
+      runtimeAgents: [],
+      ...runtimeState,
+    },
+  };
+}
+
+function targetRuntimeRow(runtimeState: Record<string, unknown> = {}) {
+  return runtimeRow({
+    sessionId: TARGET_SESSION,
+    kiloSessionId: TARGET_KILO_SESSION,
+    runtimeState: {
+      mode: 'plan',
+      model: 'kilo/target',
+      variant: 'high',
+      ...runtimeState,
+    },
+  });
+}
+
 beforeEach(() => {
   requests.getWorktreeFile.mockReset();
   requests.sendMessage.mockReset();
   requests.sendMessage.mockResolvedValue({});
+  requests.listSessions.mockReset();
+  requests.getRuntimeState.mockReset();
+  requests.listSessions.mockResolvedValue({ cliSessions: [listedSession()], nextCursor: null });
+  requests.getRuntimeState.mockImplementation((input: { session_id: string }) =>
+    Promise.resolve(
+      input.session_id === TARGET_KILO_SESSION
+        ? targetRuntimeRow()
+        : runtimeRow({ runtimeState: { mode: 'code', model: 'kilo/model' } })
+    )
+  );
   dialogs.confirm.mockReset();
   quoteIndex.calls.mockReset();
 });
@@ -626,6 +709,195 @@ describe('useSessionChangesReview verification', () => {
       });
       await waitFor(() => currentDraft(holder).comments.length === 0);
       expect(current(holder).commentStatuses.size).toBe(0);
+    } finally {
+      unmount();
+    }
+  });
+});
+
+const TARGET_OPTION = {
+  sessionId: TARGET_KILO_SESSION,
+  cloudAgentSessionId: TARGET_SESSION,
+  title: 'Target chat',
+};
+
+function withTargetChat() {
+  requests.listSessions.mockResolvedValue({
+    cliSessions: [
+      listedSession(),
+      listedSession({
+        session_id: TARGET_KILO_SESSION,
+        title: 'Target chat',
+        cloud_agent_session_id: TARGET_SESSION,
+      }),
+    ],
+    nextCursor: null,
+  });
+}
+
+async function openDestinations(holder: Holder, count = 2): Promise<void> {
+  act(() => {
+    current(holder).setReviewOpen(true);
+  });
+  await waitFor(() => (current(holder).destinationPicker?.options.length ?? 0) === count);
+}
+
+function selectTarget(holder: Holder): void {
+  act(() => {
+    current(holder).destinationPicker?.onSelect(TARGET_OPTION);
+  });
+  expect(current(holder).destinationPicker?.selected?.sessionId).toBe(TARGET_KILO_SESSION);
+}
+
+describe('useSessionChangesReview destinations', () => {
+  it('sends to the selected chat using its runtime configuration and agent model pin', async () => {
+    withTargetChat();
+    requests.getRuntimeState.mockImplementation((input: { session_id: string }) =>
+      Promise.resolve(
+        input.session_id === TARGET_KILO_SESSION
+          ? targetRuntimeRow({
+              runtimeAgents: [{ slug: 'plan', model: 'kilo/pinned', variant: 'low' }],
+            })
+          : runtimeRow({})
+      )
+    );
+    const { holder, unmount } = await mount(oldDraft());
+    try {
+      await openDestinations(holder);
+      selectTarget(holder);
+      await act(async () => {
+        await current(holder).sendReview();
+      });
+      await waitFor(() => requests.sendMessage.mock.calls.length === 1);
+      const body = requests.sendMessage.mock.calls[0]?.[0] as {
+        cloudAgentSessionId: string;
+        payload: { mode: string; model: string; variant?: string };
+      };
+      expect(body.cloudAgentSessionId).toBe(TARGET_SESSION);
+      expect(body.payload).toMatchObject({
+        mode: 'plan',
+        model: 'kilo/pinned',
+        variant: 'low',
+      });
+      await waitFor(() => currentDraft(holder).comments.length === 0);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('lets another eligible chat be chosen when the current chat has no configuration', async () => {
+    withTargetChat();
+    const { holder, unmount } = await mount(oldDraft());
+    try {
+      act(() => {
+        holder.setConfig({ mode: undefined, model: undefined });
+      });
+      expect(current(holder).reviewBlock).toBeUndefined();
+      await openDestinations(holder);
+      selectTarget(holder);
+      await act(async () => {
+        await current(holder).sendReview();
+      });
+      await waitFor(() => requests.sendMessage.mock.calls.length === 1);
+      const body = requests.sendMessage.mock.calls[0]?.[0] as {
+        cloudAgentSessionId: string;
+        payload: { mode: string; model: string; variant?: string };
+      };
+      expect(body.cloudAgentSessionId).toBe(TARGET_SESSION);
+      expect(body.payload).toMatchObject({ mode: 'plan', model: 'kilo/target' });
+    } finally {
+      unmount();
+    }
+  });
+
+  it('rejects an unavailable selected chat without clearing the draft', async () => {
+    withTargetChat();
+    const { holder, unmount } = await mount(oldDraft());
+    try {
+      await openDestinations(holder);
+      selectTarget(holder);
+      requests.listSessions.mockResolvedValue({
+        cliSessions: [listedSession()],
+        nextCursor: null,
+      });
+      await act(async () => {
+        await current(holder).sendReview();
+      });
+      await waitFor(
+        () => current(holder).sendError === 'agentChat.sessionChanges.destinationUnavailable'
+      );
+      expect(requests.sendMessage).not.toHaveBeenCalled();
+      expect(currentDraft(holder).comments).toHaveLength(2);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('locks the destination after an ambiguous send and retries the same message id there', async () => {
+    withTargetChat();
+    requests.sendMessage.mockRejectedValueOnce(new Error('offline'));
+    const { holder, unmount } = await mount(oldDraft());
+    try {
+      await openDestinations(holder);
+      selectTarget(holder);
+      await act(async () => {
+        await current(holder).sendReview();
+      });
+      await waitFor(() => current(holder).sendError === 'offline');
+      expect(current(holder).destinationPicker?.locked).toBe(true);
+      const first = requests.sendMessage.mock.calls[0]?.[0] as {
+        cloudAgentSessionId: string;
+        messageId: string;
+      };
+      act(() => {
+        current(holder).destinationPicker?.onSelect({
+          sessionId: SOURCE_KILO_SESSION,
+          cloudAgentSessionId: SOURCE_SESSION,
+          title: 'Source chat',
+        });
+      });
+      expect(current(holder).destinationPicker?.selected?.sessionId).toBe(TARGET_KILO_SESSION);
+
+      await act(async () => {
+        await current(holder).sendReview();
+      });
+      await waitFor(() => requests.sendMessage.mock.calls.length === 2);
+      const second = requests.sendMessage.mock.calls[1]?.[0] as {
+        cloudAgentSessionId: string;
+        messageId: string;
+      };
+      expect(second.cloudAgentSessionId).toBe(TARGET_SESSION);
+      expect(second.messageId).toBe(first.messageId);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('loads a further page of eligible destinations from the list cursor', async () => {
+    requests.listSessions
+      .mockResolvedValueOnce({ cliSessions: [listedSession()], nextCursor: 'cursor-1' })
+      .mockResolvedValueOnce({
+        cliSessions: [
+          listedSession({
+            session_id: TARGET_KILO_SESSION,
+            title: 'Target chat',
+            cloud_agent_session_id: TARGET_SESSION,
+          }),
+        ],
+        nextCursor: null,
+      });
+    const { holder, unmount } = await mount(oldDraft());
+    try {
+      act(() => {
+        current(holder).setReviewOpen(true);
+      });
+      await waitFor(() => current(holder).destinationPicker?.hasNextPage === true);
+      act(() => {
+        current(holder).destinationPicker?.onLoadMore();
+      });
+      await waitFor(() => (current(holder).destinationPicker?.options.length ?? 0) === 2);
+      const secondCall = requests.listSessions.mock.calls[1]?.[0] as { cursor?: string };
+      expect(secondCall.cursor).toBe('cursor-1');
     } finally {
       unmount();
     }

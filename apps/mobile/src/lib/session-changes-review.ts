@@ -26,6 +26,12 @@ import {
   worktreeReviewCommentSchema,
   type WorktreeReviewQuoteLine,
 } from '@kilocode/app-shared/worktree-review';
+import {
+  isBuiltinAgentMode,
+  normalizeLegacyAgentMode,
+  resolvePinnedAgentModel,
+} from '@kilocode/app-shared/agent-profile';
+import { isControlPlaneSessionId } from '@kilocode/session-ingest-contracts';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import * as z from 'zod';
 
@@ -872,6 +878,255 @@ export function sessionChangesReviewSend(
 ): SessionChangesReviewSend {
   const messageId = previous?.prompt === prompt ? previous.messageId : mintMessageId();
   return { prompt, messageId };
+}
+
+/** One chat that can receive a worktree review. */
+export type SessionChangesDestination = {
+  sessionId: string;
+  cloudAgentSessionId: string;
+  title: string;
+};
+
+/** The destination chooser state the review sheet renders. */
+export type SessionChangesReviewDestinationPicker = {
+  selected: SessionChangesDestination | null;
+  options: readonly SessionChangesDestination[];
+  currentSessionId: string | undefined;
+  isLoading: boolean;
+  isError: boolean;
+  hasNextPage: boolean;
+  isFetchingNextPage: boolean;
+  locked: boolean;
+  onSelect: (destination: SessionChangesDestination) => void;
+  onRetry: () => void;
+  onLoadMore: () => void;
+};
+
+type SessionChangesListedSession = Pick<
+  inferRouterOutputs<MobileRouter>['cliSessionsV2']['list']['cliSessions'][number],
+  | 'session_id'
+  | 'title'
+  | 'organization_id'
+  | 'cloud_agent_worktree_id'
+  | 'cloud_agent_session_id'
+  | 'created_on_platform'
+  | 'parent_session_id'
+>;
+
+type SessionChangesDestinationRuntime = {
+  sessionId: string;
+  kiloSessionId?: string;
+  userId?: string;
+  orgId?: string;
+  mode?: string;
+  model?: string;
+  variant?: string;
+  runtimeAgents?: readonly {
+    slug: string;
+    model?: string | null;
+    variant?: string | null;
+  }[];
+};
+
+/**
+ * The web worktree review's eligibility rule for a Cloud Agent chat: a root
+ * chat in the same account's organization and worktree on the Cloud Agent web
+ * platform, with a control-plane Cloud Agent session id.
+ */
+function isEligibleSessionChangesReviewDestination(
+  session: SessionChangesListedSession,
+  { organizationId, worktreeId }: { organizationId: string | undefined; worktreeId: string }
+): boolean {
+  return (
+    session.organization_id === (organizationId ?? null) &&
+    session.cloud_agent_worktree_id === worktreeId &&
+    isControlPlaneSessionId(session.cloud_agent_session_id ?? '') &&
+    session.created_on_platform === 'cloud-agent-web' &&
+    session.parent_session_id === null
+  );
+}
+
+function destinationTitle(title: string | null | undefined, fallback: string): string {
+  const trimmed = title?.trim();
+  return trimmed === undefined || trimmed === '' ? fallback : trimmed;
+}
+
+function destinationFromListedSession(
+  session: SessionChangesListedSession & { cloud_agent_session_id: string }
+): SessionChangesDestination {
+  return {
+    sessionId: session.session_id,
+    cloudAgentSessionId: session.cloud_agent_session_id,
+    title: destinationTitle(session.title, session.session_id),
+  };
+}
+
+/**
+ * The eligible destination chats for a worktree review, with the current chat
+ * first when it is eligible. The current chat stays selectable when it was not
+ * on a loaded list page, so a long list never drops the reviewer's own chat.
+ */
+export function sessionChangesReviewDestinations({
+  sessions,
+  current,
+  organizationId,
+  worktreeId,
+}: {
+  sessions: readonly SessionChangesListedSession[];
+  current:
+    | {
+        sessionId: string;
+        cloudAgentSessionId: string;
+        organizationId?: string | undefined;
+        worktreeId?: string | null | undefined;
+        title?: string | null | undefined;
+        createdOnPlatform?: string | null | undefined;
+      }
+    | null
+    | undefined;
+  organizationId: string | undefined;
+  worktreeId: string;
+}): SessionChangesDestination[] {
+  const result: SessionChangesDestination[] = [];
+  const seen = new Set<string>();
+  const currentListed =
+    current === null || current === undefined
+      ? undefined
+      : sessions.find(session => session.session_id === current.sessionId);
+  if (current !== null && current !== undefined) {
+    let currentDestination: SessionChangesDestination | null = null;
+    if (currentListed !== undefined) {
+      if (
+        isEligibleSessionChangesReviewDestination(currentListed, { organizationId, worktreeId })
+      ) {
+        currentDestination = destinationFromListedSession({
+          ...currentListed,
+          cloud_agent_session_id: currentListed.cloud_agent_session_id ?? '',
+        });
+      }
+    } else if (
+      current.cloudAgentSessionId.length > 0 &&
+      isControlPlaneSessionId(current.cloudAgentSessionId) &&
+      current.worktreeId === worktreeId &&
+      (current.organizationId ?? null) === (organizationId ?? null) &&
+      current.createdOnPlatform === 'cloud-agent-web'
+    ) {
+      currentDestination = {
+        sessionId: current.sessionId,
+        cloudAgentSessionId: current.cloudAgentSessionId,
+        title: destinationTitle(current.title, current.sessionId),
+      };
+    }
+    if (currentDestination !== null) {
+      result.push(currentDestination);
+      seen.add(currentDestination.sessionId);
+    }
+  }
+  for (const session of sessions) {
+    const cloudAgentSessionId = session.cloud_agent_session_id;
+    if (
+      !seen.has(session.session_id) &&
+      isEligibleSessionChangesReviewDestination(session, { organizationId, worktreeId }) &&
+      cloudAgentSessionId !== null
+    ) {
+      result.push({
+        sessionId: session.session_id,
+        cloudAgentSessionId,
+        title: destinationTitle(session.title, session.session_id),
+      });
+      seen.add(session.session_id);
+    }
+  }
+  return result;
+}
+
+/** The destination chat's own mode, model, variant and runtime agent model pin. */
+export function resolveSessionChangesReviewDestinationConfiguration(
+  runtime: Pick<SessionChangesDestinationRuntime, 'mode' | 'model' | 'variant' | 'runtimeAgents'>
+): { ok: true; mode: string; model: string; variant: string | undefined } | { ok: false } {
+  const mode = normalizeLegacyAgentMode(runtime.mode) || 'code';
+  const pinned = resolvePinnedAgentModel({
+    slug: mode,
+    runtimeAgents: runtime.runtimeAgents,
+  });
+  const model = pinned.model ?? runtime.model ?? '';
+  const variant = pinned.model ? pinned.variant : runtime.variant;
+  const agent = runtime.runtimeAgents?.find(candidate => candidate.slug === mode);
+  if (!mode || (!isBuiltinAgentMode(mode) && !agent) || !model.trim()) {
+    return { ok: false };
+  }
+  const resolvedVariant = variant === '' ? undefined : variant;
+  return { ok: true, mode, model, variant: resolvedVariant };
+}
+
+/**
+ * Re-validates a review destination against the freshly listed session and its
+ * fresh runtime state: same account, organization and worktree, a root Cloud
+ * Agent chat whose Cloud Agent identity did not change, and an available send
+ * configuration from that chat's own runtime state.
+ */
+export function validateSessionChangesReviewDestination({
+  session,
+  destination,
+  runtimeRow,
+  organizationId,
+  userId,
+  worktreeId,
+}: {
+  session: SessionChangesListedSession;
+  destination: SessionChangesDestination;
+  runtimeRow: {
+    session_id: string;
+    organization_id: string | null;
+    cloud_agent_worktree_id: string | null;
+    cloud_agent_session_id: string | null;
+    created_on_platform: string;
+    runtimeState: SessionChangesDestinationRuntime | null;
+  };
+  organizationId: string | undefined;
+  userId: string | undefined;
+  worktreeId: string;
+}):
+  | {
+      ok: true;
+      cloudAgentSessionId: string;
+      configuration: { mode: string; model: string; variant: string | undefined };
+    }
+  | { ok: false; reason: 'unavailable' | 'configuration' } {
+  const cloudId = session.cloud_agent_session_id;
+  const runtime = runtimeRow.runtimeState;
+  if (
+    session.session_id !== destination.sessionId ||
+    runtimeRow.session_id !== destination.sessionId ||
+    !isEligibleSessionChangesReviewDestination(session, { organizationId, worktreeId }) ||
+    runtimeRow.organization_id !== (organizationId ?? null) ||
+    runtimeRow.cloud_agent_worktree_id !== worktreeId ||
+    runtimeRow.created_on_platform !== 'cloud-agent-web' ||
+    !isControlPlaneSessionId(cloudId ?? '') ||
+    cloudId === null ||
+    cloudId !== destination.cloudAgentSessionId ||
+    runtimeRow.cloud_agent_session_id !== cloudId ||
+    runtime === null ||
+    runtime.sessionId !== cloudId ||
+    runtime.kiloSessionId !== session.session_id ||
+    (runtime.orgId ?? undefined) !== (organizationId ?? undefined) ||
+    (runtime.userId !== undefined && runtime.userId !== userId)
+  ) {
+    return { ok: false, reason: 'unavailable' };
+  }
+  const configuration = resolveSessionChangesReviewDestinationConfiguration(runtime);
+  if (!configuration.ok) {
+    return { ok: false, reason: 'configuration' };
+  }
+  return {
+    ok: true,
+    cloudAgentSessionId: cloudId,
+    configuration: {
+      mode: configuration.mode,
+      model: configuration.model,
+      variant: configuration.variant,
+    },
+  };
 }
 
 /** The one message a whole draft becomes, formatted by the shared serializer. */

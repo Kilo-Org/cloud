@@ -410,10 +410,10 @@ export function redirectSystemPath({
     const designGateFixture = designGateFixtureRoute(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (designGateFixture) return designGateFixture;
-    // Dev-only Session Changes review verification states
+    // Dev-only Session Changes review verification and destination states
     // (`kiloapp:///dev/session-changes-review-fixture/<state>`).
     const sessionChangesReviewFixture =
-      /(?:^|\/)dev\/session-changes-review-fixture\/(happy|verifying|unapplied|unverified)\/?$/.exec(
+      /(?:^|\/)dev\/session-changes-review-fixture\/(happy|verifying|unapplied|unverified|destinations-loading|destinations-empty|destinations-error|destinations-happy)\/?$/.exec(
         path
       );
     if (sessionChangesReviewFixture) {

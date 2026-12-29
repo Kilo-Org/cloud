@@ -210,6 +210,9 @@ function SessionChangesScreenContent({
     draft,
     setDraft,
     snapshot: data.snapshot,
+    sessionId,
+    sourceTitle: data.sessionQuery.data?.title,
+    sourceCreatedOnPlatform: data.sessionQuery.data?.created_on_platform,
     cloudAgentSessionId: data.cloudAgentSessionId,
     organizationId: data.organizationId,
     userId: data.cloudSession?.userId,
@@ -254,6 +257,7 @@ function SessionChangesScreenContent({
     commentStatuses,
     reviewBlock,
     initialCommentText,
+    destinationPicker,
     setReviewOpen,
     setSendError,
     resetCommentError,
@@ -450,6 +454,7 @@ function SessionChangesScreenContent({
         block={reviewBlock}
         error={sendError}
         sending={sending}
+        destinationPicker={destinationPicker}
         onClose={() => {
           setReviewOpen(false);
           setSendError(undefined);

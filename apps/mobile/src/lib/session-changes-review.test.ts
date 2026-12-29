@@ -9,6 +9,7 @@ import {
   getSessionChangesReviewBlock,
   isSessionChangesDraftForScope,
   removeSessionChangesComment,
+  resolveSessionChangesReviewDestinationConfiguration,
   sessionChangesAnchorForLine,
   sessionChangesCaptureForFile,
   sessionChangesCommentsForFile,
@@ -18,6 +19,7 @@ import {
   sessionChangesQuoteLineFromParsedLine,
   sessionChangesQuoteLineIndexFromPatch,
   sessionChangesQuoteLinesForParsedPatch,
+  sessionChangesReviewDestinations,
   sessionChangesReviewDraftScope,
   sessionChangesReviewLineForParsedLine,
   sessionChangesReviewLineKey,
@@ -26,6 +28,7 @@ import {
   type SessionChangesSnapshot,
   sessionChangesStaleCommentIds,
   updateSessionChangesComment,
+  validateSessionChangesReviewDestination,
   verifySessionChangesComments,
 } from '@/lib/session-changes-review';
 import { createWorktreeReviewAnchorFromPatch } from '@kilocode/app-shared/worktree-review';
@@ -1001,6 +1004,200 @@ describe('sessionChangesAnchorForLine', () => {
       ok: false,
       error: 'The selected lines are not fully available in this saved diff.',
     });
+  });
+});
+
+type ListedSessionForTest = Parameters<
+  typeof sessionChangesReviewDestinations
+>[0]['sessions'][number];
+type DestinationForTest = Parameters<
+  typeof validateSessionChangesReviewDestination
+>[0]['destination'];
+type RuntimeRowForTest = Parameters<
+  typeof validateSessionChangesReviewDestination
+>[0]['runtimeRow'];
+
+function listedForTest(overrides: Record<string, unknown> = {}): ListedSessionForTest {
+  return {
+    session_id: 'ses_source',
+    title: 'Source chat',
+    organization_id: null,
+    cloud_agent_worktree_id: 'worktree_11111111-1111-4111-8111-111111111111',
+    cloud_agent_session_id: 'workspace_00000000-0000-4000-8000-000000000001',
+    created_on_platform: 'cloud-agent-web',
+    parent_session_id: null,
+    ...overrides,
+  } as unknown as ListedSessionForTest;
+}
+
+const TARGET_DESTINATION: DestinationForTest = {
+  sessionId: 'ses_target',
+  cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000002',
+  title: 'Target chat',
+};
+
+function runtimeRowForTest(overrides: Record<string, unknown> = {}): RuntimeRowForTest {
+  return {
+    session_id: 'ses_target',
+    organization_id: null,
+    cloud_agent_worktree_id: 'worktree_11111111-1111-4111-8111-111111111111',
+    cloud_agent_session_id: 'workspace_00000000-0000-4000-8000-000000000002',
+    created_on_platform: 'cloud-agent-web',
+    runtimeState: {
+      sessionId: 'workspace_00000000-0000-4000-8000-000000000002',
+      kiloSessionId: 'ses_target',
+      userId: 'user-one',
+      mode: 'code',
+      model: 'kilo/target',
+      variant: 'high',
+      runtimeAgents: [],
+    },
+    ...overrides,
+  } as unknown as RuntimeRowForTest;
+}
+
+describe('session changes review destinations', () => {
+  const worktreeId = 'worktree_11111111-1111-4111-8111-111111111111';
+
+  it('keeps only eligible root Cloud Agent chats and puts the current chat first', () => {
+    const source = listedForTest({ session_id: 'ses_source', title: 'Source chat' });
+    const sibling = listedForTest({
+      session_id: 'ses_sibling',
+      title: 'Sibling chat',
+      cloud_agent_session_id: 'workspace_00000000-0000-4000-8000-000000000003',
+    });
+    const destinations = sessionChangesReviewDestinations({
+      sessions: [
+        listedForTest({ session_id: 'ses_other_org', organization_id: 'org-one' }),
+        listedForTest({ session_id: 'ses_child', parent_session_id: 'ses_source' }),
+        listedForTest({ session_id: 'ses_mobile', created_on_platform: 'mobile' }),
+        listedForTest({ session_id: 'ses_legacy', cloud_agent_session_id: 'legacy_agent' }),
+        listedForTest({
+          session_id: 'ses_other_worktree',
+          cloud_agent_worktree_id: 'worktree_other',
+        }),
+        sibling,
+        source,
+      ],
+      current: {
+        sessionId: 'ses_source',
+        cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000001',
+        organizationId: undefined,
+        worktreeId,
+        title: 'Source chat',
+        createdOnPlatform: 'cloud-agent-web',
+      },
+      organizationId: undefined,
+      worktreeId,
+    });
+    expect(destinations.map(destination => destination.sessionId)).toEqual([
+      'ses_source',
+      'ses_sibling',
+    ]);
+    expect(destinations[1]).toEqual({
+      sessionId: 'ses_sibling',
+      cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000003',
+      title: 'Sibling chat',
+    });
+  });
+
+  it('keeps the current chat selectable when it is not on a loaded list page', () => {
+    const destinations = sessionChangesReviewDestinations({
+      sessions: [],
+      current: {
+        sessionId: 'ses_source',
+        cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000001',
+        worktreeId,
+        organizationId: undefined,
+        title: null,
+        createdOnPlatform: 'cloud-agent-web',
+      },
+      organizationId: undefined,
+      worktreeId,
+    });
+    expect(destinations).toEqual([
+      {
+        sessionId: 'ses_source',
+        cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000001',
+        title: 'ses_source',
+      },
+    ]);
+  });
+
+  it('uses the destination runtime agent model pin and rejects missing configuration', () => {
+    expect(
+      resolveSessionChangesReviewDestinationConfiguration({
+        mode: 'build',
+        model: 'kilo/base',
+        variant: 'high',
+        runtimeAgents: [{ slug: 'code', model: 'kilo/pinned', variant: 'low' }],
+      })
+    ).toEqual({ ok: true, mode: 'code', model: 'kilo/pinned', variant: 'low' });
+    expect(
+      resolveSessionChangesReviewDestinationConfiguration({ mode: 'code', model: '  ' })
+    ).toEqual({ ok: false });
+    expect(
+      resolveSessionChangesReviewDestinationConfiguration({ mode: 'custom', model: 'kilo/x' })
+    ).toEqual({ ok: false });
+    expect(
+      resolveSessionChangesReviewDestinationConfiguration({
+        mode: 'custom',
+        model: 'kilo/x',
+        runtimeAgents: [{ slug: 'custom', model: 'kilo/pinned' }],
+      })
+    ).toEqual({ ok: true, mode: 'custom', model: 'kilo/pinned', variant: undefined });
+  });
+
+  it('validates the refreshed destination identity and configuration before send', () => {
+    const session = listedForTest({
+      session_id: 'ses_target',
+      title: 'Target chat',
+      cloud_agent_session_id: 'workspace_00000000-0000-4000-8000-000000000002',
+    });
+    expect(
+      validateSessionChangesReviewDestination({
+        session,
+        destination: TARGET_DESTINATION,
+        runtimeRow: runtimeRowForTest(),
+        organizationId: undefined,
+        userId: 'user-one',
+        worktreeId,
+      })
+    ).toEqual({
+      ok: true,
+      cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000002',
+      configuration: { mode: 'code', model: 'kilo/target', variant: 'high' },
+    });
+    expect(
+      validateSessionChangesReviewDestination({
+        session: listedForTest({
+          session_id: 'ses_target',
+          cloud_agent_session_id: 'workspace_00000000-0000-4000-8000-000000000009',
+        }),
+        destination: TARGET_DESTINATION,
+        runtimeRow: runtimeRowForTest(),
+        organizationId: undefined,
+        userId: 'user-one',
+        worktreeId,
+      })
+    ).toEqual({ ok: false, reason: 'unavailable' });
+    expect(
+      validateSessionChangesReviewDestination({
+        session,
+        destination: TARGET_DESTINATION,
+        runtimeRow: runtimeRowForTest({
+          runtimeState: {
+            sessionId: 'workspace_00000000-0000-4000-8000-000000000002',
+            kiloSessionId: 'ses_target',
+            mode: 'code',
+            model: '',
+          },
+        }),
+        organizationId: undefined,
+        userId: 'user-one',
+        worktreeId,
+      })
+    ).toEqual({ ok: false, reason: 'configuration' });
   });
 });
 

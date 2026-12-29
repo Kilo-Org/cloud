@@ -46,35 +46,63 @@ const PREVIEW_BODY_LIMIT = 2000;
 const PREVIEW_REFERENCE_BUDGET = 512;
 const PREVIEW_CLOSURE_ALLOWANCE = 32;
 const MAX_PREVIEW_LOOKAHEAD = 100_000;
+const PREVIEW_SCAN_BUDGET = 250_000;
 const PREVIEW_LINK_URL = 'https://example.invalid/preview';
 
-function findClosingBackticks(source: string, from: number, length: number) {
+type ScanBudget = { remaining: number };
+
+function spendScan(budget: ScanBudget, amount = 1) {
+  if (amount > budget.remaining) {
+    budget.remaining = 0;
+    return false;
+  }
+  budget.remaining -= amount;
+  return true;
+}
+
+function findClosingBackticks(source: string, from: number, length: number, budget: ScanBudget) {
   const limit = Math.min(source.length, from + MAX_PREVIEW_LOOKAHEAD);
   let i = from;
   while (i < limit) {
-    const next = source.indexOf('`', i);
-    if (next === -1 || next >= limit) return -1;
-    let end = next;
-    while (end < source.length && source[end] === '`') end++;
-    if (end - next === length) return next;
+    if (!spendScan(budget)) return -1;
+    const next = source[i];
+    if (next !== '`') {
+      i++;
+      continue;
+    }
+    let end = i + 1;
+    while (end < limit && source[end] === '`') {
+      if (!spendScan(budget)) return -1;
+      end++;
+    }
+    if (end === limit && end < source.length && source[end] === '`') return -1;
+    if (end - i === length) return i;
     i = end;
   }
   return -1;
 }
 
-function findClosingBracket(source: string, open: number) {
+function findClosingBracket(source: string, open: number, budget: ScanBudget) {
   const limit = Math.min(source.length, open + MAX_PREVIEW_LOOKAHEAD);
   let depth = 0;
   for (let i = open; i < limit; i++) {
+    if (!spendScan(budget)) return -1;
     const char = source[i];
     if (char === '\\') {
       i++;
       continue;
     }
     if (char === '`') {
-      let end = i;
-      while (end < source.length && source[end] === '`') end++;
-      const close = findClosingBackticks(source, end, end - i);
+      let end = i + 1;
+      while (end < limit && source[end] === '`') {
+        if (!spendScan(budget)) return -1;
+        end++;
+      }
+      if (end === limit && end < source.length && source[end] === '`') {
+        i = end - 1;
+        continue;
+      }
+      const close = findClosingBackticks(source, end, end - i, budget);
       if (close !== -1) i = close + (end - i) - 1;
       else i = end - 1;
       continue;
@@ -88,12 +116,13 @@ function findClosingBracket(source: string, open: number) {
   return -1;
 }
 
-function findClosingParen(source: string, open: number) {
+function findClosingParen(source: string, open: number, budget: ScanBudget) {
   const limit = Math.min(source.length, open + MAX_PREVIEW_LOOKAHEAD);
   let depth = 1;
   let quote: string | null = null;
   let inAngle = false;
   for (let i = open + 1; i < limit; i++) {
+    if (!spendScan(budget)) return -1;
     const char = source[i];
     if (char === '\\') {
       i++;
@@ -167,6 +196,7 @@ function appendReferenceDefinitions(preview: string, body: string) {
 function previewBody(body: string) {
   if (body.length <= PREVIEW_BODY_LIMIT) return body;
   const budget = PREVIEW_BODY_LIMIT - PREVIEW_REFERENCE_BUDGET - PREVIEW_CLOSURE_ALLOWANCE;
+  const scan: ScanBudget = { remaining: PREVIEW_SCAN_BUDGET };
   let output = '';
   const delimiters: { marker: string; run: number }[] = [];
   let i = 0;
@@ -178,15 +208,28 @@ function previewBody(body: string) {
       i += 2;
       continue;
     }
+    if (scan.remaining <= 0) {
+      output += char;
+      i++;
+      continue;
+    }
     if (char === '`') {
+      const runLimit = Math.min(body.length, i + MAX_PREVIEW_LOOKAHEAD);
       let runEnd = i;
-      while (runEnd < body.length && body[runEnd] === '`') runEnd++;
+      while (runEnd < runLimit && body[runEnd] === '`') {
+        if (!spendScan(scan)) break;
+        runEnd++;
+      }
       const run = runEnd - i;
-      const close = findClosingBackticks(body, runEnd, run);
+      const runTruncated = runEnd === runLimit && runEnd < body.length && body[runEnd] === '`';
+      const close =
+        run === 0 || runTruncated || scan.remaining <= 0
+          ? -1
+          : findClosingBackticks(body, runEnd, run, scan);
       if (close === -1) {
         const take = Math.min(run, budget - output.length);
         output += body.slice(i, i + take);
-        i = runEnd;
+        i = runEnd > i ? runEnd : i + 1;
         continue;
       }
       const spanEnd = close + run;
@@ -206,11 +249,11 @@ function previewBody(body: string) {
     const isImage = char === '!' && body[i + 1] === '[';
     if (char === '[' || isImage) {
       const open = isImage ? i + 1 : i;
-      const labelClose = findClosingBracket(body, open);
+      const labelClose = findClosingBracket(body, open, scan);
       if (labelClose !== -1) {
         const afterLabel = labelClose + 1;
         if (body[afterLabel] === '(') {
-          const destinationClose = findClosingParen(body, afterLabel);
+          const destinationClose = findClosingParen(body, afterLabel, scan);
           if (destinationClose !== -1) {
             const labelSource = body.slice(i, afterLabel);
             const full = labelSource + body.slice(afterLabel, destinationClose + 1);
@@ -232,7 +275,8 @@ function previewBody(body: string) {
             continue;
           }
         }
-        const referenceClose = body[afterLabel] === '[' ? findClosingBracket(body, afterLabel) : -1;
+        const referenceClose =
+          body[afterLabel] === '[' ? findClosingBracket(body, afterLabel, scan) : -1;
         const syntaxEnd = referenceClose === -1 ? afterLabel : referenceClose + 1;
         const syntax = body.slice(i, syntaxEnd);
         if (output.length + syntax.length <= budget) {
@@ -261,8 +305,12 @@ function previewBody(body: string) {
       }
     }
     if (char === '*' || char === '_' || char === '~') {
+      const runLimit = Math.min(body.length, i + MAX_PREVIEW_LOOKAHEAD);
       let runEnd = i;
-      while (runEnd < body.length && body[runEnd] === char) runEnd++;
+      while (runEnd < runLimit && body[runEnd] === char) {
+        if (!spendScan(scan)) break;
+        runEnd++;
+      }
       const run = runEnd - i;
       if (run <= 3 && (char !== '~' || run === 2)) {
         const top = delimiters.at(-1);
@@ -271,7 +319,7 @@ function previewBody(body: string) {
       }
       const text = body.slice(i, runEnd);
       if (output.length + text.length > budget) {
-        output += text.slice(0, budget - output.length);
+        output += text.slice(0, Math.max(budget - output.length, 0));
         i = runEnd;
         break;
       }
@@ -283,10 +331,15 @@ function previewBody(body: string) {
     i++;
   }
   const remainder = body.slice(i);
+  const distinctTokens = new Set(delimiters.map(({ marker, run }) => marker.repeat(run)));
+  const presentTokens = new Set<string>();
+  for (const token of distinctTokens) {
+    if (remainder.includes(token)) presentTokens.add(token);
+  }
   for (let index = delimiters.length - 1; index >= 0; index--) {
     const token = delimiters[index].marker.repeat(delimiters[index].run);
     if (
-      remainder.includes(token) &&
+      presentTokens.has(token) &&
       output.length + token.length <= budget + PREVIEW_CLOSURE_ALLOWANCE
     ) {
       output += token;
@@ -430,7 +483,13 @@ export function AgentBoardDrawer({
   const latestOnOpenChildSession = useRef(onOpenChildSession);
   latestOnOpenChildSession.current = onOpenChildSession;
   const board = state.status === 'current' ? state.board : null;
-  const rows = useMemo(() => (open && board ? projectAgentBoard(board) : []), [board, open]);
+  const rowsRef = useRef<AgentBoardRow[]>([]);
+  const rows = useMemo(() => {
+    if (open && board) {
+      rowsRef.current = projectAgentBoard(board);
+    }
+    return rowsRef.current;
+  }, [board, open]);
   latestRevision.current = board?.revision ?? null;
   const scrollToLatest = useCallback((element: HTMLDivElement | null) => {
     if (element) element.scrollTop = element.scrollHeight;

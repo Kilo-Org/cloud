@@ -38,7 +38,11 @@ import {
   githubAppTokenGrants,
   policyFileProblems,
 } from '../../src/policy/schema';
-import { checkProductionWriteTarget, checkZeroPolicyRefs } from '../../src/secret-crud/gates';
+import {
+  checkLiteralWriteTarget,
+  checkProductionWriteTarget,
+  checkZeroPolicyRefs,
+} from '../../src/secret-crud/gates';
 import {
   findVercelIdentifiers,
   vercelIdentityProblems,
@@ -245,6 +249,28 @@ describe('policy files', () => {
       ).toEqual({ ok: true });
       expect(checkProductionWriteTarget([reader], path, name).ok).toBe(false);
     }
+  });
+
+  it('refuses a literal overwrite of an overlap-reader local-only alias in the mapped folder', () => {
+    const reader = policyIndex.get('production', 'ci-infra-private-drift');
+    const owner = policyIndex.get('production', 'ci-infra-bouncer-drift');
+    if (!reader || !owner) throw new Error('missing private drift policies');
+    const path = '/ci/ci-infra-bouncer-drift';
+    const key = 'BOUNCER_INFRA_AXIOM_TOKEN';
+    // The reader legitimately rotates the plain local-only key: no alias, no refusal.
+    expect(checkLiteralWriteTarget([reader, owner], path, key)).toEqual({ ok: true });
+    // Once the reader serves the name from an approved alias reference, a plain literal
+    // would silently change what the workload receives, so it must refuse even though the
+    // canonical owner declares neither the local-only key nor the alias.
+    const aliasedReader = {
+      ...reader,
+      aliases: { [key]: 'SHARED_AXIOM_KEY' },
+    };
+    expect(checkLiteralWriteTarget([aliasedReader, owner], path, key)).toEqual({
+      ok: false,
+      reason: 'invalid_reference_value',
+    });
+    expect(checkLiteralWriteTarget([owner], path, key)).toEqual({ ok: true });
   });
 
   describe('grant presets', () => {

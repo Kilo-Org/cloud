@@ -60,9 +60,20 @@ describe(`shipped ${WORKLOAD} policy`, () => {
     const policy = policyIndex.get('production', WORKLOAD);
     if (policy === null) throw new Error(`${WORKLOAD} is not served in production`);
     expect(policy.environments).toEqual(['production']);
-    expect(policy.identity.kind === 'github-oidc' ? policy.identity.environment : undefined).toBe(
-      'infra-drift'
-    );
+    if (policy.identity.kind !== 'github-oidc') throw new Error('missing github identity');
+    expect(policy.identity).toMatchObject({
+      repository: 'Kilo-Org/bouncer',
+      repositoryId: '1395255492',
+      repositoryOwnerId: '201822503',
+      environment: 'infra-drift',
+      refs: ['refs/heads/main'],
+      jobWorkflowRefs: ['Kilo-Org/bouncer/.github/workflows/watch-image-pins.yml@refs/heads/main'],
+      events: ['schedule'],
+      directWorkflow: true,
+      requireRefProtected: true,
+    });
+    expect(policy.identity.callerWorkflowRefs).toBeUndefined();
+    expect(policy.aliases).toBeUndefined();
     expect(policy.secrets).toEqual(['KWF_SLACK_ALERT_WEBHOOK_URL']);
     expect(policy.localOnlySecrets ?? []).toEqual([]);
     expect(policy.dynamic).toEqual([]);

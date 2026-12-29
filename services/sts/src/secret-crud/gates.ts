@@ -18,7 +18,8 @@ import {
  * The automated production safety gates (Step 14, S5), run in STS against the live compiled
  * policies. Pure functions over the effective production policies so tests need no Worker:
  * every `policies` argument is already `PolicyIndex.forEnvironment('production')`.
- * A policy that reads another workload's folder cannot authorize writes there.
+ * A policy that reads another workload's folder can authorize rotation of its declared keys
+ * in the mapped folder, while the canonical owner policy remains required for own-folder writes.
  * Every reader still counts when checking references before deletion.
  */
 
@@ -215,12 +216,17 @@ export function checkLiteralWriteTarget(
   folder: string,
   key: string
 ): GateResult {
-  const owner = folder === SHARED_SECRET_FOLDER_PATH ? undefined : folderOwner(policies, folder);
-  const approvedAlias = owner === undefined ? undefined : (owner.aliases ?? {})[key];
-  const localOnly = owner?.localOnlySecrets?.includes(key) === true;
-  return localOnly && approvedAlias !== undefined
-    ? { ok: false, reason: 'invalid_reference_value' }
-    : OK;
+  // Every policy whose bundle folder resolves to this folder counts, not only the canonical
+  // owner: an overlap reader mapped onto the folder (see `bundleFolder`) may declare a
+  // local-only alias the owner no longer declares, and a literal write to that name must
+  // refuse exactly as it would for the owner.
+  const refused = policies.some(
+    policy =>
+      bundleFolder(policy).path === folder &&
+      policy.localOnlySecrets?.includes(key) === true &&
+      (policy.aliases ?? {})[key] !== undefined
+  );
+  return refused ? { ok: false, reason: 'invalid_reference_value' } : OK;
 }
 
 export function checkProductionValue(

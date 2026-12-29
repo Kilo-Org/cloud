@@ -3,7 +3,10 @@ import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import type { Root } from 'react-dom/client';
 import {
+  buildV1TraceRowOffsets,
   computeV1TraceMessageWindow,
+  computeV1TraceMessageWindowFromOffsets,
+  V1TraceRowHeightCache,
   V1_TRACE_OVERSCAN,
   V1_TRACE_ROW_STRIDE,
   V1_TRACE_VIEWPORT_HEIGHT,
@@ -22,6 +25,49 @@ type LinkedomModule = {
 const requireFromHere = createRequire(__filename);
 const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
 
+type MockResizeObserverEntry = {
+  target: Element;
+  contentRect: { height: number };
+};
+
+const activeResizeObservers = new Set<MockResizeObserver>();
+
+class MockResizeObserver {
+  readonly targets = new Set<Element>();
+
+  constructor(readonly callback: ResizeObserverCallback) {
+    activeResizeObservers.add(this);
+  }
+
+  observe(target: Element) {
+    this.targets.add(target);
+  }
+
+  unobserve(target: Element) {
+    this.targets.delete(target);
+  }
+
+  disconnect() {
+    this.targets.clear();
+    activeResizeObservers.delete(this);
+  }
+}
+
+function triggerRowResize(container: HTMLElement, text: string, height: number) {
+  const row = Array.from(container.querySelectorAll('[data-testid="v1-trace-row"]')).find(
+    node => node.textContent === text
+  );
+  if (!row) throw new Error(`Missing mounted row ${text}`);
+  const entry: MockResizeObserverEntry = { target: row, contentRect: { height } };
+  for (const observer of activeResizeObservers) {
+    if (!observer.targets.has(row)) continue;
+    observer.callback(
+      [entry as unknown as ResizeObserverEntry],
+      observer as unknown as ResizeObserver
+    );
+  }
+}
+
 function installDom() {
   const { window, document } = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
     '<html><body><div id="root"></div></body></html>'
@@ -31,6 +77,7 @@ function installDom() {
     document,
     HTMLElement: window.HTMLElement,
     Event: window.Event,
+    ResizeObserver: MockResizeObserver,
     IS_REACT_ACT_ENVIRONMENT: true,
   });
   const container = document.getElementById('root');
@@ -113,6 +160,61 @@ describe('computeV1TraceMessageWindow', () => {
   });
 });
 
+describe('V1TraceRowHeightCache', () => {
+  it('evicts least recently used entries beyond the maximum size', () => {
+    const cache = new V1TraceRowHeightCache(2, 1000);
+    cache.set('a', 100, 0);
+    cache.set('b', 200, 0);
+    expect(cache.get('a', 0)).toBe(100);
+    cache.set('c', 300, 0);
+
+    expect(cache.size).toBe(2);
+    expect(cache.get('a', 0)).toBe(100);
+    expect(cache.get('b', 0)).toBeUndefined();
+    expect(cache.get('c', 0)).toBe(300);
+  });
+
+  it('expires entries after the ttl and supports explicit invalidation', () => {
+    const cache = new V1TraceRowHeightCache(10, 100);
+    cache.set('a', 120, 0);
+    expect(cache.get('a', 100)).toBe(120);
+    expect(cache.get('a', 201)).toBeUndefined();
+
+    cache.set('b', 140, 300);
+    cache.clear();
+    expect(cache.size).toBe(0);
+  });
+});
+
+describe('computeV1TraceMessageWindowFromOffsets', () => {
+  it('uses variable row heights for spacers and visible indices', () => {
+    const offsets = buildV1TraceRowOffsets(1000, index => (index === 0 ? 500 : undefined));
+    expect(offsets[1]).toBe(500);
+    expect(offsets[2]).toBe(500 + V1_TRACE_ROW_STRIDE);
+
+    const layout = computeV1TraceMessageWindowFromOffsets(
+      offsets,
+      500 + V1_TRACE_ROW_STRIDE * 3,
+      V1_TRACE_VIEWPORT_HEIGHT,
+      1
+    );
+    expect(layout.start).toBe(3);
+    expect(layout.topOffset).toBe(500 + V1_TRACE_ROW_STRIDE * 2);
+    expect(layout.totalHeight).toBe(offsets[offsets.length - 1]);
+    expect(layout.bottomOffset).toBe(layout.totalHeight - offsets[layout.end]!);
+  });
+
+  it('returns an empty layout for no rows', () => {
+    expect(computeV1TraceMessageWindowFromOffsets([0], 100, 640)).toEqual({
+      start: 0,
+      end: 0,
+      topOffset: 0,
+      bottomOffset: 0,
+      totalHeight: 0,
+    });
+  });
+});
+
 describe('SessionTraceV1Messages', () => {
   let SessionTraceV1Messages: typeof SessionTraceV1MessagesComponent;
   let root: Root;
@@ -132,6 +234,7 @@ describe('SessionTraceV1Messages', () => {
       root.unmount();
     });
     dom.container.innerHTML = '';
+    activeResizeObservers.clear();
     jest.clearAllMocks();
   });
 
@@ -201,6 +304,79 @@ describe('SessionTraceV1Messages', () => {
       dom.container.querySelectorAll('[data-testid="v1-message"]')
     ).map(node => node.textContent);
     expect(mountedText).toContain('second-0');
+  });
+
+  it('keeps measured row heights and spacer offsets after the row unmounts', async () => {
+    const messages = makeMessages(1000);
+
+    await act(async () => {
+      root.render(createElement(SessionTraceV1Messages, { messages }));
+    });
+
+    const viewport = dom.container.querySelector(
+      '[data-testid="v1-trace-messages-viewport"]'
+    ) as HTMLElement;
+    await act(async () => {
+      viewport.scrollTop = 500 * V1_TRACE_ROW_STRIDE;
+      viewport.dispatchEvent(new dom.window.Event('scroll'));
+    });
+
+    await act(async () => {
+      triggerRowResize(dom.container, 'message-500', 2000);
+    });
+
+    await act(async () => {
+      viewport.scrollTop = 128000;
+      viewport.dispatchEvent(new dom.window.Event('scroll'));
+    });
+
+    const expectedOffsets = buildV1TraceRowOffsets(1000, index =>
+      index === 500 ? 2000 : undefined
+    );
+    const expectedLayout = computeV1TraceMessageWindowFromOffsets(
+      expectedOffsets,
+      viewport.scrollTop,
+      V1_TRACE_VIEWPORT_HEIGHT
+    );
+    expect(
+      Array.from(dom.container.querySelectorAll('[data-testid="v1-message"]')).some(
+        node => node.textContent === 'message-500'
+      )
+    ).toBe(false);
+
+    const topSpacer = dom.container.querySelector(
+      '[data-testid="v1-trace-top-spacer"]'
+    ) as HTMLElement;
+    const bottomSpacer = dom.container.querySelector(
+      '[data-testid="v1-trace-bottom-spacer"]'
+    ) as HTMLElement;
+    expect(parseFloat(topSpacer.style.height)).toBe(expectedLayout.topOffset);
+    expect(parseFloat(bottomSpacer.style.height)).toBe(expectedLayout.bottomOffset);
+    expect(parseFloat(topSpacer.style.height)).toBeGreaterThan(
+      expectedLayout.start * V1_TRACE_ROW_STRIDE
+    );
+  });
+
+  it('preserves the visible anchor when an overscan row above it changes height', async () => {
+    const messages = makeMessages(1000);
+
+    await act(async () => {
+      root.render(createElement(SessionTraceV1Messages, { messages }));
+    });
+
+    const viewport = dom.container.querySelector(
+      '[data-testid="v1-trace-messages-viewport"]'
+    ) as HTMLElement;
+    await act(async () => {
+      viewport.scrollTop = 500 * V1_TRACE_ROW_STRIDE;
+      viewport.dispatchEvent(new dom.window.Event('scroll'));
+    });
+
+    await act(async () => {
+      triggerRowResize(dom.container, `message-${500 - V1_TRACE_OVERSCAN}`, 500);
+    });
+
+    expect(viewport.scrollTop).toBe(500 * V1_TRACE_ROW_STRIDE + (500 - V1_TRACE_ROW_STRIDE));
   });
 
   it('does not recompute or re-render rows when parent re-renders with same messages', async () => {

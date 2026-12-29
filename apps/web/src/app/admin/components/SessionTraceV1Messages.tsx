@@ -1,13 +1,15 @@
 'use client';
 
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { UIEvent } from 'react';
 import { MessageBubble } from '@/components/cloud-agent/MessageBubble';
 import { MessageErrorBoundary } from '@/components/cloud-agent-next/MessageErrorBoundary';
 import type { Message } from '@/components/cloud-agent/types';
 import {
-  computeV1TraceMessageWindow,
-  V1_TRACE_ROW_STRIDE,
+  V1TraceRowHeightCache,
+  buildV1TraceRowOffsets,
+  computeV1TraceMessageWindowFromOffsets,
+  findV1TraceRowIndexAtOffset,
   V1_TRACE_VIEWPORT_HEIGHT,
 } from './SessionTraceV1MessagesWindow';
 
@@ -30,17 +32,32 @@ function getMessageKey(message: SessionTraceV1Message, index: number): string {
   return `${message.role}-${message.timestamp}-${index}`;
 }
 
+type RegisterRow = (key: string, node: HTMLDivElement | null) => void;
+
 const SessionTraceV1MessageRow = memo(function SessionTraceV1MessageRow({
   message,
   index,
+  rowKey,
+  registerRow,
 }: {
   message: SessionTraceV1Message;
   index: number;
+  rowKey: string;
+  registerRow: RegisterRow;
 }) {
+  const setRowRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      registerRow(rowKey, node);
+    },
+    [registerRow, rowKey]
+  );
+
   return (
-    <MessageErrorBoundary key={getMessageKey(message, index)}>
-      <MessageBubble message={message} isStreaming={false} />
-    </MessageErrorBoundary>
+    <div ref={setRowRef} data-testid="v1-trace-row">
+      <MessageErrorBoundary key={getMessageKey(message, index)}>
+        <MessageBubble message={message} isStreaming={false} />
+      </MessageErrorBoundary>
+    </div>
   );
 });
 
@@ -51,9 +68,94 @@ export const SessionTraceV1Messages = memo(function SessionTraceV1Messages({
 }) {
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(V1_TRACE_VIEWPORT_HEIGHT);
+  const [heightVersion, setHeightVersion] = useState(0);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
+  const heightCacheRef = useRef<V1TraceRowHeightCache | null>(null);
+  if (!heightCacheRef.current) {
+    heightCacheRef.current = new V1TraceRowHeightCache();
+  }
+  const heightCache = heightCacheRef.current;
+
+  const rowNodesRef = useRef(new Map<string, HTMLDivElement>());
+  const nodeKeysRef = useRef(new Map<HTMLDivElement, string>());
+  const resizeObserverRef = useRef<ResizeObserver | null>(null);
+
+  const registerRow = useCallback<RegisterRow>((key, node) => {
+    const previous = rowNodesRef.current.get(key);
+    if (previous && previous !== node) {
+      nodeKeysRef.current.delete(previous);
+      rowNodesRef.current.delete(key);
+      resizeObserverRef.current?.unobserve(previous);
+    }
+    if (!node) return;
+
+    rowNodesRef.current.set(key, node);
+    nodeKeysRef.current.set(node, key);
+    resizeObserverRef.current?.observe(node);
+  }, []);
+
   useEffect(() => {
+    if (typeof ResizeObserver !== 'undefined') return;
+    let changed = false;
+    for (const [key, node] of rowNodesRef.current) {
+      if (typeof node.getBoundingClientRect !== 'function') continue;
+      const rect = node.getBoundingClientRect();
+      if (
+        rect &&
+        Number.isFinite(rect.height) &&
+        rect.height > 0 &&
+        heightCache.set(key, rect.height)
+      ) {
+        changed = true;
+      }
+    }
+    if (changed) setHeightVersion(version => version + 1);
+  });
+
+  useEffect(() => {
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(entries => {
+      let changed = false;
+      for (const entry of entries) {
+        const key = nodeKeysRef.current.get(entry.target as HTMLDivElement);
+        if (!key) continue;
+        const borderBoxSize = entry.borderBoxSize as unknown as
+          | readonly ResizeObserverSize[]
+          | ResizeObserverSize
+          | undefined;
+        const borderBoxHeight = Array.isArray(borderBoxSize)
+          ? borderBoxSize[0]?.blockSize
+          : (borderBoxSize as ResizeObserverSize | undefined)?.blockSize;
+        const height = borderBoxHeight ?? entry.contentRect?.height;
+        if (
+          typeof height === 'number' &&
+          Number.isFinite(height) &&
+          height > 0 &&
+          heightCache.set(key, height)
+        ) {
+          changed = true;
+        }
+      }
+      if (changed) setHeightVersion(version => version + 1);
+    });
+    resizeObserverRef.current = observer;
+    for (const node of rowNodesRef.current.values()) {
+      observer.observe(node);
+    }
+    return () => {
+      observer.disconnect();
+      if (resizeObserverRef.current === observer) {
+        resizeObserverRef.current = null;
+      }
+    };
+  }, [heightCache, messages]);
+
+  useLayoutEffect(() => {
+    if (heightCache.size > 0) {
+      heightCache.clear();
+      setHeightVersion(version => version + 1);
+    }
     setScrollTop(0);
     const container = scrollContainerRef.current;
     if (!container) return;
@@ -61,44 +163,77 @@ export const SessionTraceV1Messages = memo(function SessionTraceV1Messages({
     if (container.clientHeight > 0) {
       setViewportHeight(container.clientHeight);
     }
-  }, [messages]);
+  }, [heightCache, messages]);
+
+  const offsets = useMemo(
+    () =>
+      buildV1TraceRowOffsets(messages.length, index => {
+        const message = messages[index];
+        return message ? heightCache.get(getMessageKey(message, index)) : undefined;
+      }),
+    // heightVersion invalidates the offsets whenever a row measurement changes.
+    [heightCache, heightVersion, messages]
+  );
+
+  const previousLayoutRef = useRef({ messages, offsets });
+
+  useLayoutEffect(() => {
+    const previous = previousLayoutRef.current;
+    previousLayoutRef.current = { messages, offsets };
+
+    if (previous.messages !== messages) return;
+    if (
+      previous.offsets.length !== offsets.length ||
+      previous.offsets.length <= 1 ||
+      scrollTop <= 0
+    ) {
+      return;
+    }
+
+    const anchorIndex = findV1TraceRowIndexAtOffset(previous.offsets, scrollTop);
+    const offsetWithinRow = scrollTop - (previous.offsets[anchorIndex] ?? 0);
+    const nextScrollTop = (offsets[anchorIndex] ?? scrollTop) + offsetWithinRow;
+    if (Math.abs(nextScrollTop - scrollTop) <= 0.5) return;
+
+    const container = scrollContainerRef.current;
+    if (container) container.scrollTop = nextScrollTop;
+    setScrollTop(nextScrollTop);
+  }, [messages, offsets, scrollTop]);
+
+  const layout = computeV1TraceMessageWindowFromOffsets(offsets, scrollTop, viewportHeight);
+  const { start, end, topOffset, bottomOffset } = layout;
 
   const handleScroll = (event: UIEvent<HTMLDivElement>) => {
     setScrollTop(event.currentTarget.scrollTop);
   };
-
-  const { start, end } = computeV1TraceMessageWindow(messages.length, scrollTop, viewportHeight);
-  const topSpacerHeight = start * V1_TRACE_ROW_STRIDE;
-  const bottomSpacerHeight = Math.max(0, messages.length - end) * V1_TRACE_ROW_STRIDE;
 
   return (
     <div
       ref={scrollContainerRef}
       data-testid="v1-trace-messages-viewport"
       className="overflow-y-auto"
-      style={{ height: V1_TRACE_VIEWPORT_HEIGHT }}
+      style={{ height: V1_TRACE_VIEWPORT_HEIGHT, overflowAnchor: 'none' }}
       onScroll={handleScroll}
     >
       <div>
-        <div
-          aria-hidden="true"
-          data-testid="v1-trace-top-spacer"
-          style={{ height: topSpacerHeight }}
-        />
+        <div aria-hidden="true" data-testid="v1-trace-top-spacer" style={{ height: topOffset }} />
         {messages.slice(start, end).map((message, offset) => {
           const index = start + offset;
+          const rowKey = getMessageKey(message, index);
           return (
             <SessionTraceV1MessageRow
-              key={getMessageKey(message, index)}
+              key={rowKey}
               message={message}
               index={index}
+              rowKey={rowKey}
+              registerRow={registerRow}
             />
           );
         })}
         <div
           aria-hidden="true"
           data-testid="v1-trace-bottom-spacer"
-          style={{ height: bottomSpacerHeight }}
+          style={{ height: bottomOffset }}
         />
       </div>
     </div>

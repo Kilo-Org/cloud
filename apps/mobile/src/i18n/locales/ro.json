@@ -5552,7 +5552,11 @@
     "autoRoutingModeDescription": "Alegeți Cea mai bună precizie pe dolar, Cea mai bună precizie sau Cea mai ieftină, ori moșteniți modul fiecărui membru.",
     "customRoutersTitle": "Rutere personalizate",
     "customRoutersDescription": "Direcționați cererile printr-un grup de modele pe care le alegeți, cu starea intrării și progresul benchmark-ului.",
-    "openAutoRouting": "Deschide rutarea automată"
+    "openAutoRouting": "Deschide rutarea automată",
+    "enableNewModels": "Activați noile modele implicit",
+    "enableNewModelsNote": "Membrii pot folosi noile modele de îndată ce un furnizor activat le oferă.",
+    "disableNewModelsNote": "Noile modele rămân dezactivate până când un administrator le activează în fila Modele. Fiecare model nou este listat în jurnalul de audit.",
+    "newModelsAutoTierRefusal": "Înainte de a dezactiva noile modele implicit, înlocuiți orice nivel Organization Auto folosit ca rută sau alternativă."
   },
   "settingsSearch": {
     "placeholder": "Căutare preferințe",

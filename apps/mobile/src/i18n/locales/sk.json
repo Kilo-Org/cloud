@@ -5648,7 +5648,11 @@
     "autoRoutingModeDescription": "Vyberte Najlepšia presnosť za dolár, Najlepšia presnosť alebo Najlacnejšie, prípadne zdediť režim každého člena.",
     "customRoutersTitle": "Vlastné smerovače",
     "customRoutersDescription": "Smerujte požiadavky naprieč súborom modelov, ktorý si vyberiete, so stavom položiek a priebehom benchmarku.",
-    "openAutoRouting": "Otvoriť Automatické smerovanie"
+    "openAutoRouting": "Otvoriť Automatické smerovanie",
+    "enableNewModels": "Predvolene zapnúť nové modely",
+    "enableNewModelsNote": "Členovia môžu nové modely používať hneď, ako ich ponúkne povolený poskytovateľ.",
+    "disableNewModelsNote": "Nové modely zostanú vypnuté, kým ich správca nezapne na karte Modely. Každý nový model sa zaznamená do auditného protokolu.",
+    "newModelsAutoTierRefusal": "Pred vypnutím predvoleného zapínania nových modelov nahraďte akúkoľvek úroveň Organization Auto použitú ako trasu alebo záložné smerovanie."
   },
   "settingsSearch": {
     "placeholder": "Hľadať predvoľby",

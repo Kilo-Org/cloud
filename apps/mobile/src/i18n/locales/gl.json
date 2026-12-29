@@ -5456,7 +5456,11 @@
     "autoRoutingModeDescription": "Escolle Mellor precisión por dólar, Mellor precisión ou Máis barato, ou herda o modo de cada membro.",
     "customRoutersTitle": "Encamiñadores personalizados",
     "customRoutersDescription": "Encamiña solicitudes entre un conxunto de modelos que escollas, con estado da entrada e progreso do benchmark.",
-    "openAutoRouting": "Abrir encamiñamento automático"
+    "openAutoRouting": "Abrir encamiñamento automático",
+    "enableNewModels": "Activar os modelos novos por defecto",
+    "enableNewModelsNote": "Os membros poden usar os modelos novos en canto un provedor activado os ofreza.",
+    "disableNewModelsNote": "Os modelos novos permanecen desactivados ata que un administrador os active na pestana Modelos. Cada modelo novo aparece no rexistro de auditoría.",
+    "newModelsAutoTierRefusal": "Substitúe calquera nivel Auto da organización usado como ruta ou alternativa antes de desactivar os modelos novos por defecto."
   },
   "settingsSearch": {
     "placeholder": "Buscar preferencias",

@@ -5456,7 +5456,11 @@
     "autoRoutingModeDescription": "Chọn Độ chính xác tốt nhất trên mỗi đô la, Độ chính xác tốt nhất hoặc Rẻ nhất, hoặc kế thừa chế độ của từng thành viên.",
     "customRoutersTitle": "Bộ định tuyến tùy chỉnh",
     "customRoutersDescription": "Định tuyến yêu cầu qua một nhóm mô hình bạn chọn, kèm trạng thái từng mục và tiến độ benchmark.",
-    "openAutoRouting": "Mở Định tuyến tự động"
+    "openAutoRouting": "Mở Định tuyến tự động",
+    "enableNewModels": "Bật mô hình mới theo mặc định",
+    "enableNewModelsNote": "Thành viên có thể dùng mô hình mới ngay khi một nhà cung cấp được bật cung cấp chúng.",
+    "disableNewModelsNote": "Mô hình mới vẫn bị tắt cho đến khi quản trị viên bật chúng trong tab Mô hình. Mỗi mô hình mới đều được ghi trong nhật ký kiểm toán.",
+    "newModelsAutoTierRefusal": "Hãy thay thế mọi bậc Organization Auto đang được dùng làm tuyến hoặc dự phòng trước khi tắt mô hình mới theo mặc định."
   },
   "settingsSearch": {
     "placeholder": "Tìm tùy chọn",

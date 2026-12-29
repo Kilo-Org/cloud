@@ -5456,7 +5456,11 @@
     "autoRoutingModeDescription": "Zgjidhni Saktësia më e mirë për dollar, Saktësia më e mirë ose Më e lira, ose trashëgoni mënyrën e secilit anëtar.",
     "customRoutersTitle": "Rrugëzues të personalizuar",
     "customRoutersDescription": "Rrugëzoni kërkesat nëpër një grup modelesh që zgjidhni, me statusin e hyrjes dhe progresin e benchmark-ut.",
-    "openAutoRouting": "Hap Rrugëzimin automatik"
+    "openAutoRouting": "Hap Rrugëzimin automatik",
+    "enableNewModels": "Aktivizo modelet e reja si parazgjedhje",
+    "enableNewModelsNote": "Anëtarët mund t'i përdorin modelet e reja sapo një ofrues i aktivizuar t'i ofrojë ato.",
+    "disableNewModelsNote": "Modelet e reja mbeten të çaktivizuara derisa një administrator t'i aktivizojë në tab-in Modelet. Çdo model i ri renditet në regjistrin e auditimit.",
+    "newModelsAutoTierRefusal": "Zëvendësoni çdo nivel Organization Auto që përdoret si rrugë ose rezervë përpara se të çaktivizoni cilësimin Aktivizo modelet e reja si parazgjedhje."
   },
   "settingsSearch": {
     "placeholder": "Kërkim preferencash",

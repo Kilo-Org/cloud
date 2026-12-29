@@ -72,6 +72,7 @@ function renderRow(props: {
   accessibilityLabel?: string;
   inactiveSubtitle?: string;
   testID?: string;
+  icon?: LucideIcon;
 }) {
   act(() => {
     const element = createElement(PreferenceRow, {
@@ -426,6 +427,47 @@ describe('PreferenceRow', () => {
     expect(tiles).toHaveLength(1);
     expect(tiles[0]?.findAll(node => Object.is(node.type, 'ActivityIndicator'))).toHaveLength(1);
     expect(tiles[0]?.findAll(node => Object.is(node.type, Icon))).toHaveLength(0);
+  });
+
+  it('keeps an iconless busy row aligned by placing the spinner beside its switch', () => {
+    const root = renderRow({
+      value: true,
+      busy: true,
+      disabled: true,
+      icon: undefined,
+      onValueChange: () => undefined,
+    });
+    const tiles = root.findAll(
+      node => typeof node.type === 'string' && String(node.props.className).includes('h-[30px]')
+    );
+
+    expect(tiles).toHaveLength(0);
+    const spinners = root.findAll(node => Object.is(node.type, 'ActivityIndicator'));
+    expect(spinners).toHaveLength(1);
+    expect(spinners[0]?.props.accessible).toBe(false);
+    const toggle = root.find(node => Object.is(node.type, 'Switch'));
+    expect(toggle.props.disabled).toBe(true);
+    expect(toggle.props.accessibilityState).toMatchObject({ busy: true, checked: true });
+  });
+
+  it('reserves the iconless spinner slot in both states so the title column never shifts', () => {
+    const slotFor = (root: ReturnType<typeof renderRow>) =>
+      root.findAll(
+        node => Object.is(node.type, 'View') && String(node.props.className).includes('h-5 w-5')
+      );
+
+    const idle = renderRow({ value: true, icon: undefined, onValueChange: () => undefined });
+    expect(slotFor(idle)).toHaveLength(1);
+    expect(idle.findAll(node => Object.is(node.type, 'ActivityIndicator'))).toHaveLength(0);
+
+    const busy = renderRow({
+      value: true,
+      busy: true,
+      icon: undefined,
+      onValueChange: () => undefined,
+    });
+    expect(slotFor(busy)).toHaveLength(1);
+    expect(busy.findAll(node => Object.is(node.type, 'ActivityIndicator'))).toHaveLength(1);
   });
 
   it('keeps the light off switch at 3:1 against the row it sits on', () => {

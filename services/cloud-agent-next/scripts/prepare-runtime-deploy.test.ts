@@ -280,8 +280,7 @@ describe('exact-SHA handoff wait', () => {
     const runtimeSha = 'd'.repeat(40);
     const deadline = start + RUNTIME_HANDOFF_WAIT_MS;
     const request = vi.fn(async (input: string) => {
-      if (input.includes('status=in_progress') || input.includes('status=queued'))
-        return Response.json({ workflow_runs: [] });
+      if (!input.includes('status=completed')) return Response.json({ workflow_runs: [] });
       return Response.json({ workflow_runs: [publicationRun(sourceSha, 'completed', 'success')] });
     }) as unknown as typeof fetch;
     const probe = vi.fn(pairProbe(sourceSha, runtimeSha, request));
@@ -306,7 +305,7 @@ describe('exact-SHA handoff wait', () => {
     const runtimeSha = 'd'.repeat(40);
     const deadline = start + RUNTIME_HANDOFF_WAIT_MS;
     const request = vi.fn(async (input: string) => {
-      if (input.includes('status=in_progress') || input.includes('status=queued')) {
+      if (!input.includes('status=completed')) {
         return Response.json({
           workflow_runs:
             input.includes('status=in_progress') && Date.now() < completesAt
@@ -342,8 +341,7 @@ describe('exact-SHA handoff wait', () => {
     const runtimeSha = 'd'.repeat(40);
     const deadline = start + RUNTIME_HANDOFF_WAIT_MS;
     const request = vi.fn(async (input: string) => {
-      if (input.includes('status=in_progress') || input.includes('status=queued'))
-        return Response.json({ workflow_runs: [] });
+      if (!input.includes('status=completed')) return Response.json({ workflow_runs: [] });
       return Response.json({ workflow_runs: [publicationRun(sourceSha, 'completed', 'success')] });
     }) as unknown as typeof fetch;
     const probe = vi.fn(pairProbe(sourceSha, runtimeSha, request));
@@ -378,8 +376,7 @@ describe('exact-SHA handoff wait', () => {
     vi.stubGlobal('fetch', async (input: string | URL | Request) => {
       const url = input instanceof Request ? input.url : input.toString();
       requests.push(url);
-      if (url.includes('status=in_progress') || url.includes('status=queued'))
-        return Response.json({ workflow_runs: [] });
+      if (!url.includes('status=completed')) return Response.json({ workflow_runs: [] });
       return Response.json({ workflow_runs: [run(f.sha), run(runtimeSha)] });
     });
     await lookup.withImplementation(

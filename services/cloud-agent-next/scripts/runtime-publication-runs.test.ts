@@ -230,7 +230,7 @@ describe('publication probe', () => {
   const github = (routes: { active?: unknown[]; publication: unknown[]; ci: CiRun[] }) =>
     vi.fn(async (input: string) => {
       if (input.includes('/ci.yml/')) return Response.json({ workflow_runs: routes.ci });
-      if (input.includes('status=in_progress') || input.includes('status=queued'))
+      if (!input.includes('status=completed'))
         return Response.json({ workflow_runs: routes.active ?? [] });
       return Response.json({ workflow_runs: routes.publication });
     });
@@ -253,14 +253,15 @@ describe('publication probe', () => {
     );
   });
 
-  it('catches an active re-run of an old runtime-source publication via status filters in 2 requests', async () => {
+  it('queries active publication statuses in lifecycle order for an old runtime-source re-run', async () => {
     const sourceSha = 'c'.repeat(40);
     const runtimeSha = 'd'.repeat(40);
     const request = vi.fn(async (input: string) => {
-      if (input.includes('status=in_progress')) return Response.json({ workflow_runs: [] });
-      if (input.includes('status=queued'))
-        return Response.json({ workflow_runs: [runFor(runtimeSha, 'queued', null, 9)] });
-      throw new Error('unexpected completed scan: ' + input);
+      if (input.includes('status=in_progress'))
+        return Response.json({ workflow_runs: [runFor(runtimeSha, 'in_progress', null, 9)] });
+      if (input.includes('status=completed'))
+        throw new Error('unexpected completed scan: ' + input);
+      return Response.json({ workflow_runs: [] });
     });
     await expect(
       probePublication(
@@ -272,10 +273,41 @@ describe('publication probe', () => {
         request as unknown as typeof fetch
       )
     ).resolves.toBeNull();
-    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledTimes(5);
     expect(request.mock.calls.map(([url]) => String(url))).toEqual([
-      'https://api.github.com/repos/Kilo-Org/cloud/actions/workflows/cloud-agent-runtime-publish.yml/runs?branch=main&status=in_progress&per_page=100',
+      'https://api.github.com/repos/Kilo-Org/cloud/actions/workflows/cloud-agent-runtime-publish.yml/runs?branch=main&status=requested&per_page=100',
+      'https://api.github.com/repos/Kilo-Org/cloud/actions/workflows/cloud-agent-runtime-publish.yml/runs?branch=main&status=waiting&per_page=100',
+      'https://api.github.com/repos/Kilo-Org/cloud/actions/workflows/cloud-agent-runtime-publish.yml/runs?branch=main&status=pending&per_page=100',
       'https://api.github.com/repos/Kilo-Org/cloud/actions/workflows/cloud-agent-runtime-publish.yml/runs?branch=main&status=queued&per_page=100',
+      'https://api.github.com/repos/Kilo-Org/cloud/actions/workflows/cloud-agent-runtime-publish.yml/runs?branch=main&status=in_progress&per_page=100',
+    ]);
+  });
+
+  it('keeps waiting for a pending run held by queue:max without scanning completed runs', async () => {
+    const sourceSha = 'c'.repeat(40);
+    const runtimeSha = 'd'.repeat(40);
+    const request = vi.fn(async (input: string) => {
+      if (input.includes('status=pending'))
+        return Response.json({ workflow_runs: [runFor(runtimeSha, 'pending', null, 7)] });
+      if (input.includes('status=requested') || input.includes('status=waiting'))
+        return Response.json({ workflow_runs: [] });
+      throw new Error('must not continue past a pending run: ' + input);
+    });
+    await expect(
+      probePublication(
+        sourceSha,
+        runtimeSha,
+        'Kilo-Org/cloud',
+        'token',
+        0,
+        request as unknown as typeof fetch
+      )
+    ).resolves.toBeNull();
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(request.mock.calls.map(([url]) => String(url))).toEqual([
+      'https://api.github.com/repos/Kilo-Org/cloud/actions/workflows/cloud-agent-runtime-publish.yml/runs?branch=main&status=requested&per_page=100',
+      'https://api.github.com/repos/Kilo-Org/cloud/actions/workflows/cloud-agent-runtime-publish.yml/runs?branch=main&status=waiting&per_page=100',
+      'https://api.github.com/repos/Kilo-Org/cloud/actions/workflows/cloud-agent-runtime-publish.yml/runs?branch=main&status=pending&per_page=100',
     ]);
   });
 
@@ -284,7 +316,7 @@ describe('publication probe', () => {
     await expect(
       probePublication(sha, sha, 'Kilo-Org/cloud', 'token', 0, request as unknown as typeof fetch)
     ).resolves.toContain('finished without a handoff');
-    expect(request).toHaveBeenCalledTimes(3);
+    expect(request).toHaveBeenCalledTimes(6);
     expect(request.mock.calls.some(([url]) => String(url).includes('/ci.yml/'))).toBe(false);
   });
 
@@ -296,10 +328,11 @@ describe('publication probe', () => {
         return Response.json({
           workflow_runs: [runFor(runtimeSha, 'in_progress', null, 2)],
         });
-      if (input.includes('status=queued')) return Response.json({ workflow_runs: [] });
-      return Response.json({
-        workflow_runs: [runFor(sourceSha, 'completed', 'success', 1)],
-      });
+      if (input.includes('status=completed'))
+        return Response.json({
+          workflow_runs: [runFor(sourceSha, 'completed', 'success', 1)],
+        });
+      return Response.json({ workflow_runs: [] });
     });
     await expect(
       probePublication(
@@ -311,7 +344,7 @@ describe('publication probe', () => {
         request as unknown as typeof fetch
       )
     ).resolves.toBeNull();
-    expect(request).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledTimes(5);
   });
 
   it('fails after both SHAs are terminal and the deployed SHA completed without a handoff', async () => {
@@ -331,7 +364,7 @@ describe('publication probe', () => {
     );
     expect(failure).toContain('finished without a handoff');
     expect(failure).toContain(sourceSha);
-    expect(request).toHaveBeenCalledTimes(3);
+    expect(request).toHaveBeenCalledTimes(6);
     expect(request.mock.calls.some(([url]) => String(url).includes('/ci.yml/'))).toBe(false);
   });
 
@@ -346,8 +379,7 @@ describe('publication probe', () => {
       html_url: 'https://example.invalid/filler',
     };
     const request = vi.fn(async (input: string) => {
-      if (input.includes('status=in_progress') || input.includes('status=queued'))
-        return Response.json({ workflow_runs: [] });
+      if (!input.includes('status=completed')) return Response.json({ workflow_runs: [] });
       if (input.includes('status=completed&per_page=100&page=1'))
         return Response.json({
           workflow_runs: [runFor(sourceSha, 'completed', 'success', 1), ...Array(99).fill(filler)],
@@ -363,16 +395,18 @@ describe('publication probe', () => {
       request as unknown as typeof fetch
     );
     expect(failure).toContain('finished without a handoff');
-    expect(request).toHaveBeenCalledTimes(3);
+    expect(request).toHaveBeenCalledTimes(6);
     expect(request.mock.calls.some(([url]) => String(url).includes('page=2'))).toBe(false);
   });
 
   it('keeps waiting while the runtime source publication is active even if the deployed SHA has no run', async () => {
     const sourceSha = 'c'.repeat(40);
     const runtimeSha = 'd'.repeat(40);
-    const request = vi.fn(async () =>
-      Response.json({ workflow_runs: [runFor(runtimeSha, 'queued', null, 2)] })
-    );
+    const request = vi.fn(async (input: string) => {
+      if (input.includes('status=queued'))
+        return Response.json({ workflow_runs: [runFor(runtimeSha, 'queued', null, 2)] });
+      return Response.json({ workflow_runs: [] });
+    });
     await expect(
       probePublication(
         sourceSha,
@@ -383,7 +417,7 @@ describe('publication probe', () => {
         request as unknown as typeof fetch
       )
     ).resolves.toBeNull();
-    expect(request).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledTimes(4);
   });
 });
 

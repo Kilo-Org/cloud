@@ -188,7 +188,7 @@ export async function probePublication(
   signal?: AbortSignal
 ): Promise<string | null> {
   const titles = new Set([publicationRunTitle(sourceSha), publicationRunTitle(runtimeSourceSha)]);
-  for (const status of ['in_progress', 'queued']) {
+  for (const status of ['requested', 'waiting', 'pending', 'queued', 'in_progress']) {
     const { workflow_runs: runs } = publicationRunsSchema.parse(
       await readWorkflowRuns(
         repository,

@@ -162,6 +162,21 @@ function logRequestDuration(line: RequestDurationLine): void {
 }
 
 /**
+ * Attribute an unexpected connect-ticket exception with fixed labels only.
+ * Never include raw error text, stacks, codes, credentials, or user data.
+ */
+function logUnexpectedConnectTicketError(stage: TicketMintStage, error: unknown): void {
+  console.error(
+    JSON.stringify({
+      event: 'connect_ticket_error',
+      receiver: 'event-service',
+      stage,
+      errorClass: error instanceof Error ? error.name : typeof error,
+    })
+  );
+}
+
+/**
  * Report an uncaught request failure with fixed labels only. Hono's default
  * handler printed the raw error, and our `onError` replaces it; keep the error
  * class and route pattern so defects stay observable without leaking request
@@ -370,6 +385,7 @@ async function mintConnectionTicket(
     if (isTransientDurableObjectFailure(error) || isDurableObjectRetryDeadline(error)) {
       return { kind: 'unavailable', reason: durableObjectFailureReason(error) };
     }
+    logUnexpectedConnectTicketError('do_mint', error);
     return { kind: 'rejected' };
   }
 }
@@ -526,6 +542,7 @@ async function authenticateAndMintTicket(
     if (err instanceof SecretUnavailableError && err.reason === 'unavailable') {
       return { outcome: 'auth_unavailable', stage, reason: 'auth_unavailable' };
     }
+    logUnexpectedConnectTicketError(stage, err);
     return { outcome: stage === 'do_mint' ? 'mint_rejected' : 'auth_failed', stage };
   }
 }

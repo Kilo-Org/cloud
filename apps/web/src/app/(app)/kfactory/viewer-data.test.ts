@@ -26,6 +26,7 @@ jest.mock('@/lib/kfactory/runtime', () => ({
 
 jest.mock('@/lib/kfactory/handoff-runtime', () => ({
   listKFactoryArtifactsForOwner: jest.fn(),
+  getKFactoryArtifactConsumersBatchForOwner: jest.fn(),
   getKFactoryArtifactConsumersForOwner: jest.fn(),
   listKFactoryHandoffsForOwner: jest.fn(),
   getKFactoryHandoffForOwner: jest.fn(),
@@ -303,6 +304,7 @@ function baseMocks() {
     artifacts: [],
     nextCursor: null,
   });
+  handoffRuntimeMock.getKFactoryArtifactConsumersBatchForOwner.mockResolvedValue(new Map());
   handoffRuntimeMock.listKFactoryHandoffsForOwner.mockResolvedValue({
     status: 'ok',
     handoffs: [],
@@ -402,12 +404,19 @@ describe('loadKFactoryViewer', () => {
       artifacts: [publication() as never],
       nextCursor: null,
     });
-    handoffRuntimeMock.getKFactoryArtifactConsumersForOwner.mockResolvedValue({
-      publication: publication() as never,
-      policy: 'notify',
-      consumers: [],
-      affectedCount: 0,
-    });
+    handoffRuntimeMock.getKFactoryArtifactConsumersBatchForOwner.mockResolvedValue(
+      new Map([
+        [
+          publicationId,
+          {
+            publication: publication() as never,
+            policy: 'notify',
+            consumers: [],
+            affectedCount: 0,
+          },
+        ],
+      ])
+    );
     handoffRuntimeMock.listKFactoryHandoffsForOwner.mockResolvedValue({
       status: 'ok',
       handoffs: [handoff() as never],
@@ -526,11 +535,112 @@ describe('loadKFactoryViewer', () => {
       limit: 20,
       cursor: expect.any(String),
     });
-    expect(handoffRuntimeMock.getKFactoryArtifactConsumersForOwner).toHaveBeenCalledWith(
+    expect(handoffRuntimeMock.getKFactoryArtifactConsumersBatchForOwner).toHaveBeenCalledWith(
       ownerId,
       taskId,
-      publicationId
+      [publicationId]
     );
+    expect(handoffRuntimeMock.getKFactoryArtifactConsumersForOwner).not.toHaveBeenCalled();
+  });
+
+  it('batches consumer state for every publication on a page and keeps missing entries null', async () => {
+    const secondPublicationId = randomUUID();
+    const secondPublication = { ...publication(), id: secondPublicationId };
+    const consumers = {
+      publication: publication() as never,
+      policy: 'notify' as const,
+      consumers: [],
+      affectedCount: 0,
+    };
+    runtimeMock.getKFactoryTaskForOwner.mockResolvedValue(task());
+    runtimeMock.getKFactoryTaskTransitionsForOwner.mockResolvedValue(transitions());
+    handoffRuntimeMock.listKFactoryArtifactsForOwner.mockResolvedValue({
+      status: 'ok',
+      artifacts: [publication() as never, secondPublication as never],
+      nextCursor: null,
+    });
+    handoffRuntimeMock.getKFactoryArtifactConsumersBatchForOwner.mockResolvedValue(
+      new Map([[publicationId, consumers]])
+    );
+
+    const selected = readyTask(
+      await loadKFactoryViewer(
+        ownerId,
+        parseKFactoryViewerQuery({ task: taskId, tab: 'execution' })
+      )
+    );
+
+    expect(handoffRuntimeMock.getKFactoryArtifactConsumersBatchForOwner).toHaveBeenCalledTimes(1);
+    expect(handoffRuntimeMock.getKFactoryArtifactConsumersBatchForOwner).toHaveBeenCalledWith(
+      ownerId,
+      taskId,
+      [publicationId, secondPublicationId]
+    );
+    expect(handoffRuntimeMock.getKFactoryArtifactConsumersForOwner).not.toHaveBeenCalled();
+    expect(selected.activity?.publications.items).toEqual([
+      { publication: publication(), consumers },
+      { publication: secondPublication, consumers: null },
+    ]);
+  });
+
+  it('does not issue a consumer lookup for an empty publications page', async () => {
+    runtimeMock.getKFactoryTaskForOwner.mockResolvedValue(task());
+    runtimeMock.getKFactoryTaskTransitionsForOwner.mockResolvedValue(transitions());
+
+    const selected = readyTask(
+      await loadKFactoryViewer(
+        ownerId,
+        parseKFactoryViewerQuery({ task: taskId, tab: 'execution' })
+      )
+    );
+
+    expect(selected.activity?.publications).toEqual({
+      items: [],
+      nextCursor: null,
+      cursorStale: false,
+    });
+    expect(handoffRuntimeMock.getKFactoryArtifactConsumersBatchForOwner).not.toHaveBeenCalled();
+    expect(handoffRuntimeMock.getKFactoryArtifactConsumersForOwner).not.toHaveBeenCalled();
+  });
+
+  it('starts independent activity section reads concurrently', async () => {
+    let resolveArtifacts: (value: {
+      status: 'ok';
+      artifacts: never[];
+      nextCursor: null;
+    }) => void = () => undefined;
+    const artifactsPromise = new Promise<{
+      status: 'ok';
+      artifacts: never[];
+      nextCursor: null;
+    }>(resolve => {
+      resolveArtifacts = resolve;
+    });
+    runtimeMock.getKFactoryTaskForOwner.mockResolvedValue(task());
+    runtimeMock.getKFactoryTaskTransitionsForOwner.mockResolvedValue(transitions());
+    handoffRuntimeMock.listKFactoryArtifactsForOwner.mockReturnValue(artifactsPromise);
+    handoffRuntimeMock.getKFactoryHandoffForOwner.mockResolvedValue(handoff() as never);
+    runtimeMock.getKFactoryMessageForOwner.mockResolvedValue(message() as never);
+
+    const pending = loadKFactoryViewer(
+      ownerId,
+      parseKFactoryViewerQuery({ task: taskId, handoff: handoffId, message: messageId })
+    );
+    await new Promise(resolve => setTimeout(resolve, 0));
+    try {
+      expect(handoffRuntimeMock.listKFactoryHandoffsForOwner).toHaveBeenCalledTimes(1);
+      expect(handoffRuntimeMock.getKFactoryHandoffForOwner).toHaveBeenCalledTimes(1);
+      expect(runtimeMock.listKFactoryMessagesForOwner).toHaveBeenCalledTimes(1);
+      expect(runtimeMock.getKFactoryMessageForOwner).toHaveBeenCalledTimes(1);
+      expect(runtimeMock.readKFactoryTaskJournalForOwner).toHaveBeenCalledTimes(1);
+    } finally {
+      resolveArtifacts({ status: 'ok', artifacts: [], nextCursor: null });
+    }
+
+    const selected = readyTask(await pending);
+    expect(selected.activity?.handoffs.items).toEqual([]);
+    expect(selected.activity?.messages.items).toEqual([]);
+    expect(selected.activity?.journal.items).toHaveLength(1);
   });
 
   it('loads configuration revision history and journals for the selected profile', async () => {

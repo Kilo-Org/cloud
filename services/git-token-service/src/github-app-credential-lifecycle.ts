@@ -129,7 +129,11 @@ type DisconnectRefreshResult =
   | 'already_removed'
   | 'busy'
   | null;
-type RefreshResult = 'refreshed' | 'transient_failure' | 'terminal_rejection';
+type RefreshResult =
+  | 'refreshed'
+  | { status: 'refreshed'; authorization: AuthorizationRow; accessToken: string }
+  | 'transient_failure'
+  | 'terminal_rejection';
 
 export type GitHubAppCredentials = { clientId: string; clientSecret: string };
 
@@ -567,11 +571,14 @@ export class GitHubAppCredentialLifecycle {
         this.readRefreshDecision(tx, candidate, attemptId, options, refreshToken)
       );
       if (typeof decision !== 'object') return decision;
+      if (decision.status !== 'refresh') return decision;
       const refreshed = await this.requestAuthorizationRefresh(decision.inputs);
       const result = await db.transaction(tx =>
         this.commitRefresh(tx, candidate, refreshed, attemptId, writer)
       );
-      if (result === 'refreshed') this.invalidateCredentialCaches(candidate.id);
+      if (result === 'refreshed' || (typeof result === 'object' && result.status === 'refreshed')) {
+        this.invalidateCredentialCaches(candidate.id);
+      }
       return result;
     } finally {
       writer.wipe();
@@ -779,7 +786,13 @@ export class GitHubAppCredentialLifecycle {
     // The lease release above commits and a sealing failure leaves the stored
     // generation untouched.
     if (persisted.status === 'sealing_failed') return 'transient_failure';
-    if (persisted.status === 'updated') return 'refreshed';
+    if (persisted.status === 'updated') {
+      return {
+        status: 'refreshed',
+        authorization: persisted.authorization,
+        accessToken: refreshed.data.access_token,
+      };
+    }
 
     const [winner] = await tx
       .select()

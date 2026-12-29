@@ -131,6 +131,21 @@ function evictCacheEntries<Value>(
   }
 }
 
+/**
+ * Keep only the requested session's row. Newer servers narrow the roster
+ * server-side, while older deployments ignore `sessionId` and return the full
+ * roster; filtering here keeps both shapes correct.
+ */
+function filterActiveSessionsForSession(
+  result: ActiveSessionsResult,
+  sessionId: KiloSessionId
+): ActiveSessionsResult {
+  return {
+    ...result,
+    sessions: result.sessions.filter(session => session.id === sessionId),
+  };
+}
+
 type SessionWithRuntimeState =
   inferRouterOutputs<MobileRouter>['cliSessionsV2']['getWithRuntimeState'];
 
@@ -544,7 +559,7 @@ class ExtensionSessionLookup {
     | (() => ExtensionActiveSessionsResult | null | undefined)
     | undefined;
   private originalDestroy: (() => void) | undefined;
-  private readonly activeSessionsCacheKey: string;
+  private readonly activeSessionsScopeKey: string;
 
   constructor({
     trpcClient,
@@ -558,7 +573,7 @@ class ExtensionSessionLookup {
     this.apiBaseUrl = apiBaseUrl;
     this.getToken = getToken;
     this.getCachedActiveSessions = getCachedActiveSessions;
-    this.activeSessionsCacheKey = organizationId ?? 'personal';
+    this.activeSessionsScopeKey = organizationId ?? 'personal';
   }
 
   clear(): void {
@@ -571,9 +586,14 @@ class ExtensionSessionLookup {
     this.knownCloudAgentSessionIds.clear();
   }
 
-  fetchActiveSessions(forceRefresh: boolean, signal?: AbortSignal): Promise<ActiveSessionsResult> {
+  fetchActiveSessions(
+    sessionId: KiloSessionId,
+    forceRefresh: boolean,
+    signal?: AbortSignal
+  ): Promise<ActiveSessionsResult> {
+    const cacheKey = `${this.activeSessionsScopeKey}:${sessionId}`;
     if (!forceRefresh) {
-      const cached = this.readActiveSessionsEntry();
+      const cached = this.readActiveSessionsEntry(cacheKey);
       if (cached !== undefined) {
         return Promise.resolve(cached);
       }
@@ -581,20 +601,19 @@ class ExtensionSessionLookup {
       if (external !== undefined && external !== null) {
         // Return the host snapshot at its original age; re-stamping it would
         // Extend freshness past the host's window and hide later invalidations.
-        return Promise.resolve(external);
+        return Promise.resolve(filterActiveSessionsForSession(external, sessionId));
       }
       if (signal === undefined) {
-        const inFlight = this.activeInFlight?.get(this.activeSessionsCacheKey);
+        const inFlight = this.activeInFlight?.get(cacheKey);
         if (inFlight !== undefined) {
           return inFlight.promise;
         }
       }
     }
-    const input = (
-      this.organizationId === null
-        ? { organizationId: null }
-        : { organizationId: this.organizationId }
-    ) as { organizationId: string | null };
+    const input = {
+      organizationId: this.organizationId,
+      sessionId,
+    };
     const query =
       signal === undefined
         ? this.trpcClient.activeSessions.list.query(input)
@@ -602,55 +621,69 @@ class ExtensionSessionLookup {
     const trackInFlight = !forceRefresh && signal === undefined;
     const { epoch } = this;
     const token = Symbol('active-sessions-request');
-    const request = this.trackActiveSessionsRequest(query, epoch, token);
+    const request = this.trackActiveSessionsRequest({
+      cacheKey,
+      epoch,
+      query,
+      sessionId,
+      token,
+    });
     if (trackInFlight) {
       (this.activeInFlight ??= new Map<string, InFlightRequest<ActiveSessionsResult>>()).set(
-        this.activeSessionsCacheKey,
+        cacheKey,
         { promise: request, token }
       );
     }
     return request;
   }
 
-  private readActiveSessionsEntry(): ActiveSessionsResult | undefined {
-    const entry = this.activeEntries?.get(this.activeSessionsCacheKey);
+  private readActiveSessionsEntry(cacheKey: string): ActiveSessionsResult | undefined {
+    const entry = this.activeEntries?.get(cacheKey);
     if (entry === undefined) {
       return undefined;
     }
     if (entry.expiresAt <= Date.now()) {
-      this.activeEntries?.delete(this.activeSessionsCacheKey);
+      this.activeEntries?.delete(cacheKey);
       return undefined;
     }
     return entry.value;
   }
 
-  private cacheActiveSessionsEntry(value: ActiveSessionsResult): void {
+  private cacheActiveSessionsEntry(cacheKey: string, value: ActiveSessionsResult): void {
     const now = Date.now();
     const entries = (this.activeEntries ??= new Map<string, CacheEntry<ActiveSessionsResult>>());
-    entries.delete(this.activeSessionsCacheKey);
+    entries.delete(cacheKey);
     if (entries.size >= ACTIVE_SESSIONS_CACHE_MAX_ENTRIES) {
       evictCacheEntries(entries, now, ACTIVE_SESSIONS_CACHE_MAX_ENTRIES);
     }
-    entries.set(this.activeSessionsCacheKey, {
+    entries.set(cacheKey, {
       expiresAt: now + ACTIVE_SESSIONS_CACHE_TTL_MS,
       value,
     });
   }
 
-  private async trackActiveSessionsRequest(
-    query: Promise<ActiveSessionsResult>,
-    epoch: number,
-    token: symbol
-  ): Promise<ActiveSessionsResult> {
+  private async trackActiveSessionsRequest({
+    cacheKey,
+    epoch,
+    query,
+    sessionId,
+    token,
+  }: {
+    cacheKey: string;
+    epoch: number;
+    query: Promise<ActiveSessionsResult>;
+    sessionId: KiloSessionId;
+    token: symbol;
+  }): Promise<ActiveSessionsResult> {
     try {
-      const result = await query;
+      const result = filterActiveSessionsForSession(await query, sessionId);
       if (epoch === this.epoch) {
-        this.cacheActiveSessionsEntry(result);
+        this.cacheActiveSessionsEntry(cacheKey, result);
       }
       return result;
     } finally {
-      if (this.activeInFlight?.get(this.activeSessionsCacheKey)?.token === token) {
-        this.activeInFlight.delete(this.activeSessionsCacheKey);
+      if (this.activeInFlight?.get(cacheKey)?.token === token) {
+        this.activeInFlight.delete(cacheKey);
       }
     }
   }
@@ -808,7 +841,7 @@ class ExtensionSessionLookup {
       }
       return resolved;
     }
-    const active = await this.fetchActiveSessions(false);
+    const active = await this.fetchActiveSessions(kiloSessionId, false);
     const activeSession = active.sessions.find(item => item.id === kiloSessionId);
     const resolved: ResolvedSession = activeSession
       ? {
@@ -995,7 +1028,8 @@ class ExtensionSessionLookup {
   ): Promise<SessionSnapshotPageOutcome | null> {
     return fetchExtensionSessionSnapshotPage(this.trpcClient, kiloSessionId, {
       ...options,
-      fetchActiveSessions: this.fetchActiveSessions.bind(this),
+      fetchActiveSessions: (forceRefresh, signal) =>
+        this.fetchActiveSessions(kiloSessionId, forceRefresh, signal),
       isKnownCloudAgentSession: this.isKnownCloudAgentSession(kiloSessionId),
       organizationId: this.organizationId,
     });

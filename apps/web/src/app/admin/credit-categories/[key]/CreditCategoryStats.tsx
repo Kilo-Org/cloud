@@ -2,7 +2,7 @@
 
 import { adminFetch } from '@/lib/admin/admin-fetch';
 
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
   GuiCreditCategoryStatistics,
   CreditCategoriesApiResponse,
@@ -34,6 +34,14 @@ const fetchCreditCategoryStats = async (
 };
 
 export function CreditCategoryStats({ creditCategoryKey }: CreditCategoryStatsProps) {
+  const queryClient = useQueryClient();
+  const listQueryState = queryClient.getQueryState<CreditCategoriesApiResponse>([
+    'admin-credit-categories',
+  ]);
+  const seededStats = listQueryState?.data?.creditCategories.find(
+    category => category.credit_category === creditCategoryKey
+  );
+
   const {
     data: stats,
     isLoading,
@@ -42,6 +50,9 @@ export function CreditCategoryStats({ creditCategoryKey }: CreditCategoryStatsPr
   } = useQuery({
     queryKey: ['credit-category-stats', creditCategoryKey],
     queryFn: () => fetchCreditCategoryStats(creditCategoryKey),
+    staleTime: 60_000,
+    initialData: seededStats,
+    initialDataUpdatedAt: seededStats !== undefined ? listQueryState?.dataUpdatedAt : undefined,
   });
 
   const valueClassName = isLoading ? 'bg-muted h-6 animate-pulse rounded' : 'text-2xl font-bold';

@@ -18,7 +18,7 @@ jest.mock('../../../node_modules/@pierre/diffs/dist/utils/iterateOverDiff.js', (
 import { MessageBubble } from './assistant-ui/test-renderers';
 import { CloudChatRuntimeProvider } from './assistant-ui/CloudChatRuntimeProvider';
 import { CloudReadOnlyThread, CloudThread } from './assistant-ui/CloudThread';
-import { CloudSharedTranscript } from './assistant-ui/CloudSharedTranscript';
+import { SharedSessionTranscript } from '@/app/s/[sessionId]/shared-session-transcript';
 import { useCloudPresentationActions } from './assistant-ui/cloud-presentation-context';
 import { readKilo2Messages } from '@kilocode/cloud-agent-sdk/kilo2-source-messages';
 import { RUNTIME_CONTINUATION_PROMPTS } from './runtime-continuation';
@@ -183,7 +183,7 @@ describe('MessageBubble', () => {
       }
       expect(render()).toBe(html);
       const sharedHtml = renderToStaticMarkup(
-        React.createElement(CloudSharedTranscript, { messages })
+        React.createElement(SharedSessionTranscript, { messages })
       );
       const historicalLabel = isStreaming ? 'Context compaction interrupted' : label;
       expect(sharedHtml).toContain(historicalLabel);
@@ -226,7 +226,7 @@ describe('MessageBubble', () => {
       { id: 'ses-1', location: { directory: '/workspace' }, time: { created: 1, updated: 2 } },
       [{ id: 'msg_compaction', type: 'compaction', status: 'completed', time: { created: 2 } }]
     );
-    const html = renderToStaticMarkup(React.createElement(CloudSharedTranscript, { messages }));
+    const html = renderToStaticMarkup(React.createElement(SharedSessionTranscript, { messages }));
     expect(html).toContain('No summary is available for this compaction.');
     expect(html).not.toContain('aria-label="Context summary"');
   });
@@ -245,7 +245,7 @@ describe('MessageBubble', () => {
         },
       ]
     );
-    const html = renderToStaticMarkup(React.createElement(CloudSharedTranscript, { messages }));
+    const html = renderToStaticMarkup(React.createElement(SharedSessionTranscript, { messages }));
     expect(html).toContain('Context compacted');
     expect(html).toContain('(auto)');
     expect(html).not.toContain('Keep the task and the next step.');
@@ -322,7 +322,7 @@ describe('MessageBubble', () => {
     ];
 
     const started = performance.now();
-    const html = renderToStaticMarkup(React.createElement(CloudSharedTranscript, { messages }));
+    const html = renderToStaticMarkup(React.createElement(SharedSessionTranscript, { messages }));
     const elapsed = performance.now() - started;
 
     expect(elapsed).toBeLessThan(250);
@@ -391,7 +391,7 @@ describe('MessageBubble', () => {
         ],
       },
     ];
-    const html = renderToStaticMarkup(React.createElement(CloudSharedTranscript, { messages }));
+    const html = renderToStaticMarkup(React.createElement(SharedSessionTranscript, { messages }));
     expect(html).not.toContain('Initializing snapshot');
     expect(html).toContain('1 tool call');
     expect(html).toContain('Grouped answer');
@@ -702,7 +702,7 @@ ${JSON.stringify({
         React.createElement(MessageBubble, { message: messages[0] })
       );
       const sharedHtml = renderToStaticMarkup(
-        React.createElement(CloudSharedTranscript, { messages })
+        React.createElement(SharedSessionTranscript, { messages })
       );
 
       for (const rendered of [html, sharedHtml]) {

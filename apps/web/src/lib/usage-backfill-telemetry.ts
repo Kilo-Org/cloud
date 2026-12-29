@@ -43,13 +43,15 @@ export type BackfillTelemetry = ReturnType<typeof createBackfillTelemetry>;
 export async function backfillEstimate(
   db: DrizzleDatabase,
   telemetry: BackfillTelemetry,
-  scanned: number
+  scanned: number,
+  lockWaitMs = 0
 ) {
   const { cursorAt, endAt } = telemetry.context;
   if (!scanned || !cursorAt || !endAt) return {};
   const now = Date.now();
-  // Include the idle part of the minute between scheduled calls, not just SQL execution time.
-  const rowsPerSecond = scanned / Math.max(60, (now - telemetry.started) / 1000);
+  // The handoff overlaps the previous run. Charge at least one scheduled minute,
+  // or the full time after acquisition if this run took longer.
+  const rowsPerSecond = scanned / Math.max(60, (now - telemetry.started - lockWaitMs) / 1000);
   try {
     const estimatedRemainingRows = await db.transaction(async tx => {
       await tx.execute(sql`SET LOCAL lock_timeout = '100ms'; SET LOCAL statement_timeout = '1s'`);

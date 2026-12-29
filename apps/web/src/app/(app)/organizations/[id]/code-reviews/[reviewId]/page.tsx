@@ -1,4 +1,7 @@
+import { Suspense } from 'react';
 import { dehydrate, HydrationBoundary } from '@tanstack/react-query';
+import { Loader2 } from 'lucide-react';
+import { PageContainer } from '@/components/layouts/PageContainer';
 import { OrganizationByPageLayout } from '@/components/organizations/OrganizationByPageLayout';
 import { createReviewDetailQueryClient } from '@/lib/code-reviews/prefetch-review-detail';
 import { CodeReviewDetailClient } from '@/app/(app)/code-reviews/[reviewId]/CodeReviewDetailClient';
@@ -23,7 +26,23 @@ export default async function OrgCodeReviewDetailPage({
   return (
     <OrganizationByPageLayout
       params={params}
-      render={() => <OrgCodeReviewDetailContent reviewId={reviewId} />}
+      render={() => (
+        <Suspense
+          fallback={
+            <PageContainer>
+              <div
+                className="flex items-center justify-center py-20"
+                aria-busy="true"
+                aria-label="Loading code review"
+              >
+                <Loader2 className="text-muted-foreground h-8 w-8 animate-spin" />
+              </div>
+            </PageContainer>
+          }
+        >
+          <OrgCodeReviewDetailContent reviewId={reviewId} />
+        </Suspense>
+      )}
     />
   );
 }

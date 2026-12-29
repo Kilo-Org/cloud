@@ -369,7 +369,9 @@
       "linkAnother": "关联其他登录方式",
       "linkAnotherSubtitle": "打开 kilo.ai 上的已关联账户页面",
       "emptyTitle": "暂无登录方式",
-      "emptyDescription": "关联一个账户后即可用它登录。"
+      "emptyDescription": "关联一个账户后即可用它登录。",
+      "manageConnectedApps": "管理已连接的应用",
+      "manageConnectedAppsSubtitle": "查看连接到你的账户的第三方应用"
     },
     "providerKeys": {
       "title": "提供商密钥",
@@ -462,7 +464,11 @@
         "disableConfirm": "使用提供商模型 ID",
         "enabled": "密钥现使用 Kilo 目录模型 ID",
         "disabled": "密钥现使用提供商模型 ID"
-      }
+      },
+      "priority": "优先级 {{position}}",
+      "moveUp": "将 {{provider}} 上移",
+      "moveDown": "将 {{provider}} 下移",
+      "reordered": "{{provider}} 已移至优先级第 {{position}} 位（共 {{total}} 位）。"
     },
     "dataExport": {
       "title": "你的数据",
@@ -1079,6 +1085,41 @@
       "title": "解决已修复的审查线程",
       "githubSubtitle": "当后续审查确认 Kilo 早先发现的问题已修复时，解决该审查线程。这也包括发布到 PR 的手动审查。带有回复的线程、其他作者发起的线程以及缺乏确切证据的问题将保持未解决。",
       "gitlabSubtitle": "当后续审查确认 Kilo 早先发现的问题已修复时，解决该审查线程。只有自动审查会解决线程；手动审查会让线程保持未解决。带有回复的线程、其他作者发起的线程以及缺乏确切证据的问题将保持未解决。"
+    },
+    "excludedBranches": {
+      "title": "跳过的基分支",
+      "hint": "Code Reviewer 不会自动审查任何仓库中来自这些分支的 PR。名称必须完全匹配且区分大小写。",
+      "fieldLabel": "分支名称",
+      "placeholder": "分支名称",
+      "listLabel": "跳过的分支",
+      "add": "添加",
+      "remove": "移除 {{branch}}",
+      "emptyTitle": "没有跳过的分支",
+      "invalid": "请使用 1-255 个字符的分支名称，不得包含空白字符或控制字符。",
+      "limit": "你最多可以跳过所有仓库中的 {{max}} 个分支。",
+      "count_other": "{{displayCount}} 个分支"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket 连接",
+      "attentionTitle": "Bitbucket 访问权限需要处理",
+      "attentionOverviewDescription": "此 Bitbucket 连接需要先处理，之后才能使用仓库。",
+      "reconnectDescription": "Bitbucket OAuth 连接无法使用当前凭据。请先从 Kilo 断开 Bitbucket，然后再次通过 OAuth 连接。",
+      "readOnlyTitle": "只读组织集成",
+      "readOnlyWorkspaceSelection": "你可以查看 Bitbucket 连接。需要由组织所有者或账单管理员选择工作区，之后才能访问仓库。",
+      "readOnlyReconnect": "你可以查看 Bitbucket 连接。需要由组织所有者或账单管理员断开 Bitbucket，然后再次通过 OAuth 连接。",
+      "waitingOtherUserTitle": "工作区选择正在等待其他用户",
+      "waitingOtherUserDescription": "只有连接 Bitbucket 的用户才能选择工作区。请让该用户在选择后，方可访问仓库。",
+      "noWorkspacesTitle": "没有可用的 Bitbucket 工作区",
+      "noWorkspacesDescription": "请断开 Bitbucket，然后使用可访问该工作区的账户再次通过 OAuth 连接。",
+      "chooseWorkspaceTitle": "选择工作区",
+      "chooseWorkspaceDescription": "选择此 Kilo 组织应使用的 Bitbucket 工作区。",
+      "workspaceGroupLabel": "Bitbucket 工作区",
+      "selectWorkspace": "选择工作区",
+      "selectFailed": "无法选择 Bitbucket 工作区。请重试。",
+      "manageConnection": "管理连接",
+      "disconnectTitle": "断开 Bitbucket？",
+      "disconnectMessage": "Kilo 将停止为此组织审查 Bitbucket 拉取请求。你可以随时再次连接。",
+      "disconnectFailed": "无法断开 Bitbucket。请重试。"
     }
   },
   "securityAgent": {
@@ -1822,7 +1863,11 @@
       "manualOverrides": "手动覆盖",
       "openSettingsToReview": "打开设置进行查看",
       "profileSelection": "配置文件选择",
-      "profileLayerAccessibility": "{{label}}：{{detail}}"
+      "profileLayerAccessibility": "{{label}}：{{detail}}",
+      "eligibilityLimitedTitle": "免费模型可用",
+      "eligibilityLimitedDescription": "您的余额为 {{balance}}。Cloud Agent 至少需要 {{minimum}} 才能使用所有模型；免费模型和自带密钥（BYOK）模型仍可使用。",
+      "limitedAccessModelBlocked": "所选模型需要额度。请选择免费模型或 BYOK 模型以开始。",
+      "limitedAccessPinnedModelBlocked": "此代理使用付费模型。请选择免费模型或 BYOK 模型，或选择其他代理以开始。"
     },
     "environment": {
       "loadingEnvironments": "正在加载环境",
@@ -1909,7 +1954,9 @@
     },
     "partRenderer": {
       "updatedFileCount": "已更新 {{displayCount}} 个文件。",
-      "updatedFileCount_other": "已更新 {{displayCount}} 个文件。"
+      "updatedFileCount_other": "已更新 {{displayCount}} 个文件。",
+      "subtask": "子任务",
+      "subtaskPrompt": "提示词：{{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} 工具，{{status}}",
@@ -2053,7 +2100,13 @@
         "header": "标题",
         "question": "问题",
         "options": "选项"
-      }
+      },
+      "fileDiagnostics": "文件诊断",
+      "diagnosticError": "错误",
+      "loadingFullOutput": "当前显示预览。正在加载完整输出…",
+      "fullOutputUnavailable": "完整输出已不可用。当前显示预览。",
+      "fullOutputTooLarge": "完整输出过大，无法在此显示。当前显示预览。",
+      "fullOutputFailed": "无法加载完整输出。当前显示预览。"
     },
     "messageErrorBoundary": {
       "failedToRender": "无法显示内容。"
@@ -2513,6 +2566,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "结果已截断。"
+    },
+    "runtimeContinuation": {
+      "title": "已自动继续",
+      "interrupted": "上一条回复被中断。",
+      "restarted": "代理工作期间服务器已重启。",
+      "output-limit": "回复已达到输出 token 上限。"
     }
   },
   "bootstrap": {
@@ -2727,7 +2786,51 @@
     "productsUnavailablePlay": "Google Play 产品不可用",
     "purchaseDifferentAccountPlay": "此 Google Play 购买项目未关联到你的 Kilo 账户。请使用购买时所用的 Google 账户登录，然后重试。",
     "purchaseMissingPurchaseToken": "Google Play 购买未包含购买令牌。",
-    "shareReferral": "分享推荐"
+    "shareReferral": "分享推荐",
+    "referrals": {
+      "appliedBonusValue": "已应用奖励金额",
+      "appliedRewards": "已应用奖励",
+      "eligibilityActiveDescription": "你现在可以分享。已获得的奖励将保持待生效，直到下一次符合条件的个人月度 Kilo Pass 基础发放，届时最早的一笔待生效奖励会自动应用。",
+      "eligibilityActiveTitle": "下一次符合条件的月度发放已就绪。",
+      "eligibilityInactiveDescription": "你可以继续分享。已获得的奖励将保持待生效，直到创建符合条件的个人月度 Kilo Pass 基础发放，届时最早的一笔待生效奖励会自动应用。",
+      "eligibilityInactiveTitle": "奖励将保持待生效，直到你的月度 Kilo Pass 激活。",
+      "eligibilityLabel": "资格",
+      "eligibilityNoPassDescription": "当你拥有生效中的月度 Kilo Pass 时，每笔奖励都会自动应用到下一次符合条件的月度积分奖励。",
+      "eligibilityNoPassTitle": "任何 Kilo 用户都可以推荐——但奖励需要生效中的 Kilo Pass。",
+      "eligibilityPausedDescription": "正在取消或已暂停的方案会让已获得的奖励保持待生效，直到月度 Kilo Pass 恢复或续订并产生符合条件的基础发放，届时最早的一笔待生效奖励会自动应用。",
+      "eligibilityPausedTitle": "奖励将等待你的下一次符合条件的月度发放。",
+      "eligibilityYearlyDescription": "你可以继续分享并获得奖励。待生效奖励只会自动应用到未来符合条件的月度 Kilo Pass 发放。",
+      "eligibilityYearlyTitle": "年度方案暂时无法应用推荐奖励。",
+      "errorTitle": "无法加载推荐奖励",
+      "historyLabel": "奖励记录",
+      "loadingLabel": "正在加载 Kilo Pass 推荐奖励",
+      "noRewardsDescription": "分享你的 Kilo Pass 推荐链接，即可获得未来的月度奖励，该奖励会保持待生效，直到自动应用。",
+      "noRewardsTitle": "暂无推荐奖励",
+      "pendingBonusValue": "待生效奖励金额",
+      "pendingRewards": "待生效奖励",
+      "referrerCapReachedDescription": "已发放 {{granted}} 个（共 {{limit}} 个）推荐人奖励。你可以继续分享——符合条件的被推荐人仍可获得奖励，但你不会再获得推荐人奖励。",
+      "referrerCapReachedTitle": "已达到推荐奖励上限",
+      "referrerRewardsGranted": "已发放推荐人奖励",
+      "referrerRewardsGrantedValue": "{{granted}}/{{limit}}",
+      "rewardApplied": "已于 {{date}} 应用",
+      "rewardEarned": "已于 {{date}} 获得",
+      "rewardExpires": "将于 {{date}} 过期",
+      "rewardReviewRequired": "此奖励发生变更前需要客服审核。",
+      "roleReferee": "你使用的推荐",
+      "roleReferrer": "你分享的推荐",
+      "rowTitle": "推荐奖励",
+      "statusApplied": "已应用",
+      "statusCanceled": "奖励已取消",
+      "statusExpired": "奖励已过期",
+      "statusPending": "等待发放",
+      "statusReviewRequired": "需要审核",
+      "statusReversed": "已撤销",
+      "summaryLabel": "奖励摘要",
+      "tierUnknown": "Kilo Pass 方案",
+      "title": "Kilo Pass 推荐",
+      "totalBonusValue": "奖励总金额",
+      "totalRewards": "奖励总数"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -4978,7 +5081,27 @@
     },
     "topProjects": "常用项目",
     "topUsers": "常用用户",
-    "unattributed": "未归属"
+    "unattributed": "未归属",
+    "activeUsers": "活跃用户",
+    "activeBots": "活跃机器人",
+    "activeBotsCount_other": "+ {{displayCount}} 个机器人",
+    "featureAdoption": {
+      "title": "功能采用情况",
+      "description": "查看哪些组织功能已配置或已使用。",
+      "featuresAdopted": "项功能已采用",
+      "progressA11y": "已采用 {{percent}}% 的功能",
+      "emptyTitle": "尚无功能采用数据",
+      "emptyDescription": "组织配置或使用企业版功能后，将显示采用详情。",
+      "notEnabled": "未启用",
+      "notUsed": "未使用",
+      "sourceControlTitle": "源代码管理",
+      "sourceControlDescription": "连接 GitHub 或 GitLab，将仓库和开发工作流引入 Kilo。",
+      "codeReviewerDescription": "对拉取请求或合并请求运行 AI 辅助审查。",
+      "securityAgentDescription": "监控仓库中的安全发现和修复机会。",
+      "teamWorkflowTitle": "团队工作流",
+      "teamWorkflowDescription": "连接 Slack、Discord 或 Linear，将 Kilo 融入你的团队工作流。",
+      "cloudAgentDescription": "为组织开发工作启动 Cloud Agent 会话。"
+    }
   },
   "integrations": {
     "title": "集成",
@@ -5111,7 +5234,10 @@
         "authHeaderRequired": "请输入请求头名称。",
         "authSecretRequired": "请输入共享密钥。",
         "authSecretTooShort": "请使用至少 16 个字符。"
-      }
+      },
+      "skipIfRunning": "如果上一次运行仍在进行，则跳过",
+      "skipIfRunningDescriptionWebhook": "运行进行期间，Webhook 请求会被确认并跳过。",
+      "skipIfRunningDescriptionScheduled": "在当前运行完成之前，计划运行会被跳过。"
     }
   },
   "sessionShare": {

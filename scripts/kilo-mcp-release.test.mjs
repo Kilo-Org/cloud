@@ -492,7 +492,8 @@ test('the release tag token is minted from STS only by the isolated tag job', ()
   assert.ok(prepare.steps.some(step => step.name === 'Install dependencies'));
   assert.match(stepNamed(prepare, 'Build the deployed bundle').run, /wrangler deploy --dry-run/);
   const sbom = stepNamed(prepare, 'Upload SBOM');
-  assert.equal(sbom.with.name, 'kilo-mcp-sbom-${{ inputs.source_sha }}');
+  assert.equal(prepare.outputs.attempt, '${{ github.run_attempt }}');
+  assert.equal(sbom.with.name, 'kilo-mcp-sbom-${{ inputs.source_sha }}-${{ github.run_attempt }}');
 
   assert.equal(tag.needs, 'prepare');
   assert.equal(tag.if, "${{ needs.prepare.outputs.release == 'true' }}");
@@ -554,7 +555,7 @@ test('the release, changelog and SBOM behavior stays in the keyless publish job'
   );
   assert.equal(
     stepNamed(publish, 'Download the SBOM').with.name,
-    'kilo-mcp-sbom-${{ inputs.source_sha }}'
+    'kilo-mcp-sbom-${{ inputs.source_sha }}-${{ needs.prepare.outputs.attempt }}'
   );
   assert.match(stepNamed(publish, 'Publish the release').run, /gh release create/);
   assert.match(stepNamed(publish, 'Land the changelog section').run, /release-notes\.mjs land/);

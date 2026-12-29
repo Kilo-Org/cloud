@@ -28,9 +28,12 @@ export type {
 } from '../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
 
 /**
- * Validate and strip `trace_context` from an untagged queued LLM message before schema
- * parsing. Tagged queue envelopes are left untouched because their schemas are strict and
- * older consumers would reject an added key.
+ * Validate and strip an own top-level `trace_context` property from a queued message before
+ * strict schema parsing. Any other unknown key stays in place so strict schemas still reject it.
+ *
+ * Tagged envelopes are included: consumers must tolerate `trace_context` on them before
+ * publishers can start adding it, because older consumers leave tagged envelopes untouched and
+ * their strict schema rejects the extra key.
  */
 export function extractQueueTraceContext(body: unknown): {
   body: unknown;
@@ -40,7 +43,6 @@ export function extractQueueTraceContext(body: unknown): {
     typeof body !== 'object' ||
     body === null ||
     Array.isArray(body) ||
-    Object.hasOwn(body, 'kind') ||
     !Object.hasOwn(body, 'trace_context')
   ) {
     return { body, trace: undefined };

@@ -16,6 +16,7 @@ import {
 } from '@kilocode/worker-utils/gitlab-credential';
 import { normalizeGitLabInstanceUrl } from '@kilocode/worker-utils/gitlab-url';
 import type { GitLabCredentialCrypto } from './gitlab-credential-crypto.js';
+import type { AuthorizedGitLabIntegration } from './gitlab-lookup-service.js';
 import { isLastUsedAtFresh, lastUsedAtStaleBefore } from './lib/last-used-at.js';
 
 export type GitLabCredentialActor = { userId: string; orgId?: string };
@@ -89,10 +90,12 @@ export type GitLabCredentialStore = {
     actor: GitLabCredentialActor;
     selector: GitLabCredentialSelector;
     workflowGrantId?: string;
+    authorizedIntegration?: AuthorizedGitLabIntegration;
   }): Promise<{ parent: GitLabCredentialParent; credential: unknown } | null>;
   hasProjectCredentialCandidates(input: {
     actor: GitLabCredentialActor;
     integrationId: string;
+    authorizedIntegration?: AuthorizedGitLabIntegration;
   }): Promise<boolean>;
   verifyFence(fence: GitLabCredentialFence): Promise<boolean>;
   markUsed(fence: GitLabCredentialFence, at: string, staleBefore?: string): Promise<boolean>;
@@ -172,25 +175,28 @@ export class GitLabCredentialService {
 
   hasProjectCredentialCandidates(
     actor: GitLabCredentialActor,
-    integrationId: string
+    integrationId: string,
+    authorizedIntegration?: AuthorizedGitLabIntegration
   ): Promise<boolean> {
-    return this.store.hasProjectCredentialCandidates({ actor, integrationId });
+    return this.store.hasProjectCredentialCandidates({
+      actor,
+      integrationId,
+      ...(authorizedIntegration ? { authorizedIntegration } : {}),
+    });
   }
 
   private async verifyFenceAndMaybeMarkUsed(
     fence: GitLabCredentialFence,
     lastUsedAt: string | null
   ): Promise<'ok' | 'reconnect_required' | 'temporarily_unavailable'> {
-    let verified: boolean;
-    try {
-      verified = await this.store.verifyFence(fence);
-    } catch {
-      return 'temporarily_unavailable';
-    }
-    if (!verified) return 'reconnect_required';
-
     const now = Date.now();
-    if (isLastUsedAtFresh(lastUsedAt, now)) return 'ok';
+    if (isLastUsedAtFresh(lastUsedAt, now)) {
+      try {
+        return (await this.store.verifyFence(fence)) ? 'ok' : 'reconnect_required';
+      } catch {
+        return 'temporarily_unavailable';
+      }
+    }
 
     try {
       const marked = await this.store.markUsed(
@@ -199,9 +205,8 @@ export class GitLabCredentialService {
         lastUsedAtStaleBefore(now)
       );
       if (marked) return 'ok';
-      // A zero-row update can also mean a fence predicate changed after verifyFence, so
-      // re-check the fence before releasing the credential instead of assuming a concurrent
-      // timestamp refresh.
+      // A zero-row update can mean a concurrent timestamp refresh or that a fence predicate
+      // changed after the credential was loaded, so re-check the fence before releasing it.
       const stillVerified = await this.store.verifyFence(fence);
       return stillVerified ? 'ok' : 'reconnect_required';
     } catch {
@@ -213,11 +218,22 @@ export class GitLabCredentialService {
     actor: GitLabCredentialActor,
     selector: GitLabCredentialSelector,
     workflowGrantId?: string,
-    options: { unenrolledFallback?: boolean; enrollmentRead?: boolean } = {}
+    options: {
+      unenrolledFallback?: boolean;
+      enrollmentRead?: boolean;
+      authorizedIntegration?: AuthorizedGitLabIntegration;
+    } = {}
   ): Promise<GitLabCredentialResult> {
     let loaded: Awaited<ReturnType<GitLabCredentialStore['findCredential']>>;
     try {
-      loaded = await this.store.findCredential({ actor, selector, workflowGrantId });
+      loaded = await this.store.findCredential({
+        actor,
+        selector,
+        workflowGrantId,
+        ...(options.authorizedIntegration
+          ? { authorizedIntegration: options.authorizedIntegration }
+          : {}),
+      });
     } catch {
       return { status: 'temporarily_unavailable' };
     }

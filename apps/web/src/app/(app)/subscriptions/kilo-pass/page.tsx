@@ -11,7 +11,7 @@ import { rootRouter } from '@/routers/root-router';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getKiloPassStateForUser } from '@kilocode/web-shared/lib/kilo-pass/state';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
-import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
+import { getServerComponentUserOrRedirect } from '@/lib/auth/server-component-auth';
 
 /** A slow backend must not hold the page; the client loads what the server did not. */
 const KILO_PASS_PAGE_PREFETCH_TIMEOUT_MS = 1500;
@@ -26,7 +26,7 @@ function reportPrefetchError(error: unknown) {
 }
 
 export default async function KiloPassSubscriptionPage() {
-  const user = await getUserFromAuthOrRedirect(
+  const { auth, user } = await getServerComponentUserOrRedirect(
     '/users/sign_in?callbackPath=/subscriptions/kilo-pass'
   );
   const subscription = await getKiloPassStateForUser(db, user.id);
@@ -43,7 +43,7 @@ export default async function KiloPassSubscriptionPage() {
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     const prefetch = (async () => {
-      const ctx = await createTRPCContext();
+      const ctx = await createTRPCContext({ resolvedAuth: auth });
       if (Date.now() >= deadlineAt) return;
       const trpc = createTRPCOptionsProxy({
         router: rootRouter,
@@ -55,9 +55,6 @@ export default async function KiloPassSubscriptionPage() {
         queryClient.query(trpc.kiloPass.getState.queryOptions()),
         queryClient.query(trpc.kiloPass.getCreditHistory.queryOptions({})),
       ];
-      if (providerManagement.canUseScheduledChanges) {
-        queries.push(queryClient.query(trpc.kiloPass.getScheduledChange.queryOptions()));
-      }
       if (providerManagement.canViewBillingHistory) {
         queries.push(queryClient.query(trpc.kiloPass.getBillingHistory.queryOptions({})));
       }

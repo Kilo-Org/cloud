@@ -128,6 +128,7 @@ import {
   personalUtsBearerSsoContext,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { resolveAccessibleOrganizationIds, tenantCondition } from './accessible-organizations';
+import { resolveSidebarPrefetchOrganizationAccess } from './sidebar-prefetch-access';
 import {
   MAX_SEARCH_OFFSET,
   PAGE_SIZE,
@@ -228,6 +229,7 @@ import {
   getHostedSessionSummaries,
   hostedSummariesConfigured,
   logHostedSummaryFallback,
+  lookupHostedSessionSummary,
 } from '@/lib/cloud-agent/session-sync-summaries';
 import {
   readLatestSessionRuns,
@@ -766,7 +768,11 @@ async function assertCliSessionTenant(
 
 async function assertWorktreeScope(ctx: CliSessionTenantContext, organizationId: string | null) {
   assertSignedOrganizationScope(ctx, organizationId ?? undefined);
-  if (organizationId !== null) await ensureOrganizationAccess(ctx, organizationId);
+  if (organizationId !== null) {
+    await resolveSidebarPrefetchOrganizationAccess(ctx, organizationId, () =>
+      ensureOrganizationAccess(ctx, organizationId)
+    );
+  }
 }
 
 async function assertWorktreeSignedScopeAndSso(
@@ -1580,7 +1586,9 @@ async function resolveSessionTenants(
     return [null];
   }
 
-  await ensureOrganizationAccess(personalUtsBearerSsoContext(ctx), scopedOrganizationId);
+  await resolveSidebarPrefetchOrganizationAccess(ctx, scopedOrganizationId, () =>
+    ensureOrganizationAccess(personalUtsBearerSsoContext(ctx), scopedOrganizationId)
+  );
   return [scopedOrganizationId];
 }
 
@@ -2381,6 +2389,22 @@ async function mapWithConcurrency<T, R>(
   });
   await Promise.all(workers);
   return results;
+}
+
+/**
+ * The columns the resume redirect needs: session identity, ownership and the
+ * tenant scope. Kept narrow so the resume path does not pay for a full session
+ * row or the latest-run subqueries.
+ */
+export const resumeTargetSessionFields = {
+  session_id: cli_sessions_v2.session_id,
+  kilo_user_id: cli_sessions_v2.kilo_user_id,
+  organization_id: cli_sessions_v2.organization_id,
+  cloud_agent_session_id: cli_sessions_v2.cloud_agent_session_id,
+} as const;
+
+export function buildResumeTarget(session: { session_id: string; organization_id: string | null }) {
+  return { session_id: session.session_id, organization_id: session.organization_id };
 }
 
 /**
@@ -3431,6 +3455,72 @@ export const cliSessionsV2Router = createTRPCRouter({
       await assertCliSessionTenant(ctx, session.organization_id);
 
       return { ...session, prLinkVerificationKey: getPrLinkVerificationKey(session) };
+    }),
+
+  /**
+   * Resolve the identity and tenant scope a universal session resume link needs
+   * to build its chat destination. Keeps the same access refusals and hosted
+   * resolution as `get` without selecting the full session row or its latest-run
+   * subqueries. Withheld from the MCP catalog: this narrow lookup serves the web
+   * resume redirect, while MCP callers read sessions through `get`.
+   */
+  getResumeTarget: sessionLookupProcedure
+    .meta({
+      uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      utsOrganizationBound: true,
+      mcpExcluded: true,
+    })
+    .query(async ({ ctx, input }) => {
+      const { session_id } = input;
+      const sessions = await db
+        .select(resumeTargetSessionFields)
+        .from(cli_sessions_v2)
+        .where(eq(cli_sessions_v2.session_id, session_id));
+
+      const session = sessions.find(row => row.kilo_user_id === ctx.user.id);
+
+      if (
+        hostedSummariesConfigured() &&
+        (session === undefined || session.cloud_agent_session_id !== null)
+      ) {
+        const read = await lookupHostedSessionSummary(
+          { userId: ctx.user.id, organizationId: null },
+          { sessionId: session_id }
+        );
+        const summary = read.ok ? read.value : null;
+        if (summary !== null && summary.cloudAgentSessionId !== null) {
+          const organizationId = summary.tenant.type === 'organization' ? summary.tenant.id : null;
+          await assertCliSessionTenant(ctx, organizationId);
+          return buildResumeTarget({
+            session_id: summary.sessionID,
+            organization_id: organizationId,
+          });
+        }
+        if (session !== undefined && session.cloud_agent_session_id !== null) {
+          logHostedSummaryFallback('session_get', {
+            userId: ctx.user.id,
+            organizationId: session.organization_id,
+          });
+        }
+      }
+
+      if (!session) {
+        throw new TRPCError(
+          sessions.length > 0
+            ? {
+                code: 'UNAUTHORIZED',
+                message: 'You do not have access to this session',
+              }
+            : {
+                code: 'NOT_FOUND',
+                message: 'Session not found',
+              }
+        );
+      }
+
+      await assertCliSessionTenant(ctx, session.organization_id);
+
+      return buildResumeTarget(session);
     }),
 
   /**

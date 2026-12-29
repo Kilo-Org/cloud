@@ -56,9 +56,9 @@ jest.mock('@/components/referrals/ImpactAdvocateReferralCard', () => ({
   ImpactAdvocateReferralWidget: () => createElement('div', null, 'widget'),
 }));
 
-const { default: KiloPassReferralPage } =
-  require('@/app/(app)/subscriptions/kilo-pass/refer/page') as {
-    default: () => ReactElement;
+const { KiloPassReferralPageClient: KiloPassReferralPage } =
+  require('@/app/(app)/subscriptions/kilo-pass/refer/KiloPassReferralPageClient') as {
+    KiloPassReferralPageClient: () => ReactElement;
   };
 
 const summary = {

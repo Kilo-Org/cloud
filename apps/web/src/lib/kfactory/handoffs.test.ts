@@ -24,6 +24,7 @@ import {
   getKFactoryArtifact,
   getKFactoryArtifactConsumption,
   getKFactoryArtifactConsumers,
+  getKFactoryArtifactConsumersBatch,
   listKFactoryArtifactConsumptions,
   listKFactoryArtifacts,
   publishKFactoryArtifact,
@@ -516,6 +517,63 @@ describe('KFactory artifacts, handoffs and context links with real PostgreSQL', 
     expect(consumerB?.requiredAction).toBe('revalidate');
     expect(consumerB?.acknowledgment?.publicationVersion).toBe(2);
     expect(consumerC?.acknowledged).toBe(false);
+
+    const missingPublicationId = randomUUID();
+    const batched = await getKFactoryArtifactConsumersBatch(db, ownerId, task.id, [
+      publicationV1.response.id,
+      publicationV2.response.id,
+      missingPublicationId,
+    ]);
+    expect(batched.size).toBe(2);
+    expect(batched.has(missingPublicationId)).toBe(false);
+    const batchV1 = batched.get(publicationV1.response.id);
+    const batchV2 = batched.get(publicationV2.response.id);
+    expect(batchV1?.affectedCount).toBe(0);
+    expect(
+      batchV1?.consumers.map(consumer => ({
+        unit: consumer.consumerUnitId,
+        relation: consumer.relation,
+        requiredAction: consumer.requiredAction,
+        acknowledged: consumer.acknowledged,
+      }))
+    ).toEqual([
+      { unit: 'B', relation: 'current', requiredAction: 'none', acknowledged: false },
+      { unit: 'C', relation: 'current', requiredAction: 'none', acknowledged: false },
+    ]);
+    expect(batchV2?.affectedCount).toBe(2);
+    expect(batchV2?.consumers.map(consumer => consumer.consumerUnitId)).toEqual(['B', 'C']);
+    expect(batchV2?.consumers[0]).toMatchObject({
+      affected: true,
+      relation: 'affected',
+      requiredAction: 'revalidate',
+      acknowledged: true,
+      acknowledgment: { publicationId: publicationV2.response.id, publicationVersion: 2 },
+      target: { publicationId: publicationV2.response.id, publicationVersion: 2 },
+    });
+    expect(batchV2?.consumers[1]).toMatchObject({
+      affected: true,
+      relation: 'affected',
+      requiredAction: 'revalidate',
+      acknowledged: false,
+      acknowledgment: null,
+    });
+
+    const batchedAffectedOnly = await getKFactoryArtifactConsumersBatch(
+      db,
+      ownerId,
+      task.id,
+      [publicationV1.response.id, publicationV2.response.id],
+      { affectedOnly: true }
+    );
+    expect(batchedAffectedOnly.get(publicationV1.response.id)).toMatchObject({
+      affectedCount: 0,
+      consumers: [],
+    });
+    expect(
+      batchedAffectedOnly
+        .get(publicationV2.response.id)
+        ?.consumers.map(consumer => consumer.consumerUnitId)
+    ).toEqual(['B', 'C']);
 
     const repinB = await recordKFactoryArtifactConsumption(db, {
       ownerId,

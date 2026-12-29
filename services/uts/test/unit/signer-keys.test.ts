@@ -7,16 +7,22 @@ import {
   UTS_SIGNER_KEYS_HOLD_MS,
   type UtsPublicJwk,
 } from '@kilocode/uts-contracts';
+import { env as runtimeEnv } from 'cloudflare:workers';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import type * as RpcAuthModule from '../../src/dos/rpc-auth';
+import type * as StubsModule from '../../src/dos/stubs';
 import { KEY_SET_SHARD_COUNT } from '../../src/dos/stubs';
-import type { PublicKeysResult } from '../../src/dos/UtsSignerDO';
+import type { PublicKeysResult, UtsSignerDO } from '../../src/dos/UtsSignerDO';
+import type { Env, UtsConfig } from '../../src/env';
 import type { FeedPublicKeysResult } from '../../src/feed/UtsFeedDO';
 import {
   combineSignerKeys,
   HELD_KEYS_STORE_MS,
   heldKindEntriesToStore,
+  invalidateSignerKeysAuthCaches,
   KEY_SET_ACTIVE_SHARD_COUNT,
   newSignerKeysCache,
+  readSignerObjects,
   readThroughIsolateShard,
   readStoredFeedKeys,
   readStoredSignerKeys,
@@ -32,6 +38,89 @@ import {
   type SignerAnswers,
   type SignerKeysCache,
 } from '../../src/signer-keys';
+
+type RpcTarget = { class: string; method: string; object: string };
+type MintResult =
+  | { status: 'token'; token: string }
+  | { status: 'unavailable' }
+  | { status: 'misconfigured' };
+type MintOptions = { nowMs?: number; bundleTimeoutMs?: number };
+
+const rpcHarness = vi.hoisted(() => ({
+  mints: [] as Array<{ target: RpcTarget; options: MintOptions | undefined }>,
+  mintImpl: null as
+    | null
+    | ((target: RpcTarget, options: MintOptions | undefined) => Promise<MintResult>),
+  signerStubs: [] as Array<{ signer: number; options: unknown }>,
+  feedStubs: [] as Array<{ feed: number; options: unknown }>,
+  signerCalls: [] as Array<{ signer: number; auth: string; options: unknown }>,
+  feedCalls: [] as Array<{ feed: number; auth: string }>,
+  publicKeysImpl: null as null | ((kind: 'signer' | 'feed', index: number) => Promise<unknown>),
+  verifyMock: null as null | (() => { mode: 'verified' | 'refused' | 'unavailable' }),
+  verifyCalls: [] as Array<{ method: string; deadlineAt: number | undefined }>,
+}));
+
+vi.mock('../../src/dos/rpc-auth', async importOriginal => {
+  const actual = await importOriginal<typeof RpcAuthModule>();
+  return {
+    ...actual,
+    mintDoRpcAuth: (async (
+      _env: Parameters<typeof actual.mintDoRpcAuth>[0],
+      _config: Parameters<typeof actual.mintDoRpcAuth>[1],
+      _ctx: Parameters<typeof actual.mintDoRpcAuth>[2],
+      target: Parameters<typeof actual.mintDoRpcAuth>[3],
+      options?: Parameters<typeof actual.mintDoRpcAuth>[4]
+    ) => {
+      rpcHarness.mints.push({ target, options });
+      if (rpcHarness.mintImpl !== null) return await rpcHarness.mintImpl(target, options);
+      return { status: 'token' as const, token: `v2.${'A'.repeat(64)}` };
+    }) as typeof actual.mintDoRpcAuth,
+    verifyDoRpcAuth: (async (...args: Parameters<typeof actual.verifyDoRpcAuth>) => {
+      rpcHarness.verifyCalls.push({ method: args[3].method, deadlineAt: args[6] });
+      return rpcHarness.verifyMock?.() ?? { mode: 'verified' as const };
+    }) as typeof actual.verifyDoRpcAuth,
+  };
+});
+
+vi.mock('../../src/dos/stubs', async importOriginal => {
+  const actual = await importOriginal<typeof StubsModule>();
+  const stubFor = (kind: 'signer' | 'feed', index: number) => ({
+    publicKeys: async (auth: string, options?: unknown) => {
+      if (kind === 'signer') {
+        rpcHarness.signerCalls.push({ signer: index, auth, options });
+      } else {
+        rpcHarness.feedCalls.push({ feed: index, auth });
+      }
+      if (rpcHarness.publicKeysImpl !== null) {
+        return await rpcHarness.publicKeysImpl(kind, index);
+      }
+      return kind === 'signer'
+        ? { status: 'ok', signer: index, keys: [] }
+        : { status: 'ok', feed: index, keys: [] };
+    },
+  });
+  return {
+    ...actual,
+    getSignerStub: (
+      _env: Parameters<typeof actual.getSignerStub>[0],
+      _config: Parameters<typeof actual.getSignerStub>[1],
+      signer: number,
+      options?: Parameters<typeof actual.getSignerStub>[3]
+    ) => {
+      rpcHarness.signerStubs.push({ signer, options });
+      return stubFor('signer', signer);
+    },
+    getFeedStub: (
+      _env: Parameters<typeof actual.getFeedStub>[0],
+      _config: Parameters<typeof actual.getFeedStub>[1],
+      feed: number,
+      options?: Parameters<typeof actual.getFeedStub>[3]
+    ) => {
+      rpcHarness.feedStubs.push({ feed, options });
+      return stubFor('feed', feed);
+    },
+  };
+});
 
 const T0 = 1_800_000_000_000;
 
@@ -112,6 +201,16 @@ let cache: SignerKeysCache;
 beforeEach(() => {
   cache = newSignerKeysCache();
   errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  rpcHarness.mints.length = 0;
+  rpcHarness.mintImpl = null;
+  rpcHarness.signerStubs.length = 0;
+  rpcHarness.feedStubs.length = 0;
+  rpcHarness.signerCalls.length = 0;
+  rpcHarness.feedCalls.length = 0;
+  rpcHarness.publicKeysImpl = null;
+  rpcHarness.verifyMock = null;
+  rpcHarness.verifyCalls.length = 0;
+  invalidateSignerKeysAuthCaches();
 });
 
 afterEach(() => {
@@ -658,5 +757,211 @@ describe('ML-DSA-87 (AKP) rollback-floor support', () => {
       key: { ...publicJwk, kty: 'OKP', crv: 'Ed25519', x: 'AAAA', alg: 'EdDSA' } as never,
     }));
     expect(badAlg).toEqual({ status: 'invalid' });
+  });
+});
+
+const rpcConfig = { environment: 'development', jurisdiction: 'none' } as unknown as UtsConfig;
+const rpcEnv = (secret: string): Env => ({ UTS_DO_RPC_HMAC_KEY: secret }) as unknown as Env;
+
+function signerStub(): DurableObjectStub<UtsSignerDO> {
+  const namespace = (
+    runtimeEnv as unknown as { UTS_SIGNER_DO: DurableObjectNamespace<UtsSignerDO> }
+  ).UTS_SIGNER_DO;
+  return namespace.getByName('development:signer:00');
+}
+
+describe('readSignerObjects auth reuse and deadlines', () => {
+  it('reuses bucketed tokens across refreshes, fingerprints the secret source once per read, and forwards deadlineAt', async () => {
+    const env = rpcEnv('do-rpc-signer-cache-fixture-key-0001');
+    const now = vi.spyOn(Date, 'now').mockReturnValue(T0);
+    const digest = vi.spyOn(crypto.subtle, 'digest');
+    const first = await readSignerObjects(env, rpcConfig, T0);
+    expect(first.signers.every(result => result.status === 'fulfilled')).toBe(true);
+    expect(first.feeds.every(result => result.status === 'fulfilled')).toBe(true);
+    expect(rpcHarness.mints).toHaveLength(UTS_SIGNER_COUNT + UTS_FEED_COUNT);
+    expect(rpcHarness.mints.every(entry => entry.options?.nowMs === T0)).toBe(true);
+    expect(digest).toHaveBeenCalledTimes(1);
+    expect(rpcHarness.signerCalls).toHaveLength(UTS_SIGNER_COUNT);
+    expect(
+      rpcHarness.signerCalls.every(
+        call =>
+          JSON.stringify(call.options) ===
+          JSON.stringify({ oidcAlgs: true, deadlineAt: T0 + SIGNER_READ_DEADLINE_MS })
+      )
+    ).toBe(true);
+    expect(rpcHarness.feedCalls).toHaveLength(UTS_FEED_COUNT);
+
+    now.mockReturnValue(T0 + 5_000);
+    await readSignerObjects(env, rpcConfig, T0 + 5_000);
+    expect(rpcHarness.mints).toHaveLength(UTS_SIGNER_COUNT + UTS_FEED_COUNT);
+    expect(digest).toHaveBeenCalledTimes(2);
+    expect(rpcHarness.signerCalls).toHaveLength(UTS_SIGNER_COUNT * 2);
+    expect(rpcHarness.feedCalls).toHaveLength(UTS_FEED_COUNT * 2);
+
+    now.mockReturnValue(T0 + 30_000);
+    await readSignerObjects(env, rpcConfig, T0 + 30_000);
+    expect(rpcHarness.mints).toHaveLength((UTS_SIGNER_COUNT + UTS_FEED_COUNT) * 2);
+  });
+
+  it('does not reuse tokens after the secret source changes', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(T0);
+    await readSignerObjects(rpcEnv('do-rpc-signer-cache-fixture-key-0001'), rpcConfig, T0);
+    expect(rpcHarness.mints).toHaveLength(UTS_SIGNER_COUNT + UTS_FEED_COUNT);
+    now.mockReturnValue(T0 + 1);
+    await readSignerObjects(rpcEnv('do-rpc-signer-cache-fixture-key-0002'), rpcConfig, T0 + 1);
+    expect(rpcHarness.mints).toHaveLength((UTS_SIGNER_COUNT + UTS_FEED_COUNT) * 2);
+  });
+
+  it('never caches unavailable or misconfigured mints', async () => {
+    const env = rpcEnv('do-rpc-signer-cache-fixture-key-0001');
+    const now = vi.spyOn(Date, 'now').mockReturnValue(T0);
+    rpcHarness.mintImpl = async () => ({ status: 'unavailable' });
+    const failed = await readSignerObjects(env, rpcConfig, T0);
+    expect(failed.signers.every(result => result.status === 'rejected')).toBe(true);
+    expect(failed.feeds.every(result => result.status === 'rejected')).toBe(true);
+    expect(rpcHarness.mints).toHaveLength(UTS_SIGNER_COUNT + UTS_FEED_COUNT);
+    expect(rpcHarness.signerCalls).toHaveLength(0);
+
+    now.mockReturnValue(T0 + 1);
+    rpcHarness.mintImpl = async () => ({ status: 'misconfigured' });
+    await readSignerObjects(env, rpcConfig, T0 + 1);
+    expect(rpcHarness.mints).toHaveLength((UTS_SIGNER_COUNT + UTS_FEED_COUNT) * 2);
+
+    now.mockReturnValue(T0 + 2);
+    rpcHarness.mintImpl = null;
+    const recovered = await readSignerObjects(env, rpcConfig, T0 + 2);
+    expect(recovered.signers.every(result => result.status === 'fulfilled')).toBe(true);
+    expect(rpcHarness.mints).toHaveLength((UTS_SIGNER_COUNT + UTS_FEED_COUNT) * 3);
+  });
+
+  it('drops in-flight token writes after explicit invalidation', async () => {
+    const env = rpcEnv('do-rpc-signer-cache-fixture-key-0001');
+    const now = vi.spyOn(Date, 'now').mockReturnValue(T0);
+    const pending = Promise.withResolvers<MintResult>();
+    rpcHarness.mintImpl = async () => await pending.promise;
+    const first = readSignerObjects(env, rpcConfig, T0);
+    for (
+      let turn = 0;
+      turn < 50 && rpcHarness.mints.length < UTS_SIGNER_COUNT + UTS_FEED_COUNT;
+      turn += 1
+    ) {
+      await Promise.resolve();
+    }
+    expect(rpcHarness.mints).toHaveLength(UTS_SIGNER_COUNT + UTS_FEED_COUNT);
+    invalidateSignerKeysAuthCaches();
+    pending.resolve({ status: 'token', token: `v2.${'B'.repeat(64)}` });
+    await first;
+    expect(rpcHarness.mints).toHaveLength(UTS_SIGNER_COUNT + UTS_FEED_COUNT);
+
+    now.mockReturnValue(T0 + 1);
+    rpcHarness.mintImpl = null;
+    await readSignerObjects(env, rpcConfig, T0 + 1);
+    expect(rpcHarness.mints).toHaveLength((UTS_SIGNER_COUNT + UTS_FEED_COUNT) * 2);
+  });
+
+  it('caps the bundle timeout to the read budget and fails closed when no mint budget remains', async () => {
+    const env = rpcEnv('do-rpc-signer-cache-fixture-key-0001');
+    const now = vi.spyOn(Date, 'now').mockReturnValue(T0 + 1_000);
+    await readSignerObjects(env, rpcConfig, T0);
+    expect(rpcHarness.mints[0]?.options).toEqual({
+      nowMs: T0,
+      bundleTimeoutMs: Math.min(500, SIGNER_READ_DEADLINE_MS - 1_000 - 500),
+    });
+
+    invalidateSignerKeysAuthCaches();
+    rpcHarness.mints.length = 0;
+    now.mockReturnValue(T0 + 4_200);
+    await readSignerObjects(rpcEnv('do-rpc-signer-cache-fixture-key-0002'), rpcConfig, T0);
+    expect(rpcHarness.mints[0]?.options).toEqual({
+      nowMs: T0,
+      bundleTimeoutMs: SIGNER_READ_DEADLINE_MS - 4_200 - 500,
+    });
+
+    invalidateSignerKeysAuthCaches();
+    rpcHarness.mints.length = 0;
+    rpcHarness.signerCalls.length = 0;
+    rpcHarness.feedCalls.length = 0;
+    now.mockReturnValue(T0 + SIGNER_READ_DEADLINE_MS - 400);
+    const noBudget = await readSignerObjects(
+      rpcEnv('do-rpc-signer-cache-fixture-key-0003'),
+      rpcConfig,
+      T0
+    );
+    expect(rpcHarness.mints).toHaveLength(0);
+    expect(rpcHarness.signerCalls).toHaveLength(0);
+    expect(rpcHarness.feedCalls).toHaveLength(0);
+    expect(noBudget.signers.every(result => result.status === 'rejected')).toBe(true);
+    expect(noBudget.feeds.every(result => result.status === 'rejected')).toBe(true);
+  });
+
+  function stubBudget(options: unknown): unknown {
+    const values = Object.values((options ?? {}) as Record<string, unknown>);
+    return values.length === 1 ? values[0] : undefined;
+  }
+
+  it('computes the stub timeout budget after auth minting completes', async () => {
+    const env = rpcEnv('do-rpc-signer-cache-fixture-key-0001');
+    let now = T0;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    rpcHarness.mintImpl = async () => {
+      now = T0 + 4_200;
+      return { status: 'token', token: `v2.${'C'.repeat(64)}` };
+    };
+    await readSignerObjects(env, rpcConfig, T0);
+    expect(rpcHarness.signerStubs).toHaveLength(UTS_SIGNER_COUNT);
+    expect(rpcHarness.feedStubs).toHaveLength(UTS_FEED_COUNT);
+    expect(
+      rpcHarness.signerStubs.every(
+        entry => JSON.stringify(stubBudget(entry.options)) === JSON.stringify({ timeoutMs: 800 })
+      )
+    ).toBe(true);
+    expect(
+      rpcHarness.feedStubs.every(
+        entry => JSON.stringify(stubBudget(entry.options)) === JSON.stringify({ timeoutMs: 800 })
+      )
+    ).toBe(true);
+
+    invalidateSignerKeysAuthCaches();
+    rpcHarness.mints.length = 0;
+    rpcHarness.signerCalls.length = 0;
+    rpcHarness.feedCalls.length = 0;
+    now = T0;
+    clock.mockImplementation(() => now);
+    rpcHarness.mintImpl = async () => {
+      now = T0 + SIGNER_READ_DEADLINE_MS;
+      return { status: 'token', token: `v2.${'D'.repeat(64)}` };
+    };
+    const elapsed = await readSignerObjects(
+      rpcEnv('do-rpc-signer-cache-fixture-key-0002'),
+      rpcConfig,
+      T0
+    );
+    expect(rpcHarness.signerCalls).toHaveLength(0);
+    expect(rpcHarness.feedCalls).toHaveLength(0);
+    expect(elapsed.signers.every(result => result.status === 'rejected')).toBe(true);
+    expect(elapsed.feeds.every(result => result.status === 'rejected')).toBe(true);
+  });
+
+  it('forwards publicKeys deadlineAt through UtsSignerDO authorization', async () => {
+    rpcHarness.verifyMock = () => ({ mode: 'unavailable' });
+    const signer = signerStub();
+    const deadlineAt = T0 + 1_234;
+    expect(await signer.publicKeys('auth', { oidcAlgs: true, deadlineAt })).toEqual({
+      status: 'unavailable',
+    });
+    expect(rpcHarness.verifyCalls[rpcHarness.verifyCalls.length - 1]).toEqual({
+      method: 'publicKeys',
+      deadlineAt,
+    });
+    expect(await signer.publicKeys('auth')).toEqual({ status: 'unavailable' });
+    expect(rpcHarness.verifyCalls[rpcHarness.verifyCalls.length - 1]).toEqual({
+      method: 'publicKeys',
+      deadlineAt: undefined,
+    });
+    rpcHarness.verifyMock = () => ({ mode: 'refused' });
+    expect(await signer.publicKeys('auth', { deadlineAt })).toEqual({
+      status: 'refused',
+      reason: 'unauthorized',
+    });
   });
 });

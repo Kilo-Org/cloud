@@ -2,6 +2,7 @@
 
 import Script from 'next/script';
 import { useEffect, useRef, useState } from 'react';
+import { preload } from 'react-dom';
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 
 const telemetryJsUri =
@@ -64,6 +65,8 @@ export const StytchClient = ({ children }: React.PropsWithChildren) => {
   }, [freshTelemetryId]);
 
   if (freshTelemetryId) return <>{children}</>;
+
+  preload(telemetryJsUri, { as: 'script' });
 
   return (
     <>

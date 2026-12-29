@@ -9,6 +9,8 @@ on:
     outputs:
       base_sha:
         value: ${{ jobs.check.outputs.base_sha }}
+      admission:
+        value: ${{ jobs.check.outputs.admission }}
       target_sha:
         value: ${{ jobs.check.outputs.target_sha }}
       should_deploy:
@@ -33,6 +35,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       base_sha: ${{ steps.changes.outputs.base_sha }}
+      admission: ${{ steps.changes.outputs.admission }}
       target_sha: ${{ steps.changes.outputs.target_sha }}
       should_deploy: ${{ steps.changes.outputs.should_deploy }}
       github_app_relay_changed: ${{ steps.changes.outputs.github_app_relay_changed }}
@@ -133,20 +136,20 @@ jobs:
           }
 
           run_deploy_gate() {
-            local answer status attempt
+            local answer status attempt reason
             for attempt in 1 2 3; do
               status=0
-              answer=$(node scripts/ci/deploy-candidate.mjs --entry "$@") || status=$?
+              answer=$(node scripts/ci/deploy-candidate.mjs --entry latest "$@") || status=$?
               if [[ "$status" != 2 || "$attempt" == 3 ]]; then break; fi
               sleep 1
             done
             if [[ "$status" == 0 && "$answer" =~ ^[0-9a-f]{40}$ ]]; then
-              if [[ "$1" == latest || "$answer" == "$target_sha" ]]; then
-                target_sha="$answer"
-                return 0
-              fi
-            elif [[ "$status" == 1 && "$GITHUB_EVENT_NAME" == schedule ]] &&
-              jq -serf scripts/ci/deploy-hold.jq <<< "$answer" >/dev/null; then
+              target_sha="$answer"
+              return 0
+            elif [[ "$status" == 1 ]] &&
+              reason=$(jq -serf scripts/ci/deploy-hold.jq <<< "$answer") &&
+              [[ "$GITHUB_EVENT_NAME" == schedule ||
+                 ( "$GITHUB_EVENT_NAME" == workflow_dispatch && "$CI_DEPLOY_GATE" == enforce && "$reason" == no-new-admitted-commit ) ]]; then
               skip_deploy
             fi
             echo "::error::Deploy gate refused or returned invalid evidence (status $status)" >&2
@@ -164,7 +167,7 @@ jobs:
             fi
             echo "target_sha=$target_sha" >> "$GITHUB_OUTPUT"
           elif [[ "$CI_DEPLOY_GATE" == hold ]]; then
-            run_deploy_gate latest
+            run_deploy_gate
             exit 1
           fi
 
@@ -192,10 +195,15 @@ jobs:
           if [ "$DEPLOY_GATE_PATH" = on ]; then
             args=()
             if [ -n "$base_sha" ]; then args+=(--baseline "$base_sha"); fi
-            run_deploy_gate latest "${args[@]}"
-            if [ -n "$base_sha" ]; then
-              run_deploy_gate require --sha "$target_sha" --baseline "$base_sha"
+            if ! [[ "$CI_DEPLOY_GATE" == enforce && "$GITHUB_REPOSITORY" == Kilo-Org/cloud && "$GITHUB_REF" == refs/heads/main &&
+                    "$GITHUB_WORKFLOW_REF" == Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main &&
+                    ( "$GITHUB_EVENT_NAME" == schedule || "$GITHUB_EVENT_NAME" == workflow_dispatch ) &&
+                    "$GITHUB_WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_WORKFLOW_SHA" == "$GITHUB_SHA" &&
+                    "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ && "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]; then
+              echo '::error::Only the canonical main production workflow can issue a release admission' >&2
+              exit 1
             fi
+            run_deploy_gate "${args[@]}"
             echo "target_sha=$target_sha" >> "$GITHUB_OUTPUT"
           fi
 
@@ -275,7 +283,7 @@ jobs:
           fi
 
           echo "Deploying candidate \`$target_sha\`." >> "$GITHUB_STEP_SUMMARY"
-          echo "should_deploy=true" >> "$GITHUB_OUTPUT"
+          if [[ "$DEPLOY_GATE_PATH" = legacy ]]; then echo "should_deploy=true" >> "$GITHUB_OUTPUT"; fi
           if git diff --no-renames --quiet "$base_sha" "$target_sha" -- \
             services/github-app-relay \
             packages/sts-contracts \
@@ -332,4 +340,8 @@ jobs:
             echo "github_egress_changed=false" >> "$GITHUB_OUTPUT"
           else
             echo "github_egress_changed=true" >> "$GITHUB_OUTPUT"
+          fi
+          if [[ "$DEPLOY_GATE_PATH" == on ]]; then
+            echo "admission=v1:$GITHUB_WORKFLOW_SHA:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:$target_sha" >> "$GITHUB_OUTPUT"
+            echo "should_deploy=true" >> "$GITHUB_OUTPUT"
           fi

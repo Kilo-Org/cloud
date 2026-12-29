@@ -60,15 +60,39 @@ export function AuthMarketingAside() {
   const reduceMotion = useMediaQuery(REDUCED_MOTION_QUERY);
   const isDesktop = useIsDesktop();
   const documentVisible = useDocumentVisible();
-  const [shaderActivated, setShaderActivated] = useState(false);
+  const canMountShader = isDesktop && !reduceMotion && documentVisible;
+  const [shaderReady, setShaderReady] = useState(false);
 
   useEffect(() => {
-    if (!isDesktop) {
-      setShaderActivated(false);
+    if (!canMountShader) {
+      setShaderReady(false);
       return;
     }
-    if (documentVisible) setShaderActivated(true);
-  }, [isDesktop, documentVisible]);
+
+    let cancelled = false;
+    let idleHandle: number | undefined;
+    let timeoutHandle: number | undefined;
+
+    const activate = () => {
+      if (!cancelled) setShaderReady(true);
+    };
+
+    if (typeof window.requestIdleCallback === 'function') {
+      idleHandle = window.requestIdleCallback(activate, { timeout: 2000 });
+    } else {
+      timeoutHandle = window.setTimeout(activate, 0);
+    }
+
+    return () => {
+      cancelled = true;
+      if (idleHandle !== undefined && typeof window.cancelIdleCallback === 'function') {
+        window.cancelIdleCallback(idleHandle);
+      }
+      if (timeoutHandle !== undefined) {
+        window.clearTimeout(timeoutHandle);
+      }
+    };
+  }, [canMountShader]);
 
   return (
     <aside className="relative isolate hidden min-h-screen w-2/5 shrink-0 flex-col items-center justify-center overflow-hidden px-16 xl:flex">
@@ -78,7 +102,7 @@ export function AuthMarketingAside() {
         className="pointer-events-none absolute inset-0 -z-10"
         style={{ backgroundColor: '#0a0a0a' }}
       >
-        {isDesktop && shaderActivated && (
+        {canMountShader && shaderReady && (
           <Dithering
             width="100%"
             height="100%"
@@ -87,7 +111,7 @@ export function AuthMarketingAside() {
             shape="warp"
             type="4x4"
             size={2.5}
-            speed={reduceMotion || !documentVisible ? 0 : 0.12}
+            speed={0.12}
           />
         )}
       </div>

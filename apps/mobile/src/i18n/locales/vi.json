@@ -370,7 +370,9 @@
       "linkAnother": "Liên kết nhà cung cấp khác",
       "linkAnotherSubtitle": "Mở trang tài khoản đã kết nối trên kilo.ai",
       "emptyTitle": "Chưa có phương thức đăng nhập",
-      "emptyDescription": "Liên kết một nhà cung cấp để đăng nhập bằng nhà cung cấp đó."
+      "emptyDescription": "Liên kết một nhà cung cấp để đăng nhập bằng nhà cung cấp đó.",
+      "manageConnectedApps": "Quản lý ứng dụng đã kết nối",
+      "manageConnectedAppsSubtitle": "Xem các ứng dụng bên thứ ba đã kết nối với tài khoản của bạn"
     },
     "providerKeys": {
       "title": "Khóa nhà cung cấp",
@@ -463,7 +465,11 @@
         "disableConfirm": "Dùng ID mô hình của nhà cung cấp",
         "enabled": "Khóa hiện phục vụ ID mô hình trong danh mục Kilo",
         "disabled": "Khóa hiện phục vụ ID mô hình của nhà cung cấp"
-      }
+      },
+      "priority": "Ưu tiên {{position}}",
+      "moveUp": "Di chuyển {{provider}} lên",
+      "moveDown": "Di chuyển {{provider}} xuống",
+      "reordered": "Đã chuyển {{provider}} đến vị trí ưu tiên {{position}} trong tổng số {{total}}."
     },
     "dataExport": {
       "title": "Dữ liệu của bạn",
@@ -1083,6 +1089,42 @@
       "title": "Giải quyết các luồng rà soát đã được khắc phục",
       "githubSubtitle": "Khi một lần rà soát sau xác nhận một phát hiện trước đó của Kilo đã được khắc phục, hãy giải quyết luồng rà soát đó. Điều này bao gồm cả rà soát thủ công được đăng lên PR. Các luồng có phản hồi, luồng của tác giả khác và các phát hiện không có bằng chứng chắc chắn sẽ vẫn mở.",
       "gitlabSubtitle": "Khi một lần rà soát sau xác nhận một phát hiện trước đó của Kilo đã được khắc phục, hãy giải quyết luồng rà soát đó. Chỉ rà soát tự động mới giải quyết luồng; rà soát thủ công sẽ để chúng mở. Các luồng có phản hồi, luồng của tác giả khác và các phát hiện không có bằng chứng chắc chắn sẽ vẫn mở."
+    },
+    "excludedBranches": {
+      "title": "Nhánh cơ sở bị bỏ qua",
+      "hint": "Người duyệt mã sẽ không tự động rà soát yêu cầu kéo từ các nhánh này trong bất kỳ kho lưu trữ nào. Tên phải chính xác và phân biệt chữ hoa chữ thường.",
+      "fieldLabel": "Tên nhánh",
+      "placeholder": "ten-nhanh",
+      "listLabel": "Nhánh bị bỏ qua",
+      "add": "Thêm",
+      "remove": "Xóa {{branch}}",
+      "emptyTitle": "Không có nhánh bị bỏ qua",
+      "invalid": "Dùng tên nhánh dài từ 1-255 ký tự, không có khoảng trắng hoặc ký tự điều khiển.",
+      "limit": "Bạn có thể bỏ qua tối đa {{max}} nhánh trên tất cả kho lưu trữ.",
+      "count_other": "{{displayCount}} nhánh",
+      "count_one": "{{displayCount}} nhánh"
+    },
+    "bitbucketOAuth": {
+      "title": "Kết nối Bitbucket",
+      "attentionTitle": "Quyền truy cập Bitbucket cần được xử lý",
+      "attentionOverviewDescription": "Kết nối Bitbucket này cần được xử lý trước khi kho lưu trữ có sẵn.",
+      "reconnectDescription": "Kết nối Bitbucket OAuth không thể dùng thông tin xác thực hiện tại. Ngắt kết nối Bitbucket khỏi Kilo, rồi kết nối lại bằng OAuth.",
+      "readOnlyTitle": "Tích hợp tổ chức chỉ đọc",
+      "readOnlyWorkspaceSelection": "Bạn có thể xem kết nối Bitbucket. Chủ sở hữu tổ chức hoặc người quản lý thanh toán phải chọn không gian làm việc trước khi quyền truy cập kho lưu trữ khả dụng.",
+      "readOnlyReconnect": "Bạn có thể xem kết nối Bitbucket. Chủ sở hữu tổ chức hoặc người quản lý thanh toán phải ngắt kết nối Bitbucket và kết nối lại bằng OAuth.",
+      "waitingOtherUserTitle": "Việc chọn không gian làm việc đang chờ người dùng khác",
+      "waitingOtherUserDescription": "Chỉ người dùng đã kết nối Bitbucket mới có thể chọn không gian làm việc. Hãy yêu cầu họ chọn không gian làm việc trước khi quyền truy cập kho lưu trữ khả dụng.",
+      "noWorkspacesTitle": "Không có không gian làm việc Bitbucket nào khả dụng",
+      "noWorkspacesDescription": "Ngắt kết nối Bitbucket, rồi kết nối lại OAuth bằng tài khoản có thể truy cập không gian làm việc.",
+      "chooseWorkspaceTitle": "Chọn không gian làm việc",
+      "chooseWorkspaceDescription": "Chọn không gian làm việc Bitbucket mà tổ chức Kilo này sẽ sử dụng.",
+      "workspaceGroupLabel": "Không gian làm việc Bitbucket",
+      "selectWorkspace": "Chọn không gian làm việc",
+      "selectFailed": "Không thể chọn không gian làm việc Bitbucket. Hãy thử lại.",
+      "manageConnection": "Quản lý kết nối",
+      "disconnectTitle": "Ngắt kết nối Bitbucket?",
+      "disconnectMessage": "Kilo sẽ ngừng rà soát PR Bitbucket cho tổ chức này. Bạn có thể kết nối lại bất cứ lúc nào.",
+      "disconnectFailed": "Không thể ngắt kết nối Bitbucket. Hãy thử lại."
     }
   },
   "securityAgent": {
@@ -1844,7 +1886,11 @@
       "manualOverrides": "Ghi đè thủ công",
       "openSettingsToReview": "Mở Cài đặt để xem lại",
       "profileSelection": "Lựa chọn hồ sơ",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Có sẵn mô hình miễn phí",
+      "eligibilityLimitedDescription": "Số dư của bạn là {{balance}}. Cloud Agent cần tối thiểu {{minimum}} để sử dụng tất cả mô hình; mô hình miễn phí và mô hình dùng khóa của riêng bạn vẫn khả dụng.",
+      "limitedAccessModelBlocked": "Mô hình đã chọn cần tín dụng. Hãy chọn mô hình miễn phí hoặc mô hình dùng khóa riêng để bắt đầu.",
+      "limitedAccessPinnedModelBlocked": "Tác nhân này sử dụng mô hình trả phí. Hãy chọn mô hình miễn phí hoặc mô hình dùng khóa riêng, hoặc chọn tác nhân khác để bắt đầu."
     },
     "environment": {
       "loadingEnvironments": "Đang tải môi trường",
@@ -1932,7 +1978,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Đã cập nhật {{displayCount}} tệp.",
       "updatedFileCount": "Đã cập nhật {{displayCount}} tệp.",
-      "updatedFileCount_other": "Đã cập nhật {{displayCount}} tệp."
+      "updatedFileCount_other": "Đã cập nhật {{displayCount}} tệp.",
+      "subtask": "Tác vụ con",
+      "subtaskPrompt": "Lời nhắc: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "công cụ {{label}}, {{status}}",
@@ -2079,7 +2127,13 @@
         "header": "Tiêu đề",
         "question": "Câu hỏi",
         "options": "Tùy chọn"
-      }
+      },
+      "fileDiagnostics": "Chẩn đoán tệp",
+      "diagnosticError": "Lỗi",
+      "loadingFullOutput": "Đang hiển thị bản xem trước. Đang tải toàn bộ đầu ra…",
+      "fullOutputUnavailable": "Toàn bộ đầu ra không còn khả dụng. Đang hiển thị bản xem trước.",
+      "fullOutputTooLarge": "Toàn bộ đầu ra quá lớn để hiển thị tại đây. Đang hiển thị bản xem trước.",
+      "fullOutputFailed": "Không thể tải toàn bộ đầu ra. Đang hiển thị bản xem trước."
     },
     "messageErrorBoundary": {
       "failedToRender": "Không thể hiển thị nội dung."
@@ -2546,6 +2600,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Kết quả đã bị cắt ngắn."
+    },
+    "runtimeContinuation": {
+      "title": "Đã tự động tiếp tục",
+      "interrupted": "Phản hồi trước đã bị gián đoạn.",
+      "restarted": "Máy chủ đã khởi động lại trong khi tác nhân đang làm việc.",
+      "output-limit": "Phản hồi đã đạt giới hạn token đầu ra."
     }
   },
   "bootstrap": {
@@ -2762,7 +2822,51 @@
     "productsUnavailablePlay": "Sản phẩm Google Play không khả dụng",
     "purchaseDifferentAccountPlay": "Giao dịch mua Google Play này chưa được liên kết với tài khoản Kilo của bạn. Hãy đăng nhập bằng tài khoản Google đã dùng cho giao dịch mua, sau đó thử lại.",
     "purchaseMissingPurchaseToken": "Giao dịch mua Google Play không bao gồm mã thông báo giao dịch mua.",
-    "shareReferral": "Chia sẻ giới thiệu"
+    "shareReferral": "Chia sẻ giới thiệu",
+    "referrals": {
+      "appliedBonusValue": "Giá trị tiền thưởng đã áp dụng",
+      "appliedRewards": "Phần thưởng đã áp dụng",
+      "eligibilityActiveDescription": "Bạn có thể chia sẻ ngay bây giờ. Phần thưởng đã nhận sẽ ở trạng thái chờ cho đến lần phát hành Kilo Pass cơ bản hàng tháng cá nhân đủ điều kiện tiếp theo, sau đó phần thưởng đang chờ lâu nhất sẽ tự động được áp dụng.",
+      "eligibilityActiveTitle": "Sẵn sàng cho lần phát hành hàng tháng đủ điều kiện tiếp theo của bạn.",
+      "eligibilityInactiveDescription": "Bạn có thể tiếp tục chia sẻ. Phần thưởng đã nhận sẽ ở trạng thái chờ cho đến khi một lần phát hành Kilo Pass cơ bản hàng tháng cá nhân đủ điều kiện được tạo, sau đó phần thưởng đang chờ lâu nhất sẽ tự động được áp dụng.",
+      "eligibilityInactiveTitle": "Phần thưởng sẽ ở trạng thái chờ cho đến khi gói hàng tháng của bạn được kích hoạt.",
+      "eligibilityLabel": "Điều kiện đủ",
+      "eligibilityNoPassDescription": "Mỗi phần thưởng sẽ tự động được áp dụng cho khoản tiền thưởng tín dụng hàng tháng đủ điều kiện tiếp theo khi bạn có Kilo Pass hàng tháng đang hoạt động.",
+      "eligibilityNoPassTitle": "Mọi người dùng Kilo đều có thể giới thiệu — phần thưởng cần có Kilo Pass đang hoạt động.",
+      "eligibilityPausedDescription": "Các gói đã hủy hoặc tạm dừng sẽ giữ phần thưởng đã nhận ở trạng thái chờ cho đến khi gói hàng tháng tiếp tục hoặc gia hạn với lần phát hành cơ sở đủ điều kiện, sau đó phần thưởng đang chờ lâu nhất sẽ tự động được áp dụng.",
+      "eligibilityPausedTitle": "Phần thưởng chờ lần phát hành hàng tháng đủ điều kiện tiếp theo của bạn.",
+      "eligibilityYearlyDescription": "Bạn có thể tiếp tục chia sẻ và nhận thưởng. Phần thưởng đang chờ chỉ tự động được áp dụng cho lần phát hành Kilo Pass hàng tháng đủ điều kiện trong tương lai.",
+      "eligibilityYearlyTitle": "Gói hàng năm chưa thể áp dụng phần thưởng giới thiệu.",
+      "errorTitle": "Không thể tải phần thưởng giới thiệu",
+      "historyLabel": "Lịch sử phần thưởng",
+      "loadingLabel": "Đang tải phần thưởng giới thiệu Kilo Pass",
+      "noRewardsDescription": "Chia sẻ liên kết giới thiệu Kilo Pass của bạn để nhận tiền thưởng hàng tháng trong tương lai, khoản này sẽ ở trạng thái chờ cho đến khi được tự động áp dụng.",
+      "noRewardsTitle": "Chưa có phần thưởng giới thiệu",
+      "pendingBonusValue": "Giá trị tiền thưởng đang chờ",
+      "pendingRewards": "Phần thưởng đang chờ",
+      "referrerCapReachedDescription": "{{granted}} trên {{limit}} phần thưởng người giới thiệu đã được cấp. Bạn có thể tiếp tục chia sẻ — người được giới thiệu đủ điều kiện vẫn có thể nhận phần thưởng của họ, nhưng bạn sẽ không nhận thêm phần thưởng người giới thiệu.",
+      "referrerCapReachedTitle": "Đã đạt giới hạn phần thưởng giới thiệu",
+      "referrerRewardsGranted": "Phần thưởng người giới thiệu đã được cấp",
+      "referrerRewardsGrantedValue": "{{granted}} trên {{limit}}",
+      "rewardApplied": "Đã áp dụng {{date}}",
+      "rewardEarned": "Đã nhận {{date}}",
+      "rewardExpires": "Hết hạn {{date}}",
+      "rewardReviewRequired": "Cần bộ phận hỗ trợ xem xét trước khi phần thưởng này thay đổi.",
+      "roleReferee": "Giới thiệu bạn đã sử dụng",
+      "roleReferrer": "Giới thiệu bạn đã chia sẻ",
+      "rowTitle": "Phần thưởng giới thiệu",
+      "statusApplied": "Đã áp dụng",
+      "statusCanceled": "Phần thưởng đã hủy",
+      "statusExpired": "Phần thưởng đã hết hạn",
+      "statusPending": "Đang chờ phát hành",
+      "statusReviewRequired": "Cần xem xét",
+      "statusReversed": "Đã đảo ngược",
+      "summaryLabel": "Tóm tắt phần thưởng",
+      "tierUnknown": "Gói Kilo Pass",
+      "title": "Giới thiệu Kilo Pass",
+      "totalBonusValue": "Tổng giá trị tiền thưởng",
+      "totalRewards": "Tổng phần thưởng"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -5066,7 +5170,28 @@
     },
     "topProjects": "Dự án hàng đầu",
     "topUsers": "Người dùng hàng đầu",
-    "unattributed": "Chưa được phân bổ"
+    "unattributed": "Chưa được phân bổ",
+    "activeUsers": "Người dùng đang hoạt động",
+    "activeBots": "Bot đang hoạt động",
+    "activeBotsCount_other": "+ {{displayCount}} bot đang hoạt động",
+    "activeBotsCount_one": "+ {{displayCount}} bot đang hoạt động",
+    "featureAdoption": {
+      "title": "Mức độ áp dụng tính năng",
+      "description": "Xem những tính năng nào của tổ chức đã được cấu hình hoặc đã được sử dụng.",
+      "featuresAdopted": "tính năng đã áp dụng",
+      "progressA11y": "{{percent}}% tính năng đã áp dụng",
+      "emptyTitle": "Chưa có dữ liệu mức độ áp dụng tính năng",
+      "emptyDescription": "Chi tiết áp dụng sẽ xuất hiện sau khi tổ chức cấu hình hoặc sử dụng một tính năng Enterprise.",
+      "notEnabled": "Chưa bật",
+      "notUsed": "Chưa sử dụng",
+      "sourceControlTitle": "Quản lý mã nguồn",
+      "sourceControlDescription": "Kết nối GitHub hoặc GitLab để đưa kho lưu trữ và quy trình phát triển vào Kilo.",
+      "codeReviewerDescription": "Chạy đánh giá do AI hỗ trợ trên pull request hoặc merge request.",
+      "securityAgentDescription": "Giám sát kho lưu trữ để tìm Phát hiện bảo mật và cơ hội khắc phục.",
+      "teamWorkflowTitle": "Quy trình nhóm",
+      "teamWorkflowDescription": "Kết nối Slack, Discord hoặc Linear để đưa Kilo vào quy trình làm việc của nhóm.",
+      "cloudAgentDescription": "Bắt đầu phiên Cloud Agent cho công việc phát triển của tổ chức."
+    }
   },
   "integrations": {
     "title": "Tích hợp",
@@ -5199,7 +5324,10 @@
         "authHeaderRequired": "Nhập tên tiêu đề.",
         "authSecretRequired": "Nhập bí mật chia sẻ.",
         "authSecretTooShort": "Dùng ít nhất 16 ký tự."
-      }
+      },
+      "skipIfRunning": "Bỏ qua nếu lần chạy trước đó vẫn đang diễn ra",
+      "skipIfRunningDescriptionWebhook": "Các yêu cầu webhook được xác nhận và bỏ qua trong khi một lần chạy đang diễn ra.",
+      "skipIfRunningDescriptionScheduled": "Các lần chạy theo lịch sẽ bị bỏ qua cho đến khi lần chạy hiện tại kết thúc."
     }
   },
   "sessionShare": {

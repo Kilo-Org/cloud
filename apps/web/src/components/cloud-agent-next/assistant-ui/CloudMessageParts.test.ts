@@ -13,10 +13,12 @@ const mockCapturedGroups: Array<{
   scrollAnchorIds?: readonly string[];
 }> = [];
 
-jest.mock('../part-content', () => ({
+jest.mock('../chat-part-content', () => ({
   TextPartRenderer: () => null,
-  ReasoningPartRenderer: () => null,
   FilePartRenderer: () => null,
+}));
+jest.mock('../part-content', () => ({
+  ReasoningPartRenderer: () => null,
   SubtaskPartRenderer: () => null,
   UnknownPartRenderer: () => null,
 }));

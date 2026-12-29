@@ -48,6 +48,8 @@ const dom = installDom();
 
 jest.mock('sonner', () => ({ toast: { success: () => {}, info: () => {}, error: () => {} } }));
 
+jest.mock('@/hooks/use-mobile', () => ({ useIsMobile: () => false }));
+
 // The component's only network boundary. Mocking it here keeps the tests about paging
 // behaviour instead of global fetch plumbing, and the mock answers in a microtask.
 const mockAdminFetch = jest.fn<(url: string, init?: RequestInit) => Promise<Response>>();
@@ -197,8 +199,7 @@ async function renderInteractive(
  * so this reads the visible order without depending on copy.
  */
 function renderedRowIds(): string[] {
-  // Desktop table only: the narrow layout renders the same requests again as cards, so an
-  // unscoped query would count each row twice.
+  // The viewport is mocked as desktop, so only the table layout is mounted.
   return [...dom.container.querySelectorAll('tbody button')]
     .map(button => button.getAttribute('aria-label') ?? '')
     .map(label => /^Pause request (.+)$/.exec(label)?.[1])

@@ -790,25 +790,13 @@ async function getCodingPlanNamesBySubscription(
 }
 
 /**
- * Enrich KiloClaw deduction descriptions with instance names so users
- * can distinguish charges across multiple instances.
+ * Resolve KiloClaw instance names for the instance and Stripe subscription
+ * identifiers referenced by the given deduction categories.
  */
-async function enrichDeductionsWithInstanceNames(
+async function getInstanceNamesByLookupKey(
   userId: string,
-  deductions: RawDeduction[]
-): Promise<
-  {
-    id: string;
-    date: string;
-    description: string;
-    amount_mUsd: number;
-    kind: z.infer<typeof CreditDeductionKindSchema>;
-    expiry: RawDeduction['expiry'];
-    reason: RawDeduction['reason'];
-    planName: RawDeduction['planName'];
-    purchase: RawDeduction['purchase'];
-  }[]
-> {
+  deductions: { credit_category: string | null }[]
+): Promise<Map<string, string | null>> {
   // Collect unique instance IDs from pure-credit deduction categories.
   const instanceIds = new Set<string>();
   // Collect Stripe subscription IDs from settlement categories for lookup.
@@ -875,6 +863,31 @@ async function enrichDeductionsWithInstanceNames(
       for (const r of rows) nameById.set(r.lookupKey, r.name);
     }
   }
+
+  return nameById;
+}
+
+/**
+ * Enrich KiloClaw deduction descriptions with instance names so users
+ * can distinguish charges across multiple instances.
+ */
+async function enrichDeductionsWithInstanceNames(
+  userId: string,
+  deductions: RawDeduction[]
+): Promise<
+  {
+    id: string;
+    date: string;
+    description: string;
+    amount_mUsd: number;
+    kind: z.infer<typeof CreditDeductionKindSchema>;
+    expiry: RawDeduction['expiry'];
+    reason: RawDeduction['reason'];
+    planName: RawDeduction['planName'];
+    purchase: RawDeduction['purchase'];
+  }[]
+> {
+  const nameById = await getInstanceNamesByLookupKey(userId, deductions);
 
   return deductions.map(d => {
     let description = d.description;
@@ -2177,32 +2190,32 @@ export const userRouter = createTRPCRouter({
           credit_source: string | null;
         }
       >();
-      if (sourceIds.size > 0) {
-        const sourceRows = await db
-          .select({
-            id: credit_transactions.id,
-            created_at: credit_transactions.created_at,
-            description: credit_transactions.description,
-            credit_category: credit_transactions.credit_category,
-            amount_microdollars: credit_transactions.amount_microdollars,
-            is_free: credit_transactions.is_free,
-            credit_source: credit_transactions.credit_source,
-          })
-          .from(credit_transactions)
-          .where(
-            and(
-              eq(credit_transactions.kilo_user_id, ctx.user.id),
-              isNull(credit_transactions.organization_id),
-              inArray(credit_transactions.id, [...sourceIds])
-            )
-          );
-        for (const row of sourceRows) sourceById.set(row.id, row);
-      }
-
-      const codingPlanNamesBySubscription = await getCodingPlanNamesBySubscription(
-        ctx.user.id,
-        pageRows
-      );
+      const [sourceRows, codingPlanNamesBySubscription, instanceNamesByLookupKey] =
+        await Promise.all([
+          sourceIds.size > 0
+            ? db
+                .select({
+                  id: credit_transactions.id,
+                  created_at: credit_transactions.created_at,
+                  description: credit_transactions.description,
+                  credit_category: credit_transactions.credit_category,
+                  amount_microdollars: credit_transactions.amount_microdollars,
+                  is_free: credit_transactions.is_free,
+                  credit_source: credit_transactions.credit_source,
+                })
+                .from(credit_transactions)
+                .where(
+                  and(
+                    eq(credit_transactions.kilo_user_id, ctx.user.id),
+                    isNull(credit_transactions.organization_id),
+                    inArray(credit_transactions.id, [...sourceIds])
+                  )
+                )
+            : Promise.resolve([]),
+          getCodingPlanNamesBySubscription(ctx.user.id, pageRows),
+          getInstanceNamesByLookupKey(ctx.user.id, pageRows),
+        ]);
+      for (const row of sourceRows) sourceById.set(row.id, row);
       const lookupPromoCategory =
         sourceById.size > 0 ? createPromoCreditCategoryDisplayLookup() : undefined;
 
@@ -2249,7 +2262,33 @@ export const userRouter = createTRPCRouter({
         })
       );
 
-      const deductions = await enrichDeductionsWithInstanceNames(ctx.user.id, rawDeductions);
+      const deductions = rawDeductions.map(d => {
+        let description = d.description;
+        if (d.credit_category?.startsWith('kiloclaw-')) {
+          const instanceId = parseInstanceIdFromCategory(d.credit_category);
+          let instanceName: string | null = null;
+          if (instanceId) {
+            instanceName = instanceNamesByLookupKey.get(instanceId) ?? null;
+          } else {
+            const settlementMatch = d.credit_category.match(/^kiloclaw-settlement:([^:]+):/);
+            if (settlementMatch) {
+              instanceName = instanceNamesByLookupKey.get(`stripe:${settlementMatch[1]}`) ?? null;
+            }
+          }
+          description = formatKiloClawDeductionDescription(description, instanceName);
+        }
+        return {
+          id: d.id,
+          date: d.date,
+          description,
+          amount_mUsd: d.amount_mUsd,
+          kind: getDeductionKind(d.credit_category),
+          expiry: d.expiry,
+          reason: d.reason,
+          planName: d.planName,
+          purchase: d.purchase,
+        };
+      });
       const lastRow = pageRows.at(-1);
       return {
         deductions,

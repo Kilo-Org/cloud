@@ -20,6 +20,7 @@ import {
   INTERNAL_READ_PROXY_TOKEN_PREFIX,
   INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PATTERNS,
   INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PREFIXES,
+  type InternalReadProxySecretName,
   type InternalReadProxyServiceError,
 } from '@kilocode/sts-contracts';
 import { BOT_KEY_PREFIX, PAT_PREFIX } from '@kilocode/verify';
@@ -30,22 +31,7 @@ function escapeRegExpLiteral(literal: string): string {
 }
 
 /** Read-only upstream credentials the STS policy grants this Worker. */
-export type InternalReadProxySecretName =
-  | 'IRP_AXIOM_QUERY_TOKEN'
-  | 'IRP_AXIOM_AUDIT_READ_TOKEN'
-  | 'IRP_SENTRY_READ_TOKEN'
-  | 'IRP_POSTHOG_READ_TOKEN'
-  | 'IRP_R2_ACCESS_KEY_ID'
-  | 'IRP_R2_SECRET_ACCESS_KEY'
-  | 'IRP_CF_AE_READ_TOKEN'
-  | 'IRP_CF_BILLING_READ_TOKEN'
-  | 'IRP_CF_PPROF_READ_TOKEN'
-  | 'IRP_VERCEL_BILLING_TOKEN'
-  | 'IRP_AWS_COST_ACCESS_KEY_ID'
-  | 'IRP_AWS_COST_SECRET_ACCESS_KEY'
-  | 'IRP_PYLON_READ_TOKEN'
-  | 'IRP_DO_RPC_HMAC_KEY'
-  | 'IRP_DO_RPC_HMAC_KEY_PREVIOUS';
+export type { InternalReadProxySecretName };
 
 /**
  * Resolves one upstream credential from the STS bundle. `null` means the Worker holds no usable

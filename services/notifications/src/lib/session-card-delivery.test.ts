@@ -285,6 +285,92 @@ describe('deliverSessionCards', () => {
     expect(memory.has('card')).toBe(false);
   });
 
+  it('logs bounded rejection attribution without leaking raw failure details', async () => {
+    const tokens = Array.from({ length: 7 }, (_, index) => ({
+      token: `ExponentPushToken[secret-token-${index}]`,
+      sessionId: `ses_secret_${index}`,
+    }));
+    const rejection = (index: number, error: unknown) => {
+      if (index === 0) return Promise.resolve(false);
+      return Promise.reject(error);
+    };
+    const reasons: Record<number, unknown> = {
+      1: Object.assign(new Error('raw failure secret-token-1 ses_secret_1'), { statusCode: 502 }),
+      2: Object.assign(new Error('another raw failure secret-token-2'), { statusCode: 502 }),
+      3: Object.assign(new TypeError('type failure secret-token-3'), { status: 503 }),
+      4: Object.assign(new Error('out of range secret-token-4'), { statusCode: 700 }),
+      5: new Error(
+        'NotificationDiagnosticError: notifications_expo_send_failed (Error; expo_code=UNAUTHORIZED; status=401)'
+      ),
+      6: new Error('unrecognized secret-token-6 ses_secret_6'),
+    };
+    const memory = new Map<string, SessionLiveActivityContentState>();
+    const deps: SessionCardDeliveryDeps = {
+      listIosSessionActivityTokens: async () => tokens,
+      sendIosSessionLiveActivity: async send => {
+        const index = tokens.findIndex(target => target.token === send.token);
+        return rejection(index, reasons[index]);
+      },
+      sessionCardMemory: {
+        list: async () => new Map(memory),
+        put: async (key, content) => {
+          memory.set(key, content);
+        },
+        delete: async keys => {
+          for (const key of keys) memory.delete(key);
+        },
+      },
+    };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await deliver(
+        deps,
+        tokens.map(({ sessionId }) => ({ ...source({ status: 'busy' }), sessionId }))
+      );
+
+      expect(warn).toHaveBeenCalledTimes(1);
+      const call = warn.mock.calls[0]!;
+      expect(call[0]).toBe('Some session card sends failed');
+      const payload = call[1] as {
+        attempted: number;
+        failed: number;
+        failures: Record<string, number>;
+      };
+      expect(payload).toEqual({
+        attempted: 7,
+        failed: 6,
+        failures: {
+          'notifications_expo_send_failed (Error; expo_code=UNAUTHORIZED; status=401)': 1,
+          'notifications_session_card_delivery_failed (Error)': 2,
+          'notifications_session_card_delivery_failed (Error); status=502': 2,
+          'notifications_session_card_delivery_failed (TypeError); status=503': 1,
+        },
+      });
+      expect(Object.keys(payload.failures)).toEqual([
+        'notifications_expo_send_failed (Error; expo_code=UNAUTHORIZED; status=401)',
+        'notifications_session_card_delivery_failed (Error)',
+        'notifications_session_card_delivery_failed (Error); status=502',
+        'notifications_session_card_delivery_failed (TypeError); status=503',
+      ]);
+      // No card was accepted, so no rejected token is remembered.
+      expect([...memory.keys()]).toEqual([]);
+      const serialized = JSON.stringify(payload);
+      for (const secret of [
+        'secret-token',
+        'ses_secret_',
+        'raw failure',
+        'another raw failure',
+        'type failure',
+        'out of range',
+        'unrecognized',
+      ]) {
+        expect(serialized).not.toContain(secret);
+      }
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('ends every card when the user lost the scope', async () => {
     const { deps, sends } = harness([
       { token: 'a', sessionId: 'ses_1' },

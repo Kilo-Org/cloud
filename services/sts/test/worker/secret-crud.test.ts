@@ -57,6 +57,7 @@ import { SecretCrudDO, type CrudDoResult } from '../../src/dos/SecretCrudDO';
 import { getBundleStub, getSecretCrudStub } from '../../src/dos/stubs';
 import type { CrudEntry, ManagerEntry } from '../../src/infisical/client';
 import { signManagerAssertion } from '../../src/infisical/sign-manager-assertion';
+import type { Env, ManagerConfig, StsConfig } from '../../src/env';
 import { loadPolicies } from '../../src/policy/load';
 import { PublicTokenJwkSchema, type TokenJwk } from '../../src/tokens/key-ring';
 import { handleSecretCrudRequest } from '../../src/secret-crud/http';
@@ -4523,6 +4524,287 @@ describe('secret-crud serve flow', () => {
       `Bearer error="insufficient_user_authentication", error_description="approver passkey step-up required", acr_values="urn:kilocode:acr:aal2", max_age="600", resource_metadata="${config.issuer}/.well-known/oauth-protected-resource"`
     );
     expect(await staleResponse.json()).toEqual({ status: 'refused', reason: 'step_up_stale' });
+  });
+
+  it('crud client cache validates full manager config and signer context', async () => {
+    const created: Array<{
+      manager: ManagerConfig;
+      signer: () => Promise<string>;
+      sharePendingLogin: boolean | undefined;
+    }> = [];
+    const signed: Array<{
+      env: Record<string, unknown>;
+      config: { environment: string; jurisdiction: string };
+      principal: string;
+    }> = [];
+    vi.doMock('../../src/infisical/client', () => ({
+      InfisicalClient: class {
+        constructor(
+          manager: ManagerConfig,
+          signer: () => Promise<string>,
+          options: { sharePendingLogin?: boolean } = {}
+        ) {
+          created.push({ manager, signer, sharePendingLogin: options.sharePendingLogin });
+        }
+      },
+    }));
+    vi.doMock('../../src/infisical/sign-manager-assertion', () => ({
+      signManagerAssertion: async (
+        signerEnv: Record<string, unknown>,
+        signerConfig: { environment: string; jurisdiction: string },
+        principal: string
+      ) => {
+        signed.push({ env: { ...signerEnv }, config: { ...signerConfig }, principal });
+        return 'signed-assertion';
+      },
+    }));
+    vi.doMock('../../src/secret-crud/staff-token', () => ({
+      verifyUtsStaffToken: async () => ({
+        ok: true,
+        staff: {
+          sub: 'requester-serve',
+          jti: 'crud-cache-jti',
+          sid: 'crud-cache-sid',
+          scope: STS_SECRET_CRUD.scope,
+          authTimeSeconds: 0,
+          amr: ['passkey'],
+        },
+      }),
+    }));
+    vi.doMock('../../src/secret-crud/serve', () => ({
+      secretCrudAttemptedAction: () => 'list_metadata',
+      secretCrudTargetEnvironment: () => 'production',
+      serveSecretCrud: async () => ({ status: 'ok' }),
+    }));
+    vi.doMock('../../src/dos/stubs', () => ({
+      bundleObjectName: () => 'bundle',
+      getBundleStub: () => ({}),
+      getRefresherStub: () => ({}),
+      getSecretCrudStub: () => ({}),
+      secretCrudObjectName: () => 'secret-crud:test',
+    }));
+    try {
+      const moduleSpecifier = '../../src/secret-crud/http?crud-client-cache';
+      const { handleSecretCrudRequest: freshHandleSecretCrudRequest } = (await import(
+        /* @vite-ignore */ moduleSpecifier
+      )) as typeof SecretCrudHttpModule;
+      const { privateKey, publicKey } = await generateKeyPair('EdDSA', {
+        crv: 'Ed25519',
+        extractable: true,
+      });
+      const exported = await exportJWK(publicKey);
+      if (exported.x === undefined) throw new Error('workload key has no x');
+      const workloadJwk = PublicTokenJwkSchema.parse({
+        ...exported,
+        kid: 'sts-http-crud-cache-1',
+        alg: 'EdDSA',
+        use: 'sig',
+      });
+      const baseManager = config.crud;
+      if (baseManager === null) throw new Error('expected a crud manager config');
+      const baseEnv: Env = {
+        ...env,
+        STS_DO_CAPABILITY_KEY: 'synthetic-capability-key-a',
+        STS_DO_CAPABILITY_KEY_PREVIOUS: 'synthetic-capability-key-previous-a',
+      };
+      const baseConfig: StsConfig = {
+        ...config,
+        devCrud: null,
+        crud: { ...baseManager, login: { ...baseManager.login } },
+      };
+      const call = async (requestEnv: Env, requestConfig: StsConfig) => {
+        const nowSeconds = Math.floor(Date.now() / 1000);
+        const workloadToken = await new SignJWT({
+          iss: requestConfig.issuer,
+          aud: STS_SECRET_CRUD.audience,
+          sub: 'service:web',
+          client_id: 'web',
+          req: 'web',
+          scope: STS_SECRET_CRUD.scope,
+          env: requestConfig.environment,
+          iat: nowSeconds,
+          exp: nowSeconds + 120,
+          jti: 'crud-client-cache',
+        })
+          .setProtectedHeader({ alg: 'EdDSA', typ: ACCESS_TOKEN_TYPE, kid: workloadJwk.kid })
+          .sign(privateKey);
+        const response = await freshHandleSecretCrudRequest({
+          request: new Request(`${requestConfig.issuer}${STS_SECRET_CRUD_LIST_METADATA_PATH}`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              authorization: `Bearer ${workloadToken}`,
+              'x-uts-staff-authorization': 'Bearer staff-token',
+            },
+            body: '{}',
+          }),
+          env: requestEnv,
+          config: requestConfig,
+          policies: loadPolicies({}),
+          loadTokenJwks: async () => [workloadJwk],
+          readBody: async () => ({ status: 'ok', text: '{}' }),
+          waitUntil: () => undefined,
+        });
+        expect(response.status).toBe(200);
+      };
+
+      await call(baseEnv, baseConfig);
+      expect(created).toHaveLength(1);
+      expect(created[0]?.sharePendingLogin).toBe(false);
+      expect(created[0]?.manager).toEqual(baseManager);
+      expect(created[0]?.manager).not.toBe(baseConfig.crud);
+      expect(created[0]?.manager.login).not.toBe(baseConfig.crud?.login);
+      await call(baseEnv, baseConfig);
+      expect(created).toHaveLength(1);
+
+      const managerVariants: Array<{ label: string; patch: (manager: ManagerConfig) => void }> = [
+        {
+          label: 'baseUrl',
+          patch: manager => {
+            manager.baseUrl = `${manager.baseUrl}/drift`;
+          },
+        },
+        {
+          label: 'projectId',
+          patch: manager => {
+            manager.projectId = `${manager.projectId}-drift`;
+          },
+        },
+        {
+          label: 'environmentSlug',
+          patch: manager => {
+            manager.environmentSlug = `${manager.environmentSlug}-drift`;
+          },
+        },
+        {
+          label: 'identityId',
+          patch: manager => {
+            manager.identityId = `${manager.identityId}-drift`;
+          },
+        },
+        {
+          label: 'login.issuer',
+          patch: manager => {
+            manager.login.issuer = `${manager.login.issuer}/drift`;
+          },
+        },
+        {
+          label: 'login.subject',
+          patch: manager => {
+            manager.login.subject = `${manager.login.subject}-drift`;
+          },
+        },
+        {
+          label: 'login.audience',
+          patch: manager => {
+            manager.login.audience = `${manager.login.audience}-drift`;
+          },
+        },
+      ];
+      for (const variant of managerVariants) {
+        await call(baseEnv, baseConfig);
+        const before = created.length;
+        const driftedManager: ManagerConfig = {
+          ...baseManager,
+          login: { ...baseManager.login },
+        };
+        variant.patch(driftedManager);
+        const driftedConfig: StsConfig = { ...baseConfig, crud: driftedManager };
+        await call(baseEnv, driftedConfig);
+        expect(created).toHaveLength(before + 1);
+        expect(created.at(-1)?.manager).toEqual(driftedManager);
+        await call(baseEnv, driftedConfig);
+        expect(created).toHaveLength(before + 1);
+      }
+
+      const toggledEnvironment = config.environment === 'production' ? 'development' : 'production';
+      const signerVariants: Array<{ label: string; env: Env; config: StsConfig }> = [
+        {
+          label: 'config.environment',
+          env: baseEnv,
+          config: { ...baseConfig, environment: toggledEnvironment },
+        },
+        {
+          label: 'config.jurisdiction',
+          env: baseEnv,
+          config: {
+            ...baseConfig,
+            jurisdiction: baseConfig.jurisdiction === 'eu' ? 'none' : 'eu',
+          },
+        },
+        {
+          label: 'env.STS_ENVIRONMENT',
+          env: { ...baseEnv, STS_ENVIRONMENT: toggledEnvironment },
+          config: baseConfig,
+        },
+        {
+          label: 'env.STS_ISSUER',
+          env: { ...baseEnv, STS_ISSUER: 'https://sts-drift.invalid' },
+          config: baseConfig,
+        },
+        {
+          label: 'env.STS_DO_CAPABILITY_KEY',
+          env: { ...baseEnv, STS_DO_CAPABILITY_KEY: 'synthetic-capability-key-b' },
+          config: baseConfig,
+        },
+        {
+          label: 'env.STS_DO_CAPABILITY_KEY_PREVIOUS',
+          env: { ...baseEnv, STS_DO_CAPABILITY_KEY_PREVIOUS: 'synthetic-key-previous-b' },
+          config: baseConfig,
+        },
+      ];
+      for (const variant of signerVariants) {
+        await call(baseEnv, baseConfig);
+        const before = created.length;
+        await call(variant.env, variant.config);
+        expect(created).toHaveLength(before + 1);
+        await call(variant.env, variant.config);
+        expect(created).toHaveLength(before + 1);
+      }
+
+      const mutableEnv: Env = { ...baseEnv };
+      const mutableConfig: StsConfig = {
+        ...baseConfig,
+        crud: {
+          ...baseManager,
+          login: { ...baseManager.login },
+        },
+      };
+      await call(mutableEnv, mutableConfig);
+      const cachedClient = created.at(-1);
+      if (cachedClient === undefined) throw new Error('expected a created client');
+      const snapshotManager = cachedClient.manager;
+      const originalSubject = mutableConfig.crud?.login.subject;
+      const originalJurisdiction = mutableConfig.jurisdiction;
+      if (mutableConfig.crud !== null) {
+        mutableConfig.crud.baseUrl = `${mutableConfig.crud.baseUrl}/mutated`;
+        mutableConfig.crud.login.subject = 'mutated-subject';
+      }
+      mutableConfig.jurisdiction = originalJurisdiction === 'eu' ? 'none' : 'eu';
+      mutableEnv.STS_ENVIRONMENT = toggledEnvironment;
+      expect(snapshotManager.baseUrl).toBe(baseManager.baseUrl);
+      expect(snapshotManager.login.subject).toBe(originalSubject);
+      await cachedClient.signer();
+      expect(signed.at(-1)).toEqual({
+        env: expect.objectContaining({
+          STS_ENVIRONMENT: baseEnv.STS_ENVIRONMENT,
+          STS_ISSUER: baseEnv.STS_ISSUER,
+          STS_DO_CAPABILITY_KEY: baseEnv.STS_DO_CAPABILITY_KEY,
+          STS_DO_CAPABILITY_KEY_PREVIOUS: baseEnv.STS_DO_CAPABILITY_KEY_PREVIOUS,
+        }),
+        config: expect.objectContaining({
+          environment: baseConfig.environment,
+          jurisdiction: originalJurisdiction,
+        }),
+        principal: 'crud',
+      });
+    } finally {
+      vi.doUnmock('../../src/infisical/client');
+      vi.doUnmock('../../src/infisical/sign-manager-assertion');
+      vi.doUnmock('../../src/secret-crud/staff-token');
+      vi.doUnmock('../../src/secret-crud/serve');
+      vi.doUnmock('../../src/dos/stubs');
+    }
   });
 
   it('enforces the RFC 9068 at+jwt typ header on workload tokens before reading the body', async () => {

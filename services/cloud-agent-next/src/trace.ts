@@ -1,23 +1,29 @@
 /**
- * W3C Trace Context parsing, validation, and serialization.
+ * W3C Trace Context handling for cloud-agent-next.
  *
- * Workers auto-tracing stays disabled in wrangler.jsonc, so this service
- * captures the caller's trace context explicitly and carries the active
- * request's context through AsyncLocalStorage for outbound requests and logs.
- * The parsing and validation rules live in the shared runtime-neutral contracts module.
+ * Workers auto-tracing stays disabled on this service (see wrangler.jsonc), so the Worker
+ * captures the caller's trace context explicitly and carries it through outbound work. The
+ * parsing and serialization rules live in the shared contracts module; this module re-exports
+ * them and keeps the current request's context ambient across helper layers.
  */
-
 import { AsyncLocalStorage } from 'node:async_hooks';
-import type { TraceContext } from '../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
+import {
+  toQueueTraceCarrier,
+  type TraceContext,
+} from '../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
+import type { CallbackQueueTraceContext } from './callbacks/types.js';
 
 export {
   parseTraceContext,
-  parseTraceparent,
+  parseQueueTraceContext,
+  toQueueTraceCarrier,
   traceHeaders,
   traceLogFields,
+  parseTraceparent,
   validateTracestate,
 } from '../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
 export type {
+  QueueTraceCarrier,
   TraceContext,
   TraceContextHeaders,
 } from '../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
@@ -32,4 +38,9 @@ export function runWithTraceContext<T>(context: TraceContext | undefined, fn: ()
 /** The ambient trace context of the current request, if any. */
 export function currentTraceContext(): TraceContext | undefined {
   return traceContextStorage.getStore();
+}
+
+/** The callback-queue carrier for the ambient trace context, when one is present. */
+export function currentCallbackTraceContext(): CallbackQueueTraceContext | undefined {
+  return toQueueTraceCarrier(currentTraceContext()).trace_context;
 }

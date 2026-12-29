@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { CALLER_DENIED_REASONS, RetryAfterSchema } from './bundle';
+import { CALLER_DENIED_REASONS, RetryAfterSchema, callerDeniedHttpStatus } from './bundle';
 
 export { RetryAfterSchema };
 
@@ -38,7 +38,7 @@ export function ciIssueResultHttpStatus(result: CiResultStatus): 200 | 400 | 401
     case 'invalid_request':
       return 400;
     case 'denied':
-      return result.reason === 'identity_rejected' ? 401 : 403;
+      return callerDeniedHttpStatus(result.reason);
     case 'limited':
       return 429;
     case 'unavailable':
@@ -68,7 +68,7 @@ export function ciRevokeResultHttpStatus(
     case 'invalid_request':
       return 400;
     case 'denied':
-      return result.reason === 'identity_rejected' ? 401 : 403;
+      return callerDeniedHttpStatus(result.reason);
     case 'unavailable':
       return 503;
   }

@@ -151,7 +151,7 @@ export const GithubInstallationReplySchema = z.object({
 export type GithubInstallationReply = z.infer<typeof GithubInstallationReplySchema>;
 
 /**
- * Relay-to-STS installation reply shape: older relay builds omit `app_id`, while a present
+ * Relay-to-STS installation reply shape: the relay omits `app_id`, while a present
  * `app_id` must still be a positive integer.
  */
 export const GithubRelayedInstallationReplySchema = GithubInstallationReplySchema.partial({

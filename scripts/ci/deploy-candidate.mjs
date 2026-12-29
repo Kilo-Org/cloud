@@ -422,6 +422,7 @@ async function hydrateRun(get, run, candidate, zeroCheckRunIds = new Set()) {
 }
 
 class WindowChanged extends Error {}
+class LookupError extends Error {}
 
 const CHECK_COUNTS_QUERY = `query($ids:[ID!]!){rateLimit{cost} nodes(ids:$ids){... on CheckSuite{
  id commit{oid} workflowRun{id runAttempt} checkRuns(first:1,filterBy:{checkType:ALL}){totalCount}
@@ -504,14 +505,14 @@ async function zeroCheckRunIds(post, candidates, query = CHECK_COUNTS_QUERY) {
     const sample = candidates.slice(offset, offset + 100);
     for (const run of sample) {
       if (!isNodeId(run.node_id) || !isNodeId(run.check_suite_node_id)) {
-        throw new Error('missing-run-node-identity');
+        throw new LookupError('missing-run-node-identity');
       }
     }
     const data = await post(query, {
       ids: sample.map(run => run.check_suite_node_id),
     });
     if (!Array.isArray(data?.nodes) || data.nodes.length !== sample.length) {
-      throw new Error('github-graphql-check-counts-incomplete');
+      throw new LookupError('github-graphql-check-counts-incomplete');
     }
     for (const [index, run] of sample.entries()) {
       const suite = data.nodes[index];
@@ -523,11 +524,11 @@ async function zeroCheckRunIds(post, candidates, query = CHECK_COUNTS_QUERY) {
         throw new WindowChanged('github-api-run-window-changed');
       }
       if (!identityMatches || suite?.workflowRun?.runAttempt !== run.run_attempt) {
-        throw new Error('github-graphql-check-counts-mismatch');
+        throw new LookupError('github-graphql-check-counts-mismatch');
       }
       const count = suite?.checkRuns?.totalCount;
       if (!Number.isSafeInteger(count) || count < 0) {
-        throw new Error('github-graphql-check-counts-incomplete');
+        throw new LookupError('github-graphql-check-counts-incomplete');
       }
       if (count === 0) zero.add(run.id);
     }
@@ -556,8 +557,8 @@ async function successHints(post, groups, chain, start, bound) {
   let zeros;
   try {
     zeros = await zeroCheckRunIds(post, candidates, SUCCESS_COUNTS_QUERY);
-  } catch {
-    // This optional lookup cannot replace the mandatory REST or closing evidence.
+  } catch (error) {
+    if (!(error instanceof LookupError || error instanceof WindowChanged)) throw error;
     return hints;
   }
   for (let i = candidates.length - 1; i >= 0; i--) {
@@ -568,23 +569,37 @@ async function successHints(post, groups, chain, start, bound) {
   return hints;
 }
 
-// Fetch at most two pages per run. Settle the batch before ordinary pagination
-// resumes, and consume even errors in first-parent order, not completion order.
-async function prefetchJobs(get, candidates) {
+// Start a later run only after charging every page of the current one.
+// Longer lists resume ordinary pagination without competing for the budget.
+function prefetchJobs(get, candidates, signal) {
   const pages = new Map();
-  const fetchPage = (run, page) => {
-    const path = jobPage(run, page);
-    const response = get(path);
-    pages.set(path, response);
-    return response;
+  function start(index, page) {
+    const path = jobPage(candidates[index], page);
+    const pending = get(path, signal).then(
+      body => {
+        if (
+          page === 1 &&
+          !signal.aborted &&
+          Number.isSafeInteger(body?.total_count) &&
+          body.total_count <= 2 * JOB_PAGE_SIZE
+        ) {
+          if (body.total_count > JOB_PAGE_SIZE) start(index, 2);
+          if (index + 1 < candidates.length) start(index + 1, 1);
+        }
+        return { body };
+      },
+      error => ({ error })
+    );
+    pages.set(path, pending);
+  }
+  start(0, 1);
+  return async path => {
+    const pending = pages.get(path);
+    if (!pending) return get(path);
+    const result = await pending;
+    if (result.error) throw result.error;
+    return result.body;
   };
-  await Promise.allSettled(
-    candidates.map(async run => {
-      const first = await fetchPage(run, 1);
-      if (first?.total_count > JOB_PAGE_SIZE) await fetchPage(run, 2);
-    })
-  );
-  return path => pages.get(path) ?? get(path);
 }
 
 function compareSuites(sha, nodes, workflow, groupedWindow) {
@@ -781,54 +796,66 @@ async function readWindow(get, post, workflow, chain, sha, baselineSha) {
   let prefetchedThrough = -1;
   let fetchJobs = get;
   let decision;
-  for (let i = 0; i <= bound && !decision; i++) {
-    const head = chain[i];
-    const group = groups.get(head) ?? [];
-    groupedWindow.set(head, group);
-    const candidate = sha === null || sha === head;
-    const red = group.find(run => BLOCKING_CONCLUSIONS.has(run.conclusion));
-    if (red) {
-      runs.push(red);
-      decision = { ...held('newer-or-equal-main-run-is-red'), sha: head, runId: red.id };
-    } else {
-      const firstCancelled = run => run.conclusion === 'cancelled' && run.run_attempt === 1;
-      if (i > checkedThrough && group.some(firstCancelled)) {
-        const batch = [...group];
-        for (checkedThrough = i; checkedThrough < bound; checkedThrough++) {
-          const next = groups.get(chain[checkedThrough + 1]) ?? [];
-          const canSettle = run =>
-            BLOCKING_CONCLUSIONS.has(run.conclusion) ||
-            (sha === null && run.conclusion === 'success');
-          if (next.some(canSettle)) break;
-          batch.push(...next);
+  let readAhead;
+  try {
+    for (let i = 0; i <= bound && !decision; i++) {
+      const head = chain[i];
+      const group = groups.get(head) ?? [];
+      groupedWindow.set(head, group);
+      const candidate = sha === null || sha === head;
+      const red = group.find(run => BLOCKING_CONCLUSIONS.has(run.conclusion));
+      if (red) {
+        runs.push(red);
+        decision = { ...held('newer-or-equal-main-run-is-red'), sha: head, runId: red.id };
+      } else {
+        const firstCancelled = run => run.conclusion === 'cancelled' && run.run_attempt === 1;
+        if (i > checkedThrough && group.some(firstCancelled)) {
+          const batch = [...group];
+          for (checkedThrough = i; checkedThrough < bound; checkedThrough++) {
+            const next = groups.get(chain[checkedThrough + 1]) ?? [];
+            const canSettle = run =>
+              BLOCKING_CONCLUSIONS.has(run.conclusion) ||
+              (sha === null && run.conclusion === 'success');
+            if (next.some(canSettle)) break;
+            batch.push(...next);
+          }
+          for (const id of await zeroCheckRunIds(post, batch.filter(firstCancelled)))
+            zeroChecks.add(id);
         }
-        for (const id of await zeroCheckRunIds(post, batch.filter(firstCancelled)))
-          zeroChecks.add(id);
-      }
-      if (i > prefetchedThrough && hints?.get(group[0]?.id) === 'verify') {
-        const batch = [group[0]];
-        while (batch.length < CONCURRENCY && i + batch.length <= bound) {
-          const next = groups.get(chain[i + batch.length]);
-          if (!singleSuccess(next)) break;
-          batch.push(next[0]);
-          if (!hints.has(next[0].id)) break;
+        if (i > prefetchedThrough && hints?.get(group[0]?.id) === 'verify') {
+          const batch = [group[0]];
+          while (batch.length < CONCURRENCY && i + batch.length <= bound) {
+            const next = groups.get(chain[i + batch.length]);
+            if (!singleSuccess(next)) break;
+            batch.push(next[0]);
+            if (!hints.has(next[0].id)) break;
+          }
+          if (batch.length > 1) {
+            readAhead ??= new AbortController();
+            fetchJobs = prefetchJobs(get, batch, readAhead.signal);
+            prefetchedThrough = i + batch.length - 1;
+          }
         }
-        if (batch.length > 1) {
-          fetchJobs = await prefetchJobs(get, batch);
-          prefetchedThrough = i + batch.length - 1;
+        for (const run of group) {
+          if (hints?.get(run.id) === 'skip') run.jobs = [];
+          else
+            await hydrateRun(i <= prefetchedThrough ? fetchJobs : get, run, candidate, zeroChecks);
         }
-      }
-      for (const run of group) {
-        if (hints?.get(run.id) === 'skip') run.jobs = [];
-        else await hydrateRun(i <= prefetchedThrough ? fetchJobs : get, run, candidate, zeroChecks);
-      }
-      runs.push(...group);
-      decision = decidePosition(group, candidate);
-      // The first success often qualifies. Avoid a lookup until it does not.
-      if (sha === null && !decision && !hints && group.some(run => run.conclusion === 'success')) {
-        hints = await successHints(post, groups, chain, i + 1, bound);
+        runs.push(...group);
+        decision = decidePosition(group, candidate);
+        // The first success often qualifies. Avoid a lookup until it does not.
+        if (
+          sha === null &&
+          !decision &&
+          !hints &&
+          group.some(run => run.conclusion === 'success')
+        ) {
+          hints = await successHints(post, groups, chain, i + 1, bound);
+        }
       }
     }
+  } finally {
+    readAhead?.abort();
   }
   if (!decision && bound === MAX_POSITIONS - 1 && wanted > bound && chain.length > MAX_POSITIONS) {
     throw new Error('deploy-window-exhausted');
@@ -905,16 +932,18 @@ export async function collectEvidence({
       inFlight--;
     }
   };
-  const get = async path => {
+  const get = async (path, readAhead) => {
     remaining(deadline);
     if (counts.restRequests >= MAX_REST_REQUESTS) throw new Error('github-api-request-limit');
     counts.restRequests++;
+    const requestSignal = readAhead ? AbortSignal.any([signal, readAhead]) : signal;
     return tracked(() =>
-      fetchJson(fetchFn, `${apiBase}/repos/${CANONICAL_REPOSITORY}${path}`, token, signal)
+      fetchJson(fetchFn, `${apiBase}/repos/${CANONICAL_REPOSITORY}${path}`, token, requestSignal)
     );
   };
   const post = async (query, variables) => {
     remaining(deadline);
+    if (counts.graphqlPoints >= MAX_GRAPHQL_POINTS) throw new Error('github-graphql-points-limit');
     if (++counts.graphqlRequests > MAX_GRAPHQL_REQUESTS) {
       throw new Error('github-graphql-request-limit');
     }
@@ -934,28 +963,30 @@ export async function collectEvidence({
           body: JSON.stringify({ query, variables }),
         });
       } catch {
-        throw new Error('github-api-request-failed');
+        remaining(deadline);
+        throw new LookupError('github-api-request-failed');
       }
       if (!isRecord(response) || typeof response.status !== 'number') {
-        throw new Error('github-api-response-invalid');
+        throw new LookupError('github-api-response-invalid');
       }
-      if (response.status !== 200) throw new Error(`github-api-status-${response.status}`);
+      if (response.status !== 200) throw new LookupError(`github-api-status-${response.status}`);
       let payload;
       try {
         payload = await response.json();
       } catch {
-        throw new Error('github-api-json-invalid');
+        remaining(deadline);
+        throw new LookupError('github-api-json-invalid');
       }
-      if (!isRecord(payload)) throw new Error('github-graphql-response-invalid');
+      if (!isRecord(payload)) throw new LookupError('github-graphql-response-invalid');
       if (payload.errors !== undefined) {
-        if (!Array.isArray(payload.errors)) throw new Error('github-graphql-errors');
-        if (payload.errors.length) throw new Error('github-graphql-errors');
+        if (!Array.isArray(payload.errors)) throw new LookupError('github-graphql-errors');
+        if (payload.errors.length) throw new LookupError('github-graphql-errors');
       }
-      if (!isRecord(payload.data)) throw new Error('github-graphql-response-invalid');
+      if (!isRecord(payload.data)) throw new LookupError('github-graphql-response-invalid');
       return payload.data;
     });
     const cost = data?.rateLimit?.cost;
-    if (!positive(cost)) throw new Error('github-graphql-cost-invalid');
+    if (!positive(cost)) throw new LookupError('github-graphql-cost-invalid');
     counts.graphqlPoints += cost;
     if (counts.graphqlPoints > MAX_GRAPHQL_POINTS) throw new Error('github-graphql-points-limit');
     return data;

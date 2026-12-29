@@ -594,7 +594,7 @@ function adapter(rows, respond, options = {}) {
         });
       }
     }
-    return fakeResponse(structuredClone(await respond(pathname, searchParams)));
+    return fakeResponse(structuredClone(await respond(pathname, searchParams, init.signal)));
   };
   return {
     calls,
@@ -1035,17 +1035,20 @@ test('latest skips only a proven unmarked suffix and still closes the full windo
 test('latest rehydrates earlier zeros in order, even if a faster older green finishes first', async () => {
   const { chain, rows, page } = successWindow(10, [1, 4, 8]);
   const finished = [];
+  const started = new Set();
   const api = adapter(
     rows,
     async (path, params) => {
       const result = page(path, params);
       const id = result.jobs[0].run_id;
-      if (id === rows[1].id) await new Promise(resolve => setImmediate(resolve));
+      started.add(id);
+      if (params.get('page') === '2' && [rows[1].id, rows[2].id, rows[3].id].includes(id))
+        await new Promise(resolve => setImmediate(resolve));
       if (params.get('page') === '2') finished.push(id);
       return result;
     },
     {
-      successCount: row => (row.id === rows[1].id ? 0 : undefined),
+      successCount: row => (row === rows[1] || row === rows[4] ? 0 : undefined),
     }
   );
   const evidence = await api.collect({ firstParentChain: chain });
@@ -1053,9 +1056,9 @@ test('latest rehydrates earlier zeros in order, even if a faster older green fin
   assert.equal(evidence.counts.coveredPositions, 2);
   assert.equal(evidence.counts.peakConcurrency, 4);
   assert.equal(evidence.counts.restRequests, 12);
-  assert.equal(finished.length, 5);
+  assert.ok(finished.includes(rows[4].id));
   assert.ok(finished.indexOf(rows[4].id) < finished.indexOf(rows[1].id));
-  assert.deepEqual(new Set(finished), new Set(rows.slice(0, 5).map(row => row.id)));
+  assert.deepEqual(started, new Set(rows.slice(0, 5).map(row => row.id)));
 });
 
 test('latest never grants from a zero count, including a false zero on the last candidate', async () => {
@@ -1135,6 +1138,59 @@ test('a positive check count is not evidence that the marker step passed', async
   assert.equal(evidence.counts.restRequests, 6);
 });
 
+test('latest stops at a hint points limit before a red hold or another request', async () => {
+  for (const red of [true, false]) {
+    const { chain, rows, page } = successWindow(3);
+    if (red) rows[2] = run(chain[2], 'failure');
+    const api = adapter(rows, page, {
+      onGraphql(data, query) {
+        if (query.includes('checkName:')) data.rateLimit.cost = 121;
+      },
+    });
+    await assert.rejects(api.collect({ firstParentChain: chain }), /github-graphql-points-limit/);
+    assert.equal(api.calls.length, 5);
+    assert.ok(api.calls.at(-1).endsWith('/graphql'));
+  }
+});
+
+test('latest protects the current green’s remaining job pages near the REST cap', async () => {
+  for (const position of [57, 58]) {
+    const { chain, rows, page } = successWindow(62, [position, 61]);
+    const green = rows[position];
+    if (position === 57) {
+      for (let id = 38; id <= 120; id++) green.jobs.push({ ...green.jobs[0], id });
+    }
+    const api = adapter(rows, page, {
+      successCount: row => (row === green ? 0 : undefined),
+    });
+    const evidence = await api.collect({ firstParentChain: chain });
+    assert.equal(decideLatestAdmitted({ mode: 'enforce', evidence }).sha, chain[position]);
+    assert.equal(evidence.counts.restRequests, MAX_REST_REQUESTS);
+  }
+});
+
+test('latest does not wait for a slower older candidate after the current green', async t => {
+  const { chain, rows, page } = successWindow(5, [1, 4]);
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  let slow;
+  const api = adapter(
+    rows,
+    async (path, params, signal) => {
+      if (path.includes(`/runs/${rows[2].id}/`)) {
+        slow = signal;
+        await new Promise(resolve => setImmediate(resolve));
+        now = 1001;
+      }
+      return page(path, params);
+    },
+    { successCount: row => (row === rows[1] ? 0 : undefined) }
+  );
+  const evidence = await api.collect({ firstParentChain: chain, deadline: 1000 });
+  assert.equal(decideLatestAdmitted({ mode: 'enforce', evidence }).sha, chain[1]);
+  assert.equal(slow?.aborted, true);
+});
+
 test('latest counts read-ahead against the same REST cap and cannot grant beyond it', async () => {
   for (const back of [58, 59]) {
     const { chain, rows, page } = successWindow(back + 1, [back]);
@@ -1144,7 +1200,7 @@ test('latest counts read-ahead against the same REST cap and cannot grant beyond
       const evidence = await read;
       assert.equal(decideLatestAdmitted({ mode: 'enforce', evidence }).sha, chain[back]);
       assert.equal(evidence.counts.restRequests, MAX_REST_REQUESTS);
-      assert.equal(evidence.counts.peakConcurrency, 4);
+      assert.ok(evidence.counts.peakConcurrency >= 2 && evidence.counts.peakConcurrency <= 4);
     } else {
       await assert.rejects(read, /github-api-request-limit/);
     }

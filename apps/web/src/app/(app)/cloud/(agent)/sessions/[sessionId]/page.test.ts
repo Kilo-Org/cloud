@@ -14,7 +14,13 @@ const mockRouterReplace = jest.fn();
 const mockCreateTRPCContext =
   jest.fn<(opts?: Record<string, unknown>) => Promise<Record<string, unknown>>>();
 const mockGetSession = jest.fn<(input: { session_id: string }) => Promise<unknown>>();
-const mockCreateCaller = jest.fn<(context: unknown) => { get: typeof mockGetSession }>();
+const mockGetResumeTarget = jest.fn<(input: { session_id: string }) => Promise<unknown>>();
+const mockCreateCaller = jest.fn<
+  (context: unknown) => {
+    get: typeof mockGetSession;
+    getResumeTarget: typeof mockGetResumeTarget;
+  }
+>();
 const mockQueryOptions =
   jest.fn<
     (
@@ -68,7 +74,7 @@ jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     cliSessionsV2: {
-      get: {
+      getResumeTarget: {
         queryOptions: mockQueryOptions,
       },
     },
@@ -102,7 +108,7 @@ beforeEach(() => {
     user: { id: 'user-1' },
   });
   mockCreateTRPCContext.mockResolvedValue({ ctx: true });
-  mockCreateCaller.mockReturnValue({ get: mockGetSession });
+  mockCreateCaller.mockReturnValue({ get: mockGetSession, getResumeTarget: mockGetResumeTarget });
   mockQueryOptions.mockReturnValue({ queryKey: ['session'], queryFn: async () => null });
   mockUseQuery.mockReturnValue({
     data: undefined,
@@ -130,6 +136,7 @@ describe('SessionResumePage', () => {
     );
     expect(mockCreateTRPCContext).not.toHaveBeenCalled();
     expect(mockGetSession).not.toHaveBeenCalled();
+    expect(mockGetResumeTarget).not.toHaveBeenCalled();
   });
 
   it('renders the legacy viewer without resolving non-ses sessions', async () => {
@@ -143,11 +150,12 @@ describe('SessionResumePage', () => {
     expect(renderToStaticMarkup(element)).toContain('data-legacy-session="legacy-1"');
     expect(mockCreateTRPCContext).not.toHaveBeenCalled();
     expect(mockGetSession).not.toHaveBeenCalled();
+    expect(mockGetResumeTarget).not.toHaveBeenCalled();
     expect(mockRedirect).not.toHaveBeenCalled();
   });
 
   it('redirects accessible sessions server-side and preserves the anchor', async () => {
-    mockGetSession.mockResolvedValue({
+    mockGetResumeTarget.mockResolvedValue({
       session_id: 'ses_1',
       organization_id: null,
     });
@@ -162,12 +170,13 @@ describe('SessionResumePage', () => {
       resolvedAuth: { user: { id: 'user-1' } },
     });
     expect(mockCreateCaller).toHaveBeenCalledWith({ ctx: true });
-    expect(mockGetSession).toHaveBeenCalledWith({ session_id: 'ses_1' });
+    expect(mockGetResumeTarget).toHaveBeenCalledWith({ session_id: 'ses_1' });
+    expect(mockGetSession).not.toHaveBeenCalled();
     expect(mockRedirect).toHaveBeenCalledWith('/cloud/chat?sessionId=ses_1&at=msg_2');
   });
 
   it('redirects organization sessions to their organization chat', async () => {
-    mockGetSession.mockResolvedValue({
+    mockGetResumeTarget.mockResolvedValue({
       session_id: 'ses_org',
       organization_id: 'org-9',
     });
@@ -182,7 +191,7 @@ describe('SessionResumePage', () => {
   });
 
   it('renders the Not found refusal directly for NOT_FOUND', async () => {
-    mockGetSession.mockRejectedValue(errorWithCode('NOT_FOUND'));
+    mockGetResumeTarget.mockRejectedValue(errorWithCode('NOT_FOUND'));
     const { default: SessionResumePage } = await import('./page');
 
     const element = await SessionResumePage({
@@ -199,7 +208,7 @@ describe('SessionResumePage', () => {
   });
 
   it('renders the Access denied refusal directly for UNAUTHORIZED', async () => {
-    mockGetSession.mockRejectedValue(withErrorData(errorWithCode('UNAUTHORIZED'), {}));
+    mockGetResumeTarget.mockRejectedValue(withErrorData(errorWithCode('UNAUTHORIZED'), {}));
     const { default: SessionResumePage } = await import('./page');
 
     const element = await SessionResumePage({
@@ -216,7 +225,7 @@ describe('SessionResumePage', () => {
   });
 
   it('falls back to the client gate on transient server errors', async () => {
-    mockGetSession.mockRejectedValue(errorWithCode('INTERNAL_SERVER_ERROR'));
+    mockGetResumeTarget.mockRejectedValue(errorWithCode('INTERNAL_SERVER_ERROR'));
     const { default: SessionResumePage } = await import('./page');
     const { SessionResumeGate } = await import('./SessionResumeGate');
 

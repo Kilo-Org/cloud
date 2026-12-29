@@ -1,4 +1,3 @@
-import * as Sentry from '@sentry/nextjs';
 import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
 import { CreditCategoryUsersTable } from '../CreditCategoryUsers';
 import { CreditCategoryStats } from './CreditCategoryStats';
@@ -21,7 +20,9 @@ import {
   PAID_CREDIT_CATEGORY_KEY,
   PAID_CREDIT_CATEGORY_METADATA,
   toGuiCreditCategoryStatistics,
+  type CreditCategoryAggregateStats,
 } from '@/lib/admin/credit-category-stats';
+import { runBoundedServerPrefetch } from '@/lib/trpc/server-prefetch';
 
 interface CreditCategoryDetailPageProps {
   params: Promise<{
@@ -44,25 +45,29 @@ export default async function CreditCategoryDetailPage({ params }: CreditCategor
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
   });
 
-  const loadStats = async () => {
-    try {
-      return await getCachedCreditCategoryStats(categoryKey);
-    } catch (error) {
-      // Prefetch failures are non-fatal: the client query still fetches and retries.
-      Sentry.captureException(error);
-      return null;
-    }
-  };
+  let statsRows: CreditCategoryAggregateStats[] | null = null;
+  const getPrefetchedStatsRows = (): CreditCategoryAggregateStats[] | null => statsRows;
 
-  const [category, statsRows] = await Promise.all([
+  const [category] = await Promise.all([
     isPaidCreditCategory ? Promise.resolve(undefined) : getPromoCreditCategory(categoryKey),
-    loadStats(),
+    runBoundedServerPrefetch({
+      queryClient,
+      prefetch: async ({ isTimedOut, deadlineAt }) => {
+        const rows = await getCachedCreditCategoryStats(categoryKey);
+        if (isTimedOut() || Date.now() >= deadlineAt) return;
+        statsRows = rows;
+      },
+    }),
   ]);
 
-  if (statsRows !== null) {
+  const prefetchedStatsRows = getPrefetchedStatsRows();
+  if (prefetchedStatsRows !== null) {
     const stats =
-      statsRows.length === 1
-        ? toGuiCreditCategoryStatistics(statsRows[0], isPaidCreditCategory ? undefined : category)
+      prefetchedStatsRows.length === 1
+        ? toGuiCreditCategoryStatistics(
+            prefetchedStatsRows[0],
+            isPaidCreditCategory ? undefined : category
+          )
         : null;
     queryClient.setQueryData(['credit-category-stats', categoryKey], stats);
   }

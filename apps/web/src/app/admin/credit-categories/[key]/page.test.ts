@@ -60,15 +60,19 @@ let PAID_CREDIT_CATEGORY_KEY: string;
 let mockGetCachedStats: jest.MockedFunction<typeof getCachedCreditCategoryStatsFn>;
 let mockGetPromoCategory: jest.MockedFunction<typeof getPromoCreditCategoryFn>;
 let mockCaptureException: jest.MockedFunction<typeof SentryModule.captureException>;
+let DEFAULT_SERVER_PREFETCH_TIMEOUT_MS: number;
 
 beforeAll(async () => {
-  const [pageModule, adminModule, statsModule, promoModule, sentryModule] = await Promise.all([
-    import('./page'),
-    import('@/lib/admin/require-admin-page'),
-    import('@/lib/admin/credit-category-stats'),
-    import('@kilocode/web-shared/lib/promoCreditCategories'),
-    import('@sentry/nextjs'),
-  ]);
+  const [pageModule, adminModule, statsModule, promoModule, sentryModule, prefetchModule] =
+    await Promise.all([
+      import('./page'),
+      import('@/lib/admin/require-admin-page'),
+      import('@/lib/admin/credit-category-stats'),
+      import('@kilocode/web-shared/lib/promoCreditCategories'),
+      import('@sentry/nextjs'),
+      import('@/lib/trpc/server-prefetch'),
+    ]);
+  DEFAULT_SERVER_PREFETCH_TIMEOUT_MS = prefetchModule.DEFAULT_SERVER_PREFETCH_TIMEOUT_MS;
   CreditCategoryDetailPage = pageModule.default;
   AdminStepUpGate = adminModule.AdminStepUpGate;
   requireAdminPage = jest.mocked(adminModule.requireAdminPage);
@@ -228,5 +232,32 @@ describe('CreditCategoryDetailPage', () => {
     });
 
     expect(hydratedQueryData(result, ['credit-category-stats', 'promo'])).toBeNull();
+  });
+
+  it('renders without hydrating stats when the stats prefetch exceeds the timeout', async () => {
+    jest.useFakeTimers();
+    try {
+      const stats = createDeferred<CreditCategoryAggregateStats[]>();
+      mockGetCachedStats.mockReturnValue(stats.promise);
+
+      const pagePromise = CreditCategoryDetailPage({
+        params: Promise.resolve({ key: 'promo' }),
+      });
+      await flushMicrotasks();
+      await jest.advanceTimersByTimeAsync(DEFAULT_SERVER_PREFETCH_TIMEOUT_MS);
+
+      const result = await pagePromise;
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      const boundary = collectElements(result).find(element => element.type === HydrationBoundary);
+      const client = new QueryClient();
+      hydrate(client, boundary?.props.state as Parameters<typeof hydrate>[1]);
+      expect(client.getQueryData(['credit-category-stats', 'promo'])).toBeUndefined();
+      client.clear();
+
+      stats.resolve([makeStats('promo')]);
+      await flushMicrotasks();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

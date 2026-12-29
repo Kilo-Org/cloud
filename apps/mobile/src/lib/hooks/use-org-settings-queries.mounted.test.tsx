@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the refusal-copy, cache-refresh and audit-reconcile suites share one mocked procedure harness. */
 // The organization settings mutations' refusal copy. A raw server sentence
 // never reaches a toast: a known rejection becomes its localized explanation,
 // everything else the generic line.
@@ -13,6 +14,7 @@ import type * as ReactQuery from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { type OrgWithMembers } from '@/lib/hooks/use-organization-queries';
 import type * as InfiniteRetentionModule from '@/lib/query/infinite-retention';
 import { act, type ReactTestRenderer } from '@/test/renderer';
 import { createTestQueryClient, renderWithProviders, waitFor } from '@/test/render-with-providers';
@@ -20,6 +22,7 @@ import {
   useSaveOrgGatewaySettings,
   useSaveOrgGuardrails,
   useSaveOrgModelAccess,
+  useUpdateOrgLocalSessionSync,
 } from './use-org-settings-queries';
 
 const toastError = vi.hoisted(() => vi.fn());
@@ -45,6 +48,7 @@ const rpc = vi.hoisted(() => ({
   guardrailsUpdate: vi.fn<(input: unknown) => Promise<unknown>>(),
   updateAllowLists: vi.fn<(input: unknown) => Promise<unknown>>(),
   updateGatewaySettings: vi.fn<(input: unknown) => Promise<unknown>>(),
+  updateLocalSessionSync: vi.fn<(input: unknown) => Promise<unknown>>(),
 }));
 
 vi.mock('@/lib/trpc', () => ({
@@ -73,6 +77,12 @@ vi.mock('@/lib/trpc', () => ({
             mutationFn: rpc.updateGatewaySettings,
           }),
         },
+        updateLocalSessionSync: {
+          mutationOptions: (options: MutationOptions) => ({
+            ...options,
+            mutationFn: rpc.updateLocalSessionSync,
+          }),
+        },
         listAvailableModels: {
           queryKey: (input: unknown) => [
             ['organizations', 'settings', 'listAvailableModels'],
@@ -86,7 +96,9 @@ vi.mock('@/lib/trpc', () => ({
           ],
         },
       },
-      withMembers: { queryKey: () => [['organizations', 'withMembers']] },
+      withMembers: {
+        queryKey: (input: { organizationId: string }) => [['organizations', 'withMembers'], input],
+      },
       list: { queryKey: () => [['organizations', 'list']] },
     },
     models: { list: { queryKey: () => [['models', 'list']] } },
@@ -206,6 +218,23 @@ describe("organization settings refusal toasts — the localization hook's contr
     expect(toastError).toHaveBeenCalledWith(i18n.t('common.somethingWentWrong'));
     unmount();
   });
+
+  it('local session sync toasts the localized refusal copy', async () => {
+    rpc.updateLocalSessionSync.mockRejectedValue(
+      rejection('Organization trial has expired.', 'FORBIDDEN')
+    );
+    const { renderer, unmount } = await mountWith(
+      () => useUpdateOrgLocalSessionSync('org-1', true),
+      {
+        organizationId: 'org-1',
+        localSessionSync: 'deny',
+      }
+    );
+    await pressFire(renderer);
+
+    expect(toastError).toHaveBeenCalledWith(i18n.t('common.organizationTrialEndedBillingAtKiloAi'));
+    unmount();
+  });
 });
 
 // Every save that lands writes an organization audit row, so its success path
@@ -277,6 +306,83 @@ describe('organization settings saves refresh the audit log', () => {
       'organizations.auditLogs.list',
       'org-1',
     ]);
+    unmount();
+  });
+
+  it('local session sync save reconciles the audit log page one', async () => {
+    rpc.updateLocalSessionSync.mockResolvedValue({ localSessionSync: 'deny' });
+    const { queryClient, unmount } = await pressSave(
+      () => useUpdateOrgLocalSessionSync('org-1', true),
+      { organizationId: 'org-1', localSessionSync: 'deny' }
+    );
+
+    expect(reconcileFirstPageMock).toHaveBeenCalledExactlyOnceWith(queryClient, [
+      'organizations.auditLogs.list',
+      'org-1',
+    ]);
+    unmount();
+  });
+
+  it('local session sync save updates the withMembers cache and keeps its variant', async () => {
+    rpc.updateLocalSessionSync.mockResolvedValue({ localSessionSync: 'deny' });
+    const queryClient = createTestQueryClient();
+    const key = [['organizations', 'withMembers'], { organizationId: 'org-1' }];
+    const initial = {
+      callerRole: 'member',
+      members: [],
+      childOrganizations: [],
+      settings: { localSessionSync: 'allow', data_collection: 'deny' },
+      effectiveSsoPolicy: { required: false, source: null, domains: [], configurationError: false },
+    } as unknown as OrgWithMembers;
+    queryClient.setQueryData(key, initial);
+    const { renderer, unmount } = await renderWithProviders(
+      createElement<ProbeProps<{ organizationId: string; localSessionSync: 'allow' | 'deny' }>>(
+        Probe,
+        {
+          useMutation: () => useUpdateOrgLocalSessionSync('org-1', true),
+          input: { organizationId: 'org-1', localSessionSync: 'deny' },
+        }
+      ),
+      { queryClient }
+    );
+    await pressFire(renderer);
+    await waitFor(
+      () => queryClient.getQueryData<OrgWithMembers>(key)?.settings.localSessionSync === 'deny'
+    );
+
+    const updated = queryClient.getQueryData<OrgWithMembers>(key);
+    expect(updated?.callerRole).toBe('member');
+    expect(updated?.members).toBe(initial.members);
+    expect(updated?.settings).toMatchObject({
+      localSessionSync: 'deny',
+      data_collection: 'deny',
+    });
+    unmount();
+  });
+
+  it('a local session sync save with no organization reconciles nothing', async () => {
+    rpc.updateLocalSessionSync.mockResolvedValue({ localSessionSync: 'deny' });
+    reconcileFirstPageMock.mockClear();
+    const { renderer, queryClient, unmount } = await renderWithProviders(
+      createElement<ProbeProps<{ organizationId: string; localSessionSync: 'allow' | 'deny' }>>(
+        Probe,
+        {
+          useMutation: () => useUpdateOrgLocalSessionSync(null, true),
+          input: { organizationId: 'org-1', localSessionSync: 'deny' },
+        }
+      ),
+      { queryClient: createTestQueryClient() }
+    );
+    await pressFire(renderer);
+    await waitFor(() =>
+      queryClient
+        .getMutationCache()
+        .getAll()
+        .some(mutation => mutation.state.status === 'success')
+    );
+
+    expect(rpc.updateLocalSessionSync).toHaveBeenCalled();
+    expect(reconcileFirstPageMock).not.toHaveBeenCalled();
     unmount();
   });
 

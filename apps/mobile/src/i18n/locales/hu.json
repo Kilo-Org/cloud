@@ -3891,6 +3891,24 @@
       "permissionDenied": "Az alcsapatokat csak a szervezet tulajdonosa, adminisztrátora vagy számlázási felelőse kezelheti.",
       "roleInChildTeam": "{{role}} alcsapatban",
       "title": "Alcsapatok"
+    },
+    "localSessionSync": {
+      "title": "Helyi munkamenet-szinkronizálás",
+      "allowed": "Szinkronizálás engedélyezve",
+      "denied": "Szinkronizálás megtagadva",
+      "invalidStatus": "Érvénytelen beállítás",
+      "switchTitle": "Helyi munkamenetek szinkronizálásának engedélyezése",
+      "offDescription": "Ha ki van kapcsolva, a tagok eszközeiről származó új helyi v2 munkamenetek és frissítések nem szinkronizálódnak a Kilo Cloudba ennél a szervezetnél. A korábban szinkronizált munkamenetek megmaradnak.",
+      "propagation": "A kezdeti bevezetés során a feltöltések folytatódhatnak, amíg a szinkronizálási szolgáltatás frissítése élesbe nem kerül. Ezt követően a módosítások alkalmazása az aktív klienseknél akár 5 percet is igénybe vehet. A hosztolt Cloud Agent-munkameneteket ez nem érinti, az alárendelt szervezetek pedig külön kezelik ezt a beállítást.",
+      "invalidTitle": "A tárolt helyi munkamenet-szinkronizálási beállítás érvénytelen",
+      "invalidMessage": "A helyi munkamenetek feltöltése ennél a szervezetnél újrapróbálható hibával meghiúsul, amíg nem ment egy érvényes beállítást. A javításhoz válasszon házirendet alább.",
+      "invalidMessageTrialReadonly": "A helyi munkamenetek feltöltése ennél a szervezetnél újrapróbálható hibával meghiúsul, amíg nem ment egy érvényes beállítást. A javításhoz aktív próbaidőszak vagy előfizetés szükséges.",
+      "trialReadonly": "A beállítás módosításához aktív próbaidőszak vagy előfizetés szükséges.",
+      "keepOff": "Helyi szinkronizálás kikapcsolva tartása",
+      "allow": "Helyi szinkronizálás engedélyezése",
+      "saving": "Helyi munkamenet-szinkronizálás mentése…",
+      "saved": "A beállítás mentve.",
+      "saveError": "A helyi munkamenet-szinkronizálás nem lett mentve. {{message}}"
     }
   },
   "authErrors": {

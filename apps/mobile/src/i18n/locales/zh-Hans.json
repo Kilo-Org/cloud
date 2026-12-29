@@ -3819,6 +3819,24 @@
       "permissionDenied": "只有组织所有者、管理员或账单管理员才能管理子团队。",
       "roleInChildTeam": "子团队中的{{role}}",
       "title": "子团队"
+    },
+    "localSessionSync": {
+      "title": "本地会话同步",
+      "allowed": "允许同步",
+      "denied": "禁止同步",
+      "invalidStatus": "设置无效",
+      "switchTitle": "允许同步本地会话",
+      "offDescription": "关闭后，成员设备上的新本地 v2 会话和更新将不会同步到此组织的 Kilo Cloud。之前已同步的会话会保留。",
+      "propagation": "在初始推出阶段，上传在同步服务更新上线前仍可继续。此后，更改最多需要 5 分钟才会对活跃客户端生效。托管的 Cloud Agent 会话不受影响，子组织会单独管理此设置。",
+      "invalidTitle": "已存储的本地会话同步设置无效",
+      "invalidMessage": "在保存有效设置之前，此组织的本地会话上传会因可重试错误而持续失败。请在下方选择一项策略以修复。",
+      "invalidMessageTrialReadonly": "在保存有效设置之前，此组织的本地会话上传会因可重试错误而持续失败。修复需要有效的试用或订阅。",
+      "trialReadonly": "更改此设置需要有效的试用或订阅。",
+      "keepOff": "保持本地同步关闭",
+      "allow": "允许本地同步",
+      "saving": "正在保存本地会话同步…",
+      "saved": "设置已保存。",
+      "saveError": "本地会话同步未保存。 {{message}}"
     }
   },
   "feedback": {

@@ -3823,6 +3823,24 @@
       "permissionDenied": "Hanya pemilik, admin, atau manajer penagihan organisasi yang dapat mengelola tim anak.",
       "roleInChildTeam": "{{role}} di tim anak",
       "title": "Tim anak"
+    },
+    "localSessionSync": {
+      "title": "Sinkronisasi sesi lokal",
+      "allowed": "Sinkronisasi diizinkan",
+      "denied": "Sinkronisasi ditolak",
+      "invalidStatus": "Pengaturan tidak valid",
+      "switchTitle": "Izinkan menyinkronkan sesi lokal",
+      "offDescription": "Saat nonaktif, sesi v2 lokal baru dan pembaruan dari perangkat anggota tidak akan disinkronkan ke Kilo Cloud untuk organisasi ini. Sesi yang sebelumnya telah disinkronkan tetap disimpan.",
+      "propagation": "Selama peluncuran awal, unggahan dapat terus berjalan hingga pembaruan layanan sinkronisasi aktif. Setelah itu, perubahan membutuhkan waktu hingga 5 menit untuk diterapkan pada klien yang aktif. Sesi Cloud Agent yang dihosting tidak terpengaruh, dan organisasi anak mengelola pengaturan ini secara terpisah.",
+      "invalidTitle": "Pengaturan sinkronisasi sesi lokal yang tersimpan tidak valid",
+      "invalidMessage": "Unggahan sesi lokal untuk organisasi ini gagal dengan error yang dapat dicoba ulang hingga pengaturan yang valid disimpan. Pilih kebijakan di bawah untuk memperbaikinya.",
+      "invalidMessageTrialReadonly": "Unggahan sesi lokal untuk organisasi ini gagal dengan error yang dapat dicoba ulang hingga pengaturan yang valid disimpan. Diperlukan uji coba atau langganan aktif untuk memperbaikinya.",
+      "trialReadonly": "Uji coba atau langganan aktif diperlukan untuk mengubah pengaturan ini.",
+      "keepOff": "Biarkan sinkronisasi lokal nonaktif",
+      "allow": "Izinkan sinkronisasi lokal",
+      "saving": "Menyimpan sinkronisasi sesi lokal…",
+      "saved": "Pengaturan disimpan.",
+      "saveError": "Sinkronisasi sesi lokal tidak disimpan. {{message}}"
     }
   },
   "feedback": {

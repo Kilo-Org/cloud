@@ -3891,6 +3891,24 @@
       "permissionDenied": "Ngumnikazi wenhlangano, umlawuli noma umphathi wokukhokha kuphela ongaphatha amathimba angaphansi.",
       "roleInChildTeam": "{{role}} ethimbeni elingaphansi",
       "title": "Amathimba angaphansi"
+    },
+    "localSessionSync": {
+      "title": "Ukuvumelanisa kweseshini yendawo",
+      "allowed": "Ukuvumelanisa kuvunyelwe",
+      "denied": "Ukuvumelanisa kunqatshiwe",
+      "invalidStatus": "Isilungiselelo esingavumelekile",
+      "switchTitle": "Vumela ukuvumelanisa amaseshini endawo",
+      "offDescription": "Uma kucishiwe, amaseshini amasha endawo e-v2 kanye nezibuyekezo ezivela kumadivayisi amalungu ngeke zivumelaniswe ne-Kilo Cloud kule nhlangano. Amaseshini avumelaniswe ngaphambili ayagcinwa.",
+      "propagation": "Ngesikhathi sokusatshalaliswa kokuqala, ukulayishwa kungaqhubeka kuze kube yilapho ukubuyekezwa kwesevisi yokuvumelanisa kusebenza khona. Ngemva kwalokho, izinguquko zingathatha kuze kufike emaminitsi angu-5 ukuze zisetshenziswe kumakhasimende asebenzayo. Amaseshini we-Hosted Cloud Agent awathinteki, futhi izinhlangano ezingaphansi zilawula lesi silungiselelo ngokwehlukana.",
+      "invalidTitle": "Isilungiselelo esigciniwe sokuvumelanisa iseshini yendawo asivumelekile",
+      "invalidMessage": "Ukulayishwa kweseshini yendawo kule nhlangano kuyahluleka ngephutha elingaphindwa kuze kube yilapho kugcinwa isilungiselelo esivumelekile. Khetha inqubomgomo engezansi ukuze uyilungise.",
+      "invalidMessageTrialReadonly": "Ukulayishwa kweseshini yendawo kule nhlangano kuyahluleka ngephutha elingaphindwa kuze kube yilapho kugcinwa isilungiselelo esivumelekile. Kudingeka isilingo esisebenzayo noma isibhaliso ukuze kulungiswe.",
+      "trialReadonly": "Kudingeka isivivinyo esisebenzayo noma isibhaliso ukuze ushintshe le silungiselelo.",
+      "keepOff": "Gcina ukuvumelanisa kwendawo kucishiwe",
+      "allow": "Vumela ukuvumelanisa kwendawo",
+      "saving": "Kugcinwa ukuvumelanisa kweseshini yendawo…",
+      "saved": "Isilungiselelo sigciniwe.",
+      "saveError": "Ukuvumelanisa kweseshini yendawo akugcinwanga. {{message}}"
     }
   },
   "authErrors": {

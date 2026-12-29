@@ -4101,6 +4101,24 @@
       "permissionDenied": "Sid tal-organizzazzjoni, amministratur jew maniġer tal-ħlasijiet biss jistgħu jamministraw timijiet sekondarji.",
       "roleInChildTeam": "{{role}} f'tim sekondarju",
       "title": "Timijiet sekondarji"
+    },
+    "localSessionSync": {
+      "title": "Sinkronizzazzjoni lokali tas-sessjonijiet",
+      "allowed": "Sinkronizzazzjoni permessa",
+      "denied": "Sinkronizzazzjoni miċħuda",
+      "invalidStatus": "Setting invalid",
+      "switchTitle": "Ippermetti s-sinkronizzazzjoni tas-sessjonijiet lokali",
+      "offDescription": "Meta tkun mitfija, sessjonijiet lokali v2 ġodda u aġġornamenti mill-apparati tal-membri ma jissinkronizzawx mal-Kilo Cloud għal din l-organizzazzjoni. Is-sessjonijiet li ġew sinkronizzati qabel jinżammu.",
+      "propagation": "Matul il-ħruġ inizjali, it-tlugħ jista' jkompli sakemm l-aġġornament tas-servizz tas-sinkronizzazzjoni jkun attiv. Wara dan, il-bidliet jieħdu sa 5 minuti biex jiġu applikati għall-klijenti attivi. Is-sessjonijiet Hosted Cloud Agent mhumiex affettwati, u l-organizzazzjonijiet tfal jimmaniġġjaw dan is-setting separatament.",
+      "invalidTitle": "Is-setting maħżun tas-sinkronizzazzjoni lokali tas-sessjonijiet mhux validu",
+      "invalidMessage": "It-tlugħ tas-sessjonijiet lokali għal din l-organizzazzjoni qed jonqos b'żball li jista' jerġa' jiġi rritentat sakemm jiġi salvat setting validu. Agħżel politika hawn taħt biex issewwih.",
+      "invalidMessageTrialReadonly": "It-tlugħ tas-sessjonijiet lokali għal din l-organizzazzjoni qed jonqos b'żball li jista' jerġa' jiġi rritentat sakemm jiġi salvat setting validu. Jinħtieġ prova attiva jew abbonament biex issewwih.",
+      "trialReadonly": "Hija meħtieġa prova attiva jew abbonament biex tinbidel din is-setting.",
+      "keepOff": "Żomm is-sinkronizzazzjoni lokali mitfija",
+      "allow": "Ħalli s-sinkronizzazzjoni lokali",
+      "saving": "Qed tiġi salvata s-sinkronizzazzjoni lokali tas-sessjonijiet…",
+      "saved": "Setting salvat.",
+      "saveError": "Is-sinkronizzazzjoni lokali tas-sessjonijiet ma ġietx salvata. {{message}}"
     }
   },
   "authErrors": {

@@ -3953,6 +3953,24 @@
       "permissionDenied": "Solo un propietario, administrador o gestor de facturación de una organización puede gestionar los equipos hijos.",
       "roleInChildTeam": "{{role}} en el equipo hijo",
       "title": "Equipos hijos"
+    },
+    "localSessionSync": {
+      "title": "Sincronización de sesiones locales",
+      "allowed": "Sincronización permitida",
+      "denied": "Sincronización denegada",
+      "invalidStatus": "Ajuste no válido",
+      "switchTitle": "Permitir la sincronización de sesiones locales",
+      "offDescription": "Cuando está desactivado, las nuevas sesiones locales v2 y las actualizaciones de los dispositivos de los miembros no se sincronizarán con Kilo Cloud para esta organización. Las sesiones sincronizadas anteriormente se conservan.",
+      "propagation": "Durante el lanzamiento inicial, las cargas pueden continuar hasta que la actualización del servicio de sincronización esté activa. Después, los cambios tardan hasta 5 minutos en aplicarse en los clientes activos. Las sesiones alojadas de Cloud Agent no se ven afectadas y las organizaciones hijas gestionan este ajuste por separado.",
+      "invalidTitle": "El ajuste almacenado de sincronización de sesiones locales no es válido",
+      "invalidMessage": "Las cargas de sesiones locales de esta organización están fallando con un error reintentable hasta que se guarde un ajuste válido. Elige una política a continuación para repararlo.",
+      "invalidMessageTrialReadonly": "Las cargas de sesiones locales de esta organización están fallando con un error reintentable hasta que se guarde un ajuste válido. Se requiere una prueba o suscripción activa para repararlo.",
+      "trialReadonly": "Se requiere una prueba o suscripción activa para cambiar este ajuste.",
+      "keepOff": "Mantener la sincronización local desactivada",
+      "allow": "Permitir la sincronización local",
+      "saving": "Guardando la sincronización de sesiones locales…",
+      "saved": "Ajuste guardado.",
+      "saveError": "No se guardó la sincronización de sesiones locales. {{message}}"
     }
   },
   "feedback": {

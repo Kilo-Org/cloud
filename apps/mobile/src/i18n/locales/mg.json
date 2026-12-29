@@ -3891,6 +3891,24 @@
       "permissionDenied": "Ny tompon'ny fikambanana, ny mpitantana na ny mpitantana ny faktiora ihany no afaka mitantana vondrona zana.",
       "roleInChildTeam": "{{role}} ao amin'ny vondrona zana",
       "title": "Vondrona zana"
+    },
+    "localSessionSync": {
+      "title": "Fampifanarahana sesiona eo an-toerana",
+      "allowed": "Avela ny fampifanarahana",
+      "denied": "Tsy avela ny fampifanarahana",
+      "invalidStatus": "Safidy tsy mety",
+      "switchTitle": "Avela ny fampifanarahana ireo sesiona eo an-toerana",
+      "offDescription": "Raha tsy mandeha io safidy io, dia tsy hampifanaraka amin'ny Kilo Cloud ho an'ity fikambanana ity ny sesiona v2 eo an-toerana vaovao sy ny fanavaozana avy amin'ny fitaovan'ny mpikambana. Voatahiry ireo sesiona efa nampifanarahina teo aloha.",
+      "propagation": "Mandritra ny fandefasana voalohany, azo itohizana ny fandefasana mandra-piasan'ny fanavaozana ny serivisy fampifanarahana. Aorian'izay, mety hahatratra 5 minitra ny fanovana vao mihatra amin'ireo mpanjifa mavitrika. Tsy voakasik'izany ny sesiona Cloud Agent voampanga, ary ny fikambanana zanaka dia mitantana io safidy io misaraka.",
+      "invalidTitle": "Tsy mety ny safidy fampifanarahana sesiona eo an-toerana voatahiry",
+      "invalidMessage": "Tsy mahomby amin'ny hadisoana azo averina ny fandefasana sesiona eo an-toerana ho an'ity fikambanana ity mandra-pitehirizana safidy mety. Safidio ny fitsipika iray etsy ambany hanarenana izany.",
+      "invalidMessageTrialReadonly": "Tsy mahomby amin'ny hadisoana azo averina ny fandefasana sesiona eo an-toerana ho an'ity fikambanana ity mandra-pitehirizana safidy mety. Ilaina ny fitsapana mavitrika na famandrihana mba hanarenana izany.",
+      "trialReadonly": "Ilaina ny fanandramana na famandrihana mavitrika mba hanovana ity safidy ity.",
+      "keepOff": "Avela tsy mandeha ny fampifanarahana eo an-toerana",
+      "allow": "Avela ny fampifanarahana eo an-toerana",
+      "saving": "Mitahiry ny fampifanarahana sesiona eo an-toerana…",
+      "saved": "Voatahiry ny safidy.",
+      "saveError": "Tsy voatahiry ny fampifanarahana sesiona eo an-toerana. {{message}}"
     }
   },
   "authErrors": {

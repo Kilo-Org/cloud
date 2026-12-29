@@ -4023,6 +4023,24 @@
       "permissionDenied": "Zespołami podrzędnymi może zarządzać tylko właściciel, administrator lub osoba zarządzająca rozliczeniami organizacji.",
       "roleInChildTeam": "{{role}} w zespole podrzędnym",
       "title": "Zespoły podrzędne"
+    },
+    "localSessionSync": {
+      "title": "Synchronizacja sesji lokalnej",
+      "allowed": "Synchronizacja dozwolona",
+      "denied": "Synchronizacja niedozwolona",
+      "invalidStatus": "Nieprawidłowe ustawienie",
+      "switchTitle": "Zezwalaj na synchronizację sesji lokalnych",
+      "offDescription": "Gdy wyłączone, nowe lokalne sesje v2 i aktualizacje z urządzeń członków nie będą synchronizowane z Kilo Cloud dla tej organizacji. Wcześniej zsynchronizowane sesje zostaną zachowane.",
+      "propagation": "Podczas początkowego wdrażania przesyłanie może być kontynuowane do czasu uruchomienia aktualizacji usługi synchronizacji. Następnie zmiany zaczynają obowiązywać w aktywnych klientach w ciągu maksymalnie 5 minut. Sesje hostowanego Cloud Agent nie są objęte zmianami, a organizacje podrzędne zarządzają tym ustawieniem osobno.",
+      "invalidTitle": "Zapisane ustawienie synchronizacji sesji lokalnej jest nieprawidłowe",
+      "invalidMessage": "Przesyłanie lokalnych sesji dla tej organizacji kończy się błędem możliwym do ponowienia, dopóki nie zostanie zapisane prawidłowe ustawienie. Wybierz poniżej zasady, aby to naprawić.",
+      "invalidMessageTrialReadonly": "Przesyłanie lokalnych sesji dla tej organizacji kończy się błędem możliwym do ponowienia, dopóki nie zostanie zapisane prawidłowe ustawienie. Aby to naprawić, wymagany jest aktywny okres próbny lub subskrypcja.",
+      "trialReadonly": "Aby zmienić to ustawienie, wymagany jest aktywny okres próbny lub subskrypcja.",
+      "keepOff": "Pozostaw synchronizację lokalną wyłączoną",
+      "allow": "Zezwól na synchronizację lokalną",
+      "saving": "Zapisywanie synchronizacji sesji lokalnej…",
+      "saved": "Ustawienie zostało zapisane.",
+      "saveError": "Nie zapisano synchronizacji sesji lokalnej. {{message}}"
     }
   },
   "feedback": {

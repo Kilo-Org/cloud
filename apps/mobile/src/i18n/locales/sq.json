@@ -3891,6 +3891,24 @@
       "permissionDenied": "Vetëm pronari, administratori ose menaxheri i faturimit i një organizate mund të menaxhojë ekipet fëmijë.",
       "roleInChildTeam": "{{role}} në ekipin fëmijë",
       "title": "Ekipet fëmijë"
+    },
+    "localSessionSync": {
+      "title": "Sinkronizimi lokal i sesioneve",
+      "allowed": "Sinkronizimi i lejuar",
+      "denied": "Sinkronizimi i refuzuar",
+      "invalidStatus": "Cilësim i pavlefshëm",
+      "switchTitle": "Lejo sinkronizimin e sesioneve lokale",
+      "offDescription": "Kur është i fikur, sesionet e reja lokale v2 dhe përditësimet nga pajisjet e anëtarëve nuk do të sinkronizohen në Kilo Cloud për këtë organizatë. Sesionet e sinkronizuara më parë ruhen.",
+      "propagation": "Gjatë publikimit fillestar, ngarkimet mund të vazhdojnë derisa përditësimi i shërbimit të sinkronizimit të jetë aktiv. Pas kësaj, ndryshimet mund të kërkojnë deri në 5 minuta për t'u zbatuar për klientët aktivë. Sesionet e Agjentit Cloud të hostuar nuk ndikohen, dhe organizatat fëmijë e menaxhojnë veçmas këtë cilësim.",
+      "invalidTitle": "Cilësimi i ruajtur për sinkronizimin lokal të sesioneve është i pavlefshëm",
+      "invalidMessage": "Ngarkimet e sesioneve lokale për këtë organizatë po dështojnë me një gabim të riprovueshëm derisa të ruhet një cilësim i vlefshëm. Zgjidh një politikë më poshtë për ta riparuar.",
+      "invalidMessageTrialReadonly": "Ngarkimet e sesioneve lokale për këtë organizatë po dështojnë me një gabim të riprovueshëm derisa të ruhet një cilësim i vlefshëm. Kërkohet një provë aktive ose abonim për ta riparuar.",
+      "trialReadonly": "Kërkohet një provë aktive ose abonim për të ndryshuar këtë cilësim.",
+      "keepOff": "Mbaje sinkronizimin lokal të fikur",
+      "allow": "Lejo sinkronizimin lokal",
+      "saving": "Po ruhet sinkronizimi lokal i sesioneve…",
+      "saved": "Cilësimi u ruajt.",
+      "saveError": "Sinkronizimi lokal i sesioneve nuk u ruajt. {{message}}"
     }
   },
   "authErrors": {

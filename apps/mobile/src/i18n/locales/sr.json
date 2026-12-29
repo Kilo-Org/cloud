@@ -3961,6 +3961,24 @@
       "permissionDenied": "Samo vlasnik organizacije, administrator ili menadžer za naplatu mogu da upravljaju podređenim timovima.",
       "roleInChildTeam": "{{role}} u podređenom timu",
       "title": "Podređeni timovi"
+    },
+    "localSessionSync": {
+      "title": "Sinhronizacija lokalnih sesija",
+      "allowed": "Sinhronizacija dozvoljena",
+      "denied": "Sinhronizacija odbijena",
+      "invalidStatus": "Nevažeće podešavanje",
+      "switchTitle": "Dozvoli sinhronizaciju lokalnih sesija",
+      "offDescription": "Kada je isključeno, nove lokalne v2 sesije i ažuriranja sa uređaja članova neće se sinhronizovati sa Kilo Cloud za ovu organizaciju. Prethodno sinhronizovane sesije se zadržavaju.",
+      "propagation": "Tokom početnog uvođenja, otpremanja mogu da se nastave dok ažuriranje usluge sinhronizacije ne bude aktivno. Nakon toga, promene mogu da se primene u roku od 5 minuta za aktivne klijente. Sesije Hosted Cloud Agent nisu pogođene, a podorganizacije zasebno upravljaju ovim podešavanjem.",
+      "invalidTitle": "Sačuvano podešavanje sinhronizacije lokalnih sesija je nevažeće",
+      "invalidMessage": "Otpremanje lokalnih sesija za ovu organizaciju ne uspeva zbog greške koja se može ponoviti dok se ne sačuva važeće podešavanje. Izaberite pravilo ispod da biste to popravili.",
+      "invalidMessageTrialReadonly": "Otpremanje lokalnih sesija za ovu organizaciju ne uspeva zbog greške koja se može ponoviti dok se ne sačuva važeće podešavanje. Za popravku je potrebna aktivna probna verzija ili pretplata.",
+      "trialReadonly": "Za promenu ovog podešavanja potrebna je aktivna probna verzija ili pretplata.",
+      "keepOff": "Zadrži lokalnu sinhronizaciju isključenom",
+      "allow": "Dozvoli lokalnu sinhronizaciju",
+      "saving": "Čuvanje sinhronizacije lokalne sesije…",
+      "saved": "Podešavanje je sačuvano.",
+      "saveError": "Sinhronizacija lokalnih sesija nije sačuvana. {{message}}"
     }
   },
   "authErrors": {

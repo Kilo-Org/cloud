@@ -3891,6 +3891,24 @@
       "permissionDenied": "Quyi jamoalarni faqat tashkilot egasi, administratori yoki to'lov menejeri boshqara oladi.",
       "roleInChildTeam": "{{role}} quyi jamoada",
       "title": "Quyi jamoalar"
+    },
+    "localSessionSync": {
+      "title": "Mahalliy sessiya sinxronizatsiyasi",
+      "allowed": "Sinxronlashga ruxsat berildi",
+      "denied": "Sinxronlash rad etildi",
+      "invalidStatus": "Noto'g'ri sozlama",
+      "switchTitle": "Mahalliy seanslarni sinxronlashga ruxsat berish",
+      "offDescription": "O'chirilganda, ushbu tashkilot uchun a'zolarning qurilmalaridagi yangi mahalliy v2 sessiyalar va yangilanishlar Kilo Cloud'ga sinxronlanmaydi. Oldin sinxronlangan sessiyalar saqlanadi.",
+      "propagation": "Dastlabki joriy etish paytida sinxronizatsiya xizmati yangilanishi ishga tushgunga qadar yuklashlar davom etishi mumkin. Shundan so'ng, o'zgarishlar faol mijozlarga qo'llanishi uchun 5 daqiqagacha vaqt ketadi. Hosted Cloud Agent sessiyalariga ta'sir qilmaydi va sho'ba tashkilotlar ushbu sozlamani alohida boshqaradi.",
+      "invalidTitle": "Saqlangan mahalliy sessiya sinxronizatsiyasi sozlamasi noto'g'ri",
+      "invalidMessage": "Ushbu tashkilot uchun mahalliy sessiyalarni yuklash yaroqli sozlama saqlanmaguncha qayta urinish mumkin bo'lgan xato bilan amalga oshmayapti. Uni tuzatish uchun quyidagi qoidani tanlang.",
+      "invalidMessageTrialReadonly": "Ushbu tashkilot uchun mahalliy sessiyalarni yuklash yaroqli sozlama saqlanmaguncha qayta urinish mumkin bo'lgan xato bilan amalga oshmayapti. Uni tuzatish uchun faol sinov muddati yoki obuna talab qilinadi.",
+      "trialReadonly": "Bu sozlamani o'zgartirish uchun faol sinov muddati yoki obuna talab qilinadi.",
+      "keepOff": "Mahalliy sinxronizatsiyani o'chirilgan holda qoldirish",
+      "allow": "Mahalliy sinxronizatsiyaga ruxsat berish",
+      "saving": "Lokal sessiya sinxronizatsiyasi saqlanmoqda…",
+      "saved": "Sozlama saqlandi.",
+      "saveError": "Mahalliy sessiya sinxronizatsiyasi saqlanmadi. {{message}}"
     }
   },
   "authErrors": {

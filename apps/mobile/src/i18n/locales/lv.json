@@ -3961,6 +3961,24 @@
       "permissionDenied": "Apakškomandas var pārvaldīt tikai organizācijas īpašnieks, administrators vai norēķinu pārvaldnieks.",
       "roleInChildTeam": "{{role}} apakškomandā",
       "title": "Apakškomandas"
+    },
+    "localSessionSync": {
+      "title": "Vietējo sesiju sinhronizācija",
+      "allowed": "Sinhronizācija atļauta",
+      "denied": "Sinhronizācija liegta",
+      "invalidStatus": "Nederīgs iestatījums",
+      "switchTitle": "Atļaut lokālo sesiju sinhronizāciju",
+      "offDescription": "Kad izslēgts, jaunas vietējās v2 sesijas un atjauninājumi no dalībnieku ierīcēm šai organizācijai netiks sinhronizēti uz Kilo Cloud. Iepriekš sinhronizētās sesijas tiek saglabātas.",
+      "propagation": "Sākotnējās ieviešanas laikā augšupielādes var turpināties, līdz sinhronizācijas pakalpojuma atjauninājums kļūst aktīvs. Pēc tam izmaiņas aktīvajiem klientiem tiek piemērotas līdz 5 minūtēm. Mitinātās Cloud Agent sesijas netiek skartas, un bērnu organizācijas šo iestatījumu pārvalda atsevišķi.",
+      "invalidTitle": "Saglabātais vietējo sesiju sinhronizācijas iestatījums ir nederīgs",
+      "invalidMessage": "Vietējo sesiju augšupielādes šai organizācijai neizdodas ar atkārtojamu kļūdu, līdz tiek saglabāts derīgs iestatījums. Izvēlieties politiku tālāk, lai to izlabotu.",
+      "invalidMessageTrialReadonly": "Vietējo sesiju augšupielādes šai organizācijai neizdodas ar atkārtojamu kļūdu, līdz tiek saglabāts derīgs iestatījums. Lai to izlabotu, nepieciešams aktīvs izmēģinājuma periods vai abonements.",
+      "trialReadonly": "Lai mainītu šo iestatījumu, nepieciešama aktīva izmēģinājuma versija vai abonements.",
+      "keepOff": "Saglabāt vietējo sinhronizāciju izslēgtu",
+      "allow": "Atļaut vietējo sinhronizāciju",
+      "saving": "Saglabā vietējo sesiju sinhronizāciju…",
+      "saved": "Iestatījums saglabāts.",
+      "saveError": "Vietējo sesiju sinhronizācija netika saglabāta. {{message}}"
     }
   },
   "authErrors": {

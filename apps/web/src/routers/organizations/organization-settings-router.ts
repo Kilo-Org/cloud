@@ -1573,6 +1573,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
     }),
 
   updateLocalSessionSync: organizationAdminMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
     .input(
       OrganizationIdInputSchema.extend({ localSessionSync: OrganizationLocalSessionSyncSchema })
     )

@@ -3891,6 +3891,24 @@
       "permissionDenied": "Slegs 'n organisasie-eienaar, -administrateur of -faktureringsbestuurder kan kinderspanne bestuur.",
       "roleInChildTeam": "{{role}} in kinderspan",
       "title": "Kinderspanne"
+    },
+    "localSessionSync": {
+      "title": "Plaaslike sessie-sinchronisering",
+      "allowed": "Sinchronisering toegelaat",
+      "denied": "Sinchronisering geweier",
+      "invalidStatus": "Ongeldige instelling",
+      "switchTitle": "Laat sinchronisering van plaaslike sessies toe",
+      "offDescription": "Wanneer dit af is, sal nuwe plaaslike v2-sessies en opdaterings van lede se toestelle nie na Kilo Cloud vir hierdie organisasie sinchroniseer nie. Sessies wat voorheen gesinchroniseer is, word behou.",
+      "propagation": "Tydens die aanvanklike uitrol kan oplaai voortduur totdat die sinchroniseringsdiens-opdatering aktief is. Daarna kan veranderinge tot 5 minute neem om op aktiewe kliënte toe te pas. Gehuisde Cloud Agent-sessies word nie geraak nie, en kindorganisasies bestuur hierdie instelling afsonderlik.",
+      "invalidTitle": "Die gestoorde plaaslike sessie-sinchroniseringsinstelling is ongeldig",
+      "invalidMessage": "Plaaslike sessie-oplaaie vir hierdie organisasie misluk met 'n herprobeerbare fout totdat 'n geldige instelling gestoor word. Kies 'n beleid hieronder om dit te herstel.",
+      "invalidMessageTrialReadonly": "Plaaslike sessie-oplaaie vir hierdie organisasie misluk met 'n herprobeerbare fout totdat 'n geldige instelling gestoor word. 'n Aktiewe proefperiode of intekening is nodig om dit te herstel.",
+      "trialReadonly": "'n Aktiewe proeftydperk of subskripsie is nodig om hierdie instelling te verander.",
+      "keepOff": "Hou plaaslike sinchronisering af",
+      "allow": "Laat plaaslike sinchronisering toe",
+      "saving": "Plaaslike sessie-sinchronisering word gestoor…",
+      "saved": "Instelling gestoor.",
+      "saveError": "Plaaslike sessie-sinchronisering is nie gestoor nie. {{message}}"
     }
   },
   "authErrors": {

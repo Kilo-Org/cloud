@@ -3820,6 +3820,24 @@
       "permissionDenied": "只有組織擁有者、管理員或帳單管理員可以管理子團隊。",
       "roleInChildTeam": "子團隊中的{{role}}",
       "title": "子團隊"
+    },
+    "localSessionSync": {
+      "title": "本機工作階段同步",
+      "allowed": "允許同步",
+      "denied": "拒絕同步",
+      "invalidStatus": "設定無效",
+      "switchTitle": "允許同步本機工作階段",
+      "offDescription": "關閉時，此組織的新本機 v2 工作階段與成員裝置的更新將不會同步至 Kilo Cloud。先前已同步的工作階段會保留。",
+      "propagation": "在初始推出期間，上傳可持續進行，直到同步服務更新上線。之後，變更最多需要 5 分鐘才會套用至作用中的用戶端。託管的 Cloud Agent 工作階段不受影響，子組織會個別管理此設定。",
+      "invalidTitle": "儲存的本機工作階段同步設定無效",
+      "invalidMessage": "在儲存有效設定之前，此組織的本機工作階段上傳會因可重試的錯誤而失敗。請在下方選擇原則以進行修復。",
+      "invalidMessageTrialReadonly": "在儲存有效設定之前，此組織的本機工作階段上傳會因可重試的錯誤而失敗。需要有效的試用或訂閱才能修復。",
+      "trialReadonly": "需要有效的試用或訂閱才能變更此設定。",
+      "keepOff": "保持本機同步關閉",
+      "allow": "允許本機同步",
+      "saving": "正在儲存本機工作階段同步…",
+      "saved": "設定已儲存。",
+      "saveError": "本機工作階段同步未儲存。{{message}}"
     }
   },
   "feedback": {

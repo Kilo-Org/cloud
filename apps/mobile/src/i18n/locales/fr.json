@@ -3953,6 +3953,24 @@
       "permissionDenied": "Seuls un propriétaire, un administrateur ou un responsable de la facturation d'une organisation peuvent gérer les équipes enfants.",
       "roleInChildTeam": "{{role}} dans l'équipe enfant",
       "title": "Équipes enfants"
+    },
+    "localSessionSync": {
+      "title": "Synchronisation des sessions locales",
+      "allowed": "Synchronisation autorisée",
+      "denied": "Synchronisation refusée",
+      "invalidStatus": "Paramètre non valide",
+      "switchTitle": "Autoriser la synchronisation des sessions locales",
+      "offDescription": "Lorsque cette option est désactivée, les nouvelles sessions locales v2 et les mises à jour provenant des appareils des membres ne sont pas synchronisées avec Kilo Cloud pour cette organisation. Les sessions déjà synchronisées sont conservées.",
+      "propagation": "Lors du déploiement initial, les envois peuvent se poursuivre jusqu'à ce que la mise à jour du service de synchronisation soit active. Ensuite, les modifications prennent jusqu'à 5 minutes pour s'appliquer aux clients actifs. Les sessions Hosted Cloud Agent ne sont pas concernées, et les organisations enfants gèrent ce paramètre séparément.",
+      "invalidTitle": "Le paramètre enregistré de synchronisation des sessions locales n'est pas valide",
+      "invalidMessage": "Les envois de sessions locales pour cette organisation échouent avec une erreur réessayable jusqu'à ce qu'un paramètre valide soit enregistré. Choisissez une politique ci-dessous pour le corriger.",
+      "invalidMessageTrialReadonly": "Les envois de sessions locales pour cette organisation échouent avec une erreur réessayable jusqu'à ce qu'un paramètre valide soit enregistré. Un essai ou un abonnement actif est requis pour le corriger.",
+      "trialReadonly": "Un essai ou un abonnement actif est requis pour modifier ce paramètre.",
+      "keepOff": "Maintenir la synchronisation locale désactivée",
+      "allow": "Autoriser la synchronisation locale",
+      "saving": "Enregistrement de la synchronisation de session locale…",
+      "saved": "Paramètre enregistré.",
+      "saveError": "La synchronisation des sessions locales n'a pas été enregistrée. {{message}}"
     }
   },
   "feedback": {

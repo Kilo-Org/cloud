@@ -3891,6 +3891,24 @@
       "permissionDenied": "Ni mmiliki, msimamizi, au msimamizi wa bili wa shirika pekee anayeweza kusimamia timu ndogo.",
       "roleInChildTeam": "{{role}} katika timu ndogo",
       "title": "Timu ndogo"
+    },
+    "localSessionSync": {
+      "title": "Usawazishaji wa vipindi vya ndani",
+      "allowed": "Usawazishaji umeruhusiwa",
+      "denied": "Usawazishaji umekataliwa",
+      "invalidStatus": "Mpangilio si sahihi",
+      "switchTitle": "Ruhusu kusawazisha vikao vya ndani",
+      "offDescription": "Ikiwa imezimwa, vipindi vipya vya ndani vya v2 na masasisho kutoka kwa vifaa vya wanachama havitasawazishwa kwenye Kilo Cloud kwa shirika hili. Vipindi vilivyosawazishwa hapo awali vinahifadhiwa.",
+      "propagation": "Wakati wa utoleaji wa awali, upakiaji unaweza kuendelea hadi sasisho la huduma ya usawazishaji liwe hai. Baada ya hapo, mabadiliko huchukua hadi dakika 5 kutumika kwa wateja hai. Vipindi vya Wakala wa Cloud vinavyohifadhiwa havitaathiriwa, na mashirika watoto husimamia mpangilio huu kivyake.",
+      "invalidTitle": "Mpangilio wa usawazishaji wa vipindi vya ndani uliohifadhiwa si sahihi",
+      "invalidMessage": "Upakiaji wa vipindi vya ndani kwa shirika hili unashindikana kwa hitilafu inayoweza kujaribiwa tena hadi mpangilio sahihi uhifadhiwe. Chagua sera hapa chini ili kuirekebisha.",
+      "invalidMessageTrialReadonly": "Upakiaji wa vipindi vya ndani kwa shirika hili unashindikana kwa hitilafu inayoweza kujaribiwa tena hadi mpangilio sahihi uhifadhiwe. Jaribio au usajili unaoendelea unahitajika ili kuirekebisha.",
+      "trialReadonly": "Jaribio au usajili amilifu unahitajika kubadilisha mpangilio huu.",
+      "keepOff": "Weka usawazishaji wa ndani umezimwa",
+      "allow": "Ruhusu usawazishaji wa ndani",
+      "saving": "Inahifadhi usawazishaji wa vipindi vya ndani…",
+      "saved": "Mpangilio umehifadhiwa.",
+      "saveError": "Usawazishaji wa vipindi vya ndani haukuhifadhiwa. {{message}}"
     }
   },
   "authErrors": {

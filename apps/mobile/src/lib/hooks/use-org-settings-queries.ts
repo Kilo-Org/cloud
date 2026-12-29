@@ -1,14 +1,27 @@
+import { type OrganizationLocalSessionSyncPolicy } from '@kilocode/app-shared/organizations';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { toast } from 'sonner-native';
 
 import { orgAuditLogQueryKey } from '@/lib/hooks/use-org-billing-queries';
+import { type OrgWithMembers } from '@/lib/hooks/use-organization-queries';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { organizationErrorMessage } from '@/lib/server-error-copy';
 import { useTRPC } from '@/lib/trpc';
 
 type RouterOutputs = inferRouterOutputs<MobileRouter>;
+
+/**
+ * Applies a saved local session sync policy to a cached organization while
+ * preserving the caller-role variant of `OrgWithMembers`.
+ */
+function withLocalSessionSync<T extends OrgWithMembers>(
+  organization: T,
+  localSessionSync: OrganizationLocalSessionSyncPolicy
+): T {
+  return { ...organization, settings: { ...organization.settings, localSessionSync } };
+}
 
 /**
  * One organization's AI guardrail configuration and the save that replaces it.
@@ -159,6 +172,33 @@ export function useSaveOrgGatewaySettings(organizationId: string | null, canMana
           });
           await reconcileFirstPage(queryClient, orgAuditLogQueryKey(organizationId));
         }
+      },
+      onError: error => {
+        toast.error(organizationErrorMessage(error, canManageBilling, 'absent'));
+      },
+    })
+  );
+}
+
+export function useUpdateOrgLocalSessionSync(
+  organizationId: string | null,
+  canManageBilling = false
+) {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  return useMutation(
+    trpc.organizations.settings.updateLocalSessionSync.mutationOptions({
+      networkMode: 'always',
+      onSuccess: async ({ localSessionSync }) => {
+        if (organizationId == null) {
+          return;
+        }
+        const key = trpc.organizations.withMembers.queryKey({ organizationId });
+        queryClient.setQueryData<OrgWithMembers>(key, old =>
+          old === undefined ? old : withLocalSessionSync(old, localSessionSync)
+        );
+        await queryClient.invalidateQueries({ queryKey: key });
+        await reconcileFirstPage(queryClient, orgAuditLogQueryKey(organizationId));
       },
       onError: error => {
         toast.error(organizationErrorMessage(error, canManageBilling, 'absent'));

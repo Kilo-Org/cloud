@@ -3891,6 +3891,24 @@
       "permissionDenied": "Ang may-ari, admin o tagapamahala ng pagsingil lang ng organisasyon ang puwedeng pamahalaan ang mga child team.",
       "roleInChildTeam": "{{role}} sa child team",
       "title": "Mga child team"
+    },
+    "localSessionSync": {
+      "title": "Pag-sync ng lokal na session",
+      "allowed": "Pinapayagan ang pag-sync",
+      "denied": "Hindi pinapayagan ang pag-sync",
+      "invalidStatus": "Hindi wastong setting",
+      "switchTitle": "Payagan ang pag-sync ng mga lokal na session",
+      "offDescription": "Kapag naka-off, hindi mag-sync sa Kilo Cloud para sa organisasyong ito ang mga bagong lokal na v2 session at mga update mula sa mga device ng mga miyembro. Mananatili ang mga dating na-sync na session.",
+      "propagation": "Sa unang rollout, maaaring magpatuloy ang mga upload hanggang maging live ang update sa serbisyo ng pag-sync. Pagkatapos nito, umaabot nang hanggang 5 minuto bago ma-apply ang mga pagbabago para sa mga aktibong client. Hindi apektado ang mga session ng Hosted Cloud Agent, at hiwalay na pinamamahalaan ng mga child organization ang setting na ito.",
+      "invalidTitle": "Hindi wasto ang nakaimbak na setting ng pag-sync ng lokal na session",
+      "invalidMessage": "Nabibigo ang mga upload ng lokal na session para sa organisasyong ito dahil sa isang error na maaaring subukang muli hanggang sa ma-save ang isang wastong setting. Pumili ng patakaran sa ibaba para ayusin ito.",
+      "invalidMessageTrialReadonly": "Nabibigo ang mga upload ng lokal na session para sa organisasyong ito dahil sa isang error na maaaring subukang muli hanggang sa ma-save ang isang wastong setting. Kinakailangan ang aktibong trial o subscription para ayusin ito.",
+      "trialReadonly": "Kailangan ng aktibong trial o subscription para baguhin ang setting na ito.",
+      "keepOff": "Panatilihing naka-off ang lokal na pag-sync",
+      "allow": "Payagan ang lokal na pag-sync",
+      "saving": "Sine-save ang sync ng lokal na session…",
+      "saved": "Na-save ang setting.",
+      "saveError": "Hindi na-save ang pag-sync ng lokal na session. {{message}}"
     }
   },
   "authErrors": {

@@ -3883,6 +3883,24 @@
       "permissionDenied": "Alt ekipleri yalnızca bir kuruluş sahibi, yöneticisi veya faturalandırma yöneticisi yönetebilir.",
       "roleInChildTeam": "Alt ekipte {{role}}",
       "title": "Alt ekipler"
+    },
+    "localSessionSync": {
+      "title": "Yerel oturum senkronizasyonu",
+      "allowed": "Eşitlemeye izin verildi",
+      "denied": "Eşitleme reddedildi",
+      "invalidStatus": "Geçersiz ayar",
+      "switchTitle": "Yerel oturumların eşitlenmesine izin ver",
+      "offDescription": "Kapalı olduğunda, üyelerin cihazlarından gelen yeni yerel v2 oturumları ve güncellemeler bu kuruluş için Kilo Cloud'a senkronize edilmez. Daha önce senkronize edilen oturumlar korunur.",
+      "propagation": "İlk kullanıma sunum sırasında, senkronizasyon hizmeti güncellemesi yayına alınana kadar yüklemeler devam edebilir. Sonrasında değişikliklerin etkin istemcilere uygulanması 5 dakikaya kadar sürebilir. Barındırılan Cloud Agent oturumları etkilenmez ve alt kuruluşlar bu ayarı ayrı olarak yönetir.",
+      "invalidTitle": "Kayıtlı yerel oturum senkronizasyonu ayarı geçersiz",
+      "invalidMessage": "Bu kuruluş için yerel oturum yüklemeleri, geçerli bir ayar kaydedilene kadar yeniden denenebilir bir hatayla başarısız oluyor. Onarmak için aşağıdan bir politika seçin.",
+      "invalidMessageTrialReadonly": "Bu kuruluş için yerel oturum yüklemeleri, geçerli bir ayar kaydedilene kadar yeniden denenebilir bir hatayla başarısız oluyor. Onarmak için etkin bir deneme veya abonelik gerekir.",
+      "trialReadonly": "Bu ayarı değiştirmek için etkin bir deneme veya abonelik gerekir.",
+      "keepOff": "Yerel senkronizasyonu kapalı tut",
+      "allow": "Yerel senkronizasyona izin ver",
+      "saving": "Yerel oturum eşitlemesi kaydediliyor…",
+      "saved": "Ayar kaydedildi.",
+      "saveError": "Yerel oturum senkronizasyonu kaydedilmedi. {{message}}"
     }
   },
   "feedback": {

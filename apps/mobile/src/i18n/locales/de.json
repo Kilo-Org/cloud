@@ -3883,6 +3883,24 @@
       "permissionDenied": "Nur Inhaber, Admins oder Abrechnungsmanager einer Organisation können Unterteams verwalten.",
       "roleInChildTeam": "{{role}} im Unterteam",
       "title": "Unterteams"
+    },
+    "localSessionSync": {
+      "title": "Lokale Sitzungssynchronisierung",
+      "allowed": "Synchronisierung erlaubt",
+      "denied": "Synchronisierung verweigert",
+      "invalidStatus": "Ungültige Einstellung",
+      "switchTitle": "Synchronisierung lokaler Sitzungen zulassen",
+      "offDescription": "Wenn deaktiviert, werden neue lokale v2-Sitzungen und Aktualisierungen von Geräten der Mitglieder für diese Organisation nicht mit Kilo Cloud synchronisiert. Bereits synchronisierte Sitzungen bleiben erhalten.",
+      "propagation": "Während der anfänglichen Einführung können Uploads weiterlaufen, bis das Update des Synchronisierungsdienstes live ist. Danach dauert es bis zu 5 Minuten, bis Änderungen für aktive Clients gelten. Gehostete Cloud-Agent-Sitzungen sind nicht betroffen, und untergeordnete Organisationen verwalten diese Einstellung separat.",
+      "invalidTitle": "Gespeicherte Einstellung zur lokalen Sitzungssynchronisierung ist ungültig",
+      "invalidMessage": "Lokale Sitzungs-Uploads für diese Organisation schlagen mit einem wiederholbaren Fehler fehl, bis eine gültige Einstellung gespeichert wird. Wähle unten eine Richtlinie aus, um dies zu beheben.",
+      "invalidMessageTrialReadonly": "Lokale Sitzungs-Uploads für diese Organisation schlagen mit einem wiederholbaren Fehler fehl, bis eine gültige Einstellung gespeichert wird. Eine aktive Testversion oder ein Abonnement ist erforderlich, um dies zu beheben.",
+      "trialReadonly": "Zum Ändern dieser Einstellung ist eine aktive Testversion oder ein Abonnement erforderlich.",
+      "keepOff": "Lokale Synchronisierung deaktiviert lassen",
+      "allow": "Lokale Synchronisierung erlauben",
+      "saving": "Lokale Sitzungssynchronisierung wird gespeichert…",
+      "saved": "Einstellung gespeichert.",
+      "saveError": "Lokale Sitzungssynchronisierung wurde nicht gespeichert. {{message}}"
     }
   },
   "feedback": {

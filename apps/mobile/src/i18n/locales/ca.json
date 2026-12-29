@@ -3961,6 +3961,24 @@
       "permissionDenied": "Només un propietari, administrador o gestor de facturació d'una organització pot gestionar els equips filials.",
       "roleInChildTeam": "{{role}} a l'equip filial",
       "title": "Equips filials"
+    },
+    "localSessionSync": {
+      "title": "Sincronització de sessions locals",
+      "allowed": "Sincronització permesa",
+      "denied": "Sincronització denegada",
+      "invalidStatus": "Configuració no vàlida",
+      "switchTitle": "Permet la sincronització de les sessions locals",
+      "offDescription": "Quan està desactivat, les noves sessions locals v2 i les actualitzacions dels dispositius dels membres no es sincronitzaran amb Kilo Cloud per a aquesta organització. Les sessions sincronitzades anteriorment es conserven.",
+      "propagation": "Durant el desplegament inicial, les pujades poden continuar fins que l'actualització del servei de sincronització estigui activa. Després, els canvis triguen fins a 5 minuts a aplicar-se als clients actius. Les sessions allotjades de Cloud Agent no es veuen afectades, i les organitzacions filles gestionen aquesta configuració per separat.",
+      "invalidTitle": "La configuració desada de sincronització de sessions locals no és vàlida",
+      "invalidMessage": "Les pujades de sessions locals d'aquesta organització estan fallant amb un error reintentable fins que es desi una configuració vàlida. Trieu una política a continuació per reparar-ho.",
+      "invalidMessageTrialReadonly": "Les pujades de sessions locals d'aquesta organització estan fallant amb un error reintentable fins que es desi una configuració vàlida. Cal una prova o subscripció activa per reparar-ho.",
+      "trialReadonly": "Cal una prova o subscripció activa per canviar aquesta configuració.",
+      "keepOff": "Mantenir la sincronització local desactivada",
+      "allow": "Permetre la sincronització local",
+      "saving": "S'està desant la sincronització de sessions locals…",
+      "saved": "Configuració desada.",
+      "saveError": "No s'ha desat la sincronització de sessions locals. {{message}}"
     }
   },
   "authErrors": {

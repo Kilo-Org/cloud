@@ -428,6 +428,13 @@ export function redirectSystemPath({
     const patFixture = /(?:^|\/)dev\/personal-access-tokens-fixture\/?(?:[?#].*)?$/.test(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (patFixture) return '/(auth)/personal-access-tokens-fixture';
+    const localSessionSyncFixture =
+      /(?:^|\/)dev\/local-session-sync-fixture\/(allowed|denied|unreadable|trial-readonly|loading|error)\/?$/.exec(
+        path
+      );
+    if (localSessionSyncFixture) {
+      return `/(auth)/local-session-sync-fixture?state=${localSessionSyncFixture[1]}`;
+    }
     const memberChildOrgsFixture =
       /(?:^|\/)dev\/member-child-orgs-fixture\/(happy|empty|loading|error)\/?$/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget

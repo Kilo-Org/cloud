@@ -3891,6 +3891,24 @@
       "permissionDenied": "Endast en ägare, administratör eller faktureringsansvarig i en organisation kan hantera barnteam.",
       "roleInChildTeam": "{{role}} i barnteam",
       "title": "Barnteam"
+    },
+    "localSessionSync": {
+      "title": "Lokal sessionssynkronisering",
+      "allowed": "Synkronisering tillåten",
+      "denied": "Synkronisering nekad",
+      "invalidStatus": "Ogiltig inställning",
+      "switchTitle": "Tillåt synkronisering av lokala sessioner",
+      "offDescription": "När den är avstängd synkroniseras inte nya lokala v2-sessioner och uppdateringar från medlemmarnas enheter till Kilo Cloud för den här organisationen. Tidigare synkroniserade sessioner behålls.",
+      "propagation": "Under den inledande utrullningen kan uppladdningar fortsätta tills uppdateringen av synkroniseringstjänsten är aktiv. Därefter kan det ta upp till 5 minuter innan ändringar tillämpas för aktiva klienter. Värdbaserade Cloud Agent-sessioner påverkas inte, och underorganisationer hanterar den här inställningen separat.",
+      "invalidTitle": "Den sparade inställningen för lokal sessionssynkronisering är ogiltig",
+      "invalidMessage": "Uppladdningar av lokala sessioner för den här organisationen misslyckas med ett återförsöksbart fel tills en giltig inställning har sparats. Välj en policy nedan för att åtgärda det.",
+      "invalidMessageTrialReadonly": "Uppladdningar av lokala sessioner för den här organisationen misslyckas med ett återförsöksbart fel tills en giltig inställning har sparats. En aktiv provperiod eller prenumeration krävs för att åtgärda det.",
+      "trialReadonly": "En aktiv provperiod eller prenumeration krävs för att ändra den här inställningen.",
+      "keepOff": "Behåll lokal synkronisering avstängd",
+      "allow": "Tillåt lokal synkronisering",
+      "saving": "Sparar lokal sessionssynkronisering…",
+      "saved": "Inställningen sparad.",
+      "saveError": "Lokal sessionssynkronisering sparades inte. {{message}}"
     }
   },
   "authErrors": {

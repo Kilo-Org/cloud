@@ -3891,6 +3891,24 @@
       "permissionDenied": "Só un propietario, administrador ou xestor de facturación dunha organización pode xestionar equipos fillos.",
       "roleInChildTeam": "{{role}} no equipo fillo",
       "title": "Equipos fillos"
+    },
+    "localSessionSync": {
+      "title": "Sincronización de sesións locais",
+      "allowed": "Sincronización permitida",
+      "denied": "Sincronización denegada",
+      "invalidStatus": "Configuración non válida",
+      "switchTitle": "Permitir a sincronización de sesións locais",
+      "offDescription": "Cando está desactivado, as novas sesións locais v2 e as actualizacións dos dispositivos dos membros non se sincronizarán con Kilo Cloud para esta organización. As sesións sincronizadas anteriormente consérvanse.",
+      "propagation": "Durante o despregamento inicial, as subidas poden continuar ata que a actualización do servizo de sincronización estea en funcionamento. Despois diso, os cambios poden tardar ata 5 minutos en aplicarse nos clientes activos. As sesións do Cloud Agent aloxadas non se ven afectadas, e as organizacións fillas xestionan esta configuración por separado.",
+      "invalidTitle": "A configuración almacenada de sincronización de sesións locais non é válida",
+      "invalidMessage": "As subidas de sesións locais para esta organización están a fallar cun erro reintentable ata que se garde unha configuración válida. Escolle unha política a continuación para reparala.",
+      "invalidMessageTrialReadonly": "As subidas de sesións locais para esta organización están a fallar cun erro reintentable ata que se garde unha configuración válida. É necesario un período de proba ou unha subscrición activa para reparala.",
+      "trialReadonly": "Requírese unha proba ou subscrición activa para cambiar esta configuración.",
+      "keepOff": "Manter a sincronización local desactivada",
+      "allow": "Permitir a sincronización local",
+      "saving": "Gardando a sincronización da sesión local…",
+      "saved": "Configuración gardada.",
+      "saveError": "A sincronización de sesións locais non se gardou. {{message}}"
     }
   },
   "authErrors": {

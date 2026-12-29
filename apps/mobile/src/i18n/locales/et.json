@@ -3891,6 +3891,24 @@
       "permissionDenied": "Alammeeskondi saavad hallata ainult organisatsiooni omanik, administraator või arveldushaldur.",
       "roleInChildTeam": "{{role}} alammeeskonnas",
       "title": "Alammeeskonnad"
+    },
+    "localSessionSync": {
+      "title": "Kohaliku seansi sünkroonimine",
+      "allowed": "Sünkroonimine lubatud",
+      "denied": "Sünkroonimine keelatud",
+      "invalidStatus": "Vigane seade",
+      "switchTitle": "Luba kohalike sessioonide sünkroonimine",
+      "offDescription": "Kui see on välja lülitatud, ei sünkroonita selle organisatsiooni puhul uusi kohalikke v2 seansse ega liikmete seadmetest tulevaid värskendusi Kilo Cloudi. Varem sünkroonitud seansid säilitatakse.",
+      "propagation": "Esialgse kasutuselevõtu ajal võivad üleslaadimised jätkuda, kuni sünkroonimisteenuse värskendus on aktiivne. Pärast seda võib muudatuste rakendumine aktiivsetes klientides võtta kuni 5 minutit. Majutatud Cloud Agenti seansid ei ole mõjutatud ning tütarorganisatsioonid haldavad seda seadet eraldi.",
+      "invalidTitle": "Salvestatud kohaliku seansi sünkroonimise seade on vigane",
+      "invalidMessage": "Selle organisatsiooni kohalike seansside üleslaadimised nurjuvad korratava veaga, kuni salvestatakse kehtiv seade. Valige parandamiseks allpool olev poliitika.",
+      "invalidMessageTrialReadonly": "Selle organisatsiooni kohalike seansside üleslaadimised nurjuvad korratava veaga, kuni salvestatakse kehtiv seade. Selle parandamiseks on vaja aktiivset prooviperioodi või tellimust.",
+      "trialReadonly": "Selle seade muutmiseks on vaja aktiivset prooviperioodi või tellimust.",
+      "keepOff": "Jäta kohalik sünkroonimine välja lülitatuks",
+      "allow": "Luba kohalik sünkroonimine",
+      "saving": "Kohaliku seansi sünkroonimise salvestamine…",
+      "saved": "Seade salvestatud.",
+      "saveError": "Kohaliku seansi sünkroonimist ei salvestatud. {{message}}"
     }
   },
   "authErrors": {

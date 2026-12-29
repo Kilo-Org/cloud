@@ -1,5 +1,11 @@
 import { Fragment, type ReactNode } from 'react';
-import { type AccessibilityState, Pressable, View } from 'react-native';
+import {
+  type AccessibilityState,
+  Pressable,
+  type StyleProp,
+  View,
+  type ViewStyle,
+} from 'react-native';
 
 import { RowCheck } from '@/components/ui/row-check';
 import { RowChevron } from '@/components/ui/row-chevron';
@@ -109,6 +115,7 @@ export type RowTrailingSpec =
       accessibilityState?: AccessibilityState;
       thumbColor?: string;
       trackColor?: Readonly<{ false: string; true: string }>;
+      switchStyle?: StyleProp<ViewStyle>;
     }>
   | Readonly<{ kind: 'value' } & RowValueSpec>
   | Readonly<{ kind: 'badge'; label: string }>
@@ -201,7 +208,14 @@ export function renderRowTrailing(trailing: RowTrailingSpec | undefined): ReactN
         trackColor: trailing.trackColor,
         style: SWITCH_BOX_STYLE,
       };
-      return <Switch {...props} />;
+      if (trailing.switchStyle === undefined) {
+        return <Switch {...props} />;
+      }
+      return (
+        <View style={trailing.switchStyle}>
+          <Switch {...props} />
+        </View>
+      );
     }
     case 'value': {
       const props = {

@@ -4023,6 +4023,24 @@
       "permissionDenied": "Somente proprietários, administradores ou gerentes de cobrança de uma organização podem gerenciar equipes filhas.",
       "roleInChildTeam": "{{role}} na equipe filha",
       "title": "Equipes filhas"
+    },
+    "localSessionSync": {
+      "title": "Sincronização de sessões locais",
+      "allowed": "Sincronização permitida",
+      "denied": "Sincronização negada",
+      "invalidStatus": "Configuração inválida",
+      "switchTitle": "Permitir sincronização de sessões locais",
+      "offDescription": "Quando desativado, novas sessões locais v2 e atualizações dos dispositivos dos membros não serão sincronizadas com o Kilo Cloud para esta organização. As sessões sincronizadas anteriormente serão mantidas.",
+      "propagation": "Durante a implementação inicial, os uploads podem continuar até que a atualização do serviço de sincronização esteja ativa. Depois disso, as alterações levam até 5 minutos para serem aplicadas aos clientes ativos. As sessões do Cloud Agent hospedadas não são afetadas, e as organizações filhas gerenciam esta configuração separadamente.",
+      "invalidTitle": "A configuração armazenada de sincronização de sessões locais é inválida",
+      "invalidMessage": "Os uploads de sessões locais para esta organização estão falhando com um erro que permite nova tentativa até que uma configuração válida seja salva. Escolha uma política abaixo para corrigir isso.",
+      "invalidMessageTrialReadonly": "Os uploads de sessões locais para esta organização estão falhando com um erro que permite nova tentativa até que uma configuração válida seja salva. É necessário ter uma avaliação ou assinatura ativa para corrigir isso.",
+      "trialReadonly": "É necessário um teste ativo ou uma assinatura para alterar esta configuração.",
+      "keepOff": "Manter a sincronização local desativada",
+      "allow": "Permitir sincronização local",
+      "saving": "Salvando a sincronização de sessões locais…",
+      "saved": "Configuração salva.",
+      "saveError": "A sincronização de sessões locais não foi salva. {{message}}"
     }
   },
   "feedback": {

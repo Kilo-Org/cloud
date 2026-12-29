@@ -3883,6 +3883,24 @@
       "permissionDenied": "Alleen een eigenaar, beheerder of factuurbeheerder van een organisatie kan subteams beheren.",
       "roleInChildTeam": "{{role}} in subteam",
       "title": "Subteams"
+    },
+    "localSessionSync": {
+      "title": "Lokale sessiesynchronisatie",
+      "allowed": "Synchronisatie toegestaan",
+      "denied": "Synchronisatie geweigerd",
+      "invalidStatus": "Ongeldige instelling",
+      "switchTitle": "Synchronisatie van lokale sessies toestaan",
+      "offDescription": "Als dit uit staat, worden nieuwe lokale v2-sessies en updates van apparaten van leden niet naar Kilo Cloud gesynchroniseerd voor deze organisatie. Eerder gesynchroniseerde sessies blijven behouden.",
+      "propagation": "Tijdens de eerste uitrol kunnen uploads doorgaan totdat de update van de synchronisatieservice live is. Daarna kan het tot 5 minuten duren voordat wijzigingen van toepassing zijn voor actieve clients. Gehoste Cloud Agent-sessies worden niet beïnvloed en suborganisaties beheren deze instelling afzonderlijk.",
+      "invalidTitle": "Opgeslagen instelling voor lokale sessiesynchronisatie is ongeldig",
+      "invalidMessage": "Lokale sessie-uploads voor deze organisatie mislukken met een fout die opnieuw kan worden geprobeerd totdat een geldige instelling is opgeslagen. Kies hieronder een beleid om dit te herstellen.",
+      "invalidMessageTrialReadonly": "Lokale sessie-uploads voor deze organisatie mislukken met een fout die opnieuw kan worden geprobeerd totdat een geldige instelling is opgeslagen. Een actieve proefperiode of abonnement is vereist om dit te herstellen.",
+      "trialReadonly": "Er is een actieve proefperiode of een actief abonnement nodig om deze instelling te wijzigen.",
+      "keepOff": "Lokale synchronisatie uit laten",
+      "allow": "Lokale synchronisatie toestaan",
+      "saving": "Lokale sessiesynchronisatie opslaan…",
+      "saved": "Instelling opgeslagen.",
+      "saveError": "Lokale sessiesynchronisatie is niet opgeslagen. {{message}}"
     }
   },
   "feedback": {

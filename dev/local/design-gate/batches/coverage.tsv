@@ -407,6 +407,8 @@ file	screen	source	platform	loading	empty	happy	retryable-error	non-retryable-er
 (auth)/language-picker.tsx	(auth)/language-picker	route	ios	n/a	n/a	none	n/a	n/a	n/a	n/a	none
 (auth)/legal/[document].tsx	(auth)/legal/[document]	route	android	none	n/a	T2-auth01b kiloapp:///(auth)/legal/privacy	none	note: none (legal-document-screen.tsx:100)	n/a	none	B:T2-auth01b
 (auth)/legal/[document].tsx	(auth)/legal/[document]	route	ios	none	n/a	T2-auth01b kiloapp:///(auth)/legal/privacy	none	note: none (legal-document-screen.tsx:100)	n/a	none	B:T2-auth01b
+(auth)/local-session-sync-fixture.tsx	(auth)/local-session-sync-fixture	dev-fixture	android	F:dev/local-session-sync-fixture/loading	n/a: no empty state	F:dev/local-session-sync-fixture/allowed ; F:dev/local-session-sync-fixture/denied ; F:dev/local-session-sync-fixture/unreadable ; F:dev/local-session-sync-fixture/trial-readonly	F:dev/local-session-sync-fixture/error	n/a: no terminal branch	n/a: no permission read	n/a	none
+(auth)/local-session-sync-fixture.tsx	(auth)/local-session-sync-fixture	dev-fixture	ios	F:dev/local-session-sync-fixture/loading	n/a: no empty state	F:dev/local-session-sync-fixture/allowed ; F:dev/local-session-sync-fixture/denied ; F:dev/local-session-sync-fixture/unreadable ; F:dev/local-session-sync-fixture/trial-readonly	F:dev/local-session-sync-fixture/error	n/a: no terminal branch	n/a: no permission read	n/a	none
 (auth)/login-fixture.tsx	(auth)/login-fixture	dev-fixture	android	none	none	none	none	none	none	none	none
 (auth)/login-fixture.tsx	(auth)/login-fixture	dev-fixture	ios	none	none	none	none	none	none	none	none
 (auth)/login.tsx	(auth)/login	route	android	none	n/a	T2-auth01b kiloapp:///(auth)/login	none	none	n/a	none	n/a

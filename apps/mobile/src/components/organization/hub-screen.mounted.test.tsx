@@ -49,7 +49,10 @@ const openAppShellHandoffMock = vi.hoisted(() => vi.fn());
 const kiloPassQuery = vi.hoisted(() => ({ enabled: [] as boolean[] }));
 const membersQuery = vi.hoisted(() => ({
   data: undefined as
-    | { parent_organization_id: string | null; settings: { minimum_balance?: number } }
+    | {
+        parent_organization_id: string | null;
+        settings: { minimum_balance?: number; localSessionSync?: unknown };
+      }
     | undefined,
   isLoading: false,
   isError: false,
@@ -201,6 +204,9 @@ vi.mock('@/components/organization/organization-boundary', () => ({
 }));
 
 vi.mock('@/components/rename-modal', () => ({ RenameModal: 'RenameModal' }));
+vi.mock('@/components/organization/local-session-sync-sheet', () => ({
+  LocalSessionSyncSheet: 'LocalSessionSyncSheet',
+}));
 
 // The header is not what this suite measures, but the rename control now lives
 // in its trailing slot, so the mock renders `headerRight` as its child instead
@@ -233,6 +239,7 @@ vi.mock('@/components/ui/directional-icons', () => ({
 vi.mock('@/components/ui/icons', () => ({
   Bell: 'Bell',
   Building2: 'Building2',
+  Cloud: 'Cloud',
   Cpu: 'Cpu',
   CreditCard: 'CreditCard',
   FileText: 'FileText',
@@ -1382,6 +1389,116 @@ describe('Organization hub settings rows on the app shell', () => {
       { label: title }
     );
     expect(openExternalUrlMock).not.toHaveBeenCalled();
+    unmount();
+  });
+});
+
+describe('Organization hub local session sync row', () => {
+  const localSessionSyncRow = (renderer: TestRenderer.ReactTestRenderer) =>
+    renderer.root.findAllByType('ConfigureRow').find(node => node.props.icon === 'Cloud');
+
+  it.each(['billing_manager', 'member'] as const)(
+    'hides the local session sync row from a %s',
+    async role => {
+      boundary.role = role;
+      const { renderer, unmount } = await renderHub();
+      expect(localSessionSyncRow(renderer)).toBeUndefined();
+      unmount();
+    }
+  );
+
+  it('shows the resolved status for owners and admins', async () => {
+    membersQuery.data = { parent_organization_id: null, settings: {} };
+    const defaulted = await renderHub();
+    expect(localSessionSyncRow(defaulted.renderer)?.props.subtitle).toBe(
+      i18n.t('organization.localSessionSync.allowed')
+    );
+    defaulted.unmount();
+
+    membersQuery.data = {
+      parent_organization_id: null,
+      settings: { localSessionSync: 'deny' },
+    };
+    boundary.role = 'admin';
+    const denied = await renderHub();
+    expect(localSessionSyncRow(denied.renderer)?.props.subtitle).toBe(
+      i18n.t('organization.localSessionSync.denied')
+    );
+    denied.unmount();
+
+    membersQuery.data = {
+      parent_organization_id: null,
+      settings: { localSessionSync: null },
+    };
+    const invalid = await renderHub();
+    expect(localSessionSyncRow(invalid.renderer)?.props.subtitle).toBe(
+      i18n.t('organization.localSessionSync.invalidStatus')
+    );
+    invalid.unmount();
+  });
+
+  it('reserves the subtitle while loading and retries when membership is unavailable', async () => {
+    membersQuery.data = undefined;
+    const loading = await renderHub();
+    const loadingRow = localSessionSyncRow(loading.renderer);
+    expect(loadingRow?.props.subtitle).toBeUndefined();
+    expect(loadingRow?.props.subtitlePlaceholder).toBeTruthy();
+    expect(loadingRow?.props.accessibilityLabel).toBe(
+      `${i18n.t('organization.localSessionSync.title')}. ${i18n.t('common.loading')}`
+    );
+    loading.unmount();
+
+    membersQuery.isError = true;
+    membersQuery.refetch.mockClear();
+    const failed = await renderHub();
+    const failedRow = localSessionSyncRow(failed.renderer);
+    if (failedRow === undefined) {
+      throw new Error('the hub rendered no local session sync row');
+    }
+    expect(failedRow.props.accessibilityLabel).toBe(
+      `${i18n.t('organization.localSessionSync.title')}. ${i18n.t('common.somethingWentWrong')}. ${i18n.t('common.retry')}`
+    );
+    act(() => {
+      (failedRow.props.onPress as () => void)();
+    });
+    expect(membersQuery.refetch).toHaveBeenCalledOnce();
+    expect(failed.renderer.root.findAllByType('LocalSessionSyncSheet')[0]?.props.visible).toBe(
+      false
+    );
+    failed.unmount();
+  });
+
+  it('opens the local session sync sheet from the row', async () => {
+    membersQuery.data = {
+      parent_organization_id: null,
+      settings: { localSessionSync: 'deny' },
+    };
+    boundary.isTrialExpiredForEnforcement = true;
+    const { renderer, unmount } = await renderHub();
+    const initialSheet = renderer.root.findAllByType('LocalSessionSyncSheet')[0];
+    if (initialSheet === undefined) {
+      throw new Error('Local session sync sheet did not mount');
+    }
+    expect(initialSheet.props.visible).toBe(false);
+    const row = localSessionSyncRow(renderer);
+    if (row === undefined) {
+      throw new Error('Local session sync row missing');
+    }
+    act(() => {
+      (row.props.onPress as () => void)();
+    });
+    const sheet = renderer.root.findAllByType('LocalSessionSyncSheet')[0];
+    if (sheet === undefined) {
+      throw new Error('Local session sync sheet did not open');
+    }
+    expect(sheet.props.visible).toBe(true);
+    expect(sheet.props.organizationId).toBe('org-1');
+    expect(sheet.props.canManageBilling).toBe(true);
+    expect(sheet.props.isTrialReadOnly).toBe(true);
+    act(() => {
+      (sheet.props.onClose as () => void)();
+    });
+    expect(renderer.root.findAllByType('LocalSessionSyncSheet')[0]?.props.visible).toBe(false);
     unmount();
   });
 });

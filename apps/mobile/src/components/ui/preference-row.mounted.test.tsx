@@ -11,6 +11,7 @@ import { contrastRatio } from '@/test/wcag-contrast.test-helpers';
 import { PreferenceRow } from './preference-row';
 
 const schemeState = vi.hoisted(() => ({ current: 'light' as 'light' | 'dark' }));
+const rtlState = vi.hoisted(() => ({ isRTL: false }));
 // The shared switch paints its own muted pair on Android only: iOS fades a
 // disabled `UISwitch` itself, so the row's light override yields on both.
 const platformState = vi.hoisted(() => ({ os: 'ios' as 'ios' | 'android' }));
@@ -22,7 +23,11 @@ vi.mock('react-native', () => ({
     },
   },
   ActivityIndicator: 'ActivityIndicator',
-  I18nManager: { isRTL: false },
+  I18nManager: {
+    get isRTL() {
+      return rtlState.isRTL;
+    },
+  },
   Pressable: 'Pressable',
   Switch: 'Switch',
   Text: 'Text',
@@ -71,6 +76,7 @@ function renderRow(props: {
   note?: string;
   accessibilityLabel?: string;
   inactiveSubtitle?: string;
+  mirrorSwitchInRtl?: boolean;
   testID?: string;
 }) {
   act(() => {
@@ -98,6 +104,7 @@ afterEach(() => {
   renderer = undefined;
   schemeState.current = 'light';
   platformState.os = 'ios';
+  rtlState.isRTL = false;
 });
 
 describe('PreferenceRow', () => {
@@ -108,6 +115,32 @@ describe('PreferenceRow', () => {
 
     expect(classes).toEqual(expect.arrayContaining(['min-h-[48px]', 'px-4', 'py-3']));
     expect(classes.some(name => name.startsWith('rounded-') || name.startsWith('bg-'))).toBe(false);
+  });
+
+  it('mirrors the Android switch in RTL when requested', () => {
+    platformState.os = 'android';
+    rtlState.isRTL = true;
+    const root = renderRow({
+      value: true,
+      mirrorSwitchInRtl: true,
+      onValueChange: () => undefined,
+    });
+    const toggle = root.find(node => Object.is(node.type, 'Switch'));
+    const mirror = toggle.parent;
+    const mirroredBox = root.findAll(
+      node =>
+        Object.is(node.type, 'View') &&
+        typeof node.props.style === 'object' &&
+        node.props.style !== null &&
+        'transform' in node.props.style
+    )[0];
+
+    expect(mirror).toBeDefined();
+    expect(mirroredBox?.props.style).toEqual({ transform: [{ scaleX: -1 }] });
+    expect(toggle.props.style).toEqual([
+      expect.objectContaining({ minHeight: 44, minWidth: 44 }),
+      expect.objectContaining({ marginVertical: expect.any(Number) }),
+    ]);
   });
 
   it('moves the switch when the title is pressed, so a tap on the label is a tap on the control', () => {

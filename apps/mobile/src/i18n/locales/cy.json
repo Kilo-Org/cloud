@@ -4171,6 +4171,24 @@
       "permissionDenied": "Dim ond perchennog, gweinyddwr neu reolwr bilio sefydliad all reoli timau plant.",
       "roleInChildTeam": "{{role}} mewn tîm plant",
       "title": "Timau plant"
+    },
+    "localSessionSync": {
+      "title": "Cysoni sesiynau lleol",
+      "allowed": "Caniateir cysoni",
+      "denied": "Gwrthodwyd cysoni",
+      "invalidStatus": "Gosodiad annilys",
+      "switchTitle": "Caniatáu cysoni sesiynau lleol",
+      "offDescription": "Pan fydd wedi'i ddiffodd, ni fydd sesiynau v2 lleol newydd a diweddariadau o ddyfeisiau aelodau yn cysoni â Kilo Cloud ar gyfer y sefydliad hwn. Cedwir sesiynau a gafodd eu cysoni o'r blaen.",
+      "propagation": "Yn ystod y cyflwyniad cychwynnol, gall uwchlwythiadau barhau nes bod diweddariad y gwasanaeth cysoni yn fyw. Ar ôl hynny, gall newidiadau gymryd hyd at 5 munud i ddod i rym ar gyfer cleientiaid gweithredol. Nid yw sesiynau Cloud Agent a gynhelir yn cael eu heffeithio, ac mae sefydliadau plant yn rheoli'r gosodiad hwn ar wahân.",
+      "invalidTitle": "Mae'r gosodiad cysoni sesiynau lleol a storiwyd yn annilys",
+      "invalidMessage": "Mae uwchlwythiadau sesiynau lleol ar gyfer y sefydliad hwn yn methu â gwall y gellir ei ailgeisio nes bod gosodiad dilys yn cael ei arbed. Dewiswch bolisi isod i'w atgyweirio.",
+      "invalidMessageTrialReadonly": "Mae uwchlwythiadau sesiynau lleol ar gyfer y sefydliad hwn yn methu â gwall y gellir ei ailgeisio nes bod gosodiad dilys yn cael ei arbed. Mae angen treial neu danysgrifiad gweithredol i'w atgyweirio.",
+      "trialReadonly": "Mae angen treial neu danysgrifiad gweithredol i newid y gosodiad hwn.",
+      "keepOff": "Cadw cysoni lleol i ffwrdd",
+      "allow": "Caniatáu cysoni lleol",
+      "saving": "Yn arbed cysoni sesiynau lleol…",
+      "saved": "Gosodiad wedi'i arbed.",
+      "saveError": "Ni arbedwyd cysoni sesiynau lleol. {{message}}"
     }
   },
   "authErrors": {

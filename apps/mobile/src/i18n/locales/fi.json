@@ -3891,6 +3891,24 @@
       "permissionDenied": "Vain organisaation omistaja, ylläpitäjä tai laskutusvastaava voi hallita alatiimejä.",
       "roleInChildTeam": "{{role}} alatiimissä",
       "title": "Alatiimit"
+    },
+    "localSessionSync": {
+      "title": "Paikallisten istuntojen synkronointi",
+      "allowed": "Synkronointi sallittu",
+      "denied": "Synkronointi estetty",
+      "invalidStatus": "Virheellinen asetus",
+      "switchTitle": "Salli paikallisten istuntojen synkronointi",
+      "offDescription": "Kun tämä on pois päältä, uudet paikalliset v2-istunnot ja jäsenten laitteilta tulevat päivitykset eivät synkronoidu Kilo Cloudiin tässä organisaatiossa. Aiemmin synkronoidut istunnot säilytetään.",
+      "propagation": "Alkuvaiheen käyttöönoton aikana lataukset voivat jatkua, kunnes synkronointipalvelun päivitys on käytössä. Sen jälkeen muutosten käyttöönotto aktiivisilla asiakkailla voi kestää enintään 5 minuuttia. Hosted Cloud Agent -istuntoihin tämä ei vaikuta, ja aliorganisaatiot hallinnoivat tätä asetusta erikseen.",
+      "invalidTitle": "Tallennettu paikallisten istuntojen synkronointiasetus on virheellinen",
+      "invalidMessage": "Tämän organisaation paikallisten istuntojen lataukset epäonnistuvat uudelleen yritettävän virheen vuoksi, kunnes kelvollinen asetus tallennetaan. Valitse alla oleva käytäntö korjataksesi asian.",
+      "invalidMessageTrialReadonly": "Tämän organisaation paikallisten istuntojen lataukset epäonnistuvat uudelleen yritettävän virheen vuoksi, kunnes kelvollinen asetus tallennetaan. Asetuksen korjaamiseen tarvitaan aktiivinen kokeilujakso tai tilaus.",
+      "trialReadonly": "Tämän asetuksen muuttaminen edellyttää aktiivista kokeilujaksoa tai tilausta.",
+      "keepOff": "Pidä paikallinen synkronointi pois päältä",
+      "allow": "Salli paikallinen synkronointi",
+      "saving": "Tallennetaan paikallisten istuntojen synkronointia…",
+      "saved": "Asetus tallennettu.",
+      "saveError": "Paikallisten istuntojen synkronointia ei tallennettu. {{message}}"
     }
   },
   "authErrors": {

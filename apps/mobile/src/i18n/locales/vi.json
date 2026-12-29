@@ -3883,6 +3883,24 @@
       "permissionDenied": "Chỉ chủ sở hữu tổ chức, quản trị viên hoặc người quản lý thanh toán mới có thể quản lý nhóm con.",
       "roleInChildTeam": "{{role}} trong nhóm con",
       "title": "Nhóm con"
+    },
+    "localSessionSync": {
+      "title": "Đồng bộ phiên cục bộ",
+      "allowed": "Cho phép đồng bộ",
+      "denied": "Từ chối đồng bộ",
+      "invalidStatus": "Cài đặt không hợp lệ",
+      "switchTitle": "Cho phép đồng bộ hóa phiên cục bộ",
+      "offDescription": "Khi tắt, các phiên v2 cục bộ mới và cập nhật từ thiết bị của thành viên sẽ không được đồng bộ lên Kilo Cloud cho tổ chức này. Các phiên đã đồng bộ trước đó vẫn được giữ lại.",
+      "propagation": "Trong đợt triển khai ban đầu, các tệp tải lên có thể tiếp tục cho đến khi bản cập nhật dịch vụ đồng bộ hoạt động. Sau đó, các thay đổi có thể mất tới 5 phút để áp dụng cho các ứng dụng khách đang hoạt động. Các phiên Cloud Agent được lưu trữ không bị ảnh hưởng và các tổ chức con quản lý cài đặt này riêng.",
+      "invalidTitle": "Cài đặt đồng bộ phiên cục bộ đã lưu không hợp lệ",
+      "invalidMessage": "Việc tải lên phiên cục bộ cho tổ chức này đang thất bại với lỗi có thể thử lại cho đến khi một cài đặt hợp lệ được lưu. Chọn chính sách bên dưới để khắc phục.",
+      "invalidMessageTrialReadonly": "Việc tải lên phiên cục bộ cho tổ chức này đang thất bại với lỗi có thể thử lại cho đến khi một cài đặt hợp lệ được lưu. Cần có bản dùng thử hoặc gói đăng ký đang hoạt động để khắc phục.",
+      "trialReadonly": "Cần có bản dùng thử hoặc gói đăng ký đang hoạt động để thay đổi cài đặt này.",
+      "keepOff": "Giữ tắt đồng bộ cục bộ",
+      "allow": "Cho phép đồng bộ cục bộ",
+      "saving": "Đang lưu đồng bộ phiên cục bộ…",
+      "saved": "Đã lưu cài đặt.",
+      "saveError": "Đồng bộ phiên cục bộ chưa được lưu. {{message}}"
     }
   },
   "feedback": {

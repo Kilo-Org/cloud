@@ -3891,6 +3891,24 @@
       "permissionDenied": "Erakunde baten jabeak, administratzaileak edo fakturazio-kudeatzaileak soilik kudea ditzake azpitaldeak.",
       "roleInChildTeam": "{{role}} azpitaldean",
       "title": "Azpitaldeak"
+    },
+    "localSessionSync": {
+      "title": "Saio lokalen sinkronizazioa",
+      "allowed": "Sinkronizazioa baimenduta",
+      "denied": "Sinkronizazioa ukatuta",
+      "invalidStatus": "Ezarpen baliogabea",
+      "switchTitle": "Baimendu saio lokalak sinkronizatzea",
+      "offDescription": "Desaktibatuta dagoenean, kideen gailuetako v2 saio lokal berriak eta eguneratzeak ez dira Kilo Cloud-era sinkronizatuko erakunde honetan. Aurretik sinkronizatutako saioak gordetzen dira.",
+      "propagation": "Hasierako hedapenean, igoerek jarraitu dezakete sinkronizazio-zerbitzuaren eguneratzea martxan egon arte. Ondoren, aldaketek gehienez 5 minutu behar dituzte bezero aktiboetan aplikatzeko. Hosted Cloud Agent saioak ez dira kaltetuta, eta erakunde filialek ezarpen hau bereiz kudeatzen dute.",
+      "invalidTitle": "Gordetako saio lokalen sinkronizazio-ezarpena baliogabea da",
+      "invalidMessage": "Erakunde honetako saio lokalen igoerek huts egiten dute, berriro saia daitekeen errore batekin, baliozko ezarpen bat gorde arte. Aukeratu beheko politika bat hori konpontzeko.",
+      "invalidMessageTrialReadonly": "Erakunde honetako saio lokalen igoerek huts egiten dute, berriro saia daitekeen errore batekin, baliozko ezarpen bat gorde arte. Probako aldi aktibo bat edo harpidetza bat behar da hori konpontzeko.",
+      "trialReadonly": "Proba aktibo bat edo harpidetza bat behar da ezarpen hau aldatzeko.",
+      "keepOff": "Mantendu sinkronizazio lokala desaktibatuta",
+      "allow": "Baimendu sinkronizazio lokala",
+      "saving": "Tokiko saioaren sinkronizazioa gordetzen…",
+      "saved": "Ezarpena gorde da.",
+      "saveError": "Saio lokalen sinkronizazioa ez da gorde. {{message}}"
     }
   },
   "authErrors": {

@@ -3829,6 +3829,24 @@
       "permissionDenied": "Hanya pemilik, pentadbir atau pengurus pengebilan organisasi boleh mengurus pasukan anak.",
       "roleInChildTeam": "{{role}} dalam pasukan anak",
       "title": "Pasukan anak"
+    },
+    "localSessionSync": {
+      "title": "Penyegerakan sesi setempat",
+      "allowed": "Penyegerakan dibenarkan",
+      "denied": "Penyegerakan ditolak",
+      "invalidStatus": "Tetapan tidak sah",
+      "switchTitle": "Benarkan penyegerakan sesi tempatan",
+      "offDescription": "Apabila dimatikan, sesi v2 setempat baharu dan kemas kini daripada peranti ahli tidak akan disegerakkan ke Kilo Cloud untuk organisasi ini. Sesi yang telah disegerakkan sebelum ini dikekalkan.",
+      "propagation": "Semasa pelancaran awal, muat naik boleh diteruskan sehingga kemas kini perkhidmatan penyegerakan aktif. Selepas itu, perubahan mengambil masa sehingga 5 minit untuk digunakan pada klien aktif. Sesi Ejen Cloud yang dihoskan tidak terjejas, dan organisasi anak menguruskan tetapan ini secara berasingan.",
+      "invalidTitle": "Tetapan penyegerakan sesi setempat yang disimpan tidak sah",
+      "invalidMessage": "Muat naik sesi setempat untuk organisasi ini gagal dengan ralat boleh cuba semula sehingga tetapan yang sah disimpan. Pilih dasar di bawah untuk membaikinya.",
+      "invalidMessageTrialReadonly": "Muat naik sesi setempat untuk organisasi ini gagal dengan ralat boleh cuba semula sehingga tetapan yang sah disimpan. Percubaan atau langganan aktif diperlukan untuk membaikinya.",
+      "trialReadonly": "Percubaan atau langganan aktif diperlukan untuk menukar tetapan ini.",
+      "keepOff": "Kekalkan penyegerakan setempat dimatikan",
+      "allow": "Benarkan penyegerakan setempat",
+      "saving": "Menyimpan penyegerakan sesi tempatan…",
+      "saved": "Tetapan disimpan.",
+      "saveError": "Penyegerakan sesi setempat tidak disimpan. {{message}}"
     }
   },
   "authErrors": {

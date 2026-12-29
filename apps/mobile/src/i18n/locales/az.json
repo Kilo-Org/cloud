@@ -3891,6 +3891,24 @@
       "permissionDenied": "Alt komandaları yalnız təşkilatın sahibi, inzibatçısı və ya ödəniş meneceri idarə edə bilər.",
       "roleInChildTeam": "alt komandada {{role}}",
       "title": "Alt komandalar"
+    },
+    "localSessionSync": {
+      "title": "Lokal sessiya sinxronizasiyası",
+      "allowed": "Sinxronizasiyaya icazə verilir",
+      "denied": "Sinxronizasiya rədd edildi",
+      "invalidStatus": "Yanlış ayar",
+      "switchTitle": "Lokal sessiyaların sinxronlaşdırılmasına icazə ver",
+      "offDescription": "Söndürüldükdə, bu təşkilat üçün üzvlərin cihazlarından yeni lokal v2 sessiyalar və yeniləmələr Kilo Cloud ilə sinxronlaşdırılmayacaq. Əvvəlcədən sinxronlaşdırılmış sessiyalar saxlanılır.",
+      "propagation": "İlkin tətbiq zamanı sinxronizasiya xidmətinin yeniləməsi canlı olana qədər yükləmələr davam edə bilər. Bundan sonra dəyişikliklərin aktiv müştərilərə tətbiqi 5 dəqiqəyə qədər çəkə bilər. Hosted Cloud Agent sessiyaları təsirlənmir və uşaq təşkilatlar bu ayarı ayrıca idarə edir.",
+      "invalidTitle": "Saxlanılan lokal sessiya sinxronizasiyası ayarı yanlışdır",
+      "invalidMessage": "Bu təşkilat üçün lokal sessiya yükləmələri etibarlı ayar saxlanılana qədər təkrar edilə bilən xəta ilə uğursuz olur. Onu düzəltmək üçün aşağıdan siyasət seçin.",
+      "invalidMessageTrialReadonly": "Bu təşkilat üçün lokal sessiya yükləmələri etibarlı ayar saxlanılana qədər təkrar edilə bilən xəta ilə uğursuz olur. Onu düzəltmək üçün aktiv sınaq və ya abunəlik tələb olunur.",
+      "trialReadonly": "Bu ayarı dəyişdirmək üçün aktiv sınaq və ya abunəlik tələb olunur.",
+      "keepOff": "Lokal sinxronizasiyanı söndürülmüş saxla",
+      "allow": "Lokal sinxronizasiyaya icazə ver",
+      "saving": "Lokal sessiya sinxronizasiyası saxlanılır…",
+      "saved": "Ayar saxlanıldı.",
+      "saveError": "Lokal sessiya sinxronizasiyası saxlanılmadı. {{message}}"
     }
   },
   "authErrors": {

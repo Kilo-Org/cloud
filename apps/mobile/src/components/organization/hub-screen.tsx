@@ -1,15 +1,20 @@
 /* eslint-disable max-lines -- The hub composes every organization row (money, members, Kilo Pass, rename) on one screen. */
 import {
+  canManageOrganization,
   isKiloEncryptEnabled,
   ORGANIZATION_NAME_MAX_LENGTH,
+  type OrganizationLocalSessionSyncPolicy,
+  resolveOrganizationLocalSessionSyncPolicy,
 } from '@kilocode/app-shared/organizations';
 import { hasVisibleText } from '@kilocode/app-shared/text';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import * as Haptics from 'expo-haptics';
+import { type TFunction } from 'i18next';
 import { notificationHaptic } from '@/lib/haptics';
 import { type Href, useRouter } from 'expo-router';
 import {
   Bell,
+  Cloud,
   CreditCard,
   FileText,
   Pencil,
@@ -27,6 +32,7 @@ import { AddCreditsRow } from '@/components/add-credits-row';
 import { KiloPassIcon } from '@/components/kilo-pass/kilo-pass-icon';
 import { getOrgTrialHubCaption, seatCountReadout } from '@/components/organization/billing-model';
 import { OrganizationBoundary } from '@/components/organization/organization-boundary';
+import { LocalSessionSyncSheet } from '@/components/organization/local-session-sync-sheet';
 import {
   getOrgKiloPassRowState,
   type OrgKiloPassRowState,
@@ -107,6 +113,33 @@ function renameControlProps(control: RenameControl, label: string) {
   };
 }
 
+function localSessionSyncSubtitleFor({
+  policy,
+  membershipUnavailable,
+  offline,
+  t,
+}: Readonly<{
+  policy: OrganizationLocalSessionSyncPolicy | null | undefined;
+  membershipUnavailable: boolean;
+  offline: boolean;
+  t: TFunction;
+}>): string | undefined {
+  if (policy !== undefined) {
+    if (policy === null) {
+      return t('organization.localSessionSync.invalidStatus');
+    }
+    return t(
+      policy === 'allow'
+        ? 'organization.localSessionSync.allowed'
+        : 'organization.localSessionSync.denied'
+    );
+  }
+  if (membershipUnavailable) {
+    return t(offline ? 'queryError.offlineTitle' : 'common.somethingWentWrong');
+  }
+  return undefined;
+}
+
 export function OrganizationHubScreen({ organizationIdOverride }: OrganizationHubScreenProps = {}) {
   const router = useRouter();
   const colors = useThemeColors();
@@ -157,6 +190,7 @@ export function OrganizationHubScreen({ organizationIdOverride }: OrganizationHu
   const canLinkBilling = useCanLinkExternalPurchase();
   const mutations = useOrganizationMutations(organizationId ?? '');
   const [renameVisible, setRenameVisible] = useState(false);
+  const [localSessionSyncVisible, setLocalSessionSyncVisible] = useState(false);
   const { t } = useTranslation();
   // The same preference the Profile credits card obeys. Until the disk read
   // settles the choice is unknown, so the amount stays masked: the hub must
@@ -221,6 +255,28 @@ export function OrganizationHubScreen({ organizationIdOverride }: OrganizationHu
   const lowBalanceAccessibilityLabel = lowBalanceRetry
     ? `${t('organization.lowBalanceAlert.title')}. ${lowBalanceDetail}. ${lowBalanceRetry}`
     : `${t('organization.lowBalanceAlert.title')}. ${lowBalanceDetail}`;
+
+  // Only owners and admins manage local session sync, the same gate the
+  // organizationAdmin procedure enforces. The row resolves the stored value
+  // the same way the web card does: undefined defaults to allow, while an
+  // unreadable value names itself instead of rendering as a clean off.
+  const showLocalSessionSync = canManageOrganization(role);
+  const localSessionSyncSubtitle = localSessionSyncSubtitleFor({
+    policy:
+      orgWithMembers.data != null
+        ? resolveOrganizationLocalSessionSyncPolicy(orgWithMembers.data.settings.localSessionSync)
+        : undefined,
+    membershipUnavailable,
+    offline: committedConnectivity === 'offline',
+    t,
+  });
+  const localSessionSyncTitle = t('organization.localSessionSync.title');
+  const localSessionSyncLoading = orgWithMembers.data == null && !membershipUnavailable;
+  const localSessionSyncRetry = membershipUnavailable ? t('common.retry') : undefined;
+  const localSessionSyncDetail = localSessionSyncSubtitle ?? t('common.loading');
+  const localSessionSyncAccessibilityLabel = localSessionSyncRetry
+    ? `${localSessionSyncTitle}. ${localSessionSyncDetail}. ${localSessionSyncRetry}`
+    : `${localSessionSyncTitle}. ${localSessionSyncDetail}`;
 
   // One string for the painted balance and its spoken label, in the shape the
   // Profile credits card paints this same figure. Both screens read the
@@ -523,6 +579,31 @@ export function OrganizationHubScreen({ organizationIdOverride }: OrganizationHu
               />
             </>
           )}
+          {showLocalSessionSync && (
+            <ConfigureRow
+              icon={Cloud}
+              title={localSessionSyncTitle}
+              subtitle={localSessionSyncSubtitle}
+              subtitlePlaceholder={
+                localSessionSyncLoading ? (
+                  <Skeleton className="mt-0.5 h-4 w-12 rounded bg-muted-soft" />
+                ) : undefined
+              }
+              accessibilityLabel={localSessionSyncAccessibilityLabel}
+              trailing={
+                membershipUnavailable ? (
+                  <Text className="text-xs font-medium text-primary">{t('common.retry')}</Text>
+                ) : undefined
+              }
+              onPress={() => {
+                if (membershipUnavailable) {
+                  void orgWithMembers.refetch();
+                  return;
+                }
+                setLocalSessionSyncVisible(true);
+              }}
+            />
+          )}
           {/* The destinations this app reads and writes itself. They close the
               card — see `visibleInAppSettingsRows`. */}
           {inAppSettingsRows.map(row => (
@@ -585,6 +666,18 @@ export function OrganizationHubScreen({ organizationIdOverride }: OrganizationHu
             setRenameVisible(false);
           }}
           errorCopy={organizationErrorMessage}
+        />
+      )}
+
+      {showLocalSessionSync && (
+        <LocalSessionSyncSheet
+          visible={localSessionSyncVisible}
+          onClose={() => {
+            setLocalSessionSyncVisible(false);
+          }}
+          organizationId={organizationId}
+          canManageBilling={showMoney}
+          isTrialReadOnly={planEnded}
         />
       )}
     </View>

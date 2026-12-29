@@ -3834,6 +3834,24 @@
       "permissionDenied": "Ẹni tó ni àjọ, alákòóso tàbí olùṣàkóso ìsanwó nìkan ló lè ṣàkóso àwọn ẹgbẹ́ ọmọ.",
       "roleInChildTeam": "{{role}} nínú ẹgbẹ́ ọmọ",
       "title": "Àwọn ẹgbẹ́ ọmọ"
+    },
+    "localSessionSync": {
+      "title": "Ìmúṣiṣẹ́pọ̀ ìjókòó àdúgbò",
+      "allowed": "A gbà fún ìmúṣiṣẹ́pọ̀",
+      "denied": "A kọ̀ fún ìmúṣiṣẹ́pọ̀",
+      "invalidStatus": "Ìṣètò kò tọ́",
+      "switchTitle": "Gba àwọn ìgbà ìwọlé àdúgbò láàyè láti ṣiṣẹ́ pọ̀",
+      "offDescription": "Nígbà tí ó bá wà ní ìparẹ́, àwọn ìjókòó v2 àdúgbò tuntun àti àwọn ìmúdójúìwọ̀n láti àwọn ẹ̀rọ àwọn ọmọ ẹgbẹ́ kò ní ṣiṣẹ́pọ̀ sí Kilo Cloud fún àjọ yìí. Àwọn ìjókòó tí a ti ṣiṣẹ́pọ̀ ṣáájú ni a ó pa mọ́.",
+      "propagation": "Lákòókò ìgbékalẹ̀ àkọ́kọ́, àwọn ìgbejáde lè tẹ̀síwájú títí di ìgbà tí ìmúdójúìwọ̀n iṣẹ́ ìmúṣiṣẹ́pọ̀ bá wà ní ìṣiṣẹ́. Lẹ́yìn náà, àwọn ìyípadà máa ń gba tó 5 ìṣẹ́jú láti wúlò fún àwọn kliéntì tó ń ṣiṣẹ́. Àwọn ìjókòó Cloud Agent tí a gbàlejò kò ní í kan, àwọn àjọ ọmọ kọ̀ọ̀kan sì ń ṣètò ìṣètò yìí lọ́tọ̀ọ̀tọ̀.",
+      "invalidTitle": "Ìṣètò ìmúṣiṣẹ́pọ̀ ìjókòó àdúgbò tí a fi pamọ́ kò tọ́",
+      "invalidMessage": "Àwọn ìgbejáde ìjókòó àdúgbò fún àjọ yìí ń kùnà pẹ̀lú àṣìṣe tí a lè tún gbìyànjú rẹ̀ títí di ìgbà tí a bá fi ìṣètò tó tọ́ pamọ́. Yan ìlànà kan ní ìsàlẹ̀ láti tún un ṣe.",
+      "invalidMessageTrialReadonly": "Àwọn ìgbejáde ìjókòó àdúgbò fún àjọ yìí ń kùnà pẹ̀lú àṣìṣe tí a lè tún gbìyànjú rẹ̀ títí di ìgbà tí a bá fi ìṣètò tó tọ́ pamọ́. Ìdánwò tàbí ìforúkọsílẹ̀ tó ń ṣiṣẹ́ ni a nílò láti tún un ṣe.",
+      "trialReadonly": "A nílò ìdánwò tó ń ṣiṣẹ́ tàbí ìforúkọsílẹ̀ láti yí ìṣètò yìí padà.",
+      "keepOff": "Jẹ́ kí ìmúṣiṣẹ́pọ̀ àdúgbò wà ní ìparẹ́",
+      "allow": "Gbà fún ìmúṣiṣẹ́pọ̀ àdúgbò",
+      "saving": "Ń fi ìmúṣiṣẹ́pọ̀ ìjókòó àdúgbò pamọ́…",
+      "saved": "A fi ìṣètò pamọ́.",
+      "saveError": "A kò fi ìmúṣiṣẹ́pọ̀ ìjókòó àdúgbò pamọ́. {{message}}"
     }
   },
   "authErrors": {

@@ -3891,6 +3891,24 @@
       "permissionDenied": "Mai ƙungiya, mai gudanarwa ko manajan biyan kuɗi ne kaɗai zai iya sarrafa tawagogin yara.",
       "roleInChildTeam": "{{role}} a cikin tawagar yara",
       "title": "Tawagogin yara"
+    },
+    "localSessionSync": {
+      "title": "Daidaitawar zaman gida",
+      "allowed": "An yarda da daidaitawa",
+      "denied": "An hana daidaitawa",
+      "invalidStatus": "Saiti mara inganci",
+      "switchTitle": "Ba da izinin daidaita zaman gida",
+      "offDescription": "Idan an kashe, sabbin zaman v2 na gida da sabuntawa daga na'urorin membobin ba za su daidaita zuwa Kilo Cloud ba don wannan ƙungiya. Ana kiyaye zaman da aka daidaita a baya.",
+      "propagation": "A lokacin farkon turawa, ana iya ci gaba da lodawa har sai sabuntawar sabis ɗin daidaitawa ta fara aiki. Bayan haka, canje-canje na iya ɗaukar har zuwa minti 5 don yin tasiri ga abokan ciniki masu aiki. Ba a shafa zaman Cloud Agent da aka shirya ba, kuma ƙungiyoyin yara suna sarrafa wannan saitin daban.",
+      "invalidTitle": "Saitin daidaitawar zaman gida da aka adana ba shi da inganci",
+      "invalidMessage": "Lodawar zaman gida na wannan ƙungiya tana kasawa da kuskure mai iya sake gwadawa har sai an adana ingantaccen saiti. Zaɓi manufa a ƙasa don gyara shi.",
+      "invalidMessageTrialReadonly": "Lodawar zaman gida na wannan ƙungiya tana kasawa da kuskure mai iya sake gwadawa har sai an adana ingantaccen saiti. Ana buƙatar gwaji mai aiki ko biyan kuɗi don gyara shi.",
+      "trialReadonly": "Ana buƙatar gwaji mai aiki ko biyan kuɗi don canza wannan saitin.",
+      "keepOff": "Ci gaba da kashe daidaitawar gida",
+      "allow": "Ba da izinin daidaitawar gida",
+      "saving": "Ana adana daidaitawar zaman gida…",
+      "saved": "An adana saitin.",
+      "saveError": "Ba a adana daidaitawar zaman gida ba. {{message}}"
     }
   },
   "authErrors": {

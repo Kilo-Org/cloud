@@ -3891,6 +3891,24 @@
       "permissionDenied": "Sèlman yon pwopriyetè òganizasyon, yon administratè oswa yon responsab faktirasyon ki ka jere ekip pitit yo.",
       "roleInChildTeam": "{{role}} nan ekip pitit",
       "title": "Ekip pitit"
+    },
+    "localSessionSync": {
+      "title": "Senkronizasyon sesyon lokal",
+      "allowed": "Senkronizasyon otorize",
+      "denied": "Senkronizasyon refize",
+      "invalidStatus": "Paramèt envalid",
+      "switchTitle": "Pèmèt senkronize sesyon lokal yo",
+      "offDescription": "Lè li etenn, nouvo sesyon lokal v2 yo ak mizajou ki soti nan aparèy manm yo p ap senkronize nan Kilo Cloud pou òganizasyon sa a. Sesyon ki te deja senkronize yo konsève.",
+      "propagation": "Pandan premye deplwaman an, telechajman yo ka kontinye jiskaske mizajou sèvis senkronizasyon an vin aktif. Apre sa, chanjman yo ka pran jiska 5 minit pou aplike pou kliyan aktif yo. Sesyon Cloud Agent ki loje yo pa afekte, epi òganizasyon pitit yo jere paramèt sa a separeman.",
+      "invalidTitle": "Paramèt senkronizasyon sesyon lokal ki anrejistre a envalid",
+      "invalidMessage": "Telechajman sesyon lokal yo pou òganizasyon sa a ap echwe ak yon erè ki ka eseye ankò jiskaske yo anrejistre yon paramèt valab. Chwazi yon politik anba a pou korije li.",
+      "invalidMessageTrialReadonly": "Telechajman sesyon lokal yo pou òganizasyon sa a ap echwe ak yon erè ki ka eseye ankò jiskaske yo anrejistre yon paramèt valab. Yon esè oswa yon abònman aktif nesesè pou korije li.",
+      "trialReadonly": "Yon esè aktif oswa yon abònman nesesè pou chanje paramèt sa a.",
+      "keepOff": "Kenbe senkronizasyon lokal la etenn",
+      "allow": "Pèmèt senkronizasyon lokal",
+      "saving": "N ap anrejistre senkronizasyon sesyon lokal…",
+      "saved": "Paramèt anrejistre.",
+      "saveError": "Senkronizasyon sesyon lokal la pa te anrejistre. {{message}}"
     }
   },
   "authErrors": {

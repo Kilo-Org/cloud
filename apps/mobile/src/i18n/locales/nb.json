@@ -3891,6 +3891,24 @@
       "permissionDenied": "Bare en eier, administrator eller faktureringsansvarlig i en organisasjon kan administrere underteam.",
       "roleInChildTeam": "{{role}} i underteam",
       "title": "Underteam"
+    },
+    "localSessionSync": {
+      "title": "Lokal øktsynkronisering",
+      "allowed": "Synkronisering tillatt",
+      "denied": "Synkronisering avslått",
+      "invalidStatus": "Ugyldig innstilling",
+      "switchTitle": "Tillat synkronisering av lokale økter",
+      "offDescription": "Når den er av, synkroniseres ikke nye lokale v2-økter og oppdateringer fra medlemmenes enheter til Kilo Cloud for denne organisasjonen. Tidligere synkroniserte økter beholdes.",
+      "propagation": "I den første utrullingen kan opplastinger fortsette til synkroniseringstjenestens oppdatering er aktiv. Etter det kan det ta opptil 5 minutter før endringer trer i kraft for aktive klienter. Hostede Cloud Agent-økter påvirkes ikke, og underorganisasjoner administrerer denne innstillingen separat.",
+      "invalidTitle": "Lagret innstilling for lokal øktsynkronisering er ugyldig",
+      "invalidMessage": "Opplastinger av lokale økter for denne organisasjonen mislykkes med en feil som kan prøves på nytt, til en gyldig innstilling er lagret. Velg en policy nedenfor for å rette den opp.",
+      "invalidMessageTrialReadonly": "Opplastinger av lokale økter for denne organisasjonen mislykkes med en feil som kan prøves på nytt, til en gyldig innstilling er lagret. En aktiv prøveperiode eller et aktivt abonnement kreves for å rette den opp.",
+      "trialReadonly": "Det kreves en aktiv prøveperiode eller et aktivt abonnement for å endre denne innstillingen.",
+      "keepOff": "Hold lokal synkronisering av",
+      "allow": "Tillat lokal synkronisering",
+      "saving": "Lagrer lokal øktsynkronisering…",
+      "saved": "Innstillingen er lagret.",
+      "saveError": "Lokal øktsynkronisering ble ikke lagret. {{message}}"
     }
   },
   "authErrors": {

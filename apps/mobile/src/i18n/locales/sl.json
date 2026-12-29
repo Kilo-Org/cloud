@@ -4031,6 +4031,24 @@
       "permissionDenied": "Podrejene ekipe lahko upravlja samo lastnik organizacije, skrbnik ali skrbnik obračunavanja.",
       "roleInChildTeam": "{{role}} v podrejeni ekipi",
       "title": "Podrejene ekipe"
+    },
+    "localSessionSync": {
+      "title": "Sinhronizacija lokalnih sej",
+      "allowed": "Sinhronizacija dovoljena",
+      "denied": "Sinhronizacija zavrnjena",
+      "invalidStatus": "Neveljavna nastavitev",
+      "switchTitle": "Dovoli sinhronizacijo lokalnih sej",
+      "offDescription": "Ko je izklopljeno, se nove lokalne seje v2 in posodobitve z naprav članov ne bodo sinhronizirale v Kilo Cloud za to organizacijo. Predhodno sinhronizirane seje se ohranijo.",
+      "propagation": "Med začetnim uvajanjem se lahko nalaganja nadaljujejo, dokler posodobitev storitve sinhronizacije ni aktivna. Po tem lahko spremembe za aktivne odjemalce začnejo veljati v 5 minutah. Gostovane seje Cloud Agent niso prizadete, podrejene organizacije pa to nastavitev upravljajo ločeno.",
+      "invalidTitle": "Shranjena nastavitev sinhronizacije lokalnih sej je neveljavna",
+      "invalidMessage": "Nalaganja lokalnih sej za to organizacijo ne uspejo z napako, ki jo je mogoče ponoviti, dokler ni shranjena veljavna nastavitev. Za popravilo izberite spodnji pravilnik.",
+      "invalidMessageTrialReadonly": "Nalaganja lokalnih sej za to organizacijo ne uspejo z napako, ki jo je mogoče ponoviti, dokler ni shranjena veljavna nastavitev. Za popravilo je potreben aktivni preizkus ali naročnina.",
+      "trialReadonly": "Za spremembo te nastavitve je potrebno aktivno preskusno obdobje ali naročnina.",
+      "keepOff": "Ohrani lokalno sinhronizacijo izklopljeno",
+      "allow": "Dovoli lokalno sinhronizacijo",
+      "saving": "Shranjevanje sinhronizacije lokalnih sej…",
+      "saved": "Nastavitev shranjena.",
+      "saveError": "Sinhronizacija lokalnih sej ni bila shranjena. {{message}}"
     }
   },
   "authErrors": {

@@ -4101,6 +4101,24 @@
       "permissionDenied": "Ní féidir ach le húinéir, riarthóir nó bainisteoir billeála eagraíochta foirne linbh a bhainistiú.",
       "roleInChildTeam": "{{role}} i bhfoireann linbh",
       "title": "Foirne linbh"
+    },
+    "localSessionSync": {
+      "title": "Sioncronú seisiún áitiúil",
+      "allowed": "Sioncronú ceadaithe",
+      "denied": "Sioncronú diúltaithe",
+      "invalidStatus": "Socrú neamhbhailí",
+      "switchTitle": "Ceadaigh sioncronú seisiún áitiúil",
+      "offDescription": "Nuair atá sé as, ní shioncronófar seisiúin áitiúla v2 nua ná nuashonruithe ó ghléasanna na mball chuig Kilo Cloud don eagraíocht seo. Coinnítear seisiúin a sioncroníodh roimhe seo.",
+      "propagation": "Le linn an rollacháin tosaigh, is féidir le huaslódálacha leanúint ar aghaidh go dtí go mbeidh nuashonrú na seirbhíse sioncronaithe beo. Ina dhiaidh sin, tógann sé suas le 5 nóiméad chun athruithe a chur i bhfeidhm do chliaint ghníomhacha. Ní bhíonn tionchar ar sheisiúin Gníomhaire Cloud Óstaithe, agus bainistíonn eagraíochtaí linbh an socrú seo ar leithligh.",
+      "invalidTitle": "Tá an socrú stóráilte do shioncronú seisiún áitiúil neamhbhailí",
+      "invalidMessage": "Tá uaslódálacha seisiúin áitiúil don eagraíocht seo ag teip le hearráid is féidir a thriail arís go dtí go sábháiltear socrú bailí. Roghnaigh beartas thíos chun é a dheisiú.",
+      "invalidMessageTrialReadonly": "Tá uaslódálacha seisiúin áitiúil don eagraíocht seo ag teip le hearráid is féidir a thriail arís go dtí go sábháiltear socrú bailí. Tá triail nó síntiús gníomhach ag teastáil chun é a dheisiú.",
+      "trialReadonly": "Tá triail ghníomhach nó síntiús de dhíth chun an socrú seo a athrú.",
+      "keepOff": "Coinnigh sioncronú áitiúil as",
+      "allow": "Ceadaigh sioncronú áitiúil",
+      "saving": "Sioncronú seisiúin áitiúil á shábháil…",
+      "saved": "Sábháladh an socrú.",
+      "saveError": "Níor sábháladh sioncronú seisiún áitiúil. {{message}}"
     }
   },
   "authErrors": {

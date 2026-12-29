@@ -4031,6 +4031,24 @@
       "permissionDenied": "Podřízené týmy může spravovat jen vlastník organizace, správce nebo správce fakturace.",
       "roleInChildTeam": "{{role}} v podřízeném týmu",
       "title": "Podřízené týmy"
+    },
+    "localSessionSync": {
+      "title": "Synchronizace místních relací",
+      "allowed": "Synchronizace povolena",
+      "denied": "Synchronizace odepřena",
+      "invalidStatus": "Neplatné nastavení",
+      "switchTitle": "Povolit synchronizaci místních relací",
+      "offDescription": "Když je vypnuto, nové místní relace v2 a aktualizace ze zařízení členů se pro tuto organizaci nebudou synchronizovat do Kilo Cloud. Dříve synchronizované relace zůstanou zachovány.",
+      "propagation": "Během počátečního zavádění může nahrávání pokračovat, dokud nebude aktualizace služby synchronizace uvedena do provozu. Poté může uplatnění změn u aktivních klientů trvat až 5 minut. Relace hostovaného Cloud Agenta nejsou ovlivněny a podřízené organizace spravují toto nastavení samostatně.",
+      "invalidTitle": "Uložené nastavení synchronizace místních relací je neplatné",
+      "invalidMessage": "Nahrávání místních relací pro tuto organizaci selhává s opakovatelnou chybou, dokud nebude uloženo platné nastavení. Pro opravu vyberte níže příslušnou zásadu.",
+      "invalidMessageTrialReadonly": "Nahrávání místních relací pro tuto organizaci selhává s opakovatelnou chybou, dokud nebude uloženo platné nastavení. K opravě je zapotřebí aktivní zkušební verze nebo předplatné.",
+      "trialReadonly": "Toto nastavení lze změnit pouze s aktivní zkušební verzí nebo předplatným.",
+      "keepOff": "Ponechat místní synchronizaci vypnutou",
+      "allow": "Povolit místní synchronizaci",
+      "saving": "Ukládání synchronizace místní relace…",
+      "saved": "Nastavení uloženo.",
+      "saveError": "Synchronizace místních relací nebyla uložena. {{message}}"
     }
   },
   "authErrors": {

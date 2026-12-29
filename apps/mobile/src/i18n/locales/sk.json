@@ -4031,6 +4031,24 @@
       "permissionDenied": "Podriadené tímy môže spravovať iba vlastník, správca alebo správca fakturácie organizácie.",
       "roleInChildTeam": "{{role}} v podriadenom tíme",
       "title": "Podriadené tímy"
+    },
+    "localSessionSync": {
+      "title": "Synchronizácia lokálnych relácií",
+      "allowed": "Synchronizácia povolená",
+      "denied": "Synchronizácia zakázaná",
+      "invalidStatus": "Neplatné nastavenie",
+      "switchTitle": "Povoliť synchronizáciu lokálnych relácií",
+      "offDescription": "Ak je vypnuté, nové lokálne relácie v2 a aktualizácie zo zariadení členov sa pre túto organizáciu nebudú synchronizovať do Kilo Cloud. Predtým synchronizované relácie zostanú zachované.",
+      "propagation": "Počas počiatočného nasadenia môžu nahrávania pokračovať, kým nebude aktualizácia služby synchronizácie spustená. Potom môže uplatnenie zmien u aktívnych klientov trvať až 5 minút. Relácie hostovaného Cloud Agenta nie sú ovplyvnené a podriadené organizácie spravujú toto nastavenie samostatne.",
+      "invalidTitle": "Uložené nastavenie synchronizácie lokálnych relácií je neplatné",
+      "invalidMessage": "Nahrávania lokálnych relácií pre túto organizáciu zlyhávajú s opakovateľnou chybou, kým sa neuloží platné nastavenie. Vyberte nižšie uvedené pravidlo na opravu.",
+      "invalidMessageTrialReadonly": "Nahrávania lokálnych relácií pre túto organizáciu zlyhávajú s opakovateľnou chybou, kým sa neuloží platné nastavenie. Na opravu je potrebná aktívna skúšobná verzia alebo predplatné.",
+      "trialReadonly": "Na zmenu tohto nastavenia je potrebná aktívna skúšobná verzia alebo predplatné.",
+      "keepOff": "Ponechať lokálnu synchronizáciu vypnutú",
+      "allow": "Povoliť lokálnu synchronizáciu",
+      "saving": "Ukladá sa synchronizácia lokálnych relácií…",
+      "saved": "Nastavenie uložené.",
+      "saveError": "Synchronizácia lokálnych relácií nebola uložená. {{message}}"
     }
   },
   "authErrors": {

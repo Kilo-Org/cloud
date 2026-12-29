@@ -3961,6 +3961,24 @@
       "permissionDenied": "Doar proprietarul, un administrator sau un manager de facturare al organizației poate gestiona echipele subordonate.",
       "roleInChildTeam": "{{role}} în echipa subordonată",
       "title": "Echipe subordonate"
+    },
+    "localSessionSync": {
+      "title": "Sincronizare sesiuni locale",
+      "allowed": "Sincronizare permisă",
+      "denied": "Sincronizare refuzată",
+      "invalidStatus": "Setare nevalidă",
+      "switchTitle": "Permite sincronizarea sesiunilor locale",
+      "offDescription": "Când este dezactivat, sesiunile locale v2 noi și actualizările de pe dispozitivele membrilor nu se vor sincroniza în Kilo Cloud pentru această organizație. Sesiunile sincronizate anterior sunt păstrate.",
+      "propagation": "În timpul implementării inițiale, încărcările pot continua până când actualizarea serviciului de sincronizare este activă. După aceea, modificările pot necesita până la 5 minute pentru a se aplica clienților activi. Sesiunile Hosted Cloud Agent nu sunt afectate, iar organizațiile copil gestionează separat această setare.",
+      "invalidTitle": "Setarea stocată pentru sincronizarea sesiunilor locale este nevalidă",
+      "invalidMessage": "Încărcările sesiunilor locale pentru această organizație eșuează cu o eroare reîncercabilă până când este salvată o setare validă. Alegeți o politică de mai jos pentru a o repara.",
+      "invalidMessageTrialReadonly": "Încărcările sesiunilor locale pentru această organizație eșuează cu o eroare reîncercabilă până când este salvată o setare validă. Este necesară o perioadă de probă activă sau un abonament activ pentru a o repara.",
+      "trialReadonly": "Pentru a modifica această setare este necesar un abonament sau o perioadă de probă activă.",
+      "keepOff": "Menține sincronizarea locală dezactivată",
+      "allow": "Permite sincronizarea locală",
+      "saving": "Se salvează sincronizarea sesiunilor locale…",
+      "saved": "Setare salvată.",
+      "saveError": "Sincronizarea sesiunilor locale nu a fost salvată. {{message}}"
     }
   },
   "authErrors": {

@@ -3891,6 +3891,24 @@
       "permissionDenied": "Kaliya milkiilaha ururka, maamulaha ama maareeyaha biilasha ayaa maareyn kara kooxaha hoose.",
       "roleInChildTeam": "{{role}} gudaha kooxda hoose",
       "title": "Kooxaha hoose"
+    },
+    "localSessionSync": {
+      "title": "Isku-duwista fadhiyada maxalliga ah",
+      "allowed": "Isku-duwista waa la ogolaaday",
+      "denied": "Isku-duwista waa la diiday",
+      "invalidStatus": "Dejin aan sax ahayn",
+      "switchTitle": "Oggolow isku-dubbaridda fadhiyada maxalliga ah",
+      "offDescription": "Marka la damiyo, fadhiyada cusub ee v2 ee maxalliga ah iyo cusboonaysiinta qalabka xubnaha looma isku-duwi doono Kilo Cloud ee ururkan. Fadhiyada hore loo isku-duway waa la hayaa.",
+      "propagation": "Inta lagu jiro hirgelinta bilowga ah, soo-gelinta way sii socon kartaa ilaa cusboonaysiinta adeegga isku-duwista ay noqoto mid shaqaynaya. Intaa ka dib, isbeddeladu waxay qaadan karaan ilaa 5 daqiiqo si ay u khuseeyaan macaamiisha firfircoon. Fadhiyada Cloud Agent ee la martigeliyay lama saameyn, ururada carruurta ahna dejintan si gooni ah ayay u maamulaan.",
+      "invalidTitle": "Dejinta isku-duwista fadhiyada maxalliga ah ee la kaydiyay aan sax ahayn",
+      "invalidMessage": "Soo-gelinta fadhiyada maxalliga ah ee ururkan waxay ku guuldareysanaysaa khalad dib loo dayn karo ilaa dejin sax ah la kaydiyo. Dooro siyaasad hoose si aad u saxdo.",
+      "invalidMessageTrialReadonly": "Soo-gelinta fadhiyada maxalliga ah ee ururkan waxay ku guuldareysanaysaa khalad dib loo dayn karo ilaa dejin sax ah la kaydiyo. Tijaabo ama diiwaangelin firfircoon ayaa loo baahan yahay si loo saxdo.",
+      "trialReadonly": "Waxaa loo baahan yahay tijaabo ama rukun firfircoon si loo beddelo dejintan.",
+      "keepOff": "Sii hay isku-duwista maxalliga ah oo damisan",
+      "allow": "Oggolow isku-duwista maxalliga ah",
+      "saving": "Isku-duwista fadhiyada maxalliga ah waa la kaydinayaa…",
+      "saved": "Dejinta waa la kaydiyay.",
+      "saveError": "Isku-duwista fadhiyada maxalliga ah lama kaydin. {{message}}"
     }
   },
   "authErrors": {

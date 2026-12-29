@@ -1,5 +1,12 @@
 import { type ComponentType, type ReactNode } from 'react';
-import { useColorScheme, View } from 'react-native';
+import {
+  I18nManager,
+  Platform,
+  type StyleProp,
+  useColorScheme,
+  View,
+  type ViewStyle,
+} from 'react-native';
 
 import { ActivityIndicator } from '@/components/ui/activity-indicator';
 import { type LucideProps } from '@/components/ui/icons';
@@ -57,9 +64,16 @@ type PreferenceRowProps = Readonly<{
    * what the switch controls, e.g. a composed "spend alerts for Acme" name.
    */
   accessibilityLabel?: string;
+  /**
+   * Mirrors the native Android switch in right-to-left layouts, where the
+   * platform control otherwise keeps its left-to-right thumb travel.
+   */
+  mirrorSwitchInRtl?: boolean;
   /** Test handle for the row's own container, for native E2E scripts. */
   testID?: string;
 }>;
+
+const MIRRORED_SWITCH_STYLE: StyleProp<ViewStyle> = { transform: [{ scaleX: -1 }] };
 
 /** Switch row shaped like the Notifications category row. */
 export function PreferenceRow({
@@ -75,10 +89,12 @@ export function PreferenceRow({
   inactiveSubtitle,
   resolveValue,
   accessibilityLabel,
+  mirrorSwitchInRtl,
   testID,
 }: PreferenceRowProps) {
   const colors = useThemeColors();
   const isDark = useColorScheme() === 'dark';
+  const mirrorSwitch = mirrorSwitchInRtl === true && Platform.OS === 'android' && I18nManager.isRTL;
   // The shared `Switch` already paints the dark scheme: a light grip on the
   // muted ink, which reads as a knob in a dark row. What it cannot know is this
   // row's light surface: its off track is `mutedSoft`, 2.1:1 over the row's
@@ -196,6 +212,7 @@ export function PreferenceRow({
         accessibilityLabel: spokenLabel,
         accessibilityHint: subtitle,
         accessibilityState: { disabled, busy, checked: value },
+        switchStyle: mirrorSwitch ? MIRRORED_SWITCH_STYLE : undefined,
       }}
       onPress={pressRow}
       disabled={disabled}

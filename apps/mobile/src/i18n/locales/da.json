@@ -3891,6 +3891,24 @@
       "permissionDenied": "Kun en ejer, administrator eller faktureringsansvarlig i en organisation kan administrere underteams.",
       "roleInChildTeam": "{{role}} i underteam",
       "title": "Underteams"
+    },
+    "localSessionSync": {
+      "title": "Lokal sessionsynkronisering",
+      "allowed": "Synkronisering tilladt",
+      "denied": "Synkronisering afvist",
+      "invalidStatus": "Ugyldig indstilling",
+      "switchTitle": "Tillad synkronisering af lokale sessioner",
+      "offDescription": "Når den er slået fra, synkroniseres nye lokale v2-sessioner og opdateringer fra medlemmernes enheder ikke til Kilo Cloud for denne organisation. Tidligere synkroniserede sessioner bevares.",
+      "propagation": "Under den indledende udrulning kan uploads fortsætte, indtil opdateringen af synkroniseringstjenesten er live. Derefter tager det op til 5 minutter, før ændringer anvendes for aktive klienter. Hostede Cloud Agent-sessioner påvirkes ikke, og underorganisationer administrerer denne indstilling separat.",
+      "invalidTitle": "Den gemte indstilling for lokal sessionsynkronisering er ugyldig",
+      "invalidMessage": "Uploads af lokale sessioner for denne organisation mislykkes med en fejl, der kan prøves igen, indtil en gyldig indstilling er gemt. Vælg en politik nedenfor for at reparere den.",
+      "invalidMessageTrialReadonly": "Uploads af lokale sessioner for denne organisation mislykkes med en fejl, der kan prøves igen, indtil en gyldig indstilling er gemt. Der kræves en aktiv prøveperiode eller et abonnement for at reparere den.",
+      "trialReadonly": "En aktiv prøveperiode eller et abonnement er påkrævet for at ændre denne indstilling.",
+      "keepOff": "Hold lokal synkronisering slået fra",
+      "allow": "Tillad lokal synkronisering",
+      "saving": "Gemmer lokal sessionssynkronisering…",
+      "saved": "Indstillingen er gemt.",
+      "saveError": "Lokal sessionsynkronisering blev ikke gemt. {{message}}"
     }
   },
   "authErrors": {

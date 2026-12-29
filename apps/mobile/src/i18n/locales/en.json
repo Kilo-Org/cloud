@@ -4005,6 +4005,24 @@
       "processingBlocked": "Processing blocked",
       "processingNeedsReview": "Processing needs review",
       "retryHint": "Retries loading Kilo Pass status."
+    },
+    "localSessionSync": {
+      "title": "Local session sync",
+      "allowed": "Sync allowed",
+      "denied": "Sync denied",
+      "invalidStatus": "Invalid setting",
+      "switchTitle": "Allow syncing local sessions",
+      "offDescription": "When off, new local v2 sessions and updates from members’ devices won’t sync to Kilo Cloud for this organization. Previously synced sessions are kept.",
+      "propagation": "During the initial rollout, uploads can continue until the sync service update is live. After that, changes take up to 5 minutes to apply for active clients. Hosted Cloud Agent sessions are not affected, and child organizations manage this setting separately.",
+      "invalidTitle": "Stored local session sync setting is invalid",
+      "invalidMessage": "Local session uploads for this organization are failing with a retryable error until a valid setting is saved. Choose a policy below to repair it.",
+      "invalidMessageTrialReadonly": "Local session uploads for this organization are failing with a retryable error until a valid setting is saved. An active trial or subscription is required to repair it.",
+      "trialReadonly": "An active trial or subscription is required to change this\u00a0setting.",
+      "keepOff": "Keep local sync off",
+      "allow": "Allow local sync",
+      "saving": "Saving local session sync…",
+      "saved": "Setting saved.",
+      "saveError": "Local session sync was not saved. {{message}}"
     }
   },
   "authErrors": {

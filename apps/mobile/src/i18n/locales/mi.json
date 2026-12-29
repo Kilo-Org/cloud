@@ -3891,6 +3891,24 @@
       "permissionDenied": "Mā te rangatira, te kaiwhakahaere, te kaiwhakahaere utu rānei o tētahi rōpū anake e taea te whakahaere i ngā kapa tamariki.",
       "roleInChildTeam": "{{role}} i roto i te kapa tamariki",
       "title": "Ngā kapa tamariki"
+    },
+    "localSessionSync": {
+      "title": "Tukutahi wātū ā-rohe",
+      "allowed": "Ka whakaaetia te tukutahi",
+      "denied": "Kua whakakorengia te tukutahi",
+      "invalidStatus": "Tautuhinga muhu",
+      "switchTitle": "Whakaaetia te tukutahi i ngā wātū ā-rohe",
+      "offDescription": "Ina weto, kāore ngā wātū v2 ā-rohe hou me ngā whakahōutanga mai i ngā pūrere a ngā mema e tukutahi ki Kilo Cloud mō tēnei rōpū. Ka puritia ngā wātū i tukutahia i mua.",
+      "propagation": "I te wā o te tukunga tuatahi, ka taea tonu te tuku ake kia tae rā anō te whakahōutanga o te ratonga tukutahi ki te ora. Muri iho, ka taea e ngā huringa te 5 meneti kia puta ki ngā kiritaki hohe. Kāore e pāngia ngā wātū Kaiāwhina Kapua kua whakahaeretia, ā, ka whakahaere motuhake ngā rōpū tamariki i tēnei tautuhinga.",
+      "invalidTitle": "Kei te muhu te tautuhinga tukutahi wātū ā-rohe kua tiakina",
+      "invalidMessage": "Kei te rahua ngā tuku ake wātū ā-rohe mō tēnei rōpū me tētahi hapa ka taea te whakamātau anō kia tiakina rā anō tētahi tautuhinga tika. Kōwhiria tētahi kaupapa here i raro nei hei whakatika.",
+      "invalidMessageTrialReadonly": "Kei te rahua ngā tuku ake wātū ā-rohe mō tēnei rōpū me tētahi hapa ka taea te whakamātau anō kia tiakina rā anō tētahi tautuhinga tika. Me whai whakamātau whai mana, ohaurunga rānei hei whakatika.",
+      "trialReadonly": "Me whai whakamātautau, ohaurunga rānei e hohe ana kia taea ai te whakarerekē i tēnei tautuhinga.",
+      "keepOff": "Waiho kia weto te tukutahi ā-rohe",
+      "allow": "Whakaaetia te tukutahi ā-rohe",
+      "saving": "Kei te tiaki i te tukutahi wātū ā-rohe…",
+      "saved": "Kua tiakina te tautuhinga.",
+      "saveError": "Kāore te tukutahi wātū ā-rohe i tiakina. {{message}}"
     }
   },
   "authErrors": {

@@ -4031,6 +4031,24 @@
       "permissionDenied": "Dukterines komandas gali valdyti tik organizacijos savininkas, administratorius arba atsiskaitymų administratorius.",
       "roleInChildTeam": "{{role}} dukterinėje komandoje",
       "title": "Dukterinės komandos"
+    },
+    "localSessionSync": {
+      "title": "Vietinių sesijų sinchronizavimas",
+      "allowed": "Sinchronizavimas leidžiamas",
+      "denied": "Sinchronizavimas draudžiamas",
+      "invalidStatus": "Neteisingas nustatymas",
+      "switchTitle": "Leisti sinchronizuoti vietines sesijas",
+      "offDescription": "Kai išjungta, naujos vietinės v2 sesijos ir atnaujinimai iš narių įrenginių nebus sinchronizuojami su Kilo Cloud šiai organizacijai. Anksčiau sinchronizuotos sesijos išsaugomos.",
+      "propagation": "Pradinio diegimo metu įkėlimai gali būti vykdomi tol, kol sinchronizavimo paslaugos atnaujinimas taps aktyvus. Po to pakeitimų pritaikymas aktyviems klientams gali užtrukti iki 5 minučių. Hosted Cloud Agent sesijoms tai netaikoma, o antrinės organizacijos šį nustatymą valdo atskirai.",
+      "invalidTitle": "Išsaugotas vietinių sesijų sinchronizavimo nustatymas neteisingas",
+      "invalidMessage": "Šios organizacijos vietinių sesijų įkėlimai nepavyksta dėl pakartotinio bandymo klaidos, kol išsaugomas tinkamas nustatymas. Pasirinkite toliau pateiktą politiką, kad tai pataisytumėte.",
+      "invalidMessageTrialReadonly": "Šios organizacijos vietinių sesijų įkėlimai nepavyksta dėl pakartotinio bandymo klaidos, kol išsaugomas tinkamas nustatymas. Norint tai pataisyti, reikia aktyvaus bandomojo laikotarpio arba prenumeratos.",
+      "trialReadonly": "Norint pakeisti šį nustatymą, reikia aktyvaus bandomojo laikotarpio arba prenumeratos.",
+      "keepOff": "Palikti vietinį sinchronizavimą išjungtą",
+      "allow": "Leisti vietinį sinchronizavimą",
+      "saving": "Išsaugomas vietinių sesijų sinchronizavimas…",
+      "saved": "Nustatymas išsaugotas.",
+      "saveError": "Vietinių sesijų sinchronizavimas nebuvo išsaugotas. {{message}}"
     }
   },
   "authErrors": {

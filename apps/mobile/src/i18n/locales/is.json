@@ -3891,6 +3891,24 @@
       "permissionDenied": "Aðeins eigandi, stjórnandi eða innheimtustjóri félags getur stýrt undirteymum.",
       "roleInChildTeam": "{{role}} í undirteymi",
       "title": "Undirteymi"
+    },
+    "localSessionSync": {
+      "title": "Samstilling staðbundinna lota",
+      "allowed": "Samstilling leyfð",
+      "denied": "Samstilling bönnuð",
+      "invalidStatus": "Ógild stilling",
+      "switchTitle": "Leyfa samstillingu staðbundinna setna",
+      "offDescription": "Þegar slökkt er á, verða nýjar staðbundnar v2-lotur og uppfærslur frá tækjum meðlima ekki samstilltar við Kilo Cloud fyrir þetta félag. Áður samstilltum lotum er haldið.",
+      "propagation": "Í upphafi útgáfu geta upphleðslur haldið áfram þar til uppfærsla samstillingarþjónustunnar er komin í gagnið. Eftir það tekur allt að 5 mínútur að beita breytingum fyrir virka biðlara. Hýstar Cloud Agent-lotur verða ekki fyrir áhrifum og undirfélög stýra þessari stillingu sérstaklega.",
+      "invalidTitle": "Geymd stilling fyrir samstillingu staðbundinna lota er ógild",
+      "invalidMessage": "Upphleðsla staðbundinna lota fyrir þetta félag mistekst með endurtakanlegri villu þar til gild stilling er vistuð. Veldu stefnu hér fyrir neðan til að laga hana.",
+      "invalidMessageTrialReadonly": "Upphleðsla staðbundinna lota fyrir þetta félag mistekst með endurtakanlegri villu þar til gild stilling er vistuð. Virk prufa eða áskrift er nauðsynleg til að laga hana.",
+      "trialReadonly": "Virk prufuáætlun eða áskrift er nauðsynleg til að breyta þessari stillingu.",
+      "keepOff": "Halda staðbundinni samstillingu slökktri",
+      "allow": "Leyfa staðbundna samstillingu",
+      "saving": "Vistar samstillingu staðbundinna lota…",
+      "saved": "Stilling vistuð.",
+      "saveError": "Samstilling staðbundinna lota var ekki vistuð. {{message}}"
     }
   },
   "authErrors": {

@@ -3832,6 +3832,24 @@
       "permissionDenied": "Naanị onye nwe òtù, onye nchịkwa ma ọ bụ onye njikwa ịgba ụgwọ nwere ike ijikwa òtù ụmụ.",
       "roleInChildTeam": "{{role}} n'òtù ụmụ",
       "title": "Òtù ụmụ"
+    },
+    "localSessionSync": {
+      "title": "Ndekọrịta seshọn mpaghara",
+      "allowed": "Anabatara ndekọrịta",
+      "denied": "Ajụrụ ndekọrịta",
+      "invalidStatus": "Ntọala adịghị mma",
+      "switchTitle": "Kwe ka ịmekọrịta nnọkọ mpaghara",
+      "offDescription": "Mgbe ọ kwụsịrị, seshọn v2 mpaghara ọhụrụ na mmelite sitere na ngwaọrụ ndị otu agaghị edekọrịta na Kilo Cloud maka òtù a. A na-edebe seshọn ndị edekọrịtara na mbụ.",
+      "propagation": "N'oge mbipụta mbụ, nbugo nwere ike ịga n'ihu ruo mgbe mmelite ọrụ ndekọrịta dị ndụ. Mgbe nke ahụ gasịrị, mgbanwe na-ewe ruo nkeji 5 iji tinye n'ọrụ maka ndị ahịa na-arụ ọrụ. Seshọn Hosted Cloud Agent anaghị emetụta, na òtù ụmụaka na-ejikwa ntọala a iche iche.",
+      "invalidTitle": "Ntọala ndekọrịta seshọn mpaghara echekwara adịghị mma",
+      "invalidMessage": "Nbugo seshọn mpaghara maka òtù a na-ada site na njehie enwere ike ịnwale ọzọ ruo mgbe echekwara ntọala dị mma. Họrọ amụma n'okpuru iji dozie ya.",
+      "invalidMessageTrialReadonly": "Nbugo seshọn mpaghara maka òtù a na-ada site na njehie enwere ike ịnwale ọzọ ruo mgbe echekwara ntọala dị mma. Achọrọ nnwale ma ọ bụ ndebanye aha na-arụ ọrụ iji dozie ya.",
+      "trialReadonly": "Achọrọ nnwale ma ọ bụ ndebanye aha na-arụ ọrụ iji gbanwee ntọala a.",
+      "keepOff": "Debe ndekọrịta mpaghara na-agbanyụ",
+      "allow": "Kwe ka ndekọrịta mpaghara",
+      "saving": "Na-echekwa ndekọrịta seshọn mpaghara…",
+      "saved": "Echekwara ntọala.",
+      "saveError": "Echekwaghị ndekọrịta seshọn mpaghara. {{message}}"
     }
   },
   "authErrors": {

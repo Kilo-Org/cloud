@@ -3953,6 +3953,24 @@
       "permissionDenied": "Solo un proprietario, un amministratore o un responsabile della fatturazione dell'organizzazione può gestire i team figli.",
       "roleInChildTeam": "{{role}} nel team figlio",
       "title": "Team figli"
+    },
+    "localSessionSync": {
+      "title": "Sincronizzazione delle sessioni locali",
+      "allowed": "Sincronizzazione consentita",
+      "denied": "Sincronizzazione negata",
+      "invalidStatus": "Impostazione non valida",
+      "switchTitle": "Consenti la sincronizzazione delle sessioni locali",
+      "offDescription": "Se disattivata, le nuove sessioni v2 locali e gli aggiornamenti dai dispositivi dei membri non verranno sincronizzati su Kilo Cloud per questa organizzazione. Le sessioni sincronizzate in precedenza vengono mantenute.",
+      "propagation": "Durante il rollout iniziale, i caricamenti possono continuare finché l'aggiornamento del servizio di sincronizzazione non è attivo. Dopo di che, le modifiche richiedono fino a 5 minuti per essere applicate ai client attivi. Le sessioni dell'agente Cloud ospitato non sono interessate e le organizzazioni figlie gestiscono questa impostazione separatamente.",
+      "invalidTitle": "L'impostazione memorizzata della sincronizzazione delle sessioni locali non è valida",
+      "invalidMessage": "I caricamenti delle sessioni locali per questa organizzazione non riescono con un errore riprovabile finché non viene salvata un'impostazione valida. Scegli un criterio di seguito per correggerla.",
+      "invalidMessageTrialReadonly": "I caricamenti delle sessioni locali per questa organizzazione non riescono con un errore riprovabile finché non viene salvata un'impostazione valida. È necessaria una prova attiva o un abbonamento attivo per correggerla.",
+      "trialReadonly": "Per modificare questa impostazione è necessaria una prova attiva o un abbonamento.",
+      "keepOff": "Mantieni disattivata la sincronizzazione locale",
+      "allow": "Consenti sincronizzazione locale",
+      "saving": "Salvataggio della sincronizzazione delle sessioni locali…",
+      "saved": "Impostazione salvata.",
+      "saveError": "La sincronizzazione delle sessioni locali non è stata salvata. {{message}}"
     }
   },
   "feedback": {

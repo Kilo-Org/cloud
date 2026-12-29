@@ -3891,6 +3891,24 @@
       "permissionDenied": "Gareewwan ijoollee kan bulchuu danda'an abbaa dhaabbataa, bulchaa ykn bulchaa kaffaltii qofa.",
       "roleInChildTeam": "{{role}} garee ijoollee keessatti",
       "title": "Gareewwan ijoollee"
+    },
+    "localSessionSync": {
+      "title": "Walsimannaa seeshinii naannoo",
+      "allowed": "Hayyamame",
+      "denied": "Dhorkame",
+      "invalidStatus": "Qindaa'ina sirrii hin taane",
+      "switchTitle": "Seessinii naannoo walsimsiisuu hayyami",
+      "offDescription": "Yoo dhaabbate, seeshiniiwwan v2 naannoo haaraa fi haaromsiwwan meeshaalee miseensotaa dhaabbata kanaaf Kilo Cloudtti hin walsimani. Seeshiniiwwan dura walsiman ni turu.",
+      "propagation": "Yeroo galii jalqabaa, kuusni hanga haaromsi tajaajila walsimannaa hojii irra jiraatuutti itti fufuu danda'a. Sana booda, jijjiiramni kaadhimamtoota socho'aniif hanga daqiiqaa 5 fudhachuu danda'a. Seeshiniiwwan Cloud Agent keessatti qindeeffaman hin dhiibamani, dhaabbileen ijoollee qindaa'ina kana adda baatanii bulchu.",
+      "invalidTitle": "Qindaa'inni walsimannaa seeshinii naannoo kuufame sirrii hin taane",
+      "invalidMessage": "Kuusni seeshinii naannoo dhaabbata kanaaf hanga qindaa'inni sirrii kuufamuutti dogongora irra deebi'uun kufaa jira. Qindaa'ina kana suphuuf imaammata armaan gadii filadhu.",
+      "invalidMessageTrialReadonly": "Kuusni seeshinii naannoo dhaabbata kanaaf hanga qindaa'inni sirrii kuufamuutti dogongora irra deebi'uun kufaa jira. Qindaa'ina kana suphuuf yaaliin ykn kaffaltiin socho'aa barbaachisa.",
+      "trialReadonly": "Qindaa'ina kana jijjiiruuf yaaliin ykn galmeen kaffaltii socho'aa ta'e jiraachuu qaba.",
+      "keepOff": "Walsimannaa seeshinii naannoo dhaabbi",
+      "allow": "Walsimannaa seeshinii naannoo hayyami",
+      "saving": "Walsimannaa seeshinii naannoo olkaa'aa jira…",
+      "saved": "Qindaa'inni kuufame.",
+      "saveError": "Walsimannaa seeshinii naannoo hin kuufamne. {{message}}"
     }
   },
   "authErrors": {

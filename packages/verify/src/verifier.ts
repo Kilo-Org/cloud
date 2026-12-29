@@ -14,6 +14,10 @@ import {
   type Actor,
   type StsScopeRegistry,
 } from '@kilocode/sts-contracts';
+import {
+  KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_INFERENCE_SCOPE,
+} from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { createBootstrap, type Bootstrap, type UtsBootstrapSource } from './bootstrap';
 import {
@@ -112,16 +116,16 @@ const VerifiedAccessTokenClaimsSchema = AccessTokenClaimsSchema.extend({
       (claims.workflow_root !== undefined &&
         claims.workflow_source !== claims.workflow_root &&
         claims.workflow_source !== claims.sid &&
-        claims.aud === 'kilo-gateway' &&
-        claims.scope === 'kilo-gateway:inference' &&
+        claims.aud === KILO_GATEWAY_AUDIENCE &&
+        claims.scope === KILO_GATEWAY_INFERENCE_SCOPE &&
         claims.act?.sub === 'cloud-agent-next' &&
         claims.req === 'cloud-agent-next')
   )
   .refine(
     claims =>
       claims.dlg === undefined ||
-      (claims.aud === 'kilo-gateway' &&
-        claims.scope === 'kilo-gateway:inference' &&
+      (claims.aud === KILO_GATEWAY_AUDIENCE &&
+        claims.scope === KILO_GATEWAY_INFERENCE_SCOPE &&
         claims.act?.sub === 'cloud-agent-next' &&
         claims.req === undefined &&
         claims.workflow_root === undefined)

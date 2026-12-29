@@ -29,6 +29,7 @@ import {
   PROVIDER_FETCH_TIMEOUT_MS,
 } from '../constants';
 import type { IssuerClaims, PolicyIndex } from '../policy/load';
+import { currentTraceContext, withTraceRequestInit } from '../trace';
 import {
   JobWorkflowRefSchema,
   VERCEL_ISSUER_PREFIX,
@@ -720,7 +721,10 @@ export class IdentityVerifier {
         let response: Response;
         try {
           // Never follow a redirect: a 3xx is not 200, so it answers as a provider outage below.
-          response = await this.options.fetch(url, { ...init, signal, redirect: 'manual' });
+          response = await this.options.fetch(
+            url,
+            withTraceRequestInit({ ...init, signal, redirect: 'manual' }, currentTraceContext())
+          );
         } catch {
           throw new ProviderUnavailableError(signal.aborted ? 'timeout' : 'unavailable');
         }
@@ -745,7 +749,10 @@ export class IdentityVerifier {
   private async vercelJwksResponse(url: string, init: RequestInit): Promise<Response> {
     let response: Response;
     try {
-      response = await this.options.fetch(url, { ...init, redirect: 'manual' });
+      response = await this.options.fetch(
+        url,
+        withTraceRequestInit({ ...init, redirect: 'manual' }, currentTraceContext())
+      );
     } catch {
       throw new ProviderUnavailableError(init.signal?.aborted ? 'timeout' : 'unavailable', true);
     }

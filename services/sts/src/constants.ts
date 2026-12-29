@@ -17,6 +17,14 @@ export const STALE_AFTER_MS = 2 * REFRESH_INTERVAL_MS;
 export const RETAINED_LAST_GOOD_MAX_MS = 24 * 60 * 60 * 1000;
 
 /**
+ * Most often a conditional (304) revalidation may add a `bundle.delivered` audit row per
+ * ETag: a long-lived client that only ever revalidates stays visible to the secret-CRUD
+ * delete gate's 720 h zero-read proof (which reads those rows) at near-zero audit volume,
+ * instead of leaving only a per-minute counter no gate can see.
+ */
+export const REVALIDATION_AUDIT_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
+/**
  * A stored manager read this young fills an empty bundle object without a new read. One minute
  * above the cadence covers an alarm that runs a little late.
  */

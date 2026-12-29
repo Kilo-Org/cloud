@@ -32,7 +32,7 @@ type SubscriptionQueryRow = {
 };
 
 const USER_ID = '00000000-0000-4000-8000-000000000001';
-const OWNED_ID_1 = '00000000-0000-4000-8000-000000000002';
+const OWNED_ID_1 = '00000000-0000-4000-8000-00000000000a';
 const OWNED_ID_2 = '00000000-0000-4000-8000-000000000003';
 const OWNED_ID_3 = '00000000-0000-4000-8000-000000000004';
 const FOREIGN_ID = '00000000-0000-4000-8000-000000000005';
@@ -237,10 +237,9 @@ describe('codingPlans.getUsageBatch', () => {
 
     expect(ownershipSelectCount).toBe(1);
     expect(mockedGetUsage).toHaveBeenCalledTimes(2);
-    expect(mockedGetUsage.mock.calls.map(([, subscription]) => subscription.id).sort()).toEqual([
-      OWNED_ID_1,
-      OWNED_ID_2,
-    ]);
+    expect(mockedGetUsage.mock.calls.map(([, subscription]) => subscription.id).sort()).toEqual(
+      [OWNED_ID_1, OWNED_ID_2].sort()
+    );
     expect(result).toEqual({
       [OWNED_ID_1]: { ok: true, data: makeUsageResponse(OWNED_ID_1) },
       [OWNED_ID_2]: { ok: true, data: makeUsageResponse(OWNED_ID_2) },

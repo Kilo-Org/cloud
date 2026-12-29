@@ -34,7 +34,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function expirePermissionPolicyResponse(payload: unknown): unknown {
+function withPermissionPolicyMaxAge(payload: unknown, maxAgeSeconds: number): unknown {
   if (!isRecord(payload) || !isRecord(payload.result) || !isRecord(payload.result.data)) {
     return payload;
   }
@@ -42,7 +42,7 @@ function expirePermissionPolicyResponse(payload: unknown): unknown {
     ...payload,
     result: {
       ...payload.result,
-      data: { ...payload.result.data, max_age_seconds: 0 },
+      data: { ...payload.result.data, max_age_seconds: maxAgeSeconds },
     },
   };
 }
@@ -176,11 +176,13 @@ async function mountSessionPage(
     sessions: SessionFixture[];
     legacyMessages?: unknown[];
     policyDelay?: Promise<void>;
-    expirePolicy?: boolean;
+    policyMaxAgeSeconds?: number;
   }
 ) {
-  const { sessions, legacyMessages = [], policyDelay } = options;
-  let expirePolicyResponses = options.expirePolicy ?? false;
+  const { sessions, legacyMessages = [] } = options;
+  let policyDelay: Promise<void> | null = options.policyDelay ?? null;
+  let policyMaxAgeSeconds: number | undefined = options.policyMaxAgeSeconds;
+  let policyFails = false;
   let policyRequestCount = 0;
   await page.routeWebSocket('**', async socket => {
     const url = new URL(socket.url());
@@ -233,7 +235,11 @@ async function mountSessionPage(
         const args = (batch ? input?.[index] : input) ?? {};
         if (procedure === 'organizations.effectivePolicies.getPermissionPolicy') {
           policyRequestCount += 1;
-          if (policyDelay) await policyDelay;
+          const maxAgeForRequest = policyMaxAgeSeconds;
+          const failForRequest = policyFails;
+          const delayForRequest = policyDelay;
+          if (delayForRequest) await delayForRequest;
+          if (failForRequest) return failure('INTERNAL_SERVER_ERROR');
           const upstreamUrl = new URL(`/api/trpc/${procedure}`, url.origin);
           if (request.method() === 'GET') {
             upstreamUrl.searchParams.set('input', JSON.stringify(args));
@@ -244,7 +250,9 @@ async function mountSessionPage(
           });
           const payload: unknown = await response.json();
           return (
-            expirePolicyResponses ? expirePermissionPolicyResponse(payload) : payload
+            maxAgeForRequest !== undefined
+              ? withPermissionPolicyMaxAge(payload, maxAgeForRequest)
+              : payload
           ) as RpcResult;
         }
         if (procedure === 'cliSessionsV2.list' || procedure === 'cliSessionsV2.search') {
@@ -377,8 +385,11 @@ async function mountSessionPage(
   });
   return {
     policyRequestCount: () => policyRequestCount,
-    setExpirePolicy: (value: boolean) => {
-      expirePolicyResponses = value;
+    setPolicyDelay: (value: Promise<void> | null) => {
+      policyDelay = value;
+    },
+    setPolicyFailure: (value: boolean) => {
+      policyFails = value;
     },
   };
 }
@@ -627,15 +638,16 @@ test.describe('Cloud web session dollar visibility', () => {
     await capture(page, testInfo, 'personal-session-info');
   });
 
-  test('hides expired neutral policy amounts until validation is refreshed', async ({
+  test('hides expired neutral policy amounts until validation refreshes after a failure', async ({
     page,
     permissionFixture,
   }, testInfo) => {
     const { managed, member } = permissionFixture;
     const session = hostedSession('Expired policy session', managed.id);
+    await page.clock.install({ time: new Date(baseTime) });
     const controls = await mountSessionPage(page, {
       sessions: [session],
-      expirePolicy: true,
+      policyMaxAgeSeconds: 1,
     });
     await signInAs(page.context(), member.email);
     await openSession(
@@ -644,8 +656,15 @@ test.describe('Cloud web session dollar visibility', () => {
       session.id
     );
 
-    await expect.poll(() => controls.policyRequestCount()).toBeGreaterThan(0);
-    const initialPolicyRequests = controls.policyRequestCount();
+    await expect(page.getByRole('button', { name: /Session cost \$1\.25\./ })).toBeVisible({
+      timeout: 30_000,
+    });
+    await expect.poll(() => controls.policyRequestCount()).toBe(1);
+
+    const revalidationGate = Promise.withResolvers<void>();
+    controls.setPolicyDelay(revalidationGate.promise);
+    await page.clock.fastForward(1_500);
+    await expect.poll(() => controls.policyRequestCount()).toBeGreaterThan(1);
     await expect(page.getByRole('button', { name: 'Session cost' })).toHaveCount(0);
     await expectNoVisibleOrAccessibleDollars(page);
     const dialog = await openSessionInfo(page);
@@ -658,15 +677,31 @@ test.describe('Cloud web session dollar visibility', () => {
     await page.keyboard.press('Escape');
     await expect(page.getByRole('dialog')).toHaveCount(0);
 
-    controls.setExpirePolicy(false);
-    await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
-    await expect.poll(() => controls.policyRequestCount()).toBeGreaterThan(initialPolicyRequests);
+    controls.setPolicyDelay(null);
+    revalidationGate.resolve();
     await expect(page.getByRole('button', { name: /Session cost \$1\.25\./ })).toBeVisible({
       timeout: 30_000,
     });
     const refreshedDialog = await openSessionInfo(page);
     await expect(refreshedDialog).toContainText('Total cost');
     await expect(refreshedDialog).toContainText('$1.91');
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+
+    const successfulRequests = controls.policyRequestCount();
+    controls.setPolicyFailure(true);
+    await page.clock.fastForward(1_500);
+    await expect.poll(() => controls.policyRequestCount()).toBeGreaterThan(successfulRequests);
+    await expect(page.getByRole('button', { name: 'Session cost' })).toHaveCount(0);
+    await page.clock.fastForward(5_000);
+    await expect(page.getByRole('button', { name: 'Session cost' })).toHaveCount(0);
+    const failedRequests = controls.policyRequestCount();
+    controls.setPolicyFailure(false);
+    await page.clock.fastForward(60_000);
+    await expect.poll(() => controls.policyRequestCount()).toBeGreaterThan(failedRequests);
+    await expect(page.getByRole('button', { name: /Session cost \$1\.25\./ })).toBeVisible({
+      timeout: 30_000,
+    });
   });
 
   test('re-resolves visibility when switching organizations in the same page', async ({

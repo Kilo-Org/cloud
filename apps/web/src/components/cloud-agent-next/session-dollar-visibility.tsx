@@ -1,6 +1,13 @@
 'use client';
 
-import { createContext, createElement, useContext, type ReactNode } from 'react';
+import {
+  createContext,
+  createElement,
+  useContext,
+  useEffect,
+  useState,
+  type ReactNode,
+} from 'react';
 import { skipToken, useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 
@@ -207,10 +214,20 @@ export function useSessionDollarVisibility(organizationId: string | null | undef
   const policy = organizationId
     ? parseSessionDollarPolicySnapshot(query.data, organizationId)
     : undefined;
+  const fetchedAtMs = query.dataUpdatedAt > 0 ? query.dataUpdatedAt : undefined;
+  const maxAgeSeconds = policy?.max_age_seconds;
+  const [, setExpiryTick] = useState(0);
+  useEffect(() => {
+    if (fetchedAtMs === undefined || maxAgeSeconds === undefined) return;
+    const remaining = fetchedAtMs + maxAgeSeconds * 1000 - Date.now();
+    if (remaining <= 0) return;
+    const timeout = setTimeout(() => setExpiryTick(tick => tick + 1), remaining + 1);
+    return () => clearTimeout(timeout);
+  }, [fetchedAtMs, maxAgeSeconds]);
   return areSessionDollarValuesHidden({
     organizationId,
     policy,
-    fetchedAtMs: query.dataUpdatedAt > 0 ? query.dataUpdatedAt : undefined,
+    fetchedAtMs,
     nowMs: Date.now(),
   });
 }

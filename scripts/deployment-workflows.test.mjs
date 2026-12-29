@@ -1699,7 +1699,11 @@ test('production admission replays the 48 and 54 reader topologies without downs
             if (id === 'stage') {
               const substituted = fields(pair.require.with, {
                 ...context,
-                inputs: { ...inputs, source_sha: '' },
+                inputs: {
+                  ...inputs,
+                  source_sha: '',
+                  admission: `v1:${head}:123456789012:2:${head}`,
+                },
               });
               assert.notEqual(validate(substituted).status, 0, 'no production fallback');
               assert.notEqual(

@@ -2406,7 +2406,11 @@
       "manualOverrides": "கைமுறை மேலெழுதுகிறது",
       "openSettingsToReview": "மதிப்பாய்வு செய்ய அமைப்புகளைத் திறக்கவும்",
       "profileSelection": "சுயவிவரத் தேர்வு",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "இலவச மாதிரிகள் கிடைக்கின்றன",
+      "eligibilityLimitedDescription": "உங்கள் இருப்பு {{balance}}. அனைத்து மாதிரிகளையும் பயன்படுத்த Cloud Agent-க்கு குறைந்தபட்சம் {{minimum}} தேவை; இலவச மற்றும் உங்கள் சொந்த விசையைப் பயன்படுத்தும் மாதிரிகள் தொடர்ந்து கிடைக்கும்.",
+      "limitedAccessModelBlocked": "தேர்ந்தெடுக்கப்பட்ட மாதிரிக்கு கிரெடிட்கள் தேவை. தொடங்க இலவச அல்லது BYOK மாதிரியைத் தேர்ந்தெடுக்கவும்.",
+      "limitedAccessPinnedModelBlocked": "இந்த முகவர் கட்டண மாதிரியைப் பயன்படுத்துகிறது. தொடங்க இலவச அல்லது BYOK மாதிரியை அல்லது வேறு முகவரைத் தேர்ந்தெடுக்கவும்."
     },
     "environment": {
       "loadingEnvironments": "சூழல்கள் ஏற்றப்படுகின்றன",
@@ -2494,7 +2498,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} கோப்பு புதுப்பிக்கப்பட்டது.",
       "updatedFileCount": "{{displayCount}} கோப்புகள் புதுப்பிக்கப்பட்டன.",
-      "updatedFileCount_other": "{{displayCount}} கோப்புகள் புதுப்பிக்கப்பட்டன."
+      "updatedFileCount_other": "{{displayCount}} கோப்புகள் புதுப்பிக்கப்பட்டன.",
+      "subtask": "துணைப்பணி",
+      "subtaskPrompt": "வினவல்: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} கருவி, {{status}}",

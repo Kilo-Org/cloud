@@ -2504,7 +2504,11 @@
       "manualOverrides": "Ruční přepsání",
       "openSettingsToReview": "Pro kontrolu otevřete Nastavení",
       "profileSelection": "Výběr profilu",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "K dispozici jsou bezplatné modely",
+      "eligibilityLimitedDescription": "Váš zůstatek je {{balance}}. Cloud Agent vyžaduje minimálně {{minimum}} k používání všech modelů; modely zdarma a modely BYOK zůstávají dostupné.",
+      "limitedAccessModelBlocked": "Vybraný model vyžaduje kredity. Pro spuštění vyberte model zdarma nebo BYOK.",
+      "limitedAccessPinnedModelBlocked": "Tento agent používá placený model. Pro spuštění vyberte model zdarma nebo BYOK, případně jiného agenta."
     },
     "environment": {
       "loadingEnvironments": "Načítání prostředí",
@@ -2594,7 +2598,9 @@
       "updatedFileCount": "Bylo aktualizováno {{displayCount}} souborů.",
       "updatedFileCount_other": "Bylo aktualizováno {{displayCount}} souborů.",
       "updatedFileCount_few": "Byly aktualizovány {{displayCount}} soubory.",
-      "updatedFileCount_many": "Bylo aktualizováno {{displayCount}} souboru."
+      "updatedFileCount_many": "Bylo aktualizováno {{displayCount}} souboru.",
+      "subtask": "Podúkol",
+      "subtaskPrompt": "Zadání: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Nástroj {{label}}, {{status}}",

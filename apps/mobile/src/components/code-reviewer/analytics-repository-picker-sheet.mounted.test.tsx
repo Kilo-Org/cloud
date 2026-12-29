@@ -8,6 +8,7 @@ import { AnalyticsRepositoryPickerSheet } from './analytics-repository-picker-sh
 
 const pickerList = vi.hoisted(() => ({ dismiss: vi.fn<() => void>() }));
 const listHandle = vi.hoisted(() => ({ scrollToOffset: vi.fn() }));
+const fontScale = vi.hoisted(() => ({ current: 1 }));
 
 vi.mock('@shopify/flash-list', async () => {
   // `vi.mock` factories are hoisted above this file's imports, so `react` has
@@ -48,13 +49,17 @@ vi.mock('react-native', () => ({
 vi.mock('@/components/sheet-header', () => ({ SheetHeader: 'SheetHeader' }));
 vi.mock('@/components/ui/sheet', () => ({ Sheet: 'Sheet' }));
 vi.mock('@/components/ui/choice-row', () => ({ ChoiceRow: 'ChoiceRow' }));
+vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/search-field', () => ({ SearchField: 'SearchField' }));
+vi.mock('@/lib/font-scale/system-font-scale-context', () => ({
+  useLiveFontScale: () => fontScale.current,
+}));
 vi.mock('@/components/ui/row-group', async () => {
   const actual = await vi.importActual<Record<string, unknown>>('@/components/ui/row-group');
   return { ...actual, RowGroupItem: 'RowGroupItem' };
 });
 vi.mock('@/components/empty-state', () => ({ EmptyState: 'EmptyState' }));
-vi.mock('@/components/ui/icons', () => ({ SearchX: 'SearchX' }));
+vi.mock('@/components/ui/icons', () => ({ GitBranch: 'GitBranch', SearchX: 'SearchX' }));
 vi.mock('@/lib/picker-list', () => ({
   SEARCHABLE_PICKER_LIST_PROPS: {
     keyboardShouldPersistTaps: 'always',
@@ -98,9 +103,15 @@ function byType(root: TestRenderer.ReactTestInstance, name: string) {
   return root.findAll(type(name));
 }
 
+function choiceRowLabel(row: TestRenderer.ReactTestInstance) {
+  const text = byType(row, 'Text')[0];
+  return (text?.props.children ?? row.props.label) as string | undefined;
+}
+
 afterEach(() => {
   pickerList.dismiss.mockReset();
   listHandle.scrollToOffset.mockReset();
+  fontScale.current = 1;
 });
 
 describe('AnalyticsRepositoryPickerSheet', () => {
@@ -134,7 +145,7 @@ describe('AnalyticsRepositoryPickerSheet', () => {
   it('lists All repositories and each repository in grouped cells with a bounded list', () => {
     const { renderer } = renderSheet({ selected: 'acme/api' });
     const rows = byType(renderer.root, 'ChoiceRow');
-    expect(rows.map(row => row.props.label)).toEqual([
+    expect(rows.map(row => choiceRowLabel(row))).toEqual([
       'All repositories',
       'acme/web',
       'acme/api',
@@ -143,6 +154,8 @@ describe('AnalyticsRepositoryPickerSheet', () => {
     expect(rows[0]?.props.selected).toBe(false);
     expect(rows[2]?.props.selected).toBe(true);
     expect(rows[2]?.props.accessibleName).toBe('Repository: acme/api');
+    const label = rows[2] ? byType(rows[2], 'Text')[0] : undefined;
+    expect(label?.props).toMatchObject({ numberOfLines: 1, ellipsizeMode: 'middle' });
 
     const cells = byType(renderer.root, 'RowGroupItem');
     expect(cells.map(cell => cell.props.position)).toEqual(['only', 'first', 'middle', 'last']);
@@ -171,7 +184,7 @@ describe('AnalyticsRepositoryPickerSheet', () => {
     act(() => {
       (searchField.props.onChangeText as (text: string) => void)('CAFE');
     });
-    expect(byType(renderer.root, 'ChoiceRow').map(row => row.props.label)).toEqual([
+    expect(byType(renderer.root, 'ChoiceRow').map(row => choiceRowLabel(row))).toEqual([
       'All repositories',
       'acme/café',
     ]);
@@ -180,7 +193,7 @@ describe('AnalyticsRepositoryPickerSheet', () => {
     act(() => {
       (searchField.props.onChangeText as (text: string) => void)('missing');
     });
-    expect(byType(renderer.root, 'ChoiceRow').map(row => row.props.label)).toEqual([
+    expect(byType(renderer.root, 'ChoiceRow').map(row => choiceRowLabel(row))).toEqual([
       'All repositories',
     ]);
     expect(byType(renderer.root, 'FlashList')).toHaveLength(0);
@@ -199,7 +212,9 @@ describe('AnalyticsRepositoryPickerSheet', () => {
 
   it('selects a repository or clears back to all repositories and closes the sheet', () => {
     const { renderer, props } = renderSheet();
-    const webRow = byType(renderer.root, 'ChoiceRow').find(row => row.props.label === 'acme/web');
+    const webRow = byType(renderer.root, 'ChoiceRow').find(
+      row => choiceRowLabel(row) === 'acme/web'
+    );
     if (!webRow) {
       throw new Error('expected the acme/web row');
     }
@@ -237,7 +252,7 @@ describe('AnalyticsRepositoryPickerSheet', () => {
     act(() => {
       (searchField.props.onChangeText as (text: string) => void)('web');
     });
-    expect(byType(renderer.root, 'ChoiceRow').map(row => row.props.label)).toEqual([
+    expect(byType(renderer.root, 'ChoiceRow').map(row => choiceRowLabel(row))).toEqual([
       'All repositories',
       'acme/web',
     ]);
@@ -254,6 +269,68 @@ describe('AnalyticsRepositoryPickerSheet', () => {
 
     act(() => {
       renderer.unmount();
+    });
+  });
+
+  it('shows the no-repositories state on a blank search and no matches only for a query', () => {
+    const { renderer } = renderSheet({ repositoryOptions: [] });
+
+    expect(byType(renderer.root, 'EmptyState')[0]?.props).toMatchObject({
+      icon: 'GitBranch',
+      title: 'No repositories available',
+      description: 'Connect GitHub or GitLab to load repositories.',
+    });
+
+    const searchField = byType(renderer.root, 'SearchField')[0];
+    if (!searchField) {
+      throw new Error('expected the search field');
+    }
+    act(() => {
+      (searchField.props.onChangeText as (text: string) => void)('missing');
+    });
+    expect(byType(renderer.root, 'EmptyState')[0]?.props).toMatchObject({
+      icon: 'SearchX',
+      title: 'No matches',
+      description: 'Try a different search term.',
+    });
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('scales the list estimate with the font scale and uses measured row heights', () => {
+    const { renderer } = renderSheet();
+    const list = byType(renderer.root, 'FlashList')[0];
+    const baseHeight = (list?.props.style as { height?: number } | undefined)?.height ?? 0;
+
+    const cells = byType(renderer.root, 'RowGroupItem');
+    const firstListCell = cells[1];
+    if (!firstListCell || typeof firstListCell.props.onLayout !== 'function') {
+      throw new Error('expected the first list cell to report its layout');
+    }
+    act(() => {
+      (firstListCell.props.onLayout as (event: unknown) => void)({
+        nativeEvent: { layout: { height: 80 } },
+      });
+    });
+    const measuredHeight =
+      (byType(renderer.root, 'FlashList')[0]?.props.style as { height?: number } | undefined)
+        ?.height ?? 0;
+    expect(measuredHeight).toBeGreaterThan(baseHeight);
+
+    act(() => {
+      renderer.unmount();
+    });
+
+    fontScale.current = 2;
+    const scaled = renderSheet();
+    const scaledList = byType(scaled.renderer.root, 'FlashList')[0];
+    const scaledHeight = (scaledList?.props.style as { height?: number } | undefined)?.height ?? 0;
+    expect(scaledHeight).toBeGreaterThan(baseHeight);
+
+    act(() => {
+      scaled.renderer.unmount();
     });
   });
 });

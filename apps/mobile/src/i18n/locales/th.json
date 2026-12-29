@@ -2362,7 +2362,11 @@
       "manualOverrides": "การแทนที่ด้วยตนเอง",
       "openSettingsToReview": "เปิดการตั้งค่าเพื่อตรวจสอบ",
       "profileSelection": "การเลือกโปรไฟล์",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "มีโมเดลฟรีให้ใช้งาน",
+      "eligibilityLimitedDescription": "ยอดคงเหลือของคุณคือ {{balance}} Cloud Agent ต้องมียอดขั้นต่ำ {{minimum}} เพื่อใช้โมเดลทั้งหมด; โมเดลฟรีและโมเดลแบบ BYOK ยังคงใช้งานได้",
+      "limitedAccessModelBlocked": "โมเดลที่เลือกต้องใช้เครดิต เลือกโมเดลฟรีหรือ BYOK เพื่อเริ่มต้น",
+      "limitedAccessPinnedModelBlocked": "เอเจนต์นี้ใช้โมเดลแบบชำระเงิน เลือกโมเดลฟรีหรือ BYOK หรือเอเจนต์อื่นเพื่อเริ่มต้น"
     },
     "environment": {
       "loadingEnvironments": "กำลังโหลดสภาพแวดล้อม",
@@ -2449,7 +2453,9 @@
     },
     "partRenderer": {
       "updatedFileCount": "อัปเดตไฟล์แล้ว {{displayCount}} ไฟล์",
-      "updatedFileCount_other": "อัปเดตไฟล์แล้ว {{displayCount}} ไฟล์"
+      "updatedFileCount_other": "อัปเดตไฟล์แล้ว {{displayCount}} ไฟล์",
+      "subtask": "งานย่อย",
+      "subtaskPrompt": "พรอมต์: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "เครื่องมือ {{label}}, {{status}}",

@@ -2504,7 +2504,11 @@
       "manualOverrides": "Ročne preglasitve",
       "openSettingsToReview": "Odprite nastavitve za pregled",
       "profileSelection": "Izbira profila",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Brezplačni modeli so na voljo",
+      "eligibilityLimitedDescription": "Tvoje stanje je {{balance}}. Cloud Agent potrebuje najmanj {{minimum}} za uporabo vseh modelov; brezplačni modeli in modeli z lastnim ključem ostanejo na voljo.",
+      "limitedAccessModelBlocked": "Izbrani model potrebuje kredite. Za začetek izberi brezplačen model ali model z lastnim ključem.",
+      "limitedAccessPinnedModelBlocked": "Ta agent uporablja plačljiv model. Za začetek izberi brezplačen model, model z lastnim ključem ali drugega agenta."
     },
     "environment": {
       "loadingEnvironments": "Nalaganje okolij",
@@ -2594,7 +2598,9 @@
       "updatedFileCount": "Posodobljenih je {{displayCount}} datotek.",
       "updatedFileCount_other": "Posodobljenih je {{displayCount}} datotek.",
       "updatedFileCount_two": "Posodobljeni sta {{displayCount}} datoteki.",
-      "updatedFileCount_few": "Posodobljene so {{displayCount}} datoteke."
+      "updatedFileCount_few": "Posodobljene so {{displayCount}} datoteke.",
+      "subtask": "Podnaloga",
+      "subtaskPrompt": "Poziv: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Orodje {{label}}, {{status}}",

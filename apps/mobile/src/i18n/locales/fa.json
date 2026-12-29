@@ -2406,7 +2406,11 @@
       "manualOverrides": "بازنویسی‌های دستی",
       "openSettingsToReview": "برای بازبینی تنظیمات را باز کنید",
       "profileSelection": "انتخاب نمایه",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "مدل‌های رایگان در دسترس‌اند",
+      "eligibilityLimitedDescription": "موجودی شما {{balance}} است. Cloud Agent برای استفاده از همه مدل‌ها حداقل به {{minimum}} نیاز دارد؛ مدل‌های رایگان و BYOK همچنان در دسترس می‌مانند.",
+      "limitedAccessModelBlocked": "مدل انتخاب‌شده به اعتبار نیاز دارد. برای شروع، یک مدل رایگان یا BYOK انتخاب کنید.",
+      "limitedAccessPinnedModelBlocked": "این عامل از یک مدل پولی استفاده می‌کند. برای شروع، یک مدل رایگان یا BYOK یا عامل دیگری انتخاب کنید."
     },
     "environment": {
       "loadingEnvironments": "در حال بارگذاری محیط‌ها",
@@ -2494,7 +2498,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} فایل به‌روزرسانی شد.",
       "updatedFileCount": "{{displayCount}} فایل به‌روزرسانی شد.",
-      "updatedFileCount_other": "{{displayCount}} فایل به‌روزرسانی شد."
+      "updatedFileCount_other": "{{displayCount}} فایل به‌روزرسانی شد.",
+      "subtask": "زیرکار",
+      "subtaskPrompt": "پرامپت: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "ابزار {{label}}، {{status}}",

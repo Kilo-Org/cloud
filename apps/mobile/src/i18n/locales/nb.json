@@ -2406,7 +2406,11 @@
       "manualOverrides": "Manuelle overstyringer",
       "openSettingsToReview": "Åpne Innstillinger for å se gjennom",
       "profileSelection": "Valg av profil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Gratis modeller tilgjengelig",
+      "eligibilityLimitedDescription": "Saldoen din er {{balance}}. Cloud Agent trenger minst {{minimum}} for å bruke alle modeller; gratis- og BYOK-modeller forblir tilgjengelige.",
+      "limitedAccessModelBlocked": "Den valgte modellen krever kreditter. Velg en gratis- eller BYOK-modell for å starte.",
+      "limitedAccessPinnedModelBlocked": "Denne agenten bruker en betalt modell. Velg en gratis- eller BYOK-modell eller en annen agent for å starte."
     },
     "environment": {
       "loadingEnvironments": "Laster inn miljøer",
@@ -2494,7 +2498,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fil er oppdatert.",
       "updatedFileCount": "{{displayCount}} filer er oppdatert.",
-      "updatedFileCount_other": "{{displayCount}} filer er oppdatert."
+      "updatedFileCount_other": "{{displayCount}} filer er oppdatert.",
+      "subtask": "Underoppgave",
+      "subtaskPrompt": "Ledetekst: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Verktøyet {{label}}, {{status}}",

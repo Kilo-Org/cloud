@@ -2406,7 +2406,11 @@
       "manualOverrides": "Manyèl overrides",
       "openSettingsToReview": "Louvri paramèt yo pou revize",
       "profileSelection": "Seleksyon pwofil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Modèl gratis disponib",
+      "eligibilityLimitedDescription": "Balans ou se {{balance}}. Cloud Agent bezwen omwen {{minimum}} pou itilize tout modèl yo; modèl gratis ak modèl BYOK (pote kle pa ou) rete disponib.",
+      "limitedAccessModelBlocked": "Modèl ou chwazi a bezwen kredi. Chwazi yon modèl gratis oswa yon modèl BYOK pou kòmanse.",
+      "limitedAccessPinnedModelBlocked": "Ajan sa a itilize yon modèl peye. Chwazi yon modèl gratis oswa yon modèl BYOK, oswa yon lòt ajan pou kòmanse."
     },
     "environment": {
       "loadingEnvironments": "Ap chaje anviwònman yo",
@@ -2494,7 +2498,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Nou mete {{displayCount}} fichye ajou.",
       "updatedFileCount": "Nou mete {{displayCount}} fichye ajou.",
-      "updatedFileCount_other": "Nou mete {{displayCount}} fichye ajou."
+      "updatedFileCount_other": "Nou mete {{displayCount}} fichye ajou.",
+      "subtask": "Soustach",
+      "subtaskPrompt": "Enstriksyon: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "zouti {{label}}, {{status}}",

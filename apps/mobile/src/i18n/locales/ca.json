@@ -2455,7 +2455,11 @@
       "manualOverrides": "Anul·lació manual",
       "openSettingsToReview": "Obriu Configuració per revisar-lo",
       "profileSelection": "Selecció de perfil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Models gratuïts disponibles",
+      "eligibilityLimitedDescription": "El teu saldo és {{balance}}. Cloud Agent necessita com a mínim {{minimum}} per utilitzar tots els models; els models gratuïts i BYOK continuen disponibles.",
+      "limitedAccessModelBlocked": "El model seleccionat necessita crèdits. Tria un model gratuït o BYOK per començar.",
+      "limitedAccessPinnedModelBlocked": "Aquest agent utilitza un model de pagament. Tria un model gratuït o BYOK o un altre agent per començar."
     },
     "environment": {
       "loadingEnvironments": "S'estan carregant els entorns",
@@ -2544,7 +2548,9 @@
       "updatedFileCount_one": "S'ha actualitzat {{displayCount}} fitxer.",
       "updatedFileCount": "S'han actualitzat {{displayCount}} fitxers.",
       "updatedFileCount_other": "S'han actualitzat {{displayCount}} fitxers.",
-      "updatedFileCount_many": "S'han actualitzat {{displayCount}} fitxers."
+      "updatedFileCount_many": "S'han actualitzat {{displayCount}} fitxers.",
+      "subtask": "Subtasca",
+      "subtaskPrompt": "Indicació: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Eina {{label}}, {{status}}",

@@ -5,6 +5,7 @@
 // way back — instead of a generic "could not load". The period control must also
 // say which unit its three windows are in.
 
+import { keepPreviousData } from '@tanstack/react-query';
 import { type ComponentType, createElement, type ReactNode } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -61,6 +62,7 @@ const queries = vi.hoisted(() => ({
     refetch: vi.fn<() => Promise<void>>(),
   },
   dashboardInput: undefined as unknown,
+  dashboardQueryOptions: undefined as unknown,
 }));
 
 const dashboard: Dashboard = {
@@ -99,6 +101,7 @@ vi.mock('@/lib/code-reviewer-scope-name', () => ({
 }));
 
 vi.mock('@tanstack/react-query', () => ({
+  keepPreviousData: Symbol.for('keepPreviousData'),
   useQuery: (options: { queryKey: readonly unknown[] }) =>
     options.queryKey[0] === 'organizations' ? queries.organizations : queries.dashboard,
 }));
@@ -121,8 +124,9 @@ vi.mock('@/lib/trpc', () => ({
     codeReviews: {
       analytics: {
         getDashboard: {
-          queryOptions: (input: unknown) => {
+          queryOptions: (input: unknown, options?: unknown) => {
             queries.dashboardInput = input;
+            queries.dashboardQueryOptions = options;
             return { queryKey: ['analytics', 'dashboard'] };
           },
         },
@@ -268,6 +272,7 @@ beforeEach(() => {
   queries.dashboard.refetch.mockReset();
   queries.dashboard.isPlaceholderData = false;
   queries.dashboardInput = undefined;
+  queries.dashboardQueryOptions = undefined;
   clearCodeReviewerAnalyticsFilters();
   rememberedNames.clear();
 });
@@ -735,29 +740,9 @@ describe('CodeReviewerAnalytics repository filter', () => {
     });
   });
 
-  it('resets a stale selection when a non-placeholder response no longer lists the repository', () => {
+  it('keeps the selection when a period-scoped response no longer lists the repository', () => {
     setCodeReviewerAnalyticsRepository(SCOPE, 'acme/gone');
     queries.dashboard.data = { ...dashboard, repositoryOptions: ['acme/web'] };
-    queries.dashboard.isPlaceholderData = false;
-    const renderer = mountScreen();
-
-    expect(repositoryPicker(renderer).props.selected).toBeUndefined();
-    expect(repositoryFilterRow(renderer)?.props.title).toBe('All repositories');
-    expect(queries.dashboardInput).toEqual({
-      organizationId: SCOPE,
-      platform: 'github',
-      periodDays: 30,
-    });
-
-    act(() => {
-      renderer.unmount();
-    });
-  });
-
-  it('keeps the selection while placeholder data still lists another repository', () => {
-    setCodeReviewerAnalyticsRepository(SCOPE, 'acme/gone');
-    queries.dashboard.data = { ...dashboard, repositoryOptions: ['acme/web'] };
-    queries.dashboard.isPlaceholderData = true;
     const renderer = mountScreen();
 
     expect(repositoryPicker(renderer).props.selected).toBe('acme/gone');
@@ -768,6 +753,16 @@ describe('CodeReviewerAnalytics repository filter', () => {
       periodDays: 30,
       repository: 'acme/gone',
     });
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('keeps previous dashboard data while a new filter key loads', () => {
+    const renderer = mountScreen();
+
+    expect(queries.dashboardQueryOptions).toEqual({ placeholderData: keepPreviousData });
 
     act(() => {
       renderer.unmount();

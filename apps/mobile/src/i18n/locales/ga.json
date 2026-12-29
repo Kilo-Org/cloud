@@ -2553,7 +2553,11 @@
       "manualOverrides": "Sáruithe láimhe",
       "openSettingsToReview": "Oscail Socruithe chun athbhreithniú a dhéanamh",
       "profileSelection": "Roghnú próifíle",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Tá samhlacha saor in aisce ar fáil",
+      "eligibilityLimitedDescription": "Is é {{balance}} d'iarmhéid. Teastaíonn {{minimum}} ar a laghad ó Cloud Agent chun gach samhail a úsáid; fanann samhlacha saor in aisce agus samhlacha BYOK ar fáil.",
+      "limitedAccessModelBlocked": "Teastaíonn creidmheasanna ón tsamhail roghnaithe. Roghnaigh samhail saor in aisce nó BYOK chun tosú.",
+      "limitedAccessPinnedModelBlocked": "Úsáideann an gníomhaire seo samhail íoctha. Roghnaigh samhail saor in aisce nó BYOK nó gníomhaire eile chun tosú."
     },
     "environment": {
       "loadingEnvironments": "Timpeallachtaí á lódáil",
@@ -2644,7 +2648,9 @@
       "updatedFileCount_other": "Nuashonraíodh {{displayCount}} comhad.",
       "updatedFileCount_two": "Nuashonraíodh {{displayCount}} chomhad.",
       "updatedFileCount_few": "Nuashonraíodh {{displayCount}} chomhad.",
-      "updatedFileCount_many": "Nuashonraíodh {{displayCount}} gcomhad."
+      "updatedFileCount_many": "Nuashonraíodh {{displayCount}} gcomhad.",
+      "subtask": "Fotasc",
+      "subtaskPrompt": "Leid: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "uirlis {{label}}, {{status}}",

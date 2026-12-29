@@ -2367,7 +2367,11 @@
       "manualOverrides": "Afowoyi danu",
       "openSettingsToReview": "Ṣii Eto lati ṣe ayẹwo",
       "profileSelection": "Aṣayan profaili",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Àwọn àwòṣe ọ̀fẹ́ wà",
+      "eligibilityLimitedDescription": "Ìdínlẹ́ rẹ jẹ́ {{balance}}. Cloud Agent nílò ó kéré tán {{minimum}} láti lo gbogbo àwọn àwòṣe; àwọn àwòṣe ọ̀fẹ́ àti BYOK máa wà ní àárín.",
+      "limitedAccessModelBlocked": "Àwòṣe tí a yàn nílò kirẹ́dítì. Yan àwòṣe ọ̀fẹ́ tàbí BYOK láti bẹ̀rẹ̀.",
+      "limitedAccessPinnedModelBlocked": "Agent yìí ń lo àwòṣe tí a ń sanwó fún. Yan àwòṣe ọ̀fẹ́ tàbí BYOK tàbí agent mìíràn láti bẹ̀rẹ̀."
     },
     "environment": {
       "loadingEnvironments": "Ń gbé àwọn àyíká iṣẹ́ wọlé",
@@ -2454,7 +2458,9 @@
     },
     "partRenderer": {
       "updatedFileCount": "A ti ṣe ìmúdójúìwọ̀n fáìlì {{displayCount}}.",
-      "updatedFileCount_other": "A ti ṣe ìmúdójúìwọ̀n fáìlì {{displayCount}}."
+      "updatedFileCount_other": "A ti ṣe ìmúdójúìwọ̀n fáìlì {{displayCount}}.",
+      "subtask": "Ìpín iṣẹ́",
+      "subtaskPrompt": "Ọ̀rọ̀ ìtọ́ni: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Ohun èlò {{label}}, {{status}}",

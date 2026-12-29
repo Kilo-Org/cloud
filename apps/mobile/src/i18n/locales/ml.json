@@ -2406,7 +2406,11 @@
       "manualOverrides": "മാനുവൽ ഓവർറൈഡുകൾ",
       "openSettingsToReview": "അവലോകനം ചെയ്യാൻ ക്രമീകരണം തുറക്കുക",
       "profileSelection": "പ്രൊഫൈൽ തിരഞ്ഞെടുക്കൽ",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "സൗജന്യ മോഡലുകൾ ലഭ്യമാണ്",
+      "eligibilityLimitedDescription": "നിങ്ങളുടെ ബാലൻസ് {{balance}} ആണ്. എല്ലാ മോഡലുകളും ഉപയോഗിക്കാൻ Cloud Agent-ന് കുറഞ്ഞത് {{minimum}} ആവശ്യമാണ്; സൗജന്യവും സ്വന്തം കീ ഉപയോഗിക്കുന്നതുമായ മോഡലുകൾ ലഭ്യമായി തുടരും.",
+      "limitedAccessModelBlocked": "തിരഞ്ഞെടുത്ത മോഡലിന് ക്രെഡിറ്റുകൾ ആവശ്യമാണ്. ആരംഭിക്കാൻ സൗജന്യമോ BYOK മോഡലോ തിരഞ്ഞെടുക്കുക.",
+      "limitedAccessPinnedModelBlocked": "ഈ ഏജന്റ് ഒരു പണമടച്ചുള്ള മോഡൽ ഉപയോഗിക്കുന്നു. ആരംഭിക്കാൻ സൗജന്യമോ BYOK മോഡലോ അല്ലെങ്കിൽ മറ്റൊരു ഏജന്റിനെയോ തിരഞ്ഞെടുക്കുക."
     },
     "environment": {
       "loadingEnvironments": "പ്രവർത്തനാന്തരീക്ഷങ്ങൾ ലോഡ് ചെയ്യുന്നു",
@@ -2494,7 +2498,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ഫയൽ അപ്ഡേറ്റ് ചെയ്തു.",
       "updatedFileCount": "{{displayCount}} ഫയലുകൾ പുതുക്കി.",
-      "updatedFileCount_other": "{{displayCount}} ഫയലുകൾ പുതുക്കി."
+      "updatedFileCount_other": "{{displayCount}} ഫയലുകൾ പുതുക്കി.",
+      "subtask": "ഉപചുമതല",
+      "subtaskPrompt": "പ്രോംപ്റ്റ്: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} ടൂൾ, {{status}}",

@@ -1,8 +1,8 @@
 /* eslint-disable max-lines -- the analytics screen's filters, four read states and repository picker wiring share one surface */
 import { parseCodeReviewAnalyticsPeriodDays } from '@kilocode/app-shared/code-review';
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { type Href, useLocalSearchParams } from 'expo-router';
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -77,31 +77,24 @@ function AnalyticsScreen({ scope }: Readonly<{ scope: string }>) {
   );
 
   const dashboard = useQuery(
-    trpc.codeReviews.analytics.getDashboard.queryOptions({
-      organizationId: scope,
-      platform,
-      periodDays: period,
-      ...(repository === undefined ? {} : { repository }),
-    })
+    trpc.codeReviews.analytics.getDashboard.queryOptions(
+      {
+        organizationId: scope,
+        platform,
+        periodDays: period,
+        ...(repository === undefined ? {} : { repository }),
+      },
+      { placeholderData: keepPreviousData }
+    )
   );
 
-  // A response that no longer lists the chosen repository (for example after
-  // the organization's repositories change) returns the view to all
-  // repositories, matching the web analytics panel. Placeholder data is the
-  // previous response still standing in while a new read runs, so it must not
-  // clear the choice the reader just made.
+  // The response's `repositoryOptions` lists repositories with completed
+  // reviews in the requested period, not the organization's complete list, so
+  // an absent selection cannot be treated as deleted: changing the period
+  // keeps the reader's repository filter (a platform change clears it in the
+  // filter store). Keeping previous data while the key changes keeps those
+  // options and the filter row stable during a period or platform switch.
   const dashboardData = dashboard.data;
-  const isPlaceholderData = dashboard.isPlaceholderData;
-  useEffect(() => {
-    if (
-      repository !== undefined &&
-      dashboardData !== undefined &&
-      !isPlaceholderData &&
-      !dashboardData.repositoryOptions.includes(repository)
-    ) {
-      setRepository(undefined);
-    }
-  }, [dashboardData, isPlaceholderData, repository, setRepository]);
 
   // A denial is not a failed read: the reader cannot see this organization's
   // analytics at all, so the screen says so with the same surface the platform

@@ -1844,7 +1844,11 @@
       "manualOverrides": "Manuelle Überschreibungen",
       "openSettingsToReview": "Öffne die Einstellungen, um sie zu überprüfen",
       "profileSelection": "Profilauswahl",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Kostenlose Modelle verfügbar",
+      "eligibilityLimitedDescription": "Dein Guthaben beträgt {{balance}}. Cloud Agent benötigt mindestens {{minimum}}, um alle Modelle zu nutzen; kostenlose und BYOK-Modelle bleiben verfügbar.",
+      "limitedAccessModelBlocked": "Das ausgewählte Modell benötigt Guthaben. Wähle ein kostenloses oder BYOK-Modell, um zu starten.",
+      "limitedAccessPinnedModelBlocked": "Dieser Agent verwendet ein kostenpflichtiges Modell. Wähle ein kostenloses oder BYOK-Modell oder einen anderen Agenten, um zu starten."
     },
     "environment": {
       "loadingEnvironments": "Umgebungen werden geladen",
@@ -1932,7 +1936,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} Datei wurde aktualisiert.",
       "updatedFileCount": "{{displayCount}} Dateien wurden aktualisiert.",
-      "updatedFileCount_other": "{{displayCount}} Dateien wurden aktualisiert."
+      "updatedFileCount_other": "{{displayCount}} Dateien wurden aktualisiert.",
+      "subtask": "Teilaufgabe",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}}-Tool, {{status}}",

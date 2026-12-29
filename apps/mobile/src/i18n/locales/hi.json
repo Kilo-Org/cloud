@@ -1844,7 +1844,11 @@
       "manualOverrides": "मैन्युअल ओवरराइड",
       "openSettingsToReview": "समीक्षा करने के लिए सेटिंग्स खोलें",
       "profileSelection": "प्रोफ़ाइल चयन",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "मुफ़्त मॉडल उपलब्ध हैं",
+      "eligibilityLimitedDescription": "आपका बैलेंस {{balance}} है। सभी मॉडल उपयोग करने के लिए Cloud Agent को कम से कम {{minimum}} चाहिए; मुफ़्त और BYOK मॉडल उपलब्ध रहते हैं।",
+      "limitedAccessModelBlocked": "चुने गए मॉडल के लिए क्रेडिट चाहिए। शुरू करने के लिए मुफ़्त या BYOK मॉडल चुनें।",
+      "limitedAccessPinnedModelBlocked": "यह एजेंट एक सशुल्क मॉडल का उपयोग करता है। शुरू करने के लिए मुफ़्त या BYOK मॉडल या दूसरा एजेंट चुनें।"
     },
     "environment": {
       "loadingEnvironments": "एनवायरनमेंट लोड हो रहे हैं",
@@ -1932,7 +1936,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} फ़ाइल अपडेट की गई",
       "updatedFileCount": "{{displayCount}} फ़ाइलें अपडेट की गईं",
-      "updatedFileCount_other": "{{displayCount}} फ़ाइलें अपडेट की गईं"
+      "updatedFileCount_other": "{{displayCount}} फ़ाइलें अपडेट की गईं",
+      "subtask": "उप-कार्य",
+      "subtaskPrompt": "प्रॉम्प्ट: {{prompt}}"
     },
     "readToolMarkdown": {
       "linesTruncated": "पंक्तियाँ {{start}}–{{end}} (कुछ हिस्सा हटाया गया है)",

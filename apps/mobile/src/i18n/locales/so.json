@@ -2406,7 +2406,11 @@
       "manualOverrides": "Buug-gudbiyeedka",
       "openSettingsToReview": "Fur Settings si aad dib ugu eegto",
       "profileSelection": "Doorashada astaanta",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Moodeelada bilaashka ah way diyaar yihiin",
+      "eligibilityLimitedDescription": "Hadhaagaaga waa {{balance}}. Cloud Agent wuxuu u baahan yahay ugu yaraan {{minimum}} si uu u isticmaalo dhammaan moodeelada; moodeelada bilaashka ah iyo kuwa key-gaaga adigu keenayo weli way diyaar yihiin.",
+      "limitedAccessModelBlocked": "Moodeelka la doortay wuxuu u baahan yahay lacagta isticmaalka. Dooro moodeel bilaash ah ama BYOK si aad u bilowdo.",
+      "limitedAccessPinnedModelBlocked": "Wakiilkani wuxuu isticmaalaa moodeel lacag ah. Dooro moodeel bilaash ah ama BYOK ama wakiil kale si aad u bilowdo."
     },
     "environment": {
       "loadingEnvironments": "Deegaannada waa la soo rarayaa",
@@ -2494,7 +2498,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fayl ayaa la cusboonaysiiyay.",
       "updatedFileCount": "{{displayCount}} fayl ayaa la cusboonaysiiyay.",
-      "updatedFileCount_other": "{{displayCount}} fayl ayaa la cusboonaysiiyay."
+      "updatedFileCount_other": "{{displayCount}} fayl ayaa la cusboonaysiiyay.",
+      "subtask": "Hawl-hoosaad",
+      "subtaskPrompt": "Tilmaan: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "qalabka {{label}}, {{status}}",

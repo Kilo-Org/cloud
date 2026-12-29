@@ -1844,7 +1844,11 @@
       "manualOverrides": "Manuel geçersiz kılmalar",
       "openSettingsToReview": "İncelemek için Ayarları açın",
       "profileSelection": "Profil seçimi",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Ücretsiz modeller kullanılabilir",
+      "eligibilityLimitedDescription": "Bakiyeniz {{balance}}. Tüm modelleri kullanmak için Cloud Agent en az {{minimum}} gerektirir; ücretsiz ve kendi anahtarınızı getirdiğiniz modeller kullanılabilir olmaya devam eder.",
+      "limitedAccessModelBlocked": "Seçilen model kredi gerektiriyor. Başlamak için ücretsiz veya BYOK model seçin.",
+      "limitedAccessPinnedModelBlocked": "Bu agent ücretli bir model kullanıyor. Başlamak için ücretsiz veya BYOK bir model ya da başka bir agent seçin."
     },
     "environment": {
       "loadingEnvironments": "Ortamlar yükleniyor",
@@ -1932,7 +1936,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} dosya güncellendi.",
       "updatedFileCount": "{{displayCount}} dosya güncellendi.",
-      "updatedFileCount_other": "{{displayCount}} dosya güncellendi."
+      "updatedFileCount_other": "{{displayCount}} dosya güncellendi.",
+      "subtask": "Alt görev",
+      "subtaskPrompt": "İstem: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} aracı, {{status}}",

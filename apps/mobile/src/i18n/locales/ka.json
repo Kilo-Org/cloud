@@ -2406,7 +2406,11 @@
       "manualOverrides": "მექანიკური უგულებელყოფა",
       "openSettingsToReview": "გადასახედად გახსენით პარამეტრები",
       "profileSelection": "პროფილის შერჩევა",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "უფასო მოდელები ხელმისაწვდომია",
+      "eligibilityLimitedDescription": "თქვენი ბალანსია {{balance}}. ყველა მოდელის გამოსაყენებლად Cloud Agent-ს მინიმუმ {{minimum}} სჭირდება; უფასო და საკუთარი გასაღების მქონე მოდელები ხელმისაწვდომი რჩება.",
+      "limitedAccessModelBlocked": "არჩეულ მოდელს კრედიტები სჭირდება. დასაწყებად აირჩიეთ უფასო ან BYOK მოდელი.",
+      "limitedAccessPinnedModelBlocked": "ეს აგენტი ფასიან მოდელს იყენებს. დასაწყებად აირჩიეთ უფასო ან BYOK მოდელი, ან სხვა აგენტი."
     },
     "environment": {
       "loadingEnvironments": "გარემოები იტვირთება",
@@ -2494,7 +2498,9 @@
     "partRenderer": {
       "updatedFileCount_one": "განახლდა {{displayCount}} ფაილი.",
       "updatedFileCount": "განახლდა {{displayCount}} ფაილი.",
-      "updatedFileCount_other": "განახლდა {{displayCount}} ფაილი."
+      "updatedFileCount_other": "განახლდა {{displayCount}} ფაილი.",
+      "subtask": "ქვედავალება",
+      "subtaskPrompt": "მითითება: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "ინსტრუმენტი {{label}}, {{status}}",

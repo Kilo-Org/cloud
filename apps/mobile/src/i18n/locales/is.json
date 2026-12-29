@@ -2406,7 +2406,11 @@
       "manualOverrides": "Handvirkar yfirfærslur",
       "openSettingsToReview": "Opnaðu Stillingar til að skoða",
       "profileSelection": "Prófílval",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Ókeypis líkön tiltæk",
+      "eligibilityLimitedDescription": "Inneignin þín er {{balance}}. Cloud Agent þarf að minnsta kosti {{minimum}} til að nota öll líkön; ókeypis líkön og BYOK-líkön (með eigin lykli) eru áfram tiltæk.",
+      "limitedAccessModelBlocked": "Valda líkanið þarf inneign. Veldu ókeypis líkan eða BYOK-líkan til að byrja.",
+      "limitedAccessPinnedModelBlocked": "Þessi umboðsmaður notar greitt líkan. Veldu ókeypis líkan eða BYOK-líkan eða annan umboðsmann til að byrja."
     },
     "environment": {
       "loadingEnvironments": "Hleður umhverfum",
@@ -2494,7 +2498,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} skrá var uppfærð.",
       "updatedFileCount": "{{displayCount}} skrár voru uppfærðar.",
-      "updatedFileCount_other": "{{displayCount}} skrár voru uppfærðar."
+      "updatedFileCount_other": "{{displayCount}} skrár voru uppfærðar.",
+      "subtask": "Undirverkefni",
+      "subtaskPrompt": "Beiðni: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "tól: {{label}}, {{status}}",

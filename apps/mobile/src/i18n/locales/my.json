@@ -2365,7 +2365,11 @@
       "manualOverrides": "လူကိုယ်တိုင် အစားထိုးမှုများ",
       "openSettingsToReview": "ပြန်လည်သုံးသပ်ရန် ဆက်တင်များကိုဖွင့်ပါ။",
       "profileSelection": "ပရိုဖိုင်ရွေးချယ်မှု",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "အခမဲ့ မော်ဒယ်များ ရနိုင်ပါသည်",
+      "eligibilityLimitedDescription": "သင့်လက်ကျန်ငွေမှာ {{balance}} ဖြစ်ပါသည်။ မော်ဒယ်အားလုံးကို အသုံးပြုရန် Cloud Agent အတွက် အနည်းဆုံး {{minimum}} လိုအပ်ပါသည်။ အခမဲ့နှင့် ကိုယ်ပိုင်သော့ဖြင့် အသုံးပြုသော မော်ဒယ်များကို ဆက်လက်အသုံးပြုနိုင်ပါသည်။",
+      "limitedAccessModelBlocked": "ရွေးချယ်ထားသော မော်ဒယ်သည် ခရက်ဒစ်လိုအပ်ပါသည်။ စတင်ရန် အခမဲ့ သို့မဟုတ် BYOK မော်ဒယ်ကို ရွေးပါ။",
+      "limitedAccessPinnedModelBlocked": "ဤအေးဂျင့်သည် အခပေးမော်ဒယ်ကို အသုံးပြုပါသည်။ စတင်ရန် အခမဲ့ သို့မဟုတ် BYOK မော်ဒယ် သို့မဟုတ် အခြားအေးဂျင့်ကို ရွေးပါ။"
     },
     "environment": {
       "loadingEnvironments": "လုပ်ဆောင်မှုပတ်ဝန်းကျင်များကို ဖွင့်နေသည်",
@@ -2453,7 +2457,9 @@
     "partRenderer": {
       "updatedFileCount": "ဖိုင် {{displayCount}} ခုကို မွမ်းမံပြီးပါပြီ။",
       "updatedFileCount_other": "ဖိုင် {{displayCount}} ခုကို မွမ်းမံပြီးပါပြီ။",
-      "updatedFileCount_one": "ဖိုင် {{displayCount}} ခုကို ပြင်ဆင်ပြီးပါပြီ။"
+      "updatedFileCount_one": "ဖိုင် {{displayCount}} ခုကို ပြင်ဆင်ပြီးပါပြီ။",
+      "subtask": "လုပ်ငန်းခွဲ",
+      "subtaskPrompt": "ပရောမ့်: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} ကိရိယာ၊ {{status}}",

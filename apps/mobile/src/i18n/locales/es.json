@@ -1867,7 +1867,11 @@
       "manualOverrides": "Anulaciones manuales",
       "openSettingsToReview": "Abra Configuración para revisar",
       "profileSelection": "Selección de perfil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Modelos gratuitos disponibles",
+      "eligibilityLimitedDescription": "Tu saldo es {{balance}}. Cloud Agent necesita un mínimo de {{minimum}} para usar todos los modelos; los modelos gratuitos y BYOK siguen disponibles.",
+      "limitedAccessModelBlocked": "El modelo seleccionado necesita créditos. Elige un modelo gratuito o BYOK para empezar.",
+      "limitedAccessPinnedModelBlocked": "Este agente usa un modelo de pago. Elige un modelo gratuito o BYOK, o elige otro agente para empezar."
     },
     "environment": {
       "loadingEnvironments": "Cargando entornos",
@@ -1956,7 +1960,9 @@
       "updatedFileCount_one": "Se ha actualizado {{displayCount}} archivo.",
       "updatedFileCount": "Se han actualizado {{displayCount}} archivos.",
       "updatedFileCount_other": "Se han actualizado {{displayCount}} archivos.",
-      "updatedFileCount_many": "Se han actualizado {{displayCount}} archivos."
+      "updatedFileCount_many": "Se han actualizado {{displayCount}} archivos.",
+      "subtask": "Subtarea",
+      "subtaskPrompt": "Indicación: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Herramienta {{label}}, {{status}}",

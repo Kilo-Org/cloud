@@ -370,7 +370,7 @@ export class BundleDO extends DurableObject<Env> {
           kv.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, 0);
         }
         const unrelayed = this.#audit.unrelayedCount();
-        if (pendingKey || rawCheckpoint < this.#producerHighSeq()) {
+        if (pendingKey || rawCheckpoint < this.#audit.producerHighSeq()) {
           this.#backfillPending = true;
           kv.put(BACKFILL_PENDING_KEY, true);
           const now = Date.now();
@@ -1118,18 +1118,6 @@ export class BundleDO extends DurableObject<Env> {
       return true;
     }
     return false;
-  }
-
-  /** The highest sequence this producer ever emitted, as `AuditLog` computes it. */
-  #producerHighSeq(): number {
-    const newest = this.ctx.storage.sql
-      .exec<{ seq: number | null }>('SELECT MAX(seq) AS seq FROM audit_event')
-      .one().seq;
-    const watermark =
-      this.ctx.storage.sql
-        .exec<{ relayed_seq: number }>('SELECT relayed_seq FROM audit_watermark WHERE id = 1')
-        .toArray()[0]?.relayed_seq ?? 0;
-    return Math.max(watermark, newest ?? 0);
   }
 
   /** The last stamp for `etag`: memory first, then the KV marker, which repopulates memory. */

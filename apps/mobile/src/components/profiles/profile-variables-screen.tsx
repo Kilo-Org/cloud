@@ -6,6 +6,7 @@ import { toast } from 'sonner-native';
 
 import { EmptyState, StateAction } from '@/components/empty-state';
 import { ProfileManageSlot } from '@/components/profiles/profile-manage-slot';
+import { ProfileNetworkSecretsSection } from '@/components/profiles/profile-network-secrets-section';
 import { selectProfileReadErrorView } from '@/components/profiles/profile-read-error-view';
 import { ProfileSectionHeader } from '@/components/profiles/profile-section-header';
 import {
@@ -299,6 +300,15 @@ export function ProfileVariablesScreen({
           showsVerticalScrollIndicator={false}
         >
           {content}
+          {varsQuery.isPending ? null : (
+            <ProfileNetworkSecretsSection
+              profileId={profileId}
+              vars={vars}
+              permission={permission}
+              setVar={setVar}
+              deleteVar={deleteVar}
+            />
+          )}
         </TabScreenScrollView>
       )}
 

@@ -125,6 +125,13 @@ export function redirectSystemPath({
     if (chatFixture) {
       return `/(app)/chat-fixture?state=${chatFixture[1]}`;
     }
+    // Dev-only profile Network secrets section
+    // (`kiloapp:///dev/profile-network-secrets-fixture?state=<state>`).
+    const profileNetworkSecretsFixture =
+      /(?:^|\/)dev\/profile-network-secrets-fixture\/?(\?.*)?$/.exec(path);
+    if (profileNetworkSecretsFixture) {
+      return `/(auth)/profile-network-secrets-fixture${profileNetworkSecretsFixture[1] ?? ''}`;
+    }
     // Dev-only: open a Security Agent screen as its group's only route
     // (`kiloapp:///dev/security-agent-single-route-fixture/<scope>/<route…>`).
     const singleRouteFixture = securityAgentSingleRouteFixtureRoute(path);

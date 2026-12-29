@@ -2,8 +2,12 @@ import { describe, expect, it } from 'vitest';
 
 import {
   applyVariableEdit,
+  NETWORK_SECRET_LIMITS,
+  networkSecretRows,
+  parseAllowedHosts,
   savedVariableKey,
   SECRET_MASK,
+  validateNetworkSecretInput,
   validateVariableInput,
   variableKeyPreview,
   variableRows,
@@ -38,6 +42,139 @@ describe('variableRows', () => {
     ]);
 
     expect(rows.map(row => row.key)).toEqual(['API_KEY']);
+  });
+});
+
+describe('networkSecretRows', () => {
+  it('renders delivery-network rows with masked values and sorted allowed hosts', () => {
+    const rows = networkSecretRows([
+      {
+        key: 'SENTRY_TOKEN',
+        value: '***',
+        isSecret: true,
+        delivery: 'network',
+        allowedHosts: ['us.sentry.io', 'SENTRY.io', 'us.sentry.io'],
+      },
+      { key: 'API_KEY', value: 'plain', isSecret: false, delivery: 'env' },
+      { key: 'LEGACY_NETWORK', value: '***', isSecret: true, delivery: 'network' },
+    ]);
+
+    expect(rows).toEqual([
+      {
+        key: 'SENTRY_TOKEN',
+        allowedHosts: ['sentry.io', 'us.sentry.io'],
+        maskedValue: SECRET_MASK,
+      },
+      { key: 'LEGACY_NETWORK', allowedHosts: [], maskedValue: SECRET_MASK },
+    ]);
+  });
+});
+
+describe('parseAllowedHosts', () => {
+  it('splits on commas and whitespace, lowercases, strips trailing dots, dedupes, and sorts', () => {
+    expect(parseAllowedHosts(' API.Example.com, api.example.com.\n us.example.com ')).toEqual([
+      'api.example.com',
+      'us.example.com',
+    ]);
+  });
+
+  it('returns an empty list for blank input', () => {
+    expect(parseAllowedHosts('   ,  ')).toEqual([]);
+  });
+});
+
+describe('validateNetworkSecretInput', () => {
+  const valid = {
+    key: 'SENTRY_TOKEN',
+    value: 'secret-value',
+    allowedHosts: ['api.example.com'],
+  };
+
+  it('accepts a valid key, value, and allowed hosts', () => {
+    expect(validateNetworkSecretInput(valid)).toBeNull();
+    expect(validateNetworkSecretInput({ ...valid, key: '_TOKEN_2' })).toBeNull();
+    expect(
+      validateNetworkSecretInput({
+        ...valid,
+        allowedHosts: ['npm.pkg.github.com', 'example.com'],
+      })
+    ).toBeNull();
+  });
+
+  it('mirrors the backend network secret limits', () => {
+    expect(NETWORK_SECRET_LIMITS.MAX_SECRETS).toBe(20);
+    expect(NETWORK_SECRET_LIMITS.MAX_HOSTS).toBe(10);
+    expect(NETWORK_SECRET_LIMITS.MAX_KEY_LENGTH).toBe(128);
+    expect(NETWORK_SECRET_LIMITS.MAX_VALUE_LENGTH).toBe(8192);
+    expect(NETWORK_SECRET_LIMITS.MAX_HOST_LENGTH).toBe(253);
+  });
+
+  it('validates the key shape, length, managed SCM names, and existing keys', () => {
+    expect(validateNetworkSecretInput({ ...valid, key: '' })).toBe('empty');
+    expect(validateNetworkSecretInput({ ...valid, key: '   ' })).toBe('empty');
+    expect(validateNetworkSecretInput({ ...valid, key: 'a'.repeat(129) })).toBe('key-too-long');
+    expect(validateNetworkSecretInput({ ...valid, key: '1TOKEN' })).toBe('key-invalid');
+    expect(validateNetworkSecretInput({ ...valid, key: 'BAD-KEY' })).toBe('key-invalid');
+    expect(validateNetworkSecretInput({ ...valid, key: 'GH_TOKEN' })).toBe('key-reserved');
+    expect(validateNetworkSecretInput({ ...valid, key: 'GITLAB_TOKEN' })).toBe('key-reserved');
+    expect(validateNetworkSecretInput({ ...valid, key: 'BITBUCKET_TOKEN' })).toBe('key-reserved');
+    expect(validateNetworkSecretInput(valid, ['SENTRY_TOKEN'])).toBe('duplicate');
+  });
+
+  it('requires a non-empty value within the bound without newlines or NUL', () => {
+    expect(validateNetworkSecretInput({ ...valid, value: '' })).toBe('value-required');
+    expect(validateNetworkSecretInput({ ...valid, value: 'a'.repeat(8193) })).toBe(
+      'value-too-long'
+    );
+    expect(validateNetworkSecretInput({ ...valid, value: 'a\nb' })).toBe('value-invalid');
+    expect(validateNetworkSecretInput({ ...valid, value: 'a\rb' })).toBe('value-invalid');
+    expect(validateNetworkSecretInput({ ...valid, value: 'a\0b' })).toBe('value-invalid');
+  });
+
+  it('requires between one and ten valid hosts', () => {
+    expect(validateNetworkSecretInput({ ...valid, allowedHosts: [] })).toBe('hosts-required');
+    expect(
+      validateNetworkSecretInput({
+        ...valid,
+        allowedHosts: Array.from({ length: 11 }, (_, index) => `host${String(index)}.example.com`),
+      })
+    ).toBe('hosts-too-many');
+    expect(validateNetworkSecretInput({ ...valid, allowedHosts: ['https://example.com'] })).toBe(
+      'host-invalid'
+    );
+    expect(validateNetworkSecretInput({ ...valid, allowedHosts: ['localhost'] })).toBe(
+      'host-invalid'
+    );
+    expect(validateNetworkSecretInput({ ...valid, allowedHosts: ['127.0.0.1'] })).toBe(
+      'host-invalid'
+    );
+    expect(validateNetworkSecretInput({ ...valid, allowedHosts: ['a'.repeat(254)] })).toBe(
+      'host-invalid'
+    );
+  });
+
+  it('rejects Kilo platform domains, private suffixes, metadata, and managed SCM hosts', () => {
+    for (const host of [
+      'kilo.ai',
+      'api.kilocode.ai',
+      'anything.kiloapps.io',
+      'x.kilosessions.ai',
+      'app.localhost',
+      'svc.internal',
+      'home.arpa',
+      'x.home.arpa',
+      'metadata.google.internal',
+      'metadata.goog',
+      'instance-data.ec2.internal',
+      'github.com',
+      'api.github.com',
+      'uploads.github.com',
+      'gitlab.com',
+      'bitbucket.org',
+      'api.bitbucket.org',
+    ]) {
+      expect(validateNetworkSecretInput({ ...valid, allowedHosts: [host] })).toBe('host-forbidden');
+    }
   });
 });
 

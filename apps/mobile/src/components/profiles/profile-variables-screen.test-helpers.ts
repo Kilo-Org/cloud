@@ -36,7 +36,13 @@ const PROFILES_LIST_HREF = '/(app)/(tabs)/(3_profile)/profiles' as Href;
  * depend on the hoisted mock state lives here.
  */
 
-type TestVar = { key: string; value: string; isSecret: boolean };
+type TestVar = {
+  key: string;
+  value: string;
+  isSecret: boolean;
+  delivery?: 'env' | 'network';
+  allowedHosts?: string[];
+};
 
 /** The variable list the mocked `useAgentProfileVars` returns. */
 export type TestVars = TestVar[];

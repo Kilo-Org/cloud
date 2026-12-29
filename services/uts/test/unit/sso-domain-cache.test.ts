@@ -257,4 +257,187 @@ describe('stsSsoAuthority domain-set cache', () => {
     expect(domainsCalls()).toBe(3);
     expect(resolveCalls()).toBe(2);
   });
+
+  it('keeps a cold domain-set fetch alive past observe probe deadlines and fails closed without resolving', async () => {
+    const slowDomains = Promise.withResolvers<webInternal.WebPost>();
+    const postSpy = vi
+      .spyOn(webInternal, 'postWeb')
+      .mockImplementation(async (_b, _c, _ctx, call) => {
+        if (call.path === UTS_SSO_DOMAINS_PATH) return await slowDomains.promise;
+        if (call.path === UTS_SSO_RESOLVE_PATH) {
+          return { status: 'sent', response: new Response('down', { status: 503 }) };
+        }
+        throw new Error(`unexpected path: ${call.path}`);
+      });
+
+    const domainsCalls = () => postSpy.mock.calls.filter(c => c[3].path === UTS_SSO_DOMAINS_PATH);
+    const resolveCalls = () => postSpy.mock.calls.filter(c => c[3].path === UTS_SSO_RESOLVE_PATH);
+    const sso = stsSsoAuthority(binding, config, context, brokerProof);
+    const controller = new AbortController();
+
+    const pending = sso(
+      { kind: 'domain', domain: 'gmail.com' },
+      { allowCachedDomainMiss: true, signal: controller.signal, timeoutMs: 500 }
+    );
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await pending).toEqual({ outcome: 'retry' });
+    expect(domainsCalls()).toHaveLength(1);
+    expect(resolveCalls()).toHaveLength(0);
+    expect(domainsCalls()[0][3].signal).toBeUndefined();
+    expect(domainsCalls()[0][3].timeoutMs).toBeUndefined();
+    expect(waitUntilPromises).toHaveLength(1);
+
+    slowDomains.resolve({
+      status: 'sent',
+      response: Response.json({ outcome: 'ok', domains: ['corp.example'] }),
+    });
+    await Promise.allSettled(waitUntilPromises);
+
+    // The deadline-expired probe did not corrupt the cache: non-SSO misses stay cached.
+    expect(
+      await sso({ kind: 'domain', domain: 'outlook.com' }, { allowCachedDomainMiss: true })
+    ).toEqual({ outcome: 'not_found' });
+    expect(domainsCalls()).toHaveLength(1);
+    expect(resolveCalls()).toHaveLength(0);
+
+    // SSO-listed domains still resolve live and fail closed when /sso/resolve is unavailable.
+    expect(
+      await sso({ kind: 'domain', domain: 'corp.example' }, { allowCachedDomainMiss: true })
+    ).toEqual({ outcome: 'retry' });
+    expect(domainsCalls()).toHaveLength(1);
+    expect(resolveCalls()).toHaveLength(1);
+  });
+
+  it('keeps an expired domain-set refresh alive with timeoutMs only and resolves newly added SSO domains live', async () => {
+    let slowDomains: Promise<webInternal.WebPost> | null = null;
+    const postSpy = vi
+      .spyOn(webInternal, 'postWeb')
+      .mockImplementation(async (_b, _c, _ctx, call) => {
+        if (call.path === UTS_SSO_DOMAINS_PATH) {
+          if (slowDomains !== null) return await slowDomains;
+          return {
+            status: 'sent',
+            response: Response.json({ outcome: 'ok', domains: ['corp.example'] }),
+          };
+        }
+        if (call.path === UTS_SSO_RESOLVE_PATH) {
+          return { status: 'sent', response: new Response('down', { status: 503 }) };
+        }
+        throw new Error(`unexpected path: ${call.path}`);
+      });
+
+    const domainsCalls = () => postSpy.mock.calls.filter(c => c[3].path === UTS_SSO_DOMAINS_PATH);
+    const resolveCalls = () => postSpy.mock.calls.filter(c => c[3].path === UTS_SSO_RESOLVE_PATH);
+    const sso = stsSsoAuthority(binding, config, context, brokerProof);
+
+    expect(
+      await sso({ kind: 'domain', domain: 'gmail.com' }, { allowCachedDomainMiss: true })
+    ).toEqual({ outcome: 'not_found' });
+    expect(domainsCalls()).toHaveLength(1);
+
+    vi.advanceTimersByTime(SSO_DOMAIN_SET_STALE_MS + 1_000);
+    const deferred = Promise.withResolvers<webInternal.WebPost>();
+    slowDomains = deferred.promise;
+    const pending = sso(
+      { kind: 'domain', domain: 'gmail.com' },
+      { allowCachedDomainMiss: true, timeoutMs: 500 }
+    );
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await pending).toEqual({ outcome: 'retry' });
+    expect(domainsCalls()).toHaveLength(2);
+    expect(resolveCalls()).toHaveLength(0);
+    expect(domainsCalls()[1][3].signal).toBeUndefined();
+    expect(domainsCalls()[1][3].timeoutMs).toBeUndefined();
+    expect(waitUntilPromises).toHaveLength(1);
+
+    deferred.resolve({
+      status: 'sent',
+      response: Response.json({ outcome: 'ok', domains: ['newcorp.example'] }),
+    });
+    await Promise.allSettled(waitUntilPromises);
+
+    expect(
+      await sso({ kind: 'domain', domain: 'newcorp.example' }, { allowCachedDomainMiss: true })
+    ).toEqual({ outcome: 'retry' });
+    expect(domainsCalls()).toHaveLength(2);
+    expect(resolveCalls()).toHaveLength(1);
+
+    expect(
+      await sso({ kind: 'domain', domain: 'gmail.com' }, { allowCachedDomainMiss: true })
+    ).toEqual({ outcome: 'not_found' });
+    expect(domainsCalls()).toHaveLength(2);
+    expect(resolveCalls()).toHaveLength(1);
+  });
+
+  it('records refresh backoff only after a slow failure completes and deduplicates concurrent in-flight attempts', async () => {
+    const slowDomains = Promise.withResolvers<webInternal.WebPost>();
+    let domainsCallsCount = 0;
+    const postSpy = vi
+      .spyOn(webInternal, 'postWeb')
+      .mockImplementation(async (_b, _c, _ctx, call) => {
+        if (call.path === UTS_SSO_DOMAINS_PATH) {
+          domainsCallsCount += 1;
+          if (domainsCallsCount === 1) return await slowDomains.promise;
+          return {
+            status: 'sent',
+            response: Response.json({ outcome: 'ok', domains: ['corp.example'] }),
+          };
+        }
+        if (call.path === UTS_SSO_RESOLVE_PATH) {
+          return { status: 'sent', response: new Response('down', { status: 503 }) };
+        }
+        throw new Error(`unexpected path: ${call.path}`);
+      });
+
+    const domainsCalls = () =>
+      postSpy.mock.calls.filter(c => c[3].path === UTS_SSO_DOMAINS_PATH).length;
+    const resolveCalls = () =>
+      postSpy.mock.calls.filter(c => c[3].path === UTS_SSO_RESOLVE_PATH).length;
+    const sso = stsSsoAuthority(binding, config, context, brokerProof);
+
+    const first = sso(
+      { kind: 'domain', domain: 'gmail.com' },
+      { allowCachedDomainMiss: true, timeoutMs: 500 }
+    );
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await first).toEqual({ outcome: 'retry' });
+    expect(domainsCalls()).toBe(1);
+    expect(resolveCalls()).toBe(0);
+    expect(waitUntilPromises).toHaveLength(1);
+
+    // A concurrent lookup while the isolated fetch is in flight does not start another refresh.
+    expect(
+      await sso(
+        { kind: 'domain', domain: 'gmail.com' },
+        { allowCachedDomainMiss: true, timeoutMs: 500 }
+      )
+    ).toEqual({ outcome: 'retry' });
+    expect(domainsCalls()).toBe(1);
+    expect(resolveCalls()).toBe(1);
+
+    // The refresh fails at t=3000; backoff starts at completion, not at start.
+    await vi.advanceTimersByTimeAsync(2_500);
+    slowDomains.resolve({ status: 'sent', response: new Response('down', { status: 503 }) });
+    await Promise.allSettled(waitUntilPromises);
+
+    expect(
+      await sso({ kind: 'domain', domain: 'gmail.com' }, { allowCachedDomainMiss: true })
+    ).toEqual({ outcome: 'retry' });
+    expect(domainsCalls()).toBe(1);
+    expect(resolveCalls()).toBe(2);
+
+    await vi.advanceTimersByTimeAsync(SSO_DOMAIN_SET_REFRESH_BACKOFF_MS - 1);
+    expect(
+      await sso({ kind: 'domain', domain: 'gmail.com' }, { allowCachedDomainMiss: true })
+    ).toEqual({ outcome: 'retry' });
+    expect(domainsCalls()).toBe(1);
+    expect(resolveCalls()).toBe(3);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(
+      await sso({ kind: 'domain', domain: 'gmail.com' }, { allowCachedDomainMiss: true })
+    ).toEqual({ outcome: 'not_found' });
+    expect(domainsCalls()).toBe(2);
+    expect(resolveCalls()).toBe(3);
+  });
 });

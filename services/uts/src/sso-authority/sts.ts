@@ -189,49 +189,117 @@ type DomainSetCacheEntry = {
 
 let domainSetCache: DomainSetCacheEntry | null = null;
 let lastDomainSetRefreshAttemptAt = 0;
+let domainSetRefreshInFlightAt = 0;
 
 /** Resets the per-isolate SSO domain-set cache (used by unit tests). */
 export function resetSsoDomainSetCache(): void {
   domainSetCache = null;
   lastDomainSetRefreshAttemptAt = 0;
+  domainSetRefreshInFlightAt = 0;
 }
 
 /**
  * Fetches the SSO domain set from Web and updates the plain-data isolate cache. Never stores a
  * request-owned Promise in module scope: in Cloudflare Workers a cancelled request's Promise can
- * remain unsettled forever and would hang later requests in the isolate.
+ * remain unsettled forever and would hang later requests in the isolate. The fetch is isolated
+ * from caller signals and short probe timeouts so a background probe cannot abort cache population.
  */
 async function fetchSsoDomainSet(
   binding: Env['STS'],
   config: UtsConfig,
   context: WaitUntil,
-  brokerProof: WebBrokerProof,
-  options?: { signal?: AbortSignal; timeoutMs?: number }
+  brokerProof: WebBrokerProof
 ): Promise<ReadonlySet<string> | null> {
   const startedAt = Date.now();
-  const answer = await readWebAnswer(
-    binding,
-    config,
-    context,
-    {
-      scope: UTS_SSO_RESOLVE_SCOPE,
-      path: UTS_SSO_DOMAINS_PATH,
-      body: {},
-      ...(options?.signal === undefined ? {} : { signal: options.signal }),
-      ...(options?.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
-    },
-    'uts.sso_authority.failed',
-    brokerProof,
-    SSO_DOMAIN_SET_RESPONSE_MAX_BYTES
-  );
-  const parsed = UtsSsoDomainsResponseSchema.safeParse(answer?.body);
-  if (!parsed.success) return null;
-  const domains = new Set(parsed.data.domains.map(d => d.toLowerCase()));
-  if (domainSetCache === null || startedAt >= domainSetCache.fetchedAt) {
-    domainSetCache = { domains, fetchedAt: startedAt };
+  domainSetRefreshInFlightAt = startedAt;
+  let succeeded = false;
+  try {
+    const answer = await readWebAnswer(
+      binding,
+      config,
+      context,
+      {
+        scope: UTS_SSO_RESOLVE_SCOPE,
+        path: UTS_SSO_DOMAINS_PATH,
+        body: {},
+      },
+      'uts.sso_authority.failed',
+      brokerProof,
+      SSO_DOMAIN_SET_RESPONSE_MAX_BYTES
+    );
+    const parsed = UtsSsoDomainsResponseSchema.safeParse(answer?.body);
+    if (!parsed.success) return null;
+    const domains = new Set(parsed.data.domains.map(d => d.toLowerCase()));
+    if (domainSetCache === null || startedAt >= domainSetCache.fetchedAt) {
+      domainSetCache = { domains, fetchedAt: startedAt };
+      lastDomainSetRefreshAttemptAt = 0;
+    }
+    succeeded = true;
+    return domains;
+  } finally {
+    if (domainSetRefreshInFlightAt === startedAt) domainSetRefreshInFlightAt = 0;
+    if (!succeeded && (domainSetCache === null || startedAt >= domainSetCache.fetchedAt)) {
+      lastDomainSetRefreshAttemptAt = Date.now();
+    }
   }
-  return domains;
 }
+
+const DOMAIN_SET_DEADLINE = Symbol('sso-domain-set-deadline');
+type DomainSetDeadline = typeof DOMAIN_SET_DEADLINE;
+
+function awaitDomainSetWithinDeadline(
+  fetch: Promise<ReadonlySet<string> | null>,
+  options: { signal?: AbortSignal; timeoutMs?: number } | undefined,
+  context: WaitUntil
+): Promise<ReadonlySet<string> | null | DomainSetDeadline> {
+  if (options === undefined || (options.signal === undefined && options.timeoutMs === undefined)) {
+    return fetch;
+  }
+  const signal = options.signal;
+  const timeoutMs = options.timeoutMs;
+  if (signal?.aborted === true) {
+    context.waitUntil(fetch.catch(() => null));
+    return Promise.resolve(DOMAIN_SET_DEADLINE);
+  }
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const cleanup = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      signal?.removeEventListener('abort', onDeadline);
+    };
+    const onDeadline = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      context.waitUntil(fetch.catch(() => null));
+      resolve(DOMAIN_SET_DEADLINE);
+    };
+    signal?.addEventListener('abort', onDeadline, { once: true });
+    if (timeoutMs !== undefined) {
+      timer = setTimeout(onDeadline, Math.max(0, timeoutMs));
+    }
+    fetch.then(
+      value => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(value);
+      },
+      error => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(error);
+      }
+    );
+  });
+}
+
+type CachedDomainSetLookup =
+  | { kind: 'domains'; domains: ReadonlySet<string> }
+  | { kind: 'unavailable' }
+  | { kind: 'deadline_exceeded' };
 
 async function lookupCachedSsoDomainSet(
   binding: Env['STS'],
@@ -239,27 +307,35 @@ async function lookupCachedSsoDomainSet(
   context: WaitUntil,
   brokerProof: WebBrokerProof,
   options?: { signal?: AbortSignal; timeoutMs?: number }
-): Promise<ReadonlySet<string> | null> {
+): Promise<CachedDomainSetLookup> {
   const now = Date.now();
+  const refreshInFlight =
+    domainSetRefreshInFlightAt !== 0 &&
+    now - domainSetRefreshInFlightAt < SSO_DOMAIN_SET_REFRESH_BACKOFF_MS;
   const canAttemptRefresh =
-    lastDomainSetRefreshAttemptAt === 0 ||
-    now - lastDomainSetRefreshAttemptAt >= SSO_DOMAIN_SET_REFRESH_BACKOFF_MS;
+    !refreshInFlight &&
+    (lastDomainSetRefreshAttemptAt === 0 ||
+      now - lastDomainSetRefreshAttemptAt >= SSO_DOMAIN_SET_REFRESH_BACKOFF_MS);
   if (domainSetCache !== null) {
     const age = now - domainSetCache.fetchedAt;
-    if (age < SSO_DOMAIN_SET_FRESH_MS) return domainSetCache.domains;
+    if (age < SSO_DOMAIN_SET_FRESH_MS) {
+      return { kind: 'domains', domains: domainSetCache.domains };
+    }
     if (age < SSO_DOMAIN_SET_STALE_MS) {
       if (canAttemptRefresh) {
-        lastDomainSetRefreshAttemptAt = now;
         context.waitUntil(
           fetchSsoDomainSet(binding, config, context, brokerProof).catch(() => null)
         );
       }
-      return domainSetCache.domains;
+      return { kind: 'domains', domains: domainSetCache.domains };
     }
   }
-  if (!canAttemptRefresh) return null;
-  lastDomainSetRefreshAttemptAt = now;
-  return fetchSsoDomainSet(binding, config, context, brokerProof, options);
+  if (!canAttemptRefresh) return { kind: 'unavailable' };
+  const fetch = fetchSsoDomainSet(binding, config, context, brokerProof);
+  const result = await awaitDomainSetWithinDeadline(fetch, options, context);
+  if (result === DOMAIN_SET_DEADLINE) return { kind: 'deadline_exceeded' };
+  if (result === null) return { kind: 'unavailable' };
+  return { kind: 'domains', domains: result };
 }
 
 export function stsSsoAuthority(
@@ -273,15 +349,16 @@ export function stsSsoAuthority(
     if (input.kind === 'domain' && options?.allowCachedDomainMiss === true) {
       const normalized = SsoDomainSchema.safeParse(input.domain.toLowerCase());
       if (normalized.success) {
-        const domainSet = await lookupCachedSsoDomainSet(
+        const lookup = await lookupCachedSsoDomainSet(
           binding,
           config,
           context,
           brokerProof,
           options
         );
+        if (lookup.kind === 'deadline_exceeded') return { outcome: 'retry' };
         if (options.signal?.aborted) return { outcome: 'retry' };
-        if (domainSet !== null && !domainSet.has(normalized.data)) {
+        if (lookup.kind === 'domains' && !lookup.domains.has(normalized.data)) {
           return { outcome: 'not_found' };
         }
       }

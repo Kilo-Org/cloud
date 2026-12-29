@@ -242,7 +242,9 @@ overrides:
   diff: 8.0.3
   fflate@^0.4.8: 0.4.9
   fflate@^0.8.2: 0.8.3
-  vite: '>=8.1.6 <8.2.0'
+  # Pin vite to the admitted 8.4.4 repair line so every consumer resolves
+  # the same patch release after minimumReleaseAge windows clear.
+  vite: 8.4.4
   form-data: 'catalog:'
   follow-redirects: 1.16.2
   ws@^7: 7.5.15

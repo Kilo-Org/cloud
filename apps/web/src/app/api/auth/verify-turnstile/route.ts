@@ -5,6 +5,8 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { randomUUID } from 'crypto';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
+import { captureException, captureMessage } from '@sentry/nextjs';
+import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 import type { TurnstileJwtPayload } from '@/lib/auth/verify-turnstile-jwt';
 import { signPurposeJwt } from '@/lib/auth/purpose-jwt-secret';
 import * as turnstile from '@/lib/auth/turnstile-verification';
@@ -13,6 +15,57 @@ import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-js
 import { firewallRateLimitRefusal } from '@/lib/auth/firewall-rate-limit';
 import { consumeFixedWindowRateLimit } from '@/lib/fixed-window-rate-limit';
 import * as z from 'zod';
+
+const ROUTE = '/api/auth/verify-turnstile';
+const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+
+type SiteverifyErrorOperation = 'siteverify_fetch' | 'siteverify_parse_json';
+
+function sanitizedErrorName(error: unknown): string {
+  // DOMException can come from another realm (for example AbortSignal.timeout in tests).
+  const isDomException =
+    typeof error === 'object' &&
+    error !== null &&
+    Object.prototype.toString.call(error) === '[object DOMException]';
+  if (!(error instanceof Error) && !isDomException) return 'NonError';
+  const name = (error as { name: unknown }).name;
+  return typeof name === 'string' && ERROR_NAME_PATTERN.test(name) ? name : 'Error';
+}
+
+/** One structured line per failed Siteverify HTTP response: bounded route, operation and status. */
+function reportSiteverifyHttpError(status: number): void {
+  console.error(
+    JSON.stringify({
+      event: 'turnstile.siteverify.error',
+      route: ROUTE,
+      operation: 'siteverify_http',
+      status,
+    })
+  );
+  captureMessage('turnstile.siteverify.http_error', {
+    level: 'error',
+    tags: { route: ROUTE, operation: 'siteverify_http', status },
+  });
+}
+
+/** One structured line per Siteverify fetch/parse exception: bounded route, operation and name. */
+function reportSiteverifyError(
+  operation: SiteverifyErrorOperation,
+  error: unknown,
+  secrets: readonly string[]
+): void {
+  console.error(
+    JSON.stringify({
+      event: 'turnstile.siteverify.error',
+      route: ROUTE,
+      operation,
+      errorName: sanitizedErrorName(error),
+    })
+  );
+  captureException(sanitizeErrorForTelemetry(error, secrets), {
+    tags: { route: ROUTE, operation },
+  });
+}
 
 const requestSchema = z.object({ token: z.string().min(1).max(2048) });
 const verificationSchema = z.discriminatedUnion('success', [
@@ -70,9 +123,9 @@ export async function POST(request: NextRequest) {
     'TURNSTILE_SECRET_KEY',
     await readServerSecret('TURNSTILE_SECRET_KEY')
   );
-  const verification: unknown = await fetch(
-    'https://challenges.cloudflare.com/turnstile/v0/siteverify',
-    {
+  let response: Response;
+  try {
+    response = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -83,10 +136,26 @@ export async function POST(request: NextRequest) {
         remoteip: clientIP,
       }),
       signal: AbortSignal.timeout(10_000),
-    }
-  )
-    .then(response => (response.ok ? response.json() : undefined))
-    .catch(() => undefined);
+    });
+  } catch (error) {
+    reportSiteverifyError('siteverify_fetch', error, [turnstileSecret, body.data.token, clientIP]);
+    return NextResponse.json({ error: 'Turnstile verification unavailable' }, { status: 503 });
+  }
+  if (!response.ok) {
+    reportSiteverifyHttpError(response.status);
+    return NextResponse.json({ error: 'Turnstile verification unavailable' }, { status: 503 });
+  }
+  let verification: unknown;
+  try {
+    verification = await response.json();
+  } catch (error) {
+    reportSiteverifyError('siteverify_parse_json', error, [
+      turnstileSecret,
+      body.data.token,
+      clientIP,
+    ]);
+    return NextResponse.json({ error: 'Turnstile verification unavailable' }, { status: 503 });
+  }
 
   const result = verificationSchema.safeParse(verification);
   if (!result.success) {

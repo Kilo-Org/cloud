@@ -3,7 +3,12 @@ import {
   SECURITY_ANALYSIS_RESULT_RESOURCE_PATH,
   STS_ISSUERS,
   STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
+  SecurityAnalysisResultRequestSchema,
 } from '@kilocode/sts-contracts';
+import {
+  sessionIdSchema,
+  storedCloudAgentSessionIdSchema,
+} from '@kilocode/session-ingest-contracts';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   serviceClaims,
@@ -146,5 +151,38 @@ describe('scoped security analysis result read', () => {
     expect(result.status).toBe(200);
     expect(result.headers.get('cache-control')).toBe('no-store');
     await expect(result.json()).resolves.toEqual({ text: 'Bounded analysis result' });
+  });
+});
+
+describe('security analysis result contract parity', () => {
+  it('agrees with canonical session-id schemas on valid and boundary inputs', () => {
+    const {
+      cloudAgentSessionId: contractCloudAgentSessionId,
+      kiloSessionId: contractKiloSessionId,
+    } = SecurityAnalysisResultRequestSchema.shape;
+
+    const cloudAgentSessionIds = ['agent_fixture', 'a', 'a'.repeat(256), '', 'a'.repeat(257)];
+    for (const cloudAgentSessionId of cloudAgentSessionIds) {
+      const canonical = storedCloudAgentSessionIdSchema.safeParse(cloudAgentSessionId).success;
+      expect(contractCloudAgentSessionId.safeParse(cloudAgentSessionId).success).toBe(canonical);
+      expect(
+        SecurityAnalysisResultRequestSchema.safeParse({ ...fixture, cloudAgentSessionId }).success
+      ).toBe(canonical);
+    }
+
+    const kiloSessionIds = [
+      fixture.kiloSessionId,
+      `ses_${'a'.repeat(25)}`,
+      'ses_short',
+      `ses_${'a'.repeat(27)}`,
+      `xyz_${'a'.repeat(26)}`,
+    ];
+    for (const kiloSessionId of kiloSessionIds) {
+      const canonical = sessionIdSchema.safeParse(kiloSessionId).success;
+      expect(contractKiloSessionId.safeParse(kiloSessionId).success).toBe(canonical);
+      expect(
+        SecurityAnalysisResultRequestSchema.safeParse({ ...fixture, kiloSessionId }).success
+      ).toBe(canonical);
+    }
   });
 });

@@ -17,12 +17,12 @@ import {
 } from './__tests__/migration-test-helpers';
 import * as schema from './schema';
 
-const MIGRATION_TAG = '0613_credit_transactions_user_personal_created_id_index';
+const MIGRATION_TAG = '0618_credit_transactions_user_personal_created_id_index';
 const TABLE_NAME = 'credit_transactions';
 const INDEX_NAME = 'IDX_credit_transactions_user_personal_created_id';
 const INDEX_WHERE = '"credit_transactions"."organization_id" IS NULL';
-const PREVIOUS_TAG = '0612_cloud_agent_code_review_attempts_created_at_index';
-const PREVIOUS_WHEN = 1798465464954;
+const PREVIOUS_TAG = '0617_credit_transactions_ledger_and_paid_summary_indexes';
+const PREVIOUS_WHEN = 1798470464954;
 
 type SyntheticCreditTransaction = {
   id: string;
@@ -134,7 +134,7 @@ describe('credit_transactions user personal created id partial index', () => {
     const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
     expect(entry).toBeDefined();
     if (!entry) throw new Error('missing journal entry');
-    expect(entry.idx).toBe(613);
+    expect(entry.idx).toBe(618);
     expect(entry.when).toBeGreaterThan(PREVIOUS_WHEN);
     const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
     if (!previous) throw new Error('missing previous journal entry');

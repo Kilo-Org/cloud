@@ -303,7 +303,7 @@ export async function fetchIssuerJwksWithStatus(
   const requestedForce = options.forceRefresh === true;
 
   const logCache = (outcome: IssuerCacheEvent) => {
-    console.info(JSON.stringify({ event: 'oidc_jwks_cache', outcome, issuer: normalizedIssuer }));
+    console.info(JSON.stringify({ event: 'oidc_jwks_cache', outcome }));
   };
   const fetchKeys = (url: string) => fetchJwksOutcome(url, fetcher);
   const loadCachedDiscovery = async (

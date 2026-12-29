@@ -48,6 +48,7 @@ import { handleProviderRequest } from '../../src/signin/providers/routes';
 import type { ProviderSignInStore } from '../../src/signin/providers/store';
 import { idpConfirmationBinding } from '../../src/signin/requests';
 import { handleSsoRequest, startSso } from '../../src/signin/sso/routes';
+import { runWithTraceContext } from '../../src/trace';
 import { base64url, sha256 } from '../../src/token/credentials';
 import { deviceDeps, fakeSignIn } from './signin-support';
 import { fakeGrants, oauthDeps, storeFailure } from './oauth-support';
@@ -2836,6 +2837,112 @@ describe('SSO routes', () => {
     expect(brokenHtml).not.toContain('action="/device/sign-out"');
     expect(brokenHtml).not.toContain('name="approval_session"');
     expect(brokenHtml).not.toContain('class="back-link"');
+  });
+
+  it('logs renewal recovery store failures with structured attribution and trace correlation', async () => {
+    const binding = { accountId: 'oauth/device-renewal', sessionId: crypto.randomUUID() };
+    const marked = deviceRenewalReturnTo('/device', binding);
+    const state = 'S'.repeat(43);
+    const binder = 'B'.repeat(43);
+    const session = 'V'.repeat(43);
+    const flowCookie = `${flowCookieName(await sha256(state))}=${binder}`;
+    const cookie = `${flowCookie}; ${SESSION_COOKIE}=${session}`;
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const trace = {
+      traceparent: `00-${traceId}-00f067aa0ba902b7-01`,
+      traceId,
+    };
+    const flow = {
+      intent: 'sign_in' as const,
+      returnTo: marked,
+      connection: 'conn_1',
+      organization: 'org_1',
+      appOrganizationId: crypto.randomUUID(),
+    };
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const logs = () => errors.mock.calls.map(([line]) => JSON.parse(String(line)));
+    const recoveryRequest = () =>
+      new Request(`${ISSUER}/signin/sso/callback?error=server_error&state=${state}`, {
+        headers: { Cookie: cookie },
+      });
+    try {
+      await runWithTraceContext(trace, async () => {
+        const { methods: sessionFailure } = methodsWith({
+          readFlow: async () => flow,
+          readRenewalSession: async () => {
+            throw storeFailure('retryable');
+          },
+        });
+        const sessionPage = await handleSsoRequest(
+          recoveryRequest(),
+          '/signin/sso/callback',
+          sessionFailure
+        );
+        if (sessionPage === null) throw new Error('expected the callback page');
+        expect(sessionPage.status).toBe(400);
+        const sessionHtml = await sessionPage.text();
+        expect(sessionHtml).not.toContain('action="/device/sign-out"');
+
+        const { methods: genericFailure } = methodsWith({
+          readFlow: async () => flow,
+          readRenewalSession: async () => {
+            throw new Error('renewal-session-secret-message');
+          },
+        });
+        await handleSsoRequest(recoveryRequest(), '/signin/sso/callback', genericFailure);
+
+        const { methods: flowFailure } = methodsWith({
+          readFlow: async () => {
+            throw storeFailure('permanent');
+          },
+        });
+        const flowPage = await handleSsoRequest(
+          recoveryRequest(),
+          '/signin/sso/callback',
+          flowFailure
+        );
+        if (flowPage === null) throw new Error('expected the callback page');
+        expect(flowPage.status).toBe(400);
+        const flowHtml = await flowPage.text();
+        expect(flowHtml).not.toContain('action="/device/sign-out"');
+        expect(flowHtml).not.toContain('name="approval_session"');
+
+        expect(logs()).toEqual([
+          {
+            event: 'uts.oauth.store_failed',
+            endpoint: 'signin_renewal_session',
+            failure: 'retryable',
+            sqlState: '08006',
+            traceId,
+          },
+          {
+            event: 'uts.oauth.failed',
+            endpoint: 'signin_renewal_session',
+            error: 'Error',
+            traceId,
+          },
+          {
+            event: 'uts.oauth.store_failed',
+            endpoint: 'signin_renewal_flow_read',
+            failure: 'permanent',
+            sqlState: '23514',
+            traceId,
+          },
+        ]);
+        const serialized = errors.mock.calls.map(([line]) => String(line)).join('\n');
+        for (const sensitive of [
+          state,
+          binder,
+          session,
+          binding.accountId,
+          binding.sessionId,
+          'renewal-session-secret-message',
+        ])
+          expect(serialized).not.toContain(sensitive);
+      });
+    } finally {
+      errors.mockRestore();
+    }
   });
 
   it('keeps the tab code on an ordinary WorkOS sign-in that returns to /device', async () => {

@@ -453,6 +453,18 @@
         "loadFailed": "Nepavyko įkelti šio nustatymo.",
         "personalDescriptionEnabled": "Užklausos, kurių jūsų BYOK raktai, ChatGPT ryšys ar Claude susiejimas negali aptarnauti (pasiektas dažnio limitas, išnaudota kvota arba nepavyksta), toliau vykdomos naudojant Kilo nuosavus teikėjus ir nurašomos iš jūsų Kilo kreditų.",
         "personalDescriptionDisabled": "Užklausos, kurių jūsų BYOK raktai, ChatGPT ryšys ar Claude susiejimas negali aptarnauti (pasiektas dažnio limitas, išnaudota kvota arba nepavyksta), vietoj to užsibaigia klaida. Jūsų Kilo kreditai joms niekada nenaudojami."
+      },
+      "catalogMode": {
+        "title": "Naudoti Kilo katalogo modelių ID",
+        "enableTitle": "Naudoti Kilo katalogo modelių ID raktui {{provider}}?",
+        "enableMessage": "Raktas aptarnaus Kilo katalogo modelius, pvz., moonshotai/kimi-k2.6, o modelių ID, prasidedantys {{prefix}}, su juo nebeveiks. Modeliai be katalogo ID per šį raktą nebebus pasiekiami.",
+        "enableConfirm": "Naudoti katalogo modelių ID",
+        "disableTitle": "Naudoti teikėjo modelių ID raktui {{provider}}?",
+        "disableMessage": "Raktas nebeteiks Kilo katalogo modelių ir vietoj to teiks modelių ID, prasidedančius {{prefix}}.",
+        "disableOrgMessage": "Raktas nebeteiks Kilo katalogo modelių ir vietoj to teiks modelių ID, prasidedančius {{prefix}}. Organizacijos modelių ir teikėjų apribojimai nebebus taikomi užklausoms per šį raktą.",
+        "disableConfirm": "Naudoti teikėjo modelių ID",
+        "enabled": "Raktas dabar naudoja Kilo katalogo modelių ID",
+        "disabled": "Raktas dabar naudoja teikėjo modelių ID"
       }
     },
     "dataExport": {
@@ -2492,7 +2504,11 @@
       "manualOverrides": "Rankiniai nepaisymai",
       "openSettingsToReview": "Norėdami peržiūrėti, atidarykite nustatymus",
       "profileSelection": "Profilio pasirinkimas",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Prieinami nemokami modeliai",
+      "eligibilityLimitedDescription": "Jūsų balansas yra {{balance}}. „Cloud Agent“ reikia bent {{minimum}}, kad būtų galima naudoti visus modelius; nemokami ir BYOK modeliai lieka prieinami.",
+      "limitedAccessModelBlocked": "Pasirinktam modeliui reikia kreditų. Norėdami pradėti, pasirinkite nemokamą arba BYOK modelį.",
+      "limitedAccessPinnedModelBlocked": "Šis agentas naudoja mokamą modelį. Norėdami pradėti, pasirinkite nemokamą arba BYOK modelį ar kitą agentą."
     },
     "environment": {
       "loadingEnvironments": "Įkeliamos aplinkos",

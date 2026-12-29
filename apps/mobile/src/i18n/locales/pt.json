@@ -453,6 +453,18 @@
         "loadFailed": "Não foi possível carregar esta definição.",
         "personalDescriptionEnabled": "Os pedidos que as suas chaves BYOK, a ligação ao ChatGPT ou a ligação ao Claude não conseguem atender (limite de pedidos atingido, quota esgotada ou falha) continuam nos próprios provedores da Kilo e são cobrados aos seus créditos Kilo.",
         "personalDescriptionDisabled": "Os pedidos que as suas chaves BYOK, a ligação ao ChatGPT ou a ligação ao Claude não conseguem atender (limite de pedidos atingido, quota esgotada ou falha) falham com um erro. Os seus créditos Kilo nunca são usados para eles."
+      },
+      "catalogMode": {
+        "title": "Usar IDs de modelos do catálogo Kilo",
+        "enableTitle": "Usar IDs de modelos do catálogo Kilo para a chave {{provider}}?",
+        "enableMessage": "A chave passará a servir modelos do catálogo Kilo, como moonshotai/kimi-k2.6, e os IDs de modelos que começam por {{prefix}} deixam de funcionar com ela. Os modelos sem ID de catálogo deixam de estar disponíveis através desta chave.",
+        "enableConfirm": "Usar IDs de modelos do catálogo",
+        "disableTitle": "Usar IDs de modelos do fornecedor para a chave {{provider}}?",
+        "disableMessage": "A chave deixa de servir modelos do catálogo Kilo e passa a servir IDs de modelos que começam por {{prefix}}.",
+        "disableOrgMessage": "A chave deixa de servir modelos do catálogo Kilo e passa a servir IDs de modelos que começam por {{prefix}}. As restrições de modelos e fornecedores da organização já não se aplicam aos pedidos através desta chave.",
+        "disableConfirm": "Usar IDs de modelos do fornecedor",
+        "enabled": "A chave serve agora IDs de modelos do catálogo Kilo",
+        "disabled": "A chave serve agora IDs de modelos do fornecedor"
       }
     },
     "dataExport": {
@@ -2492,7 +2504,11 @@
       "manualOverrides": "Substituições manuais",
       "openSettingsToReview": "Abra as definições para rever",
       "profileSelection": "Seleção de perfil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Modelos gratuitos disponíveis",
+      "eligibilityLimitedDescription": "O seu saldo é {{balance}}. O Cloud Agent precisa de um mínimo de {{minimum}} para usar todos os modelos; os modelos gratuitos e os modelos com a sua própria chave continuam disponíveis.",
+      "limitedAccessModelBlocked": "O modelo selecionado precisa de créditos. Escolha um modelo gratuito ou BYOK para começar.",
+      "limitedAccessPinnedModelBlocked": "Este agente usa um modelo pago. Escolha um modelo gratuito ou BYOK, ou outro agente, para começar."
     },
     "environment": {
       "loadingEnvironments": "A carregar ambientes",

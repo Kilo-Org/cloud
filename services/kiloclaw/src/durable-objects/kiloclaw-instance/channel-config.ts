@@ -38,7 +38,11 @@ export type ChannelConfigPatch = {
 export async function buildChannelConfigPatch(
   env: Pick<
     KiloClawEnv,
-    'AGENT_ENV_VARS_PRIVATE_KEY' | 'KMS_GCP' | 'TELEGRAM_DM_POLICY' | 'DISCORD_DM_POLICY'
+    | 'AGENT_ENV_VARS_PRIVATE_KEY'
+    | 'KMS_GCP'
+    | 'WORKER_ENV'
+    | 'TELEGRAM_DM_POLICY'
+    | 'DISCORD_DM_POLICY'
   >,
   sandboxId: string,
   channels: PersistedState['channels']

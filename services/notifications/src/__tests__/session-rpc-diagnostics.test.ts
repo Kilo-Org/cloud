@@ -13,7 +13,9 @@ const SESSION_ID = 'ses_secret_id';
 const ORGANIZATION_ID = 'org_secret_id';
 
 // The session row is organization-bound, so the membership read runs after it.
-function setupService(failingTable: 'cli_sessions_v2' | 'organization_memberships') {
+function setupService(
+  failingTable: 'cli_sessions_v2' | 'organization_memberships' | 'user_notification_preferences'
+) {
   const queries: Array<{ sql: string; params: unknown[] }> = [];
   const db = drizzle(async (sql, params) => {
     queries.push({ sql, params });
@@ -29,6 +31,9 @@ function setupService(failingTable: 'cli_sessions_v2' | 'organization_membership
     }
     if (sql.includes('from "user_notification_preferences"')) {
       return { rows: [] };
+    }
+    if (sql.includes('from "organization_memberships"')) {
+      return { rows: [['membership_1']] };
     }
     throw new Error('unexpected query');
   });
@@ -124,6 +129,51 @@ describe('session notification RPC database failures', () => {
       const failingQuery = queries.find(query => query.sql.includes(`from "${failingTable}"`));
       expect(failingQuery?.sql).toContain(`from "${failingTable}"`);
       expect(JSON.stringify(failingQuery?.params)).toContain('secret');
+      expect(dispatched).toEqual([]);
+    }
+  );
+
+  it.each([
+    [
+      'sendCloudAgentSessionNotification',
+      (service: NotificationsService): Promise<unknown> =>
+        service.sendCloudAgentSessionNotification({
+          userId: USER_ID,
+          cliSessionId: SESSION_ID,
+          executionId: 'exec_1',
+          status: 'completed',
+          body: 'Done',
+        }),
+    ],
+    [
+      'sendSessionReadyNotification',
+      (service: NotificationsService): Promise<unknown> =>
+        service.sendSessionReadyNotification({ userId: USER_ID, cliSessionId: SESSION_ID }),
+    ],
+  ] as const)(
+    '%s fails closed on a failed preference read with a bounded, secret-free warning',
+    async (_rpc, call) => {
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const { service, queries, dispatched } = setupService('user_notification_preferences');
+
+      await expect(call(service)).resolves.toEqual({
+        dispatched: false,
+        reason: 'dispatch_failed',
+      });
+
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledWith('cloud_agent_session_push_preference_lookup_failed', {
+        event: 'cloud_agent_session_push_preference_lookup_failed',
+        stage: 'preference_lookup',
+        errorClass: 'DrizzleQueryError',
+        error: 'notifications_preference_lookup_failed (DrizzleQueryError)',
+      });
+      const serialized = JSON.stringify(warnSpy.mock.calls);
+      expect(serialized).not.toContain('secret');
+      expect(serialized).not.toContain('connection reset');
+      expect(
+        queries.some(query => query.sql.includes('from "user_notification_preferences"'))
+      ).toBe(true);
       expect(dispatched).toEqual([]);
     }
   );

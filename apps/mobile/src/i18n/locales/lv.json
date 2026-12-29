@@ -452,6 +452,18 @@
         "loadFailed": "Šo iestatījumu neizdevās ielādēt.",
         "personalDescriptionEnabled": "Pieprasījumi, kurus nevar apkalpot tavas BYOK atslēgas, ChatGPT savienojums vai Claude saite (pārsniegts pieprasījumu limits, izsmelta kvota vai kļūme), turpinās ar Kilo paša nodrošinātājiem un tiks iekasēti no taviem Kilo kredītiem.",
         "personalDescriptionDisabled": "Pieprasījumi, kurus nevar apkalpot tavas BYOK atslēgas, ChatGPT savienojums vai Claude saite (pārsniegts pieprasījumu limits, izsmelta kvota vai kļūme), tā vietā beigsies ar kļūdu. Tiem nekad netiek izmantoti tavi Kilo kredīti."
+      },
+      "catalogMode": {
+        "title": "Izmantot Kilo kataloga modeļu ID",
+        "enableTitle": "Izmantot Kilo kataloga modeļu ID atslēgai {{provider}}?",
+        "enableMessage": "Atslēga apkalpos Kilo kataloga modeļus, piemēram, moonshotai/kimi-k2.6, un modeļu ID, kas sākas ar {{prefix}}, ar to vairs nedarbosies. Modeļi bez kataloga ID vairs nav pieejami ar šo atslēgu.",
+        "enableConfirm": "Izmantot kataloga modeļu ID",
+        "disableTitle": "Izmantot nodrošinātāja modeļu ID atslēgai {{provider}}?",
+        "disableMessage": "Atslēga pārtrauks apkalpot Kilo kataloga modeļus un tā vietā apkalpos modeļu ID, kas sākas ar {{prefix}}.",
+        "disableOrgMessage": "Atslēga pārtrauks apkalpot Kilo kataloga modeļus un tā vietā apkalpos modeļu ID, kas sākas ar {{prefix}}. Organizācijas modeļu un nodrošinātāju ierobežojumi vairs neattieksies uz pieprasījumiem, kas nosūtīti ar šo atslēgu.",
+        "disableConfirm": "Izmantot nodrošinātāja modeļu ID",
+        "enabled": "Atslēga tagad apkalpo Kilo kataloga modeļu ID",
+        "disabled": "Atslēga tagad apkalpo nodrošinātāja modeļu ID"
       }
     },
     "dataExport": {
@@ -2443,7 +2455,11 @@
       "manualOverrides": "Manuāla ignorēšana",
       "openSettingsToReview": "Lai pārskatītu, atveriet iestatījumus",
       "profileSelection": "Profila izvēle",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Pieejami bezmaksas modeļi",
+      "eligibilityLimitedDescription": "Tavs atlikums ir {{balance}}. Cloud Agent nepieciešams vismaz {{minimum}}, lai izmantotu visus modeļus; bezmaksas un BYOK modeļi joprojām ir pieejami.",
+      "limitedAccessModelBlocked": "Izvēlētajam modelim nepieciešami kredīti. Lai sāktu, izvēlies bezmaksas vai BYOK modeli.",
+      "limitedAccessPinnedModelBlocked": "Šis aģents izmanto maksas modeli. Lai sāktu, izvēlies bezmaksas vai BYOK modeli vai citu aģentu."
     },
     "environment": {
       "loadingEnvironments": "Ielādē vides",

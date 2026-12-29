@@ -50,7 +50,12 @@ import {
   requestProtectedCall,
 } from './call';
 import { resourceMetadataUrlOf } from './uts/reader';
-import { extractTraceContext, logTracedMcpOperation, type TraceContext } from './trace';
+import {
+  extractTraceContext,
+  logTracedMcpOperation,
+  resolveMcpTraceContext,
+  type TraceContext,
+} from './trace';
 import { discoveryRoute } from './discovery';
 import {
   getSkill,
@@ -1480,7 +1485,7 @@ async function handleRpcMessage(
   const method = message.method;
   const analytics = deps.analytics ?? noopAnalytics;
   const callerIdentity = identity(auth);
-  const trace = extractTraceContext(message.params, request);
+  const { trace, propagationTrace } = resolveMcpTraceContext(message.params, request);
   const effectiveProtocolVersion = isModern
     ? MODERN_PROTOCOL_VERSION
     : (headerProtocolVersion ?? OLDEST_LEGACY_PROTOCOL_VERSION);
@@ -1504,7 +1509,7 @@ async function handleRpcMessage(
   const rpcStartedAt = performance.now();
   const analyticsMethod = PUBLISHED_RPC_METHODS.has(method) ? method : 'unknown';
   const logNonToolTrace = (success: boolean, errorType?: string, errorCode?: number) => {
-    if (trace && method !== 'tools/call') {
+    if (method !== 'tools/call') {
       logTracedMcpOperation({
         trace,
         method: analyticsMethod,
@@ -1903,7 +1908,7 @@ async function handleRpcMessage(
             catalog: deps.catalog,
             webBaseUrl: deps.webBaseUrl,
             ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
-            ...(trace ? { trace } : {}),
+            ...(propagationTrace ? { trace: propagationTrace } : {}),
           },
           parsed.data?.cursor
         );
@@ -1935,7 +1940,7 @@ async function handleRpcMessage(
           catalog: deps.catalog,
           webBaseUrl: deps.webBaseUrl,
           ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
-          ...(trace ? { trace } : {}),
+          ...(propagationTrace ? { trace: propagationTrace } : {}),
         };
         const task = isModern
           ? await getMcpTaskModern(taskExec, parsed.data.taskId)
@@ -1969,7 +1974,7 @@ async function handleRpcMessage(
             catalog: deps.catalog,
             webBaseUrl: deps.webBaseUrl,
             ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
-            ...(trace ? { trace } : {}),
+            ...(propagationTrace ? { trace: propagationTrace } : {}),
           },
           parsed.data.taskId,
           parsed.data.inputResponses
@@ -2002,7 +2007,7 @@ async function handleRpcMessage(
           catalog: deps.catalog,
           webBaseUrl: deps.webBaseUrl,
           ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
-          ...(trace ? { trace } : {}),
+          ...(propagationTrace ? { trace: propagationTrace } : {}),
         };
         const cancelled = isModern
           ? await cancelMcpTaskModern(taskExec, parsed.data.taskId)
@@ -2038,7 +2043,7 @@ async function handleRpcMessage(
             catalog: deps.catalog,
             webBaseUrl: deps.webBaseUrl,
             ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
-            ...(trace ? { trace } : {}),
+            ...(propagationTrace ? { trace: propagationTrace } : {}),
           },
           parsed.data.taskId
         );
@@ -2057,7 +2062,7 @@ async function handleRpcMessage(
                   catalog: deps.catalog,
                   webBaseUrl: deps.webBaseUrl,
                   ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
-                  ...(trace ? { trace } : {}),
+                  ...(propagationTrace ? { trace: propagationTrace } : {}),
                 })
               ),
               ...environmentSetupTools(auth.cloudAgentAuthority),
@@ -2082,17 +2087,15 @@ async function handleRpcMessage(
       case 'tools/call': {
         const parsed = toolsCallParamsSchema.safeParse(message.params);
         if (!parsed.success) {
-          if (trace) {
-            logTracedMcpOperation({
-              trace,
-              method,
-              protocolVersion: effectiveProtocolVersion,
-              success: false,
-              durationMs: performance.now() - rpcStartedAt,
-              errorType: 'invalid_params',
-              errorCode: INVALID_PARAMS,
-            });
-          }
+          logTracedMcpOperation({
+            trace,
+            method,
+            protocolVersion: effectiveProtocolVersion,
+            success: false,
+            durationMs: performance.now() - rpcStartedAt,
+            errorType: 'invalid_params',
+            errorCode: INVALID_PARAMS,
+          });
           throw new JsonRpcFailure(
             INVALID_PARAMS,
             `Invalid tools/call params: ${describeZodIssues(parsed.error)}`
@@ -2116,7 +2119,7 @@ async function handleRpcMessage(
             analytics,
             callerIdentity,
             sessionHash,
-            trace,
+            propagationTrace,
             {
               isModern,
               ...(modernClientCapabilities !== undefined
@@ -2131,16 +2134,14 @@ async function handleRpcMessage(
             }
           );
           const durationMs = performance.now() - startedAt;
-          if (trace) {
-            logTracedMcpOperation({
-              trace,
-              method,
-              protocolVersion: effectiveProtocolVersion,
-              toolName: analyticsTool,
-              success: true,
-              durationMs,
-            });
-          }
+          logTracedMcpOperation({
+            trace,
+            method,
+            protocolVersion: effectiveProtocolVersion,
+            toolName: analyticsTool,
+            success: true,
+            durationMs,
+          });
           if (outcome.kind === 'input_required') {
             analytics.toolCalled({
               identity: callerIdentity,
@@ -2189,18 +2190,16 @@ async function handleRpcMessage(
         } catch (error) {
           const durationMs = performance.now() - startedAt;
           const errorClass = classifyToolError(error);
-          if (trace) {
-            logTracedMcpOperation({
-              trace,
-              method,
-              protocolVersion: effectiveProtocolVersion,
-              toolName: analyticsTool,
-              success: false,
-              durationMs,
-              errorType: errorClass,
-              ...(error instanceof JsonRpcFailure ? { errorCode: error.code } : {}),
-            });
-          }
+          logTracedMcpOperation({
+            trace,
+            method,
+            protocolVersion: effectiveProtocolVersion,
+            toolName: analyticsTool,
+            success: false,
+            durationMs,
+            errorType: errorClass,
+            ...(error instanceof JsonRpcFailure ? { errorCode: error.code } : {}),
+          });
           const schemaLocations = extractSchemaLocationsFromError(error);
           analytics.toolCalled({
             identity: callerIdentity,
@@ -2596,6 +2595,7 @@ export const apiHandler = {
       const identity = await verifyKiloSessionToken({
         webBaseUrl: env.WEB_BASE_URL,
         token: props.kiloToken,
+        trace: extractTraceContext(undefined, request),
       });
       if (
         !identity?.cloudAgentAuthority ||
@@ -2664,6 +2664,7 @@ export async function resolveExternalToken(
   const identity = await verifyKiloSessionToken({
     webBaseUrl: input.env.WEB_BASE_URL,
     token: input.token,
+    trace: extractTraceContext(undefined, input.request),
   });
   if (!identity) return null;
 

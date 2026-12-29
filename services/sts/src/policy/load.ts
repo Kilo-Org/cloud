@@ -18,7 +18,12 @@ import {
 } from '../constants';
 import { sha256Base64Url } from '../crypto/hash';
 import { deployGrantSnapshotKey } from '../deploy-tokens/grant-coverage';
-import { resolveCloudflareCatalogReferences } from './resolve-cloudflare-catalog.mjs';
+import grantPresets from './grant-presets.json';
+import {
+  resolveCloudflareCatalogReferences,
+  resolveCloudflareDerivedScriptTags,
+  resolveGrantPresets,
+} from './resolve-cloudflare-catalog.mjs';
 import {
   BOUNCER_PLAN_WORKLOAD,
   CLOUDFLARE_DEPLOY_GRANT,
@@ -328,18 +333,27 @@ function bindingKeys(policy: Policy): string[] {
 export function parsePolicySources(sources: Record<string, string>): Record<string, unknown> {
   const documents: Record<string, unknown> = {};
   for (const [file, source] of Object.entries(sources)) {
+    let document: unknown;
     try {
-      const document = parse(source) as unknown;
-      resolveCloudflareCatalogReferences(document, {
-        permissionGroups: CLOUDFLARE_DEPLOY_PERMISSION_GROUPS,
-        productionZones: CLOUDFLARE_PRODUCTION_ZONES,
-      });
-      documents[file] = document;
+      document = parse(source) as unknown;
     } catch (error) {
       const detail = error instanceof Error ? error.message : 'unknown parse error';
       throw new Error(`${file} is not valid YAML: ${detail}`);
     }
+    resolveGrantPresets(document, grantPresets, file);
+    try {
+      resolveCloudflareCatalogReferences(document, {
+        permissionGroups: CLOUDFLARE_DEPLOY_PERMISSION_GROUPS,
+        productionZones: CLOUDFLARE_PRODUCTION_ZONES,
+        reservedScriptTags: CLOUDFLARE_DEPLOY_PINS.reservedScriptTags,
+      });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : 'unknown policy error';
+      throw new Error(`${file}: ${detail}`);
+    }
+    documents[file] = document;
   }
+  resolveCloudflareDerivedScriptTags(documents);
   return documents;
 }
 
@@ -552,11 +566,14 @@ export function loadPolicyDocuments(
         // Even a lazy index must validate the read-only grant before sharing the owner's tags.
         policyForFile(`${BOUNCER_PLAN_WORKLOAD}.yaml`);
         const owner = ordered.find(other => other.workload === 'ci-deploy-bouncer');
-        for (const script of ['bouncer', 'bouncer-watch']) {
-          if (
-            !scriptTags[script] ||
-            scriptTags[script] !== owner?.deployGrant?.scriptTags?.[script]
-          ) {
+        const ownerTags = owner?.deployGrant?.scriptTags;
+        for (const [script, tag] of Object.entries(scriptTags)) {
+          if (!tag || tag !== ownerTags?.[script]) {
+            throw new Error(`${BOUNCER_PLAN_WORKLOAD} must read ci-deploy-bouncer's ${script} tag`);
+          }
+        }
+        for (const [script, tag] of Object.entries(ownerTags ?? {})) {
+          if (!scriptTags[script] || scriptTags[script] !== tag) {
             throw new Error(`${BOUNCER_PLAN_WORKLOAD} must read ci-deploy-bouncer's ${script} tag`);
           }
         }

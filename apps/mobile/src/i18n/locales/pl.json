@@ -453,6 +453,18 @@
         "loadFailed": "Nie udało się wczytać tego ustawienia.",
         "personalDescriptionEnabled": "Żądania, których nie mogą obsłużyć twoje klucze BYOK, połączenie z ChatGPT lub połączenie z Claude (z powodu limitu szybkości, wyczerpania limitu lub błędu), są obsługiwane przez własnych dostawców Kilo i obciążają twoje środki Kilo.",
         "personalDescriptionDisabled": "Żądania, których nie mogą obsłużyć twoje klucze BYOK, połączenie z ChatGPT lub połączenie z Claude (z powodu limitu szybkości, wyczerpania limitu lub błędu), kończą się błędem. Twoje środki Kilo nigdy nie są na nie wykorzystywane."
+      },
+      "catalogMode": {
+        "title": "Używaj identyfikatorów modeli z katalogu Kilo",
+        "enableTitle": "Użyć identyfikatorów modeli z katalogu Kilo dla klucza {{provider}}?",
+        "enableMessage": "Klucz będzie obsługiwał modele z katalogu Kilo, takie jak moonshotai/kimi-k2.6, a identyfikatory modeli rozpoczynające się od {{prefix}} przestaną z nim działać. Modele bez identyfikatora katalogowego nie będą już dostępne przez ten klucz.",
+        "enableConfirm": "Użyj identyfikatorów modeli z katalogu",
+        "disableTitle": "Użyć identyfikatorów modeli dostawcy dla klucza {{provider}}?",
+        "disableMessage": "Klucz przestanie obsługiwać modele z katalogu Kilo i zamiast tego będzie obsługiwał identyfikatory modeli rozpoczynające się od {{prefix}}.",
+        "disableOrgMessage": "Klucz przestanie obsługiwać modele z katalogu Kilo i zamiast tego będzie obsługiwał identyfikatory modeli rozpoczynające się od {{prefix}}. Ograniczenia organizacji dotyczące modeli i dostawców nie będą już miały zastosowania do żądań wysyłanych przez ten klucz.",
+        "disableConfirm": "Użyj identyfikatorów modeli dostawcy",
+        "enabled": "Klucz obsługuje teraz identyfikatory modeli z katalogu Kilo",
+        "disabled": "Klucz obsługuje teraz identyfikatory modeli dostawcy"
       }
     },
     "dataExport": {
@@ -1878,7 +1890,11 @@
       "manualOverrides": "Ręczne nadpisania",
       "openSettingsToReview": "Otwórz Ustawienia, aby sprawdzić",
       "profileSelection": "Wybór profilu",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Dostępne darmowe modele",
+      "eligibilityLimitedDescription": "Twoje saldo wynosi {{balance}}. Cloud Agent wymaga co najmniej {{minimum}}, aby używać wszystkich modeli; modele darmowe i BYOK pozostają dostępne.",
+      "limitedAccessModelBlocked": "Wybrany model wymaga kredytów. Wybierz darmowy model lub model BYOK, aby rozpocząć.",
+      "limitedAccessPinnedModelBlocked": "Ten agent używa płatnego modelu. Wybierz darmowy model lub model BYOK albo innego agenta, aby rozpocząć."
     },
     "environment": {
       "loadingEnvironments": "Wczytywanie środowisk",

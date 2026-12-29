@@ -12,7 +12,9 @@ import {
   readBoundedBody,
 } from '@kilocode/worker-utils';
 import { z } from 'zod';
-import { GITHUB_FETCH_TIMEOUT_MS } from '../constants';
+import { GITHUB_FETCH_TIMEOUT_MS, RATE_LIMITED_DEFAULT_WAIT_MS } from '../constants';
+import { parseRetryAfterMs } from '../retry-after';
+import { currentTraceContext, withTraceRequestInit } from '../trace';
 
 /** https://docs.github.com/en/rest */
 export const GITHUB_API_BASE = 'https://api.github.com';
@@ -172,16 +174,10 @@ export type GithubTokenRevocation =
   | { status: 'already_revoked' }
   | GithubUnavailable;
 
-/** A 429 without a readable `Retry-After` still asks STS to wait this long. */
-const RATE_LIMITED_DEFAULT_WAIT_MS = 60_000;
-
 function retryAfterMs(response: Response): number | null {
-  const header = response.headers.get('retry-after');
-  if (header !== null) {
-    const seconds = Number(header);
-    if (Number.isFinite(seconds) && seconds > 0) return seconds * 1000;
-  }
-  return response.status === 429 ? RATE_LIMITED_DEFAULT_WAIT_MS : null;
+  return parseRetryAfterMs(response, {
+    defaultMs: response.status === 429 ? RATE_LIMITED_DEFAULT_WAIT_MS : null,
+  });
 }
 
 function unavailableAnswer(
@@ -332,12 +328,15 @@ export class GithubAppTokens {
       response = await fetchWithTimeout(
         this.#fetch,
         `${this.#baseUrl}${path}`,
-        {
-          method: init?.method ?? 'GET',
-          headers,
-          body: init?.body === undefined ? undefined : JSON.stringify(init.body),
-          redirect: 'manual',
-        },
+        withTraceRequestInit(
+          {
+            method: init?.method ?? 'GET',
+            headers,
+            body: init?.body === undefined ? undefined : JSON.stringify(init.body),
+            redirect: 'manual',
+          },
+          currentTraceContext()
+        ),
         GITHUB_FETCH_TIMEOUT_MS
       );
     } catch (error) {

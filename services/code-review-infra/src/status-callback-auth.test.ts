@@ -5,6 +5,7 @@ import {
   STATUS_CALLBACK_SCOPE,
   StatusCallbackCredentialError,
   statusCallbackCredential,
+  type StatusCallbackEnv,
 } from './status-callback-auth';
 
 const SECRET = 'synthetic-callback-secret';
@@ -57,12 +58,14 @@ function denied(request: MintRequest): MintResult {
   };
 }
 
-const derived = () =>
-  deriveCallbackToken({
-    secret: SECRET,
-    scope: 'code-review-status-callback',
-    resourceParts: [REVIEW_ID, ATTEMPT_ID],
-  });
+function localEnv(sts?: StatusCallbackEnv['STS']): StatusCallbackEnv {
+  return {
+    STS_BROKER_CALLER_HMAC_KEY: SECRET.repeat(2),
+    CALLBACK_TOKEN_SECRET: SECRET,
+    ENVIRONMENT: 'development',
+    ...(sts ? { STS: sts } : {}),
+  };
+}
 
 const proof = () =>
   deriveCallbackToken({
@@ -72,20 +75,74 @@ const proof = () =>
   });
 
 describe('status callback credentials', () => {
-  it('uses the derived callback token in local development and mints nothing', async () => {
+  it('sends the scoped bearer and proof to the loopback web app in local development', async () => {
     const sts = binding(issued);
     const credential = await statusCallbackCredential(
       {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         CALLBACK_TOKEN_SECRET: SECRET,
+        ENVIRONMENT: 'development',
         STS: sts,
       },
       ctx,
       REVIEW_ID,
       ATTEMPT_ID,
-      API_URL
+      'http://localhost:3000'
     );
-    expect(credential).toEqual({ headers: { 'X-Callback-Token': await derived() } });
+    expect(credential).toEqual({
+      headers: {
+        Authorization: `Bearer ${TOKEN}`,
+        'X-Code-Review-Attempt-Proof': await proof(),
+      },
+    });
+    expect(sts.mintTokens).toHaveBeenCalledWith(
+      { tokens: [STATUS_CALLBACK_SCOPE] },
+      expect.any(String)
+    );
+  });
+
+  it.each([
+    ['development', 'http://127.0.0.1:3000', undefined],
+    ['development', 'http://127.0.0.1:3000', ''],
+    ['production', API_URL, undefined],
+    ['production', API_URL, ''],
+  ] as const)(
+    'rejects a missing attempt id before minting in %s for %s',
+    async (environment, apiUrl, attemptId) => {
+      const sts = binding(issued);
+      const write = statusCallbackCredential(
+        {
+          ENVIRONMENT: environment,
+          STS: sts,
+        },
+        ctx,
+        REVIEW_ID,
+        attemptId,
+        apiUrl
+      );
+      await expect(write).rejects.toBeInstanceOf(StatusCallbackCredentialError);
+      await expect(write).rejects.toMatchObject({ reason: 'attempt_missing' });
+      expect(sts.mintTokens).not.toHaveBeenCalled();
+      expect(sts.getBundle).not.toHaveBeenCalled();
+    }
+  );
+
+  it('refuses a non-loopback target in local development without minting', async () => {
+    const sts = binding(issued);
+    await expect(
+      statusCallbackCredential(
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          CALLBACK_TOKEN_SECRET: SECRET,
+          ENVIRONMENT: 'development',
+          STS: sts,
+        },
+        ctx,
+        REVIEW_ID,
+        ATTEMPT_ID,
+        'https://cloud-agent.example.test'
+      )
+    ).rejects.toMatchObject({ reason: 'origin_mismatch' });
     expect(sts.mintTokens).not.toHaveBeenCalled();
   });
 
@@ -122,6 +179,7 @@ describe('status callback credentials', () => {
     'https://cloud-agent.example.test',
     'https://user:pass@app.kilo.ai',
     'http://app.kilo.ai',
+    'http://localhost:3000',
     'https://staging-app.kilo.ai',
   ])('refuses to mint a token for the target %s', async apiUrl => {
     const sts = binding(issued);
@@ -175,6 +233,46 @@ describe('status callback credentials', () => {
         ATTEMPT_ID,
         API_URL
       )
+    ).rejects.toMatchObject({ reason: 'sts_binding_missing' });
+  });
+
+  it('refuses the loopback write in development when STS answers unavailable', async () => {
+    const sts = binding(() => ({ status: 'unavailable', retryAfterSeconds: 5 }));
+    const write = statusCallbackCredential(
+      localEnv(sts),
+      ctx,
+      REVIEW_ID,
+      ATTEMPT_ID,
+      'http://127.0.0.1:3000'
+    );
+    await expect(write).rejects.toBeInstanceOf(StatusCallbackCredentialError);
+    await expect(write).rejects.toMatchObject({ reason: 'token_unavailable' });
+    expect(sts.mintTokens).toHaveBeenCalledWith(
+      { tokens: [STATUS_CALLBACK_SCOPE] },
+      expect.any(String)
+    );
+    expect(sts.getBundle).not.toHaveBeenCalled();
+  });
+
+  it('refuses the loopback write in development when STS minting rejects', async () => {
+    const sts = binding(() => {
+      throw new Error('STS transport failed');
+    });
+    const write = statusCallbackCredential(
+      localEnv(sts),
+      ctx,
+      REVIEW_ID,
+      ATTEMPT_ID,
+      'http://127.0.0.1:3000'
+    );
+    await expect(write).rejects.toBeInstanceOf(StatusCallbackCredentialError);
+    await expect(write).rejects.toMatchObject({ reason: 'token_unavailable' });
+    expect(sts.getBundle).not.toHaveBeenCalled();
+  });
+
+  it('refuses the loopback write in development without the STS binding', async () => {
+    await expect(
+      statusCallbackCredential(localEnv(), ctx, REVIEW_ID, ATTEMPT_ID, 'http://127.0.0.1:3000')
     ).rejects.toMatchObject({ reason: 'sts_binding_missing' });
   });
 });

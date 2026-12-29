@@ -451,6 +451,18 @@
         "loadFailed": "An kasa loda wannan saitin.",
         "personalDescriptionEnabled": "Buƙatun da maɓallan BYOK ɗinka, haɗin ChatGPT ko mahadar Claude ba za su iya biya ba (an takaita yawan buƙatu, ƙarewar kaso, ko suna kasa) suna ci gaba a kan masu bayarwa na Kilo kuma ana cire su daga kuɗin Kilo ɗinka.",
         "personalDescriptionDisabled": "Buƙatun da maɓallan BYOK ɗinka, haɗin ChatGPT ko mahadar Claude ba za su iya biya ba (an takaita yawan buƙatu, ƙarewar kaso, ko suna kasa) suna kasa da kuskure maimakon haka. Ba a taɓa amfani da kuɗin Kilo ɗinka don su ba."
+      },
+      "catalogMode": {
+        "title": "Yi amfani da ID ɗin samfurin katalogin Kilo",
+        "enableTitle": "Yi amfani da ID ɗin samfurin katalogin Kilo don maɓallin {{provider}}?",
+        "enableMessage": "Maɓallin zai ba da samfuran katalogin Kilo kamar moonshotai/kimi-k2.6, kuma ID ɗin samfurin da suka fara da {{prefix}} za su daina aiki da shi. Samfuran da ba su da ID ɗin katalogi ba za a ƙara samun su ta wannan maɓallin ba.",
+        "enableConfirm": "Yi amfani da ID ɗin samfurin katalogi",
+        "disableTitle": "Yi amfani da ID ɗin samfurin mai bayarwa don maɓallin {{provider}}?",
+        "disableMessage": "Maɓallin zai daina ba da samfuran katalogin Kilo kuma zai ba da ID ɗin samfurin da suka fara da {{prefix}} maimakon haka.",
+        "disableOrgMessage": "Maɓallin zai daina ba da samfuran katalogin Kilo kuma zai ba da ID ɗin samfurin da suka fara da {{prefix}} maimakon haka. Ƙuntatawar samfuri da mai bayarwa na ƙungiya ba za su ƙara aiki ga buƙatun ta wannan maɓallin ba.",
+        "disableConfirm": "Yi amfani da ID ɗin samfurin mai bayarwa",
+        "enabled": "Maɓallin yanzu yana ba da ID ɗin samfurin katalogin Kilo",
+        "disabled": "Maɓallin yanzu yana ba da ID ɗin samfurin mai bayarwa"
       }
     },
     "dataExport": {
@@ -2394,7 +2406,11 @@
       "manualOverrides": "Sauye-sauyen da aka yi da hannu",
       "openSettingsToReview": "Bude Saituna don dubawa",
       "profileSelection": "Zaɓin bayanin martaba",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Akwai samfuran kyauta",
+      "eligibilityLimitedDescription": "Ma'auninka shine {{balance}}. Cloud Agent yana buƙatar aƙalla {{minimum}} don amfani da dukkan samfuran; samfuran kyauta da na maɓallin kanka suna samuwa.",
+      "limitedAccessModelBlocked": "Samfurin da aka zaɓa yana buƙatar kuɗin amfani. Zaɓi samfurin kyauta ko na BYOK don farawa.",
+      "limitedAccessPinnedModelBlocked": "Wannan wakilin yana amfani da samfurin biyan kuɗi. Zaɓi samfurin kyauta ko na BYOK ko wani wakili don farawa."
     },
     "environment": {
       "loadingEnvironments": "Ana loda muhallan aiki",

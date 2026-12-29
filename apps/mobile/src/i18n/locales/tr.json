@@ -451,6 +451,18 @@
         "loadFailed": "Bu ayar yüklenemedi.",
         "personalDescriptionEnabled": "BYOK anahtarlarınızın, ChatGPT bağlantınızın veya Claude bağlantınızın hizmet veremediği istekler (hız sınırı, kota aşımı veya hata durumunda) Kilo'nun kendi sağlayıcılarında devam eder ve Kilo kredilerinizden ücretlendirilir.",
         "personalDescriptionDisabled": "BYOK anahtarlarınızın, ChatGPT bağlantınızın veya Claude bağlantınızın hizmet veremediği istekler (hız sınırı, kota aşımı veya hata durumunda) bunun yerine hatayla sonuçlanır. Bu istekler için Kilo kredileriniz hiçbir zaman kullanılmaz."
+      },
+      "catalogMode": {
+        "title": "Kilo katalog model kimliklerini kullan",
+        "enableTitle": "{{provider}} anahtarı için Kilo katalog model kimlikleri kullanılsın mı?",
+        "enableMessage": "Anahtar, moonshotai/kimi-k2.6 gibi Kilo katalog modellerine hizmet verecek ve {{prefix}} ile başlayan model kimlikleri artık bu anahtarla çalışmayacak. Katalog kimliği olmayan modeller artık bu anahtar üzerinden kullanılamayacak.",
+        "enableConfirm": "Katalog model kimliklerini kullan",
+        "disableTitle": "{{provider}} anahtarı için sağlayıcı model kimlikleri kullanılsın mı?",
+        "disableMessage": "Anahtar, Kilo katalog modellerine hizmet vermeyi durduracak ve bunun yerine {{prefix}} ile başlayan model kimliklerine hizmet verecek.",
+        "disableOrgMessage": "Anahtar, Kilo katalog modellerine hizmet vermeyi durduracak ve bunun yerine {{prefix}} ile başlayan model kimliklerine hizmet verecek. Kuruluş model ve sağlayıcı kısıtlamaları artık bu anahtar üzerinden yapılan isteklere uygulanmayacak.",
+        "disableConfirm": "Sağlayıcı model kimliklerini kullan",
+        "enabled": "Anahtar artık Kilo katalog model kimliklerine hizmet veriyor",
+        "disabled": "Anahtar artık sağlayıcı model kimliklerine hizmet veriyor"
       }
     },
     "dataExport": {
@@ -1832,7 +1844,11 @@
       "manualOverrides": "Manuel geçersiz kılmalar",
       "openSettingsToReview": "İncelemek için Ayarları açın",
       "profileSelection": "Profil seçimi",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Ücretsiz modeller kullanılabilir",
+      "eligibilityLimitedDescription": "Bakiyeniz {{balance}}. Tüm modelleri kullanmak için Cloud Agent en az {{minimum}} gerektirir; ücretsiz ve kendi anahtarınızı getirdiğiniz modeller kullanılabilir olmaya devam eder.",
+      "limitedAccessModelBlocked": "Seçilen model kredi gerektiriyor. Başlamak için ücretsiz veya BYOK model seçin.",
+      "limitedAccessPinnedModelBlocked": "Bu agent ücretli bir model kullanıyor. Başlamak için ücretsiz veya BYOK bir model ya da başka bir agent seçin."
     },
     "environment": {
       "loadingEnvironments": "Ortamlar yükleniyor",

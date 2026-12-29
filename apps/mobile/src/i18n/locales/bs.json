@@ -5211,7 +5211,12 @@
       "unsupported": "Otkrivanje servisa nije dostupno za ovaj sandbox.",
       "failed": "Nije moguće otkriti servise.",
       "openService": "Otvori {{name}} na portu {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Unesite port ručno",
+      "portPlaceholder": "npr. 5173",
+      "openPort": "Otvori port",
+      "manualPortRangeError": "Unesite port između {{min}} i {{max}}.",
+      "portFieldLabel": "Broj porta"
     },
     "triggers": {
       "title": "Okidači i webhookovi",

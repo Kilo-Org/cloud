@@ -5117,7 +5117,12 @@
       "unsupported": "Ehhez a homokozóhoz nem érhető el a szolgáltatásfelderítés.",
       "failed": "Nem sikerült felderíteni a szolgáltatásokat.",
       "openService": "{{name}} megnyitása, port: {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Adjon meg egy portot manuálisan",
+      "portPlaceholder": "pl. 5173",
+      "openPort": "Port megnyitása",
+      "manualPortRangeError": "Adjon meg egy portot {{min}} és {{max}} között.",
+      "portFieldLabel": "Port száma"
     },
     "triggers": {
       "title": "Triggerek és webhookok",

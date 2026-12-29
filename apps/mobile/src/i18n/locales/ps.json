@@ -5117,7 +5117,12 @@
       "unsupported": "د دې سینډ بکس لپاره د خدمتونو موندنه شتون نه لري.",
       "failed": "د خدمتونو موندنه ناکامه شوه.",
       "openService": "{{name}} په پورټ {{port}} کې پرانیزئ",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "په لاسي ډول یو پورټ ولیکئ",
+      "portPlaceholder": "لکه 5173",
+      "openPort": "پورټ پرانیزئ",
+      "manualPortRangeError": "د {{min}} او {{max}} ترمنځ یو پورټ ولیکئ.",
+      "portFieldLabel": "د پورټ شمیره"
     },
     "triggers": {
       "title": "ټرېګرونه او ویب‌هوکونه",

@@ -5117,7 +5117,12 @@
       "unsupported": "Η ανακάλυψη υπηρεσιών δεν είναι διαθέσιμη για αυτό το sandbox.",
       "failed": "Δεν ήταν δυνατή η ανακάλυψη υπηρεσιών.",
       "openService": "Άνοιγμα {{name}} στη θύρα {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Εισαγάγετε μια θύρα χειροκίνητα",
+      "portPlaceholder": "π.χ. 5173",
+      "openPort": "Άνοιγμα θύρας",
+      "manualPortRangeError": "Εισαγάγετε μια θύρα μεταξύ {{min}} και {{max}}.",
+      "portFieldLabel": "Αριθμός θύρας"
     },
     "triggers": {
       "title": "Εναύσματα και διαδικτυακά άγκιστρα",

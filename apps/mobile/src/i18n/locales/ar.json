@@ -5493,7 +5493,12 @@
       "unsupported": "اكتشاف الخدمات غير متاح لهذا الصندوق الرملي.",
       "failed": "تعذّر اكتشاف الخدمات.",
       "openService": "فتح {{name}} على المنفذ {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "أدخل منفذًا يدويًا",
+      "portPlaceholder": "مثال: 5173",
+      "openPort": "فتح المنفذ",
+      "manualPortRangeError": "أدخل منفذًا بين {{min}} و{{max}}.",
+      "portFieldLabel": "رقم المنفذ"
     },
     "triggers": {
       "title": "المشغلات والويب هوك",

@@ -5031,7 +5031,12 @@
       "unsupported": "การค้นหาบริการไม่พร้อมใช้งานสำหรับแซนด์บ็อกซ์นี้.",
       "failed": "ค้นหาบริการไม่ได้.",
       "openService": "เปิด {{name}} บนพอร์ต {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "กรอกพอร์ตด้วยตนเอง",
+      "portPlaceholder": "เช่น 5173",
+      "openPort": "เปิดพอร์ต",
+      "manualPortRangeError": "กรอกพอร์ตระหว่าง {{min}} ถึง {{max}}.",
+      "portFieldLabel": "หมายเลขพอร์ต"
     },
     "triggers": {
       "title": "ทริกเกอร์และเว็บฮุค",

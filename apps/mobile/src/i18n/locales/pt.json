@@ -5305,7 +5305,12 @@
       "unsupported": "A deteção de serviços não está disponível para esta sandbox.",
       "failed": "Não foi possível detetar serviços.",
       "openService": "Abrir {{name}} na porta {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Introduza uma porta manualmente",
+      "portPlaceholder": "p. ex. 5173",
+      "openPort": "Abrir porta",
+      "manualPortRangeError": "Introduza uma porta entre {{min}} e {{max}}.",
+      "portFieldLabel": "Número da porta"
     },
     "triggers": {
       "title": "Acionadores e webhooks",

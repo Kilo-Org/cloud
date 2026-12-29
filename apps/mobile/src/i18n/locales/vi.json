@@ -5117,7 +5117,12 @@
       "unsupported": "Tính năng dò tìm dịch vụ không khả dụng cho sandbox này.",
       "failed": "Không thể dò tìm dịch vụ.",
       "openService": "Mở {{name}} trên cổng {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Nhập cổng thủ công",
+      "portPlaceholder": "vd: 5173",
+      "openPort": "Mở cổng",
+      "manualPortRangeError": "Nhập cổng trong khoảng từ {{min}} đến {{max}}.",
+      "portFieldLabel": "Số cổng"
     },
     "triggers": {
       "title": "Trình kích hoạt và webhook",

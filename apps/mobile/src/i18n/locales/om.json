@@ -5117,7 +5117,12 @@
       "unsupported": "Barbaadinsi tajaajilaa saandiboksii kanaaf hin jiru.",
       "failed": "Tajaajiloota argachuun hin danda'amne.",
       "openService": "{{name}} poortii {{port}} irratti bani",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Poortii harkaan galchi",
+      "portFieldLabel": "Lakkoofsa poortii",
+      "portPlaceholder": "fkn. 5173",
+      "openPort": "Poortii bani",
+      "manualPortRangeError": "Poortii {{min}} fi {{max}} gidduu jiru galchi."
     },
     "triggers": {
       "title": "Kakaawwan fi weebhuukiiwwan",

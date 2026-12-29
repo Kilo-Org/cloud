@@ -5117,7 +5117,12 @@
       "unsupported": "ਇਸ ਸੈਂਡਬਾਕਸ ਲਈ ਸੇਵਾ ਖੋਜ ਉਪਲਬਧ ਨਹੀਂ ਹੈ।",
       "failed": "ਸੇਵਾਵਾਂ ਨਹੀਂ ਲੱਭੀਆਂ ਜਾ ਸਕੀਆਂ।",
       "openService": "ਪੋਰਟ {{port}} 'ਤੇ {{name}} ਖੋਲ੍ਹੋ",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "ਹੱਥੀਂ ਪੋਰਟ ਦਾਖਲ ਕਰੋ",
+      "portPlaceholder": "ਜਿਵੇਂ 5173",
+      "openPort": "ਪੋਰਟ ਖੋਲ੍ਹੋ",
+      "manualPortRangeError": "{{min}} ਅਤੇ {{max}} ਵਿਚਕਾਰ ਇੱਕ ਪੋਰਟ ਦਾਖਲ ਕਰੋ।",
+      "portFieldLabel": "ਪੋਰਟ ਨੰਬਰ"
     },
     "triggers": {
       "title": "ਟ੍ਰਿਗਰ ਅਤੇ ਵੈਬਹੁੱਕ",

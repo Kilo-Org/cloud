@@ -5117,7 +5117,12 @@
       "unsupported": "Bu sandbox üçün xidmət aşkarlanması mövcud deyil.",
       "failed": "Xidmətləri aşkarlamaq mümkün olmadı.",
       "openService": "{{name}} xidmətini {{port}} portunda aç",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Portu əl ilə daxil edin",
+      "portPlaceholder": "məs. 5173",
+      "openPort": "Portu aç",
+      "manualPortRangeError": "{{min}} ilə {{max}} arasında port daxil edin.",
+      "portFieldLabel": "Port nömrəsi"
     },
     "triggers": {
       "title": "Tətikləyicilər və vebhuklar",

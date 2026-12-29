@@ -5211,7 +5211,12 @@
       "unsupported": "La detección de servicios no está disponible para este sandbox.",
       "failed": "No se pudieron detectar los servicios.",
       "openService": "Abrir {{name}} en el puerto {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Introduce un puerto manualmente",
+      "portPlaceholder": "p. ej. 5173",
+      "openPort": "Abrir puerto",
+      "manualPortRangeError": "Introduce un puerto entre {{min}} y {{max}}.",
+      "portFieldLabel": "Número de puerto"
     },
     "triggers": {
       "title": "Disparadores y webhooks",

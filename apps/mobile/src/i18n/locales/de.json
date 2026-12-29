@@ -5117,7 +5117,12 @@
       "unsupported": "Die Diensterkennung ist für diese Sandbox nicht verfügbar.",
       "failed": "Dienste konnten nicht ermittelt werden.",
       "openService": "{{name}} auf Port {{port}} öffnen",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Port manuell eingeben",
+      "portPlaceholder": "z. B. 5173",
+      "openPort": "Port öffnen",
+      "manualPortRangeError": "Gib einen Port zwischen {{min}} und {{max}} ein.",
+      "portFieldLabel": "Portnummer"
     },
     "triggers": {
       "title": "Auslöser & Webhooks",

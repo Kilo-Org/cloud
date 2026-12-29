@@ -5211,7 +5211,12 @@
       "unsupported": "איתור שירותים אינו זמין עבור ארגז החול הזה.",
       "failed": "לא ניתן היה לאתר שירותים.",
       "openService": "פתיחת {{name}} ביציאה {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "הזינו יציאה ידנית",
+      "portFieldLabel": "מספר יציאה",
+      "portPlaceholder": "לדוגמה: 5173",
+      "openPort": "פתיחת יציאה",
+      "manualPortRangeError": "הזינו יציאה בין {{min}} ל-{{max}}."
     },
     "triggers": {
       "title": "טריגרים ווובהוקים",

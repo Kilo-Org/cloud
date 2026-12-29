@@ -5305,7 +5305,12 @@
       "unsupported": "Odkrivanje storitev za ta peskovnik ni na voljo.",
       "failed": "Storitev ni bilo mogoče odkriti.",
       "openService": "Odpri {{name}} na vratih {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Ročno vnesite vrata",
+      "portPlaceholder": "npr. 5173",
+      "openPort": "Odpri vrata",
+      "manualPortRangeError": "Vnesite vrata med {{min}} in {{max}}.",
+      "portFieldLabel": "Številka vrat"
     },
     "triggers": {
       "title": "Sprožilci in spletni kavlji",

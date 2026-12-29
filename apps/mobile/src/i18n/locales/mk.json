@@ -5117,7 +5117,12 @@
       "unsupported": "Откривањето сервиси не е достапно за овој sandbox.",
       "failed": "Сервисите не можеа да се откријат.",
       "openService": "Отвори {{name}} на порта {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Внеси порта рачно",
+      "portPlaceholder": "на пр. 5173",
+      "openPort": "Отвори порта",
+      "manualPortRangeError": "Внеси порта помеѓу {{min}} и {{max}}.",
+      "portFieldLabel": "Број на порта"
     },
     "triggers": {
       "title": "Активатори и вебхуци",

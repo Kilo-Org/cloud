@@ -5035,7 +5035,12 @@
       "unsupported": "ဤဆင်းဘောက်စ်အတွက် ဝန်ဆောင်မှု ရှာဖွေခြင်းကို အသုံးမပြုနိုင်ပါ။",
       "failed": "ဝန်ဆောင်မှုများကို ရှာဖွေ၍ မရပါ။",
       "openService": "ပို့တ် {{port}} ပေါ်ရှိ {{name}} ကို ဖွင့်ပါ",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "ပို့တ်ကို ကိုယ်တိုင်ထည့်ပါ",
+      "portPlaceholder": "ဥပမာ 5173",
+      "openPort": "ပို့တ်ဖွင့်ပါ",
+      "manualPortRangeError": "{{min}} နှင့် {{max}} အကြား ပို့တ်တစ်ခု ထည့်ပါ။",
+      "portFieldLabel": "ပို့တ် နံပါတ်"
     },
     "triggers": {
       "title": "အစပျိုးချက်များနှင့် ဝဘ်ဟွတ်များ",

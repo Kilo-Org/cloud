@@ -4,8 +4,12 @@ import { i18n } from '@/i18n';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@/lib/server-error-copy';
 
 import {
+  isManualPreviewUnavailable,
+  manualPreviewPortErrorMessage,
+  parseManualPreviewPort,
   previewOpenErrorMessage,
   type PreviewService,
+  type PreviewState,
   selectPreviewState,
 } from './session-preview-services-state';
 
@@ -66,6 +70,88 @@ describe('selectPreviewState', () => {
       ).toEqual({ kind: 'unavailable', status });
     }
   );
+
+  it('paints a failed refresh as failed even when the last scan was stopped', () => {
+    expect(
+      selectPreviewState({
+        data: { status: 'not_running', services: [] },
+        isError: true,
+        isPending: false,
+      })
+    ).toEqual({ kind: 'failed' });
+  });
+});
+
+describe('parseManualPreviewPort', () => {
+  it.each(['1024', '5173', '65535', ' 1024 ', '0001024'])(
+    'accepts the in-range base-10 port %s',
+    value => {
+      expect(parseManualPreviewPort(value)).toBe(Number(value.trim()));
+    }
+  );
+
+  it.each([
+    '',
+    '   ',
+    'abc',
+    '3000ms',
+    '80',
+    '1023',
+    '65536',
+    '70000',
+    '5173.5',
+    '+5173',
+    '-5173',
+    '1e3',
+    '0x400',
+    '0b10000000000',
+    'Infinity',
+    'NaN',
+  ])('rejects the invalid or out-of-range port %j', value => {
+    expect(parseManualPreviewPort(value)).toBeNull();
+  });
+});
+
+describe('manualPreviewPortErrorMessage', () => {
+  it('names the worker preview range', () => {
+    expect(manualPreviewPortErrorMessage()).toBe(
+      i18n.t('cloudAgent.preview.manualPortRangeError', { min: 1024, max: 65535 })
+    );
+    expect(manualPreviewPortErrorMessage()).toContain('1024');
+    expect(manualPreviewPortErrorMessage()).toContain('65535');
+  });
+});
+
+describe('isManualPreviewUnavailable', () => {
+  it.each(['not_running', 'unsupported'] as const)(
+    'disables manual entry for a settled %s sandbox',
+    status => {
+      expect(isManualPreviewUnavailable({ kind: 'unavailable', status })).toBe(true);
+    }
+  );
+
+  const availableStates: PreviewState[] = [
+    { kind: 'loading' },
+    { kind: 'failed' },
+    { kind: 'unavailable', status: 'not_ready' },
+    { kind: 'empty' },
+    { kind: 'services', services: [SERVICE] },
+  ];
+
+  it.each(availableStates)('keeps manual entry available for $kind', state => {
+    expect(isManualPreviewUnavailable(state)).toBe(false);
+  });
+
+  it('keeps manual entry available after a failed refresh of a stopped sandbox', () => {
+    const state = selectPreviewState({
+      data: { status: 'not_running', services: [] },
+      isError: true,
+      isPending: false,
+    });
+
+    expect(state).toEqual({ kind: 'failed' });
+    expect(isManualPreviewUnavailable(state)).toBe(false);
+  });
 });
 
 describe('previewOpenErrorMessage', () => {

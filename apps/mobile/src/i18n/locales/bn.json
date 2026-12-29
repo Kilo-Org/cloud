@@ -5117,7 +5117,12 @@
       "unsupported": "এই স্যান্ডবক্সের জন্য সার্ভিস ডিসকভারি উপলব্ধ নয়।",
       "failed": "সার্ভিস খুঁজে পাওয়া যায়নি।",
       "openService": "পোর্ট {{port}}-এ {{name}} খুলুন",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "পোর্ট ম্যানুয়ালি লিখুন",
+      "portPlaceholder": "যেমন 5173",
+      "openPort": "পোর্ট খুলুন",
+      "manualPortRangeError": "{{min}} এবং {{max}}-এর মধ্যে একটি পোর্ট লিখুন।",
+      "portFieldLabel": "পোর্ট নম্বর"
     },
     "triggers": {
       "title": "ট্রিগার ও ওয়েবহুক",

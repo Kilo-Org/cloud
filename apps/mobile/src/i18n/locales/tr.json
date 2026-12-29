@@ -5117,7 +5117,12 @@
       "unsupported": "Bu kum havuzu için hizmet keşfi kullanılamıyor.",
       "failed": "Hizmetler keşfedilemedi.",
       "openService": "{{port}} numaralı bağlantı noktasında {{name}} hizmetini aç",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Bağlantı noktasını el ile girin",
+      "portFieldLabel": "Bağlantı noktası numarası",
+      "portPlaceholder": "örn. 5173",
+      "openPort": "Bağlantı noktasını aç",
+      "manualPortRangeError": "{{min}} ile {{max}} arasında bir bağlantı noktası girin."
     },
     "triggers": {
       "title": "Tetikleyiciler ve web kancaları",

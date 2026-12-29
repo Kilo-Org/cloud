@@ -5117,7 +5117,12 @@
       "unsupported": "ഈ സാൻഡ്ബോക്സിന് സേവന കണ്ടെത്തൽ ലഭ്യമല്ല.",
       "failed": "സേവനങ്ങൾ കണ്ടെത്താനായില്ല.",
       "openService": "പോർട്ട് {{port}}-ൽ {{name}} തുറക്കുക",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "ഒരു പോർട്ട് സ്വമേധയാ നൽകുക",
+      "portPlaceholder": "ഉദാ. 5173",
+      "openPort": "പോർട്ട് തുറക്കുക",
+      "manualPortRangeError": "{{min}} മുതൽ {{max}} വരെയുള്ള ഒരു പോർട്ട് നൽകുക.",
+      "portFieldLabel": "പോർട്ട് നമ്പർ"
     },
     "triggers": {
       "title": "ട്രിഗറുകളും വെബ്ഹുക്കുകളും",

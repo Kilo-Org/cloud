@@ -5117,7 +5117,12 @@
       "unsupported": "Zbulimi i shërbimeve nuk është i disponueshëm për këtë sandbox.",
       "failed": "Shërbimet nuk mund të zbuloheshin.",
       "openService": "Hap {{name}} në portën {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Fut një portë manualisht",
+      "portPlaceholder": "p.sh. 5173",
+      "openPort": "Hap portën",
+      "manualPortRangeError": "Fut një portë mes {{min}} dhe {{max}}.",
+      "portFieldLabel": "Numri i portës"
     },
     "triggers": {
       "title": "Shkaktarët dhe webhook-et",

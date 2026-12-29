@@ -5305,7 +5305,12 @@
       "unsupported": "Wykrywanie usług nie jest dostępne dla tej piaskownicy.",
       "failed": "Nie udało się wykryć usług.",
       "openService": "Otwórz {{name}} na porcie {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Wprowadź port ręcznie",
+      "portPlaceholder": "np. 5173",
+      "openPort": "Otwórz port",
+      "manualPortRangeError": "Wprowadź port z zakresu od {{min}} do {{max}}.",
+      "portFieldLabel": "Numer portu"
     },
     "triggers": {
       "title": "Wyzwalacze i webhooki",

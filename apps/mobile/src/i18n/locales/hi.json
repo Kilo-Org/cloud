@@ -5118,7 +5118,12 @@
       "unsupported": "इस सैंडबॉक्स के लिए सेवा खोज उपलब्ध नहीं है।",
       "failed": "सेवाएँ खोजी नहीं जा सकीं।",
       "openService": "पोर्ट {{port}} पर {{name}} खोलें",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "पोर्ट मैन्युअली दर्ज करें",
+      "portPlaceholder": "उदा. 5173",
+      "openPort": "पोर्ट खोलें",
+      "manualPortRangeError": "{{min}} और {{max}} के बीच पोर्ट दर्ज करें।",
+      "portFieldLabel": "पोर्ट नंबर"
     },
     "triggers": {
       "title": "ट्रिगर और वेबहुक",

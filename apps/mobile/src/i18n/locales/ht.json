@@ -5117,7 +5117,12 @@
       "unsupported": "Dekouvèt sèvis pa disponib pou sandbox sa a.",
       "failed": "Pa t ka dekouvri sèvis yo.",
       "openService": "Louvri {{name}} sou pò {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Antre yon pò manyèlman",
+      "portPlaceholder": "pa egzanp 5173",
+      "openPort": "Louvri pò",
+      "manualPortRangeError": "Antre yon pò ant {{min}} ak {{max}}.",
+      "portFieldLabel": "Nimewo pò"
     },
     "triggers": {
       "title": "Deklanchè ak wèbhuk",

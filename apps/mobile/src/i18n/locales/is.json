@@ -5117,7 +5117,12 @@
       "unsupported": "Þjónustuleit er ekki tiltæk fyrir þennan sandkassa.",
       "failed": "Ekki tókst að finna þjónustur.",
       "openService": "Opna {{name}} á gátt {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Sláðu inn gátt handvirkt",
+      "portPlaceholder": "t.d. 5173",
+      "openPort": "Opna gátt",
+      "manualPortRangeError": "Sláðu inn gátt á milli {{min}} og {{max}}.",
+      "portFieldLabel": "Gáttarnúmer"
     },
     "triggers": {
       "title": "Kveikjur og vefkrókar",

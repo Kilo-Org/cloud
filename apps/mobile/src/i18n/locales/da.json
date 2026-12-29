@@ -5117,7 +5117,12 @@
       "unsupported": "Tjenestesøgning er ikke tilgængelig for denne sandbox.",
       "failed": "Kunne ikke finde tjenester.",
       "openService": "Åbn {{name}} på port {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Indtast en port manuelt",
+      "portPlaceholder": "f.eks. 5173",
+      "openPort": "Åbn port",
+      "manualPortRangeError": "Indtast en port mellem {{min}} og {{max}}.",
+      "portFieldLabel": "Portnummer"
     },
     "triggers": {
       "title": "Udløsere og webhooks",

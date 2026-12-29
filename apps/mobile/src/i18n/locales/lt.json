@@ -5305,7 +5305,12 @@
       "unsupported": "Šiai smėliadėžei paslaugų aptikimas nepasiekiamas.",
       "failed": "Nepavyko aptikti paslaugų.",
       "openService": "Atidaryti {{name}} prievade {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Įveskite prievadą rankiniu būdu",
+      "portPlaceholder": "pvz., 5173",
+      "openPort": "Atidaryti prievadą",
+      "manualPortRangeError": "Įveskite prievadą nuo {{min}} iki {{max}}.",
+      "portFieldLabel": "Prievado numeris"
     },
     "triggers": {
       "title": "Trigeriai ir žiniatinklio kabliukai",

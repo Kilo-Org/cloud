@@ -5117,7 +5117,12 @@
       "unsupported": "Bu sandbox uchun xizmatlarni aniqlash mavjud emas.",
       "failed": "Xizmatlarni aniqlab bo‘lmadi.",
       "openService": "{{name}} xizmatini {{port}}-portda ochish",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Portni qo‘lda kiriting",
+      "portPlaceholder": "masalan, 5173",
+      "openPort": "Portni ochish",
+      "manualPortRangeError": "{{min}} va {{max}} orasidagi portni kiriting.",
+      "portFieldLabel": "Port raqami"
     },
     "triggers": {
       "title": "Ishga tushirgichlar va vebhooklar",

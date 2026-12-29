@@ -5305,7 +5305,12 @@
       "unsupported": "Vyhľadávanie služieb nie je pre tento sandbox dostupné.",
       "failed": "Služby sa nepodarilo vyhľadať.",
       "openService": "Otvoriť {{name}} na porte {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Zadajte port manuálne",
+      "portPlaceholder": "napr. 5173",
+      "openPort": "Otvoriť port",
+      "manualPortRangeError": "Zadajte port medzi {{min}} a {{max}}.",
+      "portFieldLabel": "Číslo portu"
     },
     "triggers": {
       "title": "Spúšťače a webhooky",

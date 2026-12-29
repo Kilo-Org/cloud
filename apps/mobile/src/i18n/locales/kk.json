@@ -5117,7 +5117,12 @@
       "unsupported": "Бұл құмсәт үшін қызметтерді анықтау қолжетімсіз.",
       "failed": "Қызметтерді анықтау мүмкін болмады.",
       "openService": "{{name}} қызметін {{port}} портында ашу",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Портты қолмен енгізіңіз",
+      "portPlaceholder": "мыс., 5173",
+      "openPort": "Портты ашу",
+      "manualPortRangeError": "{{min}} мен {{max}} аралығындағы портты енгізіңіз.",
+      "portFieldLabel": "Порт нөмірі"
     },
     "triggers": {
       "title": "Триггерлер және вебхуктер",

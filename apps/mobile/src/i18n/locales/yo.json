@@ -5037,7 +5037,12 @@
       "unsupported": "Ìwárí iṣẹ́ kò sí fún sandbox yìí.",
       "failed": "Kò ṣeé ṣe láti wá àwọn iṣẹ́ rí.",
       "openService": "Ṣí {{name}} lórí port {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Tẹ port kan pẹ̀lú ọwọ́",
+      "portPlaceholder": "àpẹẹrẹ 5173",
+      "openPort": "Ṣí port",
+      "manualPortRangeError": "Tẹ port kan tó wà láàrin {{min}} àti {{max}}.",
+      "portFieldLabel": "Nọ́mbà port"
     },
     "triggers": {
       "title": "Àwọn ìmúṣiṣẹ́ àti àwọn wẹ́ẹ̀bùhóòkù",

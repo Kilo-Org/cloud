@@ -5033,7 +5033,12 @@
       "unsupported": "Penemuan layanan tidak tersedia untuk sandbox ini.",
       "failed": "Tidak dapat menemukan layanan.",
       "openService": "Buka {{name}} di port {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Masukkan port secara manual",
+      "portPlaceholder": "mis. 5173",
+      "openPort": "Buka port",
+      "manualPortRangeError": "Masukkan port antara {{min}} dan {{max}}.",
+      "portFieldLabel": "Nomor port"
     },
     "triggers": {
       "title": "Pemicu & webhook",

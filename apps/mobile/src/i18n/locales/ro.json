@@ -5211,7 +5211,12 @@
       "unsupported": "Descoperirea serviciilor nu este disponibilă pentru acest sandbox.",
       "failed": "Serviciile nu au putut fi descoperite.",
       "openService": "Deschide {{name}} pe portul {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Introdu un port manual",
+      "portPlaceholder": "de ex. 5173",
+      "openPort": "Deschide portul",
+      "manualPortRangeError": "Introdu un port între {{min}} și {{max}}.",
+      "portFieldLabel": "Număr de port"
     },
     "triggers": {
       "title": "Declanșatoare și webhook-uri",

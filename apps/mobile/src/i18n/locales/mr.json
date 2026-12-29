@@ -5117,7 +5117,12 @@
       "unsupported": "या सॅंडबॉक्ससाठी सेवा शोध उपलब्ध नाही.",
       "failed": "सेवा शोधता आल्या नाहीत.",
       "openService": "पोर्ट {{port}} वर {{name}} उघडा",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "पोर्ट मॅन्युअली प्रविष्ट करा",
+      "portPlaceholder": "उदा. 5173",
+      "openPort": "पोर्ट उघडा",
+      "manualPortRangeError": "{{min}} आणि {{max}} यांच्यातील पोर्ट प्रविष्ट करा.",
+      "portFieldLabel": "पोर्ट क्रमांक"
     },
     "triggers": {
       "title": "ट्रिगर आणि वेबहूक",

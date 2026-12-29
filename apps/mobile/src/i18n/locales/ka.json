@@ -5117,7 +5117,12 @@
       "unsupported": "სერვისების აღმოჩენა ამ სენდბოქსისთვის მიუწვდომელია.",
       "failed": "სერვისების აღმოჩენა ვერ მოხერხდა.",
       "openService": "გახსნა: {{name}}, პორტი {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "პორტის ხელით შეყვანა",
+      "portPlaceholder": "მაგ. 5173",
+      "openPort": "პორტის გახსნა",
+      "manualPortRangeError": "შეიყვანეთ პორტი {{min}}-სა და {{max}}-ს შორის.",
+      "portFieldLabel": "პორტის ნომერი"
     },
     "triggers": {
       "title": "ტრიგერები და ვებჰუკები",

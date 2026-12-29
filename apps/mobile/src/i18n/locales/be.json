@@ -5305,7 +5305,12 @@
       "unsupported": "Пошук сэрвісаў недаступны для гэтай пясочніцы.",
       "failed": "Не ўдалося знайсці сэрвісы.",
       "openService": "Адкрыць {{name}} на порце {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Увядзіце порт уручную",
+      "portPlaceholder": "напр. 5173",
+      "openPort": "Адкрыць порт",
+      "manualPortRangeError": "Увядзіце порт паміж {{min}} і {{max}}.",
+      "portFieldLabel": "Нумар порта"
     },
     "triggers": {
       "title": "Трыгеры і вэбхукі",

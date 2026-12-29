@@ -5117,7 +5117,12 @@
       "unsupported": "Servicedetectie is niet beschikbaar voor deze sandbox.",
       "failed": "Services konden niet worden gedetecteerd.",
       "openService": "{{name}} openen op poort {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Voer een poort handmatig in",
+      "portPlaceholder": "bijv. 5173",
+      "openPort": "Poort openen",
+      "manualPortRangeError": "Voer een poort in tussen {{min}} en {{max}}.",
+      "portFieldLabel": "Poortnummer"
     },
     "triggers": {
       "title": "Triggers en webhooks",

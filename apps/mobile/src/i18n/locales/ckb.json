@@ -5117,7 +5117,12 @@
       "unsupported": "دۆزینەوەی خزمەتگوزاری بۆ ئەم سەندبۆکسە بەردەست نییە.",
       "failed": "نەتوانرا خزمەتگوزارییەکان بدۆزرێنەوە.",
       "openService": "کردنەوەی {{name}} لەسەر پۆرتی {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "پۆرتێک بە دەستی بنووسە",
+      "portPlaceholder": "بۆ نموونە 5173",
+      "openPort": "کردنەوەی پۆرت",
+      "manualPortRangeError": "پۆرتێک لە نێوان {{min}} و {{max}} بنووسە.",
+      "portFieldLabel": "ژمارەی پۆرت"
     },
     "triggers": {
       "title": "چالاککەرەکان و وێبهووکەکان",

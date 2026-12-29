@@ -5117,7 +5117,12 @@
       "unsupported": "Ukuthola amasevisi akutholakali kule sandbox.",
       "failed": "Akukwazekanga ukuthola amasevisi.",
       "openService": "Vula {{name}} kuphothi {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Faka iphothi ngesandla",
+      "portPlaceholder": "isb. 5173",
+      "openPort": "Vula iphothi",
+      "manualPortRangeError": "Faka iphothi phakathi kuka-{{min}} no-{{max}}.",
+      "portFieldLabel": "Inombolo yephothi"
     },
     "triggers": {
       "title": "Izibangeli nama-webhook",

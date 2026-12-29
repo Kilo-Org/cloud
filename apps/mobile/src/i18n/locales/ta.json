@@ -5117,7 +5117,12 @@
       "unsupported": "இந்த சாண்ட்பாக்ஸில் சேவைக் கண்டறிதல் கிடைக்கவில்லை.",
       "failed": "சேவைகளைக் கண்டறிய முடியவில்லை.",
       "openService": "{{name}}-ஐ போர்ட் {{port}}-இல் திறக்கவும்",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "ஒரு போர்ட்டை கைமுறையாக உள்ளிடவும்",
+      "portPlaceholder": "எ.கா. 5173",
+      "openPort": "போர்ட்டைத் திறக்கவும்",
+      "manualPortRangeError": "{{min}} மற்றும் {{max}} இடையே உள்ள ஒரு போர்ட்டை உள்ளிடவும்.",
+      "portFieldLabel": "போர்ட் எண்"
     },
     "triggers": {
       "title": "தூண்டிகள் மற்றும் வெப்ஹூக்குகள்",

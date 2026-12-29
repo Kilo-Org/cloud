@@ -5211,7 +5211,12 @@
       "unsupported": "Il rilevamento dei servizi non è disponibile per questa sandbox.",
       "failed": "Impossibile rilevare i servizi.",
       "openService": "Apri {{name}} sulla porta {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Inserisci una porta manualmente",
+      "portPlaceholder": "es. 5173",
+      "openPort": "Apri porta",
+      "manualPortRangeError": "Inserisci una porta compresa tra {{min}} e {{max}}.",
+      "portFieldLabel": "Numero di porta"
     },
     "triggers": {
       "title": "Attivatori e webhook",

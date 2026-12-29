@@ -5117,7 +5117,12 @@
       "unsupported": "ଏହି ସାଣ୍ଡବକ୍ସ ପାଇଁ ସେବା ଆବିଷ୍କାର ଉପଲବ୍ଧ ନାହିଁ।",
       "failed": "ସେବାଗୁଡ଼ିକ ଖୋଜିହେଲା ନାହିଁ।",
       "openService": "ପୋର୍ଟ {{port}}ରେ {{name}} ଖୋଲନ୍ତୁ",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "ପୋର୍ଟ ମାନୁଆଲ୍ ଭାବରେ ଲେଖନ୍ତୁ",
+      "portPlaceholder": "ଉଦାହରଣ ସ୍ୱରୂପ 5173",
+      "openPort": "ପୋର୍ଟ ଖୋଲନ୍ତୁ",
+      "manualPortRangeError": "{{min}} ଏବଂ {{max}} ମଧ୍ୟରେ ଏକ ପୋର୍ଟ ଲେଖନ୍ତୁ।",
+      "portFieldLabel": "ପୋର୍ଟ ନମ୍ବର"
     },
     "triggers": {
       "title": "ଟ୍ରିଗର୍ ଓ ୱେବହୁକ୍",

@@ -5117,7 +5117,12 @@
       "unsupported": "Откриването на услуги не е налично за този пясъчник.",
       "failed": "Услугите не можаха да бъдат открити.",
       "openService": "Отвори {{name}} на порт {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Въведи порт ръчно",
+      "portPlaceholder": "напр. 5173",
+      "openPort": "Отвори порт",
+      "manualPortRangeError": "Въведи порт между {{min}} и {{max}}.",
+      "portFieldLabel": "Номер на порта"
     },
     "triggers": {
       "title": "Тригери и уебхукове",

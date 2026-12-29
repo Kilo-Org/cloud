@@ -5399,7 +5399,12 @@
       "unsupported": "L-iskoperta tas-servizzi mhix disponibbli għal dan is-sandbox.",
       "failed": "Ma kienx possibbli li jinstabu s-servizzi.",
       "openService": "Iftaħ {{name}} fuq il-port {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Daħħal port manwalment",
+      "portPlaceholder": "eż. 5173",
+      "openPort": "Iftaħ il-port",
+      "manualPortRangeError": "Daħħal port bejn {{min}} u {{max}}.",
+      "portFieldLabel": "Numru tal-port"
     },
     "triggers": {
       "title": "Skattaturi u webhooks",

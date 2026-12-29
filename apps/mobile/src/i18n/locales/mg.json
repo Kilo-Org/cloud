@@ -5117,7 +5117,12 @@
       "unsupported": "Tsy azo atao amin'ity sandbox ity ny fitadiavana serivisy.",
       "failed": "Tsy nahomby ny fitadiavana serivisy.",
       "openService": "Sokafy {{name}} amin'ny port {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Ampidiro am-pelatanana ny port",
+      "portPlaceholder": "ohatra: 5173",
+      "openPort": "Sokafy ny port",
+      "manualPortRangeError": "Ampidiro port eo anelanelan'ny {{min}} sy {{max}}.",
+      "portFieldLabel": "Laharana port"
     },
     "triggers": {
       "title": "Fanentanana sy fiantsoana",

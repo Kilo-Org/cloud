@@ -5117,7 +5117,12 @@
       "unsupported": "Ba a samun gano sabis a wannan sandbox.",
       "failed": "Ba a iya gano sabis ba.",
       "openService": "Buɗe {{name}} a tashar {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Shigar da tashar da hannu",
+      "portFieldLabel": "Lambar tashar",
+      "portPlaceholder": "misali 5173",
+      "openPort": "Buɗe tashar",
+      "manualPortRangeError": "Shigar da tashar tsakanin {{min}} da {{max}}."
     },
     "triggers": {
       "title": "Masu jawowa da kiran yanar gizo",

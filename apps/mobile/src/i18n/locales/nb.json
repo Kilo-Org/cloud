@@ -5117,7 +5117,12 @@
       "unsupported": "Tjenesteoppdagelse er ikke tilgjengelig for denne sandkassen.",
       "failed": "Kunne ikke finne tjenester.",
       "openService": "Åpne {{name}} på port {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Skriv inn en port manuelt",
+      "portPlaceholder": "f.eks. 5173",
+      "openPort": "Åpne port",
+      "manualPortRangeError": "Skriv inn en port mellom {{min}} og {{max}}.",
+      "portFieldLabel": "Portnummer"
     },
     "triggers": {
       "title": "Triggere og webhooker",

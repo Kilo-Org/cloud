@@ -5117,7 +5117,12 @@
       "unsupported": "Ugunduzi wa huduma haupatikani kwa sandbox hii.",
       "failed": "Imeshindwa kugundua huduma.",
       "openService": "Fungua {{name}} kwenye mlango {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Weka mlango mwenyewe",
+      "portFieldLabel": "Nambari ya mlango",
+      "portPlaceholder": "k.m. 5173",
+      "openPort": "Fungua mlango",
+      "manualPortRangeError": "Weka mlango kati ya {{min}} na {{max}}."
     },
     "triggers": {
       "title": "Vichocheo na ndoano za wavuti",

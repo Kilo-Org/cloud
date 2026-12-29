@@ -5028,7 +5028,12 @@
       "unsupported": "이 샌드박스에서는 서비스 검색을 사용할 수 없습니다.",
       "failed": "서비스를 검색할 수 없습니다.",
       "openService": "포트 {{port}}에서 {{name}} 열기",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "포트를 직접 입력하세요",
+      "portPlaceholder": "예: 5173",
+      "openPort": "포트 열기",
+      "manualPortRangeError": "{{min}}~{{max}} 사이의 포트를 입력하세요.",
+      "portFieldLabel": "포트 번호"
     },
     "triggers": {
       "title": "트리거 및 웹훅",

@@ -5117,7 +5117,12 @@
       "unsupported": "Hindi magagamit ang pagtuklas ng serbisyo para sa sandbox na ito.",
       "failed": "Hindi matuklasan ang mga serbisyo.",
       "openService": "Buksan ang {{name}} sa port {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Maglagay ng port nang manu-mano",
+      "portPlaceholder": "hal. 5173",
+      "openPort": "Buksan ang port",
+      "manualPortRangeError": "Maglagay ng port sa pagitan ng {{min}} at {{max}}.",
+      "portFieldLabel": "Numero ng port"
     },
     "triggers": {
       "title": "Mga pampapagana at webhook",

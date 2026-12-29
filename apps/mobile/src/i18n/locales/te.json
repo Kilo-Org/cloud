@@ -5119,7 +5119,12 @@
       "unsupported": "ఈ సాండ్‌బాక్స్ కోసం సర్వీస్ డిస్కవరీ అందుబాటులో లేదు.",
       "failed": "సర్వీసులను కనుగొనడం సాధ్యపడలేదు.",
       "openService": "పోర్ట్ {{port}}లో {{name}} తెరవండి",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "పోర్ట్‌ను మాన్యువల్‌గా నమోదు చేయండి",
+      "portPlaceholder": "ఉదా. 5173",
+      "openPort": "పోర్ట్ తెరవండి",
+      "manualPortRangeError": "{{min}} మరియు {{max}} మధ్య పోర్ట్‌ను నమోదు చేయండి.",
+      "portFieldLabel": "పోర్ట్ నంబర్"
     },
     "triggers": {
       "title": "ట్రిగ్గర్లు & వెబ్హుక్లు",

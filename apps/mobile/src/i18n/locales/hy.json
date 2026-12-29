@@ -5117,7 +5117,12 @@
       "unsupported": "Ծառայությունների հայտնաբերումը հասանելի չէ այս ավազարկղի համար։",
       "failed": "Չհաջողվեց հայտնաբերել ծառայությունները։",
       "openService": "Բացել {{name}} ծառայությունը {{port}} պորտում",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Ձեռքով մուտքագրեք պորտ",
+      "portPlaceholder": "օր.՝ 5173",
+      "openPort": "Բացել պորտը",
+      "manualPortRangeError": "Մուտքագրեք պորտ {{min}}-ից {{max}} միջակայքում։",
+      "portFieldLabel": "Պորտի համարը"
     },
     "triggers": {
       "title": "Գործարկիչներ և վեբհուկներ",

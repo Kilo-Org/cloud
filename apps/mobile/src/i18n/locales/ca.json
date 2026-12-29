@@ -5211,7 +5211,12 @@
       "unsupported": "La detecció de serveis no està disponible per a aquest entorn aïllat.",
       "failed": "No s'han pogut detectar els serveis.",
       "openService": "Obre {{name}} al port {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Introdueix un port manualment",
+      "portPlaceholder": "p. ex. 5173",
+      "openPort": "Obre el port",
+      "manualPortRangeError": "Introdueix un port entre {{min}} i {{max}}.",
+      "portFieldLabel": "Número de port"
     },
     "triggers": {
       "title": "Disparadors i ganxos web",

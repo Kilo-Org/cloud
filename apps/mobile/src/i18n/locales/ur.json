@@ -5117,7 +5117,12 @@
       "unsupported": "اس سینڈ باکس کے لیے سروس کی دریافت دستیاب نہیں ہے۔",
       "failed": "سروسز دریافت نہیں ہو سکیں۔",
       "openService": "پورٹ {{port}} پر {{name}} کھولیں",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "پورٹ دستی طور پر درج کریں",
+      "portPlaceholder": "مثلاً 5173",
+      "openPort": "پورٹ کھولیں",
+      "manualPortRangeError": "{{min}} اور {{max}} کے درمیان پورٹ درج کریں۔",
+      "portFieldLabel": "پورٹ نمبر"
     },
     "triggers": {
       "title": "ٹرگرز اور ویب ہکس",

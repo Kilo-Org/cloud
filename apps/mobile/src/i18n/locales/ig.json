@@ -5035,7 +5035,12 @@
       "unsupported": "Nchọpụta ọrụ adịghị maka sandbox a.",
       "failed": "Enweghị ike ịchọpụta ọrụ.",
       "openService": "Mepee {{name}} na port {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Jiri aka tinye port",
+      "portPlaceholder": "dịka ọmụmaatụ 5173",
+      "openPort": "Mepee port",
+      "manualPortRangeError": "Tinye port n'etiti {{min}} na {{max}}.",
+      "portFieldLabel": "Nọmba port"
     },
     "triggers": {
       "title": "Ihe mkpalite na webhook",

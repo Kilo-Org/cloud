@@ -5030,7 +5030,12 @@
       "unsupported": "此沙箱無法使用服務探索。",
       "failed": "無法探索服務。",
       "openService": "開啟連接埠 {{port}} 上的 {{name}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "手動輸入連接埠",
+      "portPlaceholder": "例如 5173",
+      "openPort": "開啟連接埠",
+      "manualPortRangeError": "請輸入介於 {{min}} 與 {{max}} 之間的連接埠。",
+      "portFieldLabel": "連接埠號碼"
     },
     "triggers": {
       "title": "觸發器與網路鉤子",

@@ -5030,7 +5030,12 @@
       "unsupported": "このサンドボックスではサービス検出を利用できません。",
       "failed": "サービスを検出できませんでした。",
       "openService": "ポート{{port}}の{{name}}を開く",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "ポートを手動で入力",
+      "portPlaceholder": "例: 5173",
+      "openPort": "ポートを開く",
+      "manualPortRangeError": "{{min}}から{{max}}の間のポートを入力してください。",
+      "portFieldLabel": "ポート番号"
     },
     "triggers": {
       "title": "トリガーとウェブフック",

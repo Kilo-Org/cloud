@@ -5211,7 +5211,12 @@
       "unsupported": "Pakalpojumu noteikšana šai smilškastei nav pieejama.",
       "failed": "Neizdevās atrast pakalpojumus.",
       "openService": "Atvērt {{name}} portā {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Ievadiet portu manuāli",
+      "portPlaceholder": "piem., 5173",
+      "openPort": "Atvērt portu",
+      "manualPortRangeError": "Ievadiet portu starp {{min}} un {{max}}.",
+      "portFieldLabel": "Porta numurs"
     },
     "triggers": {
       "title": "Trigeri un tīmekļa āķi",

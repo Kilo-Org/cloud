@@ -5117,7 +5117,12 @@
       "unsupported": "આ સેન્ડબોક્સ માટે સેવા શોધ ઉપલબ્ધ નથી.",
       "failed": "સેવાઓ શોધી શકાઈ નથી.",
       "openService": "પોર્ટ {{port}} પર {{name}} ખોલો",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "પોર્ટ જાતે દાખલ કરો",
+      "portPlaceholder": "દા.ત. 5173",
+      "openPort": "પોર્ટ ખોલો",
+      "manualPortRangeError": "{{min}} અને {{max}} વચ્ચેનો પોર્ટ દાખલ કરો.",
+      "portFieldLabel": "પોર્ટ નંબર"
     },
     "triggers": {
       "title": "ટ્રિગર્સ અને વેબહૂક્સ",

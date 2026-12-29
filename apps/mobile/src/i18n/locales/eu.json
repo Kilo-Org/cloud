@@ -5117,7 +5117,12 @@
       "unsupported": "Zerbitzuak aurkitzeko aukera ez dago eskuragarri sandbox honetan.",
       "failed": "Ezin izan dira zerbitzuak aurkitu.",
       "openService": "Ireki {{name}} {{port}} atakan",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Sartu ataka bat eskuz",
+      "portPlaceholder": "adib. 5173",
+      "openPort": "Ireki ataka",
+      "manualPortRangeError": "Sartu ataka bat {{min}} eta {{max}} artean.",
+      "portFieldLabel": "Ataka-zenbakia"
     },
     "triggers": {
       "title": "Abiarazleak eta webhookak",

@@ -5117,7 +5117,12 @@
       "unsupported": "ಈ ಸ್ಯಾಂಡ್‌ಬಾಕ್ಸ್‌ಗೆ ಸೇವೆ ಪತ್ತೆ ಲಭ್ಯವಿಲ್ಲ.",
       "failed": "ಸೇವೆಗಳನ್ನು ಪತ್ತೆಹಚ್ಚಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.",
       "openService": "ಪೋರ್ಟ್ {{port}} ನಲ್ಲಿ {{name}} ತೆರೆಯಿರಿ",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "ಪೋರ್ಟ್ ಅನ್ನು ಹಸ್ತಚಾಲಿತವಾಗಿ ನಮೂದಿಸಿ",
+      "portPlaceholder": "ಉದಾ. 5173",
+      "openPort": "ಪೋರ್ಟ್ ತೆರೆಯಿರಿ",
+      "manualPortRangeError": "{{min}} ಮತ್ತು {{max}} ನಡುವಿನ ಪೋರ್ಟ್ ನಮೂದಿಸಿ.",
+      "portFieldLabel": "ಪೋರ್ಟ್ ಸಂಖ್ಯೆ"
     },
     "triggers": {
       "title": "ಟ್ರಿಗರ್ಗಳು ಮತ್ತು ವೆಬ್ಹುಕ್ಗಳು",

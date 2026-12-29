@@ -5305,7 +5305,12 @@
       "unsupported": "A descoberta de serviços não está disponível para este sandbox.",
       "failed": "Não foi possível descobrir os serviços.",
       "openService": "Abrir {{name}} na porta {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Digite uma porta manualmente",
+      "portPlaceholder": "ex.: 5173",
+      "openPort": "Abrir porta",
+      "manualPortRangeError": "Digite uma porta entre {{min}} e {{max}}.",
+      "portFieldLabel": "Número da porta"
     },
     "triggers": {
       "title": "Gatilhos e webhooks",

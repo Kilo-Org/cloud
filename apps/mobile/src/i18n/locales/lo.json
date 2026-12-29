@@ -5034,7 +5034,12 @@
       "unsupported": "ການຄົ້ນຫາບໍລິການບໍ່ມີໃຫ້ໃຊ້ສຳລັບ sandbox ນີ້.",
       "failed": "ບໍ່ສາມາດຄົ້ນຫາບໍລິການໄດ້.",
       "openService": "ເປີດ {{name}} ທີ່ພອດ {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "ປ້ອນພອດດ້ວຍຕົນເອງ",
+      "portPlaceholder": "ເຊັ່ນ: 5173",
+      "openPort": "ເປີດພອດ",
+      "manualPortRangeError": "ປ້ອນພອດລະຫວ່າງ {{min}} ແລະ {{max}}.",
+      "portFieldLabel": "ເລກພອດ"
     },
     "triggers": {
       "title": "ຕົວກະຕຸ້ນ ແລະ ເວັບຮຸກ",

@@ -5117,7 +5117,12 @@
       "unsupported": "Raadinta adeegyada looma heli karo sandbox-kan.",
       "failed": "Adeegyada lama heli karin.",
       "openService": "Fur {{name}} ee ku jira dekedda {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Geli deked gacanta",
+      "portFieldLabel": "Lambarka dekedda",
+      "portPlaceholder": "tusaale 5173",
+      "openPort": "Fur dekedda",
+      "manualPortRangeError": "Geli deked u dhaxaysa {{min}} iyo {{max}}."
     },
     "triggers": {
       "title": "Kiciyeyaal iyo wicitaanno web",

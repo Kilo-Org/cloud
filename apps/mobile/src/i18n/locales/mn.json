@@ -5117,7 +5117,12 @@
       "unsupported": "Энэ sandbox-д үйлчилгээ илрүүлэх боломжгүй.",
       "failed": "Үйлчилгээнүүдийг илрүүлж чадсангүй.",
       "openService": "{{port}} порт дээрх {{name}} нээх",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Портыг гараар оруулна уу",
+      "portPlaceholder": "жишээ нь 5173",
+      "openPort": "Порт нээх",
+      "manualPortRangeError": "{{min}}-{{max}} хооронд порт оруулна уу.",
+      "portFieldLabel": "Портын дугаар"
     },
     "triggers": {
       "title": "Триггер ба вебхукууд",

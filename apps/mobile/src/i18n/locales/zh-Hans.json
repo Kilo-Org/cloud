@@ -5029,7 +5029,12 @@
       "unsupported": "此沙盒不支持服务发现。",
       "failed": "无法发现服务。",
       "openService": "打开端口 {{port}} 上的 {{name}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "手动输入端口",
+      "portPlaceholder": "例如 5173",
+      "openPort": "打开端口",
+      "manualPortRangeError": "请输入 {{min}} 到 {{max}} 之间的端口。",
+      "portFieldLabel": "端口号"
     },
     "triggers": {
       "title": "触发器和 Webhook",

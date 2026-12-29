@@ -5305,7 +5305,12 @@
       "unsupported": "Zjišťování služeb není pro tento sandbox dostupné.",
       "failed": "Služby se nepodařilo zjistit.",
       "openService": "Otevřít {{name}} na portu {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Zadat port ručně",
+      "portPlaceholder": "např. 5173",
+      "openPort": "Otevřít port",
+      "manualPortRangeError": "Zadejte port mezi {{min}} a {{max}}.",
+      "portFieldLabel": "Číslo portu"
     },
     "triggers": {
       "title": "Spouštěče a webhooky",

@@ -5117,7 +5117,12 @@
       "unsupported": "Teenuste tuvastamine pole selle liivakasti puhul saadaval.",
       "failed": "Teenuseid ei õnnestunud tuvastada.",
       "openService": "Ava {{name}} pordil {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Sisesta port käsitsi",
+      "portPlaceholder": "nt 5173",
+      "openPort": "Ava port",
+      "manualPortRangeError": "Sisesta port vahemikus {{min}} kuni {{max}}.",
+      "portFieldLabel": "Pordi number"
     },
     "triggers": {
       "title": "Päästikud ja veebihaagid",

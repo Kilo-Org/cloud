@@ -9,6 +9,21 @@ type PreviewServicesStatus = PreviewServices['status'];
 export type PreviewService = PreviewServices['services'][number];
 export type PreviewUnavailableStatus = Exclude<PreviewServicesStatus, 'running'>;
 
+/** The inclusive port range the worker's preview host accepts. */
+const PREVIEW_PORT_MIN = 1024;
+const PREVIEW_PORT_MAX = 65535;
+const BASE_TEN_DIGITS = /^[0-9]+$/;
+
+/**
+ * Which control minted the preview URL in flight: a discovered service row or
+ * the manual port form, each remembering its own port so only the initiator
+ * paints a spinner when a manual port matches a discovered one.
+ */
+export type PreviewOpeningTarget =
+  | { source: 'service'; port: number }
+  | { source: 'manual'; port: number }
+  | null;
+
 /** One state the preview sheet paints. */
 export type PreviewState =
   | { kind: 'loading' }
@@ -43,6 +58,43 @@ export function selectPreviewState(query: {
     return { kind: 'empty' };
   }
   return { kind: 'services', services: query.data.services };
+}
+
+/**
+ * Parse a manually entered preview port. Only a trimmed base-10 integer inside
+ * the worker's preview range is accepted; decimals, signs, exponent or hex
+ * spellings and out-of-range values fail closed.
+ */
+export function parseManualPreviewPort(input: string): number | null {
+  const trimmed = input.trim();
+  if (trimmed === '' || !BASE_TEN_DIGITS.test(trimmed)) {
+    return null;
+  }
+  const port = Number(trimmed);
+  if (!Number.isInteger(port) || port < PREVIEW_PORT_MIN || port > PREVIEW_PORT_MAX) {
+    return null;
+  }
+  return port;
+}
+
+/** The localized sentence for a manual port outside the preview host range. */
+export function manualPreviewPortErrorMessage(): string {
+  return i18n.t('cloudAgent.preview.manualPortRangeError', {
+    min: PREVIEW_PORT_MIN,
+    max: PREVIEW_PORT_MAX,
+  });
+}
+
+/**
+ * Manual entry is refused only when discovery settled on a stopped or
+ * unsupported sandbox. Loading, empty, failed and not-ready states all allow
+ * the reader to name a port themselves.
+ */
+export function isManualPreviewUnavailable(state: PreviewState): boolean {
+  return (
+    state.kind === 'unavailable' &&
+    (state.status === 'not_running' || state.status === 'unsupported')
+  );
 }
 
 /**

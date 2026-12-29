@@ -18,8 +18,12 @@ import { useTRPC } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 
 import { SessionPageSheet } from './session-page-sheet';
+import { SessionPreviewManualPortSection } from './session-preview-manual-port';
 import {
+  isManualPreviewUnavailable,
   previewOpenErrorMessage,
+  type PreviewOpeningTarget,
+  type PreviewState,
   type PreviewUnavailableStatus,
   selectPreviewState,
 } from './session-preview-services-state';
@@ -115,7 +119,7 @@ function SessionPreviewSheet({
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
   const trpc = useTRPC();
-  const [openingPort, setOpeningPort] = useState<number | null>(null);
+  const [opening, setOpening] = useState<PreviewOpeningTarget>(null);
 
   const personal = useQuery(
     trpc.cloudAgentNext.listPreviewServices.queryOptions(
@@ -147,8 +151,8 @@ function SessionPreviewSheet({
     })
   );
 
-  const openPort = async (port: number, label: string) => {
-    setOpeningPort(port);
+  const openPort = async (port: number, label: string, source: 'service' | 'manual') => {
+    setOpening({ source, port });
     try {
       const result =
         organizationId === undefined
@@ -158,13 +162,66 @@ function SessionPreviewSheet({
     } catch {
       // The mutation's onError already surfaced the reason with the same toast.
     } finally {
-      setOpeningPort(null);
+      setOpening(null);
     }
   };
 
   const refetch = () => {
     void services.refetch();
   };
+
+  return (
+    <SessionPageSheet visible={visible} onClose={onClose} dismissible>
+      <SheetHeader
+        title={t('cloudAgent.preview.title')}
+        onDone={onClose}
+        topInset="ios-page-sheet"
+      />
+      <ScrollView
+        className="flex-1"
+        contentContainerClassName={cn(SCREEN_BODY_CLASS, 'pb-6')}
+        automaticallyAdjustKeyboardInsets
+        keyboardShouldPersistTaps="handled"
+      >
+        <SessionPreviewSheetBody
+          state={state}
+          opening={opening}
+          onOpenPort={(port, label, source) => {
+            void openPort(port, label, source);
+          }}
+          onRefresh={refetch}
+        />
+      </ScrollView>
+      <View style={{ height: insets.bottom }} className="bg-background" />
+    </SessionPageSheet>
+  );
+}
+
+type SessionPreviewSheetBodyProps = {
+  state: PreviewState;
+  opening: PreviewOpeningTarget;
+  onOpenPort: (port: number, label: string, source: 'service' | 'manual') => void;
+  onRefresh: () => void;
+  /** Initial content for the development-only fixture states. */
+  manualInitialPort?: string;
+  manualInitialError?: string | null;
+};
+
+/**
+ * The sheet's scrolling body: the discovered services and the manual port
+ * fallback. Shared with the development-only fixture so every state the sheet
+ * paints stays inspectable without a backend.
+ */
+export function SessionPreviewSheetBody({
+  state,
+  opening,
+  onOpenPort,
+  onRefresh,
+  manualInitialPort,
+  manualInitialError,
+}: Readonly<SessionPreviewSheetBodyProps>) {
+  const { t } = useTranslation();
+  const openingAny = opening !== null;
 
   let body: ReactNode = null;
   if (state.kind === 'loading') {
@@ -179,7 +236,7 @@ function SessionPreviewSheet({
       <StateBlock
         message={t('cloudAgent.preview.failed')}
         actionLabel={t('common.retry')}
-        onAction={refetch}
+        onAction={onRefresh}
       />
     );
   } else if (state.kind === 'unavailable') {
@@ -187,7 +244,7 @@ function SessionPreviewSheet({
       <StateBlock
         message={sandboxStateMessage(state.status)}
         actionLabel={t('common.refresh')}
-        onAction={refetch}
+        onAction={onRefresh}
       />
     );
   } else if (state.kind === 'empty') {
@@ -195,7 +252,7 @@ function SessionPreviewSheet({
       <StateBlock
         message={t('cloudAgent.preview.empty')}
         actionLabel={t('common.refresh')}
-        onAction={refetch}
+        onAction={onRefresh}
       />
     );
   } else {
@@ -204,8 +261,10 @@ function SessionPreviewSheet({
         {state.services.map(service => (
           <Pressable
             key={service.port}
-            onPress={() => void openPort(service.port, service.name)}
-            disabled={openingPort !== null}
+            onPress={() => {
+              onOpenPort(service.port, service.name, 'service');
+            }}
+            disabled={openingAny}
             accessibilityRole="button"
             accessibilityLabel={t('cloudAgent.preview.openService', {
               name: service.name,
@@ -226,7 +285,11 @@ function SessionPreviewSheet({
                 {t('cloudAgent.preview.portLabel', { port: service.port })}
               </Text>
             </View>
-            {openingPort === service.port ? <ActivityIndicator /> : <RowChevron />}
+            {opening !== null && opening.source === 'service' && opening.port === service.port ? (
+              <ActivityIndicator />
+            ) : (
+              <RowChevron />
+            )}
           </Pressable>
         ))}
       </View>
@@ -234,28 +297,31 @@ function SessionPreviewSheet({
   }
 
   return (
-    <SessionPageSheet visible={visible} onClose={onClose} dismissible>
-      <SheetHeader
-        title={t('cloudAgent.preview.title')}
-        onDone={onClose}
-        topInset="ios-page-sheet"
-      />
-      <ScrollView className="flex-1" contentContainerClassName={cn(SCREEN_BODY_CLASS, 'pb-6')}>
-        <View>
-          <SectionHeader
-            label={t('cloudAgent.preview.listeningServices')}
-            actionLabel={t('common.refresh')}
-            onActionPress={refetch}
-            // A port being opened keeps the action in place and inert instead
-            // of removing it, so the label row never reflows mid-open.
-            actionDisabled={openingPort !== null}
-            actionTestID="session-preview-refresh"
-          />
-          <View className="pt-2">{body}</View>
-        </View>
-      </ScrollView>
-      <View style={{ height: insets.bottom }} className="bg-background" />
-    </SessionPageSheet>
+    <>
+      <View>
+        <SectionHeader
+          label={t('cloudAgent.preview.listeningServices')}
+          actionLabel={t('common.refresh')}
+          onActionPress={onRefresh}
+          // A port being opened keeps the action in place and inert instead
+          // of removing it, so the label row never reflows mid-open.
+          actionDisabled={openingAny}
+          actionTestID="session-preview-refresh"
+        />
+        <View className="pt-2">{body}</View>
+      </View>
+      <View className="border-t-[0.5px] border-hair-soft pt-3">
+        <SessionPreviewManualPortSection
+          disabled={isManualPreviewUnavailable(state) || openingAny}
+          opening={opening?.source === 'manual'}
+          onOpenPort={(port, label) => {
+            onOpenPort(port, label, 'manual');
+          }}
+          initialPort={manualInitialPort}
+          initialError={manualInitialError}
+        />
+      </View>
+    </>
   );
 }
 

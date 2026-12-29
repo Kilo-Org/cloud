@@ -5305,7 +5305,12 @@
       "unsupported": "Виявлення сервісів недоступне для цієї пісочниці.",
       "failed": "Не вдалося виявити сервіси.",
       "openService": "Відкрити {{name}} на порту {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Ввести порт вручну",
+      "portPlaceholder": "напр. 5173",
+      "openPort": "Відкрити порт",
+      "manualPortRangeError": "Уведіть порт від {{min}} до {{max}}.",
+      "portFieldLabel": "Номер порту"
     },
     "triggers": {
       "title": "Тригери та вебхуки",

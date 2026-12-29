@@ -5117,7 +5117,12 @@
       "unsupported": "Tjänsteidentifiering är inte tillgänglig för den här sandlådan.",
       "failed": "Det gick inte att hitta tjänster.",
       "openService": "Öppna {{name}} på port {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Ange en port manuellt",
+      "portPlaceholder": "t.ex. 5173",
+      "openPort": "Öppna port",
+      "manualPortRangeError": "Ange en port mellan {{min}} och {{max}}.",
+      "portFieldLabel": "Portnummer"
     },
     "triggers": {
       "title": "Utlösare och webhooks",

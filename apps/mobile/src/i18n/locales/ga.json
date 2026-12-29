@@ -5399,7 +5399,12 @@
       "unsupported": "Níl aimsiú seirbhísí ar fáil don bhosca gainimh seo.",
       "failed": "Níorbh fhéidir seirbhísí a aimsiú.",
       "openService": "Oscail {{name}} ar phort {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Cuir isteach port de láimh",
+      "portPlaceholder": "m.sh. 5173",
+      "openPort": "Oscail port",
+      "manualPortRangeError": "Cuir isteach port idir {{min}} agus {{max}}.",
+      "portFieldLabel": "Uimhir phoirt"
     },
     "triggers": {
       "title": "Truicir agus crúcaí gréasáin",

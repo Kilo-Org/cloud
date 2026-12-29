@@ -5211,7 +5211,12 @@
       "unsupported": "La découverte de services n'est pas disponible pour ce bac à sable.",
       "failed": "Impossible de découvrir les services.",
       "openService": "Ouvrir {{name}} sur le port {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Saisir un port manuellement",
+      "portPlaceholder": "p. ex. 5173",
+      "openPort": "Ouvrir le port",
+      "manualPortRangeError": "Saisissez un port entre {{min}} et {{max}}.",
+      "portFieldLabel": "Numéro de port"
     },
     "triggers": {
       "title": "Déclencheurs et webhooks",

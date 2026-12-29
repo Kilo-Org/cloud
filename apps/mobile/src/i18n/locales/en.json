@@ -5136,7 +5136,12 @@
       "unsupported": "Service discovery is not available for this sandbox.",
       "failed": "Could not discover services.",
       "openService": "Open {{name}} on port {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Enter a port manually",
+      "portFieldLabel": "Port number",
+      "portPlaceholder": "e.g. 5173",
+      "openPort": "Open port",
+      "manualPortRangeError": "Enter a port between {{min}} and {{max}}."
     },
     "triggers": {
       "title": "Triggers & webhooks",

@@ -5493,7 +5493,12 @@
       "unsupported": "Nid yw darganfod gwasanaethau ar gael ar gyfer y blwch tywod hwn.",
       "failed": "Nid oedd modd darganfod gwasanaethau.",
       "openService": "Agor {{name}} ar borth {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Rhowch borth â llaw",
+      "portPlaceholder": "e.e. 5173",
+      "openPort": "Agor porth",
+      "manualPortRangeError": "Rhowch borth rhwng {{min}} a {{max}}.",
+      "portFieldLabel": "Rhif porth"
     },
     "triggers": {
       "title": "Sbardunau a bachynnau gwe",

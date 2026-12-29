@@ -5030,7 +5030,12 @@
       "unsupported": "ការស្វែងរកសេវាកម្មមិនមានសម្រាប់ Sandbox នេះទេ។",
       "failed": "មិនអាចស្វែងរកសេវាកម្មបានទេ។",
       "openService": "បើក {{name}} នៅលើច្រក {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "បញ្ចូលច្រកដោយដៃ",
+      "portPlaceholder": "ឧទាហរណ៍ 5173",
+      "openPort": "បើកច្រក",
+      "manualPortRangeError": "សូមបញ្ចូលច្រកចន្លោះពី {{min}} ដល់ {{max}}។",
+      "portFieldLabel": "លេខច្រក"
     },
     "triggers": {
       "title": "ការកេះ និងវេបហុក",

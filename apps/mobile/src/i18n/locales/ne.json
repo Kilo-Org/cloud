@@ -5117,7 +5117,12 @@
       "unsupported": "यस स्यान्डबक्सका लागि सेवा पत्ता लगाउने सुविधा उपलब्ध छैन।",
       "failed": "सेवाहरू पत्ता लगाउन सकिएन।",
       "openService": "पोर्ट {{port}} मा {{name}} खोल्नुहोस्",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "पोर्ट म्यानुअल रूपमा प्रविष्ट गर्नुहोस्",
+      "portPlaceholder": "जस्तै 5173",
+      "openPort": "पोर्ट खोल्नुहोस्",
+      "manualPortRangeError": "{{min}} र {{max}} बीचको पोर्ट प्रविष्ट गर्नुहोस्।",
+      "portFieldLabel": "पोर्ट नम्बर"
     },
     "triggers": {
       "title": "ट्रिगर र वेबहुकहरू",

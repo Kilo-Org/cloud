@@ -5117,7 +5117,12 @@
       "unsupported": "Diensopsporing is nie vir hierdie sandbox beskikbaar nie.",
       "failed": "Kon nie dienste opspoor nie.",
       "openService": "Maak {{name}} op poort {{port}} oop",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Voer 'n poort handmatig in",
+      "portPlaceholder": "bv. 5173",
+      "openPort": "Maak poort oop",
+      "manualPortRangeError": "Voer 'n poort tussen {{min}} en {{max}} in.",
+      "portFieldLabel": "Poortnommer"
     },
     "triggers": {
       "title": "Snellers en webhake",

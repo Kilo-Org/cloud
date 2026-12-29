@@ -5117,7 +5117,12 @@
       "unsupported": "Palveluiden haku ei ole käytettävissä tässä hiekkalaatikossa.",
       "failed": "Palveluita ei voitu hakea.",
       "openService": "Avaa {{name}} portissa {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "Syötä portti manuaalisesti",
+      "portPlaceholder": "esim. 5173",
+      "openPort": "Avaa portti",
+      "manualPortRangeError": "Syötä portti väliltä {{min}}–{{max}}.",
+      "portFieldLabel": "Portin numero"
     },
     "triggers": {
       "title": "Liipaisimet ja verkkokoukut",

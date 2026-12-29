@@ -5117,7 +5117,12 @@
       "unsupported": "මෙම සැන්ඩ්බොක්ස් සඳහා සේවා සොයාගැනීම ලබා ගත නොහැක.",
       "failed": "සේවා සොයාගත නොහැකි විය.",
       "openService": "{{port}} තොටෙහි {{name}} විවෘත කරන්න",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "අතින් තොටක් ඇතුළත් කරන්න",
+      "portFieldLabel": "තොට අංකය",
+      "portPlaceholder": "උදා. 5173",
+      "openPort": "තොට විවෘත කරන්න",
+      "manualPortRangeError": "{{min}} සහ {{max}} අතර තොටක් ඇතුළත් කරන්න."
     },
     "triggers": {
       "title": "ට්රිගර් සහ වෙබ්හුක්",

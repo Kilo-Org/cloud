@@ -5117,7 +5117,12 @@
       "unsupported": "شناسایی سرویس برای این سندباکس در دسترس نیست.",
       "failed": "شناسایی سرویس‌ها ممکن نشد.",
       "openService": "باز کردن {{name}} روی پورت {{port}}",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "پورت را به‌صورت دستی وارد کنید",
+      "portPlaceholder": "مثلاً 5173",
+      "openPort": "باز کردن پورت",
+      "manualPortRangeError": "پورتی بین {{min}} و {{max}} وارد کنید.",
+      "portFieldLabel": "شماره پورت"
     },
     "triggers": {
       "title": "تریگرها و وب‌هوک‌ها",

@@ -5117,7 +5117,12 @@
       "unsupported": "ለዚህ sandbox የአገልግሎት ፍለጋ አይገኝም።",
       "failed": "አገልግሎቶችን ማግኘት አልተቻለም።",
       "openService": "{{name}}ን በፖርት {{port}} ላይ ክፈት",
-      "portLabel": "localhost:{{port}}"
+      "portLabel": "localhost:{{port}}",
+      "manualEntry": "ፖርት በእጅ አስገባ",
+      "portFieldLabel": "የፖርት ቁጥር",
+      "portPlaceholder": "ለምሳሌ 5173",
+      "openPort": "ፖርት ክፈት",
+      "manualPortRangeError": "በ{{min}} እና በ{{max}} መካከል ያለ ፖርት አስገባ።"
     },
     "triggers": {
       "title": "ቀስቅሴዎች እና ዌብሁኮች",

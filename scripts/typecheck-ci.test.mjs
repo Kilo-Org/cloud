@@ -2699,45 +2699,53 @@ test('the changes job installs the root project only for a dependency input', ()
   );
 });
 
-test('the extension changes job carries the dependency-input install gate', () => {
-  const steps = workflows['extension-ci.yml'].jobs.changes.steps;
+test('the extension changes job carries no unused dependency-input install', () => {
+  const changes = workflows['extension-ci.yml'].jobs.changes;
+  const steps = changes.steps;
   const step = id => steps.find(candidate => candidate.id === id);
-
-  const filter = step('filter_resources');
-  const retry = step('filter_resources_retry');
-  const base = step('resources_base');
-  assert.ok(filter, 'extension-ci changes: the dependency-input filter is missing');
-  assert.ok(retry, 'extension-ci changes: the dependency-input filter retry is missing');
-  assert.ok(base, 'extension-ci changes: the detector-base dependency-input check is missing');
-
-  assert.deepEqual(
-    load(filter.with.filters).resources,
-    DEPENDENCY_INPUTS,
-    'extension-ci filters the shared dependency inputs'
-  );
-  assert.equal(filter['continue-on-error'], true);
-  assert.equal(retry.if, "steps.filter_resources.outcome == 'failure' && !inputs.force_full");
-  assert.equal(retry.with.filters, filter.with.filters);
-  assert.equal(retry['continue-on-error'], undefined);
-  assert.match(base.run, /module\.isDependencyInput/);
-
-  const install = steps.find(candidate => candidate.name === 'Install root dependencies');
+  for (const dead of [
+    'filter_resources',
+    'filter_resources_retry',
+    'resources_base',
+    'workspaces',
+  ]) {
+    assert.equal(
+      step(dead),
+      undefined,
+      `extension-ci changes: dead step ${dead} must stay removed`
+    );
+  }
   assert.equal(
-    install.run,
-    'pnpm --filter kilocode-monorepo install --frozen-lockfile --ignore-scripts'
-  );
-  assert.ok(
-    steps.indexOf(install) > steps.indexOf(retry) && steps.indexOf(install) > steps.indexOf(base),
-    'the install reads answers both detections already wrote'
-  );
-  assert.ok(
-    steps.indexOf(install) < steps.indexOf(step('workspaces')),
-    'the detector that may need js-yaml runs after the install it can ask for'
+    steps.some(candidate => candidate.name === 'Install root dependencies'),
+    false,
+    'the extension changes job never installs root dependencies'
   );
   assert.equal(
-    workflows['extension-ci.yml'].jobs.changes.outputs.extension,
-    "${{ inputs.force_full || steps.filter.outputs.extension == 'true' || steps.workspaces.outputs.extension == 'true' }}",
-    'the gate leaves the job output that the three downstream jobs read'
+    steps.some(
+      candidate => isPnpmSetup(candidate) || candidate.uses?.startsWith('pnpm/action-setup@')
+    ),
+    false,
+    'the extension changes job needs no pnpm setup'
+  );
+  assert.equal(
+    steps.some(candidate => candidate.uses === './.github/actions/pnpm-store'),
+    false,
+    'the extension changes job mounts no pnpm store'
+  );
+  assert.equal(
+    changes.outputs.extension_files,
+    undefined,
+    'Chrome shards gate on extension_e2e alone, with no separate apps/extension-only merge gate'
+  );
+  assert.equal(
+    changes.outputs.extension,
+    "${{ inputs.force_full || steps.filter.outputs.extension == 'true' || (github.event_name == 'merge_group' && steps.base.outputs.base_sha == '') }}",
+    'the gate leaves the job output the three downstream jobs read and fails closed on an unresolved merge group base'
+  );
+  assert.equal(
+    changes.outputs.extension_e2e,
+    "${{ inputs.force_full || steps.filter.outputs.extension_e2e == 'true' || steps.cloud_agent_sdk_runtime.outputs.runtime == 'true' || (github.event_name == 'merge_group' && steps.base.outputs.base_sha == '') }}",
+    'the shard gate names only real bundle inputs and fails closed on an unresolved merge group base'
   );
 });
 
@@ -4028,6 +4036,10 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
       'apps/extension/**',
       '.github/actions/ci-tools/**',
       '.github/workflows/extension-ci.yml',
+      'scripts/affected-workspaces.mjs',
+      'scripts/ci/pnpm-seed-probe.mjs',
+      'scripts/ci/pnpm-seed-key.mjs',
+      'scripts/ci/publish-pnpm-seed.mjs',
       'packages/app-shared/**',
       'packages/cloud-agent-sdk/package.json',
       'packages/cloud-agent-sdk/tsconfig.json',
@@ -4049,6 +4061,10 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
   for (const path of [
     '.github/actions/ci-tools/action.yml',
     'apps/extension/src/shared/auth.ts',
+    'scripts/affected-workspaces.mjs',
+    'scripts/ci/pnpm-seed-probe.mjs',
+    'scripts/ci/pnpm-seed-key.mjs',
+    'scripts/ci/publish-pnpm-seed.mjs',
     'packages/app-shared/src/model-variants.ts',
     'packages/cloud-agent-sdk/package.json',
     'packages/cloud-agent-sdk/tsconfig.json',
@@ -4088,7 +4104,7 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
   assert.equal(
     jobs['e2e-chrome-shard'].if,
     "needs.changes.outputs.extension_e2e == 'true'",
-    'the shards start only for their own inputs'
+    'the shards start only for the real Chrome bundle inputs on every event'
   );
   assert.equal(
     jobs.verify.if,
@@ -4104,6 +4120,52 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
     jobs['e2e-chrome'].if,
     "${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/extension-ci.yml@refs/heads/main' && vars.CI_DEPLOY_GATE == 'enforce') }}"
   );
+});
+
+test('the extension verify filter covers the tRPC closure and ignores web UI edits', () => {
+  const changes = workflows['extension-ci.yml'].jobs.changes;
+  const filter = load(changes.steps.find(step => step.id === 'filter').with.filters);
+  const matches = (name, path) => filter[name].some(pattern => posix.matchesGlob(path, pattern));
+  for (const path of [
+    'apps/extension/src/shared/auth.ts',
+    'packages/trpc/src/index.ts',
+    'packages/cloud-agent-sdk/src/index.ts',
+    'packages/db/src/index.ts',
+    'packages/web-shared/src/index.ts',
+    'packages/uts-contracts/src/index.ts',
+    'apps/web/src/routers/user-router.ts',
+    'apps/web/src/lib/foo.ts',
+    'apps/web/src/types/admin.ts',
+    'apps/web/src/data/contributor-champion-kilo-team.json',
+    'apps/web/src/components/auth/GitHubLogo.tsx',
+    'apps/web/src/app/(app)/claw/components/billing/billing-types.ts',
+    'apps/web/src/app/(app)/claw/components/changelog-data.ts',
+    'apps/web/src/app/(app)/data-exports/data-export-contract.ts',
+    'apps/web/src/app/s/[sessionId]/shared-transcript.ts',
+    'services/cloud-agent-next/src/shared/slash-commands.ts',
+    'pnpm-lock.yaml',
+    '.github/actions/trpc-declarations/action.yml',
+    'scripts/trpc-declaration-key.mjs',
+    'scripts/build-key-inputs.mjs',
+    'scripts/validate.mjs',
+    'scripts/ci/trpc-program-probe.mjs',
+    'scripts/ci/pnpm-seed-probe.mjs',
+    'scripts/ci/pnpm-seed-key.mjs',
+    'scripts/ci/publish-pnpm-seed.mjs',
+    '.github/workflows/extension-ci.yml',
+  ]) {
+    assert.equal(matches('extension', path), true, `extension closure input: ${path}`);
+  }
+  for (const path of [
+    'apps/web/src/components/chat/Composer.tsx',
+    'apps/web/src/hooks/use-foo.ts',
+    'apps/web/src/styles/theme.css',
+    'apps/web/src/app/(app)/chat/page.tsx',
+    'apps/web/src/scripts/other.ts',
+    'docs/note.md',
+  ]) {
+    assert.equal(matches('extension', path), false, `not an extension input: ${path}`);
+  }
 });
 
 test('the Chrome e2e shards fail closed when a merge group base is unresolved', () => {
@@ -6688,9 +6750,14 @@ test('main pushes reuse a verified merge-queue tree in kilo-app and extension CI
   assert.equal(extensionBase.env.MERGE_GROUP_BASE_SHA, '${{ github.event.merge_group.base_sha }}');
   assert.equal(extensionBase.env.MERGE_GROUP_BASE_REF, '${{ github.event.merge_group.base_ref }}');
   assert.equal(
-    extensionChanges.steps.find(step => step.id === 'workspaces').env.BASE_SHA,
+    extensionChanges.steps.find(step => step.id === 'workspaces'),
+    undefined,
+    'the workspace-granular detector was removed from the extension changes job'
+  );
+  assert.equal(
+    extensionChanges.steps.find(step => step.id === 'cloud_agent_sdk_runtime').env.BASE_SHA,
     '${{ steps.base.outputs.base_sha }}',
-    'the extension workspace matrix reads the resolved base SHA on merge groups'
+    'the extension runtime probe reads the resolved base SHA on merge groups'
   );
 });
 
@@ -7510,84 +7577,50 @@ test('force_full skips every extension detection step and keeps false-case condi
   const detection = steps.filter(step => !isInfraStep(step));
   assert.deepEqual(
     detection.map(step => step.id ?? step.name),
-    [
-      'main_reuse',
-      'base',
-      'filter_resources',
-      'filter_resources_retry',
-      'resources_base',
-      'Install root dependencies',
-      'filter',
-      'cloud_agent_sdk_runtime',
-      'workspaces',
-    ],
+    ['main_reuse', 'base', 'filter', 'cloud_agent_sdk_runtime'],
     'every non-infrastructure step of the changes job is enumerated as detection'
   );
   const notReused = c => c.reused !== 'true';
   const original = {
     main_reuse: c => c.event === 'push',
     base: notReused,
-    filter_resources: notReused,
-    filter_resources_retry: c => c.outcome === 'failure',
-    resources_base: notReused,
-    'Install root dependencies': c =>
-      notReused(c) &&
-      (c.resources === 'true' || c.retryResources === 'true' || c.manifests === 'true'),
     filter: notReused,
     cloud_agent_sdk_runtime: c => notReused(c) && c.e2e !== 'true',
-    workspaces: notReused,
   };
   for (const event of ['pull_request', 'merge_group', 'push']) {
     for (const reused of ['true', 'false', '']) {
-      for (const outcome of ['failure', 'success']) {
-        for (const resources of ['true', 'false']) {
-          for (const manifests of ['true', 'false']) {
-            for (const e2e of ['true', 'false']) {
-              const combo = {
-                event,
-                reused,
-                outcome,
-                resources,
-                retryResources: resources,
-                manifests,
-                e2e,
-              };
-              const context = inputs => ({
-                ...(inputs ? { inputs } : {}),
-                github: {
-                  event_name: event,
-                  ref: 'refs/heads/main',
-                  repository: 'Kilo-Org/cloud',
-                },
-                steps: {
-                  main_reuse: { outputs: { reused } },
-                  filter_resources: { outcome, outputs: { resources } },
-                  filter_resources_retry: { outputs: { resources } },
-                  resources_base: { outputs: { manifests } },
-                  filter: { outputs: { extension_e2e: e2e } },
-                },
-              });
-              for (const step of detection) {
-                const key = step.id ?? step.name;
-                const label = `${key} on ${event} ${JSON.stringify({ reused, outcome, resources, manifests, e2e })}`;
-                assert.equal(
-                  evaluateStepCondition(step.if, context()),
-                  original[key](combo),
-                  `absent: ${label}`
-                );
-                assert.equal(
-                  evaluateStepCondition(step.if, context({ force_full: false })),
-                  original[key](combo),
-                  `false: ${label}`
-                );
-                assert.equal(
-                  evaluateStepCondition(step.if, context({ force_full: true })),
-                  false,
-                  `forced: ${label}`
-                );
-              }
-            }
-          }
+      for (const e2e of ['true', 'false']) {
+        const combo = { event, reused, e2e };
+        const context = inputs => ({
+          ...(inputs ? { inputs } : {}),
+          github: {
+            event_name: event,
+            ref: 'refs/heads/main',
+            repository: 'Kilo-Org/cloud',
+          },
+          steps: {
+            main_reuse: { outputs: { reused } },
+            filter: { outputs: { extension_e2e: e2e } },
+          },
+        });
+        for (const step of detection) {
+          const key = step.id ?? step.name;
+          const label = `${key} on ${event} ${JSON.stringify({ reused, e2e })}`;
+          assert.equal(
+            evaluateStepCondition(step.if, context()),
+            original[key](combo),
+            `absent: ${label}`
+          );
+          assert.equal(
+            evaluateStepCondition(step.if, context({ force_full: false })),
+            original[key](combo),
+            `false: ${label}`
+          );
+          assert.equal(
+            evaluateStepCondition(step.if, context({ force_full: true })),
+            false,
+            `forced: ${label}`
+          );
         }
       }
     }

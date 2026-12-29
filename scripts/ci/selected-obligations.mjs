@@ -646,8 +646,9 @@ function extensionRows({ extension, full }) {
   const add = id =>
     rows.push(makeRow('extension', `extension/${id}`, full ? 'broad-fallback' : 'dependent'));
   // verify (with its build-firefox step) gates on `extension`; the Chrome
-  // shards gate on `extension_e2e` independently. extension-ci.yml runs on
-  // merge_group too, so no event narrows either gate.
+  // shards gate on `extension_e2e` independently. `extension_e2e` names only
+  // real Chrome bundle inputs (never web or tRPC-only sources), so the same
+  // gate applies on merge_group.
   if (extension.extension === true || extension.forceFull) {
     add('build-firefox');
     add('verify');

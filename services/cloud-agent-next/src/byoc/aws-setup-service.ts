@@ -105,12 +105,16 @@ export function createAwsSetupService(
     const transient = probes.find(
       probe => probe.status === 'rejected' && isTransientAwsRequestError(reasonOf(probe))
     );
-    if (signal.aborted || transient)
-      throw setupFailure(
-        'external_id_probe',
-        'byoc_aws_setup_unavailable',
-        transient ? reasonOf(transient) : rejected ? reasonOf(rejected) : undefined
-      );
+    if (signal.aborted || transient) {
+      const reason: unknown = transient
+        ? reasonOf(transient)
+        : signal.aborted
+          ? (signal.reason as unknown)
+          : rejected
+            ? reasonOf(rejected)
+            : undefined;
+      throw setupFailure('external_id_probe', 'byoc_aws_setup_unavailable', reason);
+    }
     const unexpected = probes.find(probe => {
       if (probe.status !== 'rejected') return false;
       const reason = reasonOf(probe);

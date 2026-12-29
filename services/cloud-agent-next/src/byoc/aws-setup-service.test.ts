@@ -227,6 +227,37 @@ describe('setup failure attribution', () => {
     expect(JSON.stringify(withFields.mock.calls)).not.toContain('upstream-body');
   });
 
+  it('attributes an aborted external-ID probe to the abort reason rather than a rejected 403 probe', async () => {
+    const { withFields } = captureWarnings();
+    mockedKiloRole.mockResolvedValueOnce(credentials);
+    const controller = new AbortController();
+    const abortReason = new Error('probe timed out');
+    mockedAssumeRole.mockImplementation(async (options): Promise<AwsCredentials> => {
+      if (options.externalId === 'external-id') return credentials;
+      if (options.externalId === undefined) throw new AwsRequestError(403, 'AccessDenied');
+      setTimeout(() => controller.abort(abortReason), 0);
+      await new Promise<never>((_, reject) => {
+        options.signal?.addEventListener('abort', () => reject(options.signal?.reason), {
+          once: true,
+        });
+      });
+      throw new Error('unreachable');
+    });
+    const service = createAwsSetupService({});
+    await expect(service.customer(roleArn, 'external-id', controller.signal)).rejects.toMatchObject(
+      {
+        code: 'byoc_aws_setup_unavailable',
+        cause: abortReason,
+      }
+    );
+    expect(withFields).toHaveBeenCalledWith({
+      provider: 'aws',
+      stage: 'external_id_probe',
+      code: 'byoc_aws_setup_unavailable',
+      errorName: 'Error',
+    });
+  });
+
   it('preserves the stack read error and logs its bounded stage', async () => {
     const { withFields } = captureWarnings();
     const service = createAwsSetupService(

@@ -516,6 +516,58 @@ describe('RequestLogsPage tab retention', () => {
     }
   });
 
+  it('resets retained tabs and remounts Enkrypt when the scope changes', async () => {
+    mockSearchParams = new URLSearchParams();
+    const container = testDocument.getElementById('root');
+    if (!container) throw new Error('Test root missing');
+    const { createRoot } = await import('react-dom/client');
+    const root = createRoot(container);
+    const page = (organizationId: string) =>
+      createElement(RequestLogsPage, {
+        scope: { kind: 'organization', organizationId, enkryptEnabled: true },
+      });
+
+    try {
+      act(() => root.render(page('org-1')));
+      expect(EnkryptUsageTab).not.toHaveBeenCalled();
+
+      mockSearchParams = new URLSearchParams('tab=enkrypt');
+      act(() => root.render(page('org-1')));
+      expect(EnkryptUsageTab).toHaveBeenCalled();
+      expect(container.querySelectorAll('[role="tabpanel"]')).toHaveLength(2);
+
+      // Switching organizations while Enkrypt is active remounts the tab content.
+      const firstOrgEnkryptContent = container.querySelector(
+        '[role="tabpanel"][data-state="active"] > div'
+      );
+      act(() => root.render(page('org-2')));
+      const secondOrgEnkryptContent = container.querySelector(
+        '[role="tabpanel"][data-state="active"] > div'
+      );
+      expect(firstOrgEnkryptContent).not.toBeNull();
+      expect(secondOrgEnkryptContent).not.toBe(firstOrgEnkryptContent);
+
+      // Another organization defaults to Requests and must not mount hidden Enkrypt.
+      jest.mocked(EnkryptUsageTab).mockClear();
+      mockSearchParams = new URLSearchParams();
+      act(() => root.render(page('org-3')));
+      expect(container.querySelectorAll('[role="tabpanel"]')).toHaveLength(1);
+      expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe(
+        'Requests'
+      );
+      expect(container.textContent).not.toContain('Enkrypt usage content');
+      expect(EnkryptUsageTab).not.toHaveBeenCalled();
+
+      // Returning to the first organization also starts fresh with only Requests mounted.
+      act(() => root.render(page('org-1')));
+      expect(container.querySelectorAll('[role="tabpanel"]')).toHaveLength(1);
+      expect(container.textContent).not.toContain('Enkrypt usage content');
+      expect(EnkryptUsageTab).not.toHaveBeenCalled();
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
   it('sets a finite positive staleTime on organization and personal list queries', () => {
     render(true);
     const organizationQuery = mockUseQuery.mock.calls

@@ -479,16 +479,20 @@ export function RequestLogsPage({ scope }: { scope: RequestLogsScope }) {
   const enkryptEnabled = scope.kind === 'organization' && scope.enkryptEnabled;
   const tabParam = searchParams.get('tab');
   const activeTab = tabParam === 'enkrypt' && enkryptEnabled ? 'enkrypt' : 'requests';
-  const [visitedTabs, setVisitedTabs] = useState<{
-    requests: boolean;
-    enkrypt: boolean;
-  }>(() => ({
+  const initialVisitedTabs = (key: string) => ({
+    scopeKey: key,
     requests: activeTab === 'requests',
     enkrypt: activeTab === 'enkrypt',
-  }));
+  });
+  const [visitedTabsState, setVisitedTabsState] = useState(() => initialVisitedTabs(scopeKey));
+  const visitedTabs =
+    visitedTabsState.scopeKey === scopeKey ? visitedTabsState : initialVisitedTabs(scopeKey);
   useEffect(() => {
-    setVisitedTabs(current => (current[activeTab] ? current : { ...current, [activeTab]: true }));
-  }, [activeTab]);
+    setVisitedTabsState(current => {
+      const base = current.scopeKey === scopeKey ? current : initialVisitedTabs(scopeKey);
+      return base[activeTab] ? base : { ...base, [activeTab]: true };
+    });
+  }, [activeTab, scopeKey]);
   const showRequestsTab = activeTab === 'requests' || visitedTabs.requests;
   const showEnkryptTab = enkryptEnabled && (activeTab === 'enkrypt' || visitedTabs.enkrypt);
   const filters: RequestFilters = {
@@ -560,6 +564,7 @@ export function RequestLogsPage({ scope }: { scope: RequestLogsScope }) {
               data-state={activeTab === 'enkrypt' ? 'active' : 'inactive'}
             >
               <EnkryptUsageTab
+                key={scopeKey}
                 organizationId={scope.organizationId}
                 filters={parseEnkryptFilters(searchParams)}
                 onFiltersChange={replaceParams}

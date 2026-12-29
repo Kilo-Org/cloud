@@ -22,6 +22,7 @@ import {
   preserveNewerWorktreeChanges,
   resolveWorktreeChangesSelection,
   shouldRefreshWorktreeChangesOnOpen,
+  validateWorktreeChangesOutput,
   WORKTREE_CHANGES_OPENING_REFRESH_MAX_AGE_MS,
   worktreeChangesMessages,
   type WorktreeChangesFile,
@@ -340,12 +341,63 @@ describe('saved worktree changes cache', () => {
       const previous = { snapshot };
       expect(preserveNewerWorktreeChanges(previous, { snapshot })).toBe(previous);
       expect(preserveNewerWorktreeChanges(previous, { snapshot: null })).toBe(previous);
-      expect(parse).toHaveBeenCalledTimes(2);
+      expect(parse).not.toHaveBeenCalled();
       expect(safeParse.mock.calls.filter(([value]) => value === previous)).toHaveLength(1);
     } finally {
       parse.mockRestore();
       safeParse.mockRestore();
     }
+  });
+
+  it('validates each payload once and reuses normalized legacy outputs by reference', () => {
+    const parse = jest.spyOn(getWorktreeChangesOutputSchema, 'parse');
+    const safeParse = jest.spyOn(getWorktreeChangesOutputSchema, 'safeParse');
+    try {
+      const legacy = {
+        schemaVersion: 1,
+        capturedAt: snapshot.capturedAt,
+        revision: snapshot.revision,
+        comparison: snapshot.comparison,
+        files: snapshot.files.map(({ revision: _revision, ...file }) => file),
+        truncated: snapshot.truncated,
+      };
+      const rawLegacy = { snapshot: legacy };
+      const normalized = preserveNewerWorktreeChanges(undefined, rawLegacy);
+      expect(normalized.snapshot?.schemaVersion).toBe(WORKTREE_CHANGES_SCHEMA_VERSION);
+      expect(safeParse.mock.calls.filter(([value]) => value === rawLegacy)).toHaveLength(1);
+      expect(parse.mock.calls.filter(([value]) => value === rawLegacy)).toHaveLength(0);
+
+      const nullIncoming = validateWorktreeChangesOutput({ snapshot: null });
+      const callsBeforeReuse = {
+        parse: parse.mock.calls.length,
+        safeParse: safeParse.mock.calls.length,
+      };
+      expect(validateWorktreeChangesOutput(normalized)).toBe(normalized);
+      expect(preserveNewerWorktreeChanges(normalized, nullIncoming)).toBe(normalized);
+      expect(parse.mock.calls.length).toBe(callsBeforeReuse.parse);
+      expect(safeParse.mock.calls.length).toBe(callsBeforeReuse.safeParse);
+
+      const newer = validateWorktreeChangesOutput({
+        snapshot: { ...snapshot, revision: snapshot.revision + 1 },
+      });
+      const callsBeforeComparison = {
+        parse: parse.mock.calls.length,
+        safeParse: safeParse.mock.calls.length,
+      };
+      expect(preserveNewerWorktreeChanges(normalized, newer)).toBe(newer);
+      expect(preserveNewerWorktreeChanges(newer, normalized)).toBe(newer);
+      expect(parse.mock.calls.length).toBe(callsBeforeComparison.parse);
+      expect(safeParse.mock.calls.length).toBe(callsBeforeComparison.safeParse);
+    } finally {
+      parse.mockRestore();
+      safeParse.mockRestore();
+    }
+  });
+
+  it('still rejects malformed incoming payloads', () => {
+    const malformed = { snapshot: { ...snapshot, files: [{ path: 'src/a.ts' }] } };
+    expect(() => preserveNewerWorktreeChanges(undefined, malformed)).toThrow();
+    expect(() => validateWorktreeChangesOutput(malformed)).toThrow();
   });
 
   it('normalizes and preserves a newer legacy previous snapshot', () => {

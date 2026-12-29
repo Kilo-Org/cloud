@@ -333,35 +333,55 @@ export function canOpenWorktreeChanges(
  * Validated cached snapshots by reference. Structural sharing sees the same
  * `previous` object across updates, so validating each distinct object once
  * keeps the full shape check without re-parsing the cached snapshot every time.
- * Entries are reclaimed with their keys.
+ * Normalized legacy outputs are also registered under their own reference so a
+ * subsequent comparison does not re-validate them. Entries are reclaimed with
+ * their keys.
  */
 const validatedWorktreeChanges = new WeakMap<object, GetWorktreeChangesOutput | null>();
+
+function validateWorktreeChanges(value: unknown): GetWorktreeChangesOutput {
+  if (value && typeof value === 'object') {
+    const cached = validatedWorktreeChanges.get(value);
+    if (cached) return cached;
+    if (cached === null) return getWorktreeChangesOutputSchema.parse(value);
+  }
+  const parsed = getWorktreeChangesOutputSchema.safeParse(value);
+  if (!parsed.success) {
+    if (value && typeof value === 'object') validatedWorktreeChanges.set(value, null);
+    throw parsed.error;
+  }
+  const snapshot = (value as { snapshot: unknown }).snapshot;
+  const isCurrentSnapshot =
+    snapshot === null ||
+    (typeof snapshot === 'object' &&
+      snapshot !== null &&
+      (snapshot as { schemaVersion?: unknown }).schemaVersion === WORKTREE_CHANGES_SCHEMA_VERSION);
+  const result = isCurrentSnapshot ? (value as GetWorktreeChangesOutput) : parsed.data;
+  if (value && typeof value === 'object') validatedWorktreeChanges.set(value, result);
+  validatedWorktreeChanges.set(result, result);
+  return result;
+}
+
+export function validateWorktreeChangesOutput(value: unknown): GetWorktreeChangesOutput {
+  return validateWorktreeChanges(value);
+}
 
 function parseCachedWorktreeChanges(value: unknown): GetWorktreeChangesOutput | null {
   if (!value || typeof value !== 'object') return null;
   const cached = validatedWorktreeChanges.get(value);
   if (cached !== undefined) return cached;
-  const parsed = getWorktreeChangesOutputSchema.safeParse(value);
-  let result: GetWorktreeChangesOutput | null = null;
-  if (parsed.success) {
-    const snapshot = (value as { snapshot: unknown }).snapshot;
-    const isCurrentSnapshot =
-      snapshot === null ||
-      (typeof snapshot === 'object' &&
-        snapshot !== null &&
-        (snapshot as { schemaVersion?: unknown }).schemaVersion ===
-          WORKTREE_CHANGES_SCHEMA_VERSION);
-    result = isCurrentSnapshot ? (value as GetWorktreeChangesOutput) : parsed.data;
+  try {
+    return validateWorktreeChanges(value);
+  } catch {
+    return null;
   }
-  validatedWorktreeChanges.set(value, result);
-  return result;
 }
 
 export function preserveNewerWorktreeChanges(
   previous: unknown,
   incoming: unknown
 ): GetWorktreeChangesOutput {
-  const next = getWorktreeChangesOutputSchema.parse(incoming);
+  const next = validateWorktreeChanges(incoming);
   const current = parseCachedWorktreeChanges(previous);
   if (
     current?.snapshot &&

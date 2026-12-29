@@ -1,7 +1,7 @@
 import { isSensitiveFieldKey } from './upstream';
 
 /** One token of a query expression: a column or function name, or anything else. */
-export type ExpressionToken = { kind: 'name' | 'other'; text: string };
+export type ExpressionToken = { kind: 'name' | 'other'; text: string; literal?: boolean };
 
 /**
  * A column a query derives: every name its value can appear under, and the expression it reads.
@@ -104,21 +104,72 @@ function readableNames(name: string): string[] | null {
   return names;
 }
 
+/**
+ * A bracketed index that reads a fixed field literal or integer position, with the index of its
+ * closing bracket. Any other bracketed expression is a computed key.
+ */
+function bracketIndex(
+  expression: readonly ExpressionToken[],
+  open: number
+): { literal?: string; close: number } | null {
+  let depth = 0;
+  let close = -1;
+  for (let i = open; i < expression.length; i += 1) {
+    if (expression[i].text === '[') depth += 1;
+    else if (expression[i].text === ']') {
+      depth -= 1;
+      if (depth === 0) {
+        close = i;
+        break;
+      }
+    }
+  }
+  if (close === -1) return null;
+  const inner = expression.slice(open + 1, close);
+  if (inner.length === 1 && inner[0].kind === 'name' && inner[0].literal === true) {
+    return { literal: inner[0].text, close };
+  }
+  if (inner.length === 1 && inner[0].kind === 'other' && /^\d+$/.test(inner[0].text)) {
+    return { close };
+  }
+  if (
+    inner.length === 2 &&
+    inner[0].kind === 'other' &&
+    (inner[0].text === '-' || inner[0].text === '+') &&
+    inner[1].kind === 'other' &&
+    /^\d+$/.test(inner[1].text)
+  ) {
+    return { close };
+  }
+  return null;
+}
+
 /** The path `a.b`, `a['b']` or `a[0].b` that starts at `start`, and the index of its last token. */
 function readPath(
   expression: readonly ExpressionToken[],
   start: number
-): { parts: string[]; last: number } {
+): { parts: string[]; last: number; computed: boolean } {
   const parts = [expression[start].text];
   let last = start;
   while (true) {
-    const at = expression[last + 1]?.text === ']' ? last + 2 : last + 1;
-    const next = expression[at + 1];
-    const isMember = expression[at]?.text === '.' && next?.kind === 'name';
-    const isIndex = expression[at]?.text === '[' && expression[at + 2]?.text === ']';
-    if (!isMember && !isIndex) return { parts, last };
-    if (next?.kind === 'name') parts.push(next.text);
-    last = at + 1;
+    // A literal field token inside brackets is followed by their closing bracket.
+    const cursor = expression[last + 1]?.text === ']' ? last + 2 : last + 1;
+    const next = expression[cursor];
+    if (next?.text === '.') {
+      const field = expression[cursor + 1];
+      if (field?.kind !== 'name') return { parts, last, computed: false };
+      parts.push(field.text);
+      last = cursor + 1;
+      continue;
+    }
+    if (next?.text === '[') {
+      const index = bracketIndex(expression, cursor);
+      if (index === null) return { parts, last, computed: true };
+      if (index.literal !== undefined) parts.push(index.literal);
+      last = index.close;
+      continue;
+    }
+    return { parts, last, computed: false };
   }
 }
 
@@ -142,11 +193,37 @@ function readNames(expression: readonly ExpressionToken[]): ReadonlySet<string> 
       } else if (text === ')') {
         closedCall = call;
         call = calls.pop() ?? null;
+      } else if (text === '[' && (previous?.text === ')' || previous?.text === ']')) {
+        if (bracketIndex(expression, i) === null) return null;
       }
       continue;
     }
     if (call === 'counting') continue;
-    const { parts, last } = readPath(expression, i);
+    if (text.toLowerCase() === 'column_ifexists' && expression[i + 1]?.text === '(') {
+      let comma = -1;
+      let depth = 0;
+      for (let j = i + 1; j < expression.length; j += 1) {
+        const token = expression[j];
+        if (token.text === '(' || token.text === '[') depth += 1;
+        else if (token.text === ')' || token.text === ']') {
+          depth -= 1;
+          if (depth === 0) {
+            if (comma === -1) comma = j;
+            break;
+          }
+        } else if (depth === 1 && token.text === ',') {
+          comma = j;
+          break;
+        }
+      }
+      if (comma === -1) return null;
+      const first = expression.slice(i + 2, comma);
+      if (first.length !== 1 || first[0].kind !== 'name' || first[0].literal !== true) {
+        return null;
+      }
+    }
+    const { parts, last, computed } = readPath(expression, i);
+    if (computed) return null;
     const next = expression[last + 1];
     // Resume right after the path; a call's `(` then still follows the name it calls.
     i = last;

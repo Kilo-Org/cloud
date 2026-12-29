@@ -10275,6 +10275,10 @@ export const claude_billing_connections = pgTable(
     index('IDX_claude_billing_connections_org_kilo_user')
       .on(table.organization_id, table.kilo_user_id)
       .concurrently(),
+    index('IDX_claude_billing_connections_created_by_removed')
+      .on(table.created_by)
+      .where(sql`${table.status} = 'removed'`)
+      .concurrently(),
     enumCheck(
       'claude_billing_connections_status_check',
       table.status,

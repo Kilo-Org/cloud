@@ -45,7 +45,10 @@ vi.mock('../../src/subjects/selected-sso', async importOriginal => {
   return {
     ...actual,
     assertMembershipAuthorityFence: async () => {},
-    originalConnectionLive: () => sso.live,
+    originalConnectionLive: (
+      sessionSso: Parameters<typeof actual.originalConnectionLive>[0],
+      proof: Parameters<typeof actual.originalConnectionLive>[1]
+    ) => sso.live && actual.originalConnectionLive(sessionSso, proof),
   };
 });
 
@@ -667,25 +670,33 @@ describe('createPat', () => {
     }
   });
 
-  it.each([
-    ['organization only', { selectedSsoOrganization: SSO_ORG, selectedSsoConnection: null }],
-    ['connection only', { selectedSsoOrganization: null, selectedSsoConnection: SSO_CONNECTION }],
-  ])(
-    'omits SSO provenance for an incomplete held SSO proof (%s) in default observe mode',
-    async (_label, heldSso) => {
-      state.holderRows = [{ ...webHolder(), ...heldSso }];
+  it('omits SSO provenance for an organization-only held SSO proof in default observe mode', async () => {
+    state.holderRows = [
+      { ...webHolder(), selectedSsoOrganization: SSO_ORG, selectedSsoConnection: null },
+    ];
 
-      const result = await createPat(db, patInput, null, orgAuthority(), undefined);
+    const result = await createPat(db, patInput, null, orgAuthority(), undefined);
 
-      expect(result.outcome).toBe('created');
-      if (result.outcome !== 'created') return;
-      expect(result.ssoOrg).toBeNull();
-      expect(state.patInserts).toHaveLength(1);
-      expect(state.patInserts[0].params.slice(1, 4)).toEqual([null, null, null]);
-      expect(audit.events).toHaveLength(1);
-      expect(audit.events[0].attributes).not.toHaveProperty('ssoOrg');
-    }
-  );
+    expect(result.outcome).toBe('created');
+    if (result.outcome !== 'created') return;
+    expect(result.ssoOrg).toBeNull();
+    expect(state.patInserts).toHaveLength(1);
+    expect(state.patInserts[0].params.slice(1, 4)).toEqual([null, null, null]);
+    expect(audit.events).toHaveLength(1);
+    expect(audit.events[0].attributes).not.toHaveProperty('ssoOrg');
+  });
+
+  it('refuses a connection-only held SSO proof in default observe mode', async () => {
+    state.holderRows = [
+      { ...webHolder(), selectedSsoOrganization: null, selectedSsoConnection: SSO_CONNECTION },
+    ];
+
+    const result = await createPat(db, patInput, null, orgAuthority(), undefined);
+
+    expect(result).toEqual({ outcome: 'invalid_session' });
+    expect(state.patInserts).toHaveLength(0);
+    expect(audit.events).toHaveLength(0);
+  });
 });
 
 describe('createBotKey', () => {

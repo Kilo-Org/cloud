@@ -499,14 +499,14 @@ export async function checkAxiomZeroReads(params: {
   const invalidStage: AxiomStage | null =
     reads === null
       ? 'reads'
-      : watermark === null
-        ? 'watermark'
-        : signals === null
-          ? 'signals'
-          : freshCleanSweeps === null
-            ? 'relay_sweep'
-            : axiomMaxSeqByWorkload === null
-              ? 'axiom_max_seq'
+      : axiomMaxSeqByWorkload === null
+        ? 'axiom_max_seq'
+        : watermark === null
+          ? 'watermark'
+          : signals === null
+            ? 'signals'
+            : freshCleanSweeps === null
+              ? 'relay_sweep'
               : null;
   if (
     invalidStage !== null ||

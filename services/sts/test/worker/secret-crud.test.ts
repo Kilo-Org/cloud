@@ -1578,6 +1578,22 @@ describe('axiom delete gate', () => {
       );
     }
 
+    const malformedMaxSeq = await run({
+      token: 't',
+      workloads: ['fly-app'],
+      fetcher: (async (_input: string, init?: RequestInit) => {
+        const body: unknown = JSON.parse(typeof init?.body === 'string' ? init.body : '{}');
+        const apl =
+          typeof body === 'object' && body !== null && 'apl' in body ? String(body.apl) : '';
+        if (apl.includes('axiom_max_seq')) return new Response('{}', { status: 200 });
+        return clean('', init);
+      }) as never,
+    });
+    expect(malformedMaxSeq.result).toEqual({ ok: false, reason: 'axiom_unavailable' });
+    expect(malformedMaxSeq.logs).toContainEqual(
+      expect.objectContaining({ stage: 'axiom_max_seq', outcome: 'invalid_response' })
+    );
+
     const stale = await run({
       token: 't',
       fetcher: fetcherFor(0, NOW - 16 * 60_000) as never,

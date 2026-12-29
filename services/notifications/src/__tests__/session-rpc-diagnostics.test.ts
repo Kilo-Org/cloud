@@ -33,7 +33,7 @@ function setupService(
       return { rows: [] };
     }
     if (sql.includes('from "organization_memberships"')) {
-      return { rows: [{ id: 'membership_1' }] };
+      return { rows: [['membership_1']] };
     }
     throw new Error('unexpected query');
   });

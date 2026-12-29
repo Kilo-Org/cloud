@@ -113,13 +113,39 @@ function boundedErrorName(error: unknown): string {
   return SAFE_ERROR_NAME_PATTERN.test(error.name) ? error.name : 'Error';
 }
 
+function extractStackFrames(error: Error): string[] {
+  const originalStack = error.stack;
+  if (typeof originalStack !== 'string') return [];
+
+  // V8 stack strings start with `Name: message` (or just `Name` when the
+  // message is empty). The message may contain newlines and even lines shaped
+  // like stack frames, so strip the known header verbatim before parsing
+  // frames instead of matching frame-like lines anywhere in the stack.
+  const headers: string[] = [];
+  if (error.name) {
+    headers.push(error.message ? `${error.name}: ${error.message}` : error.name);
+    if (!error.message) headers.push(`${error.name}: `);
+  }
+  if (error.message) headers.push(error.message);
+
+  const header = headers.find(candidate => originalStack.startsWith(candidate));
+  if (!header) return [];
+
+  const remainder = originalStack.slice(header.length);
+  if (!remainder.startsWith('\n')) return [];
+
+  return remainder
+    .split('\n')
+    .slice(1)
+    .filter(line => /^\s+at\s/.test(line));
+}
+
 function buildSanitizedCallbackError(error: unknown, errorName: string): Error {
   const sanitizedError = new Error('Google OAuth callback failed');
   sanitizedError.name = errorName;
 
-  const originalStack = error instanceof Error ? error.stack : undefined;
-  if (typeof originalStack === 'string') {
-    const frameLines = originalStack.split('\n').filter(line => /^\s+at\s/.test(line));
+  if (error instanceof Error && typeof error.stack === 'string') {
+    const frameLines = extractStackFrames(error);
     const header = `${errorName}: ${sanitizedError.message}`;
     sanitizedError.stack = frameLines.length > 0 ? `${header}\n${frameLines.join('\n')}` : header;
   }

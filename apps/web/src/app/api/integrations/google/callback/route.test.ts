@@ -796,6 +796,46 @@ describe('GET /api/integrations/google/callback', () => {
     }
   });
 
+  test('does not copy frame-like lines embedded in a multiline error message into the sanitized stack', async () => {
+    const MESSAGE_CANARY = 'CANARY_SECRET_EMBEDDED_FRAME';
+    const FRAME_CANARY = 'at loadConnection (/workspace/src/db.ts:12:3)';
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const originalError = new Error(`raw failure\n    at ${MESSAGE_CANARY}`);
+      originalError.name = 'DatabaseConnectionError';
+      originalError.stack = [
+        `DatabaseConnectionError: raw failure\n    at ${MESSAGE_CANARY}`,
+        `    ${FRAME_CANARY}`,
+        '    at GET (/workspace/src/app/api/integrations/google/callback/route.ts:42:5)',
+      ].join('\n');
+      mockedGetInstanceById.mockRejectedValue(originalError);
+
+      const { GET } = await import('./route');
+      const response = await GET(
+        makeRequest('/api/integrations/google/callback?code=abc&state=state') as never
+      );
+
+      expect(response.status).toBe(307);
+      expectRedirectLocation(response, '/claw/settings?error=connection_failed');
+
+      const sentryOutput = serializeTelemetry(mockedCaptureException.mock.calls);
+      expect(sentryOutput).not.toContain(MESSAGE_CANARY);
+      expect(sentryOutput).not.toContain('raw failure');
+
+      const capturedError = mockedCaptureException.mock.calls[0]?.[0] as Error;
+      expect(capturedError.stack).toBe(
+        [
+          'DatabaseConnectionError: Google OAuth callback failed',
+          `    ${FRAME_CANARY}`,
+          '    at GET (/workspace/src/app/api/integrations/google/callback/route.ts:42:5)',
+        ].join('\n')
+      );
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
+  });
+
   test('logs structured bounded attribution and preserves original error name and stack frames', async () => {
     const RAW_MESSAGE_CANARY = 'raw failure canary CANARY_RAW_MESSAGE';
     const FRAME_CANARY = 'at loadConnection (/workspace/src/db.ts:12:3)';

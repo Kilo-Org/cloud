@@ -593,7 +593,14 @@ describe('entitled providers for the options catalog', () => {
 });
 
 describe('BYOC entitlement lookup diagnostics', () => {
-  const diagnosticFields = ['diagnosticEvent', 'errorName', 'logTag', 'provider', 'retryable'];
+  const diagnosticFields = [
+    'diagnosticEvent',
+    'errorName',
+    'logTag',
+    'provider',
+    'reason',
+    'retryable',
+  ];
   const optionsEnv = {
     ...env,
     BYOC_AWS_IDS: '*',
@@ -633,6 +640,7 @@ describe('BYOC entitlement lookup diagnostics', () => {
           errorName: 'ByocAwsProviderError',
           logTag: 'sandbox_control',
           provider: 'aws-ec2',
+          reason: 'byoc_aws_not_ready',
           retryable,
         });
         expect(Object.keys(diagnostics[0] ?? {}).every(key => diagnosticFields.includes(key))).toBe(
@@ -665,6 +673,7 @@ describe('BYOC entitlement lookup diagnostics', () => {
         errorName: 'ByocAwsProviderError',
         logTag: 'sandbox_control',
         provider: 'aws-ec2',
+        reason: 'byoc_aws_not_ready',
         retryable: false,
       });
       expect(Object.keys(diagnostics[0] ?? {}).every(key => diagnosticFields.includes(key))).toBe(
@@ -673,6 +682,23 @@ describe('BYOC entitlement lookup diagnostics', () => {
       for (const value of Object.values(diagnostics[0] ?? {})) {
         if (typeof value === 'string') expect(value.length).toBeLessThanOrEqual(128);
       }
+    } finally {
+      withFields.mockRestore();
+    }
+  });
+
+  it('does not log an absent BYOC connection as a lookup failure', async () => {
+    const principal = { userId: 'user-byoc-diag-missing', orgId: null };
+    vi.mocked(fetchAwsByocConnection).mockRejectedValueOnce(
+      new ByocAwsProviderError('byoc_credential_missing')
+    );
+    const { warn, withFields } = captureDiagnostics();
+    try {
+      await expect(entitledProviders(optionsEnv, principal)).resolves.toEqual([
+        { provider: 'kilo-managed', persistence: 'durable' },
+      ]);
+      expect(lookupDiagnostics(withFields)).toHaveLength(0);
+      expect(warn).not.toHaveBeenCalled();
     } finally {
       withFields.mockRestore();
     }

@@ -467,7 +467,11 @@
         "disableConfirm": "Uporabi ID-je modelov ponudnika",
         "enabled": "Ključ zdaj omogoča ID-je modelov iz kataloga Kilo",
         "disabled": "Ključ zdaj omogoča ID-je modelov ponudnika"
-      }
+      },
+      "priority": "Prioriteta {{position}}",
+      "moveUp": "Premakni {{provider}} navzgor",
+      "moveDown": "Premakni {{provider}} navzdol",
+      "reordered": "{{provider}} premaknjen na prioriteto {{position}} od {{total}}."
     },
     "dataExport": {
       "title": "Tvoji podatki",

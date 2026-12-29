@@ -465,7 +465,11 @@
         "disableConfirm": "Χρήση IDs μοντέλων παρόχου",
         "enabled": "Το κλειδί εξυπηρετεί πλέον IDs μοντέλων καταλόγου Kilo",
         "disabled": "Το κλειδί εξυπηρετεί πλέον IDs μοντέλων παρόχου"
-      }
+      },
+      "priority": "Προτεραιότητα {{position}}",
+      "moveUp": "Μετακίνηση {{provider}} προς τα πάνω",
+      "moveDown": "Μετακίνηση {{provider}} προς τα κάτω",
+      "reordered": "{{provider}} μετακινήθηκε στην προτεραιότητα {{position}} από {{total}}."
     },
     "dataExport": {
       "title": "Τα δεδομένα σου",

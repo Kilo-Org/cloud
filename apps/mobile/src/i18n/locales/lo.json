@@ -464,7 +464,11 @@
         "disableConfirm": "ໃຊ້ ID ໂມເດວຂອງຜູ້ໃຫ້ບໍລິການ",
         "enabled": "ກະແຈນີ້ດຽວນີ້ໃຫ້ບໍລິການ ID ໂມເດວແຄຕາລັອກຂອງ Kilo",
         "disabled": "ກະແຈນີ້ດຽວນີ້ໃຫ້ບໍລິການ ID ໂມເດວຂອງຜູ້ໃຫ້ບໍລິການ"
-      }
+      },
+      "priority": "ລຳດັບຄວາມສຳຄັນ {{position}}",
+      "moveUp": "ຍ້າຍ {{provider}} ຂຶ້ນ",
+      "moveDown": "ຍ້າຍ {{provider}} ລົງ",
+      "reordered": "{{provider}} ຖືກຍ້າຍໄປຢູ່ລຳດັບຄວາມສຳຄັນ {{position}} ຈາກທັງໝົດ {{total}}."
     },
     "dataExport": {
       "title": "ຂໍ້ມູນຂອງທ່ານ",

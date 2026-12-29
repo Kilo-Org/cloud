@@ -465,7 +465,11 @@
         "disableConfirm": "Dùng ID mô hình của nhà cung cấp",
         "enabled": "Khóa hiện phục vụ ID mô hình trong danh mục Kilo",
         "disabled": "Khóa hiện phục vụ ID mô hình của nhà cung cấp"
-      }
+      },
+      "priority": "Ưu tiên {{position}}",
+      "moveUp": "Di chuyển {{provider}} lên",
+      "moveDown": "Di chuyển {{provider}} xuống",
+      "reordered": "Đã chuyển {{provider}} đến vị trí ưu tiên {{position}} trong tổng số {{total}}."
     },
     "dataExport": {
       "title": "Dữ liệu của bạn",

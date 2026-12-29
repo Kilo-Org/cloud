@@ -465,7 +465,11 @@
         "disableConfirm": "Провайдер модель ID-лерін пайдалану",
         "enabled": "Кілт енді Kilo каталогының модель ID-леріне қызмет көрсетеді",
         "disabled": "Кілт енді провайдер модель ID-леріне қызмет көрсетеді"
-      }
+      },
+      "priority": "Басымдық {{position}}",
+      "moveUp": "{{provider}} жоғары жылжыту",
+      "moveDown": "{{provider}} төмен жылжыту",
+      "reordered": "{{provider}} {{total}} ішінде {{position}} басымдыққа жылжытылды."
     },
     "dataExport": {
       "title": "Деректеріңіз",

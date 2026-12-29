@@ -464,7 +464,11 @@
         "disableConfirm": "Lo àwọn ID awoṣe olùpèsè",
         "enabled": "Kọ́kọ́rọ́ ń ṣiṣẹ́ fún àwọn ID awoṣe kátálọ́gì Kilo ní báyìí",
         "disabled": "Kọ́kọ́rọ́ ń ṣiṣẹ́ fún àwọn ID awoṣe olùpèsè ní báyìí"
-      }
+      },
+      "priority": "Ìpò pàtàkì {{position}}",
+      "moveUp": "Gbe {{provider}} sókè",
+      "moveDown": "Gbe {{provider}} sílẹ̀",
+      "reordered": "A ti gbe {{provider}} sí ìpò pàtàkì {{position}} nínú {{total}}."
     },
     "dataExport": {
       "title": "Dátà rẹ",

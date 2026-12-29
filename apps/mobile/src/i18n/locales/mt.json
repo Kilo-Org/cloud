@@ -468,7 +468,11 @@
         "disableConfirm": "Uża l-IDs tal-mudelli tal-fornitur",
         "enabled": "Il-kċavetta issa sservi IDs tal-mudelli tal-katalgu ta' Kilo",
         "disabled": "Il-kċavetta issa sservi IDs tal-mudelli tal-fornitur"
-      }
+      },
+      "priority": "Prijorità {{position}}",
+      "moveUp": "Mexxi {{provider}} 'l fuq",
+      "moveDown": "Mexxi {{provider}} 'l isfel",
+      "reordered": "{{provider}} tressaq għall-prijorità {{position}} minn {{total}}."
     },
     "dataExport": {
       "title": "Id-data tiegħek",

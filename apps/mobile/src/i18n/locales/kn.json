@@ -465,7 +465,11 @@
         "disableConfirm": "ಪ್ರೊವೈಡರ್ ಮಾಡೆಲ್ IDಗಳನ್ನು ಬಳಸಿ",
         "enabled": "ಕೀ ಈಗ Kilo ಕ್ಯಾಟಲಾಗ್ ಮಾಡೆಲ್ IDಗಳಿಗೆ ಸೇವೆ ನೀಡುತ್ತದೆ",
         "disabled": "ಕೀ ಈಗ ಪ್ರೊವೈಡರ್ ಮಾಡೆಲ್ IDಗಳಿಗೆ ಸೇವೆ ನೀಡುತ್ತದೆ"
-      }
+      },
+      "priority": "ಆದ್ಯತೆ {{position}}",
+      "moveUp": "{{provider}} ಅನ್ನು ಮೇಲಕ್ಕೆ ಸರಿಸಿ",
+      "moveDown": "{{provider}} ಅನ್ನು ಕೆಳಕ್ಕೆ ಸರಿಸಿ",
+      "reordered": "{{provider}} ಅನ್ನು {{total}} ರಲ್ಲಿ ಆದ್ಯತೆ {{position}}ಗೆ ಸರಿಸಲಾಗಿದೆ."
     },
     "dataExport": {
       "title": "ನಿಮ್ಮ ಡೇಟಾ",

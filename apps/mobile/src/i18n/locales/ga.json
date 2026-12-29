@@ -468,7 +468,11 @@
         "disableConfirm": "Úsáid IDí samhail soláthóra",
         "enabled": "Freastalaíonn an eochair anois ar IDí samhail chatalóige Kilo",
         "disabled": "Freastalaíonn an eochair anois ar IDí samhail soláthóra"
-      }
+      },
+      "priority": "Tosaíocht {{position}}",
+      "moveUp": "Bog {{provider}} suas",
+      "moveDown": "Bog {{provider}} síos",
+      "reordered": "Bogadh {{provider}} chuig tosaíocht {{position}} de {{total}}."
     },
     "dataExport": {
       "title": "Do chuid sonraí",

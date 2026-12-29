@@ -465,7 +465,11 @@
         "disableConfirm": "प्रदात्याची मॉडेल ID वापरा",
         "enabled": "की आता Kilo कॅटलॉग मॉडेल ID देते",
         "disabled": "की आता प्रदात्याची मॉडेल ID देते"
-      }
+      },
+      "priority": "प्राधान्य {{position}}",
+      "moveUp": "{{provider}} वर हलवा",
+      "moveDown": "{{provider}} खाली हलवा",
+      "reordered": "{{provider}} ला {{total}} पैकी प्राधान्य {{position}} वर हलवले."
     },
     "dataExport": {
       "title": "तुमचा डेटा",

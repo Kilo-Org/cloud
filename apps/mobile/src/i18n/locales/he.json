@@ -466,7 +466,11 @@
         "disableConfirm": "שימוש במזהי מודלים של הספק",
         "enabled": "המפתח משמש כעת למזהי מודלים מקטלוג Kilo",
         "disabled": "המפתח משמש כעת למזהי מודלים של הספק"
-      }
+      },
+      "priority": "עדיפות {{position}}",
+      "moveUp": "העבר את {{provider}} למעלה",
+      "moveDown": "העבר את {{provider}} למטה",
+      "reordered": "{{provider}} הועבר לעדיפות {{position}} מתוך {{total}}."
     },
     "dataExport": {
       "title": "הנתונים שלך",

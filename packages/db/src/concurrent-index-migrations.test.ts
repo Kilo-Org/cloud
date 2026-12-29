@@ -76,13 +76,10 @@ export function findConcurrentMigrationViolations(
   const statements = splitCleanStatements(sql);
   if (statements.length === 0) return ['empty migration'];
 
-  if (!options.allowMissingTrailingBegin && !BEGIN_STMT_RE.test(statements.at(-1) ?? '')) {
-    violations.push(`last statement must be BEGIN; (got ${statements.at(-1)?.slice(0, 40)})`);
-  }
-
   let inTransaction = true;
   let statementTimeoutZero = false;
   let lockTimeoutZero = false;
+  const createdTables = new Set<string>();
 
   for (let i = 0; i < statements.length; i++) {
     const stmt = statements[i] ?? '';
@@ -94,6 +91,16 @@ export function findConcurrentMigrationViolations(
     if (BEGIN_STMT_RE.test(stmt)) {
       inTransaction = true;
       continue;
+    }
+    for (const tableMatch of stmt.matchAll(
+      new RegExp(
+        `\\bCREATE\\s+TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?${QUALIFIED_IDENT}(?=\\s|\\(|$)`,
+        'gi'
+      )
+    )) {
+      const schemaName = tableMatch[1] ? normalizeIdent(tableMatch[1]) : 'public';
+      const tableName = normalizeIdent(tableMatch[2] ?? '');
+      createdTables.add(`${schemaName}.${tableName}`);
     }
     if (/^RESET\s+ALL\s*;?$/i.test(stmt)) {
       statementTimeoutZero = false;
@@ -128,7 +135,17 @@ export function findConcurrentMigrationViolations(
 
     if (!options.allowLegacyBlock && !isPreCommitDoBlock) {
       if (/\bCREATE\s+(?:UNIQUE\s+)?INDEX\b(?!\s+CONCURRENTLY)/i.test(stmt)) {
-        violations.push(`statement ${i}: non-concurrent CREATE INDEX`);
+        const targetMatch = new RegExp(
+          `\\bON\\s+(?:ONLY\\s+)?${QUALIFIED_IDENT}(?=\\s|\\(|$)`,
+          'i'
+        ).exec(stmt);
+        const targetSchema = targetMatch?.[1] ? normalizeIdent(targetMatch[1]) : 'public';
+        const targetTable = targetMatch?.[2] ? normalizeIdent(targetMatch[2]) : null;
+        const targetsNewTable =
+          targetTable !== null && createdTables.has(`${targetSchema}.${targetTable}`);
+        if (!targetsNewTable) {
+          violations.push(`statement ${i}: non-concurrent CREATE INDEX`);
+        }
       }
       if (/\bDROP\s+INDEX\b(?!\s+CONCURRENTLY)/i.test(stmt)) {
         violations.push(`statement ${i}: non-concurrent DROP INDEX`);
@@ -136,11 +153,19 @@ export function findConcurrentMigrationViolations(
     }
 
     if (options.allowLegacyBlock && /^DO\s+\$\$/i.test(stmt)) continue;
+
+    if (/\bDROP\s+INDEX\s+CONCURRENTLY\b/i.test(stmt) && inTransaction) {
+      violations.push(`statement ${i}: DROP INDEX CONCURRENTLY runs inside an open transaction`);
+    }
     if (!/\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\b/i.test(stmt)) continue;
 
     // A single breakpoint chunk with multiple statements (e.g. DROP + CREATE)
     // runs in an implicit transaction in PostgreSQL and fails CONCURRENTLY.
-    const semicolons = stmt.replace(/;+\s*$/, '').includes(';');
+    // Strip single-quoted SQL string literals before scanning for semicolons.
+    const semicolons = stmt
+      .replace(/'(?:''|[^'])*'/g, "''")
+      .replace(/;+\s*$/, '')
+      .includes(';');
     if (semicolons) {
       violations.push(`statement ${i}: multiple statements share one breakpoint chunk`);
     }
@@ -182,6 +207,9 @@ export function findConcurrentMigrationViolations(
     }
   }
 
+  if (!options.allowMissingTrailingBegin && !inTransaction) {
+    violations.push('migration must re-open a transaction with BEGIN; before finishing');
+  }
   if (statementTimeoutZero || lockTimeoutZero) {
     violations.push('migration must RESET statement_timeout and lock_timeout before finishing');
   }

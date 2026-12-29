@@ -65,7 +65,7 @@ describe('featureAdoptionRowCopy', () => {
     expect(featureAdoptionRowCopy(t, { key: 'cloud-agent-used', adopted: true })).toEqual({
       title: 'agentChat.instancePicker.cloudAgent',
       description: 'usage.featureAdoption.items.cloudAgent.description',
-      status: 'organization.billing.seatsInUse',
+      status: 'usage.featureAdoption.status.used',
       action: 'usage.featureAdoption.actions.viewCloudAgent',
     });
     expect(featureAdoptionRowCopy(t, { key: 'cloud-agent-used', adopted: false })).toEqual({

@@ -369,7 +369,9 @@
       "linkAnother": "ເຊື່ອມໂຍງຜູ້ໃຫ້ບໍລິການອື່ນ",
       "linkAnotherSubtitle": "ເປີດໜ້າບັນຊີທີ່ເຊື່ອມຕໍ່ຢູ່ kilo.ai",
       "emptyTitle": "ບໍ່ມີວິທີເຂົ້າສູ່ລະບົບ",
-      "emptyDescription": "ເຊື່ອມໂຍງຜູ້ໃຫ້ບໍລິການ ເພື່ອໃຊ້ເຂົ້າສູ່ລະບົບ."
+      "emptyDescription": "ເຊື່ອມໂຍງຜູ້ໃຫ້ບໍລິການ ເພື່ອໃຊ້ເຂົ້າສູ່ລະບົບ.",
+      "manageConnectedApps": "ຈັດການແອັບທີ່ເຊື່ອມໂຍງ",
+      "manageConnectedAppsSubtitle": "ກວດສອບແອັບຂອງບຸກຄົນທີສາມທີ່ເຊື່ອມໂຍງກັບບັນຊີຂອງທ່ານ"
     },
     "providerKeys": {
       "title": "ຄີຂອງຜູ້ໃຫ້ບໍລິການ",
@@ -2365,7 +2367,11 @@
       "manualOverrides": "ການລົບລ້າງດ້ວຍມື",
       "openSettingsToReview": "ເປີດການຕັ້ງຄ່າເພື່ອກວດສອບ",
       "profileSelection": "ການເລືອກໂປຣໄຟລ໌",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "ມີໂມເດວຟຣີໃຫ້ໃຊ້",
+      "eligibilityLimitedDescription": "ຍອດເງິນຂອງທ່ານແມ່ນ {{balance}}. Cloud Agent ຕ້ອງການຢ່າງໜ້ອຍ {{minimum}} ເພື່ອໃຊ້ໂມເດວທັງໝົດ; ໂມເດວຟຣີ ແລະ ໂມເດວ BYOK ຍັງໃຊ້ໄດ້ຢູ່.",
+      "limitedAccessModelBlocked": "ໂມເດວທີ່ເລືອກຕ້ອງໃຊ້ເຄຣດິດ. ເລືອກໂມເດວຟຣີ ຫຼື BYOK ເພື່ອເລີ່ມຕົ້ນ.",
+      "limitedAccessPinnedModelBlocked": "ຕົວແທນນີ້ໃຊ້ໂມເດວແບບເສຍເງິນ. ເລືອກໂມເດວຟຣີ ຫຼື BYOK ຫຼືຕົວແທນອື່ນເພື່ອເລີ່ມຕົ້ນ."
     },
     "environment": {
       "loadingEnvironments": "ກຳລັງໂຫຼດສະພາບແວດລ້ອມ",
@@ -2453,7 +2459,9 @@
     "partRenderer": {
       "updatedFileCount": "ອັບເດດແລ້ວ {{displayCount}} ໄຟລ໌.",
       "updatedFileCount_other": "ອັບເດດແລ້ວ {{displayCount}} ໄຟລ໌.",
-      "updatedFileCount_one": "ອັບເດດໄຟລ໌ແລ້ວ {{displayCount}} ໄຟລ໌."
+      "updatedFileCount_one": "ອັບເດດໄຟລ໌ແລ້ວ {{displayCount}} ໄຟລ໌.",
+      "subtask": "ໜ້າວຽກຍ່ອຍ",
+      "subtaskPrompt": "ຄຳສັ່ງ: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "ເຄື່ອງມື {{label}}, {{status}}",
@@ -2597,7 +2605,9 @@
         "header": "ຫົວຂໍ້",
         "question": "ຄຳຖາມ",
         "options": "ຕົວເລືອກ"
-      }
+      },
+      "fileDiagnostics": "ການວິນິໄສໄຟລ໌",
+      "diagnosticError": "ຂໍ້ຜິດພາດ"
     },
     "messageErrorBoundary": {
       "failedToRender": "ບໍ່ສາມາດສະແດງເນື້ອໃນໄດ້."
@@ -4984,7 +4994,15 @@
     "topProjects": "ໂປຣເຈັກທີ່ໃຊ້ຫຼາຍສຸດ",
     "topUsers": "ຜູ້ໃຊ້ທີ່ນຳໃຊ້ຫຼາຍສຸດ",
     "unattributed": "ບໍ່ໄດ້ລະບຸ",
+    "activeUsers": "ຜູ້ໃຊ້ທີ່ເຄື່ອນໄຫວ",
+    "activeBots": "ບອດທີ່ເຄື່ອນໄຫວ",
+    "activeBotsCount_other": "+ {{displayCount}} ບອດ",
     "featureAdoption": {
+      "status": {
+        "used": "ໄດ້ຖືກນຳໃຊ້ແລ້ວ",
+        "notEnabled": "ບໍ່ໄດ້ເປີດໃຊ້",
+        "notUsed": "ບໍ່ໄດ້ນຳໃຊ້"
+      },
       "title": "ການຮັບເອົາຄຸນສົມບັດ",
       "subtitle": "ເບິ່ງວ່າຄຸນສົມບັດຂອງອົງກອນໃດຖືກຕັ້ງຄ່າ ຫຼື ຖືກນຳໃຊ້ແລ້ວ.",
       "adoptedLabel": "ຄຸນສົມບັດທີ່ຮັບເອົາ",
@@ -5012,19 +5030,15 @@
           "description": "ເລີ່ມເຊສຊັນ Cloud Agent ສຳລັບວຽກການພັດທະນາຂອງອົງກອນ."
         }
       },
-      "status": {
-        "notEnabled": "ບໍ່ໄດ້ເປີດໃຊ້",
-        "notUsed": "ບໍ່ໄດ້ນຳໃຊ້"
-      },
       "actions": {
         "manageIntegrations": "ຈັດການການເຊື່ອມຕໍ່",
         "connectSourceControl": "ເຊື່ອມຕໍ່ການຄວບຄຸມແຫຼ່ງຂໍ້ມູນ",
         "reviewSettings": "ກວດສອບການຕັ້ງຄ່າ",
         "enableCodeReviewer": "ເປີດໃຊ້ Code Reviewer",
+        "enableSecurityAgent": "ເປີດໃຊ້ງານການກວດສອບຄວາມປອດໄພ",
         "connectIntegration": "ເຊື່ອມຕໍ່ການເຊື່ອມໂຍງ",
         "startCloudAgent": "ເລີ່ມດ້ວຍ Cloud Agent",
-        "viewCloudAgent": "ເບິ່ງ Cloud Agent",
-        "enableSecurityAgent": "ເປີດໃຊ້ງານການກວດສອບຄວາມປອດໄພ"
+        "viewCloudAgent": "ເບິ່ງ Cloud Agent"
       }
     }
   },

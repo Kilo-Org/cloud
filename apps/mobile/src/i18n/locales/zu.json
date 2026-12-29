@@ -370,7 +370,9 @@
       "linkAnother": "Xhuma omunye umhlinzeki",
       "linkAnotherSubtitle": "Ivula ikhasi lama-akhawunti axhunyiwe ku-kilo.ai",
       "emptyTitle": "Azikho izindlela zokungena",
-      "emptyDescription": "Xhuma umhlinzeki ukuze ungene ngawo."
+      "emptyDescription": "Xhuma umhlinzeki ukuze ungene ngawo.",
+      "manageConnectedApps": "Phatha izinhlelo ezixhunyiwe",
+      "manageConnectedAppsSubtitle": "Hlola izinhlelo zezinkampani zangaphandle ezixhumiwe ku-akhawunti yakho"
     },
     "providerKeys": {
       "title": "Okhiye babahlinzeki",
@@ -2406,7 +2408,11 @@
       "manualOverrides": "Ukukhipha mathupha",
       "openSettingsToReview": "Vula Izilungiselelo ukuze ubuyekeze",
       "profileSelection": "Ukukhetha iphrofayela",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Amamodeli amahhala ayatholakala",
+      "eligibilityLimitedDescription": "Ibhalansi yakho ingu-{{balance}}. I-Cloud Agent idinga okungenani u-{{minimum}} ukuze isebenzise wonke amamodeli; amamodeli amahhala kanye namamodeli okuletha owakho ukhiye ahlala etholakala.",
+      "limitedAccessModelBlocked": "Imodeli ekhethiwe idinga amakhredithi. Khetha imodeli yamahhala noma ye-BYOK ukuze uqale.",
+      "limitedAccessPinnedModelBlocked": "Le agent isebenzisa imodeli ekhokhelwayo. Khetha imodeli yamahhala noma ye-BYOK noma enye i-agent ukuze uqale."
     },
     "environment": {
       "loadingEnvironments": "Kulayishwa izindawo zokusebenza",
@@ -2494,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Kubuyekezwe ifayela eli-{{displayCount}}.",
       "updatedFileCount": "Kubuyekezwe amafayela angu-{{displayCount}}.",
-      "updatedFileCount_other": "Kubuyekezwe amafayela angu-{{displayCount}}."
+      "updatedFileCount_other": "Kubuyekezwe amafayela angu-{{displayCount}}.",
+      "subtask": "Umsebenzi ongaphansi",
+      "subtaskPrompt": "Isikhuthazo: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Ithuluzi le-{{label}}, {{status}}",
@@ -2641,7 +2649,9 @@
         "header": "Isihloko",
         "question": "Umbuzo",
         "options": "Izinketho"
-      }
+      },
+      "fileDiagnostics": "Ukuxilonga amafayela",
+      "diagnosticError": "Iphutha"
     },
     "messageErrorBoundary": {
       "failedToRender": "Asikwazanga ukubonisa okuqukethwe."
@@ -5067,7 +5077,16 @@
     "topProjects": "Amaphrojekthi aphezulu",
     "topUsers": "Abasebenzisi abaphezulu",
     "unattributed": "Okungabelwe",
+    "activeUsers": "Abasebenzisi abakhuthele",
+    "activeBots": "Amabhothi akhuthele",
+    "activeBotsCount_one": "+ {{displayCount}} ibhothi",
+    "activeBotsCount_other": "+ {{displayCount}} amabhothi",
     "featureAdoption": {
+      "status": {
+        "used": "Kusetshenzisiwe",
+        "notEnabled": "Akunikwe amandla",
+        "notUsed": "Akusetshenziswanga"
+      },
       "title": "Ukwamukelwa kwezici",
       "subtitle": "Bona ukuthi yiziphi izici zenhlangano ezilungiselelwe noma ezike zasetshenziswa.",
       "adoptedLabel": "izici ezamukelwe",
@@ -5095,19 +5114,15 @@
           "description": "Qala iseshini ye-Agent yefu yomsebenzi wokuthuthukisa wenhlangano."
         }
       },
-      "status": {
-        "notEnabled": "Akunikwe amandla",
-        "notUsed": "Akusetshenziswanga"
-      },
       "actions": {
         "manageIntegrations": "Phatha izinhlelo ezixhunyiwe",
         "connectSourceControl": "Xhuma ukulawula umthombo",
         "reviewSettings": "Buyekeza izilungiselelo",
         "enableCodeReviewer": "Nika amandla isibuyekezi sekhodi",
+        "enableSecurityAgent": "Nika amandla ukubuyekezwa kwezokuphepha",
         "connectIntegration": "Xhuma uhlelo",
         "startCloudAgent": "Qala nge-Agent yefu",
-        "viewCloudAgent": "Buka i-Agent yefu",
-        "enableSecurityAgent": "Nika amandla ukubuyekezwa kwezokuphepha"
+        "viewCloudAgent": "Buka i-Agent yefu"
       }
     }
   },

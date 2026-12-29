@@ -35,27 +35,35 @@ import { ORGANIZATION_HUB_PATH } from '@/lib/organization-navigation';
 
 const EMPTY_CHILDREN: readonly UsageScopeOrganization[] = [];
 
+type FeatureAdoptionAccess = 'enterprise' | 'hidden' | 'unconfirmed';
+
+type MaybeInheritedParent = Readonly<{
+  inheritedChildren?: readonly { readonly organizationId: string }[] | null;
+}>;
+
+function isInheritedChild(parent: MaybeInheritedParent, organizationId: string): boolean {
+  return parent.inheritedChildren?.some(child => child.organizationId === organizationId) ?? false;
+}
+
 /**
- * Whether an organization scope belongs to the Enterprise plan. A direct
- * membership carries its own plan; an inherited child carries none, so it
- * inherits the Enterprise plan of the parent that lists it.
+ * Whether feature adoption applies to an organization scope. A direct
+ * membership carries its own plan, which is the plan the backend checks. An
+ * inherited child carries no plan in the organization list, so the client waits
+ * for the backend read rather than borrowing its parent's plan.
  */
-function isEnterpriseOrganization(
+function featureAdoptionAccess(
   organizationId: string,
   orgs: readonly OrgListEntry[] | undefined
-): boolean {
+): FeatureAdoptionAccess {
   if (orgs === undefined) {
-    return false;
+    return 'hidden';
   }
   const direct = orgs.find(entry => entry.organizationId === organizationId);
   if (direct !== undefined) {
-    return direct.plan === 'enterprise';
+    return direct.plan === 'enterprise' ? 'enterprise' : 'hidden';
   }
-  return orgs.some(
-    parent =>
-      parent.plan === 'enterprise' &&
-      parent.inheritedChildren.some(child => child.organizationId === organizationId)
-  );
+  const inherited = orgs.some(parent => isInheritedChild(parent, organizationId));
+  return inherited ? 'unconfirmed' : 'hidden';
 }
 
 type OrganizationUsageScreenProps = Readonly<{
@@ -141,6 +149,8 @@ export function OrganizationUsageScreen({
           value: option.value,
           label: optionLabel(option),
         }));
+  const adoptionAccess =
+    scope.kind === 'organization' ? featureAdoptionAccess(scope.organizationId, orgs) : 'hidden';
 
   return (
     <View className="flex-1 bg-background">
@@ -170,8 +180,11 @@ export function OrganizationUsageScreen({
             onChange={setSelection}
           />
         )}
-        {scope.kind === 'organization' && isEnterpriseOrganization(scope.organizationId, orgs) && (
-          <OrgFeatureAdoptionSection organizationId={scope.organizationId} />
+        {scope.kind === 'organization' && adoptionAccess !== 'hidden' && (
+          <OrgFeatureAdoptionSection
+            organizationId={scope.organizationId}
+            hideUntilEnterpriseConfirmed={adoptionAccess === 'unconfirmed'}
+          />
         )}
         <UsageContent
           scope={scope}

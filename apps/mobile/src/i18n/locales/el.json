@@ -370,7 +370,9 @@
       "linkAnother": "Σύνδεση άλλου παρόχου",
       "linkAnotherSubtitle": "Ανοίγει τη σελίδα συνδεδεμένων λογαριασμών στο kilo.ai",
       "emptyTitle": "Δεν υπάρχουν μέθοδοι σύνδεσης",
-      "emptyDescription": "Σύνδεσε έναν πάροχο για να συνδέεσαι μέσω αυτού."
+      "emptyDescription": "Σύνδεσε έναν πάροχο για να συνδέεσαι μέσω αυτού.",
+      "manageConnectedApps": "Διαχείριση συνδεδεμένων εφαρμογών",
+      "manageConnectedAppsSubtitle": "Έλεγχος εφαρμογών τρίτων που είναι συνδεδεμένες με τον λογαριασμό σου"
     },
     "providerKeys": {
       "title": "Κλειδιά παρόχων",
@@ -2406,7 +2408,11 @@
       "manualOverrides": "Χειροκίνητες παρακάμψεις",
       "openSettingsToReview": "Άνοιξε τις Ρυθμίσεις για έλεγχο",
       "profileSelection": "Επιλογή προφίλ",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Διαθέσιμα δωρεάν μοντέλα",
+      "eligibilityLimitedDescription": "Το υπόλοιπό σου είναι {{balance}}. Ο Cloud Agent χρειάζεται τουλάχιστον {{minimum}} για να χρησιμοποιεί όλα τα μοντέλα· τα δωρεάν μοντέλα και τα μοντέλα BYOK παραμένουν διαθέσιμα.",
+      "limitedAccessModelBlocked": "Το επιλεγμένο μοντέλο απαιτεί πιστώσεις. Επίλεξε ένα δωρεάν μοντέλο ή μοντέλο BYOK για να ξεκινήσεις.",
+      "limitedAccessPinnedModelBlocked": "Αυτός ο πράκτορας χρησιμοποιεί μοντέλο επί πληρωμή. Επίλεξε ένα δωρεάν μοντέλο ή μοντέλο BYOK ή άλλον πράκτορα για να ξεκινήσεις."
     },
     "environment": {
       "loadingEnvironments": "Φόρτωση περιβαλλόντων",
@@ -2494,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Ενημερώθηκε {{displayCount}} αρχείο.",
       "updatedFileCount": "Ενημερώθηκαν {{displayCount}} αρχεία.",
-      "updatedFileCount_other": "Ενημερώθηκαν {{displayCount}} αρχεία."
+      "updatedFileCount_other": "Ενημερώθηκαν {{displayCount}} αρχεία.",
+      "subtask": "Υποεργασία",
+      "subtaskPrompt": "Προτροπή: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Εργαλείο {{label}}, {{status}}",
@@ -2641,7 +2649,9 @@
         "header": "Επικεφαλίδα",
         "question": "Ερώτηση",
         "options": "Επιλογές"
-      }
+      },
+      "fileDiagnostics": "Διαγνωστικά αρχείου",
+      "diagnosticError": "Σφάλμα"
     },
     "messageErrorBoundary": {
       "failedToRender": "Δεν ήταν δυνατή η εμφάνιση του περιεχομένου."
@@ -5067,7 +5077,16 @@
     "topProjects": "Κορυφαία έργα",
     "topUsers": "Κορυφαίοι χρήστες",
     "unattributed": "Χωρίς απόδοση",
+    "activeUsers": "Ενεργοί χρήστες",
+    "activeBots": "Ενεργά μποτ",
+    "activeBotsCount_one": "+ {{displayCount}} μποτ",
+    "activeBotsCount_other": "+ {{displayCount}} μποτ",
     "featureAdoption": {
+      "status": {
+        "used": "Έχει χρησιμοποιηθεί",
+        "notEnabled": "Μη ενεργοποιημένο",
+        "notUsed": "Δεν χρησιμοποιείται"
+      },
       "title": "Υιοθέτηση λειτουργιών",
       "subtitle": "Δείτε ποιες λειτουργίες του οργανισμού έχουν ρυθμιστεί ή έχουν χρησιμοποιηθεί.",
       "adoptedLabel": "υιοθετημένες λειτουργίες",
@@ -5095,19 +5114,15 @@
           "description": "Ξεκινήστε μια συνεδρία Cloud Agent για εργασίες ανάπτυξης του οργανισμού."
         }
       },
-      "status": {
-        "notEnabled": "Μη ενεργοποιημένο",
-        "notUsed": "Δεν χρησιμοποιείται"
-      },
       "actions": {
         "manageIntegrations": "Διαχείριση ενσωματώσεων",
         "connectSourceControl": "Σύνδεση ελέγχου πηγαίου κώδικα",
         "reviewSettings": "Έλεγχος ρυθμίσεων",
         "enableCodeReviewer": "Ενεργοποίηση Code Reviewer",
+        "enableSecurityAgent": "Ενεργοποίηση ελέγχων ασφαλείας",
         "connectIntegration": "Σύνδεση ενσωμάτωσης",
         "startCloudAgent": "Έναρξη με Cloud Agent",
-        "viewCloudAgent": "Προβολή Cloud Agent",
-        "enableSecurityAgent": "Ενεργοποίηση ελέγχων ασφαλείας"
+        "viewCloudAgent": "Προβολή Cloud Agent"
       }
     }
   },

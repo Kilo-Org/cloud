@@ -371,7 +371,9 @@
       "linkAnother": "Saistīt citu nodrošinātāju",
       "linkAnotherSubtitle": "Atver saistīto kontu lapu vietnē kilo.ai",
       "emptyTitle": "Nav pierakstīšanās metožu",
-      "emptyDescription": "Saisti nodrošinātāju, lai pierakstītos ar to."
+      "emptyDescription": "Saisti nodrošinātāju, lai pierakstītos ar to.",
+      "manageConnectedApps": "Pārvaldīt savienotās lietotnes",
+      "manageConnectedAppsSubtitle": "Pārskatiet trešo pušu lietotnes, kas saistītas ar jūsu kontu"
     },
     "providerKeys": {
       "title": "Nodrošinātāju atslēgas",
@@ -2455,7 +2457,11 @@
       "manualOverrides": "Manuāla ignorēšana",
       "openSettingsToReview": "Lai pārskatītu, atveriet iestatījumus",
       "profileSelection": "Profila izvēle",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Pieejami bezmaksas modeļi",
+      "eligibilityLimitedDescription": "Tavs atlikums ir {{balance}}. Cloud Agent nepieciešams vismaz {{minimum}}, lai izmantotu visus modeļus; bezmaksas un BYOK modeļi joprojām ir pieejami.",
+      "limitedAccessModelBlocked": "Izvēlētajam modelim nepieciešami kredīti. Lai sāktu, izvēlies bezmaksas vai BYOK modeli.",
+      "limitedAccessPinnedModelBlocked": "Šis aģents izmanto maksas modeli. Lai sāktu, izvēlies bezmaksas vai BYOK modeli vai citu aģentu."
     },
     "environment": {
       "loadingEnvironments": "Ielādē vides",
@@ -2544,7 +2550,9 @@
       "updatedFileCount_one": "Atjaunināts {{displayCount}} fails.",
       "updatedFileCount": "Atjaunināti {{displayCount}} faili.",
       "updatedFileCount_other": "Atjaunināti {{displayCount}} faili.",
-      "updatedFileCount_zero": "Atjaunināts {{displayCount}} failu."
+      "updatedFileCount_zero": "Atjaunināts {{displayCount}} failu.",
+      "subtask": "Apakšuzdevums",
+      "subtaskPrompt": "Uzvedne: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Rīks {{label}}, {{status}}",
@@ -2694,7 +2702,9 @@
         "header": "Virsraksts",
         "question": "Jautājums",
         "options": "Iespējas"
-      }
+      },
+      "fileDiagnostics": "Faila diagnostika",
+      "diagnosticError": "Kļūda"
     },
     "messageErrorBoundary": {
       "failedToRender": "Neizdevās attēlot saturu."
@@ -5161,7 +5171,17 @@
     "topProjects": "Populārākie projekti",
     "topUsers": "Populārākie lietotāji",
     "unattributed": "Nav attiecināts",
+    "activeUsers": "Aktīvie lietotāji",
+    "activeBots": "Aktīvie boti",
+    "activeBotsCount_zero": "+ {{displayCount}} botu",
+    "activeBotsCount_one": "+ {{displayCount}} bots",
+    "activeBotsCount_other": "+ {{displayCount}} boti",
     "featureAdoption": {
+      "status": {
+        "used": "Ir izmantota",
+        "notEnabled": "Nav iespējots",
+        "notUsed": "Nav izmantots"
+      },
       "title": "Funkciju ieviešana",
       "subtitle": "Skatiet, kuras organizācijas funkcijas ir konfigurētas vai ir izmantotas.",
       "adoptedLabel": "ieviestas funkcijas",
@@ -5189,19 +5209,15 @@
           "description": "Sāciet mākoņa aģenta sesiju organizācijas izstrādes darbam."
         }
       },
-      "status": {
-        "notEnabled": "Nav iespējots",
-        "notUsed": "Nav izmantots"
-      },
       "actions": {
         "manageIntegrations": "Pārvaldīt integrācijas",
         "connectSourceControl": "Savienot versiju kontroli",
         "reviewSettings": "Pārskatīt iestatījumus",
         "enableCodeReviewer": "Iespējot koda recenzentu",
+        "enableSecurityAgent": "Iespējot drošības pārskatīšanu",
         "connectIntegration": "Savienot integrāciju",
         "startCloudAgent": "Sākt ar mākoņa aģentu",
-        "viewCloudAgent": "Skatīt mākoņa aģentu",
-        "enableSecurityAgent": "Iespējot drošības pārskatīšanu"
+        "viewCloudAgent": "Skatīt mākoņa aģentu"
       }
     }
   },

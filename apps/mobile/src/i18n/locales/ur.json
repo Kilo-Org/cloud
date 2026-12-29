@@ -370,7 +370,9 @@
       "linkAnother": "کوئی اور فراہم کنندہ منسلک کریں",
       "linkAnotherSubtitle": "kilo.ai پر منسلک اکاؤنٹس کا صفحہ کھولتا ہے",
       "emptyTitle": "سائن ان کا کوئی طریقہ نہیں",
-      "emptyDescription": "کسی فراہم کنندہ کے ذریعے سائن ان کرنے کے لیے اسے منسلک کریں۔"
+      "emptyDescription": "کسی فراہم کنندہ کے ذریعے سائن ان کرنے کے لیے اسے منسلک کریں۔",
+      "manageConnectedApps": "منسلک ایپس کا انتظام کریں",
+      "manageConnectedAppsSubtitle": "اپنے اکاؤنٹ سے منسلک فریقِ ثالث ایپس کا جائزہ لیں"
     },
     "providerKeys": {
       "title": "فراہم کنندہ کی کلیدیں",
@@ -2406,7 +2408,11 @@
       "manualOverrides": "دستی اوور رائیڈز",
       "openSettingsToReview": "جائزہ لینے کے لیے ترتیبات کھولیں۔",
       "profileSelection": "پروفائل کا انتخاب",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "مفت ماڈلز دستیاب ہیں",
+      "eligibilityLimitedDescription": "آپ کا بیلنس {{balance}} ہے۔ تمام ماڈلز استعمال کرنے کے لیے Cloud Agent کو کم از کم {{minimum}} درکار ہے؛ مفت اور اپنی کلید لانے والے ماڈلز دستیاب رہیں گے۔",
+      "limitedAccessModelBlocked": "منتخب کردہ ماڈل کو کریڈٹس درکار ہیں۔ شروع کرنے کے لیے مفت یا BYOK ماڈل منتخب کریں۔",
+      "limitedAccessPinnedModelBlocked": "یہ ایجنٹ ایک بامعاوضہ ماڈل استعمال کرتا ہے۔ شروع کرنے کے لیے مفت یا BYOK ماڈل یا کوئی دوسرا ایجنٹ منتخب کریں۔"
     },
     "environment": {
       "loadingEnvironments": "ماحول لوڈ ہو رہے ہیں",
@@ -2494,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} فائل اپ ڈیٹ ہو گئی ہے۔",
       "updatedFileCount": "{{displayCount}} فائلیں اپ ڈیٹ ہو گئیں۔",
-      "updatedFileCount_other": "{{displayCount}} فائلیں اپ ڈیٹ ہو گئیں۔"
+      "updatedFileCount_other": "{{displayCount}} فائلیں اپ ڈیٹ ہو گئیں۔",
+      "subtask": "ذیلی کام",
+      "subtaskPrompt": "پرامپٹ: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} ٹول، {{status}}",
@@ -2641,7 +2649,9 @@
         "header": "سرخی",
         "question": "سوال",
         "options": "اختیارات"
-      }
+      },
+      "fileDiagnostics": "فائل کی تشخیص",
+      "diagnosticError": "خرابی"
     },
     "messageErrorBoundary": {
       "failedToRender": "مواد دکھایا نہیں جا سکا۔"
@@ -5067,7 +5077,16 @@
     "topProjects": "سرفہرست پروجیکٹس",
     "topUsers": "سرفہرست صارفین",
     "unattributed": "غیر منسوب",
+    "activeUsers": "فعال صارفین",
+    "activeBots": "فعال بوٹس",
+    "activeBotsCount_one": "+ {{displayCount}} بوٹ",
+    "activeBotsCount_other": "+ {{displayCount}} بوٹس",
     "featureAdoption": {
+      "status": {
+        "used": "استعمال ہو چکا ہے",
+        "notEnabled": "فعال نہیں",
+        "notUsed": "استعمال نہیں ہوا"
+      },
       "title": "فیچر اپنانے کا عمل",
       "subtitle": "دیکھیں کون سے تنظیمی فیچرز کنفیگر کیے گئے ہیں یا استعمال ہوئے ہیں۔",
       "adoptedLabel": "فیچرز اپنائے گئے",
@@ -5095,19 +5114,15 @@
           "description": "تنظیم کے ڈویلپمنٹ کام کے لیے کلاؤڈ ایجنٹ سیشن شروع کریں۔"
         }
       },
-      "status": {
-        "notEnabled": "فعال نہیں",
-        "notUsed": "استعمال نہیں ہوا"
-      },
       "actions": {
         "manageIntegrations": "انٹیگریشنز کا انتظام کریں",
         "connectSourceControl": "سورس کنٹرول کنیکٹ کریں",
         "reviewSettings": "سیٹنگز کا جائزہ لیں",
         "enableCodeReviewer": "کوڈ ریویور فعال کریں",
+        "enableSecurityAgent": "سیکیورٹی جائزے فعال کریں",
         "connectIntegration": "ایک انٹیگریشن کنیکٹ کریں",
         "startCloudAgent": "کلاؤڈ ایجنٹ کے ساتھ شروع کریں",
-        "viewCloudAgent": "کلاؤڈ ایجنٹ دیکھیں",
-        "enableSecurityAgent": "سیکیورٹی جائزے فعال کریں"
+        "viewCloudAgent": "کلاؤڈ ایجنٹ دیکھیں"
       }
     }
   },

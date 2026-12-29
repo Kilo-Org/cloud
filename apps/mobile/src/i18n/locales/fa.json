@@ -370,7 +370,9 @@
       "linkAnother": "اتصال ارائه‌دهنده‌ای دیگر",
       "linkAnotherSubtitle": "صفحه حساب‌های متصل را در kilo.ai باز می‌کند",
       "emptyTitle": "روش ورودی وجود ندارد",
-      "emptyDescription": "یک ارائه‌دهنده را متصل کنید تا با آن وارد شوید."
+      "emptyDescription": "یک ارائه‌دهنده را متصل کنید تا با آن وارد شوید.",
+      "manageConnectedApps": "مدیریت برنامه‌های متصل",
+      "manageConnectedAppsSubtitle": "بررسی برنامه‌های شخص ثالث متصل به حساب شما"
     },
     "providerKeys": {
       "title": "کلیدهای ارائه‌دهنده",
@@ -2406,7 +2408,11 @@
       "manualOverrides": "بازنویسی‌های دستی",
       "openSettingsToReview": "برای بازبینی تنظیمات را باز کنید",
       "profileSelection": "انتخاب نمایه",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "مدل‌های رایگان در دسترس‌اند",
+      "eligibilityLimitedDescription": "موجودی شما {{balance}} است. Cloud Agent برای استفاده از همه مدل‌ها حداقل به {{minimum}} نیاز دارد؛ مدل‌های رایگان و BYOK همچنان در دسترس می‌مانند.",
+      "limitedAccessModelBlocked": "مدل انتخاب‌شده به اعتبار نیاز دارد. برای شروع، یک مدل رایگان یا BYOK انتخاب کنید.",
+      "limitedAccessPinnedModelBlocked": "این عامل از یک مدل پولی استفاده می‌کند. برای شروع، یک مدل رایگان یا BYOK یا عامل دیگری انتخاب کنید."
     },
     "environment": {
       "loadingEnvironments": "در حال بارگذاری محیط‌ها",
@@ -2494,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} فایل به‌روزرسانی شد.",
       "updatedFileCount": "{{displayCount}} فایل به‌روزرسانی شد.",
-      "updatedFileCount_other": "{{displayCount}} فایل به‌روزرسانی شد."
+      "updatedFileCount_other": "{{displayCount}} فایل به‌روزرسانی شد.",
+      "subtask": "زیرکار",
+      "subtaskPrompt": "پرامپت: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "ابزار {{label}}، {{status}}",
@@ -2641,7 +2649,9 @@
         "header": "عنوان",
         "question": "پرسش",
         "options": "گزینه‌ها"
-      }
+      },
+      "fileDiagnostics": "تشخیص‌های فایل",
+      "diagnosticError": "خطا"
     },
     "messageErrorBoundary": {
       "failedToRender": "نمایش محتوا ممکن نشد."
@@ -5067,7 +5077,16 @@
     "topProjects": "پروژه‌های پرکاربرد",
     "topUsers": "کاربران پرکاربرد",
     "unattributed": "تخصیص‌نیافته",
+    "activeUsers": "کاربران فعال",
+    "activeBots": "ربات‌های فعال",
+    "activeBotsCount_one": "+ {{displayCount}} ربات",
+    "activeBotsCount_other": "+ {{displayCount}} ربات",
     "featureAdoption": {
+      "status": {
+        "used": "استفاده شده است",
+        "notEnabled": "فعال نشده",
+        "notUsed": "استفاده نشده"
+      },
       "title": "پذیرش قابلیت‌ها",
       "subtitle": "ببینید کدام قابلیت‌های سازمان پیکربندی شده‌اند یا استفاده شده‌اند.",
       "adoptedLabel": "قابلیت‌های پذیرفته‌شده",
@@ -5095,19 +5114,15 @@
           "description": "یک نشست Cloud Agent برای کارهای توسعه سازمان شروع کنید."
         }
       },
-      "status": {
-        "notEnabled": "فعال نشده",
-        "notUsed": "استفاده نشده"
-      },
       "actions": {
         "manageIntegrations": "مدیریت یکپارچه‌سازی‌ها",
         "connectSourceControl": "اتصال کنترل منبع",
         "reviewSettings": "بازبینی تنظیمات",
         "enableCodeReviewer": "فعال‌سازی Code Reviewer",
+        "enableSecurityAgent": "فعال‌سازی بازبینی‌های امنیتی",
         "connectIntegration": "اتصال یکپارچه‌سازی",
         "startCloudAgent": "شروع با Cloud Agent",
-        "viewCloudAgent": "مشاهده Cloud Agent",
-        "enableSecurityAgent": "فعال‌سازی بازبینی‌های امنیتی"
+        "viewCloudAgent": "مشاهده Cloud Agent"
       }
     }
   },

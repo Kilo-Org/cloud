@@ -372,7 +372,9 @@
       "linkAnother": "Susieti kitą teikėją",
       "linkAnotherSubtitle": "Atidaro susietų paskyrų puslapį svetainėje kilo.ai",
       "emptyTitle": "Prisijungimo būdų nėra",
-      "emptyDescription": "Susiekite teikėją, kad galėtumėte prisijungti per jį."
+      "emptyDescription": "Susiekite teikėją, kad galėtumėte prisijungti per jį.",
+      "manageConnectedApps": "Tvarkyti susietas programėles",
+      "manageConnectedAppsSubtitle": "Peržiūrėkite su paskyra susietas trečiųjų šalių programėles"
     },
     "providerKeys": {
       "title": "Teikėjų raktai",
@@ -2504,7 +2506,11 @@
       "manualOverrides": "Rankiniai nepaisymai",
       "openSettingsToReview": "Norėdami peržiūrėti, atidarykite nustatymus",
       "profileSelection": "Profilio pasirinkimas",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Prieinami nemokami modeliai",
+      "eligibilityLimitedDescription": "Jūsų balansas yra {{balance}}. „Cloud Agent“ reikia bent {{minimum}}, kad būtų galima naudoti visus modelius; nemokami ir BYOK modeliai lieka prieinami.",
+      "limitedAccessModelBlocked": "Pasirinktam modeliui reikia kreditų. Norėdami pradėti, pasirinkite nemokamą arba BYOK modelį.",
+      "limitedAccessPinnedModelBlocked": "Šis agentas naudoja mokamą modelį. Norėdami pradėti, pasirinkite nemokamą arba BYOK modelį ar kitą agentą."
     },
     "environment": {
       "loadingEnvironments": "Įkeliamos aplinkos",
@@ -2594,7 +2600,9 @@
       "updatedFileCount": "Atnaujinta {{displayCount}} failų",
       "updatedFileCount_other": "Atnaujinta {{displayCount}} failų",
       "updatedFileCount_few": "Atnaujinti {{displayCount}} failai",
-      "updatedFileCount_many": "Atnaujinta {{displayCount}} failo"
+      "updatedFileCount_many": "Atnaujinta {{displayCount}} failo",
+      "subtask": "Subužduotis",
+      "subtaskPrompt": "Užklausa: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Įrankis „{{label}}“, {{status}}",
@@ -2747,7 +2755,9 @@
         "header": "Antraštė",
         "question": "Klausimas",
         "options": "Parinktys"
-      }
+      },
+      "fileDiagnostics": "Failo diagnostika",
+      "diagnosticError": "Klaida"
     },
     "messageErrorBoundary": {
       "failedToRender": "Nepavyko parodyti turinio"
@@ -5255,7 +5265,18 @@
     "topProjects": "Populiariausi projektai",
     "topUsers": "Aktyviausi naudotojai",
     "unattributed": "Nepriskirta",
+    "activeUsers": "Aktyvūs vartotojai",
+    "activeBots": "Aktyvūs botai",
+    "activeBotsCount_one": "+ {{displayCount}} botas",
+    "activeBotsCount_few": "+ {{displayCount}} botai",
+    "activeBotsCount_many": "+ {{displayCount}} botų",
+    "activeBotsCount_other": "+ {{displayCount}} botų",
     "featureAdoption": {
+      "status": {
+        "used": "Naudota",
+        "notEnabled": "Neįjungta",
+        "notUsed": "Nenaudojama"
+      },
       "title": "Funkcijų įsisavinimas",
       "subtitle": "Peržiūrėkite, kurios organizacijos funkcijos yra sukonfigūruotos arba buvo naudojamos.",
       "adoptedLabel": "įsisavintos funkcijos",
@@ -5283,19 +5304,15 @@
           "description": "Pradėkite Cloud Agent sesiją organizacijos kūrimo darbams."
         }
       },
-      "status": {
-        "notEnabled": "Neįjungta",
-        "notUsed": "Nenaudojama"
-      },
       "actions": {
         "manageIntegrations": "Tvarkyti integracijas",
         "connectSourceControl": "Prijungti šaltinio valdymą",
         "reviewSettings": "Peržiūrėti nustatymus",
         "enableCodeReviewer": "Įjungti kodo peržiūrą",
+        "enableSecurityAgent": "Įgalinti saugos peržiūras",
         "connectIntegration": "Prijungti integraciją",
         "startCloudAgent": "Pradėti naudojant Cloud Agent",
-        "viewCloudAgent": "Peržiūrėti Cloud Agent",
-        "enableSecurityAgent": "Įgalinti saugos peržiūras"
+        "viewCloudAgent": "Peržiūrėti Cloud Agent"
       }
     }
   },

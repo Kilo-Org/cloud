@@ -372,7 +372,9 @@
       "linkAnother": "Propojit dalšího poskytovatele",
       "linkAnotherSubtitle": "Otevře stránku propojených účtů na kilo.ai",
       "emptyTitle": "Žádné způsoby přihlášení",
-      "emptyDescription": "Propojte poskytovatele, abyste se přes něj mohli přihlašovat."
+      "emptyDescription": "Propojte poskytovatele, abyste se přes něj mohli přihlašovat.",
+      "manageConnectedApps": "Spravovat propojené aplikace",
+      "manageConnectedAppsSubtitle": "Zkontrolovat aplikace třetích stran propojené s vaším účtem"
     },
     "providerKeys": {
       "title": "Klíče poskytovatelů",
@@ -2504,7 +2506,11 @@
       "manualOverrides": "Ruční přepsání",
       "openSettingsToReview": "Pro kontrolu otevřete Nastavení",
       "profileSelection": "Výběr profilu",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "K dispozici jsou bezplatné modely",
+      "eligibilityLimitedDescription": "Váš zůstatek je {{balance}}. Cloud Agent vyžaduje minimálně {{minimum}} k používání všech modelů; modely zdarma a modely BYOK zůstávají dostupné.",
+      "limitedAccessModelBlocked": "Vybraný model vyžaduje kredity. Pro spuštění vyberte model zdarma nebo BYOK.",
+      "limitedAccessPinnedModelBlocked": "Tento agent používá placený model. Pro spuštění vyberte model zdarma nebo BYOK, případně jiného agenta."
     },
     "environment": {
       "loadingEnvironments": "Načítání prostředí",
@@ -2594,7 +2600,9 @@
       "updatedFileCount": "Bylo aktualizováno {{displayCount}} souborů.",
       "updatedFileCount_other": "Bylo aktualizováno {{displayCount}} souborů.",
       "updatedFileCount_few": "Byly aktualizovány {{displayCount}} soubory.",
-      "updatedFileCount_many": "Bylo aktualizováno {{displayCount}} souboru."
+      "updatedFileCount_many": "Bylo aktualizováno {{displayCount}} souboru.",
+      "subtask": "Podúkol",
+      "subtaskPrompt": "Zadání: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Nástroj {{label}}, {{status}}",
@@ -2747,7 +2755,9 @@
         "header": "Nadpis",
         "question": "Otázka",
         "options": "Možnosti"
-      }
+      },
+      "fileDiagnostics": "Diagnostika souboru",
+      "diagnosticError": "Chyba"
     },
     "messageErrorBoundary": {
       "failedToRender": "Obsah se nepodařilo zobrazit."
@@ -5255,7 +5265,18 @@
     "topProjects": "Nejpoužívanější projekty",
     "topUsers": "Nejpoužívanější uživatelé",
     "unattributed": "Nepřiřazeno",
+    "activeUsers": "Aktivní uživatelé",
+    "activeBots": "Aktivní boti",
+    "activeBotsCount_one": "+ {{displayCount}} robot",
+    "activeBotsCount_few": "+ {{displayCount}} boti",
+    "activeBotsCount_many": "+ {{displayCount}} bota",
+    "activeBotsCount_other": "+ {{displayCount}} botů",
     "featureAdoption": {
+      "status": {
+        "used": "Použito",
+        "notEnabled": "Není zapnuto",
+        "notUsed": "Není používáno"
+      },
       "title": "Přijetí funkcí",
       "subtitle": "Zobrazte, které funkce organizace jsou nakonfigurovány nebo byly použity.",
       "adoptedLabel": "přijatých funkcí",
@@ -5283,19 +5304,15 @@
           "description": "Spusťte relaci Cloud Agent pro vývojovou práci organizace."
         }
       },
-      "status": {
-        "notEnabled": "Není zapnuto",
-        "notUsed": "Není používáno"
-      },
       "actions": {
         "manageIntegrations": "Spravovat integrace",
         "connectSourceControl": "Připojit správu zdrojového kódu",
         "reviewSettings": "Zkontrolovat nastavení",
         "enableCodeReviewer": "Zapnout Code Reviewer",
+        "enableSecurityAgent": "Povolit bezpečnostní kontroly",
         "connectIntegration": "Připojit integraci",
         "startCloudAgent": "Začít s Cloud Agent",
-        "viewCloudAgent": "Zobrazit Cloud Agent",
-        "enableSecurityAgent": "Povolit bezpečnostní kontroly"
+        "viewCloudAgent": "Zobrazit Cloud Agent"
       }
     }
   },

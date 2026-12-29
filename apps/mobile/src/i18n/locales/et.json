@@ -370,7 +370,9 @@
       "linkAnother": "Seo veel üks teenusepakkuja",
       "linkAnotherSubtitle": "Avab kilo.ai-s ühendatud kontode lehe",
       "emptyTitle": "Sisselogimisviise pole",
-      "emptyDescription": "Seo teenusepakkuja, et sellega sisse logida."
+      "emptyDescription": "Seo teenusepakkuja, et sellega sisse logida.",
+      "manageConnectedApps": "Halda seotud rakendusi",
+      "manageConnectedAppsSubtitle": "Vaata üle sinu kontoga seotud kolmandate osapoolte rakendused"
     },
     "providerKeys": {
       "title": "Teenusepakkuja võtmed",
@@ -2406,7 +2408,11 @@
       "manualOverrides": "Käsitsi alistamised",
       "openSettingsToReview": "Ava ülevaatamiseks Seaded",
       "profileSelection": "Profiili valik",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Tasuta mudelid saadaval",
+      "eligibilityLimitedDescription": "Sinu saldo on {{balance}}. Cloud Agent vajab kõigi mudelite kasutamiseks vähemalt {{minimum}}; tasuta ja oma võtmega mudelid jäävad saadaval.",
+      "limitedAccessModelBlocked": "Valitud mudel vajab krediiti. Alustamiseks vali tasuta või BYOK-mudel.",
+      "limitedAccessPinnedModelBlocked": "See agent kasutab tasulist mudelit. Alustamiseks vali tasuta või BYOK-mudel või mõni teine agent."
     },
     "environment": {
       "loadingEnvironments": "Keskkondade laadimine",
@@ -2494,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Uuendati {{displayCount}} fail.",
       "updatedFileCount": "Uuendati {{displayCount}} faili.",
-      "updatedFileCount_other": "Uuendati {{displayCount}} faili."
+      "updatedFileCount_other": "Uuendati {{displayCount}} faili.",
+      "subtask": "Alamülesanne",
+      "subtaskPrompt": "Viip: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Tööriist {{label}}, {{status}}",
@@ -2641,7 +2649,9 @@
         "header": "Pealkiri",
         "question": "Küsimus",
         "options": "Valikud"
-      }
+      },
+      "fileDiagnostics": "Faili diagnostika",
+      "diagnosticError": "Viga"
     },
     "messageErrorBoundary": {
       "failedToRender": "Sisu kuvamine ebaõnnestus."
@@ -5067,7 +5077,16 @@
     "topProjects": "Enimkasutatud projektid",
     "topUsers": "Enimkasutatud kasutajad",
     "unattributed": "Omistamata",
+    "activeUsers": "Aktiivsed kasutajad",
+    "activeBots": "Aktiivsed robotid",
+    "activeBotsCount_one": "+ {{displayCount}} robot",
+    "activeBotsCount_other": "+ {{displayCount}} robotit",
     "featureAdoption": {
+      "status": {
+        "used": "On kasutatud",
+        "notEnabled": "Pole lubatud",
+        "notUsed": "Pole kasutatud"
+      },
       "title": "Funktsioonide kasutuselevõtt",
       "subtitle": "Vaata, millised organisatsiooni funktsioonid on seadistatud või kasutusel olnud.",
       "adoptedLabel": "kasutusele võetud funktsioonid",
@@ -5095,19 +5114,15 @@
           "description": "Alusta pilveagendi sessiooni organisatsiooni arendustöö jaoks."
         }
       },
-      "status": {
-        "notEnabled": "Pole lubatud",
-        "notUsed": "Pole kasutatud"
-      },
       "actions": {
         "manageIntegrations": "Halda integratsioone",
         "connectSourceControl": "Ühenda lähtekoodihaldus",
         "reviewSettings": "Vaata seaded üle",
         "enableCodeReviewer": "Luba koodiülevaataja",
+        "enableSecurityAgent": "Luba turvaülevaated",
         "connectIntegration": "Ühenda integratsioon",
         "startCloudAgent": "Alusta pilveagendiga",
-        "viewCloudAgent": "Vaata pilveagenti",
-        "enableSecurityAgent": "Luba turvaülevaated"
+        "viewCloudAgent": "Vaata pilveagenti"
       }
     }
   },

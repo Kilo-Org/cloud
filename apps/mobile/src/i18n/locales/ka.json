@@ -370,7 +370,9 @@
       "linkAnother": "სხვა პროვაიდერის დაკავშირება",
       "linkAnotherSubtitle": "გაიხსნება დაკავშირებული ანგარიშების გვერდი kilo.ai-ზე",
       "emptyTitle": "შესვლის მეთოდები არ არის",
-      "emptyDescription": "დააკავშირეთ პროვაიდერი, რომ მისით შეხვიდეთ."
+      "emptyDescription": "დააკავშირეთ პროვაიდერი, რომ მისით შეხვიდეთ.",
+      "manageConnectedApps": "დაკავშირებული აპების მართვა",
+      "manageConnectedAppsSubtitle": "გადახედეთ თქვენს ანგარიშზე დაკავშირებულ მესამე მხარის აპებს"
     },
     "providerKeys": {
       "title": "პროვაიდერის გასაღებები",
@@ -2406,7 +2408,11 @@
       "manualOverrides": "მექანიკური უგულებელყოფა",
       "openSettingsToReview": "გადასახედად გახსენით პარამეტრები",
       "profileSelection": "პროფილის შერჩევა",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "უფასო მოდელები ხელმისაწვდომია",
+      "eligibilityLimitedDescription": "თქვენი ბალანსია {{balance}}. ყველა მოდელის გამოსაყენებლად Cloud Agent-ს მინიმუმ {{minimum}} სჭირდება; უფასო და საკუთარი გასაღების მქონე მოდელები ხელმისაწვდომი რჩება.",
+      "limitedAccessModelBlocked": "არჩეულ მოდელს კრედიტები სჭირდება. დასაწყებად აირჩიეთ უფასო ან BYOK მოდელი.",
+      "limitedAccessPinnedModelBlocked": "ეს აგენტი ფასიან მოდელს იყენებს. დასაწყებად აირჩიეთ უფასო ან BYOK მოდელი, ან სხვა აგენტი."
     },
     "environment": {
       "loadingEnvironments": "გარემოები იტვირთება",
@@ -2494,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "განახლდა {{displayCount}} ფაილი.",
       "updatedFileCount": "განახლდა {{displayCount}} ფაილი.",
-      "updatedFileCount_other": "განახლდა {{displayCount}} ფაილი."
+      "updatedFileCount_other": "განახლდა {{displayCount}} ფაილი.",
+      "subtask": "ქვედავალება",
+      "subtaskPrompt": "მითითება: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "ინსტრუმენტი {{label}}, {{status}}",
@@ -2641,7 +2649,9 @@
         "header": "სათაური",
         "question": "კითხვა",
         "options": "ვარიანტები"
-      }
+      },
+      "fileDiagnostics": "ფაილის დიაგნოსტიკა",
+      "diagnosticError": "შეცდომა"
     },
     "messageErrorBoundary": {
       "failedToRender": "შიგთავსის ჩვენება ვერ მოხერხდა."
@@ -5067,7 +5077,16 @@
     "topProjects": "ტოპ პროექტები",
     "topUsers": "ტოპ მომხმარებლები",
     "unattributed": "მიუკუთვნებელი",
+    "activeUsers": "აქტიური მომხმარებლები",
+    "activeBots": "აქტიური ბოტები",
+    "activeBotsCount_one": "+ {{displayCount}} ბოტი",
+    "activeBotsCount_other": "+ {{displayCount}} ბოტი",
     "featureAdoption": {
+      "status": {
+        "used": "გამოყენებულია",
+        "notEnabled": "არ არის ჩართული",
+        "notUsed": "არ გამოიყენება"
+      },
       "title": "ფუნქციების დანერგვა",
       "subtitle": "ნახეთ, რომელი ორგანიზაციის ფუნქციებია კონფიგურირებული ან გამოყენებული.",
       "adoptedLabel": "დანერგილი ფუნქციები",
@@ -5095,19 +5114,15 @@
           "description": "დაიწყეთ Cloud Agent-ის სესია ორგანიზაციის დეველოპმენტის სამუშაოსთვის."
         }
       },
-      "status": {
-        "notEnabled": "არ არის ჩართული",
-        "notUsed": "არ გამოიყენება"
-      },
       "actions": {
         "manageIntegrations": "ინტეგრაციების მართვა",
         "connectSourceControl": "წყაროს კონტროლის დაკავშირება",
         "reviewSettings": "პარამეტრების გადახედვა",
         "enableCodeReviewer": "Code Reviewer-ის ჩართვა",
+        "enableSecurityAgent": "უსაფრთხოების მიმოხილვების ჩართვა",
         "connectIntegration": "ინტეგრაციის დაკავშირება",
         "startCloudAgent": "Cloud Agent-ით დაწყება",
-        "viewCloudAgent": "Cloud Agent-ის ნახვა",
-        "enableSecurityAgent": "უსაფრთხოების მიმოხილვების ჩართვა"
+        "viewCloudAgent": "Cloud Agent-ის ნახვა"
       }
     }
   },

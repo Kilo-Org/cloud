@@ -372,7 +372,9 @@
       "linkAnother": "Poveži drugega ponudnika",
       "linkAnotherSubtitle": "Odpre stran povezanih računov na kilo.ai",
       "emptyTitle": "Ni načinov prijave",
-      "emptyDescription": "Poveži ponudnika, da se lahko prijaviš z njim."
+      "emptyDescription": "Poveži ponudnika, da se lahko prijaviš z njim.",
+      "manageConnectedApps": "Upravljaj povezane aplikacije",
+      "manageConnectedAppsSubtitle": "Preglej aplikacije tretjih oseb, povezane s tvojim računom"
     },
     "providerKeys": {
       "title": "Ključi ponudnikov",
@@ -2504,7 +2506,11 @@
       "manualOverrides": "Ročne preglasitve",
       "openSettingsToReview": "Odprite nastavitve za pregled",
       "profileSelection": "Izbira profila",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Brezplačni modeli so na voljo",
+      "eligibilityLimitedDescription": "Tvoje stanje je {{balance}}. Cloud Agent potrebuje najmanj {{minimum}} za uporabo vseh modelov; brezplačni modeli in modeli z lastnim ključem ostanejo na voljo.",
+      "limitedAccessModelBlocked": "Izbrani model potrebuje kredite. Za začetek izberi brezplačen model ali model z lastnim ključem.",
+      "limitedAccessPinnedModelBlocked": "Ta agent uporablja plačljiv model. Za začetek izberi brezplačen model, model z lastnim ključem ali drugega agenta."
     },
     "environment": {
       "loadingEnvironments": "Nalaganje okolij",
@@ -2594,7 +2600,9 @@
       "updatedFileCount": "Posodobljenih je {{displayCount}} datotek.",
       "updatedFileCount_other": "Posodobljenih je {{displayCount}} datotek.",
       "updatedFileCount_two": "Posodobljeni sta {{displayCount}} datoteki.",
-      "updatedFileCount_few": "Posodobljene so {{displayCount}} datoteke."
+      "updatedFileCount_few": "Posodobljene so {{displayCount}} datoteke.",
+      "subtask": "Podnaloga",
+      "subtaskPrompt": "Poziv: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Orodje {{label}}, {{status}}",
@@ -2747,7 +2755,9 @@
         "header": "Naslov",
         "question": "Vprašanje",
         "options": "Možnosti"
-      }
+      },
+      "fileDiagnostics": "Diagnostika datotek",
+      "diagnosticError": "Napaka"
     },
     "messageErrorBoundary": {
       "failedToRender": "Vsebine ni bilo mogoče prikazati."
@@ -5255,7 +5265,18 @@
     "topProjects": "Najpogostejši projekti",
     "topUsers": "Najpogostejši uporabniki",
     "unattributed": "Nedodeljeno",
+    "activeUsers": "Aktivni uporabniki",
+    "activeBots": "Aktivni roboti",
+    "activeBotsCount_one": "+ {{displayCount}} robot",
+    "activeBotsCount_two": "+ {{displayCount}} robota",
+    "activeBotsCount_few": "+ {{displayCount}} roboti",
+    "activeBotsCount_other": "+ {{displayCount}} robotov",
     "featureAdoption": {
+      "status": {
+        "used": "Uporabljeno",
+        "notEnabled": "Ni omogočeno",
+        "notUsed": "Ni uporabljeno"
+      },
       "title": "Sprejetost funkcij",
       "subtitle": "Oglejte si, katere funkcije organizacije so konfigurirane ali so bile uporabljene.",
       "adoptedLabel": "sprejetih funkcij",
@@ -5283,19 +5304,15 @@
           "description": "Zaženite sejo Cloud Agent za razvojno delo organizacije."
         }
       },
-      "status": {
-        "notEnabled": "Ni omogočeno",
-        "notUsed": "Ni uporabljeno"
-      },
       "actions": {
         "manageIntegrations": "Upravljajte integracije",
         "connectSourceControl": "Povežite nadzor vira",
         "reviewSettings": "Preglejte nastavitve",
         "enableCodeReviewer": "Omogočite Ocenjevalca kode",
+        "enableSecurityAgent": "Omogoči varnostne preglede",
         "connectIntegration": "Povežite integracijo",
         "startCloudAgent": "Začnite s Cloud Agent",
-        "viewCloudAgent": "Ogled Cloud Agent",
-        "enableSecurityAgent": "Omogoči varnostne preglede"
+        "viewCloudAgent": "Ogled Cloud Agent"
       }
     }
   },

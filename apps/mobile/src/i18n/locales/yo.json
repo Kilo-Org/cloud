@@ -369,7 +369,9 @@
       "linkAnother": "So olùpèsè mìíràn pọ̀",
       "linkAnotherSubtitle": "Ó ń ṣí ojú-ìwé àwọn àkọọ́lẹ̀ tí a sopọ̀ lórí kilo.ai",
       "emptyTitle": "Kò sí ọ̀nà ìwọlé",
-      "emptyDescription": "So olùpèsè kan pọ̀ láti wọlé pẹ̀lú rẹ̀."
+      "emptyDescription": "So olùpèsè kan pọ̀ láti wọlé pẹ̀lú rẹ̀.",
+      "manageConnectedApps": "Ṣàkóso àwọn ohun èlò tí a sopọ̀",
+      "manageConnectedAppsSubtitle": "Ṣe àyẹ̀wò àwọn ohun èlò ẹlẹ́kẹta tí a sopọ̀ mọ́ àkọọ́lẹ̀ rẹ"
     },
     "providerKeys": {
       "title": "Àwọn kọ́kọ́rọ́ olùpèsè",
@@ -2367,7 +2369,11 @@
       "manualOverrides": "Afowoyi danu",
       "openSettingsToReview": "Ṣii Eto lati ṣe ayẹwo",
       "profileSelection": "Aṣayan profaili",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Àwọn àwòṣe ọ̀fẹ́ wà",
+      "eligibilityLimitedDescription": "Ìdínlẹ́ rẹ jẹ́ {{balance}}. Cloud Agent nílò ó kéré tán {{minimum}} láti lo gbogbo àwọn àwòṣe; àwọn àwòṣe ọ̀fẹ́ àti BYOK máa wà ní àárín.",
+      "limitedAccessModelBlocked": "Àwòṣe tí a yàn nílò kirẹ́dítì. Yan àwòṣe ọ̀fẹ́ tàbí BYOK láti bẹ̀rẹ̀.",
+      "limitedAccessPinnedModelBlocked": "Agent yìí ń lo àwòṣe tí a ń sanwó fún. Yan àwòṣe ọ̀fẹ́ tàbí BYOK tàbí agent mìíràn láti bẹ̀rẹ̀."
     },
     "environment": {
       "loadingEnvironments": "Ń gbé àwọn àyíká iṣẹ́ wọlé",
@@ -2454,7 +2460,9 @@
     },
     "partRenderer": {
       "updatedFileCount": "A ti ṣe ìmúdójúìwọ̀n fáìlì {{displayCount}}.",
-      "updatedFileCount_other": "A ti ṣe ìmúdójúìwọ̀n fáìlì {{displayCount}}."
+      "updatedFileCount_other": "A ti ṣe ìmúdójúìwọ̀n fáìlì {{displayCount}}.",
+      "subtask": "Ìpín iṣẹ́",
+      "subtaskPrompt": "Ọ̀rọ̀ ìtọ́ni: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Ohun èlò {{label}}, {{status}}",
@@ -2598,7 +2606,9 @@
         "header": "Àkọlé",
         "question": "Ìbéèrè",
         "options": "Àwọn àṣàyàn"
-      }
+      },
+      "fileDiagnostics": "Ìwádìí fáìlì",
+      "diagnosticError": "Àṣìṣe"
     },
     "messageErrorBoundary": {
       "failedToRender": "A kò lè fi àkóónú hàn."
@@ -4987,7 +4997,15 @@
     "topProjects": "Àwọn iṣẹ́ àkànṣe tó ga jù",
     "topUsers": "Àwọn olùlò tó ga jù",
     "unattributed": "A kò fi mọ́",
+    "activeUsers": "Àwọn olùlò tí ń ṣiṣẹ́",
+    "activeBots": "Àwọn bọ́ọ̀tì tí ń ṣiṣẹ́",
+    "activeBotsCount_other": "+ {{displayCount}} bọ́ọ̀tì",
     "featureAdoption": {
+      "status": {
+        "used": "A ti lò ó",
+        "notEnabled": "Kò tíì ṣiṣẹ́",
+        "notUsed": "A kò tíì lò ó"
+      },
       "title": "Ìgbàmọ́ra ẹ̀yà",
       "subtitle": "Wo àwọn ẹ̀yà àjọ tí a ti ṣètò tàbí tí a ti lò.",
       "adoptedLabel": "àwọn ẹ̀yà tí a gbàmọ́ra",
@@ -5015,19 +5033,15 @@
           "description": "Bẹ̀rẹ̀ ìpàdé Aṣojú Àwòsánmà fún iṣẹ́ ìdàgbàsókè àjọ."
         }
       },
-      "status": {
-        "notEnabled": "Kò tíì ṣiṣẹ́",
-        "notUsed": "A kò tíì lò ó"
-      },
       "actions": {
         "manageIntegrations": "Ṣàkóso àwọn ìsopọ̀",
         "connectSourceControl": "So ìṣàkóso orísun pọ̀",
         "reviewSettings": "Ṣàyẹ̀wò àwọn ètò",
         "enableCodeReviewer": "Mú Olùṣàyẹ̀wò Kóòdù ṣiṣẹ́",
+        "enableSecurityAgent": "Mú àwọn àyẹ̀wò ààbò ṣiṣẹ́",
         "connectIntegration": "So ìsopọ̀ kan pọ̀",
         "startCloudAgent": "Bẹ̀rẹ̀ pẹ̀lú Aṣojú Àwòsánmà",
-        "viewCloudAgent": "Wo Aṣojú Àwòsánmà",
-        "enableSecurityAgent": "Mú àwọn àyẹ̀wò ààbò ṣiṣẹ́"
+        "viewCloudAgent": "Wo Aṣojú Àwòsánmà"
       }
     }
   },

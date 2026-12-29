@@ -20,10 +20,12 @@ import {
   isPartStreaming,
   isPatchPart,
   isReasoningPart,
+  isSubtaskPart,
   isTextPart,
   isToolPart,
 } from './part-types';
 import { ReasoningPartRenderer } from './reasoning-part-renderer';
+import { SubtaskPartRenderer } from './subtask-part-renderer';
 import { TextPartRenderer } from './text-part-renderer';
 import { ToolPartRenderer } from './tool-part-renderer';
 import { type OpenChildSession } from './child-session-section';
@@ -96,6 +98,13 @@ export function PartRenderer({
   if (isCompactionPart(part)) {
     return <CompactionSeparator info={messageInfo} isStreaming={isStreaming} />;
   }
+  if (isSubtaskPart(part)) {
+    return (
+      <MessageErrorBoundary>
+        <SubtaskPartRenderer part={part} />
+      </MessageErrorBoundary>
+    );
+  }
   // Standalone PatchPart (`type: 'patch'`) carries only file paths — no diff
   // text — so the diff engine cannot apply. The web renderer renders null for
   // it (apps/web/src/components/cloud-agent-next/PartRenderer.tsx:398-404).
@@ -124,6 +133,6 @@ export function PartRenderer({
       </MessageErrorBoundary>
     );
   }
-  // step-start, step-finish, snapshot, agent, retry, subtask — not rendered
+  // step-start, step-finish, snapshot, agent, retry — not rendered
   return null;
 }

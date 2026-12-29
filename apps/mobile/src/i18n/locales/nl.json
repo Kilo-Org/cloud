@@ -370,7 +370,9 @@
       "linkAnother": "Nog een provider koppelen",
       "linkAnotherSubtitle": "Opent de pagina met gekoppelde accounts op kilo.ai",
       "emptyTitle": "Geen aanmeldmethoden",
-      "emptyDescription": "Koppel een provider om je ermee aan te melden."
+      "emptyDescription": "Koppel een provider om je ermee aan te melden.",
+      "manageConnectedApps": "Gekoppelde apps beheren",
+      "manageConnectedAppsSubtitle": "Bekijk apps van derden die aan je account zijn gekoppeld"
     },
     "providerKeys": {
       "title": "Providersleutels",
@@ -1844,7 +1846,11 @@
       "manualOverrides": "Handmatige overschrijvingen",
       "openSettingsToReview": "Open Instellingen om te bekijken",
       "profileSelection": "Profiel selectie",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Gratis modellen beschikbaar",
+      "eligibilityLimitedDescription": "Je saldo is {{balance}}. Cloud Agent heeft minimaal {{minimum}} nodig om alle modellen te gebruiken; gratis en BYOK-modellen blijven beschikbaar.",
+      "limitedAccessModelBlocked": "Het geselecteerde model vereist tegoed. Kies een gratis of BYOK-model om te starten.",
+      "limitedAccessPinnedModelBlocked": "Deze agent gebruikt een betaald model. Kies een gratis of BYOK-model of een andere agent om te starten."
     },
     "environment": {
       "loadingEnvironments": "Omgevingen laden",
@@ -1932,7 +1938,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Er is {{displayCount}} bestand bijgewerkt.",
       "updatedFileCount": "{{displayCount}} bestanden zijn bijgewerkt.",
-      "updatedFileCount_other": "{{displayCount}} bestanden zijn bijgewerkt."
+      "updatedFileCount_other": "{{displayCount}} bestanden zijn bijgewerkt.",
+      "subtask": "Subtaak",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Tool {{label}}, {{status}}",
@@ -2079,7 +2087,9 @@
         "header": "Kop",
         "question": "Vraag",
         "options": "Opties"
-      }
+      },
+      "fileDiagnostics": "Bestandsdiagnose",
+      "diagnosticError": "Fout"
     },
     "messageErrorBoundary": {
       "failedToRender": "De inhoud kon niet worden weergegeven."
@@ -5067,7 +5077,16 @@
     "topProjects": "Topprojecten",
     "topUsers": "Topgebruikers",
     "unattributed": "Niet toegewezen",
+    "activeUsers": "Actieve gebruikers",
+    "activeBots": "Actieve bots",
+    "activeBotsCount_one": "+ {{displayCount}} actieve bot",
+    "activeBotsCount_other": "+ {{displayCount}} actieve bots",
     "featureAdoption": {
+      "status": {
+        "used": "Is gebruikt",
+        "notEnabled": "Niet ingeschakeld",
+        "notUsed": "Niet gebruikt"
+      },
       "title": "Functieadoptie",
       "subtitle": "Bekijk welke functies van de organisatie zijn geconfigureerd of zijn gebruikt.",
       "adoptedLabel": "geadopteerde functies",
@@ -5095,19 +5114,15 @@
           "description": "Start een Cloud Agent-sessie voor ontwikkelingstaken van de organisatie."
         }
       },
-      "status": {
-        "notEnabled": "Niet ingeschakeld",
-        "notUsed": "Niet gebruikt"
-      },
       "actions": {
         "manageIntegrations": "Integraties beheren",
         "connectSourceControl": "Broncodebeheer verbinden",
         "reviewSettings": "Instellingen bekijken",
         "enableCodeReviewer": "Code Reviewer inschakelen",
+        "enableSecurityAgent": "Beveiligingsreviews inschakelen",
         "connectIntegration": "Een integratie verbinden",
         "startCloudAgent": "Starten met Cloud Agent",
-        "viewCloudAgent": "Cloud Agent bekijken",
-        "enableSecurityAgent": "Beveiligingsreviews inschakelen"
+        "viewCloudAgent": "Cloud Agent bekijken"
       }
     }
   },

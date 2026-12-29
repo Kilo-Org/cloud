@@ -370,7 +370,9 @@
       "linkAnother": "Liên kết nhà cung cấp khác",
       "linkAnotherSubtitle": "Mở trang tài khoản đã kết nối trên kilo.ai",
       "emptyTitle": "Chưa có phương thức đăng nhập",
-      "emptyDescription": "Liên kết một nhà cung cấp để đăng nhập bằng nhà cung cấp đó."
+      "emptyDescription": "Liên kết một nhà cung cấp để đăng nhập bằng nhà cung cấp đó.",
+      "manageConnectedApps": "Quản lý ứng dụng đã kết nối",
+      "manageConnectedAppsSubtitle": "Xem các ứng dụng bên thứ ba đã kết nối với tài khoản của bạn"
     },
     "providerKeys": {
       "title": "Khóa nhà cung cấp",
@@ -1844,7 +1846,11 @@
       "manualOverrides": "Ghi đè thủ công",
       "openSettingsToReview": "Mở Cài đặt để xem lại",
       "profileSelection": "Lựa chọn hồ sơ",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Có sẵn mô hình miễn phí",
+      "eligibilityLimitedDescription": "Số dư của bạn là {{balance}}. Cloud Agent cần tối thiểu {{minimum}} để sử dụng tất cả mô hình; mô hình miễn phí và mô hình dùng khóa của riêng bạn vẫn khả dụng.",
+      "limitedAccessModelBlocked": "Mô hình đã chọn cần tín dụng. Hãy chọn mô hình miễn phí hoặc mô hình dùng khóa riêng để bắt đầu.",
+      "limitedAccessPinnedModelBlocked": "Tác nhân này sử dụng mô hình trả phí. Hãy chọn mô hình miễn phí hoặc mô hình dùng khóa riêng, hoặc chọn tác nhân khác để bắt đầu."
     },
     "environment": {
       "loadingEnvironments": "Đang tải môi trường",
@@ -1932,7 +1938,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Đã cập nhật {{displayCount}} tệp.",
       "updatedFileCount": "Đã cập nhật {{displayCount}} tệp.",
-      "updatedFileCount_other": "Đã cập nhật {{displayCount}} tệp."
+      "updatedFileCount_other": "Đã cập nhật {{displayCount}} tệp.",
+      "subtask": "Tác vụ con",
+      "subtaskPrompt": "Lời nhắc: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "công cụ {{label}}, {{status}}",
@@ -2079,7 +2087,9 @@
         "header": "Tiêu đề",
         "question": "Câu hỏi",
         "options": "Tùy chọn"
-      }
+      },
+      "fileDiagnostics": "Chẩn đoán tệp",
+      "diagnosticError": "Lỗi"
     },
     "messageErrorBoundary": {
       "failedToRender": "Không thể hiển thị nội dung."
@@ -5067,7 +5077,16 @@
     "topProjects": "Dự án hàng đầu",
     "topUsers": "Người dùng hàng đầu",
     "unattributed": "Chưa được phân bổ",
+    "activeUsers": "Người dùng đang hoạt động",
+    "activeBots": "Bot đang hoạt động",
+    "activeBotsCount_other": "+ {{displayCount}} bot đang hoạt động",
+    "activeBotsCount_one": "+ {{displayCount}} bot đang hoạt động",
     "featureAdoption": {
+      "status": {
+        "used": "Đã được sử dụng",
+        "notEnabled": "Chưa bật",
+        "notUsed": "Chưa sử dụng"
+      },
       "title": "Mức độ áp dụng tính năng",
       "subtitle": "Xem những tính năng nào của tổ chức đã được cấu hình hoặc đã được sử dụng.",
       "adoptedLabel": "tính năng đã áp dụng",
@@ -5095,19 +5114,15 @@
           "description": "Bắt đầu phiên Tác nhân đám mây cho công việc phát triển của tổ chức."
         }
       },
-      "status": {
-        "notEnabled": "Chưa bật",
-        "notUsed": "Chưa sử dụng"
-      },
       "actions": {
         "manageIntegrations": "Quản lý tích hợp",
         "connectSourceControl": "Kết nối kiểm soát mã nguồn",
         "reviewSettings": "Xem lại cài đặt",
         "enableCodeReviewer": "Bật Trình đánh giá mã",
+        "enableSecurityAgent": "Bật đánh giá bảo mật",
         "connectIntegration": "Kết nối một tích hợp",
         "startCloudAgent": "Bắt đầu với Tác nhân đám mây",
-        "viewCloudAgent": "Xem Tác nhân đám mây",
-        "enableSecurityAgent": "Bật đánh giá bảo mật"
+        "viewCloudAgent": "Xem Tác nhân đám mây"
       }
     }
   },

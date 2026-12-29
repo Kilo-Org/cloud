@@ -371,7 +371,9 @@
       "linkAnother": "Vincula un altre proveïdor",
       "linkAnotherSubtitle": "Obre la pàgina de comptes connectats a kilo.ai",
       "emptyTitle": "No hi ha mètodes d'inici de sessió",
-      "emptyDescription": "Vincula un proveïdor per iniciar la sessió amb aquest."
+      "emptyDescription": "Vincula un proveïdor per iniciar la sessió amb aquest.",
+      "manageConnectedApps": "Gestiona les aplicacions connectades",
+      "manageConnectedAppsSubtitle": "Revisa les aplicacions de tercers connectades al teu compte"
     },
     "providerKeys": {
       "title": "Claus de proveïdor",
@@ -2455,7 +2457,11 @@
       "manualOverrides": "Anul·lació manual",
       "openSettingsToReview": "Obriu Configuració per revisar-lo",
       "profileSelection": "Selecció de perfil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Models gratuïts disponibles",
+      "eligibilityLimitedDescription": "El teu saldo és {{balance}}. Cloud Agent necessita com a mínim {{minimum}} per utilitzar tots els models; els models gratuïts i BYOK continuen disponibles.",
+      "limitedAccessModelBlocked": "El model seleccionat necessita crèdits. Tria un model gratuït o BYOK per començar.",
+      "limitedAccessPinnedModelBlocked": "Aquest agent utilitza un model de pagament. Tria un model gratuït o BYOK o un altre agent per començar."
     },
     "environment": {
       "loadingEnvironments": "S'estan carregant els entorns",
@@ -2544,7 +2550,9 @@
       "updatedFileCount_one": "S'ha actualitzat {{displayCount}} fitxer.",
       "updatedFileCount": "S'han actualitzat {{displayCount}} fitxers.",
       "updatedFileCount_other": "S'han actualitzat {{displayCount}} fitxers.",
-      "updatedFileCount_many": "S'han actualitzat {{displayCount}} fitxers."
+      "updatedFileCount_many": "S'han actualitzat {{displayCount}} fitxers.",
+      "subtask": "Subtasca",
+      "subtaskPrompt": "Indicació: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Eina {{label}}, {{status}}",
@@ -2694,7 +2702,9 @@
         "header": "Encapçalament",
         "question": "Pregunta",
         "options": "Opcions"
-      }
+      },
+      "fileDiagnostics": "Diagnòstics del fitxer",
+      "diagnosticError": "Error"
     },
     "messageErrorBoundary": {
       "failedToRender": "No s'ha pogut mostrar el contingut."
@@ -5161,7 +5171,17 @@
     "topProjects": "Projectes més usats",
     "topUsers": "Usuaris més actius",
     "unattributed": "No atribuït",
+    "activeUsers": "Usuaris actius",
+    "activeBots": "Bots actius",
+    "activeBotsCount_one": "+ {{displayCount}} robot",
+    "activeBotsCount_many": "+ {{displayCount}} robots",
+    "activeBotsCount_other": "+ {{displayCount}} robots",
     "featureAdoption": {
+      "status": {
+        "used": "S'ha utilitzat",
+        "notEnabled": "No habilitat",
+        "notUsed": "No utilitzat"
+      },
       "title": "Adopció de funcions",
       "subtitle": "Mira quines funcions de l'organització estan configurades o s'han utilitzat.",
       "adoptedLabel": "funcions adoptades",
@@ -5189,19 +5209,15 @@
           "description": "Inicia una sessió d'Agent al núvol per al desenvolupament de l'organització."
         }
       },
-      "status": {
-        "notEnabled": "No habilitat",
-        "notUsed": "No utilitzat"
-      },
       "actions": {
         "manageIntegrations": "Gestiona les integracions",
         "connectSourceControl": "Connecta el control de versions",
         "reviewSettings": "Revisa la configuració",
         "enableCodeReviewer": "Habilita el Revisor de codi",
+        "enableSecurityAgent": "Activa les revisions de seguretat",
         "connectIntegration": "Connecta una integració",
         "startCloudAgent": "Comença amb l'Agent al núvol",
-        "viewCloudAgent": "Mostra l'Agent al núvol",
-        "enableSecurityAgent": "Activa les revisions de seguretat"
+        "viewCloudAgent": "Mostra l'Agent al núvol"
       }
     }
   },

@@ -373,7 +373,9 @@
       "linkAnother": "Qabbad fornitur ieħor",
       "linkAnotherSubtitle": "Tiftaħ il-paġna tal-kontijiet imqabbdin fuq kilo.ai",
       "emptyTitle": "L-ebda metodu ta' dħul",
-      "emptyDescription": "Qabbad fornitur biex tidħol permezz tiegħu."
+      "emptyDescription": "Qabbad fornitur biex tidħol permezz tiegħu.",
+      "manageConnectedApps": "Immaniġġja applikazzjonijiet imqabbdin",
+      "manageConnectedAppsSubtitle": "Irrevedi applikazzjonijiet ta' partijiet terzi mqabbdin mal-kont tiegħek"
     },
     "providerKeys": {
       "title": "Ċwievet tal-fornitur",
@@ -2553,7 +2555,11 @@
       "manualOverrides": "Manwal overrides",
       "openSettingsToReview": "Iftaħ Settings biex tirrevedi",
       "profileSelection": "Għażla tal-profil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Mudelli b'xejn disponibbli",
+      "eligibilityLimitedDescription": "Il-bilanċ tiegħek huwa {{balance}}. Cloud Agent jeħtieġ minimu ta' {{minimum}} biex juża l-mudelli kollha; il-mudelli b'xejn u l-mudelli BYOK jibqgħu disponibbli.",
+      "limitedAccessModelBlocked": "Il-mudell magħżul jeħtieġ krediti. Agħżel mudell b'xejn jew BYOK biex tibda.",
+      "limitedAccessPinnedModelBlocked": "Dan l-aġent juża mudell imħallas. Agħżel mudell b'xejn jew BYOK jew aġent ieħor biex tibda."
     },
     "environment": {
       "loadingEnvironments": "Qed jitgħabbew l-ambjenti",
@@ -2644,7 +2650,9 @@
       "updatedFileCount_other": "Ġew aġġornati {{displayCount}} fajls.",
       "updatedFileCount_two": "Ġew aġġornati {{displayCount}} fajls.",
       "updatedFileCount_few": "Ġew aġġornati {{displayCount}} fajls.",
-      "updatedFileCount_many": "Ġie aġġornat {{displayCount}}-il fajl."
+      "updatedFileCount_many": "Ġie aġġornat {{displayCount}}-il fajl.",
+      "subtask": "Subkompitu",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Għodda {{label}}, {{status}}",
@@ -2800,7 +2808,9 @@
         "header": "Titolu",
         "question": "Mistoqsija",
         "options": "Għażliet"
-      }
+      },
+      "fileDiagnostics": "Dijanjostika tal-fajl",
+      "diagnosticError": "Żball"
     },
     "messageErrorBoundary": {
       "failedToRender": "Ma setax jintwera l-kontenut."
@@ -5349,7 +5359,19 @@
     "topProjects": "Il-proġetti l-aktar użati",
     "topUsers": "L-utenti l-aktar attivi",
     "unattributed": "Mhux attribwit",
+    "activeUsers": "Utenti attivi",
+    "activeBots": "Botijiet attivi",
+    "activeBotsCount_one": "+ {{displayCount}} bot wieħed",
+    "activeBotsCount_two": "+ {{displayCount}} botijiet",
+    "activeBotsCount_few": "+ {{displayCount}} botijiet",
+    "activeBotsCount_many": "+ {{displayCount}} bot",
+    "activeBotsCount_other": "+ {{displayCount}} bot",
     "featureAdoption": {
+      "status": {
+        "used": "Ġie użat",
+        "notEnabled": "Mhux attivat",
+        "notUsed": "Mhux użat"
+      },
       "title": "Adozzjoni tal-funzjonijiet",
       "subtitle": "Ara liema funzjonijiet tal-organizzazzjoni huma konfigurati jew intużaw.",
       "adoptedLabel": "funzjonijiet adottati",
@@ -5377,19 +5399,15 @@
           "description": "Ibda sessjoni tal-Aġent tal-Cloud għal xogħol ta' żvilupp tal-organizzazzjoni."
         }
       },
-      "status": {
-        "notEnabled": "Mhux attivat",
-        "notUsed": "Mhux użat"
-      },
       "actions": {
         "manageIntegrations": "Immaniġġja l-integrazzjonijiet",
         "connectSourceControl": "Qabbad il-kontroll tas-sors",
         "reviewSettings": "Irrevedi l-issettjar",
         "enableCodeReviewer": "Attiva Reviżur tal-Kodiċi",
+        "enableSecurityAgent": "Attiva reviżjonijiet tas-sigurtà",
         "connectIntegration": "Qabbad integrazzjoni",
         "startCloudAgent": "Ibda bl-Aġent tal-Cloud",
-        "viewCloudAgent": "Ara l-Aġent tal-Cloud",
-        "enableSecurityAgent": "Attiva reviżjonijiet tas-sigurtà"
+        "viewCloudAgent": "Ara l-Aġent tal-Cloud"
       }
     }
   },

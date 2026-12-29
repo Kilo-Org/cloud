@@ -370,7 +370,9 @@
       "linkAnother": "ಇನ್ನೊಂದು ಪೂರೈಕೆದಾರರನ್ನು ಲಿಂಕ್ ಮಾಡಿ",
       "linkAnotherSubtitle": "kilo.ai ನಲ್ಲಿ ಸಂಪರ್ಕಿತ ಖಾತೆಗಳ ಪುಟವನ್ನು ತೆರೆಯುತ್ತದೆ",
       "emptyTitle": "ಸೈನ್ ಇನ್ ವಿಧಾನಗಳಿಲ್ಲ",
-      "emptyDescription": "ಸೈನ್ ಇನ್ ಮಾಡಲು ಪೂರೈಕೆದಾರರನ್ನು ಲಿಂಕ್ ಮಾಡಿ."
+      "emptyDescription": "ಸೈನ್ ಇನ್ ಮಾಡಲು ಪೂರೈಕೆದಾರರನ್ನು ಲಿಂಕ್ ಮಾಡಿ.",
+      "manageConnectedApps": "ಸಂಪರ್ಕಿತ ಅಪ್ಲಿಕೇಶನ್‌ಗಳನ್ನು ನಿರ್ವಹಿಸಿ",
+      "manageConnectedAppsSubtitle": "ನಿಮ್ಮ ಖಾತೆಗೆ ಸಂಪರ್ಕಿಸಲಾದ ಮೂರನೇ ಪಕ್ಷದ ಅಪ್ಲಿಕೇಶನ್‌ಗಳನ್ನು ಪರಿಶೀಲಿಸಿ"
     },
     "providerKeys": {
       "title": "ಪೂರೈಕೆದಾರ ಕೀಗಳು",
@@ -2406,7 +2408,11 @@
       "manualOverrides": "ಹಸ್ತಚಾಲಿತ ಅತಿಕ್ರಮಿಸುತ್ತದೆ",
       "openSettingsToReview": "ಪರಿಶೀಲಿಸಲು ಸೆಟ್ಟಿಂಗ್‌ಗಳನ್ನು ತೆರೆಯಿರಿ",
       "profileSelection": "ಪ್ರೊಫೈಲ್ ಆಯ್ಕೆ",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "ಉಚಿತ ಮಾದರಿಗಳು ಲಭ್ಯವಿವೆ",
+      "eligibilityLimitedDescription": "ನಿಮ್ಮ ಬ್ಯಾಲೆನ್ಸ್ {{balance}}. ಎಲ್ಲಾ ಮಾದರಿಗಳನ್ನು ಬಳಸಲು Cloud Agent ಗೆ ಕನಿಷ್ಠ {{minimum}} ಅಗತ್ಯವಿದೆ; ಉಚಿತ ಮತ್ತು BYOK ಮಾದರಿಗಳು ಲಭ್ಯವಿರುತ್ತವೆ.",
+      "limitedAccessModelBlocked": "ಆಯ್ಕೆಮಾಡಿದ ಮಾದರಿಗೆ ಕ್ರೆಡಿಟ್‌ಗಳ ಅಗತ್ಯವಿದೆ. ಪ್ರಾರಂಭಿಸಲು ಉಚಿತ ಅಥವಾ BYOK ಮಾದರಿಯನ್ನು ಆಯ್ಕೆಮಾಡಿ.",
+      "limitedAccessPinnedModelBlocked": "ಈ ಏಜೆಂಟ್ ಪಾವತಿಸಿದ ಮಾದರಿಯನ್ನು ಬಳಸುತ್ತದೆ. ಪ್ರಾರಂಭಿಸಲು ಉಚಿತ ಅಥವಾ BYOK ಮಾದರಿಯನ್ನು ಅಥವಾ ಇನ್ನೊಂದು ಏಜೆಂಟ್ ಅನ್ನು ಆಯ್ಕೆಮಾಡಿ."
     },
     "environment": {
       "loadingEnvironments": "ಪರಿಸರಗಳನ್ನು ಲೋಡ್ ಮಾಡಲಾಗುತ್ತಿದೆ",
@@ -2494,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ಫೈಲ್ ಅನ್ನು ನವೀಕರಿಸಲಾಗಿದೆ.",
       "updatedFileCount": "{{displayCount}} ಫೈಲ್‌ಗಳನ್ನು ನವೀಕರಿಸಲಾಗಿದೆ.",
-      "updatedFileCount_other": "{{displayCount}} ಫೈಲ್‌ಗಳನ್ನು ನವೀಕರಿಸಲಾಗಿದೆ."
+      "updatedFileCount_other": "{{displayCount}} ಫೈಲ್‌ಗಳನ್ನು ನವೀಕರಿಸಲಾಗಿದೆ.",
+      "subtask": "ಉಪಕಾರ್ಯ",
+      "subtaskPrompt": "ಪ್ರಾಂಪ್ಟ್: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} ಸಾಧನ, {{status}}",
@@ -2641,7 +2649,9 @@
         "header": "ಶೀರ್ಷಿಕೆ",
         "question": "ಪ್ರಶ್ನೆ",
         "options": "ಆಯ್ಕೆಗಳು"
-      }
+      },
+      "fileDiagnostics": "ಫೈಲ್ ಡಯಾಗ್ನೋಸ್ಟಿಕ್ಸ್",
+      "diagnosticError": "ದೋಷ"
     },
     "messageErrorBoundary": {
       "failedToRender": "ವಿಷಯವನ್ನು ಪ್ರದರ್ಶಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ."
@@ -5067,7 +5077,16 @@
     "topProjects": "ಪ್ರಮುಖ ಯೋಜನೆಗಳು",
     "topUsers": "ಪ್ರಮುಖ ಬಳಕೆದಾರರು",
     "unattributed": "ನಿಯೋಜಿಸದ",
+    "activeUsers": "ಸಕ್ರಿಯ ಬಳಕೆದಾರರು",
+    "activeBots": "ಸಕ್ರಿಯ ಬಾಟ್‌ಗಳು",
+    "activeBotsCount_one": "+ {{displayCount}} ಬಾಟ್",
+    "activeBotsCount_other": "+ {{displayCount}} ಬಾಟ್‌ಗಳು",
     "featureAdoption": {
+      "status": {
+        "used": "ಬಳಸಲಾಗಿದೆ",
+        "notEnabled": "ಸಕ್ರಿಯಗೊಳಿಸಿಲ್ಲ",
+        "notUsed": "ಬಳಸಿಲ್ಲ"
+      },
       "title": "ವೈಶಿಷ್ಟ್ಯ ಅಳವಡಿಕೆ",
       "subtitle": "ಸಂಸ್ಥೆಯ ಯಾವ ವೈಶಿಷ್ಟ್ಯಗಳನ್ನು ಕಾನ್ಫಿಗರ್ ಮಾಡಲಾಗಿದೆ ಅಥವಾ ಬಳಸಲಾಗಿದೆ ಎಂಬುದನ್ನು ನೋಡಿ.",
       "adoptedLabel": "ಅಳವಡಿಸಿಕೊಂಡ ವೈಶಿಷ್ಟ್ಯಗಳು",
@@ -5095,19 +5114,15 @@
           "description": "ಸಂಸ್ಥೆಯ ಅಭಿವೃದ್ಧಿ ಕೆಲಸಕ್ಕಾಗಿ Cloud Agent ಸೆಷನ್ ಪ್ರಾರಂಭಿಸಿ."
         }
       },
-      "status": {
-        "notEnabled": "ಸಕ್ರಿಯಗೊಳಿಸಿಲ್ಲ",
-        "notUsed": "ಬಳಸಿಲ್ಲ"
-      },
       "actions": {
         "manageIntegrations": "ಇಂಟಿಗ್ರೇಶನ್‌ಗಳನ್ನು ನಿರ್ವಹಿಸಿ",
         "connectSourceControl": "ಸೋರ್ಸ್ ಕಂಟ್ರೋಲ್ ಸಂಪರ್ಕಿಸಿ",
         "reviewSettings": "ಸೆಟ್ಟಿಂಗ್‌ಗಳನ್ನು ಪರಿಶೀಲಿಸಿ",
         "enableCodeReviewer": "ಕೋಡ್ ರಿವ್ಯೂವರ್ ಸಕ್ರಿಯಗೊಳಿಸಿ",
+        "enableSecurityAgent": "ಭದ್ರತಾ ವಿಮರ್ಶೆಗಳನ್ನು ಸಕ್ರಿಯಗೊಳಿಸಿ",
         "connectIntegration": "ಇಂಟಿಗ್ರೇಶನ್ ಸಂಪರ್ಕಿಸಿ",
         "startCloudAgent": "Cloud Agent ನೊಂದಿಗೆ ಪ್ರಾರಂಭಿಸಿ",
-        "viewCloudAgent": "Cloud Agent ವೀಕ್ಷಿಸಿ",
-        "enableSecurityAgent": "ಭದ್ರತಾ ವಿಮರ್ಶೆಗಳನ್ನು ಸಕ್ರಿಯಗೊಳಿಸಿ"
+        "viewCloudAgent": "Cloud Agent ವೀಕ್ಷಿಸಿ"
       }
     }
   },

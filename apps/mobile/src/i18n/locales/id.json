@@ -369,7 +369,9 @@
       "linkAnother": "Tautkan penyedia lain",
       "linkAnotherSubtitle": "Membuka halaman akun terhubung di kilo.ai",
       "emptyTitle": "Tidak ada metode masuk",
-      "emptyDescription": "Tautkan penyedia untuk masuk dengannya."
+      "emptyDescription": "Tautkan penyedia untuk masuk dengannya.",
+      "manageConnectedApps": "Kelola aplikasi tertaut",
+      "manageConnectedAppsSubtitle": "Tinjau aplikasi pihak ketiga yang tertaut ke akunmu"
     },
     "providerKeys": {
       "title": "Kunci penyedia",
@@ -1822,7 +1824,11 @@
       "manualOverrides": "Penggantian manual",
       "openSettingsToReview": "Buka Pengaturan untuk meninjau",
       "profileSelection": "Pemilihan profil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Model gratis tersedia",
+      "eligibilityLimitedDescription": "Saldo Anda {{balance}}. Cloud Agent memerlukan minimal {{minimum}} untuk menggunakan semua model; model gratis dan BYOK tetap tersedia.",
+      "limitedAccessModelBlocked": "Model yang dipilih memerlukan kredit. Pilih model gratis atau BYOK untuk memulai.",
+      "limitedAccessPinnedModelBlocked": "Agen ini menggunakan model berbayar. Pilih model gratis atau BYOK atau agen lain untuk memulai."
     },
     "environment": {
       "loadingEnvironments": "Memuat lingkungan",
@@ -1910,7 +1916,9 @@
     "partRenderer": {
       "updatedFileCount": "{{displayCount}} berkas diperbarui.",
       "updatedFileCount_other": "{{displayCount}} berkas diperbarui.",
-      "updatedFileCount_one": "{{displayCount}} berkas telah diperbarui."
+      "updatedFileCount_one": "{{displayCount}} berkas telah diperbarui.",
+      "subtask": "Subtugas",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Alat {{label}}, {{status}}",
@@ -2054,7 +2062,9 @@
         "header": "Judul",
         "question": "Pertanyaan",
         "options": "Pilihan"
-      }
+      },
+      "fileDiagnostics": "Diagnostik file",
+      "diagnosticError": "Kesalahan"
     },
     "messageErrorBoundary": {
       "failedToRender": "Gagal menampilkan konten."
@@ -4983,7 +4993,15 @@
     "topProjects": "Proyek teratas",
     "topUsers": "Pengguna teratas",
     "unattributed": "Belum ditetapkan",
+    "activeUsers": "Pengguna aktif",
+    "activeBots": "Bot aktif",
+    "activeBotsCount_other": "+ {{displayCount}} bot",
     "featureAdoption": {
+      "status": {
+        "used": "Sudah digunakan",
+        "notEnabled": "Tidak diaktifkan",
+        "notUsed": "Tidak digunakan"
+      },
       "title": "Adopsi fitur",
       "subtitle": "Lihat fitur organisasi mana yang telah dikonfigurasi atau digunakan.",
       "adoptedLabel": "fitur diadopsi",
@@ -5011,19 +5029,15 @@
           "description": "Mulai sesi Cloud Agent untuk pekerjaan pengembangan organisasi."
         }
       },
-      "status": {
-        "notEnabled": "Tidak diaktifkan",
-        "notUsed": "Tidak digunakan"
-      },
       "actions": {
         "manageIntegrations": "Kelola integrasi",
         "connectSourceControl": "Hubungkan kontrol sumber",
         "reviewSettings": "Tinjau pengaturan",
         "enableCodeReviewer": "Aktifkan Code Reviewer",
+        "enableSecurityAgent": "Aktifkan tinjauan keamanan",
         "connectIntegration": "Hubungkan integrasi",
         "startCloudAgent": "Mulai dengan Cloud Agent",
-        "viewCloudAgent": "Lihat Cloud Agent",
-        "enableSecurityAgent": "Aktifkan tinjauan keamanan"
+        "viewCloudAgent": "Lihat Cloud Agent"
       }
     }
   },

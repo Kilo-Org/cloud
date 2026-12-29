@@ -21,6 +21,7 @@ export const CLOUD_WORKFLOW_FILES = [
   'deploy-github-egress.yml',
   'deploy-internal-read-proxy.yml',
   'deploy-production.yml',
+  'deploy-reader-probe.yml',
   'deploy-sts.yml',
   'deploy-uts-feed.yml',
   'deploy-uts.yml',

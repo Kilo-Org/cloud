@@ -370,7 +370,9 @@
       "linkAnother": "Linkitä toinen palveluntarjoaja",
       "linkAnotherSubtitle": "Avaa linkitettyjen tilien sivun osoitteessa kilo.ai",
       "emptyTitle": "Ei kirjautumistapoja",
-      "emptyDescription": "Linkitä palveluntarjoaja, jotta voit kirjautua sillä."
+      "emptyDescription": "Linkitä palveluntarjoaja, jotta voit kirjautua sillä.",
+      "manageConnectedApps": "Hallitse yhdistettyjä sovelluksia",
+      "manageConnectedAppsSubtitle": "Tarkastele tiliisi yhdistettyjä kolmannen osapuolen sovelluksia"
     },
     "providerKeys": {
       "title": "Palveluntarjoajien avaimet",
@@ -2406,7 +2408,11 @@
       "manualOverrides": "Manuaaliset ohitukset",
       "openSettingsToReview": "Avaa Asetukset tarkistaaksesi",
       "profileSelection": "Profiilin valinta",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Ilmaiset mallit käytettävissä",
+      "eligibilityLimitedDescription": "Saldosi on {{balance}}. Cloud Agent tarvitsee vähintään {{minimum}} käyttääkseen kaikkia malleja; ilmaiset mallit ja omalla avaimella käytettävät mallit pysyvät käytettävissä.",
+      "limitedAccessModelBlocked": "Valittu malli vaatii krediittejä. Aloita valitsemalla ilmainen tai BYOK-malli.",
+      "limitedAccessPinnedModelBlocked": "Tämä agentti käyttää maksullista mallia. Aloita valitsemalla ilmainen tai BYOK-malli tai toinen agentti."
     },
     "environment": {
       "loadingEnvironments": "Ladataan ympäristöjä",
@@ -2494,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} tiedosto päivitettiin.",
       "updatedFileCount": "{{displayCount}} tiedostoa päivitettiin.",
-      "updatedFileCount_other": "{{displayCount}} tiedostoa päivitettiin."
+      "updatedFileCount_other": "{{displayCount}} tiedostoa päivitettiin.",
+      "subtask": "Alitehtävä",
+      "subtaskPrompt": "Kehote: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Työkalu: {{label}}, {{status}}",
@@ -2641,7 +2649,9 @@
         "header": "Otsikko",
         "question": "Kysymys",
         "options": "Vaihtoehdot"
-      }
+      },
+      "fileDiagnostics": "Tiedoston diagnostiikka",
+      "diagnosticError": "Virhe"
     },
     "messageErrorBoundary": {
       "failedToRender": "Sisällön näyttäminen epäonnistui."
@@ -5067,7 +5077,16 @@
     "topProjects": "Käytetyimmät projektit",
     "topUsers": "Käytetyimmät käyttäjät",
     "unattributed": "Kohdistamaton",
+    "activeUsers": "Aktiiviset käyttäjät",
+    "activeBots": "Aktiiviset botit",
+    "activeBotsCount_one": "+ {{displayCount}} botti",
+    "activeBotsCount_other": "+ {{displayCount}} bottia",
     "featureAdoption": {
+      "status": {
+        "used": "Käytetty",
+        "notEnabled": "Ei käytössä",
+        "notUsed": "Ei käytetty"
+      },
       "title": "Ominaisuuksien käyttöönotto",
       "subtitle": "Näet, mitkä organisaation ominaisuudet on määritetty tai niitä on käytetty.",
       "adoptedLabel": "ominaisuutta käytössä",
@@ -5095,19 +5114,15 @@
           "description": "Aloita pilviagentti-istunto organisaation kehitystyöhön."
         }
       },
-      "status": {
-        "notEnabled": "Ei käytössä",
-        "notUsed": "Ei käytetty"
-      },
       "actions": {
         "manageIntegrations": "Hallitse integraatioita",
         "connectSourceControl": "Yhdistä lähdekoodin hallinta",
         "reviewSettings": "Tarkista asetukset",
         "enableCodeReviewer": "Ota koodikatselmoija käyttöön",
+        "enableSecurityAgent": "Ota tietoturvakatsaukset käyttöön",
         "connectIntegration": "Yhdistä integraatio",
         "startCloudAgent": "Aloita pilviagentilla",
-        "viewCloudAgent": "Näytä pilviagentti",
-        "enableSecurityAgent": "Ota tietoturvakatsaukset käyttöön"
+        "viewCloudAgent": "Näytä pilviagentti"
       }
     }
   },

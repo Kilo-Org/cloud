@@ -66,6 +66,7 @@ function FeatureAdoptionProgressBar({
   return (
     <View
       className="w-full"
+      accessible
       accessibilityRole="progressbar"
       accessibilityValue={{ min: 0, max: 100, now: percent }}
       accessibilityLabel={accessibilityLabel}
@@ -100,11 +101,11 @@ function FeatureAdoptionLoading() {
         <View className="flex-row items-start justify-between gap-3">
           <View className="min-w-0 flex-1 gap-1">
             <Skeleton className="h-5 w-16 rounded-md bg-muted-soft" />
-            <Skeleton className="h-4 w-48 max-w-full rounded-md bg-muted-soft" />
+            <Skeleton className="h-5 w-48 max-w-full rounded-md bg-muted-soft" />
           </View>
           <View className="items-end gap-1">
             <Skeleton className="h-8 w-12 rounded-md bg-muted-soft" />
-            <Skeleton className="h-3 w-16 rounded-md bg-muted-soft" />
+            <Skeleton className="h-4 w-16 rounded-md bg-muted-soft" />
           </View>
         </View>
         <Skeleton className="h-2 w-full rounded-full bg-muted-soft" />
@@ -230,7 +231,7 @@ export function OrgFeatureAdoptionView({
               icon={FEATURE_ADOPTION_ICONS[check.key]}
               iconTint={check.adopted ? toneColor('good') : NEUTRAL_TINT}
               title={copy.title}
-              subtitle={{ text: copy.description, numberOfLines: 2 }}
+              subtitle={{ text: copy.description, numberOfLines: 1 }}
               secondSubtitle={{ text: `${copy.status} · ${copy.action}` }}
               trailing={{ kind: 'chevron' }}
               onPress={() => {
@@ -251,12 +252,19 @@ export function OrgFeatureAdoptionView({
  */
 export function OrgFeatureAdoptionSection({
   organizationId,
-}: Readonly<{ organizationId: string }>) {
+  hideUntilEnterpriseConfirmed = false,
+}: Readonly<{ organizationId: string; hideUntilEnterpriseConfirmed?: boolean }>) {
   const trpc = useTRPC();
   const query = useQuery({
     ...trpc.organizations.usageDetails.getFeatureAdoption.queryOptions({ organizationId }),
     ...SETTLE_WHILE_OFFLINE,
   });
+  // An inherited child carries no plan in the organization list, so the client
+  // cannot know up front whether the backend will allow feature adoption for
+  // that child. Wait for the allowed read instead of flashing a refusal.
+  if (hideUntilEnterpriseConfirmed && query.data === undefined) {
+    return null;
+  }
   return (
     <OrgFeatureAdoptionView
       organizationId={organizationId}

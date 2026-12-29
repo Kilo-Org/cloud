@@ -370,7 +370,9 @@
       "linkAnother": "වෙනත් සපයන්නෙකු සම්බන්ධ කරන්න",
       "linkAnotherSubtitle": "kilo.ai හි සම්බන්ධිත ගිණුම් පිටුව විවෘත කරයි",
       "emptyTitle": "පුරනය වීමේ ක්‍රම නැත",
-      "emptyDescription": "සපයන්නෙකු සමඟ පුරනය වීමට එය සම්බන්ධ කරන්න."
+      "emptyDescription": "සපයන්නෙකු සමඟ පුරනය වීමට එය සම්බන්ධ කරන්න.",
+      "manageConnectedApps": "සම්බන්ධිත යෙදුම් කළමනාකරණය කරන්න",
+      "manageConnectedAppsSubtitle": "ඔබේ ගිණුමට සම්බන්ධ තෙවන පාර්ශව යෙදුම් සමාලෝචනය කරන්න"
     },
     "providerKeys": {
       "title": "සපයන්නාගේ යතුරු",
@@ -2406,7 +2408,11 @@
       "manualOverrides": "අතින් අභිබවා යයි",
       "openSettingsToReview": "සමාලෝචනය කිරීමට සැකසීම් විවෘත කරන්න",
       "profileSelection": "පැතිකඩ තේරීම",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "නොමිලේ මාදිලි ලබා ගත හැක",
+      "eligibilityLimitedDescription": "ඔබේ ශේෂය {{balance}} යි. සියලුම මාදිලි භාවිත කිරීමට Cloud Agent සඳහා අවම වශයෙන් {{minimum}} අවශ්‍යයි; නොමිලේ සහ ඔබේම යතුර ගෙන එන (BYOK) මාදිලි තවදුරටත් ලබා ගත හැක.",
+      "limitedAccessModelBlocked": "තෝරාගත් මාදිලියට ක්‍රෙඩිට් අවශ්‍යයි. ආරම්භ කිරීමට නොමිලේ හෝ BYOK මාදිලියක් තෝරන්න.",
+      "limitedAccessPinnedModelBlocked": "මෙම ඒජන්තය ගෙවන මාදිලියක් භාවිත කරයි. ආරම්භ කිරීමට නොමිලේ හෝ BYOK මාදිලියක් හෝ වෙනත් ඒජන්තයක් තෝරන්න."
     },
     "environment": {
       "loadingEnvironments": "පරිසර පූරණය වෙමින්",
@@ -2494,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "ගොනු {{displayCount}} ක් යාවත්කාලීන කර ඇත.",
       "updatedFileCount": "ගොනු {{displayCount}}ක් යාවත්කාලීන කර ඇත.",
-      "updatedFileCount_other": "ගොනු {{displayCount}}ක් යාවත්කාලීන කර ඇත."
+      "updatedFileCount_other": "ගොනු {{displayCount}}ක් යාවත්කාලීන කර ඇත.",
+      "subtask": "උප කාර්යය",
+      "subtaskPrompt": "ප්‍රොම්ප්ට්: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} මෙවලම, {{status}}",
@@ -2641,7 +2649,9 @@
         "header": "ශීර්ෂය",
         "question": "ප්‍රශ්නය",
         "options": "විකල්ප"
-      }
+      },
+      "fileDiagnostics": "ගොනු රෝග විනිශ්චය",
+      "diagnosticError": "දෝෂය"
     },
     "messageErrorBoundary": {
       "failedToRender": "අන්තර්ගතය පෙන්විය නොහැකි විය."
@@ -5067,7 +5077,16 @@
     "topProjects": "ප්‍රමුඛ ව්‍යාපෘති",
     "topUsers": "ප්‍රමුඛ පරිශීලකයින්",
     "unattributed": "ආරෝපණය නොකළ",
+    "activeUsers": "ක්‍රියාකාරී පරිශීලකයින්",
+    "activeBots": "ක්‍රියාකාරී බොට්ස්",
+    "activeBotsCount_one": "+ {{displayCount}} බොට්",
+    "activeBotsCount_other": "+ {{displayCount}} බොට්ස්",
     "featureAdoption": {
+      "status": {
+        "used": "භාවිත කර ඇත",
+        "notEnabled": "සක්‍රීය නැත",
+        "notUsed": "භාවිත කර නැත"
+      },
       "title": "විශේෂාංග භාවිතයට ගැනීම",
       "subtitle": "සංවිධානයේ කුමන විශේෂාංග වින්‍යාස කර ඇත්ද හෝ භාවිතයට ගෙන ඇත්ද බලන්න.",
       "adoptedLabel": "භාවිතයට ගත් විශේෂාංග",
@@ -5095,19 +5114,15 @@
           "description": "සංවිධාන සංවර්ධන කාර්යය සඳහා Cloud Agent සැසියක් ආරම්භ කරන්න."
         }
       },
-      "status": {
-        "notEnabled": "සක්‍රීය නැත",
-        "notUsed": "භාවිත කර නැත"
-      },
       "actions": {
         "manageIntegrations": "ඒකාබද්ධතා කළමනාකරණය කරන්න",
         "connectSourceControl": "මූලාශ්‍ර පාලනය සම්බන්ධ කරන්න",
         "reviewSettings": "සැකසීම් සමාලෝචනය කරන්න",
         "enableCodeReviewer": "Code Reviewer සක්‍රීය කරන්න",
+        "enableSecurityAgent": "ආරක්ෂක සමාලෝචන සක්‍රීය කරන්න",
         "connectIntegration": "ඒකාබද්ධතාවක් සම්බන්ධ කරන්න",
         "startCloudAgent": "Cloud Agent සමඟ ආරම්භ කරන්න",
-        "viewCloudAgent": "Cloud Agent බලන්න",
-        "enableSecurityAgent": "ආරක්ෂක සමාලෝචන සක්‍රීය කරන්න"
+        "viewCloudAgent": "Cloud Agent බලන්න"
       }
     }
   },

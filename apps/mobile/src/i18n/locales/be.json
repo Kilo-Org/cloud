@@ -372,7 +372,9 @@
       "linkAnother": "Прывязаць іншага пастаўшчыка",
       "linkAnotherSubtitle": "Адкрывае старонку звязаных уліковых запісаў на kilo.ai",
       "emptyTitle": "Няма спосабаў уваходу",
-      "emptyDescription": "Прывяжыце пастаўшчыка, каб уваходзіць праз яго."
+      "emptyDescription": "Прывяжыце пастаўшчыка, каб уваходзіць праз яго.",
+      "manageConnectedApps": "Кіраваць звязанымі праграмамі",
+      "manageConnectedAppsSubtitle": "Прагледзьце староннія праграмы, звязаныя з вашым уліковым запісам"
     },
     "providerKeys": {
       "title": "Ключы пастаўшчыкоў",
@@ -2504,7 +2506,11 @@
       "manualOverrides": "Ручныя перавызначэнні",
       "openSettingsToReview": "Адкрыйце налады для прагляду",
       "profileSelection": "Выбар профілю",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Даступныя бясплатныя мадэлі",
+      "eligibilityLimitedDescription": "Ваш баланс — {{balance}}. Cloud Agent патрабуе мінімум {{minimum}}, каб выкарыстоўваць усе мадэлі; бясплатныя мадэлі і мадэлі BYOK застаюцца даступнымі.",
+      "limitedAccessModelBlocked": "Выбраная мадэль патрабуе крэдытаў. Выберыце бясплатную мадэль або мадэль BYOK, каб пачаць.",
+      "limitedAccessPinnedModelBlocked": "Гэты агент выкарыстоўвае платную мадэль. Выберыце бясплатную мадэль або мадэль BYOK ці іншага агента, каб пачаць."
     },
     "environment": {
       "loadingEnvironments": "Загрузка асяроддзяў",
@@ -2594,7 +2600,9 @@
       "updatedFileCount": "Абноўлена {{displayCount}} файла.",
       "updatedFileCount_other": "Абноўлена {{displayCount}} файла.",
       "updatedFileCount_few": "Абноўлены {{displayCount}} файлы.",
-      "updatedFileCount_many": "Абноўлена {{displayCount}} файлаў."
+      "updatedFileCount_many": "Абноўлена {{displayCount}} файлаў.",
+      "subtask": "Падзадача",
+      "subtaskPrompt": "Запыт: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Інструмент {{label}}, {{status}}",
@@ -2747,7 +2755,9 @@
         "header": "Загаловак",
         "question": "Пытанне",
         "options": "Варыянты"
-      }
+      },
+      "fileDiagnostics": "Дыягностыка файлаў",
+      "diagnosticError": "Памылка"
     },
     "messageErrorBoundary": {
       "failedToRender": "Не ўдалося адлюстраваць змесціва."
@@ -5255,7 +5265,18 @@
     "topProjects": "Топ праектаў",
     "topUsers": "Топ карыстальнікаў",
     "unattributed": "Без прызначэння",
+    "activeUsers": "Актыўныя карыстальнікі",
+    "activeBots": "Актыўныя боты",
+    "activeBotsCount_one": "+ {{displayCount}} бот",
+    "activeBotsCount_few": "+ {{displayCount}} боты",
+    "activeBotsCount_many": "+ {{displayCount}} ботаў",
+    "activeBotsCount_other": "+ {{displayCount}} бота",
     "featureAdoption": {
+      "status": {
+        "used": "Выкарыстана",
+        "notEnabled": "Не ўключана",
+        "notUsed": "Не выкарыстоўваецца"
+      },
       "title": "Асваенне функцый",
       "subtitle": "Паглядзіце, якія функцыі арганізацыі наладжаны або ўжо выкарыстоўваліся.",
       "adoptedLabel": "функцый асвоена",
@@ -5283,19 +5304,15 @@
           "description": "Запусціце сеанс Cloud Agent для распрацоўкі ў рамках арганізацыі."
         }
       },
-      "status": {
-        "notEnabled": "Не ўключана",
-        "notUsed": "Не выкарыстоўваецца"
-      },
       "actions": {
         "manageIntegrations": "Кіраванне інтэграцыямі",
         "connectSourceControl": "Падключыць кантроль версій",
         "reviewSettings": "Прагляд налад",
         "enableCodeReviewer": "Уключыць Code Reviewer",
+        "enableSecurityAgent": "Уключыць праверкі бяспекі",
         "connectIntegration": "Падключыць інтэграцыю",
         "startCloudAgent": "Пачаць з Cloud Agent",
-        "viewCloudAgent": "Праглядзець Cloud Agent",
-        "enableSecurityAgent": "Уключыць праверкі бяспекі"
+        "viewCloudAgent": "Праглядзець Cloud Agent"
       }
     }
   },

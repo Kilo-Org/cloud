@@ -660,6 +660,97 @@ describe('TokenLedgerDO', () => {
     ).toEqual({ status: 'unauthorized' });
     expect(await inflight('user-admit-stale')).toBeUndefined();
 
+    // Retaining the lease on outcome commit keeps the concurrency slot held until the follow-up
+    // release, preserving the per-subject connection cap while transport teardown drains.
+    const mRetain = await stub.mint({
+      subject: 'user-admit-retain',
+      service: 'db',
+      name: 'Admit Retain',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: now,
+    });
+    if (mRetain.status !== 'minted') throw new Error('expected minted');
+    const retainLeases: string[] = [];
+    for (const offset of [1_000, 2_000]) {
+      const admitted = await stub.admitExecution({
+        tokenId: mRetain.summary.tokenId,
+        subject: 'user-admit-retain',
+        service: 'db',
+        verifiedPermissionGeneration: 1,
+        verifiedAtMs: now + offset,
+        nowMs: now + offset,
+      });
+      if (admitted.status !== 'acquired') throw new Error('expected acquired');
+      retainLeases.push(admitted.leaseId);
+    }
+    const retainedLeaseId = retainLeases[0];
+    if (retainedLeaseId === undefined) throw new Error('expected retained lease');
+    const retainEvent: AuditEvent = {
+      specversion: '1.0',
+      id: crypto.randomUUID(),
+      source: 'kilo:internal-read-proxy:development',
+      type: 'ai.kilo.internal_read_proxy.query.executed',
+      time: new Date(now + 3_000).toISOString(),
+      datacontenttype: 'application/json',
+      data: {
+        classUid: OCSF_CLASS.apiActivity,
+        activityId: OCSF_API_ACTIVITY.read,
+        outcome: 'success',
+        actor: { kind: 'user', id: 'user-admit-retain' },
+        attributes: {
+          service: 'db',
+          tokenId: mRetain.summary.tokenId,
+          operation: 'query',
+          sqlSha256: 'a'.repeat(64),
+          sqlLength: 8,
+          sqlPreview: 'SELECT 1',
+          resultStatus: 'ok',
+          durationMs: 5,
+          bytesOut: 0,
+        },
+      },
+    };
+    expect(
+      await stub.releaseConcurrencyLease({
+        subject: 'user-admit-retain',
+        leaseId: retainedLeaseId,
+        service: 'db',
+        outcomeEvent: retainEvent,
+        retainLease: true,
+        nowMs: now + 3_000,
+      })
+    ).toEqual({ outcomeRecorded: true });
+    expect(
+      await stub.admitExecution({
+        tokenId: mRetain.summary.tokenId,
+        subject: 'user-admit-retain',
+        service: 'db',
+        verifiedPermissionGeneration: 1,
+        verifiedAtMs: now + 3_100,
+        nowMs: now + 3_100,
+      })
+    ).toEqual({ status: 'rate_limited', retryAfterSeconds: 2 });
+    expect(
+      await stub.releaseConcurrencyLease({
+        subject: 'user-admit-retain',
+        leaseId: retainedLeaseId,
+        nowMs: now + 3_200,
+      })
+    ).toEqual({ outcomeRecorded: false });
+    expect(
+      (
+        await stub.admitExecution({
+          tokenId: mRetain.summary.tokenId,
+          subject: 'user-admit-retain',
+          service: 'db',
+          verifiedPermissionGeneration: 1,
+          verifiedAtMs: now + 3_300,
+          nowMs: now + 3_300,
+        })
+      ).status
+    ).toBe('acquired');
+
     // Lease completion re-checks liveness: a token revoked mid-query loses delivery.
     const mLive = await stub.mint({
       subject: 'user-admit-live',

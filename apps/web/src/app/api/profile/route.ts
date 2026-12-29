@@ -8,7 +8,7 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { captureException } from '@sentry/nextjs';
 import { type NextRequest, NextResponse } from 'next/server';
 
 type ClientContext =
@@ -32,8 +32,42 @@ type ClientProfile =
   | { conflict: { id: string; name: string }[] }
   | { organizations: ProfileOrganization[]; clientContext: ClientContext };
 
+const ROUTE = '/api/profile';
+const CLIENT_CONTEXT_OPERATION = 'resolve_client_account_context';
+const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+const ERROR_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+
 const clientContextHeaders = { 'Cache-Control': 'private, no-store' };
 const profileOptions = { excludeAccessBlocked: true };
+
+function sanitizedErrorName(error: unknown): string {
+  if (!(error instanceof Error)) return 'NonError';
+  return ERROR_NAME_PATTERN.test(error.name) ? error.name : 'Error';
+}
+
+function sanitizedErrorCode(error: unknown): string | undefined {
+  if (error === null || typeof error !== 'object' || !('code' in error)) return undefined;
+  const { code } = error as { code?: unknown };
+  if (code === undefined) return undefined;
+  return typeof code === 'string' && ERROR_CODE_PATTERN.test(code) ? code : 'Unknown';
+}
+
+/** One structured line per client-context resolution failure: bounded metadata only. */
+function reportClientContextResolutionError(error: unknown): void {
+  const errorCode = sanitizedErrorCode(error);
+  console.error(
+    JSON.stringify({
+      event: 'profile.client_context.resolution_error',
+      route: ROUTE,
+      operation: CLIENT_CONTEXT_OPERATION,
+      errorName: sanitizedErrorName(error),
+      ...(errorCode !== undefined && { errorCode }),
+    })
+  );
+  captureException(error, {
+    tags: { route: ROUTE, operation: CLIENT_CONTEXT_OPERATION },
+  });
+}
 
 async function getClientProfile(userId: string, organizationId?: string): Promise<ClientProfile> {
   const rows = await readClientProfileOrganizationRows(userId, profileOptions);
@@ -119,8 +153,8 @@ export async function GET(request: NextRequest): Promise<
       : auth.signedOrganizationId
   )?.toLowerCase();
   const clientProfile = includeClientContext
-    ? await getClientProfile(user.id, organizationScope).catch(() => {
-        errorExceptInTest('Failed to resolve client account context');
+    ? await getClientProfile(user.id, organizationScope).catch(error => {
+        reportClientContextResolutionError(error);
         return null;
       })
     : null;

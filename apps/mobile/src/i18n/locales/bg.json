@@ -370,7 +370,9 @@
       "linkAnother": "Свържи друг доставчик",
       "linkAnotherSubtitle": "Отваря страницата със свързаните акаунти в kilo.ai",
       "emptyTitle": "Няма методи за вход",
-      "emptyDescription": "Свържи доставчик, за да влизаш чрез него."
+      "emptyDescription": "Свържи доставчик, за да влизаш чрез него.",
+      "manageConnectedApps": "Управлявай свързаните приложения",
+      "manageConnectedAppsSubtitle": "Прегледай приложенията на трети страни, свързани с акаунта ти"
     },
     "providerKeys": {
       "title": "Ключове на доставчици",
@@ -2406,7 +2408,11 @@
       "manualOverrides": "Ръчни замени",
       "openSettingsToReview": "Отворете Настройки за преглед",
       "profileSelection": "Избор на профил",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Налични са безплатни модели",
+      "eligibilityLimitedDescription": "Балансът ти е {{balance}}. За да използваш всички модели, Cloud Agent изисква минимум {{minimum}}; безплатните модели и моделите с твой ключ (BYOK) остават налични.",
+      "limitedAccessModelBlocked": "Избраният модел изисква кредити. Избери безплатен модел или модел с твой ключ (BYOK), за да започнеш.",
+      "limitedAccessPinnedModelBlocked": "Този агент използва платен модел. Избери безплатен модел, модел с твой ключ (BYOK) или друг агент, за да започнеш."
     },
     "environment": {
       "loadingEnvironments": "Зареждане на средите",
@@ -2494,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Актуализиран е {{displayCount}} файл.",
       "updatedFileCount": "{{displayCount}} файла са актуализирани.",
-      "updatedFileCount_other": "{{displayCount}} файла са актуализирани."
+      "updatedFileCount_other": "{{displayCount}} файла са актуализирани.",
+      "subtask": "Подзадача",
+      "subtaskPrompt": "Подкана: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Инструмент {{label}}, {{status}}",
@@ -2641,7 +2649,9 @@
         "header": "Заглавие",
         "question": "Въпрос",
         "options": "Опции"
-      }
+      },
+      "fileDiagnostics": "Диагностика на файла",
+      "diagnosticError": "Грешка"
     },
     "messageErrorBoundary": {
       "failedToRender": "Не успяхме да покажем съдържанието."
@@ -5067,7 +5077,16 @@
     "topProjects": "Най-използвани проекти",
     "topUsers": "Най-активни потребители",
     "unattributed": "Невъзложени",
+    "activeUsers": "Активни потребители",
+    "activeBots": "Активни ботове",
+    "activeBotsCount_one": "+ {{displayCount}} бот",
+    "activeBotsCount_other": "+ {{displayCount}} ботове",
     "featureAdoption": {
+      "status": {
+        "used": "Използвана е",
+        "notEnabled": "Не е включено",
+        "notUsed": "Не се използва"
+      },
       "title": "Възприемане на функции",
       "subtitle": "Вижте кои функции на организацията са конфигурирани или са били използвани.",
       "adoptedLabel": "възприети функции",
@@ -5095,19 +5114,15 @@
           "description": "Стартирайте сесия на Cloud Agent за развойна работа на организацията."
         }
       },
-      "status": {
-        "notEnabled": "Не е включено",
-        "notUsed": "Не се използва"
-      },
       "actions": {
         "manageIntegrations": "Управление на интеграции",
         "connectSourceControl": "Свързване на контрол на версиите",
         "reviewSettings": "Преглед на настройките",
         "enableCodeReviewer": "Включване на Code Reviewer",
+        "enableSecurityAgent": "Активиране на прегледи за сигурност",
         "connectIntegration": "Свързване на интеграция",
         "startCloudAgent": "Стартиране с Cloud Agent",
-        "viewCloudAgent": "Преглед на Cloud Agent",
-        "enableSecurityAgent": "Активиране на прегледи за сигурност"
+        "viewCloudAgent": "Преглед на Cloud Agent"
       }
     }
   },

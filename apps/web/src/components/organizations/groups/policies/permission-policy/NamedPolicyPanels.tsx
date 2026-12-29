@@ -19,6 +19,7 @@ import {
   type NamedPolicyEditorValue,
   type NamedPolicyKind,
 } from './named-policy-ui';
+import { PermissionPolicySupportNotice } from './PermissionPolicySupportNotice';
 
 type ClientConfiguration = Extract<
   NamedPolicyEditorValue,
@@ -106,6 +107,7 @@ export function NamedPolicyEditorPanel({
     return (
       <NamedPolicyEditorForm
         policy={existing}
+        showSupportNotice={response.managed === true}
         storedOrganizationLock={existing.restrict_to_organization === true}
         organizationLocksEnabled={response.organizationLocksEnabled === true}
         readOnly={!response.writesEnabled}
@@ -139,6 +141,7 @@ export function NamedPolicyEditorPanel({
   return (
     <NamedPolicyEditorForm
       policy={newNamedPolicy(defaultKind, list.data.policies)}
+      showSupportNotice={list.data.managed === true}
       storedOrganizationLock={false}
       organizationLocksEnabled={list.data.organizationLocksEnabled === true}
       readOnly={!list.data.writesEnabled}
@@ -201,6 +204,7 @@ export function NamedPolicyDraftEditorPanel({
     return (
       <NamedPolicyEditorForm
         policy={policy}
+        showSupportNotice={response.managed === true}
         storedOrganizationLock={storedOrganizationLock}
         organizationLocksEnabled={response.organizationLocksEnabled === true}
         readOnly={!response.writesEnabled}
@@ -241,6 +245,7 @@ export function NamedPolicyDraftEditorPanel({
   return (
     <NamedPolicyEditorForm
       policy={fetchedPolicy}
+      showSupportNotice={fetched.data.managed === true}
       storedOrganizationLock={fetchedPolicy.restrict_to_organization === true}
       organizationLocksEnabled={fetched.data.organizationLocksEnabled === true}
       readOnly={!fetched.data.writesEnabled}
@@ -256,6 +261,7 @@ export function NamedPolicyDraftEditorPanel({
 
 function NamedPolicyEditorForm({
   policy,
+  showSupportNotice,
   storedOrganizationLock,
   organizationLocksEnabled,
   readOnly = false,
@@ -266,6 +272,7 @@ function NamedPolicyEditorForm({
   onClose,
 }: {
   policy: NamedPolicyEditorValue;
+  showSupportNotice: boolean;
   storedOrganizationLock: boolean;
   organizationLocksEnabled: boolean;
   readOnly?: boolean;
@@ -343,6 +350,7 @@ function NamedPolicyEditorForm({
   return (
     <div className="flex min-h-full flex-col">
       <div className="flex flex-1 flex-col gap-4 p-5">
+        {showSupportNotice && <PermissionPolicySupportNotice />}
         {readOnly && <p className="type-label text-muted-foreground">Read only.</p>}
         <div className="grid gap-1.5">
           <Label htmlFor="named-policy-name">Name</Label>

@@ -371,7 +371,9 @@
       "linkAnother": "Associer un autre fournisseur",
       "linkAnotherSubtitle": "Ouvre la page des comptes connectés sur kilo.ai",
       "emptyTitle": "Aucune méthode de connexion",
-      "emptyDescription": "Associez un fournisseur pour vous connecter avec celui-ci."
+      "emptyDescription": "Associez un fournisseur pour vous connecter avec celui-ci.",
+      "manageConnectedApps": "Gérer les applications connectées",
+      "manageConnectedAppsSubtitle": "Consulter les applications tierces connectées à votre compte"
     },
     "providerKeys": {
       "title": "Clés de fournisseur",
@@ -1759,7 +1761,11 @@
       "manualOverrides": "Remplacements manuels",
       "openSettingsToReview": "Ouvrez les paramètres pour vérifier",
       "profileSelection": "Sélection de profil",
-      "profileLayerAccessibility": "{{label}} : {{detail}}"
+      "profileLayerAccessibility": "{{label}} : {{detail}}",
+      "eligibilityLimitedTitle": "Modèles gratuits disponibles",
+      "eligibilityLimitedDescription": "Votre solde est de {{balance}}. Cloud Agent nécessite au moins {{minimum}} pour utiliser tous les modèles. Les modèles gratuits et BYOK restent disponibles.",
+      "limitedAccessModelBlocked": "Le modèle sélectionné nécessite des crédits. Choisissez un modèle gratuit ou BYOK pour commencer.",
+      "limitedAccessPinnedModelBlocked": "Cet agent utilise un modèle payant. Choisissez un modèle gratuit, un modèle BYOK ou un autre agent pour commencer."
     },
     "environment": {
       "loadingEnvironments": "Chargement des environnements",
@@ -1848,7 +1854,9 @@
       "updatedFileCount_one": "{{displayCount}} fichier mis à jour",
       "updatedFileCount": "{{displayCount}} fichiers mis à jour",
       "updatedFileCount_other": "{{displayCount}} fichiers mis à jour",
-      "updatedFileCount_many": "{{displayCount}} fichiers mis à jour"
+      "updatedFileCount_many": "{{displayCount}} fichiers mis à jour",
+      "subtask": "Sous-tâche",
+      "subtaskPrompt": "Invite : {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Outil {{label}}, {{status}}",
@@ -1998,7 +2006,9 @@
         "header": "En-tête",
         "question": "Question",
         "options": "Options"
-      }
+      },
+      "fileDiagnostics": "Diagnostics de fichier",
+      "diagnosticError": "Erreur"
     },
     "messageErrorBoundary": {
       "failedToRender": "Impossible d'afficher le contenu"
@@ -5161,7 +5171,17 @@
     "topProjects": "Principaux projets",
     "topUsers": "Principaux utilisateurs",
     "unattributed": "Non attribué",
+    "activeUsers": "Utilisateurs actifs",
+    "activeBots": "Robots actifs",
+    "activeBotsCount_one": "+ {{displayCount}} robot",
+    "activeBotsCount_many": "+ {{displayCount}} robots",
+    "activeBotsCount_other": "+ {{displayCount}} robots",
     "featureAdoption": {
+      "status": {
+        "used": "A déjà été utilisée",
+        "notEnabled": "Non activé",
+        "notUsed": "Non utilisé"
+      },
       "title": "Adoption des fonctionnalités",
       "subtitle": "Voir quelles fonctionnalités de l'organisation sont configurées ou ont été utilisées.",
       "adoptedLabel": "fonctionnalités adoptées",
@@ -5189,19 +5209,15 @@
           "description": "Démarrez une session Cloud Agent pour les travaux de développement de l'organisation."
         }
       },
-      "status": {
-        "notEnabled": "Non activé",
-        "notUsed": "Non utilisé"
-      },
       "actions": {
         "manageIntegrations": "Gérer les intégrations",
         "connectSourceControl": "Connecter la gestion de versions",
         "reviewSettings": "Vérifier les paramètres",
         "enableCodeReviewer": "Activer Code Reviewer",
+        "enableSecurityAgent": "Activer les revues de sécurité",
         "connectIntegration": "Connecter une intégration",
         "startCloudAgent": "Démarrer avec Cloud Agent",
-        "viewCloudAgent": "Voir Cloud Agent",
-        "enableSecurityAgent": "Activer les revues de sécurité"
+        "viewCloudAgent": "Voir Cloud Agent"
       }
     }
   },

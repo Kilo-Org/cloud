@@ -372,7 +372,9 @@
       "linkAnother": "Prepojiť ďalšieho poskytovateľa",
       "linkAnotherSubtitle": "Otvorí stránku prepojených účtov na kilo.ai",
       "emptyTitle": "Žiadne spôsoby prihlásenia",
-      "emptyDescription": "Po prepojení poskytovateľa sa cez neho budeš môcť prihlásiť."
+      "emptyDescription": "Po prepojení poskytovateľa sa cez neho budeš môcť prihlásiť.",
+      "manageConnectedApps": "Spravovať prepojené aplikácie",
+      "manageConnectedAppsSubtitle": "Skontrolovať aplikácie tretích strán prepojené s tvojím účtom"
     },
     "providerKeys": {
       "title": "Kľúče poskytovateľov",
@@ -2504,7 +2506,11 @@
       "manualOverrides": "Manuálne prepisy",
       "openSettingsToReview": "Ak chcete skontrolovať, otvorte Nastavenia",
       "profileSelection": "Výber profilu",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Dostupné bezplatné modely",
+      "eligibilityLimitedDescription": "Tvoj zostatok je {{balance}}. Cloud Agent potrebuje minimálne {{minimum}} na používanie všetkých modelov; bezplatné modely a modely s vlastným kľúčom zostávajú dostupné.",
+      "limitedAccessModelBlocked": "Vybraný model vyžaduje kredity. Ak chceš začať, vyber bezplatný model alebo model s vlastným kľúčom.",
+      "limitedAccessPinnedModelBlocked": "Tento agent používa platený model. Ak chceš začať, vyber bezplatný model, model s vlastným kľúčom alebo iného agenta."
     },
     "environment": {
       "loadingEnvironments": "Načítavajú sa prostredia",
@@ -2594,7 +2600,9 @@
       "updatedFileCount": "Počet aktualizovaných súborov: {{displayCount}}.",
       "updatedFileCount_other": "Počet aktualizovaných súborov: {{displayCount}}.",
       "updatedFileCount_few": "Aktualizovali sa {{displayCount}} súbory.",
-      "updatedFileCount_many": "Aktualizovalo sa {{displayCount}} súboru."
+      "updatedFileCount_many": "Aktualizovalo sa {{displayCount}} súboru.",
+      "subtask": "Podúloha",
+      "subtaskPrompt": "Zadanie: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Nástroj {{label}}, {{status}}",
@@ -2747,7 +2755,9 @@
         "header": "Nadpis",
         "question": "Otázka",
         "options": "Možnosti"
-      }
+      },
+      "fileDiagnostics": "Diagnostika súboru",
+      "diagnosticError": "Chyba"
     },
     "messageErrorBoundary": {
       "failedToRender": "Obsah sa nepodarilo zobraziť."
@@ -5255,7 +5265,18 @@
     "topProjects": "Najpoužívanejšie projekty",
     "topUsers": "Najaktívnejší používatelia",
     "unattributed": "Nepriradené",
+    "activeUsers": "Aktívni používatelia",
+    "activeBots": "Aktívni roboti",
+    "activeBotsCount_one": "+ {{displayCount}} robot",
+    "activeBotsCount_few": "+ {{displayCount}} roboti",
+    "activeBotsCount_many": "+ {{displayCount}} robota",
+    "activeBotsCount_other": "+ {{displayCount}} robotov",
     "featureAdoption": {
+      "status": {
+        "used": "Bolo použité",
+        "notEnabled": "Nie je povolené",
+        "notUsed": "Nepoužíva sa"
+      },
       "title": "Prijatie funkcií",
       "subtitle": "Zobrazte, ktoré funkcie organizácie sú nakonfigurované alebo boli použité.",
       "adoptedLabel": "prijatých funkcií",
@@ -5283,19 +5304,15 @@
           "description": "Spustite reláciu Cloud Agent pre vývojové práce organizácie."
         }
       },
-      "status": {
-        "notEnabled": "Nie je povolené",
-        "notUsed": "Nepoužíva sa"
-      },
       "actions": {
         "manageIntegrations": "Spravovať integrácie",
         "connectSourceControl": "Pripojiť riadenie zdrojov",
         "reviewSettings": "Skontrolovať nastavenia",
         "enableCodeReviewer": "Povoliť kontrolu kódu",
+        "enableSecurityAgent": "Povoliť bezpečnostné recenzie",
         "connectIntegration": "Pripojiť integráciu",
         "startCloudAgent": "Spustiť Cloud Agent",
-        "viewCloudAgent": "Zobraziť Cloud Agent",
-        "enableSecurityAgent": "Povoliť bezpečnostné recenzie"
+        "viewCloudAgent": "Zobraziť Cloud Agent"
       }
     }
   },

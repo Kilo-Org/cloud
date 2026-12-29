@@ -370,7 +370,9 @@
       "linkAnother": "Өөр үйлчилгээ үзүүлэгч холбох",
       "linkAnotherSubtitle": "kilo.ai дээрх холбогдсон бүртгэлүүдийн хуудсыг нээнэ",
       "emptyTitle": "Нэвтрэх арга алга",
-      "emptyDescription": "Үйлчилгээ үзүүлэгчээр нэвтрэхийн тулд түүнийг холбоно уу."
+      "emptyDescription": "Үйлчилгээ үзүүлэгчээр нэвтрэхийн тулд түүнийг холбоно уу.",
+      "manageConnectedApps": "Холбогдсон аппуудыг удирдах",
+      "manageConnectedAppsSubtitle": "Бүртгэлд тань холбогдсон гуравдагч этгээдийн аппуудыг хянах"
     },
     "providerKeys": {
       "title": "Үйлчилгээ үзүүлэгчийн түлхүүрүүд",
@@ -2406,7 +2408,11 @@
       "manualOverrides": "Гараар хүчингүй болгох",
       "openSettingsToReview": "Хянахын тулд Тохиргоог нээнэ үү",
       "profileSelection": "Профайлын сонголт",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Үнэгүй загварууд боломжтой",
+      "eligibilityLimitedDescription": "Таны үлдэгдэл {{balance}} байна. Бүх загварыг ашиглахын тулд Cloud Agent-д хамгийн багадаа {{minimum}} шаардлагатай; үнэгүй болон өөрийн түлхүүрийг ашиглах (BYOK) загварууд боломжтой хэвээр байна.",
+      "limitedAccessModelBlocked": "Сонгосон загварт кредит шаардана. Эхлэхийн тулд үнэгүй эсвэл BYOK загвар сонгоно уу.",
+      "limitedAccessPinnedModelBlocked": "Энэ агент төлбөртэй загвар ашигладаг. Эхлэхийн тулд үнэгүй эсвэл BYOK загвар эсвэл өөр агент сонгоно уу."
     },
     "environment": {
       "loadingEnvironments": "Орчнуудыг ачаалж байна",
@@ -2494,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} файлыг шинэчиллээ.",
       "updatedFileCount": "{{displayCount}} файлыг шинэчиллээ.",
-      "updatedFileCount_other": "{{displayCount}} файлыг шинэчиллээ."
+      "updatedFileCount_other": "{{displayCount}} файлыг шинэчиллээ.",
+      "subtask": "Дэд даалгавар",
+      "subtaskPrompt": "Заавар: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} хэрэгсэл, {{status}}",
@@ -2641,7 +2649,9 @@
         "header": "Гарчиг",
         "question": "Асуулт",
         "options": "Сонголтууд"
-      }
+      },
+      "fileDiagnostics": "Файлын оношилгоо",
+      "diagnosticError": "Алдаа"
     },
     "messageErrorBoundary": {
       "failedToRender": "Агуулгыг харуулж чадсангүй."
@@ -5067,7 +5077,16 @@
     "topProjects": "Их ашигласан төслүүд",
     "topUsers": "Их ашигласан хэрэглэгчид",
     "unattributed": "Хуваарилагдаагүй",
+    "activeUsers": "Идэвхтэй хэрэглэгчид",
+    "activeBots": "Идэвхтэй ботууд",
+    "activeBotsCount_one": "+ {{displayCount}} бот",
+    "activeBotsCount_other": "+ {{displayCount}} бот",
     "featureAdoption": {
+      "status": {
+        "used": "Ашигласан",
+        "notEnabled": "Идэвхжээгүй",
+        "notUsed": "Ашиглаагүй"
+      },
       "title": "Боломжийн нэвтрүүлэлт",
       "subtitle": "Байгууллагын аль боломжууд тохируулагдсан эсвэл ашиглагдсаныг харна уу.",
       "adoptedLabel": "нэвтрүүлсэн боломж",
@@ -5095,19 +5114,15 @@
           "description": "Байгууллагын хөгжүүлэлтийн ажилд зориулж Үүлэн агентийн сесс эхлүүлнэ үү."
         }
       },
-      "status": {
-        "notEnabled": "Идэвхжээгүй",
-        "notUsed": "Ашиглаагүй"
-      },
       "actions": {
         "manageIntegrations": "Интеграцуудыг удирдах",
         "connectSourceControl": "Эх кодын удирдлагыг холбох",
         "reviewSettings": "Тохиргоог шалгах",
         "enableCodeReviewer": "Кодын хянагчийг идэвхжүүлэх",
+        "enableSecurityAgent": "Аюулгүй байдлын хяналтыг идэвхжүүлэх",
         "connectIntegration": "Интеграц холбох",
         "startCloudAgent": "Үүлэн агентаар эхлэх",
-        "viewCloudAgent": "Үүлэн агентийг харах",
-        "enableSecurityAgent": "Аюулгүй байдлын хяналтыг идэвхжүүлэх"
+        "viewCloudAgent": "Үүлэн агентийг харах"
       }
     }
   },

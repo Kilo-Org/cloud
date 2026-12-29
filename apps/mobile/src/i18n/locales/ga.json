@@ -373,7 +373,9 @@
       "linkAnother": "Nasc soláthraí eile",
       "linkAnotherSubtitle": "Osclaíonn sé leathanach na gcuntas nasctha ar kilo.ai",
       "emptyTitle": "Níl aon mhodh sínithe isteach ann",
-      "emptyDescription": "Nasc soláthraí chun síniú isteach leis."
+      "emptyDescription": "Nasc soláthraí chun síniú isteach leis.",
+      "manageConnectedApps": "Bainistigh aipeanna nasctha",
+      "manageConnectedAppsSubtitle": "Athbhreithnigh aipeanna tríú páirtí atá nasctha le do chuntas"
     },
     "providerKeys": {
       "title": "Eochracha soláthraí",
@@ -2553,7 +2555,11 @@
       "manualOverrides": "Sáruithe láimhe",
       "openSettingsToReview": "Oscail Socruithe chun athbhreithniú a dhéanamh",
       "profileSelection": "Roghnú próifíle",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Tá samhlacha saor in aisce ar fáil",
+      "eligibilityLimitedDescription": "Is é {{balance}} d'iarmhéid. Teastaíonn {{minimum}} ar a laghad ó Cloud Agent chun gach samhail a úsáid; fanann samhlacha saor in aisce agus samhlacha BYOK ar fáil.",
+      "limitedAccessModelBlocked": "Teastaíonn creidmheasanna ón tsamhail roghnaithe. Roghnaigh samhail saor in aisce nó BYOK chun tosú.",
+      "limitedAccessPinnedModelBlocked": "Úsáideann an gníomhaire seo samhail íoctha. Roghnaigh samhail saor in aisce nó BYOK nó gníomhaire eile chun tosú."
     },
     "environment": {
       "loadingEnvironments": "Timpeallachtaí á lódáil",
@@ -2644,7 +2650,9 @@
       "updatedFileCount_other": "Nuashonraíodh {{displayCount}} comhad.",
       "updatedFileCount_two": "Nuashonraíodh {{displayCount}} chomhad.",
       "updatedFileCount_few": "Nuashonraíodh {{displayCount}} chomhad.",
-      "updatedFileCount_many": "Nuashonraíodh {{displayCount}} gcomhad."
+      "updatedFileCount_many": "Nuashonraíodh {{displayCount}} gcomhad.",
+      "subtask": "Fotasc",
+      "subtaskPrompt": "Leid: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "uirlis {{label}}, {{status}}",
@@ -2800,7 +2808,9 @@
         "header": "Ceannteideal",
         "question": "Ceist",
         "options": "Roghanna"
-      }
+      },
+      "fileDiagnostics": "Diagnóisic comhaid",
+      "diagnosticError": "Earráid"
     },
     "messageErrorBoundary": {
       "failedToRender": "Níorbh fhéidir an t-ábhar a thaispeáint."
@@ -5349,7 +5359,19 @@
     "topProjects": "Tionscadail is mó úsáid",
     "topUsers": "Úsáideoirí is mó úsáid",
     "unattributed": "Neamhshannta",
+    "activeUsers": "Úsáideoirí gníomhacha",
+    "activeBots": "Botanna gníomhacha",
+    "activeBotsCount_one": "+ {{displayCount}} bhot",
+    "activeBotsCount_two": "+ {{displayCount}} bhot",
+    "activeBotsCount_few": "+ {{displayCount}} bhot",
+    "activeBotsCount_many": "+ {{displayCount}} mbot",
+    "activeBotsCount_other": "+ {{displayCount}} bot",
     "featureAdoption": {
+      "status": {
+        "used": "Úsáideadh é",
+        "notEnabled": "Níl sé cumasaithe",
+        "notUsed": "Níl sé in úsáid"
+      },
       "title": "Glacadh le gnéithe",
       "subtitle": "Féach cé na gnéithe eagraíochta atá cumraithe nó a úsáideadh.",
       "adoptedLabel": "gnéithe glactha",
@@ -5377,19 +5399,15 @@
           "description": "Tosaigh seisiún Gníomhaire Scamall le haghaidh obair fhorbartha na heagraíochta."
         }
       },
-      "status": {
-        "notEnabled": "Níl sé cumasaithe",
-        "notUsed": "Níl sé in úsáid"
-      },
       "actions": {
         "manageIntegrations": "Bainistigh comhtháthuithe",
         "connectSourceControl": "Ceangail rialú foinse",
         "reviewSettings": "Athbhreithnigh socruithe",
         "enableCodeReviewer": "Cumasaigh Athbhreithneoir Cóid",
+        "enableSecurityAgent": "Cumasaigh athbhreithnithe slándála",
         "connectIntegration": "Ceangail comhtháthú",
         "startCloudAgent": "Tosaigh le Gníomhaire Scamall",
-        "viewCloudAgent": "Féach ar Ghníomhaire Scamall",
-        "enableSecurityAgent": "Cumasaigh athbhreithnithe slándála"
+        "viewCloudAgent": "Féach ar Ghníomhaire Scamall"
       }
     }
   },

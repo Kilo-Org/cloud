@@ -370,7 +370,9 @@
       "linkAnother": "दूसरा प्रदाता लिंक करें",
       "linkAnotherSubtitle": "kilo.ai पर कनेक्ट किए गए खातों का पेज खोलता है",
       "emptyTitle": "साइन इन का कोई तरीका नहीं",
-      "emptyDescription": "किसी प्रदाता से साइन इन करने के लिए उसे लिंक करें।"
+      "emptyDescription": "किसी प्रदाता से साइन इन करने के लिए उसे लिंक करें।",
+      "manageConnectedApps": "कनेक्ट किए गए ऐप प्रबंधित करें",
+      "manageConnectedAppsSubtitle": "अपने खाते से कनेक्ट किए गए तृतीय-पक्ष ऐप की समीक्षा करें"
     },
     "providerKeys": {
       "title": "प्रदाता कुंजियाँ",
@@ -1844,7 +1846,11 @@
       "manualOverrides": "मैन्युअल ओवरराइड",
       "openSettingsToReview": "समीक्षा करने के लिए सेटिंग्स खोलें",
       "profileSelection": "प्रोफ़ाइल चयन",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "मुफ़्त मॉडल उपलब्ध हैं",
+      "eligibilityLimitedDescription": "आपका बैलेंस {{balance}} है। सभी मॉडल उपयोग करने के लिए Cloud Agent को कम से कम {{minimum}} चाहिए; मुफ़्त और BYOK मॉडल उपलब्ध रहते हैं।",
+      "limitedAccessModelBlocked": "चुने गए मॉडल के लिए क्रेडिट चाहिए। शुरू करने के लिए मुफ़्त या BYOK मॉडल चुनें।",
+      "limitedAccessPinnedModelBlocked": "यह एजेंट एक सशुल्क मॉडल का उपयोग करता है। शुरू करने के लिए मुफ़्त या BYOK मॉडल या दूसरा एजेंट चुनें।"
     },
     "environment": {
       "loadingEnvironments": "एनवायरनमेंट लोड हो रहे हैं",
@@ -1932,7 +1938,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} फ़ाइल अपडेट की गई",
       "updatedFileCount": "{{displayCount}} फ़ाइलें अपडेट की गईं",
-      "updatedFileCount_other": "{{displayCount}} फ़ाइलें अपडेट की गईं"
+      "updatedFileCount_other": "{{displayCount}} फ़ाइलें अपडेट की गईं",
+      "subtask": "उप-कार्य",
+      "subtaskPrompt": "प्रॉम्प्ट: {{prompt}}"
     },
     "readToolMarkdown": {
       "linesTruncated": "पंक्तियाँ {{start}}–{{end}} (कुछ हिस्सा हटाया गया है)",
@@ -2035,7 +2043,9 @@
         "header": "शीर्षक",
         "question": "प्रश्न",
         "options": "विकल्प"
-      }
+      },
+      "fileDiagnostics": "फ़ाइल डायग्नोस्टिक्स",
+      "diagnosticError": "त्रुटि"
     },
     "messageErrorBoundary": {
       "failedToRender": "सामग्री दिखाई नहीं जा सकी"
@@ -5068,7 +5078,16 @@
     "topProjects": "शीर्ष परियोजनाएँ",
     "topUsers": "शीर्ष उपयोगकर्ता",
     "unattributed": "श्रेय नहीं दिया गया",
+    "activeUsers": "सक्रिय उपयोगकर्ता",
+    "activeBots": "सक्रिय बॉट",
+    "activeBotsCount_one": "+ {{displayCount}} बॉट",
+    "activeBotsCount_other": "+ {{displayCount}} बॉट",
     "featureAdoption": {
+      "status": {
+        "used": "उपयोग किया गया है",
+        "notEnabled": "सक्षम नहीं",
+        "notUsed": "उपयोग नहीं"
+      },
       "title": "सुविधा अपनाना",
       "subtitle": "देखें कि कौन-सी संगठन सुविधाएँ कॉन्फ़िगर हैं या उपयोग की गई हैं।",
       "adoptedLabel": "सुविधाएँ अपनाई गईं",
@@ -5096,19 +5115,15 @@
           "description": "संगठन के डेवलपमेंट कार्य के लिए Cloud Agent सत्र शुरू करें।"
         }
       },
-      "status": {
-        "notEnabled": "सक्षम नहीं",
-        "notUsed": "उपयोग नहीं"
-      },
       "actions": {
         "manageIntegrations": "इंटीग्रेशन प्रबंधित करें",
         "connectSourceControl": "सोर्स कंट्रोल कनेक्ट करें",
         "reviewSettings": "सेटिंग्स की समीक्षा करें",
         "enableCodeReviewer": "कोड रिव्यूअर सक्षम करें",
+        "enableSecurityAgent": "सुरक्षा समीक्षाएँ सक्षम करें",
         "connectIntegration": "इंटीग्रेशन कनेक्ट करें",
         "startCloudAgent": "Cloud Agent के साथ शुरू करें",
-        "viewCloudAgent": "Cloud Agent देखें",
-        "enableSecurityAgent": "सुरक्षा समीक्षाएँ सक्षम करें"
+        "viewCloudAgent": "Cloud Agent देखें"
       }
     }
   },

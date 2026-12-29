@@ -371,7 +371,9 @@
       "linkAnother": "Poveži drugog provajdera",
       "linkAnotherSubtitle": "Otvara stranicu povezanih naloga na kilo.ai",
       "emptyTitle": "Nema načina prijave",
-      "emptyDescription": "Poveži provajdera da bi se prijavljivao preko njega."
+      "emptyDescription": "Poveži provajdera da bi se prijavljivao preko njega.",
+      "manageConnectedApps": "Upravljaj povezanim aplikacijama",
+      "manageConnectedAppsSubtitle": "Pregledaj aplikacije trećih strana povezane sa tvojim nalogom"
     },
     "providerKeys": {
       "title": "Ključevi provajdera",
@@ -2455,7 +2457,11 @@
       "manualOverrides": "Ručno zamena",
       "openSettingsToReview": "Otvorite Podešavanja za pregled",
       "profileSelection": "Izbor profila",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Besplatni modeli su dostupni",
+      "eligibilityLimitedDescription": "Tvoje stanje je {{balance}}. Cloud Agent zahteva minimum od {{minimum}} da bi koristio sve modele; besplatni i BYOK modeli ostaju dostupni.",
+      "limitedAccessModelBlocked": "Izabrani model zahteva kredite. Izaberi besplatan ili BYOK model da započneš.",
+      "limitedAccessPinnedModelBlocked": "Ovaj agent koristi plaćeni model. Izaberi besplatan ili BYOK model ili drugog agenta da započneš."
     },
     "environment": {
       "loadingEnvironments": "Učitavanje okruženja",
@@ -2544,7 +2550,9 @@
       "updatedFileCount_one": "Ažuriran je {{displayCount}} fajl.",
       "updatedFileCount": "Ažurirano je {{displayCount}} datoteka.",
       "updatedFileCount_other": "Ažurirano je {{displayCount}} datoteka.",
-      "updatedFileCount_few": "Ažurirana su {{displayCount}} fajla."
+      "updatedFileCount_few": "Ažurirana su {{displayCount}} fajla.",
+      "subtask": "Podzadatak",
+      "subtaskPrompt": "Upit: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Alat {{label}}, {{status}}",
@@ -2694,7 +2702,9 @@
         "header": "Naslov",
         "question": "Pitanje",
         "options": "Opcije"
-      }
+      },
+      "fileDiagnostics": "Dijagnostika datoteke",
+      "diagnosticError": "Greška"
     },
     "messageErrorBoundary": {
       "failedToRender": "Prikaz sadržaja nije uspeo."
@@ -5161,7 +5171,17 @@
     "topProjects": "Najčešći projekti",
     "topUsers": "Najčešći korisnici",
     "unattributed": "Nedodeljeno",
+    "activeUsers": "Aktivni korisnici",
+    "activeBots": "Aktivni botovi",
+    "activeBotsCount_one": "+ {{displayCount}} aktivan bot",
+    "activeBotsCount_few": "+ {{displayCount}} bota",
+    "activeBotsCount_other": "+ {{displayCount}} botova",
     "featureAdoption": {
+      "status": {
+        "used": "Korišćeno",
+        "notEnabled": "Nije omogućeno",
+        "notUsed": "Nije korišćeno"
+      },
       "title": "Usvajanje funkcija",
       "subtitle": "Pogledajte koje su funkcije organizacije podešene ili korišćene.",
       "adoptedLabel": "usvojenih funkcija",
@@ -5189,19 +5209,15 @@
           "description": "Pokrenite sesiju Cloud Agent za razvojni rad organizacije."
         }
       },
-      "status": {
-        "notEnabled": "Nije omogućeno",
-        "notUsed": "Nije korišćeno"
-      },
       "actions": {
         "manageIntegrations": "Upravljaj integracijama",
         "connectSourceControl": "Poveži kontrolu izvornog koda",
         "reviewSettings": "Pregledaj podešavanja",
         "enableCodeReviewer": "Omogući Code Reviewer",
+        "enableSecurityAgent": "Omogući bezbednosne preglede",
         "connectIntegration": "Poveži integraciju",
         "startCloudAgent": "Započni sa Cloud Agent",
-        "viewCloudAgent": "Prikaži Cloud Agent",
-        "enableSecurityAgent": "Omogući bezbednosne preglede"
+        "viewCloudAgent": "Prikaži Cloud Agent"
       }
     }
   },

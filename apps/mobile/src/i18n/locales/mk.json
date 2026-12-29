@@ -370,7 +370,9 @@
       "linkAnother": "Поврзи друг провајдер",
       "linkAnotherSubtitle": "Ја отвора страницата за поврзани сметки на kilo.ai",
       "emptyTitle": "Нема начини на најава",
-      "emptyDescription": "Поврзи провајдер за да се најавуваш преку него."
+      "emptyDescription": "Поврзи провајдер за да се најавуваш преку него.",
+      "manageConnectedApps": "Управувај со поврзани апликации",
+      "manageConnectedAppsSubtitle": "Прегледај апликации од трети страни поврзани со твојата сметка"
     },
     "providerKeys": {
       "title": "Клучеви на провајдери",
@@ -2406,7 +2408,11 @@
       "manualOverrides": "Рачно отфрлања",
       "openSettingsToReview": "Отворете Поставки за прегледување",
       "profileSelection": "Избор на профил",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Достапни бесплатни модели",
+      "eligibilityLimitedDescription": "Твоето салдо е {{balance}}. На Cloud Agent му е потребно минимум {{minimum}} за да ги користи сите модели; бесплатните модели и моделите со сопствен клуч остануваат достапни.",
+      "limitedAccessModelBlocked": "Избраниот модел бара кредити. Избери бесплатен или BYOK модел за да започнеш.",
+      "limitedAccessPinnedModelBlocked": "Овој агент користи платен модел. Избери бесплатен или BYOK модел или друг агент за да започнеш."
     },
     "environment": {
       "loadingEnvironments": "Се вчитуваат околините",
@@ -2494,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Ажурирана е {{displayCount}} датотека.",
       "updatedFileCount": "Ажурирани се {{displayCount}} датотеки.",
-      "updatedFileCount_other": "Ажурирани се {{displayCount}} датотеки."
+      "updatedFileCount_other": "Ажурирани се {{displayCount}} датотеки.",
+      "subtask": "Подзадача",
+      "subtaskPrompt": "Упатство: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Алатка {{label}}, {{status}}",
@@ -2641,7 +2649,9 @@
         "header": "Наслов",
         "question": "Прашање",
         "options": "Опции"
-      }
+      },
+      "fileDiagnostics": "Дијагностика на датотеката",
+      "diagnosticError": "Грешка"
     },
     "messageErrorBoundary": {
       "failedToRender": "Не успеа прикажувањето на содржината."
@@ -5067,7 +5077,16 @@
     "topProjects": "Најкористени проекти",
     "topUsers": "Најкористени корисници",
     "unattributed": "Недоделено",
+    "activeUsers": "Активни корисници",
+    "activeBots": "Активни ботови",
+    "activeBotsCount_one": "+ {{displayCount}} бот",
+    "activeBotsCount_other": "+ {{displayCount}} ботови",
     "featureAdoption": {
+      "status": {
+        "used": "Користена е",
+        "notEnabled": "Не е овозможено",
+        "notUsed": "Не се користи"
+      },
       "title": "Усвојување на функции",
       "subtitle": "Погледнете кои функции на организацијата се конфигурирани или се користени.",
       "adoptedLabel": "усвоени функции",
@@ -5095,19 +5114,15 @@
           "description": "Започнете сесија на облачен агент за развојна работа на организацијата."
         }
       },
-      "status": {
-        "notEnabled": "Не е овозможено",
-        "notUsed": "Не се користи"
-      },
       "actions": {
         "manageIntegrations": "Управувај со интеграции",
         "connectSourceControl": "Поврзи контрола на изворниот код",
         "reviewSettings": "Прегледај поставки",
         "enableCodeReviewer": "Овозможи прегледувач на код",
+        "enableSecurityAgent": "Овозможи безбедносни прегледи",
         "connectIntegration": "Поврзи интеграција",
         "startCloudAgent": "Започни со облачен агент",
-        "viewCloudAgent": "Прикажи облачен агент",
-        "enableSecurityAgent": "Овозможи безбедносни прегледи"
+        "viewCloudAgent": "Прикажи облачен агент"
       }
     }
   },

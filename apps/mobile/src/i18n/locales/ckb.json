@@ -370,7 +370,9 @@
       "linkAnother": "بەستنەوەی دابینکەرێکی تر",
       "linkAnotherSubtitle": "پەڕەی هەژمارە بەستراوەکان لە kilo.ai دەکاتەوە",
       "emptyTitle": "هیچ ڕێگایەکی چوونەژوورەوە نییە",
-      "emptyDescription": "دابینکەرێک ببەستەوە بۆ ئەوەی پێی بچیتە ژوورەوە."
+      "emptyDescription": "دابینکەرێک ببەستەوە بۆ ئەوەی پێی بچیتە ژوورەوە.",
+      "manageConnectedApps": "بەڕێوەبردنی ئەپە بەستراوەکان",
+      "manageConnectedAppsSubtitle": "پێداچوونەوە بە ئەپەکانی لایەنی سێیەم کە بە هەژمارەکەت بەستراوەن"
     },
     "providerKeys": {
       "title": "کلیلەکانی دابینکەر",
@@ -2406,7 +2408,11 @@
       "manualOverrides": "سەرپێچیکردنی دەستی",
       "openSettingsToReview": "ڕێکخستنەکان بکەرەوە بۆ پێداچوونەوە",
       "profileSelection": "هەڵبژاردنی پڕۆفایلی",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "مۆدێلە خۆڕاییەکان بەردەستن",
+      "eligibilityLimitedDescription": "باڵانسی تۆ {{balance}} یە. Cloud Agent بۆ بەکارهێنانی هەموو مۆدێلەکان پێویستی بە لانیکەم {{minimum}} هەیە؛ مۆدێلە خۆڕاییەکان و BYOK بەردەست دەمێننەوە.",
+      "limitedAccessModelBlocked": "مۆدێلی هەڵبژێردراو پێویستی بە کرێدیت هەیە. بۆ دەستپێکردن مۆدێلێکی خۆڕایی یان BYOK هەڵبژێرە.",
+      "limitedAccessPinnedModelBlocked": "ئەم ئەجێنتە مۆدێلێکی بەپارە بەکاردەهێنێت. بۆ دەستپێکردن مۆدێلێکی خۆڕایی یان BYOK یان ئەجێنتێکی تر هەڵبژێرە."
     },
     "environment": {
       "loadingEnvironments": "بارکردنی ژینگەکان",
@@ -2494,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} پەڕگە نوێ کرایەوە.",
       "updatedFileCount": "{{displayCount}} پەڕگە نوێکرانەوە.",
-      "updatedFileCount_other": "{{displayCount}} پەڕگە نوێکرانەوە."
+      "updatedFileCount_other": "{{displayCount}} پەڕگە نوێکرانەوە.",
+      "subtask": "ئەرکی لاوەکی",
+      "subtaskPrompt": "پرۆمپت: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "ئامرازی {{label}}، {{status}}",
@@ -2641,7 +2649,9 @@
         "header": "سەرنووس",
         "question": "پرسیار",
         "options": "بژاردەکان"
-      }
+      },
+      "fileDiagnostics": "پشکنینەکانی فایل",
+      "diagnosticError": "هەڵە"
     },
     "messageErrorBoundary": {
       "failedToRender": "نەتوانرا ناوەڕۆکەکە نیشان بدرێت."
@@ -5067,7 +5077,16 @@
     "topProjects": "پڕۆژە سەرەکییەکان",
     "topUsers": "بەکارهێنەرە سەرەکییەکان",
     "unattributed": "دیاری نەکراو",
+    "activeUsers": "بەکارهێنەرانی چالاک",
+    "activeBots": "بۆتەکانی چالاک",
+    "activeBotsCount_one": "+ {{displayCount}} بۆت",
+    "activeBotsCount_other": "+ {{displayCount}} بۆت",
     "featureAdoption": {
+      "status": {
+        "used": "بەکارهێنراوە",
+        "notEnabled": "چالاک نەکراوە",
+        "notUsed": "بەکارنەهێنراوە"
+      },
       "title": "وەرگرتنی تایبەتمەندییەکان",
       "subtitle": "ببینە کە کام تایبەتمەندییەکانی ڕێکخراو ڕێکخرێنراون یان بەکارهێنراون.",
       "adoptedLabel": "تایبەتمەندییە وەرگیراوەکان",
@@ -5095,19 +5114,15 @@
           "description": "دانیشتنێکی ئاژێنتی هەور دەست پێبکە بۆ کاری گەشەپێدانی ڕێکخراو."
         }
       },
-      "status": {
-        "notEnabled": "چالاک نەکراوە",
-        "notUsed": "بەکارنەهێنراوە"
-      },
       "actions": {
         "manageIntegrations": "بەڕێوەبردنی یەکخستنەکان",
         "connectSourceControl": "بەستنەوەی کۆنترۆڵی سەرچاوە",
         "reviewSettings": "پێداچوونەوەی ڕێکخستنەکان",
         "enableCodeReviewer": "چالاککردنی پێداچوونەوەری کۆد",
+        "enableSecurityAgent": "چالاککردنی پێداچوونەوەی ئاسایش",
         "connectIntegration": "بەستنەوەی یەکخستنێک",
         "startCloudAgent": "دەستپێکردن بە ئاژێنتی هەور",
-        "viewCloudAgent": "بینینی ئاژێنتی هەور",
-        "enableSecurityAgent": "چالاککردنی پێداچوونەوەی ئاسایش"
+        "viewCloudAgent": "بینینی ئاژێنتی هەور"
       }
     }
   },

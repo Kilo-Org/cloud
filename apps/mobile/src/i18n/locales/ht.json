@@ -370,7 +370,9 @@
       "linkAnother": "Lye yon lòt founisè",
       "linkAnotherSubtitle": "Ouvri paj kont ki konekte yo sou kilo.ai",
       "emptyTitle": "Pa gen metòd koneksyon",
-      "emptyDescription": "Lye yon founisè pou w ka konekte avè l."
+      "emptyDescription": "Lye yon founisè pou w ka konekte avè l.",
+      "manageConnectedApps": "Jere aplikasyon ki konekte yo",
+      "manageConnectedAppsSubtitle": "Revize aplikasyon twazyèm pati ki konekte ak kont ou a"
     },
     "providerKeys": {
       "title": "Kle founisè",
@@ -2406,7 +2408,11 @@
       "manualOverrides": "Manyèl overrides",
       "openSettingsToReview": "Louvri paramèt yo pou revize",
       "profileSelection": "Seleksyon pwofil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Modèl gratis disponib",
+      "eligibilityLimitedDescription": "Balans ou se {{balance}}. Cloud Agent bezwen omwen {{minimum}} pou itilize tout modèl yo; modèl gratis ak modèl BYOK (pote kle pa ou) rete disponib.",
+      "limitedAccessModelBlocked": "Modèl ou chwazi a bezwen kredi. Chwazi yon modèl gratis oswa yon modèl BYOK pou kòmanse.",
+      "limitedAccessPinnedModelBlocked": "Ajan sa a itilize yon modèl peye. Chwazi yon modèl gratis oswa yon modèl BYOK, oswa yon lòt ajan pou kòmanse."
     },
     "environment": {
       "loadingEnvironments": "Ap chaje anviwònman yo",
@@ -2494,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Nou mete {{displayCount}} fichye ajou.",
       "updatedFileCount": "Nou mete {{displayCount}} fichye ajou.",
-      "updatedFileCount_other": "Nou mete {{displayCount}} fichye ajou."
+      "updatedFileCount_other": "Nou mete {{displayCount}} fichye ajou.",
+      "subtask": "Soustach",
+      "subtaskPrompt": "Enstriksyon: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "zouti {{label}}, {{status}}",
@@ -2641,7 +2649,9 @@
         "header": "Tit",
         "question": "Kesyon",
         "options": "Opsyon"
-      }
+      },
+      "fileDiagnostics": "Dyagnostik fichye",
+      "diagnosticError": "Erè"
     },
     "messageErrorBoundary": {
       "failedToRender": "Nou pa t ka afiche kontni an."
@@ -5067,7 +5077,16 @@
     "topProjects": "Pwojè ki pi itilize",
     "topUsers": "Itilizatè ki pi itilize",
     "unattributed": "Pa atribiye",
+    "activeUsers": "Itilizatè aktif",
+    "activeBots": "Bòt aktif",
+    "activeBotsCount_one": "+ {{displayCount}} bòt",
+    "activeBotsCount_other": "+ {{displayCount}} bòt",
     "featureAdoption": {
+      "status": {
+        "used": "Li te itilize",
+        "notEnabled": "Pa aktive",
+        "notUsed": "Pa itilize"
+      },
       "title": "Adopsyon fonksyon",
       "subtitle": "Wè ki fonksyon òganizasyon ki konfigire oswa ki te itilize.",
       "adoptedLabel": "fonksyon adopte",
@@ -5095,19 +5114,15 @@
           "description": "Kòmanse yon sesyon Ajan Nwaj pou travay devlopman òganizasyon an."
         }
       },
-      "status": {
-        "notEnabled": "Pa aktive",
-        "notUsed": "Pa itilize"
-      },
       "actions": {
         "manageIntegrations": "Jere entegrasyon yo",
         "connectSourceControl": "Konekte kontwòl sous",
         "reviewSettings": "Revize paramèt yo",
         "enableCodeReviewer": "Aktive Revizè Kòd",
+        "enableSecurityAgent": "Aktive revizyon sekirite",
         "connectIntegration": "Konekte yon entegrasyon",
         "startCloudAgent": "Kòmanse ak Ajan Nwaj",
-        "viewCloudAgent": "Wè Ajan Nwaj",
-        "enableSecurityAgent": "Aktive revizyon sekirite"
+        "viewCloudAgent": "Wè Ajan Nwaj"
       }
     }
   },

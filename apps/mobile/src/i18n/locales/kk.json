@@ -370,7 +370,9 @@
       "linkAnother": "Басқа провайдерді байланыстыру",
       "linkAnotherSubtitle": "kilo.ai сайтындағы байланыстырылған тіркелгілер бетін ашады",
       "emptyTitle": "Кіру тәсілдері жоқ",
-      "emptyDescription": "Кіру үшін провайдерді байланыстырыңыз."
+      "emptyDescription": "Кіру үшін провайдерді байланыстырыңыз.",
+      "manageConnectedApps": "Байланыстырылған қолданбаларды басқару",
+      "manageConnectedAppsSubtitle": "Тіркелгіңізге байланыстырылған үшінші тарап қолданбаларын тексеріңіз"
     },
     "providerKeys": {
       "title": "Провайдер кілттері",
@@ -2406,7 +2408,11 @@
       "manualOverrides": "Қолмен қайта анықтау",
       "openSettingsToReview": "Қарап шығу үшін Параметрлерді ашыңыз",
       "profileSelection": "Профиль таңдау",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Тегін модельдер қолжетімді",
+      "eligibilityLimitedDescription": "Сіздің балансыңыз — {{balance}}. Барлық модельдерді пайдалану үшін Cloud Agent-ке кемінде {{minimum}} қажет; тегін және өз кілтіңізді пайдаланатын модельдер қолжетімді болып қалады.",
+      "limitedAccessModelBlocked": "Таңдалған модельге кредит қажет. Бастау үшін тегін немесе BYOK моделін таңдаңыз.",
+      "limitedAccessPinnedModelBlocked": "Бұл агент ақылы модельді пайдаланады. Бастау үшін тегін немесе BYOK моделін не басқа агентті таңдаңыз."
     },
     "environment": {
       "loadingEnvironments": "Орталар жүктелуде",
@@ -2494,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} файл жаңартылды.",
       "updatedFileCount": "{{displayCount}} файл жаңартылды.",
-      "updatedFileCount_other": "{{displayCount}} файл жаңартылды."
+      "updatedFileCount_other": "{{displayCount}} файл жаңартылды.",
+      "subtask": "Ішкі тапсырма",
+      "subtaskPrompt": "Сұрау: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} құралы, {{status}}",
@@ -2641,7 +2649,9 @@
         "header": "Тақырып",
         "question": "Сұрақ",
         "options": "Нұсқалар"
-      }
+      },
+      "fileDiagnostics": "Файл диагностикасы",
+      "diagnosticError": "Қате"
     },
     "messageErrorBoundary": {
       "failedToRender": "Мазмұнды көрсету мүмкін болмады."
@@ -5067,7 +5077,16 @@
     "topProjects": "Жиі қолданылатын жобалар",
     "topUsers": "Жиі қолданылатын пайдаланушылар",
     "unattributed": "Тағайындалмаған",
+    "activeUsers": "Белсенді пайдаланушылар",
+    "activeBots": "Белсенді боттар",
+    "activeBotsCount_one": "+ {{displayCount}} бот",
+    "activeBotsCount_other": "+ {{displayCount}} бот",
     "featureAdoption": {
+      "status": {
+        "used": "Пайдаланылған",
+        "notEnabled": "Қосылмаған",
+        "notUsed": "Пайдаланылмаған"
+      },
       "title": "Функцияларды қабылдау",
       "subtitle": "Ұйымның қандай функциялары бапталғанын немесе пайдаланылғанын көріңіз.",
       "adoptedLabel": "қабылданған функциялар",
@@ -5095,19 +5114,15 @@
           "description": "Ұйымның әзірлеу жұмыстары үшін Cloud Agent сессиясын бастаңыз."
         }
       },
-      "status": {
-        "notEnabled": "Қосылмаған",
-        "notUsed": "Пайдаланылмаған"
-      },
       "actions": {
         "manageIntegrations": "Интеграцияларды басқару",
         "connectSourceControl": "Бастапқы кодты басқаруды қосу",
         "reviewSettings": "Параметрлерді қарау",
         "enableCodeReviewer": "Code Reviewer қосу",
+        "enableSecurityAgent": "Қауіпсіздік шолуларын қосу",
         "connectIntegration": "Интеграция қосу",
         "startCloudAgent": "Cloud Agent арқылы бастау",
-        "viewCloudAgent": "Cloud Agent-ті көру",
-        "enableSecurityAgent": "Қауіпсіздік шолуларын қосу"
+        "viewCloudAgent": "Cloud Agent-ті көру"
       }
     }
   },

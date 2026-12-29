@@ -369,7 +369,9 @@
       "linkAnother": "Jikọọ onye na-enye ọrụ ọzọ",
       "linkAnotherSubtitle": "Na-emepe ibe akaụntụ ejikọrọ na kilo.ai",
       "emptyTitle": "Enweghị ụzọ ịbanye",
-      "emptyDescription": "Jikọọ onye na-enye ọrụ ka i jiri ya banye."
+      "emptyDescription": "Jikọọ onye na-enye ọrụ ka i jiri ya banye.",
+      "manageConnectedApps": "Jikwaa ngwa ejikọrọ",
+      "manageConnectedAppsSubtitle": "Nyochaa ngwa ndị ọzọ ejikọrọ na akaụntụ gị"
     },
     "providerKeys": {
       "title": "Igodo ndị na-enye ọrụ",
@@ -2365,7 +2367,11 @@
       "manualOverrides": "Mgbanwe aka",
       "openSettingsToReview": "Mepee Ntọala ka ịlele",
       "profileSelection": "Nhọrọ profaịlụ",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Ihe nlereanya n'efu dị",
+      "eligibilityLimitedDescription": "Ego fọdụrụ gị bụ {{balance}}. Cloud Agent chọrọ opeaka mpe {{minimum}} iji ihe nlereanya niile; ihe nlereanya n'efu na nke ị na-eweta igodo gị ka ga-adị.",
+      "limitedAccessModelBlocked": "Ihe nlereanya ahọpụtara chọrọ ego ojiji. Họrọ ihe nlereanya n'efu ma ọ bụ BYOK iji bido.",
+      "limitedAccessPinnedModelBlocked": "Agent a na-eji ihe nlereanya a na-akwụ ụgwọ. Họrọ ihe nlereanya n'efu ma ọ bụ BYOK ma ọ bụ agent ọzọ iji bido."
     },
     "environment": {
       "loadingEnvironments": "Na-ebuli ebe ọrụ",
@@ -2452,7 +2458,9 @@
     },
     "partRenderer": {
       "updatedFileCount": "Emelitere faịlụ {{displayCount}}.",
-      "updatedFileCount_other": "Emelitere faịlụ {{displayCount}}."
+      "updatedFileCount_other": "Emelitere faịlụ {{displayCount}}.",
+      "subtask": "Obere ọrụ",
+      "subtaskPrompt": "Ntụnye: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Ngwá ọrụ {{label}}, {{status}}",
@@ -2596,7 +2604,9 @@
         "header": "Isi okwu",
         "question": "Ajụjụ",
         "options": "Nhọrọ"
-      }
+      },
+      "fileDiagnostics": "Nnyocha faịlụ",
+      "diagnosticError": "Njehie"
     },
     "messageErrorBoundary": {
       "failedToRender": "Enweghị ike igosi ọdịnaya ahụ."
@@ -4985,7 +4995,15 @@
     "topProjects": "Ọrụ a kacha eji",
     "topUsers": "Ndị ọrụ a kacha eji",
     "unattributed": "Ekenyeghị",
+    "activeUsers": "Ndị ọrụ na-arụ ọrụ",
+    "activeBots": "Bọt ndị na-arụ ọrụ",
+    "activeBotsCount_other": "+ {{displayCount}} bọt",
     "featureAdoption": {
+      "status": {
+        "used": "Ejirila ya",
+        "notEnabled": "Agbanyeghị",
+        "notUsed": "Ejirighị"
+      },
       "title": "Nnabata njirimara",
       "subtitle": "Lee njirimara nzukọ ndị ahaziri ma ọ bụ ejirila.",
       "adoptedLabel": "njirimara anabatara",
@@ -5013,19 +5031,15 @@
           "description": "Malite nnọkọ Onye Ọrụ Igwe Ojii maka ọrụ mmepe nzukọ."
         }
       },
-      "status": {
-        "notEnabled": "Agbanyeghị",
-        "notUsed": "Ejirighị"
-      },
       "actions": {
         "manageIntegrations": "Jikwaa njikọta",
         "connectSourceControl": "Jikọọ njikwa isi mmalite",
         "reviewSettings": "Nyochaa ntọala",
         "enableCodeReviewer": "Gbanye Onye Nyocha Koodu",
+        "enableSecurityAgent": "Kweere nyocha nchekwa",
         "connectIntegration": "Jikọọ otu njikọta",
         "startCloudAgent": "Malite na Onye Ọrụ Igwe Ojii",
-        "viewCloudAgent": "Lee Onye Ọrụ Igwe Ojii",
-        "enableSecurityAgent": "Kweere nyocha nchekwa"
+        "viewCloudAgent": "Lee Onye Ọrụ Igwe Ojii"
       }
     }
   },

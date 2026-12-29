@@ -343,18 +343,22 @@ describe('OrganizationUsageScreen scope behavior', () => {
     ui.unmount();
   });
 
-  it('shows feature adoption only for enterprise organization scopes', async () => {
+  it('shows feature adoption for enterprise direct scopes and confirms inherited child plans from the backend', async () => {
     setParentOrganization('owner', 'enterprise');
     const ui = await renderWithProviders(createElement(OrganizationUsageScreen));
 
-    expect(host(ui.renderer, 'OrgFeatureAdoptionSection').props.organizationId).toBe('org-1');
+    const direct = host(ui.renderer, 'OrgFeatureAdoptionSection');
+    expect(direct.props.organizationId).toBe('org-1');
+    expect(direct.props.hideUntilEnterpriseConfirmed).toBe(false);
 
     act(() => {
       (host(ui.renderer, 'UsageScopePicker').props.onChange as (value: string) => void)(
         'org-child'
       );
     });
-    expect(host(ui.renderer, 'OrgFeatureAdoptionSection').props.organizationId).toBe('org-child');
+    const child = host(ui.renderer, 'OrgFeatureAdoptionSection');
+    expect(child.props.organizationId).toBe('org-child');
+    expect(child.props.hideUntilEnterpriseConfirmed).toBe(true);
 
     act(() => {
       (host(ui.renderer, 'UsageScopePicker').props.onChange as (value: string) => void)('all-orgs');
@@ -373,7 +377,7 @@ describe('OrganizationUsageScreen scope behavior', () => {
     teams.unmount();
   });
 
-  it('hides feature adoption for an inherited child of a teams parent', async () => {
+  it('lets the backend confirm feature adoption for an inherited child of a teams parent', async () => {
     setParentOrganization('owner', 'teams');
     const ui = await renderWithProviders(createElement(OrganizationUsageScreen));
 
@@ -382,7 +386,34 @@ describe('OrganizationUsageScreen scope behavior', () => {
         'org-child'
       );
     });
-    expect(hosts(ui.renderer, 'OrgFeatureAdoptionSection')).toHaveLength(0);
+    const child = host(ui.renderer, 'OrgFeatureAdoptionSection');
+    expect(child.props.organizationId).toBe('org-child');
+    expect(child.props.hideUntilEnterpriseConfirmed).toBe(true);
+    ui.unmount();
+  });
+
+  it('does not require inherited children on every listed enterprise organization', async () => {
+    account.organizationId = 'org-1';
+    organizationList.entries = [
+      {
+        organizationId: 'org-1',
+        organizationName: 'Acme',
+        role: 'owner',
+        plan: 'enterprise',
+        inheritedChildren: [
+          { organizationId: 'org-child', organizationName: 'Acme Child', role: 'owner' },
+        ],
+      },
+      { organizationId: 'org-2', organizationName: 'Hydrated', role: 'owner', plan: 'enterprise' },
+    ];
+    const ui = await renderWithProviders(createElement(OrganizationUsageScreen));
+
+    act(() => {
+      (host(ui.renderer, 'UsageScopePicker').props.onChange as (value: string) => void)(
+        'org-child'
+      );
+    });
+    expect(host(ui.renderer, 'OrgFeatureAdoptionSection').props.organizationId).toBe('org-child');
     ui.unmount();
   });
 });

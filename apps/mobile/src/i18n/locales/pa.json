@@ -370,7 +370,9 @@
       "linkAnother": "ਕੋਈ ਹੋਰ ਪ੍ਰਦਾਤਾ ਲਿੰਕ ਕਰੋ",
       "linkAnotherSubtitle": "kilo.ai 'ਤੇ ਕਨੈਕਟ ਕੀਤੇ ਖਾਤਿਆਂ ਵਾਲਾ ਪੰਨਾ ਖੋਲ੍ਹਦਾ ਹੈ",
       "emptyTitle": "ਸਾਈਨ ਇਨ ਦਾ ਕੋਈ ਤਰੀਕਾ ਨਹੀਂ",
-      "emptyDescription": "ਕਿਸੇ ਪ੍ਰਦਾਤਾ ਨਾਲ ਸਾਈਨ ਇਨ ਕਰਨ ਲਈ ਉਸਨੂੰ ਲਿੰਕ ਕਰੋ।"
+      "emptyDescription": "ਕਿਸੇ ਪ੍ਰਦਾਤਾ ਨਾਲ ਸਾਈਨ ਇਨ ਕਰਨ ਲਈ ਉਸਨੂੰ ਲਿੰਕ ਕਰੋ।",
+      "manageConnectedApps": "ਕਨੈਕਟ ਕੀਤੀਆਂ ਐਪਾਂ ਦਾ ਪ੍ਰਬੰਧ ਕਰੋ",
+      "manageConnectedAppsSubtitle": "ਆਪਣੇ ਖਾਤੇ ਨਾਲ ਕਨੈਕਟ ਕੀਤੀਆਂ ਤੀਜੀ ਧਿਰ ਦੀਆਂ ਐਪਾਂ ਦੀ ਸਮੀਖਿਆ ਕਰੋ"
     },
     "providerKeys": {
       "title": "ਪ੍ਰਦਾਤਾ ਕੁੰਜੀਆਂ",
@@ -2406,7 +2408,11 @@
       "manualOverrides": "ਮੈਨੁਅਲ ਓਵਰਰਾਈਡ",
       "openSettingsToReview": "ਸਮੀਖਿਆ ਕਰਨ ਲਈ ਸੈਟਿੰਗਾਂ ਖੋਲ੍ਹੋ",
       "profileSelection": "ਪ੍ਰੋਫਾਈਲ ਦੀ ਚੋਣ",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "ਮੁਫ਼ਤ ਮਾਡਲ ਉਪਲਬਧ ਹਨ",
+      "eligibilityLimitedDescription": "ਤੁਹਾਡਾ ਬੈਲੰਸ {{balance}} ਹੈ। ਸਾਰੇ ਮਾਡਲ ਵਰਤਣ ਲਈ Cloud Agent ਨੂੰ ਘੱਟੋ-ਘੱਟ {{minimum}} ਦੀ ਲੋੜ ਹੈ; ਮੁਫ਼ਤ ਅਤੇ BYOK ਮਾਡਲ ਉਪਲਬਧ ਰਹਿੰਦੇ ਹਨ।",
+      "limitedAccessModelBlocked": "ਚੁਣੇ ਗਏ ਮਾਡਲ ਲਈ ਕ੍ਰੈਡਿਟ ਦੀ ਲੋੜ ਹੈ। ਸ਼ੁਰੂ ਕਰਨ ਲਈ ਮੁਫ਼ਤ ਜਾਂ BYOK ਮਾਡਲ ਚੁਣੋ।",
+      "limitedAccessPinnedModelBlocked": "ਇਹ ਏਜੰਟ ਇੱਕ ਭੁਗਤਾਨ ਵਾਲਾ ਮਾਡਲ ਵਰਤਦਾ ਹੈ। ਸ਼ੁਰੂ ਕਰਨ ਲਈ ਮੁਫ਼ਤ ਜਾਂ BYOK ਮਾਡਲ ਜਾਂ ਕੋਈ ਹੋਰ ਏਜੰਟ ਚੁਣੋ।"
     },
     "environment": {
       "loadingEnvironments": "ਵਾਤਾਵਰਣ ਲੋਡ ਹੋ ਰਹੇ ਹਨ",
@@ -2494,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ਫਾਈਲ ਅੱਪਡੇਟ ਕੀਤੀ ਗਈ ਹੈ।",
       "updatedFileCount": "{{displayCount}} ਫਾਈਲਾਂ ਅੱਪਡੇਟ ਕੀਤੀਆਂ ਗਈਆਂ ਹਨ।",
-      "updatedFileCount_other": "{{displayCount}} ਫਾਈਲਾਂ ਅੱਪਡੇਟ ਕੀਤੀਆਂ ਗਈਆਂ ਹਨ।"
+      "updatedFileCount_other": "{{displayCount}} ਫਾਈਲਾਂ ਅੱਪਡੇਟ ਕੀਤੀਆਂ ਗਈਆਂ ਹਨ।",
+      "subtask": "ਉਪ-ਕੰਮ",
+      "subtaskPrompt": "ਪ੍ਰੌਂਪਟ: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} ਟੂਲ, {{status}}",
@@ -2641,7 +2649,9 @@
         "header": "ਸਿਰਲੇਖ",
         "question": "ਸਵਾਲ",
         "options": "ਵਿਕਲਪ"
-      }
+      },
+      "fileDiagnostics": "ਫ਼ਾਈਲ ਡਾਇਗਨੋਸਟਿਕਸ",
+      "diagnosticError": "ਗਲਤੀ"
     },
     "messageErrorBoundary": {
       "failedToRender": "ਸਮੱਗਰੀ ਨਹੀਂ ਦਿਖਾਈ ਜਾ ਸਕੀ।"
@@ -5067,7 +5077,16 @@
     "topProjects": "ਪ੍ਰਮੁੱਖ ਪ੍ਰੋਜੈਕਟ",
     "topUsers": "ਪ੍ਰਮੁੱਖ ਉਪਭੋਗਤਾ",
     "unattributed": "ਬਿਨਾਂ ਨਿਰਧਾਰਤ",
+    "activeUsers": "ਸਰਗਰਮ ਵਰਤੋਂਕਾਰ",
+    "activeBots": "ਸਰਗਰਮ ਬੋਟ",
+    "activeBotsCount_one": "+ {{displayCount}} ਬੋਟ",
+    "activeBotsCount_other": "+ {{displayCount}} ਬੋਟ",
     "featureAdoption": {
+      "status": {
+        "used": "ਵਰਤਿਆ ਗਿਆ ਹੈ",
+        "notEnabled": "ਚਾਲੂ ਨਹੀਂ",
+        "notUsed": "ਵਰਤਿਆ ਨਹੀਂ ਗਿਆ"
+      },
       "title": "ਵਿਸ਼ੇਸ਼ਤਾ ਅਪਣਾਉਣ",
       "subtitle": "ਦੇਖੋ ਕਿ ਕਿਹੜੀਆਂ ਸੰਗਠਨ ਵਿਸ਼ੇਸ਼ਤਾਵਾਂ ਸੰਰਚਿਤ ਹਨ ਜਾਂ ਵਰਤੀਆਂ ਗਈਆਂ ਹਨ।",
       "adoptedLabel": "ਵਿਸ਼ੇਸ਼ਤਾਵਾਂ ਅਪਣਾਈਆਂ ਗਈਆਂ",
@@ -5095,19 +5114,15 @@
           "description": "ਸੰਗਠਨ ਦੇ ਵਿਕਾਸ ਕੰਮ ਲਈ ਇੱਕ ਕਲਾਉਡ ਏਜੰਟ ਸੈਸ਼ਨ ਸ਼ੁਰੂ ਕਰੋ।"
         }
       },
-      "status": {
-        "notEnabled": "ਚਾਲੂ ਨਹੀਂ",
-        "notUsed": "ਵਰਤਿਆ ਨਹੀਂ ਗਿਆ"
-      },
       "actions": {
         "manageIntegrations": "ਇੰਟੀਗ੍ਰੇਸ਼ਨਾਂ ਦਾ ਪ੍ਰਬੰਧ ਕਰੋ",
         "connectSourceControl": "ਸਰੋਤ ਨਿਯੰਤਰਣ ਜੋੜੋ",
         "reviewSettings": "ਸੈਟਿੰਗਾਂ ਦੀ ਸਮੀਖਿਆ ਕਰੋ",
         "enableCodeReviewer": "ਕੋਡ ਸਮੀਖਿਅਕ ਚਾਲੂ ਕਰੋ",
+        "enableSecurityAgent": "ਸੁਰੱਖਿਆ ਸਮੀਖਿਆਵਾਂ ਚਾਲੂ ਕਰੋ",
         "connectIntegration": "ਇੱਕ ਇੰਟੀਗ੍ਰੇਸ਼ਨ ਜੋੜੋ",
         "startCloudAgent": "ਕਲਾਉਡ ਏਜੰਟ ਨਾਲ ਸ਼ੁਰੂ ਕਰੋ",
-        "viewCloudAgent": "ਕਲਾਉਡ ਏਜੰਟ ਦੇਖੋ",
-        "enableSecurityAgent": "ਸੁਰੱਖਿਆ ਸਮੀਖਿਆਵਾਂ ਚਾਲੂ ਕਰੋ"
+        "viewCloudAgent": "ਕਲਾਉਡ ਏਜੰਟ ਦੇਖੋ"
       }
     }
   },

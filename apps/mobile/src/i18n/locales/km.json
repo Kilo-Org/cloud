@@ -369,7 +369,9 @@
       "linkAnother": "ភ្ជាប់អ្នកផ្តល់សេវាផ្សេងទៀត",
       "linkAnotherSubtitle": "បើកទំព័រគណនីដែលបានភ្ជាប់នៅលើ kilo.ai",
       "emptyTitle": "គ្មានវិធីចូលគណនីទេ",
-      "emptyDescription": "ភ្ជាប់អ្នកផ្តល់សេវា ដើម្បីចូលគណនីដោយប្រើវា។"
+      "emptyDescription": "ភ្ជាប់អ្នកផ្តល់សេវា ដើម្បីចូលគណនីដោយប្រើវា។",
+      "manageConnectedApps": "គ្រប់គ្រងកម្មវិធីដែលបានភ្ជាប់",
+      "manageConnectedAppsSubtitle": "ពិនិត្យកម្មវិធីភាគីទីបីដែលបានភ្ជាប់ទៅគណនីរបស់អ្នក"
     },
     "providerKeys": {
       "title": "សោអ្នកផ្តល់សេវា",
@@ -2361,7 +2363,11 @@
       "manualOverrides": "ការជំនួសដោយដៃ",
       "openSettingsToReview": "បើកការកំណត់ដើម្បីពិនិត្យ",
       "profileSelection": "ការជ្រើសរើសកម្រងព័ត៌មាន",
-      "profileLayerAccessibility": "{{label}}៖ {{detail}}"
+      "profileLayerAccessibility": "{{label}}៖ {{detail}}",
+      "eligibilityLimitedTitle": "មានម៉ូដែលឥតគិតថ្លៃ",
+      "eligibilityLimitedDescription": "សមតុល្យរបស់អ្នកគឺ {{balance}}។ Cloud Agent ត្រូវការយ៉ាងតិច {{minimum}} ដើម្បីប្រើម៉ូដែលទាំងអស់។ ម៉ូដែលឥតគិតថ្លៃ និងម៉ូដែល BYOK នៅតែអាចប្រើបាន។",
+      "limitedAccessModelBlocked": "ម៉ូដែលដែលបានជ្រើសរើសត្រូវការឥណទាន។ សូមជ្រើសរើសម៉ូដែលឥតគិតថ្លៃ ឬម៉ូដែល BYOK ដើម្បីចាប់ផ្តើម។",
+      "limitedAccessPinnedModelBlocked": "agent នេះប្រើម៉ូដែលបង់ប្រាក់។ សូមជ្រើសរើសម៉ូដែលឥតគិតថ្លៃ ឬម៉ូដែល BYOK ឬ agent ផ្សេងទៀតដើម្បីចាប់ផ្តើម។"
     },
     "environment": {
       "loadingEnvironments": "កំពុងផ្ទុកបរិស្ថានដំណើរការ",
@@ -2449,7 +2455,9 @@
     "partRenderer": {
       "updatedFileCount": "បានធ្វើបច្ចុប្បន្នភាពឯកសារ {{displayCount}}។",
       "updatedFileCount_other": "បានធ្វើបច្ចុប្បន្នភាពឯកសារ {{displayCount}}។",
-      "updatedFileCount_one": "បានធ្វើបច្ចុប្បន្នភាពឯកសារចំនួន {{displayCount}}។"
+      "updatedFileCount_one": "បានធ្វើបច្ចុប្បន្នភាពឯកសារចំនួន {{displayCount}}។",
+      "subtask": "កិច្ចការរង",
+      "subtaskPrompt": "សារណែនាំ៖ {{prompt}}"
     },
     "toolCard": {
       "accessibility": "ឧបករណ៍ {{label}}, {{status}}",
@@ -2593,7 +2601,9 @@
         "header": "ចំណងជើង",
         "question": "សំណួរ",
         "options": "ជម្រើស"
-      }
+      },
+      "fileDiagnostics": "ការធ្វើរោគវិនិច្ឆ័យឯកសារ",
+      "diagnosticError": "កំហុស"
     },
     "messageErrorBoundary": {
       "failedToRender": "មិនអាចបង្ហាញមាតិកាបានទេ។"
@@ -4980,7 +4990,15 @@
     "topProjects": "គម្រោងកំពូល",
     "topUsers": "អ្នកប្រើប្រាស់កំពូល",
     "unattributed": "មិនបានកំណត់ប្រភព",
+    "activeUsers": "អ្នកប្រើប្រាស់សកម្ម",
+    "activeBots": "បុតសកម្ម",
+    "activeBotsCount_other": "+ {{displayCount}} បុត",
     "featureAdoption": {
+      "status": {
+        "used": "ត្រូវបានប្រើប្រាស់",
+        "notEnabled": "មិនបានបើក",
+        "notUsed": "មិនបានប្រើប្រាស់"
+      },
       "title": "ការទទួលយកមុខងារ",
       "subtitle": "មើលថាមុខងារស្ថាប័នណាខ្លះត្រូវបានកំណត់រចនាសម្ព័ន្ធ ឬត្រូវបានប្រើប្រាស់។",
       "adoptedLabel": "មុខងារដែលបានទទួលយក",
@@ -5008,19 +5026,15 @@
           "description": "ចាប់ផ្តើមសេសសិនភ្នាក់ងារពពក សម្រាប់ការងារអភិវឌ្ឍន៍របស់ស្ថាប័ន។"
         }
       },
-      "status": {
-        "notEnabled": "មិនបានបើក",
-        "notUsed": "មិនបានប្រើប្រាស់"
-      },
       "actions": {
         "manageIntegrations": "គ្រប់គ្រងការរួមបញ្ចូល",
         "connectSourceControl": "ភ្ជាប់ការគ្រប់គ្រងប្រភពកូដ",
         "reviewSettings": "ពិនិត្យការកំណត់",
         "enableCodeReviewer": "បើកអ្នកត្រួតពិនិត្យកូដ",
+        "enableSecurityAgent": "បើកដំណើរការការពិនិត្យសុវត្ថិភាព",
         "connectIntegration": "ភ្ជាប់ការរួមបញ្ចូលមួយ",
         "startCloudAgent": "ចាប់ផ្តើមជាមួយភ្នាក់ងារពពក",
-        "viewCloudAgent": "មើលភ្នាក់ងារពពក",
-        "enableSecurityAgent": "បើកដំណើរការការពិនិត្យសុវត្ថិភាព"
+        "viewCloudAgent": "មើលភ្នាក់ងារពពក"
       }
     }
   },

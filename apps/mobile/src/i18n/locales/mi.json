@@ -370,7 +370,9 @@
       "linkAnother": "Honoa tētahi atu kaiwhakarato",
       "linkAnotherSubtitle": "Ka whakatuwhera i te whārangi pūkete hono i kilo.ai",
       "emptyTitle": "Kāore he tikanga takiuru",
-      "emptyDescription": "Honoa tētahi kaiwhakarato hei takiuru mā reira."
+      "emptyDescription": "Honoa tētahi kaiwhakarato hei takiuru mā reira.",
+      "manageConnectedApps": "Whakahaere i ngā taupānga hono",
+      "manageConnectedAppsSubtitle": "Arotakengia ngā taupānga tūwaho kua honoa ki tō pūkete"
     },
     "providerKeys": {
       "title": "Ngā kī kaiwhakarato",
@@ -2406,7 +2408,11 @@
       "manualOverrides": "Whakakore a-ringa",
       "openSettingsToReview": "Whakatuwherahia nga Tautuhinga hei arotake",
       "profileSelection": "Kōwhiringa kōtaha",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Ngā tauira kore utu e wātea ana",
+      "eligibilityLimitedDescription": "Ko tō toenga {{balance}}. Me whai a Cloud Agent i te mōkito {{minimum}} hei whakamahi i ngā tauira katoa; ka wātea tonu ngā tauira kore utu me ngā tauira kawea mai tō ake kī.",
+      "limitedAccessModelBlocked": "Me whai moni tōmua te tauira kua tīpakohia. Kōwhiria tētahi tauira kore utu, tauira BYOK rānei hei tīmata.",
+      "limitedAccessPinnedModelBlocked": "Ka whakamahi tēnei māngai i tētahi tauira utu. Kōwhiria tētahi tauira kore utu, tauira BYOK rānei, tētahi atu māngai rānei hei tīmata."
     },
     "environment": {
       "loadingEnvironments": "Kei te uta i ngā taiao",
@@ -2494,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Te kōnae kua whakahoutia: {{displayCount}}",
       "updatedFileCount": "Ngā kōnae kua whakahoutia: {{displayCount}}",
-      "updatedFileCount_other": "Ngā kōnae kua whakahoutia: {{displayCount}}"
+      "updatedFileCount_other": "Ngā kōnae kua whakahoutia: {{displayCount}}",
+      "subtask": "Mahi iti",
+      "subtaskPrompt": "Tohutohu: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Te taputapu {{label}}, {{status}}",
@@ -2641,7 +2649,9 @@
         "header": "Upoko",
         "question": "Pātai",
         "options": "Kōwhiringa"
-      }
+      },
+      "fileDiagnostics": "Ngā tātaritanga kōnae",
+      "diagnosticError": "Hapa"
     },
     "messageErrorBoundary": {
       "failedToRender": "Kāore i taea te whakaatu i ngā ihirangi"
@@ -5067,7 +5077,16 @@
     "topProjects": "Ngā kaupapa matua",
     "topUsers": "Ngā kaiwhakamahi matua",
     "unattributed": "Kāore i whakatauhia",
+    "activeUsers": "Ngā kaiwhakamahi hohe",
+    "activeBots": "Ngā karetao hohe",
+    "activeBotsCount_one": "+ {{displayCount}} karetao",
+    "activeBotsCount_other": "+ {{displayCount}} karetao",
     "featureAdoption": {
+      "status": {
+        "used": "Kua whakamahia",
+        "notEnabled": "Kāore i whakahohea",
+        "notUsed": "Kāore i whakamahia"
+      },
       "title": "Whakaurunga āhuatanga",
       "subtitle": "Tirohia he aha ngā āhuatanga o te whakahaere kua whirihora, kua whakamahia rānei.",
       "adoptedLabel": "ngā āhuatanga kua whakaurua",
@@ -5095,19 +5114,15 @@
           "description": "Tīmatahia he wātū Āpiha Kapua mō ngā mahi whakawhanake a te whakahaere."
         }
       },
-      "status": {
-        "notEnabled": "Kāore i whakahohea",
-        "notUsed": "Kāore i whakamahia"
-      },
       "actions": {
         "manageIntegrations": "Whakahaere i ngā whakaurunga",
         "connectSourceControl": "Honoa te whakahaere pūtake",
         "reviewSettings": "Arotakehia ngā tautuhinga",
         "enableCodeReviewer": "Whakahohea te Kaitirotiro Waehere",
+        "enableSecurityAgent": "Whakahohe i ngā arotake haumarutanga",
         "connectIntegration": "Honoa tētahi whakaurunga",
         "startCloudAgent": "Tīmata mā te Āpiha Kapua",
-        "viewCloudAgent": "Tirohia te Āpiha Kapua",
-        "enableSecurityAgent": "Whakahohe i ngā arotake haumarutanga"
+        "viewCloudAgent": "Tirohia te Āpiha Kapua"
       }
     }
   },

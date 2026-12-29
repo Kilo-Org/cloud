@@ -370,7 +370,9 @@
       "linkAnother": "Ampifandraiso mpamatsy hafa",
       "linkAnotherSubtitle": "Manokatra ny pejin'ny kaonty mifandray ao amin'ny kilo.ai",
       "emptyTitle": "Tsy misy fomba fidirana",
-      "emptyDescription": "Ampifandraiso mpamatsy iray mba hidirana amin'ny alalany."
+      "emptyDescription": "Ampifandraiso mpamatsy iray mba hidirana amin'ny alalany.",
+      "manageConnectedApps": "Tantano ny rindranasa mifandray",
+      "manageConnectedAppsSubtitle": "Diniho ny rindranasa avy amin'ny antoko fahatelo mifandray amin'ny kaontinao"
     },
     "providerKeys": {
       "title": "Lakilen'ny mpamatsy",
@@ -2406,7 +2408,11 @@
       "manualOverrides": "Manoloana ny manual",
       "openSettingsToReview": "Sokafy ny Settings handinihana",
       "profileSelection": "Fifidianana mombamomba",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Misy modely maimaim-poana",
+      "eligibilityLimitedDescription": "Ny fifandanjan'ny kaontinao dia {{balance}}. Mila farafahakeliny {{minimum}} ny Cloud Agent hampiasana modely rehetra; mbola azo ampiasaina ihany ny modely maimaim-poana sy ireo modely BYOK.",
+      "limitedAccessModelBlocked": "Mila kireditra ny modely voafantina. Misafidiana modely maimaim-poana na BYOK hanombohana.",
+      "limitedAccessPinnedModelBlocked": "Mampiasa modely andoavam-bola ity agent ity. Misafidiana modely maimaim-poana na BYOK na agent hafa hanombohana."
     },
     "environment": {
       "loadingEnvironments": "Mampiditra ny tontolo fiasana",
@@ -2494,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Nohavaozina ny rakitra {{displayCount}}.",
       "updatedFileCount": "Nohavaozina ny rakitra {{displayCount}}.",
-      "updatedFileCount_other": "Nohavaozina ny rakitra {{displayCount}}."
+      "updatedFileCount_other": "Nohavaozina ny rakitra {{displayCount}}.",
+      "subtask": "Asa kely",
+      "subtaskPrompt": "Toromarika: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Fitaovana {{label}}, {{status}}",
@@ -2641,7 +2649,9 @@
         "header": "Lohateny",
         "question": "Fanontaniana",
         "options": "Safidy"
-      }
+      },
+      "fileDiagnostics": "Diagnostika ny rakitra",
+      "diagnosticError": "Hadisoana"
     },
     "messageErrorBoundary": {
       "failedToRender": "Tsy nahomby ny fampisehoana ny votoaty."
@@ -5067,7 +5077,16 @@
     "topProjects": "Tetikasa be ampiasaina",
     "topUsers": "Mpampiasa ambony",
     "unattributed": "Tsy voatondro",
+    "activeUsers": "Mpampiasa mavitrika",
+    "activeBots": "Bota mavitrika",
+    "activeBotsCount_one": "+ {{displayCount}} bota",
+    "activeBotsCount_other": "+ {{displayCount}} bota",
     "featureAdoption": {
+      "status": {
+        "used": "Efa nampiasaina",
+        "notEnabled": "Tsy alefa",
+        "notUsed": "Tsy ampiasaina"
+      },
       "title": "Fandraisana endri-javatra",
       "subtitle": "Jereo izay endri-javatra amin'ny fikambanana voarindra na efa nampiasaina.",
       "adoptedLabel": "endri-javatra noraisina",
@@ -5095,19 +5114,15 @@
           "description": "Atombohy ny sesion'ny Solontena rahona ho an'ny asa fampandrosoana ao amin'ny fikambanana."
         }
       },
-      "status": {
-        "notEnabled": "Tsy alefa",
-        "notUsed": "Tsy ampiasaina"
-      },
       "actions": {
         "manageIntegrations": "Fitantanana ny fampifandraisana",
         "connectSourceControl": "Ampifandraiso ny fitantanana ny loharano",
         "reviewSettings": "Hijery ny fandrindrana",
         "enableCodeReviewer": "Alefa ny Mpandinika kaody",
+        "enableSecurityAgent": "Velomy ny fanamarinana fiarovana",
         "connectIntegration": "Ampifandraiso ny fampifandraisana iray",
         "startCloudAgent": "Atombohy amin'ny Solontena rahona",
-        "viewCloudAgent": "Hijery ny Solontena rahona",
-        "enableSecurityAgent": "Velomy ny fanamarinana fiarovana"
+        "viewCloudAgent": "Hijery ny Solontena rahona"
       }
     }
   },

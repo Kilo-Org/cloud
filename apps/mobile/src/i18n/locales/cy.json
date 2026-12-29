@@ -374,7 +374,9 @@
       "linkAnother": "Cysylltu darparwr arall",
       "linkAnotherSubtitle": "Yn agor y dudalen cyfrifon cysylltiedig ar kilo.ai",
       "emptyTitle": "Dim dulliau mewngofnodi",
-      "emptyDescription": "Cysylltwch ddarparwr i fewngofnodi ag ef."
+      "emptyDescription": "Cysylltwch ddarparwr i fewngofnodi ag ef.",
+      "manageConnectedApps": "Rheoli apiau cysylltiedig",
+      "manageConnectedAppsSubtitle": "Adolygu apiau trydydd parti sydd wedi'u cysylltu â'ch cyfrif"
     },
     "providerKeys": {
       "title": "Allweddi darparwr",
@@ -2602,7 +2604,11 @@
       "manualOverrides": "Diystyru â llaw",
       "openSettingsToReview": "Agor Gosodiadau i'w hadolygu",
       "profileSelection": "Dewis proffil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Modelau am ddim ar gael",
+      "eligibilityLimitedDescription": "Eich balans yw {{balance}}. Mae angen o leiaf {{minimum}} ar Cloud Agent i ddefnyddio'r holl fodelau; bydd modelau am ddim a modelau dod â'ch allwedd eich hun yn parhau ar gael.",
+      "limitedAccessModelBlocked": "Mae angen credydau ar y model a ddewiswyd. Dewiswch fodel am ddim neu fodel BYOK i ddechrau.",
+      "limitedAccessPinnedModelBlocked": "Mae'r asiant hwn yn defnyddio model taledig. Dewiswch fodel am ddim neu fodel BYOK neu asiant arall i ddechrau."
     },
     "environment": {
       "loadingEnvironments": "Wrthi'n llwytho amgylcheddau",
@@ -2694,7 +2700,9 @@
       "updatedFileCount_zero": "Diweddarwyd {{displayCount}} ffeil.",
       "updatedFileCount_two": "Diweddarwyd {{displayCount}} ffeil.",
       "updatedFileCount_few": "Diweddarwyd {{displayCount}} ffeil.",
-      "updatedFileCount_many": "Diweddarwyd {{displayCount}} ffeil."
+      "updatedFileCount_many": "Diweddarwyd {{displayCount}} ffeil.",
+      "subtask": "Is-dasg",
+      "subtaskPrompt": "Anogiad: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Offeryn {{label}}, {{status}}",
@@ -2853,7 +2861,9 @@
         "header": "Pennawd",
         "question": "Cwestiwn",
         "options": "Opsiynau"
-      }
+      },
+      "fileDiagnostics": "Diagnosteg ffeil",
+      "diagnosticError": "Gwall"
     },
     "messageErrorBoundary": {
       "failedToRender": "Methu dangos y cynnwys."
@@ -5443,7 +5453,20 @@
     "topProjects": "Prif brosiectau",
     "topUsers": "Prif ddefnyddwyr",
     "unattributed": "Heb ei briodoli",
+    "activeUsers": "Defnyddwyr gweithgar",
+    "activeBots": "Botiau gweithgar",
+    "activeBotsCount_zero": "+ {{displayCount}} botiau gweithgar",
+    "activeBotsCount_one": "+ {{displayCount}} bot gweithgar",
+    "activeBotsCount_two": "+ {{displayCount}} botiau gweithgar",
+    "activeBotsCount_few": "+ {{displayCount}} botiau gweithgar",
+    "activeBotsCount_many": "+ {{displayCount}} botiau gweithgar",
+    "activeBotsCount_other": "+ {{displayCount}} botiau gweithgar",
     "featureAdoption": {
+      "status": {
+        "used": "Wedi'i ddefnyddio",
+        "notEnabled": "Heb ei alluogi",
+        "notUsed": "Heb ei ddefnyddio"
+      },
       "title": "Mabwysiadu nodweddion",
       "subtitle": "Gweld pa nodweddion sefydliad sydd wedi'u ffurfweddu neu wedi'u defnyddio.",
       "adoptedLabel": "nodweddion wedi'u mabwysiadu",
@@ -5471,19 +5494,15 @@
           "description": "Dechreuwch sesiwn Asiant Cwmwl ar gyfer gwaith datblygu'r sefydliad."
         }
       },
-      "status": {
-        "notEnabled": "Heb ei alluogi",
-        "notUsed": "Heb ei ddefnyddio"
-      },
       "actions": {
         "manageIntegrations": "Rheoli integreiddiadau",
         "connectSourceControl": "Cysylltu rheolaeth ffynhonnell",
         "reviewSettings": "Adolygu gosodiadau",
         "enableCodeReviewer": "Galluogi Adolygydd Cod",
+        "enableSecurityAgent": "Galluogi adolygiadau diogelwch",
         "connectIntegration": "Cysylltu integreiddiad",
         "startCloudAgent": "Dechrau gydag Asiant Cwmwl",
-        "viewCloudAgent": "Gweld Asiant Cwmwl",
-        "enableSecurityAgent": "Galluogi adolygiadau diogelwch"
+        "viewCloudAgent": "Gweld Asiant Cwmwl"
       }
     }
   },

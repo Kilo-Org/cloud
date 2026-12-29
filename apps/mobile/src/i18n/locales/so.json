@@ -370,7 +370,9 @@
       "linkAnother": "Ku xir bixiye kale",
       "linkAnotherSubtitle": "Wuxuu furayaa bogga akoonnada ku xiran ee kilo.ai",
       "emptyTitle": "Ma jiraan habab soo gelid",
-      "emptyDescription": "Ku xir bixiye si aad ugu soo gasho."
+      "emptyDescription": "Ku xir bixiye si aad ugu soo gasho.",
+      "manageConnectedApps": "Maamul barnaamijyada ku xiran",
+      "manageConnectedAppsSubtitle": "Dib u eeg barnaamijyada dhinac saddexaad ee akoonkaaga ku xiran"
     },
     "providerKeys": {
       "title": "Furayaasha bixiyaha",
@@ -2406,7 +2408,11 @@
       "manualOverrides": "Buug-gudbiyeedka",
       "openSettingsToReview": "Fur Settings si aad dib ugu eegto",
       "profileSelection": "Doorashada astaanta",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Moodeelada bilaashka ah way diyaar yihiin",
+      "eligibilityLimitedDescription": "Hadhaagaaga waa {{balance}}. Cloud Agent wuxuu u baahan yahay ugu yaraan {{minimum}} si uu u isticmaalo dhammaan moodeelada; moodeelada bilaashka ah iyo kuwa key-gaaga adigu keenayo weli way diyaar yihiin.",
+      "limitedAccessModelBlocked": "Moodeelka la doortay wuxuu u baahan yahay lacagta isticmaalka. Dooro moodeel bilaash ah ama BYOK si aad u bilowdo.",
+      "limitedAccessPinnedModelBlocked": "Wakiilkani wuxuu isticmaalaa moodeel lacag ah. Dooro moodeel bilaash ah ama BYOK ama wakiil kale si aad u bilowdo."
     },
     "environment": {
       "loadingEnvironments": "Deegaannada waa la soo rarayaa",
@@ -2494,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fayl ayaa la cusboonaysiiyay.",
       "updatedFileCount": "{{displayCount}} fayl ayaa la cusboonaysiiyay.",
-      "updatedFileCount_other": "{{displayCount}} fayl ayaa la cusboonaysiiyay."
+      "updatedFileCount_other": "{{displayCount}} fayl ayaa la cusboonaysiiyay.",
+      "subtask": "Hawl-hoosaad",
+      "subtaskPrompt": "Tilmaan: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "qalabka {{label}}, {{status}}",
@@ -2641,7 +2649,9 @@
         "header": "Cinwaan",
         "question": "Su'aal",
         "options": "Xulashooyin"
-      }
+      },
+      "fileDiagnostics": "Baaritaanka ciladaha faylka",
+      "diagnosticError": "Cilad"
     },
     "messageErrorBoundary": {
       "failedToRender": "Nuxurka lama soo bandhigi karin."
@@ -5067,7 +5077,16 @@
     "topProjects": "Mashaariicda ugu badan",
     "topUsers": "Isticmaalayaasha ugu badan",
     "unattributed": "Aan la qoondayn",
+    "activeUsers": "Isticmaalayaasha firfircoon",
+    "activeBots": "Botyada firfircoon",
+    "activeBotsCount_one": "+ {{displayCount}} botka",
+    "activeBotsCount_other": "+ {{displayCount}} botyo",
     "featureAdoption": {
+      "status": {
+        "used": "Waa la isticmaalay",
+        "notEnabled": "Lama shaqeysiin",
+        "notUsed": "Lama isticmaalin"
+      },
       "title": "Qaatidda astaamaha",
       "subtitle": "Eeg astaamaha ururka ee la habeeyay ama la isticmaalay.",
       "adoptedLabel": "astaamaha la qaatay",
@@ -5095,19 +5114,15 @@
           "description": "Bilow fadhi Wakiilka Daruuraha ah oo loogu talagalay shaqada horumarinta ururka."
         }
       },
-      "status": {
-        "notEnabled": "Lama shaqeysiin",
-        "notUsed": "Lama isticmaalin"
-      },
       "actions": {
         "manageIntegrations": "Maamul is-dhexgalka",
         "connectSourceControl": "Xidhiidhi kontoroolka isha",
         "reviewSettings": "Dib u eeg dejinta",
         "enableCodeReviewer": "Shaqeysii Dib u eegaha koodka",
+        "enableSecurityAgent": "Daaq dib-u-eegisyada amniga",
         "connectIntegration": "Xidhiidhi is-dhexgal",
         "startCloudAgent": "Ku bilow Wakiilka Daruuraha",
-        "viewCloudAgent": "Eeg Wakiilka Daruuraha",
-        "enableSecurityAgent": "Daaq dib-u-eegisyada amniga"
+        "viewCloudAgent": "Eeg Wakiilka Daruuraha"
       }
     }
   },

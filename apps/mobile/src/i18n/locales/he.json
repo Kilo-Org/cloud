@@ -371,7 +371,9 @@
       "linkAnother": "קישור ספק נוסף",
       "linkAnotherSubtitle": "פותח את דף החשבונות המקושרים ב-kilo.ai",
       "emptyTitle": "אין שיטות התחברות",
-      "emptyDescription": "קשר ספק כדי להתחבר באמצעותו."
+      "emptyDescription": "קשר ספק כדי להתחבר באמצעותו.",
+      "manageConnectedApps": "ניהול אפליקציות מחוברות",
+      "manageConnectedAppsSubtitle": "סקירת אפליקציות של צד שלישי המחוברות לחשבון שלך"
     },
     "providerKeys": {
       "title": "מפתחות ספקים",
@@ -1867,7 +1869,11 @@
       "manualOverrides": "עקיפות ידניות",
       "openSettingsToReview": "פתח את ההגדרות כדי לסקור",
       "profileSelection": "בחירת פרופיל",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "מודלים חינמיים זמינים",
+      "eligibilityLimitedDescription": "היתרה שלך היא {{balance}}. Cloud Agent דורש מינימום של {{minimum}} כדי להשתמש בכל המודלים; מודלים חינמיים ומודלים עם מפתח משלך נשארים זמינים.",
+      "limitedAccessModelBlocked": "המודל שנבחר דורש קרדיטים. בחר מודל חינמי או מודל BYOK כדי להתחיל.",
+      "limitedAccessPinnedModelBlocked": "הסוכן הזה משתמש במודל בתשלום. בחר מודל חינמי או מודל BYOK או סוכן אחר כדי להתחיל."
     },
     "environment": {
       "loadingEnvironments": "טעינת סביבות",
@@ -1956,7 +1962,9 @@
       "updatedFileCount_one": "מספר הקבצים שעודכנו הוא {{displayCount}}.",
       "updatedFileCount": "עודכנו {{displayCount}} קבצים.",
       "updatedFileCount_other": "עודכנו {{displayCount}} קבצים.",
-      "updatedFileCount_two": "עודכנו {{displayCount}} קבצים."
+      "updatedFileCount_two": "עודכנו {{displayCount}} קבצים.",
+      "subtask": "תת-משימה",
+      "subtaskPrompt": "הנחיה: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "הכלי {{label}}, {{status}}",
@@ -2106,7 +2114,9 @@
         "header": "כותרת",
         "question": "שאלה",
         "options": "אפשרויות"
-      }
+      },
+      "fileDiagnostics": "אבחון קבצים",
+      "diagnosticError": "שגיאה"
     },
     "messageErrorBoundary": {
       "failedToRender": "לא ניתן היה להציג את התוכן."
@@ -5161,7 +5171,17 @@
     "topProjects": "פרויקטים מובילים",
     "topUsers": "משתמשים מובילים",
     "unattributed": "לא מיוחס",
+    "activeUsers": "משתמשים פעילים",
+    "activeBots": "בוטים פעילים",
+    "activeBotsCount_one": "+ {{displayCount}} בוט",
+    "activeBotsCount_two": "+ {{displayCount}} בוטים",
+    "activeBotsCount_other": "+ {{displayCount}} בוטים",
     "featureAdoption": {
+      "status": {
+        "used": "נעשה בו שימוש",
+        "notEnabled": "לא מופעל",
+        "notUsed": "לא בשימוש"
+      },
       "title": "אימוץ תכונות",
       "subtitle": "ראו אילו תכונות של הארגון מוגדרות או נעשה בהן שימוש.",
       "adoptedLabel": "תכונות שאומצו",
@@ -5189,19 +5209,15 @@
           "description": "התחילו סשן Cloud Agent לעבודת פיתוח של הארגון."
         }
       },
-      "status": {
-        "notEnabled": "לא מופעל",
-        "notUsed": "לא בשימוש"
-      },
       "actions": {
         "manageIntegrations": "ניהול אינטגרציות",
         "connectSourceControl": "חיבור בקרת מקור",
         "reviewSettings": "סקירת הגדרות",
         "enableCodeReviewer": "הפעלת Code Reviewer",
+        "enableSecurityAgent": "הפעלת סקירות אבטחה",
         "connectIntegration": "חיבור אינטגרציה",
         "startCloudAgent": "התחלה עם Cloud Agent",
-        "viewCloudAgent": "הצגת Cloud Agent",
-        "enableSecurityAgent": "הפעלת סקירות אבטחה"
+        "viewCloudAgent": "הצגת Cloud Agent"
       }
     }
   },

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- cohesive mounted suite covers the progress card, checklist states and connected query contracts against one native mock harness. */
 import { createElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -133,12 +134,7 @@ beforeEach(() => {
   routerPush.push.mockReset();
   trpcOptions.calls = [];
   query.options = [];
-  query.result = {
-    data: undefined,
-    error: null,
-    isFetching: false,
-    refetch: vi.fn(),
-  };
+  query.result = { data: undefined, error: null, isFetching: false, refetch: vi.fn() };
 });
 
 describe('OrgFeatureAdoptionView states', () => {
@@ -153,6 +149,11 @@ describe('OrgFeatureAdoptionView states', () => {
     for (const skeleton of skeletons) {
       expect(String(skeleton.props.className)).toContain('bg-muted-soft');
     }
+    const cardBars = skeletons.map(node => String(node.props.className));
+    expect(cardBars.some(className => className.includes('h-8'))).toBe(true);
+    expect(cardBars.some(className => className.includes('h-5'))).toBe(true);
+    expect(cardBars.some(className => className.includes('h-4'))).toBe(true);
+    expect(cardBars.some(className => className.split(' ').includes('h-2'))).toBe(true);
     const rows = findAll(ui.renderer, 'RowSkeleton');
     expect(rows).toHaveLength(5);
     for (const row of rows) {
@@ -231,6 +232,7 @@ describe('OrgFeatureAdoptionView states', () => {
         node.props.accessibilityRole === 'progressbar' &&
         (node.props.accessibilityValue as { now?: number } | undefined)?.now === 40
     );
+    expect(progress.props.accessible).toBe(true);
     expect(progress.props.accessibilityValue).toEqual({ min: 0, max: 100, now: 40 });
     expect(progress.props.accessibilityLabel).toBe(
       i18n.t('usage.featureAdoption.progressA11y', { percent: 40 })
@@ -247,7 +249,7 @@ describe('OrgFeatureAdoptionView states', () => {
     expect(rows[0]?.props.title).toBe(i18n.t('usage.featureAdoption.items.sourceControl.title'));
     expect(rows[0]?.props.subtitle).toEqual({
       text: i18n.t('usage.featureAdoption.items.sourceControl.description'),
-      numberOfLines: 2,
+      numberOfLines: 1,
     });
     expect(rows[0]?.props.secondSubtitle).toEqual({
       text: `${i18n.t('common.connected')} · ${i18n.t('usage.featureAdoption.actions.manageIntegrations')}`,
@@ -279,6 +281,39 @@ describe('OrgFeatureAdoptionView states', () => {
 });
 
 describe('OrgFeatureAdoptionSection', () => {
+  it('hides an unconfirmed inherited-child plan refusal until a read succeeds', async () => {
+    query.result = {
+      data: undefined,
+      error: { data: { code: 'FORBIDDEN' } },
+      isFetching: false,
+      refetch: vi.fn(),
+    };
+    const denied = await renderWithProviders(
+      createElement(OrgFeatureAdoptionSection, {
+        organizationId: 'org-child',
+        hideUntilEnterpriseConfirmed: true,
+      })
+    );
+    expect(findAll(denied.renderer, 'Section')).toHaveLength(0);
+    expect(findAll(denied.renderer, 'QueryError')).toHaveLength(0);
+    denied.unmount();
+
+    query.result = {
+      data: { checks: CHECKS },
+      error: null,
+      isFetching: false,
+      refetch: vi.fn(),
+    };
+    const allowed = await renderWithProviders(
+      createElement(OrgFeatureAdoptionSection, {
+        organizationId: 'org-child',
+        hideUntilEnterpriseConfirmed: true,
+      })
+    );
+    expect(findAll(allowed.renderer, 'RowFrame')).toHaveLength(5);
+    allowed.unmount();
+  });
+
   it('reads feature adoption for the organization and retries through the query', async () => {
     const refetch = vi.fn();
     query.result = {

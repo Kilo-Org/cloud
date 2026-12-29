@@ -374,7 +374,9 @@
       "linkAnother": "ربط مزوّد آخر",
       "linkAnotherSubtitle": "يفتح صفحة الحسابات المتصلة على kilo.ai",
       "emptyTitle": "لا توجد طرق لتسجيل الدخول",
-      "emptyDescription": "اربط مزوّدًا لتسجيل الدخول باستخدامه."
+      "emptyDescription": "اربط مزوّدًا لتسجيل الدخول باستخدامه.",
+      "manageConnectedApps": "إدارة التطبيقات المرتبطة",
+      "manageConnectedAppsSubtitle": "راجع تطبيقات الطرف الثالث المرتبطة بحسابك"
     },
     "providerKeys": {
       "title": "مفاتيح المزوّدين",
@@ -1936,7 +1938,11 @@
       "manualOverrides": "التجاوزات اليدوية",
       "openSettingsToReview": "افتح الإعدادات للمراجعة",
       "profileSelection": "اختيار الملف الشخصي",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "النماذج المجانية متاحة",
+      "eligibilityLimitedDescription": "رصيدك هو {{balance}}. يحتاج Cloud Agent إلى حد أدنى قدره {{minimum}} لاستخدام جميع النماذج؛ تبقى النماذج المجانية ونماذج BYOK متاحة.",
+      "limitedAccessModelBlocked": "يحتاج النموذج المحدد إلى أرصدة. اختر نموذجًا مجانيًا أو نموذج BYOK للبدء.",
+      "limitedAccessPinnedModelBlocked": "يستخدم هذا الوكيل نموذجًا مدفوعًا. اختر نموذجًا مجانيًا أو نموذج BYOK أو وكيلًا آخر للبدء."
     },
     "environment": {
       "loadingEnvironments": "جارٍ تحميل البيئات",
@@ -2028,7 +2034,9 @@
       "updatedFileCount_zero": "عدد الملفات التي حُدّثت: {{displayCount}}.",
       "updatedFileCount_two": "تم تحديث ملفين.",
       "updatedFileCount_few": "تم تحديث {{displayCount}} ملفات.",
-      "updatedFileCount_many": "تم تحديث {{displayCount}} ملفًا."
+      "updatedFileCount_many": "تم تحديث {{displayCount}} ملفًا.",
+      "subtask": "مهمة فرعية",
+      "subtaskPrompt": "المطالبة: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "أداة {{label}}، {{status}}",
@@ -2187,7 +2195,9 @@
         "header": "العنوان",
         "question": "السؤال",
         "options": "الخيارات"
-      }
+      },
+      "fileDiagnostics": "تشخيصات الملف",
+      "diagnosticError": "خطأ"
     },
     "messageErrorBoundary": {
       "failedToRender": "تعذّر عرض المحتوى."
@@ -5443,7 +5453,20 @@
     "topProjects": "أكثر المشاريع استخدامًا",
     "topUsers": "أكثر المستخدمين استخدامًا",
     "unattributed": "غير منسوب",
+    "activeUsers": "المستخدمون النشطون",
+    "activeBots": "البوتات النشطة",
+    "activeBotsCount_zero": "+ {{displayCount}} بوت",
+    "activeBotsCount_one": "+ {{displayCount}} بوت",
+    "activeBotsCount_two": "+ {{displayCount}} بوتان",
+    "activeBotsCount_few": "+ {{displayCount}} بوتات",
+    "activeBotsCount_many": "+ {{displayCount}} بوتًا",
+    "activeBotsCount_other": "+ {{displayCount}} بوت",
     "featureAdoption": {
+      "status": {
+        "used": "تم استخدامه",
+        "notEnabled": "غير مفعّل",
+        "notUsed": "غير مستخدم"
+      },
       "title": "اعتماد الميزات",
       "subtitle": "اطّلع على ميزات المؤسسة التي تم إعدادها أو استخدامها.",
       "adoptedLabel": "الميزات المعتمدة",
@@ -5471,19 +5494,15 @@
           "description": "ابدأ جلسة Cloud Agent لعمل تطوير المؤسسة."
         }
       },
-      "status": {
-        "notEnabled": "غير مفعّل",
-        "notUsed": "غير مستخدم"
-      },
       "actions": {
         "manageIntegrations": "إدارة التكاملات",
         "connectSourceControl": "توصيل التحكم بالمصدر",
         "reviewSettings": "مراجعة الإعدادات",
         "enableCodeReviewer": "تمكين مراجع الكود",
+        "enableSecurityAgent": "تفعيل مراجعات الأمان",
         "connectIntegration": "توصيل تكامل",
         "startCloudAgent": "البدء مع Cloud Agent",
-        "viewCloudAgent": "عرض Cloud Agent",
-        "enableSecurityAgent": "تفعيل مراجعات الأمان"
+        "viewCloudAgent": "عرض Cloud Agent"
       }
     }
   },

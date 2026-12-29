@@ -370,7 +370,9 @@
       "linkAnother": "Boshqa provayderni bog'lash",
       "linkAnotherSubtitle": "kilo.ai saytidagi bog'langan hisoblar sahifasini ochadi",
       "emptyTitle": "Kirish usullari yo'q",
-      "emptyDescription": "Provayder orqali kirish uchun uni bog'lang."
+      "emptyDescription": "Provayder orqali kirish uchun uni bog'lang.",
+      "manageConnectedApps": "Bog'langan ilovalarni boshqarish",
+      "manageConnectedAppsSubtitle": "Hisobingizga bog'langan uchinchi tomon ilovalarini ko'rib chiqing"
     },
     "providerKeys": {
       "title": "Provayder kalitlari",
@@ -2406,7 +2408,11 @@
       "manualOverrides": "Qo'lda bekor qilish",
       "openSettingsToReview": "Ko‘rib chiqish uchun Sozlamalarni oching",
       "profileSelection": "Profil tanlash",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Bepul modellar mavjud",
+      "eligibilityLimitedDescription": "Balansingiz {{balance}}. Barcha modellardan foydalanish uchun Cloud Agent kamida {{minimum}} talab qiladi; bepul va o'z kalitingiz bilan ishlatiladigan modellar mavjud bo'lib qoladi.",
+      "limitedAccessModelBlocked": "Tanlangan modelga kreditlar kerak. Boshlash uchun bepul yoki BYOK modelini tanlang.",
+      "limitedAccessPinnedModelBlocked": "Bu agent pullik modeldan foydalanadi. Boshlash uchun bepul yoki BYOK modelini yoxud boshqa agentni tanlang."
     },
     "environment": {
       "loadingEnvironments": "Muhitlar yuklanmoqda",
@@ -2494,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ta fayl yangilandi.",
       "updatedFileCount": "{{displayCount}} ta fayl yangilandi.",
-      "updatedFileCount_other": "{{displayCount}} ta fayl yangilandi."
+      "updatedFileCount_other": "{{displayCount}} ta fayl yangilandi.",
+      "subtask": "Kichik vazifa",
+      "subtaskPrompt": "So'rov: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} vositasi, {{status}}",
@@ -2641,7 +2649,9 @@
         "header": "Sarlavha",
         "question": "Savol",
         "options": "Variantlar"
-      }
+      },
+      "fileDiagnostics": "Fayl diagnostikasi",
+      "diagnosticError": "Xato"
     },
     "messageErrorBoundary": {
       "failedToRender": "Mazmunni ko'rsatib bo'lmadi."
@@ -5067,7 +5077,16 @@
     "topProjects": "Yetakchi loyihalar",
     "topUsers": "Yetakchi foydalanuvchilar",
     "unattributed": "Tayinlanmagan",
+    "activeUsers": "Faol foydalanuvchilar",
+    "activeBots": "Faol botlar",
+    "activeBotsCount_one": "+ {{displayCount}} ta bot",
+    "activeBotsCount_other": "+ {{displayCount}} ta bot",
     "featureAdoption": {
+      "status": {
+        "used": "Foydalanilgan",
+        "notEnabled": "Yoqilmagan",
+        "notUsed": "Ishlatilmagan"
+      },
       "title": "Funksiyalar joriy etilishi",
       "subtitle": "Qaysi tashkilot funksiyalari sozlangan yoki foydalanilganini ko'ring.",
       "adoptedLabel": "funksiya joriy etilgan",
@@ -5095,19 +5114,15 @@
           "description": "Tashkilotning ishlab chiqish ishlari uchun Cloud Agent sessiyasini boshlang."
         }
       },
-      "status": {
-        "notEnabled": "Yoqilmagan",
-        "notUsed": "Ishlatilmagan"
-      },
       "actions": {
         "manageIntegrations": "Integratsiyalarni boshqarish",
         "connectSourceControl": "Manba boshqaruvini ulash",
         "reviewSettings": "Sozlamalarni ko'rib chiqish",
         "enableCodeReviewer": "Kod tekshiruvchisini yoqish",
+        "enableSecurityAgent": "Xavfsizlik tekshiruvlarini yoqish",
         "connectIntegration": "Integratsiyani ulash",
         "startCloudAgent": "Cloud Agent bilan boshlash",
-        "viewCloudAgent": "Cloud Agent'ni ko'rish",
-        "enableSecurityAgent": "Xavfsizlik tekshiruvlarini yoqish"
+        "viewCloudAgent": "Cloud Agent'ni ko'rish"
       }
     }
   },

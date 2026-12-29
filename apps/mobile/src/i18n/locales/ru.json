@@ -372,7 +372,9 @@
       "linkAnother": "Привязать другого провайдера",
       "linkAnotherSubtitle": "Открывает страницу подключённых аккаунтов на kilo.ai",
       "emptyTitle": "Нет способов входа",
-      "emptyDescription": "Привяжите провайдера, чтобы входить через него."
+      "emptyDescription": "Привяжите провайдера, чтобы входить через него.",
+      "manageConnectedApps": "Управление подключёнными приложениями",
+      "manageConnectedAppsSubtitle": "Просмотр сторонних приложений, подключённых к вашему аккаунту"
     },
     "providerKeys": {
       "title": "Ключи провайдеров",
@@ -1890,7 +1892,11 @@
       "manualOverrides": "Ручное переопределение",
       "openSettingsToReview": "Откройте настройки для просмотра",
       "profileSelection": "Выбор профиля",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Доступны бесплатные модели",
+      "eligibilityLimitedDescription": "Ваш баланс — {{balance}}. Для использования всех моделей Cloud Agent требуется минимум {{minimum}}; бесплатные модели и модели с собственным ключом остаются доступны.",
+      "limitedAccessModelBlocked": "Выбранная модель требует кредитов. Выберите бесплатную модель или модель BYOK, чтобы начать.",
+      "limitedAccessPinnedModelBlocked": "Этот агент использует платную модель. Выберите бесплатную модель, модель BYOK или другого агента, чтобы начать."
     },
     "environment": {
       "loadingEnvironments": "Загрузка окружений",
@@ -1980,7 +1986,9 @@
       "updatedFileCount": "Обновлено {{displayCount}} файла.",
       "updatedFileCount_other": "Обновлено {{displayCount}} файла.",
       "updatedFileCount_few": "Обновлено {{displayCount}} файла.",
-      "updatedFileCount_many": "Обновлено {{displayCount}} файлов."
+      "updatedFileCount_many": "Обновлено {{displayCount}} файлов.",
+      "subtask": "Подзадача",
+      "subtaskPrompt": "Запрос: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Инструмент «{{label}}», {{status}}",
@@ -2133,7 +2141,9 @@
         "header": "Заголовок",
         "question": "Вопрос",
         "options": "Варианты"
-      }
+      },
+      "fileDiagnostics": "Диагностика файла",
+      "diagnosticError": "Ошибка"
     },
     "messageErrorBoundary": {
       "failedToRender": "Не удалось отобразить содержимое."
@@ -5255,7 +5265,18 @@
     "topProjects": "Топ проектов",
     "topUsers": "Топ пользователей",
     "unattributed": "Не отнесено",
+    "activeUsers": "Активные пользователи",
+    "activeBots": "Активные боты",
+    "activeBotsCount_one": "+ {{displayCount}} бот",
+    "activeBotsCount_few": "+ {{displayCount}} бота",
+    "activeBotsCount_many": "+ {{displayCount}} ботов",
+    "activeBotsCount_other": "+ {{displayCount}} ботов",
     "featureAdoption": {
+      "status": {
+        "used": "Использовано",
+        "notEnabled": "Не включено",
+        "notUsed": "Не используется"
+      },
       "title": "Внедрение функций",
       "subtitle": "Просмотрите, какие функции организации настроены или используются.",
       "adoptedLabel": "функций внедрено",
@@ -5283,19 +5304,15 @@
           "description": "Запустите сеанс Cloud Agent для задач разработки организации."
         }
       },
-      "status": {
-        "notEnabled": "Не включено",
-        "notUsed": "Не используется"
-      },
       "actions": {
         "manageIntegrations": "Управление интеграциями",
         "connectSourceControl": "Подключить систему контроля версий",
         "reviewSettings": "Просмотреть настройки",
         "enableCodeReviewer": "Включить Code Reviewer",
+        "enableSecurityAgent": "Включить проверки безопасности",
         "connectIntegration": "Подключить интеграцию",
         "startCloudAgent": "Начать с Cloud Agent",
-        "viewCloudAgent": "Открыть Cloud Agent",
-        "enableSecurityAgent": "Включить проверки безопасности"
+        "viewCloudAgent": "Открыть Cloud Agent"
       }
     }
   },

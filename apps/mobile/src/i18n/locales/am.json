@@ -370,7 +370,9 @@
       "linkAnother": "ሌላ አቅራቢ ያገናኙ",
       "linkAnotherSubtitle": "በkilo.ai ላይ የተገናኙ መለያዎች ገጽን ይከፍታል",
       "emptyTitle": "ምንም የመግቢያ ዘዴ የለም",
-      "emptyDescription": "በአቅራቢ ለመግባት መጀመሪያ ያገናኙት።"
+      "emptyDescription": "በአቅራቢ ለመግባት መጀመሪያ ያገናኙት።",
+      "manageConnectedApps": "የተገናኙ መተግበሪያዎችን ያስተዳድሩ",
+      "manageConnectedAppsSubtitle": "ከመለያዎ ጋር የተገናኙ የሶስተኛ ወገን መተግበሪያዎችን ይመልከቱ"
     },
     "providerKeys": {
       "title": "የአቅራቢ ቁልፎች",
@@ -2406,7 +2408,11 @@
       "manualOverrides": "በእጅ መሻር",
       "openSettingsToReview": "ለመገምገም ቅንብሮችን ይክፈቱ",
       "profileSelection": "የመገለጫ ምርጫ",
-      "profileLayerAccessibility": "{{label}}፦ {{detail}}"
+      "profileLayerAccessibility": "{{label}}፦ {{detail}}",
+      "eligibilityLimitedTitle": "ነጻ ሞዴሎች ይገኛሉ",
+      "eligibilityLimitedDescription": "የእርስዎ ቀሪ ሂሳብ {{balance}} ነው። Cloud Agent ሁሉንም ሞዴሎች ለመጠቀም ቢያንስ {{minimum}} ያስፈልገዋል፤ ነጻ እና BYOK ሞዴሎች አሁንም ይገኛሉ።",
+      "limitedAccessModelBlocked": "የተመረጠው ሞዴል ክሬዲት ይፈልጋል። ለመጀመር ነጻ ወይም BYOK ሞዴል ይምረጡ።",
+      "limitedAccessPinnedModelBlocked": "ይህ ኤጀንት ክፍያ የሚጠይቅ ሞዴል ይጠቀማል። ለመጀመር ነጻ ወይም BYOK ሞዴል ወይም ሌላ ኤጀንት ይምረጡ።"
     },
     "environment": {
       "loadingEnvironments": "የሥራ አካባቢዎችን በመጫን ላይ",
@@ -2494,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ፋይል ተዘምኗል።",
       "updatedFileCount": "{{displayCount}} ፋይሎች ተዘምነዋል።",
-      "updatedFileCount_other": "{{displayCount}} ፋይሎች ተዘምነዋል።"
+      "updatedFileCount_other": "{{displayCount}} ፋይሎች ተዘምነዋል።",
+      "subtask": "ንዑስ ተግባር",
+      "subtaskPrompt": "ጥያቄ፦ {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} መሳሪያ፣ {{status}}",
@@ -2641,7 +2649,9 @@
         "header": "አርዕስት",
         "question": "ጥያቄ",
         "options": "አማራጮች"
-      }
+      },
+      "fileDiagnostics": "የፋይል ምርመራ",
+      "diagnosticError": "ስህተት"
     },
     "messageErrorBoundary": {
       "failedToRender": "ይዘቱን ማሳየት አልተሳካም።"
@@ -5067,7 +5077,16 @@
     "topProjects": "ዋና ፕሮጀክቶች",
     "topUsers": "ዋና ተጠቃሚዎች",
     "unattributed": "ያልተመደበ",
+    "activeUsers": "ንቁ ተጠቃሚዎች",
+    "activeBots": "ንቁ ቦቶች",
+    "activeBotsCount_one": "+ {{displayCount}} ቦት",
+    "activeBotsCount_other": "+ {{displayCount}} ቦቶች",
     "featureAdoption": {
+      "status": {
+        "used": "ጥቅም ላይ ውሏል",
+        "notEnabled": "አልነቃም",
+        "notUsed": "አልተጠቀመም"
+      },
       "title": "የባህሪ ተቀባይነት",
       "subtitle": "የትኞቹ የድርጅት ባህሪያት እንደተዋቀሩ ወይም ጥቅም ላይ እንደዋሉ ይመልከቱ።",
       "adoptedLabel": "የተቀበሏቸው ባህሪያት",
@@ -5095,19 +5114,15 @@
           "description": "ለድርጅት የልማት ስራ የክላውድ ወኪል ክፍለ ጊዜ ይጀምሩ።"
         }
       },
-      "status": {
-        "notEnabled": "አልነቃም",
-        "notUsed": "አልተጠቀመም"
-      },
       "actions": {
         "manageIntegrations": "ውህደቶችን ያስተዳድሩ",
         "connectSourceControl": "የምንጭ ቁጥጥርን ያገናኙ",
         "reviewSettings": "ቅንብሮችን ይገምግሙ",
         "enableCodeReviewer": "የኮድ ገምጋሚን ያንቁ",
+        "enableSecurityAgent": "የደህንነት ግምገማዎችን ያንቁ",
         "connectIntegration": "ውህደት ያገናኙ",
         "startCloudAgent": "በክላውድ ወኪል ይጀምሩ",
-        "viewCloudAgent": "የክላውድ ወኪልን ይመልከቱ",
-        "enableSecurityAgent": "የደህንነት ግምገማዎችን ያንቁ"
+        "viewCloudAgent": "የክላውድ ወኪልን ይመልከቱ"
       }
     }
   },

@@ -61,7 +61,7 @@ const FEATURE_ADOPTION_COPY_KEYS = {
   'cloud-agent-used': {
     title: 'agentChat.instancePicker.cloudAgent',
     description: 'usage.featureAdoption.items.cloudAgent.description',
-    adoptedStatus: 'organization.billing.seatsInUse',
+    adoptedStatus: 'usage.featureAdoption.status.used',
     notAdoptedStatus: 'usage.featureAdoption.status.notUsed',
     adoptedAction: 'usage.featureAdoption.actions.viewCloudAgent',
     notAdoptedAction: 'usage.featureAdoption.actions.startCloudAgent',

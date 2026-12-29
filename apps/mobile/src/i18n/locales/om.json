@@ -370,7 +370,9 @@
       "linkAnother": "Dhiyeessaa biraa walqabsiisi",
       "linkAnotherSubtitle": "Fuula herregoota walqabatanii kilo.ai irratti bana",
       "emptyTitle": "Malli seensaa hin jiru",
-      "emptyDescription": "Ittiin seenuuf dhiyeessaa walqabsiisi."
+      "emptyDescription": "Ittiin seenuuf dhiyeessaa walqabsiisi.",
+      "manageConnectedApps": "Appilikeeshinoota walqabatan bulchi",
+      "manageConnectedAppsSubtitle": "Appilikeeshinoota qaama sadaffaa herrega kee waliin walqabatan sakatta'i"
     },
     "providerKeys": {
       "title": "Furtuuwwan dhiyeessaa",
@@ -2406,7 +2408,11 @@
       "manualOverrides": "Harkaan irra darbuu",
       "openSettingsToReview": "Irra deebi'uuf Sajoo banaa",
       "profileSelection": "Filannoo piroofaayilii",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Moodelawwan bilisaa argamu",
+      "eligibilityLimitedDescription": "Baalansii keessan {{balance}} dha. Moodelawwan hunda fayyadamuuf Cloud Agent yoo xiqqaate {{minimum}} barbaachisa; moodelawwan bilisaa fi BYOK argamuu itti fufu.",
+      "limitedAccessModelBlocked": "Moodelli filatame kiriiditii barbaachisa. Jalqabuuf moodela bilisaa yookaan BYOK filadhu.",
+      "limitedAccessPinnedModelBlocked": "Ageentii kun moodela kaffaltii qabu fayyadama. Jalqabuuf moodela bilisaa yookaan BYOK yookaan ageentii biraa filadhu."
     },
     "environment": {
       "loadingEnvironments": "Naannolee fe'aa jira",
@@ -2494,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Faayiliin {{displayCount}} haaromfameera.",
       "updatedFileCount": "Faayiloonni {{displayCount}} haaromfamaniiru.",
-      "updatedFileCount_other": "Faayiloonni {{displayCount}} haaromfamaniiru."
+      "updatedFileCount_other": "Faayiloonni {{displayCount}} haaromfamaniiru.",
+      "subtask": "Hojii xiqqaa",
+      "subtaskPrompt": "Gaaffii: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Meeshaa {{label}}, {{status}}",
@@ -2641,7 +2649,9 @@
         "header": "Mataduree",
         "question": "Gaaffii",
         "options": "Filannoo"
-      }
+      },
+      "fileDiagnostics": "Qorannoo faayilii",
+      "diagnosticError": "Dogoggora"
     },
     "messageErrorBoundary": {
       "failedToRender": "Qabiyyee agarsiisuu hin danda'amne."
@@ -5067,7 +5077,16 @@
     "topProjects": "Pirojektoota olaanoo",
     "topUsers": "Fayyadamtoota olaanoo",
     "unattributed": "Kan hin ramadamne",
+    "activeUsers": "Fayyadamtoota hojiirra jiran",
+    "activeBots": "Bootoota hojiirra jiran",
+    "activeBotsCount_one": "+ {{displayCount}} bootii",
+    "activeBotsCount_other": "+ {{displayCount}} bootoota",
     "featureAdoption": {
+      "status": {
+        "used": "Itti fayyadameera",
+        "notEnabled": "Hin dandeessifamne",
+        "notUsed": "Hin fayyadamne"
+      },
       "title": "Fudhatama amalootaa",
       "subtitle": "Amaloota dhaabbataa kam qindeeffaman yookaan itti fayyadaman ilaali.",
       "adoptedLabel": "amaloota fudhataman",
@@ -5095,19 +5114,15 @@
           "description": "Hojii misoomaa dhaabbataaf seeshinii Eegduu Duumessaa jalqabi."
         }
       },
-      "status": {
-        "notEnabled": "Hin dandeessifamne",
-        "notUsed": "Hin fayyadamne"
-      },
       "actions": {
         "manageIntegrations": "Walitti makamuu bulchi",
         "connectSourceControl": "To'annaa madda walitti qabi",
         "reviewSettings": "Qindeeffannaa gamaggadhu",
         "enableCodeReviewer": "Gamaggata Koodii dandeessisi",
+        "enableSecurityAgent": "Gamaggama nageenyaa dandeessisi",
         "connectIntegration": "Walitti makamuu walitti qabi",
         "startCloudAgent": "Eegduu Duumessaatiin jalqabi",
-        "viewCloudAgent": "Eegduu Duumessaa ilaali",
-        "enableSecurityAgent": "Gamaggama nageenyaa dandeessisi"
+        "viewCloudAgent": "Eegduu Duumessaa ilaali"
       }
     }
   },

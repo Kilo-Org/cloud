@@ -370,7 +370,9 @@
       "linkAnother": "Tilknyt en anden udbyder",
       "linkAnotherSubtitle": "Åbner siden med tilknyttede konti på kilo.ai",
       "emptyTitle": "Ingen loginmetoder",
-      "emptyDescription": "Tilknyt en udbyder for at logge ind med den."
+      "emptyDescription": "Tilknyt en udbyder for at logge ind med den.",
+      "manageConnectedApps": "Administrer tilknyttede apps",
+      "manageConnectedAppsSubtitle": "Gennemgå tredjepartsapps, der er tilknyttet din konto"
     },
     "providerKeys": {
       "title": "Udbydernøgler",
@@ -2406,7 +2408,11 @@
       "manualOverrides": "Manuelle tilsidesættelser",
       "openSettingsToReview": "Åbn Indstillinger for at gennemgå",
       "profileSelection": "Valg af profil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Gratis modeller tilgængelige",
+      "eligibilityLimitedDescription": "Din saldo er {{balance}}. Cloud Agent kræver mindst {{minimum}} for at bruge alle modeller; gratis og BYOK-modeller er fortsat tilgængelige.",
+      "limitedAccessModelBlocked": "Den valgte model kræver kreditter. Vælg en gratis eller BYOK-model for at starte.",
+      "limitedAccessPinnedModelBlocked": "Denne agent bruger en betalt model. Vælg en gratis eller BYOK-model eller en anden agent for at starte."
     },
     "environment": {
       "loadingEnvironments": "Indlæser miljøer",
@@ -2494,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fil er opdateret.",
       "updatedFileCount": "{{displayCount}} filer er opdateret.",
-      "updatedFileCount_other": "{{displayCount}} filer er opdateret."
+      "updatedFileCount_other": "{{displayCount}} filer er opdateret.",
+      "subtask": "Underopgave",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Værktøj: {{label}}, {{status}}",
@@ -2641,7 +2649,9 @@
         "header": "Overskrift",
         "question": "Spørgsmål",
         "options": "Valgmuligheder"
-      }
+      },
+      "fileDiagnostics": "Fildiagnostik",
+      "diagnosticError": "Fejl"
     },
     "messageErrorBoundary": {
       "failedToRender": "Kunne ikke vise indholdet."
@@ -5067,7 +5077,16 @@
     "topProjects": "Mest brugte projekter",
     "topUsers": "Mest brugte brugere",
     "unattributed": "Ikke tildelt",
+    "activeUsers": "Aktive brugere",
+    "activeBots": "Aktive bots",
+    "activeBotsCount_one": "+ {{displayCount}} aktiv bot",
+    "activeBotsCount_other": "+ {{displayCount}} aktive bots",
     "featureAdoption": {
+      "status": {
+        "used": "Er blevet brugt",
+        "notEnabled": "Ikke aktiveret",
+        "notUsed": "Ikke brugt"
+      },
       "title": "Ibrugtagning af funktioner",
       "subtitle": "Se, hvilke funktioner i organisationen der er konfigureret eller har været i brug.",
       "adoptedLabel": "funktioner taget i brug",
@@ -5095,19 +5114,15 @@
           "description": "Start en Cloud Agent-session til organisationens udviklingsarbejde."
         }
       },
-      "status": {
-        "notEnabled": "Ikke aktiveret",
-        "notUsed": "Ikke brugt"
-      },
       "actions": {
         "manageIntegrations": "Administrer integrationer",
         "connectSourceControl": "Tilslut kildekontrol",
         "reviewSettings": "Gennemgå indstillinger",
         "enableCodeReviewer": "Aktivér Code Reviewer",
+        "enableSecurityAgent": "Aktivér sikkerhedsgennemgange",
         "connectIntegration": "Tilslut en integration",
         "startCloudAgent": "Start med Cloud Agent",
-        "viewCloudAgent": "Se Cloud Agent",
-        "enableSecurityAgent": "Aktivér sikkerhedsgennemgange"
+        "viewCloudAgent": "Se Cloud Agent"
       }
     }
   },

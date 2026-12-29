@@ -36,7 +36,7 @@ import {
   mintCloudAgentRunnerTicket,
   mintTicket,
 } from './ticket';
-import { phase } from '../metrics';
+import { phase, requestMetrics } from '../metrics';
 import { parseTraceContext, sanitizeTraceRequest, traceLogFields } from '../trace';
 import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 
@@ -52,6 +52,8 @@ function error(code: string, message: string, status = 400): Response {
 async function liveAuth(c: C) {
   const auth = await authorizeSyncCredential(c.req.raw, c.env, honoExecutionCtx(c));
   if (auth instanceof Response) return auth;
+  const metrics = requestMetrics(c.req.raw);
+  if (metrics) metrics.tenant = auth.principal.tenant.type;
   return (await rateLimit(c.env.USER_REQUEST_LIMITER, auth.principal.userID)) ?? auth;
 }
 async function body(c: C, max: number): Promise<unknown> {
@@ -196,6 +198,8 @@ live.post('/presence/ticket', async c => {
       honoExecutionCtx(c)
     );
     if (runner instanceof Response) return runner;
+    const metrics = requestMetrics(c.req.raw);
+    if (metrics) metrics.tenant = runner.principal.tenant.type;
     const denied = await rateLimit(c.env.USER_REQUEST_LIMITER, runner.principal.userID);
     if (denied) {
       // The limiter already decided: schedule the line instead of waiting for a cold bundle.

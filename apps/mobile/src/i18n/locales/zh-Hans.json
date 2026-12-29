@@ -369,7 +369,9 @@
       "linkAnother": "关联其他登录方式",
       "linkAnotherSubtitle": "打开 kilo.ai 上的已关联账户页面",
       "emptyTitle": "暂无登录方式",
-      "emptyDescription": "关联一个账户后即可用它登录。"
+      "emptyDescription": "关联一个账户后即可用它登录。",
+      "manageConnectedApps": "管理已连接的应用",
+      "manageConnectedAppsSubtitle": "查看连接到你的账户的第三方应用"
     },
     "providerKeys": {
       "title": "提供商密钥",
@@ -1822,7 +1824,11 @@
       "manualOverrides": "手动覆盖",
       "openSettingsToReview": "打开设置进行查看",
       "profileSelection": "配置文件选择",
-      "profileLayerAccessibility": "{{label}}：{{detail}}"
+      "profileLayerAccessibility": "{{label}}：{{detail}}",
+      "eligibilityLimitedTitle": "免费模型可用",
+      "eligibilityLimitedDescription": "您的余额为 {{balance}}。Cloud Agent 至少需要 {{minimum}} 才能使用所有模型；免费模型和自带密钥（BYOK）模型仍可使用。",
+      "limitedAccessModelBlocked": "所选模型需要额度。请选择免费模型或 BYOK 模型以开始。",
+      "limitedAccessPinnedModelBlocked": "此代理使用付费模型。请选择免费模型或 BYOK 模型，或选择其他代理以开始。"
     },
     "environment": {
       "loadingEnvironments": "正在加载环境",
@@ -1909,7 +1915,9 @@
     },
     "partRenderer": {
       "updatedFileCount": "已更新 {{displayCount}} 个文件。",
-      "updatedFileCount_other": "已更新 {{displayCount}} 个文件。"
+      "updatedFileCount_other": "已更新 {{displayCount}} 个文件。",
+      "subtask": "子任务",
+      "subtaskPrompt": "提示词：{{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} 工具，{{status}}",
@@ -2053,7 +2061,9 @@
         "header": "标题",
         "question": "问题",
         "options": "选项"
-      }
+      },
+      "fileDiagnostics": "文件诊断",
+      "diagnosticError": "错误"
     },
     "messageErrorBoundary": {
       "failedToRender": "无法显示内容。"
@@ -4979,7 +4989,15 @@
     "topProjects": "常用项目",
     "topUsers": "常用用户",
     "unattributed": "未归属",
+    "activeUsers": "活跃用户",
+    "activeBots": "活跃机器人",
+    "activeBotsCount_other": "+ {{displayCount}} 个机器人",
     "featureAdoption": {
+      "status": {
+        "used": "已使用",
+        "notEnabled": "未启用",
+        "notUsed": "未使用"
+      },
       "title": "功能采用",
       "subtitle": "查看哪些组织功能已配置或已被使用。",
       "adoptedLabel": "已采用功能",
@@ -5007,19 +5025,15 @@
           "description": "为组织开发工作启动 Cloud Agent 会话。"
         }
       },
-      "status": {
-        "notEnabled": "未启用",
-        "notUsed": "未使用"
-      },
       "actions": {
         "manageIntegrations": "管理集成",
         "connectSourceControl": "连接源代码管理",
         "reviewSettings": "查看设置",
         "enableCodeReviewer": "启用 Code Reviewer",
+        "enableSecurityAgent": "启用安全审查",
         "connectIntegration": "连接集成",
         "startCloudAgent": "使用 Cloud Agent 开始",
-        "viewCloudAgent": "查看 Cloud Agent",
-        "enableSecurityAgent": "启用安全审查"
+        "viewCloudAgent": "查看 Cloud Agent"
       }
     }
   },

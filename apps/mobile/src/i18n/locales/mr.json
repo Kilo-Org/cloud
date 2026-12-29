@@ -370,7 +370,9 @@
       "linkAnother": "आणखी एक प्रदाता लिंक करा",
       "linkAnotherSubtitle": "kilo.ai वर जोडलेल्या खात्यांचे पेज उघडते",
       "emptyTitle": "साइन-इन पद्धती नाहीत",
-      "emptyDescription": "साइन इन करण्यासाठी प्रदाता लिंक करा."
+      "emptyDescription": "साइन इन करण्यासाठी प्रदाता लिंक करा.",
+      "manageConnectedApps": "जोडलेली अॅप्स व्यवस्थापित करा",
+      "manageConnectedAppsSubtitle": "तुमच्या खात्याशी जोडलेली तृतीय-पक्ष अॅप्स तपासा"
     },
     "providerKeys": {
       "title": "प्रदाता की",
@@ -2406,7 +2408,11 @@
       "manualOverrides": "मॅन्युअल अधिलिखित",
       "openSettingsToReview": "पुनरावलोकन करण्यासाठी सेटिंग्ज उघडा",
       "profileSelection": "प्रोफाइल निवड",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "मोफत मॉडेल उपलब्ध आहेत",
+      "eligibilityLimitedDescription": "तुमची शिल्लक {{balance}} आहे. सर्व मॉडेल वापरण्यासाठी Cloud Agent ला किमान {{minimum}} आवश्यक आहे; मोफत आणि BYOK मॉडेल उपलब्ध राहतील.",
+      "limitedAccessModelBlocked": "निवडलेल्या मॉडेलला क्रेडिट आवश्यक आहेत. सुरू करण्यासाठी मोफत किंवा BYOK मॉडेल निवडा.",
+      "limitedAccessPinnedModelBlocked": "हा एजंट सशुल्क मॉडेल वापरतो. सुरू करण्यासाठी मोफत किंवा BYOK मॉडेल किंवा दुसरा एजंट निवडा."
     },
     "environment": {
       "loadingEnvironments": "कार्यपरिसर लोड होत आहेत",
@@ -2494,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} फाइल अद्ययावत केली.",
       "updatedFileCount": "{{displayCount}} फाइल्स अद्ययावत केल्या.",
-      "updatedFileCount_other": "{{displayCount}} फाइल्स अद्ययावत केल्या."
+      "updatedFileCount_other": "{{displayCount}} फाइल्स अद्ययावत केल्या.",
+      "subtask": "उपकार्य",
+      "subtaskPrompt": "प्रॉम्प्ट: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} साधन, {{status}}",
@@ -2641,7 +2649,9 @@
         "header": "शीर्षक",
         "question": "प्रश्न",
         "options": "पर्याय"
-      }
+      },
+      "fileDiagnostics": "फाइल डायग्नोस्टिक्स",
+      "diagnosticError": "त्रुटी"
     },
     "messageErrorBoundary": {
       "failedToRender": "मजकूर किंवा इतर सामग्री दाखवता आली नाही."
@@ -5067,7 +5077,16 @@
     "topProjects": "आघाडीचे प्रकल्प",
     "topUsers": "आघाडीचे वापरकर्ते",
     "unattributed": "श्रेय न दिलेले",
+    "activeUsers": "सक्रिय वापरकर्ते",
+    "activeBots": "सक्रिय बॉट",
+    "activeBotsCount_one": "+ {{displayCount}} बॉट",
+    "activeBotsCount_other": "+ {{displayCount}} बॉट्स",
     "featureAdoption": {
+      "status": {
+        "used": "वापरले गेले आहे",
+        "notEnabled": "सक्षम नाही",
+        "notUsed": "वापरलेले नाही"
+      },
       "title": "वैशिष्ट्य अवलंबन",
       "subtitle": "संस्थेची कोणती वैशिष्ट्ये कॉन्फिगर केलेली आहेत किंवा वापरली गेली आहेत ते पहा.",
       "adoptedLabel": "वैशिष्ट्ये अवलंबली",
@@ -5095,19 +5114,15 @@
           "description": "संस्थेच्या विकासाच्या कामासाठी क्लाउड एजंट सत्र सुरू करा."
         }
       },
-      "status": {
-        "notEnabled": "सक्षम नाही",
-        "notUsed": "वापरलेले नाही"
-      },
       "actions": {
         "manageIntegrations": "इंटिग्रेशन व्यवस्थापित करा",
         "connectSourceControl": "स्रोत नियंत्रण कनेक्ट करा",
         "reviewSettings": "सेटिंग्ज तपासा",
         "enableCodeReviewer": "कोड रिव्ह्यूअर सक्षम करा",
+        "enableSecurityAgent": "सुरक्षा आढावे सक्षम करा",
         "connectIntegration": "इंटिग्रेशन कनेक्ट करा",
         "startCloudAgent": "क्लाउड एजंटसह सुरू करा",
-        "viewCloudAgent": "क्लाउड एजंट पहा",
-        "enableSecurityAgent": "सुरक्षा आढावे सक्षम करा"
+        "viewCloudAgent": "क्लाउड एजंट पहा"
       }
     }
   },

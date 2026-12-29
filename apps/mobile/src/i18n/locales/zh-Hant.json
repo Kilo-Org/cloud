@@ -369,7 +369,9 @@
       "linkAnother": "連結其他供應商",
       "linkAnotherSubtitle": "開啟 kilo.ai 上的已連結帳戶頁面",
       "emptyTitle": "沒有登入方式",
-      "emptyDescription": "連結供應商後即可用它登入。"
+      "emptyDescription": "連結供應商後即可用它登入。",
+      "manageConnectedApps": "管理已連結的應用程式",
+      "manageConnectedAppsSubtitle": "檢視連結至你帳戶的第三方應用程式"
     },
     "providerKeys": {
       "title": "供應商金鑰",
@@ -1823,7 +1825,11 @@
       "manualOverrides": "手動超控",
       "openSettingsToReview": "打開設定進行查看",
       "profileSelection": "型材選擇",
-      "profileLayerAccessibility": "{{label}}：{{detail}}"
+      "profileLayerAccessibility": "{{label}}：{{detail}}",
+      "eligibilityLimitedTitle": "免費模型可用",
+      "eligibilityLimitedDescription": "你的餘額為 {{balance}}。Cloud Agent 需要至少 {{minimum}} 才能使用所有模型；免費及自備金鑰（BYOK）模型仍可使用。",
+      "limitedAccessModelBlocked": "所選模型需要點數。請選擇免費或 BYOK 模型以開始。",
+      "limitedAccessPinnedModelBlocked": "此代理使用付費模型。請選擇免費或 BYOK 模型，或選擇其他代理以開始。"
     },
     "environment": {
       "loadingEnvironments": "正在載入環境",
@@ -1910,7 +1916,9 @@
     },
     "partRenderer": {
       "updatedFileCount": "已更新 {{displayCount}} 個檔案。",
-      "updatedFileCount_other": "已更新 {{displayCount}} 個檔案。"
+      "updatedFileCount_other": "已更新 {{displayCount}} 個檔案。",
+      "subtask": "子任務",
+      "subtaskPrompt": "提示詞：{{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} 工具，{{status}}",
@@ -2054,7 +2062,9 @@
         "header": "標題",
         "question": "問題",
         "options": "選項"
-      }
+      },
+      "fileDiagnostics": "檔案診斷",
+      "diagnosticError": "錯誤"
     },
     "messageErrorBoundary": {
       "failedToRender": "無法顯示內容。"
@@ -4980,7 +4990,15 @@
     "topProjects": "最常用專案",
     "topUsers": "最常使用者",
     "unattributed": "未歸屬",
+    "activeUsers": "活躍使用者",
+    "activeBots": "活躍機器人",
+    "activeBotsCount_other": "+ {{displayCount}} 個機器人",
     "featureAdoption": {
+      "status": {
+        "used": "已使用過",
+        "notEnabled": "未啟用",
+        "notUsed": "未使用"
+      },
       "title": "功能採用",
       "subtitle": "查看哪些組織功能已設定或曾使用。",
       "adoptedLabel": "已採用功能",
@@ -5008,19 +5026,15 @@
           "description": "為組織開發工作啟動 Cloud Agent 工作階段。"
         }
       },
-      "status": {
-        "notEnabled": "未啟用",
-        "notUsed": "未使用"
-      },
       "actions": {
         "manageIntegrations": "管理整合",
         "connectSourceControl": "連結原始碼控制",
         "reviewSettings": "檢視設定",
         "enableCodeReviewer": "啟用 Code Reviewer",
+        "enableSecurityAgent": "啟用安全性審查",
         "connectIntegration": "連結整合",
         "startCloudAgent": "以 Cloud Agent 開始",
-        "viewCloudAgent": "檢視 Cloud Agent",
-        "enableSecurityAgent": "啟用安全性審查"
+        "viewCloudAgent": "檢視 Cloud Agent"
       }
     }
   },

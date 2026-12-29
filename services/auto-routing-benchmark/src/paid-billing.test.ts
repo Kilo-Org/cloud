@@ -1,3 +1,4 @@
+import { createServer } from 'node:http';
 import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { stsBinding } from './test-support/sts-bundle';
@@ -29,6 +30,14 @@ import {
 import type { PaidBenchmarkPlan } from './paid-benchmark-plan';
 import { hasMeasuringRun } from './profile-readiness';
 import { computeEngineIdentity } from './run';
+import { caseUpstreamHeaders, type CaseInferencePayer } from './case-inference';
+import { app, default as worker } from './index';
+import {
+  currentTraceContext,
+  parseTraceContext,
+  runWithTraceContext,
+  type TraceContextHeaders,
+} from './trace';
 
 const REQUEST_ID = '22222222-2222-4222-8222-222222222222';
 const QUOTE_ID = '33333333-3333-4333-8333-333333333333';
@@ -37,6 +46,17 @@ const AT = '2026-01-01T00:00:00.000Z';
 // Distinct times so a pin can only carry the confirming click, never the completion.
 const ACTIVATED_AT = '2026-01-01T00:05:00.000Z';
 const COMPLETED_AT = '2026-01-01T00:10:00.000Z';
+
+const nativeFetch: typeof fetch = globalThis.fetch;
+
+const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+const SECOND_TRACE_ID = '5bf92f3577b34da6a3ce929d0e0e4736';
+const PARENT_ID = '00f067aa0ba902b7';
+const SECOND_PARENT_ID = '11f067aa0ba902b7';
+const TRACEPARENT = `00-${TRACE_ID}-${PARENT_ID}-01`;
+const TRACESTATE = 'rojo=00f067aa0ba902b7,congo=t61rcWkgMzE';
+const SECOND_TRACEPARENT = `00-${SECOND_TRACE_ID}-${SECOND_PARENT_ID}-01`;
+const SECOND_TRACESTATE = 'rojo=11f067aa0ba902b7';
 
 const PLAN: PaidBenchmarkPlan = {
   version: 1,
@@ -292,6 +312,121 @@ function outboxStatus(id: string): string | undefined {
     .get(id) as { status: string } | undefined;
   return row?.status;
 }
+
+interface CapturedPoolPinsRequest {
+  requestId: string;
+  headers: Headers;
+  method: string;
+  url: string;
+}
+
+async function startPoolPinsServer(
+  options: {
+    onRequest?: (requestId: string) => Promise<void>;
+  } = {}
+): Promise<{
+  baseUrl: string;
+  requests: CapturedPoolPinsRequest[];
+  close: () => Promise<void>;
+}> {
+  const requests: CapturedPoolPinsRequest[] = [];
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', chunk => chunks.push(Buffer.from(chunk)));
+    req.on('end', () => {
+      void (async () => {
+        try {
+          const parsed = CustomRouterPoolPinsRequestSchema.parse(
+            JSON.parse(Buffer.concat(chunks).toString('utf8'))
+          );
+          const headers = new Headers();
+          for (const [name, value] of Object.entries(req.headers)) {
+            if (value === undefined) continue;
+            headers.set(name, Array.isArray(value) ? value.join(', ') : value);
+          }
+          requests.push({
+            requestId: parsed.requestId,
+            headers,
+            method: req.method ?? '',
+            url: req.url ?? '',
+          });
+          await options.onRequest?.(parsed.requestId);
+          res.writeHead(200, { 'content-type': 'application/json', connection: 'close' });
+          res.end(
+            JSON.stringify({
+              routerId: parsed.routerId,
+              poolUnchanged: true,
+              applied: parsed.aliases.map(alias => ({
+                model: alias.model,
+                target: alias.target,
+                pinnedAt: AT,
+              })),
+              skipped: [],
+            })
+          );
+        } catch {
+          res.writeHead(500, { 'content-type': 'application/json', connection: 'close' });
+          res.end(JSON.stringify({ error: 'capture server failed' }));
+        }
+      })();
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const address = server.address();
+  if (address === null || typeof address === 'string')
+    throw new Error('capture server did not bind a TCP port');
+  return {
+    baseUrl: `http://127.0.0.1:${address.port}`,
+    requests,
+    close: async () => {
+      await new Promise<void>((resolve, reject) => {
+        server.close(error => (error ? reject(error) : resolve()));
+        server.closeAllConnections();
+      });
+    },
+  };
+}
+
+function seedDeliverablePinIntent(requestId = REQUEST_ID): void {
+  if (requestId === REQUEST_ID) {
+    seedRequest('completed');
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_request_cases
+          (request_id, engine_identity, model, variant, rep, case_id, status, covered_by_kilo,
+            charged_microdollars, reason, updated_at)
+          VALUES (?, 'engine-test', 'vendor/alpha', '', 0, 'case-a', 'done', 0, 20000, NULL, ?)`
+      )
+      .run(REQUEST_ID, AT);
+  } else {
+    seedExtraCompletedRequest(requestId);
+  }
+  seedReadyProfile('vendor/alpha', 'run-ready');
+  seedOutbox(`pins:${requestId}`, requestId);
+}
+
+function parseInboundHeaders(
+  headers: Record<string, string | undefined>
+): ReturnType<typeof parseTraceContext> {
+  const lookup: TraceContextHeaders = {
+    get: name => headers[name.toLowerCase()] ?? null,
+  };
+  return parseTraceContext(lookup);
+}
+
+const TRACE_CONTEXT_ROUTE = '/__trace-context-test';
+
+app.get(
+  TRACE_CONTEXT_ROUTE,
+  () =>
+    new Response(JSON.stringify(currentTraceContext() ?? null), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+);
 
 /**
  * Polls until `predicate` holds, bounded so a serialized drain fails instead of hanging.
@@ -872,6 +1007,256 @@ describe('paid billing outbox', () => {
       expect(summary.retried).toBe(1);
       expect(seen).toHaveLength(0);
       expect(outboxStatus(`pins:${REQUEST_ID}`)).toBe('pending');
+    });
+  });
+
+  describe('trace context propagation', () => {
+    it.each([
+      {
+        name: 'forwards a valid traceparent and tracestate',
+        inbound: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+        expected: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+      },
+      {
+        name: 'forwards a valid traceparent without tracestate',
+        inbound: { traceparent: TRACEPARENT },
+        expected: { traceparent: TRACEPARENT },
+      },
+      {
+        name: 'drops both headers for a malformed traceparent',
+        inbound: { traceparent: 'not-a-traceparent', tracestate: TRACESTATE },
+        expected: {},
+      },
+      {
+        name: 'drops both headers for an all-zero trace id',
+        inbound: {
+          traceparent: `00-${'0'.repeat(32)}-${PARENT_ID}-01`,
+          tracestate: TRACESTATE,
+        },
+        expected: {},
+      },
+      {
+        name: 'drops both headers for an all-zero parent id',
+        inbound: {
+          traceparent: `00-${TRACE_ID}-${'0'.repeat(16)}-01`,
+          tracestate: TRACESTATE,
+        },
+        expected: {},
+      },
+      {
+        name: 'drops both headers for the invalid version ff',
+        inbound: { traceparent: `ff-${TRACE_ID}-${PARENT_ID}-01`, tracestate: TRACESTATE },
+        expected: {},
+      },
+      {
+        name: 'drops an empty tracestate without losing traceparent',
+        inbound: { traceparent: TRACEPARENT, tracestate: '' },
+        expected: { traceparent: TRACEPARENT },
+      },
+      {
+        name: 'drops an oversized tracestate without losing traceparent',
+        inbound: { traceparent: TRACEPARENT, tracestate: 'a'.repeat(513) },
+        expected: { traceparent: TRACEPARENT },
+      },
+      {
+        name: 'drops a non-ASCII tracestate without losing traceparent',
+        inbound: { traceparent: TRACEPARENT, tracestate: 'café=1' },
+        expected: { traceparent: TRACEPARENT },
+      },
+      {
+        name: 'drops a control-character tracestate without losing traceparent',
+        inbound: { traceparent: TRACEPARENT, tracestate: 'a\u0000b' },
+        expected: { traceparent: TRACEPARENT },
+      },
+      {
+        name: 'drops an orphaned tracestate',
+        inbound: { tracestate: TRACESTATE },
+        expected: {},
+      },
+      {
+        name: 'emits no trace headers for an untraced request',
+        inbound: {},
+        expected: {},
+      },
+    ])('$name on the outbound wire request', async ({ inbound, expected }) => {
+      const server = await startPoolPinsServer();
+      try {
+        seedDeliverablePinIntent();
+        const context = parseInboundHeaders(inbound);
+        await runWithTraceContext(context, () =>
+          drainPaidBillingOutbox(
+            { ...env(), KILO_WEB_API_BASE_URL: server.baseUrl },
+            { limit: 5, fetchImpl: nativeFetch, now: 0 }
+          )
+        );
+        expect(server.requests).toHaveLength(1);
+        const headers = server.requests[0]?.headers;
+        expect(headers?.get('traceparent')).toBe(expected.traceparent ?? null);
+        expect(headers?.get('tracestate')).toBe(expected.tracestate ?? null);
+        expect(headers?.get('content-type')).toBe('application/json');
+      } finally {
+        await server.close();
+      }
+    });
+
+    it('keeps concurrent drains isolated across distinct trace contexts', async () => {
+      const OTHER_REQUEST_ID = '44444444-4444-4444-8444-444444444444';
+      let releaseFirst!: () => void;
+      let releaseSecond!: () => void;
+      const firstGate = new Promise<void>(resolve => {
+        releaseFirst = resolve;
+      });
+      const secondGate = new Promise<void>(resolve => {
+        releaseSecond = resolve;
+      });
+      let markFirst!: () => void;
+      let markSecond!: () => void;
+      const firstStarted = new Promise<void>(resolve => {
+        markFirst = resolve;
+      });
+      const secondStarted = new Promise<void>(resolve => {
+        markSecond = resolve;
+      });
+      const server = await startPoolPinsServer({
+        onRequest: async requestId => {
+          if (requestId === REQUEST_ID) {
+            markFirst();
+            await firstGate;
+          } else if (requestId === OTHER_REQUEST_ID) {
+            markSecond();
+            await secondGate;
+          }
+        },
+      });
+      try {
+        seedDeliverablePinIntent(REQUEST_ID);
+        seedDeliverablePinIntent(OTHER_REQUEST_ID);
+        const baseEnv = { ...env(), KILO_WEB_API_BASE_URL: server.baseUrl };
+        const drainingFirst = runWithTraceContext(
+          parseInboundHeaders({ traceparent: TRACEPARENT, tracestate: TRACESTATE }),
+          () =>
+            drainPaidBillingOutbox(baseEnv, {
+              limit: 10,
+              requestId: REQUEST_ID,
+              fetchImpl: nativeFetch,
+              now: 0,
+            })
+        );
+        await firstStarted;
+        const drainingSecond = runWithTraceContext(
+          parseInboundHeaders({ traceparent: SECOND_TRACEPARENT, tracestate: SECOND_TRACESTATE }),
+          () =>
+            drainPaidBillingOutbox(baseEnv, {
+              limit: 10,
+              requestId: OTHER_REQUEST_ID,
+              fetchImpl: nativeFetch,
+              now: 0,
+            })
+        );
+        await secondStarted;
+        releaseFirst();
+        releaseSecond();
+        const [first, second] = await Promise.all([drainingFirst, drainingSecond]);
+        expect(first).toMatchObject({ delivered: 1, pinned: 1 });
+        expect(second).toMatchObject({ delivered: 1, pinned: 1 });
+        const byRequest = new Map(
+          server.requests.map(request => [request.requestId, request.headers])
+        );
+        expect(byRequest.get(REQUEST_ID)?.get('traceparent')).toBe(TRACEPARENT);
+        expect(byRequest.get(REQUEST_ID)?.get('tracestate')).toBe(TRACESTATE);
+        expect(byRequest.get(OTHER_REQUEST_ID)?.get('traceparent')).toBe(SECOND_TRACEPARENT);
+        expect(byRequest.get(OTHER_REQUEST_ID)?.get('tracestate')).toBe(SECOND_TRACESTATE);
+      } finally {
+        await server.close();
+      }
+    });
+
+    it('populates ambient trace context for inbound app.fetch requests', async () => {
+      const response = await app.fetch(
+        new Request(`https://benchmark.test${TRACE_CONTEXT_ROUTE}`, {
+          headers: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+        }),
+        env() as unknown as Env
+      );
+      expect(await response.json()).toEqual({
+        traceparent: TRACEPARENT,
+        tracestate: TRACESTATE,
+        traceId: TRACE_ID,
+      });
+      const invalid = await app.fetch(
+        new Request(`https://benchmark.test${TRACE_CONTEXT_ROUTE}`, {
+          headers: { traceparent: `00-${'0'.repeat(32)}-${PARENT_ID}-01`, tracestate: TRACESTATE },
+        }),
+        env() as unknown as Env
+      );
+      expect(await invalid.json()).toBeNull();
+    });
+
+    it('populates ambient trace context in the Worker default fetch handler', async () => {
+      const spy = vi
+        .spyOn(app, 'fetch')
+        .mockImplementation(async () => Response.json(currentTraceContext() ?? null));
+      try {
+        const response = await worker.fetch(
+          new Request('https://benchmark.test/any', {
+            headers: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+          }),
+          env() as unknown as Env,
+          {} as ExecutionContext
+        );
+        expect(await response.json()).toEqual({
+          traceparent: TRACEPARENT,
+          tracestate: TRACESTATE,
+          traceId: TRACE_ID,
+        });
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('sanitizes case upstream trace headers without falling back to ambient context', () => {
+      const payer: CaseInferencePayer = {
+        ownerType: 'user',
+        ownerId: 'user-1',
+        modelRequestId: 'model-request-1',
+        assignmentId: 'assignment-1',
+        usageId: 'usage-1',
+        requestId: null,
+        executorUserId: 'user-1',
+        projectId: 'project-1',
+        platformOrganizationId: null,
+        headers: { 'x-benchmark-assignment': 'signed' },
+      };
+      runWithTraceContext(
+        parseInboundHeaders({ traceparent: TRACEPARENT, tracestate: TRACESTATE }),
+        () => {
+          const explicit = caseUpstreamHeaders(
+            new Headers({ traceparent: SECOND_TRACEPARENT, tracestate: SECOND_TRACESTATE }),
+            payer
+          );
+          expect(explicit.traceparent).toBe(SECOND_TRACEPARENT);
+          expect(explicit.tracestate).toBe(SECOND_TRACESTATE);
+
+          const invalid = caseUpstreamHeaders(
+            new Headers({ traceparent: 'malformed', tracestate: SECOND_TRACESTATE }),
+            payer
+          );
+          expect(invalid).not.toHaveProperty('traceparent');
+          expect(invalid).not.toHaveProperty('tracestate');
+
+          const orphaned = caseUpstreamHeaders(
+            new Headers({ tracestate: SECOND_TRACESTATE }),
+            payer
+          );
+          expect(orphaned).not.toHaveProperty('traceparent');
+          expect(orphaned).not.toHaveProperty('tracestate');
+
+          const ambient = caseUpstreamHeaders(new Headers({ 'x-other': 'kept' }), payer);
+          expect(ambient.traceparent).toBe(TRACEPARENT);
+          expect(ambient.tracestate).toBe(TRACESTATE);
+          expect(ambient['x-other']).toBe('kept');
+        }
+      );
     });
   });
 });

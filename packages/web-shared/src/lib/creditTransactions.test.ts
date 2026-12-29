@@ -1,4 +1,6 @@
 import { describe, test, expect } from '@jest/globals';
+import { sql, type SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 
@@ -205,6 +207,41 @@ describe('Credit Transactions', () => {
   });
 
   describe('summarizeUserPayments', () => {
+    test('uses literal paid-positive predicates eligible for the partial summary index', async () => {
+      const conditions: SQL[] = [];
+      const query = {
+        from() {
+          return query;
+        },
+        where(condition: SQL) {
+          conditions.push(condition);
+          return query;
+        },
+        getSQL() {
+          return sql`select 1`;
+        },
+        then<TResult1, TResult2>(
+          onFulfilled?: (value: unknown) => TResult1 | PromiseLike<TResult1>,
+          onRejected?: (reason: unknown) => TResult2 | PromiseLike<TResult2>
+        ) {
+          return Promise.resolve([{ payments_count: 0, payments_total_microdollars: 0 }]).then(
+            onFulfilled,
+            onRejected
+          );
+        },
+      };
+      const fromDb = { select: () => query } as unknown as typeof db;
+
+      await summarizeUserPayments('user-1', fromDb);
+
+      const where = new PgDialect().sqlToQuery(conditions[conditions.length - 1]!);
+      expect(where.sql).toContain('"credit_transactions"."is_free" = false');
+      expect(where.sql).toContain('"credit_transactions"."amount_microdollars" > 0');
+      expect(where.sql).toContain('"credit_transactions"."organization_id" is null');
+      expect(where.params).not.toContain(false);
+      expect(where.params).not.toContain(0);
+    });
+
     test('should ignore Kilo Pass credit transactions', async () => {
       const user = await insertTestUser();
 

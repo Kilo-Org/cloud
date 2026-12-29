@@ -372,7 +372,9 @@
       "linkAnother": "Vincular outro provedor",
       "linkAnotherSubtitle": "Abre a página de contas conectadas em kilo.ai",
       "emptyTitle": "Nenhum método de login",
-      "emptyDescription": "Vincule um provedor para entrar com ele."
+      "emptyDescription": "Vincule um provedor para entrar com ele.",
+      "manageConnectedApps": "Gerenciar aplicativos conectados",
+      "manageConnectedAppsSubtitle": "Revise os aplicativos de terceiros conectados à sua conta"
     },
     "providerKeys": {
       "title": "Chaves de provedor",
@@ -1856,7 +1858,11 @@
       "manualOverrides": "Substituições manuais",
       "openSettingsToReview": "Abra Configurações para revisar",
       "profileSelection": "Seleção de perfil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Modelos gratuitos disponíveis",
+      "eligibilityLimitedDescription": "Seu saldo é {{balance}}. O Cloud Agent precisa de um mínimo de {{minimum}} para usar todos os modelos; modelos gratuitos e BYOK continuam disponíveis.",
+      "limitedAccessModelBlocked": "O modelo selecionado precisa de créditos. Escolha um modelo gratuito ou BYOK para começar.",
+      "limitedAccessPinnedModelBlocked": "Este agente usa um modelo pago. Escolha um modelo gratuito ou BYOK, ou outro agente para começar."
     },
     "environment": {
       "loadingEnvironments": "Carregando ambientes",
@@ -1946,7 +1952,9 @@
       "updatedFileCount": "{{displayCount}} arquivos foram atualizados.",
       "updatedFileCount_other": "{{displayCount}} arquivos foram atualizados.",
       "updatedFileCount_zero": "{{displayCount}} arquivos foram atualizados.",
-      "updatedFileCount_many": "{{displayCount}} arquivos foram atualizados."
+      "updatedFileCount_many": "{{displayCount}} arquivos foram atualizados.",
+      "subtask": "Subtarefa",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Ferramenta {{label}}, {{status}}",
@@ -2099,7 +2107,9 @@
         "header": "Cabeçalho",
         "question": "Pergunta",
         "options": "Opções"
-      }
+      },
+      "fileDiagnostics": "Diagnósticos do arquivo",
+      "diagnosticError": "Erro"
     },
     "messageErrorBoundary": {
       "failedToRender": "Não foi possível exibir o conteúdo."
@@ -5255,7 +5265,18 @@
     "topProjects": "Principais projetos",
     "topUsers": "Principais usuários",
     "unattributed": "Não atribuído",
+    "activeUsers": "Usuários ativos",
+    "activeBots": "Robôs ativos",
+    "activeBotsCount_one": "+ {{displayCount}} robô",
+    "activeBotsCount_many": "+ {{displayCount}} robôs",
+    "activeBotsCount_other": "+ {{displayCount}} robôs",
+    "activeBotsCount_zero": "+ {{displayCount}} robôs",
     "featureAdoption": {
+      "status": {
+        "used": "Já foi usado",
+        "notEnabled": "Não ativado",
+        "notUsed": "Não usado"
+      },
       "title": "Adoção de recursos",
       "subtitle": "Veja quais recursos da organização estão configurados ou foram usados.",
       "adoptedLabel": "recursos adotados",
@@ -5283,19 +5304,15 @@
           "description": "Inicie uma sessão do Cloud Agent para o trabalho de desenvolvimento da organização."
         }
       },
-      "status": {
-        "notEnabled": "Não ativado",
-        "notUsed": "Não usado"
-      },
       "actions": {
         "manageIntegrations": "Gerenciar integrações",
         "connectSourceControl": "Conectar controle de código-fonte",
         "reviewSettings": "Revisar configurações",
         "enableCodeReviewer": "Ativar Code Reviewer",
+        "enableSecurityAgent": "Ativar revisões de segurança",
         "connectIntegration": "Conectar uma integração",
         "startCloudAgent": "Começar com o Cloud Agent",
-        "viewCloudAgent": "Ver Cloud Agent",
-        "enableSecurityAgent": "Ativar revisões de segurança"
+        "viewCloudAgent": "Ver Cloud Agent"
       }
     }
   },

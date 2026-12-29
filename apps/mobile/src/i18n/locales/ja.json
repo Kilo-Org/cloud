@@ -369,7 +369,9 @@
       "linkAnother": "別のプロバイダーを連携",
       "linkAnotherSubtitle": "kilo.aiの連携済みアカウントページを開きます",
       "emptyTitle": "サインイン方法がありません",
-      "emptyDescription": "プロバイダーを連携すると、そのプロバイダーでサインインできます。"
+      "emptyDescription": "プロバイダーを連携すると、そのプロバイダーでサインインできます。",
+      "manageConnectedApps": "連携済みのアプリを管理",
+      "manageConnectedAppsSubtitle": "アカウントに連携されたサードパーティアプリを確認"
     },
     "providerKeys": {
       "title": "プロバイダーキー",
@@ -1822,7 +1824,11 @@
       "manualOverrides": "手動オーバーライド",
       "openSettingsToReview": "設定を開いて確認してください",
       "profileSelection": "プロフィールの選択",
-      "profileLayerAccessibility": "{{label}}：{{detail}}"
+      "profileLayerAccessibility": "{{label}}：{{detail}}",
+      "eligibilityLimitedTitle": "無料モデルが利用可能",
+      "eligibilityLimitedDescription": "残高は{{balance}}です。Cloud Agentで全モデルを利用するには最低{{minimum}}が必要です。無料モデルとBYOKモデルは引き続き利用できます。",
+      "limitedAccessModelBlocked": "選択したモデルにはクレジットが必要です。開始するには、無料モデルまたはBYOKモデルを選択してください。",
+      "limitedAccessPinnedModelBlocked": "このエージェントは有料モデルを使用しています。開始するには、無料モデルもしくはBYOKモデル、または別のエージェントを選択してください。"
     },
     "environment": {
       "loadingEnvironments": "環境を読み込み中",
@@ -1909,7 +1915,9 @@
     },
     "partRenderer": {
       "updatedFileCount": "{{displayCount}}件のファイルを更新しました。",
-      "updatedFileCount_other": "{{displayCount}}件のファイルを更新しました。"
+      "updatedFileCount_other": "{{displayCount}}件のファイルを更新しました。",
+      "subtask": "サブタスク",
+      "subtaskPrompt": "プロンプト: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}}、ツール、{{status}}",
@@ -2053,7 +2061,9 @@
         "header": "見出し",
         "question": "質問",
         "options": "選択肢"
-      }
+      },
+      "fileDiagnostics": "ファイル診断",
+      "diagnosticError": "エラー"
     },
     "messageErrorBoundary": {
       "failedToRender": "コンテンツを表示できませんでした。"
@@ -4980,7 +4990,15 @@
     "topProjects": "上位のプロジェクト",
     "topUsers": "上位のユーザー",
     "unattributed": "未帰属",
+    "activeUsers": "アクティブユーザー",
+    "activeBots": "アクティブボット",
+    "activeBotsCount_other": "+ {{displayCount}}ボット",
     "featureAdoption": {
+      "status": {
+        "used": "使用済み",
+        "notEnabled": "有効になっていません",
+        "notUsed": "未使用"
+      },
       "title": "機能の導入状況",
       "subtitle": "どの組織機能が設定されているか、または使用されているかを確認します。",
       "adoptedLabel": "機能が導入済み",
@@ -5008,19 +5026,15 @@
           "description": "組織の開発作業のためにクラウドエージェントのセッションを開始します。"
         }
       },
-      "status": {
-        "notEnabled": "有効になっていません",
-        "notUsed": "未使用"
-      },
       "actions": {
         "manageIntegrations": "インテグレーションを管理",
         "connectSourceControl": "ソース管理を接続",
         "reviewSettings": "設定を確認",
         "enableCodeReviewer": "コードレビュアーを有効にする",
+        "enableSecurityAgent": "セキュリティレビューを有効にする",
         "connectIntegration": "インテグレーションを接続",
         "startCloudAgent": "クラウドエージェントで開始",
-        "viewCloudAgent": "クラウドエージェントを表示",
-        "enableSecurityAgent": "セキュリティレビューを有効にする"
+        "viewCloudAgent": "クラウドエージェントを表示"
       }
     }
   },

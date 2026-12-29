@@ -89,6 +89,24 @@ export function buildClaimRefreshLeaseQuery(
     .returning({ attemptId: oauth_refresh_exchange_leases.attempt_id });
 }
 
+/**
+ * SQL predicate that is true while another attempt holds a live lease for the
+ * credential. Uses the same database wall clock and the strict inverse of the
+ * claim takeover predicate (`expires_at <= clock_timestamp()`), so a precheck
+ * never treats an expirable lease as live.
+ */
+export function liveRefreshLeaseExists(scope: RefreshLeaseScope) {
+  const ownerColumn =
+    scope.kind === 'platform-oauth-credential'
+      ? oauth_refresh_exchange_leases.platform_oauth_credential_id
+      : oauth_refresh_exchange_leases.user_github_app_token_id;
+  return sql<boolean>`exists (
+    select 1 from "oauth_refresh_exchange_leases"
+    where ${eq(ownerColumn, scope.credentialId)}
+      and ${oauth_refresh_exchange_leases.expires_at} > clock_timestamp()
+  )`;
+}
+
 export async function claimRefreshLease(
   tx: RefreshLeaseTransaction,
   input: RefreshLeaseClaimInput

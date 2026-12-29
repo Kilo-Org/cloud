@@ -370,7 +370,9 @@
       "linkAnother": "Կապել այլ մատակարար",
       "linkAnotherSubtitle": "Բացում է kilo.ai կայքի կապված հաշիվների էջը",
       "emptyTitle": "Մուտքի եղանակներ չկան",
-      "emptyDescription": "Կապեք մատակարար՝ դրանով մուտք գործելու համար։"
+      "emptyDescription": "Կապեք մատակարար՝ դրանով մուտք գործելու համար։",
+      "manageConnectedApps": "Կառավարել կապված հավելվածները",
+      "manageConnectedAppsSubtitle": "Դիտեք ձեր հաշվին կապված երրորդ կողմի հավելվածները"
     },
     "providerKeys": {
       "title": "Մատակարարի բանալիներ",
@@ -2406,7 +2408,11 @@
       "manualOverrides": "Ձեռքով վերասահմանումներ",
       "openSettingsToReview": "Բացեք Կարգավորումները՝ վերանայելու համար",
       "profileSelection": "Պրոֆիլի ընտրություն",
-      "profileLayerAccessibility": "{{label}}՝ {{detail}}"
+      "profileLayerAccessibility": "{{label}}՝ {{detail}}",
+      "eligibilityLimitedTitle": "Անվճար մոդելները հասանելի են",
+      "eligibilityLimitedDescription": "Ձեր մնացորդը {{balance}} է։ Բոլոր մոդելներն օգտագործելու համար Cloud Agent-ին անհրաժեշտ է նվազագույնը {{minimum}}; անվճար և BYOK մոդելները մնում են հասանելի։",
+      "limitedAccessModelBlocked": "Ընտրված մոդելը կրեդիտներ է պահանջում։ Սկսելու համար ընտրեք անվճար կամ BYOK մոդել։",
+      "limitedAccessPinnedModelBlocked": "Այս գործակալն օգտագործում է վճարովի մոդել։ Սկսելու համար ընտրեք անվճար կամ BYOK մոդել կամ այլ գործակալ։"
     },
     "environment": {
       "loadingEnvironments": "Միջավայրերի բեռնում",
@@ -2494,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Թարմացվել է {{displayCount}} ֆայլ։",
       "updatedFileCount": "Թարմացվել է {{displayCount}} ֆայլ։",
-      "updatedFileCount_other": "Թարմացվել է {{displayCount}} ֆայլ։"
+      "updatedFileCount_other": "Թարմացվել է {{displayCount}} ֆայլ։",
+      "subtask": "Ենթաառաջադրանք",
+      "subtaskPrompt": "Հուշում՝ {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} գործիք, {{status}}",
@@ -2641,7 +2649,9 @@
         "header": "Վերնագիր",
         "question": "Հարց",
         "options": "Ընտրանքներ"
-      }
+      },
+      "fileDiagnostics": "Ֆայլի ախտորոշում",
+      "diagnosticError": "Սխալ"
     },
     "messageErrorBoundary": {
       "failedToRender": "Չհաջողվեց ցուցադրել բովանդակությունը։"
@@ -5067,7 +5077,16 @@
     "topProjects": "Առաջատար նախագծեր",
     "topUsers": "Առաջատար օգտատերեր",
     "unattributed": "Չվերագրված",
+    "activeUsers": "Ակտիվ օգտվողներ",
+    "activeBots": "Ակտիվ բոտեր",
+    "activeBotsCount_one": "+ {{displayCount}} բոտ",
+    "activeBotsCount_other": "+ {{displayCount}} բոտ",
     "featureAdoption": {
+      "status": {
+        "used": "Օգտագործվել է",
+        "notEnabled": "Միացված չէ",
+        "notUsed": "Չի օգտագործվել"
+      },
       "title": "Գործառույթների ընդունում",
       "subtitle": "Տեսեք, թե կազմակերպության որ գործառույթներն են կարգավորված կամ օգտագործվել։",
       "adoptedLabel": "ընդունված գործառույթներ",
@@ -5095,19 +5114,15 @@
           "description": "Կազմակերպության մշակման աշխատանքի համար սկսեք Cloud Agent սեսիա։"
         }
       },
-      "status": {
-        "notEnabled": "Միացված չէ",
-        "notUsed": "Չի օգտագործվել"
-      },
       "actions": {
         "manageIntegrations": "Կառավարել ինտեգրումները",
         "connectSourceControl": "Միացնել կոդի կառավարումը",
         "reviewSettings": "Վերանայել կարգավորումները",
         "enableCodeReviewer": "Միացնել կոդի վերանայողը",
+        "enableSecurityAgent": "Միացնել անվտանգության վերանայումները",
         "connectIntegration": "Միացնել ինտեգրում",
         "startCloudAgent": "Սկսել Cloud Agent-ով",
-        "viewCloudAgent": "Դիտել Cloud Agent-ը",
-        "enableSecurityAgent": "Միացնել անվտանգության վերանայումները"
+        "viewCloudAgent": "Դիտել Cloud Agent-ը"
       }
     }
   },

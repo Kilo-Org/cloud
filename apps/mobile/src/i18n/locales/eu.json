@@ -370,7 +370,9 @@
       "linkAnother": "Estekatu beste hornitzaile bat",
       "linkAnotherSubtitle": "kilo.ai-ko konektatutako kontuen orria irekitzen du",
       "emptyTitle": "Ez dago saioa hasteko metodorik",
-      "emptyDescription": "Estekatu hornitzaile bat harekin saioa hasteko."
+      "emptyDescription": "Estekatu hornitzaile bat harekin saioa hasteko.",
+      "manageConnectedApps": "Kudeatu konektatutako aplikazioak",
+      "manageConnectedAppsSubtitle": "Berrikusi zure kontura konektatutako hirugarrenen aplikazioak"
     },
     "providerKeys": {
       "title": "Hornitzaileen gakoak",
@@ -2406,7 +2408,11 @@
       "manualOverrides": "Eskuzko baliogabetzeak",
       "openSettingsToReview": "Ireki Ezarpenak berrikusteko",
       "profileSelection": "Profila hautatzea",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Doako modeloak erabilgarri",
+      "eligibilityLimitedDescription": "Zure saldoa {{balance}} da. Cloud Agent-ek gutxienez {{minimum}} behar du modelo guztiak erabiltzeko; doako modeloak eta BYOK modeloak erabilgarri izaten jarraitzen dute.",
+      "limitedAccessModelBlocked": "Aukeratutako modeloak kredituak behar ditu. Hasteko, aukeratu doako modelo bat edo BYOK modelo bat.",
+      "limitedAccessPinnedModelBlocked": "Agente honek ordainpeko modelo bat erabiltzen du. Hasteko, aukeratu doako modelo bat, BYOK modelo bat edo beste agente bat."
     },
     "environment": {
       "loadingEnvironments": "Inguruneak kargatzen",
@@ -2494,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fitxategi eguneratu da.",
       "updatedFileCount": "{{displayCount}} fitxategi eguneratu dira.",
-      "updatedFileCount_other": "{{displayCount}} fitxategi eguneratu dira."
+      "updatedFileCount_other": "{{displayCount}} fitxategi eguneratu dira.",
+      "subtask": "Azpizeregina",
+      "subtaskPrompt": "Gonbita: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} tresna, {{status}}",
@@ -2641,7 +2649,9 @@
         "header": "Izenburua",
         "question": "Galdera",
         "options": "Aukerak"
-      }
+      },
+      "fileDiagnostics": "Fitxategi-diagnostikoak",
+      "diagnosticError": "Errorea"
     },
     "messageErrorBoundary": {
       "failedToRender": "Ezin izan da edukia bistaratu."
@@ -5067,7 +5077,16 @@
     "topProjects": "Proiektu erabilienak",
     "topUsers": "Erabiltzaile nagusiak",
     "unattributed": "Esleitu gabea",
+    "activeUsers": "Erabiltzaile aktiboak",
+    "activeBots": "Bot aktiboak",
+    "activeBotsCount_one": "+ {{displayCount}} bot bat",
+    "activeBotsCount_other": "+ {{displayCount}} botak",
     "featureAdoption": {
+      "status": {
+        "used": "Erabili da",
+        "notEnabled": "Ez dago gaituta",
+        "notUsed": "Erabili gabe"
+      },
       "title": "Funtzioen adopzioa",
       "subtitle": "Ikusi zein erakunde-funtzio konfiguratu diren edo erabili diren.",
       "adoptedLabel": "funtzio adoptatuak",
@@ -5095,19 +5114,15 @@
           "description": "Hasi Cloud Agent saio bat erakundearen garapen-lanetarako."
         }
       },
-      "status": {
-        "notEnabled": "Ez dago gaituta",
-        "notUsed": "Erabili gabe"
-      },
       "actions": {
         "manageIntegrations": "Kudeatu integrazioak",
         "connectSourceControl": "Konektatu iturburu-kontrola",
         "reviewSettings": "Berrikusi ezarpenak",
         "enableCodeReviewer": "Gaitu Kode-berrikuslea",
+        "enableSecurityAgent": "Gaitu segurtasun-berrikuspenak",
         "connectIntegration": "Konektatu integrazio bat",
         "startCloudAgent": "Hasi Cloud Agent-ekin",
-        "viewCloudAgent": "Ikusi Cloud Agent",
-        "enableSecurityAgent": "Gaitu segurtasun-berrikuspenak"
+        "viewCloudAgent": "Ikusi Cloud Agent"
       }
     }
   },

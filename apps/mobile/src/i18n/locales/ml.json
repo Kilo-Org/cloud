@@ -370,7 +370,9 @@
       "linkAnother": "മറ്റൊരു പ്രൊവൈഡർ ലിങ്ക് ചെയ്യുക",
       "linkAnotherSubtitle": "kilo.ai-ൽ കണക്റ്റ് ചെയ്ത അക്കൗണ്ടുകളുടെ പേജ് തുറക്കുന്നു",
       "emptyTitle": "സൈൻ ഇൻ രീതികളൊന്നുമില്ല",
-      "emptyDescription": "ഒരു പ്രൊവൈഡർ ഉപയോഗിച്ച് സൈൻ ഇൻ ചെയ്യാൻ അത് ലിങ്ക് ചെയ്യുക."
+      "emptyDescription": "ഒരു പ്രൊവൈഡർ ഉപയോഗിച്ച് സൈൻ ഇൻ ചെയ്യാൻ അത് ലിങ്ക് ചെയ്യുക.",
+      "manageConnectedApps": "കണക്റ്റ് ചെയ്ത ആപ്പുകൾ കൈകാര്യം ചെയ്യുക",
+      "manageConnectedAppsSubtitle": "നിങ്ങളുടെ അക്കൗണ്ടുമായി കണക്റ്റ് ചെയ്തിരിക്കുന്ന തേർഡ്-പാർട്ടി ആപ്പുകൾ അവലോകനം ചെയ്യുക"
     },
     "providerKeys": {
       "title": "പ്രൊവൈഡർ കീകൾ",
@@ -2406,7 +2408,11 @@
       "manualOverrides": "മാനുവൽ ഓവർറൈഡുകൾ",
       "openSettingsToReview": "അവലോകനം ചെയ്യാൻ ക്രമീകരണം തുറക്കുക",
       "profileSelection": "പ്രൊഫൈൽ തിരഞ്ഞെടുക്കൽ",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "സൗജന്യ മോഡലുകൾ ലഭ്യമാണ്",
+      "eligibilityLimitedDescription": "നിങ്ങളുടെ ബാലൻസ് {{balance}} ആണ്. എല്ലാ മോഡലുകളും ഉപയോഗിക്കാൻ Cloud Agent-ന് കുറഞ്ഞത് {{minimum}} ആവശ്യമാണ്; സൗജന്യവും സ്വന്തം കീ ഉപയോഗിക്കുന്നതുമായ മോഡലുകൾ ലഭ്യമായി തുടരും.",
+      "limitedAccessModelBlocked": "തിരഞ്ഞെടുത്ത മോഡലിന് ക്രെഡിറ്റുകൾ ആവശ്യമാണ്. ആരംഭിക്കാൻ സൗജന്യമോ BYOK മോഡലോ തിരഞ്ഞെടുക്കുക.",
+      "limitedAccessPinnedModelBlocked": "ഈ ഏജന്റ് ഒരു പണമടച്ചുള്ള മോഡൽ ഉപയോഗിക്കുന്നു. ആരംഭിക്കാൻ സൗജന്യമോ BYOK മോഡലോ അല്ലെങ്കിൽ മറ്റൊരു ഏജന്റിനെയോ തിരഞ്ഞെടുക്കുക."
     },
     "environment": {
       "loadingEnvironments": "പ്രവർത്തനാന്തരീക്ഷങ്ങൾ ലോഡ് ചെയ്യുന്നു",
@@ -2494,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ഫയൽ അപ്ഡേറ്റ് ചെയ്തു.",
       "updatedFileCount": "{{displayCount}} ഫയലുകൾ പുതുക്കി.",
-      "updatedFileCount_other": "{{displayCount}} ഫയലുകൾ പുതുക്കി."
+      "updatedFileCount_other": "{{displayCount}} ഫയലുകൾ പുതുക്കി.",
+      "subtask": "ഉപചുമതല",
+      "subtaskPrompt": "പ്രോംപ്റ്റ്: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} ടൂൾ, {{status}}",
@@ -2641,7 +2649,9 @@
         "header": "തലക്കെട്ട്",
         "question": "ചോദ്യം",
         "options": "ഓപ്ഷനുകൾ"
-      }
+      },
+      "fileDiagnostics": "ഫയൽ ഡയഗ്നോസ്റ്റിക്സ്",
+      "diagnosticError": "പിശക്"
     },
     "messageErrorBoundary": {
       "failedToRender": "ഉള്ളടക്കം പ്രദർശിപ്പിക്കാൻ കഴിഞ്ഞില്ല."
@@ -5067,7 +5077,16 @@
     "topProjects": "മുൻനിര പ്രോജക്റ്റുകൾ",
     "topUsers": "മുൻനിര ഉപയോക്താക്കൾ",
     "unattributed": "ആരോപിക്കപ്പെടാത്തത്",
+    "activeUsers": "സജീവ ഉപയോക്താക്കൾ",
+    "activeBots": "സജീവ ബോട്ടുകൾ",
+    "activeBotsCount_one": "+ {{displayCount}} ബോട്ട്",
+    "activeBotsCount_other": "+ {{displayCount}} ബോട്ടുകൾ",
     "featureAdoption": {
+      "status": {
+        "used": "ഉപയോഗിച്ചിട്ടുണ്ട്",
+        "notEnabled": "പ്രവർത്തനക്ഷമമാക്കിയിട്ടില്ല",
+        "notUsed": "ഉപയോഗിച്ചിട്ടില്ല"
+      },
       "title": "ഫീച്ചർ സ്വീകരണം",
       "subtitle": "ഓർഗനൈസേഷൻ ഫീച്ചറുകളിൽ ഏതൊക്കെ കോൺഫിഗർ ചെയ്തിട്ടുണ്ട് അല്ലെങ്കിൽ ഉപയോഗിച്ചിട്ടുണ്ട് എന്ന് കാണുക.",
       "adoptedLabel": "സ്വീകരിച്ച ഫീച്ചറുകൾ",
@@ -5095,19 +5114,15 @@
           "description": "ഓർഗനൈസേഷൻ ഡെവലപ്മെന്റ് ജോലിക്കായി ഒരു ക്ലൗഡ് ഏജന്റ് സെഷൻ ആരംഭിക്കുക."
         }
       },
-      "status": {
-        "notEnabled": "പ്രവർത്തനക്ഷമമാക്കിയിട്ടില്ല",
-        "notUsed": "ഉപയോഗിച്ചിട്ടില്ല"
-      },
       "actions": {
         "manageIntegrations": "ഇന്റഗ്രേഷനുകൾ നിയന്ത്രിക്കുക",
         "connectSourceControl": "സോഴ്സ് കൺട്രോൾ ബന്ധിപ്പിക്കുക",
         "reviewSettings": "ക്രമീകരണങ്ങൾ അവലോകനം ചെയ്യുക",
         "enableCodeReviewer": "കോഡ് റിവ്യൂവർ പ്രവർത്തനക്ഷമമാക്കുക",
+        "enableSecurityAgent": "സുരക്ഷാ അവലോകനങ്ങൾ പ്രവർത്തനക്ഷമമാക്കുക",
         "connectIntegration": "ഒരു ഇന്റഗ്രേഷൻ ബന്ധിപ്പിക്കുക",
         "startCloudAgent": "ക്ലൗഡ് ഏജന്റ് ഉപയോഗിച്ച് ആരംഭിക്കുക",
-        "viewCloudAgent": "ക്ലൗഡ് ഏജന്റ് കാണുക",
-        "enableSecurityAgent": "സുരക്ഷാ അവലോകനങ്ങൾ പ്രവർത്തനക്ഷമമാക്കുക"
+        "viewCloudAgent": "ക്ലൗഡ് ഏജന്റ് കാണുക"
       }
     }
   },

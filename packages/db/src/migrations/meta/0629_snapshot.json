@@ -740,6 +740,22 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "agent_briefing_snapshots_generation_id": {
+          "name": "agent_briefing_snapshots_generation_id",
+          "columns": [
+            {
+              "expression": "generation_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"agent_briefing_snapshots\".\"generation_id\" is not null",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -8753,34 +8769,6 @@
           ],
           "isUnique": false,
           "where": "\"cloud_agent_code_reviews\".\"owned_by_user_id\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_cloud_agent_code_reviews_org_platform_status": {
-          "name": "idx_cloud_agent_code_reviews_org_platform_status",
-          "columns": [
-            {
-              "expression": "owned_by_organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "platform",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "status",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"cloud_agent_code_reviews\".\"owned_by_organization_id\" IS NOT NULL",
           "concurrently": true,
           "method": "btree",
           "with": {}

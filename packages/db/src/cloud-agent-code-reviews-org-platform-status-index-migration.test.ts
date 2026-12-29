@@ -12,7 +12,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as schema from './schema';
 
-const MIGRATION_TAG = '0629_cloud_agent_code_reviews_org_platform_status_index';
+const MIGRATION_TAG = '0630_cloud_agent_code_reviews_org_platform_status_index';
 const MIGRATION_FILE = `${MIGRATION_TAG}.sql`;
 const INDEX_NAME = 'idx_cloud_agent_code_reviews_org_platform_status';
 const ORG_WHERE = '"cloud_agent_code_reviews"."owned_by_organization_id" IS NOT NULL';
@@ -136,13 +136,13 @@ describe('cloud_agent_code_reviews org/platform/status index', () => {
   it('links the generated snapshot and journal entry to the prevId chain', () => {
     const journal = readJournal();
     const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
-    expect(entry?.idx).toBe(629);
+    expect(entry?.idx).toBe(630);
     for (const prior of journal.entries.slice(0, entry?.idx ?? 0)) {
       expect(entry?.when).toBeGreaterThan(prior.when);
     }
 
-    const previousSnapshot = readSnapshot(628);
-    const snapshot = readSnapshot(629);
+    const previousSnapshot = readSnapshot(629);
+    const snapshot = readSnapshot(630);
     expect(snapshot.prevId).toBe(previousSnapshot.id);
 
     const indexes = snapshot.tables['public.cloud_agent_code_reviews']?.indexes;

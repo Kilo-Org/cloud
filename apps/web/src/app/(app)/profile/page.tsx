@@ -82,6 +82,7 @@ async function prefetchProfileQueries(
       ),
       queryClient.fetchQuery(trpc.user.getCreditSummary.queryOptions({})),
       queryClient.fetchQuery(trpc.user.getPaidCreditPolicy.queryOptions()),
+      queryClient.fetchQuery(trpc.user.getAutoTopUpPaymentMethod.queryOptions()),
     ]);
     for (const result of results) {
       if (result.status === 'rejected') reportProfilePrefetchError(result.reason);

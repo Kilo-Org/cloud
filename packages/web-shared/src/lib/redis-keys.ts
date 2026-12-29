@@ -167,19 +167,6 @@ export const githubUserSigningKeyGenerationLockRedisKey = (userId: string) =>
 export const autoRoutingCustomRouterBenchmarkLockRedisKey = (routerId: string) =>
   redisKey(`auto-routing:custom-router-benchmark-lock:v1:${routerId}`);
 
-/** Watermark-keyed weekly provider-race aggregates; see `leaderboard-provider-race.ts`. */
-export const LEADERBOARD_PROVIDER_RACE_WEEKS_REDIS_KEY = redisKey(
-  'leaderboard:provider-race:weeks:v1'
-);
-
-/** The single shared 30-day leaderboard window aggregate; see `leaderboard-window-usage.ts`. */
-export const LEADERBOARD_WINDOW_USAGE_REDIS_KEY = redisKey('leaderboard:window-usage:v1');
-
-/** Invalidation epoch guarding writes to the shared leaderboard window cache. */
-export const LEADERBOARD_WINDOW_USAGE_GENERATION_REDIS_KEY = redisKey(
-  'leaderboard:window-usage:generation:v1'
-);
-
 /**
  * Single-use consumption of a `turnstile_jwt` guid in one scope (`discovery` or `auth`);
  * an `auth` consumption also marks `discovery` spent. See `verify-turnstile-jwt.ts`.

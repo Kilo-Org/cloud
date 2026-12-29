@@ -1,6 +1,5 @@
 import { sql } from 'drizzle-orm';
 
-import { invalidateLeaderboardWindowUsageCache } from '@/lib/leaderboard-window-usage';
 import {
   USAGE_HOURLY_START,
   USAGE_HOURS_PER_DAY,
@@ -145,10 +144,6 @@ export async function buildUsageDailyDays({
       // Already logged with the day.
       failed.push(day);
     }
-  }
-
-  if (built.length > 0) {
-    await invalidateLeaderboardWindowUsageCache();
   }
 
   return {

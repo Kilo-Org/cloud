@@ -10,13 +10,18 @@ import type { Organization } from '@kilocode/db/schema';
 import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
 import { TRPCError } from '@trpc/server';
 import * as Sentry from '@sentry/nextjs';
-import type { JSX } from 'react';
+import { Suspense, type JSX } from 'react';
 import {
   ORGANIZATION_TRIAL_STATUS_SSR_TIMEOUT_MS,
   organizationTrialStatusQueryKey,
   resolveOrganizationTrialStatus,
 } from '@/lib/organizations/organization-trial-status';
+import { startTrialStatusPrefetch } from '@/lib/organizations/organization-trial-prefetch';
 import { OrganizationTrialWrapper } from './OrganizationTrialWrapper';
+import {
+  OrganizationTrialStatusHydratedSignal,
+  OrganizationTrialStatusHydrationProvider,
+} from './organization-trial-status-hydration';
 import { SupportAccessBanner } from './SupportAccessBanner';
 import { renderOrgAuthFailure } from './render-org-auth-failure';
 
@@ -24,6 +29,21 @@ function isExpectedTrialStatusPrefetchError(error: unknown): boolean {
   return (
     error instanceof TRPCError &&
     (error.code === 'FORBIDDEN' || error.code === 'NOT_FOUND' || error.code === 'UNAUTHORIZED')
+  );
+}
+
+async function OrganizationTrialStatusHydration({
+  queryClient,
+  ready,
+}: {
+  queryClient: QueryClient;
+  ready: Promise<void>;
+}) {
+  await ready;
+  return (
+    <HydrationBoundary state={dehydrate(queryClient)}>
+      <OrganizationTrialStatusHydratedSignal />
+    </HydrationBoundary>
   );
 }
 
@@ -94,43 +114,31 @@ export async function OrganizationByPageLayout({
     // Never retry a failing prefetch on the server; the client-side query retries after hydration.
     defaultOptions: { queries: { retry: false } },
   });
-  const trialStatusAbort = new AbortController();
-  const prefetch = (async () => {
-    try {
-      const trialStatus = await resolveOrganizationTrialStatus({
-        organization,
-        organizationId,
-        access,
-        requestAuth: auth,
-        signal: trialStatusAbort.signal,
-      });
-      if (trialStatusAbort.signal.aborted) return;
-      queryClient.setQueryData(organizationTrialStatusQueryKey(organization.id), trialStatus);
-      if (organizationId !== organization.id) {
-        queryClient.setQueryData(organizationTrialStatusQueryKey(organizationId), trialStatus);
+  const prefetch = startTrialStatusPrefetch({
+    timeoutMs: ORGANIZATION_TRIAL_STATUS_SSR_TIMEOUT_MS,
+    run: async signal => {
+      try {
+        const trialStatus = await resolveOrganizationTrialStatus({
+          organization,
+          organizationId,
+          access,
+          requestAuth: auth,
+          signal,
+        });
+        if (signal.aborted) return;
+        queryClient.setQueryData(organizationTrialStatusQueryKey(organization.id), trialStatus);
+        if (organizationId !== organization.id) {
+          queryClient.setQueryData(organizationTrialStatusQueryKey(organizationId), trialStatus);
+        }
+      } catch (error) {
+        if (signal.aborted) return;
+        if (!isExpectedTrialStatusPrefetchError(error)) Sentry.captureException(error);
       }
-    } catch (error) {
-      if (trialStatusAbort.signal.aborted) return;
-      if (!isExpectedTrialStatusPrefetchError(error)) Sentry.captureException(error);
-    }
-  })();
-  let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    await Promise.race([
-      prefetch,
-      new Promise<void>(resolve => {
-        deadlineTimer = setTimeout(() => {
-          trialStatusAbort.abort();
-          resolve();
-        }, ORGANIZATION_TRIAL_STATUS_SSR_TIMEOUT_MS);
-      }),
-    ]);
-  } finally {
-    clearTimeout(deadlineTimer);
-  }
+    },
+  });
 
   return (
-    <HydrationBoundary state={dehydrate(queryClient)}>
+    <OrganizationTrialStatusHydrationProvider>
       <OrganizationTrialWrapper
         organizationId={organization.id}
         organizationName={organization.name}
@@ -139,6 +147,9 @@ export async function OrganizationByPageLayout({
       >
         {content}
       </OrganizationTrialWrapper>
-    </HydrationBoundary>
+      <Suspense fallback={null}>
+        <OrganizationTrialStatusHydration queryClient={queryClient} ready={prefetch.ready} />
+      </Suspense>
+    </OrganizationTrialStatusHydrationProvider>
   );
 }

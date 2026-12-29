@@ -369,7 +369,9 @@
       "linkAnother": "ເຊື່ອມໂຍງຜູ້ໃຫ້ບໍລິການອື່ນ",
       "linkAnotherSubtitle": "ເປີດໜ້າບັນຊີທີ່ເຊື່ອມຕໍ່ຢູ່ kilo.ai",
       "emptyTitle": "ບໍ່ມີວິທີເຂົ້າສູ່ລະບົບ",
-      "emptyDescription": "ເຊື່ອມໂຍງຜູ້ໃຫ້ບໍລິການ ເພື່ອໃຊ້ເຂົ້າສູ່ລະບົບ."
+      "emptyDescription": "ເຊື່ອມໂຍງຜູ້ໃຫ້ບໍລິການ ເພື່ອໃຊ້ເຂົ້າສູ່ລະບົບ.",
+      "manageConnectedApps": "ຈັດການແອັບທີ່ເຊື່ອມໂຍງ",
+      "manageConnectedAppsSubtitle": "ກວດສອບແອັບຂອງບຸກຄົນທີສາມທີ່ເຊື່ອມໂຍງກັບບັນຊີຂອງທ່ານ"
     },
     "providerKeys": {
       "title": "ຄີຂອງຜູ້ໃຫ້ບໍລິການ",
@@ -450,7 +452,23 @@
         "loadFailed": "ບໍ່ສາມາດໂຫຼດການຕັ້ງຄ່ານີ້ໄດ້",
         "personalDescriptionEnabled": "ຄຳຂໍທີ່ຄີ BYOK ຂອງທ່ານ, ການເຊື່ອມຕໍ່ ChatGPT ຫຼື ລິ້ງ Claude ບໍ່ສາມາດບໍລິການໄດ້ (ຖືກຈຳກັດອັດຕາ, ໂຄຕ້າໝົດ ຫຼື ລົ້ມເຫຼວ) ຈະສືບຕໍ່ດ້ວຍຜູ້ໃຫ້ບໍລິການຂອງ Kilo ເອງ ແລະ ຖືກຄິດໄລ່ຈາກເຄຣດິດ Kilo ຂອງທ່ານ.",
         "personalDescriptionDisabled": "ຄຳຂໍທີ່ຄີ BYOK ຂອງທ່ານ, ການເຊື່ອມຕໍ່ ChatGPT ຫຼື ລິ້ງ Claude ບໍ່ສາມາດບໍລິການໄດ້ (ຖືກຈຳກັດອັດຕາ, ໂຄຕ້າໝົດ ຫຼື ລົ້ມເຫຼວ) ຈະລົ້ມເຫຼວດ້ວຍຂໍ້ຜິດພາດແທນ. ເຄຣດິດ Kilo ຂອງທ່ານຈະບໍ່ຖືກໃຊ້ສຳລັບສິ່ງເຫຼົ່ານີ້ເລີຍ."
-      }
+      },
+      "catalogMode": {
+        "title": "ໃຊ້ ID ໂມເດວແຄຕາລັອກຂອງ Kilo",
+        "enableTitle": "ໃຊ້ ID ໂມເດວແຄຕາລັອກຂອງ Kilo ສຳລັບກະແຈ {{provider}} ບໍ?",
+        "enableMessage": "ກະແຈນີ້ຈະໃຫ້ບໍລິການໂມເດວແຄຕາລັອກຂອງ Kilo ເຊັ່ນ moonshotai/kimi-k2.6, ແລະ ID ໂມເດວທີ່ເລີ່ມດ້ວຍ {{prefix}} ຈະເຮັດວຽກກັບມັນບໍ່ໄດ້ອີກຕໍ່ໄປ. ໂມເດວທີ່ບໍ່ມີ ID ແຄຕາລັອກຈະບໍ່ສາມາດໃຊ້ຜ່ານກະແຈນີ້ໄດ້ອີກ.",
+        "enableConfirm": "ໃຊ້ ID ໂມເດວແຄຕາລັອກ",
+        "disableTitle": "ໃຊ້ ID ໂມເດວຂອງຜູ້ໃຫ້ບໍລິການສຳລັບກະແຈ {{provider}} ບໍ?",
+        "disableMessage": "ກະແຈນີ້ຈະຢຸດໃຫ້ບໍລິການໂມເດວແຄຕາລັອກຂອງ Kilo ແລະ ຈະໃຫ້ບໍລິການ ID ໂມເດວທີ່ເລີ່ມດ້ວຍ {{prefix}} ແທນ.",
+        "disableOrgMessage": "ກະແຈນີ້ຈະຢຸດໃຫ້ບໍລິການໂມເດວແຄຕາລັອກຂອງ Kilo ແລະ ຈະໃຫ້ບໍລິການ ID ໂມເດວທີ່ເລີ່ມດ້ວຍ {{prefix}} ແທນ. ຂໍ້ຈຳກັດດ້ານໂມເດວ ແລະ ຜູ້ໃຫ້ບໍລິການຂອງອົງກອນຈະບໍ່ນຳໃຊ້ກັບຄຳຂໍຜ່ານກະແຈນີ້ອີກຕໍ່ໄປ.",
+        "disableConfirm": "ໃຊ້ ID ໂມເດວຂອງຜູ້ໃຫ້ບໍລິການ",
+        "enabled": "ກະແຈນີ້ດຽວນີ້ໃຫ້ບໍລິການ ID ໂມເດວແຄຕາລັອກຂອງ Kilo",
+        "disabled": "ກະແຈນີ້ດຽວນີ້ໃຫ້ບໍລິການ ID ໂມເດວຂອງຜູ້ໃຫ້ບໍລິການ"
+      },
+      "priority": "ລຳດັບຄວາມສຳຄັນ {{position}}",
+      "moveUp": "ຍ້າຍ {{provider}} ຂຶ້ນ",
+      "moveDown": "ຍ້າຍ {{provider}} ລົງ",
+      "reordered": "{{provider}} ຖືກຍ້າຍໄປຢູ່ລຳດັບຄວາມສຳຄັນ {{position}} ຈາກທັງໝົດ {{total}}."
     },
     "dataExport": {
       "title": "ຂໍ້ມູນຂອງທ່ານ",
@@ -1608,6 +1626,41 @@
       "title": "ປິດຫົວຂໍ້ການກວດສອບທີ່ແກ້ໄຂແລ້ວ",
       "githubSubtitle": "ເມື່ອການກວດສອບພາຍຫຼັງຢືນຢັນວ່າບັນຫາທີ່ Kilo ພົບກ່ອນໜ້ານີ້ໄດ້ຮັບການແກ້ໄຂແລ້ວ ໃຫ້ປິດຫົວຂໍ້ການກວດສອບນັ້ນ. ສິ່ງນີ້ລວມເຖິງການກວດສອບດ້ວຍມືທີ່ເຜີຍແຜ່ໃສ່ PR. ຫົວຂໍ້ທີ່ມີການຕອບກັບ, ຫົວຂໍ້ຈາກຜູ້ຂຽນອື່ນ, ແລະ ບັນຫາທີ່ບໍ່ມີຫຼັກຖານທີ່ແນ່ນອນ ຈະຍັງເປີດຢູ່.",
       "gitlabSubtitle": "ເມື່ອການກວດສອບພາຍຫຼັງຢືນຢັນວ່າບັນຫາທີ່ Kilo ພົບກ່ອນໜ້ານີ້ໄດ້ຮັບການແກ້ໄຂແລ້ວ ໃຫ້ປິດຫົວຂໍ້ການກວດສອບນັ້ນ. ສະເພາະການກວດສອບອັດຕະໂນມັດເທົ່ານັ້ນທີ່ຈະປິດຫົວຂໍ້; ການກວດສອບດ້ວຍມືຈະປ່ອຍໃຫ້ເປີດຢູ່. ຫົວຂໍ້ທີ່ມີການຕອບກັບ, ຫົວຂໍ້ຈາກຜູ້ຂຽນອື່ນ, ແລະ ບັນຫາທີ່ບໍ່ມີຫຼັກຖານທີ່ແນ່ນອນ ຈະຍັງເປີດຢູ່."
+    },
+    "excludedBranches": {
+      "title": "ສາຂາພື້ນຖານທີ່ຂ້າມໄວ້",
+      "hint": "ຜູ້ກວດສອບໂຄ້ດຈະບໍ່ກວດທານຄຳຂໍດຶງຈາກສາຂາເຫຼົ່ານີ້ໃນຄັງໂຄ້ດໃດໆໂດຍອັດຕະໂນມັດ. ຊື່ຕ້ອງກົງກັນຢ່າງແທ້ຈິງ ແລະ ຂຶ້ນກັບຕົວພິມນ້ອຍ-ໃຫຍ່.",
+      "fieldLabel": "ຊື່ສາຂາ",
+      "placeholder": "ຊື່ສາຂາ",
+      "listLabel": "ສາຂາທີ່ຂ້າມໄວ້",
+      "add": "ເພີ່ມ",
+      "remove": "ລຶບ {{branch}}",
+      "emptyTitle": "ບໍ່ມີສາຂາທີ່ຂ້າມໄວ້",
+      "invalid": "ໃຊ້ຊື່ສາຂາທີ່ມີ 1-255 ຕົວອັກສອນ ໂດຍບໍ່ມີຊ່ອງຫວ່າງ ຫຼື ຕົວອັກສອນຄວບຄຸມ.",
+      "limit": "ເຈົ້າສາມາດຂ້າມໄດ້ສູງສຸດ {{max}} ສາຂາໃນທຸກຄັງໂຄ້ດ.",
+      "count_other": "{{displayCount}} ສາຂາ"
+    },
+    "bitbucketOAuth": {
+      "title": "ການເຊື່ອມຕໍ່ Bitbucket",
+      "attentionTitle": "ການເຂົ້າເຖິງ Bitbucket ຕ້ອງການການເອົາໃຈໃສ່",
+      "attentionOverviewDescription": "ການເຊື່ອມຕໍ່ Bitbucket ນີ້ຕ້ອງການການເອົາໃຈໃສ່ ກ່ອນທີ່ຄັງໂຄ້ດຈະໃຊ້ໄດ້.",
+      "reconnectDescription": "ການເຊື່ອມຕໍ່ Bitbucket OAuth ບໍ່ສາມາດນຳໃຊ້ຂໍ້ມູນຢືນຢັນປັດຈຸບັນໄດ້. ຕັດການເຊື່ອມຕໍ່ Bitbucket ອອກຈາກ Kilo, ແລ້ວເຊື່ອມຕໍ່ອີກຄັ້ງດ້ວຍ OAuth.",
+      "readOnlyTitle": "ການເຊື່ອມໂຍງອົງກອນແບບອ່ານໄດ້ຢ່າງດຽວ",
+      "readOnlyWorkspaceSelection": "ເຈົ້າສາມາດເບິ່ງການເຊື່ອມຕໍ່ Bitbucket ໄດ້. ເຈົ້າຂອງອົງກອນ ຫຼື ຜູ້ຈັດການການຮຽກເກັບເງິນຕ້ອງເລືອກພື້ນທີ່ເຮັດວຽກ ກ່ອນທີ່ສິດເຂົ້າເຖິງຄັງໂຄ້ດຈະໃຊ້ໄດ້.",
+      "readOnlyReconnect": "ເຈົ້າສາມາດເບິ່ງການເຊື່ອມຕໍ່ Bitbucket ໄດ້. ເຈົ້າຂອງອົງກອນ ຫຼື ຜູ້ຈັດການການຮຽກເກັບເງິນຕ້ອງຕັດການເຊື່ອມຕໍ່ Bitbucket ແລະ ເຊື່ອມຕໍ່ອີກຄັ້ງດ້ວຍ OAuth.",
+      "waitingOtherUserTitle": "ການເລືອກພື້ນທີ່ເຮັດວຽກກຳລັງລໍຖ້າຜູ້ໃຊ້ອື່ນ",
+      "waitingOtherUserDescription": "ມີພຽງຜູ້ໃຊ້ທີ່ເຊື່ອມຕໍ່ Bitbucket ເທົ່ານັ້ນທີ່ສາມາດເລືອກພື້ນທີ່ເຮັດວຽກໄດ້. ຂໍໃຫ້ເຂົາເລືອກມັນ ກ່ອນທີ່ສິດເຂົ້າເຖິງຄັງໂຄ້ດຈະໃຊ້ໄດ້.",
+      "noWorkspacesTitle": "ບໍ່ມີພື້ນທີ່ເຮັດວຽກ Bitbucket ທີ່ໃຊ້ໄດ້",
+      "noWorkspacesDescription": "ຕັດການເຊື່ອມຕໍ່ Bitbucket, ແລ້ວເຊື່ອມຕໍ່ OAuth ອີກຄັ້ງດ້ວຍບັນຊີທີ່ສາມາດເຂົ້າເຖິງພື້ນທີ່ເຮັດວຽກໄດ້.",
+      "chooseWorkspaceTitle": "ເລືອກພື້ນທີ່ເຮັດວຽກ",
+      "chooseWorkspaceDescription": "ເລືອກພື້ນທີ່ເຮັດວຽກ Bitbucket ທີ່ອົງກອນ Kilo ນີ້ຄວນໃຊ້.",
+      "workspaceGroupLabel": "ພື້ນທີ່ເຮັດວຽກ Bitbucket",
+      "selectWorkspace": "ເລືອກພື້ນທີ່ເຮັດວຽກ",
+      "selectFailed": "ບໍ່ສາມາດເລືອກພື້ນທີ່ເຮັດວຽກ Bitbucket ໄດ້. ລອງອີກຄັ້ງ.",
+      "manageConnection": "ຈັດການການເຊື່ອມຕໍ່",
+      "disconnectTitle": "ຕັດການເຊື່ອມຕໍ່ Bitbucket ບໍ?",
+      "disconnectMessage": "Kilo ຈະຢຸດກວດທານ PR ຂອງ Bitbucket ສຳລັບອົງກອນນີ້. ເຈົ້າສາມາດເຊື່ອມຕໍ່ອີກຄັ້ງໄດ້ທຸກເວລາ.",
+      "disconnectFailed": "ບໍ່ສາມາດຕັດການເຊື່ອມຕໍ່ Bitbucket ໄດ້. ລອງອີກຄັ້ງ."
     }
   },
   "securityAgent": {
@@ -2353,7 +2406,11 @@
       "manualOverrides": "ການລົບລ້າງດ້ວຍມື",
       "openSettingsToReview": "ເປີດການຕັ້ງຄ່າເພື່ອກວດສອບ",
       "profileSelection": "ການເລືອກໂປຣໄຟລ໌",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "ມີໂມເດວຟຣີໃຫ້ໃຊ້",
+      "eligibilityLimitedDescription": "ຍອດເງິນຂອງທ່ານແມ່ນ {{balance}}. Cloud Agent ຕ້ອງການຢ່າງໜ້ອຍ {{minimum}} ເພື່ອໃຊ້ໂມເດວທັງໝົດ; ໂມເດວຟຣີ ແລະ ໂມເດວ BYOK ຍັງໃຊ້ໄດ້ຢູ່.",
+      "limitedAccessModelBlocked": "ໂມເດວທີ່ເລືອກຕ້ອງໃຊ້ເຄຣດິດ. ເລືອກໂມເດວຟຣີ ຫຼື BYOK ເພື່ອເລີ່ມຕົ້ນ.",
+      "limitedAccessPinnedModelBlocked": "ຕົວແທນນີ້ໃຊ້ໂມເດວແບບເສຍເງິນ. ເລືອກໂມເດວຟຣີ ຫຼື BYOK ຫຼືຕົວແທນອື່ນເພື່ອເລີ່ມຕົ້ນ."
     },
     "environment": {
       "loadingEnvironments": "ກຳລັງໂຫຼດສະພາບແວດລ້ອມ",
@@ -2441,7 +2498,9 @@
     "partRenderer": {
       "updatedFileCount": "ອັບເດດແລ້ວ {{displayCount}} ໄຟລ໌.",
       "updatedFileCount_other": "ອັບເດດແລ້ວ {{displayCount}} ໄຟລ໌.",
-      "updatedFileCount_one": "ອັບເດດໄຟລ໌ແລ້ວ {{displayCount}} ໄຟລ໌."
+      "updatedFileCount_one": "ອັບເດດໄຟລ໌ແລ້ວ {{displayCount}} ໄຟລ໌.",
+      "subtask": "ໜ້າວຽກຍ່ອຍ",
+      "subtaskPrompt": "ຄຳສັ່ງ: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "ເຄື່ອງມື {{label}}, {{status}}",
@@ -2585,7 +2644,9 @@
         "header": "ຫົວຂໍ້",
         "question": "ຄຳຖາມ",
         "options": "ຕົວເລືອກ"
-      }
+      },
+      "fileDiagnostics": "ການວິນິໄສໄຟລ໌",
+      "diagnosticError": "ຂໍ້ຜິດພາດ"
     },
     "messageErrorBoundary": {
       "failedToRender": "ບໍ່ສາມາດສະແດງເນື້ອໃນໄດ້."
@@ -4971,7 +5032,27 @@
     },
     "topProjects": "ໂປຣເຈັກທີ່ໃຊ້ຫຼາຍສຸດ",
     "topUsers": "ຜູ້ໃຊ້ທີ່ນຳໃຊ້ຫຼາຍສຸດ",
-    "unattributed": "ບໍ່ໄດ້ລະບຸ"
+    "unattributed": "ບໍ່ໄດ້ລະບຸ",
+    "activeUsers": "ຜູ້ໃຊ້ທີ່ເຄື່ອນໄຫວ",
+    "activeBots": "ບອດທີ່ເຄື່ອນໄຫວ",
+    "activeBotsCount_other": "+ {{displayCount}} ບອດ",
+    "featureAdoption": {
+      "title": "ການຮັບເອົາຄຸນສົມບັດ",
+      "description": "ເບິ່ງວ່າຄຸນສົມບັດໃດຂອງອົງກອນຖືກຕັ້ງຄ່າ ຫຼື ນຳໃຊ້ແລ້ວ.",
+      "featuresAdopted": "ຄຸນສົມບັດທີ່ຮັບເອົາ",
+      "progressA11y": "ຮັບເອົາແລ້ວ {{percent}}% ຂອງຄຸນສົມບັດ",
+      "emptyTitle": "ຍັງບໍ່ມີຂໍ້ມູນການຮັບເອົາຄຸນສົມບັດ",
+      "emptyDescription": "ລາຍລະອຽດການຮັບເອົາຈະສະແດງເມື່ອອົງກອນຕັ້ງຄ່າ ຫຼື ນຳໃຊ້ຄຸນສົມບັດ Enterprise.",
+      "notEnabled": "ບໍ່ໄດ້ເປີດໃຊ້ງານ",
+      "notUsed": "ບໍ່ໄດ້ນຳໃຊ້",
+      "sourceControlTitle": "ການຄວບຄຸມແຫຼ່ງຂໍ້ມູນ",
+      "sourceControlDescription": "ເຊື່ອມຕໍ່ GitHub ຫຼື GitLab ເພື່ອນຳເອົາບ່ອນເກັບໂຄ້ດ ແລະ ຂະບວນວຽກການພັດທະນາເຂົ້າສູ່ Kilo.",
+      "codeReviewerDescription": "ດຳເນີນການກວດສອບທີ່ຊ່ວຍໂດຍ AI ໃນ pull request ຫຼື merge request.",
+      "securityAgentDescription": "ຕິດຕາມບ່ອນເກັບໂຄ້ດເພື່ອຊອກຫາ Security Findings ແລະ ໂອກາດໃນການແກ້ໄຂ.",
+      "teamWorkflowTitle": "ຂະບວນວຽກຂອງທີມ",
+      "teamWorkflowDescription": "ເຊື່ອມຕໍ່ Slack, Discord, ຫຼື Linear ເພື່ອນຳ Kilo ເຂົ້າສູ່ຂະບວນວຽກຂອງທີມທ່ານ.",
+      "cloudAgentDescription": "ເລີ່ມເຊສຊັນ Cloud Agent ສຳລັບວຽກການພັດທະນາຂອງອົງກອນ."
+    }
   },
   "integrations": {
     "title": "ການເຊື່ອມໂຍງ",
@@ -5104,7 +5185,10 @@
         "authHeaderRequired": "ປ້ອນຊື່ຫົວຂໍ້.",
         "authSecretRequired": "ປ້ອນຄວາມລັບທີ່ແບ່ງປັນ.",
         "authSecretTooShort": "ໃຊ້ຢ່າງໜ້ອຍ 16 ຕົວອັກສອນ."
-      }
+      },
+      "skipIfRunning": "ຂ້າມຖ້າການຣັນກ່ອນໜ້າຍັງດຳເນີນຢູ່",
+      "skipIfRunningDescriptionWebhook": "ຄຳຂໍເວັບຮຸກຈະຖືກຕອບຮັບ ແລະ ຂ້າມໄປໃນຂະນະທີ່ມີການຣັນດຳເນີນຢູ່.",
+      "skipIfRunningDescriptionScheduled": "ການຣັນຕາມຕາຕະລາງຈະຖືກຂ້າມຈົນກວ່າການຣັນປັດຈຸບັນຈະສຳເລັດ."
     }
   },
   "sessionShare": {

@@ -544,13 +544,16 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     return list;
   }, [filters]);
 
-  const hasActiveUserFilters = filters.userIds.length > 0 || filters.excludedUserIds.length > 0;
   const shouldPreloadOrgUsers =
-    showDetailedUsage && userResolutionOrgIds.length > 0 && (isOrgWideView || hasActiveUserFilters);
+    showDetailedUsage && userResolutionOrgIds.length > 0 && isOrgWideView && groupBy === 'user';
 
-  // Preload visible org members in parallel with the usage queries so charts
-  // and filters do not wait for userBreakdown/tableData to resolve before
-  // rendering user labels.
+  // Preload all visible org members in parallel with the usage queries only
+  // when the view breaks charts down by user, so they do not wait for
+  // userBreakdown/tableData to resolve before rendering user labels. The
+  // default org-wide view already receives labels for its top userBreakdown
+  // entries inline from getDashboard, active filter chips resolve through the
+  // targeted fallback lookup below, and any remaining ids resolve through the
+  // same lookup once the dashboard data arrives.
   const preloadOrgUsersQuery = useResolveOrgUsers(userResolutionOrgIds, undefined, {
     enabled: shouldPreloadOrgUsers,
   });
@@ -578,6 +581,9 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
       preloadedUserIds,
     ]
   );
+  // Active filter labels resolve immediately when no full preload is running;
+  // `preloadSettled` is already true unless a user-grouped chart is loading all
+  // members, in which case the preload itself supplies those labels.
   const filterFallbackQuery = useResolveOrgUsers(userResolutionOrgIds, missingFilterUserIds, {
     enabled: showDetailedUsage && preloadSettled && missingFilterUserIds.length > 0,
   });

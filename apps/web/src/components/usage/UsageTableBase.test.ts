@@ -321,3 +321,50 @@ describe('UsageTableBase horizontal overflow hint', () => {
     expect(container.textContent).toContain('Scroll horizontally to see all columns.');
   });
 });
+
+describe('UsageTableBase mount rendering', () => {
+  it('renders each cell formatter once per cell on initial mount when the table fits', async () => {
+    const { container, cleanup } = installDom();
+    const root = createRoot(container);
+    const calls = { project: 0, cost: 0 };
+    const columns: UsageTableColumn[] = [
+      {
+        key: 'project',
+        label: 'Project',
+        render: value => {
+          calls.project += 1;
+          return String(value);
+        },
+      },
+      {
+        key: 'cost',
+        label: 'Cost',
+        align: 'right',
+        render: value => {
+          calls.cost += 1;
+          return String(value);
+        },
+      },
+    ];
+    try {
+      await act(async () => {
+        root.render(
+          createElement(UsageTableBase, {
+            title: 'Usage',
+            columns,
+            data: [
+              { id: 'row-1', project: 'Alpha', cost: '$1.00' },
+              { id: 'row-2', project: 'Beta', cost: '$2.00' },
+            ],
+          })
+        );
+      });
+
+      expect(container.querySelectorAll('tbody td')).toHaveLength(4);
+      expect(calls).toEqual({ project: 2, cost: 2 });
+    } finally {
+      act(() => root.unmount());
+      cleanup();
+    }
+  });
+});

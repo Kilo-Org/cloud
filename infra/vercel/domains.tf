@@ -1,4 +1,4 @@
-# Domains attached to each project. DNS records stay owned by the Cloudflare root.
+# Domains attached to each project. No OpenTofu root manages the DNS of kilo.ai and kilocode.ai.
 
 locals {
   project_domains = {

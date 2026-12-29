@@ -370,7 +370,9 @@
       "linkAnother": "Weiteren Anbieter verknüpfen",
       "linkAnotherSubtitle": "Öffnet die Seite mit verknüpften Konten auf kilo.ai",
       "emptyTitle": "Keine Anmeldemethoden",
-      "emptyDescription": "Verknüpfe einen Anbieter, um dich damit anzumelden."
+      "emptyDescription": "Verknüpfe einen Anbieter, um dich damit anzumelden.",
+      "manageConnectedApps": "Verbundene Apps verwalten",
+      "manageConnectedAppsSubtitle": "Mit deinem Konto verbundene Apps von Drittanbietern prüfen"
     },
     "providerKeys": {
       "title": "Anbieterschlüssel",
@@ -451,7 +453,23 @@
         "loadFailed": "Diese Einstellung konnte nicht geladen werden.",
         "personalDescriptionEnabled": "Anfragen, die deine BYOK-Schlüssel, deine ChatGPT-Verbindung oder deine Claude-Verknüpfung nicht bedienen können (wegen Rate-Limits, erschöpften Kontingents oder Fehlern), werden auf Kilos eigenen Anbietern fortgesetzt und von deinem Kilo-Guthaben abgebucht.",
         "personalDescriptionDisabled": "Anfragen, die deine BYOK-Schlüssel, deine ChatGPT-Verbindung oder deine Claude-Verknüpfung nicht bedienen können (wegen Rate-Limits, erschöpften Kontingents oder Fehlern), schlagen stattdessen mit einem Fehler fehl. Dein Kilo-Guthaben wird dafür nie verwendet."
-      }
+      },
+      "catalogMode": {
+        "title": "Kilo-Katalog-Modell-IDs verwenden",
+        "enableTitle": "Kilo-Katalog-Modell-IDs für den {{provider}}-Schlüssel verwenden?",
+        "enableMessage": "Der Schlüssel stellt dann Kilo-Katalogmodelle wie moonshotai/kimi-k2.6 bereit, und Modell-IDs, die mit {{prefix}} beginnen, funktionieren damit nicht mehr. Modelle ohne Katalog-ID sind über diesen Schlüssel nicht mehr verfügbar.",
+        "enableConfirm": "Katalog-Modell-IDs verwenden",
+        "disableTitle": "Anbieter-Modell-IDs für den {{provider}}-Schlüssel verwenden?",
+        "disableMessage": "Der Schlüssel stellt keine Kilo-Katalogmodelle mehr bereit und verwendet stattdessen Modell-IDs, die mit {{prefix}} beginnen.",
+        "disableOrgMessage": "Der Schlüssel stellt keine Kilo-Katalogmodelle mehr bereit und verwendet stattdessen Modell-IDs, die mit {{prefix}} beginnen. Modell- und Anbietereinschränkungen der Organisation gelten nicht mehr für Anfragen über diesen Schlüssel.",
+        "disableConfirm": "Anbieter-Modell-IDs verwenden",
+        "enabled": "Der Schlüssel stellt jetzt Kilo-Katalog-Modell-IDs bereit",
+        "disabled": "Der Schlüssel stellt jetzt Anbieter-Modell-IDs bereit"
+      },
+      "priority": "Priorität {{position}}",
+      "moveUp": "{{provider}} nach oben verschieben",
+      "moveDown": "{{provider}} nach unten verschieben",
+      "reordered": "{{provider}} auf Priorität {{position}} von {{total}} verschoben."
     },
     "dataExport": {
       "title": "Deine Daten",
@@ -1071,6 +1089,42 @@
       "title": "Behobene Review-Threads auflösen",
       "githubSubtitle": "Wenn ein späteres Review bestätigt, dass ein früherer Kilo-Befund behoben wurde, wird dieser Review-Thread aufgelöst. Dies gilt auch für ein manuelles Review, das im Pull Request veröffentlicht wird. Threads mit Antworten, Threads von anderen Autoren und Befunde ohne eindeutige Belege bleiben offen.",
       "gitlabSubtitle": "Wenn ein späteres Review bestätigt, dass ein früherer Kilo-Befund behoben wurde, wird dieser Review-Thread aufgelöst. Nur automatische Reviews lösen Threads auf; ein manuelles Review lässt sie offen. Threads mit Antworten, Threads von anderen Autoren und Befunde ohne eindeutige Belege bleiben offen."
+    },
+    "excludedBranches": {
+      "title": "Übersprungene Basis-Branches",
+      "hint": "Code Reviewer prüft in keinem Repository automatisch Pull Requests von diesen Branches. Die Namen sind exakt und unterscheiden Groß- und Kleinschreibung.",
+      "fieldLabel": "Branch-Name",
+      "placeholder": "Branch-Name",
+      "listLabel": "Übersprungene Branches",
+      "add": "Hinzufügen",
+      "remove": "{{branch}} entfernen",
+      "emptyTitle": "Keine übersprungenen Branches",
+      "invalid": "Verwende einen Branch-Namen mit 1-255 Zeichen ohne Leerzeichen oder Steuerzeichen.",
+      "limit": "Du kannst über alle Repositories hinweg bis zu {{max}} Branches überspringen.",
+      "count_one": "{{displayCount}} Branch",
+      "count_other": "{{displayCount}} Branches"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket-Verbindung",
+      "attentionTitle": "Bitbucket-Zugriff erfordert Aufmerksamkeit",
+      "attentionOverviewDescription": "Diese Bitbucket-Verbindung erfordert Aufmerksamkeit, bevor Repositories verfügbar sind.",
+      "reconnectDescription": "Die Bitbucket-OAuth-Verbindung kann ihre aktuellen Zugangsdaten nicht verwenden. Trenne Bitbucket von Kilo und stelle die Verbindung dann erneut mit OAuth her.",
+      "readOnlyTitle": "Nur-Lese-Organisationsintegration",
+      "readOnlyWorkspaceSelection": "Du kannst die Bitbucket-Verbindung ansehen. Ein Inhaber der Organisation oder ein Abrechnungsmanager muss einen Workspace auswählen, bevor der Repository-Zugriff verfügbar ist.",
+      "readOnlyReconnect": "Du kannst die Bitbucket-Verbindung ansehen. Ein Inhaber der Organisation oder ein Abrechnungsmanager muss Bitbucket trennen und die Verbindung erneut mit OAuth herstellen.",
+      "waitingOtherUserTitle": "Workspace-Auswahl wartet auf einen anderen Benutzer",
+      "waitingOtherUserDescription": "Nur der Benutzer, der Bitbucket verbunden hat, kann den Workspace auswählen. Bitte diesen Benutzer, den Workspace auszuwählen, bevor der Repository-Zugriff verfügbar ist.",
+      "noWorkspacesTitle": "Keine Bitbucket-Workspaces verfügbar",
+      "noWorkspacesDescription": "Trenne Bitbucket und stelle die OAuth-Verbindung dann mit einem Konto erneut her, das auf den Workspace zugreifen kann.",
+      "chooseWorkspaceTitle": "Workspace auswählen",
+      "chooseWorkspaceDescription": "Wähle den Bitbucket-Workspace aus, den diese Kilo-Organisation verwenden soll.",
+      "workspaceGroupLabel": "Bitbucket-Workspace",
+      "selectWorkspace": "Workspace auswählen",
+      "selectFailed": "Der Bitbucket-Workspace konnte nicht ausgewählt werden. Versuche es erneut.",
+      "manageConnection": "Verbindung verwalten",
+      "disconnectTitle": "Bitbucket trennen?",
+      "disconnectMessage": "Kilo wird keine Bitbucket-Pull-Requests mehr für diese Organisation prüfen. Du kannst die Verbindung jederzeit erneut herstellen.",
+      "disconnectFailed": "Bitbucket konnte nicht getrennt werden. Versuche es erneut."
     }
   },
   "securityAgent": {
@@ -1832,7 +1886,11 @@
       "manualOverrides": "Manuelle Überschreibungen",
       "openSettingsToReview": "Öffne die Einstellungen, um sie zu überprüfen",
       "profileSelection": "Profilauswahl",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Kostenlose Modelle verfügbar",
+      "eligibilityLimitedDescription": "Dein Guthaben beträgt {{balance}}. Cloud Agent benötigt mindestens {{minimum}}, um alle Modelle zu nutzen; kostenlose und BYOK-Modelle bleiben verfügbar.",
+      "limitedAccessModelBlocked": "Das ausgewählte Modell benötigt Guthaben. Wähle ein kostenloses oder BYOK-Modell, um zu starten.",
+      "limitedAccessPinnedModelBlocked": "Dieser Agent verwendet ein kostenpflichtiges Modell. Wähle ein kostenloses oder BYOK-Modell oder einen anderen Agenten, um zu starten."
     },
     "environment": {
       "loadingEnvironments": "Umgebungen werden geladen",
@@ -1920,7 +1978,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} Datei wurde aktualisiert.",
       "updatedFileCount": "{{displayCount}} Dateien wurden aktualisiert.",
-      "updatedFileCount_other": "{{displayCount}} Dateien wurden aktualisiert."
+      "updatedFileCount_other": "{{displayCount}} Dateien wurden aktualisiert.",
+      "subtask": "Teilaufgabe",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}}-Tool, {{status}}",
@@ -2067,7 +2127,9 @@
         "header": "Überschrift",
         "question": "Frage",
         "options": "Optionen"
-      }
+      },
+      "fileDiagnostics": "Dateidiagnose",
+      "diagnosticError": "Fehler"
     },
     "messageErrorBoundary": {
       "failedToRender": "Der Inhalt konnte nicht angezeigt werden."
@@ -5054,7 +5116,28 @@
     },
     "topProjects": "Top-Projekte",
     "topUsers": "Top-Nutzer",
-    "unattributed": "Nicht zugeordnet"
+    "unattributed": "Nicht zugeordnet",
+    "activeUsers": "Aktive Nutzer",
+    "activeBots": "Aktive Bots",
+    "activeBotsCount_one": "+ {{displayCount}} Bot",
+    "activeBotsCount_other": "+ {{displayCount}} Bots",
+    "featureAdoption": {
+      "title": "Funktionsadoption",
+      "description": "Sieh dir an, welche Organisationsfunktionen konfiguriert sind oder verwendet wurden.",
+      "featuresAdopted": "übernommene Funktionen",
+      "progressA11y": "{{percent}} % der Funktionen übernommen",
+      "emptyTitle": "Noch keine Daten zur Funktionsadoption",
+      "emptyDescription": "Adoptionsdetails erscheinen, sobald die Organisation eine Enterprise-Funktion konfiguriert oder verwendet.",
+      "notEnabled": "Nicht aktiviert",
+      "notUsed": "Nicht verwendet",
+      "sourceControlTitle": "Quellcodeverwaltung",
+      "sourceControlDescription": "Verbinde GitHub oder GitLab, um Repositorys und Entwicklungsworkflows in Kilo zu integrieren.",
+      "codeReviewerDescription": "Führe KI-gestützte Reviews für Pull Requests oder Merge Requests durch.",
+      "securityAgentDescription": "Überwache Repositorys auf Sicherheitsbefunde und Behebungsmöglichkeiten.",
+      "teamWorkflowTitle": "Team-Workflow",
+      "teamWorkflowDescription": "Verbinde Slack, Discord oder Linear, um Kilo in deinen Team-Workflow einzubinden.",
+      "cloudAgentDescription": "Starte eine Cloud-Agent-Sitzung für Entwicklungsarbeiten in der Organisation."
+    }
   },
   "integrations": {
     "title": "Integrationen",
@@ -5187,7 +5270,10 @@
         "authHeaderRequired": "Gib den Header-Namen ein.",
         "authSecretRequired": "Gib das gemeinsame Geheimnis ein.",
         "authSecretTooShort": "Verwende mindestens 16 Zeichen."
-      }
+      },
+      "skipIfRunning": "Überspringen, wenn ein vorheriger Lauf noch läuft",
+      "skipIfRunningDescriptionWebhook": "Webhook-Anfragen werden bestätigt und übersprungen, solange ein Lauf läuft.",
+      "skipIfRunningDescriptionScheduled": "Geplante Läufe werden übersprungen, bis der aktuelle Lauf abgeschlossen ist."
     }
   },
   "sessionShare": {

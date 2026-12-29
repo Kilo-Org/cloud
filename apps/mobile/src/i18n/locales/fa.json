@@ -370,7 +370,9 @@
       "linkAnother": "اتصال ارائه‌دهنده‌ای دیگر",
       "linkAnotherSubtitle": "صفحه حساب‌های متصل را در kilo.ai باز می‌کند",
       "emptyTitle": "روش ورودی وجود ندارد",
-      "emptyDescription": "یک ارائه‌دهنده را متصل کنید تا با آن وارد شوید."
+      "emptyDescription": "یک ارائه‌دهنده را متصل کنید تا با آن وارد شوید.",
+      "manageConnectedApps": "مدیریت برنامه‌های متصل",
+      "manageConnectedAppsSubtitle": "بررسی برنامه‌های شخص ثالث متصل به حساب شما"
     },
     "providerKeys": {
       "title": "کلیدهای ارائه‌دهنده",
@@ -451,7 +453,23 @@
         "loadFailed": "بارگذاری این تنظیم ممکن نشد.",
         "personalDescriptionEnabled": "درخواست‌هایی که کلیدهای BYOK، اتصال ChatGPT یا پیوند Claude شما نمی‌توانند به آن‌ها پاسخ دهند (محدودیت نرخ، اتمام سهمیه یا خطا) روی ارائه‌دهندگان خود Kilo ادامه می‌یابند و از اعتبار Kilo شما کسر می‌شوند.",
         "personalDescriptionDisabled": "درخواست‌هایی که کلیدهای BYOK، اتصال ChatGPT یا پیوند Claude شما نمی‌توانند به آن‌ها پاسخ دهند (محدودیت نرخ، اتمام سهمیه یا خطا) در عوض با خطا مواجه می‌شوند. اعتبار Kilo شما هرگز برای آن‌ها استفاده نمی‌شود."
-      }
+      },
+      "catalogMode": {
+        "title": "استفاده از شناسه‌های مدل کاتالوگ Kilo",
+        "enableTitle": "از شناسه‌های مدل کاتالوگ Kilo برای کلید {{provider}} استفاده شود؟",
+        "enableMessage": "این کلید مدل‌های کاتالوگ Kilo مانند moonshotai/kimi-k2.6 را ارائه می‌دهد و شناسه‌های مدلی که با {{prefix}} شروع می‌شوند دیگر با آن کار نمی‌کنند. مدل‌های بدون شناسهٔ کاتالوگ دیگر از طریق این کلید در دسترس نیستند.",
+        "enableConfirm": "استفاده از شناسه‌های مدل کاتالوگ",
+        "disableTitle": "از شناسه‌های مدل ارائه‌دهنده برای کلید {{provider}} استفاده شود؟",
+        "disableMessage": "این کلید دیگر مدل‌های کاتالوگ Kilo را ارائه نمی‌دهد و به‌جای آن شناسه‌های مدلی را ارائه می‌دهد که با {{prefix}} شروع می‌شوند.",
+        "disableOrgMessage": "این کلید دیگر مدل‌های کاتالوگ Kilo را ارائه نمی‌دهد و به‌جای آن شناسه‌های مدلی را ارائه می‌دهد که با {{prefix}} شروع می‌شوند. محدودیت‌های مدل و ارائه‌دهندهٔ سازمان دیگر برای درخواست‌های این کلید اعمال نمی‌شوند.",
+        "disableConfirm": "استفاده از شناسه‌های مدل ارائه‌دهنده",
+        "enabled": "این کلید اکنون شناسه‌های مدل کاتالوگ Kilo را ارائه می‌دهد",
+        "disabled": "این کلید اکنون شناسه‌های مدل ارائه‌دهنده را ارائه می‌دهد"
+      },
+      "priority": "اولویت {{position}}",
+      "moveUp": "انتقال {{provider}} به بالا",
+      "moveDown": "انتقال {{provider}} به پایین",
+      "reordered": "{{provider}} به اولویت {{position}} از {{total}} منتقل شد."
     },
     "dataExport": {
       "title": "داده‌های شما",
@@ -1633,6 +1651,42 @@
       "title": "حل رشته‌های بازبینی رفع‌شده",
       "githubSubtitle": "وقتی یک بازبینی بعدی تأیید کند که یک یافتهٔ قبلی Kilo رفع شده است، آن رشتهٔ بازبینی را حل کنید. این شامل بازبینی دستی‌ای می‌شود که در PR منتشر می‌شود. رشته‌هایی که پاسخ دارند، رشته‌های نویسندگان دیگر، و یافته‌هایی که شواهد قطعی ندارند باز می‌مانند.",
       "gitlabSubtitle": "وقتی یک بازبینی بعدی تأیید کند که یک یافتهٔ قبلی Kilo رفع شده است، آن رشتهٔ بازبینی را حل کنید. فقط بازبینی‌های خودکار رشته‌ها را حل می‌کنند؛ بازبینی دستی آن‌ها را باز می‌گذارد. رشته‌هایی که پاسخ دارند، رشته‌های نویسندگان دیگر، و یافته‌هایی که شواهد قطعی ندارند باز می‌مانند."
+    },
+    "excludedBranches": {
+      "title": "شاخه‌های پایهٔ رد شده",
+      "hint": "بازبین کد به‌طور خودکار PRهای این شاخه‌ها را در هیچ مخزنی بررسی نمی‌کند. نام‌ها دقیق و به حروف بزرگ و کوچک حساس هستند.",
+      "fieldLabel": "نام شاخه",
+      "placeholder": "نام-شاخه",
+      "listLabel": "شاخه‌های رد شده",
+      "add": "افزودن",
+      "remove": "حذف {{branch}}",
+      "emptyTitle": "هیچ شاخهٔ رد شده‌ای وجود ندارد",
+      "invalid": "از نام شاخه‌ای با 1-255 کاراکتر و بدون فاصله یا کاراکتر کنترلی استفاده کنید.",
+      "limit": "می‌توانید در همهٔ مخزن‌ها حداکثر {{max}} شاخه را رد کنید.",
+      "count_one": "{{displayCount}} شاخه",
+      "count_other": "{{displayCount}} شاخه"
+    },
+    "bitbucketOAuth": {
+      "title": "اتصال Bitbucket",
+      "attentionTitle": "دسترسی Bitbucket نیاز به بررسی دارد",
+      "attentionOverviewDescription": "این اتصال Bitbucket پیش از در دسترس قرار گرفتن مخزن‌ها نیاز به بررسی دارد.",
+      "reconnectDescription": "اتصال OAuth Bitbucket نمی‌تواند از اعتبارنامهٔ فعلی خود استفاده کند. Bitbucket را از Kilo قطع کنید، سپس دوباره آن را با OAuth متصل کنید.",
+      "readOnlyTitle": "یکپارچه‌سازی سازمانی فقط‌خواندنی",
+      "readOnlyWorkspaceSelection": "شما می‌توانید اتصال Bitbucket را مشاهده کنید. مالک سازمان یا مدیر صورتحساب باید پیش از در دسترس قرار گرفتن دسترسی به مخزن‌ها، یک فضای کاری انتخاب کند.",
+      "readOnlyReconnect": "شما می‌توانید اتصال Bitbucket را مشاهده کنید. مالک سازمان یا مدیر صورتحساب باید Bitbucket را قطع کند و دوباره آن را با OAuth متصل کند.",
+      "waitingOtherUserTitle": "انتخاب فضای کاری در انتظار کاربر دیگری است",
+      "waitingOtherUserDescription": "فقط کاربری که Bitbucket را متصل کرده است می‌تواند فضای کاری را انتخاب کند. از او بخواهید پیش از در دسترس قرار گرفتن دسترسی به مخزن‌ها، آن را انتخاب کند.",
+      "noWorkspacesTitle": "هیچ فضای کاری Bitbucket در دسترس نیست",
+      "noWorkspacesDescription": "Bitbucket را قطع کنید، سپس دوباره OAuth را با حسابی که به فضای کاری دسترسی دارد متصل کنید.",
+      "chooseWorkspaceTitle": "انتخاب فضای کاری",
+      "chooseWorkspaceDescription": "فضای کاری Bitbucket را انتخاب کنید که این سازمان Kilo باید از آن استفاده کند.",
+      "workspaceGroupLabel": "فضای کاری Bitbucket",
+      "selectWorkspace": "انتخاب فضای کاری",
+      "selectFailed": "انتخاب فضای کاری Bitbucket ممکن نشد. دوباره تلاش کنید.",
+      "manageConnection": "مدیریت اتصال",
+      "disconnectTitle": "اتصال Bitbucket قطع شود؟",
+      "disconnectMessage": "Kilo دیگر درخواست‌های ادغام Bitbucket را برای این سازمان بررسی نخواهد کرد. می‌توانید هر زمان دوباره متصل شوید.",
+      "disconnectFailed": "قطع اتصال Bitbucket ممکن نشد. دوباره تلاش کنید."
     }
   },
   "securityAgent": {
@@ -2394,7 +2448,11 @@
       "manualOverrides": "بازنویسی‌های دستی",
       "openSettingsToReview": "برای بازبینی تنظیمات را باز کنید",
       "profileSelection": "انتخاب نمایه",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "مدل‌های رایگان در دسترس‌اند",
+      "eligibilityLimitedDescription": "موجودی شما {{balance}} است. Cloud Agent برای استفاده از همه مدل‌ها حداقل به {{minimum}} نیاز دارد؛ مدل‌های رایگان و BYOK همچنان در دسترس می‌مانند.",
+      "limitedAccessModelBlocked": "مدل انتخاب‌شده به اعتبار نیاز دارد. برای شروع، یک مدل رایگان یا BYOK انتخاب کنید.",
+      "limitedAccessPinnedModelBlocked": "این عامل از یک مدل پولی استفاده می‌کند. برای شروع، یک مدل رایگان یا BYOK یا عامل دیگری انتخاب کنید."
     },
     "environment": {
       "loadingEnvironments": "در حال بارگذاری محیط‌ها",
@@ -2482,7 +2540,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} فایل به‌روزرسانی شد.",
       "updatedFileCount": "{{displayCount}} فایل به‌روزرسانی شد.",
-      "updatedFileCount_other": "{{displayCount}} فایل به‌روزرسانی شد."
+      "updatedFileCount_other": "{{displayCount}} فایل به‌روزرسانی شد.",
+      "subtask": "زیرکار",
+      "subtaskPrompt": "پرامپت: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "ابزار {{label}}، {{status}}",
@@ -2629,7 +2689,9 @@
         "header": "عنوان",
         "question": "پرسش",
         "options": "گزینه‌ها"
-      }
+      },
+      "fileDiagnostics": "تشخیص‌های فایل",
+      "diagnosticError": "خطا"
     },
     "messageErrorBoundary": {
       "failedToRender": "نمایش محتوا ممکن نشد."
@@ -5054,7 +5116,28 @@
     },
     "topProjects": "پروژه‌های پرکاربرد",
     "topUsers": "کاربران پرکاربرد",
-    "unattributed": "تخصیص‌نیافته"
+    "unattributed": "تخصیص‌نیافته",
+    "activeUsers": "کاربران فعال",
+    "activeBots": "ربات‌های فعال",
+    "activeBotsCount_one": "+ {{displayCount}} ربات",
+    "activeBotsCount_other": "+ {{displayCount}} ربات",
+    "featureAdoption": {
+      "title": "پذیرش قابلیت‌ها",
+      "description": "ببینید کدام قابلیت‌های سازمان پیکربندی شده یا استفاده شده‌اند.",
+      "featuresAdopted": "قابلیت‌های پذیرفته‌شده",
+      "progressA11y": "{{percent}}٪ از قابلیت‌ها پذیرفته شده‌اند",
+      "emptyTitle": "هنوز داده‌ای از پذیرش قابلیت‌ها وجود ندارد",
+      "emptyDescription": "جزئیات پذیرش زمانی نمایش داده می‌شود که سازمان یک قابلیت Enterprise را پیکربندی یا استفاده کند.",
+      "notEnabled": "فعال نشده",
+      "notUsed": "استفاده نشده",
+      "sourceControlTitle": "کنترل منبع",
+      "sourceControlDescription": "GitHub یا GitLab را متصل کنید تا مخازن و جریان‌های کاری توسعه را به Kilo بیاورید.",
+      "codeReviewerDescription": "بازبینی‌های کمک‌شده با هوش مصنوعی را روی pull requestها یا merge requestها اجرا کنید.",
+      "securityAgentDescription": "مخازن را برای یافته‌های امنیتی و فرصت‌های رفع مشکل پایش کنید.",
+      "teamWorkflowTitle": "جریان کاری تیم",
+      "teamWorkflowDescription": "Slack، Discord یا Linear را متصل کنید تا Kilo را به جریان کاری تیم خود بیاورید.",
+      "cloudAgentDescription": "یک نشست Cloud Agent را برای کارهای توسعه سازمان شروع کنید."
+    }
   },
   "integrations": {
     "title": "یکپارچه‌سازی‌ها",
@@ -5187,7 +5270,10 @@
         "authHeaderRequired": "نام سرآیند را وارد کنید.",
         "authSecretRequired": "راز مشترک را وارد کنید.",
         "authSecretTooShort": "دست‌کم ۱۶ نویسه استفاده کنید."
-      }
+      },
+      "skipIfRunning": "در صورت در حال انجام بودن اجرای قبلی، نادیده گرفته شود",
+      "skipIfRunningDescriptionWebhook": "هنگام در حال انجام بودن یک اجرا، درخواست‌های وب‌هوک تأیید شده و نادیده گرفته می‌شوند.",
+      "skipIfRunningDescriptionScheduled": "اجراهای زمان‌بندی‌شده تا پایان اجرای فعلی نادیده گرفته می‌شوند."
     }
   },
   "sessionShare": {

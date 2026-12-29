@@ -1750,6 +1750,13 @@ export type AuthorizedSessionMessages = {
 export type GetSessionMessagesResult = AuthorizedSessionMessages | null;
 
 /**
+ * Upper bound for `getSessionMessagesPage`'s optional server-side wait for
+ * persisted content, in milliseconds. Shared by the wire schema and the web
+ * router's bounded wait so the two cannot drift apart.
+ */
+export const GET_SESSION_MESSAGES_PAGE_MAX_WAIT_MS = 8_000;
+
+/**
  * tRPC wire input for `cliSessionsV2.getSessionMessagesPage`, the paginated
  * access-checked history call the mobile client and the web app both make
  * against the web router (which forwards the page read to this contract's
@@ -1764,12 +1771,17 @@ export type GetSessionMessagesResult = AuthorizedSessionMessages | null;
  * applies. The boundary accepts exactly the ids the reader addresses: bounded,
  * URL-safe, and including ids minted before the canonical `ses_…` shape. The
  * ownership and organization check owns authorization, not the id shape.
+ *
+ * `waitForContentMs` opts into a bounded server-side wait when the initial
+ * page is empty and carries no watermark; omitted or `0` keeps the immediate
+ * single-shot read every existing caller gets.
  */
 export const getSessionMessagesPageInputSchema = z
   .object({
     session_id: storedSessionIdSchema,
     limit: boundedMessageHistoryLimitField,
     cursor: optionalMessageCursorField,
+    waitForContentMs: z.number().int().min(0).max(GET_SESSION_MESSAGES_PAGE_MAX_WAIT_MS).optional(),
   })
   .superRefine((params, ctx) => refineMessageCursor(params.cursor, 'cursor', ctx));
 

@@ -168,6 +168,7 @@ describe('cloud_agent_code_reviews owner created_at indexes', () => {
       'idx_cloud_agent_code_reviews_completed_at',
       'idx_cloud_agent_code_reviews_started_at',
       'idx_cloud_agent_code_reviews_started_at_effective',
+      'idx_cloud_agent_code_reviews_non_terminal_activity_at',
       'idx_cloud_agent_code_reviews_terminal_missing_completed_at',
     ]);
 

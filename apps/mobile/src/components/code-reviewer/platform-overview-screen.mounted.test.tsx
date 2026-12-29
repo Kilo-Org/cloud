@@ -292,6 +292,7 @@ function makeConfig(over: Record<string, unknown> = {}) {
     gateThreshold: 'off',
     repositorySelectionMode: 'all',
     selectedRepositoryIds: [],
+    excludedBaseBranches: [],
     repositoryModelOverrides: [],
     disableReviewMd: false,
     skipBotPullRequests: false,

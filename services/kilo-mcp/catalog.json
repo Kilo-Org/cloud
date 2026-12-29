@@ -11945,6 +11945,11 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 140
+        },
+        "waitForContentMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 8000
         }
       },
       "required": [
@@ -11956,9 +11961,10 @@
       "getsessionmessagespage",
       "session_id",
       "limit",
-      "cursor"
+      "cursor",
+      "waitforcontentms"
     ],
-    "searchBlob": "cliSessionsV2.getSessionMessagesPage Fetch a paginated page of a session's message history for incremental loading, including an event watermark when starting a fresh read. clisessionsv2 getsessionmessagespage session_id limit cursor session_id limit cursor"
+    "searchBlob": "cliSessionsV2.getSessionMessagesPage Fetch a paginated page of a session's message history for incremental loading, including an event watermark when starting a fresh read. clisessionsv2 getsessionmessagespage session_id limit cursor waitforcontentms session_id limit cursor waitForContentMs"
   },
   "cliSessionsV2.getSharedSession": {
     "path": "cliSessionsV2.getSharedSession",
@@ -18498,6 +18504,69 @@
     ],
     "searchBlob": "cloudEnvironments.setupRuns.getBySession Find the environment setup run belonging to the supplied Cloud Agent session. cloudenvironments setupruns getbysession organizationid cloudagentsessionid organizationId cloudAgentSessionId"
   },
+  "cloudEnvironments.setupRuns.getBySessionCompact": {
+    "path": "cloudEnvironments.setupRuns.getBySessionCompact",
+    "kind": "query",
+    "summary": "Read a lightweight setup run fingerprint for the supplied Cloud Agent session without loading full details.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "cloudAgentSessionId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "cloudAgentSessionId"
+      ]
+    },
+    "tags": [
+      "cloudenvironments",
+      "setupruns",
+      "getbysessioncompact",
+      "organizationid",
+      "cloudagentsessionid"
+    ],
+    "searchBlob": "cloudEnvironments.setupRuns.getBySessionCompact Read a lightweight setup run fingerprint for the supplied Cloud Agent session without loading full details. cloudenvironments setupruns getbysessioncompact organizationid cloudagentsessionid organizationId cloudAgentSessionId"
+  },
+  "cloudEnvironments.setupRuns.getCompact": {
+    "path": "cloudEnvironments.setupRuns.getCompact",
+    "kind": "query",
+    "summary": "Read a lightweight setup run fingerprint used to detect changes without loading full details.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "runId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "runId"
+      ]
+    },
+    "tags": [
+      "cloudenvironments",
+      "setupruns",
+      "getcompact",
+      "organizationid",
+      "runid"
+    ],
+    "searchBlob": "cloudEnvironments.setupRuns.getCompact Read a lightweight setup run fingerprint used to detect changes without loading full details. cloudenvironments setupruns getcompact organizationid runid organizationId runId"
+  },
   "cloudEnvironments.setupRuns.isEnabled": {
     "path": "cloudEnvironments.setupRuns.isEnabled",
     "kind": "query",
@@ -18552,6 +18621,38 @@
       "environmentid"
     ],
     "searchBlob": "cloudEnvironments.setupRuns.listForEnvironment List recent setup runs for an environment without configuration changes or live agent state. cloudenvironments setupruns listforenvironment organizationid environmentid organizationId environmentId"
+  },
+  "cloudEnvironments.setupRuns.listForEnvironmentCompact": {
+    "path": "cloudEnvironments.setupRuns.listForEnvironmentCompact",
+    "kind": "query",
+    "summary": "List recent setup run fingerprints for an environment without loading full details.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "environmentId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "environmentId"
+      ]
+    },
+    "tags": [
+      "cloudenvironments",
+      "setupruns",
+      "listforenvironmentcompact",
+      "organizationid",
+      "environmentid"
+    ],
+    "searchBlob": "cloudEnvironments.setupRuns.listForEnvironmentCompact List recent setup run fingerprints for an environment without loading full details. cloudenvironments setupruns listforenvironmentcompact organizationid environmentid organizationId environmentId"
   },
   "cloudEnvironments.setupRuns.listOpen": {
     "path": "cloudEnvironments.setupRuns.listOpen",

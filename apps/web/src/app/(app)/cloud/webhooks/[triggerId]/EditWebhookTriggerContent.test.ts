@@ -407,7 +407,7 @@ describe('EditWebhookTriggerContent query gating', () => {
     mockRefetchCapabilities.mockReset();
   });
 
-  async function renderContent() {
+  async function renderContent(organizationId: string | null = 'org-1') {
     const dom = installDom();
     cleanup = dom.cleanup;
     root = createRoot(dom.container);
@@ -415,12 +415,64 @@ describe('EditWebhookTriggerContent query gating', () => {
       root?.render(
         createElement(EditWebhookTriggerContent, {
           params: Promise.resolve({ triggerId: 'daily-report' }),
-          organizationId: 'org-1',
+          organizationId: organizationId ?? undefined,
         })
       );
       await Promise.resolve();
     });
   }
+
+  it.each([
+    ['organization route', 'org-1'],
+    ['personal route', null],
+  ])(
+    'starts the model catalog in parallel while the trigger is loading on the %s',
+    async (_, routeOrganizationId) => {
+      triggerQuery = { data: undefined, isLoading: true };
+      await renderContent(routeOrganizationId);
+
+      expect(mockUseModelSelectorList).toHaveBeenCalledWith(
+        routeOrganizationId ?? undefined,
+        true,
+        'shared_services'
+      );
+      expect(queryCalls.find(call => call.kind === 'capabilities')?.enabled).toBe(false);
+      expect(formProps).toBeUndefined();
+    }
+  );
+
+  it('disables the model catalog once a pending trigger resolves to a non-editable or error state', async () => {
+    const dom = installDom();
+    cleanup = dom.cleanup;
+    root = createRoot(dom.container);
+    const renderWith = async () => {
+      await act(async () => {
+        root?.render(
+          createElement(EditWebhookTriggerContent, {
+            params: Promise.resolve({ triggerId: 'daily-report' }),
+            organizationId: 'org-1',
+          })
+        );
+        await Promise.resolve();
+      });
+    };
+
+    triggerQuery = { data: undefined, isLoading: true };
+    await renderWith();
+    expect(mockUseModelSelectorList).toHaveBeenLastCalledWith('org-1', true, 'shared_services');
+
+    const resolvedStates: Array<typeof triggerQuery> = [
+      { data: { ...defaultTriggerData(), canEdit: false, canEditReason: 'role' } },
+      { data: { ...defaultTriggerData(), targetType: 'kiloclaw_chat' } },
+      { data: undefined, isLoading: false, error: new Error('boom') },
+    ];
+    for (const state of resolvedStates) {
+      triggerQuery = state;
+      await renderWith();
+      expect(mockUseModelSelectorList).toHaveBeenLastCalledWith('org-1', false, 'shared_services');
+      expect(queryCalls.filter(call => call.kind === 'capabilities').at(-1)?.enabled).toBe(false);
+    }
+  });
 
   it.each([
     ['read-only role', { canEdit: false, canEditReason: 'role' }],

@@ -7,6 +7,7 @@ import {
   STS_CLOUD_AGENT_NEXT_SESSION_CLEANUP,
   STS_CLOUD_AGENT_NEXT_SESSION_PREPARE,
   STS_CLOUD_AGENT_NEXT_SESSION_UPDATE,
+  STS_SCOPE_WORKLOADS,
 } from '@kilocode/sts-contracts';
 import {
   BALANCE_BYPASS_AUTHORIZATION_HEADER,
@@ -17,7 +18,6 @@ import {
   type InternalRouteContract,
 } from '@kilocode/worker-utils/internal-service-receiver';
 import { readCloudAgentNextSecret } from './secrets.js';
-import { CODE_REVIEW_WORKLOAD } from './session-identity.js';
 import type { Env } from './types.js';
 
 /** The STS audience of this Worker (design 6.5); every `STS_CLOUD_AGENT_NEXT_*` scope belongs to it. */
@@ -52,37 +52,42 @@ export const WEBHOOK_WORKLOAD = 'cloudflare-webhook-agent-ingest';
 export const INTERNAL_PROCEDURES = {
   prepareSession: {
     scope: STS_CLOUD_AGENT_NEXT_SESSION_PREPARE.scope,
-    workloads: ['web', CODE_REVIEW_WORKLOAD, 'security-auto-analysis', WEBHOOK_WORKLOAD],
+    workloads: STS_SCOPE_WORKLOADS[STS_CLOUD_AGENT_NEXT_SESSION_PREPARE.scope],
     localWorkloads: ['dev-stack'],
   },
   /** code-review-infra only; web never calls it. */
   updateSession: {
     scope: STS_CLOUD_AGENT_NEXT_SESSION_UPDATE.scope,
-    workloads: [CODE_REVIEW_WORKLOAD],
+    workloads: STS_SCOPE_WORKLOADS[STS_CLOUD_AGENT_NEXT_SESSION_UPDATE.scope],
     localWorkloads: ['dev-stack'],
   },
   /** web only. */
-  cleanupSession: { scope: STS_CLOUD_AGENT_NEXT_SESSION_CLEANUP.scope, workloads: ['web'] },
+  cleanupSession: {
+    scope: STS_CLOUD_AGENT_NEXT_SESSION_CLEANUP.scope,
+    workloads: STS_SCOPE_WORKLOADS[STS_CLOUD_AGENT_NEXT_SESSION_CLEANUP.scope],
+  },
 } as const satisfies Record<string, ServiceContract>;
 
 /**
  * The balance bypass alone, in its own header: it never authorizes an action, and an action token
  * never authorizes a bypass. web and code-review-infra send `x-skip-balance-check`.
  */
+const BALANCE_BYPASS_WORKLOADS = STS_SCOPE_WORKLOADS[STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS.scope];
+
 export const BALANCE_BYPASS = {
   scope: STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS.scope,
-  workloads: ['web', CODE_REVIEW_WORKLOAD],
+  workloads: BALANCE_BYPASS_WORKLOADS.filter(workload => workload !== WEBHOOK_WORKLOAD),
   localWorkloads: ['dev-stack'],
 } as const satisfies ServiceContract;
 
 export const ORG_PENDING_INTERACTIONS_FORWARD = {
   scope: STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD.scope,
-  workloads: ['web'],
+  workloads: STS_SCOPE_WORKLOADS[STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD.scope],
 } as const satisfies ServiceContract;
 
 const INITIATE_BALANCE_BYPASS = {
   ...BALANCE_BYPASS,
-  workloads: [...BALANCE_BYPASS.workloads, WEBHOOK_WORKLOAD],
+  workloads: BALANCE_BYPASS_WORKLOADS,
 } as const satisfies ServiceContract;
 
 /**

@@ -9,12 +9,15 @@ import { type BusyAction } from '@/lib/auth/use-native-auth';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 
 /**
- * The shared layout treatment for the provider rows. Each row inherits the
+ * The shared layout treatment for the provider rows. Each row overrides the
  * outline `Button`'s `border-input` control boundary and `bg-card` /
- * `dark:bg-secondary` surface, so Apple, Google and passkey match the email
- * field's border weight instead of the quieter decorative `or` divider.
+ * `dark:bg-secondary` surface with the quieter `border-border` hairline and
+ * the filled `bg-secondary-fill` neutral, so the tappable Apple, Google and
+ * passkey rows read distinctly from the bordered email text field in both
+ * themes. `dark:bg-secondary-fill` is set explicitly because `cn()` merges
+ * against the variant's `dark:bg-secondary`.
  */
-const PROVIDER_BUTTON_CLASS = 'w-full';
+const PROVIDER_BUTTON_CLASS = 'w-full border-border bg-secondary-fill dark:bg-secondary-fill';
 
 /**
  * The Apple, Google and passkey rows, shared by the sign-in landing and the

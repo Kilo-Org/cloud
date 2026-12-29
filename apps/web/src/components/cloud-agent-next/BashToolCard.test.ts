@@ -2,6 +2,7 @@ import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { BashToolCard as BashToolCardComponent } from './BashToolCard';
+import { normalizeTerminalOutput as normalizeTerminalOutputImpl } from './normalize-terminal-output';
 import type { ToolPart, ToolState } from './types';
 
 jest.mock('react-markdown', () =>
@@ -10,6 +11,13 @@ jest.mock('react-markdown', () =>
 jest.mock('remark-gfm', () =>
   process.getBuiltinModule('module').createRequire(__filename)('remark-gfm')
 );
+jest.mock('./normalize-terminal-output', () => {
+  const actual = jest.requireActual('./normalize-terminal-output');
+  return {
+    ...actual,
+    normalizeTerminalOutput: jest.fn(actual.normalizeTerminalOutput),
+  };
+});
 
 function installDom() {
   const requireFromHere = createRequire(__filename);
@@ -71,15 +79,21 @@ function runningPart(output: string): ToolPart {
 
 describe('BashToolCard streaming output', () => {
   let BashToolCard: typeof BashToolCardComponent;
+  let normalizeTerminalOutput: jest.Mock;
   let root: Root | undefined;
   let container: HTMLElement;
   let cleanup: () => void;
 
   beforeAll(async () => {
+    normalizeTerminalOutput = normalizeTerminalOutputImpl as unknown as jest.Mock;
     const dom = installDom();
     container = dom.container;
     cleanup = dom.cleanup;
     ({ BashToolCard } = await import('./BashToolCard'));
+  });
+
+  beforeEach(() => {
+    normalizeTerminalOutput.mockClear();
   });
 
   afterEach(() => {
@@ -135,6 +149,49 @@ describe('BashToolCard streaming output', () => {
     expect(pre?.className).not.toContain('max-h-24');
     expect(pre?.getAttribute('aria-busy')).toBeNull();
     expect(pre?.textContent).toBe('STREAM_B_1\nSTREAM_B_12');
+  });
+
+  it('does not normalize or trim output while the card stays collapsed', () => {
+    const raw = Array.from({ length: 40 }, (_, index) => `COLLAPSED_${index}`).join('\n');
+    const originalTrim = String.prototype.trim;
+    const trimmed: string[] = [];
+    String.prototype.trim = function (this: string) {
+      trimmed.push(String(this));
+      return originalTrim.call(this);
+    };
+    try {
+      root = createRoot(container);
+      act(() => {
+        root?.render(createElement(BashToolCard, { toolPart: runningPart(raw) }));
+      });
+    } finally {
+      String.prototype.trim = originalTrim;
+    }
+
+    expect(normalizeTerminalOutput).not.toHaveBeenCalled();
+    expect(trimmed.some(value => value.includes('COLLAPSED_'))).toBe(false);
+    expect(container.textContent).toContain('seq 1 12');
+  });
+
+  it('normalizes output once the card expands', () => {
+    const raw = 'EXPANDED_OUTPUT';
+    root = createRoot(container);
+    act(() => {
+      root?.render(createElement(BashToolCard, { toolPart: runningPart(raw) }));
+    });
+    expect(normalizeTerminalOutput).not.toHaveBeenCalled();
+
+    const trigger = container.querySelector('button');
+    if (!trigger) throw new Error('BashToolCard trigger missing');
+    act(() => {
+      const click = new Event('click', { bubbles: true, cancelable: true });
+      Object.assign(click, { detail: 1 });
+      trigger.dispatchEvent(click);
+    });
+
+    expect(normalizeTerminalOutput).toHaveBeenCalledTimes(1);
+    expect(normalizeTerminalOutput).toHaveBeenCalledWith(raw);
+    expect(container.querySelector('pre[aria-label="Output"]')?.textContent).toBe(raw);
   });
 
   it('pins the streaming output to the bottom until the reader scrolls up', () => {

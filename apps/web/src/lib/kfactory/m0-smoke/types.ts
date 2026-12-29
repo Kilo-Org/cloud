@@ -54,7 +54,7 @@ export type SmokeEvidence = Record<string, SmokeEvidenceValue>;
 
 export type SmokeCaseOutcome = 'passed' | 'failed' | 'blocked' | 'skipped';
 
-export type SmokeCasePhase = 'api' | 'verify' | 'local-ai' | 'browser';
+export type SmokeCasePhase = 'api' | 'verify' | 'local' | 'local-ai' | 'browser';
 
 export type SmokeCaseResult = {
   id: string;

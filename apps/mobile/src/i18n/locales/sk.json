@@ -372,7 +372,9 @@
       "linkAnother": "Prepojiť ďalšieho poskytovateľa",
       "linkAnotherSubtitle": "Otvorí stránku prepojených účtov na kilo.ai",
       "emptyTitle": "Žiadne spôsoby prihlásenia",
-      "emptyDescription": "Po prepojení poskytovateľa sa cez neho budeš môcť prihlásiť."
+      "emptyDescription": "Po prepojení poskytovateľa sa cez neho budeš môcť prihlásiť.",
+      "manageConnectedApps": "Spravovať prepojené aplikácie",
+      "manageConnectedAppsSubtitle": "Skontrolovať aplikácie tretích strán prepojené s tvojím účtom"
     },
     "providerKeys": {
       "title": "Kľúče poskytovateľov",
@@ -453,7 +455,23 @@
         "loadFailed": "Toto nastavenie sa nepodarilo načítať.",
         "personalDescriptionEnabled": "Požiadavky, ktoré tvoje kľúče BYOK, pripojenie ChatGPT alebo prepojenie Claude nedokážu obslúžiť (prekročený limit, vyčerpaná kvóta alebo zlyhanie), budú pokračovať cez vlastných poskytovateľov Kilo a účtujú sa z tvojich kreditov Kilo.",
         "personalDescriptionDisabled": "Požiadavky, ktoré tvoje kľúče BYOK, pripojenie ChatGPT alebo prepojenie Claude nedokážu obslúžiť (prekročený limit, vyčerpaná kvóta alebo zlyhanie), zlyhajú s chybou. Tvoje kredity Kilo sa na ne nikdy nepoužijú."
-      }
+      },
+      "catalogMode": {
+        "title": "Používať ID modelov z katalógu Kilo",
+        "enableTitle": "Používať ID modelov z katalógu Kilo pre kľúč {{provider}}?",
+        "enableMessage": "Kľúč bude obsluhovať modely z katalógu Kilo, napríklad moonshotai/kimi-k2.6, a ID modelov začínajúce na {{prefix}} s ním prestanú fungovať. Modely bez ID v katalógu už nebudú cez tento kľúč dostupné.",
+        "enableConfirm": "Používať ID modelov z katalógu",
+        "disableTitle": "Používať ID modelov poskytovateľa pre kľúč {{provider}}?",
+        "disableMessage": "Kľúč prestane obsluhovať modely z katalógu Kilo a namiesto toho bude obsluhovať ID modelov začínajúce na {{prefix}}.",
+        "disableOrgMessage": "Kľúč prestane obsluhovať modely z katalógu Kilo a namiesto toho bude obsluhovať ID modelov začínajúce na {{prefix}}. Obmedzenia organizácie na modely a poskytovateľov sa už na požiadavky cez tento kľúč nebudú vzťahovať.",
+        "disableConfirm": "Používať ID modelov poskytovateľa",
+        "enabled": "Kľúč teraz obsluhuje ID modelov z katalógu Kilo",
+        "disabled": "Kľúč teraz obsluhuje ID modelov poskytovateľa"
+      },
+      "priority": "Priorita {{position}}",
+      "moveUp": "Posunúť {{provider}} nahor",
+      "moveDown": "Posunúť {{provider}} nadol",
+      "reordered": "{{provider}} presunutý na prioritu {{position}} z {{total}}."
     },
     "dataExport": {
       "title": "Tvoje údaje",
@@ -1693,6 +1711,44 @@
       "title": "Vyriešiť opravené vlákna kontroly",
       "githubSubtitle": "Keď neskoršia kontrola potvrdí, že skorší nález Kilo bol opravený, vyriešte to vlákno kontroly. Zahŕňa to aj manuálnu kontrolu, ktorá zverejní výsledky v pull requeste. Vlákna s odpoveďami, vlákna od iných autorov a nálezy bez jednoznačných dôkazov zostanú otvorené.",
       "gitlabSubtitle": "Keď neskoršia kontrola potvrdí, že skorší nález Kilo bol opravený, vyriešte to vlákno kontroly. Vlákna vyriešia iba automatické kontroly; manuálna kontrola ich nechá otvorené. Vlákna s odpoveďami, vlákna od iných autorov a nálezy bez jednoznačných dôkazov zostanú otvorené."
+    },
+    "excludedBranches": {
+      "title": "Vynechané základné vetvy",
+      "hint": "Kontrola kódu nebude automaticky kontrolovať pull requesty z týchto vetiev v žiadnom repozitári. Názvy musia presne zodpovedať a rozlišujú veľké a malé písmená.",
+      "fieldLabel": "Názov vetvy",
+      "placeholder": "nazov-vetvy",
+      "listLabel": "Vynechané vetvy",
+      "add": "Pridať",
+      "remove": "Odstrániť {{branch}}",
+      "emptyTitle": "Žiadne vynechané vetvy",
+      "invalid": "Použite názov vetvy s 1 – 255 znakmi bez medzier ani riadiacich znakov.",
+      "limit": "Maximálny počet vynechaných vetiev vo všetkých repozitároch je {{max}}.",
+      "count_one": "{{displayCount}} vetva",
+      "count_few": "{{displayCount}} vetvy",
+      "count_many": "{{displayCount}} vetiev",
+      "count_other": "{{displayCount}} vetvy"
+    },
+    "bitbucketOAuth": {
+      "title": "Pripojenie Bitbucket",
+      "attentionTitle": "Prístup k Bitbucketu vyžaduje pozornosť",
+      "attentionOverviewDescription": "Toto pripojenie Bitbucketu vyžaduje pozornosť predtým, ako budú repozitáre dostupné.",
+      "reconnectDescription": "Pripojenie Bitbucket cez OAuth nemôže použiť svoj aktuálny prihlasovací údaj. Odpojte Bitbucket od Kilo a potom ho znova pripojte cez OAuth.",
+      "readOnlyTitle": "Integrácia organizácie iba na čítanie",
+      "readOnlyWorkspaceSelection": "Môžete zobraziť pripojenie Bitbucket. Vlastník organizácie alebo správca fakturácie musí vybrať pracovný priestor, aby bol prístup k repozitárom dostupný.",
+      "readOnlyReconnect": "Môžete zobraziť pripojenie Bitbucket. Vlastník organizácie alebo správca fakturácie musí odpojiť Bitbucket a znova ho pripojiť cez OAuth.",
+      "waitingOtherUserTitle": "Výber pracovného priestoru čaká na iného používateľa",
+      "waitingOtherUserDescription": "Pracovný priestor môže vybrať iba používateľ, ktorý pripojil Bitbucket. Požiadajte ho, aby ho vybral predtým, ako bude prístup k repozitárom dostupný.",
+      "noWorkspacesTitle": "Nie sú dostupné žiadne pracovné priestory Bitbucket",
+      "noWorkspacesDescription": "Odpojte Bitbucket a potom znova pripojte OAuth s účtom, ktorý má prístup k pracovnému priestoru.",
+      "chooseWorkspaceTitle": "Vyberte pracovný priestor",
+      "chooseWorkspaceDescription": "Vyberte pracovný priestor Bitbucket, ktorý má táto organizácia Kilo používať.",
+      "workspaceGroupLabel": "Pracovný priestor Bitbucket",
+      "selectWorkspace": "Vybrať pracovný priestor",
+      "selectFailed": "Nepodarilo sa vybrať pracovný priestor Bitbucket. Skúste to znova.",
+      "manageConnection": "Spravovať pripojenie",
+      "disconnectTitle": "Odpojiť Bitbucket?",
+      "disconnectMessage": "Kilo prestane kontrolovať PR v Bitbuckete pre túto organizáciu. Môžete ho znova pripojiť kedykoľvek.",
+      "disconnectFailed": "Nepodarilo sa odpojiť Bitbucket. Skúste to znova."
     }
   },
   "securityAgent": {
@@ -2492,7 +2548,11 @@
       "manualOverrides": "Manuálne prepisy",
       "openSettingsToReview": "Ak chcete skontrolovať, otvorte Nastavenia",
       "profileSelection": "Výber profilu",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Dostupné bezplatné modely",
+      "eligibilityLimitedDescription": "Tvoj zostatok je {{balance}}. Cloud Agent potrebuje minimálne {{minimum}} na používanie všetkých modelov; bezplatné modely a modely s vlastným kľúčom zostávajú dostupné.",
+      "limitedAccessModelBlocked": "Vybraný model vyžaduje kredity. Ak chceš začať, vyber bezplatný model alebo model s vlastným kľúčom.",
+      "limitedAccessPinnedModelBlocked": "Tento agent používa platený model. Ak chceš začať, vyber bezplatný model, model s vlastným kľúčom alebo iného agenta."
     },
     "environment": {
       "loadingEnvironments": "Načítavajú sa prostredia",
@@ -2582,7 +2642,9 @@
       "updatedFileCount": "Počet aktualizovaných súborov: {{displayCount}}.",
       "updatedFileCount_other": "Počet aktualizovaných súborov: {{displayCount}}.",
       "updatedFileCount_few": "Aktualizovali sa {{displayCount}} súbory.",
-      "updatedFileCount_many": "Aktualizovalo sa {{displayCount}} súboru."
+      "updatedFileCount_many": "Aktualizovalo sa {{displayCount}} súboru.",
+      "subtask": "Podúloha",
+      "subtaskPrompt": "Zadanie: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Nástroj {{label}}, {{status}}",
@@ -2735,7 +2797,9 @@
         "header": "Nadpis",
         "question": "Otázka",
         "options": "Možnosti"
-      }
+      },
+      "fileDiagnostics": "Diagnostika súboru",
+      "diagnosticError": "Chyba"
     },
     "messageErrorBoundary": {
       "failedToRender": "Obsah sa nepodarilo zobraziť."
@@ -5242,7 +5306,30 @@
     },
     "topProjects": "Najpoužívanejšie projekty",
     "topUsers": "Najaktívnejší používatelia",
-    "unattributed": "Nepriradené"
+    "unattributed": "Nepriradené",
+    "activeUsers": "Aktívni používatelia",
+    "activeBots": "Aktívni roboti",
+    "activeBotsCount_one": "+ {{displayCount}} robot",
+    "activeBotsCount_few": "+ {{displayCount}} roboti",
+    "activeBotsCount_many": "+ {{displayCount}} robota",
+    "activeBotsCount_other": "+ {{displayCount}} robotov",
+    "featureAdoption": {
+      "title": "Osvojenie funkcií",
+      "description": "Zistite, ktoré funkcie organizácie sú nakonfigurované alebo sa používali.",
+      "featuresAdopted": "osvojené funkcie",
+      "progressA11y": "{{percent}} % osvojených funkcií",
+      "emptyTitle": "Zatiaľ žiadne údaje o osvojení funkcií",
+      "emptyDescription": "Podrobnosti o osvojení sa zobrazia, keď organizácia nakonfiguruje alebo použije funkciu Enterprise.",
+      "notEnabled": "Nie je povolené",
+      "notUsed": "Nepoužíva sa",
+      "sourceControlTitle": "Správa zdrojového kódu",
+      "sourceControlDescription": "Pripojte GitHub alebo GitLab, čím do Kilo vnesiete repozitáre a vývojové postupy.",
+      "codeReviewerDescription": "Spúšťajte recenzie s podporou AI na pull requestoch alebo merge requestoch.",
+      "securityAgentDescription": "Monitorujte repozitáre z hľadiska bezpečnostných nálezov a príležitostí na nápravu.",
+      "teamWorkflowTitle": "Tímový pracovný postup",
+      "teamWorkflowDescription": "Pripojte Slack, Discord alebo Linear, aby ste Kilo vniesli do pracovného postupu tímu.",
+      "cloudAgentDescription": "Spustite reláciu Cloud Agent pre vývojovú prácu organizácie."
+    }
   },
   "integrations": {
     "title": "Integrácie",
@@ -5375,7 +5462,10 @@
         "authHeaderRequired": "Zadajte názov hlavičky.",
         "authSecretRequired": "Zadajte zdieľané tajomstvo.",
         "authSecretTooShort": "Použite aspoň 16 znakov."
-      }
+      },
+      "skipIfRunning": "Preskočiť, ak predchádzajúce spustenie stále prebieha",
+      "skipIfRunningDescriptionWebhook": "Požiadavky webhooku sa potvrdia a preskočia, kým prebieha spustenie.",
+      "skipIfRunningDescriptionScheduled": "Plánované spustenia sa preskakujú, kým sa aktuálne spustenie neskončí."
     }
   },
   "sessionShare": {

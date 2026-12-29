@@ -29,18 +29,25 @@ const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_FUTURE_MS = 5 * 60 * 1000;
 const decoder = new TextDecoder();
 
+const INVALID_AXIOM_APL_MESSAGE = 'APL is outside the read-only policy';
+const FUTURE_AXIOM_END_TIME_MESSAGE = 'Axiom endTime cannot be over 5 minutes ahead';
+
 const PreparedRequestSchema = InternalReadProxyAxiomAplRequestSchema.transform((body, ctx) => {
   const maxRows = body.maxRows ?? INTERNAL_READ_PROXY_MAX_RESULT_ROWS;
   const query = guardApl(body.apl, maxRows);
   if (query.status !== 'ok') {
-    ctx.addIssue({ code: 'custom', path: ['apl'], message: 'APL is outside the read-only policy' });
+    ctx.addIssue({
+      code: 'custom',
+      path: ['apl'],
+      message: query.status === 'invalid_request' ? query.message : INVALID_AXIOM_APL_MESSAGE,
+    });
     return z.NEVER;
   }
   if (Date.parse(body.endTime) > Date.now() + MAX_FUTURE_MS) {
     ctx.addIssue({
       code: 'custom',
       path: ['endTime'],
-      message: 'Axiom endTime cannot be over 5 minutes ahead',
+      message: FUTURE_AXIOM_END_TIME_MESSAGE,
     });
     return z.NEVER;
   }
@@ -65,6 +72,81 @@ const UpstreamResponseSchema = z.object({
   status: z.object({ isPartial: z.boolean(), isEstimate: z.boolean().default(false) }),
   tables: z.array(UpstreamTableSchema),
 });
+
+/**
+ * True only when the JSON text can carry a number that may parse to a non-finite value or lose
+ * integer precision: a numeric token with an exponent or 16+ integer-part digits. String literals
+ * (respecting backslash escapes) and non-numeric tokens like true/false/null are skipped.
+ */
+function mayNeedNumberReviver(text: string): boolean {
+  const length = text.length;
+  let i = 0;
+  while (i < length) {
+    const code = text.charCodeAt(i);
+    if (code === 34) {
+      i++;
+      while (i < length) {
+        const stringCode = text.charCodeAt(i);
+        if (stringCode === 92) {
+          i += 2;
+          continue;
+        }
+        if (stringCode === 34) {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (code === 45 || (code >= 48 && code <= 57)) {
+      let j = i;
+      if (code === 45) j++;
+      let integerDigits = 0;
+      while (j < length) {
+        const digit = text.charCodeAt(j);
+        if (digit < 48 || digit > 57) break;
+        integerDigits++;
+        j++;
+      }
+      if (integerDigits >= 16) return true;
+      if (j < length && text.charCodeAt(j) === 46) {
+        j++;
+        while (j < length) {
+          const digit = text.charCodeAt(j);
+          if (digit < 48 || digit > 57) break;
+          j++;
+        }
+      }
+      if (j < length) {
+        const exponent = text.charCodeAt(j);
+        if (exponent === 101 || exponent === 69) return true;
+      }
+      i = j;
+      continue;
+    }
+    i++;
+  }
+  return false;
+}
+
+function preserveUnsafeJsonIntegers(
+  _key: string,
+  value: unknown,
+  context?: { source?: string }
+): unknown {
+  const source = context?.source;
+  if (
+    typeof value === 'number' &&
+    source !== undefined &&
+    (!Number.isFinite(value) ||
+      ((value > Number.MAX_SAFE_INTEGER || value < Number.MIN_SAFE_INTEGER) &&
+        isIntegralJsonNumber(source)))
+  ) {
+    return source;
+  }
+  return value;
+}
 
 function isIntegralJsonNumber(source: string): boolean {
   const match = /^-?(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(source);
@@ -144,24 +226,15 @@ async function executeAxiomAplWithSignal(
     );
   }
 
+  const isTimedOut = () => signal.aborted || Date.now() >= deadlineMs;
+  if (isTimedOut()) return encodeRouteOutput({ status: 'timeout' }, MAX_RESPONSE_BYTES);
+
   let json: unknown;
   try {
-    json = JSON.parse(
-      decoder.decode(read.bytes),
-      (_key, value: unknown, context?: { source?: string }) => {
-        const source = context?.source;
-        if (
-          typeof value === 'number' &&
-          source !== undefined &&
-          (!Number.isFinite(value) ||
-            ((value > Number.MAX_SAFE_INTEGER || value < Number.MIN_SAFE_INTEGER) &&
-              isIntegralJsonNumber(source)))
-        ) {
-          return source;
-        }
-        return value;
-      }
-    );
+    const text = decoder.decode(read.bytes);
+    json = mayNeedNumberReviver(text)
+      ? JSON.parse(text, preserveUnsafeJsonIntegers)
+      : JSON.parse(text);
   } catch {
     return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
   }
@@ -217,6 +290,7 @@ async function executeAxiomAplWithSignal(
       isSensitiveOutputColumn(field.name, query.sensitiveNames)
     );
     for (let i = 0; i < rowCount; i++) {
+      if (isTimedOut()) return encodeRouteOutput({ status: 'timeout' }, MAX_RESPONSE_BYTES);
       rows.push(
         sourceColumns.map((column, columnIndex) =>
           sensitiveCols[columnIndex] === true && column[i] !== null && column[i] !== undefined
@@ -226,6 +300,7 @@ async function executeAxiomAplWithSignal(
       );
     }
   }
+  if (isTimedOut()) return encodeRouteOutput({ status: 'timeout' }, MAX_RESPONSE_BYTES);
   const result = encodeRouteOutput(
     {
       status: 'ok',
@@ -242,9 +317,7 @@ async function executeAxiomAplWithSignal(
     },
     MAX_RESPONSE_BYTES
   );
-  return Date.now() >= deadlineMs
-    ? encodeRouteOutput({ status: 'timeout' }, MAX_RESPONSE_BYTES)
-    : result;
+  return isTimedOut() ? encodeRouteOutput({ status: 'timeout' }, MAX_RESPONSE_BYTES) : result;
 }
 
 /**
@@ -252,26 +325,26 @@ async function executeAxiomAplWithSignal(
  * the guard's own message, or the future-endTime fence — instead of the generic route text.
  * Message-only: `parse` stays the sole accept/refuse decision, and no request text is echoed.
  */
-function describeInvalidAxiomBody(value: unknown): string | undefined {
-  const base = InternalReadProxyAxiomAplRequestSchema.safeParse(value);
-  if (!base.success) {
-    if (typeof value === 'object' && value !== null) {
-      const { startTime, endTime } = value as { startTime?: unknown; endTime?: unknown };
-      if (typeof startTime === 'string' && typeof endTime === 'string') {
-        const spanMs = Date.parse(endTime) - Date.parse(startTime);
-        if (spanMs > INTERNAL_READ_PROXY_AXIOM_MAX_SPAN_MS || spanMs <= 0) {
-          return base.error.issues.find(issue => issue.path[0] === 'endTime')?.message;
-        }
+function describeInvalidAxiomBody(value: unknown, error: z.ZodError): string | undefined {
+  const aplIssue = error.issues.find(issue => issue.code === 'custom' && issue.path[0] === 'apl');
+  if (aplIssue !== undefined) {
+    return aplIssue.message === INVALID_AXIOM_APL_MESSAGE ? undefined : aplIssue.message;
+  }
+  const endTimeIssue = error.issues.find(
+    issue => issue.code === 'custom' && issue.path[0] === 'endTime'
+  );
+  if (endTimeIssue === undefined) return undefined;
+  if (typeof value === 'object' && value !== null) {
+    const { startTime, endTime } = value as { startTime?: unknown; endTime?: unknown };
+    if (typeof startTime === 'string' && typeof endTime === 'string') {
+      const spanMs = Date.parse(endTime) - Date.parse(startTime);
+      if (spanMs > INTERNAL_READ_PROXY_AXIOM_MAX_SPAN_MS || spanMs <= 0) {
+        return endTimeIssue.message;
+      }
+      if (Date.parse(endTime) > Date.now() + MAX_FUTURE_MS) {
+        return endTimeIssue.message;
       }
     }
-    return undefined;
-  }
-  const query = guardApl(base.data.apl, base.data.maxRows ?? INTERNAL_READ_PROXY_MAX_RESULT_ROWS);
-  if (query.status !== 'ok') {
-    return query.status === 'invalid_request' ? query.message : undefined;
-  }
-  if (Date.parse(base.data.endTime) > Date.now() + MAX_FUTURE_MS) {
-    return 'Axiom endTime cannot be over 5 minutes ahead';
   }
   return undefined;
 }

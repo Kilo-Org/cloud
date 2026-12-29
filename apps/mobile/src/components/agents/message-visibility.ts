@@ -8,6 +8,7 @@ import {
   isFilePart,
   isPatchPart,
   isReasoningPart,
+  isSubtaskPart,
   isTextPart,
   isToolPart,
   shouldRenderReasoningPart,
@@ -62,6 +63,9 @@ function computePartRendersContent(part: Part): boolean {
     // The second argument is unused by shouldRenderReasoningPart; visibility is a
     // property of the part, not of the stream.
     return shouldRenderReasoningPart(part, false);
+  }
+  if (isSubtaskPart(part)) {
+    return true;
   }
   // A patch part whose `files` the wire omitted means the same as an empty one:
   // nothing to draw. The generated type declares the array unconditionally

@@ -648,14 +648,14 @@ describe('backfillUsageBatch', () => {
   });
 
   test.each([
-    { probeMs: 2_500, expiresAt: 90_000, batches: 85, status: 'budget' },
-    { probeMs: 2_500, expiresAt: 90_000, batches: 5, status: 'budget', intervalMs: 10_000 },
-    { probeMs: 500, expiresAt: 90_000, batches: 97, status: 'budget' },
-    // The second pass finishes with 22s left. Another 15s would leave only 7s for ingest.
-    { probeMs: 4_000, expiresAt: 90_000, batches: 76, status: 'budget' },
-    { probeMs: 6_500, expiresAt: 90_000, batches: 74, status: 'budget', checks: 2 },
-    { probeMs: 2_500, expiresAt: 40_000, batches: 65, status: 'unsafe' },
-    { probeMs: 2_500, expiresAt: 43_000, batches: 71, status: 'budget' },
+    { probeMs: 2_500, expiresAt: 90_000, batches: 101, status: 'budget' },
+    { probeMs: 2_500, expiresAt: 90_000, batches: 6, status: 'budget', intervalMs: 10_000 },
+    { probeMs: 500, expiresAt: 90_000, batches: 113, status: 'budget' },
+    { probeMs: 4_000, expiresAt: 90_000, batches: 92, status: 'budget' },
+    // The second pass ends exactly at the start of the final 20s window.
+    { probeMs: 9_000, expiresAt: 90_000, batches: 80, status: 'budget', checks: 2 },
+    { probeMs: 2_500, expiresAt: 48_000, batches: 81, status: 'unsafe' },
+    { probeMs: 2_500, expiresAt: 51_000, batches: 87, status: 'budget' },
   ])(
     'fits $batches paced batches through $probeMs ms probes with evidence expiring at $expiresAt ms',
     async ({ probeMs, expiresAt, batches, status, checks = 3, intervalMs = 500 }) => {
@@ -771,7 +771,7 @@ describe('backfillUsageBatch', () => {
     expect(events).toHaveBeenCalledWith('start', {
       batchRows: 500,
       minStartIntervalMs: 1000,
-      maxBatches: 50,
+      maxBatches: 58,
     });
   });
 

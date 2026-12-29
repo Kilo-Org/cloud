@@ -95,7 +95,10 @@ runs:
           exit 1
         fi
         if [[ -n "$ADMISSION" || "${GITHUB_WORKFLOW_REF:-}" == Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main ]]; then
-          [[ "$SCHEDULED_ENTRY" == false && -z "$INPUT_BASELINE" ]]
+          if [[ "$SCHEDULED_ENTRY" != false || -n "$INPUT_BASELINE" ]]; then
+            echo '::error::Production release admission cannot use scheduled-entry or baseline' >&2
+            exit 1
+          fi
           bash "$trusted_root/.github/actions/require-deploy-gate/validate-release.sh"
           exit 0
         fi

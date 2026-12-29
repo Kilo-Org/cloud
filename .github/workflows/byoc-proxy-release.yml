@@ -39,6 +39,7 @@ jobs:
       digest: ${{ steps.bundle.outputs.digest }}
       sha512: ${{ steps.bundle.outputs.sha512 }}
       protocol: ${{ steps.bundle.outputs.protocol }}
+      attempt: ${{ github.run_attempt }}
     steps:
       - name: Classify deploy gate mode
         id: deploy_gate_mode
@@ -102,10 +103,11 @@ jobs:
           echo "sha512=$(sha512sum "$file" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           protocol=$(pnpm --filter @kilocode/sandbox-egress exec bun -e "import {AWS_STACK_PROXY_PROTOCOL_VERSION} from '@kilocode/worker-utils/aws-stack-proxy';console.log(AWS_STACK_PROXY_PROTOCOL_VERSION)")
           echo "protocol=$protocol" >> "$GITHUB_OUTPUT"
+          mv "$file" "$RUNNER_TEMP/stack-proxy-$GITHUB_RUN_ATTEMPT.mjs"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: stack-proxy.mjs
-          path: services/sandbox-egress/dist/stack-proxy.mjs
+          name: stack-proxy-${{ github.run_attempt }}.mjs
+          path: ${{ runner.temp }}/stack-proxy-${{ github.run_attempt }}.mjs
           archive: false
           retention-days: 2
           if-no-files-found: error
@@ -185,7 +187,7 @@ jobs:
       - if: needs.build.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: stack-proxy.mjs
+          name: stack-proxy-${{ needs.build.outputs.attempt }}.mjs
           path: ${{ runner.temp }}/bundle
           skip-decompress: true
       - name: Checkout trusted deploy gate reader
@@ -213,7 +215,7 @@ jobs:
       - name: Verify and apply or restore
         env:
           MODE: ${{ needs.build.result == 'success' && 'promote' || 'recover' }}
-          BUNDLE: ${{ runner.temp }}/bundle/stack-proxy.mjs
+          BUNDLE: ${{ runner.temp }}/bundle/stack-proxy-${{ needs.build.outputs.attempt }}.mjs
           DIGEST: ${{ needs.build.outputs.digest }}
           SHA512: ${{ needs.build.outputs.sha512 }}
           PROTOCOL: ${{ needs.build.outputs.protocol }}

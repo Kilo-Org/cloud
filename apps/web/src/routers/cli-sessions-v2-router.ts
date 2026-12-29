@@ -3454,10 +3454,15 @@ export const cliSessionsV2Router = createTRPCRouter({
    * Resolve the identity and tenant scope a universal session resume link needs
    * to build its chat destination. Keeps the same access refusals and hosted
    * resolution as `get` without selecting the full session row or its latest-run
-   * subqueries.
+   * subqueries. Withheld from the MCP catalog: this narrow lookup serves the web
+   * resume redirect, while MCP callers read sessions through `get`.
    */
   getResumeTarget: sessionLookupProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
+    .meta({
+      uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      utsOrganizationBound: true,
+      mcpExcluded: true,
+    })
     .query(async ({ ctx, input }) => {
       const { session_id } = input;
       const sessions = await db

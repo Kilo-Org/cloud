@@ -3,6 +3,7 @@ import { AlarmClock } from 'lucide-react';
 import { ToolCardShell } from './ToolCardShell';
 import { ToolCodeBlock } from './ToolOutput';
 import { normalizeTerminalOutput } from './normalize-terminal-output';
+import { scheduledTaskTitle } from './scheduled-task-title';
 import type { ToolPart } from './types';
 
 const MAX_LIST_ROWS = 20;
@@ -25,24 +26,6 @@ function text(value: unknown): string | undefined {
   if (typeof value === 'string' && value.trim()) return value;
   if (typeof value === 'number' && Number.isFinite(value)) return String(value);
   return undefined;
-}
-
-function title(tool: string, input: Record<string, unknown>): string {
-  if (tool === 'cancel_wakeup') {
-    return text(input.action) === 'cancel' ? 'Cancel wakeup' : 'List wakeups';
-  }
-  switch (tool) {
-    case 'schedule_wakeup':
-      return 'Schedule wakeup';
-    case 'cron_create':
-      return 'Create cron task';
-    case 'cron_list':
-      return 'List cron tasks';
-    case 'cron_delete':
-      return 'Delete cron task';
-    default:
-      return 'Scheduled task';
-  }
 }
 
 const WHITESPACE = /\s/;
@@ -502,7 +485,7 @@ export function ScheduledTaskToolCard({ toolPart }: { toolPart: ToolPart }) {
   return (
     <ToolCardShell
       icon={AlarmClock}
-      title={title(toolPart.tool, input)}
+      title={scheduledTaskTitle(toolPart.tool, input) ?? 'Scheduled task'}
       subtitle={subtitle}
       status={state.status}
     >
